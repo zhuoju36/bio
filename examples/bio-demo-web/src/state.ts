@@ -42,7 +42,14 @@
  * 只做版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
  */
 
-import type { AnalysisModel, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+
+import {
+  materialSummary,
+  sectionMaterialName,
+  sectionSummary,
+} from './struct-v8.ts'
+import type { MaterialSummary, SectionSummary } from './struct-v8.ts'
 
 import type {
   DocumentOrigin,
@@ -82,13 +89,13 @@ export interface StateMember {
   readonly b: number
   readonly h: number
   /**
-   * 派生 props 里的截面 id（`sectionId`）。
+   * 派生 props 里的截面 id（v8 字符串，如 `sec-1`）。
    *
    * 普通常截面构件与文档成员同 id；变截面构件每段 props 的 `sectionId`
    * 可能只是区间起点（插值截面的 id 复用了它），所以视口按文档 `taper`
    * 的桩号重新取段中点截面，不盲信这个字段。
    */
-  readonly sectionId?: number
+  readonly sectionId?: string
   /**
    * 截面宽方向（派生局部 y / 内核 y，**已含 beta**）。
    *
@@ -139,13 +146,23 @@ export interface StateResponse {
    * 编辑端点本阶段仍收 v6 形状，但**读路径**不再经过 `toV6View` 投影
    * （投影会丢掉 `interiorJoints`）。
    */
-  readonly projectDocument: ProjectDocumentV7
+  readonly projectDocument: ProjectDocumentV8
   readonly dofs: number
   readonly nodes: AnalysisModel['nodes']
   readonly members: readonly StateMember[]
   readonly restraints: AnalysisModel['restraints']
   readonly loadCases: readonly string[]
   readonly combinations: readonly string[]
+  /**
+   * 截面摘要（v8：三族合集，含 parts 摘要 + 框架截面的派生量）。
+   *
+   * 与 `projectDocument` 并列而不是替代：正文是打开 / 编辑用的唯一真相，
+   * 摘要只是让**属性面板 / 材料表**不必自己再解析 parts。派生量由 parts 现算
+   * （不持久化，ADR-0059 §4），算不出来时该键省略（界面显示 `—`）。
+   */
+  readonly sectionSummaries: readonly SectionSummary[]
+  /** 材料摘要（工程单位：E MPa、density kN/m³、强度 MPa），同样只供显示。 */
+  readonly materialSummaries: readonly MaterialSummary[]
   /**
    * 派生失败原因（内容层 error，例如温度荷载缺 alpha 且材料没有 alphaT）。
    *
@@ -192,15 +209,6 @@ function propVector(
   return numbers.length === 3 ? numbers : fallback
 }
 
-/** `props[key]` 读成正整数 id；缺失 / 非正整数时为 `undefined`（不伪造 0 号截面）。 */
-function propPositiveInteger(
-  props: Readonly<Record<string, unknown>>,
-  key: string,
-): number | undefined {
-  const value = props[key]
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
-}
-
 /**
  * 单元 id → 构件 id 的反查表。
  *
@@ -234,14 +242,30 @@ export function indexMemberByElement(
 export function buildStateMembers(
   analysis: AnalysisModel,
   memberToElements: ReadonlyMap<number, readonly number[]>,
+  document?: ProjectDocumentV8,
 ): readonly StateMember[] {
   const memberIdByElement = indexMemberByElement(memberToElements)
+  // 截面 id → 参考材料名（v8 材料在截面 parts / SolidSection 里，构件没有
+  // materialId；派生 props 也不写材料名）。只在给了文档时建一次。
+  const materialBySection = new Map<string, string>()
+  if (document !== undefined) {
+    for (const section of document.frameSections) {
+      materialBySection.set(section.id, sectionMaterialName(section, document.materials))
+    }
+    for (const section of document.surfaceSections) {
+      materialBySection.set(section.id, sectionMaterialName(section, document.materials))
+    }
+    for (const section of document.solidSections) {
+      materialBySection.set(section.id, sectionMaterialName(section, document.materials))
+    }
+  }
   return analysis.elements.map((element) => {
     // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
     // 找不到映射时退回 `element.id`：与既有行为一致，且 `null` 会让底栏整行失去 id。
     const memberId = memberIdByElement.get(element.id) ?? element.id
     const props = element.props ?? {}
-    const sectionId = propPositiveInteger(props, 'sectionId')
+    const rawSectionId = props['sectionId']
+    const sectionId = typeof rawSectionId === 'string' && rawSectionId.length > 0 ? rawSectionId : undefined
     const hDir = propVector(props, 'hDir', [])
     const offI = propVector(props, 'offI', [])
     const offJ = propVector(props, 'offJ', [])
@@ -250,7 +274,7 @@ export function buildStateMembers(
       elementId: element.id,
       type: element.type,
       section: propText(props, 'section'),
-      material: propText(props, 'material'),
+      material: sectionId === undefined ? '' : (materialBySection.get(sectionId) ?? ''),
       nodeIds: element.nodes,
       b: propNumber(props, 'b', 0),
       h: propNumber(props, 'h', 0),
@@ -391,6 +415,27 @@ export function createStateResponseCache(maxEntries = 2): StateResponseCache {
   }
 }
 
+/** 文档里的三族截面 + 材料 → 显示摘要（v8 口径，P1-D 属性面板直接读）。 */
+function definitionSummariesOf(document: ProjectDocumentV8): {
+  readonly sectionSummaries: readonly SectionSummary[]
+  readonly materialSummaries: readonly MaterialSummary[]
+} {
+  const sections: SectionSummary[] = []
+  for (const section of document.frameSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  for (const section of document.surfaceSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  for (const section of document.solidSections) {
+    sections.push(sectionSummary(section, document.materials))
+  }
+  return {
+    sectionSummaries: sections,
+    materialSummaries: document.materials.map(materialSummary),
+  }
+}
+
 /** `resolveCurrentDocument` 的结果 → 响应体（唯一构造点，缓存与现算共用）。 */
 function stateResponseOf(resolved: ResolvedDocument): StateResponse {
   const { document, info } = resolved
@@ -419,6 +464,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
       restraints: [],
       loadCases,
       combinations,
+      ...definitionSummariesOf(resolved.document),
       derivationError: resolved.derivationError ?? '文档无法派生',
     }
   }
@@ -436,7 +482,7 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
    */
   const nodes = annotateJointNodes(analysis.nodes, resolved.document)
 
-  const members = buildStateMembers(analysis, derived.memberToElements)
+  const members = buildStateMembers(analysis, derived.memberToElements, resolved.document)
 
   return {
     workspace: info,
@@ -453,5 +499,6 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
     restraints: analysis.restraints,
     loadCases: (analysis.cases ?? []).map((item) => item.name),
     combinations: (analysis.combinations ?? []).map((item) => item.name),
+    ...definitionSummariesOf(resolved.document),
   }
 }

@@ -24,14 +24,15 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
 import { LOAD_PARAM, structEditTools } from './struct-tools-edit.ts'
+import { v8Document } from './test-support.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -105,7 +106,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocument()): Harness {
+function createHarness(document: ProjectDocument | ProjectDocumentV8 = baseDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -121,8 +122,8 @@ function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocum
   // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
   const opened =
     (document as { readonly formatVersion?: unknown }).formatVersion === 7
-      ? (document as ProjectDocumentV7)
-      : documentV7FromV6Shape(document as ProjectDocument).document
+      ? (document as ProjectDocumentV8)
+      : v8Document(document as ProjectDocument)
   workbench.open(opened, { mode: 'editable' })
   const session = new DocumentSession()
   return {
@@ -165,19 +166,19 @@ async function call(
  * "移动 / 复制 / 打断后控制点落在哪里"，用 test-only 投影一次比在每个断言里
  * 手写 joint 查表更接近原意。产品代码不得做这条投影（它只为测试保留）。
  */
-function legacyOf(document: ProjectDocumentV7): ProjectDocument {
+function legacyOf(document: ProjectDocumentV8): ProjectDocument {
   return toV6View(document)
 }
 
 function memberPointsOf(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   id: number,
 ): readonly Point3[] | undefined {
   return legacyOf(document).members.find((member) => member.id === id)?.points
 }
 
 function memberCornersOf(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   id: number,
 ): readonly Point3[] | undefined {
   return legacyOf(document).members.find((member) => member.id === id)?.corners
@@ -1167,8 +1168,8 @@ test('list_joints：列出 joint id + 坐标 + 引用对象，分页与上限生
 })
 
 test('list_joints：支座 / 结点荷载按 joint id 归到节点（AI 移动前能看到锚了什么）', async () => {
-  const migrated = documentV7FromV6Shape(baseDocument()).document
-  const withAnchors: ProjectDocumentV7 = {
+  const migrated = v8Document(baseDocument())
+  const withAnchors: ProjectDocumentV8 = {
     ...migrated,
     // ADR-0057：支座是结点属性，不是独立实体。
     joints: migrated.joints.map((joint) =>

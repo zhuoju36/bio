@@ -55,16 +55,18 @@
  * 客户端解析在 `public/bench.js`，两边共用同一份布局说明。
  */
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE, nodeKey } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8, NODE_SNAP_TOLERANCE, nodeKey } from '@building-in-one/bio-struct-analysis'
+
+import { materialOf, rectFrameSection } from './struct-v8.ts'
 import type {
   DocumentLoadCase,
-  DocumentMember,
+  CoordinateMemberV8,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   NodalLoad,
   Point3,
-  ProjectDocument,
-  FrameSectionDef,
+  DocumentV8CoordinateSource,
+  FrameSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -233,11 +235,14 @@ function cleanCoordinate(value: number): number {
 }
 
 /** 材料 / 截面：基准模型固定 C30 + 柱 500×500 + 梁 300×600。 */
-const CONCRETE_C30: Omit<MaterialDef, 'id'> = {
+const CONCRETE_C30 = materialOf({
+  id: 'mat-1',
   name: 'C30',
   kind: 'concrete',
+  grade: 'C30',
   E: 3.0e10,
-}
+  density: 2500,
+})
 
 /** 楼面恒载集度（kN/m²）——只用于给基准模型一个自洽工况，不追求设计取值。 */
 const FLOOR_LOAD_KPA = 5
@@ -248,7 +253,7 @@ const FLOOR_LOAD_KPA = 5
  * 每次调用新建 guid，不复用同一份对象：同一进程里多次生成（端点 + 测试）
  * 若共享文档，改动一处会污染另一处的"输入"。
  */
-export function buildBenchDocument(options: BenchModelOptions): ProjectDocument {
+export function buildBenchDocument(options: BenchModelOptions): DocumentV8CoordinateSource {
   const resolved = resolveBenchOptions(options)
   const formula = benchMemberFormula(resolved)
   const { baysX, baysY, stories, spanX, spanY, storyHeight, secondaryPerBay } = resolved
@@ -264,21 +269,21 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
   const zs: number[] = []
   for (let k = 0; k <= stories; k += 1) zs.push(cleanCoordinate(k * storyHeight))
 
-  const columnSectionId = formula.totalMembers + 1
-  const beamSectionId = formula.totalMembers + 2
-  const materialId = formula.totalMembers + 3
-  const nextIdAfterMembers = materialId + 1
+  // v8 的截面 / 材料是字符串 id，不参与文档的数字 id 水位线。
+  const columnSectionId = 'sec-1'
+  const beamSectionId = 'sec-2'
+  const materialId = CONCRETE_C30.id
+  const nextIdAfterMembers = formula.totalMembers + 1
 
-  const members: DocumentMember[] = []
+  const members: CoordinateMemberV8[] = []
   let nextMemberId = 1
-  const push = (role: 'vertical' | 'horizontal', name: string, sectionId: number, from: Point3, to: Point3): void => {
+  const push = (role: 'vertical' | 'horizontal', name: string, sectionId: string, from: Point3, to: Point3): void => {
     // 通用层只有几何维度（ADR-0028）：柱 / 梁是性能夹具的内部角色，只用于命名与统计。
     members.push({
       id: nextMemberId,
       kind: 'frame',
       name,
       sectionId,
-      materialId,
       points: [from, to],
     })
     nextMemberId += 1
@@ -358,11 +363,11 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     )
   }
 
-  const frameSections: FrameSectionDef[] = [
-    { id: columnSectionId, name: '柱 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } },
-    { id: beamSectionId, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+  const frameSections: FrameSection[] = [
+    rectFrameSection(columnSectionId, '柱 500×500', materialId, 0.5, 0.5),
+    rectFrameSection(beamSectionId, '梁 300×600', materialId, 0.3, 0.6),
   ]
-  const materials: MaterialDef[] = [{ id: materialId, ...CONCRETE_C30 }]
+  const materials: StructMaterial[] = [CONCRETE_C30]
 
   // 一层柱脚固定：每根柱 i 端（z=0）一个。支座按 member-end 锚定，
   // 派生时落到共享结点；不直接给结点编号（那是 IR 的概念，不属于文档）。
@@ -408,7 +413,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
   ]
 
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: `基准框架 ${baysX}×${baysY}×${stories}`,
     units: 'SI',
@@ -419,6 +424,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     members,
     frameSections,
     surfaceSections: [],
+    solidSections: [],
     materials,
     groups: [],
     supports,
@@ -446,7 +452,7 @@ export interface BenchNodeTable {
  * 基准报出的结点数必须与工作台派生出的结点数是同一个口径，否则"基准通过、
  * 真模型打不开"这类问题会被数字掩盖。
  */
-export function collectBenchNodes(document: ProjectDocument): BenchNodeTable {
+export function collectBenchNodes(document: DocumentV8CoordinateSource): BenchNodeTable {
   const coords: Point3[] = []
   const indexByKey = new Map<string, number>()
   // 快速路径：与 `nodeKey` 等价的三层整数映射。
@@ -458,7 +464,7 @@ export function collectBenchNodes(document: ProjectDocument): BenchNodeTable {
   const byX = new Map<number, Map<number, Map<number, number>>>()
   const quantize = (value: number): number => Math.round(value / NODE_SNAP_TOLERANCE)
   for (const member of document.members) {
-    for (const point of member.points) {
+    for (const point of member.points ?? []) {
       if (!isFinitePoint(point)) continue
       const qx = quantize(point[0])
       const qy = quantize(point[1])
@@ -546,7 +552,7 @@ export interface BenchStats {
  * 从几何反推跨数 / 次梁数会得到一份"看起来对、其实猜的"统计。
  */
 export function benchStats(
-  document: ProjectDocument,
+  document: DocumentV8CoordinateSource,
   preset: BenchPresetId,
   options: ResolvedBenchOptions,
 ): BenchStats {
@@ -563,7 +569,7 @@ export function benchStats(
     else if (name.startsWith('BS')) secondaryBeams += 1
     else primaryBeams += 1
   }
-  const loads = document.patterns.reduce((sum, pattern) => sum + pattern.loads.length, 0)
+  const loads = (document.patterns ?? []).reduce((sum, pattern) => sum + pattern.loads.length, 0)
   const levels = [...new Set(nodes.coords.map((point) => point[2]))].sort((a, b) => a - b)
   return {
     preset,
@@ -578,8 +584,8 @@ export function benchStats(
     nodes: nodes.coords.length,
     formula: benchMemberFormula(options),
     levels,
-    supports: document.supports.length,
-    patterns: document.patterns.length,
+    supports: (document.supports ?? []).length,
+    patterns: (document.patterns ?? []).length,
     loadCases: document.loadCases.length,
     loads,
     bbox: bboxOf(nodes.coords),
@@ -635,7 +641,7 @@ export interface BenchGeometry {
  * 两个顶点是 `2i` / `2i+1`。这样 bench 页的 `LineSegments` 与产品线框是
  * 同一套上传方式，度量到的 draw call / 顶点数与产品方案可比。
  */
-export function buildBenchGeometry(document: ProjectDocument): BenchGeometry {
+export function buildBenchGeometry(document: DocumentV8CoordinateSource): BenchGeometry {
   const table = collectBenchNodes(document)
   const memberCount = document.members.length
   const nodeCount = table.coords.length
@@ -645,8 +651,9 @@ export function buildBenchGeometry(document: ProjectDocument): BenchGeometry {
   const memberIds = new Uint32Array(memberCount)
   let writer = 0
   for (const member of document.members) {
-    const from = member.points[0]
-    const to = member.points[1]
+    const points = member.points ?? []
+    const from = points[0]
+    const to = points[1]
     if (!isFinitePoint(from) || !isFinitePoint(to)) {
       writer += 1
       continue

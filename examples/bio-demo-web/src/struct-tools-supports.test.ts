@@ -28,9 +28,9 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
@@ -41,6 +41,7 @@ import {
   rigidLinksRequest,
 } from './struct-edit.ts'
 import { structEditTools } from './struct-tools-edit.ts'
+import { v8Document } from './test-support.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -48,8 +49,8 @@ const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 /** 两根梁（共享 6 个节点中的两个）+ 空支座/连接；可直接派生。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return v8Document(baseDocumentV6())
 }
 
 function baseDocumentV6(): ProjectDocument {
@@ -108,7 +109,7 @@ interface Harness {
   readonly tools: readonly ToolDescriptor[]
 }
 
-function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
+function createHarness(document: ProjectDocumentV8 = baseDocument()): Harness {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
@@ -118,7 +119,7 @@ function createHarness(document: ProjectDocumentV7 = baseDocument()): Harness {
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(documentV7FromV6Shape(document).document, { mode: 'editable' })
+  workbench.open(v8Document(document), { mode: 'editable' })
   const session = new DocumentSession()
   return {
     workbench,
@@ -152,11 +153,11 @@ async function call(
   return { ok: true, value: outcome.value as Record<string, unknown> }
 }
 
-function documentOf(harness: Harness): ProjectDocumentV7 {
+function documentOf(harness: Harness): ProjectDocumentV8 {
   return harness.workbench.document()
 }
 
-function isolatedJointCoords(document: ProjectDocumentV7) {
+function isolatedJointCoords(document: ProjectDocumentV8) {
   const referenced = new Set<number>()
   for (const member of document.members) for (const id of member.joints) referenced.add(id)
   for (const group of document.groups) for (const id of group.jointIds ?? []) referenced.add(id)
@@ -164,7 +165,7 @@ function isolatedJointCoords(document: ProjectDocumentV7) {
   return isolated.length === 0 ? undefined : isolated.map((joint) => joint.coords)
 }
 
-function linksOf(document: ProjectDocumentV7) {
+function linksOf(document: ProjectDocumentV8) {
   return document.members.filter((member) => member.kind === 'link')
 }
 

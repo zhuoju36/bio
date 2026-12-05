@@ -19,7 +19,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { CheckResult, CheckSpec, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { CheckResult, CheckSpec, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   StructAnalysisService,
@@ -85,7 +85,7 @@ export function createTestWorkbench(
 }
 
 /** 门式刚架的演示文档：快照/渲染用例的输入（不需要求解器）。 */
-export function portalFrameDocument(): ProjectDocumentV7 {
+export function portalFrameDocument(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
 }
 

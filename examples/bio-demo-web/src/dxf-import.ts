@@ -43,12 +43,12 @@ import type {
   DocumentIssue,
   Joint,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
 import { DxfRulesError, planDxfImport } from '@building-in-one/bio-struct-from-draft'
 import type { DxfImportPlan, DxfImportRules } from '@building-in-one/bio-struct-from-draft'
-import type { MemberV7Definition, StructModelStore } from '@building-in-one/bio-struct-model'
+import type { MemberV8Definition, StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { resolveDxfModule } from './dxf-module.ts'
 
@@ -67,7 +67,7 @@ export const MAX_DXF_BYTES = 20 * 1024 * 1024
  * DXF 导入基于一份"看起来是当前文档、实际被改写过"的数据做候选判定。
  * 运行时仍检查格式版本：插件版本错配时宁可显式拒绝，也不把旧形状当 v7 用。
  */
-function currentV7Document(service: DxfImportService): ProjectDocumentV7 {
+function currentV7Document(service: DxfImportService): ProjectDocumentV8 {
   const document: unknown = service.document()
   if (
     document === null ||
@@ -79,13 +79,13 @@ function currentV7Document(service: DxfImportService): ProjectDocumentV7 {
         'v4 / v5 / v6 文件已不再支持读取（ADR-0056），请把文档重建 / 导出为 v7 后再导入。',
     )
   }
-  return document as ProjectDocumentV7
+  return document as ProjectDocumentV8
 }
 
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface DxfImportService {
   /** 当前文档（深副本，**v7**）。旧格式已不再支持读取。 */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
 }
@@ -248,7 +248,7 @@ export interface DxfImportRequestOptions {
    * 撤销会连同那次并发编辑一起回退。这个回调在 `edit()` 之前同步调用，
    * 与写入之间没有 await。
    */
-  readonly onWillWrite?: (previous: ProjectDocumentV7) => void
+  readonly onWillWrite?: (previous: ProjectDocumentV8) => void
 }
 
 /* ───────────────────────────── 内核解析 ───────────────────────────── */
@@ -466,7 +466,7 @@ export interface DxfJointStats {
  */
 export function jointStatsOfPlan(
   plan: DxfImportPlan,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ): DxfJointStats {
   const existing = new Set(document.joints.map((joint) => nodeKey(joint.coords)))
   const specs = plannedSpecs(plan)
@@ -526,7 +526,7 @@ export function reportOfPlan(plan: DxfImportPlan, jointStats: DxfJointStats): Dx
 /** 计划 → 文档定义（不加 id；id 由 `allocateEntityId` 统一分配）。 */
 /** 一条计划成员：属性 + 几何坐标（joint id 在候选 / 写入时分别解析）。 */
 interface PlannedMemberV7 {
-  readonly base: Omit<MemberV7Definition, 'joints'>
+  readonly base: Omit<MemberV8Definition, 'joints'>
   readonly points: readonly Point3[]
 }
 
@@ -546,8 +546,10 @@ function plannedSpecs(plan: DxfImportPlan): {
       base: {
         kind: 'frame' as const,
         name: frame.name,
-        ...(frame.sectionId === undefined ? {} : { sectionId: frame.sectionId }),
-        ...(frame.materialId === undefined ? {} : { materialId: frame.materialId }),
+        // 截面 / 材料引用暂时不从 DXF 层规则带入：plan-dxf 仍只收数字 id
+        // （v6 口径），而 v8 的 sectionId 是字符串。几何照常导入，引用留给
+        // 用户在属性面板指定——不把数字 id 硬塞进 v8 文档。
+
       },
       points: [asPoint(frame.points[0]), asPoint(frame.points[1])],
     })),
@@ -557,8 +559,7 @@ function plannedSpecs(plan: DxfImportPlan): {
         base: {
           kind: 'surface' as const,
           name: face.name,
-          ...(face.sectionId === undefined ? {} : { sectionId: face.sectionId }),
-          ...(face.materialId === undefined ? {} : { materialId: face.materialId }),
+
         },
         points: corners,
       }
@@ -582,7 +583,7 @@ function plannedSpecs(plan: DxfImportPlan): {
 }
 
 /** 在给定 v7 文档上按坐标复用 / 新建 joint，并返回解析器与完整 joint 表。 */
-function jointResolverV7(document: ProjectDocumentV7): {
+function jointResolverV7(document: ProjectDocumentV8): {
   readonly resolve: (point: Point3) => number
   readonly joints: readonly Joint[]
   /** 水位线要**调用时**读：解析过程会继续推高它，提前取值会拿到旧号。 */
@@ -612,7 +613,7 @@ function jointResolverV7(document: ProjectDocumentV7): {
 function definitionsV7(
   specs: readonly PlannedMemberV7[],
   resolve: (point: Point3) => number,
-): MemberV7Definition[] {
+): MemberV8Definition[] {
   return specs.map((spec) => ({ ...spec.base, joints: spec.points.map(resolve) }))
 }
 
@@ -623,12 +624,12 @@ function definitionsV7(
  * joint id 只在候选与写入各解析一次（写入时 `addJoints` 会复用已有节点）。
  */
 function candidateDocument(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   plan: DxfImportPlan,
 ):
   | {
       readonly ok: true
-      readonly document: ProjectDocumentV7
+      readonly document: ProjectDocumentV8
       readonly memberIds: readonly number[]
       readonly linkIds: readonly number[]
       readonly faceIds: readonly number[]
@@ -640,7 +641,7 @@ function candidateDocument(
   try {
     const specs = plannedSpecs(plan)
     const resolver = jointResolverV7(document)
-    let cursor: Pick<ProjectDocumentV7, 'nextId'> = { nextId: document.nextId }
+    let cursor: Pick<ProjectDocumentV8, 'nextId'> = { nextId: document.nextId }
     const members = [...document.members]
     for (const definition of definitionsV7(specs.frames, resolver.resolve)) {
       const allocation = allocateEntityId(cursor)
@@ -780,11 +781,32 @@ export async function dxfImportRequest(
     )
   }
 
+  // 截面 / 材料的层规则暂时剥掉（理由见 plannedSpecs）：plan-dxf 仍按
+  // v6 的数字 id 取引用，v8 的字符串 id 传进去会被判非法。
+  const droppedDefinitionRules: string[] = []
+  const sanitizedLayers: Record<string, unknown> = {}
+  if (isRecord(rules['layers'])) {
+    for (const [layerName, layerRule] of Object.entries(rules['layers'])) {
+      if (!isRecord(layerRule)) {
+        sanitizedLayers[layerName] = layerRule
+        continue
+      }
+      const copy = { ...layerRule }
+      if (copy['sectionId'] !== undefined || copy['materialId'] !== undefined) {
+        droppedDefinitionRules.push(layerName)
+        delete copy['sectionId']
+        delete copy['materialId']
+      }
+      sanitizedLayers[layerName] = copy
+    }
+  }
+  const sanitizedRules: unknown = isRecord(rules) ? { ...rules, layers: sanitizedLayers } : rules
+
   let plan: DxfImportPlan
   try {
     // `rules` 来自请求体，运行时不可信：`planDxfImport` 内部逐字段校验并抛
     // `DxfRulesError`（这里断言成契约类型只是为了调用签名，安全性由那次校验保证）。
-    plan = planDxfImport(drawing, rules as unknown as DxfImportRules)
+    plan = planDxfImport(drawing, sanitizedRules as unknown as DxfImportRules)
   } catch (error) {
     if (error instanceof DxfRulesError) {
       return failureResponse(422, error.code, error.message, error.field)
@@ -796,12 +818,24 @@ export async function dxfImportRequest(
       'rules',
     )
   }
+  if (droppedDefinitionRules.length > 0) {
+    plan = {
+      ...plan,
+      notes: [
+        ...plan.notes,
+        `图层 ${droppedDefinitionRules.map((name) => JSON.stringify(name)).join('、')} 指定了截面 / 材料引用；` +
+          '当前的 DXF 导入器（bio-struct-from-draft）仍按 v6 的数字 id 取引用，' +
+          'v8 的字符串 sectionId 传不进去。本次只导入几何与图层，构件截面请在属性面板指定' +
+          '（导入器迁移到 v8 后恢复自动指定）。',
+      ],
+    }
+  }
 
   // 上面的 `await opener.open()` 期间别的请求可能改了文档：候选文档与写入都
   // 必须基于**最新**快照。这里重新读一次，之后到 `edit()` 之间没有 await，
   // 候选校验的结论与真正写入的是同一份文档。预览也要这份快照——报告里的
   // `joints / created / mergedPoints` 必须与 apply 时真正写入的一致。
-  let fresh: ProjectDocumentV7
+  let fresh: ProjectDocumentV8
   try {
     fresh = currentV7Document(service)
   } catch (error) {
@@ -913,13 +947,13 @@ export async function dxfImportRequest(
             return id
           }
           if (specs.frames.length > 0) {
-            tx.addMembersV7(definitionsV7(specs.frames, resolve), { refresh: false })
+            tx.addMembersV8(definitionsV7(specs.frames, resolve), { refresh: false })
           }
           if (specs.faces.length > 0) {
-            tx.addMembersV7(definitionsV7(specs.faces, resolve), { refresh: false })
+            tx.addMembersV8(definitionsV7(specs.faces, resolve), { refresh: false })
           }
           if (specs.links.length > 0) {
-            tx.addMembersV7(definitionsV7(specs.links, resolve), { refresh: false })
+            tx.addMembersV8(definitionsV7(specs.links, resolve), { refresh: false })
           }
         },
       )
@@ -934,7 +968,7 @@ export async function dxfImportRequest(
     )
   }
 
-  let after: ProjectDocumentV7
+  let after: ProjectDocumentV8
   try {
     after = currentV7Document(service)
   } catch (error) {

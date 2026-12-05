@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace } from './model.ts'
@@ -23,11 +23,11 @@ import { definitionsSnapshot, timeFunctionDefinitionRequest } from './definition
 import type { DefinitionService } from './definitions.ts'
 import { describeOperation } from './struct-history.ts'
 
-function createHarness(document: ProjectDocumentV7 = buildWorkspace('portal-frame').document) {
+function createHarness(document: ProjectDocumentV8 = buildWorkspace('portal-frame').document) {
   const store = StructModelStore.from(document)
   const service: DefinitionService = {
     // 定义端点仍按 v6 形状读文档（只读兼容投影）。
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },

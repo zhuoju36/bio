@@ -21,15 +21,12 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  createBuiltinSectionShapeRegistry,
-  documentV7FromV6Shape,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  ComputedSection,
   DocumentLink,
   DocumentMember,
-  DocumentMemberV7,
+  DocumentMemberV8,
   DocumentRigidLink,
   FrameSectionDef,
   Group,
@@ -37,7 +34,8 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
+  SectionPart,
   Support,
   SurfaceSectionDef,
 } from '@building-in-one/bio-struct-analysis'
@@ -51,6 +49,8 @@ import {
 import type { S2kExportRequestOptions, S2kExportSuccessBody } from './s2k-export.ts'
 import { field, parseS2k, planS2kImport, s2kTableOf } from './s2k-import.ts'
 import type { S2kRow } from './s2k-import.ts'
+import { v8Document } from './test-support.ts'
+import { frameSectionDerived, sectionMaterialName } from './struct-v8.ts'
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
 
@@ -403,11 +403,11 @@ function makeDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
  * 同一份夹具的 **v7** 形状。
  *
  * 导出只接受 v7（joints 一等实体）；夹具仍按坐标写（可读性），经
- * `documentV7FromV6Shape` 落成 v7——这与导出器内部"先投影 v6 再合并坐标"
+ * `documentV8FromCoordinates` 落成 v7——这与导出器内部"先投影 v6 再合并坐标"
  * 是两件事：构造只发生在测试夹具边界，导出读到的就是真实的 joints 表。
  */
-function makeDocumentV7(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(makeDocument(overrides)).document
+function makeDocumentV7(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+  return v8Document(makeDocument(overrides))
 }
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */
@@ -452,20 +452,12 @@ function assertPoint(actual: readonly number[] | undefined, expected: readonly n
   }
 }
 
-const shapeRegistry = createBuiltinSectionShapeRegistry()
-
-function computedOf(shape: FrameSectionDef['shape'], params: Readonly<Record<string, number>>): ComputedSection {
-  const spec = shapeRegistry.get(shape)
-  assert.ok(spec !== undefined, `形状 ${shape} 未注册`)
-  return spec.compute(params)
-}
-
-function memberById(document: ProjectDocumentV7, id: number): DocumentMemberV7 | undefined {
+function memberById(document: ProjectDocumentV8, id: number): DocumentMemberV8 | undefined {
   return document.members.find((member) => member.id === id)
 }
 
 /** 构件的控制点坐标（v7：按 `member.joints` 从 joints 表解析）。 */
-function memberPointsOf(document: ProjectDocumentV7, memberId: number): readonly Point3[] {
+function memberPointsOf(document: ProjectDocumentV8, memberId: number): readonly Point3[] {
   const member = memberById(document, memberId)
   if (member === undefined) return []
   const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
@@ -480,7 +472,7 @@ function memberPointsOf(document: ProjectDocumentV7, memberId: number): readonly
 
 /** 结点荷载的锚点坐标（v7 直接给 joint id）。 */
 function nodalPointOf(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   load: { readonly joint: number },
 ): Point3 | undefined {
   return document.joints.find((joint) => joint.id === load.joint)?.coords
@@ -1149,9 +1141,11 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
     const importedSection = imported.frameSections.find((section) => section.id === reimported.sectionId)
     const originalSection = document.frameSections.find((section) => section.id === original.sectionId)
     assert.equal(importedSection?.name, originalSection?.name, `Frame ${id} 截面引用`)
-    const importedMaterial = imported.materials.find((material) => material.id === reimported.materialId)
-    const originalMaterial = document.materials.find((material) => material.id === original.materialId)
-    assert.equal(importedMaterial?.name, originalMaterial?.name, `Frame ${id} 材料引用`)
+    assert.equal(
+      sectionMaterialName(importedSection, imported.materials),
+      sectionMaterialName(originalSection, document.materials),
+      `Frame ${id} 材料引用`,
+    )
   }
   const area = imported.members.find((member) => member.name === 'Area 1011')
   const areaOriginal = memberById(document, 1011)
@@ -1162,50 +1156,55 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
     assertPoint(areaPoints[index], areaOriginalPoints[index] ?? [], `Area 1011 角点 ${index}`)
   }
 
-  // 材料：E / ν / 密度 / αT（相对 1e-6）。
+  // 材料：v8 口径（E kPa / density kN/m³ / alpha），相对 1e-6。
   for (const original of document.materials) {
     const reimported = imported.materials.find((material) => material.name === original.name)
     assert.ok(reimported !== undefined, `缺少材料 ${original.name}`)
-    assertRel(reimported.E, original.E, `${original.name} E`)
-    if (original.nu !== undefined) assertRel(reimported.nu, original.nu, `${original.name} ν`, 1e-9)
-    if (original.density !== undefined) assertRel(reimported.density, original.density, `${original.name} 密度`)
-    if (original.alphaT !== undefined) assertRel(reimported.alphaT, original.alphaT, `${original.name} αT`)
+    assertRel(reimported.elastic.E, original.elastic.E, `${original.name} E`)
+    assertRel(reimported.elastic.nu, original.elastic.nu, `${original.name} ν`, 1e-9)
+    assertRel(reimported.elastic.density, original.elastic.density, `${original.name} 密度`)
+    if (original.elastic.alpha !== undefined) {
+      assertRel(reimported.elastic.alpha, original.elastic.alpha, `${original.name} α`)
+    }
   }
 
-  // 截面：原生形状参数保真；SD 回退形状降级为 circle 但特性保真。
-  const nativeShapes: Readonly<Record<number, string>> = {
-    10: 'ring',
-    11: 'box',
-    12: 'rect',
-    13: 'circle',
-    14: 'h',
+  // 截面：native part 几何逐字段保真；SD 回退形状降级为等效圆，但**面积**保真
+  // （v8 不持久化显式 A/J/I，SD 行的特性由导入的 part 现算，所以只承诺面积）。
+  const nativeShapes: Readonly<Record<string, string>> = {
+    'sec-10': 'circle-tube',
+    'sec-11': 'box',
+    'sec-12': 'rect',
+    'sec-13': 'circle',
+    'sec-14': 'I',
+  }
+  const stripPart = (part: SectionPart): Record<string, unknown> => {
+    const copy = { ...part } as Record<string, unknown>
+    delete copy['id']
+    delete copy['materialId']
+    return copy
   }
   for (const original of document.frameSections) {
     const reimported = imported.frameSections.find((section) => section.name === original.name)
     assert.ok(reimported !== undefined, `缺少截面 ${original.name}`)
-    const expected = computedOf(original.shape, original.params)
-    assert.equal(reimported.shape, nativeShapes[original.id] ?? 'circle', `${original.name} 形状`)
+    const originalPart = original.parts[0]
+    const importedPart = reimported.parts[0]
+    assert.ok(originalPart !== undefined && importedPart !== undefined, `${original.name} 缺 part`)
+    const expectedShape = nativeShapes[original.id] ?? 'circle'
+    assert.equal(importedPart.shape, expectedShape, `${original.name} 形状`)
     if (nativeShapes[original.id] !== undefined) {
-      for (const [key, value] of Object.entries(original.params)) {
-        assertRel(reimported.params[key], value, `${original.name}.${key}`)
-      }
+      assert.deepEqual(stripPart(importedPart), stripPart(originalPart), `${original.name} 几何保真`)
+    } else {
+      const originalArea = frameSectionDerived(original, document.materials).A
+      const importedArea = frameSectionDerived(reimported, imported.materials).A
+      assertRel(importedArea, originalArea, `${original.name} 面积（SD 回退）`, 1e-6)
     }
-    const properties = reimported.properties
-    assert.ok(properties !== undefined, `${original.name} 应带显式特性`)
-    assertRel(properties.A, expected.A, `${original.name} A`)
-    assertRel(properties.J, expected.J, `${original.name} J`)
-    assertRel(properties.Iu, expected.Iu, `${original.name} Iu`)
-    assertRel(properties.Iv, expected.Iv, `${original.name} Iv`)
-    if (expected.Wu !== undefined) assertRel(properties.Wu, expected.Wu, `${original.name} Wu`)
-    if (expected.WplU !== undefined) assertRel(properties.WplU, expected.WplU, `${original.name} WplU`)
-    if (expected.Asu !== undefined) assertRel(properties.Asu, expected.Asu, `${original.name} Asu`)
   }
   const slab = imported.surfaceSections.find((section) => section.name === 'SLAB')
   assert.ok(slab !== undefined)
-  assertRel(slab.params['thickness'], 0.12, '面厚度')
+  assertRel(slab.thickness, 0.12, '面厚度')
 
   // 支座：v7 直接锚 joint，按结点坐标 + 掩码比较（joint id 也可能原样保真）。
-  const supportsOf = (doc: ProjectDocumentV7) =>
+  const supportsOf = (doc: ProjectDocumentV8) =>
     doc.joints
       .filter((joint) => joint.support !== undefined)
       .map((joint) => ({
@@ -1304,17 +1303,17 @@ test('round-trip（mm）：坐标 / 材料 / 截面 / 荷载与 m 单位导出�
   }
   const q355 = millimetres.imported.materials.find((material) => material.name === 'Q355')
   assert.ok(q355 !== undefined)
-  assertRel(q355.E, 2.06e11, 'mm 导出重导入 E')
-  assertRel(q355.density, 7850, 'mm 导出重导入密度')
+  assertRel(q355.elastic.E, 2.06e8, 'mm 导出重导入 E（kPa）')
+  assertRel(q355.elastic.density, (7850 * 9.80665) / 1000, 'mm 导出重导入密度（kN/m³）')
   const rect = millimetres.imported.frameSections.find((section) => section.name === 'R-RECT')
   assert.ok(rect !== undefined)
-  assertRel(rect.properties?.A, 0.15, 'mm 导出重导入矩形面积')
+  assertRel(frameSectionDerived(rect, millimetres.imported.materials).A, 0.15, 'mm 导出重导入矩形面积')
 })
 
 /* ───────────────────── gravity 往返（P286） ───────────────────── */
 
 /** 只有 gravity 荷载的最小文档：水平 / 竖杆 / 斜杆线荷载 + 水平板 / 竖墙面荷载。 */
-function gravityDocument(): ProjectDocumentV7 {
+function gravityDocument(): ProjectDocumentV8 {
   return makeDocumentV7({
     members: [
       { id: 2001, kind: 'frame', points: [[0, 0, 0], [6, 0, 0]], sectionId: 10, materialId: 1 },
@@ -1429,7 +1428,7 @@ interface ExportFilter {
 }
 
 /** 构件在聚合键里的稳定身份：用控制点坐标而不是 id（导入会重新发构件 id）。 */
-function memberKeyOf(document: ProjectDocumentV7, memberId: number): string {
+function memberKeyOf(document: ProjectDocumentV8, memberId: number): string {
   const points = memberPointsOf(document, memberId)
   if (points.length === 0) return `#${memberId}`
   return points.map((point) => nodeKey(point)).join('~')
@@ -1443,7 +1442,7 @@ function memberKeyOf(document: ProjectDocumentV7, memberId: number): string {
  * **两者都回到 `gravity`**——物理荷载相同，方向名以 gravity 为准。
  */
 function lineAggregates(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   filter?: ExportFilter,
 ): Map<string, LineAggregate> {
   const map = new Map<string, LineAggregate>()
@@ -1475,7 +1474,7 @@ type NodalComponents = Record<'fx' | 'fy' | 'fz' | 'mx' | 'my' | 'mz', number>
 
 /** 结点力按 `pattern + 物理结点` 求和（导入器把锚点规范到最小构件 id / i 端）。 */
 function nodalAggregates(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   filter?: ExportFilter,
 ): Map<string, NodalComponents> {
   const map = new Map<string, NodalComponents>()
@@ -1507,7 +1506,7 @@ function nodalAggregates(
  * 所以统一按 `gravity` 的符号口径（向下为正）聚合；`local-z` 单独保留。
  */
 function surfaceAggregates(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   filter?: ExportFilter,
 ): Map<string, number> {
   const map = new Map<string, number>()

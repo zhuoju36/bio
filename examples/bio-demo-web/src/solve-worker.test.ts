@@ -22,7 +22,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { StructModelStore } from '@building-in-one/bio-struct-model'
-import type { GroupV7, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { GroupV7, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { CheckRegistry, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
@@ -49,7 +49,7 @@ import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
 const KERNEL = FEMRS_PATH
 
 /** 主线程路径：与 `/api/solve` 改造前完全同一条实现（`solveRequest`）。 */
-async function mainThreadResponse(document: ProjectDocument | ProjectDocumentV7) {
+async function mainThreadResponse(document: ProjectDocument | ProjectDocumentV8) {
   const service = await createSolveService({ modulePath: KERNEL! })
   return {
     service,
@@ -59,7 +59,7 @@ async function mainThreadResponse(document: ProjectDocument | ProjectDocumentV7)
 }
 
 /** worker 路径：prepare → 主线程 open → worker 求解 → solveResponseOf。 */
-async function workerResponse(document: ProjectDocument | ProjectDocumentV7): Promise<{
+async function workerResponse(document: ProjectDocument | ProjectDocumentV8): Promise<{
   readonly response: ReturnType<typeof solveResponseOf> | undefined
   readonly run: AnalysisRun | undefined
   readonly registry: SolveWorkerRegistry
@@ -95,7 +95,7 @@ async function workerResponse(document: ProjectDocument | ProjectDocumentV7): Pr
  *
  * 这条工况同时压到三种单元，足以证明"求解在哪个线程里跑"不改变数值。
  */
-function mixedDocument(): ProjectDocumentV7 {
+function mixedDocument(): ProjectDocumentV8 {
   const cube: readonly (readonly [number, number, number])[] = [
     [0, 0, 0],
     [1, 0, 0],
@@ -167,11 +167,11 @@ function mixedDocument(): ProjectDocumentV7 {
     ],
     loadCombinations: [],
   }
-  return new StructModelStore(model).documentV7()
+  return new StructModelStore(model).documentV8()
 }
 
 /** 含楼层分组的门式刚架：证明 worker 也认识 `storey`（特化一致）。 */
-function multistoryDocument(): ProjectDocumentV7 {
+function multistoryDocument(): ProjectDocumentV8 {
   const base = buildWorkspace('portal-frame').document
   const group: GroupV7 = {
     id: 100,

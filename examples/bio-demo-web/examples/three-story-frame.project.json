@@ -1,5 +1,5 @@
 {
-  "formatVersion": 7,
+  "formatVersion": 8,
   "guid": "1ydcPvT2L0tfHBu7$1_Ghd",
   "name": "三层框架示例",
   "units": "SI",
@@ -8,42 +8,68 @@
   "codes": [],
   "frameSections": [
     {
+      "id": "sec-1",
       "name": "竖向框架 500×500",
-      "shape": "rect",
-      "params": {
-        "b": 0.5,
-        "h": 0.5
-      },
-      "id": 1
+      "family": "frame",
+      "kind": "uniform",
+      "parts": [
+        {
+          "id": "part-1",
+          "role": "concrete",
+          "materialId": "mat-3",
+          "shape": "rect",
+          "width": 0.5,
+          "height": 0.5
+        }
+      ]
     },
     {
+      "id": "sec-2",
       "name": "水平框架 300×600",
-      "shape": "rect",
-      "params": {
-        "b": 0.3,
-        "h": 0.6
-      },
-      "id": 2
+      "family": "frame",
+      "kind": "uniform",
+      "parts": [
+        {
+          "id": "part-1",
+          "role": "concrete",
+          "materialId": "mat-3",
+          "shape": "rect",
+          "width": 0.3,
+          "height": 0.6
+        }
+      ]
     }
   ],
   "surfaceSections": [
     {
+      "id": "sec-4",
       "name": "面 120",
-      "params": {
-        "thickness": 0.12
-      },
-      "id": 4
+      "family": "surface",
+      "kind": "uniform",
+      "parts": [
+        {
+          "id": "part-1",
+          "role": "concrete",
+          "materialId": "mat-3",
+          "shape": "rect",
+          "width": 0.12,
+          "height": 0.12
+        }
+      ],
+      "thickness": 0.12
     }
   ],
   "materials": [
     {
+      "id": "mat-3",
       "name": "C30",
       "kind": "concrete",
-      "E": 30000000000,
-      "nu": 0.2,
-      "density": 2500,
-      "alphaT": 0.00001,
-      "id": 3
+      "elastic": {
+        "E": 30000000,
+        "nu": 0.2,
+        "density": 24.516625,
+        "alpha": 0.00001
+      }
     }
   ],
   "loadCases": [
@@ -542,8 +568,7 @@
   "members": [
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -555,8 +580,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -568,8 +592,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -581,8 +604,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -594,8 +616,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -607,8 +628,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -620,8 +640,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -633,8 +652,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -646,8 +664,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         90
       ],
@@ -659,8 +676,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -672,8 +688,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -685,8 +700,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -698,8 +712,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -711,8 +724,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -724,8 +736,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -737,8 +748,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -750,8 +760,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -763,8 +772,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         91
       ],
@@ -776,8 +784,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -789,8 +796,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -802,8 +808,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -815,8 +820,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -828,8 +832,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -841,8 +844,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -854,8 +856,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -867,8 +868,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -880,8 +880,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "groupIds": [
         92
       ],
@@ -893,8 +892,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -906,8 +904,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -919,8 +916,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -932,8 +928,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -945,8 +940,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -958,8 +952,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -971,8 +964,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -984,8 +976,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -997,8 +988,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1010,8 +1000,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1023,8 +1012,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1036,8 +1024,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1049,8 +1036,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1062,8 +1048,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1075,8 +1060,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1088,8 +1072,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1101,8 +1084,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1114,8 +1096,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1127,8 +1108,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -1140,8 +1120,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -1153,8 +1132,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -1166,8 +1144,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -1179,8 +1156,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -1192,8 +1168,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         90
       ],
@@ -1205,8 +1180,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1218,8 +1192,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1231,8 +1204,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1244,8 +1216,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1257,8 +1228,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1270,8 +1240,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         91
       ],
@@ -1283,8 +1252,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1296,8 +1264,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1309,8 +1276,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1322,8 +1288,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1335,8 +1300,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1348,8 +1312,7 @@
     },
     {
       "kind": "frame",
-      "sectionId": 2,
-      "materialId": 3,
+      "sectionId": "sec-2",
       "groupIds": [
         92
       ],
@@ -1361,8 +1324,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 68,
       "joints": [
         2,
@@ -1373,8 +1335,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 69,
       "joints": [
         4,
@@ -1385,8 +1346,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 70,
       "joints": [
         8,
@@ -1397,8 +1357,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 71,
       "joints": [
         10,
@@ -1409,8 +1368,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 72,
       "joints": [
         19,
@@ -1421,8 +1379,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 73,
       "joints": [
         20,
@@ -1433,8 +1390,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 74,
       "joints": [
         22,
@@ -1445,8 +1401,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 75,
       "joints": [
         23,
@@ -1457,8 +1412,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 76,
       "joints": [
         28,
@@ -1469,8 +1423,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 77,
       "joints": [
         29,
@@ -1481,8 +1434,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 78,
       "joints": [
         31,
@@ -1493,8 +1445,7 @@
     },
     {
       "kind": "surface",
-      "sectionId": 4,
-      "materialId": 3,
+      "sectionId": "sec-4",
       "id": 79,
       "joints": [
         32,
@@ -2536,5 +2487,6 @@
       "unit": "m/s²",
       "interpolation": "linear"
     }
-  ]
+  ],
+  "solidSections": []
 }

@@ -43,7 +43,7 @@
 
 import { createDraftNodeBackend } from '@building-in-one/bio-draft'
 import type { DraftBackend } from '@building-in-one/bio-draft'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { documentToDraftJson, toDraftWriteJson } from '@building-in-one/bio-struct-from-draft'
 import type {
   DxfExportBBox,
@@ -65,7 +65,7 @@ export const DXF_EXPORT_ENDPOINT = '/api/struct/export-dxf'
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 的 v7 出口与测试替身都满足）。 */
 export interface DxfExportService {
   /** 当前 **v7 文档**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
 }
 
 /** 内核可用时的写出入口。 */
@@ -358,7 +358,7 @@ export async function dxfExportRequest(
   if (!memberIds.ok) return memberIds.response
 
   // 先确认"文档已打开"（快速失败）；写出是同步的，读到的那份就是写出的那份。
-  let document: ProjectDocumentV7
+  let document: ProjectDocumentV8
   try {
     document = service.document()
   } catch (error) {

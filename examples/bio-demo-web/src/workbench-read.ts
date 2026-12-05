@@ -20,7 +20,7 @@
  * 折文案、快照序列化仍由调用方负责（职责不混）。
  */
 
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
 /**
@@ -31,7 +31,7 @@ import type { DerivationResult } from '@building-in-one/bio-struct-model'
  */
 export interface WorkbenchDocumentService {
   /** 当前文档（深副本，**v7**）。旧格式工作台不再支持。 */
-  readonly document?: () => ProjectDocumentV7
+  readonly document?: () => ProjectDocumentV8
   /**
    * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
    * `undefined`。读路径的派生缓存以 `(工作区, revision)` 为键（见
@@ -59,7 +59,7 @@ function messageOf(error: unknown): string {
 
 /** 一次文档读取：`document` 为 `null` 时 `error` 说明原因。 */
 export interface WorkbenchDocumentRead {
-  readonly document: ProjectDocumentV7 | null
+  readonly document: ProjectDocumentV8 | null
   /** 读不到的原因；`null` = 读到了 v7 文档。 */
   readonly error: string | null
 }
@@ -93,7 +93,7 @@ export function readWorkbenchDocumentOf(
           '请把文档重建 / 导出为 v7 后再打开。',
       }
     }
-    return { document: source as unknown as ProjectDocumentV7, error: null }
+    return { document: source as unknown as ProjectDocumentV8, error: null }
   } catch (error) {
     return { document: null, error: messageOf(error) }
   }

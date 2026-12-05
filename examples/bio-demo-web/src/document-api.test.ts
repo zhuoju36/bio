@@ -17,7 +17,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
@@ -46,12 +46,12 @@ function createWorkbench(): StructWorkbench {
   })
 }
 
-function portalFrame(): ProjectDocumentV7 {
+function portalFrame(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
 }
 
 /** 内容层坏文档：第一个材料的 E 为负（editable 应允许打开、禁止分析）。 */
-function documentWithInvalidMaterial(): ProjectDocumentV7 {
+function documentWithInvalidMaterial(): ProjectDocumentV8 {
   const base = portalFrame()
   return {
     ...base,

@@ -19,7 +19,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -48,7 +48,7 @@ function createWorkbench(): StructWorkbench {
 function hostOpen(
   workbench: StructWorkbench,
   session: DocumentSession,
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocument | ProjectDocumentV8,
 ): void {
   const previous = readWorkbenchDocument({ structAnalysis: workbench })
   const attempt = openRequest(
@@ -66,7 +66,7 @@ function memberCount(workbench: StructWorkbench): number {
 }
 
 /** 夹具的门式刚架（4 构件）。 */
-function portalFrame(): ProjectDocumentV7 {
+function portalFrame(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
 }
 
@@ -223,7 +223,7 @@ test('文档快照往返保留点画产生的 isolatedNodes（编辑后重新打
   // v7：没有构件引用的 joint 就是孤立结点。
   store.addJoint([0, 0, 6])
   // 模拟 server 在成功编辑后把新文档（v7）交回工作台。
-  hostOpen(workbench, session, store.documentV7())
+  hostOpen(workbench, session, store.documentV8())
   const reopened = workbench.document()
   // v7：没有构件引用的 joint 就是孤立结点（没有独立数组）。
   const isolated = reopened.joints.filter(

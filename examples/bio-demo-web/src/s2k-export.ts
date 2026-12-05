@@ -83,32 +83,30 @@
 
 import {
   NODE_SNAP_TOLERANCE,
-  createBuiltinSectionShapeRegistry,
   frameAxes,
   nodeKey,
   supportPresetFixed,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  ComputedSection,
-  DocumentMemberV7,
-  FrameSectionDef,
+  DocumentMemberV8,
+  FrameSection,
   GroupV7,
   Joint,
   LoadPatternV7,
   LoadV7,
-  MaterialDef,
+  StructMaterial,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   ReleaseDof,
   SectionProperties,
   JointSupport,
-  SectionShape,
-  SurfaceSectionDef,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { safeFileName } from './export-csv.ts'
 import { unitScaleOf } from './s2k-import.ts'
 import type { S2kUnitScale } from './s2k-import.ts'
+import { frameSectionDerived } from './struct-v8.ts'
 
 /* ─────────────────────────── 常量与错误 ─────────────────────────── */
 
@@ -260,19 +258,6 @@ function finite(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value)
 }
 
-/** `params` 里的正数尺寸；缺失 / 非正返回 `undefined`。 */
-function dimension(params: Readonly<Record<string, number>>, key: string): number | undefined {
-  const value = params[key]
-  return positive(value) ? value : undefined
-}
-
-/** 两个尺寸在相对 1e-9 内相等（等翼缘判断用）。 */
-function dimensionEquals(left: number | undefined, right: number): boolean {
-  if (left === undefined) return true
-  if (!finite(left) || left <= 0) return false
-  return Math.abs(left - right) <= 1e-9 * Math.max(1, Math.abs(left), Math.abs(right))
-}
-
 /**
  * 数值 → 文本：12 位有效数字，去掉尾零。
  *
@@ -369,17 +354,16 @@ function exportScaleOf(units: S2kExportUnit): S2kUnitScale {
   })
 }
 
-/* ───────────────────────── 截面形状映射 ───────────────────────── */
+/* ───────────────────────── 截面形状映射（v8 parts） ───────────────────────── */
 
-const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
-
-/** 文档 shape → SAP 原生 Shape 名（只在列语义确定时登记）。 */
-const NATIVE_SAP_SHAPES: Readonly<Partial<Record<SectionShape, string>>> = {
-  ring: 'Pipe',
-  box: 'Box/Tube',
+/** v8 part shape → SAP 原生 Shape 名（只在列语义确定时登记）。 */
+const NATIVE_PART_SAP_SHAPES: Readonly<Partial<Record<string, string>>> = {
   rect: 'Rectangular',
   circle: 'Circle',
-  h: 'I/Wide Flange',
+  'circle-tube': 'Pipe',
+  'rect-tube': 'Box/Tube',
+  I: 'I/Wide Flange',
+  box: 'Box/Tube',
 }
 
 interface NativeSectionFields {
@@ -388,29 +372,60 @@ interface NativeSectionFields {
 }
 
 /**
- * 原生形状的尺寸列；几何不成立 / 参数缺失返回 `undefined`（调用方回退 SD）。
+ * uniform 单 part 截面 → SAP 原生形状 + 尺寸列；组合 / 钢筋层 / 几何不成立
+ * 返回 `undefined`（调用方回退 SD 或跳过）。
  *
- * 几何判断与导入器 / 形状注册表同一口径：圆管 `2t < d`、箱形
- * `2t < min(b,h)`、H 型钢腹板净高 `h − 2tf > 0`。写成非法原生行会让
- * 重导入直接跳过整个截面，round-trip 就丢了。
+ * 几何判断与导入器同一口径：圆管 `2t < d`、箱形 `2t < min(b,h)`、
+ * H 型钢腹板净高 `h − 2tf > 0`。写成非法原生行会让重导入直接跳过整个截面。
  */
 function nativeSectionFields(
-  section: FrameSectionDef,
+  section: FrameSection,
   scale: S2kUnitScale,
 ): NativeSectionFields | undefined {
-  const sapShape = NATIVE_SAP_SHAPES[section.shape]
+  if (section.kind !== 'uniform' || section.parts.length !== 1) return undefined
+  const part = section.parts[0]
+  if (part === undefined || part.shape === 'rebar-layer') return undefined
+  const sapShape = NATIVE_PART_SAP_SHAPES[part.shape]
   if (sapShape === undefined) return undefined
-  const params = section.params
-  if (section.shape === 'ring') {
-    const d = dimension(params, 'd')
-    const t = dimension(params, 't')
+  const dim = (value: unknown): number | undefined =>
+    typeof value === 'number' && positive(value) ? value : undefined
+  if (part.shape === 'rect') {
+    const b = dim(part.width)
+    const h = dim(part.height)
+    if (b === undefined || h === undefined) return undefined
+    return { sapShape, fields: [['t3', scaledText(h, scale.lengthToM)], ['t2', scaledText(b, scale.lengthToM)]] }
+  }
+  if (part.shape === 'circle') {
+    const d = dim(part.diameter)
+    if (d === undefined) return undefined
+    return { sapShape, fields: [['t3', scaledText(d, scale.lengthToM)]] }
+  }
+  if (part.shape === 'circle-tube') {
+    const d = dim(part.outer)
+    const t = dim(part.thickness)
     if (d === undefined || t === undefined || 2 * t >= d) return undefined
     return { sapShape, fields: [['t3', scaledText(d, scale.lengthToM)], ['tw', scaledText(t, scale.lengthToM)]] }
   }
-  if (section.shape === 'box') {
-    const b = dimension(params, 'b')
-    const h = dimension(params, 'h')
-    const t = dimension(params, 't')
+  if (part.shape === 'rect-tube') {
+    const outer = dim(part.outer)
+    const t = dim(part.thickness)
+    const height = dim(part.height ?? part.outer)
+    if (outer === undefined || t === undefined || height === undefined) return undefined
+    if (2 * t >= Math.min(outer, height)) return undefined
+    return {
+      sapShape,
+      fields: [
+        ['t3', scaledText(height, scale.lengthToM)],
+        ['t2', scaledText(outer, scale.lengthToM)],
+        ['tw', scaledText(t, scale.lengthToM)],
+        ['tf', scaledText(t, scale.lengthToM)],
+      ],
+    }
+  }
+  if (part.shape === 'box') {
+    const b = dim(part.width)
+    const h = dim(part.height)
+    const t = dim(part.wallThickness)
     if (b === undefined || h === undefined || t === undefined) return undefined
     if (2 * t >= Math.min(b, h)) return undefined
     return {
@@ -423,24 +438,13 @@ function nativeSectionFields(
       ],
     }
   }
-  if (section.shape === 'rect') {
-    const b = dimension(params, 'b')
-    const h = dimension(params, 'h')
-    if (b === undefined || h === undefined) return undefined
-    return { sapShape, fields: [['t3', scaledText(h, scale.lengthToM)], ['t2', scaledText(b, scale.lengthToM)]] }
-  }
-  if (section.shape === 'circle') {
-    const d = dimension(params, 'd')
-    if (d === undefined) return undefined
-    return { sapShape, fields: [['t3', scaledText(d, scale.lengthToM)]] }
-  }
-  // `h`：只有等翼缘才写成 I/Wide Flange（SAP 的行没有 bb/tb 列）。
-  const h = dimension(params, 'h')
-  const b = dimension(params, 'b')
-  const tw = dimension(params, 'tw')
-  const tf = dimension(params, 'tf')
+  // I：v8 的 I 是等翼缘；腹板净高必须 > 0。
+  if (part.shape !== 'I') return undefined
+  const h = dim(part.height)
+  const b = dim(part.flangeWidth)
+  const tw = dim(part.webThickness)
+  const tf = dim(part.flangeThickness)
   if (h === undefined || b === undefined || tw === undefined || tf === undefined) return undefined
-  if (!dimensionEquals(params['bb'], b) || !dimensionEquals(params['tb'], tf)) return undefined
   if (h - tf - tf <= 0) return undefined
   return {
     sapShape,
@@ -450,22 +454,6 @@ function nativeSectionFields(
       ['tw', scaledText(tw, scale.lengthToM)],
       ['tf', scaledText(tf, scale.lengthToM)],
     ],
-  }
-}
-
-/** 形状注册表算出的特性 → 文档 `SectionProperties`。 */
-function propertiesOfComputed(computed: ComputedSection): SectionProperties {
-  return {
-    A: computed.A,
-    Iu: computed.Iu,
-    Iv: computed.Iv,
-    J: computed.J,
-    ...(positive(computed.Wu) ? { Wu: computed.Wu } : {}),
-    ...(positive(computed.Wv) ? { Wv: computed.Wv } : {}),
-    ...(positive(computed.WplU) ? { WplU: computed.WplU } : {}),
-    ...(positive(computed.WplV) ? { WplV: computed.WplV } : {}),
-    ...(positive(computed.Asu) ? { Asu: computed.Asu } : {}),
-    ...(positive(computed.Asv) ? { Asv: computed.Asv } : {}),
   }
 }
 
@@ -480,56 +468,60 @@ function usableProperties(properties: SectionProperties | undefined): properties
   )
 }
 
-/** 用形状注册表算特性；算不出（缺参数 / 几何不成立 / 复合截面缺参考材料）返回 `undefined`。 */
-function computeSectionProperties(
-  section: FrameSectionDef,
-  context: {
-    readonly materials: ReadonlyMap<number, MaterialDef>
-    readonly referenceModulus?: number
-  },
+/**
+ * 框架截面 → SD 行需要的特性（换算截面，与派生同一套公式）。
+ *
+ * `frameSectionDerived` 的 Iy / Iz 与 v6 `SectionProperties` 的 Iu / Iv 同轴：
+ * `Iu = ∫z²dA = Iy`（强轴）、`Iv = ∫y²dA = Iz`。算不出（材料悬空 / 几何坏）
+ * 返回 `undefined`，由调用方跳过并 warning。
+ */
+function sdPropertiesOf(
+  section: FrameSection,
+  materials: readonly StructMaterial[],
 ): SectionProperties | undefined {
-  const spec = SECTION_SHAPES.get(section.shape)
-  if (spec === undefined) return undefined
   try {
-    const computed = spec.compute(section.params, {
-      ...(section.outline === undefined ? {} : { outline: section.outline }),
-      ...(section.shape === 'composite'
-        ? {
-            materials: context.materials,
-            ...(section.parts === undefined ? {} : { parts: section.parts }),
-            ...(context.referenceModulus === undefined
-              ? {}
-              : { referenceModulus: context.referenceModulus }),
-          }
-        : {}),
-    })
-    return propertiesOfComputed(computed)
+    const derived = frameSectionDerived(section, materials)
+    return {
+      A: derived.A,
+      J: derived.J,
+      Iu: derived.Iy,
+      Iv: derived.Iz,
+      ...(positive(derived.Asz) ? { Asu: derived.Asz } : {}),
+      ...(positive(derived.Asy) ? { Asv: derived.Asy } : {}),
+    }
   } catch {
-    // 参数缺失 / 几何自相矛盾：由调用方转成 warning + 跳过，不在这里抛。
     return undefined
   }
+}
+
+/** 截面引用的材料 id（组合截面用参考材料；均匀 / 面截面用第一个 part）。 */
+function sectionReferenceMaterialId(section: FrameSection | SurfaceSection): string | undefined {
+  if (section.family === 'frame' && section.composite?.referenceMaterialId !== undefined) {
+    return section.composite.referenceMaterialId
+  }
+  return section.parts[0]?.materialId
 }
 
 /* ─────────────────────────── 主函数 ─────────────────────────── */
 
 interface ExportFrame {
-  readonly member: DocumentMemberV7
+  readonly member: DocumentMemberV8
   readonly id: number
   /** `CONNECTIVITY - FRAME` 的 `JointI` / `JointJ`（文档 joint id 的文本形式）。 */
   readonly joints: readonly [string, string]
   readonly point1: Point3
   readonly point2: Point3
-  readonly section: FrameSectionDef
+  readonly section: FrameSection
   readonly materialLabel?: string
 }
 
 interface ExportSurface {
-  readonly member: DocumentMemberV7
+  readonly member: DocumentMemberV8
   readonly id: number
   /** `CONNECTIVITY - AREA` 的 `Joint1…4`（文档 joint id 的文本形式）。 */
   readonly joints: readonly string[]
   readonly corners: readonly Point3[]
-  readonly section: SurfaceSectionDef
+  readonly section: SurfaceSection
   readonly materialLabel?: string
 }
 
@@ -539,32 +531,36 @@ interface ExportSurface {
  * @throws {S2kExportError} 空模型（`s2k-nothing-to-export`）或文档里出现
  *        非有限数值等无法写成文本的情形。
  */
-export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOptions = {}): S2kExportResult {
+export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOptions = {}): S2kExportResult {
   const units: S2kExportUnit = options.units ?? 'm'
   const scale = exportScaleOf(units)
   const collector = new Collector()
 
-  const members: readonly DocumentMemberV7[] = Array.isArray(document.members) ? document.members : []
-  const materials: readonly MaterialDef[] = Array.isArray(document.materials) ? document.materials : []
-  const frameSectionsInput: readonly FrameSectionDef[] = Array.isArray(document.frameSections)
+  const members: readonly DocumentMemberV8[] = Array.isArray(document.members) ? document.members : []
+  const materials: readonly StructMaterial[] = Array.isArray(document.materials) ? document.materials : []
+  const frameSectionsInput: readonly FrameSection[] = Array.isArray(document.frameSections)
     ? document.frameSections
     : []
-  const surfaceSectionsInput: readonly SurfaceSectionDef[] = Array.isArray(document.surfaceSections)
+  const surfaceSectionsInput: readonly SurfaceSection[] = Array.isArray(document.surfaceSections)
     ? document.surfaceSections
     : []
   const groups: readonly GroupV7[] = Array.isArray(document.groups) ? document.groups : []
   const patterns: readonly LoadPatternV7[] = Array.isArray(document.patterns) ? document.patterns : []
   /* ── 材料 ── */
-  const materialById = new Map<number, MaterialDef>()
+  //
+  // v8 的材料是独立对象（E kPa、density kN/m³），SAP 的 E1 / UnitMass 用 Pa /
+  // kg/m³；换算只在这里做一次。材料名重复时加 #id 后缀，避免 SAP 里互相覆盖。
+  const materialById = new Map<string, StructMaterial>()
   for (const material of materials) {
     if (!materialById.has(material.id)) materialById.set(material.id, material)
   }
-  const materialLabels = new Map<number, string>()
+  const materialLabels = new Map<string, string>()
   const usedMaterialLabels = new Set<string>()
   const materialGeneralRows: string[] = []
   const materialBasicRows: string[] = []
   for (const material of materialById.values()) {
-    if (!positive(material.E)) {
+    const E = material.elastic.E * 1000
+    if (!positive(E)) {
       collector.skip(
         'material-not-exported',
         '材料缺少正的弹性模量 E（没有 E 的材料无法写进 SAP），整条材料不导出；引用它的构件按无材料处理。',
@@ -584,10 +580,15 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
         ),
     )
     materialLabels.set(material.id, label)
-    const nu = finite(material.nu) && material.nu > 0 && material.nu < 0.5 ? material.nu : undefined
+    const nu = finite(material.elastic.nu) && material.elastic.nu > 0 && material.elastic.nu < 0.5
+      ? material.elastic.nu
+      : undefined
     const typeText = materialTypeText(material, collector)
-    const alpha = positive(material.alphaT) ? material.alphaT : undefined
-    const density = positive(material.density) ? material.density : undefined
+    const alpha = positive(material.elastic.alpha) ? material.elastic.alpha : undefined
+    // kN/m³ → kg/m³（SAP 的 UnitMass / UnitWeight 是质量 / 重量密度）。
+    const densityKg = positive(material.elastic.density)
+      ? (material.elastic.density * 1000) / GRAVITY
+      : undefined
     materialGeneralRows.push(
       row([
         ['Material', valueText(label)],
@@ -599,43 +600,28 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
     materialBasicRows.push(
       row([
         ['Material', valueText(label)],
-        ['E1', scaledText(material.E, scale.modulusToPa)],
+        ['E1', scaledText(E, scale.modulusToPa)],
         // G = E / (2(1+ν))；ν 缺失时按 0 写（导入器不读 G12，SAP 需要它）。
-        ['G12', scaledText(material.E / (2 * (1 + (nu ?? 0))), scale.modulusToPa)],
+        ['G12', scaledText(E / (2 * (1 + (nu ?? 0))), scale.modulusToPa)],
         ...(nu === undefined ? [] : [['U12', numberText(nu)] as const]),
         ...(alpha === undefined ? [] : [['A1', numberText(alpha)] as const]),
-        ...(density === undefined
+        ...(densityKg === undefined
           ? []
           : [
-              ['UnitMass', scaledText(density, scale.unitMassToKgM3)] as const,
-              ['UnitWeight', scaledText(density * GRAVITY, scale.unitWeightToNm3)] as const,
+              ['UnitMass', scaledText(densityKg, scale.unitMassToKgM3)] as const,
+              ['UnitWeight', scaledText(densityKg * GRAVITY, scale.unitWeightToNm3)] as const,
             ]),
       ]),
     )
   }
+  const fallbackMaterialLabel = materialLabels.values().next().value
+  const materialLabelForReference = (id: string | undefined): string | undefined => {
+    if (id === undefined) return fallbackMaterialLabel
+    return materialLabels.get(id) ?? fallbackMaterialLabel
+  }
 
   /* ── 框架截面 ── */
-  const referenceMaterialIdByFrameSection = new Map<number, number>()
-  const referenceMaterialIdBySurfaceSection = new Map<number, number>()
-  for (const member of members) {
-    if (member.kind === 'frame' && member.sectionId !== undefined && member.materialId !== undefined) {
-      if (!referenceMaterialIdByFrameSection.has(member.sectionId)) {
-        referenceMaterialIdByFrameSection.set(member.sectionId, member.materialId)
-      }
-    }
-    if (member.kind === 'surface' && member.sectionId !== undefined && member.materialId !== undefined) {
-      if (!referenceMaterialIdBySurfaceSection.has(member.sectionId)) {
-        referenceMaterialIdBySurfaceSection.set(member.sectionId, member.materialId)
-      }
-    }
-  }
-  const fallbackMaterialLabel = materialLabels.values().next().value
-  const materialLabelForReference = (id: number | undefined): string | undefined => {
-    const label = id === undefined ? undefined : materialLabels.get(id)
-    return label ?? fallbackMaterialLabel
-  }
-
-  const frameSectionLabels = new Map<number, string>()
+  const frameSectionLabels = new Map<string, string>()
   const usedSectionLabels = new Set<string>()
   const frameSectionRows: string[] = []
   for (const section of frameSectionsInput) {
@@ -651,13 +637,7 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
           duplicate,
         ),
     )
-    const referenceMaterialId = referenceMaterialIdByFrameSection.get(section.id)
-    const referenceMaterial = referenceMaterialId === undefined ? undefined : materialById.get(referenceMaterialId)
-    const computed = computeSectionProperties(section, {
-      materials: materialById,
-      ...(referenceMaterial === undefined ? {} : { referenceModulus: referenceMaterial.E }),
-    })
-    const properties = usableProperties(section.properties) ? section.properties : computed
+    const referenceMaterialId = sectionReferenceMaterialId(section)
     const native = nativeSectionFields(section, scale)
     if (native !== undefined) {
       frameSectionLabels.set(section.id, label)
@@ -666,25 +646,30 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
           materialLabel: materialLabelForReference(referenceMaterialId),
           shape: native.sapShape,
           fields: native.fields,
-          properties: usableProperties(properties) ? properties : undefined,
+          properties: undefined,
           scale,
         }),
       )
       continue
     }
-    // 没有原生列语义（或原生几何不成立）：SD Section + 完整特性。
+    // 组合截面 / 钢筋层 / 原生几何不成立：SD Section + 换算截面特性。
+    const properties = sdPropertiesOf(section, materials)
     if (!usableProperties(properties)) {
       collector.skip(
         'frame-section-not-exported',
-        '截面既没有可用的原生 SAP 形状列，也算不出完整的 A / TorsConst / I33 / I22（SD Section 需要它们），整条截面不导出；引用它的构件随之跳过。',
+        '截面不是可写的单 part 原生形状，也算不出完整的 A / TorsConst / I33 / I22（SD Section 需要它们），整条截面不导出；引用它的构件随之跳过。',
         section.name,
       )
       continue
     }
     collector.warn(
       'section-sd-fallback',
-      `截面「${section.name}」的 SAP 原生列语义不确定（形状 ${section.shape}）或几何不成立；` +
-        '已写成 SD Section 并带上完整截面特性——刚度不变，但 SAP 里显示的是"Section Designer 截面"而不是真实轮廓。',
+      section.kind === 'composite'
+        ? `组合截面「${section.name}」（${section.composite?.type ?? '组合'}）的 SAP 原生列语义不存在；` +
+          '已写成 SD Section 并带上换算截面特性——弹性刚度一致，但 SAP 里看到的是"' +
+          'Section Designer 截面"而不是多材料分区，设计验算需在 SAP 里另建组合截面。'
+        : `截面「${section.name}」的 SAP 原生列语义不确定或几何不成立；` +
+          '已写成 SD Section 并带上完整截面特性——刚度不变，但 SAP 里显示的是"Section Designer 截面"而不是真实轮廓。',
       section.name,
     )
     frameSectionLabels.set(section.id, label)
@@ -700,15 +685,15 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
   }
 
   /* ── 面截面 ── */
-  const surfaceSectionLabels = new Map<number, string>()
+  const surfaceSectionLabels = new Map<string, string>()
   const surfaceSectionRows: string[] = []
   for (const section of surfaceSectionsInput) {
     if (surfaceSectionLabels.has(section.id)) continue
-    const thickness = dimension(section.params, 'thickness')
+    const thickness = positive(section.thickness) ? section.thickness : undefined
     if (thickness === undefined) {
       collector.skip(
         'surface-section-not-exported',
-        '面截面缺少正的厚度（Thickness），无法写进 SAP；引用它的面随之跳过。',
+        '面截面缺少正的 thickness，无法写进 SAP；引用它的面随之跳过。',
         section.name,
       )
       continue
@@ -724,7 +709,7 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
           duplicate,
         ),
     )
-    const materialLabel = materialLabelForReference(referenceMaterialIdBySurfaceSection.get(section.id))
+    const materialLabel = materialLabelForReference(sectionReferenceMaterialId(section))
     surfaceSectionLabels.set(section.id, label)
     surfaceSectionRows.push(
       row([
@@ -868,7 +853,7 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
         )
         continue
       }
-      const materialLabel = materialLabelOf(member.materialId, materialLabels)
+      const materialLabel = materialLabelOf(sectionReferenceMaterialId(section), materialLabels)
       const frame: ExportFrame = {
         member,
         id: member.id,
@@ -960,7 +945,7 @@ export function documentToS2k(document: ProjectDocumentV7, options: S2kExportOpt
         )
         continue
       }
-      const materialLabel = materialLabelOf(member.materialId, materialLabels)
+      const materialLabel = materialLabelOf(sectionReferenceMaterialId(section), materialLabels)
       const surface: ExportSurface = {
         member,
         id: member.id,
@@ -1689,7 +1674,7 @@ const DESIGN_TYPE_OF: Readonly<Record<string, string>> = {
 }
 
 /** 材料种类 → SAP Type 文本。 */
-function materialTypeText(material: MaterialDef, collector: Collector): string {
+function materialTypeText(material: StructMaterial, collector: Collector): string {
   if (material.kind === 'steel') return 'Steel'
   if (material.kind === 'concrete') return 'Concrete'
   // SAP 的 Type 里没有 composite；写 Other 并说明 kind 会在重导入时变成 steel。
@@ -1705,7 +1690,7 @@ function materialTypeText(material: MaterialDef, collector: Collector): string {
 /** 标签去重：重名时追加 `#id`（并警告）。 */
 function uniqueLabel(
   base: string,
-  id: number,
+  id: number | string,
   used: Set<string>,
   onDuplicate: (duplicate: string) => void,
 ): string {
@@ -1762,11 +1747,11 @@ function frameSectionRow(
   return row(pairs)
 }
 
-function isRecordMember(value: unknown): value is DocumentMemberV7 {
+function isRecordMember(value: unknown): value is DocumentMemberV8 {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && 'kind' in value
 }
 
-function memberLabel(member: DocumentMemberV7): string {
+function memberLabel(member: DocumentMemberV8): string {
   const name = typeof member.name === 'string' && member.name.trim() !== '' ? member.name.trim() : ''
   return name === '' ? `#${String(member.id)}` : `${name}（#${String(member.id)}）`
 }
@@ -1815,8 +1800,8 @@ function supportMaskOf(support: JointSupport): number {
 
 /** 构件材料 id → 标签（无效 / 缺失返回 `undefined`）。 */
 function materialLabelOf(
-  materialId: number | undefined,
-  labels: ReadonlyMap<number, string>,
+  materialId: string | undefined,
+  labels: ReadonlyMap<string, string>,
 ): string | undefined {
   return materialId === undefined ? undefined : labels.get(materialId)
 }
@@ -1862,7 +1847,7 @@ export interface S2kExportService {
    * 恰好就是 v7 joints 的原生形状。工作台的 `document()` 就是内部真相，
    * 不再为导出做一次 `toV6View`。
    */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
 }
 
 export interface S2kExportFailureBody {
@@ -1982,7 +1967,7 @@ export async function s2kExportRequest(options: S2kExportRequestOptions): Promis
     )
   }
 
-  let document: ProjectDocumentV7
+  let document: ProjectDocumentV8
   try {
     document = service.document()
   } catch (error) {

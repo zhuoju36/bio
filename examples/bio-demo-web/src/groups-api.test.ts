@@ -14,13 +14,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { groupLockedError, groupsRequest } from './struct-edit.ts'
 import type { GroupEditResult, StructEditService } from './struct-edit.ts'
-import { projectV6 } from './test-support.ts'
+import {v8Document,  projectV6 } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -71,7 +71,7 @@ function createHarness(): Harness {
   return {
     store,
     service: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -88,7 +88,7 @@ function expectFailure(result: GroupEditResult, code: string): void {
   )
 }
 
-function membershipCount(document: ProjectDocument | ProjectDocumentV7, groupId: number): number {
+function membershipCount(document: ProjectDocument | ProjectDocumentV8, groupId: number): number {
   return document.members.filter((member) =>
     Array.isArray(member.groupIds) ? member.groupIds.includes(groupId) : false,
   ).length
@@ -99,7 +99,7 @@ function membershipCount(document: ProjectDocument | ProjectDocumentV7, groupId:
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('create：默认 explicit，一次命令写入组 + 3 个成员，一步撤销全部回退', () => {
@@ -128,8 +128,8 @@ test('create：默认 explicit，一次命令写入组 + 3 个成员，一步撤
 
   // 一个用户动作 = 一步撤销：组与全部成员关系一起回退。
   assert.equal(store.undo(), true)
-  assert.equal(store.getGroupV7(result.id), undefined)
-  for (const member of store.membersV7()) assert.equal(member.groupIds, undefined)
+  assert.equal(store.getGroupV8(result.id), undefined)
+  for (const member of store.membersV8()) assert.equal(member.groupIds, undefined)
 })
 
 test('create：不给 memberIds 创建空编组；kind/attributes 原样存（自由标签）', () => {
@@ -152,7 +152,7 @@ test('create：拒绝 membership: resolved（特化分组不走本端点）', ()
     group: { name: '楼层式', membership: 'resolved' },
   })
   expectFailure(result, 'group-membership-not-explicit')
-  assert.equal(store.groupsV7().length, 0, '失败时文档不变')
+  assert.equal(store.groupsV8().length, 0, '失败时文档不变')
 })
 
 test('create：坏 memberIds（0 / 字符串 / NaN）一次列全，一个都不写', () => {
@@ -163,7 +163,7 @@ test('create：坏 memberIds（0 / 字符串 / NaN）一次列全，一个都不
     memberIds: [0, '2', Number.NaN],
   })
   expectFailure(result, 'group-member-id-invalid')
-  assert.equal(store.groupsV7().length, 0, '失败时连组都不建')
+  assert.equal(store.groupsV8().length, 0, '失败时连组都不建')
 })
 
 test('assign / unassign：成员关系写构件侧，成功响应带最新文档', () => {
@@ -180,8 +180,8 @@ test('assign / unassign：成员关系写构件侧，成功响应带最新文档
   assert.equal(assigned.ok, true, JSON.stringify(assigned))
   if (!assigned.ok) return
   assert.equal(assigned.memberCount, 2, '去重后 2 个成员')
-  assert.deepEqual(store.memberV7(1)?.groupIds, [created.id])
-  assert.deepEqual(store.memberV7(2)?.groupIds, [created.id])
+  assert.deepEqual(store.memberV8(1)?.groupIds, [created.id])
+  assert.deepEqual(store.memberV8(2)?.groupIds, [created.id])
 
   const unassigned = groupsRequest(service, {
     action: 'unassign',
@@ -191,8 +191,8 @@ test('assign / unassign：成员关系写构件侧，成功响应带最新文档
   assert.equal(unassigned.ok, true, JSON.stringify(unassigned))
   if (!unassigned.ok) return
   assert.equal(unassigned.memberCount, 1)
-  assert.equal(store.memberV7(1)?.groupIds, undefined)
-  assert.deepEqual(store.memberV7(2)?.groupIds, [created.id])
+  assert.equal(store.memberV8(1)?.groupIds, undefined)
+  assert.deepEqual(store.memberV8(2)?.groupIds, [created.id])
 })
 
 test('assign：不存在的构件 / 空 memberIds / 不存在的组都显式失败且不改文档', () => {
@@ -240,7 +240,7 @@ test('update：部分补丁只改名，membership 与成员关系保留', () => 
   assert.equal(renamed.document?.groups[0]?.kind, 'zone', '未提交的 kind 保留')
   assert.equal(renamed.document?.groups[0]?.membership, 'explicit', 'membership 保留')
   assert.equal(renamed.memberCount, 2, '改名不影响成员')
-  assert.deepEqual(store.memberV7(1)?.groupIds, [created.id])
+  assert.deepEqual(store.memberV8(1)?.groupIds, [created.id])
 })
 
 test('update：拒绝改 membership（两套语义不能静默切换）', () => {
@@ -363,7 +363,7 @@ function createLinkedHarness(): Harness {
   return {
     store,
     service: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -407,13 +407,13 @@ test('create + assign：构件 / 连接 / 节点一次写入，分类计数与�
   assert.equal(assigned.ok, true, JSON.stringify(assigned))
   if (!assigned.ok) return
   assert.deepEqual(assigned.counts, { members: 1, links: 1, nodes: 2 })
-  assert.deepEqual(store.memberV7(9)?.groupIds, [created.id])
+  assert.deepEqual(store.memberV8(9)?.groupIds, [created.id])
 
   // 建组 + 成员 = 一步；连接加入 = 第二步。撤销两步回到空文档。
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(9)?.groupIds, undefined)
+  assert.equal(store.memberV8(9)?.groupIds, undefined)
   assert.equal(store.undo(), true)
-  assert.equal(store.getGroupV7(created.id), undefined)
+  assert.equal(store.getGroupV8(created.id), undefined)
 })
 
 test('assign 只给 linkIds / jointIds 也合法；unassign 三类一起移除', () => {
@@ -441,12 +441,12 @@ test('assign 只给 linkIds / jointIds 也合法；unassign 三类一起移除',
   assert.equal(removed.ok, true, JSON.stringify(removed))
   if (!removed.ok) return
   assert.deepEqual(removed.counts, { members: 1, links: 0, nodes: 0 })
-  assert.equal(store.memberV7(9)?.groupIds, undefined)
-  assert.equal(store.getGroupV7(created.id)?.jointIds, undefined)
+  assert.equal(store.memberV8(9)?.groupIds, undefined)
+  assert.equal(store.getGroupV8(created.id)?.jointIds, undefined)
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(9)?.groupIds, [created.id])
-  assert.equal(store.getGroupV7(created.id)?.jointIds?.length, 1)
+  assert.deepEqual(store.memberV8(9)?.groupIds, [created.id])
+  assert.equal(store.getGroupV8(created.id)?.jointIds?.length, 1)
 })
 
 test('坏 linkIds / 坏 jointIds：显式失败且不改文档', () => {
@@ -539,7 +539,7 @@ test('update 改名保留 jointIds（部分补丁不能把组侧成员丢掉）'
   assert.equal(renamed.ok, true, JSON.stringify(renamed))
   if (!renamed.ok) return
   assert.equal(renamed.document?.groups[0]?.name, '新名')
-  assert.deepEqual(store.getGroupV7(created.id)?.jointIds, [origin.id])
+  assert.deepEqual(store.getGroupV8(created.id)?.jointIds, [origin.id])
 })
 
 test('jointIds 挂在 resolved 组上：create 明确拒绝（不静默丢掉节点成员）', () => {

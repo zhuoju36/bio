@@ -4,7 +4,7 @@ import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-
 import type {
   AnalysisModel,
   CaseResult,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Provenance,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -55,7 +55,7 @@ import type { SerializedTimeHistories } from './time-history.ts'
  * 只接受非空字符串；坏文档按"没有声明"处理（参考工况只是结果面板的一行说明，
  * 缺了它会显示"未登记"，比丢掉整份结果好）。
  */
-function bucklingReferenceCaseOf(document: ProjectDocumentV7): string | undefined {
+function bucklingReferenceCaseOf(document: ProjectDocumentV8): string | undefined {
   const loadCase = document.loadCases.find((candidate) => candidate.type === 'buckling')
   return loadCase !== undefined && loadCase.type === 'buckling'
     ? loadCase.spec.referenceCase
@@ -274,7 +274,7 @@ export interface PreparedSolveRequest {
    * 显式拒绝）。工作台 / worker 只认 v7，求解链路因此不再需要调用方先
    * `toV6View` 投影。
    */
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
   readonly analysis: AnalysisModel
   /** 这份输入是怎么来的（决定响应里的 `origin`）。 */
   readonly origin: DocumentOrigin

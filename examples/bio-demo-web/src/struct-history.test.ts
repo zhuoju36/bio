@@ -30,7 +30,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import {
   StructWorkbench,
   caseRequest,
@@ -82,7 +82,7 @@ function createWorkbench(libraries = new LibraryRegistryImpl()): StructWorkbench
 interface Session {
   readonly workbench: StructWorkbench
   readonly session: DocumentSession
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
 }
 
 /** 打开门式刚架夹具（4 构件 / 2 支座 / 2 荷载样式 / 2 工况 / 1 组合）。 */
@@ -575,7 +575,7 @@ test('redo 栈：任一新编辑清空；撤销 / 重做本身不产生新步', 
 
 test('撤销 / 重做往返多步：栈深与顺序正确', () => {
   const { workbench, session } = setup()
-  const states: ProjectDocumentV7[] = [workbench.document()]
+  const states: ProjectDocumentV8[] = [workbench.document()]
   for (const id of [1, 2, 3]) {
     const previous = workbench.document()
     const payload = { action: 'update', id, member: { beta: 0.2 } }
@@ -647,7 +647,7 @@ test('大文档（9800 构件）：快照字节与撤销耗时可测量，不无
     { id: index * 2 + 1, coords: [index * 6, 0, 0] as const },
     { id: index * 2 + 2, coords: [index * 6, 0, 4] as const },
   ]).flat()
-  const big: ProjectDocumentV7 = {
+  const big: ProjectDocumentV8 = {
     ...fixture,
     name: '大模型',
     nextId: memberCount + 1,
@@ -806,11 +806,11 @@ test('撤销 / 重做恢复文档时带 preserveResults：结果过期交给 inp
   const before = buildWorkspace('portal-frame').document
   session.recordStep('修改构件 B1（#2）的细分段数', before, { scope: 'edit' })
 
-  const opened: { document: ProjectDocumentV7; options: unknown }[] = []
+  const opened: { document: ProjectDocumentV8; options: unknown }[] = []
   const current = { ...buildWorkspace('plate').document, guid: newGuid() }
   const service = fakeAnalysisService({
     document: () => current,
-    open: (document: ProjectDocumentV7, options?: unknown) => {
+    open: (document: ProjectDocumentV8, options?: unknown) => {
       opened.push({ document, options })
     },
   })

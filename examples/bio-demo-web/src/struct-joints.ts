@@ -23,7 +23,7 @@ import type {
   MemberEnd,
   MemberKindV7,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 /** 一个构件在某个 joint 上的引用明细。 */
@@ -101,7 +101,7 @@ interface MutableJoint {
  * 引用明细按"成员对象"聚合：一根构件引用同一 joint 两次（退化几何）时
  * `joints` 下标会列全，而不是把构件重复两行。
  */
-export function collectDocumentJoints(document: ProjectDocumentV7): readonly DocumentJoint[] {
+export function collectDocumentJoints(document: ProjectDocumentV8): readonly DocumentJoint[] {
   const byId = new Map<number, MutableJoint>()
   const joints: Joint[] = Array.isArray(document.joints) ? [...document.joints] : []
   for (const joint of joints) {
@@ -214,7 +214,7 @@ function addRigidLinkReference(
 
 /** 按 joint id 查节点；没有时 `undefined`。 */
 export function findDocumentJointById(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   id: number,
 ): DocumentJoint | undefined {
   return collectDocumentJoints(document).find((joint) => joint.id === id)
@@ -222,7 +222,7 @@ export function findDocumentJointById(
 
 /** 按坐标（`nodeKey` 容差）查节点；没有时 `undefined`。 */
 export function findDocumentJoint(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   point: Point3,
 ): DocumentJoint | undefined {
   const key = nodeKey(point)
@@ -254,7 +254,7 @@ export function jointMoveCounts(joint: DocumentJoint): JointMoveCounts {
  * @param ids 省略 = 整个模型（刚性连接一起算）；给定时只看这些构件。
  */
 export function translateMoveCounts(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   ids?: readonly number[],
 ): JointMoveCounts {
   const members = Array.isArray(document.members) ? document.members : []

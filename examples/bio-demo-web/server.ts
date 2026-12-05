@@ -15,8 +15,8 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
-import { documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { CoordinateMemberV8, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
 import type {} from '@building-in-one/bio-plugin-struct'
@@ -261,6 +261,8 @@ import {
   writeSolveInProgress,
 } from './src/solve-in-progress.ts'
 import { buildStateResponse, createStateResponseCache } from './src/state.ts'
+import { adaptLegacyDefinitions } from './src/struct-v8.ts'
+import type { LegacyMemberShape } from './src/struct-v8.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import { WorkspaceProjectError, createProjectWorkspace } from './src/workspace-projects.ts'
@@ -4036,13 +4038,13 @@ async function handleRequest(
       // 单独测一次派生：`solveRequest` 内部还会再派生一次（工作台的唯一入口），
       // 所以下面的 `solveMs` 包含它自己的派生，两个数字不能相加当总耗时。
       const deriveStarted = performance.now()
-      const derived = StructModelStore.from(documentV7FromV6Shape(document).document).derive()
+      const derived = StructModelStore.from(documentV8FromCoordinates(document).document).derive()
       const deriveMs = performance.now() - deriveStarted
       const solveStarted = performance.now()
       try {
         // 基准文档仍按坐标形状书写；求解入口只认 v7（ADR-0056），这里一次性落成 joints。
       const solved = await solveRequest(host.ctx.structAnalysis, {
-        document: documentV7FromV6Shape(document).document,
+        document: documentV8FromCoordinates(document).document,
       })
         const solveMs = performance.now() - solveStarted
         json(response, 200, {
@@ -5153,18 +5155,28 @@ async function handleRequest(
       // "梁图层上的线是梁"。规则取值来自该插件的设置。
       const result = host.ctx.struct.extract(document)
       // 派生属于 store（`ctx.struct.derive` 曾经存在，T7c 已删除）：提取结果只带
-      // `sectionId` / `materialId` 引用，所以要显式把插件生成的定义一起交给 store。
-      // 这里构造的是**完整 v2 文档**（store 负责补 `patterns` 等集合）；
-      // 工况只能引用样式，不能内联荷载。
+      // 引用，所以要显式把插件生成的定义一起交给 store。
+      // 图纸插件（bio-plugin-struct）目前仍产出 v6 口径（数字 id + shape/params +
+      // 构件 materialId），这里在**边界**做一次显式换算（见 struct-v8.ts 的
+      // `adaptLegacyDefinitions`）；插件迁移到 v8 后本段删除。
+      const legacy = adaptLegacyDefinitions(
+        {
+          materials: host.ctx.struct.definitions.materials,
+          frameSections: host.ctx.struct.definitions.frameSections,
+          surfaceSections: host.ctx.struct.definitions.surfaceSections,
+        },
+        result.members as unknown as LegacyMemberShape[],
+      )
       const store = new StructModelStore({
         name: `来自图纸：${fixture.title}`,
-        members: [...result.members],
-        frameSections: host.ctx.struct.definitions.frameSections,
-        surfaceSections: host.ctx.struct.definitions.surfaceSections,
-        materials: host.ctx.struct.definitions.materials,
+        members: legacy.members as unknown as CoordinateMemberV8[],
+        frameSections: legacy.frameSections,
+        surfaceSections: legacy.surfaceSections,
+        solidSections: legacy.solidSections,
+        materials: legacy.materials,
       })
       const derived = store.derive()
-      const extracted = store.documentV7()
+      const extracted = store.documentV8()
 
       json(response, 200, {
         formatVersion: extracted.formatVersion,
@@ -6410,7 +6422,7 @@ async function handleRequest(
       const service = host.ctx.structAnalysis
       if (wantsWrite && service !== undefined && respondSolveInProgress(response, '导入 DXF')) return
       // 撤销点用**写入前一刻**的 v7 快照（解析 DXF 是 await，提前读会记错文档）。
-      let writePrevious: ProjectDocumentV7 | undefined
+      let writePrevious: ProjectDocumentV8 | undefined
       const result = await dxfImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
@@ -6503,8 +6515,8 @@ async function handleRequest(
       const service = host.ctx.structAnalysis
       // 替换前 / 后的 v7 文档快照：成功时记**一步**替换历史（Ctrl+Z 回导入前），
       // 失败时不碰历史。快照用 v7 才能全量恢复 joints / nextJointId。
-      let replaced: ProjectDocumentV7 | undefined
-      let replacedPrevious: ProjectDocumentV7 | undefined
+      let replaced: ProjectDocumentV8 | undefined
+      let replacedPrevious: ProjectDocumentV8 | undefined
       const result = await s2kImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
@@ -6513,8 +6525,8 @@ async function handleRequest(
         ...(wantsWrite
           ? {
               onWillReplace: (
-                candidate: ProjectDocumentV7,
-                previous: ProjectDocumentV7,
+                candidate: ProjectDocumentV8,
+                previous: ProjectDocumentV8,
               ) => {
                 replaced = candidate
                 replacedPrevious = previous

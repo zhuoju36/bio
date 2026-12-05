@@ -87,7 +87,6 @@ import {
   supportPresetFixed,
   DEFAULT_SURFACE_BEHAVIOR,
   isFrameKind,
-  isSolidKind,
   rigidLinkDofList,
   groupMembershipOf,
   isGroupColor,
@@ -100,11 +99,11 @@ import {
   parseReleaseEnd,
   releaseMechanismIssues,
   localAxesResiduals,
-  validateProjectDocumentV7,
+  validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
-  DocumentMember,
+  CoordinateMemberV8,
   DocumentRigidLinkV7,
   DocumentMemberReleases,
   DocumentMemberSurface,
@@ -114,12 +113,12 @@ import type {
   MemberEndOffsets,
   MemberKind,
   MemberKindV7,
-  DocumentMemberV7,
+  DocumentMemberV8,
   Joint,
-  MemberTaper,
+  MemberTaperV8,
   Point3,
-  ProjectDocument,
-  ProjectDocumentV7,
+  SurfaceSection,
+  ProjectDocumentV8,
   ReleaseDof,
   SixDof,
   JointSupport,
@@ -127,7 +126,7 @@ import type {
   SupportPreset,
   SurfaceBehavior,
   SurfaceCorners,
-  TaperStation,
+  TaperStationV8,
 } from '@building-in-one/bio-struct-analysis'
 import {
   SURFACE_MODELING_PLANARITY_TOLERANCE,
@@ -159,8 +158,8 @@ import type {
   MirrorResult,
   MemberCascadeRemoval,
   MemberDefinitionPatch,
-  MemberV7Definition,
-  MemberV7Patch,
+  MemberV8Definition,
+  MemberV8Patch,
   MemberReferenceReport,
   TransformCommand,
   TransformCounts,
@@ -179,7 +178,7 @@ import { summarizeDerivation } from './derived-warnings.ts'
  */
 export interface StructEditService {
   /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
   /** 一次可撤销编辑；回调里抛错时不吞异常。 */
   edit(mutate: (store: StructModelStore) => void): void
   /**
@@ -250,7 +249,7 @@ export type StructEditResult =
       readonly notes?: readonly string[]
       /**
        * v7 端点（`joints` 创建 / 更新）成功后的**构件拓扑**：joint id 顺序
-       * 与 `DocumentMemberV7.joints` 一致。
+       * 与 `DocumentMemberV8.joints` 一致。
        */
       readonly member?: MemberV7Info
       /**
@@ -340,7 +339,7 @@ export type GroupEditResult =
         readonly nodes: number
       }
       /** 改完后的完整文档；读回失败时缺省并给 `documentError`。 */
-      readonly document?: ProjectDocumentV7
+      readonly document?: ProjectDocumentV8
       readonly documentError?: string
       readonly notes?: readonly string[]
     }
@@ -353,7 +352,7 @@ export type GroupEditResult =
  * 构件赋同一个值才有意义。荷载 / 边界条件不是"属性"而是独立实体（按组施加
  * 荷载属于后续任务），不在本端点范围。
  */
-export const GROUP_BATCH_FIELDS = ['sectionId', 'materialId', 'releases', 'surface'] as const
+export const GROUP_BATCH_FIELDS = ['sectionId', 'releases', 'surface'] as const
 
 export type GroupBatchField = (typeof GROUP_BATCH_FIELDS)[number]
 
@@ -396,7 +395,7 @@ export type GroupBatchAssignResult =
       readonly skipped: readonly GroupBatchSkipped[]
       readonly issues: readonly StructEditIssue[]
       readonly notes?: readonly string[]
-      readonly document?: ProjectDocumentV7
+      readonly document?: ProjectDocumentV8
       readonly documentError?: string
     }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
@@ -489,8 +488,8 @@ function fail(issues: readonly StructEditIssue[]): {
 /** 读当前文档；未打开时给出可操作错误。 */
 function currentDocument(
   service: StructEditService,
-): { readonly ok: true; readonly document: ProjectDocumentV7 } | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
-  let document: ProjectDocumentV7
+): { readonly ok: true; readonly document: ProjectDocumentV8 } | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
+  let document: ProjectDocumentV8
   try {
     document = service.document()
   } catch (error) {
@@ -518,7 +517,7 @@ function currentDocument(
 function previewDocument(
   service: StructEditService,
 ):
-  | { readonly ok: true; readonly document: ProjectDocumentV7 }
+  | { readonly ok: true; readonly document: ProjectDocumentV8 }
   | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
   return currentDocument(service)
 }
@@ -530,8 +529,8 @@ function previewDocument(
  * 新实体会让"哪一根是刚画的"更难定位，而用户应该先通过定义/文件页把文档修好。
  * 这里列出全部 error 的 code + message，而不是一句"文档无效"。
  */
-function documentErrorsOf(document: ProjectDocumentV7): readonly StructEditIssue[] {
-  const report = validateProjectDocumentV7(document)
+function documentErrorsOf(document: ProjectDocumentV8): readonly StructEditIssue[] {
+  const report = validateProjectDocumentV8(document)
   return report.issues
     .filter((candidate) => candidate.severity === 'error')
     .map((candidate) =>
@@ -546,7 +545,7 @@ function documentErrorsOf(document: ProjectDocumentV7): readonly StructEditIssue
 /** 编辑**之后**再校验一次，把文档当前问题（含 warning）随成功响应带出。 */
 function documentIssuesAfter(service: StructEditService): readonly StructEditIssue[] {
   try {
-    const report = validateProjectDocumentV7(service.document())
+    const report = validateProjectDocumentV8(service.document())
     return report.issues.map((candidate: DocumentIssue) =>
       issue(
         candidate.code,
@@ -581,7 +580,7 @@ function documentIssuesAfter(service: StructEditService): readonly StructEditIss
 function derivedWarningsAfter(
   service: StructEditService,
 ): { readonly warnings?: readonly DerivedWarning[]; readonly warningsError?: string } {
-  let document: ProjectDocumentV7
+  let document: ProjectDocumentV8
   try {
     document = service.document()
   } catch (error) {
@@ -615,7 +614,7 @@ function derivedWarningsAfter(
 
 /** 补丁构造期间可变；对外只以只读的 {@link MemberDefinitionPatch} 返回。 */
 type MutableMemberPatch = {
-  -readonly [K in keyof Omit<DocumentMember, 'id'>]?: Omit<DocumentMember, 'id'>[K] | undefined
+  -readonly [K in keyof Omit<CoordinateMemberV8, 'id'>]?: Omit<CoordinateMemberV8, 'id'>[K] | undefined
 }
 
 /** 一个可选字段在请求里的三种状态：没给 / 显式清空 / 给了值。 */
@@ -721,7 +720,7 @@ function parseSegmentsField(
   raw: Record<string, unknown>,
   id: number | undefined,
   kind: MemberKindV7 | undefined,
-  taper: DocumentMember['taper'],
+  taper: CoordinateMemberV8['taper'],
   issues: StructEditIssue[],
 ): FieldOutcome<number> {
   if (!hasOwn(raw, 'segments')) return { kind: 'absent' }
@@ -797,14 +796,14 @@ function parseTaperField(
   raw: Record<string, unknown>,
   id: number | undefined,
   kind: MemberKindV7 | undefined,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   issues: StructEditIssue[],
-): FieldOutcome<MemberTaper> {
+): FieldOutcome<MemberTaperV8> {
   if (!hasOwn(raw, 'taper')) return { kind: 'absent' }
   const value = raw['taper']
   if (value === null) return { kind: 'clear' }
   const local: StructEditIssue[] = []
-  const fail = (): FieldOutcome<MemberTaper> => {
+  const fail = (): FieldOutcome<MemberTaperV8> => {
     issues.push(...local)
     return { kind: 'absent' }
   }
@@ -856,7 +855,7 @@ function parseTaperField(
   }
 
   const rawStations: unknown = value['stations']
-  const stations: TaperStation[] = []
+  const stations: TaperStationV8[] = []
   if (!Array.isArray(rawStations)) {
     local.push(
       issue(
@@ -942,12 +941,12 @@ function parseTaperField(
       }
 
       const stationSectionId: unknown = station['sectionId']
-      if (!isEntityId(stationSectionId)) {
+      if (typeof stationSectionId !== 'string' || stationSectionId.length === 0) {
         local.push(
           issue(
             'member-taper-station-section-invalid',
-            `${memberLabel(id, kind)} 的 ${path}.sectionId=${describeValue(stationSectionId)} 不是正整数；` +
-              '桩号必须引用文档里已有的框架截面编号。',
+            `${memberLabel(id, kind)} 的 ${path}.sectionId=${describeValue(stationSectionId)} 必须是非空字符串` +
+              '（如 sec-1）；v8 的截面 id 是字符串。',
             `${path}.sectionId`,
           ),
         )
@@ -962,7 +961,7 @@ function parseTaperField(
         local.push(
           issue(
             'frame-section-missing',
-            `${memberLabel(id, kind)} 的 ${path} 引用了不存在的框架截面 ${String(stationSectionId)}；` +
+            `${memberLabel(id, kind)} 的 ${path} 引用了不存在的框架截面 ${JSON.stringify(stationSectionId)}；` +
               (isSurfaceSection
                 ? '该 id 是面截面（surfaceSections），变截面桩号只能引用框架截面（frameSections）。'
                 : '请先在框架截面定义中补上它，或把该桩号改引用到已有截面。'),
@@ -1015,7 +1014,7 @@ function parseTaperField(
   // 这里把 string 收窄到 TaperKind，不是绕过未知枚举检查。
   return {
     kind: 'value',
-    value: { kind: taperKind as MemberTaper['kind'], stations },
+    value: { kind: taperKind as MemberTaperV8['kind'], stations },
   }
 }
 
@@ -1031,7 +1030,7 @@ function parseTaperSegmentsField(
   raw: Record<string, unknown>,
   id: number | undefined,
   kind: MemberKindV7 | undefined,
-  taper: MemberTaper | undefined,
+  taper: MemberTaperV8 | undefined,
   taperInvalid: boolean,
   issues: StructEditIssue[],
 ): FieldOutcome<number> {
@@ -1419,19 +1418,19 @@ function surfaceAnchorsOf(corners: readonly Point3[]): readonly [Point3, Point3]
 
 /** 面构件截面必须带正厚度（`none` 只导荷不派生单元，不要求厚度）。 */
 function surfaceSectionThicknessIssue(
-  section: ProjectDocument['surfaceSections'][number] | undefined,
+  section: SurfaceSection | undefined,
   subject: string,
   behavior: SurfaceBehavior,
   issues: StructEditIssue[],
 ): void {
   if (behavior === 'none' || section === undefined) return
-  const thickness = section.params?.['thickness']
+  const thickness: unknown = section.thickness
   if (typeof thickness === 'number' && Number.isFinite(thickness) && thickness > 0) return
   issues.push(
     issue(
       'member-section-thickness-missing',
-      `${subject} 引用的面截面 #${section.id}「${section.name}」没有正的 ` +
-        `params.thickness（实际 ${describeValue(thickness)}）：壳 / 板 / 膜只用 E、ν 与厚度，` +
+      `${subject} 引用的面截面 ${JSON.stringify(section.id)}「${section.name}」没有正的 ` +
+        `thickness（实际 ${describeValue(thickness)}）：壳 / 板 / 膜只用 E、ν 与厚度，` +
         '缺厚度派生会失败。请到定义页给该面截面填厚度（米），或改用只导荷（behavior=none）。',
       'member.sectionId',
     ),
@@ -1446,8 +1445,8 @@ function surfaceSectionThicknessIssue(
  */
 function parseMemberDefinition(
   raw: unknown,
-  document: ProjectDocumentV7,
-): { readonly ok: true; readonly definition: Omit<DocumentMember, 'id'>; readonly points: readonly [Point3, Point3] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  document: ProjectDocumentV8,
+): { readonly ok: true; readonly definition: Omit<CoordinateMemberV8, 'id'>; readonly points: readonly [Point3, Point3] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const issues: StructEditIssue[] = []
   if (!isRecord(raw)) {
     return {
@@ -1589,71 +1588,94 @@ function parseMemberDefinition(
     // kind 已非法：不再按任何一种几何解释 points，避免叠加误导性的第二个错误。
   }
 
-  // ── 截面：按构件类别解析到对应集合（ADR-0045）──────────────────────
+  // ── 截面：按构件类别解析到对应集合（v8 三族）────────────────────────
+  //
+  // v8 构件**没有 materialId**：材料由截面的 parts（solid 由 SolidSection）
+  // 承载，构件只给 sectionId（字符串）。引用到另一族截面算悬空——那一定是
+  // "把面截面挂到了框架构件上"之类的错，必须在编辑入口暴露。
   const sectionId = raw['sectionId']
+  const sectionFamily: 'frame' | 'surface' | 'solid' | undefined =
+    validKind === 'surface' ? 'surface' : validKind === 'frame' ? 'frame' : validKind === 'solid' ? 'solid' : undefined
   const sectionCollection =
-    validKind === 'surface'
+    sectionFamily === 'surface'
       ? document.surfaceSections
-      : validKind === 'frame'
+      : sectionFamily === 'frame'
         ? document.frameSections
-        : undefined
-  const sectionLabel = validKind === 'surface' ? '面截面' : '框架截面'
-  let section: ProjectDocument['surfaceSections'][number] | undefined
-  if (!isEntityId(sectionId)) {
+        : sectionFamily === 'solid'
+          ? document.solidSections
+          : undefined
+  const sectionLabel =
+    sectionFamily === 'surface' ? '面截面' : sectionFamily === 'frame' ? '框架截面' : '体块截面'
+  const sectionCollections = {
+    frame: document.frameSections,
+    surface: document.surfaceSections,
+    solid: document.solidSections,
+  } as const
+  let surfaceSection: SurfaceSection | undefined
+  if (sectionId === undefined) {
+    issues.push(
+      issue(
+        'member-section-missing',
+        `${memberLabel(undefined, validKind)} 没有 sectionId；v8 的构件不再有 materialId，` +
+          'E / ν / ρ 全部来自截面（body 构件的材料来自 solidSections 的 materialId）。' +
+          `请先建一条${sectionLabel}定义并指定给构件。`,
+        'member.sectionId',
+      ),
+    )
+  } else if (typeof sectionId !== 'string' || sectionId.length === 0) {
     issues.push(
       issue(
         'member-section-invalid',
-        `截面 id 必须是正整数，实际 ${describeValue(sectionId)}；请先选一个${sectionLabel}定义。`,
+        `截面 id 必须是非空字符串（如 sec-1），实际 ${describeValue(sectionId)}；` +
+          'v8 的截面 id 是字符串，v7 的数字 id 已不再接受。',
         'member.sectionId',
       ),
     )
   } else if (sectionCollection !== undefined) {
-    section = sectionCollection.find((candidate) => candidate.id === sectionId) as
-      | ProjectDocument['surfaceSections'][number]
-      | undefined
-    if (section === undefined) {
-      issues.push(
-        issue(
-          'member-section-missing',
-          `截面 id ${sectionId} 不是当前文档里的${sectionLabel}（可能已被删除，或它是另一类截面）。` +
-            `可用${sectionLabel}：${sectionCollection.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。` +
-            (validKind === 'surface'
-              ? '面构件只能引用面截面（surfaceSections）：框架截面只有形状参数、没有厚度。'
-              : '框架构件只能引用框架截面（frameSections）：面截面只有厚度、派生不出 A/Iu/Iv/J。'),
-          'member.sectionId',
-        ),
+    if (!sectionCollection.some((candidate) => candidate.id === sectionId)) {
+      const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+        (family) => family !== sectionFamily && sectionCollections[family].some((candidate) => candidate.id === sectionId),
       )
+      if (otherFamily !== undefined) {
+        issues.push(
+          issue(
+            'section-kind-mismatch',
+            `截面 ${JSON.stringify(sectionId)} 属于另一族（${otherFamily}）：` +
+              (sectionFamily === 'surface'
+                ? '面构件只能引用面截面（surfaceSections）：框架截面只有 parts 几何、没有厚度。'
+                : sectionFamily === 'solid'
+                  ? '体块构件只能引用体块截面（solidSections）：唯一作用是指向材料。'
+                  : '框架构件只能引用框架截面（frameSections）：面 / 体块截面派生不出 A/Iu/Iv/J。'),
+            'member.sectionId',
+          ),
+        )
+      } else {
+        issues.push(
+          issue(
+            'member-section-missing',
+            `截面 ${JSON.stringify(sectionId)} 不是当前文档里的${sectionLabel}（可能已被删除）。` +
+              `可用${sectionLabel}：${
+                sectionCollection.map((candidate) => `${JSON.stringify(candidate.id)} ${candidate.name}`).join('、') ||
+                '（没有）'
+              }。`,
+            'member.sectionId',
+          ),
+        )
+      }
+    } else if (sectionFamily === 'surface') {
+      surfaceSection = document.surfaceSections.find((candidate) => candidate.id === sectionId)
     }
   } else if (
-    document.frameSections.every((candidate) => candidate.id !== sectionId) &&
-    document.surfaceSections.every((candidate) => candidate.id !== sectionId)
-  ) {
     // kind 非法时只查 id 是否存在；类别正确性等 kind 修好后再判。
+    !(['frame', 'surface', 'solid'] as const).some((family) =>
+      sectionCollections[family].some((candidate) => candidate.id === sectionId),
+    )
+  ) {
     issues.push(
       issue(
         'member-section-missing',
-        `截面 id ${sectionId} 不在当前文档里（可能已被删除）。`,
+        `截面 ${JSON.stringify(sectionId)} 不在当前文档里（可能已被删除）。`,
         'member.sectionId',
-      ),
-    )
-  }
-
-  const materialId = raw['materialId']
-  if (!isEntityId(materialId)) {
-    issues.push(
-      issue(
-        'member-material-invalid',
-        `材料 id 必须是正整数，实际 ${describeValue(materialId)}；请先选一个材料定义。`,
-        'member.materialId',
-      ),
-    )
-  } else if (document.materials.every((candidate) => candidate.id !== materialId)) {
-    issues.push(
-      issue(
-        'member-material-missing',
-        `材料 id ${materialId} 不在当前文档里（可能已被删除）。` +
-          `可用材料：${document.materials.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
-        'member.materialId',
       ),
     )
   }
@@ -1695,9 +1717,9 @@ function parseMemberDefinition(
         ),
       )
     }
-    if (section !== undefined) {
+    if (surfaceSection !== undefined) {
       surfaceSectionThicknessIssue(
-        section,
+        surfaceSection,
         subject,
         behavior,
         issues,
@@ -1709,19 +1731,16 @@ function parseMemberDefinition(
     issues.length > 0 ||
     points === undefined ||
     validKind === undefined ||
-    !isEntityId(sectionId) ||
-    !isEntityId(materialId)
+    typeof sectionId !== 'string' ||
+    sectionId.length === 0
   ) {
     return { ok: false, issues }
   }
 
-  const validSectionId = sectionId
-  const validMaterialId = materialId
-  const definition: Omit<DocumentMember, 'id'> = {
+  const definition: Omit<CoordinateMemberV8, 'id'> = {
     kind: validKind,
     points,
-    sectionId: validSectionId,
-    materialId: validMaterialId,
+    sectionId,
     ...(corners === undefined ? {} : { corners: corners as SurfaceCorners }),
     ...(surfaceField.kind === 'value' ? { surface: surfaceField.value } : {}),
     ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
@@ -1755,15 +1774,15 @@ function rawCornerSourceIsCornersField(raw: Record<string, unknown>): boolean {
  * 时定下，改它会让同一批 joint 在杆系 / 面两种解释之间漂移；几何按 joint id
  * 走 `updateMemberWithJoints`，本函数不接受任何坐标字段。引用（`sectionId` /
  * `materialId`）在给出时校验存在性与类别；没给就沿用旧值。返回的补丁交给
- * `store.updateMemberV7(id, patch, 'patch')`，由它合并 + 校验 + 写入一条撤销命令。
+ * `store.updateMemberV8(id, patch, 'patch')`，由它合并 + 校验 + 写入一条撤销命令。
  *
  * `releases` 两端都空（`{}` / `[]`）时写成"删除字段"，不写 `{ i: [], j: [] }`：
  * 后者与缺省在物理上等价、在 `inputHash` 上不等价。
  */
 function parseMemberUpdate(
   raw: unknown,
-  document: ProjectDocumentV7,
-  previous: DocumentMemberV7,
+  document: ProjectDocumentV8,
+  previous: DocumentMemberV8,
 ): { readonly ok: true; readonly patch: MemberDefinitionPatch } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const issues: StructEditIssue[] = []
   if (!isRecord(raw)) {
@@ -1791,39 +1810,68 @@ function parseMemberUpdate(
   // `updateMemberWithJoints` 单独处理，绝不在这里按坐标重建。
   const effectiveKind: MemberKindV7 = previous.kind
 
-  // ── sectionId / materialId：给了必须是存在的正整数；null 不清空 ─────
-  // 截面按**构件类别**解析到对应集合（ADR-0045）：把面截面赋给框架构件
-  // 在编辑入口就被拒绝，不留下「能存、求解才炸」的文档。
+  // ── sectionId：给了必须是存在的字符串 id（v8 三族）；null 不清空 ─────
+  //
+  // v8 构件**没有 materialId**：材料由截面 parts（或 SolidSection.materialId）
+  // 承载，所以更新入口只收 sectionId。把面截面赋给框架构件在编辑入口就被拒绝，
+  // 不留下「能存、求解才炸」的文档。
+  const sectionFamily: 'frame' | 'surface' | 'solid' =
+    effectiveKind === 'surface' ? 'surface' : effectiveKind === 'solid' ? 'solid' : 'frame'
   const sectionCollection =
-    effectiveKind === 'surface' ? document.surfaceSections : document.frameSections
-  const sectionLabel = effectiveKind === 'surface' ? '面截面' : '框架截面'
-  for (const [key, label, collection] of [
-    ['sectionId', sectionLabel, sectionCollection],
-    ['materialId', '材料', document.materials],
-  ] as const) {
-    if (!hasOwn(raw, key)) continue
-    const value = raw[key]
-    if (!isEntityId(value)) {
+    sectionFamily === 'surface'
+      ? document.surfaceSections
+      : sectionFamily === 'frame'
+        ? document.frameSections
+        : document.solidSections
+  const sectionLabel =
+    sectionFamily === 'surface' ? '面截面' : sectionFamily === 'frame' ? '框架截面' : '体块截面'
+  if (hasOwn(raw, 'sectionId')) {
+    const value = raw['sectionId']
+    if (typeof value !== 'string' || value.length === 0) {
       issues.push(
         issue(
-          `member-${key === 'sectionId' ? 'section' : 'material'}-invalid`,
-          `${label} id 必须是正整数，实际 ${describeValue(value)}；` +
+          'member-section-invalid',
+          `${sectionLabel} id 必须是非空字符串（如 sec-1），实际 ${describeValue(value)}；` +
             '想保持原值请省略该字段（不要传 null）。',
-          `member.${key}`,
+          'member.sectionId',
         ),
       )
-    } else if (collection.every((candidate) => candidate.id !== value)) {
+    } else if (sectionCollection.every((candidate) => candidate.id !== value)) {
+      const collections = {
+        frame: document.frameSections,
+        surface: document.surfaceSections,
+        solid: document.solidSections,
+      } as const
+      const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+        (family) => family !== sectionFamily && collections[family].some((candidate) => candidate.id === value),
+      )
       issues.push(
         issue(
-          `member-${key === 'sectionId' ? 'section' : 'material'}-missing`,
-          `${label} id ${value} 不在当前文档里（可能已被删除）。` +
-            `可用${label}：${collection.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
-          `member.${key}`,
+          otherFamily === undefined ? 'member-section-missing' : 'section-kind-mismatch',
+          otherFamily === undefined
+            ? `${sectionLabel} ${JSON.stringify(value)} 不在当前文档里（可能已被删除）。` +
+              `可用${sectionLabel}：${sectionCollection.map((candidate) => `${JSON.stringify(candidate.id)} ${candidate.name}`).join('、') || '（没有）'}。`
+            : `截面 ${JSON.stringify(value)} 属于另一族（${otherFamily}）；${sectionLabel}构件只能引用${sectionLabel}。`,
+          'member.sectionId',
         ),
       )
     } else {
-      patch[key] = value
+      patch['sectionId'] = value
     }
+  }
+
+  // 旧客户端 / 脚本仍可能带 materialId（v7 的字段）：显式拒绝，不静默忽略——
+  // 静默忽略会让用户以为"同形状换材料"生效了，实际材料来自已有的 part。
+  if (hasOwn(raw, 'materialId')) {
+    issues.push(
+      issue(
+        'member-material-removed',
+        `v8 的构件没有 materialId（材料由截面的 parts 承载，ADR-0059 §3）；` +
+          '收到 materialId 时不会静默忽略。请改截面的 part 材料，或复制一条新截面' +
+          '（同几何、不同 part 材料）再改构件的 sectionId，然后删除该字段。',
+        'member.materialId',
+      ),
+    )
   }
 
   // ── name：null 清空 / 非空字符串覆盖 ──────────────────────────────
@@ -1861,7 +1909,7 @@ function parseMemberUpdate(
   // 同一次补丁里写 taper 并清掉 segments 应当通过，反之亦然。taper 校验失败
   // 时 taperInvalid=true，taperSegments 不再重复报"没有 taper"的派生噪音。
   const taperField = parseTaperField(raw, previous.id, effectiveKind, document, issues)
-  let effectiveTaper: MemberTaper | undefined = previous.taper
+  let effectiveTaper: MemberTaperV8 | undefined = previous.taper
   if (taperField.kind === 'clear') {
     patch.taper = undefined
     effectiveTaper = undefined
@@ -2217,7 +2265,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
       service.edit((store) => {
         // 属性补丁的键集与 v7 完全一致（几何键已在上面显式拒绝）；这里断言
         // 安全：`parseMemberUpdate` 只会返回属性键，store 仍会做 v7 入口校验。
-        store.updateMemberV7(rawId, parsed.patch as MemberV7Patch, 'patch')
+        store.updateMemberV8(rawId, parsed.patch as MemberV8Patch, 'patch')
       })
     } catch (error) {
       return fail([issue('member-update-failed', messageOf(error), 'member')])
@@ -2254,7 +2302,6 @@ export function membersRequest(service: StructEditService, payload: unknown): St
  */
 export const MEMBER_UPDATE_FIELDS = [
   'sectionId',
-  'materialId',
   'name',
   'beta',
   'offsets',
@@ -2435,8 +2482,8 @@ export function membersBatchUpdateRequest(
       // 一条命令 = 一步撤销 + 一次派生；`store.transaction` 再包一层只会多一个
       // 单子命令的空壳事务，撤销步数不变，所以这里直接调批量原语。
       // 批量补丁只含属性键（几何键已在入口拒绝）；断言安全：store 仍会做 v7
-      // 入口校验，`MemberV7Patch` 与属性键集一一对应。
-      store.updateMemberPatchesV7(updates as unknown as { id: number; patch: MemberV7Patch }[])
+      // 入口校验，`MemberV8Patch` 与属性键集一一对应。
+      store.updateMemberPatchesV8(updates as unknown as { id: number; patch: MemberV8Patch }[])
     })
   } catch (error) {
     return fail([issue('members-update-failed', messageOf(error), 'member')])
@@ -2581,7 +2628,7 @@ export function membersBatchPatchRequest(
   try {
     service.edit((store) => {
       // 一条命令 = 一步撤销 + 一次派生（理由同 `membersBatchUpdateRequest`）。
-      store.updateMemberPatchesV7(updates as unknown as { id: number; patch: MemberV7Patch }[])
+      store.updateMemberPatchesV8(updates as unknown as { id: number; patch: MemberV8Patch }[])
     })
   } catch (error) {
     return fail([issue('members-update-failed', messageOf(error), 'updates')])
@@ -3588,7 +3635,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     try {
       service.edit((store) => {
         store.transaction(`新建编组 ${parsed.definition.name}`, (transactionStore) => {
-          createdId = transactionStore.addGroupV7(
+          createdId = transactionStore.addGroupV8(
             withGroupJointIds(parsed.definition, jointIds.jointIds),
           )
           applyGroupMembersV7(
@@ -3679,7 +3726,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     const nextJointIds = jointIds.jointIds ?? group.jointIds
     try {
       service.edit((store) => {
-        store.updateGroupV7(id, withGroupJointIds(parsed.definition, nextJointIds))
+        store.updateGroupV8(id, withGroupJointIds(parsed.definition, nextJointIds))
       })
     } catch (error) {
       return fail([issue('group-update-failed', messageOf(error), 'group')])
@@ -3754,7 +3801,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
  * 处理、继续扫下一条——删组不该被一份坏文档卡成 TypeError。
  */
 function groupStageReferences(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   groupId: number,
 ): readonly {
   readonly caseName: string
@@ -3766,7 +3813,7 @@ function groupStageReferences(
     stageName: string
     field: 'activateGroups' | 'deactivateGroups'
   }[] = []
-  const loadCases: readonly ProjectDocument['loadCases'][number][] = Array.isArray(document.loadCases)
+  const loadCases: readonly ProjectDocumentV8['loadCases'][number][] = Array.isArray(document.loadCases)
     ? document.loadCases
     : []
   for (const loadCase of loadCases) {
@@ -3825,7 +3872,7 @@ function groupSuccess(
   notes: readonly string[],
   v7?: { readonly jointIds?: readonly number[] },
 ): GroupEditResult {
-  let snapshot: ProjectDocumentV7 | undefined
+  let snapshot: ProjectDocumentV8 | undefined
   let documentError: string | undefined
   try {
     snapshot = service.document()
@@ -3887,7 +3934,7 @@ function groupSuccess(
  */
 function parseGroupJointIds(
   raw: unknown,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   field = 'jointIds',
 ):
   | { readonly ok: true; readonly jointIds: readonly number[] | undefined }
@@ -3943,7 +3990,7 @@ function withGroupJointIds(
 
 /** v7 编组成员引用预检：构件 / 连接必须存在且种类对，失败时零写入。 */
 function groupSelectionV7Issues(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   memberIds: readonly number[],
   linkIds: readonly number[],
 ): readonly StructEditIssue[] {
@@ -4020,7 +4067,7 @@ function applyGroupMembersV7(
   },
   present: boolean,
 ): void {
-  const group = tx.getGroupV7(groupId)
+  const group = tx.getGroupV8(groupId)
   if (group === undefined) throw new Error(`未知分组: ${groupId}`)
   if ((group.membership ?? 'resolved') !== 'explicit') {
     throw new Error(
@@ -4037,14 +4084,14 @@ function applyGroupMembersV7(
     nextJoints.length !== currentJoints.length ||
     nextJoints.some((jointId, index) => jointId !== currentJoints[index])
   if (jointsChanged) {
-    tx.updateGroupV7(groupId, withGroupJointIds(group, nextJoints))
+    tx.updateGroupV8(groupId, withGroupJointIds(group, nextJoints))
   }
   for (const [ids, label] of [
     [selection.memberIds, '构件'],
     [selection.linkIds, '连接'],
   ] as const) {
     for (const memberId of ids) {
-      const member = tx.memberV7(memberId)
+      const member = tx.memberV8(memberId)
       if (member === undefined) {
         throw new Error(
           `编组 ${groupId} 要${present ? '加入' : '移除'}的${label} #${memberId} 不存在：` +
@@ -4053,7 +4100,7 @@ function applyGroupMembersV7(
       }
       const nextGroupIds = withGroupIdInList(member.groupIds, groupId, present)
       // `null` = 删除该可选字段（空集合不写），与 v6 成员关系的规范化一致。
-      tx.updateMemberV7(
+      tx.updateMemberV8(
         memberId,
         { groupIds: nextGroupIds.length === 0 ? null : nextGroupIds },
         'patch',
@@ -4260,7 +4307,7 @@ function groupNodeRefsRemovedIssue(field: string): StructEditIssue {
  */
 function parseGroupLinkIds(
   raw: unknown,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ):
   | { readonly ok: true; readonly ids: readonly number[] }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
@@ -4517,7 +4564,7 @@ function sectionUsability(category: 'frame' | 'surface'): { frame: boolean; surf
  */
 function batchFieldSkipReason(
   field: GroupBatchField,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   sectionTarget: { frame: boolean; surface: boolean } | undefined,
 ): string | undefined {
   const kind = member.kind
@@ -4526,7 +4573,7 @@ function batchFieldSkipReason(
       if (isSurfaceKind(kind)) {
         return sectionTarget?.surface === true
           ? undefined
-          : '面构件不能引用框架截面（frameSections）：面派生只用 params.thickness'
+          : '面构件不能引用框架截面（frameSections）：面派生只用 thickness'
       }
       if (isFrameKind(kind)) {
         return sectionTarget?.frame === true
@@ -4534,9 +4581,6 @@ function batchFieldSkipReason(
           : '框架构件不能引用面截面（surfaceSections）：派生不出 A/Iu/Iv/J'
       }
       return `${batchKindLabel(kind)}不引用截面：刚度只由材料与顶点决定`
-    case 'materialId':
-      if (isFrameKind(kind) || isSurfaceKind(kind) || isSolidKind(kind)) return undefined
-      return `${batchKindLabel(kind)}没有材料属性`
     case 'releases':
       return isFrameKind(kind)
         ? undefined
@@ -4600,12 +4644,7 @@ export function groupBatchAssignRequest(
     ])
   }
   const field = payload['field']
-  if (
-    field !== 'sectionId' &&
-    field !== 'materialId' &&
-    field !== 'releases' &&
-    field !== 'surface'
-  ) {
+  if (field !== 'sectionId' && field !== 'releases' && field !== 'surface') {
     return fail([
       issue(
         'batch-field-invalid',
@@ -4618,7 +4657,7 @@ export function groupBatchAssignRequest(
     return fail([
       issue(
         'batch-value-missing',
-        `缺少 value：批量赋值必须给出目标值（${field === 'sectionId' || field === 'materialId' ? '正整数 id' : '对象'}）。`,
+        `缺少 value：批量赋值必须给出目标值（${field === 'sectionId' ? '非空字符串 id' : '对象'}）。`,
         'value',
       ),
     ])
@@ -4677,19 +4716,20 @@ export function groupBatchAssignRequest(
   const valueIssues: StructEditIssue[] = []
   let sectionTarget: { frame: boolean; surface: boolean } | undefined
   if (field === 'sectionId') {
-    // 两类截面共享 id 空间，所以同一个数字只会在一个集合里命中。
-    const frameSection = isEntityId(value)
+    // v8 的截面 id 是字符串，三族共享一个 id 空间（同一 id 只能属于一条定义）。
+    const valueIsId = typeof value === 'string' && value.length > 0
+    const frameSection = valueIsId
       ? document.frameSections.find((candidate) => candidate.id === value)
       : undefined
     const surfaceSection =
-      frameSection === undefined && isEntityId(value)
+      frameSection === undefined && valueIsId
         ? document.surfaceSections.find((candidate) => candidate.id === value)
         : undefined
     const section = frameSection ?? surfaceSection
-    if (!isEntityId(value) || section === undefined) {
+    if (!valueIsId || section === undefined) {
       const available = [
-        ...document.frameSections.map((item) => `#${item.id} ${item.name}（框架）`),
-        ...document.surfaceSections.map((item) => `#${item.id} ${item.name}（面）`),
+        ...document.frameSections.map((item) => `${JSON.stringify(item.id)} ${item.name}（框架）`),
+        ...document.surfaceSections.map((item) => `${JSON.stringify(item.id)} ${item.name}（面）`),
       ]
       valueIssues.push(
         issue(
@@ -4701,20 +4741,6 @@ export function groupBatchAssignRequest(
       )
     } else {
       sectionTarget = sectionUsability(frameSection === undefined ? 'surface' : 'frame')
-    }
-  } else if (field === 'materialId') {
-    const material = isEntityId(value)
-      ? document.materials.find((candidate) => candidate.id === value)
-      : undefined
-    if (!isEntityId(value) || material === undefined) {
-      valueIssues.push(
-        issue(
-          'batch-value-invalid',
-          `材料 id=${describeValue(value)} 不是当前文档里的材料；` +
-            `可用材料：${document.materials.map((item) => `#${item.id} ${item.name}`).join('、') || '（没有）'}。`,
-          'value',
-        ),
-      )
     }
   } else if (field === 'surface') {
     if (!isRecord(value) || !isSurfaceBehavior(value['behavior'])) {
@@ -4768,7 +4794,7 @@ export function groupBatchAssignRequest(
 
   // ── 逐构件：适用种类 + 与单构件编辑**同一套**字段校验 ──────────────
   const rawPatch: Record<string, unknown> = { [field]: value }
-  const patches: { id: number; patch: MemberV7Patch }[] = []
+  const patches: { id: number; patch: MemberV8Patch }[] = []
   const skipped: GroupBatchSkipped[] = []
   const issues: StructEditIssue[] = []
   for (const member of groupMembers) {
@@ -4790,7 +4816,7 @@ export function groupBatchAssignRequest(
       continue
     }
     // 属性键集与 v7 补丁一致（几何字段不在批量赋值字段里）；断言安全。
-    patches.push({ id: member.id, patch: parsed.patch as MemberV7Patch })
+    patches.push({ id: member.id, patch: parsed.patch as MemberV8Patch })
   }
   // 连接 / 节点引用不是构件：批量赋值没有可作用的属性，逐项如实计入 skipped。
   for (const link of document.members.filter((member) => member.kind === 'link')) {
@@ -4841,7 +4867,7 @@ export function groupBatchAssignRequest(
       // 而不是原语的默认文案"批量改 12 个构件"。
       // 按组赋值的字段都是属性（截面 / 材料 / 释放 / 面行为），与 v7 补丁同键；
       // 几何不在批量赋值字段里（`GROUP_BATCH_FIELDS`），断言安全。
-      store.updateMemberPatchesV7(patches as unknown as { id: number; patch: MemberV7Patch }[], {
+      store.updateMemberPatchesV8(patches as unknown as { id: number; patch: MemberV8Patch }[], {
         label: `按组赋值 ${String(group.name ?? `#${groupId}`)}（${patches.length} 个构件）`,
       })
     })
@@ -4849,7 +4875,7 @@ export function groupBatchAssignRequest(
     return fail([issue('group-batch-assign-failed', messageOf(error), 'groupId')])
   }
 
-  let snapshot: ProjectDocumentV7 | undefined
+  let snapshot: ProjectDocumentV8 | undefined
   let documentError: string | undefined
   try {
     snapshot = service.document()
@@ -4895,7 +4921,7 @@ export function groupBatchAssignRequest(
 /** 解析 v7 刚性连接定义；引用不存在时标 `jointMissing`（HTTP 404）。 */
 function parseRigidLinkV7(
   raw: unknown,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   fieldPrefix: string,
 ): {
   readonly ok: true
@@ -5091,7 +5117,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
         }
       }
       try {
-        service.edit((store) => store.updateRigidLinkV7(id, parsedV7.definition))
+        service.edit((store) => store.updateRigidLinkV8(id, parsedV7.definition))
       } catch (error) {
         return fail([issue('update-rigid-link-failed', messageOf(error), 'patch')])
       }
@@ -5130,7 +5156,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
   try {
     let createdId = 0
     service.edit((store) => {
-      createdId = store.addRigidLinkV7(parsedV7.definition)
+      createdId = store.addRigidLinkV8(parsedV7.definition)
     })
     return { ok: true, action, id: createdId, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
   } catch (error) {
@@ -5269,7 +5295,7 @@ function jointInfoOf(joint: Joint, extra: { readonly created?: boolean; readonly
 }
 
 /** 构件 → 响应形状。 */
-function memberV7Info(member: DocumentMemberV7): MemberV7Info {
+function memberV7Info(member: DocumentMemberV8): MemberV7Info {
   return {
     id: member.id,
     kind: member.kind,
@@ -5356,7 +5382,7 @@ interface JointReferenceIssue {
 }
 
 function jointReferencesInV7(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   jointId: number,
 ): readonly JointReferenceIssue[] {
   const issues: JointReferenceIssue[] = []
@@ -5438,7 +5464,7 @@ function jointReferencesInV7(
  * 删除单个 joint 的 409 清单仍走 {@link jointReferencesInV7}（需要逐条消息，
  * 且只对一个 joint 算一次）。
  */
-function jointReferenceCountsV7(document: ProjectDocumentV7): Map<number, number> {
+function jointReferenceCountsV7(document: ProjectDocumentV8): Map<number, number> {
   const counts = new Map<number, number>()
   const add = (jointId: number): void => {
     counts.set(jointId, (counts.get(jointId) ?? 0) + 1)
@@ -5963,10 +5989,10 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
 
 /** v6 构件定义 → v7 定义：几何换成 joints 引用，其余属性原样保留。 */
 function v7DefinitionFromV6(
-  definition: Omit<DocumentMember, 'id'>,
+  definition: Omit<CoordinateMemberV8, 'id'>,
   joints: readonly number[],
-): MemberV7Definition {
-  // 安全断言：这里只删除 v6 才有的三个几何字段；其余键名与 DocumentMemberV7
+): MemberV8Definition {
+  // 安全断言：这里只删除 v6 才有的三个几何字段；其余键名与 DocumentMemberV8
   // 一一对应（ADR v7 计划 §3：属性字段不随坐标系存储改变）。
   const record = definition as unknown as Record<string, unknown>
   const rest: Record<string, unknown> = {}
@@ -5976,7 +6002,7 @@ function v7DefinitionFromV6(
     rest[key] = value
   }
   rest['joints'] = joints
-  return rest as unknown as MemberV7Definition
+  return rest as unknown as MemberV8Definition
 }
 
 /**
@@ -5989,7 +6015,7 @@ function v7DefinitionFromV6(
 function createMemberWithJoints(
   service: StructEditService,
   rawMember: Record<string, unknown>,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ): StructEditResult {
   const parsedJoints = parseJointIds(rawMember['joints'], 'member.joints')
   if (!parsedJoints.ok) return fail(parsedJoints.issues)
@@ -6026,7 +6052,7 @@ function createMemberWithJoints(
   let createdId = 0
   try {
     service.edit((store) => {
-      createdId = store.addMemberV7(definition)
+      createdId = store.addMemberV8(definition)
     })
   } catch (error) {
     return fail([issue('create-member-failed', messageOf(error), 'member')])
@@ -6050,8 +6076,8 @@ function updateMemberWithJoints(
   service: StructEditService,
   id: number,
   rawMember: Record<string, unknown>,
-  document: ProjectDocumentV7,
-  previousMember: DocumentMemberV7,
+  document: ProjectDocumentV8,
+  previousMember: DocumentMemberV8,
 ): StructEditResult {
   const current = currentDocument(service)
   if (!current.ok) return current.result
@@ -6141,7 +6167,7 @@ function updateMemberWithJoints(
   }
   try {
     service.edit((store) => {
-      store.updateMemberV7(id, patch as MemberV7Patch, 'patch')
+      store.updateMemberV8(id, patch as MemberV8Patch, 'patch')
     })
   } catch (error) {
     return fail([issue('member-update-failed', messageOf(error), 'member')])
@@ -6289,7 +6315,7 @@ function legacyCreateGeometryIssue(removed: readonly string[]): StructEditIssue 
 function createMemberFromCoordinates(
   service: StructEditService,
   rawCreate: Record<string, unknown>,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ): StructEditResult {
   // 与 HTTP create 同一套解析器：几何 / 截面 / 材料 / 释放 / 分段都在这里判。
   const parsed = parseMemberDefinition(rawCreate, document)
@@ -6316,7 +6342,7 @@ function createMemberFromCoordinates(
       store.transaction('新建构件', (tx) => {
         const created = tx.addJoints(geometry)
         joints = created.map((joint) => jointInfoOf(joint, {}))
-        createdId = tx.addMemberV7(
+        createdId = tx.addMemberV8(
           v7DefinitionFromV6(definition, created.map((joint) => joint.id)),
         )
       })
@@ -6429,9 +6455,9 @@ export function updateMemberFromCoordsRequest(
       store.transaction(`改构件 ${id} 几何`, (tx) => {
         const created = tx.addJoints(points)
         joints = created.map((joint) => jointInfoOf(joint, {}))
-        tx.updateMemberV7(
+        tx.updateMemberV8(
           id,
-          { ...patch, joints: created.map((joint) => joint.id) } as MemberV7Patch,
+          { ...patch, joints: created.map((joint) => joint.id) } as MemberV8Patch,
           'patch',
         )
       })
@@ -6853,7 +6879,7 @@ function parseLinkStiffness(
  */
 function parseLinkJoints(
   raw: unknown,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   field: string,
 ): { readonly ok: true; readonly joints: readonly [number, number] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const byId = new Map(document.joints.map((joint) => [joint.id, joint] as const))
@@ -7022,12 +7048,12 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     let createdId = 0
     try {
       service.edit((store) => {
-        createdId = store.addMemberV7({
+        createdId = store.addMemberV8({
           kind: 'link',
           joints: joints.joints,
           stiffness: stiffness.stiffness,
           ...(typeof name === 'string' ? { name } : {}),
-        } as MemberV7Definition)
+        } as MemberV8Definition)
       })
     } catch (error) {
       return fail([issue('create-link-failed', messageOf(error), 'link')])
@@ -7099,7 +7125,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     }
     try {
       service.edit((store) => {
-        store.updateMemberV7(id, patch as MemberV7Patch, 'patch')
+        store.updateMemberV8(id, patch as MemberV8Patch, 'patch')
       })
     } catch (error) {
       return fail([issue('link-update-failed', messageOf(error), 'patch')])

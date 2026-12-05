@@ -13,8 +13,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { loadsRequest } from '@building-in-one/bio-plugin-struct-workbench'
@@ -24,6 +24,7 @@ import {
   rigidLinksRequest,
 } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
+import { v8Document } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -73,7 +74,7 @@ function baseDocument(): ProjectDocument {
 interface Harness {
   readonly service: StructEditService
   readonly loads: {
-    document: () => ProjectDocumentV7
+    document: () => ProjectDocumentV8
     edit: (mutate: (store: StructModelStore) => void) => void
   }
   readonly store: StructModelStore
@@ -82,7 +83,7 @@ interface Harness {
 function createHarness(): Harness {
   const store = openStore(baseDocument())
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -91,7 +92,7 @@ function createHarness(): Harness {
     service,
     store,
     loads: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -103,7 +104,7 @@ function createHarness(): Harness {
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('PATCH joints：{support} 写结点支座、按 joint 读回、一步撤销且不做 v6 换算', () => {
@@ -117,7 +118,7 @@ test('PATCH joints：{support} 写结点支座、按 joint 读回、一步撤销
   assert.equal(created.joints[0]?.support?.preset, 'fixed')
   assert.equal(store.getJoint(2)?.support?.preset, 'fixed')
   // 支座不再是独立实体：文档里没有 supports 数组、也没有支座 id。
-  assert.equal('supports' in store.documentV7(), false)
+  assert.equal('supports' in store.documentV8(), false)
 
   assert.equal(store.undo(), true)
   assert.equal(store.getJoint(2)?.support, undefined)
@@ -184,7 +185,7 @@ test('loads add/update：结点荷载按 {joint} 写入、不做 v6 换算、一
   assert.equal(added.ok, true, JSON.stringify(added))
   if (!added.ok || added.action !== 'add') return
   assert.equal(added.loadIndex, 1)
-  const loadsNow = store.patternsV7().find((pattern) => pattern.id === 40)?.loads ?? []
+  const loadsNow = store.patternsV8().find((pattern) => pattern.id === 40)?.loads ?? []
   assert.equal(loadsNow.length, 2)
 
   const updated = loadsRequest(loads, {
@@ -195,12 +196,12 @@ test('loads add/update：结点荷载按 {joint} 写入、不做 v6 换算、一
   })
   assert.equal(updated.ok, true, JSON.stringify(updated))
   if (!updated.ok) return
-  const replaced = store.patternsV7().find((pattern) => pattern.id === 40)?.loads[1]
+  const replaced = store.patternsV8().find((pattern) => pattern.id === 40)?.loads[1]
   assert.equal(replaced?.kind, 'displacement')
   if (replaced?.kind === 'displacement') assert.equal(replaced.joint, 3)
 
   assert.equal(store.undo(), true)
-  const afterUndo = store.patternsV7().find((pattern) => pattern.id === 40)?.loads[1]
+  const afterUndo = store.patternsV8().find((pattern) => pattern.id === 40)?.loads[1]
   assert.equal(afterUndo?.kind, 'nodal')
 })
 
@@ -231,7 +232,7 @@ test('loads apply：targets.jointIds 逐 joint 施加，replace 只覆盖同一 
   if (!append.ok || append.action !== 'apply') return
   assert.equal(append.applied, 2)
 
-  const before = store.patternsV7().find((pattern) => pattern.id === 40)?.loads ?? []
+  const before = store.patternsV8().find((pattern) => pattern.id === 40)?.loads ?? []
   assert.equal(before.filter((load) => load.kind === 'nodal').length, 3, '原 1 条 + 新 2 条')
 
   const replace = loadsRequest(loads, {
@@ -245,7 +246,7 @@ test('loads apply：targets.jointIds 逐 joint 施加，replace 只覆盖同一 
   if (!replace.ok || replace.action !== 'apply') return
   assert.equal(replace.applied, 1)
   assert.equal(replace.replaced, 2, '删掉 joint 2 上原有的两条（迁移来的 + 上一次 append 的）')
-  const after = store.patternsV7().find((pattern) => pattern.id === 40)?.loads ?? []
+  const after = store.patternsV8().find((pattern) => pattern.id === 40)?.loads ?? []
   const atJoint = after.filter(
     (load) => load.kind === 'nodal' && (load as { joint?: number }).joint === 2,
   )
@@ -279,7 +280,7 @@ test('groups create/assign/unassign：节点成员用 jointIds，响应读 joint
   assert.equal(created.ok, true, JSON.stringify(created))
   if (!created.ok) return
   assert.deepEqual(created.jointIds, [2])
-  assert.deepEqual(store.getGroupV7(created.id)?.jointIds, [2])
+  assert.deepEqual(store.getGroupV8(created.id)?.jointIds, [2])
 
   const assigned = groupsRequest(service, { action: 'assign', id: created.id, jointIds: [1, 3] })
   assert.equal(assigned.ok, true, JSON.stringify(assigned))
@@ -294,7 +295,7 @@ test('groups create/assign/unassign：节点成员用 jointIds，响应读 joint
   if (unassigned.ok) assert.deepEqual(unassigned.jointIds, [1, 3])
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.getGroupV7(created.id)?.jointIds, [1, 2, 3], '撤销只回退最后一步')
+  assert.deepEqual(store.getGroupV8(created.id)?.jointIds, [1, 2, 3], '撤销只回退最后一步')
 })
 
 test('groups：悬空 joint / 不存在的成员 → 拒绝且零写入（一步撤销也不占）', () => {
@@ -307,7 +308,7 @@ test('groups：悬空 joint / 不存在的成员 → 拒绝且零写入（一步
   })
   assert.equal(created.ok, false)
   if (!created.ok) assert.equal(created.issues[0]?.code, 'joint-not-found')
-  assert.deepEqual(store.groupsV7(), [])
+  assert.deepEqual(store.groupsV8(), [])
   assert.equal(store.revision, revisionBefore, '失败不改变文档 revision')
 
   const good = groupsRequest(service, { action: 'create', group: { name: '组' }, jointIds: [1] })
@@ -320,7 +321,7 @@ test('groups：悬空 joint / 不存在的成员 → 拒绝且零写入（一步
     jointIds: [],
   })
   assert.equal(badMember.ok, false)
-  assert.deepEqual(store.getGroupV7(good.id)?.jointIds, [1], '失败不部分写入')
+  assert.deepEqual(store.getGroupV8(good.id)?.jointIds, [1], '失败不部分写入')
 })
 
 test('groups update：改名保留 jointIds（不把节点成员投影成坐标再丢身份）', () => {
@@ -339,8 +340,8 @@ test('groups update：改名保留 jointIds（不把节点成员投影成坐标�
   })
   assert.equal(updated.ok, true, JSON.stringify(updated))
   if (updated.ok) assert.deepEqual(updated.jointIds, [1, 3])
-  assert.equal(store.getGroupV7(created.id)?.name, '新名')
-  assert.deepEqual(store.getGroupV7(created.id)?.jointIds, [1, 3])
+  assert.equal(store.getGroupV8(created.id)?.name, '新名')
+  assert.deepEqual(store.getGroupV8(created.id)?.jointIds, [1, 3])
 })
 
 /* ─────────────────────────── 刚性连接 ─────────────────────────── */
@@ -353,12 +354,12 @@ test('rigid-links create：{masterJoint,slaveJoint} 写入 v7 两端、一步撤
   })
   assert.equal(created.ok, true, JSON.stringify(created))
   if (!created.ok) return
-  assert.deepEqual(store.rigidLinksV7().map((link) => [link.master, link.slave]), [[1, 3]])
+  assert.deepEqual(store.rigidLinksV8().map((link) => [link.master, link.slave]), [[1, 3]])
   // 刚性连接响应要带派生 warning（`derivedWarningsAfter` 会临时开一个仓库重派生），
   // 那一步本身会做一次换算；这里只钉"写入路径自身"不额外换算。
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.rigidLinksV7(), [])
+  assert.deepEqual(store.rigidLinksV8(), [])
 })
 
 test('rigid-links：joint 不存在 → 404；自连接 / 重复连接 → 可操作拒绝', () => {
@@ -410,7 +411,7 @@ test('rigid-links update：patch 改 dofs / 两端，保留未给字段', () => 
     patch: { dofs: 0b111, slaveJoint: 2 },
   })
   assert.equal(patched.ok, true, JSON.stringify(patched))
-  const link = store.rigidLinksV7().find((candidate) => candidate.id === created.id)
+  const link = store.rigidLinksV8().find((candidate) => candidate.id === created.id)
   assert.equal(link?.master, 1)
   assert.equal(link?.slave, 2)
   assert.equal(link?.dofs, 0b111)

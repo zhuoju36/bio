@@ -19,8 +19,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -29,7 +29,7 @@ import {
   dxfImportRequest,
   resetDxfOpenerCache,
 } from './dxf-import.ts'
-import { projectV6 } from './test-support.ts'
+import {v8Document,  projectV6 } from './test-support.ts'
 import type { DxfImportResponse, DxfImportService, DxfOpener } from './dxf-import.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
@@ -80,11 +80,11 @@ interface Harness {
 }
 
 function createHarness(
-  document: ProjectDocumentV7 = documentV7FromV6Shape(baseDocument()).document,
+  document: ProjectDocumentV8 = v8Document(baseDocument()),
 ): Harness {
   const store = StructModelStore.from(document)
   const service: DxfImportService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     // 导入写入口直接消费 v7（joint 身份），不按坐标二次换算。
     edit: (mutate) => {
       mutate(store)
@@ -276,7 +276,7 @@ test('apply：写入构件 / 连接，坐标精确到 1e-6 m，返回前后计�
 
 test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   const { service, store } = createHarness()
-  const before = store.documentV7()
+  const before = store.documentV8()
   const rules = {
     ...RULES,
     layers: {
@@ -306,7 +306,7 @@ test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
 
   const undone = store.undo()
   assert.equal(undone, true, '应当能撤销一步')
-  const after = store.documentV7()
+  const after = store.documentV8()
   assert.deepEqual(after.members.map((member) => member.id), [1], '一次撤销回到导入前（构件数回原值）')
   // 全量恢复：joints / nextJointId 也回到导入前，而不只是成员数。
   assert.deepEqual(after.joints, before.joints, '撤销恢复 joints（含新建结点的身份）')
@@ -559,8 +559,8 @@ test('请求体畸形：非对象 / 未知 action / 缺 rules / 缺 file 都是�
 /* ───────────────────── P6.2：面导入（三角面 / 四角面）───────────────────── */
 
 /** 带一块面截面的文档：面构件要 `params.thickness`，且需要材料 E。 */
-function documentWithSlabSection(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(
+function documentWithSlabSection(): ProjectDocumentV8 {
+  return v8Document(
     baseDocument({
       nextId: 5,
       frameSections: [SECTION],
@@ -571,7 +571,7 @@ function documentWithSlabSection(): ProjectDocumentV7 {
         { id: 4, name: '无厚度面', params: {} },
       ],
     }),
-  ).document
+  )
 }
 
 const FILL_RULES = {

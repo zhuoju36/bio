@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  FORMAT_VERSION_V7,
+  FORMAT_VERSION_V8,
   LibraryRegistryImpl,
   materialFromLibrary,
   validateDocumentForOpen,
@@ -28,8 +28,8 @@ import {
 import type {
   LibrarySpec,
   MaterialLibraryEntry,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -62,21 +62,21 @@ interface Harness {
  * 本模块的职责）；`document()` 给端点读**v6 只读投影**（定义端点仍按 v6 形状
  * 读文档；仓库内部只有 v7）。
  */
-function createHarness(document: ProjectDocumentV7 = buildWorkspace('portal-frame').document): Harness {
+function createHarness(document: ProjectDocumentV8 = buildWorkspace('portal-frame').document): Harness {
   const store = StructModelStore.from(document)
   const imports = { material: [], section: [] } as Harness['imports']
   const service: DefinitionService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
     importMaterial: (libraryId, entryId) => {
       imports.material.push([libraryId, entryId])
-      return 900
+      return 'mat-900'
     },
     importSection: (libraryId, entryId) => {
       imports.section.push([libraryId, entryId])
-      return 901
+      return 'sec-901'
     },
   }
   return { service, store, imports }
@@ -90,10 +90,17 @@ function requireMaterial(service: DefinitionService, name: string) {
 }
 
 /** 取一个截面。 */
-function requireSection(service: DefinitionService, id: number): FrameSectionDef {
+function requireSection(service: DefinitionService, id: string): FrameSection {
   const section = service.document().frameSections.find((item) => item.id === id)
-  assert.ok(section, `文档里应当有截面 #${id}`)
+  assert.ok(section, `文档里应当有截面 ${id}`)
   return section
+}
+
+/** 单 part（测试夹具都是 uniform 截面）。 */
+function partOf(section: FrameSection) {
+  const part = section.parts[0]
+  assert.ok(part !== undefined)
+  return part
 }
 
 /** 新建一个合法材料请求体。 */
@@ -103,10 +110,7 @@ function createMaterialBody(overrides: Record<string, unknown> = {}): Record<str
     material: {
       name: 'C40',
       kind: 'concrete',
-      E: 3.25e10,
-      nu: 0.2,
-      density: 2500,
-      alphaT: 1e-5,
+      elastic: { E: 3.25e7, nu: 0.2, density: 24.516625, alpha: 1e-5 },
       ...overrides,
     },
   }
@@ -116,7 +120,15 @@ function createMaterialBody(overrides: Record<string, unknown> = {}): Record<str
 function createSectionBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     action: 'create',
-    section: { name: '300×700', shape: 'rect', params: { b: 0.3, h: 0.7 }, ...overrides },
+    section: {
+      name: '300×700',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.3, height: 0.7 },
+      ],
+      ...overrides,
+    },
   }
 }
 
@@ -290,7 +302,7 @@ test('截面：create 矩形 400×400，参数与公式对拍（A=0.16 m²、Iu=
 
 test('截面：update 改 b×h，undo 恢复原尺寸', () => {
   const { service, store } = createHarness()
-  const section = requireSection(service, 7)
+  const section = requireSection(service, 'sec-2')
   const result = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
     id: section.id,
@@ -378,11 +390,11 @@ test('截面：框架截面不接受 thickness（提示改用面截面入口）'
 
 test('截面：几何未变时保留显式 properties；几何改变时丢弃旧特性', () => {
   const document = buildWorkspace('portal-frame').document
-  const withProperties: ProjectDocumentV7 = {
+  const withProperties: ProjectDocumentV8 = {
     ...document,
     frameSections: document.frameSections.map((section) =>
       section.id === 7
-        ? ({ ...section, properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.00012 } } as FrameSectionDef)
+        ? ({ ...section, properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.00012 } } as FrameSection)
         : section,
     ),
   }
@@ -395,7 +407,7 @@ test('截面：几何未变时保留显式 properties；几何改变时丢弃旧
     section: { name: '梁截面改名', shape: 'rect', params: { b: 0.3, h: 0.6 } },
   })
   assert.equal(renamed.ok, true)
-  assert.equal(requireSection(service, 7).properties?.Iu, 0.0054)
+  assert.equal(requireSection(service, 'sec-2').properties?.Iu, 0.0054)
 
   // 改尺寸：旧特性与 params 矛盾 → 丢弃，由公式驱动（与对话框预览一致）。
   const resized = sectionDefinitionRequest(service, 'frame', {
@@ -404,7 +416,7 @@ test('截面：几何未变时保留显式 properties；几何改变时丢弃旧
     section: { name: '梁截面改名', shape: 'rect', params: { b: 0.3, h: 0.7 } },
   })
   assert.equal(resized.ok, true)
-  assert.equal(requireSection(service, 7).properties, undefined)
+  assert.equal(requireSection(service, 'sec-2').properties, undefined)
 })
 
 /* ─────────────────────────── 从库导入 ─────────────────────────── */
@@ -513,7 +525,7 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
   assert.equal(service.document().materials.some((item) => item.id === id), false)
 
   // 只是确认 fixture 的类型：当前文档是 v7。
-  assert.equal(service.document().formatVersion, FORMAT_VERSION_V7)
+  assert.equal(service.document().formatVersion, FORMAT_VERSION_V8)
 })
 
 /* ─────────── 对话框模型 ↔ 真形状注册表（预览数字对拍） ─────────── */
@@ -655,7 +667,7 @@ test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指�
 test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒绝（提示 global-Z）', () => {
   const base = buildWorkspace('portal-frame').document
   const memberId = base.members[0]!.id
-  const withLinePattern = (direction: 'global-Z' | 'local-y'): ProjectDocumentV7 => ({
+  const withLinePattern = (direction: 'global-Z' | 'local-y'): ProjectDocumentV8 => ({
     ...base,
     patterns: [
       ...base.patterns,

@@ -47,7 +47,7 @@
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import { LOAD_DIRECTIONS, SUPPORT_PRESETS } from '@building-in-one/bio-struct-analysis'
-import type { Load, Point3, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMemberV8, Load, Point3, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import {
   loadsRequest,
   loadsSnapshot,
@@ -87,6 +87,7 @@ import {
 } from '@building-in-one/bio-struct-model'
 import type { MemberCascadeRemoval } from '@building-in-one/bio-struct-model'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
+import { sectionMaterialName } from './struct-v8.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {
   collectDocumentJoints,
@@ -181,7 +182,7 @@ interface EditSummary {
  */
 export function runEdit<T extends { readonly ok: boolean }>(
   deps: StructEditToolDeps,
-  label: string | ((previous: ProjectDocumentV7) => string),
+  label: string | ((previous: ProjectDocumentV8) => string),
   mutate: (analysis: StructAnalysisService) => T,
   describeFailure: (value: T) => string,
 ): { readonly value: T; readonly recorded: boolean; readonly session: DocumentSession } {
@@ -492,7 +493,7 @@ function asPoint3(value: readonly number[], label: string): Point3 {
 }
 
 /** 读当前 v7 文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
-function documentOf(deps: StructEditToolDeps): ProjectDocumentV7 | undefined {
+function documentOf(deps: StructEditToolDeps): ProjectDocumentV8 | undefined {
   try {
     return requireAnalysis(deps).document()
   } catch {
@@ -673,8 +674,8 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
               id: { type: 'number', required: true },
               kind: { type: 'string', required: true },
               name: { type: 'string' },
-              sectionId: { type: 'number' },
-              materialId: { type: 'number' },
+              sectionId: { type: 'string' },
+              material: { type: 'string' },
               beta: { type: 'number' },
               segments: { type: 'number' },
               joints: {
@@ -728,7 +729,11 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
             required: true,
             items: {
               type: 'object',
-              properties: { id: { type: 'number', required: true }, name: { type: 'string', required: true } },
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+                category: { type: 'string', required: true },
+              },
             },
           },
           materials: {
@@ -736,7 +741,10 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
             required: true,
             items: {
               type: 'object',
-              properties: { id: { type: 'number', required: true }, name: { type: 'string', required: true } },
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+              },
             },
           },
         },
@@ -748,14 +756,14 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
             `构件 #${value.member.id}（${value.member.kind}` +
             `${value.member.name === undefined ? '' : `「${value.member.name}」`}）：` +
             `节点 ${value.member.joints.map((id) => `#${String(id)}`).join('、') || '（无）'}` +
-            ` / 截面 #${value.member.sectionId ?? '?'} / 材料 #${value.member.materialId ?? '?'}` +
+            ` / 截面 ${value.member.sectionId ?? '?'} / 材料 ${value.member.material ?? '—'}` +
             `；被 ${value.references.total} 处引用`,
         },
       ],
     },
     execute(args) {
       const analysis = requireAnalysis(deps)
-      let document: ProjectDocumentV7
+      let document: ProjectDocumentV8
       try {
         document = analysis.document()
       } catch (error) {
@@ -789,7 +797,7 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
           ...(Array.isArray(member.interiorJoints) ? { interiorJoints: [...member.interiorJoints] } : {}),
           ...(member.name === undefined ? {} : { name: member.name }),
           ...(member.sectionId === undefined ? {} : { sectionId: member.sectionId }),
-          ...(member.materialId === undefined ? {} : { materialId: member.materialId }),
+          material: memberMaterialName(document, member),
           ...(member.beta === undefined ? {} : { beta: member.beta }),
           ...(member.segments === undefined ? {} : { segments: member.segments }),
           ...(member.surface === undefined ? {} : { surface: { ...member.surface } }),
@@ -818,6 +826,24 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       }
     },
   })
+}
+
+/** 构件引用的截面 → 参考材料名（v8 材料在截面 parts 里，构件没有 materialId）。 */
+function memberMaterialName(
+  document: ProjectDocumentV8,
+  member: DocumentMemberV8,
+): string {
+  const sectionId = member.sectionId
+  if (sectionId === undefined) return ''
+  const section =
+    member.kind === 'surface'
+      ? document.surfaceSections.find((candidate) => candidate.id === sectionId)
+      : member.kind === 'frame'
+        ? document.frameSections.find((candidate) => candidate.id === sectionId)
+        : member.kind === 'solid'
+          ? document.solidSections.find((candidate) => candidate.id === sectionId)
+          : undefined
+  return sectionMaterialName(section, document.materials)
 }
 
 function listLoadsTool(deps: StructEditToolDeps): ToolDescriptor {
@@ -2845,7 +2871,7 @@ function transformCountsText(kind: 'translate' | 'rotate', counts: TransformCoun
 function transformLabelOf(
   kind: 'translate' | 'rotate',
   payload: TransformToolPayload,
-  previous: ProjectDocumentV7,
+  previous: ProjectDocumentV8,
 ): string {
   try {
     return transformCommandLabel(kind, previewTransform(previous, payload).counts)
@@ -3339,7 +3365,7 @@ function mirrorCountsText(counts: {
 /** 复制 / 阵列的一步历史标签（与 store 的 `cloneCommandLabel` 同口径）。 */
 function copyLabelOf(
   payload: { readonly targets: { readonly memberIds?: readonly number[] } },
-  previous: ProjectDocumentV7,
+  previous: ProjectDocumentV8,
 ): string {
   try {
     const members = previewClone(previous, payload).counts.members
@@ -3917,7 +3943,7 @@ function mirrorMembersTool(deps: StructEditToolDeps): ToolDescriptor {
  * 构件名要从文档里查，这里用 `#id` 保持"与工具参数一一对应"。
  */
 function transformTargetLabel(
-  document: ProjectDocumentV7 | undefined,
+  document: ProjectDocumentV8 | undefined,
   ids: readonly number[] | undefined,
 ): string {
   if (ids === undefined) return '整个模型'

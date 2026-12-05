@@ -14,8 +14,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -24,7 +24,7 @@ import {
   groupsRequest,
 } from './struct-edit.ts'
 import type { GroupBatchAssignResult, StructEditService } from './struct-edit.ts'
-import { projectV6 } from './test-support.ts'
+import {v8Document,  projectV6 } from './test-support.ts'
 
 const FRAME_SECTION = {
   id: 1,
@@ -129,7 +129,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     store,
     service: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -146,7 +146,7 @@ function expectFailure(result: GroupBatchAssignResult, code: string): void {
   )
 }
 
-function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
+function memberOf(document: ProjectDocument | ProjectDocumentV8, id: number) {
   return document.members.find((member) => member.id === id)
 }
 
@@ -155,7 +155,7 @@ function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('按组赋值-截面：两根框架改为新截面，面构件如实跳过', () => {
@@ -333,8 +333,8 @@ test('按组赋值：文档不自洽时拒绝（不叠加在不自洽的模型�
   const store = openStore(baseDocument())
   // 重复构件 id 是内容层 error（v7 校验器一定报）。
   const broken = {
-    ...store.documentV7(),
-    members: [...store.documentV7().members, { ...store.documentV7().members[0]!, id: 1 }],
+    ...store.documentV8(),
+    members: [...store.documentV8().members, { ...store.documentV8().members[0]!, id: 1 }],
   }
   // 坏文档 store 本身打不开（`StructModelStore.from` 会拒绝），所以这里直接用
   // 一个"读得到坏文档、写入口被调用就抛错"的替身：验证端点在写入前就拦下。

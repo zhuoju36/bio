@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { validateDocumentForOpen } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 
@@ -34,7 +34,7 @@ const UPPER_NODE_COUNT = 1225
 const SUPPORT_COUNT = 4
 
 /** 校验口径与工作台打开时一致：空特化注册表（本算例没有特化分组）。 */
-function validate(document: ProjectDocumentV7) {
+function validate(document: ProjectDocumentV8) {
   const issues = validateDocumentForOpen(document)
   return { ok: !issues.some((issue) => issue.severity === 'error'), issues }
 }

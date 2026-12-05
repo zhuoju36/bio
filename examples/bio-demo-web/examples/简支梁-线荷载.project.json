@@ -1,5 +1,5 @@
 {
-  "formatVersion": 7,
+  "formatVersion": 8,
   "guid": "p149-simply-supported-beam-0001",
   "name": "简支梁-线荷载",
   "units": "SI",
@@ -8,25 +8,34 @@
   "codes": [],
   "frameSections": [
     {
+      "id": "sec-1",
       "name": "矩形 300×600",
-      "shape": "rect",
-      "params": {
-        "b": 0.3,
-        "h": 0.6
-      },
-      "id": 1
+      "family": "frame",
+      "kind": "uniform",
+      "parts": [
+        {
+          "id": "part-1",
+          "role": "steel",
+          "materialId": "mat-1",
+          "shape": "rect",
+          "width": 0.3,
+          "height": 0.6
+        }
+      ]
     }
   ],
   "surfaceSections": [],
   "materials": [
     {
+      "id": "mat-1",
       "name": "Q355",
       "kind": "steel",
-      "E": 206000000000,
-      "nu": 0.3,
-      "density": 7850,
-      "alphaT": 0.000012,
-      "id": 1
+      "elastic": {
+        "E": 206000000,
+        "nu": 0.3,
+        "density": 76.9822025,
+        "alpha": 0.000012
+      }
     }
   ],
   "loadCases": [
@@ -110,8 +119,7 @@
   "members": [
     {
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 1,
+      "sectionId": "sec-1",
       "id": 1,
       "joints": [
         1,
@@ -169,5 +177,6 @@
         }
       ]
     }
-  ]
+  ],
+  "solidSections": []
 }

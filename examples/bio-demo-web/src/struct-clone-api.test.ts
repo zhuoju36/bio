@@ -15,9 +15,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
-  FrameSectionDef,
+  FrameSection,
   LoadPattern,
   ProjectDocument,
   Support,
@@ -27,9 +27,9 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { arrayRequest, cloneRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import { describeOperation } from './struct-history.ts'
-import { pointsOf, projectV6 } from './test-support.ts'
+import {v8Document,  pointsOf, projectV6 } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
+const SECTION: FrameSection = {
   id: 1,
   name: '300×600',
   shape: 'rect',
@@ -104,7 +104,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = openStore(baseDocument())
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -115,7 +115,7 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('clone dryRun：只算影响预览，不写文档、不占撤销步', () => {
@@ -225,7 +225,7 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
   // error 是"本次新引入"的（subject 不同），预览必须报 blocked。
   const document = baseDocument()
   const broken = StructModelStore.open(
-    documentV7FromV6Shape({
+    v8Document({
       ...document,
       members: [
         ...document.members,
@@ -238,12 +238,12 @@ test('clone：预览会被拒绝的复制（新引入 error）时 blocked 有值
         },
       ],
       nextId: 8,
-    }).document,
+    }),
     { mode: 'editable' },
   )
   const store = broken.store
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -269,7 +269,7 @@ test('array 线性：count 不含原件、dryRun 与执行计数一致、一步�
   // 撤销后 `snapshot()` 是 v7 的**投影**：结点荷载 / 支座会按"member id 最小、
   // end 优先 i"重新规范化，和构造时的原始 v6 输入可能不同（v6 形状装不下
   // joint 身份）。逐字段比较撤销结果用 v7 文档。
-  const beforeV7 = structuredClone(store.documentV7())
+  const beforeV7 = structuredClone(store.documentV8())
   const before = projectV6(store)
   const command = {
     memberIds: [2],
@@ -308,7 +308,7 @@ test('array 线性：count 不含原件、dryRun 与执行计数一致、一步�
     [12, 0, 4],
   ])
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), beforeV7, '一次撤销回退整批副本（含 nextId / nextJointId）')
+  assert.deepEqual(store.documentV8(), beforeV7, '一次撤销回退整批副本（含 nextId / nextJointId）')
 })
 
 test('array 圆形：角度步长 = totalAngle / count（首尾含在总角度内）', () => {
@@ -396,7 +396,7 @@ test('array：数量超限 / 缺 count / 非法 kind / 零间距 → 字段级 i
 })
 
 test('历史标签：复制 / 线性阵列 / 圆形阵列（与执行同源）', () => {
-  const document = openStore(baseDocument()).documentV7()
+  const document = openStore(baseDocument()).documentV8()
   assert.equal(
     describeOperation(
       '/api/struct/clone',

@@ -23,12 +23,12 @@ import { fileURLToPath } from 'node:url'
 import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 
 import {
   DXF_EXPORT_ENDPOINT,
@@ -76,7 +76,7 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, d
 const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
 const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
 
-function fixtureDocument(): ProjectDocumentV7 {
+function fixtureDocument(): ProjectDocumentV8 {
   const joints = [
     // 1 / 2：框架 1；(0,0,0) 同时是面的第一个角点，柱脚固定（结点属性）。
     { id: 1, coords: [0, 0, 0] as Point3, support: { preset: 'fixed' as const } },
@@ -92,7 +92,7 @@ function fixtureDocument(): ProjectDocumentV7 {
     { id: 18, coords: [6, 0, 4] as Point3 },
     { id: 19, coords: [6, 3, 4] as Point3 },
   ]
-  const members: DocumentMemberV7[] = [
+  const members: DocumentMemberV8[] = [
     {
       id: 1,
       kind: 'frame',
@@ -135,8 +135,8 @@ function fixtureDocument(): ProjectDocumentV7 {
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V7,
-    guid: '0123456789012345678901' as ProjectDocumentV7['guid'],
+    formatVersion: FORMAT_VERSION_V8,
+    guid: '0123456789012345678901' as ProjectDocumentV8['guid'],
     name: 'P6.4 混合模型',
     units: 'SI',
     conventions: CONVENTIONS,
@@ -168,7 +168,7 @@ interface Harness {
   readonly writer: DxfWriter
 }
 
-function harness(document: ProjectDocumentV7 = fixtureDocument()): Harness {
+function harness(document: ProjectDocumentV8 = fixtureDocument()): Harness {
   return {
     // 只提供 v7 出口：导出必须从 joints 读几何（v6 `document()` 已不是入口）。
     service: { document: () => document },
@@ -178,7 +178,7 @@ function harness(document: ProjectDocumentV7 = fixtureDocument()): Harness {
 
 function request(
   payload: unknown,
-  options: Partial<DxfExportRequestOptions> & { readonly writer?: DxfWriter; readonly doc?: ProjectDocumentV7 } = {},
+  options: Partial<DxfExportRequestOptions> & { readonly writer?: DxfWriter; readonly doc?: ProjectDocumentV8 } = {},
 ): Promise<DxfExportResponse> {
   const base = harness(options.doc ?? fixtureDocument())
   return dxfExportRequest({
@@ -411,7 +411,7 @@ test('能力缺失 / 没有文档：503 / 409', async () => {
 })
 
 test('空模型 / 无几何可导出 → 422 dxf-nothing-to-export + 跳过原因', async () => {
-  const empty: ProjectDocumentV7 = {
+  const empty: ProjectDocumentV8 = {
     ...fixtureDocument(),
     joints: [],
     members: [],

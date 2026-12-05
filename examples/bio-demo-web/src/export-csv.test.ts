@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 import { encodeIfcGuid } from '@building-in-one/bio-sdk'
 
 import {
@@ -21,20 +21,20 @@ import {
   safeFileName,
 } from './export-csv.ts'
 import type { StructSnapshotLike } from './export-csv.ts'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { buildWorkspace } from './model.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
 /** 门式刚架：5 个结点、4 个单元、1 个材料、2 个截面、2 个荷载样式。 */
-function portalFrame(): ProjectDocumentV7 {
+function portalFrame(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
 }
 
 /** 空文档：三张模型表都只有表头（"空表头"场景）。 */
-function emptyDocument(): ProjectDocumentV7 {
+function emptyDocument(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: encodeIfcGuid('00000000-0000-4000-8000-0000000000e1'),
     name: '',
     units: 'SI',
@@ -234,7 +234,7 @@ test('modelCsv：gravity 点 / 线 / 面荷载按 direction 原样输出（不�
     id: firstJointId + index,
     coords,
   }))
-  const withGravity: ProjectDocumentV7 = {
+  const withGravity: ProjectDocumentV8 = {
     ...base,
     nextJointId: firstJointId + surfaceJoints.length,
     joints: [...base.joints, ...surfaceJoints],

@@ -20,13 +20,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { linksRequest } from './struct-edit.ts'
 import type { StructEditIssue, StructEditResult, StructEditService } from './struct-edit.ts'
-import { addJointsFromCoords, linkPositions, projectV6 } from './test-support.ts'
+import {v8Document,  addJointsFromCoords, linkPositions, projectV6 } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -79,7 +79,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = openStore(document)
   const service: StructEditService = {
     // 连接端点读 v7（joint 身份）；`document()` 只为派生 warning 的旧缓存出口。
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -131,7 +131,7 @@ const VALID_STIFFNESS = [0, 0, 1e6, 0, 0, 0]
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('Link create：写入文档、返回新 id、issues 带文档校验结果，一次 undo 消失', () => {
@@ -145,7 +145,7 @@ test('Link create：写入文档、返回新 id、issues 带文档校验结果�
   )
   assert.equal(result.action, 'create')
   assert.equal(result.id, 9)
-  assert.equal(store.memberV7(9)?.kind, 'link')
+  assert.equal(store.memberV8(9)?.kind, 'link')
   assert.deepEqual(linkPositions(store, 9), [
     [6, 0, 4],
     [6, 0, 0],
@@ -153,8 +153,8 @@ test('Link create：写入文档、返回新 id、issues 带文档校验结果�
   assert.ok(Array.isArray(result.issues), '成功响应必须带 issues（空数组 = 文档仍自洽）')
 
   store.undo()
-  assert.equal(store.memberV7(9), undefined)
-  assert.equal(store.documentV7().nextId, 9, '撤销必须退回 id 计数器')
+  assert.equal(store.memberV8(9), undefined)
+  assert.equal(store.documentV8().nextId, 9, '撤销必须退回 id 计数器')
 })
 
 test('Link create：成功响应直接带派生 warnings（悬空端点，不必再 GET 快照）', () => {
@@ -349,7 +349,7 @@ test('Link update：patch 语义（只改给出的字段），改 joint 后刚�
     [6, 0, 4],
     [6, 0, 0],
   ], '没给的 joints 不能动')
-  assert.deepEqual(store.memberV7(9)?.stiffness, [0, 0, 2e6, 0, 0, 0])
+  assert.deepEqual(store.memberV8(9)?.stiffness, [0, 0, 2e6, 0, 0, 0])
 
   const otherEnd = store.jointAt([0, 0, 4])
   assert.ok(otherEnd !== undefined)
@@ -360,14 +360,14 @@ test('Link update：patch 语义（只改给出的字段），改 joint 后刚�
     [6, 0, 4],
     [0, 0, 4],
   ])
-  assert.deepEqual(store.memberV7(9)?.stiffness, [0, 0, 2e6, 0, 0, 0], '只改 joint 时刚度保留')
+  assert.deepEqual(store.memberV8(9)?.stiffness, [0, 0, 2e6, 0, 0, 0], '只改 joint 时刚度保留')
 
   // name: null = 清除名称（显式键，而不是"留一个 undefined"）。
   okResult(linksRequest(service, { action: 'update', id: 9, patch: { name: null } }))
-  assert.equal(store.memberV7(9)?.name, undefined)
+  assert.equal(store.memberV8(9)?.name, undefined)
 
   assert.equal(store.undo(), true, '撤销清除名称')
-  assert.equal(store.memberV7(9)?.name, '改过名')
+  assert.equal(store.memberV8(9)?.name, '改过名')
 })
 
 test('Link update：未知字段 / 未知 id / 坏刚度 / 全零都拒绝且文档不变', () => {
@@ -411,10 +411,10 @@ test('Link remove：删除成功可撤销；未知 id 显式失败', () => {
   const removed = okResult(linksRequest(service, { action: 'remove', id: 9 }))
   assert.equal(removed.action, 'remove')
   assert.equal(removed.id, 9)
-  assert.equal(store.memberV7(9), undefined)
+  assert.equal(store.memberV8(9), undefined)
 
   store.undo()
-  assert.equal(store.memberV7(9)?.id, 9, '撤销删除必须恢复定义')
+  assert.equal(store.memberV8(9)?.id, 9, '撤销删除必须恢复定义')
 
   expectIssue(linksRequest(service, { action: 'remove', id: 999 }), 'link-not-found', '未知 id')
   expectIssue(linksRequest(service, { action: 'remove', id: '9' }), 'id-invalid', 'id 类型错')
@@ -443,11 +443,11 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
       },
     ],
   }
-  const store = StructModelStore.open(documentV7FromV6Shape(badDocument).document, {
+  const store = StructModelStore.open(v8Document(badDocument), {
     mode: 'editable',
   }).store
   const brokenService: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -468,7 +468,7 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
   const joints = linkJoints(store)
   const before = projectV6(store)
   const solvingService: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: () => {
       // 与 `StructAnalysisService.edit()` 同语义：求解进行中拒绝编辑。
       throw new Error('求解进行中，暂时不能编辑：等这次计算结束后再试。')
