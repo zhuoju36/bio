@@ -392,7 +392,6 @@ export const workbenchMessages = {
 
     // ── 定义页库入口 ──────────────────────────────────────────────────
     'workbench.library.material': '材料库',
-    'workbench.library.section': '截面库',
 
     // ── 荷载命令（定义页：样式/生成组合；荷载页：删除） ─────────────
     'workbench.load.style': '荷载样式',
@@ -3225,7 +3224,6 @@ export const workbenchMessages = {
     'workbench.analysis.balanceCheck': 'Balance check', // needs-review
 
     'workbench.library.material': 'Material library', // needs-review
-    'workbench.library.section': 'Section library', // needs-review
 
     'workbench.load.style': 'Load pattern…', // needs-review
     'workbench.load.generate': 'Generate combinations', // needs-review
