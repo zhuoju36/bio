@@ -30,7 +30,7 @@ import {
   MetricRegistry,
   StructSolverRegistryImpl,
   StructSpecializationRegistry,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
@@ -48,6 +48,7 @@ import { structProjectTools } from './struct-tools-project.ts'
 import { structSessionTools } from './struct-tools-session.ts'
 import { redoRequest, undoRequest } from './struct-undo.ts'
 import { resolveToolCall, toGatewayResponse } from './tool-gateway.ts'
+import { v8Document } from './test-support.ts'
 
 const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -97,7 +98,7 @@ function createWorkbench(doc: ProjectDocument = emptyStructDocument()): StructWo
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(documentV7FromV6Shape(doc).document, { mode: 'editable' })
+  workbench.open(v8Document(doc), { mode: 'editable' })
   return workbench
 }
 

@@ -61,7 +61,7 @@
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V7,
+  FORMAT_VERSION_V8,
   NODE_SNAP_TOLERANCE,
   frameAxes,
   nodeKey,
@@ -69,26 +69,27 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
-  DocumentMemberV7,
-  FrameSectionDef,
+  DocumentMemberV8,
+  FrameSection,
   GroupV7,
   Joint,
   LineLoad,
   LoadCaseKind,
   LoadPatternV7,
   LoadV7,
-  MaterialDef,
-  MaterialKind,
+  StructMaterial,
+  StructMaterialKind,
   NodalLoadV7,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   ReleaseDof,
   SectionProperties,
-  SectionShape,
-  SurfaceSectionDef,
+  SurfaceSection,
   SurfaceLoad,
   Vector3,
 } from '@building-in-one/bio-struct-analysis'
+
+import { circleFrameSection, frameSectionFromShape, materialOf, surfaceSectionOf } from './struct-v8.ts'
 
 /* ─────────────────────────── 常量与错误 ─────────────────────────── */
 
@@ -579,7 +580,7 @@ export interface S2kImportReport {
 
 /** 计划（候选 v7 文档 + 报告）。 */
 export interface S2kImportPlan {
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
   readonly report: S2kImportReport
 }
 
@@ -683,20 +684,22 @@ function jointKeyAt(index: number): string {
 
 /* ───────────────────────── 材料定义（内部） ───────────────────────── */
 
-const MATERIAL_KIND_OF: Readonly<Record<string, MaterialKind>> = {
+const MATERIAL_KIND_OF: Readonly<Record<string, StructMaterialKind>> = {
   steel: 'steel',
   concrete: 'concrete',
-  rebar: 'steel',
-  tendon: 'steel',
-  aluminum: 'steel',
+  // SAP 的 Rebar / Tendon 在 v8 有独立的 `rebar`（只影响验算语义；E / ν / ρ 一样）。
+  rebar: 'rebar',
+  tendon: 'rebar',
+  aluminum: 'aluminum',
   coldformed: 'steel',
-  // `other` 类型（SAP 的 `Other`）在本仓库没有对应 kind：按钢处理并警告。
-  other: 'steel',
+  // `other` 类型（SAP 的 `Other`）在 v8 有 `other`。
+  other: 'other',
 }
 
 interface MaterialBuild {
-  readonly definitions: MaterialDef[]
-  readonly byName: Map<string, number>
+  readonly definitions: StructMaterial[]
+  /** SAP 材料名 → v8 材料 id（`mat-N`）。 */
+  readonly byName: Map<string, string>
 }
 
 function buildMaterials(
@@ -705,8 +708,8 @@ function buildMaterials(
   used: Set<string>,
   collector: Collector,
 ): MaterialBuild {
-  const definitions: MaterialDef[] = []
-  const byName = new Map<string, number>()
+  const definitions: StructMaterial[] = []
+  const byName = new Map<string, string>()
   const general = useTable(parsed, used, 'MATERIAL PROPERTIES 01')
   const basic = useTable(parsed, used, 'MATERIAL PROPERTIES 02')
   if (general === undefined) {
@@ -729,6 +732,7 @@ function buildMaterials(
 
   const unknownTypes = new Set<string>()
   let skippedNoModulus = 0
+  let skippedNoDensity = 0
   let implausibleDensity = 0
   for (const row of general.rows) {
     const name = labelOf(row, 'Material')
@@ -754,15 +758,21 @@ function buildMaterials(
     const density = densityOf(unitMass, unitWeight, scale)
     if (density !== undefined && (density < 100 || density > 30000)) implausibleDensity += 1
 
-    const definition: MaterialDef = {
-      id: definitions.length + 1,
+    // v8 材料必须有 density（模态 / 自重都从它取）；没有 UnitMass / UnitWeight
+    // 时**跳过并警告**，不替 SAP 猜一个密度。
+    if (density === undefined) {
+      skippedNoDensity += 1
+      continue
+    }
+    const definition: StructMaterial = materialOf({
+      id: `mat-${String(definitions.length + 1)}`,
       name,
       kind: kind ?? 'steel',
       E,
       ...(finite(nuRaw) && nuRaw > 0 && nuRaw < 0.5 ? { nu: nuRaw } : {}),
-      ...(density === undefined ? {} : { density }),
+      density,
       ...(finite(alphaRaw) && alphaRaw > 0 ? { alphaT: alphaRaw } : {}),
-    }
+    })
     definitions.push(definition)
     byName.set(name, definition.id)
   }
@@ -778,7 +788,15 @@ function buildMaterials(
   if (skippedNoModulus > 0) {
     collector.warn(
       'material-modulus-missing',
-      `${skippedNoModulus} 个材料缺少有效的 E1（弹性模量），已跳过；引用它们的构件将没有 materialId（求解会要求补材料）。`,
+      `${skippedNoModulus} 个材料缺少有效的 E1（弹性模量），已跳过；引用它们的构件将没有截面（求解会要求补材料）。`,
+      'materials',
+    )
+  }
+  if (skippedNoDensity > 0) {
+    collector.warn(
+      'material-density-missing',
+      `${skippedNoDensity} 个材料缺少 UnitMass / UnitWeight（质量密度），已跳过：v8 的材料必须有 density（kN/m³），` +
+        '没有它算不了自重与质量。请补上 SAP 的 UnitMass 或在本程序手工建材料。',
       'materials',
     )
   }
@@ -818,22 +836,31 @@ function densityOf(
 /* ───────────────────────── 截面定义（内部） ───────────────────────── */
 
 interface FrameSectionInfo {
-  readonly id: number
+  readonly id: string
   readonly name: string
   /** 截面自带的材料名（SAP 的 `Material` 字段）；缺省 = 未指定。 */
   readonly materialName?: string
 }
 
 interface TaperInfo {
-  readonly startSectionId: number
-  readonly endSectionId: number
+  readonly startSectionId: string
+  readonly endSectionId: string
   readonly materialName?: string
 }
 
 interface SurfaceSectionInfo {
-  readonly id: number
+  readonly id: string
   readonly name: string
   readonly materialName?: string
+}
+
+/** SAP Shape → 本仓库 part 形状（列语义见 `shapeParams`）。 */
+const BIO_SHAPE_OF_SAP: Readonly<Record<string, string>> = {
+  Pipe: 'ring',
+  'Box/Tube': 'box',
+  Rectangular: 'rect',
+  Circle: 'circle',
+  'I/Wide Flange': 'h',
 }
 
 /** SAP 有原生列语义、本期会读回来的框架截面形状。 */
@@ -845,18 +872,9 @@ const SAP_FRAME_SHAPES: ReadonlySet<string> = new Set([
   'I/Wide Flange',
 ])
 
-/** SAP Shape → 本仓库 `SectionShape`（列语义见 `shapeParams`）。 */
-const BIO_SHAPE_OF_SAP: Readonly<Record<string, SectionShape>> = {
-  Pipe: 'ring',
-  'Box/Tube': 'box',
-  Rectangular: 'rect',
-  Circle: 'circle',
-  'I/Wide Flange': 'h',
-}
-
 interface SectionBuild {
-  readonly frameSections: FrameSectionDef[]
-  readonly surfaceSections: SurfaceSectionDef[]
+  readonly frameSections: FrameSection[]
+  readonly surfaceSections: SurfaceSection[]
   readonly frameByName: Map<string, FrameSectionInfo>
   readonly taperByName: Map<string, TaperInfo>
   readonly surfaceByName: Map<string, SurfaceSectionInfo>
@@ -989,9 +1007,16 @@ function buildSections(
   scale: S2kUnitScale,
   used: Set<string>,
   collector: Collector,
+  materialByName: ReadonlyMap<string, string>,
+  fallbackMaterialId: string | undefined,
 ): SectionBuild {
-  const frameSections: FrameSectionDef[] = []
-  const surfaceSections: SurfaceSectionDef[] = []
+  /** 截面 → 材料：SAP 每条截面行自带 Material 名；缺省退回第一条材料。 */
+  const materialIdForRow = (row: S2kRow): string | undefined => {
+    const name = labelOf(row, 'Material')
+    return name === undefined ? fallbackMaterialId : (materialByName.get(name) ?? fallbackMaterialId)
+  }
+  const frameSections: FrameSection[] = []
+  const surfaceSections: SurfaceSection[] = []
   const frameByName = new Map<string, FrameSectionInfo>()
   const taperByName = new Map<string, TaperInfo>()
   const surfaceByName = new Map<string, SurfaceSectionInfo>()
@@ -1039,13 +1064,18 @@ function buildSections(
       }
       sdCount += 1
       const d = Math.sqrt((4 * areaSI) / Math.PI)
-      const section: FrameSectionDef = {
-        id: cursor,
-        name,
-        shape: 'circle',
-        params: { d },
-        properties,
+      const materialId = materialIdForRow(row)
+      if (materialId === undefined) {
+        shapeCounts.set(`${name}（没有材料）`, (shapeCounts.get(`${name}（没有材料）`) ?? 0) + 1)
+        continue
       }
+      const section: FrameSection = circleFrameSection(
+        `sec-${String(cursor)}`,
+        name,
+        materialId,
+        d,
+        'steel',
+      )
       cursor += 1
       frameSections.push(section)
       frameByName.set(name, {
@@ -1061,19 +1091,37 @@ function buildSections(
       continue
     }
     if (properties === undefined) propertiesMissing += 1
+    const materialId = materialIdForRow(row)
+    if (materialId === undefined) {
+      shapeCounts.set(`${name}（没有材料）`, (shapeCounts.get(`${name}（没有材料）`) ?? 0) + 1)
+      continue
+    }
+    // v8 的截面是 parts 组合：先从 SAP 的 Shape 映射到本仓库 part 形状，再用
+    // 同一份参数表造单 part 截面。显式 A/J/I33/I22 不再写进文档（v8 由 parts
+    // 现算），所以表里与几何不一致的特性会在此处**显式警告**而不是被悄悄保留。
     const bioShape = BIO_SHAPE_OF_SAP[shape]
     if (bioShape === undefined) {
-      // 上面已用 SAP_FRAME_SHAPES 白名单拦住；这里再挡一次，避免将来加形状时
-      // 只改了白名单、忘了映射而把钢管静默当箱形。
       shapeCounts.set(`${shape}（缺少映射）`, (shapeCounts.get(`${shape}（缺少映射）`) ?? 0) + 1)
       continue
     }
-    const section: FrameSectionDef = {
-      id: cursor,
-      name,
-      shape: bioShape,
-      params,
-      ...(properties === undefined ? {} : { properties }),
+    let section: FrameSection
+    try {
+      section = frameSectionFromShape({
+        id: `sec-${String(cursor)}`,
+        name,
+        materialId,
+        shape: bioShape,
+        params,
+        role: 'steel',
+      })
+    } catch (error) {
+      shapeCounts.set(`${shape}（无法换算 v8 part）`, (shapeCounts.get(`${shape}（无法换算 v8 part）`) ?? 0) + 1)
+      collector.warn(
+        'frame-section-v8-shape-unsupported',
+        `框架截面「${name}」无法换算成 v8 parts：${error instanceof Error ? error.message : String(error)}；已跳过。`,
+        'sections',
+      )
+      continue
     }
     cursor += 1
     frameSections.push(section)
@@ -1208,11 +1256,18 @@ function buildSections(
     }
     const thicknessM = thickness * scale.lengthToM
     if (thicknessM < 5e-4) tinyThickness += 1
-    const section: SurfaceSectionDef = {
-      id: cursor,
-      name,
-      params: { thickness: thicknessM },
+    const materialId = materialIdForRow(row)
+    if (materialId === undefined) {
+      invalidThickness += 0
+      continue
     }
+    const section: SurfaceSection = surfaceSectionOf(
+      `sec-${String(cursor)}`,
+      name,
+      materialId,
+      thicknessM,
+      'concrete',
+    )
     cursor += 1
     const materialName = labelOf(row, 'Material')
     surfaceSections.push(section)
@@ -1323,7 +1378,14 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
 
   // ── 材料 / 截面 ──
   const materialBuild = buildMaterials(parsed, scale, used, collector)
-  const sectionBuild = buildSections(parsed, scale, used, collector)
+  const sectionBuild = buildSections(
+    parsed,
+    scale,
+    used,
+    collector,
+    materialBuild.byName,
+    materialBuild.definitions[0]?.id,
+  )
 
   // ── 节点坐标 → v7 joints（同一坐标按 1 µm 吸附成一个 joint） ──
   const jointTable = useTable(parsed, used, 'JOINT COORDINATES')
@@ -1587,7 +1649,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   }
 
   // ── 框架 / 面 构件（v7：只存 joints 引用） ──
-  const members: DocumentMemberV7[] = []
+  const members: DocumentMemberV8[] = []
   const frameGeometryByLabel = new Map<string, FrameGeometry>()
   const memberIdByFrameLabel = new Map<string, number>()
   const memberIdByAreaLabel = new Map<string, number>()
@@ -1606,7 +1668,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   let unknownJointFrames = 0
   let framesWithoutAssignment = 0
   let framesUnknownSection = 0
-  let framesUnknownMaterial = 0
   for (const row of connectivity?.rows ?? []) {
     const label = labelOf(row, 'Frame')
     if (label === undefined || memberIdByFrameLabel.has(label)) continue
@@ -1637,14 +1698,13 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
 
     const assignment = frameAssignmentByName.get(label)
-    let sectionId: number | undefined
-    let taper: { kind: 'linear'; stations: readonly { at: number; sectionId: number }[] } | undefined
-    let materialName = assignment?.material
+    let sectionId: string | undefined
+    let taper: { kind: 'linear'; stations: readonly { at: number; sectionId: string }[] } | undefined
     if (assignment === undefined) {
       framesWithoutAssignment += 1
       collector.skip(
         'frame-section-assignment-missing',
-        '框架没有截面赋值（FRAME SECTION ASSIGNMENTS 缺行）；只导入几何与（若可推出）材料。',
+        '框架没有截面赋值（FRAME SECTION ASSIGNMENTS 缺行）；只导入几何。',
         label,
       )
     } else {
@@ -1658,14 +1718,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
             { at: 1, sectionId: taperInfo.endSectionId },
           ],
         }
-        if (materialName === undefined && taperInfo.materialName !== undefined) {
-          materialName = taperInfo.materialName
-        }
       } else if (direct !== undefined) {
         sectionId = direct.id
-        if (materialName === undefined && direct.materialName !== undefined) {
-          materialName = direct.materialName
-        }
       } else {
         framesUnknownSection += 1
         collector.skip(
@@ -1675,20 +1729,11 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
         )
       }
     }
-    const materialId = materialName === undefined ? undefined : materialBuild.byName.get(materialName)
-    if (materialName !== undefined && materialId === undefined) {
-      framesUnknownMaterial += 1
-      collector.skip(
-        'frame-material-unknown',
-        '框架的材料名不在导入的材料定义里；构件没有 materialId。',
-        `${label} → ${materialName}`,
-      )
-    }
     const releases = releasesByFrame.get(label)
     const beta = betaByFrame.get(label)
     const id = memberCursor
     memberCursor += 1
-    const member: DocumentMemberV7 = {
+    const member: DocumentMemberV8 = {
       id,
       kind: 'frame',
       // 名称带来源前缀：SAP 的 Frame / Area 编号各自从 1 开始，两套编号会撞名
@@ -1696,7 +1741,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       name: `Frame ${label}`,
       joints: [jointIdI, jointIdJ],
       ...(sectionId === undefined ? {} : { sectionId }),
-      ...(materialId === undefined ? {} : { materialId }),
       ...(taper === undefined ? {} : { taper }),
       ...(releases === undefined
         ? {}
@@ -1734,13 +1778,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       'frames',
     )
   }
-  if (framesUnknownMaterial > 0) {
-    collector.warn(
-      'frame-material-unknown',
-      `${framesUnknownMaterial} 根框架的材料名无法解析；这些构件没有 materialId。`,
-      'frames',
-    )
-  }
 
   // ── 面构件 ──
   const areaConnectivity = useTable(parsed, used, 'CONNECTIVITY - AREA')
@@ -1748,7 +1785,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   let areaCornerCount = 0
   let areaDegenerate = 0
   let areasWithoutSection = 0
-  let areasUnknownMaterial = 0
   for (const row of areaConnectivity?.rows ?? []) {
     const label = labelOf(row, 'Area')
     if (label === undefined || memberIdByAreaLabel.has(label)) continue
@@ -1788,8 +1824,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
 
     const assignment = areaAssignmentByName.get(label)
-    let sectionId: number | undefined
-    let materialName = assignment?.material
+    let sectionId: string | undefined
     if (assignment === undefined) {
       areasWithoutSection += 1
     } else {
@@ -1798,25 +1833,17 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
         areasWithoutSection += 1
       } else {
         sectionId = section.id
-        if (materialName === undefined && section.materialName !== undefined) {
-          materialName = section.materialName
-        }
       }
-    }
-    const materialId = materialName === undefined ? undefined : materialBuild.byName.get(materialName)
-    if (materialName !== undefined && materialId === undefined) {
-      areasUnknownMaterial += 1
     }
     const id = memberCursor
     memberCursor += 1
-    const member: DocumentMemberV7 = {
+    const member: DocumentMemberV8 = {
       id,
       kind: 'surface',
       name: `Area ${label}`,
       // v7 只存拓扑引用；角点顺序沿用 S2K 的 `Joint1…4` 顺序。
       joints: jointIds,
       ...(sectionId === undefined ? {} : { sectionId }),
-      ...(materialId === undefined ? {} : { materialId }),
     }
     members.push(member)
     memberIdByAreaLabel.set(label, id)
@@ -1840,9 +1867,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       `${areasWithoutSection} 个面没有可解析的截面赋值；已导入几何，截面留空（求解前需要指定面截面）。`,
       'areas',
     )
-  }
-  if (areasUnknownMaterial > 0) {
-    collector.warn('area-material-unknown', `${areasUnknownMaterial} 个面的材料名无法解析；这些构件没有 materialId。`, 'areas')
   }
 
   // ── 支座（ADR-0057：支座是节点属性，JOINT RESTRAINT 直接写 joints[].support） ──
@@ -2362,7 +2386,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       else list.push(groupId)
     }
   }
-  const membersWithGroups: DocumentMemberV7[] = members.map((member) => {
+  const membersWithGroups: DocumentMemberV8[] = members.map((member) => {
     const ids = groupIdsByMember.get(member.id)
     if (ids === undefined) return member
     const sorted = [...new Set(ids)].sort((left, right) => left - right)
@@ -2450,17 +2474,15 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   const frameSections = sectionBuild.frameSections
   const surfaceSections = sectionBuild.surfaceSections
   const maxId = maxEntityId([
-    frameSections.map((section) => section.id),
-    surfaceSections.map((section) => section.id),
-    materialBuild.definitions.map((material) => material.id),
+    // v8 的截面 / 材料 id 是字符串，不参与数字 id 水位线。
     membersWithGroups.map((member) => member.id),
     finalPatterns.map((pattern) => pattern.id),
     groups.map((group) => group.id),
     [],
   ])
   const documentName = documentNameOf(parsed, options.name)
-  const document: ProjectDocumentV7 = {
-    formatVersion: FORMAT_VERSION_V7,
+  const document: ProjectDocumentV8 = {
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: documentName,
     units: 'SI',
@@ -2473,6 +2495,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     members: membersWithGroups,
     frameSections,
     surfaceSections,
+    solidSections: [],
     materials: materialBuild.definitions,
     groups,
     patterns: finalPatterns,
@@ -2735,7 +2758,7 @@ function maxEntityId(lists: readonly (readonly number[])[]): number {
   return max
 }
 
-function framesCount(members: readonly DocumentMemberV7[]): number {
+function framesCount(members: readonly DocumentMemberV8[]): number {
   let count = 0
   for (const member of members) if (member.kind === 'frame') count += 1
   return count
@@ -2765,9 +2788,9 @@ function bboxOf(joints: readonly Joint[]): S2kBbox | undefined {
 /** 本模块真正用到的编排服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface S2kImportService {
   /** 当前文档的 **v7** 形状（joints 一等实体，深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
   /** 整份替换当前文档（v7 直接写入）。 */
-  open(document: ProjectDocumentV7): void
+  open(document: ProjectDocumentV8): void
 }
 
 /** 端点返回的一条问题（与 DXF 导入同形）。 */
@@ -2850,8 +2873,8 @@ export interface S2kImportRequestOptions {
    * 的就是真正被替换的那一份。
    */
   readonly onWillReplace?: (
-    candidate: ProjectDocumentV7,
-    previous: ProjectDocumentV7,
+    candidate: ProjectDocumentV8,
+    previous: ProjectDocumentV8,
   ) => void
 }
 
@@ -3084,7 +3107,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
 
   // apply：必须有当前文档（替换语义要求"有东西可替换"），并记录替换前后快照。
   // 快照优先走 v7（撤销要恢复 joints / nextJointId；v6 投影装不下这些）。
-  let previous: ProjectDocumentV7
+  let previous: ProjectDocumentV8
   try {
     previous =
       service.document()
@@ -3136,7 +3159,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     )
   }
 
-  let after: ProjectDocumentV7
+  let after: ProjectDocumentV8
   try {
     after =
       service.document()

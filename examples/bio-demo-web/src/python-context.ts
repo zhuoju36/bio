@@ -28,7 +28,7 @@ import type {
   PythonSandboxService,
 } from '@building-in-one/bio-plugin-python-sandbox'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { readWorkbenchDocument } from './current-document.ts'
 import type { DocumentSource } from './current-document.ts'
@@ -51,7 +51,7 @@ export const DEFAULT_PYTHON_UNITS: Readonly<Record<string, string>> = Object.fre
 
 /** `createWorkbenchPythonContextProvider` 所需的最小只读结构编排服务子集。 */
 export interface PythonContextAnalysisService {
-  readonly document?: () => ProjectDocumentV7
+  readonly document?: () => ProjectDocumentV8
   readonly result?: () => AnalysisRun | undefined
   readonly stale?: boolean
   readonly analysisBlocked?: () => boolean
@@ -160,7 +160,7 @@ function sanitizeSelection(rawSelection: unknown): unknown {
   }
 }
 
-function resolveUnits(doc: ProjectDocumentV7 | undefined): Record<string, string> {
+function resolveUnits(doc: ProjectDocumentV8 | undefined): Record<string, string> {
   const units: Record<string, string> = { ...DEFAULT_PYTHON_UNITS }
   const rawUnits = safeCall(() => (doc as { readonly units?: unknown } | undefined)?.units)
   if (isPlainRecord(rawUnits)) {
@@ -189,7 +189,7 @@ function safeStringList(getter: () => unknown): string[] {
  * 就是孤立节点。Python 上下文沿用旧摘要里的 `isolatedNodes` 计数键，但按 v7
  * 的事实现算（不再读已删除的 `document.isolatedNodes`）。
  */
-function isolatedJointCount(doc: ProjectDocumentV7): number {
+function isolatedJointCount(doc: ProjectDocumentV8): number {
   return safeCall(() => {
     const joints = Array.isArray(doc.joints) ? doc.joints : []
     const referenced = new Set<number>()
@@ -239,7 +239,7 @@ function safeNamedList(getter: () => unknown): string[] {
 }
 
 function buildDocumentSummary(
-  doc: ProjectDocumentV7 | undefined,
+  doc: ProjectDocumentV8 | undefined,
   service: PythonContextAnalysisService | undefined,
   session: PythonContextSession | undefined,
   profileId: string | undefined,
@@ -321,7 +321,7 @@ function buildDocumentSummary(
 }
 
 function buildResultsSnapshot(
-  doc: ProjectDocumentV7 | undefined,
+  doc: ProjectDocumentV8 | undefined,
   service: PythonContextAnalysisService | undefined,
 ): unknown {
   if (doc === undefined || service === undefined) return null

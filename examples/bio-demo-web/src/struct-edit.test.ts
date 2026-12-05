@@ -22,7 +22,7 @@ import {
   SUPPORT_PRESET_FIXED,
   TAPER_MAX_SEGMENTS,
   TAPER_STATION_MAX,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -38,7 +38,7 @@ import {
   jointsCreateRequest,
   nodesRequest,
 } from './struct-edit.ts'
-import { addJointsFromCoords, isolatedJointCoords, loadsOfPattern, memberBodyWithJoints, pointsOf, projectV6, supportOfJoint, jointIdAtMemberEnd } from './test-support.ts'
+import {v8Document,  addJointsFromCoords, isolatedJointCoords, loadsOfPattern, memberBodyWithJoints, pointsOf, projectV6, supportOfJoint, jointIdAtMemberEnd } from './test-support.ts'
 import type {
   JointsEditResult,
   MemberReferencesBatchResult,
@@ -100,7 +100,7 @@ function createHarness(
   options: { readonly editable?: boolean } = {},
 ): Harness {
   // 夹具仍用 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
-  const v7Document = documentV7FromV6Shape(document).document
+  const v7Document = v8Document(document)
   // 坏文档必须用 editable 打开（strict 会拒绝，那正是"要修文档先得能打开"的语义）。
   const store =
     options.editable === true
@@ -108,7 +108,7 @@ function createHarness(
       : StructModelStore.from(v7Document)
   const service: StructEditService = {
     // `snapshot()` 是浅拷贝，端点只读不写；需要改时走 store 的编辑方法。
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     // v7 编辑端点（joints）直接读 v7 文档；测试里同样只读，不复制。
     edit: (mutate) => {
       mutate(store)
@@ -147,7 +147,7 @@ function createMember(
 
 test('构件 create：写入文档、返回新 id、有效端点被复用，一次 undo 消失', () => {
   const { service, store } = createHarness()
-  const jointsBefore = store.documentV7().joints.length
+  const jointsBefore = store.documentV8().joints.length
   const result = createMember(service, store, {
     kind: 'frame',
     points: [
@@ -161,8 +161,8 @@ test('构件 create：写入文档、返回新 id、有效端点被复用，一�
   if (!result.ok) return
   assert.equal(result.id, 2)
   // 起点 (0,0,0) 落在既有结点容差内：复用已有 joint，不新建重复身份。
-  assert.equal(store.memberV7(2)?.joints[0], store.memberV7(1)?.joints[0])
-  assert.equal(store.documentV7().joints.length, jointsBefore + 1, '只新建另一个端点')
+  assert.equal(store.memberV8(2)?.joints[0], store.memberV8(1)?.joints[0])
+  assert.equal(store.documentV8().joints.length, jointsBefore + 1, '只新建另一个端点')
 
   // 端点坐标来自复用的 joint，不带 1e-7 的浮点尾差。
   assert.deepEqual(pointsOf(store, 2), [
@@ -171,7 +171,7 @@ test('构件 create：写入文档、返回新 id、有效端点被复用，一�
   ])
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(2), undefined)
+  assert.equal(store.memberV8(2), undefined)
 })
 
 test('构件 create：共享端点不产生第二个结点（派生结点数正确）', () => {
@@ -323,11 +323,11 @@ test('构件 update / remove：走 store、可撤销；删除被引用时缺省�
   assert.equal(removed.ok, true, removed.ok ? '' : JSON.stringify(removed.issues))
   if (!removed.ok) return
   assert.equal(removed.cascaded?.patternLoads.length, 1)
-  assert.equal(store.memberV7(1), undefined)
+  assert.equal(store.memberV8(1), undefined)
   assert.deepEqual(loadsOfPattern(store, patternId), [], '引用它的线荷载行一并删除')
   // 一次撤销恢复构件与荷载行。
   assert.equal(store.undo(), true)
-  assert.ok(store.memberV7(1))
+  assert.ok(store.memberV8(1))
   assert.equal(loadsOfPattern(store, patternId).length, 1)
 })
 
@@ -410,7 +410,7 @@ test('构件 create：beta（弧度）与 offsets（米）写进文档', () => {
     offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  const added = store.memberV7(2)
+  const added = store.memberV8(2)
   assert.equal(added?.beta, 0.5236)
   assert.deepEqual(added?.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] })
 })
@@ -445,7 +445,7 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
     },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  const member = store.memberV7(1)
+  const member = store.memberV8(1)
   assert.equal(member?.beta, 0.5236, '未提供的 beta 必须保持原值')
   assert.deepEqual(member?.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] }, '未提供的 offsets 必须保持原值')
 })
@@ -480,7 +480,7 @@ test('构件 update：可以只给 beta / offsets（其余字段保持原值）'
     member: { beta: 0.5236, offsets: { i: [0, 0, -0.1] } },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  const member = store.memberV7(1)
+  const member = store.memberV8(1)
   assert.equal(member?.beta, 0.5236)
   assert.deepEqual(member?.offsets, { i: [0, 0, -0.1] })
   // 几何与引用没在补丁里出现，必须原样保留。
@@ -517,27 +517,27 @@ test('构件 update：显式 null 清空 beta / offsets', () => {
     member: { beta: null, offsets: null },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  const member = store.memberV7(1)!
+  const member = store.memberV8(1)!
   assert.equal(Object.prototype.hasOwnProperty.call(member, 'beta'), false)
   assert.equal(Object.prototype.hasOwnProperty.call(member, 'offsets'), false)
 })
 
 test('构件 update：板 / 墙给出 beta 或 offsets → 同一错误码拒绝，文档不变', () => {
   const { service, store } = createHarness(wallDocument())
-  const before = store.memberV7(2)!
+  const before = store.memberV8(2)!
   for (const [field, code] of [
     [{ beta: 0.1 }, 'member-beta-not-applicable'],
     [{ offsets: { i: [0.1, 0, 0] } }, 'member-offsets-not-applicable'],
   ] as const) {
     const result = membersRequest(service, { action: 'update', id: 2, member: field })
     expectFailure(result, code)
-    assert.deepEqual(store.memberV7(2), before, `${code}：拒绝后墙必须逐字段不变`)
+    assert.deepEqual(store.memberV8(2), before, `${code}：拒绝后墙必须逐字段不变`)
   }
 })
 
 test('构件 update：非法 beta / offsets 报错且文档不变', () => {
   const { service, store } = createHarness()
-  const before = store.memberV7(1)!
+  const before = store.memberV8(1)!
   const cases: readonly [Record<string, unknown>, string][] = [
     [{ beta: Number.NaN }, 'member-beta-invalid'],
     [{ beta: Number.POSITIVE_INFINITY }, 'member-beta-invalid'],
@@ -549,7 +549,7 @@ test('构件 update：非法 beta / offsets 报错且文档不变', () => {
   for (const [member, code] of cases) {
     const result = membersRequest(service, { action: 'update', id: 1, member })
     expectFailure(result, code)
-    assert.deepEqual(store.memberV7(1), before, `${code}：拒绝后构件必须逐字段不变`)
+    assert.deepEqual(store.memberV8(1), before, `${code}：拒绝后构件必须逐字段不变`)
   }
   // 非法值不能借 create 混进文档。
   const create = createMember(service, store, {
@@ -583,11 +583,11 @@ test('构件 update：面可写 surface.behavior=plate / membrane / none，一�
       member: { surface: { behavior } },
     })
     assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-    assert.deepEqual(store.memberV7(2)?.surface, { behavior }, `${behavior} 应写入文档`)
+    assert.deepEqual(store.memberV8(2)?.surface, { behavior }, `${behavior} 应写入文档`)
     assert.equal(store.undo(), true, `${behavior}：撤销应成功`)
-    assert.equal(store.memberV7(2)?.surface, undefined, `${behavior}：撤销后字段应消失`)
+    assert.equal(store.memberV8(2)?.surface, undefined, `${behavior}：撤销后字段应消失`)
     assert.equal(store.redo(), true, `${behavior}：重做应成功`)
-    assert.deepEqual(store.memberV7(2)?.surface, { behavior }, `${behavior}：重做后应恢复`)
+    assert.deepEqual(store.memberV8(2)?.surface, { behavior }, `${behavior}：重做后应恢复`)
   }
 })
 
@@ -607,7 +607,7 @@ test('构件 update：surface.behavior=shell / 空对象 / null 都删除字段�
     })
     assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
     assert.equal(
-      Object.prototype.hasOwnProperty.call(store.memberV7(2), 'surface'),
+      Object.prototype.hasOwnProperty.call(store.memberV8(2), 'surface'),
       false,
       `${JSON.stringify(clear)} 应删除 surface 字段，而不是写等价异形`,
     )
@@ -623,27 +623,27 @@ test('构件 update：畸形 surface（字符串 / 未知行为 / 未知键）�
     [{ behavior: 'plate', extra: 1 }, 'member-surface-invalid'],
   ] as const) {
     const { service, store } = createHarness(wallDocument())
-    const before = store.memberV7(2)
+    const before = store.memberV8(2)
     const result = membersRequest(service, {
       action: 'update',
       id: 2,
       member: { surface },
     })
     expectFailure(result, code)
-    assert.deepEqual(store.memberV7(2), before, `${JSON.stringify(surface)}：拒绝后文档不变`)
+    assert.deepEqual(store.memberV8(2), before, `${JSON.stringify(surface)}：拒绝后文档不变`)
   }
 })
 
 test('构件 update：框架给 surface → member-surface-behavior-not-applicable，文档不变', () => {
   const { service, store } = createHarness()
-  const before = store.memberV7(1)
+  const before = store.memberV8(1)
   const result = membersRequest(service, {
     action: 'update',
     id: 1,
     member: { surface: { behavior: 'none' } },
   })
   expectFailure(result, 'member-surface-behavior-not-applicable')
-  assert.deepEqual(store.memberV7(1), before)
+  assert.deepEqual(store.memberV8(1), before)
 })
 
 /* ──────────────── 端部释放：补丁 / 规范化 / 机构 / 类型 ──────────────── */
@@ -657,10 +657,10 @@ test('构件 update：写 releases 走一次撤销；分量按 ux…rz 固定顺
     member: { releases: { i: ['rz', 'ry'], j: ['ux'] } },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  assert.deepEqual(store.memberV7(1)?.releases, { i: ['ry', 'rz'], j: ['ux'] })
+  assert.deepEqual(store.memberV8(1)?.releases, { i: ['ry', 'rz'], j: ['ux'] })
 
   store.undo()
-  assert.equal(Object.prototype.hasOwnProperty.call(store.memberV7(1), 'releases'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(store.memberV8(1), 'releases'), false)
 })
 
 test('构件 update：releases=null / 空数组 / 空对象都删除字段，不写空键', () => {
@@ -689,7 +689,7 @@ test('构件 update：releases=null / 空数组 / 空对象都删除字段，不
     })
     assert.equal(result.ok, true, `${JSON.stringify(clear)}：${result.ok ? '' : JSON.stringify(result.issues)}`)
     assert.equal(
-      Object.prototype.hasOwnProperty.call(store.memberV7(1), 'releases'),
+      Object.prototype.hasOwnProperty.call(store.memberV8(1), 'releases'),
       false,
       `${JSON.stringify(clear)}：清空必须删除字段而不是留空数组`,
     )
@@ -698,7 +698,7 @@ test('构件 update：releases=null / 空数组 / 空对象都删除字段，不
 
 test('构件 update：两端同名平动 / 扭转 → 机构拒绝，文档逐字段不变', () => {
   const { service, store } = createHarness()
-  const before = store.memberV7(1)!
+  const before = store.memberV8(1)!
   for (const [releases, code] of [
     [{ i: ['ux'], j: ['ux'] }, 'member-release-mechanism'],
     [{ i: ['uy'], j: ['uy'] }, 'member-release-mechanism'],
@@ -707,7 +707,7 @@ test('构件 update：两端同名平动 / 扭转 → 机构拒绝，文档逐�
   ] as const) {
     const result = membersRequest(service, { action: 'update', id: 1, member: { releases } })
     expectFailure(result, code)
-    assert.deepEqual(store.memberV7(1), before, `${JSON.stringify(releases)}：拒绝后文档不变`)
+    assert.deepEqual(store.memberV8(1), before, `${JSON.stringify(releases)}：拒绝后文档不变`)
   }
   // 两端同释放弯曲是标准铰：允许。
   const bothBending = membersRequest(service, {
@@ -716,19 +716,19 @@ test('构件 update：两端同名平动 / 扭转 → 机构拒绝，文档逐�
     member: { releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] } },
   })
   assert.equal(bothBending.ok, true, bothBending.ok ? '' : JSON.stringify(bothBending.issues))
-  assert.deepEqual(store.memberV7(1)?.releases, { i: ['ry', 'rz'], j: ['ry', 'rz'] })
+  assert.deepEqual(store.memberV8(1)?.releases, { i: ['ry', 'rz'], j: ['ry', 'rz'] })
 })
 
 test('构件 update：板 / 墙带 releases → member-release-type-unsupported，文档不变', () => {
   const { service, store } = createHarness(wallDocument())
-  const before = store.memberV7(2)!
+  const before = store.memberV8(2)!
   const result = membersRequest(service, {
     action: 'update',
     id: 2,
     member: { releases: { i: ['ry'] } },
   })
   expectFailure(result, 'member-release-type-unsupported')
-  assert.deepEqual(store.memberV7(2), before)
+  assert.deepEqual(store.memberV8(2), before)
 })
 
 test('构件 update：畸形 releases（字符串 / 未知分量 / 重复 / 未知端）逐条拒绝', () => {
@@ -740,10 +740,10 @@ test('构件 update：畸形 releases（字符串 / 未知分量 / 重复 / 未�
     [{ k: ['ry'] }, 'member-release-invalid'],
   ] as const) {
     const { service, store } = createHarness()
-    const before = store.memberV7(1)!
+    const before = store.memberV8(1)!
     const result = membersRequest(service, { action: 'update', id: 1, member: { releases } })
     expectFailure(result, code)
-    assert.deepEqual(store.memberV7(1), before, `${JSON.stringify(releases)}：拒绝后文档不变`)
+    assert.deepEqual(store.memberV8(1), before, `${JSON.stringify(releases)}：拒绝后文档不变`)
   }
 })
 
@@ -764,7 +764,7 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
   const createdId = created.id
   assert.equal(typeof createdId, 'number')
   if (typeof createdId !== 'number') return
-  assert.deepEqual(store.memberV7(createdId)?.releases, { j: ['ry', 'rz'] })
+  assert.deepEqual(store.memberV8(createdId)?.releases, { j: ['ry', 'rz'] })
 
   const mechanism = createMember(service, store, {
     kind: 'frame',
@@ -787,7 +787,7 @@ test('构件：构建件时被端点取代的孤立节点在同一撤销步里�
   assert.deepEqual(isolatedJointCoords(store), [[9, 9, 0]])
   const jointAtStart = store.jointAt([6, 0, 0])
   assert.ok(jointAtStart !== undefined)
-  const jointsBefore = store.documentV7().joints.length
+  const jointsBefore = store.documentV8().joints.length
 
   const result = createMember(service, store, {
     kind: 'frame',
@@ -801,12 +801,12 @@ test('构件：构建件时被端点取代的孤立节点在同一撤销步里�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   // 起点复用已有 joint（不新建重复身份）：joint 表只多出另一个端点。
-  assert.equal(store.memberV7(2)?.joints[0], jointAtStart.id)
-  assert.equal(store.documentV7().joints.length, jointsBefore + 1)
+  assert.equal(store.memberV8(2)?.joints[0], jointAtStart.id)
+  assert.equal(store.documentV8().joints.length, jointsBefore + 1)
   assert.deepEqual(isolatedJointCoords(store), [[9, 9, 0]])
 
   store.undo()
-  assert.equal(store.memberV7(2), undefined, '构件消失')
+  assert.equal(store.memberV8(2), undefined, '构件消失')
   // v7 的 joint 不回收：撤销只删构件，之前建出来的端点 joint 变成孤立结点。
   assert.deepEqual(isolatedJointCoords(store), [[6, 3, 0], [9, 9, 0]])
 })
@@ -879,7 +879,7 @@ const AXES_45 = {
 
 /** 带支座的结点数（ADR-0057：支座是结点属性，没有独立数组）。 */
 function supportedJointCount(store: StructModelStore): number {
-  return store.documentV7().joints.filter((joint) => joint.support !== undefined).length
+  return store.documentV8().joints.filter((joint) => joint.support !== undefined).length
 }
 
 test('结点支座：固定 / 铰接 / 滚动三种预设掩码正确，可撤销', () => {
@@ -1312,7 +1312,7 @@ test('members remove：缺省自动修正引用（本次行为变更），不再
   const result = membersRequest(service, { action: 'remove', id: 2 })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
-  assert.equal(store.memberV7(2), undefined)
+  assert.equal(store.memberV8(2), undefined)
   assert.equal(loadsOfPattern(store, 2).length, 0, '引用它的两条荷载行随构件删除')
   assert.equal(result.cascaded?.patternLoads.length, 2)
   assert.equal(result.cascaded?.timeSeriesLoads.length, 1)
@@ -1331,7 +1331,7 @@ test('members remove：显式 cascade:false 才拒绝并给引用清单', () => 
     assert.match(message, /删除（含引用）/)
     assert.match(message, /请先删除这些荷载/)
   }
-  assert.ok(store.memberV7(2), '拒绝删除后构件必须保留')
+  assert.ok(store.memberV8(2), '拒绝删除后构件必须保留')
   assert.equal(loadsOfPattern(store, 2).length, 2, '拒绝时一条荷载行都不能少')
   assert.equal(store.commands.size, sizeBefore, '失败的删除不占撤销步')
 })
@@ -1341,7 +1341,7 @@ test('members remove：只有字面量 false 才拒绝（"false" / 0 / {} 仍自
     const { service, store } = createHarness(documentWithReferences())
     const result = membersRequest(service, { action: 'remove', id: 2, cascade })
     assert.equal(result.ok, true, `cascade=${JSON.stringify(cascade)} 走自动修正，不静默拒绝`)
-    assert.equal(store.memberV7(2), undefined)
+    assert.equal(store.memberV8(2), undefined)
   }
 })
 
@@ -1362,7 +1362,7 @@ test('members remove：cascade:true 返回 cascaded 明细，删构件 + 荷载�
     ],
     timeSeriesLoads: [{ caseName: '地震时程', loadIndex: 0, dof: 0 }],
   })
-  assert.equal(store.memberV7(2), undefined)
+  assert.equal(store.memberV8(2), undefined)
   // 支座锚在 joint 上：删构件后它仍然有效（不是悬空引用）。
   assert.ok(supportOfJoint(store, supportJoint), '支座不随构件删除：joint 身份保留')
   assert.deepEqual(loadsOfPattern(store, 2), [])
@@ -1379,7 +1379,7 @@ test('members remove：cascade:true 返回 cascaded 明细，删构件 + 荷载�
 
   assert.equal(store.undo(), true)
   assert.deepEqual(projectV6(store), snapshotBefore)
-  assert.ok(store.memberV7(2))
+  assert.ok(store.memberV8(2))
   assert.ok(supportOfJoint(store, supportJoint))
   assert.equal(loadsOfPattern(store, 2).length, 2)
 })
@@ -1392,7 +1392,7 @@ test('members remove：已删除 / 未知 id 明确报错，cascade 也不写入
 
   const never = membersRequest(service, { action: 'remove', id: 99, cascade: true })
   expectFailure(never, 'member-not-found')
-  assert.equal(store.memberV7(2), undefined, '第一次删除仍然生效，第二次失败不复活它')
+  assert.equal(store.memberV8(2), undefined, '第一次删除仍然生效，第二次失败不复活它')
 })
 
 /* ─────────────────────── 批量指定（P7.3.2「指定」页）─────────────────────── */
@@ -1431,14 +1431,14 @@ test('批量指定：每根不同补丁在**一条事务**里写入，一次 und
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.ids, [1, 2])
-  assert.equal(store.memberV7(1)?.segments, 2)
-  assert.equal(store.memberV7(2)?.segments, 4)
-  assert.ok(Math.abs((store.memberV7(2)?.beta ?? 0) - 0.1) < 1e-12)
+  assert.equal(store.memberV8(1)?.segments, 2)
+  assert.equal(store.memberV8(2)?.segments, 4)
+  assert.ok(Math.abs((store.memberV8(2)?.beta ?? 0) - 0.1) < 1e-12)
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.segments, undefined)
-  assert.equal(store.memberV7(2)?.segments, undefined)
+  assert.equal(store.memberV8(1)?.segments, undefined)
+  assert.equal(store.memberV8(2)?.segments, undefined)
 })
 
 test('批量指定：任一根校验失败 → 整批拒绝、零写入', () => {
@@ -1504,7 +1504,7 @@ test('变截面 update：写入 taper + taperSegments，一次撤销回退（sec
     member: { taper: VALID_TAPER, taperSegments: 4 },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  const written = store.memberV7(1)
+  const written = store.memberV8(1)
   assert.equal(written?.taper?.kind, 'linear')
   assert.deepEqual(written?.taper?.stations, [
     { at: 0, sectionId: 1 },
@@ -1515,8 +1515,8 @@ test('变截面 update：写入 taper + taperSegments，一次撤销回退（sec
   assert.equal(store.commands.size, sizeBefore + 1, '一次写入 = 一步撤销')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.taper, undefined)
-  assert.equal(store.memberV7(1)?.taperSegments, undefined)
+  assert.equal(store.memberV8(1)?.taper, undefined)
+  assert.equal(store.memberV8(1)?.taperSegments, undefined)
 })
 
 test('变截面 update：taper=null 与 taperSegments=null 都删除字段', () => {
@@ -1533,9 +1533,9 @@ test('变截面 update：taper=null 与 taperSegments=null 都删除字段', () 
     member: { taper: null, taperSegments: null },
   })
   assert.equal(cleared.ok, true, cleared.ok ? '' : JSON.stringify(cleared.issues))
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'taper'), false)
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'taperSegments'), false)
-  assert.equal(store.memberV7(1)?.sectionId, SECTION.id)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'taper'), false)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'taperSegments'), false)
+  assert.equal(store.memberV8(1)?.sectionId, SECTION.id)
 })
 
 test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文档不变', () => {
@@ -1723,7 +1723,7 @@ test('变截面 update：与既有 segments>1 叠加 → 拒绝；同补丁清 s
     member: { taper: VALID_TAPER, segments: null },
   })
   assert.equal(both.ok, true, both.ok ? '' : JSON.stringify(both.issues))
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'segments'), false)
 })
 
 test('变截面 batch-update：同一补丁写入 2 根框架 = 一步事务；撤一次全部回退', () => {
@@ -1734,12 +1734,12 @@ test('变截面 batch-update：同一补丁写入 2 根框架 = 一步事务；�
     member: { taper: VALID_TAPER, taperSegments: 4 },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  assert.equal(store.memberV7(1)?.taper?.kind, 'linear')
-  assert.equal(store.memberV7(2)?.taperSegments, 4)
+  assert.equal(store.memberV8(1)?.taper?.kind, 'linear')
+  assert.equal(store.memberV8(2)?.taperSegments, 4)
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.taper, undefined)
-  assert.equal(store.memberV7(2)?.taper, undefined)
+  assert.equal(store.memberV8(1)?.taper, undefined)
+  assert.equal(store.memberV8(2)?.taper, undefined)
 })
 
 test('变截面 batch-update：任一构件非法 → 整批拒绝、零写入', () => {

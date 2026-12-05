@@ -12,13 +12,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type { DocumentMember, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
-import { memberBodyWithJoints } from './test-support.ts'
+import {v8Document,  memberBodyWithJoints } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -69,7 +69,7 @@ interface Harness {
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
   const store = openStore(document)
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -80,7 +80,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('segments=4：写入文档、一次 undo 回到 1（键消失）', () => {
@@ -91,9 +91,9 @@ test('segments=4：写入文档、一次 undo 回到 1（键消失）', () => {
     member: { segments: 4 },
   })
   assert.equal(result.ok, true)
-  assert.equal(store.memberV7(1)?.segments, 4)
+  assert.equal(store.memberV8(1)?.segments, 4)
   store.undo()
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'segments'), false)
 })
 
 test('segments=1：与省略等价，写入时规范化删除该键', () => {
@@ -104,7 +104,7 @@ test('segments=1：与省略等价，写入时规范化删除该键', () => {
     member: { segments: 1 },
   })
   assert.equal(result.ok, true)
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'segments'), false)
 })
 
 test('segments=null：显式清空（删除字段）', () => {
@@ -115,7 +115,7 @@ test('segments=null：显式清空（删除字段）', () => {
     member: { segments: null },
   })
   assert.equal(result.ok, true)
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'segments'), false)
 })
 
 test('segments 非法（0 / 65 / 2.5 / 文本）→ 写入前拒绝，文档不变', () => {
@@ -133,7 +133,7 @@ test('segments 非法（0 / 65 / 2.5 / 文本）→ 写入前拒绝，文档不�
         `应报 member-segments-invalid，实际：${result.issues.map((candidate) => candidate.code).join(', ')}`,
       )
     }
-    assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false, '失败不改文档')
+    assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'segments'), false, '失败不改文档')
   }
 })
 
@@ -175,7 +175,7 @@ test('非 frame 带 segments → member-segments-not-applicable（写入前拒�
       result.issues.some((candidate) => candidate.code === 'member-segments-not-applicable'),
     )
   }
-  assert.equal(Object.hasOwn(store.memberV7(2) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV8(2) ?? {}, 'segments'), false)
 })
 
 test('变截面 + segments>1 → member-segments-taper-conflict（写入前拒绝）', () => {
@@ -201,7 +201,7 @@ test('变截面 + segments>1 → member-segments-taper-conflict（写入前拒�
       result.issues.some((candidate) => candidate.code === 'member-segments-taper-conflict'),
     )
   }
-  assert.equal(Object.hasOwn(store.memberV7(1) ?? {}, 'segments'), false)
+  assert.equal(Object.hasOwn(store.memberV8(1) ?? {}, 'segments'), false)
 })
 
 test('create 也接受 segments；写入后派生为多段', () => {
@@ -227,7 +227,7 @@ test('create 也接受 segments；写入后派生为多段', () => {
     assert.fail('create 必须返回新构件 id')
     return
   }
-  const created = store.memberV7(createdId)
+  const created = store.memberV8(createdId)
   assert.equal(created?.segments, 3)
   const derived = store.derive()
   assert.equal(derived.memberToElements.get(createdId)?.length, 3)

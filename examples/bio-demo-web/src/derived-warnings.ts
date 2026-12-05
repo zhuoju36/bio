@@ -38,7 +38,7 @@
  * 10 万构件命中一次仍要 193 ms 序列化，等于没有缓存；旧模式已删除。
  */
 
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { DerivationResult, DerivationWarning } from '@building-in-one/bio-struct-model'
 
 import { defaultDerivationResultCache } from './derivation-cache.ts'
@@ -231,7 +231,7 @@ export function createDerivationCache(
     try {
       // 断言说明：调用方传的就是当前文档（`StructModelStore` 的派生入口本身
       // 接受 `unknown` 并自行校验）；缓存只保存与 IR 同源的那份引用，不改写它。
-      const entry = revisionCache.getOrDerive(key, document as ProjectDocumentV7, derive)
+      const entry = revisionCache.getOrDerive(key, document as ProjectDocumentV8, derive)
       return summarizeDerivation(entry.derived)
     } catch (error) {
       failures.set(failureKeyOf(key), error instanceof Error ? error.message : String(error))

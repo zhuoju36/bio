@@ -14,15 +14,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSection } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest, nodesRequest } from './struct-edit.ts'
 import type { StructEditResult, StructEditService } from './struct-edit.ts'
-import { isolatedJointCoords, linkPositions, pointsOf, projectV6, rigidLinkPositions } from './test-support.ts'
+import {v8Document,  isolatedJointCoords, linkPositions, pointsOf, projectV6, rigidLinkPositions } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
+const SECTION: FrameSection = {
   id: 1,
   name: '300×600',
   shape: 'rect',
@@ -101,7 +101,7 @@ function baseDocument(): ProjectDocument {
 function createHarness(): { service: StructEditService; store: StructModelStore } {
   const store = openStore(baseDocument())
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -112,7 +112,7 @@ function createHarness(): { service: StructEditService; store: StructModelStore 
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('nodes move：移动共享节点 (6,0,0) 同时改构件端点、Link、刚性连接与孤立节点，响应带计数', () => {
@@ -266,7 +266,7 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
   delete (document as { isolatedNodes?: unknown }).isolatedNodes
   const store = openStore(document)
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },

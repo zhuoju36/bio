@@ -1,19 +1,15 @@
-import {
-  FORMAT_VERSION_V7,
-} from '@building-in-one/bio-struct-analysis'
-import type {
-  ProjectDocumentV7,
-} from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 /**
- * 文档加载：**版本门**（ADR-0056）。
+ * 文档加载：**版本门**（ADR-0059）。
  *
  * 服务端拿到一份文档（读文件或内存夹具）时，必须先回答"这是哪个版本"再打开：
- *  - `formatVersion === 7`：原样交给工作台（严格校验由 `open` 负责）；
- *  - 其它版本：显式报错。v4 / v5 / v6 文件**已不再支持读取**（ADR-0056 之后
- *    v7 是唯一格式，自动迁移层已删除）；更早的版本是破坏性变更（工况即分析 /
- *    更早的荷载模型），需要在对应版本里重建。把旧文档静默当成当前版本会伪装出
- *    确定的语义，比打不开危险得多。
+ *  - `formatVersion === 8`：原样交给工作台（严格校验由 `open` 负责）；
+ *  - 其它版本：显式报 `format-version-unsupported`。v7 及更早文件**已不再支持
+ *    读取**（ADR-0059 明确不写 v7 → v8 迁移，自动迁移层已删除）：v8 重做了
+ *    材料对象与截面 parts，旧文件里"构件 materialId + 形状/参数"无法无损换算。
+ *    把旧文档静默当成当前版本会伪装出确定的语义，比打不开危险得多。
  *
  * 为什么不在这里做完整校验：`ctx.structAnalysis.open` 已经是**唯一**严格入口
  * （结构、单位、`error` 级问题的消息都由它给）。加载器若再校验一遍，
@@ -40,12 +36,12 @@ function describeValue(value: unknown): string {
 /**
  * 按 `formatVersion` 选择"直接打开 / 显式拒绝"。
  *
- * 只接受 **v7**；v4 / v5 / v6 与其它版本一律显式拒绝，消息说明支持范围与下一步
- * 怎么做。返回的文档已确认是 v7 形状，字段级自洽性仍由 `open` 严格校验。
+ * 只接受 **v8**；v7 及更早与其它版本一律显式拒绝，消息说明支持范围与下一步
+ * 怎么做。返回的文档已确认是 v8 形状，字段级自洽性仍由 `open` 严格校验。
  *
- * @throws 文档不是对象、或版本不是 v7 时抛出。
+ * @throws 文档不是对象、或版本不是 v8 时抛出。
  */
-export function normalizeOpenDocument(raw: unknown): ProjectDocumentV7 {
+export function normalizeOpenDocument(raw: unknown): ProjectDocumentV8 {
   if (!isRecord(raw)) {
     throw new Error(
       `document-malformed: 文档必须是对象（实际 ${describeValue(raw)}）；` +
@@ -54,16 +50,17 @@ export function normalizeOpenDocument(raw: unknown): ProjectDocumentV7 {
   }
 
   const version = raw['formatVersion']
-  if (version === FORMAT_VERSION_V7) {
-    // 断言说明：`formatVersion === 7` 是 v7 文档的判别字段；字段级自洽性
+  if (version === FORMAT_VERSION_V8) {
+    // 断言说明：`formatVersion === 8` 是 v8 文档的判别字段；字段级自洽性
     // 由调用方的 `StructModelStore.from` / 工作台 `open` 严格校验。
-    return raw as unknown as ProjectDocumentV7
+    return raw as unknown as ProjectDocumentV8
   }
 
   throw new Error(
     `format-version-unsupported: 文档格式版本为 ${describeValue(version)}；` +
-      `本程序只支持 v${FORMAT_VERSION_V7}，v4 / v5 / v6 文件已不再支持读取（ADR-0056）。` +
-      '请把旧文档重建 / 导出为 v7 后再打开；更早的版本是破坏性变更（ADR-0024 的' +
-      '"工况即分析"与更早的荷载模型），需要在对应版本里重建。',
+      `本程序只支持 v${FORMAT_VERSION_V8}（ADR-0059：材料对象 + 截面 parts，` +
+      '不做 v7 → v8 迁移）。请按 v8 重建文档：材料写进 `materials[]`（elastic.E kPa / ' +
+      'elastic.density kN/m³），截面写进 `frameSections / surfaceSections / solidSections` ' +
+      '的 parts，构件只给 `sectionId`（字符串）。',
   )
 }

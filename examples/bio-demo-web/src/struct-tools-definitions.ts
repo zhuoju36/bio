@@ -37,15 +37,19 @@
  */
 
 import { defineTool } from '@building-in-one/bio-sdk'
-import type { ParamShape, ToolDescriptor, ValueSpec } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CASE_TYPES,
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
   LOAD_CASE_KINDS,
-  MATERIAL_KINDS,
-  SECTION_SHAPE_KINDS,
-  createBuiltinSectionShapeRegistry,
+  STRUCT_MATERIAL_KINDS,
+} from '@building-in-one/bio-struct-analysis'
+import type {
+  FrameSection,
+  SectionPart,
+  SolidSection,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import type { DefinitionMutation } from './definitions.ts'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
@@ -86,15 +90,13 @@ export const DEFINITION_KINDS = [
   'material',
   'frame-section',
   'surface-section',
+  'solid-section',
   'load-pattern',
   'load-case',
   'load-combination',
 ] as const
 
 export type DefinitionKind = (typeof DEFINITION_KINDS)[number]
-
-/** 截面类别（与 ADR-0045 的两类截面一致）。 */
-const SECTION_CATEGORIES = ['frame', 'surface'] as const
 
 /* ────────────────────────────── 小工具 ────────────────────────────── */
 
@@ -147,67 +149,26 @@ export function mutationNote(
 }
 
 /** 具名实体（材料 / 截面 / 样式）的可读标签。 */
-function entityLabel(kind: string, name: string | undefined, id: number): string {
+function entityLabel(kind: string, name: string | undefined, id: number | string): string {
   return name === undefined ? `${kind} #${id}` : `${kind}「${name}」（#${id}）`
 }
 
-/* ─────────────────────── 截面参数 / 截面输出 schema ─────────────────────── */
+/* ─────────────────────── 截面 / 材料输出 schema（v8） ─────────────────────── */
 
-/** 内置形状注册表：参数键与单位来自派生的同一份定义（不手抄）。 */
-const SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
-
-/**
- * 单材料形状的**参数键并集**。
- *
- * 同一个参数键在不同形状里含义不同（`b` 在矩形是宽、在 H 型钢是翼缘宽），
- * 所以说明按"键 → 各形状解释"聚合，而不是取第一条——取条一会让用 H 型钢的
- * 模型把 `b` 当成腹板宽。参数键本身来自注册表，形状增删时这里自动跟随。
- */
-function sectionParamProperties(): ParamShape {
-  const labels = new Map<string, { unit: string; meanings: string[] }>()
-  for (const spec of SHAPE_REGISTRY.list()) {
-    if (!(SECTION_SHAPE_KINDS as readonly string[]).includes(spec.kind)) continue
-    for (const [key, meta] of Object.entries(spec.params)) {
-      const entry = labels.get(key) ?? { unit: meta.unit, meanings: [] }
-      const meaning = `${spec.label}：${meta.description}`
-      if (!entry.meanings.includes(meaning)) entry.meanings.push(meaning)
-      labels.set(key, entry)
-    }
-  }
-  const properties: Record<string, ValueSpec> = {}
-  for (const [key, entry] of labels) {
-    properties[key] = {
-      type: 'number',
-      description: `形状参数「${key}」（单位 ${entry.unit}，必须为正）。${entry.meanings.join('；')}`,
-    }
-  }
-  // 面截面参数：与框架截面共用一个 params 对象，靠 category 区分。
-  properties['thickness'] = {
-    type: 'number',
-    description:
-      '面截面厚度（m，必须为正）：仅 category=surface 时使用，且 params 里只能有它。' +
-      '壳按 E·t 算膜刚度、E·t³/(12(1−ν²)) 算弯曲刚度。',
-  }
-  return properties as ParamShape
-}
-
-const SECTION_PARAM_PROPERTIES = sectionParamProperties()
-
-/** 截面输出字段（三类操作共用）。 */
+/** 截面输出字段（三类操作共用）。v8 的 id 是字符串（`sec-1`）。 */
 const SECTION_OUTPUT_FIELDS = {
-  sectionId: { type: 'number' as const, required: true as const, description: '截面 id' },
+  sectionId: { type: 'string' as const, required: true as const, description: '截面 id（v8 字符串，如 sec-1）' },
   category: {
     type: 'string' as const,
     required: true as const,
-    enum: SECTION_CATEGORIES,
-    description: '截面类别：frame（框架截面）/ surface（面截面）',
+    description: '截面类别：frame（框架）/ surface（面）/ solid（体块）',
   },
   name: { type: 'string' as const, description: '截面名（delete 时取操作前文档，读不到则省略）' },
 } as const
 
-/** 材料输出字段。 */
+/** 材料输出字段。v8 的 id 是字符串（`mat-1`）。 */
 const MATERIAL_OUTPUT_FIELDS = {
-  materialId: { type: 'number' as const, required: true as const, description: '材料 id' },
+  materialId: { type: 'string' as const, required: true as const, description: '材料 id（v8 字符串，如 mat-1）' },
   name: { type: 'string' as const, description: '材料名（delete 时取操作前文档）' },
 } as const
 
@@ -269,51 +230,65 @@ const MATERIAL_OUTPUT = {
   properties: { ...MUTATION_SUMMARY_FIELDS, ...MATERIAL_OUTPUT_FIELDS },
 }
 
+/** 截面编辑（增/改/删）的输出 schema。 */
+const SECTION_OUTPUT = {
+  type: 'object' as const,
+  properties: { ...MUTATION_SUMMARY_FIELDS, ...SECTION_OUTPUT_FIELDS },
+}
+
 /* ────────────────────────────── 材料 ────────────────────────────── */
+
+/** 材料物理量（v8 文档口径：E / 强度 kPa，density kN/m³）。 */
+const MATERIAL_ELASTIC_PARAMS = {
+  E: {
+    type: 'number' as const,
+    required: true as const,
+    description: '弹性模量 E（**kPa**，v8 文档口径；C30 ≈ 3.0e7 kPa、Q355 ≈ 2.06e8 kPa）',
+  },
+  nu: {
+    type: 'number' as const,
+    description: '泊松比 ν（(−1, 0.5)；省略 = 不写该键，派生按材料缺省处理）',
+  },
+  density: {
+    type: 'number' as const,
+    required: true as const,
+    description: '质量密度（**kN/m³**，v8 文档口径；C30 ≈ 24.5166、Q355 ≈ 76.9822）',
+  },
+  alpha: {
+    type: 'number' as const,
+    description: '线膨胀系数 α（1/℃）；温度荷载要用时给出，如 1.0e-5',
+  },
+} as const
+
+/** 设计强度（v8 文档口径：kPa）。 */
+const MATERIAL_DESIGN_PARAMS = {
+  fc: { type: 'number' as const, description: '混凝土轴心抗压 fc（kPa）' },
+  ft: { type: 'number' as const, description: '混凝土轴心抗拉 ft（kPa）' },
+  fy: { type: 'number' as const, description: '钢材 / 钢筋屈服 fy（kPa）' },
+  fu: { type: 'number' as const, description: '钢材 / 钢筋抗拉极限 fu（kPa）' },
+  fcu: { type: 'number' as const, description: '混凝土立方体抗压 fcu（kPa）' },
+} as const
 
 function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.add_material',
     impact: 'reversible',
     description:
-      '新建一条**材料定义**（文档层 SI：E / fy / hardening 单位 Pa，density kg/m³，alphaT 1/K）。' +
-      '名称必须唯一（重名会让构件引用无法区分）。成功返回 materialId，恰好记 1 步历史。' +
-      '新建材料本身不改变任何构件；要让构件用它，再用 struct.update_member 改 materialId。' +
-      '截面用 struct.add_section，荷载样式用 struct.add_load_pattern。',
+      '新建一条**材料定义**（v8：材料是独立对象，E 用 kPa、density 用 kN/m³、强度用 kPa）。' +
+      '名称必须唯一。成功返回 materialId，恰好记 1 步历史。' +
+      '新建材料本身不改变任何构件：材料由**截面的 part** 引用，' +
+      '要让构件换材料请复制一条截面并改 part 的 materialId，再 struct.update_member 改 sectionId。',
     parameters: {
       name: { type: 'string', required: true, description: '材料名（非空且文档内唯一），如 C30 / Q355' },
       kind: {
         type: 'string',
         required: true,
-        enum: MATERIAL_KINDS,
-        description: '材料种类：concrete（混凝土）/ steel（钢）/ composite（组合）',
+        enum: STRUCT_MATERIAL_KINDS,
+        description: '材料种类：concrete / steel / rebar / aluminum / other',
       },
-      E: {
-        type: 'number',
-        required: true,
-        description: '弹性模量 E（Pa，必须为正），例如 C30 约 3.0e10',
-      },
-      nu: {
-        type: 'number',
-        description: '泊松比 ν（无量纲，必须在 (0, 0.5) 之间）；省略 = 不写该字段（派生按 0）',
-      },
-      density: {
-        type: 'number',
-        description: '质量密度 ρ（kg/m³，必须为正）；有自重系数 ≠ 0 的样式被引用时必填',
-      },
-      alphaT: {
-        type: 'number',
-        description: '线膨胀系数 αT（1/K，必须为正）；温度荷载要用时给出，如 1.0e-5',
-      },
-      fy: {
-        type: 'number',
-        description: 'J2 初始屈服应力 fy（Pa，必须为正）；只被实体材料非线性（hex8-j2）读取',
-      },
-      hardening: {
-        type: 'number',
-        minimum: 0,
-        description: 'J2 等向硬化模量 H（Pa，≥ 0）；省略 = 理想塑性（0）',
-      },
+      grade: { type: 'string', description: '规范牌号（C30 / Q355 / HRB400）；只作标注' },
+      ...MATERIAL_ELASTIC_PARAMS,
+      ...MATERIAL_DESIGN_PARAMS,
     },
     output: {
       schema: MATERIAL_OUTPUT,
@@ -327,17 +302,24 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       ],
     },
     execute(args) {
-      const material = {
+      const raw: Record<string, unknown> = {
         name: args.name,
         kind: args.kind,
-        E: args.E,
-        ...(args.nu === undefined ? {} : { nu: args.nu }),
-        ...(args.density === undefined ? {} : { density: args.density }),
-        ...(args.alphaT === undefined ? {} : { alphaT: args.alphaT }),
-        ...(args.fy === undefined ? {} : { fy: args.fy }),
-        ...(args.hardening === undefined ? {} : { hardening: args.hardening }),
+        elastic: {
+          E: args.E,
+          ...(args.nu === undefined ? {} : { nu: args.nu }),
+          density: args.density,
+          ...(args.alpha === undefined ? {} : { alpha: args.alpha }),
+        },
       }
-      const payload = { action: 'create', material }
+      if (args.grade !== undefined) raw['grade'] = args.grade
+      const design: Record<string, number> = {}
+      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+        const value = args[key]
+        if (value !== undefined) design[key] = value
+      }
+      if (Object.keys(design).length > 0) raw['design'] = design
+      const payload = { action: 'create', material: raw }
       const { value, recorded, session } = runEdit(
         deps,
         (previous) => describeOperation('/api/struct/definitions/material', payload, previous),
@@ -353,7 +335,7 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         recorded,
         canUndo: session.historyState().canUndo,
         resultStale: resultStaleOf(analysis),
-        fields: Object.keys(material),
+        fields: Object.keys(raw),
         note: mutationNote(session, `已新建材料「${args.name}」（id ${value.id}）`, recorded, resultStaleOf(analysis)),
       }
     },
@@ -361,7 +343,7 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
 }
 
 /** `struct.update_material` 的可清空字段。 */
-const MATERIAL_CLEARABLE = ['nu', 'density', 'alphaT', 'fy', 'hardening'] as const
+const MATERIAL_CLEARABLE = ['nu', 'alpha', 'fc', 'ft', 'fy', 'fu', 'fcu'] as const
 
 function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   return defineTool({
@@ -369,25 +351,19 @@ function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '修改一条**材料定义**（补丁语义：只给要改的字段，缺键保持原值；可选物理量用 clear 清空）。' +
-      '先读当前材料、合并补丁，再走与 POST /api/struct/definitions/material 相同的校验；' +
-      '名称唯一、物理量范围、引用完整性都会被检查。成功恰好记 1 步历史。' +
-      '改 E / density 会让引用该材料的构件结果失效，改完需重新 struct.run。',
+      'E 用 kPa、density 用 kN/m³、强度用 kPa（v8 文档口径）。' +
+      '改 E / density 会让引用该材料的截面派生量变化，改完需重新 struct.run。',
     parameters: {
-      id: { type: 'number', integer: true, required: true, description: '材料 id' },
+      id: { type: 'string', required: true, description: '材料 id（v8 字符串，如 mat-1）' },
       name: { type: 'string', description: '新名称（非空且与其它材料不重名）；省略保持原值' },
-      kind: { type: 'string', enum: MATERIAL_KINDS, description: '材料种类；省略保持原值' },
-      E: { type: 'number', description: '弹性模量 E（Pa，为正）；省略保持原值' },
-      nu: { type: 'number', description: '泊松比 ν（0 < ν < 0.5）；省略保持原值' },
-      density: { type: 'number', description: '质量密度 ρ（kg/m³，为正）；省略保持原值' },
-      alphaT: { type: 'number', description: '线膨胀系数 αT（1/K，为正）；省略保持原值' },
-      fy: { type: 'number', description: 'J2 初始屈服应力 fy（Pa，为正）；省略保持原值' },
-      hardening: { type: 'number', minimum: 0, description: 'J2 等向硬化模量 H（Pa，≥0）；省略保持原值' },
+      kind: { type: 'string', enum: STRUCT_MATERIAL_KINDS, description: '材料种类；省略保持原值' },
+      grade: { type: 'string', description: '规范牌号；省略保持原值' },
+      ...MATERIAL_ELASTIC_PARAMS,
+      ...MATERIAL_DESIGN_PARAMS,
       clear: {
         type: 'array',
         items: { type: 'string', enum: MATERIAL_CLEARABLE },
-        description:
-          '要**清空**的可选物理量字段名（nu / density / alphaT / fy / hardening）；' +
-          '与同名参数同时给出时 clear 优先。必填字段（E / kind / name）不可清空。',
+        description: '要**清空**的可选字段（nu / alpha / fc / ft / fy / fu / fcu）；与同名参数同时给出时 clear 优先。',
       },
     },
     output: {
@@ -407,34 +383,36 @@ function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         deps,
         (previous) => describeOperation('/api/struct/definitions/material', payload, previous),
         (analysis) => {
-          const existing = analysis
-            .document()
-            .materials.find((candidate) => candidate.id === args.id)
-          // 找不到定义时把"只带 id"的请求交给端点：它先判存在性，返回
-          // material-not-found（比在工具层另写一条错误更不容易漂移）。
-          if (existing === undefined) {
-            return materialDefinitionRequest(analysis, payload)
-          }
-          const merged: Record<string, unknown> = {
+          const existing = analysis.document().materials.find((candidate) => candidate.id === args.id)
+          if (existing === undefined) return materialDefinitionRequest(analysis, payload)
+          const elastic: Record<string, number> = { ...existing.elastic }
+          const design: Record<string, number> = { ...(existing.design ?? {}) }
+          const raw: Record<string, unknown> = {
             name: existing.name,
             kind: existing.kind,
-            E: existing.E,
-            ...(existing.nu === undefined ? {} : { nu: existing.nu }),
-            ...(existing.density === undefined ? {} : { density: existing.density }),
-            ...(existing.alphaT === undefined ? {} : { alphaT: existing.alphaT }),
-            ...(existing.fy === undefined ? {} : { fy: existing.fy }),
-            ...(existing.hardening === undefined ? {} : { hardening: existing.hardening }),
+            ...(existing.grade === undefined ? {} : { grade: existing.grade }),
+            elastic,
+            ...(Object.keys(design).length === 0 ? {} : { design }),
+            ...(existing.constitutive === undefined ? {} : { constitutive: existing.constitutive }),
+            ...(existing.color === undefined ? {} : { color: existing.color }),
           }
-          for (const key of ['name', 'kind', 'E', 'nu', 'density', 'alphaT', 'fy', 'hardening'] as const) {
+          if (args.name !== undefined) raw['name'] = args.name
+          if (args.kind !== undefined) raw['kind'] = args.kind
+          if (args.grade !== undefined) raw['grade'] = args.grade
+          for (const key of ['E', 'nu', 'density', 'alpha'] as const) {
             const next = args[key]
-            if (next !== undefined) merged[key] = next
+            if (next !== undefined) elastic[key] = next
           }
-          for (const key of args.clear ?? []) delete merged[key]
-          return materialDefinitionRequest(analysis, {
-            action: 'update',
-            id: args.id,
-            material: merged,
-          })
+          for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+            const next = args[key]
+            if (next !== undefined) design[key] = next
+          }
+          for (const key of args.clear ?? []) {
+            if (key === 'nu' || key === 'alpha') delete elastic[key]
+            else delete design[key]
+          }
+          if (Object.keys(design).length === 0) delete raw['design']
+          return materialDefinitionRequest(analysis, { action: 'update', id: args.id, material: raw })
         },
         failureText,
       )
@@ -452,7 +430,7 @@ function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         fields,
         note: mutationNote(
           session,
-          `已更新材料 #${args.id}${fields.length === 0 ? '（没有字段）' : `（${fields.join('、')}）`}`,
+          `已更新材料 ${args.id}${fields.length === 0 ? '（没有字段）' : `（${fields.join('、')}）`}`,
           recorded,
           resultStaleOf(analysis),
         ),
@@ -466,11 +444,10 @@ function deleteMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.delete_material',
     impact: 'reversible',
     description:
-      '删除一条**材料定义**。仍被构件引用时**拒绝删除**并列出引用数与构件（不级联清空引用）——' +
-      '先 struct.update_member 把这些构件的 materialId 改到别的材料，或明确告诉用户后果。' +
-      '成功恰好记 1 步历史，可撤销。',
+      '删除一条**材料定义**。仍被截面引用（parts / SolidSection.materialId）时**拒绝删除**并列出引用数——' +
+      'v8 的构件没有 materialId，材料由截面承载；先改截面的 part 材料或删截面。成功恰好记 1 步历史。',
     parameters: {
-      id: { type: 'number', integer: true, required: true, description: '材料 id' },
+      id: { type: 'string', required: true, description: '材料 id（v8 字符串，如 mat-1）' },
     },
     output: {
       schema: MATERIAL_OUTPUT,
@@ -504,7 +481,7 @@ function deleteMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         canUndo: session.historyState().canUndo,
         resultStale: stale,
         fields: ['material'],
-        note: mutationNote(session, `已删除材料 #${args.id}`, recorded, stale),
+        note: mutationNote(session, `已删除材料 ${args.id}`, recorded, stale),
       }
     },
   })
@@ -512,110 +489,196 @@ function deleteMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
 
 /* ────────────────────────────── 截面 ────────────────────────────── */
 
+/** v8 的 part 形状（不含 rebar-layer：AI 工具暂不建钢筋层，避免位置数组写错）。 */
+const SECTION_PART_SHAPES = ['rect', 'circle', 'circle-tube', 'rect-tube', 'I', 'box'] as const
+
+/** part 的几何参数（v8：单位米）。 */
+const SECTION_PART_GEOMETRY_PARAMS = {
+  width: { type: 'number' as const, description: 'rect：宽（米）' },
+  height: { type: 'number' as const, description: 'rect / rect-tube / I / box：高（米）' },
+  diameter: { type: 'number' as const, description: 'circle：直径（米）' },
+  outer: { type: 'number' as const, description: 'circle-tube / rect-tube：圆管直径 / 方管外宽（米）' },
+  thickness: { type: 'number' as const, description: 'circle-tube / rect-tube：壁厚（米，< outer/2）' },
+  wallThickness: { type: 'number' as const, description: 'box：壁厚（米，< min(width,height)/2）' },
+  flangeWidth: { type: 'number' as const, description: 'I：翼缘宽（米）' },
+  webThickness: { type: 'number' as const, description: 'I：腹板厚（米）' },
+  flangeThickness: { type: 'number' as const, description: 'I：翼缘厚（米）' },
+} as const
+
 const SECTION_KIND_DESCRIPTION =
-  `截面类别：frame（框架截面，需要 shape + params）/ surface（面截面，params 只有 thickness）。` +
-  `框架截面可用形状：${SECTION_SHAPE_KINDS.join(' / ')}。`
+  '截面类别：frame（框架截面：均匀单 part 或 composite SRC/CFST）/ surface（面截面：单 rect part + thickness）/ ' +
+  'solid（体块截面：只有 materialId）。v8 的截面 id 是字符串（sec-N），材料在 part 里。'
+
+/** 读一个有限数参数。 */
+function numberArg(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** 从工具参数造一个 uniform 框架 part（几何单位米）。 */
+function uniformPartFromArgs(raw: Record<string, unknown>): SectionPart {
+  const shape = raw['shape']
+  const materialId = raw['materialId']
+  if (typeof materialId !== 'string' || materialId === '') {
+    throw new ToolDomainError('缺少 materialId：v8 的截面 part 必须引用一条材料（材料是独立对象）。')
+  }
+  const role = raw['role'] === 'steel' || raw['role'] === 'tube' || raw['role'] === 'concrete'
+    ? raw['role']
+    : 'concrete'
+  const need = (key: string): number => {
+    const value = numberArg(raw[key])
+    if (value === undefined) {
+      throw new ToolDomainError(`形状 ${String(shape)} 缺少参数 ${key}（米）。`)
+    }
+    return value
+  }
+  switch (shape) {
+    case 'rect':
+      return { id: 'part-1', role, materialId, shape: 'rect', width: need('width'), height: need('height') }
+    case 'circle':
+      return { id: 'part-1', role, materialId, shape: 'circle', diameter: need('diameter') }
+    case 'circle-tube':
+      return { id: 'part-1', role, materialId, shape: 'circle-tube', outer: need('outer'), thickness: need('thickness') }
+    case 'rect-tube':
+      return { id: 'part-1', role, materialId, shape: 'rect-tube', outer: need('outer'), thickness: need('thickness') }
+    case 'I':
+      return {
+        id: 'part-1',
+        role,
+        materialId,
+        shape: 'I',
+        height: need('height'),
+        flangeWidth: need('flangeWidth'),
+        webThickness: need('webThickness'),
+        flangeThickness: need('flangeThickness'),
+      }
+    case 'box':
+      return {
+        id: 'part-1',
+        role,
+        materialId,
+        shape: 'box',
+        width: need('width'),
+        height: need('height'),
+        wallThickness: need('wallThickness'),
+      }
+    default:
+      throw new ToolDomainError(
+        `未知 part 形状 ${JSON.stringify(shape)}；可用：${SECTION_PART_SHAPES.join(' / ')}。` +
+          '（钢筋层 rebar-layer 请用 parts 数组直接给。）',
+      )
+  }
+}
+
+/** 把工具参数里的 `parts` 数组原样收成 v8 part（校验由端点 / 校验器负责）。 */
+function partsFromArgs(value: unknown): readonly SectionPart[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new ToolDomainError('parts 必须是数组（每个元素是一条 part 对象）。')
+  return value as unknown as readonly SectionPart[]
+}
 
 function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.add_section',
     impact: 'reversible',
     description:
-      '新建一条**截面定义**（框架截面 = shape + 形状参数；面截面 = params.thickness）。' +
-      '尺寸单位一律米；名称在同类别内必须唯一。参数键与单位见 schema 说明，具体形状的必填项由派生层' +
-      '按同一份形状表校验。成功返回 sectionId，恰好记 1 步历史。' +
-      '新建不改变构件；要让构件用它，再用 struct.update_member 改 sectionId。',
+      '新建一条**截面定义**（v8：截面 = parts 组合，材料在 part 里）。' +
+      '普通截面给 category + shape + 几何尺寸 + materialId（自动造 uniform 单 part）；' +
+      '组合截面给 category=frame + kind=composite + parts 数组 + compositeType（SRC / CFST）。' +
+      '成功返回 sectionId（字符串），恰好记 1 步历史。',
     parameters: {
-      category: {
+      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid'], description: SECTION_KIND_DESCRIPTION },
+      name: { type: 'string', required: true, description: '截面名（同类内唯一）' },
+      kind: {
         type: 'string',
-        required: true,
-        enum: SECTION_CATEGORIES,
-        description: SECTION_KIND_DESCRIPTION,
+        enum: ['uniform', 'composite'],
+        description: '框架截面类型：uniform（恰好 1 个 part）/ composite（≥2 个 part，SRC / CFST）',
       },
-      name: {
-        type: 'string',
-        required: true,
-        description: '截面名（非空，同类别内唯一），如「300×600」「板 120」',
+      shape: { type: 'string', enum: SECTION_PART_SHAPES, description: 'uniform 框架截面的 part 形状' },
+      materialId: { type: 'string', description: 'uniform 截面 / 体块截面的材料 id（mat-N）' },
+      ...SECTION_PART_GEOMETRY_PARAMS,
+      thickness: { type: 'number', description: '面截面的板厚（米，与 part 的 width / height / diameter 一致）' },
+      parts: {
+        type: 'array',
+        description: '直接给 v8 parts 数组（组合截面 / 钢筋层时用）；元素形如 {id, role, materialId, shape, ...几何}',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', required: true },
+            role: { type: 'string', required: true, description: 'concrete / steel / tube / rebar / other' },
+            materialId: { type: 'string', required: true },
+            shape: { type: 'string', required: true, enum: ['rect', 'circle', 'circle-tube', 'rect-tube', 'I', 'box', 'rebar-layer'] },
+            ...SECTION_PART_GEOMETRY_PARAMS,
+            barDiameter: { type: 'number' },
+            barCount: { type: 'number' },
+            positions: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+          },
+        },
       },
-      shape: {
-        type: 'string',
-        enum: SECTION_SHAPE_KINDS,
-        description:
-          '框架截面形状（category=frame 必填；面截面不接受）。参数键由形状决定：' +
-          'rect: b/h，circle: d，ring: d/t，h: h/b/tw/tf，box: b/h/t，tee: bf/tf/h/tw，' +
-          'channel: h/b/tw/tf，angle: a/b/t，zed: h/b/tw/tf。',
-      },
-      params: {
-        type: 'object',
-        required: true,
-        properties: SECTION_PARAM_PROPERTIES,
-        description:
-          '形状参数（键的物理含义随 shape 变化，单位 m，必须为正）；' +
-          '不同形状的必填项见各键说明。给面截面时只能有 { "thickness": 0.15 }。' +
-          '这里必须是**完整参数表**；派生按形状公式算 A/Iu/Iv/J。',
-      },
+      compositeType: { type: 'string', enum: ['SRC', 'CFST'], description: '组合类型（kind=composite 时必填）' },
+      referenceMaterialId: { type: 'string', description: '组合截面的参考材料 id（缺省 = parts[0] 的材料）' },
     },
     output: {
-      schema: { type: 'object', properties: { ...MUTATION_SUMMARY_FIELDS, ...SECTION_OUTPUT_FIELDS } },
+      schema: SECTION_OUTPUT,
       render: (_args, value) => [
         {
           type: 'text',
           text:
-            `已新建${entityLabel(value.category === 'frame' ? '框架截面' : '面截面', value.name, value.sectionId)}` +
+            `已新建${entityLabel(value.category === 'frame' ? '框架截面' : value.category === 'surface' ? '面截面' : '体块截面', value.name, value.sectionId)}` +
             `（字段：${value.fields.join('、') || '无'}；${value.note}）`,
         },
       ],
     },
     execute(args) {
-      if (args.category === 'frame' && args.shape === undefined) {
-        throw new ToolDomainError(
-          '新建框架截面必须给 shape（rect / circle / ring / h / box / tee / channel / angle / zed），' +
-            '否则派生拿不到形状公式。',
-        )
+      const raw: Record<string, unknown> = { name: args.name }
+      const category = args.category
+      const parts = partsFromArgs(args.parts)
+      if (category === 'solid') {
+        raw['materialId'] = args.materialId
+        raw['family'] = 'solid'
+      } else if (category === 'surface') {
+        const thickness = numberArg(args.thickness)
+        if (thickness === undefined) throw new ToolDomainError('面截面必须给厚度 thickness（米）。')
+        raw['family'] = 'surface'
+        raw['kind'] = 'uniform'
+        raw['thickness'] = thickness
+        raw['parts'] = parts ?? [
+          { id: 'part-1', role: 'concrete', materialId: args.materialId, shape: 'rect', width: thickness, height: thickness },
+        ]
+      } else {
+        const kind = args.kind ?? (parts === undefined ? 'uniform' : 'composite')
+        raw['family'] = 'frame'
+        raw['kind'] = kind
+        if (parts !== undefined) raw['parts'] = parts
+        else raw['parts'] = [uniformPartFromArgs(args as unknown as Record<string, unknown>)]
+        if (kind === 'composite') {
+          if (args.compositeType === undefined) {
+            throw new ToolDomainError('组合截面必须给 compositeType（SRC / CFST）。')
+          }
+          raw['composite'] = {
+            type: args.compositeType,
+            ...(args.referenceMaterialId === undefined ? {} : { referenceMaterialId: args.referenceMaterialId }),
+          }
+        }
       }
-      if (args.category === 'surface' && args.shape !== undefined) {
-        throw new ToolDomainError(
-          `面截面不接受 shape（收到 ${args.shape}）：面截面只有 params.thickness，` +
-            '需要按形状尺寸算刚度请用 category=frame。',
-        )
-      }
-      const section = {
-        name: args.name,
-        ...(args.shape === undefined ? {} : { shape: args.shape }),
-        params: args.params,
-      }
-      const payload = { action: 'create', section }
+      const payload = { action: 'create', section: raw }
       const { value, recorded, session } = runEdit(
         deps,
-        (previous) =>
-          describeOperation(
-            args.category === 'frame'
-              ? '/api/struct/definitions/frame-section'
-              : '/api/struct/definitions/surface-section',
-            payload,
-            previous,
-          ),
-        (analysis) => sectionDefinitionRequest(analysis, args.category, payload),
+        (previous) => describeOperation('/api/struct/definitions/section', payload, previous),
+        (analysis) => sectionDefinitionRequest(analysis, category, payload),
         failureText,
       )
       if (!value.ok) throw new ToolDomainError('截面新建被拒绝。')
       const analysis = requireAnalysis(deps)
-      const stale = resultStaleOf(analysis)
       return {
         sectionId: value.id,
-        category: args.category,
+        category,
         name: args.name,
         action: 'create' as const,
         recorded,
         canUndo: session.historyState().canUndo,
-        resultStale: stale,
-        fields: Object.keys(section),
-        note: mutationNote(
-          session,
-          `已新建${args.category === 'frame' ? '框架截面' : '面截面'}「${args.name}」（id ${value.id}）`,
-          recorded,
-          stale,
-        ),
+        resultStale: resultStaleOf(analysis),
+        fields: Object.keys(raw),
+        note: mutationNote(session, `已新建${category}截面「${args.name}」（id ${value.id}）`, recorded, resultStaleOf(analysis)),
       }
     },
   })
@@ -626,113 +689,126 @@ function updateSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.update_section',
     impact: 'reversible',
     description:
-      '修改一条**截面定义**（补丁语义：只给要改的字段，缺键保持原值）。' +
-      '给 params 时是**完整参数表**而不是逐键合并——形状参数与旧键混用会产生未知键，' +
-      '端点会显式拒绝。改截面会让引用构件的刚度与结果失效。成功恰好记 1 步历史。' +
-      '编辑不能跨类：面截面与框架截面是两条定义，类别由 category 指定。',
+      '修改一条**截面定义**（补丁语义：只给要改的字段）。可改 name / materialId（改写所有 part 的材料）/ ' +
+      'uniform 形状与尺寸 / 面厚 thickness / 直接替换 parts / 组合类型。' +
+      'v8 的 id 是字符串（sec-N）。成功恰好记 1 步历史；改截面会让引用它的构件结果失效。',
     parameters: {
-      id: { type: 'number', integer: true, required: true, description: '截面 id' },
-      category: {
-        type: 'string',
-        required: true,
-        enum: SECTION_CATEGORIES,
-        description: '该 id 属于哪一类截面（frame / surface）；找错类会返回 section-not-found',
+      id: { type: 'string', required: true, description: '截面 id（v8 字符串，如 sec-1）' },
+      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid'], description: SECTION_KIND_DESCRIPTION },
+      name: { type: 'string', description: '新名称；省略保持原值' },
+      materialId: { type: 'string', description: '替换所有 part 的材料；省略保持原值' },
+      shape: { type: 'string', enum: SECTION_PART_SHAPES, description: 'uniform 框架截面换形状（须同时给完整尺寸）' },
+      ...SECTION_PART_GEOMETRY_PARAMS,
+      thickness: { type: 'number', description: '面截面新厚度（米）' },
+      parts: {
+        type: 'array',
+        description: '直接替换 v8 parts 数组（组合 / 钢筋层）',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', required: true },
+            role: { type: 'string', required: true },
+            materialId: { type: 'string', required: true },
+            shape: { type: 'string', required: true, enum: ['rect', 'circle', 'circle-tube', 'rect-tube', 'I', 'box', 'rebar-layer'] },
+            ...SECTION_PART_GEOMETRY_PARAMS,
+            barDiameter: { type: 'number' },
+            barCount: { type: 'number' },
+            positions: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+          },
+        },
       },
-      name: { type: 'string', description: '新名称（非空、同类别内唯一）；省略保持原值' },
-      shape: {
-        type: 'string',
-        enum: SECTION_SHAPE_KINDS,
-        description: '新形状（仅框架截面）；省略保持原形状。换形状时必须同时给完整 params。',
-      },
-      params: {
-        type: 'object',
-        properties: SECTION_PARAM_PROPERTIES,
-        description:
-          '完整形状参数表（单位 m，必须为正）；省略保持原参数。' +
-          '面截面只能给 { "thickness": ... }。',
-      },
+      compositeType: { type: 'string', enum: ['SRC', 'CFST'], description: '改组合类型' },
+      referenceMaterialId: { type: 'string', description: '改组合截面的参考材料 id' },
     },
     output: {
-      schema: { type: 'object', properties: { ...MUTATION_SUMMARY_FIELDS, ...SECTION_OUTPUT_FIELDS } },
+      schema: SECTION_OUTPUT,
       render: (_args, value) => [
         {
           type: 'text',
           text:
-            `已更新${entityLabel(value.category === 'frame' ? '框架截面' : '面截面', value.name, value.sectionId)}` +
+            `已更新${entityLabel(value.category === 'frame' ? '框架截面' : value.category === 'surface' ? '面截面' : '体块截面', value.name, value.sectionId)}` +
             `（字段：${value.fields.join('、') || '无'}；${value.note}）`,
         },
       ],
     },
     execute(args) {
-      if (args.category === 'surface' && args.shape !== undefined) {
-        throw new ToolDomainError(
-          `面截面不接受 shape（收到 ${args.shape}）：面截面只有 params.thickness。`,
-        )
-      }
-      const payload = { action: 'update' as const, id: args.id }
+      const category = args.category
       const { value, recorded, session } = runEdit(
         deps,
-        (previous) =>
-          describeOperation(
-            args.category === 'frame'
-              ? '/api/struct/definitions/frame-section'
-              : '/api/struct/definitions/surface-section',
-            payload,
-            previous,
-          ),
+        (previous) => describeOperation('/api/struct/definitions/section', { action: 'update', id: args.id }, previous),
         (analysis) => {
           const document = analysis.document()
-          const sections =
-            args.category === 'frame' ? document.frameSections : document.surfaceSections
-          const existing = sections.find((candidate) => candidate.id === args.id)
+          const collection: readonly (FrameSection | SurfaceSection | SolidSection | undefined)[] =
+            category === 'frame'
+              ? document.frameSections
+              : category === 'surface'
+                ? document.surfaceSections
+                : document.solidSections
+          const existing = collection.find((item) => item?.id === args.id)
           if (existing === undefined) {
-            return sectionDefinitionRequest(analysis, args.category, payload)
+            return sectionDefinitionRequest(analysis, category, { action: 'update', id: args.id })
           }
-          const section: Record<string, unknown> = { name: args.name ?? existing.name }
-          if (args.category === 'frame') {
-            const existingShape =
-              'shape' in existing && typeof existing.shape === 'string' ? existing.shape : undefined
-            if (existingShape === undefined) {
-              throw new ToolDomainError(
-                `截面 #${args.id} 缺少 shape，但不是面截面：文档可能已损坏，请先在界面里修复。`,
-              )
+          const raw: Record<string, unknown> = { name: existing.name }
+          if (category === 'solid') {
+            raw['materialId'] = args.materialId ?? (existing as SolidSection).materialId
+          } else if (category === 'surface') {
+            const surface = existing as SurfaceSection
+            const thickness = args.thickness ?? surface.thickness
+            raw['thickness'] = thickness
+            const nextParts = partsFromArgs(args.parts)
+            if (nextParts !== undefined) raw['parts'] = nextParts
+            else if (args.thickness !== undefined || args.materialId !== undefined) {
+              raw['parts'] = surface.parts.map((part) => ({
+                ...part,
+                ...(args.materialId === undefined ? {} : { materialId: args.materialId }),
+                ...(part.shape === 'rect'
+                  ? { width: thickness, height: thickness }
+                  : part.shape === 'circle'
+                    ? { diameter: thickness }
+                    : {}),
+              }))
+            } else raw['parts'] = surface.parts
+          } else {
+            const frame = existing as FrameSection
+            const kind = frame.kind
+            raw['kind'] = kind
+            let parts = partsFromArgs(args.parts) ?? frame.parts
+            if (args.parts === undefined && args.materialId !== undefined) {
+              parts = parts.map((part) => ({ ...part, materialId: args.materialId as string }))
             }
-            section.shape = args.shape ?? existingShape
-          } else if (args.shape !== undefined) {
-            section.shape = args.shape
+            if (args.parts === undefined && args.shape !== undefined) {
+              parts = [uniformPartFromArgs(args as unknown as Record<string, unknown>)]
+            }
+            raw['parts'] = parts
+            const compositeType = args.compositeType ?? frame.composite?.type
+            if (compositeType !== undefined) {
+              raw['composite'] = {
+                type: compositeType,
+                ...((args.referenceMaterialId ?? frame.composite?.referenceMaterialId) === undefined
+                  ? {}
+                  : { referenceMaterialId: args.referenceMaterialId ?? frame.composite?.referenceMaterialId }),
+              }
+            }
           }
-          section.params = args.params ?? existing.params
-          return sectionDefinitionRequest(analysis, args.category, {
-            action: 'update',
-            id: args.id,
-            section,
-          })
+          if (args.name !== undefined) raw['name'] = args.name
+          return sectionDefinitionRequest(analysis, category, { action: 'update', id: args.id, section: raw })
         },
         failureText,
       )
       if (!value.ok) throw new ToolDomainError('截面更新被拒绝。')
       const analysis = requireAnalysis(deps)
-      const document = analysis.document()
-      const sections =
-        args.category === 'frame' ? document.frameSections : document.surfaceSections
-      const name = sections.find((item) => item.id === args.id)?.name
-      const fields = Object.keys(args).filter((key) => key !== 'id' && key !== 'category')
-      const stale = resultStaleOf(analysis)
+      const fields = Object.keys(args).filter((key) => key !== 'id')
+      const name = args.name
       return {
         sectionId: args.id,
-        category: args.category,
+        category,
         ...(name === undefined ? {} : { name }),
         action: 'update' as const,
         recorded,
         canUndo: session.historyState().canUndo,
-        resultStale: stale,
+        resultStale: resultStaleOf(analysis),
         fields,
-        note: mutationNote(
-          session,
-          `已更新截面 #${args.id}${fields.length === 0 ? '（没有字段）' : `（${fields.join('、')}）`}`,
-          recorded,
-          stale,
-        ),
+        note: mutationNote(session, `已更新截面 ${args.id}${fields.length === 0 ? '（没有字段）' : `（${fields.join('、')}）`}`, recorded, resultStaleOf(analysis)),
       }
     },
   })
@@ -743,48 +819,36 @@ function deleteSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.delete_section',
     impact: 'reversible',
     description:
-      '删除一条**截面定义**。仍被**同类构件**引用时拒绝删除并列出引用数（框架截面只看框架构件、' +
-      '面截面只看面构件），不级联清空引用。成功恰好记 1 步历史，可撤销。' +
-      '删除后引用它的构件会失去截面，所以务必先改引用。',
+      '删除一条**截面定义**。仍被同族构件引用时**拒绝删除**并列出引用数（不级联清空引用）。' +
+      'v8 的 id 是字符串（sec-N）。成功恰好记 1 步历史。',
     parameters: {
-      id: { type: 'number', integer: true, required: true, description: '截面 id' },
-      category: {
-        type: 'string',
-        required: true,
-        enum: SECTION_CATEGORIES,
-        description: '该 id 属于哪一类截面（frame / surface）；找错类会返回 section-not-found',
-      },
+      id: { type: 'string', required: true, description: '截面 id（v8 字符串，如 sec-1）' },
+      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid'], description: SECTION_KIND_DESCRIPTION },
     },
     output: {
-      schema: { type: 'object', properties: { ...MUTATION_SUMMARY_FIELDS, ...SECTION_OUTPUT_FIELDS } },
+      schema: SECTION_OUTPUT,
       render: (_args, value) => [
         {
           type: 'text',
-          text:
-            `已删除${entityLabel(value.category === 'frame' ? '框架截面' : '面截面', value.name, value.sectionId)}` +
-            `；${value.note}`,
+          text: `已删除${entityLabel(value.category === 'frame' ? '框架截面' : value.category === 'surface' ? '面截面' : '体块截面', value.name, value.sectionId)}；${value.note}`,
         },
       ],
     },
     execute(args) {
-      const payload = { action: 'delete' as const, id: args.id }
       let name: string | undefined
       const { value, recorded, session } = runEdit(
         deps,
-        (previous) =>
-          describeOperation(
-            args.category === 'frame'
-              ? '/api/struct/definitions/frame-section'
-              : '/api/struct/definitions/surface-section',
-            payload,
-            previous,
-          ),
+        (previous) => describeOperation('/api/struct/definitions/section', { action: 'delete', id: args.id }, previous),
         (analysis) => {
           const document = analysis.document()
-          const sections =
-            args.category === 'frame' ? document.frameSections : document.surfaceSections
-          name = sections.find((item) => item.id === args.id)?.name
-          return sectionDefinitionRequest(analysis, args.category, payload)
+          const collection =
+            args.category === 'frame'
+              ? document.frameSections
+              : args.category === 'surface'
+                ? document.surfaceSections
+                : document.solidSections
+          name = (collection as readonly { id: string; name: string }[]).find((item) => item.id === args.id)?.name
+          return sectionDefinitionRequest(analysis, args.category, { action: 'delete', id: args.id })
         },
         failureText,
       )
@@ -800,12 +864,7 @@ function deleteSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         canUndo: session.historyState().canUndo,
         resultStale: stale,
         fields: ['section'],
-        note: mutationNote(
-          session,
-          `已删除${args.category === 'frame' ? '框架截面' : '面截面'} #${args.id}`,
-          recorded,
-          stale,
-        ),
+        note: mutationNote(session, `已删除截面 ${args.id}`, recorded, stale),
       }
     },
   })
@@ -1492,15 +1551,15 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.list_definitions',
     impact: 'read',
     description:
-      '列出文档里的**定义**：材料（含 E / ν / 密度）、框架截面（形状 + 参数）、面截面（厚度）、' +
-      '荷载样式（含荷载条目）、荷载工况（类型 + 引用样式）、荷载组合（种类 + 系数）。' +
+      '列出文档里的**定义**（v8）：材料（elastic.E kPa / density kN/m³ / design 强度）、框架截面（parts 组合 + 组合类型）、' +
+      '面截面（厚度 + 单 part）、体块截面（materialId）、荷载样式 / 工况 / 组合。' +
       '分页：limit（每个种类 1–500，缺省 100）+ offset；kind 可只取一类。' +
-      '写任何定义前先用它确认真实 id / 名字；只读，可安全重试。',
+      '写任何定义前先用它确认真实 id（字符串）/ 名字；只读，可安全重试。',
     parameters: {
       kind: {
         type: 'string',
         enum: DEFINITION_KINDS,
-        description: '只列这一类定义；省略 = 六类都列',
+        description: '只列这一类定义；省略 = 七类都列',
       },
       limit: {
         type: 'number',
@@ -1529,6 +1588,7 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
               materials: { type: 'number', required: true },
               frameSections: { type: 'number', required: true },
               surfaceSections: { type: 'number', required: true },
+              solidSections: { type: 'number', required: true },
               loadPatterns: { type: 'number', required: true },
               loadCases: { type: 'number', required: true },
               loadCombinations: { type: 'number', required: true },
@@ -1539,15 +1599,15 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
             items: {
               type: 'object',
               properties: {
-                id: { type: 'number', required: true },
+                id: { type: 'string', required: true },
                 name: { type: 'string', required: true },
                 kind: { type: 'string', required: true },
-                E: { type: 'number', required: true },
+                grade: { type: 'string' },
+                E: { type: 'number', required: true, description: '弹性模量（kPa）' },
                 nu: { type: 'number' },
-                density: { type: 'number' },
-                alphaT: { type: 'number' },
-                fy: { type: 'number' },
-                hardening: { type: 'number' },
+                density: { type: 'number', description: '质量密度（kN/m³）' },
+                alpha: { type: 'number' },
+                design: { type: 'object', properties: {} },
               },
             },
           },
@@ -1556,14 +1616,11 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
             items: {
               type: 'object',
               properties: {
-                id: { type: 'number', required: true },
+                id: { type: 'string', required: true },
                 name: { type: 'string', required: true },
-                shape: { type: 'string', required: true },
-                params: {
-                  type: 'object',
-                  required: true,
-                  properties: SECTION_PARAM_PROPERTIES,
-                },
+                kind: { type: 'string', required: true },
+                compositeType: { type: 'string' },
+                parts: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               },
             },
           },
@@ -1572,9 +1629,21 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
             items: {
               type: 'object',
               properties: {
-                id: { type: 'number', required: true },
+                id: { type: 'string', required: true },
                 name: { type: 'string', required: true },
                 thickness: { type: 'number' },
+                materialId: { type: 'string' },
+              },
+            },
+          },
+          solidSections: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+                materialId: { type: 'string', required: true },
               },
             },
           },
@@ -1587,11 +1656,7 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
                 name: { type: 'string', required: true },
                 kind: { type: 'string', required: true },
                 selfWeightMultiplier: { type: 'number' },
-                loads: {
-                  type: 'array',
-                  required: true,
-                  items: { type: 'object', properties: {} },
-                },
+                loads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               },
             },
           },
@@ -1632,50 +1697,40 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       },
       render: (_args, value) => {
         const parts: string[] = []
-        if (value.materials !== undefined) {
-          parts.push(`材料 ${value.materials.length}/${value.counts.materials}`)
-        }
-        if (value.frameSections !== undefined) {
-          parts.push(`框架截面 ${value.frameSections.length}/${value.counts.frameSections}`)
-        }
-        if (value.surfaceSections !== undefined) {
-          parts.push(`面截面 ${value.surfaceSections.length}/${value.counts.surfaceSections}`)
-        }
-        if (value.patterns !== undefined) {
-          parts.push(`荷载样式 ${value.patterns.length}/${value.counts.loadPatterns}`)
-        }
-        if (value.cases !== undefined) {
-          parts.push(`荷载工况 ${value.cases.length}/${value.counts.loadCases}`)
-        }
-        if (value.combinations !== undefined) {
-          parts.push(`荷载组合 ${value.combinations.length}/${value.counts.loadCombinations}`)
-        }
+        if (value.materials !== undefined) parts.push(`材料 ${value.materials.length}/${value.counts.materials}`)
+        if (value.frameSections !== undefined) parts.push(`框架截面 ${value.frameSections.length}/${value.counts.frameSections}`)
+        if (value.surfaceSections !== undefined) parts.push(`面截面 ${value.surfaceSections.length}/${value.counts.surfaceSections}`)
+        if (value.solidSections !== undefined) parts.push(`体块截面 ${value.solidSections.length}/${value.counts.solidSections}`)
+        if (value.patterns !== undefined) parts.push(`荷载样式 ${value.patterns.length}/${value.counts.loadPatterns}`)
+        if (value.cases !== undefined) parts.push(`荷载工况 ${value.cases.length}/${value.counts.loadCases}`)
+        if (value.combinations !== undefined) parts.push(`荷载组合 ${value.combinations.length}/${value.counts.loadCombinations}`)
         const detail: string[] = []
         for (const material of value.materials ?? []) {
           detail.push(
-            `材料 #${material.id}「${material.name}」${material.kind} E=${material.E}Pa` +
-              (material.density === undefined ? '' : ` ρ=${material.density}kg/m³`),
+            `材料 ${material.id}「${material.name}」${material.kind} E=${material.E}kPa` +
+              ` ρ=${material.density}kN/m³`,
           )
         }
         for (const section of value.frameSections ?? []) {
           detail.push(
-            `框架截面 #${section.id}「${section.name}」${section.shape} ` +
-              Object.entries(section.params)
-                .map(([key, number]) => `${key}=${String(number)}`)
-                .join(' '),
+            `框架截面 ${section.id}「${section.name}」${section.kind}` +
+              (section.compositeType === undefined ? '' : `/${section.compositeType}`) +
+              `（${section.parts.length} 个 part）`,
           )
         }
         for (const section of value.surfaceSections ?? []) {
           detail.push(
-            `面截面 #${section.id}「${section.name}」t=${String(section.thickness ?? '?')}`,
+            `面截面 ${section.id}「${section.name}」t=${String(section.thickness ?? '?')}` +
+              (section.materialId === undefined ? '' : ` 材料=${section.materialId}`),
           )
+        }
+        for (const section of value.solidSections ?? []) {
+          detail.push(`体块截面 ${section.id}「${section.name}」材料=${section.materialId}`)
         }
         for (const pattern of value.patterns ?? []) {
           detail.push(
             `样式 #${pattern.id}「${pattern.name}」${pattern.kind}（${pattern.loads.length} 条荷载` +
-              (pattern.selfWeightMultiplier === undefined
-                ? ''
-                : `，自重×${pattern.selfWeightMultiplier}`) +
+              (pattern.selfWeightMultiplier === undefined ? '' : `，自重×${pattern.selfWeightMultiplier}`) +
               '）',
           )
         }
@@ -1709,14 +1764,13 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       const document = analysis.document()
       const limit = args.limit ?? 100
       const offset = args.offset ?? 0
-      const wants = (kind: DefinitionKind): boolean =>
-        args.kind === undefined || args.kind === kind
-      const page = <T>(list: readonly T[]): readonly T[] =>
-        list.slice(offset, offset + limit)
+      const wants = (kind: DefinitionKind): boolean => args.kind === undefined || args.kind === kind
+      const page = <T>(list: readonly T[]): readonly T[] => list.slice(offset, offset + limit)
       const counts = {
         materials: document.materials.length,
         frameSections: document.frameSections.length,
         surfaceSections: document.surfaceSections.length,
+        solidSections: document.solidSections.length,
         loadPatterns: document.patterns.length,
         loadCases: document.loadCases.length,
         loadCombinations: document.loadCombinations.length,
@@ -1731,12 +1785,12 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
                 id: material.id,
                 name: material.name,
                 kind: material.kind,
-                E: material.E,
-                ...(material.nu === undefined ? {} : { nu: material.nu }),
-                ...(material.density === undefined ? {} : { density: material.density }),
-                ...(material.alphaT === undefined ? {} : { alphaT: material.alphaT }),
-                ...(material.fy === undefined ? {} : { fy: material.fy }),
-                ...(material.hardening === undefined ? {} : { hardening: material.hardening }),
+                ...(material.grade === undefined ? {} : { grade: material.grade }),
+                E: material.elastic.E,
+                nu: material.elastic.nu,
+                density: material.elastic.density,
+                ...(material.elastic.alpha === undefined ? {} : { alpha: material.elastic.alpha }),
+                ...(material.design === undefined ? {} : { design: { ...material.design } }),
               })),
             }
           : {}),
@@ -1745,8 +1799,9 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
               frameSections: page(document.frameSections).map((section) => ({
                 id: section.id,
                 name: section.name,
-                shape: section.shape,
-                params: { ...section.params },
+                kind: section.kind,
+                ...(section.composite === undefined ? {} : { compositeType: section.composite.type }),
+                parts: section.parts.map((part) => ({ ...part })),
               })),
             }
           : {}),
@@ -1755,9 +1810,17 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
               surfaceSections: page(document.surfaceSections).map((section) => ({
                 id: section.id,
                 name: section.name,
-                ...(typeof section.params['thickness'] === 'number'
-                  ? { thickness: section.params['thickness'] }
-                  : {}),
+                thickness: section.thickness,
+                ...(section.parts[0] === undefined ? {} : { materialId: section.parts[0].materialId }),
+              })),
+            }
+          : {}),
+        ...(wants('solid-section')
+          ? {
+              solidSections: page(document.solidSections).map((section) => ({
+                id: section.id,
+                name: section.name,
+                materialId: section.materialId,
               })),
             }
           : {}),

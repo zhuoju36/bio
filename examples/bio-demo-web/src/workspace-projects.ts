@@ -50,13 +50,15 @@ import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path'
 
 import type {
   DocumentLoadCase,
-  FrameSectionDef,
+  FrameSection,
   LoadPattern,
-  MaterialDef,
-  ProjectDocumentV7,
-  SurfaceSectionDef,
+  StructMaterial,
+  ProjectDocumentV8,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
+
+import { iFrameSection, materialOf, rectFrameSection, surfaceSectionOf } from './struct-v8.ts'
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
 export const PROJECT_FILE_NAME = 'project.json'
@@ -379,11 +381,11 @@ export function validateProjectName(raw: unknown): string {
  *
  * | 定义 | 值 |
  * |---|---|
- * | 混凝土 | C30：E = 3.0e10 Pa、ν = 0.2、ρ = 2500 kg/m³、αT = 1e-5 /K |
- * | 钢材 | Q355：E = 2.06e11 Pa、ν = 0.3、ρ = 7850 kg/m³、αT = 1.2e-5 /K |
- * | 矩形框架截面 | 400×400 mm（`shape: 'rect'`，`b/h` 存米） |
- * | H 形框架截面 | H 400×400×12×20（`shape: 'h'`：h/b/tw/tf） |
- * | 面截面 | 板 120：`params.thickness = 0.12` |
+ * | 混凝土 | C30：`elastic.E = 3.0e7 kPa`、ν = 0.2、`density = 24.5166 kN/m³`、α = 1e-5 /K |
+ * | 钢材 | Q355：`elastic.E = 2.06e8 kPa`、ν = 0.3、`density = 76.9822 kN/m³`、α = 1.2e-5 /K |
+ * | 矩形框架截面 | 400×400 mm（uniform 单 part：`shape: 'rect'`，`width/height` 存米） |
+ * | H 形框架截面 | H 400×400×12×20（uniform 单 part：`shape: 'I'`） |
+ * | 面截面 | 板 120：单 rect part + `thickness = 0.12` |
  * | 荷载样式 | 恒载（`kind: 'dead'`）、活载（`kind: 'live'`），各空荷载行，待施加 |
  * | 工况 | 恒载工况 / 活载工况，`linear-static`，各引用对应样式、系数 1 |
  *
@@ -391,45 +393,56 @@ export function validateProjectName(raw: unknown): string {
  * `formatVersion` / `units` / `conventions` / `nextId` / `analysisConfig` 等
  * 一套必填字段，手写清单必然随 schema 漂移。这里**不**自己发 guid 之外的身份。
  */
-export function createEmptyProjectDocument(name: string): ProjectDocumentV7 {
-  const concrete: MaterialDef = {
-    id: 1,
+export function createEmptyProjectDocument(name: string): ProjectDocumentV8 {
+  // v8：材料是对象（E kPa / density kN/m³）、截面是 parts 组合。输入仍按
+  // 工程习惯（Pa / kg/m³、毫米记号）给，换算只在 `struct-v8.ts` 里发生一次。
+  const concrete: StructMaterial = materialOf({
+    id: 'mat-1',
     name: 'C30',
     kind: 'concrete',
+    grade: 'C30',
     E: 3.0e10,
     nu: 0.2,
     // 密度给上：后续做模态/时程时不用再被"材料缺 density"挡住（与夹具同值）。
     density: 2500,
-    // 温度荷载对话框的"alpha 留空 = 取材料 alphaT"需要它，否则新建项目
+    // 温度荷载对话框的"alpha 留空 = 取材料 alpha"需要它，否则新建项目
     // 一加温度荷载就派生失败。
     alphaT: 1.0e-5,
-  }
-  const steel: MaterialDef = {
-    id: 2,
+    fc: 14.3e6,
+    ft: 1.43e6,
+  })
+  const steel: StructMaterial = materialOf({
+    id: 'mat-2',
     name: 'Q355',
     kind: 'steel',
+    grade: 'Q355',
     E: 2.06e11,
     nu: 0.3,
     density: 7850,
     alphaT: 1.2e-5,
-  }
-  const rectSection: FrameSectionDef = {
-    id: 3,
-    name: '矩形 400×400',
-    shape: 'rect',
-    params: { b: 0.4, h: 0.4 },
-  }
-  const hSection: FrameSectionDef = {
-    id: 4,
-    name: 'H 400×400×12×20',
-    shape: 'h',
-    params: { h: 0.4, b: 0.4, tw: 0.012, tf: 0.02 },
-  }
-  const surfaceSection: SurfaceSectionDef = {
-    id: 5,
-    name: '板 120',
-    params: { thickness: 0.12 },
-  }
+    fy: 355e6,
+  })
+  const rectSection: FrameSection = rectFrameSection(
+    'sec-1',
+    '矩形 400×400',
+    concrete.id,
+    0.4,
+    0.4,
+    'concrete',
+  )
+  const hSection: FrameSection = iFrameSection(
+    'sec-2',
+    'H 400×400×12×20',
+    steel.id,
+    { height: 0.4, flangeWidth: 0.4, webThickness: 0.012, flangeThickness: 0.02 },
+    'steel',
+  )
+  const surfaceSection: SurfaceSection = surfaceSectionOf(
+    'sec-3',
+    '板 120',
+    concrete.id,
+    0.12,
+  )
   // 样式 / 工况的 id 与名字都固定：新建项目后用户能直接「施加荷载」，
   // 也能在工况对话框里看到"恒载 / 活载"两条现成的线性静力工况。
   const patterns: LoadPattern[] = [
@@ -458,7 +471,7 @@ export function createEmptyProjectDocument(name: string): ProjectDocumentV7 {
     materials: [concrete, steel],
     patterns,
     loadCases,
-  }).documentV7()
+  }).documentV8()
 }
 
 /** 写项目文件（内容已是完整 JSON 文本）。失败统一转成可操作错误。 */
@@ -699,7 +712,7 @@ export function readProjectWorkspace(root: string, id: unknown): LoadedProjectWo
 export function saveProjectWorkspace(
   root: string,
   id: unknown,
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ): string {
   // 先确认项目存在且可读：避免因为工作区归属过期而在任意目录里凭空造文件。
   const loaded = readProjectWorkspace(root, id)

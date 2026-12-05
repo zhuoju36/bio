@@ -44,7 +44,7 @@
  * 让上限在任何文档形状下都说得通。
  */
 
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import {
   arrayCommandLabel,
   cloneCommandLabel,
@@ -85,7 +85,7 @@ export type HistoryScope = 'edit' | 'replacement'
  * ADR-0056 D2 之后工作台 `document()` 只出 v7，撤销 / 重做恢复的就是仓库
  * 内部表示本身，不再有"v6 快照 → 迁移一份等价文档"的退化路径。
  */
-export type HistoryDocument = ProjectDocumentV7
+export type HistoryDocument = ProjectDocumentV8
 
 /**
  * 一步历史：**操作前**的文档快照 + 用户看得懂的操作名。
@@ -167,7 +167,7 @@ function entityRef(kind: string, id: number | undefined, name?: string): string 
 }
 
 /** 从**操作前**文档里找构件名（重命名 / 删除时标签更可读）。 */
-function memberNameIn(previous: ProjectDocumentV7 | undefined, id: number | undefined): string | undefined {
+function memberNameIn(previous: ProjectDocumentV8 | undefined, id: number | undefined): string | undefined {
   if (previous === undefined || id === undefined) return undefined
   try {
     const member = previous.members.find((candidate) => candidate.id === id)
@@ -180,7 +180,7 @@ function memberNameIn(previous: ProjectDocumentV7 | undefined, id: number | unde
 
 /** 从**操作前**文档里找定义名（材料 / 截面）。 */
 function definitionNameIn(
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
   collection: 'materials' | 'frameSections' | 'surfaceSections',
   id: number | undefined,
 ): string | undefined {
@@ -213,7 +213,7 @@ function memberPatchField(patch: unknown): string | undefined {
 function membersLabel(
   action: string | undefined,
   payload: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   const id = idOf(payload?.['id'])
   const name = memberNameIn(previous, id)
@@ -276,7 +276,7 @@ function linksLabel(action: string | undefined, payload: Record<string, unknown>
 function groupsLabel(
   action: string | undefined,
   payload: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   const body = asRecord(payload?.['group'])
   const id = idOf(payload?.['id'])
@@ -299,7 +299,7 @@ function groupsLabel(
  */
 function groupBatchAssignLabel(
   payload: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   const id = idOf(payload?.['groupId'])
   const name = groupNameIn(previous, id)
@@ -347,7 +347,7 @@ function stagesLabel(
  */
 function transformLabel(
   record: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   const kind = textOf(record?.['kind'])
   const action = kind === 'rotate' ? '旋转' : kind === 'translate' ? '移动' : '变换'
@@ -369,7 +369,7 @@ function transformLabel(
  */
 function cloneLabel(
   record: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   if (previous !== undefined) {
     try {
@@ -396,7 +396,7 @@ function cloneLabel(
  */
 function mirrorLabel(
   record: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   if (previous !== undefined) {
     try {
@@ -432,7 +432,7 @@ function arrayLabel(record: Record<string, unknown> | undefined): string {
 }
 
 /** 从**操作前**文档里找编组名。 */
-function groupNameIn(previous: ProjectDocumentV7 | undefined, id: number | undefined): string | undefined {
+function groupNameIn(previous: ProjectDocumentV8 | undefined, id: number | undefined): string | undefined {
   if (previous === undefined || id === undefined) return undefined
   try {
     const groups = previous.groups
@@ -491,7 +491,7 @@ function definitionLabel(
   kind: '材料' | '框架截面' | '面截面',
   action: string | undefined,
   payload: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV7 | undefined,
+  previous: ProjectDocumentV8 | undefined,
 ): string {
   const body = asRecord(payload?.[kind === '材料' ? 'material' : 'section'])
   const id = idOf(payload?.['id'])
@@ -537,7 +537,7 @@ function caseLikeLabel(
 export function describeOperation(
   endpoint: string,
   payload: unknown,
-  previous?: ProjectDocumentV7,
+  previous?: ProjectDocumentV8,
 ): string {
   const record = asRecord(payload)
   const action = textOf(record?.['action'])
@@ -760,7 +760,7 @@ function canonicalize(value: unknown): unknown {
  * 引用永远不同；而快照式历史记的就是文档内容，内容没变的一步只会让 Ctrl+Z
  * "撤掉空气"。序列化失败按"有变化"处理——宁可多记一步，也不能漏记真实编辑。
  */
-export function sameDocument(left: ProjectDocumentV7, right: ProjectDocumentV7): boolean {
+export function sameDocument(left: ProjectDocumentV8, right: ProjectDocumentV8): boolean {
   try {
     return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right))
   } catch {
@@ -770,7 +770,7 @@ export function sameDocument(left: ProjectDocumentV7, right: ProjectDocumentV7):
 
 /** 供工具层读取当前文档的最小服务面。 */
 export interface HistoryEditService {
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
 }
 
 /** 一次"编辑 + 记账"的结果。 */
@@ -815,7 +815,7 @@ export interface RecordHistoryEditOptions<T> {
 export function recordHistoryEdit<T>(
   session: DocumentSession,
   service: HistoryEditService,
-  label: string | ((previous: ProjectDocumentV7) => string),
+  label: string | ((previous: ProjectDocumentV8) => string),
   mutate: () => T,
   options: RecordHistoryEditOptions<T> = {},
 ): HistoryEditResult<T> {
@@ -826,7 +826,7 @@ export function recordHistoryEdit<T>(
   if (options.succeeded !== undefined && !options.succeeded(value)) {
     return { value, recorded: false }
   }
-  let after: ProjectDocumentV7 | undefined
+  let after: ProjectDocumentV8 | undefined
   try {
     after = service.document()
   } catch {

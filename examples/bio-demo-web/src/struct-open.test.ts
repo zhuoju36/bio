@@ -29,7 +29,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
@@ -70,7 +70,7 @@ function createWorkbenchWithMultistory(): StructWorkbench {
 }
 
 /** 合法的门式刚架文档。 */
-function portalFrame(): ProjectDocumentV7 {
+function portalFrame(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
 }
 
@@ -80,7 +80,7 @@ function portalFrame(): ProjectDocumentV7 {
  * 不是文件层问题（版本 / 单位 / 顶层集合形状都对），所以 `editable` 应当允许
  * 打开、只禁止分析——这正是本入口要演示的场景。
  */
-function documentWithInvalidMaterial(): ProjectDocumentV7 {
+function documentWithInvalidMaterial(): ProjectDocumentV8 {
   const base = portalFrame()
   return {
     ...base,
@@ -91,21 +91,21 @@ function documentWithInvalidMaterial(): ProjectDocumentV7 {
 }
 
 /** 文件层坏掉的文档：单位制不是 SI。`editable` 也不该放宽。 */
-function documentWithUnsupportedUnits(): ProjectDocumentV7 {
+function documentWithUnsupportedUnits(): ProjectDocumentV8 {
   // 断言说明：这是**故意**构造的非法文档（`units` 的类型是字面量 'SI'）。
   // 它只作为请求输入，由服务端校验器拒绝，不会进入任何计算路径。
-  return { ...portalFrame(), units: 'mm' } as unknown as ProjectDocumentV7
+  return { ...portalFrame(), units: 'mm' } as unknown as ProjectDocumentV8
 }
 
 /** 文件层坏掉的文档：格式版本不受支持。 */
-function documentWithUnsupportedVersion(): ProjectDocumentV7 {
+function documentWithUnsupportedVersion(): ProjectDocumentV8 {
   // 断言说明同上：运行时非法的版本号，仅用于验证版本门。
   // 3 是上一版（v3 → v4 不做迁移）：用一个必然不支持的版本号验版本门。
-  return { ...portalFrame(), formatVersion: 3 } as unknown as ProjectDocumentV7
+  return { ...portalFrame(), formatVersion: 3 } as unknown as ProjectDocumentV8
 }
 
 /** 声明了 `multistory` 特化的合法文档（用于演示两个口径的差异）。 */
-function documentDeclaringMultistory(): ProjectDocumentV7 {
+function documentDeclaringMultistory(): ProjectDocumentV8 {
   return { ...portalFrame(), specializations: [MULTISTORY_SPECIALIZATION.id] }
 }
 

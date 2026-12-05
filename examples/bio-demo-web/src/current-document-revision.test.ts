@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { DocumentSession, resolveCurrentDocument } from './current-document.ts'
 import type { WorkbenchDocumentContext, WorkbenchDocumentService } from './current-document.ts'
@@ -32,14 +32,14 @@ interface StoreBackedWorkbench {
  *
  * 这样"编辑 / 撤销 / 重做 / 换文档换号"是 store 的真实语义，不是测试自己编的计数器。
  */
-function storeBackedWorkbench(document: ProjectDocumentV7): StoreBackedWorkbench {
+function storeBackedWorkbench(document: ProjectDocumentV8): StoreBackedWorkbench {
   const store = new StructModelStore(document)
   let documentReads = 0
   let derives = 0
   const service: WorkbenchDocumentService = {
     document: () => {
       documentReads += 1
-      return store.documentV7()
+      return store.documentV8()
     },
     // 真实工作台的面：显示路径直接读 v7，不再经过 v6 投影 / 迁移。
     revision: () => store.revision,
@@ -130,7 +130,7 @@ test('旧出口（没有 revision）退回每次现算，行为与改动前一�
   const store = new StructModelStore(buildWorkspace('portal-frame').document)
   const context: WorkbenchDocumentContext = {
     structAnalysis: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       // 刻意不实现 revision / derivation：模拟旧插件与只提供 document() 的测试替身。
     },
   }

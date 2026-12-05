@@ -40,19 +40,20 @@ import { test } from 'node:test'
 import type {
   DocumentMember,
   Load,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
-  FrameSectionDef,
+  FrameSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { loadsRequest, loadsSnapshot } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { buildStructSnapshot } from './struct-snapshot.ts'
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'
+import { v8Document } from './test-support.ts'
 
 /* ─────────────────────────── 手算常量 ─────────────────────────── */
 
@@ -72,13 +73,13 @@ const W = 10_000
 const CANTILEVER = 3
 const P = 10_000
 
-const SECTION: FrameSectionDef = {
+const SECTION: FrameSection = {
   id: 10,
   name: '300×600',
   shape: 'rect',
   params: { b: B, h: H },
 }
-const C30: MaterialDef = {
+const C30: StructMaterial = {
   id: 11,
   name: 'C30',
   kind: 'concrete',
@@ -217,7 +218,7 @@ interface RunContext {
 /** 打开文档并求解一次；`nodes` 取主梁上的结点（按 x 排序）。 */
 async function solve(document: ProjectDocument): Promise<RunContext> {
   const workbench = createTestWorkbench(FEMRS_PATH!)
-  workbench.open(documentV7FromV6Shape(document).document)
+  workbench.open(v8Document(document))
   const run = await workbench.run()
   const derived = workbench.derivedModel()
   assert.ok(derived !== undefined, '文档必须可派生')
@@ -457,7 +458,7 @@ test(
   { skip: FEMRS_SKIP },
   async (t) => {
     const workbench = createTestWorkbench(FEMRS_PATH!)
-    workbench.open(documentV7FromV6Shape(cantileverDocument([])).document)
+    workbench.open(v8Document(cantileverDocument([])))
 
     const initialRun = await workbench.run()
     const initialHash = initialRun.inputHash
@@ -531,9 +532,9 @@ test(
   async (t) => {
     const workbench = createTestWorkbench(FEMRS_PATH!)
     workbench.open(
-      documentV7FromV6Shape(
+      v8Document(
         cantileverDocument([{ kind: 'nodal', member: 8, end: 'j', components: { fz: -P } }]),
-      ).document,
+      ),
     )
     const baseRun = await workbench.run()
 

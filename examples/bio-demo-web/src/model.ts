@@ -1,22 +1,31 @@
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
-  DocumentMemberV7,
+  DocumentMemberV8,
   StagedConstructionStage,
   LoadPattern,
-  MaterialDef,
   NodalLoad,
   Point3,
-  ProjectDocumentV7,
-  FrameSectionDef,
-  SurfaceSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
+  SurfaceSection,
   Support,
   SurfaceLoad,
 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-core'
 import { StructModelStore, parseSection } from '@building-in-one/bio-struct-model'
 import type { DerivationResult, StructMember, StructModel } from '@building-in-one/bio-struct-model'
+
+import {
+  cfstCircularSection,
+  iFrameSection,
+  materialOf,
+  rectFrameSection,
+  ringFrameSection,
+  solidSectionOf,
+  surfaceSectionOf,
+} from './struct-v8.ts'
 
 /**
  * 演示工作区。
@@ -78,51 +87,51 @@ export interface DocumentWorkspaceDefinition {
    * `sections` 只对仍支持"成员 id → 毫米记号"覆写的模板（门式刚架 / 悬臂梁）
    * 有意义；其余模板忽略它。
    */
-  buildDocument(sections?: Readonly<Record<string, string>>): ProjectDocumentV7
+  buildDocument(sections?: Readonly<Record<string, string>>): ProjectDocumentV8
 }
 
 /** 一个演示工作区的定义。 */
 export type DemoWorkspaceDefinition = DocumentWorkspaceDefinition
 
-/** 材料定义固定 id：与构件 id（1–4）错开，文档用单一计数器发号。 */
-const MATERIAL_ID = 5
+/** 演示工作区的材料 id（v8 字符串 id；不参与文档的数字 id 水位线）。 */
+const MATERIAL_ID = 'mat-1'
 
-/** 截面定义 id 从这里开始；每个工作区独立编号（最多 2 个截面 → 6/7）。 */
-const FIRST_SECTION_ID = 6
-
-/** 支座 / 荷载样式 / 工况 / 组合的固定 id：接在截面 id（≤7）之后。 */
+/** 支座 / 荷载样式 / 工况 / 组合的固定 id：接在构件 id 之后。 */
 const PATTERN_DEAD_ID = 10
 const PATTERN_WIND_ID = 11
 
 /** 演示工作区的混凝土材料：只给物理属性（强度归规范验算插件）。 */
-const CONCRETE_C30: MaterialDef = {
+const CONCRETE_C30 = materialOf({
   id: MATERIAL_ID,
   name: 'C30',
   kind: 'concrete',
+  grade: 'C30',
   E: 3.0e10,
+  // v7 的这份夹具**没写 ν**，femrs 绑定层按兼容缺省 0.3 取 G；为让对拍数字
+  // 逐位不变，这里显式写 0.3（它不一定是混凝土的物理推荐值 0.2，但"换成 0.2
+  // 会让既有算例的挠度变 0.4%"不能作为迁移的副作用）。
+  nu: 0.3,
   // 密度是**模态/时程的必需输入**（femrs 用 lumped mass：没有密度就没有质量，
-  // 固有频率与位移历史都无意义）。C30 取 2500 kg/m³。
-  // 之前夹具没有它，界面上"新建模态工况 → 求解"会以"材料缺 density"失败——
-  // 那条错误本身是对的，但演示模型应当能真的跑一次模态。
+  // 固有频率与位移历史都无意义）。C30 取 2500 kg/m³（v8 存储按 kN/m³）。
   density: 2500,
   // 混凝土线膨胀系数（1/K）。没有它时，温度荷载对话框的"alpha 留空 = 取材料
-  // alphaT"会造出一份无法派生的文档。演示材料应当支持温度荷载。
+  // alpha"会造出一份无法派生的文档。演示材料应当支持温度荷载。
   alphaT: 1.0e-5,
-}
+})
 
-/** 截面记号 → 米制框架截面 `FrameSectionDef`；换算只在装配处发生一次。 */
-function sectionDefinition(id: number, notation: string): FrameSectionDef {
+/**
+ * 截面记号 → v8 框架截面（uniform 单 part，材料 C30）。
+ *
+ * 换算只在装配处发生一次；每个工作区里**同一记号只建一条定义**，引用它的
+ * 构件一起变（这正是引用化的意义）。
+ */
+function sectionDefinition(id: string, notation: string): FrameSection {
   const { b, h } = parseSection(notation)
-  return {
-    id,
-    name: `截面 ${notation.replace(/[xX×]/g, '×')}`,
-    shape: 'rect',
-    params: { b, h },
-  }
+  return rectFrameSection(id, `截面 ${notation.replace(/[xX×]/g, '×')}`, MATERIAL_ID, b, h)
 }
 
 /** 模板文档的固定分析假定：演示模型都按"平截面、无刚性楼板"派生。 */
-function templateAnalysisConfig(): ProjectDocumentV7['analysisConfig'] {
+function templateAnalysisConfig(): ProjectDocumentV8['analysisConfig'] {
   return {
     discretization: {},
     assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -131,7 +140,7 @@ function templateAnalysisConfig(): ProjectDocumentV7['analysisConfig'] {
 
 /** 模板文档里由装配方决定、其余字段（guid / 版本 / 单位 / 分析假定）统一补齐。 */
 type TemplateDocumentFields = Pick<
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   | 'nextId'
   | 'nextJointId'
   | 'joints'
@@ -141,17 +150,18 @@ type TemplateDocumentFields = Pick<
   | 'patterns'
   | 'loadCases'
   | 'loadCombinations'
->
+> &
+  Partial<Pick<ProjectDocumentV8, 'surfaceSections' | 'solidSections'>>
 
 /**
- * 一份新模板文档的公共外壳（v7）。
+ * 一份新模板文档的公共外壳（v8）。
  *
  * 每次调用都发新 guid：工作区切换 / 测试会在同一进程里多次装配，共享同一份
  * 文档对象（连同 guid）会让"两份文档"变成同一份。
  */
-function templateDocument(name: string, fields: TemplateDocumentFields): ProjectDocumentV7 {
+function templateDocument(name: string, fields: TemplateDocumentFields): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name,
     units: 'SI',
@@ -160,6 +170,7 @@ function templateDocument(name: string, fields: TemplateDocumentFields): Project
     codes: [],
     groups: [],
     surfaceSections: [],
+    solidSections: [],
     ...fields,
     analysisConfig: templateAnalysisConfig(),
   }
@@ -176,24 +187,25 @@ interface FrameSpec {
 }
 
 /**
- * 按构件模板生成 v7 构件与截面定义。
+ * 按构件模板生成 v8 构件与截面定义。
  *
- * 同一种截面记号在同一个工作区里只生成**一个** `SectionDef`——
- * 这正是引用化的意义：改一处定义，引用它的构件一起变。
+ * 同一种截面记号在同一个工作区里只生成**一个** `FrameSection`（uniform 单 part）——
+ * 这正是引用化的意义：改一处定义，引用它的构件一起变。v8 构件没有 `materialId`：
+ * 材料在 part 里，构件只给 `sectionId`（字符串）。
  */
 function frameMembers(
   specs: readonly FrameSpec[],
   overrides: Readonly<Record<string, string>>,
-): { readonly members: readonly DocumentMemberV7[]; readonly frameSections: readonly FrameSectionDef[] } {
-  const frameSections: FrameSectionDef[] = []
-  const sectionIdByNotation = new Map<string, number>()
-  const members: DocumentMemberV7[] = []
+): { readonly members: readonly DocumentMemberV8[]; readonly frameSections: readonly FrameSection[] } {
+  const frameSections: FrameSection[] = []
+  const sectionIdByNotation = new Map<string, string>()
+  const members: DocumentMemberV8[] = []
 
   for (const spec of specs) {
     const notation = overrides[String(spec.id)] ?? spec.section
     let sectionId = sectionIdByNotation.get(notation)
     if (sectionId === undefined) {
-      sectionId = FIRST_SECTION_ID + frameSections.length
+      sectionId = `sec-${String(frameSections.length + 1)}`
       sectionIdByNotation.set(notation, sectionId)
       frameSections.push(sectionDefinition(sectionId, notation))
     }
@@ -202,7 +214,6 @@ function frameMembers(
       kind: 'frame',
       name: spec.name,
       sectionId,
-      materialId: MATERIAL_ID,
       joints: spec.joints,
     })
   }
@@ -323,12 +334,12 @@ const CANTILEVER: DocumentWorkspaceDefinition = {
 /**
  * 板 / 边梁的截面、材料与荷载 id：与构件 id（1–32）、支座（60–75）错开。
  *
- * 板截面只给 `params.thickness`（米）：壳的膜/弯刚度只用厚度，不用 b/h
- * （见 `document.ts` 的 `SectionDef.params` 说明）。
+ * 板截面是 v8 的 `surfaceSections`：恰好 1 个 rect part，`thickness` 与 part
+ * 的边长一致（壳的膜/弯刚度只用厚度，不用 b/h）。
  */
-const PLATE_MATERIAL_ID = 5
-const PLATE_SECTION_ID = 6
-const EDGE_BEAM_SECTION_ID = 7
+const PLATE_MATERIAL_ID = 'mat-1'
+const PLATE_SECTION_ID = 'sec-1'
+const EDGE_BEAM_SECTION_ID = 'sec-2'
 const PLATE_PATTERN_ID = 40
 const PLATE_SUPPORT_ID = 60
 
@@ -339,27 +350,31 @@ const PLATE_GRID = 4
 const PLATE_LOAD_Q = -10_000
 
 /** 板用 C30：显式给 ν——壳的弯曲刚度 E·t³/(12(1−ν²)) 直接依赖它。 */
-const CONCRETE_C30_SHELL: MaterialDef = {
+const CONCRETE_C30_SHELL = materialOf({
   id: PLATE_MATERIAL_ID,
   name: 'C30',
   kind: 'concrete',
+  grade: 'C30',
   E: 3.0e10,
   nu: 0.2,
+  density: 2500,
   alphaT: 1.0e-5,
-}
+})
 
-const PLATE_SECTION: SurfaceSectionDef = {
-  id: PLATE_SECTION_ID,
-  name: '板 150',
-  params: { thickness: 0.15 },
-}
+const PLATE_SECTION: SurfaceSection = surfaceSectionOf(
+  PLATE_SECTION_ID,
+  '板 150',
+  PLATE_MATERIAL_ID,
+  0.15,
+)
 
-const EDGE_BEAM_SECTION: FrameSectionDef = {
-  id: EDGE_BEAM_SECTION_ID,
-  name: '边梁 200×400',
-  shape: 'rect',
-  params: { b: 0.2, h: 0.4 },
-}
+const EDGE_BEAM_SECTION: FrameSection = rectFrameSection(
+  EDGE_BEAM_SECTION_ID,
+  '边梁 200×400',
+  PLATE_MATERIAL_ID,
+  0.2,
+  0.4,
+)
 
 /**
  * 四边简支方板：4×4 网格 × 4 m × 4 m、板厚 150 mm、C30、面荷载 10 kN/m²。
@@ -410,7 +425,6 @@ function plateModel(): StructModel {
         kind: 'surface',
         name: `板 ${column + 1}-${row + 1}`,
         sectionId: PLATE_SECTION_ID,
-        materialId: PLATE_MATERIAL_ID,
         points: [corners[0], corners[2]],
         corners,
       })
@@ -447,7 +461,6 @@ function plateModel(): StructModel {
       kind: 'frame',
       name: edge.name,
       sectionId: EDGE_BEAM_SECTION_ID,
-      materialId: PLATE_MATERIAL_ID,
       points: [edge.from, edge.to],
     })
   }
@@ -498,36 +511,40 @@ function plateModel(): StructModel {
 
 /* ───────────────────── two-story-staged：两层框架 + 3 个施工阶段 ───────────────────── */
 
-/** 实体 id：与构件 id（1–24）错开，编号全局唯一。 */
-const STAGED_MATERIAL_ID = 5
-const STAGED_COLUMN_SECTION_ID = 6
-const STAGED_BEAM_SECTION_ID = 7
+/** 实体 id：v8 的材料 / 截面是字符串 id，与构件的数字 id 不共享水位线。 */
+const STAGED_MATERIAL_ID = 'mat-1'
+const STAGED_COLUMN_SECTION_ID = 'sec-1'
+const STAGED_BEAM_SECTION_ID = 'sec-2'
 const STAGED_SUPPORT_ID = 30
 const STAGED_PATTERN_1_ID = 40
 const STAGED_PATTERN_2_ID = 41
 const STAGED_PATTERN_3_ID = 42
 
-const STAGED_COLUMN_SECTION: FrameSectionDef = {
-  id: STAGED_COLUMN_SECTION_ID,
-  name: '柱 400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
-}
+const STAGED_COLUMN_SECTION: FrameSection = rectFrameSection(
+  STAGED_COLUMN_SECTION_ID,
+  '柱 400×400',
+  STAGED_MATERIAL_ID,
+  0.4,
+  0.4,
+)
 
-const STAGED_BEAM_SECTION: FrameSectionDef = {
-  id: STAGED_BEAM_SECTION_ID,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const STAGED_BEAM_SECTION: FrameSection = rectFrameSection(
+  STAGED_BEAM_SECTION_ID,
+  '梁 300×600',
+  STAGED_MATERIAL_ID,
+  0.3,
+  0.6,
+)
 
-const STAGED_MATERIAL: MaterialDef = {
+const STAGED_MATERIAL = materialOf({
   id: STAGED_MATERIAL_ID,
   name: 'C30',
   kind: 'concrete',
+  grade: 'C30',
   E: 3.0e10,
   nu: 0.2,
-}
+  density: 2500,
+})
 
 /** 每层恒载：4 根柱顶各 30 kN 竖向（阶段 1 / 2 各 120 kN）。 */
 const STAGED_STOREY_LOAD = -30_000
@@ -568,7 +585,6 @@ function twoStoryStagedModel(): StructModel {
       kind: 'frame',
       name,
       sectionId: role === 'vertical' ? STAGED_COLUMN_SECTION_ID : STAGED_BEAM_SECTION_ID,
-      materialId: STAGED_MATERIAL_ID,
       points: [from, to],
     })
     nextMemberId += 1
@@ -694,8 +710,8 @@ const STAGED_STAGES: readonly StagedConstructionStage[] = [
  * 完整 v5 文档：施工阶段在 `staged-construction` 工况的 spec 里，
  * 模板装配出的文档直接就是它（不需要再补模型级字段）。
  */
-function twoStoryStagedDocument(): ProjectDocumentV7 {
-  return new StructModelStore(twoStoryStagedModel()).documentV7()
+function twoStoryStagedDocument(): ProjectDocumentV8 {
+  return new StructModelStore(twoStoryStagedModel()).documentV8()
 }
 
 /** 四边简支方板：4 m × 4 m、16 个 surface(shell4) + 边梁；用于验证面与面荷载渲染。 */
@@ -707,7 +723,7 @@ const PLATE: DocumentWorkspaceDefinition = {
       '4 m × 4 m、面厚 150 mm（4×4 网格 = 16 个 surface，派生 shell4）；四边简支、面荷载 10 kN/m²（局部法向）。' +
       '用于验证面（壳）棱柱、面荷载箭头与面端力。',
   },
-  buildDocument: () => new StructModelStore(plateModel()).documentV7(),
+  buildDocument: () => new StructModelStore(plateModel()).documentV8(),
 }
 
 /**
@@ -743,14 +759,19 @@ const SOLID_BLOCK: DocumentWorkspaceDefinition = {
           name: 'V1',
           points: [VERTICES[0]!, VERTICES[7]!],
           vertices: VERTICES,
-          materialId: 2,
+          // v8：体块的材料由 **body 截面**承载（SolidSection.materialId），
+          // 构件只引用 sectionId——没有构件级 materialId。
+          sectionId: 'sec-1',
         },
       ],
-      materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
+      materials: [
+        materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', grade: 'C30', E: 3.0e10, density: 2500 }),
+      ],
       frameSections: [],
       surfaceSections: [],
+      solidSections: [solidSectionOf('sec-1', '体块 C30', 'mat-1')],
     })
-    return store.documentV7()
+    return store.documentV8()
   },
 }
 
@@ -825,33 +846,35 @@ const TRUSS_MEMBER_COUNT =
 /**
  * 网架算例的实体 id：构件已占 1–9800，其余实体接在高水位之后。
  *
- * 文档内所有实体（构件 / 截面 / 材料 / 支座 / 样式）共用同一套数字 id，
- * 因此不能照其它小算例从 5、6、40 开始编号——会和构件 id 撞。
+ * 构件 / 支座 / 样式仍用数字 id，共用一套水位线（v8 的材料 / 截面是字符串 id，
+ * 不参与该水位线）。
  */
-const TRUSS_MATERIAL_ID = TRUSS_MEMBER_COUNT + 1
-const TRUSS_SECTION_ID = TRUSS_MEMBER_COUNT + 2
+const TRUSS_MATERIAL_ID = 'mat-1'
+const TRUSS_SECTION_ID = 'sec-1'
 const TRUSS_SUPPORT_ID = TRUSS_MEMBER_COUNT + 10
 const TRUSS_PATTERN_DEAD_ID = TRUSS_MEMBER_COUNT + 20
 const TRUSS_PATTERN_LIVE_ID = TRUSS_MEMBER_COUNT + 21
 
-/** 钢：Q355 级别的弹性模量 / 泊松比 / 密度 / 线膨胀系数（SI）。 */
-const STEEL_Q355: MaterialDef = {
+/** 钢：Q355 级别的弹性模量 / 泊松比 / 密度 / 线膨胀系数（工程单位输入）。 */
+const STEEL_Q355 = materialOf({
   id: TRUSS_MATERIAL_ID,
   name: 'Q355',
   kind: 'steel',
+  grade: 'Q355',
   E: 206e9,
   nu: 0.3,
   density: 7850,
   alphaT: 1.2e-5,
-}
+})
 
 /** 钢管 Φ180×8（米）：正放四角锥的弦杆/腹杆统一用同一种管，够做性能夹具。 */
-const TRUSS_SECTION: FrameSectionDef = {
-  id: TRUSS_SECTION_ID,
-  name: '钢管 Φ180×8',
-  shape: 'ring',
-  params: { d: 0.18, t: 0.008 },
-}
+const TRUSS_SECTION: FrameSection = ringFrameSection(
+  TRUSS_SECTION_ID,
+  '钢管 Φ180×8',
+  TRUSS_MATERIAL_ID,
+  0.18,
+  0.008,
+)
 
 /** 屋面恒载 1.5 kN/m² × a² = 2.25 m² = 3375 N（向下）。 */
 const TRUSS_DEAD_NODE_LOAD = -3375
@@ -901,7 +924,6 @@ function spaceTrussModel(): StructModel {
       kind: 'frame',
       name,
       sectionId: TRUSS_SECTION_ID,
-      materialId: TRUSS_MATERIAL_ID,
       points: [from, to],
     })
   }
@@ -1044,22 +1066,24 @@ function spaceTrussModel(): StructModel {
  * 梁上恒载 15 kN/m、活载 8 kN/m；柱顶水平风载 20 kN。
  * 组合：基本组合（1.2 恒 + 1.4 活）、风组合（1.2 恒 + 1.4 活 + 0.84 风）。
  */
-const STEEL_Q355_MATERIAL: MaterialDef = {
-  id: 1,
+const STEEL_Q355_MATERIAL = materialOf({
+  id: 'mat-1',
   name: 'Q355',
   kind: 'steel',
+  grade: 'Q355',
   E: 206e9,
   nu: 0.3,
   density: 7850,
   alphaT: 1.2e-5,
-}
+  fy: 355e6,
+})
 
-const STEEL_H400_SECTION: FrameSectionDef = {
-  id: 2,
-  name: 'H400×300×10×16',
-  shape: 'h',
-  params: { h: 0.4, b: 0.3, tw: 0.01, tf: 0.016 },
-}
+const STEEL_H400_SECTION: FrameSection = iFrameSection(
+  'sec-1',
+  'H400×300×10×16',
+  STEEL_Q355_MATERIAL.id,
+  { height: 0.4, flangeWidth: 0.3, webThickness: 0.01, flangeThickness: 0.016 },
+)
 
 function steelFrameModel(): StructModel {
   const members: StructMember[] = [
@@ -1067,8 +1091,7 @@ function steelFrameModel(): StructModel {
       id: 3,
       kind: 'frame',
       name: '左柱',
-      sectionId: 2,
-      materialId: 1,
+      sectionId: STEEL_H400_SECTION.id,
       points: [
         [0, 0, 0],
         [0, 0, 4],
@@ -1078,8 +1101,7 @@ function steelFrameModel(): StructModel {
       id: 4,
       kind: 'frame',
       name: '横梁',
-      sectionId: 2,
-      materialId: 1,
+      sectionId: STEEL_H400_SECTION.id,
       points: [
         [0, 0, 4],
         [6, 0, 4],
@@ -1089,8 +1111,7 @@ function steelFrameModel(): StructModel {
       id: 5,
       kind: 'frame',
       name: '右柱',
-      sectionId: 2,
-      materialId: 1,
+      sectionId: STEEL_H400_SECTION.id,
       points: [
         [6, 0, 4],
         [6, 0, 0],
@@ -1155,7 +1176,7 @@ const STEEL_FRAME: DocumentWorkspaceDefinition = {
     description:
       '6 m 跨、4 m 高钢框架：H400×300×10×16 / Q355、柱脚固接；梁恒载 15 kN/m + 活载 8 kN/m、柱顶风载 20 kN；基本组合/风组合。用于钢结构设计（P296）真机验收。',
   },
-  buildDocument: () => new StructModelStore(steelFrameModel()).documentV7(),
+  buildDocument: () => new StructModelStore(steelFrameModel()).documentV8(),
 }
 
 /**
@@ -1170,29 +1191,42 @@ const STEEL_FRAME: DocumentWorkspaceDefinition = {
  * 梁恒载 20 kN/m + 活载 10 kN/m；柱顶水平地震等效荷载 2×20 kN。
  * 组合：基本组合（1.2 恒 + 1.4 活）、地震组合（1.0 恒 + 1.0 地震）。
  */
-const CONCRETE_C30_MATERIAL: MaterialDef = {
-  id: 1,
+const CONCRETE_C30_MATERIAL = materialOf({
+  id: 'mat-1',
   name: 'C30',
   kind: 'concrete',
+  grade: 'C30',
   E: 30e9,
   nu: 0.2,
   density: 2500,
   alphaT: 1e-5,
-}
+  fc: 14.3e6,
+  ft: 1.43e6,
+})
 
-const CONCRETE_COLUMN_SECTION: FrameSectionDef = {
-  id: 2,
-  name: '矩形柱 500×500',
-  shape: 'rect',
-  params: { b: 0.5, h: 0.5 },
-}
+/**
+ * 混凝土柱：C30 矩形 500×500（uniform 单 part）。
+ *
+ * 纵筋（HRB400）在 v8 里是 `rebar` part，而当前校验器只允许 `rebar` 出现在
+ * `kind: 'composite'` 且 `composite.type = 'SRC'`（要求 concrete + steel）的截面里；
+ * 纯混凝土 + 纵筋还没有可打开的表达（P2 的配筋模板）。所以本算例保持均匀截面，
+ * 与 v7 的算例口径逐位一致；SRC 配筋示例见 `src` 工作区之外的 P2 模板。
+ */
+const CONCRETE_COLUMN_SECTION: FrameSection = rectFrameSection(
+  'sec-1',
+  '矩形柱 500×500',
+  CONCRETE_C30_MATERIAL.id,
+  0.5,
+  0.5,
+)
 
-const CONCRETE_BEAM_SECTION: FrameSectionDef = {
-  id: 3,
-  name: '矩形梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const CONCRETE_BEAM_SECTION: FrameSection = rectFrameSection(
+  'sec-2',
+  '矩形梁 300×600',
+  CONCRETE_C30_MATERIAL.id,
+  0.3,
+  0.6,
+)
 
 function concreteFrameModel(): StructModel {
   const members: StructMember[] = [
@@ -1200,8 +1234,7 @@ function concreteFrameModel(): StructModel {
       id: 1,
       kind: 'frame',
       name: '左柱',
-      sectionId: 2,
-      materialId: 1,
+      sectionId: STEEL_H400_SECTION.id,
       points: [
         [0, 0, 0],
         [0, 0, 3],
@@ -1211,8 +1244,7 @@ function concreteFrameModel(): StructModel {
       id: 2,
       kind: 'frame',
       name: '右柱',
-      sectionId: 2,
-      materialId: 1,
+      sectionId: STEEL_H400_SECTION.id,
       points: [
         [0, 6, 0],
         [0, 6, 3],
@@ -1222,8 +1254,7 @@ function concreteFrameModel(): StructModel {
       id: 3,
       kind: 'frame',
       name: '横梁',
-      sectionId: 3,
-      materialId: 1,
+      sectionId: CONCRETE_BEAM_SECTION.id,
       points: [
         [0, 0, 3],
         [0, 6, 3],
@@ -1286,7 +1317,7 @@ const CONCRETE_FRAME: DocumentWorkspaceDefinition = {
       '梁恒载 20 kN/m + 活载 10 kN/m、柱顶水平地震等效荷载 2×20 kN；基本组合/地震组合。' +
       '用于混凝土设计（P327）真机验收。',
   },
-  buildDocument: () => new StructModelStore(concreteFrameModel()).documentV7(),
+  buildDocument: () => new StructModelStore(concreteFrameModel()).documentV8(),
 }
 
 /**
@@ -1305,7 +1336,102 @@ const SPACE_TRUSS: DocumentWorkspaceDefinition = {
       '2521 个节点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
       '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（frame / frame3d）建模，不是只受轴力的桁架单元。',
   },
-  buildDocument: () => new StructModelStore(spaceTrussModel()).documentV7(),
+  buildDocument: () => new StructModelStore(spaceTrussModel()).documentV8(),
+}
+
+/* ─────────────── cfst-column：CFST 圆管混凝土柱（P2 设计验算夹具） ─────────────── */
+
+/**
+ * CFST（钢管混凝土）圆管柱算例：**组合截面**的第一份真机夹具。
+ *
+ * 截面 = Φ400×10 钢管（role: tube）+ 核心混凝土（role: concrete），
+ * `composite.type = 'CFST'`，参考材料取混凝土——换算截面以混凝土 E 为基准，
+ * 是 CFST 规范验算的常用口径（换参考材料不改 E_ref·A_eq）。
+ *
+ * 算例：3.6 m 悬臂柱，柱脚固接，柱顶轴力 −800 kN + 水平力 60 kN。
+ * 结果用于对拍 v7 的同尺寸"单材料等效截面"，并为 P2 的套箍 / 承载力验算
+ * 提供 `composite.parts`（钢管面积、核心混凝土面积）与派生量。
+ */
+const CFST_STEEL = materialOf({
+  id: 'mat-1',
+  name: 'Q355',
+  kind: 'steel',
+  grade: 'Q355',
+  E: 206e9,
+  nu: 0.3,
+  density: 7850,
+  fy: 355e6,
+  fu: 470e6,
+})
+
+const CFST_CONCRETE = materialOf({
+  id: 'mat-2',
+  name: 'C40',
+  kind: 'concrete',
+  grade: 'C40',
+  E: 32.5e9,
+  nu: 0.2,
+  density: 2500,
+  fc: 19.1e6,
+  ft: 1.71e6,
+})
+
+const CFST_SECTION = cfstCircularSection({
+  id: 'sec-1',
+  name: 'CFST Φ400×10 + C40',
+  steelMaterialId: CFST_STEEL.id,
+  concreteMaterialId: CFST_CONCRETE.id,
+  outerDiameter: 0.4,
+  steelThickness: 0.01,
+})
+
+/** CFST 柱：3.6 m 高、柱脚固接；柱顶轴力 −800 kN + 水平力 60 kN。 */
+const CFST_COLUMN: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'cfst-column',
+    name: 'CFST 圆管混凝土柱',
+    description:
+      '3.6 m 悬臂 CFST 柱：Φ400×10 钢管（Q355）+ 核心 C40 混凝土（组合截面，' +
+      "composite.type='CFST'，参考材料为混凝土）；柱脚固接、柱顶轴力 800 kN + 水平力 60 kN。" +
+      '用于组合截面派生量对拍与 P2 设计验算。',
+  },
+  buildDocument() {
+    const members: readonly DocumentMemberV8[] = [
+      { id: 1, kind: 'frame', name: 'CFST1', sectionId: CFST_SECTION.id, joints: [1, 2] },
+    ]
+    return templateDocument('CFST 圆管混凝土柱', {
+      nextId: 10,
+      nextJointId: 3,
+      joints: [
+        { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+        { id: 2, coords: [0, 0, 3.6] },
+      ],
+      members,
+      frameSections: [CFST_SECTION],
+      materials: [CFST_STEEL, CFST_CONCRETE],
+      patterns: [
+        {
+          id: 8,
+          name: '柱顶轴力',
+          kind: 'dead',
+          loads: [{ kind: 'nodal', joint: 2, components: { fz: -800_000 } }],
+        },
+        {
+          id: 9,
+          name: '柱顶风载',
+          kind: 'wind',
+          loads: [{ kind: 'nodal', joint: 2, components: { fx: 60_000 } }],
+        },
+      ],
+      loadCases: [
+        linearCase('恒载', [{ pattern: '柱顶轴力', factor: 1 }]),
+        linearCase('风载', [{ pattern: '柱顶风载', factor: 1 }]),
+      ],
+      loadCombinations: [
+        { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
+      ],
+    })
+  },
 }
 
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
@@ -1317,6 +1443,7 @@ const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   SPACE_TRUSS,
   STEEL_FRAME,
   CONCRETE_FRAME,
+  CFST_COLUMN,
 ]
 
 /** 全部工作区描述。 */
@@ -1339,7 +1466,7 @@ export interface WorkspaceModel {
    * 编辑、求解、会话撤销与 `/api/state.projectDocument` 用同一份；装配不再
    * 经过任何 v6 投影，也不再额外暴露一个 `StructModelStore` 句柄。
    */
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
   readonly derived: DerivationResult
   /** 供界面显示用的 IR（`derived.model` 本身）。 */
   readonly analysis: AnalysisModel
@@ -1375,7 +1502,7 @@ export function buildWorkspace(
 
   return {
     info: definition.info,
-    document: store.documentV7(),
+    document: store.documentV8(),
     derived,
     analysis: derived.model,
   }

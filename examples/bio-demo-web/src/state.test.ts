@@ -28,7 +28,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { deriveAnalysisModelV7, StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -58,12 +58,12 @@ function createWorkbench(): StructWorkbench {
 }
 
 /** `JSON.stringify` → `JSON.parse`：模拟浏览器真正收到的东西。 */
-function overTheWire(response: StateResponse): { projectDocument: ProjectDocumentV7 } {
-  return JSON.parse(JSON.stringify(response)) as { projectDocument: ProjectDocumentV7 }
+function overTheWire(response: StateResponse): { projectDocument: ProjectDocumentV8 } {
+  return JSON.parse(JSON.stringify(response)) as { projectDocument: ProjectDocumentV8 }
 }
 
 /** 内容层坏掉的文档：第一个材料的 E 为负（文件层字段全对）。 */
-function withInvalidMaterial(document: ProjectDocumentV7): ProjectDocumentV7 {
+function withInvalidMaterial(document: ProjectDocumentV8): ProjectDocumentV8 {
   return {
     ...document,
     materials: document.materials.map((material, index) =>
@@ -446,7 +446,7 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   const base = buildWorkspace('portal-frame').document
   // 复现真实故障链：温度荷载没给 alpha，材料也没有 alphaT
   // → 文档有内容层 error → 派生失败。读路径必须仍能返回文档。
-  const broken: ProjectDocumentV7 = {
+  const broken: ProjectDocumentV8 = {
     ...base,
     // exactOptionalPropertyTypes：不能写 `alphaT: undefined`，真的删掉这个键。
     materials: base.materials.map((material) => {

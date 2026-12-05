@@ -68,7 +68,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'n
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -279,7 +279,7 @@ function unsavedStateOf(
 
   const workspaceId = session.active?.workspaceId
   if (workspaceId !== undefined && access !== undefined && access.isProjectId(workspaceId)) {
-    let onDisk: ProjectDocumentV7
+    let onDisk: ProjectDocumentV8
     try {
       const loaded = access.read(workspaceId)
       onDisk = normalizeOpenDocument(loaded.raw)

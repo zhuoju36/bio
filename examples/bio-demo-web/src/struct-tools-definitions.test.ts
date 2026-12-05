@@ -27,9 +27,9 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -45,7 +45,7 @@ import {
   sectionDefinitionRequest,
 } from './definitions.ts'
 import type { DefinitionService } from './definitions.ts'
-import { projectV6 } from './test-support.ts'
+import {v8Document,  projectV6 } from './test-support.ts'
 import {
   caseRequest,
   combinationRequest,
@@ -64,8 +64,8 @@ const FRAME_SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params:
  * 工况被组合引用。删除保护只有在"仍被引用"时才触发，少了任一环，用例会
  * 变成"删得掉"的假通过。
  */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return v8Document(baseDocumentV6())
 }
 
 function baseDocumentV6(): ProjectDocument {
@@ -129,7 +129,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocument()): Harness {
+function createHarness(document: ProjectDocument | ProjectDocumentV8 = baseDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -145,8 +145,8 @@ function createHarness(document: ProjectDocument | ProjectDocumentV7 = baseDocum
   // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
   const opened =
     (document as { readonly formatVersion?: unknown }).formatVersion === 7
-      ? (document as ProjectDocumentV7)
-      : documentV7FromV6Shape(document as ProjectDocument).document
+      ? (document as ProjectDocumentV8)
+      : v8Document(document as ProjectDocument)
   workbench.open(opened, { mode: 'editable' })
   const session = new DocumentSession()
   return {
@@ -181,7 +181,7 @@ async function call(
   return { ok: true, value: outcome.value as Record<string, unknown> }
 }
 
-function documentOf(harness: Harness): ProjectDocumentV7 {
+function documentOf(harness: Harness): ProjectDocumentV8 {
   return harness.workbench.document()
 }
 
@@ -199,8 +199,8 @@ function undo(harness: Harness): void {
 
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
-function openStore(document: ProjectDocument | ProjectDocumentV7): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+function openStore(document: ProjectDocument | ProjectDocumentV8): StructModelStore {
+  return StructModelStore.from(v8Document(document))
 }
 
 test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可逆', () => {
@@ -756,7 +756,7 @@ test('服务缺失：analysis 返回 undefined 时给出可操作错误，不抛
 function createStoreService(): { service: DefinitionService; store: StructModelStore } {
   const store = openStore(baseDocument())
   const service: DefinitionService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },

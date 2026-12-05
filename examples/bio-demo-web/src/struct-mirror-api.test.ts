@@ -16,9 +16,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
-  FrameSectionDef,
+  FrameSection,
   LoadPattern,
   ProjectDocument,
   Support,
@@ -28,15 +28,15 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { mirrorRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import { describeOperation } from './struct-history.ts'
-import { pointsOf, projectV6 } from './test-support.ts'
+import {v8Document,  pointsOf, projectV6 } from './test-support.ts'
 
-const RECT: FrameSectionDef = {
+const RECT: FrameSection = {
   id: 1,
   name: '300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
-const CHANNEL: FrameSectionDef = {
+const CHANNEL: FrameSection = {
   id: 3,
   name: '槽钢 C200',
   shape: 'channel',
@@ -131,7 +131,7 @@ function createHarness(
 ): { service: StructEditService; store: StructModelStore } {
   const store = openStore(document)
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -145,14 +145,14 @@ const PLANE_X_FAR = { point: [-10, 0, 0], normal: [1, 0, 0] } as const
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤销', () => {
   const { service, store } = createHarness()
   // 撤销后 `snapshot()` 是 v7 投影（v6 形状装不下 joint 身份，锚点会重新规范化）；
   // 逐字段比较撤销结果用 v7 文档。
-  const beforeV7 = structuredClone(store.documentV7())
+  const beforeV7 = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
   const result = mirrorRequest(service, {
     targets: { memberIds: [2] },
@@ -194,7 +194,7 @@ test('mirror 端点：成功响应形状 + 几何反射 + i/j 交换 + 一步撤
   assert.equal(copyNodal.end, 'j', '节点荷载跟着换端')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), beforeV7)
+  assert.deepEqual(store.documentV8(), beforeV7)
 })
 
 test('mirror dryRun：只算影响预览，不写文档、不占撤销步、计数与执行一致', () => {
@@ -309,7 +309,7 @@ test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () =
   const opened = StructModelStore.open(
     // 断言说明：`vertices` 是 v6 体块几何；这里故意构造类型系统之外的畸形成员，
     // 只为验证镜像端点的 4xx 拒绝，不会进入任何计算路径。
-    documentV7FromV6Shape({
+    v8Document({
       ...document,
       members: [
         {
@@ -324,12 +324,12 @@ test('mirror：实体内镜像被拒绝（4xx 可操作，文档不变）', () =
           ],
         },
       ],
-    } as unknown as ProjectDocument).document,
+    } as unknown as ProjectDocument),
     { mode: 'editable' },
   )
   const store = opened.store
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -354,15 +354,15 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
   // 源构件引用不存在的截面（editable 打开）：镜像副本会再引入一个同名 error。
   const document = baseDocument()
   const broken = StructModelStore.open(
-    documentV7FromV6Shape({
+    v8Document({
       ...document,
       members: [{ ...memberAt(document, 1), sectionId: 999 }],
-    }).document,
+    }),
     { mode: 'editable' },
   )
   const store = broken.store
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -391,7 +391,7 @@ test('mirror：预览会被拒绝时 blocked 用 mirror-blocked- 前缀且不写
 })
 
 test('历史标签：镜像复制（与执行同源）', () => {
-  const document = openStore(baseDocument()).documentV7()
+  const document = openStore(baseDocument()).documentV8()
   assert.equal(
     describeOperation('/api/struct/mirror-copy', { targets: { memberIds: [2] }, plane: PLANE_X_FAR }, document),
     '镜像复制 1 个构件',

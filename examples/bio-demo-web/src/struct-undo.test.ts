@@ -21,7 +21,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession, readWorkbenchDocument } from './current-document.ts'
@@ -70,7 +70,7 @@ function generateWithoutSlabs(): Record<string, unknown> {
   }
 }
 
-function generate(options: Record<string, unknown>): ProjectDocumentV7 {
+function generate(options: Record<string, unknown>): ProjectDocumentV8 {
   const attempt = generateRequest({ options })
   assert.equal(attempt.ok, true, attempt.ok ? '' : JSON.stringify(attempt))
   return attempt.document
@@ -87,7 +87,7 @@ function memberCount(workbench: StructWorkbench): number {
 function hostOpen(
   workbench: StructWorkbench,
   session: DocumentSession,
-  document: ProjectDocument | ProjectDocumentV7,
+  document: ProjectDocument | ProjectDocumentV8,
 ): void {
   const previous = readWorkbenchDocument({ structAnalysis: workbench })
   const attempt = openRequest(
@@ -102,7 +102,7 @@ function hostOpen(
 function openPortalFrame(
   workbench: StructWorkbench,
   session: DocumentSession,
-): ProjectDocument | ProjectDocumentV7 {
+): ProjectDocument | ProjectDocumentV8 {
   const state = buildStateResponse('portal-frame', { workbench: { structAnalysis: workbench }, session })
   hostOpen(workbench, session, state.projectDocument)
   return state.projectDocument

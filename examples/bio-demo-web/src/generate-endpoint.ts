@@ -48,8 +48,8 @@ import type {
   FrameGenerationReport,
 } from '@building-in-one/bio-struct-model'
 import { generateFrame, previewFrameGeneration, StructModelStore } from '@building-in-one/bio-struct-model'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
-import { validateProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { normalizeOpenDocument } from './document.ts'
 
@@ -69,7 +69,7 @@ export type GenerateMode = 'replace' | 'append'
  * 先校验再交给生成器，而不是用类型断言把"未知"硬说成某个形状。
  */
 export interface GenerateRequestBody {
-  /** 基准文档（`ProjectDocumentV7`，v1 会先升级）。 */
+  /** 基准文档（`ProjectDocumentV8`，v1 会先升级）。 */
   readonly document?: unknown
   /** 生成参数（`FrameGenerationOptions` 的形状由生成器校验）。 */
   readonly options?: unknown
@@ -92,7 +92,7 @@ export interface GenerateSuccess {
   readonly ok: true
   readonly mode: GenerateMode
   /** 生成后的完整文档（`replace` 时是"旧身份 + 新内容"）。 */
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
   /** 本次生成的统计（节点坐标数 / 构件 / 支座 / 板 / 层数 / 说明）。 */
   readonly report: FrameGenerationReport
   /**
@@ -134,7 +134,7 @@ export interface GenerateContext {
    *
    * 只在 `append` 且请求没带 `document` 时调用。
    */
-  readonly currentDocument?: () => ProjectDocumentV7 | undefined
+  readonly currentDocument?: () => ProjectDocumentV8 | undefined
 }
 
 /** 普通对象守卫（请求体来自 JSON，运行时不可信）。 */
@@ -224,7 +224,7 @@ function parseOptions(raw: unknown): FrameGenerationOptions | GenerateFailure {
  * 所有身份字段都先过类型检查：基准文档来自磁盘 / 请求体，缺字段或类型不对
  * 时退回缺省，而不是把畸形值塞进新文档。
  */
-function clearedDocument(source: ProjectDocumentV7): ProjectDocumentV7 {
+function clearedDocument(source: ProjectDocumentV8): ProjectDocumentV8 {
   const name =
     typeof source.name === 'string' && source.name.trim() !== '' ? source.name : NEW_DOCUMENT_NAME
   const conventions =
@@ -248,12 +248,12 @@ function clearedDocument(source: ProjectDocumentV7): ProjectDocumentV7 {
     ...(conventions === undefined ? {} : { conventions }),
     ...(specializations === undefined ? {} : { specializations }),
     ...(codes === undefined ? {} : { codes }),
-  }).documentV7()
+  }).documentV8()
 }
 
 /** 一份全新的空白文档（`replace` 且没有基准文档时用）。 */
-function blankDocument(): ProjectDocumentV7 {
-  return new StructModelStore({ name: NEW_DOCUMENT_NAME, members: [] }).documentV7()
+function blankDocument(): ProjectDocumentV8 {
+  return new StructModelStore({ name: NEW_DOCUMENT_NAME, members: [] }).documentV8()
 }
 
 /**
@@ -267,9 +267,9 @@ function resolveBase(
   request: GenerateRequestBody,
   mode: GenerateMode,
   context: GenerateContext,
-): ProjectDocumentV7 | GenerateFailure {
+): ProjectDocumentV8 | GenerateFailure {
   if (request.document !== undefined) {
-    let loaded: ProjectDocumentV7
+    let loaded: ProjectDocumentV8
     try {
       // v7 原样接受；v4 / v5 / v6 先过版本门与数据迁移（生成器只消费 v7）。
       loaded = normalizeOpenDocument(request.document)
@@ -285,12 +285,12 @@ function resolveBase(
   if (current === undefined) {
     return failure(
       'missing-document',
-      'append 模式需要基准文档：请在 document 字段传入 ProjectDocumentV7，' +
+      'append 模式需要基准文档：请在 document 字段传入 ProjectDocumentV8，' +
         '或先在界面里打开一份文档再追加。',
       'document',
     )
   }
-  let opened: ProjectDocumentV7 | undefined
+  let opened: ProjectDocumentV8 | undefined
   try {
     opened = current()
   } catch (error) {
@@ -321,7 +321,7 @@ function resolveBase(
  * 文档上生成会把"文档本来就不自洽"掩盖成"生成成功"，所以这类失败直接 400。
  */
 function openBase(
-  base: ProjectDocumentV7,
+  base: ProjectDocumentV8,
 ): StructModelStore | GenerateFailure {
   try {
     return StructModelStore.from(base)
@@ -336,8 +336,8 @@ function openBase(
  * 校验器承诺对畸形输入报问题而不抛，所以这里不包 try/catch——包了只会把
  * "校验器坏了"变成静默的 `true`。真出现畸形文档时，会得到一条条 issue。
  */
-function decideAnalysisBlocked(document: ProjectDocumentV7): boolean {
-  return validateProjectDocumentV7(document).issues.some(
+function decideAnalysisBlocked(document: ProjectDocumentV8): boolean {
+  return validateProjectDocumentV8(document).issues.some(
     (issue) => issue.severity === 'error',
   )
 }
@@ -461,7 +461,7 @@ export function generateRequest(
     return failure('generation-failed', messageOf(error), locateOptionField(request.options))
   }
 
-  const document = store.documentV7()
+  const document = store.documentV8()
   return {
     ok: true,
     mode,
@@ -498,7 +498,7 @@ export function previewGenerationRequest(
   try {
     // 用仓库的 snapshot（与生成同一份文档形状）而不是外部原始对象：
     // 版本升级 / 归一化已经发生，预演读到的就是生成将要读到的。
-    preview = previewFrameGeneration(store.documentV7(), options)
+    preview = previewFrameGeneration(store.documentV8(), options)
   } catch (error) {
     return failure('generation-failed', messageOf(error), locateOptionField(request.options))
   }

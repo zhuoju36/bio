@@ -34,9 +34,9 @@
 
 import type {
   DocumentIssue,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
-import { validateDocumentForOpen, validateProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { validateDocumentForOpen, validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 // 编排服务面的类型住在 workbench；`import type` 运行时被擦除，
 // 与 solve.ts 同一条约定：只表达"我要的是编排服务"，不引入运行时依赖。
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
@@ -113,7 +113,7 @@ export type OpenAttempt = OpenSuccess | OpenFailure
  */
 export interface OpenObserver {
   /** 打开成功后调用，参数是 `POST /api/struct/open` 实际交给工作台的文档。 */
-  readonly opened?: (document: ProjectDocumentV7) => void
+  readonly opened?: (document: ProjectDocumentV8) => void
 }
 
 /** 任意异常 → 可显示的一行文本（`String` 对畸形对象可能抛）。 */
@@ -156,7 +156,7 @@ function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
   // 非对象直接交给 v7 校验器报 `document-malformed`：`validateDocumentForOpen`
   // 会先读 `formatVersion` 判版本，对 null / 数组会抛（它不是畸形输入入口）。
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return validateProjectDocumentV7(raw as unknown as ProjectDocumentV7).issues
+    return validateProjectDocumentV8(raw as unknown as ProjectDocumentV8).issues
   }
   // 版本门本身也要进 issues：v4 / v5 / v6 不再是"内容有问题的文档"，而是
   // 打开路径根本不接受的格式；只跑内容校验会把它们报成一堆字段级 warning。
@@ -176,7 +176,7 @@ function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
   // 断言只用于过类型检查，不改变运行时的守卫行为。
   // 打开边界要同时看 v7 契约与仍只有 v6 实现的内容层规则（材料 E、荷载 /
   // 工况 / 组合等）；只跑 v7 校验器会让这些 error 在 issues 里消失。
-  return validateDocumentForOpen(raw as unknown as ProjectDocumentV7)
+  return validateDocumentForOpen(raw as unknown as ProjectDocumentV8)
 }
 
 /**
@@ -216,7 +216,7 @@ export function openRequest(
 
   // 版本门：**只接受 v7**（ADR-0056）；v4 / v5 / v6 文件已不再支持读取，
   // `normalizeOpenDocument` 会给出可操作的 `format-version-unsupported`。
-  let loaded: ProjectDocumentV7
+  let loaded: ProjectDocumentV8
   try {
     loaded = normalizeOpenDocument(request.document)
   } catch (error) {

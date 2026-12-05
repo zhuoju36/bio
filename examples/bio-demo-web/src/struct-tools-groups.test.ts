@@ -25,7 +25,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench, stageRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -48,7 +48,7 @@ import {
  * 额外补一条 Link（id 90）与一条材料（id 80），用于验证编组的三类成员与
  * 按组赋值"跳过连接 / 节点"的真实语义——不是把所有对象都当成构件。
  */
-function stagedDocument(): ProjectDocumentV7 {
+function stagedDocument(): ProjectDocumentV8 {
   const document = structuredClone(buildWorkspace('two-story-staged').document)
   return {
     ...document,
@@ -88,7 +88,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument | ProjectDocumentV7 = stagedDocument()): Harness {
+function createHarness(document: ProjectDocument | ProjectDocumentV8 = stagedDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -152,11 +152,11 @@ function expectFailure(
   return outcome.error
 }
 
-function linksOf(document: ProjectDocumentV7) {
+function linksOf(document: ProjectDocumentV8) {
   return document.members.filter((member) => member.kind === 'link')
 }
 
-function documentOf(harness: Harness): ProjectDocumentV7 {
+function documentOf(harness: Harness): ProjectDocumentV8 {
   return harness.workbench.document()
 }
 
@@ -185,7 +185,7 @@ function undo(harness: Harness): void {
   assert.equal(attempt.ok, true)
 }
 
-function stageCountOf(document: ProjectDocument | ProjectDocumentV7): number {
+function stageCountOf(document: ProjectDocument | ProjectDocumentV8): number {
   const spec: unknown = document.loadCases[0]?.spec
   const stages =
     spec !== null && typeof spec === 'object' && !Array.isArray(spec)
@@ -194,7 +194,7 @@ function stageCountOf(document: ProjectDocument | ProjectDocumentV7): number {
   return Array.isArray(stages) ? stages.length : 0
 }
 
-function stagedStages(document: ProjectDocument | ProjectDocumentV7): readonly {
+function stagedStages(document: ProjectDocument | ProjectDocumentV8): readonly {
   readonly name: string
   readonly activates?: readonly number[]
   readonly activateGroups?: readonly number[]
@@ -553,7 +553,7 @@ test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零
   // resolved 组（特化分组）不能按组赋值：成员由规则派生。
   let resolvedId = 0
   harness.workbench.edit((store) => {
-    resolvedId = store.addGroupV7({
+    resolvedId = store.addGroupV8({
       kind: 'storey',
       name: '楼层组',
       membership: 'resolved',
@@ -759,7 +759,7 @@ test('delete_group：仍被施工阶段按组引用时拒绝；去掉引用后�
 
 /* ─────────────────── 8. HTTP / store 集成（同一套语义） ─────────────────── */
 
-function createStoreService(document: ProjectDocument | ProjectDocumentV7): {
+function createStoreService(document: ProjectDocument | ProjectDocumentV8): {
   readonly service: StructEditService
   readonly store: StructModelStore
 } {
@@ -767,7 +767,7 @@ function createStoreService(document: ProjectDocument | ProjectDocumentV7): {
   return {
     store,
     service: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -839,5 +839,5 @@ test('groupsRequest（HTTP 纯函数）+ 真 store：删组前检查施工阶段
       blocked.issues.map((issue) => issue.code).join(', '),
     )
   }
-  assert.notEqual(store.getGroupV7(created.id), undefined, '拒绝时组仍在')
+  assert.notEqual(store.getGroupV8(created.id), undefined, '拒绝时组仍在')
 })

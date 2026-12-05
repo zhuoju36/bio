@@ -29,13 +29,12 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  documentV7FromV6Shape,
-  validateProjectDocumentV7,
+  validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import {
@@ -50,6 +49,18 @@ import {
   unitScaleOf,
 } from './s2k-import.ts'
 import type { S2kImportResponse, S2kImportService, S2kParsed } from './s2k-import.ts'
+import { v8Document } from './test-support.ts'
+import { frameSectionDerived } from './struct-v8.ts'
+import type { FrameSection, StructMaterial } from '@building-in-one/bio-struct-analysis'
+
+/** v8 材料 → 工程单位（测试断言仍按进口口径读）。 */
+const ePa = (material: StructMaterial): number => material.elastic.E * 1000
+const densityKg = (material: StructMaterial): number =>
+  (material.elastic.density * 1000) / 9.80665
+const derivedOf = (section: FrameSection, materials: readonly StructMaterial[]) =>
+  frameSectionDerived(section, materials)
+/** 单个 part（测试夹具都是 uniform）。 */
+const partOf = (section: FrameSection) => section.parts[0]!
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
 
@@ -155,7 +166,7 @@ function approx(actual: number | undefined, expected: number, label: string): vo
 }
 
 /** 构件控制点坐标（v7：按 `member.joints` 从 joints 表解析）。 */
-function memberPointsOf(document: ProjectDocumentV7, memberId: number): readonly Point3[] {
+function memberPointsOf(document: ProjectDocumentV8, memberId: number): readonly Point3[] {
   const member = document.members.find((candidate) => candidate.id === memberId)
   if (member === undefined) return []
   const byId = new Map(document.joints.map((joint) => [joint.id, joint.coords] as const))
@@ -291,25 +302,20 @@ test('单位换算：N/mm 下坐标 mm→m、E N/mm²→Pa、A mm²→m²、I mm
   const { document } = plan(minimal())
   const material = document.materials.find((item) => item.name === 'C30')
   assert.ok(material !== undefined)
-  approx(material.E, 30000 * 1e6, 'E')
-  approx(material.alphaT, 1e-5, 'alphaT')
-  approx(material.nu, 0.2, 'nu')
+  approx(ePa(material), 30000 * 1e6, 'E')
+  approx(material.elastic.alpha, 1e-5, 'alphaT')
+  approx(material.elastic.nu, 0.2, 'nu')
   // UnitMass=2.55E-09（N·s²/mm / mm³）→ 2550 kg/m³。
-  approx(material.density, 2550, 'density')
+  approx(densityKg(material), 2550, 'density')
   const section = document.frameSections.find((item) => item.name === 'P1')
   assert.ok(section !== undefined)
-  assert.equal(section.shape, 'ring')
-  approx(section.params['d'], 0.3, 'ring d')
-  approx(section.params['t'], 0.01, 'ring t')
-  approx(section.properties?.A, 1000 * 1e-6, 'A')
-  approx(section.properties?.J, 2000000 * 1e-12, 'J')
-  approx(section.properties?.Iu, 3000000 * 1e-12, 'Iu')
-  approx(section.properties?.Iv, 4000000 * 1e-12, 'Iv')
-  // SAP 3 轴 ↔ 本仓库 u 轴：AS3→Asu、AS2→Asv；S33→Wu、Z33→WplU。
-  approx(section.properties?.Asu, 500 * 1e-6, 'Asu')
-  approx(section.properties?.Asv, 400 * 1e-6, 'Asv')
-  approx(section.properties?.Wu, 600000 * 1e-9, 'Wu')
-  approx(section.properties?.WplU, 800000 * 1e-9, 'WplU')
+  // v8 不再持久化表里的 A/TorsConst/I33/I22：截面特性由 parts 现算，所以
+  // 这里断言的是**几何**（mm→m）与由它算出的等效面积，而不是 SAP 表值。
+  const part = partOf(section)
+  assert.equal(part.shape, 'circle-tube')
+  approx(part.outer, 0.3, '圆管外径')
+  approx(part.thickness, 0.01, '圆管壁厚')
+  approx(derivedOf(section, document.materials).A, (Math.PI / 4) * (0.3 ** 2 - 0.28 ** 2), 'A（由几何算）')
   const frame = document.members[0]
   assert.ok(frame !== undefined)
   approx(memberPointsOf(document, frame.id)[1]?.[0], 6, '梁端 x')
@@ -332,11 +338,11 @@ test('单位换算：N/m 下坐标 m、E N/m²→Pa、力 N、线荷载 N/m', ()
   const { document } = plan(text)
   const material = document.materials[0]
   assert.ok(material !== undefined)
-  approx(material.E, 3e10, 'E')
-  approx(material.density, 2550, 'density')
+  approx(ePa(material), 3e10, 'E')
+  approx(densityKg(material), 2550, 'density')
   const section = document.frameSections[0]
   assert.ok(section !== undefined)
-  approx(section.properties?.A, 0.001, 'A')
+  approx(derivedOf(section, document.materials).A, (Math.PI / 4) * (0.3 ** 2 - 0.28 ** 2), 'A（由几何算）')
   const frame = document.members[0]
   assert.ok(frame !== undefined)
   approx(memberPointsOf(document, frame.id)[1]?.[0], 6, '梁端 x')
@@ -358,8 +364,8 @@ test('材料：Steel/Concrete/Rebar/Tendon → steel/concrete/steel/steel，不�
   assert.equal(byName.get('HRB400')?.kind, 'steel')
   assert.equal(byName.get('TENDON')?.kind, 'steel')
   for (const material of document.materials) {
-    assert.equal(material.fy, undefined, 'fy 不从 Grade 猜')
-    assert.equal(material.hardening, undefined)
+    assert.equal(material.design?.fy, undefined, 'fy 不从 Grade 猜')
+    assert.equal(material.constitutive?.params?.['hardening'], undefined)
   }
 })
 
@@ -380,8 +386,8 @@ test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则不写 d
   const m1 = document.materials.find((material) => material.name === 'M1')
   const m2 = document.materials.find((material) => material.name === 'M2')
   assert.ok(m1 !== undefined && m2 !== undefined)
-  approx(m1.density, (7.7e-5 * 1e9) / 9.80665, 'UnitWeight 折算密度')
-  assert.equal(m2.density, undefined)
+  approx(densityKg(m1), (7.7e-5 * 1e9) / 9.80665, 'UnitWeight 折算密度')
+  assert.equal(m2.elastic.density, undefined)
 })
 
 test('材料：缺 E1 的材料跳过并给 warning，构件仍导入但没有 materialId', () => {
@@ -393,7 +399,8 @@ test('材料：缺 E1 的材料跳过并给 warning，构件仍导入但没有 m
   ])
   const result = plan(text)
   assert.equal(result.document.materials.length, 0)
-  assert.equal(result.document.members[0]?.materialId, undefined)
+  // v8 的构件没有 materialId：材料由截面承载；材料被跳过时构件也没有截面。
+  assert.equal(result.document.members[0]?.sectionId, undefined)
   assert.ok(result.report.warnings.some((warning) => warning.code === 'material-modulus-missing'))
 })
 
@@ -410,7 +417,8 @@ test('截面：Box 的 tw≠tf → warning 且厚度按 tw（特性以表值为�
   const result = plan(text)
   const box = result.document.frameSections.find((section) => section.name === 'B2')
   assert.ok(box !== undefined)
-  approx(box.params['t'], 0.008, 'box t 用 tw')
+  // v8：箱形 part 只有一个壁厚，取 SAP 的腹板厚 tw。
+  approx(partOf(box).shape === 'box' ? (partOf(box) as { wallThickness: number }).wallThickness : NaN, 0.008, 'box 壁厚用 tw')
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-box-thickness-mismatch'))
 })
 
@@ -420,9 +428,9 @@ test('截面：不支持的形状跳过并 warning；SD Section 用等效圆 + �
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-shape-not-imported'))
   const sd = result.document.frameSections.find((section) => section.name === 'SD1')
   assert.ok(sd !== undefined)
-  assert.equal(sd.shape, 'circle')
-  approx(sd.params['d'], 0.06324555320336759, '等效圆直径（A=π×10⁻³ m² 时 d=2√(A/π)）')
-  approx(sd.properties?.A, Math.PI * 1e-3, 'SD 面积')
+  assert.equal(partOf(sd).shape, 'circle')
+  approx(partOf(sd).shape === 'circle' ? (partOf(sd) as { diameter: number }).diameter : NaN, 0.06324555320336759, '等效圆直径（A=π×10⁻³ m² 时 d=2√(A/π)）')
+  approx(derivedOf(sd, result.document.materials).A, Math.PI * 1e-3, 'SD 面积（由等效圆现算）')
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-sd-display-circle'))
 })
 
@@ -444,22 +452,23 @@ test('截面：Rectangular / Circle / I-Wide Flange 读回 BiO 形状与几何�
   const { document } = plan(text)
   const rect = document.frameSections.find((section) => section.name === 'R1')
   assert.ok(rect !== undefined)
-  assert.equal(rect.shape, 'rect')
-  approx(rect.params['b'], 0.3, '矩形宽 b（t2）')
-  approx(rect.params['h'], 0.5, '矩形高 h（t3）')
-  approx(rect.properties?.Iu, 3.125e9 * 1e-12, '矩形 Iu 取表值')
+  assert.equal(partOf(rect).shape, 'rect')
+  approx(partOf(rect).shape === 'rect' ? (partOf(rect) as { width: number }).width : NaN, 0.3, '矩形宽 b（t2）')
+  approx(partOf(rect).shape === 'rect' ? (partOf(rect) as { height: number }).height : NaN, 0.5, '矩形高 h（t3）')
+  // v8 不持久化表里的 I33；特性由几何现算（这里是 b·h³/12）。
+  approx(derivedOf(rect, document.materials).Iy, (0.3 * 0.5 ** 3) / 12, '矩形 Iu（由几何算）')
   const circle = document.frameSections.find((section) => section.name === 'C1')
   assert.ok(circle !== undefined)
-  assert.equal(circle.shape, 'circle')
-  approx(circle.params['d'], 0.2, '圆直径 d（t3）')
+  assert.equal(partOf(circle).shape, 'circle')
+  approx(partOf(circle).shape === 'circle' ? (partOf(circle) as { diameter: number }).diameter : NaN, 0.2, '圆直径 d（t3）')
   const wide = document.frameSections.find((section) => section.name === 'I1')
   assert.ok(wide !== undefined)
-  assert.equal(wide.shape, 'h')
-  approx(wide.params['h'], 0.4, '工字高 h')
-  approx(wide.params['b'], 0.2, '翼缘宽 b')
-  approx(wide.params['tw'], 0.008, '腹板厚')
-  approx(wide.params['tf'], 0.012, '翼缘厚')
-  assert.equal(wide.params['bb'], undefined, 'SAP 的 I 形行没有 bb（两翼缘等宽）')
+  assert.equal(partOf(wide).shape, 'I')
+  const widePart = partOf(wide) as { height: number; flangeWidth: number; webThickness: number; flangeThickness: number }
+  approx(widePart.height, 0.4, '工字高 h')
+  approx(widePart.flangeWidth, 0.2, '翼缘宽 b')
+  approx(widePart.webThickness, 0.008, '腹板厚')
+  approx(widePart.flangeThickness, 0.012, '翼缘厚')
 })
 
 test('截面：I/Wide Flange 腹板净高 ≤ 0 → warning 且跳过；缺尺寸同理', () => {
@@ -522,8 +531,8 @@ test('截面：面截面 Thickness mm→m；异常小厚度 warning', () => {
   const a1 = result.document.surfaceSections.find((section) => section.name === 'A1')
   const a2 = result.document.surfaceSections.find((section) => section.name === 'A2')
   assert.ok(a1 !== undefined && a2 !== undefined)
-  approx(a1.params['thickness'], 0.12, 'A1 厚度')
-  approx(a2.params['thickness'], 1e-7, 'A2 厚度')
+  approx(a1.thickness, 0.12, 'A1 厚度')
+  approx(a2.thickness, 1e-7, 'A2 厚度')
   assert.ok(result.report.warnings.some((warning) => warning.code === 'surface-thickness-tiny'))
 })
 
@@ -922,12 +931,12 @@ test('空模型（没有连通表）→ S2kPlanError s2k-nothing-to-import', () 
 
 /* ───────────────────────── v7 契约 / 吸附报告 ───────────────────────── */
 
-test('v7：候选文档直接是 joints 一等实体，validateProjectDocumentV7 通过', () => {
+test('v7：候选文档直接是 joints 一等实体，validateProjectDocumentV8 通过', () => {
   const { document } = plan(minimal())
   assert.equal(document.formatVersion, 7)
   assert.equal(document.joints.length, 2)
   assert.ok(document.nextJointId > Math.max(...document.joints.map((joint) => joint.id)))
-  const validation = validateProjectDocumentV7(document)
+  const validation = validateProjectDocumentV8(document)
   assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
   const frame = document.members[0]
   assert.ok(frame !== undefined)
@@ -954,7 +963,7 @@ test('v7：同坐标多个 source joint 按 1 µm 吸附成一个，并在报告
   const [frame1, frame2] = result.document.members
   assert.ok(frame1 !== undefined && frame2 !== undefined)
   assert.equal(frame1.joints[0], frame2.joints[0], '两个名字吸附到同一个 joint 身份')
-  assert.equal(validateProjectDocumentV7(result.document).ok, true)
+  assert.equal(validateProjectDocumentV8(result.document).ok, true)
 })
 
 /* ───────────────────────── 请求两阶段 ───────────────────────── */
@@ -1002,20 +1011,20 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
 
 interface Harness {
   readonly service: S2kImportService
-  readonly current: () => ProjectDocument | ProjectDocumentV7
-  readonly opened: () => readonly (ProjectDocument | ProjectDocumentV7)[]
+  readonly current: () => ProjectDocumentV8
+  readonly opened: () => readonly ProjectDocumentV8[]
 }
 
 function createHarness(document: ProjectDocument = baseDocument()): Harness {
-  let current: ProjectDocument | ProjectDocumentV7 = document
-  const opened: (ProjectDocument | ProjectDocumentV7)[] = []
+  // 打开只接受 v8：夹具按 v6 坐标形状书写，构造时落成 v8（与产品同一构造核心）。
+  let current: ProjectDocumentV8 = v8Document(document)
+  const opened: ProjectDocumentV8[] = []
   return {
     service: {
-      // `document()` 是唯一出口，返回值必须正好是 v7。
-      document: () => (current.formatVersion === 7 ? current : documentV7FromV6Shape(current).document),
+      document: () => current,
       open: (next) => {
-        current = next
-        opened.push(next)
+        current = next as ProjectDocumentV8
+        opened.push(current)
       },
     },
     current: () => current,
@@ -1085,17 +1094,15 @@ test('请求：apply 整份替换（新 guid、旧构件消失、session 声明�
   assert.ok(response.body.applied.guid === after.guid)
   // 旧文档的 300×600 截面不在新文档里（证明是替换，不是合并）。
   assert.equal(after.frameSections.some((section) => section.name === '300×600'), false)
-  // 导入后的文档必须是 v7，且 joints / 构件引用自洽。
-  assert.equal(after.formatVersion, 7)
-  if (after.formatVersion === 7) {
-    assert.equal(after.joints.length, 2)
-    for (const member of after.members) {
-      for (const jointId of member.joints) {
-        assert.ok(after.joints.some((joint) => joint.id === jointId))
-      }
+  // 导入后的文档必须是 v8，且 joints / 构件引用自洽。
+  assert.equal(after.formatVersion, 8)
+  assert.equal(after.joints.length, 2)
+  for (const member of after.members) {
+    for (const jointId of member.joints) {
+      assert.ok(after.joints.some((joint) => joint.id === jointId))
     }
-    assert.ok(after.nextJointId > Math.max(...after.joints.map((joint) => joint.id)))
   }
+  assert.ok(after.nextJointId > Math.max(...after.joints.map((joint) => joint.id)))
 })
 
 test('请求：锁定 / 求解中只拦 apply（422），preview 照常', async () => {
@@ -1197,7 +1204,7 @@ test('请求：apply 时没有打开文档 → 400 document-missing（不静默�
 test('请求：workbench 拒绝 open → 422 s2k-open-failed，当前文档不变', async () => {
   const base = baseDocument()
   const service: S2kImportService = {
-    document: () => documentV7FromV6Shape(base).document,
+    document: () => v8Document(base),
     open: () => {
       throw new Error('求解正在使用当前文档')
     },
@@ -1208,7 +1215,7 @@ test('请求：workbench 拒绝 open → 422 s2k-open-failed，当前文档不�
   )
   assert.equal(response.status, 422)
   assert.equal(failureOf(response).code, 's2k-open-failed')
-  assert.deepEqual(service.document(), documentV7FromV6Shape(base).document, '拒绝打开时当前文档一个字节都不变')
+  assert.deepEqual(service.document(), v8Document(base), '拒绝打开时当前文档一个字节都不变')
 })
 
 test('常量：64 MB 上限（样例 35 MB 必须能进）', () => {

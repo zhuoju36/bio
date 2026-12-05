@@ -15,7 +15,7 @@ import { firstOutcomeOfKind } from '@building-in-one/bio-struct-analysis'
 import type {
   BucklingOutcome,
   ModalOutcome,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -27,14 +27,14 @@ function documentWithAnalysis(patch: {
   readonly type: 'modal' | 'buckling'
   readonly modal?: { readonly numModes: number }
   readonly buckling?: { readonly numModes: number; readonly referenceCase?: string }
-}): ProjectDocumentV7 {
+}): ProjectDocumentV8 {
   const base = portalFrameDocument()
   // v4：分析类型是**工况**属性（模型级 analysisConfig.type 已删除）。
   const referenceCase = base.loadCases[0]?.name
   if (patch.type === 'buckling' && referenceCase === undefined) {
     throw new Error('屈曲夹具需要至少一条荷载工况作为参考工况')
   }
-  const analysisCase: ProjectDocumentV7['loadCases'][number] =
+  const analysisCase: ProjectDocumentV8['loadCases'][number] =
     patch.type === 'modal'
       ? {
           name: '模态',

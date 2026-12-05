@@ -1,5 +1,5 @@
 {
-  "formatVersion": 7,
+  "formatVersion": 8,
   "guid": "2fPXwh9PXDNg6TEtWOxoAq",
   "name": "P358 支座节点复用",
   "units": "SI",
@@ -8,25 +8,34 @@
   "codes": [],
   "frameSections": [
     {
+      "id": "sec-1",
       "name": "竖向框架 500×500",
-      "shape": "rect",
-      "params": {
-        "b": 0.5,
-        "h": 0.5
-      },
-      "id": 1
+      "family": "frame",
+      "kind": "uniform",
+      "parts": [
+        {
+          "id": "part-1",
+          "role": "concrete",
+          "materialId": "mat-3",
+          "shape": "rect",
+          "width": 0.5,
+          "height": 0.5
+        }
+      ]
     }
   ],
   "surfaceSections": [],
   "materials": [
     {
+      "id": "mat-3",
       "name": "C30",
       "kind": "concrete",
-      "E": 30000000000,
-      "nu": 0.2,
-      "density": 2500,
-      "alphaT": 0.00001,
-      "id": 3
+      "elastic": {
+        "E": 30000000,
+        "nu": 0.2,
+        "density": 24.516625,
+        "alpha": 0.00001
+      }
     }
   ],
   "loadCases": [],
@@ -74,8 +83,7 @@
     {
       "id": 1,
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "joints": [
         1,
         2
@@ -84,8 +92,7 @@
     {
       "id": 2,
       "kind": "frame",
-      "sectionId": 1,
-      "materialId": 3,
+      "sectionId": "sec-1",
       "joints": [
         2,
         3
@@ -93,5 +100,6 @@
     }
   ],
   "groups": [],
-  "patterns": []
+  "patterns": [],
+  "solidSections": []
 }

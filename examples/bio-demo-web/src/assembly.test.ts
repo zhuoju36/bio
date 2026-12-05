@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  FORMAT_VERSION_V7,
+  FORMAT_VERSION_V8,
   hashAnalysisModel,
 } from '@building-in-one/bio-struct-analysis'
 import { caseResultOf } from '@building-in-one/bio-struct-analysis'
@@ -86,7 +86,7 @@ test('版本门：v7 文档原样打开', () => {
   const workspace = buildWorkspace('portal-frame')
   const document = normalizeOpenDocument(workspace.document)
 
-  assert.equal(document.formatVersion, FORMAT_VERSION_V7)
+  assert.equal(document.formatVersion, FORMAT_VERSION_V8)
   assert.equal(document, workspace.document, 'v7 文档原样返回，不做任何改写')
 })
 

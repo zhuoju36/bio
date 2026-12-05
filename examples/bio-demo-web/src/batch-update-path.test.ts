@@ -16,8 +16,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -25,7 +25,7 @@ import {
   membersBatchPatchRequest,
   membersBatchUpdateRequest,
 } from './struct-edit.ts'
-import { projectV6 } from './test-support.ts'
+import {v8Document,  projectV6 } from './test-support.ts'
 import type {
   GroupBatchAssignResult,
   StructEditResult,
@@ -109,7 +109,7 @@ function createHarness(document: ProjectDocument = baseDocument()): Harness {
   return {
     store,
     service: {
-      document: () => store.documentV7(),
+      document: () => store.documentV8(),
       edit: (mutate) => {
         mutate(store)
       },
@@ -126,7 +126,7 @@ function expectFailure(result: StructEditResult, code: string): void {
   )
 }
 
-function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
+function memberOf(document: ProjectDocument | ProjectDocumentV8, id: number) {
   return document.members.find((member) => member.id === id)
 }
 
@@ -135,7 +135,7 @@ function memberOf(document: ProjectDocument | ProjectDocumentV7, id: number) {
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('membersBatchUpdateRequest：两根一次写入、一步撤销，未给字段保持原值', () => {
@@ -149,17 +149,17 @@ test('membersBatchUpdateRequest：两根一次写入、一步撤销，未给字�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.ids, [1, 2])
-  assert.equal(store.memberV7(1)?.sectionId, SECTION_2.id)
-  assert.equal(store.memberV7(2)?.sectionId, SECTION_2.id)
+  assert.equal(store.memberV8(1)?.sectionId, SECTION_2.id)
+  assert.equal(store.memberV8(2)?.sectionId, SECTION_2.id)
   // 补丁没给的字段必须保留：逐位相等（不是"差不多"）。
-  assert.equal(store.memberV7(1)?.beta, 0.3)
-  assert.deepEqual(store.memberV7(1)?.offsets, { i: [0.1, 0, 0] })
-  assert.equal(store.memberV7(3)?.sectionId, SECTION.id, '未列出的构件不动')
+  assert.equal(store.memberV8(1)?.beta, 0.3)
+  assert.deepEqual(store.memberV8(1)?.offsets, { i: [0.1, 0, 0] })
+  assert.equal(store.memberV8(3)?.sectionId, SECTION.id, '未列出的构件不动')
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.sectionId, SECTION.id)
-  assert.equal(store.memberV7(2)?.sectionId, SECTION.id)
+  assert.equal(store.memberV8(1)?.sectionId, SECTION.id)
+  assert.equal(store.memberV8(2)?.sectionId, SECTION.id)
   assert.equal(store.commands.size, sizeBefore)
 })
 
@@ -195,16 +195,16 @@ test('membersBatchPatchRequest：每根补丁不同、一次写入、一步撤�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(result.ids, [1, 2])
-  assert.equal(store.memberV7(1)?.sectionId, SECTION_2.id)
-  assert.equal(store.memberV7(1)?.beta, 0.3, '未给的 beta 保持原值')
-  assert.equal(store.memberV7(2)?.beta, 0.2)
-  assert.equal(store.memberV7(2)?.name, '梁-2')
+  assert.equal(store.memberV8(1)?.sectionId, SECTION_2.id)
+  assert.equal(store.memberV8(1)?.beta, 0.3, '未给的 beta 保持原值')
+  assert.equal(store.memberV8(2)?.beta, 0.2)
+  assert.equal(store.memberV8(2)?.name, '梁-2')
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.sectionId, SECTION.id)
-  assert.equal(store.memberV7(2)?.beta, undefined)
-  assert.equal(store.memberV7(2)?.name, undefined)
+  assert.equal(store.memberV8(1)?.sectionId, SECTION.id)
+  assert.equal(store.memberV8(2)?.beta, undefined)
+  assert.equal(store.memberV8(2)?.name, undefined)
 })
 
 test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；缺 id 明确报错', () => {
@@ -258,5 +258,5 @@ test('按组赋值：编组内 3 根一次写入、一步撤销（批量原语�
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)
-  for (const id of [1, 2, 3]) assert.equal(store.memberV7(id)?.sectionId, SECTION.id)
+  for (const id of [1, 2, 3]) assert.equal(store.memberV8(id)?.sectionId, SECTION.id)
 })

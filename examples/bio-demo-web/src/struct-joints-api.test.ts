@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -26,7 +26,7 @@ import {
   membersRequest,
 } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
-import { pointsOf, projectV6 } from './test-support.ts'
+import {v8Document,  pointsOf, projectV6 } from './test-support.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -87,7 +87,7 @@ function sharedJointDocument(): ProjectDocument {
 function createHarness(): { readonly service: StructEditService; readonly store: StructModelStore } {
   const store = openStore(sharedJointDocument())
   const service: StructEditService = {
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     edit: (mutate) => {
       mutate(store)
     },
@@ -98,7 +98,7 @@ function createHarness(): { readonly service: StructEditService; readonly store:
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
 function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(documentV7FromV6Shape(document).document)
+  return StructModelStore.from(v8Document(document))
 }
 
 test('POST joints：批量建点返回 id；1 µm 内复用、snap:false 强制新建', () => {
@@ -214,7 +214,7 @@ test('POST joints/batch-remove：批量删节点 = 一步撤销，缺省自动�
   assert.notEqual(second, undefined)
   if (first === undefined || second === undefined) return
 
-  const groupId = store.addGroupV7({
+  const groupId = store.addGroupV8({
     kind: 'point',
     name: '锚点组',
     membership: 'explicit',
@@ -222,11 +222,11 @@ test('POST joints/batch-remove：批量删节点 = 一步撤销，缺省自动�
     attributes: {},
   })
   const patternId = store.addPattern({ name: '恒载', kind: 'dead', loads: [] })
-  const linkId = store.addRigidLinkV7({ master: first.id, slave: second.id, dofs: 7 })
+  const linkId = store.addRigidLinkV8({ master: first.id, slave: second.id, dofs: 7 })
   // 节点荷载的入口守卫要求锚点是构件端点：先建一根临时构件把这两个节点接上，
   // 借它把节点荷载写进文档，再删构件——荷载留在 joint 上（真实地"构件没了、
   // 荷载还锚在孤立节点上"），正好是删结点要自动修正的场景。
-  const temporaryMember = store.addMemberV7({
+  const temporaryMember = store.addMemberV8({
     kind: 'frame',
     joints: [first.id, second.id],
     sectionId: 1,
@@ -249,14 +249,14 @@ test('POST joints/batch-remove：批量删节点 = 一步撤销，缺省自动�
 
   assert.equal(store.getJoint(first.id), undefined)
   assert.equal(store.getJoint(second.id), undefined)
-  assert.deepEqual(store.documentV7().groups[0]?.jointIds, undefined, '组里的节点成员被移除')
-  assert.equal(store.rigidLinksV7().length, 0)
+  assert.deepEqual(store.documentV8().groups[0]?.jointIds, undefined, '组里的节点成员被移除')
+  assert.equal(store.rigidLinksV8().length, 0)
   assert.equal(store.commands.size, sizeBefore + 1, '两个节点 + 全部引用修正 = 一步撤销')
 
   assert.equal(store.undo(), true)
   assert.ok(store.getJoint(first.id))
-  assert.equal(store.rigidLinksV7().length, 1)
-  assert.deepEqual(store.documentV7().groups[0]?.jointIds, [first.id])
+  assert.equal(store.rigidLinksV8().length, 1)
+  assert.deepEqual(store.documentV8().groups[0]?.jointIds, [first.id])
 })
 
 test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用清单，零写入', () => {
@@ -265,7 +265,7 @@ test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用�
   const joint = created[0]
   assert.notEqual(joint, undefined)
   if (joint === undefined) return
-  const groupId = store.addGroupV7({
+  const groupId = store.addGroupV8({
     kind: 'point',
     name: '锚点组',
     membership: 'explicit',
@@ -277,7 +277,7 @@ test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用�
   const companion = store.addJoints([[32, 0, 0]], { snap: false })[0]
   assert.notEqual(companion, undefined)
   if (companion === undefined) return
-  const temporaryMember = store.addMemberV7({
+  const temporaryMember = store.addMemberV8({
     kind: 'frame',
     joints: [joint.id, companion.id],
     sectionId: 1,
@@ -285,7 +285,7 @@ test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用�
   })
   store.addLoadV7(patternId, { kind: 'nodal', joint: joint.id, components: { fz: -1000 } })
   store.removeMember(temporaryMember)
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const sizeBefore = store.commands.size
 
   const blocked = jointsBatchRemoveRequest(service, { ids: [joint.id], cascade: false })
@@ -295,7 +295,7 @@ test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用�
   assert.equal(blocked.issues[0]?.code, 'joints-remove-failed')
   assert.match(blocked.issues[0]?.message ?? '', /编组/)
   assert.match(blocked.issues[0]?.message ?? '', /荷载样式/)
-  assert.deepEqual(store.documentV7(), before, '拒绝时零写入')
+  assert.deepEqual(store.documentV8(), before, '拒绝时零写入')
   assert.equal(store.commands.size, sizeBefore, '拒绝不占撤销步')
   assert.ok(groupId > 0)
 
@@ -333,7 +333,7 @@ test('POST joints/join：source 并入 target，引用全部重映射（可撤�
   assert.notEqual(first, undefined)
   assert.notEqual(second, undefined)
   if (first === undefined || second === undefined) return
-  const memberId = store.addMemberV7({
+  const memberId = store.addMemberV8({
     kind: 'frame',
     joints: [first.id, second.id],
     sectionId: 1,
@@ -419,7 +419,7 @@ test('create：只给 joints → 按身份建构件，响应带 member + joints�
     [1, 3],
   )
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(id), undefined)
+  assert.equal(store.memberV8(id), undefined)
 })
 
 test('create：joints 里有悬空 id → 逐项点名，文档不动', () => {
@@ -443,7 +443,7 @@ test('create（坐标入口）：服务端建点后写 joint 引用；校验阶�
   const service: StructEditService = {
     document: () => {
       reads += 1
-      return store.documentV7()
+      return store.documentV8()
     },
     edit: (mutate) => {
       // 校验必须在 edit 之前完成；第一次 edit 时的读次数就是"同一请求为校验
@@ -571,8 +571,8 @@ test('update：只给 joints + 属性 → joint 身份保持，属性与几何�
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
   assert.deepEqual(store.memberJoints(1), [1, newJoint])
-  assert.equal(store.memberV7(1)?.name, '斜梁')
-  assert.equal(store.memberV7(1)?.beta, 0.1)
+  assert.equal(store.memberV8(1)?.name, '斜梁')
+  assert.equal(store.memberV8(1)?.beta, 0.1)
   assert.deepEqual(result.member?.joints, [1, newJoint])
 })
 

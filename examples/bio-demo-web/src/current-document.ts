@@ -44,7 +44,7 @@
  * `open()` 恢复。撤销点的作用域、限制与理由见 `struct-undo.ts`。
  */
 
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
@@ -122,7 +122,7 @@ function messageOf(error: unknown): string {
  */
 export function readWorkbenchDocument(
   ctx: WorkbenchDocumentContext | undefined,
-): ProjectDocumentV7 | undefined {
+): ProjectDocumentV8 | undefined {
   return readWorkbenchDocumentOf(ctx?.structAnalysis).document ?? undefined
 }
 
@@ -369,7 +369,7 @@ export class DocumentSession {
    * `POST /api/struct/open`。这里只留一个"这份文档是刚生成出来的"标记，
    * open 时据此把标签写成「轴网生成」，而不是笼统的「替换模型」。
    */
-  noteGenerated(document: ProjectDocumentV7): void {
+  noteGenerated(document: ProjectDocumentV8): void {
     const guid = document.guid
     this.#lastGeneratedGuid = typeof guid === 'string' && guid !== '' ? guid : undefined
   }
@@ -496,9 +496,9 @@ export class DocumentSession {
    */
   async runBatchTransaction(
     analysis: {
-      document(): ProjectDocumentV7
+      document(): ProjectDocumentV8
       open(
-        doc: ProjectDocumentV7,
+        doc: ProjectDocumentV8,
         options?: { readonly mode?: 'strict' | 'editable'; readonly preserveResults?: boolean },
       ): void
     },
@@ -531,7 +531,7 @@ export class DocumentSession {
       }
     }
 
-    let afterDoc: ProjectDocumentV7 | undefined
+    let afterDoc: ProjectDocumentV8 | undefined
     try {
       afterDoc = analysis.document()
     } catch {
@@ -723,7 +723,7 @@ export class DocumentSession {
 /** {@link resolveCurrentDocument} 的完整结果：文档 + 来源 + 派生 + 工作区描述。 */
 export interface ResolvedDocument {
   /** **v7 文档**（joints 一等实体）：编辑 / 求解 / 会话撤销 / 显示共用这一份。 */
-  readonly document: ProjectDocumentV7
+  readonly document: ProjectDocumentV8
   readonly origin: DocumentOrigin
   readonly info: WorkspaceInfo
   /**
@@ -766,7 +766,7 @@ export interface ResolvedDocument {
  * 显式失败，不能拿空 IR 去算。
  */
 function deriveForRead(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   key?: DerivationCacheKey,
   derive?: () => DerivationResult,
 ): Pick<ResolvedDocument, 'document' | 'derived' | 'derivationError'> {

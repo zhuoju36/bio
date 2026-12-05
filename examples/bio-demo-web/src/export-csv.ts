@@ -26,20 +26,22 @@
  */
 
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   LoadPatternV7,
   LoadV7,
-  MaterialDef,
+  StructMaterial,
   NodalLoadComponents,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
-  SurfaceSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import { nodeKey } from '@building-in-one/bio-struct-analysis'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
+
+import { sectionMaterialName } from './struct-v8.ts'
 
 /* ─────────────────────────── 对外错误形状 ─────────────────────────── */
 
@@ -86,7 +88,7 @@ export interface StructSnapshotLike {
    * 快照文档：生产路径恒为 v7（joints 一等实体）；结果导出只要它能派生，
    * 所以类型上同时接受 v6（旧快照 / 测试夹具，`StructModelStore.from` 两种都认）。
    */
-  readonly document: ProjectDocument | ProjectDocumentV7 | null
+  readonly document: ProjectDocument | ProjectDocumentV8 | null
   readonly documentError?: string | null
   readonly resultError?: string | null
   readonly stale?: boolean
@@ -587,7 +589,7 @@ function polylineLength(points: readonly Point3[]): number | '' {
  * 它不保证包含细分结点——这正是"兜底"的含义，注释写明，不假装等价。
  */
 function fallbackNodes(
-  members: readonly DocumentMemberV7[],
+  members: readonly DocumentMemberV8[],
   jointById: ReadonlyMap<number, Point3>,
 ): { id: number; coords: Point3 }[] {
   const index = new Map<string, number>()
@@ -622,29 +624,28 @@ function fallbackNodes(
  * 比写成 `fx=0;fz=-20000` 更容易被 Excel 筛选/求和。温度荷载的 `alpha` 单独
  * 一行，单位 1/K——它和温差（K）不是同一个量，不能混在一列。
  */
-export function modelCsv(document: ProjectDocumentV7): string {
-  const members = asRecords<DocumentMemberV7>(document.members)
+export function modelCsv(document: ProjectDocumentV8): string {
+  const members = asRecords<DocumentMemberV8>(document.members)
   const jointById = new Map(
     asRecords<{ readonly id: number; readonly coords: Point3 }>(document.joints).map(
       (joint) => [joint.id, joint.coords] as const,
     ),
   )
   // 两类截面共享 id 空间（ADR-0045）：一张表里合并查找，同时记下类别。
-  const sections: { readonly section: FrameSectionDef | SurfaceSectionDef; readonly category: string }[] = [
-    ...asRecords<FrameSectionDef>(document.frameSections).map((section) => ({
+  const sections: { readonly section: FrameSection | SurfaceSection; readonly category: string }[] = [
+    ...asRecords<FrameSection>(document.frameSections).map((section) => ({
       section,
       category: '框架',
     })),
-    ...asRecords<SurfaceSectionDef>(document.surfaceSections).map((section) => ({
+    ...asRecords<SurfaceSection>(document.surfaceSections).map((section) => ({
       section,
       category: '面',
     })),
   ]
-  const materials = asRecords<MaterialDef>(document.materials)
+  const materials = asRecords<StructMaterial>(document.materials)
   const patterns = asRecords<LoadPatternV7>(document.patterns)
 
   const sectionById = new Map(sections.map((entry) => [entry.section.id, entry]))
-  const materialById = new Map(materials.map((material) => [material.id, material]))
 
   let nodeRows: (readonly unknown[])[]
   try {
@@ -680,7 +681,7 @@ export function modelCsv(document: ProjectDocumentV7): string {
       // 但导出表要能被 Excel 直接筛选，所以不在"截面"列里拼字符串。
       sectionEntry?.category ?? '',
       sectionEntry?.section.name ?? '',
-      member.materialId === undefined ? '' : (materialById.get(member.materialId)?.name ?? ''),
+      sectionMaterialName(sectionEntry?.section, materials),
       member.beta ?? 0,
       polylineLength(points),
       pointText(start),

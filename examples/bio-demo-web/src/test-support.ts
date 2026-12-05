@@ -13,21 +13,29 @@
  * 这些助手只被 `*.test.ts` import；不是产品 API，也不导出到包主出口。
  * 它们**不恢复 `snapshot()`**，也不做整份 v6 → v7 编辑换算。
  */
+import {
+  FORMAT_VERSION_V8,
+  documentV8FromCoordinates,
+} from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import type {
+  CoordinateMemberV8,
   DocumentMember,
-  DocumentMemberV7,
+  DocumentMemberV8,
+  DocumentV8CoordinateSource,
   Group,
   Joint,
   JointSupport,
   MemberEnd,
   Point3,
   ProjectDocument,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
-import type {
-  MemberV7Definition,
-  StructModelStore,
-} from '@building-in-one/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { MemberV8Definition } from '@building-in-one/bio-struct-model'
+
+import { adaptLegacyDefinitions } from './struct-v8.ts'
+import type { LegacyMemberShape } from './struct-v8.ts'
 
 /**
  * v7 仓库 → v6 **只读兼容投影**（深副本）。
@@ -37,7 +45,7 @@ import type {
  * 设计 / 规范 / 工作台都直接消费 v7，投影只在 `test-only` 与校验边界。
  */
 export function projectV6(store: StructModelStore): ProjectDocument {
-  return structuredClone(toV6View(store.documentV7()))
+  return structuredClone(toV6View(store.documentV8()))
 }
 
 /** v6 投影里的构件（断言坐标 / v6 字段时用；不存在时抛）。 */
@@ -48,8 +56,8 @@ export function memberV6Of(store: StructModelStore, id: number): DocumentMember 
 }
 
 /** 按 id 读 v7 构件；不存在时抛（测试夹具断言用）。 */
-export function memberV7Of(store: StructModelStore, id: number): DocumentMemberV7 {
-  const member = store.memberV7(id)
+export function memberV7Of(store: StructModelStore, id: number): DocumentMemberV8 {
+  const member = store.memberV8(id)
   if (member === undefined) throw new Error(`未知构件: ${id}`)
   return member
 }
@@ -103,7 +111,7 @@ export function patchMemberFromCoords(
     if (Array.isArray(raw)) {
       next['joints'] = tx.addJoints(raw as readonly Point3[]).map((joint) => joint.id)
     }
-    tx.updateMemberV7(id, next as never, 'patch')
+    tx.updateMemberV8(id, next as never, 'patch')
   })
 }
 
@@ -152,9 +160,9 @@ export function addMemberFromCoords(
     const geometry = geometryPoints(record)
     if (geometry === undefined) throw new Error('测试夹具缺少构件几何（points / corners / vertices）')
     const joints = tx.addJoints(geometry).map((joint) => joint.id)
-    createdId = tx.addMemberV7(
+    createdId = tx.addMemberV8(
       {
-        ...(attributesOf(record) as unknown as Omit<MemberV7Definition, 'joints'>),
+        ...(attributesOf(record) as unknown as Omit<MemberV8Definition, 'joints'>),
         joints,
       },
       options,
@@ -185,7 +193,7 @@ export function memberBodyWithJoints(
 
 /** 没有任何构件 / 连接 / 内部连接点引用的 joint（v7 的"孤立节点"）。 */
 export function isolatedJointsOf(store: StructModelStore): readonly Joint[] {
-  const document = store.documentV7()
+  const document = store.documentV8()
   const referenced = new Set<number>()
   for (const member of document.members) {
     for (const jointId of member.joints) referenced.add(jointId)
@@ -202,13 +210,13 @@ export function isolatedJointCoords(store: StructModelStore): readonly Point3[] 
 }
 
 /** v7 里的连接（`kind: 'link'` 的构件条目）。 */
-export function linksOf(store: StructModelStore): readonly DocumentMemberV7[] {
-  return store.membersV7().filter((member) => member.kind === 'link')
+export function linksOf(store: StructModelStore): readonly DocumentMemberV8[] {
+  return store.membersV8().filter((member) => member.kind === 'link')
 }
 
 /** 按 id 读 v7 连接；不存在时抛。 */
-export function linkV7Of(store: StructModelStore, id: number): DocumentMemberV7 {
-  const link = store.memberV7(id)
+export function linkV7Of(store: StructModelStore, id: number): DocumentMemberV8 {
+  const link = store.memberV8(id)
   if (link === undefined || link.kind !== 'link') throw new Error(`未知连接: ${id}`)
   return link
 }
@@ -230,7 +238,7 @@ export function rigidLinkPositions(
   store: StructModelStore,
   id: number,
 ): readonly [Point3, Point3] {
-  const link = store.rigidLinksV7().find((candidate) => candidate.id === id)
+  const link = store.rigidLinksV8().find((candidate) => candidate.id === id)
   if (link === undefined) throw new Error(`未知刚性连接: ${id}`)
   const master = store.getJoint(link.master)
   const slave = store.getJoint(link.slave)
@@ -252,8 +260,8 @@ export function supportOfJoint(
 export function loadsOfPattern(
   store: StructModelStore,
   patternId: number,
-): ReturnType<StructModelStore['patternsV7']>[number]['loads'] {
-  return store.patternsV7().find((pattern) => pattern.id === patternId)?.loads ?? []
+): ReturnType<StructModelStore['patternsV8']>[number]['loads'] {
+  return store.patternsV8().find((pattern) => pattern.id === patternId)?.loads ?? []
 }
 
 /** v6 `Group`（nodeRefs 坐标）→ v7 `jointIds`（按坐标反查 joint）。 */
@@ -272,8 +280,52 @@ export function addGroupFromNodeRefs(
           }
           return joint.id
         })
-  return store.addGroupV7({
+  return store.addGroupV8({
     ...(rest as Omit<Group, 'id'>),
     ...(jointIds === undefined ? {} : { jointIds }),
   } as never)
+}
+
+/* ─────────────── v6 形状夹具 → v8 文档（**仅测试**的构造助手） ─────────────── */
+
+/**
+ * 把"按 v6 形状书写"的测试夹具（材料 `E` Pa、截面 `shape + params`、构件
+ * `materialId`）换算成 v8 坐标构造输入。
+ *
+ * 为什么测试仍这么写：几百个夹具按 `{ shape: 'rect', params: { b, h } }` 与
+ * `materialId` 书写可读性最好，逐条改写成 parts 字面量会让 diff 淹没语义。
+ * 换算走产品侧的 {@link adaptLegacyDefinitions}（与服务端对旧插件输出做的是
+ * **同一份**映射），测试因此仍然覆盖真实的 v8 构造与校验，而不是另一套替身。
+ *
+ * 注意：这不是"打开 v6 文件"的兼容层——`documentV8FromCoordinates` 依旧只产
+ * v8；`formatVersion` 只是构造输入的标记（不是可打开的文件版本）。
+ */
+export function v8CoordinateSource(document: ProjectDocument): DocumentV8CoordinateSource {
+  const adapted = adaptLegacyDefinitions(
+    {
+      materials: document.materials,
+      frameSections: document.frameSections,
+      surfaceSections: document.surfaceSections,
+    },
+    document.members as unknown as LegacyMemberShape[],
+  )
+  return {
+    ...document,
+    formatVersion: FORMAT_VERSION_V8,
+    members: adapted.members as unknown as CoordinateMemberV8[],
+    frameSections: adapted.frameSections,
+    surfaceSections: adapted.surfaceSections,
+    solidSections: adapted.solidSections,
+    materials: adapted.materials,
+  } as unknown as DocumentV8CoordinateSource
+}
+
+/** v6 形状夹具 → **完整 v8 文档**（坐标落成 joints）。 */
+export function v8Document(document: ProjectDocument): ProjectDocumentV8 {
+  return documentV8FromCoordinates(v8CoordinateSource(document)).document
+}
+
+/** 打开一份 v6 形状夹具：先换算成 v8，再走严格打开。 */
+export function openLegacyStore(document: ProjectDocument): StructModelStore {
+  return StructModelStore.from(v8Document(document))
 }

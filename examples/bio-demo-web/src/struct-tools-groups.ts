@@ -43,7 +43,7 @@
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import type { ProjectDocumentV7, StagedConstructionStage } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8, StagedConstructionStage } from '@building-in-one/bio-struct-analysis'
 import { stageRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StageMutation, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -67,7 +67,7 @@ function requireAnalysis(deps: StructEditToolDeps): StructAnalysisService {
   return analysis
 }
 
-function documentOf(deps: StructEditToolDeps): ProjectDocumentV7 | undefined {
+function documentOf(deps: StructEditToolDeps): ProjectDocumentV8 | undefined {
   try {
     return requireAnalysis(deps).document()
   } catch {
