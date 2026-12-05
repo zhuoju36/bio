@@ -84,9 +84,12 @@ tools/3dm-sidecar/
 ├── CMakeLists.txt      # opennurbsStatic 静态链接；--start-group 解决与 zlib 的循环依赖
 ├── build.sh            # clone + cmake + build（不伪造成功）
 ├── .gitignore          # build/ 不入库
-├── src/main.cpp        # OpenNURBS Begin/End、stdout 缓冲、退出码
-├── src/import.h/.cpp   # 协议主流程：header/object/done/error、单位/图层/几何分派
-└── src/json_writer.*   # 流式 JSON：一行一写、最短往返数字、UTF-8 原样
+├── src/main.cpp        # OpenNURBS Begin/End、stdout 缓冲、退出码、读写模式分流
+├── src/import.h/.cpp   # 读：header/object/done/error、单位/图层/几何分派
+├── src/json_writer.*   # 流式 JSON：一行一写、最短往返数字、UTF-8 原样
+├── src/json_parser.*   # 写回用：最小 JSON DOM 解析（带字节偏移错误）
+├── src/write_brep.*    # 写回：JSON → ON_Brep → .3dm（--write-brep-json）
+└── test/               # 写回集成测试：write-brep.sh + compare_topology.py + fixtures
 ```
 
 ## 线协议（与 Python 版一致，protocol 1）
@@ -266,6 +269,120 @@ topology 的 Brep 数）；关闭时 done 行与原版一致。
 带 topology 3,399,476 B / 5.1 s（50/50 个 Brep 带拓扑）；`--breps-limit 500`
 时 500/500 带拓扑，输出 11.95 MB → 20.80 MB（+74%），耗时 5.4 s vs 4.8 s（噪声内）。
 
+### 写回：`--write-brep-json`（M1-B1）
+
+`--write-brep-json` 把中性 Brep JSON 重建为 `ON_Brep` 并写成 `.3dm`，闭合
+`3dm --breps-topology → JSON → 3dm` 的 round-trip。它是**独立模式**（`main.cpp`
+按参数分流）：`3dm-sidecar <file.3dm>` 与 `--breps` 的读路径/输出逐字节不变。
+
+```bash
+3dm-sidecar --write-brep-json <input.json|-> --out <file.3dm> \
+  [--units m|mm|cm|dm|km|in|ft|yd|mi|μm|nm] [--tolerance 1e-6]
+```
+
+#### 输入
+
+| 输入 | 说明 |
+|---|---|
+| sidecar `kind:"brep"` 行 | **必须带 `topology`**（`--breps-topology` 的输出）；旧 faces-only 行明确报错并提示需要 `--breps-topology` |
+| `bio-geom` 文档 | `{"format":"bio-geom","version":1,"brep":{…}}`（geom-core M1-A 输出）；要求有 edges/vertices 的完整拓扑 |
+| `-` | 从 stdin 读 |
+| NDJSON | 每行一个 Brep；整份 sidecar 输出可直接管道（`header`/`done` 跳过，非 Brep `object` 行跳过并聚合 warning） |
+| 多行 JSON | 第一行不是完整 JSON 时按“整份文档”解析（pretty-printed bio-geom） |
+
+单位：`--units` 优先；否则若输入含 sidecar `header.units` 则沿用；否则 `m`。
+容差：`--tolerance` 优先；否则 bio-geom 的 `brep.tolerance`；否则 `1e-6`。
+
+输出是单个 `ONX_Model`：模型单位 + 绝对容差、默认图层 `Default`、每个 Brep
+一个对象（`name` 取输入，缺省 `Brep N`；都放默认图层）。**失败不写半份文件**：
+先写 `<out>.tmp-<pid>-<n>`，成功后 rename；失败删除临时文件并以 2 退出。
+
+#### ON_Brep 重建映射
+
+| JSON | ON_Brep | 说明 |
+|---|---|---|
+| `topology.surfaces` / `brep.surfaces` | `m_S` | plane / NURBS / revolution / extrusion |
+| `topology.curves` / 被 edge 引用的 `brep.curves` | `m_C3` | sidecar 的 `bspline`；bio-geom 的 `nurbs` |
+| trim 内联 `curve2d` / 被 `trim.curve2d` 引用的 `brep.curves` | `m_C2` | 必须 2D；ON_Brep 要求每条 trim 都有 `m_c2i >= 0` |
+| `vertices` | `m_V` | 缺顶点时用边曲线端点补，写 warning |
+| `edges` | `m_E` | `m_c3i`、`m_vi[2]`、容差、`ProxyCurveDomain` |
+| `trims` | `m_T` | `m_c2i` / `m_ei` / `m_bRev3d` / 容差 |
+| `loops` | `m_L` | `outer` 必须在 `faces[].loops[0]`（ON_Brep 约定） |
+| `faces` | `m_F` | `m_si` / `m_li` / `m_bRev` |
+| `shells` | —（3dm 不存 shell） | 由共享边自然恢复；写回后做连通性诊断 |
+
+方向语义：
+
+- **sidecar 行**：`topology.trims[].reversed` 就是 `m_bRev3d`（trim 相对
+  **edge 方向**）；`edges[].domain` 递减表示 edge 与曲线参数方向相反。写回
+  时 `edge.ProxyCurveDomain()` 用排序后的递增子区间；反向边调用
+  `ON_CurveProxy::Reverse()` 后再把 this-domain 恢复成递增——与
+  `ON_BrepEdge::Read` 读 3dm 时的状态一致。
+- **bio-geom**：`Trim.reversed` 是相对**曲线参数方向**，写回时
+  `m_bRev3d = trim.reversed XOR (edge.domain 递减)`；3D 曲线
+  `reversed=true` 不在 M1-B1 范围（方向请用 `edge.domain`），会明确报错。
+- `faces[].orientation`（sidecar）/ `faces[].reversed`（bio-geom）→ `m_bRev`。
+- `trim.curve2d.reversed` → trim 的 2D proxy 方向，与 `m_bRev3d` 独立。
+
+容差：`--tolerance` > `brep.tolerance` > `1e-6`；edge/vertex/trim 字段缺省时
+用同一缺省。模型绝对容差取 `--tolerance`，否则第一个 bio-geom Brep 的
+`tolerance`，否则 `1e-6`。
+
+**有理曲线/曲面的坐标口径**（重要）：
+
+- sidecar JSON 的 `poles` + `weights` 是 ON 的**齐次坐标 + 权重**
+  （`WriteNurbsCurveJson` 直接写 `CV[]` 的 dim+1 分量）；
+- `bio-geom` 的 `controlPoints` 是**欧氏坐标 + 独立 weights**（geom-core schema）；
+- 写回按各自口径解释。bio-geom 转 sidecar JSON 时，有理控制点的数值表示会
+  从欧氏变成齐次（几何一致）。
+
+**平面参数域恢复**：JSON 的 plane surface 只有 origin/normal/xAxis，没有
+`extents/domain`，而 2D trim 在 domain 空间。写回后用“trim 的 2D 起点 vs
+对应 3D 顶点在平面轴上的投影”拟合仿射映射 `s = a·u + b`，把
+`domain/extents` 设成同一映射。真实模型里约 20% 的平面面不是恒等映射
+（`extents != domain`），不恢复会让 trim 与 3D 边错位。拟合残差超阈值时
+明确失败，不猜。
+
+旋转/挤出曲面同理：
+
+- **旋转**：sidecar 只接受整周且 `m_t == m_angle` 的曲面，但 JSON 不存角度域
+  起点；`u` 本身就是角度，求值不受起点影响。写回把 `m_angle/m_t` 平移到覆盖
+  所有 trim 的 `u` 范围，几何不变。
+- **挤出**：按 `profile` + `vector` 重建 `ON_Extrusion`（`SetPathAndUp` +
+  `SetOuterProfile`），路径参数域 `[0, |vector|]`。若源曲面用了
+  `m_t != [0,1]`（路径只占整条线的一段），v 参数无法从 JSON 恢复，会在自检
+  阶段明确失败。
+
+#### 写后自检
+
+每个 Brep 写回后检查（任一硬性检查失败 → 非 0、不写文件）：
+
+1. `m_S/m_C3/m_C2/m_V/m_E/m_T/m_L/m_F` 长度与输入计数一致；
+2. `ON_Brep::IsValid()`；失败时把 `ON_TextLog` 的具体原因打到 stderr；
+3. 每个 trim 的 2D 起点经曲面求值 vs 对应 3D 顶点；阈值按 trim/edge/vertex
+   源容差给（真实模型的顶点只保证在容差内）；
+4. `IsSolid()` 与输入 `flags.solid` 对比（不一致只 warning，以 `IsSolid()` 为准）；
+5. `shells` 分组 vs 重建后的共享边连通分量（不一致只 warning）。
+
+成功时 stdout 输出一行 `{"type":"write-done",…}`：`breps/faces/edges/trims/
+surfaces/curves3d/curves2d/vertices/loops`、`isValid/isSolid/solidBreps`、
+`tolerance`、`maxTrimSurfaceError`、`warnings`、`elapsedMs`、`fileBytes`；
+warning 同时写 stderr。
+
+#### 实测（Release，同机）
+
+| 场景 | 输入 | 写回 | 3dm 大小 | 重读对拍 |
+|---|---|---|---|---|
+| fixture 单 Brep（10 面/48 trim/24 边/16 点） | 63,652 B Brep 行 | 6 ms / RSS 13 MB | 35,553 B | topology **0 差异**（1e-12）；`IsValid=true, IsSolid=true` |
+| 206 MiB 文件 50 Brep | 3.3 MB NDJSON（含全部对象行） | ~141 ms / RSS 22 MB | 879,520 B | 50/50 深对拍 0 差异；`IsValid=true`；最大 trim→曲面残差 1.9e-3（源容差内） |
+| 1.73 GiB 文件单 Brep | 3.0 MB NDJSON（另 5,839 个非 Brep 行被跳过） | ~53 ms / RSS 19 MB | 35,541 B | topology **0 差异**；与 fixture 是同一 Brep |
+| 1.73 GiB 文件 20 Brep | 同上（20 个 Brep 行） | ~93 ms / RSS 22 MB | 374,241 B | 20/20 深对拍 0 差异 |
+
+对拍口径：`topology` 逐字段比较，浮点绝对容差 `1e-12`；输入缺省的
+tolerance 归一化为写回缺省 `1e-6`。二次写回（3dm → JSON → 3dm → JSON）同样
+0 差异（测试脚本覆盖）；旋转（有理圆 + 闭合边 + seam trim）与挤出曲面也已用
+fixture 验证。
+
 ### 流式与内存
 
 - 对象行**边算边写**、逐行 `fflush`；不会把整份 NDJSON 攒在内存里；
@@ -326,8 +443,18 @@ BIO_3DM_NATIVE_BIN=tools/3dm-sidecar/build/cmake/3dm-sidecar \
 BIO_3DM_NATIVE_BIN=... BIO_3DM_NATIVE_FULL_TEST=1 \
   node --test packages/bio-3dm-native/src/native.integration.test.ts
 
+# 写回集成测试（需要 python3；找不到二进制时打印 SKIP 并 0 退出）
+tools/3dm-sidecar/test/write-brep.sh
+BIO_3DM_NATIVE_BIN=/path/to/3dm-sidecar tools/3dm-sidecar/test/write-brep.sh
+
 # 手工跑一份文件
 tools/3dm-sidecar/build/cmake/3dm-sidecar "/path/to/model.3dm" > /tmp/out.ndjson
+
+# 手工写回 + 重读对拍
+tools/3dm-sidecar/build/cmake/3dm-sidecar \
+  --write-brep-json brep.json --out brep.3dm --units m
+tools/3dm-sidecar/build/cmake/3dm-sidecar brep.3dm --breps-topology > brep.rt.ndjson
+python3 tools/3dm-sidecar/test/compare_topology.py brep.json brep.rt.ndjson
 ```
 
 ### 真机验收记录（2026-12-05）
@@ -385,6 +512,30 @@ OpenNURBS 固定 tag：`v8.35.26251.13001`（与 Python 版 rhino3dm 8.35 同一
 
 ## 已知限制
 
+写回（`--write-brep-json`）的边界：
+
+- **曲面只支持 `plane` / `nurbs(bspline)` / `revolution` / `extrusion`**；
+  geom-core 的 `cylinder/cone/sphere/torus` 需要先转 NURBS（当前明确报错）；
+- **曲线只支持 `nurbs` / `bspline`**；bio-geom 的 `line/arc/polyline` 会明确
+  报错（M1-B1 不做类型转换）；
+- **每条 trim 必须有 2D 曲线和 3D edge**：ON_Brep 要求 `m_c2i >= 0`、trim
+  顶点 >= 0；singular / `ptonsrf` / `crvonsrf` 不在 M1-B1 范围（明确报错）；
+- **bio-geom 不保存 per-trim 2D proxy 子域**（geom-core M1-A 的限制），写回按
+  完整 2D 曲线域；sidecar JSON 里带了 `curve2d.domain` 时按子域写回；
+- **挤出曲面的路径参数域**按 `[0, |vector|]` 重建；源曲面若用
+  `m_t != [0,1]`（路径只占整条线的一段），v 参数无法从 JSON 恢复，自检会
+  明确失败（不静默写错）；
+- **有理坐标口径不同**：sidecar JSON 的 `poles` 是齐次坐标 + `weights`，
+  bio-geom 的 `controlPoints` 是欧氏坐标 + `weights`；跨格式转写时数值表示会
+  不同（几何一致）。M1-B2 建议统一成一种口径（或在 schema 里显式标注）；
+- **只写 name + 默认图层**：输入 `layerIndex/layerId/color` 不重建（M1-B2
+  文档层再做）；3dm 不存 shell，`shells` 只用于写后连通性诊断；
+- **索引顺序**：sidecar 重读时按“从 faces 首次出现”重排
+  surfaces/curves/edges/vertices；写回保留输入的相对顺序，所以只有输入本身
+  是 sidecar 规范顺序时，重读的 index 才逐项相等（几何/引用关系不变）；
+- **没有持久进程/缓存**（与读路径一致）。
+
+读路径的边界（M1-A 及以前）：
 - **Brep/Surface 不三角化，直接跳过**：OpenNURBS 没有
   `Mesh.CreateFromBrep`；要导入需先在 Rhino 里“转为网格（Mesh）”；
 - **Extrusion 落成 `extrude-surface`**：外层轮廓 + 向量；封盖、内层洞只告警，

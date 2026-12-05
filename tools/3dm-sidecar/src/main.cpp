@@ -10,10 +10,12 @@
  */
 
 #include <cstdio>
+#include <string>
 
 #include "opennurbs.h"
 
 #include "import.h"
+#include "write_brep.h"
 
 int main(int argc, char** argv) {
   // 1 MiB 全缓冲，减少 1.73 GiB 文件逐行 flush 的系统调用；每行仍会 flush，
@@ -26,7 +28,19 @@ int main(int argc, char** argv) {
   // OpenNURBS 的诊断 printf 写进 stdout、冲坏 NDJSON。
   ON_EnableDebugErrorMessage(0);
 
-  const int exit_code = bio3dm::RunSidecarCli(argc, argv);
+  // 写回模式独立分流：旧读路径（3dm → NDJSON）完全不受影响。
+  bool write_mode = false;
+  for (int index = 1; index < argc; ++index) {
+    if (argv[index] == nullptr) continue;
+    const std::string argument = argv[index];
+    if (argument == "--write-brep-json" ||
+        argument.rfind("--write-brep-json=", 0) == 0) {
+      write_mode = true;
+      break;
+    }
+  }
+  const int exit_code = write_mode ? bio3dm::RunWriteBrepCli(argc, argv)
+                                   : bio3dm::RunSidecarCli(argc, argv);
 
   ON::End();
   return exit_code;
