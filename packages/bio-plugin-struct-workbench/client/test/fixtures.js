@@ -41,6 +41,94 @@ export const SECTION_LIBRARY = {
 }
 
 /**
+ * 测试夹具的 **v6 形状 → v8 定义适配**（与 P1-E `struct-v8.ts` 同一套映射）。
+ *
+ * 客户端面板已经按 v8 读文档（材料对象 + 截面 parts、构件只有 sectionId 字符串），
+ * 但大量测试仍用"v6 形状 + joints"的顺手写法。这里在夹具边界做一次显式换算，
+ * 测试作者不用每个用例手写 parts；**产品代码不依赖本函数**。
+ */
+function v8MaterialOf(material) {
+  const E = typeof material.E === 'number' ? material.E : 3e10
+  const density = typeof material.density === 'number' ? material.density : 2500
+  const design = {}
+  if (typeof material.fy === 'number') design.fy = material.fy / 1000
+  return {
+    id: `mat-${String(material.id)}`,
+    name: String(material.name ?? `材料 ${String(material.id)}`),
+    kind: material.kind === 'steel' || material.kind === 'rebar' || material.kind === 'aluminum' || material.kind === 'other'
+      ? material.kind
+      : 'concrete',
+    ...(typeof material.grade === 'string' ? { grade: material.grade } : {}),
+    elastic: {
+      // v8：E kPa、density kN/m³、alpha 1/℃。
+      E: E / 1000,
+      nu: typeof material.nu === 'number' ? material.nu : 0.2,
+      density: (density * 9.80665) / 1000,
+      ...(typeof material.alphaT === 'number' ? { alpha: material.alphaT } : {}),
+    },
+    ...(Object.keys(design).length === 0 ? {} : { design }),
+    ...(material.origin === undefined ? {} : { origin: material.origin }),
+  }
+}
+
+/** v6 shape + params → v8 part（不支持的形状返回 undefined，由调用方跳过）。 */
+function v8PartOf(shape, params, materialId, role) {
+  const p = params ?? {}
+  const base = { id: 'part-1', role, materialId }
+  switch (shape) {
+    case 'rect':
+      return { ...base, shape: 'rect', width: p.b, height: p.h }
+    case 'circle':
+      return { ...base, shape: 'circle', diameter: p.d }
+    case 'ring':
+      return { ...base, shape: 'circle-tube', outer: p.d, thickness: p.t }
+    case 'box':
+      return { ...base, shape: 'box', width: p.b, height: p.h, wallThickness: p.t }
+    case 'h':
+    case 'H':
+      return {
+        ...base,
+        shape: 'I',
+        height: p.h,
+        flangeWidth: p.b,
+        webThickness: p.tw,
+        flangeThickness: p.tf,
+      }
+    case 'tee':
+      return {
+        ...base,
+        shape: 'tee',
+        height: p.h,
+        flangeWidth: p.bf,
+        webThickness: p.tw,
+        flangeThickness: p.tf,
+      }
+    case 'channel':
+      return {
+        ...base,
+        shape: 'channel',
+        height: p.h,
+        flangeWidth: p.b,
+        webThickness: p.tw,
+        flangeThickness: p.tf,
+      }
+    case 'angle':
+      return { ...base, shape: 'angle', legA: p.a, legB: p.b, thickness: p.t }
+    case 'zed':
+      return {
+        ...base,
+        shape: 'zed',
+        height: p.h,
+        flangeWidth: p.b,
+        webThickness: p.tw,
+        flangeThickness: p.tf,
+      }
+    default:
+      return undefined
+  }
+}
+
+/**
  * 测试内的 **v6 → v7 夹具构造器**（直接构造 v7，不依赖迁移函数）。
  *
  * 为什么不 import 产品里的坐标形状构造器：那是产品代码（带报告 / 容差合并规则），
@@ -160,12 +248,114 @@ export function v7Fixture(v6) {
   void _links
   void _isolated
   void _nextJointId
+  // v6 形状的定义 / 构件引用 → v8（材料对象 + 截面 parts + member.sectionId）。
+  const legacyMaterials = Array.isArray(rest.materials) ? rest.materials : []
+  const materials = legacyMaterials.map(v8MaterialOf)
+  const materialKindById = new Map(
+    legacyMaterials.map((material) => [material.id, material.kind]),
+  )
+  const materialForSection = (sectionId) => {
+    for (const member of Array.isArray(v6.members) ? v6.members : []) {
+      if (member?.sectionId === sectionId && member?.materialId !== undefined) {
+        return v8MaterialOf(legacyMaterials.find((material) => material.id === member.materialId) ?? { id: member.materialId })
+      }
+    }
+    return materials[0]
+  }
+  const toMaterialId = (legacyId) =>
+    legacyMaterials.some((material) => material.id === legacyId) ? `mat-${String(legacyId)}` : undefined
+  const roleOfMaterial = (legacyId) => {
+    const kind = materialKindById.get(legacyId)
+    return kind === 'steel' ? 'steel' : kind === 'rebar' ? 'rebar' : kind === 'concrete' ? 'concrete' : 'other'
+  }
+  const frameSections = []
+  const surfaceSections = []
+  const solidSections = []
+  const sectionIdByLegacy = new Map()
+  for (const section of Array.isArray(rest.frameSections) ? rest.frameSections : []) {
+    const material = materialForSection(section.id)
+    const part = v8PartOf(
+      section.shape,
+      section.params,
+      material.id,
+      roleOfMaterial(legacyMaterials.find((item) => `mat-${String(item.id)}` === material.id)?.id),
+    )
+    if (part === undefined) continue
+    const next = {
+      id: `sec-${String(section.id)}`,
+      name: String(section.name ?? ''),
+      family: 'frame',
+      kind: 'uniform',
+      parts: [part],
+      ...(section.origin === undefined ? {} : { origin: section.origin }),
+    }
+    frameSections.push(next)
+    sectionIdByLegacy.set(section.id, next.id)
+  }
+  for (const section of Array.isArray(rest.surfaceSections) ? rest.surfaceSections : []) {
+    const material = materialForSection(section.id)
+    const thickness = Number(section?.params?.thickness)
+    if (!Number.isFinite(thickness) || thickness <= 0) continue
+    const next = {
+      id: `sec-${String(section.id)}`,
+      name: String(section.name ?? ''),
+      family: 'surface',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: roleOfMaterial(legacyMaterials.find((item) => `mat-${String(item.id)}` === material.id)?.id),
+          materialId: material.id,
+          shape: 'rect',
+          width: thickness,
+          height: thickness,
+        },
+      ],
+      thickness,
+    }
+    surfaceSections.push(next)
+    sectionIdByLegacy.set(section.id, next.id)
+  }
+  const solidSectionByMaterial = new Map()
+  const v8Members = members.map((member) => {
+    const next = { ...member }
+    if (typeof member?.sectionId === 'number') {
+      const mapped = sectionIdByLegacy.get(member.sectionId)
+      if (mapped !== undefined) next.sectionId = mapped
+      else delete next.sectionId
+    }
+    if (typeof member?.materialId === 'number') {
+      if (member.kind === 'solid') {
+        let solid = solidSectionByMaterial.get(member.materialId)
+        if (solid === undefined) {
+          const materialId = toMaterialId(member.materialId) ?? materials[0]?.id ?? 'mat-1'
+          const solidMaterialName =
+            legacyMaterials.find((item) => `mat-${String(item.id)}` === materialId)?.name ?? materialId
+          solid = {
+            id: `sec-${String(member.materialId)}`,
+            name: `体块 ${String(solidMaterialName)}`,
+            family: 'solid',
+            materialId,
+          }
+          solidSectionByMaterial.set(member.materialId, solid)
+          solidSections.push(solid)
+        }
+        next.sectionId = solid.id
+      }
+      delete next.materialId
+    }
+    return next
+  })
   return {
     ...rest,
-    formatVersion: 7,
+    formatVersion: 8,
     nextJointId: joints.length + 1,
     joints,
-    members,
+    members: v8Members,
+    materials,
+    frameSections,
+    surfaceSections,
+    solidSections,
     patterns,
     groups,
     ...(rigidLinks.length === 0 ? {} : { rigidLinks }),

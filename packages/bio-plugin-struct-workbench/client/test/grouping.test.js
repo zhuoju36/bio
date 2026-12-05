@@ -131,7 +131,7 @@ test('点构件 / 点定义行会离开编组过滤上下文（后设的过滤�
   assert.equal(store.state.groupFilter, null)
 
   store.selectGroup(50)
-  const selected = store.selectDefinition('section', 10)
+  const selected = store.selectDefinition('section', 'sec-10')
   assert.equal(selected.ok, true)
   assert.equal(store.state.groupFilter, null, '按定义过滤接管底栏')
   assert.equal(store.state.definitionFilter?.kind, 'section')

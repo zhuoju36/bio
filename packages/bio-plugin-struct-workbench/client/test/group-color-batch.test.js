@@ -300,7 +300,7 @@ test('按组赋值：字段/值 → 一次请求；回执含 updated / skipped',
   const record = harness.host.last()
   assert.ok(record.options.title.includes('按组赋值'))
   const field = findByClass(record.root, 'group-batch-field')[0]
-  field.value = 'materialId'
+  field.value = 'sectionId'
   field.dispatch('change')
   await flush()
   const confirm = findByClass(record.footer, 'group-batch-confirm')[0]
@@ -309,8 +309,8 @@ test('按组赋值：字段/值 → 一次请求；回执含 updated / skipped',
   assert.equal(harness.batchCalls.length, 1)
   assert.deepEqual(harness.batchCalls[0], {
     groupId: 50,
-    field: 'materialId',
-    value: Number(findByClass(record.root, 'group-batch-material')[0].value),
+    field: 'sectionId',
+    value: findByClass(record.root, 'group-batch-section')[0].value,
   })
   assert.ok(
     harness.notifications.some((entry) => entry.message.includes('已更新 2 个构件') && entry.message.includes('跳过 1 个')),
@@ -345,7 +345,7 @@ test('batchAssignValue / batchAssignSummary：空释放 = 清除；回执列原�
   assert.deepEqual(batchAssignValue('surface', { behavior: 'membrane' }), {
     behavior: 'membrane',
   })
-  assert.equal(batchAssignValue('sectionId', { sectionId: '3' }), 3)
+  assert.equal(batchAssignValue('sectionId', { sectionId: 'sec-3' }), 'sec-3')
 
   assert.equal(batchAssignSummary({ ok: true, updated: 3, skipped: [] }).includes('3'), true)
   const skipped = batchAssignSummary({

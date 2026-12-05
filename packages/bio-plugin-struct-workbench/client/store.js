@@ -126,6 +126,11 @@ function positiveId(value) {
   return Number.isInteger(id) && id > 0 ? id : undefined
 }
 
+/** v8 的定义 id 是字符串（`mat-1` / `sec-1`）；空串 / 非字符串返回 `undefined`。 */
+function definitionIdOf(value) {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
 /**
  * 派发"请视口选中这些对象"。
  *
@@ -1572,14 +1577,34 @@ export function createWorkbenchStore(options = {}) {
    * 引用关系，与派生/求解无关。定义不存在时返回空数组（不抛异常）。
    */
   function definitionMembers(kind, id) {
-    const key = kind === 'section' ? 'sectionId' : 'materialId'
-    const wanted = positiveId(id)
-    const members = Array.isArray(state.document?.members) ? state.document.members : []
+    const wanted = kind === 'section' ? definitionIdOf(id) : definitionIdOf(id)
+    const document = state.document
+    const members = Array.isArray(document?.members) ? document.members : []
     if (wanted === undefined) return []
+    /** 材料 → 引用它的截面 id（v8：构件没有 materialId）。 */
+    const sectionIdsForMaterial = () => {
+      const ids = new Set()
+      const sections = [
+        ...(Array.isArray(document?.frameSections) ? document.frameSections : []),
+        ...(Array.isArray(document?.surfaceSections) ? document.surfaceSections : []),
+        ...(Array.isArray(document?.solidSections) ? document.solidSections : []),
+      ]
+      for (const section of sections) {
+        const referenced =
+          section?.family === 'solid'
+            ? section.materialId === wanted
+            : Array.isArray(section?.parts) &&
+              section.parts.some((part) => part?.materialId === wanted)
+        if (referenced) ids.add(String(section.id))
+      }
+      return ids
+    }
+    const sectionIds = kind === 'material' ? sectionIdsForMaterial() : new Set([wanted])
     const ids = []
     const seen = new Set()
     for (const member of members) {
-      if (positiveId(member?.[key]) !== wanted) continue
+      const sectionId = definitionIdOf(member?.sectionId)
+      if (sectionId === undefined || !sectionIds.has(sectionId)) continue
       const memberId = positiveId(member?.id)
       if (memberId === undefined || seen.has(memberId)) continue
       seen.add(memberId)
@@ -1596,11 +1621,15 @@ export function createWorkbenchStore(options = {}) {
     // 所以在两个集合里任一命中都算"定义还在"。
     const definitions =
       filter.kind === 'section'
-        ? [...(state.document?.frameSections ?? []), ...(state.document?.surfaceSections ?? [])]
+        ? [
+            ...(state.document?.frameSections ?? []),
+            ...(state.document?.surfaceSections ?? []),
+            ...(state.document?.solidSections ?? []),
+          ]
         : state.document?.materials
     const exists =
       Array.isArray(definitions) &&
-      definitions.some((definition) => positiveId(definition?.id) === filter.id)
+      definitions.some((definition) => definitionIdOf(definition?.id) === definitionIdOf(filter.id))
     if (!exists) state.definitionFilter = null
   }
 
@@ -1625,6 +1654,7 @@ export function createWorkbenchStore(options = {}) {
       materials: normalizeUsageTable(usage.materials),
       frameSections: normalizeUsageTable(usage.frameSections),
       surfaceSections: normalizeUsageTable(usage.surfaceSections),
+      solidSections: normalizeUsageTable(usage.solidSections),
     }
     return true
   }
@@ -1683,7 +1713,7 @@ export function createWorkbenchStore(options = {}) {
    */
   function selectDefinition(kind, id) {
     if (kind !== 'section' && kind !== 'material') return { ok: false, count: 0 }
-    const wanted = positiveId(id)
+    const wanted = definitionIdOf(id)
     if (wanted === undefined) return { ok: false, count: 0 }
     const members = visibleMembers(definitionMembers(kind, wanted))
     if (members.length === 0) {

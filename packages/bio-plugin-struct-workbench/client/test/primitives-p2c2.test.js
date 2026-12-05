@@ -121,9 +121,34 @@ function definitionsSource(overrides = {}) {
         return {
           ok: true,
           definitions: {
-            materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }],
-            frameSections: [{ id: 7, name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
-            usage: { materials: { 5: 4 }, frameSections: { 7: 12 } },
+            materials: [
+              {
+                id: 'mat-5',
+                name: 'C30',
+                kind: 'concrete',
+                grade: 'C30',
+                elastic: { E: 30000000, nu: 0.2, density: 25 },
+              },
+            ],
+            frameSections: [
+              {
+                id: 'sec-7',
+                name: '400×400',
+                family: 'frame',
+                kind: 'uniform',
+                parts: [
+                  { id: 'part-1', role: 'concrete', materialId: 'mat-5', shape: 'rect', width: 0.4, height: 0.4 },
+                ],
+              },
+            ],
+            surfaceSections: [],
+            solidSections: [],
+            usage: {
+              materials: { 'mat-5': 4 },
+              frameSections: { 'sec-7': 12 },
+              surfaceSections: {},
+              solidSections: {},
+            },
           },
         }
       },
@@ -131,13 +156,13 @@ function definitionsSource(overrides = {}) {
         if (payload.action === 'delete') calls.deleteMaterial.push(payload)
         else calls.saveMaterial.push(payload)
         if (typeof overrides.saveMaterial === 'function') return overrides.saveMaterial(payload)
-        return { ok: true, id: payload.action === 'delete' ? payload.id : 5 }
+        return { ok: true, id: payload.action === 'delete' ? payload.id : 'mat-5' }
       },
       async saveSection(payload) {
         if (payload.action === 'delete') calls.deleteSection.push(payload)
         else calls.saveSection.push(payload)
         if (typeof overrides.saveSection === 'function') return overrides.saveSection(payload)
-        return { ok: true, id: payload.action === 'delete' ? payload.id : 7 }
+        return { ok: true, id: payload.action === 'delete' ? payload.id : 'sec-7' }
       },
     },
   }
@@ -325,12 +350,10 @@ test('材料对话框：原语 + 字段渲染 + 只读规范身份', async () =>
     assert.ok(ui.calls.includes(name), `应创建 ${name} 原语`)
   }
   assertNoInlineStyle(record.root, '材料定义对话框')
-  for (const className of ['defs-name', 'defs-kind', 'defs-E', 'defs-nu', 'defs-density', 'defs-alphaT']) {
+  for (const className of ['defs-name', 'defs-kind', 'defs-grade', 'defs-E', 'defs-nu', 'defs-density', 'defs-alpha']) {
     assert.ok(byClass(record.root, className), `${className} 字段仍在`)
   }
-  // 「规范身份」只做标注：下拉禁用 = 只读态。
-  assert.equal(byClass(record.root, 'defs-norm').disabled, true)
-  assert.match(byClass(record.root, 'defs-usage').textContent, /被 4 根构件引用/)
+  assert.match(byClass(record.root, 'defs-usage').textContent, /被 4 条截面/)
   handle.close()
 })
 
@@ -399,9 +422,8 @@ test('截面对话框：原语 + 参数行 + 形状锁定（不可编辑形状�
     assert.ok(ui.calls.includes(name), `应创建 ${name} 原语`)
   }
   assertNoInlineStyle(record.root, '截面定义对话框')
-  assert.equal(findByClass(record.root, 'defs-param').length, 2)
-  const b = findByClass(record.root, 'defs-param').find((element) => element.dataset?.param === 'b')
-  assert.equal(b.value, '0.4')
+  assert.equal(byClass(record.root, 'defs-part-0-width').value, '0.4')
+  assert.equal(byClass(record.root, 'defs-part-0-height').value, '0.4')
   assert.ok(byClass(record.root, 'defs-outline'), '轮廓区仍在')
   assert.equal(findByTag(record.root, 'svg').length, 1, '已有截面参数完整 → 画出轮廓')
   assert.equal(
@@ -427,7 +449,7 @@ test('截面对话框：参数错误显示 + 保存回调 + 被引用删除保�
   const handle = openSectionDialog(api, { source, shapes: [RECT_SPEC], confirm: () => true })
   await flush()
 
-  const h = findByClass(handle.root, 'defs-param').find((element) => element.dataset?.param === 'h')
+  const h = byClass(handle.root, 'defs-part-0-height')
   h.value = ''
   h.dispatch('input')
   assert.equal(h.getAttribute('aria-invalid'), 'true')

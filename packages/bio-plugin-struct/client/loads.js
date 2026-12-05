@@ -25,6 +25,7 @@
  * 不画假图。
  */
 import { dot, isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
+import { memberReferenceMaterialId } from './section-v8.js'
 import { jointPointOf, memberEndPointsOf } from './joints.js'
 import {
   toDisplayForce,
@@ -619,13 +620,21 @@ export function selfWeightEntriesForMultiplier(document, multiplier, members, er
     if (!(length > 1e-9)) continue
     const size = sectionSize(member, sections)
     const area = size.b * size.h
+    // v8：构件没有 materialId；从截面 parts 取参考材料。v7 夹具仍带
+    // materialId，保留那条路径（同一份函数同时服务两代快照）。
+    const materialId = member.materialId ?? memberReferenceMaterialId(document, member)
     const material = materials.find(
-      (item) => item !== null && typeof item === 'object' && item.id === member.materialId,
+      (item) =>
+        item !== null &&
+        typeof item === 'object' &&
+        String(item.id) === String(materialId),
     )
     const density =
-      typeof material?.density === 'number' && Number.isFinite(material.density) && material.density > 0
-        ? material.density
-        : undefined
+      typeof material?.elastic?.density === 'number' && Number.isFinite(material.elastic.density) && material.elastic.density > 0
+        ? material.elastic.density
+        : typeof material?.density === 'number' && Number.isFinite(material.density) && material.density > 0
+          ? material.density
+          : undefined
     const weight = area * length * (density ?? 1) * effective
     entries.push({ memberId: member.id, weight, densityKnown: density !== undefined })
   }

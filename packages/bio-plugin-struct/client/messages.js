@@ -339,6 +339,8 @@ export const structMessages = {
     'struct.color.surface-section-fallback': '面截面 #{id}',
     'struct.color.frame-section-name': '框架截面：{name}',
     'struct.color.surface-section-name': '面截面：{name}',
+    'struct.color.solid-section-name': '体块截面：{name}',
+    'struct.color.solid-section-fallback': '体块截面 #{id}',
     'struct.color.type.frame': '框架构件',
     'struct.color.type.vertical': '竖向构件',
     'struct.color.type.horizontal': '水平构件',
@@ -844,6 +846,8 @@ export const structMessages = {
     'struct.color.surface-section-fallback': 'Surface section #{id}', // needs-review
     'struct.color.frame-section-name': 'Frame section: {name}', // needs-review
     'struct.color.surface-section-name': 'Surface section: {name}', // needs-review
+    'struct.color.solid-section-name': 'Solid section: {name}', // needs-review
+    'struct.color.solid-section-fallback': 'Solid section #{id}', // needs-review
     'struct.color.type.frame': 'Frame members', // needs-review
     'struct.color.type.vertical': 'Vertical members', // needs-review
     'struct.color.type.horizontal': 'Horizontal members', // needs-review

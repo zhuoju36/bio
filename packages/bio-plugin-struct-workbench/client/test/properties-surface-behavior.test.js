@@ -246,7 +246,7 @@ test('体块属性：单元类型 / 顶点数 / 截面不适用 / 铰接与 P5.2
 
   assert.equal(valueOf(t('workbench.properties.solid.element')), 'hex8')
   assert.equal(valueOf(t('workbench.properties.solid.vertices')), '8')
-  assert.equal(valueOf(t('workbench.section')), t('workbench.properties.solid.section-na'))
+  assert.match(valueOf(t('workbench.section')), /体块 C30 #sec-20/)
   // 体块没有截面尺寸 / 材料来源之外的截面行。
   assert.equal(properties.rows.some((item) => item.label === t('workbench.dimensions')), false)
   // 顶点坐标只读、按文档顺序给全（默认在"更多属性"折叠区，不在高频项里）。

@@ -24,10 +24,23 @@ import {
   isSurfaceKind,
   isSurfaceSectionDefinition,
   memberKindLabel,
+  sectionDefinitionLabel,
+  sectionLabel,
   solidElementTypeOf,
   solidVertexCount,
   surfaceSectionThickness,
 } from './labels.js'
+import {
+  MATERIAL_KIND_LABEL_KEYS,
+  findMemberSection,
+  findSectionById,
+  formatDerivedValue,
+  frameSectionDerived,
+  materialSummary,
+  partLabel,
+  sectionLabelOf,
+  sectionMaterialsOf,
+} from './section-summary.js'
 import { solidIssueCodeText, solidIssuesFrom } from './solid-diagnostics.js'
 import {
   formatLinkPoint,
@@ -104,11 +117,7 @@ export {
 /** 属性面板写构件局部朝向/偏心的 HTTP 端点（与点画同一个编辑端点）。 */
 export const MEMBER_ORIENTATION_ENDPOINT = '/api/struct/members'
 
-const MATERIAL_KIND_LABELS = {
-  concrete: 'workbench.material.concrete',
-  steel: 'workbench.material.steel',
-  composite: 'workbench.material.composite',
-}
+const MATERIAL_KIND_LABELS = MATERIAL_KIND_LABEL_KEYS
 
 /**
  * 取显示名：表里存 i18n key，调用时才翻译（语言切换只重画不重新 import）。
@@ -128,9 +137,9 @@ function finiteNumber(value) {
 }
 
 function findById(list, id) {
-  const wanted = finiteNumber(id)
-  if (wanted === undefined) return undefined
-  return asArray(list).find((item) => finiteNumber(item?.id) === wanted)
+  if (typeof id !== 'string' && finiteNumber(id) === undefined) return undefined
+  const wanted = String(id)
+  return asArray(list).find((item) => String(item?.id) === wanted)
 }
 
 /**
@@ -158,14 +167,17 @@ function findDocumentById(document, collection, id) {
   if (cached === undefined || cached.list !== list) {
     const ids = new Map()
     for (const item of list) {
-      const itemId = finiteNumber(item?.id)
-      if (itemId !== undefined && !ids.has(itemId)) ids.set(itemId, item)
+      const itemId = item?.id
+      if ((typeof itemId === 'string' && itemId !== '') || typeof itemId === 'number') {
+        const key = String(itemId)
+        if (!ids.has(key)) ids.set(key, item)
+      }
     }
     cached = { list, ids }
     byCollection.set(collection, cached)
   }
-  const wanted = finiteNumber(id)
-  return wanted === undefined ? undefined : cached.ids.get(wanted)
+  if (typeof id !== 'string' && finiteNumber(id) === undefined) return undefined
+  return cached.ids.get(String(id))
 }
 
 /**
@@ -176,22 +188,12 @@ function findDocumentById(document, collection, id) {
  * 不能因为数据坏就整块显示 `#id`。
  */
 function findMemberSectionDefinition(document, member) {
-  const sectionId = finiteNumber(member?.sectionId)
-  if (sectionId === undefined) return undefined
-  const scopedKey = member?.kind === 'surface' ? 'surfaceSections' : 'frameSections'
-  return (
-    findDocumentById(document, scopedKey, sectionId) ??
-    findDocumentById(document, 'frameSections', sectionId) ??
-    findDocumentById(document, 'surfaceSections', sectionId)
-  )
+  return findMemberSection(document, member)
 }
 
-/** 按 id 在两类截面里找一条定义（选中一条截面行时用；共享 id 空间）。 */
+/** 按 id 在三族截面里找一条定义（选中一条截面行时用；共享 id 空间）。 */
 function findSectionDefinitionById(document, id) {
-  return (
-    findDocumentById(document, 'frameSections', id) ??
-    findDocumentById(document, 'surfaceSections', id)
-  )
+  return findSectionById(document, id)
 }
 
 /**
@@ -361,26 +363,43 @@ export function formatOrigin(origin) {
 }
 
 /**
- * 截面尺寸的可读写法（米 → mm）。
+ * 截面尺寸 / parts 的可读写法（v8）。
  *
- * 矩形按"宽 × 高"显示，其余形状按键值展开：形状决定 `params` 里有哪些键，
- * 解释权在派生层，界面不替它猜哪个是"高"。
+ * 单 part 用短标签（`400×600`、`Φ400`、`t=150 mm`）；组合截面用 `SRC · …`，
+ * 不套"第一个 part 的尺寸"——那会让人以为整个截面就是那块钢。
  */
-export function sectionDimensions(section) {
-  const params = section?.params ?? {}
-  const entries = Object.entries(params).filter(([, value]) => finiteNumber(value) !== undefined)
-  if (entries.length === 0) return t('workbench.dimensions-missing')
+export function sectionDimensions(section, materials = []) {
+  if (section === null || typeof section !== 'object') return t('workbench.dimensions-missing')
+  return sectionLabelOf(section, materials)
+}
 
-  const b = finiteNumber(params['b'])
-  const height = finiteNumber(params['h'])
-  if (section?.shape === 'rect' && b !== undefined && height !== undefined) {
-    return t('workbench.rect-dimensions', {
-      width: `${millimetreText(b)} mm`,
-      height: `${millimetreText(height)} mm`,
-    })
-  }
+/** 按材料 id 取显示名（截面 part 行用；找不到给"不在文档中"）。 */
+function materialNameOf(materials, materialId) {
+  if (typeof materialId !== 'string' || materialId === '') return ''
+  const material = asArray(materials).find((item) => String(item?.id) === materialId)
+  return material === undefined
+    ? `#${materialId}${t('workbench.not-in-document')}`
+    : String(material.name ?? materialId)
+}
 
-  return entries.map(([key, value]) => `${key} ${millimetreText(value)} mm`).join(' · ')
+/** 截面族显示名（v8 三族）。 */
+function sectionFamilyLabel(family) {
+  if (family === 'frame') return t('workbench.entity-section-family.frame')
+  if (family === 'surface') return t('workbench.entity-section-family.surface')
+  if (family === 'solid') return t('workbench.entity-section-family.solid')
+  return String(family ?? t('workbench.unknown'))
+}
+
+/** v8 材料 E（kPa）→ `30 GPa`（工程单位；存储仍是 kPa）。 */
+function modulusMpaText(kPa) {
+  if (typeof kPa !== 'number' || !Number.isFinite(kPa)) return '—'
+  return `${formatNumber(kPa / 1e6)} GPa`
+}
+
+/** v8 材料密度（kN/m³）→ `25 kN/m³`。 */
+function densityText(kNPerM3) {
+  if (typeof kNPerM3 !== 'number' || !Number.isFinite(kNPerM3)) return '—'
+  return `${formatNumber(kNPerM3)} kN/m³`
 }
 
 function row(label, value) {
@@ -1179,11 +1198,11 @@ export function formatMemberTaperValue(member, document) {
   const taper = member?.taper
   if (taper === null || typeof taper !== 'object') return undefined
   const sectionText = (sectionId) => {
-    const id = finiteNumber(sectionId)
+    const id = typeof sectionId === 'string' && sectionId !== '' ? sectionId : undefined
     if (id === undefined) return '—'
     const section = findDocumentById(document, 'frameSections', id)
-    if (section === undefined) return `#${String(id)}${t('workbench.not-in-document')}`
-    return `#${String(id)} ${String(section.name ?? t('workbench.unnamed-section'))}`
+    if (section === undefined) return `#${id}${t('workbench.not-in-document')}`
+    return `#${id} ${String(section.name ?? t('workbench.unnamed-section'))}`
   }
   const iStation = taperStationAt(taper, 0)
   const jStation = taperStationAt(taper, 1)
@@ -1814,7 +1833,7 @@ export const SECTION_DEFINITION_ENDPOINT = '/api/struct/definitions/surface-sect
 export function buildSurfaceThicknessEdit(view, member, section) {
   if (!isSurfaceKind(member?.kind)) return undefined
   const memberId = finiteNumber(member.id)
-  const sectionId = finiteNumber(section?.id)
+  const sectionId = typeof section?.id === 'string' && section.id !== '' ? section.id : undefined
   const thickness = surfaceSectionThickness(section)
   const editable = sectionId !== undefined && isSurfaceSectionDefinition(section)
   const locked = !canEditModel(view, 'property-apply')
@@ -1826,13 +1845,16 @@ export function buildSurfaceThicknessEdit(view, member, section) {
   } else if (locked) {
     reason = blockedNotice('property-apply')
   }
+  const part = Array.isArray(section?.parts) ? section.parts[0] : undefined
   return {
     memberId,
     sectionId,
     sectionName: typeof section?.name === 'string' ? section.name : `#${String(sectionId ?? '?')}`,
-    sectionShape: typeof section?.shape === 'string' ? section.shape : 'rect',
-    sectionParams:
-      section?.params !== null && typeof section?.params === 'object' ? section.params : {},
+    // v8 面截面：一个 part，形状 rect / circle；厚度就是 part 的宽 / 直径。
+    partShape: part?.shape === 'circle' ? 'circle' : 'rect',
+    partId: typeof part?.id === 'string' ? part.id : 'part-1',
+    role: typeof part?.role === 'string' ? part.role : 'concrete',
+    materialId: typeof part?.materialId === 'string' ? part.materialId : '',
     value: thickness,
     editable,
     locked,
@@ -1841,14 +1863,10 @@ export function buildSurfaceThicknessEdit(view, member, section) {
 }
 
 /**
- * `POST /api/struct/definitions/section { action:'update', id, section:{...} }`。
+ * `POST /api/struct/definitions/surface-section { action:'update', id, section:{...} }`。
  *
- * 请求体保留截面的名字 / 形状 / 其它参数，只替换 `thickness`；并显式带
- * `kind: 'surface'`：
- *  - 对已是面截面的定义，这是"保留原值"；
- *  - 对旧文档里"只带 thickness 的截面"，这是把它**显式标成**面截面——否则
- *    服务端按"未提交 = 保留"拿不到 kind，就退回框架截面的参数校验（要求 b/h），
- *    一次改厚度会被拒。本任务正是要让这类旧截面可保存。
+ * 请求体保留截面的名字 / part 形状 / 材料，只替换厚度；v8 的厚度同时是 part
+ * 的几何（rect 的 width/height 或 circle 的 diameter），两者必须一致。
  */
 export async function submitSectionThickness(view, edit, thicknessMetres) {
   if (edit === undefined || edit === null) {
@@ -1880,13 +1898,32 @@ export async function submitSectionThickness(view, edit, thicknessMetres) {
       error: { code: 'fetch-unavailable', message: t('workbench.properties.thickness.no-fetch') },
     }
   }
+  const part =
+    edit.partShape === 'circle'
+      ? {
+          id: edit.partId,
+          role: edit.role,
+          materialId: edit.materialId,
+          shape: 'circle',
+          diameter: thicknessMetres,
+        }
+      : {
+          id: edit.partId,
+          role: edit.role,
+          materialId: edit.materialId,
+          shape: 'rect',
+          width: thicknessMetres,
+          height: thicknessMetres,
+        }
   const fetchPayload = {
     action: 'update',
     id: edit.sectionId,
-    // 面截面资源只认 name + params.thickness（ADR-0045）：不再写 kind / shape。
     section: {
       name: edit.sectionName,
-      params: { thickness: thicknessMetres },
+      family: 'surface',
+      kind: 'uniform',
+      parts: [part],
+      thickness: thicknessMetres,
     },
   }
   let response
@@ -2504,7 +2541,9 @@ function buildPropertiesCore(view) {
   }
 
   const kind = selection.kind
-  const id = finiteNumber(selection.id)
+  // 构件 / 节点 / 编组是数字 id；v8 的截面 / 材料是字符串 id（sec-1 / mat-1）。
+  const rawId = selection.id
+  const id = finiteNumber(rawId)
 
   if (kind === 'member') {
     const member = findDocumentById(document, 'members', id)
@@ -2518,7 +2557,6 @@ function buildPropertiesCore(view) {
     }
 
     const section = findMemberSectionDefinition(document, member)
-    const material = findDocumentById(document, 'materials', member.materialId)
     const isSolid = member?.kind === 'solid'
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-member', { id: String(member.id) })),
@@ -2537,7 +2575,6 @@ function buildPropertiesCore(view) {
       const elementType = solidElementTypeForView(member, view)
       rows.push(row(t('workbench.properties.solid.element'), elementType ?? '—'))
       rows.push(row(t('workbench.properties.solid.vertices'), String(vertexCount)))
-      // v7：顶点坐标来自 `member.joints` → `document.joints`（只读、按引用顺序）。
       const vertices = memberJointIds(member)
       for (let index = 0; index < vertices.length; index += 1) {
         rows.push(
@@ -2549,12 +2586,9 @@ function buildPropertiesCore(view) {
       }
     }
 
-    // 面构件：单元类型由**面行为 + 分析类型**决定（P4.1 / P4.2）。把"这会派生成
-    // 什么"直接写在属性里：用户改行为 / 改分析类型后能当场看到结果，而不是等
-    // 求解报错。倾斜面不改变类型（线性版 / 共旋版都支持任意平面）。
+    // 面构件：单元类型由**面行为 + 分析类型**决定（P4.1 / P4.2）。
     if (member?.kind === 'surface') {
       const nonlinear = analysisIsNonlinear(view)
-      // 三角面（P4.2b）：板 / 膜也有 3 结点版本（plate3 / membrane3 与共旋版）。
       const triangle = surfaceCornerCountOf(member) === 3
       let elementType
       switch (memberSurfaceBehaviorOf(member)) {
@@ -2585,17 +2619,13 @@ function buildPropertiesCore(view) {
       rows.push(row(t('workbench.properties.solid.element'), elementType))
     }
 
-    // NaN/Infinity 的引用 id 与"没填"同义：显示"未指定"，不显示 #NaN。
-    const sectionId = finiteNumber(member.sectionId)
-    const materialId = finiteNumber(member.materialId)
-    // 体块不引用截面：刚度只由材料（E / ν / density）与 vertices 决定。显示
-    // "未指定"会让人以为补一个截面就能改刚度，所以显式写"不适用"。
-    if (isSolid) {
-      rows.push(row(t('workbench.section'), t('workbench.properties.solid.section-na')))
-    } else if (sectionId === undefined) {
+    // v8：构件只有 sectionId（字符串），材料在截面的 parts 里。悬空 / 未指定
+    // 都如实显示——不拿"材料由截面决定"掩盖一条坏引用。
+    const sectionId = typeof member.sectionId === 'string' && member.sectionId !== '' ? member.sectionId : undefined
+    if (sectionId === undefined) {
       rows.push(row(t('workbench.section'), t('workbench.unspecified')))
     } else if (section === undefined) {
-      rows.push(row(t('workbench.section'), `#${String(sectionId)}${t('workbench.not-in-document')}`))
+      rows.push(row(t('workbench.section'), `#${sectionId}${t('workbench.not-in-document')}`))
     } else {
       rows.push(
         row(
@@ -2603,13 +2633,18 @@ function buildPropertiesCore(view) {
           `${String(section.name ?? t('workbench.unnamed-section'))} #${String(section.id)}`,
         ),
       )
-      rows.push(row(t('workbench.dimensions'), sectionDimensions(section)))
+      rows.push(row(t('workbench.properties.section-family'), sectionFamilyLabel(section.family)))
+      if (section.family !== 'solid') {
+        rows.push(row(t('workbench.dimensions'), sectionDimensions(section, document?.materials)))
+        const parts = asArray(section.parts).map((part) => partLabel(part))
+        if (parts.length > 0) {
+          rows.push(row(t('workbench.properties.section-parts'), parts.join('；')))
+        }
+      }
       rows.push(row(t('workbench.section-source'), formatOrigin(section.origin)))
     }
 
-    // 面构件：所引用截面的**厚度**单独一行。厚度是参与刚度的量（壳只用 E/ν/t），
-    // 而"截面"行只是定义身份；用户在属性面板里要找的是这个数。不可编辑时
-    // （引用框架截面 / 锁定）行仍显示，并在下面的编辑块里给出去哪改的原因。
+    // 面构件：所引用截面的**厚度**单独一行。
     const surfaceThicknessEdit = buildSurfaceThicknessEdit(view, member, section)
     if (surfaceThicknessEdit !== undefined) {
       rows.push(
@@ -2622,22 +2657,69 @@ function buildPropertiesCore(view) {
       )
     }
 
-    if (materialId === undefined) {
+    // 材料：从截面 parts（或体块的 SolidSection.materialId）解析。同一截面引用
+    // 多种材料（SRC / CFST）时按 part 顺序列全，不取"第一个"冒充唯一材料。
+    const materials = section === undefined ? [] : sectionMaterialsOf(section, document?.materials)
+    if (section === undefined) {
       rows.push(row(t('workbench.material'), t('workbench.unspecified')))
-    } else if (material === undefined) {
-      rows.push(
-        row(t('workbench.material'), `#${String(materialId)}${t('workbench.not-in-document')}`),
-      )
+    } else if (materials.length === 0) {
+      rows.push(row(t('workbench.material'), t('workbench.not-in-document')))
     } else {
       rows.push(
         row(
           t('workbench.material'),
-          `${String(material.name ?? t('workbench.unnamed-material'))} #${String(material.id)}`,
+          materials
+            .map((material) => {
+              const grade =
+                typeof material.grade === 'string' && material.grade.trim() !== ''
+                  ? ` ${material.grade}`
+                  : ''
+              return `${String(material.name ?? t('workbench.unnamed-material'))}${grade}（${labelFor(MATERIAL_KIND_LABELS, material.kind)}）`
+            })
+            .join('；'),
         ),
       )
-      rows.push(row(t('workbench.elastic-modulus'), toDisplayModulus(material.E)))
-      rows.push(row(t('workbench.density'), toDisplayDensity(material.density)))
-      rows.push(row(t('workbench.material-source'), formatOrigin(material.origin)))
+      rows.push(
+        row(
+          t('workbench.elastic-modulus'),
+          materials
+            .map((material) => `${String(material.name ?? '')} ${modulusMpaText(material.elastic?.E)}`)
+            .join('；'),
+        ),
+      )
+      rows.push(
+        row(
+          t('workbench.density'),
+          materials
+            .map((material) => `${String(material.name ?? '')} ${densityText(material.elastic?.density)}`)
+            .join('；'),
+        ),
+      )
+      if (materials.length === 1) {
+        rows.push(row(t('workbench.material-source'), formatOrigin(materials[0].origin)))
+      }
+    }
+
+    // 框架截面的派生量（换算截面法；与属性面板 / 求解同源）。注册表未就绪时
+    // 返回 undefined——界面显示 `—`，不按矩形等效猜数。
+    if (section !== undefined && section.family === 'frame') {
+      const derived = frameSectionDerived(section, document?.materials)
+      if (derived !== undefined) {
+        rows.push(
+          row(
+            t('workbench.properties.section-properties'),
+            `A=${formatDerivedValue(derived.A)} m² · Iy=${formatDerivedValue(derived.Iy)} m⁴ · ` +
+              `Iz=${formatDerivedValue(derived.Iz)} m⁴ · J=${formatDerivedValue(derived.J)} m⁴`,
+          ),
+        )
+        rows.push(
+          row(
+            t('workbench.properties.section-stiffness'),
+            `EA=${formatDerivedValue(derived.EA)} N · EIy=${formatDerivedValue(derived.EIy)} N·m² · ` +
+              `EIz=${formatDerivedValue(derived.EIz)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
+          ),
+        )
+      }
     }
 
     // 设计稿 01 的五个高频项：截面 / 材料 / β / 偏心 / 行为。
@@ -2844,41 +2926,112 @@ function buildPropertiesCore(view) {
   }
 
   if (kind === 'section') {
-    const section = findSectionDefinitionById(document, id)
+    const section = findSectionDefinitionById(document, rawId)
     if (section === undefined) {
       return {
         empty: false,
-        message: t('workbench.properties.section-missing', { id: String(id ?? '?') }),
+        message: t('workbench.properties.section-missing', { id: String(rawId ?? '?') }),
         title: t('workbench.properties.title'),
         rows: [],
       }
     }
+    const materials = document?.materials ?? []
+    const rows = [
+      row(t('workbench.entity'), t('workbench.entity-section', { id: String(section.id) })),
+      row(t('workbench.name'), String(section.name ?? '—')),
+      row(t('workbench.properties.section-family'), sectionFamilyLabel(section.family)),
+      ...(section.family === 'solid'
+        ? []
+        : [row(t('workbench.dimensions'), sectionDimensions(section, materials))]),
+    ]
+    if (section.family === 'solid') {
+      const material = materials.find((item) => item?.id === section.materialId)
+      rows.push(
+        row(
+          t('workbench.material'),
+          material === undefined
+            ? `#${String(section.materialId ?? '')}${t('workbench.not-in-document')}`
+            : `${String(material.name ?? '')}（${labelFor(MATERIAL_KIND_LABELS, material.kind)}）`,
+        ),
+      )
+    } else {
+      rows.push(
+        row(
+          t('workbench.properties.section-kind'),
+          section.kind === 'composite'
+            ? `${t('workbench.properties.section-composite')} ${String(section.composite?.type ?? '')}`.trim()
+            : t('workbench.properties.section-uniform'),
+        ),
+      )
+      for (const part of asArray(section.parts)) {
+        rows.push(
+          row(
+            t('workbench.properties.section-part', {
+              id: String(part?.id ?? '?'),
+              role: String(part?.role ?? ''),
+            }),
+            `${partLabel(part)}${part?.materialId === undefined ? '' : ` · ${materialNameOf(materials, part.materialId)}`}`,
+          ),
+        )
+      }
+      const materialNames = asArray(section.parts)
+        .map((part) => materialNameOf(materials, part?.materialId))
+        .filter((text) => text !== '')
+      if (materialNames.length > 0) {
+        rows.push(row(t('workbench.material'), [...new Set(materialNames)].join('；')))
+      }
+      if (section.family === 'frame') {
+        const derived = frameSectionDerived(section, materials)
+        if (derived !== undefined) {
+          rows.push(
+            row(
+              t('workbench.properties.section-properties'),
+              `A=${formatDerivedValue(derived.A)} m² · Iy=${formatDerivedValue(derived.Iy)} m⁴ · ` +
+                `Iz=${formatDerivedValue(derived.Iz)} m⁴ · J=${formatDerivedValue(derived.J)} m⁴`,
+            ),
+          )
+          rows.push(
+            row(
+              t('workbench.properties.section-stiffness'),
+              `EA=${formatDerivedValue(derived.EA)} N · EIy=${formatDerivedValue(derived.EIy)} N·m² · ` +
+                `EIz=${formatDerivedValue(derived.EIz)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
+            ),
+          )
+        }
+      }
+      if (section.family === 'surface') {
+        rows.push(
+          row(
+            t('workbench.properties.thickness'),
+            typeof section.thickness === 'number'
+              ? `${millimetreText(section.thickness)} mm`
+              : '—',
+          ),
+        )
+      }
+    }
+    rows.push(row(t('workbench.source'), formatOrigin(section.origin)))
     return {
       empty: false,
       message: '',
       title: t('workbench.section-title', { name: String(section.name ?? `#${section.id}`) }),
-      rows: [
-        row(t('workbench.entity'), t('workbench.entity-section', { id: String(section.id) })),
-        row(t('workbench.name'), String(section.name ?? '—')),
-        row(t('workbench.shape'), String(section.shape ?? t('workbench.unknown-shape'))),
-        row(t('workbench.dimensions'), sectionDimensions(section)),
-        row(t('workbench.source'), formatOrigin(section.origin)),
-      ],
+      rows,
     }
   }
 
   if (kind === 'material') {
-    const material = findDocumentById(document, 'materials', id)
+    const material = findDocumentById(document, 'materials', rawId)
     if (material === undefined) {
       return {
         empty: false,
-        message: t('workbench.properties.material-missing', { id: String(id ?? '?') }),
+        message: t('workbench.properties.material-missing', { id: String(rawId ?? '?') }),
         title: t('workbench.properties.title'),
         rows: [],
       }
     }
-    const nu = finiteNumber(material.nu)
-    const alphaT = finiteNumber(material.alphaT)
+    const summary = materialSummary(material)
+    const design = summary?.design ?? {}
+    const designEntries = Object.entries(design)
     return {
       empty: false,
       message: '',
@@ -2887,12 +3040,23 @@ function buildPropertiesCore(view) {
         row(t('workbench.entity'), t('workbench.entity-material', { id: String(material.id) })),
         row(t('workbench.name'), String(material.name ?? '—')),
         row(t('workbench.kind'), labelFor(MATERIAL_KIND_LABELS, material.kind)),
-        row(t('workbench.elastic-modulus'), toDisplayModulus(material.E)),
-        row(t('workbench.density'), toDisplayDensity(material.density)),
-        row(t('workbench.poisson-ratio'), nu === undefined ? t('workbench.not-given') : String(nu)),
+        ...(typeof material.grade === 'string' && material.grade !== ''
+          ? [row(t('workbench.properties.grade'), material.grade)]
+          : []),
+        row(t('workbench.elastic-modulus'), modulusMpaText(material.elastic?.E)),
+        row(t('workbench.density'), densityText(material.elastic?.density)),
+        row(
+          t('workbench.poisson-ratio'),
+          typeof material.elastic?.nu === 'number' ? String(material.elastic.nu) : t('workbench.not-given'),
+        ),
         row(
           t('workbench.thermal-expansion'),
-          alphaT === undefined ? t('workbench.not-given') : `${alphaT} 1/K`,
+          typeof material.elastic?.alpha === 'number'
+            ? `${material.elastic.alpha} 1/℃`
+            : t('workbench.not-given'),
+        ),
+        ...designEntries.map(([key, value]) =>
+          row(t('workbench.properties.design-strength', { key }), `${formatNumber(value)} MPa`),
         ),
         row(t('workbench.source'), formatOrigin(material.origin)),
       ],

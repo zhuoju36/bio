@@ -44,7 +44,6 @@ const GROUP_BATCH_VALUE_WIDTH = 260
 /** 可选属性（顺序即下拉顺序）。 */
 export const GROUP_BATCH_FIELD_OPTIONS = Object.freeze([
   { value: 'sectionId', labelKey: 'workbench.group.batch.field.section' },
-  { value: 'materialId', labelKey: 'workbench.group.batch.field.material' },
   { value: 'releases', labelKey: 'workbench.group.batch.field.releases' },
   { value: 'surface', labelKey: 'workbench.group.batch.field.surface' },
 ])
@@ -58,16 +57,17 @@ export const GROUP_BATCH_RELEASE_DOFS = Object.freeze(['ux', 'uy', 'uz', 'rx', '
 /**
  * 由对话框状态造请求里的 `value`（纯函数，便于钉住"空释放 = 清空"）。
  *
- * @param {'sectionId'|'materialId'|'releases'|'surface'} field
+ * @param {'sectionId'|'releases'|'surface'} field
  * @param {{
- *   sectionId?: unknown, materialId?: unknown, behavior?: unknown,
+ *   sectionId?: unknown, behavior?: unknown,
  *   iDofs?: readonly string[], jDofs?: readonly string[],
  * }} state
  * @returns {unknown}
  */
 export function batchAssignValue(field, state = {}) {
-  if (field === 'sectionId') return Number(state.sectionId)
-  if (field === 'materialId') return Number(state.materialId)
+  if (field === 'sectionId') {
+    return typeof state.sectionId === 'string' && state.sectionId !== '' ? state.sectionId : undefined
+  }
   if (field === 'surface') return { behavior: String(state.behavior ?? 'shell') }
   const valid = (dofs) =>
     GROUP_BATCH_RELEASE_DOFS.filter((dof) => Array.isArray(dofs) && dofs.includes(dof))
@@ -267,26 +267,26 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   // 混合编组里落在另一类上的构件会被服务端逐个报告（不是静默跳过）。
   const frameSections = Array.isArray(document?.frameSections) ? document.frameSections : []
   const surfaceSections = Array.isArray(document?.surfaceSections) ? document.surfaceSections : []
-  const materials = Array.isArray(document?.materials) ? document.materials : []
+  const solidSections = Array.isArray(document?.solidSections) ? document.solidSections : []
   const sectionOptions = [
-    ...frameSections.map((section) => ({ section, surface: false })),
-    ...surfaceSections.map((section) => ({ section, surface: true })),
-  ].map(({ section, surface }) => ({
+    ...frameSections.map((section) => ({ section, kind: 'frame' })),
+    ...surfaceSections.map((section) => ({ section, kind: 'surface' })),
+    ...solidSections.map((section) => ({ section, kind: 'solid' })),
+  ].map(({ section, kind }) => ({
     value: String(section.id),
     label: t('workbench.group.batch.section-option', {
       id: String(section.id),
       name: String(section.name ?? ''),
-      kind: surface
-        ? t('workbench.group.batch.section-surface')
-        : t('workbench.group.batch.section-frame'),
+      kind:
+        kind === 'surface'
+          ? t('workbench.group.batch.section-surface')
+          : kind === 'solid'
+            ? t('workbench.group.batch.section-solid')
+            : t('workbench.group.batch.section-frame'),
     }),
   }))
-  const materialOptions = materials.map((material) => ({
-    value: String(material.id),
-    label: `#${String(material.id)} ${String(material.name ?? '')}`,
-  }))
 
-  let controls = { section: null, material: null, behavior: null, iDofs: [], jDofs: [] }
+  let controls = { section: null, behavior: null, iDofs: [], jDofs: [] }
 
   /** 端部释放的两个复选框行（i 端 / j 端），返回 `{ i, j }` 取值回调。 */
   const releaseRows = () => {
@@ -334,7 +334,7 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   let releases = null
   const renderValue = () => {
     valueHost.replaceChildren()
-    controls = { section: null, material: null, behavior: null, iDofs: [], jDofs: [] }
+    controls = { section: null, behavior: null, iDofs: [], jDofs: [] }
     releases = null
     const field = fieldSelect.value
     if (field === 'sectionId') {
@@ -354,26 +354,6 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
       )
       if (sectionOptions.length === 0) {
         valueHost.append(kit.note('group-batch-empty-sections', t('workbench.group.batch.no-sections')))
-      }
-      return
-    }
-    if (field === 'materialId') {
-      controls.material = kit.select({
-        className: 'group-batch-material',
-        options: materialOptions,
-        value: materialOptions[0]?.value,
-        width: GROUP_BATCH_VALUE_WIDTH,
-      })
-      valueHost.append(
-        kit.field({
-          label: t('workbench.group.batch.value'),
-          control: controls.material,
-          row: true,
-          labelWidth: GROUP_BATCH_LABEL_WIDTH,
-        }).element,
-      )
-      if (materialOptions.length === 0) {
-        valueHost.append(kit.note('group-batch-empty-materials', t('workbench.group.batch.no-materials')))
       }
       return
     }
@@ -438,20 +418,12 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
     const field = fieldSelect.value
     const value = batchAssignValue(field, {
       sectionId: controls.section?.value,
-      materialId: controls.material?.value,
       behavior: controls.behavior?.value,
       iDofs: releases === null ? [] : releases.get('i'),
       jDofs: releases === null ? [] : releases.get('j'),
     })
-    if (
-      (field === 'sectionId' || field === 'materialId') &&
-      (!Number.isInteger(value) || value <= 0)
-    ) {
-      setStatus(
-        field === 'sectionId'
-          ? t('workbench.group.batch.no-sections')
-          : t('workbench.group.batch.no-materials'),
-      )
+    if (field === 'sectionId' && (typeof value !== 'string' || value === '')) {
+      setStatus(t('workbench.group.batch.no-sections'))
       return
     }
     submitting = true

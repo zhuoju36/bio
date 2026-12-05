@@ -13,6 +13,7 @@
 import { t } from './i18n.js'
 
 import { millimetreText } from './units.js'
+import { findMemberSection as findMemberSectionOf, sectionLabelOf } from './section-summary.js'
 
 /**
  * 构件种类显示名：按**几何维度**（框架 / 面 / 体块，ADR-0028）。
@@ -233,162 +234,95 @@ export function memberLabel(member) {
  * 单独一层是为了"面构件引用框架截面"的历史兼容：那种截面的 thickness 是给
  * 面用的附加键，构件行仍应显示厚度，而定义行显示 b×h。
  */
-function rawThickness(section) {
-  const params = section?.params
-  if (params === null || typeof params !== 'object') return undefined
-  const thickness = finiteNumber(params['thickness'])
+/** 面截面的**厚度**（米）；不是面截面 / 缺厚度时返回 `undefined`。 */
+export function surfaceSectionThickness(section) {
+  if (section === null || typeof section !== 'object') return undefined
+  if (section.family !== 'surface') return undefined
+  const thickness = finiteNumber(section.thickness)
   return thickness !== undefined && thickness > 0 ? thickness : undefined
 }
 
-/**
- * 面截面的**厚度**（米）；不是面截面时返回 `undefined`。
- *
- * 两种都算面截面（与契约层 `SectionDef.kind` 的口径一致）：
- *  1. 显式 `kind: 'surface'`——厚度来自 `params.thickness`；
- *  2. 旧文档（没有 `kind`）：有合法的 `params.thickness` 且**没有** b×h。
- *     "只带 thickness 的截面"就是旧的手建面截面（生成器的 `面 150` 是这种），
- *     它的名字不是尺寸，表格里必须显示厚度而不是名字。
- *
- * `kind: 'frame'` 的截面即使带了 thickness 也**不**按面截面显示：框架截面
- * 展示的是 b×h（它的 A/Iu/Iv/J 由形状决定），thickness 只是给引用它的面用的
- * 附加键——把两者混成一个标签会让"这个截面到底是不是面截面"无法判断。
- */
-export function surfaceSectionThickness(section) {
-  if (section?.kind === 'frame') return undefined
-  const thickness = rawThickness(section)
-  if (thickness === undefined) return undefined
-  if (section?.kind === 'surface') return thickness
-  const b = finiteNumber(section?.params?.['b'])
-  const height = finiteNumber(section?.params?.['h'])
-  if (b !== undefined && height !== undefined) return undefined
-  return thickness
-}
-
-/** 是否是（或按旧文档口径推断为）面截面：显式 kind，或有厚度、无 b×h。 */
+/** 是否是面截面（v8 按 `family` 判断；v7 的 kind 推断已删除）。 */
 export function isSurfaceSectionDefinition(section) {
-  if (section?.kind === 'surface') return true
-  if (section?.kind === 'frame') return false
-  return surfaceSectionThickness(section) !== undefined
+  return section !== null && typeof section === 'object' && section.family === 'surface'
 }
 
 /**
- * 面截面的短标签：`t=150 mm`。
+ * 面截面的短标签：`t=150 mm`，自定义名带在厚度的前面。
  *
- * 名字**不是自动名**（`面 150`，见生成器 `slabSectionName`）时带上名字：
- * `楼板 150 · t=150 mm`。自动名的信息量完全由厚度提供，再重复一遍名字只会
- * 把树列挤窄；而自定义名往往承载"这是屋面 / 二层楼板"这类用户自己的语义，
- * 丢掉它等于让定义无法辨认。
- *
- * `thickness` 可显式传入：面构件引用框架截面（历史兼容）时，定义行应按 b×h
- * 显示，但构件行仍要显示那个 thickness；差别只在"哪种用途的标签"。
+ * 自动名（`面 150`）不再重复一遍：信息量完全由厚度提供。`thickness` 允许显式
+ * 传入，供"面构件引用了别的族截面"这种畸形数据仍显示厚度。
  */
 export function surfaceSectionLabel(section, thickness = surfaceSectionThickness(section)) {
-  const thicknessText =
-    thickness === undefined ? 't=—' : `t=${millimetreText(thickness)} mm`
+  const thicknessText = thickness === undefined ? 't=—' : `t=${millimetreText(thickness)} mm`
   const name = textOf(section?.name)
   if (name === undefined) return thicknessText
-  const autoName =
-    thickness !== undefined && name.trim() === `面 ${millimetreText(thickness)}`
+  const autoName = thickness !== undefined && name.trim() === `面 ${millimetreText(thickness)}`
   return autoName ? thicknessText : `${name} · ${thicknessText}`
 }
 
-/**
- * 按构件 `kind` 取截面集合（ADR-0045）。
- *
- * 框架构件只可能引用 `frameSections`、面构件只可能引用 `surfaceSections`。
- * `solid` 没有截面（返回 `undefined`）。
- */
+/** 按构件 `kind` 取截面集合（v8 三族）。`link` / 未知返回 `undefined`。 */
 export function sectionCollectionOf(document, kind) {
   if (kind === 'frame') return document?.frameSections
   if (kind === 'surface') return document?.surfaceSections
+  if (kind === 'solid') return document?.solidSections
   return undefined
 }
 
-/**
- * 取构件引用的截面定义。
- *
- * 先按 `kind` 选集合；若该构件没有 `kind`（畸形 / 旧快照）或找不到，再在
- * **两个集合**里兜底查找——标签只负责显示，不能因为一处数据坏就显示 `#id`。
- */
+/** 取构件引用的截面定义（按 `kind` 选集合，再跨三族兜底；只负责显示）。 */
 export function findMemberSection(document, member) {
-  const sectionId = finiteNumber(member?.sectionId)
-  if (sectionId === undefined) return undefined
-  const scoped = findById(sectionCollectionOf(document, member?.kind), sectionId)
-  if (scoped !== undefined) return scoped
-  return (
-    findById(document?.frameSections, sectionId) ?? findById(document?.surfaceSections, sectionId)
-  )
-}
-
-/** 表格/树里的截面短标签：矩形给 `300×600`，面截面给 `t=150 mm`，其余用名称。 */
-export function sectionLabel(document, member) {
-  // 体块没有截面：刚度只由材料与 vertices 几何决定。显示"未指定"会让人
-  // 以为补一个截面就能改刚度（校验器对带 sectionId 的体块报 member-section-ignored）。
-  if (member?.kind === 'solid') return t('workbench.properties.solid.section-na')
-  const sectionId = finiteNumber(member?.sectionId)
-  if (sectionId === undefined) return t('workbench.unspecified')
-  const section = findMemberSection(document, member)
-  if (section === undefined) return `#${String(sectionId)}（不在文档中）`
-  // 面构件的截面一定是面截面（集合归属）；缺厚度时显示 `t=—`，缺厚度是
-  // 文档问题，标签不该把它藏起来。
-  if (isSurfaceKind(member?.kind)) return surfaceSectionLabel(section)
-  // 面截面定义（上一句话的兜底：调用方只给 sectionId）→ t 标签。
-  if (isSurfaceSectionDefinition(section)) return surfaceSectionLabel(section)
-  const params = section?.params ?? {}
-  if (section?.shape === 'rect') {
-    const b = finiteNumber(params['b'])
-    const height = finiteNumber(params['h'])
-    if (b !== undefined && height !== undefined) {
-      return `${millimetreText(b)}×${millimetreText(height)}`
-    }
-  }
-  return textOf(section?.name) ?? `#${String(section?.id ?? sectionId)}`
-}
-
-/** 材料短标签：名称，缺定义时写明"不在文档中"。 */
-export function materialLabel(document, member) {
-  const materialId = finiteNumber(member?.materialId)
-  if (materialId === undefined) return t('workbench.unspecified')
-  const material = findById(document?.materials, materialId)
-  if (material === undefined) return `#${String(materialId)}（不在文档中）`
-  return textOf(material?.name) ?? `#${String(material?.id ?? materialId)}`
+  return findMemberSectionOf(document, member)
 }
 
 /**
- * 一条**定义**（不是构件）的截面短标签。
- *
- * 复用 `sectionLabel` 的格式（矩形给 `300×600`、其余给名称）：树里的截面组
- * 与构件行的截面徽标必须同一写法，两处各拼一份必然漂移。传一个只有
- * `sectionId` 的临时对象，是在沿用同一个"取标签"入口，不是另造数据形状。
+ * 表格 / 树里的截面短标签：
+ * - 框架：`400×600 · C30`；
+ * - 面：`t=150 mm · C30`；
+ * - 体块：`体块 · C30`（体块没有 A/I，尺寸列不适用）。
  */
-export function sectionDefinitionLabel(document, sectionId, category) {
-  // 定义行已知类别，直接在该集合里查；不靠"猜这段 id 属于谁"。
-  const collection =
-    category === 'surface'
-      ? document?.surfaceSections
-      : category === 'frame'
-        ? document?.frameSections
-        : undefined
-  const frameSection = findById(document?.frameSections, sectionId)
-  const surfaceSection = findById(document?.surfaceSections, sectionId)
-  const section = findById(collection, sectionId) ?? frameSection ?? surfaceSection
-  if (section === undefined) return `#${String(sectionId)}（不在文档中）`
-  // 未给类别时按**集合归属**判断（过滤条 / 表头只拿 id）：面截面显示 t 标签，
-  // 不能退回"当作框架截面读 shape"。
-  const surface = category === 'surface' || (category === undefined && surfaceSection !== undefined)
-  if (surface) return surfaceSectionLabel(section)
-  const params = section?.params ?? {}
-  if (section?.shape === 'rect') {
-    const b = finiteNumber(params['b'])
-    const height = finiteNumber(params['h'])
-    if (b !== undefined && height !== undefined) {
-      return `${millimetreText(b)}×${millimetreText(height)}`
-    }
+export function sectionLabel(document, member) {
+  // 体块在 v8 有 sectionId（SolidSection）。旧注释说的"体块没有截面"是 v7 的
+  // 口径；现在体块也必须引用 SolidSection 才能取材料。
+  const sectionId = typeof member?.sectionId === 'string' ? member.sectionId : undefined
+  if (sectionId === undefined || sectionId === '') {
+    if (member?.kind === 'solid') return t('workbench.properties.solid.section-na')
+    return t('workbench.unspecified')
   }
-  return textOf(section?.name) ?? `#${String(section?.id ?? sectionId)}`
+  const section = findMemberSectionOf(document, member)
+  if (section === undefined) return `#${sectionId}（不在文档中）`
+  return sectionLabelOf(section, document?.materials)
+}
+
+/** 材料短标签：按 id 取材料名；缺定义时写明"不在文档中"。 */
+export function materialLabel(document, materialId) {
+  const id = typeof materialId === 'string' ? materialId : undefined
+  if (id === undefined || id === '') return t('workbench.unspecified')
+  const material = (Array.isArray(document?.materials) ? document.materials : []).find(
+    (item) => String(item?.id) === id,
+  )
+  if (material === undefined) return `#${id}（不在文档中）`
+  return textOf(material?.name) ?? `#${String(material?.id ?? id)}`
+}
+
+/** 一条**定义**（不是构件）的截面短标签；与构件行同一写法。 */
+export function sectionDefinitionLabel(document, sectionId, category) {
+  const wanted = String(sectionId)
+  const collections =
+    category === 'surface'
+      ? [document?.surfaceSections]
+      : category === 'solid'
+        ? [document?.solidSections]
+        : category === 'frame'
+          ? [document?.frameSections]
+          : [document?.frameSections, document?.surfaceSections, document?.solidSections]
+  for (const list of collections) {
+    const found = (Array.isArray(list) ? list : []).find((item) => String(item?.id) === wanted)
+    if (found !== undefined) return sectionLabelOf(found, document?.materials)
+  }
+  return `#${wanted}（不在文档中）`
 }
 
 /** 一条**定义**（不是构件）的材料短标签；与构件行的材料列同一写法。 */
 export function materialDefinitionLabel(document, materialId) {
-  return materialLabel(document, { materialId })
+  return materialLabel(document, materialId)
 }

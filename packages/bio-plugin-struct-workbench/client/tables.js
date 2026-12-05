@@ -70,6 +70,7 @@ import { createLazyArray } from './lazy-array.js'
 import { createPanel } from './panel.js'
 import { labelFor } from './labels.js'
 import { isSolidIssueCode, solidIssueCodeText } from './solid-diagnostics.js'
+import { issueCodeLabel, issueCodeText } from './issue-code-labels.js'
 import { store as defaultStore } from './store.js'
 import { splitMaxAbsComponent } from './results.js'
 import { readEndForceTable } from './results-components.js'
@@ -621,11 +622,10 @@ export function buildIssueTable(view, range) {
     const code = typeof issue?.code === 'string' ? issue.code : t('workbench.tables.no-code')
     const message =
       typeof issue?.message === 'string' ? issue.message : t('workbench.tables.no-message')
-    // 体块诊断（solid-* / member-vertices-*）：code 列保留机器可读原文（可引用、
-    // 可搜索），title 补一句人话名 + 服务端原文。没有映射的码不硬猜。
-    const codeTitle = isSolidIssueCode(code)
-      ? `${solidIssueCodeText(code)}\n${message}`
-      : message
+    // code 列保留机器可读原文（可引用、可搜索），title 补一句人话名 +
+    // 服务端原文。体块诊断与 v8 材料/截面码都有映射；没有映射的码不硬猜。
+    const label = isSolidIssueCode(code) ? solidIssueCodeText(code) : issueCodeLabel(code)
+    const codeTitle = label === undefined ? message : `${label}\n${message}`
     return {
       id: index,
       kind: 'issue',

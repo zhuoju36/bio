@@ -44,6 +44,7 @@ import { openCaseDialog } from './case-dialog.js'
 import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { ensureSectionShapeRegistry } from './section-shape-registry.js'
 import { openMassSourceDialog } from './mass-source-dialog.js'
 import { openResponseSpectrumDialog } from './response-spectrum-dialog.js'
 import { openTimeFunctionDialog } from './time-function-dialog.js'
@@ -168,6 +169,10 @@ function registerDefinitionCommands(api, source, disposers) {
     source !== undefined &&
     typeof source.definitions === 'function' &&
     typeof source.saveSection === 'function'
+  const canEditSolidSection = () =>
+    source !== undefined &&
+    typeof source.definitions === 'function' &&
+    typeof source.saveSolidSection === 'function'
   const canEditTimeFunction = () =>
     source !== undefined &&
     typeof source.definitions === 'function' &&
@@ -355,6 +360,34 @@ function registerDefinitionCommands(api, source, disposers) {
         } catch (error) {
           api.notify?.(
             `面截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      // v8：体块也引用 SolidSection（只有 materialId）。宿主桥接
+      // `/api/struct/definitions/solid-section` 之前，按钮禁用并给出可操作原因，
+      // 不弹一个保存必然失败的窗口。
+      id: 'struct.define.solid-section',
+      title: definitionTitle('workbench.define.solid-section', 'solidSections'),
+      tab: 'solids',
+      group: 'section',
+      groupLabel: () => t('workbench.group.section'),
+      order: SECTION_GROUP_ORDER,
+      icon: SECTION_ICON,
+      enabled: canEditSolidSection,
+      disabledReason: () =>
+        '当前宿主没有提供体块截面编辑接口（缺 /api/struct/definitions/solid-section），请在宿主桥接 saveSolidSection。',
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openSectionDialog(api, { source, category: 'solid' })
+        } catch (error) {
+          api.notify?.(
+            `体块截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }
@@ -911,6 +944,19 @@ export const workbenchClient = {
         for (const dispose of disposers) dispose()
       }
     }
+
+    // 形状注册表：属性面板 / 模型树的截面摘要（A / I / J / EA…）与定义对话框
+    // 共用同一份 `section-shapes` 公式。这里在装配时**主动加载一次**，否则
+    // 打开一份已有 v8 工程时，在用户点开定义对话框之前属性面板只能显示 `—`。
+    // 失败只记录，不影响面板（后续打开对话框会重试）。
+    void ensureSectionShapeRegistry(loadSectionShapesFromVendor).then((loaded) => {
+      if (loaded === null) return
+      try {
+        store.refresh()
+      } catch (error) {
+        console.warn('[bio-workbench-client] 截面注册表就绪后重画面板失败', error)
+      }
+    })
 
     // 模型锁的**兜底闸门**：所有服务面写方法（save* / generate* / undo）经此
     // 包装；锁定期间它们直接返回失败，原方法一次都不调用（因此零写请求）。

@@ -48,7 +48,11 @@ function makeApi(extra = {}) {
 
 function mountPanel(panel) {
   const document = createStubDocument()
+  // 树是虚拟列表：给一个足够高的视口，让新增的「体块截面」组不会把构件行
+  // 挤出可见窗口（测试断言的是行内容，不是虚拟化边界）。
+  document.defaultClientHeight = 900
   const container = document.createElement('div')
+  container.clientHeight = 900
   let flushes = 0
   const unmount = panel.mount(container, {
     workspaceId: null,
@@ -163,14 +167,14 @@ test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字
   let text = properties.container.textContent
   assert.match(text, /构件 #1/)
   assert.match(text, /C1/)
-  assert.match(text, /KL-1 300×600 #10/)
+  assert.match(text, /KL-1 300×600 #sec-10/)
   assert.match(text, /β0°/)
   // P338：几何 / 物理 / 荷载三块同时可见（不再有分类标签页）。
   assert.match(text, /几何/)
   assert.match(text, /物理/)
   assert.match(text, /荷载/)
-  assert.match(text, /宽 300 mm × 高 600 mm/)
-  assert.match(text, /3e\+7 kPa/)
+  assert.match(text, /300×600 · C30/)
+  assert.match(text, /30 GPa/)
   assert.match(text, /端部释放/)
   const blocks = collectElements(
     properties.container,
@@ -199,10 +203,10 @@ test('面板：切换选中构件后属性面板重画（不是只在首次渲�
   assert.match(properties.container.textContent, /KL-1 300×600/)
   state.select({ kind: 'member', id: 3 })
   assert.match(properties.container.textContent, /构件 #3/)
-  state.select({ kind: 'material', id: 20 })
+  state.select({ kind: 'material', id: 'mat-20' })
   // P313：面板不再显示「材料 C30」大标题，改为行内/表头显示材料 #20 + C30。
   assert.match(properties.container.textContent, /C30/)
-  assert.match(properties.container.textContent, /#20/)
+  assert.match(properties.container.textContent, /#mat-20/)
 })
 
 test('事件：struct/document-changed 后模型树重渲染（重新读源）', () => {

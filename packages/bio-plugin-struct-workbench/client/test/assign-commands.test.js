@@ -37,7 +37,6 @@ const EXPECTED_COMMANDS = [
   'struct.assign.joint-spring',
   'struct.assign.node-coordinates',
   'struct.assign.frame-section',
-  'struct.assign.frame-material',
   'struct.assign.frame-releases',
   'struct.assign.frame-orientation',
   'struct.assign.frame-segments',
@@ -45,8 +44,7 @@ const EXPECTED_COMMANDS = [
   'struct.assign.surface-section',
   'struct.assign.surface-thickness',
   'struct.assign.surface-behavior',
-  'struct.assign.surface-material',
-  'struct.assign.solid-material',
+  'struct.assign.solid-section',
   'struct.assign.solid-analysis-hint',
   'struct.assign.link-stiffness',
 ]
@@ -158,7 +156,7 @@ function commandsOf(store) {
   return { api, commands, byId }
 }
 
-test('对象页签：注册 17 条命令，五组各归对应页签，顺序与组标题稳定', () => {
+test('对象页签：注册 15 条命令，五组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -182,7 +180,6 @@ test('对象页签：注册 17 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '指定')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 13)
@@ -197,7 +194,7 @@ test('对象页签：注册 17 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 30)
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').order, 30)
-  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-material').order, 33)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.solid-section').order, 40)
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 50)
 })
@@ -208,7 +205,7 @@ test('P14：框架 / 面的「指定截面」在「指定」组第一个，且�
     const group = commands
       .filter((command) => command.tab === tab && command.group === 'assign')
       .sort((a, b) => a.order - b.order)
-    assert.ok(group.length >= 4, `${tab} 的指定组应有多个命令`)
+    assert.ok(group.length >= 3, `${tab} 的指定组应有多个命令`)
     assert.ok(group[0].id.endsWith('-section'), `${tab} 的指定组首位应是指定截面`)
     assert.equal(group[0].size, 'large', `${tab} 的指定截面应是大按钮`)
     for (const command of group.slice(1)) {
@@ -233,7 +230,7 @@ test('指定页：空选时每条命令都禁用，并给出"先选择…"的可
   }
   assert.match(byId.get('struct.assign.frame-section').disabledReason(), /先选择框架构件/)
   assert.match(byId.get('struct.assign.surface-section').disabledReason(), /先选择面构件/)
-  assert.match(byId.get('struct.assign.solid-material').disabledReason(), /先选择体块构件/)
+  assert.match(byId.get('struct.assign.solid-section').disabledReason(), /先选择体块构件/)
   assert.match(byId.get('struct.assign.node-axes').disabledReason(), /先选择节点/)
   assert.match(byId.get('struct.assign.link-stiffness').disabledReason(), /先选择一条连接/)
 })
@@ -246,8 +243,7 @@ test('指定页：选中框架只启用框架组，其它组仍禁用', () => {
   const { byId } = commandsOf(store)
   for (const id of [
     'struct.assign.frame-section',
-    'struct.assign.frame-material',
-    'struct.assign.frame-releases',
+      'struct.assign.frame-releases',
     'struct.assign.frame-orientation',
     'struct.assign.frame-segments',
   ]) {
@@ -255,7 +251,7 @@ test('指定页：选中框架只启用框架组，其它组仍禁用', () => {
     assert.equal(byId.get(id).disabledReason(), '')
   }
   assert.equal(byId.get('struct.assign.surface-section').enabled(), false)
-  assert.equal(byId.get('struct.assign.solid-material').enabled(), false)
+  assert.equal(byId.get('struct.assign.solid-section').enabled(), false)
   assert.equal(byId.get('struct.assign.node-axes').enabled(), false)
 })
 

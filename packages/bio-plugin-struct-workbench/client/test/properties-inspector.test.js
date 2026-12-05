@@ -196,11 +196,11 @@ test('原语路径（真实检查器）：三块同时挂载，输入框 / 下�
 
   // 信息仍然完整：几何 / 物理 / 荷载的只读文本都在。
   const text = root.textContent
-  assert.match(text, /KL-1 300×600 #10/)
+  assert.match(text, /KL-1 300×600 #sec-10/)
   assert.match(text, /β/)
   assert.match(text, /\d+°/)
-  assert.match(text, /C30 #20/)
-  assert.match(text, /3e\+7 kPa/)
+  assert.match(text, /C30（混凝土）/)
+  assert.match(text, /C30 30 GPa/)
   assert.match(text, /当前选择没有可显示的荷载/)
 })
 
@@ -218,7 +218,7 @@ test('原语路径：重绘只更新只读表，不会重新长出输入框', ()
   const second = renderDom(renderProperties(view), doc)
   assert.equal(editableControls(second).length, 0)
   assert.equal(allElements(second).filter((el) => el.tagName === 'INPUT').length, 0)
-  assert.match(second.textContent, /KL-1 300×600 #10/)
+  assert.match(second.textContent, /KL-1 300×600 #sec-10/)
 })
 
 test('原语路径：多选摘要仍正确（共同值给具体值、不同值「多种」），且全部只读', () => {
@@ -233,7 +233,7 @@ test('原语路径：多选摘要仍正确（共同值给具体值、不同值�
   const root = renderDom(renderProperties(view), doc)
   doc.body.append(root)
   assert.match(root.textContent, /多种/)
-  assert.match(root.textContent, /KL-1 300×600 #10/)
+  assert.match(root.textContent, /KL-1 300×600 #sec-10/)
   assert.equal(editableControls(root).length, 0)
 })
 
@@ -261,7 +261,7 @@ test('旧 DOM 路径：没有输入框 / 下拉 / 按钮，表行仍逐行显示
     createStubDocument(),
   )
   assert.equal(editableControls(root).length, 0)
-  assert.match(root.textContent, /KL-1 300×600 #10/)
-  assert.match(root.textContent, /3e\+7 kPa/)
+  assert.match(root.textContent, /KL-1 300×600 #sec-10/)
+  assert.match(root.textContent, /C30 30 GPa/)
   assert.match(root.textContent, /当前选择没有可显示的荷载/)
 })

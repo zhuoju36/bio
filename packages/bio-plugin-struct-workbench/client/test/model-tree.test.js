@@ -77,6 +77,7 @@ test('模型树：十五个分组按"材料→框架截面→面截面→编组�
       'materials',
       'frame-sections',
       'surface-sections',
+      'solid-sections',
       'groups',
       'time-functions',
       'mass-sources',
@@ -93,14 +94,14 @@ test('模型树：十五个分组按"材料→框架截面→面截面→编组�
     ],
   )
   assert.deepEqual(
-    model.groups.slice(0, 3).map((group) => group.key),
-    ['materials', 'frame-sections', 'surface-sections'],
+    model.groups.slice(0, 4).map((group) => group.key),
+    ['materials', 'frame-sections', 'surface-sections', 'solid-sections'],
     '材料/截面放最前，且材料在截面之前（截面要选材料）',
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
     [t('workbench.tree.materials'), t('workbench.tree.frame-sections'),
-      t('workbench.tree.surface-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+      t('workbench.tree.surface-sections'), t('workbench.tree.solid-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -173,7 +174,7 @@ test('模型树：框架与面分开；框架带截面徽标', () => {
     '框架 #3 · B1',
     '框架 #4 · B2 悬空',
   ])
-  assert.equal(members.items[0].badge, '300×600')
+  assert.equal(members.items[0].badge, '300×600 · C30')
 })
 
 test('模型树：面进独立分组', () => {
@@ -683,6 +684,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
       'materials',
       'frame-sections',
       'surface-sections',
+      'solid-sections',
       'groups',
       'time-functions',
       'mass-sources',

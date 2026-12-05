@@ -33,9 +33,9 @@ test('属性：多选取交集，值相同给具体值；计数摘要不进属�
   assert.equal(valueOf(properties, '构件'), undefined)
   assert.equal(valueOf(properties, '节点'), undefined)
   // 三根同截面同材料：取交集中的具体值。
-  assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #10')
-  assert.equal(valueOf(properties, '材料'), 'C30 #20')
-  assert.equal(valueOf(properties, '弹性模量 E'), '3e+7 kPa')
+  assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #sec-10')
+  assert.equal(valueOf(properties, '材料'), 'C30（混凝土）')
+  assert.equal(valueOf(properties, '弹性模量 E'), 'C30 30 GPa')
   // 名称不同 → 「多种」。
   assert.equal(valueOf(properties, '名称'), '多种')
 })
@@ -48,7 +48,7 @@ test('属性：多选值不同写「多种」；材料一致仍给具体值', ()
   })
   assert.equal(valueOf(properties, '截面'), '多种')
   assert.equal(valueOf(properties, '尺寸'), '多种')
-  assert.equal(valueOf(properties, '材料'), 'C30 #20')
+  assert.equal(valueOf(properties, '材料'), 'C30（混凝土）')
 })
 
 test('属性：构件 + 结点混选时摘要两类计数', () => {
@@ -68,7 +68,7 @@ test('属性：selectionSet 只有 1 项时仍显示单根详情（不因集合�
     selectionSet: { members: [1], nodes: [] },
   })
   assert.match(properties.title, /C1/)
-  assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #10')
+  assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #sec-10')
 })
 
 test('属性：多选里构件已被删除时只给计数摘要，不编造属性', () => {

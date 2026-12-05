@@ -101,7 +101,7 @@ test('分类：材料 / 截面 / 分组 / 连接 / 刚性连接的行也各只�
     rigidLinks: [{ id: 13, positions: [[0, 0, 4], [1, 0, 4]] }],
   })
   for (const selection of [
-    { kind: 'material', id: 20 },
+    { kind: 'material', id: 'mat-20' },
     { kind: 'section', id: 10 },
     { kind: 'group', id: 30 },
     { kind: 'link', id: 12 },
@@ -184,7 +184,7 @@ test('荷载：带支座的结点（结点属性）按 joint 身份收结点荷�
 test('荷载：截面 / 材料 / 分组没有目标，给明确空态而不是捏造行', () => {
   for (const selection of [
     { kind: 'section', id: 10 },
-    { kind: 'material', id: 20 },
+    { kind: 'material', id: 'mat-20' },
     { kind: 'group', id: 30 },
   ]) {
     const loads = buildProperties({ document: sampleDocument(), selection }).tabs.loads
@@ -290,12 +290,12 @@ test('渲染（旧 DOM 路径）：几何 / 物理 / 荷载三块同时可见，
   const geometryText = blocks[0].textContent
   const physicalText = blocks[1].textContent
   const loadsText = blocks[2].textContent
-  assert.match(geometryText, /KL-1 300×600 #10/)
+  assert.match(geometryText, /KL-1 300×600 #sec-10/)
   assert.match(geometryText, /β/)
-  assert.doesNotMatch(geometryText, /C30 #20/, '物理行不混进几何块')
-  assert.match(physicalText, /C30 #20/)
-  assert.match(physicalText, /3e\+7 kPa/)
-  assert.doesNotMatch(physicalText, /KL-1 300×600 #10/, '几何行不混进物理块')
+  assert.doesNotMatch(geometryText, /C30（混凝土）/, '物理行不混进几何块')
+  assert.match(physicalText, /C30（混凝土）/)
+  assert.match(physicalText, /30 GPa/)
+  assert.doesNotMatch(physicalText, /KL-1 300×600 #sec-10/, '几何行不混进物理块')
   // 节点荷载锚结点（ADR-0057）：选中构件时荷载块如实空态。
   assert.match(loadsText, /当前选择没有可显示的荷载/)
 })
@@ -354,13 +354,13 @@ test('渲染（旧 DOM 路径）：setActiveTab 只更新兼容状态，不改�
   )
 
   // 换选中仍是三块同时可见（不再有“当前标签”被保留的行为）。
-  const materialView = { document, selection: { kind: 'material', id: 20 }, ui }
+  const materialView = { document, selection: { kind: 'material', id: 'mat-20' }, ui }
   const materialRoot = renderDom(renderProperties(materialView), createStubDocument())
   assert.deepEqual(
     blocksOf(materialRoot).map((block) => block.dataset.block),
     ['geometry', 'physical', 'loads'],
   )
-  assert.match(materialRoot.textContent, /3e\+7 kPa/)
+  assert.match(materialRoot.textContent, /30 GPa/)
 })
 
 test('无障碍：三块标题 id 唯一，section 用 aria-labelledby 指向自己的标题', () => {
@@ -449,16 +449,16 @@ test('原语路径（真实检查器）：三块同时挂载，全部只读（�
   )
 
   // 信息完整：β / 偏心的值仍以只读文本呈现。
-  assert.match(root.textContent, /KL-1 300×600 #10/)
+  assert.match(root.textContent, /KL-1 300×600 #sec-10/)
   assert.match(root.textContent, /β/)
   assert.match(root.textContent, /\d+°/)
-  assert.match(root.textContent, /C30 #20/)
+  assert.match(root.textContent, /C30（混凝土）/)
   assert.match(root.textContent, /当前选择没有可显示的荷载/)
 
   // 重绘只更新只读表（缓存 update），不会重新长出输入控件。
   const second = renderDom(renderProperties(view), doc)
   assert.equal(controlsOf(second).length, 0)
-  assert.match(second.textContent, /KL-1 300×600 #10/)
+  assert.match(second.textContent, /KL-1 300×600 #sec-10/)
 })
 
 function activeUi(tab) {
@@ -480,9 +480,12 @@ const SOLID_CUBE = [
 
 function memberPlusSolidDocument() {
   const document = sampleDocument()
+  document.solidSections = [
+    { id: 'sec-20', name: '体块 C30', family: 'solid', materialId: 'mat-20' },
+  ]
   document.members = document.members.map((member) =>
     member.id === 3
-      ? { id: 3, kind: 'solid', materialId: 20, vertices: SOLID_CUBE }
+      ? { id: 3, kind: 'solid', sectionId: 'sec-20', joints: [1, 2, 3, 4, 5, 6, 7, 8] }
       : member,
   )
   return document
@@ -495,8 +498,8 @@ test('多选：2 个构件的交集，相同值给具体值，不同值写「多
     selectionSet: { members: [1, 2], nodes: [] },
   })
   const valueOf = (label) => properties.rows.find((row) => row.label === label)?.value
-  assert.equal(valueOf(t('workbench.section')), 'KL-1 300×600 #10')
-  assert.equal(valueOf(t('workbench.material')), 'C30 #20')
+  assert.equal(valueOf(t('workbench.section')), 'KL-1 300×600 #sec-10')
+  assert.equal(valueOf(t('workbench.material')), 'C30（混凝土）')
   assert.equal(valueOf(t('workbench.kind')), t('workbench.frame'))
   assert.equal(valueOf(t('workbench.name')), '多种')
 })
@@ -531,7 +534,7 @@ test('多选：只存在于一个实体的属性整行隐藏（框架 + 体块�
   )
   assert.equal(
     properties.rows.find((row) => row.label === t('workbench.material'))?.value,
-    'C30 #20',
+    'C30（混凝土）',
   )
 })
 
@@ -557,8 +560,8 @@ test('多选：几何 / 物理表格严格按交集，表格里出现「多种�
 
   ui.setActiveTab('physical')
   root = renderDom(renderProperties(view), createStubDocument())
-  assert.match(root.textContent, /C30 #20/)
-  assert.match(root.textContent, /3e\+7 kPa/)
+  assert.match(root.textContent, /C30（混凝土）/)
+  assert.match(root.textContent, /30 GPa/)
 })
 
 test('单选：表格逐行给属性，不受多选交集规则影响', () => {
@@ -592,8 +595,8 @@ test('变截面：几何页只读回显 i/j 截面 + 插值 + 份数；没有 ta
           taper: {
             kind: 'linear',
             stations: [
-              { at: 0, sectionId: 10 },
-              { at: 1, sectionId: 11 },
+              { at: 0, sectionId: 'sec-10' },
+              { at: 1, sectionId: 'sec-11' },
             ],
           },
           taperSegments: 4,
@@ -608,8 +611,8 @@ test('变截面：几何页只读回显 i/j 截面 + 插值 + 份数；没有 ta
     (item) => item.label === t('workbench.properties.taper'),
   )
   assert.ok(row, '有 taper 时必须出现「变截面」行')
-  assert.match(row.value, /i #10 /)
-  assert.match(row.value, /j #11 /)
+  assert.match(row.value, /i #sec-10 /)
+  assert.match(row.value, /j #sec-11 /)
   assert.match(row.value, /线性插值/)
   assert.match(row.value, /4 段\/区间/)
   assert.equal(
@@ -637,8 +640,8 @@ test('变截面多选：相同值给具体值、不同值「多种」、一端�
           taper: {
             kind,
             stations: [
-              { at: 0, sectionId: 10 },
-              { at: 1, sectionId: 11 },
+              { at: 0, sectionId: 'sec-10' },
+              { at: 1, sectionId: 'sec-11' },
             ],
           },
           taperSegments: 4,
@@ -654,7 +657,7 @@ test('变截面多选：相同值给具体值、不同值「多种」、一端�
   const sameValue = sameProps.rows.find(
     (item) => item.label === t('workbench.properties.taper'),
   )?.value
-  assert.match(sameValue, /i #10 /)
+  assert.match(sameValue, /i #sec-10 /)
 
   const mixed = sampleDocument()
   mixed.members = mixed.members.map((member) => tapered(member, member.id === 2 ? 'stepped' : 'linear'))
