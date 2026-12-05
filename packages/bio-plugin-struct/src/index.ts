@@ -5,6 +5,7 @@ import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
   FrameSection,
   SolidSection,
+  CableSection,
   StructMaterial,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
@@ -99,6 +100,8 @@ export interface StructDefinitions {
   readonly surfaceSections: readonly SurfaceSection[]
   /** v8 体块截面（只有材料引用；本插件从图纸提取梁柱，不生成体块）。 */
   readonly solidSections: readonly SolidSection[]
+  /** v8 索截面（材料 + 面积；P4-A，本插件不生成索）。 */
+  readonly cableSections: readonly CableSection[]
   readonly materials: readonly StructMaterial[]
 }
 
@@ -213,6 +216,7 @@ export default class StructPlugin extends Service implements StructService {
       ],
       surfaceSections: [],
       solidSections: [],
+      cableSections: [],
       materials: [
         // 材料定义只存物理属性；强度归规范验算插件（ADR-0018）。
         // v8 单位：E 存 kPa、density 存 kN/m³（插件配置按 Pa 书写，这里换算一次）。

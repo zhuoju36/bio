@@ -1231,6 +1231,37 @@ export function openSectionDialog(api, options = {}) {
     labelWidth: SECTION_LABEL_WIDTH,
   })
 
+  // 张拉膜预张力（P4-B）：面内**无应力应变**（无量纲，负值 = 预张）。
+  // 只对 behavior=tension-membrane 的构件生效；其它行为引用带预张力的截面
+  // 由文档校验 / 派生显式拒绝（不静默忽略）。
+  const surfacePrestrainXInput = kit.number({
+    className: 'defs-surface-prestrain-x',
+    width: SECTION_NUMBER_WIDTH,
+  })
+  surfacePrestrainXInput.native.step = 'any'
+  const surfacePrestrainXField = kit.field({
+    label: '预张应变 εx',
+    control: surfacePrestrainXInput,
+    unit: '—',
+    help: '面内无应力应变（无量纲），**负值 = 预张**；留空 = 0。只对「张拉膜（只拉）」生效。' +
+      '等双轴预张 εx = εy = −ε 时单位宽度预张力 N₀ = E·t·ε/(1−ν)。',
+    row: true,
+    labelWidth: SECTION_LABEL_WIDTH,
+  })
+  const surfacePrestrainYInput = kit.number({
+    className: 'defs-surface-prestrain-y',
+    width: SECTION_NUMBER_WIDTH,
+  })
+  surfacePrestrainYInput.native.step = 'any'
+  const surfacePrestrainYField = kit.field({
+    label: '预张应变 εy',
+    control: surfacePrestrainYInput,
+    unit: '—',
+    help: '同 εx：无量纲无应力应变，负值 = 预张；留空 = 0。',
+    row: true,
+    labelWidth: SECTION_LABEL_WIDTH,
+  })
+
   // 索截面：面积按 mm² 输入（工程习惯），保存时换算成 m²。
   const cableAreaInput = kit.number({
     className: 'defs-cable-area',
@@ -1357,6 +1388,8 @@ export function openSectionDialog(api, options = {}) {
     partsCard.element,
     compositeCard.element,
     surfaceMode ? surfaceThicknessField.element : null,
+    surfaceMode ? surfacePrestrainXField.element : null,
+    surfaceMode ? surfacePrestrainYField.element : null,
     cableMode ? cableAreaField.element : null,
     importButton.element,
     importArea,
@@ -1420,6 +1453,16 @@ export function openSectionDialog(api, options = {}) {
     }
     refresh()
   })
+  surfacePrestrainXInput.native.addEventListener('input', () => {
+    draft.prestrainX = surfacePrestrainXInput.value
+    dirty = true
+    refresh()
+  })
+  surfacePrestrainYInput.native.addEventListener('input', () => {
+    draft.prestrainY = surfacePrestrainYInput.value
+    dirty = true
+    refresh()
+  })
   templateSelect.element.addEventListener('change', () => {
     draft = draftWithTemplate(draft, templateSelect.value)
     dirty = true
@@ -1460,6 +1503,8 @@ export function openSectionDialog(api, options = {}) {
       ['name', nameInput],
       ['template', templateSelect],
       ['thickness', surfaceThicknessInput],
+      ['prestrainX', surfacePrestrainXInput],
+      ['prestrainY', surfacePrestrainYInput],
       ['areaMm2', cableAreaInput],
       ['materialId', partControls[0]?.select],
       ['composite.referenceMaterialId', compositeReference],
@@ -1889,6 +1934,8 @@ export function openSectionDialog(api, options = {}) {
     nameInput.setValue(draft.name)
     templateSelect.setValue(draft.template ?? '')
     surfaceThicknessInput.setValue(draft.thickness ?? '')
+    surfacePrestrainXInput.setValue(draft.prestrainX ?? '')
+    surfacePrestrainYInput.setValue(draft.prestrainY ?? '')
     cableAreaInput.setValue(draft.areaMm2 ?? '')
     // 参考材料下拉：留空 = 默认混凝土；其余按材料清单列（不按 role 过滤——
     // 参考材料只需要一个 E，明细见组合元数据说明）。

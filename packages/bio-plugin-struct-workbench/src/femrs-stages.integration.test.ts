@@ -141,6 +141,7 @@ function baseDocument(args: {
     frameSections: args.sections,
     surfaceSections: args.surfaceSections ?? [],
     solidSections: [],
+    cableSections: [],
     materials: args.materials,
     groups: args.groups ?? [],
     supports: args.supports,

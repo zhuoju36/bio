@@ -33,6 +33,7 @@ export const SURFACE_BEHAVIOR_LABELS = {
   shell: 'workbench.surfaceBehavior.shell',
   plate: 'workbench.surfaceBehavior.plate',
   membrane: 'workbench.surfaceBehavior.membrane',
+  'tension-membrane': 'workbench.surfaceBehavior.tension-membrane',
   none: 'workbench.surfaceBehavior.none',
 }
 
@@ -64,7 +65,10 @@ export function memberKindTone(member) {
   if (member?.kind !== 'surface') return undefined
   const behavior =
     typeof member?.surface?.behavior === 'string' ? member.surface.behavior : 'shell'
-  return MEMBER_KIND_TONES[`surface:${behavior}`] ?? MEMBER_KIND_TONES['surface:shell']
+  // 张拉膜复用普通膜的紫：色板不新增裸颜色（设计 token 门禁不允许），
+  // 视觉区分靠标签「张拉膜（只拉）」本身。
+  const toneKey = behavior === 'tension-membrane' ? 'surface:membrane' : `surface:${behavior}`
+  return MEMBER_KIND_TONES[toneKey] ?? MEMBER_KIND_TONES['surface:shell']
 }
 
 /** 荷载样式的种类（`LoadCaseKind`）。 */
@@ -184,6 +188,9 @@ export function elementTypeLabel(member) {
   const corners = surfaceCornerCountOf(member)
   const behavior = typeof member?.surface?.behavior === 'string' ? member.surface.behavior : 'shell'
   if (behavior === 'none') return undefined
+  // 张拉膜（P4-B）：只有非线性静力、只有四边形；类型与角点数无关（3 个角点
+  // 不允许，校验 / 派生会拒绝，这里仍给类型名以便一眼看出"它会派生成什么"）。
+  if (behavior === 'tension-membrane') return 'tension-membrane4'
   if (corners === 3) {
     if (behavior === 'plate') return 'plate3'
     if (behavior === 'membrane') return 'membrane3'

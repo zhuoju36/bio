@@ -1111,7 +1111,7 @@ test('surface.behavior：只导荷面用在框架上 / 旧 behavior 字段 → �
   } as unknown as StructModel
   assert.throws(
     () => deriveAnalysisModel(unknown),
-    /surface-behavior-unknown[\s\S]*shell \/ plate \/ membrane \/ none/,
+    /surface-behavior-unknown[\s\S]*shell \/ plate \/ membrane \/ tension-membrane \/ none/,
   )
 })
 

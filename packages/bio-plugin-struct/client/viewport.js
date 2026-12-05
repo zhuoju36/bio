@@ -7384,10 +7384,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const behaviorSelect = window.document.createElement('select')
       applyStyle(behaviorSelect, INPUT_STYLE)
       // 三角面不允许 only-load（none）：给一个"选了就报错"的选项不是可编辑。
+      // 三角面：`none`（导荷按矩形四边推导）与 `tension-membrane`（只有四边形
+      // TL 膜）都不可选；四角面四个行为全给。
       const behaviors =
         points.length === 3
           ? ['shell', 'plate', 'membrane']
-          : ['shell', 'plate', 'membrane', 'none']
+          : ['shell', 'plate', 'membrane', 'tension-membrane', 'none']
       for (const behavior of behaviors) {
         const option = window.document.createElement('option')
         option.value = behavior

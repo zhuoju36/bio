@@ -263,6 +263,51 @@ export interface ElementSolidStress {
 }
 
 /**
+ * 一个**张拉膜单元**的结果（P4-B：只拉 + 预张力 + 几何非线性）。
+ *
+ * **元素级代表值**：2×2 Gauss 点按 `detJ` 面积加权平均，不是逐点场；
+ * 结果面板"每个面一个值"与它一致。
+ *
+ * ## 单位与口径
+ *
+ * - `nx` / `ny` / `nxy`：**单位宽度膜力**（N/m），拉为正；
+ * - `sigmaX` / `sigmaY` / `tauXY`：平均应力（Pa）；
+ * - `principalMax` / `principalMin`：平均应力的主值（Pa）；
+ * - 力学口径是 TL 格式的**第二 Piola–Kirchhoff 应力合力**（`S·t`）：
+ *   小应变（≤ 1%）下与 Cauchy 膜力相差 O(ε)（≤ 1%）。**不是** Cauchy 膜力。
+ *
+ * ## 只拉
+ *
+ * `slack === true` 表示元素级主动集把整块膜判为松弛：所有应力分量与膜力恒为
+ * **0**（不产生压力，也不保留预张力）。**元素级松弛，不是褶皱（wrinkle）模型**：
+ * 双向拉压混合时受压方向不会被单独卸掉。
+ */
+export interface ElementTensionMembraneForce {
+  /** 单元编号（与模型 `elements[].id` 一致）。 */
+  readonly element: number
+  /** 单位宽度膜力 Nx（N/m，拉为正；松弛时 0）。 */
+  readonly nx: number
+  /** 单位宽度膜力 Ny（N/m）。 */
+  readonly ny: number
+  /** 单位宽度膜力 Nxy（N/m）。 */
+  readonly nxy: number
+  /** 平均应力 σx（Pa）。 */
+  readonly sigmaX: number
+  /** 平均应力 σy（Pa）。 */
+  readonly sigmaY: number
+  /** 平均剪应力 τxy（Pa）。 */
+  readonly tauXY: number
+  /** 平均主应力 σ₁（Pa）。 */
+  readonly principalMax: number
+  /** 平均主应力 σ₂（Pa）。 */
+  readonly principalMin: number
+  /** 是否松弛（`true` = 只拉判据判为松弛，膜力与应力恒为 0）。 */
+  readonly slack: boolean
+  /** 参考面积（m²）。 */
+  readonly area: number
+}
+
+/**
  * **一个结点的自动局部基**（P4.2：倾斜纯板 / 纯膜）。
  *
  * 内核为倾斜纯板 / 纯膜的每个结点自动生成局部基（用户**无需输入**）：
@@ -464,6 +509,23 @@ export interface CaseResult {
    * 消费方按需读，也让"有结果"与"被跳过"在类型上不可混淆。
    */
   readonly solidStressesSkipped?: readonly ElementSolidStressSkip[]
+  /**
+   * **张拉膜单元结果**（P4-B：只拉 + 预张力 + 几何非线性）。
+   *
+   * 逐单元给出元素级代表值 `Nx / Ny / Nxy`（N/m，第二 Piola 应力合力）+ 松弛标记；
+   * **不输出弯矩 / 剪力**（张拉膜没有弯曲刚度，M / Q 不存在，给 0 会被误读成"算出来是 0"）。
+   *
+   * ## 出现范围
+   *
+   * - 只在**几何非线性静力**（`nonlinear-static`）的参考工况里出现：
+   *   张拉膜只有这一条分析路径（线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长都显式拒绝）；
+   * - 模型里没有张拉膜时**缺省**（不给既有模型平白增加一个空键）；
+   * - 组合结果**不叠加膜力**（与实体应力同一规则）：缺省 = 没有该结果，
+   *   不是"膜力为零"。松弛单元的膜力恒为 0，用 `slack` 区分。
+   *
+   * **缺省 = 求解器没有导出该字段**（旧内核产物 / 替身模块），不是"没有张拉膜"。
+   */
+  readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
 }
 
 /* ─────────────────── 统一端力入口（局部元组解释） ─────────────────── */

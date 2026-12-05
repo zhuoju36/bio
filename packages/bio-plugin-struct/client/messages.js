@@ -430,6 +430,7 @@ export const structMessages = {
     'struct.viewport.surface.behavior-shell': "壳（shell）",
     'struct.viewport.surface.behavior-plate': "板（plate）",
     'struct.viewport.surface.behavior-membrane': "膜（membrane）",
+    'struct.viewport.surface.behavior-tension-membrane': "张拉膜（只拉，tension-membrane）",
     'struct.viewport.surface.behavior-none': "只导荷（none，仅四角面）",
     'struct.viewport.surface.no-defs': "当前文档缺少面截面或材料定义：请先到「定义」页新建，再回来确定。",
     'struct.viewport.surface.select-defs': "请选择面截面与材料（当前文档缺定义时需先到「定义」页新建）",
@@ -939,6 +940,7 @@ export const structMessages = {
     'struct.viewport.surface.behavior-shell': "Shell (shell)", // needs-review
     'struct.viewport.surface.behavior-plate': "Plate (plate)", // needs-review
     'struct.viewport.surface.behavior-membrane': "Membrane (membrane)", // needs-review
+    'struct.viewport.surface.behavior-tension-membrane': "Tension membrane (tension only)", // needs-review
     'struct.viewport.surface.behavior-none': "Load-only (none; quads only)", // needs-review
     'struct.viewport.surface.no-defs': "The current document lacks surface section or material definitions: create them on the Definitions tab first, then come back to confirm.", // needs-review
     'struct.viewport.surface.select-defs': "Select a surface section and material (if the document lacks definitions, create them on the Definitions tab first)", // needs-review

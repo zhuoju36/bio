@@ -3065,6 +3065,7 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'membrane4-corotational',
       'plate3-corotational',
       'membrane3-corotational',
+      'tension-membrane4',
       'hex8',
       'hex8-j2',
       'hex8-tl',

@@ -105,6 +105,9 @@ test('截面类别：四个入口（框架 / 面 / 体块 / 索）', () => {
     template: 'rect',
     materialId: '',
     thickness: '',
+    // P4-B 张拉膜预张力（无应力应变，留空 = 0）：只属于面截面草稿。
+    prestrainX: '',
+    prestrainY: '',
   })
   const draft = sectionDraftOf(SURFACE_SECTION, 'surface')
   assert.equal(draft.category, 'surface')

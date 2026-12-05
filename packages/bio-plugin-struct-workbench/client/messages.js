@@ -558,6 +558,7 @@ export const workbenchMessages = {
     'workbench.surfaceBehavior.shell': "壳",
     'workbench.surfaceBehavior.plate': "板",
     'workbench.surfaceBehavior.membrane': "膜",
+    'workbench.surfaceBehavior.tension-membrane': "张拉膜（只拉）",
     'workbench.surfaceBehavior.none': "只导荷",
     'workbench.dead': "恒载",
     'workbench.live': "活载",
@@ -873,7 +874,8 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.save': '应用',
     'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
     'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
-    'workbench.properties.surfaceBehavior.invalid': '面行为只能是壳 / 板 / 膜 / 只导荷。',
+    'workbench.properties.surfaceBehavior.invalid':
+      '面行为只能是壳 / 板 / 膜 / 张拉膜（只拉）/ 只导荷。',
     'workbench.properties.surfaceBehavior.no-fetch': '当前环境没有 fetch，无法保存面行为。',
     'workbench.properties.surfaceBehavior.http-error': '保存面行为失败（HTTP {status}），服务端没有给出可读原因。',
     'workbench.properties.surfaceBehavior.network-error': '保存面行为失败（网络错误）：{message}',
@@ -889,6 +891,14 @@ export const workbenchMessages = {
       '不要把该面的支座设成局部坐标轴（axes）——内核自动局部基与用户结点局部轴互斥。',
     'workbench.properties.surfaceBehavior.load-only':
       '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架，下一轮求解按此行为。',
+    'workbench.properties.surfaceBehavior.tension-membrane':
+      '张拉膜（只拉，tension-membrane）：派生 tension-membrane4（4 节点、每节点 3 个平动自由度；TL 几何非线性）。' +
+      '只允许**非线性静力**：线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长都显式拒绝（不按线弹膜凑合）。' +
+      '预张力来自面截面的预张应变（εx / εy，负值 = 预张）——它给平膜提供横向刚度，所以能承受风压 / 自重。' +
+      '只拉是**元素级**主动集：所有积分点最大主应力 ≤ 0 时整块膜松弛、膜力恒为 0；' +
+      '双向拉压混合时受压方向不会单独卸掉（这是元素级近似，不是褶皱模型）。' +
+      '结果只有面内 Nx / Ny / Nxy + 松弛标记，不输出弯矩 / 剪力。三角面暂不支持（只有四边形 TL 膜）。',
+    'workbench.properties.surface.prestrain': '预张应变 εx / εy',
     'workbench.properties.surfaceBehavior.derivation-other':
       '当前文档不可派生，但服务端原因没有指向这个构件（可能来自其它构件）。',
     // ── 面厚度（SectionDef.params.thickness）显示与就地编辑 ─────────
@@ -1227,6 +1237,7 @@ export const workbenchMessages = {
     'workbench.group.batch.behavior.shell': '壳（shell）',
     'workbench.group.batch.behavior.plate': '板（plate）',
     'workbench.group.batch.behavior.membrane': '膜（membrane）',
+    'workbench.group.batch.behavior.tension-membrane': '张拉膜（只拉，tension-membrane）',
     'workbench.group.batch.behavior.none': '只导荷（none）',
     'workbench.group.batch.summary': '已对编组批量赋值 {updated} 个构件（一步撤销可整批回退）。',
     'workbench.group.batch.summary-skipped': '已更新 {updated} 个构件，跳过 {skipped} 个不适用构件：{reasons}',
@@ -1809,6 +1820,8 @@ export const workbenchMessages = {
     'workbench.tables.component-unknown': '未知结果分量「{component}」',
     'workbench.tables.component-no-result': '该工况没有结果数据，无法给出分量极值。',
     'workbench.tables.component-no-end-forces': '结果里没有端力表（localEndForces），无法给出内力分量；不显示 0。',
+    'workbench.tables.component-no-membrane-forces':
+      '结果里没有张拉膜结果（tensionMembraneForces，只有非线性静力的张拉膜会输出），无法给出面内 Nx / Ny / Nxy；不显示 0。',
     'workbench.tables.component-no-map': '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件。',
     'workbench.tables.component-bad-map': '构件→单元映射（memberToElements）形状无法识别（需要 Map），无法把单元端力归到构件。',
     'workbench.tables.component-no-frame-forces': '结果里没有与构件对应的杆单元端力（求解器未导出，或构件是面 / 体块）。',
@@ -3579,6 +3592,7 @@ export const workbenchMessages = {
     'workbench.surfaceBehavior.shell': "Shell", // needs-review
     'workbench.surfaceBehavior.plate': "Plate", // needs-review
     'workbench.surfaceBehavior.membrane': "Membrane", // needs-review
+    'workbench.surfaceBehavior.tension-membrane': "Tension membrane (tension only)", // needs-review
     'workbench.surfaceBehavior.none': "Loads only", // needs-review
     'workbench.dead': "Dead", // needs-review
     'workbench.live': "Live", // needs-review
@@ -3881,7 +3895,7 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.save': 'Apply', // needs-review
     'workbench.properties.surfaceBehavior.saved': 'Surface behaviour saved: {behavior}.', // needs-review
     'workbench.properties.surfaceBehavior.unchanged': 'Already matches the document; nothing changed.', // needs-review
-    'workbench.properties.surfaceBehavior.invalid': 'Surface behaviour must be shell / plate / membrane / loads only.', // needs-review
+    'workbench.properties.surfaceBehavior.invalid': 'Surface behaviour must be shell / plate / membrane / tension membrane (tension only) / loads only.', // needs-review
     'workbench.properties.surfaceBehavior.no-fetch': 'No fetch in this environment; cannot save the surface behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.http-error': 'Saving the surface behaviour failed (HTTP {status}) and the server gave no readable reason.', // needs-review
     'workbench.properties.surfaceBehavior.network-error': 'Saving the surface behaviour failed (network error): {message}', // needs-review
@@ -3893,6 +3907,9 @@ export const workbenchMessages = {
       'This surface is not axis-aligned: the kernel generates a local basis for each of its nodes from the surface normal (no local axes input needed); the results panel shows "inclined-surface automatic local bases (N nodes)". Do not give its supports local axes (axes) — kernel automatic bases and user nodal axes are mutually exclusive.', // needs-review
     'workbench.properties.surfaceBehavior.load-only':
       'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules, and the next solve uses this behaviour.', // needs-review
+    'workbench.properties.surfaceBehavior.tension-membrane':
+      'Tension membrane (tension only): derives tension-membrane4 (4 nodes, 3 translations per node; total-Lagrangian geometric nonlinearity). Only nonlinear static is allowed: linear / modal / buckling / P-Delta / time history / arc-length are rejected explicitly. Prestress comes from the surface section prestrain (ex / ey, negative = pretension) and gives a flat membrane its transverse stiffness, so it can carry wind pressure and self weight. Tension-only is an element-level active set: when every Gauss point has a non-positive maximum principal stress the whole element goes slack and its membrane forces are zero; in mixed tension/compression the compressive direction is not relieved separately (element-level approximation, not a wrinkle model). Results are in-plane Nx / Ny / Nxy plus a slack flag; no bending moments or shears. Triangle surfaces are not supported yet (quadrilateral TL membrane only).', // needs-review
+    'workbench.properties.surface.prestrain': 'Prestrain ex / ey', // needs-review
     'workbench.properties.surfaceBehavior.derivation-other':
       'The document cannot be derived, but the server reason does not point at this member (it may come from another member).', // needs-review
     // ── Surface thickness (SectionDef.params.thickness) ─────────────
@@ -4221,6 +4238,7 @@ export const workbenchMessages = {
     'workbench.group.batch.behavior.shell': 'Shell', // needs-review
     'workbench.group.batch.behavior.plate': 'Plate', // needs-review
     'workbench.group.batch.behavior.membrane': 'Membrane', // needs-review
+    'workbench.group.batch.behavior.tension-membrane': 'Tension membrane (tension only)', // needs-review
     'workbench.group.batch.behavior.none': 'Load-only (none)', // needs-review
     'workbench.group.batch.summary': 'Assigned the property to {updated} members of the group (one undo reverts the batch).', // needs-review
     'workbench.group.batch.summary-skipped': 'Updated {updated} members, skipped {skipped} non-applicable members: {reasons}', // needs-review
@@ -4793,6 +4811,8 @@ export const workbenchMessages = {
     'workbench.tables.component-unknown': 'Unknown result component "{component}".', // needs-review
     'workbench.tables.component-no-result': 'This case has no result data, so component extremes cannot be given.', // needs-review
     'workbench.tables.component-no-end-forces': 'The result has no end-force table (localEndForces), so internal-force components are not available; 0 is not shown instead.', // needs-review
+    'workbench.tables.component-no-membrane-forces':
+      'The result has no tension-membrane results (tensionMembraneForces; only nonlinear-static tension membranes produce them), so in-plane Nx / Ny / Nxy are not available; 0 is not shown instead.', // needs-review
     'workbench.tables.component-no-map': 'The data source provides no member→element map (memberToElements), so element end forces cannot be attributed to members.', // needs-review
     'workbench.tables.component-bad-map': 'The member→element map (memberToElements) shape is unrecognised (a Map is required), so element end forces cannot be attributed to members.', // needs-review
     'workbench.tables.component-no-frame-forces': 'The result has no frame-element end forces for the members (not exported by the solver, or the members are surfaces / solids).', // needs-review

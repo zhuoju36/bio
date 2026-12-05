@@ -11,7 +11,9 @@ import type { CaseType } from './document.ts'
 import {
   CABLE_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
+  TENSION_MEMBRANE4_ELEMENT_TYPE,
   isCableElementType,
+  isTensionMembrane4ElementType,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   isCorotationalPlateMembraneElementType,
   isInitialStrain2DElementType,
@@ -558,6 +560,7 @@ export function validateAnalysisModel(
   // **所有**声明的工况都必须是 nonlinear-static——元素表在工况间共享，
   // 某一条线性工况遇上索就会算错。绝不静默当桁架或框架。
   checkCableElementPaths(model, analysisTypes, add)
+  checkTensionMembraneElementPaths(model, analysisTypes, add)
 
   // ── 刚性连接（MPC）：形状 / 结点 / 自由度 / 分析路径（P5.2）──────────
   checkMpcs(model, analysisTypes, add)
@@ -3187,10 +3190,14 @@ function checkPrescribedDisplacements(
  * "校验说能算、求解器却拒绝"）。
  */
 function nonlinearSelfWeightOnlyCables(model: AnalysisModel): boolean {
-  const hasCable = model.elements.some((element) => isCableElementType(element.type))
-  if (!hasCable) return false
+  // P4-B：张拉膜与索共用"适配层折算成结点力"的非线性自重路径
+  // （`#cableSelfWeightNodalLoads` 同时处理 cable 与 tension-membrane4）。
+  const supported = (type: string): boolean =>
+    isCableElementType(type) || isTensionMembrane4ElementType(type)
+  const hasSupported = model.elements.some((element) => supported(element.type))
+  if (!hasSupported) return false
   return model.elements.every((element) => {
-    if (isCableElementType(element.type)) return true
+    if (supported(element.type)) return true
     const density: unknown = element.props?.['density']
     return !(typeof density === 'number' && Number.isFinite(density) && density > 0)
   })
@@ -3247,8 +3254,8 @@ function checkNonlinearLoadCase(
    * 本模型的非线性自重是否**只**由索单元构成（{@link nonlinearSelfWeightOnlyCables}）。
    *
    * `true` 时允许 nonlinear-static 带 `gravity`：适配层会把索的 `ρ·A·L·g`
-   * 折算成两端各半的结点力（`#cableSelfWeightNodalLoads`）。弧长法尚未接通索的
-   * 建模入口，所以仍拒绝。
+   * 与张拉膜的 `ρ·t·A₀·g` 折算成结点力（`#cableSelfWeightNodalLoads`）。
+   * 弧长法尚未接通索 / 张拉膜的建模入口，所以仍拒绝。
    */
   cableSelfWeight = false,
 ): void {
@@ -4472,6 +4479,50 @@ function checkCableElementPaths(
           '请把该工况改成 nonlinear-static（用非线性静力分析）；' +
           '若只想算一根线性二力杆，请改用 frame 构件（两端释放 ry + rz）。' +
           (label === '' ? '' : `模型里的索单元：${label}${cables.length > 5 ? ' 等' : ''}。`),
+        element.id,
+      )
+    }
+  }
+}
+
+/**
+ * 张拉膜（`tension-membrane4`）的**分析路径门禁**（P4-B）。
+ *
+ * 内核 `TensionMembrane4` 的"张紧 ⇄ 松弛"状态只在几何非线性静力的 Newton
+ * 路径上追踪（`solve_static_nonlinear*`）：线性 `solve_linear` 把它按 `u = 0`
+ * 线性化、不追踪松弛；模态 / 屈曲 / P-Δ / 时程 / 反应谱没有只拉状态量；
+ * 弧长法入口内核也显式 `NOT_IMPLEMENTED`（`Model::ensure_no_tension_membrane`）。
+ *
+ * 这里对**每一条**声明的工况点名拒绝，而不是让求解器在无上下文的错误里崩。
+ * 派生层与文档校验器还有两道同类门禁（`surface-behavior-tension-membrane-
+ * analysis-unsupported` / `surface-tension-membrane-analysis-unsupported`）：
+ * 三处都判，是因为 IR 也可能由调用方手写、绕过派生。
+ */
+function checkTensionMembraneElementPaths(
+  model: AnalysisModel,
+  analysisTypes: ReadonlySet<string>,
+  add: AddIssue,
+): void {
+  const membranes = model.elements.filter((element) =>
+    isTensionMembrane4ElementType(element.type),
+  )
+  if (membranes.length === 0) return
+  const label = membranes
+    .slice(0, 5)
+    .map((element) => String(element.id))
+    .join('、')
+  for (const declaredType of analysisTypes) {
+    if (declaredType === 'nonlinear-static') continue
+    for (const element of membranes) {
+      add(
+        'tension-membrane-requires-nonlinear',
+        `单元 ${element.id}（${TENSION_MEMBRANE4_ELEMENT_TYPE.id}）是张拉膜，但工况声明的分析类型是 ` +
+          `${declaredType}：张拉膜的"张紧 / 松弛"切换与预张力释放只在**几何非线性静力**` +
+          '（nonlinear-static）的 Newton 路径上追踪；线性 / 模态 / 屈曲 / P-Δ / 时程 / 反应谱 / ' +
+          '弧长要么把它当成不追踪松弛的线弹膜，要么根本没有只拉状态量。' +
+          '请把该工况改成 nonlinear-static（standard）；' +
+          '需要线性小变形膜请把行为改成 membrane（membrane4 / membrane4-corotational）。' +
+          (label === '' ? '' : `模型里的张拉膜单元：${label}${membranes.length > 5 ? ' 等' : ''}。`),
         element.id,
       )
     }

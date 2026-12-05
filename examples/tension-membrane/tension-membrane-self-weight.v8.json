@@ -1,0 +1,3616 @@
+{
+  "formatVersion": 8,
+  "guid": "0vdezS6krD_98zGxp_fWuA",
+  "name": "10×10 预张方膜",
+  "units": "SI",
+  "conventions": "bio/v1",
+  "specializations": [],
+  "codes": [],
+  "frameSections": [],
+  "surfaceSections": [
+    {
+      "id": "sec-1",
+      "name": "张拉膜 t=1mm",
+      "family": "surface",
+      "kind": "uniform",
+      "parts": [
+        {
+          "id": "part-1",
+          "role": "other",
+          "materialId": "mat-1",
+          "shape": "rect",
+          "width": 0.001,
+          "height": 0.001
+        }
+      ],
+      "thickness": 0.001,
+      "prestrainX": -0.01,
+      "prestrainY": -0.01
+    }
+  ],
+  "solidSections": [],
+  "cableSections": [],
+  "materials": [
+    {
+      "id": "mat-1",
+      "name": "PVC 膜材",
+      "kind": "other",
+      "elastic": {
+        "E": 1000000,
+        "nu": 0.3,
+        "density": 11.76798
+      }
+    }
+  ],
+  "loadCases": [
+    {
+      "name": "风压",
+      "type": "nonlinear-static",
+      "loads": [
+        {
+          "pattern": "风压"
+        }
+      ],
+      "spec": {
+        "type": "nonlinear-static",
+        "solution": "standard"
+      }
+    },
+    {
+      "name": "自重",
+      "type": "nonlinear-static",
+      "loads": [
+        {
+          "pattern": "自重"
+        }
+      ],
+      "spec": {
+        "type": "nonlinear-static",
+        "solution": "standard"
+      }
+    }
+  ],
+  "loadCombinations": [],
+  "analysisConfig": {
+    "discretization": {},
+    "assumptions": {
+      "rigidDiaphragm": false,
+      "planeSection": true,
+      "slabInplaneStiffness": false
+    }
+  },
+  "nextId": 145,
+  "nextJointId": 170,
+  "joints": [
+    {
+      "id": 1,
+      "coords": [
+        0,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 2,
+      "coords": [
+        0.8333333333333334,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 3,
+      "coords": [
+        0.8333333333333334,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 4,
+      "coords": [
+        0,
+        0.8333333333333334,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 5,
+      "coords": [
+        1.6666666666666667,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 6,
+      "coords": [
+        1.6666666666666667,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 7,
+      "coords": [
+        2.5,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 8,
+      "coords": [
+        2.5,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 9,
+      "coords": [
+        3.3333333333333335,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 10,
+      "coords": [
+        3.3333333333333335,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 11,
+      "coords": [
+        4.166666666666667,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 12,
+      "coords": [
+        4.166666666666667,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 13,
+      "coords": [
+        5,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 14,
+      "coords": [
+        5,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 15,
+      "coords": [
+        5.833333333333333,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 16,
+      "coords": [
+        5.833333333333333,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 17,
+      "coords": [
+        6.666666666666667,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 18,
+      "coords": [
+        6.666666666666667,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 19,
+      "coords": [
+        7.5,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 20,
+      "coords": [
+        7.5,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 21,
+      "coords": [
+        8.333333333333334,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 22,
+      "coords": [
+        8.333333333333334,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 23,
+      "coords": [
+        9.166666666666666,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 24,
+      "coords": [
+        9.166666666666666,
+        0.8333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 25,
+      "coords": [
+        10,
+        0,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 26,
+      "coords": [
+        10,
+        0.8333333333333334,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 27,
+      "coords": [
+        0.8333333333333334,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 28,
+      "coords": [
+        0,
+        1.6666666666666667,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 29,
+      "coords": [
+        1.6666666666666667,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 30,
+      "coords": [
+        2.5,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 31,
+      "coords": [
+        3.3333333333333335,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 32,
+      "coords": [
+        4.166666666666667,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 33,
+      "coords": [
+        5,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 34,
+      "coords": [
+        5.833333333333333,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 35,
+      "coords": [
+        6.666666666666667,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 36,
+      "coords": [
+        7.5,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 37,
+      "coords": [
+        8.333333333333334,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 38,
+      "coords": [
+        9.166666666666666,
+        1.6666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 39,
+      "coords": [
+        10,
+        1.6666666666666667,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 40,
+      "coords": [
+        0.8333333333333334,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 41,
+      "coords": [
+        0,
+        2.5,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 42,
+      "coords": [
+        1.6666666666666667,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 43,
+      "coords": [
+        2.5,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 44,
+      "coords": [
+        3.3333333333333335,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 45,
+      "coords": [
+        4.166666666666667,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 46,
+      "coords": [
+        5,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 47,
+      "coords": [
+        5.833333333333333,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 48,
+      "coords": [
+        6.666666666666667,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 49,
+      "coords": [
+        7.5,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 50,
+      "coords": [
+        8.333333333333334,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 51,
+      "coords": [
+        9.166666666666666,
+        2.5,
+        0
+      ]
+    },
+    {
+      "id": 52,
+      "coords": [
+        10,
+        2.5,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 53,
+      "coords": [
+        0.8333333333333334,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 54,
+      "coords": [
+        0,
+        3.3333333333333335,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 55,
+      "coords": [
+        1.6666666666666667,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 56,
+      "coords": [
+        2.5,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 57,
+      "coords": [
+        3.3333333333333335,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 58,
+      "coords": [
+        4.166666666666667,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 59,
+      "coords": [
+        5,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 60,
+      "coords": [
+        5.833333333333333,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 61,
+      "coords": [
+        6.666666666666667,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 62,
+      "coords": [
+        7.5,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 63,
+      "coords": [
+        8.333333333333334,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 64,
+      "coords": [
+        9.166666666666666,
+        3.3333333333333335,
+        0
+      ]
+    },
+    {
+      "id": 65,
+      "coords": [
+        10,
+        3.3333333333333335,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 66,
+      "coords": [
+        0.8333333333333334,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 67,
+      "coords": [
+        0,
+        4.166666666666667,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 68,
+      "coords": [
+        1.6666666666666667,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 69,
+      "coords": [
+        2.5,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 70,
+      "coords": [
+        3.3333333333333335,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 71,
+      "coords": [
+        4.166666666666667,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 72,
+      "coords": [
+        5,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 73,
+      "coords": [
+        5.833333333333333,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 74,
+      "coords": [
+        6.666666666666667,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 75,
+      "coords": [
+        7.5,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 76,
+      "coords": [
+        8.333333333333334,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 77,
+      "coords": [
+        9.166666666666666,
+        4.166666666666667,
+        0
+      ]
+    },
+    {
+      "id": 78,
+      "coords": [
+        10,
+        4.166666666666667,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 79,
+      "coords": [
+        0.8333333333333334,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 80,
+      "coords": [
+        0,
+        5,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 81,
+      "coords": [
+        1.6666666666666667,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 82,
+      "coords": [
+        2.5,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 83,
+      "coords": [
+        3.3333333333333335,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 84,
+      "coords": [
+        4.166666666666667,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 85,
+      "coords": [
+        5,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 86,
+      "coords": [
+        5.833333333333333,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 87,
+      "coords": [
+        6.666666666666667,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 88,
+      "coords": [
+        7.5,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 89,
+      "coords": [
+        8.333333333333334,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 90,
+      "coords": [
+        9.166666666666666,
+        5,
+        0
+      ]
+    },
+    {
+      "id": 91,
+      "coords": [
+        10,
+        5,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 92,
+      "coords": [
+        0.8333333333333334,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 93,
+      "coords": [
+        0,
+        5.833333333333333,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 94,
+      "coords": [
+        1.6666666666666667,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 95,
+      "coords": [
+        2.5,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 96,
+      "coords": [
+        3.3333333333333335,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 97,
+      "coords": [
+        4.166666666666667,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 98,
+      "coords": [
+        5,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 99,
+      "coords": [
+        5.833333333333333,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 100,
+      "coords": [
+        6.666666666666667,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 101,
+      "coords": [
+        7.5,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 102,
+      "coords": [
+        8.333333333333334,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 103,
+      "coords": [
+        9.166666666666666,
+        5.833333333333333,
+        0
+      ]
+    },
+    {
+      "id": 104,
+      "coords": [
+        10,
+        5.833333333333333,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 105,
+      "coords": [
+        0.8333333333333334,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 106,
+      "coords": [
+        0,
+        6.666666666666667,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 107,
+      "coords": [
+        1.6666666666666667,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 108,
+      "coords": [
+        2.5,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 109,
+      "coords": [
+        3.3333333333333335,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 110,
+      "coords": [
+        4.166666666666667,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 111,
+      "coords": [
+        5,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 112,
+      "coords": [
+        5.833333333333333,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 113,
+      "coords": [
+        6.666666666666667,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 114,
+      "coords": [
+        7.5,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 115,
+      "coords": [
+        8.333333333333334,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 116,
+      "coords": [
+        9.166666666666666,
+        6.666666666666667,
+        0
+      ]
+    },
+    {
+      "id": 117,
+      "coords": [
+        10,
+        6.666666666666667,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 118,
+      "coords": [
+        0.8333333333333334,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 119,
+      "coords": [
+        0,
+        7.5,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 120,
+      "coords": [
+        1.6666666666666667,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 121,
+      "coords": [
+        2.5,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 122,
+      "coords": [
+        3.3333333333333335,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 123,
+      "coords": [
+        4.166666666666667,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 124,
+      "coords": [
+        5,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 125,
+      "coords": [
+        5.833333333333333,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 126,
+      "coords": [
+        6.666666666666667,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 127,
+      "coords": [
+        7.5,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 128,
+      "coords": [
+        8.333333333333334,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 129,
+      "coords": [
+        9.166666666666666,
+        7.5,
+        0
+      ]
+    },
+    {
+      "id": 130,
+      "coords": [
+        10,
+        7.5,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 131,
+      "coords": [
+        0.8333333333333334,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 132,
+      "coords": [
+        0,
+        8.333333333333334,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 133,
+      "coords": [
+        1.6666666666666667,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 134,
+      "coords": [
+        2.5,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 135,
+      "coords": [
+        3.3333333333333335,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 136,
+      "coords": [
+        4.166666666666667,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 137,
+      "coords": [
+        5,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 138,
+      "coords": [
+        5.833333333333333,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 139,
+      "coords": [
+        6.666666666666667,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 140,
+      "coords": [
+        7.5,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 141,
+      "coords": [
+        8.333333333333334,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 142,
+      "coords": [
+        9.166666666666666,
+        8.333333333333334,
+        0
+      ]
+    },
+    {
+      "id": 143,
+      "coords": [
+        10,
+        8.333333333333334,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 144,
+      "coords": [
+        0.8333333333333334,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 145,
+      "coords": [
+        0,
+        9.166666666666666,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 146,
+      "coords": [
+        1.6666666666666667,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 147,
+      "coords": [
+        2.5,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 148,
+      "coords": [
+        3.3333333333333335,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 149,
+      "coords": [
+        4.166666666666667,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 150,
+      "coords": [
+        5,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 151,
+      "coords": [
+        5.833333333333333,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 152,
+      "coords": [
+        6.666666666666667,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 153,
+      "coords": [
+        7.5,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 154,
+      "coords": [
+        8.333333333333334,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 155,
+      "coords": [
+        9.166666666666666,
+        9.166666666666666,
+        0
+      ]
+    },
+    {
+      "id": 156,
+      "coords": [
+        10,
+        9.166666666666666,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 157,
+      "coords": [
+        0.8333333333333334,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 158,
+      "coords": [
+        0,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 159,
+      "coords": [
+        1.6666666666666667,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 160,
+      "coords": [
+        2.5,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 161,
+      "coords": [
+        3.3333333333333335,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 162,
+      "coords": [
+        4.166666666666667,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 163,
+      "coords": [
+        5,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 164,
+      "coords": [
+        5.833333333333333,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 165,
+      "coords": [
+        6.666666666666667,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 166,
+      "coords": [
+        7.5,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 167,
+      "coords": [
+        8.333333333333334,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 168,
+      "coords": [
+        9.166666666666666,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    },
+    {
+      "id": 169,
+      "coords": [
+        10,
+        10,
+        0
+      ],
+      "support": {
+        "preset": "fixed"
+      }
+    }
+  ],
+  "members": [
+    {
+      "id": 1,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        2,
+        5,
+        6,
+        3
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        5,
+        7,
+        8,
+        6
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        7,
+        9,
+        10,
+        8
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        9,
+        11,
+        12,
+        10
+      ]
+    },
+    {
+      "id": 6,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        11,
+        13,
+        14,
+        12
+      ]
+    },
+    {
+      "id": 7,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        13,
+        15,
+        16,
+        14
+      ]
+    },
+    {
+      "id": 8,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        15,
+        17,
+        18,
+        16
+      ]
+    },
+    {
+      "id": 9,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        17,
+        19,
+        20,
+        18
+      ]
+    },
+    {
+      "id": 10,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        19,
+        21,
+        22,
+        20
+      ]
+    },
+    {
+      "id": 11,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        21,
+        23,
+        24,
+        22
+      ]
+    },
+    {
+      "id": 12,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        23,
+        25,
+        26,
+        24
+      ]
+    },
+    {
+      "id": 13,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        4,
+        3,
+        27,
+        28
+      ]
+    },
+    {
+      "id": 14,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        3,
+        6,
+        29,
+        27
+      ]
+    },
+    {
+      "id": 15,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        6,
+        8,
+        30,
+        29
+      ]
+    },
+    {
+      "id": 16,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        8,
+        10,
+        31,
+        30
+      ]
+    },
+    {
+      "id": 17,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        10,
+        12,
+        32,
+        31
+      ]
+    },
+    {
+      "id": 18,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        12,
+        14,
+        33,
+        32
+      ]
+    },
+    {
+      "id": 19,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        14,
+        16,
+        34,
+        33
+      ]
+    },
+    {
+      "id": 20,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        16,
+        18,
+        35,
+        34
+      ]
+    },
+    {
+      "id": 21,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        18,
+        20,
+        36,
+        35
+      ]
+    },
+    {
+      "id": 22,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        20,
+        22,
+        37,
+        36
+      ]
+    },
+    {
+      "id": 23,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        22,
+        24,
+        38,
+        37
+      ]
+    },
+    {
+      "id": 24,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        24,
+        26,
+        39,
+        38
+      ]
+    },
+    {
+      "id": 25,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        28,
+        27,
+        40,
+        41
+      ]
+    },
+    {
+      "id": 26,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        27,
+        29,
+        42,
+        40
+      ]
+    },
+    {
+      "id": 27,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        29,
+        30,
+        43,
+        42
+      ]
+    },
+    {
+      "id": 28,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        30,
+        31,
+        44,
+        43
+      ]
+    },
+    {
+      "id": 29,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        31,
+        32,
+        45,
+        44
+      ]
+    },
+    {
+      "id": 30,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        32,
+        33,
+        46,
+        45
+      ]
+    },
+    {
+      "id": 31,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        33,
+        34,
+        47,
+        46
+      ]
+    },
+    {
+      "id": 32,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        34,
+        35,
+        48,
+        47
+      ]
+    },
+    {
+      "id": 33,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        35,
+        36,
+        49,
+        48
+      ]
+    },
+    {
+      "id": 34,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        36,
+        37,
+        50,
+        49
+      ]
+    },
+    {
+      "id": 35,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        37,
+        38,
+        51,
+        50
+      ]
+    },
+    {
+      "id": 36,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        38,
+        39,
+        52,
+        51
+      ]
+    },
+    {
+      "id": 37,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        41,
+        40,
+        53,
+        54
+      ]
+    },
+    {
+      "id": 38,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        40,
+        42,
+        55,
+        53
+      ]
+    },
+    {
+      "id": 39,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        42,
+        43,
+        56,
+        55
+      ]
+    },
+    {
+      "id": 40,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        43,
+        44,
+        57,
+        56
+      ]
+    },
+    {
+      "id": 41,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        44,
+        45,
+        58,
+        57
+      ]
+    },
+    {
+      "id": 42,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        45,
+        46,
+        59,
+        58
+      ]
+    },
+    {
+      "id": 43,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        46,
+        47,
+        60,
+        59
+      ]
+    },
+    {
+      "id": 44,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        47,
+        48,
+        61,
+        60
+      ]
+    },
+    {
+      "id": 45,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        48,
+        49,
+        62,
+        61
+      ]
+    },
+    {
+      "id": 46,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        49,
+        50,
+        63,
+        62
+      ]
+    },
+    {
+      "id": 47,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        50,
+        51,
+        64,
+        63
+      ]
+    },
+    {
+      "id": 48,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        51,
+        52,
+        65,
+        64
+      ]
+    },
+    {
+      "id": 49,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        54,
+        53,
+        66,
+        67
+      ]
+    },
+    {
+      "id": 50,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        53,
+        55,
+        68,
+        66
+      ]
+    },
+    {
+      "id": 51,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        55,
+        56,
+        69,
+        68
+      ]
+    },
+    {
+      "id": 52,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        56,
+        57,
+        70,
+        69
+      ]
+    },
+    {
+      "id": 53,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        57,
+        58,
+        71,
+        70
+      ]
+    },
+    {
+      "id": 54,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        58,
+        59,
+        72,
+        71
+      ]
+    },
+    {
+      "id": 55,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        59,
+        60,
+        73,
+        72
+      ]
+    },
+    {
+      "id": 56,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        60,
+        61,
+        74,
+        73
+      ]
+    },
+    {
+      "id": 57,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        61,
+        62,
+        75,
+        74
+      ]
+    },
+    {
+      "id": 58,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        62,
+        63,
+        76,
+        75
+      ]
+    },
+    {
+      "id": 59,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        63,
+        64,
+        77,
+        76
+      ]
+    },
+    {
+      "id": 60,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        64,
+        65,
+        78,
+        77
+      ]
+    },
+    {
+      "id": 61,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        67,
+        66,
+        79,
+        80
+      ]
+    },
+    {
+      "id": 62,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        66,
+        68,
+        81,
+        79
+      ]
+    },
+    {
+      "id": 63,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        68,
+        69,
+        82,
+        81
+      ]
+    },
+    {
+      "id": 64,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        69,
+        70,
+        83,
+        82
+      ]
+    },
+    {
+      "id": 65,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        70,
+        71,
+        84,
+        83
+      ]
+    },
+    {
+      "id": 66,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        71,
+        72,
+        85,
+        84
+      ]
+    },
+    {
+      "id": 67,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        72,
+        73,
+        86,
+        85
+      ]
+    },
+    {
+      "id": 68,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        73,
+        74,
+        87,
+        86
+      ]
+    },
+    {
+      "id": 69,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        74,
+        75,
+        88,
+        87
+      ]
+    },
+    {
+      "id": 70,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        75,
+        76,
+        89,
+        88
+      ]
+    },
+    {
+      "id": 71,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        76,
+        77,
+        90,
+        89
+      ]
+    },
+    {
+      "id": 72,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        77,
+        78,
+        91,
+        90
+      ]
+    },
+    {
+      "id": 73,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        80,
+        79,
+        92,
+        93
+      ]
+    },
+    {
+      "id": 74,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        79,
+        81,
+        94,
+        92
+      ]
+    },
+    {
+      "id": 75,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        81,
+        82,
+        95,
+        94
+      ]
+    },
+    {
+      "id": 76,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        82,
+        83,
+        96,
+        95
+      ]
+    },
+    {
+      "id": 77,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        83,
+        84,
+        97,
+        96
+      ]
+    },
+    {
+      "id": 78,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        84,
+        85,
+        98,
+        97
+      ]
+    },
+    {
+      "id": 79,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        85,
+        86,
+        99,
+        98
+      ]
+    },
+    {
+      "id": 80,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        86,
+        87,
+        100,
+        99
+      ]
+    },
+    {
+      "id": 81,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        87,
+        88,
+        101,
+        100
+      ]
+    },
+    {
+      "id": 82,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        88,
+        89,
+        102,
+        101
+      ]
+    },
+    {
+      "id": 83,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        89,
+        90,
+        103,
+        102
+      ]
+    },
+    {
+      "id": 84,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        90,
+        91,
+        104,
+        103
+      ]
+    },
+    {
+      "id": 85,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        93,
+        92,
+        105,
+        106
+      ]
+    },
+    {
+      "id": 86,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        92,
+        94,
+        107,
+        105
+      ]
+    },
+    {
+      "id": 87,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        94,
+        95,
+        108,
+        107
+      ]
+    },
+    {
+      "id": 88,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        95,
+        96,
+        109,
+        108
+      ]
+    },
+    {
+      "id": 89,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        96,
+        97,
+        110,
+        109
+      ]
+    },
+    {
+      "id": 90,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        97,
+        98,
+        111,
+        110
+      ]
+    },
+    {
+      "id": 91,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        98,
+        99,
+        112,
+        111
+      ]
+    },
+    {
+      "id": 92,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        99,
+        100,
+        113,
+        112
+      ]
+    },
+    {
+      "id": 93,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        100,
+        101,
+        114,
+        113
+      ]
+    },
+    {
+      "id": 94,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        101,
+        102,
+        115,
+        114
+      ]
+    },
+    {
+      "id": 95,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        102,
+        103,
+        116,
+        115
+      ]
+    },
+    {
+      "id": 96,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        103,
+        104,
+        117,
+        116
+      ]
+    },
+    {
+      "id": 97,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        106,
+        105,
+        118,
+        119
+      ]
+    },
+    {
+      "id": 98,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        105,
+        107,
+        120,
+        118
+      ]
+    },
+    {
+      "id": 99,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        107,
+        108,
+        121,
+        120
+      ]
+    },
+    {
+      "id": 100,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        108,
+        109,
+        122,
+        121
+      ]
+    },
+    {
+      "id": 101,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        109,
+        110,
+        123,
+        122
+      ]
+    },
+    {
+      "id": 102,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        110,
+        111,
+        124,
+        123
+      ]
+    },
+    {
+      "id": 103,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        111,
+        112,
+        125,
+        124
+      ]
+    },
+    {
+      "id": 104,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        112,
+        113,
+        126,
+        125
+      ]
+    },
+    {
+      "id": 105,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        113,
+        114,
+        127,
+        126
+      ]
+    },
+    {
+      "id": 106,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        114,
+        115,
+        128,
+        127
+      ]
+    },
+    {
+      "id": 107,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        115,
+        116,
+        129,
+        128
+      ]
+    },
+    {
+      "id": 108,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        116,
+        117,
+        130,
+        129
+      ]
+    },
+    {
+      "id": 109,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        119,
+        118,
+        131,
+        132
+      ]
+    },
+    {
+      "id": 110,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        118,
+        120,
+        133,
+        131
+      ]
+    },
+    {
+      "id": 111,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        120,
+        121,
+        134,
+        133
+      ]
+    },
+    {
+      "id": 112,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        121,
+        122,
+        135,
+        134
+      ]
+    },
+    {
+      "id": 113,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        122,
+        123,
+        136,
+        135
+      ]
+    },
+    {
+      "id": 114,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        123,
+        124,
+        137,
+        136
+      ]
+    },
+    {
+      "id": 115,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        124,
+        125,
+        138,
+        137
+      ]
+    },
+    {
+      "id": 116,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        125,
+        126,
+        139,
+        138
+      ]
+    },
+    {
+      "id": 117,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        126,
+        127,
+        140,
+        139
+      ]
+    },
+    {
+      "id": 118,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        127,
+        128,
+        141,
+        140
+      ]
+    },
+    {
+      "id": 119,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        128,
+        129,
+        142,
+        141
+      ]
+    },
+    {
+      "id": 120,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        129,
+        130,
+        143,
+        142
+      ]
+    },
+    {
+      "id": 121,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        132,
+        131,
+        144,
+        145
+      ]
+    },
+    {
+      "id": 122,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        131,
+        133,
+        146,
+        144
+      ]
+    },
+    {
+      "id": 123,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        133,
+        134,
+        147,
+        146
+      ]
+    },
+    {
+      "id": 124,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        134,
+        135,
+        148,
+        147
+      ]
+    },
+    {
+      "id": 125,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        135,
+        136,
+        149,
+        148
+      ]
+    },
+    {
+      "id": 126,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        136,
+        137,
+        150,
+        149
+      ]
+    },
+    {
+      "id": 127,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        137,
+        138,
+        151,
+        150
+      ]
+    },
+    {
+      "id": 128,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        138,
+        139,
+        152,
+        151
+      ]
+    },
+    {
+      "id": 129,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        139,
+        140,
+        153,
+        152
+      ]
+    },
+    {
+      "id": 130,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        140,
+        141,
+        154,
+        153
+      ]
+    },
+    {
+      "id": 131,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        141,
+        142,
+        155,
+        154
+      ]
+    },
+    {
+      "id": 132,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        142,
+        143,
+        156,
+        155
+      ]
+    },
+    {
+      "id": 133,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        145,
+        144,
+        157,
+        158
+      ]
+    },
+    {
+      "id": 134,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        144,
+        146,
+        159,
+        157
+      ]
+    },
+    {
+      "id": 135,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        146,
+        147,
+        160,
+        159
+      ]
+    },
+    {
+      "id": 136,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        147,
+        148,
+        161,
+        160
+      ]
+    },
+    {
+      "id": 137,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        148,
+        149,
+        162,
+        161
+      ]
+    },
+    {
+      "id": 138,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        149,
+        150,
+        163,
+        162
+      ]
+    },
+    {
+      "id": 139,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        150,
+        151,
+        164,
+        163
+      ]
+    },
+    {
+      "id": 140,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        151,
+        152,
+        165,
+        164
+      ]
+    },
+    {
+      "id": 141,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        152,
+        153,
+        166,
+        165
+      ]
+    },
+    {
+      "id": 142,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        153,
+        154,
+        167,
+        166
+      ]
+    },
+    {
+      "id": 143,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        154,
+        155,
+        168,
+        167
+      ]
+    },
+    {
+      "id": 144,
+      "kind": "surface",
+      "sectionId": "sec-1",
+      "surface": {
+        "behavior": "tension-membrane"
+      },
+      "joints": [
+        155,
+        156,
+        169,
+        168
+      ]
+    }
+  ],
+  "groups": [],
+  "patterns": [
+    {
+      "id": 1,
+      "name": "风压",
+      "kind": "wind",
+      "loads": []
+    },
+    {
+      "id": 2,
+      "name": "自重",
+      "kind": "dead",
+      "selfWeightMultiplier": 1,
+      "loads": []
+    }
+  ]
+}

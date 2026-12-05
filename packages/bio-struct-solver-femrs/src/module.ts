@@ -229,6 +229,28 @@ export interface FemrsSolidStress {
   readonly centroid: FemrsSolidStressPoint
 }
 
+/**
+ * 一个张拉膜单元的结果（P4-B；内核 `tensionMembraneResults(disp)` 的 JS 对象）。
+ *
+ * **元素级代表值**（2×2 Gauss 点按 `detJ` 面积加权平均），不是逐点场：
+ * 结果面板"每个面一个值"与它一致。`nx/ny/nxy` 是**单位宽度膜力**（N/m），
+ * 口径是 TL 格式的**第二 Piola–Kirchhoff 应力合力**（`S·t`），小应变下与
+ * Cauchy 膜力相差 O(ε)。`slack === true` 时所有分量恒为 0。
+ */
+export interface FemrsTensionMembraneResult {
+  readonly element: number
+  readonly nx: number
+  readonly ny: number
+  readonly nxy: number
+  readonly sigmaX: number
+  readonly sigmaY: number
+  readonly tauXY: number
+  readonly principalMax: number
+  readonly principalMin: number
+  readonly slack: boolean
+  readonly area: number
+}
+
 /** 线性特征值屈曲结果（`solveBuckling`；对应内核 `solve_buckling_js`）。 */
 export interface FemrsBucklingResult {
   /** 屈曲因子（升序，只含正值）：临界荷载 = 因子 × 参考工况荷载。 */
@@ -1121,6 +1143,38 @@ export interface FemrsModel {
     density: number,
   ): void
   /**
+   * 添加 **P4-B 张拉膜 `TensionMembrane4`**（4 结点、每结点 **3 个平动**自由度，
+   * 只拉 + 预张力 + 几何非线性）。
+   *
+   * 参数：`id, nodes[4], e, nu, thickness, density, pressure?, prestrainX?,
+   * prestrainY?, prestrainXY?`。语义以 `femrs/crates/fem-wasm/src/lib.rs` 的
+   * `add_tension_membrane4` 与内核 `element::tension_membrane` 为准：
+   *
+   *  - `pressure` 沿**初始**局部 `+n`（节点 1→2→3→4 右手定则），**死荷载**；
+   *    张拉膜的横向刚度来自预张力几何刚度，所以压得住（普通纯膜不行）；
+   *  - `prestrainX/Y/XY` 是面内**无应力应变**（无量纲），**负值 = 预张**；
+   *    `prestrainXY` 是工程剪应变；省略 = 0；
+   *  - 只拉是**元素级**：所有 2×2 Gauss 点最大主应力都 ≤ 0 时整块膜松弛
+   *    （`f_int = 0`，预张力消失），切线退化避免奇异。**不是褶皱模型**；
+   *  - **只能**用 `solveNonlinear`（线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长都显式
+   *    `NOT_IMPLEMENTED`）；
+   *  - 结果用 {@link tensionMembraneResults} 读（Nx/Ny/Nxy + slack）。
+   *
+   * **可选**：早于 P4-B 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addTensionMembrane4?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+    prestrainX?: number | null,
+    prestrainY?: number | null,
+    prestrainXY?: number | null,
+  ): void
+  /**
    * 加一个**共旋 MITC4 壳**单元（几何非线性：大位移 / 大转动、小应变）。
    *
    * 参数与 {@link addShell4} **逐位一致**（`id, nodes, e, nu, thickness, density,
@@ -1286,6 +1340,28 @@ export interface FemrsModel {
    * 适配层显式提示升级，不会静默不返回应力。
    */
   solidStresses?(disp: Float64Array | number[]): readonly FemrsSolidStress[]
+  /**
+   * **恢复所有张拉膜单元（`tension_membrane4`）的结果**（P4-B）。
+   *
+   * `disp` 是 `solveNonlinear` 结果的 `displacements`（长度 = 模型总自由度数）；
+   * 返回顺序 = 单元添加顺序、只含张拉膜单元。每个条目是**元素级代表值**
+   * （2×2 Gauss 点按 `detJ` 面积加权平均）：
+   *
+   * ```text
+   *   { element, nx, ny, nxy,            // N/m，第二 Piola 应力合力（拉为正）
+   *     sigmaX, sigmaY, tauXY,           // Pa
+   *     principalMax, principalMin,      // Pa
+   *     slack,                           // true = 只拉判据判为松弛，N = 0
+   *     area }                           // 参考面积 m²
+   * ```
+   *
+   * 松弛单元所有应力与膜力恒为 0（不产生压力，也不保留预张力）。
+   * 位移长度不符 → `DIMENSION_MISMATCH`；单元退化 → `DEGENERATE_ELEMENT`。
+   *
+   * **可选**：早于 P4-B 的产物没有该导出；模型含张拉膜而产物缺它时，
+   * 适配层显式提示升级，不会静默不返回膜力。
+   */
+  tensionMembraneResults?(disp: Float64Array | number[]): readonly FemrsTensionMembraneResult[]
   solveStatic(): FemrsStaticResult
   solveStaticWithGravity(gravity: number): FemrsStaticResult
   /**

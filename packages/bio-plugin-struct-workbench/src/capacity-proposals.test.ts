@@ -89,6 +89,7 @@ function document(): ProjectDocumentV8 {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [STEEL],
     groups: [],
     patterns: [],

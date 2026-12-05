@@ -378,6 +378,69 @@ export const MEMBRANE4_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
 }
 
 /**
+ * femrs **P4-B 张拉膜 `tension-membrane4`**（4 结点、每结点 **3 个平动**自由度）。
+ *
+ * 内核入口 `addTensionMembrane4(id, nodes[4], e, nu, thickness, density,
+ * pressure?, prestrainX?, prestrainY?, prestrainXY?)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到
+ * `TensionMembrane4::new(..).with_density(..).with_prestrain(..).with_pressure(..)`）。
+ *
+ * ## 与 `membrane4-corotational` 的区别（这就是 P4-B 的全部理由）
+ *
+ * | 能力 | `membrane4-corotational` | `tension-membrane4` |
+ * |---|---|---|
+ * | 自由度 | 6 / 结点（含转动，转动被隐式固定） | **3 平动 / 结点**（无转动） |
+ * | 法向压力 `q3` | ❌ 纯膜无横向刚度 | ✅ 预张力几何刚度承载（风压 / 自重） |
+ * | 面内牵引 `q1/q2` | ✅ | ✅ |
+ * | 只拉 | ❌ 面内也按双向线弹算 | ✅ 元素级主动集（松弛时内力 0） |
+ * | 预张力 | ❌ | ✅ `prestrainX/Y`（无应力应变，负值 = 预张） |
+ * | 温度 | ❌ | ❌（TL 下温度自由应变未实现） |
+ * | 分析路径 | 非线性静力 / 弧长 | **只有非线性静力**（线性 / 模态 / 屈曲 / P-Δ / 时程 / 弧长显式拒绝） |
+ * | 质量 | 6 自由度集中质量 | 3 平动集中质量 `ρtA/4` |
+ *
+ * ## 只拉口径（元素级，**不是褶皱模型**）
+ *
+ * 每个 2×2 Gauss 点算 `S = D(E − E₀)` 与主应力；**所有**积分点最大主应力都 ≤ 0
+ * 时整块膜判松弛：`f_int = 0`、切线退化（避免奇异）。只要还有一个积分点在拉就
+ * 按张紧处理 —— 双向拉压混合时受压方向**不会**被单独卸掉（真实膜会起皱），
+ * 结果里用 `slack` 标记暴露，文档 / UI / 报告都写明这一近似。
+ *
+ * ## 荷载分量
+ *
+ * 与 `shell4` **同一套**局部 `[qx, qy, qz]`（N/m²）：`q1/q2` 面内牵引、
+ * `q3` 法向压力。三者都可用（surface load 的派生路径原样复用）。
+ */
+export const TENSION_MEMBRANE4_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'tension-membrane4',
+  nodeCount: 4,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 面内牵引 + 法向压力都支持（张拉膜的横向刚度来自预张力几何刚度）。
+  supportedLoadComponents: [
+    SHELL4_MEMBRANE_Q1_COMPONENT,
+    SHELL4_MEMBRANE_Q2_COMPONENT,
+    SHELL4_PRESSURE_COMPONENT,
+  ],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '张拉膜（只拉 + 预张力 + 几何非线性；TL 4 结点膜，3 平动 / 结点；' +
+    '预张力几何刚度承载法向压力；元素级松弛、不是褶皱模型；' +
+    '只允许非线性静力）',
+}
+
+/** 是否是 **P4-B 张拉膜**类型（`tension-membrane4`）。 */
+export function isTensionMembrane4ElementType(type: string): boolean {
+  return type === TENSION_MEMBRANE4_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否是**张拉膜**（P4-B）。语义同 {@link isTensionMembrane4ElementType}，
+ * 保留独立名字供"按行为判断"的调用方使用（避免把元素类型 id 写死在各处）。
+ */
+export function isTensionMembraneElementType(type: string): boolean {
+  return isTensionMembrane4ElementType(type)
+}
+
+/**
  * femrs **P4.2b 纯三角板 `plate3`**（3 结点、每结点 6 自由度）的能力声明。
  *
  * 内核入口 `addPlate3(id, nodes[3], e, nu, thickness, density, pressure?)`
@@ -643,7 +706,9 @@ export function isQuadSurfaceElementType(type: string): boolean {
     isPlate4ElementType(type) ||
     isPlate4CorotationalElementType(type) ||
     isMembrane4ElementType(type) ||
-    isMembrane4CorotationalElementType(type)
+    isMembrane4CorotationalElementType(type) ||
+    // P4-B 张拉膜：4 结点、同一套面几何与面荷载分量（q1/q2/q3）。
+    isTensionMembrane4ElementType(type)
   )
 }
 
