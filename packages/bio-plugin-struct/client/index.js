@@ -87,7 +87,7 @@ import { displaySettings } from './settings.js'
 import { installInfoNotice, listenStructInfo } from './info.js'
 import { listenResultView } from './result-view.js'
 import { createLoadDisplayCommands } from './load-display-commands.js'
-import { createSnapCommands } from './snap-commands.js'
+import { createSnapStatusItem } from './snap-status.js'
 import { getResultColorProvider, subscribeResultColorProviders } from './result-color.js'
 import { createStructResultViewApi, installStructResultViewApi } from './result-view-api.js'
 import { createStructSelectionApi, installStructSelectionApi } from './selection-api.js'
@@ -212,20 +212,31 @@ export default {
       viewport: viewportCommands,
       report: flash,
     })
-    // 「建模 → 捕捉」组（2026-12-05）：总开关 / 网格 / 三类几何 / 半径下拉。
-    // 与设置页「对象捕捉」写同一批 store 字段；勾选态由注册器在 store 变化后
-    // 就地 refresh，不重建按钮。
-    const snapCommands = createRibbonCommandRegistrar({
-      api,
-      commands: () => createSnapCommands({ store, report: toastResult, api }),
-      label: '「捕捉」',
-    })
+    // 对象捕捉（2026-12-05 用户裁决）：不再占「建模」ribbon 页，改状态栏按钮 +
+    // 上拉菜单。原「建模」页只有这一组命令，撤掉后页签自动隐藏（ribbon 只显示
+    // 有命令的页签）；绘制命令仍在各自的专业页签里。
+    const snapStatus = createSnapStatusItem({ store, api })
+    let snapStatusHandle = null
+    const registerStatusItem = api.registerStatusItem
+    if (typeof registerStatusItem === 'function') {
+      try {
+        snapStatusHandle = registerStatusItem(snapStatus.item)
+        disposers.push(() => snapStatusHandle?.dispose?.())
+      } catch (error) {
+        console.warn('[bio-plugin-struct] 捕捉状态项注册失败', error)
+      }
+    }
     viewCommands.sync()
     loadDisplayCommands.sync()
     resultCommands.sync()
     modeCommandRegistrar.sync()
     modelCommands.sync()
-    snapCommands.sync()
+    // 移除「建模」页后让功能区重算页签可见性（没有命令的页签自动隐藏）。
+    try {
+      api.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      console.warn('[bio-plugin-struct] 刷新功能区失败', error)
+    }
 
     /**
      * 需求 5：AI / 脚本改文档后，荷载页「显示荷载」的样式下拉必须**即时**反映
@@ -301,7 +312,7 @@ export default {
       modeCommandRegistrar.dispose()
       modelCommands.dispose()
       modeCommands.dispose()
-      snapCommands.dispose()
+      snapStatus.dispose()
     })
 
     // 工作台（锁 / 自动锁）经窗口事件把信息回执交过来：落到同一条顶部 toast。
@@ -332,7 +343,7 @@ export default {
         loadDisplayCommands.sync()
         resultCommands.sync()
         modeCommandRegistrar.sync()
-        snapCommands.sync()
+        snapStatusHandle?.update()
       }),
     )
 

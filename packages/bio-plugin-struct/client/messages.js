@@ -179,7 +179,13 @@ export const structMessages = {
     'struct.model.snap.node': '节点',
     'struct.model.snap.midpoint': '中点',
     'struct.model.snap.radius': '半径：{radius} px',
+    'struct.model.snap.kinds': '捕捉类型',
+    'struct.model.snap.radiusLabel': '半径',
     'struct.model.snap.radiusChanged': '捕捉半径：{radius} px',
+    // 状态栏按钮（捕捉入口）：只显示开关，细节在上拉菜单里。
+    'struct.status.snap.on': '捕捉 开',
+    'struct.status.snap.off': '捕捉 关',
+    'struct.status.snap.title': '对象捕捉：点击打开选项（开关 / 网格 / 类型 / 半径）',
     // P304：视图页大按钮「还原视图」（F4）——清附加显示、fit all、回原始结构。
     'struct.view.reset': '还原视图',
     'struct.view.reset.hint': '清除荷载 / 变形 / 内力图 / 云图 / 振型 / 屈曲 / 时程，回到原始结构（F4）',
@@ -698,7 +704,12 @@ export const structMessages = {
     'struct.model.snap.node': 'Node', // needs-review
     'struct.model.snap.midpoint': 'Midpoint', // needs-review
     'struct.model.snap.radius': 'Radius: {radius} px', // needs-review
+    'struct.model.snap.kinds': 'Snap kinds', // needs-review
+    'struct.model.snap.radiusLabel': 'Radius', // needs-review
     'struct.model.snap.radiusChanged': 'Snap radius: {radius} px', // needs-review
+    'struct.status.snap.on': 'Snap on', // needs-review
+    'struct.status.snap.off': 'Snap off', // needs-review
+    'struct.status.snap.title': 'Object snap: click to open options (on/off, grid, kinds, radius)', // needs-review
     'struct.view.reset': 'Reset view', // needs-review
     'struct.view.reset.hint': 'Clear loads, deformation, force diagrams, contours, modes, buckling and time history; back to the original structure (F4)', // needs-review
     'struct.view.reset.done': 'View reset: original structure only', // needs-review

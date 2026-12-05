@@ -2546,17 +2546,18 @@ export function createAssistantPanel(options = {}) {
           return
         }
 
-        // Esc：下拉打开时只关下拉（不取消 turn、不收起抽屉）；否则收起抽屉；
-        // 最后失焦输入。
+        // Esc：下拉打开时只关下拉；否则**取消当前操作**（停止运行中的 turn），
+        // 不收起底部栏（2026-12-05 用户裁决：Esc 用于取消操作/关闭对话框，
+        // 不用来关闭底栏，避免误按丢失上下文）。
         if (key === 'Escape') {
           if (slashOpen) {
             event.preventDefault?.()
             closeSlashMenu()
             return
           }
-          if (!isHidden(drawer)) {
+          if (busy || runtime.status === 'running') {
             event.preventDefault?.()
-            closeDrawer()
+            void stopRun()
             return
           }
           if (target === input) input.blur?.()
