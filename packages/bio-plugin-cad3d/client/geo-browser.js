@@ -20,15 +20,22 @@
 import {
   MODEL_PAGE_SIZE,
   BROWSER_TABS,
+  VIRTUAL_OVERSCAN,
+  VIRTUAL_ROW_GAP,
+  VIRTUAL_ROW_HEIGHT,
+  VIRTUAL_THRESHOLD,
   blockDefinitionRows,
   blockInstanceRows,
+  computeVirtualWindow,
   createUndoHistoryCache,
   filterBrowserObjects,
+  flattenModelRows,
   groupBrowserObjectsByLayer,
   groupRows,
   historyListRows,
   annotationRows,
   layerObjectIds,
+  layerRowsWithCounts,
   objectKindLabelOf,
   objectLabelOf,
   objectNameOf,
@@ -39,7 +46,6 @@ import {
   findObject,
   formatAngleDegrees,
   formatNumber,
-  layerRows,
 } from './geo-model.js'
 
 /** 对象行图标；注释用打字机/尺寸符号，几何沿用右栏同一套字形。 */
@@ -197,6 +203,38 @@ export const GEO_BROWSER_STYLES = `
   min-height: 0;
   overflow: auto;
   padding: var(--bio-space-1) var(--bio-space-2);
+  /* P5：虚拟列表用 content.offsetTop 算列表在滚动坐标里的原点；
+   * offsetTop 相对 offsetParent，这里把滚动容器设为定位祖先即可，
+   * 不必每帧/每次渲染 getBoundingClientRect。 */
+  position: relative;
+}
+/* P5：虚拟列表。内容容器只负责撑开滚动条（height 由 JS 写，
+ * = 行数 × 行距）；行绝对定位在内容坐标系里，跟着 scrollTop 滚动。
+ * 行高/位置由 JS 按缓存行高写死，DOM 行数 = 可见行 + 上下 overscan。 */
+.bio-browser-virtual {
+  position: relative;
+  flex: none;
+  width: 100%;
+  /* 内容高度 = 行数 × 行距，由 JS 按当前行高写成 CSS 变量（不改内联属性）。 */
+  height: var(--bio-virtual-height, 0px);
+}
+.bio-browser-virtual-window {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+/* 用后代选择器（0,2,0）压过 .bio-geo-layer-row / .bio-browser-layer-head
+ * 的 position: relative（0,1,0，且出现在后面）：虚拟行必须是绝对定位，
+ * 位置完全由 --bio-vrow-top 决定。行内编辑态不走虚拟列表，相对定位不受影响。 */
+.bio-browser-virtual .bio-browser-vrow {
+  position: absolute;
+  top: var(--bio-vrow-top, 0px);
+  right: 0;
+  left: 0;
+  box-sizing: border-box;
+  height: var(--bio-vrow-height, 26px);
+  overflow: hidden;
 }
 .bio-browser-toolbar {
   display: flex;
@@ -740,6 +778,264 @@ function makeLayerSwatch(doc, ui, color, label) {
   return swatch
 }
 
+/**
+ * 左栏行高：读壳的 `--bio-control-sm`（当前 26px），读不到就退回常量。
+ *
+ * 只读一次（挂载时），不参与滚动/渲染循环；虚拟列表按这个行高写死每行
+ * 高度，保证"第 i 行 top = i × 行距"与 CSS 实际渲染一致。
+ */
+function resolveRowHeight(element) {
+  const raw = globalThis.getComputedStyle?.(element)?.getPropertyValue?.('--bio-control-sm')?.trim?.() ?? ''
+  const match = /^(\d+(?:\.\d+)?)px$/.exec(raw)
+  if (match !== null) {
+    const value = Number(match[1])
+    if (Number.isFinite(value) && value > 0) return Math.max(1, Math.round(value))
+  }
+  return VIRTUAL_ROW_HEIGHT
+}
+
+/**
+ * 轻量虚拟列表（左栏专用）。
+ *
+ * 为什么自己实现而不是复用 `bio-plugin-struct-workbench` 的 virtual-list：
+ * 左栏在 `bio-plugin-cad3d` 里，不能反向依赖结构插件；而且它需要按左栏的
+ * 实际形态处理"滚动容器里还有工具栏/图层头"（列表内容不是滚动容器的唯一
+ * 子节点）——这里用 `content.offsetTop` 把列表原点换算到滚动坐标，滚动帧内
+ * 只读 `scrollTop`（不碰布局），避免 getBoundingClientRect 风暴。
+ *
+ * 行 DOM 不整段重建：窗口每次移动几行时只回收离开窗口的节点、按需创建进入
+ * 窗口的节点（滚动一帧通常只新建 1–2 行）；`overscan` 让快速滚动时少露白。
+ *
+ * @param {{
+ *   doc: Document,
+ *   scrollHost: HTMLElement,
+ *   parent: HTMLElement,
+ *   count: number,
+ *   rowHeight: number,
+ *   rowPitch: number,
+ *   overscan?: number,
+ *   viewportHeight?: number,
+ *   fallbackViewportHeight?: number,
+ *   renderRow: (index:number)=>HTMLElement,
+ * }} options
+ */
+function createVirtualRows(options) {
+  const doc = options.doc
+  const scrollHost = options.scrollHost
+  const parent = options.parent
+  const renderRow = options.renderRow
+  const rawCount = Number.isFinite(options.count) ? options.count : 0
+  const count = Math.max(0, Math.trunc(rawCount))
+  const rowHeight =
+    Number.isFinite(options.rowHeight) && options.rowHeight > 0
+      ? options.rowHeight
+      : VIRTUAL_ROW_HEIGHT
+  const rowPitch =
+    Number.isFinite(options.rowPitch) && options.rowPitch >= rowHeight
+      ? options.rowPitch
+      : rowHeight + VIRTUAL_ROW_GAP
+  const overscan = Number.isFinite(options.overscan)
+    ? Math.max(0, Math.trunc(options.overscan))
+    : VIRTUAL_OVERSCAN
+  const fallbackViewportHeight =
+    Number.isFinite(options.fallbackViewportHeight) && options.fallbackViewportHeight > 0
+      ? options.fallbackViewportHeight
+      : 480
+
+  const content = doc.createElement('div')
+  content.className = 'bio-browser-virtual'
+  content.setAttribute('data-role', 'browser-virtual-list')
+  const rowsHost = doc.createElement('div')
+  rowsHost.className = 'bio-browser-virtual-window'
+  content.append(rowsHost)
+  parent.append(content)
+
+  let viewportHeight = Number.isFinite(options.viewportHeight) ? options.viewportHeight : 0
+  let offsetTop = 0
+  let slots = []
+  let visibleRange = { start: 0, end: 0 }
+  let destroyed = false
+  let scheduled = false
+  let frameHandle = null
+
+  const requestFrame = (callback) =>
+    typeof globalThis.requestAnimationFrame === 'function'
+      ? globalThis.requestAnimationFrame(callback)
+      : setTimeout(callback, 16)
+  const cancelFrame = (handle) => {
+    if (handle === null) return
+    if (typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(handle)
+    else clearTimeout(handle)
+  }
+
+  /** 缓存列表内容在滚动坐标里的原点；只在挂载/重绘/尺寸变化时读一次布局。 */
+  const measureOffset = () => {
+    const top = Number(content.offsetTop)
+    offsetTop = Number.isFinite(top) ? top : 0
+  }
+
+  const detach = (element) => {
+    if (element === null || element === undefined) return
+    if (element.parentNode !== null && element.parentNode !== undefined && typeof element.remove === 'function') {
+      element.remove()
+    }
+  }
+
+  const makeRow = (index) => {
+    const element = renderRow(index)
+    if (element === null || typeof element !== 'object') {
+      throw new Error(`renderRow(${index}) 没有返回 DOM 元素：虚拟列表无法给这一行定位。`)
+    }
+    element.classList.add('bio-browser-vrow')
+    element.setAttribute('data-virtual-row', '')
+    // 坐标/行高是运行时几何值：按仓库约定走 CSS 变量（style.setProperty），
+    // 静态部分（absolute/left/right/box-sizing）在 `.bio-browser-vrow` 里。
+    element.style.setProperty('--bio-vrow-top', `${index * rowPitch}px`)
+    element.style.setProperty('--bio-vrow-height', `${rowHeight}px`)
+    return element
+  }
+
+  /**
+   * 把一个槽位绑到第 index 行；`before` 给出时插到该节点前面。
+   *
+   * 行 DOM 始终保持**按 index 升序**（Tab 顺序/读屏顺序与视觉一致）：向下滚
+   * 追加到末尾，向上滚从头部插入。行本身绝对定位，顺序只影响可访问性。
+   */
+  const bindSlot = (slot, index, before = null) => {
+    const element = makeRow(index)
+    if (before !== null && before !== undefined && before.parentNode === rowsHost) {
+      rowsHost.insertBefore(element, before)
+    } else {
+      rowsHost.append(element)
+    }
+    slot.element = element
+    slot.index = index
+  }
+
+  const rebuild = (start, span) => {
+    for (const slot of slots) detach(slot.element)
+    slots = []
+    for (let step = 0; step < span; step += 1) {
+      const slot = { element: null, index: -1 }
+      slots.push(slot)
+      bindSlot(slot, start + step)
+    }
+  }
+
+  /** 向下滚：最上面的 shift 个槽位回收，新进入底部的行追加到末尾。 */
+  const rotateDown = (shift, span, oldStart) => {
+    for (let step = 0; step < shift; step += 1) {
+      const leaving = slots.shift()
+      detach(leaving.element)
+    }
+    const enteringBase = oldStart + span
+    for (let step = 0; step < shift; step += 1) {
+      const slot = { element: null, index: -1 }
+      slots.push(slot)
+      bindSlot(slot, enteringBase + step)
+    }
+  }
+
+  /** 向上滚：最下面的 shift 个槽位回收，新进入顶部的行按升序插到头部。 */
+  const rotateUp = (shift, newStart) => {
+    for (let step = 0; step < shift; step += 1) {
+      const leaving = slots.pop()
+      detach(leaving.element)
+    }
+    const firstElement = slots.length > 0 ? slots[0].element : null
+    const entering = []
+    for (let step = 0; step < shift; step += 1) {
+      const slot = { element: null, index: -1 }
+      // 升序插到第一行之前：后插入的行落在上一行之后，DOM 保持升序。
+      bindSlot(slot, newStart + step, firstElement)
+      entering.push(slot)
+    }
+    slots = entering.concat(slots)
+  }
+
+  const render = () => {
+    if (destroyed) return
+    const window = computeVirtualWindow({
+      scrollTop: scrollHost.scrollTop,
+      viewportHeight: viewportHeight > 0 ? viewportHeight : fallbackViewportHeight,
+      rowPitch,
+      count,
+      overscan,
+      offsetTop,
+    })
+    content.style.setProperty('--bio-virtual-height', `${window.totalHeight}px`)
+    visibleRange = { start: window.visibleStart, end: window.visibleEnd }
+    const span = window.end - window.start
+    if (span <= 0) {
+      for (const slot of slots) detach(slot.element)
+      slots = []
+      return
+    }
+    if (slots.length !== span) {
+      rebuild(window.start, span)
+      return
+    }
+    if (slots.length === 0) return
+    const oldStart = slots[0].index
+    const shift = window.start - oldStart
+    if (shift === 0) return
+    if (shift > 0 && shift < span) rotateDown(shift, span, oldStart)
+    else if (shift < 0 && -shift < span) rotateUp(-shift, window.start)
+    else rebuild(window.start, span)
+  }
+
+  const flush = () => {
+    scheduled = false
+    frameHandle = null
+    render()
+  }
+
+  // 滚动事件用 rAF 合并：一帧内多次 scroll 只算一次窗口、只动离开/进入的几行。
+  const onScroll = () => {
+    if (destroyed || scheduled) return
+    scheduled = true
+    frameHandle = requestFrame(flush)
+  }
+
+  scrollHost.addEventListener('scroll', onScroll, { passive: true })
+  measureOffset()
+  render()
+
+  return {
+    get visibleRange() {
+      return { start: visibleRange.start, end: visibleRange.end }
+    },
+    /** 整页重绘后恢复滚动位置：重算原点并同步窗口（不排队到下一帧）。 */
+    refresh() {
+      if (destroyed) return
+      measureOffset()
+      render()
+    },
+    /** ResizeObserver 报告新视口高度：用缓存值重算，不再读 clientHeight。 */
+    resize(nextViewportHeight) {
+      if (destroyed) return
+      if (Number.isFinite(nextViewportHeight) && nextViewportHeight >= 0) {
+        viewportHeight = nextViewportHeight
+      }
+      measureOffset()
+      render()
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      scrollHost.removeEventListener('scroll', onScroll)
+      if (scheduled) {
+        cancelFrame(frameHandle)
+        scheduled = false
+        frameHandle = null
+      }
+      for (const slot of slots) detach(slot.element)
+      slots = []
+      content.remove()
+    },
+  }
+}
+
 export function createGeoBrowserPanel(session, options = {}) {
   const actions = isRecord(options.actions) ? options.actions : {}
   // P318：宿主原语（SearchBox / ColorSwatch）经 options 注入；旧宿主没有
@@ -855,6 +1151,15 @@ export function createGeoBrowserPanel(session, options = {}) {
       const body = doc.createElement('div')
       body.className = 'bio-browser-body'
       root.append(body)
+
+      /* ── P5：虚拟列表状态 ─────────────────────────────────── */
+      // 行高只读一次壳 token（26px），虚拟列表按它写死行高；不参与滚动循环。
+      const rowHeight = resolveRowHeight(root)
+      // 当前挂载的虚拟列表；整页重绘前先销毁（解绑滚动监听、取消待执行帧）。
+      let activeVirtualList = null
+      // 滚动容器视口高度缓存：挂载时读一次，之后由 ResizeObserver 更新；
+      // 滚动帧内不再读 clientHeight。
+      let virtualViewportHeight = Number.isFinite(body.clientHeight) ? body.clientHeight : 0
 
       /* ── 底部历史 ─────────────────────────────────────────── */
       const historyRoot = doc.createElement('footer')
@@ -1072,7 +1377,15 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       /* ── 模型页签 ─────────────────────────────────────────── */
 
-      function makeObjectRow(state, object, visibleIds) {
+      /**
+       * 对象行。
+       *
+       * `selectedIds` 是**当前选中集合**（Set）；虚拟列表按需创建行时必须
+       * 用它判断高亮——旧实现用 `visibleIds`（筛选后全部对象）当选中集合，
+       * 结果首屏所有行都画成选中（要靠 `updateSelectionStyles` 事后纠正，
+       * 而滚进窗口的新行等不到那次纠正）。
+       */
+      function makeObjectRow(state, object, visibleIds, selectedIds) {
         const effective = effectiveGeoStyle(state.document, object)
         const objectStyle = isRecord(object.style) ? object.style : {}
         const objectLevelVisible = objectStyle.visible !== false
@@ -1094,7 +1407,9 @@ export function createGeoBrowserPanel(session, options = {}) {
         row.title = `${object.id} · ${kindLabel}${hidden ? ' · 已隐藏' : ''}${locked ? ' · 已锁定' : ''}`
         if (hidden) row.classList.add('is-hidden-row')
         if (locked) row.classList.add('is-locked-row')
-        if (visibleIds.includes(object.id)) {
+        const selected =
+          selectedIds instanceof Set ? selectedIds : new Set(selectedIdsOf(state))
+        if (selected.has(object.id)) {
           row.classList.add('is-selected')
           if (state.selectedId === object.id) row.setAttribute('aria-current', 'true')
         }
@@ -1461,6 +1776,57 @@ export function createGeoBrowserPanel(session, options = {}) {
         }
       }
 
+      /**
+       * 图层行缓存：左栏每次会话 emit 都重绘，但只有文档快照换代时图层行
+       * 才会变——按 document 引用缓存一份派生行，选中/忙闲等 emit 不再重复
+       * 统计。`layerRowsWithCounts` 一次遍历对象算完各层对象数（311 层 ×
+       * 6700 对象实测比逐层 filter 快一个数量级）。
+       */
+      let layerRowsDocument = null
+      let layerRowsCache = null
+      function currentLayerRows(document) {
+        if (document === layerRowsDocument && layerRowsCache !== null) return layerRowsCache
+        layerRowsDocument = document
+        layerRowsCache = layerRowsWithCounts(document)
+        return layerRowsCache
+      }
+
+      /**
+       * 模型树派生数据缓存（过滤后的对象、按图层分组、可见 id 列表）。
+       *
+       * 与图层行同理：这些只取决于文档快照 + 搜索/筛选；页签来回切、选中变化
+       * 时会重绘，但不该每次重新过滤/分组 6700 个对象（实测 311 层文档一次
+       * 要 ~100ms）。缓存键包含全部影响结果的视图状态。
+       */
+      let modelDataDocument = null
+      let modelDataKey = null
+      let modelDataCache = null
+      function currentModelData(state) {
+        const filtering =
+          search !== '' || visibilityFilter !== 'all' || lockedFilter !== 'all'
+        const key = `${search}\u0000${visibilityFilter}\u0000${lockedFilter}\u0000${filtering ? 1 : 0}`
+        if (state.document === modelDataDocument && key === modelDataKey && modelDataCache !== null) {
+          return modelDataCache
+        }
+        const objects = filterBrowserObjects(state.document, {
+          search,
+          visibility: visibilityFilter,
+          locked: lockedFilter,
+        })
+        const groups = groupBrowserObjectsByLayer(state.document, objects, {
+          includeEmpty: !filtering,
+        })
+        modelDataCache = {
+          filtering,
+          objects,
+          groups,
+          visibleIds: objects.map((object) => object.id),
+        }
+        modelDataDocument = state.document
+        modelDataKey = key
+        return modelDataCache
+      }
+
       function renderModelTab(state) {
         const toolbar = doc.createElement('div')
         toolbar.className = 'bio-browser-toolbar'
@@ -1551,31 +1917,48 @@ export function createGeoBrowserPanel(session, options = {}) {
         countEl.setAttribute('data-role', 'browser-count')
         toolbar.append(searchBox !== null ? searchBox.element : searchInput, visibilitySelect, lockedSelect, countEl)
 
-        const objects = filterBrowserObjects(state.document, {
-          search,
-          visibility: visibilityFilter,
-          locked: lockedFilter,
-        })
-        const filtering =
-          search !== '' || visibilityFilter !== 'all' || lockedFilter !== 'all'
         // 默认（无搜索/筛选）把空图层也画出来：模型树就是“按图层分组的对象
         // 树”，空图层也是一层；验收脚本按 `[data-geo-layer-id]` 找行（P171）。
-        const groups = groupBrowserObjectsByLayer(state.document, objects, {
-          includeEmpty: !filtering,
-        })
-        const visibleIds = objects.map((object) => object.id)
+        const { filtering, objects, groups, visibleIds } = currentModelData(state)
         countEl.textContent = `${objects.length} 个对象`
         body.append(toolbar)
 
-        let rendered = 0
-        for (const group of groups) {
-          if (rendered >= modelLimit) break
-          body.append(makeLayerHead(group))
-          if (collapsedLayers.has(group.id)) continue
-          for (const object of group.objects) {
-            if (rendered >= modelLimit) break
-            body.append(makeObjectRow(state, object, visibleIds))
-            rendered += 1
+        const selectedNow = new Set(selectedIdsOf(state))
+        // P5：图层头 + 对象行先扁平成"一维行表"，虚拟列表只按 index 取行。
+        // 展开/折叠、分页语义与旧循环一致（见 flattenModelRows）。
+        const { rows, objectCount } = flattenModelRows(groups, {
+          collapsed: collapsedLayers,
+          modelLimit,
+        })
+        if (rows.length >= VIRTUAL_THRESHOLD) {
+          activeVirtualList = createVirtualRows({
+            doc,
+            scrollHost: body,
+            parent: body,
+            count: rows.length,
+            rowHeight,
+            // 模型树行之间没有间距：行距 = 行高。
+            rowPitch: rowHeight,
+            overscan: VIRTUAL_OVERSCAN,
+            viewportHeight: virtualViewportHeight,
+            renderRow: (index) => {
+              const row = rows[index]
+              if (row.kind === 'layer') return makeLayerHead(row.group)
+              // 行按需创建时读当前选中态：render 的快路径不会重建列表，
+              // 但滚动会让此前未渲染的行进窗。
+              const current = session.getState()
+              return makeObjectRow(
+                current,
+                row.object,
+                visibleIds,
+                new Set(selectedIdsOf(current)),
+              )
+            },
+          })
+        } else {
+          for (const row of rows) {
+            if (row.kind === 'layer') body.append(makeLayerHead(row.group))
+            else body.append(makeObjectRow(state, row.object, visibleIds, selectedNow))
           }
         }
 
@@ -1591,12 +1974,12 @@ export function createGeoBrowserPanel(session, options = {}) {
           )
           body.append(empty)
         }
-        if (rendered < objects.length) {
+        if (objectCount < objects.length) {
           const more = doc.createElement('button')
           more.type = 'button'
           more.className = 'bio-browser-more'
           more.setAttribute('data-role', 'browser-more')
-          setText(more, `显示更多（已显示 ${rendered} / ${objects.length}，点击加载下一页）`)
+          setText(more, `显示更多（已显示 ${objectCount} / ${objects.length}，点击加载下一页）`)
           more.addEventListener('click', () => {
             modelLimit += MODEL_PAGE_SIZE
             render()
@@ -1653,7 +2036,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         sectionHead.append(sectionTitle, sectionActions)
         section.append(sectionHead)
 
-        const rows = layerRows(state.document)
+        const rows = currentLayerRows(state.document)
         if (rows.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
@@ -1662,10 +2045,33 @@ export function createGeoBrowserPanel(session, options = {}) {
           body.append(section)
           return
         }
+        // 列表内容要在 section 里先占好位置，虚拟列表才能用 offsetTop 算
+        // "列表顶部在滚动坐标里的原点"（它前面还有 section 头）。
+        body.append(section)
+        if (rows.length >= VIRTUAL_THRESHOLD && inlineLayerEdit === null) {
+          // 大列表：只渲染视口 + overscan 行。图层行之间保留 1px 间距
+          // （`.bio-geo-layers { gap: 1px }`），所以行距 = 行高 + 1。
+          activeVirtualList = createVirtualRows({
+            doc,
+            scrollHost: body,
+            parent: section,
+            count: rows.length,
+            rowHeight,
+            rowPitch: rowHeight + VIRTUAL_ROW_GAP,
+            overscan: VIRTUAL_OVERSCAN,
+            viewportHeight: virtualViewportHeight,
+            // 滚动时新进入窗口的行读**当前**会话状态：选中/当前层可能在
+            // 列表创建后变过（render 的快路径只改已渲染行）。
+            renderRow: (index) => makeLayerRow(session.getState(), rows[index]),
+          })
+          return
+        }
+        // 小列表 / 行内编辑：走原路径整段渲染，像素与交互完全不变。
+        // 编辑态特意不虚拟化——输入框、错误行、取色板都依赖真实行节点，
+        // 万一编辑中的行滚出窗口就会被回收；编辑是低频操作，整段渲染可接受。
         for (const layer of rows) {
           section.append(makeLayerRow(state, layer))
         }
-        body.append(section)
       }
 
       async function applyLayerPatch(layer, patch) {
@@ -1819,7 +2225,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         palette.className = 'bio-geo-layer-palette'
         palette.setAttribute('data-layer-palette', '')
         palette.setAttribute('data-layer-palette-layer', edit.layerId)
-        const layer = layerRows(session.getState().document).find((row) => row.id === edit.layerId)
+        const layer = currentLayerRows(session.getState().document).find((row) => row.id === edit.layerId)
         const style = globalThis.getComputedStyle?.(root)
         const token = (name) => style?.getPropertyValue(name)?.trim() ?? ''
         const presets = [
@@ -2058,44 +2464,64 @@ export function createGeoBrowserPanel(session, options = {}) {
             })
             .filter((name) => name !== ''),
         )
-        for (const row of rows) {
-          const item = doc.createElement('div')
-          item.className = 'bio-browser-item'
-          item.setAttribute('data-browser-group', '')
-          item.setAttribute('data-group-name', row.name)
-          item.setAttribute('data-group-count', String(row.count))
-          if (selectedNames.has(row.name)) item.classList.add('is-selected')
-          item.tabIndex = 0
-          item.setAttribute('role', 'button')
-          item.title = `组「${row.name}」：${row.count} 个成员`
-          item.addEventListener('click', (event) => {
-            const control = event.target?.closest?.('[data-group-action]')
-            if (control !== null && control !== undefined) return
-            void selectGroup(row.name)
-          })
-          const label = doc.createElement('span')
-          label.className = 'bio-browser-item-label'
-          setText(label, row.name)
-          const meta = doc.createElement('span')
-          meta.className = 'bio-browser-item-meta'
-          setText(meta, `${row.count} 个成员`)
-          const actionsEl = doc.createElement('div')
-          actionsEl.className = 'bio-browser-item-actions'
-          actionsEl.append(
-            iconButton('bio-geo-icon-btn', '◎', '选中整组', { 'data-group-action': 'select' }, () =>
-              void selectGroup(row.name),
-            ),
-            iconButton('bio-geo-icon-btn', '◌', '隔离该组', { 'data-group-action': 'isolate' }, () =>
-              void isolateGroup(row.name),
-            ),
-            iconButton('bio-geo-icon-btn', '✂', '取消编组', { 'data-group-action': 'ungroup' }, () =>
-              void ungroupGroup(row.name),
-            ),
-          )
-          item.append(label, meta, actionsEl)
-          list.append(item)
-        }
         body.append(list)
+        // 组页签与图层页签同为扁平列表（行高 26、行距 1），大列表走同一套
+        // 虚拟列表；组数通常不多，但 10 万对象的文档也可能有数千个组名。
+        if (rows.length >= VIRTUAL_THRESHOLD) {
+          activeVirtualList = createVirtualRows({
+            doc,
+            scrollHost: body,
+            parent: list,
+            count: rows.length,
+            rowHeight,
+            rowPitch: rowHeight + VIRTUAL_ROW_GAP,
+            overscan: VIRTUAL_OVERSCAN,
+            viewportHeight: virtualViewportHeight,
+            renderRow: (index) => makeGroupRow(rows[index], selectedNames),
+          })
+          return
+        }
+        for (const row of rows) {
+          list.append(makeGroupRow(row, selectedNames))
+        }
+      }
+
+      function makeGroupRow(row, selectedNames) {
+        const item = doc.createElement('div')
+        item.className = 'bio-browser-item'
+        item.setAttribute('data-browser-group', '')
+        item.setAttribute('data-group-name', row.name)
+        item.setAttribute('data-group-count', String(row.count))
+        if (selectedNames.has(row.name)) item.classList.add('is-selected')
+        item.tabIndex = 0
+        item.setAttribute('role', 'button')
+        item.title = `组「${row.name}」：${row.count} 个成员`
+        item.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-group-action]')
+          if (control !== null && control !== undefined) return
+          void selectGroup(row.name)
+        })
+        const label = doc.createElement('span')
+        label.className = 'bio-browser-item-label'
+        setText(label, row.name)
+        const meta = doc.createElement('span')
+        meta.className = 'bio-browser-item-meta'
+        setText(meta, `${row.count} 个成员`)
+        const actionsEl = doc.createElement('div')
+        actionsEl.className = 'bio-browser-item-actions'
+        actionsEl.append(
+          iconButton('bio-geo-icon-btn', '◎', '选中整组', { 'data-group-action': 'select' }, () =>
+            void selectGroup(row.name),
+          ),
+          iconButton('bio-geo-icon-btn', '◌', '隔离该组', { 'data-group-action': 'isolate' }, () =>
+            void isolateGroup(row.name),
+          ),
+          iconButton('bio-geo-icon-btn', '✂', '取消编组', { 'data-group-action': 'ungroup' }, () =>
+            void ungroupGroup(row.name),
+          ),
+        )
+        item.append(label, meta, actionsEl)
+        return item
       }
 
       async function selectGroup(name) {
@@ -2881,6 +3307,11 @@ export function createGeoBrowserPanel(session, options = {}) {
         }
         // P316：编辑提交/外部 emit 会整体重绘；滚动位置必须原样恢复。
         const scrollTop = body.scrollTop
+        // P5：旧虚拟列表随旧 DOM 一起作废；先解绑滚动监听/取消待执行帧。
+        if (activeVirtualList !== null) {
+          activeVirtualList.destroy()
+          activeVirtualList = null
+        }
         body.textContent = ''
         if (activeTab === 'model') renderModelTab(state)
         else if (activeTab === 'layers') renderLayersTab(state)
@@ -2889,6 +3320,9 @@ export function createGeoBrowserPanel(session, options = {}) {
         else if (activeTab === 'annotations') renderAnnotationsTab(state)
         else renderViewsTab()
         body.scrollTop = scrollTop
+        // 虚拟列表创建时滚动位置还是 0（body 已被清空）；恢复滚动位置后
+        // 立即按真实 scrollTop 重算窗口，不能等到下一次滚动事件。
+        if (activeVirtualList !== null) activeVirtualList.refresh()
         applyInlineEdit()
         inlineEditRendered = inlineLayerEdit !== null
         renderHistory(historySnapshot)
@@ -2939,6 +3373,22 @@ export function createGeoBrowserPanel(session, options = {}) {
       }
 
       /* ── 订阅与卸载 ────────────────────────────────────────── */
+      /**
+       * P5：容器尺寸只由 ResizeObserver 报告，缓存进 `virtualViewportHeight`；
+       * 滚动帧里不再读 clientHeight/getBoundingClientRect。
+       *
+       * 没有 ResizeObserver 的旧宿主：沿用挂载时读到的视口高度，滚动仍可用
+       * （只是窗口高度不随面板缩放刷新，下次整树重绘会重新读一次）。
+       */
+      let virtualResizeObserver = null
+      if (typeof globalThis.ResizeObserver === 'function') {
+        virtualResizeObserver = new globalThis.ResizeObserver(() => {
+          const height = Number.isFinite(body.clientHeight) ? body.clientHeight : 0
+          virtualViewportHeight = height
+          if (activeVirtualList !== null) activeVirtualList.resize(height)
+        })
+        virtualResizeObserver.observe(body)
+      }
       const unsubscribe = session.subscribe(render)
       const unsubscribeSolid =
         solidSession !== null && typeof solidSession.subscribe === 'function'
@@ -2972,6 +3422,11 @@ export function createGeoBrowserPanel(session, options = {}) {
         unsubscribeFilters()
         unsubscribeVisibility()
         unsubscribeRefresh()
+        virtualResizeObserver?.disconnect?.()
+        if (activeVirtualList !== null) {
+          activeVirtualList.destroy()
+          activeVirtualList = null
+        }
         doc.removeEventListener('keydown', onDocumentKeyDown)
         doc.removeEventListener('pointerdown', onDocumentPointerDown, true)
         root.removeEventListener('keydown', onRootKeyDown)

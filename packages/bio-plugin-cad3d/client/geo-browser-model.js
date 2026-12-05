@@ -15,7 +15,8 @@ import {
   GEO_SURFACE_KINDS,
   effectiveGeoStyle,
   findObject,
-  layerRows,
+  isArchDocument,
+  layersOf,
 } from './geo-model.js'
 
 /** 注释对象的四种 kind（与 `bio-geo` 的 `isAnnotationKind` 同一清单）。 */
@@ -44,6 +45,30 @@ export const MODEL_PAGE_SIZE = 200
 
 /** 历史列表最多保留多少条（需求：最近 20 条）。 */
 export const HISTORY_LIMIT = 20
+
+/**
+ * 虚拟列表默认行高（px）。
+ *
+ * 壳把 `--bio-control-sm` 定为 26px，左栏行（图层行 / 树头 / 对象行）都是
+ * `min-height: var(--bio-control-sm)`，实测行高 26px。DOM 层挂载时会再读一次
+ * 该 token（旧宿主可能不同），这里只是无样式环境（Node/测试、极旧宿主）的
+ * 兜底值。
+ */
+export const VIRTUAL_ROW_HEIGHT = 26
+
+/** 图层列表行间距：`.bio-geo-layers { gap: 1px }`。模型树行之间没有间距。 */
+export const VIRTUAL_ROW_GAP = 1
+
+/** 虚拟列表在视口上下各多渲染的行数（滚动到新位置时提前一屏备好行）。 */
+export const VIRTUAL_OVERSCAN = 10
+
+/**
+ * 少于这么多行就不虚拟化：小列表直接按原路径整段渲染，像素与交互完全不变。
+ *
+ * 阈值取 50：一屏约 25 行，50 行以内整段渲染也只要一次布局，虚拟化反而多一层
+ * 绝对定位与滚动监听。
+ */
+export const VIRTUAL_THRESHOLD = 50
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -131,6 +156,69 @@ export function filterBrowserObjects(document, options = {}) {
 }
 
 /**
+ * 按 `order` 排序的图层（同 order 保持文档顺序）。
+ *
+ * 与 `geo-model.layerRows` 的排序规则一致，但**不统计对象数**——按图层分组、
+ * 图层行计数各自只需要其中一半，分开算避免"311 层 × 6700 对象"的 O(n²)。
+ */
+function orderedLayerRows(document) {
+  if (!isArchDocument(document)) return []
+  const currentId = document.currentLayerId
+  return layersOf(document)
+    .map((layer, index) => ({ layer, index }))
+    .sort((left, right) => {
+      const orderA = Number.isFinite(left.layer?.order) ? left.layer.order : left.index
+      const orderB = Number.isFinite(right.layer?.order) ? right.layer.order : right.index
+      return orderA === orderB ? left.index - right.index : orderA - orderB
+    })
+    .map(({ layer }) => {
+      const row = {
+        id: layer.id,
+        name: typeof layer.name === 'string' ? layer.name : '',
+        visible: layer.visible !== false,
+        locked: layer.locked === true,
+        order: Number.isFinite(layer.order) ? layer.order : 0,
+        current: layer.id === currentId,
+      }
+      if (typeof layer.color === 'string' && layer.color !== '') row.color = layer.color
+      return row
+    })
+}
+
+/**
+ * 图层面板行（含对象数），**一次遍历**统计对象数。
+ *
+ * 为什么不在左栏直接用 `geo-model.layerRows`：它对每个图层都 filter 一遍
+ * 对象数组，311 层 × 6700 对象实测 ~116ms（首屏预算 150ms 里占了大头）。
+ * 这里字段/顺序与 `layerRows` 完全一致，计数改成先扫一遍对象建 Map。
+ * 单测里对同一文档与 `layerRows` 逐字段对拍，避免两套口径漂移。
+ */
+export function layerRowsWithCounts(document) {
+  if (!isArchDocument(document)) return []
+  const counts = new Map()
+  if (Array.isArray(document.objects)) {
+    for (const object of document.objects) {
+      const layerId = object?.layerId
+      if (typeof layerId !== 'string') continue
+      counts.set(layerId, (counts.get(layerId) ?? 0) + 1)
+    }
+  }
+  return orderedLayerRows(document).map((row) => {
+    const result = {
+      id: row.id,
+      name: row.name,
+      visible: row.visible,
+      locked: row.locked,
+      order: row.order,
+      count: counts.get(row.id) ?? 0,
+      current: row.current,
+    }
+    if (Object.hasOwn(row, 'color')) result.color = row.color
+    return result
+  })
+}
+
+/**
  * 按图层分组（图层顺序取 `layerRows` 的 order，对象保持文档顺序）。
  *
  * 只返回**过滤后仍有对象**的图层；空图层留给图层页签，不在模型树里占位置。
@@ -138,7 +226,7 @@ export function filterBrowserObjects(document, options = {}) {
  */
 export function groupBrowserObjectsByLayer(document, objects, options = {}) {
   if (!Array.isArray(objects)) return []
-  const rows = layerRows(document)
+  const rows = orderedLayerRows(document)
   const byId = new Map()
   const groups = rows.map((layer) => {
     const group = {
@@ -175,6 +263,103 @@ export function groupBrowserObjectsByLayer(document, objects, options = {}) {
   const nonEmpty = groups.filter((group) => group.objects.length > 0)
   if (unassigned.objects.length > 0) nonEmpty.push(unassigned)
   return nonEmpty
+}
+
+/**
+ * 虚拟列表的可见窗口（纯计算，不碰 DOM）。
+ *
+ * 坐标系：`offsetTop` 是列表内容在滚动容器**滚动坐标**里的原点。浏览器里
+ * `scrollTop` 与 `element.offsetTop` 都以滚动容器的 padding edge 为原点，
+ * 所以 `local = scrollTop - offsetTop`（DOM 层把 `.bio-browser-body` 设为
+ * `position: relative` 后直接读 `offsetTop`，不需要 getBoundingClientRect）。
+ *
+ * 返回的 `start / end` 是**渲染区间**（含 overscan，`end` 开区间），
+ * `visibleStart / visibleEnd` 是纯视口区间（用于验收统计与"当前可见行"）。
+ * 行高均匀（同一列表的行由同一条 CSS 规则给高度），`rowPitch` 已含行间距。
+ *
+ * 畸形输入不抛异常：缺省/NaN/负数都收敛到安全值，`count` 取整数。
+ */
+export function computeVirtualWindow(options = {}) {
+  const source = isRecord(options) ? options : {}
+  const rowPitch =
+    Number.isFinite(source.rowPitch) && source.rowPitch > 0
+      ? source.rowPitch
+      : VIRTUAL_ROW_HEIGHT + VIRTUAL_ROW_GAP
+  const rawCount = Number.isFinite(source.count) ? source.count : 0
+  const count = Math.max(0, Math.trunc(rawCount))
+  const viewportHeight = Number.isFinite(source.viewportHeight)
+    ? Math.max(0, source.viewportHeight)
+    : 0
+  const overscan = Number.isFinite(source.overscan)
+    ? Math.max(0, Math.trunc(source.overscan))
+    : VIRTUAL_OVERSCAN
+  const offsetTop = Number.isFinite(source.offsetTop) ? source.offsetTop : 0
+  const scrollTop = Number.isFinite(source.scrollTop) ? source.scrollTop : 0
+
+  const totalHeight = count * rowPitch
+  // 滚出内容范围（overscroll / 恢复滚动位置时内容变短）都夹到内容里，
+  // 否则窗口会落到负数或内容之外，DOM 里一行都没有。
+  const local = Math.min(Math.max(scrollTop - offsetTop, 0), totalHeight)
+  // 视口至少算一行：容器还没布局（clientHeight=0）时也要能画出一个窗口。
+  const visibleCount = Math.max(1, Math.ceil(viewportHeight / rowPitch))
+  const visibleStart =
+    count === 0 ? 0 : Math.min(count - 1, Math.floor(local / rowPitch))
+  const visibleEnd = Math.min(count, visibleStart + visibleCount)
+  const start = Math.max(0, visibleStart - overscan)
+  const end = Math.min(count, visibleEnd + overscan)
+
+  return {
+    start,
+    end,
+    offsetY: start * rowPitch,
+    totalHeight,
+    visibleStart,
+    visibleEnd,
+    rowPitch,
+  }
+}
+
+/**
+ * 模型树页签的扁平行：图层头 + 对象行（供虚拟列表按 index 取行）。
+ *
+ * 为什么要扁平：模型树是"图层头 → 对象"的两层结构，虚拟列表只认一维
+ * index；展开/折叠、分页都在这里一次算清，DOM 层只负责把第 i 行画出来。
+ *
+ * 语义与旧 `renderModelTab` 的循环完全一致：
+ *  - 先图层头，再该层对象；`collapsed` 里的图层只画头；
+ *  - 对象总数到 `modelLimit` 后不再新增行（含后续图层头），「显示更多」
+ *    依据返回的 `objectCount`；
+ *  - 空图层也画（`groups` 已由 `groupBrowserObjectsByLayer` 决定是否包含）。
+ */
+export function flattenModelRows(groups, options = {}) {
+  const source = isRecord(options) ? options : {}
+  const rawLimit = Number.isFinite(source.modelLimit) ? source.modelLimit : MODEL_PAGE_SIZE
+  const modelLimit = Math.max(0, Math.trunc(rawLimit))
+  const collapsed = source.collapsed
+  const isCollapsed = (id) => {
+    if (collapsed === null || collapsed === undefined) return false
+    if (typeof collapsed.has === 'function') return collapsed.has(id) === true
+    if (Array.isArray(collapsed)) return collapsed.includes(id) === true
+    return false
+  }
+
+  const rows = []
+  if (!Array.isArray(groups)) return { rows, objectCount: 0 }
+  let objectCount = 0
+  for (const group of groups) {
+    if (objectCount >= modelLimit) break
+    if (!isRecord(group)) continue
+    rows.push({ kind: 'layer', key: `layer:${String(group.id)}`, group })
+    if (isCollapsed(group.id)) continue
+    const objects = Array.isArray(group.objects) ? group.objects : []
+    for (const object of objects) {
+      if (objectCount >= modelLimit) break
+      if (!isRecord(object) || typeof object.id !== 'string' || object.id === '') continue
+      rows.push({ kind: 'object', key: `object:${object.id}`, object, group })
+      objectCount += 1
+    }
+  }
+  return { rows, objectCount }
 }
 
 /** 某图层上的对象 id（文档顺序）；图层页点击行时用来整层选中。 */
