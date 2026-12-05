@@ -1155,7 +1155,7 @@ export function assertOpenable(
   if (version !== FORMAT_VERSION_V8) {
     throw new Error(
       `format-version-unsupported: 文档格式版本 ${describeValue(version)} 不受支持；` +
-        `打开只接受 v${FORMAT_VERSION_V8}（v4 / v5 / v6 文件已不再支持读取，ADR-0056）。` +
+        `打开只接受 v${FORMAT_VERSION_V8}（v4 / v5 / v6 / v7 文件已不再支持读取，ADR-0059）。` +
         '请把旧文档重建 / 导出为 v7 后再打开；更早的版本是破坏性变更（ADR-0024）。' +
         '已拒绝打开，避免按错误结构读取数据后仍然算出结果。',
     )
@@ -3454,6 +3454,12 @@ function frameSectionMirrorUnsafeReason(section: FrameSection): string | undefin
     if (part.shape === 'rebar-layer') {
       return `截面「${section.name}」（含钢筋层 part，镜像后位置不保证对称）`
     }
+    // 单轴对称 / 点对称形状：镜像后形状与原件不同，不能直接复用原截面。
+    // （v7 的 `SectionShape` 判定在 v8 要落到 part.shape 上，否则槽钢 / 角钢
+    // 这类最常镜像的截面会被静默当成对称。）
+    if (part.shape === 'channel' || part.shape === 'tee' || part.shape === 'angle' || part.shape === 'zed') {
+      return `截面「${section.name}」（part ${part.id} 是 ${part.shape}，非双对称）`
+    }
   }
   return undefined
 }
@@ -4672,7 +4678,7 @@ export class StructModelStore {
     } else if (isProjectDocument(model as unknown as StructModel)) {
       throw new Error(
         `format-version-unsupported: 文档格式版本 ${describeValue(declaredVersion)} 不受支持；` +
-          `仓库只接收 v${FORMAT_VERSION_V8} 文档（v4 / v5 / v6 文件已不再支持读取，ADR-0056）。` +
+          `仓库只接收 v${FORMAT_VERSION_V8} 文档（v4 / v5 / v6 / v7 文件已不再支持读取，ADR-0059）。` +
           '请用 `StructModelStore.open` 打开 v7 文档，或传入不含 formatVersion 的最小工程模型来新建。',
       )
     } else {
