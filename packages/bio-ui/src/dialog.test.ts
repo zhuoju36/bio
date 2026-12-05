@@ -1392,7 +1392,7 @@ test('对话框：统一内边距 --bio-dialog-padding 覆盖 header/body/error/
   // header / footer 上下用 space-2（8px）。
   assert.match(
     DIALOG_STYLES,
-    /\.bio-dialog-header \{[^}]*padding: var\(--bio-space-2\) var\(--bio-dialog-padding\)/,
+    /\.bio-dialog-header \{[^}]*padding: var\(--bio-space-1\) var\(--bio-dialog-padding\)/,
   )
   assert.match(
     DIALOG_STYLES,

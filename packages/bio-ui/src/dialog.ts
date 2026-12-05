@@ -297,14 +297,17 @@ export const DIALOG_STYLES = `
 
 .bio-dialog-header {
   flex: 0 0 auto;
-  min-height: 32px;
+  /* 标题栏只包住图标按钮（24px）与标题行（18.75px）：min-height 取 24px、
+     上下各 4px，总高 33px。之前 min-height:32 + 上下 8px = 49px，标题只占
+     18.75px，视觉上方框比文字高一大截（用户实测反馈）。 */
+  min-height: 24px;
   display: flex;
   align-items: center;
   gap: var(--bio-space-2);
   /* header / body / errorStrip / statusStrip / footer 的水平内边距统一为
      --bio-dialog-padding（12px）：标题、正文、错误条、页脚按钮的左边缘
-     必须落在同一条竖线上。上下用 space-2（8px），比正文行距略松。 */
-  padding: var(--bio-space-2) var(--bio-dialog-padding);
+     必须落在同一条竖线上。 */
+  padding: var(--bio-space-1) var(--bio-dialog-padding);
   background: var(--bio-surface);
   border-bottom: 1px solid var(--bio-line);
   cursor: move;
