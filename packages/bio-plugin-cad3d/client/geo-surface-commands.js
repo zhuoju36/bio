@@ -55,6 +55,7 @@ import {
   polygonArea,
   sampleCurveObject,
 } from './geo-model.js'
+import { curvePrimitive } from './geo-curve-primitive.js'
 import { normalizeCPlane } from './geo-cplane.js'
 import {
   isNurbsSurfaceObject,
@@ -250,16 +251,17 @@ export function surfaceHistoryBaseReason(geoState, kernelState) {
   return null
 }
 
-/** 是否是"可作为修剪边界"的闭合曲线对象（与 v4 闭合曲线 kind 表一致）。 */
+/** 是否是“可作为修剪边界”的闭合曲线（闭合性来自 primitive 提示）。 */
 export function isClosedCurveObject(object) {
-  if (!isRecord(object)) return false
-  if (object.kind === 'circle' || object.kind === 'ellipse') return true
-  if (object.kind === 'polyline' || object.kind === 'spline') return object.closed === true
+  const primitive = curvePrimitive(object)
+  if (primitive === undefined) return false
+  if (primitive.kind === 'circle' || primitive.kind === 'ellipse') return true
+  if (primitive.kind === 'polyline' || primitive.kind === 'spline') return primitive.closed === true
   return false
 }
 
-/** 可作为修剪边界的曲线 kind（闭合性由 `check` 判，不在这里排除开放折线）。 */
-const TRIM_CUTTER_KINDS = Object.freeze(['circle', 'ellipse', 'polyline', 'spline'])
+/** 可作为修剪边界的曲线 kind（闭合性由 `check` 判；曲线统一后只有 nurbs-curve）。 */
+const TRIM_CUTTER_KINDS = Object.freeze(['nurbs-curve'])
 
 /**
  * 「连接曲面…」（Join）的选择计划（P254/C2）：只吃 ≥2 个曲面。
@@ -725,7 +727,7 @@ export const SURFACE_TRIM_CURVE_SELECTION = Object.freeze([
     check: (state, object) =>
       isClosedCurveObject(object)
         ? null
-        : `选中的 ${object.id} 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline。`,
+        : `选中的 ${object.id} 不是闭合曲线：只接受提示为圆/椭圆的曲线，或 closed:true 的折线/样条。`,
   }),
 ])
 
@@ -2158,8 +2160,6 @@ export const SURFACE_CREATE_LABELS = Object.freeze({
 })
 
 /** 闭合轮廓的 kind 口径（与 bio-geo `GeoClosedCurveKind` 一致）。 */
-const CLOSED_CURVE_KINDS = Object.freeze(['circle', 'ellipse', 'polyline', 'spline'])
-
 /** 已在 C2 接入 awaitSelection 的按曲线创建命令（P289：六种全部接入）。 */
 export const MIGRATED_SURFACE_CREATE_KINDS = Object.freeze([
   'planar',
@@ -2301,7 +2301,7 @@ export function selectedCurveObjects(geoState) {
 
 /** 闭合曲线 → 多边形顶点；不闭合/不可解析返回 null。 */
 function closedPolygonOf(document, object) {
-  if (!isRecord(object) || !CLOSED_CURVE_KINDS.includes(object.kind)) return null
+  if (!isRecord(object) || !isClosedCurveObject(object)) return null
   return closedCurvePolygon(document, object)
 }
 

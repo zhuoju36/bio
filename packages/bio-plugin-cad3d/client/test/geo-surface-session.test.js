@@ -9,6 +9,7 @@
  *  - 平面面（planar-surface）也走同一条内核路径（surface-spec 支持）。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -36,7 +37,7 @@ function makeDocument(objects) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: POINTS.length, curve: 0, surface: 4 },
-    objects: [...POINTS, ...objects],
+    objects: normalizeLegacyObjects([...POINTS, ...objects]),
   }
 }
 
@@ -895,7 +896,7 @@ function nurbsSurfaceDocument(poles) {
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     counters: { point: 0, curve: 0, surface: 1, mesh: 0, annotation: 0, block: 0, layer: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'nurbs-surface',
         id: 'sf-1',
@@ -910,7 +911,7 @@ function nurbsSurfaceDocument(poles) {
         closedU: false,
         closedV: false,
       },
-    ],
+    ]),
   }
 }
 

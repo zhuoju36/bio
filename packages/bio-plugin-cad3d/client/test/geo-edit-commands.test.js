@@ -5,6 +5,7 @@
  * 两句话；这里钉住“为什么点不了”的可操作性（不是泛泛的“不可用”）。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -187,14 +188,14 @@ test('捕捉/视图命令：开关动作被调用、视口未挂载时视图命�
 
 test('启用规则：空文档/未加载/忙/无选择各给可操作原因', () => {
   // 空文档：全选/反选不可用。
-  const emptyState = makeState({ objects: [] })
+  const emptyState = makeState({ objects: normalizeLegacyObjects([]) })
   assert.equal(selectableReason(emptyState), '文档里没有可选对象。')
   // 只有隐藏 + 锁定对象：同样不可选。
   const hiddenState = makeState({
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0], style: { visible: false } },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0], style: { locked: true } },
-    ],
+    ]),
   })
   assert.equal(selectableReason(hiddenState), '文档里没有可选对象。')
 
@@ -287,7 +288,7 @@ test('transformSelectionSpec（C1）：≥1 个可编辑对象、标注对象要
   assert.equal(typeof spec.check, 'function')
 
   const state = makeState({
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-1' },
       {
@@ -297,7 +298,7 @@ test('transformSelectionSpec（C1）：≥1 个可编辑对象、标注对象要
         start: 'pt-1',
         end: 'pt-1',
       },
-    ],
+    ]),
   })
   assert.match(selectionSpecReason(state, [], spec), /请选择几何对象/)
   assert.equal(selectionSpecReason(state, ['pt-1'], spec), null)

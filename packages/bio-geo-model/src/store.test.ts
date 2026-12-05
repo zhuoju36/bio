@@ -34,6 +34,7 @@ import {
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
+  GeoCurvePrimitive,
   GeoNurbsCurveDef,
   GeoNurbsCurveShape,
   GeoObjectDef,
@@ -979,6 +980,190 @@ test('NURBS 曲线非法写入零写入：重数和、极点重复、primitive �
 
   assert.equal(serializeArchDocument(store.document), before)
   assert.deepEqual(store.history, historyBefore)
+})
+
+test('一步构造（3c）：六种 primitive 一步建曲线，可采样且提示保留', () => {
+  const store = new GeoStore()
+  const primitives: GeoCurvePrimitive[] = [
+    { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+    {
+      kind: 'polyline',
+      vertices: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      closed: false,
+    },
+    { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 1.5 },
+    {
+      kind: 'arc',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 2,
+      startAngle: 0,
+      endAngle: Math.PI / 2,
+    },
+    {
+      kind: 'ellipse',
+      center: [1, 1, 0],
+      normal: [0, 0, 1],
+      majorRadius: 3,
+      minorRadius: 1,
+      rotation: Math.PI / 6,
+    },
+    {
+      kind: 'spline',
+      fitPoints: [
+        [0, 0, 0],
+        [1, 2, 0],
+        [3, 0, 0],
+      ],
+      closed: false,
+    },
+  ]
+
+  for (const primitive of primitives) {
+    const id = store.createNurbsCurveFromPrimitive({ primitive })
+    const def = nurbsDef(store, id)
+    const sampled = sampleCurve(store.document, def)
+    assert.ok(sampled.length >= 2, `${primitive.kind} 应可采样`)
+    const kept = curvePrimitive(def)
+    assert.equal(kept?.kind, primitive.kind)
+    assert.deepEqual(kept, primitive, `${primitive.kind} 提示原样落盘（深拷贝）`)
+  }
+
+  // 深拷贝：入参数组改掉不影响已写入文档。
+  const vertices: Vec3[] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+  ]
+  const polylineId = store.createNurbsCurveFromPrimitive({
+    primitive: { kind: 'polyline', vertices, closed: false },
+  })
+  vertices[0] = [9, 9, 9]
+  const polylineDef = nurbsDef(store, polylineId)
+  assert.deepEqual(curvePrimitive(polylineDef), {
+    kind: 'polyline',
+    vertices: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    closed: false,
+  })
+})
+
+test('一步构造（3c）：退化 primitive 报 geo-nurbs-curve-invalid 且零写入', () => {
+  const store = new GeoStore()
+  const before = serializeArchDocument(store.document)
+  const historyBefore = store.history
+
+  const degenerate: GeoCurvePrimitive[] = [
+    { kind: 'line', start: [0, 0, 0], end: [0, 0, 0] },
+    { kind: 'polyline', vertices: [[0, 0, 0]], closed: false },
+    { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 0 },
+    {
+      kind: 'arc',
+      center: [0, 0, 0],
+      normal: [0, 0, 0],
+      radius: 1,
+      startAngle: 0,
+      endAngle: 1,
+    },
+    {
+      kind: 'ellipse',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      majorRadius: 1,
+      minorRadius: 2,
+      rotation: 0,
+    },
+    {
+      kind: 'spline',
+      fitPoints: [
+        [0, 0, 0],
+        [0, 0, 0],
+      ],
+      closed: false,
+    },
+  ]
+
+  for (const primitive of degenerate) {
+    const error = expectStoreError(
+      () => store.createNurbsCurveFromPrimitive({ primitive }),
+      'geo-nurbs-curve-invalid',
+    )
+    assert.ok(error.issues?.some((issue) => issue.code === 'geo-nurbs-curve-invalid'))
+  }
+
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.deepEqual(store.history, historyBefore)
+})
+
+test('NURBS 补丁 primitive：显式重贴需与几何一致；几何编辑缺省丢提示', () => {
+  const store = new GeoStore()
+  const line = store.createNurbsCurveFromPrimitive({
+    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  })
+
+  // 只改样式：提示保留。
+  store.updateNurbsCurve(line, { style: { color: '#FF0000' } })
+  assert.deepEqual(curvePrimitive(nurbsDef(store, line)), {
+    kind: 'line',
+    start: [0, 0, 0],
+    end: [2, 0, 0],
+  })
+
+  // 显式贴一条与几何一致的提示：保留。
+  store.updateNurbsCurve(line, {
+    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  })
+  assert.equal(curvePrimitive(nurbsDef(store, line))?.kind, 'line')
+
+  // 显式贴一条与几何不一致的提示：写闸门报 mismatch，零写入。
+  const failed = expectStoreError(
+    () =>
+      store.updateNurbsCurve(line, {
+        primitive: { kind: 'line', start: [0, 0, 0], end: [9, 0, 0] },
+      }),
+    'geo-invalid-document',
+  )
+  assert.ok(failed.issues?.some((issue) => issue.code === 'geo-nurbs-primitive-mismatch'))
+
+  // 几何编辑（不传 primitive）：提示按既有语义丢弃。
+  store.updateNurbsCurve(line, {
+    controlPoints: [
+      [0, 0, 0],
+      [3, 0, 0],
+    ],
+  })
+  const edited = nurbsDef(store, line)
+  assert.equal('primitive' in edited, false, '几何编辑后旧提示必须丢弃')
+
+  // 几何编辑 + 显式新提示：一起写入。
+  store.updateNurbsCurve(line, {
+    controlPoints: [
+      [0, 0, 0],
+      [4, 0, 0],
+    ],
+    primitive: { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] },
+  })
+  assert.deepEqual(curvePrimitive(nurbsDef(store, line)), {
+    kind: 'line',
+    start: [0, 0, 0],
+    end: [4, 0, 0],
+  })
+
+  // 并集补丁（GeoObjectUpdatePatch）同样支持 primitive。
+  store.updateObjects([
+    {
+      id: line,
+      patch: { primitive: { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] } },
+    },
+  ])
+  assert.equal(curvePrimitive(nurbsDef(store, line))?.kind, 'line')
 })
 
 test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {

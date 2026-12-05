@@ -204,6 +204,12 @@ import {
   layerRows,
   surfaceArea,
 } from './geo-model.js'
+import {
+  curveCreateSpec,
+  curvePrimitive,
+  primitiveClosed,
+} from './geo-curve-primitive.js'
+import { arcPrimitiveFromPoints } from './geo-model.js'
 import { brepSelectionReason } from './geo-brep-commands.js'
 import {
   buildNurbsSurfaceFields,
@@ -754,11 +760,9 @@ async function createLine(session, args) {
         'start/end：点坐标非法',
       ])
     }
-    const result = await session.create({
-      kind: 'line',
-      start: startCoordinates,
-      end: endCoordinates,
-    })
+    const result = await session.create(
+      curveCreateSpec({ kind: 'line', start: startCoordinates, end: endCoordinates }),
+    )
     if (result?.ok !== true) return passthrough(result ?? {})
     return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
   }
@@ -769,11 +773,9 @@ async function createLine(session, args) {
   if (end.error !== undefined) return fail(`end ${end.error}。`, ['end：应为 [x, y, z]'])
 
   // v3：直接把两个端点坐标写进直线，不再为端点创建 point 对象。
-  const result = await session.create({
-    kind: 'line',
-    start: start.value,
-    end: end.value,
-  })
+  const result = await session.create(
+    curveCreateSpec({ kind: 'line', start: start.value, end: end.value }),
+  )
   if (result?.ok !== true) return passthrough(result ?? {})
   return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
@@ -805,7 +807,7 @@ async function createCircle(session, args) {
   }
 
   // v3：圆心坐标直接写进圆，不再创建圆心 point。
-  const result = await session.create({ kind: 'circle', center: center.value, normal, radius })
+  const result = await session.create(curveCreateSpec({ kind: 'circle', center: center.value, normal, radius }))
   if (result?.ok !== true) return passthrough(result ?? {})
   return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
@@ -832,11 +834,9 @@ async function createSpline(session, args) {
   }
 
   // v3：拟合点坐标直接写进样条，不再创建控制点对象。
-  const result = await session.create({
-    kind: 'spline',
-    fitPoints: points,
-    closed: args.closed === true,
-  })
+  const result = await session.create(
+    curveCreateSpec({ kind: 'spline', fitPoints: points, closed: args.closed === true }),
+  )
   if (result?.ok !== true) return passthrough(result ?? {})
   return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
@@ -1038,12 +1038,15 @@ async function createArc(session, args) {
     if (coordinates.some((point) => point === undefined)) {
       return fail('三点弧引用的点坐标非法；请先修复点对象，或直接传坐标。', ['start/through/end：点坐标非法'])
     }
-    const result = await session.create({
-      kind: 'arc',
-      start: coordinates[0],
-      through: coordinates[1],
-      end: coordinates[2],
-    })
+    const arcPrimitive = arcPrimitiveFromPoints(
+      coordinates[0],
+      coordinates[1],
+      coordinates[2],
+    )
+    if (arcPrimitive === undefined) {
+      return fail('三点共线或重合，无法确定弧；请换一个经过点。', ['start/through/end：退化'])
+    }
+    const result = await session.create(curveCreateSpec(arcPrimitive))
     if (result?.ok !== true) return passthrough(result ?? {})
     return ok(
       changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]),
@@ -1060,12 +1063,11 @@ async function createArc(session, args) {
   if (issues.length > 0) return fail(`三点弧的坐标不合法：${issues.join('；')}。`, issues)
 
   // v3：三点坐标直接写进弧，不再创建点对象。
-  const result = await session.create({
-    kind: 'arc',
-    start: points[0],
-    through: points[1],
-    end: points[2],
-  })
+  const arcPrimitive = arcPrimitiveFromPoints(points[0], points[1], points[2])
+  if (arcPrimitive === undefined) {
+    return fail('三点共线或重合，无法确定弧；请换一个经过点。', ['start/through/end：退化'])
+  }
+  const result = await session.create(curveCreateSpec(arcPrimitive))
   if (result?.ok !== true) return passthrough(result ?? {})
   return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
@@ -1127,14 +1129,16 @@ async function createEllipse(session, args) {
     if (centerCoordinates === undefined) {
       return fail('center 引用的点坐标非法；请先修复点对象，或直接传坐标。', ['center：点坐标非法'])
     }
-    const result = await session.create({
-      kind: 'ellipse',
-      center: centerCoordinates,
-      normal,
-      majorRadius,
-      minorRadius,
-      rotation,
-    })
+    const result = await session.create(
+      curveCreateSpec({
+        kind: 'ellipse',
+        center: centerCoordinates,
+        normal,
+        majorRadius,
+        minorRadius,
+        rotation,
+      }),
+    )
     if (result?.ok !== true) return passthrough(result ?? {})
     return ok(
       changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]),
@@ -1144,14 +1148,16 @@ async function createEllipse(session, args) {
   const center = parseVec3(args.center)
   if (center.error !== undefined) return fail(`center ${center.error}。`, ['center：应为 [x, y, z]'])
   // v3：中心坐标直接写进椭圆，不再创建圆心 point。
-  const result = await session.create({
-    kind: 'ellipse',
-    center: center.value,
-    normal,
-    majorRadius,
-    minorRadius,
-    rotation,
-  })
+  const result = await session.create(
+    curveCreateSpec({
+      kind: 'ellipse',
+      center: center.value,
+      normal,
+      majorRadius,
+      minorRadius,
+      rotation,
+    }),
+  )
   if (result?.ok !== true) return passthrough(result ?? {})
   return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
@@ -1722,11 +1728,7 @@ function parseCurveRef(document, value, field, options = {}) {
   if (!GEO_CURVE_KINDS.includes(object.kind)) {
     return { error: `${field}：${value} 是 ${object.kind}，不是曲线。`, issues: [`${field}：${value} 不是曲线`] }
   }
-  if (
-    options.closed === true &&
-    (object.kind === 'polyline' || object.kind === 'spline') &&
-    object.closed !== true
-  ) {
+  if (options.closed === true && !primitiveClosed(curvePrimitive(object))) {
     return {
       error: `${field}：${value} 是开放曲线，闭合轮廓需要先把 closed 设为 true。`,
       issues: [`${field}：${value} 未闭合`],

@@ -25,7 +25,6 @@ import {
   analyticDivision,
   analyticIntersections,
   analyticSegmentsOf,
-  arcSamplePoints,
   divisionPointPayloads,
   extendPlan,
   flatPolylineOf,
@@ -882,10 +881,10 @@ export function createGeoCurvePromptSession(options = {}) {
   }
 
   function patchForExtend(object, fields) {
-    if (object.kind === 'polyline') {
-      return { points: fields.points, closed: fields.closed === true }
-    }
-    return { start: fields.start, end: fields.end, ...(fields.through === undefined ? {} : { through: fields.through }) }
+    // 延伸只支持直线/折线提示：更新 degree-1 曲线的 controlPoints（HTTP
+    // update 白名单接受该字段），不复刻旧 kind 的 start/end/points 字段。
+    void object
+    return { controlPoints: fields.controlPoints }
   }
 
   async function divideObject(objectId, request) {
@@ -1092,18 +1091,24 @@ export function createGeoCurvePromptSession(options = {}) {
     const document = getGeoState().document
     const paths = []
     for (const payload of payloads) {
-      if (payload.kind === 'line') {
-        paths.push([payload.start, payload.end])
-        continue
-      }
-      if (payload.kind === 'polyline') {
-        paths.push(payload.points)
-        continue
-      }
-      if (payload.kind === 'arc') {
-        const sampled = arcSamplePoints(payload.start, payload.through, payload.end)
-        if (sampled.length >= 2) paths.push(sampled)
-        continue
+      if (payload.kind === 'nurbs-curve' && payload.primitive !== undefined) {
+        const primitive = payload.primitive
+        if (primitive.kind === 'line') {
+          paths.push([primitive.start, primitive.end])
+          continue
+        }
+        if (primitive.kind === 'polyline') {
+          paths.push(primitive.vertices)
+          continue
+        }
+        if (primitive.kind === 'arc') {
+          const sampled = sampleCurveObject(
+            { tolerance: 1e-9 },
+            { kind: 'nurbs-curve', primitive },
+          )
+          if (sampled.points.length >= 2) paths.push(sampled.points)
+          continue
+        }
       }
       // trimmed-curve：按源曲线采样近似出预览（不写文档）。
       const source = getCurve(payload.source)
@@ -1130,13 +1135,9 @@ export function createGeoCurvePromptSession(options = {}) {
   }
 
   function previewPathsForExtended(target, fields) {
-    if (target.kind === 'line') return [[fields.start, fields.end]]
-    if (target.kind === 'polyline') return [fields.points]
-    if (target.kind === 'arc') {
-      const sampled = arcSamplePoints(fields.start, fields.through, fields.end)
-      return sampled.length >= 2 ? [sampled] : []
-    }
-    return []
+    // 延伸后的预览就是 degree-1 曲线的新极点折线。
+    void target
+    return Array.isArray(fields.controlPoints) ? [fields.controlPoints] : []
   }
 
   /* ─────────────────────── 步骤推进 ─────────────────────── */

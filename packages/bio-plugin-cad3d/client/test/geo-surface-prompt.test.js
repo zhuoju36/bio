@@ -10,6 +10,7 @@
  *  - 「选择非法」会话给原地原因与「重新选择」，不退回 toast。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -34,7 +35,7 @@ function makeDocument() {
     counters: { point: 0, curve: 20, surface: 0, mesh: 0, annotation: 0, layer: 1 },
     layers: [LAYER],
     currentLayerId: 'ly-1',
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'polyline',
         id: 'cv-square-0',
@@ -77,7 +78,7 @@ function makeDocument() {
       { kind: 'line', id: 'cv-p3', layerId: 'ly-1', start: [4, 2, 0], end: [0, 2, 0] },
       { kind: 'line', id: 'cv-p4', layerId: 'ly-1', start: [0, 2, 0], end: [0, 0, 0] },
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-    ],
+    ]),
   }
 }
 

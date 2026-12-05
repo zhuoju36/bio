@@ -304,129 +304,24 @@ function vec3(value) {
 /** 把一组 (组,序号) → 新坐标写进曲线字段补丁。 */
 function virtualObjectPatch(document, target) {
   const { object, updates } = target
-  const patch = {}
-  const original = new Map()
-  const positionOf = (groupIndex, pointIndex, group) => {
-    const key = `${groupIndex}:${pointIndex}`
-    if (updates.has(key)) return updates.get(key).position
-    if (!original.has(key)) {
-      const positions = groupPositions(document, group)
-      original.set(key, positions[pointIndex])
-    }
-    return original.get(key)
+  if (object.kind !== 'nurbs-curve') {
+    return fail(`对象类型 ${String(object.kind)} 的虚拟控制点无法变换。`)
   }
-  const updateOf = (groupIndex, pointIndex) => updates.get(`${groupIndex}:${pointIndex}`)
-
-  switch (object.kind) {
-    case 'line':
-    case 'arc': {
-      for (const update of updates.values()) {
-        const field = update.point?.field
-        if (typeof field === 'string' && isVec3(update.position)) patch[field] = copyPoint(update.position)
-      }
-      break
+  const fields = new Set()
+  for (const update of updates.values()) {
+    if (typeof update.point?.field === 'string') fields.add(update.point.field)
+  }
+  const patch = {}
+  for (const field of fields) {
+    const source = Array.isArray(object[field]) ? object[field] : []
+    const next = source.map((value) => vec3(value) ?? value)
+    for (const update of updates.values()) {
+      if (update.point?.field !== field) continue
+      const index = update.point.index
+      if (!Number.isInteger(index) || index < 0 || index >= next.length) continue
+      next[index] = copyPoint(update.position)
     }
-    case 'polyline':
-    case 'spline':
-    case 'nurbs-curve': {
-      const fields = new Set()
-      for (const update of updates.values()) {
-        if (typeof update.point?.field === 'string') fields.add(update.point.field)
-      }
-      for (const field of fields) {
-        const source = Array.isArray(object[field]) ? object[field] : []
-        const next = source.map((value, index) => vec3(value) ?? value)
-        for (const update of updates.values()) {
-          if (update.point?.field !== field) continue
-          const index = update.point.index
-          if (!Number.isInteger(index) || index < 0 || index >= next.length) continue
-          next[index] = copyPoint(update.position)
-        }
-        patch[field] = next
-      }
-      break
-    }
-    case 'circle': {
-      const group = target.groups[0]
-      const centerUpdate = updateOf(0, 0)
-      const radiusUpdate = updateOf(0, 1)
-      const center = centerUpdate?.position ?? positionOf(0, 0, group)
-      const normal = unit(vec3(object.normal) ?? [0, 0, 1]) ?? [0, 0, 1]
-      const basis = planeBasis(normal)
-      const radiusHandle = radiusUpdate?.position ??
-        [
-          center[0] + basis.u[0] * (object.radius ?? 0),
-          center[1] + basis.u[1] * (object.radius ?? 0),
-          center[2] + basis.u[2] * (object.radius ?? 0),
-        ]
-      if (centerUpdate !== undefined && isVec3(centerUpdate.position)) {
-        patch.center = copyPoint(centerUpdate.position)
-      }
-      if (radiusUpdate !== undefined) {
-        patch.radius = Math.max(distance(center, radiusHandle), minimumRadius(document))
-      } else if (centerUpdate !== undefined) {
-        // 只动圆心时半径不变；这里不写 radius，避免无意义的补丁字段。
-      }
-      break
-    }
-    case 'ellipse': {
-      const group = target.groups[0]
-      const centerUpdate = updateOf(0, 0)
-      const majorUpdate = updateOf(0, 1)
-      const minorUpdate = updateOf(0, 2)
-      const center = centerUpdate?.position ?? positionOf(0, 0, group)
-      const normal = unit(vec3(object.normal) ?? [0, 0, 1]) ?? [0, 0, 1]
-      const basis = planeBasis(normal)
-      const rotation = Number.isFinite(object.rotation) ? object.rotation : 0
-      const cos = Math.cos(rotation)
-      const sin = Math.sin(rotation)
-      const majorDirection =
-        unit([
-          basis.u[0] * cos + basis.v[0] * sin,
-          basis.u[1] * cos + basis.v[1] * sin,
-          basis.u[2] * cos + basis.v[2] * sin,
-        ]) ?? basis.u
-      const minorDirection = unit([
-        normal[1] * majorDirection[2] - normal[2] * majorDirection[1],
-        normal[2] * majorDirection[0] - normal[0] * majorDirection[2],
-        normal[0] * majorDirection[1] - normal[1] * majorDirection[0],
-      ]) ?? basis.v
-      const majorHandle = majorUpdate?.position ??
-        [
-          center[0] + majorDirection[0] * (object.majorRadius ?? 0),
-          center[1] + majorDirection[1] * (object.majorRadius ?? 0),
-          center[2] + majorDirection[2] * (object.majorRadius ?? 0),
-        ]
-      const minorHandle = minorUpdate?.position ??
-        [
-          center[0] + minorDirection[0] * (object.minorRadius ?? 0),
-          center[1] + minorDirection[1] * (object.minorRadius ?? 0),
-          center[2] + minorDirection[2] * (object.minorRadius ?? 0),
-        ]
-      if (centerUpdate !== undefined && isVec3(centerUpdate.position)) {
-        patch.center = copyPoint(centerUpdate.position)
-      }
-      if (majorUpdate !== undefined || minorUpdate !== undefined) {
-        const minimum = minimumRadius(document)
-        const majorRadius = Math.max(distance(center, majorHandle), minimum)
-        const minorRadius = Math.min(Math.max(distance(center, minorHandle), minimum), majorRadius)
-        patch.majorRadius = majorRadius
-        patch.minorRadius = minorRadius
-        if (majorUpdate !== undefined) {
-          const direction = unit([
-            majorHandle[0] - center[0],
-            majorHandle[1] - center[1],
-            majorHandle[2] - center[2],
-          ])
-          if (direction !== undefined) {
-            patch.rotation = Math.atan2(dot(direction, basis.v), dot(direction, basis.u))
-          }
-        }
-      }
-      break
-    }
-    default:
-      return fail(`对象类型 ${String(object.kind)} 的虚拟控制点无法变换。`)
+    patch[field] = next
   }
   return { ok: true, patch }
 }
@@ -493,43 +388,7 @@ export function controlPointTransformSpec(document, entries, rawOp) {
       patches.push(patch)
       patchedIds.add(patch.id)
     }
-    // 点引用圆/椭圆只有圆心一个控制点：缩放时半径/半轴必须一起缩放。
-    if (op.kind === 'scale') {
-      if (op.axis !== undefined) {
-        return fail('轴向缩放不能作用于点引用圆/椭圆的半径（需要真 NURBS 或对象级变换）。')
-      }
-      for (const entry of normalized) {
-        const resolved = resolveControlPointEntry(document, entry)
-        if (resolved.ok !== true || resolved.virtual === true) continue
-        if (resolved.object.kind !== 'circle' && resolved.object.kind !== 'ellipse') continue
-        if (resolved.point?.kind !== 'center' && resolved.groupIndex !== 0) continue
-        if (resolved.point !== null && resolved.point.kind !== 'center') continue
-        const id = resolved.object.id
-        const existing = patches.find((patch) => patch.id === id)
-        if (resolved.object.kind === 'circle') {
-          const radius = Math.max(
-            (Number.isFinite(resolved.object.radius) ? resolved.object.radius : 0) * op.factor,
-            minimumRadius(document),
-          )
-          if (existing === undefined) patches.push({ id, patch: { radius } })
-          else existing.patch = { ...existing.patch, radius }
-        } else {
-          const majorRadius = Math.max(
-            (Number.isFinite(resolved.object.majorRadius) ? resolved.object.majorRadius : 0) *
-              op.factor,
-            minimumRadius(document),
-          )
-          const minorRadius = Math.max(
-            (Number.isFinite(resolved.object.minorRadius) ? resolved.object.minorRadius : 0) *
-              op.factor,
-            minimumRadius(document),
-          )
-          const value = { majorRadius, minorRadius }
-          if (existing === undefined) patches.push({ id, patch: value })
-          else existing.patch = { ...existing.patch, ...value }
-        }
-      }
-    }
+
   }
 
   // 虚拟控制点：按曲线合并成一条曲线字段 patch。

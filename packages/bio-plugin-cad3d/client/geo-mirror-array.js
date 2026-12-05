@@ -108,12 +108,6 @@ export const WORLD_MIRROR_PLANES = Object.freeze({
 /** 文档对象 kind 全集：镜像/阵列的“可表达”清单（与 GeoObjectKind 联合一一对应）。 */
 const SUPPORTED_KINDS = Object.freeze([
   'point',
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -454,71 +448,25 @@ function mirroredMeshFields(object, plane) {
   return { ok: true, fields }
 }
 
-/** 曲线是否使用 v3 自带坐标（数组）。 */
+/** 曲线是否自带可镜像坐标：曲线统一后只有 `nurbs-curve` 有极点坐标。 */
 function hasCoordinateCurvePoints(object) {
-  switch (object?.kind) {
-    case 'line':
-      return Array.isArray(object.start) || Array.isArray(object.end)
-    case 'polyline':
-      return Array.isArray(object.points) && object.points.some((entry) => Array.isArray(entry))
-    case 'circle':
-    case 'ellipse':
-      return Array.isArray(object.center)
-    case 'arc':
-      return Array.isArray(object.start) || Array.isArray(object.through) || Array.isArray(object.end)
-    case 'spline':
-      return (
-        Array.isArray(object.fitPoints) &&
-        object.fitPoints.some((entry) => Array.isArray(entry))
-      )
-    case 'nurbs-curve':
-      return (
-        Array.isArray(object.controlPoints) &&
-        object.controlPoints.some((entry) => Array.isArray(entry))
-      )
-    default:
-      return false
-  }
+  return (
+    object?.kind === 'nurbs-curve' &&
+    Array.isArray(object.controlPoints) &&
+    object.controlPoints.length > 0
+  )
 }
 
-/** v3 曲线的全部坐标字段在镜像下的新值（圆心/端点/拟合点/极点 + 法向/主轴）。 */
+/** 曲线极点在镜像下的新值：NURBS 对极点做仿射变换是精确的。 */
 function mirroredCoordinateCurveFields(object, plane) {
-  const reflectAll = (values) =>
-    (Array.isArray(values) ? values : []).map((value) => reflectPoint(value, plane))
-  switch (object.kind) {
-    case 'line': {
-      const start = reflectPoint(object.start, plane)
-      const end = reflectPoint(object.end, plane)
-      return start === null || end === null ? null : { start, end }
-    }
-    case 'polyline':
-      return { points: reflectAll(object.points) }
-    case 'circle': {
-      const center = reflectPoint(object.center, plane)
-      const normal = isVec3(object.normal) ? reflectVector(object.normal, plane) : null
-      return center === null || normal === null ? null : { center, normal: roundVector(normal) }
-    }
-    case 'arc': {
-      const start = reflectPoint(object.start, plane)
-      const through = reflectPoint(object.through, plane)
-      const end = reflectPoint(object.end, plane)
-      return start === null || through === null || end === null
-        ? null
-        : { start, through, end }
-    }
-    case 'ellipse': {
-      const center = reflectPoint(object.center, plane)
-      const extra = reflectedEllipseFields(object, plane)
-      if (center === null || extra.ok !== true) return null
-      return { center, ...extra.fields }
-    }
-    case 'spline':
-      return { fitPoints: reflectAll(object.fitPoints) }
-    case 'nurbs-curve':
-      return { controlPoints: reflectAll(object.controlPoints) }
-    default:
-      return null
+  if (object.kind !== 'nurbs-curve') return null
+  const controlPoints = []
+  for (const value of object.controlPoints) {
+    const reflected = reflectPoint(value, plane)
+    if (reflected === null) return null
+    controlPoints.push(reflected)
   }
+  return { controlPoints }
 }
 
 /**
@@ -540,13 +488,6 @@ function mirroredNonPointFields(object, plane) {
     case 'point':
       // 点坐标由 buildMirrorPatches / buildMirrorCopy 的点分支处理，这里不重复。
       return { ok: true, fields: {} }
-    case 'circle': {
-      const reflected = isVec3(object.normal) ? reflectVector(object.normal, plane) : null
-      if (reflected === null) return fail(`圆 ${object.id} 的法向无效，无法镜像。`)
-      return { ok: true, fields: { normal: reflected } }
-    }
-    case 'ellipse':
-      return reflectedEllipseFields(object, plane)
     case 'extrude-surface': {
       const reflected = isVec3(object.vector) ? reflectVector(object.vector, plane) : null
       if (reflected === null) return fail(`拉伸面 ${object.id} 的拉伸向量无效，无法镜像。`)
@@ -576,17 +517,7 @@ function mirroredNonPointFields(object, plane) {
 
 /* ───────────────────────── 选择 / 点引用 ───────────────────────── */
 
-const CURVE_KINDS = new Set([
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
-  'nurbs-curve',
-  'trimmed-curve',
-  'offset-curve',
-])
+const CURVE_KINDS = new Set(['nurbs-curve', 'trimmed-curve', 'offset-curve'])
 
 /** 对象自身引用的几何对象 id（v4 曲线引用 + v3 点引用）；与 geo-transform 同规则。 */
 function directGeometryRefs(object) {
@@ -596,18 +527,6 @@ function directGeometryRefs(object) {
     )
   const refs = (values) => strings(values)
   switch (object?.kind) {
-    case 'line':
-      return refs([object.start, object.end])
-    case 'polyline':
-      return refs(object.points)
-    case 'circle':
-      return refs([object.center])
-    case 'arc':
-      return refs([object.start, object.through, object.end])
-    case 'ellipse':
-      return refs([object.center])
-    case 'spline':
-      return refs(object.fitPoints)
     case 'planar-surface':
       if (Array.isArray(object.boundaries)) return strings(object.boundaries)
       return refs([object.origin, object.u, object.v])
@@ -866,7 +785,7 @@ export function buildMirrorCopy(document, ids, plane) {
     }
     const extra = mirroredNonPointFields(object, normalized)
     if (!extra.ok) return extra
-    objects.push({ ...object, ...extra.fields })
+    objects.push(withTransformedFields(object, extra.fields))
   }
   return {
     ok: true,
@@ -952,54 +871,16 @@ function transformedMeshFields(object, op) {
   return { ok: true, fields }
 }
 
-/** v3 曲线坐标字段在平移/旋转下的新值。 */
+/** 曲线极点在平移/旋转下的新值（NURBS 对极点做仿射变换是精确的）。 */
 function transformedCoordinateCurveFields(object, op) {
-  const movePoint = (value) => transformPoint(value, op)
-  const movePoints = (values) =>
-    (Array.isArray(values) ? values : []).map((value) => movePoint(value))
-  switch (object.kind) {
-    case 'line': {
-      const start = movePoint(object.start)
-      const end = movePoint(object.end)
-      return start === null || end === null ? null : { start, end }
-    }
-    case 'polyline':
-      return { points: movePoints(object.points) }
-    case 'circle': {
-      const center = movePoint(object.center)
-      if (center === null) return null
-      if (op.kind === 'rotate') {
-        const rotated = isVec3(object.normal) ? transformVector(object.normal, op) : null
-        const normal = rotated === null ? null : unit(rotated)
-        if (normal === null) return null
-        return { center, normal: roundVector(normal) }
-      }
-      return { center }
-    }
-    case 'arc': {
-      const start = movePoint(object.start)
-      const through = movePoint(object.through)
-      const end = movePoint(object.end)
-      return start === null || through === null || end === null
-        ? null
-        : { start, through, end }
-    }
-    case 'ellipse': {
-      const center = movePoint(object.center)
-      if (center === null) return null
-      if (op.kind === 'rotate') {
-        const fields = rotatedEllipseFields(object, op)
-        return fields === null ? null : { center, ...fields }
-      }
-      return { center }
-    }
-    case 'spline':
-      return { fitPoints: movePoints(object.fitPoints) }
-    case 'nurbs-curve':
-      return { controlPoints: movePoints(object.controlPoints) }
-    default:
-      return null
+  if (object.kind !== 'nurbs-curve') return null
+  const controlPoints = []
+  for (const value of object.controlPoints) {
+    const moved = transformPoint(value, op)
+    if (moved === null) return null
+    controlPoints.push(moved)
   }
+  return { controlPoints }
 }
 
 /** 对象的非坐标自身字段在平移/旋转下的新值（阵列只有这两种变换）。 */
@@ -1017,17 +898,6 @@ function transformedNonPointFields(object, op) {
     return { ok: true, fields: {} }
   }
   switch (object.kind) {
-    case 'circle': {
-      const rotated = isVec3(object.normal) ? transformVector(object.normal, op) : null
-      const normal = rotated === null ? null : unit(rotated)
-      if (normal === null) return fail(`圆 ${object.id} 的法向无效，无法阵列。`)
-      return { ok: true, fields: { normal: roundVector(normal) } }
-    }
-    case 'ellipse': {
-      const fields = rotatedEllipseFields(object, op)
-      if (fields === null) return fail(`椭圆 ${object.id} 的法向/主轴无效，无法阵列。`)
-      return { ok: true, fields }
-    }
     case 'extrude-surface': {
       const rotated = isVec3(object.vector) ? transformVector(object.vector, op) : null
       if (rotated === null) return fail(`拉伸面 ${object.id} 的拉伸向量无效，无法阵列。`)
@@ -1057,6 +927,19 @@ function transformedNonPointFields(object, op) {
   }
 }
 
+/**
+ * 几何编辑后的克隆定义：曲线极点被变换后旧 primitive 必然过期，删掉它让
+ * `curvePrimitive` 从新 NURBS 重新分类（HTTP create 同时给显式 NURBS 和旧提示
+ * 会被写闸门判 mismatch）。
+ */
+function withTransformedFields(object, fields) {
+  const next = { ...object, ...fields }
+  if (object.kind === 'nurbs-curve' && fields.controlPoints !== undefined) {
+    delete next.primitive
+  }
+  return next
+}
+
 /** 单个克隆定义 + 一个平移/旋转变换 → 新定义（引用不动，只动自身几何）。 */
 function transformDefinition(object, op) {
   if (object.kind === 'point') {
@@ -1066,7 +949,7 @@ function transformDefinition(object, op) {
   }
   const extra = transformedNonPointFields(object, op)
   if (!extra.ok) return extra
-  return { ok: true, definition: { ...object, ...extra.fields } }
+  return { ok: true, definition: withTransformedFields(object, extra.fields) }
 }
 
 /** 按新 id 的 `前缀-数字` 推进计数器（让下一份克隆的预测 id 接着往后排）。 */

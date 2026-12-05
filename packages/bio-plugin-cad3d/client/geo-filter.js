@@ -25,6 +25,7 @@ import {
   findObject,
   isArchDocument,
 } from './geo-model.js'
+import { curvePrimitive } from './geo-curve-primitive.js'
 
 /** 「生成曲面」过滤桶覆盖的五种曲面（`planar-surface` 单独一项）。 */
 const GENERATED_SURFACE_KINDS = GEO_SURFACE_KINDS.filter((kind) => kind !== 'planar-surface')
@@ -36,12 +37,14 @@ const GENERATED_SURFACE_KINDS = GEO_SURFACE_KINDS.filter((kind) => kind !== 'pla
  */
 export const GEO_FILTER_TYPES = Object.freeze([
   { key: 'point', label: '点', kinds: Object.freeze(['point']) },
-  { key: 'line', label: '直线', kinds: Object.freeze(['line']) },
-  { key: 'polyline', label: '多段线', kinds: Object.freeze(['polyline']) },
-  { key: 'circle', label: '圆', kinds: Object.freeze(['circle']) },
-  { key: 'arc', label: '弧', kinds: Object.freeze(['arc']) },
-  { key: 'ellipse', label: '椭圆', kinds: Object.freeze(['ellipse']) },
-  { key: 'spline', label: '样条', kinds: Object.freeze(['spline']) },
+  // 曲线统一后六种初等曲线共用文档 kind `nurbs-curve`：过滤器按 `primitive`
+  // 提示细分；没有提示的自由 NURBS 仍归「NURBS 曲线」。
+  { key: 'line', label: '直线', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['line']) },
+  { key: 'polyline', label: '多段线', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['polyline']) },
+  { key: 'circle', label: '圆', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['circle']) },
+  { key: 'arc', label: '弧', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['arc']) },
+  { key: 'ellipse', label: '椭圆', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['ellipse']) },
+  { key: 'spline', label: '样条', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['spline']) },
   { key: 'nurbs-curve', label: 'NURBS 曲线', kinds: Object.freeze(['nurbs-curve']) },
   { key: 'trimmed-curve', label: '修剪曲线', kinds: Object.freeze(['trimmed-curve']) },
   { key: 'offset-curve', label: '偏移曲线', kinds: Object.freeze(['offset-curve']) },
@@ -63,15 +66,34 @@ export function filterTypeLabel(key) {
   return type === undefined ? String(key) : type.label
 }
 
-/** 文档 `kind` → 过滤器类型 key；未知 kind 返回 null（不进入任何类型桶）。 */
+/**
+ * 文档 `kind` → 过滤器类型 key；未知 kind 返回 null（不进入任何类型桶）。
+ *
+ * 曲线统一后 `nurbs-curve` 只是“曲线”这个文档 kind，具体是线/圆/弧/……由
+ * `filterTypeOfObject` 看 primitive 提示决定。
+ */
 export function filterTypeOf(kind) {
   if (typeof kind !== 'string' || kind === '') return null
+  if (kind === 'nurbs-curve') return 'nurbs-curve'
   for (const type of GEO_FILTER_TYPES) {
     if (type.kinds.includes(kind)) return type.key
   }
-  // 曲线族理论上被上表覆盖；这里只兜底“表里漏了一种曲线”的维护疏漏：
-  // 曲线仍按曲线族归入直线桶以外不猜，返回 null 让调用方跳过。
   return null
+}
+
+/** 对象 → 过滤器类型 key：曲线先按中性的 primitive 提示细分。 */
+export function filterTypeOfObject(object) {
+  if (object === null || typeof object !== 'object') return null
+  if (object.kind === 'nurbs-curve') {
+    const primitive = curvePrimitive(object)
+    if (primitive !== undefined) {
+      for (const type of GEO_FILTER_TYPES) {
+        if (type.primitiveKinds?.includes(primitive.kind)) return type.key
+      }
+    }
+    return 'nurbs-curve'
+  }
+  return filterTypeOf(object.kind)
 }
 
 /** 全部类型（默认过滤器的 types）。 */
@@ -119,7 +141,7 @@ export function isFilterDefault(filters) {
 export function objectMatchesFilter(object, filters) {
   if (object === null || typeof object !== 'object') return false
   const normalized = normalizeSelectionFilters(filters)
-  const type = filterTypeOf(object.kind)
+  const type = filterTypeOfObject(object)
   if (type === null) return false
   if (!normalized.types.includes(type)) return false
   if (normalized.layerId !== null && object.layerId !== normalized.layerId) return false

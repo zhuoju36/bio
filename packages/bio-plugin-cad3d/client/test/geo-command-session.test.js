@@ -13,6 +13,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import {
@@ -43,7 +44,7 @@ function makeDocument(objects) {
       { id: 'ly-lock', name: '锁定层', visible: true, locked: true, order: 1 },
     ],
     currentLayerId: 'ly-1',
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -218,7 +219,7 @@ test('选择判定：空 / 数量 / 类型 / 隐藏 / 锁定 / 不存在', () =>
   assert.match(selectionSpecReason(state, ['pt-1', 'pt-2'], POINT_SPEC), /最多选择 1 个/)
   assert.match(
     selectionSpecReason(state, ['cv-1'], POINT_SPEC),
-    /选中的 cv-1 是直线，不是点；请重新选择点/,
+    /选中的 cv-1 是NURBS 曲线，不是点；请重新选择点/,
   )
   assert.match(selectionSpecReason(state, ['pt-hidden'], POINT_SPEC), /已隐藏/)
   assert.match(selectionSpecReason(state, ['pt-3'], POINT_SPEC), /锁定图层/)
@@ -355,7 +356,7 @@ test('类型非法重选：点错类型只更新提示，不吞掉已有候选�
 
   const failed = box.controller.handlePick({ id: 'cv-1', kind: 'line' }, {}, ['cv-1'])
   assert.equal(failed.ok, false)
-  assert.match(failed.message, /是直线，不是点/)
+  assert.match(failed.message, /是NURBS 曲线，不是点/)
   assert.deepEqual(box.controller.state().ids, ['pt-1'], '非法点击不改变已有候选')
   assert.equal(box.controller.isActive(), true)
   assert.match(box.calls.prompts.at(-1).text, /不是点/)

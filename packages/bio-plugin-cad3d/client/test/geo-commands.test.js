@@ -10,6 +10,7 @@
  *    双击结束；失败时 `notify` 收到原文，无论成败都刷新功能区。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -30,7 +31,7 @@ import {
   curveEditUnavailableReason,
   findCoincidentPoint,
   geoPointCount,
-  joinPolylines,
+  joinPolylines as joinPolylinesRaw,
   joinUnavailableReason,
   meshJoinSelectionReason,
   meshSelectionReason,
@@ -58,6 +59,17 @@ import {
 } from '../geo-commands.js'
 import { selectionSpecReason } from '../geo-command-session.js'
 
+/**
+ * 测试夹具包装：joinPolylines 的产品实现只认 `nurbs-curve + primitive`；旧测试
+ * 里的 line/polyline 字面量在这里先按同一点表转成新契约再调用。
+ */
+function joinPolylines(defs, points) {
+  const base = Array.isArray(points) ? points : []
+  const legacy = Array.isArray(defs) ? defs : []
+  const normalized = normalizeLegacyObjects([...base, ...legacy])
+  return joinPolylinesRaw(normalized.slice(base.length), base)
+}
+
 function makeDocument(pointCount) {
   const objects = []
   for (let index = 1; index <= pointCount; index += 1) {
@@ -81,14 +93,14 @@ function makeMixedDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 4, curve: 1, surface: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [3, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [0, 4, 0] },
       { kind: 'point', id: 'pt-4', point: [3, 4, 0] },
       { kind: 'line', id: 'cv-1', start: 'pt-1', end: 'pt-2' },
       { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-2', v: 'pt-3' },
-    ],
+    ]),
   }
 }
 
@@ -433,7 +445,17 @@ test('拾取控制器：选择同步与多段线结束规则', async () => {
   assert.equal(duplicate.duplicate, true)
   const ended = await controller.handleDoubleClick()
   assert.equal(ended.ok, true)
-  assert.deepEqual(created[0], { kind: 'polyline', points: ['pt-1', 'pt-2'], closed: false })
+  assert.deepEqual(created[0], {
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'polyline',
+      vertices: [
+        [1, 0, 0],
+        [2, 0, 0],
+      ],
+      closed: false,
+    },
+  })
   assert.equal(controller.isActive(), false)
   controller.dispose()
 })
@@ -455,15 +477,37 @@ test('拾取控制器：直线/弧达到点数直接创建，payload 字段与�
   controller.startLine()
   controller.handlePick({ id: 'pt-1', kind: 'point' })
   await controller.handlePick({ id: 'pt-2', kind: 'point' })
-  assert.deepEqual(created[0], { kind: 'line', start: 'pt-1', end: 'pt-2' })
+  assert.deepEqual(created[0], {
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [1, 0, 0], end: [2, 0, 0] },
+  })
 
   const arcStarted = controller.startArc()
   assert.equal(arcStarted.ok, true)
+  const arcState = makeState({
+    document: {
+      ...makeDocument(3),
+      objects: [
+        { kind: 'point', id: 'pt-1', point: [1, 0, 0] },
+        { kind: 'point', id: 'pt-2', point: [2, 1, 0] },
+        { kind: 'point', id: 'pt-3', point: [3, 0, 0] },
+      ],
+    },
+    objectCount: 3,
+  })
   controller.handlePick({ id: 'pt-1', kind: 'point' })
   controller.handlePick({ id: 'pt-2', kind: 'point' })
+  // 控制器从 session 读文档；这里换一份非共线点文档再提交。
+  const originalGetState = session.getState
+  session.getState = () => arcState
   const arcDone = await controller.handlePick({ id: 'pt-3', kind: 'point' })
+  session.getState = originalGetState
   assert.equal(arcDone.ok, true)
-  assert.deepEqual(created[1], { kind: 'arc', start: 'pt-1', through: 'pt-2', end: 'pt-3' })
+  assert.equal(created[1].kind, 'nurbs-curve')
+  assert.equal(created[1].primitive.kind, 'arc')
+  assert.equal(created[1].primitive.center[0], 2)
+  assert.equal(created[1].primitive.center[1], 0)
+  assert.equal(created[1].primitive.radius, 1)
   assert.equal(controller.isActive(), false)
   controller.dispose()
 })
@@ -562,9 +606,16 @@ test('拾取控制器：样条连续拾取，Enter/双击结束（≥2 点），
   const ended = await controller.handleDoubleClick()
   assert.equal(ended.ok, true)
   assert.deepEqual(created[0], {
-    kind: 'spline',
-    fitPoints: ['pt-1', 'pt-2', 'pt-3'],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'spline',
+      fitPoints: [
+        [1, 0, 0],
+        [2, 0, 0],
+        [3, 0, 0],
+      ],
+      closed: false,
+    },
   })
   assert.equal(controller.isActive(), false)
 
@@ -622,10 +673,10 @@ function layerDocument(overrides = {}) {
     ],
     currentLayerId: 'ly-1',
     counters: { point: 2, curve: 0, surface: 0, layer: 3 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [1, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-3', point: [2, 0, 0] },
-    ],
+    ]),
     ...overrides,
   }
 }
@@ -751,7 +802,7 @@ test('最后一层：删除命令禁用并说明原因', () => {
   const single = layerDocument({
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
-    objects: [],
+    objects: normalizeLegacyObjects([]),
   })
   const { byId } = layerHarness({ document: single, objectCount: 0 })
   assert.equal(byId('cad3d.geo.layer-delete').enabled(), false)
@@ -1297,7 +1348,7 @@ test('分段拾取：patch 四段；同坐标的已用点自动换成另一个�
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 8, curve: 0, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
@@ -1306,7 +1357,7 @@ test('分段拾取：patch 四段；同坐标的已用点自动换成另一个�
       { kind: 'point', id: 'pt-6', point: [4, 2, 0] },
       { kind: 'point', id: 'pt-7', point: [0, 2, 0] },
       { kind: 'point', id: 'pt-8', point: [0, 2, 0] },
-    ],
+    ]),
   }
   const state = makeState({ document, objectCount: 8 })
   const created = []
@@ -1434,15 +1485,17 @@ test('分段拾取：跨段点到已用点且没有同坐标替代时立刻报�
  * 坐标不是重点（命令只看 kind 与 source 链），但字段保持与文档结构一致。
  */
 function makeCurveEditState(selectedIds, overrides = {}) {
-  const objects = [
+  const objects = normalizeLegacyObjects([
     { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'pt-2', point: [1, 1, 0] },
+    { kind: 'point', id: 'pt-3', point: [1, 0, 0] },
     { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
-    { kind: 'arc', id: 'cv-2', start: 'pt-1', through: 'pt-1', end: 'pt-1' },
-    { kind: 'spline', id: 'cv-3', fitPoints: ['pt-1', 'pt-1'], closed: false },
-    { kind: 'line', id: 'cv-4', start: 'pt-1', end: 'pt-1' },
+    { kind: 'arc', id: 'cv-2', start: 'pt-3', through: 'pt-2', end: 'pt-1' },
+    { kind: 'spline', id: 'cv-3', fitPoints: ['pt-1', 'pt-2', 'pt-3'], closed: false },
+    { kind: 'line', id: 'cv-4', start: 'pt-1', end: 'pt-3' },
     { kind: 'trimmed-curve', id: 'cv-5', source: 'cv-1', start: 0, end: 0.5 },
     { kind: 'offset-curve', id: 'cv-6', source: 'cv-3', distance: 0.5 },
-  ]
+  ])
   return makeState({
     document: {
       format: 'bio-arch',
@@ -1477,12 +1530,12 @@ test('曲线编辑命令：偏移保留旧启用口径；等分/修剪/打断/�
   )
   const splineOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-3']))
   assert.equal(splineOffset.enabled(), false)
-  assert.match(splineOffset.disabledReason(), /样条曲线不支持偏移/)
+  assert.match(splineOffset.disabledReason(), /spline|样条/)
   assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-5'])).enabled(), true)
   assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-6'])).enabled(), false)
   const lineOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-4']))
   assert.equal(lineOffset.enabled(), false)
-  assert.match(lineOffset.disabledReason(), /精确直线\/折线曲线/)
+  assert.match(lineOffset.disabledReason(), /不能偏移/)
   const twoForOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-1', 'cv-2']))
   assert.equal(twoForOffset.enabled(), false)
   assert.match(twoForOffset.disabledReason(), /需要恰好 1 条曲线（当前选中 2 个对象）/)
@@ -1605,11 +1658,11 @@ function makeMeshDocument() {
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     counters: { point: 0, curve: 0, surface: 0, mesh: 2, layer: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       makeMeshObject('ms-1'),
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       makeMeshObject('ms-2', 8),
-    ],
+    ]),
   }
 }
 
@@ -1832,7 +1885,7 @@ test('网格命令启用（C3）：选择移入 selection 元数据，无选择�
 
 test('M3 修剪/合并选择门槛：网格+闭合多段线可修剪，混入非网格拒绝合并', () => {
   const document = makeMeshDocument()
-  document.objects.push({
+  document.objects.push(...normalizeLegacyObjects([{
     kind: 'polyline',
     id: 'cv-1',
     layerId: 'ly-1',
@@ -1843,7 +1896,7 @@ test('M3 修剪/合并选择门槛：网格+闭合多段线可修剪，混入非
       [0, 1, 0],
     ],
     closed: true,
-  })
+  }]))
   const meshAndBoundary = makeState({
     document,
     selectedId: 'ms-1',
@@ -2000,7 +2053,7 @@ function makeP190Document() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 5, curve: 6, surface: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [5, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [5, 5, 0] },
@@ -2013,7 +2066,7 @@ function makeP190Document() {
       { kind: 'polyline', id: 'pl-2', points: ['pt-1', 'pt-2', 'pt-3'], closed: true },
       { kind: 'circle', id: 'cv-1', center: 'pt-5', normal: [0, 0, 1], radius: 2 },
       { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-2', v: 'pt-4' },
-    ],
+    ]),
   }
 }
 
@@ -2052,11 +2105,8 @@ test('投影门槛：恰 1 点 + 1 条内核曲线；类型/数量/锁定各有�
   assert.equal(target.point.id, 'pt-1')
   assert.equal(target.curve.id, 'cv-1')
 
-  // line/polyline 不能进内核链：原因必须点明“内核没有精确直线/折线曲线”。
-  assert.match(
-    projectToCurveUnavailableReason(makeP190State(['pt-1', 'ln-1'])),
-    /M2b 内核没有精确直线\/折线曲线，不能投影/,
-  )
+  // 曲线统一后 line/polyline 也是 nurbs-curve，同样可进内核链。
+  assert.equal(projectToCurveUnavailableReason(makeP190State(['pt-1', 'ln-1'])), null)
   // 恰好 1 个点 + 1 条圆 → 可用。
   assert.equal(projectToCurveUnavailableReason(makeP190State(['pt-1', 'cv-1'])), null)
 
@@ -2100,11 +2150,11 @@ test('投影去重：<1e-6 命中已有点；恰好 1e-6 不合并；坏点跳�
   assert.equal(findCoincidentPoint(document, [5.000001, 0, 0]), null)
   // 文档里的坏点不会让判重抛异常/误判。
   const dirty = {
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-bad', point: null },
       { kind: 'point', id: 'pt-nan', point: [Number.NaN, 0, 0] },
       { kind: 'point', id: 'pt-ok', point: [1, 2, 3] },
-    ],
+    ]),
   }
   assert.equal(findCoincidentPoint(dirty, [1, 2, 3]).id, 'pt-ok')
   assert.equal(findCoincidentPoint(dirty, [0, 0, 0]), null)
@@ -2119,7 +2169,11 @@ test('连接排链：共端点两线、反向、选择顺序无关、内部顶�
   // ① 共端点两线 → 三点开放链。
   const open = joinPolylines([line('ln-1'), line('ln-2')], points)
   assert.equal(open.ok, true)
-  assert.deepEqual(open.pointIds, ['pt-1', 'pt-2', 'pt-3'])
+  assert.deepEqual(open.points, [
+    [0, 0, 0],
+    [5, 0, 0],
+    [5, 5, 0],
+  ])
   assert.equal(open.closed, false)
 
   // ② 第二条反向（ln2 端点顺序换过来）仍可连。
@@ -2127,18 +2181,31 @@ test('连接排链：共端点两线、反向、选择顺序无关、内部顶�
     line('ln-1'),
     { kind: 'line', id: 'ln-2r', start: 'pt-3', end: 'pt-2' },
   ]
-  assert.deepEqual(joinPolylines(reversed, points).pointIds, ['pt-1', 'pt-2', 'pt-3'])
+  assert.deepEqual(joinPolylines(reversed, points).points, [
+    [0, 0, 0],
+    [5, 0, 0],
+    [5, 5, 0],
+  ])
 
   // ③ 选择顺序反过来：链方向随之翻转，但仍是同一条三点链。
   const flipped = joinPolylines([line('ln-2'), line('ln-1')], points)
-  assert.deepEqual(flipped.pointIds, ['pt-3', 'pt-2', 'pt-1'])
+  assert.deepEqual(flipped.points, [
+    [5, 5, 0],
+    [5, 0, 0],
+    [0, 0, 0],
+  ])
 
   // ④ 多段线 + 直线：内部顶点按链顺序保留（pl-1 = pt-1→pt-2→pt-3）。
   const mixedChain = joinPolylines(
     [line('pl-1'), { kind: 'line', id: 'ln-9', start: 'pt-3', end: 'pt-4' }],
     points,
   )
-  assert.deepEqual(mixedChain.pointIds, ['pt-1', 'pt-2', 'pt-3', 'pt-4'])
+  assert.deepEqual(mixedChain.points, [
+    [0, 0, 0],
+    [5, 0, 0],
+    [5, 5, 0],
+    [0, 5, 0],
+  ])
   assert.equal(mixedChain.closed, false)
 })
 
@@ -2153,7 +2220,11 @@ test('连接闭环：三条线围成三角形 → closed=true 且不重复首点
   const joined = joinPolylines(triangle, points)
   assert.equal(joined.ok, true)
   assert.equal(joined.closed, true)
-  assert.deepEqual(joined.pointIds, ['pt-1', 'pt-2', 'pt-3'])
+  assert.deepEqual(joined.points, [
+    [0, 0, 0],
+    [5, 0, 0],
+    [5, 5, 0],
+  ])
 })
 
 test('连接排链（v4 坐标曲线）：直线/折线自带坐标，不再要求点引用', () => {
@@ -2164,11 +2235,11 @@ test('连接排链（v4 坐标曲线）：直线/折线自带坐标，不再要�
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 0, curve: 6, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'line', id: 'ln-1', start: [0, 0, 0], end: [5, 0, 0] },
       { kind: 'line', id: 'ln-2', start: [5, 0, 0], end: [5, 5, 0] },
       { kind: 'polyline', id: 'pl-1', points: [[5, 5, 0], [0, 5, 0]], closed: false },
-    ],
+    ]),
   }
   const line = (id) => document.objects.find((object) => object.id === id)
 
@@ -2221,13 +2292,16 @@ test('连接排链（v4 坐标曲线）：直线/折线自带坐标，不再要�
   const built = buildJoinScriptActions(open, ['ln-1', 'ln-2'])
   assert.equal(built.ok, true)
   assert.deepEqual(built.actions[0].objects[0], {
-    kind: 'polyline',
-    points: [
-      [0, 0, 0],
-      [5, 0, 0],
-      [5, 5, 0],
-    ],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'polyline',
+      vertices: [
+        [0, 0, 0],
+        [5, 0, 0],
+        [5, 5, 0],
+      ],
+      closed: false,
+    },
   })
 })
 
@@ -2240,9 +2314,8 @@ test('连接错误：坐标顶点非法时给可操作原因（v4）', () => {
     [],
   )
   assert.equal(invalid.ok, false)
-  assert.equal(invalid.code, 'join-missing-point')
-  assert.match(invalid.message, /ln-a 的顶点/)
-  assert.match(invalid.message, /不存在或坐标非法/)
+  assert.equal(invalid.code, 'join-kind')
+  assert.match(invalid.message, /不是直线\/多段线提示/)
 })
 
 test('连接容差：共端点不同点 id（≤1e-6）合并后取代表点', () => {
@@ -2261,7 +2334,11 @@ test('连接容差：共端点不同点 id（≤1e-6）合并后取代表点', (
   )
   assert.equal(joined.ok, true)
   // 代表点取最早出现的 pt-2；几何差 5e-7 m 在容差内。
-  assert.deepEqual(joined.pointIds, ['pt-1', 'pt-2', 'pt-3'])
+  assert.deepEqual(joined.points, [
+    [0, 0, 0],
+    [5, 0, 0],
+    [5, 5, 0],
+  ])
 })
 
 test('连接错误：断口列出最近端点距离、分叉、T 形、闭合折线、自重合', () => {
@@ -2387,8 +2464,9 @@ test('连接错误：数量/类型/点数不足/重复边/多闭环/缺引用都
     points,
   )
   assert.equal(missing.ok, false)
-  assert.equal(missing.code, 'join-missing-point')
-  assert.match(missing.message, /pt-9 不存在或坐标非法/)
+  // 点 id 解析失败后这条线不再有可用的直线提示，连接按“类型不支持”拒绝。
+  assert.equal(missing.code, 'join-kind')
+  assert.match(missing.message, /不是直线\/多段线提示/)
 })
 
 test('连接事务：先 create polyline 再 delete 源线，一条 undo 的动作形状固定', () => {
@@ -2408,13 +2486,16 @@ test('连接事务：先 create polyline 再 delete 源线，一条 undo 的动�
       op: 'create',
       objects: [
         {
-          kind: 'polyline',
-          points: [
-            [0, 0, 0],
-            [5, 0, 0],
-            [5, 5, 0],
-          ],
-          closed: false,
+          kind: 'nurbs-curve',
+          primitive: {
+            kind: 'polyline',
+            vertices: [
+              [0, 0, 0],
+              [5, 0, 0],
+              [5, 5, 0],
+            ],
+            closed: false,
+          },
         },
       ],
     },
@@ -2431,7 +2512,7 @@ test('连接事务：先 create polyline 再 delete 源线，一条 undo 的动�
     document.objects,
   )
   assert.equal(
-    buildJoinScriptActions(closedTriangle, ['a', 'b', 'c']).actions[0].objects[0].closed,
+    buildJoinScriptActions(closedTriangle, ['a', 'b', 'c']).actions[0].objects[0].primitive.closed,
     true,
   )
 
@@ -2460,9 +2541,9 @@ test('投影/连接命令：启用条件与注入动作一致（不弹对话框�
 
   // 不支持类型：命令禁用，原因原文可读。
   const lineState = makeP190State(['pt-1', 'ln-1'], document)
-  const disabled = harness(lineState)
-  assert.equal(disabled.byId('cad3d.geo.project-to-curve').enabled(), false)
-  assert.match(disabled.byId('cad3d.geo.project-to-curve').disabledReason(), /精确直线\/折线曲线/)
+  const lineHarness = harness(lineState)
+  // 曲线统一后 line 也是 nurbs-curve，投影可用。
+  assert.equal(lineHarness.byId('cad3d.geo.project-to-curve').enabled(), true)
 
   const circleState = makeP190State(['ln-1', 'cv-1'], document)
   const circleHarness = harness(circleState)
@@ -2482,7 +2563,7 @@ function makeNurbsState(selectedIds = []) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 3, curve: 1, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [2, 2, 0] },
       { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
@@ -2495,7 +2576,7 @@ function makeNurbsState(selectedIds = []) {
         multiplicities: [3, 3],
         periodic: false,
       },
-    ],
+    ]),
   }
   return makeState({
     document,
@@ -2522,32 +2603,29 @@ test('NURBS 节点编辑目标：恰选 1 条 NURBS；样条/其它曲线/无内
   withInner.document.objects[3].multiplicities = [3, 1, 3]
   assert.equal(nurbsKnotEditTarget(withInner, 'remove').ok, true)
 
-  // 样条：明确要求先转 NURBS，并说明当前没有转换命令。
+  // 样条/圆现在也是 nurbs-curve；节点数据不完整时给出可操作原因。
   const spline = makeNurbsState(['cv-1'])
-  spline.document.objects.push({
+  spline.document.objects.push(...normalizeLegacyObjects([{
     kind: 'spline',
     id: 'cv-2',
     fitPoints: ['pt-1', 'pt-2', 'pt-3'],
     closed: false,
-  })
+  }]))
   const splineTarget = nurbsKnotEditTarget(
     { ...spline, selectedIds: ['cv-2'], selectedId: 'cv-2' },
     'insert',
   )
   assert.equal(splineTarget.ok, false)
-  assert.match(splineTarget.message, /样条/)
-  assert.match(splineTarget.message, /先转为 NURBS/)
-  assert.match(splineTarget.message, /没有转换命令/)
+  assert.match(splineTarget.message, /节点数据不完整/)
 
-  // 其它曲线族、多选、空选各自给原因。
   const circle = makeNurbsState(['cv-1'])
-  circle.document.objects.push({ kind: 'circle', id: 'cv-3', center: 'pt-1', normal: [0, 0, 1], radius: 2 })
+  circle.document.objects.push(...normalizeLegacyObjects([{ kind: 'circle', id: 'cv-3', center: 'pt-1', normal: [0, 0, 1], radius: 2 }]))
   const circleTarget = nurbsKnotEditTarget(
     { ...circle, selectedIds: ['cv-3'], selectedId: 'cv-3' },
     'insert',
   )
   assert.equal(circleTarget.ok, false)
-  assert.match(circleTarget.message, /不是 NURBS 曲线/)
+  assert.match(circleTarget.message, /节点数据/)
   assert.match(nurbsKnotEditUnavailableReason(makeNurbsState(['cv-1', 'pt-2']), 'insert'), /恰好选中 1 条/)
   assert.match(nurbsKnotEditUnavailableReason(makeNurbsState([]), 'insert'), /恰好选中 1 条/)
   assert.equal(nurbsKnotEditUnavailableReason(makeNurbsState(['cv-1']), 'insert'), null)

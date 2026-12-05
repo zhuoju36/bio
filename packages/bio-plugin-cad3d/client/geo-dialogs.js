@@ -31,6 +31,7 @@ import {
   parseSplitParameters,
 } from './geo-commands.js'
 import { cplaneDetailText } from './geo-cplane.js'
+import { curveCreateSpec } from './geo-curve-primitive.js'
 import { isValidCPlaneName } from './geo-cplane-store.js'
 import {
   groupNamesInDocument,
@@ -979,12 +980,14 @@ export function openCircleDialog(api, options = {}) {
   wireForm(api, shell, {
     fields: [{ key: 'radius', label: '半径（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' }],
     perform: (values) =>
-      options.session.create({
-        kind: 'circle',
-        center: centerId,
-        normal: [...FIXED_NORMAL],
-        radius: values.radius,
-      }),
+      options.session.create(
+        curveCreateSpec({
+          kind: 'circle',
+          center: centerId,
+          normal: [...FIXED_NORMAL],
+          radius: values.radius,
+        }),
+      ),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
       api.notify?.(`已创建圆${created}。`, 'info')
@@ -1045,14 +1048,16 @@ export function openEllipseDialog(api, options = {}) {
         ? { message: '长半轴必须大于等于短半轴（长短轴写反了）。', index: 0 }
         : null,
     perform: (values) =>
-      options.session.create({
-        kind: 'ellipse',
-        center: centerId,
-        normal: [...FIXED_NORMAL],
-        majorRadius: values.major,
-        minorRadius: values.minor,
-        rotation: (values.rotation * Math.PI) / 180,
-      }),
+      options.session.create(
+        curveCreateSpec({
+          kind: 'ellipse',
+          center: centerId,
+          normal: [...FIXED_NORMAL],
+          majorRadius: values.major,
+          minorRadius: values.minor,
+          rotation: (values.rotation * Math.PI) / 180,
+        }),
+      ),
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
       api.notify?.(`已创建椭圆${created}。`, 'info')

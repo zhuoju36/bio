@@ -11,6 +11,7 @@
  * 刻意不加载 three/DOM：与 `geo-ai-client-tools.test.js` 同一约定，纯逻辑可单测。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -40,7 +41,7 @@ function makeDocument(objects = [], counters = {}) {
       layer: 1,
       ...counters,
     },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -915,7 +916,7 @@ test('create_block（保留）：只建定义，原对象不删', async () => {
   assert.deepEqual(session.calls, [
     {
       method: 'create',
-      payload: { kind: 'block-definition', name: '新块', objects: ['sf-1', 'sf-2'] },
+      payload: { kind: 'block-definition', name: '新块', objects: normalizeLegacyObjects(['sf-1', 'sf-2']) },
     },
   ])
   assert.equal(result.value.definitionId, 'blk-9')
@@ -944,7 +945,7 @@ test('create_block（替换）：同一事务建定义+实例并删原对象，i
   assert.deepEqual(scriptCall.actions[0].objects[0], {
     kind: 'block-definition',
     name: '块2',
-    objects: ['sf-1', 'sf-2'],
+    objects: normalizeLegacyObjects(['sf-1', 'sf-2']),
   })
   assert.deepEqual(scriptCall.actions[0].objects[1], {
     kind: 'block-instance',
@@ -1195,10 +1196,10 @@ test('HTTP 集成：join_surfaces 发出 surface-spec ×2 → chain → dispose 
         id: 'sf-9',
         document: {
           ...HTTP_DOCUMENT,
-          objects: [
+          objects: normalizeLegacyObjects([
             ...HTTP_DOCUMENT.objects,
             { kind: 'joined-surface', id: 'sf-9', layerId: 'ly-1', sources: body.sources },
-          ],
+          ]),
         },
         history: { ...HISTORY },
       }),
@@ -1247,7 +1248,7 @@ test('HTTP 集成：capture_polysurface 多张 → chain + snapshot + dispose + 
         id: 'sf-10',
         document: {
           ...HTTP_DOCUMENT,
-          objects: [...HTTP_DOCUMENT.objects, { kind: 'polysurface', id: 'sf-10', layerId: 'ly-1', sources: body.sources }],
+          objects: normalizeLegacyObjects([...HTTP_DOCUMENT.objects, { kind: 'polysurface', id: 'sf-10', layerId: 'ly-1', sources: body.sources }]),
         },
         history: { ...HISTORY },
       }),
@@ -1311,7 +1312,7 @@ test('HTTP 集成：块定义/插入与恢复修剪的实际请求体', async ()
   assert.deepEqual(objectResponses[0], {
     kind: 'block-definition',
     name: '块2',
-    objects: ['sf-1', 'sf-2'],
+    objects: normalizeLegacyObjects(['sf-1', 'sf-2']),
   })
   assert.deepEqual(objectResponses[1], {
     kind: 'block-instance',

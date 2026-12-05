@@ -8,6 +8,7 @@
  *  - 「失败原文」：动作返回 `{ok:false,message}` 时 notify 必须原样透出。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -79,14 +80,14 @@ const EXTRUDE = {
   profile: ['pt-1', 'pt-2', 'pt-3'],
   vector: [0, 0, 2],
 }
-const CLOSED_CIRCLE = {
+const CLOSED_CIRCLE = normalizeLegacyObjects([{
   kind: 'circle',
   id: 'cv-1',
   center: [2, 2, 0],
   normal: [0, 0, 1],
   radius: 1,
-}
-const OPEN_POLYLINE = {
+}])[0]
+const OPEN_POLYLINE = normalizeLegacyObjects([{
   kind: 'polyline',
   id: 'cv-2',
   points: [
@@ -95,7 +96,7 @@ const OPEN_POLYLINE = {
     [1, 1, 0],
   ],
   closed: false,
-}
+}])[0]
 const TRIMMED = {
   kind: 'trimmed-surface',
   id: 'sf-trim',
@@ -111,7 +112,7 @@ function makeDocument(objects = [POINT, PLANAR_A, PLANAR_B, EXTRUDE]) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 6, curve: 0, surface: 3, mesh: 0 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -507,8 +508,8 @@ test('历史命令的选择规则：join ≥2 曲面、trim-curve 1 曲面 + ≥
 
 test('surfaceHistorySelection / isClosedCurveObject：按闭合性拆选择', () => {
   assert.equal(isClosedCurveObject(CLOSED_CIRCLE), true)
-  assert.equal(isClosedCurveObject({ kind: 'polyline', closed: true }), true)
-  assert.equal(isClosedCurveObject({ kind: 'spline', closed: false }), false)
+  assert.equal(isClosedCurveObject(normalizeLegacyObjects([{ kind: 'polyline', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]], closed: true }])[0]), true)
+  assert.equal(isClosedCurveObject(normalizeLegacyObjects([{ kind: 'spline', fitPoints: [[0, 0, 0], [1, 1, 0]], closed: false }])[0]), false)
   assert.equal(isClosedCurveObject(OPEN_POLYLINE), false)
   assert.equal(isClosedCurveObject(POINT), false)
   const document = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE, OPEN_POLYLINE])
@@ -723,7 +724,7 @@ test('P259 多重曲面：≥1 个曲面可用、payload 带 BRep/拓扑/网格�
       layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
       currentLayerId: 'ly-1',
       counters: { point: 0, curve: 1, surface: 2, mesh: 0, annotation: 0, block: 0, layer: 1 },
-      objects: [
+      objects: normalizeLegacyObjects([
         {
           kind: 'planar-surface',
           id: 'sf-1',
@@ -736,7 +737,7 @@ test('P259 多重曲面：≥1 个曲面可用、payload 带 BRep/拓扑/网格�
           layerId: 'ly-1',
           sources: [],
         },
-      ],
+      ]),
     },
     selectedIds: ['sf-1'],
     selectedId: 'sf-1',
@@ -1041,7 +1042,7 @@ test('P274 resolveNetworkSurfaceSpec：2/3/4 条开放曲线；4 条给 uCount=2
   assert.equal(twoSpec.spec.curves.length, 2)
 
   // 闭合曲线：明确拒绝（不猜建面方向）。
-  const closed = { kind: 'polyline', id: 'cv-30', points: [[0, 0, 0], [1, 0, 0], [0, 0, 0]], closed: true }
+  const closed = normalizeLegacyObjects([{ kind: 'polyline', id: 'cv-30', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]], closed: true }])[0]
   const closedResult = resolveNetworkSurfaceSpec(
     geoState({ document: makeDocument([closed, four[1]]), selectedIds: ['cv-30', 'cv-22'] }),
   )

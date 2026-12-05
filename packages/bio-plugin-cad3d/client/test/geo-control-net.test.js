@@ -10,6 +10,7 @@
  *  - 会话：状态/建面/改极点/重建/关闭；失败保留服务端原文，不拿上一版冒充。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -286,7 +287,7 @@ function documentWith(objects) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 5, curve: 1, surface: objects.length },
-    objects: [...points, ...objects],
+    objects: normalizeLegacyObjects([...points, ...objects]),
   }
 }
 

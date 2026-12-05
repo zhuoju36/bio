@@ -7,6 +7,7 @@
  *  - blockEdit 会话态只信服务端响应，保存失败不丢编辑态。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -32,7 +33,7 @@ function blockDocument() {
     layers: [LAYER],
     currentLayerId: LAYER.id,
     counters: { point: 0, curve: 1, surface: 0, mesh: 0, annotation: 0, block: 1, layer: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'block-definition',
         id: 'blk-1',
@@ -40,14 +41,14 @@ function blockDocument() {
         name: '窗',
         objects: [{ kind: 'line', id: 'cv-1', layerId: LAYER.id, start: [0, 0, 0], end: [2, 0, 0] }],
       },
-    ],
+    ]),
   }
 }
 
 function editDocument() {
   return {
     ...blockDocument(),
-    objects: [{ kind: 'line', id: 'cv-1', layerId: LAYER.id, start: [0, 0, 0], end: [3, 0, 0] }],
+    objects: normalizeLegacyObjects([{ kind: 'line', id: 'cv-1', layerId: LAYER.id, start: [0, 0, 0], end: [3, 0, 0] }]),
     counters: { point: 0, curve: 1, surface: 0, mesh: 0, annotation: 0, block: 0, layer: 1 },
   }
 }
@@ -99,7 +100,7 @@ test('命令判据：块编辑中创建/插入/炸开/变换都被同一条原�
 })
 
 test('命令判据：未编辑时打开定义要求有定义；保存/取消要求正在编辑', () => {
-  const empty = { ...stateFor(), document: { ...blockDocument(), objects: [] } }
+  const empty = { ...stateFor(), document: { ...blockDocument(), objects: normalizeLegacyObjects([]) } }
   assert.match(String(blockEditDefinitionReason(empty)), /还没有块定义/)
   assert.equal(blockEditDefinitionReason(stateFor()), null)
   assert.match(String(blockSaveEditReason(stateFor())), /不在块编辑模式/)
@@ -130,7 +131,7 @@ test('会话 openBlockDefinition：POST 带 {id}，成功后文档换成局部�
   assert.equal(result.blockEdit?.definitionId, 'blk-1')
   assert.equal(session.getState().blockEdit?.objectCount, 1)
   assert.equal(session.getState().document.objects.length, 1)
-  assert.equal(session.getState().document.objects[0].end[0], 3)
+  assert.equal(session.getState().document.objects[0].controlPoints[1][0], 3)
   assert.deepEqual(
     calls.map((call) => call.path),
     ['/api/geo/state', '/api/geo/block/edit/open'],
@@ -202,7 +203,7 @@ test('保存失败响应：保持编辑态与编辑中文档，原文透出', as
   assert.match(result.message, /块名/)
   // 失败没有 applyDocument：状态仍停在编辑中的文档与编辑会话。
   assert.equal(session.getState().blockEdit?.definitionId, 'blk-1')
-  assert.equal(session.getState().document.objects[0].end[0], 3)
+  assert.equal(session.getState().document.objects[0].controlPoints[1][0], 3)
 })
 
 test('取消块编辑：POST /block/edit/cancel，回到真实文档、不产生 undo', async () => {

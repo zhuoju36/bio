@@ -16,6 +16,8 @@
  * 一致；`surface-N` 是 sidecar session 内的曲面 id，不是文档对象 id。
  */
 
+import { curvePrimitive } from './geo-curve-primitive.js'
+
 /** 默认控制网的建面 spec（3×3 极点、双 3 度；见 {@link DEFAULT_CONTROL_NET_POLES}）。 */
 export function buildDefaultControlNetSpec() {
   return {
@@ -330,8 +332,9 @@ function surfaceCornersOf(document, object) {
   const objects = Array.isArray(document?.objects) ? document.objects : []
   const curve = objects.find((candidate) => candidate?.id === boundary)
   if (curve === undefined) return null
-  if (curve.kind !== 'polyline' || !Array.isArray(curve.points)) return null
-  const points = curve.points
+  const primitive = curvePrimitive(curve)
+  if (primitive === undefined || primitive.kind !== 'polyline') return null
+  const points = primitive.vertices
   if (points.length !== 4) return null
   const corners = []
   for (const point of points) {

@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import {
@@ -46,7 +47,7 @@ function makeDocument(objects, options = {}) {
     layers: [LAYER],
     currentLayerId: 'ly-1',
     counters: options.counters ?? { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -267,19 +268,19 @@ test('镜像复制：剪贴板重映射新 id、点坐标反射、源文档零�
   const before = JSON.stringify(document)
   const built = buildMirrorCopy(document, ['cv-1', 'cv-2'], YZ)
   assert.equal(built.ok, true, built.message)
-  assert.deepEqual(built.expectedIds, ['pt-4', 'pt-5', 'pt-6', 'cv-3', 'cv-4'])
+  assert.deepEqual(built.expectedIds, ['cv-3', 'cv-4'])
   assert.deepEqual(built.selectedCopyIds, ['cv-3', 'cv-4'])
-  assert.equal(built.specs.length, 5)
-  assert.deepEqual(specById(built, 'pt-4').point, [-1, 0, 0])
-  assert.deepEqual(specById(built, 'pt-5').point, [-2, 1, 0])
-  assert.deepEqual(specById(built, 'pt-6').point, [-5, 0, 0])
+  assert.equal(built.specs.length, 2)
   const newLine = specById(built, 'cv-3')
-  assert.equal(newLine.start, 'pt-4')
-  assert.equal(newLine.end, 'pt-5')
+  assert.deepEqual(newLine.controlPoints, [
+    [-1, 0, 0],
+    [-2, 1, 0],
+  ])
+  assert.equal('primitive' in newLine, false, '几何已反射，旧提示必须丢弃')
   const newCircle = specById(built, 'cv-4')
-  assert.equal(newCircle.center, 'pt-6')
-  assert.deepEqual(newCircle.normal, [0, 0, 1])
-  assert.equal(newCircle.radius, 1)
+  assert.equal(newCircle.kind, 'nurbs-curve')
+  assert.equal(newCircle.controlPoints.length, 8)
+  assert.equal('primitive' in newCircle, false)
   // create 规格不接受 id/layerId，几何引用仍带新 id。
   assert.ok(built.specs.every((spec) => spec.id === undefined && spec.layerId === undefined))
   assert.equal(JSON.stringify(document), before)
@@ -298,14 +299,12 @@ test('镜像复制：椭圆反射后采样点仍落在新椭圆上', () => {
   const built = buildMirrorCopy(document, ['cv-1'], YZ)
   assert.equal(built.ok, true, built.message)
   const copy = specById(built, 'cv-2')
-  assert.equal(copy.center, 'pt-2')
-  assert.deepEqual(specById(built, 'pt-2').point, [-2, 0, 0])
-  assert.deepEqual(copy.normal, [0, 0, 1])
-  for (const phi of [0, 0.4, 0.9, 2.2, 5.1]) {
-    const original = ellipseSample(source, [2, 0, 0], phi)
-    const reflected = reflectPoint(original, YZ)
-    assert.equal(onEllipse(copy, [-2, 0, 0], reflected), true, `phi=${phi}`)
+  assert.equal(copy.controlPoints.length, source.controlPoints.length)
+  // NURBS 极点做镜像变换是精确的：副本极点 == 源极点逐个反射。
+  for (let index = 0; index < source.controlPoints.length; index += 1) {
+    assert.deepEqual(copy.controlPoints[index], reflectPoint(source.controlPoints[index], YZ))
   }
+  assert.equal('primitive' in copy, false)
 })
 
 test('镜像移动：点集 + 圆法向一条批量 patch', () => {
@@ -315,11 +314,12 @@ test('镜像移动：点集 + 圆法向一条批量 patch', () => {
   ])
   const built = buildMirrorPatches(document, ['cv-1'], YZ)
   assert.equal(built.ok, true, built.message)
-  assert.deepEqual(built.pointIds, ['pt-1'])
-  assert.deepEqual(built.patchedIds, ['pt-1', 'cv-1'])
-  assert.equal(built.patches.length, 2)
-  assert.deepEqual(built.patches[0], { id: 'pt-1', patch: { point: [-5, 0, 0] } })
-  assert.deepEqual(built.patches[1], { id: 'cv-1', patch: { normal: [0, 0, 1] } })
+  assert.deepEqual(built.pointIds, [])
+  assert.deepEqual(built.patchedIds, ['cv-1'])
+  assert.equal(built.patches.length, 1)
+  assert.equal(built.patches[0].id, 'cv-1')
+  assert.equal(built.patches[0].patch.controlPoints.length, 8)
+  assert.deepEqual(built.patches[0].patch.controlPoints[0], reflectPoint([6, 0, 0], YZ))
 })
 
 test('镜像移动：修剪曲线的来源圆法向也随来源链反射', () => {
@@ -338,11 +338,11 @@ test('镜像移动：修剪曲线的来源圆法向也随来源链反射', () =>
   const built = buildMirrorPatches(document, ['cv-2'], XY)
   assert.equal(built.ok, true, built.message)
   assert.equal(built.selectedCount, 1)
-  assert.deepEqual(built.pointIds, ['pt-1'])
-  // 来源圆不在选择里，但它的法向必须一起反射，否则修剪曲线镜像后会错。
-  assert.deepEqual(built.patchedIds, ['pt-1', 'cv-1'])
+  assert.deepEqual(built.pointIds, [])
+  // 来源圆不在选择里，但它的极点必须一起反射，否则修剪曲线镜像后会错。
+  assert.deepEqual(built.patchedIds, ['cv-1'])
   const source = built.patches.find((entry) => entry.id === 'cv-1')
-  assert.deepEqual(source.patch.normal, [0, 0, -1])
+  assert.equal(source.patch.controlPoints.length, 8)
   assert.equal(built.patches.some((entry) => entry.id === 'cv-2'), false)
 })
 
@@ -431,29 +431,21 @@ test('阵列复制：2×2 逐份克隆，id 连续推进、点坐标按间距平
   const built = buildArrayCopy(document, ['cv-1'], transforms.transforms)
   assert.equal(built.ok, true, built.message)
   assert.equal(built.copies, 4)
-  assert.equal(built.specs.length, 12)
-  assert.deepEqual(built.expectedIds, [
-    'pt-3',
-    'pt-4',
-    'cv-2',
-    'pt-5',
-    'pt-6',
-    'cv-3',
-    'pt-7',
-    'pt-8',
-    'cv-4',
-    'pt-9',
-    'pt-10',
-    'cv-5',
-  ])
+  assert.equal(built.specs.length, 4)
+  assert.deepEqual(built.expectedIds, ['cv-2', 'cv-3', 'cv-4', 'cv-5'])
   assert.deepEqual(built.selectedCopyIds, ['cv-2', 'cv-3', 'cv-4', 'cv-5'])
-  assert.deepEqual(specById(built, 'pt-3').point, [0, 0, 0])
-  assert.deepEqual(specById(built, 'pt-4').point, [2, 0, 0])
-  assert.deepEqual(specById(built, 'pt-5').point, [1, 0, 0])
-  assert.deepEqual(specById(built, 'pt-7').point, [0, 1, 0])
-  assert.deepEqual(specById(built, 'pt-9').point, [1, 1, 0])
-  assert.equal(specById(built, 'cv-5').start, 'pt-9')
-  assert.equal(specById(built, 'cv-5').end, 'pt-10')
+  assert.deepEqual(specById(built, 'cv-2').controlPoints, [
+    [0, 0, 0],
+    [2, 0, 0],
+  ])
+  assert.deepEqual(specById(built, 'cv-3').controlPoints, [
+    [1, 0, 0],
+    [3, 0, 0],
+  ])
+  assert.deepEqual(specById(built, 'cv-4').controlPoints, [
+    [0, 1, 0],
+    [2, 1, 0],
+  ])
   assert.equal(JSON.stringify(document), before)
 })
 
@@ -472,14 +464,18 @@ test('阵列复制：环形 90° 旋转点坐标与椭圆主轴角', () => {
   const built = buildArrayCopy(document, ['cv-1', 'cv-2'], ring.transforms)
   assert.equal(built.ok, true, built.message)
   assert.equal(built.copies, 4)
-  // 第 1 份 = 0°（与源重合），第 2 份 = 90°：线端点从 (2,0,0) 转到 (0,2,0)。
-  assert.deepEqual(specById(built, 'pt-5').point, [2, 0, 0])
-  assert.deepEqual(specById(built, 'pt-7').point, [0, 0, 0])
-  assert.deepEqual(specById(built, 'pt-8').point, [0, 2, 0])
-  // 90° 后椭圆法向不变、rotation 增加 π/2。
-  const rotated = specById(built, 'cv-6')
-  assert.deepEqual(rotated.normal, [0, 0, 1])
-  assert.ok(approx(rotated.rotation, Math.PI / 6 + Math.PI / 2, 1e-9))
+  // 第 1 份 = 0°（与源重合），第 2 份 = 90°：线极点从 (2,0,0) 转到 (0,2,0)。
+  assert.deepEqual(specById(built, 'cv-3').controlPoints, [
+    [0, 0, 0],
+    [2, 0, 0],
+  ])
+  assert.deepEqual(specById(built, 'cv-5').controlPoints, [
+    [0, 0, 0],
+    [0, 2, 0],
+  ])
+  // 椭圆副本也是 nurbs-curve：90° 后极点绕 Z 旋转。
+  assert.equal(specById(built, 'cv-4').kind, 'nurbs-curve')
+  assert.equal(specById(built, 'cv-4').controlPoints.length, 8)
 })
 
 test('阵列复制：副本数上限、未知 kind 与非法选择零写入', () => {
@@ -584,22 +580,33 @@ test('v3 曲线自带坐标：镜像 patch 与阵列直接反射/变换曲线坐
   assert.equal(mirrored.ok, true)
   assert.deepEqual(mirrored.pointIds, [])
   assert.deepEqual(mirrored.patches, [
-    { id: 'cv-1', patch: { start: [-1, 0, 0], end: [-2, 1, 0] } },
+    {
+      id: 'cv-1',
+      patch: {
+        controlPoints: [
+          [-1, 0, 0],
+          [-2, 1, 0],
+        ],
+      },
+    },
   ])
 
   const copied = buildMirrorCopy(document, ['cv-2'], YZ)
   assert.equal(copied.ok, true)
-  const circleCopy = copied.objects.find((object) => object.kind === 'circle')
+  const circleCopy = copied.objects[0]
   assert.ok(circleCopy !== undefined)
-  assert.deepEqual(circleCopy.center, [-2, 0, 0])
-  assert.deepEqual(circleCopy.normal, [0, 0, 1])
+  assert.equal(circleCopy.kind, 'nurbs-curve')
+  assert.equal(circleCopy.controlPoints.length, 8)
 
   const arrayed = buildArrayCopy(document, ['cv-1'], [{ kind: 'move', delta: [10, 0, 0] }])
   assert.equal(arrayed.ok, true)
-  const lineCopy = arrayed.objects.find((object) => object.kind === 'line')
+  const lineCopy = arrayed.objects[0]
   assert.ok(lineCopy !== undefined)
-  assert.deepEqual(lineCopy.start, [11, 0, 0])
-  assert.deepEqual(lineCopy.end, [12, 1, 0])
+  assert.equal(lineCopy.kind, 'nurbs-curve')
+  assert.deepEqual(lineCopy.controlPoints, [
+    [11, 0, 0],
+    [12, 1, 0],
+  ])
 })
 
 test('v4 曲面镜像：移动模式反射引用曲线坐标，复制模式带曲线一起镜像', () => {
@@ -622,7 +629,7 @@ test('v4 曲面镜像：移动模式反射引用曲线坐标，复制模式带�
   assert.deepEqual(mirrored.patches, [
     {
       id: 'cv-1',
-      patch: { points: [[-1, 0, 0], [-4, 0, 0], [-4, 2, 0], [-1, 2, 0]] },
+      patch: { controlPoints: [[-1, 0, 0], [-4, 0, 0], [-4, 2, 0], [-1, 2, 0]] },
     },
     // 拉伸向量按镜像平面反射（X 分量为 0，值不变但仍是“自身字段”补丁）。
     { id: 'sf-1', patch: { vector: [0, 0, 2] } },
@@ -631,7 +638,8 @@ test('v4 曲面镜像：移动模式反射引用曲线坐标，复制模式带�
   assert.equal(copied.ok, true)
   if (!copied.ok) return
   assert.deepEqual(copied.expectedIds, ['cv-2', 'sf-2'])
-  assert.deepEqual(copied.specs[0].points, [
+  assert.equal(copied.specs[0].kind, 'nurbs-curve')
+  assert.deepEqual(copied.specs[0].controlPoints, [
     [-1, 0, 0],
     [-4, 0, 0],
     [-4, 2, 0],

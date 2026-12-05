@@ -9,6 +9,7 @@
  *  - 非法输入（零方向、负距离、越界角、嵌套 options）报原因、不抛异常。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -44,7 +45,7 @@ function makeDocument(overrides = []) {
     counters: { point: 0, curve: 20, surface: 0, mesh: 0, annotation: 0, layer: 1 },
     layers: [LAYER],
     currentLayerId: 'ly-1',
-    objects: [
+    objects: normalizeLegacyObjects([
       // 4 点方环，z=0（平面面 / 拉伸 / 放样截面 1）。
       {
         kind: 'polyline',
@@ -119,7 +120,7 @@ function makeDocument(overrides = []) {
       // 不是曲线：用来验证"只接受曲线"。
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       ...overrides,
-    ],
+    ]),
   }
 }
 

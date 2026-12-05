@@ -24,6 +24,11 @@ import {
   nextLayerId,
   parseArchDocument,
   polylineToNurbs,
+  arcToNurbs,
+  circleToNurbs,
+  ellipseToNurbs,
+  lineToNurbs,
+  splineToNurbs,
   referrersOf,
   refsOf,
   validateArchDocument,
@@ -52,6 +57,7 @@ import type {
   GeoMeshQuadDef,
   GeoMeshQuadInput,
   GeoNurbsCurveDef,
+  GeoNurbsCurveShape,
   GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
@@ -141,6 +147,11 @@ export type GeoStoreErrorCode =
    * 合法，是文档内容不支持这次炸开；HTTP 归 422，消息给出具体改法。
    */
   | 'geo-block-explode-failed'
+  /**
+   * 初等提示构造不出精确 NURBS（阶段 3c）：与 `bio-geo` 校验器的
+   * `geo-nurbs-curve-invalid` 同码，HTTP 归 422；退化输入不是“字段写错”。
+   */
+  | 'geo-nurbs-curve-invalid'
 
 /** 由文档校验器产生、但语义上属于“图层参数错误”的码。 */
 const LAYER_CONTRACT_CODES = [
@@ -256,8 +267,29 @@ export interface UpdateNurbsCurvePatch {
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
+  /**
+   * 显式重贴初等曲线提示（可选）。**缺省**沿用“几何编辑丢提示、只改样式保留”；
+   * 给了就必须与更新后的 NURBS 几何一致，否则写闸门报 `geo-nurbs-primitive-mismatch`。
+   */
+  primitive?: GeoCurvePrimitive
   style?: Partial<GeoStyle>
 }
+
+/**
+ * 一步构造曲线的输入（曲线统一 Stage 3c）：只给 `primitive`，几何字段由
+ * `bio-geo` 的 `lineToNurbs` 等构造器生成——调用方（浏览器客户端 / AI 工具）
+ * 不需要自己复刻“8 极点有理二次圆”这类精确表示。
+ *
+ * `primitive` 从 `CreateNurbsCurveInput` 里去掉后重新声明为必填；`style` 仍可给。
+ * 退化输入（重合端点、零半径、点数不足、长短轴写反）走与写闸门一致的
+ * `geo-nurbs-curve-invalid` 错误，不抛未捕获异常。
+ */
+export type CreateNurbsCurveFromPrimitiveInput = {
+  primitive: GeoCurvePrimitive
+} & Omit<
+  CreateNurbsCurveInput,
+  'degree' | 'controlPoints' | 'weights' | 'knots' | 'multiplicities' | 'periodic'
+>
 
 /**
  * 文档级 NURBS 曲面（P293）的新建输入。
@@ -402,6 +434,13 @@ export interface GeoObjectUpdatePatch {
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
+  /**
+   * NURBS 曲线：显式重贴初等曲线提示（可选）。
+   *
+   * 缺省 = 沿用现有语义（几何编辑丢提示、只改样式保留）；给了就与新几何一起
+   * 写入，写闸门会比对提示与分类结果，不一致报 `geo-nurbs-primitive-mismatch`。
+   */
+  primitive?: GeoCurvePrimitive
   /** 文档级 NURBS 曲面（P293）：U/V 次数、极点网格、节点/重数、闭合标志。 */
   degreeU?: number
   degreeV?: number
@@ -1273,6 +1312,43 @@ function cloneCurvePrimitive(primitive: GeoCurvePrimitive): GeoCurvePrimitive {
   }
 }
 
+/**
+ * 初等提示 → 精确 NURBS 形状（与 `bio-geo` 的 `curve-build` 构造器一一对应）。
+ *
+ * 退化输入统一返回 `undefined`：调用方翻成 `geo-nurbs-curve-invalid`，不猜一组
+ * 看起来能用的几何。`primitive` 提示由构造器自己带上（与几何同源，不会错位）。
+ */
+function nurbsShapeFromPrimitive(
+  primitive: GeoCurvePrimitive,
+): GeoNurbsCurveShape | undefined {
+  switch (primitive.kind) {
+    case 'line':
+      return lineToNurbs(primitive.start, primitive.end)
+    case 'polyline':
+      return polylineToNurbs(primitive.vertices, primitive.closed)
+    case 'circle':
+      return circleToNurbs(primitive.center, primitive.normal, primitive.radius)
+    case 'arc':
+      return arcToNurbs(
+        primitive.center,
+        primitive.normal,
+        primitive.radius,
+        primitive.startAngle,
+        primitive.endAngle,
+      )
+    case 'ellipse':
+      return ellipseToNurbs(
+        primitive.center,
+        primitive.normal,
+        primitive.majorRadius,
+        primitive.minorRadius,
+        primitive.rotation,
+      )
+    case 'spline':
+      return splineToNurbs(primitive.fitPoints, primitive.closed)
+  }
+}
+
 function isVec3Value(value: unknown): value is Vec3 {
   return (
     Array.isArray(value) &&
@@ -1918,6 +1994,9 @@ function nurbsCurveDefOf(
    * 几何编辑（次数/极点/权/节点/重数/周期）后 primitive 提示必然过期：这里一律
    * 丢弃，让 `curvePrimitive` 从新 NURBS 重新分类。只改样式时保留提示（深拷贝，
    * 撤销快照之间不共享数组）。
+   *
+   * `patch.primitive` 是**显式重贴**：给了就以它为准（即便同批改了极点），
+   * 一致性由写闸门比对分类结果；不给仍走上面的“编辑即丢提示”规则。
    */
   const geometryChanged =
     patch.degree !== undefined ||
@@ -1927,9 +2006,12 @@ function nurbsCurveDefOf(
     patch.multiplicities !== undefined ||
     patch.periodic !== undefined
   if (!geometryChanged) {
-    const cloned = cloneGeoObject(target)
+    const cloned = cloneGeoObject(target) as GeoNurbsCurveDef
+    if (patch.primitive !== undefined) {
+      cloned.primitive = cloneCurvePrimitive(patch.primitive)
+    }
     return withStyle<GeoNurbsCurveDef>(
-      cloned as GeoNurbsCurveDef,
+      cloned,
       mergeStyle(target.style, patch.style),
     )
   }
@@ -1950,6 +2032,7 @@ function nurbsCurveDefOf(
   const weights = curveWeightsOf(patch.weights)
   if (weights !== undefined) base.weights = weights
   else if (target.weights !== undefined) base.weights = [...target.weights]
+  if (patch.primitive !== undefined) base.primitive = cloneCurvePrimitive(patch.primitive)
   return withStyle<GeoNurbsCurveDef>(base, mergeStyle(target.style, patch.style))
 }
 
@@ -2792,6 +2875,7 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'knots',
     'multiplicities',
     'periodic',
+    'primitive',
     'style',
   ],
   'nurbs-surface': [
@@ -2884,6 +2968,7 @@ function updateDefOf(
             ? {}
             : { multiplicities: patch.multiplicities }),
           ...(patch.periodic === undefined ? {} : { periodic: patch.periodic }),
+          ...(patch.primitive === undefined ? {} : { primitive: patch.primitive }),
           ...(patch.style === undefined ? {} : { style: patch.style }),
         }, document),
       )
@@ -4037,6 +4122,42 @@ export class GeoStore {
       counters: withCounterBumped(document.counters, 'nurbs-curve'),
     }))
     return id
+  }
+
+  /**
+   * 从初等曲线提示**一步**建曲线（阶段 3c）。
+   *
+   * 浏览器/AI 客户端不能自己复刻“8 极点有理二次圆”这类精确表示，因此把
+   * `primitive` 交给 `bio-geo` 的构造器生成 shape，再走同一条
+   * {@link createNurbsCurve} 路径（深拷贝提示、写闸门校验、计数器、一条 undo）。
+   * 退化输入（重合端点、零半径、点数不足、长短轴写反）返回
+   * `GeoStoreError('geo-nurbs-curve-invalid')`，与 HTTP 层/写闸门同码。
+   */
+  createNurbsCurveFromPrimitive(input: CreateNurbsCurveFromPrimitiveInput): GeoObjectId {
+    const shape = nurbsShapeFromPrimitive(input.primitive)
+    if (shape === undefined) {
+      const message =
+        `primitive 声明为 ${input.primitive.kind}，但构造器无法生成精确 NURBS：` +
+        '请检查半径/法向是否为零、点是否重合、点数组是否够长、椭圆长短轴是否写反'
+      const issue: GeoIssue = {
+        code: 'geo-nurbs-curve-invalid',
+        message,
+        severity: 'error',
+        path: 'primitive',
+      }
+      throw new GeoStoreError('geo-nurbs-curve-invalid', message, { issues: [issue] })
+    }
+    // shape 自带与几何同源的 primitive；原样交给 createNurbsCurve 深拷贝。
+    return this.createNurbsCurve({
+      degree: shape.degree,
+      controlPoints: shape.controlPoints,
+      ...(shape.weights === undefined ? {} : { weights: shape.weights }),
+      knots: shape.knots,
+      multiplicities: shape.multiplicities,
+      periodic: shape.periodic,
+      primitive: shape.primitive ?? input.primitive,
+      ...(input.style === undefined ? {} : { style: input.style }),
+    })
   }
 
   /** 更新 NURBS 曲线字段;补丁语义见 {@link UpdateNurbsCurvePatch}。 */

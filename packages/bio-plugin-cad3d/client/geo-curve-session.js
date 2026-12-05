@@ -122,57 +122,21 @@ function formatVector(vector) {
  * 精度到 `String(number)` 即可（服务端最终会返回权威步骤）。
  */
 function baseSignatureOf(document, object) {
-  switch (object.kind) {
-    case 'circle': {
-      const center = pointOf(document, object.center)
-      if (center === null) return null
-      return `circle|${formatVector(center)}|${formatVector(object.normal)}|${object.radius}`
-    }
-    case 'arc': {
-      const start = pointOf(document, object.start)
-      const through = pointOf(document, object.through)
-      const end = pointOf(document, object.end)
-      if (start === null || through === null || end === null) return null
-      return `arc|${formatVector(start)}|${formatVector(through)}|${formatVector(end)}`
-    }
-    case 'ellipse': {
-      const center = pointOf(document, object.center)
-      if (center === null) return null
-      return (
-        `ellipse|${formatVector(center)}|${formatVector(object.normal)}|` +
-        `${object.majorRadius}|${object.minorRadius}|${object.rotation}`
-      )
-    }
-    case 'spline': {
-      if (!Array.isArray(object.fitPoints)) return null
-      const points = []
-      for (const id of object.fitPoints) {
-        const point = pointOf(document, id)
-        if (point === null) return null
-        points.push(formatVector(point))
-      }
-      return `spline|${points.join(',')}|${object.closed === true}`
-    }
-    case 'nurbs-curve': {
-      // 极点坐标 + 权 + 节点/重数 + 周期全进签名：任一变化都要重建内核曲线。
-      if (!Array.isArray(object.controlPoints)) return null
-      const points = []
-      for (const id of object.controlPoints) {
-        const point = pointOf(document, id)
-        if (point === null) return null
-        points.push(formatVector(point))
-      }
-      const weights = Array.isArray(object.weights) ? object.weights.join(',') : 'none'
-      return (
-        `nurbs|${object.degree}|${points.join(',')}|${weights}|` +
-        `${formatVector(object.knots)}|${formatVector(object.multiplicities)}|` +
-        `${object.periodic === true}`
-      )
-    }
-    default:
-      // line/polyline/点/曲面：M2b 没有可用的精确曲线，不能进内核链。
-      return null
+  if (object.kind !== 'nurbs-curve') return null
+  // 极点坐标 + 权 + 节点/重数 + 周期全进签名：任一变化都要重建内核曲线。
+  if (!Array.isArray(object.controlPoints)) return null
+  const points = []
+  for (const value of object.controlPoints) {
+    const point = pointOf(document, value)
+    if (point === null) return null
+    points.push(formatVector(point))
   }
+  const weights = Array.isArray(object.weights) ? object.weights.join(',') : 'none'
+  return (
+    `nurbs|${object.degree}|${points.join(',')}|${weights}|` +
+    `${formatVector(object.knots)}|${formatVector(object.multiplicities)}|` +
+    `${object.periodic === true}`
+  )
 }
 
 /**
@@ -874,9 +838,9 @@ export function createGeoCurveSession(options = {}) {
   /**
    * 节点编辑的公共前置：会话未释放、文档已加载、对象存在且是 **NURBS 曲线**。
    *
-   * 只在 `nurbs-curve` 上开放：内核也接受 spline，但 spline 的文档语义是
-   * **拟合点**，把内核返回的 NURBS 极点写回 `fitPoints` 会悄悄改变曲线定义。
-   * 转换命令目前不存在，所以样条直接给可操作的“先转 NURBS”提示。
+   * 只在 `nurbs-curve` 上开放：曲线统一后样条也只是带 `primitive` 的
+   * NURBS 曲线，节点编辑写回的极点不会改变“这条曲线是样条”的提示语义
+   * （提示会被 store 按几何编辑丢弃，读取端重新分类）。
    */
   async function ensureNurbsForKnotEdit(objectId, actionText) {
     const document = lastDocument
@@ -887,13 +851,6 @@ export function createGeoCurveSession(options = {}) {
     }
     const object = findObject(document, objectId)
     if (object === undefined) return fail(`未找到几何对象 ${objectId}。`, 'curve-not-found')
-    if (object.kind === 'spline') {
-      return fail(
-        `曲线 ${object.id} 是样条曲线（拟合点表示）：节点编辑需要先转为 NURBS 曲线，` +
-          '当前没有转换命令；本期只支持 NURBS 曲线。',
-        'curve-not-nurbs',
-      )
-    }
     if (object.kind !== 'nurbs-curve') {
       return fail(
         `曲线 ${object.id} 是 ${object.kind}：节点编辑只支持 NURBS 曲线。`,

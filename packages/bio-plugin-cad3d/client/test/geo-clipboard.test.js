@@ -9,6 +9,7 @@
  *  - 快捷键/命令启用态不依赖 DOM。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -43,7 +44,7 @@ function makeDocument(objects, options = {}) {
     layers: options.layers ?? [LAYER],
     currentLayerId: options.currentLayerId ?? 'ly-1',
     counters: options.counters ?? { point: 0, curve: 0, surface: 0, mesh: 0, layer: 2 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -162,7 +163,7 @@ test('collectClipboard：线只带自己的端点，不带未选中的无关对�
   assert.deepEqual(collected.payload.rootIds, ['cv-1'])
   assert.deepEqual(
     collected.payload.objects.map((object) => object.id),
-    ['pt-1', 'pt-2', 'cv-1'],
+    ['cv-1'],
   )
   assert.ok(!collected.payload.objects.some((object) => object.id === 'pt-3'))
   assert.ok(!collected.payload.objects.some((object) => object.id === 'cv-2'))
@@ -209,7 +210,7 @@ test('collectClipboard：曲线族带 center/fitPoints/controlPoints 点引用',
   const collected = collectClipboard(document, ['cv-1', 'cv-2', 'cv-3', 'cv-4', 'cv-5'])
   assert.equal(collected.ok, true)
   const ids = collected.payload.objects.map((object) => object.id)
-  for (const expected of ['pt-1', 'pt-2', 'pt-3', 'pt-4', 'cv-1', 'cv-2', 'cv-3', 'cv-4', 'cv-5']) {
+  for (const expected of ['cv-1', 'cv-2', 'cv-3', 'cv-4', 'cv-5']) {
     assert.ok(ids.includes(expected), `闭包应包含 ${expected}`)
   }
   assert.deepEqual(collected.payload.rootIds, ['cv-1', 'cv-2', 'cv-3', 'cv-4', 'cv-5'])
@@ -226,7 +227,7 @@ test('collectClipboard：trimmed/offset 递归纳入来源链，保证自包含'
   assert.equal(collected.ok, true)
   assert.deepEqual(
     collected.payload.objects.map((object) => object.id),
-    ['pt-1', 'cv-1', 'cv-2', 'cv-3'],
+    ['cv-1', 'cv-2', 'cv-3'],
   )
   assert.deepEqual(collected.payload.rootIds, ['cv-3'])
 })
@@ -350,12 +351,15 @@ test('remapClipboard：新 id 按计数器分配，引用全部指向新对象',
   assert.deepEqual(remapped.warnings, [])
   assert.deepEqual(
     remapped.objects.map((object) => object.id),
-    ['pt-5', 'pt-6', 'cv-3'],
+    ['cv-3'],
   )
   assert.deepEqual(remapped.rootIds, ['cv-3'])
 
-  const line = remapped.objects.find((object) => object.kind === 'line')
-  assert.deepEqual([line.start, line.end], ['pt-5', 'pt-6'])
+  const line = remapped.objects.find((object) => object.kind === 'nurbs-curve')
+  assert.deepEqual(line.controlPoints, [
+    [0, 0, 0],
+    [2, 0, 0],
+  ])
   const oldIds = new Set(['pt-1', 'pt-2', 'cv-1'])
   for (const object of remapped.objects) {
     for (const ref of refIdsOf(object)) {
@@ -364,9 +368,8 @@ test('remapClipboard：新 id 按计数器分配，引用全部指向新对象',
   }
   // 源层在目标文档里存在 → 保留；对象级样式也原样带过去。
   assert.ok(remapped.objects.every((object) => object.layerId === 'ly-2'))
-  const copiedPoint = remapped.objects.find((object) => object.id === 'pt-5')
-  assert.deepEqual(copiedPoint.point, [0, 0, 0])
-  assert.equal(copiedPoint.style.color, '#ff0000')
+  // 闭合闭包只剩曲线；源对象的图层保留。
+  assert.ok(remapped.objects.every((object) => object.layerId === 'ly-2'))
 })
 
 test('remapClipboard：跨文档（小计数器）从 1 开始编号', () => {
@@ -385,10 +388,10 @@ test('remapClipboard：跨文档（小计数器）从 1 开始编号', () => {
   assert.equal(remapped.ok, true)
   assert.deepEqual(
     remapped.objects.map((object) => object.id),
-    ['pt-1', 'cv-1'],
+    ['cv-1'],
   )
   assert.deepEqual(remapped.rootIds, ['cv-1'])
-  assert.equal(remapped.objects[1].center, 'pt-1')
+  assert.equal(remapped.objects[0].controlPoints.length, 8)
 })
 
 test('remapClipboard：目标文档没有源层时回退当前层', () => {
@@ -414,7 +417,7 @@ test('remapClipboard：来源不在快照内时跳过该对象并给 warning', (
     version: 1,
     createdAt: 1_700_000_000_000,
     rootIds: ['pt-1', 'cv-1'],
-    objects: [
+    objects: normalizeLegacyObjects([
       point('pt-1', [0, 0, 0]),
       {
         kind: 'offset-curve',
@@ -423,7 +426,7 @@ test('remapClipboard：来源不在快照内时跳过该对象并给 warning', (
         source: 'cv-404',
         distance: 0.5,
       },
-    ],
+    ]),
   }
   assert.equal(isClipboardPayload(broken), true)
   const remapped = remapClipboard(broken, { point: 0, curve: 0, surface: 0, mesh: 0 }, [LAYER], 'ly-1')
@@ -437,11 +440,11 @@ test('remapClipboard：来源不在快照内时跳过该对象并给 warning', (
 test('remapClipboard：结构损坏/空快照不抛异常', () => {
   assert.equal(remapClipboard(null, {}, [], 'ly-1').ok, false)
   assert.equal(
-    remapClipboard({ version: 2, createdAt: 1, rootIds: [], objects: [] }, {}, [], 'ly-1').ok,
+    remapClipboard({ version: 2, createdAt: 1, rootIds: [], objects: normalizeLegacyObjects([]) }, {}, [], 'ly-1').ok,
     false,
   )
   const noRoots = remapClipboard(
-    { version: 1, createdAt: 1, rootIds: ['cv-404'], objects: [point('pt-1', [0, 0, 0])] },
+    { version: 1, createdAt: 1, rootIds: ['cv-404'], objects: normalizeLegacyObjects([point('pt-1', [0, 0, 0])]) },
     { point: 0, curve: 0, surface: 0, mesh: 0 },
     [LAYER],
     'ly-1',
@@ -482,7 +485,7 @@ test('clipboardPayloadSize：字符数可算，超 4 MB 写入被拒绝', () => 
     version: 1,
     createdAt: 1,
     rootIds: ['pt-1'],
-    objects: [point('pt-1', [0, 0, 0])],
+    objects: normalizeLegacyObjects([point('pt-1', [0, 0, 0])]),
   }
   const size = clipboardPayloadSize(small)
   assert.ok(Number.isFinite(size) && size > 0)
@@ -492,7 +495,7 @@ test('clipboardPayloadSize：字符数可算，超 4 MB 写入被拒绝', () => 
     version: 1,
     createdAt: 1,
     rootIds: ['pt-1'],
-    objects: [point('pt-1', [0, 0, 0], 'ly-1', { name: 'x'.repeat(CLIPBOARD_MAX_CHARS + 1) })],
+    objects: normalizeLegacyObjects([point('pt-1', [0, 0, 0], 'ly-1', { name: 'x'.repeat(CLIPBOARD_MAX_CHARS + 1) })]),
   }
   assert.ok(clipboardPayloadSize(huge) > CLIPBOARD_MAX_CHARS)
   const storage = memoryStorage()
@@ -513,7 +516,7 @@ test('存储：写入/读回/清空，损坏 JSON 与坏结构都返回错误而
     version: 1,
     createdAt: 1_700_000_000_000,
     rootIds: ['pt-1'],
-    objects: [point('pt-1', [1, 2, 3])],
+    objects: normalizeLegacyObjects([point('pt-1', [1, 2, 3])]),
   }
   const written = store.write(payload)
   assert.equal(written.ok, true)
@@ -527,7 +530,7 @@ test('存储：写入/读回/清空，损坏 JSON 与坏结构都返回错误而
   assert.equal(corrupt.code, 'clipboard-corrupt')
   assert.match(corrupt.message, /JSON/)
 
-  storage.setItem(CLIPBOARD_STORAGE_KEY, JSON.stringify({ version: 9, objects: [] }))
+  storage.setItem(CLIPBOARD_STORAGE_KEY, JSON.stringify({ version: 9, objects: normalizeLegacyObjects([]) }))
   const wrongShape = store.read()
   assert.equal(wrongShape.ok, false)
   assert.equal(wrongShape.code, 'clipboard-corrupt')
@@ -557,7 +560,7 @@ test('存储：无法访问 / 写入抛错（配额）都给可读错误', () =>
     version: 1,
     createdAt: 1,
     rootIds: ['pt-1'],
-    objects: [point('pt-1', [0, 0, 0])],
+    objects: normalizeLegacyObjects([point('pt-1', [0, 0, 0])]),
   })
   assert.equal(written.ok, false)
   assert.equal(written.code, 'clipboard-storage-failed')
@@ -684,14 +687,16 @@ test('v3 曲线自带坐标：剪贴板快照与跨文档粘贴保留/深拷贝�
   )
   assert.equal(remapped.ok, true)
   assert.deepEqual(remapped.objects.map((object) => object.id), ['cv-3', 'cv-4'])
-  const line = remapped.objects.find((object) => object.kind === 'line')
+  const line = remapped.objects.find((object) => object.kind === 'nurbs-curve' && object.id === 'cv-3')
   assert.ok(line !== undefined)
-  assert.deepEqual(line.start, [0, 0, 0])
-  assert.deepEqual(line.end, [3, 4, 0])
+  assert.deepEqual(line.controlPoints, [
+    [0, 0, 0],
+    [3, 4, 0],
+  ])
   // 深拷贝：改粘贴结果不影响快照。
-  if (Array.isArray(line.start)) line.start[0] = 99
-  const snapshotLine = collected.payload.objects.find((object) => object.kind === 'line')
-  assert.deepEqual(snapshotLine.start, [0, 0, 0])
+  line.controlPoints[0][0] = 99
+  const snapshotLine = collected.payload.objects.find((object) => object.id === 'cv-1')
+  assert.deepEqual(snapshotLine.controlPoints[0], [0, 0, 0])
 })
 
 test('v4 曲面剪贴板：依赖曲线一起收集，粘贴时引用全部指向新 id', () => {
@@ -726,8 +731,8 @@ test('v4 曲面剪贴板：依赖曲线一起收集，粘贴时引用全部指�
   assert.ok(surface !== undefined)
   assert.equal(surface.id, 'sf-2')
   assert.equal(surface.profile, 'cv-2')
-  const curve = remapped.objects.find((object) => object.kind === 'polyline')
+  const curve = remapped.objects.find((object) => object.kind === 'nurbs-curve')
   assert.ok(curve !== undefined)
   assert.equal(curve.id, 'cv-2')
-  assert.deepEqual(curve.points, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]])
+  assert.deepEqual(curve.controlPoints, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]])
 })

@@ -26,12 +26,6 @@ const MAX_SOURCE_DEPTH = 32
 /** 曲线/曲面 kind → 中文名（错误原文用，避免在 UI 层再维护一份）。 */
 const KIND_LABELS = Object.freeze({
   point: '点',
-  line: '直线',
-  polyline: '多段线',
-  circle: '圆',
-  arc: '弧',
-  ellipse: '椭圆',
-  spline: '样条',
   'nurbs-curve': 'NURBS 曲线',
   'trimmed-curve': '修剪曲线',
   'offset-curve': '偏移曲线',
@@ -125,15 +119,7 @@ function makeVirtualGroup(label, points, kind, extra = {}) {
 }
 
 /** 曲线族 kind：v3 起这些对象的几何点自带坐标。 */
-const COORDINATE_CURVE_KINDS = [
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
-  'nurbs-curve',
-]
+const COORDINATE_CURVE_KINDS = ['nurbs-curve']
 
 /**
  * 曲线对象的几何点是否是 v3 坐标（数组）而不是点 id（字符串）。
@@ -143,34 +129,11 @@ const COORDINATE_CURVE_KINDS = [
  * 这里保留 v1/v2 的字符串分支，让旧文档（服务端迁移前）仍能读出控制网。
  */
 function hasCoordinateCurvePoints(object) {
-  if (!COORDINATE_CURVE_KINDS.includes(object?.kind)) return false
-  switch (object.kind) {
-    case 'line':
-      return Array.isArray(object.start) || Array.isArray(object.end)
-    case 'polyline':
-      return Array.isArray(object.points) && object.points.some((entry) => Array.isArray(entry))
-    case 'circle':
-    case 'ellipse':
-      return Array.isArray(object.center)
-    case 'arc':
-      return (
-        Array.isArray(object.start) ||
-        Array.isArray(object.through) ||
-        Array.isArray(object.end)
-      )
-    case 'spline':
-      return (
-        Array.isArray(object.fitPoints) &&
-        object.fitPoints.some((entry) => Array.isArray(entry))
-      )
-    case 'nurbs-curve':
-      return (
-        Array.isArray(object.controlPoints) &&
-        object.controlPoints.some((entry) => Array.isArray(entry))
-      )
-    default:
-      return false
-  }
+  return (
+    object?.kind === 'nurbs-curve' &&
+    Array.isArray(object.controlPoints) &&
+    object.controlPoints.length > 0
+  )
 }
 
 /** 数组坐标 → 有限三元组；不是合法坐标返回 undefined。 */
@@ -254,19 +217,9 @@ function makeVirtualPoint(curveId, groupIndex, pointIndex, position, kind, field
 /** 单个对象的所有点引用（不含 trimmed/offset 的曲线来源，它不是点）。 */
 function directPointRefs(object) {
   switch (object?.kind) {
-    case 'line':
-      return [object.start, object.end].filter((id) => typeof id === 'string')
-    case 'polyline':
-      return Array.isArray(object.points) ? object.points : []
-    case 'circle':
-    case 'ellipse':
-      return typeof object.center === 'string' ? [object.center] : []
-    case 'arc':
-      return [object.start, object.through, object.end].filter((id) => typeof id === 'string')
-    case 'spline':
-      return Array.isArray(object.fitPoints) ? object.fitPoints : []
     case 'nurbs-curve':
-      return Array.isArray(object.controlPoints) ? object.controlPoints : []
+      // 曲线统一后极点/提示都是坐标，不引用 point 对象。
+      return []
     case 'planar-surface':
       return [object.origin, object.u, object.v].filter((id) => typeof id === 'string')
     case 'extrude-surface':
@@ -317,192 +270,24 @@ export function controlPointGroups(document, objectId) {
  */
 function coordinateCurveGroups(document, object) {
   if (!hasCoordinateCurvePoints(object)) return null
+  const positions = curvePointsOf(document, object.controlPoints)
+  if (positions === undefined) return null
   const curveId = object.id
-  switch (object.kind) {
-    case 'line': {
-      const start = curvePoint(document, object.start)
-      const end = curvePoint(document, object.end)
-      if (start === undefined || end === undefined) return null
-      const points = [
-        makeVirtualPoint(curveId, 0, 0, start, 'start', 'start'),
-        makeVirtualPoint(curveId, 0, 1, end, 'end', 'end'),
-      ]
-      return {
-        groups: [
-          makeVirtualGroup('端点', points, 'curve', {
-            note: '起点/终点直接存曲线坐标；拖动即改曲线字段。',
-          }),
-        ],
-        editable: false,
-        reason: '直线只有起点/终点两个端点，不能增删控制点。',
-      }
-    }
-    case 'polyline': {
-      const positions = curvePointsOf(document, object.points)
-      if (positions === undefined) return null
-      const closed = object.closed === true
-      const points = positions.map((position, index) =>
-        makeVirtualPoint(curveId, 0, index, position, 'vertex', 'points', index, {
-          closedAnchor: closed && index === 0,
-        }),
-      )
-      return {
-        groups: [
-          makeVirtualGroup('顶点', points, 'curve', {
-            closed,
-            note: closed ? '闭合折线：首点是闭合锚点，末点回到首点。' : undefined,
-          }),
-        ],
-        editable: true,
-        reason: '',
-      }
-    }
-    case 'circle': {
-      const center = curvePoint(document, object.center)
-      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
-      const radius = object.radius
-      if (center === undefined || normal === undefined || !(radius > 0)) return null
-      const basis = planeBasis(normal)
-      const points = [
-        makeVirtualPoint(curveId, 0, 0, center, 'center', 'center'),
-        makeVirtualPoint(
-          curveId,
-          0,
-          1,
-          offsetPoint(center, basis.u, radius),
-          'radius',
-          'radius',
-        ),
-      ]
-      return {
-        groups: [
-          makeVirtualGroup('圆心 / 半径手柄', points, 'curve', {
-            connect: false,
-            note: '半径手柄是虚拟点：拖动改 radius，不生成 point。',
-          }),
-        ],
-        editable: false,
-        reason: '圆只有圆心和半径手柄，不能增删控制点；增删需要真 NURBS。',
-      }
-    }
-    case 'arc': {
-      const start = curvePoint(document, object.start)
-      const through = curvePoint(document, object.through)
-      const end = curvePoint(document, object.end)
-      if (start === undefined || through === undefined || end === undefined) return null
-      const points = [
-        makeVirtualPoint(curveId, 0, 0, start, 'start', 'start'),
-        makeVirtualPoint(curveId, 0, 1, through, 'through', 'through'),
-        makeVirtualPoint(curveId, 0, 2, end, 'end', 'end'),
-      ]
-      return {
-        groups: [
-          makeVirtualGroup('起点 / 经过点 / 终点', points, 'curve', {
-            connect: false,
-            note: '三点弧由起点/经过点/终点定义；拖动直接改对应坐标。',
-          }),
-        ],
-        editable: false,
-        reason: '三点弧由起点/经过点/终点定义，没有可增删的控制点；增删需要真 NURBS。',
-      }
-    }
-    case 'ellipse': {
-      const center = curvePoint(document, object.center)
-      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
-      const majorRadius = object.majorRadius
-      const minorRadius = object.minorRadius
-      if (
-        center === undefined ||
-        normal === undefined ||
-        !(majorRadius > 0) ||
-        !(minorRadius > 0)
-      ) {
-        return null
-      }
-      const basis = planeBasis(normal)
-      const rotation = Number.isFinite(object.rotation) ? object.rotation : 0
-      const cos = Math.cos(rotation)
-      const sin = Math.sin(rotation)
-      const majorDirection = unit([
-        basis.u[0] * cos + basis.v[0] * sin,
-        basis.u[1] * cos + basis.v[1] * sin,
-        basis.u[2] * cos + basis.v[2] * sin,
-      ])
-      if (majorDirection === undefined) return null
-      const minorDirection = unit(cross(normal, majorDirection))
-      if (minorDirection === undefined) return null
-      const points = [
-        makeVirtualPoint(curveId, 0, 0, center, 'center', 'center'),
-        makeVirtualPoint(
-          curveId,
-          0,
-          1,
-          offsetPoint(center, majorDirection, majorRadius),
-          'major',
-          'majorRadius',
-        ),
-        makeVirtualPoint(
-          curveId,
-          0,
-          2,
-          offsetPoint(center, minorDirection, minorRadius),
-          'minor',
-          'minorRadius',
-        ),
-      ]
-      return {
-        groups: [
-          makeVirtualGroup('圆心 / 长轴 / 短轴手柄', points, 'curve', {
-            connect: false,
-            note: '长短轴手柄是虚拟点：拖动改半轴，并保持 majorRadius ≥ minorRadius。',
-          }),
-        ],
-        editable: false,
-        reason: '椭圆只有圆心和长短轴手柄，不能增删控制点；增删需要真 NURBS。',
-      }
-    }
-    case 'spline': {
-      const positions = curvePointsOf(document, object.fitPoints)
-      if (positions === undefined) return null
-      const closed = object.closed === true
-      const points = positions.map((position, index) =>
-        makeVirtualPoint(curveId, 0, index, position, 'fit', 'fitPoints', index, {
-          closedAnchor: closed && index === 0,
-        }),
-      )
-      return {
-        groups: [
-          makeVirtualGroup('拟合点', points, 'curve', {
-            closed,
-            note: closed ? '闭合样条：首点是闭合锚点。' : undefined,
-          }),
-        ],
-        editable: true,
-        reason: '',
-      }
-    }
-    case 'nurbs-curve': {
-      const positions = curvePointsOf(document, object.controlPoints)
-      if (positions === undefined) return null
-      const periodic = object.periodic === true
-      const points = positions.map((position, index) =>
-        makeVirtualPoint(curveId, 0, index, position, 'pole', 'controlPoints', index),
-      )
-      return {
-        groups: [
-          makeVirtualGroup('极点', points, 'curve', {
-            closed: periodic,
-            note:
-              '极点是曲线自带坐标：拖动极点直接改 controlPoints；增删极点必须走「节点插入/删除」并同步 knots/mults。',
-          }),
-        ],
-        editable: false,
-        reason:
-          'NURBS 曲线不能在控制点模式直接增删极点：极点增删由「节点插入/删除」命令完成（同步重算 knots/mults）；这里可拖拽已有极点或改权重。',
-      }
-    }
-    default:
-      return null
+  const periodic = object.periodic === true
+  const points = positions.map((position, index) =>
+    makeVirtualPoint(curveId, 0, index, position, 'pole', 'controlPoints', index),
+  )
+  return {
+    groups: [
+      makeVirtualGroup('极点', points, 'curve', {
+        closed: periodic,
+        note:
+          '极点是曲线自带坐标：拖动极点直接改 controlPoints；增删极点必须走「节点插入/删除」并同步 knots/mults。',
+      }),
+    ],
+    editable: false,
+    reason:
+      'NURBS 曲线不能在控制点模式直接增删极点：极点增删由「节点插入/删除」命令完成（同步重算 knots/mults）；这里可拖拽已有极点或改权重。',
   }
 }
 
@@ -515,76 +300,6 @@ function groupsOfObject(document, object, depth) {
         groups: [],
         editable: false,
         reason: '点对象本身就是控制点，没有额外的控制点组。',
-      }
-    case 'line':
-      return {
-        groups: [makeGroup('端点', [object.start, object.end], 'curve')],
-        editable: false,
-        reason: '直线只有起点/终点两个端点，不能增删控制点。',
-      }
-    case 'polyline':
-      return {
-        groups: [
-          makeGroup('顶点', object.points, 'curve', { closed: object.closed === true }),
-        ],
-        editable: true,
-        reason: '',
-      }
-    case 'circle':
-      return {
-        groups: [
-          makeGroup('圆心', [object.center], 'curve', {
-            connect: false,
-            note: '圆心是圆唯一的点引用；半径不是控制点，本阶段不可增删。',
-          }),
-        ],
-        editable: false,
-        reason: '圆只有圆心一个点引用，半径不是控制点；增删控制点需要真 NURBS（阶段 B）。',
-      }
-    case 'arc':
-      return {
-        groups: [
-          makeGroup('起点 / 经过点 / 终点', [object.start, object.through, object.end], 'curve', {
-            connect: false,
-            note: '三点弧由起点、经过点、终点定义，它们不是 NURBS 控制点。',
-          }),
-        ],
-        editable: false,
-        reason: '三点弧由起点/经过点/终点定义，没有可增删的 NURBS 控制点（阶段 B）。',
-      }
-    case 'ellipse':
-      return {
-        groups: [
-          makeGroup('圆心', [object.center], 'curve', {
-            connect: false,
-            note: '圆心是椭圆唯一的点引用；长短半轴不是控制点，本阶段不可增删。',
-          }),
-        ],
-        editable: false,
-        reason: '椭圆只有圆心一个点引用，半轴不是控制点；增删控制点需要真 NURBS（阶段 B）。',
-      }
-    case 'spline':
-      return {
-        groups: [
-          makeGroup('拟合点', object.fitPoints, 'curve', { closed: object.closed === true }),
-        ],
-        editable: true,
-        reason: '',
-      }
-    case 'nurbs-curve':
-      return {
-        groups: [
-          makeGroup('极点', object.controlPoints, 'curve', {
-            closed: object.periodic === true,
-            note:
-              '极点是点引用，拖动极点（点对象）会直接改变曲线；增删极点必须走「节点插入/删除」命令并同步重算 knots/mults。',
-          }),
-        ],
-        // 极点不是独立拓扑：增减一个极点必须重算 knots/mults（节点插入/删除），
-        // 否则曲线形状与节点域都会变。控制点模式只拖拽/选点，增删走曲线页命令。
-        editable: false,
-        reason:
-          'NURBS 曲线不能在控制点模式直接增删极点：极点增删由「节点插入/删除」命令完成（同步重算 knots/mults）；这里可拖拽已有极点或改权重。',
       }
     case 'trimmed-curve':
     case 'offset-curve': {
@@ -1013,37 +728,8 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
   }
   const nextIndex = (afterIndex + 1) % length
 
-  // v3 曲线：插点只是往曲线坐标数组里塞一个中点，**不创建 point 对象**。
-  if (group.virtual === true) {
-    if (object.kind !== 'polyline' && object.kind !== 'spline') {
-      return fail(`${kindLabel(object.kind)} 不能在控制点模式插入控制点（增删需要真 NURBS 或专用命令）。`)
-    }
-    const positions = groupPositions(document, group)
-    const a = positions[afterIndex]
-    const b = positions[nextIndex]
-    if (a === undefined || b === undefined) {
-      return fail('控制点坐标不完整，无法计算插入位置。')
-    }
-    const insertIndex = afterIndex + 1
-    const field = object.kind === 'polyline' ? 'points' : 'fitPoints'
-    const source = Array.isArray(object[field]) ? object[field] : []
-    const patch = { [field]: insertAt(source, insertIndex, midpoint(a, b)) }
-    return {
-      ok: true,
-      objectId,
-      kind: object.kind,
-      groupIndex,
-      insertIndex,
-      createPoints: [],
-      expectedPointIds: [],
-      newPointIds: [],
-      focusPointId: null,
-      focusPoint: { curveId: object.id, groupIndex, pointIndex: insertIndex },
-      patches: [{ id: object.id, patch }],
-      virtual: true,
-    }
-  }
-
+  // 曲线统一后控制点组都是只读/不可增删（NURBS 极点增删走节点命令），
+  // 走到这里的一定是曲面点引用组；虚拟组分支已随旧 kind 一起删除。
   /** 需要插点的组：放样是全部截面，其它只动目标组。 */
   const targets =
     object.kind === 'loft-surface'
@@ -1084,12 +770,6 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
   const insertIndex = afterIndex + 1
   let patch = null
   switch (object.kind) {
-    case 'polyline':
-      patch = { points: insertAt(object.points, insertIndex, expectedPointIds[0]) }
-      break
-    case 'spline':
-      patch = { fitPoints: insertAt(object.fitPoints, insertIndex, expectedPointIds[0]) }
-      break
     case 'extrude-surface':
     case 'revolve-surface':
       patch = { profile: insertAt(object.profile, insertIndex, expectedPointIds[0]) }
@@ -1136,12 +816,9 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
 
 /* ─────────────────────────── 删除控制点 ─────────────────────────── */
 
-/** 删除后允许的最小点数：开放折线/样条/路径 2，闭合轮廓/截面 3，patch 边 2。 */
+/** 删除后允许的最小点数：路径 2，闭合轮廓/截面 3，patch 边 2。 */
 function minimumPointCount(object, group) {
   switch (object.kind) {
-    case 'polyline':
-    case 'spline':
-      return group.closed === true ? 3 : 2
     case 'extrude-surface':
     case 'revolve-surface':
       return 3
@@ -1214,41 +891,7 @@ export function deleteControlPointSpec(document, objectId, groupIndex, pointInde
     )
   }
 
-  if (group.virtual === true) {
-    if (object.kind !== 'polyline' && object.kind !== 'spline') {
-      return fail(`${kindLabel(object.kind)} 不能在控制点模式删除控制点（增删需要真 NURBS 或专用命令）。`)
-    }
-    const minimum = minimumPointCount(object, group)
-    if (pointCount - 1 < minimum) {
-      return fail(
-        `${group.label} 删除后只剩 ${pointCount - 1} 个控制点，` +
-          `低于最小值 ${minimum}（${group.closed === true ? '闭合轮廓至少 3 点' : '至少 2 点'}）。`,
-      )
-    }
-    const field = object.kind === 'polyline' ? 'points' : 'fitPoints'
-    const source = Array.isArray(object[field]) ? object[field] : []
-    const remainingCount = pointCount - 1
-    return {
-      ok: true,
-      objectId,
-      kind: object.kind,
-      groupIndex,
-      pointIndex,
-      createPoints: [],
-      expectedPointIds: [],
-      newPointIds: [],
-      patches: [{ id: object.id, patch: { [field]: removeAt(source, pointIndex) } }],
-      deleteIds: [],
-      removedPointIds: [],
-      neighborPointId: null,
-      neighborPoint: {
-        curveId: object.id,
-        groupIndex,
-        pointIndex: remainingCount === 0 ? null : Math.min(pointIndex, remainingCount - 1),
-      },
-      virtual: true,
-    }
-  }
+  // 虚拟控制点组都是只读（NURBS 极点增删走节点命令），不会走到这里。
 
   const affectedGroups =
     object.kind === 'loft-surface'
@@ -1284,12 +927,6 @@ export function deleteControlPointSpec(document, objectId, groupIndex, pointInde
 
   let patch = null
   switch (object.kind) {
-    case 'polyline':
-      patch = { points: removeAt(object.points, pointIndex) }
-      break
-    case 'spline':
-      patch = { fitPoints: removeAt(object.fitPoints, pointIndex) }
-      break
     case 'extrude-surface':
     case 'revolve-surface':
       patch = { profile: removeAt(object.profile, pointIndex) }
@@ -1383,18 +1020,6 @@ export function controlPointDragSpec(document, curveId, selection, position) {
   const label = point.label ?? group.label
   const field = point.field
   switch (field) {
-    case 'start':
-    case 'end':
-    case 'through':
-    case 'center':
-      return {
-        ok: true,
-        curveId: object.id,
-        patch: { [field]: next },
-        position: next,
-        label,
-        field,
-      }
     case 'points':
     case 'fitPoints':
     case 'controlPoints': {
@@ -1412,62 +1037,6 @@ export function controlPointDragSpec(document, curveId, selection, position) {
         label,
         field,
         index: point.index,
-      }
-    }
-    case 'radius': {
-      const center = curvePoint(document, object.center)
-      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
-      if (center === undefined || normal === undefined) return fail('圆缺少圆心/法向，无法改半径。')
-      const radius = Math.max(distance(center, next), minimumRadius(document))
-      const basis = planeBasis(normal)
-      const snapped = offsetPoint(center, basis.u, radius)
-      return {
-        ok: true,
-        curveId: object.id,
-        patch: { radius },
-        position: snapped,
-        label,
-        field,
-        radius,
-      }
-    }
-    case 'majorRadius':
-    case 'minorRadius': {
-      const center = curvePoint(document, object.center)
-      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
-      if (center === undefined || normal === undefined) return fail('椭圆缺少圆心/法向，无法改半轴。')
-      const minimum = minimumRadius(document)
-      const major = Number.isFinite(object.majorRadius) ? object.majorRadius : minimum
-      const minor = Number.isFinite(object.minorRadius) ? object.minorRadius : minimum
-      let majorRadius = major
-      let minorRadius = minor
-      if (field === 'majorRadius') {
-        majorRadius = Math.max(distance(center, next), minor, minimum)
-      } else {
-        minorRadius = Math.min(Math.max(distance(center, next), minimum), major)
-      }
-      const basis = planeBasis(normal)
-      const rotation = Number.isFinite(object.rotation) ? object.rotation : 0
-      const cos = Math.cos(rotation)
-      const sin = Math.sin(rotation)
-      const majorDirection =
-        unit([
-          basis.u[0] * cos + basis.v[0] * sin,
-          basis.u[1] * cos + basis.v[1] * sin,
-          basis.u[2] * cos + basis.v[2] * sin,
-        ]) ?? basis.u
-      const minorDirection = unit(cross(normal, majorDirection)) ?? basis.v
-      const snapped =
-        field === 'majorRadius'
-          ? offsetPoint(center, majorDirection, majorRadius)
-          : offsetPoint(center, minorDirection, minorRadius)
-      return {
-        ok: true,
-        curveId: object.id,
-        patch: { majorRadius, minorRadius },
-        position: snapped,
-        label,
-        field,
       }
     }
     default:

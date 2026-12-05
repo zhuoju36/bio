@@ -109,6 +109,7 @@ import {
 import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
 import { worldPerPixelAt } from './gizmo-layout.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
+import { curvePrimitive } from './geo-curve-primitive.js'
 import {
   ZEBRA_STRIPE_FREQUENCY,
   attachZebraShader,
@@ -128,10 +129,6 @@ import {
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -144,12 +141,6 @@ const SAMPLED_CURVE_KINDS = Object.freeze([
  */
 const BATCHABLE_DELETE_KINDS = new Set([
   'point',
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -4346,20 +4337,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       return Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2
     }
     switch (def.kind) {
-      case 'circle':
-        return Number.isFinite(def.radius) && def.radius > 0 ? def.radius : undefined
-      case 'ellipse':
-        return Number.isFinite(def.majorRadius) && def.majorRadius > 0
-          ? def.majorRadius
-          : undefined
-      case 'arc':
-        return pointsRadius([def.start, def.through, def.end].filter(Array.isArray))
-      case 'spline':
-        return pointsRadius(Array.isArray(def.fitPoints) ? def.fitPoints.filter(Array.isArray) : [])
-      case 'nurbs-curve':
+      case 'nurbs-curve': {
+        const primitive = curvePrimitive(def)
+        if (primitive !== undefined) {
+          if (primitive.kind === 'circle') return primitive.radius
+          if (primitive.kind === 'ellipse') return primitive.majorRadius
+          if (primitive.kind === 'arc') return primitive.radius
+          if (primitive.kind === 'spline') return pointsRadius(primitive.fitPoints)
+          if (primitive.kind === 'polyline') return pointsRadius(primitive.vertices)
+        }
         return pointsRadius(
           Array.isArray(def.controlPoints) ? def.controlPoints.filter(Array.isArray) : [],
         )
+      }
       case 'trimmed-curve':
       case 'offset-curve': {
         const source = findObject(document, def.source)

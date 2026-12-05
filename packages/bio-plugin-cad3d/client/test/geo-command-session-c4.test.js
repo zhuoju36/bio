@@ -14,6 +14,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import {
@@ -33,7 +34,7 @@ function makeDocument(objects) {
       { id: 'ly-locked', name: '锁定层', visible: true, locked: true, order: 1 },
     ],
     currentLayerId: 'ly-1',
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -67,7 +68,7 @@ const BOOLEAN_PLAN = Object.freeze([
 
 const LOFT_SPEC = Object.freeze({
   label: '截面曲线',
-  kinds: ['circle', 'polyline'],
+  kinds: ['nurbs-curve'],
   min: 2,
   action: '放样',
 })
@@ -322,7 +323,7 @@ test('C4 非法预选：invalidSelectionEntries 逐个列出（顺序 = 候选�
   }
   const single = invalidSelectionEntries(state, ['cv-line', 'pt-1', 'pt-3'], POINT_SPEC)
   assert.deepEqual(single.map((entry) => entry.id), ['cv-line', 'pt-3'], '类型错 + 锁定层')
-  assert.match(single[0].reason, /是直线，不是点/)
+  assert.match(single[0].reason, /是NURBS 曲线，不是点/)
   assert.match(single[1].reason, /锁定图层/)
 
   const grouped = invalidSelectionEntries(state, ['pt-1', 'ms-1'], BOOLEAN_PLAN)
@@ -369,19 +370,19 @@ test('C4 预选顺序保留：Loft 预选 + 补选 + 撤回 + 重选后 sections
   box.start(LOFT_SPEC)
   assert.deepEqual(box.controller.state().ids, ['cv-a'], '预选进入第 1 组候选')
 
-  box.controller.handlePick({ id: 'cv-b', kind: 'circle' }, { append: true }, ['cv-b'])
-  box.controller.handlePick({ id: 'cv-c', kind: 'polyline' }, { append: true }, ['cv-c'])
+  box.controller.handlePick({ id: 'cv-b', kind: 'nurbs-curve' }, { append: true }, ['cv-b'])
+  box.controller.handlePick({ id: 'cv-c', kind: 'nurbs-curve' }, { append: true }, ['cv-c'])
   assert.deepEqual(box.controller.state().ids, ['cv-a', 'cv-b', 'cv-c'])
 
   box.controller.backspace()
   assert.deepEqual(box.controller.state().ids, ['cv-a', 'cv-b'], '撤回最后一个，前面顺序不变')
-  box.controller.handlePick({ id: 'cv-c', kind: 'polyline' }, { append: true }, ['cv-c'])
+  box.controller.handlePick({ id: 'cv-c', kind: 'nurbs-curve' }, { append: true }, ['cv-c'])
   box.controller.reselect()
   assert.deepEqual(box.controller.state().ids, [], '重选把本组清空')
   for (const [id, kind] of [
-    ['cv-a', 'circle'],
-    ['cv-b', 'circle'],
-    ['cv-c', 'polyline'],
+    ['cv-a', 'nurbs-curve'],
+    ['cv-b', 'nurbs-curve'],
+    ['cv-c', 'nurbs-curve'],
   ]) {
     box.controller.handlePick({ id, kind }, { append: true }, [id])
   }

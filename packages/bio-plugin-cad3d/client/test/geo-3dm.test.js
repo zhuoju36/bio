@@ -6,6 +6,7 @@
  *  - warnings 只显示首条 + 总数，空/非字符串条目不能变成空 toast。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -19,10 +20,10 @@ const DOCUMENT = {
     { id: 'ly-1', name: '结构', visible: true, locked: false, order: 0 },
     { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
   ],
-  objects: [
+  objects: normalizeLegacyObjects([
     { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
     { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
-  ],
+  ]),
 }
 
 test('导入摘要：对象数/图层数/单位都取自文档', () => {
