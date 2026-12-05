@@ -14,12 +14,16 @@
  *   "version": 1,
  *   "name": "示例项目",
  *   "links": [{ "id": "lnk-1", "path": "/abs/建筑.ifc", "displayName": "建筑",
- *               "discipline": "arch", "size": 123, "mtimeMs": 1700000000000 }],
+ *               "discipline": "arch", "size": 123, "mtimeMs": 1700000000000,
+ *               "transform": { "translate": [x,y,z], "rotateZ": 30, "scale": 1 },
+ *               "unitScale": 1 }],
  *   "view": {
  *     "hiddenElements": [{ "linkId": "lnk-1", "elementId": "40" }],
  *     "isolatedElement": { "linkId": "lnk-1", "elementId": "40" } | null,
  *     "storeyFilters": { "lnk-1": { "hiddenStoreys": ["22"], "soloStoreyId": null } },
- *     "camera": { "position": [x,y,z], "target": [x,y,z] } | null
+ *     "camera": { "position": [x,y,z], "target": [x,y,z] } | null,
+ *     "linkTransforms": { "lnk-1": { "translate": [x,y,z], "rotateZ": 30,
+ *                                     "scale": 1, "unitScale": 1 } }
  *   }
  * }
  * ```
@@ -27,6 +31,24 @@
  * **只存链接与视图状态**：IFC 字节/几何永远不进文档（一份项目 JSON 只有
  * 几 KB，可以进 Git）。链接的 `size`/`mtimeMs` 是探测快照：打开项目时宿主
  * 用它判断"文件变了/没了"，重链与重载都据此提示。
+ *
+ * ## 坐标对齐（M2）：版本 1 + 可选字段，而不是升 version 2
+ *
+ * 宿主 `project.ts` 当前只接受 `version === 1`，升 2 会让保存/打开直接失败
+ * （本任务边界不能改宿主）。因此字段按"可选、缺省 = 单位变换"扩展：
+ *
+ * - `links[i].transform`：`{ translate:[x,y,z](米), rotateZ(度), scale }`，
+ *   `scale > 0`；`links[i].unitScale`：文件单位 → 米，缺省 1（bio-ifc 已把
+ *   几何换算成米，所以通常保持 1）；
+ * - 项目坐标 = `T · Rz · S(scale × unitScale)` × 文件世界坐标；
+ * - 老文档没有这些字段，按单位变换加载，v1 仍能打开。
+ *
+ * **`view.linkTransforms` 镜像不是冗余**：宿主 v1 的 `readLinks()` 会按固定
+ * 字段重建链接记录，`links[i].transform` 这类未知字段在保存时被丢掉。`view`
+ * 是宿主原样透传的不透明 JSON（见 `project.ts` 的 `BimProjectDoc.view`），
+ * 所以客户端在保存时把同一份变换镜像进 `view.linkTransforms`；打开时优先
+ * 用 link 字段，缺失才回退镜像。没有这个镜像，"保存 → 新建 → 打开"会丢
+ * 对齐（M2 真机验收专门覆盖这条路径）。
  *
  * ## 版本容错
  *
@@ -43,6 +65,13 @@
 
 import { createBimProjectClient, createIfcClient } from './bim-api.js'
 import { createBimStore } from './bim-store.js'
+import {
+  IDENTITY_LINK_TRANSFORM,
+  cloneLinkTransform,
+  isIdentityLinkTransform,
+  linkTransformDocFields,
+  normalizeLinkTransform,
+} from './link-transform.js'
 import { visibleElementCount } from './logic.js'
 
 /** 项目文档的 kind 标识（写死在文件里，作为"这是 bim-project"的凭证）。 */
@@ -76,6 +105,12 @@ export function emptyProjectView() {
     isolatedElement: null,
     storeyFilters: {},
     camera: null,
+    /**
+     * 链接坐标对齐镜像（linkId → 完整变换）：宿主 v1 会丢弃
+     * `links[i].transform` 未知字段，这里借 `view` 的不透明透传能力保住
+     * 保存 → 打开的对齐（见文件头「坐标对齐」）。
+     */
+    linkTransforms: {},
   }
 }
 
@@ -193,6 +228,13 @@ function readLink(value, index, problems) {
       sha256 = value.sha256.toLowerCase()
     }
   }
+  // 坐标对齐：缺省 = 单位变换（老文档无字段）；给了就必须合法。
+  const parsedTransform = normalizeLinkTransform(value.transform, value.unitScale)
+  if (!parsedTransform.ok) {
+    for (const item of parsedTransform.problems) {
+      problem(problems, `${at}.${item.field}`, item.message)
+    }
+  }
   if (id === undefined || path === undefined || displayName === undefined) return null
   return {
     id,
@@ -202,6 +244,10 @@ function readLink(value, index, problems) {
     ...(size === undefined ? {} : { size }),
     ...(mtimeMs === undefined ? {} : { mtimeMs }),
     ...(sha256 === undefined ? {} : { sha256 }),
+    // 只有文档确实写了（或写了单位缩放）才带字段；单位变换不落盘。
+    ...(parsedTransform.ok && parsedTransform.present
+      ? { transform: parsedTransform.transform }
+      : {}),
   }
 }
 
@@ -308,7 +354,38 @@ function readView(raw, problems) {
     }
   }
 
-  return { hiddenElements, hiddenLinks, isolatedElement, storeyFilters, camera }
+  // 链接坐标对齐镜像：与 links[i].transform 同一套校验；畸形条目记问题，
+  // 合法条目在 normalizeProjectDoc 里回填到缺少 link 字段的链接上。
+  const linkTransforms = {}
+  if (raw.linkTransforms !== undefined) {
+    if (!isPlainObject(raw.linkTransforms)) {
+      problem(problems, 'view.linkTransforms', 'linkTransforms 必须是对象（linkId → 变换）。')
+    } else {
+      for (const [linkId, value] of Object.entries(raw.linkTransforms)) {
+        if (typeof linkId !== 'string' || linkId === '') {
+          problem(problems, 'view.linkTransforms', '链接 id 必须是非空字符串。')
+          continue
+        }
+        const parsed = normalizeLinkTransform(value)
+        if (!parsed.ok) {
+          for (const item of parsed.problems) {
+            problem(problems, `view.linkTransforms.${linkId}.${item.field}`, item.message)
+          }
+          continue
+        }
+        if (parsed.present) linkTransforms[linkId] = parsed.transform
+      }
+    }
+  }
+
+  return {
+    hiddenElements,
+    hiddenLinks,
+    isolatedElement,
+    storeyFilters,
+    camera,
+    linkTransforms,
+  }
 }
 
 /**
@@ -349,6 +426,13 @@ export function normalizeProjectDoc(value) {
     }
   }
   const view = readView(value.view, problems)
+  // 宿主保存时会丢弃 links[i].transform（未知字段），所以打开时允许从 view
+  // 镜像回填；link 字段优先（未来宿主若透传，镜像就不会被用到）。
+  for (const link of links) {
+    if (link.transform !== undefined) continue
+    const mirrored = view.linkTransforms[link.id]
+    if (mirrored !== undefined) link.transform = cloneLinkTransform(mirrored)
+  }
   if (problems.length > 0) return { ok: false, problems }
   return {
     ok: true,
@@ -474,6 +558,8 @@ export function createProjectStore(options = {}) {
       propertySets: session.propertySets,
       propertiesLoading: session.propertiesLoading,
       propertiesError: session.propertiesError,
+      /** 链接坐标对齐（完整变换；视口 provider 直接消费）。 */
+      transform: cloneLinkTransform(entry.transform),
     }
   }
 
@@ -596,9 +682,11 @@ export function createProjectStore(options = {}) {
    * 把一个宿主链接记录挂进项目并开始读树/几何。
    *
    * `storedView` 是项目文档里属于这条链接的视图状态（楼层过滤/隐藏/隔离），
-   * 树读完后立刻恢复；未知 id 静默忽略。
+   * 树读完后立刻恢复；未知 id 静默忽略。`storedTransform` 是项目文档里的
+   * 坐标对齐（缺省 = 单位变换），在首次 commit 前就写好，视口 provider 不会
+   * 先按单位变换画一帧再跳。
    */
-  async function attachRecord(record, storedView = null) {
+  async function attachRecord(record, storedView = null, storedTransform = null) {
     const linkId = record.id
     const existing = links.get(linkId)
     if (existing !== undefined) return existing
@@ -627,6 +715,9 @@ export function createProjectStore(options = {}) {
       store,
       unsubscribe: null,
       lastSelection: { ids: [], primary: null },
+      transform: storedTransform === null
+        ? cloneLinkTransform(IDENTITY_LINK_TRANSFORM)
+        : cloneLinkTransform(storedTransform),
     }
     links.set(linkId, entry)
     entry.unsubscribe = store.subscribe(() => onChildChange(linkId))
@@ -763,6 +854,7 @@ export function createProjectStore(options = {}) {
     const hiddenElements = []
     const hiddenLinks = []
     const storeyFilters = {}
+    const linkTransforms = {}
     let isolatedElement = null
     for (const [linkId, entry] of links) {
       if (entry.visible === false) hiddenLinks.push(linkId)
@@ -778,6 +870,10 @@ export function createProjectStore(options = {}) {
         }
       }
       if (session.isolatedId !== null) isolatedElement = { linkId, elementId: session.isolatedId }
+      // 镜像一份到 view：宿主 v1 会丢弃 links[i].transform（见文件头）。
+      if (!isIdentityLinkTransform(entry.transform)) {
+        linkTransforms[linkId] = cloneLinkTransform(entry.transform)
+      }
     }
     const camera = getCamera() ?? pendingCamera
     return {
@@ -786,6 +882,7 @@ export function createProjectStore(options = {}) {
       isolatedElement,
       storeyFilters,
       camera: camera ?? null,
+      linkTransforms,
     }
   }
 
@@ -803,6 +900,7 @@ export function createProjectStore(options = {}) {
         ...(entry.meta.size === undefined ? {} : { size: entry.meta.size }),
         ...(entry.meta.mtimeMs === undefined ? {} : { mtimeMs: entry.meta.mtimeMs }),
         ...(entry.meta.sha256 === undefined ? {} : { sha256: entry.meta.sha256 }),
+        ...linkTransformDocFields(entry.transform),
       })),
       view: collectView(),
     }
@@ -915,7 +1013,7 @@ export function createProjectStore(options = {}) {
         }
         try {
           const record = await resolveHostLink(hostLinks, pathForLink, docLink)
-          await attachRecord(record, viewForLink(doc.view, docLink.id))
+          await attachRecord(record, viewForLink(doc.view, docLink.id), docLink.transform ?? null)
         } catch (error) {
           notify(`打开链接「${docLink.displayName}」失败：${errorOf(error).message}`, 'error')
         }
@@ -1042,6 +1140,58 @@ export function createProjectStore(options = {}) {
     const entry = entryOf(linkId)
     if (entry === null) return
     setLinkVisible(linkId, entry.visible === false)
+  }
+
+  // ── 链接坐标对齐（M2） ───────────────────────────────────────
+  //
+  // 文档字段见文件头。变换只写项目状态并置脏，视口 provider 由快照里的
+  // `transform` 自行应用（不烘焙顶点）；保存时同时写 links[i].transform 与
+  // view.linkTransforms 镜像。
+
+  /**
+   * 设置一条链接的坐标对齐。
+   *
+   * @param {string} linkId
+   * @param {{translate:number[],rotateZ:number,scale:number,unitScale?:number}
+   *   | {transform:object, unitScale?:number}} value
+   * @returns {boolean} 参数非法/链接不存在返回 false（保留原变换）
+   */
+  function setLinkTransform(linkId, value) {
+    const entry = entryOf(linkId)
+    if (entry === null) return false
+    const raw = value !== null && typeof value === 'object' && value.transform !== undefined
+      ? value.transform
+      : value
+    const unitScale = value !== null && typeof value === 'object' ? value.unitScale : undefined
+    const parsed = normalizeLinkTransform(raw, unitScale)
+    if (!parsed.ok) {
+      notify(
+        `坐标对齐参数不合法：${parsed.problems.map((item) => item.message).join('；')}`,
+        'warn',
+      )
+      return false
+    }
+    entry.transform = parsed.transform
+    markDirty()
+    commit()
+    return true
+  }
+
+  /** 重置一条链接为项目坐标（单位变换），与「对齐」对话框的「重置」一致。 */
+  function resetLinkTransform(linkId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return false
+    if (isIdentityLinkTransform(entry.transform)) return true
+    entry.transform = cloneLinkTransform(IDENTITY_LINK_TRANSFORM)
+    markDirty()
+    commit()
+    return true
+  }
+
+  /** 一条链接的坐标对齐（完整变换的副本）；链接不存在返回 null。 */
+  function getLinkTransform(linkId) {
+    const entry = entryOf(linkId)
+    return entry === null ? null : cloneLinkTransform(entry.transform)
   }
 
   function showAll() {
@@ -1307,7 +1457,7 @@ export function createProjectStore(options = {}) {
       for (const docLink of value.links) {
         try {
           const record = await resolveHostLink(hostLinks, docLink.path, docLink)
-          await attachRecord(record, viewForLink(value.view, docLink.id))
+          await attachRecord(record, viewForLink(value.view, docLink.id), docLink.transform ?? null)
         } catch (error) {
           notify(`载入链接「${docLink.displayName}」失败：${errorOf(error).message}`, 'error')
         }
@@ -1326,7 +1476,15 @@ export function createProjectStore(options = {}) {
     setLinkVisible,
     toggleLinkVisible,
     linkVisible: (linkId) => entryOf(linkId)?.visible !== false,
-    getLinks: () => [...links.values()].map((entry) => ({ ...entry.meta, visible: entry.visible })),
+    // 坐标对齐（M2）
+    setLinkTransform,
+    resetLinkTransform,
+    getLinkTransform,
+    getLinks: () => [...links.values()].map((entry) => ({
+      ...entry.meta,
+      visible: entry.visible,
+      transform: cloneLinkTransform(entry.transform),
+    })),
     // 选择
     selectElement,
     selectElements,

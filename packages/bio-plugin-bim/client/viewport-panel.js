@@ -32,6 +32,7 @@ import {
   selectElementsInBox,
 } from './box-select.js'
 import { createEl, injectPanelStyles } from './dom.js'
+import { linkTransformKey } from './link-transform.js'
 import { elementLabel, formatElapsed, selectionKey, splitSelectionKey } from './logic.js'
 import { applyRhinoMouseControls } from './mouse-controls.js'
 import { createBimSceneProvider, BIM_SCENE_PROVIDER_ID } from './scene-provider.js'
@@ -146,6 +147,8 @@ export function createViewportPanel(store, api) {
       const providers = new Map()
       /** linkId → 上次入场景的几何身份（页前缀/索引），避免重复重建。 */
       const lastGeometry = new Map()
+      /** linkId → 上次应用的坐标对齐签名（避免每个状态 tick 重设 group）。 */
+      const lastTransforms = new Map()
       let picker = null
       let unsubscribe = () => {}
       let unregisterViewport = () => {}
@@ -197,6 +200,7 @@ export function createViewportPanel(store, api) {
         if (provider === undefined) return
         providers.delete(linkId)
         lastGeometry.delete(linkId)
+        lastTransforms.delete(linkId)
         try {
           host?.removeSceneProvider?.(provider.id)
           if (typeof host?.removePickProvider === 'function') host.removePickProvider(provider.id)
@@ -222,6 +226,14 @@ export function createViewportPanel(store, api) {
           let provider = providers.get(link.id)
           if (provider === undefined) provider = createProvider(link)
           provider.setVisible(link.visible !== false)
+
+          // 坐标对齐：只写 provider 的 group 变换，不重建几何、不烘焙顶点。
+          // 用稳定签名比较（项目 store 每次 commit 都新建 transform 对象）。
+          const transformKey = linkTransformKey(link.transform)
+          if (lastTransforms.get(link.id) !== transformKey) {
+            provider.setTransform(link.transform ?? null)
+            lastTransforms.set(link.id, transformKey)
+          }
 
           const pages = Array.isArray(link.pages) ? link.pages : []
           const isV2 = link.geometry?.format === 'BIFC2' && pages.length > 0
@@ -580,6 +592,11 @@ export function createViewportPanel(store, api) {
             chunks: Array.isArray(link.chunks) ? link.chunks.length : 0,
             geometryLoading: link.geometry?.loading === true,
             selected: Array.isArray(link.selectedIds) ? link.selectedIds.length : 0,
+            // 坐标对齐（M2）：验收脚本据此确认变换已进 provider。
+            transform: link.transform ?? null,
+            providerTransform: typeof providers.get(link.id)?.getTransform === 'function'
+              ? providers.get(link.id).getTransform()
+              : null,
           })),
           selectedBounds: box === null || box === undefined
             ? null

@@ -75,6 +75,7 @@ test('newProject / toDoc：只存链接与视图状态，不存 IFC 字节', () 
     isolatedElement: null,
     storeyFilters: {},
     camera: null,
+    linkTransforms: {},
   })
   assert.equal(JSON.stringify(empty).includes('positions'), false)
 })
@@ -120,6 +121,111 @@ test('normalizeProjectDoc：畸形文档给字段路径问题；合法文档逐�
   assert.equal(good.doc.links[0].sha256, 'a'.repeat(64))
   assert.deepEqual(good.doc.view.hiddenElements, [{ linkId: 'lnk-1', elementId: WALL_ID }])
   assert.deepEqual(good.doc.view.storeyFilters['lnk-1'].hiddenStoreys, [LEVEL1_ID])
+})
+
+test('坐标对齐：v1 可选字段解析/缺省/校验；老文档无字段按单位变换', () => {
+  const base = {
+    kind: 'bim-project',
+    version: 1,
+    name: '对齐项目',
+  }
+  // 老文档（M1 写的）没有对齐字段：照常打开，链接不带 transform。
+  const old = normalizeProjectDoc({
+    ...base,
+    links: [{ id: 'lnk-1', path: ARCH_PATH, displayName: '建筑', discipline: 'arch' }],
+    view: {},
+  })
+  assert.equal(old.ok, true)
+  assert.equal(old.doc.links[0].transform, undefined)
+  assert.deepEqual(old.doc.view.linkTransforms, {})
+
+  const good = normalizeProjectDoc({
+    ...base,
+    links: [{
+      id: 'lnk-2',
+      path: STRUCT_PATH,
+      displayName: '结构',
+      discipline: 'struct',
+      transform: { translate: [6, 0, 0], rotateZ: 30, scale: 2 },
+      unitScale: 0.001,
+    }],
+    view: {},
+  })
+  assert.equal(good.ok, true)
+  assert.deepEqual(good.doc.links[0].transform, {
+    translate: [6, 0, 0],
+    rotateZ: 30,
+    scale: 2,
+    unitScale: 0.001,
+  })
+
+  const bad = normalizeProjectDoc({
+    ...base,
+    links: [{
+      id: 'lnk-3',
+      path: '/tmp/坏.ifc',
+      displayName: '坏',
+      discipline: 'other',
+      transform: { translate: [0, 0], rotateZ: '30', scale: 0 },
+      unitScale: 0,
+    }],
+    view: {},
+  })
+  assert.equal(bad.ok, false)
+  for (const path of [
+    'links[0].transform.translate',
+    'links[0].transform.rotateZ',
+    'links[0].transform.scale',
+    'links[0].unitScale',
+  ]) {
+    assert.ok(bad.problems.some((item) => item.path === path), `应报告 ${path}`)
+  }
+
+  // 宿主 v1 保存后会丢 link 字段：view 镜像能回填；link 字段优先。
+  const mirrored = normalizeProjectDoc({
+    ...base,
+    links: [{ id: 'lnk-1', path: ARCH_PATH, displayName: '建筑', discipline: 'arch' }],
+    view: {
+      linkTransforms: {
+        'lnk-1': { translate: [-4, 0, 0], rotateZ: 15, scale: 1, unitScale: 1 },
+      },
+    },
+  })
+  assert.equal(mirrored.ok, true)
+  assert.deepEqual(mirrored.doc.links[0].transform, {
+    translate: [-4, 0, 0],
+    rotateZ: 15,
+    scale: 1,
+    unitScale: 1,
+  })
+
+  const linkWins = normalizeProjectDoc({
+    ...base,
+    links: [{
+      id: 'lnk-1',
+      path: ARCH_PATH,
+      displayName: '建筑',
+      discipline: 'arch',
+      transform: { translate: [1, 2, 3], rotateZ: 0, scale: 1 },
+    }],
+    view: {
+      linkTransforms: {
+        'lnk-1': { translate: [-4, 0, 0], rotateZ: 15, scale: 1, unitScale: 1 },
+      },
+    },
+  })
+  assert.equal(linkWins.ok, true)
+  assert.deepEqual(linkWins.doc.links[0].transform.translate, [1, 2, 3])
+
+  const badMirror = normalizeProjectDoc({
+    ...base,
+    links: [],
+    view: { linkTransforms: { 'lnk-9': { scale: -1 } } },
+  })
+  assert.equal(badMirror.ok, false)
+  assert.ok(
+    badMirror.problems.some((item) => item.path === 'view.linkTransforms.lnk-9.transform.scale'),
+  )
 })
 
 test('导入去重：同路径第二次导入返回 added=false，链接不重复', async () => {
@@ -212,6 +318,100 @@ test('保存/新建/打开：链接恢复 + 视图（楼层过滤/隐藏/隔离�
   assert.equal(arch.isolatedId, WALL_ID, '隔离恢复')
   const struct = store.getState().links.find((link) => link.id === 'lnk-2')
   assert.equal(struct.visible, false, '链接显隐恢复')
+  store.dispose()
+})
+
+test('坐标对齐：设置/重置置 dirty；保存→新建→打开经宿主丢掉 link 字段仍恢复', async () => {
+  const host = createFakeBimHostWithTwoLinks()
+  // 模拟宿主 v1 `readLinks()`：只保留已知字段，links[i].transform / unitScale
+  // 在保存时被丢掉（真实行为见 bio-plugin-ifc/src/project.ts）。view 原样透传。
+  const projectClient = {
+    async saveProject(path, doc) {
+      const stripped = {
+        ...doc,
+        links: doc.links.map(({ id, path: linkPath, displayName, discipline, size, mtimeMs, sha256 }) => ({
+          id,
+          path: linkPath,
+          displayName,
+          discipline,
+          ...(size === undefined ? {} : { size }),
+          ...(mtimeMs === undefined ? {} : { mtimeMs }),
+          ...(sha256 === undefined ? {} : { sha256 }),
+        })),
+      }
+      return host.projectClient.saveProject(path, stripped)
+    },
+    openProject: (path) => host.projectClient.openProject(path),
+    probeLinks: (links) => host.projectClient.probeLinks(links),
+  }
+  const notifications = []
+  const store = createProjectStore({
+    ifcClient: host.ifcClient,
+    projectClient,
+    notify: (message, kind) => notifications.push({ message, kind }),
+  })
+  await importTwo(store)
+
+  assert.deepEqual(store.getLinkTransform('lnk-2'), {
+    translate: [0, 0, 0],
+    rotateZ: 0,
+    scale: 1,
+    unitScale: 1,
+  })
+  assert.equal(
+    store.setLinkTransform('lnk-2', { translate: [6, 0, 0], rotateZ: 30, scale: 1 }),
+    true,
+  )
+  assert.equal(store.getState().dirty, true)
+  const snapshot = store.getState().links.find((link) => link.id === 'lnk-2')
+  assert.deepEqual(snapshot.transform, {
+    translate: [6, 0, 0],
+    rotateZ: 30,
+    scale: 1,
+    unitScale: 1,
+  })
+
+  const doc = store.toDoc()
+  assert.equal(doc.version, 1, '不升 version 2（宿主只接受 1）')
+  assert.deepEqual(doc.links[1].transform, { translate: [6, 0, 0], rotateZ: 30, scale: 1 })
+  assert.equal(doc.links[1].unitScale, undefined, '单位缩放为 1 时不写字段')
+  assert.deepEqual(doc.view.linkTransforms['lnk-2'], {
+    translate: [6, 0, 0],
+    rotateZ: 30,
+    scale: 1,
+    unitScale: 1,
+  })
+
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
+  const stored = JSON.parse(host.projectFiles.get(PROJECT_PATH))
+  assert.equal(stored.links[1].transform, undefined, '宿主规范化后 link 字段确实丢了')
+  assert.deepEqual(stored.view.linkTransforms['lnk-2'], {
+    translate: [6, 0, 0],
+    rotateZ: 30,
+    scale: 1,
+    unitScale: 1,
+  }, 'view 镜像保住了对齐')
+
+  store.newProject()
+  assert.equal(await store.openProject(PROJECT_PATH), true)
+  assert.deepEqual(store.getLinkTransform('lnk-2'), {
+    translate: [6, 0, 0],
+    rotateZ: 30,
+    scale: 1,
+    unitScale: 1,
+  })
+  assert.equal(store.getLinkTransform('lnk-1').rotateZ, 0, '其它链接保持单位变换')
+
+  // 非法参数不落状态；重置回到单位变换并置脏。
+  assert.equal(
+    store.setLinkTransform('lnk-2', { translate: [0, 0, 0], rotateZ: 0, scale: 0 }),
+    false,
+  )
+  assert.equal(store.getLinkTransform('lnk-2').scale, 1, '非法 scale 保留原变换')
+  assert.equal(store.resetLinkTransform('lnk-2'), true)
+  assert.equal(store.getState().dirty, true)
+  assert.deepEqual(store.toDoc().links[1].transform, undefined, '重置后不再写对齐字段')
   store.dispose()
 })
 

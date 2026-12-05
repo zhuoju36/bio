@@ -34,8 +34,11 @@
  * provider 或销毁视口时按倒序释放；provider 自己重建时用 `ownership.release()`
  * 释放旧页几何，避免显存只增不减。共享材质只登记一次，重建模型不重复创建。
  *
- * 几何坐标已经是世界坐标 + 米（bio-ifc 契约），所以 group 放在原点，不再乘
- * 任何矩阵；这也让"缩放到全部"直接取几何包围盒即可。
+ * 几何坐标已经是世界坐标 + 米（bio-ifc 契约），所以顶点不烘焙任何矩阵；
+ * 每链接的坐标对齐（M2）通过 `setTransform()` 写在 provider 的 three Group
+ * 上（position/quaternion/scale），保持原始几何，点击/框选/导出读到的仍是
+ * 文件世界坐标 + 组变换。所有 AABB（拾取粗筛、框选候选、缩放）都经
+ * `transformAabbByMatrix()` 变换 8 角后再用；不要用局部 AABB 直接投影。
  *
  * ## 多链接：一个链接一个 provider
  *
@@ -48,6 +51,11 @@
 import * as THREE from 'three'
 
 import { colorForType, elementIsVisible } from './logic.js'
+import {
+  composeLinkMatrix,
+  normalizeLinkTransform,
+  transformAabbByMatrix,
+} from './link-transform.js'
 import {
   buildMergedPage,
   buildVisibleFaceMap,
@@ -159,6 +167,17 @@ export function createBimSceneProvider(options = {}) {
   /** 链接级显隐（多链接树的"可见性开关"）；group.visible 的唯一写入点。 */
   let groupVisible = true
 
+  /**
+   * 链接坐标对齐矩阵（项目坐标 = T·Rz·S × 文件世界坐标）。
+   *
+   * 只作用在 `group` 上，**不烘焙顶点**：几何数组保持 bio-ifc 给的原始世界
+   * 坐标，导出/调试读到的还是文件坐标。矩阵是列主序 16 元数组，与
+   * `link-transform.js` 的纯函数共用同一布局。
+   */
+  const transformMatrix = new THREE.Matrix4()
+  /** 上次应用的矩阵签名（避免每个订阅 tick 都重设 group 变换）。 */
+  let transformKey = transformMatrix.elements.join(',')
+
   /** 当前选中的构件（已规范化、去重；顺序不影响高亮，只影响诊断输出）。 */
   let selectedIds = []
   let selectedSet = new Set()
@@ -184,6 +203,93 @@ export function createBimSceneProvider(options = {}) {
 
   function resetModel() {
     disposeModelResources()
+  }
+
+  // ── 坐标对齐（M2） ───────────────────────────────────────────
+
+  /**
+   * 把 `transformMatrix` 写到 group 上。
+   *
+   * 用 position / quaternion / scale 而不是 `group.matrix` + `matrixAutoUpdate
+   * = false`：宿主/three 的渲染循环本来就会按这三项更新矩阵，保持默认行为
+   * 最不容易出"只在设置那一刻正确、之后被别处覆盖"的问题。
+   * `updateMatrixWorld(true)` 是给拾取用的：Raycaster 不自动刷新矩阵，
+   * 设置变换后立刻点选必须读到新的世界矩阵。
+   */
+  function applyGroupTransform() {
+    if (group === null) return
+    const position = new THREE.Vector3()
+    const quaternion = new THREE.Quaternion()
+    const scale = new THREE.Vector3()
+    transformMatrix.decompose(position, quaternion, scale)
+    group.position.copy(position)
+    group.quaternion.copy(quaternion)
+    group.scale.copy(scale)
+    group.updateMatrixWorld(true)
+  }
+
+  /** 把一个变换入参归一成 three 矩阵；非法返回 null。 */
+  function resolveTransformMatrix(value) {
+    if (value === null || value === undefined) return new THREE.Matrix4()
+    if (value?.isMatrix4 === true && Array.isArray(value.elements)) {
+      return new THREE.Matrix4().fromArray(value.elements)
+    }
+    if (Array.isArray(value) && value.length === 16) {
+      return new THREE.Matrix4().fromArray(value)
+    }
+    if (typeof value === 'object') {
+      const parsed = normalizeLinkTransform(value, value.unitScale)
+      if (!parsed.ok) {
+        console.warn(
+          '[bio-plugin-bim] 链接坐标对齐参数非法，保持原变换',
+          parsed.problems.map((item) => item.message).join('；'),
+        )
+        return null
+      }
+      return new THREE.Matrix4().fromArray(composeLinkMatrix(parsed.transform))
+    }
+    return null
+  }
+
+  /**
+   * 设置链接坐标对齐：接受 `{translate,rotateZ,scale,unitScale}`、16 元
+   * 列主序数组或 `THREE.Matrix4`；`null` = 单位变换。
+   *
+   * @returns {boolean} 参数非法返回 false（保持原变换）
+   */
+  function setTransform(value) {
+    const next = resolveTransformMatrix(value)
+    if (next === null) return false
+    const key = next.elements.join(',')
+    if (key === transformKey) return true
+    transformMatrix.copy(next)
+    transformKey = key
+    applyGroupTransform()
+    requestRender?.()
+    return true
+  }
+
+  /**
+   * 局部 AABB → 世界 AABB（变换 8 角再取包络）。
+   *
+   * 返回 `{min:[x,y,z], max:[x,y,z]}`；非法输入返回 null（跳过这一块，
+   * 不让一条坏数据把框选/缩放整体打断）。
+   */
+  function worldBoxOf(min, max) {
+    return transformAabbByMatrix(transformMatrix.elements, min, max)
+  }
+
+  /** 把一个局部 chunk AABB 合并进世界 Box3。 */
+  function expandWorldBox(box, min, max) {
+    const world = worldBoxOf(min, max)
+    if (world === null) return
+    box.expandByPoint(new THREE.Vector3(world.min[0], world.min[1], world.min[2]))
+    box.expandByPoint(new THREE.Vector3(world.max[0], world.max[1], world.max[2]))
+  }
+
+  function expandChunkBox(box, chunkBox) {
+    if (chunkBox === null || chunkBox === undefined) return
+    expandWorldBox(box, chunkBox.min, chunkBox.max)
   }
 
   function ensureMaterial() {
@@ -265,6 +371,9 @@ export function createBimSceneProvider(options = {}) {
     // 模型重建后把当前选择重新涂上：否则"重新打开/切换服务端格式"会让
     // 已选构件悄悄恢复基础色，而 store 里仍是选中态。
     applyHighlight(selectedIds)
+    // 新 mesh 的 matrixWorld 还没算过：拾取内核不自动刷新矩阵，这里补一次，
+    // 保证"几何刚到就点选"命中的是世界坐标而不是局部原点。
+    group.updateMatrixWorld(true)
     requestRender?.()
   }
 
@@ -325,6 +434,8 @@ export function createBimSceneProvider(options = {}) {
 
     applyView(getView(), indexRef)
     applyHighlight(selectedIds)
+    // 本帧新建的页/网格还没算过 matrixWorld；拾取前必须是最新的组变换。
+    group.updateMatrixWorld(true)
     requestRender?.()
     if (pendingPages.length > 0) requestPump()
   }
@@ -514,10 +625,11 @@ export function createBimSceneProvider(options = {}) {
   }
 
   /**
-   * 一个构件的世界坐标包围盒（高亮与「缩放到选择」共用）。
+   * 一个构件的**世界坐标**包围盒（高亮与「缩放到选择」共用）。
    *
-   * 用建页时缓存的 chunk 包围盒：24k 构件量级下若每次都扫顶点，点一次
-   * 「缩放到选择」就是 O(百万顶点)；这里只做 O(chunk)。
+   * 用建页时缓存的局部 chunk 包围盒：24k 构件量级下若每次都扫顶点，点一次
+   * 「缩放到选择」就是 O(百万顶点)；这里只做 O(chunk)，逐个 chunk 8 角变换
+   * 后合并（不是把合并后的局部盒子整体旋转——那会把空隙也算进去）。
    */
   function elementBox(id) {
     const box = new THREE.Box3()
@@ -526,16 +638,12 @@ export function createBimSceneProvider(options = {}) {
       const ranges = record.merged.ranges
       for (let index = 0; index < ranges.length; index += 1) {
         if (ranges[index].elementId !== id) continue
-        const chunkBox = record.chunkBoxes[index]
-        if (chunkBox === null) continue
-        box.expandByPoint(new THREE.Vector3(chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]))
-        box.expandByPoint(new THREE.Vector3(chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]))
+        expandChunkBox(box, record.chunkBoxes[index])
       }
     }
     for (const record of chunkRecords) {
-      if (record.elementId !== id || record.box === null) continue
-      box.expandByPoint(new THREE.Vector3(record.box.min[0], record.box.min[1], record.box.min[2]))
-      box.expandByPoint(new THREE.Vector3(record.box.max[0], record.box.max[1], record.box.max[2]))
+      if (record.elementId !== id) continue
+      expandChunkBox(box, record.box)
     }
     return box
   }
@@ -672,15 +780,17 @@ export function createBimSceneProvider(options = {}) {
   }
 
   /**
-   * 框选候选：当前**可见** chunk 各一个世界 AABB。
+   * 框选候选：当前**可见** chunk 各一个**世界** AABB。
    *
    * 刻意**不按构件合并**：框选纯逻辑会按 elementId 聚合全部 chunk（窗口 =
    * 所有 chunk 在内、交叉 = 任意 chunk 相交）。合并成一个大 AABB 会让两个
    * chunk 之间的空隙也变成"命中"，交叉框选出现假阳性；逐 chunk 只是多几次
    * 8 角投影（chunk 总数与几何规模同阶），换来更贴近真实几何的判定。
    *
-   * 只做 O(chunk) 的 AABB 读取，不扫三角形；隐藏/隔离/楼层过滤在这里先
-   * 过一遍（与 `isElementVisibleById` 同口径），视口面板不再重复判断。
+   * 链接坐标对齐后，局部 chunk AABB 必须**变换 8 角再取世界 AABB**：直接把
+   * 局部 min/max 投影会让平移/旋转过的链接框选区域落在原位（M2 的核心
+   * 回归点）。只做 O(chunk) 的包围盒变换，不扫三角形；隐藏/隔离/楼层过滤
+   * 在这里先过一遍（与 `isElementVisibleById` 同口径），视口面板不再重复判断。
    */
   function boxCandidates() {
     if (group === null || disposed || !groupVisible) return []
@@ -689,11 +799,9 @@ export function createBimSceneProvider(options = {}) {
     const include = (elementId, chunkBox, storeyId) => {
       if (chunkBox === null || chunkBox === undefined) return
       if (!isElementVisibleById(elementId, view, indexRef, storeyId)) return
-      candidates.push({
-        elementId,
-        min: [chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]],
-        max: [chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]],
-      })
+      const world = worldBoxOf(chunkBox.min, chunkBox.max)
+      if (world === null) return
+      candidates.push({ elementId, min: world.min, max: world.max })
     }
     for (const record of pageRecords) {
       // 整页隐藏时逐构件可见性只会更严；先跳过省一次 24k 循环。
@@ -744,9 +852,9 @@ export function createBimSceneProvider(options = {}) {
    * 是页；页 AABB 已经能把"射线根本没穿过的页"整页剔掉（242 万三角形 /
    * 63 页点选从全量求交降到只测 1~3 页）。页内再细分需要重建索引，超出本任务。
    *
-   * 几何坐标已是世界坐标（group 在原点、无变换，见文件头），所以直接用
-   * `geometry.boundingBox`；隐藏页不返回（与 `pickables` / `resolve` 同口径）。
-   * 页部分构件隐藏时 mesh 仍可见，AABB 仍是整页——保守但正确（多测不会错选）。
+   * 几何顶点是文件世界坐标，链接对齐矩阵在 group 上；所以这里把局部页
+   * `geometry.boundingBox` 的 8 角变换后返回，射线（世界坐标）才能命中平移/
+   * 旋转后的页。隐藏页不返回（与 `pickables` / `resolve` 同口径）。
    */
   function bounds() {
     const list = []
@@ -755,21 +863,17 @@ export function createBimSceneProvider(options = {}) {
       if (record.mesh.visible === false) continue
       const box = record.geometry.boundingBox
       if (box === null || box === undefined) continue
-      list.push({
-        object: record.mesh,
-        min: [box.min.x, box.min.y, box.min.z],
-        max: [box.max.x, box.max.y, box.max.z],
-      })
+      const world = worldBoxOf([box.min.x, box.min.y, box.min.z], [box.max.x, box.max.y, box.max.z])
+      if (world === null) continue
+      list.push({ object: record.mesh, min: world.min, max: world.max })
     }
     for (const record of chunkRecords) {
       if (record.mesh.visible === false) continue
       const box = record.geometry.boundingBox
       if (box === null || box === undefined) continue
-      list.push({
-        object: record.mesh,
-        min: [box.min.x, box.min.y, box.min.z],
-        max: [box.max.x, box.max.y, box.max.z],
-      })
+      const world = worldBoxOf([box.min.x, box.min.y, box.min.z], [box.max.x, box.max.y, box.max.z])
+      if (world === null) continue
+      list.push({ object: record.mesh, min: world.min, max: world.max })
     }
     return list
   }
@@ -822,14 +926,12 @@ export function createBimSceneProvider(options = {}) {
         const chunkBox = record.chunkBoxes[index]
         if (chunkBox === null) continue
         if (!isElementVisibleById(ranges[index].elementId, view, indexRef, ranges[index].storeyId)) continue
-        box.expandByPoint(new THREE.Vector3(chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]))
-        box.expandByPoint(new THREE.Vector3(chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]))
+        expandChunkBox(box, chunkBox)
       }
     }
     for (const record of chunkRecords) {
-      if (!record.mesh.visible || record.box === null) continue
-      box.expandByPoint(new THREE.Vector3(record.box.min[0], record.box.min[1], record.box.min[2]))
-      box.expandByPoint(new THREE.Vector3(record.box.max[0], record.box.max[1], record.box.max[2]))
+      if (!record.mesh.visible) continue
+      expandChunkBox(box, record.box)
     }
     return box.isEmpty() ? null : box
   }
@@ -860,6 +962,9 @@ export function createBimSceneProvider(options = {}) {
     group = new THREE.Group()
     group.name = 'BIM 模型'
     group.visible = groupVisible
+    // 变换可能在 build 之前就通过 setTransform 设好（视口先创建 provider、
+    // 再喂几何）；这里补应用一次，避免第一帧按单位变换画在原位。
+    applyGroupTransform()
     scene.add(group)
   }
 
@@ -880,6 +985,8 @@ export function createBimSceneProvider(options = {}) {
     requestRender = null
     indexRef = null
     material = null
+    transformMatrix.identity()
+    transformKey = transformMatrix.elements.join(',')
   }
 
   return {
@@ -893,6 +1000,9 @@ export function createBimSceneProvider(options = {}) {
     applyView,
     applyHighlight,
     setVisible,
+    // 链接坐标对齐（M2）：作用在 group 上，不烘焙顶点
+    setTransform,
+    getTransform: () => [...transformMatrix.elements],
     // PickProvider（与 scene provider 同 id，宿主分开登记）
     pickables,
     resolve,

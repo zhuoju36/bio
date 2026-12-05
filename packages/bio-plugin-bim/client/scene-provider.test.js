@@ -146,6 +146,108 @@ test('PickProvider.bounds：页级世界 AABB，隐藏页不返回', () => {
   assert.deepEqual(provider.bounds(), [], '整页隐藏后不参与粗筛')
 })
 
+test('M2 坐标对齐：setTransform 作用在 group；框选/拾取粗筛/缩放包围盒都取世界坐标', () => {
+  const { provider, modelGroup, modelMeshes } = createProvider()
+  provider.setPages([samplePage()], sampleIndex())
+  const [mesh] = modelMeshes()
+
+  assert.equal(
+    provider.setTransform({ translate: [6, 0, 0], rotateZ: 0, scale: 1, unitScale: 1 }),
+    true,
+  )
+  const group = modelGroup()
+  assert.deepEqual(group.position.toArray(), [6, 0, 0])
+  assert.deepEqual(group.scale.toArray(), [1, 1, 1])
+  // 顶点不烘焙：几何数组仍是文件世界坐标（x 从 0 开始）。
+  assert.equal(mesh.geometry.getAttribute('position').array[0], 0)
+  // group 的世界矩阵已刷新（拾取前不需要等下一次渲染）。
+  const world = new THREE.Vector3()
+  mesh.getWorldPosition(world)
+  assert.deepEqual(world.toArray(), [6, 0, 0])
+
+  const candidates = provider.boxCandidates()
+  const wall = candidates.find((candidate) => candidate.elementId === '40')
+  const column = candidates.find((candidate) => candidate.elementId === '41')
+  assert.deepEqual(wall.min, [6, 0, 0])
+  assert.deepEqual(wall.max, [7, 1, 0], 'chunk 40 的局部 AABB 经平移后取世界 AABB')
+  assert.deepEqual(column.min, [8, 0, 0])
+  assert.deepEqual(column.max, [9, 1, 0])
+
+  const [bound] = provider.bounds()
+  assert.deepEqual(bound.min, [6, 0, 0], '页级拾取 AABB 也必须是世界坐标')
+  assert.deepEqual(bound.max, [9, 1, 0])
+  assert.deepEqual(provider.visibleBounds().min.toArray(), [6, 0, 0])
+  assert.deepEqual(provider.visibleBounds().max.toArray(), [9, 1, 0])
+  assert.deepEqual(provider.elementBounds('41').min.toArray(), [8, 0, 0])
+  assert.deepEqual(provider.elementBounds('41').max.toArray(), [9, 1, 0])
+
+  // 矩阵入参走同一套世界包围盒；非法变换保持原样。
+  assert.equal(provider.setTransform(new THREE.Matrix4().makeTranslation(2, 0, 0)), true)
+  assert.deepEqual(group.position.toArray(), [2, 0, 0])
+  assert.equal(provider.setTransform({ scale: 0 }), false)
+  assert.deepEqual(group.position.toArray(), [2, 0, 0], '非法缩放不改变已有对齐')
+
+  // null = 单位变换，回到局部坐标。
+  assert.equal(provider.setTransform(null), true)
+  assert.deepEqual(group.position.toArray(), [0, 0, 0])
+  assert.deepEqual(provider.boxCandidates()[0].min, [0, 0, 0])
+})
+
+test('M2 坐标对齐：绕 Z 旋转后 AABB 按 8 角变换取包络（不是直接变换 min/max）', () => {
+  const { provider } = createProvider()
+  provider.setPages([samplePage()], sampleIndex())
+  provider.setTransform({ translate: [0, 0, 0], rotateZ: 90, scale: 1 })
+  const round = (numbers) => numbers.map((value) => Math.round(value * 1e6) / 1e6)
+  const candidates = provider.boxCandidates()
+  const wall = candidates.find((candidate) => candidate.elementId === '40')
+  const column = candidates.find((candidate) => candidate.elementId === '41')
+  // 局部 (x,y) → 世界 (-y,x)：墙 [0,0]-[1,1] → [-1,0]-[0,1]。
+  assert.deepEqual(round(wall.min), [-1, 0, 0])
+  assert.deepEqual(round(wall.max), [0, 1, 0])
+  assert.deepEqual(round(column.min), [-1, 2, 0])
+  assert.deepEqual(round(column.max), [0, 3, 0])
+  const [bound] = provider.bounds()
+  assert.deepEqual(round(bound.min), [-1, 0, 0])
+  assert.deepEqual(round(bound.max), [0, 3, 0])
+  assert.deepEqual(round(provider.elementBounds('41').min.toArray()), [-1, 2, 0])
+})
+
+test('M2 坐标对齐：Raycaster 用世界矩阵命中平移后的构件（不要求 picker 改局部坐标）', () => {
+  const { provider, modelMeshes } = createProvider()
+  provider.setPages([samplePage()], sampleIndex())
+  provider.setTransform({ translate: [6, 0, 0], rotateZ: 0, scale: 1 })
+  const [mesh] = modelMeshes()
+
+  // 世界射线：从 +z 打向平移后的墙（局部 x 0.25 → 世界 6.25）。
+  const ray = new THREE.Raycaster(
+    new THREE.Vector3(6.25, 0.25, 5),
+    new THREE.Vector3(0, 0, -1),
+  )
+  const hits = ray.intersectObject(mesh, false)
+  assert.equal(hits.length, 1, 'group 的 matrixWorld 必须参与 raycast')
+  const hit = hits[0]
+  assert.deepEqual(hit.point.toArray(), [6.25, 0.25, 0], '命中点是世界坐标')
+  assert.deepEqual(
+    provider.resolve({ object: hit.object, faceIndex: hit.faceIndex }),
+    { kind: 'element', id: '40' },
+    '命中的仍是构件 id（元素身份不受变换影响）',
+  )
+  // 拾取内核会先用 provider.bounds() 做射线 × AABB 粗筛：世界 AABB 必须命中。
+  const [bound] = provider.bounds()
+  const box = new THREE.Box3(
+    new THREE.Vector3(...bound.min),
+    new THREE.Vector3(...bound.max),
+  )
+  assert.notEqual(ray.ray.intersectBox(box, new THREE.Vector3()), null)
+
+  // 原位置的射线不该再命中：证明变换真的进入世界矩阵，而不是只改 AABB。
+  const miss = new THREE.Raycaster(
+    new THREE.Vector3(0.25, 0.25, 5),
+    new THREE.Vector3(0, 0, -1),
+  )
+  assert.equal(miss.intersectObject(mesh, false).length, 0)
+})
+
 test('v2：楼层过滤只改 index，不重建 mesh；面号映射同步收缩', () => {
   const view = {}
   const { provider, modelMeshes } = createProvider({ getView: () => view })
