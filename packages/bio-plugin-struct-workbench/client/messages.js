@@ -1191,6 +1191,9 @@ export const workbenchMessages = {
     'workbench.properties.section-parts': '截面组成',
     'workbench.properties.section-properties': '截面特性',
     'workbench.properties.section-stiffness': '截面刚度',
+    'workbench.properties.section-mass': '质量线密度',
+    'workbench.properties.section-reference-material': '参考材料',
+    'workbench.properties.section-composite-parameters': '组合参数',
     'workbench.properties.grade': '牌号',
     'workbench.properties.design-strength': '设计强度 {key}',
 
@@ -4078,6 +4081,9 @@ export const workbenchMessages = {
     'workbench.properties.section-parts': 'Parts', // needs-review
     'workbench.properties.section-properties': 'Section properties', // needs-review
     'workbench.properties.section-stiffness': 'Section stiffness', // needs-review
+    'workbench.properties.section-mass': 'Mass per length', // needs-review
+    'workbench.properties.section-reference-material': 'Reference material', // needs-review
+    'workbench.properties.section-composite-parameters': 'Composite parameters', // needs-review
     'workbench.properties.grade': 'Grade', // needs-review
     'workbench.properties.design-strength': 'Design strength {key}', // needs-review
 

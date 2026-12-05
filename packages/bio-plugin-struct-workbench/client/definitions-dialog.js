@@ -46,6 +46,7 @@ import {
   DESIGN_FIELDS,
   FRAME_TEMPLATES,
   MATERIAL_KIND_OPTIONS,
+  PART_ROLE_LABELS,
   PART_SHAPE_LABELS,
   SURFACE_TEMPLATES,
   blankMaterialDraft,
@@ -56,6 +57,7 @@ import {
   designFieldKeysOfKind,
   draftWithTemplate,
   formatSectionValue,
+  framePreviewPartsOfDraft,
   libraryChoices,
   materialDraftOf,
   materialsForRole,
@@ -175,6 +177,12 @@ const DEFINITIONS_LAYOUT_STYLES = `
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+}
+/* 钢筋层数：数字框与「－ / ＋」放同一行，不让按钮被挤到下一行。 */
+.defs-rebar-layers {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
 }
 `
 
@@ -1044,69 +1052,6 @@ async function prepareSectionShapes(input) {
   return null
 }
 
-/** 一条 part 草稿 → 预览用的 v8 part（字段转数字；非法返回 undefined）。 */
-function previewPartOf(draftPart, materials) {
-  const fields = {}
-  for (const field of partFieldsOfShape(draftPart?.shape)) {
-    const raw = typeof draftPart?.fields?.[field.key] === 'string' ? draftPart.fields[field.key] : ''
-    if (raw.trim() === '') return undefined
-    const value = parseNumberText(raw)
-    if (!Number.isFinite(value) || value <= 0) return undefined
-    fields[field.key] = value
-  }
-  const material = materials.find((item) => item.id === draftPart?.materialId)
-  const role =
-    draftPart?.role ??
-    (material === undefined
-      ? 'other'
-      : material.kind === 'concrete'
-        ? 'concrete'
-        : material.kind === 'steel'
-          ? 'steel'
-          : material.kind === 'rebar'
-            ? 'rebar'
-            : 'other')
-  const base = { id: draftPart?.partId ?? 'part-1', role, materialId: draftPart?.materialId ?? '', shape: draftPart?.shape }
-  if (draftPart?.shape === 'rebar-layer') {
-    return {
-      ...base,
-      shape: 'rebar-layer',
-      barDiameter: fields.barDiameter,
-      barCount: Math.round(fields.barCount),
-      positions: rebarPreviewPositions(Math.round(fields.barCount)),
-    }
-  }
-  return { ...base, ...fields }
-}
-
-/** 预览用的钢筋位置（与 templates 的自动布置同一口径；只影响画图）。 */
-function rebarPreviewPositions(barCount) {
-  const halfWidth = 0.16
-  const halfHeight = 0.26
-  const perimeter = 4 * (halfWidth + halfHeight)
-  const positions = []
-  for (let index = 0; index < barCount; index += 1) {
-    let distance = (perimeter * index) / barCount
-    if (distance < 2 * halfWidth) {
-      positions.push([-halfWidth + distance, -halfHeight])
-      continue
-    }
-    distance -= 2 * halfWidth
-    if (distance < 2 * halfHeight) {
-      positions.push([halfWidth, -halfHeight + distance])
-      continue
-    }
-    distance -= 2 * halfHeight
-    if (distance < 2 * halfWidth) {
-      positions.push([halfWidth - distance, halfHeight])
-      continue
-    }
-    distance -= 2 * halfWidth
-    positions.push([-halfWidth, halfHeight - distance])
-  }
-  return positions
-}
-
 /** 草稿的 part 数组（面截面按厚度合成一个 part）。 */
 function draftPartsForPreview(draft) {
   if (draft?.category === 'surface') {
@@ -1120,14 +1065,9 @@ function draftPartsForPreview(draft) {
         : { id: 'part-1', role: 'other', materialId, shape: 'rect', width: thickness, height: thickness },
     ]
   }
-  if (!Array.isArray(draft?.parts)) return undefined
-  const parts = []
-  for (const part of draft.parts) {
-    const preview = previewPartOf(part, draft.__materials ?? [])
-    if (preview === undefined) return undefined
-    parts.push(preview)
-  }
-  return parts
+  // 框架：与校验共用同一套字段 / 钢筋布置公式（`framePreviewPartsOfDraft`），
+  // 只是不要求材料先选好——轮廓与尺寸不依赖材料。
+  return framePreviewPartsOfDraft(draft, draft?.__materials ?? [])
 }
 
 /**
@@ -1296,6 +1236,58 @@ export function openSectionDialog(api, options = {}) {
     row: true,
     labelWidth: SECTION_LABEL_WIDTH,
   })
+
+  // 组合元数据：type / referenceMaterialId / code / confinement / slip。
+  // 本阶段**只保存**，不做规范规则校验；全部可留空（参考材料留空 = 用混凝土）。
+  const compositeTypeText = kit.element('span', 'defs-composite-type', '')
+  const compositeReference = kit.select({
+    className: 'defs-composite-reference',
+    width: SECTION_SHAPE_WIDTH,
+  })
+  const compositeCode = kit.text({ className: 'defs-composite-code', width: 220 })
+  const compositeConfinement = kit.text({ className: 'defs-composite-confinement', width: 200 })
+  const compositeSlip = kit.text({ className: 'defs-composite-slip', width: 200 })
+  const compositeError = kit.note('defs-composite-error', '', 'error')
+  const compositeCard = kit.card({ title: '组合元数据', className: 'defs-group defs-composite-card' })
+  compositeCard.body.append(
+    kit.field({
+      label: '组合类型',
+      control: { element: compositeTypeText },
+      row: true,
+      labelWidth: SECTION_LABEL_WIDTH,
+      help: '类型由模板决定：SRC 型钢混凝土 / CFST 圆管或方管混凝土。本阶段不做规范验算。',
+    }).element,
+    kit.field({
+      label: '参考材料',
+      control: compositeReference,
+      row: true,
+      labelWidth: SECTION_LABEL_WIDTH,
+      help: '换算截面以它的 E 为基准；留空 = 用混凝土 part 的材料。',
+    }).element,
+    kit.field({
+      label: '规范 code',
+      control: compositeCode,
+      row: true,
+      labelWidth: SECTION_LABEL_WIDTH,
+      help: '仅作为标注保存（如 GB 50936 / JGJ 138），本阶段不据此做任何规则校验；可留空。',
+    }).element,
+    kit.field({
+      label: '约束 confinement',
+      control: compositeConfinement,
+      row: true,
+      labelWidth: SECTION_LABEL_WIDTH,
+      help: '只保存文本（如 圆钢管约束 / 方钢管约束）；留空允许，本阶段不做规范判定。',
+    }).element,
+    kit.field({
+      label: '滑移 slip',
+      control: compositeSlip,
+      row: true,
+      labelWidth: SECTION_LABEL_WIDTH,
+      help: '只保存文本（如 完全组合 / 滑移）；留空允许，本阶段不做规范判定。',
+    }).element,
+    compositeError,
+  )
+
   const partsCard = kit.card({ title: 'parts（几何 + 材料）', className: 'defs-group defs-params-card' })
   // 尺寸按米输入、预览里的标注按毫米：口径必须写清楚。
   partsCard.body.append(
@@ -1315,6 +1307,7 @@ export function openSectionDialog(api, options = {}) {
     templateField.element,
     solidMode ? null : materialNote,
     partsCard.element,
+    compositeCard.element,
     surfaceMode ? surfaceThicknessField.element : null,
     importButton.element,
     importArea,
@@ -1343,6 +1336,27 @@ export function openSectionDialog(api, options = {}) {
     dirty = true
     refresh()
   })
+  /** 组合元数据：留空就写空串（保存时校验会省略空字段）。 */
+  function setCompositeValue(key, value) {
+    draft.composite = {
+      referenceMaterialId:
+        typeof draft.composite?.referenceMaterialId === 'string' ? draft.composite.referenceMaterialId : '',
+      code: typeof draft.composite?.code === 'string' ? draft.composite.code : '',
+      confinement: typeof draft.composite?.confinement === 'string' ? draft.composite.confinement : '',
+      slip: typeof draft.composite?.slip === 'string' ? draft.composite.slip : '',
+      [key]: value,
+    }
+    dirty = true
+    refresh()
+  }
+  compositeReference.element.addEventListener('change', () =>
+    setCompositeValue('referenceMaterialId', compositeReference.value),
+  )
+  compositeCode.native.addEventListener('input', () => setCompositeValue('code', compositeCode.value))
+  compositeConfinement.native.addEventListener('input', () =>
+    setCompositeValue('confinement', compositeConfinement.value),
+  )
+  compositeSlip.native.addEventListener('input', () => setCompositeValue('slip', compositeSlip.value))
   surfaceThicknessInput.native.addEventListener('input', () => {
     draft.thickness = surfaceThicknessInput.value
     dirty = true
@@ -1398,16 +1412,39 @@ export function openSectionDialog(api, options = {}) {
       ['template', templateSelect],
       ['thickness', surfaceThicknessInput],
       ['materialId', partControls[0]?.select],
+      ['composite.referenceMaterialId', compositeReference],
+      ['composite.code', compositeCode],
+      ['composite.confinement', compositeConfinement],
+      ['composite.slip', compositeSlip],
     ])
     for (const [index, control] of partControls.entries()) {
       elements.set(`parts.${String(index)}.materialId`, control.select)
       for (const [key, input] of control.fields) {
         elements.set(`parts.${String(index)}.${key}`, input)
       }
+      if (control.offset !== undefined) elements.set(`parts.${String(index)}.offset`, control.offset)
+      if (control.rebarTotal !== undefined) {
+        control.rebarTotal.textContent = rebarTotalText(draft.parts[index] ?? {})
+      }
     }
     paintFieldErrors(elements, validation.errors)
     partsError.textContent =
       validation.errors.find((error) => String(error.field).startsWith('parts'))?.message ?? ''
+
+    const template = templateOf(draft.template, 'frame')
+    const compositeMode = !solidMode && !surfaceMode && template?.kind === 'composite'
+    setFormSectionVisible(compositeCard.element, compositeMode)
+    if (compositeMode) {
+      compositeTypeText.textContent = `${String(template.compositeType ?? '')}（${String(template.label ?? '')}）`
+    }
+    compositeError.textContent = compositeMode
+      ? (validation.errors.find((error) => String(error.field).startsWith('section-composite'))?.message ?? '')
+      : ''
+    compositeReference.setDisabled(saving)
+    compositeCode.setDisabled(saving)
+    compositeConfinement.setDisabled(saving)
+    compositeSlip.setDisabled(saving)
+
     setSubmitEnabled(frame, !saving && validation.errors.length === 0)
     frame.setApplyLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
@@ -1419,6 +1456,15 @@ export function openSectionDialog(api, options = {}) {
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     renderPreview(validation.preview)
     updateUsage()
+  }
+
+  /** 钢筋层总根数提示（层数 × 每层根数）；refresh 里跟着输入实时更新。 */
+  function rebarTotalText(draftPart) {
+    const layers = Math.round(parseNumberText(draftPart?.fields?.layers ?? ''))
+    const bars = Math.round(parseNumberText(draftPart?.fields?.barCount ?? ''))
+    return Number.isFinite(layers) && layers > 0 && Number.isFinite(bars) && bars > 0
+      ? `共 ${String(layers * bars)} 根（${String(layers)} 层 × 每层 ${String(bars)} 根），positions 自动生成。`
+      : '填写层数 / 每层根数 / 直径 / 保护层后自动生成钢筋位置。'
   }
 
   function renderParts() {
@@ -1481,7 +1527,7 @@ export function openSectionDialog(api, options = {}) {
       const allowed = role === null ? materialsOfSnapshot() : materialsForRole(materialsOfSnapshot(), role)
       const card = kit.card({
         title: `part-${String(index + 1)} · ${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape}${
-          role === null ? '' : ` · ${role}`
+          role === null ? '' : ` · ${PART_ROLE_LABELS[role] ?? role}`
         }`,
         className: 'defs-group defs-part-card',
       })
@@ -1509,7 +1555,7 @@ export function openSectionDialog(api, options = {}) {
           help:
             role === null
               ? '角色按材料种类自动判断（混凝土 / 钢 / 钢筋 / 其它）。'
-              : `这个 part 的 role = ${role}，只列出兼容的材料。`,
+              : `这个 part 的 role = ${role}（${PART_ROLE_LABELS[role] ?? role}），只列出兼容的材料。`,
         }).element,
       ]
       for (const field of partFieldsOfShape(descriptor.shape)) {
@@ -1528,17 +1574,118 @@ export function openSectionDialog(api, options = {}) {
           refresh()
         })
         fields.set(field.key, input)
+        // 钢筋层数：输入框 + 「－ / ＋」放在同一个 flex 行里（否则按钮会被
+        // 表单的行式布局挤到下一行）。
+        let control = input
+        if (descriptor.shape === 'rebar-layer' && field.key === 'layers') {
+          const layerRow = kit.element('div', 'defs-rebar-layers')
+          // 加 / 删层：至少上下两层（min 2）。改的是草稿字段，保存时总根数与
+          // positions 一起重算，不直接改 v8 文档。
+          const stepLayers = (delta) => {
+            const current = Math.round(parseNumberText(input.value))
+            const base = Number.isFinite(current) && current > 0 ? current : 2
+            const next = Math.max(2, base + delta)
+            input.setValue(String(next))
+            draft.parts[index] = {
+              ...draft.parts[index],
+              fields: { ...(draft.parts[index].fields ?? {}), layers: String(next) },
+            }
+            dirty = true
+            refresh()
+          }
+          const minusButton = kit.button({
+            label: '－',
+            className: 'defs-rebar-layers-minus',
+            size: 'sm',
+            variant: 'secondary',
+            onClick: () => stepLayers(-1),
+          })
+          const plusButton = kit.button({
+            label: '＋',
+            className: 'defs-rebar-layers-plus',
+            size: 'sm',
+            variant: 'secondary',
+            onClick: () => stepLayers(1),
+          })
+          layerRow.append(input.element, minusButton.element, plusButton.element)
+          control = { element: layerRow }
+        }
+        const fieldHandle = kit.field({
+          label: field.label,
+          control,
+          // 层数 / 每层根数是计数，不挂长度单位；几何字段才用 m。
+          unit:
+            descriptor.shape === 'rebar-layer' &&
+            (field.key === 'layers' || field.key === 'barCount')
+              ? undefined
+              : 'm',
+          row: true,
+          labelWidth: SECTION_LABEL_WIDTH,
+          help:
+            descriptor.shape === 'rebar-layer'
+              ? field.key === 'cover'
+                ? '保护层从混凝土边缘量到最外排钢筋表面；层数 × 每层根数沿内缩矩形网格自动布置。'
+                : field.key === 'layers'
+                  ? '层数 ≥ 2（上下排钢筋）；「－ / ＋」即删 / 加一层，positions 自动重算。'
+                  : field.key === 'barCount'
+                    ? '每层根数；层数 × 每层根数 = 总根数（positions.length = barCount）。'
+                    : '纵筋直径；截面面积与惯性矩按每根钢筋的圆截面累加。'
+              : undefined,
+        })
+        nodes.push(fieldHandle.element)
+      }
+      let rebarTotal
+      if (descriptor.shape === 'rebar-layer') {
+        rebarTotal = kit.note('defs-rebar-total', rebarTotalText(draftPart), 'muted')
+        nodes.push(rebarTotal)
+      }
+      let offsetControl
+      if (descriptor.offset === true || draftPart.offset !== undefined) {
+        const offset = draftPart.offset ?? { y: '0', z: '0' }
+        const offsetY = kit.number({
+          className: `defs-part-field defs-part-${String(index)}-offset-y`,
+          value: offset.y ?? '0',
+          width: SECTION_NUMBER_WIDTH,
+        })
+        const offsetZ = kit.number({
+          className: `defs-part-field defs-part-${String(index)}-offset-z`,
+          value: offset.z ?? '0',
+          width: SECTION_NUMBER_WIDTH,
+        })
+        offsetY.native.step = 'any'
+        offsetZ.native.step = 'any'
+        const updateOffset = (key, value) => {
+          draft.parts[index] = {
+            ...draft.parts[index],
+            offset: { ...(draft.parts[index].offset ?? { y: '0', z: '0' }), [key]: value },
+          }
+          dirty = true
+          refresh()
+        }
+        offsetY.native.addEventListener('input', () => updateOffset('y', offsetY.value))
+        offsetZ.native.addEventListener('input', () => updateOffset('z', offsetZ.value))
+        offsetControl = {
+          setInvalid(invalid) {
+            offsetY.setInvalid(invalid)
+            offsetZ.setInvalid(invalid)
+          },
+        }
         nodes.push(
           kit.field({
-            label: field.label,
-            control: input,
+            label: '偏置 y',
+            control: offsetY,
             unit: 'm',
             row: true,
             labelWidth: SECTION_LABEL_WIDTH,
-            help:
-              descriptor.shape === 'rebar-layer'
-                ? '钢筋层的位置由模板按根数沿保护层内缩的矩形周长自动布置；P1 不做逐根坐标编辑。'
-                : undefined,
+            help: '型钢形心相对混凝土形心的横向偏置（m，可正可负）；0 = 形心重合。',
+          }).element,
+          kit.field({
+            label: '偏置 z',
+            control: offsetZ,
+            unit: 'm',
+            row: true,
+            labelWidth: SECTION_LABEL_WIDTH,
+            help: '型钢形心相对混凝土形心的竖向偏置（m，可正可负）；0 = 形心重合。',
           }).element,
         )
       }
@@ -1553,7 +1700,7 @@ export function openSectionDialog(api, options = {}) {
       }
       card.body.append(...nodes)
       partsHost.append(card.element)
-      partControls.push({ select: materialSelect, fields })
+      partControls.push({ select: materialSelect, fields, offset: offsetControl, rebarTotal })
     }
   }
 
@@ -1660,6 +1807,19 @@ export function openSectionDialog(api, options = {}) {
     nameInput.setValue(draft.name)
     templateSelect.setValue(draft.template ?? '')
     surfaceThicknessInput.setValue(draft.thickness ?? '')
+    // 参考材料下拉：留空 = 默认混凝土；其余按材料清单列（不按 role 过滤——
+    // 参考材料只需要一个 E，明细见组合元数据说明）。
+    compositeReference.setOptions([
+      { value: '', label: '默认（混凝土 part 的材料）' },
+      ...materialsOfSnapshot().map((material) => ({
+        value: String(material.id),
+        label: `${String(material.name ?? material.id)}（${materialKindLabel(material.kind)}）`,
+      })),
+    ])
+    compositeReference.setValue(draft.composite?.referenceMaterialId ?? '')
+    compositeCode.setValue(draft.composite?.code ?? '')
+    compositeConfinement.setValue(draft.composite?.confinement ?? '')
+    compositeSlip.setValue(draft.composite?.slip ?? '')
     renderParts()
     refresh()
   }

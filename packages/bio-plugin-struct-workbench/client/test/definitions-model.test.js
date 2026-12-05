@@ -28,6 +28,7 @@ import {
   libraryChoices,
   materialDraftOf,
   parseLibraryChoice,
+  rebarLayerPositions,
   sectionDraftOf,
   templateOf,
   usageCount,
@@ -35,6 +36,7 @@ import {
   validateSectionDraft,
 } from '../definitions-model.js'
 import { setSectionShapeSpecs } from '../section-shape-registry.js'
+import { sectionLabelOf } from '../section-summary.js'
 
 const analysis = await import('@building-in-one/bio-struct-analysis')
 setSectionShapeSpecs(analysis.createBuiltinSectionShapeRegistry().list())
@@ -354,4 +356,291 @@ test('使用计数 / 定义行标签 / 库选择：v8 集合（含体块截面�
   assert.equal(parseLibraryChoice('broken'), undefined)
   assert.equal(formatSectionValue(0.0054), '5.4e-3')
   assert.equal(DESIGN_FIELDS.fc.label, '轴心抗压 fc')
+})
+
+/* ───────────────────── v8 P2-A：SRC / CFST 组合截面 ───────────────────── */
+
+const C40 = {
+  id: 'mat-c40',
+  name: 'C40',
+  kind: 'concrete',
+  grade: 'C40',
+  elastic: { E: 32500000, nu: 0.2, density: 25 },
+}
+const Q355B = {
+  id: 'mat-q355',
+  name: 'Q355',
+  kind: 'steel',
+  grade: 'Q355',
+  elastic: { E: 206000000, nu: 0.3, density: 78.5 },
+}
+const HRB400 = {
+  id: 'mat-hrb400',
+  name: 'HRB400',
+  kind: 'rebar',
+  grade: 'HRB400',
+  elastic: { E: 200000000, nu: 0.3, density: 78.5 },
+}
+const COMPOSITE_MATERIALS = [C40, Q355B, HRB400]
+
+/** 一个可保存的 SRC 600×600：H400×300、上下各 4Φ25、保护层 40、C40/Q355/HRB400。 */
+function srcDraft() {
+  const draft = blankSectionDraft('frame', 'SRC')
+  draft.name = 'SRC 600×600'
+  draft.parts[0].materialId = 'mat-c40'
+  draft.parts[0].fields = { width: '0.6', height: '0.6' }
+  draft.parts[1].materialId = 'mat-q355'
+  draft.parts[1].fields = { height: '0.4', flangeWidth: '0.3', webThickness: '0.012', flangeThickness: '0.02' }
+  draft.parts[2].materialId = 'mat-hrb400'
+  draft.parts[2].fields = { layers: '2', barCount: '4', barDiameter: '0.025', cover: '0.04' }
+  return draft
+}
+
+test('P2-A：SRC 模板 = 混凝土 + 可偏置型钢 + 钢筋层；CFST 圆 / 方两个模板', () => {
+  const src = templateOf('SRC', 'frame')
+  assert.deepEqual(
+    src.parts.map((part) => [part.role, part.shape, part.offset === true]),
+    [
+      ['concrete', 'rect', false],
+      ['steel', 'I', true],
+      ['rebar', 'rebar-layer', false],
+    ],
+  )
+  // 钢筋层的布置参数是层数 / 每层根数 / 直径 / 保护层。
+  assert.deepEqual(
+    PART_SHAPE_FIELDS['rebar-layer'].map((field) => field.key),
+    ['layers', 'barCount', 'barDiameter', 'cover'],
+  )
+
+  const blank = blankSectionDraft('frame', 'SRC')
+  assert.deepEqual(blank.parts[1].offset, { y: '0', z: '0' })
+  assert.deepEqual(blank.parts[2].fields, {
+    layers: '2',
+    barCount: '4',
+    barDiameter: '0.025',
+    cover: '0.04',
+  })
+  assert.deepEqual(blank.composite, {
+    referenceMaterialId: '',
+    code: '',
+    confinement: '',
+    slip: '',
+  })
+
+  assert.equal(templateOf('CFST', 'frame').parts[1].shape, 'circle')
+  const rect = templateOf('CFST-RECT', 'frame')
+  assert.deepEqual(
+    rect.parts.map((part) => [part.role, part.shape]),
+    [
+      ['tube', 'rect-tube'],
+      ['concrete', 'rect'],
+    ],
+  )
+})
+
+test('P2-A：钢筋层 positions = 层数 × 每层根数，保护层到钢筋表面，落在混凝土内', () => {
+  const generated = rebarLayerPositions({
+    layers: 2,
+    barsPerLayer: 4,
+    barDiameter: 0.025,
+    cover: 0.04,
+    width: 0.6,
+    height: 0.6,
+  })
+  assert.equal(generated.ok, true)
+  assert.equal(generated.positions.length, 8)
+  // 最外排钢筋中心 = 半宽 − 保护层 − d/2。
+  const edge = 0.3 - 0.04 - 0.0125
+  assert.deepEqual(generated.positions[0], [-edge, -edge])
+  assert.deepEqual(generated.positions[3], [edge, -edge])
+  assert.deepEqual(generated.positions[4], [-edge, edge])
+  // 全部落在混凝土内（含保护层后仍在截面内）。
+  for (const [y, z] of generated.positions) {
+    assert.ok(Math.abs(y) < 0.3 && Math.abs(z) < 0.3)
+  }
+  // 保护层过大 / 层数非正 → 显式失败（不返回空数组冒充成功）。
+  const tooLarge = rebarLayerPositions({
+    layers: 2,
+    barsPerLayer: 4,
+    barDiameter: 0.025,
+    cover: 0.6,
+    width: 0.6,
+    height: 0.6,
+  })
+  assert.equal(tooLarge.ok, false)
+  assert.match(tooLarge.message, /保护层/)
+})
+
+test('P2-A：SRC 保存 payload 与 v8 契约逐字一致（parts / composite / 型钢 offset）', () => {
+  const draft = srcDraft()
+  draft.composite = { referenceMaterialId: 'mat-c40', code: 'GB 50936', confinement: '约束', slip: '' }
+  draft.parts[1].offset = { y: '0.05', z: '-0.1' }
+  const result = validateSectionDraft(draft, { materials: COMPOSITE_MATERIALS })
+  assert.deepEqual(result.errors, [])
+  const section = result.values
+  assert.equal(section.family, 'frame')
+  assert.equal(section.kind, 'composite')
+  assert.deepEqual(section.composite, {
+    type: 'SRC',
+    referenceMaterialId: 'mat-c40',
+    code: 'GB 50936',
+    confinement: '约束',
+  })
+  assert.deepEqual(section.parts[0], {
+    id: 'part-1',
+    role: 'concrete',
+    materialId: 'mat-c40',
+    shape: 'rect',
+    width: 0.6,
+    height: 0.6,
+  })
+  assert.deepEqual(section.parts[1], {
+    id: 'part-2',
+    role: 'steel',
+    materialId: 'mat-q355',
+    shape: 'I',
+    height: 0.4,
+    flangeWidth: 0.3,
+    webThickness: 0.012,
+    flangeThickness: 0.02,
+    offset: [0.05, -0.1],
+  })
+  const rebar = section.parts[2]
+  assert.equal(rebar.shape, 'rebar-layer')
+  assert.equal(rebar.barDiameter, 0.025)
+  assert.equal(rebar.barCount, 8, 'layers × 每层根数 = v8 barCount')
+  assert.equal(rebar.positions.length, 8, 'positions.length 必须 = barCount')
+  assert.equal('layers' in rebar, false, 'layers 是对话框布置参数，不写进 v8 part')
+  assert.equal('cover' in rebar, false, 'cover 是对话框布置参数，不写进 v8 part')
+
+  // 默认形心不写 offset（保持 payload 最小）。
+  const centered = validateSectionDraft(srcDraft(), { materials: COMPOSITE_MATERIALS })
+  assert.deepEqual(centered.errors, [])
+  assert.equal('offset' in centered.values.parts[1], false)
+
+  // 派生量按换算截面法；参考材料 C40 的 E 是基准，EA / 质量随 parts 汇总。
+  assert.equal(centered.preview.ok, true)
+  const aeq = centered.preview.rows.find((row) => row.key === 'A')
+  const mass = centered.preview.rows.find((row) => row.key === 'massPerLength')
+  const reference = centered.preview.rows.find((row) => row.key === 'reference-material')
+  assert.ok(aeq.value > 0.36, 'A_eq = 混凝土 + n·型钢 + n·钢筋 > 混凝土面积')
+  assert.match(mass.text, /^[0-9]/)
+  assert.match(reference.text, /C40/)
+})
+
+test('P2-A：CFST 圆 / 方模板默认核心混凝土在钢管内腔（选模板即可保存）', () => {
+  for (const template of ['CFST', 'CFST-RECT']) {
+    const draft = blankSectionDraft('frame', template)
+    draft.name = template
+    const result = validateSectionDraft(draft, { materials: COMPOSITE_MATERIALS })
+    assert.deepEqual(result.errors, [], `${template} 默认值不该一打开就非法`)
+    assert.equal(result.preview.ok, true)
+  }
+})
+
+test('P2-A：CFST 方管保存 payload（rect-tube + 核心 rect）；圆管保留', () => {
+  const draft = blankSectionDraft('frame', 'CFST-RECT')
+  draft.name = 'CFST 方 500'
+  draft.parts[0].materialId = 'mat-q355'
+  draft.parts[0].fields = { outer: '0.5', height: '0.5', thickness: '0.012' }
+  draft.parts[1].materialId = 'mat-c40'
+  draft.parts[1].fields = { width: '0.476', height: '0.476' }
+  const result = validateSectionDraft(draft, { materials: COMPOSITE_MATERIALS })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.values.composite, { type: 'CFST', referenceMaterialId: 'mat-c40' })
+  assert.deepEqual(
+    result.values.parts.map((part) => [part.role, part.shape]),
+    [
+      ['tube', 'rect-tube'],
+      ['concrete', 'rect'],
+    ],
+  )
+
+  // 重开：靠钢管 part 形状识别方管模板（composite.type 只有 CFST）。
+  const reopened = sectionDraftOf(result.values, 'frame')
+  assert.equal(reopened.template, 'CFST-RECT')
+  assert.equal(reopened.parts[0].fields.outer, '0.5')
+  assert.equal(reopened.parts[1].fields.width, '0.476')
+})
+
+test('P2-A：SRC 重开从 positions 反推层数 / 每层根数 / 保护层（编辑不丢参数）', () => {
+  const result = validateSectionDraft(srcDraft(), { materials: COMPOSITE_MATERIALS })
+  assert.deepEqual(result.errors, [])
+  const reopened = sectionDraftOf(result.values, 'frame')
+  assert.equal(reopened.template, 'SRC')
+  assert.equal(reopened.composite.referenceMaterialId, 'mat-c40')
+  assert.deepEqual(reopened.parts[1].offset, { y: '0', z: '0' })
+  assert.deepEqual(reopened.parts[2].fields, {
+    layers: '2',
+    barCount: '4',
+    barDiameter: '0.025',
+    cover: '0.04',
+  })
+  // 不改任何参数重开再保存：positions 逐位一致（自动布置是确定性的，不丢钢筋）。
+  const resaved = validateSectionDraft(reopened, { materials: COMPOSITE_MATERIALS })
+  assert.deepEqual(resaved.errors, [])
+  assert.deepEqual(resaved.values.parts[2].positions, result.values.parts[2].positions)
+})
+
+test('P2-A：SRC / CFST 校验错误路径（保护层 / 型钢偏置 / 核心混凝土 / 层数）', () => {
+  // 保护层过大 → part 级可读中文。
+  const overCover = srcDraft()
+  overCover.parts[2].fields = { layers: '2', barCount: '4', barDiameter: '0.025', cover: '0.29' }
+  const cover = validateSectionDraft(overCover, { materials: COMPOSITE_MATERIALS })
+  assert.ok(cover.errors.some((error) => error.field === 'parts.2.cover' && /保护层/.test(error.message)))
+  assert.equal(cover.preview.ok, false)
+
+  // 型钢偏置后超出混凝土 → section-composite 约束 + 指到偏置字段。
+  const outSteel = srcDraft()
+  outSteel.parts[1].offset = { y: '0.2', z: '0' }
+  const steel = validateSectionDraft(outSteel, { materials: COMPOSITE_MATERIALS })
+  assert.ok(
+    steel.errors.some(
+      (error) => error.field === 'parts.1.offset' && /超出混凝土截面/.test(error.message),
+    ),
+  )
+
+  // SRC 至少上下两层。
+  const oneLayer = srcDraft()
+  oneLayer.parts[2].fields.layers = '1'
+  const layers = validateSectionDraft(oneLayer, { materials: COMPOSITE_MATERIALS })
+  assert.ok(layers.errors.some((error) => error.field === 'parts.2.layers' && /至少上下两层/.test(error.message)))
+
+  // 核心混凝土超出钢管内腔 → section-composite-invalid。
+  const cfst = blankSectionDraft('frame', 'CFST-RECT')
+  cfst.name = 'CFST'
+  cfst.parts[0].materialId = 'mat-q355'
+  cfst.parts[0].fields = { outer: '0.5', height: '0.5', thickness: '0.012' }
+  cfst.parts[1].materialId = 'mat-c40'
+  cfst.parts[1].fields = { width: '0.49', height: '0.49' }
+  const core = validateSectionDraft(cfst, { materials: COMPOSITE_MATERIALS })
+  assert.ok(core.errors.some((error) => error.code === 'section-composite-invalid' && /钢管内腔/.test(error.message)))
+
+  // 型钢偏置不是有限数 → part-offset-invalid。
+  const badOffset = srcDraft()
+  badOffset.parts[1].offset = { y: 'abc', z: '0' }
+  const offset = validateSectionDraft(badOffset, { materials: COMPOSITE_MATERIALS })
+  assert.ok(offset.errors.some((error) => error.code === 'part-offset-invalid'))
+})
+
+test('P2-A：树 / 表格摘要 `SRC 600×600 · 型钢 Q355 + 混凝土 C40 + 钢筋 HRB400`', () => {
+  const result = validateSectionDraft(srcDraft(), { materials: COMPOSITE_MATERIALS })
+  const label = sectionLabelOf(
+    { ...result.values, id: 'sec-src', name: 'SRC 600×600' },
+    COMPOSITE_MATERIALS,
+  )
+  assert.equal(label, 'SRC 600×600 · 型钢 Q355 + 混凝土 C40 + 钢筋 HRB400')
+
+  const cfst = blankSectionDraft('frame', 'CFST')
+  cfst.name = 'CFST-1'
+  cfst.parts[0].materialId = 'mat-q355'
+  cfst.parts[0].fields = { outer: '0.5', thickness: '0.012' }
+  cfst.parts[1].materialId = 'mat-c40'
+  cfst.parts[1].fields = { diameter: '0.476' }
+  const cfstResult = validateSectionDraft(cfst, { materials: COMPOSITE_MATERIALS })
+  assert.deepEqual(cfstResult.errors, [])
+  assert.equal(
+    sectionLabelOf(cfstResult.values, COMPOSITE_MATERIALS),
+    'CFST Φ500 · 钢管 Q355 + 混凝土 C40',
+  )
 })

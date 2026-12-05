@@ -342,8 +342,12 @@ export function validateMaterialDraft(draft, options = {}) {
  * part 形状的字段表：`{ key, label, unit, defaultValue }`。
  *
  * 键名与 v8 `SectionPart` 字段**逐字一致**（`width` / `flangeWidth` /
- * `webThickness`…）；这样 `buildPart` 只是把字符串转数字，不存在"表单叫 b、
+ * `webThickness`…）；这样 `buildV8Part` 只是把字符串转数字，不存在"表单叫 b、
  * 文档叫 width"的映射表漂移。
+ *
+ * 唯一例外是 `rebar-layer`：v8 只存 `barDiameter / barCount / positions`，
+ * 这里的 `layers` / `cover` 是**布置参数**（层数 × 每层根数、保护层 → 自动生成
+ * positions），保存时不写进 part；重开时从 positions 反推（`rebarFieldsOfPart`）。
  */
 export const PART_SHAPE_FIELDS = Object.freeze({
   rect: [
@@ -394,10 +398,24 @@ export const PART_SHAPE_FIELDS = Object.freeze({
     { key: 'webThickness', label: '腹板厚 tw', defaultValue: 0.008 },
     { key: 'flangeThickness', label: '翼缘厚 tf', defaultValue: 0.012 },
   ],
+  // 钢筋层：v8 part 只存 barDiameter / barCount / positions；`layers` 与 `cover`
+  // 是本对话框的**布置参数**（层数 × 每层根数、保护层 → 自动生成 positions），
+  // 不写进文档。重开定义时从 positions 反推（见 `rebarFieldsOfPart`）。
   'rebar-layer': [
-    { key: 'barDiameter', label: '钢筋直径 d', defaultValue: 0.02 },
-    { key: 'barCount', label: '根数 n', defaultValue: 8 },
+    { key: 'layers', label: '层数', defaultValue: 2 },
+    { key: 'barCount', label: '每层根数', defaultValue: 4 },
+    { key: 'barDiameter', label: '钢筋直径 d', defaultValue: 0.025 },
+    { key: 'cover', label: '保护层 c', defaultValue: 0.04 },
   ],
+})
+
+/** part 角色中文名（parts 卡标题 / 预览 / 树摘要共用）。 */
+export const PART_ROLE_LABELS = Object.freeze({
+  concrete: '混凝土',
+  steel: '型钢',
+  tube: '钢管',
+  rebar: '钢筋',
+  other: '其它',
 })
 
 /** part 形状的中文名（模板下拉 / parts 卡标题）。 */
@@ -445,18 +463,33 @@ export const FRAME_TEMPLATES = Object.freeze([
     compositeType: 'SRC',
     parts: [
       { role: 'concrete', shape: 'rect' },
-      { role: 'steel', shape: 'I' },
+      // 型钢默认形心；`offset` 让它在混凝土截面内偏置（偏置量见草稿 parts.offset）。
+      { role: 'steel', shape: 'I', offset: true },
+      // 纵筋层：层数 × 每层根数 + 保护层 → 自动生成 positions（至少上下两层）。
       { role: 'rebar', shape: 'rebar-layer' },
     ],
   },
   {
     value: 'CFST',
-    label: 'CFST 钢管混凝土',
+    label: 'CFST 圆钢管混凝土',
     kind: 'composite',
     compositeType: 'CFST',
     parts: [
       { role: 'tube', shape: 'circle-tube' },
-      { role: 'concrete', shape: 'circle' },
+      // 默认核心混凝土取钢管内径（外径默认 0.4 − 2×0.01 = 0.38）；否则模板
+      // 一打开就是"核心超出钢管"的红框，用户得先把尺寸改对才能看见形状。
+      { role: 'concrete', shape: 'circle', defaults: { diameter: 0.38 } },
+    ],
+  },
+  {
+    value: 'CFST-RECT',
+    label: 'CFST 方钢管混凝土',
+    kind: 'composite',
+    compositeType: 'CFST',
+    parts: [
+      { role: 'tube', shape: 'rect-tube' },
+      // 方管外轮廓默认 0.4×0.4、壁厚 0.01 → 核心默认 0.38×0.38。
+      { role: 'concrete', shape: 'rect', defaults: { width: 0.38, height: 0.38 } },
     ],
   },
 ])
@@ -517,6 +550,7 @@ export function blankSectionDraft(category = 'frame', template) {
     }
   }
   const chosen = templateOf(template, 'frame') ?? FRAME_TEMPLATES[0]
+  const composite = chosen.kind === 'composite'
   return {
     name: '',
     category: 'frame',
@@ -526,15 +560,21 @@ export function blankSectionDraft(category = 'frame', template) {
       role: descriptor.role,
       materialId: '',
       shape: descriptor.shape,
-      fields: defaultFieldTexts(descriptor.shape),
+      fields: defaultFieldTexts(descriptor.shape, descriptor.defaults),
+      ...(descriptor.offset === true ? { offset: { y: '0', z: '0' } } : {}),
     })),
+    // 组合元数据只对组合模板出现；全部可留空（本阶段不做规范规则校验）。
+    ...(composite
+      ? { composite: { referenceMaterialId: '', code: '', confinement: '', slip: '' } }
+      : {}),
   }
 }
 
-function defaultFieldTexts(shape) {
+function defaultFieldTexts(shape, overrides) {
   const fields = {}
   for (const field of partFieldsOfShape(shape)) {
-    fields[field.key] = String(field.defaultValue)
+    const override = overrides?.[field.key]
+    fields[field.key] = String(override === undefined ? field.defaultValue : override)
   }
   return fields
 }
@@ -548,6 +588,17 @@ export function draftWithTemplate(draft, templateValue) {
   const previous = Array.isArray(draft?.parts) ? draft.parts : []
   const next = blankSectionDraft('frame', templateValue)
   next.name = draft?.name ?? ''
+  // 组合元数据在组合模板之间切换时保留；切到均匀截面就会丢掉（uniform 不接受
+  // composite 元信息）。
+  if (next.composite !== undefined && draft?.composite !== undefined) {
+    next.composite = {
+      referenceMaterialId:
+        typeof draft.composite.referenceMaterialId === 'string' ? draft.composite.referenceMaterialId : '',
+      code: typeof draft.composite.code === 'string' ? draft.composite.code : '',
+      confinement: typeof draft.composite.confinement === 'string' ? draft.composite.confinement : '',
+      slip: typeof draft.composite.slip === 'string' ? draft.composite.slip : '',
+    }
+  }
   next.parts = templateParts(templateOf(templateValue, 'frame')).map((descriptor, index) => {
     const shapes = previous.filter((part) => part?.shape === descriptor.shape)
     const sameRole =
@@ -558,6 +609,14 @@ export function draftWithTemplate(draft, templateValue) {
     return {
       ...next.parts[index],
       materialId: sameRole.materialId ?? '',
+      ...(descriptor.offset === true || sameRole.offset !== undefined
+        ? {
+            offset: {
+              y: typeof sameRole.offset?.y === 'string' ? sameRole.offset.y : '0',
+              z: typeof sameRole.offset?.z === 'string' ? sameRole.offset.z : '0',
+            },
+          }
+        : {}),
       // 字段只保留模板里存在的键；旧形状遗留值不带过来。
       fields: Object.fromEntries(
         Object.entries(next.parts[index].fields).map(([key, fallback]) => [
@@ -616,8 +675,12 @@ export function sectionDraftOf(section, category) {
   const parts = Array.isArray(source.parts) ? source.parts : []
   if (source.kind === 'composite') {
     const type = source.composite?.type === 'SRC' ? 'SRC' : source.composite?.type === 'CFST' ? 'CFST' : 'SRC'
-    const template = type
+    // CFST 的圆 / 方管是同一个 `composite.type`，模板靠钢管 part 的形状区分：
+    // 方管对应 CFST-RECT，圆管对应 CFST；否则重开方管截面会变成圆形模板。
+    const tubeShape = parts.find((candidate) => candidate?.role === 'tube')?.shape
+    const template = type === 'CFST' && tubeShape === 'rect-tube' ? 'CFST-RECT' : type
     const descriptors = templateParts(templateOf(template, 'frame'))
+    const concreteBounds = concreteBoundsOfParts(parts)
     return {
       name: typeof source.name === 'string' ? source.name : '',
       category: 'frame',
@@ -626,14 +689,31 @@ export function sectionDraftOf(section, category) {
         const part =
           parts.find((candidate) => candidate?.role === descriptor.role && candidate?.shape === descriptor.shape) ??
           parts[index]
+        const offset = offsetObjectOfPart(part)
         return {
           partId: typeof part?.id === 'string' ? part.id : `part-${String(index + 1)}`,
           role: part?.role ?? descriptor.role,
           materialId: typeof part?.materialId === 'string' ? part.materialId : '',
           shape: part?.shape ?? descriptor.shape,
-          fields: fieldTextsOfPart(part),
+          fields:
+            part?.shape === 'rebar-layer'
+              ? rebarFieldsOfPart(part, concreteBounds)
+              : fieldTextsOfPart(part),
+          ...(descriptor.offset === true || offset !== undefined
+            ? { offset: offset ?? { y: '0', z: '0' } }
+            : {}),
         }
       }),
+      composite: {
+        referenceMaterialId:
+          typeof source.composite?.referenceMaterialId === 'string'
+            ? source.composite.referenceMaterialId
+            : '',
+        code: typeof source.composite?.code === 'string' ? source.composite.code : '',
+        confinement:
+          typeof source.composite?.confinement === 'string' ? source.composite.confinement : '',
+        slip: typeof source.composite?.slip === 'string' ? source.composite.slip : '',
+      },
     }
   }
   const part = parts[0]
@@ -655,6 +735,73 @@ export function sectionDraftOf(section, category) {
         unsupported: templateOf(shape, 'frame') === undefined ? shape : undefined,
       },
     ],
+  }
+}
+
+/** 草稿里 part 的 offset（`{y,z}` 文本）；没有合法 offset 返回 undefined。 */
+function offsetObjectOfPart(part) {
+  const offset = Array.isArray(part?.offset) ? part.offset : undefined
+  if (offset === undefined || offset.length !== 2) return undefined
+  if (!Number.isFinite(offset[0]) || !Number.isFinite(offset[1])) return undefined
+  return { y: String(offset[0]), z: String(offset[1]) }
+}
+
+/** SRC 混凝土矩形 part 的外轮廓（供钢筋保护层 / 位置反推）。 */
+function concreteBoundsOfParts(parts) {
+  const concrete = (Array.isArray(parts) ? parts : []).find(
+    (part) => part?.role === 'concrete' && part?.shape === 'rect',
+  )
+  if (concrete === undefined) return undefined
+  if (!isPositiveFinite(concrete.width) || !isPositiveFinite(concrete.height)) return undefined
+  const offset = Array.isArray(concrete.offset) ? concrete.offset : [0, 0]
+  return {
+    width: concrete.width,
+    height: concrete.height,
+    offset: [Number.isFinite(offset[0]) ? offset[0] : 0, Number.isFinite(offset[1]) ? offset[1] : 0],
+  }
+}
+
+/**
+ * v8 `rebar-layer` → 草稿布置参数。
+ *
+ * v8 只持久化 `positions`；层数 / 每层根数 / 保护层是本对话框的布置参数，所以
+ * 重开定义时反推：层数 = positions 的不同 z 坐标数，每层根数 = barCount / 层数，
+ * 保护层 = 混凝土边到最外排钢筋中心的距离 − d/2。反推不出来时退回模板默认，
+ * 不阻止用户继续编辑（positions 已经写在文档里，保存时按当前草稿重算）。
+ */
+export function rebarFieldsOfPart(part, bounds) {
+  const barDiameter = isPositiveFinite(part?.barDiameter) ? part.barDiameter : 0.025
+  const positions = Array.isArray(part?.positions) ? part.positions : []
+  const total =
+    Number.isInteger(part?.barCount) && part.barCount > 0
+      ? part.barCount
+      : Math.max(1, positions.length)
+  const uniqueZ = []
+  for (const position of positions) {
+    if (!Array.isArray(position) || position.length !== 2) continue
+    if (!Number.isFinite(position[0]) || !Number.isFinite(position[1])) continue
+    const z = Math.round(position[1] * 1e6) / 1e6
+    if (!uniqueZ.includes(z)) uniqueZ.push(z)
+  }
+  let layers = Math.max(1, uniqueZ.length)
+  if (layers > 1 && total % layers !== 0) layers = 1
+  const barsPerLayer = layers > 0 ? Math.round(total / layers) : total
+  let cover = 0.04
+  if (bounds !== undefined && positions.length > 0) {
+    let inferred = Number.POSITIVE_INFINITY
+    for (const position of positions) {
+      if (!Array.isArray(position) || position.length !== 2) continue
+      const dy = bounds.width / 2 - Math.abs(position[0] - bounds.offset[0]) - barDiameter / 2
+      const dz = bounds.height / 2 - Math.abs(position[1] - bounds.offset[1]) - barDiameter / 2
+      inferred = Math.min(inferred, dy, dz)
+    }
+    if (Number.isFinite(inferred) && inferred >= 0) cover = Number(inferred.toFixed(4))
+  }
+  return {
+    layers: String(layers),
+    barCount: String(barsPerLayer),
+    barDiameter: String(barDiameter),
+    cover: String(cover),
   }
 }
 
@@ -780,7 +927,7 @@ function validateSurfaceSectionDraft(draft, name, errors, byId) {
   }
 }
 
-/** 框架截面：uniform 单 part 或 SRC / CFST 模板。 */
+/** 框架截面：uniform 单 part 或 SRC / CFST / CFST-RECT 模板。 */
 function validateFrameSectionDraft(draft, name, errors, byId) {
   const template = templateOf(draft?.template, 'frame')
   if (template === undefined) {
@@ -803,7 +950,11 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
     errors.push({ field: 'template', message })
     return { errors, preview: { ok: false, message } }
   }
-  const parts = []
+
+  // 先把每个 part 的"自身"字段读出来（材料 / 角色 / 几何 / offset）。组合截面
+  // 的交叉约束（型钢落在混凝土内、纵筋保护层、核心混凝土落在管内）在第二遍
+  // 里做——它们要看到其它 part 的几何，不能在第 1 个 part 的循环里判定。
+  const prepared = []
   for (const [index, descriptor] of descriptors.entries()) {
     const draftPart = draftParts[index] ?? {}
     const role = descriptor.role ?? null
@@ -814,84 +965,108 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
     }
     const material = byId.get(materialId)
     if (material === undefined) {
-      errors.push({
-        field: `parts.${String(index)}.materialId`,
-        message: `第 ${String(index + 1)} 个 part（${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape}）必须选择材料。`,
-      })
+      errors.push(
+        partError(
+          `parts.${String(index)}.materialId`,
+          `第 ${String(index + 1)} 个 part（${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape}）必须选择材料。`,
+          'part-material-invalid',
+        ),
+      )
+      prepared.push({ index, descriptor, draftPart, invalid: true })
       continue
     }
     const effectiveRole = role ?? defaultRoleOfKind(material.kind)
     if (!roleAllowsMaterialKind(effectiveRole, material.kind)) {
-      errors.push({
-        field: `parts.${String(index)}.materialId`,
-        message:
+      errors.push(
+        partError(
+          `parts.${String(index)}.materialId`,
           `第 ${String(index + 1)} 个 part 的角色是 ${effectiveRole}，只能引用 ` +
-          `${(ROLE_ALLOWED_KINDS[effectiveRole] ?? []).join(' / ')} 材料；` +
-          `当前材料「${String(material.name ?? '')}」是 ${String(material.kind)}。`,
-      })
+            `${(ROLE_ALLOWED_KINDS[effectiveRole] ?? []).join(' / ')} 材料；` +
+            `当前材料「${String(material.name ?? '')}」是 ${String(material.kind)}。`,
+          'part-material-invalid',
+        ),
+      )
+      prepared.push({ index, descriptor, draftPart, invalid: true })
       continue
     }
     const geometry = {}
+    let fieldsValid = true
     for (const field of partFieldsOfShape(descriptor.shape)) {
       const raw = typeof draftPart.fields?.[field.key] === 'string' ? draftPart.fields[field.key] : ''
       if (raw.trim() === '') {
-        errors.push({
-          field: `parts.${String(index)}.${field.key}`,
-          message: `${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape} 的「${field.label}」必填（m）。`,
-        })
+        errors.push(
+          partError(
+            `parts.${String(index)}.${field.key}`,
+            `${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape} 的「${field.label}」必填（m）。`,
+            'part-geometry-invalid',
+          ),
+        )
+        fieldsValid = false
         continue
       }
       const value = parseNumberText(raw)
       if (!isPositiveFinite(value)) {
-        errors.push({
-          field: `parts.${String(index)}.${field.key}`,
-          message: `${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape} 的「${field.label}」必须为正（m），当前 ${raw.trim()}。`,
-        })
+        errors.push(
+          partError(
+            `parts.${String(index)}.${field.key}`,
+            `${PART_SHAPE_LABELS[descriptor.shape] ?? descriptor.shape} 的「${field.label}」必须为正（m），当前 ${raw.trim()}。`,
+            'part-geometry-invalid',
+          ),
+        )
+        fieldsValid = false
         continue
       }
       geometry[field.key] = value
     }
-    if (Object.keys(geometry).length !== partFieldsOfShape(descriptor.shape).length) continue
+    if (!fieldsValid || Object.keys(geometry).length !== partFieldsOfShape(descriptor.shape).length) {
+      prepared.push({ index, descriptor, draftPart, invalid: true })
+      continue
+    }
     const geometryError = checkPartGeometry(descriptor.shape, geometry, index)
     if (geometryError !== undefined) {
       errors.push(geometryError)
+      prepared.push({ index, descriptor, draftPart, invalid: true })
       continue
     }
-    parts.push(buildV8Part({ partId: draftPart.partId ?? `part-${String(index + 1)}`, role: effectiveRole, materialId, shape: descriptor.shape, geometry }))
+    const offsetResult =
+      descriptor.offset === true || draftPart.offset !== undefined
+        ? parseOffsetDraft(draftPart.offset)
+        : { ok: true, offset: [0, 0] }
+    if (!offsetResult.ok) {
+      errors.push(
+        partError(`parts.${String(index)}.offset`, offsetResult.message, 'part-offset-invalid'),
+      )
+      prepared.push({ index, descriptor, draftPart, invalid: true })
+      continue
+    }
+    prepared.push({
+      index,
+      descriptor,
+      draftPart,
+      invalid: false,
+      role: effectiveRole,
+      materialId,
+      geometry,
+      offset: offsetResult.offset,
+    })
   }
 
   if (template.kind === 'composite') {
-    if (parts.length !== descriptors.length) {
-      // 有 part 未通过校验：不继续拼 composite，避免用半截 parts 做派生预览。
-      return { errors, preview: { ok: false, message: errors[0]?.message ?? 'parts 未填完整。' } }
-    }
-    const concrete = parts.find((part) => part.role === 'concrete')
-    if (concrete === undefined) {
-      errors.push({ field: 'parts', message: `${template.label} 至少需要一块混凝土 part。` })
-      return { errors, preview: { ok: false, message: errors[0].message } }
-    }
-    const candidate = {
+    return validateCompositeSectionDraft(
+      template,
+      draft,
+      prepared,
+      descriptors.length,
       name,
-      family: 'frame',
-      kind: 'composite',
-      parts,
-      composite: {
-        type: template.compositeType,
-        referenceMaterialId: concrete.materialId,
-      },
-    }
-    if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
-    return {
       errors,
-      values: candidate,
-      preview: previewOfFrameSection(candidate, [...byId.values()]),
-    }
+      [...byId.values()],
+    )
   }
 
-  if (parts.length !== 1) {
+  if (prepared.length !== 1 || prepared[0].invalid) {
     return { errors, preview: { ok: false, message: errors[0]?.message ?? 'parts 未填完整。' } }
   }
-  const candidate = { name, family: 'frame', kind: 'uniform', parts }
+  const candidate = { name, family: 'frame', kind: 'uniform', parts: [buildPartOfEntry(prepared[0])] }
   if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
   return {
     errors,
@@ -900,10 +1075,281 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
   }
 }
 
+/**
+ * 组合截面（SRC / CFST）：先做构成检查，再做跨 part 的几何约束，最后拼 v8
+ * 文档。组合元数据（code / confinement / slip）只原样搬运，**不做规范规则校验**。
+ */
+function validateCompositeSectionDraft(template, draft, prepared, expectedCount, name, errors, materials) {
+  const failPreview = () => ({
+    errors,
+    preview: { ok: false, message: errors[0]?.message ?? 'parts 未填完整。' },
+  })
+  if (prepared.length !== expectedCount || prepared.some((entry) => entry.invalid)) {
+    return failPreview()
+  }
+
+  const isSrc = template.compositeType === 'SRC'
+  const concrete = prepared.find((entry) => entry.role === 'concrete')
+  const steel = prepared.find((entry) => entry.role === 'steel')
+  const tube = prepared.find((entry) => entry.role === 'tube')
+  const rebar = prepared.find((entry) => entry.role === 'rebar')
+
+  // 1) 构成：SRC = 混凝土 + 型钢（+ 纵筋）；CFST = 钢管 + 核心混凝土。
+  if (isSrc) {
+    if (concrete === undefined || concrete.descriptor.shape !== 'rect') {
+      errors.push(
+        compositeError('composition', `${template.label} 需要一块矩形混凝土 part（role=concrete）。`),
+      )
+    }
+    if (steel === undefined || steel.descriptor.shape !== 'I') {
+      errors.push(
+        compositeError('composition', `${template.label} 需要一块 H 型钢 part（role=steel）。`),
+      )
+    }
+  } else {
+    if (
+      tube === undefined ||
+      (tube.descriptor.shape !== 'circle-tube' && tube.descriptor.shape !== 'rect-tube')
+    ) {
+      errors.push(
+        compositeError('composition', `${template.label} 需要一块圆管 / 方管钢管 part（role=tube）。`),
+      )
+    }
+    if (
+      concrete === undefined ||
+      (concrete.descriptor.shape !== 'circle' && concrete.descriptor.shape !== 'rect')
+    ) {
+      errors.push(
+        compositeError('composition', `${template.label} 需要一块核心混凝土 part（role=concrete）。`),
+      )
+    }
+  }
+  if (errors.length > 0) return failPreview()
+
+  // 2) SRC：型钢（含 offset）必须整个落在混凝土截面内。
+  if (isSrc && concrete !== undefined && steel !== undefined) {
+    const steelOffset = steel.offset ?? [0, 0]
+    const halfWidth = concrete.geometry.width / 2
+    const halfHeight = concrete.geometry.height / 2
+    if (!(steel.geometry.flangeWidth / 2 + Math.abs(steelOffset[0]) <= halfWidth + 1e-9)) {
+      errors.push(
+        partError(
+          `parts.${String(steel.index)}.offset`,
+          `型钢偏置后超出混凝土截面：翼缘半宽 ${mmText(steel.geometry.flangeWidth / 2)}` +
+            ` + |偏置 y| ${mmText(Math.abs(steelOffset[0]))} 必须 ≤ 混凝土半宽 ${mmText(halfWidth)}` +
+            `（混凝土宽 ${mmText(concrete.geometry.width)}）。请减小偏置或加大混凝土宽。`,
+          'section-composite-invalid',
+        ),
+      )
+    }
+    if (!(steel.geometry.height / 2 + Math.abs(steelOffset[1]) <= halfHeight + 1e-9)) {
+      errors.push(
+        partError(
+          `parts.${String(steel.index)}.offset`,
+          `型钢偏置后超出混凝土截面：型钢半高 ${mmText(steel.geometry.height / 2)}` +
+            ` + |偏置 z| ${mmText(Math.abs(steelOffset[1]))} 必须 ≤ 混凝土半高 ${mmText(halfHeight)}` +
+            `（混凝土高 ${mmText(concrete.geometry.height)}）。请减小偏置或加大混凝土高。`,
+          'section-composite-invalid',
+        ),
+      )
+    }
+  }
+
+  // 3) SRC 纵筋：层数 × 每层根数 + 保护层 → 自动生成 positions，并逐根复核
+  //    落在混凝土截面内。纵向钢筋至少上下两层（层数 = 1 时只有一根中线）。
+  let rebarPart
+  if (isSrc && rebar !== undefined && concrete !== undefined) {
+    if (rebar.geometry.layers < 2) {
+      errors.push(
+        partError(
+          `parts.${String(rebar.index)}.layers`,
+          `SRC 纵筋至少上下两层（当前层数 ${String(rebar.geometry.layers)}）；层数决定上下排钢筋。`,
+          'part-geometry-invalid',
+        ),
+      )
+    }
+    const generated = rebarLayerPositions({
+      layers: rebar.geometry.layers,
+      barsPerLayer: rebar.geometry.barCount,
+      barDiameter: rebar.geometry.barDiameter,
+      cover: rebar.geometry.cover,
+      width: concrete.geometry.width,
+      height: concrete.geometry.height,
+      offsetY: concrete.offset?.[0] ?? 0,
+      offsetZ: concrete.offset?.[1] ?? 0,
+    })
+    if (!generated.ok) {
+      const fieldKey =
+        generated.reason === 'cover-too-large'
+          ? 'cover'
+          : generated.reason === 'bars-per-layer-invalid'
+            ? 'barCount'
+            : 'layers'
+      errors.push(partError(`parts.${String(rebar.index)}.${fieldKey}`, generated.message, 'part-geometry-invalid'))
+    } else {
+      const halfWidth = concrete.geometry.width / 2
+      const halfHeight = concrete.geometry.height / 2
+      const outside = generated.positions.find(
+        ([y, z]) => !(Math.abs(y) <= halfWidth + 1e-9 && Math.abs(z) <= halfHeight + 1e-9),
+      )
+      if (outside !== undefined) {
+        errors.push(
+          partError(
+            `parts.${String(rebar.index)}.positions`,
+            `钢筋位置 [${formatNumber(outside[0])}, ${formatNumber(outside[1])}] m 超出混凝土截面` +
+              `（宽 ${mmText(concrete.geometry.width)} × 高 ${mmText(concrete.geometry.height)}）；` +
+              '请减小根数 / 加大截面或减小保护层。',
+            'part-rebar-positions-invalid',
+          ),
+        )
+      } else {
+        rebarPart = buildPartOfEntry(rebar, { positions: generated.positions })
+      }
+    }
+  }
+
+  // 4) CFST：核心混凝土必须完全落在钢管内（外轮廓 − 2×壁厚），不允许"管壁
+  //    穿过混凝土"这种算得出来但几何不成立的定义。
+  if (!isSrc && tube !== undefined && concrete !== undefined) {
+    const thickness = tube.geometry.thickness
+    if (tube.descriptor.shape === 'circle-tube' && concrete.descriptor.shape === 'circle') {
+      const available = tube.geometry.outer - 2 * thickness
+      if (!(concrete.geometry.diameter <= available + 1e-9)) {
+        errors.push(
+          partError(
+            `parts.${String(concrete.index)}.diameter`,
+            `核心混凝土直径 Φ${mmText(concrete.geometry.diameter)} 超出钢管内径 ` +
+              `Φ${mmText(available)}（外径 ${mmText(tube.geometry.outer)} − 2×壁厚 ${mmText(thickness)}）；` +
+              '请减小核心直径或加大钢管。',
+            'section-composite-invalid',
+          ),
+        )
+      }
+    } else if (tube.descriptor.shape === 'rect-tube' && concrete.descriptor.shape === 'rect') {
+      const availableWidth = tube.geometry.outer - 2 * thickness
+      const availableHeight = (tube.geometry.height ?? tube.geometry.outer) - 2 * thickness
+      if (
+        !(concrete.geometry.width <= availableWidth + 1e-9) ||
+        !(concrete.geometry.height <= availableHeight + 1e-9)
+      ) {
+        errors.push(
+          partError(
+            `parts.${String(concrete.index)}.width`,
+            `核心混凝土 ${mmText(concrete.geometry.width)}×${mmText(concrete.geometry.height)} 超出方钢管内腔 ` +
+              `${mmText(availableWidth)}×${mmText(availableHeight)}` +
+              `（外轮廓 ${mmText(tube.geometry.outer)}×${mmText(tube.geometry.height ?? tube.geometry.outer)} − 2×壁厚 ${mmText(thickness)}）；` +
+              '请减小核心尺寸或加大钢管。',
+            'section-composite-invalid',
+          ),
+        )
+      }
+    } else {
+      errors.push(
+        compositeError(
+          'composition',
+          `${template.label} 的钢管 / 核心混凝土形状不匹配：` +
+            `钢管是 ${String(tube.descriptor.shape)}，核心是 ${String(concrete.descriptor.shape)}。`,
+        ),
+      )
+    }
+  }
+
+  if (errors.length > 0) return failPreview()
+
+  const parts = prepared
+    .slice()
+    .sort((left, right) => left.index - right.index)
+    .map((entry) => (entry === rebar ? rebarPart : buildPartOfEntry(entry)))
+
+  const referenceMaterialId = compositeReferenceMaterialId(draft, concrete, materials)
+  if (referenceMaterialId === undefined) {
+    const wanted = String(draft?.composite?.referenceMaterialId ?? '')
+    errors.push(
+      compositeError(
+        'reference-material',
+        `参考材料「${wanted}」不在材料清单里；请重新选择，或留空（默认用混凝土作为参考材料）。`,
+      ),
+    )
+    return failPreview()
+  }
+  const composite = compositeMetaFromDraft(draft, template.compositeType, referenceMaterialId)
+  const candidate = { name, family: 'frame', kind: 'composite', parts, composite }
+  return {
+    errors,
+    values: candidate,
+    preview: previewOfFrameSection(candidate, materials),
+  }
+}
+
+/** 组合截面错误：字段名带 `section-composite-`，界面按"组合参数"整体显示。 */
+function compositeError(field, message) {
+  return {
+    field: `section-composite-${field}`,
+    code: 'section-composite-invalid',
+    message,
+  }
+}
+
+/** 单 part 错误（字段名 `parts.<i>.<key>`，红框 + 中文）。 */
+function partError(field, message, code = 'part-geometry-invalid') {
+  return { field, code, message }
+}
+
+/** 界面文本里的毫米数（`300` / `12.5`），只用于错误说明。 */
+function mmText(metres) {
+  return formatNumber(metres * 1000)
+}
+
+/** 草稿 offset `{y,z}`（m 文本，可负）→ `[y,z]`。留空当 0。 */
+function parseOffsetDraft(offset) {
+  if (offset === undefined || offset === null) return { ok: true, offset: [0, 0] }
+  const textOf = (value) =>
+    typeof value === 'string' ? value : typeof value === 'number' ? String(value) : ''
+  const yRaw = textOf(offset.y)
+  const zRaw = textOf(offset.z)
+  const parseOne = (raw) => {
+    if (raw.trim() === '') return 0
+    const value = parseNumberText(raw)
+    return Number.isFinite(value) ? value : Number.NaN
+  }
+  const y = parseOne(yRaw)
+  const z = parseOne(zRaw)
+  if (!Number.isFinite(y) || !Number.isFinite(z)) {
+    return {
+      ok: false,
+      message: `偏置必须是有限数（m，可正可负；留空 = 0），当前 y=${yRaw || '空'}、z=${zRaw || '空'}。`,
+    }
+  }
+  return { ok: true, offset: [y, z] }
+}
+
+/** 参考材料：显式选择必须在材料清单里；留空默认混凝土。 */
+function compositeReferenceMaterialId(draft, concrete, materials) {
+  const explicit =
+    typeof draft?.composite?.referenceMaterialId === 'string'
+      ? draft.composite.referenceMaterialId
+      : ''
+  if (explicit.trim() === '') return concrete?.materialId
+  const wanted = explicit.trim()
+  return (Array.isArray(materials) ? materials : []).some((material) => String(material?.id) === wanted)
+    ? wanted
+    : undefined
+}
+
+/** 组合元数据：type / referenceMaterialId 必给，code / confinement / slip 留空省略。 */
+function compositeMetaFromDraft(draft, type, referenceMaterialId) {
+  const composite = { type, referenceMaterialId }
+  for (const key of ['code', 'confinement', 'slip']) {
+    const raw = draft?.composite?.[key]
+    if (typeof raw === 'string' && raw.trim() !== '') composite[key] = raw.trim()
+  }
+  return composite
+}
+
 /** part 几何的交叉约束（与 v8 校验器同口径；错误消息给出改哪一格）。 */
 function checkPartGeometry(shape, geometry, index) {
   const prefix = `parts.${String(index)}`
-  const fail = (field, message) => ({ field: `${prefix}.${field}`, message })
+  const fail = (field, message, code = 'part-geometry-invalid') => ({ field: `${prefix}.${field}`, code, message })
   switch (shape) {
     case 'circle-tube': {
       if (!(geometry.thickness < geometry.outer / 2)) {
@@ -920,6 +1366,16 @@ function checkPartGeometry(shape, geometry, index) {
     case 'box': {
       if (!(geometry.wallThickness < Math.min(geometry.width, geometry.height) / 2)) {
         return fail('wallThickness', '箱形壁厚 t 必须小于 min(宽, 高)/2（否则壁板相交）。')
+      }
+      break
+    }
+    case 'I': {
+      const webNet = geometry.height - 2 * geometry.flangeThickness
+      if (!(webNet > 0)) {
+        return fail('flangeThickness', `腹板净高必须 > 0（h − 2·tf=${formatNumber(webNet)}）。`)
+      }
+      if (!(geometry.flangeWidth >= geometry.webThickness)) {
+        return fail('flangeWidth', '翼缘宽必须不小于腹板厚。')
       }
       break
     }
@@ -942,8 +1398,11 @@ function checkPartGeometry(shape, geometry, index) {
       break
     }
     case 'rebar-layer': {
+      if (!Number.isInteger(geometry.layers) || geometry.layers <= 0) {
+        return fail('layers', '钢筋层数必须是正整数。')
+      }
       if (!Number.isInteger(geometry.barCount) || geometry.barCount <= 0) {
-        return fail('barCount', '钢筋根数必须是正整数。')
+        return fail('barCount', '每层钢筋根数必须是正整数。')
       }
       break
     }
@@ -953,76 +1412,227 @@ function checkPartGeometry(shape, geometry, index) {
   return undefined
 }
 
+/** prepared 条目 → v8 part（partId / shape 从模板描述符取）。 */
+function buildPartOfEntry(entry, extra = {}) {
+  const partId =
+    typeof entry.draftPart?.partId === 'string' && entry.draftPart.partId !== ''
+      ? entry.draftPart.partId
+      : `part-${String(entry.index + 1)}`
+  return buildV8Part({
+    partId,
+    role: entry.role,
+    materialId: entry.materialId,
+    shape: entry.descriptor.shape,
+    geometry: entry.geometry,
+    offset: entry.offset,
+    ...extra,
+  })
+}
+
 /** 把草稿字段 → v8 part（字段名逐字对应）。 */
-function buildV8Part({ partId, role, materialId, shape, geometry }) {
+function buildV8Part({ partId, role, materialId, shape, geometry, offset, positions }) {
+  const base = {
+    id: partId,
+    role,
+    materialId,
+    shape,
+  }
   if (shape === 'rebar-layer') {
-    const barDiameter = geometry.barDiameter
-    const barCount = Math.round(geometry.barCount)
+    const layers = Math.round(geometry.layers)
+    const barsPerLayer = Math.round(geometry.barCount)
     return {
-      id: partId,
-      role,
-      materialId,
-      shape,
-      barDiameter,
-      barCount,
-      // 模板只给根数 / 直径：钢筋沿"保护层内缩的矩形周长"均布，位置自动生成
-      // （形心在截面中心、再叠加 offset）。P1 不做逐根坐标编辑器。
-      positions: rebarRingPositions(barCount, barDiameter),
+      ...base,
+      barDiameter: geometry.barDiameter,
+      barCount: layers * barsPerLayer,
+      positions: Array.isArray(positions) ? positions : [],
     }
   }
-  return { id: partId, role, materialId, shape, ...geometry }
+  const [offsetY, offsetZ] = offset ?? [0, 0]
+  return {
+    ...base,
+    ...geometry,
+    // v8 的 offset 可省略；默认形心（0,0）不写，保持 payload 最小。
+    ...(offsetY !== 0 || offsetZ !== 0 ? { offset: [offsetY, offsetZ] } : {}),
+  }
 }
 
 /**
- * 钢筋层模板的位置：沿保护层内缩的矩形周长均布。
+ * 钢筋层自动布置：层数 × 每层根数，保护层到最外排钢筋**表面**，生成每根
+ * 钢筋的截面局部坐标（米）。
  *
- * 保护层取 40 mm（工程常用），矩形半宽 / 半高按 SRC 混凝土的默认尺寸（0.4 /
- * 0.6）再内缩。位置只是**模板建议**，用户可以改根数 / 直径；逐根坐标编辑
- * 不在 P1（需要独立的钢筋布置图编辑器）。
+ * 坐标是**绝对截面坐标**（形心在原点），层沿 z 从下到上均分、每层沿 y 均分；
+ * 最外排钢筋中心离混凝土边缘 = `cover + d/2`，所以表面对齐保护层。`positions`
+ * 的长度 = layers × barsPerLayer，正好等于 v8 `barCount`（ADR-0059）。
+ *
+ * @returns {{ok:true, positions:number[][]} | {ok:false, reason:string, message:string}}
  */
-function rebarRingPositions(barCount, barDiameter) {
-  const halfWidth = Math.max(0.02, 0.2 - 0.04)
-  const halfHeight = Math.max(0.02, 0.3 - 0.04)
-  const perimeter = 4 * (halfWidth + halfHeight)
-  const positions = []
-  for (let index = 0; index < barCount; index += 1) {
-    let distance = (perimeter * index) / barCount
-    let angle = 0
-    if (distance < 2 * halfWidth) {
-      const x = -halfWidth + distance
-      positions.push([x, -halfHeight])
-      continue
-    }
-    distance -= 2 * halfWidth
-    if (distance < 2 * halfHeight) {
-      positions.push([halfWidth, -halfHeight + distance])
-      continue
-    }
-    distance -= 2 * halfHeight
-    if (distance < 2 * halfWidth) {
-      positions.push([halfWidth - distance, halfHeight])
-      continue
-    }
-    distance -= 2 * halfWidth
-    positions.push([-halfWidth, halfHeight - distance])
-    void angle
+export function rebarLayerPositions({
+  layers,
+  barsPerLayer,
+  barDiameter,
+  cover,
+  width,
+  height,
+  offsetY = 0,
+  offsetZ = 0,
+}) {
+  const layerCount = Math.round(layers)
+  const perLayer = Math.round(barsPerLayer)
+  if (!Number.isInteger(layerCount) || layerCount <= 0) {
+    return { ok: false, reason: 'layers-invalid', message: '钢筋层数必须是正整数。' }
   }
-  void barDiameter
-  return positions
+  if (!Number.isInteger(perLayer) || perLayer <= 0) {
+    return { ok: false, reason: 'bars-per-layer-invalid', message: '每层钢筋根数必须是正整数。' }
+  }
+  if (!isPositiveFinite(barDiameter)) {
+    return { ok: false, reason: 'bar-diameter-invalid', message: '钢筋直径必须是正的有限数（m）。' }
+  }
+  if (!isPositiveFinite(cover)) {
+    return { ok: false, reason: 'cover-invalid', message: '保护层必须是正的有限数（m）。' }
+  }
+  if (!isPositiveFinite(width) || !isPositiveFinite(height)) {
+    return { ok: false, reason: 'bounds-invalid', message: '混凝土宽 / 高必须是正的有限数（m）。' }
+  }
+  const halfWidth = width / 2 - cover - barDiameter / 2
+  const halfHeight = height / 2 - cover - barDiameter / 2
+  if (!(halfWidth >= 0) || !(halfHeight >= 0)) {
+    return {
+      ok: false,
+      reason: 'cover-too-large',
+      message:
+        `保护层 c=${mmText(cover)} mm + 钢筋半径 ${mmText(barDiameter / 2)} mm ` +
+        `超出混凝土半宽 ${mmText(width / 2)} / 半高 ${mmText(height / 2)} mm；` +
+        '请减小保护层 / 直径或加大截面。',
+    }
+  }
+  const spread = (count, half) =>
+    count === 1 ? [0] : Array.from({ length: count }, (_, index) => -half + (2 * half * index) / (count - 1))
+  const round = (value) => Math.round(value * 1e9) / 1e9
+  const positions = []
+  for (const z of spread(layerCount, halfHeight)) {
+    for (const y of spread(perLayer, halfWidth)) {
+      positions.push([round(y + offsetY), round(z + offsetZ)])
+    }
+  }
+  return { ok: true, positions }
+}
+
+/**
+ * 草稿 → 预览用 v8 parts（**只服务画轮廓 / 派生预览，不做材料校验**）。
+ *
+ * 与 `validateSectionDraft` 共用同一套字段名和钢筋布置公式，但允许材料还没选
+ * （轮廓不依赖材料）；字段不完整 / 保护层放不下时返回 `undefined`，对话框显示
+ * "暂不预览"占位，而不是按默认尺寸画一个假截面。
+ */
+export function framePreviewPartsOfDraft(draft, materials) {
+  if (draft?.category !== 'frame') return undefined
+  const template = templateOf(draft?.template, 'frame')
+  if (template === undefined) return undefined
+  const descriptors = templateParts(template)
+  const draftParts = Array.isArray(draft?.parts) ? draft.parts : []
+  const parsed = []
+  for (const [index, descriptor] of descriptors.entries()) {
+    const draftPart = draftParts[index] ?? {}
+    const geometry = {}
+    for (const field of partFieldsOfShape(descriptor.shape)) {
+      const raw = typeof draftPart.fields?.[field.key] === 'string' ? draftPart.fields[field.key] : ''
+      if (raw.trim() === '') return undefined
+      const value = parseNumberText(raw)
+      if (!Number.isFinite(value) || value <= 0) return undefined
+      geometry[field.key] = value
+    }
+    const offsetResult =
+      descriptor.offset === true || draftPart.offset !== undefined
+        ? parseOffsetDraft(draftPart.offset)
+        : { ok: true, offset: [0, 0] }
+    if (!offsetResult.ok) return undefined
+    parsed.push({
+      descriptor,
+      draftPart,
+      geometry,
+      offset: offsetResult.offset,
+      role: descriptor.role ?? roleOfPreviewMaterial(draftPart.materialId, materials),
+    })
+  }
+  const concrete = parsed.find(
+    (entry) => entry.role === 'concrete' && entry.descriptor.shape === 'rect',
+  )
+  const parts = []
+  for (const entry of parsed) {
+    if (entry.descriptor.shape === 'rebar-layer') {
+      if (concrete === undefined) return undefined
+      const generated = rebarLayerPositions({
+        layers: entry.geometry.layers,
+        barsPerLayer: entry.geometry.barCount,
+        barDiameter: entry.geometry.barDiameter,
+        cover: entry.geometry.cover,
+        width: concrete.geometry.width,
+        height: concrete.geometry.height,
+        offsetY: concrete.offset[0],
+        offsetZ: concrete.offset[1],
+      })
+      if (!generated.ok) return undefined
+      parts.push({
+        id: entry.draftPart.partId ?? `part-${String(parts.length + 1)}`,
+        role: entry.role,
+        materialId: String(entry.draftPart.materialId ?? ''),
+        shape: 'rebar-layer',
+        barDiameter: entry.geometry.barDiameter,
+        barCount: Math.round(entry.geometry.layers) * Math.round(entry.geometry.barCount),
+        positions: generated.positions,
+      })
+      continue
+    }
+    const [offsetY, offsetZ] = entry.offset
+    parts.push({
+      id: entry.draftPart.partId ?? `part-${String(parts.length + 1)}`,
+      role: entry.role,
+      materialId: String(entry.draftPart.materialId ?? ''),
+      shape: entry.descriptor.shape,
+      ...entry.geometry,
+      ...(offsetY !== 0 || offsetZ !== 0 ? { offset: [offsetY, offsetZ] } : {}),
+    })
+  }
+  return parts
+}
+
+/** 预览时 role 由材料种类反推（材料未选时按模板描述符的 role）。 */
+function roleOfPreviewMaterial(materialId, materials) {
+  const material = (Array.isArray(materials) ? materials : []).find(
+    (item) => String(item?.id) === String(materialId),
+  )
+  return material === undefined ? 'other' : defaultRoleOfKind(material.kind)
 }
 
 /** 派生量预览行（与属性面板同一组量：A / Iy / Iz / J / EA / EI / GJ / As）。 */
 function previewOfFrameSection(section, materials) {
   const parts = Array.isArray(section.parts) ? section.parts : []
+  const sectionMaterials = sectionMaterialsOf(section, materials)
+  const materialNameOf = (materialId) =>
+    String(sectionMaterials.find((material) => String(material?.id) === String(materialId))?.name ?? '')
   const rows = parts.map((part, index) => {
-    const material = sectionMaterialsOf(section, materials).find((item) => item.id === part.materialId)
+    const role = PART_ROLE_LABELS[part.role] ?? String(part.role ?? 'part')
+    const materialName = materialNameOf(part.materialId)
     return {
       key: `part-${String(index + 1)}`,
       label: `part-${String(index + 1)}`,
-      text: `${partLabel(part)}${material === undefined ? '' : ` · ${String(material.name ?? '')}`}`,
+      text: `${role} · ${partLabel(part)}${materialName === '' ? '' : ` · ${materialName}`}`,
       unit: '',
     }
   })
+  // 参考材料：组合截面的换算基准（缺省 = 混凝土）；显式显示，避免用户以为
+  // "参考材料就是第一个 part"。
+  const referenceId =
+    section.composite?.referenceMaterialId ?? parts[0]?.materialId
+  const reference = sectionMaterials.find((material) => String(material?.id) === String(referenceId))
+  if (reference !== undefined) {
+    rows.push({
+      key: 'reference-material',
+      label: '参考材料',
+      text: `${String(reference.name ?? '')}（E=${formatSectionValue((reference.elastic?.E ?? Number.NaN) / 1000)} MPa）`,
+      unit: '',
+    })
+  }
   const derived = frameSectionDerived(section, materials)
   if (derived === undefined) {
     return {
@@ -1031,8 +1641,9 @@ function previewOfFrameSection(section, materials) {
       summary: { materialName: sectionMaterialName(section, materials) },
     }
   }
+  const isComposite = section.kind === 'composite'
   const definitions = [
-    ['A', '面积 A', 'm²'],
+    ['A', isComposite ? '换算面积 A_eq' : '面积 A', 'm²'],
     ['Iy', '惯性矩 Iy', 'm⁴'],
     ['Iz', '惯性矩 Iz', 'm⁴'],
     ['J', '扭转常数 J', 'm⁴'],
@@ -1042,6 +1653,8 @@ function previewOfFrameSection(section, materials) {
     ['GJ', '扭转刚度 GJ', 'N·m²'],
     ['Asy', '剪切面积 Asy', 'm²'],
     ['Asz', '剪切面积 Asz', 'm²'],
+    // 质量线密度：文档口径 density(kN/m³) × A(m²) = kN/m；组合截面按 Σρ_i·A_i。
+    ['massPerLength', '质量线密度 ρA', 'kN/m'],
   ]
   for (const [key, label, unit] of definitions) {
     rows.push({ key, label, text: formatSectionValue(derived[key]), unit, value: derived[key] })
@@ -1055,8 +1668,6 @@ function previewOfFrameSection(section, materials) {
     },
   }
 }
-
-/* ─────────────────────────── 使用计数 / 库选择 ─────────────────────────── */
 
 /** 从 `usage` 快照读某个定义被多少根构件引用；读不到按 0（新建的定义）。 */
 export function usageCount(usage, kind, id) {
