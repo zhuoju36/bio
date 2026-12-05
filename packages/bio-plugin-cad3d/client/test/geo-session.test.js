@@ -1483,7 +1483,7 @@ test('删除的 lastMutation 提示：remove 给 delete，后续其它写入/加
     path: '/api/geo/delete',
     method: 'POST',
     body: { id: 'pt-1' },
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    headers: { accept: 'application/json', 'content-type': 'application/json', 'x-bio-delta': '1' },
   })
   // 再 load 一次（清空提示），证明其它路径不会让视口继续按删除增量更新。
   await session.load()

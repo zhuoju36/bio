@@ -319,6 +319,18 @@ export interface GeoAiToolDefinition {
   readonly inputSchema: GeoAiInputSchema
 }
 
+/**
+ * delta 写响应的内部标记：`writeSnapshot` 提前省掉 document 深拷贝时打上，
+ * `finishWrite` 据此确认“没有 document 是设计如此”，而不是读工具没文档。
+ * Symbol 随对象展开复制、不会被 JSON.stringify 序列化。
+ */
+const DELTA_SNAPSHOT = Symbol('bio-geo-delta-snapshot')
+
+/** Symbol 标记的读取（TS 不允许用 unique symbol 直接索引 string 记录）。 */
+function readSnapshotMarker(body: Record<string, unknown>): boolean {
+  return (body as Record<PropertyKey, unknown>)[DELTA_SNAPSHOT] === true
+}
+
 const AI_VEC3 = Object.freeze({
   type: 'array',
   items: { type: 'number' },
@@ -3041,8 +3053,10 @@ function sameDeltaValue(a: unknown, b: unknown): boolean {
  * - 新增/字段变化都进 changed（完整对象，客户端直接替换）；
  * - 旧数组里有、新数组里没有的 id 进 deleted（保持旧数组顺序）。
  *
- * O(N × 字段数)，6,700 对象实测 < 10 ms；没有引用相等可依赖，因此用
- * {@link sameDeltaValue} 逐字段比较。
+ * O(N) 引用扫描：`GeoStore` 的文档不可变，未改动的对象在前后两版里是**同一个
+ * 引用**（`#commit` 的 build 只替换改到的对象），所以先比引用、只有引用不同时
+ * 才逐字段比较。1.73 GiB / 5,574 对象一次单点 update 的 diff 从 ~50 ms 降到
+ * < 1 ms；撤销/重做交换的是整份文档引用，回退到逐字段路径，仍保持正确。
  */
 function deltaBetweenObjects(
   previous: readonly GeoObjectDef[],
@@ -3057,7 +3071,7 @@ function deltaBetweenObjects(
     if (object === undefined) continue
     nextIds.add(object.id)
     const before = previousById.get(object.id)
-    if (before === undefined || !sameDeltaValue(before, object)) {
+    if (before === undefined || (before !== object && !sameDeltaValue(before, object))) {
       changed.push({ id: object.id, index, object })
     }
   }
@@ -3126,6 +3140,30 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   /**
+   * 写响应快照：delta 模式**不深拷贝整份文档**（P2 写校验优化）。
+   *
+   * `snapshot()` 的 `document: store.document` 对 5.5 MB 文档要 13–16 ms；delta
+   * 响应本来就会在 `finishWrite` 里删掉 document，只保留 changed/deleted，所以
+   * 这里在 delta 模式下只拼历史/块编辑/revision。`finishWrite` 用
+   * `store.documentRef` 读同一份内部文档做 diff，不依赖响应体里的克隆。
+   *
+   * `DELTA_SNAPSHOT` 是给 `finishWrite` 的内部标记（Symbol 会随对象展开一起
+   * 复制、且不会被 JSON.stringify 序列化）：没有 document 的成功响应只有在
+   * 这个标记下才允许推进 revision，避免把“读工具没有文档”误当成写成功。
+   */
+  function writeSnapshot(options?: GeoWriteOptions): Record<string, unknown> {
+    if (options?.delta === true) {
+      return {
+        [DELTA_SNAPSHOT]: true,
+        history: store.history,
+        blockEdit: blockEditView(),
+        revision,
+      }
+    }
+    return snapshot()
+  }
+
+  /**
    * 写响应收尾：+1 revision、更新 diff 缓存；`delta` 时删掉整份 document，
    * 改成 `{changed, deleted}` + 文档级小字段。
    *
@@ -3138,32 +3176,48 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     options?: GeoWriteOptions,
   ): GeoApiResponse {
     if (response.status !== 200 || response.body['ok'] !== true) return response
-    const document = response.body['document']
-    if (!isRecord(document) || !Array.isArray(document['objects'])) return response
-    const next = document as unknown as ArchDocument
+    // delta 模式由 `writeSnapshot` 提前省掉了 document 深拷贝（见上）。
+    const deltaSnapshot = readSnapshotMarker(response.body)
+    const responseDocument = response.body['document']
+    if (
+      !deltaSnapshot &&
+      (!isRecord(responseDocument) || !Array.isArray(responseDocument['objects']))
+    ) {
+      return response
+    }
+    // 用内部只读引用做 diff/小字段缓存：写成功后 `#document` 已是新版，未改对象
+    // 保留旧引用，`deltaBetweenObjects` 因此可以按引用跳过（O(N) 而不是 O(N×字段)）。
+    const next = store.documentRef
     revision += 1
-    // 只有 delta 响应需要逐字段 diff；full 响应本来就把整份 document 交出去，
+    // 只有 delta 响应需要 diff；full 响应本来就把整份 document 交出去，
     // 不为了没人看的 changed 再扫一遍 6,700 个对象。
     const delta =
       options?.delta === true
         ? deltaBetweenObjects(committedObjects, next.objects)
         : { changed: [] as GeoDeltaChange[], deleted: [] as GeoObjectId[] }
-    const layersChanged = options?.delta === true && !sameDeltaValue(committedLayers, next.layers)
+    const layersChanged =
+      options?.delta === true &&
+      committedLayers !== next.layers &&
+      !sameDeltaValue(committedLayers, next.layers)
     const currentLayerChanged =
       options?.delta === true && committedCurrentLayerId !== next.currentLayerId
-    const countersChanged = options?.delta === true && !sameDeltaValue(committedCounters, next.counters)
-    // 数组另拷一份：响应对象可能被调用方继续持有，缓存不能被外部 push/清空。
-    committedObjects = [...next.objects]
+    const countersChanged =
+      options?.delta === true &&
+      committedCounters !== next.counters &&
+      !sameDeltaValue(committedCounters, next.counters)
+    // 保存对象数组的引用（不是克隆）：下一次写的引用比较靠它。
+    committedObjects = next.objects
     committedLayers = next.layers
     committedCurrentLayerId = next.currentLayerId
     committedCounters = next.counters
     const body: Record<string, unknown> = { ...response.body, revision }
+    delete (body as Record<PropertyKey, unknown>)[DELTA_SNAPSHOT]
     if (options?.delta === true) {
       delete body['document']
       body['changed'] = delta.changed
       body['deleted'] = delta.deleted
-      // 图层/当前层/计数器不是 GeoObject，只在变化时整份下发（都是图标量级）；
-      // 客户端 patch 后与 full document 逐字段相等。
+      // 图层/当前层/计数器不是 GeoObject，只在变化时整份下发（都是图标量级）：
+      // 图层数组/计数器的引用没变就说明内容没变，省掉逐字段比较。
       if (layersChanged) body['layers'] = next.layers
       if (currentLayerChanged) body['currentLayerId'] = next.currentLayerId
       if (countersChanged) body['counters'] = next.counters
@@ -3307,7 +3361,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         layerId: object.layerId,
         objectCount: objects.length,
       }
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3358,7 +3412,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         status: 200,
         body: {
           ok: true,
-          ...snapshot(),
+          ...writeSnapshot(options),
           definitionId: state.definitionId,
           name: nameValue === undefined ? state.name : nameValue.trim(),
           objectCount: edited.length,
@@ -3389,7 +3443,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return finishWrite(
       {
         status: 200,
-        body: { ok: true, ...snapshot(), cancelledDefinitionId: cancelled.definitionId },
+        body: { ok: true, ...writeSnapshot(options), cancelledDefinitionId: cancelled.definitionId },
       },
       options,
     )
@@ -3512,7 +3566,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (blocked !== undefined && specCreatesBlock(parsed.value)) return blocked
     try {
       const id = createFromSpec(parsed.value)
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), id } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options), id } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3535,7 +3589,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (blocked !== undefined) return blocked
     try {
       const ids = store.createObjects(objects)
-      return finishWrite({ status: 200, body: { ok: true, ids, ...snapshot() } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ids, ...writeSnapshot(options) } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3555,7 +3609,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (blocked !== undefined && parsed.value.some(specCreatesBlock)) return blocked
     try {
       const ids = store.createObjects(parsed.value)
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), ids } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options), ids } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3798,7 +3852,9 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       }
     }
 
-    const object = findGeoObject(store.document, id.value)
+    // 只读查找用内部引用：`store.document` 对 5.5 MB 文档要深拷贝一次，
+    // 单点 update 的请求解析不应把它算进写入延迟（P2 写校验优化）。
+    const object = findGeoObject(store.documentRef, id.value)
     if (object === undefined) {
       return {
         ok: false,
@@ -3842,7 +3898,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     } catch (error) {
       return storeErrorResponse(error)
     }
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   /**
@@ -3924,7 +3980,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     } catch (error) {
       return storeErrorResponse(error)
     }
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   /**
@@ -3966,7 +4022,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     try {
       const ids = store.updateObjects(updates)
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), ids } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options), ids } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4078,7 +4134,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       return finishWrite(
         {
           status: 200,
-          body: { ok: true, ...snapshot(), deleted: result.deleted },
+          body: { ok: true, ...writeSnapshot(options), deleted: result.deleted },
         },
         options,
       )
@@ -4698,7 +4754,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (order.value !== undefined) input.order = order.value
     try {
       const id = store.createLayer(input)
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), id } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options), id } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4748,7 +4804,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     try {
       store.updateLayer(id.value, patch)
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4774,7 +4830,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       return finishWrite(
         {
           status: 200,
-          body: { ok: true, ...snapshot(), deleted: result.deleted, moved: result.moved },
+          body: { ok: true, ...writeSnapshot(options), deleted: result.deleted, moved: result.moved },
         },
         options,
       )
@@ -4793,7 +4849,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!id.ok) return badRequest(id.message, id.field)
     try {
       store.setCurrentLayer(id.value)
-      return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+      return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4812,7 +4868,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     try {
       const assigned = store.assignLayer(ids.value, layerId.value)
       return finishWrite(
-        { status: 200, body: { ok: true, ...snapshot(), ids: assigned } },
+        { status: 200, body: { ok: true, ...writeSnapshot(options), ids: assigned } },
         options,
       )
     } catch (error) {
@@ -4822,12 +4878,12 @@ export function createGeoService(options: GeoApiOptions): GeoService {
 
   function undo(options?: GeoWriteOptions): GeoApiResponse {
     store.undo()
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   function redo(options?: GeoWriteOptions): GeoApiResponse {
     store.redo()
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   function reset(options?: GeoWriteOptions): GeoApiResponse {
@@ -4839,7 +4895,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     } catch (error) {
       return storeErrorResponse(error)
     }
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   /**
@@ -4972,7 +5028,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       }
       return openFailed(documentPath, `载入失败：${errorMessageOf(error)}`)
     }
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   /* ───────────────────── 3dm 交换（M6/P183） ───────────────────── */
@@ -5019,7 +5075,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       return threeDmInvalid(`3dm 导入结果无法写入当前文档：${errorMessageOf(error)}`)
     }
     return finishWrite(
-      { status: 200, body: { ok: true, ...snapshot(), warnings: imported.warnings } },
+      { status: 200, body: { ok: true, ...writeSnapshot(options), warnings: imported.warnings } },
       options,
     )
   }
@@ -5053,7 +5109,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         },
       }
     }
-    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
+    return finishWrite({ status: 200, body: { ok: true, ...writeSnapshot(options) } }, options)
   }
 
   /**
@@ -5119,7 +5175,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
             created: result.created,
             deleted: result.deleted,
             warnings: result.warnings,
-            ...snapshot(),
+            ...writeSnapshot(options),
           },
         },
         options,

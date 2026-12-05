@@ -244,6 +244,8 @@ export class CurveBatchBuilder {
         colors,
         recordIndex: new Uint32Array(vertexTotal / 2),
         segmentCount: vertexTotal / 2,
+        /** 本分块的拾取代理：P2 增量更新按 drawRange 只重算覆盖被改段的代理。 */
+        pickables: [],
       }
       built.chunkCount += 1
       let cursor = 0
@@ -317,6 +319,7 @@ export class CurveBatchBuilder {
       proxies.push(proxy)
       chunk.pickProxyCount = (chunk.pickProxyCount ?? 0) + 1
     }
+    chunk.pickables = proxies
     return proxies
   }
 
@@ -342,6 +345,7 @@ export class CurveBatchBuilder {
         colors,
         recordIndex: new Uint32Array(group.length),
         pointCount: group.length,
+        pickables: [],
       }
       built.chunkCount += 1
       for (let index = 0; index < group.length; index += 1) {
@@ -396,6 +400,7 @@ export class CurveBatchBuilder {
       proxies.push(proxy)
       chunk.pickProxyCount = (chunk.pickProxyCount ?? 0) + 1
     }
+    chunk.pickables = proxies
     return proxies
   }
 
@@ -562,6 +567,89 @@ export class CurveBatchBuilder {
     return removed
   }
 
+  /**
+   * P2 场景增量：**原地**重写一条曲线记录的顶点与颜色。
+   *
+   * 调用方保证 `entry.flat.length` 与记录当前顶点数一致（拓扑没变）；顶点数变了
+   * 说明采样段数/多段线点数变化，需要整份合批重排，调用方应回退全量重建。
+   * 只上传该分块的 position/color，并只重算覆盖该记录的拾取代理包围球——
+   * 其它分块/其它记录的顶点、VAO、拾取代理都不动。
+   *
+   * @param {string} id
+   * @param {{kind:string, locked:boolean, selected:boolean, base:number,
+   *   flat:Float32Array}} entry
+   * @returns {boolean} 是否完成原地更新
+   */
+  updateSegments(id, entry) {
+    const range = this.built?.ranges.get(id)
+    if (range === undefined || range.record.removed === true) return false
+    const record = range.record
+    if (!(entry.flat instanceof Float32Array)) return false
+    if (record.vertexCount !== entry.flat.length / 3) return false
+    const chunk = range.chunk
+    chunk.positions.set(entry.flat, range.vertexStart * 3)
+    record.kind = entry.kind
+    record.base = entry.base
+    record.locked = entry.locked
+    record.selected = entry.selected
+    record.color = this.resolveColor(entry.base, entry.locked, entry.selected)
+    range.base = entry.flat
+    this.writeRecordColor(chunk, record)
+    chunk.geometry.attributes.position.needsUpdate = true
+    chunk.geometry.attributes.color.needsUpdate = true
+    // 顶点动了：three 的视锥剔除/射线都会复用缓存包围球，必须让它按需重算。
+    chunk.geometry.boundingSphere = null
+    chunk.geometry.boundingBox = null
+    this.refreshSegmentPickBounds(chunk, range)
+    return true
+  }
+
+  /** P2：原地更新一个点（位置/样式/选中）；点永远只有一个顶点。 */
+  updatePoint(id, entry) {
+    const range = this.built?.pointRanges.get(id)
+    if (range === undefined || range.record.removed === true) return false
+    const position = entry.position
+    if (!Array.isArray(position) && !(position instanceof Float32Array)) return false
+    if (position.length !== 3) return false
+    const chunk = range.chunk
+    const record = range.record
+    chunk.positions[range.pointIndex * 3] = position[0]
+    chunk.positions[range.pointIndex * 3 + 1] = position[1]
+    chunk.positions[range.pointIndex * 3 + 2] = position[2]
+    record.kind = entry.kind
+    record.base = entry.base
+    record.locked = entry.locked
+    record.selected = entry.selected
+    record.color = this.resolvePointColor(entry.base, entry.locked, entry.selected)
+    range.base = position
+    this.writePointColor(chunk, record)
+    chunk.geometry.attributes.position.needsUpdate = true
+    chunk.geometry.attributes.color.needsUpdate = true
+    chunk.geometry.boundingSphere = null
+    chunk.geometry.boundingBox = null
+    for (const proxy of chunk.pickables ?? []) {
+      const drawRange = proxy.geometry.drawRange
+      const start = drawRange.start ?? 0
+      const count = drawRange.count ?? Infinity
+      if (range.pointIndex < start || range.pointIndex >= start + count) continue
+      proxy.geometry.boundingSphere = boundsOf(chunk.positions, start, Math.min(count, chunk.pointCount - start))
+    }
+    return true
+  }
+
+  /** 只重算覆盖被改记录的拾取代理包围球（每个分块几十个代理，O(代理数)）。 */
+  refreshSegmentPickBounds(chunk, range) {
+    const start = range.vertexStart
+    const end = range.vertexStart + range.record.vertexCount
+    for (const proxy of chunk.pickables ?? []) {
+      const drawRange = proxy.geometry.drawRange
+      const proxyStart = drawRange.start ?? 0
+      const proxyEnd = proxyStart + (drawRange.count ?? 0)
+      if (proxyEnd <= start || proxyStart >= end) continue
+      proxy.geometry.boundingSphere = boundsOf(chunk.positions, proxyStart, proxyEnd - proxyStart)
+    }
+  }
+
   /** 变换预览：把对象段写到位置属性（Gumball 拖拽实时预览）。 */
   writePreview(id, matrix) {
     const range = this.built?.ranges.get(id)
@@ -677,6 +765,77 @@ export function geometryPlanHash(segmentEntries, pointEntries) {
     mix(7)
     vertices += 3
     for (let index = 0; index < 3; index += 1) mix(Math.round(entry.position[index] * 10000))
+  }
+  mix(segmentEntries.length)
+  mix(pointEntries.length)
+  mix(vertices)
+  return hash >>> 0
+}
+
+/**
+ * 单条曲线/点条目的几何指纹（P2 场景增量）。
+ *
+ * 与 {@link geometryPlanHash} 的单项混合口径一致（id/kind/顶点量化），但只算
+ * **一个对象**。计划指纹由 {@link combinePlanHash} 用缓存的单项指纹组合得到，
+ * 一次编辑只需要重算被改对象的那一项，而不是把 7 万个顶点重新扫一遍。
+ */
+export function segmentEntryGeometryHash(entry) {
+  let hash = 2166136261 >>> 0
+  const mix = (value) => {
+    hash = (hash ^ (value >>> 0)) >>> 0
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  const mixString = (text) => {
+    for (let index = 0; index < text.length; index += 1) mix(text.charCodeAt(index))
+  }
+  mixString(entry.id)
+  mixString(entry.kind)
+  mix(entry.flat.length)
+  for (let index = 0; index < entry.flat.length; index += 1) {
+    mix(Math.round(entry.flat[index] * 10000))
+  }
+  return hash >>> 0
+}
+
+/** 单个点条目的几何指纹。 */
+export function pointEntryGeometryHash(entry) {
+  let hash = 2166136261 >>> 0
+  const mix = (value) => {
+    hash = (hash ^ (value >>> 0)) >>> 0
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  const mixString = (text) => {
+    for (let index = 0; index < text.length; index += 1) mix(text.charCodeAt(index))
+  }
+  mixString(entry.id)
+  mixString(entry.kind)
+  mix(7)
+  for (let index = 0; index < 3; index += 1) mix(Math.round(entry.position[index] * 10000))
+  return hash >>> 0
+}
+
+/**
+ * 用每条目的缓存指纹组合出计划指纹。
+ *
+ * `entry.geometryHash` 缺失时现场计算（兼容旧调用）；视口侧在创建条目时写入，
+ * 因此一次编辑的组合成本是 O(对象数) 的整数混合，而不是 O(顶点数)。
+ */
+export function combinePlanHash(segmentEntries, pointEntries) {
+  let hash = 2166136261 >>> 0
+  const mix = (value) => {
+    hash = (hash ^ (value >>> 0)) >>> 0
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  let vertices = 0
+  for (const entry of segmentEntries) {
+    mix(entry.geometryHash ?? segmentEntryGeometryHash(entry))
+    mix(entry.flat.length)
+    vertices += entry.flat.length
+  }
+  for (const entry of pointEntries) {
+    mix(entry.geometryHash ?? pointEntryGeometryHash(entry))
+    mix(7)
+    vertices += 3
   }
   mix(segmentEntries.length)
   mix(pointEntries.length)
