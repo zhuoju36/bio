@@ -190,6 +190,8 @@ test(
       const native = await import3dmFromPath(file, {
         backend: 'native',
         ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+        // 对拍用旧行为（Brep 跳过）：Brep 转换是 P362 新增链路，另有专门用例。
+        maxBreps: 0,
         timeoutMs: 120_000,
       })
       const python = await import3dmFromPath(file, {
@@ -248,6 +250,7 @@ test(
     const native = await import3dmFromPath(MEDIUM_3DM, {
       backend: 'native',
       ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+      maxBreps: 0,
       timeoutMs: 300_000,
     })
     assert.equal(native.stats.backend, 'native-cpp')
@@ -288,6 +291,7 @@ test(
     const native = await import3dmFromPath(LARGE_3DM, {
       backend: 'native',
       ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+      maxBreps: 0,
       timeoutMs: 600_000,
     })
     assert.equal(native.stats.objectCount, 113_988)
@@ -304,5 +308,48 @@ test(
     )
     assert.deepEqual(native.stats.skippedByKind, python.stats.skippedByKind)
     assert.deepEqual(countKinds(native.document.objects), countKinds(python.document.objects))
+  },
+)
+
+
+test(
+  '真实二进制：206 MiB 前 50 个 Brep → polysurface（需要 OCCT sidecar）',
+  {
+    skip:
+      nativeSkip ||
+      (process.env.BIO_OCCT_NATIVE_BIN === undefined
+        ? '未设置 BIO_OCCT_NATIVE_BIN（没有 OCCT sidecar，Brep 转换 skipped）'
+        : existsSync(MEDIUM_3DM)
+          ? false
+          : `缺少测试文件 ${MEDIUM_3DM}`),
+  },
+  async () => {
+    const { document, stats, warnings } = await import3dmFromPath(MEDIUM_3DM, {
+      backend: 'native',
+      ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+      maxBreps: 50,
+      brepDeflection: 0.5,
+      brepAngle: 0.5,
+      timeoutMs: 300_000,
+    })
+    assert.equal(stats.backend, 'native-cpp')
+    // 50 个 Brep 里 46 个在 2026-12-05 真机上成功（4 个 NURBS 面 pcurve/缝合
+    // 组合失败）；这里只断言"转换链路真的产出了 polysurface 且有效"，
+    // 不把具体数字写死成回归门槛。
+    assert.ok(stats.brepsImported > 0, `应至少转换 1 个 Brep，实际 ${stats.brepsImported}`)
+    assert.ok(stats.brepsSkipped > 0)
+    assert.equal(stats.brepsBudgetHit, true)
+    const polysurfaces = document.objects.filter((object) => object.kind === 'polysurface')
+    assert.equal(polysurfaces.length, stats.brepsImported)
+    const valid = polysurfaces.filter(
+      (object) => object.kind === 'polysurface' && object.valid,
+    )
+    assert.ok(valid.length > 0, '至少一个 polysurface valid=true')
+    const sample = valid[0]
+    if (sample?.kind !== 'polysurface') assert.fail('没有有效的 polysurface')
+    assert.ok(sample.mesh.triangleCount > 0)
+    assert.ok(sample.brepBase64.length > 0)
+    assert.ok(sample.topology.faces.length > 0)
+    assert.ok(warnings.some((warning) => warning.includes('Brep：已转换')))
   },
 )

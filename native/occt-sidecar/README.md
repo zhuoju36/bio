@@ -20,6 +20,22 @@ BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar \
   node --test packages/bio-occt-native/src/native.integration.test.ts
 ```
 
+验证 `import-brep-json`（P362，不建 session；3dm `--breps` 的 JSON 直接喂给
+`importBrepJson`）：
+
+```bash
+node --input-type=module -e "
+import { NativeOcctSidecar } from './packages/bio-occt-native/dist/index.js'
+const c = new NativeOcctSidecar({ binPath: '/tmp/bio-occt-sidecar/bin/bio-occt-sidecar' })
+const r = await c.importBrepJson({ faces: [ /* 3dm --breps 的 faces */ ], unitScale: 0.001 })
+console.log(r.faceCount, r.valid, r.mesh.indices.length / 3)
+await c.close()
+"
+```
+
+协议/面类型支持矩阵/失败边界见
+[`docs/native-occt-sidecar.md`](../../docs/native-occt-sidecar.md) §3.2。
+
 Docker：
 
 ```bash
@@ -55,7 +71,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs \
 |---|---|
 | `src/main.cpp` | 进程入口（SIGPIPE、主循环） |
 | `src/sidecar.cpp` | 会话/上限/协议分发/NDJSON IO |
-| `src/geometry.cpp` | OCCT 几何：箱/球/倒圆角、B 样条控制网、未修剪面、网格化、三角网格→多面 B-Rep（P262）、任意 B-Rep 选定边倒圆角（P269）、曲线网建面（P274）、B-Rep 单面反修剪（P307）、边混接 BlendEdge / 面混接 Surface Blend（P305，变半径/G1·G2/G0·G1）、body 构造/布尔/变换/查询/BREP·STL IO（K3） |
+| `src/geometry.cpp` | OCCT 几何：箱/球/倒圆角、B 样条控制网、未修剪面、网格化、三角网格→多面 B-Rep（P262）、任意 B-Rep 选定边倒圆角（P269）、曲线网建面（P274）、B-Rep 单面反修剪（P307）、边混接 BlendEdge / 面混接 Surface Blend（P305）、body 构造/布尔/变换/查询/BREP·STL IO（K3）、3dm Brep JSON → 精确 B-Rep（P362，`importBrepJson`） |
 | `third_party/nlohmann/` | 单头 JSON 库（MIT，vendored） |
 | `scripts/build-occt-minimal.sh` | 下载 + 构建最小 OCCT |
 | `scripts/build-sidecar.sh` | 配置/编译/安装 sidecar |
@@ -72,3 +88,4 @@ exception，sidecar 动态链接；部署方可用自己的 OCCT 构建替换库
 | `BIO_OCCT_NATIVE_BIN` | sidecar 可执行文件路径（客户端/探测用）；客户端不传 `binPath` 时也按"env → 随包相对路径"发现，详见打包文档 §4 |
 | `BIO_GEOMETRY_RUNTIME` | `auto`（缺省）/ `wasm` / `native`；K2 的 auto 在 sidecar 只有最小几何时继续用 wasm |
 | `SOURCE_DATE_EPOCH` | 打包脚本的归档时间戳（固定后同输入可复现；也可用 `--epoch`） |
+| `BIO_OCCT_IMPORT_DEBUG_BREP` | 调试：`importBrepJson` 在网格化前把当前 B-Rep 写到该路径（排查"某面没有网格"用） |

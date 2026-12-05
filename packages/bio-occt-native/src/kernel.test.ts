@@ -59,6 +59,7 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   blendBrepSurfaces: false,
   networkSurface: true,
   matchSurface: true,
+  importBrepJson: true,
   brepImport: true,
   brepExport: true,
   stlExport: true,

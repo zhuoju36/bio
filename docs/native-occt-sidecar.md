@@ -147,6 +147,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `disposeBody` | `{sessionId, bodyId}` | `{disposed}`（K3） |
 | `importBody` | `{sessionId, format:'brep', bytesBase64}` | `{bodyId, faceCount, mass}`（K3） |
 | `exportBody` | `{sessionId, bodyId, format:'brep'\|'stl', maxTriangles?}` | `{bytesBase64, byteLength, filename}`（K3） |
+| `importBrepJson` | `{spec:{faces:[…], unitScale?, tolerance?, sewTolerance?}, deflection?, angle?, maxTriangles?, shapeId?}` | 精确 B-Rep 快照 + 拓扑/网格/warnings（P362，见 §3.2；别名 `import-brep-json`） |
 
 `mass` 是 GProp 精确积分（volume/area/centroid/bounds，可选 9 项惯性）；
 `queryBody` 的 ray 只取沿归一化方向参数 `>= 0` 的朝前命中。body 句柄是
@@ -186,7 +187,111 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 }
 ```
 
-### 3.2 错误码
+### 3.2 `importBrepJson`（3dm Brep → polysurface，P362）
+
+`3dm-sidecar --breps` 把 `ON_Brep` 的精确曲面/trim 写成 JSON，本方法把它
+重建为 OCCT `TopoDS_Shape`，然后缝合（尽量 `MakeSolid`）、三角化，返回可直接
+落成文档 `polysurface` 的快照。**不建 session/句柄**：结果由调用方持久化。
+
+输入（坐标是**源文件单位**；`unitScale` 在最后统一缩放到米）：
+
+```json
+{
+  "unitScale": 0.001,
+  "tolerance": 1e-6,
+  "sewTolerance": 1e-4,
+  "faces": [{
+    "surface": {"kind": "plane", "origin": [0,0,0], "normal": [0,0,1], "xAxis": [1,0,0]},
+    "orientation": "forward",
+    "tolerance": 1e-6,
+    "loops": [{
+      "kind": "outer",
+      "trims": [{
+        "curve2d": {"kind":"bspline","degree":1,"poles":[[0,0],[1,0]],
+                    "knots":[0,1],"multiplicities":[2,2],"domain":[0,1],"reversed":false},
+        "edge3d":  {"kind":"line","start":[0,0,0],"end":[1,0,0]},
+        "start": [0,0,0], "end": [1,0,0], "tolerance": 1e-6
+      }]
+    }]
+  }]
+}
+```
+
+曲面 `kind` 与参数（全部为**精确**表达，不做拟合）：
+
+| kind | 字段 | OCCT 构造 |
+|---|---|---|
+| `plane` | `origin, normal, xAxis?` | `Geom_Plane(gp_Ax3)` |
+| `cylinder` | `origin, axis, xAxis?, radius` | `Geom_CylindricalSurface`（u=角度、v=轴向） |
+| `cone` | `apex, axis, xAxis?, radius, halfAngle` | `Geom_ConicalSurface`（apex 为原点） |
+| `sphere` | `center, axis, xAxis?, radius` | `Geom_SphericalSurface` |
+| `torus` | `center, axis, xAxis?, majorRadius, minorRadius` | `Geom_ToroidalSurface` |
+| `revolution` | `curve, axis{origin,direction}` | `Geom_SurfaceOfRevolution`（整周） |
+| `extrusion` | `profile, vector` | `Geom_SurfaceOfLinearExtrusion`（纯平移） |
+| `bspline` | `degreeU/degreeV, poles[u][v], weights?, knotsU/V + multiplicitiesU/V?` | `Geom_BSplineSurface`（两端重数 +1 后与 OCCT 结点约定一致） |
+
+2D/3D 曲线支持 `line` 与 `bspline`（含 rational `weights`、`domain`、`reversed`）；
+`domain` 是**源参数域**，`reversed` 表示 proxy 与基曲线反向。`edge3d` 可省略
+（奇异 trim）：此时按 pcurve 在曲面上求值/插值。`start`/`end` 是 loop 方向的
+顶点，缺省时取 3D 边端点。
+
+输出：
+
+```json
+{
+  "ok": true, "shapeId": "brep-import",
+  "brepBase64": "…", "byteLength": 9473,
+  "inputFaceCount": 6, "faceCount": 6, "edgeCount": 12, "vertexCount": 8,
+  "solid": false, "closed": true, "freeEdgeCount": 0, "nonManifoldEdgeCount": 0,
+  "valid": true, "area": 588.96,
+  "bounds": {"min":[…], "max":[…]},
+  "mesh": {"positions":[…], "normals":[…], "indices":[…], "faceOfTriangle":[…]},
+  "topology": {
+    "faceCount": 6, "edgeCount": 12,
+    "faces": [{"index":0, "area":4.8, "triangleCount":2}, …],
+    "edges": [{"index":0, "length":19.685, "points":[x,y,z,…], "faceIndices":[0,1]}, …]
+  },
+  "warnings": ["face[3] 已跳过：…"]
+}
+```
+
+失败策略：**逐面**构建。不能精确表达/重建失败的面写进 `warnings` 并继续；
+全部面失败才返回 `sidecar-import-failed`。本版明确不支持/会失败的情况：
+
+- **periodic NURBS**（曲面/曲线）→ warning，跳过该面；
+- **SumSurface/OffsetSurface**：只有 `GetNurbForm` 返回 1（locus 与参数化都精确）
+  才接受；返回 2 时逐点验证参数化，不一致就跳过；
+- **revolution 非整周**、**extrusion 扭转/变截面**（两端 profile 朝向不同）→ 跳过；
+- **缝合会丢 pcurve**：缝合后按 3D 边投影重建；闭合曲面的 seam（u=0 / u=2π）
+  可能因此不精确，失败面会回退为未缝合的 face 复合体并写 warning；
+- `MakeSolid` 会尝试，但内存形状的 `BRepCheck` 可能因 pcurve 表示不判 valid；
+  此时**保留 valid 的闭合壳**（`solid=false`），不伪造实体。
+
+`unitScale` 缩放几何但不缩放 OCCT 内部 tolerance（来自源文件的容差按源单位，
+偏严不影响显示）；`maxTriangles` 超限直接报错，不返回半套网格。
+
+#### 真机验收（2026-12-05，`BIO_3DM_MAX_BREPS=50`）
+
+| 项目 | 数字 |
+|---|---|
+| 3dm sidecar 提取 50 个 Brep | 5.23 s / 329 面 / 2.56 MB JSON / RSS 429 MB |
+| OCCT 50 次转换 | 4.04 s / RSS 29.4 MB |
+| 成功 / 失败 | **46 / 4**；17,137 三角形；BRep 快照共 546,779 B |
+| 单 Brep 平均 | 80.8 ms（46 个成功的平均 87.8 ms） |
+| 端到端 206 MiB 导入 | 10.42 s；文档 1,980 对象（1,934 + 46 polysurface） |
+| `--breps` 关闭 | 文档 1,934 对象、`skippedByKind.Brep=30552`（旧数字不变） |
+
+4 个失败面组合（第 3/193/206/226 个 Brep）都是"NURBS 面 pcurve 重建/缝合后
+无法三角化"，如实跳过。最小真机（2 个 Brep 长方体）两个 polysurface 均
+`valid=true`、`solid=true`、12 三角形，面积 108/94 m² 与解析值一致：
+
+本机验收截图（`docs/ui-mockups/real/` 下的 `*.png` 按仓库约定不入库，仅本机
+保留）：`p362-brep-polysurface-scene.png`（modeling 视口渲染两个 polysurface）+
+`p362-brep-polysurface-selected.png`（属性面板「6 面 12 边 / 封闭实体 是 /
+BRep 有效 是」）。数字与步骤见
+[`ui-mockups/real/p362-verify-log.txt`](ui-mockups/real/p362-verify-log.txt)。
+
+### 3.3 错误码
 
 | code | 语义 |
 |---|---|
@@ -203,7 +308,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `sidecar-internal-error` | 未预期异常 |
 | `sidecar-missing` / `sidecar-start-failed` / `sidecar-crashed` / `sidecar-timeout` | 客户端侧传输错误（不来自 sidecar 响应） |
 
-### 3.3 资源上限
+### 3.4 资源上限
 
 | 限制 | 值 |
 |---|---|

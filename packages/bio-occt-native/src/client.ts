@@ -73,6 +73,7 @@ import {
   parseBodyInfoResult,
   parseBodyQueryResult,
   parseBodyTessellationResult,
+  parseBrepImportResult,
   parseBrepBlendEdgeResult,
   parseBrepBlendSurfaceResult,
   parseBrepFilletResult,
@@ -95,6 +96,9 @@ import type {
   NativeBodyInfo,
   NativeBodyQueryResult,
   NativeBodyTessellation,
+  NativeBrepImportOptions,
+  NativeBrepImportResult,
+  NativeBrepImportSpec,
   NativeBrepBlendEdgeResult,
   NativeBrepBlendSurfaceResult,
   NativeBrepFilletResult,
@@ -1320,6 +1324,54 @@ export class NativeOcctSidecar {
   }
 
   /**
+   * 3dm Brep 描述 → 精确 B-Rep 快照（P362，`importBrepJson`）。
+   *
+   * 与 `importBody`（BRep 文本字节）不同：输入是 3dm sidecar 从 `ON_Brep`
+   * 抽出的曲面/NURBS 控制网 + trim（2D pcurve/3D 边），由 OCCT 真正重建
+   * TopoDS_Shape，再缝合、尽量提升为 solid、三角化。
+   *
+   * 语义是**逐面诚实**：不能表达的面由 sidecar 记进 `warnings` 并跳过，成功
+   * 的面照样返回；只有全部失败才报错。结果可直接写进文档 `polysurface`
+   * （`bytes` → `brepBase64`，`topology`/`mesh`/`area`/`bounds` 同名字段）。
+   *
+   * 调用不建 session/句柄：快照由调用方持久化，sidecar 不保留副本。
+   */
+  async importBrepJson(
+    spec: NativeBrepImportSpec,
+    options: NativeBrepImportOptions = {},
+  ): Promise<NativeBrepImportResult> {
+    const params = assertBrepImportSpec(spec)
+    if (options.deflection !== undefined) {
+      params['deflection'] = assertDeflection(options.deflection)
+    }
+    if (options.angle !== undefined) params['angle'] = assertAngle(options.angle)
+    if (options.maxTriangles !== undefined) {
+      const maxTriangles = options.maxTriangles
+      if (!Number.isInteger(maxTriangles) || maxTriangles < 1) {
+        throwInvalid('maxTriangles 必须是 >= 1 的整数。')
+      }
+      const limit = this.#maxTriangles()
+      if (maxTriangles > limit) {
+        throwInvalid(`maxTriangles ${maxTriangles} 超过 sidecar 上限 ${limit}。`)
+      }
+      params['maxTriangles'] = maxTriangles
+    }
+    const timeoutMs = options.timeoutMs ?? this.#options.timeoutMs
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.importBrepJson !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 importBrepJson 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('importBrepJson', params, timeoutMs)
+      return parseBrepImportResult(result, this.#maxTriangles())
+    })
+  }
+
+  /**
    * 任意 B-Rep 的选定边倒圆角（P269，FilletEdge）。
    *
    * 真正调用 sidecar 的 `BRepFilletAPI_MakeFillet`，返回**新** BRep 的完整
@@ -1886,6 +1938,39 @@ function assertIndex(value: number, what: string): number {
     throwInvalid(`${what} 必须是 >= 0 的整数（收到 ${String(value)}）。`)
   }
   return value
+}
+
+/**
+ * 校验 `importBrepJson` 顶层输入。
+ *
+ * 逐面几何的完整校验在 sidecar（它才是几何权威）；客户端只保证：faces 是
+ * 非空数组、unitScale/tolerance/sewTolerance 是正有限数、结构能被 JSON 编码。
+ * 深层字段名写错时 sidecar 会给出带面号的可读错误。
+ */
+function assertBrepImportSpec(spec: NativeBrepImportSpec): Record<string, unknown> {
+  if (spec === null || typeof spec !== 'object' || !Array.isArray(spec.faces)) {
+    throwInvalid('importBrepJson 需要 {faces:[...]}（faces 必须是非空数组）。')
+  }
+  if (spec.faces.length === 0) {
+    throwInvalid('importBrepJson.faces 不能为空。')
+  }
+  const params: Record<string, unknown> = { spec }
+  if (spec.unitScale !== undefined) {
+    if (!Number.isFinite(spec.unitScale) || spec.unitScale <= 0) {
+      throwInvalid('importBrepJson.unitScale 必须是正有限数。')
+    }
+  }
+  if (spec.tolerance !== undefined) {
+    if (!Number.isFinite(spec.tolerance) || spec.tolerance <= 0) {
+      throwInvalid('importBrepJson.tolerance 必须是正有限数。')
+    }
+  }
+  if (spec.sewTolerance !== undefined) {
+    if (!Number.isFinite(spec.sewTolerance) || spec.sewTolerance <= 0) {
+      throwInvalid('importBrepJson.sewTolerance 必须是正有限数。')
+    }
+  }
+  return params
 }
 
 /**

@@ -76,6 +76,7 @@ export const NATIVE_SIDECAR_METHODS = [
   'setSurfacePole',
   'rebuildFace',
   'meshToBrep',
+  'importBrepJson',
   'filletBrepEdges',
   'untrimBrepFace',
   'blendBrepEdges',
@@ -163,6 +164,14 @@ export interface NativeSidecarCapabilities {
   readonly brepExport: boolean
   /** 二进制 STL 导出（由 BRepMesh 三角化直接写）。 */
   readonly stlExport: boolean
+  /**
+   * 3dm Brep 描述 → 精确 B-Rep 快照（P362，`importBrepJson`）。
+   *
+   * 与 `brepImport`（BRep 文本字节）不同：输入是 {faces:[...]} 的曲面/trim
+   * JSON，由 3dm sidecar 从 ON_Brep 抽出。缺失按 false 处理：旧 sidecar 没有
+   * 该方法，`bio-3dm-native` 会跳过 Brep 并给出明确原因。
+   */
+  readonly importBrepJson: boolean
   /** STEP/IGES 属于 DataExchange；最小构建没编，明确 false。 */
   readonly stepImport: boolean
   readonly igesImport: boolean
@@ -374,6 +383,226 @@ export interface NativeMeshBrepResult {
   readonly bounds: SolidBBox
   readonly mesh: MeshData
   readonly topology: NativeMeshBrepTopology
+}
+
+/**
+ * `importBrepJson` 的输入（P362）：3dm Brep 的精确描述。
+ *
+ * 坐标系是**源文件单位**；`unitScale`（如 mm→m 的 0.001）由 sidecar 在最后
+ * 统一缩放，所以 2D trim 的 (u,v) 仍是源曲面参数，不需要调用方换算。
+ *
+ * 曲面种类只列能精确表达的那些：plane/cylinder/cone/sphere/torus/revolution/
+ * extrusion/bspline。3dm 里 Rhino 存成 NURBS 的圆柱/球/圆环会以 bspline 出现
+ * （几何仍然精确），不会为了"看起来支持"而伪造解析面。
+ */
+export interface NativeBrepCurveLine2d {
+  readonly kind: 'line'
+  readonly start: readonly number[]
+  readonly end: readonly number[]
+  readonly domain?: readonly number[]
+  readonly reversed?: boolean
+}
+
+export interface NativeBrepCurveBspline2d {
+  readonly kind: 'bspline'
+  readonly degree: number
+  readonly poles: readonly (readonly number[])[]
+  readonly weights?: readonly number[]
+  /** distinct 结点（配合 multiplicities）或完整 flat 结点向量。 */
+  readonly knots?: readonly number[]
+  readonly multiplicities?: readonly number[]
+  readonly domain?: readonly number[]
+  readonly reversed?: boolean
+}
+
+export type NativeBrepCurve2d = NativeBrepCurveLine2d | NativeBrepCurveBspline2d
+
+export interface NativeBrepCurveLine3d {
+  readonly kind: 'line'
+  readonly start: readonly number[]
+  readonly end: readonly number[]
+  readonly domain?: readonly number[]
+  readonly reversed?: boolean
+}
+
+export interface NativeBrepCurveBspline3d {
+  readonly kind: 'bspline'
+  readonly degree: number
+  readonly poles: readonly (readonly number[])[]
+  readonly weights?: readonly number[]
+  readonly knots?: readonly number[]
+  readonly multiplicities?: readonly number[]
+  readonly domain?: readonly number[]
+  readonly reversed?: boolean
+}
+
+export type NativeBrepCurve3d = NativeBrepCurveLine3d | NativeBrepCurveBspline3d
+
+export interface NativeBrepTrim {
+  readonly curve2d?: NativeBrepCurve2d
+  readonly edge3d?: NativeBrepCurve3d
+  /** 源 B-Rep 顶点（loop 方向）；缺省时从 edge3d 端点推。 */
+  readonly start?: readonly number[]
+  readonly end?: readonly number[]
+  readonly tolerance?: number
+}
+
+export interface NativeBrepLoop {
+  readonly kind: 'outer' | 'inner'
+  readonly trims: readonly NativeBrepTrim[]
+}
+
+export interface NativeBrepPlaneSurface {
+  readonly kind: 'plane'
+  readonly origin: readonly number[]
+  readonly normal: readonly number[]
+  readonly xAxis?: readonly number[]
+}
+
+export interface NativeBrepCylinderSurface {
+  readonly kind: 'cylinder'
+  readonly origin: readonly number[]
+  readonly axis: readonly number[]
+  readonly xAxis?: readonly number[]
+  readonly radius: number
+}
+
+export interface NativeBrepConeSurface {
+  readonly kind: 'cone'
+  readonly apex: readonly number[]
+  readonly axis: readonly number[]
+  readonly xAxis?: readonly number[]
+  readonly radius: number
+  readonly halfAngle: number
+}
+
+export interface NativeBrepSphereSurface {
+  readonly kind: 'sphere'
+  readonly center: readonly number[]
+  readonly axis: readonly number[]
+  readonly xAxis?: readonly number[]
+  readonly radius: number
+}
+
+export interface NativeBrepTorusSurface {
+  readonly kind: 'torus'
+  readonly center: readonly number[]
+  readonly axis: readonly number[]
+  readonly xAxis?: readonly number[]
+  readonly majorRadius: number
+  readonly minorRadius: number
+}
+
+export interface NativeBrepRevolutionSurface {
+  readonly kind: 'revolution'
+  readonly curve: NativeBrepCurve3d
+  readonly axis: { readonly origin: readonly number[]; readonly direction: readonly number[] }
+}
+
+export interface NativeBrepExtrusionSurface {
+  readonly kind: 'extrusion'
+  readonly profile: NativeBrepCurve3d
+  readonly vector: readonly number[]
+}
+
+export interface NativeBrepBsplineSurface {
+  readonly kind: 'bspline'
+  readonly degreeU: number
+  readonly degreeV: number
+  readonly poles: readonly (readonly (readonly number[])[])[]
+  readonly weights?: readonly (readonly number[])[]
+  /** distinct 结点 + 重数，或完整 flat 结点向量。 */
+  readonly knotsU?: readonly number[]
+  readonly multiplicitiesU?: readonly number[]
+  readonly knotsV?: readonly number[]
+  readonly multiplicitiesV?: readonly number[]
+}
+
+export type NativeBrepSurface =
+  | NativeBrepPlaneSurface
+  | NativeBrepCylinderSurface
+  | NativeBrepConeSurface
+  | NativeBrepSphereSurface
+  | NativeBrepTorusSurface
+  | NativeBrepRevolutionSurface
+  | NativeBrepExtrusionSurface
+  | NativeBrepBsplineSurface
+
+export interface NativeBrepFace {
+  readonly surface: NativeBrepSurface
+  readonly orientation?: 'forward' | 'reversed'
+  readonly tolerance?: number
+  readonly loops: readonly NativeBrepLoop[]
+}
+
+export interface NativeBrepImportSpec {
+  readonly faces: readonly NativeBrepFace[]
+  /** 源单位 → 米（3dm 的 metersPerUnit）；缺省 1。 */
+  readonly unitScale?: number
+  /** 逐面缺省 tolerance（源单位）。 */
+  readonly tolerance?: number
+  /** 缝合容差（源单位）；缺省由 sidecar 取 tolerance 的保守倍数。 */
+  readonly sewTolerance?: number
+}
+
+export interface NativeBrepImportOptions {
+  /** 弦高（米；缺省 0.5，与 3dm 导入需求一致）。 */
+  readonly deflection?: number
+  /** 角度容差（弧度；缺省 0.5）。 */
+  readonly angle?: number
+  readonly maxTriangles?: number
+  readonly timeoutMs?: number
+}
+
+export interface NativeBrepImportFaceInfo {
+  readonly index: number
+  readonly area: number
+  readonly triangleCount: number
+}
+
+export interface NativeBrepImportEdgeInfo {
+  readonly index: number
+  /** 边长度（米）。 */
+  readonly length: number
+  /** 边折线（世界坐标、米；flat xyz）。 */
+  readonly points: Float32Array
+  /** 相邻面在 topology.faces 里的 0 基下标。 */
+  readonly faceIndices: Uint32Array
+}
+
+/**
+ * `importBrepJson` 的结果（P362）。
+ *
+ * `bytes` 是 `BRepTools::Write` 文本字节，可直接写进文档 `polysurface.brepBase64`
+ * （解码后即是 `bytes`）。`topology.faces[i].triangleCount` 与 `mesh` 的自洽性
+ * 由解析器校验，保证面选择用的前缀和不会指错面。
+ */
+export interface NativeBrepImportResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  /** 输入 JSON 的面数（含失败面）。 */
+  readonly inputFaceCount: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: boolean
+  readonly closed: boolean
+  readonly freeEdgeCount: number
+  readonly nonManifoldEdgeCount: number
+  readonly valid: boolean
+  readonly area: number
+  readonly volume?: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: {
+    readonly faceCount: number
+    readonly edgeCount: number
+    readonly faces: readonly NativeBrepImportFaceInfo[]
+    readonly edges: readonly NativeBrepImportEdgeInfo[]
+  }
+  /** 逐面失败/近似的可读说明（不静默吞掉）。 */
+  readonly warnings: readonly string[]
 }
 
 /**
@@ -904,6 +1133,7 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
     'blendBrepSurfaces',
     'networkSurface',
     'matchSurface',
+    'importBrepJson',
     'brepExport',
     'stlExport',
     'stepImport',
@@ -1465,6 +1695,182 @@ export function parseMeshBrepResult(
     bounds: parseBounds(record['bounds']),
     mesh,
     topology: { solid, faceAreas, edges },
+  }
+}
+
+/**
+ * 校验 `importBrepJson` 结果（P362）。
+ *
+ * `topology.faces` 的 0 基下标必须连续、逐面 `triangleCount` 之和必须等于显示
+ * 网格三角形数；`topology.edges` 的 `faceIndices` 必须落在面表内。这是面选择
+ * （前缀和映射）与文档 `polysurface` 写闸门依赖的不变量，解析阶段就拒绝畸形
+ * 快照，而不是等到渲染/保存时表现成"选错面"。
+ */
+export function parseBrepImportResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeBrepImportResult {
+  const record = requireRecord(value, 'importBrepJson 结果')
+  const bytes = decodeBase64(requireString(record['brepBase64'], 'brepBase64'), 'brepBase64')
+  if (bytes.length > maxBytes) {
+    throw protocolError(
+      `importBrepJson 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；该 Brep 过大，` +
+        '文档 polysurface.brepBase64 上限为 8 MB，请拆分后再导入。',
+    )
+  }
+  const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(
+      `byteLength ${byteLength} 与 brepBase64 解码长度 ${bytes.length} 不一致。`,
+    )
+  }
+  const inputFaceCount = requireInteger(record['inputFaceCount'], 'inputFaceCount', 1)
+  const faceCount = requireInteger(record['faceCount'], 'faceCount', 1)
+  if (faceCount > inputFaceCount) {
+    throw protocolError(
+      `faceCount ${faceCount} 大于 inputFaceCount ${inputFaceCount}（缝合不会增加面数）。`,
+    )
+  }
+  const edgeCount = requireInteger(record['edgeCount'], 'edgeCount', 0)
+  const vertexCount = requireInteger(record['vertexCount'], 'vertexCount', 0)
+  const solid = requireBoolean(record['solid'], 'solid')
+  const closed = requireBoolean(record['closed'], 'closed')
+  const freeEdgeCount = requireInteger(record['freeEdgeCount'], 'freeEdgeCount', 0)
+  const nonManifoldEdgeCount = requireInteger(
+    record['nonManifoldEdgeCount'],
+    'nonManifoldEdgeCount',
+    0,
+  )
+  if (closed !== (freeEdgeCount === 0 && nonManifoldEdgeCount === 0)) {
+    throw protocolError('closed 与 freeEdgeCount/nonManifoldEdgeCount 不一致。')
+  }
+  const valid = requireBoolean(record['valid'], 'valid')
+  const area = requireNonNegativeFinite(record['area'], 'area')
+  const volumeRaw = record['volume']
+  if (volumeRaw !== undefined && !solid) {
+    throw protocolError('volume 只在 solid=true 时给出。')
+  }
+  const bounds = parseBounds(record['bounds'])
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  const triangleCount = mesh.indices.length / 3
+  if (triangleCount === 0) {
+    throw protocolError('importBrepJson 的显示网格为空（成功导入的 B-Rep 应该可三角化）。')
+  }
+
+  const topology = requireRecord(record['topology'], 'topology')
+  const topologyFaceCount = requireInteger(topology['faceCount'], 'topology.faceCount', 1)
+  const topologyEdgeCount = requireInteger(topology['edgeCount'], 'topology.edgeCount', 0)
+  if (topologyFaceCount !== faceCount || topologyEdgeCount !== edgeCount) {
+    throw protocolError(
+      `topology 计数 ${topologyFaceCount}/${topologyEdgeCount} 与 faceCount/edgeCount ` +
+        `${faceCount}/${edgeCount} 不一致。`,
+    )
+  }
+  const rawFaces = topology['faces']
+  if (!Array.isArray(rawFaces) || rawFaces.length !== faceCount) {
+    throw protocolError('topology.faces 必须是长度等于 faceCount 的数组。')
+  }
+  const faces = rawFaces.map((item, index) => {
+    const face = requireRecord(item, `topology.faces[${index}]`)
+    const faceIndex = requireInteger(face['index'], `topology.faces[${index}].index`, 0)
+    if (faceIndex !== index) {
+      throw protocolError(
+        `topology.faces[${index}].index 必须是 ${index}（收到 ${faceIndex}）。`,
+      )
+    }
+    return {
+      index,
+      area: requireNonNegativeFinite(face['area'], `topology.faces[${index}].area`),
+      triangleCount: requireInteger(
+        face['triangleCount'],
+        `topology.faces[${index}].triangleCount`,
+        0,
+      ),
+    }
+  })
+  const countedTriangles = faces.reduce((sum, face) => sum + face.triangleCount, 0)
+  if (countedTriangles !== triangleCount) {
+    throw protocolError(
+      `topology.faces 的 triangleCount 之和 ${countedTriangles} 与网格三角形数 ` +
+        `${triangleCount} 不一致。`,
+    )
+  }
+
+  const rawEdges = topology['edges']
+  if (!Array.isArray(rawEdges) || rawEdges.length !== edgeCount) {
+    throw protocolError('topology.edges 必须是长度等于 edgeCount 的数组。')
+  }
+  const edges = rawEdges.map((item, index) => {
+    const edge = requireRecord(item, `topology.edges[${index}]`)
+    const edgeIndex = requireInteger(edge['index'], `topology.edges[${index}].index`, 0)
+    if (edgeIndex !== index) {
+      throw protocolError(
+        `topology.edges[${index}].index 必须是 ${index}（收到 ${edgeIndex}）。`,
+      )
+    }
+    const points = requireNumberArray(edge['points'], `topology.edges[${index}].points`)
+    if (points.length < 6 || points.length % 3 !== 0) {
+      throw protocolError(
+        `topology.edges[${index}].points 必须是至少 2 个顶点的 flat xyz` +
+          `（当前长度 ${points.length}）。`,
+      )
+    }
+    const rawFaceIndices = requireNumberArray(
+      edge['faceIndices'],
+      `topology.edges[${index}].faceIndices`,
+    )
+    const faceIndices = rawFaceIndices.map((face, corner) => {
+      if (!Number.isInteger(face) || face < 0 || face >= faceCount) {
+        throw protocolError(
+          `topology.edges[${index}].faceIndices 含非法面号 ${face}（faceCount=${faceCount}）。`,
+        )
+      }
+      return face
+    })
+    return {
+      index,
+      length: requireNonNegativeFinite(edge['length'], `topology.edges[${index}].length`),
+      points: Float32Array.from(points),
+      faceIndices: Uint32Array.from(faceIndices),
+    }
+  })
+
+  const rawWarnings = record['warnings']
+  const warnings: string[] = []
+  if (rawWarnings !== undefined) {
+    if (!Array.isArray(rawWarnings)) {
+      throw protocolError('warnings 必须是字符串数组。')
+    }
+    for (const [index, item] of rawWarnings.entries()) {
+      if (typeof item !== 'string') {
+        throw protocolError(`warnings[${index}] 必须是字符串。`)
+      }
+      warnings.push(item)
+    }
+  }
+
+  return {
+    shapeId: requireString(record['shapeId'], 'shapeId'),
+    bytes,
+    byteLength,
+    inputFaceCount,
+    faceCount,
+    edgeCount,
+    vertexCount,
+    solid,
+    closed,
+    freeEdgeCount,
+    nonManifoldEdgeCount,
+    valid,
+    area,
+    ...(volumeRaw === undefined
+      ? {}
+      : { volume: requireNonNegativeFinite(volumeRaw, 'volume') }),
+    bounds,
+    mesh,
+    topology: { faceCount, edgeCount, faces, edges },
+    warnings,
   }
 }
 

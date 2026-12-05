@@ -59,8 +59,12 @@ void AppendJsonEscaped(std::string& out, const std::string& utf8) {
 }
 
 void AppendKey(std::string& out, const char* key) {
-  // 行首是 '{'（或数组里的 '{'）时不补逗号；其余情况说明前面已有完整字段。
-  if (!out.empty() && out.back() != '{' && out.back() != '[') out += ',';
+  // 行首是 '{'（或数组里的 '{'）时不补逗号；显式写了逗号（P362 的复杂嵌套
+  // 结构为了可读性会先 out += ','）时也不再补第二个——JSON 里不会有两个连续
+  // 逗号，容忍它比要求每个调用点记住"AppendKey 会自己加逗号"更稳。
+  if (!out.empty() && out.back() != '{' && out.back() != '[' && out.back() != ',') {
+    out += ',';
+  }
   out += '"';
   AppendJsonEscaped(out, key);
   out += "\":";

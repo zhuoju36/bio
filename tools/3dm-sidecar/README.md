@@ -153,15 +153,48 @@ tools/3dm-sidecar/
 
    `code`：`usage`（参数不对）、`read-failed`（不是 3dm/版本过新/损坏）。
 
-### 为什么不逐行输出 Brep
+### Brep：默认聚合跳过，`--breps` 时输出精确描述（P362）
 
-1.73 GiB 文件有 10 万+ 个 Brep；逐行输出会把“跳过”变成几十 MB 噪声。sidecar
-只在 `done.stats.skippedByKind` 里按 Rhino 类型名聚合（`Brep` / `PolyCurve` /
-`InstanceReference` / `InstanceDefinitionObject` / …），Node 侧生成一条聚合
-warning。这是本 sidecar 最重要的性能决定。
+1.73 GiB 文件有 10 万+ 个 Brep；**默认**逐行输出会把“跳过”变成几十 MB 噪声，
+所以 sidecar 只在 `done.stats.skippedByKind` 里按 Rhino 类型名聚合（`Brep` /
+`PolyCurve` / `InstanceReference` / `InstanceDefinitionObject` / …），Node 侧
+生成一条聚合 warning。这是本 sidecar 最重要的性能决定，默认行为保持不变。
 
-Extrusion 是**例外**：它能给出轮廓 + 向量，因此逐行输出 `kind:'extrusion'`
-（929 个对象只占几十 KB），由 Node 侧落成 `extrude-surface`。
+```bash
+3dm-sidecar model.3dm                       # 旧行为：Brep 全部跳过
+3dm-sidecar model.3dm --breps --breps-limit 50
+3dm-sidecar model.3dm --breps-limit 50     # 隐含 --breps
+```
+
+开启后每个 Brep 输出一行（坐标仍是**文件单位**）：
+
+```json
+{"type":"object","kind":"brep","id":"<guid>","index":1,"layerId":"…","layerIndex":25,
+ "faces":[{"surface":{…},"orientation":"forward","loops":[{"kind":"outer",
+   "trims":[{"curve2d":{…},"edge3d":{…},"start":[…],"end":[…],"tolerance":1e-6}]}]}],
+ "warnings":["face[3] 已跳过：…"]}
+```
+
+映射规则（交给 `occt-sidecar` 的 `import-brep-json` 重建）：
+
+| OpenNURBS | 输出 | 说明 |
+|---|---|---|
+| `ON_PlaneSurface` | `plane` | origin / normal / xAxis |
+| `ON_NurbsSurface` | `bspline` | 控制网 + distinct 结点/重数；**periodic 不支持** |
+| `ON_SumSurface` | `bspline` | `GetNurbForm` 返回 1（精确）才输出 |
+| `ON_RevSurface` | `revolution` | 仅整周且参数域与 OCCT 一致 |
+| `ON_Extrusion` | `extrusion` | 外轮廓 + 平移向量；扭转/变截面拒绝 |
+| `ON_SurfaceProxy` | 代理曲面 | 转置参数化拒绝 |
+| 其它 | `bspline`（rc=1） | `GetNurbForm` 返回 2 时逐点验证参数化，不一致拒绝 |
+
+2D trim / 3D 边统一转 NURBS：`GetNurbForm` 返回 2（locus 精确、参数化不同）时
+用 `GetNurbFormParameterFromCurveParameter` 把 proxy 域映射到 NURBS 参数域；
+rc=0 的曲线该面记 warning 跳过——不输出近似几何。
+
+`done.stats` 增加 `brepsEmitted / brepsFaces / brepsLimited / brepsFailed`：
+Node 用 `brepsLimited` 区分“超过 `--breps-limit` 预算”和“读不出来”。
+**206 MiB 文件**实测：`--breps-limit 50` → 50 个 Brep / 329 面 / 2.56 MB JSON、
+5.0 s、RSS 440 MB（默认关闭时对象数与原有数字完全一致）。
 
 ### 流式与内存
 

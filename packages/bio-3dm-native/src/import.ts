@@ -62,6 +62,12 @@ import {
   runSidecar,
 } from './sidecar.ts'
 import {
+  closeBrepImportConfig,
+  convertBrepRecords,
+  resolveBrepImportConfig,
+} from './brep.ts'
+import type { BrepImportConfig, BrepRecord } from './brep.ts'
+import {
   BIO_3DM_NATIVE_PROTOCOL_VERSION,
   Bio3dmNativeError,
   DEFAULT_SIDECAR_TIMEOUT_MS,
@@ -131,6 +137,10 @@ interface MapContext {
   cappedExtrusions: number
   /** 有内层轮廓（洞）的 Extrusion 数；只导入了外层轮廓。 */
   holeExtrusions: number
+  /** `--breps` 输出的 Brep 记录；OCCT 转换在流结束后统一做（异步）。 */
+  readonly brepRecords: BrepRecord[]
+  /** 收到的 Brep 记录里缺 `faces`/非数组的条数（聚合告警）。 */
+  malformedBreps: number
 }
 
 function messageOf(error: unknown): string {
@@ -894,6 +904,58 @@ function mapExtrusion(
 }
 
 /**
+ * OCCT 重建结果 → 文档 `polysurface`（P362）。
+ *
+ * 几何已在 OCCT sidecar 里按 `unitScale` 缩放到米，这里只做编码/组装：
+ * - `brepBase64` = BRepTools::Write 字节的 base64（文档精确快照）；
+ * - `topology.faces[i].triangleCount` 与 mesh 三角形前缀和自洽（客户端已校验）；
+ * - `topology.edges` 的折线是米制世界坐标，`faceIndices` 指向 faces 下标。
+ *
+ * 超 8 MB 的 B-Rep 在转换层已跳过（文档硬上限），这里不重复判断。
+ */
+function pushPolySurface(
+  context: MapContext,
+  record: Record<string, unknown>,
+  result: import('@building-in-one/bio-occt-native').NativeBrepImportResult,
+): GeoObjectId {
+  const id = nextObjectId(context, 'polysurface')
+  const mesh = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
+  const edges = result.topology.edges.map((edge) => {
+    const points: Vec3[] = []
+    for (let index = 0; index + 2 < edge.points.length; index += 3) {
+      points.push([
+        edge.points[index] ?? 0,
+        edge.points[index + 1] ?? 0,
+        edge.points[index + 2] ?? 0,
+      ])
+    }
+    return { points, faceIndices: Array.from(edge.faceIndices) }
+  })
+  const object: GeoObjectDef = {
+    kind: 'polysurface',
+    id,
+    layerId: layerFor(context, record),
+    sources: [],
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    topology: {
+      solid: result.solid,
+      faces: result.topology.faces.map((face) => ({
+        area: face.area,
+        triangleCount: face.triangleCount,
+      })),
+      edges,
+    },
+    mesh,
+    area: result.area,
+    bounds: result.bounds,
+    valid: result.valid,
+  }
+  const style = readStyle(record)
+  context.objects.push(style === undefined ? object : { ...object, style })
+  return id
+}
+
+/**
  * 一条 object 记录 → 文档对象。
  *
  * 数据形状错误按**单个对象**处理（warning + 跳过），只有 sidecar 协议本身
@@ -945,8 +1007,26 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
       mapCurveRecord(context, record, layerId, style, description)
       return
     }
+    case 'brep': {
+      // `--breps` 的精确 Brep 描述：这里只收集，流结束后再交给 OCCT sidecar
+      // 重建（映射层是同步的，OCCT 调用是异步的）。
+      const faces = record['faces']
+      if (!Array.isArray(faces) || faces.length === 0) {
+        context.malformedBreps += 1
+        return
+      }
+      context.brepRecords.push({
+        record,
+        index:
+          indexValue !== undefined && Number.isInteger(indexValue) && indexValue > 0
+            ? indexValue
+            : context.brepRecords.length + 1,
+        faceCount: faces.length,
+      })
+      return
+    }
     default:
-      // brep/instance-reference 等：sidecar 正常不会逐行输出，但保留这条路径
+      // instance-reference 等：sidecar 正常不会逐行输出，但保留这条路径
       // 让“协议里出现未知 kind”也能被统计而不是崩溃。
       recordSkip(context, kind)
   }
@@ -984,6 +1064,8 @@ function createContext(header: ParsedHeader): MapContext {
     openExtrusions: 0,
     cappedExtrusions: 0,
     holeExtrusions: 0,
+    brepRecords: [],
+    malformedBreps: 0,
   }
 }
 
@@ -1045,6 +1127,11 @@ function parseDoneStats(value: Record<string, unknown>): Native3dmDoneStats {
   const maxRssBytes = readFinite('maxRssBytes')
   const importedObjects = readFinite('importedObjects')
   const objectCount = readFinite('objectCount')
+  // P362：--breps 的转换计数（旧 sidecar 没有，按 undefined 处理）。
+  const brepsEmitted = readFinite('brepsEmitted')
+  const brepsFaces = readFinite('brepsFaces')
+  const brepsLimited = readFinite('brepsLimited')
+  const brepsFailed = readFinite('brepsFailed')
   return {
     ...(objectCount !== undefined ? { objectCount } : {}),
     ...(importedObjects !== undefined ? { importedObjects } : {}),
@@ -1054,6 +1141,10 @@ function parseDoneStats(value: Record<string, unknown>): Native3dmDoneStats {
     ...(layerCount !== undefined ? { layerCount } : {}),
     ...(typeof value['unitSystem'] === 'string' ? { unitSystem: value['unitSystem'] } : {}),
     ...(maxRssBytes !== undefined ? { maxRssBytes } : {}),
+    ...(brepsEmitted !== undefined ? { brepsEmitted } : {}),
+    ...(brepsFaces !== undefined ? { brepsFaces } : {}),
+    ...(brepsLimited !== undefined ? { brepsLimited } : {}),
+    ...(brepsFailed !== undefined ? { brepsFailed } : {}),
   }
 }
 
@@ -1080,10 +1171,9 @@ function pushSkippedWarnings(warnings: string[], skipped: Readonly<Record<string
     const count = skipped[kind] ?? 0
     if (!(count > 0)) continue
     if (kind === 'Brep') {
-      warnings.push(
-        `3dm 中有 ${count} 个 Brep（多重曲面）对象：原生 rhino3dm 不提供 Brep 三角化，已跳过；` +
-          '如需在 BiO 中查看，请先在 Rhino 中把多重曲面转成网格（Mesh）再保存',
-      )
+      // Brep 的告警在 import3dmFromPath 里按"OCCT 是否可用/预算"单独写，
+      // 避免把"已转换 N 个、其余超预算"说成"能力不支持"。
+      continue
     } else if (kind === 'Extrusion') {
       // 新 sidecar 会逐行输出 extrusion（Node 侧落成 extrude-surface）；这里
       // 只兜住旧 sidecar 或轮廓/向量确实读不出的对象，不再说“没有三角化”。
@@ -1207,6 +1297,31 @@ export async function import3dmFromPath(
     pythonPath = availability.pythonPath
   }
 
+  // P362：Brep 转 polysurface。只有原生 C++ 后端 + OCCT sidecar 可用时才启用；
+  // Python 后端不输出 Brep 行，显式关闭会把原因写进 warning（不静默）。
+  const brepConfig: BrepImportConfig =
+    backend === 'native-cpp'
+      ? resolveBrepImportConfig({
+          ...(options.breps !== undefined ? { enabled: options.breps } : {}),
+          ...(options.brepImporter !== undefined ? { importer: options.brepImporter } : {}),
+          ...(options.occtBinPath !== undefined ? { occtBinPath: options.occtBinPath } : {}),
+          ...(options.maxBreps !== undefined ? { maxBreps: options.maxBreps } : {}),
+          ...(options.brepBudgetMs !== undefined ? { budgetMs: options.brepBudgetMs } : {}),
+          ...(options.brepMaxRssBytes !== undefined
+            ? { maxRssBytes: options.brepMaxRssBytes }
+            : {}),
+        })
+      : {
+          enabled: false,
+          reason: '3dm sidecar 回退到 Python rhino3dm，Python 后端不输出 Brep',
+          importer: null,
+          owned: false,
+          maxBreps: 0,
+          budgetMs: 0,
+          maxRssBytes: 0,
+          timeoutMs: 0,
+        }
+
   let header: ParsedHeader | undefined
   let context: MapContext | undefined
   let doneWarnings: readonly string[] = []
@@ -1262,6 +1377,9 @@ export async function import3dmFromPath(
       ? await runNative3dmSidecar({
           binPath: binaryPath,
           filePath,
+          ...(brepConfig.enabled
+            ? { args: ['--breps', '--breps-limit', String(brepConfig.maxBreps)] }
+            : {}),
           timeoutMs: options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS,
           ...(options.env !== undefined ? { env: options.env } : {}),
           onRecord,
@@ -1291,7 +1409,29 @@ export async function import3dmFromPath(
     throw protocolError('sidecar 没有输出 header')
   }
 
+  // Brep 转换：流结束后串行调用 OCCT sidecar（异步），成功的记录落成
+  // polysurface。失败/超预算不阻塞文档，剩余 Brep 计入 skippedByKind.Brep。
+  const brepOutcome = await convertBrepRecords(
+    mapContext.brepRecords,
+    brepConfig,
+    mapContext.metersPerUnit,
+    {
+      ...(options.brepDeflection !== undefined ? { deflection: options.brepDeflection } : {}),
+      ...(options.brepAngle !== undefined ? { angle: options.brepAngle } : {}),
+    },
+  )
+  await closeBrepImportConfig(brepConfig)
+  for (const { record, result } of brepOutcome.converted) {
+    pushPolySurface(mapContext, record.record, result)
+  }
   const skippedByKind = mergeSkipped(mapContext.skippedObserved, doneStats.skippedByKind)
+  // 3dm sidecar 的 skippedByKind 只统计"没输出成 brep 行"的；OCCT 转换失败与
+  // 畸形记录也要计入，否则 objectCount 的四项分解会少一截。
+  const brepConversionSkipped =
+    mapContext.brepRecords.length - brepOutcome.converted.length + mapContext.malformedBreps
+  if (brepConversionSkipped > 0) {
+    skippedByKind['Brep'] = (skippedByKind['Brep'] ?? 0) + brepConversionSkipped
+  }
   const skippedObjects = Object.values(skippedByKind).reduce((sum, count) => sum + count, 0)
   // sidecar 读出来但映射层拒掉的对象（坐标重合/非法法线等）：单独计数，
   // 让 objectCount 的四项分解可核对，而不是看起来“少了几个对象”。
@@ -1329,7 +1469,7 @@ export async function import3dmFromPath(
   if (mapContext.cappedExtrusions > 0) {
     warnings.push(
       `${mapContext.cappedExtrusions} 个 Extrusion 的封盖未导入（文档 extrude-surface ` +
-        '没有封盖语义；Brep 转换后支持）',
+        '没有封盖语义；Brep 转 polysurface 后可保留封盖）',
     )
   }
   if (mapContext.holeExtrusions > 0) {
@@ -1337,6 +1477,27 @@ export async function import3dmFromPath(
       `${mapContext.holeExtrusions} 个 Extrusion 有内层轮廓（洞）：extrude-surface ` +
         '只有一个 profile，只导入了外层轮廓',
     )
+  }
+  // Brep 告警：区分"OCCT 不可用/未启用"与"预算截断"，不混成"能力不支持"。
+  const brepSkippedTotal = skippedByKind['Brep'] ?? 0
+  if (brepSkippedTotal > 0 && !brepConfig.enabled) {
+    warnings.push(
+      `3dm 中有 ${brepSkippedTotal} 个 Brep（多重曲面）未转换：${brepConfig.reason}；` +
+        '装好 OCCT sidecar 后会自动转成精确 polysurface（wasm 路径本轮不改）',
+    )
+  } else if (brepSkippedTotal > 0) {
+    const limited = doneStats.brepsLimited ?? 0
+    const limitedNote =
+      limited > 0 ? `，其中 ${limited} 个因 BIO_3DM_MAX_BREPS=${brepConfig.maxBreps} 未输出` : ''
+    const failedNote = brepOutcome.failed > 0 ? `，${brepOutcome.failed} 个转换失败` : ''
+    warnings.push(
+      `Brep：已转换 ${brepOutcome.converted.length} 个 polysurface；` +
+        `${brepSkippedTotal} 个未导入${limitedNote}${failedNote}（失败原因见下）`,
+    )
+  }
+  for (const warning of brepOutcome.warnings) warnings.push(warning)
+  if (mapContext.malformedBreps > 0) {
+    warnings.push(`${mapContext.malformedBreps} 个 Brep 记录缺少 faces，已跳过`)
   }
   pushSkippedWarnings(warnings, skippedByKind)
   if (mapContext.missingLayerObjects > 0) {
@@ -1390,6 +1551,11 @@ export async function import3dmFromPath(
     sidecarRssBytes: doneStats.maxRssBytes ?? 0,
     backend,
     ...(binaryPath !== undefined ? { sidecarBinaryPath: binaryPath } : {}),
+    brepsImported: brepOutcome.converted.length,
+    brepsSkipped: brepSkippedTotal,
+    brepsBudgetHit:
+      brepConfig.enabled &&
+      (brepOutcome.budgetHit || (doneStats.brepsLimited ?? 0) > 0),
   }
   return { document, warnings, stats }
 }

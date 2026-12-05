@@ -114,6 +114,8 @@ class Sidecar {
   json queryBody(const json& params);
   json disposeBody(const json& params);
   json importBody(const json& params);
+  /** P362：3dm Brep 描述 → 精确 B-Rep 快照（importBrepJson / import-brep-json）。 */
+  json importBrepJson(const json& params);
   json exportBody(const json& params);
   /** P322：释放单个曲面/形状句柄，避免长编辑会话只能靠 disposeSession 回收。 */
   json disposeSurface(const json& params);

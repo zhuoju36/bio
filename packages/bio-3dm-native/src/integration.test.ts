@@ -193,6 +193,9 @@ test('真实 sidecar：大文件（需 BIO_3DM_NATIVE_FULL_TEST=1）', async () 
   if (!enabled || !existsSync(bigFile)) return
   const { stats, warnings } = await import3dmFromPath(bigFile, {
     pythonPath: PYTHON,
+    // 旧验收数字（1,270 对象 / 30,552 跳过 Brep）是"Brep 未转换"路径；
+    // Brep→polysurface 的验收在 native.integration.test.ts 单独跑。
+    maxBreps: 0,
     timeoutMs: 300_000,
   })
   assert.equal(stats.sourceUnits, 'm')

@@ -18,6 +18,7 @@ import {
   parseBrepBlendEdgeResult,
   parseBrepBlendSurfaceResult,
   parseBrepFilletResult,
+  parseBrepImportResult,
   parseBrepUntrimResult,
   parseControlNet,
   parseExportResult,
@@ -1117,5 +1118,90 @@ describe('曲面匹配结果校验（P306）', () => {
         JSON.stringify(value).slice(0, 160),
       )
     }
+  })
+})
+
+
+/* ─────────────────────── P362 importBrepJson ─────────────────────── */
+
+const BREP_IMPORT = {
+  ok: true,
+  shapeId: 'brep-import',
+  brepBase64: Buffer.from('CASCADE Topology V1, (c) Matra-Datavision\n').toString('base64'),
+  byteLength: 42,
+  inputFaceCount: 1,
+  faceCount: 1,
+  edgeCount: 1,
+  vertexCount: 3,
+  solid: false,
+  closed: false,
+  freeEdgeCount: 1,
+  nonManifoldEdgeCount: 0,
+  valid: true,
+  area: 0.5,
+  bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+  mesh: {
+    positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+    normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+    indices: [0, 1, 2],
+    faceOfTriangle: [0],
+  },
+  topology: {
+    faceCount: 1,
+    edgeCount: 1,
+    faces: [{ index: 0, area: 0.5, triangleCount: 1 }],
+    edges: [{ index: 0, length: 1, points: [0, 0, 0, 1, 0, 0], faceIndices: [0] }],
+  },
+  warnings: [],
+} as const
+
+describe('P362 importBrepJson 结果校验', () => {
+  test('合法快照：字节/面表/边表/网格计数自洽', () => {
+    const result = parseBrepImportResult(BREP_IMPORT)
+    assert.equal(result.byteLength, 42)
+    assert.equal(result.faceCount, 1)
+    assert.equal(result.topology.faces[0]?.triangleCount, 1)
+    assert.equal(result.topology.edges[0]?.faceIndices[0], 0)
+    assert.equal(result.mesh.indices.length / 3, 1)
+    assert.equal(result.warnings.length, 0)
+  })
+
+  test('逐面 triangleCount 之和与网格不一致 → 协议错误', () => {
+    const broken = structuredClone(BREP_IMPORT) as unknown as Record<string, unknown>
+    const topology = broken['topology'] as { faces: { triangleCount: number }[] }
+    topology.faces[0]!.triangleCount = 2
+    assert.throws(
+      () => parseBrepImportResult(broken),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.message.includes('triangleCount 之和'),
+    )
+  })
+
+  test('边 faceIndices 越界/面号不连续 → 协议错误', () => {
+    const broken = structuredClone(BREP_IMPORT) as unknown as {
+      topology: { edges: { faceIndices: number[] }[] }
+    }
+    broken.topology.edges[0]!.faceIndices = [3]
+    assert.throws(
+      () => parseBrepImportResult(broken),
+      (error: unknown) => isNativeOcctSidecarError(error),
+    )
+    const misindexed = structuredClone(BREP_IMPORT) as unknown as {
+      topology: { faces: { index: number }[] }
+    }
+    misindexed.topology.faces[0]!.index = 1
+    assert.throws(
+      () => parseBrepImportResult(misindexed),
+      (error: unknown) => isNativeOcctSidecarError(error),
+    )
+  })
+
+  test('closed 与自由边计数不一致 → 协议错误', () => {
+    const broken = structuredClone(BREP_IMPORT) as unknown as Record<string, unknown>
+    broken['closed'] = true
+    assert.throws(
+      () => parseBrepImportResult(broken),
+      (error: unknown) => isNativeOcctSidecarError(error),
+    )
   })
 })
