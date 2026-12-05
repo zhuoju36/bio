@@ -33,6 +33,15 @@
  *  - 409 没有可分析文档 / 没有结果（含结果已过期）；
  *  - 422 工况不存在、或该工况不是静力结果（模态/时程/屈曲/反应谱没有端力）；
  *  - 200 成功（没有框架构件时 `members: []`，并在 `skipped`/`notes` 说明）。
+ *
+ * ## 组合截面（SRC / CFST）的读数口径
+ *
+ * 组合截面的 IR props `A/Iu/Iv` 是换算截面、`E` 是参考材料 E，所以这里给出的
+ * `axial` / 弯曲分量是**换算名义应力** `N/A_eq ± M/I_eq`，不是某一块材料的
+ * 真实应力。分区材料的真实应力 = 名义应力 × `n_i = E_i/E_ref`
+ * （`props.composite.parts[i].n`，见 analysis 包的 `compositeStressScaleOf`）。
+ * 云图/图例若只写"应力"应理解为参考材料的换算名义应力；P2-B 不在界面上按
+ * 分区着色（UI 归 P2-A），此处只把口径写死，避免把名义应力当成钢材应力。
  */
 import { caseResultOf, frameStressComponents } from '@building-in-one/bio-struct-analysis'
 import type {

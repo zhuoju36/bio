@@ -24,6 +24,7 @@ import {
   rectFrameSection,
   ringFrameSection,
   solidSectionOf,
+  srcFrameSection,
   surfaceSectionOf,
 } from './struct-v8.ts'
 
@@ -1360,6 +1361,7 @@ const CFST_STEEL = materialOf({
   E: 206e9,
   nu: 0.3,
   density: 7850,
+  alphaT: 1.2e-5,
   fy: 355e6,
   fu: 470e6,
 })
@@ -1372,6 +1374,7 @@ const CFST_CONCRETE = materialOf({
   E: 32.5e9,
   nu: 0.2,
   density: 2500,
+  alphaT: 1.0e-5,
   fc: 19.1e6,
   ft: 1.71e6,
 })
@@ -1434,6 +1437,166 @@ const CFST_COLUMN: DocumentWorkspaceDefinition = {
   },
 }
 
+/* ─────────────── src-frame：SRC 型钢混凝土门式刚架（P2-B 组合截面夹具） ─────────────── */
+
+/**
+ * SRC（型钢混凝土）门式刚架：**组合截面的第二份真机夹具**（第一份是 CFST 柱）。
+ *
+ * 截面 = 600×600 混凝土外包（role: concrete）+ 居中 H400×300×10×16 型钢
+ * （role: steel）+ 8Φ25 纵筋层（role: rebar）；`composite.type = 'SRC'`，
+ * 参考材料取混凝土——与 CFST 同一口径（换参考材料不改 `E_ref·A_eq`）。
+ *
+ * 纵筋 8Φ25 按 600×600、保护层（至钢筋中心）35 mm 布置：四角 4 根 +
+ * 上下边中 2 根 + 左右边中 2 根，形心与截面中心重合。
+ *
+ * 模型：6 m 跨、3.6 m 高，两柱脚固接；梁恒载 20 kN/m + 活载 10 kN/m、
+ * 柱顶水平风载 2×20 kN，另有 +30 K 均匀升温工况。用于 P2-B 的
+ * validate=0 / 派生 / 静力 / 模态 / 自重 / 温度与手算对拍。
+ */
+const SRC_CONCRETE = materialOf({
+  id: 'mat-1',
+  name: 'C40',
+  kind: 'concrete',
+  grade: 'C40',
+  E: 32.5e9,
+  nu: 0.2,
+  density: 2500,
+  alphaT: 1e-5,
+  fc: 19.1e6,
+  ft: 1.71e6,
+})
+
+const SRC_STEEL = materialOf({
+  id: 'mat-2',
+  name: 'Q355',
+  kind: 'steel',
+  grade: 'Q355',
+  E: 206e9,
+  nu: 0.3,
+  density: 7850,
+  alphaT: 1.2e-5,
+  fy: 355e6,
+  fu: 470e6,
+})
+
+/** 纵筋用 `rebar` 材料 kind：SRC 的 rebar part 只接受 rebar 材料（校验器口径）。 */
+const SRC_REBAR = materialOf({
+  id: 'mat-3',
+  name: 'HRB400',
+  kind: 'rebar',
+  grade: 'HRB400',
+  E: 200e9,
+  nu: 0.3,
+  density: 7850,
+  alphaT: 1.2e-5,
+  fy: 400e6,
+})
+
+/** 8Φ25 的截面局部坐标（米；y 横向、z 竖向），保护层至钢筋中心 35 mm。 */
+const SRC_REBAR_POSITIONS: readonly (readonly [number, number])[] = [
+  [0.265, 0.265],
+  [-0.265, 0.265],
+  [-0.265, -0.265],
+  [0.265, -0.265],
+  [0, 0.265],
+  [0, -0.265],
+  [0.265, 0],
+  [-0.265, 0],
+]
+
+const SRC_SECTION = srcFrameSection({
+  id: 'sec-1',
+  name: 'SRC 600×600 + H400×300×10×16 + 8Φ25',
+  concreteMaterialId: SRC_CONCRETE.id,
+  steelMaterialId: SRC_STEEL.id,
+  rebarMaterialId: SRC_REBAR.id,
+  width: 0.6,
+  height: 0.6,
+  steelHeight: 0.4,
+  steelFlangeWidth: 0.3,
+  steelWebThickness: 0.01,
+  steelFlangeThickness: 0.016,
+  rebar: { barDiameter: 0.025, positions: SRC_REBAR_POSITIONS },
+})
+
+const SRC_FRAME: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'src-frame',
+    name: 'SRC 型钢混凝土门式刚架',
+    description:
+      '6 m 跨、3.6 m 高 SRC 门式刚架：柱 / 梁均为 600×600 混凝土 + 居中 H400×300×10×16 型钢 + ' +
+      '8Φ25 纵筋（组合截面，composite.type=SRC，参考材料 C40）；柱脚固接；' +
+      '梁恒载 20 kN/m + 活载 10 kN/m、柱顶风载 2×20 kN、+30 K 均匀升温。' +
+      '用于组合截面的静力 / 模态 / 自重 / 温度派生量对拍（P2-B）。',
+  },
+  buildDocument() {
+    const members: readonly DocumentMemberV8[] = [
+      { id: 1, kind: 'frame', name: 'C1', sectionId: SRC_SECTION.id, joints: [1, 2] },
+      { id: 2, kind: 'frame', name: 'B1', sectionId: SRC_SECTION.id, joints: [2, 3] },
+      { id: 3, kind: 'frame', name: 'C2', sectionId: SRC_SECTION.id, joints: [4, 3] },
+    ]
+    return templateDocument('SRC 型钢混凝土门式刚架', {
+      nextId: 12,
+      nextJointId: 5,
+      joints: [
+        { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+        { id: 2, coords: [0, 0, 3.6] },
+        { id: 3, coords: [6, 0, 3.6] },
+        { id: 4, coords: [6, 0, 0], support: { preset: 'fixed' } },
+      ],
+      members,
+      frameSections: [SRC_SECTION],
+      materials: [SRC_CONCRETE, SRC_STEEL, SRC_REBAR],
+      patterns: [
+        {
+          id: 5,
+          name: '梁恒载',
+          kind: 'dead',
+          // 恒载工况同时施加自重：组合截面的质量必须由 Σρ_iA_i 装配，
+          // 求解器按等效密度 × 换算面积 × 长度算，正是 P2-B 要验的那条链。
+          selfWeightMultiplier: 1,
+          loads: [{ kind: 'line', member: 2, direction: 'gravity', q: 20_000 }],
+        },
+        {
+          id: 6,
+          name: '梁活载',
+          kind: 'live',
+          loads: [{ kind: 'line', member: 2, direction: 'gravity', q: 10_000 }],
+        },
+        {
+          id: 7,
+          name: '柱顶风载',
+          kind: 'wind',
+          loads: [
+            { kind: 'nodal', joint: 2, components: { fx: 20_000 } },
+            { kind: 'nodal', joint: 3, components: { fx: 20_000 } },
+          ],
+        },
+        {
+          id: 8,
+          name: '均匀升温',
+          kind: 'temperature',
+          loads: [
+            { kind: 'temperature', member: 1, dtUniform: 30 },
+            { kind: 'temperature', member: 2, dtUniform: 30 },
+            { kind: 'temperature', member: 3, dtUniform: 30 },
+          ],
+        },
+      ],
+      loadCases: [
+        linearCase('恒载', [{ pattern: '梁恒载', factor: 1 }]),
+        linearCase('活载', [{ pattern: '梁活载', factor: 1 }]),
+        linearCase('风载', [{ pattern: '柱顶风载', factor: 1 }]),
+        linearCase('温度', [{ pattern: '均匀升温', factor: 1 }]),
+      ],
+      loadCombinations: [
+        { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+        { name: '风组合', kind: 'linear-add', factors: { 恒载: 1.0, 风载: 1.0 } },
+      ],
+    })
+  },
+}
+
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PORTAL_FRAME,
   CANTILEVER,
@@ -1444,6 +1607,7 @@ const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   STEEL_FRAME,
   CONCRETE_FRAME,
   CFST_COLUMN,
+  SRC_FRAME,
 ]
 
 /** 全部工作区描述。 */

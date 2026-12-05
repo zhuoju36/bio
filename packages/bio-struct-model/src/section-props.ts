@@ -39,6 +39,60 @@ import type {
 /** 标准重力加速度（与契约包 `STANDARD_GRAVITY` 同一数值；只用于密度换算）。 */
 export const DENSITY_KN_PER_M3_TO_KG_PER_M3 = 1000 / 9.80665
 
+/**
+ * 截面是不是**组合截面**（多材料分区，换算截面法的适用对象）。
+ *
+ * 判据只有一条：`kind === 'composite'`，或 `parts` 多于一个。两者任一成立都
+ * 意味着"A 已经按 `n_i = E_i / E_ref` 折算过"，下游必须把它当换算截面处理：
+ *
+ *  - 质量 / 自重**不能**再用参考材料密度 × `A_eq`（那是换算面积，不是几何面积）；
+ *  - 温度**不能**只用参考材料的 α（各分区的 `E_i·A_i·α_i` 权重不同）；
+ *  - 变截面 / 非线性等"只对单一均质截面成立"的能力要显式拒绝。
+ *
+ * 注意 `kind: 'uniform'` + 多 part 在文档层是 error，但派生是公开入口、可能
+ * 直接拿到未经校验的截面；这里按"多 part 即组合"兜底，避免把折算过的 A 当
+ * 几何面积用。
+ */
+export function isCompositeSection(section: FrameSection): boolean {
+  return section.kind === 'composite' || section.parts.length > 1
+}
+
+/**
+ * 与换算面积配套的**等效质量密度**（kg/m³）。
+ *
+ * ```text
+ *   ρ_eq = Σρ_i·A_i / A_eq
+ *   ⇒ ρ_eq · A_eq = Σρ_i·A_i = 真实单位长度质量
+ * ```
+ *
+ * ## 为什么必须有它
+ *
+ * 求解器对杆件只认一对 `(density, A)`：质量按 `ρ·A·L`、自重按 `ρ·A·g` 装配。
+ * 组合截面送进 IR 的 `A` 是**换算面积** `A_eq = Σn_iA_i`，若 `density` 仍写
+ * 参考材料密度，质量就变成 `ρ_ref·A_eq = ρ_ref·Σ(E_i/E_ref)A_i`——把钢换成
+ * 混凝土模量比倍的"假想面积"再乘一个密度，与 `Σρ_iA_i` 的偏差随参考材料与 n_i 变化（示例为十几个百分点，换参考材料还会变号）。
+ *
+ * 均匀截面（单 part）下 `Σρ_iA_i / A_eq = ρ`，返回的就是材料自身密度，与
+ * 改造前逐位一致。调用方只在 {@link isCompositeSection} 为真时使用本函数。
+ */
+export function equivalentDensity(
+  geometry: Pick<SectionGeometryProps, 'A' | 'massPerLength'>,
+): number {
+  const { A, massPerLength } = geometry
+  if (!(Number.isFinite(A) && A > 0)) {
+    throw new Error(`换算截面面积 A=${String(A)} 不是正的有限数，无法给出等效密度。`)
+  }
+  const density = massPerLength / A
+  if (!(Number.isFinite(density) && density > 0)) {
+    throw new Error(
+      `等效质量密度 ρ_eq=${String(density)} 不是正的有限数（massPerLength=${String(
+        massPerLength,
+      )} kg/m，A=${String(A)} m²）；组合截面的分区密度必须为正。`,
+    )
+  }
+  return density
+}
+
 /** 内置形状注册表：均匀截面的几何公式只认它（与 v7 派生同一份实现）。 */
 const SECTION_SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
 
@@ -154,6 +208,9 @@ export interface SectionGeometryProps {
           readonly A: number
           readonly Iu: number
           readonly Iv: number
+          /** 分区**自身形心**在截面局部坐标里的位置（米）；温度梯度按平行轴项加权要用。 */
+          readonly y: number
+          readonly z: number
         }[]
       }
     | undefined
@@ -363,6 +420,28 @@ function isOpenPart(part: SectionPart): boolean {
  *
  * 均匀截面是 `n = 1` 的退化情形，结果与 v7 形状公式逐位一致。
  *
+ * ## 质量与刚度的两条独立链路（**改这里必须读**）
+ *
+ * 刚度用**换算**量（`A_eq/I_eq/J_eq`，已乘 `n_i`），质量用**几何**量
+ * （`massPerLength = Σρ_iA_i`，没有乘 `n_i`）。两者混用是组合截面最典型的
+ * 静默错误：
+ *
+ *  - 求解器对杆件只认 `(density, A)` 一对数，`A` 进 IR 时已经是 `A_eq`；
+ *  - 若 `density` 继续写参考材料密度，质量 = `ρ_ref·A_eq` ≠ `Σρ_iA_i`；
+ *  - 正确做法是 IR 的 `density` 写**等效密度** `ρ_eq = M / A_eq`
+ *    （{@link equivalentDensity}），使 `ρ_eq·A_eq = M` 恰好成立；真实线质量
+ *    `M` 另写 `props.massPerLength` 供追溯 / 计算书核对。
+ *
+ * ## `J` 的 ν 限制（显式记录，不静默）
+ *
+ * `J_eq` 按**弹性模量比** `n_i = E_i/E_ref` 折算，求解器用参考材料的
+ * `G_ref = E_ref/(2(1+ν_ref))` 得到 `GJ = G_ref·J_eq = Σ E_iJ_i/(2(1+ν_ref))`。
+ * 严格值应是 `Σ G_iJ_i = Σ E_iJ_i/(2(1+ν_i))`：各分区泊松比不同时，本式对
+ * 第 i 块的扭转贡献相差 `(1+ν_ref)/(1+ν_i)`（钢材 ν=0.3、混凝土 ν=0.2 时约
+ * 7.7% 的**该块贡献**误差）。这是"换算截面法 + 单一 G"的模型假定，不是数值
+ * 缺陷；P2 不做规范验算，扭转刚度只用于整体分析。需要精确 GJ 时请把各分区
+ * 的 ν 取同一个值（或在 P3 的截面模块里按 G 加权单独折算）。
+ *
  * ## 显式失败
  *
  * `parts` 为空、材料缺失、E 非正、参考材料悬空都抛错——不猜一个 E_ref，
@@ -422,6 +501,8 @@ export function frameSectionGeometry(
     A: number
     Iu: number
     Iv: number
+    y: number
+    z: number
   }[] = []
   /** 均匀单 part 的额外特性（Wu/Wv/WplU/WplV/主轴转角）；组合截面没有唯一定义。 */
   let uniformExtras:
@@ -469,6 +550,8 @@ export function frameSectionGeometry(
       A: geometry.A,
       Iu: geometry.Iu,
       Iv: geometry.Iv,
+      y,
+      z,
     })
   }
   if (!(sumNA > 0)) {

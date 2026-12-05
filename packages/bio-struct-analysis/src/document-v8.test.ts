@@ -692,7 +692,11 @@ test('v8 校验：T / 槽钢 / 角钢 / Z 形 part 合法；壁厚交叠与 poly
     { ...steel, shape: 'zed' as const, height: 0.2, flangeWidth: 0.07, webThickness: 0.0025, flangeThickness: 0.0025 },
   ] as const
   for (const part of validParts) {
-    assert.deepEqual(codesInV8(withParts([part])), [], `${part.shape} 的合法几何不应报问题`)
+    assert.deepEqual(
+      codesOf(v8Report(withParts([part]))),
+      [],
+      `${part.shape} 的合法几何不应报 error`,
+    )
   }
 
   // 壁厚交叠：T 的 tf ≥ h、槽/Z 的 2tf ≥ h 都让腹板净高为 0 / 负。
@@ -780,6 +784,54 @@ test('v8 校验：uniform 恰好 1 part / composite ≥2 part 且 type 与构成
     frameSections: [uniform, { ...composite, composite: { type: 'CFST' as const } }],
   }
   assert.ok(codesInV8(cfstWrong).includes('section-composite-composition-invalid'))
+})
+
+test('v8 校验：组合截面参考材料悬空 → error；省略 → 可见 warning（派生回退 parts[0]）', () => {
+  const base = constructedDoc()
+  const uniform = base.frameSections[0]!
+  const composite = base.frameSections[1]!
+
+  // 参考材料悬空：换算基准不存在，派生无法算 n_i = E_i/E_ref。
+  const dangling = {
+    ...base,
+    frameSections: [
+      uniform,
+      {
+        ...composite,
+        composite: { type: 'SRC' as const, referenceMaterialId: 'mat-999' },
+      },
+    ],
+  }
+  const missing = v8Report(dangling).issues.find(
+    (candidate) => candidate.code === 'section-reference-material-missing',
+  )
+  assert.ok(missing, '悬空参考材料必须报 section-reference-material-missing')
+  assert.equal(missing.severity, 'error')
+
+  // 省略 referenceMaterialId 是类型契约允许的回退（parts[0]），但必须可见：
+  // 换算基准会改变 EA/EI 的数值，不能让用户以为"没填 = 没基准"。
+  const defaulted = v8Report(base).issues.find(
+    (candidate) => candidate.code === 'section-reference-material-defaulted',
+  )
+  assert.ok(defaulted, '省略参考材料必须给 section-reference-material-defaulted')
+  assert.equal(defaulted.severity, 'warning')
+  assert.match(defaulted.message, /parts\[0\]\.materialId/u)
+
+  // parts 材料 kind 与 role 错配：steel role 指向混凝土材料。
+  const wrongKind = {
+    ...base,
+    frameSections: [
+      uniform,
+      {
+        ...composite,
+        parts: [composite.parts[0]!, { ...composite.parts[1]!, materialId: 'mat-1' }],
+      },
+    ],
+  }
+  assert.ok(
+    codesInV8(wrongKind).includes('part-role-material-mismatch'),
+    'role=steel 引用 concrete 材料必须报 part-role-material-mismatch',
+  )
 })
 
 test('v8 校验：surface 恰好 1 个 rect/circle part，且 thickness 与几何一致', () => {

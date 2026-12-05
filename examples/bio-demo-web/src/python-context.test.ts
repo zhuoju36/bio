@@ -62,7 +62,7 @@ function createSampleRun(): AnalysisRun {
     solverId: 'femrs',
     inputHash: 'hash-abc',
     dofs: 12,
-    derivedFingerprint: 'default/v30',
+    derivedFingerprint: 'default/v31',
     elapsedMs: 18,
     ranAt: '2026-12-02T12:00:00.000Z',
     result: {

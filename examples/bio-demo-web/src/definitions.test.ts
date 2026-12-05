@@ -680,8 +680,9 @@ test('对话框模型：v8 矩形 400×400 的预览与派生值对拍', async (
   )
   registry.setSectionShapeSpecs(createBuiltinSectionShapeRegistry().list())
 
-  // 模板表是 v8 的固定构成：十种 uniform 形状 + SRC / CFST 两个组合模板。
-  assert.equal(model.FRAME_TEMPLATES.length, 12)
+  // 模板表是 v8 的固定构成：十种 uniform 形状 + SRC / 圆 CFST / 方 CFST 三个组合模板。
+  // （第三方工作区 P2-A 增加了方钢管混凝土模板；数字随模板表升到 13。）
+  assert.equal(model.FRAME_TEMPLATES.length, 13)
   assert.equal(model.partFieldsOfShape('rect').length, 2, '矩形只有宽 / 高两个字段')
   assert.equal(model.partFieldsOfShape('I').length, 4, 'H 型钢 4 个字段')
 
@@ -726,7 +727,8 @@ test('对话框模型：v8 矩形 400×400 的预览与派生值对拍', async (
   assert.equal(rowOf('A').text, '0.16')
   assert.equal(rowOf('Iy').text, '2.133e-3')
   assert.equal(rowOf('Iz').text, '2.133e-3')
-  assert.equal(rowOf('part-1').text, '矩形 400×400 · C30')
+  // P2-A 的截面摘要给 part 加了材料 / 角色前缀（"混凝土 · …"）；这里跟随显示口径。
+  assert.equal(rowOf('part-1').text, '混凝土 · 矩形 400×400 · C30')
 })
 
 /* ─────────────────────────── 命名质量源 ─────────────────────────── */
