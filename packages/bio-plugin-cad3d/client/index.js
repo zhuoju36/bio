@@ -12821,6 +12821,9 @@ export default {
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,
       // P295：大文档合批快照（分块/段数/拾取代理/是否复用几何/重建次数）。
       batchInfo: () => geoOverlay?.batchInfo?.() ?? null,
+      // P2：最近一次场景增量结果（是否增量/回退原因）与渲染摘要（一致性验收）。
+      sceneDeltaInfo: () => geoOverlay?.sceneDeltaInfo?.() ?? null,
+      sceneDigest: () => geoOverlay?.sceneDigest?.() ?? null,
       /** P301：单个对象在渲染层的真实显示态（高亮/取消是否真的落到材质）。 */
       objectVisual: (id) => geoOverlay?.objectVisual?.(id) ?? null,
       /** P267：视口实际画出的多段线（顶点/线段数），验证据此确认偶数段没丢。 */

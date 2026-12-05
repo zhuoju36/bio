@@ -122,9 +122,11 @@ import {
 import {
   CurveBatchBuilder,
   centerOfFlat,
+  combinePlanHash,
   flattenSegmentPairs,
   flattenSegments,
-  geometryPlanHash,
+  pointEntryGeometryHash,
+  segmentEntryGeometryHash,
 } from './geo-curve-batch.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
@@ -279,6 +281,24 @@ function pointMaterial(color, size, opacity = 0.95) {
     opacity,
     depthWrite: false,
   })
+}
+
+/** P2 验收摘要的 32 位混合（数量级 0.1 mm 量化，和几何指纹同口径）。 */
+function digestMixNumber(hash, value) {
+  const quantized = Math.round((Number.isFinite(value) ? value : 0) * 10000)
+  return Math.imul((hash ^ (quantized >>> 0)) >>> 0, 16777619) >>> 0
+}
+
+function digestMixString(hash, text) {
+  let next = hash
+  for (let index = 0; index < text.length; index += 1) {
+    next = Math.imul((next ^ text.charCodeAt(index)) >>> 0, 16777619) >>> 0
+  }
+  return next
+}
+
+function digestObjectHash(id, text) {
+  return digestMixString(2166136261 >>> 0, `${id}|${text}`)
 }
 
 /**
@@ -2781,6 +2801,40 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let lastCurvePlanHash = null
   let lastPointPlanHash = null
   /**
+   * P2 场景增量：合批计划条目按 id 缓存。
+   *
+   * `segmentEntries` 是**当前分块几何**的来源，`memo` 额外记住采样数组引用，
+   * 让全量重建也能复用未改对象的扁平数组/指纹。增量更新直接改这两个结构，
+   * 不重建分块。
+   */
+  let planSegmentEntries = []
+  let planPointEntries = []
+  /** 当前文档是否真的走了曲线/点合批（混合文档可能只合批其中一种）。 */
+  let batchCurvesActive = false
+  let batchPointsActive = false
+  let planSegmentIndexById = new Map()
+  let planPointIndexById = new Map()
+  const batchEntryMemo = { segments: new Map(), points: new Map() }
+  /**
+   * P2：曲线/多段线渲染摘要按 id 维护。增量更新后按文档顺序重排成与全量
+   * 重建逐字段一致的 `{count, ids, kinds}` / `{count, entries}`。
+   */
+  let curveInfoById = new Map()
+  let polylineInfoById = new Map()
+  /** P2：上一次已落地的 delta revision（同一快照重复 rebuild 不重复应用）。 */
+  let lastAppliedDeltaRevision = -1
+  /** P2：最近一次场景增量的结果（验收/调试读；回退时带原因）。 */
+  let lastSceneDeltaInfo = {
+    applied: false,
+    revision: null,
+    reason: null,
+    changed: 0,
+    deleted: 0,
+    vertices: 0,
+    objects: 0,
+    fullRebuilds: 0,
+  }
+  /**
    * 大文档的批量框选索引（P301）：文档顺序的 `{id, locked, flat|points}`。
    * 曲线直接引用合批计划的扁平坐标，不重新采样；框选只投影 + 矩形判定。
    */
@@ -3767,17 +3821,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         if (!line.visible) continue
         const vertices = line.vertices
         if (!Array.isArray(vertices) || vertices.length < 2) continue
-        const flat = flattenSegmentPairs(vertices)
-        if (flat.length === 0) continue
-        segmentEntries.push({
-          id: line.id,
-          kind: line.kind,
-          locked: line.locked === true,
-          selected: isSelected(line),
-          base: colorFromDefinition(line, colors.line),
-          flat,
-          center: centerOfFlat(flat),
-        })
+        pushSegmentEntry(segmentEntries, line, vertices, false, isSelected(line), () => flattenSegmentPairs(vertices))
       }
       for (const polyline of data.polylines) {
         if (!polyline.visible) continue
@@ -3785,16 +3829,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         // 才能一一反查（见 geo-curve-batch.js 的布局说明）。
         const vertices = closedCurveVertices(polyline.vertices, polyline.closed)
         if (vertices.length < 2) continue
-        const flat = flattenSegments(vertices)
-        segmentEntries.push({
-          id: polyline.id,
-          kind: polyline.kind,
-          locked: polyline.locked === true,
-          selected: isSelected(polyline),
-          base: colorFromDefinition(polyline, colors.line),
-          flat,
-          center: centerOfFlat(flat),
-        })
+        pushSegmentEntry(
+          segmentEntries,
+          polyline,
+          polyline.vertices,
+          polyline.closed === true,
+          isSelected(polyline),
+          () => flattenSegments(vertices),
+        )
         polylineInfo.count += 1
         polylineInfo.entries.push({
           id: polyline.id,
@@ -3805,38 +3847,35 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       for (const curve of data.curves) {
         if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
         if (!curve.visible) continue
+        const vertices = closedCurveVertices(curve.segments, curve.closed)
+        if (vertices.length >= 2) {
+          pushSegmentEntry(
+            segmentEntries,
+            curve,
+            curve.segments,
+            curve.closed === true,
+            isSelected(curve),
+            () => flattenSegments(vertices),
+          )
+        }
+        // 摘要口径与旧实现一致：即使采样不足 2 点（不画）也算进 curveInfo。
         curveInfo.count += 1
         curveInfo.ids.push(curve.id)
         curveInfo.kinds.push(curve.kind)
-        const vertices = closedCurveVertices(curve.segments, curve.closed)
-        if (vertices.length < 2) continue
-        const flat = flattenSegments(vertices)
-        segmentEntries.push({
-          id: curve.id,
-          kind: curve.kind,
-          locked: curve.locked === true,
-          selected: isSelected(curve),
-          base: colorFromDefinition(curve, colors.line),
-          flat,
-          center: centerOfFlat(flat),
-        })
       }
       // 注释引线也进合批（标签文字仍是逐 Sprite：一张文字一张纹理），
       // 避免大文档里"每条注释一个 LineSegments"。
       for (const annotation of data.annotations) {
         if (!annotation.visible) continue
         if (!Array.isArray(annotation.segments) || annotation.segments.length === 0) continue
-        const flat = flattenSegmentPairs(annotation.segments)
-        if (flat.length === 0) continue
-        segmentEntries.push({
-          id: annotation.id,
-          kind: annotation.kind,
-          locked: annotation.locked === true,
-          selected: isSelected(annotation),
-          base: colorFromDefinition(annotation, colors.line),
-          flat,
-          center: centerOfFlat(flat),
-        })
+        pushSegmentEntry(
+          segmentEntries,
+          annotation,
+          annotation.segments,
+          false,
+          isSelected(annotation),
+          () => flattenSegmentPairs(annotation.segments),
+        )
         annotationSegments.push({
           id: annotation.id,
           kind: annotation.kind,
@@ -3847,16 +3886,28 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (batchPoints) {
       for (const point of data.points) {
         if (!point.visible) continue
-        pointEntries.push({
-          id: point.id,
-          kind: 'point',
-          locked: point.locked === true,
-          selected: isSelected(point),
-          base: colorFromDefinition(point, colors.point),
-          position: point.position,
-          center: point.position,
-        })
+        pointEntries.push(pushPointEntry(point, point.position, isSelected(point)))
       }
+    }
+    // P2：把本计划作为“当前合批条目”的真相（增量更新按 id 改这三个结构）。
+    planSegmentEntries = segmentEntries
+    planPointEntries = pointEntries
+    planSegmentIndexById = new Map()
+    for (let index = 0; index < segmentEntries.length; index += 1) {
+      planSegmentIndexById.set(segmentEntries[index].id, index)
+    }
+    planPointIndexById = new Map()
+    for (let index = 0; index < pointEntries.length; index += 1) {
+      planPointIndexById.set(pointEntries[index].id, index)
+    }
+    // 清理已删除对象的复用缓存，避免跨文档累积。
+    const segmentIds = new Set(segmentEntries.map((entry) => entry.id))
+    const pointIds = new Set(pointEntries.map((entry) => entry.id))
+    for (const id of [...batchEntryMemo.segments.keys()]) {
+      if (!segmentIds.has(id)) batchEntryMemo.segments.delete(id)
+    }
+    for (const id of [...batchEntryMemo.points.keys()]) {
+      if (!pointIds.has(id)) batchEntryMemo.points.delete(id)
     }
     return {
       segmentEntries,
@@ -3866,8 +3917,79 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       annotationSegments,
       curveCount: segmentEntries.length,
       pointCount: pointEntries.length,
-      hash: geometryPlanHash(segmentEntries, pointEntries),
+      // 指纹按**每条目缓存指纹**组合（P2）：全量重建时未改对象的采样数组引用
+      // 不变，条目连同 geometryHash 一起复用，不再重扫 7 万顶点。
+      hash: combinePlanHash(segmentEntries, pointEntries),
     }
+  }
+
+  /**
+   * P2：取/建一条曲线的合批条目。
+   *
+   * `source` 是采样顶点数组（`curveSampleCache` 命中时跨重建复用同一引用），
+   * `closed` 参与闭合语义；两者都没变时直接复用 `flat/center/geometryHash`，
+   * 只刷新样式/选中字段。全量重建因此也只对**真正变了**的曲线重算扁平数组。
+   */
+  function pushSegmentEntry(entries, item, source, closed, selected, flatFactory) {
+    const cached = batchEntryMemo.segments.get(item.id)
+    let entry
+    if (cached !== undefined && cached.source === source && cached.closed === closed) {
+      entry = cached.entry
+      entry.kind = item.kind
+      entry.locked = item.locked === true
+      entry.selected = selected === true
+      entry.base = colorFromDefinition(item, colors.line)
+    } else {
+      const flat = flatFactory()
+      if (flat === undefined || flat === null || flat.length === 0) return undefined
+      entry = {
+        id: item.id,
+        kind: item.kind,
+        locked: item.locked === true,
+        selected: selected === true,
+        base: colorFromDefinition(item, colors.line),
+        flat,
+        center: centerOfFlat(flat),
+        geometryHash: 0,
+      }
+      entry.geometryHash = segmentEntryGeometryHash(entry)
+      batchEntryMemo.segments.set(item.id, { source, closed, entry })
+    }
+    entries.push(entry)
+    return entry
+  }
+
+  /** P2：取/建一个点的合批条目（位置数组来自 buildDrawData，引用稳定）。 */
+  function pushPointEntry(item, position, selected) {
+    const cached = batchEntryMemo.points.get(item.id)
+    // buildDrawData 每次都给点新建坐标数组；按数值比较，避免无意义的条目重建。
+    if (
+      cached !== undefined &&
+      cached.position !== undefined &&
+      cached.position[0] === position[0] &&
+      cached.position[1] === position[1] &&
+      cached.position[2] === position[2]
+    ) {
+      const entry = cached.entry
+      entry.kind = 'point'
+      entry.locked = item.locked === true
+      entry.selected = selected === true
+      entry.base = colorFromDefinition(item, colors.point)
+      return entry
+    }
+    const entry = {
+      id: item.id,
+      kind: 'point',
+      locked: item.locked === true,
+      selected: selected === true,
+      base: colorFromDefinition(item, colors.point),
+      position,
+      center: position,
+      geometryHash: 0,
+    }
+    entry.geometryHash = pointEntryGeometryHash(entry)
+    batchEntryMemo.points.set(item.id, { position, entry })
+    return entry
   }
 
   /**
@@ -4024,34 +4146,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const removed = curveBatch.removeEntries(ids)
     if (removed.records === 0) return false
     for (const id of ids) lockedIds.delete(id)
-    // 渲染摘要跟着减：验收读到的曲线数/多段线数必须是删除后的真实值。
-    if (removed.segments > 0) {
-      const removedSet = new Set(ids)
-      const keptIds = []
-      const keptKinds = []
-      for (let index = 0; index < curveRenderInfo.ids.length; index += 1) {
-        const id = curveRenderInfo.ids[index]
-        if (removedSet.has(id)) continue
-        keptIds.push(id)
-        keptKinds.push(curveRenderInfo.kinds[index])
-      }
-      curveRenderInfo = { count: keptIds.length, ids: keptIds, kinds: keptKinds }
-      polylineRenderInfo = {
-        count: polylineRenderInfo.entries.filter((entry) => !removedSet.has(entry.id)).length,
-        entries: polylineRenderInfo.entries.filter((entry) => !removedSet.has(entry.id)),
-      }
-    }
-    lastBatchPlanCounts = {
-      ...lastBatchPlanCounts,
-      curves: Math.max(0, lastBatchPlanCounts.curves - removed.segments),
-      points: Math.max(0, lastBatchPlanCounts.points - removed.points),
-    }
-    // 指纹已过期：下一次真正的几何变更必须重建，不能复用删过对象的分块。
-    lastCurvePlanHash = null
-    if (boxIndex !== null) {
-      const removedSet = new Set(ids)
-      boxIndex = boxIndex.filter((entry) => !removedSet.has(entry.id))
-    }
+    // P2：计划条目/摘要缓存与全量重建同一口径地同步删除（不能只减计数：
+    // 下一次增量更新还要按 id 找条目，旧的已删条目会污染指纹与摘要）。
+    prunePlanEntriesForRemoved(ids)
+    refreshCurveRenderInfo(snapshot.document)
+    refreshBatchCounts()
+    refreshBoxIndexForIds(snapshot.document, [], ids)
+    lastAppliedDeltaRevision = snapshot.revision ?? lastAppliedDeltaRevision
     lastDocument = snapshot.document
     snapDocument = isArchDocument(snapshot.document) ? snapshot.document : null
     snapCandidateList = []
@@ -4065,6 +4166,442 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     dirtyUpdateCount += 1
     view.requestRender?.()
     return true
+  }
+
+  /* ── P2 场景增量 ─────────────────────────────────────────── */
+
+  /** 只取变化对象的绘制数据；文档上下文仍是整份，结果与全量重建逐字段一致。 */
+  function buildOnlyDrawData(document, ids) {
+    const useCurveLod =
+      Array.isArray(document.objects) && document.objects.length >= CURVE_BATCH_THRESHOLD
+    return buildDrawData(document, {
+      onlyIds: ids,
+      curveCache: curveSampleCache,
+      curveMaxSegments: useCurveLod
+        ? (object) => curveDisplaySegments(document, object)
+        : undefined,
+      curveCull: useCurveLod ? (object) => curveIsSubPixel(document, object) : undefined,
+    })
+  }
+
+  /**
+   * 释放某个对象 id 的逐对象 three 资源（曲面/网格/点/注释标签）。
+   *
+   * 合批曲线/点没有 `objectsById` 条目，删除/更新由 `CurveBatchBuilder` 的
+   * 记录操作负责；这里只处理真正挂在场景里的对象。材质/几何从 `owned` 里
+   * 摘掉并 dispose，面/点/线材质计数同步扣减（斑马线/显示模式的验收口径）。
+   */
+  function disposeObjectVisuals(id) {
+    const disposedMaterials = new Set()
+    const disposedGeometries = new Set()
+    const objects = objectsById.get(id)
+    if (objects !== undefined) {
+      const removed = new Set(objects)
+      for (const object of objects) {
+        root.remove(object)
+        const geometry = object.geometry
+        if (geometry !== undefined) {
+          disposedGeometries.add(geometry)
+          geometry.dispose?.()
+        }
+        const material = object.material
+        const list = Array.isArray(material) ? material : material === undefined ? [] : [material]
+        for (const entry of list) {
+          if (entry === null || entry === undefined) continue
+          disposedMaterials.add(entry)
+          entry.dispose?.()
+        }
+      }
+      pickables = pickables.filter((object) => !removed.has(object))
+      objectsById.delete(id)
+    }
+    // 注释标签（Sprite 不进 objectsById 的样式表但会在 labels 清单里）。
+    autoLabels = autoLabels.filter((item) => item.sprite?.userData?.geoId !== id)
+    worldLabels = worldLabels.filter((item) => item.sprite?.userData?.geoId !== id)
+    if (disposedMaterials.size > 0) {
+      for (const material of disposedMaterials) {
+        if (material.isPointsMaterial === true) {
+          pointMaterialCount = Math.max(0, pointMaterialCount - 1)
+        } else if (material.isLineBasicMaterial === true) {
+          lineMaterialCount = Math.max(0, lineMaterialCount - 1)
+        }
+      }
+      faceMaterials = faceMaterials.filter((material) => !disposedMaterials.has(material))
+    }
+    if (disposedGeometries.size > 0 || disposedMaterials.size > 0) {
+      owned = owned.filter(
+        (resource) =>
+          resource !== null &&
+          resource !== undefined &&
+          !disposedGeometries.has(resource) &&
+          !disposedMaterials.has(resource),
+      )
+    }
+    legacyStyleById.delete(id)
+    vertexColorIds.delete(id)
+    lockedIds.delete(id)
+    // 子对象拾取/高亮缓存也是按 id 建的；对象换掉/删掉后必须失效，
+    // 否则“点已删除的网格”还会命中旧几何。
+    meshGeometryById.delete(id)
+    polySurfaceGeometryById.delete(id)
+  }
+
+  /** 把单个变化对象按全量重建的同一套 add* 路径补回场景。 */
+  function addVisualFromData(data, id, isSelected) {
+    for (const point of data.points) {
+      if (point.id !== id) continue
+      if (point.visible) addPoint(point, isSelected(point))
+      return 1
+    }
+    for (const mesh of data.meshes) {
+      if (mesh.id !== id) continue
+      if (mesh.visible) addMesh(mesh, isSelected(mesh))
+      return 1
+    }
+    for (const surface of data.surfaces) {
+      if (surface.id !== id) continue
+      if (!surface.visible) return 1
+      if (surface.kind === 'polysurface') {
+        addSurfaceMesh(surface, surface, isSelected(surface))
+        return 1
+      }
+      if (surface.kind !== 'planar-surface') {
+        // 生成曲面：网格在内核会话里；未就绪时不画（与全量重建同口径）。
+        const record = surfaceSession?.get?.(surface.id)
+        if (record !== undefined && record.mesh !== null && record.mesh !== undefined) {
+          addSurfaceMesh(surface, record.mesh, isSelected(surface))
+        }
+        return 1
+      }
+      addSurface(surface, isSelected(surface))
+      return 1
+    }
+    return 0
+  }
+
+  /** 增量后按文档顺序重排曲线/多段线渲染摘要（与全量重建逐字段一致）。 */
+  function refreshCurveRenderInfo(document) {
+    const ids = []
+    const kinds = []
+    const polylineEntries = []
+    for (const object of document.objects) {
+      const id = object?.id
+      if (typeof id !== 'string') continue
+      const kind = curveInfoById.get(id)
+      if (kind !== undefined) {
+        ids.push(id)
+        kinds.push(kind)
+      }
+      const polyline = polylineInfoById.get(id)
+      if (polyline !== undefined) polylineEntries.push({ ...polyline })
+    }
+    curveRenderInfo = { count: ids.length, ids, kinds }
+    polylineRenderInfo = { count: polylineEntries.length, entries: polylineEntries }
+  }
+
+  /** 增量删除后同步清理计划条目/摘要缓存（保持与全量重建同口径）。 */
+  function prunePlanEntriesForRemoved(ids) {
+    const removed = new Set(ids)
+    if (removed.size === 0) return
+    planSegmentEntries = planSegmentEntries.filter((entry) => !removed.has(entry.id))
+    planPointEntries = planPointEntries.filter((entry) => !removed.has(entry.id))
+    planSegmentIndexById = new Map()
+    for (let index = 0; index < planSegmentEntries.length; index += 1) {
+      planSegmentIndexById.set(planSegmentEntries[index].id, index)
+    }
+    planPointIndexById = new Map()
+    for (let index = 0; index < planPointEntries.length; index += 1) {
+      planPointIndexById.set(planPointEntries[index].id, index)
+    }
+    for (const id of removed) {
+      batchEntryMemo.segments.delete(id)
+      batchEntryMemo.points.delete(id)
+      curveInfoById.delete(id)
+      polylineInfoById.delete(id)
+    }
+  }
+
+  /**
+   * 框选索引的增量补丁：变化的 id 原地替换条目（保持文档顺序），删除的过滤掉，
+   * 新出现的（隐藏转可见）追加。合批对象直接复用扁平坐标，不重新采样。
+   */
+  function refreshBoxIndexForIds(document, changedIds, deletedIds) {
+    if (boxIndex === null) return
+    const changed = new Set(changedIds)
+    const deleted = new Set(deletedIds)
+    const seen = new Set()
+    const next = []
+    const entryFor = (object) => {
+      const style = effectiveGeoStyle(document, object)
+      if (!style.visible) return null
+      const id = object.id
+      const flat =
+        batchEntryMemo.segments.get(id)?.entry.flat ??
+        batchEntryMemo.points.get(id)?.entry.position
+      if (flat !== undefined) return { id, locked: style.locked === true, flat }
+      const outline = objectOutline(document, object)
+      if (outline === null || outline.points.length === 0) return null
+      return {
+        id,
+        locked: style.locked === true,
+        points: outline.points,
+        closed: outline.closed === true,
+      }
+    }
+    for (const entry of boxIndex) {
+      if (deleted.has(entry.id)) continue
+      if (!changed.has(entry.id)) {
+        next.push(entry)
+        seen.add(entry.id)
+        continue
+      }
+      const object = findObject(document, entry.id)
+      if (object === undefined) continue
+      const replacement = entryFor(object)
+      if (replacement !== null) {
+        next.push(replacement)
+        seen.add(entry.id)
+      }
+    }
+    for (const id of changedIds) {
+      if (seen.has(id)) continue
+      const object = findObject(document, id)
+      if (object === undefined || object.kind === 'block-definition') continue
+      const replacement = entryFor(object)
+      if (replacement !== null) next.push(replacement)
+    }
+    boxIndex = next.length > 0 ? next : null
+  }
+
+  /** 渲染摘要计数（增量后从计划结构重算，不再依赖旧的递减口径）。 */
+  function refreshBatchCounts() {
+    lastBatchPlanCounts = {
+      curves: planSegmentEntries.length,
+      points: planPointEntries.length,
+      curveObjects: curveInfoById.size + polylineInfoById.size,
+    }
+    lastCurvePlanHash = combinePlanHash(planSegmentEntries, planPointEntries)
+    lastPointPlanHash = 0
+  }
+
+  /**
+   * P2：用会话的 `lastDelta` 只更新变化对象。
+   *
+   * 适用条件（不满足就返回 false，由调用方回退全量重建并在
+   * `lastSceneDeltaInfo.reason` 里记录原因）：
+   *  - 大文档合批已生效（小文档全量重建本来就 < 几 ms，不值得维护两套路径）；
+   *  - 没有新增对象（合批分块/拾取代理的顶点数组是定长的，新增需要重建）；
+   *  - 变化对象是合批曲线/点（原地改顶点），或曲面/网格（按 id dispose+重建）；
+   *  - 注释/块一律回退：标签 Sprite、块定义展开的增量语义复杂，宁可慢一次。
+   *
+   * 返回值 true = 场景已更新到新文档，调用方**不要**再全量重建。
+   */
+  function applyDeltaToScene(snapshot, delta, document) {
+    const fail = (reason) => {
+      lastSceneDeltaInfo = {
+        applied: false,
+        revision: delta.revision,
+        reason,
+        changed: delta.changedIds?.length ?? 0,
+        deleted: delta.deletedIds?.length ?? 0,
+        vertices: 0,
+        objects: 0,
+        fullRebuilds: fullRebuildCount,
+      }
+      return false
+    }
+    if (curveBatch === null || curveBatch.built === null) return fail('not-batched')
+    if (!isArchDocument(lastDocument) || !isArchDocument(document)) return fail('no-document')
+    if (!Array.isArray(delta.changedIds) || !Array.isArray(delta.deletedIds)) {
+      return fail('bad-delta')
+    }
+    if (Array.isArray(delta.addedIds) && delta.addedIds.length > 0) return fail('added-objects')
+    const changedIds = delta.changedIds
+    const deletedIds = delta.deletedIds
+    const changedSet = new Set(changedIds)
+    const selectedSet = selectedSetForSnapshot(snapshot)
+    const selectedNow = (definition) => definition.locked !== true && selectedSet.has(definition.id)
+
+    // 一次只取变化对象的绘制数据（构建/展开/引用解析都用整份文档作上下文）。
+    const data = changedIds.length > 0 ? buildOnlyDrawData(document, changedSet) : null
+    const curvesById = new Map()
+    const pointsById = new Map()
+    const surfacesById = new Map()
+    const meshesById = new Map()
+    const blocksById = new Map()
+    const annotationsById = new Map()
+    if (data !== null) {
+      for (const item of data.curves) curvesById.set(item.id, item)
+      for (const item of data.points) pointsById.set(item.id, item)
+      for (const item of data.surfaces) surfacesById.set(item.id, item)
+      for (const item of data.meshes) meshesById.set(item.id, item)
+      for (const item of data.blocks) blocksById.set(item.id, item)
+      for (const item of data.annotations) annotationsById.set(item.id, item)
+    }
+
+    // 1) 分类：哪些走合批原地更新、哪些走逐对象替换、哪些必须回退。
+    const batchSegments = []
+    const batchPoints = []
+    const visualIds = []
+    const newById = new Map()
+    for (const object of document.objects) newById.set(object.id, object)
+    for (const id of changedIds) {
+      if (typeof id !== 'string' || id === '') return fail('bad-id')
+      const oldSegment = batchEntryMemo.segments.get(id)?.entry
+      const oldPoint = batchEntryMemo.points.get(id)?.entry
+      const curve = curvesById.get(id)
+      const point = pointsById.get(id)
+      if (curve !== undefined && curve.visible !== true) {
+        // 可见性变了：合批记录没有“隐藏”态，隐藏/恢复都回退全量重建。
+        if (batchCurvesActive && oldSegment !== undefined) return fail('removed-from-batch')
+        visualIds.push(id)
+        continue
+      }
+      if (curve !== undefined) {
+        if (batchCurvesActive) {
+          if (oldSegment === undefined) return fail('added-to-batch')
+          batchSegments.push(curve)
+        } else {
+          visualIds.push(id)
+        }
+        continue
+      }
+      if (point !== undefined && point.visible === true) {
+        if (batchPointsActive) {
+          if (oldPoint === undefined) return fail('added-to-batch')
+          batchPoints.push(point)
+        } else {
+          visualIds.push(id)
+        }
+        continue
+      }
+      if (
+        (batchCurvesActive && oldSegment !== undefined) ||
+        (batchPointsActive && oldPoint !== undefined)
+      ) {
+        return fail('removed-from-batch')
+      }
+      const object = newById.get(id)
+      if (object === undefined) return fail('missing-object')
+      if (object.kind === 'block-definition' || object.kind === 'block-instance') {
+        return fail('block')
+      }
+      if (isAnnotationKind(object.kind)) return fail('annotation')
+      visualIds.push(id)
+    }
+    // 删除：注释/块回退（标签 Sprite / 定义展开），其余按 id 释放。
+    for (const id of deletedIds) {
+      const object = findObject(lastDocument, id)
+      if (object === undefined) return fail('delete-missing')
+      if (object.kind === 'block-definition' || object.kind === 'block-instance') {
+        return fail('delete-block')
+      }
+      if (isAnnotationKind(object.kind)) return fail('delete-annotation')
+    }
+
+    // 2) 合批曲线：原地重写顶点；顶点数变了（采样段数/多段线点数变化）回退。
+    let vertexWrites = 0
+    for (const curve of batchSegments) {
+      const vertices = closedCurveVertices(curve.segments, curve.closed)
+      if (vertices.length < 2) return fail('sampled-empty')
+      pushSegmentEntry([], curve, curve.segments, curve.closed === true, selectedNow(curve), () =>
+        flattenSegments(vertices),
+      )
+      const entry = batchEntryMemo.segments.get(curve.id)?.entry
+      if (entry === undefined) return fail('entry-missing')
+      const index = planSegmentIndexById.get(curve.id)
+      if (index === undefined) return fail('index-missing')
+      if (!curveBatch.updateSegments(curve.id, entry)) return fail('topology')
+      planSegmentEntries[index] = entry
+      vertexWrites += entry.flat.length
+    }
+    // 3) 合批点：原地改坐标/颜色。
+    for (const point of batchPoints) {
+      const entry = pushPointEntry(point, point.position, selectedNow(point))
+      if (entry === undefined) return fail('point-entry')
+      const index = planPointIndexById.get(point.id)
+      if (index === undefined) return fail('point-index')
+      if (!curveBatch.updatePoint(point.id, entry)) return fail('point-update')
+      planPointEntries[index] = entry
+      vertexWrites += 3
+    }
+    // 4) 曲面/网格/小文档点：按 id 释放旧 three 对象，再用同一套 add* 补回。
+    let visualUpdates = 0
+    if (visualIds.length > 0) {
+      for (const id of visualIds) disposeObjectVisuals(id)
+      for (const id of visualIds) {
+        if (blocksById.has(id)) return fail('block')
+        visualUpdates += addVisualFromData(data, id, selectedNow)
+      }
+    }
+    // 5) 删除：合批记录置 removed（顶点压零 + 背景色），逐对象资源释放。
+    if (deletedIds.length > 0) {
+      curveBatch.removeEntries(deletedIds)
+      for (const id of deletedIds) disposeObjectVisuals(id)
+      prunePlanEntriesForRemoved(deletedIds)
+    }
+    // 6) 摘要/索引/指纹同步。
+    for (const id of changedIds) {
+      const object = newById.get(id)
+      if (object === undefined) continue
+      if (object.kind === 'block-definition' || object.kind === 'block-instance') continue
+      lockedIds.delete(id)
+      const style = effectiveGeoStyle(document, object)
+      if (style.visible && style.locked) lockedIds.add(id)
+      const curve = curvesById.get(id)
+      if (curve !== undefined) {
+        // 可见曲线即使采样不足 2 点（不画进合批）也算进 curveInfo，与全量一致。
+        if (SAMPLED_CURVE_KINDS.includes(curve.kind)) {
+          curveInfoById.set(id, curve.kind)
+          polylineInfoById.delete(id)
+        }
+      } else if (
+        object.kind === 'nurbs-curve' ||
+        object.kind === 'trimmed-curve' ||
+        object.kind === 'offset-curve'
+      ) {
+        curveInfoById.delete(id)
+        polylineInfoById.delete(id)
+      }
+      const surface = surfacesById.get(id)
+      if (surface !== undefined && surface.kind === 'polysurface' && Array.isArray(surface.faces)) {
+        // 逐面颜色多重曲面：选中变化不能就地改色（与全量路径一致，靠材质重建）。
+        if (surface.faces.some((face) => face?.color !== undefined)) vertexColorIds.add(id)
+      }
+    }
+    refreshCurveRenderInfo(document)
+    refreshBatchCounts()
+    lastBatchPlanReused = true
+    refreshBoxIndexForIds(document, changedIds, deletedIds)
+    lastDocument = document
+    snapDocument = isArchDocument(document) ? document : null
+    snapCandidateList = []
+    hideSnap()
+    selectedIdList = normalizeSelection(snapshot)
+    renderControlPoints(document, selectedIdList)
+    renderSubSelection()
+    renderMeshEdgeHighlight()
+    rebuildGumball(snapshot)
+    sizeAnnotationLabels()
+    dirtyUpdateCount += 1
+    lastAppliedDeltaRevision = delta.revision
+    lastSceneDeltaInfo = {
+      applied: true,
+      revision: delta.revision,
+      reason: null,
+      changed: changedIds.length,
+      deleted: deletedIds.length,
+      vertices: vertexWrites,
+      objects: visualUpdates,
+      fullRebuilds: fullRebuildCount,
+    }
+    view.requestRender?.()
+    return true
+  }
+
+  /** 快照的选择集合（避免每次 changed 对象都新建 Set）。 */
+  function selectedSetForSnapshot(snapshot) {
+    return new Set(normalizeSelection(snapshot))
   }
 
   /**
@@ -4098,6 +4635,35 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (disposed) return
     const document = snapshot?.document
     const mutation = snapshot?.lastMutation ?? null
+    // P2：带 lastDelta 且非 structural 时只更新变化对象。回退时把原因写进
+    // `lastSceneDeltaInfo`，并继续走下面的全量重建（绝不静默画错）。
+    const delta = snapshot?.lastDelta ?? null
+    if (
+      options.force !== true &&
+      delta !== null &&
+      delta.revision !== lastAppliedDeltaRevision &&
+      document !== null &&
+      document !== undefined &&
+      document !== lastDocument &&
+      isArchDocument(document)
+    ) {
+      if (delta.structural !== true && applyDeltaToScene(snapshot, delta, document)) {
+        return
+      }
+      lastAppliedDeltaRevision = delta.revision
+      if (delta.structural === true) {
+        lastSceneDeltaInfo = {
+          applied: false,
+          revision: delta.revision,
+          reason: delta.structuralReason ?? 'structural',
+          changed: delta.changedIds?.length ?? 0,
+          deleted: delta.deletedIds?.length ?? 0,
+          vertices: 0,
+          objects: 0,
+          fullRebuilds: fullRebuildCount,
+        }
+      }
+    }
     if (
       options.force !== true &&
       mutation !== null &&
@@ -4119,6 +4685,16 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (document === null || document === undefined) {
       lastDocument = null
       disposeBatches()
+      planSegmentEntries = []
+      planPointEntries = []
+      planSegmentIndexById = new Map()
+      planPointIndexById = new Map()
+      batchCurvesActive = false
+      batchPointsActive = false
+      batchEntryMemo.segments.clear()
+      batchEntryMemo.points.clear()
+      curveInfoById = new Map()
+      polylineInfoById = new Map()
       fullRebuildCount += 1
       snapDocument = null
       snapCandidateList = []
@@ -4218,12 +4794,31 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         curveObjects: plan.curveInfo.count + plan.polylineInfo.count,
       }
       lastBatchPlanReused = synced.reused
+      batchCurvesActive = batchCurves
+      batchPointsActive = batchPoints
       curveRenderInfo = plan.curveInfo
       polylineRenderInfo = plan.polylineInfo
       boxIndex = buildBoxIndex(document, plan)
+      // P2：摘要按 id 建一份，增量更新后按文档顺序重排即可与全量重建一致。
+      curveInfoById = new Map()
+      for (let index = 0; index < plan.curveInfo.ids.length; index += 1) {
+        curveInfoById.set(plan.curveInfo.ids[index], plan.curveInfo.kinds[index])
+      }
+      polylineInfoById = new Map()
+      for (const entry of plan.polylineInfo.entries) {
+        polylineInfoById.set(entry.id, { ...entry })
+      }
     } else {
       lastBatchPlanCounts = { curves: 0, points: 0, curveObjects: 0 }
       lastBatchPlanReused = false
+      planSegmentEntries = []
+      planPointEntries = []
+      planSegmentIndexById = new Map()
+      planPointIndexById = new Map()
+      batchEntryMemo.segments.clear()
+      batchEntryMemo.points.clear()
+      curveInfoById = new Map()
+      polylineInfoById = new Map()
       // 小文档逐对象路径：对象数少，保持原来的全量投影口径（不建索引）。
       boxIndex = null
       // 切换到小文档/空文档时必须释放上一份合批：`pickAt` 还会把
@@ -7709,6 +8304,119 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const removeSdfBoundsProvider = view.addBoundsProvider?.(() => sdfPreviewBounds)
   view.requestRender?.()
 
+  /**
+   * P2：把真正挂进场景的渲染结果压成按 id 的摘要。
+   *
+   * 合批对象从分块顶点数组读（而不是从计划条目读），逐对象对象从 three 的
+   * position/material 读：摘要证明的是“画出来的东西”，不是缓存结构。
+   */
+  function sceneDigest() {
+    const curves = { count: 0, hash: 0 }
+    const points = { count: 0, hash: 0 }
+    const legacy = { count: 0, hash: 0 }
+    const digest = {
+      curves,
+      points,
+      legacy,
+      curveInfo: 0,
+      polylineInfo: 0,
+      annotationInfo: 0,
+      blockInfo: 0,
+      controlPointInfo: 0,
+    }
+    const built = curveBatch?.built ?? null
+    if (built !== null) {
+      for (const record of built.records) {
+        if (record.removed === true) continue
+        const chunk = record.chunk
+        let entry = digestObjectHash(record.id, `${record.kind}|${record.selected}|${record.locked}`)
+        entry = digestMixNumber(entry, record.base)
+        for (let index = 0; index < record.color.length; index += 1) {
+          entry = digestMixNumber(entry, record.color[index])
+        }
+        const start = record.vertexStart * 3
+        const end = start + record.vertexCount * 3
+        for (let index = start; index < end; index += 1) {
+          entry = digestMixNumber(entry, chunk.positions[index])
+          entry = digestMixNumber(entry, chunk.colors[index])
+        }
+        curves.hash = (curves.hash ^ entry) >>> 0
+        curves.count += 1
+      }
+      for (const record of built.pointRecords) {
+        if (record.removed === true) continue
+        const chunk = record.chunk
+        let entry = digestObjectHash(record.id, `${record.selected}|${record.locked}`)
+        entry = digestMixNumber(entry, record.base)
+        for (let index = 0; index < 3; index += 1) {
+          entry = digestMixNumber(entry, chunk.positions[record.pointIndex * 3 + index])
+          entry = digestMixNumber(entry, chunk.colors[record.pointIndex * 3 + index])
+        }
+        points.hash = (points.hash ^ entry) >>> 0
+        points.count += 1
+      }
+    }
+    // 逐对象路径：点/线/曲面/网格/注释标签（按文档顺序，缺失的不计）。
+    for (const object of lastDocument?.objects ?? []) {
+      const list = objectsById.get(object?.id)
+      if (list === undefined || list.length === 0) continue
+      let entry = digestObjectHash(object.id, object.kind)
+      for (const threeObject of list) {
+        entry = digestMixString(entry, threeObject.type ?? '')
+        const geometry = threeObject.geometry
+        const positions = geometry?.attributes?.position?.array
+        if (positions !== undefined) {
+          for (let index = 0; index < positions.length; index += 1) {
+            entry = digestMixNumber(entry, positions[index])
+          }
+        }
+        const material = threeObject.material
+        const materials = Array.isArray(material) ? material : [material]
+        for (const item of materials) {
+          if (item === null || item === undefined) continue
+          entry = digestMixNumber(entry, item.color?.getHex?.() ?? 0)
+          entry = digestMixNumber(entry, item.opacity ?? 1)
+          entry = digestMixNumber(entry, item.size ?? 0)
+        }
+        if (threeObject.position !== undefined) {
+          entry = digestMixNumber(entry, threeObject.position.x)
+          entry = digestMixNumber(entry, threeObject.position.y)
+          entry = digestMixNumber(entry, threeObject.position.z)
+        }
+      }
+      legacy.hash = (legacy.hash ^ entry) >>> 0
+      legacy.count += 1
+    }
+    let info = 2166136261 >>> 0
+    for (const id of curveRenderInfo.ids) info = digestMixString(info, id)
+    for (const kind of curveRenderInfo.kinds) info = digestMixString(info, kind)
+    digest.curveInfo = info >>> 0
+    info = 2166136261 >>> 0
+    for (const entry of polylineRenderInfo.entries) {
+      info = digestMixString(info, `${entry.id}|${entry.vertexCount}|${entry.segmentCount}`)
+    }
+    digest.polylineInfo = info >>> 0
+    info = 2166136261 >>> 0
+    for (const label of annotationRenderInfo.labels) {
+      info = digestMixString(
+        info,
+        `${label.id}|${label.kind}|${label.text}|${label.selected}|${label.locked}|` +
+          `${label.anchor?.[0]},${label.anchor?.[1]},${label.anchor?.[2]}`,
+      )
+    }
+    digest.annotationInfo = info >>> 0
+    info = 2166136261 >>> 0
+    for (const id of blockRenderInfo.ids) info = digestMixString(info, `${id}|${blockRenderInfo.primitives}`)
+    digest.blockInfo = info >>> 0
+    info = 2166136261 >>> 0
+    info = digestMixString(
+      info,
+      `${controlPointRenderInfo.objectCount}|${controlPointRenderInfo.pointCount}|${controlPointRenderInfo.markerCount}`,
+    )
+    digest.controlPointInfo = info >>> 0
+    return digest
+  }
+
   return {
     dispose() {
       if (disposed) return
@@ -7930,6 +8638,16 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }
       return null
     },
+    // P2：最近一次场景增量结果（增量/回退原因；验收断言用）。
+    sceneDeltaInfo: () => ({ ...lastSceneDeltaInfo }),
+    /**
+     * P2：渲染结果摘要（验收断言“增量与全量重建逐字段一致”）。
+     *
+     * 按 **id 逐项**混合后异或，与分块/记录顺序无关（增量更新不重排分块，
+     * 全量重建可能因包围盒排序改变记录顺序，但同一个 id 的顶点/颜色/材质
+     * 必须一致）。返回各桶的 `{count, hash}`，逐项相等才算渲染一致。
+     */
+    sceneDigest: () => sceneDigest(),
     // P295：大文档合批快照（验收断言"10 万曲线只画少量 LineSegments"）。
     batchInfo: () => {
       const info = curveBatch?.info?.() ?? {

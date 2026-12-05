@@ -387,6 +387,12 @@ interface CollectScope {
   readonly definitionId?: GeoObjectId
   /** 报错路径前缀：顶层是 `objects`，内嵌几何是 `objects[i].objects`。 */
   readonly pathPrefix?: string
+  /**
+   * 是否复用**单对象校验结果**缓存。只有存储层写闸门（文档不可变、未改对象
+   * 保留引用）可以开启；外部任意输入校验必须每次全量，避免调用方原地改对象
+   * 后拿到过期结果。
+   */
+  readonly objectCache?: boolean
 }
 
 interface BlockNameEntry {
@@ -1401,6 +1407,68 @@ function validateNurbsPrimitive(
 
 
 /**
+ * 单条 NURBS 曲线校验结果缓存（P2 写校验优化）。
+ *
+ * 服务端写闸门每次都校验整份文档；1.73 GiB 场景的 5,777 条 NURBS 曲线里绝大多数
+ * 在两次写之间没有变。文档对象是不可变的（写操作产新对象、未改对象保留引用），
+ * 因此用 WeakMap 以对象引用为键缓存上一次的校验结果：
+ *  - `issues`：对象级 issue（路径/对象 id 都已带好，命中时原样重放）；
+ *  - `shape`：`registerNurbsCurveShape` 算出的闭合/点数信息，命中时补回 collection。
+ *
+ * 曲线校验只依赖对象自身字段 + 文档容差，不依赖其它对象/图层，因此缓存安全；
+ * `path` 也参与命中条件——对象在数组里的下标变了（插入/删除）就重新校验，保证
+ * 错误里的 `objects[i]` 路径永远对应当前文档。
+ */
+interface NurbsCurveValidationCache {
+  readonly path: string
+  readonly tolerance: number
+  readonly issues: readonly GeoIssue[]
+  readonly shape: CurveShapeInfo | undefined
+}
+
+const nurbsCurveValidationCache = new WeakMap<object, NurbsCurveValidationCache>()
+
+/**
+ * 极点重复的快速预判（P2 写校验优化）。
+ *
+ * 原实现逐极点 `seenPoles.find(...)`，是 O(p²)：1.73 GiB 场景里一条 1315 极点的
+ * 曲线单次校验就要 ~0.9 M 次距离计算，整份 6.7 万极点文档一次写校验约 500 ms。
+ * 这里先按 x 排序 + 扫描窗口（窗口内 |dx| ≤ 容差）判断**是否存在**近重复点：
+ * 合法文档的窗口只有寥寥几个点，复杂度接近 O(p log p)，命中即返回 true。
+ *
+ * 只做“有没有”的预判，不产出 issue：调用方在 true 时才回退原来的在线扫描，
+ * 保证错误码/错误路径/重复点坐标与旧实现一致（坏输入是罕见路径，慢一次
+ * 无所谓；合法文档才是每次写都要跑的热路径）。
+ */
+function hasNearDuplicatePoles(poles: readonly Vec3[], tolerance: number): boolean {
+  const count = poles.length
+  if (count < 2) return false
+  const order = new Array<number>(count)
+  for (let index = 0; index < count; index += 1) order[index] = index
+  // 三个轴都参与排序：竖向曲线（x 全相同）只按 x 排会让窗口退化成 O(p²)。
+  order.sort((a, b) => {
+    const pa = poles[a]
+    const pb = poles[b]
+    if (pa === undefined || pb === undefined) return 0
+    return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2]
+  })
+  for (let left = 0; left < count; left += 1) {
+    const a = poles[order[left] as number]
+    if (a === undefined) continue
+    for (let right = left + 1; right < count; right += 1) {
+      const b = poles[order[right] as number]
+      if (b === undefined) continue
+      // 排序后同一前缀的差值单调不减：任一轴超出容差都不可能有近重复点。
+      if (b[0] - a[0] > tolerance) break
+      if (b[0] === a[0] && b[1] - a[1] > tolerance) break
+      if (b[0] === a[0] && b[1] === a[1] && b[2] - a[2] > tolerance) break
+      if (samePoint(a, b, tolerance)) return true
+    }
+  }
+  return false
+}
+
+/**
  * NURBS 曲线对象校验：字段形状 + 与内核 `Geom_BSplineCurve_1` **同口径**。
  *
  * 逐项检查：degree 1..25 整数、极点数 ≥ degree+1、极点引用不重复、weights 长度
@@ -1415,6 +1483,44 @@ function validateNurbsPrimitive(
  * 与其余引用型对象同一条路径。函数对畸形输入**只报问题、不抛异常**。
  */
 function validateNurbsCurveObject(
+  raw: Record<string, unknown>,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  tolerance: number,
+  collection: ObjectCollection,
+  cacheEnabled = false,
+): void {
+  const cached = cacheEnabled ? nurbsCurveValidationCache.get(raw) : undefined
+  if (cached !== undefined && cached.path === path && cached.tolerance === tolerance) {
+    // 命中：上次的 issue 原样重放，上次算出的闭合/点数信息补回 collection 即可，
+    // 不再解析这条曲线（5,777 条曲线里绝大多数在两次写之间没有变）。
+    for (const issue of cached.issues) issues.push(issue)
+    if (
+      cached.shape !== undefined &&
+      objectId !== undefined &&
+      !collection.curveShapes.has(objectId)
+    ) {
+      collection.curveShapes.set(objectId, cached.shape)
+    }
+    return
+  }
+  const issueStart = issues.length
+  const shapeBefore = objectId === undefined ? undefined : collection.curveShapes.get(objectId)
+  validateNurbsCurveObjectUncached(raw, path, objectId, issues, tolerance, collection)
+  if (!cacheEnabled) return
+  const shapeAfter = objectId === undefined ? undefined : collection.curveShapes.get(objectId)
+  nurbsCurveValidationCache.set(raw, {
+    path,
+    tolerance,
+    // 用拷贝：调用方后续 push 的 issue 不能污染缓存。
+    issues: issues.slice(issueStart),
+    shape: shapeBefore === undefined ? shapeAfter : undefined,
+  })
+}
+
+/** `validateNurbsCurveObject` 的未缓存实现（见上面的引用缓存说明）。 */
+function validateNurbsCurveObjectUncached(
   raw: Record<string, unknown>,
   path: string,
   objectId: GeoObjectId | undefined,
@@ -1455,7 +1561,11 @@ function validateNurbsCurveObject(
         objectId,
       )
     }
-    const seenPoles: Vec3[] = []
+    // 极点先按顺序读入；重复检测拆成两步：先 O(p log p) 预判“有没有”，
+    // 只有真的存在近重复点时才回退旧的 O(p²) 在线扫描来产出**逐条 issue**。
+    // 合法文档（每次写都要校验）走快路径，坏输入仍拿到与旧实现完全一致
+    // 的错误码/路径/重复点坐标。
+    const parsedPoleIndices: number[] = []
     for (let index = 0; index < controlValue.length; index += 1) {
       const pole = readCurvePoint(
         controlValue[index],
@@ -1470,18 +1580,25 @@ function validateNurbsCurveObject(
         continue
       }
       parsedPoles.push(pole)
-      const duplicate = seenPoles.find((candidate) => samePoint(candidate, pole, tolerance))
-      if (duplicate !== undefined) {
-        pushIssue(
-          issues,
-          code,
-          `NURBS 极点 [${duplicate.join(', ')}] 重复；同一极点只能出现一次` +
-            '（周期/闭合由 periodic + 首尾重数表达，不是复制首点）',
-          `${path}.controlPoints[${index}]`,
-          objectId,
-        )
-      } else {
-        seenPoles.push(pole)
+      parsedPoleIndices.push(index)
+    }
+    if (hasNearDuplicatePoles(parsedPoles, tolerance)) {
+      const seenPoles: Vec3[] = []
+      for (let at = 0; at < parsedPoles.length; at += 1) {
+        const pole = parsedPoles[at] as Vec3
+        const duplicate = seenPoles.find((candidate) => samePoint(candidate, pole, tolerance))
+        if (duplicate !== undefined) {
+          pushIssue(
+            issues,
+            code,
+            `NURBS 极点 [${duplicate.join(', ')}] 重复；同一极点只能出现一次` +
+              '（周期/闭合由 periodic + 首尾重数表达，不是复制首点）',
+            `${path}.controlPoints[${parsedPoleIndices[at]}]`,
+            objectId,
+          )
+        } else {
+          seenPoles.push(pole)
+        }
       }
     }
   }
@@ -3435,6 +3552,7 @@ function readBlockDefinition(
   collection: ObjectCollection,
   tolerance: number,
   layerIds: ReadonlySet<GeoLayerId>,
+  objectCache: boolean,
 ): void {
   const nameKey = readBlockName(raw['name'], `${path}.name`, issues, id)
   if (nameKey !== undefined && id !== undefined) {
@@ -3478,6 +3596,7 @@ function readBlockDefinition(
   const inner = collectObjects(objectsValue, tolerance, issues, layerIds, {
     ...(id === undefined ? {} : { definitionId: id }),
     pathPrefix: `${path}.objects`,
+    objectCache,
   })
   validateRefs(inner, issues)
   validateCurveRefs(inner, tolerance, issues)
@@ -4172,7 +4291,16 @@ function collectObjects(
         break
       }
       case 'block-definition': {
-        readBlockDefinition(raw, path, id, issues, collection, tolerance, layerIds)
+        readBlockDefinition(
+          raw,
+          path,
+          id,
+          issues,
+          collection,
+          tolerance,
+          layerIds,
+          scope.objectCache === true,
+        )
         break
       }
       case 'block-instance': {
@@ -4185,7 +4313,15 @@ function collectObjects(
         break
       }
       case 'nurbs-curve': {
-        validateNurbsCurveObject(raw, path, id, issues, tolerance, collection)
+        validateNurbsCurveObject(
+          raw,
+          path,
+          id,
+          issues,
+          tolerance,
+          collection,
+          scope.objectCache === true,
+        )
         break
       }
       case 'nurbs-surface': {
@@ -4593,7 +4729,7 @@ function distance(a: Vec3, b: Vec3): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-function validateDocument(value: unknown): GeoIssue[] {
+function validateDocument(value: unknown, objectCache = false): GeoIssue[] {
   const issues: GeoIssue[] = []
   if (!isRecord(value)) {
     pushIssue(issues, 'geo-document-invalid', '文档必须是对象')
@@ -4686,7 +4822,7 @@ function validateDocument(value: unknown): GeoIssue[] {
   } else if (!Array.isArray(objectsValue)) {
     pushIssue(issues, 'geo-objects-invalid', 'objects 必须是数组', 'objects')
   } else {
-    collection = collectObjects(objectsValue, tolerance, issues, layers.ids)
+    collection = collectObjects(objectsValue, tolerance, issues, layers.ids, { objectCache })
   }
 
   validateRefs(collection, issues)
@@ -4701,9 +4837,12 @@ function validateDocument(value: unknown): GeoIssue[] {
  * 校验任意输入；**不抛异常**。畸形到连字段访问都会抛错时（如恶意 Proxy），
  * 退化为一条 `geo-document-invalid`，而不是让调用方崩溃。
  */
-export function validateArchDocument(value: unknown): GeoIssue[] {
+export function validateArchDocument(
+  value: unknown,
+  options?: { readonly objectCache?: boolean },
+): GeoIssue[] {
   try {
-    return validateDocument(value)
+    return validateDocument(value, options?.objectCache === true)
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     return [

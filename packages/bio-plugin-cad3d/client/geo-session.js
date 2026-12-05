@@ -215,6 +215,8 @@ function controlPointSelectionKept(document, entries, nextIds) {
 function emptyState() {
   return {
     document: null,
+    /** 服务端文档修订号（P1）：客户端用它丢弃过期/重复的增量响应。 */
+    revision: 0,
     history: { ...EMPTY_HISTORY },
     selectedId: null,
     selectedIds: [],
@@ -234,6 +236,12 @@ function emptyState() {
      * 视口据此跳过全量重建。其它写操作/undo/load 都置 null，退化为通用重建。
      */
     lastMutation: null,
+    /**
+     * 最近一次 delta 落地的增量摘要（P2 场景增量）：`{revision, changedIds,
+     * deletedIds, structural, structuralReason}`。视口据此只更新变化对象；
+     * full 响应/load/import/undo 之外的非 delta 路径都置 null。
+     */
+    lastDelta: null,
   }
 }
 
@@ -247,6 +255,26 @@ function normalizeBlockEdit(value) {
     layerId: typeof value.layerId === 'string' ? value.layerId : '',
     objectCount: Number.isInteger(value.objectCount) && value.objectCount >= 0 ? value.objectCount : 0,
   }
+}
+
+/** 块编辑会话是否变化（进入/离开/切定义/对象数变化都要让视口走全量）。 */
+function sameBlockEdit(a, b) {
+  if (a === null || b === null) return a === b
+  return (
+    a.definitionId === b.definitionId &&
+    a.name === b.name &&
+    a.layerId === b.layerId &&
+    a.objectCount === b.objectCount
+  )
+}
+
+/**
+ * 服务端 revision → 非负整数。full 响应缺 revision（旧服务端/旧测试替身）时
+ * 保留当前值：换文档的 open/import 不会因为缺字段把客户端退回 0，下一次
+ * delta 的“比当前旧”判断也不会误伤。
+ */
+function normalizeRevision(value, fallback) {
+  return Number.isInteger(value) && value >= 0 ? value : fallback
 }
 
 function normalizeHistory(value) {
@@ -309,6 +337,7 @@ export function createGeoSession(options = {}) {
   function snapshot() {
     return {
       document: state.document,
+      revision: state.revision,
       history: { ...state.history },
       selectedId: state.selectedId,
       selectedIds: [...state.selectedIds],
@@ -325,6 +354,15 @@ export function createGeoSession(options = {}) {
         state.lastMutation === null
           ? null
           : { kind: state.lastMutation.kind, ids: [...state.lastMutation.ids] },
+      lastDelta:
+        state.lastDelta === null
+          ? null
+          : {
+              ...state.lastDelta,
+              changedIds: [...state.lastDelta.changedIds],
+              deletedIds: [...state.lastDelta.deletedIds],
+              addedIds: [...state.lastDelta.addedIds],
+            },
       objectCount: objectCount(state.document),
     }
   }
@@ -430,18 +468,24 @@ export function createGeoSession(options = {}) {
   /**
    * 统一请求入口。
    *
+   * `delta=true` 时带 `X-Bio-Delta: 1`：只对**写端点**开启；读端点与 open/
+   * import/load 仍走 full（一次请求拿整份文档）。旧服务端会忽略这个头并回
+   * full，`applyWritePayload` 两种形状都能落地。
+   *
    * @param {string} path
-   * @param {{method?:string, payload?:object}} [request]
+   * @param {{method?:string, payload?:object, delta?:boolean}} [request]
    */
   async function requestJson(path, request = {}) {
     const method = request.method ?? 'POST'
+    const baseHeaders = { accept: 'application/json' }
+    if (request.delta === true) baseHeaders['x-bio-delta'] = '1'
     const init = {
       method,
-      headers: { accept: 'application/json' },
+      headers: baseHeaders,
       ...(request.payload === undefined
         ? {}
         : {
-            headers: { accept: 'application/json', 'content-type': 'application/json' },
+            headers: { ...baseHeaders, 'content-type': 'application/json' },
             body: JSON.stringify(request.payload),
           }),
     }
@@ -513,7 +557,7 @@ export function createGeoSession(options = {}) {
   }
 
   /**
-   * 用响应里的 document/history 整体替换状态。
+   * 用一份**完整文档**替换状态（full 响应 / state / open / import 共用）。
    *
    * @param {object} payload
    * @param {{select?:string|null, keepSelection?:boolean,
@@ -523,8 +567,17 @@ export function createGeoSession(options = {}) {
     if (!isArchDocument(payload?.document)) {
       return fail('几何服务返回的文档无法识别。', 'geo-invalid-response')
     }
+    return commitDocument(payload.document, payload, selection)
+  }
+
+  /**
+   * 状态落地的唯一出口：full 与 delta 只在“怎么得到 document”上不同，选择/
+   * 控制点/块编辑/lastMutation 的归一化必须走同一份代码，否则两条路径迟早漂移。
+   */
+  function commitDocument(document, payload, selection = {}, delta = null) {
     // 形状提示只对“这次响应”有效：任何其它写入/undo/load 都不能让视口继续
     // 按上一次删除做增量更新（否则会少画刚恢复/新建的对象）。
+    state.lastDelta = delta
     state.lastMutation =
       selection.mutation !== undefined &&
       Array.isArray(selection.mutation.ids) &&
@@ -532,8 +585,9 @@ export function createGeoSession(options = {}) {
         ? { kind: selection.mutation.kind, ids: [...selection.mutation.ids] }
         : null
     const previousSelection = [...state.selectedIds]
-    state.document = payload.document
+    state.document = document
     state.history = normalizeHistory(payload.history)
+    state.revision = normalizeRevision(payload.revision, state.revision)
     state.loaded = true
     state.status = 'ready'
     state.lastError = null
@@ -545,15 +599,15 @@ export function createGeoSession(options = {}) {
     } else {
       nextSelection = previousSelection
     }
-    state.selectedIds = normalizeSelection(payload.document, nextSelection)
+    state.selectedIds = normalizeSelection(document, nextSelection)
     state.selectedId = state.selectedIds[0] ?? null
     // 控制点可能因 undo/换文档/节点编辑消失；失效就清空，避免指向幽灵控制点。
     // 多选集合逐项归一化；焦点必须仍在集合里，否则回落到集合最后一项。
     state.controlPointSelectionSet = normalizeControlPointSelectionSet(
-      payload.document,
+      document,
       state.controlPointSelectionSet,
     )
-    let focus = normalizeControlPointSelection(payload.document, state.controlPointSelection)
+    let focus = normalizeControlPointSelection(document, state.controlPointSelection)
     if (focus === null && state.controlPointSelectionSet.length > 0) {
       focus = { ...state.controlPointSelectionSet[state.controlPointSelectionSet.length - 1] }
     }
@@ -566,13 +620,231 @@ export function createGeoSession(options = {}) {
     state.controlPointSelection = focus
     // 选中的图层被删/被换文档时也要清掉，避免“选中层”指向一个不存在的 id。
     state.selectedLayerId =
-      state.selectedLayerId !== null && findLayer(payload.document, state.selectedLayerId)
+      state.selectedLayerId !== null && findLayer(document, state.selectedLayerId)
         ? state.selectedLayerId
         : null
     // 块编辑是会话态：打开/保存/取消都会在响应里带回，客户端不自己推断。
     state.blockEdit = normalizeBlockEdit(payload.blockEdit)
     emit()
     return { ok: true, document: state.document, history: state.history }
+  }
+
+  /**
+   * 是否走 delta 落地：没有 document，且带 revision / changed / deleted 任一
+   * 增量标记。形状不完整（例如缺 revision）也归 delta，让 applyDelta 报
+   * `geo-invalid-delta` 并触发全量兜底，而不是被误判成“坏 full 响应”。
+   */
+  function isDeltaPayload(payload) {
+    return (
+      isRecord(payload) &&
+      !isRecord(payload.document) &&
+      (Number.isInteger(payload.revision) ||
+        Array.isArray(payload.changed) ||
+        Array.isArray(payload.deleted))
+    )
+  }
+
+  /** delta 里的 changed 项：id 必须与对象 id 相同，index 必须是非负整数。 */
+  function readDeltaChange(entry) {
+    if (!isRecord(entry)) return null
+    const id = entry.id
+    const index = entry.index
+    const object = entry.object
+    if (typeof id !== 'string' || id === '') return null
+    if (!Number.isInteger(index) || index < 0) return null
+    if (!isRecord(object) || object.id !== id) return null
+    return { id, index, object }
+  }
+
+  /**
+   * 在本地文档上应用一次增量（P1 增量文档协议）。
+   *
+   * 顺序约定与服务端一致：
+   *  - `changed[].index` 是**新数组里的最终位置**，同一次响应内按升序给出；
+   *  - 先按 `deleted` 过滤，再按 index 升序 splice（已存在 = 更新，不存在 = 插入）；
+   *  - `layers/currentLayerId/counters` 不是 GeoObject，服务端只在变化时下发；
+   *    这里按“有就覆盖、缺就沿用”patch，保证结果与 full document 逐字段相等。
+   *
+   * 失败（revision 缺失/过期、index 非法、缺对象、patch 后文档形状不合法）一律
+   * 返回 `geo-invalid-delta`，**不 emit、不改状态**；由 `applyWritePayload` 负责
+   * 拉取 `/api/geo/state` 全量兜底。revision 相同视为重复响应，直接忽略。
+   *
+   * @param {object} payload
+   * @param {{select?:string|null, keepSelection?:boolean,
+   *   mutation?:{kind:string, ids:string[]}}} [selection]
+   */
+  function applyDelta(payload, selection = {}) {
+    const invalid = (message) => fail(message, 'geo-invalid-delta')
+    if (!isRecord(payload)) return invalid('增量响应不是 JSON 对象。')
+    if (!Number.isInteger(payload.revision) || payload.revision < 0) {
+      return invalid('增量响应缺少合法的 revision。')
+    }
+    if (!state.loaded || !isArchDocument(state.document)) {
+      return invalid('当前没有可应用增量 patch 的几何文档。')
+    }
+    if (payload.revision < state.revision) {
+      return fail(
+        `几何响应 revision ${payload.revision} 比当前 ${state.revision} 旧，已丢弃。`,
+        'geo-stale-revision',
+      )
+    }
+    if (payload.revision === state.revision) {
+      // 同一 revision 的重复响应：文档已经是最新的，不重复 emit。
+      return { ok: true, ignored: true, document: state.document, history: state.history }
+    }
+    if (!Array.isArray(payload.changed) || !Array.isArray(payload.deleted)) {
+      return invalid('增量响应必须同时带 changed 与 deleted 数组。')
+    }
+    const changed = []
+    const changedIds = new Set()
+    for (const raw of payload.changed) {
+      const entry = readDeltaChange(raw)
+      if (entry === null) return invalid('增量响应里的 changed 项缺少 id/index/object 或字段形状不对。')
+      if (changedIds.has(entry.id)) return invalid(`增量响应里对象 ${entry.id} 重复出现。`)
+      changedIds.add(entry.id)
+      changed.push(entry)
+    }
+    const deleted = []
+    const deletedSet = new Set()
+    for (const id of payload.deleted) {
+      if (typeof id !== 'string' || id === '') {
+        return invalid('增量响应里的 deleted 必须是非空对象 id 数组。')
+      }
+      if (deletedSet.has(id)) return invalid(`增量响应里删除对象 ${id} 重复出现。`)
+      if (changedIds.has(id)) return invalid(`对象 ${id} 同时出现在 changed 与 deleted。`)
+      deletedSet.add(id)
+      deleted.push(id)
+    }
+    const previousObjects = Array.isArray(state.document.objects) ? state.document.objects : []
+    const previousIndexById = new Map()
+    const previousObjectById = new Map()
+    for (let index = 0; index < previousObjects.length; index += 1) {
+      const object = previousObjects[index]
+      const id = object?.id
+      if (typeof id !== 'string') continue
+      previousIndexById.set(id, index)
+      previousObjectById.set(id, object)
+    }
+    const objects = previousObjects.slice()
+    for (const id of deleted) {
+      const index = objects.findIndex((object) => object?.id === id)
+      if (index < 0) return invalid(`增量响应要删除的对象 ${id} 不在当前文档。`)
+      objects.splice(index, 1)
+    }
+    // 服务端保证升序；这里再排一次，客户端不依赖对端顺序（但同 index 视为非法）。
+    changed.sort((a, b) => a.index - b.index)
+    for (let i = 1; i < changed.length; i += 1) {
+      if (changed[i - 1].index === changed[i].index) {
+        return invalid(`增量响应里多个 changed 使用同一 index ${changed[i].index}。`)
+      }
+    }
+    for (const entry of changed) {
+      const existing = objects.findIndex((object) => object?.id === entry.id)
+      if (existing >= 0) {
+        if (entry.index >= objects.length) {
+          return invalid(`对象 ${entry.id} 的 index ${entry.index} 超出文档长度。`)
+        }
+        if (existing !== entry.index) {
+          // 更新通常不改位置；真改了位置也按“先移走、再插到最终位置”处理。
+          objects.splice(existing, 1)
+          if (entry.index > objects.length) {
+            return invalid(`对象 ${entry.id} 的 index ${entry.index} 超出文档长度。`)
+          }
+          objects.splice(entry.index, 0, entry.object)
+        } else {
+          objects[entry.index] = entry.object
+        }
+      } else {
+        if (entry.index > objects.length) {
+          return invalid(`新对象 ${entry.id} 的 index ${entry.index} 超出文档长度。`)
+        }
+        objects.splice(entry.index, 0, entry.object)
+      }
+    }
+    const document = { ...state.document, objects }
+    // 图层/当前层/计数器：不是 GeoObject，随 delta 整份下发；缺省字段不覆盖。
+    const layersChanged = Array.isArray(payload.layers) && payload.layers.length > 0
+    const currentLayerChanged =
+      typeof payload.currentLayerId === 'string' && payload.currentLayerId !== ''
+    if (layersChanged) document.layers = payload.layers
+    if (currentLayerChanged) document.currentLayerId = payload.currentLayerId
+    if (isRecord(payload.counters)) document.counters = payload.counters
+    if (!isArchDocument(document)) {
+      return invalid('增量 patch 后的文档形状不合法。')
+    }
+    // 增量摘要（P2）：视口只按这些 id 更新；凡是“整份重排/整层样式可能变”的
+    // 情况都打 structural，由视口回退全量重建。判断必须用**patch 前**的文档：
+    //  - 图层数组/当前层变化：ByLayer 颜色与可见性可能影响所有对象；
+    //  - 块编辑会话变化：活动文档可能整份替换；
+    //  - 顺序变化（同一响应里没有删除时才能用旧下标判断）：合批分块/框选索引
+    //    都按文档顺序组织；
+    //  - 数量突变：一次改超过 1/4 对象时逐个增量不如全量重建；
+    //  - 块定义/块实例变化：实例展开依赖定义，增量复杂（显式回退）。
+    const changedKinds = new Map()
+    for (const entry of changed) {
+      const before = previousObjectById.get(entry.id)
+      if (before !== undefined) changedKinds.set(entry.id, before.kind)
+    }
+    const addedIds = []
+    let orderChanged = false
+    for (const entry of changed) {
+      if (!previousIndexById.has(entry.id)) {
+        addedIds.push(entry.id)
+        continue
+      }
+      if (deleted.length === 0 && previousIndexById.get(entry.id) !== entry.index) {
+        orderChanged = true
+        continue
+      }
+      const kind = changedKinds.get(entry.id)
+      if (kind === 'block-definition' || kind === 'block-instance') orderChanged = true
+    }
+    const blockEditChanged = payload.blockEdit !== undefined
+      ? !sameBlockEdit(state.blockEdit, normalizeBlockEdit(payload.blockEdit))
+      : false
+    const mutationKind = selection.mutation?.kind
+    const changedCount = changed.length + deleted.length
+    const bulkLimit = Math.max(64, Math.ceil(previousObjects.length / 4))
+    const structuralReasons = []
+    if (layersChanged) structuralReasons.push('layers')
+    if (currentLayerChanged) structuralReasons.push('current-layer')
+    if (blockEditChanged) structuralReasons.push('block-edit')
+    if (mutationKind === 'import' || mutationKind === 'block') structuralReasons.push(String(mutationKind))
+    if (orderChanged) structuralReasons.push('order-or-block')
+    if (changedCount > bulkLimit) structuralReasons.push('bulk')
+    const delta = {
+      revision: payload.revision,
+      changedIds: changed.map((entry) => entry.id),
+      deletedIds: deleted,
+      addedIds,
+      structural: structuralReasons.length > 0,
+      structuralReason: structuralReasons.length > 0 ? structuralReasons.join(',') : null,
+    }
+    return commitDocument(document, payload, selection, delta)
+  }
+
+  /**
+   * 写响应落地：有 document 走 full；是 delta 就 patch；patch 失败时拉一次
+   * `/api/geo/state` 全量兜底（安全网），并保留显式 `geo-invalid-delta` 错误。
+   *
+   * 兜底是**异步**的，因此所有写入口都 `await` 这个 helper（它们本来就在
+   * `withBusy` 的 async 任务里）。兜底失败时只把原错误返回，下一次 load/重试
+   * 仍会给出网络/服务端原文。
+   */
+  async function applyWritePayload(payload, selection = {}) {
+    if (!isDeltaPayload(payload)) return applyDocument(payload, selection)
+    const applied = applyDelta(payload, selection)
+    if (applied.ok) return applied
+    // revision 过期是“响应乱序”，不是 delta 内容坏；拉全量反而可能把更新的
+    // 本地状态覆盖成一次较旧的服务端快照。只把错误透出，让调用方重试/重载。
+    if (applied.code !== 'geo-invalid-delta') return applied
+    const result = await requestJson(GEO_ENDPOINTS.state, { method: 'GET' })
+    if (!result.ok) return { ...applied, recovered: false }
+    const reloaded = applyDocument(result.payload, selection)
+    if (!reloaded.ok) return { ...applied, recovered: false }
+    state.lastError = applied.message
+    emit()
+    return { ...applied, recovered: true }
   }
 
   function requireDocument() {
@@ -639,12 +911,15 @@ export function createGeoSession(options = {}) {
     const normalized = resolveCurvePayload(state.document, payload)
     const before = new Set((state.document?.objects ?? []).map((object) => object?.id))
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.objects, { payload: normalized })
+      const result = await requestJson(GEO_ENDPOINTS.objects, {
+        payload: normalized,
+        delta: true,
+      })
       if (!result.ok) return result
       const responseId =
         typeof result.payload.id === 'string' && result.payload.id !== '' ? result.payload.id : null
-      const applied = applyDocument(result.payload, {
-        select: responseId ?? findNewObjectId(result.payload.document, before),
+      const applied = await applyWritePayload(result.payload, {
+        select: responseId ?? findNewObjectId(result.payload, before),
         keepSelection: false,
       })
       if (!applied.ok) return applied
@@ -676,27 +951,35 @@ export function createGeoSession(options = {}) {
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.objectsBatch, {
         payload: { objects: normalized },
+        delta: true,
       })
       if (!result.ok) return result
       const ids = Array.isArray(result.payload.ids)
         ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')
         : []
-      const applied = applyDocument(result.payload, { select: ids[0] ?? null })
+      const applied = await applyWritePayload(result.payload, { select: ids[0] ?? null })
       if (!applied.ok) return applied
       return { ok: true, ids, document: state.document, history: state.history }
     })
   }
 
-  function findNewObjectId(document, before) {
-    if (!isArchDocument(document)) return null
-    let found = null
-    for (const object of document.objects) {
-      if (typeof object?.id !== 'string') continue
-      if (before.has(object.id)) continue
-      if (found !== null) return null
-      found = object.id
+  /**
+   * 响应缺 `id` 时从“写入前后差集”兜底找新对象：full 响应看 document，
+   * delta 响应看 changed。多于一个新增对象时返回 null（不猜该选哪个）。
+   */
+  function findNewObjectId(payload, before) {
+    const ids = []
+    if (isArchDocument(payload?.document)) {
+      for (const object of payload.document.objects) {
+        if (typeof object?.id === 'string' && !before.has(object.id)) ids.push(object.id)
+      }
+    } else if (Array.isArray(payload?.changed)) {
+      for (const entry of payload.changed) {
+        const id = entry?.id
+        if (typeof id === 'string' && !before.has(id)) ids.push(id)
+      }
     }
-    return found
+    return ids.length === 1 ? ids[0] : null
   }
 
   /* ─────────────────────────── 图层写操作 ─────────────────────────── */
@@ -714,9 +997,9 @@ export function createGeoSession(options = {}) {
       return fail('新建图层需要 name 参数。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.layers, { payload: input })
+      const result = await requestJson(GEO_ENDPOINTS.layers, { payload: input, delta: true })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
       if (!applied.ok) return applied
       const id = typeof result.payload.id === 'string' ? result.payload.id : null
       if (id !== null) {
@@ -737,9 +1020,12 @@ export function createGeoSession(options = {}) {
     }
     if (!isRecord(patch)) return fail('更新图层需要 patch 对象。', 'geo-invalid-parameter')
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.layerUpdate, { payload: { id, patch } })
+      const result = await requestJson(GEO_ENDPOINTS.layerUpdate, {
+        payload: { id, patch },
+        delta: true,
+      })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
       if (!applied.ok) return applied
       return { ok: true, document: state.document, history: state.history }
     })
@@ -759,9 +1045,9 @@ export function createGeoSession(options = {}) {
     const payload = { id }
     if (typeof options.moveTo === 'string' && options.moveTo !== '') payload.moveTo = options.moveTo
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.layerDelete, { payload })
+      const result = await requestJson(GEO_ENDPOINTS.layerDelete, { payload, delta: true })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
       if (!applied.ok) return applied
       return {
         ok: true,
@@ -781,9 +1067,12 @@ export function createGeoSession(options = {}) {
       return fail('切换当前图层需要 id。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.layerCurrent, { payload: { id } })
+      const result = await requestJson(GEO_ENDPOINTS.layerCurrent, {
+        payload: { id },
+        delta: true,
+      })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
       if (!applied.ok) return applied
       return { ok: true, document: state.document, history: state.history }
     })
@@ -803,9 +1092,12 @@ export function createGeoSession(options = {}) {
       return fail('移到图层需要目标图层 id。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.layerAssign, { payload: { ids, layerId } })
+      const result = await requestJson(GEO_ENDPOINTS.layerAssign, {
+        payload: { ids, layerId },
+        delta: true,
+      })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
       if (!applied.ok) return applied
       const assigned = Array.isArray(result.payload.ids) ? result.payload.ids : ids
       return { ok: true, ids: assigned, document: state.document, history: state.history }
@@ -828,9 +1120,12 @@ export function createGeoSession(options = {}) {
     }
     if (!isRecord(patch)) return fail('更新需要 patch 对象。', 'geo-invalid-parameter')
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.update, { payload: { id, patch } })
+      const result = await requestJson(GEO_ENDPOINTS.update, {
+        payload: { id, patch },
+        delta: true,
+      })
       if (!result.ok) return result
-      return applyDocument(result.payload, { keepSelection: true })
+      return applyWritePayload(result.payload, { keepSelection: true })
     })
   }
 
@@ -856,6 +1151,7 @@ export function createGeoSession(options = {}) {
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.recapturePolySurface, {
+        delta: true,
         payload: {
           id,
           brepBase64: snapshot.brepBase64,
@@ -867,7 +1163,7 @@ export function createGeoSession(options = {}) {
         },
       })
       if (!result.ok) return result
-      return applyDocument(result.payload, { keepSelection: true })
+      return applyWritePayload(result.payload, { keepSelection: true })
     })
   }
 
@@ -898,9 +1194,12 @@ export function createGeoSession(options = {}) {
       }
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.updateBatch, { payload: { patches } })
+      const result = await requestJson(GEO_ENDPOINTS.updateBatch, {
+        payload: { patches },
+        delta: true,
+      })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
       if (!applied.ok) return applied
       const ids = Array.isArray(result.payload.ids)
         ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')
@@ -922,7 +1221,7 @@ export function createGeoSession(options = {}) {
     const payload = { id }
     if (options.force === true) payload.force = true
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.delete, { payload })
+      const result = await requestJson(GEO_ENDPOINTS.delete, { payload, delta: true })
       if (!result.ok) {
         if (result.code === 'geo-in-use' && result.referrers.length > 0 && !result.message.includes('引用者')) {
           const list = formatReferrers(result.referrers)
@@ -930,10 +1229,18 @@ export function createGeoSession(options = {}) {
         }
         return result
       }
-      const deleted = result.payload.deleted ?? id
-      const applied = applyDocument(result.payload, {
+      // 服务端 full 响应的 deleted 是数组（级联删除会带多个），delta 响应也是
+      // 数组；旧替身可能给单个字符串。这里统一成字符串数组，lastMutation 的
+      // ids 才是逐项 id，而不是 String(['a','b']) 这种逗号串。
+      const deletedIds = Array.isArray(result.payload.deleted)
+        ? result.payload.deleted.filter((entry) => typeof entry === 'string' && entry !== '')
+        : typeof result.payload.deleted === 'string' && result.payload.deleted !== ''
+          ? [result.payload.deleted]
+          : [id]
+      const deleted = deletedIds.length === 1 ? deletedIds[0] : deletedIds
+      const applied = await applyWritePayload(result.payload, {
         keepSelection: true,
-        mutation: { kind: 'delete', ids: [String(deleted)] },
+        mutation: { kind: 'delete', ids: deletedIds },
       })
       if (!applied.ok) return applied
       return { ok: true, deleted, document: state.document, history: state.history }
@@ -944,9 +1251,9 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.undo)
+      const result = await requestJson(GEO_ENDPOINTS.undo, { delta: true })
       if (!result.ok) return result
-      return applyDocument(result.payload, { keepSelection: true })
+      return applyWritePayload(result.payload, { keepSelection: true })
     })
   }
 
@@ -954,9 +1261,9 @@ export function createGeoSession(options = {}) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.redo)
+      const result = await requestJson(GEO_ENDPOINTS.redo, { delta: true })
       if (!result.ok) return result
-      return applyDocument(result.payload, { keepSelection: true })
+      return applyWritePayload(result.payload, { keepSelection: true })
     })
   }
 
@@ -1101,9 +1408,10 @@ export function createGeoSession(options = {}) {
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.importDxf, {
         payload: { bytesBase64 },
+        delta: true,
       })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: false })
+      const applied = await applyWritePayload(result.payload, { keepSelection: false })
       if (!applied.ok) return applied
       const ids = Array.isArray(result.payload.ids)
         ? result.payload.ids.filter((id) => typeof id === 'string')
@@ -1115,8 +1423,14 @@ export function createGeoSession(options = {}) {
         count: typeof result.payload.count === 'number' ? result.payload.count : ids.length,
         skipped: Array.isArray(result.payload.skipped) ? result.payload.skipped : [],
         notes: normalizeWarnings(result.payload.notes),
-        layers: Array.isArray(result.payload.layers) ? result.payload.layers : [],
         insunits: result.payload.insunits ?? null,
+        // delta 响应的 `layers` 是文档 LayerDef（已 patch 进 state），DXF 源
+        // 图层名改由 `sourceLayers` 带回；full 响应仍读旧的 `layers`。
+        layers: Array.isArray(result.payload.sourceLayers)
+          ? result.payload.sourceLayers
+          : Array.isArray(result.payload.layers)
+            ? result.payload.layers
+            : [],
         document: state.document,
         history: state.history,
       }
@@ -1174,13 +1488,16 @@ export function createGeoSession(options = {}) {
       return fail('炸开块实例需要 id。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.blockExplode, { payload: { id } })
+      const result = await requestJson(GEO_ENDPOINTS.blockExplode, {
+        payload: { id },
+        delta: true,
+      })
       if (!result.ok) return result
       const created = Array.isArray(result.payload.created)
         ? result.payload.created.filter((entry) => typeof entry === 'string' && entry !== '')
         : []
       const deleted = typeof result.payload.deleted === 'string' ? result.payload.deleted : id
-      const applied = applyDocument(result.payload, { select: null })
+      const applied = await applyWritePayload(result.payload, { select: null })
       if (!applied.ok) return applied
       if (created.length > 0) commitSelection(normalizeSelection(state.document, created))
       return {
@@ -1208,9 +1525,12 @@ export function createGeoSession(options = {}) {
       return fail('打开块定义需要 id。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.blockEditOpen, { payload: { id } })
+      const result = await requestJson(GEO_ENDPOINTS.blockEditOpen, {
+        payload: { id },
+        delta: true,
+      })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { select: null })
+      const applied = await applyWritePayload(result.payload, { select: null })
       if (!applied.ok) return applied
       return {
         ok: true,
@@ -1234,9 +1554,9 @@ export function createGeoSession(options = {}) {
     const payload = {}
     if (typeof name === 'string' && name.trim() !== '') payload.name = name.trim()
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.blockEditSave, { payload })
+      const result = await requestJson(GEO_ENDPOINTS.blockEditSave, { payload, delta: true })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { select: null })
+      const applied = await applyWritePayload(result.payload, { select: null })
       if (!applied.ok) return applied
       return {
         ok: true,
@@ -1255,9 +1575,9 @@ export function createGeoSession(options = {}) {
     if (state.blockEdit === null) return fail('当前不在块编辑模式。', 'geo-block-edit-inactive')
     if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.blockEditCancel)
+      const result = await requestJson(GEO_ENDPOINTS.blockEditCancel, { delta: true })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { select: null })
+      const applied = await applyWritePayload(result.payload, { select: null })
       if (!applied.ok) return applied
       return { ok: true, document: state.document, history: state.history }
     })
@@ -1279,7 +1599,10 @@ export function createGeoSession(options = {}) {
       return fail('脚本至少需要一个动作。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.script, { payload: { actions } })
+      const result = await requestJson(GEO_ENDPOINTS.script, {
+        payload: { actions },
+        delta: true,
+      })
       if (!result.ok) return result
       // 纯删除脚本（多选删除）同样给视口一个增量提示；混合脚本/其它 op 退回
       // 通用重建，避免把“删除 + 新建”误当成只有删除。
@@ -1293,7 +1616,7 @@ export function createGeoSession(options = {}) {
         const list = Array.isArray(action.ids) ? action.ids : []
         deleteIds.push(...list.filter((entry) => typeof entry === 'string'))
       }
-      const applied = applyDocument(result.payload, {
+      const applied = await applyWritePayload(result.payload, {
         keepSelection: true,
         ...(pureDelete && deleteIds.length > 0
           ? { mutation: { kind: 'delete', ids: deleteIds } }
@@ -1355,10 +1678,11 @@ export function createGeoSession(options = {}) {
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.aiCall, {
         payload: { tool, args, confirm: confirm === true },
+        delta: true,
       })
       if (!result.ok) return result
-      if (isArchDocument(result.payload.document)) {
-        const applied = applyDocument(result.payload, { keepSelection: true })
+      if (isArchDocument(result.payload.document) || isDeltaPayload(result.payload)) {
+        const applied = await applyWritePayload(result.payload, { keepSelection: true })
         if (!applied.ok) return applied
       }
       return {
@@ -1558,6 +1882,9 @@ export function createGeoSession(options = {}) {
     subscribe,
     getState,
     load,
+    // P1 增量协议：两个入口都暴露出来，命令/宿主可直接吃服务端响应。
+    applyDocument,
+    applyDelta,
     create,
     createBatch,
     update,
