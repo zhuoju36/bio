@@ -1,8 +1,9 @@
 /**
- * 「材料库… / 截面库…」命令的单元测试。
+ * 「材料库…」命令的单元测试。
  *
- * 钉住两条：命令注册到骨架占位的同 id / 同位置；run **直接落到「从库导入」**
+ * 钉住：命令注册到骨架占位的同 id / 同位置；run **直接落到「从库导入」**
  * （传 `openLibrary: true`），而不是开一个普通的新建表单。
+ * （截面库入口 2026-12-05 已按用户裁决移除。）
  */
 import assert from 'node:assert/strict'
 import { translate } from '../i18n.js'
@@ -48,7 +49,7 @@ test('命令注册：id / tab / group / order 与骨架占位一致', () => {
   }
   const commands = createLibraryCommands({ api, source })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 2)
+  assert.equal(byId.size, 1)
 
   const material = byId.get('struct.define.material-library')
   assert.equal(material.title(), translate('zh-CN', 'workbench.library.material'))
@@ -57,13 +58,6 @@ test('命令注册：id / tab / group / order 与骨架占位一致', () => {
   assert.equal(material.groupLabel(), translate('zh-CN', 'workbench.group.material'))
   assert.equal(material.order, 11)
 
-  const section = byId.get('struct.define.section-library')
-  assert.equal(section.title(), translate('zh-CN', 'workbench.library.section'))
-  // P349：截面库跟框架截面定义一起迁到「框架」页签（通用库入口，默认类别 frame）。
-  assert.equal(section.tab, 'frames')
-  assert.equal(section.group, 'section')
-  assert.equal(section.groupLabel(), translate('zh-CN', 'workbench.group.section'))
-  assert.equal(section.order, 27)
 })
 
 test('run：打开对应对话框并直接落到「从库导入」', () => {
@@ -74,15 +68,11 @@ test('run：打开对应对话框并直接落到「从库导入」', () => {
   const byId = new Map(commands.map((command) => [command.id, command]))
 
   byId.get('struct.define.material-library').run()
-  byId.get('struct.define.section-library').run()
 
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
   assert.equal(calls[0].kind, 'material')
   assert.equal(calls[0].options.source, source)
   assert.equal(calls[0].options.openLibrary, true)
-  assert.equal(calls[1].kind, 'section')
-  assert.equal(calls[1].options.source, source)
-  assert.equal(calls[1].options.openLibrary, true)
 })
 
 test('enabled：数据源没有定义编辑能力时禁用，并给出可操作原因', () => {

@@ -988,7 +988,6 @@ test('功能区：注册 struct.define.material / section / 材料库 / 截面�
   assert.equal(commands.get('struct.define.response-spectrum').order, 27)
   // 「材料库… / 截面库…」本轮已接真命令（打开对话框并直接落到「从库导入」）。
   assert.ok(commands.has('struct.define.material-library'))
-  assert.ok(commands.has('struct.define.section-library'))
   assert.equal(commands.get('struct.define.material').tab, 'define')
   // P349：框架 / 面截面定义从「定义」页迁到对象页签；需求 3 起「截面」组
   // 排在页签最前（10），高于绘制 20 / 指定 30 / 视图 40。
