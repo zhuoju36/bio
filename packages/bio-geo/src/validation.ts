@@ -4,7 +4,7 @@
  * 也不能在畸形输入上中断、更不能静默修复。
  */
 
-import type { GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
+import type { GeoCurvePrimitive, GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
 import {
   ARCH_DOCUMENT_VERSION,
   GEO_ANNOTATION_MAX_PRECISION,
@@ -17,6 +17,8 @@ import {
   KERNEL_CURVE_KINDS,
 } from './types.ts'
 import { decodeBase64 } from './base64.ts'
+import { classifyNurbsCurve, curvePrimitiveEquivalent } from './curve-access.ts'
+import type { GeoNurbsCurveShape } from './curve-build.ts'
 
 /**
  * 错误码词表。前四个 `geo-layer-last/current/in-use/not-found` 只由存储层的写闸门
@@ -62,6 +64,14 @@ export const GEO_ISSUE_CODES = [
   'geo-offset-curve-invalid',
   /** 真 NURBS 曲线的次数/极点/权/节点/重数不满足 `Geom_BSplineCurve_1` 的口径。 */
   'geo-nurbs-curve-invalid',
+  /**
+   * NURBS 曲线自带的初等曲线提示（`primitive`）不合法或与 NURBS 不一致：
+   * 形状不合法，或分类器在容差内反推出的参数与提示不同。
+   *
+   * 提示是**派生数据**，加载期只报错、不静默修正；正确做法是删除 primitive
+   * （读几何仍以 NURBS 为准）或用 `classifyNurbsCurve` 重算。
+   */
+  'geo-nurbs-primitive-mismatch',
   /**
    * 文档级 NURBS 曲面的控制网不合法：次数/极点网格/权/节点重数/闭合标志不满足
    * `Geom_BSplineSurface_1` 的口径，或节点不是本阶段支持的 clamped 均匀节点。
@@ -1035,12 +1045,395 @@ function readNurbsNumberArray(
 }
 
 /**
+ * 读一个提示里的坐标点。错误码统一用 `geo-nurbs-primitive-mismatch`：提示字段
+ * 坏了与"提示和 NURBS 不一致"对客户端是同一种修法（删掉提示或重算）。
+ */
+function readPrimitivePoint(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  label: string,
+): Vec3 | undefined {
+  return readCurvePoint(value, path, 'geo-nurbs-primitive-mismatch', issues, objectId, label)
+}
+
+/** 读一个提示里的有限标量（半径/角度/转角）。 */
+function readPrimitiveNumber(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  label: string,
+): number | undefined {
+  if (!isFiniteNumber(value)) {
+    pushIssue(
+      issues,
+      'geo-nurbs-primitive-mismatch',
+      `${label} 必须是有限数字，实际是 ${String(value)}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 读提示里的坐标数组（polyline.vertices / spline.fitPoints）。 */
+function readPrimitivePoints(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  label: string,
+): Vec3[] | undefined {
+  if (!Array.isArray(value)) {
+    pushIssue(
+      issues,
+      'geo-nurbs-primitive-mismatch',
+      `${label} 必须是坐标数组（Vec3[]）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  const points: Vec3[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const point = readPrimitivePoint(
+      value[index],
+      `${path}[${index}]`,
+      objectId,
+      issues,
+      `${label}[${index}]`,
+    )
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
+}
+
+/**
+ * 校验并解析 `primitive` 提示的**形状**（不比对几何，比对在
+ * `validateNurbsPrimitive` 里做）。
+ *
+ * 只接受 `GeoCurvePrimitive` 词表里的六种 kind；未知 kind 直接报错，而不是
+ * "忽略未知字段"——提示被当成真值用的入口（捕捉/offset/导出）不该收到半懂的数据。
+ * 函数对畸形输入只报问题、不抛异常。
+ */
+function readCurvePrimitive(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  tolerance: number,
+): GeoCurvePrimitive | undefined {
+  if (!isRecord(value)) {
+    pushIssue(
+      issues,
+      'geo-nurbs-primitive-mismatch',
+      'nurbs-curve.primitive 必须是对象（初等曲线提示；没有提示就不要写这个键）',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  const kind = value['kind']
+  switch (kind) {
+    case 'line': {
+      const start = readPrimitivePoint(value['start'], `${path}.start`, objectId, issues, 'primitive.start')
+      const end = readPrimitivePoint(value['end'], `${path}.end`, objectId, issues, 'primitive.end')
+      if (start === undefined || end === undefined) return undefined
+      return { kind: 'line', start, end }
+    }
+    case 'polyline': {
+      const vertices = readPrimitivePoints(
+        value['vertices'],
+        `${path}.vertices`,
+        objectId,
+        issues,
+        'primitive.vertices',
+      )
+      if (vertices === undefined) return undefined
+      const closed = value['closed']
+      if (typeof closed !== 'boolean') {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          'primitive.closed 必须是布尔值',
+          `${path}.closed`,
+          objectId,
+        )
+        return undefined
+      }
+      if (vertices.length < 2) {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          `折线提示至少需要 2 个顶点（当前 ${vertices.length} 个）`,
+          `${path}.vertices`,
+          objectId,
+        )
+        return undefined
+      }
+      if (closed && vertices.length < 3) {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          `闭合折线提示至少需要 3 个顶点（当前 ${vertices.length} 个）`,
+          `${path}.vertices`,
+          objectId,
+        )
+        return undefined
+      }
+      return { kind: 'polyline', vertices, closed }
+    }
+    case 'circle': {
+      const center = readPrimitivePoint(
+        value['center'],
+        `${path}.center`,
+        objectId,
+        issues,
+        'primitive.center',
+      )
+      const normal = readNormal(
+        value['normal'],
+        `${path}.normal`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.normal',
+      )
+      const radius = readPositiveLength(
+        value['radius'],
+        `${path}.radius`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.radius',
+      )
+      if (center === undefined || normal === undefined || radius === undefined) return undefined
+      return { kind: 'circle', center, normal, radius }
+    }
+    case 'arc': {
+      const center = readPrimitivePoint(
+        value['center'],
+        `${path}.center`,
+        objectId,
+        issues,
+        'primitive.center',
+      )
+      const normal = readNormal(
+        value['normal'],
+        `${path}.normal`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.normal',
+      )
+      const radius = readPositiveLength(
+        value['radius'],
+        `${path}.radius`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.radius',
+      )
+      const startAngle = readPrimitiveNumber(
+        value['startAngle'],
+        `${path}.startAngle`,
+        objectId,
+        issues,
+        'primitive.startAngle',
+      )
+      const endAngle = readPrimitiveNumber(
+        value['endAngle'],
+        `${path}.endAngle`,
+        objectId,
+        issues,
+        'primitive.endAngle',
+      )
+      if (
+        center === undefined || normal === undefined || radius === undefined ||
+        startAngle === undefined || endAngle === undefined
+      ) {
+        return undefined
+      }
+      return { kind: 'arc', center, normal, radius, startAngle, endAngle }
+    }
+    case 'ellipse': {
+      const center = readPrimitivePoint(
+        value['center'],
+        `${path}.center`,
+        objectId,
+        issues,
+        'primitive.center',
+      )
+      const normal = readNormal(
+        value['normal'],
+        `${path}.normal`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.normal',
+      )
+      const majorRadius = readPositiveLength(
+        value['majorRadius'],
+        `${path}.majorRadius`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.majorRadius',
+      )
+      const minorRadius = readPositiveLength(
+        value['minorRadius'],
+        `${path}.minorRadius`,
+        'geo-nurbs-primitive-mismatch',
+        issues,
+        objectId,
+        tolerance,
+        'primitive.minorRadius',
+      )
+      const rotation = readPrimitiveNumber(
+        value['rotation'],
+        `${path}.rotation`,
+        objectId,
+        issues,
+        'primitive.rotation',
+      )
+      if (
+        center === undefined || normal === undefined || majorRadius === undefined ||
+        minorRadius === undefined || rotation === undefined
+      ) {
+        return undefined
+      }
+      if (majorRadius < minorRadius) {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          `primitive.majorRadius (${majorRadius}) 必须大于等于 minorRadius (${minorRadius})；` +
+            '长短轴写反了（分类器按 major ≥ minor 反推）',
+          `${path}.majorRadius`,
+          objectId,
+        )
+        return undefined
+      }
+      return { kind: 'ellipse', center, normal, majorRadius, minorRadius, rotation }
+    }
+    case 'spline': {
+      const fitPoints = readPrimitivePoints(
+        value['fitPoints'],
+        `${path}.fitPoints`,
+        objectId,
+        issues,
+        'primitive.fitPoints',
+      )
+      if (fitPoints === undefined) return undefined
+      const closed = value['closed']
+      if (typeof closed !== 'boolean') {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          'primitive.closed 必须是布尔值',
+          `${path}.closed`,
+          objectId,
+        )
+        return undefined
+      }
+      if (fitPoints.length < 2) {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          `样条提示至少需要 2 个拟合点（当前 ${fitPoints.length} 个）`,
+          `${path}.fitPoints`,
+          objectId,
+        )
+        return undefined
+      }
+      if (closed && fitPoints.length < 3) {
+        pushIssue(
+          issues,
+          'geo-nurbs-primitive-mismatch',
+          `闭合样条提示至少需要 3 个拟合点（当前 ${fitPoints.length} 个）`,
+          `${path}.fitPoints`,
+          objectId,
+        )
+        return undefined
+      }
+      return { kind: 'spline', fitPoints, closed }
+    }
+    default: {
+      pushIssue(
+        issues,
+        'geo-nurbs-primitive-mismatch',
+        `nurbs-curve.primitive.kind 必须是 line/polyline/circle/arc/ellipse/spline 之一，` +
+          `实际是 ${String(kind)}`,
+        `${path}.kind`,
+        objectId,
+      )
+      return undefined
+    }
+  }
+}
+
+/**
+ * 提示与 NURBS 的一致性校验：提示声明"这是哪种初等曲线"，就必须能被分类器
+ * 在容差内原样反推出来。
+ *
+ * 不静默修正：把错误的提示改对会让撤销/审计看不到"这份数据原本是坏的"。报错
+ * 信息直接给修法（删除 primitive 或重算）。
+ *
+ * 曲线本身字段有错时跳过比对（那些错误已经足够定位，重复报"提示不一致"只会
+ * 淹没根因）。
+ */
+function validateNurbsPrimitive(
+  primitive: GeoCurvePrimitive,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  tolerance: number,
+  curve: GeoNurbsCurveShape,
+): void {
+  const classified = classifyNurbsCurve(curve, tolerance)
+  if (classified === undefined) {
+    pushIssue(
+      issues,
+      'geo-nurbs-primitive-mismatch',
+      `nurbs-curve.primitive 声明为 ${primitive.kind}，但这条 NURBS 在容差 ${tolerance} 内` +
+        '不能被分类器识别成任何初等曲线；提示是派生数据，请删除 primitive 或按几何重算',
+      path,
+      objectId,
+    )
+    return
+  }
+  if (curvePrimitiveEquivalent(primitive, classified, tolerance)) return
+  pushIssue(
+    issues,
+    'geo-nurbs-primitive-mismatch',
+    `nurbs-curve.primitive 与 NURBS 反推结果不一致：提示是 ${primitive.kind}，` +
+      `分类结果是 ${classified.kind}（容差 ${tolerance} m）；提示不是独立真值，` +
+      '请删除 primitive（读几何仍以 NURBS 为准）或按几何重算',
+    path,
+    objectId,
+  )
+}
+
+
+/**
  * NURBS 曲线对象校验：字段形状 + 与内核 `Geom_BSplineCurve_1` **同口径**。
  *
  * 逐项检查：degree 1..25 整数、极点数 ≥ degree+1、极点引用不重复、weights 长度
  * 匹配且全为正有限数、knots ≥2 且严格升序、multiplicities 与 knots 等长且为正
  * 整数、重数上限（非周期首尾 ≤ degree+1、内部 ≤ degree；周期首尾相等且 ≤ degree）、
  * 以及重数之和公式（非周期 = poles+degree+1；周期 = poles+mults[0]）。
+ *
+ * 曲线统一 Stage 1 起还检查**派生提示** `primitive`：形状合法 + 与分类器反推
+ * 结果在容差内一致（不一致报 `geo-nurbs-primitive-mismatch`，不静默修正）。
  *
  * 极点是否存在/是否为 point 由第二轮 `validateRefs` 统一判断（复用 `geo-ref-*`），
  * 与其余引用型对象同一条路径。函数对畸形输入**只报问题、不抛异常**。
@@ -1054,10 +1447,19 @@ function validateNurbsCurveObject(
 ): void {
   const code: GeoIssueCode = 'geo-nurbs-curve-invalid'
   const degree = readNurbsDegree(raw['degree'], `${path}.degree`, objectId, issues)
+  // 提示的形状先独立校验（曲线本身坏了也要能指出"提示字段不对"）。
+  const primitiveValue = raw['primitive']
+  const primitive =
+    primitiveValue === undefined
+      ? undefined
+      : readCurvePrimitive(primitiveValue, `${path}.primitive`, objectId, issues, tolerance)
 
   let poleCount: number | undefined
+  const parsedPoles: Vec3[] = []
+  let polesAllValid = true
   const controlValue = raw['controlPoints']
   if (!Array.isArray(controlValue)) {
+    polesAllValid = false
     pushIssue(
       issues,
       code,
@@ -1086,7 +1488,11 @@ function validateNurbsCurveObject(
         objectId,
         `nurbs-curve.controlPoints[${index}]`,
       )
-      if (pole === undefined) continue
+      if (pole === undefined) {
+        polesAllValid = false
+        continue
+      }
+      parsedPoles.push(pole)
       const duplicate = seenPoles.find((candidate) => samePoint(candidate, pole, tolerance))
       if (duplicate !== undefined) {
         pushIssue(
@@ -1104,8 +1510,11 @@ function validateNurbsCurveObject(
   }
 
   const weightsValue = raw['weights']
+  let parsedWeights: number[] | undefined
+  let weightsInvalid = false
   if (weightsValue !== undefined) {
     if (!Array.isArray(weightsValue)) {
+      weightsInvalid = true
       pushIssue(
         issues,
         code,
@@ -1115,6 +1524,7 @@ function validateNurbsCurveObject(
       )
     } else {
       if (poleCount !== undefined && weightsValue.length !== poleCount) {
+        weightsInvalid = true
         pushIssue(
           issues,
           code,
@@ -1123,9 +1533,11 @@ function validateNurbsCurveObject(
           objectId,
         )
       }
+      const parsed: number[] = []
       for (let index = 0; index < weightsValue.length; index += 1) {
         const weight: unknown = weightsValue[index]
         if (!isFiniteNumber(weight) || !(weight > 0)) {
+          weightsInvalid = true
           pushIssue(
             issues,
             code,
@@ -1134,8 +1546,11 @@ function validateNurbsCurveObject(
             `${path}.weights[${index}]`,
             objectId,
           )
+        } else {
+          parsed.push(weight)
         }
       }
+      if (!weightsInvalid) parsedWeights = parsed
     }
   }
 
@@ -1272,6 +1687,38 @@ function validateNurbsCurveObject(
         `（差 ${total - (poleCount + degree + 1)}）；请检查是否漏写/多写了节点`,
       `${path}.multiplicities`,
       objectId,
+    )
+  }
+
+  // 提示一致性：曲线字段都解析成功、权/极点形状都对时才比对（曲线本身有错时
+  // 那些错误已足够定位；再报一条"提示不一致"只会淹没根因）。
+  if (primitive !== undefined && polesAllValid && !weightsInvalid) {
+    const curve: GeoNurbsCurveShape =
+      parsedWeights === undefined
+        ? {
+            kind: 'nurbs-curve',
+            degree,
+            controlPoints: parsedPoles,
+            knots,
+            multiplicities,
+            periodic,
+          }
+        : {
+            kind: 'nurbs-curve',
+            degree,
+            controlPoints: parsedPoles,
+            weights: parsedWeights,
+            knots,
+            multiplicities,
+            periodic,
+          }
+    validateNurbsPrimitive(
+      primitive,
+      `${path}.primitive`,
+      objectId,
+      issues,
+      tolerance,
+      curve,
     )
   }
 }
