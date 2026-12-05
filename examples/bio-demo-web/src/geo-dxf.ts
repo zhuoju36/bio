@@ -17,9 +17,10 @@
  * draft-rs 的写出只支持 line / circle / arc / polyline / polyline3d / point /
  * text / face3d / hatch，**没有 SPLINE / ELLIPSE**。因此：
  *
- *  - line / polyline / circle / arc 原样写出（Z 通过 `points3d` / `elevation` 保留）；
- *  - spline / ellipse / nurbs / trimmed / offset 采样成 `polyline3d` 写出，并在
- *    `notes` 里说明是折线近似（不静默当成精确曲线）；
+ *  - `nurbs-curve` 带 line / polyline / circle / arc 提示时写回对应原语（Z 通过
+ *    `points3d` / `elevation` 保留）——曲线统一后初等曲线就是这个形态；
+ *  - 椭圆 / 样条提示、自由 NURBS 与 trimmed / offset 采样成 `polyline3d` 写出，
+ *    并在 `notes` 里说明是折线近似（不静默当成精确曲线）；
  *  - 点 / 曲面 / 网格 / 注释 / 块**不导出**，逐条进 `skipped` 并带原因。
  *
  * 导入侧 draft-rs 把 SPLINE 归为 `other`（只给原始类型名、不给控制点），因此
@@ -180,26 +181,26 @@ export interface GeoDxfImportFailure {
 
 /* ───────────────────────────── 文档对象 → DXF ───────────────────────────── */
 
-/** 曲线 kind（有几何可导出的对象）；点/曲面/网格/注释不在此列。 */
+/**
+ * 曲线 kind（有几何可导出的对象）；点/曲面/网格/注释不在此列。
+ *
+ * 曲线统一后只剩三种曲线 kind：`nurbs-curve` 是几何真值，trimmed/offset 是它
+ * 上面的历史包装。初等曲线（线/折线/圆/弧）不再是 kind，而是 nurbs-curve 的
+ * `primitive` 提示——导出按提示分派回 DXF 原语。
+ */
 const EXPORT_CURVE_KINDS: ReadonlySet<string> = new Set([
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'spline',
-  'ellipse',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
 ])
 
-/** 采样近似的曲线 kind（draft-rs 写不出原生图元）。 */
-const SAMPLED_KINDS: ReadonlySet<string> = new Set([
-  'spline',
-  'ellipse',
-  'trimmed-curve',
-  'offset-curve',
-])
+/**
+ * 一定按折线近似的曲线 kind（draft-rs 写不出原生图元）。
+ *
+ * nurbs-curve 不在这里：它先按 primitive 分派（line/polyline/circle/arc 精确
+ * 写出），只有自由 NURBS / 椭圆 / 样条提示才退回采样，由 `usedSampled` 记账。
+ */
+const SAMPLED_KINDS: ReadonlySet<string> = new Set(['trimmed-curve', 'offset-curve'])
 
 const EPS = 1e-9
 
@@ -372,11 +373,6 @@ function lineEntityFromPoints(
   }
 }
 
-function lineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'line') return { reason: '不是直线对象' }
-  return lineEntityFromPoints(def.start, def.end, layer)
-}
-
 /**
  * 折线导出。
  *
@@ -413,11 +409,6 @@ function polylineEntityFromVertices(
   }
 }
 
-function polylineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'polyline') return { reason: '不是折线对象' }
-  return polylineEntityFromVertices(def.points, def.closed, layer)
-}
-
 /** 圆导出：OCS 圆心 + elevation + 法向，Z 与平面朝向都不丢。 */
 function circleEntityFromParams(
   centerPoint: Vec3,
@@ -437,11 +428,6 @@ function circleEntityFromParams(
     elevation: center[2],
     normal,
   }
-}
-
-function circleEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'circle') return { reason: '不是圆对象' }
-  return circleEntityFromParams(def.center, def.normal, def.radius, layer)
 }
 
 /** 三点弧 → DXF ARC（圆心/半径/OCS 起止角 + 法向）。 */
@@ -469,11 +455,6 @@ function arcEntityFromPoints(
     elevation: centerOcs[2],
     normal: geometry.normal,
   }
-}
-
-function arcEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
-  if (def.kind !== 'arc') return { reason: '不是圆弧对象' }
-  return arcEntityFromPoints(def.start, def.through, def.end, layer)
 }
 
 /** 圆参数弧（圆心/法向/半径/起止角）→ 三点后再走 DXF ARC 的 OCS 角。 */
@@ -681,17 +662,10 @@ export function documentToDxf(
     curves += 1
     let converted: DraftEntity | { reason: string }
     let usedSampled = false
-    if (def.kind === 'line') {
-      converted = lineEntity(def, layer)
-    } else if (def.kind === 'polyline') {
-      converted = polylineEntity(def, layer)
-    } else if (def.kind === 'circle') {
-      converted = circleEntity(def, layer)
-    } else if (def.kind === 'arc') {
-      converted = arcEntity(def, layer)
-    } else if (def.kind === 'nurbs-curve') {
-      // 曲线统一 Stage 2：有初等提示就写回对应 DXF 原语（精确），否则采样。
-      // draft-rs 的 write_dxf 没有 SPLINE / ELLIPSE，这两类仍只能折线近似。
+    if (def.kind === 'nurbs-curve') {
+      // 曲线统一 Stage 2/3b：初等曲线以 nurbs-curve + primitive 存储，导出按提示
+      // 写回 DXF 原语（line/polyline/circle/arc 精确）；椭圆/样条提示与自由 NURBS
+      // 退回采样折线（draft-rs 的 write_dxf 没有 ELLIPSE / SPLINE）。
       const primitive = curvePrimitive(def)
       converted = nurbsPrimitiveEntity(primitive, layer)
       if ('reason' in converted) {
@@ -699,6 +673,7 @@ export function documentToDxf(
         usedSampled = true
       }
     } else {
+      // trimmed/offset 是内核历史包装：文档层不重建几何，只能按折线近似。
       converted = sampledPolylineEntity(document, def, layer)
       usedSampled = true
     }
@@ -714,8 +689,8 @@ export function documentToDxf(
 
   if (sampled > 0) {
     notes.push(
-      `${sampled} 条样条/椭圆/NURBS/修剪/偏移曲线按折线近似导出：draft-rs 的 write_dxf ` +
-        '不支持 SPLINE / ELLIPSE 图元，写折线是当前内核能给出的最接近表示（不是精确曲线）。',
+      `${sampled} 条椭圆/样条提示、自由 NURBS 或修剪/偏移曲线按折线近似导出：draft-rs 的 ` +
+        'write_dxf 不支持 SPLINE / ELLIPSE 图元，写折线是当前内核能给出的最接近表示（不是精确曲线）。',
     )
   }
   const layers = Array.isArray(document.layers)
@@ -761,10 +736,10 @@ export function toDraftWriteJson(exported: GeoDxfExport): string {
 /**
  * 导入侧只产生曲线，且统一是 `nurbs-curve`（曲线统一 Stage 2）。
  *
- * `primitive` 是 Stage 1 的派生提示：转换层会带上，读到文档后用
- * `curvePrimitive` 可直接分类；当前 `GeoStore.createObjects` 的创建输入还没有
- * `primitive` 字段（Stage 3 迁移 bio-geo-model），写入时提示会被丢弃，读取端按
- * 几何重算——因此它**不是**第二份真值。
+ * `primitive` 是 Stage 1 的派生提示：转换层会带上，`GeoStore.createObjects` 的
+ * 创建输入从 Stage 3b 起接受该字段并原样落进文档；读几何仍以 NURBS 为准，
+ * 加载期校验器会重分类比对（不一致报 `geo-nurbs-primitive-mismatch`）——因此它
+ * **不是**第二份真值。
  */
 export type GeoDxfCreateInput = {
   readonly kind: 'nurbs-curve'

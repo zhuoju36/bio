@@ -9,35 +9,50 @@
  * 本模块只做**字段形状**校验；几何有效性（端点重合、面退化、引用缺失、id 前缀）
  * 交给 `bio-geo` 的校验器与 `GeoStore` 的写闸门——那里已经有一份逐条 issue 的
  * 实现，这里再抄一遍必然漂移。
+ *
+ * 曲线统一后（Stage 3b）`nurbs-curve` 是唯一的曲线 kind：初等曲线用请求里的
+ * `primitive` 提示表达，本模块调用 `bio-geo` 的 `lineToNurbs` 等构造器写成**精确**
+ * 有理 NURBS 后再交给 store（提示随对象落盘，读几何仍以极点/权/节点为准）。
+ * 构造器对退化输入返回 undefined，这里翻成 422 `geo-nurbs-curve-invalid`——
+ * 与写闸门同档，不把"换一组几何参数"伪装成"字段写错了"。
  */
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  arcToNurbs,
+  circleToNurbs,
   cloneArchDocument,
   cloneGeoObject,
   decodeMeshBase64,
   decodeMeshQuadBase64,
+  ellipseToNurbs,
   emptyArchDocument,
   findGeoObject,
   geoCounterFieldOf,
   hasGeoErrors,
   isSurfaceKind,
+  lineToNurbs,
   nextGeoObjectId,
   parseArchDocument,
+  polylineToNurbs,
   resolveCurveChain,
+  resolvePoint,
   resolveSurfaceChain,
   serializeArchDocument,
+  splineToNurbs,
   validateArchDocument,
   withCounterBumped,
 } from '@building-in-one/bio-geo'
 import type {
   GeoCounters,
+  GeoCurvePrimitive,
   GeoIssue,
   GeoLayerId,
   GeoMeshInput,
   GeoMeshQuadInput,
+  GeoNurbsCurveShape,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -173,7 +188,10 @@ export interface GeoService {
   assignLayer(body: unknown): GeoApiResponse
   /**
    * `POST /api/geo/block/explode`：`{id}`，把块实例炸开成普通几何。
-   * 一次写入 = 一条 undo；非等比缩放/缺定义/成环 → 422 `geo-block-explode-failed`。
+   *
+   * 一次写入 = 一条 undo；缺定义/成环，以及**偏移曲线**遇非等比缩放（距离是标量，
+   * 没有精确定义）→ 422 `geo-block-explode-failed`。NURBS 曲线本身在非等比缩放下
+   * 精确：炸开对极点做仿射变换并丢弃 primitive 提示。
    */
   explodeBlock(body: unknown): GeoApiResponse
   undo(): GeoApiResponse
@@ -281,7 +299,7 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        kind: { type: 'string', description: '可选的对象类型，如 point/line/circle' },
+        kind: { type: 'string', description: '可选的对象类型，如 point / nurbs-curve / nurbs-surface' },
       },
       required: [],
     },
@@ -299,7 +317,8 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   {
     name: 'cad.create_line',
     description:
-      '创建直线：start/end 传 [x,y,z] 坐标（v3 曲线自带坐标），也兼容已有点 id；不会额外创建端点 point。',
+      '创建直线：start/end 传 [x,y,z] 坐标，也兼容已有点 id（服务端解析成坐标）；' +
+      '落盘为 nurbs-curve + line 提示（精确一次 NURBS），不会额外创建端点 point。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -321,7 +340,9 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   },
   {
     name: 'cad.create_circle',
-    description: '创建圆：圆心坐标 + 半径；planar 法向缺省为 +Z（圆心直接写入曲线，不建 point）。',
+    description:
+      '创建圆：圆心坐标 + 法向 + 半径；法向缺省 +Z。落盘为 nurbs-curve + circle 提示' +
+      '（4 段 90° 的精确有理二次圆，不建 point）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -336,7 +357,9 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   },
   {
     name: 'cad.create_spline',
-    description: '过拟合点创建样条：fitPoints 是坐标数组，closed 表示首尾闭合（拟合点直接写入曲线）。',
+    description:
+      '过拟合点创建样条：fitPoints 是坐标数组，closed 表示首尾闭合；落盘为 nurbs-curve + ' +
+      'spline 提示（向心 Catmull-Rom 转三次 NURBS），不建 point。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -356,7 +379,8 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   {
     name: 'cad.create_planar_surface',
     description:
-      '创建平面面：可给闭合曲线边界（boundaries，曲线 id 数组），或给三个点坐标（origin/u/v，自动生成 4 角闭合折线）。',
+      '创建平面面：可给闭合曲线边界（boundaries，曲线 id 数组），或给三个点坐标（origin/u/v，' +
+      '自动生成 4 角闭合 nurbs-curve 轮廓）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -377,7 +401,8 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   },
   {
     name: 'cad.create_extrude_surface',
-    description: '把闭合轮廓曲线（曲线 id）沿 vector 拉伸成曲面；也接受旧点 id 数组（自动转闭合折线）。',
+    description:
+      '把闭合轮廓曲线（曲线 id）沿 vector 拉伸成曲面；也接受点 id 数组（按闭合折线轮廓曲线处理）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -436,15 +461,15 @@ export function geoAiTool(name: string): GeoAiToolDefinition | undefined {
   return GEO_AI_TOOLS.find((tool) => tool.name === name)
 }
 
-/** 创建请求只接受这些顶层字段；多余字段报 400，不静默忽略。 */
+/**
+ * 创建请求只接受这些顶层字段；多余字段报 400，不静默忽略。
+ *
+ * 曲线统一后只剩 `nurbs-curve` 一种曲线 kind：初等曲线（线/折线/圆/弧/椭圆/
+ * 样条）用 `primitive` 字段表达，服务端用 `lineToNurbs` 等构造器写成精确 NURBS；
+ * 也可以直接给 degree/controlPoints/knots/multiplicities/periodic 由调用方算好。
+ */
 const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['kind', 'point', 'style'],
-  line: ['kind', 'start', 'end', 'style'],
-  polyline: ['kind', 'points', 'closed', 'style'],
-  circle: ['kind', 'center', 'normal', 'radius', 'style'],
-  arc: ['kind', 'start', 'through', 'end', 'style'],
-  ellipse: ['kind', 'center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
-  spline: ['kind', 'fitPoints', 'closed', 'style'],
   'trimmed-curve': ['kind', 'source', 'start', 'end', 'style'],
   'offset-curve': ['kind', 'source', 'distance', 'style'],
   'nurbs-curve': [
@@ -455,6 +480,7 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'knots',
     'multiplicities',
     'periodic',
+    'primitive',
     'style',
   ],
   'nurbs-surface': [
@@ -519,12 +545,6 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
 /** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
 const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['point', 'style'],
-  line: ['start', 'end', 'style'],
-  polyline: ['points', 'closed', 'style'],
-  circle: ['center', 'normal', 'radius', 'style'],
-  arc: ['start', 'through', 'end', 'style'],
-  ellipse: ['center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
-  spline: ['fitPoints', 'closed', 'style'],
   // source 不在 patch 里：改来源等于换曲线且可能成环，只能删掉重建。
   'trimmed-curve': ['start', 'end', 'style'],
   'offset-curve': ['distance', 'style'],
@@ -596,12 +616,6 @@ const UPDATE_LAYER_PATCH_FIELDS = [
 
 const GEO_OBJECT_KINDS = [
   'point',
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'trimmed-curve',
   'offset-curve',
   'nurbs-curve',
@@ -626,53 +640,31 @@ const GEO_OBJECT_KINDS = [
   'block-instance',
 ] as const
 
-type ParseFailure = { readonly ok: false; readonly message: string; readonly field?: string }
+/**
+ * 解析失败：默认 400（字段形状错误）。
+ *
+ * `status` / `code` 只在「形状合法、但几何退化到构造不出精确曲线」时用：
+ * 此时错误语义与 store 的写闸门同档（422 + `geo-nurbs-curve-invalid`），不能被
+ * 伪装成 400，否则客户端会把「换个半径」和「字段名写错」当成同一类问题。
+ */
+type ParseFailure = {
+  readonly ok: false
+  readonly message: string
+  readonly field?: string
+  readonly status?: number
+  readonly code?: string
+}
 type ParseResult<T> = { readonly ok: true; readonly value: T } | ParseFailure
 
-/** 创建规格：字段与 `GeoStore` 的 create* 参数一一对应。 */
+/**
+ * 创建规格：字段与 `GeoStore.createObjects` 的输入**同形**。
+ *
+ * 曲线统一后没有 line/polyline/circle/arc/ellipse/spline 六种 kind：初等曲线以
+ * `nurbs-curve` + `primitive` 提示表达，`parseCreateBody` 会把提示用 `*ToNurbs`
+ * 构造成精确 NURBS，所以走到这里的曲线规格一定是「极点/权/节点齐全」的。
+ */
 type CreateSpec =
   | { readonly kind: 'point'; readonly point: Vec3; readonly style?: GeoStyle }
-  | {
-      readonly kind: 'line'
-      readonly start: GeoPointInput
-      readonly end: GeoPointInput
-      readonly style?: GeoStyle
-    }
-  | {
-      readonly kind: 'polyline'
-      readonly points: readonly GeoPointInput[]
-      readonly closed: boolean
-      readonly style?: GeoStyle
-    }
-  | {
-      readonly kind: 'circle'
-      readonly center: GeoPointInput
-      readonly normal: Vec3
-      readonly radius: number
-      readonly style?: GeoStyle
-    }
-  | {
-      readonly kind: 'arc'
-      readonly start: GeoPointInput
-      readonly through: GeoPointInput
-      readonly end: GeoPointInput
-      readonly style?: GeoStyle
-    }
-  | {
-      readonly kind: 'ellipse'
-      readonly center: GeoPointInput
-      readonly normal: Vec3
-      readonly majorRadius: number
-      readonly minorRadius: number
-      readonly rotation: number
-      readonly style?: GeoStyle
-    }
-  | {
-      readonly kind: 'spline'
-      readonly fitPoints: readonly GeoPointInput[]
-      readonly closed: boolean
-      readonly style?: GeoStyle
-    }
   | {
       readonly kind: 'trimmed-curve'
       readonly source: GeoObjectId
@@ -694,6 +686,8 @@ type CreateSpec =
       readonly knots: readonly number[]
       readonly multiplicities: readonly number[]
       readonly periodic: boolean
+      /** 初等曲线提示（可选，派生数据；读几何以极点/权/节点为准）。 */
+      readonly primitive?: GeoCurvePrimitive
       readonly style?: GeoStyle
     }
   | {
@@ -843,25 +837,26 @@ type CreateSpec =
       readonly style?: GeoStyle
     }
 
-/** 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。 */
+/**
+ * 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。
+ *
+ * 曲线统一后这里**没有** start/end/through/points/closed/center/normal/radius/
+ * majorRadius/minorRadius/fitPoints 这些初等曲线字段：它们属于已删除的旧 kind。
+ * 改曲线几何只走 `controlPoints` / `weights` / `knots` / `multiplicities` /
+ * `periodic`（store 会丢弃已过期的 primitive 提示，读取端按几何重分类）。
+ * `start` / `end` / `points` 仍保留给注释对象与修剪曲线（同名字段不同语义）。
+ */
 interface UpdatePatch {
   point?: Vec3
-  /** 曲线字段兼容两种入参：Vec3 坐标（v3）或旧点 id（store 解析）。 */
+  /** 注释对象的端点/引线点、修剪曲线的区间端点（见下）。 */
   start?: GeoPointInput
-  through?: GeoPointInput
   end?: GeoPointInput
   points?: readonly GeoPointInput[]
-  closed?: boolean
-  center?: GeoPointInput
-  normal?: Vec3
-  radius?: number
-  majorRadius?: number
-  minorRadius?: number
+  /** 文字/块实例的旋转（弧度）。 */
   rotation?: number
-  fitPoints?: readonly GeoPointInput[]
   /**
-   * trimmed-curve 的区间端点。不能沿用 `start`/`end`：line/arc 的同名字段是
-   * 点引用（string），合并进同一个 patch 包会让类型收窄变成运行期猜测。
+   * trimmed-curve 的区间端点。不能沿用 `start`/`end`：注释/曲面的同名字段是
+   * 点引用或向量，合并进同一个 patch 包会让类型收窄变成运行期猜测。
    */
   trimStart?: number
   trimEnd?: number
@@ -967,6 +962,16 @@ function fail(message: string, field?: string): ParseFailure {
   const failure: { ok: false; message: string; field?: string } = { ok: false, message }
   if (field !== undefined) failure.field = field
   return failure
+}
+
+/**
+ * 形状合法、几何退化（半径/法向/点数不足）的失败：422 + `geo-nurbs-curve-invalid`。
+ *
+ * 与 400 分开是因为用户改法不同：400 是「把字段写对」，422 是「换一组几何参数」。
+ * 错误码与 `bio-geo` 校验器同档，客户端不需要按来源分流。
+ */
+function semanticFailure(message: string, field: string): ParseFailure {
+  return { ok: false, message, field, status: 422, code: 'geo-nurbs-curve-invalid' }
 }
 
 function okay<T>(value: T): ParseResult<T> {
@@ -1585,6 +1590,205 @@ function parsePolySurfaceTopology(
   return okay({ solid: value['solid'], faces, edges })
 }
 
+/* ─────────────── 初等曲线提示（nurbs-curve 的 primitive） ─────────────── */
+
+/** primitive 各 kind 的字段白名单；多余字段 400（与顶层白名单同口径）。 */
+const PRIMITIVE_FIELDS: Readonly<Record<GeoCurvePrimitive['kind'], readonly string[]>> = {
+  line: ['kind', 'start', 'end'],
+  polyline: ['kind', 'vertices', 'closed'],
+  circle: ['kind', 'center', 'normal', 'radius'],
+  arc: ['kind', 'center', 'normal', 'radius', 'startAngle', 'endAngle'],
+  ellipse: ['kind', 'center', 'normal', 'majorRadius', 'minorRadius', 'rotation'],
+  spline: ['kind', 'fitPoints', 'closed'],
+}
+
+/** 可选布尔字段：缺省取 fallback（`closed` 对折线/样条的语义是「首尾相连」）。 */
+function parseOptionalBoolean(
+  value: unknown,
+  field: string,
+  fallback: boolean,
+): ParseResult<boolean> {
+  if (value === undefined) return okay(fallback)
+  if (typeof value !== 'boolean') return fail(`${field} 必须是布尔值`, field)
+  return okay(value)
+}
+
+/** primitive 的点数组（折线顶点 / 样条拟合点）；只接受坐标。 */
+function parsePrimitivePointArray(
+  value: unknown,
+  field: string,
+): ParseResult<readonly Vec3[]> {
+  if (value === undefined) return fail(`缺少 ${field}（坐标数组）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是坐标数组 [[x,y,z], ...]`, field)
+  const items: readonly unknown[] = value
+  const points: Vec3[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const parsed = parseVec3(items[index], `${field}[${index}]`)
+    if (!parsed.ok) return parsed
+    points.push(parsed.value)
+  }
+  return okay(points)
+}
+
+/**
+ * 初等曲线提示（创建入参的 `primitive`）。
+ *
+ * 点字段**只接受坐标**：提示描述的是几何参数，不是文档引用。需要按点 id 建曲线
+ * 请改用 NURBS 极点入参（`controlPoints`，由 store 解析 id 并报 `geo-ref-*`）。
+ * 这样服务端构造精确 NURBS 时不必回查文档，批量创建也不会出现「同批前向引用」
+ * 的时序问题（极点路径已由 store 的试算文档覆盖）。
+ */
+function parseCurvePrimitive(value: unknown, field: string): ParseResult<GeoCurvePrimitive> {
+  if (!isRecord(value)) return fail(`${field} 必须是 {kind,...} 对象`, field)
+  const kindValue = value['kind']
+  if (
+    kindValue !== 'line' &&
+    kindValue !== 'polyline' &&
+    kindValue !== 'circle' &&
+    kindValue !== 'arc' &&
+    kindValue !== 'ellipse' &&
+    kindValue !== 'spline'
+  ) {
+    return fail(
+      `${field}.kind 必须是 line / polyline / circle / arc / ellipse / spline，` +
+        `实际是 ${String(kindValue)}`,
+      `${field}.kind`,
+    )
+  }
+  const kind = kindValue
+  const unknownKey = firstUnknownKey(value, PRIMITIVE_FIELDS[kind])
+  if (unknownKey !== undefined) {
+    return fail(
+      `${field}（${kind}）不接受字段 ${unknownKey}；只接受 ${PRIMITIVE_FIELDS[kind].join(', ')}`,
+      `${field}.${unknownKey}`,
+    )
+  }
+  switch (kind) {
+    case 'line': {
+      const start = parseVec3(value['start'], `${field}.start`)
+      if (!start.ok) return start
+      const end = parseVec3(value['end'], `${field}.end`)
+      if (!end.ok) return end
+      return okay({ kind, start: start.value, end: end.value })
+    }
+    case 'polyline': {
+      const vertices = parsePrimitivePointArray(value['vertices'], `${field}.vertices`)
+      if (!vertices.ok) return vertices
+      const closed = parseOptionalBoolean(value['closed'], `${field}.closed`, false)
+      if (!closed.ok) return closed
+      return okay({ kind, vertices: vertices.value, closed: closed.value })
+    }
+    case 'circle': {
+      const center = parseVec3(value['center'], `${field}.center`)
+      if (!center.ok) return center
+      const normal = parseVec3(value['normal'], `${field}.normal`)
+      if (!normal.ok) return normal
+      const radius = parseNumber(value['radius'], `${field}.radius`)
+      if (!radius.ok) return radius
+      return okay({ kind, center: center.value, normal: normal.value, radius: radius.value })
+    }
+    case 'arc': {
+      const center = parseVec3(value['center'], `${field}.center`)
+      if (!center.ok) return center
+      const normal = parseVec3(value['normal'], `${field}.normal`)
+      if (!normal.ok) return normal
+      const radius = parseNumber(value['radius'], `${field}.radius`)
+      if (!radius.ok) return radius
+      const startAngle = parseNumber(value['startAngle'], `${field}.startAngle`)
+      if (!startAngle.ok) return startAngle
+      const endAngle = parseNumber(value['endAngle'], `${field}.endAngle`)
+      if (!endAngle.ok) return endAngle
+      return okay({
+        kind,
+        center: center.value,
+        normal: normal.value,
+        radius: radius.value,
+        startAngle: startAngle.value,
+        endAngle: endAngle.value,
+      })
+    }
+    case 'ellipse': {
+      const center = parseVec3(value['center'], `${field}.center`)
+      if (!center.ok) return center
+      const normal = parseVec3(value['normal'], `${field}.normal`)
+      if (!normal.ok) return normal
+      const majorRadius = parseNumber(value['majorRadius'], `${field}.majorRadius`)
+      if (!majorRadius.ok) return majorRadius
+      const minorRadius = parseNumber(value['minorRadius'], `${field}.minorRadius`)
+      if (!minorRadius.ok) return minorRadius
+      // rotation 缺省 0（与旧 ellipse kind 同口径）。
+      let rotation = 0
+      if (value['rotation'] !== undefined) {
+        const parsed = parseNumber(value['rotation'], `${field}.rotation`)
+        if (!parsed.ok) return parsed
+        rotation = parsed.value
+      }
+      return okay({
+        kind,
+        center: center.value,
+        normal: normal.value,
+        majorRadius: majorRadius.value,
+        minorRadius: minorRadius.value,
+        rotation,
+      })
+    }
+    case 'spline': {
+      const fitPoints = parsePrimitivePointArray(value['fitPoints'], `${field}.fitPoints`)
+      if (!fitPoints.ok) return fitPoints
+      const closed = parseOptionalBoolean(value['closed'], `${field}.closed`, false)
+      if (!closed.ok) return closed
+      return okay({ kind, fitPoints: fitPoints.value, closed: closed.value })
+    }
+  }
+}
+
+/**
+ * 初等曲线提示 → **精确** NURBS（`bio-geo` 的构造器，不是采样拟合）。
+ *
+ * 退化输入（半径/法向为零、点数不足、闭合折线少于 3 点、长短轴写反…）返回
+ * undefined，由调用方报 422 `geo-nurbs-curve-invalid`——构造器不抛异常，与
+ * `bio-3dm` 的 `buildConicNurbs` 同口径。
+ */
+function nurbsShapeFromPrimitive(primitive: GeoCurvePrimitive): GeoNurbsCurveShape | undefined {
+  switch (primitive.kind) {
+    case 'line':
+      return lineToNurbs(primitive.start, primitive.end)
+    case 'polyline':
+      return polylineToNurbs(primitive.vertices, primitive.closed)
+    case 'circle':
+      return circleToNurbs(primitive.center, primitive.normal, primitive.radius)
+    case 'arc':
+      return arcToNurbs(
+        primitive.center,
+        primitive.normal,
+        primitive.radius,
+        primitive.startAngle,
+        primitive.endAngle,
+      )
+    case 'ellipse':
+      return ellipseToNurbs(
+        primitive.center,
+        primitive.normal,
+        primitive.majorRadius,
+        primitive.minorRadius,
+        primitive.rotation,
+      )
+    case 'spline':
+      return splineToNurbs(primitive.fitPoints, primitive.closed)
+  }
+}
+
+/** 初等提示 → 创建规格（服务端构造精确 NURBS）；退化输入返回 undefined。 */
+function curveSpecFromPrimitive(
+  primitive: GeoCurvePrimitive,
+  style?: GeoStyle,
+): CreateSpec | undefined {
+  // 构造器返回的 shape 自带 kind:'nurbs-curve' 与 primitive 提示，直接展开即可。
+  const shape = nurbsShapeFromPrimitive(primitive)
+  if (shape === undefined) return undefined
+  return { ...shape, ...(style === undefined ? {} : { style }) }
+}
+
 function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
   // 明确拒绝而不是忽略：客户端若传 layerId，说明它期待“直接建到某层”，
@@ -1599,12 +1803,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   const kindValue = body['kind']
   if (!isGeoObjectKind(kindValue)) {
     return fail(
-      `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
-        `trimmed-curve / offset-curve / nurbs-curve / planar-surface / extrude-surface / ` +
-        `revolve-surface / loft-surface / sweep-surface / patch-surface / ` +
-        `trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / mesh / ` +
-        `linear-dimension / text / leader / level / block-definition / block-instance，` +
-        `实际是 ${String(kindValue)}`,
+      `kind 必须是 ${GEO_OBJECT_KINDS.join(' / ')}，实际是 ${String(kindValue)}；` +
+        '初等曲线（线/折线/圆/弧/椭圆/样条）请用 nurbs-curve + primitive',
       'kind',
     )
   }
@@ -1628,109 +1828,6 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         style === undefined
           ? { kind, point: point.value }
           : { kind, point: point.value, style },
-      )
-    }
-    case 'line': {
-      const start = parsePointInput(body['start'], 'start')
-      if (!start.ok) return start
-      const end = parsePointInput(body['end'], 'end')
-      if (!end.ok) return end
-      return okay(
-        style === undefined
-          ? { kind, start: start.value, end: end.value }
-          : { kind, start: start.value, end: end.value, style },
-      )
-    }
-    case 'polyline': {
-      const points = parsePointInputArray(body['points'], 'points')
-      if (!points.ok) return points
-      const closedValue = body['closed']
-      if (closedValue !== undefined && typeof closedValue !== 'boolean') {
-        return fail('closed 必须是布尔值', 'closed')
-      }
-      const closed = closedValue === true
-      return okay(
-        style === undefined
-          ? { kind, points: points.value, closed }
-          : { kind, points: points.value, closed, style },
-      )
-    }
-    case 'circle': {
-      const center = parsePointInput(body['center'], 'center')
-      if (!center.ok) return center
-      const normal = parseVec3(body['normal'], 'normal')
-      if (!normal.ok) return normal
-      const radius = parseNumber(body['radius'], 'radius')
-      if (!radius.ok) return radius
-      return okay(
-        style === undefined
-          ? { kind, center: center.value, normal: normal.value, radius: radius.value }
-          : { kind, center: center.value, normal: normal.value, radius: radius.value, style },
-      )
-    }
-    case 'arc': {
-      const start = parsePointInput(body['start'], 'start')
-      if (!start.ok) return start
-      const through = parsePointInput(body['through'], 'through')
-      if (!through.ok) return through
-      const end = parsePointInput(body['end'], 'end')
-      if (!end.ok) return end
-      return okay(
-        style === undefined
-          ? { kind, start: start.value, through: through.value, end: end.value }
-          : { kind, start: start.value, through: through.value, end: end.value, style },
-      )
-    }
-    case 'ellipse': {
-      const center = parsePointInput(body['center'], 'center')
-      if (!center.ok) return center
-      const normal = parseVec3(body['normal'], 'normal')
-      if (!normal.ok) return normal
-      const majorRadius = parseNumber(body['majorRadius'], 'majorRadius')
-      if (!majorRadius.ok) return majorRadius
-      const minorRadius = parseNumber(body['minorRadius'], 'minorRadius')
-      if (!minorRadius.ok) return minorRadius
-      const rotationValue = body['rotation']
-      if (
-        rotationValue !== undefined &&
-        (typeof rotationValue !== 'number' || !Number.isFinite(rotationValue))
-      ) {
-        return fail('rotation 必须是有限数字（绕法向的弧度）', 'rotation')
-      }
-      const rotation = rotationValue === undefined ? 0 : rotationValue
-      return okay(
-        style === undefined
-          ? {
-              kind,
-              center: center.value,
-              normal: normal.value,
-              majorRadius: majorRadius.value,
-              minorRadius: minorRadius.value,
-              rotation,
-            }
-          : {
-              kind,
-              center: center.value,
-              normal: normal.value,
-              majorRadius: majorRadius.value,
-              minorRadius: minorRadius.value,
-              rotation,
-              style,
-            },
-      )
-    }
-    case 'spline': {
-      const fitPoints = parsePointInputArray(body['fitPoints'], 'fitPoints')
-      if (!fitPoints.ok) return fitPoints
-      const closedValue = body['closed']
-      if (closedValue !== undefined && typeof closedValue !== 'boolean') {
-        return fail('closed 必须是布尔值', 'closed')
-      }
-      const closed = closedValue === true
-      return okay(
-        style === undefined
-          ? { kind, fitPoints: fitPoints.value, closed }
-          : { kind, fitPoints: fitPoints.value, closed, style },
       )
     }
     case 'trimmed-curve': {
@@ -1760,6 +1857,52 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'nurbs-curve': {
+      // 曲线统一：只有一种曲线 kind。两种入参形态，二选一：
+      //  1) 显式 NURBS —— degree/controlPoints/knots/multiplicities/periodic 齐全，
+      //     可选 primitive 提示（store 会校验提示与几何一致）；
+      //  2) 初等提示 —— 只给 primitive，服务端用 `lineToNurbs` 等构造成精确 NURBS。
+      // 两者同时给时以显式字段为准，primitive 原样透传。
+      const explicitFields = [
+        'degree',
+        'controlPoints',
+        'knots',
+        'multiplicities',
+        'periodic',
+      ] as const
+      const explicitCount = explicitFields.filter((field) => body[field] !== undefined).length
+
+      let primitive: GeoCurvePrimitive | undefined
+      if (body['primitive'] !== undefined) {
+        const parsed = parseCurvePrimitive(body['primitive'], 'primitive')
+        if (!parsed.ok) return parsed
+        primitive = parsed.value
+      }
+      if (explicitCount === 0) {
+        if (primitive === undefined) {
+          return fail(
+            '创建曲线需要 degree/controlPoints/knots/multiplicities/periodic，' +
+              '或给 primitive 由服务端构造精确 NURBS（线/折线/圆/弧/椭圆/样条）',
+            'primitive',
+          )
+        }
+        const built = curveSpecFromPrimitive(primitive, style)
+        if (built === undefined) {
+          return semanticFailure(
+            `${primitive.kind} 提示构造不出精确 NURBS：半径/法向为零、点数不足、` +
+              '闭合折线少于 3 点或长短轴写反；请修正 primitive 参数',
+            'primitive',
+          )
+        }
+        return okay(built)
+      }
+      if (explicitCount < explicitFields.length) {
+        const missing = explicitFields.find((field) => body[field] === undefined)
+        return fail(
+          `创建曲线缺 ${String(missing)}；显式 NURBS 的 ${explicitFields.join('/')} 必须同时给，` +
+            '或只给 primitive 让服务端构造',
+          String(missing),
+        )
+      }
       const degree = parseNumber(body['degree'], 'degree')
       if (!degree.ok) return degree
       const controlPoints = parsePointInputArray(body['controlPoints'], 'controlPoints')
@@ -1786,10 +1929,9 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         multiplicities: multiplicities.value,
         periodic: periodicValue,
       } as const
-      if (style === undefined) {
-        return okay(weights === undefined ? base : { ...base, weights })
-      }
-      return okay(weights === undefined ? { ...base, style } : { ...base, weights, style })
+      const withWeights = weights === undefined ? base : { ...base, weights }
+      const withPrimitive = primitive === undefined ? withWeights : { ...withWeights, primitive }
+      return okay(style === undefined ? withPrimitive : { ...withPrimitive, style })
     }
     case 'nurbs-surface': {
       const degreeU = parseNumber(body['degreeU'], 'degreeU')
@@ -2201,10 +2343,14 @@ function parseBatchBody(body: unknown): ParseResult<readonly CreateSpec[]> {
       // 字段路径重定基到数组位置：客户端能直接定位到 objects[2].radius，
       // 而不是拿到一个看起来像单条创建的错误。
       const prefix = `objects[${index}]`
-      return fail(
-        `${prefix}：${parsed.message}`,
-        parsed.field === undefined ? prefix : `${prefix}.${parsed.field}`,
-      )
+      // 字段路径重定基，同时保留失败档位（几何退化的 422 不能被降级成 400）。
+      return {
+        ok: false,
+        message: `${prefix}：${parsed.message}`,
+        ...(parsed.field === undefined ? {} : { field: `${prefix}.${parsed.field}` }),
+        ...(parsed.status === undefined ? {} : { status: parsed.status }),
+        ...(parsed.code === undefined ? {} : { code: parsed.code }),
+      }
     }
     specs.push(parsed.value)
   }
@@ -2222,93 +2368,6 @@ function parseUpdatePatchFields(
         const point = parseVec3(value['point'], 'patch.point')
         if (!point.ok) return point
         patch.point = point.value
-      }
-      break
-    }
-    case 'line': {
-      if (value['start'] !== undefined) {
-        const start = parsePointInput(value['start'], 'patch.start')
-        if (!start.ok) return start
-        patch.start = start.value
-      }
-      if (value['end'] !== undefined) {
-        const end = parsePointInput(value['end'], 'patch.end')
-        if (!end.ok) return end
-        patch.end = end.value
-      }
-      break
-    }
-    case 'polyline': {
-      if (value['points'] !== undefined) {
-        const points = parsePointInputArray(value['points'], 'patch.points')
-        if (!points.ok) return points
-        patch.points = points.value
-      }
-      if (value['closed'] !== undefined) {
-        if (typeof value['closed'] !== 'boolean') {
-          return fail('patch.closed 必须是布尔值', 'patch.closed')
-        }
-        patch.closed = value['closed']
-      }
-      break
-    }
-    case 'circle': {
-      if (value['center'] !== undefined) {
-        const center = parsePointInput(value['center'], 'patch.center')
-        if (!center.ok) return center
-        patch.center = center.value
-      }
-      if (value['normal'] !== undefined) {
-        const normal = parseVec3(value['normal'], 'patch.normal')
-        if (!normal.ok) return normal
-        patch.normal = normal.value
-      }
-      if (value['radius'] !== undefined) {
-        const radius = parseNumber(value['radius'], 'patch.radius')
-        if (!radius.ok) return radius
-        patch.radius = radius.value
-      }
-      break
-    }
-    case 'arc': {
-      for (const field of ['start', 'through', 'end'] as const) {
-        if (value[field] === undefined) continue
-        const ref = parsePointInput(value[field], `patch.${field}`)
-        if (!ref.ok) return ref
-        patch[field] = ref.value
-      }
-      break
-    }
-    case 'ellipse': {
-      if (value['center'] !== undefined) {
-        const center = parsePointInput(value['center'], 'patch.center')
-        if (!center.ok) return center
-        patch.center = center.value
-      }
-      if (value['normal'] !== undefined) {
-        const normal = parseVec3(value['normal'], 'patch.normal')
-        if (!normal.ok) return normal
-        patch.normal = normal.value
-      }
-      for (const field of ['majorRadius', 'minorRadius', 'rotation'] as const) {
-        if (value[field] === undefined) continue
-        const number = parseNumber(value[field], `patch.${field}`)
-        if (!number.ok) return number
-        patch[field] = number.value
-      }
-      break
-    }
-    case 'spline': {
-      if (value['fitPoints'] !== undefined) {
-        const fitPoints = parsePointInputArray(value['fitPoints'], 'patch.fitPoints')
-        if (!fitPoints.ok) return fitPoints
-        patch.fitPoints = fitPoints.value
-      }
-      if (value['closed'] !== undefined) {
-        if (typeof value['closed'] !== 'boolean') {
-          return fail('patch.closed 必须是布尔值', 'patch.closed')
-        }
-        patch.closed = value['closed']
       }
       break
     }
@@ -2746,6 +2805,23 @@ function badRequest(message: string, field?: string): GeoApiResponse {
   return { status: 400, body: { ok: false, error } }
 }
 
+/**
+ * 解析失败 → HTTP 响应。
+ *
+ * 默认 400（字段形状错误）；`ParseFailure.status` 只在「形状合法、几何退化到
+ * 构造不出精确 NURBS」时出现，按 422 + `geo-nurbs-curve-invalid` 下发——与 store
+ * 的写闸门同档，客户端不必按「是 HTTP 层拒的还是 store 拒的」分流。
+ */
+function parseFailureResponse(failure: ParseFailure): GeoApiResponse {
+  if (failure.status === undefined) return badRequest(failure.message, failure.field)
+  const error: Record<string, unknown> = {
+    code: failure.code ?? 'geo-invalid-parameter',
+    message: failure.message,
+  }
+  if (failure.field !== undefined) error['field'] = failure.field
+  return { status: failure.status, body: { ok: false, error } }
+}
+
 /** AI 调用的失败帧：码/状态由调用点决定（400 参数、409 确认、422 语义）。 */
 function aiFailure(
   status: number,
@@ -3129,25 +3205,6 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     switch (spec.kind) {
       case 'point':
         return store.createPoint(spec.point, spec.style)
-      case 'line':
-        return store.createLine(spec.start, spec.end, spec.style)
-      case 'polyline':
-        return store.createPolyline(spec.points, spec.closed, spec.style)
-      case 'circle':
-        return store.createCircle(spec.center, spec.normal, spec.radius, spec.style)
-      case 'arc':
-        return store.createArc(spec.start, spec.through, spec.end, spec.style)
-      case 'ellipse':
-        return store.createEllipse(
-          spec.center,
-          spec.normal,
-          spec.majorRadius,
-          spec.minorRadius,
-          spec.rotation,
-          spec.style,
-        )
-      case 'spline':
-        return store.createSpline(spec.fitPoints, spec.closed, spec.style)
       case 'trimmed-curve':
         return store.createTrimmedCurve(spec.source, spec.start, spec.end, spec.style)
       case 'offset-curve':
@@ -3167,6 +3224,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           ...(spec.style === undefined ? {} : { style: spec.style }),
         })
       case 'nurbs-curve':
+        // 初等曲线（线/折线/圆/弧/椭圆/样条）的 primitive 提示随对象一起落盘；
+        // 几何真值仍是极点/权/节点，读端用 `curvePrimitive` 按几何重分类。
         return store.createNurbsCurve({
           degree: spec.degree,
           controlPoints: spec.controlPoints,
@@ -3174,6 +3233,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           knots: spec.knots,
           multiplicities: spec.multiplicities,
           periodic: spec.periodic,
+          ...(spec.primitive === undefined ? {} : { primitive: spec.primitive }),
           ...(spec.style === undefined ? {} : { style: spec.style }),
         })
       case 'planar-surface':
@@ -3249,7 +3309,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
 
   function create(body: unknown): GeoApiResponse {
     const parsed = parseCreateBody(body)
-    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    if (!parsed.ok) return parseFailureResponse(parsed)
     const blocked = blockEditActive()
     if (blocked !== undefined && specCreatesBlock(parsed.value)) return blocked
     try {
@@ -3289,7 +3349,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    */
   function createBatch(body: unknown): GeoApiResponse {
     const parsed = parseBatchBody(body)
-    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    if (!parsed.ok) return parseFailureResponse(parsed)
     const blocked = blockEditActive()
     if (blocked !== undefined && parsed.value.some(specCreatesBlock)) return blocked
     try {
@@ -3318,35 +3378,6 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     switch (object.kind) {
       case 'point':
         if (patch.point !== undefined) target.point = patch.point
-        break
-      case 'line':
-        if (patch.start !== undefined) target.start = patch.start
-        if (patch.end !== undefined) target.end = patch.end
-        break
-      case 'polyline':
-        if (patch.points !== undefined) target.points = patch.points
-        if (patch.closed !== undefined) target.closed = patch.closed
-        break
-      case 'circle':
-        if (patch.center !== undefined) target.center = patch.center
-        if (patch.normal !== undefined) target.normal = patch.normal
-        if (patch.radius !== undefined) target.radius = patch.radius
-        break
-      case 'arc':
-        if (patch.start !== undefined) target.start = patch.start
-        if (patch.through !== undefined) target.through = patch.through
-        if (patch.end !== undefined) target.end = patch.end
-        break
-      case 'ellipse':
-        if (patch.center !== undefined) target.center = patch.center
-        if (patch.normal !== undefined) target.normal = patch.normal
-        if (patch.majorRadius !== undefined) target.majorRadius = patch.majorRadius
-        if (patch.minorRadius !== undefined) target.minorRadius = patch.minorRadius
-        if (patch.rotation !== undefined) target.rotation = patch.rotation
-        break
-      case 'spline':
-        if (patch.fitPoints !== undefined) target.fitPoints = patch.fitPoints
-        if (patch.closed !== undefined) target.closed = patch.closed
         break
       case 'trimmed-curve':
         if (patch.trimStart !== undefined) target.trimStart = patch.trimStart
@@ -3804,10 +3835,12 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   /**
    * 曲线链 spec（P173）：只读解析来源链，不调内核、不产对象。
    *
-   * 成功体是 `{ok, objectId, steps}`：`steps[0]` 一定是 base 曲线坐标，后面按
-   * 从内到外的顺序是 trim/offset；UI 依次调 `createGeoCurve` → `trimGeoCurve` /
-   * `offsetGeoCurve` 即可得到内核曲线。缺参 400、未知对象 404；链不可解
-   * （line/polyline、坏引用）400，message 直接透出中文原因，客户端能提示改法。
+   * 成功体是 `{ok, objectId, steps}`：`steps[0]` 一定是 base 的 nurbs spec
+   * （曲线统一后 base 只有 `{kind:'nurbs', degree, poles, weights?, knots,
+   * multiplicities, periodic}`），后面按从内到外的顺序是 trim/offset；UI 依次调
+   * `createGeoNurbsCurve` → `trimGeoCurve` / `offsetGeoCurve` 即可得到内核曲线。
+   * 缺参 400、未知对象 404；链不可解（非曲线/坏引用）400，message 直接透出中文
+   * 原因，客户端能提示改法。
    */
   function curveSpec(objectId: string | null): GeoApiResponse {
     if (objectId === null || objectId === '') {
@@ -3909,7 +3942,10 @@ export function createGeoService(options: GeoApiOptions): GeoService {
             const objectField = `${label}.objects[${objectIndex}]`
             const nested =
               parsed.field === undefined ? objectField : `${objectField}.${parsed.field}`
-            return { ok: false, response: badRequest(parsed.message, nested) }
+            return {
+              ok: false,
+              response: parseFailureResponse({ ...parsed, field: nested }),
+            }
           }
           objects.push(parsed.value)
         }
@@ -4115,6 +4151,17 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return undefined
   }
 
+  /**
+   * 已校验的点入参 → 坐标：坐标原样返回，点 id 解析成该点坐标（找不到 → undefined）。
+   *
+   * 初等曲线提示只接受坐标（几何参数，不是引用），所以 AI 工具若收到点 id，
+   * 必须先在这里换成坐标再构造 NURBS。
+   */
+  function pointCoordinates(input: GeoPointInput): Vec3 | undefined {
+    if (typeof input !== 'string') return input
+    return resolvePoint(store.document, input)
+  }
+
   /** 按文档当前计数器试算新建 id（供“先建点、再让曲线引用新点”的创建工具用）。 */
   function aiIdPlanner(): { reserve: (kind: GeoObjectKind) => GeoObjectId } {
     let counters = store.document.counters
@@ -4142,7 +4189,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
 
     // 旧参数（两个点 id）与新参数（两个坐标）都接受；混合形式仍拒绝，避免
-    // “一半引用、一半坐标”的隐式解释。点 id 的解析交给 store（缺对象 → 422）。
+    // “一半引用、一半坐标”的隐式解释。点 id 在这里解析成坐标：曲线提示只接受
+    // 坐标（几何参数，不是引用），缺对象 → 422 geo-invalid-reference。
     const startIsId = typeof start === 'string'
     const endIsId = typeof end === 'string'
     if (startIsId !== endIsId) {
@@ -4164,11 +4212,22 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!startPoint.ok) return badRequest(startPoint.message, startPoint.field)
     const endPoint = parsePointInput(end, 'args.end')
     if (!endPoint.ok) return badRequest(endPoint.message, endPoint.field)
-    return aiCreate(
-      'cad.create_line',
-      [{ kind: 'line', start: startPoint.value, end: endPoint.value }],
-      layerId.value,
-    )
+    // 曲线统一：AI 工具也走 nurbs-curve + primitive（构造器写成精确 NURBS）。
+    const startVec = pointCoordinates(startPoint.value)
+    const endVec = pointCoordinates(endPoint.value)
+    if (startVec === undefined || endVec === undefined) {
+      return aiSemanticError('start/end 引用的点不存在；请先创建它。', 'args.start')
+    }
+    const spec = curveSpecFromPrimitive({ kind: 'line', start: startVec, end: endVec })
+    if (spec === undefined) {
+      return aiFailure(
+        422,
+        'geo-nurbs-curve-invalid',
+        '直线两端点重合，构造不出一次 NURBS；请给两个不同的点。',
+        { field: 'args.start' },
+      )
+    }
+    return aiCreate('cad.create_line', [spec], layerId.value)
   }
 
   function aiCreateCircle(args: Record<string, unknown>): GeoApiResponse {
@@ -4185,11 +4244,21 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
-    return aiCreate(
-      'cad.create_circle',
-      [{ kind: 'circle', center: center.value, normal, radius: radius.value }],
-      layerId.value,
-    )
+    const spec = curveSpecFromPrimitive({
+      kind: 'circle',
+      center: center.value,
+      normal,
+      radius: radius.value,
+    })
+    if (spec === undefined) {
+      return aiFailure(
+        422,
+        'geo-nurbs-curve-invalid',
+        '圆心法向为零或半径非正，构造不出精确圆 NURBS；请修正 center/normal/radius。',
+        { field: 'args.radius' },
+      )
+    }
+    return aiCreate('cad.create_circle', [spec], layerId.value)
   }
 
   function aiCreateSpline(args: Record<string, unknown>): GeoApiResponse {
@@ -4209,11 +4278,20 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       if (!parsed.ok) return badRequest(parsed.message, parsed.field)
       fitPoints.push(parsed.value)
     }
-    return aiCreate(
-      'cad.create_spline',
-      [{ kind: 'spline', fitPoints, closed: closedValue === true }],
-      layerId.value,
-    )
+    const spec = curveSpecFromPrimitive({
+      kind: 'spline',
+      fitPoints,
+      closed: closedValue === true,
+    })
+    if (spec === undefined) {
+      return aiFailure(
+        422,
+        'geo-nurbs-curve-invalid',
+        '拟合点少于 2 个、相邻点重合或闭合样条少于 3 点，构造不出三次 NURBS；请补点或去重。',
+        { field: 'args.fitPoints' },
+      )
+    }
+    return aiCreate('cad.create_spline', [spec], layerId.value)
   }
 
   function aiCreatePlanarSurface(args: Record<string, unknown>): GeoApiResponse {
@@ -4225,24 +4303,31 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!v.ok) return badRequest(v.message, v.field)
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
-    // v4：平面面引用一条 4 角闭合折线（不再建 3 个点再引用它们）。
+    // v4：平面面引用一条 4 角闭合轮廓曲线（不再建 3 个点再引用它们）。
+    // 曲线统一后这条轮廓是 nurbs-curve + 闭合 polyline 提示（精确一次 NURBS）。
     const diagonal: Vec3 = [
       origin.value[0] + (u.value[0] - origin.value[0]) + (v.value[0] - origin.value[0]),
       origin.value[1] + (u.value[1] - origin.value[1]) + (v.value[1] - origin.value[1]),
       origin.value[2] + (u.value[2] - origin.value[2]) + (v.value[2] - origin.value[2]),
     ]
+    const boundary = curveSpecFromPrimitive({
+      kind: 'polyline',
+      vertices: [origin.value, u.value, diagonal, v.value],
+      closed: true,
+    })
+    if (boundary === undefined) {
+      return aiFailure(
+        422,
+        'geo-nurbs-curve-invalid',
+        'origin/u/v 退化成重复点，构造不出闭合轮廓；请给三个不同的点。',
+        { field: 'args.origin' },
+      )
+    }
     const planner = aiIdPlanner()
-    const boundaryId = planner.reserve('polyline')
+    const boundaryId = planner.reserve('nurbs-curve')
     return aiCreate(
       'cad.create_planar_surface',
-      [
-        {
-          kind: 'polyline',
-          points: [origin.value, u.value, diagonal, v.value],
-          closed: true,
-        },
-        { kind: 'planar-surface', boundaries: [boundaryId] },
-      ],
+      [boundary, { kind: 'planar-surface', boundaries: [boundaryId] }],
       layerId.value,
     )
   }

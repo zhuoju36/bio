@@ -71,8 +71,15 @@ function objectOf(document: ArchDocument, id: string): GeoObjectDef {
   return found
 }
 
+/**
+ * 一条直线：曲线统一后直线以 `nurbs-curve` + line 提示存储，服务端用
+ * `lineToNurbs` 写成精确一次 NURBS（没有旧的 `line` kind 了）。
+ */
 function makeLine(service: GeoService): string {
-  const response = service.create({ kind: 'line', start: [0, 0, 0], end: [2, 0, 0] })
+  const response = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  })
   assert.equal(response.status, 200)
   return createdId(response)
 }
@@ -242,9 +249,13 @@ test('POST block/explode：一次事务替换实例、返回 created/deleted，u
   assert.equal(historyOf(response).depth, depth + 1)
   assert.equal(historyOf(response).undoLabel, '炸开块实例')
   const exploded = objectOf(document, 'cv-2')
-  assert.ok(exploded.kind === 'line')
-  assertVec(exploded.start, [10, 0, 0])
-  assertVec(exploded.end, [10, 4, 0])
+  // 炸开对 NURBS 极点做精确仿射变换，primitive 提示被丢弃（几何仍是那条线）。
+  assert.ok(exploded.kind === 'nurbs-curve')
+  assert.deepEqual(exploded.controlPoints, [
+    [10, 0, 0],
+    [10, 4, 0],
+  ])
+  assert.equal(exploded.primitive, undefined)
 
   const undone = service.undo()
   assert.equal(undone.status, 200)
@@ -252,10 +263,15 @@ test('POST block/explode：一次事务替换实例、返回 created/deleted，u
   assert.equal(findGeoObject(documentOf(undone), 'cv-2'), undefined)
 })
 
-test('POST block/explode：非等比缩放 422 geo-block-explode-failed；未知 id 404；坏 body 400', () => {
+test('POST block/explode：非等比缩放下 NURBS 精确、偏移曲线 422；未知 id 404；坏 body 400', () => {
   const service = makeService()
-  const circleResponse = service.create({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 1 })
+  const circleResponse = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 1 },
+  })
   const circle = createdId(circleResponse)
+
+  // NURBS 曲线在非等比缩放下精确：炸开 = 极点做仿射变换 + 丢弃 primitive。
   const definition = makeDefinition(service, circle, '圆')
   const instanceResponse = service.create({
     kind: 'block-instance',
@@ -264,16 +280,42 @@ test('POST block/explode：非等比缩放 422 geo-block-explode-failed；未知
     scale: [2, 1, 1],
   })
   const instance = createdId(instanceResponse)
-  const failed = service.explodeBlock({ id: instance })
+  const expanded = service.explodeBlock({ id: instance })
+  assert.equal(expanded.status, 200)
+  const expandedId = (expanded.body['created'] as readonly string[])[0] ?? ''
+  const expandedCurve = objectOf(documentOf(expanded), expandedId)
+  assert.ok(expandedCurve.kind === 'nurbs-curve')
+  assert.equal(expandedCurve.primitive, undefined, '仿射变换后提示过期，必须丢弃')
+  // 圆的 4 个角点 (1,0)/(0,1)/(-1,0)/(0,-1) 只被 x 方向拉伸 2 倍
+  // （控制点顺序：角点、切线交点交替，所以下标 0/2 是相邻两个角点）。
+  assert.equal(expandedCurve.controlPoints.length, 8)
+  assertVec(expandedCurve.controlPoints[0], [2, 0, 0])
+  assertVec(expandedCurve.controlPoints[2], [0, 1, 0])
+
+  // 偏移曲线的距离是标量：非等比缩放没有精确定义 → 422 geo-block-explode-failed。
+  const offset = createdId(
+    service.create({ kind: 'offset-curve', source: circle, distance: 0.5 }),
+  )
+  const offsetDefinition = makeDefinition(service, offset, '偏移圆')
+  const offsetInstance = createdId(
+    service.create({
+      kind: 'block-instance',
+      definitionId: offsetDefinition,
+      insert: [0, 0, 0],
+      scale: [2, 1, 1],
+    }),
+  )
+  const failed = service.explodeBlock({ id: offsetInstance })
   assert.equal(failed.status, 422)
   assert.equal(errorOf(failed)['code'], 'geo-block-explode-failed')
+  assert.match(String(errorOf(failed)['message']), /非等比缩放/)
 
   const missing = service.explodeBlock({ id: 'bin-99' })
   assert.equal(missing.status, 404)
   assert.equal(errorOf(missing)['code'], 'geo-not-found')
 
   assert.equal(service.explodeBlock({ id: 42 }).status, 400)
-  assert.equal(service.explodeBlock({ id: instance, force: true }).status, 400)
+  assert.equal(service.explodeBlock({ id: offsetInstance, force: true }).status, 400)
 })
 
 test('删除保护：/delete 定义被实例引用 409 geo-in-use，带 referrers', () => {
