@@ -5381,12 +5381,13 @@ function appendFacePressureLoad(
  *    共旋壳（`shell4-corotational`）显式拒绝——内核温度自由曲率的客观性未实现；
  *    Link / 桁架 / 虚面 / 集中塑性铰 / 共旋梁柱同样都不行；
  *  - α 的缺省链：荷载 `alpha` → 构件材料 `alphaT` → 显式失败（不猜）；
- *  - **组合截面**（SRC / CFST）的 α 不能只取参考材料的：均匀升温的轴力是
+ *  - **组合截面**（SRC / CFST）必须按分区算**双等效 α**：均匀升温的轴力是
  *    `ΣE_iA_iα_iΔT`，梯度的自由曲率是 `ΣE_iI_iα_iΔT / (E_refI_eq·h)`，两者
  *    对 α 的加权不同（A 权重 / I 权重）。派生按 `props.composite` 的明细分别
- *    算**等效 α**，只在"均匀 + 梯度同时存在且两个等效 α 不同"时显式失败
- *    （IR 的 `ElementTemperature` 只有一个 `alpha`，不能同时表达两者）；
- *    荷载显式给 `alpha` 时视为用户给出的**等效 α**（不再按分区重算）。
+ *    算 α_ax / α_bend，写进 IR 的 `alpha`（轴向）/ `alphaBending`（弯曲）；
+ *    两者不同不再失败——适配层用"单 α + 缩放温差"精确表达双 α。
+ *    荷载显式给 `alpha` 时视为用户给出的**整个截面的等效 α**（不再按分区重算，
+ *    轴向与弯曲共用它）。
  *  - frame3d 的**梯度**需要截面高度 `sectionDepth`；取不到就失败，
  *    绝不让内核按矩形等效 `sqrt(12·Iy/A)` 反算（H 型钢会算错）；
  *  - 截面相对单元轴转过角（`beta + principalAngle ≠ 0`）时，名义高度不再是
@@ -5550,18 +5551,24 @@ function compositeEquivalentAlpha(
 }
 
 /**
- * 组合截面的等效 α（按本次温度荷载需要的分量）。
+ * 组合截面的**双等效 α**（按本次温度荷载需要的分量）。
  *
- * 均匀分量与梯度分量同时存在时，IR 里只有一个 `alpha`：若两个等效 α 不同，
- * **显式失败**并说明怎么改（拆成两条工况），不静默取其中一个。
+ * - 均匀项（轴力 `ΣE_iA_iα_iΔt`）用 A 权重 α_ax；
+ * - 梯度项（弯矩 `ΣE_iI_iα_iΔT/h`）用 I 权重 α_bend。
+ *
+ * 只计算**实际需要**的分量：均匀项为 0 时不要求算出轴向 α，梯度为 0 时也不
+ * 要求算出弯曲 α。这样"某个方向没有可用权重"不会为一个用不到的分量报错，
+ * 但真正需要的分量缺失时仍然显式失败（不拿参考材料 α 顶替）。
+ *
+ * 两个分量都为零（样式系数缩放到 0）时返回空对象，由调用方显式报错。
  */
-function compositeThermalAlpha(
+function compositeThermalAlphas(
   element: AnalysisElement,
   materials: ReadonlyMap<string, ResolvedMaterial>,
   label: string,
   needUniform: boolean,
   needGradient: boolean,
-): number {
+): { readonly axial?: number; readonly flexural?: number } {
   const trace = compositeTraceOf(element, label)
   if (trace === undefined) {
     throw new Error(
@@ -5569,27 +5576,14 @@ function compositeThermalAlpha(
         '组合截面必须由派生写出换算明细，不能手写 props 后直接施加温度。',
     )
   }
-  const axial = needUniform
-    ? compositeEquivalentAlpha(trace, materials, label, element.id, 'axial')
-    : undefined
-  const flexural = needGradient
-    ? compositeEquivalentAlpha(trace, materials, label, element.id, 'flexural')
-    : undefined
-  if (axial !== undefined && flexural !== undefined) {
-    const scale = Math.max(Math.abs(axial), Math.abs(flexural))
-    if (scale > 0 && Math.abs(axial - flexural) / scale > 1e-9) {
-      throw new Error(
-        `temperature-composite-alpha-ambiguous: ${label}：单元 ${element.id} 的组合截面同时有均匀升温与 ` +
-          `温度梯度，但两者的等效 α 不同（轴力 α_ax=${formatNumber(axial)} 1/K，` +
-          `梯度 α_f=${formatNumber(flexural)} 1/K，来源是 ΣE_iA_iα_i 与 ΣE_iI_iα_i 的权重不同）。` +
-          'IR 的 ElementTemperature 每个单元只有一个 alpha，无法同时精确表达两者。' +
-          '请把均匀升温与梯度拆成两条荷载工况分别施加，或在温度荷载里显式给一个 alpha' +
-          '（视为整个截面的等效 α，由你决定用哪一个）。',
-      )
-    }
-    return axial
+  return {
+    ...(needUniform
+      ? { axial: compositeEquivalentAlpha(trace, materials, label, element.id, 'axial') }
+      : {}),
+    ...(needGradient
+      ? { flexural: compositeEquivalentAlpha(trace, materials, label, element.id, 'flexural') }
+      : {}),
   }
-  return axial ?? flexural!
 }
 
 function appendTemperatureLoad(
@@ -5627,7 +5621,7 @@ function appendTemperatureLoad(
     )
   }
   // α：荷载显式值优先；没给时，单材料构件取参考材料 alphaT，组合截面按
-  // props.composite 的明细算等效 α（轴力 / 梯度权重不同，见 compositeThermalAlpha）。
+  // props.composite 的明细算双等效 α（轴力 / 梯度权重不同，见 compositeThermalAlphas）。
   // 两者都没有就失败，绝不猜一个热膨胀系数。
   const loadAlpha: unknown = load.alpha
   let explicitAlpha: number | undefined
@@ -5689,19 +5683,35 @@ function appendTemperatureLoad(
     }
     // 每个单元各自决定 α：组合截面的换算明细在单元 props 上，且同一条构件
     // 的细分段（若为组合截面）会共享同一份明细；不在这里按构件级材料一刀切。
+    // 组合截面同时有均匀 + 梯度时写**双 α**：`alpha`（轴向）保持旧 IR 语义，
+    // `alphaBending` 承载弯曲 α；适配层用"单 α + 缩放温差"表达两者。
     let alpha: number
+    let alphaAxial: number | undefined
+    let alphaBending: number | undefined
     if (explicitAlpha !== undefined) {
       // 显式 alpha 视为**整个截面（换算后）的等效 α**：荷载作者为组合截面
-      // 直接给一个值时，不再按分区重算（那会变成"用户说了不算"）。
+      // 直接给一个值时，不再按分区重算（那会变成"用户说了不算"）；轴向与
+      // 弯曲共用它，因此不写双 α 字段。
       alpha = explicitAlpha
     } else if (element.props?.['composite'] !== undefined) {
-      alpha = compositeThermalAlpha(
+      const alphas = compositeThermalAlphas(
         element,
         materialById,
         label,
         dtUniform !== 0,
         dtGradient !== 0,
       )
+      if (alphas.axial === undefined && alphas.flexural === undefined) {
+        // 只可能是样式系数把温差缩放到 0（原始温差非零已在上方查过）。
+        throw new Error(
+          `temperature-empty: ${label} 的温差乘以样式系数后都是 0；` +
+            '它不产生任何约束应变。请给出非零温差 / 系数，或删除该条荷载。',
+        )
+      }
+      // `alpha` 是必填的兼容字段 = 轴向；只有梯度时退到弯曲 α。
+      alpha = alphas.axial ?? alphas.flexural!
+      alphaAxial = alphas.axial
+      alphaBending = alphas.flexural
     } else if (materialAlphaValue !== undefined) {
       alpha = materialAlphaValue
     } else {
@@ -5710,6 +5720,13 @@ function appendTemperatureLoad(
           `（id ${material.id}）也没有有效的 alphaT：派生拿不到线膨胀系数，**不猜一个值**。` +
           '请在温度荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
       )
+    }
+    // 双 α 字段只在组合截面（或外部构造的 IR）有值；均匀截面继续只写 `alpha`，
+    // 保证旧模型 IR 的字段集合逐位不变。
+    const alphaFields = {
+      alpha,
+      ...(alphaAxial === undefined ? {} : { alphaAxial }),
+      ...(alphaBending === undefined ? {} : { alphaBending }),
     }
     // 几何非线性实体（hex8-tl）**没有**温度入口：内核 setSolidTemperature 只覆盖
     // 线性 hex8 / tet4（TL 温度自由应变未接）。温度是约束应变、不能折算成外荷载。
@@ -5737,7 +5754,7 @@ function appendTemperatureLoad(
       temperatures.set(elementId, {
         element: elementId,
         dtUniform,
-        alpha,
+        ...alphaFields,
       })
       temperatureOwners.set(elementId, patternName)
       continue
@@ -5787,7 +5804,7 @@ function appendTemperatureLoad(
         element: elementId,
         dtUniform,
         ...(dtGradient === 0 ? {} : { dtGradient }),
-        alpha,
+        ...alphaFields,
         ...(sectionDepth === undefined ? {} : { sectionDepth }),
       })
       temperatureOwners.set(elementId, patternName)
@@ -5826,7 +5843,7 @@ function appendTemperatureLoad(
         element: elementId,
         dtUniform,
         ...(dtGradient === 0 ? {} : { dtGradient }),
-        alpha,
+        ...alphaFields,
       })
       temperatureOwners.set(elementId, patternName)
       continue
@@ -5865,7 +5882,7 @@ function appendTemperatureLoad(
         element: elementId,
         dtUniform: 0,
         ...(dtGradient === 0 ? {} : { dtGradient }),
-        alpha,
+        ...alphaFields,
       })
       temperatureOwners.set(elementId, patternName)
       continue
@@ -5886,7 +5903,7 @@ function appendTemperatureLoad(
       temperatures.set(elementId, {
         element: elementId,
         dtUniform,
-        alpha,
+        ...alphaFields,
       })
       temperatureOwners.set(elementId, patternName)
       continue

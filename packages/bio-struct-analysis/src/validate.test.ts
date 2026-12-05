@@ -2262,6 +2262,43 @@ test('IR 温度荷载：dt / alpha 非正或非有限 → error；两者同时�
   assert.ok(issues.some((issue) => issue.code === 'temperature-empty'))
 })
 
+test('IR 温度荷载：双 α（alphaAxial / alphaBending）合法，允许 0（该分量无热应变）', () => {
+  const issues = validateAnalysisModel(
+    withTemperature([
+      {
+        element: 1,
+        dtUniform: 15,
+        dtGradient: 10,
+        alpha: 1e-5,
+        alphaAxial: 1e-5,
+        alphaBending: 1.2e-5,
+        sectionDepth: 0.6,
+      },
+      // 只有梯度、轴向 α = 0：均匀项没有热应变，适配层会跳过它。
+      { element: 2, dtUniform: 0, dtGradient: 10, alpha: 1e-5, alphaAxial: 0, sectionDepth: 0.6 },
+    ]),
+  ).issues
+  assert.equal(
+    issues.some((issue) => issue.code.startsWith('temperature-')),
+    false,
+    `双 α 合法值不应报温度问题，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('IR 温度荷载：双 α 负值 / 非有限 → error（0 合法，负值与 NaN 不合法）', () => {
+  const issues = validateAnalysisModel(
+    withTemperature([
+      { element: 1, dtUniform: 20, alpha: 1e-5, alphaAxial: -1e-5 },
+      { element: 2, dtUniform: 20, alpha: 1e-5, alphaBending: Number.NaN },
+      { element: 3, dtUniform: 20, alpha: 1e-5, alphaBending: Number.POSITIVE_INFINITY },
+    ]),
+  ).issues
+  const invalid = issues.filter((issue) => issue.code === 'temperature-alpha-invalid')
+  assert.equal(invalid.length, 3, `三项双 α 非法值各报一条，实际：${codes(issues).join(', ')}`)
+  assert.match(invalid[0]?.message ?? '', /alphaAxial/)
+  assert.match(invalid[1]?.message ?? '', /alphaBending/)
+})
+
 test('IR 温度荷载：同一单元重复 → error（内核是覆盖语义）', () => {
   const issue = validateAnalysisModel(
     withTemperature([

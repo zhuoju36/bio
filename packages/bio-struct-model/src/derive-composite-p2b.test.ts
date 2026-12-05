@@ -9,8 +9,9 @@
  *     `ρ_ref·A_eq` 装配质量，偏差随参考材料与 n_i 变化：本夹具（参考混凝土）
  *     CFST 偏大 25.8%、SRC 偏大 13.1%；若参考材料换成钢，方向与幅度都会变。
  *  2. 温度：组合截面的等效 α 按 `ΣE_iA_iα_i`（均匀）/`ΣE_iI_iα_i`（梯度）
- *     加权，不能直接拿参考材料 α；两个等效 α 不同且同时有均匀 + 梯度时
- *     显式失败（IR 每个单元只有一个 α）。
+ *     加权，不能直接拿参考材料 α；两个等效 α 不同且同时有均匀 + 梯度时，
+ *     派生写**双 α**（`alpha` = 轴向、`alphaBending` = 弯曲），由适配层用
+ *     "单 α + 缩放温差"表达。
  *  3. 边界：taper / 非线性 / 塑性都不能静默套用换算刚度。
  *
  * 手算公式与数值全部写在这里（不 import 派生实现），容差 1e-9 相对。
@@ -421,18 +422,88 @@ test('温度（组合截面）：梯度的等效 α = ΣE_iI_iα_i / ΣE_iI_i，
   assert.notEqual(hand.alphaAxial, hand.alphaFlexural, '本例两种权重必须给出不同 α（否则测不到分支）')
 })
 
-test('温度（组合截面）：均匀 + 梯度同时存在且两个等效 α 不同 → 显式失败', () => {
+test('温度（组合截面）：均匀 + 梯度同时存在 → 写双 α（轴向 / 弯曲），不再失败', () => {
+  const hand = handCfst()
+  const derived = deriveAnalysisModel(
+    cantileverModel({
+      section: cfstSection(),
+      materials: [CONCRETE, STEEL],
+      temperature: { dtUniform: 30, dtGradient: 30 },
+    }),
+  )
+  const load = derived.model.cases?.[0]?.temperatureLoads?.[0]
+  assert.ok(load, '组合截面温度必须写进 IR')
+  rel(load.alpha, hand.alphaAxial, 1e-12, 'alpha = 轴向等效 α（兼容字段）')
+  rel(load.alphaAxial ?? Number.NaN, hand.alphaAxial, 1e-12, 'alphaAxial = 轴向等效 α')
+  rel(load.alphaBending ?? Number.NaN, hand.alphaFlexural, 1e-12, 'alphaBending = 弯曲等效 α')
+  assert.equal(load.dtUniform, 30)
+  assert.equal(load.dtGradient, 30)
+  rel(load.sectionDepth ?? Number.NaN, 0.4, 1e-12, 'CFST 截面高度（梯度用）')
+  assert.notEqual(hand.alphaAxial, hand.alphaFlexural, '本例两种权重必须给出不同 α（否则测不到双 α）')
+})
+
+test('温度（组合截面）：手算轴力 ΣEA_iα_iΔt 与弯矩 ΣEI_iα_iΔT/h 由双 α 表达', () => {
+  const hand = handCfst()
+  const dtUniform = 30
+  const dtGradient = 30
+  const h = 0.4
+  const derived = deriveAnalysisModel(
+    cantileverModel({
+      section: cfstSection(),
+      materials: [CONCRETE, STEEL],
+      temperature: { dtUniform, dtGradient },
+    }),
+  )
+  const load = derived.model.cases?.[0]?.temperatureLoads?.[0]
+  assert.ok(load)
+  // 内核按 E_ref·A_eq·α_ax·Δt 算轴力、按 E_ref·I_eq·α_bend·ΔT/h 算弯矩；
+  // 代入双 α 必须等于按分区积分的 ΣEA_iα_iΔt / ΣEI_iα_iΔT/h。
+  const axialByKernel = hand.EA * (load.alphaAxial ?? Number.NaN) * dtUniform
+  const momentByKernel = (hand.EIu * (load.alphaBending ?? Number.NaN) * dtGradient) / h
+  const axialByParts = E_C * hand.Aeq * hand.alphaAxial * dtUniform
+  const momentByParts = E_C * hand.Iu * hand.alphaFlexural * (dtGradient / h)
+  rel(axialByKernel, axialByParts, 1e-12, '均匀升温轴力')
+  rel(momentByKernel, momentByParts, 1e-12, '梯度升温弯矩')
+})
+
+test('温度（组合截面）：双 α 都算不出（分区缺 alphaT）→ temperature-composite-alpha-missing', () => {
+  const concreteNoAlpha = materialOf({
+    id: CONCRETE.id,
+    name: 'C40',
+    kind: 'concrete',
+    E: 32.5e9,
+    nu: 0.2,
+    density: 2500,
+  })
   assert.throws(
     () =>
       deriveAnalysisModel(
         cantileverModel({
           section: cfstSection(),
-          materials: [CONCRETE, STEEL],
+          materials: [concreteNoAlpha, STEEL],
           temperature: { dtUniform: 30, dtGradient: 30 },
         }),
       ),
-    /temperature-composite-alpha-ambiguous/,
+    /temperature-composite-alpha-missing/,
   )
+})
+
+test('温度（均匀截面）：只写单个 alpha（不写双 α 字段），旧 IR 逐位不变', () => {
+  const uniform: FrameSection = {
+    id: 'sec-u-temp',
+    name: '400×400',
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: CONCRETE.id, shape: 'rect', width: 0.4, height: 0.4 }],
+  }
+  const derived = deriveAnalysisModel(
+    cantileverModel({ section: uniform, materials: [CONCRETE], temperature: { dtUniform: 20 } }),
+  )
+  const load = derived.model.cases?.[0]?.temperatureLoads?.[0]
+  assert.ok(load)
+  assert.equal(load.alpha, ALPHA_C)
+  assert.equal(load.alphaAxial, undefined, '均匀截面不写 alphaAxial')
+  assert.equal(load.alphaBending, undefined, '均匀截面不写 alphaBending')
 })
 
 test('温度（组合截面）：分区材料没有 alphaT 且荷载未给 alpha → 显式失败（不拿参考材料顶替）', () => {

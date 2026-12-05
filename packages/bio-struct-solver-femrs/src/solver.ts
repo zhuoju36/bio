@@ -125,6 +125,7 @@ import type {
   FemrsStagedModel,
   FemrsTransientResult,
 } from './module.ts'
+import { effectiveThermalAlphas, resolveThermalScaling } from './thermal-alpha.ts'
 
 /** 适配层选项。 */
 export interface FemrsSolverOptions {
@@ -5385,6 +5386,15 @@ export class FemrsSolver implements StructSolverService {
    * `setElementTemperature` 是**覆盖**语义（含 α）。IR 校验已保证同一工况同一
    * 单元只有一条；这里不再合并，也不允许调用方靠"多调几次"去叠加温度。
    *
+   * ## 双 α（轴向 / 弯曲）
+   *
+   * 组合截面（SRC / CFST）的均匀升温轴力 `ΣE_iA_iα_iΔt` 与梯度弯矩
+   * `ΣE_iI_iα_iΔT/h` 对 α 的权重不同，两个等效 α 一般不相等；而内核只有一个
+   * α。温度效应对 α 与温差都是线性的，所以这里用
+   * {@link resolveThermalScaling} 把 IR 的 `alpha`（轴向）/ `alphaBending`
+   * 换算成"单 α + 缩放温差"：内核 α 取轴向值，梯度按 α_bend/α_ax 缩放；
+   * 某个分量的 α 为 0 时走显式分支（不做 0/0），两个都为 0 则整条荷载跳过。
+   *
    * ## frame 梯度的截面高度
    *
    * 内核 `frame3d` 的自由曲率是 `κ0 = −α·ΔTg/h`：`h` 优先取
@@ -5446,13 +5456,19 @@ export class FemrsSolver implements StructSolverService {
         )
       }
 
+      // 双 α → 单 α + 缩放温差（唯一换算实现见 thermal-alpha.ts）。
+      // `skip` = 温度效应整体为零（两个 α 都为 0，或温差都是 0）：不调用内核。
+      // 内核只接受正的 α，往它传 α=0 会被拒；跳过等价于"零温度效应"。
+      const scaling = resolveThermalScaling(thermal)
+      if (scaling.skip) continue
+
       if (element.type === SHELL4_ELEMENT_TYPE.id) {
         setTemperature.call(
           femrsModel,
           thermal.element,
-          thermal.dtUniform,
-          thermal.dtGradient ?? 0,
-          thermal.alpha,
+          scaling.dtUniform,
+          scaling.dtGradient,
+          scaling.alpha,
         )
         continue
       }
@@ -5485,7 +5501,7 @@ export class FemrsSolver implements StructSolverService {
               '不会静默按"没有温度"求解——那会把零温度结果当成温度结果。',
           )
         }
-        setSolidTemperature.call(femrsModel, thermal.element, thermal.dtUniform, thermal.alpha)
+        setSolidTemperature.call(femrsModel, thermal.element, scaling.dtUniform, scaling.alpha)
         continue
       }
 
@@ -5544,9 +5560,9 @@ export class FemrsSolver implements StructSolverService {
           femrsModel,
           thermal.element,
           // 纯板只写梯度（dtUniform 必须为 0）；纯膜只写均匀项。
-          isPlateElementType(element.type) ? 0 : thermal.dtUniform,
-          dtGradient,
-          thermal.alpha,
+          isPlateElementType(element.type) ? 0 : scaling.dtUniform,
+          scaling.dtGradient,
+          scaling.alpha,
         )
         continue
       }
@@ -5605,7 +5621,13 @@ export class FemrsSolver implements StructSolverService {
         setSectionDepth.call(femrsModel, thermal.element, sectionDepth)
       }
 
-      setTemperature.call(femrsModel, thermal.element, thermal.dtUniform, dtGradient, thermal.alpha)
+      setTemperature.call(
+        femrsModel,
+        thermal.element,
+        scaling.dtUniform,
+        scaling.dtGradient,
+        scaling.alpha,
+      )
     }
   }
 
@@ -5992,7 +6014,7 @@ function emptyCases(): Record<string, CaseResult> {
  * |---|---|---|
  * | `forces` | 按 `(node, dof)` **求和**，顺序 = 链上首次出现顺序 | 同一自由度只能有一个值；顺序固定保证求和与舍入路径可复现 |
  * | `elementLoads` | 按链上顺序**拼接** | 求解侧（`elementDistributedLoadByElement`）逐分量求和，每条自己的 `ramp` 语义不能丢 |
- * | `temperatureLoads` | 按单元求和（Δt / ΔTg） | 温度是**应变增量**，线性叠加；但 α 与截面高度必须一致，否则不是同一个温度场 |
+ * | `temperatureLoads` | 按单元求和（Δt / ΔTg） | 温度是**应变增量**，线性叠加；但轴向 / 弯曲 α 与截面高度必须一致，否则不是同一个温度场 |
  * | `initialStrainLoads` | 按单元求和（ε0） | 初应变也是**应变增量**，线性叠加（预应力可分步张拉） |
  * | `initialStrain2DLoads` | 按单元求和（ex / ey / gxy） | 面内初应变同样是**应变增量**，三个分量分别叠加 |
  * | `gravity` | 系数**求和** | 自重也是一种荷载样式；链上第 2 步再施加 50% 自重 = 累计 100% |
@@ -6077,22 +6099,50 @@ function accumulateChainLoads(
     }
     const existing = temperatureLoads[at]
     if (existing === undefined) continue
-    if (existing.alpha !== thermal.alpha) {
+    // 双 α：轴向与弯曲**分别**要求一致。只在一方向都贡献分量时才比较——
+    // 另一边该分量的温差是 0，它的 α 取什么值不影响叠加结果。
+    const previousAlphas = effectiveThermalAlphas(existing)
+    const nextAlphas = effectiveThermalAlphas(thermal)
+    if (
+      existing.dtUniform !== 0 &&
+      thermal.dtUniform !== 0 &&
+      previousAlphas.axial !== nextAlphas.axial
+    ) {
       throw new Error(
-        `续算链上单元 ${thermal.element} 的温度荷载 α 不一致：工况 ` +
-          `${JSON.stringify(loadCase.name)} 给 ${String(thermal.alpha)}，前面的步给 ` +
-          `${String(existing.alpha)}。α 不同意味着不是同一个温度场，逐项相加没有物理意义。` +
-          '请把该单元的 α 统一（同一材料），或把这些温度荷载拆到不重叠的单元上。',
+        `续算链上单元 ${thermal.element} 的温度荷载轴向 α 不一致：工况 ` +
+          `${JSON.stringify(loadCase.name)} 给 ${String(nextAlphas.axial)}，前面的步给 ` +
+          `${String(previousAlphas.axial)}。轴向 α 不同意味着均匀温度不是同一个温度场，` +
+          '逐项相加没有物理意义。请把该单元的轴向 α 统一（同一材料），' +
+          '或把这些温度荷载拆到不重叠的单元上。',
+      )
+    }
+    const previousGradient = existing.dtGradient ?? 0
+    const nextGradient = thermal.dtGradient ?? 0
+    if (
+      previousGradient !== 0 &&
+      nextGradient !== 0 &&
+      previousAlphas.bending !== nextAlphas.bending
+    ) {
+      throw new Error(
+        `续算链上单元 ${thermal.element} 的温度荷载弯曲 α 不一致：工况 ` +
+          `${JSON.stringify(loadCase.name)} 给 ${String(nextAlphas.bending)}，前面的步给 ` +
+          `${String(previousAlphas.bending)}。弯曲 α 不同意味着梯度温度不是同一个温度场，` +
+          '逐项相加没有物理意义。请把该单元的弯曲 α 统一（同一材料），' +
+          '或把这些温度荷载拆到不重叠的单元上。',
       )
     }
     const depth = combineSectionDepth(existing, thermal, loadCase.name)
+    // 合并后的 α：哪一步贡献了该分量，就用那一步的 α（两边都贡献时已校验相等）。
+    const axial = thermal.dtUniform !== 0 ? nextAlphas.axial : previousAlphas.axial
+    const bending = nextGradient !== 0 ? nextAlphas.bending : previousAlphas.bending
     temperatureLoads[at] = {
       element: existing.element,
       dtUniform: existing.dtUniform + thermal.dtUniform,
       ...(existing.dtGradient === undefined && thermal.dtGradient === undefined
         ? {}
         : { dtGradient: (existing.dtGradient ?? 0) + (thermal.dtGradient ?? 0) }),
-      alpha: existing.alpha,
+      alpha: axial,
+      ...(bending === axial ? {} : { alphaBending: bending }),
       ...(depth === undefined ? {} : { sectionDepth: depth }),
     }
   }
