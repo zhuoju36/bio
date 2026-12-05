@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { findGeoObject } from '@building-in-one/bio-geo'
+import { evaluateNurbsCurve, findGeoObject } from '@building-in-one/bio-geo'
 import type { Vec3 } from '@building-in-one/bio-geo'
 
 import { import3dmFromPath } from './import.ts'
@@ -138,26 +138,44 @@ test('真实 sidecar：小 3dm 的 6 种几何 + mm→m + 网格法线', { skip 
     )
 
     const kinds = document.objects.map((object) => object.kind).sort()
-    assert.deepEqual(kinds, ['arc', 'circle', 'line', 'mesh', 'point', 'polyline'])
+    assert.deepEqual(kinds, [
+      'mesh',
+      'nurbs-curve',
+      'nurbs-curve',
+      'nurbs-curve',
+      'nurbs-curve',
+      'point',
+    ])
 
     const point = findGeoObject(document, 'pt-1')
     if (point?.kind !== 'point') assert.fail(`期望 point，实际 ${point?.kind}`)
     assertCloseVec(point.point, [1, 2, 3])
 
     const line = findGeoObject(document, 'cv-1')
-    if (line?.kind !== 'line') assert.fail(`期望 line，实际 ${line?.kind}`)
-    assertCloseVec(line.end, [1, 0, 0])
+    if (line?.kind !== 'nurbs-curve' || line.primitive?.kind !== 'line') {
+      assert.fail(`期望 nurbs-curve + line 提示，实际 ${line?.kind}`)
+    }
+    assertCloseVec(line.primitive.end, [1, 0, 0])
     assert.equal(line.layerId, 'ly-2')
 
-    const arc = document.objects.find((object) => object.kind === 'arc')
-    if (arc?.kind !== 'arc') assert.fail('没有导入弧')
-    assertCloseVec(arc.start, [0, 0, 0])
-    assertCloseVec(arc.through, [1, 1, 0])
-    assertCloseVec(arc.end, [2, 0, 0])
+    const arc = document.objects.find(
+      (object) => object.kind === 'nurbs-curve' && object.primitive?.kind === 'arc',
+    )
+    if (arc?.kind !== 'nurbs-curve' || arc.primitive?.kind !== 'arc') assert.fail('没有导入弧')
+    const arcStart = evaluateNurbsCurve(arc, 0)
+    const arcEnd = evaluateNurbsCurve(arc, 1)
+    assert.ok(arcStart !== undefined && arcEnd !== undefined)
+    assert.ok(
+      Math.hypot(arcStart[0], arcStart[1], arcStart[2]) < 1e-9,
+      `弧起点应回到原点，实际 ${arcStart.join(',')}`,
+    )
+    assertCloseVec(arcEnd, [2, 0, 0])
 
-    const circle = document.objects.find((object) => object.kind === 'circle')
-    if (circle?.kind !== 'circle') assert.fail('没有导入圆')
-    assert.ok(Math.abs(circle.radius - 1) < 1e-9, `半径 ${circle.radius}`)
+    const circle = document.objects.find(
+      (object) => object.kind === 'nurbs-curve' && object.primitive?.kind === 'circle',
+    )
+    if (circle?.kind !== 'nurbs-curve' || circle.primitive?.kind !== 'circle') assert.fail('没有导入圆')
+    assert.ok(Math.abs(circle.primitive.radius - 1) < 1e-9, `半径 ${circle.primitive.radius}`)
 
     const mesh = document.objects.find((object) => object.kind === 'mesh')
     if (mesh?.kind !== 'mesh') assert.fail('没有导入网格')

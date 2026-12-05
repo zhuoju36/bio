@@ -82,9 +82,13 @@ export {
   circleToNurbs,
   CONIC_CIRCULAR_EPSILON,
   ellipseToNurbs,
+  HALF_PI,
   lineToNurbs,
+  planeBasis,
   polylineToNurbs,
+  positiveSweep,
   splineToNurbs,
+  TWO_PI,
 } from './curve-build.ts'
 export type { GeoNurbsCurveShape } from './curve-build.ts'
 

@@ -16,9 +16,17 @@
 
 import {
   ARCH_DOCUMENT_VERSION,
+  arcToNurbs,
+  circleToNurbs,
+  classifyNurbsCurve,
+  ellipseToNurbs,
   encodeMesh,
+  evaluateNurbsCurve,
   hasGeoErrors,
+  lineToNurbs,
   nextGeoObjectId,
+  polylineToNurbs,
+  splineToNurbs,
   validateArchDocument,
   withCounterBumped,
 } from '@building-in-one/bio-geo'
@@ -28,6 +36,7 @@ import type {
   GeoBlockInstanceDef,
   GeoCounters,
   GeoLayerId,
+  GeoNurbsCurveShape,
   GeoObjectDef,
   GeoObjectId,
   GeoStyle,
@@ -50,13 +59,17 @@ import type {
 } from 'rhino3dm'
 
 import {
+  dotVec,
   hexFromColor,
   normalizeVec,
+  planeBasis,
   samePoint,
+  subtractVec,
   toVec3,
 } from './basis.ts'
 import { readConicNurbs } from './conic.ts'
 import { EmbindDisposer } from './dispose.ts'
+import { readNurbsShape } from './nurbs.ts'
 import { rhino } from './rhino.ts'
 import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError } from './types.ts'
 import type { Import3dmResult } from './types.ts'
@@ -273,6 +286,56 @@ function dedupeConsecutive(points: readonly Vec3[], tolerance: number): Vec3[] {
   return result
 }
 
+/**
+ * 一条曲线几何 → 文档 `nurbs-curve` 对象。
+ *
+ * 曲线统一 Stage 2 起导入**只产出** `nurbs-curve`（初等参数写在派生提示里）；
+ * 旧 kind 的字段不再写入文档（Stage 3 删除旧 kind）。
+ */
+function pushNurbsCurve(
+  context: ImportContext,
+  shape: GeoNurbsCurveShape | undefined,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的曲线参数退化（半径/法向/点数非法），已跳过`)
+    return false
+  }
+  const id = nextObjectId(context, 'nurbs-curve')
+  const base = {
+    ...shape,
+    kind: 'nurbs-curve' as const,
+    id,
+    layerId,
+  }
+  context.objects.push(style === undefined ? base : { ...base, style })
+  return true
+}
+
+/** 直线 → 一次 NURBS。 */
+function pushLine(
+  context: ImportContext,
+  start: Vec3,
+  end: Vec3,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  if (samePoint(start, end, context.tolerance)) {
+    context.warnings.push(`${description} 的直线两端点重合，已跳过`)
+    return false
+  }
+  return pushNurbsCurve(context, lineToNurbs(start, end), layerId, style, description)
+}
+
+/**
+ * 折线 → 一次 NURBS。
+ *
+ * 与旧 polyline 的清洗口径一致：连续重复点合并、首尾重合改成 closed、闭合
+ * 折线至少 3 点（2 点闭合等于原路折返）。2 点开放折线构造器会返回 line 提示。
+ */
 function pushPolyline(
   context: ImportContext,
   coordinates: readonly Vec3[],
@@ -280,7 +343,7 @@ function pushPolyline(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
-): void {
+): boolean {
   const cleaned = dedupeConsecutive(coordinates, context.tolerance)
   let isClosed = closed
   const first = cleaned[0]
@@ -291,200 +354,128 @@ function pushPolyline(
       isClosed = true
     }
   }
-  // 闭合折线至少 3 点：2 点“闭合”等于原路折返，没有面积语义（见 bio-geo 契约）。
   if (isClosed && cleaned.length < 3) isClosed = false
   if (cleaned.length < 2) {
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
-    return
+    return false
   }
-  const id = nextObjectId(context, 'polyline')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed }
-      : { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed, style },
+  return pushNurbsCurve(
+    context,
+    polylineToNurbs(cleaned, isClosed),
+    layerId,
+    style,
+    description,
   )
 }
 
-function pushCircle(
-  context: ImportContext,
-  center: Vec3,
-  normal: Vec3,
-  radius: number,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): void {
-  const unitNormal = normalizeVec(normal)
-  if (unitNormal === undefined) {
-    context.warnings.push('圆的法向为零向量，已跳过该圆')
-    return
-  }
-  if (!(radius > context.tolerance)) {
-    context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
-    return
-  }
-  const id = nextObjectId(context, 'circle')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'circle', id, layerId, center, normal: unitNormal, radius }
-      : { kind: 'circle', id, layerId, center, normal: unitNormal, radius, style },
-  )
-}
-
-function pushArc(
-  context: ImportContext,
-  start: Vec3,
-  through: Vec3,
-  end: Vec3,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): void {
-  if (
-    samePoint(start, through, context.tolerance) ||
-    samePoint(through, end, context.tolerance) ||
-    samePoint(start, end, context.tolerance)
-  ) {
-    context.warnings.push('弧的起点/经过点/终点有重合，已跳过该弧')
-    return
-  }
-  const id = nextObjectId(context, 'arc')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'arc', id, layerId, start, through, end }
-      : { kind: 'arc', id, layerId, start, through, end, style },
-  )
-}
-
-function pushEllipse(
-  context: ImportContext,
-  center: Vec3,
-  normal: Vec3,
-  majorRadius: number,
-  minorRadius: number,
-  rotation: number,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): void {
-  if (!(majorRadius > context.tolerance) || !(minorRadius > context.tolerance)) {
-    context.warnings.push(
-      `椭圆半径（${majorRadius}, ${minorRadius}）不大于文档容差，已跳过该椭圆`,
-    )
-    return
-  }
-  const id = nextObjectId(context, 'ellipse')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'ellipse', id, layerId, center, normal, majorRadius, minorRadius, rotation }
-      : {
-          kind: 'ellipse',
-          id,
-          layerId,
-          center,
-          normal,
-          majorRadius,
-          minorRadius,
-          rotation,
-          style,
-        },
-  )
-}
-
-/** 去掉任意位置重复的坐标（保留首次出现）；验证器不允许样条重复引用点。 */
-function dedupeAll(
-  points: readonly Vec3[],
-  tolerance: number,
-): { points: Vec3[]; removed: number } {
-  const result: Vec3[] = []
-  let removed = 0
-  for (const point of points) {
-    if (result.some((candidate) => samePoint(candidate, point, tolerance))) {
-      removed += 1
-      continue
-    }
-    result.push(point)
-  }
-  return { points: result, removed }
-}
-
-function pushSpline(
-  context: ImportContext,
-  coordinates: readonly Vec3[],
-  closed: boolean,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-  description: string,
-): void {
-  const deduped = dedupeAll(coordinates, context.tolerance)
-  if (deduped.removed > 0) {
-    context.warnings.push(
-      `${description} 有 ${deduped.removed} 个重复控制点，已去重（ArchDocument 的拟合点不允许重复坐标）`,
-    )
-  }
-  const cleaned = dedupeConsecutive(deduped.points, context.tolerance)
-  let isClosed = closed
-  const first = cleaned[0]
-  const last = cleaned[cleaned.length - 1]
-  if (first !== undefined && last !== undefined && cleaned.length >= 2) {
-    if (samePoint(first, last, context.tolerance)) {
-      cleaned.pop()
-      isClosed = true
-    }
-  }
-  if (isClosed && cleaned.length < 3) isClosed = false
-  if (cleaned.length < 2) {
-    context.warnings.push(`${description} 的有效控制点不足 2 个，已跳过`)
-    return
-  }
-  const id = nextObjectId(context, 'spline')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed }
-      : { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed, style },
-  )
-}
-
-function readArcPoints(context: ImportContext, arc: Arc): {
-  start: Vec3
-  through: Vec3
-  end: Vec3
-} | undefined {
-  const start = scaledPoint(context, arc.startPoint)
-  const through = scaledPoint(context, arc.midPoint)
-  const end = scaledPoint(context, arc.endPoint)
-  if (start === undefined || through === undefined || end === undefined) return undefined
-  return { start, through, end }
-}
-
-function pushCircleFromArc(
+/**
+ * rhino3dm 的 `Arc` → 精确圆弧 NURBS。
+ *
+ * 起止角按 `planeBasis(normal)` 重新算（而不是直接用 arc 自己的平面基）：文档
+ * 的 `arc` 提示就是用这套基解释角度的，重算保证导入导出口径一致。生成后校验
+ * 首尾点确实落在弧的起点/终点上，坏弧不静默通过。
+ */
+function pushRhinoArc(
   context: ImportContext,
   arc: Arc,
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
+  description: string,
 ): boolean {
   const center = scaledPoint(context, arc.center)
-  // rhino3dm 8.35 的 `Plane` 类型声明是空类（运行时是 {origin,xAxis,yAxis,zAxis}）。
-  // 这里的断言只用于取 zAxis，随后 `toVec3` 会校验它确实是三个有限数。
   const plane = arc.plane as unknown as { zAxis?: number[] }
-  const normal = toVec3(plane.zAxis)
-  if (center === undefined || normal === undefined) return false
-  pushCircle(context, center, normal, arc.radius * context.metersPerUnit, layerId, style)
-  return true
-}
-
-function pushArcFromArc(
-  context: ImportContext,
-  arc: Arc,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-  description: string,
-): boolean {
-  const points = readArcPoints(context, arc)
-  if (points === undefined) {
+  const rawNormal = toVec3(plane.zAxis)
+  const start = scaledPoint(context, arc.startPoint)
+  const end = scaledPoint(context, arc.endPoint)
+  if (center === undefined || rawNormal === undefined || start === undefined || end === undefined) {
     context.warnings.push(`${description} 的弧参数不是有限数，已跳过`)
     return false
   }
-  // v3 曲线自带坐标：through 直接用弧的参数中点，不再去复用文件里的点对象。
-  pushArc(context, points.start, points.through, points.end, layerId, style)
-  return true
+  const normal = normalizeVec(rawNormal)
+  if (normal === undefined) {
+    context.warnings.push(`${description} 的弧法向为零向量，已跳过`)
+    return false
+  }
+  const radius = arc.radius * context.metersPerUnit
+  if (!(radius > context.tolerance)) {
+    context.warnings.push(`${description} 的弧半径 ${radius} 不大于文档容差，已跳过`)
+    return false
+  }
+  const basis = planeBasis(normal)
+  const startVector = subtractVec(start, center)
+  const endVector = subtractVec(end, center)
+  const startAngle = Math.atan2(dotVec(startVector, basis.v), dotVec(startVector, basis.u))
+  const endAngle = Math.atan2(dotVec(endVector, basis.v), dotVec(endVector, basis.u))
+  const shape = arcToNurbs(center, normal, radius, startAngle, endAngle)
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的弧起止角无法构造曲线，已跳过`)
+    return false
+  }
+  const shapeStart = evaluateNurbsCurve(shape, 0)
+  const shapeEnd = evaluateNurbsCurve(shape, 1)
+  const slack = context.tolerance * 10
+  if (
+    shapeStart === undefined ||
+    shapeEnd === undefined ||
+    !samePoint(shapeStart, start, slack) ||
+    !samePoint(shapeEnd, end, slack)
+  ) {
+    context.warnings.push(`${description} 的弧首尾点与参数不一致，已跳过`)
+    return false
+  }
+  return pushNurbsCurve(context, shape, layerId, style, description)
+}
+
+/**
+ * 采样兜底：结构上无法在文档口径精确表示的 NURBS（例如 OpenNURBS 的某些
+ * 周期节点窗口）按 256 点采样重构为向心 Catmull-Rom 样条。
+ *
+ * 会附加明确警告——这是近似，不是原曲线；但比整条曲线被丢掉可接受。
+ */
+function pushApproximateNurbs(
+  context: ImportContext,
+  curve: NurbsCurve,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  const domain = Array.isArray(curve.domain) ? curve.domain : undefined
+  const from = domain?.[0]
+  const to = domain?.[1]
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from === undefined || to === undefined) {
+    context.warnings.push(`${description} 的 NURBS 参数域无法读取，已跳过`)
+    return false
+  }
+  if (!(to > from)) {
+    context.warnings.push(`${description} 的 NURBS 参数域为空，已跳过`)
+    return false
+  }
+  const closed = curve.isClosed === true
+  const samples = 256
+  const points: Vec3[] = []
+  const count = closed ? samples : samples + 1
+  for (let index = 0; index < count; index += 1) {
+    const parameter = from + ((to - from) * index) / samples
+    const point = scaledPoint(context, curve.pointAt(parameter))
+    if (point === undefined) {
+      context.warnings.push(`${description} 的 NURBS 求值不是有限数，已跳过`)
+      return false
+    }
+    points.push(point)
+  }
+  const shape = splineToNurbs(points, closed)
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的 NURBS 采样重构失败，已跳过`)
+    return false
+  }
+  const pushed = pushNurbsCurve(context, shape, layerId, style, description)
+  if (pushed) {
+    context.warnings.push(
+      `${description}：NURBS 节点窗口/重复极点无法在文档口径精确表示，` +
+        `已按 ${samples} 点采样重构为样条（近似，曲线形状与原 NURBS 有差异）`,
+    )
+  }
+  return pushed
 }
 
 /** 读取 `try*` 系列返回的 Circle/Arc/Polyline。
@@ -513,6 +504,15 @@ function asPolyline(value: object | null): Polyline | undefined {
     : undefined
 }
 
+/**
+ * NURBS 曲线导入：六种初等曲线都还原成 Stage 1 构造器的**规范形式**
+ * （line/polyline 一次、circle/ellipse 周期 8 极点、arc ≤90° 等分、spline 三次），
+ * 其余自由 NURBS 原样保存以便精确读写。
+ *
+ * 识别顺序与旧实现同口径：先认 9 极点有理二次圆/椭圆（OpenNURBS 的标准
+ * `GetNurbForm` 写法），再 `tryGetCircle` / `tryGetArc` / `tryGetPolyline`，
+ * 最后才当自由 NURBS。前三条都是**精确**还原，不是拟合。
+ */
 function importNurbsCurve(
   context: ImportContext,
   curve: NurbsCurve,
@@ -525,21 +525,16 @@ function importNurbsCurve(
   //    对椭圆也会给一个“近似圆”，所以必须在 tryGetCircle 之前）。
   const conic = readConicNurbs(curve, disposer)
   if (conic !== undefined) {
-    if (conic.isCircle) {
-      pushCircle(context, conic.center, conic.normal, conic.majorRadius, layerId, style)
-    } else {
-      pushEllipse(
-        context,
-        conic.center,
-        conic.normal,
-        conic.majorRadius,
-        conic.minorRadius,
-        conic.rotation,
-        layerId,
-        style,
-      )
-    }
-    return
+    const shape = conic.isCircle
+      ? circleToNurbs(conic.center, conic.normal, conic.majorRadius)
+      : ellipseToNurbs(
+          conic.center,
+          conic.normal,
+          conic.majorRadius,
+          conic.minorRadius,
+          conic.rotation,
+        )
+    if (pushNurbsCurve(context, shape, layerId, style, description)) return
   }
 
   // 2) 精确圆/弧（外部 Rhino 曲线常见）。
@@ -549,14 +544,14 @@ function importNurbsCurve(
     const normal = toVec3(circle.normal)
     const radius = circle.radius * context.metersPerUnit
     if (center !== undefined && normal !== undefined) {
-      pushCircle(context, center, normal, radius, layerId, style)
-      return
+      const shape = circleToNurbs(center, normal, radius)
+      if (pushNurbsCurve(context, shape, layerId, style, description)) return
     }
   }
 
   const arc = asArc(disposer.track(curve.tryGetArc()))
   if (arc !== undefined && arc.isValid) {
-    if (pushArcFromArc(context, arc, layerId, style, description)) return
+    if (pushRhinoArc(context, arc, layerId, style, description)) return
   }
 
   // 3) 能精确表示为折线的 NURBS（degree 1）按折线导入，几何不近似。
@@ -575,22 +570,17 @@ function importNurbsCurve(
     return
   }
 
-  // 4) 其余 NURBS：控制点当 fitPoints 保存。这不是原曲线（经过控制点的样条
-  //    与原 NURBS 形状不同），必须告警。
-  const points = disposer.track(curve.points())
-  const coordinates: Vec3[] = []
-  for (let index = 0; index < points.count; index += 1) {
-    const point = scaledPoint(context, points.get(index))
-    if (point === undefined) {
-      context.warnings.push(`${description} 的控制点不是有限数，已跳过`)
-      return
-    }
-    coordinates.push(point)
+  // 4) 自由 NURBS：极点/权/节点原样保存；能分类出初等曲线就附派生提示。
+  const shape = readNurbsShape(curve, context.metersPerUnit, context.tolerance, disposer)
+  if (shape !== undefined) {
+    const primitive = classifyNurbsCurve(shape, context.tolerance)
+    const withPrimitive =
+      primitive === undefined ? shape : { ...shape, primitive: primitive }
+    if (pushNurbsCurve(context, withPrimitive, layerId, style, description)) return
   }
-  pushSpline(context, coordinates, curve.isClosed === true, layerId, style, description)
-  context.warnings.push(
-    `${description}：NurbsCurve 以控制点近似导入为样条（fitPoints 保存控制点，曲线形状不是原 NURBS）`,
-  )
+
+  // 5) 确实无法精确表示：采样兜底 + 明确告警（不静默丢对象）。
+  pushApproximateNurbs(context, curve, layerId, style, description)
 }
 
 function readMeshNormals(
@@ -725,16 +715,7 @@ function importGeometry(
       context.warnings.push(`${description} 的直线端点不是有限数，已跳过`)
       return
     }
-    if (samePoint(start, end, context.tolerance)) {
-      context.warnings.push(`${description} 的直线两端点重合，已跳过`)
-      return
-    }
-    const id = nextObjectId(context, 'line')
-    context.objects.push(
-      style === undefined
-        ? { kind: 'line', id, layerId, start, end }
-        : { kind: 'line', id, layerId, start, end, style },
-    )
+    pushLine(context, start, end, layerId, style, description)
     return
   }
   if (geometry instanceof rhino.PolylineCurve) {
@@ -757,11 +738,18 @@ function importGeometry(
       return
     }
     if (geometry.isCompleteCircle === true) {
-      if (pushCircleFromArc(context, arc, layerId, style)) return
-      context.warnings.push(`${description} 是整圆但中心/法向无法读取，已跳过`)
+      const center = scaledPoint(context, arc.center)
+      const plane = arc.plane as unknown as { zAxis?: number[] }
+      const normal = toVec3(plane.zAxis)
+      const radius = arc.radius * context.metersPerUnit
+      if (center === undefined || normal === undefined) {
+        context.warnings.push(`${description} 是整圆但中心/法向无法读取，已跳过`)
+        return
+      }
+      pushNurbsCurve(context, circleToNurbs(center, normal, radius), layerId, style, description)
       return
     }
-    pushArcFromArc(context, arc, layerId, style, description)
+    pushRhinoArc(context, arc, layerId, style, description)
     return
   }
   if (geometry instanceof rhino.NurbsCurve) {

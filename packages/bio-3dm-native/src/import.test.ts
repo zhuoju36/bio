@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { decodeMeshDef, findGeoObject } from '@building-in-one/bio-geo'
+import { decodeMeshDef, evaluateNurbsCurve, findGeoObject } from '@building-in-one/bio-geo'
 import type { ArchDocument } from '@building-in-one/bio-geo'
 
 import { readNdjsonRecords } from './ndjson.ts'
@@ -146,43 +146,61 @@ test('映射：point/line/polyline/arc/spline/circle/mesh + 单位换算 + 样�
   assert.equal(point.style?.color, '#00FF00')
   assert.equal(point.layerId, 'ly-1')
 
+  // 曲线统一 Stage 2 起 sidecar 路径也只产出 nurbs-curve（初等参数在提示里）。
   const line = findGeoObject(document, 'cv-1')
-  if (line?.kind !== 'line') assert.fail(`期望 line，实际 ${line?.kind}`)
-  assert.deepEqual(line.start, [0, 0, 0])
-  assert.deepEqual(line.end, [1, 0, 0])
+  if (line?.kind !== 'nurbs-curve' || line.primitive?.kind !== 'line') {
+    assert.fail(`期望 nurbs-curve + line 提示，实际 ${line?.kind}`)
+  }
+  assert.deepEqual(line.primitive.start, [0, 0, 0])
+  assert.deepEqual(line.primitive.end, [1, 0, 0])
   assert.equal(line.style?.visible, false)
   assert.equal(line.layerId, 'ly-2')
 
   const polyline = findGeoObject(document, 'cv-2')
-  if (polyline?.kind !== 'polyline') assert.fail(`期望 polyline，实际 ${polyline?.kind}`)
-  assert.deepEqual(polyline.points, [
+  if (polyline?.kind !== 'nurbs-curve' || polyline.primitive?.kind !== 'polyline') {
+    assert.fail(`期望 nurbs-curve + polyline 提示，实际 ${polyline?.kind}`)
+  }
+  assert.deepEqual(polyline.primitive.vertices, [
     [0, 0, 0],
     [1, 0, 0],
     [1, 1, 0],
   ])
-  assert.equal(polyline.closed, false)
+  assert.equal(polyline.primitive.closed, false)
   assert.equal(polyline.style?.locked, true)
 
   const arc = findGeoObject(document, 'cv-3')
-  if (arc?.kind !== 'arc') assert.fail(`期望 arc，实际 ${arc?.kind}`)
-  assert.deepEqual(arc.start, [0, 0, 0])
-  assert.deepEqual(arc.through, [1, 1, 0])
-  assert.deepEqual(arc.end, [2, 0, 0])
+  if (arc?.kind !== 'nurbs-curve' || arc.primitive?.kind !== 'arc') {
+    assert.fail(`期望 nurbs-curve + arc 提示，实际 ${arc?.kind}`)
+  }
+  // 起(0,0)、经(1,1)、止(2,0) 的单位圆弧：圆心 (1,0,0)、半径 1。
+  assert.deepEqual(arc.primitive.center, [1, 0, 0])
+  assert.equal(arc.primitive.radius, 1)
+  // 三点弧反解后曲线首尾必须落在 NDJSON 的 start/end 上。
+  const arcStart = evaluateNurbsCurve(arc, 0)
+  const arcEnd = evaluateNurbsCurve(arc, 1)
+  assert.ok(arcStart !== undefined && arcEnd !== undefined)
+  assert.deepEqual(arcStart.map((value) => Math.round(value * 1e9) / 1e9), [0, 0, 0])
+  assert.deepEqual(arcEnd.map((value) => Math.round(value * 1e9) / 1e9), [2, 0, 0])
 
   const spline = findGeoObject(document, 'cv-4')
-  if (spline?.kind !== 'spline') assert.fail(`期望 spline，实际 ${spline?.kind}`)
-  assert.deepEqual(spline.fitPoints, [
+  if (spline?.kind !== 'nurbs-curve' || spline.primitive?.kind !== 'spline') {
+    assert.fail(`期望 nurbs-curve + spline 提示，实际 ${spline?.kind}`)
+  }
+  // sidecar 的 spline 点按约定当拟合点重建向心 Catmull-Rom。
+  assert.deepEqual(spline.primitive.fitPoints, [
     [0, 0, 0],
     [0, 1, 0],
     [1, 1, 0],
   ])
-  assert.equal(spline.closed, false)
+  assert.equal(spline.primitive.closed, false)
 
   const circle = findGeoObject(document, 'cv-5')
-  if (circle?.kind !== 'circle') assert.fail(`期望 circle，实际 ${circle?.kind}`)
-  assert.deepEqual(circle.center, [0, 0, 0])
-  assert.deepEqual(circle.normal, [0, 0, 1])
-  assert.equal(circle.radius, 1)
+  if (circle?.kind !== 'nurbs-curve' || circle.primitive?.kind !== 'circle') {
+    assert.fail(`期望 nurbs-curve + circle 提示，实际 ${circle?.kind}`)
+  }
+  assert.deepEqual(circle.primitive.center, [0, 0, 0])
+  assert.deepEqual(circle.primitive.normal, [0, 0, 1])
+  assert.equal(circle.primitive.radius, 1)
   assert.equal(circle.layerId, 'ly-2')
 
   const mesh = findGeoObject(document, 'ms-1')

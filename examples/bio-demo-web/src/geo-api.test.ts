@@ -3271,12 +3271,17 @@ test('3dm HTTP：导入替换文档并清历史；导出往返层数/对象数�
   assert.equal(history.depth, 0, '导入不是可撤销的编辑')
   assert.equal(history.canUndo, false)
   assert.equal(history.canRedo, false)
+  // 曲线统一 Stage 2：导入只产出 nurbs-curve；圆/椭圆能分类出初等提示，
+  // 以控制点写出的样条是自由 NURBS（没有提示）。不再有“样条按控制点近似”告警。
+  const curves = document.objects.filter((object) => object.kind === 'nurbs-curve')
+  assert.equal(curves.length, 3)
+  const primitives = curves.map((object) =>
+    object.kind === 'nurbs-curve' ? object.primitive?.kind ?? 'nurbs' : '',
+  )
+  assert.deepEqual(primitives.sort(), ['circle', 'ellipse', 'nurbs'])
   const warnings = imported.body['warnings']
   assert.ok(Array.isArray(warnings), '导入响应必须带 warnings 数组')
-  assert.ok(
-    warnings.some((warning) => typeof warning === 'string' && warning.includes('样条')),
-    `样条按控制点近似导入应产生 warning：${JSON.stringify(warnings)}`,
-  )
+  assert.equal(warnings.length, 0, `3dm 往返不应产生告警：${JSON.stringify(warnings)}`)
 
   // 导出当前文档：文件名固定 model.3dm，字节能被 bio-3dm 读回。
   const exported = service.export3dm()
@@ -3284,10 +3289,7 @@ test('3dm HTTP：导入替换文档并清历史；导出往返层数/对象数�
   assert.equal(exported.body['filename'], 'model.3dm')
   const exportedWarnings = exported.body['warnings']
   assert.ok(Array.isArray(exportedWarnings), '导出响应必须带 warnings 数组')
-  assert.ok(
-    exportedWarnings.some((warning) => typeof warning === 'string' && warning.includes('样条')),
-    `样条按控制点写入 3dm 应产生 warning：${JSON.stringify(exportedWarnings)}`,
-  )
+  assert.equal(exportedWarnings.length, 0)
   const base64 = exported.body['bytesBase64']
   assert.ok(typeof base64 === 'string' && base64.length > 0, '导出响应必须带非空字节')
   const roundtrip = import3dm(new Uint8Array(Buffer.from(base64, 'base64')))

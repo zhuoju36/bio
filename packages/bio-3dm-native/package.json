@@ -36,5 +36,8 @@
   },
   "dependencies": {
     "@building-in-one/bio-geo": "workspace:*"
+  },
+  "devDependencies": {
+    "@building-in-one/bio-3dm": "workspace:*"
   }
 }
