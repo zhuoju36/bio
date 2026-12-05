@@ -51,6 +51,7 @@ function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
     frameSections: [rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],
@@ -415,6 +416,7 @@ test('批量删除：混合框架 + 面构件一批删除，一次命令、撤�
     ],
     surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-1', 0.2)],
     solidSections: [],
+    cableSections: [],
   })
   const store = createStore(document)
   assert.ok(store.derived, '夹具必须可派生（否则测不出"混合构件"的真实路径）')

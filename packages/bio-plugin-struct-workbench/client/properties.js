@@ -411,6 +411,7 @@ function sectionFamilyLabel(family) {
   if (family === 'frame') return t('workbench.entity-section-family.frame')
   if (family === 'surface') return t('workbench.entity-section-family.surface')
   if (family === 'solid') return t('workbench.entity-section-family.solid')
+  if (family === 'cable') return t('workbench.entity-section-family.cable')
   return String(family ?? t('workbench.unknown'))
 }
 
@@ -2594,6 +2595,20 @@ function buildPropertiesCore(view) {
     // 体块：单元类型由顶点数决定（4 → tet4、8 → hex8），把"这会派生成什么"
     // 与顶点数放在属性最前面。顶点坐标只读、按文档顺序给全（落在"更多属性"
     // 折叠区，8 个顶点不会把高频项挤出 240px 的分区体）。
+    // 索（P4-A）：单元类型恒为 cable，只能非线性静力求解；面积 / 预应变是
+    // 用户最关心的两个输入。索没有 I / J，属性里不出现"A/Iy/Iz/J"那几行。
+    if (member?.kind === 'cable') {
+      rows.push(row(t('workbench.properties.cable.element'), 'cable'))
+      rows.push(row(t('workbench.properties.cable.analysis'), t('workbench.properties.cable.analysis-value')))
+      rows.push(
+        row(
+          t('workbench.properties.cable.prestrain'),
+          typeof member.prestrain === 'number' && Number.isFinite(member.prestrain)
+            ? String(member.prestrain)
+            : '0',
+        ),
+      )
+    }
     if (isSolid) {
       const vertexCount = solidVertexCount(member)
       const elementType = solidElementTypeForView(member, view)
@@ -2658,12 +2673,28 @@ function buildPropertiesCore(view) {
         ),
       )
       rows.push(row(t('workbench.properties.section-family'), sectionFamilyLabel(section.family)))
-      if (section.family !== 'solid') {
+      if (section.family !== 'solid' && section.family !== 'cable') {
         rows.push(row(t('workbench.dimensions'), sectionDimensions(section, document?.materials)))
         const parts = asArray(section.parts).map((part) => partLabel(part))
         if (parts.length > 0) {
           rows.push(row(t('workbench.properties.section-parts'), parts.join('；')))
         }
+      }
+      if (section.family === 'cable') {
+        // 索截面只有面积 A（无 I / J）；面积存 m²，界面按 mm² 显示。
+        const area =
+          typeof section.area === 'number' && Number.isFinite(section.area)
+            ? `${formatNumber(section.area * 1e6)} mm²`
+            : '—'
+        rows.push(row(t('workbench.properties.cable.area'), area))
+        rows.push(
+          row(
+            t('workbench.properties.cable.axial-stiffness'),
+            typeof section.area === 'number' && Number.isFinite(section.area)
+              ? `EA=${formatDerivedValue(section.area * (Number(document?.materials?.find((m) => m.id === section.materialId)?.elastic?.E ?? 0) * 1000))} N`
+              : '—',
+          ),
+        )
       }
       if (section.kind === 'composite') {
         const reference = referenceMaterialName(section, document?.materials)

@@ -63,6 +63,7 @@ function cantilever(): StructModel {
     frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, nu: 0.3 })],
     members: [
       {
@@ -1756,6 +1757,7 @@ function twoSpanSettlementDocument(delta: number): StructModel {
     frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, nu: 0.3 })],
     members: [
       {
@@ -2133,6 +2135,7 @@ function orientationCantilever(memberPatch: Record<string, unknown> = {}): Struc
     frameSections: [rectFrameSection('sec-2', '梁 400×200', 'mat-3', 0.4, 0.2)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'Q355', kind: 'steel', E: 2.0e11, nu: 0.3 })],
     members: [
       {
@@ -2313,6 +2316,7 @@ function plasticColumnDocument(
     frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', PLASTIC_SIDE, PLASTIC_SIDE)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-3', name: 'Q235', kind: 'steel', E: PLASTIC_E, nu: PLASTIC_NU })],
     members: [
       {
@@ -2789,6 +2793,7 @@ function thermalDocument(): StructModel {
     frameSections: [rectFrameSection('sec-1', '杆 200×200', 'mat-2', 0.2, 0.2)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [
       materialOf({
         id: 'mat-2',
@@ -3367,6 +3372,7 @@ function thermalCfstDocumentV8(options: {
     frameSections: [section],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [concrete, steel],
     groups: [],
     patterns: [
@@ -3683,6 +3689,7 @@ function thermalShellDocumentV8(): ProjectDocumentV8 {
     frameSections: [],
     surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)],
     solidSections: [],
+    cableSections: [],
     materials: [
       materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 30e9, nu: 0.2, alphaT: 1e-5 }),
     ],
@@ -3831,6 +3838,7 @@ function strainDocument(): StructModel {
     frameSections: [rectFrameSection('sec-1', '杆 200×400', 'mat-2', 0.2, 0.4)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-2', name: '钢', kind: 'steel', E: STRAIN_E, nu: 0.3 })],
     members: [
       { id: 1, kind: 'frame', sectionId: 'sec-1', points: [[0, 0, 0], [STRAIN_L, 0, 0]] },
@@ -5368,6 +5376,7 @@ function releasedBeamDocument(): StructModel {
     frameSections: [rectFrameSection('sec-1', '梁 300×600', 'mat-2', 0.3, 0.6)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-2', name: 'C30', kind: 'concrete', E: 3.0e10, nu: 0.3, density: 2500 })],
     members: [
       {

@@ -59,6 +59,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [MATERIAL],
     // 旧文档：resolved 组没有 membership、成员没有 groupIds。
     groups: [{ id: 4, kind: 'zone', name: '特化分组', attributes: {} }],

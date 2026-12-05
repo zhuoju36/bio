@@ -262,7 +262,7 @@ function materialsById(materials) {
 /** 截面引用的材料 id（去重、按 parts 顺序）；体块截面取 `materialId`。 */
 export function sectionMaterialIds(section) {
   if (section === null || typeof section !== 'object') return []
-  if (section.family === 'solid') {
+  if (section.family === 'solid' || section.family === 'cable') {
     return typeof section.materialId === 'string' && section.materialId !== ''
       ? [section.materialId]
       : []
@@ -284,7 +284,7 @@ export function sectionMaterialIds(section) {
 export function sectionMaterialName(section, materials) {
   if (section === null || typeof section !== 'object') return ''
   const byId = materialsById(materials)
-  if (section.family === 'solid') {
+  if (section.family === 'solid' || section.family === 'cable') {
     return String(byId.get(String(section.materialId))?.name ?? '')
   }
   const referenceId =
@@ -309,6 +309,7 @@ export function sectionFamilyOfMemberKind(kind) {
   if (kind === 'frame') return 'frame'
   if (kind === 'surface') return 'surface'
   if (kind === 'solid') return 'solid'
+  if (kind === 'cable') return 'cable'
   return undefined
 }
 
@@ -329,12 +330,19 @@ export function findMemberSection(document, member) {
         ? document.surfaceSections
         : family === 'solid'
           ? document.solidSections
-          : undefined
+          : family === 'cable'
+            ? document.cableSections
+            : undefined
   const scoped = (Array.isArray(collection) ? collection : []).find(
     (section) => String(section?.id) === sectionId,
   )
   if (scoped !== undefined) return scoped
-  for (const list of [document.frameSections, document.surfaceSections, document.solidSections]) {
+  for (const list of [
+    document.frameSections,
+    document.surfaceSections,
+    document.solidSections,
+    document.cableSections,
+  ]) {
     const found = (Array.isArray(list) ? list : []).find(
       (section) => String(section?.id) === sectionId,
     )
@@ -346,7 +354,12 @@ export function findMemberSection(document, member) {
 /** 按 id 在三族截面里查（选中一条截面行时用；共享 id 空间）。 */
 export function findSectionById(document, id) {
   const wanted = String(id)
-  for (const list of [document?.frameSections, document?.surfaceSections, document?.solidSections]) {
+  for (const list of [
+    document?.frameSections,
+    document?.surfaceSections,
+    document?.solidSections,
+    document?.cableSections,
+  ]) {
     const found = (Array.isArray(list) ? list : []).find(
       (section) => String(section?.id) === wanted,
     )
@@ -375,7 +388,9 @@ export function memberReferenceMaterial(document, member) {
   const section = findMemberSection(document, member)
   if (section === undefined) return undefined
   const byId = materialsById(document?.materials)
-  if (section.family === 'solid') return byId.get(String(section.materialId))
+  if (section.family === 'solid' || section.family === 'cable') {
+    return byId.get(String(section.materialId))
+  }
   const referenceId =
     (section.family === 'frame' ? section.composite?.referenceMaterialId : undefined) ??
     section.parts?.[0]?.materialId
@@ -463,14 +478,17 @@ export function sectionSummary(section, materials) {
   if (section === null || typeof section !== 'object') return undefined
   const byId = materialsById(materials)
   const materialIds = sectionMaterialIds(section)
-  if (section.family === 'solid') {
+  if (section.family === 'solid' || section.family === 'cable') {
     return {
       id: String(section.id ?? ''),
       name: String(section.name ?? ''),
-      family: 'solid',
+      family: section.family,
       kind: 'uniform',
       parts: [],
       materialIds,
+      ...(section.family === 'cable' && typeof section.area === 'number'
+        ? { area: section.area }
+        : {}),
     }
   }
   const parts = (Array.isArray(section.parts) ? section.parts : []).map((part) => {
@@ -555,6 +573,14 @@ export function sectionLabelOf(section, materials) {
   if (section.family === 'solid') {
     const name = materialName(section.materialId)
     return name === '' ? '体块' : `体块 · ${name}`
+  }
+  if (section.family === 'cable') {
+    const name = materialName(section.materialId)
+    const area =
+      typeof section.area === 'number' && Number.isFinite(section.area)
+        ? `${formatNumber(section.area * 1e6)} mm²`
+        : '—'
+    return name === '' ? `索 A=${area}` : `索 A=${area} · ${name}`
   }
   if (section.family === 'surface') {
     const thickness =

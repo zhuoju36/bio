@@ -63,6 +63,7 @@ function portalV7(): ProjectDocumentV8 {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     patterns: [],

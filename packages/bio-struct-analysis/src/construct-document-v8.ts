@@ -49,6 +49,7 @@ import type {
   Point3,
   ProjectDocument,
   ProjectDocumentV8,
+  CableSection,
   Support,
   SurfaceCorners,
 } from './document.ts'
@@ -75,8 +76,19 @@ export type CoordinateMemberV8 = Omit<DocumentMemberV8, 'joints'> & {
 export interface DocumentV8CoordinateSource
   extends Omit<
     ProjectDocumentV8,
-    'formatVersion' | 'joints' | 'nextJointId' | 'members' | 'groups' | 'patterns' | 'rigidLinks'
+    | 'formatVersion'
+    | 'joints'
+    | 'nextJointId'
+    | 'members'
+    | 'groups'
+    | 'patterns'
+    | 'rigidLinks'
+    // 索截面是 P4-A 新增的可选输入：坐标构造夹具通常只关心正在用的族，
+    // 缺省补空数组（与 solidSections 的"构造路径补默认值"同一取舍）。
+    | 'cableSections'
   > {
+  /** 索截面定义；省略 = 空（构造结果总会写 `cableSections: []`）。 */
+  readonly cableSections?: readonly CableSection[]
   readonly formatVersion?: typeof FORMAT_VERSION_V8 | typeof FORMAT_VERSION
   readonly members: readonly CoordinateMemberV8[]
   /** v6 形状的支座（构造时折叠进 `joints[].support` / `csys`）。 */
@@ -868,10 +880,11 @@ export function documentV8FromCoordinates(
   })
 
   const documentV8 = {
-    // 三族截面字段齐全才是一份 v8 文档（ADR-0059）：坐标构造输入常只关心
+    // 截面字段齐全才是一份 v8 文档（ADR-0059 / P4-A）：坐标构造输入常只关心
     // 正在使用的族，缺省补空数组；**文件打开路径不补默认值**（校验器仍报
     // `document-malformed`），只有"新建 / 夹具"这条构造路径这么做。
     ...(restDocument['solidSections'] === undefined ? { solidSections: [] } : {}),
+    ...(restDocument['cableSections'] === undefined ? { cableSections: [] } : {}),
     ...restDocument,
     formatVersion: FORMAT_VERSION_V8,
     nextId,

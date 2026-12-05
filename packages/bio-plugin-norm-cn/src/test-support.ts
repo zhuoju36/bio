@@ -383,6 +383,7 @@ export function v8Fixture(source: LegacyFixtureSource): ProjectDocumentV8 {
     frameSections,
     surfaceSections,
     solidSections: [],
+    cableSections: [],
     materials,
   } as unknown as DocumentV8CoordinateSource
   return documentV8FromCoordinates(coordinateSource).document

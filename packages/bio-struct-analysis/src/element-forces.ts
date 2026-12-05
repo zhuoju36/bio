@@ -422,3 +422,104 @@ function assertSameLayout(
     }
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * 索（cable）轴力（P4-A）
+ *
+ * 索没有局部 12 元组（不传弯矩 / 剪力 / 扭矩），所以不能走
+ * {@link envelopeElementForces} 的"局部 frame3d 分量包络"。它只需要一个
+ * 标量：轴力 `N`（拉为正，松弛为 0）。
+ *
+ * 口径来自内核 `Cable::local_end_forces` 的**默认实现**：返回全局节点分量
+ * （2D 4 元组 / 3D 6 元组）。j 端平动分量 = `N·n`（`n` 为 i→j 单位向量），
+ * 所以 `N = ‖j 端平动分量‖`（张紧时为正；松弛时全零）。用范数而不是某个
+ * 分量，是因为索的方向任意——投影到某个分量会在接近垂直时丢精度。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 一根索的轴力结果（拉为正；松弛时精确为 0）。 */
+export interface CableAxialForce {
+  /** 单元 id（与 {@link CaseResult.globalEndForces} 的切段对应）。 */
+  readonly elementId: number
+  /** 轴力 `N`（N，拉为正）。 */
+  readonly force: number
+  /** 受力状态：`taut` = 张紧（N > 0），`slack` = 松弛（N = 0）。 */
+  readonly state: 'taut' | 'slack'
+}
+
+/** 一根**没有**轴力结果的原因。 */
+export interface CableAxialForceSkip {
+  readonly elementId: number
+  readonly reason: string
+}
+
+/** {@link cableAxialForceReport} 的结果。 */
+export interface CableAxialForceReport {
+  readonly forces: readonly CableAxialForce[]
+  readonly skipped: readonly CableAxialForceSkip[]
+}
+
+/**
+ * 从结果里取出**索轴力**。
+ *
+ * 输入是求解结果 `CaseResult`：优先读 `globalEndForces`（非线性参考工况的
+ * 索就在这张表里），再读 `localEndForces`（若某个求解器把索放在线性表）。
+ * 同一单元以 `globalEndForces` 为准。非 cable 单元不出现；cable 段形状不对
+ * （长度不是 4 / 6）时**跳过并给出原因**，不补 0（"没算"不能冒充"零轴力"）。
+ *
+ * 本函数只做搬运 + 范数，不判断松弛的物理合理性（那由求解器按本构决定）。
+ */
+export function cableAxialForceReport(
+  caseResult: CaseResult | null | undefined,
+): CableAxialForceReport {
+  const forces: CableAxialForce[] = []
+  const skipped: CableAxialForceSkip[] = []
+  const seen = new Set<number>()
+  const tables = [caseResult?.globalEndForces, caseResult?.localEndForces]
+  for (const table of tables) {
+    if (table === undefined) continue
+    const count = table.elementIds.length
+    for (let i = 0; i < count; i++) {
+      const elementId = table.elementIds[i]!
+      if (seen.has(elementId)) continue
+      if (table.types[i] !== 'cable') continue
+      const start = table.offsets[i]!
+      const end = table.offsets[i + 1]!
+      const length = end - start
+      // 2D 索 = 2 结点 × 2 平动；3D = 2 结点 × 3 平动。
+      const translation = length === 4 ? 2 : length === 6 ? 3 : undefined
+      if (translation === undefined) {
+        skipped.push({
+          elementId,
+          reason:
+            `索单元的端力元组长度是 ${length}（应为 4 = 2D 或 6 = 3D 全局节点分量）；` +
+            '无法按"j 端平动分量范数"取轴力，不补 0。',
+        })
+        seen.add(elementId)
+        continue
+      }
+      const values = table.values
+      let sum = 0
+      let finite = true
+      for (let k = 0; k < translation; k++) {
+        const component = values[start + translation + k]!
+        if (!Number.isFinite(component)) {
+          finite = false
+          break
+        }
+        sum += component * component
+      }
+      if (!finite) {
+        skipped.push({
+          elementId,
+          reason: '索单元的 j 端平动分量含非有限值（NaN / Infinity），无法取轴力。',
+        })
+        seen.add(elementId)
+        continue
+      }
+      const force = Math.sqrt(sum)
+      forces.push({ elementId, force, state: force > 0 ? 'taut' : 'slack' })
+      seen.add(elementId)
+    }
+  }
+  return { forces, skipped }
+}

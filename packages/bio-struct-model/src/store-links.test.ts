@@ -64,6 +64,7 @@ function baseDocumentV6(links?: readonly DocumentLink[]): TestDocument {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -456,6 +457,7 @@ test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     links: [{ ...newLink(), id: 20 }],
   })

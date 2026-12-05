@@ -35,6 +35,8 @@ import {
   openFrameTaperAssignDialog,
   openLinkStiffnessAssignDialog,
   openSolidSectionAssignDialog,
+  openCableSectionAssignDialog,
+  openCablePrestrainAssignDialog,
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
@@ -206,6 +208,10 @@ export function assignDisabledReason(store, kind) {
     if (selection.membersOfKinds(['solid']).length === 0) {
       return t('workbench.assign.disabled.solid')
     }
+  } else if (kind === 'cable') {
+    if (selection.membersOfKinds(['cable']).length === 0) {
+      return t('workbench.assign.disabled.cable')
+    }
   } else if (kind === 'node') {
     // 支座 / 局部系是结点属性：选中结点即可指定，不再要求"结点已有支座"。
     if (selection.nodeIds.length === 0) return t('workbench.assign.disabled.node')
@@ -268,6 +274,10 @@ export function createAssignCommands({ api, source, store }) {
     }
     if (kind === 'solid') {
       open({ ...options, members: selection.membersOfKinds(['solid']) })
+      return
+    }
+    if (kind === 'cable') {
+      open({ ...options, members: selection.membersOfKinds(['cable']) })
       return
     }
     if (kind === 'node') {
@@ -361,6 +371,27 @@ export function createAssignCommands({ api, source, store }) {
     icon: ASSIGN_ICONS.frameSection,
     kind: 'frame',
     open: (options) => openFrameSectionAssignDialog(api, options),
+  })
+  add({
+    // P4-A 索：与框架同在「框架与索」页签，「指定」组。
+    id: 'struct.assign.cable-section',
+    titleKey: 'workbench.assign.command.cable-section',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 31,
+    icon: ASSIGN_ICONS.frameSection,
+    kind: 'cable',
+    open: (options) => openCableSectionAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.cable-prestrain',
+    titleKey: 'workbench.assign.command.cable-prestrain',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 31.5,
+    icon: ASSIGN_ICONS.releases,
+    kind: 'cable',
+    open: (options) => openCablePrestrainAssignDialog(api, options),
   })
   add({
     id: 'struct.assign.frame-releases',

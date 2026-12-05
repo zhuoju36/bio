@@ -41,6 +41,7 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   FrameSection,
+  CableSection,
   Group,
   LoadPattern,
   MassSourceDef,
@@ -89,6 +90,8 @@ export interface StructModel {
   readonly surfaceSections?: readonly SurfaceSection[]
   /** 体块截面定义（只有 `materialId`）；solid 构件通过 `sectionId` 引用。 */
   readonly solidSections?: readonly SolidSection[]
+  /** 索截面定义（材料 + 面积，无 I / J）；cable 构件通过 `sectionId` 引用（P4-A）。 */
+  readonly cableSections?: readonly CableSection[]
   /** 材料对象（v8：E kPa、density kN/m³）；由截面的 parts / materialId 引用。 */
   readonly materials?: readonly StructMaterial[]
   /** 通用分组（ADR-0017 §三）；构造期按坐标 nodeRefs 给出，落成 jointIds。 */

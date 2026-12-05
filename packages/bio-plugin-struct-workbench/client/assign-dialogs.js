@@ -90,6 +90,8 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   frameSection: 'struct.assign.frame-section',
   surfaceSection: 'struct.assign.surface-section',
   solidSection: 'struct.assign.solid-section',
+  cableSection: 'struct.assign.cable-section',
+  cablePrestrain: 'struct.assign.cable-prestrain',
   surfaceBehavior: 'struct.assign.surface-behavior',
   surfaceThickness: 'struct.assign.surface-thickness',
   jointCsys: 'struct.assign.joint-csys',
@@ -1178,7 +1180,9 @@ export function sectionOptionsOf(document, kind) {
       ? document?.surfaceSections
       : kind === 'solid'
         ? document?.solidSections
-        : document?.frameSections
+        : kind === 'cable'
+          ? document?.cableSections
+          : document?.frameSections
   const materials = Array.isArray(document?.materials) ? document.materials : []
   return (Array.isArray(collection) ? collection : []).map((section) => ({
     value: String(section.id),
@@ -1209,7 +1213,13 @@ async function openSectionAssignDialog(api, options, spec) {
   const initial = common.size === 1 ? String([...common][0]) : choices[0]?.value
   const dialogTitle = t(
     `workbench.assign.${
-      spec.kind === 'surface' ? 'surfaceSection' : spec.kind === 'solid' ? 'solidSection' : 'frameSection'
+      spec.kind === 'surface'
+        ? 'surfaceSection'
+        : spec.kind === 'solid'
+          ? 'solidSection'
+          : spec.kind === 'cable'
+            ? 'cableSection'
+            : 'frameSection'
     }.title`,
   )
   return openAssignDialog(api, {
@@ -1218,7 +1228,17 @@ async function openSectionAssignDialog(api, options, spec) {
     // `workbench.assign.section.action` 这个 key 在词条表里不存在（历史遗留），
     // 直接把它当参数会原样渲染成 "将workbench.assign.section.action."；标题本身
     // 就是动宾短语（指定框架截面 / 指定面截面），复用它做说明既连贯也不新增词条。
-    description: lead(spec.kind === 'surface' ? '面' : spec.kind === 'solid' ? '体块' : '框架', ids.length, dialogTitle),
+    description: lead(
+      spec.kind === 'surface'
+        ? '面'
+        : spec.kind === 'solid'
+          ? '体块'
+          : spec.kind === 'cable'
+            ? '索'
+            : '框架',
+      ids.length,
+      dialogTitle,
+    ),
     confirmLabel: t('workbench.assign.apply'),
     render: ({ kit, root }) => {
       if (choices.length === 0) {
@@ -1226,7 +1246,14 @@ async function openSectionAssignDialog(api, options, spec) {
           kit.note(
             'assign-section-empty',
             t('workbench.assign.section.none', {
-              kind: spec.kind === 'surface' ? t('workbench.assign.kind.surface-section') : t('workbench.assign.kind.frame-section'),
+              kind:
+                spec.kind === 'surface'
+                  ? t('workbench.assign.kind.surface-section')
+                  : spec.kind === 'cable'
+                    ? t('workbench.assign.kind.cable-section')
+                    : spec.kind === 'solid'
+                      ? t('workbench.assign.kind.solid-section')
+                      : t('workbench.assign.kind.frame-section'),
             }),
           ),
         )
@@ -1294,6 +1321,84 @@ export function openSolidSectionAssignDialog(api, options = {}) {
   return openSectionAssignDialog(api, options, {
     kind: 'solid',
     dialogId: ASSIGN_DIALOG_IDS.solidSection,
+  })
+}
+
+/** 「索 → 索截面…」（P4-A：CableSection = 材料 + 面积，无 I / J）。 */
+export function openCableSectionAssignDialog(api, options = {}) {
+  return openSectionAssignDialog(api, options, {
+    kind: 'cable',
+    dialogId: ASSIGN_DIALOG_IDS.cableSection,
+  })
+}
+
+/**
+ * 「索 → 预应变…」：批量写 `member.prestrain`（无量纲 ε0，负 = 预张）。
+ *
+ * 空输入 = 清除该字段（回到 0 / 无预应力）；`ε0 ≤ −1` 在服务端与校验器都会被拒绝。
+ */
+export async function openCablePrestrainAssignDialog(api, options = {}) {
+  const view = options.view
+  const members = Array.isArray(options.members) ? options.members : []
+  if (members.length === 0) {
+    api?.notify?.(t('workbench.assign.empty-selection'), 'info')
+    return undefined
+  }
+  const ids = members.map((member) => finiteId(member.id)).filter((id) => id !== undefined)
+  const current = members.length === 1 ? members[0]?.prestrain : undefined
+  return openAssignDialog(api, {
+    id: ASSIGN_DIALOG_IDS.cablePrestrain,
+    title: t('workbench.assign.cablePrestrain.title'),
+    description: lead('索', ids.length, t('workbench.assign.cablePrestrain.action')),
+    confirmLabel: t('workbench.assign.apply'),
+    render: ({ kit, root }) => {
+      const input = kit.number({
+        value: typeof current === 'number' ? String(current) : '',
+        className: 'assign-cable-prestrain',
+        width: ASSIGN_SHORT_WIDTH,
+      })
+      root.append(
+        kit.field({
+          label: t('workbench.assign.cablePrestrain.value'),
+          control: input,
+          row: true,
+          labelWidth: ASSIGN_LABEL_WIDTH,
+          help: t('workbench.assign.cablePrestrain.hint'),
+        }).element,
+      )
+      return {
+        validate() {
+          const raw = String(input.value ?? '').trim()
+          if (raw === '') return { ok: true, value: undefined }
+          const value = Number(raw)
+          if (!Number.isFinite(value)) {
+            return { ok: false, message: t('workbench.assign.cablePrestrain.invalid') }
+          }
+          if (!(value > -1)) {
+            return { ok: false, message: t('workbench.assign.cablePrestrain.range') }
+          }
+          return { ok: true, value }
+        },
+        async submit(prestrain) {
+          if (!canEditModel(view, 'dialog-save')) {
+            return { ok: false, message: blockedNotice('dialog-save') }
+          }
+          const result = await submitMemberBatch(view, ids, {
+            prestrain: prestrain === undefined ? null : prestrain,
+          })
+          if (result.ok !== true) return result
+          api.notify?.(
+            t('workbench.assign.cablePrestrain.done', {
+              count: ids.length,
+              value: prestrain === undefined ? '0' : String(prestrain),
+            }),
+            'info',
+          )
+          options.onChanged?.()
+          return { ok: true, payload: result.payload }
+        },
+      }
+    },
   })
 }
 

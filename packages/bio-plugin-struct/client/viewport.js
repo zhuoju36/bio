@@ -6600,6 +6600,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 构件参数对话框 ──────────────────────────────────────
+    let memberPrestrainField = null
     const memberDialog = document.createElement('div')
     memberDialog.className = 'bio-vdraw-dialog'
     memberDialog.style.cssText = DIALOG_STYLE
@@ -6608,8 +6609,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     memberTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
     const memberKind = document.createElement('select')
     memberKind.style.cssText = INPUT_STYLE
-    // 两点绘制只能造一维构件：通用层只有 frame（ADR-0028）。
-    for (const [value, label] of [['frame', t('struct.viewport.member.kind-frame')]]) {
+    // 两点绘制造一维构件：框架（frame）或索（cable，P4-A）。
+    for (const [value, label] of [
+      ['frame', t('struct.viewport.member.kind-frame')],
+      ['cable', t('struct.viewport.member.kind-cable') ?? '索'],
+    ]) {
       const option = document.createElement('option')
       option.value = value
       option.textContent = label
@@ -6617,8 +6621,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const memberSection = document.createElement('select')
     memberSection.style.cssText = INPUT_STYLE
-    const memberMaterial = document.createElement('select')
-    memberMaterial.style.cssText = INPUT_STYLE
+    // 索的预应变（ε0）：空 = 0；负 = 预张。只在 cable 模式下显示。
+    const memberPrestrain = document.createElement('input')
+    memberPrestrain.type = 'number'
+    memberPrestrain.step = 'any'
+    memberPrestrain.style.cssText = INPUT_STYLE
     /**
      * 用户是否**真的编辑过**长度输入框。
      *
@@ -6652,7 +6659,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberTitle,
       makeField(t('struct.viewport.field.type'), memberKind),
       makeField(t('struct.viewport.field.section'), memberSection),
-      makeField(t('struct.viewport.field.material'), memberMaterial),
+      (memberPrestrainField = makeField('预应变 ε0', memberPrestrain)),
       makeField(t('struct.viewport.field.length'), memberLength),
       memberHint,
       memberError,
@@ -6672,8 +6679,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /** 打开构件参数对话框（两点已确定，长度可在确认前修改）。 */
-    const openMemberDialog = (start, end) => {
-      pendingMember = { start: [...start], end: [...end] }
+    const openMemberDialog = (start, end, mode = 'frame') => {
+      const kind = mode === 'cable' ? 'cable' : 'frame'
+      pendingMember = { start: [...start], end: [...end], kind }
       memberLengthEdited = false
       const document = store.document
       if (document === null) {
@@ -6682,16 +6690,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const length = distance3(start, end)
       memberLength.value = Number.isFinite(length) ? length.toFixed(3) : ''
-      // 两点绘制只能造一维构件：类型恒为 frame，不再按几何猜"柱/梁"。
-      memberKind.value = 'frame'
-      // 两点绘制只能造框架构件（kind 恒为 frame）：下拉只列**框架截面**，
-      // 面截面不可选（选了也会被编辑端点拒绝，不等求解）。
-      fillSelect(memberSection, document.frameSections, (item) => `#${item.id} ${item.name}`)
-      fillSelect(memberMaterial, document.materials, (item) => `#${item.id} ${item.name}`)
+      // 两点绘制只能造一维构件：框架或索；不按几何猜"柱/梁"。
+      memberKind.value = kind
+      // v8：sectionId 是字符串；索只列 cableSections，框架只列 frameSections。
+      const sections = kind === 'cable' ? document.cableSections : document.frameSections
+      fillSelect(memberSection, sections ?? [], (item) => `${item.id} ${item.name}`)
+      const cableMode = kind === 'cable'
+      if (memberPrestrainField !== null) memberPrestrainField.style.display = cableMode ? '' : 'none'
+      memberPrestrain.value = ''
       memberHint.textContent =
-        document.frameSections.length === 0 || document.materials.length === 0
-          ? t('struct.viewport.member.no-defs')
-          : ''
+        (sections ?? []).length === 0 ? t('struct.viewport.member.no-defs') : ''
       memberError.style.display = 'none'
       memberError.textContent = ''
       showDrawDialog(memberDialog)
@@ -6722,12 +6730,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         memberError.style.display = 'block'
         return
       }
-      const sectionId = Number(memberSection.value)
-      const materialId = Number(memberMaterial.value)
-      if (!Number.isInteger(sectionId) || sectionId <= 0 || !Number.isInteger(materialId) || materialId <= 0) {
+      const sectionId = String(memberSection.value ?? '')
+      const kind = pendingMember.kind === 'cable' ? 'cable' : 'frame'
+      if (sectionId === '') {
         memberError.textContent = t('struct.viewport.member.select-defs')
         memberError.style.display = 'block'
         return
+      }
+      // 预应变（索）：空 = 省略（0）；给出时必须是有限数、> −1（负 = 预张）。
+      let prestrain
+      if (kind === 'cable' && memberPrestrain.value.trim() !== '') {
+        const parsed = Number(memberPrestrain.value)
+        if (!Number.isFinite(parsed) || !(parsed > -1)) {
+          memberError.textContent = '预应变 ε0 必须是有限数且 > −1（负值 = 预张）。'
+          memberError.style.display = 'block'
+          return
+        }
+        prestrain = parsed
       }
       drawSaving = true
       memberFooter.confirm.disabled = true
@@ -6735,10 +6754,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const result = await postDraw('/api/struct/members', {
           action: 'create',
           member: {
-            kind: memberKind.value,
+            kind,
             points: [pendingMember.start, resolved.point],
             sectionId,
-            materialId,
+            ...(prestrain === undefined ? {} : { prestrain }),
           },
         })
         if (!result.ok) {
@@ -8027,7 +8046,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const handleDrawEffect = (effect) => {
       if (effect === null || typeof effect !== 'object') return
       if (effect.type === 'confirm-member') {
-        openMemberDialog(effect.start, effect.end)
+        openMemberDialog(effect.start, effect.end, effect.mode)
         return
       }
       if (effect.type === 'confirm-surface') {

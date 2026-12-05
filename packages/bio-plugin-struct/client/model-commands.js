@@ -47,6 +47,7 @@ const svg = (body) =>
 
 export const MODEL_ICONS = Object.freeze({
   member: svg('<path d="M3 18h18M6 18V9m12 9V9M6 9h12"/>'),
+  cable: svg('<path d="M3 17c4-8 14-8 18 0"/><circle cx="3" cy="17" r="1.6"/><circle cx="21" cy="17" r="1.6"/>'),
   node: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v7M12 15v7M2 12h7M15 12h7"/>'),
   link: svg('<circle cx="5" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>'
     + '<path d="M7 12l2-3 2 6 2-6 2 6 2-3"/>'),
@@ -54,7 +55,7 @@ export const MODEL_ICONS = Object.freeze({
   surfaceQuad: svg('<path d="M4 4h16v16H4z"/>'),
 })
 
-/** 五条命令的静态描述（标题是**函数**，现读绘制态）。 */
+/** 建模命令的静态描述（标题是**函数**，现读绘制态）。 */
 export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.member',
@@ -66,6 +67,17 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     groupLabel: () => t('struct.group.draw'),
     order: 20,
     icon: MODEL_ICONS.member,
+  },
+  {
+    // 索（P4-A）：与框架同页签、同绘制状态机（两点），但创建 kind:'cable'。
+    id: 'struct.model.cable',
+    mode: DRAW_MODES.cable,
+    label: '索',
+    tab: 'frames',
+    group: 'draw',
+    groupLabel: () => t('struct.group.draw'),
+    order: 21,
+    icon: MODEL_ICONS.cable,
   },
   {
     // 面构件独立成组（用户裁决：框架与面是两类对象；新组「面构件」）。

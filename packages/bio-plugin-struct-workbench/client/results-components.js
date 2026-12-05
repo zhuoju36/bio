@@ -246,11 +246,22 @@ export function componentExtremesReport(caseResult, memberToElements, component,
     return displacementExtremes(caseResult, options)
   }
 
+  // 索（P4-A）：轴力 N 在 `globalEndForces` 的 cable 段里（j 端平动分量范数）。
+  // 它没有局部 12 元组，所以不能走下面的 frame 路径；先单独收集。
+  const cableRows =
+    component === 'N' ? cableAxialRows(caseResult, memberToElements) : []
+
   const table = readEndForceTable(caseResult.localEndForces)
-  if (table === undefined) return empty(t('workbench.tables.component-no-end-forces'))
+  if (table === undefined) {
+    if (cableRows.length > 0) {
+      return { rows: cableRows.sort(byAbsValue), skipped: 0, problem: null }
+    }
+    return empty(t('workbench.tables.component-no-end-forces'))
+  }
   if ('problem' in table) return empty(table.problem)
 
   if (memberToElements === undefined || memberToElements === null) {
+    if (cableRows.length > 0) return { rows: cableRows.sort(byAbsValue), skipped: 0, problem: null }
     return empty(t('workbench.tables.component-no-map'))
   }
   if (!(memberToElements instanceof Map)) {
@@ -306,11 +317,47 @@ export function componentExtremesReport(caseResult, memberToElements, component,
     if (best !== null) rows.push({ component, ...best })
   }
 
+  rows.push(...cableRows)
   rows.sort((left, right) => right.absValue - left.absValue || left.memberId - right.memberId)
   if (rows.length === 0) {
     return empty(t('workbench.tables.component-no-frame-forces'), skipped)
   }
   return { rows, skipped, problem: null }
+}
+
+/** 索轴力行：元素 id → 构件 id（`memberToElements` 反查），只对 `component === 'N'`。 */
+function cableAxialRows(caseResult, memberToElements) {
+  if (!(memberToElements instanceof Map)) return []
+  const table = readEndForceTable(caseResult?.globalEndForces)
+  if (table === undefined || 'problem' in table) return []
+  const byElement = new Map()
+  for (const [memberId, elements] of memberToElements) {
+    if (Array.isArray(elements)) for (const elementId of elements) byElement.set(elementId, memberId)
+  }
+  const rows = []
+  for (const segment of table.segments) {
+    if (segment.type !== 'cable') continue
+    const memberId = byElement.get(segment.elementId)
+    if (memberId === undefined) continue
+    const length = segment.values.length
+    const translation = length === 4 ? 2 : length === 6 ? 3 : undefined
+    if (translation === undefined) continue
+    let sum = 0
+    let finite = true
+    for (let k = 0; k < translation; k += 1) {
+      const value = segment.values[translation + k]
+      if (!isFiniteNumber(value)) { finite = false; break }
+      sum += value * value
+    }
+    if (!finite) continue
+    const value = Math.sqrt(sum)
+    rows.push({ component: 'N', memberId, elementId: segment.elementId, end: 'j', value, absValue: value })
+  }
+  return rows
+}
+
+function byAbsValue(left, right) {
+  return right.absValue - left.absValue || left.memberId - right.memberId
 }
 
 /**

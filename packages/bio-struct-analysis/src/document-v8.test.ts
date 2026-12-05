@@ -561,7 +561,7 @@ test('v8 校验：solidSections family / materialId 引用（体块的材料来�
 
   const withSolidSections = (
     solidSections: ProjectDocumentV8['solidSections'],
-  ): ProjectDocumentV8 => ({ ...base, solidSections })
+  ): ProjectDocumentV8 => ({ ...base, solidSections, cableSections: [] })
 
   // 不存在的材料 → section-material-missing（体块没有别的 E 来源）。
   const danglingMaterial = withSolidSections([

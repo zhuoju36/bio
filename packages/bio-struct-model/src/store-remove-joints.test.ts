@@ -42,6 +42,7 @@ function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
     frameSections: [rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],

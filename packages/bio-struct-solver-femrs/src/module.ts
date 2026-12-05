@@ -437,6 +437,27 @@ export interface FemrsModel {
   addNodalMass(node: number, comp: number, mass: number): void
   addTruss(id: number, n1: number, n2: number, e: number, a: number): void
   /**
+   * 添加**只受拉索单元**（2 结点、平动自由度、几何非线性 + 均匀初始应变）。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `addCable` 为准：
+   *  - `e` Pa、`a` m²，都必须正有限；`eps0` 是无量纲**无应力应变**，
+   *    **负 = 预张**（无应力长度更短、索被拉紧），省略 / `null` = 0；
+   *  - `density` kg/m³ 可选，`>0` 时只参与线性路径自重 / 集中质量；
+   *    非线性求解没有重力项（自重需调用方折算成节点力）；
+   *  - 空间维数取 `min(ndf, dim)`（≤ 3），与 `addTruss` 同一口径；
+   *  - 只能在 `solveNonlinear` / `solveNonlinearFrom` 上追踪张紧-松弛切换；
+   *    `solveLinear` 只按 `u = 0` 线性化（不追踪松弛）。
+   */
+  addCable(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    eps0?: number | null,
+    density?: number | null,
+  ): void
+  /**
    * 添加空间刚架单元（2 结点，每结点 6 自由度）。
    *
    * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_frame3d` 为准：

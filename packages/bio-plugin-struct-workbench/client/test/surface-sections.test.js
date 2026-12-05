@@ -94,10 +94,10 @@ test('sectionLabel：面截面自动名不重复；自定义名保留', () => {
 
 /* ───────────────────── 定义对话框的数据层 ───────────────────── */
 
-test('截面类别：三个入口（框架 / 面 / 体块）', () => {
+test('截面类别：四个入口（框架 / 面 / 体块 / 索）', () => {
   assert.deepEqual(
     SECTION_KIND_OPTIONS.map((item) => item.value),
-    ['frame', 'surface', 'solid'],
+    ['frame', 'surface', 'solid', 'cable'],
   )
   assert.deepEqual(blankSectionDraft('surface'), {
     name: '',

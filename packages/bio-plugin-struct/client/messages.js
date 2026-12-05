@@ -227,6 +227,7 @@ export const structMessages = {
 
     // ── 建模页 ────────────────────────────────────────────────────────
     'struct.model.member': '框架',
+    'struct.model.cable': '索',
     'struct.model.node': '节点',
     'struct.model.surface-triangle': '三角形面',
     'struct.model.surface-quad': '四边形面',
@@ -377,6 +378,7 @@ export const structMessages = {
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
     'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析；连上构件后可到「指定」里给它加支座",
     'struct.draw.prompt.start': "点取构件起点（Esc / 右键取消）",
+    'struct.draw.prompt.cable-start': "点取索的起点（Esc / 右键取消）",
     'struct.draw.prompt.start-hint': "吸附优先级：端点 > 节点 > 中点 > 网格",
     'struct.draw.prompt.confirm': "确认构件类型 / 截面 / 材料",
     'struct.draw.prompt.confirm-hint': "长度可直接修改",
@@ -405,11 +407,12 @@ export const structMessages = {
     'struct.viewport.cursor.parallel': "视线与工作平面平行，旋转视角",
     'struct.viewport.member.dialog-title': "新建框架",
     'struct.viewport.member.kind-frame': "框架",
+    'struct.viewport.member.kind-cable': "索",
     'struct.viewport.field.type': "类型",
     'struct.viewport.field.section': "截面",
     'struct.viewport.field.material': "材料",
     'struct.viewport.field.length': "长度（m）",
-    'struct.viewport.member.no-defs': "当前文档缺少截面或材料定义：请先到「定义」页新建，再回来确定。",
+    'struct.viewport.member.no-defs': "当前文档缺少截面定义：请先在「框架与索 → 截面」新建，再回来确定。",
     'struct.viewport.member.no-document': "结构文档尚未载入，无法创建构件",
     'struct.viewport.member.length-positive': "长度必须是正数（米）",
     'struct.viewport.member.zero-length': "起点与终点重合，无法确定方向",
@@ -748,6 +751,7 @@ export const structMessages = {
     'struct.view.showAll.done': 'Showing all members ({count})', // needs-review
 
     'struct.model.member': 'Frame', // needs-review
+    'struct.model.cable': 'Cable', // needs-review
     'struct.model.node': 'Joint', // needs-review
     'struct.model.surface-triangle': 'Triangle surface', // needs-review
     'struct.model.surface-quad': 'Quad surface', // needs-review
@@ -884,6 +888,7 @@ export const structMessages = {
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
     'struct.draw.prompt.start': "Pick the member start (Esc / right-click to cancel)", // needs-review
+    'struct.draw.prompt.cable-start': "Pick the cable start (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.start-hint': "Snap priority: endpoint > node > midpoint > grid", // needs-review
     'struct.draw.prompt.confirm': "Confirm member type / section / material", // needs-review
     'struct.draw.prompt.confirm-hint': "The length can be edited directly", // needs-review
@@ -911,6 +916,7 @@ export const structMessages = {
     'struct.viewport.cursor.parallel': "The view direction is parallel to the work plane; rotate the view", // needs-review
     'struct.viewport.member.dialog-title': "New frame", // needs-review
     'struct.viewport.member.kind-frame': "Frame", // needs-review
+    'struct.viewport.member.kind-cable': "Cable", // needs-review
     'struct.viewport.field.type': "Type", // needs-review
     'struct.viewport.field.section': "Section", // needs-review
     'struct.viewport.field.material': "Material", // needs-review

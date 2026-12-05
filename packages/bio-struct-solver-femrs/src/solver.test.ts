@@ -3043,7 +3043,7 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、三角壳/线性/共旋壳、三角与四边形纯板/纯膜（含共旋版）、实体与 Link', () => {
+test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、只受拉索、三角壳/线性/共旋壳、三角与四边形纯板/纯膜（含共旋版）、实体与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
@@ -3053,6 +3053,7 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'frame3d-corotational',
       'frame3d-plastic',
       'truss-corotational',
+      'cable',
       'shell3',
       'shell4',
       'shell4-corotational',

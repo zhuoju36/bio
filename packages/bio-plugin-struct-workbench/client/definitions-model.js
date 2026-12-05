@@ -65,6 +65,7 @@ export const SECTION_KIND_OPTIONS = [
   { value: 'frame', label: '框架截面' },
   { value: 'surface', label: '面截面' },
   { value: 'solid', label: '体块截面' },
+  { value: 'cable', label: '索截面' },
 ]
 
 /** v8 材料种类 → part 默认角色（role 与 kind 的兼容表见 ADR-0059）。 */
@@ -538,6 +539,15 @@ export function blankSectionDraft(category = 'frame', template) {
   if (category === 'solid') {
     return { name: '', category: 'solid', materialId: '' }
   }
+  if (category === 'cable') {
+    return {
+      name: '',
+      category: 'cable',
+      materialId: '',
+      // 面积按 mm² 输入（工程习惯，例：φ50 索约 1500 mm²）；保存时换算成 m²。
+      areaMm2: '',
+    }
+  }
   if (category === 'surface') {
     const chosen = templateOf(template, 'surface') ?? SURFACE_TEMPLATES[0]
     return {
@@ -655,6 +665,17 @@ export function sectionDraftOf(section, category) {
       name: typeof source.name === 'string' ? source.name : '',
       category: 'solid',
       materialId: typeof source.materialId === 'string' ? source.materialId : '',
+    }
+  }
+  if (family === 'cable') {
+    return {
+      name: typeof source.name === 'string' ? source.name : '',
+      category: 'cable',
+      materialId: typeof source.materialId === 'string' ? source.materialId : '',
+      areaMm2:
+        typeof source.area === 'number' && Number.isFinite(source.area) && source.area > 0
+          ? formatNumber(source.area * 1e6)
+          : '',
     }
   }
   if (family === 'surface') {
@@ -843,7 +864,14 @@ export function validateSectionDraft(draft, options = {}) {
   const sections = Array.isArray(options.sections) ? options.sections : []
   const selfId = options.selfId
   const category =
-    options.category ?? (draft?.category === 'surface' ? 'surface' : draft?.category === 'solid' ? 'solid' : 'frame')
+    options.category ??
+    (draft?.category === 'surface'
+      ? 'surface'
+      : draft?.category === 'solid'
+        ? 'solid'
+        : draft?.category === 'cable'
+          ? 'cable'
+          : 'frame')
   const byId = new Map(materials.map((material) => [String(material?.id), material]))
 
   const name = typeof draft?.name === 'string' ? draft.name.trim() : ''
@@ -870,6 +898,10 @@ export function validateSectionDraft(draft, options = {}) {
     }
   }
 
+  if (category === 'cable') {
+    return validateCableSectionDraft(draft, name, errors, byId)
+  }
+
   if (category === 'surface') {
     return validateSurfaceSectionDraft(draft, name, errors, byId)
   }
@@ -886,6 +918,47 @@ function materialPreviewRows(material) {
     { key: 'nu', label: '泊松比 ν', text: String(summary.nu), unit: '—' },
     { key: 'density', label: '密度 ρ', text: formatSectionValue(summary.density), unit: 'kN/m³' },
   ]
+}
+
+/**
+ * 索截面（P4-A）：材料 + 面积，**没有 I / J / parts / 厚度**。
+ *
+ * 面积按 **mm²** 输入（工程习惯），文档存 **m²**；换算只在这里发生一次。
+ * 预应变是**构件级**属性（同一索截面可用于不同张拉力），不在截面对话框里。
+ */
+function validateCableSectionDraft(draft, name, errors, byId) {
+  const materialId = typeof draft?.materialId === 'string' ? draft.materialId : ''
+  const material = byId.get(materialId)
+  if (material === undefined) {
+    errors.push({
+      field: 'materialId',
+      message: '索截面必须选择材料（E / density 全部来自材料引用，索没有独立的本构参数）。',
+    })
+  }
+  const areaMm2 = parseNumberText(draft?.areaMm2)
+  if (typeof draft?.areaMm2 !== 'string' || draft.areaMm2.trim() === '') {
+    errors.push({ field: 'areaMm2', message: '索截面面积必填（mm²，必须为正）。' })
+  } else if (!isPositiveFinite(areaMm2)) {
+    errors.push({
+      field: 'areaMm2',
+      message: `索截面面积必须为正（mm²），当前 ${draft.areaMm2.trim()}。`,
+    })
+  }
+  if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
+
+  const area = areaMm2 / 1e6
+  return {
+    errors,
+    values: { name, family: 'cable', materialId, area },
+    preview: {
+      ok: true,
+      rows: [
+        { key: 'area', label: '面积 A', text: formatNumber(areaMm2), unit: 'mm²' },
+        { key: 'material', label: '材料', text: String(material.name ?? ''), unit: '' },
+        ...materialPreviewRows(material).filter((row) => row.key !== 'nu'),
+      ],
+    },
+  }
 }
 
 /** 面截面：一个 rect / circle part，厚度 = part 的宽 / 直径（米）。 */

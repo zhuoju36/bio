@@ -367,6 +367,32 @@ function registerDefinitionCommands(api, source, disposers) {
       },
     },
     {
+      // P4-A 索截面：材料 + 面积（无 I / J）。与框架截面同在「框架」页签的
+      // 「截面」组，但走独立端点 /api/struct/definitions/cable-section。
+      id: 'struct.define.cable-section',
+      title: () => t('workbench.define.cable-section'),
+      tab: 'frames',
+      group: 'section',
+      groupLabel: () => t('workbench.group.section'),
+      order: SECTION_GROUP_ORDER + 1,
+      icon: SECTION_ICON,
+      enabled: canEditSection,
+      disabledReason: () => missingReason,
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openSectionDialog(api, { source, category: 'cable' })
+        } catch (error) {
+          api.notify?.(
+            `索截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
       // v8：体块也引用 SolidSection（只有 materialId）。宿主桥接
       // `/api/struct/definitions/solid-section` 之前，按钮禁用并给出可操作原因，
       // 不弹一个保存必然失败的窗口。

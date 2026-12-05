@@ -362,6 +362,77 @@ function surfaceRowsOf(segments) {
 }
 
 /**
+ * 索构件结果：只输出**轴力 N**（M / V / T 对索不适用）。
+ *
+ * 内核索单元的端力是**全局节点分量**（2D 4 元组 / 3D 6 元组），j 端平动分量
+ * `= N·n`，所以 `N = ‖j 端平动分量‖`（拉为正；松弛时 0）。这与
+ * `bio-struct-analysis` 的 `cableAxialForceReport` 同一口径，客户端单独实现一份
+ * 只为不跨包 import（与结果表 / sectionForces 的既有分工一致）。
+ */
+function buildCableBody(view, caseResult, target) {
+  const table = readEndForceTable(caseResult?.globalEndForces)
+  if (table === undefined) {
+    return {
+      rows: [],
+      surfaceRows: [],
+      problems: [t('workbench.selected-results.no-end-forces')],
+      notes: [],
+    }
+  }
+  if ('problem' in table) {
+    return { rows: [], surfaceRows: [], problems: [table.problem], notes: [] }
+  }
+  const map = view?.memberToElements
+  const mapped = map instanceof Map ? normalizeIds(map.get(target.id)) : []
+  const segments = mapped.length > 0
+    ? table.segments.filter((segment) => mapped.includes(segment.elementId))
+    : table.segments.filter((segment) => segment.elementId === target.id)
+  const problems = []
+  const rows = []
+  for (const segment of segments) {
+    const length = segment.values.length
+    // 2D 索 = 2 结点 × 2 平动；3D = 2 结点 × 3 平动。
+    const translation = length === 4 ? 2 : length === 6 ? 3 : undefined
+    if (translation === undefined) {
+      problems.push(
+        t('workbench.selected-results.bad-length', {
+          id: String(segment.elementId),
+          length,
+        }),
+      )
+      continue
+    }
+    let sum = 0
+    let finite = true
+    for (let k = 0; k < translation; k += 1) {
+      const component = segment.values[translation + k]
+      if (!Number.isFinite(component)) { finite = false; break }
+      sum += component * component
+    }
+    if (!finite) {
+      problems.push(t('workbench.selected-results.bad-length', { id: String(segment.elementId), length }))
+      continue
+    }
+    const force = Math.sqrt(sum)
+    rows.push({
+      elementId: segment.elementId,
+      type: 'cable',
+      basis: 'global',
+      components: [
+        {
+          key: 'N',
+          label: t('workbench.selected-results.cable-axial'),
+          i: '—',
+          j: `${toDisplayForce(force)}${force === 0 ? `（${t('workbench.selected-results.cable-slack')}）` : ''}`,
+        },
+      ],
+    })
+  }
+  const notes = rows.length === 0 ? [] : [t('workbench.selected-results.cable-note')]
+  return { rows, surfaceRows: [], problems, notes }
+}
+
+/**
  * 构件结果主体：派生单元逐段解释；面构件不硬凑成梁端。
  *
  * 返回 `{ rows, surfaceRows, problems, notes }`，其中：
@@ -370,6 +441,11 @@ function surfaceRowsOf(segments) {
  *  - `problems` 是**显式原因**，出现时不补 0 / 不补空行。
  */
 function buildMemberBody(view, caseResult, target) {
+  // 索：只输出轴力 N（M / V / T 不适用）。必须放在局部 12 元组路径之前，
+  // 否则会先报"没有局部端力"（索本来就没有局部 12 元组）。
+  if (target.member?.kind === 'cable') {
+    return buildCableBody(view, caseResult, target)
+  }
   const table = readEndForceTable(caseResult?.localEndForces)
   if (table === undefined) {
     return {

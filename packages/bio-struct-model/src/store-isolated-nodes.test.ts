@@ -60,6 +60,7 @@ function baseDocumentV6(): TestDocument {
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -337,6 +338,7 @@ test('isProjectDocument 之外的"最小模型"也能带 isolatedNodes（迁移�
     frameSections: [SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     isolatedNodes: [[0, 3, 0]],
   })

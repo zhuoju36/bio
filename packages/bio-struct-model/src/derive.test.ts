@@ -117,6 +117,7 @@ function portalFrame(): StructModel {
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     members: [
       {
@@ -201,6 +202,7 @@ test('派生：容差内的坐标视为同一点', () => {
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 'sec-4', points: [[0, 0, 0], [0, 0, 4]] },
@@ -366,6 +368,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 'sec-5', points: [[0, 0, 4], [6, 0, 4]] }],
   }
@@ -388,6 +391,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 'sec-4', points: [[0, 0, 0], [0, 0, 4]] }],
   }
@@ -5343,6 +5347,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): TestDocument {
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -5395,6 +5400,7 @@ function openableV7(document: TestDocument): ProjectDocumentV8 {
   // （v8 文档要求三族截面字段齐全）。
   return documentV8FromCoordinates({
     solidSections: [],
+    cableSections: [],
     ...(document as unknown as Record<string, unknown>),
   } as never).document
 }
