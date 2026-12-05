@@ -54,9 +54,10 @@ function codesInV8(doc: ProjectDocumentV8): readonly string[] {
  *
  *  - frame 1 / 2 / 3：与旧夹具相同，覆盖共享端点 / 0.2 µm 尾差合并；
  *  - surface 4（四角面 shell）：4 个角点；
- *  - solid 5（tet4）：4 个顶点（不引用截面）；
+ *  - solid 5（tet4）：4 个顶点，引用体块截面 sec-4（只有 materialId）；
  *  - link 6：两个端点，分别与两个孤立结点坐标重合；
- *  - 材料 3 条（混凝土 / 钢材 / 钢筋），截面 3 条（uniform / SRC composite / surface）；
+ *  - 材料 3 条（混凝土 / 钢材 / 钢筋），截面 4 条
+ *    （frame uniform / SRC composite / surface / solid）；
  *  - 支座 7 / 8、显式编组 9（合法 nodeRefs）/ 10（悬空 nodeRefs）、样式 11
  *    （nodal / displacement / line / surface / face-pressure 五种锚点）。
  */
@@ -132,6 +133,7 @@ function fixture(options: { readonly tailDifference?: boolean } = {}): DocumentV
           [10, 1, 0],
           [10, 0, 1],
         ],
+        sectionId: 'sec-4',
       },
     ],
     frameSections: [
@@ -175,6 +177,14 @@ function fixture(options: { readonly tailDifference?: boolean } = {}): DocumentV
           { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.12, height: 0.12 },
         ],
         thickness: 0.12,
+      },
+    ],
+    solidSections: [
+      {
+        id: 'sec-4',
+        name: '体块 C30',
+        family: 'solid',
+        materialId: 'mat-1',
       },
     ],
     materials: [
@@ -491,14 +501,40 @@ test('v8 校验：构件 sectionId 存在性 + family 匹配 + solid 不读截�
   )
   assert.ok(codesInV8(surfaceWrong).includes('section-kind-mismatch'))
 
-  // solid 不读截面：带 sectionId 只警告（不静默忽略，也不能当成引用错误）。
-  const solidSection = withMembers(base, (member) =>
+  // solid 引用**另一族**截面（框架 sec-1）→ family 不匹配（不是"不存在"）。
+  const solidWrongFamily = withMembers(base, (member) =>
     member.id === 5 ? { ...member, sectionId: 'sec-1' } : member,
   )
-  const solidReport = v8Report(solidSection)
-  const ignored = solidReport.issues.find((issue) => issue.code === 'member-section-ignored')
-  assert.ok(ignored, 'solid 带 sectionId 必须报 member-section-ignored')
-  assert.equal(ignored.severity, 'warning')
+  const solidMismatch = codesInV8(solidWrongFamily)
+  assert.ok(solidMismatch.includes('section-kind-mismatch'), `实际 ${solidMismatch.join('、')}`)
+  assert.equal(
+    solidMismatch.includes('member-section-missing'),
+    false,
+    'solid 引用 frame 截面是 family 错，不能报成"不存在"',
+  )
+
+  // solid 缺 sectionId → 取不到材料（v8 删掉了 member.materialId）。
+  const solidWithoutSection = withMembers(base, (member) => {
+    if (member.id !== 5) return member
+    const { sectionId: _sectionId, ...rest } = member
+    return rest
+  })
+  const solidMissing = v8Report(solidWithoutSection).issues.find(
+    (issue) => issue.code === 'member-section-missing' && issue.subject === 5,
+  )
+  assert.ok(solidMissing, 'solid 缺 sectionId 必须报 member-section-missing')
+  assert.equal(solidMissing.severity, 'error')
+
+  // solid 引用**不存在的体块截面** → 报"不存在体块截面"。
+  const solidDangling = withMembers(base, (member) =>
+    member.id === 5 ? { ...member, sectionId: 'sec-none' } : member,
+  )
+  const solidDanglingReport = v8Report(solidDangling)
+  const solidDanglingIssue = solidDanglingReport.issues.find(
+    (issue) => issue.code === 'member-section-missing' && issue.subject === 5,
+  )
+  assert.ok(solidDanglingIssue)
+  assert.match(solidDanglingIssue.message, /体块截面/u)
 
   // frame 构件缺 sectionId：v8 没有 member.materialId，没有截面就取不到 E。
   const withoutSection = withMembers(base, (member) => {
@@ -517,6 +553,49 @@ test('v8 校验：构件 sectionId 存在性 + family 匹配 + solid 不读截�
     member.id === 1 ? ({ ...member, sectionId: 1 } as unknown as DocumentMemberV8) : member,
   )
   assert.ok(codesInV8(numeric).includes('member-section-id-invalid'))
+})
+
+test('v8 校验：solidSections family / materialId 引用（体块的材料来源）', () => {
+  const base = constructedDoc()
+  assertV8Ok(base, '体块截面 sec-4 指向 mat-1')
+
+  const withSolidSections = (
+    solidSections: ProjectDocumentV8['solidSections'],
+  ): ProjectDocumentV8 => ({ ...base, solidSections })
+
+  // 不存在的材料 → section-material-missing（体块没有别的 E 来源）。
+  const danglingMaterial = withSolidSections([
+    { id: 'sec-4', name: '体块', family: 'solid', materialId: 'mat-999' },
+  ])
+  const materialIssue = v8Report(danglingMaterial).issues.find(
+    (issue) => issue.code === 'section-material-missing',
+  )
+  assert.ok(materialIssue, 'solidSections 引用不存在的材料必须报 section-material-missing')
+  assert.equal(materialIssue.severity, 'error')
+
+  // family 写错（把 frame 截面放进 solidSections）→ section-family-invalid。
+  const wrongFamily = withSolidSections([
+    {
+      id: 'sec-4',
+      name: '体块',
+      family: 'solid',
+      materialId: 'mat-1',
+    },
+    { ...base.frameSections[0]!, id: 'sec-5' } as unknown as ProjectDocumentV8['solidSections'][number],
+  ])
+  assert.ok(codesInV8(wrongFamily).includes('section-family-invalid'))
+
+  // id 与 frame 截面重复 → section-duplicate（三族共享一个 id 空间）。
+  const duplicate = withSolidSections([
+    { id: 'sec-1', name: '体块', family: 'solid', materialId: 'mat-1' },
+  ])
+  assert.ok(codesInV8(duplicate).includes('section-duplicate'))
+
+  // materialId 缺失 / 非字符串 → section-material-missing。
+  const noMaterial = withSolidSections([
+    { id: 'sec-4', name: '体块', family: 'solid' } as unknown as ProjectDocumentV8['solidSections'][number],
+  ])
+  assert.ok(codesInV8(noMaterial).includes('section-material-missing'))
 })
 
 test('v8 校验：材料 id 唯一 / kind 合法 / elastic 数值有限', () => {

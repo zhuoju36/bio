@@ -2,7 +2,7 @@
  * 几何移动命令（P7.5）：`moveJoint` / `translateMembers`——v7 口径。
  *
  * P21 删除了 v6 编辑视图与 `snapshot()`：几何读 `member.joints` + `joints[].coords`
- * （经 `test-support.ts` 的 `pointsOf`），文档比较读 `documentV7()`。
+ * （经 `test-support.ts` 的 `pointsOf`），文档比较读 `documentV8()`。
  *
  * 锁住的决策点：
  *
@@ -25,22 +25,17 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSectionDef,
-  ProjectDocumentV7,
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, Point3, ProjectDocument, FrameSection,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
 import { StructModelStore } from './store.ts'
-import { pointsOf } from './test-support.ts'
+import { pointsOf, rectFrameSection, materialOf, solidSection } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
-  id: 4,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
-const C30 = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
 
 const LINK: DocumentLink = {
   id: 6,
@@ -82,7 +77,6 @@ function baseDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -92,7 +86,6 @@ function baseDocumentV6(): ProjectDocument {
         id: 2,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 4],
           [6, 0, 4],
@@ -102,7 +95,6 @@ function baseDocumentV6(): ProjectDocument {
         id: 3,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 4],
           [0, 6, 4],
@@ -112,7 +104,6 @@ function baseDocumentV6(): ProjectDocument {
         id: 4,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 4],
           [0, 0, 8],
@@ -121,6 +112,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [solidSection('sec-solid-1', '体块 C30', C30.id)],
     materials: [C30],
     groups: [],
     supports: [],
@@ -149,9 +141,9 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
-/** v7 文档的独立副本（`documentV7()` 交出内部对象）。 */
-function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
-  return structuredClone(store.documentV7())
+/** v7 文档的独立副本（`documentV8()` 交出内部对象）。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV8']> {
+  return structuredClone(store.documentV8())
 }
 
 /** 构件第 `index` 个控制点的坐标（`member.joints` → `joints[].coords`）。 */
@@ -166,7 +158,7 @@ function linkPositions(
   store: StructModelStore,
   id: number,
 ): readonly (Point3 | undefined)[] | undefined {
-  const member = store.membersV7().find((candidate) => candidate.id === id && candidate.kind === 'link')
+  const member = store.membersV8().find((candidate) => candidate.id === id && candidate.kind === 'link')
   if (member === undefined) return undefined
   return member.joints.map((jointId) => store.getJoint(jointId)?.coords)
 }
@@ -176,7 +168,7 @@ function rigidLinkPositions(
   store: StructModelStore,
   id: number,
 ): readonly (Point3 | undefined)[] | undefined {
-  const link = store.rigidLinksV7().find((candidate) => candidate.id === id)
+  const link = store.rigidLinksV8().find((candidate) => candidate.id === id)
   if (link === undefined) return undefined
   return [store.getJoint(link.master)?.coords, store.getJoint(link.slave)?.coords]
 }
@@ -190,8 +182,8 @@ function isolatedCoords(store: StructModelStore): readonly Point3[] {
 }
 
 /** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 test('moveJoint：四根共享节点的构件端点 + Link / 刚性连接一起平移，一步撤销', () => {
@@ -262,7 +254,6 @@ test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [1, 0, 0],
@@ -274,7 +265,7 @@ test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文
   delete (light as { links?: unknown }).links
   delete (light as { rigidLinks?: unknown }).rigidLinks
   delete (light as { isolatedNodes?: unknown }).isolatedNodes
-  const store = StructModelStore.from(documentV7FromV6Shape(light).document)
+  const store = StructModelStore.from(documentV8FromCoordinates(light).document)
   const before = documentOf(store)
   const stepsBefore = store.commands.size
 
@@ -397,8 +388,7 @@ test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 p
       {
         id: 1,
         kind: 'solid',
-        sectionId: SECTION.id,
-        materialId: C30.id,
+        sectionId: 'sec-solid-1',
         vertices: [
           [0, 0, 0],
           [1, 0, 0],
@@ -413,6 +403,7 @@ test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 p
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [solidSection('sec-solid-1', '体块 C30', C30.id)],
     materials: [C30],
     groups: [],
     supports: [],
@@ -425,11 +416,11 @@ test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 p
     },
   }
   const store = StructModelStore.from(
-    documentV7FromV6Shape(solidDocument as unknown as ProjectDocument).document,
+    documentV8FromCoordinates(solidDocument as unknown as ProjectDocument).document,
   )
   const counts = store.translateMembers({ delta: [0, 0, 1] })
   assert.deepEqual(counts, { members: 1, points: 8, links: 0, rigidLinks: 0, isolatedNodes: 0 })
-  const member = store.memberV7(1)
+  const member = store.memberV8(1)
   assert.ok(member !== undefined)
   assert.equal(Object.hasOwn(member, 'points'), false, 'v7 不写 v6 的 points 字段')
   assert.equal(member.joints.length, 8, '体块 8 个 joint 引用不变')

@@ -28,13 +28,14 @@ import type {
   DocumentLoadCase,
   LoadPattern,
   ProjectDocument,
-  FrameSectionDef,
+  FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import { StructModelStore } from './store.ts'
+import { rectFrameSection, materialOf } from './test-support.ts'
 
-const SECTION: FrameSectionDef = { id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
+const SECTION: FrameSection = rectFrameSection('sec-1', '梁 300×600', 'mat-2', 0.3, 0.6)
 
 /** 一根框架构件的最小文档；额外字段按构件覆盖。 */
 function documentOf(
@@ -57,7 +58,7 @@ function documentOf(
     frameSections: [SECTION],
     surfaceSections: [],
     materials: [
-      { id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 },
+      materialOf({ id: 'mat-2', name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }),
     ],
     groups: [],
     supports: [],
@@ -79,8 +80,7 @@ function frame(overrides: Partial<DocumentMember> = {}): DocumentMember {
       [0, 0, 0],
       [8, 0, 0],
     ],
-    sectionId: 1,
-    materialId: 2,
+    sectionId: 'sec-1',
     ...overrides,
   }
 }
@@ -120,8 +120,8 @@ test('segments=4：沿杆长 5 个结点 / 4 个 frame3d；memberToElements 按 
   // 每段单元都是同一截面 / 材料。
   for (const element of result.model.elements) {
     assert.equal(element.type, 'frame3d')
-    assert.equal(element.props?.['sectionId'], 1)
-    assert.equal(element.props?.['density'], 7850)
+    assert.equal(element.props?.['sectionId'], 'sec-1')
+    assert.ok(Math.abs(Number(element.props?.['density']) - 7850) < 1e-9)
   }
 })
 
@@ -188,8 +188,7 @@ test('面 / 体块带 segments → member-segments-not-applicable', () => {
       [4, 3, 0],
       [0, 3, 0],
     ],
-    sectionId: 1,
-    materialId: 2,
+    sectionId: 'sec-1',
     segments: 2,
   }
   assert.throws(
@@ -276,7 +275,7 @@ test('自重按段：每段 props 都带 density，质量按段体积求和守�
   const area = 0.3 * 0.6
   let mass = 0
   for (const element of result.model.elements) {
-    assert.equal(element.props?.['density'], 7850)
+    assert.ok(Math.abs(Number(element.props?.['density']) - 7850) < 1e-9)
     mass += 7850 * area * (8 / 4)
   }
   assert.ok(Math.abs(mass - 7850 * area * 8) < 1e-9, '分段后总质量必须守恒')
@@ -333,8 +332,7 @@ test('单向板（b/a >= 2）虚面导荷不切分：同一根边梁 segments=2 
       [8, 2, 0],
       [0, 2, 0],
     ],
-    sectionId: 1,
-    materialId: 2,
+    sectionId: 'sec-1',
   }
   const edges: DocumentMember[] = [
     frame({ id: 10, segments: 2, points: [[0, 0, 0], [8, 0, 0]] }),
@@ -365,8 +363,8 @@ test('segments 与变截面同时出现 → segments-taper-conflict（fail-close
     taper: {
       kind: 'linear',
       stations: [
-        { at: 0, sectionId: 1 },
-        { at: 1, sectionId: 3 },
+        { at: 0, sectionId: 'sec-1' },
+        { at: 1, sectionId: 'sec-3' },
       ],
     },
   })
@@ -393,8 +391,7 @@ test('segments 与双向板虚面导荷切分同时出现 → segments-load-only
       [4, 4, 0],
       [0, 4, 0],
     ],
-    sectionId: 1,
-    materialId: 2,
+    sectionId: 'sec-1',
   }
   const edges: DocumentMember[] = [
     frame({ id: 10, segments: 2, points: [[0, 0, 0], [4, 0, 0]] }),
@@ -447,20 +444,20 @@ test('store：segments:1 写入时规范化删除；segments:4 保留', () => {
     members: [frame()],
     frameSections: [SECTION],
     surfaceSections: [],
-    materials: [{ id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }],
+    materials: [materialOf({ id: 'mat-2', name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 })],
   })
-  // P21 删除了 v6 编辑视图：写入走 v7 的 `updateMemberV7`，读回 `memberV7`。
-  store.updateMemberV7(1, { segments: 1 }, 'patch')
+  // P21 删除了 v6 编辑视图：写入走 v7 的 `updateMemberV8`，读回 `memberV8`。
+  store.updateMemberV8(1, { segments: 1 }, 'patch')
   assert.equal(
-    Object.hasOwn(store.memberV7(1) ?? {}, 'segments'),
+    Object.hasOwn(store.memberV8(1) ?? {}, 'segments'),
     false,
     'segments:1 与省略等价，写出时不应保留该键',
   )
-  store.updateMemberV7(1, { segments: 4 }, 'patch')
-  assert.equal(store.memberV7(1)?.segments, 4)
+  store.updateMemberV8(1, { segments: 4 }, 'patch')
+  assert.equal(store.memberV8(1)?.segments, 4)
   store.undo()
   assert.equal(
-    Object.hasOwn(store.memberV7(1) ?? {}, 'segments'),
+    Object.hasOwn(store.memberV8(1) ?? {}, 'segments'),
     false,
     '撤销回 segments:1 的写入时，规范化后的文档仍然没有该键',
   )

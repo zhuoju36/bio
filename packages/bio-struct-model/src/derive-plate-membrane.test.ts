@@ -21,22 +21,19 @@ import type {
   DocumentLoadCase,
   ElementLoad,
   Load,
-  MaterialDef,
+  StructMaterial,
   Point3,
-  SurfaceSectionDef,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
 import type { StructModel } from './model.ts'
+import { rectFrameSection, materialOf, rectSurfaceSection } from './test-support.ts'
 
-const SLAB_SECTION: SurfaceSectionDef = {
-  id: 7,
-  name: '板 t=200',
-  params: { thickness: 0.2 },
-}
+const SLAB_SECTION: SurfaceSection = rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** 水平板四角点（沿周边 1→2→3→4）：法向 n = +Z。 */
 const HORIZONTAL: readonly [Point3, Point3, Point3, Point3] = [
@@ -90,8 +87,7 @@ function surfaceModel(
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [corners[0], corners[2]],
         corners,
         surface: { behavior },
@@ -470,15 +466,14 @@ test('派生：支座 axes 与纯板 / 纯膜互斥（点名去掉 axes 或改�
 test('派生：板 + 框架混合模型不产生任何人工约束 / 不改结点集', () => {
   const mixed: StructModel = {
     name: '板 + 框架',
-    frameSections: [{ id: 8, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-8', '梁 300×600', 'mat-6', 0.3, 0.6)],
     surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [HORIZONTAL[0], HORIZONTAL[2]],
         corners: HORIZONTAL,
         surface: { behavior: 'plate' },
@@ -486,8 +481,7 @@ test('派生：板 + 框架混合模型不产生任何人工约束 / 不改结�
       {
         id: 2,
         kind: 'frame',
-        sectionId: 8,
-        materialId: 6,
+        sectionId: 'sec-8',
         // 梁与板共享左上角点（0,0,0）→ 派生结点合并，混合节点由内核处理。
         points: [
           [0, 0, 0],

@@ -15,35 +15,25 @@ import type {
   DocumentLoadCase,
   Group,
   LoadPattern,
-  MaterialDef,
-  FrameSectionDef,
+  StructMaterial,
+  FrameSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivedStage } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+import { materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
-  id: 4,
-  name: '400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
-}
-const MATERIAL: MaterialDef = {
-  id: 6,
-  name: 'C30',
-  kind: 'concrete',
-  E: 3.0e10,
-  density: 2500,
-}
+const SECTION: FrameSection = rectFrameSection('sec-4', '400×400', 'mat-6', 0.4, 0.4)
+const MATERIAL: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })
 
 function framesWithGroups(): readonly StructMember[] {
   return [
-    { id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [3, 0, 0]] },
-    { id: 2, kind: 'frame', sectionId: 4, materialId: 6, points: [[3, 0, 0], [6, 0, 0]] },
-    { id: 3, kind: 'frame', sectionId: 4, materialId: 6, points: [[6, 0, 0], [9, 0, 0]] },
-    { id: 4, kind: 'frame', sectionId: 4, materialId: 6, points: [[9, 0, 0], [12, 0, 0]] },
+    { id: 1, kind: 'frame', sectionId: 'sec-4', points: [[0, 0, 0], [3, 0, 0]] },
+    { id: 2, kind: 'frame', sectionId: 'sec-4', points: [[3, 0, 0], [6, 0, 0]] },
+    { id: 3, kind: 'frame', sectionId: 'sec-4', points: [[6, 0, 0], [9, 0, 0]] },
+    { id: 4, kind: 'frame', sectionId: 'sec-4', points: [[9, 0, 0], [12, 0, 0]] },
   ]
 }
 
@@ -195,8 +185,7 @@ test('派生前置：壳 / 实体编组 fail-closed，点名组 / 构件 / 2 结
   const surfaceMember: StructMember = {
     id: 1,
     kind: 'surface',
-    sectionId: 5,
-    materialId: 6,
+    sectionId: 'sec-5',
     surface: { behavior: 'shell' },
     points: [[0, 0, 0], [3, 0, 4]],
     corners: [[0, 0, 0], [3, 0, 0], [3, 0, 4], [0, 0, 4]],

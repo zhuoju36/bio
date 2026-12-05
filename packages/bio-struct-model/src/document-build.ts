@@ -1,27 +1,27 @@
 /**
- * 最小工程模型 → **完整 v7 文档**的构造路径。
+ * 最小工程模型 → **完整 v8 文档**的构造路径（ADR-0059）。
  *
  * 为什么单独成文件：`StructModel`（新建输入）仍用**坐标**描述几何（可读性最好，
- * 图纸提取 / 参数化生成也天然产出坐标），而仓库内部只认 v7 的 `joints` 一等实体。
+ * 图纸提取 / 参数化生成也天然产出坐标），而仓库内部只认 v8 的 `joints` 一等实体。
  * 所以"新建"必须有一条**构造**路径：补齐默认值 → 坐标落成 joint → 引用改 joint id。
- * 它不是 v4/v5/v6 的兼容层——不读 `formatVersion`、不做旧字段改名；旧文件格式的
- * 打开路径已删除（打开只接受 v7），本路径只服务最小模型与测试夹具。
+ * 它不是旧文件格式的兼容层——不读 `formatVersion`、不做旧字段改名；旧文件格式的
+ * 打开路径已删除（打开只接受 v8），本路径只服务最小模型与测试夹具。
  *
- * `normalizeDocument` 产出的是 v6 形状的**中间文档**（`StructModel` 的成员类型
- * 就是 v6 `DocumentMember`），再由 `documentV7FromV6Shape` 投影成 v7。中间形状
- * 不落盘、不出包：调用方拿到的永远是 {@link normalizeDocumentV7} 的 v7 文档。
+ * `normalizeDocument` 产出的是**坐标形状的 v8 输入**（材料 / 截面已经是 v8 定义，
+ * 只有构件几何用 `points / corners / vertices` 描述），再由
+ * {@link documentV8FromCoordinates} 一次性落成 joints。中间形状不落盘、不出包：
+ * 调用方拿到的永远是 {@link normalizeDocumentV8} 的 v8 文档。
  */
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   FORMAT_VERSION,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
-  DocumentMember,
-  ProjectDocument,
-  ProjectDocumentV7,
+  DocumentV8CoordinateSource,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember, StructModel } from './model.ts'
 
@@ -53,8 +53,8 @@ const DEFAULT_ANALYSIS_CONFIG: AnalysisConfig = {
  * 编辑入口不替派生做"猜用户想干嘛"的决定。
  */
 function normalizeMemberDefinition(
-  definition: Omit<DocumentMember, 'id'>,
-): Omit<DocumentMember, 'id'> {
+  definition: Omit<StructMember, 'id'>,
+): Omit<StructMember, 'id'> {
   if (definition.segments !== 1) return definition
   const { segments: _segments, ...rest } = definition
   void _segments
@@ -96,15 +96,8 @@ function maxEntityId(model: StructModel): number {
   let max = 0
   const collections = [
     requireCollection(model.members, 'members'),
-    model.frameSections === undefined
-      ? []
-      : requireCollection(model.frameSections, 'frameSections'),
-    model.surfaceSections === undefined
-      ? []
-      : requireCollection(model.surfaceSections, 'surfaceSections'),
-    model.materials === undefined
-      ? []
-      : requireCollection(model.materials, 'materials'),
+    // 截面 / 材料的 id 是字符串（`sec-N` / `mat-N`），不参与 nextId 水位线；
+    // 它们由各集合自己按前缀发号（见 `store.ts` 的 `#allocateStringId`）。
     model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
     // Link 与支座一样是独立实体，共用文档级 nextId 高水位：漏掉它会让
@@ -140,12 +133,12 @@ function maxEntityId(model: StructModel): number {
 }
 
 /**
- * 把"新建"用的最小模型补齐成完整文档（v6 形状的中间文档）。
+ * 把"新建"用的最小模型补齐成**坐标形状的 v8 输入**（尚未落 joints）。
  *
  * `from(doc)` 打开已有文档时**不走这里**：完整文档必须原样保留
  * （`nextId`、`guid`、约定版本都是它的一部分），否则往返就不再稳定。
  */
-function normalizeDocument(model: StructModel): ProjectDocument {
+function normalizeDocument(model: StructModel): DocumentV8CoordinateSource {
   return {
     formatVersion: FORMAT_VERSION,
     guid: model.guid ?? newGuid(),
@@ -156,13 +149,13 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     codes: model.codes ?? [],
     // 新建时把高水位顶到"现有最大 id + 1"，避免第一次分配就撞上已有实体。
     nextId: model.nextId ?? maxEntityId(model) + 1,
-    // `segments: 1` 与省略等价：新建最小模型时也按写入路径规范化，保证迁移到
-    // v7 后 `members[].segments` 不会出现两种"等价的空"写法。
+    // `segments: 1` 与省略等价：新建最小模型时也按写入路径规范化，保证构造到
+    // v8 后 `members[].segments` 不会出现两种"等价的空"写法。
     members: requireCollection<StructMember>(model.members, 'members').map((member) => ({
       ...normalizeMemberDefinition(member),
       id: member.id,
     })),
-    // 两类截面是**独立集合**（ADR-0045）：缺省都写空数组，往返不丢字段。
+    // 三族截面 / 材料是**独立集合**（ADR-0059）：缺省都写空数组，往返不丢字段。
     frameSections:
       model.frameSections === undefined
         ? []
@@ -171,6 +164,10 @@ function normalizeDocument(model: StructModel): ProjectDocument {
       model.surfaceSections === undefined
         ? []
         : requireCollection(model.surfaceSections, 'surfaceSections'),
+    solidSections:
+      model.solidSections === undefined
+        ? []
+        : requireCollection(model.solidSections, 'solidSections'),
     materials:
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
@@ -212,18 +209,22 @@ function normalizeDocument(model: StructModel): ProjectDocument {
 }
 
 /**
- * **最小工程模型 → 完整 v7 文档**（新建路径的唯一出口）。
+ * **最小工程模型 → 完整 v8 文档**（新建路径的唯一出口）。
  *
  * 与 `StructModelStore.from(document)` 的分工：`from` 打开**已有文档**（完整、
  * 往返稳定，不补齐字段）；本函数只接收"新建"输入，缺省字段按默认值补齐。
- * 两步都只产出 v7；仓库内部不存在 v6 文档。
+ * 两步都只产出 v8；仓库内部不存在旧版本文档。
+ *
+ * 构造期间发现的引用问题（悬空荷载锚点 / 编组坐标）已由
+ * {@link documentV8FromCoordinates} 写进报告的 `issues`；打开 / 派生路径仍会
+ * 跑 `validateProjectDocumentV8`，不会因为构造"丢掉一条锚点"就静默算完。
  *
  * 典型调用方：`new StructModelStore(model)` 的构造器（最小模型分支）、
- * 模板工作区、测试夹具。迁移层删除后，它就是"新建"的替代路径。
+ * 模板工作区、测试夹具。
  */
-export function normalizeDocumentV7(model: StructModel): ProjectDocumentV7 {
-  return documentV7FromV6Shape(normalizeDocument(model)).document
+export function normalizeDocumentV8(model: StructModel): ProjectDocumentV8 {
+  return documentV8FromCoordinates(normalizeDocument(model)).document
 }
 
-/** 内部：最小模型 → v6 形状中间文档（不导出到包主出口）。 */
+/** 内部：最小模型 → 坐标形状的 v8 输入（不导出到包主出口）。 */
 export { normalizeDocument }

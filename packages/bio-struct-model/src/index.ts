@@ -9,7 +9,7 @@
  * 机制归核心，"什么依赖什么""命令是什么"归本包。
  */
 export * from './model.ts'
-export { normalizeDocumentV7 } from './document-build.ts'
+export { normalizeDocumentV8 } from './document-build.ts'
 export * from './entity-ids.ts'
 export * from './section.ts'
 export * from './derive.ts'

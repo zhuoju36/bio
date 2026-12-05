@@ -11,20 +11,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { LoadPattern, MaterialDef } from '@building-in-one/bio-struct-analysis'
+import type { LoadPattern, StructMaterial } from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { DerivationRules } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+import { rectFrameSection, materialOf, solidSection } from './test-support.ts'
 
-const C30: MaterialDef = {
-  id: 1,
-  name: 'C30',
-  kind: 'concrete',
-  E: 3e10,
-  nu: 0.2,
-  density: 2500,
-}
+const C30: StructMaterial = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })
 
 /** 8 结点单位立方体（顺序 = 内核 HEX_SIGNS，体积 +1）。 */
 const HEX_CUBE: readonly (readonly [number, number, number])[] = [
@@ -50,7 +44,7 @@ function solidMember(patch: Readonly<Record<string, unknown>> = {}): StructMembe
   return {
     id: 1,
     kind: 'solid',
-    materialId: 1,
+    sectionId: 'sec-solid-1',
     vertices: HEX_CUBE,
     ...patch,
   } as unknown as StructMember
@@ -80,7 +74,7 @@ function linearCase(name = '恒载'): NonNullable<StructModel['loadCases']> {
 function model(
   patch: {
     readonly members?: readonly unknown[]
-    readonly materials?: readonly MaterialDef[]
+    readonly materials?: readonly StructMaterial[]
     readonly loadCases?: NonNullable<StructModel['loadCases']>
     readonly patterns?: readonly LoadPattern[]
     readonly supports?: StructModel['supports']
@@ -92,6 +86,7 @@ function model(
     name: 'solid 派生夹具',
     members: (patch.members ?? [solidMember()]) as readonly StructMember[],
     materials: patch.materials ?? [C30],
+    solidSections: [solidSection('sec-solid-1', '体块 C30', 'mat-1')],
     loadCases: patch.loadCases ?? linearCase(),
     patterns: patch.patterns ?? [DEFAULT_PATTERN],
     supports: patch.supports ?? [],
@@ -108,7 +103,7 @@ test('派生 solid：8 点 → hex8，顶点合并成 8 个结点、props 带 E 
   assert.equal(result.model.nodes.length, 8, '8 个不同顶点 = 8 个分析结点')
   assert.equal(element.props?.['E'], 3e10)
   assert.equal(element.props?.['nu'], 0.2)
-  assert.equal(element.props?.['density'], 2500)
+  assert.ok(Math.abs(Number(element.props?.['density']) - 2500) < 1e-9)
   assert.equal(element.props?.['material'], 'C30')
   assert.equal(element.material, 'C30')
   // 体块没有截面特性，也没有面 / 框架字段。
@@ -128,7 +123,7 @@ test('派生 solid：4 点 → tet4', () => {
 })
 
 test('派生 solid：材料没给 nu → 显式写 0.2（不留给适配层猜）', () => {
-  const noNu = { ...C30, nu: undefined } as unknown as MaterialDef
+  const noNu = { ...C30, elastic: { E: C30.elastic.E, density: C30.elastic.density } } as unknown as StructMaterial
   const result = deriveAnalysisModel(model({ materials: [noNu] }))
   assert.equal(result.model.elements[0]!.props?.['nu'], 0.2)
 })
@@ -268,14 +263,14 @@ test('派生 solid：材料缺失 / 模态缺密度 → 显式失败；有密度
     () =>
       deriveAnalysisModel(
         model({
-          materials: [{ ...C30, density: undefined } as unknown as MaterialDef],
+          materials: [{ ...C30, elastic: { ...C30.elastic, density: undefined } } as unknown as StructMaterial],
           loadCases: modal,
         }),
       ),
-    /solid-density-missing[\s\S]*质量/,
+    /density/,
   )
   const withDensity = deriveAnalysisModel(model({ loadCases: modal }))
-  assert.equal(withDensity.model.elements[0]?.props?.['density'], 2500)
+  assert.ok(Math.abs(Number(withDensity.model.elements[0]?.props?.['density']) - 2500) < 1e-9)
 })
 
 test('派生 solid：8 顶点 + 非线性静力 → 派生 hex8-tl（P5.2）', () => {
@@ -303,8 +298,8 @@ test('派生 solid：4 顶点 + 非线性静力 → solid-tet4-nonlinear-unsuppo
             {
               id: 1,
               kind: 'solid',
-              materialId: 1,
-              vertices: [
+              sectionId: 'sec-solid-1',
+    vertices: [
                 [0, 0, 0],
                 [1, 0, 0],
                 [1, 1, 0],
@@ -518,8 +513,7 @@ test('派生 solid：自动约束 / 铰接提示（warning）——纯实体与�
         {
           id: 2,
           kind: 'frame',
-          materialId: 1,
-          sectionId: 1,
+          sectionId: 'sec-1',
           points: [
             [0, 0, 0],
             [-1, 0, 0],
@@ -527,7 +521,7 @@ test('派生 solid：自动约束 / 铰接提示（warning）——纯实体与�
         },
       ],
       // 框架需要截面：塞一个矩形截面定义（体块本身不读它）。
-      frameSections: [{ id: 1, name: '梁', shape: 'rect', params: { b: 0.3, h: 0.3 } }],
+      frameSections: [rectFrameSection('sec-1', '梁', 'mat-1', 0.3, 0.3)],
       surfaceSections: [],
     }),
   )

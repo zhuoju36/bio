@@ -18,32 +18,33 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   Joint,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore, derivationCallCount } from './store.ts'
 import type { TransformCommand } from './store.ts'
+import { materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 const ANALYSIS_CONFIG = {
   discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 } as const
 
-function frame(id: number, joints: readonly number[]): DocumentMemberV7 {
-  return { id, kind: 'frame', joints, sectionId: SECTION.id, materialId: C30.id }
+function frame(id: number, joints: readonly number[]): DocumentMemberV8 {
+  return { id, kind: 'frame', joints, sectionId: SECTION.id }
 }
 
 /** 门式刚架（v7 直接构造）：joint 2 / 3 是柱顶与梁端的**共享**结点。 */
-function portalV7(): ProjectDocumentV7 {
+function portalV7(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: 'joints 原生变换',
     units: 'SI',
@@ -61,6 +62,7 @@ function portalV7(): ProjectDocumentV7 {
     members: [frame(1, [1, 2]), frame(2, [2, 3]), frame(3, [3, 4])],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     patterns: [],
@@ -99,7 +101,7 @@ function errorMessage(run: () => void): string {
 
 test('auto：只选梁 → 两端共享结点拆开，未选中构件保留原 joint', () => {
   const store = StructModelStore.from(portalV7())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const result = store.transformSelection(translate({ memberIds: [2] }, [0, 0, 1]))
   assert.equal(result.counts.members, 1)
   assert.equal(result.counts.splitNodes, 2, '梁两端都与柱共享')
@@ -119,7 +121,7 @@ test('auto：只选梁 → 两端共享结点拆开，未选中构件保留原 j
 
   // 一步撤销：joint id 逐字段恢复（新 joint 消失、引用回到 2 / 3）。
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
   assert.deepEqual(store.memberJoints(2), [2, 3])
 })
 
@@ -151,7 +153,7 @@ test('targets.jointIds：按 id 精确选中，显式选中 = 全部引用一起
 
 /* ─────────────── 内部连接点：整根动可以，拽一端拒绝 ─────────────── */
 
-function interiorDocument(): ProjectDocumentV7 {
+function interiorDocument(): ProjectDocumentV8 {
   return {
     ...portalV7(),
     nextId: 2,
@@ -168,7 +170,7 @@ function interiorDocument(): ProjectDocumentV7 {
 
 test('内部连接点：整根刚性移动保持 id / 杆上位置；拽一端让内部点偏离 → 整批拒绝', () => {
   const store = StructModelStore.from(interiorDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const moved = store.transformSelection(translate({ memberIds: [1] }, [0, 0, 1]))
   assert.equal(moved.counts.members, 1)
   assert.deepEqual(store.memberInteriorJoints(1), [3], '内部连接点 id 不变')
@@ -183,7 +185,7 @@ test('内部连接点：整根刚性移动保持 id / 杆上位置；拽一端�
   )
   assert.equal(store.commands.size, steps, '拒绝的变换不占撤销步')
   assert.deepEqual(store.memberJoints(1), [1, 2])
-  assert.notDeepEqual(store.documentV7(), before, '前面那次整根移动仍然有效')
+  assert.notDeepEqual(store.documentV8(), before, '前面那次整根移动仍然有效')
 })
 
 /* ─────────────────────── 复制 / 阵列 / 镜像的 joint ─────────────────────── */
@@ -197,7 +199,7 @@ test('clone：副本从 nextJointId 发新号，批内共享端点复用同一�
   })
   assert.equal(result.counts.members, 2)
   // 构件 1 / 2 共享 joint 2 → 副本共享同一个新 joint（不是各建一个）。
-  const copies = store.documentV7().members.filter((member) => member.id > 3)
+  const copies = store.documentV8().members.filter((member) => member.id > 3)
   assert.equal(copies.length, 2)
   const copy1 = copies.find((member) => member.id === 4)
   const copy2 = copies.find((member) => member.id === 5)
@@ -222,7 +224,7 @@ test('clone：零偏移时副本仍有独立 joint id（不把原件端点变成
   const result = store.cloneSelection({ targets: { memberIds: [2] } })
   assert.equal(result.counts.mergedNodes, 2, '坐标重合照旧计入 mergedNodes warning')
   const original = store.memberJoints(2)
-  const copy = store.documentV7().members.find((member) => member.id === 4)
+  const copy = store.documentV8().members.find((member) => member.id === 4)
   assert.ok(copy !== undefined)
   assert.deepEqual(original, [2, 3])
   assert.notDeepEqual(copy.joints, original, '副本不复用原 joint')
@@ -244,7 +246,7 @@ test('array：线性阵列每份副本的结点坐标与构件引用正确', () 
     count: 2,
   })
   assert.equal(result.counts.members, 2)
-  const copies = store.documentV7().members.filter((member) => member.id > 3)
+  const copies = store.documentV8().members.filter((member) => member.id > 3)
   assert.equal(copies.length, 2)
   for (const [index, copy] of copies.entries()) {
     const coords = copy.joints.map((jointId) => store.getJoint(jointId)?.coords)
@@ -264,7 +266,7 @@ test('mirror：副本 joint 坐标按平面反射，frame 的 i/j 交换只改�
     plane: { point: [0, 0, 0], normal: [1, 0, 0] },
   })
   assert.equal(result.counts.members, 1)
-  const copy = store.documentV7().members.find((member) => member.id === 4)
+  const copy = store.documentV8().members.find((member) => member.id === 4)
   assert.ok(copy !== undefined)
   const coords = copy.joints.map((jointId) => store.getJoint(jointId)?.coords)
   // 原件 (0,0,4)→(6,0,4)；镜像后 j 端先、i 端后（交换 i/j）。
@@ -277,9 +279,9 @@ test('mirror：副本 joint 坐标按平面反射，frame 的 i/j 交换只改�
 
 /* ─────────────────────── 10 万构件：0 换算 / 1 派生 ─────────────────────── */
 
-function hugeV7Document(memberCount: number): ProjectDocumentV7 {
+function hugeV7Document(memberCount: number): ProjectDocumentV8 {
   const joints: Joint[] = []
-  const members: DocumentMemberV7[] = []
+  const members: DocumentMemberV8[] = []
   for (let index = 0; index < memberCount; index += 1) {
     const first = index * 2 + 1
     const second = first + 1

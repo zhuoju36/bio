@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   CONVENTIONS,
   FORMAT_VERSION,
   analysisOptionsOf,
@@ -14,11 +14,12 @@ import type {
   ProjectDocument,
   ResponseSpectrumCaseSpec,
   ResponseSpectrumDef,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
-import { deriveAnalysisModelV7 } from './derive.ts'
+import { deriveAnalysisModelV8 } from './derive.ts'
 import { StructModelStore } from './store.ts'
+import { rectFrameSection, materialOf } from './test-support.ts'
 
 /**
  * 命名反应谱库在 **store 写入口 / 派生层** 的契约（P315）。
@@ -45,17 +46,16 @@ function baseDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'C1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [0, 0, 4],
         ],
       },
     ],
-    frameSections: [{ id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', 0.4, 0.4)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })],
     groups: [],
     supports: [{ id: 4, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
     patterns: [],
@@ -101,8 +101,8 @@ function spectrumDefinition(): Omit<ResponseSpectrumDef, 'id'> {
 }
 
 /** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 test('store：谱 CRUD 可撤销；改名后 spectrumId 不变；被工况引用不可删', () => {
@@ -119,7 +119,7 @@ test('store：谱 CRUD 可撤销；改名后 spectrumId 不变；被工况引用
   // 改名安全：工况按 id 引用，改名后引用不悬空。
   store.updateResponseSpectrum(id, { ...spectrumDefinition(), name: '改名后的谱' })
   assert.equal(store.getResponseSpectrum(id)?.name, '改名后的谱')
-  const renamedCase = store.documentV7().loadCases[1]
+  const renamedCase = store.documentV8().loadCases[1]
   if (renamedCase?.type !== 'response-spectrum') throw new Error('用例夹具应保持 response-spectrum')
   assert.equal(renamedCase.spec.spectrumId, id)
 
@@ -159,7 +159,7 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
   store.addCase(MODAL)
   store.addCase(spectrumCase(id))
 
-  const first = deriveAnalysisModelV7(store.documentV7())
+  const first = deriveAnalysisModelV8(store.documentV8())
   const options = analysisOptionsOf(first.model.cases!.find((item) => item.type === 'response-spectrum')!)
   assert.equal(options.responseSpectrum?.directions?.[0]?.spectrum.kind, 'acceleration')
   assert.deepEqual(options.responseSpectrum?.directions?.[0]?.spectrum.points, [
@@ -175,11 +175,11 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
       { period: 1, value: 1 },
     ],
   })
-  const second = deriveAnalysisModelV7(store.documentV7())
+  const second = deriveAnalysisModelV8(store.documentV8())
   assert.notEqual(hashAnalysisModel(second.model), firstHash)
 
   // 缺失谱：打开就被文档校验拒绝（不是等求解才失败）。
-  const dangling = documentV7FromV6Shape({
+  const dangling = documentV8FromCoordinates({
     ...baseDocumentV6(),
     loadCases: [MODAL, spectrumCase(999)],
   }).document

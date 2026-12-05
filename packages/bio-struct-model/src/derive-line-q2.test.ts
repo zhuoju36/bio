@@ -13,21 +13,17 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
-  FrameSectionDef,
+  FrameSection,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
+import { materialOf, rectFrameSection } from './test-support.ts'
 
-const BEAM_SECTION: FrameSectionDef = {
-  id: 5,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const BEAM_SECTION: FrameSection = rectFrameSection('sec-5', '梁 300×600', 'mat-6', 0.3, 0.6)
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 function beamDocument(loads: readonly unknown[]): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
@@ -46,8 +42,7 @@ function beamDocument(loads: readonly unknown[]): ProjectDocument {
       {
         id: 1,
         kind: 'frame',
-        sectionId: 5,
-        materialId: 6,
+        sectionId: 'sec-5',
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -141,8 +136,8 @@ test('线荷载：分段构件（taper）每段都带同样的两端集度', () 
       taper: {
         kind: 'linear',
         stations: [
-          { at: 0, sectionId: 5 },
-          { at: 1, sectionId: 5 },
+          { at: 0, sectionId: 'sec-5' },
+          { at: 1, sectionId: 'sec-5' },
         ],
       },
       taperSegments: 2,

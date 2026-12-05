@@ -13,20 +13,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
-import type { LoadPattern, MaterialDef } from '@building-in-one/bio-struct-analysis'
+import type { LoadPattern, StructMaterial } from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+import { materialOf, solidSection } from './test-support.ts'
 
-const STEEL: MaterialDef = {
-  id: 1,
-  name: 'Q355',
-  kind: 'steel',
-  E: 2.06e11,
-  nu: 0.3,
-  density: 7850,
-  fy: 355e6,
-}
+const STEEL: StructMaterial = materialOf({ id: 'mat-1', name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850, fy: 355e6 })
 
 /** 8 结点单位立方体（顺序 = 内核 HEX_SIGNS，体积 +1）。 */
 const HEX_CUBE: readonly (readonly [number, number, number])[] = [
@@ -51,7 +44,7 @@ function solidMember(patch: Readonly<Record<string, unknown>> = {}): StructMembe
   return {
     id: 1,
     kind: 'solid',
-    materialId: 1,
+    sectionId: 'sec-solid-1',
     vertices: HEX_CUBE,
     ...patch,
   } as unknown as StructMember
@@ -97,7 +90,7 @@ function linearCase(): Record<string, unknown> {
 function model(
   patch: {
     readonly members?: readonly unknown[]
-    readonly materials?: readonly MaterialDef[]
+    readonly materials?: readonly StructMaterial[]
     readonly loadCases?: readonly unknown[]
   } = {},
 ): StructModel {
@@ -105,6 +98,7 @@ function model(
     name: 'J2 派生夹具',
     members: (patch.members ?? [solidMember()]) as readonly StructMember[],
     materials: patch.materials ?? [STEEL],
+    solidSections: [solidSection('sec-solid-1', '体块钢材', 'mat-1')],
     loadCases: (patch.loadCases ?? [nonlinearCase('material')]) as never,
     patterns: [PATTERN],
     supports: [],
@@ -121,14 +115,14 @@ test('J2 派生：材料非线性 → hex8-j2，props 带 fy / hardening（H 缺
   assert.equal(element.type, 'hex8-j2')
   assert.equal(element.props?.['fy'], 355e6)
   assert.equal(element.props?.['hardening'], 0, 'H 缺省写 0 = 理想塑性（可进 inputHash）')
-  assert.equal(element.props?.['E'], STEEL.E)
+  assert.equal(element.props?.['E'], STEEL.elastic.E * 1000)
   assert.equal(element.props?.['nu'], 0.3)
-  assert.equal(element.props?.['density'], 7850)
+  assert.ok(Math.abs(Number(element.props?.['density']) - 7850) < 1e-9)
 })
 
 test('J2 派生：显式硬化模量 H 原样进 props', () => {
   const result = deriveAnalysisModel(
-    model({ materials: [{ ...STEEL, hardening: 2e9 }] }),
+    model({ materials: [{ ...STEEL, constitutive: { kind: 'elastic', params: { hardening: 2e6 } } }] }),
   )
   assert.equal(elementOf(result).props?.['hardening'], 2e9)
 })
@@ -168,7 +162,7 @@ test('J2 派生：材料缺 fy → 显式失败（不猜理想弹塑性 / 不退
         model({
           materials: [
             (() => {
-              const { fy: _omit, ...rest } = STEEL
+              const { design: _omit, ...rest } = STEEL
               return rest
             })(),
           ],
@@ -189,8 +183,7 @@ test('J2 派生：框架构件 + 材料非线性 → 显式拒绝并给替代', 
   const frame = {
     id: 2,
     kind: 'frame',
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
     points: [
       [0, 0, 0],
       [1, 0, 0],
@@ -268,10 +261,10 @@ test('规则指纹：实体材料非线性升到 default/v30', () => {
 test('J2 派生：fy / H 变化都改变 inputHash（结果必须过期）', () => {
   const base = deriveAnalysisModel(model())
   const stronger = deriveAnalysisModel(
-    model({ materials: [{ ...STEEL, fy: 400e6 }] }),
+    model({ materials: [{ ...STEEL, design: { ...STEEL.design, fy: 400e3 } }] }),
   )
   const hardened = deriveAnalysisModel(
-    model({ materials: [{ ...STEEL, hardening: 2e9 }] }),
+    model({ materials: [{ ...STEEL, constitutive: { kind: 'elastic', params: { hardening: 2e6 } } }] }),
   )
   assert.notEqual(hashAnalysisModel(stronger.model), hashAnalysisModel(base.model))
   assert.notEqual(hashAnalysisModel(hardened.model), hashAnalysisModel(base.model))

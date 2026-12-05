@@ -5,16 +5,16 @@
  * 通过 `addMember({ points })` 这类入口写文档。测试里的夹具仍然用坐标描述几何
  * （可读性最好），但**写入统一走 v7 原生方法**：
  *
- *  - 坐标 → `transaction(addJoints + addMemberV7)`；
+ *  - 坐标 → `transaction(addJoints + addMemberV8)`；
  *  - 构件引用 → v7 的 joint id / `member.joint`；
- *  - 断言读 `store.documentV7()` / `store.memberV7()`。
+ *  - 断言读 `store.documentV8()` / `store.memberV8()`。
  *
  * 这些助手只被 `*.test.ts` import；不是产品 API，也不导出到包主出口。
  * 它们不恢复 `snapshot()`（该 API 已删除），也不做整份 v6 → v7 编辑换算。
  */
 import type {
   DocumentLink,
-  DocumentMemberV7,
+  DocumentMemberV8,
   DocumentRigidLink,
   Group,
   MemberEnd,
@@ -22,9 +22,9 @@ import type {
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  MemberV7Definition,
-  MemberV7Patch,
-  MemberV7Update,
+  MemberV8Definition,
+  MemberV8Patch,
+  MemberV8Update,
   StructModelStore,
 } from './store.ts'
 
@@ -65,7 +65,7 @@ function attributesOf(definition: Record<string, unknown>): Record<string, unkno
   return copy
 }
 
-/** 按坐标新建构件：建点 + `addMemberV7` 同一条事务（一步撤销）。 */
+/** 按坐标新建构件：建点 + `addMemberV8` 同一条事务（一步撤销）。 */
 export function addMemberFromCoords(
   store: StructModelStore,
   definition: object,
@@ -80,9 +80,9 @@ export function addMemberFromCoords(
         ? tx.addJoints(geometry).map((joint) => joint.id)
         : jointsOf(record)
     if (joints === undefined) throw new Error('测试夹具缺少构件几何（points / corners / vertices / joints）')
-    createdId = tx.addMemberV7(
+    createdId = tx.addMemberV8(
       {
-        ...(attributesOf(record) as unknown as Omit<MemberV7Definition, 'joints'>),
+        ...(attributesOf(record) as unknown as Omit<MemberV8Definition, 'joints'>),
         joints,
       },
       options,
@@ -99,7 +99,7 @@ export function addMembersFromCoords(
 ): readonly number[] {
   let createdIds: readonly number[] = []
   store.transaction(`批量新建 ${definitions.length} 根构件`, (tx) => {
-    const prepared: MemberV7Definition[] = definitions.map((definition) => {
+    const prepared: MemberV8Definition[] = definitions.map((definition) => {
       const record = definition as Record<string, unknown>
       const geometry = geometryPoints(record)
       const joints =
@@ -108,11 +108,11 @@ export function addMembersFromCoords(
           : jointsOf(record)
       if (joints === undefined) throw new Error('测试夹具缺少构件几何')
       return {
-        ...(attributesOf(record) as unknown as Omit<MemberV7Definition, 'joints'>),
+        ...(attributesOf(record) as unknown as Omit<MemberV8Definition, 'joints'>),
         joints,
       }
     })
-    createdIds = tx.addMembersV7(prepared, options)
+    createdIds = tx.addMembersV8(prepared, options)
   })
   return createdIds
 }
@@ -131,10 +131,10 @@ export function updateMemberFromCoords(
         ? tx.addJoints(geometry).map((joint) => joint.id)
         : jointsOf(record)
     if (joints === undefined) throw new Error('测试夹具缺少构件几何')
-    tx.updateMemberV7(
+    tx.updateMemberV8(
       id,
       {
-        ...(attributesOf(record) as unknown as Omit<MemberV7Definition, 'joints'>),
+        ...(attributesOf(record) as unknown as Omit<MemberV8Definition, 'joints'>),
         joints,
       },
       'replace',
@@ -160,17 +160,17 @@ export function patchMemberFromCoords(
     if (geometry !== undefined) {
       next['joints'] = tx.addJoints(geometry as readonly Point3[]).map((joint) => joint.id)
     }
-    tx.updateMemberV7(id, next as MemberV7Patch, 'patch')
+    tx.updateMemberV8(id, next as MemberV8Patch, 'patch')
   })
 }
 
-/** 批量整体替换（v7 `updateMembersV7`）；定义用坐标给出。 */
+/** 批量整体替换（v7 `updateMembersV8`）；定义用坐标给出。 */
 export function updateMembersFromCoords(
   store: StructModelStore,
   updates: readonly { readonly id: number; readonly definition: object }[],
 ): void {
   store.transaction(`批量改 ${updates.length} 个构件`, (tx) => {
-    const prepared: MemberV7Update[] = updates.map((update) => {
+    const prepared: MemberV8Update[] = updates.map((update) => {
       const record = update.definition as Record<string, unknown>
       const geometry = geometryPoints(record)
       const joints =
@@ -181,23 +181,23 @@ export function updateMembersFromCoords(
       return {
         id: update.id,
         definition: {
-          ...(attributesOf(record) as unknown as Omit<MemberV7Definition, 'joints'>),
+          ...(attributesOf(record) as unknown as Omit<MemberV8Definition, 'joints'>),
           joints,
         },
       }
     })
-    tx.updateMembersV7(prepared)
+    tx.updateMembersV8(prepared)
   })
 }
 
-/** 批量补丁（v7 `updateMemberPatchesV7`）；补丁里可带 v6 几何字段。 */
+/** 批量补丁（v7 `updateMemberPatchesV8`）；补丁里可带 v6 几何字段。 */
 export function patchMembersFromCoords(
   store: StructModelStore,
   updates: readonly { readonly id: number; readonly patch: Record<string, unknown> }[],
   options: { readonly label?: string } = {},
 ): void {
   store.transaction(`批量改 ${updates.length} 个构件`, (tx) => {
-    tx.updateMemberPatchesV7(
+    tx.updateMemberPatchesV8(
       updates.map((update) => {
         const next: Record<string, unknown> = { ...update.patch }
         const points = next['points']
@@ -210,7 +210,7 @@ export function patchMembersFromCoords(
         if (geometry !== undefined) {
           next['joints'] = tx.addJoints(geometry as readonly Point3[]).map((joint) => joint.id)
         }
-        return { id: update.id, patch: next as MemberV7Patch }
+        return { id: update.id, patch: next as MemberV8Patch }
       }),
       options,
     )
@@ -219,7 +219,7 @@ export function patchMembersFromCoords(
 
 /** 构件当前两端 / 控制点的坐标（按 `member.joints` 读 joint 表）。 */
 export function pointsOf(store: StructModelStore, memberId: number): readonly Point3[] {
-  const member = store.memberV7(memberId)
+  const member = store.memberV8(memberId)
   if (member === undefined) throw new Error(`未知构件: ${memberId}`)
   return member.joints.map((jointId) => {
     const joint = store.getJoint(jointId)
@@ -229,8 +229,8 @@ export function pointsOf(store: StructModelStore, memberId: number): readonly Po
 }
 
 /** 按 id 读 v7 构件；不存在时抛（测试夹具断言用）。 */
-export function memberV7Of(store: StructModelStore, id: number): DocumentMemberV7 {
-  const member = store.memberV7(id)
+export function memberV8Of(store: StructModelStore, id: number): DocumentMemberV8 {
+  const member = store.memberV8(id)
   if (member === undefined) throw new Error(`未知构件: ${id}`)
   return member
 }
@@ -241,7 +241,7 @@ export function jointIdAtMemberEnd(
   memberId: number,
   end: MemberEnd,
 ): number {
-  const member = memberV7Of(store, memberId)
+  const member = memberV8Of(store, memberId)
   const jointId = end === 'i' ? member.joints[0] : member.joints[member.joints.length - 1]
   if (jointId === undefined) throw new Error(`构件 ${memberId} 没有 ${end} 端结点`)
   return jointId
@@ -318,11 +318,11 @@ export function addLinkFromPositions(
     const { id: _id, positions: _positions, ...rest } = definition as Omit<DocumentLink, 'id'> & {
       readonly id?: number
     }
-    createdId = tx.addMemberV7({
+    createdId = tx.addMemberV8({
       ...(rest as Record<string, unknown>),
       kind: 'link',
       joints: joints.map((joint) => joint.id),
-    } as unknown as MemberV7Definition)
+    } as unknown as MemberV8Definition)
   })
   return createdId
 }
@@ -340,9 +340,9 @@ export function addLinksFromPositions(
   }
   let createdIds: readonly number[] = []
   store.transaction(`批量新建 ${definitions.length} 条连接`, (tx) => {
-    // 先在事务里把坐标落成 joint，再由 `addMembersV7` 一次性校验 / 写入；
+    // 先在事务里把坐标落成 joint，再由 `addMembersV8` 一次性校验 / 写入；
     // 它内部会先全量校验，所以刚度 / joint 个数的问题会一次列全，且不落盘。
-    const prepared: MemberV7Definition[] = definitions.map((definition) => {
+    const prepared: MemberV8Definition[] = definitions.map((definition) => {
       const joints = tx.addJoints(definition.positions)
       const { id: _id, positions: _positions, ...rest } = definition as Omit<DocumentLink, 'id'> & {
         readonly id?: number
@@ -351,9 +351,9 @@ export function addLinksFromPositions(
         ...(rest as Record<string, unknown>),
         kind: 'link',
         joints: joints.map((joint) => joint.id),
-      } as unknown as MemberV7Definition
+      } as unknown as MemberV8Definition
     })
-    createdIds = tx.addMembersV7(prepared)
+    createdIds = tx.addMembersV8(prepared)
   })
   return createdIds
 }
@@ -371,7 +371,7 @@ export function patchLinkFromPositions(
     if (Array.isArray(positions)) {
       next['joints'] = tx.addJoints(positions as readonly Point3[]).map((joint) => joint.id)
     }
-    tx.updateMemberV7(id, next as MemberV7Patch, 'patch')
+    tx.updateMemberV8(id, next as MemberV8Patch, 'patch')
   })
 }
 
@@ -389,7 +389,7 @@ export function addRigidLinkFromPositions(
     const { id: _id, positions, ...rest } = definition as Omit<DocumentRigidLink, 'id'> & {
       readonly id?: number
     }
-    createdId = tx.addRigidLinkV7({
+    createdId = tx.addRigidLinkV8({
       ...(rest as Omit<DocumentRigidLink, 'id'>),
       master: resolve(positions[0]),
       slave: resolve(positions[1]),
@@ -404,7 +404,7 @@ export function patchRigidLinkFromPositions(
   id: number,
   patch: Record<string, unknown>,
 ): void {
-  const current = (store.rigidLinksV7() ?? []).find((link) => link.id === id)
+  const current = (store.rigidLinksV8() ?? []).find((link) => link.id === id)
   if (current === undefined) throw new Error(`未知刚性连接: ${id}`)
   store.transaction(`改刚性连接 ${id}`, (tx) => {
     let master = current.master
@@ -427,7 +427,7 @@ export function patchRigidLinkFromPositions(
       if (patch[key] === undefined || patch[key] === null) delete next[key]
       else next[key] = patch[key]
     }
-    tx.updateRigidLinkV7(id, next as never)
+    tx.updateRigidLinkV8(id, next as never)
   })
 }
 
@@ -442,7 +442,7 @@ function jointIdsOfNodeRefs(store: StructModelStore, nodeRefs: readonly Point3[]
   })
 }
 
-/** v6 `Group` 定义 → v7 `addGroupV7`。 */
+/** v6 `Group` 定义 → v7 `addGroupV8`。 */
 export function addGroupFromNodeRefs(
   store: StructModelStore,
   definition: Omit<Group, 'id'>,
@@ -455,7 +455,7 @@ export function addGroupFromNodeRefs(
     nodeRefs === undefined || nodeRefs.length === 0
       ? undefined
       : jointIdsOfNodeRefs(store, nodeRefs)
-  return store.addGroupV7({
+  return store.addGroupV8({
     ...(rest as Omit<Group, 'id'>),
     ...(jointIds === undefined ? {} : { jointIds }),
   } as never)
@@ -467,7 +467,7 @@ export function updateGroupFromNodeRefs(
   id: number,
   definition: Omit<Group, 'id'>,
 ): void {
-  const current = store.getGroupV7(id)
+  const current = store.getGroupV8(id)
   if (current === undefined) throw new Error(`未知分组: ${id}`)
   const nodeRefs = definition.nodeRefs
   const { nodeRefs: _nodeRefs, id: _id, ...rest } = definition as Omit<Group, 'id'> & {
@@ -475,7 +475,7 @@ export function updateGroupFromNodeRefs(
   }
   const jointIds =
     nodeRefs === undefined ? current.jointIds : jointIdsOfNodeRefs(store, nodeRefs)
-  store.updateGroupV7(id, {
+  store.updateGroupV8(id, {
     ...(rest as Omit<Group, 'id'>),
     ...(jointIds === undefined || jointIds.length === 0 ? {} : { jointIds }),
   } as never)
@@ -485,7 +485,7 @@ export function updateGroupFromNodeRefs(
  * v6 `assignMembersToGroup` / `removeMembersFromGroup` 的 v7 对应。
  *
  * v7 删掉了这两个 store 方法（成员关系只剩 `member.groupIds` 一个真相源），
- * 所以这里用一次事务组合 `updateMemberV7`。为保持迁移前的决策点，入口仍做
+ * 所以这里用一次事务组合 `updateMemberV8`。为保持迁移前的决策点，入口仍做
  * 与 v6 同口径的守卫：空集合、非正整数 id、悬空构件/连接都会显式失败；
  * **本来就不在组里的成员是无操作，不占撤销步**（与 v6 一致）。
  */
@@ -514,7 +514,7 @@ export function changeGroupMembersFromNodeRefs(
     )
   }
   // 先一次性找出全部悬空引用：与 v6 一样"错误一次列全"，而不是撞到第一条就停。
-  const missing = [...memberIds, ...linkIds].filter((id) => store.memberV7(id) === undefined)
+  const missing = [...memberIds, ...linkIds].filter((id) => store.memberV8(id) === undefined)
   if (missing.length > 0) {
     throw new Error(
       `未知构件/连接: ${missing.join('、')}；` +
@@ -523,7 +523,7 @@ export function changeGroupMembersFromNodeRefs(
   }
   const jointIds = nodeRefs.length === 0 ? [] : jointIdsOfNodeRefs(store, nodeRefs)
   store.transaction(`改编组 ${groupId} 成员`, (tx) => {
-    const group = tx.getGroupV7(groupId)
+    const group = tx.getGroupV8(groupId)
     if (group === undefined) throw new Error(`未知分组: ${groupId}`)
     const current = group.jointIds ?? []
     const wanted = new Set(jointIds)
@@ -535,13 +535,13 @@ export function changeGroupMembersFromNodeRefs(
       nextJointIds.some((jointId, index) => jointId !== current[index])
     if (joinsChanged) {
       const { jointIds: _old, ...rest } = group as typeof group & { readonly jointIds?: readonly number[] }
-      tx.updateGroupV7(groupId, {
+      tx.updateGroupV8(groupId, {
         ...rest,
         ...(nextJointIds.length === 0 ? {} : { jointIds: nextJointIds }),
       })
     }
     for (const id of [...memberIds, ...linkIds]) {
-      const member = tx.memberV7(id)
+      const member = tx.memberV8(id)
       if (member === undefined) throw new Error(`未知构件/连接: ${id}`)
       const currentGroupIds = member.groupIds ?? []
       const ids = new Set(currentGroupIds)
@@ -553,7 +553,7 @@ export function changeGroupMembersFromNodeRefs(
         next.length === currentGroupIds.length &&
         next.every((candidate) => currentGroupIds.includes(candidate))
       if (unchanged) continue
-      tx.updateMemberV7(id, { groupIds: next.length === 0 ? null : next }, 'patch')
+      tx.updateMemberV8(id, { groupIds: next.length === 0 ? null : next }, 'patch')
     }
   })
 }
@@ -566,7 +566,7 @@ export function setGroupMembersFromCoords(
 ): void {
   const wanted = new Set(memberIds)
   store.transaction(`设置编组 ${groupId} 成员`, (tx) => {
-    for (const member of tx.membersV7()) {
+    for (const member of tx.membersV8()) {
       const has = Array.isArray(member.groupIds) && member.groupIds.includes(groupId)
       const should = wanted.has(member.id)
       if (has === should) continue
@@ -574,7 +574,121 @@ export function setGroupMembersFromCoords(
       if (should) ids.add(groupId)
       else ids.delete(groupId)
       const next = [...ids].sort((left, right) => left - right)
-      tx.updateMemberV7(member.id, { groupIds: next.length === 0 ? null : next }, 'patch')
+      tx.updateMemberV8(member.id, { groupIds: next.length === 0 ? null : next }, 'patch')
     }
   })
+}
+
+/* ─────────────────── v8 夹具构造器（ADR-0059） ───────────────────
+ *
+ * 测试不再写 v6 的 `{shape, params}` / `member.materialId`：v8 的截面是
+ * parts 组合、材料是独立对象、构件只有 `sectionId`。下面几个构造器把"测试里
+ * 最常见的一行定义"压回一行，单位口径也集中在这里：
+ *
+ *  - 输入仍用工程习惯的 **Pa / kg/m³**（与 v7 测试逐字一致，便于对拍）；
+ *  - 产出 v8 的 **kPa / kN/m³**，换算只发生在构造器里。
+ */
+
+import type {
+  FrameSection,
+  SectionRole,
+  SolidSection,
+  StructMaterial,
+  StructMaterialKind,
+  SurfaceSection,
+} from '@building-in-one/bio-struct-analysis'
+
+/** Pa → kPa（v8 材料 E 的单位）。 */
+export function paToKPa(pascal: number): number {
+  return pascal / 1000
+}
+
+/** kg/m³ → kN/m³（v8 材料 density 的单位）。 */
+export function kgPerM3ToKnPerM3(kilogramPerCubicMetre: number): number {
+  return (kilogramPerCubicMetre * 9.80665) / 1000
+}
+
+/** 一条材料（输入 Pa / kg/m³，产出 v8 的 kPa / kN/m³）。 */
+export function materialOf(options: {
+  readonly id: string
+  readonly name: string
+  readonly kind?: StructMaterialKind
+  readonly E: number
+  readonly nu?: number
+  readonly density?: number
+  readonly grade?: string
+  readonly fy?: number
+}): StructMaterial {
+  return {
+    id: options.id,
+    name: options.name,
+    kind: options.kind ?? 'concrete',
+    ...(options.grade === undefined ? {} : { grade: options.grade }),
+    elastic: {
+      E: paToKPa(options.E),
+      ...(options.nu === undefined ? { nu: 0.2 } : { nu: options.nu }),
+      density: kgPerM3ToKnPerM3(options.density ?? 2500),
+    },
+    ...(options.fy === undefined
+      ? {}
+      : { design: { fy: paToKPa(options.fy) } }),
+  }
+}
+
+/** 矩形框架截面（uniform 单 part）。 */
+export function rectFrameSection(
+  id: string,
+  name: string,
+  materialId: string,
+  width: number,
+  height: number,
+  role: SectionRole = 'concrete',
+): FrameSection {
+  return {
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role, materialId, shape: 'rect', width, height }],
+  }
+}
+
+/** 圆形框架截面（uniform 单 part）。 */
+export function circleFrameSection(
+  id: string,
+  name: string,
+  materialId: string,
+  diameter: number,
+  role: SectionRole = 'concrete',
+): FrameSection {
+  return {
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role, materialId, shape: 'circle', diameter }],
+  }
+}
+
+/** 矩形面截面（单 rect part，厚度 = part 的 width = height）。 */
+export function rectSurfaceSection(
+  id: string,
+  name: string,
+  materialId: string,
+  thickness: number,
+  role: SectionRole = 'concrete',
+): SurfaceSection {
+  return {
+    id,
+    name,
+    family: 'surface',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role, materialId, shape: 'rect', width: thickness, height: thickness }],
+    thickness,
+  }
+}
+
+/** 体块截面（只有 materialId）。 */
+export function solidSection(id: string, name: string, materialId: string): SolidSection {
+  return { id, name, family: 'solid', materialId }
 }

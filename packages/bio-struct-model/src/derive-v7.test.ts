@@ -1,5 +1,5 @@
 /**
- * Phase 3：派生层直接消费 **v7 joints**（`deriveAnalysisModelV7`）。
+ * Phase 3：派生层直接消费 **v7 joints**（`deriveAnalysisModelV8`）。
  *
  * 这些用例锁的是"分析结点直接来自 joints"之后的**可观察后果**，而不是实现细节：
  *
@@ -18,52 +18,38 @@ import { test } from 'node:test'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  documentV7FromV6Shape,
-  validateProjectDocumentV7,
+  documentV8FromCoordinates,
+  validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
   DocumentLoadCase,
   DocumentMember,
-  DocumentMemberV7,
-  FrameSectionDef,
+  DocumentMemberV8,
+  FrameSection,
   Joint,
   Load,
   LocalAxes,
-  MaterialDef,
+  StructMaterial,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import {
   DEFAULT_RULES,
   deriveAnalysisModel,
-  deriveAnalysisModelV7,
+  deriveAnalysisModelV8,
 } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
 import { StructModelStore } from './store.ts'
+import { materialOf, rectFrameSection, rectSurfaceSection } from './test-support.ts'
 
-const FRAME_SECTION: FrameSectionDef = {
-  id: 1,
-  name: '300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const FRAME_SECTION: FrameSection = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 
-const SLAB_SECTION = {
-  id: 2,
-  name: '板 t=200',
-  params: { thickness: 0.2 },
-} as const
+const SLAB_SECTION = rectSurfaceSection('sec-2', '板 t=200', 'mat-1', 0.2)
 
-const MATERIAL: MaterialDef = {
-  id: 1,
-  name: 'C30',
-  kind: 'concrete',
-  E: 3e10,
-  density: 2500,
-}
+const MATERIAL: StructMaterial = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })
 
 const ANALYSIS_CONFIG: AnalysisConfig = {
   discretization: {},
@@ -82,7 +68,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     nextId: 100,
     members: [],
     frameSections: [FRAME_SECTION],
-    surfaceSections: [SLAB_SECTION as unknown as ProjectDocument['surfaceSections'][number]],
+    surfaceSections: [SLAB_SECTION],
     materials: [MATERIAL],
     groups: [],
     supports: [],
@@ -99,7 +85,7 @@ function frameMember(
   points: readonly [Point3, Point3],
   extra: Partial<DocumentMember> = {},
 ): DocumentMember {
-  return { id, kind: 'frame', sectionId: FRAME_SECTION.id, materialId: MATERIAL.id, points, ...extra }
+  return { id, kind: 'frame', sectionId: FRAME_SECTION.id, points, ...extra }
 }
 
 function surfaceMember(id: number, corners: readonly [Point3, Point3, Point3, Point3]): DocumentMember {
@@ -108,14 +94,13 @@ function surfaceMember(id: number, corners: readonly [Point3, Point3, Point3, Po
     id,
     kind: 'surface',
     sectionId: SLAB_SECTION.id,
-    materialId: MATERIAL.id,
     points: [first, third],
     corners,
   }
 }
 
 /** 结点重合比较（v7 joint 坐标是迁移时原样拷贝的，精确相等即可）。 */
-function jointIdAt(document: ProjectDocumentV7, point: Point3): number {
+function jointIdAt(document: ProjectDocumentV8, point: Point3): number {
   const joint = document.joints.find(
     (candidate) =>
       candidate.coords[0] === point[0] &&
@@ -161,16 +146,16 @@ function tBeamModel(k: number): ProjectDocument {
 }
 
 /** 构造 + 在主梁上登记内部连接点，返回 v7 文档与内部 joint id（按 t 升序）。 */
-function tBeamV7(k: number): { document: ProjectDocumentV7; interior: number[] } {
-  const migrated = documentV7FromV6Shape(tBeamModel(k))
+function tBeamV7(k: number): { document: ProjectDocumentV8; interior: number[] } {
+  const migrated = documentV8FromCoordinates(tBeamModel(k))
   const interior: number[] = []
   for (let index = 0; index < k; index += 1) {
     const x = (6 * (index + 1)) / (k + 1)
     interior.push(jointIdAt(migrated.document, [x, 0, 0]))
   }
-  const members = migrated.document.members.map((member): DocumentMemberV7 =>
+  const members = migrated.document.members.map((member): DocumentMemberV8 =>
     member.id === 1
-      ?({ ...member, interiorJoints: interior } as DocumentMemberV7)
+      ?({ ...member, interiorJoints: interior } as DocumentMemberV8)
       : member,
   )
   return { document: { ...migrated.document, members }, interior }
@@ -180,9 +165,9 @@ test('v7 interiorJoints：1 / 2 / 3 个内部点 → 主梁单元数 = k+1，分
   for (const k of [1, 2, 3]) {
     const { document, interior } = tBeamV7(k)
     // 夹具本身必须是合法 v7 文档（否则测不到派生）。
-    assert.ok(validateProjectDocumentV7(document).ok, `k=${k} 的夹具应是合法 v7 文档`)
+    assert.ok(validateProjectDocumentV8(document).ok, `k=${k} 的夹具应是合法 v7 文档`)
 
-    const derived = deriveAnalysisModelV7(document)
+    const derived = deriveAnalysisModelV8(document)
     const mainElements = derived.memberToElements.get(1)
     assert.equal(mainElements?.length, k + 1, `k=${k}：主梁应切成 k+1 个单元`)
     assert.deepEqual(
@@ -237,15 +222,15 @@ test('v7 interiorJoints：segments 等分与内部点**叠加**（两者都是�
       ]),
     ],
   })
-  const migrated = documentV7FromV6Shape(document)
+  const migrated = documentV8FromCoordinates(document)
   const interior = jointIdAt(migrated.document, [1, 0, 0])
-  const members = migrated.document.members.map((member): DocumentMemberV7 =>
-    member.id === 1 ? ({ ...member, interiorJoints: [interior] } as DocumentMemberV7) : member,
+  const members = migrated.document.members.map((member): DocumentMemberV8 =>
+    member.id === 1 ? ({ ...member, interiorJoints: [interior] } as DocumentMemberV8) : member,
   )
   const v7Document = { ...migrated.document, members }
-  assert.ok(validateProjectDocumentV7(v7Document).ok)
+  assert.ok(validateProjectDocumentV8(v7Document).ok)
 
-  const derived = deriveAnalysisModelV7(v7Document)
+  const derived = deriveAnalysisModelV8(v7Document)
   const mainElements = derived.memberToElements.get(1)
   assert.equal(mainElements?.length, 3, '等分 2 段 + 1 个内部点 → 3 个单元')
 
@@ -290,12 +275,12 @@ test('v7 interiorJoints：构件级线荷载按单元长度分配到各段（不
       } satisfies DocumentLoadCase,
     ],
   })
-  const migrated = documentV7FromV6Shape(document)
+  const migrated = documentV8FromCoordinates(document)
   const interior = jointIdAt(migrated.document, [2, 0, 0])
-  const members = migrated.document.members.map((member): DocumentMemberV7 =>
-    member.id === 1 ? ({ ...member, interiorJoints: [interior] } as DocumentMemberV7) : member,
+  const members = migrated.document.members.map((member): DocumentMemberV8 =>
+    member.id === 1 ? ({ ...member, interiorJoints: [interior] } as DocumentMemberV8) : member,
   )
-  const derived = deriveAnalysisModelV7({ ...migrated.document, members })
+  const derived = deriveAnalysisModelV8({ ...migrated.document, members })
   const mainElements = derived.memberToElements.get(1) ?? []
   assert.equal(mainElements.length, 2)
   const loads = derived.model.cases?.[0]?.elementLoads ?? []
@@ -329,11 +314,11 @@ test('v7 an:<n>：细分内部结点不与 joint id 冲突，同一输入两次�
       ),
     ],
   })
-  const migrated = documentV7FromV6Shape(document)
+  const migrated = documentV8FromCoordinates(document)
   const maxJointId = Math.max(...migrated.document.joints.map((joint) => joint.id))
 
-  const first = deriveAnalysisModelV7(migrated.document)
-  const second = deriveAnalysisModelV7(migrated.document)
+  const first = deriveAnalysisModelV8(migrated.document)
+  const second = deriveAnalysisModelV8(migrated.document)
   assert.equal(first.fingerprint, second.fingerprint)
   assert.deepEqual(
     first.model.nodes.map((node) => [node.id, ...node.coords]),
@@ -364,7 +349,7 @@ test('v7 an:<n>：细分内部结点不与 joint id 冲突，同一输入两次�
 
 test('v7 派生入口：内部连接点偏离构件直线时在 v7 校验期显式失败', () => {
   const { document } = tBeamV7(1)
-  const badMembers = document.members.map((member): DocumentMemberV7 =>
+  const badMembers = document.members.map((member): DocumentMemberV8 =>
     member.kind === 'frame' && member.id === 1 && member.interiorJoints !== undefined
       ? { ...member, interiorJoints: member.interiorJoints }
       : member,
@@ -372,23 +357,23 @@ test('v7 派生入口：内部连接点偏离构件直线时在 v7 校验期显�
   // 把内部连接点 joint 移出主梁直线段（主梁 0→6 m，Y 向偏 1 m）。
   const interiorJoint = badMembers.find((member) => member.id === 1)?.interiorJoints?.[0]
   assert.ok(interiorJoint !== undefined)
-  const bad: ProjectDocumentV7 = {
+  const bad: ProjectDocumentV8 = {
     ...document,
     joints: document.joints.map((joint) =>
       joint.id === interiorJoint ? { ...joint, coords: [3, 1, 0] as Point3 } : joint,
     ),
     members: badMembers,
   }
-  assert.equal(validateProjectDocumentV7(bad).ok, false)
+  assert.equal(validateProjectDocumentV8(bad).ok, false)
   assert.throws(
-    () => deriveAnalysisModelV7(bad),
+    () => deriveAnalysisModelV8(bad),
     /v7-derivation-validate-failed[\s\S]*member-interior-joint-not-on-member/,
     '派生入口必须先跑 v7 校验，并用可操作的问题码点名',
   )
 })
 
 test('store 写入路径：偏离直线的内部连接点被拒绝（派生只接受合法输入）', () => {
-  const document = documentV7FromV6Shape(tBeamModel(1)).document
+  const document = documentV8FromCoordinates(tBeamModel(1)).document
   const store = StructModelStore.from(document)
   const offLine = store.addJoint([3, 1, 0])
   assert.throws(
@@ -432,8 +417,8 @@ test('v7 质量源：面荷载按角点均分质量时，角点坐标能解析�
       } satisfies DocumentLoadCase,
     ],
   })
-  const derivedDocument = documentV7FromV6Shape(document).document
-  const derived = deriveAnalysisModelV7(derivedDocument)
+  const derivedDocument = documentV8FromCoordinates(document).document
+  const derived = deriveAnalysisModelV8(derivedDocument)
   const massSource = derived.model.cases?.[0]?.massSource
   assert.ok(massSource, '模态工况应带解析后的质量源')
   assert.equal(massSource.selfWeight, false)
@@ -496,14 +481,14 @@ function longChain(count: number): ProjectDocument {
 test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并）', () => {
   const count = 100_000
   const document = longChain(count)
-  const v7Document = documentV7FromV6Shape(document).document
+  const v7Document = documentV8FromCoordinates(document).document
   assert.equal(v7Document.joints.length, count + 1)
 
   // 预热：让两条路径都完成 JIT / 形状初始化（不计时）。
   const warmDocument = longChain(512)
-  const warmV7 = documentV7FromV6Shape(warmDocument).document
+  const warmV7 = documentV8FromCoordinates(warmDocument).document
   deriveAnalysisModel(warmDocument)
-  deriveAnalysisModelV7(warmV7)
+  deriveAnalysisModelV8(warmV7)
 
   // 交替测两轮、各取最快值：单轮先后顺序会把上一轮的分配 / GC 算到下一轮头上，
   // 10 万构件的派生本身又要 1 s 量级，不交替会让"快慢"取决于测量顺序。
@@ -519,7 +504,7 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
     const startV7 = performance.now()
     // 校验与"派生"是两件事：这条用例只比派生链本身；v7 校验的独立成本在
     // 下面单独测量（并在断言消息里报告）。
-    const measuredV7 = deriveAnalysisModelV7(v7Document, DEFAULT_RULES, {
+    const measuredV7 = deriveAnalysisModelV8(v7Document, DEFAULT_RULES, {
       skipValidation: true,
     })
     v7Ms = Math.min(v7Ms, performance.now() - startV7)
@@ -529,7 +514,7 @@ test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并
   assert.ok(v6 !== undefined && v7 !== undefined)
 
   const startValidateOnly = performance.now()
-  validateProjectDocumentV7(v7Document)
+  validateProjectDocumentV8(v7Document)
   const validateMs = performance.now() - startValidateOnly
 
   assert.equal(v7.model.nodes.length, v6.model.nodes.length)
@@ -556,8 +541,8 @@ const AXES_45: LocalAxes = {
 }
 
 /** 单根 3 m 悬臂梁 + 一套 v6 结点荷载，迁移成 v7 文档（joints[].support/csys 齐全）。 */
-function axesV7Document(loads: readonly Load[]): ProjectDocumentV7 {
-  const migrated = documentV7FromV6Shape(
+function axesV7Document(loads: readonly Load[]): ProjectDocumentV8 {
+  const migrated = documentV8FromCoordinates(
     baseDocument({
       members: [
         frameMember(1, [
@@ -581,7 +566,7 @@ function axesV7Document(loads: readonly Load[]): ProjectDocumentV7 {
 }
 
 /** 给 i 端（joint 1）挂局部坐标系。 */
-function withIEndCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+function withIEndCsys(document: ProjectDocumentV8, csys: LocalAxes): ProjectDocumentV8 {
   return {
     ...document,
     joints: document.joints.map((joint) => (joint.id === 1 ? { ...joint, csys } : joint)),
@@ -602,8 +587,8 @@ test('v7 结点荷载分量在 45° csys 下旋转到全局：局部 fx=1 → (�
     axesV7Document([{ kind: 'nodal', member: 1, end: 'i', components: { fx: 1, mx: 1 } }]),
     AXES_45,
   )
-  assert.ok(validateProjectDocumentV7(document).ok, '夹具应是合法 v7 文档')
-  const derived = deriveAnalysisModelV7(document)
+  assert.ok(validateProjectDocumentV8(document).ok, '夹具应是合法 v7 文档')
+  const derived = deriveAnalysisModelV8(document)
   const forces = derived.model.cases?.[0]?.forces ?? []
   const byDof = new Map(forces.map((entry) => [entry.dof, entry.value]))
   closeTo(byDof.get(0), Math.SQRT1_2, '全局 FX')
@@ -619,8 +604,8 @@ test('v7 结点荷载 direction: gravity 不受 csys 影响（恒全局）', () 
     axesV7Document([{ kind: 'nodal', member: 1, end: 'i', direction: 'gravity', q: 10 }]),
     AXES_45,
   )
-  assert.ok(validateProjectDocumentV7(document).ok)
-  const derived = deriveAnalysisModelV7(document)
+  assert.ok(validateProjectDocumentV8(document).ok)
+  const derived = deriveAnalysisModelV8(document)
   const forces = derived.model.cases?.[0]?.forces ?? []
   const byDof = new Map(forces.map((entry) => [entry.dof, entry.value]))
   closeTo(byDof.get(2), -10, '重力结点荷载必须沿全局 −Z')
@@ -633,8 +618,8 @@ test('v7 强制位移分量不被旋转：局部透传，方向交给内核按 n
     axesV7Document([{ kind: 'displacement', member: 1, end: 'i', components: { ux: 0.01 } }]),
     AXES_45,
   )
-  assert.ok(validateProjectDocumentV7(document).ok)
-  const derived = deriveAnalysisModelV7(document)
+  assert.ok(validateProjectDocumentV8(document).ok)
+  const derived = deriveAnalysisModelV8(document)
   const prescribed = derived.model.cases?.[0]?.prescribedDisplacements ?? []
   assert.equal(prescribed.length, 1)
   const values = prescribed[0]?.values ?? []
@@ -649,8 +634,8 @@ test('v7 有 csys 的 joint → model.nodeAxes（node == joint id）', () => {
     axesV7Document([{ kind: 'nodal', member: 1, end: 'i', components: { fx: 1 } }]),
     AXES_45,
   )
-  assert.ok(validateProjectDocumentV7(document).ok)
-  const derived = deriveAnalysisModelV7(document)
+  assert.ok(validateProjectDocumentV8(document).ok)
+  const derived = deriveAnalysisModelV8(document)
   assert.deepEqual(derived.model.nodeAxes, [{ node: 1, axes: AXES_45 }])
   assert.equal(derived.jointToAnalysisNodes.get(1)?.[0]?.nodeId, 1, '分析结点编号 == joint id')
 })
@@ -663,13 +648,13 @@ test('v7 支座锚在非构件端点的 joint 上：跳过并给警告，其余�
     coords: [9, 9, 9],
     support: { preset: 'fixed' },
   }
-  const document: ProjectDocumentV7 = {
+  const document: ProjectDocumentV8 = {
     ...base,
     joints: [...base.joints, extra],
     nextJointId: extraJointId + 1,
   }
-  assert.ok(validateProjectDocumentV7(document).ok, '文档层允许支座挂在孤立 joint 上')
-  const result = deriveAnalysisModelV7(document)
+  assert.ok(validateProjectDocumentV8(document).ok, '文档层允许支座挂在孤立 joint 上')
+  const result = deriveAnalysisModelV8(document)
   // 孤立结点不进分析 IR：这条支座没有自由度可约束 → 跳过，但**必须**留警告
   // （跳过而不报 = 静默降级，契约禁止）。文档里的支座属性一个字都不丢。
   assert.equal(

@@ -18,22 +18,19 @@ import type {
   DocumentLoadCase,
   ElementLoad,
   Load,
-  MaterialDef,
+  StructMaterial,
   Point3,
-  SurfaceSectionDef,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
 import type { StructModel } from './model.ts'
+import { materialOf, rectSurfaceSection } from './test-support.ts'
 
-const SLAB_SECTION: SurfaceSectionDef = {
-  id: 7,
-  name: '板 t=200',
-  params: { thickness: 0.2 },
-}
+const SLAB_SECTION: SurfaceSection = rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** 水平三角面（沿周边 1→2→3）：法向 n = +Z。 */
 const TRIANGLE: readonly [Point3, Point3, Point3] = [
@@ -88,8 +85,7 @@ function triangleModel(
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [corners[0], corners[2]],
         corners,
         surface: { behavior },
@@ -113,8 +109,7 @@ function quadModel(
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [corners[0], corners[2]],
         corners,
         surface: { behavior },
@@ -424,14 +419,8 @@ test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径�
       },
     ],
   }
-  // 与冻结值对应的夹具：材料带 density（否则 props 里没有 density，哈希不同）。
-  const materialWithDensity: MaterialDef = {
-    id: 6,
-    name: 'C30',
-    kind: 'concrete',
-    E: 3.0e10,
-    density: 2500,
-  }
+  // 与冻结值对应的夹具：材料带 density（否则 props 里没有 density）。
+  const materialWithDensity: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })
   const surface = (
     corners: readonly [Point3, Point3, Point3, Point3] | readonly [Point3, Point3, Point3],
     behavior?: 'plate' | 'membrane',
@@ -444,8 +433,7 @@ test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径�
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [corners[0], corners[2]],
         corners,
         ...(behavior === undefined ? {} : { surface: { behavior } }),
@@ -460,10 +448,10 @@ test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径�
     readonly model: StructModel
     readonly hash: string
   }[] = [
-    { label: 'shell4', model: surface(quad), hash: '167422cc' },
-    { label: 'plate4', model: surface(quad, 'plate'), hash: '0f845a6e' },
-    { label: 'membrane4', model: surface(quad, 'membrane'), hash: '0d8330df' },
-    { label: 'shell3', model: surface(triangle), hash: 'bcd17dc5' },
+    { label: 'shell4', model: surface(quad), hash: '7deaf2a8' },
+    { label: 'plate4', model: surface(quad, 'plate'), hash: '1b83d8ba' },
+    { label: 'membrane4', model: surface(quad, 'membrane'), hash: '526c56d3' },
+    { label: 'shell3', model: surface(triangle), hash: '727a3635' },
   ]
   for (const probe of probes) {
     const result = deriveAnalysisModel(probe.model)

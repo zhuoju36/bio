@@ -19,6 +19,7 @@ import type { DocumentLoadCase, LoadPattern, TimeFunction } from '@building-in-o
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
+import { rectFrameSection, materialOf } from './test-support.ts'
 
 /* ─────────────────────────── 文档夹具 ─────────────────────────── */
 
@@ -39,13 +40,12 @@ function baseModel(overrides: Partial<StructModel> = {}): StructModel {
           [0, 0, 0],
           [6, 0, 0],
         ],
-        sectionId: 10,
-        materialId: 20,
+        sectionId: 'sec-10',
       },
     ],
-    frameSections: [{ id: 10, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-10', 'S1', 'mat-20', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }],
+    materials: [materialOf({ id: 'mat-20', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })],
     patterns: [nodalPattern],
     timeFunctions: [{ id: 60, name: '正弦', kind: 'trig', a: 1, b: 0.5, c: 0.1 }],
     loadCases: [

@@ -3,7 +3,7 @@
  * ——v7 口径。
  *
  * P21 删除了 v6 编辑视图与 `snapshot()`：几何读 `member.joints` +
- * `joints[].coords`（`test-support.ts` 的 `pointsOf`），文档比较读 `documentV7()`。
+ * `joints[].coords`（`test-support.ts` 的 `pointsOf`），文档比较读 `documentV8()`。
  *
  * 锁住的决策点：
  *
@@ -23,16 +23,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   DocumentRigidLink,
-  FrameSectionDef,
+  FrameSection,
   Group,
   LocalAxes,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
@@ -42,15 +42,10 @@ import {
   transformCommandLabel,
 } from './store.ts'
 import type { TransformCommand } from './store.ts'
-import { pointsOf } from './test-support.ts'
+import { pointsOf, rectSurfaceSection, rectFrameSection, materialOf } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
-  id: 4,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
-const C30 = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
 
 const ANALYSIS_CONFIG = {
   discretization: {},
@@ -100,15 +95,15 @@ function portalDocumentV6(): ProjectDocument {
 }
 
 /** 门式刚架（v7）：坐标形状由构造核心一次性落成 joints。 */
-function portalDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(portalDocumentV6()).document
+function portalDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(portalDocumentV6()).document
 }
 
 /** 绕全局 z 轴转 90° 的右手单位基（精确 0 / ±1，数值断言没有浮点尾巴）。 */
 const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
 
 /** 给每个结点挂同一套局部坐标系（验证"属性随结点一起变换"）。 */
-function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+function withCsys(document: ProjectDocumentV8, csys: LocalAxes): ProjectDocumentV8 {
   return {
     ...document,
     joints: document.joints.map((joint) => ({ ...joint, csys })),
@@ -116,7 +111,7 @@ function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocument
 }
 
 /** 基本文档 + 一条 Link、刚性连接、孤立锚点、组（由 v6 坐标形状构造）。 */
-function richDocument(): ProjectDocumentV7 {
+function richDocument(): ProjectDocumentV8 {
   const link: DocumentLink = {
     id: 6,
     positions: [
@@ -144,7 +139,7 @@ function richDocument(): ProjectDocumentV7 {
     ],
     attributes: {},
   }
-  return documentV7FromV6Shape({
+  return documentV8FromCoordinates({
     ...portalDocumentV6(),
     nextId: 12,
     links: [link],
@@ -166,9 +161,9 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
-/** v7 文档的独立副本（`documentV7()` 交出内部对象）。 */
-function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
-  return structuredClone(store.documentV7())
+/** v7 文档的独立副本（`documentV8()` 交出内部对象）。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV8']> {
+  return structuredClone(store.documentV8())
 }
 
 /** 构件控制点坐标（`member.joints` → `joints[].coords`）。 */
@@ -181,7 +176,7 @@ function linkPositions(
   store: StructModelStore,
   id: number,
 ): readonly (Point3 | undefined)[] | undefined {
-  const member = store.membersV7().find((candidate) => candidate.id === id && candidate.kind === 'link')
+  const member = store.membersV8().find((candidate) => candidate.id === id && candidate.kind === 'link')
   if (member === undefined) return undefined
   return member.joints.map((jointId) => store.getJoint(jointId)?.coords)
 }
@@ -191,7 +186,7 @@ function rigidLinkPositions(
   store: StructModelStore,
   id: number,
 ): readonly (Point3 | undefined)[] | undefined {
-  const link = store.rigidLinksV7().find((candidate) => candidate.id === id)
+  const link = store.rigidLinksV8().find((candidate) => candidate.id === id)
   if (link === undefined) return undefined
   return [store.getJoint(link.master)?.coords, store.getJoint(link.slave)?.coords]
 }
@@ -209,7 +204,7 @@ function groupJointCoords(
   store: StructModelStore,
   id: number,
 ): readonly (Point3 | undefined)[] | undefined {
-  const group = store.getGroupV7(id)
+  const group = store.getGroupV8(id)
   if (group === undefined) return undefined
   return (group.jointIds ?? []).map((jointId) => store.getJoint(jointId)?.coords)
 }
@@ -302,7 +297,7 @@ test('auto：框选整榀（三根全选）→ 整块刚性移动，无一分裂
 })
 
 test('auto：共享节点上还有未选中的连接 → 只改选中构件的引用（连接端点留下）', () => {
-  const document = documentV7FromV6Shape({
+  const document = documentV8FromCoordinates({
     ...portalDocumentV6(),
     links: [
       {
@@ -478,7 +473,7 @@ test('rotate：pivot 省略 = 选中节点簇包围盒中心', () => {
 })
 
 test('rotate：转后与已有节点重合 → 按 1e-6 m 容差合并到已有精确坐标', () => {
-  const document = documentV7FromV6Shape({
+  const document = documentV8FromCoordinates({
     ...portalDocumentV6(),
     members: [
       // M1 在 x=4 的竖杆上、M2 在 y=4 的竖杆上：绕原点转 90° 后 M1 落到 M2 的
@@ -556,14 +551,13 @@ test('rotate：csys 三行按旋转矩阵一起转；平移不改轴基（ADR-00
 })
 
 test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）', () => {
-  const document = documentV7FromV6Shape({
+  const document = documentV8FromCoordinates({
     ...portalDocumentV6(),
     members: [
       {
         id: 1,
         kind: 'surface',
-        sectionId: 9,
-        materialId: C30.id,
+        sectionId: 'sec-9',
         points: [
           [1, 0, 0],
           [3, 0, 2],
@@ -576,7 +570,7 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
         ],
       },
     ],
-    surfaceSections: [{ id: 9, name: '板 120', params: { thickness: 0.12 } }],
+    surfaceSections: [rectSurfaceSection('sec-9', '板 120', 'mat-5', 0.12)],
   }).document
   const store = StructModelStore.from(document)
   const result = store.transformSelection({
@@ -587,7 +581,7 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
     angle: 180,
   })
   assert.equal(result.counts.members, 1)
-  const member = store.memberV7(1)
+  const member = store.memberV8(1)
   assert.ok(member !== undefined)
   // v7 的面几何只有 `joints`（迁移自 v6 corners 顺序），没有 points / corners 冗余副本。
   assert.equal(member.joints.length, 4, '角点个数不变')
@@ -598,14 +592,13 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
 })
 
 test('rotate：整根刚性旋转时端部刚臂偏移一起转（不改变偏移的刚性含义）', () => {
-  const document = documentV7FromV6Shape({
+  const document = documentV8FromCoordinates({
     ...portalDocumentV6(),
     members: [
       {
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [1, 0, 0],
           [1, 0, 2],
@@ -622,7 +615,7 @@ test('rotate：整根刚性旋转时端部刚臂偏移一起转（不改变偏�
     axis: [0, 0, 1],
     angle: 90,
   })
-  const member = store.memberV7(1)
+  const member = store.memberV8(1)
   assert.ok(member !== undefined)
   assertPoint(member.offsets?.i, [0, 0.5, 0], 'i 端偏移绕 z 转 90°')
   assertPoint(member.offsets?.j, [-0.25, 0, 0], 'j 端偏移绕 z 转 90°')
@@ -669,11 +662,11 @@ test('撤销 / 重做：一步撤销逐字段回到调用前（含 joint id）�
   // v7 文档才是真相：joints / nextJointId / interiorJoints 都在里面，逐字段比较必须比 v7。
   const before = documentOf(store)
   store.transformSelection(translate({ all: true }, [1, 2, 3]))
-  assert.notDeepEqual(store.documentV7(), before)
+  assert.notDeepEqual(store.documentV8(), before)
   assert.equal(store.commands.size, 1, '一次变换 = 一条命令')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到调用前')
+  assert.deepEqual(store.documentV8(), before, '撤销后 v7 文档逐字段回到调用前')
   assert.equal(store.redo(), true)
   assert.deepEqual(memberPoints(store, 2), [
     [1, 2, 7],

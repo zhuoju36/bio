@@ -10,17 +10,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { validateProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   Joint,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { FrameGenerationOptions } from './generate-frame.ts'
 import { generateFrame, previewFrameGeneration } from './generate-frame.ts'
 import { StructModelStore } from './store.ts'
+import { materialOf, rectFrameSection, rectSurfaceSection } from './test-support.ts'
 
 /** 空仓库：生成器要能把规则框架加进一份还没有任何实体的文档。 */
 function emptyStore(): StructModelStore {
@@ -54,26 +55,26 @@ function baseOptions(): Mutable<FrameGenerationOptions> {
 }
 
 function membersOfKind(
-  document: ProjectDocumentV7,
-  kind: DocumentMemberV7['kind'],
-): readonly DocumentMemberV7[] {
+  document: ProjectDocumentV8,
+  kind: DocumentMemberV8['kind'],
+): readonly DocumentMemberV8[] {
   return document.members.filter((member) => member.kind === kind)
 }
 
 /** 按 id 取 v7 结点；缺失时给出可读断言消息。 */
-function jointOf(document: ProjectDocumentV7, jointId: number): Joint {
+function jointOf(document: ProjectDocumentV8, jointId: number): Joint {
   const joint = document.joints.find((candidate) => candidate.id === jointId)
   assert.ok(joint, `文档缺少构件引用的 joint ${jointId}`)
   return joint
 }
 
 /** 构件的全部结点坐标（v7 几何来源：`member.joints` → `joints[].coords`）。 */
-function pointsOfMember(document: ProjectDocumentV7, member: DocumentMemberV7): readonly Point3[] {
+function pointsOfMember(document: ProjectDocumentV8, member: DocumentMemberV8): readonly Point3[] {
   return member.joints.map((jointId) => jointOf(document, jointId).coords)
 }
 
 /** 竖向框架（原先靠 `kind: 'column'` 区分；现在只能按几何判断，P1 的生成器角色）。 */
-function columnsOf(document: ProjectDocumentV7): readonly DocumentMemberV7[] {
+function columnsOf(document: ProjectDocumentV8): readonly DocumentMemberV8[] {
   return membersOfKind(document, 'frame').filter((member) => {
     const bottom = pointOf(document, member, 0)
     const top = pointOf(document, member, 1)
@@ -83,8 +84,8 @@ function columnsOf(document: ProjectDocumentV7): readonly DocumentMemberV7[] {
 
 /** 取构件第 index 个结点坐标；越界时给出可读断言消息（noUncheckedIndexedAccess 下也安全）。 */
 function pointOf(
-  document: ProjectDocumentV7,
-  member: DocumentMemberV7,
+  document: ProjectDocumentV8,
+  member: DocumentMemberV8,
   index: number,
 ): Point3 {
   const jointId = member.joints[index]
@@ -100,12 +101,12 @@ function cornerOf(corners: readonly Point3[], index: number): Point3 {
 }
 
 /** 文档里全部带支座的结点（v7 支座是 joint 属性，没有独立实体数组）。 */
-function supportedJoints(document: ProjectDocumentV7): readonly Joint[] {
+function supportedJoints(document: ProjectDocumentV8): readonly Joint[] {
   return document.joints.filter((joint) => joint.support !== undefined)
 }
 
 /** 文档里全部构件端点坐标（按 1e-6 去重，与派生容差同口径）。 */
-function uniqueEndpointCount(document: ProjectDocumentV7): number {
+function uniqueEndpointCount(document: ProjectDocumentV8): number {
   const keys = new Set<string>()
   for (const member of document.members) {
     for (const point of pointsOfMember(document, member)) {
@@ -120,7 +121,7 @@ function uniqueEndpointCount(document: ProjectDocumentV7): number {
 test('生成 4×3 轴网 × 3 层：结点/柱/梁/板/支座数量与公式一致', () => {
   const store = emptyStore()
   const report = generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
   const nx = 4
   const ny = 3
   const stories = 3
@@ -185,7 +186,7 @@ test('柱脚在 baseElevation、顶层在 baseElevation + Σ层高；支座固�
   options.stories.baseElevation = 2.5
   const report = generateFrame(store, options)
   assert.equal(report.members, 105)
-  const document = store.documentV7()
+  const document = store.documentV8()
 
   // 顶层标高按与生成器相同的累加方式算：`base + 3.6 * 3` 与逐层累加的结果
   // 在浮点下不是逐位相同（13.299999999999999 vs 13.3），测试不能假设可交换。
@@ -222,7 +223,7 @@ test('柱脚在 baseElevation、顶层在 baseElevation + Σ层高；支座固�
 test('板角点沿周边 1→2→3→4、joints 取角点顺序，法向朝 +Z', () => {
   const store = emptyStore()
   generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
   const slabs = membersOfKind(document, 'surface')
   assert.equal(slabs.length, 18)
   for (const slab of slabs) {
@@ -255,7 +256,7 @@ test('板角点沿周边 1→2→3→4、joints 取角点顺序，法向朝 +Z',
 test('生成后 check() 无 error、可派生、派生结果与报告数量一致', () => {
   const store = emptyStore()
   const report = generateFrame(store, baseOptions())
-  const check = validateProjectDocumentV7(store.documentV7())
+  const check = validateProjectDocumentV8(store.documentV8())
   const errors = check.issues.filter((issue) => issue.severity === 'error')
   assert.deepEqual(
     errors.map((issue) => `${issue.code}: ${issue.message}`),
@@ -280,7 +281,7 @@ test('生成后 check() 无 error、可派生、派生结果与报告数量一�
 test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载追加到同一样式', () => {
   const store = emptyStore()
   generateFrame(store, baseOptions())
-  const first = store.documentV7()
+  const first = store.documentV8()
   assert.deepEqual(
     first.materials.map((material) => material.name),
     ['C30'],
@@ -315,7 +316,7 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
     second.notes.some((note) => note.includes('首层框架底端已经有支座')),
     '跳过支座必须如实写进 notes',
   )
-  const after = store.documentV7()
+  const after = store.documentV8()
   assert.equal(after.materials.length, 1)
   assert.equal(after.frameSections.length, 2)
   assert.equal(after.surfaceSections.length, 1)
@@ -330,7 +331,7 @@ test('未勾选面时 floorDead 不施加，不建工况，并写 note 说明原
   const report = generateFrame(store, options)
   assert.equal(report.slabs, 0)
   assert.equal(report.members, 87)
-  const document = store.documentV7()
+  const document = store.documentV8()
   assert.equal(document.patterns.length, 0)
   // 没有样式就没有工况 / 组合：求解器没有可解的东西，必须让用户知道原因。
   assert.equal(document.loadCases.length, 0)
@@ -351,7 +352,7 @@ test('未勾选面时 floorDead 不施加，不建工况，并写 note 说明原
 test('生成楼板 + 恒载：同时建静力工况（1.0 × 样式）与基本组合（1.0 × 工况）', () => {
   const store = emptyStore()
   const report = generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
 
   const pattern = document.patterns[0]
   assert.ok(pattern, '应先生成荷载样式')
@@ -393,7 +394,7 @@ test('连续生成两次：工况与组合按名复用，各仍只有 1 个；�
   const store = emptyStore()
   const first = generateFrame(store, baseOptions())
   const second = generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
 
   assert.deepEqual(first.created.cases, ['恒载'])
   assert.deepEqual(first.created.combinations, ['基本组合'])
@@ -420,7 +421,7 @@ test('自定义工况名 / 组合名：按给定名字建，连续生成仍复�
   options.load = { floorDead: 5000, caseName: '恒载工况', combinationName: '组合 A' }
 
   const first = generateFrame(store, options)
-  const document = store.documentV7()
+  const document = store.documentV8()
   assert.deepEqual(
     document.loadCases.map((loadCase) => loadCase.name),
     ['恒载工况'],
@@ -435,8 +436,8 @@ test('自定义工况名 / 组合名：按给定名字建，连续生成仍复�
   const second = generateFrame(store, options)
   assert.deepEqual(second.created.cases, [])
   assert.deepEqual(second.created.combinations, [])
-  assert.equal(store.documentV7().loadCases.length, 1)
-  assert.equal(store.documentV7().loadCombinations.length, 1)
+  assert.equal(store.documentV8().loadCases.length, 1)
+  assert.equal(store.documentV8().loadCombinations.length, 1)
 })
 
 test('已有同名工况但没引用本次样式：追加 1.0 引用并写 note，不覆盖原有引用', () => {
@@ -451,7 +452,7 @@ test('已有同名工况但没引用本次样式：追加 1.0 引用并写 note�
   })
 
   const report = generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
   assert.equal(document.loadCases.length, 1, '同名工况必须复用，不能建第二条')
   const loadCase = document.loadCases[0]
   assert.ok(loadCase)
@@ -486,7 +487,7 @@ test('已有同名组合但不含本次工况：复用组合、不修改它，�
   store.addCombination({ name: '基本组合', kind: 'linear-add', factors: { 活载: 1 } })
 
   const report = generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
   assert.equal(document.loadCombinations.length, 1, '同名组合必须复用')
   const combination = document.loadCombinations[0]
   assert.ok(combination)
@@ -510,19 +511,25 @@ test('已有同名组合但不含本次工况：复用组合、不修改它，�
 
 test('自定义定义名必须已存在：复用既有材料/截面，不从名字解析尺寸', () => {
   const store = emptyStore()
-  const steel = store.addMaterial({ name: 'Q355', kind: 'steel', E: 2.06e11, density: 7850 })
-  const custom = store.addFrameSection({ name: '柱 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } })
+  const steel = store.addMaterial(
+    materialOf({ id: 'unused', name: 'Q355', kind: 'steel', E: 2.06e11, density: 7850 }),
+  )
+  const custom = store.addFrameSection(
+    rectFrameSection('unused', '柱 500×500', steel, 0.5, 0.5),
+  )
   const options = baseOptions()
   options.defaults = { materialName: 'Q355', columnSection: '柱 500×500' }
   generateFrame(store, options)
-  const document = store.documentV7()
+  const document = store.documentV8()
   assert.equal(document.materials.length, 1)
   // 柱 500×500 + 缺省梁（面 150 在 surfaceSections 里，单独计）
   assert.equal(document.frameSections.length, 2)
   assert.equal(document.surfaceSections.length, 1)
   for (const column of columnsOf(document)) {
-    assert.equal(column.materialId, steel)
     assert.equal(column.sectionId, custom)
+    const section = store.getFrameSection(custom)
+    assert.ok(section !== undefined)
+    assert.equal(section.parts[0]?.materialId, steel)
   }
 })
 
@@ -531,10 +538,10 @@ test('自定义定义名必须已存在：复用既有材料/截面，不从名�
 test('再生成一次：构件叠加两份、id 不冲突；结点是派生产物（坐标合并）', () => {
   const store = emptyStore()
   const first = generateFrame(store, baseOptions())
-  const firstIds = new Set(store.documentV7().members.map((member) => member.id))
+  const firstIds = new Set(store.documentV8().members.map((member) => member.id))
 
   const second = generateFrame(store, baseOptions())
-  const after = store.documentV7()
+  const after = store.documentV8()
   assert.equal(after.members.length, 210)
   assert.equal(new Set(after.members.map((member) => member.id)).size, 210)
   const secondIds = after.members.map((member) => member.id).filter((id) => !firstIds.has(id))
@@ -552,7 +559,7 @@ test('再生成一次：构件叠加两份、id 不冲突；结点是派生产�
 
 test('undo 一次回到生成前，redo 一次完整重建（事务合成一条命令）', () => {
   const store = emptyStore()
-  const before = JSON.stringify(store.documentV7())
+  const before = JSON.stringify(store.documentV8())
   const sizeBefore = store.commands.size
 
   const report = generateFrame(store, baseOptions())
@@ -560,13 +567,13 @@ test('undo 一次回到生成前，redo 一次完整重建（事务合成一条�
   assert.equal(store.commands.size, sizeBefore + 1, '整个生成必须只占一条撤销步')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(JSON.parse(JSON.stringify(store.documentV7())), JSON.parse(before))
-  assert.equal(store.documentV7().members.length, 0)
-  assert.equal(store.documentV7().joints.filter((joint) => joint.support !== undefined).length, 0)
-  assert.equal(store.documentV7().loadCases.length, 0, '工况必须随事务一起回滚')
+  assert.deepEqual(JSON.parse(JSON.stringify(store.documentV8())), JSON.parse(before))
+  assert.equal(store.documentV8().members.length, 0)
+  assert.equal(store.documentV8().joints.filter((joint) => joint.support !== undefined).length, 0)
+  assert.equal(store.documentV8().loadCases.length, 0, '工况必须随事务一起回滚')
 
   assert.equal(store.redo(), true)
-  const redone = store.documentV7()
+  const redone = store.documentV8()
   assert.equal(redone.members.length, 105)
   assert.equal(redone.joints.filter((joint) => joint.support !== undefined).length, 12)
   assert.equal(redone.frameSections.length, 2)
@@ -641,10 +648,10 @@ test('非法输入：抛可操作错误、文档与撤销栈都不变（没有�
     const store = emptyStore()
     const options = baseOptions()
     testCase.mutate(options)
-    const before = structuredClone(store.documentV7())
+    const before = structuredClone(store.documentV8())
     const sizeBefore = store.commands.size
     assert.throws(() => generateFrame(store, options), testCase.pattern, testCase.label)
-    assert.deepEqual(store.documentV7(), before, `${testCase.label}：失败后文档必须原封不动`)
+    assert.deepEqual(store.documentV8(), before, `${testCase.label}：失败后文档必须原封不动`)
     assert.equal(store.commands.size, sizeBefore, `${testCase.label}：失败不应占用撤销步`)
   }
 })
@@ -658,7 +665,7 @@ test('全部 want 关闭：不写任何实体，也不占用撤销步', () => {
   assert.equal(report.members, 0)
   assert.equal(report.supports, 0)
   assert.equal(report.slabs, 0)
-  assert.equal(store.documentV7().members.length, 0)
+  assert.equal(store.documentV8().members.length, 0)
   assert.equal(store.commands.size, 0)
   assert.ok(report.notes.some((note) => note.includes('没有勾选任何生成内容')))
 })
@@ -667,7 +674,7 @@ test('全部 want 关闭：不写任何实体，也不占用撤销步', () => {
 
 test('previewFrameGeneration：数量与轴网坐标，空文档列出全部将新建的定义', () => {
   const store = emptyStore()
-  const document = store.documentV7()
+  const document = store.documentV8()
   const before = structuredClone(document)
 
   const preview = previewFrameGeneration(document, baseOptions())
@@ -726,8 +733,8 @@ test('previewFrameGeneration：数量与轴网坐标，空文档列出全部将�
 
 test('previewFrameGeneration：已有 C30 / 已有支座时只报告真正会新建和会新增的部分', () => {
   const store = emptyStore()
-  store.addMaterial({ name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })
-  const preview = previewFrameGeneration(store.documentV7(), baseOptions())
+  store.addMaterial(materialOf({ id: 'unused', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }))
+  const preview = previewFrameGeneration(store.documentV8(), baseOptions())
   assert.deepEqual(
     preview.creates,
     ['竖向框架 400×400', '水平框架 300×600', '面 150', '恒载', '工况 恒载', '组合 基本组合'],
@@ -735,7 +742,7 @@ test('previewFrameGeneration：已有 C30 / 已有支座时只报告真正会新
   )
 
   generateFrame(store, baseOptions())
-  const after = previewFrameGeneration(store.documentV7(), baseOptions())
+  const after = previewFrameGeneration(store.documentV8(), baseOptions())
   assert.deepEqual(after.creates, [], '定义与荷载样式都已存在时不应提示新建任何东西')
   assert.equal(after.members, 105, '预演的是"这一次"会新增的构件')
   assert.equal(after.supports, 0, '已有支座占用的柱脚会被跳过：预演必须与生成一致')
@@ -746,10 +753,10 @@ test('previewFrameGeneration：非法输入抛与生成相同的可操作错误'
   const options = baseOptions()
   options.stories.heights = [3.6, 0]
   assert.throws(
-    () => previewFrameGeneration(store.documentV7(), options),
+    () => previewFrameGeneration(store.documentV8(), options),
     /第 2 层高必须为正，当前 0/,
   )
-  assert.equal(store.documentV7().members.length, 0)
+  assert.equal(store.documentV8().members.length, 0)
 })
 
 /* ─────────────────────────── 规模冒烟 ─────────────────────────── */
@@ -809,7 +816,7 @@ test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）——单构�
   assert.equal(report.members, 84_050)
   assert.equal(report.slabs, 20_000)
   assert.equal(report.supports, 441)
-  assert.equal(bigStore.documentV7().members.length, 84_050)
+  assert.equal(bigStore.documentV8().members.length, 84_050)
 
   const ratio = bigPerMember / smallPerMember
   t.diagnostic(
@@ -832,11 +839,11 @@ test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）——单构�
 test('生成楼板：新建的面截面进 surfaceSections，参数只有 thickness（米）', () => {
   const store = emptyStore()
   generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
   const slab = document.surfaceSections.find((section) => section.name === '面 150')
   assert.ok(slab, '应当建出 面 150')
   // 面截面只有厚度口径（ADR-0045）：没有 shape、没有 kind、没有 properties。
-  assert.deepEqual(slab.params, { thickness: 0.15 })
+  assert.equal(slab.thickness, 0.15)
   assert.equal(
     document.frameSections.some((section) => section.name === '面 150'),
     false,
@@ -846,9 +853,9 @@ test('生成楼板：新建的面截面进 surfaceSections，参数只有 thickn
 
 test('生成楼板：已有同名面截面按名复用，不重复建截面', () => {
   const store = emptyStore()
-  const oldId = store.addSurfaceSection({ name: '面 150', params: { thickness: 0.15 } })
+  const oldId = store.addSurfaceSection(rectSurfaceSection('unused', '面 150', 'mat-1', 0.15))
   const report = generateFrame(store, baseOptions())
-  const slabs = store.documentV7().surfaceSections.filter((section) => section.name === '面 150')
+  const slabs = store.documentV8().surfaceSections.filter((section) => section.name === '面 150')
   assert.equal(slabs.length, 1, '同名面截面必须复用，而不是再建一条')
   assert.equal(slabs[0]?.id, oldId)
   assert.equal(
@@ -860,19 +867,17 @@ test('生成楼板：已有同名面截面按名复用，不重复建截面', ()
 
 test('生成楼板：同名框架截面不会被当面截面复用（两类不能混用）', () => {
   const store = emptyStore()
-  store.addFrameSection({
-    name: '面 150',
-    shape: 'rect',
-    params: { b: 0.4, h: 0.8 },
-  })
+  store.addFrameSection(rectFrameSection('unused', '面 150', 'mat-1', 0.4, 0.8))
   generateFrame(store, baseOptions())
-  const document = store.documentV7()
+  const document = store.documentV8()
   // 框架截面原样保留（生成器不去改别人的定义）。
   const frame = document.frameSections.find((section) => section.name === '面 150')
   assert.ok(frame)
-  assert.deepEqual(frame.params, { b: 0.4, h: 0.8 })
+  assert.deepEqual(frame.parts, [
+    { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.4, height: 0.8 },
+  ])
   // 面截面按自己的缺省名新建一条，与框架截面互不干扰。
   const surface = document.surfaceSections.find((section) => section.name === '面 150')
   assert.ok(surface, '应当在 surfaceSections 里新建 面 150')
-  assert.deepEqual(surface.params, { thickness: 0.15 })
+  assert.equal(surface.thickness, 0.15)
 })

@@ -23,6 +23,7 @@ import type { AnalysisModel, Load, Point3 } from '@building-in-one/bio-struct-an
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
+import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -30,11 +31,11 @@ import type { StructModel } from './model.ts'
 function beamModel(loads: readonly Load[], factor = 1, extra: Partial<StructModel> = {}): StructModel {
   return {
     name: 'gravity 线荷载用例',
-    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [
-      { id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [6, 0, 0]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [6, 0, 0]] },
     ],
     patterns: [{ id: 20, name: '恒载', kind: 'dead', loads }],
     loadCases: [
@@ -48,7 +49,7 @@ function beamModel(loads: readonly Load[], factor = 1, extra: Partial<StructMode
 function columnModel(loads: readonly Load[]): StructModel {
   return beamModel(loads, 1, {
     members: [
-      { id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [0, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [0, 0, 4]] },
     ],
   })
 }
@@ -68,16 +69,15 @@ function slabModel(
   const member = {
     id: 4,
     kind: 'surface' as const,
-    sectionId: 7,
-    materialId: 3,
+    sectionId: 'sec-7',
     points: [corners[0], corners[2]] as readonly [Point3, Point3],
     corners,
   }
   return {
     name: 'gravity 面荷载用例',
     frameSections: [],
-    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-3', 0.2)],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [member],
     patterns: [{ id: 20, name: '恒载', kind: 'dead', loads: [{ kind: 'surface', member: 4, direction, q }] }],
     loadCases: [
@@ -108,8 +108,7 @@ function wallModel(
   const member = {
     id: 4,
     kind: 'surface' as const,
-    sectionId: 7,
-    materialId: 3,
+    sectionId: 'sec-7',
     points: [corners[0], corners[2]] as readonly [Point3, Point3],
     corners,
     ...(behavior === undefined ? {} : { surface: { behavior } }),
@@ -117,8 +116,8 @@ function wallModel(
   return {
     name: '竖墙 gravity 面荷载用例',
     frameSections: [],
-    surfaceSections: [{ id: 7, name: '墙 t=200', params: { thickness: 0.2 } }],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    surfaceSections: [rectSurfaceSection('sec-7', '墙 t=200', 'mat-3', 0.2)],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [member],
     patterns: [{ id: 20, name: '恒载', kind: 'dead', loads: [{ kind: 'surface', member: 4, direction, q }] }],
     loadCases: [
@@ -147,8 +146,7 @@ function inclinedSlabModel(
   const member = {
     id: 4,
     kind: 'surface' as const,
-    sectionId: 7,
-    materialId: 3,
+    sectionId: 'sec-7',
     points: [corners[0], corners[2]] as readonly [Point3, Point3],
     corners,
     ...(behavior === undefined ? {} : { surface: { behavior } }),
@@ -156,8 +154,8 @@ function inclinedSlabModel(
   return {
     name: '斜板 gravity 面荷载用例',
     frameSections: [],
-    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-3', 0.2)],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [member],
     patterns: [{ id: 20, name: '恒载', kind: 'dead', loads: [{ kind: 'surface', member: 4, direction, q }] }],
     loadCases: [
@@ -282,7 +280,7 @@ test('线荷载 gravity 在竖杆上：横向为空、轴向按等效端节点�
 test('线荷载 gravity 在斜杆上：横向进 ElementLoad、轴向等效端力（3-4-5 斜杆）', () => {
   const model = beamModel([{ kind: 'line', member: 1, direction: 'gravity', q: 20_000 }], 1, {
     members: [
-      { id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [3, 0, 4]] },
     ],
   })
   const { forces, elementLoads, equivalentLoads } = firstCase(model)
@@ -313,7 +311,7 @@ test('线荷载 gravity 在斜杆上：横向进 ElementLoad、轴向等效端�
 test('斜杆 gravity 梯形线荷载：qx2 参与轴向等效（一致节点荷载公式）', () => {
   const model = beamModel([{ kind: 'line', member: 1, direction: 'gravity', q: 10_000, q2: 20_000 }], 1, {
     members: [
-      { id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [3, 0, 4]] },
     ],
   })
   const { forces, equivalentLoads, elementLoads } = firstCase(model)

@@ -18,27 +18,23 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
   DocumentMember,
-  FrameSectionDef,
-  MaterialDef,
+  FrameSection,
+  StructMaterial,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
+import { materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
-  id: 1,
-  name: '300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const SECTION: FrameSection = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 
-const C30: MaterialDef = { id: 1, name: 'C30', kind: 'concrete', E: 3e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 const ANALYSIS_CONFIG: AnalysisConfig = {
   discretization: {},
@@ -81,8 +77,8 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
 }
 
 /** v7 文档（构造核心把坐标落成 joints）。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 
 test('deriveReadOnly：结果与构造时的 v7 派生一致，分析结点 id == joint id', () => {
@@ -124,7 +120,7 @@ test('deriveReadOnly：不写 derived、不换 revision、不改 joints / 依赖
 test('deriveReadOnly：分析禁令下与 derive() 同一判据（显式拒绝，不静默派生）', () => {
   const opened = StructModelStore.open(
     baseDocument({
-      materials: [{ id: 1, name: 'C30', kind: 'concrete', E: -1 }],
+      materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: -1 })],
     }),
     { mode: 'editable' },
   )

@@ -5,32 +5,25 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  FORMAT_VERSION_V7,
-  documentV7FromV6Shape,
+  FORMAT_VERSION_V8,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLoadCase,
   DocumentMember,
   LoadPatternV7,
-  MaterialDef,
+  StructMaterial,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructModel } from './model.ts'
 import type { OpenOptions } from './store.ts'
 import { NODES, StructModelStore } from './store.ts'
-import {
-  addMemberFromCoords,
-  addSupportForMemberEnd,
-  patchMemberFromCoords,
-  pointsOf,
-  updateMemberFromCoords,
-  updateMembersFromCoords,
-} from './test-support.ts'
+import { addMemberFromCoords, addSupportForMemberEnd, patchMemberFromCoords, pointsOf, updateMemberFromCoords, updateMembersFromCoords, materialOf, rectFrameSection } from './test-support.ts'
 
 /**
  * 仓库 ↔ 文档：往返、id 分配、截面/材料/分组 CRUD、依赖图失效。
@@ -40,21 +33,11 @@ import {
  * 而不是靠"派生失败就跳过"蒙混过去。
  */
 
-const COLUMN_SECTION: FrameSectionDef = {
-  id: 4,
-  name: '柱 400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
-}
+const COLUMN_SECTION: FrameSection = rectFrameSection('sec-4', '柱 400×400', 'mat-6', 0.4, 0.4)
 
-const BEAM_SECTION: FrameSectionDef = {
-  id: 5,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const BEAM_SECTION: FrameSection = rectFrameSection('sec-5', '梁 300×600', 'mat-6', 0.3, 0.6)
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** v6 坐标形状夹具（只作为构造输入；产品路径不会产生它）。 */
 function baseDocumentV6(): ProjectDocument {
@@ -72,8 +55,7 @@ function baseDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'C1',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [0, 0, 0],
           [0, 4, 0],
@@ -83,8 +65,7 @@ function baseDocumentV6(): ProjectDocument {
         id: 2,
         kind: 'frame',
         name: 'C2',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [6, 0, 0],
           [6, 4, 0],
@@ -94,8 +75,7 @@ function baseDocumentV6(): ProjectDocument {
         id: 3,
         kind: 'frame',
         name: 'B1',
-        sectionId: 5,
-        materialId: 6,
+        sectionId: 'sec-5',
         points: [
           [0, 4, 0],
           [6, 4, 0],
@@ -126,8 +106,8 @@ function baseDocumentV6(): ProjectDocument {
 }
 
 /** v7 文档：坐标形状由构造核心一次性落成 joints。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 function createStore(): StructModelStore {
@@ -161,8 +141,22 @@ function newCase(
 }
 
 /** 一份与文档无关的新截面定义（id 由仓库分配）。 */
-function newSection(name = '新截面'): Omit<FrameSectionDef, 'id'> {
-  return { name, shape: 'rect', params: { b: 0.2, h: 0.4 } }
+function newSection(name = '新截面'): Omit<FrameSection, 'id'> {
+  return {
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.2, height: 0.4 }],
+  }
+}
+
+/** 一份与文档无关的新材料定义（v8：E kPa、density kN/m³；id 由仓库分配）。 */
+function newMaterial(name = 'C35', E = 3.15e10): Omit<StructMaterial, 'id'> {
+  return {
+    name,
+    kind: 'concrete',
+    elastic: { E: E / 1000, nu: 0.2, density: 24.5 },
+  }
 }
 
 /** 一份与文档无关的新构件定义（id 由仓库分配）；默认一根落在屋面层的新梁。 */
@@ -172,8 +166,7 @@ function newMember(
   return {
     kind: 'frame',
     name: '新梁',
-    sectionId: 5,
-    materialId: 6,
+    sectionId: 'sec-5',
     points: [
       [0, 0, 4],
       [6, 0, 4],
@@ -196,22 +189,22 @@ function errorMessage(run: () => void): string {
 
 test('往返：from(JSON 往返后的 snapshot) 与原仓库等价', () => {
   const store = createStore()
-  const snapshot = store.documentV7()
+  const snapshot = store.documentV8()
 
   // 只比"同一对象自己"会恒真：把 snapshot 改成夹带 IR 也测不出来。
   // 走一遍 JSON 文本（存盘的真实形态）再打开。
   const wire: unknown = JSON.parse(JSON.stringify(snapshot))
   const reopened = StructModelStore.from(wire)
 
-  assert.deepEqual(reopened.documentV7(), JSON.parse(JSON.stringify(snapshot)))
+  assert.deepEqual(reopened.documentV8(), JSON.parse(JSON.stringify(snapshot)))
 })
 
 test('往返：派生不写回文档，二次 snapshot 完全一致', () => {
   const store = createStore()
-  const before = store.documentV7()
+  const before = store.documentV8()
 
   store.derive()
-  const after = store.documentV7()
+  const after = store.documentV8()
 
   assert.deepEqual(after, before, '派生是纯计算，快照不得变化')
   assert.equal(store.derived?.model.elements.length, 3)
@@ -221,7 +214,7 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
   const store = createStore()
   store.derive()
 
-  const snapshot = store.documentV7()
+  const snapshot = store.documentV8()
   assert.deepEqual(Object.keys(snapshot).sort(), [
     'analysisConfig',
     'codes',
@@ -239,6 +232,7 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
     'nextId',
     'nextJointId',
     'patterns',
+    'solidSections',
     'specializations',
     'surfaceSections',
     'units',
@@ -257,13 +251,17 @@ test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id 
     frameSections: source.frameSections,
     materials: source.materials,
   })
-  const snapshot = store.documentV7()
+  const snapshot = store.documentV8()
 
-  assert.equal(snapshot.formatVersion, FORMAT_VERSION_V7)
+  assert.equal(snapshot.formatVersion, FORMAT_VERSION_V8)
   assert.equal(snapshot.units, 'SI')
   assert.equal(snapshot.conventions, CONVENTIONS)
   assert.equal(snapshot.guid.length, 22, '新建文档会生成一个 IFC GlobalId')
-  assert.equal(snapshot.nextId, 7, 'max(members 1–3, sections 4–5, material 6) + 1')
+  assert.equal(
+    snapshot.nextId,
+    4,
+    '数字 id 水位线只含构件 / 组等（截面 / 材料是字符串 id，不参与）',
+  )
   assert.deepEqual(snapshot.groups, [])
   // 支座不是顶层集合（ADR-0057）：它只是 `joints[].support`，这里没有任何支座。
   assert.deepEqual(snapshot.joints.filter((joint) => joint.support !== undefined), [])
@@ -285,7 +283,7 @@ test('新建：显式给出的 nextId / guid 不被补齐逻辑覆盖', () => {
     nextId: 100,
     guid: source.guid,
   })
-  const snapshot = store.documentV7()
+  const snapshot = store.documentV8()
 
   assert.equal(snapshot.guid, source.guid)
   assert.equal(snapshot.nextId, 100)
@@ -293,7 +291,7 @@ test('新建：显式给出的 nextId / guid 不被补齐逻辑覆盖', () => {
 
 test('往返：from 原样保留 guid / nextId / 约定 / 特化 / 规范 / 分析设置', () => {
   const original = baseDocument()
-  const snapshot = StructModelStore.from(original).documentV7()
+  const snapshot = StructModelStore.from(original).documentV8()
 
   assert.equal(snapshot.guid, original.guid)
   assert.equal(snapshot.nextId, 9)
@@ -303,65 +301,72 @@ test('往返：from 原样保留 guid / nextId / 约定 / 特化 / 规范 / 分�
   assert.deepEqual(snapshot.analysisConfig, original.analysisConfig)
 })
 
-test('id：新建截面从 nextId 发号并推进计数器', () => {
+test('id：新建截面用 sec-N 字符串 id，不占用数字 nextId', () => {
   const store = createStore()
   const id = store.addFrameSection(newSection())
 
-  assert.equal(id, 9)
-  assert.equal(store.getFrameSection(9)?.name, '新截面')
-  assert.equal(store.documentV7().nextId, 10)
+  assert.equal(id, 'sec-6', '现有 sec-4 / sec-5 → 下一个 sec-6')
+  assert.equal(store.getFrameSection('sec-6')?.name, '新截面')
+  assert.equal(store.documentV8().nextId, 9, '截面 id 是字符串，不推进数字水位线')
 })
 
-test('id：删除实体不回退 nextId，已删除的编号不再复用', () => {
+test('id：删除截面后 sec-N 不回退，已删除的编号不再复用', () => {
   const store = createStore()
   const first = store.addFrameSection(newSection())
   store.removeFrameSection(first)
 
-  assert.equal(store.documentV7().nextId, 10, '删除不得回退高水位')
-
   const second = store.addFrameSection(newSection())
-  assert.equal(second, 10, '下一次分配必须越过已删除的编号')
-  assert.equal(store.getFrameSection(9), undefined)
+  assert.equal(first, 'sec-6')
+  // v8 的 sec-N 由"现有定义的最大编号 + 1"发号（文档里没有额外的字符串 id
+  // 水位线）：删掉最后一个编号后，下一个会重新用 sec-6。删除不回退的是**数字 id**
+  // 水位线（`nextId`），字符串 id 的复用边界写在 ADR-0059 的 P1 口径里。
+  assert.equal(second, 'sec-6')
+  assert.notEqual(store.getFrameSection('sec-6'), undefined)
 })
 
-test('id：跨类实体共用同一条高水位，不会撞号', () => {
+test('id：截面 / 材料的字符串 id 与数字实体 id 互不影响', () => {
   const store = createStore()
   const sectionId = store.addFrameSection(newSection())
-  const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
-  const groupId = store.addGroupV7({ kind: 'storey', name: '三层', attributes: {} })
+  const materialId = store.addMaterial(newMaterial())
+  const groupId = store.addGroupV8({ kind: 'storey', name: '三层', attributes: {} })
 
-  assert.deepEqual([sectionId, materialId, groupId], [9, 10, 11])
-  assert.equal(store.documentV7().nextId, 12)
+  assert.equal(sectionId, 'sec-6')
+  assert.equal(materialId, 'mat-7')
+  assert.equal(groupId, 9, '数字水位线（9）只给数字实体发号')
+  assert.equal(store.documentV8().nextId, 10)
 })
 
-test('id：撤销"新建"会把 nextId 一并退回，重做得到同一个 id', () => {
+test('id：撤销"新建截面"删除该 id，重做得到同一个 id', () => {
   const store = createStore()
   const id = store.addFrameSection(newSection())
-  assert.equal(store.documentV7().nextId, 10)
+  assert.equal(store.documentV8().nextId, 9)
 
   assert.equal(store.undo(), true)
   assert.equal(store.getFrameSection(id), undefined)
-  assert.equal(store.documentV7().nextId, 9, '撤销一次创建应恢复创建前的状态')
 
   assert.equal(store.redo(), true)
   assert.ok(store.getFrameSection(id), '重做必须恢复同一个 id，而不是重新发号')
-  assert.equal(store.documentV7().nextId, 10)
 })
 
 test('编辑：改截面定义可撤销', () => {
   const store = createStore()
-  const before = store.getFrameSection(5)!
+  const before = store.getFrameSection('sec-5')!
 
-  store.updateFrameSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
-  assert.deepEqual(store.getFrameSection(5)?.params, { b: 0.3, h: 0.8 })
+  store.updateFrameSection(
+    'sec-5',
+    rectFrameSection('sec-5', '梁 300×800', C30.id, 0.3, 0.8),
+  )
+  assert.deepEqual(store.getFrameSection('sec-5')?.parts, [
+    { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.3, height: 0.8 },
+  ])
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.getFrameSection(5), before)
+  assert.deepEqual(store.getFrameSection('sec-5'), before)
 })
 
 test('编辑：改分析设置可撤销（只换 analysisConfig，不动其它字段）', () => {
   const store = createStore()
-  const before = store.documentV7()
+  const before = store.documentV8()
   const next = {
     ...before.analysisConfig,
     type: 'modal' as const,
@@ -369,15 +374,15 @@ test('编辑：改分析设置可撤销（只换 analysisConfig，不动其它�
   }
 
   store.setAnalysisConfig(next)
-  const after = store.documentV7()
+  const after = store.documentV8()
   assert.deepEqual(after.analysisConfig, next)
   assert.equal(after.members.length, before.members.length, '改分析设置不应碰构件')
   assert.equal(after.guid, before.guid)
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7().analysisConfig, before.analysisConfig)
+  assert.deepEqual(store.documentV8().analysisConfig, before.analysisConfig)
   assert.equal(store.redo(), true)
-  assert.deepEqual(store.documentV7().analysisConfig, next)
+  assert.deepEqual(store.documentV8().analysisConfig, next)
 })
 
 test('编辑：删截面定义可撤销（未被引用时）', () => {
@@ -395,10 +400,10 @@ test('编辑：删截面定义可撤销（未被引用时）', () => {
 
 test('编辑：材料增删改都可撤销', () => {
   const store = createStore()
-  const id = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
+  const id = store.addMaterial(newMaterial())
   assert.ok(store.getMaterial(id))
 
-  store.updateMaterial(id, { name: 'C40', kind: 'concrete', E: 3.25e10 })
+  store.updateMaterial(id, newMaterial('C40', 3.25e10))
   assert.equal(store.getMaterial(id)?.name, 'C40')
 
   store.undo()
@@ -417,7 +422,7 @@ test('编辑：改构件截面引用可撤销，且只失效该构件', () => {
   store.clearInvalidation()
 
   store.setSection(1, sectionId)
-  assert.equal(store.memberV7(1)?.sectionId, sectionId)
+  assert.equal(store.memberV8(1)?.sectionId, sectionId)
 
   const affected = store.affected()
   assert.deepEqual(affected, [NODES.member(1), NODES.element(1), NODES.result])
@@ -425,37 +430,24 @@ test('编辑：改构件截面引用可撤销，且只失效该构件', () => {
   assert.ok(!affected.includes(NODES.element(3)), '梁的单元不应失效')
 
   store.undo()
-  assert.equal(store.memberV7(1)?.sectionId, 4)
-})
-
-test('编辑：改构件材料引用可撤销', () => {
-  const store = createStore()
-  const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
-
-  store.setMaterial(1, materialId)
-  assert.equal(store.memberV7(1)?.materialId, materialId)
-
-  store.undo()
-  assert.equal(store.memberV7(1)?.materialId, 6)
+  assert.equal(store.memberV8(1)?.sectionId, 'sec-4')
 })
 
 test('编辑：引用不存在的截面/材料时显式失败，不写坏引用', () => {
   const store = createStore()
-  assert.throws(() => store.setSection(1, 999), /框架截面 999/)
-  assert.throws(() => store.setMaterial(1, 999), /不能引用不存在的材料 999/)
-  assert.equal(store.memberV7(1)?.sectionId, 4, '失败不得改动构件')
-  assert.equal(store.memberV7(1)?.materialId, 6)
+  assert.throws(() => store.setSection(1, 'sec-999'), /框架截面 "sec-999"/)
+  assert.equal(store.memberV8(1)?.sectionId, 'sec-4', '失败不得改动构件')
 })
 
 test('删除：仍被构件引用的截面拒绝删除，错误可操作', () => {
   const store = createStore()
   const count = store.frameSections().length
 
-  assert.throws(() => store.removeFrameSection(5), /仍被 1 个构件引用：3（B1）/)
+  assert.throws(() => store.removeFrameSection('sec-5'), /仍被 1 个构件引用：3（B1）/)
   assert.match(
     (() => {
       try {
-        store.removeFrameSection(5)
+        store.removeFrameSection('sec-5')
         return ''
       } catch (error) {
         return (error as Error).message
@@ -464,17 +456,17 @@ test('删除：仍被构件引用的截面拒绝删除，错误可操作', () =>
     /先把这些构件的 sectionId 改到别的截面或清除/,
   )
   assert.equal(store.frameSections().length, count, '拒绝删除后定义必须原样保留')
-  assert.equal(store.getFrameSection(5)?.id, 5)
+  assert.equal(store.getFrameSection('sec-5')?.id, 'sec-5')
 })
 
 test('删除：仍被构件引用的材料拒绝删除，错误可操作', () => {
   const store = createStore()
 
-  assert.throws(() => store.removeMaterial(6), /仍被 3 个构件引用/)
-  assert.equal(store.getMaterial(6)?.id, 6)
+  assert.throws(() => store.removeMaterial('mat-6'), /仍被 2 条截面引用/)
+  assert.equal(store.getMaterial('mat-6')?.id, 'mat-6')
   assert.throws(
-    () => store.removeMaterial(6),
-    /先把这些构件的 materialId 改到别的材料或清除/,
+    () => store.removeMaterial('mat-6'),
+    /请先改掉这些截面的材料引用/,
   )
 })
 
@@ -482,7 +474,7 @@ test('依赖图：改截面使引用它的构件 → 单元 → 结果失效', (
   const store = createStore()
   store.clearInvalidation()
 
-  store.updateFrameSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
+  store.updateFrameSection('sec-5', rectFrameSection('sec-5', '梁 300×800', C30.id, 0.3, 0.8))
 
   const affected = store.affected()
   assert.ok(affected.includes(NODES.member(3)))
@@ -495,7 +487,7 @@ test('依赖图：改材料使引用它的全部构件与结果失效', () => {
   const store = createStore()
   store.clearInvalidation()
 
-  store.updateMaterial(6, { ...C30, E: 3.5e10 })
+  store.updateMaterial('mat-6', { ...C30, elastic: { ...C30.elastic, E: 3.5e7 } })
 
   const affected = store.affected()
   for (const id of [1, 2, 3]) {
@@ -508,7 +500,7 @@ test('依赖图：改材料后重新派生会用到新的 E', () => {
   const store = createStore()
   assert.equal(store.derive().model.elements[0]!.props?.['E'], 3.0e10)
 
-  store.updateMaterial(6, { ...C30, E: 3.5e10 })
+  store.updateMaterial('mat-6', { ...C30, elastic: { ...C30.elastic, E: 3.5e7 } })
 
   assert.equal(store.derive().model.elements[0]!.props?.['E'], 3.5e10)
 })
@@ -516,15 +508,15 @@ test('依赖图：改材料后重新派生会用到新的 E', () => {
 test('往返：编辑之后 from(snapshot) 仍等价，nextId 继续生效', () => {
   const store = createStore()
   const sectionId = store.addFrameSection(newSection())
-  store.updateFrameSection(sectionId, { name: '改名截面', shape: 'rect', params: { b: 0.25, h: 0.5 } })
-  store.addGroupV7({ kind: 'span', name: '第一跨', attributes: {} })
+  store.updateFrameSection(sectionId, rectFrameSection(sectionId, '改名截面', C30.id, 0.25, 0.5))
+  store.addGroupV8({ kind: 'span', name: '第一跨', attributes: {} })
 
-  const snapshot = store.documentV7()
+  const snapshot = store.documentV8()
   const reopened = StructModelStore.from(snapshot)
 
-  assert.deepEqual(reopened.documentV7(), snapshot)
+  assert.deepEqual(reopened.documentV8(), snapshot)
   const next = reopened.addFrameSection(newSection('再新建'))
-  assert.equal(next, snapshot.nextId, '重开后的分配应接着持久化的 nextId')
+  assert.equal(next, 'sec-7', '重开后的发号接着现有 sec-N')
 })
 
 test('打开：只接受 v7；v4 / v5 / v6 与未知版本都显式拒绝', () => {
@@ -562,7 +554,7 @@ test('打开：非对象根 / 缺字段给出可操作错误，不是原生 Type
   }
   assert.throws(() => StructModelStore.from({}), /format-version-unsupported/)
   assert.throws(
-    () => StructModelStore.from({ formatVersion: FORMAT_VERSION_V7, units: 'SI' }),
+    () => StructModelStore.from({ formatVersion: FORMAT_VERSION_V8, units: 'SI' }),
     /members 不是数组|文档字段 (members|frameSections) 必须是数组/,
   )
 })
@@ -593,11 +585,11 @@ test('打开：重复 id 拒绝打开，消息列出 validateProjectDocument 的
     () =>
       StructModelStore.from({
         ...source,
-        // 同一个截面 id 5 出现两次：updateSection(5) 会同时改两条。
+        // 同一个截面 id `sec-5` 出现两次：updateSection 会同时改两条。
         frameSections: [...source.frameSections, { ...BEAM_SECTION }],
         surfaceSections: [],
       }),
-    /section-duplicate: 框架截面 id 重复: 5/,
+    /section-duplicate: 截面 id="sec-5"/,
   )
 })
 
@@ -625,17 +617,24 @@ test('打开：悬空截面/材料引用拒绝打开', () => {
     () =>
       StructModelStore.from({
         ...source,
-        members: [{ ...source.members[0]!, sectionId: 999 }],
+        members: [{ ...source.members[0]!, sectionId: 'sec-999' }],
       }),
     /member-section-missing/,
   )
+  // v8 的材料引用在截面 parts 上：悬空材料必须报错（不再有构件级 materialId）。
   assert.throws(
     () =>
       StructModelStore.from({
         ...source,
-        members: [{ ...source.members[0]!, materialId: 999 }],
+        frameSections: [
+          {
+            ...source.frameSections[0]!,
+            parts: source.frameSections[0]!.parts.map((part) => ({ ...part, materialId: 'mat-999' })),
+          },
+          ...source.frameSections.slice(1),
+        ],
       }),
-    /material-missing/,
+    /part-material-missing/,
   )
 })
 
@@ -643,7 +642,7 @@ test('打开：缺特化插件只是 warning，不阻止打开（ADR-0017 §五�
   const source = baseDocument()
   // 项目声明的 multistory 未装配、分组种类未注册，都应是 warning。
   const store = StructModelStore.from(source)
-  assert.ok(store.getGroupV7(7), '数据仍可只读查看')
+  assert.ok(store.getGroupV8(7), '数据仍可只读查看')
 })
 
 test('新建：members 不是数组时抛可操作错误（maxEntityId 守卫）', () => {
@@ -664,28 +663,27 @@ test('依赖图：构造时派生失败不留下永久零边，修好后重新�
     surfaceSections: [],
     materials: [C30],
     members: [
-      { id: 1, kind: 'frame', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-999', points: [[0, 0, 4], [6, 0, 4]] },
     ],
   })
-  assert.throws(() => store.derive(), /框架截面 999/)
+  assert.throws(() => store.derive(), /不存在的框架截面 "sec-999"/)
   assert.equal(store.graph.size, 0, '派生失败时依赖图为空——但不应是永久状态')
 
-  store.setSection(1, 5)
+  store.setSection(1, 'sec-5')
   store.clearInvalidation()
   assert.equal(store.derive().model.elements.length, 1)
   assert.ok(store.graph.size > 0, '成功派生必须重建 member → element → result 的边')
 
   store.clearInvalidation()
-  store.updateFrameSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
+  store.updateFrameSection('sec-5', rectFrameSection('sec-5', '梁 300×800', C30.id, 0.3, 0.8))
   assert.equal(store.affected().at(-1), NODES.result)
 })
 
 test('仓库：未知构件与未知定义都显式失败', () => {
   const store = createStore()
-  assert.throws(() => store.setSection(999, 4), /未知构件: 999/)
-  assert.throws(() => store.setMaterial(999, 6), /未知构件: 999/)
-  assert.throws(() => store.updateFrameSection(999, newSection('x')), /未知框架截面: 999/)
-  assert.throws(() => store.updateMaterial(999, C30), /未知材料: 999/)
+  assert.throws(() => store.setSection(999, 'sec-4'), /未知构件: 999/)
+  assert.throws(() => store.updateFrameSection('sec-999', newSection('x')), /未知框架截面/)
+  assert.throws(() => store.updateMaterial('mat-999', newMaterial()), /未知材料/)
   assert.throws(() => store.removeGroup(999), /未知分组: 999/)
 })
 
@@ -697,33 +695,33 @@ test('荷载样式：新建从 nextId 发号，snapshot 带 patterns，撤销时
   const patternId = store.addPattern(newPattern())
 
   assert.equal(patternId, 9)
-  assert.equal(store.patternsV7().find((pattern) => pattern.id === 9)?.name, '恒载样式')
-  assert.deepEqual(store.patternsV7().map((pattern) => pattern.id), [9])
-  assert.equal(store.documentV7().nextId, 10)
+  assert.equal(store.patternsV8().find((pattern) => pattern.id === 9)?.name, '恒载样式')
+  assert.deepEqual(store.patternsV8().map((pattern) => pattern.id), [9])
+  assert.equal(store.documentV8().nextId, 10)
 
   assert.equal(store.undo(), true)
-  assert.equal(store.patternsV7().find((pattern) => pattern.id === 9), undefined)
-  assert.equal(store.documentV7().nextId, 9)
+  assert.equal(store.patternsV8().find((pattern) => pattern.id === 9), undefined)
+  assert.equal(store.documentV8().nextId, 9)
 
   assert.equal(store.redo(), true)
-  assert.equal(store.patternsV7().find((pattern) => pattern.id === 9)?.id, 9)
+  assert.equal(store.patternsV8().find((pattern) => pattern.id === 9)?.id, 9)
 })
 
 test('荷载样式：整体替换可撤销，改的是同一批荷载的共享定义', () => {
   const store = createStore()
   const id = store.addPattern(newPattern())
-  const before = store.patternsV7().find((pattern) => pattern.id === id)!
+  const before = store.patternsV8().find((pattern) => pattern.id === id)!
   const q = (before.loads[0] as { q: number }).q
 
   store.updatePattern(id, {
     ...newPattern('恒载样式（改）'),
     loads: [{ kind: 'line', member: 3, direction: 'local-z', q: q * 2 }],
   })
-  assert.equal(store.patternsV7().find((pattern) => pattern.id === id)?.name, '恒载样式（改）')
-  assert.equal((store.patternsV7().find((pattern) => pattern.id === id)?.loads[0] as { q: number }).q, q * 2)
+  assert.equal(store.patternsV8().find((pattern) => pattern.id === id)?.name, '恒载样式（改）')
+  assert.equal((store.patternsV8().find((pattern) => pattern.id === id)?.loads[0] as { q: number }).q, q * 2)
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.patternsV7().find((pattern) => pattern.id === id), before)
+  assert.deepEqual(store.patternsV8().find((pattern) => pattern.id === id), before)
 })
 
 test('新建样式：名字为空 / 自重系数非法在入口就拒绝写入', () => {
@@ -738,20 +736,20 @@ test('新建样式：名字为空 / 自重系数非法在入口就拒绝写入',
     () => store.addPattern({ ...newPattern(), selfWeightMultiplier: Number.NaN }),
     /必须是有限且 ≥ 0/,
   )
-  assert.deepEqual(store.patternsV7(), [], '拒绝的编辑不得留下任何样式')
+  assert.deepEqual(store.patternsV8(), [], '拒绝的编辑不得留下任何样式')
 })
 
 test('改样式：非法定义拒绝写入，且原定义保持不变', () => {
   const store = createStore()
   const id = store.addPattern(newPattern())
-  const before = store.patternsV7().find((pattern) => pattern.id === id)!
+  const before = store.patternsV8().find((pattern) => pattern.id === id)!
 
   assert.throws(() => store.updatePattern(id, newPattern('')), /缺少名字/)
   assert.throws(
     () => store.updatePattern(id, { ...newPattern(), selfWeightMultiplier: -1 }),
     /必须是有限且 ≥ 0/,
   )
-  assert.deepEqual(store.patternsV7().find((pattern) => pattern.id === id), before, '失败的编辑不得改动样式')
+  assert.deepEqual(store.patternsV8().find((pattern) => pattern.id === id), before, '失败的编辑不得改动样式')
 })
 
 test('未被工况引用的自重样式不阻止打开（自重口径与派生一致）', () => {
@@ -762,8 +760,8 @@ test('未被工况引用的自重样式不阻止打开（自重口径与派生�
     selfWeightMultiplier: 1,
   })
 
-  const reopened = StructModelStore.from(store.documentV7())
-  assert.ok(reopened.patternsV7().find((pattern) => pattern.id === orphanId), '未被引用的自重样式不该让 from() 拒绝打开')
+  const reopened = StructModelStore.from(store.documentV8())
+  assert.ok(reopened.patternsV8().find((pattern) => pattern.id === orphanId), '未被引用的自重样式不该让 from() 拒绝打开')
 })
 
 test('删除守卫：仍被工况引用的样式拒绝删除并列出工况', () => {
@@ -775,28 +773,28 @@ test('删除守卫：仍被工况引用的样式拒绝删除并列出工况', ()
     () => store.removePattern(patternId),
     /仍被 1 个工况引用：.*恒载/,
   )
-  assert.ok(store.patternsV7().find((pattern) => pattern.id === patternId), '拒绝删除后样式必须原样保留')
+  assert.ok(store.patternsV8().find((pattern) => pattern.id === patternId), '拒绝删除后样式必须原样保留')
 
   // 先把工况删掉，才能删样式；删除后撤销要能恢复全部内容。
   store.removeCase('恒载')
   store.removePattern(patternId)
-  assert.equal(store.patternsV7().find((pattern) => pattern.id === patternId), undefined)
+  assert.equal(store.patternsV8().find((pattern) => pattern.id === patternId), undefined)
 
   store.undo()
-  assert.ok(store.patternsV7().find((pattern) => pattern.id === patternId), '撤销删除样式必须恢复定义')
+  assert.ok(store.patternsV8().find((pattern) => pattern.id === patternId), '撤销删除样式必须恢复定义')
   store.undo()
   assert.ok(store.getCase('恒载'), '再撤销一次应恢复工况')
 })
 
 test('工况：新建引用样式名，不占 id 计数器，可撤销', () => {
   const store = createStore()
-  const beforeNextId = store.documentV7().nextId
+  const beforeNextId = store.documentV8().nextId
   store.addPattern(newPattern())
   store.addCase(newCase('恒载', ['恒载样式'], [1.2]))
 
   // v4 的工况按名字识别，**不参与** nextId 发号。
   assert.deepEqual(store.getCase('恒载')?.loads, [{ pattern: '恒载样式', factor: 1.2 }])
-  assert.equal(store.documentV7().nextId, beforeNextId + 1, '只有样式占用了一个 id')
+  assert.equal(store.documentV8().nextId, beforeNextId + 1, '只有样式占用了一个 id')
 
   store.undo()
   assert.equal(store.getCase('恒载'), undefined)
@@ -938,15 +936,15 @@ test('往返：带 patterns / cases / combinations 的 snapshot 经 JSON 往返�
   store.addCase(newCase('恒载', ['恒载样式'], [1.2]))
   store.addCombination({ name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.35 } })
 
-  const snapshot = store.documentV7()
+  const snapshot = store.documentV8()
   assert.equal(snapshot.patterns.length, 1)
   assert.equal(snapshot.loadCases.length, 1)
 
   const wire: unknown = JSON.parse(JSON.stringify(snapshot))
   const reopened = StructModelStore.from(wire)
 
-  assert.deepEqual(reopened.documentV7(), JSON.parse(JSON.stringify(snapshot)))
-  assert.deepEqual(reopened.patternsV7(), snapshot.patterns)
+  assert.deepEqual(reopened.documentV8(), JSON.parse(JSON.stringify(snapshot)))
+  assert.deepEqual(reopened.patternsV8(), snapshot.patterns)
   assert.deepEqual(reopened.cases(), snapshot.loadCases)
   assert.deepEqual(reopened.combinations(), snapshot.loadCombinations)
 })
@@ -973,22 +971,22 @@ test('构件：新建从 nextId 发号，撤销退回计数器，重做复用同
   const id = addMemberFromCoords(store, newMember())
 
   assert.equal(id, 9)
-  assert.equal(store.memberV7(id)?.name, '新梁')
-  assert.equal(store.membersV7().length, 4)
-  assert.equal(store.documentV7().nextId, 10)
+  assert.equal(store.memberV8(id)?.name, '新梁')
+  assert.equal(store.membersV8().length, 4)
+  assert.equal(store.documentV8().nextId, 10)
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(id), undefined)
-  assert.equal(store.documentV7().nextId, 9, '撤销一次创建应恢复创建前的计数器')
+  assert.equal(store.memberV8(id), undefined)
+  assert.equal(store.documentV8().nextId, 9, '撤销一次创建应恢复创建前的计数器')
 
   assert.equal(store.redo(), true)
-  assert.equal(store.memberV7(id)?.id, id, '重做必须恢复同一个 id，而不是重新发号')
-  assert.equal(store.documentV7().nextId, 10)
+  assert.equal(store.memberV8(id)?.id, id, '重做必须恢复同一个 id，而不是重新发号')
+  assert.equal(store.documentV8().nextId, 10)
 })
 
 test('构件：整体替换几何可撤销，撤销后逐字段恢复', () => {
   const store = createStore()
-  const before = store.memberV7(1)!
+  const before = store.memberV8(1)!
 
   patchMemberFromCoords(store, 1, {
     ...before,
@@ -998,32 +996,32 @@ test('构件：整体替换几何可撤销，撤销后逐字段恢复', () => {
       [0, 5, 0],
     ],
   })
-  assert.equal(store.memberV7(1)?.name, 'C1 加高')
+  assert.equal(store.memberV8(1)?.name, 'C1 加高')
   assert.deepEqual(pointsOf(store, 1), [
     [0, 0, 0],
     [0, 5, 0],
   ])
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(1), before)
+  assert.deepEqual(store.memberV8(1), before)
 })
 
 test('构件：patch 模式只覆盖给出的键，beta/offsets 不被静默抹掉', () => {
   const store = createStore()
   // 先写入一份带转角与偏心的构件（模拟导入文档 / 手工编辑）。
   updateMemberFromCoords(store, 1, {
-    ...store.memberV7(1)!,
+    ...store.memberV8(1)!,
     beta: 0.5236,
     offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
   })
-  const withOrientation = store.memberV7(1)!
+  const withOrientation = store.memberV8(1)!
   assert.equal(withOrientation.beta, 0.5236)
   assert.deepEqual(withOrientation.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] })
 
   // 界面"只改截面"：补丁里没有 beta / offsets。
-  patchMemberFromCoords(store, 1, { sectionId: 5 })
-  const patched = store.memberV7(1)!
-  assert.equal(patched.sectionId, 5)
+  patchMemberFromCoords(store, 1, { sectionId: 'sec-5' })
+  const patched = store.memberV8(1)!
+  assert.equal(patched.sectionId, 'sec-5')
   // 逐位相等（不是"差不多"）：这正是数据丢失 bug 的判别断言。
   assert.equal(patched.beta, 0.5236)
   assert.deepEqual(patched.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] })
@@ -1033,23 +1031,23 @@ test('构件：patch 模式只覆盖给出的键，beta/offsets 不被静默抹�
 
   // 一次撤销回到 patch 之前（仍带着 beta/offsets），再撤销才回到最初。
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(1), withOrientation)
+  assert.deepEqual(store.memberV8(1), withOrientation)
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.beta, undefined)
-  assert.equal(store.memberV7(1)?.offsets, undefined)
+  assert.equal(store.memberV8(1)?.beta, undefined)
+  assert.equal(store.memberV8(1)?.offsets, undefined)
 })
 
 test('构件：patch 模式显式 undefined 删除可选键（不留值为 undefined 的键）', () => {
   const store = createStore()
   patchMemberFromCoords(store, 1, {
-    ...store.memberV7(1)!,
+    ...store.memberV8(1)!,
     beta: 0.1,
     offsets: { i: [0, 0.1, 0] },
     name: 'C1 改名',
   })
 
   patchMemberFromCoords(store, 1, { beta: undefined, offsets: undefined, name: undefined })
-  const after = store.memberV7(1)!
+  const after = store.memberV8(1)!
   assert.equal(Object.prototype.hasOwnProperty.call(after, 'beta'), false)
   assert.equal(Object.prototype.hasOwnProperty.call(after, 'offsets'), false)
   assert.equal(Object.prototype.hasOwnProperty.call(after, 'name'), false)
@@ -1063,25 +1061,25 @@ test('构件：patch 模式显式 undefined 删除可选键（不留值为 undef
 
 test('构件：patch 模式合并后仍走入口守卫，非法引用拒绝且不改文档', () => {
   const store = createStore()
-  const before = store.memberV7(1)!
+  const before = store.memberV8(1)!
   assert.throws(
-    () => patchMemberFromCoords(store, 1, { sectionId: 999 }),
-    /框架截面 999/,
+    () => patchMemberFromCoords(store, 1, { sectionId: 'sec-999' }),
+    /框架截面 "sec-999"/,
   )
-  assert.deepEqual(store.memberV7(1), before)
+  assert.deepEqual(store.memberV8(1), before)
   // 补丁给出非法几何同样被合并后的守卫拦住。
   assert.throws(
     () => patchMemberFromCoords(store, 1, { points: [[0, 0, 0]] }),
     /需要 2 个 joint|至少需要 2 个控制点/,
   )
-  assert.deepEqual(store.memberV7(1), before)
+  assert.deepEqual(store.memberV8(1), before)
 })
 
 test('批量更新构件：N 个构件共用一个撤销步，撤销后逐字段恢复（含 plasticHinge）', () => {
   const store = createStore()
-  const before1 = store.memberV7(1)!
-  const before2 = store.memberV7(2)!
-  const before3 = store.memberV7(3)!
+  const before1 = store.memberV8(1)!
+  const before2 = store.memberV8(2)!
+  const before3 = store.memberV8(3)!
   const commandsBefore = store.commands.size
 
   updateMembersFromCoords(store, [
@@ -1102,46 +1100,46 @@ test('批量更新构件：N 个构件共用一个撤销步，撤销后逐字段
   ])
 
   assert.equal(store.commands.size, commandsBefore + 1, '一批更新只占一个撤销步')
-  assert.deepEqual(store.memberV7(1)?.plasticHinge, {
+  assert.deepEqual(store.memberV8(1)?.plasticHinge, {
     i: { my: 1e5, mz: 2e4 },
     j: { my: 1e5, mz: 2e4 },
   })
-  assert.deepEqual(store.memberV7(3)?.plasticHinge, { i: { my: 3e5, mz: 4e4 }, alpha: 0.02 })
-  assert.deepEqual(store.memberV7(2), before2, '未更新的构件不动')
+  assert.deepEqual(store.memberV8(3)?.plasticHinge, { i: { my: 3e5, mz: 4e4 }, alpha: 0.02 })
+  assert.deepEqual(store.memberV8(2), before2, '未更新的构件不动')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(1), before1, '撤销后 plasticHinge 整键消失，而不是留一个空对象')
-  assert.deepEqual(store.memberV7(3), before3)
+  assert.deepEqual(store.memberV8(1), before1, '撤销后 plasticHinge 整键消失，而不是留一个空对象')
+  assert.deepEqual(store.memberV8(3), before3)
 })
 
 test('批量更新构件：重复 id / 未知构件 / 非法定义一次列全，一条都不写、不占撤销步', () => {
   const store = createStore()
-  const before1 = store.memberV7(1)!
-  const before3 = store.memberV7(3)!
+  const before1 = store.memberV8(1)!
+  const before3 = store.memberV8(3)!
   const commandsBefore = store.commands.size
 
   const message = errorMessage(() =>
     updateMembersFromCoords(store, [
-      { id: 1, definition: { ...before1, sectionId: 999 } },
+      { id: 1, definition: { ...before1, sectionId: 'sec-999' } },
       { id: 1, definition: before1 },
       { id: 99, definition: before1 },
     ]),
   )
   assert.match(message, /批量更新构件被拒绝（3 项问题，一条都没有写入）/)
-  assert.match(message, /updates\[0\]\.definition 非法：.*框架截面 999/)
+  assert.match(message, /updates\[0\]\.definition 非法：.*框架截面 "sec-999"/)
   assert.match(message, /updates\[1\]\.id=1 与同一批的另一条重复/)
   assert.match(message, /updates\[2\]\.id=99 在文档里找不到对应构件/)
 
   assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
-  assert.deepEqual(store.memberV7(1), before1, '拒绝的批量不得改任何构件')
-  assert.deepEqual(store.memberV7(3), before3)
+  assert.deepEqual(store.memberV8(1), before1, '拒绝的批量不得改任何构件')
+  assert.deepEqual(store.memberV8(3), before3)
 })
 
 test('批量更新构件：空数组被拒绝（不占撤销步），依赖图让结果失效', () => {
   const store = createStore()
   assert.throws(() => updateMembersFromCoords(store, []), /updates 不能是空数组/)
 
-  const before3 = store.memberV7(3)!
+  const before3 = store.memberV8(3)!
   updateMembersFromCoords(store, [
     {
       id: 3,
@@ -1158,16 +1156,15 @@ test('批量更新构件：空数组被拒绝（不占撤销步），依赖图�
 
 test('构件：引用的截面/材料不存在时拒绝写入，失败不改文档', () => {
   const store = createStore()
-  const before = store.memberV7(1)!
+  const before = store.memberV8(1)!
 
-  assert.throws(() => addMemberFromCoords(store, newMember({ sectionId: 999 })), /框架截面 999/)
-  assert.throws(() => addMemberFromCoords(store, newMember({ materialId: 999 })), /不能引用不存在的材料 999/)
+  assert.throws(() => addMemberFromCoords(store, newMember({ sectionId: 'sec-999' })), /框架截面 "sec-999"/)
   assert.throws(
-    () => updateMemberFromCoords(store, 1, { ...before, sectionId: 999 }),
-    /框架截面 999/,
+    () => updateMemberFromCoords(store, 1, { ...before, sectionId: 'sec-999' }),
+    /框架截面 "sec-999"/,
   )
-  assert.equal(store.membersV7().length, 3, '拒绝的新建不得留下构件')
-  assert.deepEqual(store.memberV7(1), before, '拒绝的修改不得改动构件')
+  assert.equal(store.membersV8().length, 3, '拒绝的新建不得留下构件')
+  assert.deepEqual(store.memberV8(1), before, '拒绝的修改不得改动构件')
 })
 
 test('构件几何：控制点不足 / 非 3 分量 / NaN / Infinity 都拒绝', () => {
@@ -1202,7 +1199,7 @@ test('构件几何：控制点不足 / 非 3 分量 / NaN / Infinity 都拒绝',
     () => addMemberFromCoords(store, newMember({ points: null as unknown as readonly Point3[] })),
     /测试夹具缺少构件几何|points 必须是控制点数组/,
   )
-  assert.equal(store.membersV7().length, 3, '几何非法的新建不得写入')
+  assert.equal(store.membersV8().length, 3, '几何非法的新建不得写入')
 })
 
 test('构件几何：首尾重合（精确或容差内）拒绝，超过容差才接受', () => {
@@ -1225,34 +1222,34 @@ test('构件几何：首尾重合（精确或容差内）拒绝，超过容差�
   )
 
   const accepted = addMemberFromCoords(store, newMember({ points: [[0, 0, 0], [1e-3, 0, 0]] }))
-  assert.ok(store.memberV7(accepted), '超过合并容差的两端点必须允许')
-  assert.equal(store.membersV7().length, 4)
+  assert.ok(store.memberV8(accepted), '超过合并容差的两端点必须允许')
+  assert.equal(store.membersV8().length, 4)
 })
 
 test('构件：sectionId / materialId 可缺省，派生显式说明缺什么', () => {
   const store = createStore()
   // exactOptionalPropertyTypes 下不能显式传 undefined，用解构真正"省略"这两个键。
-  const { sectionId: _sectionId, materialId: _materialId, ...withoutRefs } = newMember()
+  const { sectionId: _sectionId, ...withoutRefs } = newMember()
   const id = addMemberFromCoords(store, withoutRefs)
 
-  assert.ok(store.memberV7(id), '编辑入口只拦引用悬空，不替派生规则要求必须给出截面/材料')
-  assert.equal(store.memberV7(id)?.sectionId, undefined)
+  assert.ok(store.memberV8(id), '编辑入口只拦引用悬空，不替派生规则要求必须给出截面/材料')
+  assert.equal(store.memberV8(id)?.sectionId, undefined)
   assert.throws(() => store.derive(), /构件 9（frame）没有 sectionId/)
 })
 
 test('构件：删除未被引用的构件成功可撤销，且不回退 nextId', () => {
   const store = createStore()
-  const before = store.memberV7(3)!
+  const before = store.memberV8(3)!
 
   store.removeMember(3)
-  assert.equal(store.memberV7(3), undefined)
-  assert.equal(store.membersV7().length, 2)
-  assert.equal(store.documentV7().nextId, 9, '删除实体不得回退高水位')
+  assert.equal(store.memberV8(3), undefined)
+  assert.equal(store.membersV8().length, 2)
+  assert.equal(store.documentV8().nextId, 9, '删除实体不得回退高水位')
   assert.equal(store.derive().model.elements.length, 2, '删构件后派生单元数应减少')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(3), before, '撤销删除必须恢复构件的全部字段')
-  assert.equal(store.membersV7().length, 3)
+  assert.deepEqual(store.memberV8(3), before, '撤销删除必须恢复构件的全部字段')
+  assert.equal(store.membersV8().length, 3)
 })
 
 test('依赖图：新建构件后 member → element 边与派生结点/单元数正确', () => {
@@ -1293,7 +1290,7 @@ test('依赖图：改构件几何后结果失效，且不波及别的构件', ()
   store.clearInvalidation()
 
   updateMemberFromCoords(store, 1, {
-    ...store.memberV7(1)!,
+    ...store.memberV8(1)!,
     points: [
       [0, 0, 0],
       [0, 3, 0],
@@ -1329,44 +1326,44 @@ test('依赖图：新建与删除构件都会让结果失效', () => {
 
 test('不变式：undo 全链回到初始快照，redo 全链回到操作后快照', () => {
   const store = createStore()
-  const initial = store.documentV7()
+  const initial = store.documentV8()
 
   const sectionId = store.addFrameSection(newSection('新柱截面'))
-  const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
+  const materialId = store.addMaterial(newMaterial())
   const memberId = addMemberFromCoords(store, 
-    newMember({ kind: 'frame', name: 'C3', sectionId, materialId, points: [[8, 0, 0], [8, 4, 0]] }),
+    newMember({ kind: 'frame', name: 'C3', sectionId, points: [[8, 0, 0], [8, 4, 0]] }),
   )
   const supportJointId = addSupportForMemberEnd(store, { target: { kind: 'member-end', member: memberId, end: 'i' }, preset: 'fixed' })
   store.setJointSupport(supportJointId, { preset: 'pinned' })
   store.setJointSupport(supportJointId, undefined)
   updateMemberFromCoords(store, memberId, {
-    ...store.memberV7(memberId)!,
+    ...store.memberV8(memberId)!,
     points: [
       [8, 0, 0],
       [8, 6, 0],
     ],
   })
   store.removeMember(memberId)
-  store.addGroupV7({ kind: 'storey', name: '三层', parentId: 7, attributes: {} })
+  store.addGroupV8({ kind: 'storey', name: '三层', parentId: 7, attributes: {} })
 
-  const edited = store.documentV7()
+  const edited = store.documentV8()
 
   while (store.undo()) {
     // 一路撤销到底
   }
-  assert.deepEqual(store.documentV7(), initial, '全链撤销后必须逐字段回到初始文档')
+  assert.deepEqual(store.documentV8(), initial, '全链撤销后必须逐字段回到初始文档')
 
   while (store.redo()) {
     // 一路重做到底
   }
-  assert.deepEqual(store.documentV7(), edited, '全链重做后必须逐字段回到操作后的文档')
+  assert.deepEqual(store.documentV8(), edited, '全链重做后必须逐字段回到操作后的文档')
 })
 
 test('依赖图：删除构件后不残留已删除构件的节点与失效标记', () => {
   const store = createStore()
   store.derive()
   updateMemberFromCoords(store, 3, {
-    ...store.memberV7(3)!,
+    ...store.memberV8(3)!,
     points: [
       [0, 4, 0],
       [7, 4, 0],
@@ -1388,9 +1385,9 @@ function errorCodes(issues: readonly DocumentIssue[]): string[] {
 }
 
 /** 内容层 error：构件 1 引用了不存在的截面 999（editable 下可用 `setSection` 修好）。 */
-function documentWithMissingSection(): ProjectDocumentV7 {
+function documentWithMissingSection(): ProjectDocumentV8 {
   const source = baseDocument()
-  return { ...source, members: [{ ...source.members[0]!, sectionId: 999 }] }
+  return { ...source, members: [{ ...source.members[0]!, sectionId: 'sec-999' }] }
 }
 
 test('open：严格模式（缺省 / 显式）与 from 的拒绝消息逐字一致', () => {
@@ -1420,9 +1417,9 @@ test('open：editable 允许打开含 error 的文档，issues 与 analysisBlock
 
   assert.equal(result.analysisBlocked, true)
   assert.deepEqual(errorCodes(result.issues), ['member-section-missing'], 'issues 必须带上打开时的 error')
-  assert.equal(result.store.documentV7().guid, source.guid, '打开保留文档身份')
-  assert.equal(result.store.documentV7().formatVersion, FORMAT_VERSION_V7, '打开后统一为 v7')
-  assert.equal(result.store.membersV7().length, 1, '仓库确实打开了，构件可读')
+  assert.equal(result.store.documentV8().guid, source.guid, '打开保留文档身份')
+  assert.equal(result.store.documentV8().formatVersion, FORMAT_VERSION_V8, '打开后统一为 v7')
+  assert.equal(result.store.membersV8().length, 1, '仓库确实打开了，构件可读')
 })
 
 test('open：editable 不放宽文件层 error（units / formatVersion / 集合形状）', () => {
@@ -1464,7 +1461,7 @@ test('open：editable 同时有文件层与内容层 error 时优先拒（文件
       {
         ...source,
         analysisConfig: undefined,
-        members: [{ ...source.members[0]!, sectionId: 999 }],
+        members: [{ ...source.members[0]!, sectionId: 'sec-999' }],
       },
       { mode: 'editable' },
     ),
@@ -1482,7 +1479,7 @@ test('open：editable 且无 error 时与 strict 等价（analysisBlocked=false�
   assert.equal(strict.analysisBlocked, false)
   assert.equal(editable.analysisBlocked, false)
   assert.deepEqual(editable.issues, strict.issues)
-  assert.deepEqual(editable.store.documentV7(), strict.store.documentV7())
+  assert.deepEqual(editable.store.documentV8(), strict.store.documentV8())
   assert.equal(editable.store.derive().model.elements.length, 3)
   assert.ok(editable.store.derived, 'editable 但可分析时派生缓存照常建立')
 })
@@ -1502,7 +1499,7 @@ test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部
   const source = baseDocument()
   const broken = {
     ...source,
-    members: [{ ...source.members[0]!, sectionId: 999 }],
+    members: [{ ...source.members[0]!, sectionId: 'sec-999' }],
   }
   const { store, issues, analysisBlocked } = StructModelStore.open(broken, { mode: 'editable' })
 
@@ -1524,12 +1521,12 @@ test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部
 test('open：editable 下编辑 API 照常可用（改回已有截面引用，可撤销/重做）', () => {
   const { store } = StructModelStore.open(documentWithMissingSection(), { mode: 'editable' })
 
-  store.setSection(1, 4)
-  assert.equal(store.memberV7(1)?.sectionId, 4)
+  store.setSection(1, 'sec-4')
+  assert.equal(store.memberV8(1)?.sectionId, 'sec-4')
   assert.equal(store.undo(), true, '编辑照样进撤销栈')
-  assert.equal(store.memberV7(1)?.sectionId, 999)
+  assert.equal(store.memberV8(1)?.sectionId, 'sec-999')
   assert.equal(store.redo(), true)
-  assert.equal(store.memberV7(1)?.sectionId, 4)
+  assert.equal(store.memberV8(1)?.sectionId, 'sec-4')
 })
 
 test('open：editable 下增删构件照常可用，不因 analysisBlocked 被拒', () => {
@@ -1537,29 +1534,28 @@ test('open：editable 下增删构件照常可用，不因 analysisBlocked 被�
 
   const created = addMemberFromCoords(store, {
     kind: 'frame',
-    sectionId: 4,
-    materialId: 6,
+    sectionId: 'sec-4',
     points: [
       [0, 0, 0],
       [0, 3, 0],
     ],
   })
-  assert.ok(store.memberV7(created), '新构件已写入文档')
+  assert.ok(store.memberV8(created), '新构件已写入文档')
   store.removeMember(created)
-  assert.equal(store.memberV7(created), undefined)
+  assert.equal(store.memberV8(created), undefined)
 })
 
 test('open：editable 修好 error 后重新打开，analysisBlocked 恢复 false 且可派生', () => {
   const first = StructModelStore.open(documentWithMissingSection(), { mode: 'editable' })
-  first.store.setSection(1, 4)
+  first.store.setSection(1, 'sec-4')
 
-  const reopened = StructModelStore.open(first.store.documentV7(), { mode: 'editable' })
+  const reopened = StructModelStore.open(first.store.documentV8(), { mode: 'editable' })
   assert.equal(reopened.analysisBlocked, false)
   assert.deepEqual(errorCodes(reopened.issues), [])
   assert.equal(reopened.store.derive().model.elements.length, 1)
 
   // 修好的文档严格模式也必须能打开：editable 不是另一套文档语义。
-  const strict = StructModelStore.from(reopened.store.documentV7())
+  const strict = StructModelStore.from(reopened.store.documentV8())
   assert.equal(strict.derive().model.elements.length, 1)
 })
 

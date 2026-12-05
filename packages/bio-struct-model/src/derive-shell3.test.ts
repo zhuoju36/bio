@@ -15,11 +15,12 @@ import { test } from 'node:test'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
+import { rectSurfaceSection, materialOf } from './test-support.ts'
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
 
-const SLAB_SECTION = { id: 7, name: '板 t=200', params: { thickness: 0.2 } }
-const C30 = { id: 6, name: 'C30', kind: 'concrete' as const, E: 3.0e10, density: 2500 }
+const SLAB_SECTION = rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)
+const C30 = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })
 
 /** 三角面：corners[0] / corners[1] / corners[2]，锚点 = corners[0] / corners[2]。 */
 const TRIANGLE = [
@@ -45,8 +46,7 @@ function triangleModel(patch: Partial<StructModel> = {}): StructModel {
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [TRIANGLE[0], TRIANGLE[2]],
         corners: TRIANGLE,
       },
@@ -65,8 +65,7 @@ function quadModel(patch: Partial<StructModel> = {}): StructModel {
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [QUAD[0], QUAD[2]],
         corners: QUAD,
       },
@@ -110,7 +109,7 @@ test('派生：四角面的 IR 与 P6.1 逐位一致（shell4 + 4 结点 + densi
   const element = deriveAnalysisModel(quadModel()).model.elements[0]
   assert.equal(element?.type, 'shell4')
   assert.equal(element?.nodes.length, 4)
-  assert.equal(element?.props?.['density'], 2500, '四角壳照旧收密度（自重 / 质量）')
+  assert.ok(Math.abs(Number(element?.props?.['density']) - 2500) < 1e-9, '四角壳照旧收密度（自重 / 质量）')
 })
 
 test('派生：三角面的两个锚点仍是 corners[0] / corners[2]（3 点时最后一点）', () => {

@@ -11,7 +11,7 @@
  *  - 删除后撤销要**插回原下标**（`joints` 的顺序对用户可见）；
  *  - 新建构件时复用同坐标的既有结点必须与新建落在**同一条命令**里：
  *    按一次撤销 → 构件消失、结点重新变成无引用；
- *  - `documentV7()` → `from()` 往返不能丢字段（丢了会在存盘/打开后消失）。
+ *  - `documentV8()` → `from()` 往返不能丢字段（丢了会在存盘/打开后消失）。
  *
  * 孤立结点**不进派生 IR**：这里同时钉住"加了结点之后 `derive().model.nodes`
  * 不变"，避免有人顺手把它塞进 IR 让求解器矩阵奇异。
@@ -21,16 +21,16 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { Joint, Point3, ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
-import { addMemberFromCoords } from './test-support.ts'
+import { addMemberFromCoords, materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
 function baseDocumentV6(): ProjectDocument {
@@ -48,7 +48,6 @@ function baseDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -79,7 +78,7 @@ function storeWith(nodes: readonly Point3[]): StructModelStore {
 
 /** v7 的"孤立结点"：没有任何文档实体（构件 / 支座 / 荷载 / 编组 / 刚性连接）引用。 */
 function isolatedJoints(store: StructModelStore): readonly Joint[] {
-  return store.documentV7().joints.filter((joint) => store.jointReferences(joint.id).length === 0)
+  return store.documentV8().joints.filter((joint) => store.jointReferences(joint.id).length === 0)
 }
 
 /** 孤立结点的坐标（按 `joints` 文档顺序）。 */
@@ -88,26 +87,26 @@ function isolatedCoords(store: StructModelStore): readonly Point3[] {
 }
 
 /** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 test('addJoint：写入文档、返回 id，一次 undo 回到没有该结点（id 与水位线一起恢复）', () => {
   const store = StructModelStore.from(baseDocument())
   assert.deepEqual(isolatedCoords(store), [], '基础文档的两个端点都有构件引用')
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   const id = store.addJoint([0, 3, 0])
   assert.ok(Number.isInteger(id) && id > 0)
   assert.deepEqual(store.getJoint(id)?.coords, [0, 3, 0])
   assert.deepEqual(isolatedCoords(store), [[0, 3, 0]])
-  assert.equal(store.documentV7().joints.length, before.joints.length + 1)
+  assert.equal(store.documentV8().joints.length, before.joints.length + 1)
   assert.equal(store.commands.size, stepsBefore + 1, '新建结点 = 一步撤销')
 
   assert.equal(store.undo(), true)
   // 撤销后连水位线一起消失：文档与调用前逐字段一致。
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
   assert.equal(store.getJoint(id), undefined)
 
   assert.equal(store.redo(), true)
@@ -119,12 +118,12 @@ test('addJoint：同一坐标吸附既有结点（不占撤销步）；坏坐标
   const existing = isolatedJoints(store)[0]
   assert.ok(existing !== undefined)
   const stepsBefore = store.commands.size
-  const jointsBefore = store.documentV7().joints.length
+  const jointsBefore = store.documentV8().joints.length
 
   // 容差内（1e-6 m）视为同一结点：v7 的坐标只有一种身份，不产生重复 joint。
   assert.equal(store.addJoint([0, 3, 0.0000001]), existing.id)
   assert.equal(store.commands.size, stepsBefore, '吸附不占撤销步')
-  assert.equal(store.documentV7().joints.length, jointsBefore)
+  assert.equal(store.documentV8().joints.length, jointsBefore)
 
   // 与梁的 i 端 (0,0,0) 重合：吸附到那个端点 joint（同一坐标不能有两个身份）。
   const endpointJoint = store.jointAt([0, 0, 0])
@@ -132,7 +131,7 @@ test('addJoint：同一坐标吸附既有结点（不占撤销步）；坏坐标
   assert.equal(store.addJoint([0, 0, 0]), endpointJoint.id)
 
   assert.throws(() => store.addJoint([Number.NaN, 0, 0]), /3 个有限数/)
-  assert.deepEqual(store.documentV7().joints.length, jointsBefore, '失败的调用不改文档')
+  assert.deepEqual(store.documentV8().joints.length, jointsBefore, '失败的调用不改文档')
 })
 
 test('removeJoint：按下标删除；撤销插回原下标（顺序可见）', () => {
@@ -141,7 +140,7 @@ test('removeJoint：按下标删除；撤销插回原下标（顺序可见）', 
     [3, 3, 0],
     [6, 3, 0],
   ])
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const ids = isolatedJoints(store).map((joint) => joint.id)
   assert.equal(ids.length, 3)
   const middle = ids[1]
@@ -154,7 +153,7 @@ test('removeJoint：按下标删除；撤销插回原下标（顺序可见）', 
   ])
   assert.equal(store.undo(), true)
   assert.deepEqual(
-    store.documentV7().joints,
+    store.documentV8().joints,
     before.joints,
     '撤销必须插回原下标，不能追加到末尾',
   )
@@ -166,7 +165,7 @@ test('removeJoint：仍被 Link / 刚性连接 / 编组引用时整条拒绝（�
   const point: Point3 = [0, 3, 0]
   // v6 坐标形状构造：`links` / `rigidLinks` / `groups.nodeRefs` 在构造时落到
   // 同一个 joint 身份上（按坐标先到先得），正好用来验证 v7 的引用守卫。
-  const store = StructModelStore.from(documentV7FromV6Shape({
+  const store = StructModelStore.from(documentV8FromCoordinates({
     ...baseDocumentV6(),
     nextId: 11,
     isolatedNodes: [point],
@@ -185,7 +184,7 @@ test('removeJoint：仍被 Link / 刚性连接 / 编组引用时整条拒绝（�
   }).document)
   const joint = store.jointAt(point)
   assert.ok(joint !== undefined)
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   assert.throws(
     () => store.removeJoint(joint.id),
     (error: unknown) =>
@@ -195,14 +194,14 @@ test('removeJoint：仍被 Link / 刚性连接 / 编组引用时整条拒绝（�
       /编组 10/.test(error.message),
     '错误里必须点名全部引用方，用户才知道先删什么',
   )
-  assert.deepEqual(store.documentV7(), before, '失败的删除不改文档')
+  assert.deepEqual(store.documentV8(), before, '失败的删除不改文档')
   assert.equal(store.undo(), false, '失败的删除不占撤销步')
 
   // 解除引用后同一个结点可以删除；删除仍然可撤销（按原下标插回）。
   store.removeMember(8)
   store.removeRigidLinkV7(9)
   store.removeGroup(10)
-  const jointsBeforeRemove = structuredClone(store.documentV7().joints)
+  const jointsBeforeRemove = structuredClone(store.documentV8().joints)
   store.removeJoint(joint.id)
   assert.equal(
     isolatedJoints(store).some((candidate) => candidate.id === joint.id),
@@ -210,7 +209,7 @@ test('removeJoint：仍被 Link / 刚性连接 / 编组引用时整条拒绝（�
     '目标结点被删除',
   )
   store.undo()
-  assert.deepEqual(store.documentV7().joints, jointsBeforeRemove, '撤销把结点按原下标插回')
+  assert.deepEqual(store.documentV8().joints, jointsBeforeRemove, '撤销把结点按原下标插回')
 })
 
 test('新建构件复用被端点取代的已有结点：构件与"结点被引用"同一步撤销', () => {
@@ -218,7 +217,7 @@ test('新建构件复用被端点取代的已有结点：构件与"结点被引�
     [0, 3, 0],
     [0, 3, 6],
   ])
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const left = store.jointAt([0, 3, 0])
   const right = store.jointAt([0, 3, 6])
   assert.ok(left !== undefined && right !== undefined)
@@ -228,7 +227,6 @@ test('新建构件复用被端点取代的已有结点：构件与"结点被引�
   const created = addMemberFromCoords(store, {
     kind: 'frame',
     sectionId: SECTION.id,
-    materialId: C30.id,
     points: [
       [0, 3, 0],
       [0, 3, 6],
@@ -237,20 +235,20 @@ test('新建构件复用被端点取代的已有结点：构件与"结点被引�
   assert.equal(created, 2)
   assert.equal(store.commands.size, stepsBefore + 1, '建点 + 建构件 = 一步撤销')
   assert.deepEqual(
-    store.memberV7(created)?.joints,
+    store.memberV8(created)?.joints,
     [left.id, right.id],
     '复用已有结点身份，不重复建点',
   )
   assert.deepEqual(isolatedCoords(store), [], '两端都被构件引用')
-  assert.equal(store.documentV7().members.length, 2)
+  assert.equal(store.documentV8().members.length, 2)
 
   assert.equal(store.undo(), true)
   assert.deepEqual(
-    store.documentV7().joints,
+    store.documentV8().joints,
     before.joints,
     '一次撤销：构件消失、结点重新变成无引用（且身份不变）',
   )
-  assert.equal(store.memberV7(created), undefined)
+  assert.equal(store.memberV8(created), undefined)
   assert.deepEqual(isolatedCoords(store), [
     [0, 3, 0],
     [0, 3, 6],
@@ -265,7 +263,6 @@ test('新建构件按坐标吸附：只复用重合的结点；显式 snap:false
   addMemberFromCoords(store, {
     kind: 'frame',
     sectionId: SECTION.id,
-    materialId: C30.id,
     points: [
       [0, 3, 0],
       [0, 3, 6],
@@ -285,10 +282,9 @@ test('新建构件按坐标吸附：只复用重合的结点；显式 snap:false
       ],
       { snap: false },
     )
-    tx.addMemberV7({
+    tx.addMemberV8({
       kind: 'frame',
       sectionId: SECTION.id,
-      materialId: C30.id,
       joints: joints.map((joint) => joint.id),
     })
   })
@@ -310,21 +306,21 @@ test('孤立结点不进派生 IR：derive().model.nodes 不变（否则求解�
   assert.equal(b.model.nodes.length, 2, '一根梁只有两个结点')
 })
 
-test('documentV7 → from 往返保留无引用结点与 nextJointId（存盘/打开后不丢）', () => {
+test('documentV8 → from 往返保留无引用结点与 nextJointId（存盘/打开后不丢）', () => {
   const store = storeWith([
     [0, 3, 0],
     [1.5, 0, 0],
   ])
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const roundTrip = StructModelStore.from(before)
-  assert.deepEqual(roundTrip.documentV7().joints, before.joints)
-  assert.equal(roundTrip.documentV7().nextJointId, before.nextJointId)
+  assert.deepEqual(roundTrip.documentV8().joints, before.joints)
+  assert.equal(roundTrip.documentV8().nextJointId, before.nextJointId)
   assert.deepEqual(isolatedCoords(roundTrip), [
     [0, 3, 0],
     [1.5, 0, 0],
   ])
   assert.deepEqual(
-    isolatedCoords(StructModelStore.from(roundTrip.documentV7())),
+    isolatedCoords(StructModelStore.from(roundTrip.documentV8())),
     isolatedCoords(roundTrip),
     '二次往返仍然稳定',
   )

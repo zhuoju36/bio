@@ -3,19 +3,20 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
-  FrameSectionDef,
+  FrameSection,
   Support,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
+import { materialOf, rectFrameSection } from './test-support.ts'
 
 /**
  * **批量新建荷载组合**（`addCombinations`）的原子性契约。
@@ -31,14 +32,9 @@ import { StructModelStore } from './store.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
-  id: 4,
-  name: '柱 400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
-}
+const COLUMN_SECTION: FrameSection = rectFrameSection('sec-4', '柱 400×400', 'mat-6', 0.4, 0.4)
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 const SUPPORT: Support = {
   id: 7,
@@ -93,8 +89,7 @@ function baseDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'C1',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -127,16 +122,16 @@ function combination(
   return { name, kind, factors: { 恒载: 1.3, 活载: 1.5 } }
 }
 
-/** v7 文档的独立副本：`documentV7()` 交出内部对象，比较前先克隆。 */
-function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
-  return structuredClone(store.documentV7())
+/** v7 文档的独立副本：`documentV8()` 交出内部对象，比较前先克隆。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV8']> {
+  return structuredClone(store.documentV8())
 }
 
 /* ─────────────────────────── 成功路径 ─────────────────────────── */
 
 /** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序一致', () => {
@@ -150,7 +145,7 @@ test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序
     combination('标准组合'),
   ])
 
-  const after = store.documentV7()
+  const after = store.documentV8()
   assert.equal(names.length, 3)
   assert.deepEqual(names, ['基本组合 1', '基本组合 2', '标准组合'])
   assert.equal(after.loadCombinations.length, before.loadCombinations.length + 3)
@@ -172,14 +167,14 @@ test('成功：一次 undo 把组合逐字段还原，redo 再写回', () => {
     combination('基本组合 2'),
     combination('标准组合'),
   ])
-  assert.equal(store.documentV7().loadCombinations.length, 3, '先确认真的写进去了')
+  assert.equal(store.documentV8().loadCombinations.length, 3, '先确认真的写进去了')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations, '一次撤销全撤')
-  assert.equal(store.documentV7().nextId, before.nextId)
+  assert.deepEqual(store.documentV8().loadCombinations, before.loadCombinations, '一次撤销全撤')
+  assert.equal(store.documentV8().nextId, before.nextId)
 
   assert.equal(store.redo(), true, '批量写入同样支持重做')
-  assert.equal(store.documentV7().loadCombinations.length, 3)
+  assert.equal(store.documentV8().loadCombinations.length, 3)
 })
 
 test('成功：批量写入让结果失效（与单条新建同一依赖语义）', () => {
@@ -206,7 +201,7 @@ test('失败：第 2 条非法 → 一条都不写、命令栈不变', () => {
     /一条都没有写入/,
   )
 
-  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations, '合法的那条也不能留下')
+  assert.deepEqual(store.documentV8().loadCombinations, before.loadCombinations, '合法的那条也不能留下')
   assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
 })
 
@@ -221,7 +216,7 @@ test('失败：与已有组合重名 → 整体失败，不是"跳过非法的�
     /与文档已有组合.*重名/s,
   )
 
-  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations, '一条都不许写')
+  assert.deepEqual(store.documentV8().loadCombinations, before.loadCombinations, '一条都不许写')
   assert.equal(store.commands.size, commandsBefore)
 })
 
@@ -233,7 +228,7 @@ test('失败：批内两条重名 → 整体失败并点名是第几条', () => 
     () => store.addCombinations([combination('同名'), combination('同名')]),
     /definitions\[1\].*与本次的其它条目重名/s,
   )
-  assert.deepEqual(store.documentV7().loadCombinations, before.loadCombinations)
+  assert.deepEqual(store.documentV8().loadCombinations, before.loadCombinations)
 })
 
 test('失败：问题一次列全（不是遇到第一条就停）', () => {

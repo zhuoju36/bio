@@ -9,7 +9,7 @@
  * 而这里只要两个数组。
  *
  * 更关键的是：**它不需要任何新的几何算法**。生成器只是在既有能力上做组合——
- * 用 `addJoints` 建结点、用 `addMemberV7` 写构件（梁 / 柱 / 板都是构件）、
+ * 用 `addJoints` 建结点、用 `addMemberV8` 写构件（梁 / 柱 / 板都是构件）、
  * 用 `setJointSupport` 写结点支座、用 `addPattern` / `updatePattern` 写楼面荷载、
  * 用 `addMaterial` / `addFrameSection` / `addSurfaceSection` 补齐缺省定义。
  * 派生、校验、撤销、合并都复用现有实现，没有第二套真相。
@@ -95,23 +95,22 @@
 
 import {
   NODE_SNAP_TOLERANCE,
-  SHELL_THICKNESS_PARAM,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
+  FrameSection,
   Joint,
   LoadPatternV7,
-  MaterialDef,
   Point3,
-  ProjectDocumentV7,
-  FrameSectionDef,
-  SurfaceSectionDef,
+  ProjectDocumentV8,
+  StructMaterial,
   SurfaceLoad,
+  SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 
-import type { MemberV7Definition, StructModelStore } from './store.ts'
+import type { MemberV8Definition, StructModelStore } from './store.ts'
 
 /**
  * 结点索引容差（米）。
@@ -624,7 +623,7 @@ function distinctQuantized(values: readonly number[]): number {
  * 与写入无关（纯函数），预演与生成都调它。`document` 只读，用于判断
  * "哪些首层柱脚已经有支座"（同结点不允许两个支座，重复生成时必须跳过）。
  */
-function planFrame(document: ProjectDocumentV7, config: ValidatedOptions): FramePlan {
+function planFrame(document: ProjectDocumentV8, config: ValidatedOptions): FramePlan {
   const nx = config.xs.length
   const ny = config.ys.length
   const levels = config.zs.length
@@ -687,61 +686,84 @@ function planFrame(document: ProjectDocumentV7, config: ValidatedOptions): Frame
 /* ─────────────────────────── 缺省定义解析 ─────────────────────────── */
 
 /** 按名字找材料；同名多条时取第一条（文档校验会报重名）。 */
-function findMaterial(document: ProjectDocumentV7, name: string): MaterialDef | undefined {
+function findMaterial(document: ProjectDocumentV8, name: string): StructMaterial | undefined {
   return document.materials.find((material) => material.name === name)
 }
 
 /** 按名字找框架截面；同名多条时取第一条（文档校验会报重名）。 */
-function findFrameSection(document: ProjectDocumentV7, name: string): FrameSectionDef | undefined {
+function findFrameSection(document: ProjectDocumentV8, name: string): FrameSection | undefined {
   return document.frameSections.find((section) => section.name === name)
 }
 
 /** 按名字找面截面；同名多条时取第一条（文档校验会报重名）。 */
 function findSurfaceSection(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   name: string,
-): SurfaceSectionDef | undefined {
+): SurfaceSection | undefined {
   return document.surfaceSections.find((section) => section.name === name)
 }
 
 /** 按名字找荷载样式；同名多条时取第一条。 */
-function findPattern(document: ProjectDocumentV7, name: string): LoadPatternV7 | undefined {
+function findPattern(document: ProjectDocumentV8, name: string): LoadPatternV7 | undefined {
   return document.patterns.find((pattern) => pattern.name === name)
 }
 
 /** 按名字找荷载工况；同名多条时取第一条（派生会报 `loadcase-duplicate`）。 */
-function findCase(document: ProjectDocumentV7, name: string): DocumentLoadCase | undefined {
+function findCase(document: ProjectDocumentV8, name: string): DocumentLoadCase | undefined {
   return document.loadCases.find((loadCase) => loadCase.name === name)
 }
 
 /** 按名字找荷载组合；同名多条时取第一条（结果按组合名索引）。 */
 function findCombination(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   name: string,
 ): DocumentLoadCombination | undefined {
   return document.loadCombinations.find((combination) => combination.name === name)
 }
 
-/** 缺省材料 C30 的物理量：E = 30 GPa、ν = 0.2、ρ = 2500 kg/m³。 */
-const DEFAULT_MATERIAL_PHYSICS: Omit<MaterialDef, 'id' | 'name'> = {
+/**
+ * 缺省材料 C30 的物理量（v8 单位：E kPa、density kN/m³）。
+ *
+ * 30 GPa = 3.0e7 kPa；2500 kg/m³ = 2500×9.80665/1000 = 24.516625 kN/m³。
+ * 数值刻意保持与 v7 缺省（E=3e10 Pa、ρ=2500 kg/m³）**等价**：换版本的
+ * 生成结果在 SI 下逐位同值，不会因为单位改写而变重 / 变刚。
+ */
+const DEFAULT_MATERIAL_PHYSICS: Omit<StructMaterial, 'id' | 'name'> = {
   kind: 'concrete',
-  E: 3.0e10,
-  nu: 0.2,
-  density: 2500,
+  elastic: { E: 3.0e7, nu: 0.2, density: 24.516625 },
 }
 
-/** 缺省柱截面：400×400 矩形（米）。 */
-const DEFAULT_COLUMN_SECTION_DEFINITION: Omit<FrameSectionDef, 'id'> = {
+/** 缺省柱截面：400×400 矩形（米）。materialId 在写入时按本次生成的材料绑定。 */
+const DEFAULT_COLUMN_SECTION_DEFINITION: Omit<FrameSection, 'id'> = {
   name: DEFAULT_COLUMN_SECTION,
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: '', shape: 'rect', width: 0.4, height: 0.4 }],
 }
 
 /** 缺省梁截面：300×600 矩形（米）。 */
-const DEFAULT_BEAM_SECTION_DEFINITION: Omit<FrameSectionDef, 'id'> = {
+const DEFAULT_BEAM_SECTION_DEFINITION: Omit<FrameSection, 'id'> = {
   name: DEFAULT_BEAM_SECTION,
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [{ id: 'part-1', role: 'concrete', materialId: '', shape: 'rect', width: 0.3, height: 0.6 }],
+}
+
+/**
+ * 把截面模板里的**材料占位**换成本次生成解析到的 materialId。
+ *
+ * 模板在"计划"阶段还不知道材料 id（材料可能复用已有定义、也可能新建），
+ * 所以 `parts[].materialId` 先写空串；写入事务时一次性绑定。单纯用 `{...}` 覆盖
+ * 会在以后新增 part 类型时漏掉某个 part——统一 map 一遍。
+ */
+function bindSectionMaterial<T extends FrameSection | SurfaceSection>(
+  definition: Omit<T, 'id'>,
+  materialId: string,
+): Omit<T, 'id'> {
+  return {
+    ...definition,
+    parts: definition.parts.map((part) => ({ ...part, materialId })),
+  } as Omit<T, 'id'>
 }
 
 /**
@@ -750,41 +772,42 @@ const DEFAULT_BEAM_SECTION_DEFINITION: Omit<FrameSectionDef, 'id'> = {
  * 两个字段互斥、恰好有一个有值；预演只看 `create` 是否存在来判断
  * "会不会新建"，生成在事务里对 `create` 调 `add*`。
  */
-interface DefinitionPlan<T extends { readonly id: number }> {
-  readonly id: number | undefined
+interface DefinitionPlan<T extends { readonly id: string }> {
+  readonly id: string | undefined
   readonly create: Omit<T, 'id'> | undefined
   /** 复用同名定义但物理量/尺寸与缺省不同时的说明（生成时写进 notes）。 */
   readonly note: string | undefined
 }
 
-function reusePlan<T extends { readonly id: number }>(
-  id: number,
+function reusePlan<T extends { readonly id: string }>(
+  id: string,
   note: string | undefined,
 ): DefinitionPlan<T> {
   return { id, create: undefined, note }
 }
 
-function createPlan<T extends { readonly id: number }>(
+function createPlan<T extends { readonly id: string }>(
   create: Omit<T, 'id'>,
 ): DefinitionPlan<T> {
   return { id: undefined, create, note: undefined }
 }
 
 /** 解析材料：同名复用，缺省名不存在时新建，自定义名不存在时报错。 */
-function planMaterial(document: ProjectDocumentV7, name: string): DefinitionPlan<MaterialDef> {
+function planMaterial(document: ProjectDocumentV8, name: string): DefinitionPlan<StructMaterial> {
   const existing = findMaterial(document, name)
   if (existing !== undefined) {
     let note: string | undefined
     if (name === DEFAULT_FRAME_MATERIAL) {
       const differs =
         existing.kind !== DEFAULT_MATERIAL_PHYSICS.kind ||
-        existing.E !== DEFAULT_MATERIAL_PHYSICS.E ||
-        existing.nu !== DEFAULT_MATERIAL_PHYSICS.nu ||
-        existing.density !== DEFAULT_MATERIAL_PHYSICS.density
+        existing.elastic.E !== DEFAULT_MATERIAL_PHYSICS.elastic.E ||
+        existing.elastic.nu !== DEFAULT_MATERIAL_PHYSICS.elastic.nu ||
+        existing.elastic.density !== DEFAULT_MATERIAL_PHYSICS.elastic.density
       if (differs) {
         note =
           `已有材料 ${JSON.stringify(name)} 的物理量与本生成器的缺省值不同` +
-          `（E = ${existing.E} Pa，ν = ${String(existing.nu)}，ρ = ${String(existing.density)}）：` +
+          `（E = ${existing.elastic.E} kPa，ν = ${String(existing.elastic.nu)}，` +
+          `ρ = ${String(existing.elastic.density)} kN/m³）：` +
           '已按文档里的既有定义复用，没有覆盖。'
       }
     }
@@ -806,10 +829,10 @@ function planMaterial(document: ProjectDocumentV7, name: string): DefinitionPlan
  * 同名复用，缺省名不存在时新建，自定义名不存在时报错。
  */
 function planFrameSection(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   name: string,
   role: 'column' | 'beam',
-): DefinitionPlan<FrameSectionDef> {
+): DefinitionPlan<FrameSection> {
   const fallback =
     role === 'column' ? DEFAULT_COLUMN_SECTION_DEFINITION : DEFAULT_BEAM_SECTION_DEFINITION
   const existing = findFrameSection(document, name)
@@ -817,8 +840,17 @@ function planFrameSection(
     let note: string | undefined
     if (name === fallback.name) {
       const differs =
-        existing.shape !== fallback.shape ||
-        Object.keys(fallback.params).some((key) => existing.params[key] !== fallback.params[key])
+        existing.kind !== fallback.kind ||
+        existing.parts.length !== fallback.parts.length ||
+        existing.parts.some((part, index) => {
+          const template = fallback.parts[index]
+          if (template === undefined) return true
+          if (part.shape !== template.shape) return true
+          if (part.shape === 'rect' && template.shape === 'rect') {
+            return part.width !== template.width || part.height !== template.height
+          }
+          return false
+        })
       if (differs) {
         note =
           `已有截面 ${JSON.stringify(name)} 与生成器缺省尺寸不同：已按文档里的既有定义复用，` +
@@ -851,22 +883,22 @@ function slabSectionName(thickness: number): string {
  * "面截面"，不会被复用——那正是 ADR-0045 要消灭的混用。
  */
 function planSlabSection(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   thickness: number,
-): DefinitionPlan<SurfaceSectionDef> {
+): DefinitionPlan<SurfaceSection> {
   const name = slabSectionName(thickness)
   const existing = findSurfaceSection(document, name)
   if (existing !== undefined) {
-    const stored = existing.params[SHELL_THICKNESS_PARAM]
+    const stored = existing.thickness
     if (typeof stored !== 'number' || !Number.isFinite(stored) || stored <= 0) {
       throw new Error(
-        `面截面 ${JSON.stringify(name)} 已存在，但缺少合法的 params.${SHELL_THICKNESS_PARAM}，` +
+        `面截面 ${JSON.stringify(name)} 已存在，但缺少合法的 thickness，` +
           `当前 ${show(stored)}。请改用另一个 defaults.slabThickness，或先修正这个面截面。`,
       )
     }
     if (Math.abs(stored - thickness) > NODE_INDEX_TOLERANCE) {
       throw new Error(
-        `面截面 ${JSON.stringify(name)} 的 params.${SHELL_THICKNESS_PARAM} = ${stored} m，` +
+        `面截面 ${JSON.stringify(name)} 的 thickness = ${stored} m，` +
           `与当前面厚度 ${thickness} m 不符：名字按毫米生成，同名不同厚会让` +
           '"面 150" 实际不是 150。请改 defaults.slabThickness，或先改掉这个截面的名字。',
       )
@@ -875,7 +907,12 @@ function planSlabSection(
   }
   return createPlan({
     name,
-    params: { [SHELL_THICKNESS_PARAM]: thickness },
+    family: 'surface',
+    kind: 'uniform',
+    parts: [
+      { id: 'part-1', role: 'concrete', materialId: '', shape: 'rect', width: thickness, height: thickness },
+    ],
+    thickness,
   })
 }
 
@@ -907,7 +944,7 @@ interface LoadLayerPlan {
  * 组合则绝不修改、只在 notes 里说明它是否包含本次工况。
  */
 function planLoadLayer(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   config: ValidatedOptions,
 ): LoadLayerPlan | undefined {
   if (!config.wantSlabs || config.floorDead === undefined) return undefined
@@ -937,7 +974,7 @@ function planLoadLayer(
  * （`support-target-duplicate`），重复生成同一轴网时必须**跳过**已有支座，
  * 而不是让整次生成失败。畸形支座（缺 target / 悬空构件）跳过，交给校验器报告。
  */
-function occupiedSupportNodes(document: ProjectDocumentV7): ReadonlySet<string> {
+function occupiedSupportNodes(document: ProjectDocumentV8): ReadonlySet<string> {
   const keys = new Set<string>()
   // 支座是结点属性（ADR-0057）：没有 `supports` 数组，"已有支座"就是
   // `joints[].support !== undefined`。只看坐标集合即可判断生成时是否跳过。
@@ -964,7 +1001,7 @@ export function generateFrame(
   options: FrameGenerationOptions,
 ): FrameGenerationReport {
   const config = validateOptions(options)
-  const document = store.documentV7()
+  const document = store.documentV8()
   const plan = planFrame(document, config)
   const notes: string[] = []
   /**
@@ -1036,16 +1073,23 @@ export function generateFrame(
       columnPlan === undefined
         ? undefined
         : (columnPlan.id ??
-          editable.addFrameSection(requirePlanValue(columnPlan.create, '竖向框架截面')))
+          editable.addFrameSection(
+            bindSectionMaterial(requirePlanValue(columnPlan.create, '竖向框架截面'), materialId),
+          ))
     const beamSectionId =
       beamPlan === undefined
         ? undefined
-        : (beamPlan.id ?? editable.addFrameSection(requirePlanValue(beamPlan.create, '水平框架截面')))
+        : (beamPlan.id ??
+          editable.addFrameSection(
+            bindSectionMaterial(requirePlanValue(beamPlan.create, '水平框架截面'), materialId),
+          ))
     const slabSectionId =
       slabSectionPlan === undefined
         ? undefined
         : (slabSectionPlan.id ??
-          editable.addSurfaceSection(requirePlanValue(slabSectionPlan.create, '面截面')))
+          editable.addSurfaceSection(
+            bindSectionMaterial(requirePlanValue(slabSectionPlan.create, '面截面'), materialId),
+          ))
 
     // 结点坐标表：按 grid（i, j, k）唯一，坐标相同则复用同一个 Point3 实例。
     const nodeIndex = new NodeIndex()
@@ -1068,7 +1112,7 @@ export function generateFrame(
      * 这样"重复生成"不会把已有结点挪成新身份。
      */
     const specs: {
-      readonly base: Omit<MemberV7Definition, 'joints'>
+      readonly base: Omit<MemberV8Definition, 'joints'>
       readonly points: readonly Point3[]
     }[] = []
 
@@ -1081,7 +1125,7 @@ export function generateFrame(
         for (let j = 0; j < ny; j++) {
           for (let i = 0; i < nx; i++) {
             specs.push({
-              base: { kind: 'frame', sectionId: columnSectionId, materialId },
+              base: { kind: 'frame', sectionId: columnSectionId },
               points: [nodeAt(i, j, k), nodeAt(i, j, k + 1)],
             })
           }
@@ -1098,7 +1142,7 @@ export function generateFrame(
         for (let j = 0; j < ny; j++) {
           for (let i = 0; i < nx - 1; i++) {
             specs.push({
-              base: { kind: 'frame', sectionId: beamSectionId, materialId },
+              base: { kind: 'frame', sectionId: beamSectionId },
               points: [nodeAt(i, j, k), nodeAt(i + 1, j, k)],
             })
           }
@@ -1108,7 +1152,7 @@ export function generateFrame(
         for (let j = 0; j < ny - 1; j++) {
           for (let i = 0; i < nx; i++) {
             specs.push({
-              base: { kind: 'frame', sectionId: beamSectionId, materialId },
+              base: { kind: 'frame', sectionId: beamSectionId },
               points: [nodeAt(i, j, k), nodeAt(i, j + 1, k)],
             })
           }
@@ -1129,7 +1173,7 @@ export function generateFrame(
             const c2 = nodeAt(i + 1, j + 1, k)
             const c3 = nodeAt(i, j + 1, k)
             specs.push({
-              base: { kind: 'surface', sectionId: slabSectionId, materialId },
+              base: { kind: 'surface', sectionId: slabSectionId },
               points: [c0, c1, c2, c3],
             })
           }
@@ -1162,13 +1206,13 @@ export function generateFrame(
       }
       return id
     }
-    const definitions: MemberV7Definition[] = specs.map((spec) => ({
+    const definitions: MemberV8Definition[] = specs.map((spec) => ({
       ...spec.base,
       joints: spec.points.map(jointIdAt),
     }))
 
     // 一次批量写入：一条命令、一次撤销步；refresh=false 把派生留到下一次 derive()。
-    const memberIds = editable.addMembersV7(definitions, { refresh: false })
+    const memberIds = editable.addMembersV8(definitions, { refresh: false })
     if (memberIds.length !== plan.members) {
       throw new Error(
         `生成规则框架的内部错误：预演 ${plan.members} 根构件、实际写入 ${memberIds.length} 根。` +
@@ -1315,7 +1359,7 @@ export function generateFrame(
  * 它们与荷载样式常常同名（缺省都叫 `恒载`）。
  */
 export function previewFrameGeneration(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   options: FrameGenerationOptions,
 ): FrameGenerationPreview {
   const config = validateOptions(options)

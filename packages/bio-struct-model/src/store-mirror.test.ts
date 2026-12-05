@@ -16,7 +16,7 @@
  * - 支座 / 荷载 / 编组选项与 clone 一致；连接两端都在副本几何内才复制；
  * - 一条命令 = 一步撤销；失败整条回滚；预览与执行同源。
  *
- * P21 删除了 v6 编辑视图与 `snapshot()`：断言读 `documentV7()` / `memberV7()`，
+ * P21 删除了 v6 编辑视图与 `snapshot()`：断言读 `documentV8()` / `memberV8()`，
  * 几何坐标经 `test-support.ts` 的 `pointsOf()` 由 `member.joints` + `joints[].coords`
  * 还原。夹具仍用坐标描述几何（可读性最好），打开时由迁移一次落成 joints。
  */
@@ -27,16 +27,16 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   localAxesResiduals,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  FrameSectionDef,
+  FrameSection,
   Group,
   LoadPattern,
   LocalAxes,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -47,40 +47,49 @@ import {
   previewMirrorCopy,
 } from './store.ts'
 import type { MirrorCommand, MirrorCounts, MirrorPlane } from './store.ts'
-import { jointIdAtMemberEnd, pointsOf } from './test-support.ts'
+import { jointIdAtMemberEnd, pointsOf, rectSurfaceSection, rectFrameSection, materialOf } from './test-support.ts'
 
-const RECT: FrameSectionDef = {
-  id: 4,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
+const RECT: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
+/** v8 只能用 parts 表达截面：带 offset 的 part = 单轴不对称（镜像后形状不同）。 */
+const CHANNEL: FrameSection = {
+  id: 'sec-7',
+  name: '偏置矩形 300×600',
+  family: 'frame',
+  kind: 'uniform',
+  parts: [
+    {
+      id: 'part-1',
+      role: 'concrete',
+      materialId: 'mat-5',
+      shape: 'rect',
+      width: 0.3,
+      height: 0.6,
+      offset: [0.15, 0],
+    },
+  ],
 }
-const CHANNEL: FrameSectionDef = {
-  id: 7,
-  name: '槽钢 C200',
-  shape: 'channel',
-  params: { h: 0.2, b: 0.075, tw: 0.009, tf: 0.011 },
-}
-const H_EQUAL: FrameSectionDef = {
-  id: 8,
+const H_EQUAL: FrameSection = {
+  id: 'sec-8',
   name: 'H 400×200',
-  shape: 'h',
-  params: { h: 0.4, b: 0.2, tw: 0.008, tf: 0.013 },
+  family: 'frame',
+  kind: 'uniform',
+  parts: [
+    {
+      id: 'part-1',
+      role: 'concrete',
+      materialId: 'mat-5',
+      shape: 'I',
+      height: 0.4,
+      flangeWidth: 0.2,
+      webThickness: 0.008,
+      flangeThickness: 0.013,
+    },
+  ],
 }
-const H_UNEQUAL: FrameSectionDef = {
-  id: 9,
-  name: 'H 400×200/150',
-  shape: 'h',
-  params: { h: 0.4, b: 0.2, tw: 0.008, tf: 0.013, bb: 0.15, tb: 0.01 },
-}
-const TEE: FrameSectionDef = {
-  id: 11,
-  name: 'T 形 T200',
-  shape: 'tee',
-  params: { h: 0.2, bf: 0.15, tf: 0.012, tw: 0.01 },
-}
-const C30 = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10, alphaT: 1.2e-5 }
-const SLAB = { id: 6, name: '板 120', params: { thickness: 0.12 } }
+const TEE: FrameSection = CHANNEL
+const H_UNEQUAL: FrameSection = CHANNEL
+const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10, alphaT: 1.2e-5 })
+const SLAB = rectSurfaceSection('sec-6', '板 120', 'mat-5', 0.12)
 
 const ANALYSIS_CONFIG = {
   discretization: {},
@@ -141,12 +150,12 @@ function baseDocumentV6(): ProjectDocument {
 }
 
 /** v7 文档（构造核心把坐标落成 joints）。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 /** 带手性字段 / 支座 / 荷载 / 编组的构件（梁 #2 上有全部端部信息）。 */
-function furnishedDocument(): ProjectDocumentV7 {
+function furnishedDocument(): ProjectDocumentV8 {
   const support: Support = {
     id: 20,
     target: { kind: 'member-end', member: 2, end: 'i' },
@@ -173,7 +182,7 @@ function furnishedDocument(): ProjectDocumentV7 {
       ],
     },
   ]
-  return documentV7FromV6Shape({
+  return documentV8FromCoordinates({
     ...baseDocumentV6(),
     nextId: 30,
     members: [
@@ -225,7 +234,7 @@ function furnishedDocument(): ProjectDocumentV7 {
 const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
 
 /** 给每个结点挂同一套局部坐标系（验证 csys 随结点一起镜像）。 */
-function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+function withCsys(document: ProjectDocumentV8, csys: LocalAxes): ProjectDocumentV8 {
   return {
     ...document,
     joints: document.joints.map((joint) => ({ ...joint, csys })),
@@ -242,7 +251,6 @@ function surfaceDocumentV6(): ProjectDocument {
         id: 1,
         kind: 'surface',
         sectionId: SLAB.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [4, 3, 0],
@@ -260,19 +268,19 @@ function surfaceDocumentV6(): ProjectDocument {
 }
 
 /** 面构件文档（v7）。 */
-function surfaceDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(surfaceDocumentV6()).document
+function surfaceDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(surfaceDocumentV6()).document
 }
 
 /** 面构件文档：三角面（反转角点后原 j 端不再是端点）。 */
-function triangleDocument(): ProjectDocumentV7 {
+function triangleDocument(): ProjectDocumentV8 {
   const document = surfaceDocumentV6()
   const support: Support = {
     id: 40,
     target: { kind: 'member-end', member: 1, end: 'j' },
     preset: 'pinned',
   }
-  return documentV7FromV6Shape({
+  return documentV8FromCoordinates({
     ...document,
     nextId: 50,
     members: [
@@ -280,7 +288,6 @@ function triangleDocument(): ProjectDocumentV7 {
         id: 1,
         kind: 'surface',
         sectionId: SLAB.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [0, 3, 0],
@@ -347,7 +354,7 @@ function pointsClose(
 
 test('mirror：新 id、原件不动、几何按平面 X=0 反射且 i/j 交换', () => {
   const store = StructModelStore.from(baseDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   const result = store.mirrorCopySelection(mirror({ targets: { memberIds: [2] }, plane: X0 }))
@@ -358,9 +365,9 @@ test('mirror：新 id、原件不动、几何按平面 X=0 反射且 i/j 交换'
   assert.equal(store.commands.history().at(-1)?.label, '镜像复制 1 个构件')
   // 原件逐位不动。
   for (const member of before.members) {
-    assert.deepEqual(store.memberV7(member.id), member)
+    assert.deepEqual(store.memberV8(member.id), member)
   }
-  assert.deepEqual(store.documentV7().nextId, 11)
+  assert.deepEqual(store.documentV8().nextId, 11)
   // 原件 i=(0,0,4) / j=(6,0,4)；反射后 i/j 交换 → 副本 (0,0,4)–(-6,0,4) 读作 i→j。
   const copyPoints = pointsOf(store, 10)
   assert.ok(
@@ -370,12 +377,12 @@ test('mirror：新 id、原件不动、几何按平面 X=0 反射且 i/j 交换'
     ]),
     `副本几何 = [R(j), R(i)]，实际 ${JSON.stringify(copyPoints)}`,
   )
-  assert.equal(store.memberV7(10)?.beta, undefined, 'beta 缺省仍是缺省（不被镜像塞值）')
+  assert.equal(store.memberV8(10)?.beta, undefined, 'beta 缺省仍是缺省（不被镜像塞值）')
 })
 
 test('mirror：frame 交换 i/j —— 释放 / 刚臂偏移 / 塑性铰换端、taper 桩号反序、beta 保持', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const source = store.memberV7(2)
+  const source = store.memberV8(2)
   assert.ok(source !== undefined)
 
   const result = store.mirrorCopySelection(
@@ -386,7 +393,7 @@ test('mirror：frame 交换 i/j —— 释放 / 刚臂偏移 / 塑性铰换端�
     }),
   )
   assert.equal(result.counts.members, 1)
-  const copy = store.memberV7(30)
+  const copy = store.memberV8(30)
   assert.ok(copy !== undefined)
 
   // beta 是"截面相对杆件的安装角"，镜像不改变它（非对称截面由 warning 说明）。
@@ -406,7 +413,7 @@ test('mirror：frame 交换 i/j —— 释放 / 刚臂偏移 / 塑性铰换端�
 })
 
 test('mirror：变截面桩号反序（at′ = 1 − at，截面列表同步反序）', () => {
-  const document = documentV7FromV6Shape({
+  const document = documentV8FromCoordinates({
     ...baseDocumentV6(),
     nextId: 30,
     members: [
@@ -435,7 +442,7 @@ test('mirror：变截面桩号反序（at′ = 1 − at，截面列表同步反�
       options: { copySupports: false, copyLoads: false },
     }),
   )
-  const copy = store.memberV7(30)
+  const copy = store.memberV8(30)
   assert.ok(copy !== undefined)
   const stations = copy.taper?.stations ?? []
   assert.equal(stations.length, 3)
@@ -454,7 +461,7 @@ test('mirror：面构件反转角点序，法向 = 原法向的镜像（Z=0 平�
     mirror({ targets: { memberIds: [1] }, plane: Z0 }),
   )
   assert.equal(result.counts.members, 1)
-  const copy = store.memberV7(30)
+  const copy = store.memberV8(30)
   assert.ok(copy !== undefined)
   // 原角点 [c0,c1,c2,c3]；副本 = [c0, c3, c2, c1] 的镜像（以原 joints[0] 的镜像为起点）。
   const expectedCorners = [
@@ -487,7 +494,7 @@ test('mirror：三角面反转角点后，角点上的支座 / 节点荷载仍�
   // 有对应的新 joint，所以锚在 j 角点上的支座 / 荷载会跟着**同一个物理角点**
   // 复制过去（v6 的 member-end 锚点在反转后会"找不到 j 端"，v7 不再有这个问题）。
   const store = StructModelStore.from(triangleDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const result = store.mirrorCopySelection(
     mirror({ targets: { memberIds: [1] }, plane: Z0 }),
   )
@@ -500,19 +507,19 @@ test('mirror：三角面反转角点后，角点上的支座 / 节点荷载仍�
   // 原件支座 / 荷载不动：文档里新增的是副本条目，原条目前缀逐位相同。
   const originalLoads = before.patterns[0]?.loads ?? []
   assert.deepEqual(
-    store.documentV7().patterns[0]?.loads.slice(0, originalLoads.length),
+    store.documentV8().patterns[0]?.loads.slice(0, originalLoads.length),
     originalLoads,
     '原荷载条目逐位不变（副本条目追加在后面）',
   )
   // 副本支座锚在**同一个物理角点**上（原 j 角点 = 三角面的 joints[2]）。
-  const originalCorner = store.memberV7(1)?.joints[2]
+  const originalCorner = store.memberV8(1)?.joints[2]
   const supported = store.joints().filter((joint) => joint.support !== undefined)
   assert.equal(supported.length, 2, '原件 + 副本各一个带支座的结点')
   const copySupportJoint = supported.find((joint) => joint.id !== originalCorner)
   assert.ok(copySupportJoint !== undefined)
   assert.equal(
     copySupportJoint.id,
-    store.memberV7(50)?.joints[1],
+    store.memberV8(50)?.joints[1],
     'v7 没有"反转后找不到 j 端"的问题：副本支座跟着被镜像的那个角点',
   )
   assert.deepEqual(copySupportJoint.support, { preset: 'pinned' })
@@ -568,20 +575,20 @@ test('mirror：实体内镜像显式拒绝，文档 / 撤销栈都不动', () =>
   }
   const opened = StructModelStore.open(document, { mode: 'editable' })
   const store = opened.store
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
   const message = errorMessage(() =>
     store.mirrorCopySelection(mirror({ targets: { memberIds: [2] }, plane: X0 })),
   )
   assert.match(message, /体块|solid/)
   assert.match(message, /Jacobian/)
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
   assert.equal(store.commands.size, stepsBefore)
 })
 
 test('mirror：非双对称截面给 warning 并计数；双对称截面不报', () => {
-  // channel（单轴对称）两根构件 → warning 一次、计数 2。
-  const channelDocument = documentV7FromV6Shape({
+  // 偏置 part（单轴对称）两根构件 → warning 一次、计数 2。
+  const channelDocument = documentV8FromCoordinates({
     ...baseDocumentV6(),
     nextId: 30,
     members: [
@@ -603,20 +610,20 @@ test('mirror：非双对称截面给 warning 并计数；双对称截面不报',
   assert.equal(result.counts.asymmetricMembers, 2)
   const warnings = result.warnings.join('\n')
   assert.match(warnings, /非双对称/)
-  assert.match(warnings, /槽钢 C200/)
+  assert.match(warnings, /偏置矩形 300×600/)
   assert.match(warnings, /新建一个镜像截面定义/)
   // warning 按截面去重：只出现一次截面名。
-  assert.equal(warnings.split('槽钢 C200').length - 1, 1)
+  assert.equal(warnings.split('偏置矩形 300×600').length - 1, 1)
 
-  // tee / 不等翼缘 h / 多边形 → warning；rect / 等翼缘 h 不报。
-  const cases: readonly { section: FrameSectionDef; unsafe: boolean }[] = [
+  // 偏置 part → warning；rect / 等翼缘 H 不报。
+  const cases: readonly { section: FrameSection; unsafe: boolean }[] = [
     { section: TEE, unsafe: true },
     { section: H_UNEQUAL, unsafe: true },
     { section: H_EQUAL, unsafe: false },
     { section: RECT, unsafe: false },
   ]
   for (const entry of cases) {
-    const document = documentV7FromV6Shape({
+    const document = documentV8FromCoordinates({
       ...baseDocumentV6(),
       nextId: 30,
       members: [
@@ -643,7 +650,7 @@ test('mirror：非双对称截面给 warning 并计数；双对称截面不报',
 
 test('mirror：支座 / 节点荷载 / 强制位移随物理端点换端，线 / 温度荷载原样复制', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const result = store.mirrorCopySelection(
     mirror({ targets: { memberIds: [2] }, plane: X_FAR }),
   )
@@ -667,9 +674,9 @@ test('mirror：支座 / 节点荷载 / 强制位移随物理端点换端，线 /
   )
   assert.deepEqual(copySupportJoint.support, { preset: 'pinned' }, '支座力学分量原样复制')
 
-  const copyJoints = new Set(store.memberV7(copyMemberId)?.joints ?? [])
+  const copyJoints = new Set(store.memberV8(copyMemberId)?.joints ?? [])
   const copiedLoads = store
-    .documentV7()
+    .documentV8()
     .patterns.flatMap((pattern) => pattern.loads)
     .filter(
       (load) =>
@@ -712,7 +719,7 @@ test('mirror：copySupports / copyLoads 关闭时只复制几何；addToGroups �
   )
   assert.equal(bareResult.counts.supports, 0)
   assert.equal(bareResult.counts.loads, 0)
-  assert.equal(bare.memberV7(30)?.groupIds, undefined)
+  assert.equal(bare.memberV8(30)?.groupIds, undefined)
 
   const grouped = StructModelStore.from(furnishedDocument())
   const groupedResult = grouped.mirrorCopySelection(
@@ -722,7 +729,7 @@ test('mirror：copySupports / copyLoads 关闭时只复制几何；addToGroups �
       options: { copySupports: false, copyLoads: false, addToGroups: true },
     }),
   )
-  assert.deepEqual(grouped.memberV7(30)?.groupIds, [21])
+  assert.deepEqual(grouped.memberV8(30)?.groupIds, [21])
   assert.equal(groupedResult.counts.groups, 1)
 })
 
@@ -739,7 +746,7 @@ test('mirror：连接两端都在副本几何内才复制（端点按反射坐�
   assert.equal(result.counts.skippedLinks, 0)
   // v7 里连接是 `members` 中 `kind: 'link'` 的条目。
   const copyLink = store
-    .documentV7()
+    .documentV8()
     .members.find((member) => member.kind === 'link' && member.id !== 23)
   assert.ok(copyLink !== undefined)
   const copyLinkPoints = pointsOf(store, copyLink.id)
@@ -757,27 +764,27 @@ test('mirror：连接两端都在副本几何内才复制（端点按反射坐�
 
 test('mirror：一条命令一步撤销（恢复 nextId 与全部附属对象），重做重放', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
   store.mirrorCopySelection(mirror({ targets: { memberIds: [2] }, plane: X_FAR }))
   assert.equal(store.commands.size, stepsBefore + 1)
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到镜像前（含 nextId / nextJointId）')
+  assert.deepEqual(store.documentV8(), before, '撤销后 v7 文档逐字段回到镜像前（含 nextId / nextJointId）')
   assert.equal(store.commands.size, stepsBefore)
   assert.equal(store.redo(), true)
-  assert.equal(store.documentV7().members.length, before.members.length + 1)
+  assert.equal(store.documentV8().members.length, before.members.length + 1)
   // 新 id：只有构件 30 —— 支座是副本结点的属性，不再单独发号（ADR-0057）。
-  assert.equal(store.documentV7().nextId, before.nextId + 1)
+  assert.equal(store.documentV8().nextId, before.nextId + 1)
 })
 
 test('mirror：预览与执行同源，不写文档、不占撤销步', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
   const command = mirror({ targets: { memberIds: [2], linkIds: [23] }, plane: X_FAR })
   const preview = store.previewMirrorCopy(command)
   assert.equal(store.commands.size, stepsBefore)
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
   assert.deepEqual(preview.blocked, [])
   assert.equal(preview.counts.members, 1)
   assert.equal(preview.counts.supports, 1)
@@ -791,7 +798,7 @@ test('mirror：预览与执行同源，不写文档、不占撤销步', () => {
 
 test('mirror：预览能报出"写入会被拒绝"的新引入 error', () => {
   // 源构件引用不存在的截面：该 error 已经存在（原件），镜像副本会再引入一个。
-  const document = documentV7FromV6Shape({
+  const document = documentV8FromCoordinates({
     ...baseDocumentV6(),
     members: [frame(2, [
       [0, 0, 4],
@@ -804,18 +811,18 @@ test('mirror：预览能报出"写入会被拒绝"的新引入 error', () => {
   const preview = store.previewMirrorCopy(mirror({ targets: { memberIds: [2] }, plane: X0 }))
   assert.ok(preview.blocked.length > 0, '预览 blocked 应列出新引入的 error')
   const stepsBefore = store.commands.size
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   assert.match(
     errorMessage(() => store.mirrorCopySelection(mirror({ targets: { memberIds: [2] }, plane: X0 }))),
     /镜像复制[\s\S]*被拒绝/,
   )
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
   assert.equal(store.commands.size, stepsBefore)
 })
 
 test('mirror：平面 / 目标 / 连接错误都可操作，且不改文档', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   const zeroNormal = errorMessage(() =>
@@ -876,7 +883,7 @@ test('mirror：平面 / 目标 / 连接错误都可操作，且不改文档', ()
     /不存在的连接/,
   )
   assert.equal(store.commands.size, stepsBefore, '全部拒绝都不占撤销步')
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
 })
 
 test('mirror：非对象命令 / 缺 plane 给出可操作说明（镜像只是复制方式）', () => {
@@ -897,7 +904,7 @@ test('mirror：非对象命令 / 缺 plane 给出可操作说明（镜像只是�
 test('mirror：镜像平面上的构件与原件重合时给 warning（mergedNodes 计数）', () => {
   // 梁位于 Z=0 平面内 → 关于 Z=0 镜像后坐标不变（两份几何重叠）。
   const store = StructModelStore.from(
-    documentV7FromV6Shape({
+    documentV8FromCoordinates({
       ...baseDocumentV6(),
       members: [
         frame(2, [
@@ -930,8 +937,8 @@ test('mirror：标签与纯函数预览口径', () => {
   assert.equal(mirrorCommandLabel(mirrorCounts({ links: 1 })), '镜像复制 1 条连接')
   assert.equal(mirrorCommandLabel(mirrorCounts({})), '镜像复制')
 
-  // 纯函数口径：v7 文档可以直接交给预览（`documentV7()` 是唯一文档出口）。
-  const document = StructModelStore.from(baseDocument()).documentV7()
+  // 纯函数口径：v7 文档可以直接交给预览（`documentV8()` 是唯一文档出口）。
+  const document = StructModelStore.from(baseDocument()).documentV8()
   const preview = previewMirrorCopy(document, {
     targets: { memberIds: [2] },
     plane: X0,

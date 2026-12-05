@@ -15,16 +15,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   DocumentTimeSeriesTarget,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
+import { rectFrameSection, materialOf } from './test-support.ts'
 
 /** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
 function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
@@ -38,9 +39,9 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     codes: [],
     nextId: 100,
     members: [],
-    frameSections: [{ id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3e10 }],
+    materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],
     patterns: [],
@@ -54,22 +55,22 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
   }
 }
 
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 
-function createStore(document: ProjectDocumentV7 = baseDocument()): StructModelStore {
+function createStore(document: ProjectDocumentV8 = baseDocument()): StructModelStore {
   // 夹具故意含"孤立结点上的刚性连接 / 支座 / 节点荷载"：v6 只读投影会报
   // `*-anchor-missing`（它们是 v7 才合法的形状）。用 editable 打开才是在测
   // "坏文档也能编辑修引用"的真实路径，而不是被打开守卫挡在门外。
   return StructModelStore.open(document, { mode: 'editable' }).store
 }
 
-function documentOf(store: StructModelStore): ProjectDocumentV7 {
-  return structuredClone(store.documentV7())
+function documentOf(store: StructModelStore): ProjectDocumentV8 {
+  return structuredClone(store.documentV8())
 }
 
-function jointIdAt(document: ProjectDocumentV7, point: Point3): number {
+function jointIdAt(document: ProjectDocumentV8, point: Point3): number {
   const joint = document.joints.find(
     (candidate) =>
       candidate.coords[0] === point[0] &&
@@ -98,7 +99,7 @@ function errorMessage(run: () => void): string {
  *
  * 支座：A 带 pinned——支座是节点属性，删节点即删支座，不拦删除。
  */
-function referencedJointsDocument(): ProjectDocumentV7 {
+function referencedJointsDocument(): ProjectDocumentV8 {
   const v7 = baseDocument({
     nextId: 41,
     isolatedNodes: [
@@ -192,7 +193,7 @@ test('removeJoints：一批节点 = 一步撤销，undo 逐字段恢复（含支
 
 test('removeJoints：支座是节点属性，随节点删除；不作为拒绝理由', () => {
   const store = createStore(referencedJointsDocument())
-  const a = jointIdAt(store.documentV7(), [10, 0, 0])
+  const a = jointIdAt(store.documentV8(), [10, 0, 0])
   assert.equal(store.getJoint(a)?.support?.preset, 'pinned')
 
   store.removeJoints([a])
@@ -204,7 +205,7 @@ test('removeJoints：支座是节点属性，随节点删除；不作为拒绝�
 test('removeJoint：缺省自动修正；cascade:false 维持旧口径拒绝并列全', () => {
   const store = createStore(referencedJointsDocument())
   const before = documentOf(store)
-  const a = jointIdAt(store.documentV7(), [10, 0, 0])
+  const a = jointIdAt(store.documentV8(), [10, 0, 0])
 
   const message = errorMessage(() => store.removeJoint(a, { cascade: false }))
   assert.match(message, /仍被 4 处引用/)
@@ -219,7 +220,7 @@ test('removeJoint：缺省自动修正；cascade:false 维持旧口径拒绝并�
   assert.equal(store.getJoint(a), undefined)
   assert.deepEqual(summary.groups, [30])
   assert.deepEqual(summary.rigidLinks, [40])
-  assert.equal(store.documentV7().patterns[0]?.loads.length, 0)
+  assert.equal(store.documentV8().patterns[0]?.loads.length, 0)
   assert.equal(store.commands.size, 1)
 })
 
@@ -227,8 +228,7 @@ test('removeJoints：构件端点 / 内部连接点命中时整批拒绝（构�
   const member: DocumentMember = {
     id: 1,
     kind: 'frame',
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
     points: [
       [0, 0, 0],
       [6, 0, 0],
@@ -279,7 +279,7 @@ test('removeJoints：1000 孤立 + 500 带支座节点删除 < 500 ms，一次�
   assert.equal(v7.joints.length, count, '夹具必须真的有 1500 个 joint')
   // 后 500 个带支座：支座是节点属性，删除时随节点消失（不影响批量路径）。
   const supportedFrom = count - 500
-  const document: ProjectDocumentV7 = {
+  const document: ProjectDocumentV8 = {
     ...v7,
     joints: v7.joints.map((joint, index) =>
       index >= supportedFrom ? { ...joint, support: { preset: 'pinned' as const } } : joint,

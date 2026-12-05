@@ -3,7 +3,7 @@
  *
  * 这些用例锁的是"v7 成为唯一文档表示"之后**用户能看见的后果**，而不是实现细节：
  *
- *  1. 打开 v6 文档：迁移到 v7 之后 `documentV7()` 是 v7 形状（构件只存 joints、
+ *  1. 打开 v6 文档：迁移到 v7 之后 `documentV8()` 是 v7 形状（构件只存 joints、
  *     支座只存 joint、编组只存 jointIds），且不污染输入文档；
  *  2. 画一根新构件：端点按 1 µm 容差**吸附**到已有 joint，没命中才新建；
  *     删掉构件**不回收** joint（它变成无引用的孤立结点），撤销一次全部回来；
@@ -12,7 +12,7 @@
  *  4. `interiorJoints`（T 形连接）：落在直线上才能加、按 t 排序、几何变更后
  *     偏离直线**整体拒绝**（不能把 T 形连接悄悄抹掉）；
  *  5. 批量原语在 v7 下仍然是"一次派生、一步撤销"；
- *  6. 10 万构件文档的迁移只做一次，`documentV7()` 在同一代际返回同一份文档。
+ *  6. 10 万构件文档的迁移只做一次，`documentV8()` 在同一代际返回同一份文档。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -21,31 +21,26 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
   DocumentMember,
-  FrameSectionDef,
+  FrameSection,
   Joint,
   LocalAxes,
-  MaterialDef,
+  StructMaterial,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
-import { addMemberFromCoords } from './test-support.ts'
+import { addMemberFromCoords, materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
-  id: 1,
-  name: '300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const SECTION: FrameSection = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 
-const C30: MaterialDef = { id: 1, name: 'C30', kind: 'concrete', E: 3e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 const ANALYSIS_CONFIG: AnalysisConfig = {
   discretization: {},
@@ -53,7 +48,7 @@ const ANALYSIS_CONFIG: AnalysisConfig = {
 }
 
 function frame(id: number, points: readonly [readonly [number, number, number], readonly [number, number, number]]): DocumentMember {
-  return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
+  return { id, kind: 'frame', sectionId: SECTION.id, points }
 }
 
 /** 一个最小的可派生 v6 坐标形状文档：一根梁 (0,0,0)–(6,0,0)。 */
@@ -70,6 +65,7 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     members: [frame(1, [[0, 0, 0], [6, 0, 0]])],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -82,12 +78,12 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
 }
 
 /** 最小 v7 文档（构造核心把坐标落成 joints）。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 
 /** 两根梁 + 支座 + 结点荷载 + 编组 + 刚性连接：用来验 node 引用重映射。 */
-function furnishedDocument(): ProjectDocumentV7 {
+function furnishedDocument(): ProjectDocumentV8 {
   return baseDocument({
     nextId: 20,
     members: [frame(1, [[0, 0, 0], [3, 0, 0]]), frame(2, [[3.5, 0, 0], [6, 0, 0]])],
@@ -148,7 +144,7 @@ const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
 const CSYS_180: LocalAxes = { x: [-1, 0, 0], y: [0, -1, 0], z: [0, 0, 1] }
 
 /** 两根梁在 (3,0,0) **共享**一个 joint（同一个坐标）。 */
-function sharedJointDocument(): ProjectDocumentV7 {
+function sharedJointDocument(): ProjectDocumentV8 {
   return baseDocument({
     nextId: 3,
     members: [frame(1, [[0, 0, 0], [3, 0, 0]]), frame(2, [[3, 0, 0], [6, 0, 0]])],
@@ -164,11 +160,10 @@ test('v7：画新构件时端点吸附已有 joint、未命中才新建；构件
   const jointsBefore = store.joints().length
 
   // 坐标夹具仍按"点"描述几何，但写入走 v7：`addJoints` 吸附已有 joint，
-  // 再由 `addMemberV7` 存引用（不是 v6 的 points 入口）。
+  // 再由 `addMemberV8` 存引用（不是 v6 的 points 入口）。
   const memberId = addMemberFromCoords(store, {
     kind: 'frame',
     sectionId: SECTION.id,
-    materialId: C30.id,
     points: [
       [0, 0, 0],
       [0, 3, 0],
@@ -200,7 +195,6 @@ test('v7：删除构件不回收 joint——它变成无引用的孤立结点，
   const memberId = addMemberFromCoords(store, {
     kind: 'frame',
     sectionId: SECTION.id,
-    materialId: C30.id,
     points: [
       [0, 0, 0],
       [0, 3, 0],
@@ -221,7 +215,7 @@ test('v7：删除构件不回收 joint——它变成无引用的孤立结点，
 
   assert.equal(store.undo(), true)
   assert.deepEqual(isolatedJoints(store), [], '撤销后没有多余的孤立结点')
-  assert.equal(store.documentV7().members.length, 2)
+  assert.equal(store.documentV8().members.length, 2)
   assert.equal(store.joints().length, jointCount)
   assert.notDeepEqual(
     store.joints().map((joint) => joint.id).sort((left, right) => left - right),
@@ -234,7 +228,7 @@ test('v7：删除构件不回收 joint——它变成无引用的孤立结点，
 
 test('v7：joinJoints 重映射构件端点 / 支座 / 荷载 / 编组 / 刚性连接，可一步撤销', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = store.documentV7()
+  const before = store.documentV8()
   const keep = jointId(store, [3, 0, 0])
   const drop = jointId(store, [3.5, 0, 0])
   const tail = jointId(store, [6, 0, 0])
@@ -253,7 +247,7 @@ test('v7：joinJoints 重映射构件端点 / 支座 / 荷载 / 编组 / 刚性�
     '合并后的 joint 被五处引用：两根构件端点 + 荷载 + 编组 + 刚性连接（支座不是引用）',
   )
 
-  const after = store.documentV7()
+  const after = store.documentV8()
   // joint 合并后引用一律指向 target（keep）：构件 2 的 i 端跟着 joint 移到 (3,0,0)。
   assert.deepEqual(
     after.members.map((member) => [member.id, member.joints]),
@@ -281,13 +275,13 @@ test('v7：joinJoints 重映射构件端点 / 支座 / 荷载 / 编组 / 刚性�
 
   assert.equal(store.commands.size, stepsBefore + 1, '合并 = 一步撤销')
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), before, '撤销把 v7 文档逐字段恢复（joint id 也回来）')
+  assert.deepEqual(store.documentV8(), before, '撤销把 v7 文档逐字段恢复（joint id 也回来）')
   assert.deepEqual(store.joints().map((joint) => joint.id), [1, 2, 3, 4])
 })
 
 test('v7：joinJoints 会造零长度构件 / 重复 joint / 自连刚性连接时整批拒绝', () => {
   const store = StructModelStore.from(sharedJointDocument())
-  const before = store.documentV7()
+  const before = store.documentV8()
   const stepsBefore = store.commands.size
   const first = jointId(store, [0, 0, 0])
   const shared = jointId(store, [3, 0, 0])
@@ -301,7 +295,7 @@ test('v7：joinJoints 会造零长度构件 / 重复 joint / 自连刚性连接�
       /member-joint-duplicate|member-degenerate/.test(error.message),
     '合并不合法时必须整批拒绝并说明原因',
   )
-  assert.deepEqual(store.documentV7(), before, '拒绝时不改文档')
+  assert.deepEqual(store.documentV8(), before, '拒绝时不改文档')
   assert.equal(store.commands.size, stepsBefore, '拒绝时不占撤销步')
 })
 
@@ -335,7 +329,7 @@ test('v7：joinJoints 的 support / csys 合并三条规则（继承 / 都相同
   const sourceConflict = supportConflict.addJoint([0, 3, 0])
   supportConflict.setJointSupport(keepConflict, { preset: 'pinned' })
   supportConflict.setJointSupport(sourceConflict, { preset: 'fixed' })
-  const beforeConflict = supportConflict.documentV7()
+  const beforeConflict = supportConflict.documentV8()
   const stepsConflict = supportConflict.commands.size
   assert.throws(
     () => supportConflict.joinJoints(keepConflict, sourceConflict),
@@ -344,7 +338,7 @@ test('v7：joinJoints 的 support / csys 合并三条规则（继承 / 都相同
       /会丢掉一个支座/.test(error.message) &&
       /被拒绝/.test(error.message),
   )
-  assert.deepEqual(supportConflict.documentV7(), beforeConflict, '拒绝时不改文档')
+  assert.deepEqual(supportConflict.documentV8(), beforeConflict, '拒绝时不改文档')
   assert.equal(supportConflict.commands.size, stepsConflict, '拒绝时不占撤销步')
 
   const csysConflict = StructModelStore.from(baseDocument())
@@ -376,7 +370,7 @@ test('v7：splitJoint 的新结点不继承 csys（只继承"没有"），原结
 
 test('v7：removeJoint 有引用时拒绝并列出全部引用方，文档不变', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = store.documentV7()
+  const before = store.documentV8()
   const stepsBefore = store.commands.size
   const target = jointId(store, [3.5, 0, 0])
 
@@ -392,7 +386,7 @@ test('v7：removeJoint 有引用时拒绝并列出全部引用方，文档不变
       /刚性连接 8/.test(error.message),
     '错误必须点名全部引用方（用户才知道先改哪一条）',
   )
-  assert.deepEqual(store.documentV7(), before, '拒绝时文档零改动')
+  assert.deepEqual(store.documentV8(), before, '拒绝时文档零改动')
   assert.equal(store.commands.size, stepsBefore, '拒绝时不占撤销步')
 })
 
@@ -483,14 +477,14 @@ test('v7：拆分出来的 joint 在后续非几何编辑中保持独立（不�
   assert.ok(store.jointReferences(shared).some((site) => site.kind === 'group'))
 
   // 不动物理的编辑（只改 beta）走 v7 patch：拆分身份不能被合并回去。
-  store.updateMemberPatchesV7([{ id: 1, patch: { beta: 0.1 } }])
+  store.updateMemberPatchesV8([{ id: 1, patch: { beta: 0.1 } }])
   assert.deepEqual(store.memberJoints(1), [jointId(store, [0, 0, 0]), shared])
   assert.deepEqual(store.memberJoints(2), [second, jointId(store, [6, 0, 0])])
   assert.deepEqual(store.joints().filter((joint) => joint.coords[0] === 3).length, 2, '同坐标仍是两个 joint')
 
   // 只动构件 2 的 i 端：构件 1 的 j 端不受影响（这就是拆分的意义）。
   store.updateJoint(second, [4, 0, 0])
-  const document = store.documentV7()
+  const document = store.documentV8()
   assert.deepEqual(coordsOfMember(store, 1), [[0, 0, 0], [3, 0, 0]])
   assert.deepEqual(coordsOfMember(store, 2), [[4, 0, 0], [6, 0, 0]])
   assert.deepEqual(
@@ -528,7 +522,7 @@ test('v7：addInteriorJoint 只接受直线段上的内部点，并按 t 升序�
 
   // 构件本身不拆：仍是一根构件、两个端点 joint。
   assert.deepEqual(store.memberJoints(1), [jointId(store, [0, 0, 0]), jointId(store, [6, 0, 0])])
-  assert.equal(store.documentV7().members.length, 1)
+  assert.equal(store.documentV8().members.length, 1)
   // 内部连接点只记在构件 `interiorJoints` 上，结点本身仍在 v7 文档里。
   assert.ok(store.getJoint(near))
   assert.ok(store.getJoint(far))
@@ -567,7 +561,7 @@ test('v7：几何变更让内部连接点偏离直线 → 整体拒绝；不动�
   const store = StructModelStore.from(baseDocument())
   const joint = store.addJoint([3, 0, 0])
   store.addInteriorJoint(1, joint)
-  const before = store.documentV7()
+  const before = store.documentV8()
   const stepsBefore = store.commands.size
 
   const endJoint = jointId(store, [6, 0, 0])
@@ -580,14 +574,14 @@ test('v7：几何变更让内部连接点偏离直线 → 整体拒绝；不动�
       /member-interior-joint-not-on-member/.test(error.message),
     '几何变更必须复检内部点仍在线上（可操作错误）',
   )
-  assert.deepEqual(store.documentV7(), before, '拒绝时文档不变（整体回滚）')
+  assert.deepEqual(store.documentV8(), before, '拒绝时文档不变（整体回滚）')
   assert.deepEqual(store.memberInteriorJoints(1), [joint])
   assert.equal(store.commands.size, stepsBefore, '拒绝时不占撤销步')
 
   // 几何没动、只改属性的编辑：内部连接点必须保留。
-  store.updateMemberV7(1, { beta: 0.1 }, 'patch')
+  store.updateMemberV8(1, { beta: 0.1 }, 'patch')
   assert.deepEqual(store.memberInteriorJoints(1), [joint], '非几何编辑不得丢内部连接点')
-  assert.equal(store.documentV7().members[0]?.beta, 0.1)
+  assert.equal(store.documentV8().members[0]?.beta, 0.1)
 })
 
 test('v7：removeInteriorJoint 断开 T 形连接；无其它引用时 joint 一起删除，可撤销', () => {
@@ -618,7 +612,7 @@ function countDerivations(store: StructModelStore): { count: number } {
   return stats
 }
 
-function manyMembersDocument(count: number): ProjectDocumentV7 {
+function manyMembersDocument(count: number): ProjectDocumentV8 {
   const members: DocumentMember[] = []
   for (let index = 0; index < count; index += 1) {
     members.push(frame(index + 1, [[index, 0, 0], [index, 3, 0]]))
@@ -630,7 +624,7 @@ test('v7：removeMembers 批量删除在 v7 下仍是"一次派生、一步撤�
   const store = StructModelStore.from(manyMembersDocument(20))
   const derivations = countDerivations(store)
   const ids = [1, 2, 3, 4, 5]
-  const before = store.documentV7()
+  const before = store.documentV8()
   const jointsBefore = store.joints().length
   const stepsBefore = store.commands.size
 
@@ -638,7 +632,7 @@ test('v7：removeMembers 批量删除在 v7 下仍是"一次派生、一步撤�
 
   assert.equal(store.commands.size, stepsBefore + 1, '五根构件 = 一条命令')
   assert.equal(derivations.count, 1, '写入只派生一次')
-  assert.equal(store.documentV7().members.length, 15)
+  assert.equal(store.documentV8().members.length, 15)
   assert.equal(
     store.joints().length,
     jointsBefore,
@@ -653,69 +647,69 @@ test('v7：removeMembers 批量删除在 v7 下仍是"一次派生、一步撤�
   derivations.count = 0
   assert.equal(store.undo(), true)
   assert.equal(derivations.count, 1, '撤销也只派生一次')
-  assert.deepEqual(store.documentV7(), before, '一次撤销逐字段回到删除前')
+  assert.deepEqual(store.documentV8(), before, '一次撤销逐字段回到删除前')
 })
 
-test('v7：updateMemberPatchesV7 批量补丁在 v7 下仍是"一次派生、一步撤销"', () => {
+test('v7：updateMemberPatchesV8 批量补丁在 v7 下仍是"一次派生、一步撤销"', () => {
   const store = StructModelStore.from(manyMembersDocument(20))
   const derivations = countDerivations(store)
   const stepsBefore = store.commands.size
 
-  store.updateMemberPatchesV7(
+  store.updateMemberPatchesV8(
     Array.from({ length: 10 }, (_, index) => ({ id: index + 1, patch: { beta: 0.2 } })),
   )
 
   assert.equal(store.commands.size, stepsBefore + 1, '十个补丁 = 一条命令')
   assert.equal(derivations.count, 1, '写入只派生一次')
   for (let id = 1; id <= 10; id += 1) {
-    assert.equal(store.memberV7(id)?.beta, 0.2)
+    assert.equal(store.memberV8(id)?.beta, 0.2)
   }
-  assert.equal(store.memberV7(11)?.beta, undefined, '没列出的构件不动')
+  assert.equal(store.memberV8(11)?.beta, undefined, '没列出的构件不动')
 
   derivations.count = 0
   assert.equal(store.undo(), true)
   assert.equal(derivations.count, 1, '撤销也只派生一次')
-  assert.equal(store.memberV7(1)?.beta, undefined)
+  assert.equal(store.memberV8(1)?.beta, undefined)
 })
 
-/* ───────────────────── 8. 10 万构件：documentV7() 同一代际稳定 ───────────────────── */
+/* ───────────────────── 8. 10 万构件：documentV8() 同一代际稳定 ───────────────────── */
 
-test('v7：10 万构件构造一次；documentV7() 同一代际是同一份文档，编辑后换代', () => {
+test('v7：10 万构件构造一次；documentV8() 同一代际是同一份文档，编辑后换代', () => {
   const count = 100_000
   const members: DocumentMember[] = []
   for (let index = 0; index < count; index += 1) {
     members.push(frame(index + 1, [[index, 0, 0], [index, 3, 0]]))
   }
   const started = performance.now()
-  const document = documentV7FromV6Shape(baseDocumentV6({ nextId: count + 1, members })).document
+  const document = documentV8FromCoordinates(baseDocumentV6({ nextId: count + 1, members })).document
   const constructMs = performance.now() - started
   assert.equal(document.members.length, count)
   assert.equal(document.joints.length, count * 2, '每根构件两个独立端点 joint')
 
   const store = StructModelStore.from(document)
-  const first = store.documentV7()
+  const first = store.documentV8()
   const readStart = performance.now()
-  const second = store.documentV7()
+  const second = store.documentV8()
   const readMs = performance.now() - readStart
 
   assert.equal(
     first,
     second,
-    `同一代际的 documentV7() 必须返回同一份 v7 文档（不逐次重算 / 重新分配）；` +
+    `同一代际的 documentV8() 必须返回同一份 v7 文档（不逐次重算 / 重新分配）；` +
       `构造 ${constructMs.toFixed(0)} ms，二次读取 ${readMs.toFixed(3)} ms`,
   )
   assert.equal(first.members.length, count)
 
   // joint 操作只改 v7 文档：新文档换代，但没被触及的构件数组保持同一份。
   store.addJoint([-1, 0, 0])
-  const afterEdit = store.documentV7()
+  const afterEdit = store.documentV8()
   assert.notEqual(afterEdit, first, '文档变了 → 换代')
   assert.equal(afterEdit.members, first.members, '新增孤立 joint 不重排构件数组')
   assert.equal(afterEdit.members.length, count)
-  assert.equal(store.documentV7(), afterEdit, '新代际同样稳定')
+  assert.equal(store.documentV8(), afterEdit, '新代际同样稳定')
 
   store.removeMember(1)
-  const afterRemove = store.documentV7()
-  assert.equal(afterRemove, store.documentV7())
+  const afterRemove = store.documentV8()
+  assert.equal(afterRemove, store.documentV8())
   assert.equal(afterRemove.members.length, count - 1)
 })

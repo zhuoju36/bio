@@ -7,7 +7,7 @@
  *  3. 删组在同一条命令里清掉构件与连接的 groupIds，并丢弃 jointIds（可撤销）；
  *  4. 删连接后组计数自然下降（成员关系只存对象一侧）；
  *  5. updateGroup 拒绝 explicit → resolved（含仅连接 / 仅节点引用的组）——
- *     节点引用的守卫仍在 store（`updateGroupV7`），连接成员的守卫迁到文档校验层；
+ *     节点引用的守卫仍在 store（`updateGroupV8`），连接成员的守卫迁到文档校验层；
  *  6. 非法输入（不存在的连接 / 坏坐标 / resolved 组带 jointIds）显式失败。
  *
  * v7 删掉了 `assignMembersToGroup` / `removeMembersFromGroup` 两个 store 方法
@@ -20,7 +20,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   CONVENTIONS,
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
@@ -28,26 +28,25 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
-  DocumentMemberV7,
+  DocumentMemberV8,
   GroupV7,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
-import { changeGroupMembersFromNodeRefs as changeGroupMembers } from './test-support.ts'
+import { changeGroupMembersFromNodeRefs as changeGroupMembers, materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION = { id: 4, name: '梁 300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const MATERIAL = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
+const MATERIAL = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
 
 function frame(id: number, x: number): DocumentMember {
   return {
     id,
     kind: 'frame',
     name: `F${id}`,
-    sectionId: 4,
-    materialId: 5,
+    sectionId: 'sec-4',
     points: [
       [x, 0, 0],
       [x + 0.001, 4, 0],
@@ -96,17 +95,17 @@ function createStore(): StructModelStore {
 }
 
 function addExplicitGroup(store: StructModelStore, name = '编组 1'): number {
-  return store.addGroupV7({ kind: 'zone', name, membership: 'explicit', attributes: {} })
+  return store.addGroupV8({ kind: 'zone', name, membership: 'explicit', attributes: {} })
 }
 
 /** v7 里连接是 `members` 中 `kind: 'link'` 的条目；按 id 读并核对种类。 */
-function linkOf(store: StructModelStore, id: number): DocumentMemberV7 | undefined {
-  const member = store.memberV7(id)
+function linkOf(store: StructModelStore, id: number): DocumentMemberV8 | undefined {
+  const member = store.memberV8(id)
   return member?.kind === 'link' ? member : undefined
 }
 
 function groupOf(store: StructModelStore, id: number): GroupV7 | undefined {
-  return store.getGroupV7(id)
+  return store.getGroupV8(id)
 }
 
 /**
@@ -140,8 +139,8 @@ function errorMessage(run: () => void): string {
 /* ────────────────────── 1. 一步撤销的三类成员 ────────────────────── */
 
 /** v7 夹具：构造器直接产 joints，不再走打开迁移。 */
-function baseDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6()).document
+function baseDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6()).document
 }
 
 test('assign：2 构件 + 1 连接 + 2 节点 = 一条撤销步，undo 全部回退、redo 全部恢复', () => {
@@ -154,8 +153,8 @@ test('assign：2 构件 + 1 连接 + 2 节点 = 一条撤销步，undo 全部回
       [0, 0, 0],
     ],
   })
-  assert.deepEqual(store.memberV7(1)?.groupIds, [groupId])
-  assert.deepEqual(store.memberV7(2)?.groupIds, [groupId])
+  assert.deepEqual(store.memberV8(1)?.groupIds, [groupId])
+  assert.deepEqual(store.memberV8(2)?.groupIds, [groupId])
   assert.deepEqual(linkOf(store, 6)?.groupIds, [groupId])
   const jointIds = groupOf(store, groupId)?.jointIds ?? []
   assert.deepEqual(
@@ -170,13 +169,13 @@ test('assign：2 构件 + 1 连接 + 2 节点 = 一条撤销步，undo 全部回
   )
 
   assert.equal(store.undo(), true)
-  assert.equal(store.memberV7(1)?.groupIds, undefined)
-  assert.equal(store.memberV7(2)?.groupIds, undefined)
+  assert.equal(store.memberV8(1)?.groupIds, undefined)
+  assert.equal(store.memberV8(2)?.groupIds, undefined)
   assert.equal(linkOf(store, 6)?.groupIds, undefined)
   assert.deepEqual(nodeRefsOf(store, groupId), [], '撤销一步就把三类成员一起回退')
 
   assert.equal(store.redo(), true)
-  assert.deepEqual(store.memberV7(1)?.groupIds, [groupId])
+  assert.deepEqual(store.memberV8(1)?.groupIds, [groupId])
   assert.deepEqual(linkOf(store, 6)?.groupIds, [groupId])
   assert.equal(nodeRefsOf(store, groupId).length, 2)
 })
@@ -188,7 +187,7 @@ test('assign 只给连接 / 只给节点也合法（不必凑一个构件 id）'
   assert.deepEqual(linkOf(store, 6)?.groupIds, [groupId])
   changeGroupMembers(store, groupId, [], true, { nodeRefs: [[0, 0, 0]] })
   assert.equal(nodeRefsOf(store, groupId).length, 1)
-  assert.equal(store.memberV7(1)?.groupIds, undefined, '没给的构件不应被写入')
+  assert.equal(store.memberV8(1)?.groupIds, undefined, '没给的构件不应被写入')
 })
 
 test('remove：三类成员同时移除 = 一条撤销步', () => {
@@ -202,12 +201,12 @@ test('remove：三类成员同时移除 = 一条撤销步', () => {
     linkIds: [6],
     nodeRefs: [[0, 0, 0]],
   })
-  assert.equal(store.memberV7(1)?.groupIds, undefined)
+  assert.equal(store.memberV8(1)?.groupIds, undefined)
   assert.equal(linkOf(store, 6)?.groupIds, undefined)
   assert.deepEqual(nodeRefsOf(store, groupId), [])
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(1)?.groupIds, [groupId])
+  assert.deepEqual(store.memberV8(1)?.groupIds, [groupId])
   assert.deepEqual(linkOf(store, 6)?.groupIds, [groupId])
   assert.equal(nodeRefsOf(store, groupId).length, 1)
 })
@@ -228,9 +227,9 @@ test('节点引用写入：容差内重复只留一项、-0 归一、再写一�
   const refs = nodeRefsOf(store, groupId)
   assert.equal(refs.length, 2)
   assert.equal(Object.is(refs[0]?.[0], 0), true)
-  const before = JSON.stringify(store.getGroupV7(groupId))
+  const before = JSON.stringify(store.getGroupV8(groupId))
   changeGroupMembers(store, groupId, [], true, { nodeRefs: [[0, 0, 0]] })
-  assert.equal(JSON.stringify(store.getGroupV7(groupId)), before, '重复加入同一节点不改文档')
+  assert.equal(JSON.stringify(store.getGroupV8(groupId)), before, '重复加入同一节点不改文档')
   assert.equal(store.undo(), true)
   assert.deepEqual(nodeRefsOf(store, groupId), [], 'undo 回到"没有节点成员"')
 })
@@ -245,15 +244,15 @@ test('removeGroup：清构件与连接的 groupIds、丢弃节点引用，一条
     nodeRefs: [[0, 0, 3]],
   })
   store.removeGroup(groupId)
-  assert.equal(store.memberV7(1)?.groupIds, undefined)
-  assert.equal(store.memberV7(2)?.groupIds, undefined)
+  assert.equal(store.memberV8(1)?.groupIds, undefined)
+  assert.equal(store.memberV8(2)?.groupIds, undefined)
   assert.equal(linkOf(store, 6)?.groupIds, undefined)
-  assert.equal(store.getGroupV7(groupId), undefined)
-  assert.equal(store.memberV7(1)?.id, 1, '构件本身保留（删组不是删构件）')
+  assert.equal(store.getGroupV8(groupId), undefined)
+  assert.equal(store.memberV8(1)?.id, 1, '构件本身保留（删组不是删构件）')
   assert.equal(linkOf(store, 6)?.id, 6, '连接本身保留')
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.memberV7(1)?.groupIds, [groupId])
+  assert.deepEqual(store.memberV8(1)?.groupIds, [groupId])
   assert.deepEqual(linkOf(store, 6)?.groupIds, [groupId])
   assert.equal(nodeRefsOf(store, groupId).length, 1)
 })
@@ -265,15 +264,15 @@ test('删连接后组计数自然下降；连接 groupIds 随对象消失，不�
   assert.equal(linkOf(store, 6)?.groupIds?.length, 1)
   store.removeMember(6)
   assert.equal(linkOf(store, 6), undefined)
-  assert.equal(store.getGroupV7(groupId)?.id, groupId, '组本身不受影响')
+  assert.equal(store.getGroupV8(groupId)?.id, groupId, '组本身不受影响')
   // 连接对象没了，组里不会留下"引用了不存在连接"的第二份成员表（成员只存对象侧）。
   assert.equal(
-    store.membersV7().filter((member) => (member.groupIds ?? []).includes(groupId)).length,
+    store.membersV8().filter((member) => (member.groupIds ?? []).includes(groupId)).length,
     0,
     '组计数自然下降到 0，没有指向已删连接的成员关系',
   )
   assert.equal(
-    Object.hasOwn(store.getGroupV7(groupId) ?? {}, 'linkIds'),
+    Object.hasOwn(store.getGroupV8(groupId) ?? {}, 'linkIds'),
     false,
     'v7 编组不持有连接成员表（连接成员只在对象的 groupIds 上）',
   )
@@ -286,24 +285,24 @@ test('updateGroup：仅连接成员时 explicit → resolved 被文档校验拒�
   const groupId = addExplicitGroup(store)
   changeGroupMembers(store, groupId, [], true, { linkIds: [6] })
   const message = errorMessage(() =>
-    store.updateGroupV7(groupId, {
+    store.updateGroupV8(groupId, {
       kind: 'zone',
       name: '编组 1',
       membership: 'resolved',
       attributes: {},
     }),
   )
-  // v7 的 updateGroupV7 只管编组定义本身，不看成员对象的 groupIds；连接成员
+  // v7 的 updateGroupV8 只管编组定义本身，不看成员对象的 groupIds；连接成员
   // 挂到 resolved 组的问题由打开路径的文档校验报 error（原 v6 store 直接拒绝）。
   assert.equal(message, '', '写入口不再拦截（守卫迁到校验层）')
-  const opened = StructModelStore.open(store.documentV7(), { mode: 'editable' })
+  const opened = StructModelStore.open(store.documentV8(), { mode: 'editable' })
   const issues = opened.issues.filter((issue) => issue.code === 'link-group-not-explicit')
   assert.equal(issues.length, 1)
   assert.equal(issues[0]?.severity, 'error')
   assert.match(issues[0]?.message ?? '', /连接 6/)
   assert.match(issues[0]?.message ?? '', /resolved/)
   assert.equal(opened.analysisBlocked, true, '带 error 的文档只能编辑、不能分析')
-  assert.equal(store.getGroupV7(groupId)?.membership, 'resolved')
+  assert.equal(store.getGroupV8(groupId)?.membership, 'resolved')
 })
 
 test('updateGroup：仅节点引用时 explicit → resolved 也被拒绝；清空后可改', () => {
@@ -313,7 +312,7 @@ test('updateGroup：仅节点引用时 explicit → resolved 也被拒绝；清�
   const jointId = groupOf(store, groupId)?.jointIds?.[0]
   assert.ok(jointId !== undefined)
   const message = errorMessage(() =>
-    store.updateGroupV7(groupId, {
+    store.updateGroupV8(groupId, {
       kind: 'zone',
       name: '编组 1',
       membership: 'resolved',
@@ -322,17 +321,17 @@ test('updateGroup：仅节点引用时 explicit → resolved 也被拒绝；清�
     }),
   )
   assert.match(message, /explicit/)
-  assert.equal(store.getGroupV7(groupId)?.membership, 'explicit', '失败的更新不写文档')
-  assert.deepEqual(store.getGroupV7(groupId)?.jointIds, [jointId])
+  assert.equal(store.getGroupV8(groupId)?.membership, 'explicit', '失败的更新不写文档')
+  assert.deepEqual(store.getGroupV8(groupId)?.jointIds, [jointId])
 
   changeGroupMembers(store, groupId, [], false, { nodeRefs: [[0, 0, 0]] })
-  store.updateGroupV7(groupId, {
+  store.updateGroupV8(groupId, {
     kind: 'zone',
     name: '编组 1',
     membership: 'resolved',
     attributes: {},
   })
-  assert.equal(store.getGroupV7(groupId)?.membership, 'resolved')
+  assert.equal(store.getGroupV8(groupId)?.membership, 'resolved')
 })
 
 /* ────────────────────── 4. 非法输入 ────────────────────── */
@@ -340,7 +339,7 @@ test('updateGroup：仅节点引用时 explicit → resolved 也被拒绝；清�
 test('assign 拒绝不存在的连接 / 坏坐标，一次不写、不占撤销步', () => {
   const store = createStore()
   const groupId = addExplicitGroup(store)
-  const documentBefore = JSON.stringify(store.documentV7())
+  const documentBefore = JSON.stringify(store.documentV8())
   const commandsBefore = store.commands.size
   assert.match(
     errorMessage(() => changeGroupMembers(store, groupId, [], true, { linkIds: [99] })),
@@ -358,7 +357,7 @@ test('assign 拒绝不存在的连接 / 坏坐标，一次不写、不占撤销�
     ),
     /不对应任何 joint/,
   )
-  assert.equal(JSON.stringify(store.documentV7()), documentBefore, '失败的命令一次都不写')
+  assert.equal(JSON.stringify(store.documentV8()), documentBefore, '失败的命令一次都不写')
   assert.equal(store.commands.size, commandsBefore, '失败的命令不占撤销步')
 })
 
@@ -368,7 +367,7 @@ test('addGroup / updateGroup 拒绝在 resolved 组上写节点引用', () => {
   assert.ok(jointId !== undefined, '基准文档的 (0,0,0) 应是已存在的 joint')
   assert.match(
     errorMessage(() =>
-      store.addGroupV7({
+      store.addGroupV8({
         kind: 'zone',
         name: '特化组',
         jointIds: [jointId],
@@ -381,7 +380,7 @@ test('addGroup / updateGroup 拒绝在 resolved 组上写节点引用', () => {
   changeGroupMembers(store, groupId, [], true, { nodeRefs: [[0, 0, 0]] })
   assert.match(
     errorMessage(() =>
-      store.updateGroupV7(groupId, {
+      store.updateGroupV8(groupId, {
         kind: 'zone',
         name: '编组 1',
         membership: 'resolved',
