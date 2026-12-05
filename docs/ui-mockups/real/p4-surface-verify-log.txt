@@ -1,0 +1,49 @@
+
+=== 1.73 GiB 真实文档：6,700 对象（900 个 extrusion 曲面） ===
+导入真实 3dm：/home/zhuoju36/software-automation/bio-workspaces/230927-951-AJN-SD-3D-ENV.3dm
+导入完成：6 700 对象（nurbs-curve 5777，extrude-surface 900，point 23）；37444 ms
+打开 http://127.0.0.1:5295/bench-surfaces.html?realdoc=1&duration=1200&label=1g-6700
+结果 JSON：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surface-bench-1g-6700.json
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-1g-6700-legacy.png
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-1g-6700-batched.png
+近景截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-1g-6700-legacy-close.png
+近景截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-1g-6700-batched-close.png
+LOD 截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-1g-6700-batched-lod.png
+内核 tessellate：900/900 网格，249239 ms
+
+=== 206 MiB 真实文档（332 个 extrusion 曲面） ===
+导入真实 3dm：/home/zhuoju36/software-automation/bio-workspaces/221125_Export 3D Model.3dm
+导入完成：1 934 对象（nurbs-curve 1602，extrude-surface 332）；5898 ms
+打开 http://127.0.0.1:5295/bench-surfaces.html?realdoc=1&duration=1200&label=206m
+结果 JSON：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surface-bench-206m.json
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-206m-legacy.png
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-206m-batched.png
+近景截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-206m-legacy-close.png
+近景截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-206m-batched-close.png
+LOD 截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p4-surfaces-206m-batched-lod.png
+内核 tessellate：332/332 网格，94541 ms
+
+## 前后对比（同一页面 / 同一夹具 / 1024×768）
+
+| 场景 | 模式 | 曲面/网格 | rebuild | draw calls idle | draw calls drag | draw calls edit | FPS idle | FPS drag | FPS edit | 编辑同步 p95 | >50ms 长任务 | 拾取 p50 | 选择 p95 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1g-6700 | 逐对象（基线） | 未合批（阈值/禁用） | 1038 ms | 2659.0 | 2659.0 | 2659.0 | 4.0 | 3.1 | 2.9 | 25.30 ms | 13 | 5.50 ms | 129 ms |
+| 1g-6700 | 合批 + LOD | 880 对象 → 6 draw 对象 | 927 ms | 30.0 | 30.0 | 30.0 | 18.8 | 14.2 | 17.1 | 7.90 ms | 1 | 3.30 ms | 1.80 ms |
+| 206m | 逐对象（基线） | 未合批（阈值/禁用） | 881 ms | 1001.0 | 1001.0 | 1001.0 | 5.7 | 5.8 | 5.9 | 4.10 ms | 5 | 2.00 ms | 51.90 ms |
+| 206m | 合批 + LOD | 332 对象 → 4 draw 对象 | 843 ms | 12.0 | 12.0 | 12.0 | 10.9 | 7.8 | 9.7 | 3.80 ms | 1 | 3.70 ms | 1.30 ms |
+
+## 像素对比（legacy vs batched；LOD 锁定 full，只比合批本身）
+
+| 场景 | 视图 | 分辨率 | 不同像素 | 比例 | 平均通道差 | 最大通道差 |
+|---|---|---|---|---|---|---|
+| 1g-6700 | 全图取景 | 1024×768 | 1 316 | 0.167% | 0.385 | 255 |
+| 1g-6700 | 近景细节 | 1024×768 | 375 | 0.048% | 0.027 | 253 |
+| 206m | 全图取景 | 1024×768 | 8 | 0.001% | 0.001 | 255 |
+| 206m | 近景细节 | 1024×768 | 36 | 0.005% | 0.002 | 203 |
+
+## LOD（相机拉远到 ~8× 距离）
+
+- 1g-6700：draw calls 30 → **30**，LOD 代理 776 / 880，边界线对象 1。
+- 206m：draw calls 12 → **12**，LOD 代理 320 / 332，边界线对象 1。
+
+结论：两场景均完成真实浏览器测量。

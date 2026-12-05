@@ -38,8 +38,10 @@ import {
   effectiveGeoStyle,
   findObject,
   isArchDocument,
+  isMeshObject,
   isObjectLocked,
   isObjectVisible,
+  isSurfaceObject,
   objectCenter,
   objectOutline,
   pickAllowedKinds,
@@ -128,6 +130,12 @@ import {
   pointEntryGeometryHash,
   segmentEntryGeometryHash,
 } from './geo-curve-batch.js'
+import {
+  SURFACE_BASE_ALPHA,
+  SurfaceBatchBuilder,
+  boundsOfSurfaceGeometry,
+  sphereOfBounds,
+} from './geo-surface-batch.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
@@ -243,6 +251,20 @@ const CURVE_BATCH_THRESHOLD = 256
 const POINT_BATCH_THRESHOLD = 128
 const MESH_SUB_EDGE_PICK_RADIUS_PX = 10
 
+/**
+ * 曲面/网格合批阈值（P4）：候选数达到阈值才合批。
+ *
+ * 阈值刻意比曲线（256）低：曲面每个对象都要建几何 + 材质 + 边界线，
+ * 单对象成本高得多；64 个曲面已经值得合并，而小文档（验收夹具里的几个面）
+ * 继续走逐对象路径，保证既有逐对象语义/材质计数完全不变。
+ */
+const SURFACE_BATCH_THRESHOLD = 64
+/** 曲面 LOD：屏幕直径 < 18 px 用 bbox 占位；回到 > 36 px 才恢复完整网格（滞回）。 */
+const SURFACE_LOD_PROXY_PX = 18
+const SURFACE_LOD_FULL_PX = 36
+/** 三角形太少时 LOD 只多一次 draw call 不省几何，保持完整网格。 */
+const SURFACE_LOD_MIN_TRIANGLES = 64
+
 function readTokenColor(doc, token, fallback) {
   try {
     const value = globalThis.getComputedStyle?.(doc?.documentElement)?.getPropertyValue(token)?.trim()
@@ -335,6 +357,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const element = view?.domElement ?? renderer?.domElement
   /** 生成曲面的内核网格会话（P172）；测试/无内核环境下可以为空。 */
   const surfaceSession = options.surfaceSession ?? null
+  /** P4：合批开关/阈值来自覆盖层创建参数（重建的 options 是重建参数，不是这些）。 */
+  const surfaceBatchEnabled = options.surfaceBatch !== false
+  const surfaceBatchThreshold = Number.isInteger(options.surfaceBatchThreshold)
+    ? options.surfaceBatchThreshold
+    : SURFACE_BATCH_THRESHOLD
   if (scene === undefined || camera === undefined || element === undefined) {
     return {
       dispose() {},
@@ -1952,6 +1979,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     controlPointObjects = []
     controlPointMarkerSets = []
+    // 合批材质登记表随覆盖层一起清空：重建后会重新登记（不重复计数）。
+    surfaceRegisteredFaceMaterials = new Set()
+    surfaceRegisteredLineMaterials = new Set()
   }
 
   /**
@@ -2832,6 +2862,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     deleted: 0,
     vertices: 0,
     objects: 0,
+    surfaces: 0,
     fullRebuilds: 0,
   }
   /**
@@ -2871,6 +2902,41 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let lastSelectionUpdates = 0
   /** P301：删除走“只脏更新受影响分块”的次数（不进 fullRebuildCount）。 */
   let dirtyUpdateCount = 0
+  /**
+   * 曲面/网格合批（P4）。与曲线合批一样，合批对象不进 `owned`：文档重建时
+   * 可以复用几何，只改顶点色；曲面/网格对象没有独立的 three 对象，
+   * Gumball 预览改合批分块里的顶点。
+   */
+  let surfaceBatch = null
+  /** 当前文档是否真的走了曲面合批（小文档/候选不足时为 false）。 */
+  let surfaceBatchActive = false
+  /** 已进合批的 id 集合：逐对象绘制循环用它跳过重复绘制。 */
+  let surfaceBatchIds = new Set()
+  /** id → 合批条目（P4 增量更新/LOD/摘要的真相；与 builder 内是同一对象）。 */
+  let surfaceEntryById = new Map()
+  /** 上一次全量重建的曲面候选（未合批时 sceneDigest 用同一套条目同口径摘要）。 */
+  let lastSurfaceCandidates = []
+  /** 需要显式报告的回退对象（块图元/缺网格/坏网格/注释）。 */
+  let surfaceFallbacks = []
+  /** 合批的拾取代理（不进场景，只给 Raycaster）。 */
+  let surfaceBatchPickables = []
+  /** 合批的渲染对象（分块 + 边界线），用于重挂/摘除时精确比对。 */
+  let surfaceBatchObjects = []
+  /** 曲面 LOD 的相机变化去抖定时器。 */
+  let surfaceLodTimer = null
+  let surfaceLodUpdateCount = 0
+  let surfaceIncrementalUpdates = 0
+  let surfaceSelectionUpdates = 0
+  /**
+   * LOD 锁定（验收/截图/像素对比用）：'full' 或 'proxy' 时暂停相机驱动的
+   * 自动切档；null = 正常自动 LOD。生产交互不设置，始终为 null。
+   */
+  let surfaceLodLock = null
+  /** 曲面 LOD 档按 id 跨重建保留（重建后不会立刻跳回完整网格）。 */
+  const surfaceLodById = new Map()
+  /** 已登记到 faceMaterials/lineMaterials 的合批材质（clearOverlay 重置）。 */
+  let surfaceRegisteredFaceMaterials = new Set()
+  let surfaceRegisteredLineMaterials = new Set()
   /** 圆/弧/样条采样缓存（P295）：跨文档重建复用，键含 LOD 段数。 */
   const curveSampleCache = new Map()
   let disposed = false
@@ -3057,6 +3123,535 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (curveBatch?.pointMaterial !== null && curveBatch?.pointMaterial !== undefined) {
       registerPointMaterial(curveBatch.pointMaterial)
     }
+  }
+
+  /* ── 曲面/网格合批（P4） ─────────────────────────────────────── */
+
+  /** 释放合批资源（几何/材质/拾取代理）；合批对象不进 `owned`，在这里统一释放。 */
+  function disposeSurfaceBatches() {
+    if (surfaceBatch === null) {
+      surfaceBatchActive = false
+      surfaceBatchIds = new Set()
+      surfaceBatchPickables = []
+      surfaceBatchObjects = []
+      return
+    }
+    for (const object of surfaceBatch.objects()) root.remove(object)
+    if (surfaceBatchPickables.length > 0) {
+      const proxies = new Set(surfaceBatchPickables)
+      pickables = pickables.filter((object) => !proxies.has(object))
+    }
+    surfaceBatch.dispose()
+    surfaceBatch = null
+    surfaceBatchActive = false
+    surfaceBatchIds = new Set()
+    surfaceBatchPickables = []
+    surfaceBatchObjects = []
+  }
+
+  /** 把（重建/新增的）合批对象挂回场景，并摘掉被替换的旧对象。 */
+  function attachSurfaceBatchObjects() {
+    if (surfaceBatch === null) return
+    const next = surfaceBatch.objects()
+    const nextSet = new Set(next)
+    for (const object of surfaceBatchObjects) {
+      if (!nextSet.has(object)) root.remove(object)
+    }
+    for (const object of next) {
+      if (object.parent !== root) root.add(object)
+    }
+    surfaceBatchObjects = next
+  }
+
+  /** 拾取代理不进场景：合批重建后只替换 Raycaster 目标列表里的那一批。 */
+  function refreshSurfaceBatchPickables() {
+    if (surfaceBatchPickables.length > 0) {
+      const stale = new Set(surfaceBatchPickables)
+      pickables = pickables.filter((object) => !stale.has(object))
+    }
+    const next = surfaceBatch?.pickables ?? []
+    surfaceBatchPickables = next
+    if (next.length > 0) pickables.push(...next)
+  }
+
+  /** 合批面/线材质登记：剖切、斑马线、显示模式与网格显示开关共用既有通道。 */
+  function registerSurfaceBatchMaterials() {
+    if (surfaceBatch === null) return
+    for (const material of surfaceBatch.materials()) {
+      if (surfaceRegisteredFaceMaterials.has(material)) continue
+      registerFaceMaterial(material)
+      surfaceRegisteredFaceMaterials.add(material)
+      if (material.userData?.bioSurfaceVariant === 'mesh') {
+        meshMaterials.push(material)
+        applyMeshDisplayOptionsToMaterial(material)
+      }
+    }
+    for (const material of surfaceBatch.lineMaterials()) {
+      if (surfaceRegisteredLineMaterials.has(material)) continue
+      registerLineMaterial(material)
+      surfaceRegisteredLineMaterials.add(material)
+    }
+    // 半透明显示模式的 material.opacity 会与顶点 alpha 相乘：把顶点 alpha 反向
+    // 放大，避免 0.3 × 0.25 变成几乎看不见的 0.075（旧路径是 min(0.3, 0.25)）。
+    surfaceBatch.setAlphaScale(displayMode === 'ghost' ? 1 / SURFACE_BASE_ALPHA : 1)
+  }
+
+  /** 任意数组视图（普通数组/TypedArray）→ Float32Array；不合法返回 null。 */
+  function toFloat32Array(value) {
+    if (value instanceof Float32Array) return value
+    if (Array.isArray(value)) return Float32Array.from(value)
+    if (ArrayBuffer.isView(value) && value.BYTES_PER_ELEMENT === 4) return Float32Array.from(value)
+    return null
+  }
+
+  /** 任意数组视图 → Uint32Array（顶点索引）；不合法返回 null。 */
+  function toIndexArray(value) {
+    if (value instanceof Uint32Array) return value
+    if (value instanceof Uint16Array || value instanceof Int32Array) return Uint32Array.from(value)
+    if (Array.isArray(value)) return Uint32Array.from(value)
+    if (ArrayBuffer.isView(value)) return Uint32Array.from(value)
+    return null
+  }
+
+  /** 深度缓存/内核给出的边折线（`{points}`）→ 扁平线段数组（每段 2 顶点）。 */
+  function flattenSurfaceEdges(edges) {
+    if (!Array.isArray(edges) || edges.length === 0) return null
+    let total = 0
+    for (const edge of edges) {
+      const points = edge?.points
+      if (points === null || points === undefined) continue
+      if (!Array.isArray(points) && !ArrayBuffer.isView(points)) continue
+      total += Math.floor(points.length / 3) * 3
+    }
+    if (total < 6) return null
+    const flat = new Float32Array(total)
+    let cursor = 0
+    for (const edge of edges) {
+      const points = edge?.points
+      if (points === null || points === undefined) continue
+      if (!Array.isArray(points) && !ArrayBuffer.isView(points)) continue
+      const count = Math.floor(points.length / 3) * 3
+      for (let index = 0; index < count; index += 1) flat[cursor + index] = points[index]
+      cursor += count
+    }
+    return flat
+  }
+
+  /** 合批条目工厂：统一数组类型、包围盒、LOD 档；无几何返回 null。 */
+  function makeSurfaceEntry(options) {
+    const {
+      definition,
+      variant,
+      positions,
+      indices,
+      normals = null,
+      baseColors = null,
+      edgePositions = null,
+    } = options
+    const bounds = boundsOfSurfaceGeometry(positions, indices)
+    if (bounds === null) return null
+    const locked = definition.locked === true
+    const id = definition.id
+    const sphere = sphereOfBounds(bounds)
+    const entry = {
+      id,
+      kind: options.kind ?? definition.kind,
+      variant,
+      base: colorFromDefinition(definition, colors.surface),
+      locked,
+      selected: options.selected === true && !locked,
+      positions,
+      indices,
+      normals,
+      baseColors,
+      edgePositions,
+      bounds,
+      center: sphere.center,
+      radius: sphere.radius,
+      lod: surfaceLodById.get(id) === 'proxy' ? 'proxy' : 'full',
+      sourceMesh: options.sourceMesh ?? null,
+    }
+    return entry
+  }
+
+  /**
+   * 一个曲面定义 → 合批条目。
+   *
+   * 三种几何来源：
+   *  - `planar-surface`：文档里的三角形（与逐对象 `addSurface` 同口径）；
+   *  - `polysurface`：文档保存的 B-Rep 快照网格 + 逐面颜色；
+   *  - 其它曲面：内核会话 tessellate 的 `record.mesh`（未就绪不画）。
+   */
+  function surfaceEntryFromDefinition(definition, selectedSet) {
+    if (definition === null || definition === undefined || typeof definition.id !== 'string') {
+      return { entry: null, reason: 'invalid-definition' }
+    }
+    const selected = selectedSet.has(definition.id)
+    if (definition.kind === 'planar-surface') {
+      const triangles = Array.isArray(definition.triangles) ? definition.triangles : []
+      if (triangles.length === 0) return { entry: null, reason: 'invalid-planar' }
+      const positions = new Float32Array(triangles.length * 9)
+      const indices = new Uint32Array(triangles.length * 3)
+      let cursor = 0
+      for (const triangle of triangles) {
+        if (!Array.isArray(triangle) || triangle.length < 3) {
+          return { entry: null, reason: 'invalid-planar' }
+        }
+        for (let corner = 0; corner < 3; corner += 1) {
+          const point = triangle[corner]
+          if (!Array.isArray(point) || point.length < 3) {
+            return { entry: null, reason: 'invalid-planar' }
+          }
+          positions[cursor * 3] = point[0]
+          positions[cursor * 3 + 1] = point[1]
+          positions[cursor * 3 + 2] = point[2]
+          indices[cursor] = cursor
+          cursor += 1
+        }
+      }
+      const corners = Array.isArray(definition.corners) ? definition.corners : []
+      let edgePositions = null
+      if (corners.length >= 2) {
+        edgePositions = new Float32Array(corners.length * 6)
+        for (let index = 0; index < corners.length; index += 1) {
+          const a = corners[index]
+          const b = corners[(index + 1) % corners.length]
+          edgePositions[index * 6] = a[0]
+          edgePositions[index * 6 + 1] = a[1]
+          edgePositions[index * 6 + 2] = a[2]
+          edgePositions[index * 6 + 3] = b[0]
+          edgePositions[index * 6 + 4] = b[1]
+          edgePositions[index * 6 + 5] = b[2]
+        }
+      }
+      return {
+        entry: makeSurfaceEntry({
+          definition,
+          variant: 'surface',
+          positions,
+          indices,
+          edgePositions,
+          selected,
+        }),
+        reason: null,
+      }
+    }
+    if (definition.kind === 'polysurface') {
+      const positions = toFloat32Array(definition.positions)
+      const indices = toIndexArray(definition.indices)
+      if (positions === null || indices === null) {
+        return { entry: null, reason: 'invalid-mesh' }
+      }
+      const normals =
+        definition.normals !== null &&
+        definition.normals !== undefined &&
+        definition.normals.length === positions.length
+          ? toFloat32Array(definition.normals)
+          : null
+      // 逐面颜色始终算进条目（选中态也不丢）：批路径用逐顶点色实现“选中只改色，
+      // 取消选中能还原面颜色”；逐对象路径仍在选中时回退整层重建。
+      const baseColors = polySurfaceVertexColorArray(
+        definition,
+        positions,
+        indices,
+        colorFromDefinition(definition, colors.surface),
+      )
+      return {
+        entry: makeSurfaceEntry({
+          definition,
+          variant: 'surface',
+          positions,
+          indices,
+          normals,
+          baseColors,
+          edgePositions: flattenSurfaceEdges(definition.edges),
+          selected,
+        }),
+        reason: null,
+      }
+    }
+    const record = surfaceSession?.get?.(definition.id)
+    const mesh = record?.mesh ?? null
+    if (mesh === null || mesh === undefined) {
+      return { entry: null, reason: 'mesh-pending' }
+    }
+    const positions = toFloat32Array(mesh.positions)
+    const indices = toIndexArray(mesh.indices)
+    if (positions === null || indices === null) {
+      return { entry: null, reason: 'invalid-mesh' }
+    }
+    const normals =
+      mesh.normals !== null &&
+      mesh.normals !== undefined &&
+      mesh.normals.length === positions.length
+        ? toFloat32Array(mesh.normals)
+        : null
+    return {
+      entry: makeSurfaceEntry({
+        definition,
+        variant: 'surface',
+        positions,
+        indices,
+        normals,
+        edgePositions: flattenSurfaceEdges(mesh.edges),
+        selected,
+        sourceMesh: mesh,
+      }),
+      reason: null,
+    }
+  }
+
+  /** 三角网格定义 → 合批条目（`MeshStandardMaterial` 通道）。 */
+  function meshEntryFromDefinition(definition, selectedSet) {
+    const positions = toFloat32Array(definition.positions)
+    const indices = toIndexArray(definition.indices)
+    if (positions === null || indices === null) {
+      return { entry: null, reason: 'invalid-mesh' }
+    }
+    const normals =
+      definition.normals !== null &&
+      definition.normals !== undefined &&
+      definition.normals.length === positions.length
+        ? toFloat32Array(definition.normals)
+        : null
+    return {
+      entry: makeSurfaceEntry({
+        definition,
+        variant: 'mesh',
+        positions,
+        indices,
+        normals,
+        selected: selectedSet.has(definition.id),
+      }),
+      reason: null,
+    }
+  }
+
+  /**
+   * 全量重建时的曲面/网格候选（可见对象）。
+   *
+   * 候选与“是否合批”无关：未合批时 `sceneDigest` 也用它按同一套口径算摘要，
+   * 这样“合批 vs 逐对象”“增量 vs 全量重建”两两可比。`entry === null` 就是
+   * 无法画/无法合批的对象，由 `surfaceFallbacks` 显式报告。
+   */
+  function collectSurfaceCandidates(data, selectedSet) {
+    const candidates = []
+    for (const meshDefinition of data.meshes) {
+      if (!meshDefinition.visible) continue
+      const built = meshEntryFromDefinition(meshDefinition, selectedSet)
+      candidates.push({
+        id: meshDefinition.id,
+        kind: 'mesh',
+        entry: built.entry,
+        reason: built.reason,
+        definition: meshDefinition,
+      })
+    }
+    for (const surface of data.surfaces) {
+      if (!surface.visible) continue
+      const built = surfaceEntryFromDefinition(surface, selectedSet)
+      candidates.push({
+        id: surface.id,
+        kind: surface.kind,
+        entry: built.entry,
+        reason: built.reason,
+        definition: surface,
+      })
+    }
+    return candidates
+  }
+
+  /** 无法合批对象的显式报告（块图元、缺网格、坏网格、平面面坏三角形）。 */
+  function collectSurfaceFallbacks(candidates, data) {
+    const fallbacks = []
+    for (const candidate of candidates) {
+      if (candidate.entry !== null) continue
+      fallbacks.push({
+        id: candidate.id,
+        kind: candidate.kind,
+        reason: candidate.reason ?? 'unsupported-surface',
+      })
+    }
+    for (const block of data.blocks ?? []) {
+      if (!block.visible) continue
+      const primitives = Array.isArray(block.primitives) ? block.primitives : []
+      const count = primitives.filter(
+        (primitive) => primitive.kind === 'mesh' || primitive.kind === 'planar-surface',
+      ).length
+      if (count > 0) {
+        fallbacks.push({
+          id: block.id,
+          kind: 'block-instance',
+          reason: 'block-primitive',
+          primitives: count,
+        })
+      }
+    }
+    return fallbacks
+  }
+
+  /** 建/重建曲面合批；构建失败返回 false（调用方回退逐对象路径，不静默画错）。 */
+  function syncSurfaceBatch(candidates) {
+    const entries = []
+    for (const candidate of candidates) {
+      if (candidate.entry !== null) entries.push(candidate.entry)
+    }
+    disposeSurfaceBatches()
+    if (entries.length === 0) return false
+    const builder = new SurfaceBatchBuilder({
+      selected: colors.selected,
+      locked: colors.locked,
+    })
+    try {
+      for (const entry of entries) builder.addEntry(entry)
+      builder.build()
+    } catch {
+      builder.dispose()
+      return false
+    }
+    surfaceBatch = builder
+    surfaceBatchActive = true
+    surfaceBatchIds = new Set(entries.map((entry) => entry.id))
+    surfaceEntryById = new Map(entries.map((entry) => [entry.id, entry]))
+    // 已删除对象的 LOD 记录不再保留（跨重建只影响内存，不影响绘制）。
+    for (const id of [...surfaceLodById.keys()]) {
+      if (!surfaceBatchIds.has(id)) surfaceLodById.delete(id)
+    }
+    attachSurfaceBatchObjects()
+    registerSurfaceBatchMaterials()
+    refreshSurfaceBatchPickables()
+    return true
+  }
+
+  /** 屏幕尺寸 LOD 决策（滞回：远处 <18 px 降档，回到 >36 px 才升档）。 */
+  function surfaceLodTarget(entry) {
+    const triangles = entry.indices.length / 3
+    if (triangles <= SURFACE_LOD_MIN_TRIANGLES) return 'full'
+    const unit = worldPerPixel()
+    if (!(unit > 0)) return 'full'
+    const pixels = (2 * (entry.radius ?? 0)) / unit
+    if (!Number.isFinite(pixels)) return 'full'
+    if (entry.lod === 'proxy') return pixels >= SURFACE_LOD_FULL_PX ? 'full' : 'proxy'
+    return pixels <= SURFACE_LOD_PROXY_PX ? 'proxy' : 'full'
+  }
+
+  /** 按当前相机重算所有曲面 LOD；只重建档位变化的分组。 */
+  function updateSurfaceBatchLod() {
+    if (!surfaceBatchActive || surfaceBatch === null) return 0
+    let changed = 0
+    for (const entry of surfaceBatch.entryList()) {
+      const target = surfaceLodLock ?? surfaceLodTarget(entry)
+      if (target === entry.lod) continue
+      if (!surfaceBatch.setLod(entry.id, target)) continue
+      surfaceLodById.set(entry.id, target)
+      changed += 1
+    }
+    if (changed === 0) return 0
+    surfaceBatch.flush()
+    attachSurfaceBatchObjects()
+    refreshSurfaceBatchPickables()
+    surfaceLodUpdateCount += 1
+    view.requestRender?.()
+    return changed
+  }
+
+  /**
+   * P4 验收：锁定/解锁曲面 LOD 档（'full' | 'proxy' | null）。
+   *
+   * 像素对比必须比较“同样的完整网格”，否则 0.9% 的差异会来自 LOD 近似而不是
+   * 合批本身；截图脚本在按下快门前锁 full，拍完再解锁回自动。
+   */
+  function setSurfaceLodLock(lock) {
+    surfaceLodLock = lock === 'full' || lock === 'proxy' ? lock : null
+    if (!surfaceBatchActive || surfaceBatch === null) return surfaceLodLock
+    if (surfaceLodLock === null) {
+      updateSurfaceBatchLod()
+      return null
+    }
+    let changed = 0
+    for (const entry of surfaceBatch.entryList()) {
+      if (!surfaceBatch.setLod(entry.id, surfaceLodLock)) continue
+      surfaceLodById.set(entry.id, surfaceLodLock)
+      changed += 1
+    }
+    if (changed > 0) {
+      surfaceBatch.flush()
+      attachSurfaceBatchObjects()
+      refreshSurfaceBatchPickables()
+      view.requestRender?.()
+    }
+    return surfaceLodLock
+  }
+
+  /** 相机变化去抖 180 ms 后再算 LOD：连续拖拽只算一次，避免每帧重排分块。 */
+  function scheduleSurfaceLodUpdate() {
+    if (!surfaceBatchActive || surfaceLodTimer !== null || disposed) return
+    surfaceLodTimer = setTimeout(() => {
+      surfaceLodTimer = null
+      if (!disposed) updateSurfaceBatchLod()
+    }, 180)
+  }
+
+  /**
+   * 曲面内核 mesh 到达/更新后的**增量**刷新（P4）。
+   *
+   * 旧路径每次 `surfaceSession.emit` 都强制整场景 rebuild（900 个曲面 =
+   * 每次内核返回都重 decode 整份文档）。合批生效后这里只比对 `record.mesh`
+   * 引用：变了就原地重写该对象（同拓扑）或只重建它的分组，绝不整场景重建。
+   */
+  function refreshSurfaceBatchFromSession() {
+    if (!surfaceBatchActive || surfaceBatch === null || !isArchDocument(lastDocument)) {
+      return false
+    }
+    const selectedSet = new Set(selectedIdList)
+    let touched = 0
+    for (const object of lastDocument.objects) {
+      if (!isSurfaceObject(object)) continue
+      if (object.kind === 'planar-surface' || object.kind === 'polysurface') continue
+      const style = effectiveGeoStyle(lastDocument, object)
+      if (!style.visible) continue
+      const record = surfaceSession?.get?.(object.id)
+      const mesh = record?.mesh ?? null
+      const current = surfaceEntryById.get(object.id)
+      if (mesh === null || mesh === undefined) {
+        // 定义变了：会话先清空旧网格再重建。合批记录必须同步撤掉，不能继续
+        // 画上一版几何（旧路径靠整层重建达到同一效果）。
+        if (current !== undefined) {
+          surfaceBatch.removeEntries([object.id])
+          surfaceEntryById.delete(object.id)
+          touched += 1
+        }
+        continue
+      }
+      if (current !== undefined && current.sourceMesh === mesh) continue
+      const definition = {
+        id: object.id,
+        kind: object.kind,
+        locked: style.locked === true,
+        ...(typeof style.color === 'string' ? { color: style.color } : {}),
+      }
+      const built = surfaceEntryFromDefinition(definition, selectedSet)
+      if (built.entry === null) continue
+      if (current === undefined) {
+        surfaceBatch.addEntry(built.entry)
+      } else {
+        surfaceBatch.updateEntry(built.entry)
+      }
+      surfaceEntryById.set(object.id, built.entry)
+      touched += 1
+    }
+    if (touched === 0) return false
+    surfaceBatch.flush()
+    surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
+    surfaceFallbacks = surfaceFallbacks.filter(
+      (fallback) => !surfaceEntryById.has(fallback.id),
+    )
+    attachSurfaceBatchObjects()
+    registerSurfaceBatchMaterials()
+    refreshSurfaceBatchPickables()
+    surfaceIncrementalUpdates += 1
+    view.requestRender?.()
+    return true
   }
 
   /* ── 材质状态：剖切 / 显示模式 / 斑马线（M7） ───────────────── */
@@ -3549,6 +4144,43 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * 多重曲面逐面颜色 → 逐顶点色数组（P261/P4）。
+   *
+   * 三角形序号在 `definition.faces[].triangleStart/triangleEnd` 区间内、颜色
+   * 合法时才覆盖；区间缺失（旧对象）保持对象色。返回 null 表示没有逐面颜色。
+   * 逐对象路径与合批路径共用这一份计算，保证两条渲染路径的顶点色一致。
+   */
+  function polySurfaceVertexColorArray(definition, positions, indices, base) {
+    if (!isRecord(definition) || definition.kind !== 'polysurface') return null
+    if (!positions || !indices) return null
+    const groups = polyFaceColorGroups(definition.faces)
+    if (groups.length === 0) return null
+    const baseColor = new THREE.Color(base)
+    const colorsArray = new Float32Array(positions.length)
+    for (let index = 0; index < colorsArray.length; index += 3) {
+      colorsArray[index] = baseColor.r
+      colorsArray[index + 1] = baseColor.g
+      colorsArray[index + 2] = baseColor.b
+    }
+    for (const group of groups) {
+      const color = new THREE.Color(group.color)
+      for (const triangle of group.triangles) {
+        const start = triangle * 3
+        for (let offset = 0; offset < 3; offset += 1) {
+          const vertex = indices[start + offset]
+          if (!Number.isInteger(vertex) || vertex < 0) continue
+          const base3 = vertex * 3
+          if (base3 + 2 >= colorsArray.length) continue
+          colorsArray[base3] = color.r
+          colorsArray[base3 + 1] = color.g
+          colorsArray[base3 + 2] = color.b
+        }
+      }
+    }
+    return colorsArray
+  }
+
+  /**
    * 生成曲面的内核网格：`positions/normals/indices` 直接进 BufferGeometry，
    * `edges` 单独画一条 LineSegments（可选边界线，不参与拾取）。
    *
@@ -3583,46 +4215,27 @@ export function createGeoViewportOverlay(session, view, options = {}) {
      * 逐面颜色（P261）：多重曲面的显示网格按面展开顶点（不同面不共享顶点），
      * 所以一张面一个颜色的最省实现是顶点色——一次 draw call，不需要按颜色拆
      * 多份几何。选中/锁定态仍用整体选中色/锁定色：高亮优先于逐面样式。
+     *
+     * P4：顶点色数组抽成 `polySurfaceVertexColorArray`，合批条目与逐对象
+     * 路径共用同一份计算，`sceneDigest` 才能对两条路径逐字段对比。
      */
-    const faceColorGroups =
+    const faceColors =
       definition.kind === 'polysurface' && !locked && !selected
-        ? polyFaceColorGroups(definition.faces)
-        : []
-    if (faceColorGroups.length > 0) {
-      const baseColor = new THREE.Color(base)
-      const colorsArray = new Float32Array(mesh.positions.length)
-      for (let index = 0; index < colorsArray.length; index += 3) {
-        colorsArray[index] = baseColor.r
-        colorsArray[index + 1] = baseColor.g
-        colorsArray[index + 2] = baseColor.b
-      }
-      for (const group of faceColorGroups) {
-        const color = new THREE.Color(group.color)
-        for (const triangle of group.triangles) {
-          const start = triangle * 3
-          for (let offset = 0; offset < 3; offset += 1) {
-            const vertex = mesh.indices[start + offset]
-            if (!Number.isInteger(vertex) || vertex < 0) continue
-            const base3 = vertex * 3
-            if (base3 + 2 >= colorsArray.length) continue
-            colorsArray[base3] = color.r
-            colorsArray[base3 + 1] = color.g
-            colorsArray[base3 + 2] = color.b
-          }
-        }
-      }
-      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colorsArray, 3))
+        ? polySurfaceVertexColorArray(definition, mesh.positions, mesh.indices, base)
+        : null
+    if (faceColors !== null) {
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(faceColors, 3))
     }
     const material = new THREE.MeshBasicMaterial({
       color:
-        faceColorGroups.length > 0
+        faceColors !== null
           ? 0xffffff
           : locked
             ? colors.locked
             : selected
               ? colors.selected
               : base,
-      ...(faceColorGroups.length > 0 ? { vertexColors: true } : {}),
+      ...(faceColors !== null ? { vertexColors: true } : {}),
       side: THREE.DoubleSide,
       transparent: true,
       opacity: locked ? 0.22 : selected ? 0.55 : 0.3,
@@ -3682,7 +4295,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       {
         material,
         base,
-        baseOpacity: faceColorGroups.length > 0 ? 0.3 : 0.3,
+        baseOpacity: 0.3,
         selectedOpacity: 0.55,
         lockedOpacity: 0.22,
       },
@@ -3696,7 +4309,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     ])
     // 逐面顶点色的对象不能只改材质色：选中时基线的做法是丢掉顶点色重画。
     // 快路径遇到它时回退整层重建（这类对象通常只有个位数）。
-    if (faceColorGroups.length > 0) vertexColorIds.add(definition.id)
+    if (faceColors !== null) vertexColorIds.add(definition.id)
   }
 
   /**
@@ -4084,6 +4697,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         return
       }
       lastSelectionUpdates = curveBatch?.updateSelection(nextSet, changedIds) ?? 0
+      // P4：合批曲面/网格的选中只改顶点色/边色，不重建几何。
+      const surfaceUpdates = surfaceBatch?.updateSelection(nextSet, changedIds) ?? 0
+      if (surfaceUpdates > 0) {
+        for (const id of changedIds) {
+          const record = surfaceBatch?.recordOf?.(id)
+          if (record === null || record === undefined) continue
+          const entry = surfaceEntryById.get(id)
+          if (entry !== undefined) entry.selected = record.selected
+        }
+        surfaceSelectionUpdates += surfaceUpdates
+      }
+      for (const candidate of lastSurfaceCandidates) {
+        if (candidate.entry === null) continue
+        candidate.entry.selected =
+          nextSet.has(candidate.entry.id) && candidate.entry.locked !== true
+      }
       for (const id of changedIds) {
         const record = legacyStyleById.get(id)
         if (record === undefined) continue
@@ -4406,11 +5035,16 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         deleted: delta.deletedIds?.length ?? 0,
         vertices: 0,
         objects: 0,
+        surfaces: 0,
         fullRebuilds: fullRebuildCount,
       }
       return false
     }
-    if (curveBatch === null || curveBatch.built === null) return fail('not-batched')
+    // 曲线合批与曲面合批任一可用即可走增量：纯曲面大文档没有 256 条曲线，
+    // 不能因此退回全场景 rebuild（P4）。
+    const curveBatchUsable = curveBatch !== null && curveBatch.built !== null
+    const surfaceBatchUsable = surfaceBatch !== null && surfaceBatchActive
+    if (!curveBatchUsable && !surfaceBatchUsable) return fail('not-batched')
     if (!isArchDocument(lastDocument) || !isArchDocument(document)) return fail('no-document')
     if (!Array.isArray(delta.changedIds) || !Array.isArray(delta.deletedIds)) {
       return fail('bad-delta')
@@ -4442,6 +5076,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // 1) 分类：哪些走合批原地更新、哪些走逐对象替换、哪些必须回退。
     const batchSegments = []
     const batchPoints = []
+    const batchSurfaces = []
+    /** 变化后不可见（隐藏/图层关）的合批对象：从分块里撤掉，不能继续画。 */
+    const batchHidden = []
     const visualIds = []
     const newById = new Map()
     for (const object of document.objects) newById.set(object.id, object)
@@ -4487,9 +5124,26 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         return fail('block')
       }
       if (isAnnotationKind(object.kind)) return fail('annotation')
+      if (surfaceBatchActive && (isMeshObject(object) || isSurfaceObject(object))) {
+        const style = effectiveGeoStyle(document, object)
+        if (!style.visible) {
+          // 隐藏/图层关：合批记录没有“隐藏”态，把该对象的段撤掉（不整层重建）。
+          if (surfaceEntryById.get(id) === undefined) {
+            visualIds.push(id)
+          } else {
+            batchHidden.push(id)
+          }
+          continue
+        }
+        // 合批曲面/网格：原地改该对象的分块段，不 dispose + 重建 three 对象。
+        if (surfaceEntryById.get(id) === undefined) return fail('surface-not-batched')
+        batchSurfaces.push(id)
+        continue
+      }
       visualIds.push(id)
     }
     // 删除：注释/块回退（标签 Sprite / 定义展开），其余按 id 释放。
+    const batchDeleted = []
     for (const id of deletedIds) {
       const object = findObject(lastDocument, id)
       if (object === undefined) return fail('delete-missing')
@@ -4497,6 +5151,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         return fail('delete-block')
       }
       if (isAnnotationKind(object.kind)) return fail('delete-annotation')
+      if (
+        surfaceBatchActive &&
+        surfaceEntryById.get(id) !== undefined &&
+        (isMeshObject(object) || isSurfaceObject(object))
+      ) {
+        batchDeleted.push(id)
+      }
     }
 
     // 2) 合批曲线：原地重写顶点；顶点数变了（采样段数/多段线点数变化）回退。
@@ -4525,8 +5186,70 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       planPointEntries[index] = entry
       vertexWrites += 3
     }
-    // 4) 曲面/网格/小文档点：按 id 释放旧 three 对象，再用同一套 add* 补回。
+    // 3.5) 合批曲面/网格：同一份 entry 工厂按 id 原地更新；拓扑/分组变化时
+    // 只重建受影响分组（`resized`/`moved`），不退回全场景 rebuild。
+    let surfaceWrites = 0
+    let surfaceGroupsRebuilt = 0
+    if (batchSurfaces.length > 0) {
+      for (const id of batchSurfaces) {
+        const object = newById.get(id)
+        if (object === undefined) return fail('missing-object')
+        const definition = meshesById.get(id) ?? surfacesById.get(id)
+        if (definition === undefined) return fail('surface-definition')
+        const built =
+          object.kind === 'mesh'
+            ? meshEntryFromDefinition(definition, selectedSet)
+            : surfaceEntryFromDefinition(definition, selectedSet)
+        if (built.entry === null) return fail(built.reason ?? 'surface-entry')
+        const status = surfaceBatch.updateEntry(built.entry)
+        if (status === 'missing') return fail('surface-removed')
+        surfaceEntryById.set(id, built.entry)
+        if (status !== 'ok') surfaceGroupsRebuilt += 1
+        surfaceWrites += built.entry.positions.length
+        // 子对象缓存跟随新几何（面号/三角形区间仍来自文档拓扑，同一口径）。
+        if (object.kind === 'mesh') {
+          meshGeometryById.set(id, {
+            positions: built.entry.positions,
+            indices: built.entry.indices,
+            normals: built.entry.normals ?? undefined,
+            topology: buildMeshTopology(built.entry.positions, built.entry.indices),
+          })
+        } else if (definition.kind === 'polysurface') {
+          polySurfaceGeometryById.set(id, {
+            positions: built.entry.positions,
+            indices: built.entry.indices,
+            normals: built.entry.normals,
+            faces: Array.isArray(definition.faces) ? definition.faces : [],
+            edges: Array.isArray(definition.edges) ? definition.edges : [],
+            faceCount: Number.isInteger(definition.faceCount) ? definition.faceCount : 0,
+            rangesMapped: definition.faceRangesMapped === true,
+          })
+        }
+      }
+      surfaceBatch.flush()
+      surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
+      attachSurfaceBatchObjects()
+      refreshSurfaceBatchPickables()
+      surfaceIncrementalUpdates += 1
+    }
+    // 4) 逐对象（小文档点/未合批曲面/网格）：按 id 释放旧 three 对象，再用
+    // 同一套 add* 补回。
     let visualUpdates = 0
+    // 隐藏的合批对象：撤掉分块段（顶点压零），与删除共用同一套脏更新；
+    // 逐对象路径的隐藏对象由 dispose + addVisualFromData（不可见 → 不重建）处理。
+    if (batchHidden.length > 0) {
+      surfaceBatch.removeEntries(batchHidden)
+      for (const id of batchHidden) {
+        surfaceEntryById.delete(id)
+        meshGeometryById.delete(id)
+        polySurfaceGeometryById.delete(id)
+        lockedIds.delete(id)
+      }
+      surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
+      attachSurfaceBatchObjects()
+      refreshSurfaceBatchPickables()
+      surfaceIncrementalUpdates += 1
+    }
     if (visualIds.length > 0) {
       for (const id of visualIds) disposeObjectVisuals(id)
       for (const id of visualIds) {
@@ -4536,7 +5259,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     // 5) 删除：合批记录置 removed（顶点压零 + 背景色），逐对象资源释放。
     if (deletedIds.length > 0) {
-      curveBatch.removeEntries(deletedIds)
+      if (batchDeleted.length > 0) {
+        surfaceBatch.removeEntries(batchDeleted)
+        for (const id of batchDeleted) surfaceEntryById.delete(id)
+        surfaceBatchIds = new Set(surfaceBatch.entryList().map((entry) => entry.id))
+        attachSurfaceBatchObjects()
+        refreshSurfaceBatchPickables()
+        surfaceIncrementalUpdates += 1
+      }
+      curveBatch?.removeEntries?.(deletedIds)
       for (const id of deletedIds) disposeObjectVisuals(id)
       prunePlanEntriesForRemoved(deletedIds)
     }
@@ -4565,8 +5296,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }
       const surface = surfacesById.get(id)
       if (surface !== undefined && surface.kind === 'polysurface' && Array.isArray(surface.faces)) {
-        // 逐面颜色多重曲面：选中变化不能就地改色（与全量路径一致，靠材质重建）。
-        if (surface.faces.some((face) => face?.color !== undefined)) vertexColorIds.add(id)
+        // 逐面颜色多重曲面：逐对象路径选中变化不能就地改色（靠材质重建）；
+        // 合批路径用逐顶点色，选中只改顶点色，不进 vertexColorIds。
+        if (
+          surface.faces.some((face) => face?.color !== undefined) &&
+          surfaceEntryById.get(id) === undefined
+        ) {
+          vertexColorIds.add(id)
+        }
       }
     }
     refreshCurveRenderInfo(document)
@@ -4591,8 +5328,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       reason: null,
       changed: changedIds.length,
       deleted: deletedIds.length,
-      vertices: vertexWrites,
+      vertices: vertexWrites + surfaceWrites,
       objects: visualUpdates,
+      surfaces: batchSurfaces.length + batchDeleted.length + batchHidden.length,
+      surfaceGroups: surfaceGroupsRebuilt,
       fullRebuilds: fullRebuildCount,
     }
     view.requestRender?.()
@@ -4660,6 +5399,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
           deleted: delta.deletedIds?.length ?? 0,
           vertices: 0,
           objects: 0,
+          surfaces: 0,
           fullRebuilds: fullRebuildCount,
         }
       }
@@ -4685,6 +5425,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (document === null || document === undefined) {
       lastDocument = null
       disposeBatches()
+      disposeSurfaceBatches()
+      lastSurfaceCandidates = []
+      surfaceFallbacks = []
+      surfaceEntryById = new Map()
+      surfaceBatchIds = new Set()
+      surfaceLodById.clear()
       planSegmentEntries = []
       planPointEntries = []
       planSegmentIndexById = new Map()
@@ -4746,13 +5492,63 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const isSelected = (definition) =>
       selectedSet.has(definition.id) && definition.locked !== true
 
+    // P4：曲面/网格合批。候选条目与“是否合批”无关——未合批时 sceneDigest
+    // 也用同一套条目算摘要，因此「合批 vs 逐对象」「增量 vs 全量重建」两两可比。
+    lastSurfaceCandidates = collectSurfaceCandidates(data, selectedSet)
+    surfaceFallbacks = collectSurfaceFallbacks(lastSurfaceCandidates, data)
+    let surfaceCandidateCount = 0
+    for (const candidate of lastSurfaceCandidates) {
+      if (candidate.entry !== null) surfaceCandidateCount += 1
+    }
+    let useSurfaceBatch =
+      surfaceBatchEnabled && surfaceCandidateCount >= surfaceBatchThreshold
+    if (useSurfaceBatch) useSurfaceBatch = syncSurfaceBatch(lastSurfaceCandidates)
+    if (!useSurfaceBatch) disposeSurfaceBatches()
+    if (surfaceBatchActive) {
+      // 合批对象的子对象拾取/高亮缓存仍按 id 建立：几何数组就是文档/内核的
+      // 同一份，子对象命令（顶点/边/面）不需要知道对象是合批画的。
+      for (const candidate of lastSurfaceCandidates) {
+        const entry = candidate.entry
+        if (entry === null) continue
+        if (entry.locked === true) lockedIds.add(candidate.id)
+        if (candidate.kind === 'mesh') {
+          meshGeometryById.set(candidate.id, {
+            positions: entry.positions,
+            indices: entry.indices,
+            normals: entry.normals ?? undefined,
+            topology: buildMeshTopology(entry.positions, entry.indices),
+          })
+          continue
+        }
+        if (candidate.definition.kind === 'polysurface') {
+          polySurfaceGeometryById.set(candidate.id, {
+            positions: candidate.definition.positions,
+            indices: candidate.definition.indices,
+            normals: Array.isArray(candidate.definition.normals)
+              ? candidate.definition.normals
+              : null,
+            faces: Array.isArray(candidate.definition.faces) ? candidate.definition.faces : [],
+            edges: Array.isArray(candidate.definition.edges) ? candidate.definition.edges : [],
+            faceCount: Number.isInteger(candidate.definition.faceCount)
+              ? candidate.definition.faceCount
+              : 0,
+            rangesMapped: candidate.definition.faceRangesMapped === true,
+          })
+        }
+      }
+    }
+    /** 已进合批的对象不再走逐对象绘制（同一 id 不能画两遍）。 */
+    const batchedSurface = (id) => surfaceBatchActive && surfaceBatchIds.has(id)
+
     // 网格先画：它是"实体表面"，后画的半透明曲面/线/点仍能叠在上面。
     for (const mesh of data.meshes) {
       if (!mesh.visible) continue
+      if (batchedSurface(mesh.id)) continue
       addMesh(mesh, isSelected(mesh))
     }
     for (const surface of data.surfaces) {
       if (!surface.visible) continue
+      if (batchedSurface(surface.id)) continue
       if (surface.kind === 'polysurface') {
         // 多重曲面：网格/边折线随文档保存，直接画，不等内核（P259）。
         addSurfaceMesh(surface, surface, isSelected(surface))
@@ -4888,6 +5684,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // 边界边/非流形边高亮同理：面板点击后文档不变，重建时按记录重贴。
     renderMeshEdgeHighlight()
     rebuildGumball(snapshot)
+    // P4：按当前相机给合批曲面选 LOD 档（初建时就把远处对象降成 bbox）。
+    if (surfaceBatchActive) updateSurfaceBatchLod()
     view.requestRender?.()
   }
 
@@ -5404,6 +6202,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }
       // 合批对象没有独立 Object3D：直接改它那几段的顶点位置。
       curveBatch?.writePreview(id, matrix)
+      surfaceBatch?.writePreview(id, matrix)
     }
     sizeGumball()
     view.requestRender?.()
@@ -5432,6 +6231,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         }
       }
       curveBatch?.writePreview(id, matrix)
+      surfaceBatch?.writePreview(id, matrix)
     }
     sizeGumball()
     view.requestRender?.()
@@ -5455,6 +6255,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         }
       }
       curveBatch?.writePreview(id, matrix)
+      surfaceBatch?.writePreview(id, matrix)
     }
     sizeGumball()
     view.requestRender?.()
@@ -5478,6 +6279,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         }
       }
       curveBatch?.restorePreview(id)
+      surfaceBatch?.restorePreview(id)
     }
     sizeGumball()
     view.requestRender?.()
@@ -8270,6 +9072,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const onControlsChange = () => {
     sizeGumball()
     sizeAnnotationLabels()
+    scheduleSurfaceLodUpdate()
     view.requestRender?.()
   }
   view.controls?.addEventListener?.('change', onControlsChange)
@@ -8283,9 +9086,23 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!disposed) rebuild(session.getState(), { force: true })
     }, 250)
   }
+  /**
+   * P4：曲面内核网格到达/更新时优先走合批增量；小文档/合批未生效时保持
+   * 原来的 250 ms 合并整层重建。
+   */
+  const onSurfaceSessionChange = () => {
+    if (disposed) return
+    // 重建过程中内核又 emit：合并到 250ms 尾沿，避免在 rebuild 里再改分块。
+    if (rebuildInProgress) {
+      scheduleSurfaceRebuild()
+      return
+    }
+    if (surfaceBatchActive && refreshSurfaceBatchFromSession()) return
+    scheduleSurfaceRebuild()
+  }
   const unsubscribeSurface =
     typeof surfaceSession?.subscribe === 'function'
-      ? surfaceSession.subscribe(scheduleSurfaceRebuild)
+      ? surfaceSession.subscribe(onSurfaceSessionChange)
       : () => {}
   // 控制点模式开关变化 → 重画覆盖层（开关状态本身不在文档里）。
   const unsubscribeControlPoints =
@@ -8305,10 +9122,82 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   view.requestRender?.()
 
   /**
+   * 单条曲面/网格条目的摘要（P4）。
+   *
+   * 口径是**源几何**（文档/内核数组）而不是分块顶点：LOD 切换只改渲染分块，
+   * 不能改摘要；合批与逐对象两条路径用同一份 entry 工厂，摘要因此逐字段可比。
+   */
+  function surfaceEntryDigestHash(entry) {
+    let hash = digestObjectHash(
+      entry.id,
+      `${entry.kind}|${entry.locked === true}|${entry.selected === true}|${entry.variant}`,
+    )
+    hash = digestMixNumber(hash, entry.base)
+    const positions = entry.positions
+    hash = digestMixNumber(hash, positions.length)
+    for (let index = 0; index < positions.length; index += 1) {
+      hash = digestMixNumber(hash, positions[index])
+    }
+    const indices = entry.indices
+    hash = digestMixNumber(hash, indices.length)
+    for (let index = 0; index < indices.length; index += 1) {
+      hash = digestMixNumber(hash, indices[index])
+    }
+    const baseColors = entry.baseColors
+    hash = digestMixNumber(hash, baseColors === null || baseColors === undefined ? 0 : baseColors.length)
+    if (baseColors !== null && baseColors !== undefined) {
+      for (let index = 0; index < baseColors.length; index += 1) {
+        hash = digestMixNumber(hash, baseColors[index])
+      }
+    }
+    const edges = entry.edgePositions
+    hash = digestMixNumber(hash, edges === null || edges === undefined ? 0 : edges.length)
+    if (edges !== null && edges !== undefined) {
+      for (let index = 0; index < edges.length; index += 1) {
+        hash = digestMixNumber(hash, edges[index])
+      }
+    }
+    return hash
+  }
+
+  /** 曲面/网格渲染摘要：合批走记录源数组，未合批走同一份候选条目。 */
+  function surfaceDigestBucket() {
+    const bucket = { count: 0, hash: 0 }
+    if (surfaceBatchActive && surfaceBatch !== null) {
+      for (const record of surfaceBatch.records) {
+        if (record.removed === true) continue
+        const hash = surfaceEntryDigestHash({
+          id: record.id,
+          kind: record.kind,
+          variant: record.variant,
+          base: record.base,
+          locked: record.locked,
+          selected: record.selected,
+          positions: record.sourcePositions,
+          indices: record.sourceIndices,
+          baseColors: record.sourceBaseColors ?? record.baseColors,
+          edgePositions: record.sourceEdges,
+        })
+        bucket.hash = (bucket.hash ^ hash) >>> 0
+        bucket.count += 1
+      }
+      return bucket
+    }
+    for (const candidate of lastSurfaceCandidates) {
+      if (candidate.entry === null) continue
+      bucket.hash = (bucket.hash ^ surfaceEntryDigestHash(candidate.entry)) >>> 0
+      bucket.count += 1
+    }
+    return bucket
+  }
+
+  /**
    * P2：把真正挂进场景的渲染结果压成按 id 的摘要。
    *
    * 合批对象从分块顶点数组读（而不是从计划条目读），逐对象对象从 three 的
    * position/material 读：摘要证明的是“画出来的东西”，不是缓存结构。
+   * P4 新增 `surfaces` 桶：曲面/网格按源几何 + 样式摘要，合批/LOD/逐对象
+   * 三种渲染路径可逐字段对比。
    */
   function sceneDigest() {
     const curves = { count: 0, hash: 0 }
@@ -8318,6 +9207,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       curves,
       points,
       legacy,
+      surfaces: surfaceDigestBucket(),
       curveInfo: 0,
       polylineInfo: 0,
       annotationInfo: 0,
@@ -8427,6 +9317,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         clearTimeout(surfaceRebuildTimer)
         surfaceRebuildTimer = null
       }
+      if (surfaceLodTimer !== null) {
+        clearTimeout(surfaceLodTimer)
+        surfaceLodTimer = null
+      }
       unsubscribeControlPoints()
       element.removeEventListener('pointerdown', onPointerDown)
       element.removeEventListener('pointermove', onPointerMove)
@@ -8441,6 +9335,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (typeof removeSdfBoundsProvider === 'function') removeSdfBoundsProvider()
       clearOverlay()
       disposeBatches()
+      disposeSurfaceBatches()
       // 标签纹理跨重建缓存；覆盖层销毁时才释放（仍在用的 Sprite 已随 clearOverlay 移除）。
       for (const entry of labelTextureCache.values()) entry.texture?.dispose?.()
       labelTextureCache.clear()
@@ -8623,6 +9518,21 @@ export function createGeoViewportOverlay(session, view, options = {}) {
           color: [...pointRange.record.color],
         }
       }
+      const surfaceRecord = surfaceBatch?.recordOf?.(id) ?? null
+      if (surfaceRecord !== null) {
+        return {
+          path: 'batch-surface',
+          kind: surfaceRecord.kind,
+          selected: surfaceRecord.selected === true,
+          locked: surfaceRecord.locked === true,
+          removed: surfaceRecord.removed === true,
+          lod: surfaceRecord.lod,
+          base: surfaceRecord.base,
+          color: surfaceRecord.color === null ? null : [...surfaceRecord.color],
+          vertexColors: surfaceRecord.sourceBaseColors !== null,
+          groupKey: surfaceRecord.groupKey,
+        }
+      }
       const legacy = legacyStyleById.get(id)
       if (legacy !== undefined) {
         return {
@@ -8673,6 +9583,45 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         lastBoxSelect: { ...lastBoxSelectInfo },
       }
     },
+    /**
+     * P4：曲面/网格合批快照（验收断言“900 曲面只画少量 Mesh”）。
+     * `fallbacks` 是显式回退的单对象（块图元/缺网格/坏网格），不静默画错。
+     */
+    surfaceBatchInfo: () => {
+      const info = surfaceBatch?.info?.() ?? {
+        groups: 0,
+        chunks: 0,
+        meshObjects: 0,
+        edgeObjects: 0,
+        drawObjects: 0,
+        pickProxies: 0,
+        records: 0,
+        triangles: 0,
+        vertices: 0,
+        edgeVertices: 0,
+        lodFull: 0,
+        lodProxy: 0,
+        materials: 0,
+        edgeMaterials: 0,
+      }
+      return {
+        active: surfaceBatchActive,
+        enabled: surfaceBatchEnabled,
+        threshold: surfaceBatchThreshold,
+        ...info,
+        candidates: lastSurfaceCandidates.length,
+        batchedIds: surfaceBatchIds.size,
+        entryCount: surfaceEntryById.size,
+        fallbacks: surfaceFallbacks.map((fallback) => ({ ...fallback })),
+        lodUpdates: surfaceLodUpdateCount,
+        incrementalUpdates: surfaceIncrementalUpdates,
+        selectionUpdates: surfaceSelectionUpdates,
+      }
+    },
+    /** P4：按当前相机立即重算曲面 LOD（验收脚本/调试用；交互走 180ms 去抖）。 */
+    refreshSurfaceLod: () => updateSurfaceBatchLod(),
+    /** P4：锁定 LOD 档（像素对比/截图用；null 恢复自动）。 */
+    setSurfaceLodLock: (lock) => setSurfaceLodLock(lock),
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }

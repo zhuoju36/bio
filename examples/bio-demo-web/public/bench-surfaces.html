@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>BiO · CAD3D 曲面合批 / LOD 基准（P4）</title>
+    <!-- 基准页：产品同一份 geo-viewport + 真 WebGL；同一份夹具跑“逐对象（基线）”
+         与“曲面/网格合批 + LOD（本分支）”两种渲染路径，前后对比 draw call/FPS。 -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three.module.js",
+          "three/examples/jsm/": "/vendor/jsm/",
+          "@building-in-one/bio-viewport": "/vendor/bio-viewport/index.js"
+        }
+      }
+    </script>
+    <style>
+      /* 基准页刻意用命名色：design-tokens 门禁要求产品面用 token，基准页不装
+         主题，用系统命名色即可。 */
+      .bio-bench { position: fixed; inset: 0; overflow: hidden; background: black;
+        color: lightsteelblue; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .bio-bench-viewport { position: fixed; inset: 0; }
+      .bio-bench canvas { width: 100%; height: 100%; }
+      .bio-bench-hud { position: fixed; left: 12px; top: 12px; padding: 10px 12px;
+        background: darkslategray; border: 1px solid dimgray; border-radius: 6px;
+        white-space: pre; pointer-events: none; }
+      .bio-bench-title { color: deepskyblue; font-weight: 700; }
+    </style>
+  </head>
+  <body class="bio-bench">
+    <div id="viewport" class="bio-bench-viewport"></div>
+    <div id="hud" class="bio-bench-hud"><div class="bio-bench-title">曲面合批 / LOD 基准</div><div id="hud-body">加载中…</div></div>
+    <script type="module" src="/bench-surfaces.js"></script>
+  </body>
+</html>
