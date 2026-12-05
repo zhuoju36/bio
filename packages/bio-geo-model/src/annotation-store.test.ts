@@ -12,12 +12,13 @@ import { test } from 'node:test'
 import {
   documentStats,
   findGeoObject,
+  nextGeoObjectId,
   parseArchDocument,
   resolveAnnotation,
   serializeArchDocument,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
-import type { GeoObjectDef } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import { GeoStore, GeoStoreError } from './store.ts'
 import type { GeoStoreErrorCode } from './store.ts'
@@ -360,32 +361,30 @@ test('保存/打开：注释与 counters.annotation 往返稳定，新建编号�
   assert.equal(reopened.history.depth, 1)
 })
 
-test('老 v2 文档缺 counters.annotation：parse 补 0，load 后注释从 an-1 起编', () => {
-  // P216 之前不可能有注释对象，因此老文档只有点；缺失计数补 0 后编号从 1 开始。
+test('旧版本文档被拒绝；当前版本缺 counters.annotation 由写闸门报错', () => {
   const store = new GeoStore()
-  const origin = store.createPoint([0, 0, 0])
+  store.createPoint([0, 0, 0])
   const raw = JSON.parse(serializeArchDocument(store.document)) as Record<string, unknown>
   const counters = { ...(raw['counters'] as Record<string, number>) }
   delete counters['annotation']
-  const oldDocument = { ...raw, counters }
 
+  // 当前版本缺字段：校验/load 都拒绝，不静默补 0。
   assert.ok(
-    validateArchDocument(oldDocument).some((issue) => issue.code === 'geo-counters-invalid'),
+    validateArchDocument({ ...raw, version: 5, counters }).some(
+      (issue) => issue.code === 'geo-counters-invalid',
+    ),
   )
-  const parsed = parseArchDocument(oldDocument)
-  assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
-  assert.equal(parsed.document.counters.annotation, 0)
-
   const reopened = new GeoStore()
-  reopened.load(parsed.document)
-  const id = reopened.createAnnotation({
-    kind: 'text',
-    position: origin,
-    text: '新注释',
-    height: 0.2,
-  })
-  assert.equal(id, 'an-1')
+  expectStoreError(
+    () => reopened.load({ ...raw, version: 5, counters } as unknown as ArchDocument),
+    'geo-invalid-document',
+  )
+  // 旧版本（v4 缺 counters.annotation）同样直接拒绝。
+  const parsed = parseArchDocument({ ...raw, version: 4, counters })
+  assert.equal(parsed.ok, false)
+  if (!parsed.ok) assert.equal(parsed.issues[0]?.code, 'geo-version-unsupported')
+  // 编号不回收：缺计数按 0 兜底，新建注释从 an-1 起。
+  assert.equal(nextGeoObjectId('text', { ...(raw['counters'] as object), annotation: 0 } as never), 'an-1')
 })
 
 test('批量 createObjects / updateObjects 支持注释，各只产生一条 undo', () => {

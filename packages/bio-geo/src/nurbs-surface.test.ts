@@ -69,7 +69,7 @@ function surface(overrides: Partial<GeoNurbsSurfaceDef> = {}): GeoNurbsSurfaceDe
 function documentWith(surfaceDef: GeoNurbsSurfaceDef): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [DEFAULT_LAYER],
@@ -194,7 +194,7 @@ test('P293 校验：次数/极点网格/权/节点/闭合畸形都报错且不�
   assert.doesNotThrow(() =>
     validateArchDocument({
       format: 'bio-arch',
-      version: 4,
+      version: 5,
       units: 'm',
       tolerance: 1e-6,
       layers: [DEFAULT_LAYER],
