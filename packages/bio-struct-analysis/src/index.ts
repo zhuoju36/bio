@@ -43,8 +43,13 @@ export * from './element-forces.ts'
 export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
-export { documentV7FromV6Shape } from './migrate-document.ts'
-export type { V6ShapeToV7Report, V6ShapeToV7Result } from './migrate-document.ts'
+export { documentV8FromCoordinates } from './construct-document-v8.ts'
+export type {
+  CoordinateMemberV8,
+  DocumentV8CoordinateSource,
+  V8ConstructionReport,
+  V8ConstructionResult,
+} from './construct-document-v8.ts'
 export * from './case-graph.ts'
 export * from './section-shapes.ts'
 export * from './specialization.ts'

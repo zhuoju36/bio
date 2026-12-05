@@ -15,7 +15,7 @@
  *
  * ## 三条必须保持的决定
  *
- * ### 一、`generate` 是纯函数：只吃 `ProjectDocumentV7`
+ * ### 一、`generate` 是纯函数：只吃 `ProjectDocumentV8`
  *
  * 生成器**不读 store、不写文档、不抛业务异常**。理由不是洁癖：
  *
@@ -55,7 +55,7 @@ import { COMBINATION_KINDS } from './document.ts'
 import type {
   DocumentLoadCombination,
   DocumentLoadCase,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from './document.ts'
 
 /**
@@ -115,7 +115,7 @@ export interface CombinationGeneratorSpec {
    *
    * 生成器**不得**自己给组合发 id，也不得返回"占位 id"：id 由调用方统一分配。
    */
-  generate(doc: ProjectDocumentV7): CombinationGeneration
+  generate(doc: ProjectDocumentV8): CombinationGeneration
 }
 
 /**
@@ -200,7 +200,7 @@ export class CombinationGeneratorRegistryImpl implements CombinationGeneratorReg
  */
 export function validateCombinationGeneration(
   generation: unknown,
-  document: Pick<ProjectDocumentV7, 'loadCases'>,
+  document: Pick<ProjectDocumentV8, 'loadCases'>,
 ): readonly string[] {
   const problems: string[] = []
   if (typeof generation !== 'object' || generation === null || Array.isArray(generation)) {

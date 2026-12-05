@@ -14,7 +14,7 @@
 import { createDisposable } from '@building-in-one/bio-core'
 import type { Disposable } from '@building-in-one/bio-core'
 
-import type { ProjectDocumentV7 } from './document.ts'
+import type { ProjectDocumentV8 } from './document.ts'
 import type { AnalysisModel } from './model.ts'
 import type { SolveResult } from './solver.ts'
 
@@ -122,7 +122,7 @@ export interface MetricSpec {
    * `model` 必须与 `result` 对应同一次求解的输入（调用方负责）；实现不得修改它。
    */
   compute(
-    doc: ProjectDocumentV7,
+    doc: ProjectDocumentV8,
     model: AnalysisModel,
     result: SolveResult,
   ): readonly MetricResult[]
