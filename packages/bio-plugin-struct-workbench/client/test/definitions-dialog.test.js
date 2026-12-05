@@ -536,3 +536,140 @@ test('截面对话框：AI 写入后列表刷新；注册表由 shapes 参数注
   await flush()
   assert.match(handle.root.textContent, /AI-截面/)
 })
+
+/* ───────────────────── v8 P2-A：SRC / CFST 编辑器 ───────────────────── */
+
+test('截面对话框：SRC 模板 = 混凝土 + 型钢（偏置）+ 钢筋层，保存 v8 payload', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'frame' })
+  await flush()
+
+  choose(byClass(handle.root, 'defs-template'), 'SRC')
+  typeInto(byClass(handle.root, 'defs-name'), 'SRC 600×600')
+
+  choose(byClass(handle.root, 'defs-part-0-material'), 'mat-1')
+  typeInto(byClass(handle.root, 'defs-part-0-width'), '0.6')
+  typeInto(byClass(handle.root, 'defs-part-0-height'), '0.6')
+
+  choose(byClass(handle.root, 'defs-part-1-material'), 'mat-2')
+  typeInto(byClass(handle.root, 'defs-part-1-height'), '0.4')
+  typeInto(byClass(handle.root, 'defs-part-1-flangeWidth'), '0.3')
+  typeInto(byClass(handle.root, 'defs-part-1-webThickness'), '0.012')
+  typeInto(byClass(handle.root, 'defs-part-1-flangeThickness'), '0.02')
+  typeInto(byClass(handle.root, 'defs-part-1-offset-y'), '0.05')
+  typeInto(byClass(handle.root, 'defs-part-1-offset-z'), '-0.1')
+
+  choose(byClass(handle.root, 'defs-part-2-material'), 'mat-3')
+  typeInto(byClass(handle.root, 'defs-part-2-layers'), '2')
+  typeInto(byClass(handle.root, 'defs-part-2-barCount'), '4')
+  typeInto(byClass(handle.root, 'defs-part-2-barDiameter'), '0.025')
+  typeInto(byClass(handle.root, 'defs-part-2-cover'), '0.04')
+
+  choose(byClass(handle.root, 'defs-composite-reference'), 'mat-1')
+  typeInto(byClass(handle.root, 'defs-composite-code'), 'GB 50936')
+  typeInto(byClass(handle.root, 'defs-composite-confinement'), '约束')
+
+  // 钢筋层总根数提示（层数 × 每层根数）来自 positions 生成口径。
+  assert.match(handle.root.textContent, /共 8 根/)
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, false)
+
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  const section = calls.saveSection[0].section
+  assert.equal(section.kind, 'composite')
+  assert.deepEqual(section.composite, {
+    type: 'SRC',
+    referenceMaterialId: 'mat-1',
+    code: 'GB 50936',
+    confinement: '约束',
+  })
+  assert.deepEqual(
+    section.parts.map((part) => [part.role, part.shape]),
+    [
+      ['concrete', 'rect'],
+      ['steel', 'I'],
+      ['rebar', 'rebar-layer'],
+    ],
+  )
+  assert.deepEqual(section.parts[1].offset, [0.05, -0.1])
+  assert.equal(section.parts[2].barCount, 8)
+  assert.equal(section.parts[2].positions.length, 8)
+  assert.equal('layers' in section.parts[2], false)
+})
+
+test('截面对话框：CFST-RECT 模板 = 方管 + 核心矩形，保存 composite.type=CFST', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'frame' })
+  await flush()
+
+  choose(byClass(handle.root, 'defs-template'), 'CFST-RECT')
+  typeInto(byClass(handle.root, 'defs-name'), 'CFST 方 500')
+  choose(byClass(handle.root, 'defs-part-0-material'), 'mat-2')
+  typeInto(byClass(handle.root, 'defs-part-0-outer'), '0.5')
+  typeInto(byClass(handle.root, 'defs-part-0-height'), '0.5')
+  typeInto(byClass(handle.root, 'defs-part-0-thickness'), '0.012')
+  choose(byClass(handle.root, 'defs-part-1-material'), 'mat-1')
+  typeInto(byClass(handle.root, 'defs-part-1-width'), '0.476')
+  typeInto(byClass(handle.root, 'defs-part-1-height'), '0.476')
+
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  const section = calls.saveSection[0].section
+  assert.equal(section.kind, 'composite')
+  assert.deepEqual(section.composite, { type: 'CFST', referenceMaterialId: 'mat-1' })
+  assert.deepEqual(
+    section.parts.map((part) => part.shape),
+    ['rect-tube', 'rect'],
+  )
+})
+
+test('截面对话框：SRC 保护层过大 → 红框 + 中文错误 + 提交禁用', async () => {
+  const doc = createStubDocument()
+  const { source } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'frame' })
+  await flush()
+
+  choose(byClass(handle.root, 'defs-template'), 'SRC')
+  typeInto(byClass(handle.root, 'defs-name'), 'SRC 600×600')
+  choose(byClass(handle.root, 'defs-part-0-material'), 'mat-1')
+  typeInto(byClass(handle.root, 'defs-part-0-width'), '0.6')
+  typeInto(byClass(handle.root, 'defs-part-0-height'), '0.6')
+  choose(byClass(handle.root, 'defs-part-1-material'), 'mat-2')
+  choose(byClass(handle.root, 'defs-part-2-material'), 'mat-3')
+  typeInto(byClass(handle.root, 'defs-part-2-cover'), '0.29')
+
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, true)
+  assert.match(byClass(handle.root, 'defs-parts-error').textContent, /保护层/)
+})
+
+test('截面对话框：SRC 钢筋层「＋ / －」增删层，层数下限 2、positions 自动重算', async () => {
+  const doc = createStubDocument()
+  const { source } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'frame' })
+  await flush()
+
+  choose(byClass(handle.root, 'defs-template'), 'SRC')
+  typeInto(byClass(handle.root, 'defs-name'), 'SRC 600×600')
+  choose(byClass(handle.root, 'defs-part-0-material'), 'mat-1')
+  typeInto(byClass(handle.root, 'defs-part-0-width'), '0.6')
+  typeInto(byClass(handle.root, 'defs-part-0-height'), '0.6')
+  choose(byClass(handle.root, 'defs-part-1-material'), 'mat-2')
+  choose(byClass(handle.root, 'defs-part-2-material'), 'mat-3')
+
+  byClass(handle.root, 'defs-rebar-layers-plus').dispatch('click')
+  assert.equal(byClass(handle.root, 'defs-part-2-layers').value, '3')
+  assert.match(handle.root.textContent, /共 12 根/)
+
+  byClass(handle.root, 'defs-rebar-layers-minus').dispatch('click')
+  byClass(handle.root, 'defs-rebar-layers-minus').dispatch('click')
+  assert.equal(byClass(handle.root, 'defs-part-2-layers').value, '2', '至少上下两层')
+  assert.match(handle.root.textContent, /共 8 根/)
+})

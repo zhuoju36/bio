@@ -382,6 +382,30 @@ function materialNameOf(materials, materialId) {
     : String(material.name ?? materialId)
 }
 
+/** 组合截面的参考材料名（缺省 = 混凝土 part）；取不到返回空串。 */
+function referenceMaterialName(section, materials) {
+  const referenceId =
+    section?.composite?.referenceMaterialId ?? asArray(section?.parts)[0]?.materialId
+  return materialNameOf(materials, referenceId)
+}
+
+/** 组合元数据的可读文本（只显示用户填过的项；留空不占行）。 */
+function compositeParameterText(section) {
+  const composite = section?.composite
+  if (composite === null || typeof composite !== 'object') return ''
+  const parts = []
+  if (typeof composite.code === 'string' && composite.code.trim() !== '') {
+    parts.push(`规范 ${composite.code.trim()}`)
+  }
+  if (typeof composite.confinement === 'string' && composite.confinement.trim() !== '') {
+    parts.push(`约束 ${composite.confinement.trim()}`)
+  }
+  if (typeof composite.slip === 'string' && composite.slip.trim() !== '') {
+    parts.push(`滑移 ${composite.slip.trim()}`)
+  }
+  return parts.join('；')
+}
+
 /** 截面族显示名（v8 三族）。 */
 function sectionFamilyLabel(family) {
   if (family === 'frame') return t('workbench.entity-section-family.frame')
@@ -2641,6 +2665,16 @@ function buildPropertiesCore(view) {
           rows.push(row(t('workbench.properties.section-parts'), parts.join('；')))
         }
       }
+      if (section.kind === 'composite') {
+        const reference = referenceMaterialName(section, document?.materials)
+        if (reference !== '') {
+          rows.push(row(t('workbench.properties.section-reference-material'), reference))
+        }
+        const parameters = compositeParameterText(section)
+        if (parameters !== '') {
+          rows.push(row(t('workbench.properties.section-composite-parameters'), parameters))
+        }
+      }
       rows.push(row(t('workbench.section-source'), formatOrigin(section.origin)))
     }
 
@@ -2717,6 +2751,12 @@ function buildPropertiesCore(view) {
             t('workbench.properties.section-stiffness'),
             `EA=${formatDerivedValue(derived.EA)} N · EIy=${formatDerivedValue(derived.EIy)} N·m² · ` +
               `EIz=${formatDerivedValue(derived.EIz)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
+          ),
+        )
+        rows.push(
+          row(
+            t('workbench.properties.section-mass'),
+            `${formatDerivedValue(derived.massPerLength)} kN/m`,
           ),
         )
       }
@@ -2963,6 +3003,16 @@ function buildPropertiesCore(view) {
             : t('workbench.properties.section-uniform'),
         ),
       )
+      if (section.kind === 'composite') {
+        const reference = referenceMaterialName(section, materials)
+        if (reference !== '') {
+          rows.push(row(t('workbench.properties.section-reference-material'), reference))
+        }
+        const parameters = compositeParameterText(section)
+        if (parameters !== '') {
+          rows.push(row(t('workbench.properties.section-composite-parameters'), parameters))
+        }
+      }
       for (const part of asArray(section.parts)) {
         rows.push(
           row(
@@ -2995,6 +3045,12 @@ function buildPropertiesCore(view) {
               t('workbench.properties.section-stiffness'),
               `EA=${formatDerivedValue(derived.EA)} N · EIy=${formatDerivedValue(derived.EIy)} N·m² · ` +
                 `EIz=${formatDerivedValue(derived.EIz)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
+            ),
+          )
+          rows.push(
+            row(
+              t('workbench.properties.section-mass'),
+              `${formatDerivedValue(derived.massPerLength)} kN/m`,
             ),
           )
         }

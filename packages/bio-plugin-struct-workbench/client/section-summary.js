@@ -508,9 +508,44 @@ export function sectionSummary(section, materials) {
 }
 
 /**
- * 截面在树 / 表格里的短标签：`400×600 · C30`、`t=150 · C30`、`SRC · 型钢 Q355 + 混凝土 C30`。
+ * 组合截面的外轮廓尺寸文本（mm）：SRC `600×600`、CFST 圆 `Φ500`、CFST 方
+ * `500×500`。取"决定截面外轮廓"的 part（SRC 混凝土矩形 / CFST 钢管），
+ * 不用第一个 part——SRC 的 part-1 是混凝土、但 part 顺序不是显示口径。
+ * 取不到时返回空串（标签只剩类型与材料，不编尺寸）。
+ */
+export function compositeSizeText(section) {
+  const parts = Array.isArray(section?.parts) ? section.parts : []
+  const type = section?.composite?.type
+  const tube = parts.find((part) => part?.role === 'tube')
+  const concrete = parts.find((part) => part?.role === 'concrete')
+  if (type === 'CFST' && tube !== undefined) {
+    if (tube.shape === 'circle-tube') return `Φ${millimetreText(tube.outer)}`
+    if (tube.shape === 'rect-tube') {
+      return `${millimetreText(tube.outer)}×${millimetreText(tube.height ?? tube.outer)}`
+    }
+  }
+  if (type === 'SRC' && concrete?.shape === 'rect') {
+    return `${millimetreText(concrete.width)}×${millimetreText(concrete.height)}`
+  }
+  // 兜底：取第一个能给出外轮廓的 part（只用于组合标签，不冒充整个截面尺寸）。
+  for (const part of parts) {
+    if (part?.shape === 'rect') return `${millimetreText(part.width)}×${millimetreText(part.height)}`
+    if (part?.shape === 'circle') return `Φ${millimetreText(part.diameter)}`
+    if (part?.shape === 'circle-tube') return `Φ${millimetreText(part.outer)}`
+    if (part?.shape === 'rect-tube') {
+      return `${millimetreText(part.outer)}×${millimetreText(part.height ?? part.outer)}`
+    }
+  }
+  return ''
+}
+
+/**
+ * 截面在树 / 表格里的短标签：`400×600 · C30`、`t=150 · C30`、
+ * `SRC 600×600 · 型钢 Q355 + 混凝土 C40 + 钢筋 HRB400`。
  *
- * 组合截面不套"第一个 part 的尺寸"——那会让人以为整个截面就是那块钢。
+ * 组合截面不套"第一个 part 的尺寸"——那会让人以为整个截面就是那块钢；
+ * 尺寸取外轮廓（混凝土矩形 / 钢管），材料按"型钢 → 混凝土 → 钢筋"的工程
+ * 阅读顺序列出（CFST 按"钢管 → 混凝土"）。
  * 体块显示 `体块 · C30`（没有几何尺寸）。
  */
 export function sectionLabelOf(section, materials) {
@@ -532,8 +567,26 @@ export function sectionLabelOf(section, materials) {
   const parts = Array.isArray(section.parts) ? section.parts : []
   if (section.kind === 'composite') {
     const type = section.composite?.type === 'SRC' ? 'SRC' : section.composite?.type === 'CFST' ? 'CFST' : '组合'
+    const rankOf = (role) =>
+      type === 'SRC'
+        ? role === 'steel'
+          ? 0
+          : role === 'concrete'
+            ? 1
+            : role === 'rebar'
+              ? 2
+              : 3
+        : role === 'tube'
+          ? 0
+          : role === 'concrete'
+            ? 1
+            : 2
+    const ordered = parts
+      .map((part, index) => ({ part, index }))
+      .sort((left, right) => rankOf(left.part?.role) - rankOf(right.part?.role) || left.index - right.index)
+      .map((entry) => entry.part)
     const names = []
-    for (const part of parts) {
+    for (const part of ordered) {
       const role = part?.role
       const material = materialName(part?.materialId)
       if (material === '') continue
@@ -550,7 +603,8 @@ export function sectionLabelOf(section, materials) {
       const text = prefix === '' ? material : `${prefix} ${material}`
       if (!names.includes(text)) names.push(text)
     }
-    return `${type} · ${names.join(' + ') || partLabel(parts[0])}`
+    const size = compositeSizeText(section)
+    return `${type}${size === '' ? '' : ` ${size}`} · ${names.join(' + ') || partLabel(parts[0])}`
   }
   const part = parts[0]
   const short = part === undefined ? '—' : shortPartLabel(part)
