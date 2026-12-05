@@ -59,10 +59,10 @@
  */
 
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   Joint,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import { nodeKey } from '@building-in-one/bio-struct-analysis'
 
@@ -490,7 +490,7 @@ function emit(
 /** 一个构件导出的图层名（同时记录"多组取第一个"的构件）。 */
 function memberLayer(
   state: Accumulator,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   options: NormalizedOptions,
 ): string {
   // 连接在 v7 里是 `members[kind:'link']`，但 DXF 侧仍固定写 LINK 图层：
@@ -547,7 +547,7 @@ type MemberJoints =
  * `coords` 不是有限三维点）就整项失败——半写一个构件等于伪造几何。
  * 返回原因而不是抛异常：这份导出计划要把"哪些构件写不了、为什么"报给用户。
  */
-function resolveMemberJoints(member: DocumentMemberV7, jointsById: JointLookup): MemberJoints {
+function resolveMemberJoints(member: DocumentMemberV8, jointsById: JointLookup): MemberJoints {
   const id = positiveId(member.id) ?? 0
   const raw: unknown = member.joints
   if (!Array.isArray(raw) || raw.length === 0) {
@@ -585,7 +585,7 @@ function resolveMemberJoints(member: DocumentMemberV7, jointsById: JointLookup):
 /** 导出每个构件（frame / surface / solid）的几何。 */
 function exportMember(
   state: Accumulator,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   jointsById: JointLookup,
   options: NormalizedOptions,
 ): boolean {
@@ -788,7 +788,7 @@ function linkOwnedBySelection(refs: unknown, selectedJointIds: ReadonlySet<numbe
 /** 导出连接（v7 的 `members[kind:'link']`；可选）。 */
 function exportLink(
   state: Accumulator,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   jointsById: JointLookup,
   selectedJointIds: ReadonlySet<number> | null,
   options: NormalizedOptions,
@@ -914,7 +914,7 @@ function exportNodes(
  * 不能当成"文档里某个构件写不了"来静默降级。
  */
 export function documentToDraftJson(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   options?: DxfExportOptions,
 ): DxfExportResult {
   const normalized = normalizeOptions(options)
@@ -927,9 +927,9 @@ export function documentToDraftJson(
       ? (source as Record<string, unknown>)
       : undefined
   const jointsRaw = record !== undefined && Array.isArray(record['joints']) ? record['joints'] : []
-  const membersRaw: readonly DocumentMemberV7[] =
+  const membersRaw: readonly DocumentMemberV8[] =
     record !== undefined && Array.isArray(record['members'])
-      ? (record['members'] as readonly DocumentMemberV7[])
+      ? (record['members'] as readonly DocumentMemberV8[])
       : []
 
   // ── joints 表：唯一几何来源；非法条目报 skipped，不静默丢 ──────────
@@ -990,7 +990,7 @@ export function documentToDraftJson(
 
   // ── 选择范围：构件 id → 构件 + 其引用的 joint 集合 ──────────────────
   const selected = normalized.memberIds
-  const isSelectedMember = (member: DocumentMemberV7): boolean => {
+  const isSelectedMember = (member: DocumentMemberV8): boolean => {
     if (selected === null) return true
     const id = positiveId(member.id)
     return id !== undefined && selected.has(id)
@@ -1007,7 +1007,7 @@ export function documentToDraftJson(
   //  - 显式选中的连接，其两端 joint 也纳入（v7 里连接是普通构件，能被选中）。
   const selectedJointIds = new Set<number>()
   if (selected !== null) {
-    const register = (member: DocumentMemberV7): void => {
+    const register = (member: DocumentMemberV8): void => {
       const refs: unknown = member.joints
       if (!Array.isArray(refs)) return
       for (const value of refs) {

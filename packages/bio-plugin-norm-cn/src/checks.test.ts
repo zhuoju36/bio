@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { FORMAT_VERSION_V7, runChecks } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CheckContext,
   MetricResult,
   MetricSkip,
   MetricValue,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -40,9 +40,9 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(): ProjectDocumentV7 {
+function blankDocument(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '规范判据测试',
     units: 'SI',

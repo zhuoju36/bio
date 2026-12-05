@@ -86,7 +86,13 @@ test('边界：全部非矩形 → 抛可操作错误（不静默算）', () => 
 
 test('边界：非混凝土材料 → 跳过并说明是 concrete', () => {
   const document = testDocument({
-    material: { id: 20, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850 },
+    material: {
+      id: 'mat-20',
+      name: 'Q355',
+      kind: 'steel',
+      grade: 'Q355',
+      elastic: { E: 2.06e8, nu: 0.3, density: 7850 / 9.80665 },
+    },
   })
   assert.throws(
     () => runConcreteDesign(fakeAnalysis({ document }), state()),

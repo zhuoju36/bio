@@ -20,7 +20,7 @@
  * kind 改掉或关闭首选项「考虑抗震调整」。这是首版可解释的取舍，不是静默猜测。
  */
 
-import type { DocumentLoadCombination, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLoadCombination, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 /** 识别结果。 */
 export interface SeismicDetection {
@@ -31,7 +31,7 @@ export interface SeismicDetection {
 
 /** 识别一个组合是否含地震作用。 */
 export function detectSeismicCombination(
-  document: Pick<ProjectDocumentV7, 'loadCombinations' | 'loadCases' | 'patterns'>,
+  document: Pick<ProjectDocumentV8, 'loadCombinations' | 'loadCases' | 'patterns'>,
   combinationName: string,
 ): SeismicDetection {
   const combination: DocumentLoadCombination | undefined = document.loadCombinations.find(

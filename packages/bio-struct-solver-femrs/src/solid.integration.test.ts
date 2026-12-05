@@ -30,7 +30,6 @@ import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
-  MaterialDef,
   Restraint,
 } from '@building-in-one/bio-struct-analysis'
 import { deriveAnalysisModel } from '@building-in-one/bio-struct-model'
@@ -38,6 +37,7 @@ import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { materialOf, rectFrameSection, solidSection } from './test-support.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENV_MODULE = process.env['FEMRS_MODULE']
@@ -478,27 +478,26 @@ test('真机：失败路径消息——非线性 / 分布荷载 / 实体结点�
 })
 
 test('真机：派生 → 求解端到端——体块 + 3 根支撑框架，反力 = 外荷载、结果带应力', { skip: SKIP }, async () => {
-  const material: MaterialDef = {
-    id: 1,
+  const material = materialOf({
+    id: 'mat-1',
     name: 'C30',
     kind: 'concrete',
     E: 3e10,
     nu: 0.2,
     density: 2500,
-  }
-  const section = { id: 1, name: '柱 300×300', shape: 'rect' as const, params: { b: 0.3, h: 0.3 } }
+  })
+  const section = rectFrameSection('sec-1', '柱 300×300', 'mat-1', 0.3, 0.3)
   // 体块 + 3 根框架：框架从立方体的 2/3/4 号顶点伸出、远端全固定，给体块提供
   // 平动与转动约束（体块自身只有 i/j 两个锚点，两个点不足以消除绕两点连线的
   // 刚体转动——这是 P5.1 文档层锚点的边界，见交付文档）。
   const solid: StructModel = {
     name: '体块 + 支撑框架',
     members: [
-      { id: 1, kind: 'solid', materialId: 1, vertices: CUBE },
+      { id: 1, kind: 'solid', sectionId: 'sec-solid-1', vertices: CUBE },
       {
         id: 2,
         kind: 'frame',
-        materialId: 1,
-        sectionId: 1,
+        sectionId: 'sec-1',
         points: [
           [1, 0, 0],
           [2, 0, 0],
@@ -507,8 +506,7 @@ test('真机：派生 → 求解端到端——体块 + 3 根支撑框架，反�
       {
         id: 3,
         kind: 'frame',
-        materialId: 1,
-        sectionId: 1,
+        sectionId: 'sec-1',
         points: [
           [1, 1, 0],
           [2, 1, 0],
@@ -517,8 +515,7 @@ test('真机：派生 → 求解端到端——体块 + 3 根支撑框架，反�
       {
         id: 4,
         kind: 'frame',
-        materialId: 1,
-        sectionId: 1,
+        sectionId: 'sec-1',
         points: [
           [0, 1, 0],
           [0, 2, 0],
@@ -527,6 +524,7 @@ test('真机：派生 → 求解端到端——体块 + 3 根支撑框架，反�
     ],
     frameSections: [section],
     surfaceSections: [],
+    solidSections: [solidSection('sec-solid-1', '体块 C30', 'mat-1')],
     materials: [material],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'fixed', fixed: 0b111111 },

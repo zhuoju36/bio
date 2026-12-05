@@ -26,12 +26,12 @@ import { fileURLToPath } from 'node:url'
 import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SixDof,
 } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
 
 import { documentToDraftJson, toDraftWriteJson } from './export-dxf.ts'
 import type { DxfExportOptions } from './export-dxf.ts'
@@ -66,7 +66,7 @@ const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, d
 const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
 const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
 
-function roundtripDocument(): ProjectDocumentV7 {
+function roundtripDocument(): ProjectDocumentV8 {
   const joints = [
     // 1 / 2：框架端点；(0,0,0) 同时是面的第一个角点（v7 里同一个 joint）。
     // joint 1 带支座：支座是结点属性（ADR-0057），导出为 SUPPORT 图层的点。
@@ -83,7 +83,7 @@ function roundtripDocument(): ProjectDocumentV7 {
     { id: 15, coords: [13, 0, 0] as Point3 },
     { id: 16, coords: [20, 0, 0] as Point3 },
   ]
-  const members: DocumentMemberV7[] = [
+  const members: DocumentMemberV8[] = [
     {
       id: 1,
       kind: 'frame',
@@ -116,8 +116,8 @@ function roundtripDocument(): ProjectDocumentV7 {
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V7,
-    guid: '0123456789012345678901' as ProjectDocumentV7['guid'],
+    formatVersion: FORMAT_VERSION_V8,
+    guid: '0123456789012345678901' as ProjectDocumentV8['guid'],
     name: 'P6.4 往返',
     units: 'SI',
     conventions: CONVENTIONS,

@@ -87,6 +87,7 @@ function document(
     name: '三段悬臂（按组）',
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [MATERIAL],
     members,
     groups: [...groupList],

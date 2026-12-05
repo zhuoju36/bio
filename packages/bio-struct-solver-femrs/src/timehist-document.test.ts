@@ -41,7 +41,7 @@ import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, toLegacyResult } from './test-support.ts'
 
 /* ───────────────────────── 内核产物探测（与既有真机用例同口径）─────────────── */
 
@@ -105,25 +105,23 @@ function columnDocument(
   const segment = COLUMN.length / COLUMN.segments
   return {
     name: '悬臂柱（文档层时程端到端）',
-    frameSections: [
-      { id: 2, name: '柱 400×400', shape: 'rect', params: { b: COLUMN.b, h: COLUMN.h } },
-    ],
+    frameSections: [rectFrameSection('sec-2', '柱 400×400', 'mat-3', COLUMN.b, COLUMN.h)],
     surfaceSections: [],
+    solidSections: [],
     materials: [
-      {
-        id: 3,
+      materialOf({
+        id: 'mat-3',
         name: '钢 Q355',
         kind: 'steel',
         E: COLUMN.E,
         nu: COLUMN.nu,
         density: COLUMN.density,
-      },
+      }),
     ],
     members: Array.from({ length: COLUMN.segments }, (_, index) => ({
       id: index + 1,
       kind: 'frame' as const,
-      sectionId: 2,
-      materialId: 3,
+      sectionId: 'sec-2',
       points: [
         [0, 0, index * segment],
         [0, 0, (index + 1) * segment],

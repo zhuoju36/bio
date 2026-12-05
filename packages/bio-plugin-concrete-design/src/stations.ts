@@ -42,7 +42,7 @@ import type {
   DocumentLoadCombination,
   FrameAxes,
   LineLoad,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 /** 端力 12 元组换成的截面内力（N / N·m）。 */
@@ -135,7 +135,7 @@ export interface CombinationLoadResult {
  * @param axes 该单元的 `frameAxes`（i→j）；`gravity` 需要它做三维投影。
  */
 export function combinationLineLoads(
-  document: Pick<ProjectDocumentV7, 'loadCombinations' | 'loadCases' | 'patterns'>,
+  document: Pick<ProjectDocumentV8, 'loadCombinations' | 'loadCases' | 'patterns'>,
   memberId: number,
   combinationName: string,
   axes: FrameAxes,

@@ -243,7 +243,7 @@ test('服务面：改文档牌号（Q355→Q235）后 result() 过期，即使�
     assert.ok(material !== undefined)
     analysis.documentValue = {
       ...analysis.documentValue,
-      materials: [{ ...material, name: 'Q235' }],
+      materials: [{ ...material, name: 'Q235', grade: 'Q235' }],
     }
     // 模拟真实情形：牌号名不进分析 IR（E 相同），求解结果仍被判为"同一份"。
     assert.equal(analysis.result()?.inputHash, beforeHash, '本用例刻意不改 inputHash')

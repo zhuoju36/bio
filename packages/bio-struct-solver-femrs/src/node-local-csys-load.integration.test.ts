@@ -20,17 +20,18 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  documentV7FromV6Shape,
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type {
+  DocumentV8CoordinateSource,
+  Load,
+  LocalAxes,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
-import type { Load, LocalAxes, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, toLegacyResult } from './test-support.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENV_MODULE = process.env['FEMRS_MODULE']
@@ -65,16 +66,16 @@ const LOCAL_FY = -Math.SQRT2 * P
 /**
  * 一根 6 m 的悬臂梁（i 端固接），可选的结点 2 局部坐标系与荷载。
  *
- * 夹具用 v6 坐标形状书写（可读性最好），再经 `documentV7FromV6Shape` 落成 joints；
- * `csys` 只有 v7 有，所以转换之后再挂到结点 2 上。
+ * 夹具用 v8 坐标构造输入书写（可读性最好），再经 `documentV8FromCoordinates`
+ * 落成 joints；`csys` 是结点属性，所以构造之后再挂到结点 2 上。
  */
-function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDocumentV7 {
-  const source: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
-    guid: 'node-csys-load' as ProjectDocument['guid'],
+function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDocumentV8 {
+  const source: DocumentV8CoordinateSource = {
+    formatVersion: 6,
+    guid: 'node-csys-load' as DocumentV8CoordinateSource['guid'],
     name: '结点局部坐标系节点荷载',
     units: 'SI',
-    conventions: CONVENTIONS,
+    conventions: 'bio/v1',
     specializations: [],
     codes: [],
     nextId: 10,
@@ -87,13 +88,13 @@ function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDo
           [0, 0, 0],
           [6, 0, 0],
         ],
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
       },
     ],
-    frameSections: [{ id: 1, name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    frameSections: [rectFrameSection('sec-1', '400×400', 'mat-1', 0.4, 0.4, 'steel')],
     surfaceSections: [],
-    materials: [{ id: 1, name: 'Q355', kind: 'steel', E: 2.1e11, nu: 0.3, density: 7850 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-1', name: 'Q355', kind: 'steel', E: 2.1e11, nu: 0.3, density: 7850 })],
     groups: [],
     supports: [{ id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
     patterns: [{ id: 1, name: 'P', kind: 'dead', loads }],
@@ -111,7 +112,7 @@ function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDo
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
-  const document = documentV7FromV6Shape(source).document
+  const document = documentV8FromCoordinates(source).document
   if (csys === undefined) return document
   return {
     ...document,
@@ -120,7 +121,7 @@ function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDo
 }
 
 /** 派生 + 真机求解，返回结点 2 的 6 个全局位移分量。 */
-async function node2Displacements(document: ProjectDocumentV7): Promise<readonly number[]> {
+async function node2Displacements(document: ProjectDocumentV8): Promise<readonly number[]> {
   assert.ok(FEMRS_PATH !== undefined)
   const store = new StructModelStore(document)
   const derived = store.derive()

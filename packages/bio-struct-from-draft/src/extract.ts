@@ -44,9 +44,8 @@ export interface ExtractionRules {
     /** 梁所在标高（米）。 */
     readonly z: number
     /** 梁引用的截面定义 id；缺省表示未指定。 */
-    readonly sectionId?: number
+    readonly sectionId?: string
     /** 梁引用的材料定义 id；缺省表示未指定。 */
-    readonly materialId?: number
   }
   /** 柱：图纸上的圆/点（竖向构件）。 */
   readonly columns: {
@@ -56,9 +55,8 @@ export interface ExtractionRules {
     /** 柱高（米）。 */
     readonly height: number
     /** 柱引用的截面定义 id；缺省表示未指定。 */
-    readonly sectionId?: number
+    readonly sectionId?: string
     /** 柱引用的材料定义 id；缺省表示未指定。 */
-    readonly materialId?: number
   }
 }
 
@@ -129,15 +127,14 @@ function segmentsOf(entity: DraftEntity): readonly FlatSegment[] | null {
   return entityLineSegments(entity)
 }
 
-/** 构件上只在规则给了引用时才写入 `sectionId` / `materialId`（不写 `undefined` 键）。 */
-function references(
-  sectionId: number | undefined,
-  materialId: number | undefined,
-): Pick<StructMember, 'sectionId' | 'materialId'> {
-  return {
-    ...(sectionId === undefined ? {} : { sectionId }),
-    ...(materialId === undefined ? {} : { materialId }),
-  }
+/**
+ * 构件上只在规则给了引用时才写入 `sectionId`（不写 `undefined` 键）。
+ *
+ * v8（ADR-0059）：材料由截面 parts 承载，构件**没有** `materialId`；
+ * 提取规则也不再接受材料引用（材料必须由"截面 → part"决定，不能挂在构件上）。
+ */
+function references(sectionId: string | undefined): Pick<StructMember, 'sectionId'> {
+  return sectionId === undefined ? {} : { sectionId }
 }
 
 /**
@@ -220,7 +217,7 @@ export function extractMembers(
           id: nextId++,
           kind: 'frame',
           name: `KL${beamCount}`,
-          ...references(rules.beams.sectionId, rules.beams.materialId),
+          ...references(rules.beams.sectionId),
           points: [
             [x1, y1, rules.beams.z],
             [x2, y2, rules.beams.z],
@@ -242,7 +239,7 @@ export function extractMembers(
         id: nextId++,
         kind: 'frame',
         name: `KZ${columnCount}`,
-        ...references(rules.columns.sectionId, rules.columns.materialId),
+        ...references(rules.columns.sectionId),
         points: [
           [x, y, rules.columns.baseZ],
           [x, y, rules.columns.baseZ + rules.columns.height],
@@ -266,20 +263,15 @@ export function extractMembers(
   if (beamCount > 0 && rules.beams.sectionId === undefined) {
     missing.push('梁截面')
   }
-  if (beamCount > 0 && rules.beams.materialId === undefined) {
-    missing.push('梁材料')
-  }
   if (columnCount > 0 && rules.columns.sectionId === undefined) {
     missing.push('柱截面')
-  }
-  if (columnCount > 0 && rules.columns.materialId === undefined) {
-    missing.push('柱材料')
   }
   if (missing.length > 0) {
     notes.push(
       `图纸不携带${missing.join(' / ')}定义：提取出的构件的对应引用为 undefined。` +
-        '请在工程模型里创建 FrameSectionDef / MaterialDef（框架截面与材料定义；面构件还要 SurfaceSectionDef / 面截面）并指派引用（或由结构插件在提取规则里给出 id），' +
-        '否则派生会因缺少截面/材料而显式失败。',
+        '请在工程模型里创建 v8 框架截面（FrameSection，parts 里引用材料）并指派 `sectionId`' +
+        '（或由结构插件在提取规则里给出字符串截面 id），否则派生会因缺少截面而显式失败。' +
+        'v8 的材料由截面 parts 承载，构件不再有 materialId。',
     )
   }
 

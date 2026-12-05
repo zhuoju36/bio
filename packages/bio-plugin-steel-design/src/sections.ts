@@ -22,7 +22,8 @@
  */
 
 import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
-import type { FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import { SECTION_PART_SHAPES } from '@building-in-one/bio-struct-analysis'
+import type { FrameSection, SectionPart } from '@building-in-one/bio-struct-analysis'
 
 import type { DesignSectionShape, SteelSectionSpec } from './types.ts'
 
@@ -89,21 +90,65 @@ function requireParam(
  * 只接受 h / box / ring 三种形状；`circle`（实心圆）不是钢结构常用截面，
  * 也不在任务书范围，显式拒绝而不是当圆管算。
  */
-export function sectionSpecOfDocument(section: FrameSectionDef): SteelSectionSpec | SectionFailure {
-  switch (section.shape) {
-    case 'h':
-      return { shape: 'h', params: { ...section.params } }
+export function sectionSpecOfDocument(section: FrameSection): SteelSectionSpec | SectionFailure {
+  // v8：截面是 parts 组合。首版设计只接受**均匀单 part** 的三种双轴对称形状；
+  // 组合截面（SRC/CFST）的塑性/稳定验算需要各 part 的强度与几何，尚未实现，
+  // 显式拒绝而不是"取主材"算一个均质截面。
+  if (section.kind === 'composite' || section.parts.length > 1) {
+    return {
+      ok: false,
+      reason:
+        `截面「${section.name}」是组合截面（${section.composite?.type ?? 'SRC'}，${section.parts.length} 个 part）：` +
+        'GB 50017-2017 的压弯 / 拉弯 / 稳定验算只适用于单一钢材截面；' +
+        '组合截面的验算口径尚未实现，本插件显式不支持（不会按主材当均质截面算）。',
+    }
+  }
+  const part = section.parts[0]
+  if (part === undefined) {
+    return { ok: false, reason: `截面「${section.name}」没有 parts：v8 截面至少要有一个 part。` }
+  }
+  if (!(SECTION_PART_SHAPES as readonly string[]).includes(String(part.shape))) {
+    return {
+      ok: false,
+      reason:
+        `截面「${section.name}」的 part 形状 ${JSON.stringify(part.shape)} 不在 v8 的 SectionPart 里` +
+        `（可用：${SECTION_PART_SHAPES.join(' / ')}）。`,
+    }
+  }
+  return specOfPart(part, section.name)
+}
+
+function specOfPart(part: SectionPart, sectionName: string): SteelSectionSpec | SectionFailure {
+  switch (part.shape) {
+    case 'I':
+      return {
+        shape: 'h',
+        params: {
+          h: part.height,
+          b: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
     case 'box':
-      return { shape: 'box', params: { ...section.params } }
-    case 'ring':
-      return { shape: 'ring', params: { ...section.params } }
+      return {
+        shape: 'box',
+        params: { b: part.width, h: part.height, t: part.wallThickness },
+      }
+    case 'rect-tube':
+      return {
+        shape: 'box',
+        params: { b: part.outer, h: part.height ?? part.outer, t: part.thickness },
+      }
+    case 'circle-tube':
+      return { shape: 'ring', params: { d: part.outer, t: part.thickness } }
     default:
       return {
         ok: false,
         reason:
-          `截面「${section.name}」的形状 ${JSON.stringify(section.shape)} 不在首版范围：` +
-          '钢结构设计首版只支持 H 型钢（h）、箱形/方管（box）、圆管（ring）。' +
-          '实心圆、T 形、槽钢、角钢、Z 形、多边形、组合截面请改用受支持的形状，' +
+          `截面「${sectionName}」的 part 形状 ${JSON.stringify(part.shape)} 不在首版范围：` +
+          '钢结构设计首版只支持 H 型钢（part shape=I）、箱形/方管（box / rect-tube）、' +
+          '圆管（circle-tube）。实心圆、T 形、槽钢、角钢、Z 形、组合截面请改用受支持的形状，' +
           '或在构件覆盖项里指定设计截面。',
       }
   }

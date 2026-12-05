@@ -11,11 +11,10 @@ import {
 import type {
   DocumentIssue,
   DocumentLoadCase,
-  DocumentMember,
+  CoordinateMemberV8,
   LoadPatternV7,
   StructMaterial,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
   FrameSection,
 } from '@building-in-one/bio-struct-analysis'
@@ -24,6 +23,7 @@ import type { StructModel } from './model.ts'
 import type { OpenOptions } from './store.ts'
 import { NODES, StructModelStore } from './store.ts'
 import { addMemberFromCoords, addSupportForMemberEnd, patchMemberFromCoords, pointsOf, updateMemberFromCoords, updateMembersFromCoords, materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 /**
  * 仓库 ↔ 文档：往返、id 分配、截面/材料/分组 CRUD、依赖图失效。
@@ -40,7 +40,7 @@ const BEAM_SECTION: FrameSection = rectFrameSection('sec-5', '梁 300×600', 'ma
 const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** v6 坐标形状夹具（只作为构造输入；产品路径不会产生它）。 */
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -84,6 +84,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [
       { id: 7, kind: 'storey', name: '首层', order: 0, attributes: {} },
@@ -161,8 +162,8 @@ function newMaterial(name = 'C35', E = 3.15e10): Omit<StructMaterial, 'id'> {
 
 /** 一份与文档无关的新构件定义（id 由仓库分配）；默认一根落在屋面层的新梁。 */
 function newMember(
-  overrides: Partial<Omit<DocumentMember, 'id'>> = {},
-): Omit<DocumentMember, 'id'> {
+  overrides: Partial<Omit<CoordinateMemberV8, 'id'>> = {},
+): Omit<CoordinateMemberV8, 'id'> {
   return {
     kind: 'frame',
     name: '新梁',
@@ -175,7 +176,6 @@ function newMember(
   }
 }
 
-
 /** 取出一次调用的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
 function errorMessage(run: () => void): string {
   try {
@@ -185,7 +185,6 @@ function errorMessage(run: () => void): string {
   }
   return ''
 }
-
 
 test('往返：from(JSON 往返后的 snapshot) 与原仓库等价', () => {
   const store = createStore()
@@ -588,6 +587,7 @@ test('打开：重复 id 拒绝打开，消息列出 validateProjectDocument 的
         // 同一个截面 id `sec-5` 出现两次：updateSection 会同时改两条。
         frameSections: [...source.frameSections, { ...BEAM_SECTION }],
         surfaceSections: [],
+        solidSections: [],
       }),
     /section-duplicate: 截面 id="sec-5"/,
   )
@@ -602,6 +602,7 @@ test('打开：多个 error 一次性列出，而不是只报第一个', () => {
         nextId: 1,
         frameSections: [...source.frameSections, { ...BEAM_SECTION }],
         surfaceSections: [],
+        solidSections: [],
       }),
     (error: unknown) => {
       const message = (error as Error).message
@@ -661,6 +662,7 @@ test('依赖图：构造时派生失败不留下永久零边，修好后重新�
     name: '带悬空引用',
     frameSections: [BEAM_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 'sec-999', points: [[0, 0, 4], [6, 0, 4]] },
@@ -686,7 +688,6 @@ test('仓库：未知构件与未知定义都显式失败', () => {
   assert.throws(() => store.updateMaterial('mat-999', newMaterial()), /未知材料/)
   assert.throws(() => store.removeGroup(999), /未知分组: 999/)
 })
-
 
 /* ─────────────────── 荷载样式 / 工况 / 组合 CRUD（v2） ─────────────────── */
 
@@ -1321,7 +1322,6 @@ test('依赖图：新建与删除构件都会让结果失效', () => {
 
 /* ─────────────── 支座局部坐标轴：设置 / 替换 / 清除（ADR-0027）─────────────── */
 
-
 /* ─────────────────────────── 组合不变式 ─────────────────────────── */
 
 test('不变式：undo 全链回到初始快照，redo 全链回到操作后快照', () => {
@@ -1329,7 +1329,7 @@ test('不变式：undo 全链回到初始快照，redo 全链回到操作后快�
   const initial = store.documentV8()
 
   const sectionId = store.addFrameSection(newSection('新柱截面'))
-  const materialId = store.addMaterial(newMaterial())
+  store.addMaterial(newMaterial())
   const memberId = addMemberFromCoords(store, 
     newMember({ kind: 'frame', name: 'C3', sectionId, points: [[8, 0, 0], [8, 4, 0]] }),
   )
@@ -1398,6 +1398,7 @@ test('open：严格模式（缺省 / 显式）与 from 的拒绝消息逐字一�
     nextId: 1,
     frameSections: [...source.frameSections, { ...BEAM_SECTION }],
     surfaceSections: [],
+    solidSections: [],
   }
 
   const fromMessage = errorMessage(() => StructModelStore.from(broken))
@@ -1588,5 +1589,4 @@ test('open：选项不是对象时给出可操作错误，而不是原生 TypeEr
  */
 
 /* ───────────── 删除构件的引用清单与级联删除（P52） ───────────── */
-
 

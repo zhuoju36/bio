@@ -1,7 +1,7 @@
 /**
  * 孤立结点（点画锚点）在**模型仓库**里的生命周期——v7 口径。
  *
- * v7 取消了 `ProjectDocument.isolatedNodes`：**没有被任何文档实体引用的 joint
+ * v7 取消了 `TestDocument.isolatedNodes`：**没有被任何文档实体引用的 joint
  * 就是孤立结点**（见 ADR-0017 三层数据与 P21 迁移计划）。所以本文件从
  * `addIsolatedNode` / `removeIsolatedNode`（v6 入口，已删除）迁到 v7 的
  * `addJoint` / `removeJoint` / `addJoints`，锁住同一批用户可见的顺序与粒度：
@@ -22,18 +22,21 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { Joint, Point3, ProjectDocument,
+import type {
+  Joint,
+  Point3,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { addMemberFromCoords, materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -56,6 +59,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -332,6 +336,7 @@ test('isProjectDocument 之外的"最小模型"也能带 isolatedNodes（迁移�
     members: baseDocumentV6().members,
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     isolatedNodes: [[0, 3, 0]],
   })

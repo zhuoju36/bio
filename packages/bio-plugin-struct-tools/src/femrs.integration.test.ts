@@ -8,14 +8,7 @@ import { Context } from 'cordis'
 
 import { BioService, newGuid, runTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
-import {
-  CONVENTIONS,
-  FORMAT_VERSION,
-  elementStressExtremes,
-  envelopeElementForces,
-  staticResultOf,
-  documentV7FromV6Shape,
-} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, elementStressExtremes, envelopeElementForces, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   CaseResult,
   DocumentLoadCase,
@@ -25,12 +18,13 @@ import type {
   FrameSectionDef,
   SixDof,
   Support,
-  ProjectDocumentV7,} from '@building-in-one/bio-struct-analysis'
+  ProjectDocumentV8,} from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 import { FRAME_DRIFT_RATIO_CHECK_ID, NormCnPlugin } from '@building-in-one/bio-plugin-norm-cn'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
 import StructToolsPlugin from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * 真机集成：**真实 femrs 内核 + 真实规范插件**，走完整条工具链
@@ -63,6 +57,8 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
  */
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  // 从包内 src 上溯 4 层 = software-automation（仓库与 fem-rs 同级）
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
@@ -107,7 +103,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
 }
 
 /** 两根柱（1/2）+ 一根梁（3），柱脚固接；恒载梁上均布、风载柱顶结点力。 */
-function portalFrameDocument(): ProjectDocumentV7 {
+function portalFrameDocument(): ProjectDocumentV8 {
   const loadPatterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -127,7 +123,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  return documentV7FromV6Shape({
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（struct-tools 真机集成）',
@@ -190,7 +186,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
         slabInplaneStiffness: false,
       },
     },
-  }).document
+  })
 }
 
 /* ─────────────────────────── 工具调用 ─────────────────────────── */
@@ -635,8 +631,8 @@ const PLASTIC_STORY_CASE = '柱顶推出'
  * 与 `bio-struct-solver-femrs` 的真机用例同一份力学模型，但走**完整文档链路**
  * （文档 → 检查 → 派生 → 求解），用来验证"塑性铰的端力在下游三个消费方都能用"。
  */
-function plasticHingeColumnDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
+function plasticHingeColumnDocument(): ProjectDocumentV8 {
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '塑性铰悬臂柱（struct-tools 真机集成）',
@@ -704,7 +700,7 @@ function plasticHingeColumnDocument(): ProjectDocumentV7 {
         slabInplaneStiffness: false,
       },
     },
-  }).document
+  })
 }
 
 test(
@@ -846,8 +842,8 @@ const SPRING_CANTILEVER_KTHETA = 1e6
  * 与 `bio-struct-solver-femrs` 的弹簧真机用例同一份力学模型，但走完整文档链路
  * （文档 → 检查 → 派生 → 求解 → 工具摘要），证明 `springForces` 真能流到工具输出。
  */
-function springCantileverDocument(springs: SixDof): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
+function springCantileverDocument(springs: SixDof): ProjectDocumentV8 {
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂梁端部弹簧（struct-tools 真机集成）',
@@ -903,7 +899,7 @@ function springCantileverDocument(springs: SixDof): ProjectDocumentV7 {
         slabInplaneStiffness: false,
       },
     },
-  }).document
+  })
 }
 
 /**
@@ -1180,8 +1176,8 @@ const FORCE_CANTILEVER_MASS =
  * 无法证明 `endForces.torsion` / `shearZ` 真的接上了。这里在端部同时施加
  * `fx（轴力）、fy / fz（两个方向剪力与弯矩）、mx（绕构件轴的扭矩）`。
  */
-function forceCantileverDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
+function forceCantileverDocument(): ProjectDocumentV8 {
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '悬臂梁端部荷载（struct-tools 六类内力真机）',
@@ -1254,7 +1250,7 @@ function forceCantileverDocument(): ProjectDocumentV7 {
         slabInplaneStiffness: false,
       },
     },
-  }).document
+  })
 }
 
 test(

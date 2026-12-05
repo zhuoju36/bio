@@ -20,7 +20,7 @@ import type {
   PickOptions,
   PickResult,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   StructSolverRegistry,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
@@ -391,7 +391,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     })
   }
 
-  open(document: ProjectDocument | ProjectDocumentV7, options?: OpenDocumentOptions): void {
+  open(document: ProjectDocument | ProjectDocumentV8, options?: OpenDocumentOptions): void {
     this.impl.open(document, options)
   }
 
@@ -403,7 +403,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.documentIssues()
   }
 
-  document(): ProjectDocumentV7 {
+  document(): ProjectDocumentV8 {
     return this.impl.document()
   }
 

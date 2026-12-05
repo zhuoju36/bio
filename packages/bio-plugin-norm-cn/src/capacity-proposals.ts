@@ -13,7 +13,7 @@
  * ## 牌号的边界：只从**显式输入**来，不从材料名猜
  *
  * 牌号是**规范体系里**的身份：同一个 `E = 2.06e11 Pa` 的材料，在 GB 50017 里是
- * Q355、在 ASTM A992 里是 A992、在 EN 里是 S355。`MaterialDef` 里存的是
+ * Q355、在 ASTM A992 里是 A992、在 EN 里是 S355。`StructMaterial` 里存的是
  * `E/nu/density` 这些**物理量**，材料名是给人看的文案。若从 `material.name`
  * 用字符串匹配挖出 `"Q355"`：
  *
@@ -36,10 +36,10 @@
  */
 
 import type {
-  DocumentMemberV7,
-  MaterialDef,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  DocumentMemberV8,
+  FrameSection,
+  ProjectDocumentV8,
+  StructMaterial,
 } from '@building-in-one/bio-struct-analysis'
 
 import { isRecord } from '@building-in-one/bio-sdk'
@@ -121,7 +121,7 @@ export interface PlasticHingeProposalOptions {
    * 缺某个材料时该材料对应的构件进 `notes`，不给提案。
    * 牌号写法交给 `strengths.ts` 规范化（`Q355` / `q355` / `Q355B` 都可以）。
    */
-  readonly gradeByMaterial?: Readonly<Record<number, string>>
+  readonly gradeByMaterial?: Readonly<Record<string | number, string>>
 }
 
 /** 只有框架（`frame`）可以有集中塑性铰（`DocumentPlasticHinge` 的契约）。 */
@@ -148,7 +148,7 @@ const HINGE_ENDS = ['i', 'j'] as const
  * 并继续（AGENTS §3：校验/检查类函数必须对畸形输入给出可读问题）。
  */
 export function proposePlasticHinges(
-  doc: ProjectDocumentV7,
+  doc: ProjectDocumentV8,
   options?: PlasticHingeProposalOptions,
 ): PlasticHingeProposalReport {
   const proposals: PlasticHingeProposal[] = []
@@ -211,11 +211,16 @@ export function proposePlasticHinges(
       )
       continue
     }
-    const material = findById(doc.materials, member['materialId'])
+    // v8：构件没有 materialId，材料由截面 parts 承载。组合截面取参考材料，
+    // 只用于"非钢 / 无牌号"的可读原因；容量函数会对组合截面显式不支持。
+    const referenceMaterialId =
+      section.composite?.referenceMaterialId ??
+      (section.parts.length > 0 ? section.parts[0]!.materialId : undefined)
+    const material = findById(doc.materials, referenceMaterialId)
     if (material === undefined) {
       notes.push(
-        `${label} 的 materialId=${describeValue(member['materialId'])} 在文档里找不到材料：` +
-          '没有材料就没有牌号的挂靠对象。请补上材料定义或修正引用。',
+        `${label} 引用的截面 parts（或组合截面参考材料）在 materials[] 里找不到材料：` +
+          '没有材料就没有牌号的挂靠对象。请补上材料定义或修正 part.materialId。',
       )
       continue
     }
@@ -226,7 +231,7 @@ export function proposePlasticHinges(
       continue
     }
 
-    const materialId = integerOf(material.id)
+    const materialId = typeof material.id === 'string' ? material.id : undefined
     const grade = materialId === undefined ? undefined : grades.get(materialId)
     if (grade === undefined) {
       notes.push(missingGradeNote(label, material))
@@ -377,7 +382,7 @@ function relativeDeviation(actual: number, normative: number): number {
 
 /* ─────────────────────────── 提示文案 ─────────────────────────── */
 
-function nonSteelNote(label: string, material: MaterialDef): string {
+function nonSteelNote(label: string, material: StructMaterial): string {
   const described = `${describeMaterial(material)}`
   if (material.kind === 'concrete') {
     return (
@@ -394,8 +399,8 @@ function nonSteelNote(label: string, material: MaterialDef): string {
   )
 }
 
-function missingGradeNote(label: string, material: MaterialDef): string {
-  const idText = integerOf(material.id) === undefined ? '<无 id>' : String(material.id)
+function missingGradeNote(label: string, material: StructMaterial): string {
+  const idText = typeof material.id === 'string' ? JSON.stringify(material.id) : '<无 id>'
   return (
     `${label} 的材料 ${describeMaterial(material)} 没有显式钢牌号：` +
     '牌号是规范体系里的身份（同一个 E 在 GB 是 Q355、在 ASTM 是 A992），' +
@@ -409,9 +414,9 @@ function missingGradeNote(label: string, material: MaterialDef): string {
 
 /** 读 `doc.members`；不是数组时记 `problems` 并返回 undefined。 */
 function readMembers(
-  doc: ProjectDocumentV7,
+  doc: ProjectDocumentV8,
   problems: string[],
-): readonly DocumentMemberV7[] | undefined {
+): readonly DocumentMemberV8[] | undefined {
   const members: unknown = doc.members
   if (!Array.isArray(members)) {
     problems.push(
@@ -422,7 +427,7 @@ function readMembers(
   }
   // 断言说明：`Array.isArray` 只证明"是数组"，元素形状在循环里逐项用
   // `isRecord` 做运行时守卫（畸形文档是合法输入，不能在这里抛）。
-  return members as readonly DocumentMemberV7[]
+  return members as readonly DocumentMemberV8[]
 }
 
 /**
@@ -436,8 +441,8 @@ function readMembers(
 function readGradeMap(
   raw: unknown,
   problems: string[],
-): ReadonlyMap<number, string> {
-  const map = new Map<number, string>()
+): ReadonlyMap<string, string> {
+  const map = new Map<string, string>()
   if (raw === undefined) return map
   if (!isRecord(raw)) {
     problems.push(
@@ -448,17 +453,20 @@ function readGradeMap(
     return map
   }
   for (const [key, value] of Object.entries(raw)) {
-    const id = Number(key)
-    if (!Number.isInteger(id) || id <= 0) {
+    // 兼容两种键：v8 材料 id（'mat-2'）与旧测试/调用方的数字键（2）。
+    // 数字键归一成 'mat-N'，与 v8Fixture / 文档里的材料 id 对得上。
+    const rawId = key.trim()
+    const id = /^\d+$/.test(rawId) ? `mat-${rawId}` : rawId
+    if (!/^(mat-[A-Za-z0-9._-]+|\d+)$/.test(rawId)) {
       problems.push(
-        `options.gradeByMaterial 的键 ${JSON.stringify(key)} 不是正整数材料 id：` +
-          '键必须是 materials[].id。',
+        `options.gradeByMaterial 的键 ${JSON.stringify(key)} 不是材料 id：` +
+          "键必须是 materials[].id（v8 形如 'mat-2'，也接受旧式数字键 2）。",
       )
       continue
     }
     if (typeof value !== 'string' || value.trim() === '') {
       problems.push(
-        `options.gradeByMaterial[${id}]=${describeValue(value)} 不是非空牌号字符串：` +
+        `options.gradeByMaterial[${JSON.stringify(id)}]=${describeValue(value)} 不是非空牌号字符串：` +
           "请写成 'Q355' / 'Q235B' 这类规范牌号。",
       )
       continue
@@ -472,7 +480,7 @@ function readGradeMap(
 /** 在定义表里按 id 找实体；表不是数组时返回 undefined（由调用方的 notes 说明）。 */
 function findById<T>(definitions: readonly T[] | undefined, id: unknown): T | undefined {
   if (!Array.isArray(definitions)) return undefined
-  if (typeof id !== 'number') return undefined
+  if (typeof id !== 'string' && typeof id !== 'number') return undefined
   for (const definition of definitions) {
     // 断言说明：命中条件是 `isRecord` 且 id 相等；数组的静态元素类型是 T，
     // 因此返回 `definition` 是安全的（T 只被用于按 id 取定义，字段不做静态承诺）。
@@ -481,12 +489,12 @@ function findById<T>(definitions: readonly T[] | undefined, id: unknown): T | un
   return undefined
 }
 
-function memberNameOf(member: DocumentMemberV7): string {
+function memberNameOf(member: DocumentMemberV8): string {
   const name = member.name
   return typeof name === 'string' ? name : ''
 }
 
-function sectionNameOf(section: FrameSectionDef): string {
+function sectionNameOf(section: FrameSection): string {
   const name = section.name
   return typeof name === 'string' ? name : ''
 }
@@ -511,9 +519,9 @@ function memberLabel(member: Readonly<Record<string, unknown>>, memberId: number
     : `构件 ${memberId}（${typeof kind === 'string' ? kind : '未知种类'}）`
 }
 
-function describeMaterial(material: MaterialDef): string {
+function describeMaterial(material: StructMaterial): string {
   const name = typeof material.name === 'string' ? material.name : '<无名>'
-  const id = typeof material.id === 'number' ? String(material.id) : '<无 id>'
+  const id = typeof material.id === 'string' ? JSON.stringify(material.id) : '<无 id>'
   return `${name}（id ${id}）`
 }
 
@@ -522,6 +530,7 @@ function describeMaterial(material: MaterialDef): string {
 function integerOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
 }
+
 
 function positiveNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined

@@ -31,11 +31,11 @@ import { frameAxes, localBasisEndForces } from '@building-in-one/bio-struct-anal
 import type {
   AnalysisModel,
   CaseResult,
-  DocumentMemberV7,
-  FrameSectionDef,
-  MaterialDef,
+  DocumentMemberV8,
+  FrameSection as DocumentFrameSection,
+  StructMaterial,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -63,7 +63,7 @@ import type { ConcreteStrength, RebarStrength } from './materials.ts'
 import {
   concreteGradeNumber,
   isHrb400,
-  rectSpecOfDocumentParams,
+  rectSpecOfSection,
   resolveMemberDesign,
 } from './preferences.ts'
 import { recommendLongitudinalBars, recommendStirrups } from './recommend.ts'
@@ -113,7 +113,7 @@ export interface ConcreteDerivedModel {
  * workbench 包，基础结构包就不可能反向 import 本插件（解耦硬约束）。
  */
 export interface ConcreteAnalysisPort {
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
   result(): ConcreteAnalysisRun | undefined
   derivedModel(): ConcreteDerivedModel | undefined
 }
@@ -133,13 +133,13 @@ export class ConcreteDesignError extends Error {
 
 /** 单构件上下文（与组合无关）。 */
 interface MemberContext {
-  readonly member: DocumentMemberV7
+  readonly member: DocumentMemberV8
   /** 两端点（米）；由 v7 的 `member.joints` + `joints[].coords` 解析一次。 */
   readonly points: readonly [Point3, Point3]
   readonly name: string
   readonly role: 'beam' | 'column'
   readonly section: RectSection
-  readonly documentSection: FrameSectionDef | undefined
+  readonly documentSection: DocumentFrameSection | undefined
   readonly concrete: ConcreteStrength
   readonly rebar: RebarStrength
   readonly stirrup: RebarStrength
@@ -162,7 +162,7 @@ type EndForceTable = ReadonlyMap<number, ArrayLike<number>>
  */
 type JointCoordinates = ReadonlyMap<number, Point3>
 
-function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+function jointCoordinatesOf(document: ProjectDocumentV8): JointCoordinates {
   const coords = new Map<number, Point3>()
   // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
   // 由 `memberEndPointsOf` 返回 undefined 并由调用方报可操作原因，不抛 TypeError。
@@ -174,7 +174,7 @@ function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
 /** 构件两端点坐标；拓扑不是恰好两个 joint 或引用悬空时返回 `undefined`。 */
 function memberEndPointsOf(
   coords: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): readonly [Point3, Point3] | undefined {
   if (!Array.isArray(member.joints) || member.joints.length !== 2) return undefined
   const startJoint = member.joints[0]
@@ -206,30 +206,34 @@ function roleOf(points: readonly [Point3, Point3]): 'column' | 'beam' {
  * 比较的 O(N²) 扫描。重复 id 保留**第一个**，与 `Array.prototype.find` 一致。
  */
 interface DocumentIndex {
-  readonly sectionById: ReadonlyMap<number, FrameSectionDef>
-  readonly materialById: ReadonlyMap<number, MaterialDef>
+  readonly sectionById: ReadonlyMap<string, DocumentFrameSection>
+  readonly materialById: ReadonlyMap<string, StructMaterial>
 }
 
-function indexDocument(document: ProjectDocumentV7): DocumentIndex {
-  const sectionById = new Map<number, FrameSectionDef>()
+function indexDocument(document: ProjectDocumentV8): DocumentIndex {
+  const sectionById = new Map<string, DocumentFrameSection>()
   for (const section of document.frameSections) {
     if (!sectionById.has(section.id)) sectionById.set(section.id, section)
   }
-  const materialById = new Map<number, MaterialDef>()
+  const materialById = new Map<string, StructMaterial>()
   for (const material of document.materials) {
     if (!materialById.has(material.id)) materialById.set(material.id, material)
   }
   return { sectionById, materialById }
 }
 
-function findFrameSection(index: DocumentIndex, member: DocumentMemberV7): FrameSectionDef | undefined {
+function findFrameSection(index: DocumentIndex, member: DocumentMemberV8): DocumentFrameSection | undefined {
   if (member.sectionId === undefined) return undefined
   return index.sectionById.get(member.sectionId)
 }
 
-function findMaterial(index: DocumentIndex, member: DocumentMemberV7): MaterialDef | undefined {
-  if (member.materialId === undefined) return undefined
-  return index.materialById.get(member.materialId)
+/** v8：材料由截面 parts 承载（构件没有 materialId）；取参考材料。 */
+function findMaterial(index: DocumentIndex, member: DocumentMemberV8): StructMaterial | undefined {
+  const section = findFrameSection(index, member)
+  if (section === undefined || section.parts.length === 0) return undefined
+  const referenceId =
+    section.composite?.referenceMaterialId ?? section.parts[0]!.materialId
+  return index.materialById.get(referenceId)
 }
 
 /** 从结果里取逐单元局部端力表。 */
@@ -323,7 +327,7 @@ function elementGeometryOf(
 
 /** 由文档截面 / 覆盖字段解析设计截面。 */
 function resolveSection(
-  documentSection: FrameSectionDef | undefined,
+  documentSection: DocumentFrameSection | undefined,
   fields: DesignFields,
   hasExplicitBH: boolean,
 ): SectionOutcome {
@@ -337,7 +341,7 @@ function resolveSection(
 function prepareMember(
   index: DocumentIndex,
   coords: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
   state: ConcreteSidecar,
 ): { readonly ok: true; readonly context: MemberContext } | { readonly ok: false; readonly reason: string } {
   if (member.kind !== 'frame') {
@@ -366,7 +370,7 @@ function prepareMember(
     return { ok: false, reason: `构件 ${member.id} 的几何长度非法（两端重合或坐标非有限）` }
   }
   const documentSection = findFrameSection(index, member)
-  const documentRect = rectSpecOfDocumentParams(documentSection?.shape, documentSection?.params)
+  const documentRect = rectSpecOfSection(documentSection)
   const resolved = resolveMemberDesign(
     member.id,
     state.preferences,
@@ -390,7 +394,7 @@ function prepareMember(
   if (material === undefined) {
     return {
       ok: false,
-      reason: '构件没有引用材料（materialId 缺失或指向不存在的材料）；请先指定混凝土材料。',
+      reason: '构件引用的截面不存在或其 parts 没有可解析的材料；v8 的材料由截面 parts 承载（构件没有 materialId）。请先给截面指定混凝土材料。',
     }
   }
   if (material.kind !== 'concrete') {
@@ -428,10 +432,11 @@ function prepareMember(
     }
   }
   const warnings: string[] = []
-  const materialGrade = /^C\d+$/i.exec(material.name.trim())
+  // v8 材料的规范牌号在 `grade`（ADR-0059 §1）；不从材料名解析。
+  const materialGrade = /^C\d+$/i.exec((material.grade ?? '').trim())
   if (materialGrade !== null && materialGrade[0].toUpperCase() !== resolved.concreteGrade) {
     warnings.push(
-      `材料名「${material.name}」与首选项/覆盖项的混凝土等级 ${resolved.concreteGrade} 不一致；` +
+      `材料的 grade「${material.grade ?? ''}」与首选项/覆盖项的混凝土等级 ${resolved.concreteGrade} 不一致；` +
         '强度按首选项/覆盖项取值（文档材料只用于识别是否混凝土）。',
     )
   }
@@ -624,7 +629,7 @@ export function runConcreteDesign(
   state: ConcreteSidecar,
   options: RunDesignOptions = {},
 ): ConcreteDesignResult {
-  let document: ProjectDocumentV7
+  let document: ProjectDocumentV8
   try {
     document = analysis.document()
   } catch (error) {
@@ -1052,7 +1057,7 @@ export function runConcreteDesign(
 
 /** 构件摘要（`GET /api/concrete/state` 用；不依赖求解结果）。 */
 export function memberSummaries(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   state: ConcreteSidecar,
 ): readonly ConcreteMemberSummary[] {
   const result: ConcreteMemberSummary[] = []
@@ -1061,7 +1066,7 @@ export function memberSummaries(
   for (const member of document.members) {
     if (member.kind !== 'frame') continue
     const documentSection = findFrameSection(index, member)
-    const documentRect = rectSpecOfDocumentParams(documentSection?.shape, documentSection?.params)
+    const documentRect = rectSpecOfSection(documentSection)
     const resolved = resolveMemberDesign(
       member.id,
       state.preferences,

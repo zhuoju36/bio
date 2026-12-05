@@ -21,14 +21,15 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
 import { rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 /** 一根悬臂梁 (0,0,4)–(6,0,4)，可派生；Link 会按坐标与它的端点合并结点。 */
-function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
+function baseDocument(links?: readonly DocumentLink[]): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -52,6 +53,7 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
     ],
     frameSections: [rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)],
     surfaceSections: [],
+    solidSections: [],
     materials: [materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],

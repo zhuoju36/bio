@@ -9,7 +9,6 @@ import type {
   DocumentLoadCombination,
   LoadPattern,
   StructMaterial,
-  ProjectDocument,
   FrameSection,
   Support,
   ProjectDocumentV8,
@@ -17,6 +16,7 @@ import type {
 
 import { StructModelStore } from './store.ts'
 import { materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 /**
  * **批量新建荷载组合**（`addCombinations`）的原子性契约。
@@ -45,7 +45,7 @@ const SUPPORT: Support = {
 /**
  * 一份最小可派生文档：一根柱、一个恒载样式与一个活载样式、各自的单样式工况。
  */
-function baseDocumentV6(): ProjectDocument {
+function baseDocumentV6(): TestDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -98,6 +98,7 @@ function baseDocumentV6(): ProjectDocument {
     ],
     frameSections: [COLUMN_SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [SUPPORT],

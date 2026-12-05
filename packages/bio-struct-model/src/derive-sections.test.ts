@@ -47,6 +47,7 @@ function modelWith(section: FrameSection, materials: readonly StructMaterial[] =
     name: '截面派生',
     frameSections: [section],
     surfaceSections: [],
+    solidSections: [],
     materials,
     members: [
       {

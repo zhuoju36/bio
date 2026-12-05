@@ -4,21 +4,22 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
   CaseResult,
   ElementLocalEndForces,
-  MaterialDef,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  StructMaterial,
+  ProjectDocumentV8,
+  FrameSection,
   SolveResult,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { BENDING_STRENGTH_CHECK_ID, NormCnPlugin } from './index.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * **装配级端到端**：真实派生 + 真实 `runChecks` 装配，端力用替身求解器。
@@ -36,13 +37,13 @@ import { BENDING_STRENGTH_CHECK_ID, NormCnPlugin } from './index.ts'
  * `localEndForces`，验算链路（文档 → 派生 → memberElements → 包络）全是真实现。
  */
 
-const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
-const ROOT: FrameSectionDef = { id: 21, name: '变截面根部', shape: 'rect', params: { b: 0.01, h: 0.6 } }
-const TIP: FrameSectionDef = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
+const Q355: StructMaterial = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const ROOT: FrameSection = { id: 21, name: '变截面根部', shape: 'rect', params: { b: 0.01, h: 0.6 } }
+const TIP: FrameSection = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
 
 /** 4 m 变截面悬臂：根部 10×600 mm → 端部 10×300 mm，linear、每区间 2 段。 */
-function taperDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape({
+function taperDocument(): ProjectDocumentV8 {
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '变截面悬臂（包络装配测试）',
@@ -56,6 +57,7 @@ function taperDocument(): ProjectDocumentV7 {
         id: 1,
         kind: 'frame',
         name: 'B1',
+        sectionId: 21,
         materialId: 2,
         points: [
           [0, 0, 3],
@@ -98,7 +100,7 @@ function taperDocument(): ProjectDocumentV7 {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
-  }).document
+  })
 }
 
 /** 多单元端力表：i 端取负、j 端取正（与 `stress.ts` 同口径）。 */

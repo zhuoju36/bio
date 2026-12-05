@@ -11,6 +11,7 @@ import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { materialOf, rectFrameSection, rectSurfaceSection } from './test-support.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENV_MODULE = process.env['FEMRS_MODULE']
@@ -167,15 +168,15 @@ test(
   async (t) => {
     const store = new StructModelStore({
       name: '质量源端到端',
-      frameSections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+      frameSections: [rectFrameSection('sec-2', 'S', 'mat-3', B, H)],
       surfaceSections: [],
-      materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
+      solidSections: [],
+      materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E, density: DENSITY })],
       members: [
         {
           id: 1,
           kind: 'frame',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: 'sec-2',
           points: [
             [0, 0, 0],
             [LENGTH, 0, 0],
@@ -345,15 +346,15 @@ function frameDocument(options: {
         }))
   return {
     name: '线荷载转质量',
-    frameSections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+    frameSections: [rectFrameSection('sec-2', 'S', 'mat-3', B, H)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E, density: DENSITY })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [LENGTH, 0, 0],
@@ -455,14 +456,14 @@ test(
       return {
         name: '面荷载转质量',
         frameSections: [],
-        surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
-        materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
+        surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-3', 0.2)],
+        solidSections: [],
+        materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E, density: DENSITY })],
         members: [
           {
             id: 4,
             kind: 'surface',
-            sectionId: 7,
-            materialId: 3,
+            sectionId: 'sec-7',
             points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
             corners: SLAB_CORNERS,
           },

@@ -10,7 +10,7 @@ import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, toLegacyResult } from './test-support.ts'
 import type { LegacySolveResult } from './test-support.ts'
 
 /**
@@ -311,10 +311,11 @@ test('真机：竖杆 gravity 线荷载按等效端节点力求解，ΣRz = q·L
 
   const document: StructModel = {
     name: '竖杆 gravity 线荷载',
-    frameSections: [{ id: 2, name: '柱 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '柱 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
-    members: [{ id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [0, 0, 4]] }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
+    members: [{ id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [0, 0, 4]] }],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed', fixed: 0b111111 },
     ],

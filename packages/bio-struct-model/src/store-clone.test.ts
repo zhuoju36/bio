@@ -35,7 +35,6 @@ import type {
   Group,
   LoadPattern,
   LocalAxes,
-  ProjectDocument,
   ProjectDocumentV8,
   Support,
 } from '@building-in-one/bio-struct-analysis'
@@ -52,6 +51,7 @@ import {
 } from './store.ts'
 import type { ArrayCommand, CloneCommand } from './store.ts'
 import { jointIdAtMemberEnd, pointsOf, rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10, alphaT: 1.2e-5 })
@@ -62,11 +62,11 @@ const ANALYSIS_CONFIG = {
 } as const
 
 function frame(id: number, points: readonly (readonly [number, number, number])[]): StructMember {
-  return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
+  return { id, kind: 'frame', sectionId: SECTION.id, points }
 }
 
 /** 门式刚架：两根柱 + 一根梁，柱顶 / 梁端共享坐标 (0,0,4) 与 (6,0,4)。 */
-function portalDocumentV6(): ProjectDocument {
+function portalDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -92,6 +92,7 @@ function portalDocumentV6(): ProjectDocument {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -108,7 +109,7 @@ function portalDocument(): ProjectDocumentV8 {
 }
 
 /** 带支座 / 荷载 / 编组 / 连接的文档（每个副本都该带走一份对应的附属对象）。 */
-function furnishedDocumentV6(): ProjectDocument {
+function furnishedDocumentV6(): TestDocument {
   const support: Support = {
     id: 6,
     target: { kind: 'member-end', member: 2, end: 'j' },
@@ -255,7 +256,6 @@ test('clone：新 id、原件不动、几何按偏移复制', () => {
   assert.equal(store.documentV8().nextId, 11)
   assert.equal(copied.kind, 'frame')
   assert.equal(copied.sectionId, SECTION.id)
-  assert.equal(copied.materialId, C30.id)
 })
 
 test('clone：名称自动加「-副本」，并避让已存在的同名构件', () => {

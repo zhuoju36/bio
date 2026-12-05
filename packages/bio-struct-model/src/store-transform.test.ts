@@ -31,7 +31,6 @@ import type {
   Group,
   LocalAxes,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
@@ -43,6 +42,7 @@ import {
 } from './store.ts'
 import type { TransformCommand } from './store.ts'
 import { pointsOf, rectSurfaceSection, rectFrameSection, materialOf } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
@@ -54,11 +54,11 @@ const ANALYSIS_CONFIG = {
 
 /** 一根框架构件（默认引用同一截面 / 材料，几何由 `points` 给）。 */
 function frame(id: number, points: readonly (readonly [number, number, number])[]): StructMember {
-  return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
+  return { id, kind: 'frame', sectionId: SECTION.id, points }
 }
 
 /** 门式刚架（v6 坐标形状）：两根柱 + 一根梁，柱顶 / 梁端共享坐标。 */
-function portalDocumentV6(): ProjectDocument {
+function portalDocumentV6(): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -84,6 +84,7 @@ function portalDocumentV6(): ProjectDocument {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -571,6 +572,7 @@ test('rotate：面构件角点随旋转（joint 顺序即 v6 corners 顺序）',
       },
     ],
     surfaceSections: [rectSurfaceSection('sec-9', '板 120', 'mat-5', 0.12)],
+    solidSections: [],
   }).document
   const store = StructModelStore.from(document)
   const result = store.transformSelection({

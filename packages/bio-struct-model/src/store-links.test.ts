@@ -25,7 +25,6 @@ import type {
   DocumentLink,
   StructMaterial,
   Point3,
-  ProjectDocument,
   ProjectDocumentV8,
   FrameSection,
   SixDof,
@@ -34,12 +33,13 @@ import type {
 import { StructModelStore } from './store.ts'
 import type { MemberV8Patch } from './store.ts'
 import { addLinkFromPositions, addLinksFromPositions, patchLinkFromPositions, pointsOf, materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const C30: StructMaterial = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 一根可派生的梁 (0,0,4)–(6,0,4)；`nextId` 从 9 起，留给测试追加实体。 */
-function baseDocumentV6(links?: readonly DocumentLink[]): ProjectDocument {
+function baseDocumentV6(links?: readonly DocumentLink[]): TestDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -63,6 +63,7 @@ function baseDocumentV6(links?: readonly DocumentLink[]): ProjectDocument {
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -454,6 +455,7 @@ test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     links: [{ ...newLink(), id: 20 }],
   })

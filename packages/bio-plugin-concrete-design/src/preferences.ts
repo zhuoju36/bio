@@ -566,6 +566,26 @@ export function isHrb400(grade: RebarGrade): boolean {
 }
 
 /** 由文档截面对象生成 `ConcreteSectionSpec`；非矩形返回 null。 */
+/**
+ * v8 截面 → 混凝土设计用的矩形规格。
+ *
+ * 只认**均匀单 part 的 rect**；组合截面（SRC/CFST）与其它形状返回 null
+ * （显式不支持，由调用方给出可读原因，不按矩形近似）。
+ */
+export function rectSpecOfSection(section: {
+  readonly kind?: string
+  readonly parts?: readonly { readonly shape?: string; readonly width?: number; readonly height?: number }[]
+} | undefined): ConcreteSectionSpec | null {
+  if (section === undefined || section.kind !== 'uniform' || section.parts === undefined) return null
+  if (section.parts.length !== 1) return null
+  const part = section.parts[0]
+  if (part === undefined || part.shape !== 'rect') return null
+  const b = part.width
+  const h = part.height
+  if (typeof b !== 'number' || typeof h !== 'number' || !(b > 0) || !(h > 0)) return null
+  return { shape: 'rect', b, h }
+}
+
 export function rectSpecOfDocumentParams(
   shape: string | undefined,
   params: Readonly<Record<string, number>> | undefined,

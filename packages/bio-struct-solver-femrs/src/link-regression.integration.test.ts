@@ -45,13 +45,13 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { toLegacyResult } from './test-support.ts'
+import { materialOf, rectFrameSection, toLegacyResult } from './test-support.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENV_MODULE = process.env['FEMRS_MODULE']
@@ -84,25 +84,16 @@ const MAX_UZ_WITH_LINK = -0.000014760051249398638
  * 文档形状（`nextId`/`guid` 不影响 IR，但完整文档能同时验证"派生读的就是
  * 文档里的 links"）。
  */
-function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument {
+function cantileverWithColumn(links?: readonly DocumentLink[]): StructModel {
   return {
-    formatVersion: FORMAT_VERSION,
-    // 断言说明：`Guid` 是带 brand 的 `string`；夹具只需要一个非空标识，
-    // 它不进 IR、不参与求解，这里把字面量收窄成品牌类型即可。
-    guid: 'linkregression0000000' as ProjectDocument['guid'],
     name: '悬臂 + 竖柱（Link 真机回归）',
-    units: 'SI',
-    conventions: 'bio/v1',
-    specializations: [],
-    codes: [],
     nextId: 101,
     members: [
       {
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 4],
           [6, 0, 4],
@@ -112,17 +103,17 @@ function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument 
         id: 2,
         kind: 'frame',
         name: 'C1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [6, 0, 0],
           [6, 0, 4],
         ],
       },
     ],
-    frameSections: [{ id: 2, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    solidSections: [],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, nu: 0.3, density: 2500 })],
     groups: [],
     supports: [
       { id: 4, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -155,11 +146,11 @@ function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument 
 
 /** 求解一次，返回（单元类型计数, 按 |uz| 取最大的位移值）。 */
 async function solveCase(
-  document: ProjectDocument,
+  document: StructModel,
 ): Promise<{ readonly counts: Record<string, number>; readonly maxUz: number }> {
   assert.ok(FEMRS_PATH !== undefined)
-  // 夹具用 v6 坐标形状（可读性最好）；仓库只接收 v7，先由构造核心落成 joints。
-  const store = new StructModelStore(documentV7FromV6Shape(document).document)
+  // 夹具用坐标描述几何；`StructModelStore` 构造时落成 v8 的 joints。
+  const store = new StructModelStore(document)
   const derived = store.derive()
   const counts = derived.model.elements.reduce<Record<string, number>>((tally, element) => {
     tally[element.type] = (tally[element.type] ?? 0) + 1

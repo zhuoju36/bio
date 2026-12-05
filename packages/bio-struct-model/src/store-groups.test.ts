@@ -23,18 +23,20 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, ProjectDocument,
+import type {
+  CoordinateMemberV8,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { changeGroupMembersFromNodeRefs as changeGroupMembers, setGroupMembersFromCoords as setGroupMembers, materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
 const MATERIAL = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })
 
-function baseDocumentV6(): ProjectDocument {
-  const frame = (id: number, x: number): DocumentMember => ({
+function baseDocumentV6(): TestDocument {
+  const frame = (id: number, x: number): CoordinateMemberV8 => ({
     id,
     kind: 'frame',
     name: `F${id}`,
@@ -56,6 +58,7 @@ function baseDocumentV6(): ProjectDocument {
     members: [frame(1, 0), frame(2, 2), frame(3, 4)],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [MATERIAL],
     // 旧文档：resolved 组没有 membership、成员没有 groupIds。
     groups: [{ id: 4, kind: 'zone', name: '特化分组', attributes: {} }],

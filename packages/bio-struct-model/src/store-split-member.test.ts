@@ -17,10 +17,11 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, LoadPattern, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type { CoordinateMemberV8, LoadPattern, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 import { jointIdAtMemberEnd, pointsOf, rectSurfaceSection, materialOf, rectFrameSection } from './test-support.ts'
+import type { TestDocument } from './test-support.ts'
 
 const SECTION = rectFrameSection('sec-4', '梁 300×600', 'mat-6', 0.3, 0.6)
 const MATERIAL = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10, alphaT: 1e-5 })
@@ -28,16 +29,16 @@ const SURFACE_SECTION = rectSurfaceSection('sec-5', '板 120', 'mat-6', 0.12)
 
 /** v7 夹具：构件 / 荷载仍按 v6 坐标写法给，进 store 前由构造核心落成 v7。 */
 function documentWith(
-  member: DocumentMember,
-  extras: Partial<ProjectDocument> = {},
+  member: CoordinateMemberV8,
+  extras: Partial<TestDocument> = {},
 ): ProjectDocumentV8 {
   return documentV8FromCoordinates(documentWithV6(member, extras)).document
 }
 
 function documentWithV6(
-  member: DocumentMember,
-  extras: Partial<ProjectDocument> = {},
-): ProjectDocument {
+  member: CoordinateMemberV8,
+  extras: Partial<TestDocument> = {},
+): TestDocument {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -58,6 +59,7 @@ function documentWithV6(
     members: [member],
     frameSections: [SECTION],
     surfaceSections: [SURFACE_SECTION],
+    solidSections: [],
     materials: [MATERIAL],
     groups: [{ id: 30, kind: 'explicit-set', name: 'G', membership: 'explicit', attributes: {} }],
     supports: [],
@@ -72,7 +74,7 @@ function documentWithV6(
   }
 }
 
-const BEAM: DocumentMember = {
+const BEAM: CoordinateMemberV8 = {
   id: 1,
   kind: 'frame',
   name: 'B1',
@@ -87,7 +89,7 @@ const BEAM: DocumentMember = {
   groupIds: [30],
 }
 
-function serviceFor(member: DocumentMember = BEAM, extras: Partial<ProjectDocument> = {}) {
+function serviceFor(member: CoordinateMemberV8 = BEAM, extras: Partial<TestDocument> = {}) {
   return StructModelStore.from(documentWith(member, extras))
 }
 

@@ -5,22 +5,22 @@
  * 「读已有结果 → 采样 → 公式」，不是再派生一遍；用假结果可以把端力/组合
  * 钉到精确的手算输入上。
  *
- * 文档对象用 `as unknown as ProjectDocumentV7` 收窄：本夹具只填设计站真正读的
+ * 文档对象用 `as unknown as ProjectDocumentV8` 收窄：本夹具只填设计站真正读的
  * 字段，不复制整份 schema（那会让夹具随 schema 升版漂移，且与设计逻辑无关）。
  */
 
-import { FORMAT_VERSION_V7, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION_V8, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
   CaseResult,
-  DocumentMemberV7,
-  FrameSectionDef,
+  DocumentMemberV8,
+  FrameSection,
   Joint,
-  MaterialDef,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
+  StructMaterial,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { SteelAnalysisPort, SteelAnalysisRun, SteelDerivedModel } from './design.ts'
@@ -42,37 +42,60 @@ export type LocalTuple = readonly [
 ]
 
 /** 一根 H 柱 + 一根水平梁。 */
-export function testDocument(): ProjectDocumentV7 {
-  const frameSections: FrameSectionDef[] = [
-    { id: 10, name: 'H400×300×10×16', shape: 'h', params: { h: 0.4, b: 0.3, tw: 0.01, tf: 0.016 } },
+export function testDocument(): ProjectDocumentV8 {
+  const frameSections: FrameSection[] = [
+    {
+      id: 'sec-10',
+      name: 'H400×300×10×16',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: 'steel',
+          materialId: 'mat-20',
+          shape: 'I',
+          height: 0.4,
+          flangeWidth: 0.3,
+          webThickness: 0.01,
+          flangeThickness: 0.016,
+        },
+      ],
+    },
   ]
-  const materials: MaterialDef[] = [{ id: 20, name: 'Q355', kind: 'steel', E: 2.06e11 }]
+  const materials: StructMaterial[] = [
+    {
+      id: 'mat-20',
+      name: 'Q355',
+      kind: 'steel',
+      grade: 'Q355',
+      elastic: { E: 2.06e8, nu: 0.3, density: 7850 / 9.80665 },
+    },
+  ]
   // v7：几何唯一来源是 joints；构件只存 joint 引用。
   const joints: Joint[] = [
     { id: 1, coords: [0, 0, 0] },
     { id: 2, coords: [0, 0, 4] },
     { id: 3, coords: [6, 0, 4] },
   ]
-  const members: DocumentMemberV7[] = [
+  const members: DocumentMemberV8[] = [
     {
       id: 1,
       kind: 'frame',
       name: '柱-1',
       joints: [1, 2],
-      sectionId: 10,
-      materialId: 20,
+      sectionId: 'sec-10',
     },
     {
       id: 2,
       kind: 'frame',
       name: '梁-1',
       joints: [2, 3],
-      sectionId: 10,
-      materialId: 20,
+      sectionId: 'sec-10',
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: 'test-steel-doc',
     name: '钢结构手算例题',
     units: 'SI',
@@ -97,7 +120,7 @@ export function testDocument(): ProjectDocumentV7 {
       discretization: { segmentsPerMember: 1 },
       assumptions: { shearDeformation: false, geometricallyNonlinear: false },
     },
-  } as unknown as ProjectDocumentV7
+  } as unknown as ProjectDocumentV8
 }
 
 /** 端力表（两个单元：柱 1、梁 2）。 */
@@ -164,11 +187,11 @@ export function testDerived(): SteelDerivedModel {
 
 /** 可变分析端口：测试里可以替换结果/文档以验证过期与错误路径。 */
 export function fakeAnalysis(options: {
-  readonly document?: ProjectDocumentV7
+  readonly document?: ProjectDocumentV8
   readonly run?: SteelAnalysisRun | undefined
   readonly derived?: SteelDerivedModel | undefined
 } = {}): SteelAnalysisPort & {
-  documentValue: ProjectDocumentV7
+  documentValue: ProjectDocumentV8
   runValue: SteelAnalysisRun | undefined
   derivedValue: SteelDerivedModel | undefined
 } {

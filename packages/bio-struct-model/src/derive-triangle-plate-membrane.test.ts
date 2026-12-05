@@ -80,6 +80,7 @@ function triangleModel(
     name: '三角面',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -104,6 +105,7 @@ function quadModel(
     name: '四角面',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [C30],
     members: [
       {
@@ -428,6 +430,7 @@ test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径�
     name: 'legacy',
     frameSections: [],
     surfaceSections: [SLAB_SECTION],
+    solidSections: [],
     materials: [materialWithDensity],
     members: [
       {

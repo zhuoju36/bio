@@ -12,8 +12,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid, runTool } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
-import type { DocumentIssue, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
@@ -32,9 +32,9 @@ import {
   statsDocument,
 } from './document-queries.ts'
 
-function baseDocument(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7 {
+function baseDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: '大文档工具测试',
     units: 'SI',
@@ -53,22 +53,48 @@ function baseDocument(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocume
         id: 1,
         kind: 'frame',
         name: 'GJ-1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         joints: [1, 2],
       },
       {
         id: 2,
         kind: 'frame',
         name: 'GJ-2',
-        sectionId: 999,
-        materialId: 888,
+        sectionId: 'sec-999',
         joints: [2, 3],
       },
     ],
-    frameSections: [{ id: 2, name: 'H400×200', shape: 'h', params: { h: 0.4, b: 0.2 } }],
+    frameSections: [
+      {
+        id: 'sec-2',
+        name: 'H400×200',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          {
+            id: 'part-1',
+            role: 'steel',
+            materialId: 'mat-3',
+            shape: 'I',
+            height: 0.4,
+            flangeWidth: 0.2,
+            webThickness: 0.008,
+            flangeThickness: 0.013,
+          },
+        ],
+      },
+    ],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
+    solidSections: [],
+    materials: [
+      {
+        id: 'mat-3',
+        name: 'Q355',
+        kind: 'steel',
+        grade: 'Q355',
+        elastic: { E: 2.06e8, nu: 0.3, density: 7850 / 9.80665 },
+      },
+    ],
     groups: [],
     patterns: [
       {
@@ -111,7 +137,7 @@ function baseDocument(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocume
   }
 }
 
-function manyMembers(count: number): ProjectDocumentV7 {
+function manyMembers(count: number): ProjectDocumentV8 {
   return baseDocument({
     joints: Array.from({ length: count * 2 }, (_unused, index) => ({
       id: index + 1,

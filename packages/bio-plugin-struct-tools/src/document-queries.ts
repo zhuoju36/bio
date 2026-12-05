@@ -13,7 +13,7 @@
  *
  * 文档模型是 v7（ADR-0056）：`joints[]` 存坐标，构件只存 `joints`（joint id
  * 的有序数组），支座锚 `joint`，编组节点成员是 `jointIds`，刚性连接用
- * `master` / `slave`。三个工具都直接消费 `ProjectDocumentV7`，不再经过 v6
+ * `master` / `slave`。三个工具都直接消费 `ProjectDocumentV8`，不再经过 v6
  * 投影；`query_document` 的 `joints` 集合是取坐标与 joint id 的入口。
  *
  * ## 阈值由谁执行
@@ -34,7 +34,7 @@ import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import type {
   DocumentIssue,
   MemberKindV7,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import type { StructToolDeps } from './tools.ts'
@@ -62,13 +62,13 @@ export const QUERY_LIMIT_MAX = 200
 /** 样本块允许的类型（字段特征说明用）。 */
 export const SAMPLE_FIELDS = Object.freeze({
   joints: ['id', 'coords', 'name', 'support', 'csys'],
-  members: ['id', 'kind', 'name', 'sectionId', 'materialId', 'joints', 'interiorJoints', 'surfaceBehavior'],
+  members: ['id', 'kind', 'name', 'sectionId', 'joints', 'interiorJoints', 'surfaceBehavior'],
   patterns: ['id', 'name', 'kind', 'selfWeightMultiplier', 'loads'],
   cases: ['name', 'type', 'loads', 'spec', 'continuesFrom'],
   combinations: ['name', 'kind', 'category', 'factors'],
-  materials: ['id', 'name', 'kind', 'E', 'nu', 'density', 'alphaT'],
-  frameSections: ['id', 'name', 'shape', 'params'],
-  surfaceSections: ['id', 'name', 'params'],
+  materials: ['id', 'name', 'kind', 'grade', 'E', 'nu', 'density', 'alpha'],
+  frameSections: ['id', 'name', 'family', 'kind', 'parts'],
+  surfaceSections: ['id', 'name', 'family', 'thickness', 'parts'],
   supports: ['joint', 'preset', 'fixed'],
   groups: ['id', 'name', 'kind', 'jointIds', 'attributes'],
   rigidLinks: ['id', 'name', 'master', 'slave', 'dofs'],
@@ -100,9 +100,26 @@ export interface DocumentSample {
       readonly category?: string
       readonly factorCount: number
     }[]
-    readonly materials: readonly { readonly id: number; readonly name: string; readonly kind: string }[]
-    readonly frameSections: readonly { readonly id: number; readonly name: string; readonly shape?: string }[]
-    readonly surfaceSections: readonly { readonly id: number; readonly name: string }[]
+    readonly materials: readonly {
+      readonly id: string
+      readonly name: string
+      readonly kind: string
+      readonly grade?: string
+    }[]
+    readonly frameSections: readonly {
+      readonly id: string
+      readonly name: string
+      readonly family: 'frame'
+      readonly kind: string
+      readonly partCount: number
+      readonly parts: readonly string[]
+    }[]
+    readonly surfaceSections: readonly {
+      readonly id: string
+      readonly name: string
+      readonly family: 'surface'
+      readonly thickness: number
+    }[]
   }
   readonly loadScale: {
     readonly total: number
@@ -130,7 +147,7 @@ function pageCount(value: unknown, fallback: number, max: number): number {
 
 /** 文档样本（计数 + 前 N 个样本 + 字段特征 + 规模）。 */
 export function sampleDocument(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   options: { readonly count?: number } = {},
 ): DocumentSample {
   const count = pageCount(options.count, SAMPLE_COUNT_DEFAULT, SAMPLE_COUNT_MAX)
@@ -193,18 +210,26 @@ export function sampleDocument(
               : 0,
         })),
       materials: asArray(document.materials).slice(0, count).map((material) => ({
-        id: typeof material?.id === 'number' ? material.id : 0,
+        id: typeof material?.id === 'string' ? material.id : '',
         name: typeof material?.name === 'string' ? material.name : '',
         kind: typeof material?.kind === 'string' ? material.kind : '?',
+        ...(typeof material?.grade === 'string' ? { grade: material.grade } : {}),
       })),
       frameSections: asArray(document.frameSections).slice(0, count).map((section) => ({
-        id: typeof section?.id === 'number' ? section.id : 0,
+        id: typeof section?.id === 'string' ? section.id : '',
         name: typeof section?.name === 'string' ? section.name : '',
-        ...(typeof section?.shape === 'string' ? { shape: section.shape } : {}),
+        family: 'frame' as const,
+        kind: typeof section?.kind === 'string' ? section.kind : '?',
+        partCount: asArray(section?.parts).length,
+        parts: asArray(section?.parts).map((part) =>
+          typeof part?.shape === 'string' ? part.shape : '?',
+        ),
       })),
       surfaceSections: asArray(document.surfaceSections).slice(0, count).map((section) => ({
-        id: typeof section?.id === 'number' ? section.id : 0,
+        id: typeof section?.id === 'string' ? section.id : '',
         name: typeof section?.name === 'string' ? section.name : '',
+        family: 'surface' as const,
+        thickness: typeof section?.thickness === 'number' ? section.thickness : 0,
       })),
     },
     loadScale: {
@@ -214,7 +239,7 @@ export function sampleDocument(
       largestPatternCount: byPattern.reduce((max, item) => Math.max(max, item.count), 0),
     },
     hint:
-      '这是样本，不是全量：先用 counts/loadScale 判断规模，再用 struct.query_document 按 kind/sectionId/materialId/patternId 等特征筛选；' +
+      '这是样本，不是全量：先用 counts/loadScale 判断规模，再用 struct.query_document 按 kind/sectionId/patternId 等特征筛选；' +
       '要改定义/构件/节点前，用 struct.list_definitions / struct.get_member / struct.list_joints 取真实 id。',
   }
 }
@@ -319,7 +344,7 @@ function issueGroups(issues: readonly DocumentIssue[]): AnomalyGroup[] {
 }
 
 /** joint id → 坐标；坏条目跳过（统计只回答"能读到什么"）。 */
-function jointCoordsById(document: ProjectDocumentV7): ReadonlyMap<number, readonly [number, number, number]> {
+function jointCoordsById(document: ProjectDocumentV8): ReadonlyMap<number, readonly [number, number, number]> {
   const out = new Map<number, readonly [number, number, number]>()
   for (const joint of asArray(document.joints)) {
     const summary = jointSummary(joint)
@@ -330,7 +355,7 @@ function jointCoordsById(document: ProjectDocumentV7): ReadonlyMap<number, reado
 
 /** 构件长度：frame 取两端 joint 坐标距离；面/体块/连接没有单一长度，按 0 计。 */
 function frameLength(
-  member: ProjectDocumentV7['members'][number],
+  member: ProjectDocumentV8['members'][number],
   coords: ReadonlyMap<number, readonly [number, number, number]>,
 ): number {
   if (member?.kind !== 'frame') return 0
@@ -347,17 +372,29 @@ function frameLength(
 
 /** 文档统计（范围 + 引用完整性 + issues 聚合）。 */
 export function statsDocument(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   issues: readonly DocumentIssue[] = [],
 ): DocumentStats {
   const members = asArray(document.members)
-  const sectionIds = new Set<number>()
-  for (const section of [...asArray(document.frameSections), ...asArray(document.surfaceSections)]) {
-    if (typeof section?.id === 'number') sectionIds.add(section.id)
+  const sectionIds = new Set<string>()
+  for (const section of [
+    ...asArray(document.frameSections),
+    ...asArray(document.surfaceSections),
+    ...asArray(document.solidSections),
+  ]) {
+    if (typeof section?.id === 'string') sectionIds.add(section.id)
   }
-  const materialIds = new Set<number>()
+  const materialIds = new Set<string>()
   for (const material of asArray(document.materials)) {
-    if (typeof material?.id === 'number') materialIds.add(material.id)
+    if (typeof material?.id === 'string') materialIds.add(material.id)
+  }
+  const sectionById = new Map<string, ProjectDocumentV8['frameSections'][number] | ProjectDocumentV8['surfaceSections'][number] | ProjectDocumentV8['solidSections'][number]>()
+  for (const section of [
+    ...asArray(document.frameSections),
+    ...asArray(document.surfaceSections),
+    ...asArray(document.solidSections),
+  ]) {
+    if (typeof section?.id === 'string') sectionById.set(section.id, section)
   }
   const coords = jointCoordsById(document)
 
@@ -382,8 +419,23 @@ export function statsDocument(
     }
     // Link 没有截面 / 材料（ADR-0056 D1），不能把它算成"缺引用"。
     if (member?.kind !== 'link') {
-      if (typeof member?.sectionId !== 'number' || !sectionIds.has(member.sectionId)) missingSection += 1
-      if (typeof member?.materialId !== 'number' || !materialIds.has(member.materialId)) missingMaterial += 1
+      const sectionId = member?.sectionId
+      if (typeof sectionId !== 'string' || !sectionIds.has(sectionId)) {
+        // 截面不存在时材料引用也解析不了；两条计数都算"缺引用"，让统计与实际
+        // 派生失败原因一致（比只报 missingSection 少一次误导）。
+        missingSection += 1
+        missingMaterial += 1
+        continue
+      }
+      // v8：材料由截面 parts / solid.materialId 承载；构件没有 materialId。
+      const section = sectionById.get(sectionId)
+      const partMaterialIds =
+        section === undefined
+          ? []
+          : 'parts' in section
+            ? section.parts.map((part) => part.materialId)
+            : [section.materialId]
+      if (partMaterialIds.some((id) => !materialIds.has(id))) missingMaterial += 1
     }
   }
 
@@ -523,7 +575,9 @@ export function statsDocument(
     },
     sections: {
       frameByShape: countBy(
-        frameSections.map((item) => (typeof item?.shape === 'string' ? item.shape : '?')),
+        frameSections.flatMap((item) =>
+          asArray(item?.parts).map((part) => (typeof part?.shape === 'string' ? part.shape : '?')),
+        ),
       ),
       surface: surfaceSections.length,
       duplicateNames: duplicateNamesOf(
@@ -599,7 +653,7 @@ function offsetOf(value: unknown): number {
 }
 
 /** 扁平化一条荷载：`patternId/patternName/loadIndex` 是定位键；节点荷载另给 `joint`。 */
-function flattenLoads(document: ProjectDocumentV7): Record<string, unknown>[] {
+function flattenLoads(document: ProjectDocumentV8): Record<string, unknown>[] {
   const rows: Record<string, unknown>[] = []
   const patterns = asArray(document.patterns)
   for (const pattern of patterns) {
@@ -661,7 +715,7 @@ function compare(left: unknown, right: unknown): number {
  * 不认识 / 参数畸形时退回默认值并继续，不抛异常（工具层要让模型能修参数）。
  */
 export function queryDocument(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   options: QueryDocumentOptions,
 ): QueryDocumentResult {
   const collection = isCollection(options.collection) ? options.collection : 'members'
@@ -721,26 +775,31 @@ export function queryDocument(
       break
     case 'materials':
       rows = asArray(document.materials).map((material) => ({
-        id: typeof material?.id === 'number' ? material.id : 0,
+        id: typeof material?.id === 'string' ? material.id : '',
         name: typeof material?.name === 'string' ? material.name : '',
         kind: typeof material?.kind === 'string' ? material.kind : '?',
-        E: typeof material?.E === 'number' ? material.E : 0,
+        ...(typeof material?.grade === 'string' ? { grade: material.grade } : {}),
+        E: typeof material?.elastic?.E === 'number' ? material.elastic.E : 0,
       }))
       break
     case 'frame-sections':
       rows = asArray(document.frameSections).map((section) => ({
-        id: typeof section?.id === 'number' ? section.id : 0,
+        id: typeof section?.id === 'string' ? section.id : '',
         name: typeof section?.name === 'string' ? section.name : '',
-        shape: typeof section?.shape === 'string' ? section.shape : '?',
-        category: 'frame',
+        family: 'frame',
+        kind: typeof section?.kind === 'string' ? section.kind : '?',
+        partCount: asArray(section?.parts).length,
+        parts: asArray(section?.parts).map((part) =>
+          typeof part?.shape === 'string' ? part.shape : '?',
+        ),
       }))
       break
     case 'surface-sections':
       rows = asArray(document.surfaceSections).map((section) => ({
-        id: typeof section?.id === 'number' ? section.id : 0,
+        id: typeof section?.id === 'string' ? section.id : '',
         name: typeof section?.name === 'string' ? section.name : '',
-        category: 'surface',
-        params: section?.params ?? {},
+        family: 'surface',
+        thickness: typeof section?.thickness === 'number' ? section.thickness : 0,
       }))
       break
     case 'supports':
@@ -799,7 +858,7 @@ function safeIssues(analysis: StructToolDeps['analysis']): readonly DocumentIssu
 }
 
 /** 读当前 v7 文档（`document()` 已是唯一出口；未打开时抛可操作错误）。 */
-function documentOf(deps: StructToolDeps): ProjectDocumentV7 {
+function documentOf(deps: StructToolDeps): ProjectDocumentV8 {
   return deps.analysis.document()
 }
 

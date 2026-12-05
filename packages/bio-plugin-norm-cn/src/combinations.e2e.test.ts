@@ -6,22 +6,23 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { caseResultOf, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type { SolveResult } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
-  MaterialDef,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  StructMaterial,
+  ProjectDocumentV8,
+  FrameSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { GB50068_AUTO_GENERATOR_ID, NormCnCombinationPlugin } from './combinations.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * **真机端到端**：门式刚架 → `generateCombinations('gb50068-auto')` → `run()` →
@@ -44,6 +45,8 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  // 从包内 src 上溯 4 层 = software-automation（仓库与 fem-rs 同级）
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
@@ -57,21 +60,21 @@ const SKIP =
 
 /* ─────────────────────────── 门式刚架（恒 + 活 + 风） ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
+const COLUMN_SECTION: FrameSection = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: FrameSectionDef = {
+const BEAM_SECTION: FrameSection = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
+const C30: StructMaterial = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
 
 function support(id: number, member: number, end: 'i' | 'j'): Support {
   return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
@@ -87,7 +90,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *
  * 每个样式都配一个"只引用它、系数 1"的工况——这是自动组合生成的前置约定。
  */
-function portalFrameDocument(): ProjectDocumentV7 {
+function portalFrameDocument(): ProjectDocumentV8 {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
@@ -114,7 +117,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
     { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
-  return documentV7FromV6Shape({
+  return v8Fixture({
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（自动组合真机端到端）',
@@ -175,7 +178,7 @@ function portalFrameDocument(): ProjectDocumentV7 {
         slabInplaneStiffness: false,
       },
     },
-  }).document
+  })
 }
 
 /** 按自由度累加反力（`dof` = 0/1/2/3/4/5）；frame3d 每结点 6 个自由度。 */

@@ -10,8 +10,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid, runTool } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION_V7 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
@@ -26,9 +26,9 @@ import {
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
 /** 一根框架 + 一个体块（4 joint）+ 两个荷载样式 + 一个工况 + 一个组合。 */
-function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7 {
+function document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: '门式刚架（get_document 测试）',
     units: 'SI',
@@ -49,8 +49,7 @@ function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7
         id: 1,
         kind: 'frame',
         name: 'GJ-1',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         joints: [1, 2],
       },
       {
@@ -60,9 +59,37 @@ function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7
         joints: [1, 2, 3, 4],
       },
     ],
-    frameSections: [{ id: 2, name: 'H400×200', shape: 'h', params: { h: 0.4, b: 0.2 } }],
+    frameSections: [
+      {
+        id: 'sec-2',
+        name: 'H400×200',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          {
+            id: 'part-1',
+            role: 'steel',
+            materialId: 'mat-3',
+            shape: 'I',
+            height: 0.4,
+            flangeWidth: 0.2,
+            webThickness: 0.008,
+            flangeThickness: 0.013,
+          },
+        ],
+      },
+    ],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
+    solidSections: [],
+    materials: [
+      {
+        id: 'mat-3',
+        name: 'Q355',
+        kind: 'steel',
+        grade: 'Q355',
+        elastic: { E: 2.06e8, nu: 0.3, density: 7850 / 9.80665 },
+      },
+    ],
     groups: [],
     patterns: [
       {
@@ -101,7 +128,7 @@ function document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7
 }
 
 /** 造 n 根框架构件（大文档上限用）；每根占两个独立 joint。 */
-function manyMembers(count: number): ProjectDocumentV7 {
+function manyMembers(count: number): ProjectDocumentV8 {
   return document({
     joints: Array.from({ length: count * 2 }, (_unused, index) => ({
       id: index + 1,
@@ -125,7 +152,7 @@ test('摘要：文档标识、单位、计数与构件清单（joint id，不是
 
   assert.equal(summary.guid, doc.guid)
   assert.equal(summary.name, '门式刚架（get_document 测试）')
-  assert.equal(summary.formatVersion, FORMAT_VERSION_V7)
+  assert.equal(summary.formatVersion, FORMAT_VERSION_V8)
   assert.equal(summary.units, 'SI')
   assert.equal(summary.counts.members, 2)
   assert.deepEqual(summary.counts.membersByKind, { frame: 1, surface: 0, solid: 1, link: 0 })
@@ -144,8 +171,7 @@ test('摘要：文档标识、单位、计数与构件清单（joint id，不是
     id: 1,
     kind: 'frame',
     name: 'GJ-1',
-    sectionId: 2,
-    materialId: 3,
+    sectionId: 'sec-2',
     joints: [1, 2],
   })
   assert.equal('points' in (summary.members.items[0] ?? {}), false)
@@ -317,7 +343,7 @@ test('工具：未打开文档时把编排层的错误原样回给模型', async
 
 test('摘面构件：joints 与 surfaceBehavior 一起返回，AI 不用再猜几何', () => {
   const base = document()
-  const doc: ProjectDocumentV7 = {
+  const doc: ProjectDocumentV8 = {
     ...base,
     nextJointId: 8,
     joints: [
@@ -332,13 +358,23 @@ test('摘面构件：joints 与 surfaceBehavior 一起返回，AI 不用再猜�
         id: 5,
         kind: 'surface',
         name: '板 B1',
-        sectionId: 9,
-        materialId: 3,
+        sectionId: 'sec-9',
         joints: [5, 6, 7],
         surface: { behavior: 'plate' },
       },
     ],
-    surfaceSections: [{ id: 9, name: '板 150', params: { thickness: 0.15 } }],
+    surfaceSections: [
+      {
+        id: 'sec-9',
+        name: '板 150',
+        family: 'surface',
+        kind: 'uniform',
+        parts: [
+          { id: 'part-1', role: 'concrete', materialId: 'mat-3', shape: 'rect', width: 0.15, height: 0.15 },
+        ],
+        thickness: 0.15,
+      },
+    ],
   }
   const summary = summarizeDocument(doc, { kind: 'surface' })
   assert.equal(summary.members.items.length, 1)

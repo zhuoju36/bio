@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
-  MaterialDef,
+  StructMaterial,
   ProjectDocument,
-  ProjectDocumentV7,
-  FrameSectionDef,
+  ProjectDocumentV8,
+  FrameSection,
 } from '@building-in-one/bio-struct-analysis'
 
 import { proposePlasticHinges } from './capacity-proposals.ts'
+import { v8Fixture } from './test-support.ts'
 
 /**
  * 提案的**决策点**：
@@ -30,14 +31,14 @@ import { proposePlasticHinges } from './capacity-proposals.ts'
  *    `my = 11250`、`mz = 2250 N·m`。
  */
 
-const HW300: FrameSectionDef = {
+const HW300: FrameSection = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
 }
 
-const RECT_20x100: FrameSectionDef = {
+const RECT_20x100: FrameSection = {
   id: 12,
   name: '板 20×100',
   shape: 'rect',
@@ -45,10 +46,10 @@ const RECT_20x100: FrameSectionDef = {
 }
 
 /** 材料名只是文案：故意写成一个"看起来像牌号"的名字，证明它不会被解析。 */
-const STEEL: MaterialDef = { id: 2, name: '结构钢（Q355B）', kind: 'steel', E: 2.06e11, nu: 0.3 }
-const CONCRETE: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
-const COMPOSITE: MaterialDef = { id: 4, name: '钢-混凝土组合', kind: 'composite', E: 3.45e10 }
-const STEEL_235: MaterialDef = { id: 5, name: 'Q235', kind: 'steel', E: 2.0e11 }
+const STEEL: StructMaterial = { id: 2, name: '结构钢（Q355B）', kind: 'steel', E: 2.06e11, nu: 0.3 }
+const CONCRETE: StructMaterial = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const COMPOSITE: StructMaterial = { id: 4, name: '钢-混凝土组合', kind: 'composite', E: 3.45e10 }
+const STEEL_235: StructMaterial = { id: 5, name: 'Q235', kind: 'steel', E: 2.0e11 }
 
 const HW300_MPL = { my: 5.1998625e5, mz: 2.4202125e5 } as const
 const RECT235_MPL = { my: 11250, mz: 2250 } as const
@@ -71,8 +72,8 @@ function beam(overrides: Partial<DocumentMember> = {}): DocumentMember {
 function documentWith(
   members: readonly DocumentMember[],
   overrides: Partial<ProjectDocument> = {},
-): ProjectDocumentV7 {
-  // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
+): ProjectDocumentV8 {
+  // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -98,7 +99,7 @@ function documentWith(
     },
     ...overrides,
   }
-  return documentV7FromV6Shape(document).document
+  return v8Fixture(document)
 }
 
 function relative(actual: number | undefined, expected: number, label: string): void {
@@ -119,7 +120,7 @@ test('材料名里的 Q355 不被解析：没有 gradeByMaterial → notes 且�
   const note = report.notes[0] ?? ''
   assert.match(note, /没有显式钢牌号/)
   assert.match(note, /不从材料名解析/)
-  assert.match(note, /gradeByMaterial\[2\]/)
+  assert.match(note, /gradeByMaterial\["mat-2"\]/)
 })
 
 test('显式 gradeByMaterial 给出两端容量（my/mz 手算对齐）', () => {
@@ -413,14 +414,15 @@ test('plasticHinge 不是对象 → problems（回填不得覆盖无法读取的
 })
 
 test('members 不是数组 / members 项不是对象 → problems，不抛异常', () => {
-  const report = proposePlasticHinges(
-    documentWith([null as unknown as DocumentMember]),
-    { gradeByMaterial: { 2: 'Q355' } },
-  )
+  const malformed = {
+    ...documentWith([]),
+    members: [null],
+  } as unknown as ProjectDocumentV8
+  const report = proposePlasticHinges(malformed, { gradeByMaterial: { 2: 'Q355' } })
   assert.equal(report.problems.length, 1)
   assert.match(report.problems[0] ?? '', /members\[0\] 不是构件对象/)
 
-  const broken = { ...documentWith([]), members: '不是数组' } as unknown as ProjectDocumentV7
+  const broken = { ...documentWith([]), members: '不是数组' } as unknown as ProjectDocumentV8
   const brokenReport = proposePlasticHinges(broken)
   assert.equal(brokenReport.problems.length, 1)
   assert.match(brokenReport.problems[0] ?? '', /不是数组/)

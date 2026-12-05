@@ -7,11 +7,7 @@ import {
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
   staticResultOf,
-  materialFromLibrary,
   runChecks as evaluateChecks,
-  sameMaterialPhysics,
-  sameSectionDefinition,
-  sectionFromLibrary,
   validateAnalysisModel,
   validateCombinationGeneration,
   validateDocumentForOpen,
@@ -28,9 +24,8 @@ import type {
   CombinationGeneration,
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
-  DefinitionOrigin,
   DocumentIssue,
-  DocumentMemberV7,
+  DocumentMemberV8,
   DocumentPlasticHinge,
   DocumentLoadCombination,
   DocumentValidationReport,
@@ -44,7 +39,7 @@ import type {
   CaseOutcome,
   CaseResult,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   SolveResult,
   StructSolverRegistry,
   StructSolverService,
@@ -57,7 +52,7 @@ import type {
   DerivedStage,
   FrameGenerationOptions,
   FrameGenerationReport,
-  MemberV7Patch,
+  MemberV8Patch,
 } from '@building-in-one/bio-struct-model'
 
 import type {
@@ -427,7 +422,7 @@ export class StructWorkbench implements StructAnalysisService {
     this.#specializations = deps.specializations
   }
 
-  open(document: ProjectDocument | ProjectDocumentV7, options: OpenDocumentOptions = {}): void {
+  open(document: ProjectDocument | ProjectDocumentV8, options: OpenDocumentOptions = {}): void {
     this.#assertNotRunning('打开新文档')
     // 打开决策交给 store：strict（缺省）等价于旧的 `from`，错误消息逐字不变；
     // editable 允许内容层 error，但分析禁令随结果一起返回。
@@ -498,11 +493,11 @@ export class StructWorkbench implements StructAnalysisService {
     return this.#documentIssues
   }
 
-  document(): ProjectDocumentV7 {
+  document(): ProjectDocumentV8 {
     // 深副本：调用方怎么改都碰不到仓库状态。ADR-0056 D2 之后 v7 是唯一出口；
     // 设计 / 规范插件与工作台的内部校验都直接消费 v7（ADR-0056 D4），
     // 不再把 v6 形状从服务面漏出去。
-    return structuredClone(this.#requireStore().documentV7())
+    return structuredClone(this.#requireStore().documentV8())
   }
 
   /**
@@ -969,7 +964,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     // 深副本：验算规格是插件代码，`CheckContext` 契约要求只读，但不能把
     // 仓库内部文档对象直接交出去——一个 bug 就能改坏命令栈里的文档。
-    const document = structuredClone(store.documentV7())
+    const document = structuredClone(store.documentV8())
     // `result()` 刚刚确认过 inputHash 与当前派生一致，所以这份派生结果就是
     // 结果对应的输入；下面把 model 连同结果一起交给 spec。
     //
@@ -1084,61 +1079,30 @@ export class StructWorkbench implements StructAnalysisService {
     const library = this.#requireLibrary(libraryId, 'material')
     const entry = library.get(entryId)
     if (entry === undefined) throw unknownEntryError('材料', library, entryId)
-
-    // 转换即校验：条目不合法（E 非正、带 fck…）时在这里失败，
-    // 而不是把一个坏定义写进文档，等 check()/派生时才报——那时已进了撤销栈，
-    // 用户还得先撤销再改库。
-    const definition = materialFromLibrary(library, entry)
-    const store = this.#requireStore()
-
-    // 去重只看"同来源 + 物理量相同"：**不比较 libraryVersion**。
-    // 库升级但数值没变时，再导入复用已有实体即可，不必因为版本号变多一条；
-    // 数值变了则物理量对不上，走下面的新建，旧定义保留。
-    const existing = store
-      .materials()
-      .find(
-        (material) =>
-          isFromLibraryEntry(material.origin, libraryId, entryId) &&
-          sameMaterialPhysics(material, definition),
-      )
-    if (existing !== undefined) return existing.id
-
-    let createdId = 0
-    this.edit((editable) => {
-      createdId = editable.addMaterial(definition)
-    })
-    return createdId
+    // v8（ADR-0059）的材料是独立对象（E kPa / density kN/m³ + grade / design），
+    // 而库仍按 v6 的 `MaterialSnapshot` 提供物理量（Pa / kg/m³），也没有 `grade`。
+    // 直接在 v8 文档上做"库条目 → 材料对象"的映射会把规范牌号丢掉（M_pl 就没了
+    // 依据）；本期显式失败，等库契约（ADR-0019）迁到 v8 后再接通。
+    throw new Error(
+      'library-import-unsupported-v8: 材料库导入尚未适配 v8 材料对象（ADR-0059）。' +
+        'v8 材料需要 `elastic { E(kPa), density(kN/m³) }` 与规范 `grade`，' +
+        '而当前库条目只给 v6 物理量（Pa / kg/m³）且没有牌号；静默换单位/丢牌号会让' +
+        '承载力失去依据。请按 v8 材料手动新建，或等库契约迁移后再导入。',
+    )
   }
 
-  /**
-   * 从截面库导入一个截面定义，返回文档内实体 id。
-   *
-   * 与 {@link importMaterial} 同构：`shape/params/properties` 复制 + `origin`；
-   * 去重口径是"形状/参数/特性完全相同且同来源"。
-   */
+  /** 从截面库导入一个截面定义（v8 尚未适配，显式失败，见上）。 */
   importSection(libraryId: string, entryId: string): number {
     this.#assertNotRunning('从截面库导入')
     const library = this.#requireLibrary(libraryId, 'section')
     const entry = library.get(entryId)
     if (entry === undefined) throw unknownEntryError('截面', library, entryId)
-
-    const definition = sectionFromLibrary(library, entry)
-    const store = this.#requireStore()
-
-    const existing = store
-      .frameSections()
-      .find(
-        (section) =>
-          isFromLibraryEntry(section.origin, libraryId, entryId) &&
-          sameSectionDefinition(section, definition),
-      )
-    if (existing !== undefined) return existing.id
-
-    let createdId = 0
-    this.edit((editable) => {
-      createdId = editable.addFrameSection(definition)
-    })
-    return createdId
+    throw new Error(
+      'library-import-unsupported-v8: 截面库导入尚未适配 v8 截面 parts（ADR-0059）。' +
+        'v8 的截面是 `parts[]`（几何 + materialId），库条目仍按 v6 的 `shape/params` 提供；' +
+        '静默转换会丢掉 part 角色与材料引用，导致组合截面被当成均质截面。' +
+        '请按 v8 截面手动新建，或等库契约迁移后再导入。',
+    )
   }
 
   /* ─────────────────────── 规则框架参数化生成 ─────────────────────── */
@@ -1206,8 +1170,8 @@ export class StructWorkbench implements StructAnalysisService {
     const spec = this.#requireCombinationGenerator(generatorId)
     const store = this.#requireStore()
 
-    // 深副本：生成器拿到的是普通 `ProjectDocumentV7`，改它碰不到仓库。
-    const document = structuredClone(store.documentV7())
+    // 深副本：生成器拿到的是普通 `ProjectDocumentV8`，改它碰不到仓库。
+    const document = structuredClone(store.documentV8())
 
     let generation: CombinationGeneration
     try {
@@ -1306,7 +1270,7 @@ export class StructWorkbench implements StructAnalysisService {
     const provider = this.#providerForRead(options.providerId, notes)
     if (provider === undefined) return { proposals: [], notes, problems: [] }
 
-    const document = structuredClone(store.documentV7())
+    const document = structuredClone(store.documentV8())
     const report = this.#proposeWith(provider, document, options)
     return {
       proposals: report.proposals,
@@ -1342,11 +1306,11 @@ export class StructWorkbench implements StructAnalysisService {
     const store = this.#requireStore()
 
     // 深副本交给提供者：它是插件代码，改这份副本碰不到仓库。
-    const document = structuredClone(store.documentV7())
+    const document = structuredClone(store.documentV8())
     const report = this.#proposeWith(provider, document, options)
     // 回填所依据的构件定义仍取仓库快照（只读）：即使提供者违约改了自己的参数，
     // 也不会把改动带进写入内容。
-    const current = store.documentV7()
+    const current = store.documentV8()
 
     if (report.problems.length > 0) {
       throw new Error(
@@ -1358,7 +1322,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     const notes: string[] = [...report.notes]
     const skipped: PlasticHingeFillSkip[] = []
-    const updates: { id: number; patch: MemberV7Patch }[] = []
+    const updates: { id: number; patch: MemberV8Patch }[] = []
     for (const proposal of report.proposals) {
       if (proposal.status === 'consistent') {
         skipped.push({
@@ -1393,7 +1357,7 @@ export class StructWorkbench implements StructAnalysisService {
     }
 
     this.edit((editable) => {
-      editable.updateMemberPatchesV7(updates)
+      editable.updateMemberPatchesV8(updates)
     })
     return { filled: updates.map((update) => update.id), skipped, notes }
   }
@@ -1478,7 +1442,7 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #proposeWith(
     provider: PlasticHingeCapacityProvider,
-    document: ProjectDocumentV7,
+    document: ProjectDocumentV8,
     options: { readonly gradeByMaterial?: Readonly<Record<number, string>> } | undefined,
   ): PlasticHingeCapacityReport {
     try {
@@ -1618,7 +1582,7 @@ export class StructWorkbench implements StructAnalysisService {
     const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
       emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
     }
-    const snapshot = store.documentV7()
+    const snapshot = store.documentV8()
     const requestedText =
       options.caseName === undefined
         ? `全部 ${(snapshot.loadCases ?? []).length} 个工况`
@@ -2174,7 +2138,7 @@ export class StructWorkbench implements StructAnalysisService {
     const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
       emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
     }
-    const snapshot = store.documentV7()
+    const snapshot = store.documentV8()
     log('info', 'run', `开始逐阶段求解：文档「${snapshot.name}」。`)
 
     // ── 1. 模型检查（文档级 + 分析入口级，只拦 error） ────────────
@@ -2641,7 +2605,7 @@ export class StructWorkbench implements StructAnalysisService {
     this.#documentValidationRuns += 1
     // v7 文档的**打开 / 校验边界**：v7 校验器 + 投影后补齐的内容层规则，
     // 与 `StructModelStore.open` 同一条路径（不再从这里投影 v6 给 v6 校验器）。
-    const issues = validateDocumentForOpen(store.documentV7(), {
+    const issues = validateDocumentForOpen(store.documentV8(), {
       specializations: this.#specializations,
     })
     const report: DocumentValidationReport = {
@@ -3485,26 +3449,6 @@ function describeError(error: unknown): string {
   }
 }
 
-/**
- * 定义来源是否就是这条库条目。
- *
- * 只比 `libraryId` / `entryId`，**不比 `libraryVersion`**：库升级但物理量没变时
- * 再次导入应当复用已有实体，而不是因为版本号变了就多造一条重复定义。
- * 版本号仍留在已有实体的 `origin` 里，回答"它当年从哪一版库来"。
- */
-function isFromLibraryEntry(
-  origin: DefinitionOrigin | undefined,
-  libraryId: string,
-  entryId: string,
-): boolean {
-  return (
-    origin !== undefined &&
-    origin.kind === 'library' &&
-    origin.libraryId === libraryId &&
-    origin.entryId === entryId
-  )
-}
-
 /** 库的可读描述：`"gb-cn"（GB 常用材料 2024-11）`。 */
 function describeLibrary(library: LibrarySpec): string {
   return `${JSON.stringify(library.id)}（${library.label} ${library.version}）`
@@ -3529,7 +3473,7 @@ function describeCapacityProvider(provider: PlasticHingeCapacityProvider): strin
  */
 function hingeFromProposal(
   proposal: PlasticHingeCapacityProposal,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): DocumentPlasticHinge {
   const alpha = member.plasticHinge?.alpha
   return {

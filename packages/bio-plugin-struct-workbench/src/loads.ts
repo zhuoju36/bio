@@ -45,7 +45,7 @@ import {
   LOAD_CASE_KINDS,
   nodeKey,
   validateDocumentForOpen,
-  validateProjectDocumentV7,
+  validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   CombinationCategory,
@@ -57,7 +57,7 @@ import type {
   LoadPatternV7,
   LoadV7,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   StagedConstructionStage,
 } from '@building-in-one/bio-struct-analysis'
 import type { SplitMemberResult, StructModelStore } from '@building-in-one/bio-struct-model'
@@ -70,7 +70,7 @@ import type { SplitMemberResult, StructModelStore } from '@building-in-one/bio-s
  */
 export interface LoadService {
   /** 当前文档的 **v7 形状**（joints 一等实体，深副本）。未打开时抛可操作错误。 */
-  document(): ProjectDocumentV7
+  document(): ProjectDocumentV8
   /** 一次可撤销编辑；回调里抛错时不吞异常（`edit` 的 finally 仍会发事件）。 */
   edit(mutate: (store: StructModelStore) => void): void
 }
@@ -176,7 +176,7 @@ function fail(code: string, message: string, field: string): { readonly ok: fals
 function currentDocument(
   service: LoadService,
 ):
-  | { readonly ok: true; readonly document: ProjectDocumentV7 }
+  | { readonly ok: true; readonly document: ProjectDocumentV8 }
   | { readonly ok: false; readonly error: LoadError } {
   try {
     return { ok: true, document: service.document() }
@@ -541,9 +541,9 @@ const NODE_LOAD_POSITION_KEYS = ['member', 'end', 'at', 't', 'position'] as cons
 
 /** 两次校验结果里"本次编辑新增的 error"（按 code + subject 计数比较）。 */
 function addedErrors(
-  before: ProjectDocumentV7,
-  after: ProjectDocumentV7,
-  issuesOf: (document: ProjectDocumentV7) => readonly DocumentIssue[],
+  before: ProjectDocumentV8,
+  after: ProjectDocumentV8,
+  issuesOf: (document: ProjectDocumentV8) => readonly DocumentIssue[],
 ): readonly DocumentIssue[] {
   const keyOf = (issue: DocumentIssue): string =>
     `${issue.code}\u0000${issue.subject === undefined ? '' : String(issue.subject)}`
@@ -574,10 +574,10 @@ function addedErrors(
  * 不能用打开路径的双校验器。
  */
 function newDocumentErrorsV7(
-  before: ProjectDocumentV7,
-  after: ProjectDocumentV7,
+  before: ProjectDocumentV8,
+  after: ProjectDocumentV8,
 ): readonly DocumentIssue[] {
-  return addedErrors(before, after, (document) => validateProjectDocumentV7(document).issues)
+  return addedErrors(before, after, (document) => validateProjectDocumentV8(document).issues)
 }
 
 /**
@@ -588,8 +588,8 @@ function newDocumentErrorsV7(
  * 才炸。这里不会受上面的"同坐标 joint"影响，因为数量 / 引用规则不按坐标合并。
  */
 function newContentErrorsV7(
-  before: ProjectDocumentV7,
-  after: ProjectDocumentV7,
+  before: ProjectDocumentV8,
+  after: ProjectDocumentV8,
 ): readonly DocumentIssue[] {
   return addedErrors(before, after, (document) => validateDocumentForOpen(document))
 }
@@ -814,7 +814,7 @@ export function loadApplyRequest(
     ...pattern.loads.filter((_entry, index) => !removed.has(index)),
     ...resolved.map((target) => target.next),
   ]
-  const candidate: ProjectDocumentV7 = {
+  const candidate: ProjectDocumentV8 = {
     ...document,
     patterns: document.patterns.map((candidatePattern) =>
       candidatePattern.id === patternId
@@ -1030,7 +1030,7 @@ export function spanPointApplyRequest(
     service.edit((store) => {
       store.transaction(`跨内集中力（${String(memberIds.length)} 个构件）`, () => {
         for (const memberId of memberIds) {
-          const member = store.memberV7(memberId)
+          const member = store.memberV8(memberId)
           if (member === undefined) continue
           const firstId = member.joints[0]
           const lastId = member.joints[member.joints.length - 1]
@@ -1048,7 +1048,7 @@ export function spanPointApplyRequest(
           const atFinish = nodeKey(point) === nodeKey(finish)
           const pointLabel = `构件 #${String(memberId)} 的 ${atStart ? 'i' : atFinish ? 'j' : `${formatNumber(at)}L`} 处`
           const endpointJointIds = new Set<number>()
-          for (const candidate of store.membersV7()) {
+          for (const candidate of store.membersV8()) {
             if (candidate.joints.length < 2) continue
             const candidateFirst = candidate.joints[0]
             const candidateLast = candidate.joints[candidate.joints.length - 1]
@@ -1105,7 +1105,7 @@ export function spanPointApplyRequest(
           applied += 1
         }
         // 事务内校验：本次编辑新增了文档 error 就抛错整体回滚（不留下半完成的分段）。
-        const after = store.documentV7()
+        const after = store.documentV8()
         const added = newDocumentErrorsV7(current.document, after)
         if (added.length > 0) {
           throw new LoadFieldError(
@@ -1916,7 +1916,7 @@ interface StagedCaseRef {
  * "修"成只剩本次新增的阶段，丢掉用户原来的阶段序列。
  */
 function stagedCaseRefs(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
 ):
   | { readonly ok: true; readonly cases: readonly StagedCaseRef[] }
   | { readonly ok: false; readonly error: LoadError } {
@@ -1959,7 +1959,7 @@ function stagedCaseRefs(
 
 /** 选择目标施工阶段工况；`caseName` 省略时只在唯一一条时自动选中。 */
 function resolveStagedCase(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   requestedCaseName: string | undefined,
 ):
   | { readonly ok: true; readonly stagedCase: StagedCaseRef | undefined }
@@ -2013,10 +2013,10 @@ function resolveStagedCase(
 
 /** 用新的阶段序列替换一条施工阶段工况的 spec。 */
 function withStageSpec(
-  document: ProjectDocumentV7,
+  document: ProjectDocumentV8,
   caseName: string,
   stages: readonly StagedConstructionStage[],
-): ProjectDocumentV7 {
+): ProjectDocumentV8 {
   const loadCases: readonly DocumentLoadCase[] = Array.isArray(document.loadCases)
     ? document.loadCases
     : []

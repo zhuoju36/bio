@@ -48,12 +48,12 @@
  */
 
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   GroupKindSpec,
   GroupV7,
   JsonValue,
   Point3,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 /**
@@ -122,7 +122,7 @@ export function storeyGeometry(group: GroupV7): StoreyGeometry | undefined {
  */
 type JointCoordinates = ReadonlyMap<number, Point3>
 
-function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
+function jointCoordinatesOf(document: ProjectDocumentV8): JointCoordinates {
   const coords = new Map<number, Point3>()
   // 运行时文档可能来自手改 JSON：`joints` 不是数组时退化成"没有几何"，
   // 楼层归属返回空集，不抛 TypeError（坏文档由校验器报）。
@@ -134,7 +134,7 @@ function jointCoordinatesOf(document: ProjectDocumentV7): JointCoordinates {
 /** 构件两端 / 控制点的坐标；拓扑引用悬空时跳过坏引用（不抛）。 */
 function memberControlPoints(
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): readonly Point3[] {
   const points: Point3[] = []
   if (!Array.isArray(member.joints)) return points
@@ -153,7 +153,7 @@ function memberControlPoints(
  */
 export function lowestControlPointElevation(
   joints: JointCoordinates,
-  member: DocumentMemberV7,
+  member: DocumentMemberV8,
 ): number | undefined {
   const points = memberControlPoints(joints, member)
   let lowest: number | undefined
@@ -195,7 +195,7 @@ export function storeyBandContains(
  * 这是 `GroupKindSpec.resolve` 的实现，也被层构件数指标复用——两处必须走同一套
  * 规则，否则"模型树里这一层有 12 个构件、指标却说 11 个"。
  */
-export function storeyMembers(doc: ProjectDocumentV7, group: GroupV7): readonly number[] {
+export function storeyMembers(doc: ProjectDocumentV8, group: GroupV7): readonly number[] {
   const geometry = storeyGeometry(group)
   if (geometry === undefined) return []
   const joints = jointCoordinatesOf(doc)
@@ -234,7 +234,7 @@ export function storeyMembers(doc: ProjectDocumentV7, group: GroupV7): readonly 
  *
  * 空文档返回空数组——"没有构件"就是"提不出楼层表"，不是错误。
  */
-export function proposeStoreys(doc: ProjectDocumentV7): readonly GroupV7[] {
+export function proposeStoreys(doc: ProjectDocumentV8): readonly GroupV7[] {
   const levels = proposedLevels(doc)
   if (levels.length === 0) return []
   return levels.map((elevation, index) => ({
@@ -258,7 +258,7 @@ function proposedHeight(levels: readonly number[], index: number): number {
 }
 
 /** 聚类后的标高表（升序、去重、容差内合并）。 */
-function proposedLevels(doc: ProjectDocumentV7): readonly number[] {
+function proposedLevels(doc: ProjectDocumentV8): readonly number[] {
   const elevations: number[] = []
   const joints = jointCoordinatesOf(doc)
   for (const member of doc.members) {

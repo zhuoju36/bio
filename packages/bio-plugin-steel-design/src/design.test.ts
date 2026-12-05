@@ -189,10 +189,26 @@ test('截面几何缓存：同一运行里不同设计截面不串用（key = sh
     ...base,
     frameSections: [
       ...base.frameSections,
-      { id: 11, name: '箱形 400×300×12', shape: 'box' as const, params: { b: 0.3, h: 0.4, t: 0.012 } },
+      {
+        id: 'sec-11',
+        name: '箱形 400×300×12',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          {
+            id: 'part-1',
+            role: 'steel',
+            materialId: 'mat-20',
+            shape: 'box',
+            width: 0.3,
+            height: 0.4,
+            wallThickness: 0.012,
+          },
+        ],
+      },
     ],
     members: base.members.map((member) =>
-      member.id === 2 ? { ...member, sectionId: 11 } : member,
+      member.id === 2 ? { ...member, sectionId: 'sec-11' } : member,
     ),
   } as typeof base
   const expected = computeDesignSection({

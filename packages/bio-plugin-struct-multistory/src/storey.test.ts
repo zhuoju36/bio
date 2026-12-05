@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, GroupV7, Point3, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, GroupV7, Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import {
   PROPOSED_STOREY_ID,
@@ -24,7 +24,7 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
   // 夹具仍用 v6 的坐标写法（可读性最好），进产品前由构造核心 `documentV7FromV6Shape` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
     formatVersion: FORMAT_VERSION,
@@ -69,7 +69,7 @@ function storey(id: number, elevation: number, height: number): GroupV7 {
 }
 
 /** 取分组并断言存在：`noUncheckedIndexedAccess` 下 `doc.groups[0]` 可能是 undefined。 */
-function groupAt(doc: ProjectDocumentV7, index: number): GroupV7 {
+function groupAt(doc: ProjectDocumentV8, index: number): GroupV7 {
   const group = doc.groups[index]
   assert.ok(group, `缺少第 ${index} 个分组`)
   return group
