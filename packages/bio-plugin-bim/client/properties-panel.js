@@ -8,6 +8,10 @@
 
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
 import { typeLabel } from './logic.js'
+import {
+  selectionText,
+  selectionTypeLabel,
+} from './selection-messages.js'
 
 export const PROPERTIES_PANEL_ID = 'bio-plugin-bim.properties'
 
@@ -42,9 +46,71 @@ export function createPropertiesPanel(store, api) {
       root.append(head, body)
       container.append(root)
 
+      /**
+       * 多选摘要：数量 + 按类型计数。
+       *
+       * 为什么不做"交集属性"：跨楼层/跨类型的属性集 key 差异很大，交集结果
+       * 经常只剩一两行，用户还要猜"为什么另一个构件的属性没显示"。数量 +
+       * 类型统计能直接回答"我框到了什么"；要看详情就单选一个构件。
+       */
+      function renderMulti(state, selectedIds) {
+        const elements = Array.isArray(state.selectedElements) && state.selectedElements.length > 0
+          ? state.selectedElements
+          : selectedIds
+              .map((id) => state.index?.elements.get(id) ?? null)
+              .filter((element) => element !== null)
+        const counts = new Map()
+        for (const element of elements) {
+          const type = typeof element.type === 'string' ? element.type : 'UNKNOWN'
+          counts.set(type, (counts.get(type) ?? 0) + 1)
+        }
+        const summary = createEl(
+          doc,
+          'div',
+          'bio-bim-multi-summary',
+          selectionText('selection.count', { count: selectedIds.length }, { doc }),
+        )
+        summary.dataset.bimPropsCount = String(selectedIds.length)
+        body.append(summary)
+
+        const title = createEl(doc, 'div', 'bio-bim-muted', selectionText('selection.types', {}, { doc }))
+        body.append(title)
+        const rows = createEl(doc, 'div', 'bio-bim-multi-types')
+        const sorted = [...counts.entries()].sort((left, right) => {
+          if (right[1] !== left[1]) return right[1] - left[1]
+          return String(left[0]).localeCompare(String(right[0]))
+        })
+        for (const [type, count] of sorted) {
+          const row = createEl(doc, 'div', 'bio-bim-field')
+          row.dataset.bimPropType = type
+          const label = selectionTypeLabel(type, typeLabel, { doc })
+          row.append(
+            createEl(doc, 'span', 'bio-bim-field-name', label),
+            createEl(
+              doc,
+              'span',
+              'bio-bim-field-value',
+              selectionText('selection.typeCount', { count }, { doc }),
+            ),
+          )
+          rows.append(row)
+        }
+        body.append(rows)
+        body.append(
+          createEl(doc, 'div', 'bio-bim-empty', selectionText('selection.singleHint', {}, { doc })),
+        )
+      }
+
       function render(state) {
         clearNode(body)
-        if (state.selectedElement === null) {
+        const selectedIds = Array.isArray(state.selectedIds) ? state.selectedIds : []
+        if (selectedIds.length > 1) {
+          renderMulti(state, selectedIds)
+          return
+        }
+        const element = state.selectedElement ??
+          (selectedIds.length === 1 ? state.index?.elements.get(selectedIds[0]) ?? null : null)
+        if (element === null) {
           const empty = createEl(doc, 'div', 'bio-bim-empty')
           empty.dataset.bimPropsEmpty = ''
           empty.textContent = state.sessionId === null
@@ -53,7 +119,6 @@ export function createPropertiesPanel(store, api) {
           body.append(empty)
           return
         }
-        const element = state.selectedElement
         const fields = createEl(doc, 'div', 'bio-bim-fields')
         appendField(doc, fields, '类型', `${typeLabel(element.type)}（${element.type}）`, 'type')
         appendField(doc, fields, '名称', element.name ?? '（未命名）', 'name')

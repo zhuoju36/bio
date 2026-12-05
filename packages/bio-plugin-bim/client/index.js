@@ -83,9 +83,17 @@ const plugin = {
       fitSelected: () => store.fitSelected(),
       hideSelected: () => store.hideSelected(),
       showAll: () => store.showAll(),
+      selectElement: (id) => store.selectElement(id),
+      selectElements: (ids, options) => store.selectElements(ids, options),
+      clearSelection: () => store.clearSelection(),
+      selectAllVisible: () => store.selectAllVisible(),
+      invertVisibleSelection: () => store.invertVisibleSelection(),
+      getVisibleIds: () => store.getVisibleIds(),
       getState: () => store.getState(),
       // 相机/控制器姿态：冒烟测试验证"右键旋转真的动了相机"。
       getViewportDebug: () => store.getViewportDebug(),
+      // 构件中心 → 客户端坐标：验收脚本用它定位"点哪里"（真实用户看屏幕）。
+      getElementScreenPoint: (id) => store.getElementScreenPoint(id),
     }
     if (typeof globalThis === 'object' && globalThis !== null) {
       globalThis[BIM_GLOBAL_KEY] = debugHandle

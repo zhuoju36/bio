@@ -211,6 +211,9 @@ export const BIM_STYLES = `
 }
 .bio-bim-field-name {
   color: var(--bio-muted);
+  /* IFC 实体名（IFCMECHANICALFASTENER）比 84px 列宽长，必须换行，否则会
+     盖住右侧计数（多选类型统计里最容易看到）。 */
+  overflow-wrap: anywhere;
 }
 .bio-bim-field-value {
   overflow-wrap: anywhere;
@@ -305,5 +308,61 @@ export const BIM_STYLES = `
   color: var(--bio-muted);
   font-size: var(--bio-font-xs);
   pointer-events: none;
+}
+/*
+ * 框选矩形：颜色/线型只由 class 决定（token），几何由视口面板按指针坐标
+ * 写 left/top/width/height。窗口=accent 蓝实线；交叉=ok 绿虚线。
+ */
+.bio-bim-vbox {
+  position: absolute;
+  display: none;
+  z-index: 8;
+  box-sizing: border-box;
+  pointer-events: none;
+  border-radius: var(--bio-radius-sm);
+}
+.bio-bim-vbox.is-window {
+  border: 1px solid var(--bio-accent);
+  background: color-mix(in srgb, var(--bio-accent) 12%, transparent);
+}
+.bio-bim-vbox.is-crossing {
+  border: 1px dashed var(--bio-ok);
+  background: color-mix(in srgb, var(--bio-ok) 12%, transparent);
+}
+.bio-bim-vbox-label {
+  position: absolute;
+  left: 0;
+  top: -20px;
+  padding: 2px var(--bio-space-1);
+  border: 1px solid currentColor;
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-status-bg);
+  color: var(--bio-accent);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.bio-bim-vbox.is-crossing .bio-bim-vbox-label {
+  color: var(--bio-ok);
+}
+/* 矩形贴到画布顶部时标签放进框内，避免负 top 被 overflow:hidden 裁掉。 */
+.bio-bim-vbox-label.is-inside {
+  top: 2px;
+  left: 2px;
+}
+.bio-bim-multi-summary {
+  padding: var(--bio-space-2) 0 var(--bio-space-1);
+  font-weight: 600;
+  color: var(--bio-text);
+}
+.bio-bim-multi-types {
+  margin-top: var(--bio-space-1);
+}
+/*
+ * 多选类型统计：类型名可以很长（IFCMECHANICALFASTENER），让名称列吃满
+ * 剩余宽度、计数列只占内容宽，比固定 84px 名称列 + 换行三行好读。
+ */
+.bio-bim-multi-types .bio-bim-field {
+  grid-template-columns: 1fr auto;
 }
 `

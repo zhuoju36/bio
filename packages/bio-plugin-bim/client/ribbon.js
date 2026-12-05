@@ -7,6 +7,7 @@
  * |---|---|---|
  * | 开始（宿主 `file` 页签） | 文件 | 打开 IFC、关闭 |
  * | BIM 查看 | 显示 | 楼层过滤、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
+ * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
  * 为什么打开/关闭挪到「开始」：文件的打开/关闭是**会话级**动作，用户找它时
  * 视线扫的是最左侧的「开始 → 文件」（Office/SAP 的共同习惯）；「BIM 查看」
@@ -37,6 +38,7 @@
  */
 
 import { filterText } from './logic.js'
+import { selectionText } from './selection-messages.js'
 
 export const BIM_RIBBON_TAB_ID = 'bim'
 
@@ -113,6 +115,20 @@ const ICON_ZOOM =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path d="M9 9h6v6H9z"/></svg>'
+// 选择组图标：全选（虚线框 + 勾）、反选（双向箭头）、取消（框 + 斜杠）。
+const ICON_SELECT_ALL =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" stroke-dasharray="2 2"/>' +
+  '<path d="M8 12.5l3 3 5.5-6"/></svg>'
+const ICON_INVERT =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>'
+const ICON_SELECT_NONE =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M6 18L18 6"/></svg>'
 
 /**
  * 「开始」页签里隐藏宿主文件命令的 CSS。
@@ -159,13 +175,15 @@ function hideHostFileCommands(api) {
  */
 export function createBimRibbonCommands({ store, api }) {
   const isOpen = () => store.getState().sessionId !== null
-  const hasSelection = () => store.getState().selectedId !== null
+  const hasSelection = () => (store.getState().selectedIds ?? []).length > 0
+  const hasVisible = () => store.getVisibleIds().length > 0
   const selectedHidden = () => {
     const state = store.getState()
     return state.selectedId !== null && state.hiddenElements.has(state.selectedId)
   }
   const disabledOpen = () => '请先打开 IFC 文件'
-  const disabledSelection = () => '请先在模型树里选择一个构件'
+  const disabledSelection = () => selectionText('selection.ribbon.noSelection')
+  const disabledVisible = () => selectionText('selection.ribbon.noVisible')
 
   return [
     {
@@ -260,6 +278,70 @@ export function createBimRibbonCommands({ store, api }) {
       disabledReason: disabledSelection,
       run: () => {
         store.isolateSelected()
+      },
+    },
+    // ── 选择组：全选 / 反选 / 取消选择 ─────────────────────────
+    //
+    // 独立成组（而不是塞进「显示」）：全选/反选是**选择集**操作，与楼层过滤/
+    // 隐藏/隔离是两类动作。组的显示顺序取组内最小 order（21），因此排在
+    // 「显示」组之后、紧接着"隐藏/隔离"的视线位置。候选集始终是
+    // `store.getVisibleIds()`，隐藏的楼层/隔离外的构件不会被全选偷偷加进来。
+    {
+      id: 'bim.select-all',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'selection',
+      groupLabel: selectionText('selection.ribbon.group'),
+      title: selectionText('selection.ribbon.selectAll'),
+      order: 21,
+      size: 'small',
+      icon: ICON_SELECT_ALL,
+      hint: selectionText('selection.ribbon.selectAllHint'),
+      enabled: hasVisible,
+      disabledReason: disabledVisible,
+      run: () => {
+        const count = store.selectAllVisible()
+        if (count === 0) {
+          api?.notify?.(selectionText('selection.ribbon.noVisible'), 'warn')
+          return
+        }
+        api?.notify?.(selectionText('selection.ribbon.selected', { count }), 'info')
+      },
+    },
+    {
+      id: 'bim.invert-selection',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'selection',
+      groupLabel: selectionText('selection.ribbon.group'),
+      title: selectionText('selection.ribbon.invert'),
+      order: 22,
+      size: 'small',
+      icon: ICON_INVERT,
+      hint: selectionText('selection.ribbon.invertHint'),
+      enabled: hasVisible,
+      disabledReason: disabledVisible,
+      run: () => {
+        if (!hasVisible()) {
+          api?.notify?.(selectionText('selection.ribbon.noVisible'), 'warn')
+          return
+        }
+        const count = store.invertVisibleSelection()
+        api?.notify?.(selectionText('selection.ribbon.inverted', { count }), 'info')
+      },
+    },
+    {
+      id: 'bim.clear-selection',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'selection',
+      groupLabel: selectionText('selection.ribbon.group'),
+      title: selectionText('selection.ribbon.clear'),
+      order: 23,
+      size: 'small',
+      icon: ICON_SELECT_NONE,
+      hint: selectionText('selection.ribbon.clearHint'),
+      enabled: hasSelection,
+      disabledReason: disabledSelection,
+      run: () => {
+        store.clearSelection()
       },
     },
     {

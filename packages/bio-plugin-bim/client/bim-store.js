@@ -19,7 +19,12 @@
  * 每次新建，避免订阅者拿到的旧快照被后续变更"隔空改写"。
  */
 
-import { buildSpatialIndex, bytesToBase64, defaultCollapsedIds } from './logic.js'
+import {
+  buildSpatialIndex,
+  bytesToBase64,
+  defaultCollapsedIds,
+  visibleElementIds,
+} from './logic.js'
 import { createIfcClient } from './bim-api.js'
 
 /**
@@ -66,8 +71,16 @@ export function createInitialState() {
       stats: null,
       error: null,
     },
+    /**
+     * 多选：去重、顺序稳定（先选在前）。`selectedId` 是**主选中**（最后加入
+     * 的那个，通常就是用户刚点的构件），供属性面板/功能区沿用单选语义。
+     */
+    selectedIds: [],
     selectedId: null,
+    /** 主选中对象（`selectedIds` 的最后一项）；多选时属性面板不读它。 */
     selectedElement: null,
+    /** 选中构件对象数组（与 `selectedIds` 同序），供多选统计/树高亮。 */
+    selectedElements: [],
     propertySets: [],
     propertiesLoading: false,
     propertiesError: null,
@@ -177,8 +190,10 @@ export function createBimStore(options = {}) {
         stats: null,
         error: null,
       },
+      selectedIds: [],
       selectedId: null,
       selectedElement: null,
+      selectedElements: [],
       propertySets: [],
       propertiesLoading: false,
       propertiesError: null,
@@ -396,40 +411,201 @@ export function createBimStore(options = {}) {
     return wasOpen
   }
 
-  async function selectElement(id) {
-    const element = state.index?.elements.get(id) ?? state.index?.elementsByGuid?.get(id) ?? null
-    if (element === null) return null
+  /**
+   * 属性请求序号：**每次选择变化都递增**。
+   *
+   * 单选详情是异步请求；用户可能在请求返回前又点了别的构件、Shift 加选成
+   * 多选、或框选替换了整组。只有"发起请求时的序号仍然是最新，且现在仍是
+   * 单选同一个构件"才允许把响应写进状态，否则旧响应会把属性面板改成上一个
+   * 构件的内容（或把多选统计覆盖成一份详情）。
+   */
+  let propertiesSeq = 0
+
+  /** 按 id/GUID 解析构件；索引未就绪或查不到返回 null。 */
+  function elementOf(id) {
+    if (typeof id !== 'string' || id === '') return null
+    return state.index?.elements.get(id) ?? state.index?.elementsByGuid?.get(id) ?? null
+  }
+
+  /** 把任意输入（id / GUID）规范化成去重后的构件 id 列表（输入顺序）。 */
+  function normalizeSelectionIds(ids) {
+    const list = Array.isArray(ids) ? ids : []
+    const result = []
+    const seen = new Set()
+    for (const raw of list) {
+      const element = elementOf(typeof raw === 'string' ? raw : String(raw ?? ''))
+      if (element === null || seen.has(element.id)) continue
+      seen.add(element.id)
+      result.push(element.id)
+    }
+    return result
+  }
+
+  /**
+   * 写入选择状态并返回"需要拉属性的唯一构件"（多选/空选返回 null）。
+   *
+   * 主选中 = 数组最后一项：点选/加选时它就是用户刚操作的那个；框选时是
+   * 候选顺序里最后命中的构件。属性面板在单选时读 `selectedElement`，多选时
+   * 只做计数与类型统计，不请求任何单个构件的属性集。
+   */
+  function applySelection(ids) {
+    propertiesSeq += 1
+    const elements = []
+    for (const id of ids) {
+      const element = state.index?.elements.get(id) ?? null
+      if (element !== null) elements.push(element)
+    }
+    const selectedIds = elements.map((element) => element.id)
+    const primary = elements.length > 0 ? elements[elements.length - 1] : null
+    const single = elements.length === 1 ? elements[0] : null
     set({
-      selectedId: element.id,
-      selectedElement: element,
+      selectedIds,
+      selectedId: primary === null ? null : primary.id,
+      selectedElement: primary,
+      selectedElements: elements,
       propertySets: [],
-      propertiesLoading: true,
+      propertiesLoading: single !== null,
       propertiesError: null,
     })
+    return single
+  }
+
+  /** 拉单选构件的属性集；序号/当前选择不匹配的迟到响应直接丢弃。 */
+  async function loadProperties(element, seq) {
     try {
       const payload = await client.properties(element.id)
-      if (state.selectedId !== element.id) return element
+      if (seq !== propertiesSeq) return
+      if (state.selectedIds.length !== 1 || state.selectedId !== element.id) return
       set({
         propertySets: Array.isArray(payload?.propertySets) ? payload.propertySets : [],
         propertiesLoading: false,
       })
     } catch (error) {
-      if (state.selectedId !== element.id) return element
+      if (seq !== propertiesSeq) return
+      if (state.selectedIds.length !== 1 || state.selectedId !== element.id) return
       const info = errorOf(error)
       set({ propertiesLoading: false, propertiesError: info })
       notify(`读取构件属性失败：${info.message}`, 'error')
     }
+  }
+
+  /** 单选（替换整组）：树里单击、点选视口构件都走这里。 */
+  async function selectElement(id) {
+    const element = elementOf(id)
+    if (element === null) return null
+    const single = applySelection([element.id])
+    if (single !== null) await loadProperties(single, propertiesSeq)
     return element
   }
 
+  /**
+   * 多选入口（框选/Shift 点选/加选命令）。
+   *
+   * 模式口径：
+   *  - `replace`（默认）：用 `ids` 替换整组；
+   *  - `add`：保留现有选择，把新 id 追加到末尾（已在集合里的不重复追加）；
+   *  - `toggle`：现有集合里有的移除、没有的追加（Ctrl/Cmd 点选/框选）。
+   *
+   * `ids` 支持 expressID 字符串或 GUID；未知 id 静默忽略（框选候选里可能混
+   * 入树外构件，不能因为一条查不到就丢掉整次框选）。返回写入后的 id 快照，
+   * 便于调用方做状态提示。
+   */
+  function selectElements(ids, options = {}) {
+    const mode = options?.mode === 'add' || options?.mode === 'toggle' ? options.mode : 'replace'
+    const incoming = normalizeSelectionIds(ids)
+    let next
+    if (mode === 'replace') {
+      next = incoming
+    } else if (mode === 'add') {
+      next = [...state.selectedIds]
+      const seen = new Set(next)
+      for (const id of incoming) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        next.push(id)
+      }
+    } else {
+      // toggle：先按"当前集合"判定，再一次性过滤/追加，保持剩余项原顺序。
+      const current = new Set(state.selectedIds)
+      const removed = new Set()
+      const appended = []
+      for (const id of incoming) {
+        if (current.has(id)) {
+          current.delete(id)
+          removed.add(id)
+        } else {
+          current.add(id)
+          appended.push(id)
+        }
+      }
+      next = state.selectedIds.filter((id) => !removed.has(id)).concat(appended)
+    }
+    const single = applySelection(next)
+    if (single !== null) {
+      // 不 await：框选/Shift 点选是交互动作，属性异步到达后由面板刷新。
+      void loadProperties(single, propertiesSeq)
+    }
+    return [...state.selectedIds]
+  }
+
   function clearSelection() {
+    propertiesSeq += 1
     set({
+      selectedIds: [],
       selectedId: null,
       selectedElement: null,
+      selectedElements: [],
       propertySets: [],
       propertiesLoading: false,
       propertiesError: null,
     })
+  }
+
+  /**
+   * 当前可见构件 id（功能区「全选/反选」的候选集）。
+   *
+   * 按 `state` 对象身份缓存：store 每次更新都会换新对象，隐藏/隔离/楼层/
+   * 选择任意一项变化都会自动失效；同一次功能区 refresh 里三个按钮各问一次
+   * 也只扫描一遍 24k 构件，而不是三遍。
+   */
+  let visibleCache = { state: null, ids: [] }
+  function getVisibleIds() {
+    if (visibleCache.state === state) return visibleCache.ids
+    const ids = state.index === null ? [] : visibleElementIds(state.index, getView())
+    visibleCache = { state, ids }
+    return ids
+  }
+
+  /**
+   * 全选可见构件（隐藏/隔离/楼层过滤之外的一律不选）。
+   *
+   * 走 `selectElements(ids, { mode: 'replace' })`：一次写入 + 一次 emit，
+   * 树/属性/视口各自按新状态刷新；不重建几何（高亮只改顶点色区间）。
+   *
+   * @returns {number} 选中的可见构件数；0 表示没有可见构件（调用方据此提示）
+   */
+  function selectAllVisible() {
+    const ids = getVisibleIds()
+    if (ids.length === 0) return 0
+    selectElements(ids, { mode: 'replace' })
+    return ids.length
+  }
+
+  /**
+   * 反选：在**当前可见集合**里，已选的移出、未选的加入。
+   *
+   * 结果 = 可见集合 ∖ 已选集合（而不是"全库 ∖ 已选"）：不可见构件不应被
+   * 反选偷偷加回来，否则用户刚隐藏的楼层会重新出现在选择集里。
+   *
+   * @returns {number} 反选后选中的构件数
+   */
+  function invertVisibleSelection() {
+    const ids = getVisibleIds()
+    if (ids.length === 0) return 0
+    const selected = new Set(state.selectedIds)
+    const next = ids.filter((id) => !selected.has(id))
+    selectElements(next, { mode: 'replace' })
+    return next.length
   }
 
   function toggleStoreyHidden(id) {
@@ -468,19 +644,25 @@ export function createBimStore(options = {}) {
    *
    * 只加进 `hiddenElements`，不动隔离/楼层状态：逐构件隐藏与"看哪一段模型"
    * 是两件事，混在一起会让「显示全部」之外没有第二个能解释当前画面的入口。
-   * 已隐藏时返回 false 并提示——重复点是用户可感知的空操作。
+   * 多选时隐藏整组（与"选中了什么就操作什么"一致）；整组都已隐藏时返回
+   * false 并提示——重复点是用户可感知的空操作。
    */
   function hideSelected() {
-    if (state.selectedId === null) {
+    if (state.selectedIds.length === 0) {
       notify('请先在模型树里选择一个构件，再使用「隐藏选中」。', 'warn')
       return false
     }
-    if (state.hiddenElements.has(state.selectedId)) {
+    const next = new Set(state.hiddenElements)
+    let added = 0
+    for (const id of state.selectedIds) {
+      if (next.has(id)) continue
+      next.add(id)
+      added += 1
+    }
+    if (added === 0) {
       notify('选中构件已经隐藏；用「显示全部」恢复。', 'warn')
       return false
     }
-    const next = new Set(state.hiddenElements)
-    next.add(state.selectedId)
     set({ hiddenElements: next })
     return true
   }
@@ -563,6 +745,17 @@ export function createBimStore(options = {}) {
     return viewport !== null && typeof viewport.debug === 'function' ? viewport.debug() : null
   }
 
+  /**
+   * 构件包围盒中心在**客户端坐标**里的位置（Playwright 点选/框选定位用）。
+   *
+   * 与 `getViewportDebug` 一样是诊断入口，不参与界面逻辑：真实用户用鼠标，
+   * 验收脚本没有"眼睛"，需要同一个相机/视口矩阵把构件投影到屏幕上。
+   */
+  function getElementScreenPoint(id) {
+    if (viewport === null || typeof viewport.elementScreenPoint !== 'function') return null
+    return viewport.elementScreenPoint(id)
+  }
+
   function dispose() {
     listeners.clear()
     viewport = null
@@ -578,7 +771,11 @@ export function createBimStore(options = {}) {
     openArrayBuffer,
     close,
     selectElement,
+    selectElements,
     clearSelection,
+    getVisibleIds,
+    selectAllVisible,
+    invertVisibleSelection,
     toggleStoreyHidden,
     setStoreyHidden,
     setSoloStorey,
@@ -592,6 +789,7 @@ export function createBimStore(options = {}) {
     fitAll,
     fitSelected,
     getViewportDebug,
+    getElementScreenPoint,
     dispose,
   }
 }

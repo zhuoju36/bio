@@ -18,6 +18,7 @@ import {
   ribbonStatusText,
 } from './ribbon.js'
 import {
+  COLUMN_ID,
   LEVEL1_ID,
   LEVEL2_ID,
   WALL_ID,
@@ -43,7 +44,7 @@ function commandById(commands, id) {
   return command
 }
 
-test('页签与命令清单：八个查看动作，没有建模/荷载/分析命令', () => {
+test('页签与命令清单：十一个查看/选择动作，没有建模/荷载/分析命令', () => {
   return (async () => {
     const { store } = await openStore()
     const commands = createBimRibbonCommands({ store, api: {} })
@@ -56,6 +57,9 @@ test('页签与命令清单：八个查看动作，没有建模/荷载/分析命
         'bim.close',
         'bim.storey-filter',
         'bim.isolate',
+        'bim.select-all',
+        'bim.invert-selection',
+        'bim.clear-selection',
         'bim.hide-selected',
         'bim.show-all',
         'bim.zoom-selection',
@@ -225,7 +229,7 @@ test('打开命令：有宿主 prompt 时走输入路径，没有时提示去左
   })()
 })
 
-test('registerBimRibbon：注册一个页签 + 八个命令，注销时全部释放', () => {
+test('registerBimRibbon：注册一个页签 + 十一个命令，注销时全部释放', () => {
   return (async () => {
     const { store } = await openStore()
     const registered = { tabs: [], commands: [], disposed: 0 }
@@ -244,9 +248,9 @@ test('registerBimRibbon：注册一个页签 + 八个命令，注销时全部释
     const off = registerBimRibbon(api, store)
     assert.equal(registered.tabs.length, 1)
     assert.equal(registered.tabs[0].id, 'bim')
-    assert.equal(registered.commands.length, 8)
+    assert.equal(registered.commands.length, 11)
     off()
-    assert.equal(registered.disposed, 9)
+    assert.equal(registered.disposed, 12)
     store.dispose()
   })()
 })
@@ -258,4 +262,45 @@ test('registerBimRibbon：老宿主没有功能区 API 时提示而不是抛错'
   assert.equal(typeof off, 'function')
   assert.match(notifications[0].message, /功能区/)
   store.dispose()
+})
+
+test('「选择」组：全选/反选/取消选择落在 store，可用性读可见/选中状态', () => {
+  return (async () => {
+    const { store, notifications } = await openStore()
+    const commands = createBimRibbonCommands({ store, api: { notify: (message, kind) => notifications.push({ message, kind }) } })
+    const groupIds = commands.filter((command) => command.group === 'selection').map((command) => command.id)
+    assert.deepEqual(groupIds, ['bim.select-all', 'bim.invert-selection', 'bim.clear-selection'])
+    assert.equal(commandById(commands, 'bim.select-all').groupLabel, '选择')
+    assert.ok(commandById(commands, 'bim.select-all').order < commandById(commands, 'bim.hide-selected').order)
+
+    // 空选择时取消选择禁用；有可见构件时全选/反选可用。
+    assert.equal(commandById(commands, 'bim.clear-selection').enabled(), false)
+    assert.match(commandById(commands, 'bim.clear-selection').disabledReason(), /没有选中/)
+    assert.equal(commandById(commands, 'bim.select-all').enabled(), true)
+
+    commandById(commands, 'bim.select-all').run()
+    assert.deepEqual(store.getState().selectedIds.sort(), [WALL_ID, COLUMN_ID].sort())
+    assert.match(notifications.at(-1).message, /2 个可见构件/)
+    assert.equal(commandById(commands, 'bim.clear-selection').enabled(), true)
+
+    // 全选后反选为空。
+    commandById(commands, 'bim.invert-selection').run()
+    assert.deepEqual(store.getState().selectedIds, [])
+
+    // 选中一半后反选为另一半。
+    await store.selectElement(WALL_ID)
+    commandById(commands, 'bim.invert-selection').run()
+    assert.deepEqual(store.getState().selectedIds, [COLUMN_ID])
+
+    commandById(commands, 'bim.clear-selection').run()
+    assert.deepEqual(store.getState().selectedIds, [])
+
+    // 全部楼层隐藏：没有可见构件 → 全选/反选禁用并给原因。
+    store.setStoreyHidden(LEVEL1_ID, true)
+    store.setStoreyHidden(LEVEL2_ID, true)
+    assert.equal(commandById(commands, 'bim.select-all').enabled(), false)
+    assert.equal(commandById(commands, 'bim.invert-selection').enabled(), false)
+    assert.match(commandById(commands, 'bim.select-all').disabledReason(), /没有可见构件/)
+    store.dispose()
+  })()
 })
