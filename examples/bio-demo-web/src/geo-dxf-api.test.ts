@@ -26,8 +26,16 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { GeoStore } from '@building-in-one/bio-geo-model'
-import { curvePrimitive, emptyArchDocument } from '@building-in-one/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
+import {
+  arcToNurbs,
+  circleToNurbs,
+  curvePrimitive,
+  emptyArchDocument,
+  lineToNurbs,
+  polylineToNurbs,
+  splineToNurbs,
+} from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoNurbsCurveShape, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
   GEO_DXF_EXPORT_ENDPOINT,
@@ -53,6 +61,15 @@ const SKIP =
 
 function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return { ...emptyArchDocument(), objects: [...objects] }
+}
+
+/**
+ * 曲线夹具：曲线统一后初等曲线以 `nurbs-curve` + `primitive` 存储。
+ * 构造器返回 undefined 说明夹具参数退化，直接失败比造一份不合法文档更好定位。
+ */
+function curveOf(id: string, shape: GeoNurbsCurveShape | undefined): GeoObjectDef {
+  assert.ok(shape !== undefined, `夹具曲线 ${id} 构造失败（参数退化）`)
+  return { ...shape, id, layerId: 'ly-1' }
 }
 
 /** 只读文档 + 真实写入 store 的测试替身（与生产同一条 `createObjects`）。 */
@@ -131,9 +148,7 @@ test('端点常量：路径与需求一致', () => {
 test('无 draft wasm：导出入都 503，不伪造字节', async () => {
   resetGeoDxfCache()
   const gateway = createGeoDxfGateway({})
-  const { service } = makeService(
-    docWith([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }]),
-  )
+  const { service } = makeService(docWith([curveOf('cv-1', lineToNurbs([0, 0, 0], [1, 0, 0]))]))
   const exported = await geoDxfExportRequest({ service, gateway })
   assert.equal(exported.status, 503)
   assert.equal(exported.body['ok'], false)
@@ -162,45 +177,32 @@ test('round-trip：line/polyline/circle/arc/spline、Z、单位、一条 undo', 
   if (SKIP !== false) return t.skip(SKIP)
   const gateway = gatewayOrSkip()
   const source = docWith([
-    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 1.5], end: [2, 0, 1.5] },
-    {
-      kind: 'polyline',
-      id: 'cv-2',
-      layerId: 'ly-1',
-      points: [
-        [0, 0, 0.25],
-        [1, 0, 0.25],
-        [1, 1, 0.25],
-      ],
-      closed: true,
-    },
-    {
-      kind: 'circle',
-      id: 'cv-3',
-      layerId: 'ly-1',
-      center: [3, 3, 2],
-      normal: [0, 0, 1],
-      radius: 1,
-    },
-    {
-      kind: 'arc',
-      id: 'cv-4',
-      layerId: 'ly-1',
-      start: [4, 0, 0.5],
-      through: [5, 1, 0.5],
-      end: [6, 0, 0.5],
-    },
-    {
-      kind: 'spline',
-      id: 'cv-5',
-      layerId: 'ly-1',
-      fitPoints: [
-        [7, 0, 1],
-        [8, 1, 2],
-        [9, 0, 3],
-      ],
-      closed: false,
-    },
+    curveOf('cv-1', lineToNurbs([0, 0, 1.5], [2, 0, 1.5])),
+    curveOf(
+      'cv-2',
+      polylineToNurbs(
+        [
+          [0, 0, 0.25],
+          [1, 0, 0.25],
+          [1, 1, 0.25],
+        ],
+        true,
+      ),
+    ),
+    curveOf('cv-3', circleToNurbs([3, 3, 2], [0, 0, 1], 1)),
+    // 半圆：圆心 (5,0,0.5)、半径 1、+X → -X 逆时针。
+    curveOf('cv-4', arcToNurbs([5, 0, 0.5], [0, 0, 1], 1, 0, Math.PI)),
+    curveOf(
+      'cv-5',
+      splineToNurbs(
+        [
+          [7, 0, 1],
+          [8, 1, 2],
+          [9, 0, 3],
+        ],
+        false,
+      ),
+    ),
   ])
   const exportService = makeService(source)
   const exported = await exportBytes(exportService.service, gateway)
@@ -343,9 +345,7 @@ test('坏 base64 / 空文件：400 且不发内核请求', async (t) => {
 test('导入：所有实体都不支持 → 422 nothing-to-import，零写入', async (t) => {
   if (SKIP !== false) return t.skip(SKIP)
   const gateway = gatewayOrSkip()
-  const source = makeService(
-    docWith([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }]),
-  )
+  const source = makeService(docWith([curveOf('cv-1', lineToNurbs([0, 0, 0], [1, 0, 0]))]))
   await exportBytes(source.service, gateway)
   // 把 LINE 改成 MTEXT（DXF 里可解析但 CAD3D 不导入的实体）——直接改字节里的
   // 类型名会破坏组码结构，所以用一个只含 MTEXT 的最小 DXF 更可靠。

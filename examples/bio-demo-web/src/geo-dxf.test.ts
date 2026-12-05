@@ -20,13 +20,15 @@ import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import {
   arcToNurbs,
   circleToNurbs,
+  ellipseToNurbs,
   emptyArchDocument,
   evaluateNurbsCurve,
   lineToNurbs,
   polylineToNurbs,
+  splineToNurbs,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoNurbsCurveShape, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
   GEO_DXF_INSUNITS,
@@ -41,6 +43,16 @@ import {
 
 function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return { ...emptyArchDocument(), objects: [...objects] }
+}
+
+/**
+ * 曲线夹具：曲线统一后初等曲线以 `nurbs-curve` + `primitive` 存储，没有
+ * line/polyline/circle/arc/ellipse/spline 六种 kind 了。构造器返回 undefined 说明
+ * 夹具参数退化，测试直接失败（比造出一份不合法的文档更好定位）。
+ */
+function curveOf(id: string, shape: GeoNurbsCurveShape | undefined): GeoObjectDef {
+  assert.ok(shape !== undefined, `夹具曲线 ${id} 构造失败（参数退化）`)
+  return { ...shape, id, layerId: 'ly-1' }
 }
 
 function fakeDraft(
@@ -59,44 +71,34 @@ function fakeDraft(
 
 test('导出：line/polyline 保留 Z，circle/arc 保留 elevation 与法向', () => {
   const document = docWith([
-    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 2], end: [3, 0, 2] },
-    {
-      kind: 'polyline',
-      id: 'cv-2',
-      layerId: 'ly-1',
-      points: [
-        [0, 0, 1],
-        [1, 0, 1],
-        [1, 1, 1],
-      ],
-      closed: true,
-    },
-    {
-      kind: 'polyline',
-      id: 'cv-3',
-      layerId: 'ly-1',
-      points: [
-        [0, 0, 0],
-        [1, 1, 2],
-      ],
-      closed: false,
-    },
-    {
-      kind: 'circle',
-      id: 'cv-4',
-      layerId: 'ly-1',
-      center: [2, 3, 4],
-      normal: [0, 0, 1],
-      radius: 1.5,
-    },
-    {
-      kind: 'arc',
-      id: 'cv-5',
-      layerId: 'ly-1',
-      start: [1, 0, 0],
-      through: [0, 1, 0],
-      end: [-1, 0, 0],
-    },
+    curveOf('cv-1', lineToNurbs([0, 0, 2], [3, 0, 2])),
+    curveOf(
+      'cv-2',
+      polylineToNurbs(
+        [
+          [0, 0, 1],
+          [1, 0, 1],
+          [1, 1, 1],
+        ],
+        true,
+      ),
+    ),
+    // 开放折线：3 个顶点、Z 有变化 → 必须写 polyline3d（二维 LWPOLYLINE 只有
+    // 一个 elevation，会把逐点 Z 压平）。2 点开放折线会被构造器规范化为直线。
+    curveOf(
+      'cv-3',
+      polylineToNurbs(
+        [
+          [0, 0, 0],
+          [1, 1, 2],
+          [2, 2, 0],
+        ],
+        false,
+      ),
+    ),
+    curveOf('cv-4', circleToNurbs([2, 3, 4], [0, 0, 1], 1.5)),
+    // 半圆：圆心原点、半径 1、+X → -X 逆时针（startAngle 0、endAngle π）。
+    curveOf('cv-5', arcToNurbs([0, 0, 0], [0, 0, 1], 1, 0, Math.PI)),
   ])
   const exported = documentToDxf(document)
   assert.equal(exported.insunits, GEO_DXF_INSUNITS)
@@ -109,7 +111,7 @@ test('导出：line/polyline 保留 Z，circle/arc 保留 elevation 与法向', 
   assert.equal(polylineClosed?.closed, true)
   assert.equal(polylineClosed?.elevation, 1)
   assert.equal(polyline3d?.kind, 'polyline3d')
-  assert.deepEqual(polyline3d?.points3d, [0, 0, 0, 1, 1, 2])
+  assert.deepEqual(polyline3d?.points3d, [0, 0, 0, 1, 1, 2, 2, 2, 0])
   assert.equal(circle.kind, 'circle')
   assert.equal(circle.elevation, 4)
   assert.deepEqual(circle.normal, [0, 0, 1])
@@ -123,16 +125,7 @@ test('导出：line/polyline 保留 Z，circle/arc 保留 elevation 与法向', 
 })
 
 test('导出：斜平面圆走 OCS，圆心 elevation 保留三维位置', () => {
-  const document = docWith([
-    {
-      kind: 'circle',
-      id: 'cv-1',
-      layerId: 'ly-1',
-      center: [1, 2, 3],
-      normal: [0, 0, -1],
-      radius: 2,
-    },
-  ])
+  const document = docWith([curveOf('cv-1', circleToNurbs([1, 2, 3], [0, 0, -1], 2))])
   const circle = documentToDxf(document).entities[0]
   assert.ok(circle !== undefined)
   assert.deepEqual(circle.normal, [0, 0, -1])
@@ -144,27 +137,18 @@ test('导出：斜平面圆走 OCS，圆心 elevation 保留三维位置', () =>
 
 test('导出：spline/ellipse 按折线近似并给出 note；点/曲面/块进 skipped', () => {
   const document = docWith([
-    {
-      kind: 'spline',
-      id: 'cv-1',
-      layerId: 'ly-1',
-      fitPoints: [
-        [0, 0, 0],
-        [1, 1, 0.5],
-        [2, 0, 0],
-      ],
-      closed: false,
-    },
-    {
-      kind: 'ellipse',
-      id: 'cv-2',
-      layerId: 'ly-1',
-      center: [0, 0, 0],
-      normal: [0, 0, 1],
-      majorRadius: 2,
-      minorRadius: 1,
-      rotation: 0,
-    },
+    curveOf(
+      'cv-1',
+      splineToNurbs(
+        [
+          [0, 0, 0],
+          [1, 1, 0.5],
+          [2, 0, 0],
+        ],
+        false,
+      ),
+    ),
+    curveOf('cv-2', ellipseToNurbs([0, 0, 0], [0, 0, 1], 2, 1, 0)),
     { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
     {
       kind: 'planar-surface',
@@ -191,9 +175,7 @@ test('导出：spline/ellipse 按折线近似并给出 note；点/曲面/块进 
 })
 
 test('导出：写出 JSON 带 insunits / layers / points3d（draft-rs 直接消费）', () => {
-  const document = docWith([
-    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 1], end: [1, 0, 1] },
-  ])
+  const document = docWith([curveOf('cv-1', lineToNurbs([0, 0, 1], [1, 0, 1]))])
   const exported = documentToDxf(document)
   const json = JSON.parse(toDraftWriteJson(exported)) as {
     insunits: number
@@ -462,26 +444,19 @@ test('导入：文件里的 INSERT 块引用与图层名如实报告', () => {
 
 test('纯 round-trip：导出实体 → 内存 DraftDocument → 导入，坐标/Z 一致', async () => {
   const source = docWith([
-    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 1.5], end: [2, 0, 1.5] },
-    {
-      kind: 'polyline',
-      id: 'cv-2',
-      layerId: 'ly-1',
-      points: [
-        [0, 0, 0],
-        [1, 0, 0],
-        [1, 1, 0],
-      ],
-      closed: true,
-    },
-    {
-      kind: 'circle',
-      id: 'cv-3',
-      layerId: 'ly-1',
-      center: [3, 3, 2],
-      normal: [0, 0, 1],
-      radius: 1,
-    },
+    curveOf('cv-1', lineToNurbs([0, 0, 1.5], [2, 0, 1.5])),
+    curveOf(
+      'cv-2',
+      polylineToNurbs(
+        [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+        ],
+        true,
+      ),
+    ),
+    curveOf('cv-3', circleToNurbs([3, 3, 2], [0, 0, 1], 1)),
   ])
   const exported = documentToDxf(source)
   const draft = fakeDraft([...exported.entities], exported.insunits)

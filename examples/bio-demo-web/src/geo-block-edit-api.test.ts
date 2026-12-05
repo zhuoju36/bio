@@ -99,7 +99,11 @@ function makeFixture(service: GeoService): {
   instanceId: string
   lineId: string
 } {
-  const lineResponse = service.create({ kind: 'line', start: [0, 0, 0], end: [2, 0, 0] })
+  // 曲线统一：直线以 nurbs-curve + line 提示创建。
+  const lineResponse = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  })
   assert.equal(lineResponse.status, 200)
   const lineId = String(lineResponse.body['id'])
   const definitionResponse = service.create({
@@ -132,7 +136,7 @@ test('打开块定义：活动文档 = 定义内部几何，历史清空，状�
   const document = documentOf(response)
   // 临时文档只有定义内部几何，没有实例、没有定义本身。
   assert.deepEqual(document.objects.map((object) => object.id), ['cv-1'])
-  assert.equal(document.objects[0]?.kind, 'line')
+  assert.equal(document.objects[0]?.kind, 'nurbs-curve')
   assert.deepEqual(historyOf(response), { canUndo: false, canRedo: false, depth: 0 })
   // 真实文档在编辑期间不落盘、不被查看：state 也返回临时文档。
   assert.deepEqual(documentOf(service.state()).objects.map((object) => object.id), ['cv-1'])
@@ -147,7 +151,10 @@ test('打开块定义：活动文档 = 定义内部几何，历史清空，状�
 test('块编辑内新建对象：局部 id 从最大编号继续，不占真实文档计数器', () => {
   const service = makeService()
   const pointA = service.create({ kind: 'point', point: [0, 0, 0] })
-  const lineA = service.create({ kind: 'line', start: [0, 1, 0], end: [2, 1, 0] })
+  const lineA = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 1, 0], end: [2, 1, 0] },
+  })
   const definitionResponse = service.create({
     kind: 'block-definition',
     name: '带局部编号',
@@ -159,7 +166,10 @@ test('块编辑内新建对象：局部 id 从最大编号继续，不占真实�
   assert.equal(editResponse.status, 200)
   const current = documentOf(editResponse).objects
   assert.deepEqual(current.map((inner) => inner.id).sort(), ['cv-1', 'pt-1'])
-  const created = service.create({ kind: 'line', start: [0, 0, 0], end: [1, 0, 0] })
+  const created = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] },
+  })
   assert.equal(created.status, 200)
   assert.equal(created.body['id'], 'cv-2')
   // 真实文档的计数器与对象数在保存前不变。
@@ -174,10 +184,16 @@ test('编辑内部几何 → 保存：定义被替换、实例随动、一条 un
   const depth = historyOf(service.state()).depth
   assert.equal(service.beginBlockEdit({ id: definitionId }).status, 200)
 
-  // 编辑内部：把线端点从 (2,0,0) 拉到 (5,0,0)，并新增一条竖线。
-  const moved = service.update({ id: 'cv-1', patch: { end: [5, 0, 0] } })
+  // 编辑内部：把线端点从 (2,0,0) 拉到 (5,0,0)（曲线几何只走极点），并新增一条竖线。
+  const moved = service.update({
+    id: 'cv-1',
+    patch: { controlPoints: [[0, 0, 0] as const, [5, 0, 0] as const] },
+  })
   assert.equal(moved.status, 200)
-  const added = service.create({ kind: 'line', start: [0, 0, 0], end: [0, 3, 0] })
+  const added = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [0, 3, 0] },
+  })
   assert.equal(added.status, 200)
   assert.equal(historyOf(added).depth, 2)
 
@@ -213,8 +229,11 @@ test('取消块编辑：编辑改动与撤销历史都不落到真实文档', ()
   const before = documentOf(service.state())
   const depth = historyOf(service.state()).depth
   assert.equal(service.beginBlockEdit({ id: definitionId }).status, 200)
-  service.create({ kind: 'line', start: [0, 0, 0], end: [9, 9, 0] })
-  service.update({ id: 'cv-1', patch: { end: [7, 0, 0] } })
+  service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [9, 9, 0] },
+  })
+  service.update({ id: 'cv-1', patch: { controlPoints: [[0, 0, 0] as const, [7, 0, 0] as const] } })
   const cancelled = service.cancelBlockEdit()
   assert.equal(cancelled.status, 200)
   assert.deepEqual(documentOf(cancelled), before)
@@ -285,14 +304,20 @@ test('块编辑中的文档级动作被拒 409 geo-block-edit-active；编辑内
 test('保存校验失败（块名重复）留在编辑模式，改动不丢，可改名重试', () => {
   const service = makeService()
   const { definitionId } = makeFixture(service)
-  const otherLine = service.create({ kind: 'line', start: [0, 0, 0], end: [1, 0, 0] })
+  const otherLine = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] },
+  })
   service.create({
     kind: 'block-definition',
     name: '另一个',
     objects: [String(otherLine.body['id'])],
   })
   assert.equal(service.beginBlockEdit({ id: definitionId }).status, 200)
-  service.create({ kind: 'line', start: [0, 0, 0], end: [4, 0, 0] })
+  service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] },
+  })
   const failed = service.saveBlockEdit({ name: '另一个' })
   assert.equal(failed.status, 422)
   assert.equal(errorOf(failed)['code'], 'geo-invalid-document')
@@ -310,7 +335,10 @@ test('未进入块编辑时保存/取消 409；打开不存在的对象/非定�
   const service = makeService()
   assert.equal(errorOf(service.saveBlockEdit({}))['code'], 'geo-block-edit-inactive')
   assert.equal(errorOf(service.cancelBlockEdit())['code'], 'geo-block-edit-inactive')
-  const line = service.create({ kind: 'line', start: [0, 0, 0], end: [2, 0, 0] })
+  const line = service.create({
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  })
   const lineId = String(line.body['id'])
   assert.equal(service.beginBlockEdit({ id: 'blk-9' }).status, 404)
   assert.equal(service.beginBlockEdit({ id: lineId }).status, 404)
