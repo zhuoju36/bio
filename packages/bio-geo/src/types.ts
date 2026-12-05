@@ -123,6 +123,9 @@ export interface GeoPointDef {
  *
  * 端点不得在容差内重合。曲线不再引用 point 对象，因此移动/删除点是纯粹的
  * 点操作，不会让直线跟着变，也不会被引用保护挡住。
+ *
+ * @deprecated 曲线统一后直线以 `nurbs-curve`（`primitive: { kind: 'line' }`）存储；
+ * 本定义保留是为了不打断尚未迁移的调用方，**Stage 3 删除**。
  */
 export interface GeoLineDef {
   kind: 'line'
@@ -137,6 +140,9 @@ export interface GeoLineDef {
  * 折线：顶点自带坐标（P231/v3）。`closed` 表示首尾自动闭合，**不要**在 `points`
  * 里重复第一个点（首尾坐标重合会被校验判为重复点）。闭合折线至少 3 点
  * （2 点闭合等于原路折返，没有面积语义）。
+ *
+ * @deprecated 曲线统一后折线以 `nurbs-curve`（`primitive: { kind: 'polyline' }`）
+ * 存储；本定义保留是为不打断尚未迁移的调用方，**Stage 3 删除**。
  */
 export interface GeoPolylineDef {
   kind: 'polyline'
@@ -151,6 +157,9 @@ export interface GeoPolylineDef {
  * 圆：圆心自带坐标（P231/v3），法向决定圆所在平面。`normal` 在文档里可以不是
  * 单位向量，校验只要求非零且长度 > tolerance；读取几何时一律归一化，这样
  * 客户端不必为“保存的向量被缩放”写兼容分支。
+ *
+ * @deprecated 曲线统一后圆以 `nurbs-curve`（`primitive: { kind: 'circle' }`）存储；
+ * 本定义保留是为不打断尚未迁移的调用方，**Stage 3 删除**。
  */
 export interface GeoCircleDef {
   kind: 'circle'
@@ -167,6 +176,9 @@ export interface GeoCircleDef {
  * 三点弧：起点、经过点、终点自带坐标（P231/v3），三点不得共线/重合。
  * 弧的平面/圆心/半径由三点唯一确定，不需要另存；方向由 `through` 决定
  * （从 start 到 end 的弧必须经过 through）。
+ *
+ * @deprecated 曲线统一后弧以 `nurbs-curve`（`primitive: { kind: 'arc' }`）存储；
+ * 本定义保留是为不打断尚未迁移的调用方，**Stage 3 删除**。
  */
 export interface GeoArcDef {
   kind: 'arc'
@@ -182,6 +194,9 @@ export interface GeoArcDef {
  * 椭圆：圆心自带坐标（P231/v3）+ 平面法向 + 长短半轴。`rotation` 是绕法向的
  * 弧度，0 表示使用自动正交基（与圆/椭圆的采样基一致）。文档约束
  * `majorRadius ≥ minorRadius`。
+ *
+ * @deprecated 曲线统一后椭圆以 `nurbs-curve`（`primitive: { kind: 'ellipse' }`）
+ * 存储；本定义保留是为不打断尚未迁移的调用方，**Stage 3 删除**。
  */
 export interface GeoEllipseDef {
   kind: 'ellipse'
@@ -198,6 +213,9 @@ export interface GeoEllipseDef {
 /**
  * 过拟合点的样条：`fitPoints` 是自带坐标的拟合点序列（P231/v3），曲线必须经过
  * 每个点。`closed` 时首尾自动相接，不要在数组里重复第一个点。
+ *
+ * @deprecated 曲线统一后样条以 `nurbs-curve`（`primitive: { kind: 'spline' }`）存储；
+ * 本定义保留是为不打断尚未迁移的调用方，**Stage 3 删除**。
  */
 export interface GeoSplineDef {
   kind: 'spline'
@@ -248,6 +266,50 @@ export interface GeoOffsetCurveDef {
 }
 
 /**
+ * 初等曲线参数：`nurbs-curve` 的**派生提示**（曲线统一 Stage 1）。
+ *
+ * 曲线统一后文档只以 `nurbs-curve` 存几何真值；这里的参数**不是**第二份真值，
+ * 而是给"知道这是线/折线/圆/弧/椭圆/样条才做得好"的算法一个入口：对象捕捉、
+ * 精确 offset、圆弧起止角、导出到 3dm/dxf/IFC，以及用户面板显示。
+ *
+ * 因此有三条硬约束：
+ * - 有提示时加载期必须能被分类器在容差内重新识别成同一组参数，否则报
+ *   `geo-nurbs-primitive-mismatch`（见 `validateArchDocument`）；
+ * - 几何编辑（拖极点、改权/节点、修剪、布尔）后提示必须重算或删除；丢弃提示
+ *   是安全的，`curvePrimitive`/`classifyNurbsCurve` 会从 NURBS 重新识别；
+ * - 读取几何一律以 NURBS 为准，提示不能"覆盖"曲线几何。
+ *
+ * `primitive.kind` 与 `GeoNurbsCurveDef.kind` 是两件事：前者是"这条 NURBS 恰好
+ * 是哪种初等曲线"，后者永远是 `'nurbs-curve'`。
+ */
+export type GeoCurvePrimitive =
+  | { kind: 'line'; start: Vec3; end: Vec3 }
+  | { kind: 'polyline'; vertices: readonly Vec3[]; closed: boolean }
+  | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
+  | {
+      kind: 'arc'
+      center: Vec3
+      normal: Vec3
+      radius: number
+      /** 起点角（弧度，绕 normal 逆时针）；与 `endAngle` 一起给出方向与跨度。 */
+      startAngle: number
+      endAngle: number
+    }
+  | {
+      kind: 'ellipse'
+      center: Vec3
+      normal: Vec3
+      majorRadius: number
+      minorRadius: number
+      /** 长轴相对 `planeBasis(normal)` 的转角（弧度）。 */
+      rotation: number
+    }
+  | { kind: 'spline'; fitPoints: readonly Vec3[]; closed: boolean }
+
+/** 初等曲线提示的种类（`curveKindOf` 的返回值用；不含自由 NURBS）。 */
+export type GeoCurvePrimitiveKind = GeoCurvePrimitive['kind']
+
+/**
  * 真 NURBS 控制点曲线（P206/阶段 B）：把内核 `createGeoNurbsCurve` 的输入
  * 落成**可保存/撤销/图层化**的文档对象。
  *
@@ -279,6 +341,14 @@ export interface GeoNurbsCurveDef {
   multiplicities: readonly number[]
   /** 周期曲线标志；必须原样传给内核，不能按数据“猜”。 */
   periodic: boolean
+  /**
+   * 初等曲线提示（**派生提示，不是第二份真值**）。
+   *
+   * 给出时加载期会重分类比对：形状不合法或与 NURBS 识别结果不一致直接报
+   * `geo-nurbs-primitive-mismatch`，不做静默修正。几何编辑后由编辑方重算或删除
+   * 该字段（删除后 `curvePrimitive` 会用分类结果补上，读几何仍以 NURBS 为准）。
+   */
+  primitive?: GeoCurvePrimitive
   style?: GeoStyle
 }
 

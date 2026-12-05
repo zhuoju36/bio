@@ -11,6 +11,8 @@ export type {
   GeoClosedCurveKind,
   GeoCounters,
   GeoCurveDef,
+  GeoCurvePrimitive,
+  GeoCurvePrimitiveKind,
   GeoEllipseDef,
   GeoExtrudeSurfaceDef,
   GeoJoinedSurfaceDef,
@@ -74,6 +76,29 @@ export {
   needsClosedFlag,
   SURFACE_KINDS,
 } from './types.ts'
+
+export {
+  arcToNurbs,
+  circleToNurbs,
+  CONIC_CIRCULAR_EPSILON,
+  ellipseToNurbs,
+  lineToNurbs,
+  polylineToNurbs,
+  splineToNurbs,
+} from './curve-build.ts'
+export type { GeoNurbsCurveShape } from './curve-build.ts'
+
+export {
+  classifyNurbsCurve,
+  curveClosestPoint,
+  curveEndpoints,
+  curveKindOf,
+  curvePrimitive,
+  curvePrimitiveEquivalent,
+  evaluateNurbsCurve,
+  NURBS_PRIMITIVE_TOLERANCE,
+} from './curve-access.ts'
+export type { GeoCurveClosestPoint } from './curve-access.ts'
 
 export { GEO_ISSUE_CODES, hasGeoErrors, validateArchDocument } from './validation.ts'
 export type { GeoIssue, GeoIssueCode } from './validation.ts'

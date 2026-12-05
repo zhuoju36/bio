@@ -17,6 +17,7 @@ import type {
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
   GeoCircleDef,
+  GeoCurvePrimitive,
   GeoEllipseDef,
   GeoExtrudeSurfaceDef,
   GeoJoinedSurfaceDef,
@@ -636,6 +637,57 @@ function cloneRefs(refs: readonly string[]): string[] {
   return [...refs]
 }
 
+/**
+ * 初等曲线提示的深拷贝。
+ *
+ * 提示虽然是派生数据，但 `vertices`/`fitPoints` 是数组：撤销快照、块定义复制
+ * 与保存都拿 `cloneGeoObject` 的结果，共享可变数组会让"改一个顶点"污染上一版
+ * 历史（与极点数组同一条理由）。
+ */
+function cloneCurvePrimitive(primitive: GeoCurvePrimitive): GeoCurvePrimitive {
+  switch (primitive.kind) {
+    case 'line':
+      return { kind: 'line', start: cloneVec(primitive.start), end: cloneVec(primitive.end) }
+    case 'polyline':
+      return {
+        kind: 'polyline',
+        vertices: primitive.vertices.map(cloneVec),
+        closed: primitive.closed,
+      }
+    case 'circle':
+      return {
+        kind: 'circle',
+        center: cloneVec(primitive.center),
+        normal: cloneVec(primitive.normal),
+        radius: primitive.radius,
+      }
+    case 'arc':
+      return {
+        kind: 'arc',
+        center: cloneVec(primitive.center),
+        normal: cloneVec(primitive.normal),
+        radius: primitive.radius,
+        startAngle: primitive.startAngle,
+        endAngle: primitive.endAngle,
+      }
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        center: cloneVec(primitive.center),
+        normal: cloneVec(primitive.normal),
+        majorRadius: primitive.majorRadius,
+        minorRadius: primitive.minorRadius,
+        rotation: primitive.rotation,
+      }
+    case 'spline':
+      return {
+        kind: 'spline',
+        fitPoints: primitive.fitPoints.map(cloneVec),
+        closed: primitive.closed,
+      }
+  }
+}
+
 function cloneLayer(layer: LayerDef): LayerDef {
   const cloned: LayerDef = {
     id: layer.id,
@@ -764,6 +816,9 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
       }
       // weights 的“有无”是语义（缺省 = 非有理），不能补成空数组。
       if (object.weights !== undefined) base.weights = [...object.weights]
+      // 初等曲线提示是派生数据，但克隆必须深拷贝：撤销快照/块定义复制不能与
+      // 上一版共享同一个 vertices/fitPoints 数组。
+      if (object.primitive !== undefined) base.primitive = cloneCurvePrimitive(object.primitive)
       return style === undefined ? base : { ...base, style }
     }
     case 'nurbs-surface': {
