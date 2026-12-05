@@ -7,10 +7,12 @@ import { Service } from '@building-in-one/bio-sdk'
 import type { Context } from '@building-in-one/bio-sdk'
 import { defineConfig } from '@building-in-one/bio-core'
 import type {
+  DraftBlock,
   DraftBreakResult,
   DraftDocument,
   DraftGeomBackend,
   DraftGeometryEntity,
+  DraftGroup,
   DraftIntersectionResult,
   DraftNativeSidecarBackend,
   DraftNativeSidecarRunOptions,
@@ -18,6 +20,7 @@ import type {
   DraftSaveInput,
   DraftService,
   DraftSidecarDone,
+  DraftSidecarGroup,
   DraftSidecarStats,
   DraftSplitResult,
 } from '@building-in-one/bio-draft'
@@ -206,13 +209,52 @@ function draftSidecarCandidates(): string[] {
   ]
 }
 
-/** `ctx.cad.openDwgFile` 的返回：文档 + 截断统计（+ sidecar 峰值内存）。 */
+/**
+ * DWG 编组导入情况（2D-B）。
+ *
+ * sidecar 输出的是成员**句柄**；本插件在组装文档时已映射成实体下标。这里
+ * 保留一份"导入过程发生了什么"的报告，供服务端/客户端给可读提示：
+ *
+ * - `danglingHandles`：成员句柄不在本次顶层输出里（截断 / top-level 模式下
+ *   块内实体 / 文件损坏）。它们被丢掉，但组本身保留；
+ * - `empty`：映射后一个成员都不剩的组数；
+ * - `duplicateNames`：同名组（DXF 组名不区分大小写）。
+ *
+ * 没有编组时字段缺省（`undefined`），不制造"0 个组"的噪音。
+ */
+export interface CadDwgGroupImport {
+  /** sidecar 输出的 group 行数（能解析成 GROUP 对象的字典项）。 */
+  readonly total: number
+  /** 进入 `DraftDocument.groups` 的组数。 */
+  readonly imported: number
+  /** 映射后没有任何成员的组数。 */
+  readonly empty: number
+  /** 被丢掉的成员句柄数（成员不在本次顶层输出里）。 */
+  readonly danglingHandles: number
+  /** GROUP 对象标了 unnamed 的组数。 */
+  readonly unnamed: number
+  /** 重名组（大小写不敏感；只列后来者，便于提示）。 */
+  readonly duplicateNames: readonly string[]
+}
+
+/** `ctx.cad.openDwgFile` 的返回：文档 + 截断统计（+ sidecar 峰值内存 + 编组导入报告）。 */
 export interface CadDwgOpenResult {
   readonly document: DraftDocument
-  /** sidecar 的 `done` 行：截断 / 文件总实体数 / 解析耗时。 */
+  /** sidecar 的 `done` 行：截断 / 文件总实体数 / 块名清单 / 块内跳过数。 */
   readonly done: DraftSidecarDone
   /** `--stats` 的 stderr 统计（含 sidecar 峰值 RSS）；没有时缺省。 */
   readonly stats?: DraftSidecarStats
+  /** 编组导入报告；文件没有编组时缺省。 */
+  readonly groups?: CadDwgGroupImport
+}
+
+/** `ctx.cad.loadDwgBlocks` 的返回：只要块定义，不组装整张图。 */
+export interface CadDwgBlocksResult {
+  readonly blocks: readonly DraftBlock[]
+  /** 请求了但文件里没有（或名字拼错）的块名；不静默丢。 */
+  readonly missing: readonly string[]
+  /** sidecar 的 `done` 行（耗时 / 块名清单）。 */
+  readonly done: DraftSidecarDone
 }
 
 /** `ctx.cad.streamDwgFile` 的返回：只统计、不组装文档。 */
@@ -235,6 +277,17 @@ export interface CadService {
    * 给出可操作提示（不要回退到 `open(bytes)`）。
    */
   openDwgFile(path: string, options?: DraftNativeSidecarRunOptions): Promise<CadDwgOpenResult>
+  /**
+   * 按需加载 DWG 的指定块定义（2D-B）。
+   *
+   * 透传 sidecar `--block-names`，用 `stream` 只收集 `block` 行、不组装整张图；
+   * 因此 top-level 首屏之后拉 1–3 个块不会重新付出整图组装成本。
+   */
+  loadDwgBlocks(
+    path: string,
+    names: readonly string[],
+    options?: DraftNativeSidecarRunOptions,
+  ): Promise<CadDwgBlocksResult>
   /**
    * 按路径**只流式解析、不组装文档**（后台全量索引/预热的入口）。
    *
@@ -312,6 +365,42 @@ export interface CadService {
   readonly inkLayer: string
   /** 打开后是否自动适应窗口。 */
   readonly autoFit: boolean
+}
+
+/**
+ * 汇总编组导入报告（纯函数，便于在测试里直接断言）。
+ *
+ * `documentGroups` 是映射后的契约组；`lines` 是 sidecar 原始 group 行；
+ * `entityHandles` 是本次顶层输出的实体句柄。三者对不上时如实计数，
+ * 不把"丢掉的句柄"算成导入成功。
+ */
+export function summarizeGroupImport(
+  documentGroups: readonly DraftGroup[],
+  lines: readonly DraftSidecarGroup[],
+  entityHandles: ReadonlySet<number>,
+): CadDwgGroupImport | undefined {
+  if (lines.length === 0 && documentGroups.length === 0) return undefined
+  let danglingHandles = 0
+  let unnamed = 0
+  const seen = new Set<string>()
+  const duplicateNames: string[] = []
+  for (const line of lines) {
+    if (line.unnamed === true) unnamed += 1
+    for (const handle of line.handles) {
+      if (!entityHandles.has(handle)) danglingHandles += 1
+    }
+    const key = line.name.toLowerCase()
+    if (seen.has(key)) duplicateNames.push(line.name)
+    else seen.add(key)
+  }
+  return {
+    total: lines.length,
+    imported: documentGroups.length,
+    empty: documentGroups.filter((group) => group.entities.length === 0).length,
+    danglingHandles,
+    unnamed,
+    duplicateNames,
+  }
 }
 
 declare module 'cordis' {
@@ -532,9 +621,19 @@ export default class CadPlugin extends Service implements CadService {
     const sidecar = this.requireSidecar()
     let done: DraftSidecarDone | undefined
     let stats: DraftSidecarStats | undefined
+    // 编组导入报告：sidecar 给句柄，后端已映射成下标；这里同时记下顶层实体
+    // 句柄集合与 group 原始行，才能如实报告"哪些成员是悬空的"。
+    const entityHandles = new Set<number>()
+    const groupLines: DraftSidecarGroup[] = []
     const document = await sidecar.openStream(
       path,
       {
+        entity: (entity) => {
+          if (typeof entity.handle === 'number') entityHandles.add(entity.handle)
+        },
+        group: (group) => {
+          groupLines.push(group)
+        },
         done: (value) => {
           done = value
         },
@@ -549,11 +648,23 @@ export default class CadPlugin extends Service implements CadService {
     if (done === undefined) {
       throw new Error('draft-sidecar 没有返回 done 统计：无法确认是否截断')
     }
+    const groups = summarizeGroupImport(document.groups, groupLines, entityHandles)
     return {
       document,
       done,
       ...(stats === undefined ? {} : { stats }),
+      ...(groups === undefined ? {} : { groups }),
     }
+  }
+
+  async loadDwgBlocks(
+    path: string,
+    names: readonly string[],
+    options: DraftNativeSidecarRunOptions = {},
+  ): Promise<CadDwgBlocksResult> {
+    const sidecar = this.requireSidecar()
+    const loaded = await sidecar.loadBlocks(path, names, options)
+    return { blocks: loaded.blocks, missing: loaded.missing, done: loaded.done }
   }
 
   async streamDwgFile(

@@ -9,9 +9,13 @@
  *  2. `.dwg` 只能走原生 sidecar（wasm 解析 218MB 真实图纸会 `unreachable`），
  *     缺 sidecar 时给出可操作错误，**不回退成 wasm 读字节**（回退只会产出
  *     乱码或超时，比明确报错更糟）。`.dxf` 保持既有 wasm 路径。
- *  3. 默认加载策略（用户裁决）：DWG **按图层/可见范围 + 20 万实体兜底 +
- *     后台全量索引**。首屏固定 `maxEntities = 200000`，返回 `truncated` 与
- *     `totalEntities`；调用方可用 `layers` 先只加载需要的图层；
+ *  3. 默认加载策略（2D-B 起）：DWG **按图层/可见范围 + 20 万顶层实体兜底
+ *     + 大文件只加载顶层（块按需）**。首屏固定 `maxEntities = 200000`，
+ *     返回 `truncated` 与 `totalEntities`；调用方可用 `layers` 先只加载需要
+ *     的图层。大于 100 MiB 的 DWG 默认 `blocksMode = 'top-level'`：块内图元
+ *     不展开（218MB 真机文件 3,559,845 个图元里 3,546,357 个在块定义里），
+ *     `done.blockNames` 给块名清单，客户端按需加载；显式传
+ *     `blocksMode: 'all'` 即恢复整份打开。命名编组默认加载（`groups: true`）。
  *     `backgroundFullIndex` 是协议预留位（首屏后继续 `stream` 全量建索引，
  *     不阻塞 UI）。
  *
@@ -41,6 +45,36 @@ export const DRAFT_DEFAULT_MAX_ENTITIES = 200_000
 
 /** 超过这个大小（100 MiB）就给"首屏截断 + 可后台补全"的提示。 */
 export const DRAFT_LARGE_FILE_BYTES = 100 * 1024 * 1024
+
+/**
+ * 块定义输出模式（2D-B）。
+ *
+ * - `all`：输出块定义与块内图元（历史行为，也是小图默认）；
+ * - `top-level`：只输出顶层图元，块内图元不展开（**大图默认**：218MB 真机
+ *   文件 3,559,845 个图元里 3,546,357 个在块定义里，展开它们要 29 秒 / 44MB+）；
+ * - `none`：不输出块定义。
+ *
+ * 默认策略见 {@link draftDefaultBlocksMode}：可解释、可关闭（显式传
+ * `blocksMode: 'all'` 即恢复整份打开）。
+ */
+export const DRAFT_BLOCKS_MODES = ['all', 'top-level', 'none'] as const
+
+/** 块定义输出模式。 */
+export type DraftBlocksMode = (typeof DRAFT_BLOCKS_MODES)[number]
+
+/**
+ * 大图（DWG > 100 MiB）的默认块模式：`top-level`。
+ *
+ * 小图 / DXF（wasm 路径）保持 `all`：它们的块内图元本来就少，按需加载只会
+ * 多一次交互。默认值只根据**文件大小**（stat 得到，不读内容）判断，不猜内容。
+ */
+export function draftDefaultBlocksMode(
+  format: DraftFileFormat,
+  bytes: number | undefined,
+): DraftBlocksMode {
+  if (format !== 'dwg' || bytes === undefined) return 'all'
+  return bytes > DRAFT_LARGE_FILE_BYTES ? 'top-level' : 'all'
+}
 
 /** sidecar 缺失时的安装/配置步骤（服务端与桌面端共用同一份文案）。 */
 export const DRAFT_SIDECAR_INSTALL_STEPS: readonly string[] = Object.freeze([
@@ -138,12 +172,16 @@ export function resolveDraftFileName(
 
 /** 一次打开的加载参数。 */
 export interface DraftOpenLimits {
-  /** 最多输出多少实体（顶层 + 块内）；`null` = 不设上限（全量）。 */
+  /** 最多输出多少实体（all 模式：顶层 + 块内；top-level/none：只算顶层）。`null` = 全量。 */
   readonly maxEntities: number | null
   /** 只加载这些图层；空数组 = 全部图层。 */
   readonly layers: readonly string[]
   /** 首屏后是否继续全量建索引（协议预留，不阻塞 UI）。 */
   readonly backgroundFullIndex: boolean
+  /** 块定义输出模式（默认见 {@link draftDefaultBlocksMode}）。 */
+  readonly blocksMode: DraftBlocksMode
+  /** 是否加载命名编组（默认 `true`；DWG 大于 100MiB 时仍默认开）。 */
+  readonly groups: boolean
 }
 
 /** 打开路线。 */
@@ -198,6 +236,10 @@ export interface DraftOpenPlanInput {
   readonly layers?: unknown
   /** 首屏后全量建索引（默认 `false`）。 */
   readonly backgroundFullIndex?: unknown
+  /** 块定义输出模式；缺省按 {@link draftDefaultBlocksMode}。 */
+  readonly blocksMode?: unknown
+  /** 是否加载命名编组（默认 `true`）。 */
+  readonly groups?: unknown
 }
 
 function formatCount(value: number): string {
@@ -238,6 +280,34 @@ export function resolveDraftLayers(
   return { ok: true, value }
 }
 
+/**
+ * 解析块模式：缺省按大图策略；非法值明确报错（不静默回退）。
+ */
+export function resolveDraftBlocksMode(
+  raw: unknown,
+  fallback: DraftBlocksMode,
+): { readonly ok: true; readonly value: DraftBlocksMode } | { readonly ok: false; readonly message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: fallback }
+  if (typeof raw !== 'string' || !(DRAFT_BLOCKS_MODES as readonly string[]).includes(raw)) {
+    return {
+      ok: false,
+      message: `blocksMode 只支持 ${DRAFT_BLOCKS_MODES.join(' / ')}，收到 ${String(raw)}`,
+    }
+  }
+  return { ok: true, value: raw as DraftBlocksMode }
+}
+
+/** 解析编组开关：缺省 `true`（2D-B：编组是文档数据，默认导入）。 */
+export function resolveDraftGroups(
+  raw: unknown,
+): { readonly ok: true; readonly value: boolean } | { readonly ok: false; readonly message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: true }
+  if (typeof raw !== 'boolean') {
+    return { ok: false, message: 'groups 需要布尔值（true = 加载命名编组，false = 不加载）' }
+  }
+  return { ok: true, value: raw }
+}
+
 function resolveBackgroundFullIndex(
   raw: unknown,
 ): { readonly ok: true; readonly value: boolean } | { readonly ok: false; readonly message: string } {
@@ -248,7 +318,12 @@ function resolveBackgroundFullIndex(
   return { ok: true, value: raw }
 }
 
-/** 大文件首屏提示（只在 DWG + 超过 100 MiB 时出现）。 */
+/**
+ * 大文件首屏提示（只在 DWG + 超过 100 MiB 时出现）。
+ *
+ * **不阻塞**：它是随打开结果返回/命令栏显示的一句话，不是对话框。用户可
+ * 显式传 `blocksMode: 'all'` 关闭 `top-level` 默认策略。
+ */
 function largeFileNotice(
   bytes: number | undefined,
   format: DraftFileFormat,
@@ -260,10 +335,23 @@ function largeFileNotice(
     limits.layers.length > 0
       ? `图层 ${limits.layers.join('、')}`
       : limits.maxEntities === null
-        ? '全量实体'
-        : `${formatCount(limits.maxEntities)} 个实体`
+        ? '全量顶层实体'
+        : `${formatCount(limits.maxEntities)} 个顶层实体`
+  if (limits.blocksMode === 'top-level') {
+    return (
+      `文件 ${megabytes} MB（较大）：默认只加载「${scope}」与块名清单，` +
+      '块内图元不展开（块可在「块管理器 → 未加载的块」按需加载）；' +
+      '如需整份打开，可在打开时选「全部块」或传 blocksMode:"all"。'
+    )
+  }
+  if (limits.blocksMode === 'none') {
+    return (
+      `文件 ${megabytes} MB（较大）：按「${scope}」打开，且不加载块定义；` +
+      '块可按需加载（blocksMode:"all" 可恢复整份打开）。'
+    )
+  }
   return (
-    `文件 ${megabytes} MB（较大）：将先按「${scope}」打开，` +
+    `文件 ${megabytes} MB（较大）：将按「${scope}」打开，` +
     '其余部分可在首屏后于后台补全全量索引（不阻塞界面）。'
   )
 }
@@ -287,6 +375,19 @@ export function planDraftOpen(input: DraftOpenPlanInput): DraftOpenPlan {
   if (background.ok !== true) {
     return { ok: false, code: 'draft-open-invalid', message: background.message }
   }
+  // 外部参照默认仍整份加载块定义（`all`）：参照内容不会单独做"按需块加载"，
+  // 默认 top-level 会让大参照在画布上直接变空。显式传 blocksMode 才改变它。
+  const blocksMode = resolveDraftBlocksMode(
+    input.blocksMode,
+    input.endpoint === 'xref' ? 'all' : draftDefaultBlocksMode(input.format, input.bytes),
+  )
+  if (blocksMode.ok !== true) {
+    return { ok: false, code: 'draft-open-invalid', message: blocksMode.message }
+  }
+  const groups = resolveDraftGroups(input.groups)
+  if (groups.ok !== true) {
+    return { ok: false, code: 'draft-open-invalid', message: groups.message }
+  }
 
   if (input.format === 'dxf') {
     // DXF 走既有 wasm 路径：sidecar 参数不适用（保持同形 limits 只是少分支）。
@@ -300,6 +401,9 @@ export function planDraftOpen(input: DraftOpenPlanInput): DraftOpenPlan {
         maxEntities: null,
         layers: [],
         backgroundFullIndex: false,
+        // DXF 走 wasm，块定义与编组本来就整份读入（旧路径不变）。
+        blocksMode: 'all',
+        groups: true,
       },
       notice: null,
       largeFile: false,
@@ -322,6 +426,8 @@ export function planDraftOpen(input: DraftOpenPlanInput): DraftOpenPlan {
     maxEntities: maxEntities.value,
     layers: layers.value,
     backgroundFullIndex: background.value,
+    blocksMode: blocksMode.value,
+    groups: groups.value,
   }
   const bytes = input.bytes
   return {

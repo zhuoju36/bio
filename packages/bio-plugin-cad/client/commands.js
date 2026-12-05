@@ -692,6 +692,29 @@ export const COMMANDS = {
         : ok('已打开块管理器')
     },
   },
+  // 2D-B：大图按 top-level 打开后，块定义不在文档里。这里只负责打开
+  // 块管理器的「未加载的块」区域；真正的加载按钮在对话框里（一次撤销）。
+  'cmd:loadBlocks': {
+    label: '加载缺失块',
+    hint: '按需加载未展开的块定义（top-level / none 打开后可用）',
+    icon: 'blockManager',
+    tab: 'home',
+    group: 'block',
+    kind: 'immediate',
+    run(ctx) {
+      const missing = ctx.api?.missingBlocks?.() ?? []
+      if (missing.length === 0) {
+        return noChange('没有未加载的块：当前图纸的块定义都在文档里')
+      }
+      const opened = ctx.ui?.openBlockManager?.('missing')
+      if (opened === false) return noChange('当前宿主没有对话框能力')
+      const names = missing.slice(0, 5).map((row) => row.name).join('、')
+      return ok(
+        `有 ${missing.length} 个块未加载（${names}${missing.length > 5 ? '…' : ''}）：` +
+          '在块管理器里加载单个或全部',
+      )
+    },
+  },
   'cmd:blockEdit': {
     label: '编辑块',
     hint: '隔离编辑选中插入的块定义；保存后全部插入联动更新',

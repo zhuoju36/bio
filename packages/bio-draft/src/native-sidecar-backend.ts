@@ -33,7 +33,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 import { createDocumentFromRaw } from './document.ts'
-import type { DraftDocument } from './types.ts'
+import type { DraftBlock, DraftDocument } from './types.ts'
 
 /** 本后端实现的 sidecar 协议版本。 */
 export const DRAFT_SIDECAR_PROTOCOL_VERSION = 1
@@ -127,6 +127,26 @@ export interface DraftSidecarLayout {
   readonly [key: string]: unknown
 }
 
+/**
+ * group 行（2D-B，协议加法）。
+ *
+ * `handles` 是成员**实体句柄**（与 `entity` 行的 `handle` 同一命名空间），
+ * 不是顶层下标；本后端在组装 `DraftDocument` 时把句柄映射回实体下标，
+ * 因此契约层的 `DraftGroup.entities` 语义在两个后端保持一致。
+ *
+ * 老 sidecar 不会输出这一行，老后端也会按 `type` 忽略它。
+ */
+export interface DraftSidecarGroup {
+  readonly type: 'group'
+  readonly name: string
+  readonly description?: string
+  readonly unselectable?: boolean
+  /** 成员实体句柄（十进制）。 */
+  readonly handles: readonly number[]
+  /** GROUP 对象自身的 unnamed 标志（DWG 二进制里与字典键无关）。 */
+  readonly unnamed?: boolean
+}
+
 /** warning 行（截断 / 未知图层等，不是错误）。 */
 export interface DraftSidecarWarning {
   readonly type: 'warning'
@@ -152,6 +172,7 @@ export interface DraftSidecarStats {
   readonly peakRssBytes?: number
   readonly entities: number
   readonly blockEntities: number
+  readonly blockEntitiesSkipped: number
   readonly emittedEntities: number
   readonly totalEntities: number
   readonly skipped: number
@@ -159,6 +180,18 @@ export interface DraftSidecarStats {
   readonly blocks: number
   readonly xrefs: number
   readonly layers: number
+  readonly groups: number
+}
+
+/** 块名清单的一条（`done.blockNames`，2D-B）。 */
+export interface DraftSidecarBlockName {
+  readonly name: string
+  /** 块定义里的图元数（文件事实，不受图层投影影响）。 */
+  readonly entityCount: number
+  /** 是否有 INSERT（顶层或嵌套）引用它。 */
+  readonly referenced: boolean
+  /** 本次是否真的输出了 `block` 行（top-level / none / 块名过滤时为 false）。 */
+  readonly emitted: boolean
 }
 
 /** done 行：本次实际输出条数 + 耗时 + 包围盒。 */
@@ -168,6 +201,12 @@ export interface DraftSidecarDone {
   readonly entities: number
   /** 本次输出的块内图元数（`--max-entities` 的预算同时约束它） */
   readonly blockEntities: number
+  /**
+   * 本次**没有**输出的块内图元数（2D-B：top-level / none / 块名过滤 / 截断）。
+   *
+   * `blockEntities + blockEntitiesSkipped` = 文件里所有块定义的图元数之和。
+   */
+  readonly blockEntitiesSkipped: number
   /** 本次实际输出的图元总数 = entities + blockEntities */
   readonly emittedEntities: number
   /** 文件里的图元总数 */
@@ -175,8 +214,12 @@ export interface DraftSidecarDone {
   readonly skipped: number
   readonly truncated: boolean
   readonly blocks: number
+  /** 块名清单（2D-B；老 sidecar 没有时为 `[]`）。 */
+  readonly blockNames: readonly DraftSidecarBlockName[]
   readonly xrefs: number
   readonly layers: number
+  /** 本次输出的命名编组数（2D-B；老 sidecar 没有时为 0）。 */
+  readonly groups: number
   /** `[minx, miny, maxx, maxy]`；无图元时缺省 */
   readonly bbox?: readonly [number, number, number, number]
   readonly elapsedMs: number
@@ -192,6 +235,8 @@ export interface DraftSidecarHandlers {
   block?(block: DraftSidecarBlock): void
   xref?(xref: DraftSidecarXref): void
   layout?(layout: DraftSidecarLayout): void
+  /** 命名编组行（2D-B；成员是实体句柄）。 */
+  group?(group: DraftSidecarGroup): void
   /** 截断 / 未知图层等警告（不是错误）。 */
   warning?(warning: DraftSidecarWarning): void
   /** `--stats` 的 stderr JSON（需要 `options.stats = true` 才会出现）。 */
@@ -212,8 +257,25 @@ export interface DraftNativeSidecarRunOptions {
   readonly maxEntities?: number
   /** 只输出这些图层（透传 `--layers`）。 */
   readonly layers?: readonly string[]
-  /** 不输出块定义（透传 `--no-blocks`）。 */
+  /** 不输出块定义（透传 `--no-blocks`；与 `blocksMode` 同时出现时以旧开关为准）。 */
   readonly noBlocks?: boolean
+  /**
+   * 块定义输出模式（透传 `--blocks-mode`）。
+   *
+   * - `all`（默认）：输出块定义与块内图元；
+   * - `top-level`：只输出顶层图元，块内图元不展开（大图首屏）；
+   * - `none`：不输出块定义。
+   */
+  readonly blocksMode?: 'all' | 'top-level' | 'none'
+  /** 只输出这些块定义（透传 `--block-names`；大小写不敏感）。 */
+  readonly blockNames?: readonly string[]
+  /**
+   * 是否输出命名编组（透传 `--groups` / `--no-groups`）。
+   *
+   * 缺省不传参数：新 sidecar 默认开、旧 sidecar 默认关。需要确定行为时
+   * 请显式给 `true` / `false`（`openFile` 的开图计划会显式给）。
+   */
+  readonly groups?: boolean
   /** 让 sidecar 把一行统计 JSON 写到 stderr（透传 `--stats`）。 */
   readonly stats?: boolean
   /** 强制输入格式；默认 `auto`（按文件头判断）。 */
@@ -261,6 +323,29 @@ export interface DraftNativeSidecarBackend {
     handlers: DraftSidecarHandlers,
     options?: DraftNativeSidecarRunOptions,
   ): Promise<DraftSidecarDone>
+  /**
+   * 只加载指定块定义（2D-B 按需加载）：透传 `--block-names`，不组装整张图。
+   *
+   * 用 `stream`（不组装文档）只收集 `block` 行，因此 218MB 图纸也能在首屏
+   * 之后单独拉 1–3 个块；`maxEntities` 会被忽略（块加载不该被首屏预算截断）。
+   *
+   * `missing` 是请求了但文件里没有（或名字拼错）的块名——如实返回，不静默丢。
+   */
+  loadBlocks(
+    path: string,
+    names: readonly string[],
+    options?: DraftNativeSidecarRunOptions,
+  ): Promise<DraftNativeSidecarBlocks>
+}
+
+/** {@link DraftNativeSidecarBackend.loadBlocks} 的返回。 */
+export interface DraftNativeSidecarBlocks {
+  /** 请求里真实存在的块定义（契约形状）。 */
+  readonly blocks: readonly DraftBlock[]
+  /** 请求了但没找到的块名（原样保留用户写法）。 */
+  readonly missing: readonly string[]
+  /** `stream` 的 done 行（含块名清单与耗时）。 */
+  readonly done: DraftSidecarDone
 }
 
 // ───────────────────────────── 校验工具 ─────────────────────────────
@@ -342,6 +427,54 @@ export function parseSidecarHeader(value: unknown): DraftSidecarHeader {
   }
 }
 
+/** 可选计数（老 sidecar 没有该字段时按 0；有但不是非负整数才是协议错误）。 */
+function optionalCount(value: unknown, where: string, fallback = 0): number {
+  if (value === undefined || value === null) return fallback
+  return requireCount(value, where)
+}
+
+/** 解析 group 行（2D-B）：成员必须全是整数句柄，否则按协议错误拒绝。 */
+export function parseSidecarGroup(value: unknown, lineNumber = 0): DraftSidecarGroup {
+  if (!isRecord(value)) throw protocolError(`第 ${lineNumber} 行的 group 应是对象`)
+  if (value.type !== 'group') throw protocolError('group 行的 type 必须是 "group"')
+  const name = requireString(value.name, `第 ${lineNumber} 行的 group.name`)
+  if (!Array.isArray(value.handles)) {
+    throw protocolError(`第 ${lineNumber} 行的 group 缺少 handles 数组`)
+  }
+  const handles: number[] = []
+  for (const handle of value.handles) {
+    if (typeof handle !== 'number' || !Number.isInteger(handle) || handle < 0) {
+      throw protocolError(`第 ${lineNumber} 行的 group.handles 含非法句柄 ${String(handle)}`)
+    }
+    handles.push(handle)
+  }
+  return {
+    type: 'group',
+    name,
+    ...(typeof value.description === 'string' && value.description !== ''
+      ? { description: value.description }
+      : {}),
+    ...(value.unselectable === true ? { unselectable: true } : {}),
+    handles,
+    ...(value.unnamed === true ? { unnamed: true } : {}),
+  }
+}
+
+/** 解析 `done.blockNames`（2D-B；老 sidecar 没有时返回 `[]`）。 */
+export function parseSidecarBlockNames(value: unknown): readonly DraftSidecarBlockName[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw protocolError('done.blockNames 应是数组')
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) throw protocolError(`done.blockNames[${index}] 应是对象`)
+    return {
+      name: requireString(entry.name, `done.blockNames[${index}].name`),
+      entityCount: requireCount(entry.entityCount, `done.blockNames[${index}].entityCount`),
+      referenced: entry.referenced === true,
+      emitted: entry.emitted === true,
+    }
+  })
+}
+
 /** 解析 done 行；`bbox` 缺省 / 非法时不输出（契约层按 null 处理）。 */
 export function parseSidecarDone(value: unknown): DraftSidecarDone {
   if (!isRecord(value)) throw protocolError('done 行应是对象')
@@ -360,13 +493,16 @@ export function parseSidecarDone(value: unknown): DraftSidecarDone {
     type: 'done',
     entities: requireCount(value.entities, 'done.entities'),
     blockEntities: requireCount(value.blockEntities, 'done.blockEntities'),
+    blockEntitiesSkipped: optionalCount(value.blockEntitiesSkipped, 'done.blockEntitiesSkipped'),
     emittedEntities: requireCount(value.emittedEntities, 'done.emittedEntities'),
     totalEntities: requireCount(value.totalEntities, 'done.totalEntities'),
     skipped: requireCount(value.skipped, 'done.skipped'),
     truncated: value.truncated === true,
     blocks: requireCount(value.blocks, 'done.blocks'),
+    blockNames: parseSidecarBlockNames(value.blockNames),
     xrefs: requireCount(value.xrefs, 'done.xrefs'),
     layers: requireCount(value.layers, 'done.layers'),
+    groups: optionalCount(value.groups, 'done.groups'),
     ...(bbox === undefined ? {} : { bbox }),
     elapsedMs: requireFinite(value.elapsedMs, 'done.elapsedMs'),
     parseMs: requireFinite(value.parseMs, 'done.parseMs'),
@@ -390,6 +526,7 @@ export function parseSidecarStats(value: unknown): DraftSidecarStats {
     ...(peakRss === undefined ? {} : { peakRssBytes: peakRss }),
     entities: requireCount(value.entities, 'stats.entities'),
     blockEntities: requireCount(value.blockEntities, 'stats.blockEntities'),
+    blockEntitiesSkipped: optionalCount(value.blockEntitiesSkipped, 'stats.blockEntitiesSkipped'),
     emittedEntities: requireCount(value.emittedEntities, 'stats.emittedEntities'),
     totalEntities: requireCount(value.totalEntities, 'stats.totalEntities'),
     skipped: requireCount(value.skipped, 'stats.skipped'),
@@ -397,6 +534,7 @@ export function parseSidecarStats(value: unknown): DraftSidecarStats {
     blocks: requireCount(value.blocks, 'stats.blocks'),
     xrefs: requireCount(value.xrefs, 'stats.xrefs'),
     layers: requireCount(value.layers, 'stats.layers'),
+    groups: optionalCount(value.groups, 'stats.groups'),
   }
 }
 
@@ -410,11 +548,16 @@ interface RunState {
   blocks: unknown[]
   layouts: unknown[]
   xrefs: unknown[]
+  /** 编组（原始行，组装时再用 entity handle 映射成下标）。 */
+  groups: DraftSidecarGroup[]
+  /** 实体句柄 → `entities` 数组下标（只有 collect 时维护；编组映射用）。 */
+  handleIndex: Map<number, number>
   entityCount: number
   blockCount: number
   blockEntityCount: number
   layoutCount: number
   xrefCount: number
+  groupCount: number
 }
 
 /** stderr 尾部（错误信息里带上它，用户才知道 sidecar 为什么失败）。 */
@@ -461,7 +604,27 @@ function buildArgs(inputPath: string, options: DraftNativeSidecarRunOptions): st
     if (names.length === 0) throw new Error('layers 需要至少一个非空图层名')
     args.push('--layers', names.join(','))
   }
+  // 2D-B：块模式 / 块名过滤 / 编组。
+  if (options.blocksMode !== undefined) {
+    if (!['all', 'top-level', 'none'].includes(options.blocksMode)) {
+      throw new Error(
+        `blocksMode 只支持 all / top-level / none，收到 ${String(options.blocksMode)}`,
+      )
+    }
+    args.push('--blocks-mode', options.blocksMode)
+  }
+  // 旧开关：与 blocksMode 同时出现时以 --no-blocks 为准（它更激进，且老
+  // 调用方只会传这个）。
   if (options.noBlocks === true) args.push('--no-blocks')
+  if (options.blockNames !== undefined) {
+    const names = options.blockNames
+      .map((name) => (typeof name === 'string' ? name.trim() : ''))
+      .filter((name) => name !== '')
+    if (names.length === 0) throw new Error('blockNames 需要至少一个非空块名')
+    args.push('--block-names', names.join(','))
+  }
+  if (options.groups === true) args.push('--groups')
+  else if (options.groups === false) args.push('--no-groups')
   if (options.stats === true) args.push('--stats')
   if (options.format !== undefined && options.format !== 'auto') {
     args.push('--format', options.format)
@@ -492,11 +655,14 @@ async function runSidecar(
       blocks: [],
       layouts: [],
       xrefs: [],
+      groups: [],
+      handleIndex: new Map(),
       entityCount: 0,
       blockCount: 0,
       blockEntityCount: 0,
       layoutCount: 0,
       xrefCount: 0,
+      groupCount: 0,
     }
 
     const child: ChildProcess = spawn(binPath, args, {
@@ -567,8 +733,15 @@ async function runSidecar(
           if (typeof value.kind !== 'string' || typeof value.layer !== 'string') {
             throw protocolError(`第 ${lineNumber} 行的 entity 缺少 kind/layer`)
           }
+          const index = state.entityCount
           state.entityCount += 1
-          if (collect) state.entities.push(value)
+          if (collect) {
+            state.entities.push(value)
+            // 编组成员用句柄表示：组装时映射回实体下标（不猜、不按顺序）。
+            if (typeof value.handle === 'number' && Number.isInteger(value.handle)) {
+              state.handleIndex.set(value.handle, index)
+            }
+          }
           handlers?.entity?.(value as unknown as DraftSidecarEntity)
           break
         }
@@ -598,6 +771,13 @@ async function runSidecar(
           state.layoutCount += 1
           if (collect) state.layouts.push(value)
           handlers?.layout?.(value as unknown as DraftSidecarLayout)
+          break
+        }
+        case 'group': {
+          const group = parseSidecarGroup(value, lineNumber)
+          state.groupCount += 1
+          if (collect) state.groups.push(group)
+          handlers?.group?.(group)
           break
         }
         case 'warning': {
@@ -714,6 +894,11 @@ async function runSidecar(
               `done.emittedEntities=${state.done.emittedEntities} 与 entity + blockEntities 之和不一致`,
             )
           }
+          if (state.done.groups !== state.groupCount) {
+            throw protocolError(
+              `done.groups=${state.done.groups} 与实际收到的 group 行数 ${state.groupCount} 不一致`,
+            )
+          }
           finish()
         } catch (error) {
           fail(error instanceof Error ? error : new Error(String(error)))
@@ -741,6 +926,21 @@ async function runSidecar(
         ...(layer.aci === undefined ? {} : { aci: layer.aci }),
       })
     }
+    // 编组：sidecar 给成员句柄，契约要顶层下标。映射不到的成员直接丢掉
+    // （截断 / 图层投影后确实不在本次输出里），组本身保留——坏成员不拖垮组。
+    const groups = state.groups.map((group) => {
+      const entities: number[] = []
+      for (const handle of group.handles) {
+        const index = state.handleIndex.get(handle)
+        if (index !== undefined && !entities.includes(index)) entities.push(index)
+      }
+      return {
+        name: group.name,
+        ...(group.description === undefined ? {} : { description: group.description }),
+        ...(group.unselectable === true ? { unselectable: true } : {}),
+        entities,
+      }
+    })
     const raw = {
       format: header.format,
       layers: header.layers.map((layer) => layer.name),
@@ -752,7 +952,7 @@ async function runSidecar(
       blocks: state.blocks,
       layouts: state.layouts,
       xrefs: state.xrefs,
-      groups: [],
+      groups,
     }
     return { document: createDocumentFromRaw(raw), done }
   } finally {
@@ -807,6 +1007,44 @@ export function createDraftNativeSidecarBackend(options: {
       return runSidecar(binPath, source, runOptions, handlers, false).then(
         (result) => result.done,
       )
+    },
+    async loadBlocks(path, names, runOptions = {}) {
+      const requested = names
+        .map((name) => (typeof name === 'string' ? name.trim() : ''))
+        .filter((name) => name !== '')
+      if (requested.length === 0) {
+        throw new Error('loadBlocks 需要至少一个块名')
+      }
+      // 块加载不该被首屏预算截断：忽略 maxEntities（否则目标块可能整块被丢）。
+      const { maxEntities, ...rest } = runOptions
+      void maxEntities
+      const collected: DraftSidecarBlock[] = []
+      let header: DraftSidecarHeader | undefined
+      const { done } = await runSidecar(
+        binPath,
+        path,
+        { ...rest, blocksMode: 'all', blockNames: requested },
+        {
+          header: (value) => {
+            header = value
+          },
+          block: (block) => {
+            collected.push(block)
+          },
+        },
+        false,
+      )
+      const document = createDocumentFromRaw({
+        format: header?.format ?? 'dxf',
+        layers: [],
+        entities: [],
+        bbox: null,
+        skipped: 0,
+        blocks: collected,
+      })
+      const loadedNames = new Set(document.blocks.map((block) => block.name.toLowerCase()))
+      const missing = requested.filter((name) => !loadedNames.has(name.toLowerCase()))
+      return { blocks: document.blocks, missing, done }
     },
   }
 }

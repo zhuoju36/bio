@@ -58,9 +58,10 @@ export function describeDraftFile(file) {
 }
 
 /**
- * 打开对话框里的加载策略提示（按候选文件大小给"会不会截断"）。
+ * 打开对话框里的加载策略提示（按候选文件大小给"会不会截断 / 展开块"）。
  *
- * 没选文件/是 DXF 时返回通用说明；DWG 大文件额外说明首屏策略。
+ * 没选文件/是 DXF 时返回通用说明；DWG 大文件额外说明 2D-B 的默认策略
+ * （只加载顶层 + 块按需加载）以及怎么关闭它。
  */
 export function openDialogHint(file) {
   const format = file?.format ?? draftFileFormat(file?.name)
@@ -70,12 +71,17 @@ export function openDialogHint(file) {
       'DXF 可编辑并保存回图纸目录。'
     )
   }
-  const base =
-    'DWG 为只读（不写回）。默认最多加载 20 万个实体（含块内），' +
-    '打开后如被截断，可指定图层重开，或在后台补全全量索引。'
   if (typeof file.bytes === 'number' && file.bytes > DRAFT_LARGE_FILE_BYTES) {
-    return `${base}该文件 ${formatBytes(file.bytes)}，首屏可能需要 20–30 秒。`
+    return (
+      `该文件 ${formatBytes(file.bytes)}（大图纸）：默认只加载顶层图元与块名清单，` +
+      '块内图元不展开（块可在「块管理器 → 未加载的块」按需加载）；' +
+      '可在下方「块加载」选「全部块」或传 blocksMode:"all" 整份打开。' +
+      '解析仍需约 20 秒（acadrust 先读整份文件），但首屏不再组装 350 万块内图元。'
+    )
   }
+  const base =
+    'DWG 为只读（不写回）。小图纸默认加载全部块定义与块内图元；' +
+    '如被截断，可指定图层重开，或在后台补全全量索引。'
   return base
 }
 
