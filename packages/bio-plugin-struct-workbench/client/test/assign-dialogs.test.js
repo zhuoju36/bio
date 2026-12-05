@@ -216,7 +216,7 @@ test('端部释放对话框：2 根框架批量设 i 端 rz / j 端 ry → 一�
 
   const dialog = openMemberReleasesAssignDialog(api, { view, members, onChanged: () => {} })
   assert.equal(host.last().options.id, ASSIGN_DIALOG_IDS.releases)
-  assert.match(host.last().state.description, /2 个框架/)
+  assert.match(host.last().handle.footer.textContent, /2 个框架/)
 
   const root = host.last().handle.root
   byClass(root, 'assign-release-i-rz').checked = true
@@ -423,7 +423,7 @@ test('节点弹簧对话框：读当前 6 个刚度；固定为 0 时不显示�
   assert.equal(byClass(root, 'assign-joint-spring-uz').value, '1000000')
   assert.equal(byClass(root, 'assign-joint-spring-rz').value, '0')
   assert.equal(byClass(root, 'assign-joint-spring-fixed'), undefined)
-  assert.match(host.last().state.description, /节点/)
+  assert.match(host.last().handle.footer.textContent, /节点/)
 })
 
 test('节点弹簧对话框：自由节点填 kx=1000 → 创建 custom + fixed 0 的弹簧支座', async () => {
@@ -659,7 +659,7 @@ test('节点坐标对话框：改 X +0.5 m → 一条 PATCH joints/:id（按身�
     onChanged: () => {},
   })
   const root = host.last().handle.root
-  assert.match(host.last().state.description, /当前 X 0 m · Y 0 m · Z 0 m/)
+  assert.match(host.last().handle.footer.textContent, /当前 X 0 m · Y 0 m · Z 0 m/)
   assert.equal(byClass(root, 'assign-node-coordinate-x').value, '0')
   byClass(root, 'assign-node-coordinate-x').value = '0.5'
   await confirmDialog(host)
@@ -766,7 +766,7 @@ test('变截面对话框：i/j 不同截面 + stepped + 8 段 → 一条批量�
   const view = viewOf(document, { fetchBox: { fetch } })
   const dialog = openFrameTaperAssignDialog(api, { view, document, members })
   const root = host.last().handle.root
-  assert.match(host.last().state.description, /2 个框架/)
+  assert.match(host.last().handle.footer.textContent, /2 个框架/)
   assert.equal(byClass(root, 'assign-taper-i').value, '10')
   assert.equal(byClass(root, 'assign-taper-j').value, '10')
   assert.equal(byClass(root, 'assign-taper-kind').value, 'linear')

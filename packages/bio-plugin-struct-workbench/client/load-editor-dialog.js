@@ -1927,6 +1927,19 @@ export const DIALOG_FORM_STYLES = `
 }
 .combination-dialog-root .bio-ui-form-row { min-height: 26px; padding: 0; gap: var(--bio-space-2); }
 
+/* 指定类对话框的行动栏：选择摘要靠左，按钮靠右（摘要可省略尾字，不挤按钮）。 */
+.assign-dialog-lead {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 var(--bio-space-2) 0 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-sm);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 定义对话框（材料 / 截面） */
 .defs-root {
   display: flex;

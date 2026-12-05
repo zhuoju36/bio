@@ -690,7 +690,10 @@ async function openAssignDialog(api, spec) {
   const kit = createDialogKit(api, doc)
   const root = kit.element('div', 'assign-dialog-root')
   handle.body.append(root)
-  handle.setDescription?.(spec.description)
+  // 选择摘要不放标题栏：标题下多一行说明会把标题栏撑高，且"已选 N 个…"是
+  // 本次动作的上下文，和底部的取消/确定同属"执行前确认"，放行动栏最左侧
+  // 更符合阅读顺序（左读上下文 → 右读动作）。
+  const leadLine = kit.element('p', 'assign-dialog-lead', spec.description)
 
   const errorLine = kit.element('p', 'assign-dialog-error')
   errorLine.hidden = true
@@ -745,7 +748,7 @@ async function openAssignDialog(api, spec) {
     },
   })
   confirm.element.dataset.action = 'assign-confirm'
-  handle.footer.append(cancel.element, confirm.element, statusLine)
+  handle.footer.append(leadLine, cancel.element, confirm.element, statusLine)
 
   async function submit() {
     if (submitting || settled) return
