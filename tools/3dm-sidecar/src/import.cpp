@@ -96,6 +96,7 @@ class SkippedCounts {
 /** sidecar 命令行选项。 */
 struct SidecarOptions {
   bool breps = false;
+  bool breps_topology = false;  // --breps-topology：在 Brep 行内追加完整 topology
   long long breps_limit = -1;  // < 0 表示不限制
 };
 
@@ -105,6 +106,8 @@ struct BrepCounters {
   long long limited = 0;
   long long failed = 0;
   long long faces = 0;
+  /** 成功追加 `topology` 的 Brep 数（--breps-topology 关闭时恒为 0）。 */
+  long long topology = 0;
 };
 
 
@@ -747,7 +750,8 @@ void EmitHeader(const UnitInfo& units, long long object_count,
 void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& skipped,
               long long object_count, long long imported, long long failed,
               long long layer_count, const UnitInfo& units, long long elapsed_ms,
-              long long max_rss_bytes, const BrepCounters& breps) {
+              long long max_rss_bytes, const BrepCounters& breps,
+              bool topology_enabled) {
   std::string line = "{";
   AppendStringField(line, "type", "done");
   AppendKey(line, "warnings");
@@ -781,6 +785,9 @@ void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& ski
   // 是否命中 --breps-limit 预算，用 brepsFailed 区分“读不出来”与“超预算”。
   AppendIntegerField(line, "brepsEmitted", breps.emitted);
   AppendIntegerField(line, "brepsFaces", breps.faces);
+  // 只有显式开启 --breps-topology 时才加这个字段：旧的 `--breps` 输出字节
+  // 保持不变，老验收脚本不用改。
+  if (topology_enabled) AppendIntegerField(line, "brepsTopology", breps.topology);
   AppendIntegerField(line, "brepsLimited", breps.limited);
   AppendIntegerField(line, "brepsFailed", breps.failed);
   line += '}';
@@ -845,6 +852,10 @@ void AppendObjectFields(std::string& line, const char* kind, long long index,
  * 2D/3D 曲线统一转 NURBS 输出；GetNurbForm 返回 2（locus 精确但参数化不同）
  * 时用 GetNurbFormParameterFromCurveParameter 把 proxy 域映射到 NURBS 参数域。
  * rc=0（无法转 NURBS）→ 该面记 warning，不输出近似几何。
+ *
+ * `--breps-topology`（M1-A）在同一行追加 `topology` 全局索引表；只在所有面都
+ * 精确输出时尝试，失败则保留旧 faces 并写 warning，不半输出。见
+ * `WriteBrepTopologyJson` 与 README。
  */
 
 /** 圆整到 12 位有效数字，避免 JSON 里出现 1.0000000000000002 这类噪声。 */
@@ -1290,6 +1301,114 @@ bool WriteSurfaceJson(std::string& out, const ON_Surface* surface, std::string& 
   return false;
 }
 
+/* ─────────────────────── 拓扑表辅助（--breps-topology） ─────────────────────── */
+
+/**
+ * 把源曲线参数域映射到 NURBS 参数域。
+ *
+ * `rc == 2`（locus 精确、参数化不同）时用
+ * `GetNurbFormParameterFromCurveParameter` 映射端点；`source_reversed` 表示
+ * 源参数方向与 NURBS 参数方向相反。`mapped` 始终递增（NURBS 参数域里的区间）。
+ */
+bool MapCurveDomainToNurbs(const ON_Curve& curve, const ON_Interval& source,
+                           ON_Interval& mapped, bool& source_reversed,
+                           std::string& why) {
+  source_reversed = false;
+  if (ON_NurbsCurve::Cast(&curve) != nullptr) {
+    mapped = source;
+    return true;
+  }
+  ON_NurbsCurve nurbs;
+  const int rc = curve.GetNurbForm(nurbs);
+  if (rc < 1) {
+    why = "曲线无法转成 NURBS（GetNurbForm 返回 0）";
+    return false;
+  }
+  if (rc == 1) {
+    mapped = source;
+    return true;
+  }
+  double n0 = 0.0;
+  double n1 = 0.0;
+  if (!curve.GetNurbFormParameterFromCurveParameter(source[0], &n0) ||
+      !curve.GetNurbFormParameterFromCurveParameter(source[1], &n1)) {
+    why = "曲线参数化映射失败（GetNurbForm 返回 2）";
+    return false;
+  }
+  if (n0 > n1) {
+    std::swap(n0, n1);
+    source_reversed = true;
+  }
+  mapped.Set(n0, n1);
+  return true;
+}
+
+/**
+ * 原始 3D 边曲线 → topology.curves 表里的曲线 JSON。
+ *
+ * 与嵌套 `faces[].loops[].trims[].edge3d` 不同：这里输出**曲线的原始参数化**
+ * （`reversed=false`、完整 NURBS 参数域），方向由 `topology.edges[].domain`
+ * 的递增/递减表达。这样 m_C3 里同一条曲线可被多条 edge 以不同子区间共享。
+ */
+bool WriteRawCurveJson(std::string& out, const ON_Curve* curve, std::string& why) {
+  if (curve == nullptr) {
+    why = "曲线为空";
+    return false;
+  }
+  if (const ON_NurbsCurve* nurbs = ON_NurbsCurve::Cast(curve)) {
+    return WriteNurbsCurveJson(out, *nurbs, false, nurbs->Domain(), false, why);
+  }
+  ON_NurbsCurve nurbs;
+  const int rc = curve->GetNurbForm(nurbs);
+  if (rc < 1) {
+    why = "曲线无法转成 NURBS（GetNurbForm 返回 0）";
+    return false;
+  }
+  // rc==1/2：NURBS 参数域就是 topology 侧的参数域；rc==2 的源域映射只用于
+  // edge.domain（见 EdgeNurbsDomain），曲线本身按 NURBS 完整域输出。
+  return WriteNurbsCurveJson(out, nurbs, false, nurbs.Domain(), false, why);
+}
+
+/**
+ * 一条 edge 的参数域（NURBS 参数空间，按 edge 自身方向排列）。
+ *
+ * `edge_reversed=true` 表示 edge 方向与 NURBS 参数方向相反，此时域写成
+ * `[t1, t0]`（递减）；消费方据此恢复 m_bRev3d 组合方向。
+ */
+bool EdgeNurbsDomain(const ON_BrepEdge& edge, ON_Interval& domain, bool& edge_reversed,
+                     std::string& why) {
+  const ON_Curve* curve = edge.EdgeCurveOf();
+  if (curve == nullptr) {
+    why = "edge 没有 3D 曲线";
+    return false;
+  }
+  ON_Interval mapped;
+  bool source_reversed = false;
+  if (!MapCurveDomainToNurbs(*curve, edge.ProxyCurveDomain(), mapped, source_reversed,
+                             why)) {
+    return false;
+  }
+  edge_reversed = edge.ProxyCurveIsReversed() != source_reversed;
+  domain = edge_reversed ? ON_Interval(mapped[1], mapped[0]) : mapped;
+  return true;
+}
+
+/** trim 容差：取 m_tolerance[0..1] 与 edge 容差的最大值；全无效时返回 0。 */
+double TrimTolerance(const ON_Brep& brep, const ON_BrepTrim& trim) {
+  double tolerance = 0.0;
+  if (ValidTolerance(trim.m_tolerance[0])) tolerance = trim.m_tolerance[0];
+  if (ValidTolerance(trim.m_tolerance[1]) && trim.m_tolerance[1] > tolerance) {
+    tolerance = trim.m_tolerance[1];
+  }
+  if (trim.m_ei >= 0 && trim.m_ei < brep.m_E.Count()) {
+    const double edge_tolerance = brep.m_E[trim.m_ei].m_tolerance;
+    if (ValidTolerance(edge_tolerance) && edge_tolerance > tolerance) {
+      tolerance = edge_tolerance;
+    }
+  }
+  return tolerance;
+}
+
 /** 2D trim 的 (u,v) 点。 */
 ON_2dPoint TrimPoint(const ON_BrepTrim& trim, double t) {
   const ON_3dPoint point = trim.PointAt(t);
@@ -1387,9 +1506,12 @@ bool WriteBrepTrimJson(std::string& out, const ON_Brep& brep, const ON_BrepTrim&
  *
  * 任一 trim/loop 不能精确表达就整张面跳过（写 warning）：不把缺 trim 的面
  * 当"成功"，否则重建出来的面会少一块边界而看起来"能渲染"。
+ *
+ * `surface_json` 由调用方按 `m_S` 索引缓存后传入（topology.surfaces 复用同一份
+ * 序列化结果，避免同一张曲面写两遍）。
  */
 bool WriteBrepFaceJson(std::string& out, const ON_Brep& brep, int face_index,
-                       std::string& why) {
+                       const std::string& surface_json, std::string& why) {
   if (face_index < 0 || face_index >= brep.m_F.Count()) {
     why = "面号越界";
     return false;
@@ -1399,10 +1521,8 @@ bool WriteBrepFaceJson(std::string& out, const ON_Brep& brep, int face_index,
     why = "面没有曲面";
     return false;
   }
-  std::string surface_json;
-  std::string surface_why;
-  if (!WriteSurfaceJson(surface_json, brep.m_S[face.m_si], surface_why)) {
-    why = "曲面：" + surface_why;
+  if (surface_json.empty()) {
+    why = "曲面序列化结果为空";
     return false;
   }
   out += '{';
@@ -1468,29 +1588,473 @@ bool WriteBrepFaceJson(std::string& out, const ON_Brep& brep, int face_index,
   return true;
 }
 
-/** 一个 ON_Brep → 一行 `kind:'brep'` 的几何字段（faces/warnings）。 */
-bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep, std::string& why,
-                           long long& face_count) {
-  line += ',';
-  AppendKey(line, "faces");
-  line += '[';
+/* ───────────────────── 完整拓扑输出（--breps-topology） ───────────────────── */
+
+/** 并查集：找根（带路径压缩）。 */
+int FindRoot(std::vector<int>& parent, int index) {
+  while (parent[index] != index) {
+    parent[index] = parent[parent[index]];
+    index = parent[index];
+  }
+  return index;
+}
+
+/** 并查集：合并两个集合。 */
+void UniteSets(std::vector<int>& parent, int a, int b) {
+  a = FindRoot(parent, a);
+  b = FindRoot(parent, b);
+  if (a != b) parent[b] = a;
+}
+
+/**
+ * 一个 ON_Brep → `topology` 对象（完整索引表）。
+ *
+ * 只有从 faces 可达的组件进入输出：faces/loops/trims/edges/vertices/curves 按
+ * “首次出现”重排，不可达的孤立几何不进表（不丢语义）。任一必要信息无法精确
+ * 表达时返回 false——调用方只在 faces 完整时尝试，失败则整条 Brep 仍按旧
+ * faces 输出并追加 warning，绝不半输出。
+ *
+ * 方向约定（消费方 `geom-core` 依赖）：
+ *  - `curves[]` 是 `m_C3` 的**原始参数化**（`reversed=false`，完整 NURBS 域）；
+ *  - `edges[].domain` 在曲线参数空间里按 edge 自身方向排列：`[t0,t1]` 递增表示
+ *    edge 与曲线同向，递减表示反向；`vertexStart/End` 是 edge 方向上的起止点；
+ *  - `trims[].reversed` 是 ON_Brep 的 `m_bRev3d`（trim 相对 edge 方向）。
+ */
+bool WriteBrepTopologyJson(std::string& out, const ON_Brep& brep,
+                           const std::vector<std::string>& surface_json,
+                           const std::vector<int>& surface_position,
+                           const std::vector<int>& surface_order,
+                           std::vector<std::string>& warnings, std::string& why) {
+  const int face_count = brep.m_F.Count();
+  if (face_count <= 0) {
+    why = "没有面";
+    return false;
+  }
+
+  // 表重映射：只收录从 faces 可达的组件。
+  std::vector<int> trim_map(brep.m_T.Count(), -1);
+  std::vector<int> loop_map(brep.m_L.Count(), -1);
+  std::vector<int> edge_map(brep.m_E.Count(), -1);
+  std::vector<int> vertex_map(brep.m_V.Count(), -1);
+  std::vector<int> curve_map(brep.m_C3.Count(), -1);
+  std::vector<int> trim_order;
+  std::vector<int> loop_order;
+  std::vector<int> edge_order;
+  std::vector<int> vertex_order;
+  std::vector<int> curve_order;
+
+  // face 连通性：共享 edge 的 face 属于同一 shell。
+  std::vector<int> parent(face_count);
+  for (int i = 0; i < face_count; ++i) parent[i] = i;
+  std::vector<int> edge_first_face(brep.m_E.Count(), -1);
+
+  for (int face_index = 0; face_index < face_count; ++face_index) {
+    const ON_BrepFace& face = brep.m_F[face_index];
+    for (int local_loop = 0; local_loop < face.m_li.Count(); ++local_loop) {
+      const int loop_index = face.m_li[local_loop];
+      if (loop_index < 0 || loop_index >= brep.m_L.Count()) {
+        why = "face[" + std::to_string(face_index) + "] 引用了非法 loop";
+        return false;
+      }
+      if (loop_map[loop_index] < 0) {
+        loop_map[loop_index] = static_cast<int>(loop_order.size());
+        loop_order.push_back(loop_index);
+      }
+      const ON_BrepLoop& loop = brep.m_L[loop_index];
+      if (loop.m_type != ON_BrepLoop::outer && loop.m_type != ON_BrepLoop::inner) {
+        why = "loop 类型不是 outer/inner（slit/crvonsrf 等暂不支持）";
+        return false;
+      }
+      for (int local_trim = 0; local_trim < loop.TrimCount(); ++local_trim) {
+        const int trim_index = loop.m_ti[local_trim];
+        if (trim_index < 0 || trim_index >= brep.m_T.Count()) {
+          why = "loop 引用了非法 trim";
+          return false;
+        }
+        if (trim_map[trim_index] < 0) {
+          trim_map[trim_index] = static_cast<int>(trim_order.size());
+          trim_order.push_back(trim_index);
+        }
+        const ON_BrepTrim& trim = brep.m_T[trim_index];
+        if (trim.m_c2i < 0 && trim.m_ei < 0) {
+          why = "trim 既没有 2D 曲线也没有 3D edge（ptonsrf 等），无法表达";
+          return false;
+        }
+        if (trim.m_ei < 0) continue;
+        if (trim.m_ei >= brep.m_E.Count()) {
+          why = "trim 引用了非法 edge";
+          return false;
+        }
+        const ON_BrepEdge& edge = brep.m_E[trim.m_ei];
+        if (edge.m_c3i < 0 || edge.m_c3i >= brep.m_C3.Count()) {
+          why = "edge 没有 3D 曲线（退化 edge），topology 无法精确表达";
+          return false;
+        }
+        if (edge_map[trim.m_ei] < 0) {
+          edge_map[trim.m_ei] = static_cast<int>(edge_order.size());
+          edge_order.push_back(trim.m_ei);
+        }
+        if (curve_map[edge.m_c3i] < 0) {
+          curve_map[edge.m_c3i] = static_cast<int>(curve_order.size());
+          curve_order.push_back(edge.m_c3i);
+        }
+        for (int end = 0; end < 2; ++end) {
+          const int vertex_index = edge.m_vi[end];
+          if (vertex_index < 0) continue;
+          if (vertex_index >= brep.m_V.Count()) {
+            why = "edge 引用了非法 vertex";
+            return false;
+          }
+          if (vertex_map[vertex_index] < 0) {
+            vertex_map[vertex_index] = static_cast<int>(vertex_order.size());
+            vertex_order.push_back(vertex_index);
+          }
+        }
+        if (edge_first_face[trim.m_ei] < 0) {
+          edge_first_face[trim.m_ei] = face_index;
+        } else {
+          UniteSets(parent, edge_first_face[trim.m_ei], face_index);
+        }
+      }
+    }
+  }
+
+  // shell 连通分量；按 face 顺序输出，保持确定性。
+  std::vector<int> shell_index(face_count, -1);
+  std::vector<std::vector<int>> shell_faces;
+  for (int face_index = 0; face_index < face_count; ++face_index) {
+    const int root = FindRoot(parent, face_index);
+    if (shell_index[root] < 0) {
+      shell_index[root] = static_cast<int>(shell_faces.size());
+      shell_faces.emplace_back();
+    }
+    shell_faces[shell_index[root]].push_back(face_index);
+  }
+
+  // shell.closed：该 shell 引用的每条 edge 至少被 2 条 trim 使用（没有裸边）。
+  std::vector<char> shell_open(shell_faces.size(), 0);
+  for (int face_index = 0; face_index < face_count; ++face_index) {
+    const int shell = shell_index[FindRoot(parent, face_index)];
+    const ON_BrepFace& face = brep.m_F[face_index];
+    for (int local_loop = 0; local_loop < face.m_li.Count(); ++local_loop) {
+      const ON_BrepLoop& loop = brep.m_L[face.m_li[local_loop]];
+      for (int local_trim = 0; local_trim < loop.TrimCount(); ++local_trim) {
+        const ON_BrepTrim& trim = brep.m_T[loop.m_ti[local_trim]];
+        if (trim.m_ei < 0) continue;
+        if (brep.m_E[trim.m_ei].TrimCount() < 2) shell_open[shell] = 1;
+      }
+    }
+  }
+  bool all_closed = !shell_faces.empty();
+  for (const char open : shell_open) {
+    if (open) all_closed = false;
+  }
+
+  // 周期标志：所有 face 曲面都非周期时，u/v 可确定为 false；存在周期曲面时
+  // ON_Brep 没有全局周期标志，不猜（省略字段并 warning）。
+  bool any_periodic_u = false;
+  bool any_periodic_v = false;
+  for (int face_index = 0; face_index < face_count; ++face_index) {
+    const ON_BrepFace& face = brep.m_F[face_index];
+    if (face.m_si < 0 || face.m_si >= brep.m_S.Count()) continue;
+    if (brep.m_S[face.m_si]->IsPeriodic(0)) any_periodic_u = true;
+    if (brep.m_S[face.m_si]->IsPeriodic(1)) any_periodic_v = true;
+  }
+
+  const bool solid = brep.IsSolid();
+  bool closed = all_closed;
+  if (solid && !closed) {
+    warnings.push_back(
+        "topology：ON_Brep::IsSolid() 为 true 但按 shell 推导的 closed 为 false，"
+        "flags.closed 以 IsSolid() 为准");
+    closed = true;
+  }
+  if (any_periodic_u || any_periodic_v) {
+    warnings.push_back(
+        "topology：存在周期（periodic）曲面，ON_Brep 没有全局周期标志，"
+        "对应方向的 flags.periodicU/V 未输出");
+  }
+
+  // 序列化索引表。字段顺序与 docs/schema.md 一致。
+  std::size_t missing_tolerance = 0;
+  out += '{';
+
+  AppendKey(out, "surfaces");
+  out += '[';
+  for (std::size_t i = 0; i < surface_order.size(); ++i) {
+    if (i != 0) out += ',';
+    const int surface_index = surface_order[i];
+    if (surface_index < 0 || surface_index >= static_cast<int>(surface_json.size()) ||
+        surface_json[surface_index].empty()) {
+      why = "topology.surfaces 引用了未序列化的曲面";
+      return false;
+    }
+    out += surface_json[surface_index];
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "curves");
+  out += '[';
+  for (std::size_t i = 0; i < curve_order.size(); ++i) {
+    if (i != 0) out += ',';
+    std::string curve_why;
+    if (!WriteRawCurveJson(out, brep.m_C3[curve_order[i]], curve_why)) {
+      why = "topology.curves[" + std::to_string(i) + "]：" + curve_why;
+      return false;
+    }
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "vertices");
+  out += '[';
+  for (std::size_t i = 0; i < vertex_order.size(); ++i) {
+    if (i != 0) out += ',';
+    const ON_BrepVertex& vertex = brep.m_V[vertex_order[i]];
+    out += '{';
+    AppendKey(out, "point");
+    AppendPoint(out, vertex.point);
+    if (ValidTolerance(vertex.m_tolerance)) {
+      AppendNumberField(out, "tolerance", vertex.m_tolerance);
+    } else {
+      ++missing_tolerance;
+    }
+    out += '}';
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "edges");
+  out += '[';
+  for (std::size_t i = 0; i < edge_order.size(); ++i) {
+    if (i != 0) out += ',';
+    const ON_BrepEdge& edge = brep.m_E[edge_order[i]];
+    ON_Interval domain;
+    bool edge_reversed = false;
+    if (!EdgeNurbsDomain(edge, domain, edge_reversed, why)) {
+      why = "topology.edges[" + std::to_string(i) + "]：" + why;
+      return false;
+    }
+    out += '{';
+    AppendIntegerField(out, "curve", curve_map[edge.m_c3i]);
+    for (int end = 0; end < 2; ++end) {
+      const int vertex_index = edge.m_vi[end];
+      if (vertex_index < 0) continue;
+      AppendIntegerField(out, end == 0 ? "vertexStart" : "vertexEnd",
+                         vertex_map[vertex_index]);
+    }
+    if (ValidTolerance(edge.m_tolerance)) {
+      AppendNumberField(out, "tolerance", edge.m_tolerance);
+    } else {
+      ++missing_tolerance;
+    }
+    out += ',';
+    AppendKey(out, "domain");
+    out += '[';
+    AppendNumber(out, domain[0]);
+    out += ',';
+    AppendNumber(out, domain[1]);
+    out += ']';
+    out += '}';
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "trims");
+  out += '[';
+  for (std::size_t i = 0; i < trim_order.size(); ++i) {
+    if (i != 0) out += ',';
+    const ON_BrepTrim& trim = brep.m_T[trim_order[i]];
+    out += '{';
+    if (trim.m_c2i >= 0 && trim.m_c2i < brep.m_C2.Count()) {
+      AppendKey(out, "curve2d");
+      std::string curve_json;
+      std::string curve_why;
+      if (!WriteCurveJson(curve_json, trim.TrimCurveOf(), true, trim.ProxyCurveDomain(),
+                          trim.ProxyCurveIsReversed(), curve_why)) {
+        why = "topology.trims[" + std::to_string(i) + "].curve2d：" + curve_why;
+        return false;
+      }
+      out += curve_json;
+    } else {
+      AppendNullField(out, "curve2d");
+    }
+    if (trim.m_ei >= 0) {
+      AppendIntegerField(out, "curve3d", curve_map[brep.m_E[trim.m_ei].m_c3i]);
+      AppendIntegerField(out, "edge", edge_map[trim.m_ei]);
+    } else {
+      AppendNullField(out, "curve3d");
+    }
+    AppendBoolField(out, "reversed", trim.m_bRev3d);
+    const double tolerance = TrimTolerance(brep, trim);
+    if (tolerance > 0.0) {
+      AppendNumberField(out, "tolerance", tolerance);
+    } else {
+      ++missing_tolerance;
+    }
+    out += '}';
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "loops");
+  out += '[';
+  for (std::size_t i = 0; i < loop_order.size(); ++i) {
+    if (i != 0) out += ',';
+    const ON_BrepLoop& loop = brep.m_L[loop_order[i]];
+    out += '{';
+    AppendStringField(out, "kind", loop.m_type == ON_BrepLoop::outer ? "outer" : "inner");
+    out += ',';
+    AppendKey(out, "trims");
+    out += '[';
+    for (int j = 0; j < loop.TrimCount(); ++j) {
+      if (j != 0) out += ',';
+      AppendInteger(out, trim_map[loop.m_ti[j]]);
+    }
+    out += ']';
+    out += '}';
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "faces");
+  out += '[';
+  for (int face_index = 0; face_index < face_count; ++face_index) {
+    if (face_index != 0) out += ',';
+    const ON_BrepFace& face = brep.m_F[face_index];
+    out += '{';
+    AppendIntegerField(out, "surface", surface_position[face.m_si]);
+    out += ',';
+    AppendKey(out, "loops");
+    out += '[';
+    for (int local_loop = 0; local_loop < face.m_li.Count(); ++local_loop) {
+      if (local_loop != 0) out += ',';
+      AppendInteger(out, loop_map[face.m_li[local_loop]]);
+    }
+    out += ']';
+    AppendStringField(out, "orientation", face.m_bRev ? "reversed" : "forward");
+    out += '}';
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "shells");
+  out += '[';
+  for (std::size_t shell = 0; shell < shell_faces.size(); ++shell) {
+    if (shell != 0) out += ',';
+    out += '{';
+    AppendKey(out, "faces");
+    out += '[';
+    for (std::size_t j = 0; j < shell_faces[shell].size(); ++j) {
+      if (j != 0) out += ',';
+      AppendInteger(out, shell_faces[shell][j]);
+    }
+    out += ']';
+    AppendBoolField(out, "closed", shell_open[shell] == 0);
+    out += '}';
+  }
+  out += ']';
+
+  out += ',';
+  AppendKey(out, "flags");
+  out += '{';
+  AppendBoolField(out, "closed", closed);
+  AppendBoolField(out, "solid", solid);
+  if (!any_periodic_u) AppendBoolField(out, "periodicU", false);
+  if (!any_periodic_v) AppendBoolField(out, "periodicV", false);
+  out += '}';
+
+  out += '}';
+
+  if (missing_tolerance > 0) {
+    warnings.push_back(
+        "topology：" + std::to_string(missing_tolerance) +
+        " 个顶点/边/trim 的容差在 ON_Brep 中未设置（ON_UNSET_VALUE），已省略 "
+        "tolerance 字段（消费方按 1e-6 缺省）");
+  }
+  return true;
+}
+
+/** 一个 ON_Brep → 一行 `kind:'brep'` 的几何字段（faces + 可选 topology + warnings）。 */
+bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep,
+                           const SidecarOptions& options, std::string& why,
+                           long long& face_count, bool& topology_emitted) {
+  topology_emitted = false;
+
+  // 曲面 JSON 按 m_S 缓存：faces[].surface 与 topology.surfaces 共用同一份，
+  // 避免同一张 NURBS 曲面序列化两遍。
+  std::vector<std::string> surface_json(brep.m_S.Count());
+  std::vector<int> surface_position(brep.m_S.Count(), -1);
+  std::vector<int> surface_order;
+
+  std::string faces_json = "[";
   int emitted = 0;
   std::vector<std::string> warnings;
   for (int face_index = 0; face_index < brep.m_F.Count(); ++face_index) {
+    const ON_BrepFace& face = brep.m_F[face_index];
+    if (face.m_si < 0 || face.m_si >= brep.m_S.Count()) {
+      if (warnings.size() < 64) {
+        warnings.push_back("face[" + std::to_string(face_index) + "] 已跳过：面没有曲面");
+      }
+      continue;
+    }
+    const int surface_index = face.m_si;
+    if (surface_position[surface_index] < 0) {
+      std::string surface_why;
+      if (!WriteSurfaceJson(surface_json[surface_index], brep.m_S[surface_index],
+                            surface_why)) {
+        surface_json[surface_index].clear();
+        if (warnings.size() < 64) {
+          warnings.push_back("face[" + std::to_string(face_index) +
+                             "] 已跳过：曲面：" + surface_why);
+        }
+        continue;
+      }
+      surface_position[surface_index] = static_cast<int>(surface_order.size());
+      surface_order.push_back(surface_index);
+    }
     std::string face_json;
     std::string face_why;
-    if (!WriteBrepFaceJson(face_json, brep, face_index, face_why)) {
+    if (!WriteBrepFaceJson(face_json, brep, face_index, surface_json[surface_index],
+                           face_why)) {
       if (warnings.size() < 64) {
         warnings.push_back("face[" + std::to_string(face_index) + "] 已跳过：" + face_why);
       }
       continue;
     }
-    if (emitted != 0) line += ',';
-    line += face_json;
+    if (emitted != 0) faces_json += ',';
+    faces_json += face_json;
     ++emitted;
   }
-  line += ']';
+  faces_json += ']';
+  line += ',';
+  AppendKey(line, "faces");
+  line += faces_json;
   face_count = emitted;
+  if (emitted == 0) {
+    why = "所有面都无法精确表达";
+    return false;
+  }
+
+  if (options.breps_topology && emitted == brep.m_F.Count() && warnings.empty()) {
+    // 只有整套面都精确输出时才尝试完整 topology；否则保留旧 faces 语义，
+    // 不输出与 faces 不一致的半套拓扑。
+    std::string topology_json;
+    std::vector<std::string> topology_warnings;
+    std::string topology_why;
+    if (WriteBrepTopologyJson(topology_json, brep, surface_json, surface_position,
+                              surface_order, topology_warnings, topology_why)) {
+      line += ',';
+      AppendKey(line, "topology");
+      line += topology_json;
+      warnings = std::move(topology_warnings);
+      topology_emitted = true;
+    } else {
+      warnings.push_back("topology 未输出：" + topology_why);
+    }
+  }
+
   line += ',';
   AppendKey(line, "warnings");
   line += '[';
@@ -1499,21 +2063,18 @@ bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep, std::string& 
     AppendString(line, warnings[index]);
   }
   line += ']';
-  if (emitted == 0) {
-    why = "所有面都无法精确表达";
-    return false;
-  }
   return true;
 }
 
 /** 写 Brep 对象行；返回 false 表示该 Brep 跳过（原因写 why）。 */
 bool EmitBrepObject(const ON_Brep& brep, const ON_3dmObjectAttributes* attributes,
                     long long index, const std::vector<LayerRecord>& layers,
-                    std::string& line, long long& face_count) {
+                    const SidecarOptions& options, std::string& line,
+                    long long& face_count, bool& topology_emitted) {
   line = "{";
   AppendObjectFields(line, "brep", index, attributes, layers);
   std::string why;
-  if (!WriteBrepObjectFields(line, brep, why, face_count)) {
+  if (!WriteBrepObjectFields(line, brep, options, why, face_count, topology_emitted)) {
     line.clear();
     // 把原因带出去（调用方写进 done 的聚合 warning 不方便逐对象，就记 stderr）。
     std::fprintf(stderr, "[3dm-sidecar] brep 对象 %lld 跳过：%s\n", index, why.c_str());
@@ -1561,13 +2122,16 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
       return false;
     }
     long long face_count = 0;
-    if (!EmitBrepObject(*brep, attributes, index, layers, line, face_count)) {
+    bool topology_emitted = false;
+    if (!EmitBrepObject(*brep, attributes, index, layers, options, line, face_count,
+                        topology_emitted)) {
       ++breps.failed;
       skipped.Add("Brep");
       return false;
     }
     ++breps.emitted;
     breps.faces += face_count;
+    if (topology_emitted) ++breps.topology;
     return true;
   }
 
@@ -1634,6 +2198,10 @@ int RunSidecarCli(int argc, char** argv) {
     const std::string argument = argv[index] == nullptr ? std::string() : std::string(argv[index]);
     if (argument == "--breps") {
       options.breps = true;
+    } else if (argument == "--breps-topology") {
+      // 显式开关：默认关闭，保证旧验收脚本 `--breps` 的输出逐字节不变。
+      options.breps_topology = true;
+      options.breps = true;  // 隐含开启（README 的约定）
     } else if (argument == "--breps-limit") {
       if (index + 1 >= argc) {
         EmitErrorLine("usage", "--breps-limit 需要一个非负整数参数");
@@ -1659,7 +2227,9 @@ int RunSidecarCli(int argc, char** argv) {
       options.breps_limit = limit;
       options.breps = true;
     } else if (argument.size() > 0 && argument[0] == '-') {
-      EmitErrorLine("usage", "未知参数：" + argument + "（可选 --breps、--breps-limit N）");
+      EmitErrorLine("usage",
+                    "未知参数：" + argument +
+                        "（可选 --breps、--breps-topology、--breps-limit N）");
       return kExitHardFailure;
     } else if (path.empty()) {
       path = argument;
@@ -1669,7 +2239,9 @@ int RunSidecarCli(int argc, char** argv) {
     }
   }
   if (path.empty()) {
-    EmitErrorLine("usage", "用法：3dm-sidecar <file.3dm> [--breps] [--breps-limit N]");
+    EmitErrorLine("usage",
+                  "用法：3dm-sidecar <file.3dm> [--breps] [--breps-topology] "
+                  "[--breps-limit N]");
     return kExitHardFailure;
   }
 
@@ -1727,7 +2299,8 @@ int RunSidecarCli(int argc, char** argv) {
           std::chrono::steady_clock::now() - started)
           .count());
   EmitDone(warnings, skipped, object_count, imported, failed,
-           static_cast<long long>(layers.size()), units, elapsed_ms, MaxRssBytes(), breps);
+           static_cast<long long>(layers.size()), units, elapsed_ms, MaxRssBytes(), breps,
+           options.breps_topology);
   return 0;
 }
 

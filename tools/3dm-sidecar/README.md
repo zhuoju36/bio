@@ -196,6 +196,76 @@ Node 用 `brepsLimited` 区分“超过 `--breps-limit` 预算”和“读不出
 **206 MiB 文件**实测：`--breps-limit 50` → 50 个 Brep / 329 面 / 2.56 MB JSON、
 5.0 s、RSS 440 MB（默认关闭时对象数与原有数字完全一致）。
 
+#### 完整拓扑：`--breps-topology`（M1-A）
+
+`--breps-topology` 在 Brep 行内**追加**一个可选 `topology` 对象，给出 ON_Brep
+的全局索引表（surfaces/curves/vertices/edges/trims/loops/faces/shells/flags）。
+它**默认关闭**，且隐含 `--breps`；不带该开关时 `--breps` 输出保持原样（对象行
+逐字节不变，老验收脚本不用改）。旧消费方仍只读 `faces`。
+
+```bash
+3dm-sidecar model.3dm --breps-topology --breps-limit 20   # 隐含 --breps
+```
+
+同一 Brep 行内新增（结构见 `geom-rs/docs/schema.md` §6.4）：
+
+```jsonc
+"topology": {
+  "surfaces": [ {surface…} ],                       // 与 faces[].surface 同构，按 m_S 去重
+  "curves":   [ {curve…} ],                         // m_C3 的原始参数化（reversed=false）
+  "vertices": [ {"point":[x,y,z],"tolerance":1e-6} ],
+  "edges":    [ {"curve":0,"vertexStart":0,"vertexEnd":1,
+                 "tolerance":1e-6,"domain":[t0,t1]} ],
+  "trims":    [ {"curve2d":{…}|null,"curve3d":0|null,"edge":0,
+                 "reversed":false,"tolerance":1e-6} ],
+  "loops":    [ {"kind":"outer","trims":[0,1,2,3]} ],
+  "faces":    [ {"surface":0,"loops":[0],"orientation":"forward"} ],
+  "shells":   [ {"faces":[0,1,2],"closed":true} ],
+  "flags":    {"closed":true,"solid":true,"periodicU":false,"periodicV":false}
+}
+```
+
+语义约定（`geom-core` 按此消费/回写）：
+
+- `topology.curves[]` 是 `m_C3` 的**原始参数化**（`reversed=false`，完整 NURBS
+  参数域）；同一曲线可被多条 edge 以不同子区间共享，这是与旧
+  `faces[].loops[].trims[].edge3d`（逐 trim 副本）最大的区别；
+- `edges[].domain` 按 **edge 自身方向**排列：`[t0,t1]` 递增=边与曲线参数同向，
+  递减=反向；`vertexStart/vertexEnd` 是 edge 方向上的起止顶点；
+- `trims[].reversed` 是 ON_Brep 的 `m_bRev3d`（trim 相对 **edge 方向**）；
+- `shells[]` 用“共享 edge 的 face 连通分量”计算；`closed` = 该壳没有裸边
+  （每条边至少被 2 条 trim 使用）；
+- `flags.closed` = 所有 shell 都 closed，`flags.solid` = `ON_Brep::IsSolid()`；
+  两者不一致时以 `IsSolid()` 为准并写 warning。
+
+**不猜、不半输出**：
+
+- 只在 `faces` 的**所有**面都精确输出时才尝试 topology；任何面被跳过时整条
+  Brep 仍按旧 `faces` 输出，并追加 `warnings: ["topology 未输出：…"]`；
+- 退化 edge（没有 3D 曲线）、`ptonsrf` trim（既无 2D 曲线也无 edge）等无法用
+  上述结构表达时，不输出 topology，写 warning；
+- `ON_UNSET_VALUE` 容差（真实文件很常见）省略 `tolerance` 字段并写一条计数
+  warning；消费方按 `1e-6` 缺省；
+- ON_Brep 没有全局 `periodic` 标志。所有面曲面都非周期时输出
+  `periodicU/V=false`；存在周期曲面时**省略**这两个字段并写 warning；
+- 当前被拒的面/loop（slit、crvonsrf、周期 NURBS 曲面等）维持原行为。
+
+`done.stats` 仅在开启 `--breps-topology` 时额外输出 `brepsTopology`（成功带
+topology 的 Brep 数）；关闭时 done 行与原版一致。
+
+**性能（1.73 GiB 文件，`--breps --breps-limit 20`，Release，同机对比）**：
+
+| 模式 | 输出字节 | 墙钟（3 次中位） | 峰值 RSS | `brepsTopology` |
+|---|---|---|---|---|
+| `--breps`（旧） | 3,470,336 | 35.7 s | 3,295,672 KiB | — |
+| `--breps --breps-topology` | 3,813,076 | 33.7 s | 3,295,816 KiB | 20 / 20 |
+
+拓扑行使输出增大 **+342,740 B（+9.9%）**；解析 1.73 GiB 模型是主要成本，拓扑
+序列化增量在耗时噪声内（3 次 35.7/36.3/34.3 s vs 39.9/33.7/32.9 s，中位反而
+略低，视为持平）。**206 MiB 文件** `--breps-limit 50`：旧 2,559,859 B / 4.3 s，
+带 topology 3,399,476 B / 5.1 s（50/50 个 Brep 带拓扑）；`--breps-limit 500`
+时 500/500 带拓扑，输出 11.95 MB → 20.80 MB（+74%），耗时 5.4 s vs 4.8 s（噪声内）。
+
 ### 流式与内存
 
 - 对象行**边算边写**、逐行 `fflush`；不会把整份 NDJSON 攒在内存里；
