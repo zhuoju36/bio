@@ -15,17 +15,9 @@ import {
   SEISMIC_GRADES,
   STRUCTURAL_SYSTEMS,
 } from './messages.js'
-import { addButton, el, errorBox, field, numberInput, openDialog, selectInput } from './ui.js'
+import { formRow, numberInput, selectInput, suggestLabelWidth } from './form-kit.js'
+import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
 import { formatNumber } from '../bio-plugin-struct/units.js'
-
-function boolField(api, label, checked) {
-  const input = el('input', { type: 'checkbox', checked })
-  return field(api, label, el('label', { class: 'bio-concrete-check' }, [input, el('span', { text: '打开' })]))
-}
-
-function readCheckbox(node) {
-  return node.querySelector('input[type=checkbox]').checked === true
-}
 
 /** 数值控件两种形态：原语句柄（`value` 是 number|null）与旧宿主的原生 input。 */
 function numberOrNull(control) {
@@ -47,6 +39,27 @@ export async function openPreferencesDialog(api) {
   const state = await concreteApi.state()
   const preferences = state.preferences
   const error = errorBox()
+  // 行内表单：标签列按最长标签取整（96–120px），控件列按内容给宽。
+  // 数值 88px（保护层/as 这类 3 位数字 + 单位），下拉 200px；单位由
+  // NumberInput 后缀渲染在同一行，不写进标签也不换行。
+  const SELECT_WIDTH = 200
+  const NUMBER_WIDTH = 88
+  const labelWidth = suggestLabelWidth([
+    '规范版本',
+    '结构体系',
+    '抗震设防类别',
+    '抗震等级',
+    '混凝土等级',
+    '纵筋牌号',
+    '箍筋牌号',
+    '保护层',
+    'as',
+    '纵筋配筋率',
+    '箍筋配筋率',
+    'D/C 限值',
+    '抗震调整 γRE',
+    '高层（JGJ 3）',
+  ])
   const controls = {
     structuralSystem: selectInput(preferences.structuralSystem, STRUCTURAL_SYSTEMS.map((value) => ({ value, label: value }))),
     seismicCategory: selectInput(preferences.seismicCategory, SEISMIC_CATEGORIES.map((value) => ({ value, label: value }))),
@@ -54,15 +67,16 @@ export async function openPreferencesDialog(api) {
     concreteGrade: selectInput(preferences.concreteGrade, CONCRETE_GRADES.map((value) => ({ value, label: value }))),
     longitudinalGrade: selectInput(preferences.longitudinalGrade, REBAR_GRADES.map((value) => ({ value, label: value }))),
     stirrupGrade: selectInput(preferences.stirrupGrade, REBAR_GRADES.map((value) => ({ value, label: value }))),
-    coverMm: numberInput(api, preferences.coverMm, { min: 10, max: 100, step: 5, unit: 'mm', ariaLabel: '默认保护层' }),
-    defaultAsMm: numberInput(api, preferences.defaultAsMm, { min: 10, max: 300, step: 5, unit: 'mm', ariaLabel: '默认 as' }),
+    coverMm: numberInput(api, preferences.coverMm, { min: 10, max: 100, step: 5, unit: 'mm', width: NUMBER_WIDTH, ariaLabel: '保护层' }),
+    defaultAsMm: numberInput(api, preferences.defaultAsMm, { min: 10, max: 300, step: 5, unit: 'mm', width: NUMBER_WIDTH, ariaLabel: 'as' }),
     defaultLongitudinalRatio: numberInput(api, preferences.defaultLongitudinalRatio, {
       min: 0.2,
       max: 5,
       step: 0.05,
       precision: 2,
       unit: '%',
-      ariaLabel: '默认纵筋配筋率',
+      width: NUMBER_WIDTH,
+      ariaLabel: '纵筋配筋率',
     }),
     defaultStirrupRatio: numberInput(api, preferences.defaultStirrupRatio, {
       min: 0.02,
@@ -70,39 +84,57 @@ export async function openPreferencesDialog(api) {
       step: 0.01,
       precision: 2,
       unit: '%',
-      ariaLabel: '默认箍筋配筋率',
+      width: NUMBER_WIDTH,
+      ariaLabel: '箍筋配筋率',
     }),
-    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, ariaLabel: 'D/C 限值' }),
+    dcLimit: numberInput(api, preferences.dcLimit, { min: 0.5, max: 1, step: 0.01, precision: 2, width: 80, ariaLabel: 'D/C 限值' }),
   }
   const considerSeismic = el('input', { type: 'checkbox', checked: preferences.considerSeismic })
   const highRise = el('input', { type: 'checkbox', checked: preferences.highRise })
+  // 常驻说明只保留"必须一直看得见"的约束（取值范围/默认值含义），其余
+  // 来源条文与影响挂到「?」，避免首选项一打开就是半屏说明文字。
+  const row = (label, control, options = {}) => formRow(api, label, control, { labelWidth, ...options })
   const content = el('div', {}, [
-    el('p', {
-      class: 'bio-concrete-note',
-      text:
-        `规范固定 ${preferences.codeVersion}；另引用 GB 55008-2021、GB/T 50011-2010（2024年版）、JGJ 3-2010。` +
-        '默认配筋率只作为 D/C 的假定实配，实际配筋以结果表所需 As/Asv-s 为准。',
-    }),
-    el('div', { class: 'bio-concrete-grid' }, [
-      // P334：每个参数旁一个 `?`，hover / focus 显示来源条文、含义与对 D/C 的影响。
-      field(api, '规范版本（固定）', el('span', { class: 'bio-concrete-note', text: preferences.codeVersion }), undefined, CONCRETE_HELP.codeVersion),
-      field(api, '结构体系', controls.structuralSystem, undefined, CONCRETE_HELP.structuralSystem),
-      field(api, '抗震设防类别', controls.seismicCategory, undefined, CONCRETE_HELP.seismicCategory),
-      field(api, '抗震等级', controls.seismicGrade, undefined, CONCRETE_HELP.seismicGrade),
-      field(api, '混凝土等级', controls.concreteGrade, undefined, CONCRETE_HELP.concreteGrade),
-      field(api, '纵筋牌号', controls.longitudinalGrade, undefined, CONCRETE_HELP.longitudinalGrade),
-      field(api, '箍筋牌号', controls.stirrupGrade, undefined, CONCRETE_HELP.stirrupGrade),
-      field(api, '保护层', controls.coverMm, '默认 25mm；下限按一类环境梁柱 20mm 校核', CONCRETE_HELP.coverMm),
-      field(api, '默认 as', controls.defaultAsMm, '受拉钢筋合力点至受拉边缘；默认 40mm', CONCRETE_HELP.defaultAsMm),
-      field(api, '默认纵筋配筋率', controls.defaultLongitudinalRatio, '仅用于 D/C 的假定实配；受弯按 b·h0、受压按 b·h', CONCRETE_HELP.defaultLongitudinalRatio),
-      field(api, '默认箍筋配筋率', controls.defaultStirrupRatio, 'ρsv=Asv/(b·s)，仅用于 D/C 的假定实配', CONCRETE_HELP.defaultStirrupRatio),
-      field(api, 'D/C 限值', controls.dcLimit, '0.5–1.0；用户可比规范更严，不能更松', CONCRETE_HELP.dcLimit),
-      field(api, '考虑抗震调整 γRE', el('label', { class: 'bio-concrete-check' }, [considerSeismic, el('span', { text: '地震组合乘 γRE（梁 0.75 / 柱 0.75–0.80 / 受剪 0.85）' })]), undefined, CONCRETE_HELP.considerSeismic),
-      field(api, '高层（JGJ 3-2010）', el('label', { class: 'bio-concrete-check' }, [highRise, el('span', { text: '追加 JGJ 3 的柱构造限值，取两本规范较严者' })]), undefined, CONCRETE_HELP.highRise),
+    el('div', { class: 'bio-form-grid' }, [
+      row('规范版本', el('span', { class: 'bio-form-static', text: preferences.codeVersion }), { help: CONCRETE_HELP.codeVersion }),
+      row('结构体系', controls.structuralSystem, { width: SELECT_WIDTH, help: CONCRETE_HELP.structuralSystem }),
+      row('抗震设防类别', controls.seismicCategory, { width: SELECT_WIDTH, help: CONCRETE_HELP.seismicCategory }),
+      row('抗震等级', controls.seismicGrade, { width: SELECT_WIDTH, help: CONCRETE_HELP.seismicGrade }),
+      row('混凝土等级', controls.concreteGrade, { width: SELECT_WIDTH, help: CONCRETE_HELP.concreteGrade }),
+      row('纵筋牌号', controls.longitudinalGrade, { width: SELECT_WIDTH, help: CONCRETE_HELP.longitudinalGrade }),
+      row('箍筋牌号', controls.stirrupGrade, { width: SELECT_WIDTH, help: CONCRETE_HELP.stirrupGrade }),
+      row('保护层', controls.coverMm, {
+        hint: '默认 25 mm；下限按一类环境 20 mm',
+        help: CONCRETE_HELP.coverMm,
+      }),
+      row('as', controls.defaultAsMm, { help: CONCRETE_HELP.defaultAsMm }),
+      row('纵筋配筋率', controls.defaultLongitudinalRatio, { help: CONCRETE_HELP.defaultLongitudinalRatio }),
+      row('箍筋配筋率', controls.defaultStirrupRatio, { help: CONCRETE_HELP.defaultStirrupRatio }),
+      row('D/C 限值', controls.dcLimit, {
+        hint: '0.5–1.0；可比规范更严，不能更松',
+        help: CONCRETE_HELP.dcLimit,
+      }),
+      row(
+        '抗震调整 γRE',
+        el('label', { class: 'bio-concrete-check' }, [
+          considerSeismic,
+          el('span', { text: '地震组合乘 γRE（梁 0.75 / 柱 0.75–0.80 / 受剪 0.85）' }),
+        ]),
+        { help: CONCRETE_HELP.considerSeismic },
+      ),
+      row(
+        '高层（JGJ 3）',
+        el('label', { class: 'bio-concrete-check' }, [
+          highRise,
+          el('span', { text: '追加 JGJ 3 的柱构造限值，取两本规范较严者' }),
+        ]),
+        { help: CONCRETE_HELP.highRise },
+      ),
     ]),
     error.node,
   ])
   const dialog = openDialog(api, { title: '混凝土设计首选项', content })
+  useDialogError(dialog, error)
   const collect = () => ({
     structuralSystem: controls.structuralSystem.value,
     seismicCategory: controls.seismicCategory.value,
@@ -329,8 +361,8 @@ export async function openGroupsDialog(api) {
     return select
   }
   const labeled = (label, control) =>
-    el('label', { class: 'bio-concrete-field', style: 'flex:0 0 auto' }, [
-      el('span', { class: 'bio-concrete-label', text: label }),
+    el('label', { class: 'bio-concrete-filter' }, [
+      el('span', { class: 'bio-concrete-filter-label', text: label }),
       control,
     ])
 
@@ -477,20 +509,26 @@ export async function openGroupsDialog(api) {
     renderMembers()
   }
 
+  const groupLabelWidth = suggestLabelWidth(['设计组 id', '设计组名'])
   const content = el('div', {}, [
     el('p', {
       class: 'bio-concrete-note',
-      text: '设计组 = 组名 + 构件集合。解析优先级：构件覆盖 > 设计组 > 首选项（逐字段继承）。',
+      text: '一个构件只允许属于一个设计组；保存时会从其它组移除重复构件。',
     }),
-    el('div', { class: 'bio-concrete-grid' }, [
-      field(api, '设计组 id', idInput),
-      field(api, '设计组名', nameInput),
+    el('div', { class: 'bio-form-grid' }, [
+      formRow(api, '设计组 id', idInput, {
+        labelWidth: groupLabelWidth,
+        width: 240,
+        help: '稳定标识；新建时自己起一个，例如 group-1。',
+      }),
+      formRow(api, '设计组名', nameInput, { labelWidth: groupLabelWidth, width: 240 }),
     ]),
     groupList,
     memberList,
     error.node,
   ])
   const dialog = openDialog(api, { title: '混凝土设计组', content, wide: true })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
     api,
@@ -534,15 +572,20 @@ function editorFor(api, fieldName, effective, onChange) {
           ? SEISMIC_GRADES
           : null
   if (enumValues !== null) {
-    const select = selectInput('', [{ value: '', label: '继承' }, ...enumValues.map((value) => ({ value, label: value }))])
+    const select = selectInput('', [{ value: '', label: '继承' }, ...enumValues.map((value) => ({ value, label: value }))], {
+      width: 140,
+    })
     select.addEventListener('change', () => onChange(select.value === '' ? undefined : select.value))
     return select
   }
+  // 覆盖表单元格里的数值输入：80px 只放 3–4 位数字，不再让整个 8 列表格
+  // 被输入框的最小内容宽度顶出 720px。
   const input = el('input', {
     class: 'bio-concrete-input',
     type: 'number',
     step: fieldName === 'as' || fieldName === 'coverMm' ? '1' : '0.01',
     placeholder: formatValue(fieldName, effective),
+    style: 'width:80px',
   })
   input.addEventListener('input', () => {
     const text = input.value.trim()
@@ -616,6 +659,7 @@ export async function openMemberDesignDialog(api, options) {
     error.node,
   ])
   const dialog = openDialog(api, { title: `构件 #${options.memberId} 混凝土设计覆盖项`, content, wide: true })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '取消', () => dialog.close())
   addButton(
     api,
@@ -651,12 +695,19 @@ export async function openMemberPickerDialog(api) {
   const content = el('div', {}, [
     el('p', {
       class: 'bio-concrete-note',
-      text: '构件覆盖项优先于设计组与首选项。留空 = 继承；每行可单独恢复。',
+      text: '构件覆盖项优先于设计组与首选项；留空 = 继承，每行可单独恢复。',
     }),
-    el('div', { class: 'bio-concrete-grid' }, [field(api, '构件', select)]),
+    el('div', { class: 'bio-form-grid' }, [
+      formRow(api, '构件', select, {
+        labelWidth: suggestLabelWidth(['构件']),
+        width: 420,
+        help: '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
+      }),
+    ]),
     error.node,
   ])
   const dialog = openDialog(api, { title: '构件设计覆盖项', content })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '取消', () => dialog.close())
   addButton(
     api,
@@ -702,6 +753,7 @@ export async function openExportDialog(api) {
     error.node,
   ])
   const dialog = openDialog(api, { title: '导出混凝土设计报告', content })
+  useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   for (const [format, label] of [
     ['markdown', 'Markdown'],

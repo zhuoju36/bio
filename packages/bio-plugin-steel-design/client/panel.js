@@ -1176,10 +1176,12 @@ export async function openMemberDetailDialog(api, memberId) {
     if ((member?.stations ?? []).length === 0) {
       content.append(el('div', { class: 'bio-steel-note', text: '该构件有控制项但没有站级明细（结果不完整）。' }))
     }
+  // 计算过程是「宽表 + 长内容」：宽度用 wide(720)，表格在 body 内横向滚动；
+  // 高度不写死，内容长时由 body 滚动（规范 §4.4 的 auto 高度口径）。
   const dialog = openDialog(api, {
     title: `构件 #${memberId} 计算过程`,
     content,
-    size: 'xwide',
+    size: 'wide',
     onClose: () => {
       if (typeof offDetailUnits === 'function') offDetailUnits()
       offDetailUnits = null
@@ -1241,8 +1243,8 @@ function selectField(label, options, value, onChange) {
 }
 
 function labeled(label, control) {
-  return el('label', { class: 'bio-steel-field', style: 'flex:0 0 auto' }, [
-    el('span', { class: 'bio-steel-label', text: label }),
+  return el('label', { class: 'bio-steel-filter' }, [
+    el('span', { class: 'bio-steel-filter-label', text: label }),
     control,
   ])
 }
@@ -1368,8 +1370,14 @@ export function openSteelResultsDialog(api, options = {}) {
     title: '钢结构设计结果',
     content: view.root,
     size: 'xwide',
-    width: 1280,
-    height: 820,
+    // 宽度只取规范档位 xwide(900)，不再写死 1280 宽度：11 列结果表在
+    // 900px 内由共享 Table 自适应/横向滚动，宽表不靠"默认更宽"解决。
+    //
+    // 高度按规范默认 **auto**：短页签（如控制项只有几行）窗口包住内容，
+    // 不留下大片空白；长页签由宿主 max-height:88vh 夹住、body 内滚动。
+    // 这是有意的取舍：切页签时窗口高度会变（已知限制），换来"短内容不
+    // 半屏空白 + 不为结果对话框保留一个写死高度例外"。
+    // 不再传 height；若将来确实必须定高，按规范 §4.4 在报告里登记例外。
     onClose: () => view.dispose(),
   })
   if (options.tab !== undefined) view.setTab(options.tab)

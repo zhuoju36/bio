@@ -10,32 +10,40 @@
  * 圆角、阴影全部走变量；不写死色值/魔法字号。
  */
 
+import { FORM_STYLES } from './form-kit.js'
+
 const STYLE_ID = 'bio-concrete-design.styles'
 
 export const CONCRETE_STYLES = `
 .bio-concrete-mask{position:fixed;inset:0;background:var(--bio-overlay);z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5)}
-.bio-concrete-dialog{background:var(--bio-panel);color:var(--bio-text);border:1px solid var(--bio-line);border-radius:var(--bio-radius-lg);box-shadow:var(--bio-shadow-strong);width:760px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;font:var(--bio-font-sm)/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-.bio-concrete-dialog.is-wide{width:1080px}
-.bio-concrete-dialog.is-xwide{width:1320px}
-.bio-concrete-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-3);padding:var(--bio-space-3) var(--bio-space-4);border-bottom:1px solid var(--bio-line)}
+.bio-concrete-dialog{background:var(--bio-panel);color:var(--bio-text);border:1px solid var(--bio-line);border-radius:var(--bio-radius-lg);box-shadow:var(--bio-shadow-strong);width:520px;max-width:92vw;max-height:88vh;min-height:160px;height:auto;overflow:hidden;display:flex;flex-direction:column;font:var(--bio-font-sm)/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+/* 宽度四档（规范 §4.4）：compact 400 / standard 520 / wide 720 / xwide 900；
+   不再按窗口写 760/1080/1320 的散点宽度。高度 auto，长内容在 body 内滚动。 */
+.bio-concrete-dialog.is-compact{width:400px}
+.bio-concrete-dialog.is-wide{width:720px}
+.bio-concrete-dialog.is-xwide{width:900px}
+.bio-concrete-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-3);min-height:32px;padding:var(--bio-space-2) var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
 .bio-concrete-title{font-size:var(--bio-font-md);font-weight:600}
 .bio-concrete-close{border:0;background:transparent;color:var(--bio-muted);font-size:var(--bio-font-lg);cursor:pointer;line-height:1;padding:var(--bio-space-1) var(--bio-space-2);border-radius:var(--bio-radius-sm)}
 .bio-concrete-close:hover{background:var(--bio-hover);color:var(--bio-text)}
-.bio-concrete-body{flex:1 1 auto;overflow:auto;padding:var(--bio-space-4);min-height:0}
-.bio-concrete-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--bio-space-2);padding:var(--bio-space-3) var(--bio-space-4);border-top:1px solid var(--bio-line)}
+/* 这个 body 是**无宿主时的自建壳**，所以 12px 内边距由它自己给；宿主壳的
+   .bio-dialog-body 同样给 12px，插件内容不再叠加 padding，二者不会相加。 */
+.bio-concrete-body{flex:1 1 auto;overflow:auto;padding:var(--bio-dialog-padding);min-height:0}
+.bio-concrete-body > :only-child{min-width:0}
+.bio-concrete-foot{flex:0 0 44px;box-sizing:border-box;display:flex;align-items:center;justify-content:flex-end;gap:var(--bio-space-2);padding:var(--bio-space-2) var(--bio-space-3);border-top:1px solid var(--bio-line)}
 .bio-concrete-btn{height:var(--bio-control-md);padding:0 var(--bio-space-3);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-control-bg);color:var(--bio-text);font:inherit;cursor:pointer}
 .bio-concrete-btn:hover{background:var(--bio-hover);border-color:var(--bio-line-hover)}
 .bio-concrete-btn.primary{background:var(--bio-accent);border-color:var(--bio-accent);color:var(--bio-on-accent);font-weight:600}
 .bio-concrete-btn.primary:hover{background:var(--bio-accent-text-strong);color:var(--bio-on-accent)}
 .bio-concrete-btn.danger{color:var(--bio-error-text);border-color:var(--bio-warn-border)}
 .bio-concrete-btn:disabled{opacity:.5;cursor:not-allowed}
-.bio-concrete-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--bio-space-3) var(--bio-space-4)}
-.bio-concrete-field{display:flex;flex-direction:column;gap:var(--bio-space-1)}
-.bio-concrete-label{font-size:var(--bio-font-xs);color:var(--bio-muted)}
-.bio-concrete-input-wide{min-width:260px}
 .bio-concrete-input,.bio-concrete-select{height:var(--bio-control-md);padding:0 var(--bio-space-2);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-field);color:var(--bio-text);font:inherit;min-width:0}
 .bio-concrete-input:focus,.bio-concrete-select:focus{outline:2px solid var(--bio-focus-ring-soft);border-color:var(--bio-accent-border)}
 .bio-concrete-check{display:flex;align-items:center;gap:var(--bio-space-2);font-size:var(--bio-font-sm)}
+/* 结果筛选栏的标签（label 置顶的短控件），不是表单行内字段；保留独立类，
+   避免为了它恢复已经删除的纵向 .bio-concrete-field 布局。 */
+.bio-concrete-filter{display:flex;flex-direction:column;gap:2px;flex:0 0 auto;min-width:0}
+.bio-concrete-filter-label{color:var(--bio-muted);font-size:var(--bio-font-xs)}
 .bio-concrete-table{width:100%;border-collapse:collapse;font-size:var(--bio-font-xs)}
 .bio-concrete-table th,.bio-concrete-table td{border-bottom:1px solid var(--bio-table-line);padding:var(--bio-space-1) var(--bio-space-2);text-align:left;vertical-align:middle;white-space:nowrap}
 .bio-concrete-table th{position:sticky;top:0;background:var(--bio-surface);background-color:var(--bio-surface);color:var(--bio-muted);font-weight:600;z-index:4;box-shadow:inset 0 -1px 0 var(--bio-line)}
@@ -49,18 +57,6 @@ export const CONCRETE_STYLES = `
 .bio-concrete-chip.warn{color:var(--bio-warn);border-color:var(--bio-warn)}
 .bio-concrete-chip.error{color:var(--bio-error-text);border-color:var(--bio-error)}
 .bio-concrete-chip.muted{color:var(--bio-muted)}
-.bio-concrete-field{position:relative}
-.bio-concrete-label-row{display:flex;align-items:center;gap:var(--bio-space-2);min-height:18px}
-/* 圆形例外：帮助图标是圆形按钮，保留 50%。 */
-.bio-concrete-hint{flex:none;width:16px;height:16px;padding:0;border:1px solid var(--bio-line);border-radius:50%;background:var(--bio-control-bg);color:var(--bio-muted);font:11px/14px system-ui,sans-serif;line-height:14px;text-align:center;cursor:help}
-.bio-concrete-hint:hover,.bio-concrete-hint:focus-visible{color:var(--bio-text);border-color:var(--bio-line-hover);outline:2px solid var(--bio-focus-ring-soft);outline-offset:1px}
-.bio-concrete-hint[aria-expanded="true"]{color:var(--bio-accent-text);border-color:var(--bio-accent-border);background:var(--bio-sel)}
-.bio-concrete-hint-pop{position:absolute;left:0;top:calc(100% + 4px);z-index:8;width:min(340px,calc(100% - 4px));padding:var(--bio-space-2) var(--bio-space-3);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-surface);color:var(--bio-text);box-shadow:0 6px 18px var(--bio-shadow);font-size:var(--bio-font-xs);line-height:1.55}
-.bio-concrete-hint-pop[hidden]{display:none}
-.bio-concrete-hint-pop p{margin:0 0 4px}
-.bio-concrete-hint-pop p:last-child{margin-bottom:0}
-.bio-concrete-hint-pop b{font-weight:600;color:var(--bio-text)}
-.bio-concrete-hint-pop .bio-concrete-hint-source{color:var(--bio-muted)}
 .bio-concrete-note{color:var(--bio-muted);font-size:var(--bio-font-xs);line-height:1.55}
 .bio-concrete-error{color:var(--bio-error-text);font-size:var(--bio-font-xs);margin-top:var(--bio-space-2);white-space:pre-wrap}
 .bio-concrete-toolbar{display:flex;align-items:center;gap:var(--bio-space-2);flex-wrap:wrap;margin-bottom:var(--bio-space-3)}
@@ -157,7 +153,7 @@ td.is-governing{background:var(--bio-sel);font-weight:600}
 .bio-concrete-segmented button + button{border-left:1px solid var(--bio-line)}
 .bio-concrete-segmented button.is-active{background:var(--bio-sel);font-weight:600}
 .bio-concrete-pager{display:flex;align-items:center;gap:var(--bio-space-2);margin-top:var(--bio-space-2);color:var(--bio-muted);font-size:var(--bio-font-xs)}
-`
+` + FORM_STYLES
 
 /** 注入一次样式；宿主没有 `injectStylesOnce` 时退化为 `<style>`（测试/旧宿主）。 */
 export function ensureStyles(api, doc = globalThis.document) {
@@ -199,151 +195,21 @@ export function el(tag, props = {}, children = []) {
   return node
 }
 
-/** `?` 提示的 id 序号（同一文档内唯一；每次建控件递增）。 */
-let hintSequence = 0
-
-/**
- * 当前展开的 `?` 提示；一个 document 监听统一收起，避免每个参数各挂一条。
- */
-const openHints = new Set()
-let dismissListenerAttached = false
-function ensureDismissListener() {
-  if (dismissListenerAttached) return
-  if (typeof document !== 'object' || document === null) return
-  dismissListenerAttached = true
-  document.addEventListener('mousedown', (event) => {
-    for (const hint of [...openHints]) {
-      if (!hint.wrapper.contains(event.target)) hint.hide()
-    }
-  })
-  // Esc 只收提示，不关对话框：对话框壳通常也在 document 的 capture 阶段
-  // 听 Esc，而 window capture 比 document capture 更早，能在它前面拦下。
-  const target = typeof window === 'object' && window !== null ? window : null
-  target?.addEventListener?.(
-    'keydown',
-    (event) => {
-      if (event.key !== 'Escape' || openHints.size === 0) return
-      for (const hint of [...openHints]) {
-        if (!hint.wrapper.contains(event.target)) continue
-        hint.hide()
-        event.preventDefault()
-        event.stopPropagation()
-        return
-      }
-    },
-    true,
-  )
-}
-
-/**
- * 参数旁的 `?` 提示（P334）：hover / focus 显示「来源条文 / 含义 / 影响」。
- *
- * 可访问性：原生 `<button>` 可 Tab 聚焦、`:focus-visible` 焦点环、
- * `aria-describedby` 指向 `role="tooltip"`、`aria-expanded` 表达展开态、
- * Esc 收起；内容只写 `textContent`。
- *
- * 不用宿主 `api.ui.Tooltip` 的原因同钢结构插件：它只接受单行 label，
- * 这里要分三行，且旧宿主没有 api.ui 也必须可用。
- *
- * @param {{clause:string, meaning:string, impact:string}} help
- * @param {{label?: string}} [options]
- * @returns {{element: HTMLElement, pop: HTMLElement, id: string}}
- */
-export function paramHint(help, options = {}) {
-  if (help === null || typeof help !== 'object') {
-    throw new TypeError('paramHint 需要 {clause, meaning, impact}')
+/** 把 `errorBox()` 接到对话框的统一错误出口（与钢结构同一口径）。 */
+export function useDialogError(dialog, error) {
+  if (dialog === null || typeof dialog !== 'object' || typeof dialog.setError !== 'function') return error
+  try {
+    error.node?.remove?.()
+  } catch {
+    // 节点可能已不在 DOM（重复绑定）：不影响错误显示。
   }
-  const subject = typeof options.label === 'string' && options.label !== '' ? options.label : '该参数'
-  hintSequence += 1
-  const id = `bio-concrete-hint-${hintSequence}`
-  const button = el('button', {
-    type: 'button',
-    class: 'bio-concrete-hint',
-    'aria-label': `${subject}：说明`,
-    'aria-describedby': id,
-    'aria-expanded': 'false',
-    text: '?',
-  })
-  const pop = el('div', { class: 'bio-concrete-hint-pop', role: 'tooltip', id, hidden: 'hidden' })
-  const row = (label, value, extraClass) =>
-    el('p', { class: extraClass ?? '' }, [
-      el('b', { text: `${label}：` }),
-      el('span', { text: value }),
-    ])
-  pop.append(
-    row('来源', help.clause, 'bio-concrete-hint-source'),
-    row('含义', help.meaning),
-    row('影响', help.impact),
-  )
-  const wrapper = el('span', { class: 'bio-concrete-hint-wrap' }, [button, pop])
-  let open = false
-  const show = () => {
-    if (open) return
-    open = true
-    openHints.add(handle)
-    ensureDismissListener()
-    pop.hidden = false
-    button.setAttribute('aria-expanded', 'true')
+  error.node.hidden = true
+  const setError = (message) => {
+    dialog.setError(typeof message === 'string' && message !== '' ? message : null)
   }
-  const hide = () => {
-    if (!open) return
-    open = false
-    openHints.delete(handle)
-    pop.hidden = true
-    button.setAttribute('aria-expanded', 'false')
-  }
-  const handle = { wrapper, hide }
-  wrapper.addEventListener('mouseenter', show)
-  wrapper.addEventListener('mouseleave', hide)
-  button.addEventListener('focus', show)
-  button.addEventListener('blur', hide)
-  button.addEventListener('click', (event) => {
-    // 鼠标/触摸点 `?` 一律展开（hover 或 focus 可能已展开，重复 show 是幂等的）。
-    // 收起交给 mouseleave / blur / Esc / 点页面别处——首点不会把刚出现的提示关掉。
-    event.preventDefault()
-    show()
-  })
-  button.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return
-    hide()
-    event.stopPropagation()
-  })
-  return { element: wrapper, pop, id }
-}
-
-/**
- * 带标签的字段。
- *
- * P318：有 `api.ui.Field` 时用统一字段排版（label/hint/error 的间距与
- * `label[for]` / `aria-describedby` 关联只定义一次）；旧宿主退回本文件的
- * label 结构。原语句柄（NumberInput 等）可直接当 `control` 传入。
- */
-export function field(api, label, control, hint, help) {
-  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
-  const hintNode = help === undefined || help === null ? null : paramHint(help, { label })
-  if (ui !== null && typeof ui === 'object' && typeof ui.Field === 'function') {
-    const handle = ui.Field({
-      label,
-      control: control?.element ?? control,
-      ...(hint === undefined ? {} : { hint }),
-      ...(hintNode === null ? {} : { labelExtra: hintNode.element }),
-    })
-    handle.element.classList.add('bio-concrete-field')
-    // 旧宿主的 Field 可能不认 labelExtra：补挂到标签行，至少不丢 `?`。
-    if (hintNode !== null && !handle.element.contains(hintNode.element)) {
-      const labelRow = handle.element.querySelector('.bio-ui-field-label') ?? handle.element
-      labelRow.append(hintNode.element)
-    }
-    return handle.element
-  }
-  return el('div', { class: 'bio-concrete-field' }, [
-    el('div', { class: 'bio-concrete-label-row' }, [
-      el('span', { class: 'bio-concrete-label', text: label }),
-      hintNode === null ? null : hintNode.element,
-    ]),
-    control,
-    hint === undefined ? null : el('span', { class: 'bio-concrete-note', text: hint }),
-  ])
+  error.show = (message) => setError(typeof message === 'string' ? message : String(message ?? ''))
+  error.clear = () => setError(null)
+  return error
 }
 
 /** 平台对话框壳打开序号（同一次会话里给每次打开一个唯一 id）。 */
@@ -394,10 +260,11 @@ export function openDialog(api, options) {
   const closeButton = el('button', { class: 'bio-concrete-close', type: 'button', 'aria-label': '关闭', text: '×' })
   const body = el('div', { class: 'bio-concrete-body' })
   const footer = el('div', { class: 'bio-concrete-foot' })
+  const sizeClass = ['compact', 'standard', 'wide', 'xwide'].includes(size) ? `is-${size}` : 'is-standard'
   const dialog = el(
     'div',
     {
-      class: size === 'xwide' ? 'bio-concrete-dialog is-xwide' : size === 'wide' ? 'bio-concrete-dialog is-wide' : 'bio-concrete-dialog',
+      class: `bio-concrete-dialog ${sizeClass}`,
       role: 'dialog',
       'aria-modal': 'true',
       'aria-labelledby': titleId,
@@ -411,6 +278,16 @@ export function openDialog(api, options) {
       footer,
     ],
   )
+  // 显式 width/height 只用于"必须定高"的窗口（结果对话框）；用 style 属性
+  // 而不是 CSS 类，因为高度是调用方运行时给的（注释里说明理由）。宽度档位
+  // 仍只走四档 class，避免业务再写散点宽度。
+  const explicitStyle = [
+    typeof options.width === 'number' && options.width > 0 ? `width:${Math.round(options.width)}px` : '',
+    typeof options.height === 'number' && options.height > 0 ? `height:${Math.round(options.height)}px` : '',
+  ]
+    .filter((part) => part !== '')
+    .join(';')
+  if (explicitStyle !== '') dialog.setAttribute('style', explicitStyle)
   const mask = el('div', { class: 'bio-concrete-mask' }, [dialog])
   const previousActive = doc.activeElement
   // 关闭要**幂等**：Esc、遮罩、页脚按钮可能同时触发；`onClose` 只应执行一次
@@ -500,43 +377,4 @@ export function errorBox() {
       node.textContent = ''
     },
   }
-}
-
-/**
- * 数值输入（可空；空值读出来是 null）。
- *
- * P318：宿主提供 `api.ui.NumberInput` 时返回原语句柄（步进按钮 + 单位后缀 +
- * min/max 就地校验）。句柄的 `.value` 读数是 number|null，与旧实现"空字符串"
- * 的语义对齐（调用点已改为 `null` 判空）。旧宿主退回原生 number input。
- */
-export function numberInput(api, value, options = {}) {
-  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
-  if (ui !== null && typeof ui === 'object' && typeof ui.NumberInput === 'function') {
-    return ui.NumberInput({
-      value: value === null || value === undefined ? null : value,
-      ...(options.min === undefined ? {} : { min: options.min }),
-      ...(options.max === undefined ? {} : { max: options.max }),
-      ...(typeof options.step === 'number' ? { step: options.step } : {}),
-      ...(typeof options.precision === 'number' ? { precision: options.precision } : {}),
-      ...(options.unit === undefined ? {} : { unit: options.unit }),
-      ...(options.ariaLabel === undefined ? {} : { ariaLabel: options.ariaLabel }),
-    })
-  }
-  return el('input', {
-    class: 'bio-concrete-input',
-    type: 'number',
-    step: options.step ?? 'any',
-    min: options.min,
-    max: options.max,
-    value: value === null || value === undefined ? '' : String(value),
-  })
-}
-
-/** 下拉。 */
-export function selectInput(value, options) {
-  const select = el('select', { class: 'bio-concrete-select' }, [])
-  for (const option of options) {
-    select.append(el('option', { value: option.value, text: option.label, selected: String(value) === option.value }))
-  }
-  return select
 }
