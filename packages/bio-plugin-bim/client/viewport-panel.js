@@ -143,6 +143,13 @@ export function createViewportPanel(store, api) {
       container.append(root)
 
       let host = null
+      /**
+       * 建页完成后的状态条刷新入口（见 createProvider 的 onUpdate）。
+       *
+       * `renderOverlay` 定义在下面的 try 块里，作用域上不能从 provider 创建处
+       * 直接引用；用一个外层可写引用把两者接起来。
+       */
+      let refreshOverlay = () => {}
       /** linkId → provider（一个链接一组 pages/mesh）。 */
       const providers = new Map()
       /** linkId → 上次入场景的几何身份（页前缀/索引），避免重复重建。 */
@@ -181,6 +188,9 @@ export function createViewportPanel(store, api) {
           // 高亮色跟主题 token 走：浅色主题下 `--bio-warn` 是深一档的赭黄，
           // 仍能在浅背景上辨认；无 token 时 provider 内部回退 #ffb454。
           highlightColor: readTokenColor(root, '--bio-warn', HIGHLIGHT_FALLBACK),
+          // 分帧建页完成后刷新状态条/空态：几何入场景不再是 store 事件，
+          // 没有这个回调时"打开项目"会停在"没有可显示的三角网格"。
+          onUpdate: () => refreshOverlay(),
         })
         try {
           host.addSceneProvider(provider)
@@ -334,6 +344,47 @@ export function createViewportPanel(store, api) {
           return null
         }
         return { position: position.toArray(), target: target.toArray() }
+      }
+
+      /**
+       * 相机飞向一个世界坐标点（碰撞结果定位）。
+       *
+       * 保持当前视线方向，只把 target 移到点上并把距离钳到 2–30 m：碰撞点
+       * 落在某个构件上，保持太远会让用户看不清是哪两个构件撞了；太近又会
+       * 钻进构件内部。
+       */
+      const focusPoint = (point, options = {}) => {
+        if (host === null) return false
+        if (!Array.isArray(point) || point.length < 3) return false
+        const x = Number(point[0])
+        const y = Number(point[1])
+        const z = Number(point[2])
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false
+        try {
+          const target = new THREE.Vector3(x, y, z)
+          const camera = host.camera
+          const controls = host.controls
+          const offset = new THREE.Vector3()
+          if (camera !== null && camera !== undefined) {
+            const anchor = controls?.target ?? target
+            offset.subVectors(camera.position, anchor)
+          }
+          if (offset.lengthSq() < 1e-9) offset.set(1, 1, 1)
+          const current = offset.length()
+          const wanted = Number.isFinite(options.distance)
+            ? Math.max(0.1, Number(options.distance))
+            : Math.min(Math.max(current, 2), 30)
+          offset.normalize().multiplyScalar(wanted)
+          camera?.position?.copy?.(target.clone().add(offset))
+          controls?.target?.copy?.(target)
+          controls?.update?.()
+          camera?.updateMatrixWorld?.()
+          host.requestRender?.()
+          return true
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 相机定位失败', error)
+          return false
+        }
       }
 
       /** 恢复项目文档里的相机姿态（打开项目后调用）。 */
@@ -605,6 +656,10 @@ export function createViewportPanel(store, api) {
                 max: box.max.toArray(),
                 center: box.getCenter(new THREE.Vector3()).toArray(),
               },
+          providers: [...providers].map(([linkId, item]) => ({
+            linkId,
+            ...(typeof item.stats === 'function' ? item.stats() : {}),
+          })),
           // 高亮走顶点色，这里给出"真正涂亮的构件/颜色"给验收断言。
           highlight: [...providers].map(([linkId, item]) => ({
             linkId,
@@ -668,6 +723,7 @@ export function createViewportPanel(store, api) {
           fitElement,
           getCamera,
           applyCamera,
+          focusPoint,
           debug: debugViewport,
           elementScreenPoint,
         })
@@ -725,6 +781,8 @@ export function createViewportPanel(store, api) {
           const primary = state.selection?.primaryElement ?? null
           const primaryLink = links.find((link) => link.id === state.selection?.primaryLinkId) ?? null
 
+          const clashCount = Array.isArray(state.clashes) ? state.clashes.length : 0
+
           let text = ''
           if (state.status === 'opening') text = '正在打开项目…'
           else if (loadingLinks > 0 && !hasGeometry) {
@@ -741,6 +799,9 @@ export function createViewportPanel(store, api) {
           } else if (links.length > 0 && state.status !== 'loading') {
             text = '这些链接还没有可显示的三角网格'
           }
+          // 状态条上带碰撞计数（M3）：结果面板在底部，状态条是抬头就能看到的
+          // 那一个数；空结果不占位。
+          if (clashCount > 0) text += `${text === '' ? '' : ' · '}碰撞 ${clashCount} 条`
           status.textContent = text
           status.style.setProperty('display', text === '' ? 'none' : '')
           root.dataset.bimChunks = String(loadedChunks)
@@ -749,6 +810,7 @@ export function createViewportPanel(store, api) {
           root.dataset.bimStatus = text
           root.dataset.bimLinks = String(links.length)
           root.dataset.bimSelected = String(state.selection?.entries?.length ?? 0)
+          root.dataset.bimClashes = String(clashCount)
           root.dataset.bimSelectionLink = primaryLink?.id ?? ''
 
           let showEmpty = false
@@ -767,6 +829,9 @@ export function createViewportPanel(store, api) {
           }
           empty.style.setProperty('display', showEmpty ? 'flex' : 'none')
         }
+
+        // provider 的分帧建页不经过 store commit，靠这个回调刷新状态条/空态。
+        refreshOverlay = () => renderOverlay(store.getState())
 
         const onState = (state) => {
           if (syncProviders(state)) scheduleFirstFit()

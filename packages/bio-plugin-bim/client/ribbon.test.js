@@ -125,7 +125,7 @@ function textOf(node) {
   return String(node.textContent ?? '')
 }
 
-test('页签与命令清单：文件组 7 个 + 显示/选择 8 个，没有建模/荷载/分析命令', async () => {
+test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 8 个，没有建模/荷载/分析命令', async () => {
   const { store } = await openOne()
   const commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(BIM_RIBBON_TAB.id, 'bim')
@@ -140,6 +140,8 @@ test('页签与命令清单：文件组 7 个 + 显示/选择 8 个，没有建�
       'bim.import',
       'bim.unload',
       'bim.link-align',
+      'bim.clash-check',
+      'bim.clash-clear',
       'bim.storey-filter',
       'bim.isolate',
       'bim.select-all',
@@ -600,7 +602,7 @@ test('「选择」组：全选/反选跨链接，可用性读可见/选中状态
   store.dispose()
 })
 
-test('registerBimRibbon：注册一个页签 + 十六个命令，注销时全部释放', async () => {
+test('registerBimRibbon：注册一个页签 + 十八个命令，注销时全部释放', async () => {
   const { store } = await openOne()
   const registered = { tabs: [], commands: [], disposed: 0 }
   const api = {
@@ -618,9 +620,9 @@ test('registerBimRibbon：注册一个页签 + 十六个命令，注销时全部
   const off = registerBimRibbon(api, store)
   assert.equal(registered.tabs.length, 1)
   assert.equal(registered.tabs[0].id, 'bim')
-  assert.equal(registered.commands.length, 16)
+  assert.equal(registered.commands.length, 18)
   off()
-  assert.equal(registered.disposed, 17)
+  assert.equal(registered.disposed, 19)
   store.dispose()
 })
 

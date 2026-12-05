@@ -23,7 +23,10 @@
  *     "storeyFilters": { "lnk-1": { "hiddenStoreys": ["22"], "soloStoreyId": null } },
  *     "camera": { "position": [x,y,z], "target": [x,y,z] } | null,
  *     "linkTransforms": { "lnk-1": { "translate": [x,y,z], "rotateZ": 30,
- *                                     "scale": 1, "unitScale": 1 } }
+ *                                     "scale": 1, "unitScale": 1 } },
+ *     "clashes": [{ "id": "clash-1", "linkA": "lnk-1", "elementA": "40",
+ *                   "linkB": "lnk-2", "elementB": "41", "kind": "hard",
+ *                   "point": [x,y,z], "severity": "high" }]
  *   }
  * }
  * ```
@@ -63,7 +66,7 @@
  * 拖一下视口就出现"未保存"提示，脏标记会失去意义。
  */
 
-import { createBimProjectClient, createIfcClient } from './bim-api.js'
+import { createBimClashClient, createBimProjectClient, createIfcClient } from './bim-api.js'
 import { createBimStore } from './bim-store.js'
 import {
   IDENTITY_LINK_TRANSFORM,
@@ -111,6 +114,12 @@ export function emptyProjectView() {
      * 保存 → 打开的对齐（见文件头「坐标对齐」）。
      */
     linkTransforms: {},
+    /**
+     * 碰撞检查结果（M3）：纯派生数据，随项目文档保存/恢复，避免"每次打开
+     * 都要重跑一遍几十秒的碰撞检查"。点击一条会选中两个构件并把相机移到
+     * `point`；链接/构件已经不存在时点击静默跳过。
+     */
+    clashes: [],
   }
 }
 
@@ -186,6 +195,97 @@ function readVector3(value) {
   if (!Array.isArray(value) || value.length < 3) return null
   const result = value.slice(0, 3).map(Number)
   return result.every(Number.isFinite) ? result : null
+}
+
+/**
+ * 读取/规范化一条碰撞结果（`view.clashes` 与宿主响应用同一套）。
+ *
+ * 结果只是**派生的缓存**：字段不合法时返回 null 由调用方丢弃，而不是让
+ * 整个项目文档打不开（用户手改坏一行 JSON 不该锁住项目）。`problems` 只在
+ * 调用方想收集诊断时传入。
+ */
+function readClash(value, index, problems = null) {
+  const at = `view.clashes[${index}]`
+  if (!isPlainObject(value)) {
+    if (problems !== null) problem(problems, at, '碰撞结果必须是 JSON 对象。')
+    return null
+  }
+  const readId = (key) => {
+    const raw = value[key]
+    return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null
+  }
+  const linkA = readId('linkA')
+  const linkB = readId('linkB')
+  const elementA = readId('elementA')
+  const elementB = readId('elementB')
+  const kind = value.kind === 'hard' || value.kind === 'clearance' ? value.kind : null
+  const point = readVector3(value.point)
+  if (
+    linkA === null || linkB === null || elementA === null || elementB === null ||
+    kind === null || point === null
+  ) {
+    if (problems !== null) {
+      problem(problems, at, '碰撞结果需要 linkA/linkB/elementA/elementB/kind（hard/clearance）/point。')
+    }
+    return null
+  }
+  const rawId = readId('id')
+  const distance = Number.isFinite(value.distance) && value.distance >= 0
+    ? Number(value.distance)
+    : undefined
+  const severity = typeof value.severity === 'string' && value.severity !== ''
+    ? value.severity
+    : undefined
+  return {
+    id: rawId ?? `clash-${index + 1}`,
+    linkA,
+    elementA,
+    linkB,
+    elementB,
+    kind,
+    point,
+    ...(distance === undefined ? {} : { distance }),
+    ...(severity === undefined ? {} : { severity }),
+  }
+}
+
+/** 宿主响应的 `clashes` → 规范化数组；非法条目静默丢弃（见 readClash）。 */
+function normalizeClashResults(raw) {
+  if (!Array.isArray(raw)) return []
+  const results = []
+  raw.forEach((item, index) => {
+    const clash = readClash(item, index)
+    if (clash !== null) results.push(clash)
+  })
+  return results
+}
+
+/** 复制一条碰撞结果（快照/文档序列化时不能被调用方改到内部状态）。 */
+function cloneClash(clash) {
+  return {
+    ...clash,
+    point: [clash.point[0], clash.point[1], clash.point[2]],
+  }
+}
+
+/** 宿主响应的 `stats` → 稳定形状（缺字段补 0/false，不让 UI 到处判空）。 */
+function normalizeClashStats(raw) {
+  if (!isPlainObject(raw)) return null
+  const count = (key) => (Number.isFinite(raw[key]) ? Math.max(0, Math.trunc(raw[key])) : 0)
+  return {
+    links: count('links'),
+    elementsA: count('elementsA'),
+    elementsB: count('elementsB'),
+    pairCandidates: count('pairCandidates'),
+    pairsTested: count('pairsTested'),
+    trianglesTested: count('trianglesTested'),
+    elapsedMs: count('elapsedMs'),
+    coordinateSpace: raw.coordinateSpace === 'aligned' ? 'aligned' : 'file',
+    truncated: raw.truncated === true,
+    truncationReasons: Array.isArray(raw.truncationReasons)
+      ? raw.truncationReasons.filter((item) => typeof item === 'string' && item !== '')
+      : [],
+  }
 }
 
 function readLink(value, index, problems) {
@@ -378,6 +478,19 @@ function readView(raw, problems) {
     }
   }
 
+  // 碰撞结果（M3）：派生缓存，逐条容错；非法条目丢弃但不阻塞项目打开。
+  const clashes = []
+  if (raw.clashes !== undefined) {
+    if (!Array.isArray(raw.clashes)) {
+      problem(problems, 'view.clashes', 'clashes 必须是数组。')
+    } else {
+      raw.clashes.forEach((item, index) => {
+        const clash = readClash(item, index)
+        if (clash !== null) clashes.push(clash)
+      })
+    }
+  }
+
   return {
     hiddenElements,
     hiddenLinks,
@@ -385,6 +498,7 @@ function readView(raw, problems) {
     storeyFilters,
     camera,
     linkTransforms,
+    clashes,
   }
 }
 
@@ -471,6 +585,13 @@ function projectInitialState() {
     visibleCount: 0,
     /** 「导入 IFC」进行中：功能区据此禁用按钮，避免重复提交。 */
     importing: false,
+    /** 碰撞结果（M3；随项目文档 view.clashes 持久化）。 */
+    clashes: [],
+    /** 碰撞计算状态：idle / running / error（功能区与结果面板共用）。 */
+    clashStatus: 'idle',
+    clashError: null,
+    /** 最近一次碰撞统计（宿主 ClashStats 的稳定子集）。 */
+    clashStats: null,
     revision: 0,
   }
 }
@@ -485,6 +606,7 @@ function projectInitialState() {
  *   projectClient?: ReturnType<import('./bim-api.js').createBimProjectClient>,
  *   createLinkClient?: (linkId: string) => ReturnType<import('./bim-api.js').createIfcClient>,
  *   createSessionStore?: (options: object) => ReturnType<import('./bim-store.js').createBimStore>,
+ *   clashClient?: { run: (request: object) => Promise<object> },
  *   maxConcurrentGeometry?: number,
  * }} options
  */
@@ -497,6 +619,7 @@ export function createProjectStore(options = {}) {
     options.createLinkClient ??
     ((linkId) => ifcClient.withLink(linkId))
   const createSessionStore = options.createSessionStore ?? createBimStore
+  const clashClient = options.clashClient ?? createBimClashClient({ fetchImpl: options.fetchImpl })
   const geometryGate = createSerialGate(options.maxConcurrentGeometry ?? MAX_CONCURRENT_GEOMETRY)
 
   const listeners = new Set()
@@ -883,6 +1006,8 @@ export function createProjectStore(options = {}) {
       storeyFilters,
       camera: camera ?? null,
       linkTransforms,
+      // 碰撞结果是派生缓存：随项目文档走，打开时直接恢复（见文件头）。
+      clashes: state.clashes.map(cloneClash),
     }
   }
 
@@ -1094,6 +1219,15 @@ export function createProjectStore(options = {}) {
     if (view.camera !== null && view.camera !== undefined) {
       pendingCamera = view.camera
       tryApplyCamera()
+    }
+    // 结果随项目恢复；统计/错误/运行态属于"本会话的上一次计算"，不能跟着
+    // 另一份项目文档串台，所以一起重置。
+    state = {
+      ...state,
+      clashes: Array.isArray(view.clashes) ? view.clashes.map(cloneClash) : [],
+      clashStats: null,
+      clashError: null,
+      clashStatus: 'idle',
     }
   }
 
@@ -1364,6 +1498,115 @@ export function createProjectStore(options = {}) {
     commit({ query: typeof query === 'string' ? query : '' })
   }
 
+  // ── 碰撞检查（M3） ───────────────────────────────────────────
+  //
+  // 计算在宿主（`POST /api/bim/clash`）；客户端只负责三件事：
+  //  - 把两条链接**当前**的 M2 对齐变换放进请求体（宿主按项目坐标计算）；
+  //  - 结果进 `state.clashes`，随项目文档 `view.clashes` 保存/恢复；
+  //  - 点击一条结果时跨链接选中两个构件，并把相机移到碰撞点。
+
+  /**
+   * 运行一次碰撞检查。
+   *
+   * @param {{linkA:string, linkB:string, clearance?:number, maxResults?:number}} input
+   *   `clearance` 单位**米**（对话框负责把 mm 换算成 m）。
+   * @returns {Promise<Array<object>|null>} 成功返回结果数组；校验失败/请求失败返回 null
+   */
+  async function runClashCheck(input = {}) {
+    const linkA = typeof input.linkA === 'string' ? input.linkA.trim() : ''
+    const linkB = typeof input.linkB === 'string' ? input.linkB.trim() : ''
+    if (state.clashStatus === 'running') {
+      notify('碰撞计算正在进行中，请等待完成。', 'warn')
+      return null
+    }
+    if (linkA === '' || linkB === '' || linkA === linkB) {
+      notify('请选择两个不同的链接再运行碰撞检查。', 'warn')
+      return null
+    }
+    const entryA = entryOf(linkA)
+    const entryB = entryOf(linkB)
+    if (entryA === null || entryB === null) {
+      notify('碰撞检查需要当前项目里的两条链接（可能已被卸载）。', 'warn')
+      return null
+    }
+    const clearanceValue = Number(input.clearance)
+    const clearance = Number.isFinite(clearanceValue) && clearanceValue > 0 ? clearanceValue : 0
+    const maxResults = Number.isFinite(input.maxResults)
+      ? Math.max(1, Math.trunc(input.maxResults))
+      : undefined
+    commit({ clashStatus: 'running', clashError: null })
+    try {
+      const response = await clashClient.run({
+        linkA,
+        linkB,
+        clearance,
+        transformA: cloneLinkTransform(entryA.transform),
+        transformB: cloneLinkTransform(entryB.transform),
+        ...(maxResults === undefined ? {} : { maxResults }),
+      })
+      const clashes = normalizeClashResults(response?.clashes)
+      const stats = normalizeClashStats(response?.stats)
+      commit({ clashStatus: 'idle', clashError: null, clashes, clashStats: stats })
+      markDirty()
+      if (stats !== null && stats.truncated) {
+        const reasons = stats.truncationReasons.length > 0
+          ? stats.truncationReasons.join('、')
+          : '预算'
+        notify(`碰撞检查完成：${clashes.length} 条，但预算用尽（${reasons}），结果不完整。`, 'warn')
+      } else if (clashes.length === 0) {
+        notify('碰撞检查完成：没有发现碰撞。', 'info')
+      } else {
+        notify(`碰撞检查完成：${clashes.length} 条（${stats?.elapsedMs ?? 0} ms）。`, 'info')
+      }
+      return clashes
+    } catch (error) {
+      const info = errorOf(error)
+      commit({ clashStatus: 'error', clashError: info })
+      notify(`碰撞检查失败：${info.message}`, 'error')
+      return null
+    }
+  }
+
+  /** 清除结果（项目视图的一部分，置脏；不取消正在进行的计算）。 */
+  function clearClashes() {
+    if (
+      state.clashes.length === 0 &&
+      state.clashStats === null &&
+      state.clashError === null
+    ) {
+      return false
+    }
+    commit({ clashes: [], clashStats: null, clashError: null, clashStatus: 'idle' })
+    markDirty()
+    return true
+  }
+
+  /**
+   * 定位一条碰撞结果：跨链接选中两个构件 + 相机飞向碰撞点。
+   *
+   * 构件已不存在（链接被卸载/换了文件）时 `selectElements` 会静默跳过该链接，
+   * 相机仍然飞向点；视口没挂载时只选中并提示。
+   */
+  function focusClash(clashId) {
+    const clash = state.clashes.find((item) => item.id === clashId)
+    if (clash === undefined) return false
+    selectElements(
+      [
+        { linkId: clash.linkA, elementId: clash.elementA },
+        { linkId: clash.linkB, elementId: clash.elementB },
+      ],
+      { mode: 'replace' },
+    )
+    if (viewport !== null && typeof viewport.focusPoint === 'function') {
+      if (viewport.focusPoint(clash.point) !== false) return true
+    }
+    if (viewport !== null && typeof viewport.fitElement === 'function') {
+      return viewport.fitElement(clash.linkA, clash.elementA) !== false
+    }
+    notify('视口还没有挂载，已选中碰撞的两个构件。', 'warn')
+    return false
+  }
+
   // ── 视口 ─────────────────────────────────────────────────────
 
   function registerViewport(handle) {
@@ -1480,6 +1723,11 @@ export function createProjectStore(options = {}) {
     setLinkTransform,
     resetLinkTransform,
     getLinkTransform,
+    // 碰撞检查（M3）
+    runClashCheck,
+    clearClashes,
+    focusClash,
+    getClashes: () => state.clashes,
     getLinks: () => [...links.values()].map((entry) => ({
       ...entry.meta,
       visible: entry.visible,

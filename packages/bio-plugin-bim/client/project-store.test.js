@@ -76,6 +76,7 @@ test('newProject / toDoc：只存链接与视图状态，不存 IFC 字节', () 
     storeyFilters: {},
     camera: null,
     linkTransforms: {},
+    clashes: [],
   })
   assert.equal(JSON.stringify(empty).includes('positions'), false)
 })

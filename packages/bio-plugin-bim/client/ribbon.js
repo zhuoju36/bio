@@ -6,6 +6,7 @@
  * | 页签 | 分组 | 命令 |
  * |---|---|---|
  * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC、对齐… |
+ * | BIM 查看 | 碰撞 | 碰撞检查…（选两个链接 + clearance）、清除结果 |
  * | BIM 查看 | 显示 | 楼层过滤、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
  * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
@@ -43,7 +44,14 @@
  * 也比拦截 `registerRibbonCommand` 干净（那会把宿主注册顺序变成隐式契约）。
  */
 
-import { confirmAction, linkTransformDialog, promptFields, promptPath, unloadLinkDialog } from './bim-dialogs.js'
+import {
+  clashCheckDialog,
+  confirmAction,
+  linkTransformDialog,
+  promptFields,
+  promptPath,
+  unloadLinkDialog,
+} from './bim-dialogs.js'
 import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
 import { disciplineLabel, projectFilterText } from './logic.js'
 import { selectionText } from './selection-messages.js'
@@ -66,6 +74,9 @@ export const BIM_RIBBON_TAB = Object.freeze({
 
 /** 文件组 id / 标题（测试与验收按它断言组归属）。 */
 export const BIM_FILE_GROUP = Object.freeze({ id: 'file', label: '文件' })
+
+/** 碰撞组 id / 标题（M3：碰撞检查 + 清除结果）。 */
+export const BIM_CLASH_GROUP = Object.freeze({ id: 'clash', label: '碰撞' })
 
 /**
  * 宿主注册的文件命令 id（BIM profile 下要从「开始 → 文件」组隐藏）。
@@ -122,6 +133,13 @@ const ICON_ALIGN =
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<circle cx="12" cy="12" r="3"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/>' +
   '<path d="M5 5l2 2M19 5l-2 2M5 19l2-2M19 19l-2-2"/></svg>'
+// 碰撞：两个立方体相撞 + 星形冲击点，语义是"两个专业在这里撞上了"。
+const ICON_CLASH =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M3 14l5-7 5 7z"/><path d="M11 10l5-7 5 7z"/>' +
+  '<path d="M12 17l1.2 2.8L16 21l-2.8 1.2L12 25l-1.2-2.8L8 21l2.8-1.2z" ' +
+  'transform="translate(0 -2)"/></svg>'
 const ICON_FLOOR =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -463,6 +481,62 @@ export function createBimRibbonCommands({ store, api }) {
           `已对齐「${name}」：平移 (${translate.join(', ')}) m · 旋转 ${rotateZ}° · 缩放 ${scale}。`,
           'info',
         )
+      },
+    },
+    // ── 碰撞组（M3） ─────────────────────────────────────────
+    //
+    // 碰撞检查是"两个链接之间"的动作，所以只有在至少两条链接时才可用；
+    // 结果列表在底部「碰撞结果」面板，点一条会跨链接选中两个构件并定位。
+    {
+      id: 'bim.clash-check',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_CLASH_GROUP.id,
+      groupLabel: BIM_CLASH_GROUP.label,
+      title: '碰撞检查…',
+      order: 50,
+      size: 'small',
+      icon: ICON_CLASH,
+      hint: '选择两个链接与间隙阈值，计算构件之间的硬碰撞；结果进底部「碰撞结果」面板',
+      enabled: () => hasLinks() && state().links.length >= 2 && state().clashStatus !== 'running',
+      disabledReason: () => {
+        if (state().clashStatus === 'running') return '正在计算碰撞，请稍候'
+        if (state().links.length < 2) return '至少导入两个 IFC 链接后才能做碰撞检查'
+        return '当前没有可用的链接'
+      },
+      run: async () => {
+        await clashCheckDialog(api, {
+          links: store.getLinks(),
+          selectedId: state().selection?.primaryLinkId ?? null,
+          onRun: async (input) => {
+            const clashes = await store.runClashCheck(input)
+            if (clashes === null) {
+              const error = state().clashError
+              return {
+                ok: false,
+                message: error?.message ?? '碰撞检查没有完成，请检查链接与阈值后重试。',
+              }
+            }
+            return { ok: true, count: clashes.length }
+          },
+        })
+      },
+    },
+    {
+      id: 'bim.clash-clear',
+      tab: BIM_RIBBON_TAB_ID,
+      group: BIM_CLASH_GROUP.id,
+      groupLabel: BIM_CLASH_GROUP.label,
+      title: '清除结果',
+      order: 51,
+      size: 'small',
+      icon: ICON_SELECT_NONE,
+      hint: '清除当前项目的碰撞结果（项目文档里的 view.clashes 也会一起清掉）',
+      enabled: () => state().clashes.length > 0 && state().clashStatus !== 'running',
+      disabledReason: () => (
+        state().clashes.length > 0 ? '正在计算碰撞，请稍候' : '当前没有碰撞结果'
+      ),
+      run: () => {
+        if (store.clearClashes()) api?.notify?.('已清除碰撞结果。', 'info')
       },
     },
     // ── 显示组 ───────────────────────────────────────────────
