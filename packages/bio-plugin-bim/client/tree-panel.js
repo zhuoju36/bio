@@ -201,9 +201,12 @@ export function createModelTreePanel(store, api) {
         })
 
         clearNode(rowsInner)
+        // 多选高亮用 Set 判定：虚拟窗口每次滚动都要重建行，若每行都
+        // `selectedIds.includes(...)`，24k 选中 + 200 行会退化成 O(n×m)。
+        const selectedIds = new Set(store.getState().selectedIds ?? [])
         for (let index = window.start; index < window.end; index += 1) {
           const data = currentRows[index]
-          const element = createRow(doc, data, store)
+          const element = createRow(doc, data, store, selectedIds)
           // 行高/位置是运行时布局值（pixel），用 setProperty；设计 token 门禁
           // 只拦 `.style.xxx =` 这类主题样式写法。
           element.style.setProperty('top', `${index * TREE_ROW_HEIGHT}px`)
@@ -340,14 +343,14 @@ export function createModelTreePanel(store, api) {
   }
 }
 
-function createRow(doc, row, store) {
+function createRow(doc, row, store, selectedIds) {
   const element = createEl(doc, 'div', 'bio-bim-row')
   element.dataset.bimRow = row.id
   element.dataset.bimKind = row.kind
   // 树行缩进随 depth 动态变化；用 setProperty（设计 token 门禁允许动态尺寸）。
   element.style.setProperty('padding-left', `${6 + row.depth * 14}px`)
   if (row.kind === 'element') addClass(element, 'is-element')
-  if (row.kind === 'element' && store.getState().selectedId === row.id) {
+  if (row.kind === 'element' && selectedIds?.has?.(row.id) === true) {
     addClass(element, 'is-selected')
   }
   if (row.hidden) addClass(element, 'is-hidden')
@@ -383,9 +386,16 @@ function createRow(doc, row, store) {
     element.append(createEl(doc, 'span', 'bio-bim-badge', `${row.count ?? 0} 构件`))
   }
 
-  element.addEventListener('click', () => {
+  element.addEventListener('click', (event) => {
     if (row.kind === 'element') {
-      void store.selectElement(row.id)
+      // 与视口点选同一套修饰键口径：无修饰替换、Shift 加选、Ctrl/Cmd 减选。
+      // 树行不支持框选，但"在多选里点掉一个"必须能表达，否则用户只能去
+      // 视口重新框一次。
+      const toggle = event?.metaKey === true || event?.ctrlKey === true
+      const add = event?.shiftKey === true
+      if (toggle) store.selectElements([row.id], { mode: 'toggle' })
+      else if (add) store.selectElements([row.id], { mode: 'add' })
+      else void store.selectElement(row.id)
       return
     }
     if (row.hasChildren) store.toggleCollapsed(row.id)

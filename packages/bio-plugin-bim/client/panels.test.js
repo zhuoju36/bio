@@ -204,3 +204,50 @@ test('模型树：隐藏选中后行带 is-hidden，手动展开状态跨状态�
   unmount()
   store.dispose()
 })
+
+test('模型树：多选时对应行都高亮；Ctrl 点行可从多选里移除', async () => {
+  const store = await openStore()
+  expandStoreys(store)
+  store.selectElements([WALL_ID, COLUMN_ID])
+  const { container, unmount } = mountTree(store)
+  const wallRow = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
+  const columnRow = collectElements(container, (element) => element.dataset.bimRow === COLUMN_ID)[0]
+  assert.match(String(wallRow.className), /is-selected/)
+  assert.match(String(columnRow.className), /is-selected/)
+
+  // Ctrl 点已选行 = 从选择集移除；另一行仍高亮。
+  wallRow.dispatch('click', { ctrlKey: true })
+  assert.deepEqual(store.getState().selectedIds, [COLUMN_ID])
+  const wallAfter = collectElements(container, (element) => element.dataset.bimRow === WALL_ID)[0]
+  const columnAfter = collectElements(container, (element) => element.dataset.bimRow === COLUMN_ID)[0]
+  assert.doesNotMatch(String(wallAfter.className), /is-selected/)
+  assert.match(String(columnAfter.className), /is-selected/)
+  unmount()
+  store.dispose()
+})
+
+test('属性面板：多选显示数量 + 类型统计，不报错也不请求详情', async () => {
+  const store = await openStore()
+  store.selectElements([WALL_ID, COLUMN_ID])
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createPropertiesPanel(store, {}).mount(container, { workspaceId: null, flash() {} })
+  const text = textOf(container)
+  assert.match(text, /已选 2 个构件/)
+  assert.match(text, /类型统计/)
+  assert.match(text, /墙/)
+  assert.match(text, /柱/)
+  assert.doesNotMatch(text, /没有属性集|读取构件属性失败/)
+  const summary = collectElements(container, (element) => element.dataset.bimPropsCount !== undefined)[0]
+  assert.equal(summary.dataset.bimPropsCount, '2')
+
+  // 回到单选：恢复原有详情（类型/名称/GUID/楼层 + 属性集）。
+  await store.selectElement(WALL_ID)
+  assert.ok(await waitFor(() => store.getState().propertySets.length > 0))
+  const singleText = textOf(container)
+  assert.match(singleText, /墙（IFCWALL）/)
+  assert.match(singleText, /Wall 01/)
+  assert.doesNotMatch(singleText, /已选 2 个构件/)
+  unmount()
+  store.dispose()
+})

@@ -13,10 +13,17 @@
 import * as THREE from 'three'
 import { createPicker, createViewportHost } from '@building-in-one/bio-viewport'
 
+import {
+  boxCorners,
+  boxSelectMode,
+  normalizeScreenBox,
+  selectElementsInBox,
+} from './box-select.js'
 import { createEl, injectPanelStyles } from './dom.js'
 import { formatElapsed, visibleElementCount } from './logic.js'
 import { applyRhinoMouseControls } from './mouse-controls.js'
 import { createBimSceneProvider, BIM_SCENE_PROVIDER_ID } from './scene-provider.js'
+import { selectionBoxModeLabel, selectionText } from './selection-messages.js'
 
 export const VIEWPORT_PANEL_ID = 'bio-plugin-bim.viewport'
 
@@ -24,6 +31,12 @@ export const VIEWPORT_PANEL_ID = 'bio-plugin-bim.viewport'
 const BACKGROUND_FALLBACK = 0x0d1218
 const GRID_MAJOR_FALLBACK = 0x2a3a49
 const GRID_MINOR_FALLBACK = 0x1a2630
+
+/** 选中高亮兜底色（`--bio-warn` 的深色主题值；token 缺失时使用）。 */
+const HIGHLIGHT_FALLBACK = 0xffb454
+
+/** 左键位移超过 4 CSS px 才算框选，否则仍按点选处理（与旧点选阈值一致）。 */
+const BOX_DRAG_THRESHOLD = 4
 
 /**
  * 读宿主主题变量；WebGL 颜色也尽量跟随 CSS token，而不是在 JS 里另写一套色值。
@@ -36,6 +49,37 @@ function tokenColor(root, name, fallback) {
     if (typeof value === 'string' && value !== '') return value
   } catch {
     // 忽略：非浏览器环境没有计算样式。
+  }
+  return fallback
+}
+
+/**
+ * 把 CSS 颜色（token 值）解析成 `0xRRGGBB` 数值，供顶点色使用。
+ *
+ * 只接受 token 常见的 `#rgb` / `#rrggbb` / `rgb()` / `rgba()`：
+ * `--bio-warn` 在深色主题是 `#ffb454`，浅色主题是 `#a96400`，两者都能被
+ * 这个函数读成原始 sRGB 分量。解析失败（变量未定义、值是 `var(...)` 未
+ * 展开）时回退 `fallback`，绝不让选中高亮因为没有主题而失效。
+ */
+export function readTokenColor(root, name, fallback) {
+  const raw = tokenColor(root, name, '')
+  if (typeof raw !== 'string' || raw === '') return fallback
+  const text = raw.trim()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+  if (hex !== null) {
+    const digits = hex[1]
+    if (digits.length === 3) {
+      const r = parseInt(digits[0] + digits[0], 16)
+      const g = parseInt(digits[1] + digits[1], 16)
+      const b = parseInt(digits[2] + digits[2], 16)
+      return (r << 16) | (g << 8) | b
+    }
+    return parseInt(digits, 16)
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(text)
+  if (rgb !== null) {
+    const clamp = (value) => Math.min(255, Math.max(0, Math.round(Number(value))))
+    return (clamp(rgb[1]) << 16) | (clamp(rgb[2]) << 8) | clamp(rgb[3])
   }
   return fallback
 }
@@ -65,6 +109,20 @@ export function createViewportPanel(store, api) {
       const drop = createEl(doc, 'div', 'bio-bim-drop', '松开以打开 IFC 文件')
       const hint = createEl(doc, 'div', 'bio-bim-hint', '拖拽 .ifc 文件到视口也可打开')
       root.append(canvasHost, status, empty, drop, hint)
+
+      /**
+       * 框选矩形（DOM overlay）。
+       *
+       * 为什么不用 WebGL 线：矩形必须贴着**屏幕像素**（用户按下/抬起的坐标），
+       * 三维线会随透视变形且会被模型遮挡；DOM 永远在最上层，也天然支持
+       * "窗口=蓝实线 / 交叉=绿虚线"。颜色/圆角全部由 styles.js 的 token
+       * 类给出，这里只写运行时几何（left/top/width/height）。
+       */
+      const boxOverlay = createEl(doc, 'div', 'bio-bim-vbox')
+      const boxLabel = createEl(doc, 'div', 'bio-bim-vbox-label')
+      boxOverlay.append(boxLabel)
+      boxOverlay.style.setProperty('display', 'none')
+      root.append(boxOverlay)
       container.append(root)
 
       let host = null
@@ -128,9 +186,177 @@ export function createViewportPanel(store, api) {
         }
       }
 
+      /** 画布在客户端坐标里的矩形（框选/投影共用同一个基准）。 */
+      const canvasRect = () => {
+        const element = host?.domElement ?? canvasHost
+        return element.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 }
+      }
+
+      /**
+       * 构件包围盒中心 → 客户端坐标（Playwright 点选/框选定位用）。
+       *
+       * 真实用户看屏幕点；验收脚本没有"眼睛"，只能拿同一套相机矩阵把构件
+       * 投影回来。相机背后的点返回 `null`，不返回一个"镜像"坐标。
+       */
+      const elementScreenPoint = (elementId) => {
+        if (host === null || provider === null) return null
+        const box = typeof provider.elementBounds === 'function'
+          ? provider.elementBounds(elementId)
+          : null
+        if (box === null || box === undefined) return null
+        const rect = canvasRect()
+        if (!(rect.width > 0) || !(rect.height > 0)) return null
+        const center = box.getCenter(new THREE.Vector3())
+        host.camera.updateMatrixWorld()
+        const projected = center.clone().project(host.camera)
+        if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null
+        if (!(projected.z < 1)) return null
+        return {
+          x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
+          y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
+          z: projected.z,
+        }
+      }
+
+      // ── 框选：状态、overlay 与投影 ─────────────────────────────
+      //
+      // 一次左键手势只有两种归宿：位移 ≤4px 是点选，>4px 是框选。状态都放在
+      // `pointerDown` 上，pointerup 一次结算；不在 pointermove 里改变选择，
+      // 避免拖动过程中反复 emit 让属性面板闪。
+      let pointerDown = null
+
+      const hideBoxOverlay = () => {
+        boxOverlay.style.setProperty('display', 'none')
+      }
+
+      /** 刷新矩形几何/模式 class/标签；只在进入框选后调用。 */
+      const renderBoxOverlay = () => {
+        if (pointerDown === null || pointerDown.dragging !== true) {
+          hideBoxOverlay()
+          return
+        }
+        const box = normalizeScreenBox(
+          { x: pointerDown.startX, y: pointerDown.startY },
+          { x: pointerDown.x, y: pointerDown.y },
+        )
+        if (box === null) {
+          hideBoxOverlay()
+          return
+        }
+        const mode = boxSelectMode(pointerDown.startX, pointerDown.x)
+        boxOverlay.style.setProperty('display', 'block')
+        boxOverlay.style.setProperty('left', `${box.left}px`)
+        boxOverlay.style.setProperty('top', `${box.top}px`)
+        boxOverlay.style.setProperty('width', `${box.right - box.left}px`)
+        boxOverlay.style.setProperty('height', `${box.bottom - box.top}px`)
+        // class 同时决定线型（实线/虚线）与配色（accent/ok token）。
+        boxOverlay.className = `bio-bim-vbox is-${mode}`
+        boxLabel.textContent = selectionBoxModeLabel(mode, { doc })
+        // 贴到画布顶部时标签放到矩形内部，避免负 top 被 overflow:hidden 裁掉。
+        if (box.top < 22) boxLabel.className = 'bio-bim-vbox-label is-inside'
+        else boxLabel.className = 'bio-bim-vbox-label'
+      }
+
+      /**
+       * 把候选 AABB 的 8 个角投影到画布像素。
+       *
+       * 只算一次 view-projection 矩阵，再逐角做 4 次乘加；3000 构件 = 2.4 万
+       * 次投影，不分配 `Vector3`，也不会触发 three 的逐点矩阵更新。
+       */
+      const projectCandidates = (candidates) => {
+        if (host === null) return []
+        const rect = canvasRect()
+        if (!(rect.width > 0) || !(rect.height > 0)) return []
+        const camera = host.camera
+        camera.updateMatrixWorld()
+        const viewProjection = new THREE.Matrix4().multiplyMatrices(
+          camera.projectionMatrix,
+          camera.matrixWorldInverse,
+        )
+        const e = viewProjection.elements
+        const project = (point) => {
+          const x = point[0]
+          const y = point[1]
+          const z = point[2]
+          const w = e[3] * x + e[7] * y + e[11] * z + e[15]
+          // w <= 0 表示点在相机背后：投影会落到屏幕另一侧，必须剔除。
+          if (!(w > 1e-9)) return null
+          const nx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w
+          const ny = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w
+          const sx = (nx * 0.5 + 0.5) * rect.width
+          const sy = (-ny * 0.5 + 0.5) * rect.height
+          if (!Number.isFinite(sx) || !Number.isFinite(sy)) return null
+          return [sx, sy]
+        }
+        const projected = []
+        for (const candidate of candidates) {
+          const corners = boxCorners(candidate.min, candidate.max)
+          if (corners.length !== 8) continue
+          projected.push({
+            id: candidate.elementId,
+            points: corners.map(project),
+          })
+        }
+        return projected
+      }
+
+      /**
+       * 结算一次框选。
+       *
+       * 修饰键口径与点选一致：
+       *  - 无修饰：`replace`（替换整组）；
+       *  - Shift：`add`（加选）；
+       *  - Ctrl/Cmd：`toggle`（已选中的移除、未选中的加入）。
+       *
+       * 0 个结果时：替换模式清空选择并提示；加选/减选模式保留原选择（Ctrl
+       * 框空白不应该把整组清掉），只给"没有框中构件"的提示。
+       */
+      const applyBoxSelection = (start, event) => {
+        if (provider === null) return
+        const box = normalizeScreenBox(
+          { x: start.startX, y: start.startY },
+          { x: start.x, y: start.y },
+        )
+        if (box === null) return
+        const mode = boxSelectMode(start.startX, start.x)
+        const startedAt = globalThis.performance?.now?.() ?? Date.now()
+        const candidates = typeof provider.boxCandidates === 'function' ? provider.boxCandidates() : []
+        const projected = projectCandidates(candidates)
+        const picked = selectElementsInBox(projected, box, mode)
+        const selectionMode = event?.metaKey === true || event?.ctrlKey === true
+          ? 'toggle'
+          : event?.shiftKey === true
+            ? 'add'
+            : 'replace'
+        store.selectElements(picked, { mode: selectionMode })
+        const ms = (globalThis.performance?.now?.() ?? Date.now()) - startedAt
+        const modeLabel = selectionBoxModeLabel(mode, { doc })
+        root.dataset.bimBoxMode = mode
+        root.dataset.bimBoxCount = String(picked.length)
+        root.dataset.bimBoxMs = ms.toFixed(1)
+        if (picked.length === 0) {
+          if (selectionMode === 'replace') {
+            store.clearSelection()
+            api?.notify?.(selectionText('selection.box.emptyCleared', { mode: modeLabel }, { doc }), 'info')
+          } else {
+            api?.notify?.(selectionText('selection.box.empty', { mode: modeLabel }, { doc }), 'info')
+          }
+          return
+        }
+        api?.notify?.(
+          selectionText(
+            'selection.box.selected',
+            { mode: modeLabel, count: picked.length },
+            { doc },
+          ),
+          'info',
+        )
+      }
+
       /** Playwright/现场排查用：相机与控制器当前姿态。 */
       const debugViewport = () => {
-        const selectedId = store.getState().selectedId
+        const state = store.getState()
+        const selectedId = state.selectedId
         const box = selectedId !== null && typeof provider?.elementBounds === 'function'
           ? provider.elementBounds(selectedId)
           : null
@@ -143,6 +369,7 @@ export function createViewportPanel(store, api) {
             : null,
           mouseButtons: host?.controls?.mouseButtons ?? null,
           selectedId,
+          selectedIds: [...(state.selectedIds ?? [])],
           selectedBounds: box === null || box === undefined
             ? null
             : {
@@ -150,6 +377,8 @@ export function createViewportPanel(store, api) {
                 max: box.max.toArray(),
                 center: box.getCenter(new THREE.Vector3()).toArray(),
               },
+          // 高亮走顶点色，这里给出"真正涂亮的构件/颜色"给验收断言。
+          highlight: typeof provider?.highlightStats === 'function' ? provider.highlightStats() : null,
         }
       }
 
@@ -194,7 +423,12 @@ export function createViewportPanel(store, api) {
         grid.position.y = 0
         host.scene.add(ambient, key, fill, grid)
 
-        provider = createBimSceneProvider({ getView: () => store.getView() })
+        provider = createBimSceneProvider({
+          getView: () => store.getView(),
+          // 高亮色跟主题 token 走：浅色主题下 `--bio-warn` 是深一档的赭黄，
+          // 仍能在浅背景上辨认；无 token 时 provider 内部回退 #ffb454。
+          highlightColor: readTokenColor(root, '--bio-warn', HIGHLIGHT_FALLBACK),
+        })
         host.addSceneProvider(provider)
         // 合并页后拾取走 provider 的 faceIndex → elementId 映射；同一个对象
         // 在宿主里分别登记为 scene provider / pick provider（两类注册表独立）。
@@ -212,6 +446,7 @@ export function createViewportPanel(store, api) {
           fitAll: fit,
           fitElement,
           debug: debugViewport,
+          elementScreenPoint,
         })
 
         let fitAttempts = 0
@@ -259,7 +494,8 @@ export function createViewportPanel(store, api) {
           } else {
             provider.applyView(store.getView(), state.index)
           }
-          provider.applyHighlight(state.selectedId)
+          // 多选：把整个 selectedIds 交给 provider，单选/多选共用一条颜色路径。
+          provider.applyHighlight(state.selectedIds)
           renderOverlay(state)
         }
 
@@ -292,6 +528,7 @@ export function createViewportPanel(store, api) {
           root.dataset.bimTriangles = String(stats.triangles)
           root.dataset.bimStatus = text
           root.dataset.bimSession = state.sessionId ?? ''
+          root.dataset.bimSelected = String((state.selectedIds ?? []).length)
           const showEmpty = state.sessionId === null ||
             (state.geometry.loading === false &&
               !hasGeometry &&
@@ -320,26 +557,85 @@ export function createViewportPanel(store, api) {
         api?.notify?.(`三维视口不可用：${message}`, 'error')
       }
 
-      // ── 点选（合并几何的 faceIndex → 构件） ───────────────────
+      // ── 点选 / 框选（合并几何的 faceIndex → 构件） ──────────────
       //
       // 不用 click：OrbitControls 旋转/平移也会触发 click；这里用
-      // pointerdown/up 的位移阈值区分"点选"与"拖动"。
-      let pointerDown = null
+      // pointerdown/up 的位移阈值区分"点选"与"框选"：
+      //  - ≤4 CSS px：点选（命中构件 → 替换/Shift 加选/Ctrl 减选；点空白清除）；
+      //  - >4 CSS px：框选（窗口/交叉由拖动方向决定，见 box-select.js）。
+      //
+      // 左键在 OrbitControls 里是 null（mouse-controls.js），所以这一整套不会
+      // 和相机操作抢事件；右键/中键在这里直接忽略。
+      const localPointOf = (event) => {
+        const rect = canvasRect()
+        return {
+          x: Number(event?.clientX) - rect.left,
+          y: Number(event?.clientY) - rect.top,
+        }
+      }
       const onPointerDown = (event) => {
-        if (picker === null) return
+        if (provider === null) return
         if (typeof event?.button === 'number' && event.button !== 0) return
-        pointerDown = { x: Number(event?.clientX), y: Number(event?.clientY) }
+        const point = localPointOf(event)
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+        pointerDown = {
+          startX: point.x,
+          startY: point.y,
+          x: point.x,
+          y: point.y,
+          dragging: false,
+          shiftKey: event?.shiftKey === true,
+          ctrlKey: event?.ctrlKey === true,
+          metaKey: event?.metaKey === true,
+        }
+        // 捕获指针：拖出画布再松手也能结算，不会留下半截矩形。
+        try {
+          root.setPointerCapture?.(event?.pointerId)
+        } catch {
+          // 假 DOM / 老浏览器没有指针捕获：不捕获也能用（只是拖出画布会丢 up）。
+        }
+      }
+      const onPointerMove = (event) => {
+        if (pointerDown === null) return
+        const point = localPointOf(event)
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+        pointerDown.x = point.x
+        pointerDown.y = point.y
+        if (
+          pointerDown.dragging !== true &&
+          (Math.abs(point.x - pointerDown.startX) > BOX_DRAG_THRESHOLD ||
+            Math.abs(point.y - pointerDown.startY) > BOX_DRAG_THRESHOLD)
+        ) {
+          pointerDown.dragging = true
+        }
+        if (pointerDown.dragging === true) renderBoxOverlay()
       }
       const onPointerUp = (event) => {
         const start = pointerDown
         pointerDown = null
-        if (start === null || picker === null || provider === null) return
-        const x = Number(event?.clientX)
-        const y = Number(event?.clientY)
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return
-        // 超过 4 CSS px 视为拖动（旋转/平移），不改变选择。
-        if (Math.abs(x - start.x) > 4 || Math.abs(y - start.y) > 4) return
-        if (!picker.setFromClient(x, y)) return
+        hideBoxOverlay()
+        try {
+          root.releasePointerCapture?.(event?.pointerId)
+        } catch {
+          // 同上：没有指针捕获时忽略。
+        }
+        if (start === null || provider === null) return
+        if (start.dragging === true) {
+          // 用松手坐标结算：pointermove 的最后一帧可能还没到（快速拖拽）。
+          const point = localPointOf(event)
+          if (Number.isFinite(point.x) && Number.isFinite(point.y)) {
+            start.x = point.x
+            start.y = point.y
+          }
+          applyBoxSelection(start, event)
+          return
+        }
+        // 点选需要拾取器；没有拾取器时框选/树选中仍可用。
+        if (picker === null) return
+        const clientX = Number(event?.clientX)
+        const clientY = Number(event?.clientY)
+        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return
+        if (!picker.setFromClient(clientX, clientY)) return
         let hit = null
         try {
           hit = picker.pickProviders([provider])
@@ -347,16 +643,27 @@ export function createViewportPanel(store, api) {
           console.warn('[bio-plugin-bim] 拾取失败', error)
           return
         }
+        const toggle = event?.metaKey === true || event?.ctrlKey === true
+        const add = event?.shiftKey === true
         if (hit === null) {
-          store.clearSelection()
+          // 空白单击清除选择；带修饰键时不误清（用户可能在做加选/减选）。
+          if (!toggle && !add) store.clearSelection()
           return
         }
         const id = hit.selection?.id
         if (id === undefined || id === null) return
-        void store.selectElement(String(id))
+        if (toggle) store.selectElements([String(id)], { mode: 'toggle' })
+        else if (add) store.selectElements([String(id)], { mode: 'add' })
+        else void store.selectElement(String(id))
+      }
+      const onPointerCancel = () => {
+        pointerDown = null
+        hideBoxOverlay()
       }
       root.addEventListener('pointerdown', onPointerDown)
+      root.addEventListener('pointermove', onPointerMove)
       root.addEventListener('pointerup', onPointerUp)
+      root.addEventListener('pointercancel', onPointerCancel)
 
       // ── 拖拽打开 ─────────────────────────────────────────────
       let dragDepth = 0
@@ -405,7 +712,9 @@ export function createViewportPanel(store, api) {
         root.removeEventListener('dragleave', onDragLeave)
         root.removeEventListener('drop', onDrop)
         root.removeEventListener('pointerdown', onPointerDown)
+        root.removeEventListener('pointermove', onPointerMove)
         root.removeEventListener('pointerup', onPointerUp)
+        root.removeEventListener('pointercancel', onPointerCancel)
         picker?.dispose?.()
         picker = null
         disposeMouseControls()

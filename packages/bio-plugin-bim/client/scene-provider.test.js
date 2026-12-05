@@ -14,6 +14,7 @@ import { test } from 'node:test'
 
 import * as THREE from 'three'
 
+import { colorForType } from './logic.js'
 import { createBimSceneProvider } from './scene-provider.js'
 
 function makeOwnership() {
@@ -79,12 +80,32 @@ function createProvider(options = {}) {
     getView: options.getView ?? (() => ({})),
     scheduleFrame: options.scheduleFrame ?? ((callback) => { callback(); return 0 }),
     now: options.now ?? (() => 0),
+    // 测试用纯红：与任何类型哈希色都不同，断言顶点分量时不用记浮点值。
+    highlightColor: options.highlightColor ?? 0xff0000,
   })
   provider.build({ scene, ownership, requestRender() { renders += 1 } })
   const modelGroup = () => scene.children.find((child) => child.name === 'BIM 模型')
   const modelMeshes = () => modelGroup().children.filter((child) => child.isMesh)
   return { scene, ownership, provider, modelGroup, modelMeshes, renderCount: () => renders }
 }
+
+/** 取某个顶点的颜色分量（Float32 存储，比较时留 1e-6 容差）。 */
+function colorAt(mesh, vertex) {
+  const attribute = mesh.geometry.getAttribute('color')
+  const offset = vertex * 3
+  return [attribute.array[offset], attribute.array[offset + 1], attribute.array[offset + 2]]
+}
+
+function assertColor(actual, expected, message) {
+  for (let index = 0; index < 3; index += 1) {
+    assert.ok(
+      Math.abs(actual[index] - expected[index]) < 1e-6,
+      `${message ?? '颜色'}：分量 ${index} 期望 ${expected[index]}，实际 ${actual[index]}`,
+    )
+  }
+}
+
+const HIGHLIGHT_RED = [1, 0, 0]
 
 test('v2：一页两个 chunk 只建一个 mesh；faceIndex → elementId', () => {
   const { provider, modelMeshes, ownership } = createProvider()
@@ -171,25 +192,32 @@ test('v2：索引里没有构件时退回合并页 storeyId 做楼层过滤', ()
   assert.equal(mesh.geometry.getIndex().count, 6, '恢复可见时回到完整索引')
 })
 
-test('v2：逐构件隐藏参与可见性过滤，恢复后索引回到完整', () => {
+test('v2：逐构件隐藏参与可见性过滤，恢复后索引与高亮颜色都回来', () => {
   const view = { hiddenElements: new Set() }
-  const { provider, modelMeshes, modelGroup, renderCount } = createProvider({ getView: () => view })
+  const { provider, modelMeshes, renderCount } = createProvider({ getView: () => view })
   provider.setPages([samplePage()], sampleIndex())
   const [mesh] = modelMeshes()
   assert.equal(mesh.geometry.getIndex().count, 6)
+  const wallBase = colorForType('IFCWALL')
 
-  // 隐藏 40：只保留 41 的三角形；拾取 40 也不返回。
+  // 先选中 40 并涂红；再隐藏它：顶点色必须恢复基础色（隐藏构件不留亮色）。
+  provider.applyHighlight('40')
+  assertColor(colorAt(mesh, 0), HIGHLIGHT_RED, '选中 40 应涂高亮色')
   view.hiddenElements = new Set(['40'])
   const rendersBefore = renderCount()
   provider.applyView(view, sampleIndex())
   assert.ok(renderCount() > rendersBefore, '可见性变化必须请求重绘（否则画面停在旧帧）')
-  provider.applyHighlight('40')
   assert.equal(mesh.geometry.getIndex().count, 3)
   assert.deepEqual(provider.resolve({ object: mesh, faceIndex: 0 }), { kind: 'element', id: '41' })
   assert.equal(provider.resolve({ object: mesh, faceIndex: 1 }), null)
   assert.equal(mesh.visible, true, '只隐藏一个构件时整页仍可见')
-  const helper = modelGroup().children.find((child) => String(child.type) === 'Box3Helper')
-  assert.equal(helper.visible, false, '隐藏的构件不应再画选中包围盒')
+  assertColor(colorAt(mesh, 0), wallBase, '隐藏的选中构件应恢复基础色')
+  assert.deepEqual(provider.highlightStats().highlighted, [], '隐藏后不再算"已高亮"')
+
+  // 取消隐藏：选择还在（store 没有清），高亮跟着回来。
+  view.hiddenElements = new Set()
+  provider.applyView(view, sampleIndex())
+  assertColor(colorAt(mesh, 0), HIGHLIGHT_RED, '恢复显示后选中构件重新高亮')
 
   // 两个都隐藏：整页不可见（与楼层全隐藏同一路径）。
   view.hiddenElements = new Set(['40', '41'])
@@ -203,6 +231,7 @@ test('v2：逐构件隐藏参与可见性过滤，恢复后索引回到完整', 
   provider.applyHighlight(null)
   assert.equal(mesh.visible, true)
   assert.equal(mesh.geometry.getIndex().count, 6)
+  assertColor(colorAt(mesh, 0), wallBase, '清除选择后恢复基础色')
 })
 
 test('v2：elementBounds 给出单个构件的包围盒（缩放到选择用）', () => {
@@ -230,18 +259,104 @@ test('v2：elementBounds 给出单个构件的包围盒（缩放到选择用）'
   assert.deepEqual(v1Box.max.toArray(), [1, 1, 0])
 })
 
-test('v2：选中用包围盒高亮（不依赖独立 mesh 改材质）', () => {
-  const { provider, modelGroup } = createProvider()
+test('v2：选中用顶点色高亮（不建 Box3Helper、不重建几何）', () => {
+  const { provider, modelGroup, modelMeshes, renderCount } = createProvider()
   provider.setPages([samplePage()], sampleIndex())
+  const [mesh] = modelMeshes()
+  const wallBase = colorForType('IFCWALL')
+  const columnBase = colorForType('IFCCOLUMN')
+  const trianglesBefore = provider.stats().triangles
+  const indexAttribute = mesh.geometry.getIndex()
+
   provider.applyHighlight('41')
-  const helper = modelGroup().children.find((child) => String(child.type) === 'Box3Helper')
-  assert.ok(helper !== undefined, '高亮 helper 应挂在模型组下')
-  assert.equal(helper.visible, true)
-  assert.deepEqual(helper.box.min.toArray(), [2, 0, 0])
-  assert.deepEqual(helper.box.max.toArray(), [3, 1, 0])
+  assertColor(colorAt(mesh, 0), wallBase, '未选中的 40 保持基础色')
+  assertColor(colorAt(mesh, 3), HIGHLIGHT_RED, '选中的 41 涂高亮色')
+  assert.deepEqual(provider.highlightStats().highlighted, ['41'])
+  assert.equal(
+    modelGroup().children.some((child) => String(child.type) === 'Box3Helper'),
+    false,
+    '不应再创建选中包围盒',
+  )
+  assert.equal(mesh.geometry.getIndex(), indexAttribute, '高亮不替换 index buffer')
+  assert.equal(provider.stats().triangles, trianglesBefore, '高亮不重建几何')
+
+  // 多选：两个构件同时高亮。
+  provider.applyHighlight(['40', '41'])
+  assertColor(colorAt(mesh, 0), HIGHLIGHT_RED, '40 也高亮')
+  assertColor(colorAt(mesh, 3), HIGHLIGHT_RED, '41 仍高亮')
+  assert.deepEqual(provider.highlightStats().highlighted.sort(), ['40', '41'])
+
+  // 幂等：同一选择重复调用不重复写 attribute（不制造无意义重绘）。
+  const version = mesh.geometry.getAttribute('color').version
+  const renders = renderCount()
+  provider.applyHighlight(['40', '41'])
+  assert.equal(mesh.geometry.getAttribute('color').version, version, '同一选择不应重复改颜色')
+  assert.equal(renderCount(), renders, '没有变化就不请求重绘')
 
   provider.applyHighlight(null)
-  assert.equal(helper.visible, false)
+  assertColor(colorAt(mesh, 0), wallBase, '清除后 40 恢复基础色')
+  assertColor(colorAt(mesh, 3), columnBase, '清除后 41 恢复基础色')
+  assert.deepEqual(provider.highlightStats().highlighted, [])
+})
+
+test('v2：boxCandidates 逐 chunk 返回 AABB（同一构件的多个 chunk 都保留）', () => {
+  const view = {}
+  const { provider } = createProvider({ getView: () => view })
+  const page = {
+    format: 'BIFC2',
+    // 三个三角形：40 两个 chunk（x∈[0,3]），41 一个（x∈[5,6]）。
+    positions: new Float32Array([
+      0, 0, 0, 1, 0, 0, 0, 1, 0,
+      2, 0, 0, 3, 0, 0, 2, 1, 0,
+      5, 0, 0, 6, 0, 0, 5, 1, 0,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7, 8]),
+    chunks: [
+      { elementId: '40', vertexStart: 0, vertexCount: 3, indexStart: 0, indexCount: 3, color: null },
+      { elementId: '40', vertexStart: 3, vertexCount: 3, indexStart: 3, indexCount: 3, color: null },
+      { elementId: '41', vertexStart: 6, vertexCount: 3, indexStart: 6, indexCount: 3, color: null },
+    ],
+  }
+  provider.setPages([page], sampleIndex())
+  const candidates = provider.boxCandidates()
+  assert.equal(candidates.length, 3, '三个 chunk 各一个候选（同一构件不合并）')
+  assert.deepEqual(
+    candidates.filter((candidate) => candidate.elementId === '40').map((candidate) => candidate.min[0]),
+    [0, 2],
+    '同一构件的两个 chunk 都保留各自的 AABB',
+  )
+
+  view.hiddenStoreys = new Set(['L1'])
+  provider.applyView(view, sampleIndex())
+  assert.deepEqual(provider.boxCandidates().map((candidate) => candidate.elementId), ['41'])
+
+  view.hiddenStoreys = new Set()
+  view.isolatedId = '41'
+  provider.applyView(view, sampleIndex())
+  assert.deepEqual(provider.boxCandidates().map((candidate) => candidate.elementId), ['41'])
+
+  view.isolatedId = null
+  view.hiddenElements = new Set(['40', '41'])
+  provider.applyView(view, sampleIndex())
+  assert.deepEqual(provider.boxCandidates(), [], '全部隐藏时没有候选')
+})
+
+test('v1：每个 chunk 的顶点色也支持高亮/恢复', () => {
+  const { provider, modelMeshes } = createProvider()
+  const makeChunk = (elementId) => ({
+    elementId,
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    normals: null,
+    indices: new Uint32Array([0, 1, 2]),
+    color: null,
+  })
+  provider.setModel([makeChunk('40'), makeChunk('41')], sampleIndex())
+  const [first, second] = modelMeshes()
+  provider.applyHighlight('40')
+  assertColor(colorAt(first, 0), HIGHLIGHT_RED)
+  assertColor(colorAt(second, 0), colorForType('IFCCOLUMN'))
+  provider.applyHighlight(null)
+  assertColor(colorAt(first, 0), colorForType('IFCWALL'))
 })
 
 test('v1：旧服务端 chunk 仍每 chunk 一个 mesh，faceIndex 缺省也能拾取', () => {

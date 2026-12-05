@@ -17,9 +17,16 @@
  *
  * ## 拾取与高亮
  *
- * 合并后不再有"每构件一个 mesh"，选中用 `Box3Helper` 画包围盒；raycast 的
- * 三角形 `faceIndex` 经 `faceElement` 找回 elementId（v1 直接读 mesh 的
- * userData）。高亮与楼层过滤都不重建整页几何。
+ * 合并后不再有"每构件一个 mesh"，raycast 的三角形 `faceIndex` 经
+ * `faceElement` 找回 elementId（v1 直接读 mesh 的 userData）。
+ *
+ * 选中高亮走**顶点色**：建页时把按类型哈希色写进 `color` 属性并缓存一份
+ * `baseColors`；选择变化时只改选中构件覆盖的顶点区间，其余写回基础色。
+ * 不建 `Box3Helper`（CAD3D 的主体选中也是材质高亮，BIM 对齐），也不重建
+ * 几何/材质——一个 mesh 的顶点颜色改完只置 `needsUpdate`。
+ *
+ * 楼层过滤/隔离/逐构件隐藏只改索引与可见性，高亮与过滤使用同一套
+ * `isElementVisibleById`：看不见的构件不会在背面留一块亮色。
  *
  * ## 所有权
  *
@@ -46,8 +53,17 @@ import {
 /** provider id：视口诊断/验收据此确认 BIM 内容确实注册进来了。 */
 export const BIM_SCENE_PROVIDER_ID = 'bio-plugin-bim.model'
 
-/** 选中高亮色（暖黄，与深色背景/类型色都区分得开）。 */
-const HIGHLIGHT_COLOR = 0xffc857
+/**
+ * 选中高亮色兜底（暖黄 `#ffb454`，与深色背景/类型色都区分得开）。
+ *
+ * 首选由视口面板从 `--bio-warn` token 读出后注入（`highlightColor` 选项）；
+ * token 缺失（纯 Node 测试、宿主没挂主题）时才用这组分量。注意这里存的是
+ * **原始 sRGB 分量**，与 `colorForType()` 写进顶点色的口径一致；不要用
+ * `THREE.Color` 的线性化值，否则同一个像素会比 token 色偏暗。
+ *
+ * `#ffb454` → `[1, 180/255, 84/255]`。
+ */
+const HIGHLIGHT_RGB = Object.freeze([1, 180 / 255, 84 / 255])
 
 /** 单帧建页预算（ms）；至少建 1 页，保证 8 ms 的页也不会永远排队。 */
 export const PAGE_BUILD_FRAME_BUDGET_MS = 8
@@ -65,19 +81,44 @@ function defaultNow() {
 }
 
 /**
+ * 高亮色归一化：接受 `0xRRGGBB` 或 `[r,g,b]`（0..1），非法值回退 `#ffb454`。
+ *
+ * 数组分量按最大值 1 截断而不抛错：token 解析失败/调用方传错类型时，用户
+ * 仍能看到一个可辨认的高亮色，而不是"选中没反应"。
+ */
+export function normalizeHighlightColor(value) {
+  if (Array.isArray(value) && value.length >= 3) {
+    const rgb = value.slice(0, 3).map((channel) => {
+      const number = Number(channel)
+      return Number.isFinite(number) ? Math.min(1, Math.max(0, number)) : 0
+    })
+    return rgb
+  }
+  const hex = Number(value)
+  if (Number.isInteger(hex) && hex >= 0 && hex <= 0xffffff) {
+    return [((hex >> 16) & 0xff) / 255, ((hex >> 8) & 0xff) / 255, (hex & 0xff) / 255]
+  }
+  return [...HIGHLIGHT_RGB]
+}
+
+/**
  * 创建 provider。
  *
  * @param {{
  *   getView?: () => object,
  *   scheduleFrame?: (callback: () => void) => number,
  *   now?: () => number,
+ *   highlightColor?: number | readonly number[],
  * }} options
- *   `getView` 返回当前过滤/隔离状态；`scheduleFrame` / `now` 是测试注入点。
+ *   `getView` 返回当前过滤/隔离状态；`scheduleFrame` / `now` 是测试注入点；
+ *   `highlightColor` 是 0xRRGGBB 或 `[r,g,b]`（0..1），缺省用 `#ffb454`。
  */
 export function createBimSceneProvider(options = {}) {
   const getView = options.getView ?? (() => ({}))
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
   const now = options.now ?? defaultNow
+  /** 高亮色分量（原始 sRGB，0..1）；由 `options.highlightColor` 注入。 */
+  let highlightColor = normalizeHighlightColor(options.highlightColor)
 
   let scene = null
   let ownership = null
@@ -103,10 +144,9 @@ export function createBimSceneProvider(options = {}) {
   let pendingPages = []
   let pumpScheduled = false
 
-  /** 高亮包围盒（全局复用一个，避免每次选中新建对象）。 */
-  let highlightHelper = null
-  let highlightBox = null
-  let selectedId = null
+  /** 当前选中的构件（已规范化、去重；顺序不影响高亮，只影响诊断输出）。 */
+  let selectedIds = []
+  let selectedSet = new Set()
 
   // ── 模型生命周期 ─────────────────────────────────────────────
 
@@ -129,8 +169,6 @@ export function createBimSceneProvider(options = {}) {
 
   function resetModel() {
     disposeModelResources()
-    if (highlightHelper !== null) highlightHelper.visible = false
-    if (highlightBox !== null) highlightBox.makeEmpty()
   }
 
   function ensureMaterial() {
@@ -147,20 +185,6 @@ export function createBimSceneProvider(options = {}) {
     })
     ownership?.add(material, 'bim:model:material')
     return material
-  }
-
-  function ensureHighlightHelper() {
-    if (highlightHelper !== null || group === null) return highlightHelper
-    highlightBox = new THREE.Box3()
-    highlightHelper = new THREE.Box3Helper(highlightBox, HIGHLIGHT_COLOR)
-    highlightHelper.name = 'BIM 选中高亮'
-    highlightHelper.visible = false
-    group.add(highlightHelper)
-    if (ownership !== null) {
-      ownership.add(highlightHelper.geometry, 'bim:highlight:geometry')
-      ownership.add(highlightHelper.material, 'bim:highlight:material')
-    }
-    return highlightHelper
   }
 
   // ── v1：每 chunk 一个 mesh（兼容路径） ───────────────────────
@@ -189,14 +213,17 @@ export function createBimSceneProvider(options = {}) {
       geometry.setIndex(new THREE.BufferAttribute(chunk.indices, 1))
       // 类型色写 vertex color：与 v2 共用同一个材质，切模型不重建 shader。
       const vertexCount = chunk.positions.length / 3
-      const colors = new Float32Array(vertexCount * 3)
+      const baseColors = new Float32Array(vertexCount * 3)
       const color = chunk.color ?? colorForType(element?.type ?? 'UNKNOWN')
       for (let vertex = 0; vertex < vertexCount; vertex += 1) {
         const offset = vertex * 3
-        colors[offset] = color[0]
-        colors[offset + 1] = color[1]
-        colors[offset + 2] = color[2]
+        baseColors[offset] = color[0]
+        baseColors[offset + 1] = color[1]
+        baseColors[offset + 2] = color[2]
       }
+      // 颜色属性是**可变副本**，基础色单独缓存：清除选中时按区间写回，
+      // 不用重新跑类型哈希/扫整页顶点。v1 一个 chunk 就是一个构件，最简。
+      const colors = baseColors.slice()
       geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
       geometry.computeBoundingBox()
       geometry.computeBoundingSphere()
@@ -213,11 +240,16 @@ export function createBimSceneProvider(options = {}) {
         geometry,
         elementId,
         box: chunkBounds(chunk.positions, 0, vertexCount),
+        baseColors,
+        colorAttribute: geometry.getAttribute('color'),
+        highlighted: false,
       }
       chunkRecords.push(record)
       recordByMesh.set(mesh, record)
     }
-    applyHighlight(selectedId)
+    // 模型重建后把当前选择重新涂上：否则"重新打开/切换服务端格式"会让
+    // 已选构件悄悄恢复基础色，而 store 里仍是选中态。
+    applyHighlight(selectedIds)
     requestRender?.()
   }
 
@@ -277,7 +309,7 @@ export function createBimSceneProvider(options = {}) {
     } while (pendingPages.length > 0)
 
     applyView(getView(), indexRef)
-    applyHighlight(selectedId)
+    applyHighlight(selectedIds)
     requestRender?.()
     if (pendingPages.length > 0) requestPump()
   }
@@ -291,8 +323,11 @@ export function createBimSceneProvider(options = {}) {
     geometry.setIndex(new THREE.BufferAttribute(merged.indices, 1))
 
     // 类型色按 chunk 的顶点区间写入 vertex color；颜色缓存按类型复用，
-    // 避免每个 chunk 都算一次 FNV 哈希。
-    const colors = new Float32Array(vertexCount * 3)
+    // 避免每个 chunk 都算一次 FNV 哈希。`baseColors` 是"未选中"的权威副本：
+    // 选择清除/隐藏时按区间写回，不需要重新查类型再算哈希。
+    const baseColors = new Float32Array(vertexCount * 3)
+    // elementId → 该构件在本页覆盖的 range 列表（同一构件可能有多个 chunk）。
+    const elementRanges = new Map()
     const colorCache = new Map()
     for (const range of merged.ranges) {
       const type = indexRef?.elements?.get(range.elementId)?.type ?? 'UNKNOWN'
@@ -305,13 +340,20 @@ export function createBimSceneProvider(options = {}) {
         }
       }
       const start = range.vertexStart * 3
-      const end = Math.min(colors.length, (range.vertexStart + range.vertexCount) * 3)
+      const end = Math.min(baseColors.length, (range.vertexStart + range.vertexCount) * 3)
       for (let offset = start; offset < end; offset += 3) {
-        colors[offset] = color[0]
-        colors[offset + 1] = color[1]
-        colors[offset + 2] = color[2]
+        baseColors[offset] = color[0]
+        baseColors[offset + 1] = color[1]
+        baseColors[offset + 2] = color[2]
       }
+      let ranges = elementRanges.get(range.elementId)
+      if (ranges === undefined) {
+        ranges = []
+        elementRanges.set(range.elementId, ranges)
+      }
+      ranges.push(range)
     }
+    const colors = baseColors.slice()
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
     geometry.computeBoundingBox()
     geometry.computeBoundingSphere()
@@ -335,6 +377,11 @@ export function createBimSceneProvider(options = {}) {
       indexMode: 'full',
       // 拾取用面号映射：整页模式直接引用 merged，过滤后替换为收缩版。
       pickTarget: merged,
+      baseColors,
+      colorAttribute: geometry.getAttribute('color'),
+      elementRanges,
+      /** 当前已涂高亮的构件 id；用集合差量避免整页重写。 */
+      highlightedIds: new Set(),
     }
     pageRecords.push(record)
     recordByMesh.set(mesh, record)
@@ -426,7 +473,14 @@ export function createBimSceneProvider(options = {}) {
     // 宿主是按需渲染（OrbitControls change / provider 请求才画一帧）：
     // 只改 mesh.visible/index 不请求重绘，用户会看到"状态条说隐藏了、
     // 画面还是旧帧"的假成功。这是隐藏选中/楼层过滤都必须显式 request 的原因。
-    if (dirty) requestRender?.()
+    //
+    // 可见性变化也要重算高亮：选中构件被楼层/隔离/逐构件隐藏后，它的顶点
+    // 色必须立刻恢复基础色（否则看不见的构件在背面留一块亮色，切回来时
+    // 又像"自己亮着"）。
+    if (dirty) {
+      syncHighlight()
+      requestRender?.()
+    }
   }
 
   /**
@@ -456,43 +510,192 @@ export function createBimSceneProvider(options = {}) {
     return box
   }
 
-  /** 选中高亮：用一个 Box3Helper 画构件包围盒（合并后不再改材质色）。 */
-  function applyHighlight(id) {
-    selectedId = typeof id === 'string' ? id : null
-    if (group === null) return
-    const helper = ensureHighlightHelper()
-    if (helper === null) return
-    if (selectedId === null) {
-      const wasVisible = helper.visible
-      helper.visible = false
-      if (wasVisible) requestRender?.()
-      return
+  /** 选中集合规范化：字符串 / 数组 / null 都接受，去重且只保留非空字符串。 */
+  function normalizeSelection(ids) {
+    const list = typeof ids === 'string' ? [ids] : Array.isArray(ids) ? ids : []
+    const result = []
+    const seen = new Set()
+    for (const raw of list) {
+      if (typeof raw !== 'string' || raw === '' || seen.has(raw)) continue
+      seen.add(raw)
+      result.push(raw)
     }
-    // 构件被隐藏（逐构件/楼层/隔离过滤）时，选中包围盒也必须一起消失：
-    // 否则用户点了「隐藏选中」还看到一个黄色空盒子，会以为隐藏没生效。
-    if (!isElementVisibleById(selectedId, getView(), indexRef)) {
-      const wasVisible = helper.visible
-      helper.visible = false
-      if (wasVisible) requestRender?.()
-      return
-    }
-    const box = elementBox(selectedId)
-    if (box.isEmpty()) {
-      helper.visible = false
-      requestRender?.()
-      return
-    }
-    highlightBox.copy(box)
-    helper.visible = true
-    helper.updateMatrixWorld(true)
-    requestRender?.()
+    return result
   }
 
-  /** 「缩放到选择」用：构件包围盒；没有几何（或构件不在当前模型里）返回 null。 */
+  /** 集合内容比较（不用 JSON，避免顺序差异造成无意义重绘）。 */
+  function sameSet(left, right) {
+    if (left.size !== right.size) return false
+    for (const value of left) if (!right.has(value)) return false
+    return true
+  }
+
+  /**
+   * 把一个 range 的顶点区间涂成 `color`；`color === null` 表示恢复基础色。
+   *
+   * 只改 `color` attribute 的对应区间，不碰 position/index/材质；同一页里
+   * 未选中的构件保持原顶点值，连写都不写。
+   */
+  function paintRange(record, range, color) {
+    const colors = record.colorAttribute?.array
+    if (colors === undefined || colors === null) return
+    const start = Math.max(0, range.vertexStart * 3)
+    const end = Math.min(colors.length, (range.vertexStart + range.vertexCount) * 3)
+    if (end <= start) return
+    if (color === null) {
+      colors.set(record.baseColors.subarray(start, end), start)
+      return
+    }
+    for (let offset = start; offset < end; offset += 3) {
+      colors[offset] = color[0]
+      colors[offset + 1] = color[1]
+      colors[offset + 2] = color[2]
+    }
+  }
+
+  /**
+   * 按当前选中集合刷新顶点色（**只写差量**）。
+   *
+   * 每个页记录保存 `highlightedIds`（上一次涂亮的构件）。新目标集合与它相同
+   * 就整页跳过；不同才把"退出"的构件写回基础色、"进入"的构件涂高亮色。
+   * 3 万个 chunk 的模型里，一次点选通常只触及 1 个页、几个区间。
+   *
+   * 可见性在这里再过一遍：被楼层/隔离/逐构件隐藏的选中构件不涂色，与
+   * `isElementVisibleById` 的过滤口径完全一致。
+   */
+  function syncHighlight() {
+    if (group === null || disposed) return
+    const view = getView()
+    let changed = false
+
+    for (const record of pageRecords) {
+      const target = new Set()
+      // 按**页内构件**遍历而不是按 selectedIds 遍历：一页最多 512 个 chunk，
+      // 而一次全选可能有 24k 个选中 id；后者是 selectedIds × pages 的乘法，
+      // 前者只与 chunk 总数同阶（约 32k）。全部选中时尤其明显。
+      for (const [id, ranges] of record.elementRanges) {
+        if (!selectedSet.has(id)) continue
+        // 同一构件在本页可能有多个 chunk；任意一个 range 的 storeyId 都可作
+        // 兜底（都在同一棵树/同一楼层下）。
+        if (!isElementVisibleById(id, view, indexRef, ranges[0]?.storeyId)) continue
+        target.add(id)
+      }
+      if (sameSet(target, record.highlightedIds)) continue
+      for (const id of record.highlightedIds) {
+        if (target.has(id)) continue
+        for (const range of record.elementRanges.get(id) ?? []) paintRange(record, range, null)
+      }
+      for (const id of target) {
+        if (record.highlightedIds.has(id)) continue
+        for (const range of record.elementRanges.get(id) ?? []) paintRange(record, range, highlightColor)
+      }
+      record.highlightedIds = target
+      if (record.colorAttribute !== undefined && record.colorAttribute !== null) {
+        record.colorAttribute.needsUpdate = true
+      }
+      changed = true
+    }
+
+    for (const record of chunkRecords) {
+      const target = selectedSet.has(record.elementId) &&
+        isElementVisibleById(record.elementId, view, indexRef)
+      if (target === record.highlighted) continue
+      const colors = record.colorAttribute?.array
+      if (colors === undefined || colors === null) continue
+      if (target) {
+        for (let offset = 0; offset < colors.length; offset += 3) {
+          colors[offset] = highlightColor[0]
+          colors[offset + 1] = highlightColor[1]
+          colors[offset + 2] = highlightColor[2]
+        }
+      } else {
+        colors.set(record.baseColors)
+      }
+      record.colorAttribute.needsUpdate = true
+      record.highlighted = target
+      changed = true
+    }
+
+    if (changed) requestRender?.()
+  }
+
+  /**
+   * 设置选中高亮（顶点色方案）。
+   *
+   * 参数兼容旧的单选调用：`string` / `string[]` / `null`。选择状态只影响
+   * `color` attribute，不建 `Box3Helper`、不重建几何；同一选择重复调用是
+   * 幂等的（集合比较后整页跳过）。
+   */
+  function applyHighlight(ids) {
+    selectedIds = normalizeSelection(ids)
+    selectedSet = new Set(selectedIds)
+    syncHighlight()
+  }
+
+  /**
+   * 「缩放到选择」用：构件包围盒；没有几何（或构件不在当前模型里）返回 null。
+   */
   function elementBounds(id) {
     if (group === null) return null
     const box = elementBox(id)
     return box.isEmpty() ? null : box
+  }
+
+  /**
+   * 框选候选：当前**可见** chunk 各一个世界 AABB。
+   *
+   * 刻意**不按构件合并**：框选纯逻辑会按 elementId 聚合全部 chunk（窗口 =
+   * 所有 chunk 在内、交叉 = 任意 chunk 相交）。合并成一个大 AABB 会让两个
+   * chunk 之间的空隙也变成"命中"，交叉框选出现假阳性；逐 chunk 只是多几次
+   * 8 角投影（chunk 总数与几何规模同阶），换来更贴近真实几何的判定。
+   *
+   * 只做 O(chunk) 的 AABB 读取，不扫三角形；隐藏/隔离/楼层过滤在这里先
+   * 过一遍（与 `isElementVisibleById` 同口径），视口面板不再重复判断。
+   */
+  function boxCandidates() {
+    if (group === null || disposed) return []
+    const view = getView()
+    const candidates = []
+    const include = (elementId, chunkBox, storeyId) => {
+      if (chunkBox === null || chunkBox === undefined) return
+      if (!isElementVisibleById(elementId, view, indexRef, storeyId)) return
+      candidates.push({
+        elementId,
+        min: [chunkBox.min[0], chunkBox.min[1], chunkBox.min[2]],
+        max: [chunkBox.max[0], chunkBox.max[1], chunkBox.max[2]],
+      })
+    }
+    for (const record of pageRecords) {
+      // 整页隐藏时逐构件可见性只会更严；先跳过省一次 24k 循环。
+      if (record.mesh.visible === false) continue
+      const ranges = record.merged.ranges
+      for (let index = 0; index < ranges.length; index += 1) {
+        include(ranges[index].elementId, record.chunkBoxes[index], ranges[index].storeyId)
+      }
+    }
+    for (const record of chunkRecords) {
+      if (record.mesh.visible === false) continue
+      include(record.elementId, record.box)
+    }
+    return candidates
+  }
+
+  /** 诊断/验收：当前高亮状态（选中集合、真正涂亮的构件、颜色与页数）。 */
+  function highlightStats() {
+    const highlighted = new Set()
+    for (const record of pageRecords) {
+      for (const id of record.highlightedIds) highlighted.add(id)
+    }
+    for (const record of chunkRecords) {
+      if (record.highlighted) highlighted.add(record.elementId)
+    }
+    return {
+      selected: [...selectedIds],
+      highlighted: [...highlighted],
+      color: [...highlightColor],
+      pages: pageRecords.length,
+      chunks: chunkRecords.length,
+    }
   }
 
   function pickables() {
@@ -635,8 +838,8 @@ export function createBimSceneProvider(options = {}) {
     pageRecords = []
     chunkRecords = []
     recordByMesh = new Map()
-    highlightHelper = null
-    highlightBox = null
+    selectedIds = []
+    selectedSet = new Set()
     group = null
     scene = null
     ownership = null
@@ -660,9 +863,12 @@ export function createBimSceneProvider(options = {}) {
     resolve,
     // PickProvider 的 AABB 粗筛（页级世界 AABB；与上面的 visibleBounds 不是一回事）
     bounds,
+    // 框选候选（逐构件世界 AABB，已过滤可见性；视口面板负责投影 8 角）
+    boxCandidates,
     // 诊断
     visibleBounds,
     elementBounds,
+    highlightStats,
     stats,
   }
 }

@@ -258,6 +258,25 @@ export function visibleElementCount(index, view = {}) {
 }
 
 /**
+ * 当前可见构件的 id 列表（功能区「全选 / 反选」用）。
+ *
+ * 与 `visibleElementCount` 共用同一个 `elementIsVisible` 判定：隐藏楼层、
+ * 楼层单选、隔离、逐构件隐藏的优先级只有一份实现，不会出现"状态条说 10 个、
+ * 全选却选了 12 个"。
+ *
+ * 复杂度 O(构件数)（24k 量级约 1–2 ms），不碰几何；选择本身也只写 store，
+ * 视口按状态差量改顶点色，不需要重建任何 mesh。
+ */
+export function visibleElementIds(index, view = {}) {
+  if (index === null || index === undefined) return []
+  const ids = []
+  for (const element of index.elementList) {
+    if (elementIsVisible(element, view)) ids.push(element.id)
+  }
+  return ids
+}
+
+/**
  * 树行展开。
  *
  * 搜索时忽略用户的折叠状态（命中的路径必须可见），并保留命中节点的祖先；
