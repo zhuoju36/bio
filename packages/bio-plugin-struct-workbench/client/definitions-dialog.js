@@ -299,33 +299,63 @@ export function createDialogFrame(api, options) {
   const root = kit.element('div', 'defs-root')
 
   const listPane = kit.element('section', 'defs-list-pane')
+  const listHead = kit.element('div', 'defs-list-head')
   const listTitle = kit.element('div', 'defs-list-title', options.listTitle)
 
   const listNode = kit.element('div', 'defs-list')
 
   const listActions = kit.element('div', 'defs-list-actions')
 
-  /** 左列表下方的小按钮（新建 / 复制 / 删除）。 */
-  const listButton = (className, label, onClick, variant) =>
-    kit.button({
-      label,
-      className,
-      size: 'sm',
-      variant: variant ?? 'secondary',
-      onClick,
-    }).element
+  /**
+   * 列表头右侧的图标动作（新建 / 复制 / 删除）。
+   *
+   * 为什么从"列表下方一排文字按钮"改到这里：底部按钮把列表高度吃掉一行，
+   * 又和右侧表单页脚的「取消/确定」形成两条按钮带，视觉上分不清哪条属于
+   * 列表。图标放在列表标题同一行，动作归属清楚，也省出一行列表高度。
+   * 图标用内联 SVG（描边 currentColor），与功能区图标同一语言；文字留给
+   * aria-label/title，不占宽度。
+   */
+  const iconAction = (className, label, svgBody, onClick, danger = false) => {
+    const button = doc.createElement('button')
+    button.type = 'button'
+    button.className =
+      `bio-ui-btn bio-ui-btn--icon bio-ui-btn--ghost bio-ui-btn--sm defs-icon-btn ${className}` +
+      (danger ? ' is-danger' : '')
+    button.title = label
+    button.setAttribute('aria-label', label)
+    button.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+      `${svgBody}</svg>`
+    button.addEventListener('click', onClick)
+    return button
+  }
 
-  const newButton = listButton('defs-new', options.newLabel, () => options.onNew())
-  const copyButton = listButton('defs-copy', '复制', () => options.onCopy())
-  const deleteButton = listButton(
+  const newButton = iconAction(
+    'defs-new',
+    options.newLabel.replace(/^\+\s*/, '') || '新建',
+    '<path d="M12 5v14M5 12h14"/>',
+    () => options.onNew(),
+  )
+  const copyButton = iconAction(
+    'defs-copy',
+    '复制',
+    '<rect x="9" y="9" width="11" height="11" rx="1.5"/>' +
+      '<path d="M5 15V5.5A1.5 1.5 0 0 1 6.5 4H16"/>',
+    () => options.onCopy(),
+  )
+  const deleteButton = iconAction(
     'defs-delete',
     '删除',
+    '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9l1-12.5"/>' +
+      '<path d="M10 11v5M14 11v5"/>',
     () => options.onDelete(),
-    'danger',
+    true,
   )
   listActions.append(newButton, copyButton, deleteButton)
+  listHead.append(listTitle, listActions)
 
-  listPane.append(listTitle, listNode, listActions)
+  listPane.append(listHead, listNode)
 
   const formPane = kit.element('section', 'defs-form-pane')
 
