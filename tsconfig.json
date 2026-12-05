@@ -2,6 +2,9 @@
   "files": [],
   "references": [
     {
+      "path": "packages/bio-geom"
+    },
+    {
       "path": "packages/bio-core"
     },
     {

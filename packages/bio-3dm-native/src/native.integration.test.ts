@@ -256,7 +256,12 @@ test(
     assert.equal(native.stats.backend, 'native-cpp')
     assert.ok(native.stats.objectCount > 10_000)
     assert.ok(native.stats.importedObjects > 0)
-    assert.ok((native.stats.skippedByKind['Brep'] ?? 0) > 0)
+    // M1-B2：默认走 --breps-topology，Brep 直接落成中性 brep 对象，
+    // 因此不再出现在 skippedByKind.Brep 里。
+    assert.equal(native.stats.brepMode, 'neutral')
+    assert.ok(native.stats.brepsTopology > 0)
+    assert.equal(native.stats.brepsImported, 0)
+    assert.ok(native.stats.brepsJsonBytes > 0)
     assert.ok(native.stats.sidecarElapsedMs > 0)
     assert.ok(native.stats.sidecarRssBytes > 0)
 
@@ -267,12 +272,28 @@ test(
       timeoutMs: 300_000,
     })
     assert.deepEqual(
-      [native.stats.objectCount, native.stats.importedObjects, native.stats.layerCount],
-      [python.stats.objectCount, python.stats.importedObjects, python.stats.layerCount],
+      [native.stats.objectCount, native.stats.layerCount],
+      [python.stats.objectCount, python.stats.layerCount],
     )
-    assert.deepEqual(native.stats.skippedByKind, python.stats.skippedByKind)
     assert.equal(native.stats.sourceUnits, python.stats.sourceUnits)
-    assert.deepEqual(countKinds(native.document.objects), countKinds(python.document.objects))
+    // Python 后端没有 Brep 行，因此 skippedByKind 只在 Brep 上不同；其余类型
+    // 必须逐项一致（这正是“对象分类没有回归”的断言）。
+    const nativeSkipped = { ...native.stats.skippedByKind }
+    delete nativeSkipped['Brep']
+    const pythonSkipped = { ...python.stats.skippedByKind }
+    delete pythonSkipped['Brep']
+    assert.deepEqual(nativeSkipped, pythonSkipped)
+    // native 多出来的对象就是中性 brep（1 Brep = 1 对象）。
+    assert.equal(
+      native.stats.importedObjects,
+      python.stats.importedObjects + native.stats.brepsTopology,
+    )
+    const nativeKinds = countKinds(native.document.objects)
+    const pythonKinds = countKinds(python.document.objects)
+    delete nativeKinds['brep']
+    assert.deepEqual(nativeKinds, pythonKinds)
+    assert.ok((nativeKinds['brep'] ?? 0) === 0)
+    assert.ok(native.stats.brepsTopology > 0)
   },
 )
 
@@ -296,6 +317,8 @@ test(
     })
     assert.equal(native.stats.objectCount, 113_988)
     assert.ok(native.stats.importedObjects > 4_000)
+    assert.equal(native.stats.brepMode, 'neutral')
+    assert.ok(native.stats.brepsTopology > 0)
     if (!pythonAvailable) return
     const python = await import3dmFromPath(LARGE_3DM, {
       backend: 'python',
@@ -303,11 +326,22 @@ test(
       timeoutMs: 600_000,
     })
     assert.deepEqual(
-      [native.stats.objectCount, native.stats.importedObjects, native.stats.layerCount],
-      [python.stats.objectCount, python.stats.importedObjects, python.stats.layerCount],
+      [native.stats.objectCount, native.stats.layerCount],
+      [python.stats.objectCount, python.stats.layerCount],
     )
-    assert.deepEqual(native.stats.skippedByKind, python.stats.skippedByKind)
-    assert.deepEqual(countKinds(native.document.objects), countKinds(python.document.objects))
+    const nativeSkipped = { ...native.stats.skippedByKind }
+    delete nativeSkipped['Brep']
+    const pythonSkipped = { ...python.stats.skippedByKind }
+    delete pythonSkipped['Brep']
+    assert.deepEqual(nativeSkipped, pythonSkipped)
+    assert.equal(
+      native.stats.importedObjects,
+      python.stats.importedObjects + native.stats.brepsTopology,
+    )
+    const nativeKinds = countKinds(native.document.objects)
+    const pythonKinds = countKinds(python.document.objects)
+    delete nativeKinds['brep']
+    assert.deepEqual(nativeKinds, pythonKinds)
   },
 )
 
@@ -328,6 +362,8 @@ test(
       backend: 'native',
       ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
       maxBreps: 50,
+      // 这条专门验收旧 P362 OCCT 重建路径；M1-B2 默认已改中性拓扑。
+      brepFallback: 'occt',
       brepDeflection: 0.5,
       brepAngle: 0.5,
       timeoutMs: 300_000,

@@ -31,6 +31,7 @@ import type {
   ArchDocument,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
+  GeoBrepDef,
   GeoCurvePrimitive,
   GeoLayerId,
   GeoNurbsCurveDef,
@@ -432,6 +433,14 @@ function geometryFor(
       )
       return mesh
     }
+    case 'brep':
+      // 顶层 brep 由 `writeBrepObjects` 合并写入；走到这里说明它嵌在块定义里，
+      // 没有可用的 writer 上下文，显式失败而不是静默丢几何。
+      throw new Bio3dmError(
+        'bio-3dm-brep-writer-missing',
+        `块定义里的中性 B-Rep ${object.id} 不能由 wasm 导出：` +
+          'ON_Brep 序列化只能走原生 sidecar（--write-brep-json）；请把 B-Rep 移出块定义',
+      )
     default:
       // 明确不伪造：曲线统一后所有曲线走上面的 `nurbs-curve` 分支；本条只剩
       // trimmed/offset 与尚未实现导出的曲面——仍按原逻辑逐条告警（不导出结果
@@ -439,6 +448,71 @@ function geometryFor(
       warnings.push(`对象 ${object.id}（${object.kind}）暂不支持导出为 3dm，已跳过`)
       return undefined
   }
+}
+
+/**
+ * 把原生 sidecar 写好的 Brep 对象合并进最终 3dm。
+ *
+ * 为什么不在 wasm 里直接构造：rhino3dm 没有从控制网/trim 表构造 `ON_Brep`
+ * 的公开入口，3dm Brep 的二进制序列化必须由 OpenNURBS（原生 sidecar）完成。
+ * 这里只做“读入 + 按文档顺序挂回图层/样式”，不解释几何。
+ *
+ * 数量/顺序必须一一对应：sidecar 按输入 NDJSON 顺序写 Brep，调用方也按
+ * `document.objects` 里 `kind:'brep'` 的顺序喂。数量不一致说明写错了对象集，
+ * 显式报错，不静默漏对象。
+ */
+function writeBrepObjects(
+  file: File3dm,
+  document: ArchDocument,
+  layerIndexById: ReadonlyMap<GeoLayerId, number>,
+  warnings: string[],
+  disposer: EmbindDisposer,
+  options: Export3dmOptions,
+): void {
+  const brepObjects = document.objects.filter(
+    (object): object is GeoBrepDef => object.kind === 'brep',
+  )
+  if (brepObjects.length === 0) return
+  if (options.brepBytes === undefined) {
+    throw new Bio3dmError(
+      'bio-3dm-brep-writer-missing',
+      `文档含 ${brepObjects.length} 个中性 B-Rep（brep）对象，但导出没有提供 brepBytes：` +
+        '请先用原生 sidecar 的 --write-brep-json 生成 Brep 3dm 字节，再传给 export3dm；' +
+        '缺少 writer 时不会把 brep 静默丢掉',
+    )
+  }
+  let brepFile: File3dm
+  try {
+    brepFile = disposer.track(rhino.File3dm.fromByteArray(options.brepBytes))
+  } catch (error) {
+    throw new Bio3dmError(
+      'bio-3dm-invalid',
+      `brepBytes 不是可解析的 3dm：${messageOf(error)}`,
+    )
+  }
+  if (brepFile === null || brepFile === undefined) {
+    throw new Bio3dmError('bio-3dm-invalid', 'brepBytes 不是可解析的 3dm（rhino3dm 返回空文件）')
+  }
+  const sourceTable = disposer.track(brepFile.objects())
+  const sourceCount = Number(sourceTable.count)
+  if (sourceCount !== brepObjects.length) {
+    throw new Bio3dmError(
+      'bio-3dm-invalid',
+      `brepBytes 里有 ${sourceCount} 个对象，文档有 ${brepObjects.length} 个 brep；` +
+        '两边必须一一对应（同一份对象集）',
+    )
+  }
+  const objectTable = disposer.track(file.objects())
+  for (let index = 0; index < brepObjects.length; index += 1) {
+    const brepObject = brepObjects[index]
+    if (brepObject === undefined) continue
+    const source = disposer.track(sourceTable.get(index))
+    const geometry = disposer.track(source.geometry())
+    objectTable.add(geometry, attributesFor(brepObject, layerIndexById, disposer))
+  }
+  warnings.push(
+    `Brep：${brepObjects.length} 个中性 B-Rep 由原生 sidecar 写入 3dm（--write-brep-json）`,
+  )
 }
 
 /**
@@ -577,8 +651,22 @@ function writeBlockObjects(
   return guidByDefinition
 }
 
+/**
+ * 导出选项。
+ *
+ * `brepBytes`：由原生 sidecar（`--write-brep-json`）预先写好的、只含 Brep
+ * 对象的 3dm 字节。wasm 路径没有“从控制网构造 ON_Brep”的入口，因此 brep
+ * 对象必须由原生 writer 生成，再在这里合并进最终文件。文档没有 brep 时可省略。
+ */
+export interface Export3dmOptions {
+  readonly brepBytes?: Uint8Array
+}
+
 /** 把文档写成一个 3dm 字节串（模型单位固定米）。 */
-export function export3dm(document: ArchDocument): Export3dmResult {
+export function export3dm(
+  document: ArchDocument,
+  options: Export3dmOptions = {},
+): Export3dmResult {
   const issues = validateArchDocument(document)
   if (hasGeoErrors(issues)) {
     const detail = issues
@@ -591,7 +679,7 @@ export function export3dm(document: ArchDocument): Export3dmResult {
   const warnings: string[] = []
   const disposer = new EmbindDisposer()
   try {
-    return writeDocument(document, warnings, disposer)
+    return writeDocument(document, warnings, disposer, options)
   } finally {
     // 先把字节取出来（在 writeDocument 内），再释放所有 wasm 句柄。
     disposer.dispose()
@@ -602,6 +690,7 @@ function writeDocument(
   document: ArchDocument,
   warnings: string[],
   disposer: EmbindDisposer,
+  options: Export3dmOptions,
 ): Export3dmResult {
   let file: File3dm
   try {
@@ -617,12 +706,19 @@ function writeDocument(
 
   const objectTable = disposer.track(file.objects())
   for (const object of document.objects) {
-    // 块定义/实例已在 writeBlockObjects 里处理；不能再按普通几何写一遍。
-    if (object.kind === 'block-definition' || object.kind === 'block-instance') continue
+    // 块定义/实例已在 writeBlockObjects 里处理；brep 由下方原生字节合并。
+    if (
+      object.kind === 'block-definition' ||
+      object.kind === 'block-instance' ||
+      object.kind === 'brep'
+    ) {
+      continue
+    }
     const geometry = geometryFor(object, warnings, `对象 ${object.id}`, disposer)
     if (geometry === undefined) continue
     objectTable.add(geometry, attributesFor(object, layerIndexById, disposer))
   }
+  writeBrepObjects(file, document, layerIndexById, warnings, disposer, options)
 
   return { bytes: file.toByteArray(), warnings }
 }

@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { validateArchDocument } from '@building-in-one/bio-geo'
 import type { NativeBrepImportResult } from '@building-in-one/bio-occt-native'
 
 import {
@@ -178,6 +179,8 @@ test('导入链路：假 sidecar 的 brep 记录 + fake importer → polysurface
     backend: 'native',
     timeoutMs: 10_000,
     brepImporter: { importBrepJson: async () => fakeResult() },
+    // M1-B2 起默认走中性拓扑；这条用显式 OCCT 回退守住旧 P362 路径。
+    brepFallback: 'occt',
     env: { FAKE_NATIVE_BIN_MODE: 'brep' },
   })
   const polysurface = result.document.objects.find((object) => object.kind === 'polysurface')
@@ -190,6 +193,64 @@ test('导入链路：假 sidecar 的 brep 记录 + fake importer → polysurface
   // 假 sidecar 的 done 报 brepsLimited=1 → 预算命中。
   assert.equal(result.stats.brepsBudgetHit, true)
   await closeBrepImportConfig(resolveBrepImportConfig({}))
+})
+
+test('导入链路：--breps-topology → 文档 brep 对象（不调用 OCCT）', async () => {
+  let importerCalls = 0
+  const result = await import3dmFromPath(dummyFile, {
+    binaryPath: fakeBinary,
+    backend: 'native',
+    timeoutMs: 10_000,
+    maxBreps: 0,
+    // 注入的 OCCT 转换器一次都不该被调用；中性拓扑不探测/不需要 OCCT。
+    brepImporter: {
+      importBrepJson: async () => {
+        importerCalls += 1
+        return fakeResult()
+      },
+    },
+    env: { FAKE_NATIVE_BIN_MODE: 'brep-topology' },
+  })
+  assert.equal(importerCalls, 0)
+  assert.equal(result.stats.brepMode, 'neutral')
+  assert.equal(result.stats.brepsTopology, 1)
+  assert.equal(result.stats.brepsImported, 0)
+  assert.ok(result.stats.brepsJsonBytes > 0)
+  const breps = result.document.objects.filter((object) => object.kind === 'brep')
+  assert.equal(breps.length, 1)
+  const brep = breps[0]
+  if (brep?.kind !== 'brep') assert.fail('没有 brep 对象')
+  assert.equal(brep.topologyComplete, true)
+  assert.equal(brep.brep.faces.length, 10)
+  assert.equal(brep.brep.edges.length, 24)
+  assert.equal(brep.bounds.min.length, 3)
+  // 文档层面的校验必须通过（brep 结构/包围盒）。
+  assert.deepEqual(validateArchDocument(result.document), [])
+  assert.ok(result.warnings.some((warning) => warning.includes('中性 B-Rep')))
+})
+
+test('导入链路：只有 faces 的旧 Brep 行按不完整中性 Brep 导入、不偷偷回退 OCCT', async () => {
+  const result = await import3dmFromPath(dummyFile, {
+    binaryPath: fakeBinary,
+    backend: 'native',
+    timeoutMs: 10_000,
+    brepImporter: {
+      importBrepJson: async () => {
+        throw new Error('中性模式不该调用 OCCT')
+      },
+    },
+    env: { FAKE_NATIVE_BIN_MODE: 'brep' },
+  })
+  assert.equal(result.stats.brepMode, 'neutral')
+  assert.equal(result.stats.brepsTopology, 0)
+  assert.equal(result.stats.brepsFacesOnly, 1)
+  const breps = result.document.objects.filter((object) => object.kind === 'brep')
+  assert.equal(breps.length, 1)
+  const brep = breps[0]
+  if (brep?.kind !== 'brep') assert.fail('应导入不完整中性 Brep')
+  assert.equal(brep.topologyComplete, false)
+  assert.equal(brep.brep.edges.length, 0)
+  assert.ok(result.warnings.some((warning) => warning.includes('只有 faces')))
 })
 
 test('导入链路：没有 OCCT 时保留旧行为并明确告警', async () => {
@@ -210,7 +271,7 @@ test('导入链路：没有 OCCT 时保留旧行为并明确告警', async () =>
       env: { FAKE_NATIVE_BIN_MODE: 'brep' },
     })
     assert.equal(result.stats.brepsImported, 0)
-    assert.ok(result.warnings.some((warning) => warning.includes('Brep') && warning.includes('未转换')))
+    assert.ok(result.warnings.some((warning) => warning.includes('Brep') && warning.includes('未导入')))
   } finally {
     if (previous === undefined) delete process.env[BREP_MAX_ENV]
     else process.env[BREP_MAX_ENV] = previous

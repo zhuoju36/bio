@@ -73,6 +73,7 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'offset-surface': 'surface',
   'shell-surface': 'surface',
   polysurface: 'surface',
+  brep: 'surface',
   mesh: 'mesh',
   'linear-dimension': 'annotation',
   text: 'annotation',
@@ -100,6 +101,7 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' 
   'offset-surface': 'sf',
   'shell-surface': 'sf',
   polysurface: 'sf',
+  brep: 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -284,6 +286,9 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       // 多重曲面的几何是自包含的 BRep 快照；sources 只用于历史/删除保护，
       // 删掉来源曲面不会改变本对象（与 joined-surface 的实时重放不同）。
       return [...object.sources]
+    case 'brep':
+      // 中性 B-Rep 自包含 surfaces/curves/...，不引用其它文档对象。
+      return []
     case 'mesh':
       // 网格是自包含的几何：顶点/索引都在对象内部，不引用其它文档对象。
       return []
@@ -585,6 +590,7 @@ function sampleCurveAt(
     case 'offset-surface':
     case 'shell-surface':
     case 'polysurface':
+    case 'brep':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -628,6 +634,7 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'offset-surface':
     case 'shell-surface':
     case 'polysurface':
+    case 'brep':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -839,6 +846,7 @@ export function surfaceProfilePoints(
     case 'offset-surface':
     case 'shell-surface':
     case 'polysurface':
+    case 'brep':
     case 'point':
     case 'trimmed-curve':
     case 'offset-curve':
@@ -1566,6 +1574,13 @@ function includeObjectBounds(
     include(object.bounds.max)
     return
   }
+  if (object.kind === 'brep') {
+    // 中性 B-Rep 的 bounds 是导入时算好的保守包围盒（顶点 + 控制点），
+    // 取景/框选直接用它，不遍历可能上万的 NURBS 控制点。
+    include(object.bounds.min)
+    include(object.bounds.max)
+    return
+  }
   if (object.kind === 'nurbs-surface') {
     // 控制网面的取景范围是极点网格的凸包上界（B 样条曲面落在控制网凸包内）。
     for (const row of object.poles) {
@@ -2134,6 +2149,14 @@ function transformBlockObject(
         'geo-block-scale-unsupported',
         `块定义里的多重曲面 ${object.id} 不能由文档层展开：BRep 快照的相似变换需要内核；` +
           '请先把多重曲面移出块定义，或在块内改用 joined-surface（按来源曲线重放）',
+      )
+    case 'brep':
+      // 中性 B-Rep 的曲面/曲线都是内核参数化结构；仿射变换要改写控制点与
+      // 有理权，文档层没有这条能力。块里可以存/画，炸开显式失败而不是留错几何。
+      blockExpandFailure(
+        'geo-block-scale-unsupported',
+        `块定义里的中性 B-Rep ${object.id} 不能由文档层展开：控制点/有理权的相似变换需要内核；` +
+          '请先把 B-Rep 移出块定义，或在块内改用 joined-surface（按来源曲线重放）',
       )
     case 'mesh': {
       const decoded = decodeMeshDef(object)

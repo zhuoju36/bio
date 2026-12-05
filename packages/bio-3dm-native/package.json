@@ -36,9 +36,8 @@
   },
   "dependencies": {
     "@building-in-one/bio-geo": "workspace:*",
-    "@building-in-one/bio-occt-native": "workspace:*"
-  },
-  "devDependencies": {
+    "@building-in-one/bio-occt-native": "workspace:*",
+    "@building-in-one/bio-geom": "workspace:*",
     "@building-in-one/bio-3dm": "workspace:*"
   }
 }

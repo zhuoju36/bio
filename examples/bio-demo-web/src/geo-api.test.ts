@@ -46,8 +46,15 @@ import type {
   Vec3,
 } from '@building-in-one/bio-geo'
 import type { GeoPointInput } from '@building-in-one/bio-geo-model'
+import { brepCounts, brepFromThreeDmRecord } from '@building-in-one/bio-geom'
 
 import { export3dm, import3dm } from '@building-in-one/bio-3dm'
+import {
+  collectBrepExports,
+  import3dmFromPath,
+  writeBrepsTo3dm,
+  resolveNative3dmBinary,
+} from '@building-in-one/bio-3dm-native'
 
 import { solidError } from '@building-in-one/bio-solid'
 import type {
@@ -5416,3 +5423,101 @@ test('等分全链路契约：/api/geo/curve/divide → route(divide) → dispat
     /未知的曲线内核操作：divide-distance/,
   )
 })
+
+/* ───────────────────── 中性 B-Rep 导出（M1-B2） ───────────────────── */
+
+function brepDocumentForExport(): ArchDocument {
+  const fixture = JSON.parse(
+    readFileSync(
+      new URL('../../../packages/bio-geom/test/fixtures/brep-topology.json', import.meta.url),
+      'utf8',
+    ),
+  ) as unknown
+  const imported = brepFromThreeDmRecord(fixture)
+  assert.equal(imported.ok, true, imported.ok ? '' : JSON.stringify(imported.issues))
+  if (!imported.ok) throw new Error('unreachable')
+  return {
+    format: 'bio-arch',
+    version: 5,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 1, mesh: 0, annotation: 0, block: 0, layer: 1 },
+    objects: [
+      {
+        kind: 'brep',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        brep: imported.brep,
+        bounds: { min: [-140, 150, 0], max: [-130, 165, 20] },
+        topologyComplete: true,
+      },
+    ],
+  }
+}
+
+test('中性 B-Rep：没有 brepBytes 时导出显式失败（不静默丢几何）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-geo-brep-export-missing-'))
+  try {
+    const service = createGeoService({ dataDir: dir })
+    const imported = service.importParsedDocument(brepDocumentForExport())
+    assert.equal(imported.status, 200)
+    const response = service.export3dm()
+    assert.equal(response.status, 422)
+    const error = errorOf(response)
+    assert.equal(error.code, 'geo-3dm-export-failed')
+    assert.match(error.message, /brepBytes|B-Rep/)
+    // documentRef 是只读引用：导出路由不必为 30k brep 深拷贝整份文档。
+    assert.equal(service.documentRef().objects[0]?.kind, 'brep')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test(
+  '中性 B-Rep：原生 writer 字节 + 服务导出 → 3dm → 重导入计数一致',
+  {
+    skip:
+      resolveNative3dmBinary().ok === false
+        ? '没有构建 tools/3dm-sidecar（3dm-sidecar）'
+        : false,
+  },
+  async () => {
+    const resolution = resolveNative3dmBinary()
+    assert.equal(resolution.ok, true)
+    if (!resolution.ok || resolution.binPath === undefined) return
+    const dir = mkdtempSync(join(tmpdir(), 'bio-geo-brep-export-'))
+    try {
+      const document = brepDocumentForExport()
+      const service = createGeoService({ dataDir: dir })
+      assert.equal(service.importParsedDocument(document).status, 200)
+      const written = await writeBrepsTo3dm(collectBrepExports(document), {
+        binPath: resolution.binPath,
+        timeoutMs: 120_000,
+      })
+      const response = service.export3dm(written.bytes)
+      assert.equal(response.status, 200, JSON.stringify(response.body['error'] ?? {}))
+      const body = response.body as Record<string, unknown>
+      assert.equal(body['filename'], 'model.3dm')
+      const bytes = new Uint8Array(Buffer.from(body['bytesBase64'] as string, 'base64'))
+      const file = join(dir, 'brep-export.3dm')
+      writeFileSync(file, bytes)
+      const reimported = await import3dmFromPath(file, {
+        backend: 'native',
+        binaryPath: resolution.binPath,
+        timeoutMs: 300_000,
+      })
+      const breps = reimported.document.objects.filter((object) => object.kind === 'brep')
+      assert.equal(breps.length, 1)
+      const brep = breps[0]
+      if (brep?.kind !== 'brep') assert.fail('重导入没有 brep')
+      const original = document.objects[0]
+      assert.equal(original?.kind, 'brep')
+      if (original?.kind !== 'brep') return
+      assert.deepEqual(brepCounts(brep.brep), brepCounts(original.brep))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)

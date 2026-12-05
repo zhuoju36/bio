@@ -201,6 +201,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
   assert.deepEqual(data.curves, [])
   assert.deepEqual(data.annotations, [])
   assert.deepEqual(data.surfaces, [])
+  assert.deepEqual(data.breps, [])
   assert.deepEqual(data.meshes, [])
   assert.deepEqual(data.blocks, [])
   assert.equal(collectBounds(EMPTY_DOCUMENT), null)
@@ -210,6 +211,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
     curves: [],
     annotations: [],
     surfaces: [],
+    breps: [],
     meshes: [],
   })
   // 非法输入不抛异常，按空文档处理。
@@ -220,6 +222,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
     curves: [],
     annotations: [],
     surfaces: [],
+    breps: [],
     meshes: [],
     blocks: [],
   })
@@ -1951,4 +1954,102 @@ test('多重曲面（P259）：文档自带网格直接绘制、包围盒/中心
   const kernelGeometry = surfaceGeometryOf(document, findObject(document, 'sf-1'))
   assert.equal(kernelGeometry.kind, 'polysurface')
   assert.deepEqual(kernelGeometry.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+})
+
+/* ── 中性 B-Rep（M1-B2）：bbox 线框占位 / 有 mesh 正常显示 / 属性 ── */
+
+function makeBrepDocument(withMesh = false) {
+  const corners = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+  ]
+  const curves = corners.map((start, index) => ({
+    kind: 'line',
+    start,
+    end: corners[(index + 1) % corners.length],
+  }))
+  const trims = corners.map((start, index) => ({
+    curve3d: index,
+    reversed: false,
+    tolerance: 1e-6,
+    start,
+    end: corners[(index + 1) % corners.length],
+  }))
+  return {
+    format: 'bio-arch',
+    version: 5,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 1, mesh: 0, annotation: 0, block: 0, layer: 1 },
+    objects: [
+      {
+        kind: 'brep',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        brep: {
+          surfaces: [{ kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }],
+          curves,
+          trims,
+          loops: [{ kind: 'outer', trims: [0, 1, 2, 3] }],
+          faces: [{ surface: 0, loops: [0], reversed: false }],
+          edges: [],
+          vertices: [],
+          shells: [],
+          tolerance: 1e-6,
+          flags: { solid: false, closed: false, topologyComplete: false },
+        },
+        bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+        topologyComplete: false,
+        ...(withMesh
+          ? { mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] } }
+          : {}),
+        style: { name: 'BRep 占位' },
+      },
+    ],
+  }
+}
+
+test('中性 B-Rep：无 mesh 时进 breps 桶（bbox 线框），有 mesh 时按网格显示', () => {
+  const wireframe = buildDrawData(makeBrepDocument(false))
+  assert.equal(wireframe.breps.length, 1)
+  assert.equal(wireframe.meshes.length, 0)
+  const brep = wireframe.breps[0]
+  assert.deepEqual(brep.bounds, { min: [0, 0, 0], max: [1, 1, 0] })
+  assert.equal(brep.edges.length, 24, '12 条 bbox 边 = 24 个端点')
+  assert.equal(brep.topologyComplete, false)
+
+  const meshed = buildDrawData(makeBrepDocument(true))
+  assert.equal(meshed.breps.length, 0)
+  assert.equal(meshed.meshes.length, 1)
+  assert.equal(meshed.meshes[0].kind, 'brep')
+  assert.equal(meshed.meshes[0].indices.length, 3)
+})
+
+test('中性 B-Rep：包围盒/中心/轮廓/属性摘要', () => {
+  const document = makeBrepDocument(false)
+  assert.deepEqual(collectBounds(document), { min: [0, 0, 0], max: [1, 1, 0] })
+  assert.deepEqual(objectCenter(document, 'sf-1'), [0.5, 0.5, 0])
+  const outline = objectOutline(document, document.objects[0])
+  assert.equal(outline.points.length, 8)
+  const summary = describeObject(document, 'sf-1')
+  assert.equal(summary.kind, 'brep')
+  assert.equal(summary.kindLabel, '中性 B-Rep')
+  assert.equal(summary.faceCount, 1)
+  assert.equal(summary.trimCount, 4)
+  assert.equal(summary.curveCount, 4)
+  assert.equal(summary.topologyComplete, false)
+  assert.equal(summary.brepDisplay, 'bbox-wireframe')
+  assert.equal(summary.meshLoaded, false)
+})
+
+test('中性 B-Rep：屏幕空间拾取命中 bbox 线框', () => {
+  const document = makeBrepDocument(false)
+  const hit = pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 100, y: 50 })
+  assert.notEqual(hit, null)
+  assert.equal(hit.id, 'sf-1')
+  assert.equal(hit.kind, 'brep')
 })

@@ -16,7 +16,13 @@
       "path": "../bio-geo"
     },
     {
+      "path": "../bio-geom"
+    },
+    {
       "path": "../bio-occt-native"
+    },
+    {
+      "path": "../bio-3dm"
     }
   ]
 }

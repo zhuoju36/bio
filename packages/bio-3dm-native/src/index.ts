@@ -16,6 +16,17 @@
 
 export { import3dmFromPath } from './import.ts'
 export {
+  collectBrepExports,
+  export3dmWithBreps,
+  writeBrepsTo3dm,
+} from './export.ts'
+export type {
+  BrepExportInput,
+  Export3dmWithBrepsResult,
+  WriteBreps3dmOptions,
+  WriteBreps3dmResult,
+} from './export.ts'
+export {
   NATIVE_3DM_BINARY_NAME,
   NATIVE_3DM_BIN_ENV,
   NATIVE_3DM_DISCOVERY_HINT,

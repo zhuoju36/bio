@@ -82,20 +82,36 @@ export interface Import3dmFromPathOptions {
    */
   readonly onProgress?: (progress: Native3dmProgress) => void
   /**
-   * 是否把 Brep 转成文档 `polysurface`（P362）。缺省 true：只有检测到 OCCT
-   * sidecar 时才真正启用；显式 false 表示保持旧行为（Brep 跳过 + 明确告警）。
+   * 是否导入 Brep（多重曲面）。缺省 true。
+   *
+   * M1-B2 起默认走**中性 B-Rep**：sidecar 用 `--breps-topology` 输出完整拓扑，
+   * 本包直接落成文档 `brep` 对象，**不调用 OCCT**。显式 false 表示保持旧行为
+   * （Brep 跳过 + 明确告警）。
    */
   readonly breps?: boolean
-  /** 显式 OCCT sidecar 可执行文件；缺省按 `BIO_OCCT_NATIVE_BIN` 自动发现。 */
+  /**
+   * Brep 导入的兜底策略（M1-B2）：
+   * - `'none'`（缺省）：只用中性拓扑；没有 `topology` 的旧 faces-only 行跳过并
+   *   明确告警，不悄悄调 OCCT；
+   * - `'occt'`：显式要求旧 P362 路径（`--breps` → OCCT 重建 `polysurface`）。
+   *
+   * 这条开关存在的意义是**可回退**，不是默认路径；验收“零重建”时断言它。
+   */
+  readonly brepFallback?: 'none' | 'occt'
+  /** 是否请求 `--breps-topology`（缺省 true）；只在 `brepFallback='none'` 时有意义。 */
+  readonly brepTopology?: boolean
+  /** 显式 OCCT sidecar 可执行文件；只在 `brepFallback='occt'` 时使用。 */
   readonly occtBinPath?: string
   /**
-   * 注入 Brep 转换器（单测 fake）；给了就不探测/不 spawn 真实 OCCT sidecar。
-   * 结构上只需实现 `importBrepJson`。
+   * 注入 Brep 转换器（单测 fake）；只在 `brepFallback='occt'` 时使用。
    */
   readonly brepImporter?: import('./brep.ts').BrepImporter
   /**
-   * 最多转换多少个 Brep；缺省 `BIO_3DM_MAX_BREPS`（200），0 表示关闭。
-   * 超过预算的 Brep 由 3dm sidecar 计入 `skippedByKind.Brep`，不伪造几何。
+   * 最多读取多少个 Brep；缺省 `BIO_3DM_MAX_BREPS`（200）。
+   *
+   * `0` 表示**全量**（不传 `--breps-limit`），这是 M1-B2 的新语义：206 MiB /
+   * 30,552 Brep 的性能验收需要全量。OCCT 回退路径仍把 0 当“关闭”（旧语义），
+   * 因为整份文件的精确重建没有实用价值。
    */
   readonly maxBreps?: number
   /** Brep 转换总时长预算（毫秒）；缺省 `BIO_3DM_BREP_BUDGET_MS`（120 s）。 */
@@ -171,15 +187,23 @@ export interface Import3dmNativeStats {
   readonly backend: Native3dmBackend
   /** 使用 C++ 后端时的可执行文件路径（Python 后端省略）。 */
   readonly sidecarBinaryPath?: string
-  /** 成功转成文档 `polysurface` 的 Brep 数（P362）。 */
+  /** 实际使用的 Brep 导入模式：中性拓扑 / OCCT 回退 / 关闭。 */
+  readonly brepMode: 'neutral' | 'occt' | 'off'
+  /** 成功落成文档 `brep` 对象的中性拓扑数（M1-B2 验收主指标）。 */
+  readonly brepsTopology: number
+  /** 只有 faces、没有 `topology` 的旧 Brep 行数（按不完整中性 Brep 导入）。 */
+  readonly brepsFacesOnly: number
+  /** 成功转成文档 `polysurface` 的 OCCT 重建 Brep 数（仅 `brepFallback='occt'`）。 */
   readonly brepsImported: number
-  /** 未导入的 Brep 数：3dm sidecar 跳过 + OCCT 转换失败 + 预算停止。 */
+  /** 未导入的 Brep 数：3dm sidecar 跳过 + 转换失败 + 预算停止。 */
   readonly brepsSkipped: number
   /**
    * 是否命中 Brep 预算（`BIO_3DM_MAX_BREPS` / 总时长 / RSS），或 OCCT 不可用
    * 导致 Brep 整体未转换。用于验收时区分"能力不支持"与"这次配额用完"。
    */
   readonly brepsBudgetHit: boolean
+  /** 中性 Brep 行 JSON 的累计字节数（输出体积报告用；仅 neutral 模式非 0）。 */
+  readonly brepsJsonBytes: number
 }
 
 /** 导入结果：合法 ArchDocument v3 + 逐条可读的告警 + 统计。 */

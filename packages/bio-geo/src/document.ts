@@ -7,10 +7,13 @@
  * 因此写出（`serializeArchDocument`）永远是完整的 v5。
  */
 
+import { cloneBrep } from '@building-in-one/bio-geom'
+
 import type {
   ArchDocument,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
+  GeoBrepDef,
   GeoCurvePrimitive,
   GeoExtrudeSurfaceDef,
   GeoJoinedSurfaceDef,
@@ -449,6 +452,22 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
                 ...(step.faces === undefined ? {} : { faces: [...step.faces] }),
               })),
             }),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'brep': {
+      // 中性几何是嵌套结构：轮廓/曲面/循环的数组必须深拷贝，否则撤销快照与
+      // 块定义复制共享同一份数组，后续原地修改会串味。
+      const base: GeoBrepDef = {
+        kind: 'brep',
+        id: object.id,
+        layerId,
+        brep: cloneBrep(object.brep),
+        bounds: { min: cloneVec(object.bounds.min), max: cloneVec(object.bounds.max) },
+        topologyComplete: object.topologyComplete,
+        ...(object.mesh === undefined
+          ? {}
+          : { mesh: { positions: [...object.mesh.positions], indices: [...object.mesh.indices] } }),
       }
       return style === undefined ? base : { ...base, style }
     }

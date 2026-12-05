@@ -23,6 +23,8 @@ import {
   isSurfaceKind,
   KERNEL_CURVE_KINDS,
 } from './types.ts'
+import { validateBrep } from '@building-in-one/bio-geom'
+
 import { decodeBase64 } from './base64.ts'
 import {
   classifyNurbsCurve,
@@ -104,6 +106,8 @@ export const GEO_ISSUE_CODES = [
   'geo-polysurface-invalid',
   /** 多重曲面的 BRep 或显示网格解码后超过上限（P259）。 */
   'geo-polysurface-too-large',
+  /** 中性 B-Rep 对象（M1-B2）的结构/包围盒/显示网格不合法。 */
+  'geo-brep-invalid',
   /** 曲面生成选项不是扁平的有限标量键值袋。 */
   'geo-surface-options-invalid',
   /** 网格 base64/长度/索引/计数不合法（HTTP 422，带 issues）。 */
@@ -171,6 +175,7 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk
   'offset-surface': 'sf',
   'shell-surface': 'sf',
   polysurface: 'sf',
+  brep: 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -197,6 +202,7 @@ const GEO_OBJECT_KINDS = [
   'offset-surface',
   'shell-surface',
   'polysurface',
+  'brep',
   'mesh',
   'linear-dimension',
   'text',
@@ -2422,6 +2428,208 @@ function readPolySurfacePoint(
 }
 
 /**
+ * 中性 B-Rep 文档对象校验（M1-B2）。
+ *
+ * 复用 `@building-in-one/bio-geom` 的结构校验（surfaces/curves/trims/... 的
+ * 索引、NURBS 结点/权重、环闭合、shell 覆盖），再补文档层约束：
+ *  - `topologyComplete` 必须与 `brep.flags.topologyComplete` 一致；
+ *  - `bounds` 必须是有限且 min ≤ max 的包围盒；
+ *  - 可选 `mesh.positions/indices` 的计数/索引/范围自洽，且顶点必须落在
+ *    `bounds` 内（bounds 是控制点凸包上界，三角化网格不会越界）。
+ *
+ * 对畸形输入只报问题、不抛异常；几何求值（trim 是否真在曲面上）不做。
+ */
+function validateBrepObject(
+  raw: Record<string, unknown>,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): void {
+  const brepValue = raw['brep']
+  if (!isRecord(brepValue)) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      'brep 必须是中性 B-Rep 对象（surfaces/curves/trims/loops/faces/...）',
+      `${path}.brep`,
+      objectId,
+    )
+    return
+  }
+  for (const issue of validateBrep(brepValue)) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      `${issue.code}：${issue.message}`,
+      `${path}.brep.${issue.path}`,
+      objectId,
+    )
+  }
+
+  const topologyComplete = raw['topologyComplete']
+  const flagsValue = brepValue['flags']
+  const flagTopology =
+    isRecord(flagsValue) && typeof flagsValue['topologyComplete'] === 'boolean'
+      ? flagsValue['topologyComplete']
+      : undefined
+  if (typeof topologyComplete !== 'boolean') {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      'topologyComplete 必须是布尔值（与 brep.flags.topologyComplete 一致）',
+      `${path}.topologyComplete`,
+      objectId,
+    )
+  } else if (flagTopology !== undefined && topologyComplete !== flagTopology) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      `topologyComplete=${topologyComplete} 与 brep.flags.topologyComplete=${flagTopology} 不一致；` +
+        '两处必须表达同一事实（完整拓扑 = true）',
+      `${path}.topologyComplete`,
+      objectId,
+    )
+  }
+
+  const bounds = readBrepBounds(raw['bounds'], `${path}.bounds`, objectId, issues)
+  if (bounds !== undefined) {
+    readBrepMesh(raw['mesh'], `${path}.mesh`, objectId, issues, bounds)
+  } else {
+    // bounds 坏了也要继续检查 mesh（否则手改坏文档会少报一类问题）。
+    readBrepMesh(raw['mesh'], `${path}.mesh`, objectId, issues, undefined)
+  }
+}
+
+function readBrepBounds(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): { min: Vec3; max: Vec3 } | undefined {
+  if (!isRecord(value)) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      'bounds 必须是 {min:[x,y,z], max:[x,y,z]} 包围盒（米）',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  const min = value['min']
+  const max = value['max']
+  if (!isVec3(min) || !isVec3(max)) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      'bounds.min / bounds.max 必须是三个有限数字组成的坐标',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  let ordered = true
+  for (const axis of [0, 1, 2] as const) {
+    if (min[axis] > max[axis]) ordered = false
+  }
+  if (!ordered) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      `bounds.min 不能大于 bounds.max（min=${JSON.stringify(min)}, max=${JSON.stringify(max)}）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return { min, max }
+}
+
+function readBrepMesh(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  bounds: { min: Vec3; max: Vec3 } | undefined,
+): void {
+  if (value === undefined) return
+  if (!isRecord(value)) {
+    pushIssue(issues, 'geo-brep-invalid', 'mesh 必须是 {positions, indices} 对象', path, objectId)
+    return
+  }
+  const positions = value['positions']
+  const indices = value['indices']
+  if (!Array.isArray(positions)) {
+    pushIssue(issues, 'geo-brep-invalid', 'mesh.positions 必须是数字数组（x,y,z 连续）', `${path}.positions`, objectId)
+    return
+  }
+  if (positions.length % 3 !== 0) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      `mesh.positions 长度 ${positions.length} 不是 3 的倍数（顶点数 = 长度/3）`,
+      `${path}.positions`,
+      objectId,
+    )
+    return
+  }
+  const vertexCount = positions.length / 3
+  for (let index = 0; index < positions.length; index += 1) {
+    if (!isFiniteNumber(positions[index])) {
+      pushIssue(issues, 'geo-brep-invalid', `mesh.positions[${index}] 必须是有限数字`, `${path}.positions[${index}]`, objectId)
+      return
+    }
+  }
+  if (!Array.isArray(indices)) {
+    pushIssue(issues, 'geo-brep-invalid', 'mesh.indices 必须是数字数组（每 3 个一三角）', `${path}.indices`, objectId)
+    return
+  }
+  if (indices.length % 3 !== 0) {
+    pushIssue(
+      issues,
+      'geo-brep-invalid',
+      `mesh.indices 长度 ${indices.length} 不是 3 的倍数（三角形数 = 长度/3）`,
+      `${path}.indices`,
+      objectId,
+    )
+    return
+  }
+  for (let index = 0; index < indices.length; index += 1) {
+    const triangleIndex = indices[index]
+    if (!Number.isInteger(triangleIndex) || triangleIndex < 0 || triangleIndex >= vertexCount) {
+      pushIssue(
+        issues,
+        'geo-brep-invalid',
+        `mesh.indices[${index}]=${String(triangleIndex)} 越界（顶点数 ${vertexCount}）`,
+        `${path}.indices[${index}]`,
+        objectId,
+      )
+      return
+    }
+  }
+  if (bounds === undefined) return
+  // 网格顶点必须落在保守包围盒内：越界说明 mesh 与 brep/bounds 不是同一份几何。
+  const epsilon = 1e-6
+  for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+    for (const axis of [0, 1, 2] as const) {
+      const coordinate = positions[vertex * 3 + axis]
+      if (coordinate === undefined) continue
+      if (coordinate < bounds.min[axis] - epsilon || coordinate > bounds.max[axis] + epsilon) {
+        pushIssue(
+          issues,
+          'geo-brep-invalid',
+          `mesh 顶点 ${vertex} 的坐标超出 bounds（坐标 ${coordinate}，bounds ` +
+            `[${bounds.min[axis]}, ${bounds.max[axis]}]）；mesh 与 brep/bounds 不是同一份几何`,
+          `${path}.positions[${vertex * 3 + axis}]`,
+          objectId,
+        )
+        return
+      }
+    }
+  }
+}
+
+/**
  * 多重曲面校验（P259）：BRep 字节/拓扑/显示网格/包围盒逐项检查。
  *
  * BRep 是**不可解释的二进制快照**：文档层只能校验"是可解码的非空 base64、
@@ -3698,7 +3906,7 @@ function collectObjects(
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
           'nurbs-surface / extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
-          'trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / ' +
+          'trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / brep / ' +
           'mesh / linear-dimension / text / leader / level / block-definition / block-instance）',
         `${path}.kind`,
       )
@@ -4183,6 +4391,10 @@ function collectObjects(
       }
       case 'polysurface': {
         validatePolySurfaceObject(raw, path, id, issues, collection)
+        break
+      }
+      case 'brep': {
+        validateBrepObject(raw, path, id, issues)
         break
       }
       case 'linear-dimension': {

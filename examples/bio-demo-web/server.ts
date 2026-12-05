@@ -141,6 +141,7 @@ import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
 // 请求时判定，缺失时回 503 安装说明，不阻塞服务启动。
 import {
   Bio3dmNativeError,
+  export3dmWithBreps,
   import3dmFromPath,
   probeNative3dm,
 } from '@building-in-one/bio-3dm-native'
@@ -1600,6 +1601,57 @@ async function geoSurfaceResponse(
   const parsed = await readGeoActionBody(request)
   if (!parsed.ok) return parsed.response
   return dispatchGeoSurfaceAction(geoSurfaceService, action, parsed.body)
+}
+
+/**
+ * `POST /api/geo/export-3dm`（M1-B2）：文档含 `brep` 时先用原生 sidecar 写
+ * Brep，再由 `bio-3dm` 合并普通几何。无 brep 时保持原 wasm 导出路径。
+ *
+ * 失败显式：没有 sidecar/writer 时 503 `geo-3dm-native-unavailable`（带安装
+ * 步骤），其它写失败 422 `geo-3dm-export-failed`——绝不返回“成功但少了 brep”。
+ */
+async function geoExport3dmResponse(): Promise<GeoApiResponse> {
+  const document = geoService.documentRef()
+  const hasBrep = document.objects.some((object) => object.kind === 'brep')
+  if (!hasBrep) return geoService.export3dm()
+  try {
+    const exported = await export3dmWithBreps(document)
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        filename: 'model.3dm',
+        bytesBase64: Buffer.from(exported.bytes).toString('base64'),
+        warnings: exported.warnings,
+        stats: exported.stats,
+      },
+    }
+  } catch (error) {
+    if (error instanceof Bio3dmNativeError && error.code === 'bio-3dm-native-unavailable') {
+      return {
+        status: 503,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-3dm-native-unavailable',
+            message: error.message,
+            install: [...NATIVE_3DM_INSTALL_STEPS],
+          },
+        },
+      }
+    }
+    return {
+      status: 422,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-3dm-export-failed',
+          message:
+            error instanceof Error ? error.message : `导出 3dm 失败：${String(error)}`,
+        },
+      },
+    }
+  }
 }
 
 /* ─────────────────── 原生 3dm 路径导入（B 原型） ─────────────────── */
@@ -5896,6 +5948,15 @@ async function handleRequest(
         }
         const result = await geoSurfaceResponse(request, route.action)
         json(response, result.status, result.body)
+        return
+      }
+      // 3dm 导出（M1-B2）：含 brep 的文档需要原生 writer，先于通用分发处理；
+      // 无 brep 时仍走原来的同步 wasm 导出。
+      if (url.pathname === '/api/geo/export-3dm' && request.method === 'POST') {
+        // 排空请求流（导出没有载荷），保持 keep-alive 连接干净复用。
+        await readBody(request)
+        const result = await geoExport3dmResponse()
+        writeGeoApiResponse(response, result)
         return
       }
       if (url.pathname.startsWith('/api/geo/') && request.method === 'POST') {

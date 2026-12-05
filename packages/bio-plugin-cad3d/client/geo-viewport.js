@@ -3866,6 +3866,62 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * 中性 B-Rep 占位（M1-B2）：bbox 12 条边线框 + 不可见拾取盒。
+   *
+   * 为什么不画三角面：3dm 导入时中性拓扑没有三角化网格（M2 才做），伪造曲面
+   * 会误导用户；线框至少给出准确位置/范围，也能选中看属性。拾取盒让用户点
+   * bbox 内部也能选中（纯线框只有点到边附近才命中），不参与渲染（colorWrite
+   * 关闭、不写深度）。
+   */
+  function addBrep(definition, selected) {
+    const bounds = definition.bounds
+    if (
+      !bounds ||
+      !Array.isArray(bounds.min) ||
+      !Array.isArray(bounds.max) ||
+      definition.edges === undefined
+    ) {
+      return
+    }
+    addSegments(definition, definition.edges, selected)
+    const min = bounds.min
+    const max = bounds.max
+    const size = [
+      Math.max(0, max[0] - min[0]),
+      Math.max(0, max[1] - min[1]),
+      Math.max(0, max[2] - min[2]),
+    ]
+    // 0 尺寸的退化 bbox（单点/共面）也允许：BoxGeometry 至少给一个可命中体。
+    const geometry = new THREE.BoxGeometry(
+      Math.max(size[0], 1e-6),
+      Math.max(size[1], 1e-6),
+      Math.max(size[2], 1e-6),
+    )
+    const material = new THREE.MeshBasicMaterial({
+      color: colors.line,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+      side: THREE.DoubleSide,
+    })
+    const object = new THREE.Mesh(geometry, material)
+    object.position.set(
+      (min[0] + max[0]) / 2,
+      (min[1] + max[1]) / 2,
+      (min[2] + max[2]) / 2,
+    )
+    object.renderOrder = 0
+    object.userData.geoId = definition.id
+    object.userData.geoKind = 'brep'
+    track(geometry, material)
+    root.add(object)
+    pickables.push(object)
+    registerObject(definition.id, object)
+    if (definition.locked === true) lockedIds.add(definition.id)
+  }
+
+  /**
    * 新曲线（圆/弧/椭圆/样条）用 `THREE.Line` 画采样折线。
    *
    * 用连续折线而不是 LineSegments：采样点本身就是顺序的，闭合曲线补一条
@@ -4020,7 +4076,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     object.renderOrder = 0
     object.userData.geoId = definition.id
     // 块内的网格图元仍归属整个实例：子对象模式不能把它当成可编辑网格。
-    object.userData.geoKind = definition.block === true ? 'block-instance' : 'mesh'
+    object.userData.geoKind =
+      definition.block === true ? 'block-instance' : definition.kind === 'brep' ? 'brep' : 'mesh'
     // 子对象拾取/高亮要按索引取顶点、按去重边取中点：保存解码后的数组与拓扑
     // （不复制 positions/indices；拓扑只建一次，见 P240）。法向覆盖层也读这份
     // 记录，避免再建一次几何。
@@ -4887,6 +4944,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (mesh.visible) addMesh(mesh, isSelected(mesh))
       return 1
     }
+    for (const brep of data.breps ?? []) {
+      if (brep.id !== id) continue
+      if (brep.visible) addBrep(brep, isSelected(brep))
+      return 1
+    }
     for (const surface of data.surfaces) {
       if (surface.id !== id) continue
       if (!surface.visible) return 1
@@ -5562,6 +5624,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         continue
       }
       addSurface(surface, isSelected(surface))
+    }
+    // 中性 B-Rep 占位（M1-B2）：没有 mesh 时画 bbox 线框 + 不可见拾取盒；
+    // 有 mesh 的 brep 走上面的 data.meshes 路径，不进这个桶。
+    for (const brep of data.breps ?? []) {
+      if (!brep.visible) continue
+      addBrep(brep, isSelected(brep))
     }
     // 块实例：定义几何已展开成世界坐标图元，整块注册在实例 id 上。
     renderBlocks(data.blocks, isSelected)

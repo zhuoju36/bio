@@ -1733,6 +1733,8 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
       return { ...object, layerId }
     case 'polysurface':
       return { ...object, layerId }
+    case 'brep':
+      return { ...object, layerId }
     case 'mesh':
       return { ...object, layerId }
     case 'linear-dimension':
@@ -1792,6 +1794,8 @@ function withObjectId(object: GeoObjectDef, id: GeoObjectId): GeoObjectDef {
       return { ...object, id }
     case 'polysurface':
       return { ...object, id }
+    case 'brep':
+      return { ...object, id }
     case 'mesh':
       return { ...object, id }
     case 'linear-dimension':
@@ -1836,6 +1840,7 @@ function withRemappedObjectRefs(
     case 'point':
     case 'nurbs-curve':
     case 'nurbs-surface':
+    case 'brep':
     case 'mesh':
     case 'block-definition':
     case 'block-instance':
@@ -2904,6 +2909,8 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // 多重曲面的几何是 BRep 快照，改几何必须重新捕获；patch 只允许样式与
   // 逐面颜色（P261，颜色是显示属性，不改变 BRep/拓扑）。
   polysurface: ['style', 'faceColors'],
+  // 中性 B-Rep 的几何是内核参数化结构；patch 只允许样式（几何编辑/三角化在 M2）。
+  brep: ['style'],
   mesh: ['positions', 'indices', 'normals', 'quad', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
@@ -2985,6 +2992,11 @@ function updateDefOf(
     case 'shell-surface':
     case 'polysurface':
       return updateSurfaceOf(target, patch, document)
+    case 'brep': {
+      // 中性 B-Rep 只允许改样式；几何/包围盒/网格字段不开放补丁（M2 三角化）。
+      const style = patch.style === undefined ? undefined : mergeStyle(target.style, patch.style)
+      return plainUpdate(style === undefined ? target : { ...target, style })
+    }
     case 'mesh':
       return plainUpdate(
         meshDefOf(target, {
@@ -3027,6 +3039,7 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   'offset-surface': '更新偏移曲面',
   'shell-surface': '更新壳曲面',
   polysurface: '更新多重曲面',
+  brep: '更新中性 B-Rep',
   mesh: '更新网格',
   'linear-dimension': '更新线性尺寸',
   text: '更新文字',

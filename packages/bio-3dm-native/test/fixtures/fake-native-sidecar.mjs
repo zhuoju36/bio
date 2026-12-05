@@ -10,6 +10,7 @@
  * 模式由 `FAKE_NATIVE_BIN_MODE` 控制；默认输出一份最小合法 NDJSON。
  */
 
+import { readFileSync } from 'node:fs'
 import process from 'node:process'
 
 const mode = process.env.FAKE_NATIVE_BIN_MODE ?? 'default'
@@ -39,7 +40,51 @@ if (mode === 'crash') {
   process.exit(7)
 }
 
-if (mode === 'brep') {
+if (mode === 'brep-topology') {
+  // M1-B2：一条带完整 topology 的 Brep 行（夹具来自 geom-rs 的真实 golden
+  // fixture），用于覆盖“导入直接落成文档 brep、不调用 OCCT”的路径。
+  const fixture = JSON.parse(
+    readFileSync(new URL('./brep-topology.json', import.meta.url), 'utf8'),
+  )
+  emit({
+    type: 'header',
+    protocol: 1,
+    units: 'm',
+    metersPerUnit: 1,
+    objectCount: 1,
+    layers: [
+      {
+        id: 'layer-a',
+        name: 'A',
+        fullPath: 'A',
+        parentId: null,
+        color: '#FF0000',
+        visible: true,
+        locked: false,
+      },
+    ],
+  })
+  emit({ ...fixture, layerId: 'layer-a', layerIndex: 0, index: 1 })
+  emit({
+    type: 'done',
+    warnings: [],
+    stats: {
+      objectCount: 1,
+      importedObjects: 1,
+      failedObjects: 0,
+      skippedByKind: {},
+      layerCount: 1,
+      unitSystem: 'm',
+      elapsedMs: 1,
+      maxRssBytes: 1024,
+      brepsEmitted: 1,
+      brepsFaces: 10,
+      brepsLimited: 0,
+      brepsFailed: 0,
+      brepsTopology: 1,
+    },
+  })
+} else if (mode === 'brep') {
   // P330：一条 kind:'brep' 记录 + done 统计；faces 结构只需非空（真实转换由
   // 测试注入的 fake importer 完成）。
   emit({
@@ -62,7 +107,35 @@ if (mode === 'brep') {
       {
         surface: { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
         orientation: 'forward',
-        loops: [],
+        // faces-only 没有 topology 的 vertices/edges，端点由 trim.start/end 提供；
+        // 用 4 条闭合的 1 次 NURBS 边，既能通过环闭合校验，也给包围盒可定位点。
+        loops: [
+          {
+            kind: 'outer',
+            trims: [
+              [0, 0, 0],
+              [1, 0, 0],
+              [1, 1, 0],
+              [0, 1, 0],
+            ].map((start, index, corners) => {
+              const end = corners[(index + 1) % corners.length]
+              return {
+                edge3d: {
+                  kind: 'bspline',
+                  degree: 1,
+                  poles: [start, end],
+                  knots: [0, 1],
+                  multiplicities: [2, 2],
+                  domain: [0, 1],
+                  reversed: false,
+                },
+                start,
+                end,
+                tolerance: 1e-6,
+              }
+            }),
+          },
+        ],
       },
     ],
     warnings: [],

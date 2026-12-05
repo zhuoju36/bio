@@ -6,6 +6,8 @@ export type {
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
   GeoBlockKind,
+  GeoBrepDef,
+  GeoBrepMeshCache,
   GeoCounters,
   GeoCurveDef,
   GeoCurvePrimitive,
