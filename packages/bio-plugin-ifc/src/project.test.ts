@@ -25,6 +25,8 @@ import { fileURLToPath } from 'node:url'
 
 import type { IfcApiResponse } from './http.ts'
 import {
+  BIM_PROJECT_KIND,
+  BIM_PROJECT_VERSION,
   BimProjectError,
   handleBimProjectApi,
   openBimProjectDocument,
@@ -400,6 +402,48 @@ test('HTTP：save/open/probe 正常往返；缺失/非法/方法错误给稳定�
     const unknown = await json(dir, 'POST', '/api/bim/project/nope')
     assert.equal(unknown.status, 404)
     assert.equal(unknown.body['error'].code, 'bim-project-route-not-found')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('view 作为不透明 JSON 原样保存与读回（客户端可见性恢复依赖它）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-bim-project-view-'))
+  try {
+    const view = {
+      hiddenElements: ['1a2b', '3c4d'],
+      isolatedElement: null,
+      storeyFilters: { lnk_1: 'Level 1' },
+      camera: { position: [1, 2, 3], target: [0, 0, 0] },
+    }
+    const doc = {
+      kind: BIM_PROJECT_KIND,
+      version: BIM_PROJECT_VERSION,
+      name: '带视图状态',
+      view,
+      links: [
+        { id: 'lnk_1', path: FIXTURE_PATH, displayName: '建筑', discipline: 'arch' },
+      ],
+    }
+    const saved = await json(dir, 'POST', '/api/bim/project/save', {
+      path: 'with-view.biobim.json',
+      doc,
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual(saved.body['doc'].view, view)
+
+    const opened = await json(dir, 'POST', '/api/bim/project/open', {
+      path: 'with-view.biobim.json',
+    })
+    assert.equal(opened.status, 200)
+    assert.deepEqual(opened.body['doc'].view, view)
+
+    const badView = await json(dir, 'POST', '/api/bim/project/save', {
+      path: 'bad-view.biobim.json',
+      doc: { ...doc, view: [1, 2] },
+    })
+    assert.equal(badView.status, 422)
+    assert.equal(badView.body['error'].code, 'bim-project-invalid')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

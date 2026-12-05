@@ -81,6 +81,14 @@ export interface BimProjectDoc {
   readonly version: typeof BIM_PROJECT_VERSION
   /** 项目显示名；可选，空串不落盘。 */
   readonly name?: string
+  /**
+   * 视图状态（隐藏构件、隔离、楼层过滤、相机等）：**不透明 JSON**。
+   *
+   * 为什么宿主不校验内部字段：视图状态是客户端（bio-plugin-bim）的显示偏好，
+   * 宿主只负责原样保存/读回；宿主若按自己的 schema 裁剪，客户端的可见性恢复
+   * 就会丢失（M1 真机验收发现的契约偏差）。
+   */
+  readonly view?: unknown
   readonly links: readonly BimProjectLink[]
 }
 
@@ -197,6 +205,15 @@ export function validateBimProjectDoc(
     }
   }
 
+  let view: unknown
+  const rawView = value['view']
+  if (rawView !== undefined) {
+    if (!isPlainObject(rawView)) {
+      problems.push({ path: 'view', message: 'view 必须是 JSON 对象。' })
+    } else {
+      view = rawView
+    }
+  }
   const links = readLinks(value['links'], options.workspaceRoot, problems)
   if (problems.length > 0) return { ok: false, problems }
 
@@ -206,6 +223,7 @@ export function validateBimProjectDoc(
       kind: BIM_PROJECT_KIND,
       version: BIM_PROJECT_VERSION,
       ...(name === undefined ? {} : { name }),
+      ...(view === undefined ? {} : { view }),
       links,
     },
   }
