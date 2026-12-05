@@ -807,7 +807,7 @@ test('无正文：只有工具调用时补「✓ 已完成」，不是发送后�
   assert.match(marker.textContent, /✓ 已完成/)
 })
 
-test('收起抽屉：运行与结果都不抢焦点；重新展开能看到完整对话', async () => {
+test('Esc：运行中只取消 turn、不收起抽屉，结果仍写入对话', async () => {
   const pending = deferredReply()
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { document, container } = mountPanel({
@@ -824,21 +824,23 @@ test('收起抽屉：运行与结果都不抢焦点；重新展开能看到完�
   await flush()
   assert.doesNotMatch(drawer.className, /is-hidden/)
 
-  // 用户在这一轮跑完之前主动收起抽屉（P311：head 的「收起」按钮已移除，
-  // 改为 Esc；键盘路径与旧按钮走同一个 closeDrawer）。
+  // 2026-12-05 裁决：Esc 取消当前操作（停止运行中的 turn），不收起底部栏。
   document.dispatch('keydown', { key: 'Escape' })
-  assert.match(drawer.className, /is-hidden/)
+  assert.doesNotMatch(drawer.className, /is-hidden/, 'Esc 不应收起抽屉')
   assert.equal(findByClass(container, 'bio-ai-state').length, 0, '不再有折叠条状态按钮')
 
   pending.resolve(textReply('读完了。'))
   await flush()
-  assert.match(drawer.className, /is-hidden/, '结果不该偷偷把抽屉弹开打断用户')
-  // 收起不等于丢内容：再次发送会重新展开，上一轮完整对话仍在。
+  // Esc 取消 turn 后，迟到的回复应被丢弃（不写入对话），抽屉保持可见。
+  assert.doesNotMatch(drawer.className, /is-hidden/, '结果不应把抽屉收起')
+  assert.ok(!container.textContent.includes('读完了。'), '已取消的 turn 不应再写入回复')
+  assert.match(container.textContent, /已停止/, '应给出停止回执')
+
+  // 再发一轮确认状态可继续使用。
   input.value = '再读一次'
   form.dispatch('submit')
   await flush()
   assert.doesNotMatch(drawer.className, /is-hidden/)
-  assert.ok(container.textContent.includes('读完了。'), '展开后能看到上一轮完整对话')
 })
 
 test('未配置：不发 chat 请求；抽屉给出可操作文案与「去设置」入口', async () => {
@@ -955,7 +957,7 @@ test('命令历史按 profile 隔离（P273）：同一浏览器里两个专业�
 
 /* ────────────────────────────── 键盘 ────────────────────────────── */
 
-test('键盘：/ 聚焦输入，Ctrl+L 展开抽屉并聚焦，Esc 收起抽屉', async () => {
+test('键盘：/ 聚焦输入，Ctrl+L 展开抽屉并聚焦，Esc 不收起抽屉', async () => {
   const { container, document } = mountPanel({
     getTools: () => null,
     storage: createMemoryStorage(),
@@ -972,7 +974,7 @@ test('键盘：/ 聚焦输入，Ctrl+L 展开抽屉并聚焦，Esc 收起抽屉'
   assert.equal(document.activeElement, input)
 
   document.dispatch('keydown', { key: 'Escape', target: document.body })
-  assert.match(drawer.className, /is-hidden/, 'Esc 应收起抽屉')
+  assert.doesNotMatch(drawer.className, /is-hidden/, 'Esc 不应收起底部栏（2026-12-05 裁决）')
 
   // 焦点在输入框里时 `/` 正常输入，不被抢走
   document.activeElement = input
