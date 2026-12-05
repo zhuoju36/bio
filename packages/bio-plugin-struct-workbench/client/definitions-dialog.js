@@ -98,7 +98,9 @@ const SECTION_DIALOG_SIZE = { size: 'xwide' }
 const MATERIAL_LABEL_WIDTH = 104
 const SECTION_LABEL_WIDTH = 120
 /** 材料数值列（E GPa / ν / ρ kg/m³ / αT 1/K / fy MPa）：按最长值取包络。 */
-const MATERIAL_NUMBER_WIDTH = 88
+// 材料参数里「线膨胀系数」是 1e-5 量级（0.00001）：88px 时输入可用宽度约 68px，
+// 实测 scrollWidth 84 > clientWidth 68 被截断。112px 与截面参数统一。
+const MATERIAL_NUMBER_WIDTH = 112
 /**
  * 截面尺寸列（界面单位 m，工程习惯填到 0.001 级；切到 mm 时最长约 5 位）。
  * 5 位数字 + 小数点约 42px，加输入框左右内边距与边框取 72px。
