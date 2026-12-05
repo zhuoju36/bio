@@ -9,6 +9,7 @@
  *  - 未加载时不发写请求。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -20,14 +21,14 @@ const EMPTY_DOCUMENT = {
   units: 'm',
   tolerance: 1e-6,
   counters: { point: 0, curve: 0, surface: 0 },
-  objects: [],
+  objects: normalizeLegacyObjects([]),
 }
 
 function pointDocument() {
   return {
     ...EMPTY_DOCUMENT,
     counters: { point: 1, curve: 0, surface: 0 },
-    objects: [{ kind: 'point', id: 'pt-1', point: [3, 4, 0] }],
+    objects: normalizeLegacyObjects([{ kind: 'point', id: 'pt-1', point: [3, 4, 0] }]),
   }
 }
 
@@ -119,7 +120,7 @@ test('update：POST /update 带 {id, patch}，选择保持', async () => {
         ok: true,
         document: {
           ...pointDocument(),
-          objects: [{ kind: 'point', id: 'pt-1', point: [0, 0, 0] }],
+          objects: normalizeLegacyObjects([{ kind: 'point', id: 'pt-1', point: [0, 0, 0] }]),
         },
         history: { canUndo: true, canRedo: false, depth: 1 },
       }),
@@ -145,7 +146,7 @@ test('delete 409：保留 referrers，消息里能读到引用者 id 与类型',
         error: {
           code: 'geo-in-use',
           message: '对象被引用，不能删除',
-          referrers: [{ id: 'cv-1', kind: 'line' }, { id: 'sf-1', kind: 'planar-surface', name: '楼板' }],
+          referrers: [{ id: 'cv-1', kind: 'nurbs-curve' }, { id: 'sf-1', kind: 'planar-surface', name: '楼板' }],
         },
       }),
   })
@@ -157,7 +158,7 @@ test('delete 409：保留 referrers，消息里能读到引用者 id 与类型',
   assert.equal(result.code, 'geo-in-use')
   assert.equal(result.referrers.length, 2)
   assert.match(result.message, /对象被引用/)
-  assert.match(result.message, /cv-1 直线/)
+  assert.match(result.message, /cv-1 NURBS 曲线/)
   assert.match(result.message, /sf-1（楼板）/)
   assert.equal(session.getState().document.objects.length, 1, '失败不改变文档')
 })
@@ -347,22 +348,20 @@ test('非法响应：没有 document 时拒绝并给可读原因', async () => {
 test('formatReferrers：名称优先，否则 id + 中文类型', () => {
   assert.equal(
     formatReferrers([
-      { id: 'cv-1', kind: 'line' },
+      { id: 'cv-1', kind: 'nurbs-curve' },
       { id: 'sf-2', kind: 'planar-surface', name: '屋面' },
       { id: '', kind: 'point' },
     ]),
-    'cv-1 直线、sf-2（屋面）',
+    'cv-1 NURBS 曲线、sf-2（屋面）',
   )
   assert.equal(formatReferrers(null), '')
-  // P170/M2a 的曲线引用者也要有中文类型，而不是裸英文 kind。
+  // 曲线统一后引用者的 kind 都是 nurbs-curve，中文名统一为 NURBS 曲线。
   assert.equal(
     formatReferrers([
-      { id: 'cv-3', kind: 'circle' },
-      { id: 'cv-4', kind: 'arc' },
-      { id: 'cv-5', kind: 'ellipse' },
-      { id: 'cv-6', kind: 'spline' },
+      { id: 'cv-3', kind: 'nurbs-curve' },
+      { id: 'cv-4', kind: 'nurbs-curve' },
     ]),
-    'cv-3 圆、cv-4 弧、cv-5 椭圆、cv-6 样条',
+    'cv-3 NURBS 曲线、cv-4 NURBS 曲线',
   )
 })
 
@@ -377,7 +376,7 @@ function curveDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 7, curve: 4, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [0, 1, 0] },
@@ -397,7 +396,7 @@ function curveDocument() {
         rotation: 0,
       },
       { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
-    ],
+    ]),
   }
 }
 
@@ -422,48 +421,71 @@ test('create：圆/弧/椭圆的请求体与契约字段一致，成功后选中
   await session.load()
 
   const circle = await session.create({
-    kind: 'circle',
-    center: 'pt-1',
-    normal: [0, 0, 1],
-    radius: 2,
+    kind: 'nurbs-curve',
+    primitive: { kind: 'circle', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
   })
   assert.equal(circle.ok, true)
   assert.equal(circle.id, 'cv-1')
   // P231：旧点 id 入参在客户端归一化成坐标后再提交。
   assert.deepEqual(calls[1].body, {
-    kind: 'circle',
-    center: [0, 0, 0],
-    normal: [0, 0, 1],
-    radius: 2,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'circle',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 2,
+    },
   })
   assert.equal(session.getState().selectedId, 'cv-1')
   assert.equal(session.getState().document.objects.length, 11)
 
-  const arc = await session.create({ kind: 'arc', start: 'pt-2', through: 'pt-3', end: 'pt-4' })
+  // 弧提示必须由命令层算好圆心/角度；会话只负责把 center 的点 id 解析成坐标。
+  const arc = await session.create({
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'arc',
+      center: 'pt-1',
+      normal: [0, 0, 1],
+      radius: 1,
+      startAngle: 0,
+      endAngle: Math.PI,
+    },
+  })
   assert.equal(arc.ok, true)
   assert.deepEqual(calls[2].body, {
-    kind: 'arc',
-    start: [1, 0, 0],
-    through: [0, 1, 0],
-    end: [-1, 0, 0],
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'arc',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 1,
+      startAngle: 0,
+      endAngle: Math.PI,
+    },
   })
 
   const ellipse = await session.create({
-    kind: 'ellipse',
-    center: 'pt-1',
-    normal: [0, 0, 1],
-    majorRadius: 4,
-    minorRadius: 2,
-    rotation: Math.PI / 6,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'ellipse',
+      center: 'pt-1',
+      normal: [0, 0, 1],
+      majorRadius: 4,
+      minorRadius: 2,
+      rotation: Math.PI / 6,
+    },
   })
   assert.equal(ellipse.ok, true)
   assert.deepEqual(calls[3].body, {
-    kind: 'ellipse',
-    center: [0, 0, 0],
-    normal: [0, 0, 1],
-    majorRadius: 4,
-    minorRadius: 2,
-    rotation: Math.PI / 6,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'ellipse',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      majorRadius: 4,
+      minorRadius: 2,
+      rotation: Math.PI / 6,
+    },
   })
 })
 
@@ -482,10 +504,10 @@ test('create：样条 fitPoints + closed 原样提交，closed 样条不被客�
         document: {
           ...curveDocument(),
           counters: { point: 7, curve: 5, surface: 0 },
-          objects: [
+          objects: normalizeLegacyObjects([
             ...curveDocument().objects,
             { kind: 'spline', id: 'cv-5', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
-          ],
+          ]),
         },
         history: { canUndo: true, canRedo: false, depth: 1 },
       }),
@@ -494,19 +516,21 @@ test('create：样条 fitPoints + closed 原样提交，closed 样条不被客�
   await session.load()
 
   const open = await session.create({
-    kind: 'spline',
-    fitPoints: ['pt-5', 'pt-6', 'pt-7'],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: { kind: 'spline', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
   })
   assert.equal(open.ok, true)
   assert.deepEqual(calls[1].body, {
-    kind: 'spline',
-    fitPoints: [
-      [2, 1, 0],
-      [3, 1, 0],
-      [4, 1, 0],
-    ],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'spline',
+      fitPoints: [
+        [2, 1, 0],
+        [3, 1, 0],
+        [4, 1, 0],
+      ],
+      closed: false,
+    },
   })
   assert.equal(session.getState().selectedId, 'cv-5')
   assert.equal(session.getState().objectCount, 12)
@@ -603,10 +627,10 @@ test('delete 409：曲线引用者（圆/弧/椭圆/样条）都显示中文类�
           code: 'geo-in-use',
           message: '对象被引用，不能删除',
           referrers: [
-            { id: 'cv-1', kind: 'circle' },
-            { id: 'cv-2', kind: 'arc' },
-            { id: 'cv-3', kind: 'ellipse' },
-            { id: 'cv-4', kind: 'spline', name: '道路中心线' },
+            { id: 'cv-1', kind: 'nurbs-curve' },
+            { id: 'cv-2', kind: 'nurbs-curve' },
+            { id: 'cv-3', kind: 'nurbs-curve' },
+            { id: 'cv-4', kind: 'nurbs-curve', name: '道路中心线' },
           ],
         },
       }),
@@ -618,9 +642,9 @@ test('delete 409：曲线引用者（圆/弧/椭圆/样条）都显示中文类�
   assert.equal(result.ok, false)
   assert.equal(result.code, 'geo-in-use')
   assert.equal(result.referrers.length, 4)
-  assert.match(result.message, /cv-1 圆/)
-  assert.match(result.message, /cv-2 弧/)
-  assert.match(result.message, /cv-3 椭圆/)
+  assert.match(result.message, /cv-1 NURBS 曲线/)
+  assert.match(result.message, /cv-2 NURBS 曲线/)
+  assert.match(result.message, /cv-3 NURBS 曲线/)
   assert.match(result.message, /cv-4（道路中心线）/)
   assert.equal(session.getState().document.objects.length, 11, '失败不改变文档')
 })
@@ -641,10 +665,10 @@ function layerDocument(overrides = {}) {
     ],
     currentLayerId: 'ly-1',
     counters: { point: 2, curve: 0, surface: 0, layer: 2 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [1, 2, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [3, 4, 0] },
-    ],
+    ]),
     ...overrides,
   }
 }
@@ -892,10 +916,10 @@ test('createBatch：POST /objects/batch 原样提交，成功后选中第一个�
   const twoPoints = {
     ...EMPTY_DOCUMENT,
     counters: { point: 2, curve: 0, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
-    ],
+    ]),
   }
   const { fetchImpl, calls } = mockFetch({
     [GEO_ENDPOINTS.state]: () =>
@@ -987,10 +1011,10 @@ function twoLayerDocument() {
     ],
     currentLayerId: 'ly-1',
     counters: { point: 1, curve: 1, surface: 0, mesh: 0, layer: 2 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'circle', id: 'cv-1', layerId: 'ly-2', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
-    ],
+    ]),
   }
 }
 
@@ -1096,7 +1120,7 @@ test('export3dm：POST /export-3dm 返回文件名/字节/warnings；未加载�
 test('updateBatch：POST /api/geo/update/batch 原样提交 patches，选择保持', async () => {
   const moved = {
     ...pointDocument(),
-    objects: [{ kind: 'point', id: 'pt-1', point: [3, 5, 0] }],
+    objects: normalizeLegacyObjects([{ kind: 'point', id: 'pt-1', point: [3, 5, 0] }]),
   }
   const { fetchImpl, calls } = mockFetch({
     [GEO_ENDPOINTS.state]: () =>
@@ -1160,10 +1184,10 @@ test('appendSelect：Shift 追加不取消；重复 id 与非法 id 不改变选
   const document = {
     ...pointDocument(),
     counters: { point: 2, curve: 0, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
-    ],
+    ]),
   }
   const { fetchImpl } = mockFetch({
     [GEO_ENDPOINTS.state]: () =>
@@ -1200,20 +1224,32 @@ test('createBatch：曲线点 id 入参同样归一化为坐标后提交（P231 
   const session = createGeoSession({ fetchImpl })
   await session.load()
   const created = await session.createBatch([
-    { kind: 'line', start: 'pt-2', end: 'pt-4' },
-    { kind: 'spline', fitPoints: ['pt-5', 'pt-6'], closed: false },
+    {
+      kind: 'nurbs-curve',
+      primitive: { kind: 'line', start: 'pt-2', end: 'pt-4' },
+    },
+    {
+      kind: 'nurbs-curve',
+      primitive: { kind: 'spline', fitPoints: ['pt-5', 'pt-6'], closed: false },
+    },
   ])
   assert.equal(created.ok, true)
   assert.deepEqual(calls[1].body, {
     objects: [
-      { kind: 'line', start: [1, 0, 0], end: [-1, 0, 0] },
       {
-        kind: 'spline',
-        fitPoints: [
-          [2, 1, 0],
-          [3, 1, 0],
-        ],
-        closed: false,
+        kind: 'nurbs-curve',
+        primitive: { kind: 'line', start: [1, 0, 0], end: [-1, 0, 0] },
+      },
+      {
+        kind: 'nurbs-curve',
+        primitive: {
+          kind: 'spline',
+          fitPoints: [
+            [2, 1, 0],
+            [3, 1, 0],
+          ],
+          closed: false,
+        },
       },
     ],
   })
@@ -1225,7 +1261,7 @@ function multiCurveDocument() {
   return {
     ...EMPTY_DOCUMENT,
     counters: { point: 0, curve: 4, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'polyline',
         id: 'cv-1',
@@ -1247,7 +1283,7 @@ function multiCurveDocument() {
         ],
         closed: false,
       },
-    ],
+    ]),
   }
 }
 
@@ -1328,7 +1364,7 @@ test('对象选择变化：同一曲线保留控制点集合，换对象清空',
 test('applyDocument：控制点被删/曲线变短后集合自动归一化', async () => {
   const shorter = {
     ...multiCurveDocument(),
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'polyline',
         id: 'cv-1',
@@ -1340,7 +1376,7 @@ test('applyDocument：控制点被删/曲线变短后集合自动归一化', asy
         closed: false,
       },
       multiCurveDocument().objects[1],
-    ],
+    ]),
   }
   const { fetchImpl } = mockFetch({
     [GEO_ENDPOINTS.state]: () =>

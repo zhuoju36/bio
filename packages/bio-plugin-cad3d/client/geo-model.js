@@ -33,6 +33,14 @@ import {
 import { buildMeshTopology } from './geo-mesh-topology.js'
 import { nurbsPolylineLength, nurbsWeightsOf, sampleNurbsPoints } from './geo-nurbs.js'
 import {
+  curveCreateSpec,
+  curvePrimitive as curvePrimitiveOf,
+  curvePrimitiveSignature,
+  isCurvePrimitive,
+  primitiveClosed,
+  primitivePoints,
+} from './geo-curve-primitive.js'
+import {
   faceColorOf,
   polySurfaceFaceRanges,
 } from './geo-polysurface-subobject.js'
@@ -40,12 +48,6 @@ import {
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
   point: '点',
-  line: '直线',
-  polyline: '多段线',
-  circle: '圆',
-  arc: '弧',
-  ellipse: '椭圆',
-  spline: '样条',
   'nurbs-curve': 'NURBS 曲线',
   'nurbs-surface': 'NURBS 曲面',
   'trimmed-curve': '修剪曲线',
@@ -71,16 +73,10 @@ export const GEO_KIND_LABELS = Object.freeze({
 })
 
 /**
- * 曲线族：共用 `cv-` 前缀、同一拾取优先级与"折线绘制"路径。
- * 点仍最高、面仍最低；六种曲线之间按屏幕距离近者赢。
+ * 曲线族：曲线统一后只有 `nurbs-curve`（+ trimmed/offset 派生曲线）三种；
+ * 初等种类由 `primitive` 提示表达，面板/捕捉用 `curvePrimitive` 读取。
  */
 export const GEO_CURVE_KINDS = Object.freeze([
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -88,14 +84,9 @@ export const GEO_CURVE_KINDS = Object.freeze([
 
 /**
  * 可交给内核的曲线 kind：trimmed/offset 的 source 白名单，也是求交/分割的
- * 可用范围。line/polyline 不在其中——M2b 没有精确直线/折线曲线（与
- * `bio-geo` 的 `isKernelCurveKind` 同一口径）。
+ * 可用范围。曲线统一后 `nurbs-curve` 是唯一可进内核的基曲线。
  */
 export const GEO_KERNEL_CURVE_KINDS = Object.freeze([
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -574,7 +565,8 @@ export function isArchDocument(value) {
     return false
   }
   if (value.version === 1) return true
-  if (value.version !== 2 && value.version !== 3 && value.version !== 4) return false
+  // 曲线统一后文档版本是 5；2–4 是历史快照（只读读取），结构相同。
+  if (value.version !== 2 && value.version !== 3 && value.version !== 4 && value.version !== 5) return false
   return (
     Array.isArray(value.layers) &&
     value.layers.length > 0 &&
@@ -919,25 +911,33 @@ function findCurveObject(document, id) {
   return GEO_CURVE_KINDS.includes(object.kind) ? object : undefined
 }
 
-/** 闭合曲线 → 多边形顶点（不重复首点）；开放/不可闭合曲线返回 null。 */
+/**
+ * 闭合曲线 → 多边形顶点（不重复首点）；开放/不可闭合曲线返回 null。
+ *
+ * 闭合语义来自 `primitive`（圆/椭圆天然闭合，折线/样条看 `closed`）；没有
+ * 可用提示的自由 NURBS 用采样首尾是否重合兜底。
+ */
 export function closedCurvePolygon(document, def) {
-  if (!isRecord(def)) return null
-  if (def.kind === 'polyline') {
-    if (def.closed !== true || !Array.isArray(def.points)) return null
-    const points = def.points.map((point) => vec(point))
-    if (points.some((point) => point === undefined) || points.length < 3) return null
-    return points
+  if (!isRecord(def) || def.kind !== 'nurbs-curve') return null
+  const primitive = curvePrimitiveOf(def)
+  if (primitive !== undefined) {
+    if (primitive.kind === 'polyline') {
+      if (primitive.closed !== true || primitive.vertices.length < 3) return null
+      return primitive.vertices.map((point) => vec(point))
+    }
+    if (
+      primitive.kind === 'circle' ||
+      primitive.kind === 'ellipse' ||
+      (primitive.kind === 'spline' && primitive.closed === true)
+    ) {
+      const sampled = sampleCurveObject(document, def)
+      return stripClosingDuplicate(sampled.points)
+    }
+    return null
   }
-  if (def.kind === 'circle' || def.kind === 'ellipse') {
-    const sampled = sampleCurveObject(document, def)
-    return stripClosingDuplicate(sampled.points)
-  }
-  if (def.kind === 'spline') {
-    if (def.closed !== true) return null
-    const sampled = sampleCurveObject(document, def)
-    return stripClosingDuplicate(sampled.points)
-  }
-  return null
+  const sampled = sampleCurveObject(document, def)
+  if (sampled.closed !== true) return null
+  return stripClosingDuplicate(sampled.points)
 }
 
 /** 去掉采样环重复的末点；首末距离可忽略时视为同一点。 */
@@ -1385,6 +1385,36 @@ function normalizeAngle(angle) {
   return wrapped < 0 ? wrapped + TWO_PI : wrapped
 }
 
+/** 逆时针扫角 (0, 2π]：与 `bio-geo` 的 `positiveSweep` 完全同口径。 */
+function positiveSweep(startAngle, endAngle) {
+  const sweep = (endAngle - startAngle) % TWO_PI
+  return sweep <= 0 ? sweep + TWO_PI : sweep
+}
+
+/**
+ * 弧提示 → 起点/经过点/终点与扫角（属性面板与三点弧预览共用）。
+ * 退化输入返回 `undefined`，不抛异常。
+ */
+function primitiveArcPoints(primitive) {
+  const center = vec(primitive?.center)
+  const normal = primitive === undefined ? undefined : vec(primitive.normal)
+  if (center === undefined || normal === undefined) return undefined
+  if (!(primitive.radius > 0)) return undefined
+  const unitNormal = normalizeVector(normal)
+  if (unitNormal === undefined) return undefined
+  const sweep = positiveSweep(primitive.startAngle, primitive.endAngle)
+  const basis = planeBasis(unitNormal)
+  const at = (angle) =>
+    pointOnEllipse(center, basis, primitive.radius, primitive.radius, 0, angle)
+  return {
+    start: at(primitive.startAngle),
+    through: at(primitive.startAngle + sweep / 2),
+    end: at(primitive.startAngle + sweep),
+    sweep,
+    normal: unitNormal,
+  }
+}
+
 function segmentCountValue(maxSegments, fallback) {
   if (maxSegments === undefined || !Number.isFinite(maxSegments)) return fallback
   return Math.max(3, Math.floor(maxSegments))
@@ -1417,20 +1447,17 @@ function sampleEllipsePoints(center, normal, majorRadius, minorRadius, rotation,
 }
 
 /**
- * 三点定圆 + 三点定弧。算法与 bio-geo `arcGeometry` 逐行一致：
+ * 三点定圆 + 三点定弧 → 弧提示（曲线统一后客户端只发 primitive）。
+ * 算法与 bio-geo `arcGeometry` 逐行一致：
  * 1. 圆心 = 三角形外心（用叉积求，避免 2D 投影带来的平面假设）；
  * 2. 法向取 `(through−start)×(end−start)`，这个方向天然让
  *    start→through→end 成为绕法向的逆时针顺序，`sweep = normalize(endAngle − startAngle)`；
  * 3. 浮点噪声下若 through 不落在 (0, sweep)，翻转法向重算。
  * 退化输入（三点共线/重合）返回 undefined，由服务端校验负责报错。
  */
-export function arcGeometry(document, def) {
-  if (def.kind !== 'arc') return undefined
-  const start = curvePoint(document, def.start)
-  const through = curvePoint(document, def.through)
-  const end = curvePoint(document, def.end)
-  if (start === undefined || through === undefined || end === undefined) return undefined
-  const tolerance = Number.isFinite(document.tolerance) ? document.tolerance : FALLBACK_TOLERANCE
+export function arcPrimitiveFromPoints(start, through, end, tolerance = FALLBACK_TOLERANCE) {
+  if (!Array.isArray(start) || !Array.isArray(through) || !Array.isArray(end)) return undefined
+  if (!Number.isFinite(tolerance) || !(tolerance >= 0)) return undefined
 
   const ab = subtract(through, start)
   const ac = subtract(end, start)
@@ -1464,7 +1491,15 @@ export function arcGeometry(document, def) {
     const sweep = normalizeAngle(endAngle - startAngle)
     const throughOffset = normalizeAngle(throughAngle - startAngle)
     if (sweep > 0 && throughOffset > 0 && throughOffset < sweep) {
-      return { center, radius, normal: candidate, startAngle, sweep }
+      return {
+        kind: 'arc',
+        center,
+        normal: candidate,
+        radius,
+        startAngle,
+        endAngle: startAngle + sweep,
+        sweep,
+      }
     }
   }
   return undefined
@@ -1488,10 +1523,16 @@ function nurbsPolesOf(document, def) {
 }
 
 function sampleSplinePoints(document, def) {
-  const fits = splineFitPointsOf(document, def)
-  if (fits === undefined || fits.length < 2) return []
+  return sampleSplineFromPoints(splineFitPointsOf(document, def), def.closed === true)
+}
+
+/**
+ * 过拟合点的 centripetal Catmull-Rom 采样（提示与自由曲线共用；数值与
+ * `bio-geo` 的 `sampleSpline` 对齐）。`fits` 不合法时返回空数组，不抛异常。
+ */
+function sampleSplineFromPoints(fits, closed) {
+  if (!Array.isArray(fits) || fits.length < 2) return []
   const count = fits.length
-  const closed = def.closed === true
   if (closed && count < 3) return []
 
   const points = [fits[0]]
@@ -1682,21 +1723,27 @@ function sampleTangent(points, index) {
   return undefined
 }
 
-/** 曲线所在平面的法向：圆/椭圆取字段，弧由三点定圆，样条用 Newell 法向。 */
+/** 曲线所在平面的法向：提示为圆/弧/椭圆时取 normal，样条/折线用 Newell。 */
 function curvePlaneNormal(document, def, depth = 0) {
   if (depth > CURVE_CHAIN_MAX_DEPTH || !isRecord(def)) return undefined
   switch (def.kind) {
-    case 'circle':
-    case 'ellipse':
-      return normalizeVector(vec(def.normal) ?? [0, 0, 0])
-    case 'arc': {
-      const geometry = arcGeometry(document, def)
-      return geometry === undefined ? undefined : geometry.normal
-    }
-    case 'spline': {
-      const fitPoints = splineFitPointsOf(document, def)
-      if (fitPoints === undefined || fitPoints.length < 3) return undefined
-      return newellNormal(fitPoints)
+    case 'nurbs-curve': {
+      const primitive = curvePrimitiveOf(def)
+      if (primitive === undefined) return undefined
+      if (
+        primitive.kind === 'circle' ||
+        primitive.kind === 'arc' ||
+        primitive.kind === 'ellipse'
+      ) {
+        return normalizeVector(vec(primitive.normal))
+      }
+      if (primitive.kind === 'spline') {
+        return newellNormal(primitive.fitPoints)
+      }
+      if (primitive.kind === 'polyline') {
+        return newellNormal(primitive.vertices)
+      }
+      return undefined
     }
     case 'trimmed-curve':
     case 'offset-curve': {
@@ -1740,6 +1787,10 @@ export function baseCurveKind(document, object) {
     if (current.kind === 'trimmed-curve' || current.kind === 'offset-curve') {
       current = findObject(document, current.source)
       continue
+    }
+    if (current.kind === 'nurbs-curve') {
+      // 偏移白名单按提示种类判断（圆/弧/椭圆可精确偏移；自由 NURBS 返回 'nurbs'）。
+      return curvePrimitiveOf(current)?.kind ?? 'nurbs'
     }
     return current.kind
   }
@@ -1799,20 +1850,14 @@ function curveSampleSignature(document, def, maxSegments, depth = 0) {
   if (!isRecord(def) || depth > CURVE_CHAIN_MAX_DEPTH) return undefined
   const segments = maxSegments === undefined ? '' : signatureNumber(maxSegments)
   switch (def.kind) {
-    case 'line':
-      return `line|${signaturePoints([curvePoint(document, def.start)])}|${signaturePoints([curvePoint(document, def.end)])}`
-    case 'polyline':
-      return `polyline|${def.closed === true}|${signaturePoints(polylineVerticesOf(document, def))}`
-    case 'circle':
-      return `circle|${signaturePoints([curvePoint(document, def.center)])}|${signaturePoints([vec(def.normal)])}|${signatureNumber(def.radius)}|${segments}`
-    case 'arc':
-      return `arc|${signaturePoints([curvePoint(document, def.start)])}|${signaturePoints([curvePoint(document, def.through)])}|${signaturePoints([curvePoint(document, def.end)])}|${segments}`
-    case 'ellipse':
-      return `ellipse|${signaturePoints([curvePoint(document, def.center)])}|${signaturePoints([vec(def.normal)])}|${signatureNumber(def.majorRadius)}|${signatureNumber(def.minorRadius)}|${signatureNumber(def.rotation)}|${segments}`
-    case 'spline':
-      return `spline|${def.closed === true}|${signaturePoints(splineFitPointsOf(document, def))}`
-    case 'nurbs-curve':
-      return `nurbs|${signatureNumber(def.degree)}|${signaturePoints(nurbsPolesOf(document, def))}|${signaturePoints(def.knots)}|${signaturePoints(def.multiplicities)}|${signaturePoints(def.weights)}|${def.periodic === true}|${segments}`
+    case 'nurbs-curve': {
+      const primitive = curvePrimitiveOf(def)
+      // 提示决定显示几何（圆/弧/椭圆按提示采样，周期 NURBS 不直接展开）；
+      // 提示变化、极点/节点变化都必须让缓存失效。
+      const primitiveSignature =
+        primitive === undefined ? '' : `${curvePrimitiveSignature(primitive)}|`
+      return `nurbs|${primitiveSignature}${signatureNumber(def.degree)}|${signaturePoints(nurbsPolesOf(document, def))}|${signaturePoints(def.knots)}|${signaturePoints(def.multiplicities)}|${signaturePoints(def.weights)}|${def.periodic === true}|${segments}`
+    }
     case 'trimmed-curve': {
       const source = findObject(document, def.source)
       return `trim|${signatureNumber(def.start)}|${signatureNumber(def.end)}|${curveSampleSignature(document, source, maxSegments, depth + 1) ?? 'x'}`
@@ -1860,34 +1905,31 @@ export function sampleCurveObjectCached(document, def, maxSegments, cache, limit
  * 因此这里按 kind 单独给出闭合语义：trimmed 的段一律开放（内核 `trimGeoCurve`
  * 的段语义），offset 继承源曲线的闭合性。
  */
-function sampleCurveObjectAt(document, def, maxSegments, depth) {
+/**
+ * 初等提示 → 采样折线。曲线统一后圆/椭圆是**周期有理 NURBS**（de Boor 采样
+ * 只支持开放 clamped），所以显示必须走提示参数；没有提示时才退回 NURBS 采样。
+ */
+function samplePrimitiveCurve(primitive, maxSegments) {
   const empty = { points: [], closed: false }
-  if (!isRecord(def)) return empty
-  if (depth > CURVE_CHAIN_MAX_DEPTH) return empty
-  switch (def.kind) {
-    case 'line': {
-      const start = curvePoint(document, def.start)
-      const end = curvePoint(document, def.end)
-      if (start === undefined || end === undefined) return empty
-      return { points: [start, end], closed: false }
-    }
-    case 'polyline': {
-      const vertices = polylineVerticesOf(document, def)
-      if (vertices === undefined || vertices.length === 0) return empty
-      return { points: vertices, closed: def.closed === true }
-    }
+  switch (primitive.kind) {
+    case 'line':
+      return { points: [vec(primitive.start), vec(primitive.end)], closed: false }
+    case 'polyline':
+      return {
+        points: primitive.vertices.map((point) => vec(point)),
+        closed: primitive.closed === true,
+      }
     case 'circle': {
-      const center = curvePoint(document, def.center)
-      const normal = vec(def.normal)
-      if (center === undefined || normal === undefined || !(def.radius > 0)) return empty
-      // 零向量定不出平面：与 bio-geo 的 normalizeVec 口径一致，返回空而不是用兜底基硬画。
+      const center = vec(primitive.center)
+      const normal = vec(primitive.normal)
+      if (center === undefined || normal === undefined) return empty
       if (normalizeVector(normal) === undefined) return empty
       return {
         points: sampleEllipsePoints(
           center,
           normal,
-          def.radius,
-          def.radius,
+          primitive.radius,
+          primitive.radius,
           0,
           segmentCountValue(maxSegments, DEFAULT_CURVE_SEGMENTS),
         ),
@@ -1895,52 +1937,66 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
       }
     }
     case 'arc': {
-      const geometry = arcGeometry(document, def)
-      if (geometry === undefined) return empty
+      const center = vec(primitive.center)
+      const normal = vec(primitive.normal)
+      if (center === undefined || normal === undefined) return empty
+      if (normalizeVector(normal) === undefined) return empty
+      if (!(primitive.radius > 0)) return empty
+      const sweep = positiveSweep(primitive.startAngle, primitive.endAngle)
       const defaultSegments = Math.max(
         MIN_ARC_SEGMENTS,
-        Math.ceil((geometry.sweep / TWO_PI) * DEFAULT_CURVE_SEGMENTS),
+        Math.ceil((sweep / TWO_PI) * DEFAULT_CURVE_SEGMENTS),
       )
       const segments =
         maxSegments === undefined
           ? defaultSegments
           : Math.max(MIN_ARC_SEGMENTS, segmentCountValue(maxSegments, defaultSegments))
-      const basis = planeBasis(geometry.normal)
+      const basis = planeBasis(normal)
       const points = []
       for (let index = 0; index <= segments; index += 1) {
-        const angle = geometry.startAngle + (geometry.sweep * index) / segments
+        const angle = primitive.startAngle + (sweep * index) / segments
         points.push(
-          pointOnEllipse(geometry.center, basis, geometry.radius, geometry.radius, 0, angle),
+          pointOnEllipse(center, basis, primitive.radius, primitive.radius, 0, angle),
         )
       }
       return { points, closed: false }
     }
     case 'ellipse': {
-      const center = curvePoint(document, def.center)
-      const normal = vec(def.normal)
+      const center = vec(primitive.center)
+      const normal = vec(primitive.normal)
       if (center === undefined || normal === undefined) return empty
       if (normalizeVector(normal) === undefined) return empty
-      if (!(def.majorRadius > 0) || !(def.minorRadius > 0)) return empty
-      if (!Number.isFinite(def.rotation)) return empty
       return {
         points: sampleEllipsePoints(
           center,
           normal,
-          def.majorRadius,
-          def.minorRadius,
-          def.rotation,
+          primitive.majorRadius,
+          primitive.minorRadius,
+          primitive.rotation,
           segmentCountValue(maxSegments, DEFAULT_CURVE_SEGMENTS),
         ),
         closed: true,
       }
     }
     case 'spline': {
-      const points = sampleSplinePoints(document, def)
+      const points = sampleSplineFromPoints(primitive.fitPoints, primitive.closed === true)
       if (points.length === 0) return empty
-      return { points, closed: def.closed === true }
+      return { points, closed: primitive.closed === true }
     }
+    default:
+      return empty
+  }
+}
+
+function sampleCurveObjectAt(document, def, maxSegments, depth) {
+  const empty = { points: [], closed: false }
+  if (!isRecord(def)) return empty
+  if (depth > CURVE_CHAIN_MAX_DEPTH) return empty
+  switch (def.kind) {
     case 'nurbs-curve': {
-      // 极点仍是点引用：拖动底层 pt 对象后这里重新解析，曲线随动。
+      const primitive = curvePrimitiveOf(def)
+      if (primitive !== undefined) return samplePrimitiveCurve(primitive, maxSegments)
+      // 自由 NURBS：`controlPoints` 是坐标（P231 起文档自带坐标）。
       const poles = nurbsPolesOf(document, def)
       if (poles === undefined) return empty
       const weights = nurbsWeightsOf(def, poles.length)
@@ -1986,8 +2042,8 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
 }
 
 /**
- * 曲线长度（m）。line/polyline 是精确折线长度；circle/arc 有解析式；
- * ellipse 用 Ramanujan 近似；spline 按 `sampleCurveObject` 的折线长度。
+ * 曲线长度（m）。提示为线/折线时是精确折线长度；圆/弧/椭圆有解析式；
+ * 样条按采样折线；自由 NURBS 按 de Boor 采样折线近似。
  * 引用缺失/数值非法时返回 undefined（面板显示「—」，不显示假数字）。
  *
  * @param {object} document
@@ -1997,41 +2053,27 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
 export function curveLengthObject(document, def, cache, limit) {
   if (!isRecord(def)) return undefined
   switch (def.kind) {
-    case 'line': {
-      const start = curvePoint(document, def.start)
-      const end = curvePoint(document, def.end)
-      if (start === undefined || end === undefined) return undefined
-      return distance(start, end)
-    }
-    case 'polyline': {
-      const vertices = polylineVerticesOf(document, def)
-      if (vertices === undefined) return undefined
-      return polylineLength(vertices, def.closed === true)
-    }
-    case 'circle': {
-      const center = curvePoint(document, def.center)
-      if (center === undefined || !(def.radius > 0)) return undefined
-      return TWO_PI * def.radius
-    }
-    case 'arc': {
-      const geometry = arcGeometry(document, def)
-      if (geometry === undefined) return undefined
-      return geometry.radius * geometry.sweep
-    }
-    case 'ellipse': {
-      const center = curvePoint(document, def.center)
-      const normal = vec(def.normal)
-      if (center === undefined || normal === undefined) return undefined
-      if (normalizeVector(normal) === undefined) return undefined
-      if (!(def.majorRadius > 0) || !(def.minorRadius > 0)) return undefined
-      return ellipseLength(def.majorRadius, def.minorRadius)
-    }
-    case 'spline': {
-      const sampled = sampleCurveObjectCached(document, def, undefined, cache, limit)
-      if (sampled.points.length < 2) return undefined
-      return polylineLength(sampled.points, false)
-    }
     case 'nurbs-curve': {
+      const primitive = curvePrimitiveOf(def)
+      if (primitive !== undefined) {
+        switch (primitive.kind) {
+          case 'line':
+            return distance(primitive.start, primitive.end)
+          case 'polyline':
+            return polylineLength(primitive.vertices, primitive.closed === true)
+          case 'circle':
+            return TWO_PI * primitive.radius
+          case 'arc':
+            return primitive.radius * positiveSweep(primitive.startAngle, primitive.endAngle)
+          case 'ellipse':
+            return ellipseLength(primitive.majorRadius, primitive.minorRadius)
+          case 'spline': {
+            const sampled = sampleCurveObjectCached(document, def, undefined, cache, limit)
+            if (sampled.points.length < 2) return undefined
+            return polylineLength(sampled.points, false)
+          }
+        }
+      }
       // 显示/面板用采样折线近似；精确长度以内核 createGeoNurbsCurve 返回的 B-Rep 为准。
       const sampled = sampleCurveObjectCached(document, def, undefined, cache, limit)
       if (sampled.points.length < 2) return undefined
@@ -2598,8 +2640,9 @@ export function buildDrawData(document, options = {}) {
       const maxSegments = curveMaxSegments?.(object)
       // 直线/多段线的"采样"就是直接取顶点，缓存只会增加指纹与 Map 开销；
       // 只对真正要算的圆/弧/椭圆/样条/NURBS/trimmed/offset 走缓存。
+      const primitiveKind = curvePrimitiveOf(object)?.kind
       const sampled =
-        object.kind === 'line' || object.kind === 'polyline'
+        primitiveKind === 'line' || primitiveKind === 'polyline'
           ? sampleCurveObject(document, object, maxSegments)
           : sampleCurveObjectCached(
               document,
@@ -2613,33 +2656,14 @@ export function buildDrawData(document, options = {}) {
       data.curves.push({
         id: object.id,
         kind: object.kind,
+        // 曲线统一后所有曲线共用采样折线绘制路径；初等提示只决定采样几何，
+        // 不再有独立的 line/polyline 显示桶（避免同一条曲线画两遍）。
+        primitiveKind: curvePrimitiveOf(object)?.kind,
         segments: sampled.points,
         closed: sampled.closed,
         length,
         ...common,
       })
-
-      // P169 的既有消费者按 kind 分开读；同一份顶点不复制，避免两处采样。
-      if (object.kind === 'line') {
-        data.lines.push({
-          id: object.id,
-          kind: 'line',
-          start: sampled.points[0],
-          end: sampled.points[1],
-          vertices: sampled.points,
-          length,
-          ...common,
-        })
-      } else if (object.kind === 'polyline') {
-        data.polylines.push({
-          id: object.id,
-          kind: 'polyline',
-          vertices: sampled.points,
-          closed: sampled.closed,
-          length,
-          ...common,
-        })
-      }
       continue
     }
 
@@ -2981,26 +3005,24 @@ export function objectCenter(document, id) {
     // 与框选/包围盒都得到直观结果。
     return annotationLabelAnchor(document, object) ?? null
   }
-  if (object.kind === 'line') {
-    const start = curvePoint(document, object.start)
-    const end = curvePoint(document, object.end)
-    if (start === undefined || end === undefined) return null
-    return [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, (start[2] + end[2]) / 2]
+  if (object.kind === 'nurbs-curve') {
+    const primitive = curvePrimitiveOf(object)
+    if (primitive !== undefined) {
+      if (primitive.kind === 'line') {
+        return [
+          (primitive.start[0] + primitive.end[0]) / 2,
+          (primitive.start[1] + primitive.end[1]) / 2,
+          (primitive.start[2] + primitive.end[2]) / 2,
+        ]
+      }
+      if (primitive.kind === 'polyline') {
+        return averageOf(primitive.vertices)
+      }
+      if (primitive.kind === 'circle') return vec(primitive.center) ?? null
+    }
+    return sampledCenter(sampleCurveObject(document, object).points)
   }
-  if (object.kind === 'polyline') {
-    if (!Array.isArray(object.points)) return null
-    const vertices = object.points.map((ref) => curvePoint(document, ref))
-    if (vertices.length === 0 || vertices.some((point) => point === undefined)) return null
-    return averageOf(vertices)
-  }
-  if (
-    object.kind === 'circle' ||
-    object.kind === 'arc' ||
-    object.kind === 'ellipse' ||
-    object.kind === 'spline' ||
-    object.kind === 'trimmed-curve' ||
-    object.kind === 'offset-curve'
-  ) {
+  if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') {
     return sampledCenter(sampleCurveObject(document, object).points)
   }
   if (object.kind === 'planar-surface') {
@@ -3168,71 +3190,6 @@ export function describeObject(document, id, extras = {}) {
     }
     return summary
   }
-  if (object.kind === 'line') {
-    const start = curvePoint(document, object.start)
-    const end = curvePoint(document, object.end)
-    if (start !== undefined && end !== undefined) {
-      summary.start = start
-      summary.end = end
-      summary.length = distance(start, end)
-    }
-    return summary
-  }
-  if (object.kind === 'polyline') {
-    if (Array.isArray(object.points)) {
-      const vertices = object.points
-        .map((ref) => curvePoint(document, ref))
-        .filter((point) => point !== undefined)
-      summary.vertices = vertices
-      summary.vertexCount = object.points.length
-      summary.closed = object.closed === true
-      summary.length = polylineLength(vertices, summary.closed)
-    }
-    return summary
-  }
-  if (object.kind === 'circle') {
-    const center = curvePoint(document, object.center)
-    if (center !== undefined) summary.center = center
-    summary.normal = normalizeVector(vec(object.normal) ?? [0, 0, 0]) ?? null
-    if (Number.isFinite(object.radius)) summary.radius = object.radius
-    summary.length = curveLengthObject(document, object)
-    return summary
-  }
-  if (object.kind === 'arc') {
-    const start = curvePoint(document, object.start)
-    const through = curvePoint(document, object.through)
-    const end = curvePoint(document, object.end)
-    if (start !== undefined) summary.start = start
-    if (through !== undefined) summary.through = through
-    if (end !== undefined) summary.end = end
-    const geometry = arcGeometry(document, object)
-    if (geometry !== undefined) {
-      summary.center = geometry.center
-      summary.radius = geometry.radius
-      summary.sweep = geometry.sweep
-      summary.normal = geometry.normal
-    }
-    summary.length = curveLengthObject(document, object)
-    return summary
-  }
-  if (object.kind === 'ellipse') {
-    const center = curvePoint(document, object.center)
-    if (center !== undefined) summary.center = center
-    summary.normal = normalizeVector(vec(object.normal) ?? [0, 0, 0]) ?? null
-    if (Number.isFinite(object.majorRadius)) summary.majorRadius = object.majorRadius
-    if (Number.isFinite(object.minorRadius)) summary.minorRadius = object.minorRadius
-    if (Number.isFinite(object.rotation)) summary.rotation = object.rotation
-    summary.length = curveLengthObject(document, object)
-    return summary
-  }
-  if (object.kind === 'spline') {
-    const fitPoints = splineFitPointsOf(document, object) ?? []
-    summary.fitPoints = fitPoints
-    summary.fitPointCount = Array.isArray(object.fitPoints) ? object.fitPoints.length : 0
-    summary.closed = object.closed === true
-    summary.length = curveLengthObject(document, object)
-    return summary
-  }
   if (object.kind === 'nurbs-curve') {
     const poleCount = Array.isArray(object.controlPoints) ? object.controlPoints.length : 0
     const poles = nurbsPolesOf(document, object) ?? []
@@ -3253,6 +3210,63 @@ export function describeObject(document, id, extras = {}) {
     summary.controlPointGroups = [
       { label: '极点', pointCount: poleCount, readOnly: false, kind: 'curve' },
     ]
+    // 初等提示：属性面板按 `primitive.kind` 显示“线/折线/圆/弧/椭圆/样条”的
+    // 专属参数；提示缺失时只显示 NURBS 字段（自由曲线）。
+    const primitive = curvePrimitiveOf(object)
+    if (primitive !== undefined) {
+      summary.primitive = primitive
+      summary.primitiveKind = primitive.kind
+      summary.kindLabel =
+        {
+          line: '直线',
+          polyline: '多段线',
+          circle: '圆',
+          arc: '弧',
+          ellipse: '椭圆',
+          spline: '样条',
+        }[primitive.kind] ?? summary.kindLabel
+      switch (primitive.kind) {
+        case 'line':
+          summary.start = [...primitive.start]
+          summary.end = [...primitive.end]
+          break
+        case 'polyline':
+          summary.vertices = primitive.vertices.map((point) => [...point])
+          summary.vertexCount = primitive.vertices.length
+          summary.closed = primitive.closed === true
+          break
+        case 'circle':
+          summary.center = [...primitive.center]
+          summary.normal = normalizeVector(vec(primitive.normal)) ?? null
+          summary.radius = primitive.radius
+          break
+        case 'arc': {
+          const arc = primitiveArcPoints(primitive)
+          if (arc !== undefined) {
+            summary.start = arc.start
+            summary.through = arc.through
+            summary.end = arc.end
+            summary.center = [...primitive.center]
+            summary.normal = arc.normal
+            summary.radius = primitive.radius
+            summary.sweep = arc.sweep
+          }
+          break
+        }
+        case 'ellipse':
+          summary.center = [...primitive.center]
+          summary.normal = normalizeVector(vec(primitive.normal)) ?? null
+          summary.majorRadius = primitive.majorRadius
+          summary.minorRadius = primitive.minorRadius
+          summary.rotation = primitive.rotation
+          break
+        case 'spline':
+          summary.fitPoints = primitive.fitPoints.map((point) => [...point])
+          summary.fitPointCount = primitive.fitPoints.length
+          summary.closed = primitive.closed === true
+          break
+      }
+    }
     summary.length = curveLengthObject(document, object)
     return summary
   }

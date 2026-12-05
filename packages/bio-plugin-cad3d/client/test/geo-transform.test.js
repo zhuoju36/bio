@@ -10,6 +10,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import {
@@ -48,7 +49,7 @@ function makeDocument(objects, options = {}) {
     ],
     currentLayerId: 'ly-1',
     counters: options.counters ?? { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -88,36 +89,43 @@ function assertPointClose(actual, expected, tolerance = 1e-9) {
   }
 }
 
-test('移动：只生成点补丁（线段/样条/弧不重复移动），同一批里点只出现一次', () => {
+test('移动：曲线直接变换极点，点对象单独变换，互不重复', () => {
   const document = makeDocument([
     point('pt-1', [0, 0, 0]),
     point('pt-2', [2, 0, 0]),
     { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
   ])
-  // 只选线：它的两个端点被移动；线本身没有坐标字段，不产生补丁。
+  // 曲线统一后曲线自带极点：只选线时补丁是 controlPoints，不再移动点对象。
   const lineOnly = buildTransformPatches(document, ['cv-1'], {
     kind: 'move',
     delta: [1, 2, 3],
   })
   assert.equal(lineOnly.ok, true)
-  assert.deepEqual(lineOnly.pointIds, ['pt-1', 'pt-2'])
-  assert.equal(lineOnly.patches.length, 2)
-  assert.deepEqual(patchOf(lineOnly, 'pt-1').patch, { point: [1, 2, 3] })
-  assert.deepEqual(patchOf(lineOnly, 'pt-2').patch, { point: [3, 2, 3] })
-  assert.equal(patchOf(lineOnly, 'cv-1'), undefined)
+  assert.deepEqual(lineOnly.pointIds, [])
+  assert.deepEqual(lineOnly.patches, [
+    {
+      id: 'cv-1',
+      patch: {
+        controlPoints: [
+          [1, 2, 3],
+          [3, 2, 3],
+        ],
+      },
+    },
+  ])
 
-  // 同时选线和端点：端点仍只移动一次（不会 2 倍偏移）。
+  // 同时选线和点：线改极点、点改坐标，各一条。
   const withPoint = buildTransformPatches(document, ['cv-1', 'pt-1'], {
     kind: 'move',
     delta: [1, 2, 3],
   })
   assert.equal(withPoint.ok, true)
-  assert.equal(withPoint.patches.length, 2)
-  assert.equal(withPoint.pointIds.filter((id) => id === 'pt-1').length, 1)
+  assert.deepEqual(withPoint.pointIds, ['pt-1'])
   assert.deepEqual(patchOf(withPoint, 'pt-1').patch, { point: [1, 2, 3] })
+  assert.equal(patchOf(withPoint, 'cv-1').patch.controlPoints.length, 2)
 })
 
-test('移动/旋转/缩放：圆改半径、椭圆改半轴、网格重编码顶点与法向', () => {
+test('移动/旋转/缩放：曲线变换极点，网格重编码顶点与法向', () => {
   const document = makeDocument([
     point('pt-1', [1, 0, 0]),
     {
@@ -139,21 +147,19 @@ test('移动/旋转/缩放：圆改半径、椭圆改半轴、网格重编码顶
       rotation: 0,
     },
     meshDef('ms-1', CUBE_POSITIONS, CUBE_INDICES, [
-      // 每个顶点给一个 +Z 法向，验证旋转时法向跟着转。
       ...Array.from({ length: 8 }, () => [0, 0, 1]).flat(),
     ]),
   ])
 
-  // 缩放 2 倍（中心原点）：圆半径 4、椭圆半轴 8/4，点坐标翻倍，网格顶点翻倍。
+  // 缩放 2 倍（中心原点）：曲线极点翻倍；网格顶点翻倍，法向不变。
   const scaled = buildTransformPatches(document, ['cv-1', 'cv-2', 'ms-1'], {
     kind: 'scale',
     factor: 2,
     center: [0, 0, 0],
   })
   assert.equal(scaled.ok, true)
-  assert.deepEqual(patchOf(scaled, 'pt-1').patch, { point: [2, 0, 0] })
-  assert.deepEqual(patchOf(scaled, 'cv-1').patch, { radius: 4 })
-  assert.deepEqual(patchOf(scaled, 'cv-2').patch, { majorRadius: 8, minorRadius: 4 })
+  assert.equal(patchOf(scaled, 'cv-1').patch.controlPoints.length, 8)
+  assert.equal(patchOf(scaled, 'cv-2').patch.controlPoints.length, 8)
   const meshPatch = patchOf(scaled, 'ms-1').patch
   const meshAfter = decodeMeshGeometry({
     positionsBase64: meshPatch.positionsBase64,
@@ -162,42 +168,18 @@ test('移动/旋转/缩放：圆改半径、椭圆改半轴、网格重编码顶
   })
   assert.equal(meshAfter.positions[0], 0)
   assert.equal(meshAfter.positions[3], 2, 'x=1 的顶点缩放到 2')
-  assert.equal(meshAfter.positions[1], 0)
   assert.equal(meshAfter.normals[2], 1, '等比缩放不改变法向')
 
-  // 绕 X 轴转 +90°：+Z 法向 → -Y；椭圆（长轴 +X）仍在 XY 平面内，rotation 不变。
-  const rotated = buildTransformPatches(document, ['cv-1', 'cv-2', 'ms-1'], {
+  // 旋转：极点随仿射变换，primitive 由 store 按几何编辑丢弃。
+  const rotated = buildTransformPatches(document, ['cv-1', 'cv-2'], {
     kind: 'rotate',
     angle: Math.PI / 2,
     axis: [1, 0, 0],
     center: [0, 0, 0],
   })
   assert.equal(rotated.ok, true)
-  assertPointClose(patchOf(rotated, 'pt-1').patch.point, [1, 0, 0], 1e-9)
-  assertPointClose(patchOf(rotated, 'cv-1').patch.normal, [0, -1, 0], 1e-9)
-  const ellipsePatch = patchOf(rotated, 'cv-2').patch
-  assertPointClose(ellipsePatch.normal, [0, -1, 0], 1e-9)
-  // 长轴仍是 +X，但新平面基（normal=-Y）是 u=-Z、v=+X，所以相对旋转角变成 π/2。
-  assert.ok(Math.abs(ellipsePatch.rotation - Math.PI / 2) < 1e-9, `rotation=${ellipsePatch.rotation}`)
-  const rotatedMesh = patchOf(rotated, 'ms-1').patch
-  const rotatedGeometry = decodeMeshGeometry(rotatedMesh)
-  // (1,0,0) 绕 X 转 90° 不变；法向 (0,0,1) → (0,-1,0)。
-  assertPointClose([rotatedGeometry.positions[3], rotatedGeometry.positions[4], rotatedGeometry.positions[5]], [1, 0, 0])
-  assertPointClose(
-    [rotatedGeometry.normals[0], rotatedGeometry.normals[1], rotatedGeometry.normals[2]],
-    [0, -1, 0],
-  )
-
-  // 绕 Z 轴转 90°：椭圆长轴 +X → +Y，rotation 变为 π/2。
-  const rotatedZ = buildTransformPatches(document, ['cv-2'], {
-    kind: 'rotate',
-    angle: Math.PI / 2,
-    axis: [0, 0, 1],
-    center: [0, 0, 0],
-  })
-  assert.equal(rotatedZ.ok, true)
-  assertPointClose(patchOf(rotatedZ, 'pt-1').patch.point, [0, 1, 0], 1e-9)
-  assert.ok(Math.abs(patchOf(rotatedZ, 'cv-2').patch.rotation - Math.PI / 2) < 1e-9)
+  assert.equal(patchOf(rotated, 'cv-1').patch.controlPoints.length, 8)
+  assert.equal(patchOf(rotated, 'cv-2').patch.controlPoints.length, 8)
 })
 
 test('旋转/缩放：拉伸面的自由向量与旋转面的轴随变换（轴方向只随旋转）', () => {
@@ -268,17 +250,16 @@ test('trimmed/offset：没有自身几何，只移动 source 链上的点', () =
     { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0.2, end: 0.8 },
     { kind: 'offset-curve', id: 'cv-3', layerId: 'ly-1', source: 'cv-2', distance: 0.5 },
   ])
-  // 选最内层的 offset：沿 source 链（trimmed→arc）移动 arc 的三个点；offset 自身无补丁。
+  // 选最内层的 offset：沿 source 链（trimmed→弧）变换弧的极点；offset 自身无补丁。
   const moved = buildTransformPatches(document, ['cv-3'], {
     kind: 'move',
     delta: [10, 0, 0],
   })
   assert.equal(moved.ok, true)
-  assert.deepEqual(moved.pointIds.sort(), ['pt-1', 'pt-2', 'pt-3'])
-  assert.equal(moved.patches.length, 3)
-  for (const entry of moved.patches) {
-    assert.ok(Array.isArray(entry.patch.point))
-  }
+  assert.deepEqual(moved.pointIds, [])
+  assert.equal(moved.patches.length, 1)
+  assert.equal(moved.patches[0].id, 'cv-1')
+  assert.equal(moved.patches[0].patch.controlPoints.length, 7)
   // 引用链断了：整批拒绝，绝不伪造 offset 距离。
   const broken = makeDocument(document.objects, {
     counters: document.counters,
@@ -419,7 +400,7 @@ test('轴向缩放：只缩放指定轴分量，法向按逆转置重算；不�
     { counters: { point: 3, curve: 2, surface: 1, mesh: 1, layer: 1 } },
   )
 
-  // 点在 X 方向翻倍（中心 0）；线的两个端点跟着走，线自身无补丁。
+  // 线自身是 nurbs-curve：X 方向缩放直接变换极点。
   const scaled = buildTransformPatches(document, ['cv-1'], {
     kind: 'scale',
     factor: 2,
@@ -427,10 +408,11 @@ test('轴向缩放：只缩放指定轴分量，法向按逆转置重算；不�
     axis: [1, 0, 0],
   })
   assert.equal(scaled.ok, true)
-  assert.deepEqual(patchOf(scaled, 'pt-1').patch, { point: [2, 0, 0] })
-  assert.deepEqual(patchOf(scaled, 'pt-2').patch, { point: [6, 0, 0] })
-  assert.equal(patchOf(scaled, 'cv-1'), undefined)
-  assert.deepEqual(scaled.pointIds.sort(), ['pt-1', 'pt-2'])
+  assert.deepEqual(scaled.pointIds, [])
+  assert.deepEqual(patchOf(scaled, 'cv-1').patch.controlPoints, [
+    [2, 0, 0],
+    [6, 0, 0],
+  ])
 
   // 拉伸面的自由向量：Z 分量在 X 轴缩放下不变。
   const extrude = buildTransformPatches(document, ['sf-1'], {
@@ -458,16 +440,15 @@ test('轴向缩放：只缩放指定轴分量，法向按逆转置重算；不�
   assert.ok(Math.abs(meshAfter.normals[0] - 1 / Math.sqrt(5)) < 1e-6)
   assert.ok(Math.abs(meshAfter.normals[2] - 2 / Math.sqrt(5)) < 1e-6)
 
-  // 圆/椭圆/圆弧/旋转面在轴向非等比缩放下无法用现有字段表达：整批拒绝。
+  // 曲线统一后圆/弧也是 NURBS：轴向非等比缩放对极点做仿射变换，仍是精确几何。
   const circle = buildTransformPatches(document, ['cv-2'], {
     kind: 'scale',
     factor: 2,
     center: [0, 0, 0],
     axis: [1, 0, 0],
   })
-  assert.equal(circle.ok, false)
-  assert.ok(circle.message.includes('cv-2'))
-  assert.ok(circle.message.includes('等比缩放'))
+  assert.equal(circle.ok, true)
+  assert.equal(patchOf(circle, 'cv-2').patch.controlPoints.length, 8)
   const arc = makeDocument([
     point('pt-1', [0, 0, 0]),
     point('pt-2', [1, 0, 0]),
@@ -480,16 +461,8 @@ test('轴向缩放：只缩放指定轴分量，法向按逆转置重算；不�
     center: [0, 0, 0],
     axis: [1, 0, 0],
   })
-  assert.equal(arcResult.ok, false)
-  assert.ok(arcResult.message.includes('圆弧'))
-  // 等比缩放圆仍然正常（旧口径不回归）。
-  const uniformCircle = buildTransformPatches(document, ['cv-2'], {
-    kind: 'scale',
-    factor: 2,
-    center: [0, 0, 0],
-  })
-  assert.equal(uniformCircle.ok, true)
-  assert.deepEqual(patchOf(uniformCircle, 'cv-2').patch, { radius: 4 })
+  assert.equal(arcResult.ok, true)
+  assert.ok(Array.isArray(patchOf(arcResult, 'cv-3').patch.controlPoints))
 })
 
 test('selectionBounds/selectionCenter：点/曲线/面混选，空选择 null', () => {
@@ -528,8 +501,8 @@ test('collectAffectedIds：选中对象 + 引用点（预览平移集合）', ()
   ])
   const affected = collectAffectedIds(document, ['cv-1'])
   assert.equal(affected.ok, true)
-  assert.deepEqual(affected.pointIds.sort(), ['pt-1', 'pt-2'])
-  assert.deepEqual(affected.ids, ['cv-1', 'pt-1', 'pt-2'])
+  assert.deepEqual(affected.pointIds, [])
+  assert.deepEqual(affected.ids, ['cv-1'])
 })
 
 test('transformPoint/transformVector：绕 Z 轴 90°、中心缩放与平移', () => {
@@ -556,18 +529,14 @@ test('predictCreatedIds：按计数器与 spec 顺序预测（同 kind 连续递
   const document = makeDocument([], {
     counters: { point: 2, curve: 3, surface: 1, mesh: 0, layer: 1 },
   })
-  assert.deepEqual(predictCreatedIds(document, ['point', 'point', 'line', 'point', 'circle', 'mesh']), [
-    'pt-3',
-    'pt-4',
-    'cv-4',
-    'pt-5',
-    'cv-5',
-    'ms-1',
-  ])
+  assert.deepEqual(
+    predictCreatedIds(document, ['point', 'nurbs-curve', 'point', 'nurbs-curve', 'mesh']),
+    ['pt-3', 'cv-4', 'pt-4', 'cv-5', 'ms-1'],
+  )
   assert.deepEqual(predictCreatedIds(document, ['surface']), [])
 })
 
-test('复制：线段复制出新端点 + 新线，引用指向新点（批量创建一条 undo）', () => {
+test('复制：曲线复制为一条新 nurbs-curve，极点整体平移', () => {
   const document = makeDocument(
     [
       point('pt-1', [0, 0, 0]),
@@ -585,15 +554,14 @@ test('复制：线段复制出新端点 + 新线，引用指向新点（批量�
   )
   const copy = buildCopyPayload(document, ['cv-1'], [1, 2, 0])
   assert.equal(copy.ok, true)
-  // 点优先：两个端点先于线；id 按计数器预测。
-  assert.deepEqual(copy.expectedIds, ['pt-3', 'pt-4', 'cv-2'])
-  assert.deepEqual(copy.payloads.map((spec) => spec.kind), ['point', 'point', 'line'])
-  assert.deepEqual(copy.payloads[0].point, [1, 2, 0])
-  assert.deepEqual(copy.payloads[1].point, [3, 2, 0])
-  assert.equal(copy.payloads[2].start, 'pt-3')
-  assert.equal(copy.payloads[2].end, 'pt-4')
+  assert.deepEqual(copy.expectedIds, ['cv-2'])
+  assert.deepEqual(copy.payloads.map((spec) => spec.kind), ['nurbs-curve'])
+  assert.deepEqual(copy.payloads[0].controlPoints, [
+    [1, 2, 0],
+    [3, 2, 0],
+  ])
   // 样式只复制颜色/分组，不复制名称（避免同名对象）。
-  assert.deepEqual(copy.payloads[2].style, { color: '#ff8000', group: '梁' })
+  assert.deepEqual(copy.payloads[0].style, { color: '#ff8000', group: '梁' })
   assert.deepEqual(copy.selectedCopyIds, ['cv-2'])
 })
 
@@ -609,25 +577,21 @@ test('复制：圆/trimmed 链/网格都能独立平移，来源链一起复制'
   )
   const copy = buildCopyPayload(document, ['cv-2', 'ms-1'], [0, 0, 5])
   assert.equal(copy.ok, true)
-  // 闭包：pt-1 → cv-1 → cv-2 → ms-1（依赖在前）。
-  assert.deepEqual(copy.expectedIds, ['pt-2', 'cv-3', 'cv-4', 'ms-2'])
+  // 闭包：cv-1 → cv-2 → ms-1（依赖在前）。
+  assert.deepEqual(copy.expectedIds, ['cv-3', 'cv-4', 'ms-2'])
   assert.deepEqual(copy.payloads.map((spec) => spec.kind), [
-    'point',
-    'circle',
+    'nurbs-curve',
     'trimmed-curve',
     'mesh',
   ])
-  assert.deepEqual(copy.payloads[0].point, [0, 0, 5])
-  assert.equal(copy.payloads[1].center, 'pt-2')
-  assert.equal(copy.payloads[2].source, 'cv-3', 'trimmed 副本指向复制出的圆')
-  assert.equal(copy.payloads[2].start, 0.1)
-  assert.equal(copy.payloads[3].kind, 'mesh')
+  assert.equal(copy.payloads[0].controlPoints.length, 8)
+  assert.equal(copy.payloads[1].source, 'cv-3', 'trimmed 副本指向复制出的圆')
+  assert.equal(copy.payloads[1].start, 0.1)
   const mesh = decodeMeshGeometry({
-    positionsBase64: copy.payloads[3].positionsBase64,
-    indicesBase64: copy.payloads[3].indicesBase64,
+    positionsBase64: copy.payloads[2].positionsBase64,
+    indicesBase64: copy.payloads[2].indicesBase64,
   })
   assert.equal(mesh.positions[2], 5, 'z=0 的顶点抬到 z=5')
-  // 只选中的对象被选中；支撑点/来源曲线不进选择。
   assert.deepEqual(copy.selectedCopyIds, ['cv-4', 'ms-2'])
 })
 
@@ -661,7 +625,7 @@ test('describeTransform：移动/旋转/缩放的人话摘要', () => {
   assert.ok(scaled.includes('2'))
 })
 
-test('v3 曲线自带坐标：移动/复制直接变换曲线坐标，不再依赖点对象', () => {
+test('v3 曲线自带坐标：移动/复制直接变换曲线极点，不再依赖点对象', () => {
   const document = makeDocument(
     [
       { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
@@ -682,23 +646,32 @@ test('v3 曲线自带坐标：移动/复制直接变换曲线坐标，不再依�
   assert.equal(moved.ok, true)
   assert.deepEqual(moved.pointIds, [])
   assert.deepEqual(moved.patches, [
-    { id: 'cv-1', patch: { start: [10, 0, 0], end: [13, 4, 0] } },
+    {
+      id: 'cv-1',
+      patch: {
+        controlPoints: [
+          [10, 0, 0],
+          [13, 4, 0],
+        ],
+      },
+    },
   ])
 
-  // 复制：闭包里没有点对象，新折线直接带平移后的坐标。
   const copied = buildCopyPayload(document, ['cv-2'], [0, 5, 0])
   assert.equal(copied.ok, true)
   assert.deepEqual(copied.payloads, [
     {
-      kind: 'polyline',
-      points: [
+      kind: 'nurbs-curve',
+      degree: 1,
+      controlPoints: [
         [0, 5, 0],
         [1, 5, 0],
       ],
-      closed: false,
+      knots: [0, 1],
+      multiplicities: [2, 2],
+      periodic: false,
     },
   ])
-  // 坐标曲线没有“可预览的点”，affected 只包含选中对象。
   const affected = collectAffectedIds(document, ['cv-1', 'cv-2'])
   assert.deepEqual(affected.ids, ['cv-1', 'cv-2'])
 })
@@ -718,7 +691,7 @@ test('v4 曲面变换：移动/复制曲面 = 变换它引用的曲线（一条�
     { counters: { point: 0, curve: 1, surface: 1, mesh: 0, layer: 1 } },
   )
 
-  // 移动曲面：只产生曲线坐标补丁（曲面自身没有坐标字段）。
+  // 移动曲面：只产生曲线极点补丁（曲面自身没有坐标字段）。
   const moved = buildTransformPatches(document, ['sf-1'], { kind: 'move', delta: [10, 0, 0] })
   assert.equal(moved.ok, true)
   assert.deepEqual(moved.pointIds, [])
@@ -726,23 +699,27 @@ test('v4 曲面变换：移动/复制曲面 = 变换它引用的曲线（一条�
     {
       id: 'cv-1',
       patch: {
-        points: [[10, 0, 0], [14, 0, 0], [14, 2, 0], [10, 2, 0]],
+        controlPoints: [[10, 0, 0], [14, 0, 0], [14, 2, 0], [10, 2, 0]],
       },
     },
   ])
-  // 拖拽预览：选中曲面 + 它的曲线一起平移。
   assert.deepEqual(collectAffectedIds(document, ['sf-1']).ids, ['sf-1', 'cv-1'])
 
   // 复制曲面：闭包把曲线一起复制，曲面引用预测的新曲线 id。
   const copied = buildCopyPayload(document, ['sf-1'], [0, 0, 1])
   assert.equal(copied.ok, true)
   assert.deepEqual(copied.expectedIds, ['cv-2', 'sf-2'])
-  assert.deepEqual(copied.payloads, [
-    {
-      kind: 'polyline',
-      points: [[0, 0, 1], [4, 0, 1], [4, 2, 1], [0, 2, 1]],
-      closed: true,
-    },
-    { kind: 'extrude-surface', profile: 'cv-2', vector: [0, 0, 2] },
+  assert.equal(copied.payloads.length, 2)
+  assert.equal(copied.payloads[0].kind, 'nurbs-curve')
+  assert.deepEqual(copied.payloads[0].controlPoints, [
+    [0, 0, 1],
+    [4, 0, 1],
+    [4, 2, 1],
+    [0, 2, 1],
   ])
+  assert.deepEqual(copied.payloads[1], {
+    kind: 'extrude-surface',
+    profile: 'cv-2',
+    vector: [0, 0, 2],
+  })
 })

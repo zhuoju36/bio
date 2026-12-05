@@ -6,6 +6,7 @@
  * dock 提示由 `p236-acceptance.mjs` 验收。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -91,22 +92,24 @@ test('payload：line/polyline 坐标直写；重合/闭合不足拦截', () => {
   const line = buildDrawPayload('line', [[0, 0, 0], [1, 2, 3]])
   assert.equal(line.ok, true)
   assert.deepEqual(line.payload, {
-    kind: 'line',
-    start: [0, 0, 0],
-    end: [1, 2, 3],
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [1, 2, 3] },
   })
 
   const open = buildDrawPayload('polyline', [[0, 0, 0], [1, 0, 0], [1, 1, 0]], false)
   assert.equal(open.ok, true)
   assert.deepEqual(open.payload, {
-    kind: 'polyline',
-    points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'polyline',
+      vertices: [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
+      closed: false,
+    },
   })
 
   const closed = buildDrawPayload('polyline', [[0, 0, 0], [1, 0, 0], [1, 1, 0]], true)
   assert.equal(closed.ok, true)
-  assert.equal(closed.payload.closed, true)
+  assert.equal(closed.payload.primitive.closed, true)
 
   assert.equal(buildDrawPayload('line', [[0, 0, 0]]).ok, false)
   assert.equal(buildDrawPayload('line', [[0, 0, 0], [0, 0, 0]]).ok, false)
@@ -158,7 +161,7 @@ function createHarness() {
     setHint: (text) => hints.push(text),
   }
   const session = {
-    getState: () => ({ loaded: true, busy: false, document: { objects: [] } }),
+    getState: () => ({ loaded: true, busy: false, document: { objects: normalizeLegacyObjects([]) } }),
     create: async (payload) => {
       created.push(payload)
       return { ok: true, id: `cv-${created.length}` }
@@ -201,7 +204,10 @@ test('状态机 Line：点击/坐标取两点 → 一条 create + 选中新曲�
   await tick()
 
   assert.equal(created.length, 1)
-  assert.deepEqual(created[0], { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] })
+  assert.deepEqual(created[0], {
+    kind: 'nurbs-curve',
+    primitive: { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] },
+  })
   assert.deepEqual(selected, ['cv-1'])
   assert.equal(controller.isActive(), false)
   assert.deepEqual(controller.state().points, [])
@@ -235,9 +241,12 @@ test('状态机 Polyline：连续取点、Backspace 撤点、Enter 结束', asyn
   await tick()
   assert.equal(created.length, 1)
   assert.deepEqual(created[0], {
-    kind: 'polyline',
-    points: [[0, 0, 0], [5, 5, 0]],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'polyline',
+      vertices: [[0, 0, 0], [5, 5, 0]],
+      closed: false,
+    },
   })
 })
 
@@ -255,8 +264,8 @@ test('状态机 Polyline 闭合：C 选项且至少 3 点', async () => {
   assert.equal(closed.ok, true)
   await tick()
   assert.equal(created.length, 1)
-  assert.equal(created[0].closed, true)
-  assert.deepEqual(created[0].points, [[0, 0, 0], [3, 0, 0], [3, 3, 0]])
+  assert.equal(created[0].primitive.closed, true)
+  assert.deepEqual(created[0].primitive.vertices, [[0, 0, 0], [3, 0, 0], [3, 3, 0]])
 })
 
 test('状态机：无效坐标报错但保留已取点，空 Enter 直线不创建', async () => {
@@ -282,7 +291,7 @@ test('状态机：Shift 取点走轴锁', async () => {
   controller.handlePick([3, 0.4, 0.1], { shiftKey: true })
   assert.deepEqual(controller.state().points[1], [3, 0, 0])
   await tick()
-  assert.deepEqual(created[0].end, [3, 0, 0])
+  assert.deepEqual(created[0].primitive.end, [3, 0, 0])
 })
 
 test('命令描述：八条交互式入口无需预先建点即可启用', () => {
@@ -330,11 +339,11 @@ test('payload 圆：圆心 + 半径点 → 中心/法向/半径（坐标直写�
     cplane: WORLD_CPLANE,
   })
   assert.equal(built.ok, true)
-  assert.equal(built.payload.kind, 'circle')
-  assert.deepEqual(built.payload.center, [1, 0, 0])
-  assert.deepEqual(built.payload.normal, [0, 0, 1])
-  near(built.payload.radius, 2, 1e-9, '半径')
-  assert.equal(typeof built.payload.center, 'object')
+  assert.equal(built.payload.kind, 'nurbs-curve')
+  assert.equal(built.payload.primitive.kind, 'circle')
+  assert.deepEqual(built.payload.primitive.center, [1, 0, 0])
+  assert.deepEqual(built.payload.primitive.normal, [0, 0, 1])
+  near(built.payload.primitive.radius, 2, 1e-9, '半径')
   const degenerate = buildDrawPayload('circle', [[1, 0, 0], [1, 0, 0]], false, {
     cplane: WORLD_CPLANE,
   })
@@ -347,20 +356,20 @@ test('payload 椭圆：中心 + 长轴 + 短轴 → 半轴/法向/旋转；短�
     cplane: WORLD_CPLANE,
   })
   assert.equal(normal.ok, true)
-  assert.deepEqual(normal.payload.center, [0, 0, 0])
-  near(normal.payload.majorRadius, 4, 1e-9, '长半轴')
-  near(normal.payload.minorRadius, 2, 1e-9, '短半轴')
-  near(normal.payload.rotation, 0, 1e-9, '旋转')
-  assert.ok(normal.payload.majorRadius >= normal.payload.minorRadius)
+  assert.deepEqual(normal.payload.primitive.center, [0, 0, 0])
+  near(normal.payload.primitive.majorRadius, 4, 1e-9, '长半轴')
+  near(normal.payload.primitive.minorRadius, 2, 1e-9, '短半轴')
+  near(normal.payload.primitive.rotation, 0, 1e-9, '旋转')
+  assert.ok(normal.payload.primitive.majorRadius >= normal.payload.primitive.minorRadius)
 
   // 先点短轴方向再点长轴方向：形状不变，半轴交换且旋转 90°。
   const swapped = buildDrawPayload('ellipse', [[0, 0, 0], [0, 2, 0], [4, 0, 0]], false, {
     cplane: WORLD_CPLANE,
   })
   assert.equal(swapped.ok, true)
-  near(swapped.payload.majorRadius, 4, 1e-9, '交换后长半轴')
-  near(swapped.payload.minorRadius, 2, 1e-9, '交换后短半轴')
-  near(Math.abs(swapped.payload.rotation), Math.PI, 1e-9, '交换后旋转 180°（椭圆轴对称等价）')
+  near(swapped.payload.primitive.majorRadius, 4, 1e-9, '交换后长半轴')
+  near(swapped.payload.primitive.minorRadius, 2, 1e-9, '交换后短半轴')
+  near(Math.abs(swapped.payload.primitive.rotation), Math.PI, 1e-9, '交换后旋转 180°（椭圆轴对称等价）')
   assert.equal(
     buildDrawPayload('ellipse', [[0, 0, 0], [4, 0, 0], [8, 0, 0]], false, {
       cplane: WORLD_CPLANE,
@@ -374,12 +383,10 @@ test('payload 弧：三点弧与圆心起终点都落成三点弧定义', () => 
     cplane: WORLD_CPLANE,
   })
   assert.equal(three.ok, true)
-  assert.deepEqual(three.payload, {
-    kind: 'arc',
-    start: [1, 0, 0],
-    through: [0, 1, 0],
-    end: [-1, 0, 0],
-  })
+  assert.equal(three.payload.kind, 'nurbs-curve')
+  assert.equal(three.payload.primitive.kind, 'arc')
+  assert.deepEqual(three.payload.primitive.center, [0, 0, 0])
+  assert.equal(three.payload.primitive.radius, 1)
 
   const center = buildDrawPayload(
     'arc',
@@ -388,10 +395,11 @@ test('payload 弧：三点弧与圆心起终点都落成三点弧定义', () => 
     { cplane: WORLD_CPLANE, arcMode: 'center' },
   )
   assert.equal(center.ok, true)
-  assert.deepEqual(center.payload.start, [1, 0, 0])
-  assert.deepEqual(center.payload.end, [0, 1, 0])
-  near(center.payload.through[0], Math.SQRT1_2, 1e-9, '圆心模式中点 x')
-  near(center.payload.through[1], Math.SQRT1_2, 1e-9, '圆心模式中点 y')
+  assert.equal(center.payload.primitive.kind, 'arc')
+  near(center.payload.primitive.radius, 1, 1e-9, '弧半径')
+  // 圆心模式的弧从 0° 扫到 90°。
+  near(center.payload.primitive.startAngle, 0, 1e-9, '圆心模式起角')
+  near(center.payload.primitive.endAngle, Math.PI / 2, 1e-9, '圆心模式止角')
   assert.equal(
     buildDrawPayload('arc', [[0, 0, 0], [0, 0, 0], [1, 0, 0]], false, {
       cplane: WORLD_CPLANE,
@@ -405,9 +413,12 @@ test('payload 样条/NURBS：拟合点与控制点坐标直写，次数/节点�
   const spline = buildDrawPayload('spline', [[0, 0, 0], [1, 1, 0], [2, 0, 0]])
   assert.equal(spline.ok, true)
   assert.deepEqual(spline.payload, {
-    kind: 'spline',
-    fitPoints: [[0, 0, 0], [1, 1, 0], [2, 0, 0]],
-    closed: false,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'spline',
+      fitPoints: [[0, 0, 0], [1, 1, 0], [2, 0, 0]],
+      closed: false,
+    },
   })
 
   const nurbs = buildNurbsPayload([[0, 0, 0], [1, 1, 0], [2, 0, 0], [3, 1, 0]])
@@ -477,8 +488,9 @@ test('状态机：点/圆/椭圆/弧取满固定点数后各只有一条 create 
   controller.handlePick([2, 0, 0])
   await tick()
   assert.equal(created.length, 2)
-  assert.equal(created[1].kind, 'circle')
-  near(created[1].radius, 2, 1e-9, '圆半径')
+  assert.equal(created[1].kind, 'nurbs-curve')
+  assert.equal(created[1].primitive.kind, 'circle')
+  near(created[1].primitive.radius, 2, 1e-9, '圆半径')
 
   controller.start('ellipse')
   controller.handlePick([0, 0, 0])
@@ -486,8 +498,9 @@ test('状态机：点/圆/椭圆/弧取满固定点数后各只有一条 create 
   controller.handlePick([0, 2, 0])
   await tick()
   assert.equal(created.length, 3)
-  assert.equal(created[2].kind, 'ellipse')
-  near(created[2].majorRadius, 4, 1e-9, '椭圆长半轴')
+  assert.equal(created[2].kind, 'nurbs-curve')
+  assert.equal(created[2].primitive.kind, 'ellipse')
+  near(created[2].primitive.majorRadius, 4, 1e-9, '椭圆长半轴')
 
   controller.start('arc')
   controller.handlePick([1, 0, 0])
@@ -495,7 +508,8 @@ test('状态机：点/圆/椭圆/弧取满固定点数后各只有一条 create 
   controller.handlePick([-1, 0, 0])
   await tick()
   assert.equal(created.length, 4)
-  assert.equal(created[3].kind, 'arc')
+  assert.equal(created[3].kind, 'nurbs-curve')
+  assert.equal(created[3].primitive.kind, 'arc')
   assert.deepEqual(selected, ['cv-1', 'cv-2', 'cv-3', 'cv-4'])
 })
 
@@ -509,8 +523,9 @@ test('状态机：样条/控制点曲线连续取点，Enter 结束且 Esc 零�
   assert.equal(endSpline.ok, true)
   await tick()
   assert.equal(created.length, 1)
-  assert.equal(created[0].kind, 'spline')
-  assert.equal(created[0].fitPoints.length, 3)
+  assert.equal(created[0].kind, 'nurbs-curve')
+  assert.equal(created[0].primitive.kind, 'spline')
+  assert.equal(created[0].primitive.fitPoints.length, 3)
 
   controller.start('nurbs')
   controller.submitInput('0,0,0')

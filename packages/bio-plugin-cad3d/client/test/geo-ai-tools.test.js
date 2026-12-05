@@ -8,6 +8,7 @@
  *  - 对话框的纯函数（脚本 JSON / 参数 JSON / 结果摘要）可单测且能失败。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -94,7 +95,7 @@ test('script：POST {actions}，成功用响应文档替换并返回 ids/results
       }),
   })
 
-  const actions = [{ op: 'create', objects: [{ kind: 'point', point: [5, 0, 0] }] }]
+  const actions = [{ op: 'create', objects: normalizeLegacyObjects([{ kind: 'point', point: [5, 0, 0] }]) }]
   const result = await session.script(actions)
   assert.equal(result.ok, true)
   assert.deepEqual(result.ids, ['pt-2'])
@@ -116,7 +117,7 @@ test('script：服务端 422 原文透出，当前文档与历史零变化', asy
   })
 
   const result = await session.script([
-    { op: 'create', objects: [{ kind: 'line', start: 'pt-1', end: 'pt-1' }] },
+    { op: 'create', objects: normalizeLegacyObjects([{ kind: 'line', start: 'pt-1', end: 'pt-1' }]) },
   ])
   assert.equal(result.ok, false)
   assert.equal(result.code, 'geo-invalid-document')
@@ -250,7 +251,7 @@ test('aiCall：参数形状错误客户端直接拒绝且零请求；confirm 非
 
 test('parseScriptText：接受 {"actions":[...]} 与裸数组，返回动作数组', () => {
   const wrapped = parseScriptText(
-    JSON.stringify({ actions: [{ op: 'create', objects: [{ kind: 'point', point: [0, 0, 0] }] }] }),
+    JSON.stringify({ actions: [{ op: 'create', objects: normalizeLegacyObjects([{ kind: 'point', point: [0, 0, 0] }]) }] }),
   )
   assert.equal(wrapped.ok, true)
   assert.equal(wrapped.actions.length, 1)
@@ -292,7 +293,7 @@ test('formatAiCallSummary：按 ids > count > objects > summary > results 给出
     'cad.list_objects 完成：2 个对象。',
   )
   assert.equal(
-    formatAiCallSummary('cad.list_objects', { objects: [{ id: 'pt-1' }, { id: 'pt-2' }] }),
+    formatAiCallSummary('cad.list_objects', { objects: normalizeLegacyObjects([{ id: 'pt-1' }, { id: 'pt-2' }]) }),
     'cad.list_objects 完成：2 个对象。',
   )
   assert.equal(

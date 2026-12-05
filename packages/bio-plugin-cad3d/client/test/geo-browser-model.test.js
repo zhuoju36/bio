@@ -83,7 +83,7 @@ test('对象名称/标签/类型中文名', () => {
   const [named, unnamed] = [fixture().objects[0], fixture().objects[2]]
   assert.equal(objectLabelOf(named), '起点')
   assert.equal(objectLabelOf(unnamed), 'pt-3')
-  assert.equal(objectKindLabelOf('circle'), '圆')
+  assert.equal(objectKindLabelOf('nurbs-curve'), 'NURBS 曲线')
   assert.equal(objectKindLabelOf('linear-dimension'), '线性尺寸')
   assert.equal(objectKindLabelOf('unknown-kind'), 'unknown-kind')
 })

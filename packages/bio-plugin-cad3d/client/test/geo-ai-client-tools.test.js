@@ -18,6 +18,7 @@
  *  - 纯逻辑：在 Node 里没有 `window`/`document` 也能导入并执行。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -42,7 +43,7 @@ function makeDocument(objects = [], counters = {}) {
       layer: 1,
       ...counters,
     },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -558,7 +559,7 @@ function createMockMeshSession(overrides = {}) {
 function createMockSdfSession(overrides = {}) {
   const calls = []
   let state = {
-    objects: [],
+    objects: normalizeLegacyObjects([]),
     selectedId: null,
     resolution: 64,
     bounds: { min: [-5, -5, -5], max: [5, 5, 5] },
@@ -587,7 +588,7 @@ function createMockSdfSession(overrides = {}) {
       if (overrides.addPrimitive !== undefined) return overrides.addPrimitive
       counter += 1
       const object = summaryOf(kind, `sdf-${counter}`)
-      state = { ...state, objects: [...state.objects, object], selectedId: object.id }
+      state = { ...state, objects: normalizeLegacyObjects([...state.objects, object]), selectedId: object.id }
       return { ok: true, id: object.id, object }
     },
     addCombine(op, firstId, secondId, params) {
@@ -595,7 +596,7 @@ function createMockSdfSession(overrides = {}) {
       if (overrides.addCombine !== undefined) return overrides.addCombine
       counter += 1
       const object = summaryOf(op, `sdf-${counter}`)
-      state = { ...state, objects: [...state.objects, object], selectedId: object.id }
+      state = { ...state, objects: normalizeLegacyObjects([...state.objects, object]), selectedId: object.id }
       return { ok: true, id: object.id, object }
     },
     applyTransform(op, id, params) {
@@ -1154,7 +1155,7 @@ test('get_state：返回 version/units/图层/计数/选中 id/历史', async ()
   assert.equal(result.value.version, 2)
   assert.equal(result.value.units, 'm')
   assert.equal(result.value.objectCount, 2)
-  assert.deepEqual(result.value.byKind, { point: 1, line: 1 })
+  assert.deepEqual(result.value.byKind, { point: 1, 'nurbs-curve': 1 })
   assert.equal(result.value.currentLayerId, 'ly-1')
   assert.deepEqual(result.value.selectedIds, ['pt-1'])
   assert.equal(result.value.selectedId, 'pt-1')
@@ -1250,7 +1251,13 @@ test('create_line（坐标）：直接以坐标建线，不创建端点 point', 
   })
   assert.equal(result.ok, true)
   assert.deepEqual(session.calls, [
-    { method: 'create', payload: { kind: 'line', start: [0, 0, 0], end: [3, 4, 0] } },
+    {
+      method: 'create',
+      payload: {
+        kind: 'nurbs-curve',
+        primitive: { kind: 'line', start: [0, 0, 0], end: [3, 4, 0] },
+      },
+    },
   ])
   assert.deepEqual(result.value.ids, ['cv-1'])
   assert.equal(result.value.created, 1)
@@ -1269,7 +1276,13 @@ test('create_line（点 id）：客户端把点 id 解析成坐标后只建线',
   const result = await call(byName, 'cad.create_line', { start: 'pt-1', end: 'pt-2' })
   assert.equal(result.ok, true)
   assert.deepEqual(session.calls, [
-    { method: 'create', payload: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] } },
+    {
+      method: 'create',
+      payload: {
+        kind: 'nurbs-curve',
+        primitive: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] },
+      },
+    },
   ])
   assert.deepEqual(result.value.ids, ['cv-1'])
 })
@@ -1285,7 +1298,10 @@ test('create_circle：圆心坐标直接写进圆，normal 缺省 [0,0,1]', asyn
   assert.deepEqual(session.calls, [
     {
       method: 'create',
-      payload: { kind: 'circle', center: [10, 0, 0], normal: [0, 0, 1], radius: 2 },
+      payload: {
+        kind: 'nurbs-curve',
+        primitive: { kind: 'circle', center: [10, 0, 0], normal: [0, 0, 1], radius: 2 },
+      },
     },
   ])
   assert.deepEqual(result.value.ids, ['cv-1'])
@@ -1307,13 +1323,16 @@ test('create_spline：拟合点坐标直接写进样条，不创建控制点', a
     {
       method: 'create',
       payload: {
-        kind: 'spline',
-        fitPoints: [
-          [0, 0, 0],
-          [1, 1, 0],
-          [2, 0, 0],
-        ],
-        closed: true,
+        kind: 'nurbs-curve',
+        primitive: {
+          kind: 'spline',
+          fitPoints: [
+            [0, 0, 0],
+            [1, 1, 0],
+            [2, 0, 0],
+          ],
+          closed: true,
+        },
       },
     },
   ])
@@ -1376,7 +1395,7 @@ test('run_script：actions 原样交给 session.script（即 {actions} 请求体
   const session = createMockSession()
   const { byName } = table({ session })
   const actions = [
-    { op: 'create', objects: [{ kind: 'point', point: [5, 0, 0] }] },
+    { op: 'create', objects: normalizeLegacyObjects([{ kind: 'point', point: [5, 0, 0] }]) },
     { op: 'delete', ids: ['pt-1'] },
   ]
   const result = await call(byName, 'cad.run_script', { actions })
@@ -1561,17 +1580,13 @@ test('create_arc（坐标）：三点坐标直接写进弧，不创建点', asyn
     end: [2, 0, 0],
   })
   assert.equal(result.ok, true)
-  assert.deepEqual(session.calls, [
-    {
-      method: 'create',
-      payload: {
-        kind: 'arc',
-        start: [0, 0, 0],
-        through: [1, 1, 0],
-        end: [2, 0, 0],
-      },
-    },
-  ])
+  assert.equal(session.calls.length, 1)
+  assert.equal(session.calls[0].method, 'create')
+  const arcPayload = session.calls[0].payload
+  assert.equal(arcPayload.kind, 'nurbs-curve')
+  assert.equal(arcPayload.primitive.kind, 'arc')
+  assert.equal(arcPayload.primitive.radius, 1)
+  assert.deepEqual(arcPayload.primitive.center, [1, 0, 0])
   assert.deepEqual(result.value.ids, ['cv-1'])
 })
 
@@ -1588,17 +1603,11 @@ test('create_arc（点 id）：只建弧；混合坐标/id 直接拒绝', async 
     end: 'pt-3',
   })
   assert.equal(result.ok, true)
-  assert.deepEqual(session.calls, [
-    {
-      method: 'create',
-      payload: {
-        kind: 'arc',
-        start: [0, 0, 0],
-        through: [1, 1, 0],
-        end: [2, 0, 0],
-      },
-    },
-  ])
+  assert.equal(session.calls.length, 1)
+  const arcPayload = session.calls[0].payload
+  assert.equal(arcPayload.kind, 'nurbs-curve')
+  assert.equal(arcPayload.primitive.kind, 'arc')
+  assert.deepEqual(arcPayload.primitive.center, [1, 0, 0])
 
   const mixed = await call(byName, 'cad.create_arc', {
     start: [0, 0, 0],
@@ -1631,12 +1640,15 @@ test('create_ellipse（坐标）：中心坐标直接写进椭圆；rotation 度
     {
       method: 'create',
       payload: {
-        kind: 'ellipse',
-        center: [5, 0, 0],
-        normal: [0, 0, 1],
-        majorRadius: 3,
-        minorRadius: 1,
-        rotation: Math.PI / 2,
+        kind: 'nurbs-curve',
+        primitive: {
+          kind: 'ellipse',
+          center: [5, 0, 0],
+          normal: [0, 0, 1],
+          majorRadius: 3,
+          minorRadius: 1,
+          rotation: Math.PI / 2,
+        },
       },
     },
   ])
@@ -1657,12 +1669,15 @@ test('create_ellipse（点 id）：只建椭圆；长短轴写反/零法向/负�
     {
       method: 'create',
       payload: {
-        kind: 'ellipse',
-        center: [0, 0, 0],
-        normal: [0, 0, 1],
-        majorRadius: 2,
-        minorRadius: 2,
-        rotation: 0,
+        kind: 'nurbs-curve',
+        primitive: {
+          kind: 'ellipse',
+          center: [0, 0, 0],
+          normal: [0, 0, 1],
+          majorRadius: 2,
+          minorRadius: 2,
+          rotation: 0,
+        },
       },
     },
   ])
@@ -1727,7 +1742,7 @@ test('offset_curve：圆 → 一条 offset-curve；零距离/样条拒绝（零�
   const splineTools = table({ session: splineSession }).byName
   const spline = await call(splineTools, 'cad.offset_curve', { id: 'cv-2', distance: 0.5 })
   assert.equal(spline.ok, false)
-  assert.match(spline.error, /样条曲线不支持偏移/)
+  assert.match(spline.error, /spline|样条/)
   assert.equal(splineSession.calls.length, 0)
 })
 
@@ -1823,13 +1838,16 @@ test('join_curves：先建 polyline 再删源线，同一脚本事务（一条 u
           op: 'create',
           objects: [
             {
-              kind: 'polyline',
-              points: [
-                [0, 0, 0],
-                [1, 0, 0],
-                [2, 0, 0],
-              ],
-              closed: false,
+              kind: 'nurbs-curve',
+              primitive: {
+                kind: 'polyline',
+                vertices: [
+                  [0, 0, 0],
+                  [1, 0, 0],
+                  [2, 0, 0],
+                ],
+                closed: false,
+              },
             },
           ],
         },
@@ -1885,13 +1903,16 @@ test('join_curves：v4 坐标直线直接连接（不要求点引用）', async 
           op: 'create',
           objects: [
             {
-              kind: 'polyline',
-              points: [
-                [0, 0, 0],
-                [5, 0, 0],
-                [5, 5, 0],
-              ],
-              closed: false,
+              kind: 'nurbs-curve',
+              primitive: {
+                kind: 'polyline',
+                vertices: [
+                  [0, 0, 0],
+                  [5, 0, 0],
+                  [5, 5, 0],
+                ],
+                closed: false,
+              },
             },
           ],
         },
@@ -2066,13 +2087,20 @@ test('move_objects：点引用一起移动，一条批量 update', async () => {
     {
       method: 'updateBatch',
       patches: [
-        { id: 'pt-1', patch: { point: [0, 1, 0] } },
-        { id: 'pt-2', patch: { point: [2, 1, 0] } },
+        {
+          id: 'cv-1',
+          patch: {
+            controlPoints: [
+              [0, 1, 0],
+              [2, 1, 0],
+            ],
+          },
+        },
       ],
     },
   ])
   assert.equal(result.value.count, 1)
-  assert.deepEqual(result.value.pointIds, ['pt-1', 'pt-2'])
+  assert.deepEqual(result.value.pointIds, [])
 
   const badDelta = await call(byName, 'cad.move_objects', { ids: ['cv-1'], delta: [0, 1] })
   assert.equal(badDelta.ok, false)
@@ -2100,16 +2128,30 @@ test('rotate_objects：绕世界 Z 轴（度），center 缺省包围盒中心',
   // 旋转的正弦/余弦会把 0 算成 -0：序列化后按 0 比较（与文档落盘口径一致）。
   const plain = (value) => JSON.parse(JSON.stringify(value))
   assert.deepEqual(plain(session.calls[0].patches), [
-    { id: 'pt-1', patch: { point: [0, 0, 0] } },
-    { id: 'pt-2', patch: { point: [0, 2, 0] } },
+    {
+      id: 'cv-1',
+      patch: {
+        controlPoints: [
+          [0, 0, 0],
+          [0, 2, 0],
+        ],
+      },
+    },
   ])
 
   // 不传 center：以包围盒中心 (1,0,0) 旋转 180°，两端点互换。
   const auto = await call(byName, 'cad.rotate_objects', { ids: ['cv-1'], angle: 180 })
   assert.equal(auto.ok, true)
   assert.deepEqual(plain(session.calls[1].patches), [
-    { id: 'pt-1', patch: { point: [2, 0, 0] } },
-    { id: 'pt-2', patch: { point: [0, 0, 0] } },
+    {
+      id: 'cv-1',
+      patch: {
+        controlPoints: [
+          [2, 0, 0],
+          [0, 0, 0],
+        ],
+      },
+    },
   ])
 })
 
@@ -2154,22 +2196,30 @@ test('copy_objects：点 + 副本一条批量创建；id 对不上时撤销并�
   )
   const session = createMockSession({
     document,
-    createBatchIds: ['pt-3', 'pt-4', 'cv-2'],
+    createBatchIds: ['cv-2'],
   })
   const { byName } = table({ session })
   const result = await call(byName, 'cad.copy_objects', { ids: ['cv-1'], delta: [0, 1, 0] })
   assert.equal(result.ok, true)
   assert.deepEqual(session.calls[0].payloads, [
-    { kind: 'point', point: [0, 1, 0] },
-    { kind: 'point', point: [1, 1, 0] },
-    { kind: 'line', start: 'pt-3', end: 'pt-4' },
+    {
+      kind: 'nurbs-curve',
+      degree: 1,
+      controlPoints: [
+        [0, 1, 0],
+        [1, 1, 0],
+      ],
+      knots: [0, 1],
+      multiplicities: [2, 2],
+      periodic: false,
+    },
   ])
   assert.deepEqual(result.value.ids, ['cv-2'])
-  assert.equal(result.value.payloadCount, 3)
+  assert.equal(result.value.payloadCount, 1)
 
   const mismatchSession = createMockSession({
     document,
-    createBatchIds: ['pt-3', 'pt-4', 'cv-9'],
+    createBatchIds: ['cv-9'],
   })
   const mismatchTools = table({ session: mismatchSession }).byName
   const mismatch = await call(mismatchTools, 'cad.copy_objects', {
@@ -3774,14 +3824,14 @@ test('网格只读分析：曲率/拔模/统计/边都去掉大数组，只回�
 test('sdf_get_state / create_primitive：只回摘要不回 node 树；失败原文透传', async () => {
   const sdfSession = createMockSdfSession({
     state: {
-      objects: [
+      objects: normalizeLegacyObjects([
         {
           id: 'sdf-1',
           name: '球 sdf-1',
           summary: '球 r=1',
           stats: { nodes: 1, depth: 0, ops: ['sphere'] },
         },
-      ],
+      ]),
       selectedId: 'sdf-1',
     },
   })
@@ -3922,14 +3972,14 @@ test('sdf_set_resolution / set_bounds / select / delete：会话调用；删除�
 test('sdf_preview / to_mesh：预览只回统计，转网格才写文档（一条 undo）', async () => {
   const sdfSession = createMockSdfSession({
     state: {
-      objects: [
+      objects: normalizeLegacyObjects([
         {
           id: 'sdf-1',
           name: '球 sdf-1',
           summary: '球 r=1',
           stats: { nodes: 1, depth: 0, ops: ['sphere'] },
         },
-      ],
+      ]),
       selectedId: 'sdf-1',
     },
   })

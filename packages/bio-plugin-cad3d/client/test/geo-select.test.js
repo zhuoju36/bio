@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import {
@@ -33,7 +34,7 @@ function makeDocument(objects, layer = LAYER) {
     layers: [layer],
     currentLayerId: 'ly-1',
     counters: { point: 10, curve: 10, surface: 10, mesh: 0, layer: 1 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 

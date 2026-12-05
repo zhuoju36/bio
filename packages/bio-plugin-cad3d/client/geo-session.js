@@ -85,15 +85,20 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 曲线自带坐标的字段表（P231/v3）：客户端提交前把旧点 id 换成坐标。 */
-const CURVE_POINT_FIELDS = Object.freeze({
+/**
+ * 初等提示里可以写成“点 id”的字段：命令层习惯先选点再建曲线，HTTP 的
+ * `primitive` 只接受坐标，所以发请求前在这里统一解析。
+ *
+ * 注意弧/椭圆：圆心字段可解析，但半径/法向/角度必须由命令层算好——提示里
+ * 不接受点 id 之外的占位值，解析不到就原样下发，让服务端返回 422 原文。
+ */
+const PRIMITIVE_POINT_FIELDS = Object.freeze({
   line: ['start', 'end'],
-  polyline: ['points'],
+  polyline: ['vertices'],
   circle: ['center'],
-  arc: ['start', 'through', 'end'],
+  arc: ['center'],
   ellipse: ['center'],
   spline: ['fitPoints'],
-  'nurbs-curve': ['controlPoints'],
 })
 
 function pointCoordinates(document, value) {
@@ -106,28 +111,30 @@ function pointCoordinates(document, value) {
 }
 
 /**
- * 曲线创建请求的**兼容归一化**：旧命令/旧对话框给的是点 id（先选点再建曲线），
- * v3 文档的曲线要自带坐标。这里在发请求前把点 id 解析成当前文档里的坐标；
- * 新命令直接给坐标时原样透传。解析不到的点保持原样，让服务端返回 422 原文，
- * 客户端不伪造坐标。
+ * 曲线创建请求的点 id 归一化（曲线统一后唯一形态是 `nurbs-curve + primitive`）。
+ *
+ * 旧命令的 `{kind:'line'}` 已不存在；`primitive` 里的坐标/点 id 都在这里统一成
+ * 坐标。解析不到的点保持原样，让服务端 422，客户端不伪造坐标。
  */
 function resolveCurvePayload(document, payload) {
-  if (!isRecord(payload)) return payload
-  const fields = CURVE_POINT_FIELDS[payload.kind]
+  if (!isRecord(payload) || payload.kind !== 'nurbs-curve') return payload
+  if (!isRecord(payload.primitive)) return payload
+  const primitive = payload.primitive
+  const fields = PRIMITIVE_POINT_FIELDS[primitive.kind]
   if (fields === undefined) return payload
-  const next = { ...payload }
+  const nextPrimitive = { ...primitive }
   for (const field of fields) {
-    const value = payload[field]
+    const value = primitive[field]
     if (Array.isArray(value)) {
       if (value.length > 0 && value.every((entry) => Array.isArray(entry))) continue
       const resolved = value.map((entry) => pointCoordinates(document, entry))
-      if (resolved.every((entry) => entry !== undefined)) next[field] = resolved
+      if (resolved.every((entry) => entry !== undefined)) nextPrimitive[field] = resolved
       continue
     }
     const coordinates = pointCoordinates(document, value)
-    if (coordinates !== undefined) next[field] = coordinates
+    if (coordinates !== undefined) nextPrimitive[field] = coordinates
   }
-  return next
+  return { ...payload, primitive: nextPrimitive }
 }
 
 /**
@@ -615,15 +622,10 @@ export function createGeoSession(options = {}) {
    * 创建对象。
    *
    * 请求体直接由调用方给，与 `POST /api/geo/objects` 的字段白名单一一对应
-   * （P170/M2a 起含曲线族；服务端拒绝多余字段，客户端不再维护第二份白名单）：
+   * （曲线统一后曲线只有 `nurbs-curve`；初等曲线用 `primitive` 表达）：
    *  - `{kind:'point', point:[x,y,z]}`；
-   *  - `{kind:'line', start, end}`；
-   *  - `{kind:'polyline', points:[...], closed}`；
-   *  - `{kind:'circle', center, normal:[x,y,z], radius}`；
-   *  - `{kind:'arc', start, through, end}`；
-   *  - `{kind:'ellipse', center, normal, majorRadius, minorRadius, rotation}`（rotation 弧度）；
-   *  - `{kind:'spline', fitPoints:[...], closed}`；
-   *  - `{kind:'nurbs-curve', degree, controlPoints, knots, multiplicities, periodic}`；
+   *  - `{kind:'nurbs-curve', primitive:{kind:'line'|'polyline'|'circle'|'arc'|
+   *    'ellipse'|'spline', ...}}`（客户端不构造极点）；
    *  - `{kind:'planar-surface', origin, u, v}`。
    *
    * 成功后就地选中服务端返回的新 id；响应缺 id 时用"写入前后差集"兜底。

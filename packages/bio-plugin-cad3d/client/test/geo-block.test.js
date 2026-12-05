@@ -5,6 +5,7 @@
  * 数字必须与服务端 `bio-geo` 的块变换口径一致（p_world = insert + Rz·(scale⊙p)）。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -67,7 +68,7 @@ function flatDocument() {
       id: 'blk-1',
       layerId: 'ly-1',
       name: '窗',
-      objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [2, 0, 0] }],
+      objects: normalizeLegacyObjects([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [2, 0, 0] }]),
     },
     {
       kind: 'block-instance',
@@ -91,7 +92,7 @@ function nestedDocument() {
       id: 'blk-3',
       layerId: 'ly-1',
       name: '窗组',
-      objects: [
+      objects: normalizeLegacyObjects([
         {
           kind: 'block-instance',
           id: 'bin-2',
@@ -101,7 +102,7 @@ function nestedDocument() {
           rotation: 0,
           scale: [1, 1, 1],
         },
-      ],
+      ]),
     },
     {
       kind: 'block-instance',
@@ -173,7 +174,7 @@ test('展开实例：insert/Rz/scale 作用在局部几何；定义本身不进�
   assert.equal(block.definitionName, '窗')
   assert.equal(block.primitives.length, 1)
   const primitive = block.primitives[0]
-  assert.equal(primitive.kind, 'line')
+  assert.equal(primitive.kind, 'nurbs-curve')
   close(primitive.segments[0], [10, 0, 0], '展开起点')
   close(primitive.segments[1], [10, 4, 0], '展开终点')
   assert.equal(primitive.length, 4)
@@ -267,7 +268,7 @@ test('坏文档：缺定义/成环返回原因与 warning，不抛异常', () =>
       id: 'blk-1',
       layerId: 'ly-1',
       name: 'A',
-      objects: [
+      objects: normalizeLegacyObjects([
         {
           kind: 'block-instance',
           id: 'bin-2',
@@ -275,7 +276,7 @@ test('坏文档：缺定义/成环返回原因与 warning，不抛异常', () =>
           definitionId: 'blk-1',
           insert: [0, 0, 0],
         },
-      ],
+      ]),
     },
     {
       kind: 'block-instance',

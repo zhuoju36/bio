@@ -15,6 +15,7 @@
  */
 
 import { GEO_KERNEL_CURVE_KINDS, findObject, sampleCurveObject } from './geo-model.js'
+import { curveCreateSpec, curvePrimitive } from './geo-curve-primitive.js'
 
 /** 文档容差兜底（米）；与 bio-geo 的默认容差同量级。 */
 const FALLBACK_TOLERANCE = 1e-6
@@ -82,29 +83,30 @@ function roundPoint(point) {
   })
 }
 
-/** 曲线是否由内核精确表示（line/polyline 之外）。 */
+/** 曲线是否由内核精确表示（曲线统一后所有 nurbs/trimmed/offset 都是）。 */
 export function isKernelCurveObject(object) {
   return isRecord(object) && GEO_KERNEL_CURVE_KINDS.includes(object.kind)
 }
 
 /** 曲线是否开放（有端点、可以打断/延伸）：闭合对象直接拒绝。 */
 export function isClosedCurveObject(object) {
-  if (!isRecord(object)) return false
-  if (object.kind === 'circle' || object.kind === 'ellipse') return true
-  if (object.kind === 'polyline') return object.closed === true
-  if (object.kind === 'spline') return object.closed === true
-  if (object.kind === 'nurbs-curve') return object.periodic === true
-  if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') return false
+  if (!isRecord(object) || object.kind !== 'nurbs-curve') return false
+  if (object.periodic === true) return true
+  const primitive = curvePrimitive(object)
+  if (primitive === undefined) return false
+  if (primitive.kind === 'circle' || primitive.kind === 'ellipse') return true
+  if (primitive.kind === 'polyline' || primitive.kind === 'spline') return primitive.closed === true
   return false
 }
 
-/** 曲线对象可用作本模块输入的 kind（line/polyline 的解析路径）。 */
+/** 曲线是否可用“解析线段”路径处理：提示为 line/polyline。 */
 export function isAnalyticCurveObject(object) {
-  return isRecord(object) && (object.kind === 'line' || object.kind === 'polyline')
+  const primitive = curvePrimitive(object)
+  return primitive !== undefined && (primitive.kind === 'line' || primitive.kind === 'polyline')
 }
 
 /**
- * line/polyline 的折线顶点（含闭合回边由 `closed` 表达）。
+ * line/polyline 提示的折线顶点（闭合回边由 `closed` 表达）。
  *
  * @returns {{ok:true, points:number[][], closed:boolean} | {ok:false, message:string}}
  */
@@ -118,10 +120,11 @@ export function flatPolylineOf(document, object) {
   if (vertices.length < 2) {
     return { ok: false, message: `曲线 ${object.id} 的坐标不完整，无法计算。` }
   }
-  if (object.kind === 'line' && vertices.length !== 2) {
+  const primitive = curvePrimitive(object)
+  if (primitive.kind === 'line' && vertices.length !== 2) {
     return { ok: false, message: `直线 ${object.id} 的端点数异常（${vertices.length}）。` }
   }
-  return { ok: true, points: vertices, closed: object.kind === 'polyline' && object.closed === true }
+  return { ok: true, points: vertices, closed: primitive.kind === 'polyline' && primitive.closed === true }
 }
 
 /**
@@ -134,46 +137,38 @@ export function flatPolylineOf(document, object) {
  * @returns {{ok:true, payloads:object[]} | {ok:false, message:string}}
  */
 export function arcPiecesForIntervals(document, object, intervals) {
-  let geometry
-  if (object.kind === 'arc') {
-    geometry = arcGeometrySafe(document, object)
-  } else if (object.kind === 'circle') {
-    const center = pointField(object.center)
-    const normal = normalField(object.normal)
-    if (center === undefined || normal === undefined || !(object.radius > 0)) {
-      geometry = undefined
-    } else {
-      geometry = { center, radius: object.radius, normal, startAngle: 0, sweep: TWO_PI }
-    }
-  } else {
+  const primitive = curvePrimitive(object)
+  if (primitive === undefined || (primitive.kind !== 'arc' && primitive.kind !== 'circle')) {
     return { ok: false, message: `曲线 ${object.id} 不是圆/圆弧。` }
   }
-  if (geometry === undefined) {
+  const startAngle0 = primitive.kind === 'arc' ? primitive.startAngle : 0
+  const fullSweep = primitive.kind === 'arc'
+    ? positiveSweep(primitive.startAngle, primitive.endAngle)
+    : TWO_PI
+  if (!(primitive.radius > 0) || primitive.normal.length < 3) {
     return { ok: false, message: `曲线 ${object.id} 的圆/弧几何无效，不能生成弧段。` }
   }
-  const basis = planeBasisOf(geometry.normal)
   const payloads = []
   for (const interval of Array.isArray(intervals) ? intervals : []) {
     if (!Array.isArray(interval)) continue
     const from = Number(interval[0])
     const to = Number(interval[1])
     if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from + 1e-12)) continue
-    const sweep = (to - from) * geometry.sweep
+    const sweep = (to - from) * fullSweep
     if (!(sweep > 1e-12)) continue
     if (sweep >= TWO_PI - 1e-9) {
       return { ok: false, message: '一个区间接完整圈：请改用整条圆/弧，不要用弧段。' }
     }
-    const startAngle = geometry.startAngle + from * geometry.sweep
-    const endAngle = startAngle + sweep
-    const start = pointOnCircle(geometry.center, basis, geometry.radius, startAngle)
-    const through = pointOnCircle(geometry.center, basis, geometry.radius, startAngle + sweep / 2)
-    const end = pointOnCircle(geometry.center, basis, geometry.radius, endAngle)
-    payloads.push({
+    const payload = curveCreateSpec({
       kind: 'arc',
-      start: roundPoint(start),
-      through: roundPoint(through),
-      end: roundPoint(end),
+      center: vec3(primitive.center),
+      normal: vec3(primitive.normal),
+      radius: primitive.radius,
+      startAngle: startAngle0 + from * fullSweep,
+      endAngle: startAngle0 + from * fullSweep + sweep,
     })
+    if (payload === undefined) return { ok: false, message: '弧段提示构造失败。' }
+    payloads.push(payload)
   }
   if (payloads.length === 0) return { ok: false, message: '没有可写入的弧段。' }
   return { ok: true, payloads }
@@ -448,7 +443,7 @@ export function analyticSegmentsOf(document, object) {
     const start = flat.points[index]
     const end = flat.points[(index + 1) % flat.points.length]
     segments.push({
-      spec: { kind: 'spline', fitPoints: [start, end], closed: false },
+      spec: curveCreateSpec({ kind: 'line', start: [...start], end: [...end] }),
       startParameter: cumulative[index] / total,
       endParameter: cumulative[index + 1] / total,
     })
@@ -502,8 +497,10 @@ export function piecesForIntervals(document, object, intervals) {
       if (startPoint === undefined || endPoint === undefined) {
         return { ok: false, message: '区间端点落在曲线之外。' }
       }
-      if (object.kind === 'line') {
-        payloads.push({ kind: 'line', start: roundPoint(startPoint), end: roundPoint(endPoint) })
+      if (curvePrimitive(object)?.kind === 'line') {
+        payloads.push(
+          curveCreateSpec({ kind: 'line', start: roundPoint(startPoint), end: roundPoint(endPoint) }),
+        )
         continue
       }
       const vertices = [roundPoint(startPoint)]
@@ -518,12 +515,12 @@ export function piecesForIntervals(document, object, intervals) {
         (point, position) => position === 0 || distance(point, vertices[position - 1]) > 1e-9,
       )
       if (ordered.length < 2) continue
-      payloads.push({ kind: 'polyline', points: ordered, closed: false })
+      payloads.push(curveCreateSpec({ kind: 'polyline', vertices: ordered, closed: false }))
     }
     if (payloads.length === 0) return { ok: false, message: '修剪后没有可写入的段。' }
     return { ok: true, payloads }
   }
-  if (object.kind === 'circle' || object.kind === 'arc') {
+  if (curvePrimitive(object)?.kind === 'circle' || curvePrimitive(object)?.kind === 'arc') {
     return arcPiecesForIntervals(document, object, list)
   }
   if (!isKernelCurveObject(object)) {
@@ -636,8 +633,10 @@ export function splitCurvePayloads(document, object, boundaries) {
       if (startPoint === undefined || endPoint === undefined) {
         return { ok: false, message: '分割点落在曲线之外，无法生成段。' }
       }
-      if (object.kind === 'line') {
-        payloads.push({ kind: 'line', start: roundPoint(startPoint), end: roundPoint(endPoint) })
+      if (curvePrimitive(object)?.kind === 'line') {
+        payloads.push(
+          curveCreateSpec({ kind: 'line', start: roundPoint(startPoint), end: roundPoint(endPoint) }),
+        )
       } else {
         const vertices = [roundPoint(startPoint)]
         for (let vertex = 1; vertex < flat.points.length - 1; vertex += 1) {
@@ -651,17 +650,13 @@ export function splitCurvePayloads(document, object, boundaries) {
           (point, position) => position === 0 || distance(point, vertices[position - 1]) > 1e-9,
         )
         if (ordered.length < 2) continue
-        payloads.push({
-          kind: 'polyline',
-          points: ordered,
-          closed: false,
-        })
+        payloads.push(curveCreateSpec({ kind: 'polyline', vertices: ordered, closed: false }))
       }
       intervals.push([from, to])
     }
     return { ok: true, payloads, intervals }
   }
-  if (object.kind === 'arc') {
+  if (curvePrimitive(object)?.kind === 'arc') {
     const built = arcPiecesForIntervals(
       document,
       object,
@@ -841,19 +836,22 @@ export function circleCircleIntersections(centerA, normalA, radiusA, centerB, no
  */
 export function extendPlan(document, object, end, boundaries) {
   if (!isRecord(object)) return { ok: false, message: '缺少要延伸的曲线。' }
-  if (object.kind !== 'line' && object.kind !== 'polyline' && object.kind !== 'arc') {
+  const primitive = curvePrimitive(object)
+  if (primitive === undefined || (primitive.kind !== 'line' && primitive.kind !== 'polyline')) {
     const name =
-      object.kind === 'spline' || object.kind === 'nurbs-curve'
-        ? '样条/NURBS 曲线'
-        : object.kind === 'circle' || object.kind === 'ellipse'
-          ? '闭合曲线'
-          : object.kind
+      primitive === undefined
+        ? object.kind
+        : primitive.kind === 'arc'
+          ? '圆弧'
+          : primitive.kind === 'circle' || primitive.kind === 'ellipse'
+            ? '闭合曲线'
+            : '样条/NURBS 曲线'
     return {
       ok: false,
-      message: `${name}不支持延伸：本期内核只提供直线/圆弧/多段线的精确延伸（样条延伸会改变形状）。`,
+      message: `${name}不支持延伸：客户端不构造 NURBS，本期只支持直线/折线的精确延伸（弧延伸会改变极点排布，需内核重建）。`,
     }
   }
-  if (object.kind === 'polyline' && object.closed === true) {
+  if (primitive.kind === 'polyline' && primitive.closed === true) {
     return { ok: false, message: '闭合折线没有端点，不能延伸。' }
   }
   const boundaryList = Array.isArray(boundaries) ? boundaries.filter(isRecord) : []
@@ -861,131 +859,57 @@ export function extendPlan(document, object, end, boundaries) {
     return { ok: false, message: '先选择至少 1 条边界曲线。' }
   }
   for (const boundary of boundaryList) {
+    const boundaryPrimitive = curvePrimitive(boundary)
     if (
-      boundary.kind !== 'line' &&
-      boundary.kind !== 'polyline' &&
-      boundary.kind !== 'arc' &&
-      boundary.kind !== 'circle'
+      boundaryPrimitive === undefined ||
+      !['line', 'polyline', 'arc', 'circle'].includes(boundaryPrimitive.kind)
     ) {
       return {
         ok: false,
         message:
-          `边界 ${boundary.id} 是 ${boundary.kind}：延伸只支持直线/折线/圆/弧边界；` +
-          '样条/椭圆/NURBS 边界没有精确解析交点，不做近似。',
+          `边界 ${boundary.id} 的提示不是直线/折线/圆/弧：延伸只支持这四种边界；` +
+          '样条/椭圆/自由 NURBS 没有精确解析交点，不做近似。',
       }
     }
   }
 
-  if (object.kind === 'line') {
-    const flat = flatPolylineOf(document, object)
-    if (flat.ok !== true) return flat
-    const start = flat.points[0]
-    const finish = flat.points[1]
-    const direction = normalize(subtract(finish, start))
-    if (direction === undefined) return { ok: false, message: '直线长度为 0，不能延伸。' }
-    // 端点沿“向外”方向延伸：end 端沿 start→end，start 端沿 end→start。
-    const origin = end === 'start' ? start : finish
-    const forward = end === 'start' ? scale(direction, -1) : direction
-    const hit = nearestForwardHit(origin, forward, boundaryList, document)
-    if (hit === null) {
-      return { ok: false, message: `直线 ${object.id} 在${end === 'start' ? '起点' : '终点'}方向与边界没有交点。` }
-    }
-    const fields =
-      end === 'start'
-        ? { start: roundPoint(hit.point), end: roundPoint(finish) }
-        : { start: roundPoint(start), end: roundPoint(hit.point) }
+  const flat = flatPolylineOf(document, object)
+  if (flat.ok !== true) return flat
+  const points = flat.points.map((point) => [...point])
+  if (points.length < 2) return { ok: false, message: `曲线 ${object.id} 的坐标不完整。` }
+  // 延伸端点：开放线取首/末；折线同样取首/末。更新的是 NURBS 极点（degree 1
+  // 时极点就是顶点），HTTP update 的白名单接受 controlPoints。
+  const controlPoints = points.map(roundPoint)
+  if (end === 'start') {
+    const direction = normalize(subtract(controlPoints[0], controlPoints[1]))
+    if (direction === undefined) return { ok: false, message: '曲线首段长度为 0，不能延伸。' }
+    const hit = nearestForwardHit(controlPoints[0], direction, boundaryList, document)
+    if (hit === null) return { ok: false, message: `曲线 ${object.id} 起点方向与边界没有交点。` }
+    controlPoints[0] = roundPoint(hit.point)
     return {
       ok: true,
-      fields,
+      fields: { controlPoints },
       point: roundPoint(hit.point),
       extension: hit.along,
     }
   }
-
-  if (object.kind === 'polyline') {
-    const flat = flatPolylineOf(document, object)
-    if (flat.ok !== true) return flat
-    const points = flat.points.map((point) => [...point])
-    if (end === 'start') {
-      const direction = normalize(subtract(points[0], points[1]))
-      if (direction === undefined) return { ok: false, message: '折线首段长度为 0，不能延伸。' }
-      const hit = nearestForwardHit(points[0], direction, boundaryList, document)
-      if (hit === null) return { ok: false, message: `折线 ${object.id} 起点方向与边界没有交点。` }
-      points[0] = roundPoint(hit.point)
-      return {
-        ok: true,
-        fields: { points: points.map(roundPoint), closed: false },
-        point: roundPoint(hit.point),
-        extension: hit.along,
-      }
-    }
-    const direction = normalize(subtract(points[points.length - 1], points[points.length - 2]))
-    if (direction === undefined) return { ok: false, message: '折线末段长度为 0，不能延伸。' }
-    const hit = nearestForwardHit(points[points.length - 1], direction, boundaryList, document)
-    if (hit === null) return { ok: false, message: `折线 ${object.id} 终点方向与边界没有交点。` }
-    points[points.length - 1] = roundPoint(hit.point)
-    return {
-      ok: true,
-      fields: { points: points.map(roundPoint), closed: false },
-      point: roundPoint(hit.point),
-      extension: hit.along,
-    }
-  }
-
-  // 圆弧：沿同一圆向外延伸，生成新的三点弧。
-  const geometry = arcGeometrySafe(document, object)
-  if (geometry === undefined) {
-    return { ok: false, message: `圆弧 ${object.id} 的三点几何无效，不能延伸。` }
-  }
-  const basis = planeBasisOf(geometry.normal)
-  const startAngle = geometry.startAngle
-  const endAngle = geometry.startAngle + geometry.sweep
-  const candidates = []
-  for (const boundary of boundaryList) {
-    for (const hit of projectBoundaryHitsOntoCircle(document, boundary, geometry)) {
-      if (end === 'start') {
-        // 向起点外侧延伸：从 startAngle 往“负方向”走的最小角度增量。
-        const backwards = normalizeAngle(startAngle - hit.angle)
-        if (!(backwards > 1e-9) || backwards >= TWO_PI - 1e-9) continue
-        candidates.push({ angle: hit.angle, backwards, extension: backwards * geometry.radius })
-      } else {
-        // 向终点外侧延伸：从 endAngle 往“正方向”走的最小角度增量。
-        const forwards = normalizeAngle(hit.angle - endAngle)
-        if (!(forwards > 1e-9) || forwards >= TWO_PI - 1e-9) continue
-        candidates.push({ angle: hit.angle, forwards, extension: forwards * geometry.radius })
-      }
-    }
-  }
-  if (candidates.length === 0) {
-    return {
-      ok: false,
-      message: `圆弧 ${object.id} 在${end === 'start' ? '起点' : '终点'}方向与边界没有交点。`,
-    }
-  }
-  candidates.sort((left, right) => left.extension - right.extension)
-  const chosen = candidates[0]
-  const newStartAngle =
-    end === 'start' ? startAngle - chosen.backwards : startAngle
-  const newSweep =
-    end === 'start' ? geometry.sweep + chosen.backwards : geometry.sweep + chosen.forwards
-  if (!(newSweep < TWO_PI - 1e-9)) {
-    return {
-      ok: false,
-      message: '延伸会超过整圈；请改用更近的边界，或先修剪圆弧。',
-    }
-  }
-  const startPoint = pointOnCircle(geometry.center, basis, geometry.radius, newStartAngle)
-  const midPoint = pointOnCircle(geometry.center, basis, geometry.radius, newStartAngle + newSweep / 2)
-  const endPoint = pointOnCircle(geometry.center, basis, geometry.radius, newStartAngle + newSweep)
+  const direction = normalize(
+    subtract(controlPoints[controlPoints.length - 1], controlPoints[controlPoints.length - 2]),
+  )
+  if (direction === undefined) return { ok: false, message: '曲线末段长度为 0，不能延伸。' }
+  const hit = nearestForwardHit(
+    controlPoints[controlPoints.length - 1],
+    direction,
+    boundaryList,
+    document,
+  )
+  if (hit === null) return { ok: false, message: `曲线 ${object.id} 终点方向与边界没有交点。` }
+  controlPoints[controlPoints.length - 1] = roundPoint(hit.point)
   return {
     ok: true,
-    fields: {
-      start: roundPoint(startPoint),
-      through: roundPoint(midPoint),
-      end: roundPoint(endPoint),
-    },
-    point: roundPoint(pointOnCircle(geometry.center, basis, geometry.radius, chosen.angle)),
-    extension: chosen.extension,
+    fields: { controlPoints },
+    point: roundPoint(hit.point),
+    extension: hit.along,
   }
 }
 
@@ -1005,10 +929,11 @@ function nearestForwardHit(origin, forward, boundaries, document) {
 
 function forwardHitsAgainstBoundary(document, boundary, origin, forward) {
   const rows = []
-  if (boundary.kind === 'line' || boundary.kind === 'polyline') {
+  const primitive = curvePrimitive(boundary)
+  if (primitive === undefined) return rows
+  if (primitive.kind === 'line' || primitive.kind === 'polyline') {
     const flat = flatPolylineOf(document, boundary)
     if (flat.ok !== true) return rows
-    const cumulative = polylineArcLengths(flat.points, flat.closed)
     const segments = flat.points.length - 1 + (flat.closed ? 1 : 0)
     for (let index = 0; index < segments; index += 1) {
       const start = flat.points[index]
@@ -1018,37 +943,27 @@ function forwardHitsAgainstBoundary(document, boundary, origin, forward) {
     }
     return rows
   }
-  if (boundary.kind === 'circle') {
-    const center = pointField(boundary.center)
-    const normal = normalField(boundary.normal)
-    if (center === undefined || normal === undefined || !(boundary.radius > 0)) return rows
+  if (primitive.kind === 'circle' || primitive.kind === 'arc') {
+    const center = pointField(primitive.center)
+    const normal = normalField(primitive.normal)
+    if (center === undefined || normal === undefined || !(primitive.radius > 0)) return rows
     for (const hit of infiniteLineCircleIntersections(
       origin,
       forward,
       center,
       normal,
-      boundary.radius,
+      primitive.radius,
     )) {
+      if (primitive.kind === 'arc') {
+        const geometry = arcGeometrySafe(document, boundary)
+        if (geometry === undefined) continue
+        const basis = planeBasisOf(geometry.normal)
+        const vector = subtract(hit.point, geometry.center)
+        const angle = Math.atan2(dot(vector, basis.v), dot(vector, basis.u))
+        const offset = normalizeAngle(angle - geometry.startAngle)
+        if (offset > geometry.sweep + 1e-9) continue
+      }
       rows.push({ point: hit.point, t: hit.t })
-    }
-    return rows
-  }
-  if (boundary.kind === 'arc') {
-    const geometry = arcGeometrySafe(document, boundary)
-    if (geometry === undefined) return rows
-    for (const hit of infiniteLineCircleIntersections(
-      origin,
-      forward,
-      geometry.center,
-      geometry.normal,
-      geometry.radius,
-    )) {
-      // 只保留落在弧角度范围内（含端点）的交点。
-      const basis = planeBasisOf(geometry.normal)
-      const vector = subtract(hit.point, geometry.center)
-      const angle = Math.atan2(dot(vector, basis.v), dot(vector, basis.u))
-      const offset = normalizeAngle(angle - geometry.startAngle)
-      if (offset <= geometry.sweep + 1e-9) rows.push({ point: hit.point, t: hit.t })
     }
     return rows
   }
@@ -1057,13 +972,19 @@ function forwardHitsAgainstBoundary(document, boundary, origin, forward) {
 
 /** arcGeometry 的薄封装：未导入成功/坏数据返回 undefined，不抛。 */
 function arcGeometrySafe(document, object) {
-  if (object.kind !== 'arc') return undefined
-  const start = pointField(object.start)
-  const through = pointField(object.through)
-  const end = pointField(object.end)
-  if (start === undefined || through === undefined || end === undefined) return undefined
-  // 只按三点求圆/弧几何；坏引用返回 undefined，调用方报可读原因。
-  return arcGeometryFromPoints(start, through, end)
+  const primitive = curvePrimitive(object)
+  if (primitive === undefined || primitive.kind !== 'arc') return undefined
+  const center = pointField(primitive.center)
+  const normal = normalField(primitive.normal)
+  if (center === undefined || normal === undefined || !(primitive.radius > 0)) return undefined
+  const sweep = positiveSweep(primitive.startAngle, primitive.endAngle)
+  return {
+    center,
+    radius: primitive.radius,
+    normal,
+    startAngle: primitive.startAngle,
+    sweep,
+  }
 }
 
 /** 与 geo-model `arcGeometry` 同一算法（复制成纯 3D 版本，避免依赖文档解析细节）。 */
@@ -1120,7 +1041,9 @@ function pointOnCircle(center, basis, radius, angle) {
 
 function projectBoundaryHitsOntoCircle(document, boundary, geometry) {
   const rows = []
-  if (boundary.kind === 'line' || boundary.kind === 'polyline') {
+  const primitive = curvePrimitive(boundary)
+  if (primitive === undefined) return rows
+  if (primitive.kind === 'line' || primitive.kind === 'polyline') {
     const flat = flatPolylineOf(document, boundary)
     if (flat.ok !== true) return rows
     const segments = flat.points.length - 1 + (flat.closed ? 1 : 0)
@@ -1135,7 +1058,6 @@ function projectBoundaryHitsOntoCircle(document, boundary, geometry) {
         geometry.normal,
         geometry.radius,
       )) {
-        // 只保留落在线段内的交点（t ∈ [0,1]，t 以 start→end 为参数）。
         const segmentLengthSq = dot(segmentDirection, segmentDirection)
         if (!(segmentLengthSq > 0)) continue
         const t = dot(subtract(circleHit.point, start), segmentDirection) / segmentLengthSq
@@ -1145,38 +1067,27 @@ function projectBoundaryHitsOntoCircle(document, boundary, geometry) {
     }
     return rows
   }
-  if (boundary.kind === 'circle') {
-    const center = pointField(boundary.center)
-    const normal = normalField(boundary.normal)
-    if (center === undefined || normal === undefined || !(boundary.radius > 0)) return rows
+  if (primitive.kind === 'circle' || primitive.kind === 'arc') {
+    const center = pointField(primitive.center)
+    const normal = normalField(primitive.normal)
+    if (center === undefined || normal === undefined || !(primitive.radius > 0)) return rows
     for (const hit of circleCircleIntersections(
       geometry.center,
       geometry.normal,
       geometry.radius,
       center,
       normal,
-      boundary.radius,
+      primitive.radius,
     )) {
-      rows.push({ point: hit.point, angle: angleOnCircle(geometry, hit.point) })
-    }
-    return rows
-  }
-  if (boundary.kind === 'arc') {
-    const other = arcGeometrySafe(document, boundary)
-    if (other === undefined) return rows
-    for (const hit of circleCircleIntersections(
-      geometry.center,
-      geometry.normal,
-      geometry.radius,
-      other.center,
-      other.normal,
-      other.radius,
-    )) {
-      const basis = planeBasisOf(other.normal)
-      const vector = subtract(hit.point, other.center)
-      const angle = Math.atan2(dot(vector, basis.v), dot(vector, basis.u))
-      const offset = normalizeAngle(angle - other.startAngle)
-      if (offset > other.sweep + 1e-9) continue
+      if (primitive.kind === 'arc') {
+        const other = arcGeometrySafe(document, boundary)
+        if (other === undefined) continue
+        const basis = planeBasisOf(other.normal)
+        const vector = subtract(hit.point, other.center)
+        const angle = Math.atan2(dot(vector, basis.v), dot(vector, basis.u))
+        const offset = normalizeAngle(angle - other.startAngle)
+        if (offset > other.sweep + 1e-9) continue
+      }
       rows.push({ point: hit.point, angle: angleOnCircle(geometry, hit.point) })
     }
     return rows
@@ -1193,6 +1104,12 @@ function angleOnCircle(geometry, point) {
 function normalizeAngle(angle) {
   const wrapped = angle % TWO_PI
   return wrapped < 0 ? wrapped + TWO_PI : wrapped
+}
+
+/** 逆时针扫角 (0, 2π]：与 `bio-geo` 的 `positiveSweep` 同口径。 */
+function positiveSweep(startAngle, endAngle) {
+  const sweep = (endAngle - startAngle) % TWO_PI
+  return sweep <= 0 ? sweep + TWO_PI : sweep
 }
 
 /** 把角度差规约到 (0, 2π)：用于“向外”延伸的最小正向增量。 */
@@ -1236,20 +1153,22 @@ export function arcSamplePoints(start, through, end, segments = 48) {
  */
 export function nearestCurveEnd(document, object, point) {
   if (!isFiniteVec3(point)) return null
+  const primitive = curvePrimitive(object)
+  if (primitive === undefined) return null
   let ends
-  if (object.kind === 'line') {
-    const flat = flatPolylineOf(document, object)
-    if (flat.ok !== true) return null
-    ends = [flat.points[0], flat.points[1]]
-  } else if (object.kind === 'polyline') {
-    const flat = flatPolylineOf(document, object)
-    if (flat.ok !== true || flat.closed === true) return null
-    ends = [flat.points[0], flat.points[flat.points.length - 1]]
-  } else if (object.kind === 'arc') {
-    const start = pointField(object.start)
-    const end = pointField(object.end)
-    if (start === undefined || end === undefined) return null
-    ends = [start, end]
+  if (primitive.kind === 'line') {
+    ends = [primitive.start, primitive.end]
+  } else if (primitive.kind === 'polyline') {
+    if (primitive.closed === true) return null
+    ends = [primitive.vertices[0], primitive.vertices[primitive.vertices.length - 1]]
+  } else if (primitive.kind === 'arc') {
+    const geometry = arcGeometrySafe(document, object)
+    if (geometry === undefined) return null
+    const basis = planeBasisOf(geometry.normal)
+    ends = [
+      pointOnCircle(geometry.center, basis, geometry.radius, geometry.startAngle),
+      pointOnCircle(geometry.center, basis, geometry.radius, geometry.startAngle + geometry.sweep),
+    ]
   } else {
     return null
   }

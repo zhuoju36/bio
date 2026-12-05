@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import { encodeMeshGeometry, meshAverageEdgeLength } from '../geo-model.js'
@@ -114,7 +115,7 @@ function makeDocument(objects) {
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     counters: { point: 0, curve: 0, surface: 0, mesh: objects.length, layer: 1 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -1734,10 +1735,11 @@ test('M3 提取边线：创建多段线（闭合/开放）一条 undo；无边�
   assert.equal(result.closed, 1)
   const batch = geo.calls.filter((call) => call.method === 'createBatch')
   assert.equal(batch.length, 1, '一次 createBatch = 一条 undo')
-  assert.equal(batch[0].specs[0].kind, 'polyline')
-  assert.equal(batch[0].specs[0].closed, true)
-  assert.deepEqual(batch[0].specs[0].points[0], [0, 0, 0])
-  assert.equal(batch[0].specs[1].closed, false)
+  assert.equal(batch[0].specs[0].kind, 'nurbs-curve')
+  assert.equal(batch[0].specs[0].primitive.kind, 'polyline')
+  assert.equal(batch[0].specs[0].primitive.closed, true)
+  assert.deepEqual(batch[0].specs[0].primitive.vertices[0], [0, 0, 0])
+  assert.equal(batch[0].specs[1].primitive.closed, false)
 
   const before = harness.calls.length
   const rejected = await harness.session.extractEdgesToDocument('ms-1', {

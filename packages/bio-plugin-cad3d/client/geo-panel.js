@@ -554,38 +554,46 @@ function appendProps(doc, root, summary, options = {}) {
     // 让“为什么变换/控制点按钮不适用”在属性区也有答案，而不是只靠禁用提示。
     add('变换', '不适用：移动被引用点后注释自动跟随')
     add('控制点', '不适用：注释由引用点与参数生成')
-  } else if (summary.kind === 'line') {
-    if (summary.start !== undefined && summary.end !== undefined) {
-      add('起点', `(${formatVec3(summary.start)}) m`)
-      add('终点', `(${formatVec3(summary.end)}) m`)
-    }
-    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
-  } else if (summary.kind === 'polyline') {
-    add('顶点', `${summary.vertexCount ?? 0} 个`)
-    add('闭合', summary.closed === true ? '是' : '否')
-    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
-  } else if (summary.kind === 'circle') {
-    add('中心', summary.center === undefined ? '—' : `(${formatVec3(summary.center)}) m`)
-    add('半径', summary.radius === undefined ? '—' : formatLength(summary.radius))
-    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
-  } else if (summary.kind === 'arc') {
-    add('起点', summary.start === undefined ? '—' : `(${formatVec3(summary.start)}) m`)
-    add('经过点', summary.through === undefined ? '—' : `(${formatVec3(summary.through)}) m`)
-    add('终点', summary.end === undefined ? '—' : `(${formatVec3(summary.end)}) m`)
-    add('半径', summary.radius === undefined ? '—' : formatLength(summary.radius))
-    add('圆心角', summary.sweep === undefined ? '—' : formatAngleDegrees(summary.sweep))
-    add('弧长', summary.length === undefined ? '—' : formatLength(summary.length))
-  } else if (summary.kind === 'ellipse') {
-    add('中心', summary.center === undefined ? '—' : `(${formatVec3(summary.center)}) m`)
-    add('长半轴', summary.majorRadius === undefined ? '—' : formatLength(summary.majorRadius))
-    add('短半轴', summary.minorRadius === undefined ? '—' : formatLength(summary.minorRadius))
-    add('旋转角', summary.rotation === undefined ? '—' : formatAngleDegrees(summary.rotation))
-    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
-  } else if (summary.kind === 'spline') {
-    add('拟合点', `${summary.fitPointCount ?? 0} 个`)
-    add('闭合', summary.closed === true ? '是' : '否')
-    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'nurbs-curve') {
+    // 初等提示：面板先回答“这条 NURBS 其实是线/圆/弧/…”，再列 NURBS 字段。
+    const primitiveKind = summary.primitiveKind
+    const primitiveLabels = {
+      line: '直线',
+      polyline: '多段线',
+      circle: '圆',
+      arc: '弧',
+      ellipse: '椭圆',
+      spline: '样条',
+    }
+    if (primitiveKind !== undefined) {
+      add('曲线类型', primitiveLabels[primitiveKind] ?? primitiveKind)
+    }
+    if (primitiveKind === 'line') {
+      if (Array.isArray(summary.start) && Array.isArray(summary.end)) {
+        add('起点', `(${formatVec3(summary.start)}) m`)
+        add('终点', `(${formatVec3(summary.end)}) m`)
+      }
+    } else if (primitiveKind === 'polyline') {
+      add('顶点', `${summary.vertexCount ?? 0} 个`)
+      add('闭合', summary.closed === true ? '是' : '否')
+    } else if (primitiveKind === 'circle') {
+      if (Array.isArray(summary.center)) add('中心', `(${formatVec3(summary.center)}) m`)
+      if (summary.radius !== undefined) add('半径', formatLength(summary.radius))
+    } else if (primitiveKind === 'arc') {
+      if (Array.isArray(summary.start)) add('起点', `(${formatVec3(summary.start)}) m`)
+      if (Array.isArray(summary.through)) add('经过点', `(${formatVec3(summary.through)}) m`)
+      if (Array.isArray(summary.end)) add('终点', `(${formatVec3(summary.end)}) m`)
+      if (summary.radius !== undefined) add('半径', formatLength(summary.radius))
+      if (summary.sweep !== undefined) add('圆心角', formatAngleDegrees(summary.sweep))
+    } else if (primitiveKind === 'ellipse') {
+      if (Array.isArray(summary.center)) add('中心', `(${formatVec3(summary.center)}) m`)
+      if (summary.majorRadius !== undefined) add('长半轴', formatLength(summary.majorRadius))
+      if (summary.minorRadius !== undefined) add('短半轴', formatLength(summary.minorRadius))
+      if (summary.rotation !== undefined) add('旋转角', formatAngleDegrees(summary.rotation))
+    } else if (primitiveKind === 'spline') {
+      add('拟合点', `${summary.fitPointCount ?? 0} 个`)
+      add('闭合', summary.closed === true ? '是' : '否')
+    }
     add('次数', summary.degree === undefined ? '—' : String(summary.degree))
     add('极点', `${summary.poleCount ?? 0} 个`)
     const knots = Array.isArray(summary.knots) ? summary.knots : []

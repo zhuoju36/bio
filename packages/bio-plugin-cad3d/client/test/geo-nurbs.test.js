@@ -318,7 +318,16 @@ test('控制点组/控制网：NURBS 极点是点引用组，增删被拒并指�
   const info = controlPointGroups(document, 'cv-1')
   assert.equal(info.groups.length, 1)
   assert.equal(info.groups[0].label, '极点')
-  assert.deepEqual(info.groups[0].pointIds, ['pt-1', 'pt-2', 'pt-3'])
+  assert.deepEqual(info.groups[0].pointIds, [])
+  assert.equal(info.groups[0].virtual, true)
+  assert.deepEqual(
+    info.groups[0].points.map((point) => point.position),
+    [
+      [0, 0, 0],
+      [2, 2, 0],
+      [4, 0, 0],
+    ],
+  )
   assert.equal(info.groups[0].kind, 'curve')
   assert.equal(info.groups[0].connect, true)
   assert.equal(info.editable, false)

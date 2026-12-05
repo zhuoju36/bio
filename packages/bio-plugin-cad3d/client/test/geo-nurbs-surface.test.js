@@ -10,6 +10,7 @@
  *  - 控制点编辑能力原因（native 缺失/多选/非 NURBS 对象）给出可操作文案。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -231,7 +232,7 @@ test('P293 摘要与文档读取：极点深拷贝、坏对象不抛', () => {
 test('P293 控制点编辑能力原因：文档/选择/native 缺失都给可操作文案', () => {
   const object = surfaceObject()
   const document = {
-    objects: [object, { kind: 'line', id: 'cv-1', layerId: 'ly-1' }],
+    objects: normalizeLegacyObjects([object, { kind: 'line', id: 'cv-1', layerId: 'ly-1' }]),
     layers: [{ id: 'ly-1' }],
   }
   assert.match(

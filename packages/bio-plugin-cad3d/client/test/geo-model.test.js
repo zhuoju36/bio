@@ -11,6 +11,7 @@
  *  - 屏幕投影与屏幕空间拾取：点叠在面上时选点、点在面上时选线/面。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -85,7 +86,7 @@ function makeDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 5, curve: 2, surface: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [3, 4, 0] },
       { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
@@ -94,7 +95,7 @@ function makeDocument() {
       { kind: 'line', id: 'cv-1', start: 'pt-1', end: 'pt-2' },
       { kind: 'polyline', id: 'cv-2', points: ['pt-1', 'pt-4', 'pt-2', 'pt-5'], closed: false },
       { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-3', v: 'pt-5' },
-    ],
+    ]),
   }
 }
 
@@ -105,12 +106,12 @@ function makeDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 3, curve: 0, surface: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [4, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [0, 4, 0] },
       { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-2', v: 'pt-3' },
-    ],
+    ]),
   }
 }
 
@@ -120,7 +121,7 @@ const EMPTY_DOCUMENT = {
   units: 'm',
   tolerance: 1e-6,
   counters: { point: 0, curve: 0, surface: 0 },
-  objects: [],
+  objects: normalizeLegacyObjects([]),
 }
 
 /**
@@ -137,7 +138,7 @@ function makeCurveDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 7, curve: 4, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [0, 1, 0] },
@@ -157,7 +158,7 @@ function makeCurveDocument() {
         rotation: 0,
       },
       { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
-    ],
+    ]),
   }
 }
 
@@ -169,13 +170,13 @@ function makeCurveOverSurfaceDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 3, curve: 1, surface: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [4, 0, 0] },
       { kind: 'point', id: 'pt-3', point: [0, 4, 0] },
       { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
       { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-2', v: 'pt-3' },
-    ],
+    ]),
   }
 }
 
@@ -240,23 +241,27 @@ test('绘制数据：点/线/折线/面的位置、长度、4 角与 2 三角形
   assert.equal(data.points[1].id, 'pt-2')
   assert.equal(objectCount(document), 8)
 
-  assert.equal(data.lines.length, 1)
-  assert.deepEqual(data.lines[0].start, [0, 0, 0])
-  assert.deepEqual(data.lines[0].end, [3, 4, 0])
-  assert.equal(data.lines[0].length, 5)
-
-  assert.equal(data.polylines.length, 1)
-  assert.deepEqual(
-    data.polylines[0].vertices,
-    [
-      [0, 0, 0],
-      [3, 0, 0],
-      [3, 4, 0],
-      [0, 4, 0],
-    ],
-  )
-  assert.equal(data.polylines[0].length, 10)
-  assert.equal(data.polylines[0].closed, false)
+  // 曲线统一后不再有独立的 lines/polylines 显示桶：所有曲线都走 curves。
+  assert.equal(data.lines.length, 0)
+  assert.equal(data.polylines.length, 0)
+  assert.equal(data.curves.length, 2)
+  const lineCurve = data.curves.find((curve) => curve.id === 'cv-1')
+  assert.equal(lineCurve.primitiveKind, 'line')
+  assert.deepEqual(lineCurve.segments, [
+    [0, 0, 0],
+    [3, 4, 0],
+  ])
+  assert.equal(lineCurve.length, 5)
+  const polylineCurve = data.curves.find((curve) => curve.id === 'cv-2')
+  assert.equal(polylineCurve.primitiveKind, 'polyline')
+  assert.deepEqual(polylineCurve.segments, [
+    [0, 0, 0],
+    [3, 0, 0],
+    [3, 4, 0],
+    [0, 4, 0],
+  ])
+  assert.equal(polylineCurve.length, 10)
+  assert.equal(polylineCurve.closed, false)
 
   assert.equal(data.surfaces.length, 1)
   const surface = data.surfaces[0]
@@ -553,8 +558,10 @@ test('三点弧：外心/半径/sweep，方向经过 through，弧长 = r·sweep
   closeTo(summary.sweep, Math.PI)
   assert.deepEqual(summary.center.map((value) => Math.round(value)), [0, 0, 0])
   assert.deepEqual(summary.start, [1, 0, 0])
-  assert.deepEqual(summary.through, [0, 1, 0])
-  assert.deepEqual(summary.end, [-1, 0, 0])
+  closeTo(summary.through[0], 0)
+  closeTo(summary.through[1], 1)
+  closeTo(summary.end[0], -1)
+  closeTo(summary.end[1], 0)
   closeTo(summary.length, Math.PI)
 })
 
@@ -585,7 +592,9 @@ test('椭圆：64 段、自动正交基 + rotation、Ramanujan 长度', () => {
   const rotated = {
     ...document,
     objects: document.objects.map((object) =>
-      object.id === 'cv-3' ? { ...object, rotation: Math.PI / 2 } : object,
+      object.id === 'cv-3'
+        ? { ...object, primitive: { ...object.primitive, rotation: Math.PI / 2 } }
+        : object,
     ),
   }
   const rotatedSample = sampleCurveObject(rotated, rotated.objects[9])
@@ -624,7 +633,9 @@ test('闭合样条：首尾相接、闭合语义为 true，且至少 3 个拟合
   const closedDocument = {
     ...base,
     objects: base.objects.map((object) =>
-      object.id === 'cv-4' ? { ...object, closed: true } : object,
+      object.id === 'cv-4'
+        ? { ...object, primitive: { ...object.primitive, closed: true } }
+        : object,
     ),
   }
   const sampled = sampleCurveObject(closedDocument, closedDocument.objects[10])
@@ -636,10 +647,10 @@ test('闭合样条：首尾相接、闭合语义为 true，且至少 3 个拟合
   // 只有 2 个拟合点无法闭合：返回空，避免 UI 画一条退化曲线。
   const twoPointClosed = {
     ...base,
-    objects: [
+    objects: normalizeLegacyObjects([
       ...base.objects.filter((object) => object.id !== 'cv-4'),
       { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6'], closed: true },
-    ],
+    ]),
   }
   assert.deepEqual(sampleCurveObject(twoPointClosed, twoPointClosed.objects[10]), {
     points: [],
@@ -672,11 +683,11 @@ test('曲线引用缺失/退化：采样返回空，长度 undefined，不抛异
   const collinearArc = { kind: 'arc', id: 'cv-6', start: 'pt-1', through: 'pt-4', end: 'pt-9' }
   const collinearDocument = {
     ...document,
-    objects: [
+    objects: normalizeLegacyObjects([
       ...document.objects,
       { kind: 'point', id: 'pt-9', point: [6, 0, 0] },
       collinearArc,
-    ],
+    ]),
   }
   assert.deepEqual(sampleCurveObject(collinearDocument, collinearArc), {
     points: [],
@@ -690,25 +701,26 @@ test('绘制数据：curves 输出 segments/closed/length，line/polyline 旧字
   const data = buildDrawData(document)
 
   assert.deepEqual(
-    data.curves.map((curve) => [curve.kind, curve.segments.length, curve.closed]),
+    data.curves.map((curve) => [curve.kind, curve.primitiveKind, curve.segments.length, curve.closed]),
     [
-      ['circle', 65, true],
-      ['arc', 33, false],
-      ['ellipse', 65, true],
-      ['spline', 17, false],
+      ['nurbs-curve', 'circle', 65, true],
+      ['nurbs-curve', 'arc', 33, false],
+      ['nurbs-curve', 'ellipse', 65, true],
+      ['nurbs-curve', 'spline', 17, false],
     ],
   )
   closeTo(data.curves[0].length, 4 * Math.PI)
   assert.deepEqual(data.curves[0].segments[0], [2, 0, 0])
 
-  // 旧文档仍经 lines/polylines 暴露同一份顶点，P169 消费者不受影响。
+  // 曲线统一后统一走 curves；初等种类由 primitiveKind 区分。
   const legacy = buildDrawData(makeDocument())
-  assert.equal(legacy.lines.length, 1)
+  assert.equal(legacy.lines.length, 0)
+  assert.equal(legacy.polylines.length, 0)
   assert.equal(legacy.curves.length, 2)
-  assert.equal(legacy.curves[0].kind, 'line')
+  assert.equal(legacy.curves[0].primitiveKind, 'line')
   assert.equal(legacy.curves[0].segments.length, 2)
   assert.equal(legacy.curves[1].closed, false)
-  assert.deepEqual(legacy.curves[1].segments, legacy.polylines[0].vertices)
+  assert.equal(legacy.curves[1].primitiveKind, 'polyline')
 
   // 隐藏曲线仍在 curves 里，但 visible=false。
   const hiddenDocument = {
@@ -734,10 +746,8 @@ test('曲线包围盒与对象中心：极值来自采样，中心用包围盒�
 })
 
 test('曲线属性摘要：圆/弧/椭圆/样条的中文类型与面板字段', () => {
-  assert.equal(GEO_KIND_LABELS.circle, '圆')
-  assert.equal(GEO_KIND_LABELS.arc, '弧')
-  assert.equal(GEO_KIND_LABELS.ellipse, '椭圆')
-  assert.equal(GEO_KIND_LABELS.spline, '样条')
+  // 文档 kind 只有 nurbs-curve；中文类型由 primitive 提示给出（见下）。
+  assert.equal(GEO_KIND_LABELS['nurbs-curve'], 'NURBS 曲线')
 
   const document = makeCurveDocument()
   const circle = describeObject(document, 'cv-1')
@@ -761,10 +771,10 @@ test('曲线属性摘要：圆/弧/椭圆/样条的中文类型与面板字段',
   // 两条退化曲线：仍能返回摘要（面板不至于空白），但缺几何字段。
   const brokenDocument = {
     ...document,
-    objects: [
+    objects: normalizeLegacyObjects([
       ...document.objects,
       { kind: 'circle', id: 'cv-9', center: 'pt-404', normal: [0, 0, 1], radius: 1 },
-    ],
+    ]),
   }
   const broken = describeObject(brokenDocument, 'cv-9')
   assert.equal(broken.center, undefined)
@@ -776,7 +786,7 @@ test('屏幕拾取：曲线按折线参与线拾取，优先于面、低于点',
   // 世界 (2,0) → 屏幕 (120,50)：落在圆上、且在矩形面内 → 圆赢（曲线优先于面）。
   assert.deepEqual(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 120, y: 50 }), {
     id: 'cv-1',
-    kind: 'circle',
+    kind: 'nurbs-curve',
     distance: 0,
   })
   // 世界 (3,3) → 屏幕 (130,35)：在面内、离圆远 → 面。
@@ -798,13 +808,14 @@ test('屏幕拾取：曲线按折线参与线拾取，优先于面、低于点',
   // 圆弧采样点（若存在）；构造一条与圆同点的直线，距离相同则先入者保留。
   const withLine = {
     ...document,
-    objects: [
+    objects: normalizeLegacyObjects([
       ...document.objects,
       { kind: 'line', id: 'cv-2', start: 'pt-1', end: 'pt-2' },
-    ],
+    ]),
   }
   const onBoth = pickInScreenSpace(withLine, ORTHO, WIDTH, HEIGHT, { x: 120, y: 50 })
-  assert.equal(onBoth.kind, 'circle')
+  assert.equal(onBoth.kind, 'nurbs-curve')
+  assert.equal(onBoth.id, 'cv-1')
   assert.equal(onBoth.distance, 0)
 })
 
@@ -841,7 +852,8 @@ test('文档守卫：v2/v3 需要 layers/currentLayerId，v1 作为旧快照继�
   assert.equal(isArchDocument({ ...document, layers: [] }), false, '至少一层')
   assert.equal(isArchDocument({ ...document, currentLayerId: '' }), false, '必须有当前层')
   assert.equal(isArchDocument({ ...document, version: 4 }), true, 'v4 曲面引用曲线')
-  assert.equal(isArchDocument({ ...document, version: 5 }), false, '未知版本拒绝')
+  assert.equal(isArchDocument({ ...document, version: 5 }), true, 'v5 曲线统一文档')
+  assert.equal(isArchDocument({ ...document, version: 6 }), false, '未知版本拒绝')
 })
 
 test('图层查询：findLayer / currentLayer / layerObjectCount / layersOf', () => {
@@ -1048,11 +1060,11 @@ test('可见包围盒：排除隐藏层对象，锁定但可见的对象仍计�
     ],
     currentLayerId: 'ly-1',
     counters: { point: 3, curve: 0, surface: 0, layer: 3 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [10, 10, 10] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-3', point: [5, 5, 5] },
-    ],
+    ]),
   }
   assert.deepEqual(collectBounds(document), { min: [0, 0, 0], max: [5, 5, 5] })
   // 全部隐藏时没有可见内容，返回 null（视口不会缩放到一个假包围盒）。
@@ -1073,11 +1085,11 @@ test('屏幕空间拾取：隐藏层/锁定层对象都点不中', () => {
     ],
     currentLayerId: 'ly-1',
     counters: { point: 3, curve: 0, surface: 0, layer: 3 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-2', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-3', point: [1, 0, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
-    ],
+    ]),
   }
   assert.equal(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 100, y: 50 }), null)
   assert.equal(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 110, y: 50 }), null)
@@ -1103,7 +1115,7 @@ function makeSurfaceKindsDocument() {
     ],
     currentLayerId: 'ly-1',
     counters: { point: 4, curve: 0, surface: 2, layer: 2 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [4, 0, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [4, 2, 0] },
@@ -1124,7 +1136,7 @@ function makeSurfaceKindsDocument() {
         axisDirection: [0, 0, 1],
         angle: Math.PI,
       },
-    ],
+    ]),
   }
 }
 
@@ -1313,13 +1325,13 @@ function makeCurveEditDocument() {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 1, curve: 4, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
       { kind: 'trimmed-curve', id: 'cv-2', source: 'cv-1', start: 0, end: 0.5 },
       { kind: 'offset-curve', id: 'cv-3', source: 'cv-1', distance: 0.5 },
       { kind: 'offset-curve', id: 'cv-4', source: 'cv-2', distance: 0.25 },
-    ],
+    ]),
   }
 }
 
@@ -1399,13 +1411,12 @@ test('曲线编辑 kind：折线拾取优先级、内核白名单与 base 回溯
   assert.equal(GEO_PICK_PRIORITY['trimmed-curve'], 1)
   assert.equal(GEO_PICK_PRIORITY['offset-curve'], 1)
   assert.ok(GEO_CURVE_KINDS.includes('trimmed-curve') && GEO_CURVE_KINDS.includes('offset-curve'))
-  // line/polyline 不能进内核链；圆/弧/椭圆/样条与链式曲线可以。
-  assert.ok(!GEO_KERNEL_CURVE_KINDS.includes('line'))
-  assert.ok(!GEO_KERNEL_CURVE_KINDS.includes('polyline'))
-  assert.deepEqual(
-    [...GEO_KERNEL_CURVE_KINDS],
-    ['circle', 'arc', 'ellipse', 'spline', 'nurbs-curve', 'trimmed-curve', 'offset-curve'],
-  )
+  // 曲线统一后内核链只认 nurbs-curve（初等种类是它的提示）与 trimmed/offset。
+  assert.deepEqual([...GEO_KERNEL_CURVE_KINDS], [
+    'nurbs-curve',
+    'trimmed-curve',
+    'offset-curve',
+  ])
   const trimmed = document.objects.find((object) => object.id === 'cv-2')
   const chained = document.objects.find((object) => object.id === 'cv-4')
   assert.equal(baseCurveKind(document, trimmed), 'circle')
@@ -1631,7 +1642,7 @@ test('objectOutline：点/曲线/面/网格的折线轮廓（框选与捕捉共�
   // 坏引用返回 null（框选/捕捉跳过这个对象，不抛异常）。
   const broken = {
     ...document,
-    objects: [{ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-404' }],
+    objects: normalizeLegacyObjects([{ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-404' }]),
   }
   assert.equal(objectOutline(broken, broken.objects[0]), null)
   assert.equal(objectOutline(document, null), null)
@@ -1646,12 +1657,11 @@ test('selectionSummary：按分组顺序统计类型，缺失 id 跳过', () => 
     summary.parts.map((part) => [part.kind, part.count]),
     [
       ['point', 2],
-      ['line', 1],
-      ['polyline', 1],
+      ['nurbs-curve', 2],
     ],
   )
   // 同一批选择总是“点在前、曲线在后”，不随点选顺序变化。
-  assert.equal(summary.text, '2 点 · 1 直线 · 1 多段线')
+  assert.equal(summary.text, '2 点 · 2 NURBS 曲线')
   // 坏输入不抛异常。
   assert.equal(selectionSummary(null, ['pt-1']).count, 0)
   assert.equal(selectionSummary(document, null).count, 0)
@@ -1666,7 +1676,7 @@ test('v3 曲线自带坐标：绘制/采样/包围盒/长度直接读坐标，�
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     counters: { point: 0, curve: 4, surface: 0, mesh: 0, layer: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
       {
         kind: 'polyline',
@@ -1695,7 +1705,7 @@ test('v3 曲线自带坐标：绘制/采样/包围盒/长度直接读坐标，�
         through: [0, 1, 0],
         end: [-1, 0, 0],
       },
-    ],
+    ]),
   }
   assert.equal(isArchDocument(document), true)
   assert.equal(collectBounds(document).max[2], 3)
@@ -1723,7 +1733,7 @@ test('v4 曲面：曲线引用解析、绘制数据、signature 随曲线变化�
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     counters: { point: 0, curve: 5, surface: 5, mesh: 0, annotation: 0, layer: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'polyline',
         id: 'cv-1',
@@ -1770,7 +1780,7 @@ test('v4 曲面：曲线引用解析、绘制数据、signature 随曲线变化�
       },
       { kind: 'joined-surface', id: 'sf-4', layerId: 'ly-1', sources: ['sf-1', 'sf-2'] },
       { kind: 'planar-surface', id: 'sf-5', layerId: 'ly-1', boundaries: ['cv-1'] },
-    ],
+    ]),
   }
   assert.equal(isArchDocument(document), true)
 
@@ -1813,7 +1823,14 @@ test('v4 曲面：曲线引用解析、绘制数据、signature 随曲线变化�
     ...document,
     objects: document.objects.map((object) =>
       object.id === 'cv-1'
-        ? { ...object, points: [[0, 0, 1], [4, 0, 1], [4, 2, 1], [0, 2, 1]] }
+        ? {
+            ...object,
+            controlPoints: [[0, 0, 1], [4, 0, 1], [4, 2, 1], [0, 2, 1]],
+            primitive: {
+              ...object.primitive,
+              vertices: [[0, 0, 1], [4, 0, 1], [4, 2, 1], [0, 2, 1]],
+            },
+          }
         : object,
     ),
   }
@@ -1878,7 +1895,7 @@ test('多重曲面（P259）：文档自带网格直接绘制、包围盒/中心
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     counters: { point: 0, curve: 0, surface: 1, mesh: 0, annotation: 0, block: 0, layer: 1 },
-    objects: [
+    objects: normalizeLegacyObjects([
       {
         kind: 'polysurface',
         id: 'sf-1',
@@ -1899,7 +1916,7 @@ test('多重曲面（P259）：文档自带网格直接绘制、包围盒/中心
         valid: true,
         style: { name: '屋面' },
       },
-    ],
+    ]),
   }
   const data = buildDrawData(document)
   assert.equal(data.meshes.length, 0, '多重曲面不走 mesh 分支')

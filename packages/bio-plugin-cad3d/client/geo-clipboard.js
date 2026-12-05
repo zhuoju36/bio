@@ -23,6 +23,7 @@
  */
 
 import { findObject, isArchDocument } from './geo-model.js'
+import { cloneCurvePrimitive } from './geo-curve-primitive.js'
 import { predictCreatedIdsFromCounters } from './geo-transform.js'
 
 /** localStorage key；版本号进 key，未来结构不兼容时换前缀，不混读旧数据。 */
@@ -45,12 +46,6 @@ const MAX_CHAIN_DEPTH = 32
  */
 const CLIPBOARD_KINDS = Object.freeze([
   'point',
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -103,24 +98,8 @@ function dependencyIdsOf(object) {
     case 'point':
     case 'mesh':
       break
-    case 'line':
-      points.push(object.start, object.end)
-      break
-    case 'polyline':
-      points.push(...(Array.isArray(object.points) ? object.points : []))
-      break
-    case 'circle':
-    case 'ellipse':
-      points.push(object.center)
-      break
-    case 'arc':
-      points.push(object.start, object.through, object.end)
-      break
-    case 'spline':
-      points.push(...(Array.isArray(object.fitPoints) ? object.fitPoints : []))
-      break
     case 'nurbs-curve':
-      points.push(...(Array.isArray(object.controlPoints) ? object.controlPoints : []))
+      // 曲线统一后极点/提示都是自带坐标，不引用 point 对象。
       break
     case 'trimmed-curve':
     case 'offset-curve':
@@ -356,47 +335,6 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
   switch (object.kind) {
     case 'point':
       return withStyle({ ...base, point: cloneVector(object.point) })
-    case 'line':
-      return withStyle({
-        ...base,
-        start: mapPointValue(object.start),
-        end: mapPointValue(object.end),
-      })
-    case 'polyline':
-      return withStyle({
-        ...base,
-        points: mapPointValues(object.points),
-        closed: object.closed === true,
-      })
-    case 'circle':
-      return withStyle({
-        ...base,
-        center: mapPointValue(object.center),
-        normal: cloneVector(object.normal),
-        radius: object.radius,
-      })
-    case 'arc':
-      return withStyle({
-        ...base,
-        start: mapPointValue(object.start),
-        through: mapPointValue(object.through),
-        end: mapPointValue(object.end),
-      })
-    case 'ellipse':
-      return withStyle({
-        ...base,
-        center: mapPointValue(object.center),
-        normal: cloneVector(object.normal),
-        majorRadius: object.majorRadius,
-        minorRadius: object.minorRadius,
-        rotation: object.rotation,
-      })
-    case 'spline':
-      return withStyle({
-        ...base,
-        fitPoints: mapPointValues(object.fitPoints),
-        closed: object.closed === true,
-      })
     case 'nurbs-curve': {
       const definition = {
         ...base,
@@ -407,6 +345,8 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
         periodic: object.periodic === true,
       }
       if (Array.isArray(object.weights)) definition.weights = [...object.weights]
+      const primitive = cloneCurvePrimitive(object.primitive)
+      if (primitive !== undefined) definition.primitive = primitive
       return withStyle(definition)
     }
     case 'trimmed-curve':

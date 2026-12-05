@@ -23,7 +23,13 @@
  *    Front/Right 时点出来的线落在竖起来的平面上。
  */
 
-import { distance, planeBasis, sampleCurveObject } from './geo-model.js'
+import {
+  arcPrimitiveFromPoints,
+  distance,
+  planeBasis,
+  sampleCurveObject,
+} from './geo-model.js'
+import { curveCreateSpec } from './geo-curve-primitive.js'
 import { normalizeCPlane } from './geo-cplane.js'
 import { clampedUniformKnots, sampleNurbsPoints } from './geo-nurbs.js'
 
@@ -237,15 +243,18 @@ function arcThroughFromCenter(center, start, end, normal) {
   )
 }
 
-/** 圆/椭圆的采样点（首尾重复，供预览去尾后闭合）。 */
+/** 圆/椭圆的采样点（首尾重复，供预览去尾后闭合）；预览对象只带提示。 */
 function sampleEllipsePath(center, normal, majorRadius, minorRadius, rotation) {
   return sampleCurveObject(PREVIEW_DOCUMENT, {
-    kind: 'ellipse',
-    center,
-    normal,
-    majorRadius,
-    minorRadius,
-    rotation,
+    kind: 'nurbs-curve',
+    primitive: {
+      kind: 'ellipse',
+      center,
+      normal,
+      majorRadius,
+      minorRadius,
+      rotation,
+    },
   }).points
 }
 
@@ -349,7 +358,11 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: { kind: 'line', start: copyPoint(list[0]), end: copyPoint(list[1]) },
+      payload: curveCreateSpec({
+        kind: 'line',
+        start: copyPoint(list[0]),
+        end: copyPoint(list[1]),
+      }),
     }
   }
   if (mode === 'polyline') {
@@ -367,11 +380,11 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: {
+      payload: curveCreateSpec({
         kind: 'polyline',
-        points: list.map(copyPoint),
+        vertices: list.map(copyPoint),
         closed: closing,
-      },
+      }),
     }
   }
   if (mode === 'point') {
@@ -391,12 +404,12 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: {
+      payload: curveCreateSpec({
         kind: 'circle',
         center: copyPoint(list[0]),
         normal,
         radius,
-      },
+      }),
     }
   }
   if (mode === 'ellipse') {
@@ -405,36 +418,38 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     const built = ellipseGeometry(list, options)
     if (built.ok !== true) return built
-    return { ok: true, payload: { kind: 'ellipse', ...built.geometry } }
+    return { ok: true, payload: curveCreateSpec({ kind: 'ellipse', ...built.geometry }) }
   }
   if (mode === 'arc') {
     if (list.length !== 3 || !list.every(isPoint3)) {
       return { ok: false, message: `弧需要三个点（当前 ${list.length} 个点）。` }
     }
+    let start = list[0]
+    let through = list[1]
+    const end = list[2]
     if (options.arcMode === 'center') {
       const normal = normalOf(options)
-      const through = arcThroughFromCenter(list[0], list[1], list[2], normal)
-      if (through === undefined) {
+      const middle = arcThroughFromCenter(list[0], list[1], list[2], normal)
+      if (middle === undefined) {
         return { ok: false, message: '圆心、起点、终点无法确定一段弧（起终点重合？）。' }
       }
-      return {
-        ok: true,
-        payload: {
-          kind: 'arc',
-          start: copyPoint(list[1]),
-          through,
-          end: copyPoint(list[2]),
-        },
-      }
+      start = list[1]
+      through = middle
     }
-    const degenerate = vecLength(vecCross(vecSub(list[1], list[0]), vecSub(list[2], list[0])))
+    const degenerate = vecLength(vecCross(vecSub(through, start), vecSub(end, start)))
     if (!(degenerate > DRAW_MIN_POINT_DISTANCE)) {
       return { ok: false, message: '三点共线或重合，无法确定弧，请换一个经过点。' }
     }
-    return {
-      ok: true,
-      payload: { kind: 'arc', start: copyPoint(list[0]), through: copyPoint(list[1]), end: copyPoint(list[2]) },
+    const primitive = arcPrimitiveFromPoints(
+      copyPoint(start),
+      copyPoint(through),
+      copyPoint(end),
+      DRAW_MIN_POINT_DISTANCE,
+    )
+    if (primitive === undefined) {
+      return { ok: false, message: '三点共线或重合，无法确定弧，请换一个经过点。' }
     }
+    return { ok: true, payload: curveCreateSpec(primitive) }
   }
   if (mode === 'spline') {
     if (list.length < 2 || !list.every(isPoint3)) {
@@ -447,7 +462,11 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: { kind: 'spline', fitPoints: list.map(copyPoint), closed: false },
+      payload: curveCreateSpec({
+        kind: 'spline',
+        fitPoints: list.map(copyPoint),
+        closed: false,
+      }),
     }
   }
   if (mode === 'nurbs') return buildNurbsPayload(list)
@@ -540,11 +559,11 @@ export function drawPreviewShape(mode, points, cursor, options = {}) {
         ? source.through
         : arcThroughFromCenter(source.center, source.start, source.end, normal)
     if (through === undefined) return fallback
+    const primitive = arcPrimitiveFromPoints(source.start, through, source.end)
+    if (primitive === undefined) return fallback
     const sampled = sampleCurveObject(PREVIEW_DOCUMENT, {
-      kind: 'arc',
-      start: source.start,
-      through,
-      end: source.end,
+      kind: 'nurbs-curve',
+      primitive,
     })
     if (sampled.points.length < 2) return fallback
     return { path: sampled.points, markers, closed: false }
@@ -552,9 +571,8 @@ export function drawPreviewShape(mode, points, cursor, options = {}) {
   if (mode === 'spline') {
     if (markers.length < 2) return fallback
     const sampled = sampleCurveObject(PREVIEW_DOCUMENT, {
-      kind: 'spline',
-      fitPoints: markers,
-      closed: false,
+      kind: 'nurbs-curve',
+      primitive: { kind: 'spline', fitPoints: markers, closed: false },
     })
     if (sampled.points.length < 2) return fallback
     return { path: sampled.points, markers, closed: false }

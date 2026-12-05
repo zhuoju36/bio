@@ -34,7 +34,6 @@
  */
 
 import {
-  arcGeometry,
   decodeMeshGeometry,
   findObject,
   isArchDocument,
@@ -45,6 +44,7 @@ import {
   projectPointToScreen,
   sampleCurveObject,
 } from './geo-model.js'
+import { curvePrimitive as curvePrimitiveOf } from './geo-curve-primitive.js'
 
 /** 捕捉类型 → 中文名（标记文字、验收脚本共用）。 */
 export const SNAP_TYPE_LABELS = Object.freeze({
@@ -123,23 +123,14 @@ const MAX_INTERSECTION_SEGMENT_PAIRS = 6000
 /** 网格顶点参与捕捉的上限：超大网格只取前 N 个去重顶点，避免候选爆炸。 */
 const MAX_MESH_VERTICES = 2048
 
-const CURVE_SNAP_KINDS = Object.freeze([
-  'line',
-  'polyline',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
-  'trimmed-curve',
-  'offset-curve',
-])
+/**
+ * 曲线捕捉条目统一用 `curve`：初等种类在 `entry.primitive` 里，没有提示的
+ * 自由 NURBS/trimmed/offset 只按采样折线参与。
+ */
+const CURVE_SNAP_KINDS = Object.freeze(['curve'])
 
-const SEGMENT_SNAP_KINDS = Object.freeze([
-  'line',
-  'polyline',
-  'trimmed-curve',
-  'offset-curve',
-])
+/** 线段是精确几何的初等提示（交点世界坐标可用 3D 最近点求，不靠屏幕近似）。 */
+const SEGMENT_PRIMITIVE_KINDS = Object.freeze(['line', 'polyline'])
 
 const TWO_PI = Math.PI * 2
 const EPSILON = 1e-9
@@ -234,6 +225,12 @@ function samePoint(a, b) {
 function normalizeAngle(angle) {
   const wrapped = angle % TWO_PI
   return wrapped < 0 ? wrapped + TWO_PI : wrapped
+}
+
+/** 逆时针扫角 (0, 2π]：与 `bio-geo` 的 `positiveSweep` 同口径。 */
+function positiveSweep(startAngle, endAngle) {
+  const sweep = (endAngle - startAngle) % TWO_PI
+  return sweep <= 0 ? sweep + TWO_PI : sweep
 }
 
 /** 椭圆参数角 → 世界点（与 geo-model 的采样实现逐行一致）。 */
@@ -695,45 +692,32 @@ export function createSnapSettings(initial = {}) {
 
 /* ── 候选生成 ───────────────────────────────────────────── */
 
-function resolvePointOf(document, ref) {
-  // v3 曲线自带坐标（数组）与旧点 id 都接受。
-  if (Array.isArray(ref)) return isVec3(ref) ? ref : undefined
-  const object = findObject(document, ref)
-  if (object === undefined || object.kind !== 'point') return undefined
-  return isVec3(object.point) ? object.point : undefined
+/** 弧提示 → 捕捉用几何（中心/法向/半径/起角/扫角）；退化返回 undefined。 */
+function arcEntryFromPrimitive(primitive) {
+  const center = isVec3(primitive.center) ? primitive.center : undefined
+  const normal = normalize(primitive.normal)
+  if (center === undefined || normal === undefined) return undefined
+  if (!(primitive.radius > 0)) return undefined
+  const sweep = positiveSweep(primitive.startAngle, primitive.endAngle)
+  return {
+    center,
+    normal,
+    radius: primitive.radius,
+    startAngle: primitive.startAngle,
+    endAngle: primitive.startAngle + sweep,
+    sweep,
+  }
 }
 
-function pointRefId(entry, ref) {
-  if (entry.locked === true) return undefined
-  return typeof ref === 'string' && ref !== '' ? ref : undefined
-}
-
-function collectReferencedPointIds(object, target) {
-  const add = (ref) => {
-    if (typeof ref === 'string' && ref !== '') target.add(ref)
-  }
-  switch (object.kind) {
-    case 'line':
-      add(object.start)
-      add(object.end)
-      return
-    case 'polyline':
-      if (Array.isArray(object.points)) object.points.forEach(add)
-      return
-    case 'circle':
-    case 'ellipse':
-      add(object.center)
-      return
-    case 'arc':
-      add(object.start)
-      add(object.through)
-      add(object.end)
-      return
-    case 'spline':
-      if (Array.isArray(object.fitPoints)) object.fitPoints.forEach(add)
-      return
-    default:
-  }
+function pointOnArc(geometry, angle) {
+  return pointOnEllipse(
+    geometry.center,
+    planeBasis(geometry.normal),
+    geometry.radius,
+    geometry.radius,
+    0,
+    angle,
+  )
 }
 
 /** 网格顶点去重 + 上限（超大网格不把候选列表撑爆）。 */
@@ -758,122 +742,68 @@ function uniqueMeshVertices(object) {
   return points
 }
 
-/** 单个对象 → 捕捉条目（可见对象；引用缺失返回 null，不抛异常）。 */
+/**
+ * 单个对象 → 捕捉条目（可见对象；坏数据返回 null，不抛异常）。
+ *
+ * 曲线统一后 `nurbs-curve` 的初等参数来自 `primitive`；没有提示的自由 NURBS /
+ * trimmed / offset 只提供采样折线（端点/中点/最近点/交点），不伪造圆心/半径。
+ */
 function buildSnapEntry(document, object, locked) {
   switch (object.kind) {
     case 'point': {
       if (!isVec3(object.point)) return null
       return { object, id: object.id, kind: 'point', locked, points: [object.point], closed: false }
     }
-    case 'line': {
-      const start = resolvePointOf(document, object.start)
-      const end = resolvePointOf(document, object.end)
-      if (start === undefined || end === undefined) return null
-      return { object, id: object.id, kind: 'line', locked, points: [start, end], closed: false }
-    }
-    case 'polyline': {
-      if (!Array.isArray(object.points)) return null
-      const points = []
-      for (const ref of object.points) {
-        const point = resolvePointOf(document, ref)
-        if (point === undefined) return null
-        points.push(point)
-      }
-      if (points.length === 0) return null
-      return {
-        object,
-        id: object.id,
-        kind: 'polyline',
-        locked,
-        points,
-        closed: object.closed === true,
-      }
-    }
-    case 'circle': {
-      const sampled = sampleCurveObject(document, object)
-      const center = resolvePointOf(document, object.center)
-      const normal = isVec3(object.normal) ? object.normal : undefined
-      const radius = Number(object.radius)
-      return {
-        object,
-        id: object.id,
-        kind: 'circle',
-        locked,
-        points: sampled.points,
-        closed: true,
-        center,
-        normal,
-        radius: radius > 0 ? radius : undefined,
-      }
-    }
-    case 'ellipse': {
-      const sampled = sampleCurveObject(document, object)
-      const center = resolvePointOf(document, object.center)
-      return {
-        object,
-        id: object.id,
-        kind: 'ellipse',
-        locked,
-        points: sampled.points,
-        closed: true,
-        center,
-        normal: isVec3(object.normal) ? object.normal : undefined,
-        majorRadius: Number(object.majorRadius),
-        minorRadius: Number(object.minorRadius),
-        rotation: Number(object.rotation),
-      }
-    }
-    case 'arc': {
-      const geometry = arcGeometry(document, object)
-      if (geometry === undefined) return null
-      const sampled = sampleCurveObject(document, object)
-      const start = resolvePointOf(document, object.start)
-      const end = resolvePointOf(document, object.end)
-      return {
-        object,
-        id: object.id,
-        kind: 'arc',
-        locked,
-        points: sampled.points,
-        closed: false,
-        arc: geometry,
-        start,
-        end,
-      }
-    }
-    case 'spline': {
-      const sampled = sampleCurveObject(document, object)
-      if (sampled.points.length === 0) return null
-      const fitPoints = []
-      if (Array.isArray(object.fitPoints)) {
-        for (const ref of object.fitPoints) {
-          const point = resolvePointOf(document, ref)
-          if (point === undefined) return null
-          fitPoints.push(point)
-        }
-      }
-      return {
-        object,
-        id: object.id,
-        kind: 'spline',
-        locked,
-        points: sampled.points,
-        closed: object.closed === true,
-        fitPoints,
-      }
-    }
+    case 'nurbs-curve':
     case 'trimmed-curve':
     case 'offset-curve': {
       const sampled = sampleCurveObject(document, object)
       if (sampled.points.length === 0) return null
-      return {
+      const primitive = object.kind === 'nurbs-curve' ? curvePrimitiveOf(object) : undefined
+      const entry = {
         object,
         id: object.id,
-        kind: object.kind,
+        kind: 'curve',
         locked,
         points: sampled.points,
         closed: sampled.closed === true,
+        primitive,
       }
+      if (primitive !== undefined) {
+        if (primitive.kind === 'line') {
+          entry.start = isVec3(primitive.start) ? primitive.start : undefined
+          entry.end = isVec3(primitive.end) ? primitive.end : undefined
+        } else if (primitive.kind === 'polyline') {
+          entry.vertices = primitive.vertices
+          entry.start = primitive.vertices[0]
+          entry.end = primitive.vertices[primitive.vertices.length - 1]
+        } else if (primitive.kind === 'circle') {
+          entry.center = isVec3(primitive.center) ? primitive.center : undefined
+          entry.normal = normalize(primitive.normal)
+          entry.radius = primitive.radius > 0 ? primitive.radius : undefined
+        } else if (primitive.kind === 'ellipse') {
+          entry.center = isVec3(primitive.center) ? primitive.center : undefined
+          entry.normal = normalize(primitive.normal)
+          entry.majorRadius = primitive.majorRadius
+          entry.minorRadius = primitive.minorRadius
+          entry.rotation = primitive.rotation
+        } else if (primitive.kind === 'arc') {
+          const arc = arcEntryFromPrimitive(primitive)
+          if (arc !== undefined) {
+            entry.arc = arc
+            entry.start = pointOnArc(arc, arc.startAngle)
+            entry.end = pointOnArc(arc, arc.endAngle)
+          }
+        } else if (primitive.kind === 'spline') {
+          entry.fitPoints = primitive.fitPoints
+          entry.start = primitive.fitPoints[0]
+          entry.end = primitive.fitPoints[primitive.fitPoints.length - 1]
+        }
+      } else if (sampled.points.length >= 2) {
+        entry.start = sampled.points[0]
+        entry.end = sampled.points[sampled.points.length - 1]
+      }
+      return entry
     }
     case 'mesh': {
       const points = uniqueMeshVertices(object)
@@ -902,11 +832,12 @@ function buildSnapEntry(document, object, locked) {
 
 function collectSnapScene(document) {
   const entries = []
+  // 曲线统一后曲线不再引用点对象，独立点全部可以作为 `point` 候选；
+  // 保留这个集合给“注释锚点/未来引用”留接口（当前恒为空）。
   const referencedPointIds = new Set()
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
     if (!isObjectVisible(document, object)) continue
-    collectReferencedPointIds(object, referencedPointIds)
     const entry = buildSnapEntry(document, object, isObjectLocked(document, object))
     if (entry !== null) entries.push(entry)
   }
@@ -1027,118 +958,110 @@ function pushArcQuadrants(candidates, geometry) {
 /** 与指针/半径无关的静态候选（端点/中点/中心/顶点/节点/象限/点）。 */
 function pushStaticCandidates(candidates, document, entry, referencedPointIds) {
   const object = entry.object
-  switch (object.kind) {
+  switch (entry.kind) {
     case 'point': {
-      // 被曲线引用的点由曲线给出更具体类型；独立点对象才是 `point`。
+      // 被曲线引用的点由曲线给出更具体类型；曲线统一后曲线不再引用点，
+      // 独立点对象一律是 `point`（保留集合判断给注释锚点等未来引用）。
       if (referencedPointIds.has(object.id)) return
       pushCandidate(candidates, 'point', object.point, entry.locked ? undefined : object.id)
       return
     }
-    case 'line': {
-      const start = entry.points[0]
-      const end = entry.points[1]
-      pushCandidate(candidates, 'endpoint', start, pointRefId(entry, object.start))
-      pushCandidate(candidates, 'endpoint', end, pointRefId(entry, object.end))
-      pushCandidate(candidates, 'midpoint', midpointOf(start, end))
-      return
-    }
-    case 'polyline': {
-      const points = entry.points
-      const count = points.length
-      if (count >= 2) {
-        pushCandidate(candidates, 'endpoint', points[0], pointRefId(entry, object.points?.[0]))
-        pushCandidate(
-          candidates,
-          'endpoint',
-          points[count - 1],
-          pointRefId(entry, object.points?.[count - 1]),
-        )
+    case 'curve': {
+      const primitive = entry.primitive
+      if (primitive === undefined) {
+        // 自由 NURBS / trimmed / offset：只给采样折线的端点与中点。
+        const points = entry.points
+        const count = points.length
+        if (count >= 2) {
+          pushCandidate(candidates, 'endpoint', points[0])
+          pushCandidate(candidates, 'endpoint', points[count - 1])
+        }
+        pushMidpointCandidates(candidates, entry)
+        return
       }
-      for (let index = 0; index < count; index += 1) {
-        pushCandidate(candidates, 'vertex', points[index], pointRefId(entry, object.points?.[index]))
+      switch (primitive.kind) {
+        case 'line': {
+          const start = entry.start
+          const end = entry.end
+          if (isVec3(start)) pushCandidate(candidates, 'endpoint', start)
+          if (isVec3(end)) pushCandidate(candidates, 'endpoint', end)
+          if (isVec3(start) && isVec3(end)) {
+            pushCandidate(candidates, 'midpoint', midpointOf(start, end))
+          }
+          return
+        }
+        case 'polyline': {
+          const points = primitive.vertices
+          if (points.length >= 2) {
+            pushCandidate(candidates, 'endpoint', points[0])
+            pushCandidate(candidates, 'endpoint', points[points.length - 1])
+          }
+          for (const point of points) {
+            pushCandidate(candidates, 'vertex', point)
+          }
+          pushMidpointCandidates(candidates, entry)
+          return
+        }
+        case 'circle': {
+          if (isVec3(entry.center)) pushCandidate(candidates, 'center', entry.center)
+          if (
+            entry.center !== undefined &&
+            entry.normal !== undefined &&
+            entry.radius !== undefined
+          ) {
+            pushCircleQuadrants(
+              candidates,
+              entry.center,
+              entry.normal,
+              entry.radius,
+              entry.radius,
+              0,
+            )
+          }
+          return
+        }
+        case 'ellipse': {
+          if (isVec3(entry.center)) pushCandidate(candidates, 'center', entry.center)
+          if (
+            entry.center !== undefined &&
+            entry.normal !== undefined &&
+            entry.majorRadius > 0 &&
+            entry.minorRadius > 0
+          ) {
+            pushCircleQuadrants(
+              candidates,
+              entry.center,
+              entry.normal,
+              entry.majorRadius,
+              entry.minorRadius,
+              Number.isFinite(entry.rotation) ? entry.rotation : 0,
+            )
+          }
+          return
+        }
+        case 'arc': {
+          const geometry = entry.arc
+          if (geometry === undefined) return
+          if (isVec3(entry.start)) pushCandidate(candidates, 'endpoint', entry.start)
+          if (isVec3(entry.end)) pushCandidate(candidates, 'endpoint', entry.end)
+          pushCandidate(candidates, 'center', geometry.center)
+          pushArcQuadrants(candidates, geometry)
+          return
+        }
+        case 'spline': {
+          const fitPoints = entry.fitPoints ?? []
+          for (const point of fitPoints) {
+            pushCandidate(candidates, 'knot', point)
+          }
+          if (entry.closed !== true && fitPoints.length >= 2) {
+            pushCandidate(candidates, 'endpoint', fitPoints[0])
+            pushCandidate(candidates, 'endpoint', fitPoints[fitPoints.length - 1])
+          }
+          return
+        }
+        default:
+          return
       }
-      pushMidpointCandidates(candidates, entry)
-      return
-    }
-    case 'circle': {
-      if (isVec3(entry.center)) pushCandidate(candidates, 'center', entry.center)
-      if (entry.center !== undefined && entry.normal !== undefined && entry.radius !== undefined) {
-        pushCircleQuadrants(
-          candidates,
-          entry.center,
-          entry.normal,
-          entry.radius,
-          entry.radius,
-          0,
-        )
-      }
-      return
-    }
-    case 'ellipse': {
-      if (isVec3(entry.center)) pushCandidate(candidates, 'center', entry.center)
-      if (
-        entry.center !== undefined &&
-        entry.normal !== undefined &&
-        entry.majorRadius > 0 &&
-        entry.minorRadius > 0
-      ) {
-        pushCircleQuadrants(
-          candidates,
-          entry.center,
-          entry.normal,
-          entry.majorRadius,
-          entry.minorRadius,
-          Number.isFinite(entry.rotation) ? entry.rotation : 0,
-        )
-      }
-      return
-    }
-    case 'arc': {
-      const geometry = entry.arc
-      const count = entry.points.length
-      if (count >= 2) {
-        pushCandidate(candidates, 'endpoint', entry.points[0], pointRefId(entry, object.start))
-        pushCandidate(
-          candidates,
-          'endpoint',
-          entry.points[count - 1],
-          pointRefId(entry, object.end),
-        )
-      }
-      pushCandidate(candidates, 'center', geometry.center)
-      pushArcQuadrants(candidates, geometry)
-      return
-    }
-    case 'spline': {
-      const fitPoints = entry.fitPoints
-      if (fitPoints.length === 0) return
-      for (let index = 0; index < fitPoints.length; index += 1) {
-        pushCandidate(
-          candidates,
-          'knot',
-          fitPoints[index],
-          pointRefId(entry, object.fitPoints?.[index]),
-        )
-      }
-      if (entry.closed !== true && fitPoints.length >= 2) {
-        pushCandidate(candidates, 'endpoint', fitPoints[0], pointRefId(entry, object.fitPoints?.[0]))
-        pushCandidate(
-          candidates,
-          'endpoint',
-          fitPoints[fitPoints.length - 1],
-          pointRefId(entry, object.fitPoints?.[fitPoints.length - 1]),
-        )
-      }
-      return
-    }
-    case 'trimmed-curve':
-    case 'offset-curve': {
-      const count = entry.points.length
-      if (count >= 2) {
-        pushCandidate(candidates, 'endpoint', entry.points[0])
-        pushCandidate(candidates, 'endpoint', entry.points[count - 1])
-      }
-      return
     }
     case 'mesh': {
       for (const point of entry.points) pushCandidate(candidates, 'vertex', point)
@@ -1166,9 +1089,17 @@ function pushNearestCandidate(candidates, entry, ray) {
   if (best !== null) pushCandidate(candidates, 'nearest', best.point)
 }
 
+/** 这条曲线是否由精确线段组成（线/多段线提示）。 */
+function entryIsSegment(entry) {
+  return (
+    entry.kind === 'curve' &&
+    (entry.primitive?.kind === 'line' || entry.primitive?.kind === 'polyline')
+  )
+}
+
 /** `perpendicular`：线段投影 / 圆与弧沿圆心连线径向。 */
 function pushPerpendicularCandidates(candidates, entry, reference) {
-  if (SEGMENT_SNAP_KINDS.includes(entry.kind)) {
+  if (entryIsSegment(entry)) {
     for (const segment of entrySegments(entry)) {
       const foot = perpendicularFoot(reference, segment.world[0], segment.world[1])
       if (foot === null) continue
@@ -1177,23 +1108,31 @@ function pushPerpendicularCandidates(candidates, entry, reference) {
     }
     return
   }
-  if (entry.kind === 'circle' || entry.kind === 'arc') {
-    const center = entry.kind === 'arc' ? entry.arc.center : entry.center
-    const radius = entry.kind === 'arc' ? entry.arc.radius : entry.radius
+  const primitive = entry.primitive
+  if (
+    primitive !== undefined &&
+    (primitive.kind === 'circle' || primitive.kind === 'arc')
+  ) {
+    const center = primitive.kind === 'arc' ? entry.arc?.center : entry.center
+    const radius = primitive.kind === 'arc' ? entry.arc?.radius : entry.radius
     if (!isVec3(center) || !(radius > 0)) return
     const direction = subtract(reference, center)
     const directionLength = lengthOf(direction)
     if (!(directionLength > EPSILON)) return
     const foot = add(center, scale(direction, radius / directionLength))
-    if (entry.kind === 'arc' && !arcContainsPoint(entry.arc, foot)) return
+    if (primitive.kind === 'arc') {
+      if (entry.arc === undefined || !arcContainsPoint(entry.arc, foot)) return
+    }
     pushCandidate(candidates, 'perpendicular', foot)
   }
 }
 
 /** `tangent`：圆/弧/椭圆的两点切线。 */
 function pushTangentCandidates(candidates, entry, reference) {
+  const primitive = entry.primitive
+  if (primitive === undefined) return
   let points = []
-  if (entry.kind === 'circle') {
+  if (primitive.kind === 'circle') {
     if (!isVec3(entry.center) || entry.normal === undefined || !(entry.radius > 0)) return
     points = tangentPointsFromPoint(
       reference,
@@ -1203,7 +1142,7 @@ function pushTangentCandidates(candidates, entry, reference) {
       entry.radius,
       0,
     )
-  } else if (entry.kind === 'ellipse') {
+  } else if (primitive.kind === 'ellipse') {
     if (
       !isVec3(entry.center) ||
       entry.normal === undefined ||
@@ -1220,7 +1159,8 @@ function pushTangentCandidates(candidates, entry, reference) {
       entry.minorRadius,
       Number.isFinite(entry.rotation) ? entry.rotation : 0,
     )
-  } else if (entry.kind === 'arc') {
+  } else if (primitive.kind === 'arc') {
+    if (entry.arc === undefined) return
     points = tangentPointsFromPoint(
       reference,
       entry.arc.center,
@@ -1256,8 +1196,7 @@ function pushIntersectionCandidates(candidates, entries, pointer, radius) {
       // 线/多段线的线段是精确几何：世界坐标用 3D 最近点，屏幕求交只负责定位与
       // 判断“指针附近”（透视投影下屏幕参数不能线性映射回世界）。
       const exactSegments =
-        SEGMENT_SNAP_KINDS.includes(curves[firstIndex].kind) &&
-        SEGMENT_SNAP_KINDS.includes(curves[secondIndex].kind)
+        entryIsSegment(curves[firstIndex]) && entryIsSegment(curves[secondIndex])
       for (const first of firstSegments) {
         for (const second of secondSegments) {
           pairs += 1

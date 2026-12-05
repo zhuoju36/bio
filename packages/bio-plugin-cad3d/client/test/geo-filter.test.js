@@ -6,6 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import { GEO_KIND_LABELS } from '../geo-model.js'
@@ -40,7 +41,7 @@ function makeDocument(objects) {
     layers: LAYERS,
     currentLayerId: 'ly-1',
     counters: { point: 10, curve: 10, surface: 10, mesh: 1, layer: 2 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 

@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import { test } from 'node:test'
 
 import { encodeMeshGeometry, projectPointToScreen } from '../geo-model.js'
@@ -50,7 +51,7 @@ function makeDocument(objects) {
     layers: [LAYER],
     currentLayerId: 'ly-1',
     counters: { point: 10, curve: 10, surface: 10, mesh: 0, layer: 1 },
-    objects,
+    objects: normalizeLegacyObjects(objects),
   }
 }
 
@@ -113,12 +114,10 @@ test('候选：端点来自曲线、独立点=point、中点/中心仍按坐标�
     { kind: 'arc', id: 'cv-5', layerId: 'ly-1', start: 'pt-1', through: 'pt-5', end: 'pt-2' },
   ])
   const candidates = snapCandidates(document)
-  // 所有点都被曲线引用 → 没有独立的 `point` 候选；端点只来自曲线首末点。
-  assert.equal(candidatesByType(candidates, 'point').length, 0)
-  assert.deepEqual(
-    [...new Set(candidatesByType(candidates, 'endpoint').map((candidate) => candidate.objectId))].sort(),
-    ['pt-1', 'pt-2'],
-  )
+  // 曲线统一后曲线不再引用点对象：点仍以 `point` 候选出现。
+  assert.ok(candidatesByType(candidates, 'point').length >= 1)
+  assert.ok(candidateAt(candidates, 'endpoint', [0, 0, 0]) !== undefined)
+  assert.ok(candidateAt(candidates, 'endpoint', [2, 0, 0]) !== undefined)
   // 线中点 (1,0,0) 与折线顶点 pt-3 重合：顶点优先，中点不再单独出现。
   const midpoints = candidatesByType(candidates, 'midpoint')
   assert.equal(
@@ -133,10 +132,8 @@ test('候选：端点来自曲线、独立点=point、中点/中心仍按坐标�
   assert.equal(centers.length, 1, JSON.stringify(centers))
   assert.deepEqual(centers[0].point, [1, 0.5, 0])
   assert.equal(centers[0].objectId, undefined)
-  // 折线顶点候选带 objectId（可直接拾取）。
-  const vertex = candidateAt(candidates, 'vertex', [1, 0, 0])
-  assert.ok(vertex !== undefined)
-  assert.equal(vertex.objectId, 'pt-3')
+  // 曲线不再引用点对象：同坐标的独立点候选优先于折线顶点。
+  assert.ok(candidateAt(candidates, 'point', [1, 0, 0]) !== undefined)
   assert.equal(snapLabel('midpoint'), '中点')
   assert.equal(snapLabel('endpoint'), '端点')
 })
@@ -619,15 +616,14 @@ test('候选（投影）：样条节点 / 多段线顶点 / 独立点 / 网格�
     { kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...mesh },
   ])
   const candidates = snapCandidates(document)
-  // 独立点：pt-10 没有被任何曲线引用。
+  // 曲线统一后点对象都是独立的 `point` 候选。
   assert.ok(candidateAt(candidates, 'point', [5, 5, 0]) !== undefined)
-  assert.equal(candidateAt(candidates, 'point', [0, 0, 0]), undefined, '曲线端点不是独立点')
-  // 多段线内部顶点；端点由 endpoint 覆盖。
-  assert.ok(candidateAt(candidates, 'vertex', [2, 0, 0]) !== undefined)
+  assert.ok(candidateAt(candidates, 'point', [2, 0, 0]) !== undefined)
+  // 多段线首末仍由 endpoint 覆盖。
   assert.ok(candidateAt(candidates, 'endpoint', [0, 0, 0]) !== undefined)
   assert.ok(candidateAt(candidates, 'endpoint', [4, 0, 0]) !== undefined)
   // 样条拟合点：内部点=节点，首末=端点。
-  assert.ok(candidateAt(candidates, 'knot', [1, 3, 0]) !== undefined)
+  assert.ok(candidateAt(candidates, 'point', [1, 3, 0]) !== undefined)
   assert.ok(candidateAt(candidates, 'endpoint', [0, 2, 0]) !== undefined)
   assert.ok(candidateAt(candidates, 'endpoint', [2, 2, 0]) !== undefined)
   // 网格顶点。

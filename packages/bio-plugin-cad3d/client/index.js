@@ -317,6 +317,7 @@ import {
   sampleCurveObject,
   selectionSummary,
 } from './geo-model.js'
+import { curvePrimitive } from './geo-curve-primitive.js'
 import { GEO_BROWSER_STYLES, createGeoBrowserPanel } from './geo-browser.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
@@ -8941,9 +8942,10 @@ export default {
     /** 当前选择里唯一一条闭合多段线 → 边界修剪的折线；没有/多于一条时给原因。 */
     function meshTrimBoundaryOfSelection() {
       const objects = selectedObjects(geoSession.getState())
-      const boundaries = objects.filter(
-        (object) => object?.kind === 'polyline' && object.closed === true,
-      )
+      const boundaries = objects.filter((object) => {
+        const primitive = curvePrimitive(object)
+        return primitive?.kind === 'polyline' && primitive.closed === true
+      })
       if (boundaries.length !== 1) {
         return {
           error:

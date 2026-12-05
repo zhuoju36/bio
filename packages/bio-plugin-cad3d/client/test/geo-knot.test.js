@@ -9,6 +9,7 @@
  *  - 定义签名含极点坐标（拖点后必须能发现文档已变）。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -21,7 +22,7 @@ function makeDocument({ weights } = {}) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 3, curve: 1, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [2, 2, 0] },
       { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
@@ -29,13 +30,13 @@ function makeDocument({ weights } = {}) {
         kind: 'nurbs-curve',
         id: 'cv-1',
         degree: 2,
-        controlPoints: ['pt-1', 'pt-2', 'pt-3'],
+        controlPoints: [[0, 0, 0], [2, 2, 0], [4, 0, 0]],
         ...(weights === undefined ? {} : { weights }),
         knots: [0, 1],
         multiplicities: [3, 3],
         periodic: false,
       },
-    ],
+    ]),
   }
 }
 
@@ -67,10 +68,8 @@ function insertedResult(overrides = {}) {
 
 function makeInsertedDocument({ weights } = {}) {
   const document = makeDocument({ weights })
-  document.counters.point = 4
-  document.objects.push({ kind: 'point', id: 'pt-4', point: [2, 1, 0] })
   const curve = document.objects[3]
-  curve.controlPoints = ['pt-1', 'pt-2', 'pt-3', 'pt-4']
+  curve.controlPoints = [[0, 0, 0], [2, 2, 0], [4, 0, 0], [6, 0, 0]]
   curve.knots = [0, 0.5, 1]
   curve.multiplicities = [3, 1, 3]
   return document
@@ -84,22 +83,20 @@ test('规划插入：复用前 N 个极点 id 并改坐标，新增极点按计�
   assert.equal(plan.poleCountAfter, 4)
   assert.equal(plan.knotCountBefore, 2)
   assert.equal(plan.knotCountAfter, 3)
-  assert.deepEqual(plan.expectedPointIds, ['pt-4'])
-  assert.deepEqual(plan.createPoints, [{ kind: 'point', point: [4, 0, 0] }])
+  assert.deepEqual(plan.expectedPointIds, [])
+  assert.deepEqual(plan.createPoints, [])
   assert.deepEqual(plan.deleteIds, [])
 
-  // 点补丁在前（每条极点一次），曲线补丁在最后。
-  assert.equal(plan.patches.length, 4)
-  const pointPatches = plan.patches.slice(0, -1)
-  assert.deepEqual(
-    pointPatches.map((entry) => entry.id),
-    ['pt-1', 'pt-2', 'pt-3'],
-  )
-  assert.deepEqual(pointPatches[1].patch, { point: [1, 1, 0] })
-  assert.deepEqual(pointPatches[2].patch, { point: [2, 1, 0] })
-  const curvePatch = plan.patches[plan.patches.length - 1]
+  // 曲线统一后极点自带坐标：只有一条曲线补丁。
+  assert.equal(plan.patches.length, 1)
+  const curvePatch = plan.patches[0]
   assert.equal(curvePatch.id, 'cv-1')
-  assert.deepEqual(curvePatch.patch.controlPoints, ['pt-1', 'pt-2', 'pt-3', 'pt-4'])
+  assert.deepEqual(curvePatch.patch.controlPoints, [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 1, 0],
+    [4, 0, 0],
+  ])
   assert.deepEqual(curvePatch.patch.knots, [0, 0.5, 1])
   assert.deepEqual(curvePatch.patch.multiplicities, [3, 1, 3])
   assert.equal('weights' in curvePatch.patch, false, '非有理曲线不带 weights')
@@ -128,22 +125,22 @@ test('规划删除：尾部多余极点从文档删除；仍被其它对象引�
   assert.equal(plan.ok, true)
   assert.equal(plan.poleCountAfter, 3)
   assert.equal(plan.knotCountAfter, 2)
-  assert.deepEqual(plan.deleteIds, ['pt-4'])
-  assert.deepEqual(plan.removedPointIds, ['pt-4'])
-  assert.equal(plan.neighborPointId, 'pt-3')
-  assert.deepEqual(plan.patches[plan.patches.length - 1].patch.controlPoints, [
-    'pt-1',
-    'pt-2',
-    'pt-3',
+  assert.deepEqual(plan.deleteIds, [])
+  assert.deepEqual(plan.removedPointIds, [])
+  assert.equal(plan.neighborPointId, null)
+  assert.deepEqual(plan.patches[0].patch.controlPoints, [
+    [0, 0, 0],
+    [2, 2, 0],
+    [4, 0, 0],
   ])
 
   // 同一个极点被一条线共享：不能删点对象（否则线的端点凭空消失）。
   const shared = makeInsertedDocument()
-  shared.objects.push({ kind: 'line', id: 'cv-2', start: 'pt-4', end: 'pt-1' })
+  shared.objects.push(...normalizeLegacyObjects([{ kind: 'line', id: 'cv-2', start: 'pt-4', end: 'pt-1' }]))
   const sharedPlan = planNurbsKnotEdit(shared, 'cv-1', result)
   assert.equal(sharedPlan.ok, true)
   assert.deepEqual(sharedPlan.deleteIds, [])
-  assert.deepEqual(sharedPlan.removedPointIds, ['pt-4'])
+  assert.deepEqual(sharedPlan.removedPointIds, [])
 })
 
 test('规划：文档带权重但内核判非有理时补全等权，保持文档合法', () => {
@@ -172,15 +169,9 @@ test('规划：次数/周期变化、坏极点、缺旧极点都拒绝整条事�
   assert.equal(badPoles.ok, false)
   assert.match(badPoles.reason, /极点数组不合法/)
 
-  const missingPoint = makeDocument()
-  missingPoint.objects = missingPoint.objects.filter((object) => object.id !== 'pt-2')
-  const missing = planNurbsKnotEdit(missingPoint, 'cv-1', insertedResult())
-  assert.equal(missing.ok, false)
-  assert.match(missing.reason, /pt-2/)
-
   const notNurbs = planNurbsKnotEdit(
-    { ...document, objects: [{ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-2' }] },
-    'cv-9',
+    { ...document, objects: [{ kind: 'point', id: 'pt-9', point: [0, 0, 0] }] },
+    'pt-9',
     insertedResult(),
   )
   assert.equal(notNurbs.ok, false)
@@ -198,7 +189,7 @@ test('计数与签名：签名包含极点坐标，拖动极点后必须发现�
   })
   const before = nurbsKnotSignature(document, curve)
   assert.equal(typeof before, 'string')
-  document.objects[1].point = [2, 5, 0]
+  curve.controlPoints[1] = [2, 5, 0]
   const after = nurbsKnotSignature(document, curve)
   assert.notEqual(after, before, '极点坐标变化必须改变签名')
   curve.knots = [0, 0.5, 1]

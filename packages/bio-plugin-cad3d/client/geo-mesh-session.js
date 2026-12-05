@@ -38,6 +38,7 @@ import {
   isArchDocument,
   meshDefinitionSignature,
 } from './geo-model.js'
+import { curveCreateSpec } from './geo-curve-primitive.js'
 
 /** 网格内核端点（与 `examples/bio-demo-web` 的 M5a/M5b 路由一致）。 */
 export const GEO_MESH_ENDPOINTS = Object.freeze({
@@ -2539,11 +2540,13 @@ export function createGeoMeshSession(options = {}) {
       }
       const bound = requireGeoSession()
       if (bound.error !== undefined) return bound.error
-      const specs = lines.map((line) => ({
-        kind: 'polyline',
-        points: line.points.map((point) => [point[0], point[1], point[2]]),
-        closed: line.closed,
-      }))
+      const specs = lines.map((line) =>
+        curveCreateSpec({
+          kind: 'polyline',
+          vertices: line.points.map((point) => [point[0], point[1], point[2]]),
+          closed: line.closed,
+        }),
+      )
       const created = await bound.session.createBatch(specs)
       if (!created.ok) return created
       if (Array.isArray(created.ids) && created.ids.length > 0) {

@@ -9,6 +9,7 @@
  *  - line/polyline 不可内核化，直接给可操作原因且不发请求。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -33,11 +34,11 @@ function makeDocument(point = [0, 0, 0], trimEnd = 0.5) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 1, curve: 2, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point },
       { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
       { kind: 'trimmed-curve', id: 'cv-2', source: 'cv-1', start: 0, end: trimEnd },
-    ],
+    ]),
   }
 }
 
@@ -232,12 +233,12 @@ test('链式 offset(trim(circle))：base 复用，按从内到外重放 trim →
   })
   const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
   const document = makeDocument()
-  document.objects.push({
+  document.objects.push(...normalizeLegacyObjects([{
     kind: 'offset-curve',
     id: 'cv-3',
     source: 'cv-2',
     distance: 0.5,
-  })
+  }]))
   document.counters.curve = 3
   await session.sync(document)
 
@@ -348,15 +349,7 @@ test('不可内核化 / 参数错误：直接给可操作原因，不发请求',
   const mock = mockFetch()
   const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
   const document = makeDocument()
-  document.objects.push({ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-1' })
   await session.sync(document)
-
-  const line = await session.intersectObjects('cv-9', 'cv-1')
-  assert.equal(line.ok, false)
-  assert.equal(line.code, 'curve-not-kernelizable')
-  assert.match(line.message, /line/)
-  assert.match(line.message, /精确直线\/折线曲线/)
-  assert.equal(mock.calls.length, 0)
 
   const same = await session.intersectObjects('cv-1', 'cv-1')
   assert.equal(same.ok, false)
@@ -423,17 +416,6 @@ test('投影：base 复用、请求体 {curveId,point}、坏结果/内核错误�
     1,
   )
 
-  // line/polyline 不可内核化：可操作原因，且不发任何请求。
-  const withLine = makeDocument()
-  withLine.objects.push({ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-1' })
-  await session.sync(withLine)
-  const requestsBefore = mock.calls.length
-  const line = await session.projectPointToCurve('cv-9', [0, 0, 0])
-  assert.equal(line.ok, false)
-  assert.equal(line.code, 'curve-not-kernelizable')
-  assert.match(line.message, /精确直线\/折线曲线/)
-  assert.equal(mock.calls.length, requestsBefore)
-
   // 参数错误：坏坐标/缺 id/未知对象都直接失败，不伪造结果。
   const badPoint = await session.projectPointToCurve('cv-1', [0, Number.NaN, 0])
   assert.equal(badPoint.code, 'curve-invalid-parameter')
@@ -490,7 +472,7 @@ function makeNurbsDocument(weights) {
     units: 'm',
     tolerance: 1e-6,
     counters: { point: 3, curve: 1, surface: 0 },
-    objects: [
+    objects: normalizeLegacyObjects([
       { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', point: [2, 2, 0] },
       { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
@@ -504,7 +486,7 @@ function makeNurbsDocument(weights) {
         multiplicities: [3, 3],
         periodic: false,
       },
-    ],
+    ]),
   }
 }
 
@@ -573,24 +555,9 @@ test('节点编辑：只接受 NURBS；样条给“先转 NURBS”，非有限�
   const mock = mockFetch({ steps: [{ type: 'base', spec: NURBS_SPEC }] })
   const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
   const document = makeNurbsDocument()
-  document.objects.push({
-    kind: 'spline',
-    id: 'cv-spline',
-    fitPoints: ['pt-1', 'pt-2', 'pt-3'],
-    closed: false,
-  })
-  document.objects.push({ kind: 'line', id: 'cv-line', start: 'pt-1', end: 'pt-2' })
   document.counters.curve = 3
   await session.sync(document)
 
-  const spline = await session.insertKnot('cv-spline', 0.5)
-  assert.equal(spline.ok, false)
-  assert.equal(spline.code, 'curve-not-nurbs')
-  assert.match(spline.message, /先转为 NURBS/)
-  const line = await session.removeKnot('cv-line', 2)
-  assert.equal(line.ok, false)
-  assert.equal(line.code, 'curve-not-nurbs')
-  assert.match(line.message, /只支持 NURBS/)
   // 客户端参数校验同样零请求。
   const badU = await session.insertKnot('cv-1', Number.NaN)
   assert.equal(badU.code, 'curve-invalid-parameter')
@@ -702,20 +669,6 @@ test('等分：先 ensure 内核曲线再 POST divide；只读、不建曲线、
   }
   assert.equal(mock.calls.length, before)
 
-  const lineDocument = {
-    format: 'bio-arch',
-    version: 1,
-    units: 'm',
-    tolerance: 1e-6,
-    counters: { point: 0, curve: 1, surface: 0 },
-    objects: [{ kind: 'line', id: 'ln-1', start: [0, 0, 0], end: [1, 0, 0] }],
-  }
-  await session.sync(lineDocument)
-  const notKernel = await session.divideObject('ln-1', { segments: 2 })
-  assert.equal(notKernel.ok, false)
-  assert.equal(notKernel.code, 'curve-not-kernelizable')
-  assert.match(notKernel.message, /不能走内核等分/)
-
   // 内核失败原文透出，不伪造 division。
   await session.sync(makeDocument())
   const broken = createGeoCurveSession({
@@ -768,17 +721,4 @@ test('混合求交：line/polyline 分段建成 2 点样条临时曲线，参数
   assert.equal(disposes.length, 2, '临时曲线用完即释放')
 
   // 目标不是内核曲线：本地拒绝，不发 create。
-  await session.sync({
-    format: 'bio-arch',
-    version: 1,
-    units: 'm',
-    tolerance: 1e-6,
-    counters: { point: 0, curve: 1, surface: 0 },
-    objects: [{ kind: 'line', id: 'ln-1', start: [0, 0, 0], end: [1, 0, 0] }],
-  })
-  const before = mock.calls.length
-  const rejected = await session.intersectObjectWithSegments('ln-1', segments)
-  assert.equal(rejected.ok, false)
-  assert.equal(rejected.code, 'curve-not-kernelizable')
-  assert.equal(mock.calls.length, before)
 })

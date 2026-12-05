@@ -8,6 +8,7 @@
  *  - `resolveControlNetSpec`：无选择用默认 3×3，选中四角曲面用精确 2×2。
  */
 
+import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -48,11 +49,11 @@ const DOCUMENT = {
   units: 'm',
   tolerance: 1e-6,
   counters: { point: 0, curve: 1, surface: 2 },
-  objects: [
+  objects: normalizeLegacyObjects([
     { kind: 'polyline', id: 'cv-1', points: [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]], closed: true },
     { kind: 'planar-surface', id: 'sf-1', boundaries: ['cv-1'] },
     { kind: 'extrude-surface', id: 'sf-2', profile: ['cv-1'], vector: [0, 0, 2] },
-  ],
+  ]),
 }
 
 function commandsFor({ geoState, controlState }) {

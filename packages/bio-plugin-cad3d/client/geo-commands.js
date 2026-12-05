@@ -25,6 +25,7 @@ import {
   GEO_CURVE_KINDS,
   GEO_KERNEL_CURVE_KINDS,
   GEO_KIND_LABELS,
+  arcPrimitiveFromPoints,
   baseCurveKind,
   currentLayer,
   distance,
@@ -36,6 +37,7 @@ import {
   layersOf,
 } from './geo-model.js'
 import { nurbsWeightsOf } from './geo-nurbs.js'
+import { curveCreateSpec, curvePrimitive } from './geo-curve-primitive.js'
 
 /** 拾取模式 → 中文名（点数不足时拼进同一句话）。 */
 const MODE_LABELS = Object.freeze({
@@ -711,6 +713,12 @@ export function meshSelectionReason(state, required) {
   return null
 }
 
+/** 闭合折线提示（曲线统一后是 nurbs-curve + polyline primitive）。 */
+function isClosedPolylineObject(object) {
+  const primitive = curvePrimitive(object)
+  return primitive !== undefined && primitive.kind === 'polyline' && primitive.closed === true
+}
+
 /**
  * 修剪的选择门槛（M3/P250）：1 个网格 + 至多 1 条**闭合**多段线（边界模式用）。
  *
@@ -732,7 +740,7 @@ export function meshTrimSelectionReason(state) {
       }
       continue
     }
-    if (object?.kind === 'polyline' && object.closed === true) {
+    if (isClosedPolylineObject(object)) {
       boundaries.push(object)
       continue
     }
@@ -933,7 +941,7 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
         action: '修剪',
         check: (state, object) => {
           if (object?.kind === 'mesh') return null
-          if (object?.kind === 'polyline' && object.closed === true) return null
+          if (isClosedPolylineObject(object)) return null
           return (
             `选中的 ${object?.id ?? '对象'} 不是网格或闭合多段线；` +
             '修剪只接受 1 个网格，或 1 个网格 + 1 条闭合多段线（边界）。'
@@ -1158,25 +1166,15 @@ export function curveEditUnavailableReason(state, required, mode) {
       return `选中的 ${object.id} 在锁定图层上，不能编辑。`
     }
   }
-  for (const object of objects) {
-    if (GEO_KERNEL_CURVE_KINDS.includes(object.kind)) continue
-    const verb = mode === 'offset' ? '偏移' : mode === 'intersect' ? '求交' : '修剪'
-    return (
-      `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}：` +
-      `M2b 内核没有精确直线/折线曲线，不能${verb}。`
-    )
-  }
   if (mode === 'offset') {
     for (const object of objects) {
       const baseKind = baseCurveKind(state.document, object)
-      if (baseKind === 'spline') {
-        return '样条曲线不支持偏移（内核 offset 只支持圆/弧/椭圆）。'
-      }
-      if (baseKind === 'nurbs-curve') {
-        return 'NURBS 曲线不支持偏移（没有平面法向；内核 offset 只支持圆/弧/椭圆）。'
-      }
+      // 曲线统一后 baseCurveKind 返回提示种类（圆/弧/椭圆/…)或 'nurbs'。
       if (baseKind !== 'circle' && baseKind !== 'arc' && baseKind !== 'ellipse') {
-        return `曲线 ${object.id} 的基础曲线不是圆/弧/椭圆，不能偏移。`
+        return (
+          `曲线 ${object.id} 的基础曲线是${baseKind === 'nurbs' ? '自由 NURBS' : baseKind}，` +
+          '不能偏移（内核 offset 只支持圆/弧/椭圆）。'
+        )
       }
     }
   }
@@ -1597,14 +1595,6 @@ export function nurbsKnotEditTarget(state, operation = 'insert') {
   }
   if (objects.length !== 1) return { ok: false, message: '选中的对象已不存在，请重新选择。' }
   const object = objects[0]
-  if (object.kind === 'spline') {
-    return {
-      ok: false,
-      message:
-        `选中的 ${object.id} 是样条曲线（拟合点表示）；节点编辑只支持 NURBS 曲线，` +
-        '请先转为 NURBS（当前没有转换命令）。',
-    }
-  }
   if (object.kind !== 'nurbs-curve') {
     return {
       ok: false,
@@ -1744,13 +1734,10 @@ function nearestClusterPair(clusters, indices) {
  * 返回 `{ id, point }`：点引用直接用 `pt-N` 当顶点标签；坐标顶点用规范化
  * 坐标串当标签（只用于结果计数/重复检查，不是文档 id）。非法输入返回 null。
  */
-function joinVertexOf(value, pointCoordinates) {
+function joinVertexOf(value) {
   const coordinates = finiteVec3(value)
-  if (coordinates !== null) return { id: `@${coordinates.join(',')}`, point: coordinates }
-  if (typeof value !== 'string' || value === '') return null
-  const point = pointCoordinates.get(value)
-  if (point === undefined) return null
-  return { id: value, point }
+  if (coordinates === null) return null
+  return { id: `@${coordinates.join(',')}`, point: coordinates }
 }
 
 /**
@@ -1780,46 +1767,41 @@ export function joinPolylines(defs, points) {
   if (!Array.isArray(defs) || defs.length < 2) {
     return joinFailure('连接至少需要 2 条直线/多段线。', 'join-too-few')
   }
-  const pointCoordinates = new Map()
-  if (Array.isArray(points)) {
-    for (const object of points) {
-      if (!isPlainObject(object) || object.kind !== 'point' || typeof object.id !== 'string') continue
-      const coordinates = finiteVec3(object.point)
-      if (coordinates !== null) pointCoordinates.set(object.id, coordinates)
-    }
-  }
-
-  // 1. 解析每条边的顶点（line = [start,end]，polyline = points 顺序）。
+  // 1. 解析每条边的顶点（线/折线都由 primitive 提示给出坐标）。
   const edges = []
   for (const def of defs) {
     if (!isPlainObject(def) || typeof def.id !== 'string' || def.id === '') {
       return joinFailure('连接需要完整的对象定义（缺 id）。', 'join-invalid-input')
     }
-    if (def.kind !== 'line' && def.kind !== 'polyline') {
+    const primitive = curvePrimitive(def)
+    if (
+      primitive === undefined ||
+      (primitive.kind !== 'line' && primitive.kind !== 'polyline')
+    ) {
       return joinFailure(
-        `对象 ${def.id} 是${GEO_KIND_LABELS[def.kind] ?? String(def.kind)}，` +
-          '连接只支持直线/多段线；圆/弧/椭圆/样条没有端点链（内核无精确 join）。',
+        `对象 ${def.id} 不是直线/多段线提示，连接只支持直线/多段线；` +
+          '圆/弧/椭圆/样条没有端点链（内核无精确 join）。',
         'join-kind',
       )
     }
     let vertexInputs
-    if (def.kind === 'line') {
-      vertexInputs = [def.start, def.end]
+    if (primitive.kind === 'line') {
+      vertexInputs = [primitive.start, primitive.end]
     } else {
-      if (def.closed === true) {
+      if (primitive.closed === true) {
         return joinFailure(
           `多段线 ${def.id} 是闭合的，没有自由端点，不能与其它对象连接。`,
           'join-closed',
         )
       }
-      if (!Array.isArray(def.points) || def.points.length < 2) {
+      if (primitive.vertices.length < 2) {
         return joinFailure(`多段线 ${def.id} 的顶点不足（至少 2 个）。`, 'join-invalid-input')
       }
-      vertexInputs = def.points
+      vertexInputs = primitive.vertices
     }
     const vertices = []
     for (const vertexInput of vertexInputs) {
-      const vertex = joinVertexOf(vertexInput, pointCoordinates)
+      const vertex = joinVertexOf(vertexInput)
       if (vertex === null) {
         return joinFailure(
           `对象 ${def.id} 的顶点 ${String(vertexInput)} 不存在或坐标非法；连接前的文档不完整。`,
@@ -2032,7 +2014,13 @@ export function buildJoinScriptActions(joined, sourceIds) {
     actions: [
       {
         op: 'create',
-        objects: [{ kind: 'polyline', points, closed: joined.closed === true }],
+        objects: [
+          curveCreateSpec({
+            kind: 'polyline',
+            vertices: points,
+            closed: joined.closed === true,
+          }),
+        ],
       },
       { op: 'delete', ids },
     ],
@@ -2054,11 +2042,12 @@ export function joinUnavailableReason(state) {
   }
   if (objects.length !== ids.length) return '选中的对象已不存在，请重新选择。'
   for (const object of objects) {
-    if (object.kind !== 'line' && object.kind !== 'polyline') {
+    const primitive = curvePrimitive(object)
+    if (primitive === undefined || (primitive.kind !== 'line' && primitive.kind !== 'polyline')) {
       const label = GEO_KIND_LABELS[object.kind] ?? object.kind
       if (GEO_CURVE_KINDS.includes(object.kind)) {
         return (
-          `选中的 ${object.id} 是${label}：连接只支持直线/多段线，` +
+          `选中的 ${object.id} 是${label}（提示不是直线/折线）：连接只支持直线/多段线，` +
           '圆/弧/椭圆/样条没有端点链（内核无精确 join）。'
         )
       }
@@ -2844,6 +2833,14 @@ export function createGeoPickController({
     return begin('measure-area')
   }
 
+  /** 点对象 id → 坐标（曲线 primitive 只接受坐标，命令层负责解析点 id）。 */
+  function pointPositionOf(id) {
+    const object = findObject(session.getState().document, id)
+    return object?.kind === 'point' && Array.isArray(object.point)
+      ? [object.point[0], object.point[1], object.point[2]]
+      : null
+  }
+
   async function commit(payload, label) {
     committing = true
     let result
@@ -3145,13 +3142,29 @@ export function createGeoPickController({
     picked.push(id)
 
     if (mode === 'line' && picked.length === 2) {
-      return commit({ kind: 'line', start: picked[0], end: picked[1] }, '直线')
+      const start = pointPositionOf(picked[0])
+      const end = pointPositionOf(picked[1])
+      if (start === null || end === null) {
+        say('直线的端点已不存在，请重新点选。', 'error')
+        return { ok: false, message: '端点缺失。' }
+      }
+      return commit(curveCreateSpec({ kind: 'line', start, end }), '直线')
     }
     if (mode === 'arc' && picked.length === 3) {
-      return commit(
-        { kind: 'arc', start: picked[0], through: picked[1], end: picked[2] },
-        '弧',
-      )
+      const start = pointPositionOf(picked[0])
+      const through = pointPositionOf(picked[1])
+      const end = pointPositionOf(picked[2])
+      if (start === null || through === null || end === null) {
+        say('弧的三个点已不存在，请重新点选。', 'error')
+        return { ok: false, message: '端点缺失。' }
+      }
+      const primitive = arcPrimitiveFromPoints(start, through, end)
+      if (primitive === undefined) {
+        const message = '三点共线或重合，无法确定弧，请换一个经过点。'
+        say(message, 'error')
+        return { ok: false, message }
+      }
+      return commit(curveCreateSpec(primitive), '弧')
     }
     if (mode === 'surface' && picked.length === 3) {
       return commit(
@@ -3205,7 +3218,16 @@ export function createGeoPickController({
       say('多段线至少需要 2 个点。', 'warn')
       return { ok: false, message: '多段线至少需要 2 个点。' }
     }
-    return commit({ kind: 'polyline', points: [...picked], closed: false }, '多段线')
+    const vertices = []
+    for (const id of picked) {
+      const position = pointPositionOf(id)
+      if (position === null) {
+        say(`点 ${id} 已不存在，请重新点选。`, 'error')
+        return { ok: false, message: '顶点缺失。' }
+      }
+      vertices.push(position)
+    }
+    return commit(curveCreateSpec({ kind: 'polyline', vertices, closed: false }), '多段线')
   }
 
   function endSpline() {
@@ -3215,7 +3237,16 @@ export function createGeoPickController({
       return { ok: false, message: '样条至少需要 2 个点。' }
     }
     // 命令只创建开放样条；闭合样条留给后续 UI（契约为 closed:false）。
-    return commit({ kind: 'spline', fitPoints: [...picked], closed: false }, '样条')
+    const fitPoints = []
+    for (const id of picked) {
+      const position = pointPositionOf(id)
+      if (position === null) {
+        say(`点 ${id} 已不存在，请重新点选。`, 'error')
+        return { ok: false, message: '拟合点缺失。' }
+      }
+      fitPoints.push(position)
+    }
+    return commit(curveCreateSpec({ kind: 'spline', fitPoints, closed: false }), '样条')
   }
 
   /**
