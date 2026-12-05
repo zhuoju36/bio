@@ -25,14 +25,11 @@ import { createHost, pluginContext } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSolverRegistryImpl,
-  StructSpecializationRegistry,
-  documentV8FromCoordinates,
+  StructSpecializationRegistry
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
@@ -48,10 +45,12 @@ import { structProjectTools } from './struct-tools-project.ts'
 import { structSessionTools } from './struct-tools-session.ts'
 import { redoRequest, undoRequest } from './struct-undo.ts'
 import { resolveToolCall, toGatewayResponse } from './tool-gateway.ts'
-import { v8Document } from './test-support.ts'
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { DocumentV8CoordinateSource } from '@building-in-one/bio-struct-analysis'
+import { materialOf, rectFrameSection } from './struct-v8.ts'
 
-const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION_1 = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 const FULL_STRUCT_CAPS: ProfileCapabilities = {
   cad: false,
@@ -62,9 +61,8 @@ const FULL_STRUCT_CAPS: ProfileCapabilities = {
   viewport3d: true,
 }
 
-function emptyStructDocument(): ProjectDocument {
+function emptyStructDocument(): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'Python 批量建模测试',
     units: 'SI',
@@ -75,6 +73,7 @@ function emptyStructDocument(): ProjectDocument {
     members: [],
     frameSections: [SECTION_1],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -88,7 +87,7 @@ function emptyStructDocument(): ProjectDocument {
   }
 }
 
-function createWorkbench(doc: ProjectDocument = emptyStructDocument()): StructWorkbench {
+function createWorkbench(doc: DocumentV8CoordinateSource = emptyStructDocument()): StructWorkbench {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
@@ -98,11 +97,11 @@ function createWorkbench(doc: ProjectDocument = emptyStructDocument()): StructWo
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
-  workbench.open(v8Document(doc), { mode: 'editable' })
+  workbench.open(documentV8FromCoordinates(doc).document, { mode: 'editable' })
   return workbench
 }
 
-function makeAddMemberOp(index: number, sectionId = SECTION_1.id): PythonBatchOp {
+function makeAddMemberOp(index: number, sectionId: string = SECTION_1.id): PythonBatchOp {
   return {
     tool: 'struct.add_member',
     args: {
@@ -110,7 +109,6 @@ function makeAddMemberOp(index: number, sectionId = SECTION_1.id): PythonBatchOp
         kind: 'frame',
         name: `M${index}`,
         sectionId,
-        materialId: C30.id,
         points: [
           [index * 2, 0, 0],
           [index * 2, 0, 3],
@@ -121,7 +119,7 @@ function makeAddMemberOp(index: number, sectionId = SECTION_1.id): PythonBatchOp
 }
 
 function createWorkbenchHarness(options: {
-  readonly doc?: ProjectDocument
+  readonly doc?: DocumentV8CoordinateSource
   readonly capabilities?: ProfileCapabilities
   readonly isSolving?: () => boolean
   readonly extraTools?: readonly ToolDescriptor[]
@@ -468,7 +466,7 @@ test('python-batch 运行时失败回滚：5 条中第 3 条失败整批回滚�
   const ops: PythonBatchOp[] = [
     makeAddMemberOp(0),
     makeAddMemberOp(1),
-    makeAddMemberOp(2, 9999),
+    makeAddMemberOp(2, 'sec-9999'),
     makeAddMemberOp(3),
     makeAddMemberOp(4),
   ]
@@ -506,8 +504,7 @@ parentPort.on('message', (msg) => {
       member: {
         kind: 'frame',
         name: 'M' + i,
-        sectionId: 1,
-        materialId: 1,
+        sectionId: 'sec-1',
         points: [[i * 2, 0, 0], [i * 2, 0, 3]],
       },
     },
@@ -773,7 +770,7 @@ test('python-batch 并发互斥：并发调用严格串行执行，不破坏 #ba
   }
   const opBad: PythonBatchOp = {
     tool: 'struct.async_add_member',
-    args: makeAddMemberOp(2, 9999).args,
+    args: makeAddMemberOp(2, 'sec-9999').args,
   }
 
   // 同时发起：失败批次（先入队，第 2 步失败回滚）与两个成功批次
@@ -921,7 +918,6 @@ test('python-batch 失败回滚保留已有静力求解结果（preserveResults:
   })
 
   const sectionId = portalDoc.frameSections[0]!.id
-  const materialId = portalDoc.materials[0]!.id
   const failed = await executor({
     ops: [
       {
@@ -931,7 +927,6 @@ test('python-batch 失败回滚保留已有静力求解结果（preserveResults:
             kind: 'frame',
             name: 'TempMember',
             sectionId,
-            materialId,
             points: [
               [10, 0, 0],
               [10, 0, 3],
@@ -939,7 +934,7 @@ test('python-batch 失败回滚保留已有静力求解结果（preserveResults:
           },
         },
       },
-      makeAddMemberOp(99, 99999),
+      makeAddMemberOp(99, 'sec-99999'),
     ],
     label: '失败应保留旧结果',
   })

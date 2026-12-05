@@ -245,7 +245,7 @@ export function documentOpenResponse(
  * （见 `struct-open.ts` 的两个问题清单说明）。它不会调用 `service.open`，
  * 因此不会替换当前文档、不发事件、不留撤销点。
  *
- * 版本门与打开一致：只接受 v7；旧版本由校验器给出
+ * 版本门与打开一致：只接受 v8；旧版本由校验器给出
  * `format-version-unsupported`，仍然 200（校验本身就是一次成功回答）。
  */
 export interface DocumentValidationResult {
@@ -264,7 +264,7 @@ export function validateDocumentRequest(raw: unknown): DocumentValidationResult 
   }
 
   try {
-    // 只接受 v7；再用打开路径的校验器（v7 + v6 投影合并去重）给出问题清单。
+    // 只接受 v8；再用打开路径的校验器（v7 + v6 投影合并去重）给出问题清单。
     const document = normalizeOpenDocument(raw)
     const issues = validateDocumentForOpen(document)
     return {

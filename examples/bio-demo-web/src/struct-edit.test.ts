@@ -18,13 +18,17 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
   SUPPORT_PRESET_FIXED,
   TAPER_MAX_SEGMENTS,
-  TAPER_STATION_MAX,
-  documentV8FromCoordinates,
+  TAPER_STATION_MAX
 } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { materialOf, rectFrameSection, surfaceSectionOf } from './struct-v8.ts'
+import type {
+  DocumentMember,
+  DocumentV8CoordinateSource,
+  Point3,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -38,7 +42,7 @@ import {
   jointsCreateRequest,
   nodesRequest,
 } from './struct-edit.ts'
-import {v8Document,  addJointsFromCoords, isolatedJointCoords, loadsOfPattern, memberBodyWithJoints, pointsOf, projectV6, supportOfJoint, jointIdAtMemberEnd } from './test-support.ts'
+import { addJointsFromCoords, isolatedJointCoords, loadsOfPattern, memberBodyWithJoints, pointsOf, projectV6, supportOfJoint, jointIdAtMemberEnd } from './test-support.ts'
 import type {
   JointsEditResult,
   MemberReferencesBatchResult,
@@ -48,13 +52,12 @@ import type {
   StructEditService,
 } from './struct-edit.ts'
 
-const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function baseDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '点画端点',
     units: 'SI',
@@ -67,7 +70,6 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -76,6 +78,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     ],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -96,16 +99,16 @@ interface Harness {
 }
 
 function createHarness(
-  document: ProjectDocument = baseDocument(),
+  document: DocumentV8CoordinateSource = baseDocument(),
   options: { readonly editable?: boolean } = {},
 ): Harness {
-  // 夹具仍用 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
-  const v7Document = v8Document(document)
+  // 夹具用 v8 定义 + 坐标几何；构造核心负责把坐标落成 joints。
+  const v8Doc = documentV8FromCoordinates(document).document
   // 坏文档必须用 editable 打开（strict 会拒绝，那正是"要修文档先得能打开"的语义）。
   const store =
     options.editable === true
-      ? StructModelStore.open(v7Document, { mode: 'editable' }).store
-      : StructModelStore.from(v7Document)
+      ? StructModelStore.open(v8Doc, { mode: 'editable' }).store
+      : StructModelStore.from(v8Doc)
   const service: StructEditService = {
     // `snapshot()` 是浅拷贝，端点只读不写；需要改时走 store 的编辑方法。
     document: () => store.documentV8(),
@@ -155,7 +158,6 @@ test('构件 create：写入文档、返回新 id、有效端点被复用，一�
       [0, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
@@ -183,7 +185,6 @@ test('构件 create：共享端点不产生第二个结点（派生结点数正�
       [0, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   // 梁 (0,0,0)-(6,0,0) + 柱 (0,0,0)-(0,3,0)：结点应是 3 个（共享 (0,0,0)）。
@@ -208,7 +209,7 @@ test('构件 create：两端点重合 / 长度 0 明确拒绝，且文档不变'
     const joints = addJointsFromCoords(store, points, { snap: false })
     const result = membersRequest(service, {
       action: 'create',
-      member: { kind: 'frame', joints, sectionId: SECTION.id, materialId: C30.id },
+      member: { kind: 'frame', joints, sectionId: SECTION.id},
     })
     expectFailure(result, 'member-zero-length')
     if (!result.ok) {
@@ -226,11 +227,11 @@ test('构件 create：缺截面 / 缺材料一次列全，不写半成品', () =
       [0, 3, 0],
       [3, 3, 0],
     ],
-    sectionId: 99,
+    sectionId: 'sec-99',
     materialId: 98,
   })
   expectFailure(result, 'member-section-missing')
-  expectFailure(result, 'member-material-missing')
+  expectFailure(result, 'member-material-removed')
   assert.equal(projectV6(store).members.length, 1, '失败时文档不变')
 })
 
@@ -239,7 +240,7 @@ test('构件 create：kind / joints 非法都指到具体字段；旧的坐标�
   // 1) 种类非法（体块仍不是点画可创建的种类）。
   const badKind = membersRequest(service, {
     action: 'create',
-    member: { kind: 'solid', joints: [1, 2], sectionId: 0, materialId: -1 },
+    member: { kind: 'solid', joints: [1, 2], sectionId: 'sec-missing'},
   })
   assert.equal(badKind.ok, false)
   if (!badKind.ok) {
@@ -248,7 +249,7 @@ test('构件 create：kind / joints 非法都指到具体字段；旧的坐标�
   // 2) joints 形状非法 / 悬空：每一条都指到具体引用。
   const badJoints = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', joints: [1, 99], sectionId: 0, materialId: -1 },
+    member: { kind: 'frame', joints: [1, 99], sectionId: 'sec-missing'},
   })
   assert.equal(badJoints.ok, false)
   if (badJoints.ok) return
@@ -260,7 +261,7 @@ test('构件 create：kind / joints 非法都指到具体字段；旧的坐标�
   // 缺截面 / 缺材料：joints 合法时一次列全引用错误。
   const badRefs = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', joints: [1, 2], sectionId: 0, materialId: -1 },
+    member: { kind: 'frame', joints: [1, 2], sectionId: 'sec-99', materialId: 98 },
   })
   assert.equal(badRefs.ok, false)
   if (badRefs.ok) return
@@ -271,7 +272,7 @@ test('构件 create：kind / joints 非法都指到具体字段；旧的坐标�
   // 3) 旧的 points 坐标请求体显式 4xx，并指向 joints 入口。
   const legacy = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', points: [[0, 0, 0], [1, 0, 0]], sectionId: 1, materialId: 1 },
+    member: { kind: 'frame', points: [[0, 0, 0], [1, 0, 0]], sectionId: 'sec-1'},
   })
   expectFailure(legacy, 'legacy-v6-edit-removed')
   assert.equal(projectV6(store).members.length, 1, '失败不写文档')
@@ -348,21 +349,17 @@ test('构件 update / create：拼错的字段由 HTTP 入口显式拒绝（不�
 
   const create = membersRequest(service, {
     action: 'create',
-    member: { kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 2, nam: '错拼' },
+    member: { kind: 'frame', joints: [1, 2], sectionId: 'sec-1', nam: '错拼' },
   })
   expectFailure(create, 'member-field-unsupported')
   assert.deepEqual(projectV6(store), before, '被拒绝的新建不得改文档')
 })
 
 /* ──────────────── β / 偏心：数据丢失回归 + 补丁语义 ──────────────── */
-const WALL_SECTION = {
-  id: 2,
-  name: '墙 200',
-  params: { thickness: 0.2 },
-}
+const WALL_SECTION = surfaceSectionOf('sec-2', '墙 200', 'mat-1', 0.2)
 
 /** 一块四面墙 + 一根梁的合法文档（墙用来验证"板/墙不接受 β/offsets"）。 */
-function wallDocument(): ProjectDocument {
+function wallDocument(): DocumentV8CoordinateSource {
   const corners: [Point3, Point3, Point3, Point3] = [
     [0, 0, 0],
     [4, 0, 0],
@@ -375,7 +372,6 @@ function wallDocument(): ProjectDocument {
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -385,7 +381,6 @@ function wallDocument(): ProjectDocument {
         id: 2,
         kind: 'surface',
         sectionId: WALL_SECTION.id,
-        materialId: C30.id,
         points: [corners[0], corners[2]],
         corners,
       },
@@ -405,7 +400,6 @@ test('构件 create：beta（弧度）与 offsets（米）写进文档', () => {
       [0, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
     beta: 0.5236,
     offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
   })
@@ -423,7 +417,6 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
           id: 1,
           kind: 'frame',
           sectionId: SECTION.id,
-          materialId: C30.id,
           points: [
             [0, 0, 0],
             [6, 0, 0],
@@ -441,7 +434,6 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
     id: 1,
     member: {
       sectionId: SECTION.id,
-      materialId: C30.id,
     },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
@@ -500,7 +492,6 @@ test('构件 update：显式 null 清空 beta / offsets', () => {
           id: 1,
           kind: 'frame',
           sectionId: SECTION.id,
-          materialId: C30.id,
           points: [
             [0, 0, 0],
             [6, 0, 0],
@@ -559,7 +550,6 @@ test('构件 update：非法 beta / offsets 报错且文档不变', () => {
       [0, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
     beta: '30',
   })
   expectFailure(create, 'member-beta-invalid')
@@ -672,7 +662,6 @@ test('构件 update：releases=null / 空数组 / 空对象都删除字段，不
             id: 1,
             kind: 'frame',
             sectionId: SECTION.id,
-            materialId: C30.id,
             points: [
               [0, 0, 0],
               [6, 0, 0],
@@ -756,7 +745,6 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
       [0, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
     releases: { j: ['ry', 'rz'] },
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
@@ -773,7 +761,6 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
       [6, 4, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
     releases: { i: ['ux'], j: ['ux'] },
   })
   expectFailure(mechanism, 'member-release-mechanism')
@@ -796,7 +783,6 @@ test('构件：构建件时被端点取代的孤立节点在同一撤销步里�
       [6, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
   if (!result.ok) return
@@ -826,7 +812,6 @@ test('构件：当前文档已有 error 时拒绝写入并列出 error', () => {
       [3, 3, 0],
     ],
     sectionId: SECTION.id,
-    materialId: C30.id,
   })
   expectFailure(result, 'document-invalid')
   if (!result.ok) assert.ok(issueCodes(result).some((code) => code.includes('duplicate')))
@@ -1090,7 +1075,7 @@ test('结点创建：可带 name / csys / support，同批写入一步撤销', (
  * 结点荷载也迁到 joint 上，不再按 member 计数。能按构件引用的只剩构件级荷载行
  * 与时程工况的 `target.member`——夹具按这两类造。
  */
-function documentWithReferences(): ProjectDocument {
+function documentWithReferences(): DocumentV8CoordinateSource {
   const column = {
     id: 2,
     kind: 'frame' as const,
@@ -1099,7 +1084,6 @@ function documentWithReferences(): ProjectDocument {
       [6, 3, 0],
     ] as Point3[],
     sectionId: SECTION.id,
-    materialId: C30.id,
   }
   return baseDocument({
     nextId: 4,
@@ -1398,7 +1382,7 @@ test('members remove：已删除 / 未知 id 明确报错，cascade 也不写入
 /* ─────────────────────── 批量指定（P7.3.2「指定」页）─────────────────────── */
 
 /** 两根梁：用于"每根补丁不同"的批量事务测试。 */
-function twoMemberDocument(): ProjectDocument {
+function twoMemberDocument(): DocumentV8CoordinateSource {
   const document = baseDocument()
   return {
     ...document,
@@ -1408,7 +1392,6 @@ function twoMemberDocument(): ProjectDocument {
         id: 2,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [0, 3, 0],
           [6, 3, 0],
@@ -1475,13 +1458,13 @@ test('批量指定：重复 id / 未知字段 / 空 updates 都明确报错', ()
 /* ─────────────── 变截面：P166 解析器矩阵与批量原子性 ─────────────── */
 
 /** 两根梁 + 两个框架截面：用于变截面"i / j 不同截面"的用例。 */
-function taperDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function taperDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): DocumentV8CoordinateSource {
   const document = twoMemberDocument()
   return {
     ...document,
     frameSections: [
       SECTION,
-      { id: 2, name: '400×800', shape: 'rect', params: { b: 0.4, h: 0.8 } },
+      rectFrameSection('sec-2', '400×800', 'mat-1', 0.4, 0.8),
     ],
     ...overrides,
   }
@@ -1490,8 +1473,8 @@ function taperDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
 const VALID_TAPER = {
   kind: 'linear',
   stations: [
-    { at: 0, sectionId: 1 },
-    { at: 1, sectionId: 2 },
+    { at: 0, sectionId: 'sec-1' },
+    { at: 1, sectionId: 'sec-2' },
   ],
 } as const
 
@@ -1507,8 +1490,8 @@ test('变截面 update：写入 taper + taperSegments，一次撤销回退（sec
   const written = store.memberV8(1)
   assert.equal(written?.taper?.kind, 'linear')
   assert.deepEqual(written?.taper?.stations, [
-    { at: 0, sectionId: 1 },
-    { at: 1, sectionId: 2 },
+    { at: 0, sectionId: 'sec-1' },
+    { at: 1, sectionId: 'sec-2' },
   ])
   assert.equal(written?.taperSegments, 4)
   assert.equal(written?.sectionId, SECTION.id, '不删除 sectionId：清除 taper 后它重新生效')
@@ -1545,8 +1528,8 @@ test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0.2, sectionId: 1 },
-            { at: 1, sectionId: 2 },
+            { at: 0.2, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-2' },
           ],
         },
       },
@@ -1557,8 +1540,8 @@ test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 0, sectionId: 2 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 0, sectionId: 'sec-2' },
           ],
         },
       },
@@ -1569,8 +1552,8 @@ test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0.5, sectionId: 1 },
-            { at: 0.2, sectionId: 2 },
+            { at: 0.5, sectionId: 'sec-1' },
+            { at: 0.2, sectionId: 'sec-2' },
           ],
         },
       },
@@ -1589,14 +1572,14 @@ test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文
 })
 
 test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都拒绝', () => {
-  const cases: readonly { document?: ProjectDocument; member: object; code: string }[] = [
+  const cases: readonly { document?: DocumentV8CoordinateSource; member: object; code: string }[] = [
     {
       member: {
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 1, sectionId: 999 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-999' },
           ],
         },
       },
@@ -1604,15 +1587,15 @@ test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都�
     },
     {
       document: taperDocument({
-        surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
+        surfaceSections: [surfaceSectionOf('sec-60', '板', 'mat-1', 0.15)],
         nextId: 100,
       }),
       member: {
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 1, sectionId: 60 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-60' },
           ],
         },
       },
@@ -1623,8 +1606,8 @@ test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都�
         taper: {
           kind: 'parabolic',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 1, sectionId: 2 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-2' },
           ],
         },
       },
@@ -1644,8 +1627,7 @@ test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都�
       {
         id: 1,
         kind: 'surface',
-        sectionId: 60,
-        materialId: C30.id,
+        sectionId: 'sec-60',
         points: [
           [0, 0, 0],
           [6, 6, 0],
@@ -1658,7 +1640,7 @@ test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都�
         ],
       },
     ],
-    surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
+    surfaceSections: [surfaceSectionOf('sec-60', '板', 'mat-1', 0.15)],
     nextId: 100,
   })
   const { service } = createHarness(surfaceDoc)
@@ -1752,8 +1734,8 @@ test('变截面 batch-update：任一构件非法 → 整批拒绝、零写入',
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 1, sectionId: 2 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-2' },
           ],
         },
         taperSegments: 3,
@@ -1767,15 +1749,14 @@ test('变截面 batch-update：任一构件非法 → 整批拒绝、零写入',
 
 test('变截面 batch-update：面构件与非框架混批 → member-taper-not-applicable', () => {
   const document = taperDocument()
-  const withSurface: ProjectDocument = {
+  const withSurface: DocumentV8CoordinateSource = {
     ...document,
     members: [
       ...document.members,
       {
         id: 3,
         kind: 'surface',
-        sectionId: 60,
-        materialId: C30.id,
+        sectionId: 'sec-60',
         points: [
           [0, 0, 4],
           [6, 6, 4],
@@ -1788,7 +1769,7 @@ test('变截面 batch-update：面构件与非框架混批 → member-taper-not-
         ],
       },
     ],
-    surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
+    surfaceSections: [surfaceSectionOf('sec-60', '板', 'mat-1', 0.15)],
     nextId: 100,
   }
   const { service } = createHarness(withSurface)
@@ -1808,8 +1789,8 @@ test('变截面 update：畸形桩号（NaN at / 字符串 sectionId / 非对象
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: Number.NaN, sectionId: 2 },
+            { at: 0, sectionId: 'sec-1' },
+            { at: Number.NaN, sectionId: 'sec-2' },
           ],
         },
       },
@@ -1820,8 +1801,8 @@ test('变截面 update：畸形桩号（NaN at / 字符串 sectionId / 非对象
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
-            { at: 1, sectionId: '2' },
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 2 },
           ],
         },
       },
@@ -1832,7 +1813,7 @@ test('变截面 update：畸形桩号（NaN at / 字符串 sectionId / 非对象
         taper: {
           kind: 'linear',
           stations: [
-            { at: 0, sectionId: 1 },
+            { at: 0, sectionId: 'sec-1' },
             null,
           ],
         },
@@ -1840,7 +1821,7 @@ test('变截面 update：畸形桩号（NaN at / 字符串 sectionId / 非对象
       code: 'member-taper-station-invalid',
     },
     { member: { taper: { kind: 'linear', stations: 'nope' } }, code: 'member-taper-stations-invalid' },
-    { member: { taper: { kind: 'linear', stations: [{ at: 0, sectionId: 1 }] } }, code: 'member-taper-stations-invalid' },
+    { member: { taper: { kind: 'linear', stations: [{ at: 0, sectionId: 'sec-1' }] } }, code: 'member-taper-stations-invalid' },
     { member: { taper: { kind: 'linear', stations: [], extra: true } }, code: 'member-taper-invalid' },
   ]
   for (const entry of cases) {
@@ -1857,7 +1838,7 @@ test('变截面 update：畸形桩号（NaN at / 字符串 sectionId / 非对象
 test('变截面 update：桩号数 / 总段数超过保护上限 → 明确拒绝', () => {
   const manyStations = Array.from({ length: TAPER_STATION_MAX + 1 }, (_, index) => ({
     at: index / TAPER_STATION_MAX,
-    sectionId: 1,
+    sectionId: 'sec-1',
   }))
   const { service: tooManyService } = createHarness(taperDocument())
   expectFailure(
@@ -1871,7 +1852,7 @@ test('变截面 update：桩号数 / 总段数超过保护上限 → 明确拒�
 
   const maxStations = Array.from({ length: TAPER_STATION_MAX }, (_, index) => ({
     at: index / (TAPER_STATION_MAX - 1),
-    sectionId: 1,
+    sectionId: 'sec-1',
   }))
   const { service: totalService, store: totalStore } = createHarness(taperDocument())
   const before = projectV6(totalStore)
@@ -1888,16 +1869,15 @@ test('变截面 update：桩号数 / 总段数超过保护上限 → 明确拒�
 
 /* ─────────────────── 面构件（3 / 4 角点）：create / update ─────────────────── */
 
-const SURFACE_SECTION = { id: 11, name: '板 150', params: { thickness: 0.15 } }
-const SURFACE_SECTION_THICK = { id: 12, name: '板 200', params: { thickness: 0.2 } }
-const SURFACE_SECTION_NO_THICKNESS = { id: 13, name: '无厚度面', params: {} }
-const C40 = { id: 2, name: 'C40', kind: 'concrete' as const, E: 3.25e10 }
+const SURFACE_SECTION = surfaceSectionOf('sec-11', '板 150', 'mat-1', 0.15)
+const SURFACE_SECTION_THICK = surfaceSectionOf('sec-12', '板 200', 'mat-1', 0.2)
+const C40 = materialOf({ id: 'mat-2', name: 'C40', kind: 'concrete', E: 3.25e10 })
 
 /** 一根框架 + 面截面 / 材料；面构件由用例自己创建。 */
-function surfaceDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+function surfaceDocument(overrides: Partial<DocumentV8CoordinateSource> = {}): DocumentV8CoordinateSource {
   return baseDocument({
     nextId: 14,
-    surfaceSections: [SURFACE_SECTION, SURFACE_SECTION_THICK, SURFACE_SECTION_NO_THICKNESS],
+    surfaceSections: [SURFACE_SECTION, SURFACE_SECTION_THICK],
     materials: [C30, C40],
     ...overrides,
   })
@@ -1915,7 +1895,7 @@ const QUAD = [
   [0, 4, 3],
 ]
 
-function surfaceOf(store: StructModelStore, id: number): ProjectDocument['members'][number] | undefined {
+function surfaceOf(store: StructModelStore, id: number): DocumentMember | undefined {
   return projectV6(store).members.find((member) => member.id === id)
 }
 
@@ -1924,8 +1904,7 @@ test('面构件 create（三角面）：3 个角点、points 锚点、默认 she
   const created = createMember(service, store, {
     kind: 'surface',
     corners: TRIANGLE,
-    sectionId: 11,
-    materialId: 1,
+    sectionId: 'sec-11',
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   if (!created.ok) return
@@ -1949,8 +1928,7 @@ test('面构件 create（四角面 + plate）：AI 风格的 points 3/4 别名�
   const created = createMember(service, store, {
     kind: 'surface',
     points: QUAD,
-    sectionId: 11,
-    materialId: 1,
+    sectionId: 'sec-11',
     name: '楼板 1',
     surface: { behavior: 'plate' },
   })
@@ -1966,19 +1944,18 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
   const { service, store } = createHarness(surfaceDocument())
   const cases: readonly { readonly member: Record<string, unknown>; readonly code: string }[] = [
     {
-      member: { kind: 'surface', corners: [[0, 0, 0], [4, 0, 0], [4, 0, 0]], sectionId: 11, materialId: 1 },
+      member: { kind: 'surface', corners: [[0, 0, 0], [4, 0, 0], [4, 0, 0]], sectionId: 'sec-11'},
       code: 'member-corners-duplicate',
     },
     {
-      member: { kind: 'surface', corners: [[0, 0, 0], [2, 0, 0], [4, 0, 0]], sectionId: 11, materialId: 1 },
+      member: { kind: 'surface', corners: [[0, 0, 0], [2, 0, 0], [4, 0, 0]], sectionId: 'sec-11'},
       code: 'member-corners-degenerate',
     },
     {
       member: {
         kind: 'surface',
         corners: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]],
-        sectionId: 11,
-        materialId: 1,
+        sectionId: 'sec-11',
       },
       code: 'member-corners-non-planar',
     },
@@ -1986,35 +1963,27 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
       member: {
         kind: 'surface',
         corners: [[0, 0, 0], [4, 4, 0], [4, 0, 0], [0, 2, 0]],
-        sectionId: 11,
-        materialId: 1,
+        sectionId: 'sec-11',
       },
       code: 'member-corners-self-intersecting',
     },
     {
-      member: { kind: 'surface', corners: TRIANGLE, sectionId: 1, materialId: 1 },
-      code: 'member-section-missing',
-    },
-    {
-      member: { kind: 'surface', corners: TRIANGLE, sectionId: 11, materialId: 99 },
-      code: 'member-material-missing',
+      // 把框架截面挂到面构件上：v8 按"截面族"拒绝（不是"不存在"）。
+      member: { kind: 'surface', corners: TRIANGLE, sectionId: 'sec-1' },
+      code: 'section-kind-mismatch',
     },
     {
       member: {
         kind: 'surface',
         corners: TRIANGLE,
-        sectionId: 11,
-        materialId: 1,
+        sectionId: 'sec-11',
         surface: { behavior: 'none' },
       },
       code: 'member-corners-triangle-behavior-unsupported',
     },
+
     {
-      member: { kind: 'surface', corners: TRIANGLE, sectionId: 13, materialId: 1 },
-      code: 'member-section-thickness-missing',
-    },
-    {
-      member: { kind: 'surface', corners: [[0, 0, 0], [1, 0, 0]], sectionId: 11, materialId: 1 },
+      member: { kind: 'surface', corners: [[0, 0, 0], [1, 0, 0]], sectionId: 'sec-11'},
       code: 'member-corners-missing',
     },
   ]
@@ -2026,15 +1995,14 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
     expectFailure(result, entry.code)
     assert.deepEqual(projectV6(store), before, `${entry.code} 失败不得写文档`)
   }
-  // 只导荷面（none）不派生单元，不要求厚度；四角面合法。
-  const noThickness = createMember(service, store, {
+  // 只导荷面（none）不派生单元；四角面合法。
+  const onlyLoad = createMember(service, store, {
     kind: 'surface',
     corners: QUAD,
-    sectionId: 13,
-    materialId: 1,
+    sectionId: 'sec-11',
     surface: { behavior: 'none' },
   })
-  assert.equal(noThickness.ok, true, noThickness.ok ? '' : JSON.stringify(noThickness.issues))
+  assert.equal(onlyLoad.ok, true, onlyLoad.ok ? '' : JSON.stringify(onlyLoad.issues))
 })
 
 test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角点同步锚点，一条 undo', () => {
@@ -2050,8 +2018,7 @@ test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角�
   const created = createMember(service, store, {
     kind: 'surface',
     corners: TRIANGLE,
-    sectionId: 11,
-    materialId: 1,
+    sectionId: 'sec-11',
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   if (!created.ok) return
@@ -2061,16 +2028,15 @@ test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角�
     id,
     member: {
       joints: nextJoints,
-      sectionId: 12,
-      materialId: 2,
+      sectionId: 'sec-12',
       name: '改名板',
       surface: { behavior: 'membrane' },
     },
   })
   assert.equal(updated.ok, true)
   const member = surfaceOf(store, id)
-  assert.equal(member?.sectionId, 12)
-  assert.equal(member?.materialId, 2)
+  // v8 的截面引用在 store 的 v8 文档上（v6 只读投影**刻意不投影**定义引用）。
+  assert.equal(store.memberV8(id)?.sectionId, 'sec-12')
   assert.equal(member?.name, '改名板')
   assert.equal(member?.surface?.behavior, 'membrane')
   assert.equal(member?.corners?.length, 4)
@@ -2089,8 +2055,7 @@ test('面构件 update：把三角面改成 none / 换成框架截面 / 非共�
   const created = createMember(service, store, {
     kind: 'surface',
     corners: TRIANGLE,
-    sectionId: 11,
-    materialId: 1,
+    sectionId: 'sec-11',
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   if (!created.ok) return
@@ -2120,30 +2085,30 @@ test('面构件 update：把三角面改成 none / 换成框架截面 / 非共�
   const before = projectV6(store)
   for (const entry of [
     { member: { surface: { behavior: 'none' } }, code: 'member-corners-triangle-behavior-unsupported' },
-    { member: { sectionId: 1 }, code: 'member-section-missing' },
-    { member: { materialId: 99 }, code: 'member-material-missing' },
+    { member: { sectionId: 'sec-1' }, code: 'section-kind-mismatch' },
+    { member: { materialId: 99 }, code: 'member-material-removed' },
     { member: { joints: nonPlanarJoints }, code: 'member-corners-non-planar' },
     { member: { joints: missingCornersJoints }, code: 'member-joints-count-invalid' },
   ] as const) {
     expectFailure(membersRequest(service, { action: 'update', id, member: entry.member }), entry.code)
     assert.deepEqual(projectV6(store), before, `${entry.code} 失败不得写文档`)
   }
-  // 旧文档里已经存在的翘曲四角面，只改材料不应因几何复检被拒。
+  // 旧文档里已经存在的翘曲四角面：改"引用哪条截面"不应因几何复检被拒
+  // （材料现在由截面的 part 承载，换材料 = 换/改截面，不是构建件字段）。
   const warped = createHarness(
     surfaceDocument({
       members: [
         {
           id: 1,
           kind: 'surface',
-          sectionId: 11,
-          materialId: 1,
+          sectionId: 'sec-11',
           points: [[0, 0, 0], [4, 4, 1]],
           corners: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]],
         },
       ],
     }),
   )
-  const relaxed = membersRequest(warped.service, { action: 'update', id: 1, member: { materialId: 2 } })
+  const relaxed = membersRequest(warped.service, { action: 'update', id: 1, member: { sectionId: 'sec-12' } })
   assert.equal(relaxed.ok, true)
 })
 
@@ -2161,8 +2126,7 @@ test('面构件 create / update：建模平面度 5e-10 边界（4e-10 过、6e-
     const accepted = createMember(service, store, {
       kind: 'surface',
       corners: quadAt(8e-10),
-      sectionId: 11,
-      materialId: 1,
+      sectionId: 'sec-11',
       surface: { behavior },
     }, { snap: false })
     assert.equal(
@@ -2180,8 +2144,7 @@ test('面构件 create / update：建模平面度 5e-10 边界（4e-10 过、6e-
     const boundary = createMember(service, store, {
       kind: 'surface',
       corners: quadAt(1e-9),
-      sectionId: 11,
-      materialId: 1,
+      sectionId: 'sec-11',
       surface: { behavior },
     }, { snap: false })
     assert.equal(boundary.ok, true, `${behavior} 的 5e-10 恰好等于建模容差，应通过`)
@@ -2190,8 +2153,7 @@ test('面构件 create / update：建模平面度 5e-10 边界（4e-10 过、6e-
     const overModeling = createMember(service, store, {
       kind: 'surface',
       corners: quadAt(1.2e-9),
-      sectionId: 11,
-      materialId: 1,
+      sectionId: 'sec-11',
       surface: { behavior },
     }, { snap: false })
     expectFailure(overModeling, 'member-corners-non-planar')
@@ -2204,8 +2166,7 @@ test('面构件 create / update：建模平面度 5e-10 边界（4e-10 过、6e-
     const overSolver = createMember(service, store, {
       kind: 'surface',
       corners: quadAt(2.2e-9),
-      sectionId: 11,
-      materialId: 1,
+      sectionId: 'sec-11',
       surface: { behavior },
     }, { snap: false })
     expectFailure(overSolver, 'member-corners-non-planar')
@@ -2230,8 +2191,7 @@ test('面构件 remove：与框架同一套删除入口；带引用时拒绝 / �
   const created = createMember(service, store, {
     kind: 'surface',
     corners: QUAD,
-    sectionId: 11,
-    materialId: 1,
+    sectionId: 'sec-11',
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   if (!created.ok) return

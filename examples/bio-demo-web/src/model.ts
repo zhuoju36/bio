@@ -69,7 +69,7 @@ export interface WorkspaceInfo {
 }
 
 /**
- * 以**完整 v7 文档**为输入的工作区。
+ * 以**完整 v8 文档**为输入的工作区。
  *
  * 所有模板（门式刚架 / 悬臂梁 / 板 / 施工阶段 / 钢与混凝土刚架 / 网架）都直接
  * 产出 v7：joints 是唯一几何来源，构件只存 `joints`、支座锚 `joint`。文档里
@@ -82,7 +82,7 @@ export interface WorkspaceInfo {
 export interface DocumentWorkspaceDefinition {
   readonly info: WorkspaceInfo
   /**
-   * 装配一份 v7 文档。
+   * 装配一份 v8 文档。
    *
    * `sections` 只对仍支持"成员 id → 毫米记号"覆写的模板（门式刚架 / 悬臂梁）
    * 有意义；其余模板忽略它。
@@ -1461,7 +1461,7 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
 export interface WorkspaceModel {
   readonly info: WorkspaceInfo
   /**
-   * 可以交给工作台打开的 **v7 文档**（joints 一等实体）。
+   * 可以交给工作台打开的 **v8 文档**（joints 一等实体）。
    *
    * 编辑、求解、会话撤销与 `/api/state.projectDocument` 用同一份；装配不再
    * 经过任何 v6 投影，也不再额外暴露一个 `StructModelStore` 句柄。
@@ -1479,7 +1479,7 @@ export interface WorkspaceModel {
  * 实体），`StructModelStore.from` 只是严格打开 / 派生入口；{@link loadProjectDocument}
  * 那道版本门留给磁盘上的 v4 / v5 / v6 文件，装配路径不再把 v7 喂给它。
  *
- * `document` 字段就是仓库内部的 v7 文档；编辑端点 / 求解 / 会话撤销 / 显示
+ * `document` 字段就是仓库内部的 v8 文档；编辑端点 / 求解 / 会话撤销 / 显示
  * 路径读同一份，不再为任何消费者做 v6 投影。
  *
  * 支座、荷载与组合都来自**文档 + 派生规则**：这里不再有第二份"边界条件"

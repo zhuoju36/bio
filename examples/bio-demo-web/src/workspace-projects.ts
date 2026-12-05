@@ -9,15 +9,16 @@
  * 里选回来——项目没有"住在磁盘哪个目录"的概念。本模块把这件事补成最小闭环：
  *
  * ```
- * 目录 + project.json（v7 文档）  ←→  工作区 id `fs:<相对路径>`
+ * 目录 + project.json（v8 文档）  ←→  工作区 id `fs:<相对路径>`
  * ```
  *
  * 工作区 id 用**相对 POSIX 路径**而不是绝对路径：id 会出现在 URL、左栏下拉
  * 与求解请求里，绝对路径既泄露机器目录结构，也让"同一份项目换机器打开"失效。
  * 绝对根目录由服务端在每次请求时给出。
  *
- * 磁盘 `project.json` **只写 v7**（joints 一等实体，`formatVersion: 7`）；打开时
- * v4 / v5 / v6 由 `normalizeOpenDocument` 一次性迁移（ADR-0056 D3）。
+ * 磁盘 `project.json` **只写 v8**（材料/截面对象化、joints 一等实体，
+ * `formatVersion: 8`）；打开时非 v8 文档由 `normalizeOpenDocument` 显式拒绝
+ * （`format-version-unsupported`，ADR-0059）。
  *
  * ## 安全边界（与 `workspace-files.ts` 同一口径，但这里是**写**）
  *

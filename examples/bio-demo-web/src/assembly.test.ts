@@ -90,17 +90,17 @@ test('版本门：v7 文档原样打开', () => {
   assert.equal(document, workspace.document, 'v7 文档原样返回，不做任何改写')
 })
 
-test('版本门：v4 / v5 / v6 文档显式拒绝（不再支持读取）', () => {
+test('版本门：v4 / v5 / v6 / v7 文档显式拒绝（不再支持读取）', () => {
   const current = buildWorkspace('portal-frame')
   const v6Shape = toV6View(current.document)
-  for (const version of [4, 5, 6]) {
+  for (const version of [4, 5, 6, 7]) {
     assert.throws(
       () => normalizeOpenDocument({ ...v6Shape, formatVersion: version }),
       (error: unknown) => {
         assert.ok(error instanceof Error)
         assert.match(error.message, /format-version-unsupported/)
-        assert.match(error.message, /只支持 v7/)
-        assert.match(error.message, /v4 \/ v5 \/ v6 文件已不再支持读取/)
+        assert.match(error.message, /只支持 v8/)
+        assert.match(error.message, /不做 v7 → v8 迁移/)
         return true
       },
       `v${version} 文档必须被拒绝`,
@@ -109,15 +109,15 @@ test('版本门：v4 / v5 / v6 文档显式拒绝（不再支持读取）', () =
   assert.throws(() => normalizeOpenDocument(null), /document-malformed/)
 })
 
-test('版本门：v3 文档显式拒绝，文案说明只支持 v7', () => {
+test('版本门：v3 文档显式拒绝，文案说明只支持 v8', () => {
   assert.throws(
     // v3 及更早是破坏性变更（ADR-0024），不提供迁移。
     () => normalizeOpenDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /只支持 v7/)
-      assert.match(error.message, /破坏性变更/)
+      assert.match(error.message, /只支持 v8/)
+      assert.match(error.message, /ADR-0059/)
       return true
     },
   )

@@ -9,7 +9,7 @@
  * | `struct-snapshot.ts`（`/api/struct/state` 与导出） | 同上，另需把"读不到"折成可显示文本 |
  *
  * 两边此前各写一份：`revision` 的正整数校验、`derivation` 的 `this` 绑定、
- * `document` 的 v7 版本门逐字重复。重复的运行时防御最容易漂移——某一处放宽了
+ * `document` 的 v8 版本门逐字重复。重复的运行时防御最容易漂移——某一处放宽了
  * "非整数 revision"，缓存键就会混进 `NaN`。这里只保留一份，两处按各自语义取用：
  *
  *  - `current-document` 只关心"有没有文档 / 有没有 revision"，把 `null` 折成
@@ -30,7 +30,7 @@ import type { DerivationResult } from '@building-in-one/bio-struct-model'
  * 这里只要这个子集，测试替身不必实现整个编排服务面。
  */
 export interface WorkbenchDocumentService {
-  /** 当前文档（深副本，**v7**）。旧格式工作台不再支持。 */
+  /** 当前文档（深副本，**v8**）。旧格式工作台不再支持。 */
   readonly document?: () => ProjectDocumentV8
   /**
    * 当前文档的单调修订号（`StructModelStore.revision`）；未打开文档时
@@ -60,19 +60,19 @@ function messageOf(error: unknown): string {
 /** 一次文档读取：`document` 为 `null` 时 `error` 说明原因。 */
 export interface WorkbenchDocumentRead {
   readonly document: ProjectDocumentV8 | null
-  /** 读不到的原因；`null` = 读到了 v7 文档。 */
+  /** 读不到的原因；`null` = 读到了 v8 文档。 */
   readonly error: string | null
 }
 
 /**
- * 读工作台当前文档的 **v7 形状**。
+ * 读工作台当前文档的 **v8 形状**。
  *
- * `document()` 是唯一出口，且必须返回 v7（v4 / v5 / v6 已不再支持读取，不在这里
+ * `document()` 是唯一出口，且必须返回 v8（v4 / v5 / v6 / v7 已不再支持读取，不在这里
  * 做换算）。读不到或格式不对时返回原因，而不是抛——调用方按自己的语义处理：
  * `current-document` 把它当成"没有文档"，快照把它折成 `documentError`。
  *
  * 运行时防御：进程内插件版本错配时，服务面可能返回 `null` / 非对象 / 旧格式
- * 文档。这些都不算"有文档"——读路径宁可空白，也不把旧形状静默换算成 v7。
+ * 文档。这些都不算"有文档"——读路径宁可空白，也不把旧形状静默换算成 v8。
  */
 export function readWorkbenchDocumentOf(
   service: WorkbenchDocumentService | undefined,
@@ -85,12 +85,12 @@ export function readWorkbenchDocumentOf(
     if (source === null || typeof source !== 'object') {
       return { document: null, error: '结构工作台返回的文档不是对象。' }
     }
-    if ((source as { readonly formatVersion?: unknown }).formatVersion !== 7) {
+    if ((source as { readonly formatVersion?: unknown }).formatVersion !== 8) {
       return {
         document: null,
         error:
-          '结构工作台返回的文档不是 v7；v4 / v5 / v6 文件已不再支持读取（ADR-0056），' +
-          '请把文档重建 / 导出为 v7 后再打开。',
+          '结构工作台返回的文档不是 v8；v4 / v5 / v6 / v7 文件已不再支持读取（ADR-0059），' +
+          '请把文档重建 / 导出为 v8 后再打开。',
       }
     }
     return { document: source as unknown as ProjectDocumentV8, error: null }

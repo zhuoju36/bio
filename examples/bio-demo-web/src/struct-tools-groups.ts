@@ -783,7 +783,6 @@ function assignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
 /** 「按组赋值」的字段 → 中文名（摘要与错误用）。 */
 function batchFieldLabel(field: string): string {
   if (field === 'sectionId') return '截面'
-  if (field === 'materialId') return '材料'
   if (field === 'releases') return '端部释放'
   if (field === 'surface') return '面行为'
   return field
@@ -795,9 +794,9 @@ function batchAssignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '**按组批量赋值**：把同一个属性值一次应用到显式编组的全部**适用**构件。' +
-      'field = sectionId / materialId / releases / surface，目标值用与 field 同名的参数给：' +
-      'sectionId / materialId 给正整数 id；releases 给 {i?: dof[], j?: dof[]}（空对象 = 清除两端释放）；' +
-      'surface 给 {behavior}。' +
+      'field = sectionId / releases / surface，目标值用与 field 同名的参数给：' +
+      'sectionId 给 v8 字符串 id（如 sec-1）；releases 给 {i?: dof[], j?: dof[]}（空对象 = 清除两端释放）；' +
+      'surface 给 {behavior}。材料由截面 part 承载，不再支持按构件批量改材料。' +
       '只作用于构件：连接与节点引用逐项写进 skipped（不静默跳过）；空组 / 全部不适用时拒绝且不写。' +
       '一条命令 = 一步撤销，失败零写入。',
     parameters: {
@@ -805,11 +804,10 @@ function batchAssignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
       field: {
         type: 'string',
         required: true,
-        enum: ['sectionId', 'materialId', 'releases', 'surface'],
+        enum: ['sectionId', 'releases', 'surface'],
         description: '要批量赋值的字段（只支持这四项单值属性）',
       },
-      sectionId: { type: 'number', integer: true, minimum: 1, description: 'field=sectionId 时的目标截面 id' },
-      materialId: { type: 'number', integer: true, minimum: 1, description: 'field=materialId 时的目标材料 id' },
+      sectionId: { type: 'string', description: 'field=sectionId 时的目标截面 id（v8 字符串，如 sec-1）' },
       releases: {
         type: 'object',
         properties: {
@@ -881,11 +879,6 @@ function batchAssignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
           throw new ToolDomainError('field=sectionId 时必须给 sectionId（目标截面 id）。')
         }
         value = args.sectionId
-      } else if (args.field === 'materialId') {
-        if (args.materialId === undefined) {
-          throw new ToolDomainError('field=materialId 时必须给 materialId（目标材料 id）。')
-        }
-        value = args.materialId
       } else if (args.field === 'releases') {
         if (args.releases === undefined) {
           throw new ToolDomainError(

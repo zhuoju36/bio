@@ -28,7 +28,7 @@ import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-str
 /** 请求方（主线程）交给 worker 的全部输入。 */
 export interface SolveWorkerInput {
   /**
-   * 已经按请求归一好的 **v7 文档**（版本门、截面覆写、会话归属都已在主线程完成）。
+   * 已经按请求归一好的 **v8 文档**（版本门、截面覆写、会话归属都已在主线程完成）。
    *
    * v7 是求解链路唯一消费的文档形状：显式提交的 v4 / v5 / v6 文档在主线程经
    * `normalizeOpenDocument` 迁移，worker 不再需要 v6 视图。运行时仍会复核形状，

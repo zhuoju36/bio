@@ -33,6 +33,7 @@ import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
 import { undoRequest } from './struct-undo.ts'
 import { projectV6 } from './test-support.ts'
+import { materialOf } from './struct-v8.ts'
 import { groupsRequest } from './struct-edit.ts'
 import type { StructEditService } from './struct-edit.ts'
 import {
@@ -56,7 +57,7 @@ function stagedDocument(): ProjectDocumentV8 {
     nextId: 100,
     materials: [
       ...document.materials,
-      { id: 80, name: 'C40', kind: 'concrete', E: 3.25e10, density: 2500 },
+      materialOf({ id: 'mat-80', name: 'C40', kind: 'concrete', E: 3.25e10, density: 2500 }),
     ],
     // v7：Link 并入 members（kind:'link'），几何按 joint id 引用。
     members: [
@@ -258,7 +259,7 @@ test('schema：编组三类成员 / 按组赋值四字段 / 阶段的激活与�
   const fieldSpec = batch['field']
   assert.equal(fieldSpec?.type, 'string')
   if (fieldSpec?.type === 'string') {
-    assert.deepEqual(fieldSpec.enum, ['sectionId', 'materialId', 'releases', 'surface'])
+    assert.deepEqual(fieldSpec.enum, ['sectionId', 'releases', 'surface'])
   }
 
   const stageDefinition = toolNamed(harness, 'struct.add_stage').parameters['stage']
@@ -489,7 +490,7 @@ test('assign_group：三类成员加入 / 移出，一条命令一步撤销；�
 
 /* ─────────────────────── 6. batch_assign_group ─────────────────────── */
 
-test('batch_assign_group：真实夹具按组改材料；连接 / 节点逐项 skipped；一步撤销', async () => {
+test('batch_assign_group：真实夹具按组改截面；连接 / 节点逐项 skipped；一步撤销', async () => {
   const harness = createHarness()
   const created = expectOk(
     await call(harness, 'struct.add_group', {
@@ -500,11 +501,14 @@ test('batch_assign_group：真实夹具按组改材料；连接 / 节点逐项 s
     }),
   )
   const groupId = created['groupId'] as number
+  const targetSectionId = documentOf(harness).frameSections[1]?.id
+  assert.ok(targetSectionId !== undefined, '夹具应有第二条框架截面')
+  const originalSectionId = documentOf(harness).members.find((member) => member.id === 1)?.sectionId
   const batch = expectOk(
     await call(harness, 'struct.batch_assign_group', {
       groupId,
-      field: 'materialId',
-      materialId: 80,
+      field: 'sectionId',
+      sectionId: targetSectionId,
     }),
   )
   assert.equal(batch['updated'], 2)
@@ -515,11 +519,14 @@ test('batch_assign_group：真实夹具按组改材料；连接 / 节点逐项 s
     skipped.map((item) => item.target).sort(),
     ['link', 'node'],
   )
-  assert.equal(documentOf(harness).members.find((member) => member.id === 1)?.materialId, 80)
-  assert.equal(documentOf(harness).members.find((member) => member.id === 2)?.materialId, 80)
+  assert.equal(documentOf(harness).members.find((member) => member.id === 1)?.sectionId, targetSectionId)
+  assert.equal(documentOf(harness).members.find((member) => member.id === 2)?.sectionId, targetSectionId)
 
   undo(harness)
-  assert.equal(documentOf(harness).members.find((member) => member.id === 1)?.materialId, 5)
+  assert.equal(
+    documentOf(harness).members.find((member) => member.id === 1)?.sectionId,
+    originalSectionId,
+  )
 })
 
 test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零写入', async () => {
@@ -536,8 +543,8 @@ test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零
   expectFailure(
     await call(harness, 'struct.batch_assign_group', {
       groupId: emptyId,
-      field: 'materialId',
-      materialId: 80,
+      field: 'sectionId',
+      sectionId: 'sec-999',
     }),
     /group-empty|没有成员/,
   )
@@ -545,7 +552,7 @@ test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零
     await call(harness, 'struct.batch_assign_group', {
       groupId: filledId,
       field: 'sectionId',
-      sectionId: 999,
+      sectionId: 'sec-999',
     }),
     /batch-value-invalid|不是当前文档里的截面/,
   )
@@ -563,16 +570,16 @@ test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零
   expectFailure(
     await call(harness, 'struct.batch_assign_group', {
       groupId: resolvedId,
-      field: 'materialId',
-      materialId: 80,
+      field: 'sectionId',
+      sectionId: 'sec-999',
     }),
     /group-not-explicit|特化分组/,
   )
   assert.equal(undoSteps(harness), beforeUndo, '失败不记历史')
   const after = documentOf(harness)
   assert.deepEqual(
-    after.members.map((member) => member.materialId),
-    before.members.map((member) => member.materialId),
+    after.members.map((member) => member.sectionId),
+    before.members.map((member) => member.sectionId),
     '失败不改任何构件',
   )
 })

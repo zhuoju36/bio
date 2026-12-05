@@ -14,8 +14,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
-import type { FrameSection, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { FrameSectionDef, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { transformRequest } from './struct-edit.ts'
@@ -23,7 +23,7 @@ import type { StructEditService } from './struct-edit.ts'
 import { describeOperation } from './struct-history.ts'
 import {v8Document,  pointsOf, projectV6 } from './test-support.ts'
 
-const SECTION: FrameSection = {
+const SECTION: FrameSectionDef = {
   id: 1,
   name: '300×600',
   shape: 'rect',

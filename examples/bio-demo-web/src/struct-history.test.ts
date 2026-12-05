@@ -180,13 +180,13 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
     ],
     [
       '/api/struct/definitions/material',
-      { action: 'update', id: 5, material: { name: 'C30' } },
-      '修改材料 C30（#5）',
+      { action: 'update', id: 'mat-1', material: { name: 'C30' } },
+      '修改材料 C30（#mat-1）',
     ],
     [
       '/api/struct/definitions/frame-section',
-      { action: 'delete', id: 7 },
-      '删除框架截面 300×600（#7）',
+      { action: 'delete', id: 'sec-2' },
+      '删除框架截面 300×600（#sec-2）',
     ],
     ['/api/struct/definitions/import', { kind: 'section' }, '导入截面定义'],
     ['/api/struct/groups', { action: 'create', group: { name: '编组 1' } }, '新建编组「编组 1」'],
@@ -224,8 +224,7 @@ test('recordEditRequest：失败 / 没有旧文档 / 未带 group 都不产生�
 test('构件：create → undo/redo', () => {
   const fixture = buildWorkspace('portal-frame').document
   const sectionId = fixture.frameSections[0]?.id
-  const materialId = fixture.materials[0]?.id
-  assert.ok(sectionId !== undefined && materialId !== undefined)
+  assert.ok(sectionId !== undefined)
   const member = {
     kind: 'frame',
     points: [
@@ -233,7 +232,6 @@ test('构件：create → undo/redo', () => {
       [3, 0, 6],
     ],
     sectionId,
-    materialId,
   }
   // v7：先建 joint（准备动作，不记账），再用 joint id 建构件。
   const prepare = (workbench: StructWorkbench): unknown => {
@@ -432,7 +430,11 @@ test('荷载样式 / 工况 / 组合：create 与 remove → undo/redo', () => {
 test('定义（材料 / 截面）：create / update / delete → undo/redo', () => {
   const materialCreate = {
     action: 'create',
-    material: { name: 'C40', kind: 'concrete', E: 3.25e10, density: 2500 },
+    material: {
+      name: 'C40',
+      kind: 'concrete',
+      elastic: { E: 3.25e7, nu: 0.2, density: 24.516625 },
+    },
   }
   expectUndoRedo('材料 create', '/api/struct/definitions/material', materialCreate, (service) =>
     materialDefinitionRequest(service, materialCreate),
@@ -440,8 +442,12 @@ test('定义（材料 / 截面）：create / update / delete → undo/redo', () 
 
   const materialUpdate = {
     action: 'update',
-    id: 5,
-    material: { name: 'C30', kind: 'concrete', E: 3.1e10, density: 2500 },
+    id: 'mat-1',
+    material: {
+      name: 'C30',
+      kind: 'concrete',
+      elastic: { E: 3.1e7, nu: 0.2, density: 24.516625 },
+    },
   }
   expectUndoRedo('材料 update', '/api/struct/definitions/material', materialUpdate, (service) =>
     materialDefinitionRequest(service, materialUpdate),
@@ -449,8 +455,13 @@ test('定义（材料 / 截面）：create / update / delete → undo/redo', () 
 
   const sectionUpdate = {
     action: 'update',
-    id: 7,
-    section: { name: '截面 300×600', shape: 'rect', params: { b: 0.35, h: 0.6 } },
+    id: 'sec-2',
+    section: {
+      name: '截面 300×600',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [{ id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.35, height: 0.6 }],
+    },
   }
   expectUndoRedo('框架截面 update', '/api/struct/definitions/frame-section', sectionUpdate, (service) =>
     sectionDefinitionRequest(service, 'frame', sectionUpdate),
@@ -478,10 +489,22 @@ test('定义：从库导入 → undo/redo（导入也是文档编辑）', () => 
     label: '测试材料库',
     kind: 'material',
     version: '1.0',
-    list: () => [{ entryId: 'C35', name: 'C35', kind: 'concrete', E: 3.15e10, density: 2500 }],
+    list: () => [
+      {
+        entryId: 'C35',
+        name: 'C35',
+        kind: 'concrete',
+        elastic: { E: 3.15e7, nu: 0.2, density: 24.516625 },
+      },
+    ],
     get: (entryId: string) =>
       entryId === 'C35'
-        ? { entryId: 'C35', name: 'C35', kind: 'concrete', E: 3.15e10, density: 2500 }
+        ? {
+            entryId: 'C35',
+            name: 'C35',
+            kind: 'concrete',
+            elastic: { E: 3.15e7, nu: 0.2, density: 24.516625 },
+          }
         : undefined,
   })
   const { workbench, session } = setup({ libraries })
@@ -550,8 +573,7 @@ test('redo 栈：任一新编辑清空；撤销 / 重做本身不产生新步', 
           [x, 0, 6],
           [x + 1, 0, 6],
         ],
-        sectionId: 6,
-        materialId: 5,
+        sectionId: 'sec-2',
       })
     })
     const payload = { action: 'create', member: body }
@@ -639,8 +661,7 @@ test('内存上限：总字节超限淘汰最旧；单份快照超上限也保�
 test('大文档（9800 构件）：快照字节与撤销耗时可测量，不无限增长', () => {
   const fixture = buildWorkspace('portal-frame').document
   const sectionId = fixture.frameSections[0]?.id
-  const materialId = fixture.materials[0]?.id
-  assert.ok(sectionId !== undefined && materialId !== undefined)
+  assert.ok(sectionId !== undefined)
   const memberCount = 9800
   // v7：每根构件两个 joint，坐标只在 joints[] 里。
   const bigJoints = Array.from({ length: memberCount }, (_, index) => [
@@ -657,7 +678,6 @@ test('大文档（9800 构件）：快照字节与撤销耗时可测量，不无
       id: index + 1,
       kind: 'frame' as const,
       sectionId,
-      materialId,
       joints: [index * 2 + 1, index * 2 + 2],
     })),
   }

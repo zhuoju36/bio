@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -25,21 +25,22 @@ import {
   membersBatchPatchRequest,
   membersBatchUpdateRequest,
 } from './struct-edit.ts'
-import {v8Document,  projectV6 } from './test-support.ts'
+import { projectV6 } from './test-support.ts'
+import type { DocumentV8CoordinateSource } from '@building-in-one/bio-struct-analysis'
+import { materialOf, rectFrameSection } from './struct-v8.ts'
 import type {
   GroupBatchAssignResult,
   StructEditResult,
   StructEditService,
 } from './struct-edit.ts'
 
-const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const SECTION_2 = { id: 2, name: '400×800', shape: 'rect' as const, params: { b: 0.4, h: 0.8 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const SECTION_2 = rectFrameSection('sec-2', '400×800', 'mat-1', 0.4, 0.8)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 三根框架同属一个显式编组（组 1）；两根带 beta/offsets 以验证补丁不抹字段。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '批量路径',
     units: 'SI',
@@ -52,7 +53,6 @@ function baseDocument(): ProjectDocument {
         id: 1,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         beta: 0.3,
         offsets: { i: [0.1, 0, 0] },
         points: [
@@ -65,7 +65,6 @@ function baseDocument(): ProjectDocument {
         id: 2,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [4, 0, 0],
           [4, 3, 0],
@@ -76,7 +75,6 @@ function baseDocument(): ProjectDocument {
         id: 3,
         kind: 'frame',
         sectionId: SECTION.id,
-        materialId: C30.id,
         points: [
           [8, 0, 0],
           [8, 3, 0],
@@ -86,6 +84,7 @@ function baseDocument(): ProjectDocument {
     ],
     frameSections: [SECTION, SECTION_2],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [{ id: 1, kind: 'group', name: '首段组', membership: 'explicit', attributes: {} }],
     supports: [],
@@ -104,7 +103,7 @@ interface Harness {
   readonly store: StructModelStore
 }
 
-function createHarness(document: ProjectDocument = baseDocument()): Harness {
+function createHarness(document: DocumentV8CoordinateSource = baseDocument()): Harness {
   const store = openStore(document)
   return {
     store,
@@ -134,8 +133,8 @@ function memberOf(document: ProjectDocument | ProjectDocumentV8, id: number) {
 
 
 /** 打开前把 v6 坐标形状夹具构造为 v7（打开只接受 v7）。 */
-function openStore(document: ProjectDocument): StructModelStore {
-  return StructModelStore.from(v8Document(document))
+function openStore(document: DocumentV8CoordinateSource): StructModelStore {
+  return StructModelStore.from(documentV8FromCoordinates(document).document)
 }
 
 test('membersBatchUpdateRequest：两根一次写入、一步撤销，未给字段保持原值', () => {
@@ -217,7 +216,7 @@ test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；
     membersBatchPatchRequest(service, {
       updates: [
         { id: 1, member: { sectionId: SECTION_2.id } },
-        { id: 2, member: { sectionId: 999 } },
+        { id: 2, member: { sectionId: 'sec-999' } },
       ],
     }),
     'member-section-missing',
@@ -254,7 +253,7 @@ test('按组赋值：编组内 3 根一次写入、一步撤销（批量原语�
   assert.equal(result.updated, 3)
   assert.equal(result.skipped.length, 0)
   assert.ok(result.document !== undefined, '成功响应带最新文档')
-  for (const id of [1, 2, 3]) assert.equal(memberOf(result.document, id)?.sectionId, 2)
+  for (const id of [1, 2, 3]) assert.equal(memberOf(result.document, id)?.sectionId, SECTION_2.id)
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
 
   assert.equal(store.undo(), true)

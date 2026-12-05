@@ -19,31 +19,29 @@ import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
-  StructSolverRegistryImpl,
-  documentV8FromCoordinates,
+  StructSolverRegistryImpl
 } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { DocumentV8CoordinateSource, Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
 import { LOAD_PARAM, structEditTools } from './struct-tools-edit.ts'
-import { v8Document } from './test-support.ts'
+import { materialOf, rectFrameSection, surfaceSectionOf } from './struct-v8.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const SECTION_2 = { id: 2, name: '400×700', shape: 'rect' as const, params: { b: 0.4, h: 0.7 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const SECTION_1 = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
+const SECTION_2 = rectFrameSection('sec-2', '400×700', 'mat-1', 0.4, 0.7)
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 
 /** 两根梁 + 一个荷载样式（荷载引用构件 1）。 */
-function baseDocument(): ProjectDocument {
+function baseDocument(): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'AI 编辑工具',
     units: 'SI',
@@ -58,7 +56,6 @@ function baseDocument(): ProjectDocument {
         kind: 'frame',
         name: 'B1',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -69,7 +66,6 @@ function baseDocument(): ProjectDocument {
         kind: 'frame',
         name: 'B2',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [0, 4, 0],
           [6, 4, 0],
@@ -78,6 +74,7 @@ function baseDocument(): ProjectDocument {
     ],
     frameSections: [SECTION_1, SECTION_2],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -106,7 +103,7 @@ interface Harness {
   readonly documentChangedCount: () => number
 }
 
-function createHarness(document: ProjectDocument | ProjectDocumentV8 = baseDocument()): Harness {
+function createHarness(document: DocumentV8CoordinateSource | ProjectDocumentV8 = baseDocument()): Harness {
   let documentChanged = 0
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
@@ -121,9 +118,9 @@ function createHarness(document: ProjectDocument | ProjectDocumentV8 = baseDocum
   })
   // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
   const opened =
-    (document as { readonly formatVersion?: unknown }).formatVersion === 7
+    (document as { readonly formatVersion?: unknown }).formatVersion === 8
       ? (document as ProjectDocumentV8)
-      : v8Document(document as ProjectDocument)
+      : documentV8FromCoordinates(document as DocumentV8CoordinateSource).document
   workbench.open(opened, { mode: 'editable' })
   const session = new DocumentSession()
   return {
@@ -184,7 +181,7 @@ function memberCornersOf(
   return legacyOf(document).members.find((member) => member.id === id)?.corners
 }
 
-function sectionOf(harness: Harness, id: number): number | undefined {
+function sectionOf(harness: Harness, id: number): string | undefined {
   return harness.workbench.document().members.find((member) => member.id === id)?.sectionId
 }
 
@@ -259,7 +256,7 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
     }
     assert.equal(value.member.id, 1)
     assert.equal(value.member.name, 'B1')
-    assert.equal(value.member.sectionId, 1)
+    assert.equal(value.member.sectionId, 'sec-1')
     assert.deepEqual(value.member.joints, [1, 2], '构件按 joint id 引用，不是坐标')
     assert.deepEqual(
       value.member.jointCoords.map((joint) => joint.coords),
@@ -274,13 +271,13 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
     assert.equal(value.references.patternLoads.length, 1)
     assert.deepEqual(
       value.sections.map((section) => section.id),
-      [1, 2],
+      ['sec-1', 'sec-2'],
     )
     assert.deepEqual(
       value.sections.map((section) => section.category),
       ['frame', 'frame'],
     )
-    assert.deepEqual(value.materials.map((material) => material.id), [1])
+    assert.deepEqual(value.materials.map((material) => material.id), ['mat-1'])
   }
 
   const loads = await call(harness, 'struct.list_loads')
@@ -303,7 +300,7 @@ test('update_member：改截面 + 细分 + 释放，恰好记 1 步，撤销恢�
 
   const result = await call(harness, 'struct.update_member', {
     id: 1,
-    member: { sectionId: 2, segments: 4, releases: { j: ['ry', 'rz'] } },
+    member: { sectionId: 'sec-2', segments: 4, releases: { j: ['ry', 'rz'] } },
   })
   assert.equal(result.ok, true, result.ok ? '' : result.error)
   if (result.ok) {
@@ -317,7 +314,7 @@ test('update_member：改截面 + 细分 + 释放，恰好记 1 步，撤销恢�
       'segments',
     ])
   }
-  assert.equal(sectionOf(harness, 1), 2)
+  assert.equal(sectionOf(harness, 1), 'sec-2')
   const edited = harness.workbench.document().members.find((member) => member.id === 1)
   assert.equal(edited?.segments, 4)
   assert.deepEqual(edited?.releases, { j: ['ry', 'rz'] })
@@ -332,12 +329,12 @@ test('update_member：改截面 + 细分 + 释放，恰好记 1 步，撤销恢�
     assert.equal(undone.value['members'], 2)
     assert.equal(undone.value['canRedo'], true)
   }
-  assert.equal(sectionOf(harness, 1), 1)
+  assert.equal(sectionOf(harness, 1), 'sec-1')
   assert.equal(undoSteps(harness), 0)
 
   const redone = await call(harness, 'struct.redo')
   assert.equal(redone.ok, true, redone.ok ? '' : redone.error)
-  assert.equal(sectionOf(harness, 1), 2)
+  assert.equal(sectionOf(harness, 1), 'sec-2')
   assert.equal(undoSteps(harness), 1)
 })
 
@@ -345,7 +342,7 @@ test('update_members：同一补丁批量改，1 步历史，撤销一次全部�
   const harness = createHarness()
   const result = await call(harness, 'struct.update_members', {
     ids: [1, 2],
-    member: { sectionId: 2 },
+    member: { sectionId: 'sec-2' },
   })
   assert.equal(result.ok, true, result.ok ? '' : result.error)
   if (result.ok) {
@@ -353,25 +350,25 @@ test('update_members：同一补丁批量改，1 步历史，撤销一次全部�
     assert.equal(result.value['recorded'], true)
     assert.deepEqual(result.value['ids'], [1, 2])
   }
-  assert.equal(sectionOf(harness, 1), 2)
-  assert.equal(sectionOf(harness, 2), 2)
+  assert.equal(sectionOf(harness, 1), 'sec-2')
+  assert.equal(sectionOf(harness, 2), 'sec-2')
   assert.equal(undoSteps(harness), 1, '批量也是一步')
 
   const undone = await call(harness, 'struct.undo')
   assert.equal(undone.ok, true)
-  assert.equal(sectionOf(harness, 1), 1)
-  assert.equal(sectionOf(harness, 2), 1)
+  assert.equal(sectionOf(harness, 1), 'sec-1')
+  assert.equal(sectionOf(harness, 2), 'sec-1')
 })
 
 test('update_members：批内一根不存在 → 整批拒绝、不写、不记步', async () => {
   const harness = createHarness()
   const result = await call(harness, 'struct.update_members', {
     ids: [1, 999],
-    member: { sectionId: 2 },
+    member: { sectionId: 'sec-2' },
   })
   assert.equal(result.ok, false)
   if (!result.ok) assert.match(result.error, /999/)
-  assert.equal(sectionOf(harness, 1), 1, '失败不能留下半套修改')
+  assert.equal(sectionOf(harness, 1), 'sec-1', '失败不能留下半套修改')
   assert.equal(undoSteps(harness), 0)
 })
 
@@ -424,8 +421,7 @@ test('delete_joints：批量删节点 = 一步历史；缺省自动修正刚性�
         [10, 0, 0],
         [12, 0, 0],
       ],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
     },
   })
   assert.equal(temporary.ok, true, temporary.ok ? '' : temporary.error)
@@ -480,8 +476,7 @@ test('add_member：按端点/截面/材料新建 frame，1 步历史，undo 移�
         [0, 8, 0],
         [6, 8, 0],
       ],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
       name: 'B3',
     },
   })
@@ -981,11 +976,11 @@ test('update_member：不支持的字段显式拒绝，不写、不记步', asyn
   const harness = createHarness()
   const result = await call(harness, 'struct.update_member', {
     id: 1,
-    member: { sectionId: 2, taper: { i: 0.5 } },
+    member: { sectionId: 'sec-2', taper: { i: 0.5 } },
   })
   assert.equal(result.ok, false)
   if (!result.ok) assert.match(result.error, /taper/)
-  assert.equal(sectionOf(harness, 1), 1)
+  assert.equal(sectionOf(harness, 1), 'sec-1')
   assert.equal(undoSteps(harness), 0)
 })
 
@@ -1010,7 +1005,7 @@ test('update_member：改成原值（无变化）不记步', async () => {
   const harness = createHarness()
   const result = await call(harness, 'struct.update_member', {
     id: 1,
-    member: { sectionId: 1 },
+    member: { sectionId: 'sec-1' },
   })
   assert.equal(result.ok, true)
   if (result.ok) {
@@ -1022,7 +1017,7 @@ test('update_member：改成原值（无变化）不记步', async () => {
 
 test('参数校验：缺少 id / ids 为空 → 失败且不记步（runTool 的 issues 可读）', async () => {
   const harness = createHarness()
-  const missing = await call(harness, 'struct.update_member', { member: { sectionId: 2 } })
+  const missing = await call(harness, 'struct.update_member', { member: { sectionId: 'sec-2' } })
   assert.equal(missing.ok, false)
   if (!missing.ok) assert.ok((missing.issues ?? []).some((issue) => issue.includes('id')))
   const empty = await call(harness, 'struct.update_members', { ids: [], member: { beta: 0.1 } })
@@ -1033,22 +1028,22 @@ test('参数校验：缺少 id / ids 为空 → 失败且不记步（runTool 的
 test('锁定：服务端锁定时修改类工具 / undo 拒绝，只读仍可用，文档与历史都不变', async () => {
   const harness = createHarness()
   harness.session.setLocked(true)
-  const edit = await call(harness, 'struct.update_member', { id: 1, member: { sectionId: 2 } })
+  const edit = await call(harness, 'struct.update_member', { id: 1, member: { sectionId: 'sec-2' } })
   assert.equal(edit.ok, false)
   if (!edit.ok) assert.match(edit.error, /已锁定/)
   const undo = await call(harness, 'struct.undo')
   assert.equal(undo.ok, false)
   if (!undo.ok) assert.match(undo.error, /已锁定/)
-  assert.equal(sectionOf(harness, 1), 1)
+  assert.equal(sectionOf(harness, 1), 'sec-1')
   assert.equal(undoSteps(harness), 0)
 
   const read = await call(harness, 'struct.list_loads')
   assert.equal(read.ok, true, '只读不受锁影响')
 
   harness.session.setLocked(false)
-  const unlocked = await call(harness, 'struct.update_member', { id: 1, member: { sectionId: 2 } })
+  const unlocked = await call(harness, 'struct.update_member', { id: 1, member: { sectionId: 'sec-2' } })
   assert.equal(unlocked.ok, true)
-  assert.equal(sectionOf(harness, 1), 2)
+  assert.equal(sectionOf(harness, 1), 'sec-2')
 })
 
 test('undo / redo：没有可撤销 / 可重做的一步时给出可操作失败，不改文档', async () => {
@@ -1168,7 +1163,7 @@ test('list_joints：列出 joint id + 坐标 + 引用对象，分页与上限生
 })
 
 test('list_joints：支座 / 结点荷载按 joint id 归到节点（AI 移动前能看到锚了什么）', async () => {
-  const migrated = v8Document(baseDocument())
+  const migrated = documentV8FromCoordinates(baseDocument()).document
   const withAnchors: ProjectDocumentV8 = {
     ...migrated,
     // ADR-0057：支座是结点属性，不是独立实体。
@@ -1228,16 +1223,15 @@ test('execute：translate_members dz=1 整体平移、一步撤销、结果过�
 
 test('execute：move_joint 移动共享节点时同时改多根构件，历史标签可读', async () => {
   const document = baseDocument()
-  const shared: ProjectDocument = {
+  const shared: DocumentV8CoordinateSource = {
     ...document,
     members: [
-      document.members[0] as ProjectDocument['members'][number],
+      document.members[0] as DocumentV8CoordinateSource['members'][number],
       {
         id: 2,
         kind: 'frame',
         name: 'B2',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [6, 0, 0],
           [6, 0, 4],
@@ -1398,7 +1392,7 @@ test('rotate_members：空 ids / 零轴 / 不存在的构件 → 领域失败，
 })
 
 /** 两根柱 + 一根梁共享 (0,0,4)：给"联动 / 拆开"两种语义用。 */
-function sharedNodeDocument(): ProjectDocument {
+function sharedNodeDocument(): DocumentV8CoordinateSource {
   const document = baseDocument()
   return {
     ...document,
@@ -1408,7 +1402,6 @@ function sharedNodeDocument(): ProjectDocument {
         kind: 'frame',
         name: 'C1',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -1419,7 +1412,6 @@ function sharedNodeDocument(): ProjectDocument {
         kind: 'frame',
         name: 'B1',
         sectionId: SECTION_1.id,
-        materialId: C30.id,
         points: [
           [0, 0, 4],
           [3, 0, 4],
@@ -1510,7 +1502,7 @@ test('锁定：几何移动工具被拒，list_joints 只读仍可用', async ()
 
 /* ───────────────────── 面构件 AI 工具（add / update） ───────────────────── */
 
-const AI_SURFACE_SECTION = { id: 11, name: '板 150', params: { thickness: 0.15 } }
+const AI_SURFACE_SECTION = surfaceSectionOf('sec-11', '板 150', 'mat-1', 0.15)
 const AI_SURFACE_TRIANGLE = [
   [0, 0, 0],
   [4, 0, 0],
@@ -1523,7 +1515,7 @@ const AI_SURFACE_QUAD = [
   [0, 4, 3],
 ]
 
-function aiSurfaceDocument(): ProjectDocument {
+function aiSurfaceDocument(): DocumentV8CoordinateSource {
   return { ...baseDocument(), nextId: 12, surfaceSections: [AI_SURFACE_SECTION] }
 }
 
@@ -1532,8 +1524,7 @@ test('struct.add_surface_member：建三角面、一条 undo、get_member 返回
   const beforeUndo = undoSteps(harness)
   const created = await call(harness, 'struct.add_surface_member', {
     points: AI_SURFACE_TRIANGLE,
-    surfaceSectionId: 11,
-    materialId: 1,
+    surfaceSectionId: 'sec-11',
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
@@ -1571,8 +1562,7 @@ test('struct.add_surface_member：四角面 + plate；退化 / 非共面 / 错�
   const harness = createHarness(aiSurfaceDocument())
   const created = await call(harness, 'struct.add_surface_member', {
     points: AI_SURFACE_QUAD,
-    surfaceSectionId: 11,
-    materialId: 1,
+    surfaceSectionId: 'sec-11',
     name: 'AI 楼板',
     surface: { behavior: 'plate' },
   })
@@ -1588,10 +1578,10 @@ test('struct.add_surface_member：四角面 + plate；退化 / 非共面 / 错�
   const before = harness.workbench.document()
   const beforeUndo = undoSteps(harness)
   for (const args of [
-    { points: [[0, 0, 0], [4, 0, 0], [4, 0, 0]], surfaceSectionId: 11, materialId: 1 },
-    { points: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]], surfaceSectionId: 11, materialId: 1 },
-    { points: AI_SURFACE_TRIANGLE, surfaceSectionId: 1, materialId: 1 },
-    { points: [[0, 0, 0], [1, 0, 0]], surfaceSectionId: 11, materialId: 1 },
+    { points: [[0, 0, 0], [4, 0, 0], [4, 0, 0]], surfaceSectionId: 'sec-11'},
+    { points: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]], surfaceSectionId: 'sec-11'},
+    { points: AI_SURFACE_TRIANGLE, surfaceSectionId: 'sec-1'},
+    { points: [[0, 0, 0], [1, 0, 0]], surfaceSectionId: 'sec-11'},
   ]) {
     const rejected = await call(harness, 'struct.add_surface_member', args)
     assert.equal(rejected.ok, false)
@@ -1604,8 +1594,7 @@ test('struct.update_surface_member：改截面 / 材料 / 名称 / 角点 / 面�
   const harness = createHarness(aiSurfaceDocument())
   const created = await call(harness, 'struct.add_surface_member', {
     points: AI_SURFACE_TRIANGLE,
-    surfaceSectionId: 11,
-    materialId: 1,
+    surfaceSectionId: 'sec-11',
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
@@ -1614,7 +1603,7 @@ test('struct.update_surface_member：改截面 / 材料 / 名称 / 角点 / 面�
   const updated = await call(harness, 'struct.update_surface_member', {
     id,
     points: AI_SURFACE_QUAD,
-    surfaceSectionId: 11,
+    surfaceSectionId: 'sec-11',
     name: '改名面',
     surface: { behavior: 'membrane' },
   })
@@ -1637,7 +1626,7 @@ test('struct.update_surface_member：改截面 / 材料 / 名称 / 角点 / 面�
   const after = harness.workbench.document()
   for (const args of [
     { id },
-    { id: 999, surfaceSectionId: 11 },
+    { id: 999, surfaceSectionId: 'sec-11' },
     { id, points: [[0, 0, 0], [1, 0, 0]] },
   ]) {
     const rejected = await call(harness, 'struct.update_surface_member', args)
@@ -1651,8 +1640,7 @@ test('struct.delete_members：删除面构件回归（一条 undo）', async () 
   const harness = createHarness(aiSurfaceDocument())
   const created = await call(harness, 'struct.add_surface_member', {
     points: AI_SURFACE_TRIANGLE,
-    surfaceSectionId: 11,
-    materialId: 1,
+    surfaceSectionId: 'sec-11',
   })
   assert.equal(created.ok, true)
   if (!created.ok) return

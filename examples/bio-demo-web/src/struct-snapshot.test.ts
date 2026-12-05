@@ -43,6 +43,7 @@ import {
 import type { SerializedAnalysisRun, SerializedCaseResult, StructSnapshot } from './struct-snapshot.ts'
 import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
 import { buildWorkspace } from './model.ts'
+import { rectFrameSection } from './struct-v8.ts'
 import { addMemberFromCoords, patchMemberFromCoords } from './test-support.ts'
 import { solveRequest } from './solve.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
@@ -152,8 +153,8 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   )
 
   assert.equal(snapshot.document?.name, '门式刚架')
-  // 显示路径硬切 v7：快照的文档是 joints 一等实体，不是 v6 视图。
-  assert.equal(snapshot.document?.formatVersion, 7)
+  // 显示路径直接读 v8：快照的文档是 joints 一等实体、材料/截面对象化。
+  assert.equal(snapshot.document?.formatVersion, 8)
   assert.ok((snapshot.document?.joints.length ?? 0) > 0)
   assert.ok(snapshot.document?.members.every((member) => Array.isArray(member.joints)))
   assert.equal(snapshot.documentError, null)
@@ -310,7 +311,7 @@ test('快照：memberToElements 派生失败时为 undefined（不把半截映�
   // 有文档、可分析，但引用了不存在的截面 → 派生显式失败。
   const broken = {
     ...portalFrameDocument(),
-    members: portalFrameDocument().members.map((member) => ({ ...member, sectionId: 999 })),
+    members: portalFrameDocument().members.map((member) => ({ ...member, sectionId: 'sec-999' })),
   }
   const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => broken }))
 
@@ -365,7 +366,7 @@ test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const snapshot = buildStructSnapshot(
-    fakeAnalysisService({ document: () => store.documentV7(), documentIssues: () => [] }),
+    fakeAnalysisService({ document: () => store.documentV8(), documentIssues: () => [] }),
   )
 
   assert.ok(Array.isArray(snapshot.warnings), '可派生时应给出 warning 清单（空数组也不是 undefined）')
@@ -391,7 +392,7 @@ test('快照：两端都连在构件上 → warnings 里没有悬空端点', () 
     stiffness: [0, 0, 1e6, 0, 0, 0],
   })
   const snapshot = buildStructSnapshot(
-    fakeAnalysisService({ document: () => store.documentV7(), documentIssues: () => [] }),
+    fakeAnalysisService({ document: () => store.documentV8(), documentIssues: () => [] }),
   )
   assert.deepEqual(
     (snapshot.warnings ?? []).filter((warning) => warning.code === 'link-dangling-endpoint'),
@@ -411,7 +412,7 @@ test('快照：warnings 读不到时为 undefined（没文档 / 禁止分析 / �
 
   const broken = {
     ...portalFrameDocument(),
-    members: portalFrameDocument().members.map((member) => ({ ...member, sectionId: 999 })),
+    members: portalFrameDocument().members.map((member) => ({ ...member, sectionId: 'sec-999' })),
   }
   assert.equal(buildStructSnapshot(fakeAnalysisService({ document: () => broken })).warnings, undefined)
 })
@@ -431,7 +432,7 @@ test('缓存：文档不变不重算派生（命中缓存），编辑后失效�
   let revision = 9701
   const workspaceId = 'snapshot-cache-test'
   const service = fakeAnalysisService({
-    document: () => store.documentV7(),
+    document: () => store.documentV8(),
     documentIssues: () => [],
     revision: () => revision,
   })
@@ -1078,11 +1079,11 @@ test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=f
 
   // 改梁截面（300×600 → 300×650）：派生 IR 变，inputHash 随之变化。
   workbench.edit((store) => {
-    store.updateFrameSection(7, {
-      name: '截面 300×650',
-      shape: 'rect',
-      params: { b: 0.3, h: 0.65 },
-    })
+    // B1 用的是 sec-2（300×600）；改成 300×650 后派生 IR 与 inputHash 都会变。
+    store.updateFrameSection(
+      'sec-2',
+      rectFrameSection('sec-2', '截面 300×650', 'mat-1', 0.3, 0.65),
+    )
   })
 
   const stale = buildStructSnapshot(workbench)

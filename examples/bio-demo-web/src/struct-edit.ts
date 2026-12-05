@@ -509,7 +509,7 @@ function currentDocument(
 }
 
 /**
- * 预览读文档：与执行读**同一份** v7 文档（`document()` 已是唯一出口）。
+ * 预览读文档：与执行读**同一份** v8 文档（`document()` 已是唯一出口）。
  *
  * 变换 / 复制 / 阵列 / 镜像的预览都按 joint id 判定（`targets.jointIds`），
  * 不再为"旧宿主只有 v6 快照"留换算分支——v6 编辑视图已删除（ADR-0056）。
@@ -1588,6 +1588,20 @@ function parseMemberDefinition(
     // kind 已非法：不再按任何一种几何解释 points，避免叠加误导性的第二个错误。
   }
 
+  // 旧客户端 / 脚本仍可能带 materialId（v7 的字段）：显式拒绝，不静默忽略——
+  // 静默忽略会让用户以为"同形状换材料"生效了，实际材料来自已有截面的 part。
+  if (hasOwn(raw, 'materialId')) {
+    issues.push(
+      issue(
+        'member-material-removed',
+        `v8 的构件没有 materialId（材料由截面的 parts 承载，ADR-0059 §3）；` +
+          '收到 materialId 时不会静默忽略。请改截面的 part 材料，或复制一条新截面' +
+          '（同几何、不同 part 材料）再改构件的 sectionId，然后删除该字段。',
+        'member.materialId',
+      ),
+    )
+  }
+
   // ── 截面：按构件类别解析到对应集合（v8 三族）────────────────────────
   //
   // v8 构件**没有 materialId**：材料由截面的 parts（solid 由 SolidSection）
@@ -2316,7 +2330,11 @@ export const MEMBER_UPDATE_FIELDS = [
 export function unknownMemberUpdateFields(value: unknown): readonly string[] {
   if (!isRecord(value)) return []
   const allowed = MEMBER_UPDATE_FIELDS as readonly string[]
-  return Object.keys(value).filter((key) => !allowed.includes(key))
+  // `materialId` 不放进"未知字段"：v8 删掉构件级材料后，它需要一个专门、
+  // 可操作的错误码（`member-material-removed`）告诉调用方材料去哪了；
+  // 混进"拼错的键"里只会让人以为是自己拼错了。检查在
+  // {@link parseMemberAttributes} 里，先于本函数的调用方进入 store。
+  return Object.keys(value).filter((key) => !allowed.includes(key) && key !== 'materialId')
 }
 
 /**
@@ -3600,7 +3618,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       ),
     ])
   }
-  // v7 硬切：编组写入口只读 v7 文档；旧的 `nodeRefs`（按坐标引用节点）已删除。
+  // v7 硬切：编组写入口只读 v8 文档；旧的 `nodeRefs`（按坐标引用节点）已删除。
   if (payload['nodeRefs'] !== undefined) {
     return fail([groupNodeRefsRemovedIssue('nodeRefs')])
   }
@@ -3915,7 +3933,7 @@ function groupSuccess(
  *
  * v6 的节点成员是**坐标**（`Group.nodeRefs`），量化后存盘、几何一改就可能悬空；
  * v7 的 joint 是持久身份，节点成员直接存 `jointIds`。三条编组写路径
- * （create / update / assign·unassign）只接受 v7 文档（`document()` 是唯一出口）：
+ * （create / update / assign·unassign）只接受 v8 文档（`document()` 是唯一出口）：
  *
  *  - 建组：`store.addGroupV7`（+ 同一事务里写构件 / 连接 / 节点成员）；
  *  - 改组：`store.updateGroupV7`，**保留**已有 `jointIds`（改名不能顺手清成员）；
@@ -5177,7 +5195,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
  *   POST   /api/struct/joints/join       合并 `{ target, source }`
  *   POST   /api/struct/joints/:id/split  拆分（同坐标多身份）
  *
- * 这些端点直接读写 store 的 v7 文档（`addJoints` / `updateJoint` /
+ * 这些端点直接读写 store 的 v8 文档（`addJoints` / `updateJoint` /
  * `removeJoint` / `joinJoints` / `splitJoint`），**不经过 `toV7PreservingJoints`
  * 整份换算**——10 万构件上一次编辑不再先花约 1 s 重建 joints 表。
  * ══════════════════════════════════════════════════════════════════════════ */
@@ -5367,7 +5385,7 @@ function parseJointName(
  * 一个 joint 被哪些文档实体引用（删除前的 409 清单 / 默认自动修正的说明）。
  *
  * 与 store `jointReferences` 同一口径（构件端点 / 内部连接点 / 节点荷载 /
- * 编组 / 刚性连接），但这里只读 v7 文档、**不写、不占用撤销步**——DELETE 的
+ * 编组 / 刚性连接），但这里只读 v8 文档、**不写、不占用撤销步**——DELETE 的
  * 拒绝要在 `edit()` 之外先算出来，才能带上完整引用清单。
  *
  * `blocking` 是本次"自动修正引用"的边界：构件端点 / 内部连接点无法自动修正

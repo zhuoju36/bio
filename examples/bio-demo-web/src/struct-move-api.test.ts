@@ -14,15 +14,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSection } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, FrameSectionDef, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { membersRequest, nodesRequest } from './struct-edit.ts'
 import type { StructEditResult, StructEditService } from './struct-edit.ts'
 import {v8Document,  isolatedJointCoords, linkPositions, pointsOf, projectV6, rigidLinkPositions } from './test-support.ts'
 
-const SECTION: FrameSection = {
+const SECTION: FrameSectionDef = {
   id: 1,
   name: '300×600',
   shape: 'rect',

@@ -40,13 +40,13 @@ import { test } from 'node:test'
 import type {
   DocumentMember,
   Load,
-  StructMaterial,
+  MaterialDef,
   ProjectDocument,
-  FrameSection,
+  FrameSectionDef,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { loadsRequest, loadsSnapshot } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -73,13 +73,13 @@ const W = 10_000
 const CANTILEVER = 3
 const P = 10_000
 
-const SECTION: FrameSection = {
+const SECTION: FrameSectionDef = {
   id: 10,
   name: '300×600',
   shape: 'rect',
   params: { b: B, h: H },
 }
-const C30: StructMaterial = {
+const C30: MaterialDef = {
   id: 11,
   name: 'C30',
   kind: 'concrete',

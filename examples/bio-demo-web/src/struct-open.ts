@@ -214,7 +214,7 @@ export function openRequest(
     }
   }
 
-  // 版本门：**只接受 v7**（ADR-0056）；v4 / v5 / v6 文件已不再支持读取，
+  // 版本门：**只接受 v8**（ADR-0056）；v4 / v5 / v6 文件已不再支持读取，
   // `normalizeOpenDocument` 会给出可操作的 `format-version-unsupported`。
   let loaded: ProjectDocumentV8
   try {
