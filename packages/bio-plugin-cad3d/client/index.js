@@ -472,6 +472,10 @@ import {
   saveView,
 } from './geo-view-store.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
+import {
+  BREP_TESSELLATE_DEFAULTS,
+  createBrepTessellationScheduler,
+} from './geo-brep-tessellation.js'
 import { formatZebraState } from './geo-zebra.js'
 import { CAD_RIBBON_TABS, applyCadRibbonLayout } from './ribbon-layout.js'
 import { createSolidSession } from './session.js'
@@ -1099,10 +1103,85 @@ export default {
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
     /**
+     * 中性 Brep 显示三角化调度（M2-B）：内存缓存 + 并发 2 的请求队列 + 预算。
+     *
+     * 所有网格只在这里（内存）与视口（three）里出现，**不写文档**；文档写回/
+     * 撤销换几何时 `syncDocument` 会让失效缓存退出。`onMesh` 到达后只替换该
+     * brep 的视觉（`geoOverlay.updateBrepMesh`），随后继续排下一批。
+     */
+    /** 三角化状态栏句柄（注册在状态栏段；调度进度变化时 update）。 */
+    let tessellationStatusHandle = null
+    const brepTessellation = createBrepTessellationScheduler({
+      fetchImpl: (path, init) => globalThis.fetch(path, init),
+      concurrency: BREP_TESSELLATE_DEFAULTS.concurrency,
+      budget: BREP_TESSELLATE_DEFAULTS.budget,
+      onChange: () => {
+        tessellationStatusHandle?.update?.()
+      },
+      onMesh: (id) => {
+        geoOverlay?.updateBrepMesh?.(id)
+        // 一批完成后再扫下一批可见 brep；这里只做去抖，不重复扫描。
+        requestBrepTessellationPass()
+      },
+      onError: () => {
+        // 失败保留 bbox；属性面板/状态栏给原因，不弹 toast（避免坏对象刷屏）。
+      },
+    })
+    /**
      * 左栏项目浏览器的外部刷新钩子：命名视图/工作平面不在几何文档里，
      * 加载/删除后不会触发 `geoSession` 的订阅；这里给浏览器一个显式刷新入口。
      */
     const browserRefreshHandlers = new Set()
+    /** 三角化调度去抖定时器（文档变化 / 网格到达 / 相机变化各一条）。 */
+    let brepTessellationTimer = null
+    let brepTessellationCameraTimer = null
+
+    /**
+     * 请求跑一次“可见 brep 入队”。多个触发源（文档加载、网格到达、相机变化）
+     * 合并成一次尾沿，避免一次加载里反复扫视锥。
+     */
+    function requestBrepTessellationPass(delayMs = 150) {
+      if (brepTessellationTimer !== null) return
+      brepTessellationTimer = setTimeout(() => {
+        brepTessellationTimer = null
+        runBrepTessellationPass()
+      }, Math.max(0, delayMs))
+    }
+
+    /** 相机停下 300 ms 后再按新的可见集调度（拖动过程中不扫整份文档）。 */
+    function handleBrepTessellationCameraChange() {
+      if (brepTessellationCameraTimer !== null) clearTimeout(brepTessellationCameraTimer)
+      brepTessellationCameraTimer = setTimeout(() => {
+        brepTessellationCameraTimer = null
+        requestBrepTessellationPass(0)
+      }, 300)
+    }
+
+    /**
+     * 一次调度：队列/在飞为空时才扫可见集，入队最多 `maxPerPass` 个。
+     *
+     * 不在每次网格到达时重扫（3 万 brep 的视锥/距离计算代价远高于一次
+     * sidecar 三角化）；一批 24 个全部处理完后自然进入下一批。
+     */
+    function runBrepTessellationPass() {
+      if (geoOverlay === null) return
+      const state = brepTessellation.state()
+      if (state.queued + state.running > 0) return
+      const candidates =
+        geoOverlay.collectBrepTessellationCandidates?.({
+          limit: BREP_TESSELLATE_DEFAULTS.maxPerPass,
+          selectedIds: geoSession.getSelectedIds(),
+        }) ?? []
+      for (const candidate of candidates) {
+        brepTessellation.enqueue({
+          id: candidate.id,
+          brep: candidate.brep,
+          priority: candidate.priority,
+          params: { maxTriangles: candidate.maxTriangles },
+        })
+      }
+    }
+
     function refreshProjectBrowser() {
       for (const handler of [...browserRefreshHandlers]) {
         try {
@@ -3703,6 +3782,11 @@ export default {
         geoOverlay = createGeoViewportOverlay(geoSession, next, {
           // 内核曲面网格（P172）：视口订阅它的就绪/更新事件重绘。
           surfaceSession,
+          // M2-B：中性 Brep 的显示网格缓存（内存，不写文档）。视口每次重建
+          // 按 id 取；网格到达时只替换该对象，不重建全场景。
+          brepMesh: (id, brep) => brepTessellation.meshOf(id, brep),
+          // 相机变化（视口监听 controls change 后回调）→ 去抖后按新可见集调度。
+          onCameraChange: handleBrepTessellationCameraChange,
           // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
           // P200：pointer 透传给子对象模式（网格面要按页面坐标重新射线取三角形）。
           onPick: (hit, modifiers, pointer) => handleGeoPick(hit, modifiers, pointer),
@@ -3858,6 +3942,8 @@ export default {
         if (drawController?.isActive?.() === true) drawController.refreshPreview()
         // 命令行浮层挂在视口 root 上（视口重挂时重新接上，不重建 DOM）。
         commandLine?.attach?.(next.domElement?.parentElement ?? null)
+        // M2-B：视口就绪/重挂后按当前相机调度一次可见 brep 三角化。
+        requestBrepTessellationPass(0)
       },
     })
 
@@ -3941,6 +4027,8 @@ export default {
       meshSession,
       // B-rep 结果区（kind/volume/area/faceCount/valid，P181/M4）。
       brepSession,
+      // M2-B：中性 Brep 显示三角化的排队/三角数/失败原因（只读）。
+      brepTessellation,
       // P200：过滤器 / 子对象 / 隐藏隔离状态（面板只读展示，与状态栏同口径）。
       filters: selectionFilters,
       subSelection,
@@ -11744,6 +11832,49 @@ export default {
     }
 
     /**
+     * 中性 Brep 显示三角化状态项（M2-B）：「三角化中 N/M」/「三角化 · N 个」。
+     *
+     * 三角化在后台按可见集进行，这个状态项是用户唯一能看到的全局进度；点击
+     * 立即按当前相机重新调度一次（相机移动后事件被去抖，用户也可以手动催）。
+     * 失败/预算用尽用 warn 色，并与属性面板的逐对象原因同口径。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      tessellationStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.brep-tessellation',
+        commandId: 'cad3d.geo.brepTessellation',
+        text: () => brepTessellation.statusText(),
+        title: () => {
+          const state = brepTessellation.state()
+          if (state.queued + state.running > 0) {
+            return (
+              `正在三角化可见 Brep：已完成 ${state.done}、在飞 ${state.running}、` +
+              `排队 ${state.queued}（并发 ${state.concurrency}）`
+            )
+          }
+          if (state.budgetExhausted) {
+            return `本次会话三角化预算 ${state.budget} 个已用尽；移动相机/选中其它对象不会继续排队`
+          }
+          if (state.failed > 0) {
+            return `有 ${state.failed} 个 Brep 三角化失败，属性面板给出原因；其余已用真实网格显示`
+          }
+          if (state.done > 0) {
+            return `已三角化 ${state.done} 个 Brep、${state.triangles} 个三角形（显示缓存，不写文档）`
+          }
+          return '可见 Brep 会在相机停稳后自动三角化；失败保留 bbox 线框'
+        },
+        tone: () => {
+          const state = brepTessellation.state()
+          if (state.queued + state.running > 0) return 'ok'
+          if (state.budgetExhausted || state.failed > 0) return 'warn'
+          return state.done > 0 ? 'ok' : 'muted'
+        },
+        order: 63,
+        enabled: () => geoSession.getState().loaded,
+        onClick: () => requestBrepTessellationPass(0),
+      })
+    }
+
+    /**
      * 图层状态项：「图层：<当前层名>」。
      *
      * 只读展示（没有 onClick）：切层/改名的入口在图层面板与「图层」组，
@@ -12233,12 +12364,19 @@ export default {
         // 首屏加载不算用户写；之后的引用变化（命令 / AI / undo / 外部刷新）
         // 都让 dock 的共享版本 +1，AI 提案应用前据此发现"文档已被改过"。
         if (!first && nextDocument !== null) commandDock?.noteDocumentChange?.()
+        // M2-B：文档换版后缓存的显示网格可能已对应旧几何；失效的丢掉，再
+        // 按新的可见集调度（首屏同样走这里，不阻塞导入/加载）。
+        brepTessellation.syncDocument(nextDocument)
+        requestBrepTessellationPass(0)
       }
+      // 选择变化也重排一次（选中对象优先）；队列非空时 run 会直接返回。
+      requestBrepTessellationPass(200)
       // P293：文档变化（拖极点写入/撤销/重开）→ 编辑中的控制网覆盖层跟随文档。
       if (nurbsSurfaceEditTarget !== null) {
         refreshNurbsSurfaceEditOverlay(geoSession.getState())
       }
       geoStatusHandle?.update?.()
+      tessellationStatusHandle?.update?.()
       layerStatusHandle?.update?.()
       blockEditStatusHandle?.update?.()
       selectionStatusHandle?.update?.()
@@ -12532,6 +12670,45 @@ export default {
       pickBodyAt: (x, y) => (view === null ? null : view.pickBody?.(x, y) ?? null),
       projectBody: (id) => (view === null ? null : view.projectBody?.(id) ?? null),
       brepObjectCount: () => (view === null ? 0 : view.brepObjectCount?.() ?? 0),
+      // M2-B：中性 Brep 显示三角化的验收/调试入口。
+      //  - state：队列/在飞/完成/失败/预算/三角总数（状态栏同一份）；
+      //  - info(id)：该 brep 的排队/失败原因/三角数；
+      //  - meshInfo(id)：视口里是否真的拿到了网格（缓存，不代表文档字段）；
+      //  - candidates：当前相机下会入队的可见 brep（只读，不排队）；
+      //  - pass：立即按当前可见集调度一次；retry：手动重试失败项。
+      brepTessellationState: () => brepTessellation.state(),
+      setBrepTessellationBudget: (value) => brepTessellation.setBudget(value),
+      brepTessellationInfo: (id) => brepTessellation.info(id),
+      brepTessellationPass: () => {
+        runBrepTessellationPass()
+        return brepTessellation.state()
+      },
+      brepTessellationRetry: (id) => {
+        const state = geoSession.getState()
+        const object = state.document?.objects?.find((candidate) => candidate?.id === id)
+        if (object?.kind !== 'brep') return false
+        const retried = brepTessellation.retry(id, { brep: object.brep, priority: -1 })
+        if (retried) requestBrepTessellationPass(0)
+        return retried
+      },
+      brepMeshCandidates: (options) =>
+        geoOverlay?.collectBrepTessellationCandidates?.({
+          ...(options ?? {}),
+          selectedIds: geoSession.getSelectedIds(),
+        }) ?? [],
+      brepMeshInfo: (id) =>
+        geoOverlay?.brepMeshInfo?.(id) ?? { cached: false, triangleCount: 0, vertexCount: 0 },
+      /** 验收：对某个 brep 再触发一次“网格到达”切换，返回是否画上。 */
+      brepUpdateMesh: (id) => geoOverlay?.updateBrepMesh?.(id) ?? false,
+      // 视口里真实画了什么（bbox 拾取盒 vs 可见网格 vs 合批条目）——验收用。
+      brepVisualInfo: (id) =>
+        geoOverlay?.brepVisualInfo?.(id) ?? {
+          objects: 0,
+          meshObjects: 0,
+          bboxPicks: 0,
+          batched: false,
+          batchedEntry: false,
+        },
       // M7 选择/变换：验收脚本可直接驱动这些入口（也可用真实鼠标事件）。
       selectedIds: () => geoSession.getSelectedIds(),
       selectionSummary: () => {
@@ -13312,6 +13489,10 @@ export default {
       brepSession.release()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
+      tessellationStatusHandle?.dispose?.()
+      if (brepTessellationTimer !== null) clearTimeout(brepTessellationTimer)
+      if (brepTessellationCameraTimer !== null) clearTimeout(brepTessellationCameraTimer)
+      brepTessellation.dispose()
       sdfStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()
       selectionStatusHandle?.dispose?.()

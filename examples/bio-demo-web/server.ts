@@ -142,6 +142,16 @@ import {
   resolveGeoSurfaceRoute,
 } from './src/geo-surface-api.ts'
 import { createGeoDxfGateway, geoDxfExportRequest, geoDxfImportRequest } from './src/geo-dxf-api.ts'
+/**
+ * Brep 显示三角化（M2-B）：`geom-sidecar --tessellate` 的服务端薄封装。
+ * 只在请求时 spawn；sidecar 缺失是 503 能力缺失，不阻塞服务启动。
+ */
+import {
+  MAX_TESSELLATE_BODY_BYTES,
+  createGeoBrepTessellateService,
+  createGeomSidecarTessellateKernel,
+  resolveGeoBrepTessellateRoute,
+} from './src/geo-brep-tessellate-api.ts'
 import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
 // 原生 3dm sidecar（B 原型）：按路径读大文件，绕开 wasm 的 4 GB 地址空间。
 // 这里的 import 只是装配；Python/rhino3dm 是否可用由 `probeNative3dm` 在
@@ -449,6 +459,18 @@ const resultPersistence = createResultPersistence({
  * 只会让一次误切专业丢掉未保存的几何。
  */
 const geoService = createGeoService({ dataDir: DATA_DIR })
+/**
+ * 中性 Brep 显示三角化服务（M2-B）：**不碰文档**，mesh 只回给客户端做显示缓存。
+ * 进程级单例，内部限制同时 2 个 geom-sidecar；二进制路径/超时可用
+ * `GEOM_SIDECAR_BIN` / `BIO_GEOM_TESS_TIMEOUT_MS` 覆盖。
+ */
+const geoBrepTessellateService = createGeoBrepTessellateService(
+  createGeomSidecarTessellateKernel({
+    ...(process.env['BIO_GEOM_TESS_TIMEOUT_MS'] === undefined
+      ? {}
+      : { timeoutMs: Number(process.env['BIO_GEOM_TESS_TIMEOUT_MS']) }),
+  }),
+)
 /**
  * 工作区根注册表（服务端权威，持久化在 `DATA_DIR/workspace-roots.json`）。
  *
@@ -6116,6 +6138,34 @@ async function handleRequest(
           return
         }
         const result = await geoSurfaceResponse(request, route.action)
+        json(response, result.status, result.body)
+        return
+      }
+      // 中性 Brep 三角化（M2-B）：几何文档只读，mesh 是显示缓存。
+      // 路径/方法判定在 `resolveGeoBrepTessellateRoute`（纯函数），这里只读
+      // body（16 MiB 上限）并写帧；sidecar 缺失/超时由服务映射成 503/504。
+      if (url.pathname === '/api/geo/brep/tessellate') {
+        const route = resolveGeoBrepTessellateRoute(request.method ?? 'GET', url.pathname)
+        if (route.kind === 'response') {
+          json(response, route.response.status, route.response.body)
+          return
+        }
+        const text = await readBody(request, MAX_TESSELLATE_BODY_BYTES)
+        let tessellateBody: unknown
+        try {
+          tessellateBody = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'geo-invalid-parameter',
+              message: '请求体不是合法 JSON',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const result = await geoBrepTessellateService.tessellate(tessellateBody)
         json(response, result.status, result.body)
         return
       }

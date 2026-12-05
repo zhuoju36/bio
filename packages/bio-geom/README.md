@@ -14,6 +14,8 @@ Node 与浏览器都能用。schema 以 geom-rs 的
 | 序列化 | `serializeBrepDocument(brep)`、`parseBrepDocument(value)` / `parseBrepDocumentJson(text)` |
 | 3dm 互转 | `brepFromThreeDmRecord(record)`、`brepToThreeDmRecord(brep)` |
 | 摘要 | `brepCounts(brep)`、`brepBounds(brep)`（顶点 + 控制点保守包围盒） |
+| 三角化客户端（浏览器） | `tessellateBrep` / `tessellateBreps`、`brepTessellationKey`、`createTessellationCache`、`parseMeshLine` |
+| 三角化服务端（Node） | `@building-in-one/bio-geom/node` 的 `runGeomTessellate` / `resolveGeomSidecarBin` |
 
 ## 3dm 互转的两条路径
 
@@ -31,6 +33,29 @@ Node 与浏览器都能用。schema 以 geom-rs 的
 `controlPoints` 是欧氏坐标；导入除以权、回写乘以权。这是本包与 geom-core 现有
 Rust 导入器的一个已知差异（Rust 侧当前直接取 `poles`，在 rational 夹具上会偏；
 本包按 OpenNURBS 语义处理，并用往返测试锁住）。
+
+## 三角化（M2-B）
+
+中性 Brep 只有精确拓扑，没有显示网格。显示三角化由
+[geom-rs 的 `geom-sidecar --tessellate`](https://github.com/zhuoju36/geom-rs)
+求值，本包提供两端接线，**不伪造网格**：
+
+- 浏览器/其它客户端：`tessellateBrep` / `tessellateBreps` → `POST
+  /api/geo/brep/tessellate`，逐 Brep 返回 `{id, mesh}` 或 `{id, error}`；
+  一个坏 Brep 不会让整批失败。mesh 与 `GeoBrepDef.mesh` 同形（扁平
+  `positions`/`indices`），额外带 `normals`/`triangleCount`。
+- 缓存键：`brepTessellationKey(brep, params)` = 规范化 JSON 的 53 位哈希 +
+  字节长度 + 参数；`createTessellationCache` 是内存 LRU（条目/字节双上限）。
+  mesh 是显示缓存，不是文档真值；磁盘缓存留 M3。
+- Node 服务端：`import { runGeomTessellate } from
+  '@building-in-one/bio-geom/node'`。二进制发现顺序：`GEOM_SIDECAR_BIN` >
+  仓库/开发态构建产物（`geom-rs/target/{release,debug}`，含兄弟目录布局）>
+  随包 `bin/` > 当前目录相对位置 > `PATH`；显式配置无效时立即失败，不回退。
+- 批量输入是 **3dm-sidecar 记录行**（`brepToThreeDmRecord`），不是
+  `bio-geom` 文档包装；sidecar 只输出成功行，所以批内失败用递归二分定位到
+  单个 Brep（成功路径仍只 spawn 一次）。
+- 缺二进制 → `geo-geom-sidecar-unavailable`（503，带安装步骤）；超时 →
+  `geo-geom-sidecar-timeout`；协议/参数错误 → `geo-geom-sidecar-*`。
 
 ## 与文档层（`bio-geo`）的边界
 

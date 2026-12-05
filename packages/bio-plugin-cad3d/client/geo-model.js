@@ -1390,6 +1390,28 @@ function brepMeshGeometry(object) {
   return { positions, indices }
 }
 
+/**
+ * 显示缓存（三角化调度器）里的网格 → 视口几何。
+ *
+ * 与文档 `object.mesh` 的区别：缓存网格自带法向（geom-mesh 已算面积加权法向），
+ * 坏数组返回 `null` 让调用方回退 bbox 占位；不在这里伪造/修补部分几何。
+ */
+function brepMeshFromCache(value) {
+  if (!isRecord(value)) return null
+  const positions = Array.isArray(value.positions) ? value.positions : null
+  const indices = Array.isArray(value.indices) ? value.indices : null
+  if (positions === null || indices === null) return null
+  if (positions.length < 9 || positions.length % 3 !== 0) return null
+  if (indices.length < 3 || indices.length % 3 !== 0) return null
+  if (!positions.every((entry) => Number.isFinite(entry))) return null
+  if (!indices.every((entry) => Number.isSafeInteger(entry) && entry >= 0)) return null
+  const normals =
+    Array.isArray(value.normals) && value.normals.length === positions.length
+      ? value.normals
+      : undefined
+  return { positions, indices, ...(normals === undefined ? {} : { normals }) }
+}
+
 /** bbox 12 条边的扁平点序列（addSegments 每 2 个点一段）。 */
 function boundsWireSegments(bounds) {
   const { min, max } = bounds
@@ -2658,6 +2680,14 @@ export function buildDrawData(document, options = {}) {
   const curveMaxSegments =
     typeof settings.curveMaxSegments === 'function' ? settings.curveMaxSegments : undefined
   const curveCull = typeof settings.curveCull === 'function' ? settings.curveCull : undefined
+  // M2-B：B-Rep 显示三角化网格来自客户端调度器（内存缓存，不是文档真值）。
+  // 兼容两种形状：resolver 函数（能同时校验指纹）或 id→mesh 的 Map（测试）。
+  const brepMesh =
+    typeof settings.brepMesh === 'function'
+      ? settings.brepMesh
+      : settings.brepMesh instanceof Map
+        ? (id) => settings.brepMesh.get(id)
+        : undefined
   // P2 场景增量：只产出指定 id 的绘制数据。文档上下文（图层样式、块定义展开、
   // 注释引用解析）仍是整份文档，因此单对象结果与全量重建逐字段一致；循环里
   // 只多一次 Set.has，6,700 对象实测 < 0.1 ms。
@@ -2669,7 +2699,8 @@ export function buildDrawData(document, options = {}) {
     curves: [],
     annotations: [],
     surfaces: [],
-    // M1-B2：中性 B-Rep 没有显示网格时按 bbox 线框占位（M2 再做三角化）。
+    // M1-B2：中性 B-Rep 没有显示网格时按 bbox 线框占位；M2-B 起三角化网格
+    // 到达后优先用它（显示缓存，不写文档）。
     breps: [],
     meshes: [],
     // 块实例：definition 只被引用、不直接绘制；每个实例带展开后的图元数组。
@@ -2856,20 +2887,27 @@ export function buildDrawData(document, options = {}) {
       continue
     }
 
-    // 中性 B-Rep（M1-B2）：导入时只有精确拓扑，没有三角化网格。有 mesh 缓存
-    // 就按普通网格画；没有就交给视口的 bbox 线框占位（不阻塞导入）。
+    // 中性 B-Rep（M1-B2）：导入时只有精确拓扑，没有三角化网格。文档自带
+    // mesh（旧文档/写回）或客户端显示缓存（M2-B 三角化到达）有就按普通网格
+    // 画；都没有就交给视口的 bbox 线框占位（不阻塞导入）。
     if (object.kind === 'brep') {
       const bounds = boundsOfBrepObject(object)
       if (bounds === null) continue
-      const mesh = brepMeshGeometry(object)
+      const cached = brepMesh === undefined ? null : brepMesh(object.id, object.brep)
+      const mesh = cached !== null && cached !== undefined
+        ? brepMeshFromCache(cached)
+        : brepMeshGeometry(object)
       if (mesh !== null) {
         data.meshes.push({
           id: object.id,
           kind: 'brep',
-          // 文档里 mesh 是普通数组；three 的 BufferAttribute 只接受 TypedArray。
+          // 文档/缓存里 mesh 是普通数组；three 的 BufferAttribute 只接受 TypedArray。
           positions: Float32Array.from(mesh.positions),
           indices: Uint32Array.from(mesh.indices),
+          ...(mesh.normals === undefined ? {} : { normals: Float32Array.from(mesh.normals) }),
           bounds,
+          triangleCount: Math.floor(mesh.indices.length / 3),
+          vertexCount: Math.floor(mesh.positions.length / 3),
           topologyComplete: object.topologyComplete === true,
           ...common,
         })
@@ -3600,7 +3638,43 @@ export function describeObject(document, id, extras = {}) {
     summary.triangleCount = summary.meshLoaded
       ? Math.floor((object.mesh.indices?.length ?? 0) / 3)
       : 0
-    summary.brepDisplay = summary.meshLoaded ? 'mesh' : 'bbox-wireframe'
+    // M2-B：显示三角化的状态来自客户端调度器（第二参数），不是文档字段。
+    // 排队/在飞/失败/预算都如实显示；失败时保留 bbox 占位并给可读原因。
+    const brepTessellation = isRecord(extras) && isRecord(extras.brep) ? extras.brep : undefined
+    if (brepTessellation !== undefined) {
+      const status =
+        brepTessellation.status === 'queued' ||
+        brepTessellation.status === 'running' ||
+        brepTessellation.status === 'done' ||
+        brepTessellation.status === 'error'
+          ? brepTessellation.status
+          : 'idle'
+      summary.brepTessellationStatus = status
+      if (status === 'done' && Number.isFinite(brepTessellation.triangleCount)) {
+        summary.meshLoaded = true
+        summary.triangleCount = brepTessellation.triangleCount
+      }
+      if (status === 'done' && Number.isFinite(brepTessellation.vertexCount)) {
+        summary.meshVertexCount = brepTessellation.vertexCount
+      }
+      if (status === 'error' && isRecord(brepTessellation.error)) {
+        summary.brepTessellationError =
+          typeof brepTessellation.error.message === 'string'
+            ? brepTessellation.error.message
+            : '三角化失败'
+        summary.brepTessellationErrorCode =
+          typeof brepTessellation.error.code === 'string'
+            ? brepTessellation.error.code
+            : null
+      }
+    }
+    summary.brepDisplay =
+      summary.meshLoaded
+        ? 'mesh'
+        : summary.brepTessellationStatus === 'queued' ||
+            summary.brepTessellationStatus === 'running'
+          ? 'tessellating'
+          : 'bbox-wireframe'
   } else if (isSurfaceObject(object)) {
     summary.profileCount = surfaceProfileCount(document, object)
     const geometry = surfaceGeometryOf(document, object)
