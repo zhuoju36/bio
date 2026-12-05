@@ -149,6 +149,7 @@ function fixtureDocument(): ProjectDocumentV8 {
     frameSections: [FRAME_SECTION],
     surfaceSections: [SURFACE_SECTION],
     solidSections: [SOLID_SECTION],
+    cableSections: [],
     materials: [C30],
     groups: [
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },

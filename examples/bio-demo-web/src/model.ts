@@ -120,6 +120,17 @@ const CONCRETE_C30 = materialOf({
   alphaT: 1.0e-5,
 })
 
+/** 索材料（P4-A）：钢索 E=200 GPa、密度 7850 kg/m³；只用于索截面。 */
+const CABLE_STEEL = materialOf({
+  id: 'mat-2',
+  name: '索钢 1670',
+  kind: 'steel',
+  grade: '1670',
+  E: 2.0e11,
+  nu: 0.3,
+  density: 7850,
+})
+
 /**
  * 截面记号 → v8 框架截面（uniform 单 part，材料 C30）。
  *
@@ -152,7 +163,7 @@ type TemplateDocumentFields = Pick<
   | 'loadCases'
   | 'loadCombinations'
 > &
-  Partial<Pick<ProjectDocumentV8, 'surfaceSections' | 'solidSections'>>
+  Partial<Pick<ProjectDocumentV8, 'surfaceSections' | 'solidSections' | 'cableSections'>>
 
 /**
  * 一份新模板文档的公共外壳（v8）。
@@ -172,6 +183,7 @@ function templateDocument(name: string, fields: TemplateDocumentFields): Project
     groups: [],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     ...fields,
     analysisConfig: templateAnalysisConfig(),
   }
@@ -233,6 +245,27 @@ function linearCase(
   loads: readonly { readonly pattern: string; readonly factor?: number }[],
 ): DocumentLoadCase {
   return { name, type: 'linear-static', loads, spec: { type: 'linear-static' } }
+}
+
+/** 非线性静力工况（索只能在它上面求解；自重是 `gravity` 系数）。 */
+function nonlinearCase(
+  name: string,
+  loads: readonly { readonly pattern: string; readonly factor?: number }[],
+  gravity?: number,
+): DocumentLoadCase {
+  return {
+    name,
+    type: 'nonlinear-static',
+    loads,
+    ...(gravity === undefined ? {} : { gravity }),
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 20,
+      tolerance: 1e-8,
+      maxIterations: 80,
+      loadApplication: 'full',
+    },
+  }
 }
 
 /** 门式刚架：跨中受竖向恒载，柱顶受水平风载。 */
@@ -771,6 +804,7 @@ const SOLID_BLOCK: DocumentWorkspaceDefinition = {
       frameSections: [],
       surfaceSections: [],
       solidSections: [solidSectionOf('sec-1', '体块 C30', 'mat-1')],
+      cableSections: [],
     })
     return store.documentV8()
   },
@@ -1597,8 +1631,77 @@ const SRC_FRAME: DocumentWorkspaceDefinition = {
   },
 }
 
+/**
+ * 悬索（P4-A）：4 段只受拉索 + 自重 + 跨中集中力，非线性静力。
+ *
+ * 这是**唯一**能让"索的自重"进模型的路径：内核 Newton 路径没有重力项，
+ * 求解器把 `ρ·A·L·g` 折算成两端各半的结点力（见 `#cableSelfWeightNodalLoads`）。
+ * 模型里**只有索单元**，所以 IR 校验允许 nonlinear-static 带 gravity；混入
+ * 框架构件会因"非索单元带密度"被显式拒绝（不静默只加一部分自重）。
+ *
+ * 预应变 −0.1% 让索一开始就张紧；解析近似：小垂度 `f ≈ wL²/(8H)`（报告里给）。
+ */
+const CABLE_DEMO: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'cable-suspension',
+    name: '悬索（非线性）',
+    description: '10 m 四段索、两端固定、自重 + 跨中 20 kN；非线性静力，预张 −0.1%',
+  },
+  buildDocument() {
+    const span = 10
+    const segmentCount = 4
+    const segment = span / segmentCount
+    const joints = Array.from({ length: segmentCount + 1 }, (_, index) => ({
+      id: index + 1,
+      coords: [index * segment, 0, 0] as const,
+      ...(index === 0 || index === segmentCount ? { support: { preset: 'fixed' as const } } : {}),
+    }))
+    const members = Array.from({ length: segmentCount }, (_, index) => ({
+      id: index + 1,
+      kind: 'cable' as const,
+      name: `索 ${String(index + 1)}`,
+      sectionId: 'sec-1',
+      joints: [index + 1, index + 2],
+      // 负 = 预张（内核 ε0 的符号；不可与本文件其它地方的正负约定混用）。
+      prestrain: -0.001,
+    }))
+    return templateDocument('悬索（非线性）', {
+      nextId: 12,
+      nextJointId: segmentCount + 2,
+      joints,
+      members,
+      frameSections: [],
+      cableSections: [
+        {
+          id: 'sec-1',
+          name: '主索 φ50',
+          family: 'cable',
+          materialId: 'mat-2',
+          // 面积 m²：φ50 → π·25² ≈ 1963 mm² ≈ 0.0019635 m²。
+          area: Math.PI * 0.025 * 0.025,
+        },
+      ],
+      materials: [CABLE_STEEL],
+      patterns: [
+        // 跨中结点 = 第 3 个结点（index 2 → joint 3）。
+        {
+          id: PATTERN_DEAD_ID,
+          name: '跨中荷载 + 自重',
+          kind: 'dead',
+          // 非线性静力的自重经样式 selfWeightMultiplier 进入 IR（与线性路径同口径）。
+          selfWeightMultiplier: 1,
+          loads: [{ kind: 'nodal', joint: 3, components: { fz: -20_000 } }],
+        },
+      ],
+      loadCases: [nonlinearCase('自重 + 跨中荷载', [{ pattern: '跨中荷载 + 自重', factor: 1 }])],
+      loadCombinations: [],
+    })
+  },
+}
+
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PORTAL_FRAME,
+  CABLE_DEMO,
   CANTILEVER,
   PLATE,
   SOLID_BLOCK,

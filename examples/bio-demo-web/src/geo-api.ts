@@ -46,6 +46,7 @@ import {
   withCounterBumped,
 } from '@building-in-one/bio-geo'
 import type {
+  ArchDocument,
   GeoCounters,
   GeoCurvePrimitive,
   GeoIssue,
@@ -106,6 +107,50 @@ export interface GeoApiOptions {
   readonly dataDir: string
 }
 
+/**
+ * 写入响应的**增量模式**选项（P1 增量文档协议）。
+ *
+ * `delta=true` 时成功响应只带 `{revision, changed, deleted, ...}`，不再带整份
+ * `document`；请求层（`server.ts`）按 `X-Bio-Delta: 1` 请求头统一传入。未开启
+ * 时保持旧响应 `{document}`，其它客户端/旧测试不受影响。
+ *
+ * 无 body 的写动作（undo/redo/open/new）也要显式传这个选项：它们同样会改变
+ * 文档与 revision。
+ */
+export interface GeoWriteOptions {
+  readonly delta?: boolean
+}
+
+/**
+ * 增量响应里的一项：对象在新数组中的**最终位置** + 完整对象。
+ *
+ * 同一次响应内的 `index` 按新数组升序给出；客户端按升序 splice 就能一次到位。
+ */
+export interface GeoDeltaChange {
+  readonly id: GeoObjectId
+  readonly index: number
+  readonly object: GeoObjectDef
+}
+
+/**
+ * 增量响应的公共形状。
+ *
+ * 除协议要求的 `revision/changed/deleted/history` 外，这里额外带**文档级小字段**
+ * （layers/currentLayerId/counters）：图层写、新建对象都会改它们，而它们不是
+ * GeoObject，只靠 changed/deleted 无法让客户端与 full document 逐字段一致。
+ * 它们是整份小数组/小对象（图标量级），不违背“不返回 document”。
+ */
+export interface GeoDeltaPayload {
+  ok: true
+  revision: number
+  changed: GeoDeltaChange[]
+  deleted: GeoObjectId[]
+  history: unknown
+  layers?: readonly unknown[]
+  currentLayerId?: string
+  counters?: unknown
+}
+
 /** 块编辑会话的只读视图（随状态响应下发；`objectCount` 是定义内部对象数）。 */
 export interface BlockEditView {
   readonly definitionId: GeoObjectId
@@ -137,28 +182,28 @@ export interface GeoService {
    * 定义含嵌套实例时明确拒绝（422 `geo-block-edit-nested`）：嵌套定义在块编辑器
    * 里只读/不可编辑是 B2 的明确范围限制，不做半吊子支持。
    */
-  beginBlockEdit(body: unknown): GeoApiResponse
+  beginBlockEdit(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/block/edit/save`：`{name?}`，把编辑中的局部几何写回定义。
    *
    * 一次保存 = 真实文档的一条 undo（标签「编辑块定义」）；实例通过文档层查询
    * 立即随动。校验失败留在编辑模式（改动不丢），返回服务端原文。
    */
-  saveBlockEdit(body: unknown): GeoApiResponse
+  saveBlockEdit(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /** `POST /api/geo/block/edit/cancel`：丢弃编辑改动，回到真实文档（不产生 undo）。 */
-  cancelBlockEdit(): GeoApiResponse
-  create(body: unknown): GeoApiResponse
+  cancelBlockEdit(options?: GeoWriteOptions): GeoApiResponse
+  create(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/objects/batch`：一次提交多个创建 spec，**只产生一条 undo**；
    * 任一 spec 非法/引用的对象不存在时整批回滚（零写入）。
    */
-  createBatch(body: unknown): GeoApiResponse
-  update(body: unknown): GeoApiResponse
+  createBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  update(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/update/batch`：`{patches:[{id, patch}]}`，整批一次写入
    * （一条 undo）；任一条非法时整批回滚（零写入）。
    */
-  updateBatch(body: unknown): GeoApiResponse
+  updateBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/polysurfaces/recapture`：`{id, brepBase64, topology, mesh, area,
    * bounds, valid}`。
@@ -168,7 +213,7 @@ export interface GeoService {
    * （改几何只能重新 capture），重建是那条 capture 路径的文档侧终点，必须自带
    * 完整快照而不是增量补丁。
    */
-  recapturePolySurface(body: unknown): GeoApiResponse
+  recapturePolySurface(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `GET /api/geo/surface-spec?objectId=sf-1`：把文档曲面的点引用解析成与内核
    * `GeoSurfaceSpec` 结构相同的纯对象，供 UI 调 `/api/geo/surface`。
@@ -179,13 +224,13 @@ export interface GeoService {
    * 内核可直接执行的 spec + 步骤序列（base → trim → offset）。
    */
   curveSpec(objectId: string | null): GeoApiResponse
-  remove(body: unknown): GeoApiResponse
+  remove(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /** 新建图层（`POST /api/geo/layers`）；对象新建时归属当前层。 */
-  createLayer(body: unknown): GeoApiResponse
-  updateLayer(body: unknown): GeoApiResponse
-  deleteLayer(body: unknown): GeoApiResponse
-  setCurrentLayer(body: unknown): GeoApiResponse
-  assignLayer(body: unknown): GeoApiResponse
+  createLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  updateLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  deleteLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  setCurrentLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  assignLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/block/explode`：`{id}`，把块实例炸开成普通几何。
    *
@@ -193,11 +238,11 @@ export interface GeoService {
    * 没有精确定义）→ 422 `geo-block-explode-failed`。NURBS 曲线本身在非等比缩放下
    * 精确：炸开对极点做仿射变换并丢弃 primitive 提示。
    */
-  explodeBlock(body: unknown): GeoApiResponse
-  undo(): GeoApiResponse
-  redo(): GeoApiResponse
+  explodeBlock(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  undo(options?: GeoWriteOptions): GeoApiResponse
+  redo(options?: GeoWriteOptions): GeoApiResponse
   /** 空文档 + 清历史（`/api/geo/new`）。 */
-  reset(): GeoApiResponse
+  reset(options?: GeoWriteOptions): GeoApiResponse
   /** 原子写 `dataDir/arch-geo.json`；不改文档、不改历史。 */
   save(): GeoApiResponse
   /**
@@ -208,13 +253,22 @@ export interface GeoService {
    */
   saveAs(body: unknown): GeoApiResponse
   /** 读文件、校验、`load`（清历史）。 */
-  open(): GeoApiResponse
+  open(options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/import-3dm`：请求体 `{bytesBase64}`，3dm 字节 → ArchDocument，
    * **整体替换**当前文档（一条历史都不留：导入不是可撤销的编辑）。
    * 成功体 `{ok, document, history, warnings}`；坏文件 400 `geo-3dm-invalid`。
    */
-  import3dm(body: unknown): GeoApiResponse
+  import3dm(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  /**
+   * 原生 3dm 按路径导入的写入终点（`/api/geo/import-3dm-path`）：
+   * 已解析好的文档 → 整体替换当前文档。替换成功同样 +1 revision 并更新缓存，
+   * 失败保持当前文档不变（与 `import3dm` 同一口径）。
+   */
+  importParsedDocument(
+    document: ArchDocument,
+    options?: GeoWriteOptions,
+  ): GeoApiResponse
   /**
    * `POST /api/geo/export-3dm`：当前文档 → 3dm 字节。
    * 成功体 `{ok, filename, bytesBase64, warnings}`；生成失败 422
@@ -226,12 +280,12 @@ export interface GeoService {
    * （一条 undo）。转换/单位/解析由 `geo-dxf-api.ts` 先做完；这里只负责
    * store 写入与快照，失败时整批零写入（`createObjects` 的既有语义）。
    */
-  importDxf(objects: readonly GeoDxfCreateInput[]): GeoApiResponse
+  importDxf(objects: readonly GeoDxfCreateInput[], options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/script`：`{actions:[create|update|delete...]}`，原子执行、
    * 一条 undo；任一动作失败零写入。
    */
-  script(body: unknown): GeoApiResponse
+  script(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /** `GET /api/geo/ai/tools`：工具表（名称/说明/JSON Schema/影响面）。 */
   aiTools(): GeoApiResponse
   /**
@@ -239,7 +293,7 @@ export interface GeoService {
    * create 走批量创建（一条 undo）；destructive 未传 `confirm:true` 时 409
    * `geo-confirm-required`（消息列出将删 id/数量）。
    */
-  aiCall(body: unknown): GeoApiResponse
+  aiCall(body: unknown, options?: GeoWriteOptions): GeoApiResponse
 }
 
 /**
@@ -2952,6 +3006,69 @@ export function parseSaveAsName(
 }
 
 /**
+ * 两个 JSON 值是否逐字段相等（只为增量 diff 用）。
+ *
+ * 为什么不直接比引用：`GeoStore.document` 每次返回深拷贝，未改动的对象引用
+ * 也一定不同；为什么不用 JSON.stringify：一次写要扫 6,700 个对象，字符串化
+ * 会多分配几 MB，而这里的递归比较只读字段。
+ */
+function sameDeltaValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== typeof b) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let index = 0; index < a.length; index += 1) {
+      if (!sameDeltaValue(a[index], b[index])) return false
+    }
+    return true
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const keys = Object.keys(a)
+    if (keys.length !== Object.keys(b).length) return false
+    for (const key of keys) {
+      if (!Object.hasOwn(b, key)) return false
+      if (!sameDeltaValue(a[key], b[key])) return false
+    }
+    return true
+  }
+  return false
+}
+
+/**
+ * 前后文档对象数组 → 增量 `{changed, deleted}`。
+ *
+ * - `index` 是对象在**新数组**里的最终位置；changed 按 index 升序；
+ * - 新增/字段变化都进 changed（完整对象，客户端直接替换）；
+ * - 旧数组里有、新数组里没有的 id 进 deleted（保持旧数组顺序）。
+ *
+ * O(N × 字段数)，6,700 对象实测 < 10 ms；没有引用相等可依赖，因此用
+ * {@link sameDeltaValue} 逐字段比较。
+ */
+function deltaBetweenObjects(
+  previous: readonly GeoObjectDef[],
+  next: readonly GeoObjectDef[],
+): { changed: GeoDeltaChange[]; deleted: GeoObjectId[] } {
+  const previousById = new Map<GeoObjectId, GeoObjectDef>()
+  for (const object of previous) previousById.set(object.id, object)
+  const nextIds = new Set<GeoObjectId>()
+  const changed: GeoDeltaChange[] = []
+  for (let index = 0; index < next.length; index += 1) {
+    const object = next[index]
+    if (object === undefined) continue
+    nextIds.add(object.id)
+    const before = previousById.get(object.id)
+    if (before === undefined || !sameDeltaValue(before, object)) {
+      changed.push({ id: object.id, index, object })
+    }
+  }
+  const deleted: GeoObjectId[] = []
+  for (const object of previous) {
+    if (!nextIds.has(object.id)) deleted.push(object.id)
+  }
+  return { changed, deleted }
+}
+
+/**
  * 构造几何服务：一个实例 = 一份内存文档 + 一条撤销历史 + `dataDir`。
  *
  * 保存/打开用**同步** fs：文档很小（对象层，不含网格），同步写让"写临时文件 →
@@ -2967,6 +3084,30 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   let realStore: GeoStore | null = null
   let blockEdit: BlockEditView | null = null
   const documentPath = join(options.dataDir, GEO_DOCUMENT_FILENAME)
+  /**
+   * 文档修订号（P1 增量协议）：**单调递增**，每次成功写入 +1。
+   *
+   * 初始 0（空文档）；打开/导入/新建同样 +1——客户端只拿 revision 判断快照
+   * 新鲜度，不要求它能反推“内容完全相同的旧版本”。undo/redo 也继续递增：
+   * 回到旧内容仍是一个新快照，避免与已被客户端丢弃的 revision 撞号。
+   */
+  let revision = 0
+  /**
+   * 上一次成功写入后的对象数组（增量 diff 的“前态”）。
+   *
+   * 不缓存整份文档，只缓存对象数组；layers/currentLayerId/counters 很小，
+   * 每次增量响应直接整份下发。缓存只在服务端内部使用，不随响应暴露。
+   */
+  let committedObjects: readonly GeoObjectDef[] = []
+  /**
+   * 上一次写入后的文档级小字段。增量响应只在它们**真的变化**时才下发：
+   * 一个 1.73 GiB 来源的文档有 177 个图层，每次写都重发整份图层数组会让
+   * 单次 delta 从 ~1 KB 膨胀到 20 KB。
+   */
+  const initialDocument = store.document
+  let committedLayers: ArchDocument['layers'] = initialDocument.layers
+  let committedCurrentLayerId: string = initialDocument.currentLayerId
+  let committedCounters: ArchDocument['counters'] = initialDocument.counters
 
   /** 块编辑视图：`objectCount` 随编辑实时变化，不缓存成进入时的快照。 */
   function blockEditView(): BlockEditView | null {
@@ -2974,9 +3115,60 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return { ...blockEdit, objectCount: store.document.objects.length }
   }
 
-  /** 成功响应统一携带文档与历史：客户端据一份响应就能重画，不需要二次 GET。 */
+  /** 成功响应统一携带文档、历史与 revision：客户端据一份响应就能重画。 */
   function snapshot(): Record<string, unknown> {
-    return { document: store.document, history: store.history, blockEdit: blockEditView() }
+    return {
+      document: store.document,
+      history: store.history,
+      blockEdit: blockEditView(),
+      revision,
+    }
+  }
+
+  /**
+   * 写响应收尾：+1 revision、更新 diff 缓存；`delta` 时删掉整份 document，
+   * 改成 `{changed, deleted}` + 文档级小字段。
+   *
+   * 只处理 `status=200 && ok=true && 带 document` 的成功写；校验失败/零写入
+   * 的响应原样返回（不 +1，也不动缓存），这样“任何写入后 revision 与 history
+   * 一致”在失败路径上不会被假成功污染。
+   */
+  function finishWrite(
+    response: GeoApiResponse,
+    options?: GeoWriteOptions,
+  ): GeoApiResponse {
+    if (response.status !== 200 || response.body['ok'] !== true) return response
+    const document = response.body['document']
+    if (!isRecord(document) || !Array.isArray(document['objects'])) return response
+    const next = document as unknown as ArchDocument
+    revision += 1
+    // 只有 delta 响应需要逐字段 diff；full 响应本来就把整份 document 交出去，
+    // 不为了没人看的 changed 再扫一遍 6,700 个对象。
+    const delta =
+      options?.delta === true
+        ? deltaBetweenObjects(committedObjects, next.objects)
+        : { changed: [] as GeoDeltaChange[], deleted: [] as GeoObjectId[] }
+    const layersChanged = options?.delta === true && !sameDeltaValue(committedLayers, next.layers)
+    const currentLayerChanged =
+      options?.delta === true && committedCurrentLayerId !== next.currentLayerId
+    const countersChanged = options?.delta === true && !sameDeltaValue(committedCounters, next.counters)
+    // 数组另拷一份：响应对象可能被调用方继续持有，缓存不能被外部 push/清空。
+    committedObjects = [...next.objects]
+    committedLayers = next.layers
+    committedCurrentLayerId = next.currentLayerId
+    committedCounters = next.counters
+    const body: Record<string, unknown> = { ...response.body, revision }
+    if (options?.delta === true) {
+      delete body['document']
+      body['changed'] = delta.changed
+      body['deleted'] = delta.deleted
+      // 图层/当前层/计数器不是 GeoObject，只在变化时整份下发（都是图标量级）；
+      // 客户端 patch 后与 full document 逐字段相等。
+      if (layersChanged) body['layers'] = next.layers
+      if (currentLayerChanged) body['currentLayerId'] = next.currentLayerId
+      if (countersChanged) body['counters'] = next.counters
+    }
+    return { status: response.status, body }
   }
 
   /** 块编辑进行中：除“保存/取消/编辑内部几何”外的文档级动作一律拒绝。 */
@@ -3029,7 +3221,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 原样保留（它们只在定义内唯一），计数器从最大编号继续。嵌套实例明确拒绝：
    * 临时文档里没有它的目标定义，硬放进去只会得到一个悬空引用。
    */
-  function beginBlockEdit(body: unknown): GeoApiResponse {
+  function beginBlockEdit(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
@@ -3115,14 +3307,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         layerId: object.layerId,
         objectCount: objects.length,
       }
-      return { status: 200, body: { ok: true, ...snapshot() } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
   }
 
   /** 保存块编辑（`POST /api/geo/block/edit/save`）：写回定义 = 真实文档的一条 undo。 */
-  function saveBlockEdit(body: unknown): GeoApiResponse {
+  function saveBlockEdit(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (blockEdit === null || realStore === null) {
       return {
         status: 409,
@@ -3161,20 +3353,23 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     store = saved
     realStore = null
     blockEdit = null
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        ...snapshot(),
-        definitionId: state.definitionId,
-        name: nameValue === undefined ? state.name : nameValue.trim(),
-        objectCount: edited.length,
+    return finishWrite(
+      {
+        status: 200,
+        body: {
+          ok: true,
+          ...snapshot(),
+          definitionId: state.definitionId,
+          name: nameValue === undefined ? state.name : nameValue.trim(),
+          objectCount: edited.length,
+        },
       },
-    }
+      options,
+    )
   }
 
-  /** 取消块编辑（`POST /api/geo/block/edit/cancel`）：丢弃临时 store，不产生 undo。 */
-  function cancelBlockEdit(): GeoApiResponse {
+  /** 取消块编辑：丢弃临时 store，不产生 undo。 */
+  function cancelBlockEdit(options?: GeoWriteOptions): GeoApiResponse {
     if (blockEdit === null || realStore === null) {
       return {
         status: 409,
@@ -3191,10 +3386,13 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     store = realStore
     realStore = null
     blockEdit = null
-    return {
-      status: 200,
-      body: { ok: true, ...snapshot(), cancelledDefinitionId: cancelled.definitionId },
-    }
+    return finishWrite(
+      {
+        status: 200,
+        body: { ok: true, ...snapshot(), cancelledDefinitionId: cancelled.definitionId },
+      },
+      options,
+    )
   }
 
   function state(): GeoApiResponse {
@@ -3307,14 +3505,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
-  function create(body: unknown): GeoApiResponse {
+  function create(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const parsed = parseCreateBody(body)
     if (!parsed.ok) return parseFailureResponse(parsed)
     const blocked = blockEditActive()
     if (blocked !== undefined && specCreatesBlock(parsed.value)) return blocked
     try {
       const id = createFromSpec(parsed.value)
-      return { status: 200, body: { ok: true, ...snapshot(), id } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), id } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3326,7 +3524,10 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 对象落在**当前图层**（DXF 图层名未映射，导入响应会把原始图层名作为 note
    * 带回）；空数组是幂等空操作，但调用方已在转换层挡掉"没有可导入曲线"。
    */
-  function importDxf(objects: readonly GeoDxfCreateInput[]): GeoApiResponse {
+  function importDxf(
+    objects: readonly GeoDxfCreateInput[],
+    options?: GeoWriteOptions,
+  ): GeoApiResponse {
     if (!Array.isArray(objects) || objects.length === 0) {
       return badRequest('DXF 导入没有可创建的曲线。', 'objects')
     }
@@ -3334,7 +3535,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (blocked !== undefined) return blocked
     try {
       const ids = store.createObjects(objects)
-      return { status: 200, body: { ok: true, ids, ...snapshot() } }
+      return finishWrite({ status: 200, body: { ok: true, ids, ...snapshot() } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3347,14 +3548,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 与单条创建共用 `parseCreateBody`，不维护第二套字段白名单；写入走
    * `GeoStore.createObjects`，它内部只 push 一条历史。
    */
-  function createBatch(body: unknown): GeoApiResponse {
+  function createBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const parsed = parseBatchBody(body)
     if (!parsed.ok) return parseFailureResponse(parsed)
     const blocked = blockEditActive()
     if (blocked !== undefined && parsed.value.some(specCreatesBlock)) return blocked
     try {
       const ids = store.createObjects(parsed.value)
-      return { status: 200, body: { ok: true, ...snapshot(), ids } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), ids } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3628,7 +3829,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return { ok: true, object, patch: built.patch }
   }
 
-  function update(body: unknown): GeoApiResponse {
+  function update(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const parsed = parseUpdateTarget(body, '')
     if (!parsed.ok) return parsed.response
     try {
@@ -3641,7 +3842,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     } catch (error) {
       return storeErrorResponse(error)
     }
-    return { status: 200, body: { ok: true, ...snapshot() } }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
   /**
@@ -3651,7 +3852,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 写闸门做文档全量校验（422），失败**零写入**（几何/撤销栈都不变）。
    * 与 `update` 的差别只有一个：这里允许写几何字段，且必须给全。
    */
-  function recapturePolySurface(body: unknown): GeoApiResponse {
+  function recapturePolySurface(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
@@ -3723,7 +3924,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     } catch (error) {
       return storeErrorResponse(error)
     }
-    return { status: 200, body: { ok: true, ...snapshot() } }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
   /**
@@ -3734,7 +3935,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 引用缺失 → 422）。任一条失败都**零写入**，不会出现“前几条移了、后几条没移”
    * 的半批状态——这是“一次变换 = 一条 undo”的写闸门保证。
    */
-  function updateBatch(body: unknown): GeoApiResponse {
+  function updateBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['patches'])
     if (unknownKey !== undefined) {
@@ -3765,7 +3966,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     try {
       const ids = store.updateObjects(updates)
-      return { status: 200, body: { ok: true, ...snapshot(), ids } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), ids } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -3860,7 +4061,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return { status: 200, body: { ok: true, objectId, steps: resolved.steps } }
   }
 
-  function remove(body: unknown): GeoApiResponse {
+  function remove(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['id', 'force'])
     if (unknownKey !== undefined) {
@@ -3874,10 +4075,13 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     try {
       const result = store.deleteObject(id.value, forceValue === true ? { force: true } : {})
-      return {
-        status: 200,
-        body: { ok: true, ...snapshot(), deleted: result.deleted },
-      }
+      return finishWrite(
+        {
+          status: 200,
+          body: { ok: true, ...snapshot(), deleted: result.deleted },
+        },
+        options,
+      )
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4031,7 +4235,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
-  function script(body: unknown): GeoApiResponse {
+  function script(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['actions'])
     if (unknownKey !== undefined) {
@@ -4048,7 +4252,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     ) {
       return blocked
     }
-    return runScriptActions(parsed.actions)
+    return finishWrite(runScriptActions(parsed.actions), options)
   }
 
   // ─────────────────────────── AI 工具（M8/P185） ───────────────────────────
@@ -4387,7 +4591,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
-  function aiCall(body: unknown): GeoApiResponse {
+  function aiCallRaw(body: unknown): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['tool', 'args', 'confirm'])
     if (unknownKey !== undefined) {
@@ -4452,9 +4656,17 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
+  /**
+   * `POST /api/geo/ai/call` 的公开入口：写工具（create/destructive）成功后
+   * 走与其它写端点同一套 revision/delta 收尾；read 工具没有 document，原样返回。
+   */
+  function aiCall(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
+    return finishWrite(aiCallRaw(body), options)
+  }
+
   // ─────────────────────────── 图层路由 ───────────────────────────
 
-  function createLayer(body: unknown): GeoApiResponse {
+  function createLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
@@ -4486,13 +4698,13 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (order.value !== undefined) input.order = order.value
     try {
       const id = store.createLayer(input)
-      return { status: 200, body: { ok: true, ...snapshot(), id } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot(), id } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
   }
 
-  function updateLayer(body: unknown): GeoApiResponse {
+  function updateLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
@@ -4536,13 +4748,13 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     try {
       store.updateLayer(id.value, patch)
-      return { status: 200, body: { ok: true, ...snapshot() } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
   }
 
-  function deleteLayer(body: unknown): GeoApiResponse {
+  function deleteLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
@@ -4559,16 +4771,19 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         id.value,
         moveTo.value === undefined ? undefined : { moveTo: moveTo.value },
       )
-      return {
-        status: 200,
-        body: { ok: true, ...snapshot(), deleted: result.deleted, moved: result.moved },
-      }
+      return finishWrite(
+        {
+          status: 200,
+          body: { ok: true, ...snapshot(), deleted: result.deleted, moved: result.moved },
+        },
+        options,
+      )
     } catch (error) {
       return storeErrorResponse(error)
     }
   }
 
-  function setCurrentLayer(body: unknown): GeoApiResponse {
+  function setCurrentLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['id'])
     if (unknownKey !== undefined) {
@@ -4578,13 +4793,13 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!id.ok) return badRequest(id.message, id.field)
     try {
       store.setCurrentLayer(id.value)
-      return { status: 200, body: { ok: true, ...snapshot() } }
+      return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
     } catch (error) {
       return storeErrorResponse(error)
     }
   }
 
-  function assignLayer(body: unknown): GeoApiResponse {
+  function assignLayer(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['ids', 'layerId'])
     if (unknownKey !== undefined) {
@@ -4596,23 +4811,26 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
     try {
       const assigned = store.assignLayer(ids.value, layerId.value)
-      return { status: 200, body: { ok: true, ...snapshot(), ids: assigned } }
+      return finishWrite(
+        { status: 200, body: { ok: true, ...snapshot(), ids: assigned } },
+        options,
+      )
     } catch (error) {
       return storeErrorResponse(error)
     }
   }
 
-  function undo(): GeoApiResponse {
+  function undo(options?: GeoWriteOptions): GeoApiResponse {
     store.undo()
-    return { status: 200, body: { ok: true, ...snapshot() } }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
-  function redo(): GeoApiResponse {
+  function redo(options?: GeoWriteOptions): GeoApiResponse {
     store.redo()
-    return { status: 200, body: { ok: true, ...snapshot() } }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
-  function reset(): GeoApiResponse {
+  function reset(options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     try {
@@ -4621,7 +4839,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     } catch (error) {
       return storeErrorResponse(error)
     }
-    return { status: 200, body: { ok: true, ...snapshot() } }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
   /**
@@ -4706,7 +4924,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
-  function open(): GeoApiResponse {
+  function open(options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     let text: string
@@ -4754,7 +4972,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       }
       return openFailed(documentPath, `载入失败：${errorMessageOf(error)}`)
     }
-    return { status: 200, body: { ok: true, ...snapshot() } }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
   /* ───────────────────── 3dm 交换（M6/P183） ───────────────────── */
@@ -4769,7 +4987,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 非 cad3d profile 的 503 在 `server.ts` 的能力门禁里先于本函数返回，
    * 这里不考虑插件装配。
    */
-  function import3dm(body: unknown): GeoApiResponse {
+  function import3dm(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     const blocked = blockEditActive()
     if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
@@ -4800,7 +5018,42 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       // “这个文件不能用”，归入同一错误码，客户端只需换一个文件。
       return threeDmInvalid(`3dm 导入结果无法写入当前文档：${errorMessageOf(error)}`)
     }
-    return { status: 200, body: { ok: true, ...snapshot(), warnings: imported.warnings } }
+    return finishWrite(
+      { status: 200, body: { ok: true, ...snapshot(), warnings: imported.warnings } },
+      options,
+    )
+  }
+
+  /**
+   * 原生 3dm 按路径导入的写入终点：调用方（`server.ts`）已把 sidecar 的
+   * NDJSON 解析成合法 `ArchDocument`，这里只负责“整体替换 + 会话收尾”。
+   *
+   * 单独一个方法而不是让路由直接 `store.replaceDocument` + `state()`：那样
+   * revision 不会 +1、diff 缓存会停留在旧文档，下一次 delta 会把整份新文档
+   * 误报成 changed（虽然仍正确，但失去增量意义）。失败语义与 `import3dm`
+   * 一致：校验不过 → 422 `geo-3dm-invalid`，当前文档与历史零改动。
+   */
+  function importParsedDocument(
+    document: ArchDocument,
+    options?: GeoWriteOptions,
+  ): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    try {
+      store.replaceDocument(document)
+    } catch (error) {
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-3dm-invalid',
+            message: `原生 3dm 导入结果无法写入当前文档：${errorMessageOf(error)}`,
+          },
+        },
+      }
+    }
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } }, options)
   }
 
   /**
@@ -4848,7 +5101,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * undo、失败时零写入。响应体带 `created`（新对象 id，按展开顺序）与 `deleted`
    * （被替换的实例 id），客户端据此更新选择集。
    */
-  function explodeBlock(body: unknown): GeoApiResponse {
+  function explodeBlock(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['id'])
     if (unknownKey !== undefined) {
@@ -4858,16 +5111,19 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!id.ok) return badRequest(id.message, id.field)
     try {
       const result = store.explodeBlockInstance(id.value)
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          created: result.created,
-          deleted: result.deleted,
-          warnings: result.warnings,
-          ...snapshot(),
+      return finishWrite(
+        {
+          status: 200,
+          body: {
+            ok: true,
+            created: result.created,
+            deleted: result.deleted,
+            warnings: result.warnings,
+            ...snapshot(),
+          },
         },
-      }
+        options,
+      )
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4905,6 +5161,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     saveAs,
     open,
     import3dm,
+    importParsedDocument,
     export3dm,
     importDxf,
     script,

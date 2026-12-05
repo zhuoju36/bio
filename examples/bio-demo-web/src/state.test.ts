@@ -131,7 +131,10 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
     assert.ok(response.projectDocument.members.length > 0, `${workspace.id} 没有构件`)
     // `solid-block` 是体块显示夹具：体块不引用截面（只引用材料），因此该工作区
     // 允许没有截面定义；其余工作区仍必须带截面。
-    if (workspace.id !== 'solid-block') {
+    if (workspace.id === 'cable-suspension') {
+      // 索工作区只有索截面（cableSections），没有框架截面。
+      assert.ok(response.projectDocument.cableSections.length > 0, `${workspace.id} 没有索截面`)
+    } else if (workspace.id !== 'solid-block') {
       assert.ok(response.projectDocument.frameSections.length > 0, `${workspace.id} 没有截面`)
     }
     assert.ok(response.projectDocument.materials.length > 0, `${workspace.id} 没有材料`)
@@ -509,4 +512,14 @@ test('state：sectionSummaries 覆盖 v8 三族；体块截面只带材料引用
   )
   const ids = portal.sectionSummaries.map((section) => section.id)
   assert.equal(new Set(ids).size, ids.length, '三族截面共用一个 id 空间，摘要里不得重号')
+
+  // 索截面（P4-A）：材料 + 面积，没有 parts / 厚度 / 框架派生量。
+  const cableResponse = buildStateResponse('cable-suspension')
+  const cable = cableResponse.sectionSummaries.find((section) => section.family === 'cable')
+  assert.ok(cable, '索工作区必须把 cableSections 带进 sectionSummaries')
+  assert.equal(cable.family, 'cable')
+  assert.deepEqual(cable.parts, [])
+  assert.deepEqual(cable.materialIds, ['mat-2'])
+  assert.ok(Math.abs((cable.area ?? 0) - Math.PI * 0.025 * 0.025) < 1e-12)
+  assert.equal(cable.derived, undefined)
 })

@@ -1304,7 +1304,9 @@ export function attachDefinitionCommands(source, options = {}) {
         ? '/api/struct/definitions/surface-section'
         : category === 'solid'
           ? '/api/struct/definitions/solid-section'
-          : '/api/struct/definitions/frame-section'
+          : category === 'cable'
+            ? '/api/struct/definitions/cable-section'
+            : '/api/struct/definitions/frame-section'
     const result = await postJson(path, payload)
     if (!result.ok) return result
     return {

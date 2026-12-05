@@ -224,6 +224,8 @@ export async function geoDxfImportRequest(options: {
   readonly service: GeoService
   readonly gateway: GeoDxfGateway
   readonly payload: unknown
+  /** 增量协议（P1）：透传给 `service.importDxf`，只影响成功响应形状。 */
+  readonly delta?: boolean
 }): Promise<GeoApiResponse> {
   const { service, gateway, payload } = options
   if (gateway.ok !== true) {
@@ -268,7 +270,10 @@ export async function geoDxfImportRequest(options: {
       },
     }
   }
-  const imported = service.importDxf(converted.objects)
+  const imported = service.importDxf(
+    converted.objects,
+    options.delta === true ? { delta: true } : undefined,
+  )
   if (imported.status !== 200 || imported.body['ok'] !== true) {
     // store 校验失败（例如几何退化）：原文透传，且整批零写入。
     return {
@@ -280,13 +285,18 @@ export async function geoDxfImportRequest(options: {
       },
     }
   }
+  // 字段名冲突提醒：full 响应的 `layers` 一直是“DXF 源图层名”（客户端只用于
+  // 提示），而 delta 响应的 `layers` 是**文档的 LayerDef 数组**（协议要求）。
+  // delta 模式下把源图层名改放 `sourceLayers`，否则会覆盖客户端刚 patch 的
+  // 文档图层，导致图层面板出现 DXF 图层名字符串而不是 LayerDef。
+  const deltaBody = imported.body['document'] === undefined
   return {
     status: 200,
     body: {
       ...imported.body,
       ok: true,
       count: converted.objects.length,
-      layers: converted.layers,
+      ...(deltaBody ? { sourceLayers: converted.layers } : { layers: converted.layers }),
       insunits: converted.insunits,
       unitFactor: converted.unitFactor,
       stats: converted.stats,

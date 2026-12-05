@@ -91,6 +91,7 @@ function baseDocument(): ProjectDocumentV8 {
     frameSections: [FRAME_SECTION],
     surfaceSections: [],
     solidSections: [],
+    cableSections: [],
     materials: [C30],
     groups: [],
     patterns: [

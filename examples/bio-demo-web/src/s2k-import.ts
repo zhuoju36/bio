@@ -2511,6 +2511,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     frameSections,
     surfaceSections,
     solidSections: [],
+    cableSections: [],
     materials: materialBuild.definitions,
     groups,
     patterns: finalPatterns,

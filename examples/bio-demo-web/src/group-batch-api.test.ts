@@ -87,6 +87,7 @@ function baseDocument(): DocumentV8CoordinateSource {
     frameSections: [FRAME_SECTION, FRAME_SECTION_2],
     surfaceSections: [SURFACE_SECTION],
     solidSections: [],
+    cableSections: [],
     materials: [C30, Q345],
     groups: [{ id: 1, kind: 'group', name: '首段组', membership: 'explicit', attributes: {} }],
     supports: [],

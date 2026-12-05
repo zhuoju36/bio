@@ -2202,3 +2202,98 @@ test('面构件 remove：与框架同一套删除入口；带引用时拒绝 / �
   assert.equal(store.undo(), true)
   assert.notEqual(surfaceOf(store, id), undefined)
 })
+
+/* ─────────────────────────── 索（P4-A） ─────────────────────────── */
+
+/** 只有索截面 / 索材料的坐标夹具（没有框架构件）。 */
+function cableDocument(): DocumentV8CoordinateSource {
+  return {
+    ...baseDocument(),
+    members: [],
+    frameSections: [],
+    cableSections: [
+      { id: 'sec-cable', name: '主索', family: 'cable', materialId: 'mat-cable', area: 0.002 },
+    ],
+    materials: [
+      materialOf({ id: 'mat-cable', name: '索钢', kind: 'steel', E: 2.0e11, nu: 0.3, density: 7850 }),
+    ],
+  }
+}
+
+test('索 create：kind=cable + cableSections + prestrain；派生为 cable 单元', () => {
+  const { service, store } = createHarness(cableDocument())
+  const result = createMember(service, store, {
+    kind: 'cable',
+    points: [
+      [0, 0, 0],
+      [10, 0, 0],
+    ],
+    sectionId: 'sec-cable',
+    prestrain: -0.002,
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  const member = store.memberV8(result.id!)
+  assert.equal(member?.kind, 'cable')
+  assert.equal(member?.sectionId, 'sec-cable')
+  assert.equal(member?.prestrain, -0.002)
+  const elements = store.derive().model.elements
+  assert.equal(elements.length, 1)
+  assert.equal(elements[0]!.type, 'cable')
+  assert.equal(elements[0]!.props?.['prestrain'], -0.002)
+})
+
+test('索 update：prestrain 可改 / null 清空；非索构件给 prestrain 被拒绝', () => {
+  const cableHarness = createHarness(cableDocument())
+  const created = createMember(cableHarness.service, cableHarness.store, {
+    kind: 'cable',
+    points: [
+      [0, 0, 0],
+      [10, 0, 0],
+    ],
+    sectionId: 'sec-cable',
+    prestrain: -0.001,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const updated = membersRequest(cableHarness.service, {
+    action: 'update',
+    id: created.id!,
+    member: { prestrain: -0.003 },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : JSON.stringify(updated.issues))
+  assert.equal(cableHarness.store.memberV8(created.id!)?.prestrain, -0.003)
+
+  const cleared = membersRequest(cableHarness.service, {
+    action: 'update',
+    id: created.id,
+    member: { prestrain: null },
+  })
+  assert.equal(cleared.ok, true)
+  assert.equal(cableHarness.store.memberV8(created.id!)?.prestrain, undefined)
+
+  // 框架构件不读预应变：静默忽略会让用户以为预应力已经施加。
+  const frameHarness = createHarness()
+  const frameUpdate = membersRequest(frameHarness.service, {
+    action: 'update',
+    id: 1,
+    member: { prestrain: -0.001 },
+  })
+  expectFailure(frameUpdate, 'prestrain-not-applicable')
+})
+
+test('索 create：ε0 ≤ −1 / 非有限 / 引用框架截面都被拒绝', () => {
+  const h = createHarness(cableDocument())
+  for (const prestrain of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const result = createMember(h.service, h.store, {
+      kind: 'cable',
+      points: [
+        [0, 0, 0],
+        [10, 0, 0],
+      ],
+      sectionId: 'sec-cable',
+      prestrain,
+    })
+    assert.equal(result.ok, false, `prestrain=${String(prestrain)} 必须被拒绝`)
+  }
+})

@@ -111,7 +111,6 @@ import type {
   GroupMembership,
   GroupV7,
   MemberEndOffsets,
-  MemberKind,
   MemberKindV7,
   DocumentMemberV8,
   Joint,
@@ -408,7 +407,7 @@ export type GroupBatchAssignResult =
  * kind 里；"只受轴力"由两端释放 ry+rz 表达。体块（`solid`）需要顶点编辑与
  * 体块校验，本入口仍不创建（报 `member-kind-invalid`）。
  */
-export const DRAWABLE_MEMBER_KINDS = ['frame', 'surface'] as const
+export const DRAWABLE_MEMBER_KINDS = ['frame', 'surface', 'cable'] as const
 
 /** 面构件的角点个数：3 = 三角面，4 = 四角面（文档契约 `SurfaceCorners`）。 */
 export const SURFACE_CORNER_COUNTS = [3, 4] as const
@@ -697,6 +696,62 @@ function parseBetaField(
           '必须是有限数（弧度，右手定则、正方向 i→j）；NaN / Infinity 会让截面刚度变成 NaN。' +
           '常见错法是把角度当弧度填（90° 应写 1.5707963267948966）。',
         'member.beta',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value }
+}
+
+/**
+ * `prestrain`（索的均匀无应力应变 ε0，无量纲）的形状/适用范围校验。
+ *
+ * 与文档校验器同一错误码、同一口径：
+ *  - 非索（frame / surface / solid / link）带 prestrain → `prestrain-not-applicable`；
+ *  - 非有限数 → `cable-prestrain-invalid`；
+ *  - `ε0 ≤ −1` → `cable-prestrain-out-of-range`（无应力长度 ≤ 0）。
+ *
+ * `null` 表示显式清空（删除该键）；缺键 = 保持原值。负值 = 预张。
+ */
+function parsePrestrainField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKindV7 | undefined,
+  issues: StructEditIssue[],
+): FieldOutcome<number> {
+  if (!hasOwn(raw, 'prestrain')) return { kind: 'absent' }
+  const value = raw['prestrain']
+  if (value === null) return { kind: 'clear' }
+  if (kind !== undefined && kind !== 'cable') {
+    issues.push(
+      issue(
+        'prestrain-not-applicable',
+        `${memberLabel(id, kind)}给出了 prestrain（预应变），但预应变只对索（kind=cable）有意义。` +
+          '框架 / 面 / 体块 / 连接不读它；静默忽略会让用户以为预应力已经施加。' +
+          '请删除 prestrain，或改用应变荷载。',
+        'member.prestrain',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    issues.push(
+      issue(
+        'cable-prestrain-invalid',
+        `${memberLabel(id, kind)}的 prestrain=${describeValue(value)} 非法：` +
+          '必须是有限数（无应力应变 ε0，无量纲；负值 = 预张）。',
+        'member.prestrain',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (!(value > -1)) {
+    issues.push(
+      issue(
+        'cable-prestrain-out-of-range',
+        `${memberLabel(id, kind)}的 prestrain=${String(value)} 必须 > −1：` +
+          '无应力长度 L0·(1+ε0) 在 ε0 ≤ −1 时为 0 或负，索无法定义。预张通常取 −0.001 ~ −0.01。',
+        'member.prestrain',
       ),
     )
     return { kind: 'absent' }
@@ -1469,15 +1524,15 @@ function parseMemberDefinition(
       issue(
         'member-kind-invalid',
         `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-          '点画能造一维构件（框架，2 点）与二维构件（面，3 / 4 角点）；体块的创建与顶点编辑归 P5.1b / P6；' +
-          '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
+          '点画能造一维构件（框架 / 索，2 点）与二维构件（面，3 / 4 角点）；体块的创建与顶点编辑归 P5.1b / P6；' +
+          '索是只受拉 + 几何非线性构件（只能在非线性静力求解），不是"释放了弯矩的框架"。',
         'member.kind',
       ),
     )
   }
-  const validKind: MemberKind | undefined =
+  const validKind: MemberKindV7 | undefined =
     typeof kind === 'string' && (DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)
-      ? (kind as MemberKind)
+      ? (kind as MemberKindV7)
       : undefined
   const isSurface = validKind === 'surface'
 
@@ -1537,7 +1592,7 @@ function parseMemberDefinition(
         }
       }
     }
-  } else if (validKind === 'frame') {
+  } else if (validKind === 'frame' || validKind === 'cable') {
     const rawPoints = raw['points']
     if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
       issues.push(
@@ -1608,8 +1663,16 @@ function parseMemberDefinition(
   // 承载，构件只给 sectionId（字符串）。引用到另一族截面算悬空——那一定是
   // "把面截面挂到了框架构件上"之类的错，必须在编辑入口暴露。
   const sectionId = raw['sectionId']
-  const sectionFamily: 'frame' | 'surface' | 'solid' | undefined =
-    validKind === 'surface' ? 'surface' : validKind === 'frame' ? 'frame' : validKind === 'solid' ? 'solid' : undefined
+  const sectionFamily: 'frame' | 'surface' | 'solid' | 'cable' | undefined =
+    validKind === 'surface'
+      ? 'surface'
+      : validKind === 'frame'
+        ? 'frame'
+        : validKind === 'solid'
+          ? 'solid'
+          : validKind === 'cable'
+            ? 'cable'
+            : undefined
   const sectionCollection =
     sectionFamily === 'surface'
       ? document.surfaceSections
@@ -1617,13 +1680,22 @@ function parseMemberDefinition(
         ? document.frameSections
         : sectionFamily === 'solid'
           ? document.solidSections
-          : undefined
+          : sectionFamily === 'cable'
+            ? document.cableSections
+            : undefined
   const sectionLabel =
-    sectionFamily === 'surface' ? '面截面' : sectionFamily === 'frame' ? '框架截面' : '体块截面'
+    sectionFamily === 'surface'
+      ? '面截面'
+      : sectionFamily === 'frame'
+        ? '框架截面'
+        : sectionFamily === 'cable'
+          ? '索截面'
+          : '体块截面'
   const sectionCollections = {
     frame: document.frameSections,
     surface: document.surfaceSections,
     solid: document.solidSections,
+    cable: document.cableSections,
   } as const
   let surfaceSection: SurfaceSection | undefined
   if (sectionId === undefined) {
@@ -1647,7 +1719,7 @@ function parseMemberDefinition(
     )
   } else if (sectionCollection !== undefined) {
     if (!sectionCollection.some((candidate) => candidate.id === sectionId)) {
-      const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+      const otherFamily = (['frame', 'surface', 'solid', 'cable'] as const).find(
         (family) => family !== sectionFamily && sectionCollections[family].some((candidate) => candidate.id === sectionId),
       )
       if (otherFamily !== undefined) {
@@ -1659,7 +1731,9 @@ function parseMemberDefinition(
                 ? '面构件只能引用面截面（surfaceSections）：框架截面只有 parts 几何、没有厚度。'
                 : sectionFamily === 'solid'
                   ? '体块构件只能引用体块截面（solidSections）：唯一作用是指向材料。'
-                  : '框架构件只能引用框架截面（frameSections）：面 / 体块截面派生不出 A/Iu/Iv/J。'),
+                  : sectionFamily === 'cable'
+                    ? '索构件只能引用索截面（cableSections：材料 + 面积，无 I / J）。'
+                    : '框架构件只能引用框架截面（frameSections）：面 / 体块 / 索截面派生不出 A/Iu/Iv/J。'),
             'member.sectionId',
           ),
         )
@@ -1681,7 +1755,7 @@ function parseMemberDefinition(
     }
   } else if (
     // kind 非法时只查 id 是否存在；类别正确性等 kind 修好后再判。
-    !(['frame', 'surface', 'solid'] as const).some((family) =>
+    !(['frame', 'surface', 'solid', 'cable'] as const).some((family) =>
       sectionCollections[family].some((candidate) => candidate.id === sectionId),
     )
   ) {
@@ -1712,6 +1786,7 @@ function parseMemberDefinition(
   const releasesField = parseReleasesField(raw, undefined, validKind, issues)
   const segmentsField = parseSegmentsField(raw, undefined, validKind, undefined, issues)
   const surfaceField = parseSurfaceField(raw, undefined, validKind, issues)
+  const prestrainField = parsePrestrainField(raw, undefined, validKind, issues)
 
   // 面行为：缺省 shell；三角面不允许 none（45° 屈服线按矩形四边推导）。
   let behavior: SurfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
@@ -1762,6 +1837,7 @@ function parseMemberDefinition(
     ...(offsetsField.kind === 'value' ? { offsets: offsetsField.value } : {}),
     ...(releasesField.kind === 'value' ? { releases: releasesField.value } : {}),
     ...(segmentsField.kind === 'value' ? { segments: segmentsField.value } : {}),
+    ...(prestrainField.kind === 'value' ? { prestrain: prestrainField.value } : {}),
   }
   return { ok: true, definition, points }
 }
@@ -1829,16 +1905,30 @@ function parseMemberUpdate(
   // v8 构件**没有 materialId**：材料由截面 parts（或 SolidSection.materialId）
   // 承载，所以更新入口只收 sectionId。把面截面赋给框架构件在编辑入口就被拒绝，
   // 不留下「能存、求解才炸」的文档。
-  const sectionFamily: 'frame' | 'surface' | 'solid' =
-    effectiveKind === 'surface' ? 'surface' : effectiveKind === 'solid' ? 'solid' : 'frame'
+  const sectionFamily: 'frame' | 'surface' | 'solid' | 'cable' =
+    effectiveKind === 'surface'
+      ? 'surface'
+      : effectiveKind === 'solid'
+        ? 'solid'
+        : effectiveKind === 'cable'
+          ? 'cable'
+          : 'frame'
   const sectionCollection =
     sectionFamily === 'surface'
       ? document.surfaceSections
       : sectionFamily === 'frame'
         ? document.frameSections
-        : document.solidSections
+        : sectionFamily === 'cable'
+          ? document.cableSections
+          : document.solidSections
   const sectionLabel =
-    sectionFamily === 'surface' ? '面截面' : sectionFamily === 'frame' ? '框架截面' : '体块截面'
+    sectionFamily === 'surface'
+      ? '面截面'
+      : sectionFamily === 'frame'
+        ? '框架截面'
+        : sectionFamily === 'cable'
+          ? '索截面'
+          : '体块截面'
   if (hasOwn(raw, 'sectionId')) {
     const value = raw['sectionId']
     if (typeof value !== 'string' || value.length === 0) {
@@ -1855,8 +1945,9 @@ function parseMemberUpdate(
         frame: document.frameSections,
         surface: document.surfaceSections,
         solid: document.solidSections,
+        cable: document.cableSections,
       } as const
-      const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+      const otherFamily = (['frame', 'surface', 'solid', 'cable'] as const).find(
         (family) => family !== sectionFamily && collections[family].some((candidate) => candidate.id === value),
       )
       issues.push(
@@ -1910,6 +2001,9 @@ function parseMemberUpdate(
   const betaField = parseBetaField(raw, previous.id, effectiveKind, issues)
   if (betaField.kind === 'clear') patch.beta = undefined
   else if (betaField.kind === 'value') patch.beta = betaField.value
+  const prestrainField = parsePrestrainField(raw, previous.id, effectiveKind, issues)
+  if (prestrainField.kind === 'clear') patch.prestrain = undefined
+  else if (prestrainField.kind === 'value') patch.prestrain = prestrainField.value
   const offsetsField = parseOffsetsField(raw, previous.id, effectiveKind, issues)
   if (offsetsField.kind === 'clear') patch.offsets = undefined
   else if (offsetsField.kind === 'value') patch.offsets = offsetsField.value
@@ -2324,6 +2418,9 @@ export const MEMBER_UPDATE_FIELDS = [
   'surface',
   'taper',
   'taperSegments',
+  // 索的预应变（P4-A，无量纲 ε0；负 = 预张）。非索构件带它会报
+  // `prestrain-not-applicable`，不会静默忽略。
+  'prestrain',
 ] as const
 
 /** 一个补丁对象里**不被支持**的字段名（按出现顺序；不是对象时返回空数组）。 */
