@@ -25,6 +25,7 @@ import type { DocumentLink, ProjectDocument } from '@building-in-one/bio-struct-
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
+import { rectFrameSection, materialOf } from './test-support.ts'
 
 /** 一根悬臂梁 (0,0,4)–(6,0,4)，可派生；Link 会按坐标与它的端点合并结点。 */
 function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
@@ -42,17 +43,16 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
         id: 1,
         kind: 'frame',
         name: 'B1',
-        sectionId: 4,
-        materialId: 5,
+        sectionId: 'sec-4',
         points: [
           [0, 0, 4],
           [6, 0, 4],
         ],
       },
     ],
-    frameSections: [{ id: 4, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3e10 }],
+    materials: [materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],
     ...(links === undefined ? {} : { links }),

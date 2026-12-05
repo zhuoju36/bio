@@ -2028,14 +2028,44 @@ export interface DerivedSectionProperties {
   readonly Asz: number
 }
 
+/**
+ * 体块截面（v8）：体块没有 A/Iu/Iv 截面特性，但**仍然需要材料**。
+ *
+ * v7 的体块通过 `member.materialId` 取 E / ν / ρ；v8 删掉构件级材料后，
+ * 体块的刚度来源必须也有一个"可引用的对象"。{@link FrameSection} 的
+ * A/Iu/Iv/J 对三维实体没有意义，{@link SurfaceSection} 只表达厚度，两者都不
+ * 服务体块——所以单列一族 `solid`：**只有一个 materialId**（见 ADR-0059 的
+ * 体块口径与 P1-B 契约缺口裁决）。
+ *
+ * 它**不是**"体块截面特性"：不存几何、不存 A / I。体块的刚度只由材料 E/ν
+ * 与 `vertices` 几何决定；这条定义存在的唯一目的是让"材料引用"有地方落，从而
+ * 保持 `member` 只有 `sectionId` 一个定义引用（不把 `materialId` 加回构件）。
+ */
+export interface SolidSection {
+  /** 截面 id，如 `sec-1`；与 frame / surface 截面共享一个 id 空间。 */
+  readonly id: string
+  readonly name: string
+  readonly family: 'solid'
+  /** 体块材料的引用（E / ν / density）；体块刚度只由它与顶点几何决定。 */
+  readonly materialId: string
+}
+
+/** 一条 v8 截面定义（三族）。 */
+export type AnySection = FrameSection | SurfaceSection | SolidSection
+
 /** 运行时判别：一条截面定义是框架截面（按 `family` 字段，而不是字段存在性）。 */
-export function isFrameSection(section: FrameSection | SurfaceSection): section is FrameSection {
+export function isFrameSection(section: AnySection): section is FrameSection {
   return section.family === 'frame'
 }
 
 /** 运行时判别：一条截面定义是面截面（见 {@link isFrameSection}）。 */
-export function isSurfaceSection(section: FrameSection | SurfaceSection): section is SurfaceSection {
+export function isSurfaceSection(section: AnySection): section is SurfaceSection {
   return section.family === 'surface'
+}
+
+/** 运行时判别：一条截面定义是体块截面（见 {@link SolidSection}）。 */
+export function isSolidSection(section: AnySection): section is SolidSection {
+  return section.family === 'solid'
 }
 
 /** 构件端部标识：`i` = 第一个控制点，`j` = 最后一个控制点。 */
@@ -5145,10 +5175,12 @@ export interface DocumentMemberV8 {
   /** 面的刚度行为；只有 `kind: 'surface'` 允许出现。 */
   readonly surface?: DocumentMemberSurface
   /**
-   * 截面 id（frame → `frameSections`，surface → `surfaceSections`；link 不用）。
+   * 截面 id（frame → `frameSections`，surface → `surfaceSections`，
+   * solid → `solidSections`；link 不用）。
    *
-   * v8 的构件**不再有 `materialId`**：材料由截面 parts 承载。需要"同形状换材料"
-   * 时复制截面（同一几何、不同 materialId），而不是在构件上挂覆盖字段。
+   * v8 的构件**不再有 `materialId`**：材料由截面承载（frame / surface 在 parts
+   * 里，solid 是 {@link SolidSection.materialId}）。需要"同形状换材料"时复制
+   * 截面（同一几何、不同 materialId），而不是在构件上挂覆盖字段。
    */
   readonly sectionId?: string
   /**
@@ -5296,9 +5328,10 @@ export interface DocumentRigidLinkV7 {
  *  - `groups[].nodeRefs` 删除，改为 `jointIds`；
  *  - `isolatedNodes` 取消：**没有被任何构件引用的 joint 就是孤立结点**；
  *  - v6 的 `links` 并入 `members`（`kind: 'link'`）；
- *  - `frameSections` / `surfaceSections` / `materials` 改成 v8 定义
- *    （{@link FrameSection} / {@link SurfaceSection} / {@link StructMaterial}）；
- *    截面的材料由 parts 引用，构件不再有 `materialId`。
+ *  - `frameSections` / `surfaceSections` / `solidSections` / `materials` 改成 v8 定义
+ *    （{@link FrameSection} / {@link SurfaceSection} / {@link SolidSection} /
+ *    {@link StructMaterial}）；截面的材料由 parts（或 solid 的 materialId）引用，
+ *    构件不再有 `materialId`。
  *
  * 字段的物理含义、单位与约束直接沿用 v6（同一份 ADR-0017/0028/0045），
  * 这里不重复抄写。v8 是**当前唯一文档出口**；v6 类型只作为坐标形状构造 /
@@ -5329,6 +5362,13 @@ export interface ProjectDocumentV8 {
   readonly members: readonly DocumentMemberV8[]
   readonly frameSections: readonly FrameSection[]
   readonly surfaceSections: readonly SurfaceSection[]
+  /**
+   * 体块截面：`family: 'solid'`，只有一个 materialId。
+   *
+   * 体块没有截面特性（A/Iu/Iv），但必须有材料来源；v8 删掉构件级 materialId
+   * 后，这一族让 `member.sectionId` 继续是唯一引用（见 {@link SolidSection}）。
+   */
+  readonly solidSections: readonly SolidSection[]
   readonly materials: readonly StructMaterial[]
   readonly groups: readonly GroupV7[]
   /** 刚性连接（可选；缺省 = 没有）。 */

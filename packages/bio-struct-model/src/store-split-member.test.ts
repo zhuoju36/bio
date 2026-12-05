@@ -8,7 +8,7 @@
  *
  * P21 口径：v6 编辑视图与 `snapshot()` 已删除；`splitMember` 仍工作在内核的 v7
  * 文档上。夹具仍用 v6 坐标形状（由构造核心落成 v7），断言读
- * `memberV7` / `pointsOf` / `patternsV7` / `documentV7`：
+ * `memberV8` / `pointsOf` / `patternsV8` / `documentV8`：
  * 支座是 `joints[].support`（ADR-0057），强制位移荷载锚 **joint id**，
  * 不再写 `{member, end}`。
  */
@@ -16,28 +16,22 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
-import type { DocumentMember, LoadPattern, ProjectDocument, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import type { DocumentMember, LoadPattern, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
-import { jointIdAtMemberEnd, pointsOf } from './test-support.ts'
+import { jointIdAtMemberEnd, pointsOf, rectSurfaceSection, materialOf, rectFrameSection } from './test-support.ts'
 
-const SECTION = { id: 4, name: '梁 300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const MATERIAL = {
-  id: 6,
-  name: 'C30',
-  kind: 'concrete' as const,
-  E: 3.0e10,
-  alphaT: 1e-5,
-}
-const SURFACE_SECTION = { id: 5, name: '板 120', params: { thickness: 0.12 } }
+const SECTION = rectFrameSection('sec-4', '梁 300×600', 'mat-6', 0.3, 0.6)
+const MATERIAL = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10, alphaT: 1e-5 })
+const SURFACE_SECTION = rectSurfaceSection('sec-5', '板 120', 'mat-6', 0.12)
 
 /** v7 夹具：构件 / 荷载仍按 v6 坐标写法给，进 store 前由构造核心落成 v7。 */
 function documentWith(
   member: DocumentMember,
   extras: Partial<ProjectDocument> = {},
-): ProjectDocumentV7 {
-  return documentV7FromV6Shape(documentWithV6(member, extras)).document
+): ProjectDocumentV8 {
+  return documentV8FromCoordinates(documentWithV6(member, extras)).document
 }
 
 function documentWithV6(
@@ -82,8 +76,7 @@ const BEAM: DocumentMember = {
   id: 1,
   kind: 'frame',
   name: 'B1',
-  sectionId: 4,
-  materialId: 6,
+  sectionId: 'sec-4',
   points: [
     [0, 0, 4],
     [6, 0, 4],
@@ -95,26 +88,26 @@ const BEAM: DocumentMember = {
 }
 
 function serviceFor(member: DocumentMember = BEAM, extras: Partial<ProjectDocument> = {}) {
-  return StructModelStore.from(documentV7FromV6Shape(documentWith(member, extras)).document)
+  return StructModelStore.from(documentWith(member, extras))
 }
 
 /** 按 id 读 v7 构件；不存在直接让测试失败。 */
 function memberOf(store: StructModelStore, id: number) {
-  const member = store.memberV7(id)
+  const member = store.memberV8(id)
   assert.ok(member !== undefined, `构件 #${id} 应存在`)
   return member
 }
 
 /** 某荷载样式当前的 v7 荷载行。 */
 function loadsOf(store: StructModelStore, patternId: number) {
-  const pattern = store.patternsV7().find((candidate) => candidate.id === patternId)
+  const pattern = store.patternsV8().find((candidate) => candidate.id === patternId)
   assert.ok(pattern !== undefined, `荷载样式 #${patternId} 应存在`)
   return pattern.loads
 }
 
-/** v7 文档的独立副本（`documentV7()` 交出内部对象）。 */
-function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
-  return structuredClone(store.documentV7())
+/** v7 文档的独立副本（`documentV8()` 交出内部对象）。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV8']> {
+  return structuredClone(store.documentV8())
 }
 
 /* ─────────────────────────── 几何 / 字段迁移 ─────────────────────────── */
@@ -142,8 +135,8 @@ test('打断：原 id 保留 i..split，新 id 为 split..j；几何线性插值
   ])
   assert.equal(first.beta, 0.2)
   assert.equal(second.beta, 0.2)
-  assert.equal(first.sectionId, 4)
-  assert.equal(second.sectionId, 4)
+  assert.equal(first.sectionId, 'sec-4')
+  assert.equal(second.sectionId, 'sec-4')
   assert.equal(second.name, `B1#${String(result.newMemberId)}`, '第二段名称带后缀、避让重名')
   assert.equal(first.name, 'B1')
 })
@@ -166,7 +159,7 @@ test('打断：一条命令、一步撤销（文档、nextId 全部回到打断�
   const store = serviceFor()
   const before = documentOf(store)
   store.splitMember(1, 0.5)
-  assert.equal(store.membersV7().length, 2)
+  assert.equal(store.membersV8().length, 2)
   assert.equal(store.undo(), true)
   const after = documentOf(store)
   assert.equal(after.members.length, 1)
@@ -304,23 +297,22 @@ test('打断：变截面 / segments>1 / 非框架 / 位置越界 → 可操作�
     taper: {
       kind: 'linear',
       stations: [
-        { at: 0, sectionId: 4 },
-        { at: 1, sectionId: 4 },
+        { at: 0, sectionId: 'sec-4' },
+        { at: 1, sectionId: 'sec-4' },
       ],
     },
   })
   assert.throws(() => tapered.splitMember(1, 0.5), /变截面/)
-  assert.equal(tapered.membersV7().length, 1)
+  assert.equal(tapered.membersV8().length, 1)
 
   const segmented = serviceFor({ ...BEAM, segments: 4 })
   assert.throws(() => segmented.splitMember(1, 0.5), /segments=4/)
-  assert.equal(segmented.membersV7().length, 1)
+  assert.equal(segmented.membersV8().length, 1)
 
   const surface = serviceFor({
     id: 1,
     kind: 'surface',
-    sectionId: 5,
-    materialId: 6,
+    sectionId: 'sec-5',
     points: [
       [0, 0, 0],
       [6, 0, 4],
@@ -339,5 +331,5 @@ test('打断：变截面 / segments>1 / 非框架 / 位置越界 → 可操作�
   assert.throws(() => store.splitMember(1, 1), /0–1/)
   assert.throws(() => store.splitMember(1, Number.NaN), /0–1/)
   assert.throws(() => store.splitMember(999, 0.5), /不存在/)
-  assert.equal(store.membersV7().length, 1)
+  assert.equal(store.membersV8().length, 1)
 })

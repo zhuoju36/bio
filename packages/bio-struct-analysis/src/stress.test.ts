@@ -1048,15 +1048,39 @@ test(
     const h = 0.6
     const document = {
       name: '悬臂梁',
-      frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b, h } }],
+      frameSections: [
+        {
+          id: 'sec-2',
+          name: '梁 300×600',
+          family: 'frame',
+          kind: 'uniform',
+          parts: [
+            {
+              id: 'part-1',
+              role: 'concrete',
+              materialId: 'mat-3',
+              shape: 'rect',
+              width: b,
+              height: h,
+            },
+          ],
+        },
+      ],
       surfaceSections: [],
-      materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+      solidSections: [],
+      materials: [
+        {
+          id: 'mat-3',
+          name: 'C30',
+          kind: 'concrete',
+          elastic: { E: 3.0e10 / 1000, nu: 0.2, density: 24.516625 },
+        },
+      ],
       members: [
         {
           id: 1,
           kind: 'frame',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: 'sec-2',
           points: [
             [0, 0, 0],
             [L, 0, 0],
@@ -1139,15 +1163,39 @@ test(
     const h = 0.6
     const document = {
       name: '两单元固端梁',
-      frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b, h } }],
+      frameSections: [
+        {
+          id: 'sec-2',
+          name: '梁 300×600',
+          family: 'frame',
+          kind: 'uniform',
+          parts: [
+            {
+              id: 'part-1',
+              role: 'concrete',
+              materialId: 'mat-3',
+              shape: 'rect',
+              width: b,
+              height: h,
+            },
+          ],
+        },
+      ],
       surfaceSections: [],
-      materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+      solidSections: [],
+      materials: [
+        {
+          id: 'mat-3',
+          name: 'C30',
+          kind: 'concrete',
+          elastic: { E: 3.0e10 / 1000, nu: 0.2, density: 24.516625 },
+        },
+      ],
       members: [
         {
           id: 1,
           kind: 'frame',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: 'sec-2',
           points: [
             [0, 0, 0],
             [length, 0, 0],
@@ -1156,8 +1204,7 @@ test(
         {
           id: 2,
           kind: 'frame',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: 'sec-2',
           points: [
             [length, 0, 0],
             [2 * length, 0, 0],
@@ -1251,15 +1298,34 @@ test(
     const beta = Math.PI / 6
     const document = {
       name: '斜交悬臂',
-      frameSections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b, h } }],
+      frameSections: [
+        {
+          id: 'sec-2',
+          name: '梁 400×200',
+          family: 'frame',
+          kind: 'uniform',
+          parts: [
+            {
+              id: 'part-1',
+              role: 'steel',
+              materialId: 'mat-3',
+              shape: 'rect',
+              width: b,
+              height: h,
+            },
+          ],
+        },
+      ],
       surfaceSections: [],
-      materials: [{ id: 3, name: 'Q355', kind: 'steel', E, nu: 0.3 }],
+      solidSections: [],
+      materials: [
+        { id: 'mat-3', name: 'Q355', kind: 'steel', elastic: { E: E / 1000, nu: 0.3, density: 78.5 } },
+      ],
       members: [
         {
           id: 1,
           kind: 'frame',
-          sectionId: 2,
-          materialId: 3,
+          sectionId: 'sec-2',
           beta,
           points: [
             [0, 0, 0],

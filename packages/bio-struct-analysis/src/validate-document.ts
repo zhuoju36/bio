@@ -129,6 +129,7 @@ import type {
   ProjectDocumentV8,
   SectionPart,
   StructMaterial,
+  SolidSection,
   SurfaceSection,
   TimeFunction,
 } from './document.ts'
@@ -9688,6 +9689,56 @@ function checkSurfaceSection(
 }
 
 /**
+ * 检查一条体块截面（{@link SolidSection}）：只有材料来源，没有几何 / 截面特性。
+ *
+ * 为什么体块要有这一族：v8 删掉了 `member.materialId`，而体块的刚度只由
+ * 材料 E/ν 与 `vertices` 几何决定——没有材料引用就取不到 E。`FrameSection` /
+ * `SurfaceSection` 都不服务体块（前者的 A/Iu/Iv 对三维实体没有意义，后者只表达
+ * 厚度），所以单列 `family: 'solid'`。校验只查"引用得到材料"。
+ */
+function checkSolidSection(
+  section: SolidSection,
+  index: number,
+  materialById: ReadonlyMap<string, StructMaterial>,
+  add: AddIssue,
+): void {
+  const label = `体块截面 ${JSON.stringify(section['name'] ?? '')}（solidSections[${index}]）`
+  if (typeof section['name'] !== 'string' || section['name'].length === 0) {
+    add('section-name-invalid', `${label} 的 name 必须是非空字符串。`, 'error', `solidSections[${index}].name`)
+  }
+  if (section['family'] !== 'solid') {
+    add(
+      'section-family-invalid',
+      `${label} 的 family=${describeValue(section['family'])} 必须是 'solid'` +
+        '（框架 / 面截面请放 frameSections / surfaceSections）。',
+      'error',
+      `solidSections[${index}].family`,
+    )
+  }
+  const materialId: unknown = section['materialId']
+  if (typeof materialId !== 'string' || materialId.length === 0) {
+    add(
+      'section-material-missing',
+      `${label} 的 materialId=${describeValue(materialId)} 必须是非空字符串且指向 materials 里的材料；` +
+        '体块没有截面特性，E / ν / density 全部来自这条材料引用。',
+      'error',
+      `solidSections[${index}].materialId`,
+    )
+    return
+  }
+  if (!materialById.has(materialId)) {
+    add(
+      'section-material-missing',
+      `${label} 引用了不存在的材料 ${JSON.stringify(materialId)}；` +
+        `可用材料：${[...materialById.keys()].join(' / ') || '（空）'}。` +
+        '请补上材料定义或改引用，否则体块派生拿不到 E。',
+      'error',
+      `solidSections[${index}].materialId`,
+    )
+  }
+}
+
+/**
  * 校验 **v8 文档**（joints 一等实体 + 材料对象 / 截面 parts 组合）。
  *
  * 检查范围（对应 ADR-0059 P1 的 Gate）：
@@ -9762,6 +9813,7 @@ export function validateProjectDocumentV8(
   const patterns = arrayOf<LoadPatternV7>(doc.patterns, 'patterns', add)
   const frameSections = arrayOf<FrameSection>(doc.frameSections, 'frameSections', add)
   const surfaceSections = arrayOf<SurfaceSection>(doc.surfaceSections, 'surfaceSections', add)
+  const solidSections = arrayOf<SolidSection>(doc.solidSections, 'solidSections', add)
   const materials = arrayOf<StructMaterial>(doc.materials, 'materials', add)
   const timeFunctions =
     doc.timeFunctions === undefined ? [] : arrayOf<TimeFunction>(doc.timeFunctions, 'timeFunctions', add)
@@ -10001,7 +10053,7 @@ export function validateProjectDocumentV8(
     checkStructMaterial(material, index, add)
   }
 
-  // ── v8 截面定义：frame / surface 各自校验，id 共享一个空间 ──────────
+  // ── v8 截面定义：frame / surface / solid 各自校验，id 共享一个空间 ────
   //
   // 引用字段只有一个字符串 id（`member.sectionId`），两类截面各自编号会让同一个
   // id 指向两条定义，所以两组合并查重（与 v6 ADR-0045 的口径一致）。
@@ -10020,7 +10072,7 @@ export function validateProjectDocumentV8(
       if (allSectionIds.has(sectionId)) {
         add(
           'section-duplicate',
-          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections 里重复；` +
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections 里重复；` +
             '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
           'error',
           `frameSections[${index}].id`,
@@ -10045,7 +10097,7 @@ export function validateProjectDocumentV8(
       if (allSectionIds.has(sectionId)) {
         add(
           'section-duplicate',
-          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections 里重复；` +
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections 里重复；` +
             '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
           'error',
           `surfaceSections[${index}].id`,
@@ -10055,6 +10107,32 @@ export function validateProjectDocumentV8(
       surfaceSectionIds.add(sectionId)
     }
     checkSurfaceSection(section, index, materialById, add)
+  }
+  // ── v8 体块截面：family / materialId（体块没有 A/I 特性，只有材料来源）──
+  const solidSectionIds = new Set<string>()
+  for (const [index, section] of solidSections.entries()) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId !== 'string' || sectionId.length === 0) {
+      add(
+        'section-id-invalid',
+        `体块截面[${index}] 的 id=${describeValue(sectionId)} 必须是非空字符串（如 sec-1）。`,
+        'error',
+        `solidSections[${index}].id`,
+      )
+    } else {
+      if (allSectionIds.has(sectionId)) {
+        add(
+          'section-duplicate',
+          `截面 id=${JSON.stringify(sectionId)} 在 frameSections / surfaceSections / solidSections 里重复；` +
+            '构件只有一个 sectionId，同一个 id 不能同时指向两条定义。',
+          'error',
+          `solidSections[${index}].id`,
+        )
+      }
+      allSectionIds.add(sectionId)
+      solidSectionIds.add(sectionId)
+    }
+    checkSolidSection(section, index, materialById, add)
   }
 
   for (const member of members) {
@@ -10221,22 +10299,33 @@ export function validateProjectDocumentV8(
       }
     }
 
-    // ── 截面引用：存在性 + family 匹配（ADR-0059 §3）───────────────
+    // ── 截面引用：存在性 + family 匹配（ADR-0059 §3 / P1-B 体块缺口）───
     //
-    // v8 构件**没有 materialId**：材料由截面 parts 承载。所以这里只查截面；
-    // 截面内部的材料引用由定义级 `part-material-missing` 报。缺 sectionId 时
-    // 派生拿不到 E（只导荷面除外），不能静默放行。
+    // v8 构件**没有 materialId**：frame / surface 的材料在截面 parts 里，
+    // solid 的材料在 `SolidSection.materialId` 里。所以这里只查 sectionId；
+    // 截面内部的材料引用由定义级 `part-material-missing` / `section-material-missing`
+    // 报。缺 sectionId 时派生拿不到 E（只导荷面除外），不能静默放行。
     const sectionId: unknown = member['sectionId']
     const loadOnly =
       kind === 'surface' &&
       isRecord(member['surface']) &&
       member['surface']['behavior'] === 'none'
+    /** 该构件种类读取哪一族截面；link 不读。 */
+    const sectionFamilyOfKind =
+      kind === 'frame'
+        ? ('frame' as const)
+        : kind === 'surface'
+          ? ('surface' as const)
+          : kind === 'solid'
+            ? ('solid' as const)
+            : undefined
     if (sectionId === undefined) {
-      if (kind === 'frame' || (kind === 'surface' && !loadOnly)) {
+      if (sectionFamilyOfKind !== undefined && !loadOnly) {
         add(
           'member-section-missing',
           `${label} 没有 sectionId；v8 的构件不再有 materialId，E / ν / ρ 全部来自` +
-            '截面 parts 引用的材料。没有截面就取不到 E，派生 / 求解会失败。' +
+            `截面（${sectionFamilyOfKind === 'solid' ? 'solidSections 的 materialId' : '截面 parts 引用的材料'}）。` +
+            '没有截面就取不到 E，派生 / 求解会失败。' +
             '请在截面对话框建一条截面并指定给构件。',
           'error',
           typeof id === 'number' ? id : undefined,
@@ -10250,45 +10339,56 @@ export function validateProjectDocumentV8(
         'error',
         typeof id === 'number' ? id : undefined,
       )
-    } else if (kind === 'solid' || kind === 'link') {
-      // 体块刚度只由材料（E / ν）与顶点几何决定，link 只由 6 个刚度分量
-      // 决定；静默忽略一个 sectionId 会让用户以为"改截面就能改刚度"。
+    } else if (sectionFamilyOfKind === undefined) {
+      // link 的刚度只由 6 个对角刚度分量决定，没有截面特性；静默忽略一个
+      // sectionId 会让用户以为"改截面就能改刚度"。
       add(
         'member-section-ignored',
-        `${label} 带了 sectionId=${JSON.stringify(sectionId)}，但 ${kind} 不读取截面：` +
-          (kind === 'solid'
-            ? '体块的刚度只由材料（E / ν / density）与顶点几何决定。'
-            : 'link 的刚度只由 6 个对角刚度分量决定，没有截面特性。') +
-          '请删除 sectionId，或把构件改成会读截面的 frame / surface。',
+        `${label} 带了 sectionId=${JSON.stringify(sectionId)}，但 link 不读取截面：` +
+          'link 的刚度只由 6 个对角刚度分量决定，没有截面特性。' +
+          '请删除 sectionId，或把构件改成会读截面的 frame / surface / solid。',
         'warning',
         typeof id === 'number' ? id : undefined,
       )
     } else {
-      const category = kind === 'frame' ? 'frame' : 'surface'
-      const own = category === 'frame' ? frameSectionIds : surfaceSectionIds
-      const other = category === 'frame' ? surfaceSectionIds : frameSectionIds
-      const inOwn = own.has(sectionId)
-      const inOther = other.has(sectionId)
-      const ownLabel = category === 'frame' ? '框架截面' : '面截面'
-      const ownCollection = category === 'frame' ? 'frameSections' : 'surfaceSections'
-      if (!inOwn) {
-        if (inOther) {
+      // 存在性 + **family 必须匹配**：引用到另一族（frame↔surface↔solid）也算
+      // 悬空——那一定是"把面截面挂到了框架构件上"之类的错，必须在打开时暴露。
+      const familySets: Readonly<Record<'frame' | 'surface' | 'solid', ReadonlySet<string>>> = {
+        frame: frameSectionIds,
+        surface: surfaceSectionIds,
+        solid: solidSectionIds,
+      }
+      const own = familySets[sectionFamilyOfKind]
+      const familyLabels = { frame: '框架截面', surface: '面截面', solid: '体块截面' } as const
+      const familyCollections = {
+        frame: 'frameSections',
+        surface: 'surfaceSections',
+        solid: 'solidSections',
+      } as const
+      if (!own.has(sectionId)) {
+        const otherFamily = (['frame', 'surface', 'solid'] as const).find(
+          (family) => family !== sectionFamilyOfKind && familySets[family].has(sectionId),
+        )
+        if (otherFamily !== undefined) {
           add(
             'section-kind-mismatch',
-            `${label} 引用的截面 ${JSON.stringify(sectionId)} 属于另一类（` +
-              `${category === 'frame' ? '面截面 surfaceSections' : '框架截面 frameSections'}）：` +
-              (category === 'frame'
-                ? '框架构件只能引用框架截面（面截面只有厚度，派生不出 A / Iy / Iz / J）。'
-                : '面构件只能引用面截面（框架截面的 parts 不能当板厚用）。') +
-              `请新建一条${ownLabel}并改指向它，或把构件改成另一类（并确认几何）。`,
+            `${label} 引用的截面 ${JSON.stringify(sectionId)} 属于另一族（` +
+              `${familyLabels[otherFamily]} ${familyCollections[otherFamily]}）：` +
+              (sectionFamilyOfKind === 'frame'
+                ? '框架构件只能引用框架截面（面截面只有厚度、体块截面没有 A / Iy / Iz / J）。'
+                : sectionFamilyOfKind === 'surface'
+                  ? '面构件只能引用面截面（框架截面的 parts 不能当板厚用，体块截面也没有厚度）。'
+                  : '体块构件只能引用体块截面（solidSections：唯一作用是指向材料；' +
+                    '框架 / 面截面的 A/Iu/Iv 或厚度对三维实体没有意义）。') +
+              `请新建一条${familyLabels[sectionFamilyOfKind]}并改指向它，或把构件改成另一类（并确认几何）。`,
             'error',
             typeof id === 'number' ? id : undefined,
           )
         } else {
           add(
             'member-section-missing',
-            `${label} 引用了不存在的${ownLabel} ${JSON.stringify(sectionId)}；` +
-              `请先在 ${ownCollection} 里补上它，或改引用到已有截面` +
+            `${label} 引用了不存在的${familyLabels[sectionFamilyOfKind]} ${JSON.stringify(sectionId)}；` +
+              `请先在 ${familyCollections[sectionFamilyOfKind]} 里补上它，或改引用到已有截面` +
               '（批量改截面正是引用化的目的）。',
             'error',
             typeof id === 'number' ? id : undefined,
@@ -10315,12 +10415,12 @@ export function validateProjectDocumentV8(
           continue
         }
         if (frameSectionIds.has(stationSectionId)) continue
-        if (surfaceSectionIds.has(stationSectionId)) {
+        if (surfaceSectionIds.has(stationSectionId) || solidSectionIds.has(stationSectionId)) {
           add(
             'section-kind-mismatch',
-            `${stationLabel} 引用的是面截面 ${JSON.stringify(stationSectionId)}：` +
-              '变截面桩号只能引用框架截面（frameSections），面截面只有厚度，' +
-              '派生不出 A / Iy / Iz / J。请改引用到已有框架截面。',
+            `${stationLabel} 引用的是${surfaceSectionIds.has(stationSectionId) ? '面截面' : '体块截面'} ` +
+              `${JSON.stringify(stationSectionId)}：变截面桩号只能引用框架截面（frameSections），` +
+              '面 / 体块截面派生不出 A / Iy / Iz / J。请改引用到已有框架截面。',
             'error',
             typeof id === 'number' ? id : undefined,
           )

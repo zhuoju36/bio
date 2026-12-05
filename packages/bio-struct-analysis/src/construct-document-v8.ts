@@ -859,6 +859,10 @@ export function documentV8FromCoordinates(
   })
 
   const documentV8 = {
+    // 三族截面字段齐全才是一份 v8 文档（ADR-0059）：坐标构造输入常只关心
+    // 正在使用的族，缺省补空数组；**文件打开路径不补默认值**（校验器仍报
+    // `document-malformed`），只有"新建 / 夹具"这条构造路径这么做。
+    ...(restDocument['solidSections'] === undefined ? { solidSections: [] } : {}),
     ...restDocument,
     formatVersion: FORMAT_VERSION_V8,
     nextId,

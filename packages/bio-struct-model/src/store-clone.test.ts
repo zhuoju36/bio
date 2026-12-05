@@ -16,8 +16,8 @@
  * - 预览与执行同源。
  *
  * v7 的几何真相是 `joints` / `member.joints`：原 v6 `member.points`、`snapshot()`
- * 与 `{kind:'member-end'}` 支座 / 结点荷载锚点都已删除。断言读 `documentV7()` /
- * `memberV7()`，坐标经 `test-support.ts` 的 `pointsOf()` 由 joint 表还原。
+ * 与 `{kind:'member-end'}` 支座 / 结点荷载锚点都已删除。断言读 `documentV8()` /
+ * `memberV8()`，坐标经 `test-support.ts` 的 `pointsOf()` 由 joint 表还原。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -25,18 +25,18 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  documentV7FromV6Shape,
+  documentV8FromCoordinates,
   FORMAT_VERSION,
 } from '@building-in-one/bio-struct-analysis'
 import type {
-  DocumentMemberV7,
+  DocumentMemberV8,
   DocumentRigidLink,
-  FrameSectionDef,
+  FrameSection,
   Group,
   LoadPattern,
   LocalAxes,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import type { StructMember } from './model.ts'
@@ -51,15 +51,10 @@ import {
   previewClone,
 } from './store.ts'
 import type { ArrayCommand, CloneCommand } from './store.ts'
-import { jointIdAtMemberEnd, pointsOf } from './test-support.ts'
+import { jointIdAtMemberEnd, pointsOf, rectFrameSection, materialOf } from './test-support.ts'
 
-const SECTION: FrameSectionDef = {
-  id: 4,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
-const C30 = { id: 5, name: 'C30', kind: 'concrete' as const, E: 3e10, alphaT: 1.2e-5 }
+const SECTION: FrameSection = rectFrameSection('sec-4', '梁 300×600', 'mat-5', 0.3, 0.6)
+const C30 = materialOf({ id: 'mat-5', name: 'C30', kind: 'concrete', E: 3e10, alphaT: 1.2e-5 })
 
 const ANALYSIS_CONFIG = {
   discretization: {},
@@ -108,8 +103,8 @@ function portalDocumentV6(): ProjectDocument {
 }
 
 /** v7 夹具：构造器直接产 joints，本文件不再依赖打开迁移。 */
-function portalDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(portalDocumentV6()).document
+function portalDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(portalDocumentV6()).document
 }
 
 /** 带支座 / 荷载 / 编组 / 连接的文档（每个副本都该带走一份对应的附属对象）。 */
@@ -190,12 +185,12 @@ function memberPoints(store: StructModelStore, id: number): readonly (readonly n
 
 /** v7 里连接是 `members` 中 `kind: 'link'` 的条目。 */
 /** v7 夹具（带附属对象）。 */
-function furnishedDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(furnishedDocumentV6()).document
+function furnishedDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(furnishedDocumentV6()).document
 }
 
-function linkMembersOf(store: StructModelStore): readonly DocumentMemberV7[] {
-  return store.membersV7().filter((member) => member.kind === 'link')
+function linkMembersOf(store: StructModelStore): readonly DocumentMemberV8[] {
+  return store.membersV8().filter((member) => member.kind === 'link')
 }
 
 function assertPoint(
@@ -221,7 +216,7 @@ const CSYS_90: LocalAxes = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] }
 const CSYS_180: LocalAxes = { x: [-1, 0, 0], y: [0, -1, 0], z: [0, 0, 1] }
 
 /** 给每个结点挂同一套局部坐标系（验证 csys 随结点一起复制 / 变换）。 */
-function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocumentV7 {
+function withCsys(document: ProjectDocumentV8, csys: LocalAxes): ProjectDocumentV8 {
   return {
     ...document,
     joints: document.joints.map((joint) => ({ ...joint, csys })),
@@ -232,7 +227,7 @@ function withCsys(document: ProjectDocumentV7, csys: LocalAxes): ProjectDocument
 
 test('clone：新 id、原件不动、几何按偏移复制', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   const result = store.cloneSelection(
@@ -248,16 +243,16 @@ test('clone：新 id、原件不动、几何按偏移复制', () => {
 
   // 原件不动：前 3 根构件逐位等于复制前。
   for (const member of before.members) {
-    assert.deepEqual(store.memberV7(member.id), member)
+    assert.deepEqual(store.memberV8(member.id), member)
   }
   // 新 id 走 nextId（10），并把水位推到 11。
-  const copied = store.memberV7(10)
+  const copied = store.memberV8(10)
   assert.ok(copied !== undefined, '副本 id = 复制前的 nextId')
   assert.deepEqual(memberPoints(store, 10), [
     [0, 0, 5],
     [6, 0, 5],
   ])
-  assert.equal(store.documentV7().nextId, 11)
+  assert.equal(store.documentV8().nextId, 11)
   assert.equal(copied.kind, 'frame')
   assert.equal(copied.sectionId, SECTION.id)
   assert.equal(copied.materialId, C30.id)
@@ -265,7 +260,7 @@ test('clone：新 id、原件不动、几何按偏移复制', () => {
 
 test('clone：名称自动加「-副本」，并避让已存在的同名构件', () => {
   const store = StructModelStore.from(
-    documentV7FromV6Shape({
+    documentV8FromCoordinates({
       ...furnishedDocumentV6(),
       members: [
         { ...frame(1, [[0, 0, 0], [0, 0, 4]]), name: 'B1' },
@@ -279,18 +274,18 @@ test('clone：名称自动加「-副本」，并避让已存在的同名构件',
   )
   store.cloneSelection(clone({ targets: { memberIds: [1] } }))
   // 已存在同名 B1-副本：加序号避让。
-  const document = store.documentV7()
+  const document = store.documentV8()
   const names = document.members.map((member) => member.name)
   assert.deepEqual(names, ['B1', 'B1', 'B1-副本'])
   // 无名称的构件复制后也不硬造名字。
   const unnamed = StructModelStore.from(portalDocument())
   unnamed.cloneSelection(clone({ targets: { memberIds: [1] } }))
-  assert.equal(unnamed.memberV7(10)?.name, undefined)
+  assert.equal(unnamed.memberV8(10)?.name, undefined)
 })
 
 test('clone：构件全部可选字段原样复制（beta / 偏移 / 释放 / 细分 / 面行为 / origin）', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const source = store.memberV7(2)
+  const source = store.memberV8(2)
   assert.ok(source !== undefined)
   store.cloneSelection(
     clone({
@@ -298,7 +293,7 @@ test('clone：构件全部可选字段原样复制（beta / 偏移 / 释放 / �
       options: { addToGroups: true, copySupports: false, copyLoads: false },
     }),
   )
-  const copied = store.memberV7(12)
+  const copied = store.memberV8(12)
   assert.ok(copied !== undefined)
   assert.equal(copied.beta, source.beta)
   assert.deepEqual(copied.releases, source.releases)
@@ -329,7 +324,7 @@ test('clone：旋转复制只作用于副本，刚臂偏移作为全局向量一
     [0, 0, 4],
     [0, 6, 4],
   ])
-  const copied = store.memberV7(12)
+  const copied = store.memberV8(12)
   assert.ok(copied !== undefined)
   assertPoint(copied.offsets?.i, [0, 0.05, 0], '旋转后的 i 端偏移')
   assertPoint(copied.offsets?.j, [-0.05, 0, 0], '旋转后的 j 端偏移')
@@ -361,7 +356,7 @@ test('clone：支座与荷载缺省一起复制，荷载进入同一荷载样式
   // 荷载：构件 2 上的 3 条（line / nodal / temperature）复制到同一 pattern；
   // 构件 3 的 surface 荷载不复制。
   assert.equal(result.counts.loads, 3)
-  const pattern = store.documentV7().patterns[0]
+  const pattern = store.documentV8().patterns[0]
   assert.ok(pattern !== undefined)
   assert.equal(pattern.id, 8, 'pattern 引用不变（不新建样式）')
   assert.equal(pattern.loads.length, 7)
@@ -400,7 +395,7 @@ test('clone：copySupports / copyLoads 显式 false 时只复制几何', () => {
     1,
     'copySupports: false 时副本结点是自由结点，只有原件那个支座',
   )
-  assert.equal(store.documentV7().patterns[0]?.loads.length, 4)
+  assert.equal(store.documentV8().patterns[0]?.loads.length, 4)
 })
 
 test('clone：编组缺省不加入副本；addToGroups 时保留原 groupIds 并计数', () => {
@@ -408,7 +403,7 @@ test('clone：编组缺省不加入副本；addToGroups 时保留原 groupIds �
   withoutGroups.cloneSelection(
     clone({ targets: { memberIds: [2] }, options: { copySupports: false, copyLoads: false } }),
   )
-  assert.equal(withoutGroups.memberV7(12)?.groupIds, undefined, '缺省不复制编组成员关系')
+  assert.equal(withoutGroups.memberV8(12)?.groupIds, undefined, '缺省不复制编组成员关系')
 
   const withGroups = StructModelStore.from(furnishedDocument())
   const result = withGroups.cloneSelection(
@@ -417,7 +412,7 @@ test('clone：编组缺省不加入副本；addToGroups 时保留原 groupIds �
       options: { addToGroups: true, copySupports: false, copyLoads: false },
     }),
   )
-  assert.deepEqual(withGroups.memberV7(12)?.groupIds, [7])
+  assert.deepEqual(withGroups.memberV8(12)?.groupIds, [7])
   assert.equal(result.counts.groups, 1)
 })
 
@@ -472,7 +467,7 @@ test('clone：只选连接且没有构件时，两端都不在副本集合 → �
 
 test('clone：未知 id / 空数组 / 刚性连接 / 非法变换都给可操作错误', () => {
   const store = StructModelStore.from(
-    documentV7FromV6Shape({
+    documentV8FromCoordinates({
       ...furnishedDocumentV6(),
       rigidLinks: [
         {
@@ -539,7 +534,7 @@ test('clone：一条命令一步撤销；撤销恢复 nextId / nextJointId 与�
   const store = StructModelStore.from(furnishedDocument())
   // v7 文档才是真相：v6 形状装不下 `interiorJoints`，结点荷载在投影时又会退回
   // "member id 最小、end 优先 i"的规范锚点——逐字段比较必须比 v7。
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   store.cloneSelection(
@@ -551,22 +546,22 @@ test('clone：一条命令一步撤销；撤销恢复 nextId / nextJointId 与�
   )
   assert.equal(store.commands.size, stepsBefore + 1)
   // v7 把 Link 并入 members：复制前是 3 根构件 + 1 条连接，复制后多 1 根构件。
-  assert.equal(store.documentV7().members.length, before.members.length + 1)
+  assert.equal(store.documentV8().members.length, before.members.length + 1)
   assert.equal(store.joints().filter((joint) => joint.support !== undefined).length, 1)
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), before, '撤销后 v7 文档逐字段回到复制前（含 nextId / nextJointId）')
+  assert.deepEqual(store.documentV8(), before, '撤销后 v7 文档逐字段回到复制前（含 nextId / nextJointId）')
   assert.equal(store.commands.size, stepsBefore)
 
   assert.equal(store.redo(), true)
-  assert.equal(store.documentV7().members.length, before.members.length + 1)
+  assert.equal(store.documentV8().members.length, before.members.length + 1)
   assert.equal(store.joints().filter((joint) => joint.support !== undefined).length, 1)
-  assert.equal(store.documentV7().nextId, before.nextId + 1)
+  assert.equal(store.documentV8().nextId, before.nextId + 1)
 })
 
 test('clone：预览与执行同源，且不写文档、不占撤销步', () => {
   const store = StructModelStore.from(furnishedDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
   const command = clone({
     targets: { memberIds: [2], linkIds: [9] },
@@ -574,7 +569,7 @@ test('clone：预览与执行同源，且不写文档、不占撤销步', () => 
   })
   const preview = store.previewClone(command)
   assert.equal(store.commands.size, stepsBefore, '预览不占撤销步')
-  assert.deepEqual(store.documentV7(), before, '预览不写文档')
+  assert.deepEqual(store.documentV8(), before, '预览不写文档')
   assert.deepEqual(preview.blocked, [])
   assert.equal(preview.counts.members, 1)
   assert.equal(preview.counts.supports, 1)
@@ -620,8 +615,8 @@ test('array 线性：count 不含原件，间距逐份递增，标签与计数�
   assert.equal(store.commands.history().at(-1)?.label, '线性阵列 3 个副本')
   assert.equal(result.counts.copies, 3)
   assert.equal(result.counts.members, 3)
-  assert.equal(store.documentV7().members.length, 6)
-  assert.equal(store.documentV7().nextId, 13)
+  assert.equal(store.documentV8().members.length, 6)
+  assert.equal(store.documentV8().nextId, 13)
   // 原件不动。
   assert.deepEqual(memberPoints(store, 2), [
     [0, 0, 4],
@@ -640,13 +635,13 @@ test('array 线性：count 不含原件，间距逐份递增，标签与计数�
     [6, 0, 4],
     [12, 0, 4],
   ])
-  const names = [10, 11, 12].map((id) => store.memberV7(id)?.name)
+  const names = [10, 11, 12].map((id) => store.memberV8(id)?.name)
   assert.deepEqual(names, [undefined, undefined, undefined])
 })
 
 test('array 线性：3 份副本一次撤销整批回退', () => {
   const store = StructModelStore.from(portalDocument())
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   store.arraySelection({
     memberIds: [2],
     kind: 'linear',
@@ -655,7 +650,7 @@ test('array 线性：3 份副本一次撤销整批回退', () => {
     count: 3,
   })
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.documentV7(), before, '一次撤销回退全部 3 份副本（含 nextId）')
+  assert.deepEqual(store.documentV8(), before, '一次撤销回退全部 3 份副本（含 nextId）')
   assert.equal(store.commands.size, 0)
 })
 
@@ -764,7 +759,7 @@ test('array：每份副本结点都带走 csys 与支座（属性随结点走，
   })
   assert.equal(result.counts.supports, 3, '三份副本各有一个带支座的结点')
   for (const memberId of [10, 11, 12]) {
-    const joints = (store.memberV7(memberId)?.joints ?? []).map((id) => store.getJoint(id)!)
+    const joints = (store.memberV8(memberId)?.joints ?? []).map((id) => store.getJoint(id)!)
     assert.equal(joints.length, 2)
     for (const joint of joints) assert.deepEqual(joint.csys, CSYS_90, '平移阵列不改轴基')
     assert.equal(
@@ -802,10 +797,10 @@ test('array：count 上限 200，超限显式拒绝；界内 200 可执行且整
     count: 200,
   })
   assert.equal(result.counts.members, 200)
-  assert.equal(large.documentV7().members.length, 203)
+  assert.equal(large.documentV8().members.length, 203)
   assert.equal(large.commands.size, 1, '200 份副本仍是一条命令')
   assert.equal(large.undo(), true)
-  assert.equal(large.documentV7().members.length, 3)
+  assert.equal(large.documentV8().members.length, 3)
 })
 
 test('array：零间距 / 零总角度 / 非法方向 / 缺 count / 未知种类都拒绝', () => {
@@ -907,7 +902,7 @@ test('clone：副本结点连同 csys + support 复制；平移不改轴基、�
     }),
   )
   assert.equal(translated.counts.supports, 1, 'counts.supports = 复制的带支座结点数')
-  const copyJoints = (store.memberV7(10)?.joints ?? []).map((id) => store.getJoint(id)!)
+  const copyJoints = (store.memberV8(10)?.joints ?? []).map((id) => store.getJoint(id)!)
   assert.deepEqual(
     copyJoints.map((joint) => joint.coords),
     [
@@ -933,7 +928,7 @@ test('clone：副本结点连同 csys + support 复制；平移不改轴基、�
       options: { copyLoads: false },
     }),
   )
-  const rotatedJoints = (rotated.memberV7(10)?.joints ?? []).map((id) => rotated.getJoint(id)!)
+  const rotatedJoints = (rotated.memberV8(10)?.joints ?? []).map((id) => rotated.getJoint(id)!)
   // 副本几何：(0,0,4) 在轴上不动，(6,0,4) → (0,6,4)。
   assert.deepEqual(
     rotatedJoints.map((joint) => joint.coords),
@@ -960,7 +955,7 @@ test('clone：副本与已有结点同坐标时**不覆盖**已有结点的属�
   assert.deepEqual(store.getJoint(source.id)?.csys, CSYS_90)
   assert.deepEqual(store.getJoint(source.id)?.support, { preset: 'pinned' })
   // 副本是两个**新身份**（同坐标），各自带一份 csys / support。
-  const copyJoints = (store.memberV7(10)?.joints ?? []).map((id) => store.getJoint(id)!)
+  const copyJoints = (store.memberV8(10)?.joints ?? []).map((id) => store.getJoint(id)!)
   assert.equal(copyJoints.length, 2)
   for (const joint of copyJoints) {
     assert.notEqual(joint.id, source.id)

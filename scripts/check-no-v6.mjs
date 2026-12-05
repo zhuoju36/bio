@@ -123,11 +123,11 @@ const ALLOWED = [
       '产品编辑 / 派生 / 显示只消费 v7；v4 / v5 / v6 文件不再支持打开。',
   },
   {
-    file: 'packages/bio-struct-analysis/src/migrate-document.ts',
+    file: 'packages/bio-struct-analysis/src/construct-document-v8.ts',
     token: '*',
     reason:
-      '坐标形状 → v7 的构造核心 + v7→v6 校验投影；它必须认得 v6 字段。' +
-      '`test-only` 子路径只把投影实现暴露给测试。',
+      '坐标形状 → v8 的构造核心 + v8→v6 校验投影；它必须认得 v6 字段。' +
+      '`test-only` 子路径只把投影实现暴露给测试；产品编辑 / 派生 / 显示路径不经过它。',
   },
   {
     file: 'packages/bio-struct-analysis/src/validate-document.ts',

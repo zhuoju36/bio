@@ -10,22 +10,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { LoadPattern, MaterialDef } from '@building-in-one/bio-struct-analysis'
+import type { LoadPattern, StructMaterial } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+import { materialOf, rectFrameSection, solidSection } from './test-support.ts'
 
-const STEEL: MaterialDef = {
-  id: 1,
-  name: 'Q355',
-  kind: 'steel',
-  E: 200e9,
-  nu: 0.3,
-  density: 7850,
-  alphaT: 1.2e-5,
-}
+const STEEL: StructMaterial = materialOf({ id: 'mat-1', name: 'Q355', kind: 'steel', E: 200e9, nu: 0.3, density: 7850, alphaT: 1.2e-5 })
 
-const SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
+const SECTION = rectFrameSection('sec-10', '400×400', 'mat-1', 0.4, 0.4)
 
 const CUBE: readonly (readonly [number, number, number])[] = [
   [0, 0, 0],
@@ -39,15 +32,15 @@ const CUBE: readonly (readonly [number, number, number])[] = [
 ]
 
 function solidMember(patch: Readonly<Record<string, unknown>> = {}): StructMember {
-  return { id: 1, kind: 'solid', materialId: 1, vertices: CUBE, ...patch } as unknown as StructMember
+  return { id: 1, kind: 'solid', sectionId: 'sec-solid-1',
+    vertices: CUBE, ...patch } as unknown as StructMember
 }
 
 function frameMember(patch: Readonly<Record<string, unknown>> = {}): StructMember {
   return {
     id: 2,
     kind: 'frame',
-    materialId: 1,
-    sectionId: 10,
+    sectionId: 'sec-10',
     points: [
       [1.001, 0, 0],
       [4, 0, 0],
@@ -82,6 +75,7 @@ function model(patch: Partial<StructModel> = {}): StructModel {
     materials: [STEEL],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [solidSection('sec-solid-1', '体块钢材', 'mat-1')],
     supports: patch.supports ?? [],
     patterns: patch.patterns ?? [FORCE_PATTERN],
     loadCases: patch.loadCases ?? linearCase(),

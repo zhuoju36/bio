@@ -1,5 +1,5 @@
 /**
- * 最小工程模型 → v7 文档的**构造**路径（`normalizeDocumentV7`）。
+ * 最小工程模型 → v7 文档的**构造**路径（`normalizeDocumentV8`）。
  *
  * 锁住的决策点：
  *
@@ -11,9 +11,9 @@
  *     编组 `nodeRefs` → `jointIds`、`links[]` → `members[kind:'link']`、
  *     刚性连接 `positions` → `master` / `slave`、`isolatedNodes` → 无引用 joint；
  *  4. 产出直接是 v7（`formatVersion === 7`、有 `joints` / `nextJointId`、没有
- *     `links` / `isolatedNodes`），并且能通过 `validateProjectDocumentV7`；
+ *     `links` / `isolatedNodes`），并且能通过 `validateProjectDocumentV8`；
  *  5. `StructModelStore` 的最小模型分支与它同源：`new StructModelStore(model)`
- *     的 `documentV7()` 与 `normalizeDocumentV7(model)` 逐位一致。
+ *     的 `documentV8()` 与 `normalizeDocumentV8(model)` 逐位一致。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -21,24 +21,25 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V7,
-  validateProjectDocumentV7,
+  FORMAT_VERSION_V8,
+  validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   DocumentMember,
   DocumentRigidLink,
-  FrameSectionDef,
+  FrameSection,
   Group,
-  MaterialDef,
+  StructMaterial,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 
-import { normalizeDocumentV7 } from './document-build.ts'
+import { normalizeDocumentV8 } from './document-build.ts'
 import { StructModelStore } from './store.ts'
+import { rectFrameSection, materialOf } from './test-support.ts'
 
-const SECTION: FrameSectionDef = { id: 3, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
-const C30: MaterialDef = { id: 4, name: 'C30', kind: 'concrete', E: 3e10 }
+const SECTION: FrameSection = rectFrameSection('sec-3', '300×600', 'mat-4', 0.3, 0.6)
+const C30: StructMaterial = materialOf({ id: 'mat-4', name: 'C30', kind: 'concrete', E: 3e10 })
 
 function frame(id: number, points: readonly (readonly [number, number, number])[]): DocumentMember {
   return { id, kind: 'frame', sectionId: SECTION.id, materialId: C30.id, points }
@@ -77,20 +78,20 @@ const RIGID: DocumentRigidLink = {
 }
 
 test('构造：缺省字段补齐，产出是 v7（joints / nextJointId / 无 links、isolatedNodes）', () => {
-  const document = normalizeDocumentV7({
+  const document = normalizeDocumentV8({
     name: '构造测试',
     members: [frame(1, [[0, 0, 0], [6, 0, 0]])],
     frameSections: [SECTION],
     materials: [C30],
   })
 
-  assert.equal(document.formatVersion, FORMAT_VERSION_V7)
+  assert.equal(document.formatVersion, FORMAT_VERSION_V8)
   assert.equal(document.units, 'SI')
   assert.equal(document.conventions, CONVENTIONS)
   assert.equal(document.guid.length, 22, '缺省 guid 是 IFC GlobalId')
   assert.equal(document.name, '构造测试')
   // 最大实体 id = 4（材料），高水位 = 5；joint 高水位独立从 1 起。
-  assert.equal(document.nextId, 5)
+  assert.equal(document.nextId, 2)
   assert.equal(document.nextJointId, 3)
   assert.deepEqual(document.groups, [])
   // 支座不再是顶层集合（ADR-0057）：它只是 `joints[].support`，缺省为无。
@@ -118,7 +119,7 @@ test('构造：缺省字段补齐，产出是 v7（joints / nextJointId / 无 li
 
 test('构造：显式给出的 guid / nextId / 约定 / 特化 / 规范原样保留', () => {
   const guid = newGuid()
-  const document = normalizeDocumentV7({
+  const document = normalizeDocumentV8({
     name: '显式字段',
     guid,
     nextId: 42,
@@ -136,7 +137,7 @@ test('构造：显式给出的 guid / nextId / 约定 / 特化 / 规范原样保
 })
 
 test('构造：同一坐标只发一个 joint（1 µm 容差），面用 corners、实体用 vertices', () => {
-  const document = normalizeDocumentV7({
+  const document = normalizeDocumentV8({
     name: '几何来源',
     frameSections: [SECTION],
     materials: [C30],
@@ -147,8 +148,7 @@ test('构造：同一坐标只发一个 joint（1 µm 容差），面用 corners
       {
         id: 3,
         kind: 'surface',
-        sectionId: 5,
-        materialId: 4,
+        sectionId: 'sec-5',
         points: [[0, 0, 4], [6, 0, 4]],
         corners: [
           [0, 0, 4],
@@ -160,7 +160,6 @@ test('构造：同一坐标只发一个 joint（1 µm 容差），面用 corners
       {
         id: 6,
         kind: 'solid',
-        materialId: 4,
         points: [[0, 0, 0], [1, 0, 0]],
         vertices: [
           [0, 0, 0],
@@ -183,7 +182,7 @@ test('构造：同一坐标只发一个 joint（1 µm 容差），面用 corners
 })
 
 test('构造：v6 引用形状改写成 joint id（支座 / 编组 / Link / 刚性连接 / 孤立结点）', () => {
-  const document = normalizeDocumentV7({
+  const document = normalizeDocumentV8({
     name: '引用改写',
     members: [frame(1, [[0, 0, 0], [6, 0, 0]])],
     frameSections: [SECTION],
@@ -228,12 +227,12 @@ test('构造：v6 引用形状改写成 joint id（支座 / 编组 / Link / 刚�
   assert.equal('links' in document, false)
   assert.equal('isolatedNodes' in document, false)
 
-  const report = validateProjectDocumentV7(document)
+  const report = validateProjectDocumentV8(document)
   assert.equal(report.ok, true, report.issues.map((issue) => `${issue.code}: ${issue.message}`).join('\n'))
 })
 
 test('构造：segments: 1 与省略等价，写出时删除该键', () => {
-  const document = normalizeDocumentV7({
+  const document = normalizeDocumentV8({
     name: '规范化',
     members: [{ ...frame(1, [[0, 0, 0], [6, 0, 0]]), segments: 1 }],
     frameSections: [SECTION],
@@ -242,7 +241,7 @@ test('构造：segments: 1 与省略等价，写出时删除该键', () => {
   assert.equal('segments' in document.members[0]!, false)
 })
 
-test('构造：StructModelStore 最小模型分支与 normalizeDocumentV7 逐位一致', () => {
+test('构造：StructModelStore 最小模型分支与 normalizeDocumentV8 逐位一致', () => {
   const model = {
     name: '同源',
     guid: newGuid(),
@@ -253,12 +252,12 @@ test('构造：StructModelStore 最小模型分支与 normalizeDocumentV7 逐位
     groups: [GROUP],
   }
   const store = new StructModelStore(model)
-  assert.deepEqual(store.documentV7(), normalizeDocumentV7(model))
+  assert.deepEqual(store.documentV8(), normalizeDocumentV8(model))
 })
 
 test('构造：缺 members / members 不是数组时报可操作错误，不是原生 TypeError', () => {
   assert.throws(
-    () => normalizeDocumentV7({ name: '坏输入' } as never),
+    () => normalizeDocumentV8({ name: '坏输入' } as never),
     /document-malformed: 文档字段 members 必须是数组/,
   )
 })

@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { MaterialDef, Point3, SurfaceSectionDef } from '@building-in-one/bio-struct-analysis'
+import type { StructMaterial, Point3, SurfaceSection } from '@building-in-one/bio-struct-analysis'
 import { inspectSurface as inspectFromAnalysis } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
@@ -26,9 +26,10 @@ import {
   inspectSurface,
 } from './surface-quality.ts'
 import type { StructModel } from './model.ts'
+import { rectSurfaceSection, materialOf } from './test-support.ts'
 
-const SLAB_SECTION: SurfaceSectionDef = { id: 7, name: '板 t=200', params: { thickness: 0.2 } }
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const SLAB_SECTION: SurfaceSection = rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** 1 m 方板，第 4 个角点抬起 `height` 米：`|e1·e3| = height / 2`。 */
 function quad(height: number): readonly [Point3, Point3, Point3, Point3] {
@@ -60,8 +61,7 @@ function surfaceModel(
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [corners[0], corners[2]],
         corners,
         surface: { behavior },

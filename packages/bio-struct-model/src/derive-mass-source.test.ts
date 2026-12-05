@@ -2,25 +2,25 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { STANDARD_GRAVITY } from '@building-in-one/bio-struct-analysis'
-import type { Load, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { Load, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
 import { StructModelStore } from './store.ts'
+import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support.ts'
 
 /** 悬臂梁：构件 #1 从 (0,0,0) 到 (6,0,0)；材料有密度。 */
 function cantileverDocument(overrides: Partial<StructModel> = {}): StructModel {
   return {
     name: '质量源派生用例',
-    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [
       {
         id: 1,
         kind: 'frame',
-        sectionId: 2,
-        materialId: 3,
+        sectionId: 'sec-2',
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -45,15 +45,14 @@ function deriveOf(overrides: Partial<StructModel>) {
 function slabDocument(overrides: Partial<StructModel> = {}): StructModel {
   return {
     name: '面荷载质量源用例',
-    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
-    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
-    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    frameSections: [rectFrameSection('sec-2', '梁 300×600', 'mat-3', 0.3, 0.6)],
+    surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-3', 0.2)],
+    materials: [materialOf({ id: 'mat-3', name: 'C30', kind: 'concrete', E: 3e10, density: 2500 })],
     members: [
       {
         id: 4,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 3,
+        sectionId: 'sec-7',
         points: [
           [0, 0, 0],
           [6, 4, 0],
@@ -472,24 +471,24 @@ test('质量源改名：同一条撤销命令里把工况引用一起改掉；�
   assert.throws(() => store.removeMassSource(10), /仍被 1 个工况引用/)
 
   store.updateMassSource(10, { name: '设备改名', addedMasses: [] })
-  const document = store.documentV7()
+  const document = store.documentV8()
   // 断言说明：用例只读 `spec.massSourceName`；工况类型由 store 保证是 modal，
   // 这里不为了读一个可选字符串字段去构造完整判别联合收窄。
-  const specOf = (doc: ProjectDocumentV7) =>
+  const specOf = (doc: ProjectDocumentV8) =>
     doc.loadCases[0]?.spec as { readonly massSourceName?: string } | undefined
   assert.equal(specOf(document)?.massSourceName, '设备改名')
   store.undo()
-  assert.equal(specOf(store.documentV7())?.massSourceName, '设备')
-  assert.equal(store.documentV7().massSources?.[0]?.name, '设备')
+  assert.equal(specOf(store.documentV8())?.massSourceName, '设备')
+  assert.equal(store.documentV8().massSources?.[0]?.name, '设备')
 })
 
 test('质量源 CRUD 可撤销、且占用 nextId 高水位（不会与其它实体撞号）', () => {
   const store = new StructModelStore(cantileverDocument())
-  const before = store.documentV7().nextId
+  const before = store.documentV8().nextId
   const id = store.addMassSource({ name: '新源', addedMasses: [] })
   assert.equal(id, before)
-  assert.equal(store.documentV7().nextId, before + 1)
+  assert.equal(store.documentV8().nextId, before + 1)
   store.undo()
-  assert.equal(store.documentV7().massSources?.length ?? 0, 0)
-  assert.equal(store.documentV7().nextId, before)
+  assert.equal(store.documentV8().massSources?.length ?? 0, 0)
+  assert.equal(store.documentV8().nextId, before)
 })

@@ -1,0 +1,544 @@
+/**
+ * v8 截面（parts 组合）→ **派生用截面特性**的唯一计算入口。
+ *
+ * ## 为什么单独成文件
+ *
+ * ADR-0059 之后，截面属性不再是文档字段（v7 的 `shape/params/properties`），
+ * 而是由 `parts[]` 的几何与材料**现场合成**。合成规则同时服务三处：
+ *
+ *  - 均匀截面：几何 → `SectionShapeSpec.compute()`（与 v7 形状公式同一份实现，
+ *    保证"同一截面在 v7 / v8 下算出的 A/Iu/Iv/J 逐位一致"）；
+ *  - 组合截面（SRC / CFST）：换算截面法 `n_i = E_i / E_ref`，`A_eq=Σn_iA_i`、
+ *    `I_eq=Σn_i(I_i + A_i·d²)`、`J_eq=Σn_iJ_i`、质量 `Σρ_iA_i`；
+ *  - 变截面：在两端截面的特性之间插值（尺寸插值优先，形状不同时插特性）。
+ *
+ * 这三处若各写一份公式，"均匀截面派生量"与"组合截面换算"迟早会得到两套
+ * A/Iu/Iv，而求解器只吃其中一套。所以集中在这里。
+ *
+ * ## 单位链（**必须读完再改**）
+ *
+ * | 层 | E | density | 说明 |
+ * |---|---|---|---|
+ * | v8 文档（`StructMaterial.elastic`） | **kPa** | **kN/m³** | ADR-0059 §1 的 TypeScript 块 |
+ * | 派生内部 / IR / 求解器 | **Pa** | **kg/m³** | v6 起一直如此，femrs 只认 SI |
+ * | 界面 | MPa | kN/m³ | UI 层换算，不进文档 |
+ *
+ * 换算只发生在**这一层的边界**（{@link resolveStructMaterial}）：
+ * `E[Pa] = E[kPa] × 1000`；`density[kg/m³] = density[kN/m³] × 1000 / 9.80665`。
+ * 派生内部（{@link SectionGeometryProps}）**不出现 kPa / kN/m³**——混合单位
+ * 是"看起来算对了、实际差 1000 倍"的典型来源。
+ */
+
+import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
+import type {
+  FrameSection,
+  SectionPart,
+  StructMaterial,
+} from '@building-in-one/bio-struct-analysis'
+
+/** 标准重力加速度（与契约包 `STANDARD_GRAVITY` 同一数值；只用于密度换算）。 */
+export const DENSITY_KN_PER_M3_TO_KG_PER_M3 = 1000 / 9.80665
+
+/** 内置形状注册表：均匀截面的几何公式只认它（与 v7 派生同一份实现）。 */
+const SECTION_SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
+
+/**
+ * 派生内部使用的**SI 材料视图**。
+ *
+ * v8 文档把 E 存成 kPa、density 存成 kN/m³（ADR-0059 §1 的单位）；IR / 求解器
+ * 只认 Pa 与 kg/m³。本视图是唯一换算点：之后的全部派生代码只读这里，
+ * 不再看 `material.elastic`。字段命名沿用 v6 的 `MaterialDef`（`E/nu/density/
+ * alphaT/fy`），让 v6 时代的派生 / 校验代码可以原样迁移，不必每处判断版本。
+ */
+export interface ResolvedMaterial {
+  readonly id: string
+  readonly name: string
+  /** 弹性模量（**Pa**）。 */
+  readonly E: number
+  /** 泊松比；缺省由调用方决定要不要用兼容缺省。 */
+  readonly nu: number | undefined
+  /** 质量密度（**kg/m³**）；v8 文档必填。 */
+  readonly density: number
+  /** 线膨胀系数（1/℃ = 1/K）。 */
+  readonly alphaT: number | undefined
+  /** J2 初始屈服应力（Pa）；来自 `design.fy`（kPa → Pa）。 */
+  readonly fy: number | undefined
+  /** J2 等向硬化模量（Pa）；来自 `constitutive.params.hardening`（kPa → Pa）。 */
+  readonly hardening: number | undefined
+}
+
+/**
+ * v8 材料对象 → 派生内部 SI 视图。
+ *
+ * `E`：kPa → Pa（×1000）。`density`：kN/m³ → kg/m³（×1000/9.80665）。
+ * `alpha`：1/℃ 与 1/K 数值相同，原样带过（温度**差**不换算）。
+ * `design.fy`：kPa → Pa。`constitutive.params.hardening`：Phase 1 未定义的
+ * 扩展键，给了就按 kPa → Pa 解释（与 `design` 同一口径）。
+ */
+export function resolveStructMaterial(material: StructMaterial): ResolvedMaterial {
+  const elastic = material.elastic
+  if (
+    elastic === undefined ||
+    typeof elastic.E !== 'number' ||
+    typeof elastic.density !== 'number'
+  ) {
+    throw new Error(
+      `材料 ${material.name}（id ${JSON.stringify(material.id)}）缺少 elastic.E / elastic.density：` +
+        'v8 的 E 是 kPa、density 是 kN/m³，两者都是必填（ADR-0059 §1）。' +
+        '没有它们无法派生刚度与自重，派生不猜默认值。',
+    )
+  }
+  if (!(Number.isFinite(elastic.density) && elastic.density > 0)) {
+    throw new Error(
+      `材料 ${material.name}（id ${JSON.stringify(material.id)}）的 density=${String(elastic.density)} ` +
+        '不是正的有限数（kN/m³）；非正值会让自重变成 0 或反向。',
+    )
+  }
+  return {
+    id: material.id,
+    name: material.name,
+    E: elastic.E * 1000,
+    nu: elastic.nu,
+    density: elastic.density * DENSITY_KN_PER_M3_TO_KG_PER_M3,
+    alphaT: elastic.alpha,
+    fy: material.design?.fy === undefined ? undefined : material.design.fy * 1000,
+    hardening:
+      material.constitutive?.params?.['hardening'] === undefined
+        ? undefined
+        : material.constitutive.params['hardening'] * 1000,
+  }
+}
+
+/**
+ * 单个 part 的**自身**几何特性（未按材料折算、未叠加 offset）。
+ *
+ * 轴约定与 `section-shapes.ts` 一致：`Iu = ∫z²dA`（强轴）、`Iv = ∫y²dA`；
+ * `J` 为 Saint-Venant 近似；`Asu/Asv` 为 Timoshenko 剪切面积的几何近似。
+ */
+export interface PartGeometry {
+  readonly A: number
+  readonly Iu: number
+  readonly Iv: number
+  readonly J: number
+  readonly Asu: number
+  readonly Asv: number
+}
+
+/** 一个截面的换算后特性（以 `E_ref` 为基准，单位 m² / m⁴；`massPerLength` 为 kg/m）。 */
+export interface SectionGeometryProps {
+  readonly A: number
+  readonly Iu: number
+  readonly Iv: number
+  readonly J: number
+  readonly Asu: number
+  readonly Asv: number
+  readonly Wu: number | undefined
+  readonly Wv: number | undefined
+  readonly WplU: number | undefined
+  readonly WplV: number | undefined
+  /** 主轴转角（弧度）；形状公式给出（v8 各形状都是双轴 / 单轴对称，通常为 0）。 */
+  readonly principalAngle: number
+  /** 形心相对截面局部原点的偏移（y, z）；全零时省略。 */
+  readonly centroidOffset: readonly [number, number] | undefined
+  /** 质量线密度（kg/m）= Σρ_i·A_i。 */
+  readonly massPerLength: number
+  /** 换算明细（仅组合截面给出），只进 props 供追溯。 */
+  readonly composite:
+    | {
+        readonly eRef: number
+        readonly jApproximation: 'transformed' | 'includes-open'
+        readonly parts: readonly {
+          readonly materialId: string
+          readonly role: string
+          readonly n: number
+          readonly A: number
+          readonly Iu: number
+          readonly Iv: number
+        }[]
+      }
+    | undefined
+}
+
+/**
+ * part 的形状 → 内置形状公式的 `kind + params`（ADR-0059 的 P1 映射表）。
+ *
+ * 映射是**唯一口径**：均匀截面的派生量（A/Iu/Iv/J/As）就是 v7 形状公式在
+ * 这组参数下的结果。`rebar-layer` 没有对应的 v7 形状（v7 的 composite 把它当
+ * 一块分区处理），走 {@link rebarLayerGeometry} 单独累加。
+ */
+export function partShapeParams(part: SectionPart):
+  | { readonly shape: string; readonly params: Readonly<Record<string, number>> }
+  | undefined {
+  switch (part.shape) {
+    case 'rect':
+      return { shape: 'rect', params: { b: part.width, h: part.height } }
+    case 'circle':
+      return { shape: 'circle', params: { d: part.diameter } }
+    case 'circle-tube':
+      return { shape: 'ring', params: { d: part.outer, t: part.thickness } }
+    case 'rect-tube':
+      return {
+        shape: 'box',
+        params: { b: part.outer, h: part.height ?? part.outer, t: part.thickness },
+      }
+    case 'I':
+      return {
+        shape: 'h',
+        params: {
+          h: part.height,
+          b: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+        },
+      }
+    case 'box':
+      return {
+        shape: 'box',
+        params: { b: part.width, h: part.height, t: part.wallThickness },
+      }
+    case 'rebar-layer':
+      return undefined
+  }
+}
+
+/**
+ * `rebar-layer` 的几何特性：`A = Σπd²/4`，`Iu/Iv` 为各根钢筋绕**自身形心**
+ * 的惯性矩 + 平行轴项。
+ *
+ * `positions` 是每根钢筋的截面局部坐标（米）；`Iy/Iz 按点位置累加`正是这组
+ * 平行轴项。`J` 用"每根钢筋极惯性矩 + 面积×到形心距离²"的近似（分离钢筋之间
+ * 没有连续闭合壁，Saint-Venant 没有定义；这是工程上可追溯的近似）。
+ */
+export function rebarLayerGeometry(
+  part: Extract<SectionPart, { readonly shape: 'rebar-layer' }>,
+): { readonly geometry: PartGeometry; readonly centroid: readonly [number, number] } {
+  const barArea = (Math.PI * part.barDiameter ** 2) / 4
+  const A = barArea * part.barCount
+  if (A <= 0) return { geometry: zeroPartGeometry(), centroid: [0, 0] }
+  let sy = 0
+  let sz = 0
+  for (const position of part.positions) {
+    sy += position[0]
+    sz += position[1]
+  }
+  const yBar = sy / part.barCount
+  const zBar = sz / part.barCount
+  const ownI = (Math.PI * part.barDiameter ** 4) / 64
+  const ownJ = (Math.PI * part.barDiameter ** 4) / 32
+  let Iu = 0
+  let Iv = 0
+  let J = 0
+  for (const position of part.positions) {
+    const dy = position[0] - yBar
+    const dz = position[1] - zBar
+    Iu += ownI + barArea * dz ** 2
+    Iv += ownI + barArea * dy ** 2
+    J += ownJ + barArea * (dy ** 2 + dz ** 2)
+  }
+  return {
+    geometry: { A, Iu, Iv, J, Asu: A, Asv: A },
+    centroid: [yBar, zBar],
+  }
+}
+
+function zeroPartGeometry(): PartGeometry {
+  return { A: 0, Iu: 0, Iv: 0, J: 0, Asu: 0, Asv: 0 }
+}
+
+/** 单个 part 的自身几何（形状公式；rebar 走累加）。缺形状公式时显式失败。 */
+export function partGeometry(part: SectionPart): {
+  readonly geometry: PartGeometry
+  readonly centroid: readonly [number, number]
+} {
+  if (part.shape === 'rebar-layer') return rebarLayerGeometry(part)
+  const mapped = partShapeParams(part)
+  if (mapped === undefined) {
+    throw new Error(
+      `截面 part ${part.id} 的 shape 无法映射到形状公式（实际 ${String(
+        (part as { readonly shape?: unknown }).shape,
+      )}）；请报告这个缺陷。`,
+    )
+  }
+  const spec = SECTION_SHAPE_REGISTRY.get(mapped.shape)
+  if (spec === undefined) {
+    throw new Error(
+      `截面 part ${part.id} 的形状 ${mapped.shape} 没有内置公式（可用：` +
+        `${SECTION_SHAPE_REGISTRY.list()
+          .map((entry) => entry.kind)
+          .join(' / ')}）；请报告这个缺陷。`,
+    )
+  }
+  const computed = spec.compute(mapped.params)
+  // 形状公式的形心偏移（`h` 的 `bb/tb` 不等翼缘）在 v8 的 IShapePart 里不可
+  // 表达（v8 只给等翼缘 H）；仍按公式结果叠加，避免"公式有偏移、派生当 0"。
+  const centroid = computed.centroidOffset ?? [0, 0]
+  return {
+    geometry: {
+      A: computed.A,
+      Iu: computed.Iu,
+      Iv: computed.Iv,
+      J: computed.J,
+      Asu: computed.Asu ?? (5 / 6) * computed.A,
+      Asv: computed.Asv ?? (5 / 6) * computed.A,
+    },
+    centroid,
+  }
+}
+
+/** part 在截面局部坐标里的形心（自身形心 + `offset`）。 */
+function partCentroid(part: SectionPart): readonly [number, number] {
+  const offset = part.offset ?? [0, 0]
+  if (part.shape === 'rebar-layer') {
+    const { centroid } = rebarLayerGeometry(part)
+    return [centroid[0] + offset[0], centroid[1] + offset[1]]
+  }
+  const { centroid } = partGeometry(part)
+  return [centroid[0] + offset[0], centroid[1] + offset[1]]
+}
+
+/**
+ * part 是否是**开口薄壁**（扭转近似 `Σb·t³/3` 的那类）。
+ *
+ * 只有 `I` 是开口；rect / circle 是实心，circle-tube / rect-tube / box 是闭口，
+ * rebar-layer 是分离钢筋（按实心小圆累加）。判断只服务扭转常数的来源标记与
+ * "整体开口组合"拒绝，不参与 A / I 计算。
+ */
+function isOpenPart(part: SectionPart): boolean {
+  return part.shape === 'I'
+}
+
+/**
+ * 框架截面 → 换算截面特性（ADR-0059 §4）。
+ *
+ * ## 换算截面法
+ *
+ * `n_i = E_i / E_ref`，`E_ref` 取 `composite.referenceMaterialId ?? parts[0].materialId`：
+ *
+ * ```
+ * A_eq   = Σ n_i·A_i
+ * y_bar  = Σ n_i·A_i·y_i / A_eq      （z_bar 同理）
+ * Iu_eq  = Σ n_i·(Iu_i + A_i·(z_i − z_bar)²)     ← 平行轴定理
+ * Iv_eq  = Σ n_i·(Iv_i + A_i·(y_i − y_bar)²)
+ * J_eq   = Σ n_i·J_i                             ← 近似（见 ADR §4）
+ * As_eq  = Σ n_i·As_i
+ * M      = Σ ρ_i·A_i                             ← 质量，**不**折算
+ * ```
+ *
+ * 均匀截面是 `n = 1` 的退化情形，结果与 v7 形状公式逐位一致。
+ *
+ * ## 显式失败
+ *
+ * `parts` 为空、材料缺失、E 非正、参考材料悬空都抛错——不猜一个 E_ref，
+ * 也不静默退回"按第一块材料算"。
+ */
+export function frameSectionGeometry(
+  section: FrameSection,
+  materialById: ReadonlyMap<string, ResolvedMaterial>,
+): SectionGeometryProps {
+  const parts = section.parts
+  if (!Array.isArray(parts) || parts.length === 0) {
+    throw new Error(
+      `截面「${section.name}」（id ${section.id}）的 parts 为空：v8 截面必须由至少一个 ` +
+        'part 组成（几何即 part）；没有几何就算不出 A / Iu / Iv / J。',
+    )
+  }
+  const materialOf = (part: SectionPart): ResolvedMaterial => {
+    const material = materialById.get(part.materialId)
+    if (material === undefined) {
+      throw new Error(
+        `截面「${section.name}」（id ${section.id}）的 part ${part.id} 引用了不存在的材料 ` +
+          `${JSON.stringify(part.materialId)}；派生取不到 E。请补上材料定义或改引用，` +
+          '绝不猜一个弹性模量。',
+      )
+    }
+    return material
+  }
+  const referenceId =
+    section.composite?.referenceMaterialId ?? parts[0]!.materialId
+  const reference = materialById.get(referenceId)
+  if (reference === undefined) {
+    throw new Error(
+      `截面「${section.name}」（id ${section.id}）的参考材料 ${JSON.stringify(referenceId)} ` +
+        '不存在：组合截面的换算截面以它的 E 为基准，缺基准就不该算。请补上该材料定义。',
+    )
+  }
+  if (!(Number.isFinite(reference.E) && reference.E > 0)) {
+    throw new Error(
+      `截面「${section.name}」（id ${section.id}）的参考材料 ${JSON.stringify(referenceId)} ` +
+        `缺少有效的弹性模量 E（Pa），实际 ${String(reference.E)}；换算截面没有基准。`,
+    )
+  }
+
+  let sumNA = 0
+  let sumNAy = 0
+  let sumNAz = 0
+  let sumNIu = 0
+  let sumNIv = 0
+  let sumNJ = 0
+  let sumNAsu = 0
+  let sumNAsv = 0
+  let mass = 0
+  const traces: {
+    materialId: string
+    role: string
+    n: number
+    A: number
+    Iu: number
+    Iv: number
+  }[] = []
+  /** 均匀单 part 的额外特性（Wu/Wv/WplU/WplV/主轴转角）；组合截面没有唯一定义。 */
+  let uniformExtras:
+    | {
+        readonly Wu: number | undefined
+        readonly Wv: number | undefined
+        readonly WplU: number | undefined
+        readonly WplV: number | undefined
+        readonly principalAngle: number
+      }
+    | undefined
+  for (const part of parts) {
+    const material = materialOf(part)
+    const n = material.E / reference.E
+    const { geometry } = partGeometry(part)
+    if (parts.length === 1 && part.shape !== 'rebar-layer') {
+      const mapped = partShapeParams(part)
+      const spec = mapped === undefined ? undefined : SECTION_SHAPE_REGISTRY.get(mapped.shape)
+      if (mapped !== undefined && spec !== undefined) {
+        const computed = spec.compute(mapped.params)
+        uniformExtras = {
+          Wu: computed.Wu,
+          Wv: computed.Wv,
+          WplU: computed.WplU,
+          WplV: computed.WplV,
+          principalAngle: computed.principalAngle ?? 0,
+        }
+      }
+    }
+    const [y, z] = partCentroid(part)
+    sumNA += n * geometry.A
+    sumNAy += n * geometry.A * y
+    sumNAz += n * geometry.A * z
+    // 先累加自身惯性矩与面积×坐标²，形心项在下面减去（ΣnA·d² 展开）。
+    sumNIu += n * geometry.Iu + n * geometry.A * z ** 2
+    sumNIv += n * geometry.Iv + n * geometry.A * y ** 2
+    sumNJ += n * geometry.J
+    sumNAsu += n * geometry.Asu
+    sumNAsv += n * geometry.Asv
+    mass += material.density * geometry.A
+    traces.push({
+      materialId: material.id,
+      role: part.role,
+      n,
+      A: geometry.A,
+      Iu: geometry.Iu,
+      Iv: geometry.Iv,
+    })
+  }
+  if (!(sumNA > 0)) {
+    throw new Error(
+      `截面「${section.name}」（id ${section.id}）的 parts 换算后面积为 0；` +
+        '几何尺寸必须为正，无法派生 A / Iu / Iv / J。',
+    )
+  }
+  const yBar = sumNAy / sumNA
+  const zBar = sumNAz / sumNA
+  // 平行轴定理：I = Σn(I_i + A_i·d_i²) = Σn(I_i + A_i·c_i²) − ΣnA·c_bar²。
+  const Iu = sumNIu - sumNA * zBar ** 2
+  const Iv = sumNIv - sumNA * yBar ** 2
+
+  const isComposite = section.kind === 'composite' || parts.length > 1
+  const openParts = parts.filter((part) => isOpenPart(part)).length
+  if (isComposite && openParts === parts.length) {
+    throw new Error(
+      `composite-section-all-open: 截面「${section.name}」（id ${section.id}）的所有 part 都是开口截面` +
+        '（H 型钢）。整体开口组合没有可靠的扭转常数近似（不是精度问题，是"没有可用的公式"）；' +
+        '请至少加入一块闭口 / 实心 part（混凝土、钢管、箱形），或改用单材料 H 截面。',
+    )
+  }
+  const jApproximation = openParts > 0 ? 'includes-open' : 'transformed'
+  const centroidTolerance = 1e-12
+  const centroidOffset: readonly [number, number] | undefined =
+    Math.abs(yBar) <= centroidTolerance && Math.abs(zBar) <= centroidTolerance
+      ? undefined
+      : [yBar, zBar]
+
+  return {
+    A: sumNA,
+    Iu,
+    Iv,
+    J: sumNJ,
+    Asu: sumNAsu,
+    Asv: sumNAsv,
+    // 弹性 / 塑性截面模量只对单材料（均匀）截面有唯一几何定义；组合截面的
+    // 塑性中性轴取决于各材料强度比，不给（见 section-shapes.ts 的 composite）。
+    Wu: isComposite ? undefined : uniformExtras?.Wu,
+    Wv: isComposite ? undefined : uniformExtras?.Wv,
+    WplU: isComposite ? undefined : uniformExtras?.WplU,
+    WplV: isComposite ? undefined : uniformExtras?.WplV,
+    principalAngle: isComposite ? 0 : (uniformExtras?.principalAngle ?? 0),
+    centroidOffset,
+    massPerLength: mass,
+    composite: isComposite
+      ? {
+          eRef: reference.E,
+          jApproximation,
+          parts: traces,
+        }
+      : undefined,
+  }
+}
+
+/** part 沿某方向的几何总尺寸（用于高度 / 最远纤维）；给不出时返回 0。 */
+function partExtent(part: SectionPart, axis: 'y' | 'z'): number {
+  switch (part.shape) {
+    case 'rect':
+      return axis === 'y' ? part.width : part.height
+    case 'circle':
+      return part.diameter
+    case 'circle-tube':
+      return part.outer
+    case 'rect-tube':
+      return axis === 'y' ? part.outer : (part.height ?? part.outer)
+    case 'I':
+      return axis === 'y' ? part.flangeWidth : part.height
+    case 'box':
+      return axis === 'y' ? part.width : part.height
+    case 'rebar-layer': {
+      const { centroid } = rebarLayerGeometry(part)
+      let min = Number.POSITIVE_INFINITY
+      let max = Number.NEGATIVE_INFINITY
+      for (const position of part.positions) {
+        const value = axis === 'y' ? position[0] - centroid[0] : position[1] - centroid[1]
+        if (value < min) min = value
+        if (value > max) max = value
+      }
+      return Number.isFinite(min) && Number.isFinite(max) ? max - min : 0
+    }
+  }
+}
+
+/**
+ * 框架截面的**高度**（米，沿截面 z / 局部 v 方向）——温度梯度用。
+ *
+ * 组合截面按各 part 的 z 包络取总高（含 offset）；`rebar-layer` 不提供高度。
+ * 拿不到高度时返回 `undefined`，由派生层显式失败（不按 `sqrt(12I/A)` 反算：
+ * 那对矩形精确，对组合截面会得到偏小高度、把温度梯度 `κ=αΔT/h` 静默放大）。
+ */
+export function frameSectionHeight(section: FrameSection): number | undefined {
+  let min: number | undefined
+  let max: number | undefined
+  for (const part of section.parts) {
+    if (part.shape === 'rebar-layer') continue
+    const [y, z] = partCentroid(part)
+    void y
+    const extent = partExtent(part, 'z')
+    if (!(extent > 0)) continue
+    const bottom = z - extent / 2
+    const top = z + extent / 2
+    min = min === undefined ? bottom : Math.min(min, bottom)
+    max = max === undefined ? top : Math.max(max, top)
+  }
+  if (min === undefined || max === undefined) return undefined
+  const height = max - min
+  return Number.isFinite(height) && height > 0 ? height : undefined
+}

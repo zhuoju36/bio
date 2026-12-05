@@ -15,18 +15,19 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V7,
+  FORMAT_VERSION_V8,
 } from '@building-in-one/bio-struct-analysis'
-import type { Point3, ProjectDocumentV7 } from '@building-in-one/bio-struct-analysis'
+import type { Point3, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore, derivationCallCount } from './store.ts'
+import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support.ts'
 
-const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
-const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
+const SECTION = rectFrameSection('sec-1', '300×600', C30.id, 0.3, 0.6)
 
 /** 一根梁 (0,0,0)–(6,0,0)：joint 1 / 2，构件 1。 */
-function v7Document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocumentV7 {
+function v7Document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V7,
+    formatVersion: FORMAT_VERSION_V8,
     guid: newGuid(),
     name: 'v7 编辑面',
     units: 'SI',
@@ -39,9 +40,10 @@ function v7Document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocument
       { id: 1, coords: [0, 0, 0] },
       { id: 2, coords: [6, 0, 0] },
     ],
-    members: [{ id: 1, kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 1 }],
+    members: [{ id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-1' }],
     frameSections: [SECTION],
     surfaceSections: [],
+    solidSections: [],
     materials: [C30],
     groups: [],
     patterns: [],
@@ -55,7 +57,7 @@ function v7Document(overrides: Partial<ProjectDocumentV7> = {}): ProjectDocument
   }
 }
 
-function harness(overrides: Partial<ProjectDocumentV7> = {}): StructModelStore {
+function harness(overrides: Partial<ProjectDocumentV8> = {}): StructModelStore {
   return StructModelStore.from(v7Document(overrides))
 }
 
@@ -85,47 +87,42 @@ test('addJoints：空数组 / 非法坐标显式拒绝，不占撤销步', () =>
   assert.equal(store.commands.size, before)
 })
 
-test('addMemberV7：合法构件写入后 memberJoints 逐位一致，可撤销', () => {
+test('addMemberV8：合法构件写入后 memberJoints 逐位一致，可撤销', () => {
   const store = harness()
   const newJoint = store.addJoint([6, 3, 0])
-  const id = store.addMemberV7({
+  const id = store.addMemberV8({
     kind: 'frame',
     joints: [2, newJoint],
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
   })
   assert.deepEqual(store.memberJoints(id), [2, newJoint])
   assert.equal(store.undo(), true, '撤销构件')
-  assert.equal(store.memberV7(id), undefined)
+  assert.equal(store.memberV8(id), undefined)
   assert.notEqual(store.getJoint(newJoint), undefined, '撤销构件不删结点')
 })
 
-test('addMemberV7：悬空 joint / 重复 joint / 个数不对 / 未知材料都拒绝且不写', () => {
+test('addMemberV8：悬空 joint / 重复 joint / 个数不对都拒绝且不写', () => {
   const store = harness()
-  const before = store.documentV7()
+  const before = store.documentV8()
   assert.throws(
-    () => store.addMemberV7({ kind: 'frame', joints: [1, 99], sectionId: 1, materialId: 1 }),
+    () => store.addMemberV8({ kind: 'frame', joints: [1, 99], sectionId: 'sec-1' }),
     /joint 99 不存在/,
   )
   assert.throws(
-    () => store.addMemberV7({ kind: 'frame', joints: [1, 1], sectionId: 1, materialId: 1 }),
+    () => store.addMemberV8({ kind: 'frame', joints: [1, 1], sectionId: 'sec-1' }),
     /重复引用/,
   )
   assert.throws(
-    () => store.addMemberV7({ kind: 'surface', joints: [1, 2], sectionId: 2, materialId: 1 }),
+    () => store.addMemberV8({ kind: 'surface', joints: [1, 2], sectionId: 'sec-2' }),
     /需要 3 \/ 4 个 joint/,
   )
-  assert.throws(
-    () => store.addMemberV7({ kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 9 }),
-    /不存在的材料/,
-  )
-  assert.equal(store.documentV7(), before, '失败不改文档（同一份内部对象）')
+  assert.equal(store.documentV8(), before, '失败不改文档（同一份内部对象）')
 })
 
-test('updateMemberV7：按 joint id 改几何；一步撤销恢复原文档', () => {
+test('updateMemberV8：按 joint id 改几何；一步撤销恢复原文档', () => {
   const store = harness()
   const moved = store.addJoint([9, 0, 0])
-  store.updateMemberV7(1, { joints: [1, moved] })
+  store.updateMemberV8(1, { joints: [1, moved] })
   assert.deepEqual(store.memberJoints(1), [1, moved])
   assert.deepEqual(store.getJoint(moved)?.coords, [9, 0, 0])
   assert.equal(store.undo(), true)
@@ -139,7 +136,7 @@ const CSYS_90 = { x: [0, 1, 0], y: [-1, 0, 0], z: [0, 0, 1] } as const
 
 test('setJointSupport：设置 / 覆写 / 清除都走一条命令，撤销重做逐字段往返', () => {
   const store = harness()
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   store.setJointSupport(1, { preset: 'fixed' })
@@ -170,12 +167,12 @@ test('setJointSupport：设置 / 覆写 / 清除都走一条命令，撤销重�
   while (store.undo()) {
     // all the way back
   }
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
 })
 
 test('setJointSupport：预设 / 掩码 / 弹簧 / 沉降非法时拒绝且不占撤销步', () => {
   const store = harness()
-  const before = store.documentV7()
+  const before = store.documentV8()
   const stepsBefore = store.commands.size
   assert.throws(
     () => store.setJointSupport(1, { preset: 'bogus' as unknown as 'fixed' }),
@@ -190,13 +187,13 @@ test('setJointSupport：预设 / 掩码 / 弹簧 / 沉降非法时拒绝且不�
     /应为/,
   )
   assert.throws(() => store.setJointSupport(99, { preset: 'fixed' }), /不存在/)
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
   assert.equal(store.commands.size, stepsBefore)
 })
 
 test('setJointCsys：写入 / 清除可撤销，守卫与校验器 joint-csys-* 同口径', () => {
   const store = harness()
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   store.setJointCsys(1, CSYS_90)
@@ -211,7 +208,7 @@ test('setJointCsys：写入 / 清除可撤销，守卫与校验器 joint-csys-* 
 
   // 非法轴基逐类拒绝；每一次都不占撤销步、不改文档。
   const stepsAfterValid = store.commands.size
-  const documentAfterValid = store.documentV7()
+  const documentAfterValid = store.documentV8()
   assert.throws(
     () => store.setJointCsys(1, { x: [1, 0] as unknown as Point3, y: [0, 1, 0], z: [0, 0, 1] }),
     /csys 必须是/,
@@ -228,18 +225,18 @@ test('setJointCsys：写入 / 清除可撤销，守卫与校验器 joint-csys-* 
     () => store.setJointCsys(1, { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, -1] }),
     /右手基/,
   )
-  assert.deepEqual(store.documentV7(), documentAfterValid)
+  assert.deepEqual(store.documentV8(), documentAfterValid)
   assert.equal(store.commands.size, stepsAfterValid)
 
   while (store.undo()) {
     // all the way back
   }
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
 })
 
 test('setJointName：改名可撤销、空串=清除、无变化不占步、不让结果过期', () => {
   const store = harness()
-  const before = structuredClone(store.documentV7())
+  const before = structuredClone(store.documentV8())
   const stepsBefore = store.commands.size
 
   store.setJointName(1, '柱底')
@@ -265,7 +262,7 @@ test('setJointName：改名可撤销、空串=清除、无变化不占步、不�
   while (store.undo()) {
     // all the way back
   }
-  assert.deepEqual(store.documentV7(), before)
+  assert.deepEqual(store.documentV8(), before)
 })
 
 test('addJoint：name / csys / support 与结点同一条命令写入（一步撤销）', () => {
@@ -366,7 +363,7 @@ test('荷载 v7：结点荷载锚 joint（翻译成 member-end 复用既有守�
     components: { fz: -1000 },
   })
   assert.equal(index, 0)
-  const load = store.patternsV7()[0]?.loads[0]
+  const load = store.patternsV8()[0]?.loads[0]
   assert.deepEqual(load, { kind: 'nodal', joint: 2, components: { fz: -1000 } })
   assert.throws(
     () => store.addLoadV7(1, { kind: 'nodal', joint: 99, components: { fz: -1 } }),
@@ -377,7 +374,7 @@ test('荷载 v7：结点荷载锚 joint（翻译成 member-end 复用既有守�
     /全为零/,
   )
   assert.equal(store.undo(), true)
-  assert.equal(store.patternsV7()[0]?.loads.length, 0)
+  assert.equal(store.patternsV8()[0]?.loads.length, 0)
 })
 
 test('结点荷载 / 强制位移：带位置键（member / end / at / t / position）显式拒绝', () => {
@@ -416,12 +413,12 @@ test('结点荷载 / 强制位移：带位置键（member / end / at / t / posit
       /没有位置概念，只锚 joint/,
     )
   }
-  assert.equal(store.patternsV7()[0]?.loads.length, 0, '全部拒绝，一条都没写')
+  assert.equal(store.patternsV8()[0]?.loads.length, 0, '全部拒绝，一条都没写')
   assert.equal(store.commands.size, stepsBefore, '拒绝不占撤销步')
 
   // 去掉位置键后同一条荷载照常写入。
   assert.equal(store.addLoadV7(1, { kind: 'nodal', joint: 1, components: { fz: -1 } }), 0)
-  assert.deepEqual(store.patternsV7()[0]?.loads[0], {
+  assert.deepEqual(store.patternsV8()[0]?.loads[0], {
     kind: 'nodal',
     joint: 1,
     components: { fz: -1 },
@@ -429,7 +426,7 @@ test('结点荷载 / 强制位移：带位置键（member / end / at / t / posit
 })
 
 test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式拒绝', () => {
-  const surfaceDoc: Partial<ProjectDocumentV7> = {
+  const surfaceDoc: Partial<ProjectDocumentV8> = {
     nextId: 3,
     nextJointId: 5,
     joints: [
@@ -439,10 +436,10 @@ test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式
       { id: 4, coords: [0, 3, 0] },
     ],
     members: [
-      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 1 },
-      { id: 2, kind: 'surface', joints: [1, 2, 3, 4], sectionId: 2, materialId: 1 },
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-1' },
+      { id: 2, kind: 'surface', joints: [1, 2, 3, 4], sectionId: 'sec-2' },
     ],
-    surfaceSections: [{ id: 2, name: '板 t=200', params: { thickness: 0.2 } }],
+    surfaceSections: [rectSurfaceSection('sec-2', '板 t=200', 'mat-1', 0.2)],
     patterns: [{ id: 1, name: 'DL', kind: 'dead', loads: [] }],
   }
   const store = harness(surfaceDoc)
@@ -452,13 +449,13 @@ test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式
     eps: [1e-3, -2e-4, 5e-5],
   })
   assert.equal(index, 0)
-  assert.deepEqual(store.patternsV7()[0]?.loads[0], {
+  assert.deepEqual(store.patternsV8()[0]?.loads[0], {
     kind: 'strain',
     member: 2,
     eps: [1e-3, -2e-4, 5e-5],
   })
   store.updateLoadV7(1, 0, { kind: 'strain', member: 2, eps: [0, 1e-3, 0] })
-  assert.deepEqual(store.patternsV7()[0]?.loads[0], {
+  assert.deepEqual(store.patternsV8()[0]?.loads[0], {
     kind: 'strain',
     member: 2,
     eps: [0, 1e-3, 0],
@@ -491,13 +488,12 @@ test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式
   const plateStore = harness({
     ...surfaceDoc,
     members: [
-      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 1, materialId: 1 },
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-1' },
       {
         id: 2,
         kind: 'surface',
         joints: [1, 2, 3, 4],
-        sectionId: 2,
-        materialId: 1,
+        sectionId: 'sec-2',
         surface: { behavior: 'plate' },
       },
     ],
@@ -510,47 +506,47 @@ test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式
 
 test('编组 v7：jointIds 去重升序；悬空结点 / resolved 组带 jointIds 拒绝', () => {
   const store = harness({ nextId: 3 })
-  const id = store.addGroupV7({
+  const id = store.addGroupV8({
     kind: 'user',
     name: '节点组',
     membership: 'explicit',
     jointIds: [2, 1, 2],
     attributes: {},
   })
-  assert.deepEqual(store.getGroupV7(id)?.jointIds, [1, 2])
+  assert.deepEqual(store.getGroupV8(id)?.jointIds, [1, 2])
   assert.throws(
-    () => store.addGroupV7({ kind: 'user', name: 'x', membership: 'explicit', jointIds: [99], attributes: {} }),
+    () => store.addGroupV8({ kind: 'user', name: 'x', membership: 'explicit', jointIds: [99], attributes: {} }),
     /不存在/,
   )
   assert.throws(
-    () => store.addGroupV7({ kind: 'user', name: 'x', jointIds: [1], attributes: {} }),
+    () => store.addGroupV8({ kind: 'user', name: 'x', jointIds: [1], attributes: {} }),
     /explicit/,
   )
   assert.equal(store.undo(), true)
-  assert.equal(store.getGroupV7(id), undefined)
+  assert.equal(store.getGroupV8(id), undefined)
 })
 
 test('刚性连接 v7：master / slave 是 joint id；自连接与重复对拒绝', () => {
   const store = harness({ nextId: 3 })
-  const id = store.addRigidLinkV7({ master: 1, slave: 2, dofs: 0b111111 })
+  const id = store.addRigidLinkV8({ master: 1, slave: 2, dofs: 0b111111 })
   assert.deepEqual(
-    store.rigidLinksV7().map((link) => [link.id, link.master, link.slave]),
+    store.rigidLinksV8().map((link) => [link.id, link.master, link.slave]),
     [[id, 1, 2]],
   )
-  assert.throws(() => store.addRigidLinkV7({ master: 1, slave: 1 }), /同一个结点/)
-  assert.throws(() => store.addRigidLinkV7({ master: 2, slave: 1 }), /已有刚性连接/)
+  assert.throws(() => store.addRigidLinkV8({ master: 1, slave: 1 }), /同一个结点/)
+  assert.throws(() => store.addRigidLinkV8({ master: 2, slave: 1 }), /已有刚性连接/)
   assert.equal(store.removeRigidLinkV7(id), true)
-  assert.equal(store.rigidLinksV7().length, 0)
+  assert.equal(store.rigidLinksV8().length, 0)
   assert.equal(store.undo(), true)
-  assert.equal(store.rigidLinksV7().length, 1)
+  assert.equal(store.rigidLinksV8().length, 1)
 })
 
 /* ────────────── 10 万构件：编辑不再整份换算 ────────────── */
 
 /** 生成 10 万根互不共享结点的框架构件（v7 文档；不经 v6 迁移）。 */
-function hugeV7Document(memberCount: number): ProjectDocumentV7 {
+function hugeV7Document(memberCount: number): ProjectDocumentV8 {
   const joints: { readonly id: number; readonly coords: Point3 }[] = []
-  const members: ProjectDocumentV7['members'][number][] = []
+  const members: ProjectDocumentV8['members'][number][] = []
   for (let index = 0; index < memberCount; index += 1) {
     const first = 2 * index + 1
     const second = first + 1
@@ -560,8 +556,7 @@ function hugeV7Document(memberCount: number): ProjectDocumentV7 {
       id: index + 1,
       kind: 'frame',
       joints: [first, second],
-      sectionId: 1,
-      materialId: 1,
+      sectionId: 'sec-1',
     })
   }
   return v7Document({
@@ -585,7 +580,7 @@ test('10 万构件：一次 v7 构件编辑 = 1 次派生（无整份换算可�
   const derivationsBefore = derivationCallCount()
   // 移动端点：新建一个结点并改引用（v7 原生，不经过 v6 视图）。
   const moved = store.addJoint([0.5, 0.5, 0])
-  store.updateMemberV7(targetId, { joints: [firstJoint, moved] })
+  store.updateMemberV8(targetId, { joints: [firstJoint, moved] })
   assert.equal(
     derivationCallCount() - derivationsBefore,
     1,

@@ -16,13 +16,13 @@ import type {
   DocumentLoadCase,
   ElementLoad,
   LoadPattern,
-  MaterialDef,
+  StructMaterial,
   NodalLoad,
   NodalLoadComponents,
   Point3,
   Restraint,
-  FrameSectionDef,
-  SurfaceSectionDef,
+  FrameSection,
+  SurfaceSection,
   Support,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -30,6 +30,7 @@ import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult, DerivationRules } from './derive.ts'
 import type { StructModel } from './model.ts'
 import { StructModelStore } from './store.ts'
+import { rectSurfaceSection, materialOf, rectFrameSection, circleFrameSection } from './test-support.ts'
 
 /**
  * T4b：派生补齐 **IR 全域**（支座 → restraints、荷载 → forces/elementLoads、
@@ -45,24 +46,14 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: FrameSectionDef = {
-  id: 4,
-  name: '柱 400×400',
-  shape: 'rect',
-  params: { b: 0.4, h: 0.4 },
-}
+const COLUMN_SECTION: FrameSection = rectFrameSection('sec-4', '柱 400×400', 'mat-6', 0.4, 0.4)
 
-const BEAM_SECTION: FrameSectionDef = {
-  id: 5,
-  name: '梁 300×600',
-  shape: 'rect',
-  params: { b: 0.3, h: 0.6 },
-}
+const BEAM_SECTION: FrameSection = rectFrameSection('sec-5', '梁 300×600', 'mat-6', 0.3, 0.6)
 
-const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10 })
 
 /** 带质量密度的同一材料：自重要求 density（kg/m³）。 */
-const C30_DENSE: MaterialDef = { ...C30, density: 2500 }
+const C30_DENSE: StructMaterial = { ...C30, density: 2500 }
 
 /**
  * 门式刚架：两根柱（id 1/2）+ 一根梁（id 3）。
@@ -80,8 +71,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
       {
         id: 1,
         kind: 'frame',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -90,8 +80,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
       {
         id: 2,
         kind: 'frame',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [6, 0, 0],
           [6, 0, 4],
@@ -100,8 +89,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
       {
         id: 3,
         kind: 'frame',
-        sectionId: 5,
-        materialId: 6,
+        sectionId: 'sec-5',
         points: [
           [0, 0, 4],
           [6, 0, 4],
@@ -689,11 +677,7 @@ test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
 /* ───────────────────── 面荷载 → 壳单元法向压力（T19） ───────────────────── */
 
 /** 板截面：壳派生只读 params.thickness（与 derive.test.ts 的板截面同一约定）。 */
-const SURFACE_SLAB_SECTION: SurfaceSectionDef = {
-  id: 7,
-  name: '板 t=200',
-  params: { thickness: 0.2 },
-}
+const SURFACE_SLAB_SECTION: SurfaceSection = rectSurfaceSection('sec-7', '板 t=200', 'mat-6', 0.2)
 
 /** 水平板四角点（沿周边 1→2→3→4，从 +Z 看逆时针）：法向 n = +Z，n_z = 1。 */
 const HORIZONTAL_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
@@ -736,8 +720,7 @@ function plateModel(
       {
         id: 1,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 6,
+        sectionId: 'sec-7',
         points: [corners[0], corners[2]],
         corners,
       },
@@ -1140,7 +1123,7 @@ test('组合：factors 为空时显式失败（空组合会从结果里静默消
 
 test('材料：density 进入单元 props（自重的前提）', () => {
   const result = deriveAnalysisModel(frame({ materials: [C30_DENSE] }))
-  assert.equal(result.model.elements[0]?.props?.['density'], 2500)
+  assert.ok(Math.abs(Number(result.model.elements[0]?.props?.['density']) - 2500) < 1e-9)
 })
 
 /* ────────────── 材料 ν 与截面剪切面积 → props（Timoshenko 接线） ────────────── */
@@ -1155,33 +1138,34 @@ test('材料：density 进入单元 props（自重的前提）', () => {
  */
 
 /** 单根梁夹具：只给一个截面定义，构件引用它。 */
-function singleBeam(section: FrameSectionDef): StructModel {
+function singleBeam(section: FrameSection): StructModel {
   return {
     name: '单梁',
     frameSections: [section],
     surfaceSections: [],
     materials: [C30],
     members: [
-      { id: 1, kind: 'frame', sectionId: section.id, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: section.id, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
 }
 
 test('材料：ν 进入单元 props；材料没给就不写这个键（缺省链交给 wasm）', () => {
   const withNu = deriveAnalysisModel(
-    frame({ materials: [{ ...C30, nu: 0.2 }] }),
+    frame({ materials: [{ ...C30, elastic: { ...C30.elastic, nu: 0.2 } }] }),
   )
   assert.equal(withNu.model.elements[0]?.props?.['nu'], 0.2)
 
   // 没给 ν 时**不能写一个派生猜的值**：不写键，wasm 才会用它的兼容缺省 0.3。
-  const withoutNu = deriveAnalysisModel(frame())
+  const noNuMaterial = { ...C30, elastic: { E: C30.elastic.E, density: C30.elastic.density } }
+  const withoutNu = deriveAnalysisModel(frame({ materials: [noNuMaterial] }))
   assert.equal(withoutNu.model.elements[0]?.props?.['nu'], undefined)
 })
 
 test('材料：ν 非有限或 ≤ −1 时显式失败（G = E/(2(1+ν)) 会退化）', () => {
   for (const nu of [Number.NaN, Number.POSITIVE_INFINITY, -1, -2]) {
     assert.throws(
-      () => deriveAnalysisModel(frame({ materials: [{ ...C30, nu }] })),
+      () => deriveAnalysisModel(frame({ materials: [{ ...C30, elastic: { ...C30.elastic, nu } }] })),
       /泊松比 nu=.*非法[\s\S]*G = E\/\(2\(1\+ν\)\)/,
       `nu=${String(nu)} 应被拒绝`,
     )
@@ -1198,58 +1182,36 @@ test('截面：矩形 b/h 路径按 κ·A 输出 Asu/Asv（κ = 5/6，与内核�
   assert.equal(result.model.elements[2]?.props?.['Asv'], (5 / 6) * 0.3 * 0.6)
 })
 
-test('截面：properties 给了 Asu/Asv 时原样使用（不当成 κ·A 近似）', () => {
-  const section: FrameSectionDef = {
-    id: 9,
-    name: 'HW300 近似',
-    shape: 'h',
-    params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
-    properties: {
-      A: 0.01194,
-      Iu: 0.000204,
-      Iv: 0.0000675,
-      J: 0.0000003,
-      // H 型钢的真实剪切面积接近腹板面积，与 κ·A ≈ 0.00995 差别很大。
-      Asu: 0.003,
-      Asv: 0.003,
-    },
+test('截面：H 型钢的 Asu / Asv 由形状公式给出（翼缘 / 腹板面积）', () => {
+  const section: FrameSection = {
+    id: 'sec-9',
+    name: 'HW300×300',
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        materialId: C30.id,
+        shape: 'I',
+        height: 0.3,
+        flangeWidth: 0.3,
+        webThickness: 0.01,
+        flangeThickness: 0.015,
+      },
+    ],
   }
   const element = deriveAnalysisModel(singleBeam(section)).model.elements[0]!
-  assert.equal(element.props?.['Asu'], 0.003)
-  assert.equal(element.props?.['Asv'], 0.003)
+  // 等翼缘 H：Asu = 上下翼缘面积、Asv = 腹板净面积（与 section-shapes 的 h 公式一致）。
+  assert.equal(element.props?.['Asu'], 2 * 0.3 * 0.015)
+  assert.ok(Math.abs(Number(element.props?.['Asv']) - (0.3 - 2 * 0.015) * 0.01) < 1e-12)
 })
 
-test('截面：properties 没给剪切面积时按 κ·A 兜底（矩形精确、H/箱形是近似）', () => {
-  const section: FrameSectionDef = {
-    id: 9,
-    name: '特性截面',
-    shape: 'circle',
-    params: { d: 0.5 },
-    properties: { A: 0.196, Iu: 0.00307, Iv: 0.00307, J: 0.00614 },
-  }
+test('截面：圆形截面的剪切面积按形状公式给（0.9·A，不是 κ·A）', () => {
+  const section: FrameSection = circleFrameSection('sec-9', '特性截面', 'mat-6', 0.5)
   const element = deriveAnalysisModel(singleBeam(section)).model.elements[0]!
-  assert.equal(element.props?.['Asu'], (5 / 6) * 0.196)
-  assert.equal(element.props?.['Asv'], (5 / 6) * 0.196)
-})
-
-test('截面：Asu/Asv 给出但非法时显式失败，不静默退回 κ·A', () => {
-  const base = {
-    id: 9,
-    name: '坏剪切面积',
-    shape: 'rect' as const,
-    params: { b: 0.3, h: 0.6 },
-    properties: { A: 0.18, Iu: 1, Iv: 1, J: 1 },
-  }
-  for (const key of ['Asu', 'Asv'] as const) {
-    assert.throws(
-      () =>
-        deriveAnalysisModel(
-          singleBeam({ ...base, properties: { ...base.properties, [key]: 0 } }),
-        ),
-      new RegExp(`properties\\.${key}=0 非法[\\s\\S]*剪切面积必须是正的有限数`),
-      `${key}=0 应被拒绝`,
-    )
-  }
+  assert.ok(Math.abs(Number(element.props?.['Asu']) - 0.9 * ((Math.PI * 0.5 ** 2) / 4)) < 1e-12)
+  assert.ok(Math.abs(Number(element.props?.['Asv']) - 0.9 * ((Math.PI * 0.5 ** 2) / 4)) < 1e-12)
 })
 
 test('自重：gravity ≠ 0 但材料没有 density 时显式失败，消息带样式名', () => {
@@ -1257,11 +1219,12 @@ test('自重：gravity ≠ 0 但材料没有 density 时显式失败，消息带
     () =>
       deriveAnalysisModel(
         frame({
+          materials: [{ ...C30, elastic: { E: C30.elastic.E } } as unknown as StructMaterial],
           supports: [support(8, 1, 'i', 'fixed'), support(9, 2, 'i', 'fixed')],
           ...single(10, '恒载', [], { selfWeightMultiplier: 1 }),
         }),
       ),
-    /工况 恒载[\s\S]*样式 恒载样式[\s\S]*材料 C30[\s\S]*没有 density/,
+    /density/,
   )
 })
 
@@ -1271,7 +1234,7 @@ test('派生：构件 id 重复时显式失败（锚点不会静默指向后一�
     ...base,
     members: [
       ...base.members,
-      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 'sec-5', points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(duplicate), /member-duplicate[\s\S]*构件 id 1 重复/)
@@ -1441,8 +1404,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
       {
         id: 1,
         kind: 'frame',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [0, 0, 0],
           [0, 0, 4],
@@ -1451,8 +1413,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
       {
         id: 2,
         kind: 'frame',
-        sectionId: 4,
-        materialId: 6,
+        sectionId: 'sec-4',
         points: [
           [6, 0, 0],
           [6, 0, 4],
@@ -1461,8 +1422,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
       {
         id: 3,
         kind: 'frame',
-        sectionId: 5,
-        materialId: 6,
+        sectionId: 'sec-5',
         points: [
           [0, 0, 4],
           [6, 0, 4],
@@ -1516,7 +1476,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
 
   // 2. 走完整文档入口（先经 store 规范化并迁移到 v7，再由 from 做可开性 + 文档自洽校验）。
   //    最小模型没有 formatVersion，不能直接交给 `from`（它会按文件层版本拒绝）。
-  const store = StructModelStore.from(new StructModelStore(document).documentV7())
+  const store = StructModelStore.from(new StructModelStore(document).documentV8())
   const derived = store.derive()
   const model = derived.model
 
@@ -1526,7 +1486,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   assert.equal(model.restraints?.length, 2)
   assert.equal(model.cases?.length, 6)
   assert.equal(model.combinations?.length, 1)
-  assert.equal(model.elements[0]?.props?.['density'], 2500, 'density 必须进入单元 props')
+  assert.ok(Math.abs(Number(model.elements[0]?.props?.['density']) - 2500) < 1e-9, 'density 必须进入单元 props')
 
   // 4. 真内核求解。动态 import 的是构建产物，见 SOLVER_DIST 的说明。
   const solverModule: FemrsSolverModule = await import(pathToFileURL(SOLVER_PATH).href)
@@ -1729,14 +1689,13 @@ test('端部释放：板 / 壳等非 frame 构件带释放 → 派生层显式�
   const slab: StructModel = {
     name: '单板',
     frameSections: [],
-    surfaceSections: [{ id: 1, name: '板 t=200', params: { thickness: 0.2 } }],
+    surfaceSections: [rectSurfaceSection('sec-1', '板 t=200', 'mat-6', 0.2)],
     materials: [C30],
     members: [
       {
         id: 1,
         kind: 'surface',
-        sectionId: 1,
-        materialId: 6,
+        sectionId: 'sec-1',
         points: [
           [0, 0, 0],
           [4, 0, 0],

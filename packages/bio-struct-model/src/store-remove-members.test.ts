@@ -9,8 +9,8 @@
  *  - **汇总顺序**：按输入 id 顺序拼接、每根内部按文档顺序，与逐根
  *    `removeMember` 再拼接逐项一致（对拍锁住，防止批量化后顺序漂移）。
  *
- * P21 删除了 v6 编辑视图与 `snapshot()`：状态比较读 `documentV7()`（先
- * `structuredClone`，因为 `documentV7()` 交出的是内部对象）。
+ * P21 删除了 v6 编辑视图与 `snapshot()`：状态比较读 `documentV8()`（先
+ * `structuredClone`，因为 `documentV8()` 交出的是内部对象）。
  *
  * v7 的引用口径与 v6 不同，本文件按新口径锁：
  *  - 支座锚在 **joint** 上，删构件不会让支座悬空，所以**不算构件引用**、
@@ -23,15 +23,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV7FromV6Shape } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   Point3,
   ProjectDocument,
-  ProjectDocumentV7,
+  ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
+import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support.ts'
 
 const EMPTY_SUMMARY = { patternLoads: [], timeSeriesLoads: [] } as const
 
@@ -47,9 +48,9 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
     codes: [],
     nextId: 100,
     members: [],
-    frameSections: [{ id: 1, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)],
     surfaceSections: [],
-    materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3e10 }],
+    materials: [materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })],
     groups: [],
     supports: [],
     patterns: [],
@@ -64,8 +65,8 @@ function baseDocumentV6(overrides: Partial<ProjectDocument> = {}): ProjectDocume
 }
 
 /** v7 文档（坐标形状由构造核心落成 joints）。 */
-function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6(overrides)).document
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6(overrides)).document
 }
 
 /** `count` 根互不重合、端点唯一的平行框架梁：id 1..count。 */
@@ -73,8 +74,7 @@ function frameMembers(count: number): DocumentMember[] {
   return Array.from({ length: count }, (_, index) => ({
     id: index + 1,
     kind: 'frame' as const,
-    sectionId: 1,
-    materialId: 1,
+    sectionId: 'sec-1',
     points: [
       [0, index, 0],
       [6, index, 0],
@@ -82,13 +82,13 @@ function frameMembers(count: number): DocumentMember[] {
   }))
 }
 
-function createStore(document: ProjectDocumentV7 = baseDocument()): StructModelStore {
+function createStore(document: ProjectDocumentV8 = baseDocument()): StructModelStore {
   return StructModelStore.from(document)
 }
 
-/** v7 文档的独立副本：`documentV7()` 交出内部对象，比较前必须克隆。 */
-function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV7']> {
-  return structuredClone(store.documentV7())
+/** v7 文档的独立副本：`documentV8()` 交出内部对象，比较前必须克隆。 */
+function documentOf(store: StructModelStore): ReturnType<StructModelStore['documentV8']> {
+  return structuredClone(store.documentV8())
 }
 
 /** 取出一次调用的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
@@ -112,7 +112,7 @@ test('批量删除：50 根只占一步撤销，undo 逐字段恢复、redo 结�
 
   assert.deepEqual(summary, EMPTY_SUMMARY, '没有级联时返回空汇总')
   assert.deepEqual(
-    store.membersV7().map((member) => member.id),
+    store.membersV8().map((member) => member.id),
     [1, 2, 3, 4, 5, 56, 57, 58, 59, 60],
     '只删请求的 50 根，其余构件与顺序不变',
   )
@@ -162,8 +162,8 @@ test('批量删除：删除与撤销各只支付一次 derive()', () => {
  * 结点荷载迁移后锚 joint，不是构件引用；所以构件 4 有 2 条构件级荷载行 + 1 条
  * 时程荷载 = 3 处引用，构件 2 只有 1 条时程荷载。
  */
-function cascadeDocument(): ProjectDocumentV7 {
-  return documentV7FromV6Shape(baseDocumentV6({
+function cascadeDocument(): ProjectDocumentV8 {
+  return documentV8FromCoordinates(baseDocumentV6({
     members: frameMembers(6),
     supports: [
       { id: 11, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
@@ -242,7 +242,7 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
     { caseName: '地震时程', loadIndex: 0, dof: 0 },
   ])
 
-  assert.deepEqual(store.membersV7().map((member) => member.id), [1, 3, 5, 6])
+  assert.deepEqual(store.membersV8().map((member) => member.id), [1, 3, 5, 6])
   // 支座是结点属性（ADR-0057）：删构件不会删 joint，所以三个支座原样都在。
   assert.deepEqual(
     store
@@ -255,11 +255,11 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
   )
   // 样式 21 的构件级线荷载被剥离；两条结点荷载迁移后锚 joint，内容与顺序不变。
   assert.deepEqual(
-    store.documentV7().patterns[0]?.loads.map((load) => load.kind),
+    store.documentV8().patterns[0]?.loads.map((load) => load.kind),
     ['nodal', 'nodal'],
     '只剥离构件级线荷载行，结点荷载行保留',
   )
-  const [keptFirst, keptSecond] = store.documentV7().patterns[0]?.loads ?? []
+  const [keptFirst, keptSecond] = store.documentV8().patterns[0]?.loads ?? []
   assert.ok(keptFirst?.kind === 'nodal' && keptSecond?.kind === 'nodal')
   assert.deepEqual(
     [keptFirst.components, keptSecond.components],
@@ -274,10 +274,10 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
     ],
     '结点荷载仍锚在构件 1 的 i 端 / 构件 2 的 j 端',
   )
-  assert.deepEqual(store.documentV7().patterns[1]?.loads, [
+  assert.deepEqual(store.documentV8().patterns[1]?.loads, [
     { kind: 'line', member: 5, direction: 'local-z', q: -1000 },
   ])
-  const loadCase = store.documentV7().loadCases[0]
+  const loadCase = store.documentV8().loadCases[0]
   assert.equal(loadCase?.type, 'time-history')
   if (loadCase?.type !== 'time-history') throw new Error('夹具必须是时程工况')
   assert.deepEqual(loadCase.spec.loads, [
@@ -317,7 +317,7 @@ test('批量删除（默认）：引用自动修正，不再因为"仍有引用"
 
   // 缺省 = 自动修正（本次行为变更）：荷载行 / 时程荷载随构件删除，一步撤销。
   const summary = store.removeMembers([4, 2])
-  assert.deepEqual(store.membersV7().map((member) => member.id), [1, 3, 5, 6])
+  assert.deepEqual(store.membersV8().map((member) => member.id), [1, 3, 5, 6])
   assert.deepEqual(summary.patternLoads, [
     { patternId: 21, loadIndex: 2 },
     { patternId: 22, loadIndex: 0 },
@@ -343,12 +343,12 @@ test('批量删除（默认）：构件侧编组成员关系随构件消失，�
       { id: 7, kind: 'storey', name: '二层', membership: 'explicit', attributes: {} },
     ],
   })
-  const store = createStore(documentV7FromV6Shape(document).document)
+  const store = createStore(documentV8FromCoordinates(document).document)
   const summary = store.removeMembers([1, 2])
   assert.deepEqual(summary.groups, [5, 7], '组 id 升序去重、可断言')
   assert.deepEqual(summary.patternLoads, [])
   assert.deepEqual(summary.timeSeriesLoads, [])
-  assert.deepEqual(store.membersV7().map((member) => member.id), [3])
+  assert.deepEqual(store.membersV8().map((member) => member.id), [3])
 })
 
 test('批量删除：未知 id 一次列全并整批拒绝；空数组不占撤销步', () => {
@@ -369,7 +369,7 @@ test('批量删除：重复 id 去重且保持首次出现顺序，只删一根�
   const commandsBefore = store.commands.size
 
   store.removeMembers([3, 1, 3, 1, 2])
-  assert.deepEqual(store.membersV7().map((member) => member.id), [4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(store.membersV8().map((member) => member.id), [4, 5, 6, 7, 8, 9, 10])
   assert.equal(store.commands.size, commandsBefore + 1, '重复 id 仍只占一步撤销')
 })
 
@@ -386,10 +386,10 @@ test('批量删除：非正整数 id 被归一化忽略；只剩非法 id 时不
   ])
   assert.deepEqual(summary, EMPTY_SUMMARY)
   assert.equal(store.commands.size, commandsBefore, '没有合法 id 时不产生撤销步')
-  assert.equal(store.membersV7().length, 10)
+  assert.equal(store.membersV8().length, 10)
 
   store.removeMembers([2.0, 3, Number.NaN])
-  assert.deepEqual(store.membersV7().map((member) => member.id), [1, 4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(store.membersV8().map((member) => member.id), [1, 4, 5, 6, 7, 8, 9, 10])
 })
 
 test('批量删除：混合框架 + 面构件一批删除，一次命令、撤销恢复、派生仍可算', () => {
@@ -399,8 +399,7 @@ test('批量删除：混合框架 + 面构件一批删除，一次命令、撤�
       {
         id: 3,
         kind: 'surface',
-        sectionId: 7,
-        materialId: 1,
+        sectionId: 'sec-7',
         points: [
           [0, 0, 0],
           [6, 4, 0],
@@ -413,7 +412,7 @@ test('批量删除：混合框架 + 面构件一批删除，一次命令、撤�
         ],
       },
     ],
-    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
+    surfaceSections: [rectSurfaceSection('sec-7', '板 t=200', 'mat-1', 0.2)],
   })
   const store = createStore(document)
   assert.ok(store.derived, '夹具必须可派生（否则测不出"混合构件"的真实路径）')
@@ -421,7 +420,7 @@ test('批量删除：混合框架 + 面构件一批删除，一次命令、撤�
   const elementsBefore = store.derive().model.elements.length
 
   store.removeMembers([3, 2], { cascade: true })
-  assert.deepEqual(store.membersV7().map((member) => member.id), [1])
+  assert.deepEqual(store.membersV8().map((member) => member.id), [1])
   assert.equal(store.commands.size, 1, '一批删除只占一步撤销')
   const elementsAfter = store.derive().model.elements.length
   assert.ok(elementsAfter < elementsBefore, '删掉面构件与一根框架后派生单元应减少')
