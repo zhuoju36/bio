@@ -29,6 +29,7 @@
 | IFC 解析（Node / 原生） | `ifcopenshell` | 0.9.0 | LGPL-3.0-or-later | ✅ |
 | 三维渲染 | `three` | 0.187.0 | MIT | ✅ |
 | 3dm 原生解析（sidecar） | `rhino3dm`（Python / PyPI） | 8.35.0 | MIT | ✅ 与 npm 包同一上游（McNeel）；MIT 允许闭源插件链接，见 `THIRD_PARTY_LICENSES.md` §1 |
+| 3dm 原生解析（C++ sidecar） | `openNURBS`（McNeel，GitHub） | tag `v8.35.26251.13001` | McNeel openNURBS 许可（宽松；允许静态链接与再分发，需保留许可/版权文本，不得暗示背书） | ✅ `tools/3dm-sidecar` 静态链接；第三方源码不入库、构建时按固定 tag 获取，见 `THIRD_PARTY_LICENSES.md` §1/§10 |
 | 三维渲染（备选） | `@babylonjs/core` | 9.37.0 | Apache-2.0 | ✅ |
 | IFC 视图组件 | `@thatopen/components` / `@thatopen/fragments` | 3.6.x | MIT | ✅ |
 | 有限元 | `femrs`（本机 Rust 内核） | — | MIT（原双许可，见 ADR-0023） | ✅ |
@@ -49,6 +50,11 @@
 - LGPL 的动态链接要求：原生库需可被替换（`ifcopenshell` 的 npm 包按此分发，可满足）。
 
 > 纪律：任何新增依赖必须**先查许可证再引入**，并更新本文表格。
+>
+> 2026-12-05 补记：3dm 解析从 Python `rhino3dm` 切到 C++/OpenNURBS（方案 A）。
+> openNURBS 是 McNeel 的宽松许可（非 copyleft），允许静态链接进 sidecar；
+> 分发含该二进制的产物时需附 `LICENSE` 文本与版权声明。它自带的 zlib 是
+> zlib 许可、FreeType 是 FTL/BSD 风格，均不传染闭源插件。
 > "先写代码后补许可证检查"是开源项目最常见的翻车点。
 
 ## 被否方案

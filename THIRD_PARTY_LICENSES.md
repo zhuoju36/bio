@@ -47,7 +47,10 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 | [`Boost`](https://www.boost.org) | 1.74.0（headers） | **BSL-1.0** | libfive 的 header-only 依赖（`-idirafter`） | 编进 wasm | 保留版权与 BSL-1.0 全文：`packages/bio-sdf/vendor/libfive/LICENSE-boost` |
 | [`Emscripten runtime`](https://github.com/emscripten-core/emscripten) | 4.0.14 | **MIT/UIUC** | wasm runtime + ESM glue | 编进 wasm / 随包 `.mjs` | 保留版权与 MIT 全文：`packages/bio-sdf/vendor/libfive/LICENSE-emscripten` |
 | [`rhino3dm`](https://github.com/mcneel/rhino3dm) | 8.35.0 | **MIT** | `bio-3dm`（3dm 读写） | npm 依赖 + wasm | 保留 LICENSE；注意它是 McNeel 的商标，见 §7 |
-| [`rhino3dm`（Python / PyPI）](https://pypi.org/project/rhino3dm/) | 8.35.0 | **MIT** | `tools/rhino3dm-sidecar`（原生 3dm 导入，`/api/geo/import-3dm-path`） | PyPI 依赖，装在 venv（开发约定 `/tmp/bio-3dm-native-venv`），**不入库** | 保留 LICENSE；与 npm 包同一上游、同一商标注意（见 §7）；交付镜像若一并分发 venv 需随附 MIT 文本 |
+| [`rhino3dm`（Python / PyPI）](https://pypi.org/project/rhino3dm/) | 8.35.0 | **MIT** | `tools/rhino3dm-sidecar`（3dm 导入的**回退**后端，`/api/geo/import-3dm-path`） | PyPI 依赖，装在 venv（开发约定 `/tmp/bio-3dm-native-venv`），**不入库** | 保留 LICENSE；与 npm 包同一上游、同一商标注意（见 §7）；交付镜像若一并分发 venv 需随附 MIT 文本 |
+| [`openNURBS`](https://github.com/mcneel/opennurbs) | tag `v8.35.26251.13001` | **McNeel openNURBS license**（宽松，非 copyleft） | `tools/3dm-sidecar`（3dm 导入的**首选** C++ 后端，静态链接） | 构建脚本按固定 tag shallow clone，**不入库**；可执行文件也不入库 | 分发含 sidecar 的产物时随附 openNURBS `LICENSE` 全文/版权行（“Copyright (c) 1993-2018 Robert McNeel & Associates”）；不修改其源码；见 §10 |
+| [`zlib`](https://zlib.net/)（openNURBS 自带子集） | openNURBS 内附（1.1.3 子集） | **zlib license** | `tools/3dm-sidecar`（3dm 网格/位图压缩，静态链接进 sidecar） | 随 openNURBS 源码获取，**不入库** | 保留 zlib 版权与许可文本（已包含在 openNURBS `LICENSE` 中）；见 §10 |
+| [`FreeType`](https://freetype.org/)（openNURBS 自带 2.6.3） | 2.6.3 | **FTL / BSD 风格** | openNURBS 的文本/字体支持（Linux 构建会编译；我们的数据路径不使用文字对象） | 随 openNURBS 源码获取，**不入库** | 若产物实际链接了 FreeType 目标文件，随附 FTL 文本；仅构建期使用时不触发再分发义务 |
 | [`opencascade.js`](https://github.com/donalffons/opencascade.js)（内含 **OCCT** V7_4_0p1） | 1.1.1 | **LGPL-2.1-only**（上游 OCCT 为 LGPL-2.1 + 附例外条款） | `examples/bio-demo-web`（三维实体内核，`/api/solid/*`） | npm 依赖；运行时从 `dist/` 读取 `opencascade.wasm.js`（330 KB）+ `opencascade.wasm.wasm`（65.8 MB） | **最需要留意的一项**，见 §4 |
 | [`OpenCASCADE Technology (OCCT)`](https://github.com/Open-Cascade-SAS/OCCT) | 7.9.1（K2 实测） | **LGPL-2.1 + exception** | `native/occt-sidecar`（原生后端 sidecar，K2） | 构建脚本下载固定 tag 源码，动态链接共享库；仓库不提交源码/二进制 | 见 §4.4；提供源码获取方式与可替换库 |
 | [`nlohmann/json`](https://github.com/nlohmann/json) | 3.11.3 | **MIT** | `native/occt-sidecar`（sidecar 线协议） | 单头文件 vendored：`native/occt-sidecar/third_party/nlohmann/` | 保留 `LICENSE.MIT`（版权行） |
@@ -256,3 +259,27 @@ relink 机制。
 6. 改动 `bio-sdf/vendor/libfive` 的 wasm、补丁或构建 flags 时，同步更新
    `wasm-manifest.json`、`SOURCE_OFFER.md` 与 `WRAPPER_VERSION`（缓存键），并
    跑 `pnpm --filter @building-in-one/bio-sdf run check:wasm`。
+
+## 10. openNURBS（`tools/3dm-sidecar`，2026-12-05 接入）
+
+3dm 导入从 Python `rhino3dm` 切到 C++/OpenNURBS 后，本仓库多了一个**可按需构建**
+的 native 可执行文件（`tools/3dm-sidecar`）。它不是 npm 依赖，也不入库：
+
+- 源码获取：`tools/3dm-sidecar/build.sh` 按固定 tag
+  `v8.35.26251.13001` shallow clone 到 `tools/3dm-sidecar/build/third_party/opennurbs`
+  （`.gitignore` 忽略整个 `build/`）；也可用 `-DBIO_3DM_OPENNURBS_SOURCE_DIR=…`
+  指向自备源码；
+- 链接方式：**静态链接** `opennurbsStatic`（及其自带的 zlib/FreeType 目标），
+  产物是单个 `3dm-sidecar`；不采用动态链接，因此没有 LGPL 的“可替换库”义务；
+- 许可性质：McNeel openNURBS 是宽松许可（允许商业使用、修改、再分发与静态
+  链接；要求保留版权/许可声明、不得暗示 McNeel 背书）。它**不是** copyleft，
+  闭源插件/交付镜像可以链接或随附该二进制；
+- 分发义务：向他人提供 `3dm-sidecar` 时，随附 openNURBS `LICENSE` 全文与版权
+  行（zlib 段落也在这份文本里）。本仓库不提交二进制，所以“克隆即用”不分发；
+  真正的交付物（Docker 镜像/安装包）需要把许可文本放进镜像；
+- 商标：Rhinoceros / openNURBS 是 Robert McNeel & Associates 的商标；文档与
+  响应里只作事实性描述（“解析 .3dm 文件”），不使用其 logo 或暗示官方支持。
+
+可复现边界：tag + `build.sh` + `CMakeLists.txt` 足以重建同一二进制；OpenNURBS
+版本号也会写进 sidecar README 的验收记录。若将来打补丁，必须按上游许可在
+`SOURCE-OFFER` 类文档里公开补丁与对应源码。

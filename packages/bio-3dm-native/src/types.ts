@@ -1,5 +1,9 @@
 /**
- * 原生 3dm 导入（Python sidecar）的公开契约与**线协议**类型。
+ * 原生 3dm 导入 sidecar 的公开契约与**线协议**类型。
+ *
+ * 解析后端有两种：C++/OpenNURBS 的 `3dm-sidecar`（首选）与 Python `rhino3dm`
+ * 脚本（回退）。两者输出同一份 NDJSON（protocol 1），所以下面的协议类型对
+ * 两种后端都适用；`backend` 只用于统计与排障。
  *
  * 为什么单独成包：`bio-3dm` 的 wasm 路径在解析前就把输入上限钉死在 64 MiB，
  * 而 1.73 GiB 的 Rhino 文件在 wasm 里会因 4 GB 地址空间直接 `Aborted()`。
@@ -25,6 +29,17 @@ export const BIO_3DM_NATIVE_PROTOCOL_VERSION = 1
  */
 export const DEFAULT_SIDECAR_TIMEOUT_MS = 300_000
 
+/**
+ * 解析后端。
+ *
+ * - `native-cpp`：`tools/3dm-sidecar`（C++ / OpenNURBS），首选；
+ * - `python`：`tools/rhino3dm-sidecar/import_3dm.py`，开发机回退。
+ *
+ * 两种后端输出同一份 NDJSON，调用方通常**不需要**按后端分支；它只出现在
+ * `stats.backend` 里，用于验收“这次到底跑的是哪个进程”。
+ */
+export type Native3dmBackend = 'native-cpp' | 'python'
+
 /** 原生 3dm 导入的可选参数。 */
 export interface Import3dmFromPathOptions {
   /**
@@ -32,8 +47,31 @@ export interface Import3dmFromPathOptions {
    * `python3` → `python` 的顺序探测（见 `resolveNative3dm`）。
    */
   readonly pythonPath?: string
-  /** sidecar 脚本路径。缺省指向仓库内 `tools/rhino3dm-sidecar/import_3dm.py`。 */
+  /**
+   * Python sidecar 脚本路径。缺省指向仓库内 `tools/rhino3dm-sidecar/import_3dm.py`。
+   *
+   * 显式给出时**默认**表示“调用方在配置 Python 回退”（单测用假脚本、部署用
+   * 自定义脚本），不再探测 C++ 二进制；要让二进制仍然优先，请显式传
+   * `backend: 'auto'`。
+   */
   readonly sidecarPath?: string
+  /**
+   * 解析后端选择：`'auto'`（缺省）先用 C++ 二进制、找不到再回退 Python；
+   * `'native'` 只用 C++ 二进制（找不到直接报错，适合验收/生产）；
+   * `'python'` 只用 Python（显式回退）。`stats.backend` 用更具体的
+   * `'native-cpp'`。
+   */
+  readonly backend?: 'auto' | 'native' | 'python'
+  /**
+   * 显式指定 C++ sidecar 可执行文件；优先于 `BIO_3DM_NATIVE_BIN` 与自动发现。
+   * 指向不存在的文件时直接报错，不静默回退 Python（避免“配了却跑了另一个”）。
+   */
+  readonly binaryPath?: string
+  /**
+   * 二进制发现参数覆盖（测试/部署注入）：环境变量值、PATH、仓库根目录。
+   * 缺省分别取 `process.env.BIO_3DM_NATIVE_BIN`、`process.env.PATH` 与本仓库根。
+   */
+  readonly binaryDiscovery?: Native3dmBinaryDiscoveryInput
   /** 整体超时（毫秒），从 spawn 到进程退出；默认 `DEFAULT_SIDECAR_TIMEOUT_MS`。 */
   readonly timeoutMs?: number
   /** 追加/覆盖传给 sidecar 的环境变量（不会清空继承的 `process.env`）。 */
@@ -43,6 +81,18 @@ export interface Import3dmFromPathOptions {
    * 流式提示。回调抛错会终止导入（调用方负责不抛）。
    */
   readonly onProgress?: (progress: Native3dmProgress) => void
+}
+
+/**
+ * 二进制发现参数（纯函数发现的输入）。
+ *
+ * `envValue` 为 `undefined` 时读进程环境；显式传空串表示“没有设置”，用于
+ * 单测构造确定的发现路径。
+ */
+export interface Native3dmBinaryDiscoveryInput {
+  readonly envValue?: string | undefined
+  readonly pathValue?: string
+  readonly repoRoot?: string
 }
 
 /** 进度快照（只在解析期间有意义，不写进最终 stats）。 */
@@ -87,6 +137,10 @@ export interface Import3dmNativeStats {
   readonly elapsedMs: number
   /** sidecar 进程的峰值 RSS（字节；取不到时为 0）。 */
   readonly sidecarRssBytes: number
+  /** 本次实际使用的解析后端；验收时用它确认“走的是 C++ 还是 Python”。 */
+  readonly backend: Native3dmBackend
+  /** 使用 C++ 后端时的可执行文件路径（Python 后端省略）。 */
+  readonly sidecarBinaryPath?: string
 }
 
 /** 导入结果：合法 ArchDocument v3 + 逐条可读的告警 + 统计。 */
@@ -99,7 +153,11 @@ export interface Import3dmNativeResult {
 /** 原生 sidecar 的可用性探测结果（服务端据此返回 503 + 安装说明）。 */
 export interface Native3dmAvailability {
   readonly available: boolean
-  /** 探测成功时的解释器路径。 */
+  /** 探测成功时的 C++ 可执行文件路径（`3dm-sidecar`）。 */
+  readonly binaryPath?: string
+  /** 探测成功时的解析后端；Python 未装但二进制可用时为 `native-cpp`。 */
+  readonly backend?: Native3dmBackend
+  /** 探测成功时的 Python 解释器路径（Python 后端或双后端都可用时给出）。 */
   readonly pythonPath?: string
   /** sidecar 脚本路径（无论是否可用都会给出，便于报错里说明）。 */
   readonly sidecarPath: string

@@ -1,0 +1,274 @@
+/**
+ * `bio-3dm-native` 的**真实二进制**集成测试：C++ `3dm-sidecar` 对拍 Python
+ * `rhino3dm`。
+ *
+ * 为什么必须有它：单测里的“假二进制”只能证明协议/进程管理正确，证明不了
+ * OpenNURBS 对同一份 3dm 的几何分类（TryGetPolyline/IsArc/Mesh 面拆分）与
+ * Python 版一致。这里用真实文件比较对象数、kinds 计数、skippedByKind、图层数
+ * 与单位；本机没构建二进制时**整组 skip**，不阻塞普通 CI。
+ *
+ * 206 MiB 文件跑一次 C++ + 一次 Python 约 20 s；1.73 GiB 只在
+ * `BIO_3DM_NATIVE_FULL_TEST=1` 时跑（两后端各 40–70 s）。
+ */
+
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { decodeMeshDef } from '@building-in-one/bio-geo'
+
+import { import3dmFromPath } from './import.ts'
+import { resolveNative3dmBinary } from './sidecar.ts'
+
+const PYTHON = '/tmp/bio-3dm-native-venv/bin/python'
+const MEDIUM_3DM = '/home/zhuoju36/software-automation/bio-workspaces/221125_Export 3D Model.3dm'
+const LARGE_3DM = '/home/zhuoju36/software-automation/bio-workspaces/230927-951-AJN-SD-3D-ENV.3dm'
+
+/** 当前可用的 C++ 二进制（没有则返回 undefined，整组 skip）。 */
+function detectBinary(): { binPath: string } | undefined {
+  const resolution = resolveNative3dmBinary()
+  return resolution.ok && resolution.binPath !== undefined ? { binPath: resolution.binPath } : undefined
+}
+
+/** 当前可用的 Python + rhino3dm（没有则只跑 C++ 侧断言）。 */
+function detectPython(): boolean {
+  if (!existsSync(PYTHON)) return false
+  try {
+    execFileSync(PYTHON, ['-c', 'import rhino3dm'], { stdio: 'ignore', timeout: 15_000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const binary = detectBinary()
+const nativeSkip = binary === undefined ? '没有构建 tools/3dm-sidecar（3dm-sidecar）' : false
+const pythonAvailable = detectPython()
+
+function countKinds(objects: readonly { kind: string }[]): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const object of objects) counts[object.kind] = (counts[object.kind] ?? 0) + 1
+  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)))
+}
+
+/** 用 Python 现场造一个毫米单位、覆盖所有受支持几何的小 3dm。 */
+function createFixture(path: string): void {
+  const script = `
+import rhino3dm as r
+import sys
+
+model = r.File3dm()
+model.Settings.ModelUnitSystem = r.UnitSystem.Millimeters
+
+layer = r.Layer()
+layer.Name = "结构"
+layer.Color = (255, 0, 0, 255)
+model.Layers.Add(layer)
+child = r.Layer()
+child.Name = "梁"
+child.ParentLayerId = layer.Id
+model.Layers.Add(child)
+
+model.Objects.AddPoint(r.Point3d(1000, 2000, 3000))
+attrs = r.ObjectAttributes()
+attrs.LayerIndex = 1
+model.Objects.AddLine(r.Point3d(0, 0, 0), r.Point3d(1000, 0, 0), attrs)
+model.Objects.AddPolyline(r.Polyline([
+    r.Point3d(0, 0, 0), r.Point3d(1000, 0, 0), r.Point3d(1000, 1000, 0),
+]))
+model.Objects.AddArc(r.Arc(r.Point3d(0, 0, 0), r.Point3d(1000, 1000, 0), r.Point3d(2000, 0, 0)))
+model.Objects.AddCircle(r.Circle(r.Point3d(0, 0, 0), 1000))
+mesh = r.Mesh()
+mesh.Vertices.Add(0, 0, 0)
+mesh.Vertices.Add(1000, 0, 0)
+mesh.Vertices.Add(1000, 1000, 0)
+mesh.Vertices.Add(0, 1000, 0)
+mesh.Faces.AddFace(0, 1, 2)
+mesh.Faces.AddFace(0, 2, 3)
+mesh.Normals.Add(0, 0, 1)
+mesh.Normals.Add(0, 0, 1)
+mesh.Normals.Add(0, 0, 1)
+mesh.Normals.Add(0, 0, 1)
+model.Objects.AddMesh(mesh)
+ok = model.Write(sys.argv[1], 7)
+sys.exit(0 if ok else 1)
+`
+  execFileSync(PYTHON, ['-c', script, path], { timeout: 60_000 })
+}
+
+function assertClose(actual: readonly number[], expected: readonly number[], tolerance = 1e-9): void {
+  assert.equal(actual.length, expected.length, `数组长度不一致：${actual.length} vs ${expected.length}`)
+  for (let index = 0; index < actual.length; index += 1) {
+    const a = actual[index] ?? Number.NaN
+    const b = expected[index] ?? Number.NaN
+    assert.ok(
+      Math.abs(a - b) <= tolerance * Math.max(1, Math.abs(a), Math.abs(b)),
+      `第 ${index} 个分量不一致：${a} vs ${b}`,
+    )
+  }
+}
+
+/** 小文件逐对象比较几何值（大文件只比计数，避免测试里再建一份 Node 文档）。 */
+function assertSameGeometry(
+  a: Awaited<ReturnType<typeof import3dmFromPath>>,
+  b: Awaited<ReturnType<typeof import3dmFromPath>>,
+): void {
+  assert.deepEqual(countKinds(a.document.objects), countKinds(b.document.objects))
+  assert.equal(a.document.objects.length, b.document.objects.length)
+  for (let index = 0; index < a.document.objects.length; index += 1) {
+    const left = a.document.objects[index]
+    const right = b.document.objects[index]
+    if (left === undefined || right === undefined) assert.fail(`第 ${index} 个对象缺失`)
+    assert.equal(left.kind, right.kind)
+    switch (left.kind) {
+      case 'point':
+        if (right.kind !== 'point') assert.fail('kind 不一致')
+        assertClose(left.point, right.point)
+        break
+      case 'line':
+        if (right.kind !== 'line') assert.fail('kind 不一致')
+        assertClose(left.start, right.start)
+        assertClose(left.end, right.end)
+        break
+      case 'polyline':
+        if (right.kind !== 'polyline') assert.fail('kind 不一致')
+        assert.equal(left.closed, right.closed)
+        assert.equal(left.points.length, right.points.length)
+        for (let i = 0; i < left.points.length; i += 1) {
+          assertClose(left.points[i] ?? [], right.points[i] ?? [])
+        }
+        break
+      case 'arc':
+        if (right.kind !== 'arc') assert.fail('kind 不一致')
+        assertClose(left.start, right.start)
+        assertClose(left.through, right.through)
+        assertClose(left.end, right.end)
+        break
+      case 'circle':
+        if (right.kind !== 'circle') assert.fail('kind 不一致')
+        assertClose(left.center, right.center)
+        assert.ok(Math.abs(left.radius - right.radius) < 1e-9)
+        break
+      case 'mesh': {
+        if (right.kind !== 'mesh') assert.fail('kind 不一致')
+        assert.equal(left.vertexCount, right.vertexCount)
+        assert.equal(left.triangleCount, right.triangleCount)
+        const leftMesh = decodeMeshDef(left)
+        const rightMesh = decodeMeshDef(right)
+        assertClose(Array.from(leftMesh.positions), Array.from(rightMesh.positions), 1e-6)
+        assert.deepEqual(Array.from(leftMesh.indices), Array.from(rightMesh.indices))
+        assert.equal(leftMesh.normals !== undefined, rightMesh.normals !== undefined)
+        break
+      }
+      default:
+        break
+    }
+  }
+}
+
+test(
+  '真实二进制：小 3dm 与 Python 后端逐值对拍',
+  { skip: nativeSkip || (pythonAvailable ? false : `没有 ${PYTHON} + rhino3dm`) },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bio-3dm-native-parity-'))
+    try {
+      const file = join(dir, 'fixture.3dm')
+      createFixture(file)
+      const native = await import3dmFromPath(file, {
+        backend: 'native',
+        ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+        timeoutMs: 120_000,
+      })
+      const python = await import3dmFromPath(file, {
+        backend: 'python',
+        pythonPath: PYTHON,
+        timeoutMs: 120_000,
+      })
+
+      assert.equal(native.stats.backend, 'native-cpp')
+      assert.equal(python.stats.backend, 'python')
+      assert.deepEqual(
+        [native.stats.objectCount, native.stats.importedObjects, native.stats.layerCount],
+        [python.stats.objectCount, python.stats.importedObjects, python.stats.layerCount],
+      )
+      assert.deepEqual(native.stats.skippedByKind, python.stats.skippedByKind)
+      assert.equal(native.stats.sourceUnits, python.stats.sourceUnits)
+      assert.equal(native.stats.metersPerUnit, python.stats.metersPerUnit)
+      assertSameGeometry(native, python)
+      // 两种后端都应报告自己进程的峰值 RSS。
+      assert.ok(native.stats.sidecarRssBytes > 0)
+      assert.ok(python.stats.sidecarRssBytes > 0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+test(
+  '真实二进制：206 MiB 真实 3dm 与 Python 对拍（对象数 / kinds / skipped）',
+  { skip: nativeSkip || (existsSync(MEDIUM_3DM) ? false : `缺少测试文件 ${MEDIUM_3DM}`) },
+  async () => {
+    const native = await import3dmFromPath(MEDIUM_3DM, {
+      backend: 'native',
+      ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+      timeoutMs: 300_000,
+    })
+    assert.equal(native.stats.backend, 'native-cpp')
+    assert.ok(native.stats.objectCount > 10_000)
+    assert.ok(native.stats.importedObjects > 0)
+    assert.ok((native.stats.skippedByKind['Brep'] ?? 0) > 0)
+    assert.ok(native.stats.sidecarElapsedMs > 0)
+    assert.ok(native.stats.sidecarRssBytes > 0)
+
+    if (!pythonAvailable) return
+    const python = await import3dmFromPath(MEDIUM_3DM, {
+      backend: 'python',
+      pythonPath: PYTHON,
+      timeoutMs: 300_000,
+    })
+    assert.deepEqual(
+      [native.stats.objectCount, native.stats.importedObjects, native.stats.layerCount],
+      [python.stats.objectCount, python.stats.importedObjects, python.stats.layerCount],
+    )
+    assert.deepEqual(native.stats.skippedByKind, python.stats.skippedByKind)
+    assert.equal(native.stats.sourceUnits, python.stats.sourceUnits)
+    assert.deepEqual(countKinds(native.document.objects), countKinds(python.document.objects))
+  },
+)
+
+test(
+  '真实二进制：1.73 GiB 真实 3dm 对拍（BIO_3DM_NATIVE_FULL_TEST=1）',
+  {
+    skip:
+      nativeSkip ||
+      (process.env.BIO_3DM_NATIVE_FULL_TEST === '1'
+        ? existsSync(LARGE_3DM)
+          ? false
+          : `缺少测试文件 ${LARGE_3DM}`
+        : '设置 BIO_3DM_NATIVE_FULL_TEST=1 才跑（两个后端各 40–70 s）'),
+  },
+  async () => {
+    const native = await import3dmFromPath(LARGE_3DM, {
+      backend: 'native',
+      ...(binary !== undefined ? { binaryPath: binary.binPath } : {}),
+      timeoutMs: 600_000,
+    })
+    assert.equal(native.stats.objectCount, 113_988)
+    assert.ok(native.stats.importedObjects > 4_000)
+    if (!pythonAvailable) return
+    const python = await import3dmFromPath(LARGE_3DM, {
+      backend: 'python',
+      pythonPath: PYTHON,
+      timeoutMs: 600_000,
+    })
+    assert.deepEqual(
+      [native.stats.objectCount, native.stats.importedObjects, native.stats.layerCount],
+      [python.stats.objectCount, python.stats.importedObjects, python.stats.layerCount],
+    )
+    assert.deepEqual(native.stats.skippedByKind, python.stats.skippedByKind)
+    assert.deepEqual(countKinds(native.document.objects), countKinds(python.document.objects))
+  },
+)

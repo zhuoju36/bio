@@ -1,27 +1,43 @@
 /**
- * Python sidecar 的进程管理：定位解释器、探测 rhino3dm、spawn、超时与退出码。
+ * 3dm sidecar 的进程管理与二进制发现。
  *
- * 这一层只负责“把进程安全地跑完”，不理解 3dm 语义；对象/图层的映射在
- * `import.ts`。分开的原因是：超时/退出码/坏 JSON 是传输问题，验收脚本与
- * 单测可以在不碰真实 3dm 的情况下分别覆盖。
+ * 两条后端共用同一份 NDJSON 协议，但进程形态不同：
  *
- * 为什么把 sidecar 放在仓库的 `tools/` 而不是打进 npm 包：Python 脚本不属于
- * TS 构建产物，且它必须和 venv 一起部署；`sidecarPath` 选项允许部署方把脚本
- * 放到任意位置。`files` 只发布 dist，npm 用户需显式提供脚本路径。
+ *  - **C++ / OpenNURBS（首选）**：`3dm-sidecar <file.3dm>`，直接读对象表；
+ *  - **Python / rhino3dm（回退）**：`python import_3dm.py <file.3dm>`，开发机
+ *    没构建二进制时的便利路径。
+ *
+ * ## 二进制发现顺序（显式优先）
+ *
+ * 1. `BIO_3DM_NATIVE_BIN`：部署方显式配置。**设置了但不可用时立即失败**，
+ *    不静默回退 Python——否则“我明明配了路径”和“实际跑的是 Python”会同时
+ *    成立，排查无从下手；
+ * 2. 仓库构建产物：`tools/3dm-sidecar/build/{cmake/,bin/,}3dm-sidecar`
+ *    （`build.sh` 的输出位置；`npm` 包不含二进制，这条只对源码仓库/私有部署有效）；
+ * 3. `PATH` 上的 `3dm-sidecar`。
+ *
+ * 都没有时，`import3dmFromPath` 在 `backend='auto'` 下回退 Python 并追加一条
+ * 显式 warning（“使用 Python 回退”），同时把 `stats.backend` 标成 `python`。
+ *
+ * ## 超时 / 崩溃
+ *
+ * 与 `bio-occt-native` 同口径：超时 SIGKILL；非零退出映射成
+ * `bio-3dm-native-exit`；spawn 的 ENOENT 映射成 `bio-3dm-native-unavailable`。
+ * `shell: false`，路径来自部署方而不是用户输入，不经过 shell 解析。
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { readNdjsonRecords } from './ndjson.ts'
-import {
-  Bio3dmNativeError,
-  DEFAULT_SIDECAR_TIMEOUT_MS,
+import { Bio3dmNativeError, DEFAULT_SIDECAR_TIMEOUT_MS } from './types.ts'
+import type {
+  Native3dmAvailability,
+  Native3dmBinaryDiscoveryInput,
 } from './types.ts'
-import type { Native3dmAvailability } from './types.ts'
 
 /** 探测 `import rhino3dm` 的超时：venv 正常时 <1 s，15 s 足够冷启动。 */
 const PROBE_TIMEOUT_MS = 15_000
@@ -29,7 +45,18 @@ const PROBE_TIMEOUT_MS = 15_000
 /** 退出码错误里最多带多少 stderr 字符（防止把整段 traceback 塞进 HTTP 响应）。 */
 const STDERR_TAIL_CHARS = 16 * 1024
 
-/** 默认的 sidecar 脚本位置（相对本文件；src 与 dist 到仓库根的深度相同）。 */
+/** 显式指定 C++ sidecar 可执行文件的环境变量（与 `bio-occt-native` 同风格）。 */
+export const NATIVE_3DM_BIN_ENV = 'BIO_3DM_NATIVE_BIN'
+
+/** C++ 可执行文件名（与 CMake target 一致）。 */
+export const NATIVE_3DM_BINARY_NAME = '3dm-sidecar'
+
+/** 构建/配置指引（错误信息里原样给出，避免“去翻文档”）。 */
+export const NATIVE_3DM_DISCOVERY_HINT =
+  '构建见 tools/3dm-sidecar/README.md（tools/3dm-sidecar/build.sh），' +
+  `也可以把 BIO_3DM_NATIVE_BIN 指向自己的 3dm-sidecar。`
+
+/** 默认的 Python sidecar 脚本位置（相对本文件；src 与 dist 到仓库根的深度相同）。 */
 export function defaultSidecarPath(): string {
   const fromEnv = process.env['BIO_3DM_NATIVE_SIDECAR']?.trim()
   if (fromEnv !== undefined && fromEnv !== '') return fromEnv
@@ -66,22 +93,23 @@ export function pythonCandidates(explicit?: string): string[] {
 
 /** 探测某个解释器能否 `import rhino3dm`；成功返回版本号，失败返回 undefined。 */
 async function probePython(pythonPath: string): Promise<string | undefined> {
-  return await new Promise<string | undefined>((resolve) => {
+  return await new Promise<string | undefined>((resolvePromise) => {
     let settled = false
     const finish = (value: string | undefined): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolve(value)
+      resolvePromise(value)
     }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(pythonPath, ['-c', 'import rhino3dm; print(rhino3dm.__version__)'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        shell: false,
       })
     } catch {
-      resolve(undefined)
+      resolvePromise(undefined)
       return
     }
     let stdout = ''
@@ -102,35 +130,31 @@ async function probePython(pythonPath: string): Promise<string | undefined> {
   })
 }
 
-/**
- * 探测原生 sidecar 是否可用。
- *
- * 不做模块级缓存：调用方（服务端）自己缓存结果并在部署修复后失效；测试也
- * 需要能针对不同的解释器路径重复探测。
- */
-export async function probeNative3dm(options?: {
+interface PythonProbeResult {
   readonly pythonPath?: string
-  readonly sidecarPath?: string
-}): Promise<Native3dmAvailability> {
-  const sidecarPath = options?.sidecarPath ?? defaultSidecarPath()
+  readonly rhino3dmVersion?: string
+  readonly reason?: string
+}
+
+/** 探测 Python + rhino3dm + sidecar 脚本是否齐备；失败是值，不抛异常。 */
+async function probePythonSidecar(
+  explicitPython: string | undefined,
+  sidecarPath: string,
+): Promise<PythonProbeResult> {
   if (!existsSync(sidecarPath)) {
     return {
-      available: false,
-      sidecarPath,
       reason: `sidecar 脚本不存在：${sidecarPath}。请确认仓库完整，或设置 BIO_3DM_NATIVE_SIDECAR。`,
     }
   }
   const tried: string[] = []
-  for (const candidate of pythonCandidates(options?.pythonPath)) {
+  for (const candidate of pythonCandidates(explicitPython)) {
     tried.push(candidate)
     const version = await probePython(candidate)
     if (version !== undefined) {
-      return { available: true, pythonPath: candidate, sidecarPath, rhino3dmVersion: version }
+      return { pythonPath: candidate, rhino3dmVersion: version }
     }
   }
   return {
-    available: false,
-    sidecarPath,
     reason:
       `没有可用的 Python + rhino3dm（已尝试：${tried.join(', ')}）。` +
       '安装方式：python3 -m venv /tmp/bio-3dm-native-venv && ' +
@@ -139,18 +163,285 @@ export async function probeNative3dm(options?: {
   }
 }
 
-/** `runSidecar` 的入参。 */
-export interface RunSidecarOptions {
+/* ─────────────────────────── 二进制发现 ─────────────────────────── */
+
+/** 仓库根目录（`src/`/`dist/` 到仓库根的深度相同）。 */
+export function defaultRepoRoot(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+}
+
+/** 候选来源：显式环境变量 / 仓库构建产物 / PATH。 */
+export type Native3dmBinarySource = 'env' | 'build' | 'path'
+
+/** 一个候选路径；`label` 只用于错误信息与诊断。 */
+export interface Native3dmBinaryCandidate {
+  readonly path: string
+  readonly source: Native3dmBinarySource
+  readonly label: string
+}
+
+/** 发现输入的扩展（允许测试注入平台与 PATH 分隔符）。 */
+export interface Native3dmBinaryCandidateSpec extends Native3dmBinaryDiscoveryInput {
+  readonly platform?: string
+  readonly pathDelimiter?: string
+}
+
+/**
+ * 按优先级生成候选路径（**不做文件探测**）。
+ *
+ * 构建产物按 `build.sh` 的默认输出位置排列；多列一条扁平/`bin` 位置是为了
+ * 兼容“把二进制单独拷进 build/”的手工部署。
+ */
+export function native3dmBinaryCandidates(
+  spec: Native3dmBinaryCandidateSpec = {},
+): readonly Native3dmBinaryCandidate[] {
+  const platform = spec.platform ?? process.platform
+  const binary =
+    platform === 'win32' ? `${NATIVE_3DM_BINARY_NAME}.exe` : NATIVE_3DM_BINARY_NAME
+  const candidates: Native3dmBinaryCandidate[] = []
+  const seen = new Set<string>()
+  const add = (path: string, source: Native3dmBinarySource, label: string): void => {
+    if (path.trim() === '' || seen.has(path)) return
+    seen.add(path)
+    candidates.push({ path, source, label })
+  }
+
+  const envRaw = spec.envValue !== undefined ? spec.envValue : process.env[NATIVE_3DM_BIN_ENV]
+  const envValue = envRaw?.trim() ?? ''
+  if (envValue !== '') add(envValue, 'env', `${NATIVE_3DM_BIN_ENV}（显式配置）`)
+
+  const root = spec.repoRoot ?? defaultRepoRoot()
+  if (root.trim() !== '') {
+    add(
+      join(root, 'tools', '3dm-sidecar', 'build', 'cmake', binary),
+      'build',
+      '构建产物（build/cmake）',
+    )
+    add(join(root, 'tools', '3dm-sidecar', 'build', binary), 'build', '构建产物（build）')
+    add(join(root, 'tools', '3dm-sidecar', 'build', 'bin', binary), 'build', '构建产物（build/bin）')
+  }
+
+  const pathRaw = spec.pathValue !== undefined ? spec.pathValue : process.env.PATH
+  const separator = spec.pathDelimiter ?? delimiter
+  for (const entry of (pathRaw ?? '').split(separator)) {
+    if (entry.trim() === '') continue
+    add(join(entry, binary), 'path', 'PATH')
+  }
+  return candidates
+}
+
+/** 探测失败原因。 */
+export type Native3dmBinaryAttemptProblem = 'missing' | 'not-executable'
+
+/** 一次探测记录。 */
+export interface Native3dmBinaryAttempt {
+  readonly path: string
+  readonly source: Native3dmBinarySource
+  readonly label: string
+  readonly problem: Native3dmBinaryAttemptProblem
+}
+
+/** 发现结果；失败时 `reason` 是可直接展示的中文（多行）。 */
+export interface Native3dmBinaryResolution {
+  readonly ok: boolean
+  readonly binPath?: string
+  readonly source?: Native3dmBinarySource
+  readonly reason?: string
+  readonly attempts: readonly Native3dmBinaryAttempt[]
+}
+
+/** 探测函数（注入：真实解析用 `node:fs`，单测用内存表）。 */
+export interface Native3dmBinaryProbe {
+  readonly exists: (path: string) => boolean
+  readonly isExecutable: (path: string) => boolean
+}
+
+function describeAttempt(attempt: Native3dmBinaryAttempt): string {
+  const problem =
+    attempt.problem === 'missing'
+      ? '不存在'
+      : '存在但不可执行（chmod +x 或重新构建）'
+  return `${attempt.path}（${problem}）`
+}
+
+/** 生成可读的发现失败原因（先讲试过什么，再讲怎么修）。 */
+export function formatNative3dmBinaryFailure(input: {
+  readonly attempts: readonly Native3dmBinaryAttempt[]
+  readonly envValue: string
+}): string {
+  const lines: string[] = ['找不到可用的原生 3dm sidecar 可执行文件（3dm-sidecar）。']
+  if (input.envValue !== '') {
+    lines.push(
+      `  ${NATIVE_3DM_BIN_ENV}=${input.envValue} 已设置，但它不可用；` +
+        '显式配置不会静默回退到其他二进制。',
+    )
+  }
+  if (input.attempts.length > 0) {
+    lines.push('  尝试过的路径：')
+    for (const attempt of input.attempts) lines.push(`    - ${describeAttempt(attempt)}`)
+  }
+  lines.push('  修复方式：')
+  lines.push('    1) 从源码构建：tools/3dm-sidecar/build.sh（或 cmake -S tools/3dm-sidecar -B build）')
+  lines.push(`    2) 或把 ${NATIVE_3DM_BIN_ENV} 指向已构建的 3dm-sidecar`)
+  lines.push('    3) 开发机暂时不构建也可以：客户端会回退 Python rhino3dm（stats.backend=python）')
+  lines.push(`  ${NATIVE_3DM_DISCOVERY_HINT}`)
+  return lines.join('\n')
+}
+
+/**
+ * 纯函数版发现：按候选顺序探测，返回选中的路径或可读失败原因。
+ *
+ * 语义细节：
+ *  - `BIO_3DM_NATIVE_BIN` 是**显式配置**：文件不存在/不可执行立即失败，
+ *    不继续找构建产物或 PATH（避免“配了却跑了另一个 binary”）；
+ *  - 构建产物与 PATH 逐个尝试：存在但不可执行时记一条尝试并继续；
+ *  - 任何候选都没有时返回 `ok=false`，由调用方决定回退 Python。
+ */
+export function planNative3dmBinaryResolution(
+  spec: Native3dmBinaryCandidateSpec & Native3dmBinaryProbe,
+): Native3dmBinaryResolution {
+  const envRaw = spec.envValue !== undefined ? spec.envValue : process.env[NATIVE_3DM_BIN_ENV]
+  const envValue = envRaw?.trim() ?? ''
+  const candidates = native3dmBinaryCandidates({ ...spec, envValue })
+  const attempts: Native3dmBinaryAttempt[] = []
+
+  const envCandidate = candidates.find((candidate) => candidate.source === 'env')
+  if (envCandidate !== undefined) {
+    if (!spec.exists(envCandidate.path)) {
+      attempts.push({ ...envCandidate, problem: 'missing' })
+      return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+    }
+    if (!spec.isExecutable(envCandidate.path)) {
+      attempts.push({ ...envCandidate, problem: 'not-executable' })
+      return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+    }
+    return { ok: true, binPath: envCandidate.path, source: 'env', attempts: [] }
+  }
+
+  if (candidates.length === 0) {
+    return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+  }
+
+  for (const candidate of candidates) {
+    if (!spec.exists(candidate.path)) {
+      attempts.push({ ...candidate, problem: 'missing' })
+      continue
+    }
+    if (!spec.isExecutable(candidate.path)) {
+      attempts.push({ ...candidate, problem: 'not-executable' })
+      continue
+    }
+    return { ok: true, binPath: candidate.path, source: candidate.source, attempts }
+  }
+  return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+}
+
+/** 真实文件系统判定：存在且是普通文件才算候选（目录不能 spawn）。 */
+function fileExists(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+function fileIsExecutable(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 真实解析：读 `BIO_3DM_NATIVE_BIN` + 仓库构建产物 + `PATH`，探测文件系统。
+ *
+ * 不抛异常（失败是值），调用方决定“回退 Python”还是直接报错。
+ */
+export function resolveNative3dmBinary(
+  spec: Native3dmBinaryCandidateSpec = {},
+): Native3dmBinaryResolution {
+  return planNative3dmBinaryResolution({
+    ...spec,
+    exists: fileExists,
+    isExecutable: fileIsExecutable,
+  })
+}
+
+/* ─────────────────────────── 可用性探测 ─────────────────────────── */
+
+/**
+ * 探测原生 sidecar 是否可用。
+ *
+ * 不传 `sidecarPath` 时优先看 C++ 二进制：找到就 `backend='native-cpp'`；
+ * 同时仍会探测 Python（HTTP 路由目前以 `pythonPath` 作为可用判据，双后端
+ * 都给出更稳）。传了 `sidecarPath` 表示调用方明确要走 Python 脚本（单测的
+ * 假脚本/自定义部署），此时只探测 Python，保持旧行为不变。
+ *
+ * 不做模块级缓存：调用方（服务端）自己缓存结果并在部署修复后失效。
+ */
+export async function probeNative3dm(options?: {
+  readonly pythonPath?: string
+  readonly sidecarPath?: string
+}): Promise<Native3dmAvailability> {
+  const explicitSidecar = options?.sidecarPath
+  const sidecarPath = explicitSidecar ?? defaultSidecarPath()
+  const pythonOnly = explicitSidecar !== undefined
+  const binary = pythonOnly ? undefined : resolveNative3dmBinary({})
+  const python = await probePythonSidecar(options?.pythonPath, sidecarPath)
+
+  if (binary !== undefined && binary.ok && binary.binPath !== undefined) {
+    return {
+      available: true,
+      binaryPath: binary.binPath,
+      sidecarPath,
+      backend: 'native-cpp',
+      ...(python.pythonPath !== undefined
+        ? { pythonPath: python.pythonPath, rhino3dmVersion: python.rhino3dmVersion }
+        : {}),
+    }
+  }
+  if (python.pythonPath !== undefined) {
+    return {
+      available: true,
+      pythonPath: python.pythonPath,
+      sidecarPath,
+      ...(python.rhino3dmVersion !== undefined
+        ? { rhino3dmVersion: python.rhino3dmVersion }
+        : {}),
+      backend: 'python',
+    }
+  }
+  const reasons: string[] = []
+  if (binary?.reason !== undefined) reasons.push(binary.reason)
+  if (python.reason !== undefined) reasons.push(`Python 回退也不可用：${python.reason}`)
+  return {
+    available: false,
+    sidecarPath,
+    reason: reasons.join('\n'),
+  }
+}
+
+/* ─────────────────────────── 进程运行 ─────────────────────────── */
+
+/** 一次子进程调用的公共参数。 */
+interface RunProcessOptions {
+  readonly command: string
+  readonly args: readonly string[]
   readonly filePath: string
-  readonly pythonPath: string
-  readonly sidecarPath: string
   readonly timeoutMs?: number
   readonly env?: Readonly<Record<string, string>>
   /** 每解析出一行就回调；回调抛错会强杀子进程并原样向上抛。 */
   readonly onRecord: (record: unknown) => void
+  /** 错误文案里的进程称谓（“原生 3dm sidecar” / “Python sidecar”）。 */
+  readonly label: string
+  /** spawn ENOENT 时给用户的可操作提示。 */
+  readonly missingHint: string
 }
 
-/** `runSidecar` 的返回值：正常退出时的耗时与 stderr 尾部。 */
+/** `runSidecar` / `runNative3dmSidecar` 的返回值。 */
 export interface SidecarOutcome {
   readonly elapsedMs: number
   readonly stderrTail: string
@@ -163,39 +454,45 @@ function messageOf(error: unknown): string {
 /**
  * 运行 sidecar 直到退出，逐行把记录交给 `onRecord`。
  *
- * 失败语义：
- *  - spawn 失败（ENOENT/EACCES）→ `bio-3dm-native-spawn-failed`；
+ * 失败语义（两种后端一致）：
+ *  - spawn 失败（ENOENT）→ `bio-3dm-native-unavailable`；
+ *  - 其它 spawn 失败（EACCES/架构不匹配）→ `bio-3dm-native-spawn-failed`；
  *  - 超时 → 强杀后 `bio-3dm-native-timeout`；
  *  - 非零退出 → `bio-3dm-native-exit`，message 带退出码与 stderr 尾部；
  *  - 回调里的错误（坏 JSON、sidecar error 行）原样抛出。
  */
-export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOutcome> {
+async function runProcess(options: RunProcessOptions): Promise<SidecarOutcome> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS
   const started = Date.now()
 
   let child: ReturnType<typeof spawn>
   try {
-    child = spawn(options.pythonPath, [options.sidecarPath, options.filePath], {
+    child = spawn(options.command, [...options.args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env: { ...process.env, ...options.env },
+      // 不经过 shell：路径里的空格/Unicode/引号都是普通字符，不会被二次解析。
+      shell: false,
     })
   } catch (error) {
     throw new Bio3dmNativeError(
       'bio-3dm-native-spawn-failed',
-      `无法启动 Python sidecar（${options.pythonPath}）：${messageOf(error)}`,
+      `无法启动${options.label}（${options.command}）：${messageOf(error)}`,
     )
   }
 
   if (child.stdout === null) {
     child.kill('SIGKILL')
-    throw new Bio3dmNativeError('bio-3dm-native-spawn-failed', 'sidecar 没有可读的 stdout 管道')
+    throw new Bio3dmNativeError(
+      'bio-3dm-native-spawn-failed',
+      `${options.label}没有可读的 stdout 管道`,
+    )
   }
 
   let stderrTail = ''
   child.stderr?.on('data', (chunk: Buffer) => {
     stderrTail += chunk.toString('utf8')
-    // 只保留尾部：traceback 的关键行在最后，也避免无限增长。
+    // 只保留尾部：traceback/错误的关键行在最后，也避免无限增长。
     if (stderrTail.length > STDERR_TAIL_CHARS) {
       stderrTail = stderrTail.slice(-STDERR_TAIL_CHARS)
     }
@@ -204,7 +501,7 @@ export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOut
   // 'error' 与 'close' 二选一；用 settled 防止 spawn 失败时两者都触发。
   let exitResolved = false
   const exited = new Promise<{ code: number | null; signal: string | null }>(
-    (resolve, reject) => {
+    (resolveExit, reject) => {
       child.once('error', (error) => {
         if (exitResolved) return
         exitResolved = true
@@ -213,7 +510,7 @@ export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOut
       child.once('close', (code, signal) => {
         if (exitResolved) return
         exitResolved = true
-        resolve({ code, signal })
+        resolveExit({ code, signal })
       })
     },
   )
@@ -236,14 +533,14 @@ export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOut
     if (timedOut) {
       throw new Bio3dmNativeError(
         'bio-3dm-native-timeout',
-        `sidecar 超过 ${timeoutMs} ms 未完成，已强制结束（文件：${options.filePath}）`,
+        `${options.label}超过 ${timeoutMs} ms 未完成，已强制结束（文件：${options.filePath}）`,
         { timeoutMs, elapsedMs, stderr: stderrTail },
       )
     }
     if (exit.code !== 0) {
       throw new Bio3dmNativeError(
         'bio-3dm-native-exit',
-        `sidecar 退出码 ${String(exit.code)}${
+        `${options.label}退出码 ${String(exit.code)}${
           exit.signal === null ? '' : `（信号 ${exit.signal}）`
         }：${stderrTail.trim() === '' ? '没有 stderr 输出' : stderrTail.trim()}`,
         { exitCode: exit.code, signal: exit.signal, stderr: stderrTail },
@@ -254,14 +551,11 @@ export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOut
     if (error instanceof Bio3dmNativeError) throw error
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') {
-      throw new Bio3dmNativeError(
-        'bio-3dm-native-unavailable',
-        `找不到 Python 解释器：${options.pythonPath}。请设置 BIO_3DM_NATIVE_PYTHON。`,
-      )
+      throw new Bio3dmNativeError('bio-3dm-native-unavailable', options.missingHint)
     }
     throw new Bio3dmNativeError(
       'bio-3dm-native-spawn-failed',
-      `Python sidecar 运行失败：${messageOf(error)}`,
+      `${options.label}运行失败：${messageOf(error)}`,
       { stderr: stderrTail },
     )
   } finally {
@@ -270,4 +564,55 @@ export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOut
       child.kill('SIGKILL')
     }
   }
+}
+
+/** `runSidecar` 的入参（Python 后端）。 */
+export interface RunSidecarOptions {
+  readonly filePath: string
+  readonly pythonPath: string
+  readonly sidecarPath: string
+  readonly timeoutMs?: number
+  readonly env?: Readonly<Record<string, string>>
+  readonly onRecord: (record: unknown) => void
+}
+
+/** 运行 Python sidecar。 */
+export async function runSidecar(options: RunSidecarOptions): Promise<SidecarOutcome> {
+  return await runProcess({
+    command: options.pythonPath,
+    args: [options.sidecarPath, options.filePath],
+    filePath: options.filePath,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    onRecord: options.onRecord,
+    label: 'Python sidecar',
+    missingHint: `找不到 Python 解释器：${options.pythonPath}。请设置 BIO_3DM_NATIVE_PYTHON。`,
+  })
+}
+
+/** `runNative3dmSidecar` 的入参（C++ 后端）。 */
+export interface RunNative3dmSidecarOptions {
+  readonly binPath: string
+  readonly filePath: string
+  readonly timeoutMs?: number
+  readonly env?: Readonly<Record<string, string>>
+  readonly onRecord: (record: unknown) => void
+}
+
+/** 运行 C++ `3dm-sidecar`：参数只有文件路径，协议走 stdout。 */
+export async function runNative3dmSidecar(
+  options: RunNative3dmSidecarOptions,
+): Promise<SidecarOutcome> {
+  return await runProcess({
+    command: options.binPath,
+    args: [options.filePath],
+    filePath: options.filePath,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    onRecord: options.onRecord,
+    label: '原生 3dm sidecar',
+    missingHint:
+      `找不到原生 3dm sidecar 可执行文件：${options.binPath}。` +
+      `${NATIVE_3DM_DISCOVERY_HINT} 或者删掉 BIO_3DM_NATIVE_BIN 让客户端回退 Python。`,
+  })
 }
