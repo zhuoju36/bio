@@ -2479,7 +2479,11 @@ export function createDialogKit(api, doc) {
           // 宽度按内容给（如 5 位数字约 72px）：行内/定义类表单里让输入框
           // 撑满整列会把单位后缀挤到下一行，也让同列输入框右边缘参差。
           width: opts.width,
-          className: 'bio-form-input',
+          // 不要用 `bio-form-input`：钢结构/混凝土设计插件的 form-kit 在全局
+          // 样式里定义了 `.bio-form-input { border: 1px ... }`，而 bio-ui 的
+          // TextInput 外壳已经包含带边框的 `.bio-ui-input-control`，两者叠加
+          // 会在输入框左右出现"双框"。这里用结构套件自己的命名空间。
+          className: 'struct-form-input',
           onInput: opts.onInput,
           onChange: opts.onChange,
         },
