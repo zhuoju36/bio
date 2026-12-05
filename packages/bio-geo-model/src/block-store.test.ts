@@ -9,13 +9,16 @@ import { test } from 'node:test'
 
 import {
   blockInstanceBounds,
+  circleToNurbs,
+  curveBounds,
+  curvePrimitive,
   findGeoObject,
-  lineEndpoints,
+  lineToNurbs,
   parseArchDocument,
   serializeArchDocument,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
-import type { GeoObjectDef, Vec3 } from '@building-in-one/bio-geo'
+import type { GeoNurbsCurveShape, GeoObjectDef, Vec3 } from '@building-in-one/bio-geo'
 
 import { GeoStore, GeoStoreError } from './store.ts'
 import type { GeoStoreErrorCode } from './store.ts'
@@ -42,6 +45,30 @@ function assertVec(actual: Vec3 | undefined, expected: Vec3): void {
   }
 }
 
+function createLine(store: GeoStore, start: Vec3, end: Vec3): string {
+  const shape = lineToNurbs(start, end)
+  assert.ok(shape !== undefined)
+  return createShape(store, shape)
+}
+
+function createCircle(store: GeoStore, center: Vec3, normal: Vec3, radius: number): string {
+  const shape = circleToNurbs(center, normal, radius)
+  assert.ok(shape !== undefined)
+  return createShape(store, shape)
+}
+
+function createShape(store: GeoStore, shape: GeoNurbsCurveShape): string {
+  return store.createNurbsCurve({
+    degree: shape.degree,
+    controlPoints: shape.controlPoints,
+    ...(shape.weights === undefined ? {} : { weights: shape.weights }),
+    knots: shape.knots,
+    multiplicities: shape.multiplicities,
+    periodic: shape.periodic,
+    ...(shape.primitive === undefined ? {} : { primitive: shape.primitive }),
+  })
+}
+
 function objectOf(store: GeoStore, id: string): GeoObjectDef {
   const object = findGeoObject(store.document, id)
   assert.ok(object !== undefined, `对象 ${id} 不存在`)
@@ -58,7 +85,7 @@ function instanceBounds(store: GeoStore, id: string): { min: Vec3; max: Vec3 } {
 
 test('创建块定义：blk-N、复制选中几何、一条 undo；undo/redo 恢复计数器', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const depth = store.history.depth
   const definition = store.createBlockDefinition('窗', [line])
   assert.equal(definition, 'blk-1')
@@ -84,7 +111,7 @@ test('创建块定义：blk-N、复制选中几何、一条 undo；undo/redo 恢
 
 test('块定义的依赖闭包：只选 trimmed-curve 也会把它的 source 圆一起复制进来', () => {
   const store = new GeoStore()
-  const circle = store.createCircle([0, 0, 0], [0, 0, 1], 1)
+  const circle = createCircle(store, [0, 0, 0], [0, 0, 1], 1)
   const trimmed = store.createTrimmedCurve(circle, 0, 0.5)
   const definition = store.createBlockDefinition('半圆', [trimmed])
   const object = objectOf(store, definition)
@@ -99,7 +126,7 @@ test('块定义的依赖闭包：只选 trimmed-curve 也会把它的 source 圆
 
 test('创建块实例：bin-N 与定义共用 block 计数器；包围盒按 insert 平移', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const depth = store.history.depth
   const instance = store.createBlockInstance(definition, [10, 0, 0])
@@ -115,7 +142,7 @@ test('创建块实例：bin-N 与定义共用 block 计数器；包围盒按 ins
 
 test('创建块实例的前置校验：定义不存在/不是块定义都报 geo-not-found 且零写入', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const depth = store.history.depth
   expectStoreError(() => store.createBlockInstance('blk-9', [0, 0, 0]), 'geo-not-found')
   expectStoreError(() => store.createBlockInstance(line, [0, 0, 0]), 'geo-not-found')
@@ -125,12 +152,12 @@ test('创建块实例的前置校验：定义不存在/不是块定义都报 geo
 
 test('更新块定义：改名与重取几何各一条 undo；定义编辑后实例包围盒随动', () => {
   const store = new GeoStore()
-  const line1 = store.createLine([0, 0, 0], [2, 0, 0])
+  const line1 = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line1])
   const instance = store.createBlockInstance(definition, [0, 0, 0])
   assertVec(instanceBounds(store, instance).max, [2, 0, 0])
 
-  const line2 = store.createLine([0, 0, 0], [5, 0, 0])
+  const line2 = createLine(store, [0, 0, 0], [5, 0, 0])
   const depth = store.history.depth
   store.updateBlockDefinition(definition, { name: '门', objects: [line2] })
   assert.equal(store.history.depth, depth + 1)
@@ -145,7 +172,7 @@ test('更新块定义：改名与重取几何各一条 undo；定义编辑后实
 
 test('更新块实例：insert/rotation/scale 各一条 undo，包围盒按相似变换更新', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const instance = store.createBlockInstance(definition, [0, 0, 0])
 
@@ -165,7 +192,7 @@ test('更新块实例：insert/rotation/scale 各一条 undo，包围盒按相�
 
 test('删除保护：定义被实例引用时报 geo-in-use 409；force 级联一条 undo 全还原', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const instance = store.createBlockInstance(definition, [0, 0, 0])
 
@@ -183,7 +210,7 @@ test('删除保护：定义被实例引用时报 geo-in-use 409；force 级联�
 
 test('删除实例：不受引用保护；undo 恢复，定义仍可继续实例化', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const instance = store.createBlockInstance(definition, [0, 0, 0])
   assert.deepEqual(store.deleteObject(instance).deleted, [instance])
@@ -208,7 +235,7 @@ test('嵌套定义：外层定义引用内层实例，删除内层定义被外�
 
 test('炸开块实例：世界坐标、替换实例、一条 undo；redo 可再炸开', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const instance = store.createBlockInstance(definition, [10, 0, 0], {
     rotation: Math.PI / 2,
@@ -224,12 +251,12 @@ test('炸开块实例：世界坐标、替换实例、一条 undo；redo 可再�
   assert.equal(findGeoObject(store.document, instance), undefined)
 
   const created = objectOf(store, 'cv-2')
-  assert.ok(created.kind === 'line')
-  const endpoints = lineEndpoints(store.document, created)
-  assert.ok(endpoints !== undefined)
+  assert.ok(created.kind === 'nurbs-curve')
+  const primitive = curvePrimitive(created)
+  assert.ok(primitive?.kind === 'line')
   // 局部 [0,0]–[2,0] ×2 → [0,0]–[4,0]，旋转 90° → [0,0]–[0,4]，再平移到 (10,0,0)。
-  assertVec(endpoints.start, [10, 0, 0])
-  assertVec(endpoints.end, [10, 4, 0])
+  assertVec(primitive.start, [10, 0, 0])
+  assertVec(primitive.end, [10, 4, 0])
 
   store.undo()
   assert.ok(findGeoObject(store.document, instance) !== undefined)
@@ -263,24 +290,32 @@ test('炸开：新对象进入实例所在图层；嵌套定义递归展平', ()
   if (created.kind === 'point') assertVec(created.point, [10, 10, 10])
 })
 
-test('炸开失败：非等比缩放报 geo-block-explode-failed，零写入', () => {
+test('炸开：非等比缩放对 NURBS 是精确仿射变换，primitive 被丢弃', () => {
   const store = new GeoStore()
-  const circle = store.createCircle([0, 0, 0], [0, 0, 1], 1)
+  const circle = createCircle(store, [0, 0, 0], [0, 0, 1], 1)
   const definition = store.createBlockDefinition('圆', [circle])
   const instance = store.createBlockInstance(definition, [0, 0, 0], { scale: [2, 1, 1] })
   const depth = store.history.depth
-  const before = store.document
-  const error = expectStoreError(() => store.explodeBlockInstance(instance), 'geo-block-explode-failed')
-  assert.match(error.message, /等比/)
-  assert.equal(store.history.depth, depth)
-  assert.deepEqual(store.document, before)
+  const result = store.explodeBlockInstance(instance)
+  assert.equal(result.created.length, 1)
+  assert.equal(store.history.depth, depth + 1)
+  const created = objectOf(store, result.created[0] ?? '')
+  assert.equal(created.kind, 'nurbs-curve')
+  assert.equal(created.primitive, undefined)
+  // 单位圆 x∈[-1,1]、y∈[-1,1] 被缩放成椭圆 x∈[-2,2]、y∈[-1,1]。
+  const bounds = curveBounds(store.document, created)
+  assert.ok(bounds !== undefined)
+  assertVec(bounds.min, [-2, -1, 0])
+  assertVec(bounds.max, [2, 1, 0])
 })
 
 test('批量创建块：同批前向引用、一条 undo；blk/bin 共用 block 计数器', () => {
   const store = new GeoStore()
   const depth = store.history.depth
+  const lineShape = lineToNurbs([0, 0, 0], [2, 0, 0])
+  assert.ok(lineShape !== undefined)
   const ids = store.createObjects([
-    { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+    lineShape,
     { kind: 'block-definition', name: '窗', objects: ['cv-1'] },
     { kind: 'block-instance', definitionId: 'blk-1', insert: [5, 0, 0] },
   ])
@@ -324,7 +359,7 @@ test('嵌套成环被写闸门拒绝：B 里放 A 的实例、A 里再放 B 的�
 
 test('保存/重开：块定义、实例变换与计数器稳定；重开后编号继续', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const instance = store.createBlockInstance(definition, [10, 0, 0], { rotation: 0.25 })
   const boundsBefore = instanceBounds(store, instance)
@@ -343,13 +378,15 @@ test('保存/重开：块定义、实例变换与计数器稳定；重开后编�
 
 test('编辑块定义内部几何：改名 + 整份局部几何，一条 undo，实例立即随动', () => {
   const store = new GeoStore()
-  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const line = createLine(store, [0, 0, 0], [2, 0, 0])
   const definition = store.createBlockDefinition('窗', [line])
   const instance = store.createBlockInstance(definition, [10, 0, 0])
   assertVec(instanceBounds(store, instance).max, [12, 0, 0])
 
   const depth = store.history.depth
-  const edited: GeoObjectDef[] = [{ kind: 'line', id: 'cv-7', layerId: 'ly-1', start: [0, 0, 0], end: [5, 0, 0] }]
+  const editedShape = lineToNurbs([0, 0, 0], [5, 0, 0])
+  assert.ok(editedShape !== undefined)
+  const edited: GeoObjectDef[] = [{ ...editedShape, id: 'cv-7', layerId: 'ly-1' }]
   store.editBlockDefinition(definition, { name: '门', objects: edited })
   assert.equal(store.history.depth, depth + 1)
   assert.equal(store.history.undoLabel, '编辑块定义')

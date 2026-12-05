@@ -99,7 +99,7 @@ function points(): GeoObjectDef[] {
 function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -442,49 +442,12 @@ test('采样/长度/包围盒：按 evaluateNurbsCurve 精确采样，不再用�
   })
 })
 
-test('parseArchDocument：v4 文档直接接受 NURBS，坐标原样保留', () => {
+test('parseArchDocument：当前版本文档直接接受 NURBS，坐标原样保留', () => {
   const document = documentWith([...points(), QUADRATIC])
   const parsed = parseArchDocument(JSON.parse(JSON.stringify(document)) as unknown)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 4)
-  const def = findGeoObject(parsed.document, 'cv-1')
-  assert.ok(def !== undefined && def.kind === 'nurbs-curve')
-  assert.deepEqual(def.controlPoints, [
-    [0, 0, 0],
-    [1, 1, 0],
-    [2, 0, 0],
-  ])
-})
-
-test('v2 → v3 迁移：NURBS 极点引用解析成坐标', () => {
-  const v2: unknown = {
-    format: 'bio-arch',
-    version: 2,
-    units: 'm',
-    tolerance: 1e-6,
-    layers: [DEFAULT_LAYER],
-    currentLayerId: 'ly-1',
-    objects: [
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 1, 0] },
-      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
-      {
-        kind: 'nurbs-curve',
-        id: 'cv-1',
-        layerId: 'ly-1',
-        degree: 2,
-        controlPoints: ['pt-1', 'pt-2', 'pt-3'],
-        knots: [0, 1],
-        multiplicities: [3, 3],
-        periodic: false,
-      },
-    ],
-    counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
-  }
-  const parsed = parseArchDocument(v2)
-  assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
+  assert.equal(parsed.document.version, 5)
   const def = findGeoObject(parsed.document, 'cv-1')
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
   assert.deepEqual(def.controlPoints, [

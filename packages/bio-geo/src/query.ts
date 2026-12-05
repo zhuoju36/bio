@@ -11,18 +11,14 @@
 import type {
   ArchDocument,
   GeoAnnotationKind,
-  GeoArcDef,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
-  GeoCircleDef,
   GeoCounters,
-  GeoEllipseDef,
   GeoExtrudeSurfaceDef,
   GeoJoinedSurfaceDef,
   GeoLayerId,
   GeoLeaderDef,
   GeoLevelDef,
-  GeoLineDef,
   GeoLinearDimensionDef,
   GeoLoftSurfaceDef,
   GeoMeshDef,
@@ -39,10 +35,8 @@ import type {
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
-  GeoPolylineDef,
   GeoRevolveSurfaceDef,
   GeoShellSurfaceDef,
-  GeoSplineDef,
   GeoStyle,
   GeoSurfaceOptions,
   GeoSweepSurfaceDef,
@@ -60,16 +54,10 @@ import {
   isSurfaceKind,
 } from './types.ts'
 import { decodeBase64, encodeBase64 } from './base64.ts'
-import { evaluateNurbsCurve } from './curve-access.ts'
+import { curvePrimitive, evaluateNurbsCurve } from './curve-access.ts'
 
 const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   point: 'point',
-  line: 'curve',
-  polyline: 'curve',
-  circle: 'curve',
-  arc: 'curve',
-  ellipse: 'curve',
-  spline: 'curve',
   'trimmed-curve': 'curve',
   'offset-curve': 'curve',
   'nurbs-curve': 'curve',
@@ -97,12 +85,6 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
 
 const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
   point: 'pt',
-  line: 'cv',
-  polyline: 'cv',
-  circle: 'cv',
-  arc: 'cv',
-  ellipse: 'cv',
-  spline: 'cv',
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
   'nurbs-curve': 'cv',
@@ -127,16 +109,8 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' 
   'block-instance': 'bin',
 }
 
-const TWO_PI = Math.PI * 2
-
 /** 圆/椭圆的缺省采样段数：64 段在屏幕尺寸下已经看不出折线。 */
 const DEFAULT_CURVE_SEGMENTS = 64
-
-/** 三点弧至少 8 段：再少会在 UI 上看出尖角，也影响长度近似的可信度。 */
-const MIN_ARC_SEGMENTS = 8
-
-/** 样条每两个拟合点之间至少 8 段细分（9 个采样点，含两端）。 */
-const SPLINE_SUBDIVISIONS = 8
 
 /**
  * NURBS 每个节点区间的缺省采样段数（次 ≥ 2）。
@@ -262,10 +236,9 @@ export function layerObjectCount(document: ArchDocument, layerId: GeoLayerId): n
 /**
  * 对象的**对象引用**（只含指向其它文档对象的 id）。
  *
- * P231/v3 起曲线自带坐标：line/polyline/circle/arc/ellipse/spline/nurbs-curve
- * 不引用任何对象，返回空数组——删除一个点不再被曲线阻塞，曲线也不会因为点被
- * 移动而改变。trimmed/offset 仍引用 source 曲线（不是点），删除保护/级联删除
- * 继续按这条边走。
+ * P231/v3 起曲线自带坐标：nurbs-curve 不引用任何对象，返回空数组——删除一个点
+ * 不再被曲线阻塞，曲线也不会因为点被移动而改变。trimmed/offset 仍引用 source
+ * 曲线（不是点），删除保护/级联删除继续按这条边走。
  *
  * P233/v4 起曲面引用曲线：六种生成曲面返回被引用的曲线 id；trimmed-surface
  * 还引用被修剪曲面与修剪边界曲线，joined-surface 引用被缝合曲面。注释仍然引用点。
@@ -274,12 +247,6 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
   switch (object.kind) {
     case 'point':
       return []
-    case 'line':
-    case 'polyline':
-    case 'circle':
-    case 'arc':
-    case 'ellipse':
-    case 'spline':
     case 'nurbs-curve':
       // v3：曲线自包含坐标，不引用其它文档对象。
       return []
@@ -423,76 +390,10 @@ export function resolveAnnotation(
 }
 
 /**
- * 直线端点坐标。v3 曲线自带坐标，`document` 参数只为与其余查询函数保持同形
- * （调用方仍能按“文档 + 对象”统一分派），不再用于解析引用。
- */
-export function lineEndpoints(
-  _document: ArchDocument,
-  def: GeoObjectDef,
-): { start: Vec3; end: Vec3 } | undefined {
-  if (def.kind !== 'line') return undefined
-  return { start: def.start, end: def.end }
-}
-
-export function polylineVertices(_document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
-  if (def.kind !== 'polyline') return undefined
-  return [...def.points]
-}
-
-export function circleCenter(_document: ArchDocument, def: GeoObjectDef): Vec3 | undefined {
-  if (def.kind !== 'circle') return undefined
-  return def.center
-}
-
-/**
- * 三点弧的坐标，顺序固定 `[start, through, end]`。
- * 返回数组而不是对象是为了和 `polylineVertices` 一样直接喂给采样/绘制循环。
- */
-export function arcPoints(
-  _document: ArchDocument,
-  def: GeoObjectDef,
-): readonly [Vec3, Vec3, Vec3] | undefined {
-  if (def.kind !== 'arc') return undefined
-  return [def.start, def.through, def.end]
-}
-
-export interface GeoEllipseParams {
-  center: Vec3
-  /** 单位法向（文档里的 normal 允许非单位长度）。 */
-  normal: Vec3
-  majorRadius: number
-  minorRadius: number
-  rotation: number
-}
-
-export function ellipseParams(
-  _document: ArchDocument,
-  def: GeoObjectDef,
-): GeoEllipseParams | undefined {
-  if (def.kind !== 'ellipse') return undefined
-  const center = def.center
-  const normal = normalizeVec(def.normal)
-  if (normal === undefined) return undefined
-  return {
-    center,
-    normal,
-    majorRadius: def.majorRadius,
-    minorRadius: def.minorRadius,
-    rotation: def.rotation,
-  }
-}
-
-/** 样条拟合点坐标（按 `fitPoints` 顺序，v3 自带坐标）。 */
-export function splineFitPoints(_document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
-  if (def.kind !== 'spline') return undefined
-  return [...def.fitPoints]
-}
-
-/**
  * NURBS 极点坐标（按 `controlPoints` 顺序，v3 自带坐标）。
  *
  * 这是**控制点**而不是曲线上的点：需要曲线上的点时用 `sampleCurve`/内核
- * `tessellateGeoCurve`。与 `splineFitPoints` 同形，便于 UI 画控制多边形。
+ * `tessellateGeoCurve`；与样条的拟合点同形，便于 UI 画控制多边形。
  */
 export function nurbsControlPoints(
   _document: ArchDocument,
@@ -502,81 +403,6 @@ export function nurbsControlPoints(
   return [...def.controlPoints]
 }
 
-export interface GeoArcGeometry {
-  center: Vec3
-  radius: number
-  /** 单位法向；弧从 start 到 end 按绕该法向的逆时针方向前进。 */
-  normal: Vec3
-  startAngle: number
-  /** 圆心角，严格落在 (0, 2π)，且方向经过 through。 */
-  sweep: number
-}
-
-/**
- * 三点定圆 + 三点定弧。实现要点：
- * 1. 圆心 = 三角形外心（用叉积求，避免 2D 投影带来的平面假设）；
- * 2. 法向取 `(through−start)×(end−start)`：这个方向天然让 start→through→end
- *    成为绕法向的逆时针顺序，因此 `sweep = normalize(endAngle − startAngle)`；
- * 3. 仍显式检查 through 落在 (0, sweep) 内，浮点噪声下若不在就翻转法向重算——
- *    几何上翻转后一定成立，这比返回一条反弧安全。
- * 四点共线/重合等退化输入返回 undefined，由校验器负责报错。
- */
-export function arcGeometry(
-  document: ArchDocument,
-  def: GeoObjectDef,
-): GeoArcGeometry | undefined {
-  if (def.kind !== 'arc') return undefined
-  const points = arcPoints(document, def)
-  if (points === undefined) return undefined
-  const [start, through, end] = points
-
-  const ab = subtract(through, start)
-  const ac = subtract(end, start)
-  const rawNormal = cross(ab, ac)
-  const rawNormalLength = length(rawNormal)
-  // 与校验器的退化阈值同源：叉积长度不超过容差时，圆心在数值上不可信。
-  if (!(rawNormalLength > document.tolerance)) return undefined
-
-  // 外心：解 d·ab = |ab|²/2、d·ac = |ac|²/2（d = center − start）。
-  const abLengthSq = dot(ab, ab)
-  const acLengthSq = dot(ac, ac)
-  const denominator = 2 * rawNormalLength * rawNormalLength
-  const offset = scale(
-    add(scale(cross(rawNormal, ab), acLengthSq), scale(cross(ac, rawNormal), abLengthSq)),
-    1 / denominator,
-  )
-  const center = add(start, offset)
-  const radius = length(offset)
-  if (!(radius > document.tolerance)) return undefined
-
-  const unitNormal = scale(rawNormal, 1 / rawNormalLength)
-  const startVector = subtract(start, center)
-  const throughVector = subtract(through, center)
-  const endVector = subtract(end, center)
-
-  for (const candidate of [unitNormal, scale(unitNormal, -1)]) {
-    const basis = planeBasis(candidate)
-    const startAngle = Math.atan2(dot(startVector, basis.v), dot(startVector, basis.u))
-    const throughAngle = Math.atan2(dot(throughVector, basis.v), dot(throughVector, basis.u))
-    const endAngle = Math.atan2(dot(endVector, basis.v), dot(endVector, basis.u))
-    const sweep = normalizeAngle(endAngle - startAngle)
-    const throughOffset = normalizeAngle(throughAngle - startAngle)
-    if (sweep > 0 && throughOffset > 0 && throughOffset < sweep) {
-      return { center, radius, normal: candidate, startAngle, sweep }
-    }
-  }
-  return undefined
-}
-
-/**
- * nurbs-curve 采样：按节点区间细分后调用 `evaluateNurbsCurve`（精确求值），
- * 不再拿控制多边形当折线。
- *
- * `maxSegments` 显式给出时与旧 `sampleCurve` 同口径：整条曲线均匀参数采样
- * `maxSegments` 段；未给出时每个不同节点区间取 `NURBS_SEGMENTS_PER_SPAN` 段
- * （次数 1 的区间内就是直线段，只取端点），总段数封顶 `NURBS_MAX_SEGMENTS`。
- * 曲线字段坏掉时返回空数组——调用方用 `length === 0` 判断不可用。
- */
 function sampleNurbsCurve(def: GeoNurbsCurveDef, maxSegments: number | undefined): Vec3[] {
   const knots = def.knots
   const first = knots[0]
@@ -694,20 +520,16 @@ function nurbsSpeed(def: GeoNurbsCurveDef, parameter: number, step: number): num
 }
 
 /**
- * 曲线采样：返回折线顶点，供包围盒、长度近似与（M2b 之前的）显示使用。
+ * 曲线采样：返回折线顶点，供包围盒、长度近似与显示使用。
  *
- * - line/polyline：直接返回端点/顶点（闭合语义由 `closed` 字段单独表达）；
- * - circle/ellipse：缺省 64 段，闭合曲线首尾重复第一个点；
- * - arc：按 sweep 分配段数，至少 8 段；
- * - spline：Catmull-Rom（centripetal 参数化）过拟合点，每段 8 段细分；
  * - nurbs-curve：按节点区间细分后调用 `evaluateNurbsCurve` 精确求值（见
- *   `sampleNurbsCurve`），**不再返回控制多边形**；
+ *   `sampleNurbsCurve`），**不返回控制多边形**；
  * - trimmed/offset：先递归采样 source，再按归一化参数切段 / 沿曲线平面法向平移。
  *
- * `maxSegments` 只影响圆弧/椭圆/圆的段数（样条固定细分，避免长样条采样爆炸）。
+ * `maxSegments` 只影响 NURBS 的整条曲线均匀采样段数；缺省按节点区间细分。
  * 非曲线对象或引用缺失时返回空数组——调用方用 `length === 0` 判断不可用。
  *
- * 这是**显示/长度近似**：M2b 内核接入 OCCT 后，精确曲线来自 `Geom_*`；链式
+ * 这是**显示/长度近似**：内核接入 OCCT 后，精确曲线来自 `Geom_*`；链式
  * trimmed/offset 的长度、端点与包围盒也以内核执行结果为准，这里只做不参与
  * B-rep 拓扑的快速路径。
  */
@@ -733,49 +555,6 @@ function sampleCurveAt(
 ): Vec3[] {
   if (depth > CURVE_CHAIN_MAX_DEPTH) return []
   switch (def.kind) {
-    case 'line': {
-      const endpoints = lineEndpoints(document, def)
-      return endpoints === undefined ? [] : [endpoints.start, endpoints.end]
-    }
-    case 'polyline':
-      return polylineVertices(document, def) ?? []
-    case 'circle': {
-      const normal = normalizeVec(def.normal)
-      if (normal === undefined || !(def.radius > 0)) return []
-      return sampleEllipse(def.center, normal, def.radius, def.radius, 0, segmentCount(maxSegments, DEFAULT_CURVE_SEGMENTS))
-    }
-    case 'arc': {
-      const geometry = arcGeometry(document, def)
-      if (geometry === undefined) return []
-      const defaultSegments = Math.max(
-        MIN_ARC_SEGMENTS,
-        Math.ceil((geometry.sweep / TWO_PI) * DEFAULT_CURVE_SEGMENTS),
-      )
-      const segments =
-        maxSegments === undefined
-          ? defaultSegments
-          : Math.max(MIN_ARC_SEGMENTS, segmentCount(maxSegments, defaultSegments))
-      const basis = planeBasis(geometry.normal)
-      const points: Vec3[] = []
-      for (let index = 0; index <= segments; index += 1) {
-        const angle = geometry.startAngle + (geometry.sweep * index) / segments
-        points.push(pointOnEllipse(geometry.center, basis, geometry.radius, geometry.radius, 0, angle))
-      }
-      return points
-    }
-    case 'ellipse': {
-      const params = ellipseParams(document, def)
-      if (params === undefined) return []
-      if (!(params.majorRadius > 0) || !(params.minorRadius > 0)) return []
-      return sampleEllipse(
-        params.center,
-        params.normal,
-        params.majorRadius,
-        params.minorRadius,
-        params.rotation,
-        segmentCount(maxSegments, DEFAULT_CURVE_SEGMENTS),
-      )
-    }
     case 'trimmed-curve': {
       const source = findGeoObject(document, def.source)
       if (source === undefined) return []
@@ -791,8 +570,6 @@ function sampleCurveAt(
       const points = sampleCurveAt(document, source, maxSegments, depth + 1)
       return sampleOffsetPoints(points, def.distance, curvePlaneNormal(document, source, depth + 1))
     }
-    case 'spline':
-      return sampleSpline(document, def)
     case 'nurbs-curve':
       return sampleNurbsCurve(def, maxSegments)
     case 'point':
@@ -821,49 +598,12 @@ function sampleCurveAt(
 }
 
 /**
- * 曲线长度（m）。line/polyline 是精确折线长度；circle/arc 有解析式；
- * ellipse 用 Ramanujan 近似（误差 < 1e-6 相对量级，M2 验收可接受）；
- * spline 按 `sampleCurve` 的折线长度（显示近似，M2b 由内核替换）；
- * nurbs-curve 用节点区间上的 5 点 Gauss 积分（见 `nurbsCurveLength`，精度约
- * 1e-10 相对量级）；trimmed/offset 仍按源链采样的折线长度，精确值以内核
- * B-Rep 结果为准。
+ * 曲线长度（m）。曲线统一后只有一条精确路径：nurbs-curve 用节点区间上的 5 点
+ * Gauss 积分（见 `nurbsCurveLength`，精度约 1e-10 相对量级）；trimmed/offset
+ * 仍按源链采样的折线长度，精确值以内核 B-Rep 结果为准。
  */
 export function curveLength(document: ArchDocument, def: GeoObjectDef): number | undefined {
   switch (def.kind) {
-    case 'line': {
-      const endpoints = lineEndpoints(document, def)
-      if (endpoints === undefined) return undefined
-      return distance(endpoints.start, endpoints.end)
-    }
-    case 'polyline':
-      return polylineLength(document, def)
-    case 'circle': {
-      const center = circleCenter(document, def)
-      if (center === undefined) return undefined
-      return TWO_PI * def.radius
-    }
-    case 'arc': {
-      const geometry = arcGeometry(document, def)
-      if (geometry === undefined) return undefined
-      return geometry.radius * geometry.sweep
-    }
-    case 'ellipse': {
-      const params = ellipseParams(document, def)
-      if (params === undefined) return undefined
-      return ellipseLength(params.majorRadius, params.minorRadius)
-    }
-    case 'spline': {
-      const points = sampleCurve(document, def)
-      if (points.length < 2) return undefined
-      let total = 0
-      for (let index = 1; index < points.length; index += 1) {
-        const previous = points[index - 1]
-        const current = points[index]
-        if (previous === undefined || current === undefined) return undefined
-        total += distance(previous, current)
-      }
-      return total
-    }
     case 'trimmed-curve':
     case 'offset-curve': {
       /*
@@ -907,55 +647,42 @@ export function curveBounds(
 }
 
 /**
+ * 曲线是否闭合：primitive 为 circle/ellipse 天然闭合，polyline/spline 看
+ * `closed`；没有可用提示（自由 NURBS）时退回首尾端点是否在容差内重合。
+ */
+function isClosedNurbsCurve(def: GeoNurbsCurveDef, tolerance: number): boolean {
+  const primitive = curvePrimitive(def)
+  if (primitive !== undefined) {
+    if (primitive.kind === 'circle' || primitive.kind === 'ellipse') return true
+    if (primitive.kind === 'polyline' || primitive.kind === 'spline') return primitive.closed
+  }
+  const start = evaluateNurbsCurve(def, 0)
+  const end = evaluateNurbsCurve(def, 1)
+  return start !== undefined && end !== undefined && distance(start, end) <= tolerance
+}
+
+/**
  * 把闭合曲线解析成**多边形顶点**（不重复首点，供内核 profile/section 使用）。
  *
  * 文档层只保存曲线引用；内核 `GeoSurfaceSpec` 只接受点列，所以这里是"曲线 →
- * 顶点"的唯一转换口径：
- * - polyline：顶点原样（`closed:false` 不是闭合环，返回 undefined）；
- * - spline：Catmull-Rom 采样（closed 时首尾同点，去掉重复末点）；
- * - circle / ellipse：64 段采样（去掉重复末点）——内核 planar/extrude 的轮廓是
- *   多边形，精确圆只能靠采样逼近，这一点在内核接受曲线轮廓前无法避免；
- * - 其它 kind（line/arc/trimmed/offset/nurbs）不能单独围出有面积的环，返回
- *   undefined，由校验器/解析器给出可操作原因。
+ * 顶点"的唯一转换口径。曲线统一后只有 `nurbs-curve` 可能围出闭合环：
+ * - primitive 为闭合折线：直接返回顶点（精确、不重采样）；
+ * - 其它闭合曲线（圆/椭圆/闭合样条/首尾重合的自由 NURBS）：64 段采样后去掉
+ *   重复末点——内核 planar/extrude 的轮廓是多边形，精确圆只能靠采样逼近；
+ * - trimmed/offset 是链式历史包装，不能单独围出有面积的环，返回 undefined。
  */
 export function closedCurvePoints(
   document: ArchDocument,
   def: GeoObjectDef,
 ): Vec3[] | undefined {
-  switch (def.kind) {
-    case 'polyline':
-      if (!def.closed || def.points.length < 3) return undefined
-      return def.points.map(copyVec)
-    case 'spline':
-      if (!def.closed) return undefined
-      return closeRing(sampleSpline(document, def), document.tolerance)
-    case 'circle': {
-      const normal = normalizeVec(def.normal)
-      if (normal === undefined || !(def.radius > 0)) return undefined
-      return closeRing(
-        sampleEllipse(def.center, normal, def.radius, def.radius, 0, DEFAULT_CURVE_SEGMENTS),
-        document.tolerance,
-      )
-    }
-    case 'ellipse': {
-      const params = ellipseParams(document, def)
-      if (params === undefined) return undefined
-      if (!(params.majorRadius > 0) || !(params.minorRadius > 0)) return undefined
-      return closeRing(
-        sampleEllipse(
-          params.center,
-          params.normal,
-          params.majorRadius,
-          params.minorRadius,
-          params.rotation,
-          DEFAULT_CURVE_SEGMENTS,
-        ),
-        document.tolerance,
-      )
-    }
-    default:
-      return undefined
+  if (def.kind !== 'nurbs-curve') return undefined
+  if (!isClosedNurbsCurve(def, document.tolerance)) return undefined
+  const primitive = curvePrimitive(def)
+  if (primitive?.kind === 'polyline') {
+    if (primitive.vertices.length < 3) return undefined
+    return primitive.vertices.map(copyVec)
   }
+  return closeRing(sampleNurbsCurve(def, DEFAULT_CURVE_SEGMENTS), document.tolerance)
 }
 
 /** 闭合曲线的顶点数；无法当闭合环时 undefined（与 `closedCurvePoints` 同口径）。 */
@@ -1046,27 +773,6 @@ function newellVector(points: readonly Vec3[]): Vec3 {
   return [x, y, z]
 }
 
-export function polylineLength(document: ArchDocument, def: GeoObjectDef): number | undefined {
-  if (def.kind !== 'polyline') return undefined
-  const vertices = polylineVertices(document, def)
-  if (vertices === undefined) return undefined
-  let total = 0
-  for (let index = 1; index < vertices.length; index += 1) {
-    const previous = vertices[index - 1]
-    const current = vertices[index]
-    if (previous === undefined || current === undefined) return undefined
-    total += distance(previous, current)
-  }
-  // closed 表示首尾自动闭合；周长必须把回边算进去，否则闭合折线会少一段。
-  if (def.closed && vertices.length >= 2) {
-    const first = vertices[0]
-    const last = vertices[vertices.length - 1]
-    if (first === undefined || last === undefined) return undefined
-    total += distance(last, first)
-  }
-  return total
-}
-
 /** 平面面面积（m²）：外边界多边形的 Newell 面积；多边界（洞）暂不扣减。 */
 export function surfaceArea(document: ArchDocument, def: GeoObjectDef): number | undefined {
   if (def.kind !== 'planar-surface') return undefined
@@ -1134,12 +840,6 @@ export function surfaceProfilePoints(
     case 'shell-surface':
     case 'polysurface':
     case 'point':
-    case 'line':
-    case 'polyline':
-    case 'circle':
-    case 'arc':
-    case 'ellipse':
-    case 'spline':
     case 'trimmed-curve':
     case 'offset-curve':
     case 'nurbs-curve':
@@ -1189,7 +889,8 @@ function resolveClosedCurveRef(
       ok: false,
       reason:
         `${label} 引用的 ${id} 是 ${curve.kind}，不能当闭合轮廓：` +
-        '只接受 circle / ellipse，或 closed:true 的 polyline / spline；请先闭合或改用闭合曲线',
+        '只接受闭合 nurbs-curve（primitive 为 circle/ellipse、polyline/spline 的 closed:true，' +
+        '或首尾重合的自由 NURBS）',
     }
   }
   return { ok: true, points }
@@ -1644,39 +1345,22 @@ function resolveSurfaceChainAt(
 }
 
 /**
- * 与内核 `GeoCurveSpec` **结构相同**的坐标化曲线（base 是圆/弧/椭圆/样条/NURBS）。
+ * 与内核 `GeoNurbsCurveSpec` **结构相同**的坐标化曲线。
  *
- * 与 `ResolvedGeoSurfaceSpec` 同一理由：`bio-geo` 不能 import `bio-solid`
- * （依赖方向是 solid → geo），这里定义一份结构等价类型；字段一旦分叉，
- * HTTP 映射测试会先报出来。circle/ellipse 的 `normal` 已归一化（内核解析时
- * 也会归一化，直接透传不会产生两份不同长度的“同一方向”）。
- *
- * `nurbs` 分支 = 内核 `GeoNurbsCurveSpec` 的全部字段（degree/poles/weights/knots/
- * multiplicities/periodic）+ 链内判别字段 `kind`。UI 遇到它应调
+ * 曲线统一后链的 base 只可能是 `nurbs-curve`：所有初等曲线都以 NURBS 真值存储，
+ * 文档层不再为圆/弧/椭圆/样条生成额外的内核 spec 分支。UI 遇到它应调
  * `createGeoNurbsCurve`：内核解析器只读已知字段，多余键被忽略（既有行为），
  * 因此 spec 可以原样透传，不需要客户端再裁一次。
  */
-export type GeoCurveBaseSpec =
-  | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
-  | { kind: 'arc'; start: Vec3; through: Vec3; end: Vec3 }
-  | {
-      kind: 'ellipse'
-      center: Vec3
-      normal: Vec3
-      majorRadius: number
-      minorRadius: number
-      rotation: number
-    }
-  | { kind: 'spline'; fitPoints: readonly Vec3[]; closed: boolean }
-  | {
-      kind: 'nurbs'
-      degree: number
-      poles: readonly Vec3[]
-      weights?: readonly number[]
-      knots: readonly number[]
-      multiplicities: readonly number[]
-      periodic: boolean
-    }
+export type GeoCurveBaseSpec = {
+  kind: 'nurbs'
+  degree: number
+  poles: readonly Vec3[]
+  weights?: readonly number[]
+  knots: readonly number[]
+  multiplicities: readonly number[]
+  periodic: boolean
+}
 
 /**
  * 曲线链的一步：base（坐标化曲线 spec）→ 由内到外的 trim / offset。
@@ -1698,10 +1382,10 @@ export type GeoCurveChainResolution =
  *
  * 例：`offset(trim(circle))` → `[base circle, trim, offset]`。
  *
- * 失败（ok:false）的三种情形都给中文、可操作的 reason：
- * - 链上有 line/polyline：内核没有精确直线/折线曲线（M2b 不做）；
+ * 失败（ok:false）的情形都给中文、可操作的 reason：
+ * - 链上不是 nurbs/trimmed/offset：不是可内核化的曲线；
  * - 引用缺失 / 链成环：文档已损坏（校验器会先报 `geo-ref-missing`，这里兜底）；
- * - base 的坐标/参数不完整：解析不出 curve spec（v3 曲线自带坐标，不再缺点引用）。
+ * - base 的坐标/参数不完整：解析不出 curve spec。
  */
 export function resolveCurveChain(
   document: ArchDocument,
@@ -1741,19 +1425,11 @@ export function resolveCurveChain(
 
     const spec = baseCurveSpec(document, object)
     if (spec === undefined) {
-      if (object.kind === 'line' || object.kind === 'polyline') {
-        return {
-          ok: false,
-          reason:
-            `曲线 ${object.id} 是 ${object.kind}：内核没有精确直线/折线曲线（M2b 不做），` +
-            '无法生成 curve spec；请改用圆/弧/椭圆/样条作为链的 base',
-        }
-      }
       return {
         ok: false,
         reason:
           `曲线 ${object.id} 是 ${object.kind}，不是可内核化的曲线；` +
-          'curve spec 的 base 只能是 circle/arc/ellipse/spline/nurbs-curve',
+          'curve spec 的 base 只能是 nurbs-curve',
       }
     }
     // modifiers 是“从外到内”收集的，反转后才是内核要的执行顺序。
@@ -1761,66 +1437,22 @@ export function resolveCurveChain(
   }
 }
 
-/** base 曲线 → 内核 spec；引用点不完整或 kind 不在 base 白名单时返回 undefined。 */
+/** base 曲线 → 内核 spec；只有 nurbs-curve 能当 base。 */
 function baseCurveSpec(
-  document: ArchDocument,
+  _document: ArchDocument,
   def: GeoObjectDef,
 ): GeoCurveBaseSpec | undefined {
-  switch (def.kind) {
-    case 'circle': {
-      const normal = normalizeVec(def.normal)
-      if (normal === undefined || !(def.radius > 0)) return undefined
-      return { kind: 'circle', center: copyVec(def.center), normal, radius: def.radius }
-    }
-    case 'arc': {
-      const points = arcPoints(document, def)
-      if (points === undefined) return undefined
-      return {
-        kind: 'arc',
-        start: copyVec(points[0]),
-        through: copyVec(points[1]),
-        end: copyVec(points[2]),
-      }
-    }
-    case 'ellipse': {
-      const params = ellipseParams(document, def)
-      if (params === undefined) return undefined
-      return {
-        kind: 'ellipse',
-        center: copyVec(params.center),
-        normal: params.normal,
-        majorRadius: params.majorRadius,
-        minorRadius: params.minorRadius,
-        rotation: params.rotation,
-      }
-    }
-    case 'spline': {
-      const fitPoints = splineFitPoints(document, def)
-      if (fitPoints === undefined) return undefined
-      return {
-        kind: 'spline',
-        fitPoints: fitPoints.map(copyVec),
-        closed: def.closed,
-      }
-    }
-    case 'nurbs-curve': {
-      const poles = nurbsControlPoints(document, def)
-      if (poles === undefined) return undefined
-      const base: GeoCurveBaseSpec = {
-        kind: 'nurbs',
-        degree: def.degree,
-        poles: poles.map(copyVec),
-        knots: [...def.knots],
-        multiplicities: [...def.multiplicities],
-        periodic: def.periodic,
-      }
-      // weights 的“有无”就是有理/非有理，不能补成空数组或全 1 数组。
-      return def.weights === undefined ? base : { ...base, weights: [...def.weights] }
-    }
-    default:
-      // trimmed/offset 在上层循环已消费；其余 kind（line/polyline/点/曲面）不是 base。
-      return undefined
+  if (def.kind !== 'nurbs-curve') return undefined
+  const base: GeoCurveBaseSpec = {
+    kind: 'nurbs',
+    degree: def.degree,
+    poles: def.controlPoints.map(copyVec),
+    knots: [...def.knots],
+    multiplicities: [...def.multiplicities],
+    periodic: def.periodic,
   }
+  // weights 的“有无”就是有理/非有理，不能补成空数组或全 1 数组。
+  return def.weights === undefined ? base : { ...base, weights: [...def.weights] }
 }
 
 /** 按引用顺序解析点坐标；任一引用缺失就整体返回 undefined（不返回半份几何）。 */
@@ -2293,16 +1925,6 @@ function blockRefs(
 }
 
 /** 等比缩放下把局部方向旋到世界方向（用于法向/轴方向）。 */
-function blockDirection(transform: BlockTransform, direction: Vec3): Vec3 {
-  const rotated = normalizeVec(transformBlockVector(transform, direction))
-  if (rotated === undefined) {
-    blockExpandFailure(
-      'geo-block-scale-unsupported',
-      '块实例的 scale 让某个方向退化为零向量，无法展开；请把缩放改成正的有限数',
-    )
-  }
-  return rotated
-}
 
 /**
  * 把一个内嵌对象变换到世界坐标，并把引用改写成占位 id。
@@ -2318,14 +1940,13 @@ function transformBlockObject(
   const style = blockStyle(object.style)
   const layerId = object.layerId
   const uniform = uniformBlockScale(transform)
-  /** 圆/弧/椭圆/圆柱类几何只有在相似变换下才能保持类型。 */
+  /** 偏移距离是标量：只有相似变换能保持“沿法向等距偏移”的语义。 */
   const requireSimilarity = (): number => {
     if (uniform === undefined) {
       blockExpandFailure(
         'geo-block-scale-unsupported',
         `对象 ${object.id}（${object.kind}）无法在非等比缩放下精确展开：` +
-          '非等比缩放会把圆/弧/椭圆映射成椭圆，文档层没有精确的“圆 → 椭圆”实现；' +
-          '请把实例 scale 改成等比后再炸开',
+          '偏移距离是标量，非等比缩放会让各方向偏移量不一致；请把实例 scale 改成等比后再炸开',
       )
     }
     return uniform
@@ -2335,101 +1956,6 @@ function transformBlockObject(
   switch (object.kind) {
     case 'point':
       return withBlockStyle<GeoPointDef>({ kind: 'point', id: placeholderId, layerId, point: point(object.point) }, style)
-    case 'line':
-      return withBlockStyle<GeoLineDef>(
-        { kind: 'line', id: placeholderId, layerId, start: point(object.start), end: point(object.end) },
-        style,
-      )
-    case 'polyline':
-      return withBlockStyle<GeoPolylineDef>(
-        {
-          kind: 'polyline',
-          id: placeholderId,
-          layerId,
-          points: object.points.map(point),
-          closed: object.closed,
-        },
-        style,
-      )
-    case 'circle': {
-      const factor = requireSimilarity()
-      return withBlockStyle<GeoCircleDef>(
-        {
-          kind: 'circle',
-          id: placeholderId,
-          layerId,
-          center: point(object.center),
-          normal: blockDirection(transform, object.normal),
-          radius: object.radius * factor,
-        },
-        style,
-      )
-    }
-    case 'arc': {
-      requireSimilarity()
-      return withBlockStyle<GeoArcDef>(
-        {
-          kind: 'arc',
-          id: placeholderId,
-          layerId,
-          start: point(object.start),
-          through: point(object.through),
-          end: point(object.end),
-        },
-        style,
-      )
-    }
-    case 'ellipse': {
-      const factor = requireSimilarity()
-      // 相似变换后仍是椭圆；只需把主轴方向在新法向的自动基里重新取角度。
-      const normal = blockDirection(transform, object.normal)
-      const oldNormal = normalizeVec(object.normal)
-      const oldBasis =
-        oldNormal === undefined ? undefined : planeBasis(oldNormal)
-      let rotation = 0
-      if (oldBasis !== undefined) {
-        const cos = Math.cos(object.rotation)
-        const sin = Math.sin(object.rotation)
-        const majorDirection: Vec3 = [
-          oldBasis.u[0] * cos + oldBasis.v[0] * sin,
-          oldBasis.u[1] * cos + oldBasis.v[1] * sin,
-          oldBasis.u[2] * cos + oldBasis.v[2] * sin,
-        ]
-        const rotated = normalizeVec(vector(majorDirection))
-        if (rotated === undefined) {
-          blockExpandFailure(
-            'geo-block-scale-unsupported',
-            `椭圆 ${object.id} 的主轴方向在实例变换后退化为零向量`,
-          )
-        }
-        const basis = planeBasis(normal)
-        rotation = Math.atan2(dot(rotated, basis.v), dot(rotated, basis.u))
-      }
-      return withBlockStyle<GeoEllipseDef>(
-        {
-          kind: 'ellipse',
-          id: placeholderId,
-          layerId,
-          center: point(object.center),
-          normal,
-          majorRadius: object.majorRadius * factor,
-          minorRadius: object.minorRadius * factor,
-          rotation,
-        },
-        style,
-      )
-    }
-    case 'spline':
-      return withBlockStyle<GeoSplineDef>(
-        {
-          kind: 'spline',
-          id: placeholderId,
-          layerId,
-          fitPoints: object.fitPoints.map(point),
-          closed: object.closed,
-        },
-        style,
-      )
     case 'trimmed-curve':
       return withBlockStyle<GeoTrimmedCurveDef>(
         {
@@ -2765,14 +2291,6 @@ function expandBlockDefinition(
       continue
     }
     if (inner.kind === 'block-instance') {
-      const nestedUniform = uniformBlockScale(blockInstanceTransform(inner))
-      if (nestedUniform === undefined) {
-        blockExpandFailure(
-          'geo-block-scale-unsupported',
-          `嵌套块实例 ${inner.id}（定义 ${inner.definitionId}）的 scale 不是等比；` +
-            '炸开要求路径上所有实例都等比缩放',
-        )
-      }
       const nested = blockDefinitionOf(document, inner.definitionId)
       if (nested === undefined) {
         blockExpandFailure(
@@ -2812,7 +2330,9 @@ function expandBlockDefinition(
  * block-instance / block-definition。这是“炸开”在文档层的语义——若保留嵌套实例，
  * 用户还得再炸一次，且一次事务里“炸到底”更符合工程预期。
  *
- * 失败原因（缺定义/成环/非等比缩放）以 `{ok:false, code, message}` 返回，不抛异常；
+ * 失败原因（缺定义/成环/偏移曲线遇到非等比缩放）以 `{ok:false, code, message}`
+ * 返回，不抛异常；曲线统一后 NURBS 极点在任意正缩放下都能精确仿射变换，因此
+ * “圆被非等比缩成椭圆”不再需要拒绝——展开只丢弃 primitive 提示。
  * 调用方（store）据此翻译成带可操作信息的写错误。成功时对象的 `id` 是 `exp-N`
  * 占位 id、引用也已改成占位 id，由 store 换成新的文档 id（见 `GeoStore.explodeBlockInstance`）。
  */
@@ -2820,17 +2340,6 @@ export function expandBlockInstance(
   document: ArchDocument,
   instance: GeoBlockInstanceDef,
 ): BlockExpansion {
-  const rootUniform = uniformBlockScale(blockInstanceTransform(instance))
-  if (rootUniform === undefined) {
-    return {
-      ok: false,
-      code: 'geo-block-scale-unsupported',
-      message:
-        `块实例 ${instance.id} 的 scale 不是等比缩放（当前 ` +
-        `[${(instance.scale ?? [1, 1, 1]).join(', ')}]）；` +
-        '炸开要求等比缩放：非等比会把圆/弧/椭圆变成椭圆，文档层没有精确展开实现',
-    }
-  }
   const definition = blockDefinitionOf(document, instance.definitionId)
   if (definition === undefined) {
     return {
@@ -3181,7 +2690,6 @@ function volumeOfMesh(positions: Float32Array, indices: Uint32Array): number {
 // 向量与采样辅助（不导出：契约只暴露几何结果，不暴露中间算法）
 // ---------------------------------------------------------------------------
 
-
 function subtract(a: Vec3, b: Vec3): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -3194,9 +2702,6 @@ function scale(a: Vec3, factor: number): Vec3 {
   return [a[0] * factor, a[1] * factor, a[2] * factor]
 }
 
-function dot(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 
 function cross(a: Vec3, b: Vec3): Vec3 {
   return [
@@ -3351,8 +2856,9 @@ function sampleTangent(points: readonly Vec3[], index: number): Vec3 | undefined
 }
 
 /**
- * 曲线所在平面的法向（偏移方向需要它）：圆/椭圆直接取字段，弧由三点定圆，
- * 样条用拟合点的 Newell 法向近似；trimmed/offset 递归到它的 source。
+ * 曲线所在平面的法向（偏移方向需要它）：从 nurbs-curve 的初等提示取
+ * （circle/ellipse/arc 有显式法向，spline 用拟合点的 Newell 法向近似）；
+ * trimmed/offset 递归到它的 source。自由 NURBS 没有可信法向，返回 undefined。
  */
 function curvePlaneNormal(
   document: ArchDocument,
@@ -3361,15 +2867,19 @@ function curvePlaneNormal(
 ): Vec3 | undefined {
   if (depth > CURVE_CHAIN_MAX_DEPTH) return undefined
   switch (def.kind) {
-    case 'circle':
-    case 'ellipse':
-      return normalizeVec(def.normal)
-    case 'arc':
-      return arcGeometry(document, def)?.normal
-    case 'spline': {
-      const fitPoints = splineFitPoints(document, def)
-      if (fitPoints === undefined || fitPoints.length < 3) return undefined
-      return newellNormal(fitPoints)
+    case 'nurbs-curve': {
+      const primitive = curvePrimitive(def)
+      if (primitive === undefined) return undefined
+      switch (primitive.kind) {
+        case 'circle':
+        case 'ellipse':
+        case 'arc':
+          return normalizeVec(primitive.normal)
+        case 'spline':
+          return primitive.fitPoints.length < 3 ? undefined : newellNormal(primitive.fitPoints)
+        default:
+          return undefined
+      }
     }
     case 'trimmed-curve':
     case 'offset-curve': {
@@ -3410,156 +2920,10 @@ function sampledPolylineLength(points: readonly Vec3[]): number | undefined {
   return total
 }
 
-/**
- * 由法向构造右手正交基 (u, v, n)：优先拿 +Y 当参考轴，法向接近 ±Y 时改用 +X。
- * 这样 +Z 平面得到 u=+X、v=+Y（最常见的“俯视”约定），其余方向也保持确定性——
- * 同一文档反复读取必须得到同一组采样点，否则客户端会闪。
- */
-function planeBasis(normal: Vec3): { u: Vec3; v: Vec3 } {
-  const n = normalizeVec(normal)
-  if (n === undefined) return { u: [1, 0, 0], v: [0, 1, 0] }
-  const reference: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
-  const u = normalizeVec(cross(reference, n)) ?? [1, 0, 0]
-  const v = cross(n, u)
-  return { u, v }
-}
-
-function normalizeAngle(angle: number): number {
-  const wrapped = angle % TWO_PI
-  return wrapped < 0 ? wrapped + TWO_PI : wrapped
-}
-
+/** 采样段数：显式 maxSegments 时至少 3 段，否则用缺省值。 */
 function segmentCount(maxSegments: number | undefined, fallback: number): number {
   if (maxSegments === undefined || !Number.isFinite(maxSegments)) return fallback
   return Math.max(3, Math.floor(maxSegments))
-}
-
-function pointOnEllipse(
-  center: Vec3,
-  basis: { u: Vec3; v: Vec3 },
-  majorRadius: number,
-  minorRadius: number,
-  rotation: number,
-  angle: number,
-): Vec3 {
-  const cosRotation = Math.cos(rotation)
-  const sinRotation = Math.sin(rotation)
-  // 绕法向旋转后长轴方向 u' = cosθ·u + sinθ·v；短轴 v' = n × u'。
-  const majorAxis = add(scale(basis.u, cosRotation), scale(basis.v, sinRotation))
-  const minorAxis = cross(cross(basis.u, basis.v), majorAxis)
-  return add(
-    center,
-    add(scale(majorAxis, majorRadius * Math.cos(angle)), scale(minorAxis, minorRadius * Math.sin(angle))),
-  )
-}
-
-function sampleEllipse(
-  center: Vec3,
-  normal: Vec3,
-  majorRadius: number,
-  minorRadius: number,
-  rotation: number,
-  segments: number,
-): Vec3[] {
-  const basis = planeBasis(normal)
-  const points: Vec3[] = []
-  // 闭合曲线：0..segments 含首尾，共 segments 段、segments+1 个点。
-  for (let index = 0; index <= segments; index += 1) {
-    const angle = (TWO_PI * index) / segments
-    points.push(pointOnEllipse(center, basis, majorRadius, minorRadius, rotation, angle))
-  }
-  return points
-}
-
-function sampleSpline(document: ArchDocument, def: GeoObjectDef): Vec3[] {
-  if (def.kind !== 'spline') return []
-  const fits = splineFitPoints(document, def)
-  if (fits === undefined || fits.length < 2) return []
-  const count = fits.length
-  if (def.closed && count < 3) return []
-
-  const points: Vec3[] = []
-  const first = fits[0]
-  if (first === undefined) return []
-  points.push(first)
-
-  const reflect = (pivot: Vec3, other: Vec3): Vec3 => [
-    2 * pivot[0] - other[0],
-    2 * pivot[1] - other[1],
-    2 * pivot[2] - other[2],
-  ]
-
-  const spans = def.closed ? count : count - 1
-  for (let index = 0; index < spans; index += 1) {
-    const p1 = fits[index]
-    const p2 = fits[(index + 1) % count]
-    if (p1 === undefined || p2 === undefined) return []
-    let p0: Vec3
-    let p3: Vec3
-    if (def.closed) {
-      p0 = fits[(index - 1 + count) % count] ?? p1
-      p3 = fits[(index + 2) % count] ?? p2
-    } else {
-      p0 = index === 0 ? reflect(p1, p2) : (fits[index - 1] ?? p1)
-      p3 = index + 2 < count ? (fits[index + 2] ?? p2) : reflect(p2, p1)
-    }
-    for (let step = 1; step <= SPLINE_SUBDIVISIONS; step += 1) {
-      points.push(catmullRomPoint(p0, p1, p2, p3, step / SPLINE_SUBDIVISIONS))
-    }
-  }
-  return points
-}
-
-/**
- * Centripetal Catmull-Rom：参数间隔取距离的平方根，避免弦长差异大时过冲/打结。
- * 端点用镜像虚拟点，首末段不退化；重合点（距离 0）会得到 0/0，此时退回
- * 均匀 Catmull-Rom——校验器不禁止坐标重合的拟合点，这里不能抛错。
- */
-function catmullRomPoint(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number): Vec3 {
-  const d01 = Math.sqrt(distance(p0, p1))
-  const d12 = Math.sqrt(distance(p1, p2))
-  const d23 = Math.sqrt(distance(p2, p3))
-  if (!(d12 > 0)) return [p1[0], p1[1], p1[2]]
-  if (!(d01 > 0) || !(d23 > 0)) return uniformCatmullRom(p0, p1, p2, p3, t)
-
-  const t0 = 0
-  const t1 = d01
-  const t2 = t1 + d12
-  const t3 = t2 + d23
-  const time = t1 + (t2 - t1) * t
-
-  const a1 = add(scale(p0, (t1 - time) / (t1 - t0)), scale(p1, (time - t0) / (t1 - t0)))
-  const a2 = add(scale(p1, (t2 - time) / (t2 - t1)), scale(p2, (time - t1) / (t2 - t1)))
-  const a3 = add(scale(p2, (t3 - time) / (t3 - t2)), scale(p3, (time - t2) / (t3 - t2)))
-  const b1 = add(scale(a1, (t2 - time) / (t2 - t0)), scale(a2, (time - t0) / (t2 - t0)))
-  const b2 = add(scale(a2, (t3 - time) / (t3 - t1)), scale(a3, (time - t1) / (t3 - t1)))
-  return add(scale(b1, (t2 - time) / (t2 - t1)), scale(b2, (time - t1) / (t2 - t1)))
-}
-
-function uniformCatmullRom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number): Vec3 {
-  const t2 = t * t
-  const t3 = t2 * t
-  const axis = (index: 0 | 1 | 2): number => {
-    const a = p0[index]
-    const b = p1[index]
-    const c = p2[index]
-    const d = p3[index]
-    return (
-      0.5 * (-a + 3 * b - 3 * c + d) * t3 +
-      0.5 * (2 * a - 5 * b + 4 * c - d) * t2 +
-      0.5 * (-a + c) * t +
-      b
-    )
-  }
-  return [axis(0), axis(1), axis(2)]
-}
-
-/** Ramanujan 第二近似：相对误差约 1e-10 量级，足够 M2 验收的 1e-6。 */
-function ellipseLength(majorRadius: number, minorRadius: number): number {
-  const a = majorRadius
-  const b = minorRadius
-  const h = ((a - b) * (a - b)) / ((a + b) * (a + b))
-  return Math.PI * (a + b) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)))
 }
 
 function boundsOfPoints(points: readonly Vec3[]): { min: Vec3; max: Vec3 } | undefined {

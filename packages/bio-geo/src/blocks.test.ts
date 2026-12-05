@@ -14,11 +14,14 @@ import {
   blockDefinitionBounds,
   blockInstanceBounds,
   blockInstanceTransform,
+  circleToNurbs,
   cloneArchDocument,
+  curveBounds,
   curveLength,
   documentBounds,
   expandBlockInstance,
   hasGeoErrors,
+  lineToNurbs,
   nextGeoObjectId,
   parseArchDocument,
   refsOf,
@@ -32,9 +35,9 @@ import type {
   ArchDocument,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
-  GeoCircleDef,
-  GeoLineDef,
+  GeoNurbsCurveDef,
   GeoObjectDef,
+  GeoOffsetCurveDef,
   GeoPointDef,
   GeoTrimmedCurveDef,
   LayerDef,
@@ -52,7 +55,7 @@ const DEFAULT_LAYER: LayerDef = {
 function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -66,12 +69,27 @@ function point(id = 'pt-1', point: Vec3 = [0, 0, 0]): GeoPointDef {
   return { kind: 'point', id, layerId: 'ly-1', point }
 }
 
+/** 用构造器产出一条 NURBS 直线（曲线统一后文档只存 nurbs-curve）。 */
 function line(
   id = 'cv-1',
   start: Vec3 = [1, 0, 0],
   end: Vec3 = [3, 4, 0],
-): GeoLineDef {
-  return { kind: 'line', id, layerId: 'ly-1', start, end }
+): GeoNurbsCurveDef {
+  const shape = lineToNurbs(start, end)
+  assert.ok(shape !== undefined)
+  return { ...shape, id, layerId: 'ly-1' }
+}
+
+/** 用构造器产出一条 NURBS 圆（primitive: circle）。 */
+function circle(
+  id = 'cv-1',
+  center: Vec3 = [0, 0, 0],
+  normal: Vec3 = [0, 0, 1],
+  radius = 1,
+): GeoNurbsCurveDef {
+  const shape = circleToNurbs(center, normal, radius)
+  assert.ok(shape !== undefined)
+  return { ...shape, id, layerId: 'ly-1' }
 }
 
 /** 定义：点 [0,0,0] + 线 [1,0,0]→[3,4,0]，局部 AABB = [0,0,0]–[3,4,0]。 */
@@ -136,18 +154,18 @@ test('合法块文档零错误；id 前缀与共用 block 计数器', () => {
   assertCode(wrongPrefix, 'geo-id-invalid')
 })
 
-test('旧 v4 文档缺 counters.block：直接校验报错，parseArchDocument 补 0 后能打开', () => {
+test('旧版本文档直接拒绝：v4 不迁移，parseArchDocument 报 geo-version-unsupported', () => {
   const document = validDocument()
   const legacy = {
     ...document,
+    version: 4,
     counters: { point: 1, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
-  assertCode(legacy, 'geo-counters-invalid')
+  assertCode(legacy, 'geo-version-unsupported')
   const parsed = parseArchDocument(legacy)
-  assert.equal(parsed.ok, true)
-  if (!parsed.ok) return
-  assert.equal(parsed.document.counters.block, 0)
-  assert.deepEqual(validateArchDocument(parsed.document), [])
+  assert.equal(parsed.ok, false)
+  if (parsed.ok) return
+  assert.equal(parsed.issues[0]?.code, 'geo-version-unsupported')
 })
 
 test('块名校验：空/超长/控制字符报 geo-block-definition-invalid；不区分大小写唯一', () => {
@@ -296,7 +314,7 @@ test('refsOf：实例引用定义；定义只暴露嵌套实例引用的定义�
     name: '外层',
     // 局部 trimmed-curve 引用局部圆：这不是文档级依赖，不能出现在 refsOf 里。
     objects: [
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 1], radius: 1 },
+      circle('cv-1'),
       {
         kind: 'trimmed-curve',
         id: 'cv-2',
@@ -413,14 +431,7 @@ test('可见包围盒：实例所在图层隐藏时可见范围排除实例', ()
 })
 
 test('展开：世界坐标 + 引用重写；块内引用指向展开后的同一批对象', () => {
-  const circle: GeoCircleDef = {
-    kind: 'circle',
-    id: 'cv-1',
-    layerId: 'ly-1',
-    center: [0, 0, 0],
-    normal: [0, 0, 1],
-    radius: 1,
-  }
+  const source = circle('cv-1')
   const trimmed: GeoTrimmedCurveDef = {
     kind: 'trimmed-curve',
     id: 'cv-2',
@@ -430,7 +441,7 @@ test('展开：世界坐标 + 引用重写；块内引用指向展开后的同�
     end: 0.5,
   }
   const document = docWith([
-    definition({ objects: [circle, trimmed] }),
+    definition({ objects: [source, trimmed] }),
     instance({ rotation: Math.PI / 2, scale: [2, 2, 2], insert: [5, 0, 0] }),
   ])
   assert.deepEqual(validateArchDocument(document), [])
@@ -443,11 +454,15 @@ test('展开：世界坐标 + 引用重写；块内引用指向展开后的同�
   const circleOut = expansion.objects.find((entry) => entry.sourceId === 'cv-1')
   const trimmedOut = expansion.objects.find((entry) => entry.sourceId === 'cv-2')
   assert.ok(circleOut !== undefined && trimmedOut !== undefined)
-  assert.equal(circleOut.object.kind, 'circle')
+  assert.equal(circleOut.object.kind, 'nurbs-curve')
   assert.equal(trimmedOut.object.kind, 'trimmed-curve')
-  if (circleOut.object.kind !== 'circle' || trimmedOut.object.kind !== 'trimmed-curve') return
-  assertVec(circleOut.object.center, [5, 0, 0])
-  assert.equal(circleOut.object.radius, 2)
+  if (circleOut.object.kind !== 'nurbs-curve' || trimmedOut.object.kind !== 'trimmed-curve') return
+  // 块展开只变换极点并**丢弃 primitive**：提示是派生数据，变换后必须重算或删除。
+  assert.equal(circleOut.object.primitive, undefined)
+  const bounds = curveBounds(document, circleOut.object)
+  assert.ok(bounds !== undefined)
+  assertVec(bounds.min, [3, -2, 0])
+  assertVec(bounds.max, [7, 2, 0])
   // 引用必须改写到展开后的占位 id，而不是原定义里的 cv-1（否则炸开后悬空）。
   assert.equal(trimmedOut.object.source, circleOut.object.id)
   assert.notEqual(trimmedOut.object.source, 'cv-1')
@@ -473,15 +488,18 @@ test('展开：嵌套定义递归展平；非等比缩放/缺定义/成环明确
   assert.equal(flat.ok, true)
   if (!flat.ok) return
   // 展平后不再有块对象：结果只有内层的点与线。
-  assert.deepEqual(flat.objects.map((entry) => entry.object.kind).sort(), ['line', 'point'])
+  assert.deepEqual(flat.objects.map((entry) => entry.object.kind).sort(), ['nurbs-curve', 'point'])
 
-  // 非等比缩放：圆会变成椭圆，文档层没有精确实现 → 显式失败。
+  // 非等比缩放：NURBS 极点可以做精确仿射变换，但偏移距离是标量 → 显式失败。
+  const offset: GeoOffsetCurveDef = {
+    kind: 'offset-curve',
+    id: 'cv-2',
+    layerId: 'ly-1',
+    source: 'cv-1',
+    distance: 0.5,
+  }
   const conicDocument = docWith([
-    definition({
-      objects: [
-        { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 1], radius: 1 },
-      ],
-    }),
+    definition({ objects: [circle('cv-1'), offset] }),
     instance({ scale: [2, 1, 1] }),
   ])
   const scaled = expandBlockInstance(conicDocument, instance({ scale: [2, 1, 1] }))

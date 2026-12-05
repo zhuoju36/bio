@@ -19,7 +19,6 @@ import {
   evaluateNurbsCurve,
   lineToNurbs,
   polylineToNurbs,
-  sampleCurve,
   splineToNurbs,
   validateArchDocument,
 } from './index.ts'
@@ -44,7 +43,7 @@ const DEFAULT_LAYER: LayerDef = {
 function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 4,
+    version: 5,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -452,29 +451,6 @@ test('splineToNurbs：经过拟合点，且与旧 spline 的 centripetal Catmull
     assert.ok(distance(actual, fitPoints[index] ?? [0, 0, 0]) <= 1e-12)
   }
 
-  // 与旧 kind 的采样函数逐点比对（含每段 8 等分点）：同一插值口径的两个实现。
-  const legacySpline: GeoObjectDef = {
-    kind: 'spline',
-    id: 'cv-1',
-    layerId: 'ly-1',
-    fitPoints,
-    closed: false,
-  }
-  const legacy = sampleCurve(documentWith([legacySpline]), legacySpline)
-  const spans = fitPoints.length - 1
-  assert.equal(legacy.length, spans * 8 + 1)
-  for (let index = 0; index < legacy.length; index += 1) {
-    const t =
-      index === 0
-        ? 0
-        : (Math.floor((index - 1) / 8) + (((index - 1) % 8) + 1) / 8) / spans
-    const actual = evaluateNurbsCurve(open, t)
-    assert.ok(actual !== undefined)
-    assert.ok(
-      distance(actual, legacy[index] ?? [0, 0, 0]) <= 1e-12,
-      `spline 第 ${index} 个采样点与旧 sampleCurve 不一致`,
-    )
-  }
   assertValid(open)
 
   // 闭合样条：周期三次，每个拟合点都是段边界。

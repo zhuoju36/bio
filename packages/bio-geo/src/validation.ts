@@ -4,7 +4,14 @@
  * 也不能在畸形输入上中断、更不能静默修复。
  */
 
-import type { GeoCurvePrimitive, GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
+import type {
+  GeoCurvePrimitive,
+  GeoCurvePrimitiveKind,
+  GeoLayerId,
+  GeoObjectId,
+  GeoObjectKind,
+  Vec3,
+} from './types.ts'
 import {
   ARCH_DOCUMENT_VERSION,
   GEO_ANNOTATION_MAX_PRECISION,
@@ -17,7 +24,11 @@ import {
   KERNEL_CURVE_KINDS,
 } from './types.ts'
 import { decodeBase64 } from './base64.ts'
-import { classifyNurbsCurve, curvePrimitiveEquivalent } from './curve-access.ts'
+import {
+  classifyNurbsCurve,
+  curvePrimitiveEquivalent,
+  evaluateNurbsCurve,
+} from './curve-access.ts'
 import type { GeoNurbsCurveShape } from './curve-build.ts'
 
 /**
@@ -48,16 +59,13 @@ export const GEO_ISSUE_CODES = [
   'geo-style-invalid',
   'geo-ref-missing',
   'geo-ref-kind-invalid',
-  /** 直线端点不是合法 Vec3（字段形状错误，v3 曲线自带坐标）。 */
-  'geo-line-invalid',
-  'geo-line-degenerate',
-  /** 折线的坐标数组/closed 形状错误（v3 曲线自带坐标）。 */
-  'geo-polyline-invalid',
-  'geo-polyline-too-short',
-  'geo-polyline-duplicate-point',
   'geo-surface-degenerate',
+  /**
+   * 旧曲线 kind 的错误码：曲线统一后校验器**不再产生**这些码，但 examples（3c）
+   * 仍按公开词表引用，本阶段先保留常量，3c 迁移完再删。
+   */
+  'geo-polyline-too-short',
   'geo-circle-invalid',
-  'geo-arc-invalid',
   'geo-ellipse-invalid',
   'geo-spline-invalid',
   'geo-trimmed-curve-invalid',
@@ -109,12 +117,6 @@ export const GEO_ISSUE_CODES = [
    */
   'geo-annotation-invalid',
   /**
-   * v1/v2 → v3 迁移失败：曲线引用的点对象不存在/不是 point（P231）。
-   * 只由 `parseArchDocument` 产生——源文档可能本身就是坏的，必须报出可定位的
-   * 对象与字段，而不是让迁移静默丢几何。
-   */
-  'geo-migrate-missing-point',
-  /**
    * 块定义（P237/B1）的 name/objects 不合法：名字空/超长/含控制字符、objects
    * 不是数组或为空、内嵌对象不能是块定义、内嵌对象缺 id/layerId 等。
    */
@@ -154,12 +156,6 @@ const BLOCK_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 /** 所有曲线共用 `cv-`；面是 `sf-`，点是 `pt-`，网格是 `ms-`，注释是 `an-`。 */
 const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
   point: 'pt',
-  line: 'cv',
-  polyline: 'cv',
-  circle: 'cv',
-  arc: 'cv',
-  ellipse: 'cv',
-  spline: 'cv',
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
   'nurbs-curve': 'cv',
@@ -186,13 +182,7 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk
 
 const GEO_OBJECT_KINDS = [
   'point',
-  'line',
-  'polyline',
   'planar-surface',
-  'circle',
-  'arc',
-  'ellipse',
-  'spline',
   'trimmed-curve',
   'offset-curve',
   'nurbs-curve',
@@ -290,29 +280,12 @@ interface RefCheck {
   objectId: GeoObjectId | undefined
 }
 
-/** v3 曲线自带坐标：直线退化判定直接用两个 Vec3 的距离。 */
-interface LineCheck {
-  start: Vec3
-  end: Vec3
-  path: string
-  objectId: GeoObjectId | undefined
-}
-
-/** v3 三点弧自带坐标：共线判定直接在三元组上做。 */
-interface ArcCheck {
-  start: Vec3
-  through: Vec3
-  end: Vec3
-  path: string
-  objectId: GeoObjectId | undefined
-}
-
 /**
  * 曲线引用检查（v4 曲面引用曲线）。
  *
  * `requirement` 区分两种用途：
- * - `closed`：曲面轮廓/截面/修剪边界必须是闭合曲线（circle/ellipse 或 closed 的
- *   polyline/spline）；
+ * - `closed`：曲面轮廓/截面/修剪边界必须是闭合曲线（曲线统一后由 nurbs-curve 的
+ *   primitive 或首尾重合判定，见 `CurveShapeInfo`）；
  * - `wire`：扫掠路径/patch 边界只要求是曲线（内核能从中采样 ≥2 个顶点）。
  *
  * 错误码用**具体曲面 kind** 的码，而不是通用的 `geo-ref-kind-invalid`：修法不同
@@ -352,13 +325,20 @@ interface SurfaceSourceLink {
   code: GeoIssueCode
 }
 
-/** 曲线 id → 可精确判定的结构信息（折线/样条的 closed 标志与顶点数）。 */
+/**
+ * 曲线 id → 可精确判定的结构信息（曲线统一后由 nurbs-curve 的 primitive 派生）。
+ *
+ * - `closed`：能否当闭合轮廓。primitive 为 circle/ellipse 天然闭合；polyline/
+ *   spline 看 `closed`；自由 NURBS 用首尾端点是否重合判定；
+ * - `pointCount`：能精确点数时的顶点数（polyline 顶点数 / spline 拟合点数），
+ *   圆/椭圆/自由 NURBS 没有精确值（采样点数由节点决定）；
+ * - `vertices`：primitive 为 polyline 时的顶点坐标（平面面退化判定用）；
+ * - `primitiveKind`：初等提示种类，offset 白名单据此判断“基础曲线是不是圆/弧/椭圆”。
+ */
 interface CurveShapeInfo {
-  kind: GeoObjectKind
   closed: boolean
-  /** 精确顶点数：polyline 顶点数 / spline 拟合点数；圆/椭圆没有精确值（采样）。 */
+  primitiveKind?: GeoCurvePrimitiveKind
   pointCount?: number
-  /** 折线顶点坐标：平面面退化判定用。 */
   vertices?: readonly Vec3[]
 }
 
@@ -419,8 +399,6 @@ interface ObjectCollection {
   kinds: Map<GeoObjectId, GeoObjectKind>
   points: Map<GeoObjectId, Vec3>
   refChecks: RefCheck[]
-  lineChecks: LineCheck[]
-  arcChecks: ArcCheck[]
   curveRefChecks: CurveRefCheck[]
   surfaceRefChecks: SurfaceRefCheck[]
   loftSectionChecks: LoftSectionCheck[]
@@ -442,8 +420,6 @@ function emptyCollection(): ObjectCollection {
     kinds: new Map(),
     points: new Map(),
     refChecks: [],
-    lineChecks: [],
-    arcChecks: [],
     curveRefChecks: [],
     surfaceRefChecks: [],
     loftSectionChecks: [],
@@ -825,7 +801,7 @@ const TWO_PI = Math.PI * 2
  * 方向向量（拉伸 `vector` / 旋转 `axisDirection`）：三个有限数字且长度大于容差。
  *
  * 与 `readNormal` 分开是因为文案不同（法向说“定不出平面”，向量说“方向无效”），
- * 且这里的错误码属于具体曲面类型，不能借用 `geo-circle-invalid` 这类曲线码。
+ * 且这里的错误码属于具体曲面类型，不能借用曲线码。
  */
 function readDirectionVector(
   value: unknown,
@@ -1444,6 +1420,7 @@ function validateNurbsCurveObject(
   objectId: GeoObjectId | undefined,
   issues: GeoIssue[],
   tolerance: number,
+  collection: ObjectCollection,
 ): void {
   const code: GeoIssueCode = 'geo-nurbs-curve-invalid'
   const degree = readNurbsDegree(raw['degree'], `${path}.degree`, objectId, issues)
@@ -1690,9 +1667,10 @@ function validateNurbsCurveObject(
     )
   }
 
-  // 提示一致性：曲线字段都解析成功、权/极点形状都对时才比对（曲线本身有错时
-  // 那些错误已足够定位；再报一条"提示不一致"只会淹没根因）。
-  if (primitive !== undefined && polesAllValid && !weightsInvalid) {
+  // 提示一致性 + 曲面引用所需的闭合/点数信息：曲线字段都解析成功、权/极点形状
+  // 都对时才做（曲线本身有错时那些错误已足够定位；再报一条"提示不一致"只会淹没
+  // 根因）。
+  if (polesAllValid && !weightsInvalid) {
     const curve: GeoNurbsCurveShape =
       parsedWeights === undefined
         ? {
@@ -1712,15 +1690,59 @@ function validateNurbsCurveObject(
             multiplicities,
             periodic,
           }
-    validateNurbsPrimitive(
-      primitive,
-      `${path}.primitive`,
-      objectId,
-      issues,
-      tolerance,
-      curve,
-    )
+    if (primitive !== undefined) {
+      validateNurbsPrimitive(
+        primitive,
+        `${path}.primitive`,
+        objectId,
+        issues,
+        tolerance,
+        curve,
+      )
+    }
+    registerNurbsCurveShape(collection, objectId, primitive, curve, tolerance)
   }
+}
+
+/**
+ * 登记曲线给曲面引用检查用的结构信息。
+ *
+ * 闭合性以**几何**为准：首尾端点距离不超过容差即闭合（圆/椭圆/闭合折线/闭合
+ * 样条的 NURBS 表示都满足）。`pointCount` 只在 primitive 给出精确点数时登记（
+ * 放样等点数检查）；`vertices` 只在 primitive 为折线时登记（平面面退化判定）。
+ */
+function registerNurbsCurveShape(
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+  primitive: GeoCurvePrimitive | undefined,
+  curve: GeoNurbsCurveShape,
+  tolerance: number,
+): void {
+  if (objectId === undefined || collection.curveShapes.has(objectId)) return
+  const classified = primitive ?? classifyNurbsCurve(curve, tolerance)
+  let closed: boolean
+  if (classified === undefined) {
+    const start = evaluateNurbsCurve(curve, 0)
+    const end = evaluateNurbsCurve(curve, 1)
+    closed = start !== undefined && end !== undefined && distance(start, end) <= tolerance
+  } else if (classified.kind === 'circle' || classified.kind === 'ellipse') {
+    closed = true
+  } else if (classified.kind === 'polyline' || classified.kind === 'spline') {
+    closed = classified.closed
+  } else {
+    closed = false
+  }
+  const info: CurveShapeInfo = { closed }
+  if (classified !== undefined) {
+    info.primitiveKind = classified.kind
+    if (classified.kind === 'polyline') {
+      info.pointCount = classified.vertices.length
+      info.vertices = classified.vertices
+    } else if (classified.kind === 'spline') {
+      info.pointCount = classified.fitPoints.length
+    }
+  }
+  collection.curveShapes.set(objectId, info)
 }
 
 /** 曲面次数：整数 1..25（OCCT `MaxDegree()`），且必须小于对应方向极点数。 */
@@ -2171,23 +2193,16 @@ function validateNurbsSurfaceObject(
   }
 }
 
-/**
- * source 类型不符时的可操作文案：line/polyline 要明确说“内核没有这种精确曲线”。
- */
+/** source 类型不符时的可操作文案：曲线统一后只有 nurbs/trimmed/offset 可内核化。 */
 function curveSourceKindMessage(
   label: string,
   source: GeoObjectId,
   kind: GeoObjectKind,
 ): string {
-  const allowed = KERNEL_CURVE_KINDS.join(' / ')
-  if (kind === 'line' || kind === 'polyline') {
-    const chinese = kind === 'line' ? '直线' : '折线'
-    return (
-      `${label} 的 source ${source} 是 ${kind}：内核没有精确${chinese}曲线（M2b 不做），` +
-      `无法生成 curve spec；source 只能引用 ${allowed}，请改用圆/弧/椭圆/样条作为源`
-    )
-  }
-  return `${label} 的 source ${source} 是 ${kind}，不是可内核化的曲线；只能引用 ${allowed}`
+  return (
+    `${label} 的 source ${source} 是 ${kind}，不是可内核化的曲线；` +
+    `只能引用 ${KERNEL_CURVE_KINDS.join(' / ')}`
+  )
 }
 
 /** 网格计数（vertexCount / triangleCount）：非负整数，否则报 geo-mesh-invalid。 */
@@ -3468,7 +3483,6 @@ function readBlockDefinition(
   validateCurveRefs(inner, tolerance, issues)
   validateSurfaceRefs(inner, issues)
   validateCurveSources(inner, issues)
-  validateGeometry(inner, tolerance, issues)
 
   // 内嵌实例引用的是**文档级**定义：把检查交给外层（它见过全部顶层对象后才判）。
   collection.blockInstanceChecks.push(...inner.blockInstanceChecks)
@@ -3661,269 +3675,6 @@ function collectObjects(
           )
         } else if (id !== undefined && !collection.points.has(id)) {
           collection.points.set(id, pointValue)
-        }
-        break
-      }
-      case 'line': {
-        // v3：端点自带坐标；形状错误逐项报，退化判定在 validateGeometry 里做。
-        const start = readCurvePoint(
-          raw['start'],
-          `${path}.start`,
-          'geo-line-invalid',
-          issues,
-          id,
-          'line.start',
-        )
-        const end = readCurvePoint(
-          raw['end'],
-          `${path}.end`,
-          'geo-line-invalid',
-          issues,
-          id,
-          'line.end',
-        )
-        if (start !== undefined && end !== undefined) {
-          collection.lineChecks.push({ start, end, path, objectId: id })
-        }
-        break
-      }
-      case 'polyline': {
-        const pointsValue = raw['points']
-        const closedValue = raw['closed']
-        if (typeof closedValue !== 'boolean') {
-          pushIssue(issues, 'geo-polyline-invalid', 'polyline.closed 必须是布尔值', `${path}.closed`, id)
-        }
-        if (!Array.isArray(pointsValue)) {
-          pushIssue(
-            issues,
-            'geo-polyline-invalid',
-            'polyline.points 必须是坐标数组（Vec3[]；v3 折线自带坐标）',
-            `${path}.points`,
-            id,
-          )
-        } else {
-          if (pointsValue.length < 2) {
-            pushIssue(
-              issues,
-              'geo-polyline-too-short',
-              '折线至少需要 2 个点（开放折线）',
-              `${path}.points`,
-              id,
-            )
-          } else if (closedValue === true && pointsValue.length < 3) {
-            // “闭合”意味着首尾相接，2 点只会原路折返，没有周长之外的面/边界语义。
-            pushIssue(
-              issues,
-              'geo-polyline-too-short',
-              '闭合折线至少需要 3 个点（首尾自动闭合，不要在 points 里重复第一个点）',
-              `${path}.points`,
-              id,
-            )
-          }
-          const seen: Vec3[] = []
-          for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex += 1) {
-            const point = readCurvePoint(
-              pointsValue[pointIndex],
-              `${path}.points[${pointIndex}]`,
-              'geo-polyline-invalid',
-              issues,
-              id,
-              `polyline.points[${pointIndex}]`,
-            )
-            if (point === undefined) continue
-            const duplicate = seen.find((candidate) => samePoint(candidate, point, tolerance))
-            if (duplicate !== undefined) {
-              pushIssue(
-                issues,
-                'geo-polyline-duplicate-point',
-                `折线点 [${duplicate.join(', ')}] 重复（closed 时首尾自动闭合，不要在 points 里重复第一个点）`,
-                `${path}.points[${pointIndex}]`,
-                id,
-              )
-            } else {
-              seen.push(point)
-            }
-          }
-          if (id !== undefined && !collection.curveShapes.has(id)) {
-            collection.curveShapes.set(id, {
-              kind: 'polyline',
-              closed: closedValue === true,
-              pointCount: pointsValue.length,
-              vertices: seen,
-            })
-          }
-        }
-        break
-      }
-      case 'circle': {
-        readCurvePoint(raw['center'], `${path}.center`, 'geo-circle-invalid', issues, id, 'circle.center')
-        readNormal(raw['normal'], `${path}.normal`, 'geo-circle-invalid', issues, id, tolerance, 'circle')
-        readPositiveLength(
-          raw['radius'],
-          `${path}.radius`,
-          'geo-circle-invalid',
-          issues,
-          id,
-          tolerance,
-          'circle.radius',
-        )
-        if (id !== undefined && !collection.curveShapes.has(id)) {
-          collection.curveShapes.set(id, { kind: 'circle', closed: true })
-        }
-        break
-      }
-      case 'arc': {
-        const start = readCurvePoint(
-          raw['start'],
-          `${path}.start`,
-          'geo-arc-invalid',
-          issues,
-          id,
-          'arc.start',
-        )
-        const through = readCurvePoint(
-          raw['through'],
-          `${path}.through`,
-          'geo-arc-invalid',
-          issues,
-          id,
-          'arc.through',
-        )
-        const end = readCurvePoint(
-          raw['end'],
-          `${path}.end`,
-          'geo-arc-invalid',
-          issues,
-          id,
-          'arc.end',
-        )
-        if (start !== undefined && through !== undefined && end !== undefined) {
-          if (
-            samePoint(start, through, tolerance) ||
-            samePoint(start, end, tolerance) ||
-            samePoint(through, end, tolerance)
-          ) {
-            pushIssue(
-              issues,
-              'geo-arc-invalid',
-              '三点弧的 start / through / end 在容差内重合，定不出圆弧',
-              `${path}`,
-              id,
-            )
-          } else {
-            // 共线判定在 validateGeometry 里做（需要完整三元组）。
-            collection.arcChecks.push({ start, through, end, path, objectId: id })
-          }
-        }
-        break
-      }
-      case 'ellipse': {
-        readCurvePoint(raw['center'], `${path}.center`, 'geo-ellipse-invalid', issues, id, 'ellipse.center')
-        readNormal(raw['normal'], `${path}.normal`, 'geo-ellipse-invalid', issues, id, tolerance, 'ellipse')
-        const major = readPositiveLength(
-          raw['majorRadius'],
-          `${path}.majorRadius`,
-          'geo-ellipse-invalid',
-          issues,
-          id,
-          tolerance,
-          'ellipse.majorRadius',
-        )
-        const minor = readPositiveLength(
-          raw['minorRadius'],
-          `${path}.minorRadius`,
-          'geo-ellipse-invalid',
-          issues,
-          id,
-          tolerance,
-          'ellipse.minorRadius',
-        )
-        if (major !== undefined && minor !== undefined && major < minor) {
-          pushIssue(
-            issues,
-            'geo-ellipse-invalid',
-            `ellipse.majorRadius (${major}) 必须大于等于 minorRadius (${minor})；长短轴写反了`,
-            `${path}.majorRadius`,
-            id,
-          )
-        }
-        if (!isFiniteNumber(raw['rotation'])) {
-          pushIssue(
-            issues,
-            'geo-ellipse-invalid',
-            'ellipse.rotation 必须是有限数字（绕法向的弧度）',
-            `${path}.rotation`,
-            id,
-          )
-        }
-        if (id !== undefined && !collection.curveShapes.has(id)) {
-          collection.curveShapes.set(id, { kind: 'ellipse', closed: true })
-        }
-        break
-      }
-      case 'spline': {
-        const fitValue = raw['fitPoints']
-        const closedValue = raw['closed']
-        if (typeof closedValue !== 'boolean') {
-          pushIssue(issues, 'geo-spline-invalid', 'spline.closed 必须是布尔值', `${path}.closed`, id)
-        }
-        if (!Array.isArray(fitValue)) {
-          pushIssue(
-            issues,
-            'geo-spline-invalid',
-            'spline.fitPoints 必须是坐标数组（Vec3[]；v3 样条自带坐标）',
-            `${path}.fitPoints`,
-            id,
-          )
-        } else {
-          if (fitValue.length < 2) {
-            pushIssue(
-              issues,
-              'geo-spline-invalid',
-              '样条至少需要 2 个拟合点（闭合样条至少 3 个）',
-              `${path}.fitPoints`,
-              id,
-            )
-          } else if (closedValue === true && fitValue.length < 3) {
-            pushIssue(
-              issues,
-              'geo-spline-invalid',
-              '闭合样条至少需要 3 个拟合点（首尾自动相接，不要在 fitPoints 里重复第一个点）',
-              `${path}.fitPoints`,
-              id,
-            )
-          }
-          const seen: Vec3[] = []
-          for (let pointIndex = 0; pointIndex < fitValue.length; pointIndex += 1) {
-            const point = readCurvePoint(
-              fitValue[pointIndex],
-              `${path}.fitPoints[${pointIndex}]`,
-              'geo-spline-invalid',
-              issues,
-              id,
-              `spline.fitPoints[${pointIndex}]`,
-            )
-            if (point === undefined) continue
-            const duplicate = seen.find((candidate) => samePoint(candidate, point, tolerance))
-            if (duplicate !== undefined) {
-              pushIssue(
-                issues,
-                'geo-spline-invalid',
-                `样条拟合点 [${duplicate.join(', ')}] 重复（closed 时首尾自动相接，不要在 fitPoints 里重复第一个点）`,
-                `${path}.fitPoints[${pointIndex}]`,
-                id,
-              )
-            } else {
-              seen.push(point)
-            }
-          }
-          if (id !== undefined && !collection.curveShapes.has(id)) {
-            collection.curveShapes.set(id, {
-              kind: 'spline',
-              closed: closedValue === true,
-              pointCount: fitValue.length,
-            })
-          }
         }
         break
       }
@@ -4434,7 +4185,7 @@ function collectObjects(
         break
       }
       case 'nurbs-curve': {
-        validateNurbsCurveObject(raw, path, id, issues, tolerance)
+        validateNurbsCurveObject(raw, path, id, issues, tolerance, collection)
         break
       }
       case 'nurbs-surface': {
@@ -4466,17 +4217,7 @@ function validateRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
 
 /** 内核能从其采样出 wire（≥2 个顶点）的曲线 kind。 */
 function isWireCurveKind(kind: GeoObjectKind): boolean {
-  return (
-    kind === 'line' ||
-    kind === 'polyline' ||
-    kind === 'circle' ||
-    kind === 'arc' ||
-    kind === 'ellipse' ||
-    kind === 'spline' ||
-    kind === 'trimmed-curve' ||
-    kind === 'offset-curve' ||
-    kind === 'nurbs-curve'
-  )
+  return kind === 'nurbs-curve' || kind === 'trimmed-curve' || kind === 'offset-curve'
 }
 
 /** Newell 向量的原始值：方向是平面法向，长度 = 2 × 多边形面积。 */
@@ -4518,44 +4259,40 @@ function validateCurveRefs(
           issues,
           check.code,
           `${check.label} 引用的 ${check.ref} 是 ${kind}，不能当曲线使用：` +
-            '只接受 line/polyline/circle/arc/ellipse/spline/trimmed-curve/offset-curve/nurbs-curve',
+            '只接受 nurbs-curve / trimmed-curve / offset-curve',
           check.path,
           check.objectId,
         )
       }
       continue
     }
-    const closedCapable =
-      kind === 'circle' || kind === 'ellipse' || kind === 'polyline' || kind === 'spline'
-    if (!closedCapable) {
+    if (kind !== 'nurbs-curve') {
       pushIssue(
         issues,
         check.code,
         `${check.label} 引用的 ${check.ref} 是 ${kind}，不能当闭合轮廓：` +
-          '只接受 circle / ellipse，或 closed:true 的 polyline / spline',
+          '只接受闭合 nurbs-curve（primitive 为 circle/ellipse、polyline/spline 的 ' +
+          'closed:true，或首尾重合的自由 NURBS）',
         check.path,
         check.objectId,
       )
       continue
     }
-    if (kind === 'polyline' || kind === 'spline') {
-      const shape = collection.curveShapes.get(check.ref)
-      if (shape?.closed !== true) {
-        pushIssue(
-          issues,
-          check.code,
-          `${check.label} 引用的 ${check.ref} 是开放 ${kind}：请把该曲线的 closed 设为 true` +
-            '（闭合由曲线语义完成，不要在顶点里重复首点）',
-          check.path,
-          check.objectId,
-        )
-        continue
-      }
+    const shape = collection.curveShapes.get(check.ref)
+    if (shape?.closed !== true) {
+      pushIssue(
+        issues,
+        check.code,
+        `${check.label} 引用的 ${check.ref} 是开放曲线：` +
+          '请把曲线闭合（primitive 的 closed 置 true，或让首尾端点重合）',
+        check.path,
+        check.objectId,
+      )
+      continue
     }
-    // 平面面：外边界是折线时用 Newell 面积判退化（共线/重复点围不出面）。
-    if (check.planarBoundary === true && kind === 'polyline') {
-      const shape = collection.curveShapes.get(check.ref)
-      const vertices = shape?.vertices
+    // 平面面：外边界能精确点数（primitive 为折线）时用 Newell 面积判退化。
+    if (check.planarBoundary === true && shape.primitiveKind === 'polyline') {
+      const vertices = shape.vertices
       if (vertices !== undefined) {
         const area = Math.hypot(...newellVectorOf(vertices)) / 2
         if (!(area > tolerance)) {
@@ -4573,9 +4310,9 @@ function validateCurveRefs(
   }
 
   /*
-   * 放样截面等点数：只对"精确点数"的曲线（polyline 顶点数 / spline 拟合点数）
-   * 判定；圆/椭圆/样条的采样点数由解析器与内核口径决定，文档层不猜。迁移生成的
-   * 截面全是闭合 polyline，所以老文档的等点数约束在这里仍然生效。
+   * 放样截面等点数：只对"精确点数"的曲线（primitive 为 polyline 的顶点数 /
+   * spline 的拟合点数）判定；圆/椭圆/自由 NURBS 的采样点数由节点与内核口径决定，
+   * 文档层不猜。
    */
   for (const group of collection.loftSectionChecks) {
     const counts: number[] = []
@@ -4666,14 +4403,13 @@ function validateSurfaceRefs(collection: ObjectCollection, issues: GeoIssue[]): 
  * trimmed/offset 的 source 校验：存在、可内核化、无环。
  *
  * 存在性复用 `geo-ref-missing`（客户端只要知道“引用的对象没了”）；类型不符走
- * 具体曲线码，因为 line/polyline 的修法与“引用写错 id”完全不同（内核没有精确
- * 直线/折线曲线），错误信息必须给出可操作改法。
+ * 具体曲线码，错误信息必须给出可操作改法。
  */
-/** 沿 trimmed/offset 的 source 链找到最内层 base 曲线 kind；成环/缺失返回 undefined。 */
-function baseCurveKindOf(
+/** 沿 trimmed/offset 的 source 链找到最内层 base 曲线的初等提示种类；成环/缺失返回 undefined。 */
+function baseCurvePrimitiveKindOf(
   collection: ObjectCollection,
   source: GeoObjectId,
-): GeoObjectKind | undefined {
+): GeoCurvePrimitiveKind | undefined {
   let current: GeoObjectId | undefined = source
   const seen = new Set<GeoObjectId>()
   while (current !== undefined) {
@@ -4686,7 +4422,7 @@ function baseCurveKindOf(
       current = link?.source
       continue
     }
-    return kind
+    return collection.curveShapes.get(current)?.primitiveKind
   }
   return undefined
 }
@@ -4715,16 +4451,21 @@ function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]):
       )
       continue
     }
-    // offset 的内核实现只支持圆/弧/椭圆；样条/NURBS 可以 trim，但 offset 会 422。
+    // offset 的内核实现只支持圆/弧/椭圆；自由 NURBS/样条可以 trim，但 offset 会 422。
     // 文档层提前拒绝，避免“能保存、一调内核就失败”的假成功。
     if (check.code === 'geo-offset-curve-invalid') {
-      const baseKind = baseCurveKindOf(collection, check.source)
-      if (baseKind === 'spline' || baseKind === 'nurbs-curve') {
+      const basePrimitive = baseCurvePrimitiveKindOf(collection, check.source)
+      if (
+        basePrimitive !== 'circle' &&
+        basePrimitive !== 'arc' &&
+        basePrimitive !== 'ellipse'
+      ) {
         pushIssue(
           issues,
           'geo-offset-curve-invalid',
-          `offset-curve ${check.objectId} 的 source ${check.source} 基础曲线是 ${baseKind}：` +
-            '内核 offset 只支持圆/弧/椭圆（样条/NURBS 偏移不支持，M2b）；请改用圆/弧/椭圆作为源',
+          `offset-curve ${check.objectId} 的 source ${check.source} 基础曲线是 ` +
+            `${basePrimitive ?? '自由 NURBS'}：内核 offset 只支持圆/弧/椭圆` +
+            '（样条/自由 NURBS 偏移不支持）；请改用圆/弧/椭圆作为源',
           check.path,
           check.objectId,
         )
@@ -4848,58 +4589,8 @@ function validateBlockRefs(collection: ObjectCollection, issues: GeoIssue[]): vo
   for (const owner of edges.keys()) visit(owner)
 }
 
-function vectorBetween(from: Vec3, to: Vec3): Vec3 {
-  return [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
-}
-
-function crossLength(a: Vec3, b: Vec3): number {
-  return Math.hypot(
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  )
-}
-
 function distance(a: Vec3, b: Vec3): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
-}
-
-function validateGeometry(collection: ObjectCollection, tolerance: number, issues: GeoIssue[]): void {
-  for (const check of collection.lineChecks) {
-    // v3：两端点坐标直接可用，不再依赖 point 对象是否存在。
-    const length = distance(check.start, check.end)
-    if (length <= tolerance) {
-      pushIssue(
-        issues,
-        'geo-line-degenerate',
-        `线的两个端点距离 ${length} 不大于容差 ${tolerance}，会退化为一个点`,
-        check.path,
-        check.objectId,
-      )
-    }
-  }
-
-  for (const check of collection.arcChecks) {
-    const { start, through, end } = check
-    const cross = crossLength(vectorBetween(start, through), vectorBetween(start, end))
-    // 边长做尺度化：1 μm 的弧与 100 m 的弧不能用同一个绝对面积阈值判退化。
-    const scale = Math.max(distance(start, through), distance(through, end), distance(start, end), 1)
-    const threshold = tolerance * scale
-    if (!(cross > threshold)) {
-      pushIssue(
-        issues,
-        'geo-arc-invalid',
-        `三点弧的三点共线或距离不足（|(through−start)×(end−start)| = ${cross} ≤ ${threshold}）`,
-        check.path,
-        check.objectId,
-      )
-    }
-  }
-
-  /*
-   * v4 平面面的退化判定在 `validateCurveRefs` 里做：那里才拿得到边界折线的
-   * 顶点坐标（曲面现在引用曲线，不再有三个点引用可直接做叉积）。
-   */
 }
 
 function validateDocument(value: unknown): GeoIssue[] {
@@ -4924,12 +4615,11 @@ function validateDocument(value: unknown): GeoIssue[] {
       issues,
       'geo-version-unsupported',
       `不支持的文档版本：${String(version)}（只支持 ${ARCH_DOCUMENT_VERSION}；` +
-        'v1/v2/v3 文档请经 parseArchDocument 迁移）',
+        '曲线统一后不提供旧版本迁移，请用旧版客户端重新导出）',
       'version',
     )
-    // 版本不是 4 时 v1/v2/v3 的图层/对象结构都不适用，继续检查只会产生
-    // “缺少 layers / layerId / 曲线缺坐标/曲面缺曲线”的噪声，掩盖真正该做的事
-    // （迁移或升级客户端）。
+    // 版本不是 5 时旧版图层/对象结构都不适用，继续检查只会产生“缺少 layers /
+    // layerId / 旧曲线 kind”的噪声，掩盖真正该做的事（重新导出）。
     return issues
   }
 
@@ -5004,7 +4694,6 @@ function validateDocument(value: unknown): GeoIssue[] {
   validateSurfaceRefs(collection, issues)
   validateCurveSources(collection, issues)
   validateBlockRefs(collection, issues)
-  validateGeometry(collection, tolerance, issues)
   return issues
 }
 
