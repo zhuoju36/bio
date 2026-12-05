@@ -371,7 +371,7 @@ test('桥：reset() 先清空、reload() 再装新快照，面板不会停留在
   const dispose = store.connect(source)
   try {
     assert.equal(state.document?.name, '门式刚架')
-    assert.equal(source.derivationFingerprint, 'default/v30', '快照应带派生指纹（状态栏要它）')
+    assert.equal(source.derivationFingerprint, 'default/v31', '快照应带派生指纹（状态栏要它）')
     // P158：未求解提示要在"有唯一选中目标"时显示；先选结点 1。
     store.select({ kind: 'node', id: 1 })
 

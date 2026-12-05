@@ -331,6 +331,87 @@ export function cfstCircularSection(options: {
 }
 
 /**
+ * SRC（型钢混凝土）矩形截面（组合）：混凝土外包（`role: 'concrete'`）+
+ * 居中 H 型钢（`role: 'steel'`）+ 纵筋层（`role: 'rebar'`，可选）。
+ *
+ * 参考材料取**混凝土**（换算截面以混凝土 E 为基准）。三块同形心、无 offset，
+ * 因此组合形心就是截面几何中心；纵筋位置按 `rebar.positions` 的截面局部坐标
+ * （米，y 横向 / z 竖向）给出，由调用方决定保护层与排布。
+ *
+ * 与 {@link cfstCircularSection} 一样，这里只表达几何 + 材料分区；承载力 /
+ * 配筋率 / 套箍等规范验算不在本层（归 P3 / norm-cn）。
+ */
+export function srcFrameSection(options: {
+  readonly id: string
+  readonly name: string
+  readonly concreteMaterialId: string
+  readonly steelMaterialId: string
+  readonly rebarMaterialId: string
+  readonly width: number
+  readonly height: number
+  readonly steelHeight: number
+  readonly steelFlangeWidth: number
+  readonly steelWebThickness: number
+  readonly steelFlangeThickness: number
+  /** 纵筋（rebar-layer part）；省略 = 纯型钢混凝土（无纵筋）。 */
+  readonly rebar?: {
+    readonly barDiameter: number
+    readonly positions: readonly (readonly [number, number])[]
+  }
+  readonly composite?: Omit<SectionCompositeMeta, 'type' | 'referenceMaterialId'>
+}): FrameSection {
+  if (!(options.width > 0) || !(options.height > 0)) {
+    throw new Error(`SRC 截面「${options.name}」的宽 / 高必须为正（实际 ${options.width} / ${options.height} m）。`)
+  }
+  const parts: SectionPart[] = [
+    {
+      id: 'part-1',
+      role: 'concrete',
+      materialId: options.concreteMaterialId,
+      shape: 'rect',
+      width: options.width,
+      height: options.height,
+    },
+    {
+      id: 'part-2',
+      role: 'steel',
+      materialId: options.steelMaterialId,
+      shape: 'I',
+      height: options.steelHeight,
+      flangeWidth: options.steelFlangeWidth,
+      webThickness: options.steelWebThickness,
+      flangeThickness: options.steelFlangeThickness,
+    },
+  ]
+  if (options.rebar !== undefined) {
+    if (options.rebar.positions.length === 0) {
+      throw new Error(`SRC 截面「${options.name}」的 rebar.positions 为空：纵筋层至少要一根钢筋。`)
+    }
+    parts.push({
+      id: 'part-3',
+      role: 'rebar',
+      materialId: options.rebarMaterialId,
+      shape: 'rebar-layer',
+      barDiameter: options.rebar.barDiameter,
+      barCount: options.rebar.positions.length,
+      positions: options.rebar.positions,
+    })
+  }
+  return {
+    id: options.id,
+    name: options.name,
+    family: 'frame',
+    kind: 'composite',
+    parts,
+    composite: {
+      type: 'SRC',
+      referenceMaterialId: options.concreteMaterialId,
+      ...(options.composite ?? {}),
+    },
+  }
+}
+
+/**
  * v7 的「形状 + 参数」→ v8 单 part 截面（**仅供导入器 / 旧夹具迁移**）。
  *
  * 映射是 ADR-0059 的 P1 表格：`rect` / `circle` / `ring` / `h` / `box`。v8 已
@@ -695,7 +776,12 @@ export function frameSectionDerived(
     EIy: (sumNIu - sumNA * zBar ** 2) * eRef * 1000,
     EIz: (sumNIv - sumNA * yBar ** 2) * eRef * 1000,
     GJ: sumNJ * (eRef * 1000) / (2 * (1 + (reference.elastic.nu ?? 0.2))),
-    massPerLength: (mass * 9.80665) / 1000,
+    // 文档口径：density [kN/m³] × A [m²] = kN/m（**重量**线密度）。
+    // `DerivedSectionProperties.massPerLength` 的契约就是 kN/m（与工作台
+    // section-summary 的客户端实现同口径）。**不要**在这里按 kg/m 再换算一次：
+    // v8 的 density 是重度，`mass` 已经是 kN/m；乘 1000/9.80665 得 kg/m，
+    // 但把它写进这个字段会让同一字段在两处表示不同的物理量。
+    massPerLength: mass,
     // 剪切面积：Asy 对应沿 y 方向剪切（弱向），Asz 沿 z（强向）；
     // section-props 的 Asu 是“绕 u 轴”的剪切面积（= 沿 v/z 方向），
     // 因此这里 Asz ← Asu、Asy ← Asv。

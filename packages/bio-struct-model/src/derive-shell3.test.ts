@@ -284,10 +284,10 @@ test('派生：三角面上的温度荷载显式拒绝（温度是约束应变�
 
 /* ───────────────────────── 指纹 ───────────────────────── */
 
-test('派生：规则指纹随三角面升版（default/v30），四角面文档的 IR 数值不变', () => {
-  assert.equal(DEFAULT_RULES.fingerprint, 'default/v30')
+test('派生：规则指纹随三角面升版（default/v31），四角面文档的 IR 数值不变', () => {
+  assert.equal(DEFAULT_RULES.fingerprint, 'default/v31')
   const quad = deriveAnalysisModel(quadModel())
-  assert.equal(quad.fingerprint, 'default/v30')
+  assert.equal(quad.fingerprint, 'default/v31')
   // 四角面的单元类型 / 结点数 / props 与 P6.1 一致（只有指纹升版）。
   assert.equal(quad.model.elements[0]?.type, 'shell4')
   assert.equal(quad.model.elements[0]?.nodes.length, 4)

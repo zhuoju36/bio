@@ -398,6 +398,54 @@ export interface CaseMaxNormalStress {
 /* ─────────────────────────── 主函数 ─────────────────────────── */
 
 /**
+ * 组合截面（SRC / CFST）下，某分区材料的真实应力 = **换算名义应力 × n_i**。
+ *
+ * ## 口径（P2-B 明确化，UI 与计算书都按这条读）
+ *
+ * IR props 的 `A/Iu/Iv` 是**换算截面** `A_eq = Σn_iA_i`、`I_eq = Σn_iI_i`，
+ * `E` 是参考材料 `E_ref`。本模块算出的 `σ = N/A_eq ± M·z/I_eq` 因此是**以
+ * 参考材料为基准的换算名义应力**，不是任一分区的真实应力：
+ *
+ * ```text
+ *   ε   = N/(E_ref·A_eq) ± M·z/(E_ref·I_eq)     ← 截面应变（各分区相同）
+ *   σ_i = E_i·ε = n_i · σ_nominal              ← 第 i 块的真实应力
+ *   n_i = E_i/E_ref                            ← props.composite.parts[i].n
+ * ```
+ *
+ * 也就是说：**应力云图显示的是换算名义应力**（数值上等于参考材料若占满整个
+ * 换算截面时的应力）；要看钢材 / 混凝土各自的实际应力，按 `n_i` 缩放
+ * （钢 ~6.3、混凝土 1）。这是换算截面法的标准解释，不是近似——线弹性、平截面
+ * 假定下 `n_i` 缩放是精确的。
+ *
+ * 返回 `undefined` 表示该单元不是组合截面（或 props 没有可追溯的明细）：
+ * 此时名义应力就是该单一材料的真实应力，不需要缩放。
+ *
+ * @param props 单元 props（IR）
+ * @param materialId 分区材料 id（与 `props.composite.parts[].materialId` 对应）
+ */
+export function compositeStressScaleOf(
+  props: Readonly<Record<string, unknown>> | undefined,
+  materialId: string,
+): number | undefined {
+  const composite = props?.['composite']
+  if (!isPlainRecord(composite)) return undefined
+  const parts = composite['parts']
+  if (!Array.isArray(parts)) return undefined
+  for (const part of parts) {
+    if (!isPlainRecord(part)) continue
+    if (part['materialId'] !== materialId) continue
+    const n = part['n']
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined
+  }
+  return undefined
+}
+
+/** 本地普通对象守卫（结果层不 import 其它包的私有工具）。 */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
  * 逐单元恢复截面应力极值（弹性、线截面假定）。
  *
  * 输入：分析模型（只读结点坐标与单元 props）+ 一个工况/组合的求解结果。
@@ -406,6 +454,14 @@ export interface CaseMaxNormalStress {
  *
  * 纯函数，不抛异常（结果层要能处理不完整/第三方结果），触发 `skipped` 的条件
  * 见文件头。**不做规范判据**：强度设计值、稳定系数、构造要求属规范插件。
+ *
+ * ## 组合截面（SRC / CFST）
+ *
+ * `A/Iu/Iv` 是换算截面、`E` 是参考材料 E，所以本函数给出的是**换算名义应力**
+ * （`N/A_eq ± M/I_eq`）。每块材料的真实应力 = 名义应力 × `n_i`
+ * （`n_i = E_i/E_ref`，见 {@link compositeStressScaleOf}）。弹性 + 平截面假定下
+ * 这是精确关系；**显示层不应把名义应力直接标成"钢材应力 / 混凝土应力"**，
+ * 需要分区应力时乘 `n_i`（或在 P3 的截面模块里按分区输出）。
  */
 export function elementStressExtremes(
   model: AnalysisModel,

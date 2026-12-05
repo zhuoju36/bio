@@ -7,7 +7,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { AnalysisModel } from './model.ts'
 import { staticResultOf } from './solver.ts'
 import type { CaseResult, ElementEndForceBasis, SolveResult } from './solver.ts'
-import { elementStressExtremes, frameStressComponents, maxNormalStressByCase } from './stress.ts'
+import {
+  compositeStressScaleOf,
+  elementStressExtremes,
+  frameStressComponents,
+  maxNormalStressByCase,
+} from './stress.ts'
 import type {
   ElementStressComplete,
   ElementStressExtremes,
@@ -1599,3 +1604,44 @@ test('分量·approximations：缺 Asu/Asv 时与极值出口同样标注 5/6·A
   assert.match(item.approximations[0]!, /5\/6·A/)
   checkClose(item.shearY.i, 6e3 / (SHEAR_FACTOR * AREA), '默认剪切面积 5/6·A')
 })
+
+test('组合截面：换算名义应力 × n_i = 分区材料真实应力（P2-B 口径）', () => {
+  // 换算截面：A_eq = A_c + 2·A_s（n_s = 2），E_ref = 混凝土。
+  const props: Readonly<Record<string, unknown>> = {
+    ...BASE_PROPS,
+    A: 0.18 + 2 * 0.02,
+    Iu: 0.0054 + 2 * 0.0001,
+    Iv: 0.00135 + 2 * 0.00005,
+    composite: {
+      eRef: 32.5e9,
+      jApproximation: 'transformed',
+      parts: [
+        { materialId: 'mat-c', role: 'concrete', n: 1, A: 0.18, Iu: 0.0054, Iv: 0.00135, y: 0, z: 0 },
+        { materialId: 'mat-s', role: 'steel', n: 2, A: 0.02, Iu: 0.0001, Iv: 0.00005, y: 0, z: 0 },
+      ],
+    },
+  }
+  const model = beamAlongX(props)
+  // 纯轴拉 N = +1000 N（i 端 local[0] = −N）。
+  const result = elementStressExtremes(model, single(force12({ 0: -1000, 6: 1000 })))
+  const element = result[0] as ElementStressComplete
+  const expectedNominal = 1000 / numberA(props)
+  assert.ok(Math.abs(element.axialMax - expectedNominal) < 1e-12)
+  assert.ok(Math.abs(element.axialMin - expectedNominal) < 1e-12)
+
+  const steelScale = compositeStressScaleOf(props, 'mat-s')
+  const concreteScale = compositeStressScaleOf(props, 'mat-c')
+  assert.equal(steelScale, 2, '钢材的分区缩放 = n_s = E_s/E_ref')
+  assert.equal(concreteScale, 1)
+  // 材性真实应力：σ_s = n_s·σ_nom = 2·1000/0.22。
+  assert.ok(Math.abs(steelScale! * expectedNominal - (2 * 1000) / numberA(props)) < 1e-12)
+  // 非组合截面不缩放。
+  assert.equal(compositeStressScaleOf(BASE_PROPS, 'mat-s'), undefined)
+})
+
+/** 从 props 取数值 A（测试辅助，只服务上一条断言）。 */
+function numberA(props: Readonly<Record<string, unknown>>): number {
+  const value = props['A']
+  assert.equal(typeof value, 'number')
+  return value as number
+}

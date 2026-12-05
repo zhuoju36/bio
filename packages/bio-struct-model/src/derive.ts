@@ -158,7 +158,13 @@ import type {
   TimeSeriesPoint,
 } from '@building-in-one/bio-struct-analysis'
 
-import { frameSectionGeometry, frameSectionHeight, resolveStructMaterial } from './section-props.ts'
+import {
+  equivalentDensity,
+  frameSectionGeometry,
+  frameSectionHeight,
+  isCompositeSection,
+  resolveStructMaterial,
+} from './section-props.ts'
 import type { ResolvedMaterial, SectionGeometryProps } from './section-props.ts'
 import type { MemberKind, StructMember, StructModel } from './model.ts'
 
@@ -1234,6 +1240,8 @@ function sectionProps(
         A: part.A,
         Iu: part.Iu,
         Iv: part.Iv,
+        y: part.y,
+        z: part.z,
       })),
     }
   }
@@ -1525,6 +1533,19 @@ function resolveTaperStations(
       throw new Error(
         `taper-section-missing: ${stationLabel} 引用了不存在的框架截面 ${JSON.stringify(sectionId)}；` +
           '请先补上截面定义，或把该桩号改引用到已有截面（变截面桩号只引用框架截面）。',
+      )
+    }
+    // 组合截面不能做变截面。原因不是"还没实现"，而是**没有唯一正确的插值**：
+    // A_eq/I_eq 是 n_i = E_i/E_ref 加权的换算量，沿杆长插值特性会把换算关系
+    // 与几何关系一起抹平；而插值"几何尺寸"又会改变各分区的相对位置 / 材料比。
+    // P3 的组合截面模块（塑性 / 非线性 / 变截面）再定义这个能力。
+    if (isCompositeSection(section)) {
+      throw new Error(
+        `taper-composite-unsupported: ${stationLabel} 引用了组合截面「${section.name}」（id ${section.id}）；` +
+          '变截面（taper）当前**不支持组合截面**：A_eq/I_eq 是 n_i = E_i/E_ref 的换算量，' +
+          '沿杆长既不能安全地插值尺寸（会改变各分区材料比与形心），也不能插值特性' +
+          '（会把换算关系抹平）。请把该构件改成两端各一段常截面构件（每段单独设截面），' +
+          '或先用单一材料截面做变截面分析。',
       )
     }
     const material = materialOfFrameSection(section, materialById)
@@ -2050,6 +2071,29 @@ export const DEFAULT_RULES: DerivationRules = {
           '面 / 体块截面派生不出框架需要的 A/Iu/Iv/J。请给该构件引用 frameSections 里的框架截面。',
       )
     }
+    // 组合截面 + 非线性 / 塑性：**显式拒绝**（P3 再做）。
+    //
+    // 换算截面法只对线弹性成立：`EA = E_ref·A_eq`、`EI = E_ref·I_eq` 是把
+    // 各材料的本构"折算"到参考材料上；一旦进入材料非线性（塑性铰 / J2）或
+    // 大位移迭代，各分区的真实应力状态不同，单一换算刚度不再是切线刚度。
+    // 共旋单元 / 塑性铰单元的参数表也只接受单材料 A/I/J，静默按月折算会把
+    // 组合截面的塑性发展与内力重分布算错。等 P3 的截面模块（纤维 / 分层）
+    // 接通后再放开。p-delta 仍是线弹性几何二阶（刚度用同一套换算值），不受影响。
+    if (
+      isCompositeSection(section) &&
+      (analysisType === 'nonlinear-static' ||
+        analysisType === 'arc-length' ||
+        analysisType === 'pushover')
+    ) {
+      throw new Error(
+        `composite-section-nonlinear-unsupported: 构件 ${member.id}（${member.kind}）的组合截面 ` +
+          `「${section.name}」（id ${section.id}）不能用于 ${analysisType} 分析。` +
+          '换算截面（EA = E_ref·A_eq、EI = E_ref·I_eq）只对**线弹性**成立：' +
+          '材料非线性（塑性铰 / J2）与大位移迭代需要按分区跟踪真实应力 / 切线刚度，' +
+          '本期的组合截面还没有纤维 / 分层模型。请把该工况改回线性静力 / 模态 / 屈曲 / ' +
+          'p-delta（弹性二阶），或把截面换成单一材料截面；组合截面的塑性 / 非线性在 P3 接通。',
+      )
+    }
     const beta = memberBeta(member)
     const offsets = memberOffsets(member)
     // 截面方向（相对模型坐标系）：宽沿 u、高沿 v，并已叠加 `beta`。
@@ -2208,7 +2252,19 @@ export const DEFAULT_RULES: DerivationRules = {
   //             在派生期显式失败；框架 / 面、tet4、与几何非线性 / 线性工况混用
   //             一律拒绝。**省略 nonlinearity 的旧文档 IR 逐位不变**（不写
   //             fy/hardening），所以只有材料非线性文档需要让旧结果过期。
-  fingerprint: 'default/v30',
+  //  v30 → v31：**组合截面（SRC / CFST）的静力 / 模态链路（P2-B）**。
+  //             ① 质量与换算刚度分道：IR props 的 `density` 改为等效密度
+  //                `ρ_eq = Σρ_iA_i / A_eq`，新增 `massPerLength`（kg/m）与
+  //                `densityBasis` 标记——此前 `density` 是参考材料密度，
+  //                求解器按 `ρ_ref·A_eq·L` 装配质量 / 自重，结果偏大数倍。
+  //             ② 温度：组合截面的等效 α 按分区 `ΣE_iA_iα_i`（均匀）与
+  //                `ΣE_iI_iα_i`（梯度）计算，不再直接用参考材料 α；两个等效
+  //                α 不同且同工况同时有均匀 + 梯度时显式失败。
+  //             ③ 边界：组合截面 taper / nonlinear-static / arc-length /
+  //                pushover 显式拒绝。
+  //             均匀单材料截面的 IR 逐位不变（不写 massPerLength / 不覆写
+  //             density、α 仍走材料缺省链）；只有组合截面文档的 IR 与哈希改变。
+  fingerprint: 'default/v31',
 }
 
 /** 派生结果。 */
@@ -3003,6 +3059,17 @@ function resolveDensity(material: ResolvedMaterial): number | undefined {
  *
  * 常截面单元与变截面的每一段共用这条路径：分段只是"换一个截面定义"，
  * bDir/hDir、材料、密度都不该在两处各拼一次（迟早漂移成"分段少了 density"）。
+ *
+ * ## 组合截面的 `density` 是**等效密度**，不是参考材料密度
+ *
+ * 组合截面的 props `A` 是换算面积 `A_eq = Σn_iA_i`。求解器只认
+ * `(density, A)` 一对数，质量按 `density·A·L`、自重按 `density·A·g` 装配；
+ * 若 `density` 仍写参考材料密度，质量就变成 `ρ_ref·A_eq`（错，见
+ * `section-props.ts` 的「质量与刚度的两条独立链路」）。
+ *
+ * 所以这里对组合截面把 `density` 换成 `ρ_eq = Σρ_iA_i / A_eq`，使
+ * `ρ_eq·A_eq = Σρ_iA_i` 恰好成立；真实线质量另写 `props.massPerLength`
+ * （kg/m，供计算书 / 审计直接核对）。均匀截面（单 part）不覆写，IR 逐位不变。
  */
 function elementPropsFor(
   member: StructMember,
@@ -3015,7 +3082,7 @@ function elementPropsFor(
   nonlinearity: NonlinearityMode,
   sectionGeometry?: SectionGeometryProps,
 ): Record<string, unknown> {
-  return {
+  const props: Record<string, unknown> = {
     ...rules.propsFor(member, {
       // `section` 只在体块上缺省；`exactOptionalPropertyTypes` 下不能把
       // `undefined` 显式塞进可选属性，所以条件展开。
@@ -3034,6 +3101,19 @@ function elementPropsFor(
     // 直接读 props 时也需要人读的名字（求解器不解释这个键）。
     material: material.name,
   }
+  if (section !== undefined && isFrameSection(section) && isCompositeSection(section)) {
+    const geometry = sectionGeometry ?? frameSectionGeometry(section, materials)
+    // 分母取**实际进 IR 的 A**（自定义规则可能覆写它）：这样"质量 = ρ_eq·A"
+    // 与求解器装配时用的是同一个 A，不会因为两处 A 不同而静默失配。
+    const propsArea = props['A']
+    const area = typeof propsArea === 'number' ? propsArea : geometry.A
+    props['density'] = equivalentDensity({ A: area, massPerLength: geometry.massPerLength })
+    props['massPerLength'] = geometry.massPerLength
+    // 可追溯标记：读 IR 的人一眼能看出 `density` 是换算出来的等效值，
+    // 不是任何一个材料的密度（求解器不解释这个键）。
+    props['densityBasis'] = 'composite-mass-equivalent'
+  }
+  return props
 }
 
 /**
@@ -5301,6 +5381,12 @@ function appendFacePressureLoad(
  *    共旋壳（`shell4-corotational`）显式拒绝——内核温度自由曲率的客观性未实现；
  *    Link / 桁架 / 虚面 / 集中塑性铰 / 共旋梁柱同样都不行；
  *  - α 的缺省链：荷载 `alpha` → 构件材料 `alphaT` → 显式失败（不猜）；
+ *  - **组合截面**（SRC / CFST）的 α 不能只取参考材料的：均匀升温的轴力是
+ *    `ΣE_iA_iα_iΔT`，梯度的自由曲率是 `ΣE_iI_iα_iΔT / (E_refI_eq·h)`，两者
+ *    对 α 的加权不同（A 权重 / I 权重）。派生按 `props.composite` 的明细分别
+ *    算**等效 α**，只在"均匀 + 梯度同时存在且两个等效 α 不同"时显式失败
+ *    （IR 的 `ElementTemperature` 只有一个 `alpha`，不能同时表达两者）；
+ *    荷载显式给 `alpha` 时视为用户给出的**等效 α**（不再按分区重算）。
  *  - frame3d 的**梯度**需要截面高度 `sectionDepth`；取不到就失败，
  *    绝不让内核按矩形等效 `sqrt(12·Iy/A)` 反算（H 型钢会算错）；
  *  - 截面相对单元轴转过角（`beta + principalAngle ≠ 0`）时，名义高度不再是
@@ -5312,6 +5398,200 @@ function appendFacePressureLoad(
  * `dtUniform` / `dtGradient` 都乘以样式的参与系数 `factor`（温度效应对温差线性，
  * 等价于缩放温差）；`alpha` 不缩放。负系数等于整体反向。
  */
+
+/** `props.composite` 的运行时形状（派生写的；读外部 IR 时逐字段校验）。 */
+interface CompositeTrace {
+  readonly eRef: number
+  readonly parts: readonly {
+    readonly materialId: string
+    readonly role: string
+    readonly n: number
+    readonly A: number
+    readonly Iu: number
+    readonly Iv: number
+    /** 分区自身形心（截面局部坐标，米）；梯度的平行轴项用。 */
+    readonly y: number
+    readonly z: number
+  }[]
+}
+
+/** 读 `props.composite`；畸形时显式失败（不按参考材料 α 静默退回）。 */
+function compositeTraceOf(element: AnalysisElement, label: string): CompositeTrace | undefined {
+  const raw = element.props?.['composite']
+  if (raw === undefined) return undefined
+  if (!isRecord(raw) || !Array.isArray(raw['parts'])) {
+    throw new Error(
+      `temperature-composite-trace-invalid: ${label}：单元 ${element.id} 的 props.composite ` +
+        '不是派生写出的形状（缺 parts）；无法按分区计算等效 α。请重新派生该模型，' +
+        '不要手写 props.composite。',
+    )
+  }
+  const parts: CompositeTrace['parts'][number][] = []
+  for (const [index, part] of raw['parts'].entries()) {
+    if (!isRecord(part)) {
+      throw new Error(
+        `temperature-composite-trace-invalid: ${label}：单元 ${element.id} 的 props.composite.parts[${index}] ` +
+          '不是对象。',
+      )
+    }
+    const materialId = part['materialId']
+    const role = part['role']
+    const n = part['n']
+    const A = part['A']
+    const Iu = part['Iu']
+    const Iv = part['Iv']
+    const y = part['y']
+    const z = part['z']
+    if (
+      typeof materialId !== 'string' ||
+      typeof role !== 'string' ||
+      typeof n !== 'number' ||
+      typeof A !== 'number' ||
+      typeof Iu !== 'number' ||
+      typeof Iv !== 'number' ||
+      typeof y !== 'number' ||
+      typeof z !== 'number' ||
+      !Number.isFinite(n) ||
+      !Number.isFinite(A) ||
+      !Number.isFinite(Iu) ||
+      !Number.isFinite(Iv) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z)
+    ) {
+      throw new Error(
+        `temperature-composite-trace-invalid: ${label}：单元 ${element.id} 的 ` +
+          `props.composite.parts[${index}] 字段不完整或不是有限数（materialId/role/n/A/Iu/Iv/y/z）。`,
+      )
+    }
+    parts.push({ materialId, role, n, A, Iu, Iv, y, z })
+  }
+  const eRef = raw['eRef']
+  if (typeof eRef !== 'number' || !Number.isFinite(eRef) || eRef <= 0) {
+    throw new Error(
+      `temperature-composite-trace-invalid: ${label}：单元 ${element.id} 的 props.composite.eRef ` +
+        `不是正的有限数（实际 ${String(eRef)}）。`,
+    )
+  }
+  return { eRef, parts }
+}
+
+/**
+ * 组合截面在给定加权口径下的**等效线膨胀系数**。
+ *
+ * ```text
+ *   均匀升温（轴力）  α_ax = Σ(n_iA_i)·α_i / Σ(n_iA_i)   ← 权重 ∝ E_iA_i
+ *   温度梯度（曲率）  α_f  = Σ(n_iI_i)·α_i / Σ(n_iI_i)   ← 权重 ∝ E_iI_i（绕 y 用 Iu）
+ * ```
+ *
+ * 内核的均匀升温轴力是 `E_ref·A_eq·α·Δt`，代入 α_ax 得 `ΣE_iA_iα_iΔt`；
+ * 梯度弯矩是 `E_ref·I_eq·α·ΔT/h`，代入 α_f 得 `ΣE_iI_iα_iΔT/h`——两者都与
+ * 按分区积分的精确值一致。分区 α 缺失时显式失败（不拿参考材料 α 顶替）。
+ */
+function compositeEquivalentAlpha(
+  trace: CompositeTrace,
+  materials: ReadonlyMap<string, ResolvedMaterial>,
+  label: string,
+  elementId: number,
+  weight: 'axial' | 'flexural',
+): number {
+  // 温度梯度的弯曲权重必须含**平行轴项**：Σ E_i(I_i + A_i·d_i²)·α_i，
+  // 其中 d_i 是分区形心到换算截面形心的距离（梯度沿局部 z）。
+  // 轴力权重仍是 Σ E_iA_i（与形心位置无关）。
+  let centroidZ = 0
+  if (weight === 'flexural') {
+    let sumNA = 0
+    let sumNAz = 0
+    for (const part of trace.parts) {
+      sumNA += part.n * part.A
+      sumNAz += part.n * part.A * part.z
+    }
+    centroidZ = sumNA > 0 ? sumNAz / sumNA : 0
+  }
+  let sumWeight = 0
+  let sumWeightedAlpha = 0
+  const missing: string[] = []
+  for (const part of trace.parts) {
+    const partWeight =
+      weight === 'axial'
+        ? part.n * part.A
+        : part.n * (part.Iu + part.A * (part.z - centroidZ) ** 2)
+    if (!(partWeight > 0)) continue
+    const material = materials.get(part.materialId)
+    if (material === undefined) {
+      throw new Error(
+        `temperature-composite-material-missing: ${label}：单元 ${elementId} 的换算明细引用了不存在的材料 ` +
+          `${JSON.stringify(part.materialId)}；请重新派生或补上材料定义。`,
+      )
+    }
+    const alphaT = material.alphaT
+    if (typeof alphaT !== 'number' || !Number.isFinite(alphaT) || alphaT <= 0) {
+      missing.push(`「${material.name}」（id ${JSON.stringify(material.id)}，role=${part.role}）`)
+      continue
+    }
+    sumWeight += partWeight
+    sumWeightedAlpha += partWeight * alphaT
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `temperature-composite-alpha-missing: ${label}：单元 ${elementId} 是组合截面，` +
+        `但分区材料 ${missing.join('、')} 没有有效的 alphaT（1/K）。组合截面的等效 α 必须按 ` +
+        `E_iA_i / E_iI_i 加权才能得到 ΣE_iA_iα_iΔT / ΣE_iI_iα_iΔT；缺少任一分区的 α 就算不出。` +
+        '请在温度荷载里给 alpha（视为整个截面的等效 α），或在材料定义里补上各分区的 alphaT。',
+    )
+  }
+  if (!(sumWeight > 0)) {
+    throw new Error(
+      `temperature-composite-alpha-missing: ${label}：单元 ${elementId} 的组合截面换算明细里 ` +
+        `没有有效的${weight === 'axial' ? '轴压' : '弯曲'}权重（Σn_iA_i 或 Σn_iI_i 为 0），` +
+        '无法计算等效 α。',
+    )
+  }
+  return sumWeightedAlpha / sumWeight
+}
+
+/**
+ * 组合截面的等效 α（按本次温度荷载需要的分量）。
+ *
+ * 均匀分量与梯度分量同时存在时，IR 里只有一个 `alpha`：若两个等效 α 不同，
+ * **显式失败**并说明怎么改（拆成两条工况），不静默取其中一个。
+ */
+function compositeThermalAlpha(
+  element: AnalysisElement,
+  materials: ReadonlyMap<string, ResolvedMaterial>,
+  label: string,
+  needUniform: boolean,
+  needGradient: boolean,
+): number {
+  const trace = compositeTraceOf(element, label)
+  if (trace === undefined) {
+    throw new Error(
+      `temperature-composite-trace-invalid: ${label}：单元 ${element.id} 没有 props.composite 明细；` +
+        '组合截面必须由派生写出换算明细，不能手写 props 后直接施加温度。',
+    )
+  }
+  const axial = needUniform
+    ? compositeEquivalentAlpha(trace, materials, label, element.id, 'axial')
+    : undefined
+  const flexural = needGradient
+    ? compositeEquivalentAlpha(trace, materials, label, element.id, 'flexural')
+    : undefined
+  if (axial !== undefined && flexural !== undefined) {
+    const scale = Math.max(Math.abs(axial), Math.abs(flexural))
+    if (scale > 0 && Math.abs(axial - flexural) / scale > 1e-9) {
+      throw new Error(
+        `temperature-composite-alpha-ambiguous: ${label}：单元 ${element.id} 的组合截面同时有均匀升温与 ` +
+          `温度梯度，但两者的等效 α 不同（轴力 α_ax=${formatNumber(axial)} 1/K，` +
+          `梯度 α_f=${formatNumber(flexural)} 1/K，来源是 ΣE_iA_iα_i 与 ΣE_iI_iα_i 的权重不同）。` +
+          'IR 的 ElementTemperature 每个单元只有一个 alpha，无法同时精确表达两者。' +
+          '请把均匀升温与梯度拆成两条荷载工况分别施加，或在温度荷载里显式给一个 alpha' +
+          '（视为整个截面的等效 α，由你决定用哪一个）。',
+      )
+    }
+    return axial
+  }
+  return axial ?? flexural!
+}
+
 function appendTemperatureLoad(
   load: TemperatureLoad,
   loadCaseName: string,
@@ -5319,6 +5599,7 @@ function appendTemperatureLoad(
   factor: number,
   members: ReadonlyMap<number, StructMember>,
   materialByMember: ReadonlyMap<number, ResolvedMaterial>,
+  materialById: ReadonlyMap<string, ResolvedMaterial>,
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   elementSectionHeight: ReadonlyMap<number, number>,
@@ -5345,26 +5626,24 @@ function appendTemperatureLoad(
       `派生内部不一致：构件 ${member.id} 没有登记材料；温度荷载取不到 α。请报告这个缺陷。`,
     )
   }
-  // α：荷载显式值覆盖材料值；两者都没有就失败，绝不猜一个热膨胀系数。
+  // α：荷载显式值优先；没给时，单材料构件取参考材料 alphaT，组合截面按
+  // props.composite 的明细算等效 α（轴力 / 梯度权重不同，见 compositeThermalAlpha）。
+  // 两者都没有就失败，绝不猜一个热膨胀系数。
   const loadAlpha: unknown = load.alpha
-  const materialAlpha: unknown = material.alphaT
-  let alpha: number
+  let explicitAlpha: number | undefined
   if (loadAlpha !== undefined) {
     if (typeof loadAlpha !== 'number' || !Number.isFinite(loadAlpha) || loadAlpha <= 0) {
       throw new Error(
         `temperature-alpha-invalid: ${label} 的 alpha=${describeValue(loadAlpha)} 必须是正的有限数（1/K）。`,
       )
     }
-    alpha = loadAlpha
-  } else if (typeof materialAlpha !== 'number' || !Number.isFinite(materialAlpha) || materialAlpha <= 0) {
-    throw new Error(
-      `temperature-alpha-missing: ${label} 没有给出 alpha，构件材料 ${material.name}` +
-        `（id ${material.id}）也没有有效的 alphaT：派生拿不到线膨胀系数，**不猜一个值**。` +
-        '请在温度荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
-    )
-  } else {
-    alpha = materialAlpha
+    explicitAlpha = loadAlpha
   }
+  const materialAlpha: unknown = material.alphaT
+  const materialAlphaValue =
+    typeof materialAlpha === 'number' && Number.isFinite(materialAlpha) && materialAlpha > 0
+      ? materialAlpha
+      : undefined
 
   const dtUniformRaw: unknown = load.dtUniform
   if (typeof dtUniformRaw !== 'number' || !Number.isFinite(dtUniformRaw)) {
@@ -5406,6 +5685,30 @@ function appendTemperatureLoad(
       throw new Error(
         `派生内部不一致：构件 ${member.id} 映射到单元 ${elementId}，但该单元不在派生结果中；` +
           '请报告这个缺陷。',
+      )
+    }
+    // 每个单元各自决定 α：组合截面的换算明细在单元 props 上，且同一条构件
+    // 的细分段（若为组合截面）会共享同一份明细；不在这里按构件级材料一刀切。
+    let alpha: number
+    if (explicitAlpha !== undefined) {
+      // 显式 alpha 视为**整个截面（换算后）的等效 α**：荷载作者为组合截面
+      // 直接给一个值时，不再按分区重算（那会变成"用户说了不算"）。
+      alpha = explicitAlpha
+    } else if (element.props?.['composite'] !== undefined) {
+      alpha = compositeThermalAlpha(
+        element,
+        materialById,
+        label,
+        dtUniform !== 0,
+        dtGradient !== 0,
+      )
+    } else if (materialAlphaValue !== undefined) {
+      alpha = materialAlphaValue
+    } else {
+      throw new Error(
+        `temperature-alpha-missing: ${label} 没有给出 alpha，构件材料 ${material.name}` +
+          `（id ${material.id}）也没有有效的 alphaT：派生拿不到线膨胀系数，**不猜一个值**。` +
+          '请在温度荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
       )
     }
     // 几何非线性实体（hex8-tl）**没有**温度入口：内核 setSolidTemperature 只覆盖
@@ -7588,6 +7891,8 @@ function deriveLoadCases(
   patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
   materialByMember: ReadonlyMap<number, ResolvedMaterial>,
+  /** 材料 id → SI 视图；组合截面温度荷载按分区算等效 α 时要用。 */
+  materialById: ReadonlyMap<string, ResolvedMaterial>,
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementRatios: ReadonlyMap<number, readonly [number, number]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
@@ -7998,6 +8303,7 @@ function deriveLoadCases(
               factor,
               members,
               materialByMember,
+              materialById,
               memberToElements,
               elementById,
               elementSectionHeight,
@@ -9485,6 +9791,8 @@ interface StageBuildContext {
   readonly members: ReadonlyMap<number, StructMember>
   /** 构件 id → 参考材料（SI）；阶段自重的 density 检查从这里取。 */
   readonly materialByMember: ReadonlyMap<number, ResolvedMaterial>
+  /** 材料 id → SI 视图；阶段温度荷载按组合截面的分区算等效 α 时需要。 */
+  readonly materialById: ReadonlyMap<string, ResolvedMaterial>
   readonly patterns: readonly LoadPattern[]
   readonly memberToElements: ReadonlyMap<number, readonly number[]>
   readonly memberToNodes: ReadonlyMap<number, readonly number[]>
@@ -10054,6 +10362,7 @@ function deriveStageLoadCase(
     ctx.patterns,
     ctx.members,
     ctx.materialByMember,
+    ctx.materialById,
     ctx.memberToElements,
     ctx.elementRatios,
     ctx.elementById,
@@ -11792,6 +12101,7 @@ function deriveInternal(
     patterns,
     memberById,
     materialByMember,
+    materialById,
     memberToElements,
     elementRatios,
     elementById,
@@ -11889,6 +12199,7 @@ function deriveInternal(
         analysisType: declaredAnalysisType,
         members: memberById,
         materialByMember,
+        materialById,
         patterns,
         memberToElements,
         memberToNodes,

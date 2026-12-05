@@ -4806,6 +4806,39 @@ export class FemrsSolver implements StructSolverService {
 
     const moments = sectionMoments(element, props)
     const local = localFrameMoments(element, props, moments, { u: bDir, v: hDir }, e2, e3)
+    // 组合截面（P2-B）：IR 同时给 `density`（等效密度 ρ_eq）与 `massPerLength`
+    // （真实线质量 Σρ_iA_i）。求解器对杆件只认 `density × A × L`，一旦两者
+    // 不自洽（例如手写 IR 或用旧派生），质量会静默偏离 ΣρA。派生层已经保证
+    // `ρ_eq·A_eq = massPerLength`，这里做**消费侧**最后一道对拍：不一致就
+    // 显式失败，不让"质量看起来正常、频率略偏"进结果。
+    const massPerLength = props['massPerLength']
+    if (massPerLength !== undefined) {
+      if (
+        typeof massPerLength !== 'number' ||
+        !Number.isFinite(massPerLength) ||
+        massPerLength <= 0
+      ) {
+        throw new Error(
+          `单元 ${element.id} 的 props.massPerLength=${describeValue(massPerLength)} 非法：` +
+            '真实线质量必须是正的有限数（kg/m）。组合截面的质量链不允许这个键坏掉。',
+        )
+      }
+      const density = this.#density(element)
+      if (density !== undefined) {
+        const computed = density * moments.A
+        const relative = Math.abs(computed - massPerLength) / massPerLength
+        if (relative > 1e-9) {
+          throw new Error(
+            `mass-per-length-inconsistent: 单元 ${element.id} 的 props.density×A = ` +
+              `${computed} kg/m，与 props.massPerLength=${massPerLength} kg/m ` +
+              `相差 ${(relative * 100).toFixed(6)}%。` +
+              '组合截面的 density 必须是等效密度 ρ_eq = Σρ_iA_i / A_eq；' +
+              '两者不一致时 femrs 会按 density×A×L 装配质量 / 自重，' +
+              '结果会静默偏离真实质量。请重新派生，不要手写这两个键。',
+          )
+        }
+      }
+    }
 
     return {
       E,

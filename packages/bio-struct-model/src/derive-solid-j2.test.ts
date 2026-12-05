@@ -7,7 +7,7 @@
  *    props 不带 `fy` / `hardening`（旧文档 IR 逐位不变）；
  *  - 材料非线性（`'material'`）：8 顶点 → `hex8-j2`，props 带 `fy` / `hardening`
  *    （H 缺省写 0）；缺 `fy`、tet4、框架 / 面、与几何 / 线性工况混用一律显式拒绝。
- *  - 规则指纹升到 `default/v30`。
+ *  - 规则指纹升到 `default/v31`。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -253,9 +253,9 @@ test('J2 派生：未知 nonlinearity 值 → 显式失败（不猜）', () => {
   )
 })
 
-test('规则指纹：实体材料非线性升到 default/v30', () => {
-  assert.equal(DEFAULT_RULES.fingerprint, 'default/v30')
-  assert.equal(deriveAnalysisModel(model()).fingerprint, 'default/v30')
+test('规则指纹：实体材料非线性升到 default/v31', () => {
+  assert.equal(DEFAULT_RULES.fingerprint, 'default/v31')
+  assert.equal(deriveAnalysisModel(model()).fingerprint, 'default/v31')
 })
 
 test('J2 派生：fy / H 变化都改变 inputHash（结果必须过期）', () => {

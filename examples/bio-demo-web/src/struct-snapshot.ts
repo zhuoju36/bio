@@ -256,7 +256,7 @@ export interface StructSnapshot {
    */
   readonly memberToElements?: Readonly<Record<string, readonly number[]>>
   /**
-   * 当前派生规则指纹（`DerivationResult.fingerprint`，形如 `default/v30`）。
+   * 当前派生规则指纹（`DerivationResult.fingerprint`，形如 `default/v31`）。
    *
    * 为什么状态栏要它：用户需要知道"眼前这份模型是按哪套派生规则算的"——
    * 规则变了但 IR 未变时，结果的中立性只能靠指纹说明。没有结果时它也存在，

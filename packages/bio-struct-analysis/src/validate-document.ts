@@ -9631,16 +9631,30 @@ function checkFrameSection(
     return
   }
   const referenceMaterialId: unknown = composite['referenceMaterialId']
-  if (referenceMaterialId !== undefined) {
-    if (typeof referenceMaterialId !== 'string' || !materialById.has(referenceMaterialId)) {
-      add(
-        'section-reference-material-missing',
-        `${label} 的 composite.referenceMaterialId=${describeValue(referenceMaterialId)} 不存在；` +
-          `可用材料：${[...materialById.keys()].join(' / ') || '（空）'}。`,
-        'error',
-        `frameSections[${index}].composite.referenceMaterialId`,
-      )
-    }
+  if (referenceMaterialId === undefined) {
+    // 字段省略是类型契约允许的（缺省 = parts[0].materialId），但"换算基准"会
+    // 改变 EA = E_ref·A_eq / EI = E_ref·I_eq 的数值，必须让人看得见这次用了
+    // 哪一块材料当基准；不给 warning 的话，用户以为"没填 = 没基准"。
+    add(
+      'section-reference-material-defaulted',
+      `${label} 未给 composite.referenceMaterialId：派生按 parts[0].materialId 作为换算基准 E_ref。` +
+        'SRC / CFST 的 EA = E_ref·A_eq、EI = E_ref·I_eq 都随这个基准变化' +
+        '（E_ref·A_eq 本身与基准无关）；若这不是你要的基准（例如想以钢材为基准），' +
+        '请显式给出 referenceMaterialId。',
+      'warning',
+      `frameSections[${index}].composite.referenceMaterialId`,
+    )
+  } else if (
+    typeof referenceMaterialId !== 'string' ||
+    !materialById.has(referenceMaterialId)
+  ) {
+    add(
+      'section-reference-material-missing',
+      `${label} 的 composite.referenceMaterialId=${describeValue(referenceMaterialId)} 不存在；` +
+        `可用材料：${[...materialById.keys()].join(' / ') || '（空）'}。`,
+      'error',
+      `frameSections[${index}].composite.referenceMaterialId`,
+    )
   }
   for (const key of ['code', 'confinement', 'slip'] as const) {
     const value: unknown = composite[key]
