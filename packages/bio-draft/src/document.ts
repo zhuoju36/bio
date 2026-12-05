@@ -524,7 +524,21 @@ function toGroups(value: unknown, entityCount: number): readonly DraftGroup[] {
  * 换后端时行为必须一致。
  */
 export function createDocumentFromJson(json: string): DraftDocument {
-  const raw = JSON.parse(json) as RawDrawing
+  return createDocumentFromRaw(JSON.parse(json))
+}
+
+/**
+ * 用**已经解析过**的后端扁平 JSON 结构建文档。
+ *
+ * 与 {@link createDocumentFromJson} 是同一套降级规则，只是省掉一次
+ * `JSON.parse`：原生 sidecar 是逐行解析 NDJSON 的，若最后再把整份结构
+ * `JSON.stringify` 回字符串交给 `JSON.parse`，356 万图元时白白多占一份
+ * 几百 MB 的字符串。
+ *
+ * `raw` 按不可信输入处理（字段可能缺失 / 类型不对），坏图元逐条降级。
+ */
+export function createDocumentFromRaw(rawInput: unknown): DraftDocument {
+  const raw = (rawInput ?? {}) as RawDrawing
   // 图元数组里可能混着 `null` / 标量（手改或截断的 JSON）：整条丢弃，
   // 其余照常解析——一个坏图元不该让整张图纸打不开。
   const rawEntities: readonly unknown[] = Array.isArray(raw?.entities) ? raw.entities : []
