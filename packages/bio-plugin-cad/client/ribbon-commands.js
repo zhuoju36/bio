@@ -290,8 +290,9 @@ export function createCadRibbonCommands({ viewportOf, notify }) {
           groupLabel: group.label,
           order: baseOf(groupIndex) + index,
           // AutoCAD 习惯：动作/工具是大按钮（图标在上），开关类是小按钮。
-          // 除平台「开始（文件）」页外，CAD 页签按钮一律小按钮。
-          size: shellTab === 'file' ? 'large' : 'small',
+          // 文件页只允许命令显式声明 small（平台「新建」保持大按钮）；
+          // 其余 CAD 页签一律小按钮。
+          size: entry.size === 'small' ? 'small' : (shellTab === 'file' ? 'large' : 'small'),
           icon: iconOf(entry.icon ?? commandId),
           ...(entry.hint !== undefined ? { hint: entry.hint } : {}),
           ...(hasCheck ? { checked: () => isChecked(commandId, readState()) } : {}),

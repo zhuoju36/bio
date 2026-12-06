@@ -100,7 +100,7 @@ test('ribbon：绘图页（开始）与管���页分组齐全', () => {
   }
   const manage = buildRibbonTabs().find((tab) => tab.id === 'manage')
   assert.ok(manage !== undefined)
-  assert.deepEqual(manage.groups.map((group) => group.label), ['图层', '编组', '块'])
+  assert.deepEqual(manage.groups.map((group) => group.label), ['图层', '编组', '块', '外部参照'])
   const block = manage.groups.find((group) => group.label === '块')
   assert.ok(block.buttons.length >= 2)
   assert.ok(block.buttons.every((button) => button.unavailable === undefined))

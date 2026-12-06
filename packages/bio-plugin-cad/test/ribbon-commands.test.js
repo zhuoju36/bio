@@ -173,14 +173,22 @@ test('布局页签：布局/视口/空间三组齐全', () => {
   assert.equal(find(inLayout.commands, 'cmd:layoutExport').enabled(), true)
 })
 
-test('文件页：打开/保存/另存为 + 外部参照', () => {
+test('文件页：文件组（一大三小）+ 导入/导出组；外部参照在管理页', () => {
   const { commands } = build()
   const file = commands.filter((command) => command.tab === 'file')
-  for (const id of ['cmd:fileOpen', 'cmd:fileSave', 'cmd:fileSaveAs', 'cmd:export']) {
+  for (const id of ['cmd:fileOpen', 'cmd:fileSave', 'cmd:fileSaveAs']) {
     assert.ok(file.some((command) => command.id === shellCommandId(id)), `文件页缺 ${id}`)
   }
+  const io = file.filter((command) => command.group === 'io')
+  assert.deepEqual(io.map((command) => command.id), ['cad.cmd.export'])
+  // 文件组：打开/保存/另存为小按钮；导出 DXF 小按钮
+  for (const id of ['cmd:fileOpen', 'cmd:fileSave', 'cmd:fileSaveAs', 'cmd:export']) {
+    assert.equal(find(commands, id).size, 'small', `${id} 应为小按钮`)
+  }
   for (const id of ['cmd:xrefAttach', 'cmd:xrefManage', 'cmd:xrefReload', 'cmd:xrefUnload']) {
-    assert.ok(file.some((command) => command.id === shellCommandId(id)), `文件页缺参照 ${id}`)
+    const xref = find(commands, id)
+    assert.equal(xref.tab, 'cad.manage', `${id} 应在管理页`)
+    assert.equal(xref.size, 'small')
   }
 })
 
