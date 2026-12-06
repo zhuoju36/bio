@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { rectFromPoints, selectInRect } from '../client/selection.js'
+
 const noop = () => {}
 
 class Element {
@@ -20,12 +22,39 @@ class Element {
     this.classList = { toggle: noop, add: noop, remove: noop }
     this.id = ''
     this._text = ''
+    /** 交互测试要像真浏览器一样派发 pointer/key 事件。 */
+    this._listeners = new Map()
   }
   append(...nodes) { this.children.push(...nodes) }
   prepend(...nodes) { this.children.unshift(...nodes) }
   remove() {}
-  addEventListener() {}
-  removeEventListener() {}
+  addEventListener(type, handler) {
+    const listeners = this._listeners.get(type) ?? []
+    listeners.push(handler)
+    this._listeners.set(type, listeners)
+  }
+  removeEventListener(type, handler) {
+    const listeners = this._listeners.get(type) ?? []
+    this._listeners.set(type, listeners.filter((item) => item !== handler))
+  }
+  /** 测试桩：按注册顺序同步派发一个事件。 */
+  dispatch(type, init = {}) {
+    const listeners = this._listeners.get(type) ?? []
+    for (const handler of [...listeners]) {
+      handler({
+        type,
+        target: this,
+        currentTarget: this,
+        pointerId: 1,
+        button: 0,
+        shiftKey: false,
+        clientX: 0,
+        clientY: 0,
+        preventDefault: noop,
+        ...init,
+      })
+    }
+  }
   setPointerCapture() {}
   releasePointerCapture() {}
   hasPointerCapture() { return false }
@@ -90,15 +119,29 @@ function installDom() {
     addEventListener: noop,
     removeEventListener: noop,
   }
+  const windowListeners = new Map()
   globalThis.window = {
-    addEventListener: noop,
-    removeEventListener: noop,
+    addEventListener(type, handler) {
+      const listeners = windowListeners.get(type) ?? []
+      listeners.push(handler)
+      windowListeners.set(type, listeners)
+    },
+    removeEventListener(type, handler) {
+      const listeners = windowListeners.get(type) ?? []
+      windowListeners.set(type, listeners.filter((item) => item !== handler))
+    },
     devicePixelRatio: 1,
     dispatchEvent: (event) => {
       stateEvents.push(event)
       return true
     },
     __draftViewportApi: undefined,
+  }
+  /** 测试桩：向 window 派发键盘事件（Esc/Enter 的真实入口）。 */
+  globalThis.__dispatchWindowKey = (key, init = {}) => {
+    for (const handler of [...(windowListeners.get('keydown') ?? [])]) {
+      handler({ key, target: null, preventDefault: noop, ...init })
+    }
   }
   globalThis.ResizeObserver = class { observe() {} disconnect() {} }
   globalThis.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options?.detail } }
@@ -600,6 +643,213 @@ test('视口：DWG 默认截断 / 层过滤 / DWG 外部参照（P-DWG）', asyn
     assert.deepEqual(errors, [], `不应有监听器错误：${errors.join(' | ')}`)
   } finally {
     console.error = originalError
+    dispose()
+  }
+})
+
+/* ── 点击-点击框选 / 十字光标（AutoCAD 交互） ───────────────── */
+
+/** 挂载一个视口；调用方负责 dispose()。 */
+async function mountViewport() {
+  installDom()
+  const { draftViewportPanel } = await import('../client/viewport.js')
+  const dispose = draftViewportPanel.mount(new Element('div'))
+  // 首屏图纸是异步 fetch + applyLoadedDrawing（与既有测试同一等待口径）。
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const api = globalThis.window.__draftViewportApi
+  assert.ok(api !== undefined, '视口 API 应已就绪')
+  return { api, dispose }
+}
+
+/** 在画布上派发 pointer 事件（client 坐标 = 世界→屏幕结果）。 */
+function pointer(api, type, at, init = {}) {
+  api.canvasElement().dispatch(type, { clientX: at.x, clientY: at.y, ...init })
+}
+
+/** 一次真实点击：pointerdown + pointerup。 */
+function clickAt(api, at, init = {}) {
+  pointer(api, 'pointerdown', at, init)
+  pointer(api, 'pointerup', at, init)
+}
+
+test('视口：点击-点击框选——首次点击不完成，移动只更新，第二次完成窗口/交叉', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    api.editor.clearSelection()
+    api.refresh()
+
+    // 窗口（左→右）：第一次点击只设起点，pointerup 也不能完成。
+    const windowStart = api.worldToScreen(-5, 105)
+    const windowEnd = api.worldToScreen(105, -5)
+    clickAt(api, windowStart)
+    assert.equal(api.selectionState().pending, true, '第一次点击进入框选待定')
+    assert.equal(api.state().selected, 0, '第一次点击不完成选择')
+    assert.equal(api.commandPrompt().active, true)
+    assert.match(api.commandPrompt().text, /指定对角点/)
+
+    pointer(api, 'pointermove', windowEnd)
+    assert.equal(api.selectionState().pending, true, '移动不完成选择')
+    assert.equal(api.state().selected, 0)
+    assert.ok(api.selectionState().box !== null, '移动应更新橡皮筋矩形')
+    assert.equal(api.selectionState().mode, 'window', '左→右是窗口')
+
+    const expectedWindow = selectInRect(
+      api.editor.visibleEntities(),
+      rectFromPoints(-5, 105, 105, -5),
+      'window',
+    )
+    clickAt(api, windowEnd)
+    assert.equal(api.selectionState().pending, false, '第二次点击结束待定')
+    assert.equal(api.selectionState().box, null, '完成后橡皮筋清掉')
+    assert.equal(api.commandPrompt().active, false, '完成后提示清除')
+    assert.equal(api.state().selected, expectedWindow.length)
+    assert.ok(api.state().selected >= 1)
+
+    // 交叉（右→左）：绿框，选中碰到/穿过的图元。
+    api.editor.clearSelection()
+    api.refresh()
+    const crossingStart = api.worldToScreen(105, -5)
+    const crossingEnd = api.worldToScreen(95, 5)
+    clickAt(api, crossingStart)
+    assert.equal(api.selectionState().pending, true)
+    pointer(api, 'pointermove', crossingEnd)
+    assert.equal(api.selectionState().mode, 'crossing', '右→左是交叉')
+    const expectedCrossing = selectInRect(
+      api.editor.visibleEntities(),
+      rectFromPoints(105, -5, 95, 5),
+      'crossing',
+    )
+    assert.ok(expectedCrossing.length >= 1, '交叉框应碰到图元')
+    clickAt(api, crossingEnd)
+    assert.equal(api.state().selected, expectedCrossing.length)
+
+    // Enter 也能完成（可访问性快捷键）：用当前指针位置作对角点。
+    api.editor.clearSelection()
+    api.refresh()
+    clickAt(api, windowStart)
+    pointer(api, 'pointermove', windowEnd)
+    globalThis.__dispatchWindowKey('Enter')
+    assert.equal(api.selectionState().pending, false, 'Enter 完成框选')
+    assert.ok(api.state().selected >= 1)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口：空白两次同点清空选择；Esc 取消框选保留选择集', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    api.selectAll()
+    const before = api.state().selected
+    assert.ok(before > 0)
+
+    // 空白处两次同点 = 单击空白：AutoCAD 清空选择。
+    const empty = api.worldToScreen(105, 105)
+    clickAt(api, empty)
+    assert.equal(api.selectionState().pending, true, '第一次空白点击进入待定')
+    assert.equal(api.state().selected, before, '待定期间不动选择集')
+    clickAt(api, empty)
+    assert.equal(api.selectionState().pending, false)
+    assert.equal(api.state().selected, 0, '同点第二次点击清空选择')
+    assert.equal(api.commandPrompt().active, false)
+
+    // Esc 取消：只清橡皮筋/提示，不清选择集。
+    api.editor.clearSelection()
+    api.editor.select(api.editor.entities[0]?.id ?? null)
+    const selectedBeforeEscape = api.state().selected
+    clickAt(api, empty)
+    assert.equal(api.selectionState().pending, true)
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.selectionState().pending, false, 'Esc 取消框选')
+    assert.equal(api.selectionState().box, null)
+    assert.equal(api.state().selected, selectedBeforeEscape, 'Esc 不清空已有选择')
+    assert.equal(api.commandPrompt().active, false, 'Esc 后提示清除')
+
+    // 右键同样取消框选（不弹快捷菜单、不动选择集）。
+    clickAt(api, empty)
+    assert.equal(api.selectionState().pending, true)
+    pointer(api, 'pointerdown', { x: 400, y: 300 }, { button: 2 })
+    assert.equal(api.selectionState().pending, false, '右键取消框选')
+    assert.equal(api.selectionState().box, null)
+    assert.equal(api.state().selected, selectedBeforeEscape, '右键取消不清空选择')
+    assert.equal(api.commandPrompt().active, false)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口：命中图元单击直接选中、Shift 加选，拖拽平移不受影响', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    api.editor.clearSelection()
+    api.refresh()
+
+    // 命中底部线中点：单击直接选中，不进入框选待定。
+    clickAt(api, api.worldToScreen(50, 0))
+    assert.equal(api.selectionState().pending, false, '命中图元不进入框选')
+    assert.equal(api.state().selected, 1)
+
+    // Shift + 点圆的象限点：加选。
+    clickAt(api, api.worldToScreen(60, 50), { shiftKey: true })
+    assert.equal(api.state().selected, 2, 'Shift 加选仍工作')
+
+    // 中键拖拽平移：视图偏移变化，不改变选择集。
+    const beforePan = api.viewInfo().view
+    const selectedBeforePan = api.state().selected
+    pointer(api, 'pointerdown', { x: 400, y: 300 }, { button: 1 })
+    pointer(api, 'pointermove', { x: 460, y: 340 }, { button: 1 })
+    pointer(api, 'pointerup', { x: 460, y: 340 }, { button: 1 })
+    const afterPan = api.viewInfo().view
+    assert.notEqual(afterPan.offsetX, beforePan.offsetX, '中键拖拽应平移视图')
+    assert.notEqual(afterPan.offsetY, beforePan.offsetY)
+    assert.equal(api.state().selected, selectedBeforePan, '平移不改选择集')
+
+    // 框选待定期间中键平移仍然优先：不把 pan 位移当成对角点。
+    api.editor.clearSelection()
+    api.refresh()
+    const emptyCorner = api.worldToScreen(14000, 11000)
+    clickAt(api, emptyCorner)
+    assert.equal(api.selectionState().pending, true, '空白点进入框选待定')
+    const beforePendingPan = api.viewInfo().view
+    pointer(api, 'pointerdown', { x: 400, y: 300 }, { button: 1 })
+    pointer(api, 'pointermove', { x: 430, y: 320 }, { button: 1 })
+    pointer(api, 'pointerup', { x: 430, y: 320 }, { button: 1 })
+    const afterPendingPan = api.viewInfo().view
+    assert.notEqual(afterPendingPan.offsetX, beforePendingPan.offsetX, '待定期间中键平移生效')
+    assert.equal(api.selectionState().pending, true, '平移不结束框选待定')
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.selectionState().pending, false)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口：十字光标覆盖层随指针显示/隐藏，不拦截点击', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    const canvas = api.canvasElement()
+    const overlay = api.crosshairElement()
+    assert.equal(overlay.dataset.role, 'cad-crosshair')
+    assert.match(overlay.style.cssText, /pointer-events:none/, '覆盖层不能拦截点击')
+    assert.match(canvas.style.cssText, /cursor:none/, '画布隐藏系统指针')
+    assert.equal(api.selectionState().crosshair.visible, false, '初始不在画布内')
+
+    // 进入画布：显示并跟手。
+    pointer(api, 'pointerenter', { x: 200, y: 180 })
+    assert.equal(api.selectionState().crosshair.visible, true)
+    assert.equal(overlay.style.display, 'block')
+    pointer(api, 'pointermove', { x: 240, y: 210 })
+    assert.equal(api.selectionState().crosshair.x, 240)
+    assert.equal(api.selectionState().crosshair.y, 210)
+
+    // 离开画布：隐藏。
+    pointer(api, 'pointerleave', { x: 240, y: 210 })
+    assert.equal(api.selectionState().crosshair.visible, false)
+    assert.equal(overlay.style.display, 'none')
+  } finally {
     dispose()
   }
 })

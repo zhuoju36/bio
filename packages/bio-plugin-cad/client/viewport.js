@@ -43,7 +43,7 @@ import {
   viewportAt,
   viewportScaleLabel,
 } from './layouts.js'
-import { drawScene } from './viewport/paint.js'
+import { CROSSHAIR_PICKBOX, drawCrosshair as paintCrosshair, drawScene } from './viewport/paint.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
 import { PARAM_DEFAULTS } from './params.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
@@ -80,9 +80,23 @@ export const draftViewportPanel = {
     wrapper.append(area)
 
     const canvas = document.createElement('canvas')
-    canvas.style.cssText = 'display:block;width:100%;height:100%'
+    // AutoCAD 习惯：画布隐藏系统鼠标指针，由覆盖层画十字光标 + 拾取框。
+    canvas.style.cssText = 'display:block;width:100%;height:100%;cursor:none'
     area.append(canvas)
     const context = canvas.getContext('2d')
+
+    // 十字光标覆盖层：独立画布，`pointer-events:none` 不拦截点击。
+    //
+    // 不画进主画布有两个硬理由：
+    //  1. 导出/截图取的是主画布像素，光标不应出现在结果里；
+    //  2. 光标每帧都跟随指针重绘，混进 drawScene 会让整张图纸也跟着重画。
+    // 叠放顺序：在 hud/status 之前 append，提示文字仍在光标之上。
+    const crosshairLayer = document.createElement('canvas')
+    crosshairLayer.dataset.role = 'cad-crosshair'
+    crosshairLayer.style.cssText =
+      'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;display:none'
+    area.append(crosshairLayer)
+    const crosshairContext = crosshairLayer.getContext('2d')
 
     const hud = document.createElement('div')
     hud.style.cssText =
@@ -164,8 +178,20 @@ export const draftViewportPanel = {
     /** 光标下的夹点（悬停高亮 + 点击开始拉伸）。 */
     let hoverGrip = null
     let drag = null
-    /** 框选矩形（世界坐标），拖拽中才非空。 */
+    /** 框选矩形（世界坐标）；点击-点击框选待定期间才非空。 */
     let selectionBox = null
+    /**
+     * 点击-点击框选的起点（AutoCAD 语义）。
+     *
+     * 第一次左键点空白记录 anchor，移动只更新橡皮筋；第二次左键才完成选择。
+     * 非空时 `selectionBox` 就是从 anchor 到当前指针的矩形。
+     */
+    let boxAnchor = null
+    /** 当前框选方向：true = 交叉（绿，右→左），false = 窗口（蓝，左→右）。 */
+    let selectionCrossing = false
+    /** 十字光标：是否在画布内 + 最近一次指针位置（CSS 像素）。 */
+    let cursorInside = false
+    const cursorPoint = { x: 0, y: 0 }
     let drawing = null
     /**
      * 本次打开的加载事实（DWG 截断/只读/总实体数）。
@@ -331,6 +357,15 @@ export const draftViewportPanel = {
           step: 'layout',
         }
       }
+      // AutoCAD 点击-点击框选：第一点落下后提示"指定对角点"。
+      if (tool === 'select' && boxAnchor !== null) {
+        return {
+          text: '指定对角点（Esc/右键取消，Enter 完成）',
+          active: true,
+          tool: 'select',
+          step: 'box',
+        }
+      }
       const info = TOOLS[tool]
       if (info === undefined) return { text: '', active: false }
       if (session === null || (tool === 'select' && pendingText === null)) {
@@ -381,10 +416,12 @@ export const draftViewportPanel = {
             textHeight: currentTextHeight(),
           })
         : null
-      // 换工具就丢掉"已选第一条线"与未提交的文字输入。
+      // 换工具就丢掉"已选第一条线"、未提交的文字输入与未完成的框选起点。
       pending.id = null
       pendingText = null
-      canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
+      boxAnchor = null
+      selectionBox = null
+      selectionCrossing = false
       if (next !== 'select') {
         emitMessage('echo', `命令: ${TOOLS[next]?.label ?? next}`)
       }
@@ -682,6 +719,9 @@ export const draftViewportPanel = {
         context, width, height, scale: view.scale, error, drawing, editor, session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
+        // 点击-点击框选：橡皮筋方向（交叉绿 / 窗口蓝）与"指定对角点"状态
+        selectionCrossing,
+        boxSelectPending: boxAnchor !== null,
         // P325：图层颜色来自文档（缺省由 paint.js 的色板决定）
         layerColors: Object.fromEntries(layerColors),
         // 标注 / 文字样式：渲染按图元的 style 名查表（缺失回退 Standard）
@@ -697,6 +737,115 @@ export const draftViewportPanel = {
         paperToScreen,
         paperEntities,
       })
+
+    /* ── 十字光标 / 拾取框（覆盖层） ─────────────────────────── */
+
+    /** 重绘十字光标覆盖层（只在指针移动/尺寸变化时调用，不碰主画布）。 */
+    function drawCrosshairLayer() {
+      if (!cursorInside) return
+      paintCrosshair(crosshairContext, {
+        x: cursorPoint.x,
+        y: cursorPoint.y,
+        width: width(),
+        height: height(),
+      })
+    }
+
+    /** 指针在画布内：显示覆盖层并更新到当前 CSS 像素位置。 */
+    function updateCursor(screenX, screenY) {
+      // 指针捕获（拖拽夹点/中键平移）会把画布外的事件也送到这里：
+      // 出了画布就不该有十字光标（与 pointerleave 同一口径）。
+      if (screenX < 0 || screenY < 0 || screenX > width() || screenY > height()) {
+        hideCursor()
+        return
+      }
+      cursorPoint.x = screenX
+      cursorPoint.y = screenY
+      if (!cursorInside) {
+        cursorInside = true
+        crosshairLayer.style.display = 'block'
+      }
+      drawCrosshairLayer()
+    }
+
+    /** 指针离开画布：隐藏覆盖层（系统指针在画布内本来就是隐藏的）。 */
+    function hideCursor() {
+      if (!cursorInside) return
+      cursorInside = false
+      crosshairLayer.style.display = 'none'
+      // 清掉上一帧，避免覆盖层再次显示时残留一条旧十字线。
+      crosshairContext.clearRect(0, 0, width(), height())
+    }
+
+    /**
+     * 主画布与覆盖层按 devicePixelRatio 重建后备缓冲。
+     *
+     * 覆盖层只画 1 CSS px 线：transform 交给 DPR，绘制坐标仍是 CSS 像素，
+     * Retina 上得到 1 物理像素对齐的线（paint.js 里再补 0.5 像素对齐）。
+     */
+    function resizeBackingStores() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      canvas.width = Math.round(width() * dpr)
+      canvas.height = Math.round(height() * dpr)
+      context.setTransform(dpr, 0, 0, dpr, 0, 0)
+      crosshairLayer.width = Math.round(width() * dpr)
+      crosshairLayer.height = Math.round(height() * dpr)
+      crosshairContext.setTransform(dpr, 0, 0, dpr, 0, 0)
+      drawCrosshairLayer()
+    }
+
+    /* ── 点击-点击框选（AutoCAD） ─────────────────────────────── */
+
+    /** 丢弃未完成的框选（不碰选择集；取消/切换工具/切换空间共用）。 */
+    function clearBoxSelection() {
+      boxAnchor = null
+      selectionBox = null
+      selectionCrossing = false
+    }
+
+    /** Esc / 右键取消框选：清掉橡皮筋并结束"指定对角点"提示。 */
+    function cancelBoxSelection() {
+      clearBoxSelection()
+      refreshPrompt()
+      draw()
+    }
+
+    /**
+     * 完成框选（第二次左键）。
+     *
+     * 两次点击几乎重合 = 单击空白：AutoCAD 在这种情况下清空选择，而不是
+     * 得到一个零面积窗口。判定用屏幕像素（3px），与缩放无关。
+     */
+    function finishBoxSelection(screenX, screenY) {
+      const anchor = boxAnchor
+      if (anchor === null) return
+      const [worldX, worldY] = toWorld(screenX, screenY)
+      const samePoint = Math.abs(screenX - anchor.startX) + Math.abs(screenY - anchor.startY) <= 3
+      clearBoxSelection()
+      if (samePoint) {
+        if (!anchor.additive) {
+          editor.clearSelection()
+          flashStatus('已取消选择')
+        }
+        refresh()
+        return
+      }
+      const rect = rectFromPoints(anchor.startWorldX, anchor.startWorldY, worldX, worldY)
+      // 从左往右 = 窗口（全包），从右往左 = 交叉（碰到）
+      const mode = selectionMode(anchor.startWorldX, worldX)
+      const ids = selectInRect(editor.visibleEntities(), rect, mode)
+      if (anchor.additive) {
+        // Shift + 框选：从选择集里移除（AutoCAD 习惯）
+        const removed = editor.removeSelection(ids)
+        flashStatus(`${mode === 'window' ? '窗口' : '交叉'}移除 · ${removed} 个图元`)
+      } else {
+        editor.setSelection(ids)
+        flashStatus(
+          `${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`,
+        )
+      }
+      refresh()
+    }
 
     /**
      * 视口状态快照：外壳功能区的 enabled/checked 全部从这里读。
@@ -830,6 +979,8 @@ export const draftViewportPanel = {
 
     const syncHover = (event) => {
       const { screenX, screenY } = localPoint(event)
+      // 十字光标跟手：位置每帧更新，但只重绘覆盖层，不触发整张图纸重画。
+      updateCursor(screenX, screenY)
       // 布局空间用纸面坐标：同一个 hover 字段既可以是模型点，也可以是纸面点，
       // 指针处理按 space 分支解释（不在纸面上做捕捉/夹点）。
       const [worldX, worldY] = screenToSpace(screenX, screenY)
@@ -888,6 +1039,11 @@ export const draftViewportPanel = {
           drag = null
           hoverGrip = null
           refresh()
+          return
+        }
+        // 框选待定时右键 = 取消框选（不弹快捷菜单）
+        if (boxAnchor !== null) {
+          cancelBoxSelection()
           return
         }
         // 右键 = 快捷菜单（AutoCAD 习惯）
@@ -964,6 +1120,12 @@ export const draftViewportPanel = {
         return
       }
 
+      // 点击-点击框选：第二次左键完成（即使落点在图元上，也按对角点解释）
+      if (tool === 'select' && boxAnchor !== null) {
+        finishBoxSelection(screenX, screenY)
+        return
+      }
+
       // 指针型命令（修剪/延伸/圆角/倒角/等分）：点一次执行一次
       const pointerEntry = COMMANDS[`tool:${tool}`]
       if (pointerEntry !== undefined && pointerEntry.kind === 'pointer') {
@@ -1030,29 +1192,49 @@ export const draftViewportPanel = {
         return
       }
 
-      // 空白处按下 = 开始框选（AutoCAD：左拖框选，中键平移）
-      drag = {
-        mode: 'box',
+      // 空白处第一次左键 = 记录框选起点（AutoCAD 点击-点击，不靠拖拽完成）。
+      //
+      // 起点用**未捕捉**的世界坐标：对象捕捉是绘图/夹点用的，框选对角点不该
+      // 被图元端点吸走。Shift 在这里记成"加选/移除"模式，第二次点击才生效。
+      const [anchorWorldX, anchorWorldY] = toWorld(screenX, screenY)
+      boxAnchor = {
         startX: screenX,
         startY: screenY,
-        startWorldX: worldX,
-        startWorldY: worldY,
-        endWorldX: worldX,
-        endWorldY: worldY,
+        startWorldX: anchorWorldX,
+        startWorldY: anchorWorldY,
         additive: event.shiftKey,
-        moved: false,
       }
-      selectionBox = rectFromPoints(worldX, worldY, worldX, worldY)
-      canvas.setPointerCapture(event.pointerId)
-      refresh()
+      selectionBox = rectFromPoints(anchorWorldX, anchorWorldY, anchorWorldX, anchorWorldY)
+      selectionCrossing = false
+      // 上一条 flash 提示（例如"窗口选择 · 选中 N 个"）会让状态栏看不到
+      // "指定对角点"：开始框选时先把覆盖文案让出来。
+      statusOverride = null
+      clearTimeout(statusTimer)
+      // 不 setPointerCapture：这一路不是拖拽；指针移动只更新橡皮筋。
+      refreshPrompt()
+      draw()
     }
 
     const onPointerMove = (event) => {
       const { screenX, screenY } = syncHover(event)
 
+      // 点击-点击框选待定：移动只更新橡皮筋（方向决定蓝/绿），不完成选择。
+      // `drag === null` 让中键平移优先：平移期间不把 pan 位移当成对角点。
+      if (boxAnchor !== null && drag === null) {
+        const [worldX, worldY] = toWorld(screenX, screenY)
+        selectionBox = rectFromPoints(
+          boxAnchor.startWorldX,
+          boxAnchor.startWorldY,
+          worldX,
+          worldY,
+        )
+        selectionCrossing = selectionMode(boxAnchor.startWorldX, worldX) === 'crossing'
+        draw()
+        return
+      }
+
       if (drag === null) {
-        if (session !== null) draw()
-        else draw()
+        draw()
         return
       }
       if (drag.mode === 'pan') {
@@ -1079,17 +1261,6 @@ export const draftViewportPanel = {
         if (updated !== null) {
           layouts = layouts.map((page) => (page.id === updated.id ? updated : page))
         }
-        draw()
-        return
-      }
-      if (drag.mode === 'box') {
-        const [worldX, worldY] = toWorld(screenX, screenY)
-        drag.endWorldX = worldX
-        drag.endWorldY = worldY
-        if (Math.abs(screenX - drag.startX) + Math.abs(screenY - drag.startY) > 3) {
-          drag.moved = true
-        }
-        selectionBox = rectFromPoints(drag.startWorldX, drag.startWorldY, worldX, worldY)
         draw()
         return
       }
@@ -1154,34 +1325,6 @@ export const draftViewportPanel = {
         return
       }
 
-      if (drag.mode === 'box') {
-        const box = { ...drag }
-        selectionBox = null
-        drag = null
-        if (!box.moved) {
-          // 只是点了一下空白处：取消选择
-          if (!box.additive) editor.clearSelection()
-          refresh()
-          return
-        }
-        const rect = rectFromPoints(box.startWorldX, box.startWorldY, box.endWorldX, box.endWorldY)
-        // 从左往右 = 窗口（全包），从右往左 = 交叉（碰到）
-        const mode = selectionMode(box.startWorldX, box.endWorldX)
-        const ids = selectInRect(editor.visibleEntities(), rect, mode)
-        if (box.additive) {
-          // Shift + 框选：从选择集里移除（AutoCAD 习惯）
-          const removed = editor.removeSelection(ids)
-          flashStatus(`${mode === 'window' ? '窗口' : '交叉'}移除 · ${removed} 个图元`)
-        } else {
-          editor.setSelection(ids)
-          flashStatus(
-            `${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`,
-          )
-        }
-        refresh()
-        return
-      }
-
       if (drag.mode === 'move' && drag.moved) {
         const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
         const preview = drag.snapshot.map((saved) => ({
@@ -1218,6 +1361,8 @@ export const draftViewportPanel = {
     const onWheel = (event) => {
       event.preventDefault()
       const { screenX, screenY } = localPoint(event)
+      // 滚轮也要跟手：缩放时光标位置不变，但十字线不能停在旧位置。
+      updateCursor(screenX, screenY)
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
       if (space !== 'model') {
         // 纸面缩放：保持光标下的纸面点不动。
@@ -1287,6 +1432,11 @@ export const draftViewportPanel = {
           refresh()
           return
         }
+        // 框选待定：Esc 只取消框选（保留已有选择集，与 AutoCAD 一致）。
+        if (boxAnchor !== null) {
+          cancelBoxSelection()
+          return
+        }
         // 第一次 Esc 取消当前命令，再按一次清空选择（AutoCAD 习惯）
         if (pendingText !== null || tool !== 'select' || session !== null) {
           cancelCommand()
@@ -1303,6 +1453,12 @@ export const draftViewportPanel = {
         // 等文字时 Enter 不结束命令：文字由命令栏输入并回车提交。
         if (pendingText !== null) {
           event.preventDefault()
+          return
+        }
+        // 框选待定：Enter 用当前指针位置完成框选（可选快捷键，不必再点一次）。
+        if (boxAnchor !== null) {
+          event.preventDefault()
+          finishBoxSelection(hover.x, hover.y)
           return
         }
         if (space === 'model' && session !== null && session.started) {
@@ -1393,23 +1549,37 @@ export const draftViewportPanel = {
         }
       }
     }
+    // 十字光标：进入/离开画布时显示/隐藏覆盖层（点击仍落在 canvas 上）。
+    const onPointerEnter = (event) => {
+      const { screenX, screenY } = localPoint(event)
+      updateCursor(screenX, screenY)
+    }
+    const onPointerLeave = () => hideCursor()
+
     window.addEventListener('keydown', onKeyDown)
 
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointermove', onPointerMove)
     canvas.addEventListener('pointerup', onPointerUp)
+    canvas.addEventListener('pointerenter', onPointerEnter)
+    canvas.addEventListener('pointerleave', onPointerLeave)
     canvas.addEventListener('dblclick', onDoubleClick)
     canvas.addEventListener('wheel', onWheel, { passive: false })
     canvas.addEventListener('contextmenu', onContextMenu)
 
     const observer = new ResizeObserver(() => {
-      const dpr = Math.min(window.devicePixelRatio, 2)
-      canvas.width = Math.round(width() * dpr)
-      canvas.height = Math.round(height() * dpr)
-      context.setTransform(dpr, 0, 0, dpr, 0, 0)
+      resizeBackingStores()
       draw()
     })
     observer.observe(area)
+
+    // 跨屏拖动 / 系统缩放会改 devicePixelRatio，但元素 CSS 尺寸不变：
+    // ResizeObserver 不触发，必须再听一次 window resize 才保持 1px 线清晰。
+    const onWindowResize = () => {
+      resizeBackingStores()
+      draw()
+    }
+    window.addEventListener('resize', onWindowResize)
 
     const unsubscribe = editor.subscribe(() => refresh())
 
@@ -1723,10 +1893,13 @@ export const draftViewportPanel = {
       selectedViewportId = null
       pendingText = null
       pending.id = null
+      // 布局空间是视口选择，不是几何框选：丢掉模型空间的框选起点。
+      boxAnchor = null
+      selectionBox = null
+      selectionCrossing = false
       session?.cancel()
       session = null
       tool = 'select'
-      canvas.style.cursor = 'default'
       fitLayoutView()
       emitMessage('info', `已切换到布局「${layout.name}」`)
       refresh()
@@ -1739,6 +1912,9 @@ export const draftViewportPanel = {
         selectedViewportId = null
         layoutDrag = null
         pendingText = null
+        boxAnchor = null
+        selectionBox = null
+        selectionCrossing = false
         fit()
         emitMessage('info', '已切换到模型空间')
         refresh()
@@ -3399,6 +3575,10 @@ export const draftViewportPanel = {
     }
 
     function cancelCommand() {
+      if (boxAnchor !== null) {
+        cancelBoxSelection()
+        return { ok: true, message: '已取消框选' }
+      }
       if (pendingText !== null) {
         pendingText = null
         emitMessage('hint', '已取消文字输入')
@@ -4276,6 +4456,41 @@ export const draftViewportPanel = {
         const rect = canvas.getBoundingClientRect?.() ?? { left: 0, top: 0 }
         return { x: rect.left + screenX, y: rect.top + screenY }
       },
+      /**
+       * 供验收脚本/测试：画布与十字光标覆盖层元素。
+       *
+       * 真实鼠标事件要派发到 `canvasElement()`；覆盖层只用于断言
+       * 「pointer-events:none」「离开隐藏」这类 DOM 事实，不参与业务。
+       */
+      canvasElement() {
+        return canvas
+      },
+      crosshairElement() {
+        return crosshairLayer
+      },
+      /** 供验收脚本/测试：框选待定 / 橡皮筋 / 十字光标状态快照。 */
+      selectionState() {
+        return {
+          pending: boxAnchor !== null,
+          box:
+            selectionBox === null
+              ? null
+              : {
+                  minX: selectionBox.minX,
+                  minY: selectionBox.minY,
+                  maxX: selectionBox.maxX,
+                  maxY: selectionBox.maxY,
+                },
+          mode: selectionBox === null ? null : selectionCrossing ? 'crossing' : 'window',
+          additive: boxAnchor?.additive === true,
+          crosshair: {
+            visible: cursorInside,
+            x: cursorPoint.x,
+            y: cursorPoint.y,
+            pickBox: CROSSHAIR_PICKBOX,
+          },
+        }
+      },
       /** 命令栏入口：dock 标签与 AI 工具共用。 */
       commandPrompt,
       runCommandLine,
@@ -4447,10 +4662,7 @@ export const draftViewportPanel = {
         window.dispatchEvent(new CustomEvent('bio:draft-failed', { detail: String(failure.message) }))
       })
 
-    const dpr = Math.min(window.devicePixelRatio, 2)
-    canvas.width = Math.round(width() * dpr)
-    canvas.height = Math.round(height() * dpr)
-    context.setTransform(dpr, 0, 0, dpr, 0, 0)
+    resizeBackingStores()
     setTool('select')
 
     return () => {
@@ -4458,9 +4670,12 @@ export const draftViewportPanel = {
       unsubscribe()
       clearTimeout(statusTimer)
       window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', onWindowResize)
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointermove', onPointerMove)
       canvas.removeEventListener('pointerup', onPointerUp)
+      canvas.removeEventListener('pointerenter', onPointerEnter)
+      canvas.removeEventListener('pointerleave', onPointerLeave)
       canvas.removeEventListener('dblclick', onDoubleClick)
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('contextmenu', onContextMenu)

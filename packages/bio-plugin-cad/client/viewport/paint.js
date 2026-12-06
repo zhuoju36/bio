@@ -34,6 +34,15 @@ const TRIM_COLOR = '#ff8f5a'
 /** 选择模式下的悬停预览色（与修剪的橙色区分开）。 */
 const SELECT_PREVIEW_COLOR = '#7fb2ff'
 const GRID_COLOR = 'rgba(130, 150, 170, 0.16)'
+/**
+ * 十字光标配色：白线 + 深色描边（AutoCAD 的经典组合）。
+ *
+ * 画布是固定的深色绘图面（`#10151c`），与外壳明暗无关；因此不用会随主题
+ * 变暗的 `--bio-text`（浅色主题下是深灰，落在深色画布上几乎看不见）。
+ * 这两个值本文件已有（夹点高亮/描边），复用常量不新增色值。
+ */
+const CROSSHAIR_LIGHT = '#ffffff'
+const CROSSHAIR_DARK = '#0d1117'
 
 /**
  * 读一个 `--bio-*` token 的当前值（跟随主题/切语言后的重绘）。
@@ -284,6 +293,52 @@ export function drawSnapMarker(context, toScreen, snap) {
   context.lineWidth = 1.2
 }
 
+/** 拾取框边长（CSS 像素），与 10px 选择容差同口径。 */
+export const CROSSHAIR_PICKBOX = 10
+
+/**
+ * AutoCAD 十字光标 + 中心拾取框（画在独立的覆盖层画布上）。
+ *
+ * - 线与框都画两遍：深色粗线打底、白色 1px 覆盖。深/浅背景都能看清
+ *   （AutoCAD 白十字 + 黑描边），画布固定的深色底不随主题变。
+ * - 坐标 `+ 0.5`：1 CSS px 线落在物理像素中心，Retina 下不发虚。
+ * - 全宽/全高，不裁剪；覆盖层 `pointer-events:none`，不参与命中。
+ */
+export function drawCrosshair(context, { x, y, width, height }) {
+  context.clearRect(0, 0, width, height)
+  // 屏幕坐标对齐到像素中心；矩形边同样落在 +0.5。
+  const cx = Math.round(x) + 0.5
+  const cy = Math.round(y) + 0.5
+  const half = CROSSHAIR_PICKBOX / 2
+
+  const trace = () => {
+    context.beginPath()
+    // 十字线：全宽 + 全高
+    context.moveTo(0, cy)
+    context.lineTo(width, cy)
+    context.moveTo(cx, 0)
+    context.lineTo(cx, height)
+    // 拾取框：中心方框
+    context.rect(cx - half, cy - half, CROSSHAIR_PICKBOX, CROSSHAIR_PICKBOX)
+  }
+
+  context.save()
+  context.setLineDash([])
+  // 深色描边：白线压在深色底上仍有轮廓，浅色截图/导出里也分得开
+  context.strokeStyle = CROSSHAIR_DARK
+  context.globalAlpha = 0.7
+  context.lineWidth = 3
+  trace()
+  context.stroke()
+  // 白色主线
+  context.strokeStyle = CROSSHAIR_LIGHT
+  context.globalAlpha = 0.95
+  context.lineWidth = 1
+  trace()
+  context.stroke()
+  context.restore()
+}
+
 /** 当前可见的模型图元 + 外部参照（参照以只读虚线画）。 */
 function modelEntities(editor, xrefs) {
   return { native: editor.visibleEntities(), references: Array.isArray(xrefs) ? xrefs : [] }
@@ -377,6 +432,7 @@ export function drawScene(deps) {
     context, width, height, scale, error, drawing, editor, session, hover, lastSnap,
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
     hoverGrip, toScreen, hud, status, statusOverride,
+    selectionCrossing, boxSelectPending,
     space, layout, layoutView, selectedViewportId, xrefs, paperToScreen, paperEntities,
     layerColors, styles,
   } = deps
@@ -478,8 +534,8 @@ export function drawScene(deps) {
       for (const grip of editor.grips()) {
         if (sameGrip(drag?.mode === 'grip' ? drag.grip : null, grip)) continue
         const [gx, gy] = toScreen(grip.x, grip.y)
-        context.fillStyle = sameGrip(hoverGrip, grip) ? '#ffffff' : '#4cc2ff'
-        context.strokeStyle = '#0d1117'
+        context.fillStyle = sameGrip(hoverGrip, grip) ? CROSSHAIR_LIGHT : '#4cc2ff'
+        context.strokeStyle = CROSSHAIR_DARK
         context.lineWidth = 1
         context.fillRect(gx - 4, gy - 4, 8, 8)
         context.strokeRect(gx - 4, gy - 4, 8, 8)
@@ -496,7 +552,14 @@ export function drawScene(deps) {
     // 框选矩形：窗口（从左往右）= 蓝，交叉（从右往左）= 绿。
     // 这两个颜色与 AutoCAD 一致，用户靠颜色就能判断"会选中什么"。
     if (selectionBox !== null) {
-      const toLeft = drag !== null && drag.mode === 'box' && drag.endWorldX < drag.startWorldX
+      // 方向由视口在每次指针移动时算好（点击-点击框选没有拖拽状态）；
+      // 旧拖拽字段只作为兼容兜底，正常路径不会走到。
+      const toLeft =
+        selectionCrossing === true ||
+        (selectionCrossing === undefined &&
+          drag !== null &&
+          drag.mode === 'box' &&
+          drag.endWorldX < drag.startWorldX)
       const color = toLeft ? '#7dffa8' : '#4cc2ff'
       const [x1, y1] = toScreen(selectionBox.minX, selectionBox.maxY)
       const [x2, y2] = toScreen(selectionBox.maxX, selectionBox.minY)
@@ -542,5 +605,7 @@ export function drawScene(deps) {
     statusOverride ??
     `工具 ${toolLabel} · ${layoutLabel} · 捕捉 ${snapLabel}` +
       ` · 图元 ${editor.visibleEntities().length}/${editor.entities.length}` +
-      ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}`
+      ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}` +
+      // 点击-点击框选的第二步：在画布状态栏也给出提示（命令坞另有 prompt）
+      (boxSelectPending === true ? ' · 指定对角点' : '')
 }
