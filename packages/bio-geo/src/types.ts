@@ -192,11 +192,40 @@ export interface GeoCurveIdentity {
   style?: GeoStyle
 }
 
+/**
+ * 曲线的**参数化**（R7，v6 加法字段）：记录 3dm 源曲线的参数域。
+ *
+ * 缺省（不写键）= 类型自然域（line/polyline `[0,1]`、arc/ellipse 角度区间、
+ * `nurbs-curve` 由 knots 表达、polycurve 由 `segmentDomains` 表达）。
+ * 给出 `domain` 时，序列化原样保留、校验区间有限且递增；3dm 导出在域与
+ * 自然域不同时**精确转 NURBS 后按域重参数化**（几何不变、类型降级并 warning），
+ * 而不是丢弃域。
+ *
+ * 曲面用同一结构：`domain`/`domainV` 是 u/v 域，`periodic`/`periodicV` 与
+ * `seam`/`seamV` 描述周期与接缝（`seam` 必须在 `domain` 内）。
+ */
+export interface GeoParameterization {
+  /** 曲线 t 域 / 曲面 u 域。 */
+  domain?: readonly [number, number]
+  /** 曲面 v 域（曲线不用）。 */
+  domainV?: readonly [number, number]
+  /** 曲面 u 方向是否周期。 */
+  periodic?: boolean
+  /** 曲面 v 方向是否周期。 */
+  periodicV?: boolean
+  /** 曲面 u 方向接缝参数；`periodic=true` 时有效。 */
+  seam?: number
+  /** 曲面 v 方向接缝参数；`periodicV=true` 时有效。 */
+  seamV?: number
+}
+
 /** 直线段。 */
 export interface GeoLineCurveShape {
   kind: 'line'
   start: Vec3
   end: Vec3
+  /** 可选源参数域（缺省 `[0,1]`）。 */
+  parameterization?: GeoParameterization
 }
 
 /**
@@ -207,6 +236,8 @@ export interface GeoLineCurveShape {
  */
 export interface GeoArcCurveShape {
   kind: 'arc'
+  /** 可选源参数域（缺省 = 角度区间）。 */
+  parameterization?: GeoParameterization
   center: Vec3
   normal: Vec3
   radius: number
@@ -222,6 +253,8 @@ export interface GeoArcCurveShape {
  */
 export interface GeoEllipseCurveShape {
   kind: 'ellipse'
+  /** 可选源参数域（缺省 = 角度区间）。 */
+  parameterization?: GeoParameterization
   center: Vec3
   normal: Vec3
   /** 长轴方向（平面内单位向量）。 */
@@ -235,6 +268,8 @@ export interface GeoEllipseCurveShape {
 /** 折线；`closed` 表示首尾隐式相连（顶点数组不重复首点）。 */
 export interface GeoPolylineCurveShape {
   kind: 'polyline'
+  /** 可选源参数域（缺省 `[0,1]`；3dm 折线常为 `[0, n-1]`）。 */
+  parameterization?: GeoParameterization
   vertices: readonly Vec3[]
   closed: boolean
 }
@@ -248,6 +283,8 @@ export interface GeoPolylineCurveShape {
  */
 export interface GeoPolyCurveShape {
   kind: 'polycurve'
+  /** 可选源参数域（缺省 = `segmentDomains` 的并集）。 */
+  parameterization?: GeoParameterization
   segments: readonly GeoCurveShape[]
   segmentDomains?: readonly (readonly [number, number])[]
   continuity: 'g0' | 'g1'
@@ -268,6 +305,8 @@ export interface GeoPolyCurveShape {
  */
 export interface GeoNurbsCurveShape {
   kind: 'nurbs-curve'
+  /** 可选源参数域（缺省由 knots 推导；通常不需要写）。 */
+  parameterization?: GeoParameterization
   /** 曲线次数；1..25（OCCT 的 `MaxDegree()`）。 */
   degree: number
   /** 极点坐标（按顺序，不重复）；至少 degree+1 个。 */
@@ -1012,7 +1051,7 @@ export function isCurveKind(kind: GeoObjectKind): kind is GeoCurveKind {
  * v4 起曲面引用**曲线**；`trimmed-surface` / `joined-surface` 还引用其它曲面
  * （来源历史）。引用图必须无环，校验器负责报环。
  */
-export type GeoSurfaceObjectDef =
+export type GeoSurfaceObjectDef = (
   | GeoNurbsSurfaceDef
   | GeoPlanarSurfaceDef
   | GeoExtrudeSurfaceDef
@@ -1025,6 +1064,10 @@ export type GeoSurfaceObjectDef =
   | GeoOffsetSurfaceDef
   | GeoShellSurfaceDef
   | GeoPolySurfaceDef
+) & {
+  /** 可选参数化（R7，v6 加法）：u/v 域、周期、接缝；缺省 = 类型自然域。 */
+  parameterization?: GeoParameterization
+}
 
 export type GeoSurfaceKind = GeoSurfaceObjectDef['kind']
 

@@ -586,6 +586,57 @@ function pushNurbsCurve(
   return id
 }
 
+/**
+ * 读 sidecar 曲线行的源参数域（R7：`sourceDomain`，旧行为 `domain`）。
+ *
+ * 只接受有限递增区间；非法值按“没有域信息”处理（不猜、不伪造）。
+ */
+function readSourceDomain(record: Record<string, unknown>): readonly [number, number] | undefined {
+  for (const key of ['sourceDomain', 'domain']) {
+    const raw = record[key]
+    if (!Array.isArray(raw) || raw.length !== 2) continue
+    const [from, to] = raw
+    if (
+      typeof from !== 'number' ||
+      typeof to !== 'number' ||
+      !Number.isFinite(from) ||
+      !Number.isFinite(to) ||
+      !(to > from)
+    ) {
+      continue
+    }
+    return [from, to]
+  }
+  return undefined
+}
+
+function sameDomain(first: readonly [number, number], second: readonly [number, number]): boolean {
+  const scale = Math.max(
+    1,
+    Math.abs(first[0]),
+    Math.abs(first[1]),
+    Math.abs(second[0]),
+    Math.abs(second[1]),
+  )
+  return (
+    Math.abs(first[0] - second[0]) <= 1e-9 * scale &&
+    Math.abs(first[1] - second[1]) <= 1e-9 * scale
+  )
+}
+
+/**
+ * 源参数域与类型自然域不同时才写 `parameterization`：相同就不落键，旧文档
+ * 与普通 3dm 导入的字节保持不变（R7 加法字段的“缺省 = 自然域”语义）。
+ */
+function withSourceDomain<T extends GeoCurveShape>(
+  shape: T,
+  domain: readonly [number, number] | undefined,
+  natural: readonly [number, number],
+): T {
+  if (domain === undefined || sameDomain(domain, natural)) return shape
+  return { ...shape, parameterization: { domain } }
+}
+
 /** 类型化曲线 → 文档对象（v6 口径；sidecar 已给 line/polyline/arc/circle）。 */
 function pushTypedCurve(
   context: MapContext,
@@ -612,6 +663,7 @@ function pushPolyline(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
   description: string,
+  sourceDomain?: readonly [number, number],
 ): GeoObjectId | undefined {
   const cleaned = dedupeConsecutive(coordinates, context.tolerance)
   let isClosed = closed
@@ -628,9 +680,15 @@ function pushPolyline(
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
     return undefined
   }
+  // 3dm PolylineCurve 的自然域是 [0, 段数]（闭合时多一段）；源域与它相同就
+  // 不落 parameterization（普通导入的文档不增加键）。
+  const segments = cleaned.length - 1 + (isClosed ? 1 : 0)
+  const shape = polylineCurveShape(cleaned, isClosed)
   return pushTypedCurve(
     context,
-    polylineCurveShape(cleaned, isClosed),
+    shape === undefined
+      ? undefined
+      : withSourceDomain(shape, sourceDomain, [0, segments]),
     layerId,
     style,
     description,
@@ -953,7 +1011,16 @@ function mapCurveRecord(
         context.warnings.push(`${description} 的直线两端点重合，已跳过`)
         return undefined
       }
-      return pushTypedCurve(context, lineCurveShape(start, end), layerId, style, description)
+      const shape = lineCurveShape(start, end)
+      return pushTypedCurve(
+        context,
+        shape === undefined
+          ? undefined
+          : withSourceDomain(shape, readSourceDomain(record), [0, 1]),
+        layerId,
+        style,
+        description,
+      )
     }
     case 'polyline': {
       const coordinates = scaledPoints(context, record['points'])
@@ -968,6 +1035,7 @@ function mapCurveRecord(
         layerId,
         style,
         description,
+        readSourceDomain(record),
       )
     }
     case 'arc': {

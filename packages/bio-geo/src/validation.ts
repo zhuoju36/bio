@@ -115,6 +115,11 @@ export const GEO_ISSUE_CODES = [
   'geo-brep-invalid',
   /** 曲面生成选项不是扁平的有限标量键值袋。 */
   'geo-surface-options-invalid',
+  /**
+   * 参数化（R7，v6 加法）不合法：domain/domainV 不是有限递增区间、周期标志
+   * 不是布尔、seam 非有限/超出域、或曲线误用曲面专用字段。
+   */
+  'geo-parameterization-invalid',
   /** 网格 base64/长度/索引/计数不合法（HTTP 422，带 issues）。 */
   'geo-mesh-invalid',
   /** 单个网格解码后超过 16 MB 上限（HTTP 422）。 */
@@ -1108,6 +1113,107 @@ function readAngleRange(
     return false
   }
   return true
+}
+
+/**
+ * 校验可选的 `parameterization`（R7，v6 加法）。
+ *
+ * 它只描述参数域/周期/接缝，不改变几何；缺省 = 类型自然域。这里只做形状与
+ * 自洽性检查，不要求域等于自然域——3dm 源曲线的域可以与类型自然域不同，
+ * 导出时会按域精确重参数化（几何不变）而不是丢弃。
+ */
+function readParameterization(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  surface: boolean,
+): void {
+  const code: GeoIssueCode = 'geo-parameterization-invalid'
+  if (!isRecord(value)) {
+    pushIssue(issues, code, 'parameterization 必须是对象', path, objectId)
+    return
+  }
+  const readRange = (raw: unknown, label: string): [number, number] | undefined => {
+    if (!Array.isArray(raw) || raw.length !== 2) {
+      pushIssue(issues, code, `${label} 必须是 [from, to] 两个数字`, `${path}.${label}`, objectId)
+      return undefined
+    }
+    const from = raw[0]
+    const to = raw[1]
+    if (
+      typeof from !== 'number' ||
+      typeof to !== 'number' ||
+      !Number.isFinite(from) ||
+      !Number.isFinite(to) ||
+      !(to > from)
+    ) {
+      pushIssue(
+        issues,
+        code,
+        `${label} 必须是有限且 to > from 的区间（当前 ${String(from)} → ${String(to)}）`,
+        `${path}.${label}`,
+        objectId,
+      )
+      return undefined
+    }
+    return [from, to]
+  }
+  const domain = value['domain'] === undefined ? undefined : readRange(value['domain'], 'domain')
+  const domainV =
+    value['domainV'] === undefined ? undefined : readRange(value['domainV'], 'domainV')
+  for (const key of ['periodic', 'periodicV'] as const) {
+    const flag = value[key]
+    if (flag !== undefined && typeof flag !== 'boolean') {
+      pushIssue(issues, code, `${key} 必须是布尔值`, `${path}.${key}`, objectId)
+    }
+  }
+  const readSeam = (
+    raw: unknown,
+    label: string,
+    range: [number, number] | undefined,
+    periodic: unknown,
+  ): void => {
+    if (raw === undefined) return
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      pushIssue(issues, code, `${label} 必须是有限数字`, `${path}.${label}`, objectId)
+      return
+    }
+    if (periodic !== true) {
+      pushIssue(
+        issues,
+        code,
+        `${label} 只在对应方向 periodic=true 时有效`,
+        `${path}.${label}`,
+        objectId,
+      )
+      return
+    }
+    if (range !== undefined && (raw < range[0] || raw > range[1])) {
+      pushIssue(
+        issues,
+        code,
+        `${label} 必须落在参数域 [${range[0]}, ${range[1]}] 内`,
+        `${path}.${label}`,
+        objectId,
+      )
+    }
+  }
+  readSeam(value['seam'], 'seam', domain, value['periodic'])
+  readSeam(value['seamV'], 'seamV', domainV, value['periodicV'])
+  if (!surface) {
+    for (const key of ['domainV', 'periodicV', 'seamV']) {
+      if (value[key] !== undefined) {
+        pushIssue(
+          issues,
+          code,
+          `曲线参数化不接受 ${key}（曲面专用；曲线只有 t ∈ domain）`,
+          `${path}.${key}`,
+          objectId,
+        )
+      }
+    }
+  }
 }
 
 /**
@@ -4381,6 +4487,18 @@ function collectObjects(
     }
 
     if (kind === undefined) continue
+
+    // R7：参数化是曲线/曲面的可选加法字段；在这里统一校验，避免每个 kind
+    // 各写一份（形状/自洽性规则完全相同）。其它 kind 上的同名字段按未知字段忽略。
+    if (raw['parameterization'] !== undefined && (isKernelCurveKind(kind) || isSurfaceKind(kind))) {
+      readParameterization(
+        raw['parameterization'],
+        `${path}.parameterization`,
+        issues,
+        id,
+        isSurfaceKind(kind),
+      )
+    }
 
     switch (kind) {
       case 'point': {

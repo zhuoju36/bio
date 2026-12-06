@@ -35,6 +35,7 @@ import type {
   GeoCurveDef,
   GeoCurveShape,
   GeoLayerId,
+  GeoNurbsCurveShape,
   GeoObjectDef,
   GeoObjectId,
   Vec3,
@@ -321,6 +322,73 @@ function xAxisRotation(normal: Vec3, xAxis: Vec3 | undefined): number {
   )
 }
 
+function sameDomain(
+  first: readonly [number, number],
+  second: readonly [number, number],
+): boolean {
+  const scale = Math.max(
+    1,
+    Math.abs(first[0]),
+    Math.abs(first[1]),
+    Math.abs(second[0]),
+    Math.abs(second[1]),
+  )
+  return (
+    Math.abs(first[0] - second[0]) <= 1e-9 * scale &&
+    Math.abs(first[1] - second[1]) <= 1e-9 * scale
+  )
+}
+
+/**
+ * 类型化曲线**在 3dm 里**的自然参数域（R7 域保持的参照）。
+ *
+ * - line：`[0,1]`（ON_LineCurve）；
+ * - polyline：`[0, 段数]`（ON_PolylineCurve，闭合多一段）；
+ * - arc/ellipse：角度区间（含整圆 `[0,2π]`）；
+ * - nurbs-curve：结点域（周期曲线不判定，返回 `undefined`）；
+ * - polycurve：3dm 由各段拼接，没有单一可写域，返回 `undefined`。
+ */
+function natural3dmDomain(object: GeoCurveDef): [number, number] | undefined {
+  switch (object.kind) {
+    case 'line':
+      return [0, 1]
+    case 'polyline': {
+      if (object.vertices.length < 2) return undefined
+      return [0, object.vertices.length - 1 + (object.closed ? 1 : 0)]
+    }
+    case 'arc':
+    case 'ellipse':
+      return [object.startAngle, object.endAngle]
+    case 'nurbs-curve': {
+      if (object.periodic || object.knots.length < 2) return undefined
+      const first = object.knots[0]
+      const last = object.knots[object.knots.length - 1]
+      if (first === undefined || last === undefined || !(last > first)) return undefined
+      return [first, last]
+    }
+    case 'polycurve':
+      return undefined
+  }
+}
+
+/**
+ * 把 NURBS 曲线的结点向量仿射到 `domain`（几何逐点不变）。
+ *
+ * 只用于 R7 “源域 ≠ 自然域”的精确降级导出；周期曲线/退化结点返回 undefined。
+ */
+function mapNurbsDomain(
+  shape: GeoNurbsCurveShape,
+  domain: readonly [number, number],
+): GeoNurbsCurveShape | undefined {
+  if (shape.periodic || shape.knots.length < 2) return undefined
+  const first = shape.knots[0]
+  const last = shape.knots[shape.knots.length - 1]
+  if (first === undefined || last === undefined || !(last > first)) return undefined
+  if (sameDomain([first, last], domain)) return shape
+  const scale = (domain[1] - domain[0]) / (last - first)
+  return { ...shape, knots: shape.knots.map((knot) => domain[0] + (knot - first) * scale) }
+}
+
 /**
  * 类型化曲线 → 3dm 几何（逐类型映射，ADR-0061）。
  *
@@ -338,6 +406,36 @@ function geometryForCurve(
   description: string,
   disposer: EmbindDisposer,
 ): GeometryBase | undefined {
+  /*
+   * R7：文档记录了源参数域时，若与 3dm 类型自然域不同，就**精确转 NURBS 再
+   * 仿射结点**写出（几何不变、类型降级并 warning）；绝不静默丢掉域信息。
+   */
+  if (object.kind !== 'trimmed-curve' && object.kind !== 'offset-curve') {
+    const requested = object.parameterization?.domain
+    if (requested !== undefined) {
+      const natural = natural3dmDomain(object)
+      if (natural === undefined) {
+        warnings.push(
+          `${description} 的源参数域 [${requested[0]}, ${requested[1]}] 无法在 3dm 的 ` +
+            `${object.kind} 上表达（该类型没有可写的单一参数域），已按类型自然域写出`,
+        )
+      } else if (!sameDomain(requested, natural)) {
+        const nurbs = curveShapeToNurbs(object)
+        const mapped = nurbs === undefined ? undefined : mapNurbsDomain(nurbs, requested)
+        const written = mapped === undefined ? undefined : writeNurbsShape(rhino, mapped, disposer)
+        if (written !== undefined) {
+          warnings.push(
+            `${description} 的源参数域 [${requested[0]}, ${requested[1]}] 与类型自然域 ` +
+              `[${natural[0]}, ${natural[1]}] 不同：已按域精确转 NURBS 写出（几何不变，类型降级）`,
+          )
+          return written
+        }
+        warnings.push(
+          `${description} 的源参数域无法精确重参数化，已按类型自然域写出（域信息丢失）`,
+        )
+      }
+    }
+  }
   switch (object.kind) {
     case 'line':
       return disposer.track(new rhino.LineCurve(toArray(object.start), toArray(object.end)))

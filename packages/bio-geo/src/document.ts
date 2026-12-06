@@ -31,6 +31,7 @@ import type {
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoOffsetSurfaceDef,
+  GeoParameterization,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPolyCurveShape,
@@ -546,7 +547,33 @@ function cloneLayer(layer: LayerDef): LayerDef {
  * 单独导出而不是让调用方走整份文档的 `cloneArchDocument`，避免“为了复制一条
  * 线先复制整份文档”的浪费。
  */
+/** 参数化快照的深拷贝（数组不能与文档共享）。 */
+function cloneParameterization(value: GeoParameterization): GeoParameterization {
+  const cloned: GeoParameterization = {}
+  if (value.domain !== undefined) cloned.domain = [value.domain[0], value.domain[1]]
+  if (value.domainV !== undefined) cloned.domainV = [value.domainV[0], value.domainV[1]]
+  if (value.periodic !== undefined) cloned.periodic = value.periodic
+  if (value.periodicV !== undefined) cloned.periodicV = value.periodicV
+  if (value.seam !== undefined) cloned.seam = value.seam
+  if (value.seamV !== undefined) cloned.seamV = value.seamV
+  return cloned
+}
+
 function cloneGeoObjectCore(object: GeoObjectDef): GeoObjectDef {
+  const cloned = cloneGeoObjectCoreInner(object)
+  // R7：parameterization 是加法字段，所有曲线/曲面 kind 共用；其余 kind 即使
+  // 数据里带了也不落盘（校验器会把它当无关字段忽略），这里不复制。
+  const parameterization = (
+    object as { parameterization?: GeoParameterization }
+  ).parameterization
+  if (parameterization !== undefined) {
+    (cloned as { parameterization?: GeoParameterization }).parameterization =
+      cloneParameterization(parameterization)
+  }
+  return cloned
+}
+
+function cloneGeoObjectCoreInner(object: GeoObjectDef): GeoObjectDef {
   const style = object.style === undefined ? undefined : cloneStyle(object.style)
   const layerId = object.layerId
   switch (object.kind) {

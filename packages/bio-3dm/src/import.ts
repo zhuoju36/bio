@@ -780,6 +780,70 @@ function asPolyline(value: object | null): Polyline | undefined {
     : undefined
 }
 
+/** 读 rhino3dm 曲线的参数域；不可用时返回 undefined。 */
+function readCurveDomain(curve: NurbsCurve): readonly [number, number] | undefined {
+  const raw = Array.isArray(curve.domain) ? curve.domain : undefined
+  const from = raw?.[0]
+  const to = raw?.[1]
+  if (
+    typeof from !== 'number' ||
+    typeof to !== 'number' ||
+    !Number.isFinite(from) ||
+    !Number.isFinite(to) ||
+    !(to > from)
+  ) {
+    return undefined
+  }
+  return [from, to]
+}
+
+/** 类型化形状在 3dm 里的自然参数域（与导出侧口径一致）。 */
+function naturalShapeDomain3dm(shape: GeoCurveShape): readonly [number, number] | undefined {
+  switch (shape.kind) {
+    case 'line':
+      return [0, 1]
+    case 'polyline':
+      return [0, shape.vertices.length - 1 + (shape.closed ? 1 : 0)]
+    case 'arc':
+    case 'ellipse':
+      return [shape.startAngle, shape.endAngle]
+    case 'nurbs-curve':
+      return undefined
+    case 'polycurve':
+      return undefined
+  }
+}
+
+function sameCurveDomain(
+  first: readonly [number, number],
+  second: readonly [number, number],
+): boolean {
+  const scale = Math.max(
+    1,
+    Math.abs(first[0]),
+    Math.abs(first[1]),
+    Math.abs(second[0]),
+    Math.abs(second[1]),
+  )
+  return (
+    Math.abs(first[0] - second[0]) <= 1e-9 * scale &&
+    Math.abs(first[1] - second[1]) <= 1e-9 * scale
+  )
+}
+
+/**
+ * R7：源 NURBS 域与类型自然域不同时把域记进 `parameterization`（v6 加法）。
+ *
+ * 相同就不落键：普通 3dm 导入的文档字节不变。
+ */
+function withCurveDomain<T extends GeoCurveShape>(shape: T, curve: NurbsCurve): T {
+  const domain = readCurveDomain(curve)
+  if (domain === undefined) return shape
+  const natural = naturalShapeDomain3dm(shape)
+  if (natural === undefined || sameCurveDomain(domain, natural)) return shape
+  return { ...shape, parameterization: { domain } }
+}
+
 /**
  * NURBS 曲线导入：六种初等曲线都还原成 Stage 1 构造器的**规范形式**
  * （line/polyline 一次、circle/ellipse 周期 8 极点、arc ≤90° 等分、spline 三次），
@@ -812,7 +876,10 @@ function importNurbsCurve(
           0,
           Math.PI * 2,
         )
-    if (pushTypedCurve(context, shape, layerId, style, description)) return
+    const domainShape = shape === undefined ? undefined : withCurveDomain(shape, curve)
+    if (pushTypedCurve(context, domainShape, layerId, style, description)) {
+      return
+    }
   }
 
   // 2) 精确圆/弧（外部 Rhino 曲线常见）。
@@ -824,7 +891,17 @@ function importNurbsCurve(
     if (center !== undefined && normal !== undefined) {
       const shape = arcCurveShape(center, normal, radius, 0, Math.PI * 2)
       if (shape !== undefined && typedShapeExactForCurve(context, curve, shape, disposer)) {
-        if (pushTypedCurve(context, shape, layerId, style, description)) return
+        if (
+          pushTypedCurve(
+            context,
+            withCurveDomain(shape, curve),
+            layerId,
+            style,
+            description,
+          )
+        ) {
+          return
+        }
       }
     }
   }
@@ -849,6 +926,22 @@ function importNurbsCurve(
       }
       coordinates.push(point)
     }
+    const polylineShape = polylineCurveShape(
+      coordinates,
+      curve.isClosed === true,
+    )
+    if (
+      polylineShape !== undefined &&
+      pushTypedCurve(
+        context,
+        withCurveDomain(polylineShape, curve),
+        layerId,
+        style,
+        description,
+      )
+    ) {
+      return
+    }
     pushPolyline(context, coordinates, curve.isClosed === true, layerId, style, description)
     return
   }
@@ -864,7 +957,17 @@ function importNurbsCurve(
         candidate !== undefined &&
         nurbsShapesEquivalent(candidate, shape, context.tolerance)
       ) {
-        if (pushTypedCurve(context, typed, layerId, style, description)) return
+        if (
+          pushTypedCurve(
+            context,
+            withCurveDomain(typed, curve),
+            layerId,
+            style,
+            description,
+          )
+        ) {
+          return
+        }
       }
     }
     if (pushNurbsCurve(context, shape, layerId, style, description)) return

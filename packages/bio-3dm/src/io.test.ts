@@ -1379,3 +1379,91 @@ test('R4：椭圆弧导出为 NURBS 后重导入仍是 NURBS，不悄悄变成�
   assert.equal(imported.document.objects.length, 1, '不能整条曲线丢失')
   assert.equal(imported.document.objects[0]?.kind, 'nurbs-curve')
 })
+
+test('R7：line 源域 = 自然域时仍写类型化曲线（不无谓降级）', () => {
+  const document = documentWith(
+    [
+      {
+        kind: 'line',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        start: [0, 0, 0],
+        end: [1, 0, 0],
+      },
+    ],
+    { curve: 1 },
+  )
+  const exported = export3dm(document)
+  const imported = import3dm(exported.bytes)
+  assert.equal(imported.document.objects[0]?.kind, 'line')
+})
+
+test('R7：line 源域 [2,5] 导出时精确转 NURBS 并保留域', () => {
+  const document = documentWith(
+    [
+      {
+        kind: 'line',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        start: [0, 0, 0],
+        end: [1, 0, 0],
+        parameterization: { domain: [2, 5] },
+      },
+    ],
+    { curve: 1 },
+  )
+  const exported = export3dm(document)
+  assert.ok(
+    exported.warnings.some((warning) => warning.includes('源参数域')),
+    '源域与自然域不同必须 warning（类型降级）',
+  )
+  const imported = import3dm(exported.bytes)
+  const curve = imported.document.objects[0]
+  // 导出的是一次 NURBS（域 [2,5]）；3dm 侧仍能识别回 line，并把源域作为
+  // sourceDomain 带回，导入落成 `parameterization`——类型与域都保住。
+  assert.equal(curve?.kind, 'line')
+  if (curve === undefined || curve.kind !== 'line') return
+  const domain = curve.parameterization?.domain
+  assert.ok(domain !== undefined, 'line 必须记录源参数域')
+  assert.ok(Math.abs(domain[0]! - 2) < 1e-9, `域起点应为 2，实际 ${domain[0]}`)
+  assert.ok(Math.abs(domain[1]! - 5) < 1e-9, `域终点应为 5，实际 ${domain[1]}`)
+  assert.deepEqual(curve.start, [0, 0, 0])
+  assert.deepEqual(curve.end, [1, 0, 0])
+})
+
+test('R7：polyline 源域与 3dm 自然域不同时保留域', () => {
+  const document = documentWith(
+    [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+        ],
+        closed: false,
+        // 3dm 自然域是 [0,3]（3 段）；这里显式给 [0,2]。
+        parameterization: { domain: [0, 2] },
+      },
+    ],
+    { curve: 1 },
+  )
+  const exported = export3dm(document)
+  assert.ok(
+    exported.warnings.some((warning) => warning.includes('源参数域')),
+    '源域与自然域不同必须 warning',
+  )
+  const imported = import3dm(exported.bytes)
+  const curve = imported.document.objects[0]
+  // 导出按域写成一次 NURBS；3dm 侧仍能识别回 polyline，导入时把源域记进
+  // parameterization（类型与域都在，旧文档不受影响）。
+  assert.equal(curve?.kind, 'polyline')
+  if (curve === undefined || curve.kind !== 'polyline') return
+  const domain = curve.parameterization?.domain
+  assert.ok(domain !== undefined, 'polyline 必须记录源参数域')
+  assert.ok(Math.abs(domain[0]! - 0) < 1e-9)
+  assert.ok(Math.abs(domain[1]! - 2) < 1e-9)
+})
