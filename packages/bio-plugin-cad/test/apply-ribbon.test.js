@@ -92,24 +92,25 @@ test('装配：cad-only 注册 CAD 页签 + 全部命令，状态事件驱动 re
 
   const dispose = plugin.apply(api)
   try {
-    assert.equal(state.tabs.length, 3)
+    assert.equal(state.tabs.length, 4)
     assert.deepEqual(
       state.tabs.map((tab) => tab.id),
-      ['cad.start', 'cad.layout', 'cad.annotate'],
+      ['cad.start', 'cad.manage', 'cad.layout', 'cad.annotate'],
     )
     for (const tab of state.tabs) {
       assert.equal(typeof tab.title, 'function', '页签标题是函数，切语言可重新求值')
       assert.ok(tab.order < 100)
     }
-    assert.equal(state.tabs[0].title(), '开始')
-    assert.equal(state.tabs[1].title(), '布局')
-    assert.equal(state.tabs[2].title(), '注释')
+    assert.equal(state.tabs[0].title(), '绘图')
+    assert.equal(state.tabs[1].title(), '管理')
+    assert.equal(state.tabs[2].title(), '布局')
+    assert.equal(state.tabs[3].title(), '注释')
     // 按钮只包含注册表里没 hidden 的条目；捕捉/正交/栅格开关不在功能区。
     const visible = Object.entries(COMMANDS).filter(([, entry]) => entry.hidden !== true)
     assert.equal(state.commands.length, visible.length)
     assert.ok(
       state.commands.every((command) =>
-        ['cad.start', 'cad.layout', 'cad.annotate', 'file'].includes(command.tab),
+        ['cad.start', 'cad.manage', 'cad.layout', 'cad.annotate', 'file'].includes(command.tab),
       ),
     )
     assert.ok(!state.commands.some((command) => command.id === 'cad.snap.endpoint'))

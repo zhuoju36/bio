@@ -42,12 +42,19 @@ export const RIBBON_TABS = [
     groups: [
       { id: 'draw', label: '绘图' },
       { id: 'modify', label: '修改' },
-      { id: 'layer', label: '图层' },
-      { id: 'block', label: '块' },
-      { id: 'group', label: '组' },
       { id: 'property', label: '特性' },
       { id: 'clipboard', label: '剪贴板' },
       { id: 'view', label: '视图' },
+    ],
+  },
+  {
+    id: 'manage',
+    label: '管理',
+    order: 15,
+    groups: [
+      { id: 'layer', label: '图层' },
+      { id: 'group', label: '编组' },
+      { id: 'block', label: '块' },
     ],
   },
   {
@@ -538,7 +545,7 @@ export const COMMANDS = {
     label: '图层管理器',
     hint: '打开左栏图层面板（可见性/当前层/新建）',
     icon: 'layers',
-    tab: 'home',
+    tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     run(ctx) {
@@ -552,7 +559,7 @@ export const COMMANDS = {
     label: '新建图层',
     hint: '输入名称创建图层并设为当前层',
     icon: 'layerNew',
-    tab: 'home',
+    tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     async run(ctx) {
@@ -569,7 +576,7 @@ export const COMMANDS = {
     label: '当前图层',
     hint: '切换新图元所在的图层',
     icon: 'layerCurrent',
-    tab: 'home',
+    tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     async run(ctx) {
@@ -586,7 +593,7 @@ export const COMMANDS = {
     label: '更改图层',
     hint: '把选中图元移到当前图层',
     icon: 'layerAssign',
-    tab: 'home',
+    tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     run(ctx) {
@@ -600,7 +607,7 @@ export const COMMANDS = {
     label: '显示/隐藏',
     hint: '切换选中图元所在图层的可见性（未选中则全部显示）',
     icon: 'layerVisibility',
-    tab: 'home',
+    tab: 'manage',
     group: 'layer',
     kind: 'immediate',
     run(ctx) {
@@ -614,7 +621,7 @@ export const COMMANDS = {
     label: '创建块',
     hint: '把选中图元定义成块，并用一个块插入替换选中集',
     icon: 'blockCreate',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     kind: 'immediate',
     async run(ctx) {
@@ -636,7 +643,7 @@ export const COMMANDS = {
     label: '插入块',
     hint: '先点插入点，再选块名（块定义来自本图）',
     icon: 'blockInsert',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     kind: 'immediate',
     run(ctx) {
@@ -653,7 +660,7 @@ export const COMMANDS = {
     label: '插入块',
     hint: '指定块插入点',
     icon: 'blockInsert',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     // 点序实现：功能区按钮走 `cmd:blockInsert`，这条只由它启动，不再重复出现。
     hidden: true,
@@ -683,7 +690,7 @@ export const COMMANDS = {
     label: '块管理器',
     hint: '列出块定义与插入次数：插入/重命名/删除/重建/清理匿名块',
     icon: 'blockManager',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     kind: 'immediate',
     run(ctx) {
@@ -698,7 +705,7 @@ export const COMMANDS = {
     label: '加载缺失块',
     hint: '按需加载未展开的块定义（top-level / none 打开后可用）',
     icon: 'blockManager',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     kind: 'immediate',
     run(ctx) {
@@ -719,7 +726,7 @@ export const COMMANDS = {
     label: '编辑块',
     hint: '隔离编辑选中插入的块定义；保存后全部插入联动更新',
     icon: 'blockEdit',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     kind: 'immediate',
     run(ctx) {
@@ -732,7 +739,7 @@ export const COMMANDS = {
     label: '保存块编辑',
     hint: '把当前块定义保存，并联动刷新全部插入（一次撤销）',
     icon: 'blockEditSave',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     hidden: true,
     kind: 'immediate',
@@ -745,7 +752,7 @@ export const COMMANDS = {
     label: '取消块编辑',
     hint: '放弃本次块编辑（文档不变）',
     icon: 'blockEditCancel',
-    tab: 'home',
+    tab: 'manage',
     group: 'block',
     hidden: true,
     kind: 'immediate',
@@ -760,7 +767,7 @@ export const COMMANDS = {
     label: '创建编组',
     hint: '把选中图元设为一个编组',
     icon: 'groupCreate',
-    tab: 'home',
+    tab: 'manage',
     group: 'group',
     kind: 'immediate',
     async run(ctx) {
@@ -782,7 +789,7 @@ export const COMMANDS = {
     label: '选择编组',
     hint: '按名称选择整个编组',
     icon: 'groupSelect',
-    tab: 'home',
+    tab: 'manage',
     group: 'group',
     kind: 'immediate',
     async run(ctx) {
@@ -807,7 +814,7 @@ export const COMMANDS = {
     label: '解除编组',
     hint: '删除编组（图元不变）',
     icon: 'groupUngroup',
-    tab: 'home',
+    tab: 'manage',
     group: 'group',
     kind: 'immediate',
     async run(ctx) {
@@ -832,7 +839,7 @@ export const COMMANDS = {
     label: '编组管理器',
     hint: '列出编组并选择/解除',
     icon: 'groupManager',
-    tab: 'home',
+    tab: 'manage',
     group: 'group',
     kind: 'immediate',
     run(ctx) {
