@@ -33,6 +33,7 @@ import type {
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoUserDataEntry,
   GeoOffsetCurveDef,
   GeoOffsetSurfaceDef,
   GeoPatchSurfaceDef,
@@ -2272,9 +2273,41 @@ function transformCurveShapeForBlock(
 /**
  * 把一个内嵌对象变换到世界坐标，并把引用改写成占位 id。
  *
- * 只处理“叶子”几何；块实例由展开器递归处理（不产出一层块实例）。
+ * 叶子几何的变换在 {@link transformBlockObjectGeometry} 里完成；这里只补一层
+ * **元数据拷贝**（R6）：`userStrings` / `userData` 属于对象自身，炸开后必须跟
+ * 着副本走，否则“炸开保留用户字符串”就只是句文档口号。R5 只保证未知类
+ * `userData` 的字节往返，这里按键/条目做浅拷贝，不解释内容。
  */
 function transformBlockObject(
+  object: GeoObjectDef,
+  placeholderId: GeoObjectId,
+  transform: BlockTransform,
+  refs: ReadonlyMap<GeoObjectId, GeoObjectId>,
+  warnings: string[],
+  inherited: BlockInheritedMeta = {},
+): GeoObjectDef {
+  const transformed = transformBlockObjectGeometry(
+    object,
+    placeholderId,
+    transform,
+    refs,
+    warnings,
+  )
+  const meta = mergeBlockMeta(inherited, object)
+  if (meta === undefined) return transformed
+  return {
+    ...transformed,
+    ...(meta.userStrings === undefined ? {} : { userStrings: { ...meta.userStrings } }),
+    ...(meta.userData === undefined ? {} : { userData: meta.userData.map((entry) => ({ ...entry })) }),
+  }
+}
+
+/**
+ * 叶子几何的变换实现（不处理元数据；调用方是 {@link transformBlockObject}）。
+ *
+ * 只处理“叶子”几何；块实例由展开器递归处理（不产出一层块实例）。
+ */
+function transformBlockObjectGeometry(
   object: GeoObjectDef,
   placeholderId: GeoObjectId,
   transform: BlockTransform,
@@ -2614,6 +2647,42 @@ function transformBlockObject(
   }
 }
 
+/**
+ * 块实例链上携带的用户元数据（R6 炸开保留）。
+ *
+ * 实例被炸开后不再存在，它自己的 `userStrings` / `userData` 没有天然归宿；
+ * 这里把**外层实例 + 嵌套实例**的元数据沿展开链传给叶子对象，叶子同名键优先，
+ * 从而“炸开不丢用户数据”。代价是同一条实例属性会复制到每个展开对象上，属于
+ * 炸开语义的合理取舍（实例对象本身消失了）。
+ */
+interface BlockInheritedMeta {
+  readonly userStrings?: Readonly<Record<string, string>>
+  readonly userData?: readonly GeoUserDataEntry[]
+}
+
+/** 合并实例链元数据：`leaf` 同名键优先，userData 按链顺序拼接。 */
+function mergeBlockMeta(
+  inherited: BlockInheritedMeta,
+  leaf: {
+    readonly userStrings?: Readonly<Record<string, string>>
+    readonly userData?: readonly GeoUserDataEntry[]
+  },
+): BlockInheritedMeta | undefined {
+  const userStrings =
+    inherited.userStrings === undefined && leaf.userStrings === undefined
+      ? undefined
+      : { ...(inherited.userStrings ?? {}), ...(leaf.userStrings ?? {}) }
+  const userData =
+    inherited.userData === undefined && leaf.userData === undefined
+      ? undefined
+      : [...(inherited.userData ?? []), ...(leaf.userData ?? [])]
+  if (userStrings === undefined && userData === undefined) return undefined
+  return {
+    ...(userStrings === undefined ? {} : { userStrings }),
+    ...(userData === undefined ? {} : { userData }),
+  }
+}
+
 function expandBlockDefinition(
   document: ArchDocument,
   definition: GeoBlockDefinitionDef,
@@ -2621,6 +2690,7 @@ function expandBlockDefinition(
   depth: number,
   path: ReadonlySet<GeoObjectId>,
   state: BlockExpansionState,
+  inherited: BlockInheritedMeta = {},
 ): void {
   if (depth > BLOCK_CHAIN_MAX_DEPTH || path.has(definition.id)) {
     blockExpandFailure(
@@ -2666,6 +2736,7 @@ function expandBlockDefinition(
         depth + 1,
         nextPath,
         state,
+        mergeBlockMeta(inherited, inner) ?? {},
       )
       continue
     }
@@ -2679,7 +2750,14 @@ function expandBlockDefinition(
     state.objects.push({
       definitionId: definition.id,
       sourceId: inner.id,
-      object: transformBlockObject(inner, placeholderId, transform, placeholders, state.warnings),
+      object: transformBlockObject(
+        inner,
+        placeholderId,
+        transform,
+        placeholders,
+        state.warnings,
+        inherited,
+      ),
     })
   }
 }
@@ -2711,6 +2789,7 @@ export function expandBlockInstance(
         '请先恢复块定义或删除该实例',
     }
   }
+  const instanceMeta = instance as GeoBlockInstanceDef & BlockInheritedMeta
   const state: BlockExpansionState = { nextPlaceholder: 0, objects: [], warnings: [] }
   try {
     expandBlockDefinition(
@@ -2720,6 +2799,14 @@ export function expandBlockInstance(
       0,
       new Set(),
       state,
+      // 顶层实例的 userStrings/userData 在 `GeoObjectDef` 上（GeoObjectMeta），
+      // 这里参数类型是块实例本体，局部补一次结构断言，避免把元数据漏在炸开外。
+      {
+        ...(instanceMeta.userStrings === undefined
+          ? {}
+          : { userStrings: instanceMeta.userStrings }),
+        ...(instanceMeta.userData === undefined ? {} : { userData: instanceMeta.userData }),
+      },
     )
     return { ok: true, objects: state.objects, warnings: state.warnings }
   } catch (error) {

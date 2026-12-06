@@ -32,6 +32,8 @@ import {
   flattenModelRows,
   groupBrowserObjectsByLayer,
   groupRows,
+  legacyGroupRows,
+  selectionSetRows,
   historyListRows,
   annotationRows,
   layerObjectIds,
@@ -41,6 +43,11 @@ import {
   objectNameOf,
 } from './geo-browser-model.js'
 import { filterIds } from './geo-filter.js'
+import {
+  documentUserDataModel,
+  layerUserDataModel,
+  userDataSizeText,
+} from './geo-userdata.js'
 import {
   effectiveGeoStyle,
   findObject,
@@ -276,6 +283,10 @@ export const GEO_BROWSER_STYLES = `
   color: var(--bio-muted);
   font-size: var(--bio-font-xs);
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bio-browser-section-head {
   display: flex;
@@ -288,6 +299,8 @@ export const GEO_BROWSER_STYLES = `
   font-size: var(--bio-font-xs);
   font-weight: 600;
   letter-spacing: 0.04em;
+  flex: none;
+  white-space: nowrap;
 }
 .bio-browser-layer-head {
   position: relative;
@@ -1060,6 +1073,8 @@ export function createGeoBrowserPanel(session, options = {}) {
 
   /** 当前页签、搜索/筛选与分页；这些是**视图状态**，不写文档。 */
   let activeTab = 'layers'
+  /** 组/选择集成员列表的展开态（key: `${source}:${id||name}`）；重新渲染后保留。 */
+  const expandedLibraryRows = new Set()
   let search = ''
   let visibilityFilter = 'all'
   let lockedFilter = 'all'
@@ -1084,6 +1099,9 @@ export function createGeoBrowserPanel(session, options = {}) {
   /** 撤销历史缓存：只在浏览器会话里保留最近 20 条标签（见纯逻辑模块）。 */
   const historyCache = createUndoHistoryCache()
 
+  /** mount 内注册的切页签实现；面板未挂载时命令只给提示，不伪造 UI。 */
+  let showTabImpl = null
+
   return {
     id: GEO_BROWSER_PANEL_ID,
     title: '项目浏览器',
@@ -1091,6 +1109,11 @@ export function createGeoBrowserPanel(session, options = {}) {
     order: 10,
     icon: '▤',
     /** 验收/调试只读快照：页签、筛选与历史缓存（不暴露 DOM）。 */
+    /** 命令/管理器跳到指定页签（`groups` 即组/选择集页签）。 */
+    showTab(key) {
+      if (typeof showTabImpl === 'function') return showTabImpl(key)
+      return false
+    },
     getState() {
       return {
         tab: activeTab,
@@ -2043,6 +2066,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           setText(empty, '当前文档没有图层信息。')
           section.append(empty)
           body.append(section)
+          appendLayerUserData(state)
           return
         }
         // 列表内容要在 section 里先占好位置，虚拟列表才能用 offsetTop 算
@@ -2064,6 +2088,7 @@ export function createGeoBrowserPanel(session, options = {}) {
             // 列表创建后变过（render 的快路径只改已渲染行）。
             renderRow: (index) => makeLayerRow(session.getState(), rows[index]),
           })
+          appendLayerUserData(state)
           return
         }
         // 小列表 / 行内编辑：走原路径整段渲染，像素与交互完全不变。
@@ -2072,6 +2097,96 @@ export function createGeoBrowserPanel(session, options = {}) {
         for (const layer of rows) {
           section.append(makeLayerRow(state, layer))
         }
+        appendLayerUserData(state)
+      }
+
+      /**
+       * 文档/图层用户数据（R6，只读）。
+       *
+       * 图层页签是唯一同时看得到“文档属性”和“当前图层属性”的地方：文档级
+       * `userStrings` 来自 3dm `ONX_Model::GetDocumentUserStrings`，图层级来自
+       * `ON_Layer`。都只读——R5 没有图层/文档用户字符串写入口。
+       */
+      function appendLayerUserData(state) {
+        const document = state?.document
+        if (document === null || document === undefined) return
+        const docModel = documentUserDataModel(document)
+        const selectedLayerId = state.selectedLayerId
+        const layer =
+          typeof selectedLayerId === 'string'
+            ? (Array.isArray(document.layers) ? document.layers : []).find(
+                (candidate) => candidate?.id === selectedLayerId,
+              )
+            : undefined
+        const layerModel = layerUserDataModel(layer)
+        if (
+          docModel.userStrings.length === 0 &&
+          docModel.userData.length === 0 &&
+          layerModel.userStrings.length === 0 &&
+          layerModel.userData.length === 0
+        ) {
+          return
+        }
+        const root = doc.createElement('section')
+        root.className = 'bio-geo-userdata'
+        root.setAttribute('data-role', 'browser-userdata')
+        const title = doc.createElement('p')
+        title.className = 'bio-geo-userdata-title'
+        setText(title, '用户数据（只读）')
+        root.append(title)
+
+        const appendStrings = (label, rows) => {
+          if (rows.length === 0) return
+          const subtitle = doc.createElement('p')
+          subtitle.className = 'bio-geo-userdata-hint'
+          setText(subtitle, label)
+          root.append(subtitle)
+          const list = doc.createElement('dl')
+          list.className = 'bio-geo-userdata-list'
+          for (const row of rows) {
+            const dt = doc.createElement('dt')
+            setText(dt, row.key)
+            const dd = doc.createElement('dd')
+            setText(dd, row.value)
+            list.append(dt, dd)
+          }
+          root.append(list)
+        }
+        appendStrings(`文档用户字符串（${docModel.userStrings.length} 条）`, docModel.userStrings)
+        if (docModel.userData.length > 0) {
+          const subtitle = doc.createElement('p')
+          subtitle.className = 'bio-geo-userdata-hint'
+          setText(subtitle, `文档不透明用户数据（${docModel.userData.length} 条）`)
+          root.append(subtitle)
+          for (const row of docModel.userData) {
+            const list = doc.createElement('dl')
+            list.className = 'bio-geo-userdata-list bio-geo-userdata-entry'
+            const add = (key, value) => {
+              const dt = doc.createElement('dt')
+              setText(dt, key)
+              const dd = doc.createElement('dd')
+              setText(dd, value)
+              list.append(dt, dd)
+            }
+            add('插件 ID', row.pluginId)
+            if (row.className !== '') add('类名', row.className)
+            if (row.classId !== '') add('类 ID', row.classId)
+            add('大小', userDataSizeText(row))
+            root.append(list)
+          }
+        }
+        if (layer !== undefined) {
+          appendStrings(
+            `当前图层「${typeof layer.name === 'string' ? layer.name : layer.id}」用户字符串（${layerModel.userStrings.length} 条）`,
+            layerModel.userStrings,
+          )
+        } else {
+          const hint = doc.createElement('p')
+          hint.className = 'bio-geo-userdata-hint'
+          setText(hint, '选中一个图层可查看它的用户字符串。')
+          root.append(hint)
+        }
+        body.append(root)
       }
 
       async function applyLayerPatch(layer, patch) {
@@ -2435,134 +2550,276 @@ export function createGeoBrowserPanel(session, options = {}) {
       /* ── 组页签 ───────────────────────────────────────────── */
 
       function renderGroupsTab(state) {
-        const rows = groupRows(state.document)
-        const sectionHead = doc.createElement('div')
-        sectionHead.className = 'bio-browser-section-head'
+        const groups = groupRows(state.document)
+        const legacy = legacyGroupRows(state.document)
+        const sets = selectionSetRows(state.document)
+        const selected = new Set(selectedIdsOf(state))
+
+        const head = doc.createElement('div')
+        head.className = 'bio-browser-section-head'
         const title = doc.createElement('span')
         title.className = 'bio-browser-section-title'
-        setText(title, '编组')
+        setText(title, '组 / 选择集')
         const countEl = doc.createElement('span')
         countEl.className = 'bio-browser-count'
-        setText(countEl, `${rows.length} 个组`)
-        sectionHead.append(title, countEl)
-        body.append(sectionHead)
-        if (rows.length === 0) {
+        countEl.setAttribute('data-role', 'browser-group-count')
+        setText(
+          countEl,
+          `${groups.length} 个组 · ${sets.length} 个选择集${legacy.length > 0 ? ` · ${legacy.length} 个旧编组` : ''}`,
+        )
+        head.append(title, countEl)
+        const headActions = doc.createElement('div')
+        headActions.className = 'bio-browser-block-head-actions'
+        const groupButton = doc.createElement('button')
+        groupButton.type = 'button'
+        groupButton.className = 'bio-browser-more'
+        groupButton.setAttribute('data-group-action', 'group')
+        groupButton.textContent = '编组…'
+        groupButton.title = '把当前选择（≥2 个对象）命名为文档组'
+        groupButton.addEventListener('click', () => void runAction('groupSelected'))
+        headActions.append(groupButton)
+        if (legacy.length > 0) {
+          const migrateButton = doc.createElement('button')
+          migrateButton.type = 'button'
+          migrateButton.className = 'bio-browser-more'
+          migrateButton.setAttribute('data-group-action', 'migrate')
+          migrateButton.textContent = '迁移旧编组'
+          migrateButton.title = '把旧 style.group 编组一次性落成文档组（一条 undo）'
+          migrateButton.addEventListener('click', () => void runAction('migrateLegacyGroups'))
+          headActions.append(migrateButton)
+        }
+        head.append(headActions)
+        body.append(head)
+
+        if (groups.length === 0 && legacy.length === 0 && sets.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
-          setText(empty, '当前文档没有编组。选中至少 2 个对象后用「编组…」命令创建。')
+          empty.setAttribute('data-role', 'browser-group-empty')
+          setText(empty, '当前文档没有组或选择集。选中至少 2 个对象后用「编组…」创建文档组。')
           body.append(empty)
           return
         }
-        const list = doc.createElement('div')
-        list.className = 'bio-browser-group-list'
-        const selectedNames = new Set(
-          selectedIdsOf(state)
-            .map((id) => findObject(state.document, id))
-            .map((object) => {
-              const group = typeof object?.style?.group === 'string' ? object.style.group.trim() : ''
-              return group
-            })
-            .filter((name) => name !== ''),
-        )
-        body.append(list)
-        // 组页签与图层页签同为扁平列表（行高 26、行距 1），大列表走同一套
-        // 虚拟列表；组数通常不多，但 10 万对象的文档也可能有数千个组名。
-        if (rows.length >= VIRTUAL_THRESHOLD) {
-          activeVirtualList = createVirtualRows({
-            doc,
-            scrollHost: body,
-            parent: list,
-            count: rows.length,
-            rowHeight,
-            rowPitch: rowHeight + VIRTUAL_ROW_GAP,
-            overscan: VIRTUAL_OVERSCAN,
-            viewportHeight: virtualViewportHeight,
-            renderRow: (index) => makeGroupRow(rows[index], selectedNames),
-          })
+
+        if (groups.length > 0) {
+          body.append(librarySectionHead('文档组', `${groups.length} 个`))
+          const list = doc.createElement('div')
+          list.className = 'bio-browser-group-list'
+          list.setAttribute('data-role', 'browser-groups')
+          for (const row of groups) {
+            list.append(
+              makeGroupRow(row, selected, {
+                source: 'document',
+                actions: [
+                  ['◎', '选中整组', 'select', () => void selectGroup(row)],
+                  ['☰', '查看/收起成员', 'members', () => toggleMembers(row, 'document')],
+                  ['✎', '重命名组…', 'rename', () => void runAction('renameGroup', row.id)],
+                  ['✕', '删除文档组', 'delete', () => void runAction('deleteGroup', row.id)],
+                ],
+              }),
+            )
+          }
+          body.append(list)
+        }
+
+        if (legacy.length > 0) {
+          body.append(librarySectionHead('旧编组（style.group，兼容）', `${legacy.length} 个`))
+          const note = doc.createElement('p')
+          note.className = 'bio-browser-empty'
+          setText(note, '旧文档的 style.group 编组仍可整组选择；点「迁移旧编组」落成文档组后才有重命名/管理器能力。')
+          body.append(note)
+          const list = doc.createElement('div')
+          list.className = 'bio-browser-group-list'
+          list.setAttribute('data-role', 'browser-legacy-groups')
+          for (const row of legacy) {
+            list.append(
+              makeGroupRow(row, selected, {
+                source: 'legacy',
+                actions: [
+                  ['◎', '选中整组', 'select', () => void selectGroup(row)],
+                  ['☰', '查看/收起成员', 'members', () => toggleMembers(row, 'legacy')],
+                  ['⇪', '迁移为文档组', 'migrate', () => void runAction('migrateLegacyGroups')],
+                ],
+              }),
+            )
+          }
+          body.append(list)
+        }
+
+        const setHead = librarySectionHead('选择集', `${sets.length} 个`)
+        const setActions = doc.createElement('button')
+        setActions.type = 'button'
+        setActions.className = 'bio-browser-more'
+        setActions.setAttribute('data-selection-set-action', 'save')
+        setActions.textContent = '保存…'
+        setActions.title = '把当前选择存成命名选择集（同名覆盖成员）'
+        setActions.addEventListener('click', () => void runAction('saveSelectionSet'))
+        setHead.append(setActions)
+        body.append(setHead)
+        if (sets.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          empty.setAttribute('data-role', 'browser-selection-set-empty')
+          setText(empty, '还没有选择集。选中对象后点「保存当前选择…」建立命名选择。')
+          body.append(empty)
           return
         }
-        for (const row of rows) {
-          list.append(makeGroupRow(row, selectedNames))
+        const setList = doc.createElement('div')
+        setList.className = 'bio-browser-group-list'
+        setList.setAttribute('data-role', 'browser-selection-sets')
+        for (const row of sets) {
+          const item = doc.createElement('div')
+          item.className = 'bio-browser-item'
+          item.setAttribute('data-browser-selection-set', '')
+          item.setAttribute('data-selection-set-id', row.id)
+          item.setAttribute('data-selection-set-name', row.name)
+          item.setAttribute('data-selection-set-count', String(row.count))
+          item.setAttribute('role', 'button')
+          item.tabIndex = 0
+          item.title = `选择集「${row.name}」：${row.count} 个成员`
+          item.addEventListener('click', (event) => {
+            if (event.target?.closest?.('[data-selection-set-action]') !== null) return
+            void restoreSelectionSet(row)
+          })
+          const icon = doc.createElement('span')
+          icon.className = 'bio-browser-object-icon'
+          icon.textContent = '▣'
+          icon.setAttribute('aria-hidden', 'true')
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-item-label'
+          setText(label, row.name)
+          const meta = doc.createElement('span')
+          meta.className = 'bio-browser-item-meta'
+          setText(meta, `${row.count} 个成员 · ${row.id}`)
+          const controls = doc.createElement('div')
+          controls.className = 'bio-browser-item-actions'
+          controls.append(
+            iconButton('bio-geo-icon-btn', '◎', '恢复选择集', { 'data-selection-set-action': 'restore' }, () =>
+              void restoreSelectionSet(row),
+            ),
+            iconButton('bio-geo-icon-btn', '☰', '查看/收起成员', { 'data-selection-set-action': 'members' }, () =>
+              toggleMembers(row, 'set'),
+            ),
+            iconButton('bio-geo-icon-btn', '✎', '重命名选择集…', { 'data-selection-set-action': 'rename' }, () =>
+              void runAction('renameSelectionSet', row.id),
+            ),
+            iconButton('bio-geo-icon-btn', '✕', '删除选择集', { 'data-selection-set-action': 'delete' }, () =>
+              void runAction('deleteSelectionSet', row.id),
+            ),
+          )
+          item.append(icon, label, meta, controls)
+          setList.append(item)
         }
+        body.append(setList)
       }
 
-      function makeGroupRow(row, selectedNames) {
+      /** 组/选择集小节标题（左栏同一套排版，不新增样式 token）。 */
+      function librarySectionHead(label, countText) {
+        const head = doc.createElement('div')
+        head.className = 'bio-browser-section-head'
+        const title = doc.createElement('span')
+        title.className = 'bio-browser-section-title'
+        setText(title, label)
+        const count = doc.createElement('span')
+        count.className = 'bio-browser-count'
+        setText(count, countText)
+        head.append(title, count)
+        return head
+      }
+
+      /** 展开/收起成员列表；展开态存闭包，重新渲染后仍保留。 */
+      function toggleMembers(row, kind) {
+        const key = `${kind}:${row.id ?? row.name}`
+        if (expandedLibraryRows.has(key)) expandedLibraryRows.delete(key)
+        else expandedLibraryRows.add(key)
+        render()
+      }
+
+      /** 成员列表（展开时插在行下方）：点成员选中它，不改变组的成员关系。 */
+      function makeMemberList(row) {
+        const list = doc.createElement('div')
+        list.className = 'bio-geo-userdata-list'
+        list.setAttribute('data-role', 'group-members')
+        list.setAttribute('data-group-members', row.name)
+        for (const id of row.ids ?? []) {
+          const dt = doc.createElement('dt')
+          setText(dt, id)
+          const dd = doc.createElement('dd')
+          const object = findObject(session.getState().document, id)
+          setText(dd, object === undefined ? '（对象已不存在）' : objectLabelOf(object))
+          list.append(dt, dd)
+        }
+        return list
+      }
+
+      function makeGroupRow(row, selected, options) {
         const item = doc.createElement('div')
         item.className = 'bio-browser-item'
         item.setAttribute('data-browser-group', '')
         item.setAttribute('data-group-name', row.name)
         item.setAttribute('data-group-count', String(row.count))
-        if (selectedNames.has(row.name)) item.classList.add('is-selected')
-        item.tabIndex = 0
+        item.setAttribute('data-group-source', options.source)
+        if (options.source === 'document') item.setAttribute('data-group-id', row.id)
+        if (row.ids.some((id) => selected.has(id))) item.classList.add('is-selected')
         item.setAttribute('role', 'button')
-        item.title = `组「${row.name}」：${row.count} 个成员`
+        item.tabIndex = 0
+        item.title = `${options.source === 'legacy' ? '旧编组' : '文档组'}「${row.name}」：${row.count} 个成员`
         item.addEventListener('click', (event) => {
-          const control = event.target?.closest?.('[data-group-action]')
-          if (control !== null && control !== undefined) return
-          void selectGroup(row.name)
+          if (event.target?.closest?.('[data-group-action]') !== null) return
+          void selectGroup(row)
+        })
+        item.addEventListener('dblclick', (event) => {
+          if (event.target?.closest?.('[data-group-action]') !== null) return
+          toggleMembers(row, options.source)
         })
         const label = doc.createElement('span')
         label.className = 'bio-browser-item-label'
         setText(label, row.name)
         const meta = doc.createElement('span')
         meta.className = 'bio-browser-item-meta'
-        setText(meta, `${row.count} 个成员`)
+        meta.setAttribute('data-group-instance-count', String(row.count))
+        setText(meta, `${row.count} 个成员${row.id === undefined ? '' : ` · ${row.id}`}`)
         const actionsEl = doc.createElement('div')
         actionsEl.className = 'bio-browser-item-actions'
-        actionsEl.append(
-          iconButton('bio-geo-icon-btn', '◎', '选中整组', { 'data-group-action': 'select' }, () =>
-            void selectGroup(row.name),
-          ),
-          iconButton('bio-geo-icon-btn', '◌', '隔离该组', { 'data-group-action': 'isolate' }, () =>
-            void isolateGroup(row.name),
-          ),
-          iconButton('bio-geo-icon-btn', '✂', '取消编组', { 'data-group-action': 'ungroup' }, () =>
-            void ungroupGroup(row.name),
-          ),
-        )
+        for (const [text, title, action, handler] of options.actions) {
+          actionsEl.append(
+            iconButton('bio-geo-icon-btn', text, title, { 'data-group-action': action }, handler),
+          )
+        }
         item.append(label, meta, actionsEl)
+        const key = `${options.source}:${row.id ?? row.name}`
+        if (expandedLibraryRows.has(key)) item.append(makeMemberList(row))
         return item
       }
 
-      async function selectGroup(name) {
+      async function selectGroup(row) {
         const state = session.getState()
-        const rows = groupRows(state.document)
-        const row = rows.find((candidate) => candidate.name === name)
-        if (row === undefined) {
-          notify(`组「${name}」不存在。`, 'error')
+        const memberIds = (row.ids ?? []).filter((id) => findObject(state.document, id) !== undefined)
+        const allowed = filters !== null && typeof filters.get === 'function'
+          ? filterIds(state.document, memberIds, filters.get())
+          : memberIds
+        if (allowed.length === 0) {
+          notify(`组「${row.name}」没有可选成员（对象已删除或被过滤器排除）。`, 'error')
           return
         }
-        const allowed =
-          filters !== null && typeof filters.get === 'function'
-            ? filterIds(state.document, row.ids, filters.get())
-            : row.ids
         session.selectMany(allowed)
       }
 
-      async function isolateGroup(name) {
+      async function restoreSelectionSet(row) {
         const state = session.getState()
-        const row = groupRows(state.document).find((candidate) => candidate.name === name)
-        if (row === undefined) {
-          notify(`组「${name}」不存在。`, 'error')
+        const members = (row.ids ?? []).filter((id) => findObject(state.document, id) !== undefined)
+        const allowed = filters !== null && typeof filters.get === 'function'
+          ? filterIds(state.document, members, filters.get())
+          : members
+        if (allowed.length === 0) {
+          notify(`选择集「${row.name}」没有可恢复的对象（已删除或被过滤器排除）。`, 'error')
           return
         }
-        await runAction('isolateObjects', row.ids)
-      }
-
-      async function ungroupGroup(name) {
-        const state = session.getState()
-        const row = groupRows(state.document).find((candidate) => candidate.name === name)
-        if (row === undefined) {
-          notify(`组「${name}」不存在。`, 'error')
-          return
-        }
-        const patches = row.ids.map((id) => ({ id, patch: { style: { group: '' } } }))
-        const result = await session.updateBatch(patches)
-        if (!result.ok) {
-          notify(result.message, 'error')
-          return
-        }
-        notify(`已取消编组「${name}」（${patches.length} 个对象；一条 undo）。`, 'info')
+        session.selectMany(allowed)
+        notify(
+          `已恢复选择集「${row.name}」：${allowed.length} 个对象` +
+            `${members.length > allowed.length ? `（${members.length - allowed.length} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+          'info',
+        )
       }
 
       /* ── 注释页签 ─────────────────────────────────────────── */
@@ -2776,6 +3033,17 @@ export function createGeoBrowserPanel(session, options = {}) {
             if (event.target?.closest?.('[data-block-action]') !== null) return
             session.select(row.id)
           })
+          // R6：双击块定义 = 进入块定义编辑（“定位”定义内部几何）；嵌套定义
+          // 保持既有边界（编辑器暂不支持），给出可操作原因而不是静默无响应。
+          item.addEventListener('dblclick', (event) => {
+            if (event.target?.closest?.('[data-block-action]') !== null) return
+            session.select(row.id)
+            if (row.nested) {
+              notify('该块定义含嵌套实例；块编辑器暂不支持嵌套定义（只读）。', 'error')
+              return
+            }
+            void runAction('editDefinition', row.id)
+          })
           const icon = doc.createElement('span')
           icon.className = 'bio-browser-object-icon'
           icon.textContent = ROW_ICONS['block-definition']
@@ -2857,6 +3125,12 @@ export function createGeoBrowserPanel(session, options = {}) {
           item.addEventListener('click', (event) => {
             if (event.target?.closest?.('[data-block-action]') !== null) return
             session.select(row.id)
+          })
+          // R6：双击实例 = 选中并取景（定位），实例语义不变。
+          item.addEventListener('dblclick', (event) => {
+            if (event.target?.closest?.('[data-block-action]') !== null) return
+            session.select(row.id)
+            void runAction('zoomExtents')
           })
           const icon = doc.createElement('span')
           icon.className = 'bio-browser-object-icon'

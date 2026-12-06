@@ -165,6 +165,16 @@ const LAYOUT = [
   },
   {
     tab: 'manage',
+    group: 'cad3d-selection-set',
+    groupLabel: '选择集',
+    commands: [
+      'cad3d.edit.selection-set-save',
+      'cad3d.edit.selection-set-restore',
+      'cad3d.edit.selection-set-manager',
+    ],
+  },
+  {
+    tab: 'manage',
     group: 'cad3d-block',
     groupLabel: '块',
     commands: [

@@ -78,6 +78,8 @@ function flatDocument() {
       insert: [10, 0, 0],
       rotation: Math.PI / 2,
       scale: [2, 2, 2],
+      userStrings: { role: 'instance', room: 'A101' },
+      userData: [{ pluginId: '11111111-1111-1111-1111-111111111111' }],
     },
   ])
 }
@@ -201,6 +203,8 @@ test('嵌套实例：逐层套用变换，非等比外层也不失真', () => {
   const bounds = blockInstanceBounds(document, outer)
   close(bounds.min, [1, 5, 0], '嵌套包围盒 min')
   close(bounds.max, [3, 5, 0], '嵌套包围盒 max')
+  assert.equal(describeObject(document, 'bin-4').nestingDepth, 2, '嵌套实例深度 2')
+  assert.equal(describeObject(document, 'blk-3').nestingDepth, 1, '嵌套定义向下 1 层')
 
   // 外层的非等比 y 缩放在 90° 内层旋转下会剪切；逐层变换必须仍得到精确端点。
   document.objects.find((object) => object.id === 'blk-3').objects[0].rotation = Math.PI / 2
@@ -233,12 +237,18 @@ test('选择/包围盒/中心/属性：整块作为一个选择单元', () => {
   close(summary.insert, [10, 0, 0], '属性插入点')
   assert.equal(summary.rotation, Math.PI / 2)
   close(summary.scale, [2, 2, 2], '属性缩放')
+  assert.equal(summary.nestingDepth, 1, '平块实例深度 1')
+  assert.deepEqual(summary.userStrings, { role: 'instance', room: 'A101' })
+  assert.equal(summary.userStringCount, 2)
+  assert.equal(summary.userData.length, 1)
+  assert.equal(summary.userDataCount, 1)
 
   const definitionSummary = describeObject(document, 'blk-1')
   assert.equal(definitionSummary.kindLabel, '块定义')
   assert.equal(definitionSummary.blockName, '窗')
   assert.equal(definitionSummary.instanceCount, 1)
   assert.equal(definitionSummary.definitionObjectCount, 1)
+  assert.equal(definitionSummary.nestingDepth, 0, '平块定义深度 0')
 
   const selection = selectionSummary(document, ['bin-2'])
   assert.equal(selection.count, 1)

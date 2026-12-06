@@ -334,46 +334,49 @@ test('行内重命名：编辑态退回整段渲染（输入框/错误行依赖�
   assert.equal(virtualRowCount(body), 35)
 })
 
-test('组页签（大列表）：同一虚拟列表，滚动后仍可整组选择', async () => {
+test('组页签：R6 文档组 + 旧编组分段展示，点击整组选择', async () => {
   const document = makeDocument({ layers: 1, objectsPerLayer: 0 })
   const objects = []
-  for (let group = 1; group <= 120; group += 1) {
+  for (let group = 1; group <= 3; group += 1) {
     for (let member = 0; member < 2; member += 1) {
       objects.push({
         kind: 'point',
         id: `pt-g${group}-${member}`,
         layerId: 'ly-1',
         point: [group, member, 0],
-        style: { group: `组 ${String(group).padStart(3, '0')}` },
+        ...(group === 3 ? { style: { group: '旧组' } } : {}),
       })
     }
   }
   document.objects = objects
   document.counters = { point: objects.length, layer: 1 }
+  document.groups = [
+    { id: 'grp-1', name: '结构组', objectIds: ['pt-g1-0', 'pt-g1-1'] },
+    { id: 'grp-2', name: '设备组', objectIds: ['pt-g2-0', 'pt-g2-1'] },
+  ]
   const session = createSession(document)
   const { container, body } = mountPanel(session)
 
   click(container.querySelector('[data-browser-tab="groups"]'))
-  const window = expectedWindow({ count: 120 })
   const rows = body.querySelectorAll('[data-browser-group]')
-  assert.equal(rows.length, window.end - window.start)
-  assert.ok(rows.length < 120)
-  assert.equal(rows[0].getAttribute('data-group-name'), '组 001')
+  assert.equal(rows.length, 3)
+  const documentRows = body.querySelectorAll('[data-browser-group][data-group-source="document"]')
+  const legacyRows = body.querySelectorAll('[data-browser-group][data-group-source="legacy"]')
+  assert.equal(documentRows.length, 2)
+  assert.equal(legacyRows.length, 1)
+  assert.equal(documentRows[0].getAttribute('data-group-name'), '结构组')
+  assert.equal(documentRows[0].getAttribute('data-group-id'), 'grp-1')
 
-  click(rows[0])
+  click(documentRows[0])
   assert.deepEqual(session.calls.selectMany, [['pt-g1-0', 'pt-g1-1']])
 
-  body.scrollTop = 1000
-  body.dispatch('scroll')
-  flushFrames()
-  const scrolled = body.querySelectorAll('[data-browser-group]')
-  const scrolledWindow = expectedWindow({ count: 120, scrollTop: 1000 })
-  assert.equal(scrolled.length, scrolledWindow.end - scrolledWindow.start)
-  assert.equal(scrolled[0].getAttribute('data-group-name'), `组 ${String(scrolledWindow.start + 1).padStart(3, '0')}`)
+  click(legacyRows[0])
+  assert.deepEqual(session.calls.selectMany.at(-1), ['pt-g3-0', 'pt-g3-1'])
+  // 组管理器提供成员查看/改名/删除按钮（具体对话框由 index 注入，不在本测覆盖）。
+  assert.ok(documentRows[0].querySelector('[data-group-action="members"]'))
+  assert.ok(documentRows[0].querySelector('[data-group-action="rename"]'))
+  assert.ok(documentRows[0].querySelector('[data-group-action="delete"]'))
 })
-
-/* ─────────────────────── 模型页签 ─────────────────────── */
-
 test('模型树：扁平行虚拟化 + 展开折叠 + 对象行选择/可见性', async () => {
   const document = makeDocument({ layers: 60, objectsPerLayer: 2 })
   const session = createSession(document)

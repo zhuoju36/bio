@@ -16,6 +16,8 @@ import {
   flattenModelRows,
   groupBrowserObjectsByLayer,
   groupRows,
+  legacyGroupRows,
+  selectionSetRows,
   historyListRows,
   layerObjectIds,
   layerRowsWithCounts,
@@ -169,7 +171,7 @@ test('注释行：尺寸测量、文字、引线、标高', () => {
   assert.equal(annotationRow(document, document.objects[0]), null)
 })
 
-test('组行：名称、成员数、成员 id；空组名忽略', () => {
+test('组行：R6 读 document.groups；旧 style.group 单独列兼容行', () => {
   const document = makeDocument([
     point('pt-1', [0, 0, 0], { group: '组A' }),
     point('pt-2', [1, 0, 0], { group: '组A' }),
@@ -177,11 +179,44 @@ test('组行：名称、成员数、成员 id；空组名忽略', () => {
     point('pt-4', [3, 0, 0], { group: '' }),
     point('pt-5', [4, 0, 0]),
   ])
-  assert.deepEqual(groupRows(document), [
-    { name: '组A', count: 2, ids: ['pt-1', 'pt-2'] },
-    { name: '组B', count: 1, ids: ['pt-3'] },
+  // 没有 document.groups：权威组为空，旧编组进兼容行（映射优先级见 geo-groups）。
+  assert.deepEqual(groupRows(document), [])
+  assert.deepEqual(legacyGroupRows(document), [
+    { name: '组A', count: 2, ids: ['pt-1', 'pt-2'], source: 'legacy' },
+    { name: '组B', count: 1, ids: ['pt-3'], source: 'legacy' },
+  ])
+  const withGroups = {
+    ...document,
+    groups: [
+      { id: 'grp-1', name: '结构组', objectIds: ['pt-1', 'pt-5'] },
+      { id: 'grp-2', name: '空组', objectIds: [] },
+    ],
+  }
+  assert.deepEqual(groupRows(withGroups), [
+    { id: 'grp-1', name: '结构组', count: 2, ids: ['pt-1', 'pt-5'], source: 'document' },
+    { id: 'grp-2', name: '空组', count: 0, ids: [], source: 'document' },
+  ])
+  // pt-1 已属于文档组 → 不再重复出现在旧编组行；pt-2 仍在旧组 A。
+  assert.deepEqual(legacyGroupRows(withGroups), [
+    { name: '组A', count: 1, ids: ['pt-2'], source: 'legacy' },
+    { name: '组B', count: 1, ids: ['pt-3'], source: 'legacy' },
   ])
   assert.deepEqual(groupRows(makeDocument([])), [])
+  assert.deepEqual(legacyGroupRows(makeDocument([])), [])
+})
+
+test('选择集行：id/name/成员数，坏数据跳过', () => {
+  const document = makeDocument([point('pt-1', [0, 0, 0]), point('pt-2', [1, 0, 0])])
+  assert.deepEqual(selectionSetRows(document), [])
+  document.selectionSets = [
+    { id: 'sel-1', name: '屋面', objectIds: ['pt-1', 'pt-2'] },
+    { id: 'sel-2', name: '空集', objectIds: [] },
+    { id: 'bad' },
+  ]
+  assert.deepEqual(selectionSetRows(document), [
+    { id: 'sel-1', name: '屋面', count: 2, ids: ['pt-1', 'pt-2'] },
+    { id: 'sel-2', name: '空集', count: 0, ids: [] },
+  ])
 })
 
 test('历史缓存：首次观察记 baseline，之后按 depth 追加标签', () => {

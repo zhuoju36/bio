@@ -68,9 +68,11 @@ import type {
 import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@building-in-one/bio-geo-model'
 import type {
   CreateLayerInput,
+  GeoGroupAction,
   GeoObjectUpdate,
   GeoObjectUpdatePatch,
   GeoPointInput,
+  GeoSelectionSetAction,
   PlanarSurfaceInput,
   SurfaceCurveInput,
   UpdateLayerPatch,
@@ -205,6 +207,17 @@ export interface GeoService {
    * （一条 undo）；任一条非法时整批回滚（零写入）。
    */
   updateBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  /**
+   * `POST /api/geo/groups`：`{actions:[{op:'create'|'update'|'delete', …}],
+   * clearLegacyObjectIds?:[…]}`，一次动作数组 = 一条 undo。
+   *
+   * 组是文档结构（R5 `document.groups`）。`clearLegacyObjectIds` 是旧
+   * `style.group` 的兼容迁移：与组写在同一个提交里清空旧字段，避免 UI 里
+   * 出现“文档组 + 旧虚拟组”两份。
+   */
+  groupBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  /** `POST /api/geo/selection-sets`：`{actions:[…]}`，一次动作数组 = 一条 undo。 */
+  selectionSetBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/polysurfaces/recapture`：`{id, brepBase64, topology, mesh, area,
    * bounds, valid}`。
@@ -1647,6 +1660,82 @@ function parseSurfaceOptions(
     )
   }
   return okay(options)
+}
+
+/**
+ * 组/选择集写动作的**形状**解析（R6）。
+ *
+ * 只判字段类型与必填项；成员是否存在、组名重复、块定义不能入组等语义仍由
+ * store 的全量校验器给逐条 issue（HTTP 400/422 的同一套口径）。
+ */
+function parseLibraryActions(
+  value: unknown,
+  field: string,
+  kind: 'group' | 'selection-set',
+): ParseResult<readonly (GeoGroupAction | GeoSelectionSetAction)[]> {
+  if (!Array.isArray(value)) return fail(`${field} 必须是动作数组`, field)
+  const actions: (GeoGroupAction | GeoSelectionSetAction)[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const label = `${field}[${index}]`
+    const entry = value[index]
+    if (!isRecord(entry)) return fail(`${label} 必须是 {op, …} 对象`, label)
+    const op = entry['op']
+    if (op === 'create') {
+      const unknown = firstUnknownKey(entry, ['op', 'name', 'objectIds'])
+      if (unknown !== undefined) return fail(`${label} 不接受字段 ${unknown}`, `${label}.${unknown}`)
+      const name = entry['name']
+      if (typeof name !== 'string' || name === '') {
+        return fail(`${label}.name 必须是非空字符串`, `${label}.name`)
+      }
+      const objectIds = parseObjectIdArray(entry['objectIds'], `${label}.objectIds`)
+      if (!objectIds.ok) return objectIds
+      actions.push({ op: 'create', name, objectIds: objectIds.value })
+      continue
+    }
+    if (op === 'update' || op === 'delete') {
+      const allowed = op === 'update' ? ['op', 'id', 'name', 'objectIds'] : ['op', 'id']
+      const unknown = firstUnknownKey(entry, allowed)
+      if (unknown !== undefined) return fail(`${label} 不接受字段 ${unknown}`, `${label}.${unknown}`)
+      const id = entry['id']
+      if (typeof id !== 'string' || id === '') {
+        return fail(`${label}.id 必须是非空字符串`, `${label}.id`)
+      }
+      if (op === 'delete') {
+        actions.push({ op: 'delete', id })
+        continue
+      }
+      const action: {
+        op: 'update'
+        id: string
+        name?: string
+        objectIds?: readonly GeoObjectId[]
+      } = { op: 'update', id }
+      if (entry['name'] !== undefined) {
+        if (typeof entry['name'] !== 'string' || entry['name'] === '') {
+          return fail(`${label}.name 必须是非空字符串`, `${label}.name`)
+        }
+        action.name = entry['name']
+      }
+      if (entry['objectIds'] !== undefined) {
+        const objectIds = parseObjectIdArray(entry['objectIds'], `${label}.objectIds`)
+        if (!objectIds.ok) return objectIds
+        action.objectIds = objectIds.value
+      }
+      if (action.name === undefined && action.objectIds === undefined) {
+        return fail(`${label} 的 update 至少要给 name 或 objectIds`, label)
+      }
+      actions.push(action)
+      continue
+    }
+    return fail(`${label}.op 只能是 create / update / delete（${kind}）`, `${label}.op`)
+  }
+  return okay(actions)
+}
+
+/** `clearLegacyObjectIds`（R6 兼容迁移）：可选、只判字符串 id 数组。 */
+function parseClearLegacyObjectIds(value: unknown, field: string): ParseResult<readonly GeoObjectId[]> {
+  if (value === undefined) return okay([])
+  return parseObjectIdArray(value, field)
 }
 
 function parseLayerId(value: unknown, field: string): ParseResult<GeoLayerId> {
@@ -4384,6 +4473,68 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   /**
+   * `POST /api/geo/groups`：`{actions:[…], clearLegacyObjectIds?:[…]}`。
+   *
+   * 组 CRUD 一次动作数组 = 一条 undo；`clearLegacyObjectIds` 让“迁移旧
+   * `style.group`”与组创建在同一提交里完成，用户一次撤销即可整体回退。
+   * 响应永远是 full document（组不是对象，增量 changed/deleted 表达不了它）。
+   */
+  function groupBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknown = firstUnknownKey(body, ['actions', 'clearLegacyObjectIds'])
+    if (unknown !== undefined) {
+      return badRequest(`组写不接受字段 ${unknown}；只接受 actions / clearLegacyObjectIds`, unknown)
+    }
+    const actions = parseLibraryActions(body['actions'], 'actions', 'group')
+    if (!actions.ok) return parseFailureResponse(actions)
+    const legacy = parseClearLegacyObjectIds(body['clearLegacyObjectIds'], 'clearLegacyObjectIds')
+    if (!legacy.ok) return parseFailureResponse(legacy)
+    if (actions.value.length === 0 && legacy.value.length === 0) {
+      return badRequest('actions 不能是空数组（没有组操作可执行）', 'actions')
+    }
+    try {
+      const result = store.applyGroupActions(actions.value, {
+        clearLegacyObjectIds: legacy.value,
+      })
+      return finishWrite(
+        {
+          status: 200,
+          body: { ok: true, ...writeSnapshot(options), ...result },
+        },
+        options,
+      )
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /** `POST /api/geo/selection-sets`：`{actions:[…]}`，一次动作数组 = 一条 undo。 */
+  function selectionSetBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknown = firstUnknownKey(body, ['actions'])
+    if (unknown !== undefined) {
+      return badRequest(`选择集写不接受字段 ${unknown}；只接受 actions`, unknown)
+    }
+    const actions = parseLibraryActions(body['actions'], 'actions', 'selection-set')
+    if (!actions.ok) return parseFailureResponse(actions)
+    if (actions.value.length === 0) {
+      return badRequest('actions 不能是空数组（没有选择集操作可执行）', 'actions')
+    }
+    try {
+      const result = store.applySelectionSetActions(actions.value)
+      return finishWrite(
+        {
+          status: 200,
+          body: { ok: true, ...writeSnapshot(options), ...result },
+        },
+        options,
+      )
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /**
    * 批量更新（M7）：`{patches:[{id, patch}]}` → 一条 undo。
    *
    * 先整批校验（形状 400 / 对象不存在 404 / 字段不属于该 kind 400），再交给
@@ -5603,6 +5754,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     createBatch,
     update,
     updateBatch,
+    groupBatch,
+    selectionSetBatch,
     recapturePolySurface,
     surfaceSpec,
     curveSpec,
