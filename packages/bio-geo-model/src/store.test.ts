@@ -5,7 +5,7 @@ import {
   arcToNurbs,
   circleToNurbs,
   curveLength,
-  curvePrimitive,
+  classifyNurbsCurve,
   decodeMeshDef,
   decodeMeshQuad,
   documentBounds,
@@ -34,7 +34,7 @@ import {
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
-  GeoCurvePrimitive,
+  GeoCurvePrimitiveInput,
   GeoNurbsCurveDef,
   GeoNurbsCurveShape,
   GeoObjectDef,
@@ -92,7 +92,6 @@ function createShape(store: GeoStore, shape: GeoNurbsCurveShape, style?: GeoObje
     knots: shape.knots,
     multiplicities: shape.multiplicities,
     periodic: shape.periodic,
-    ...(shape.primitive === undefined ? {} : { primitive: shape.primitive }),
     ...(style === undefined ? {} : { style }),
   })
 }
@@ -261,7 +260,7 @@ function updateLine(
   patch: { start?: GeoPointInput; end?: GeoPointInput; style?: Parameters<GeoStore['updateNurbsCurve']>[1]['style'] },
 ): void {
   const def = nurbsDef(store, id)
-  const primitive = def.primitive
+  const primitive = classifyNurbsCurve(def)
   const start =
     patch.start !== undefined
       ? pointValue(store, patch.start)
@@ -290,7 +289,7 @@ function updatePolyline(
   },
 ): void {
   const def = nurbsDef(store, id)
-  const primitive = def.primitive
+  const primitive = classifyNurbsCurve(def)
   const points =
     patch.points !== undefined
       ? patch.points.map((point) => pointValue(store, point))
@@ -314,8 +313,8 @@ function updateCircle(
   },
 ): void {
   const def = nurbsDef(store, id)
-  const primitive = def.primitive
-  assert.ok(primitive?.kind === 'circle')
+  const primitive = classifyNurbsCurve(def)
+  assert.ok(primitive?.kind === 'arc')
   const shape = circleToNurbs(
     patch.center === undefined ? primitive.center : pointValue(store, patch.center),
     patch.normal ?? primitive.normal,
@@ -331,7 +330,7 @@ function updateArc(
   patch: { start?: GeoPointInput; through?: GeoPointInput; end?: GeoPointInput; style?: Parameters<GeoStore['updateNurbsCurve']>[1]['style'] },
 ): void {
   const def = nurbsDef(store, id)
-  const primitive = def.primitive
+  const primitive = classifyNurbsCurve(def)
   assert.ok(primitive?.kind === 'arc')
   const { u, v } = planeBasis(primitive.normal)
   const pointAt = (angle: number): Vec3 =>
@@ -361,14 +360,21 @@ function updateEllipse(
   },
 ): void {
   const def = nurbsDef(store, id)
-  const primitive = def.primitive
+  const primitive = classifyNurbsCurve(def)
   assert.ok(primitive?.kind === 'ellipse')
+  const { u, v } = planeBasis(primitive.normal)
+  const rotation =
+    patch.rotation ??
+    Math.atan2(
+      primitive.xAxis[0] * v[0] + primitive.xAxis[1] * v[1] + primitive.xAxis[2] * v[2],
+      primitive.xAxis[0] * u[0] + primitive.xAxis[1] * u[1] + primitive.xAxis[2] * u[2],
+    )
   const shape = ellipseToNurbs(
     patch.center === undefined ? primitive.center : pointValue(store, patch.center),
     patch.normal ?? primitive.normal,
     patch.majorRadius ?? primitive.majorRadius,
     patch.minorRadius ?? primitive.minorRadius,
-    patch.rotation ?? primitive.rotation,
+    rotation,
   )
   assert.ok(shape !== undefined)
   updateShape(store, id, shape, patch.style)
@@ -380,13 +386,13 @@ function updateSpline(
   patch: { fitPoints?: readonly GeoPointInput[]; closed?: boolean; style?: Parameters<GeoStore['updateNurbsCurve']>[1]['style'] },
 ): void {
   const def = nurbsDef(store, id)
-  const primitive = def.primitive
-  assert.ok(primitive?.kind === 'spline')
+  // 样条没有类型化 kind（存储就是 nurbs-curve）：拟合点是每段 Bézier 端点，
+  // 即每隔 degree(3) 个极点取一个。
   const fitPoints =
     patch.fitPoints === undefined
-      ? primitive.fitPoints
+      ? def.controlPoints.filter((_, index) => index % 3 === 0)
       : patch.fitPoints.map((point) => pointValue(store, point))
-  const shape = splineToNurbs(fitPoints, patch.closed ?? primitive.closed)
+  const shape = splineToNurbs(fitPoints, patch.closed ?? def.periodic)
   assert.ok(shape !== undefined)
   updateShape(store, id, shape, patch.style)
 }
@@ -419,9 +425,10 @@ test('创建点/线/折线/面：id 前缀与递增', () => {
   assert.ok(planar?.kind === 'planar-surface')
   const boundary = findGeoObject(document, planar.boundaries[0] ?? '')
   assert.ok(boundary?.kind === 'nurbs-curve')
-  assert.ok(boundary.primitive?.kind === 'polyline')
-  assert.equal(boundary.primitive.closed, true)
-  assert.deepEqual(boundary.primitive.vertices, [
+  const boundaryShape = classifyNurbsCurve(boundary)
+  assert.ok(boundaryShape?.kind === 'polyline')
+  assert.equal(boundaryShape.closed, true)
+  assert.deepEqual(boundaryShape.vertices, [
     [0, 0, 0],
     [2, 0, 0],
     [2, 4, 0],
@@ -440,7 +447,7 @@ test('更新点不影响自带坐标的曲线（v3：曲线不再引用点）', 
   assert.ok(def)
   assert.equal(def.kind, 'nurbs-curve')
   // 线在创建时已经把点坐标快照进自身；移动点不会改线。
-  const primitive = curvePrimitive(def)
+  const primitive = classifyNurbsCurve(def)
   assert.ok(primitive?.kind === 'line')
   assert.deepEqual(primitive.start, [0, 0, 0])
   assert.deepEqual(primitive.end, [3, 4, 0])
@@ -559,7 +566,7 @@ test('非法写入抛错且文档/历史不变', () => {
 test('重复 id 的写入被拒绝且零写入', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -607,7 +614,7 @@ test('replaceDocument：导入结果整体替换、清历史；非法文档零�
   // 一份“导入结果”：两层父子关系 + 一个对象，计数器与内容一致。
   const imported: ArchDocument = {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [
@@ -731,7 +738,7 @@ test('更新引用与闭合标记，undo 恢复', () => {
   updateLine(store, line, { end: p3 })
   let def = findGeoObject(store.document, line)
   assert.ok(def?.kind === 'nurbs-curve')
-  const linePrimitive = curvePrimitive(def)
+  const linePrimitive = classifyNurbsCurve(def)
   assert.ok(linePrimitive?.kind === 'line')
   assert.deepEqual(linePrimitive.start, [0, 0, 0])
   assert.deepEqual(linePrimitive.end, [0, 1, 0])
@@ -741,7 +748,7 @@ test('更新引用与闭合标记，undo 恢复', () => {
   def = findGeoObject(store.document, polyline)
   assert.ok(def?.kind === 'nurbs-curve')
   // 更新走 updateNurbsCurve：primitive 被删除，分类器从新 NURBS 反推闭合折线。
-  const updatedShape = curvePrimitive(def)
+  const updatedShape = classifyNurbsCurve(def)
   assert.ok(updatedShape?.kind === 'polyline')
   assert.equal(updatedShape.closed, true)
   assert.deepEqual(updatedShape.vertices, [
@@ -753,10 +760,11 @@ test('更新引用与闭合标记，undo 恢复', () => {
   def = findGeoObject(store.document, polyline)
   assert.ok(def)
   assert.ok(def.kind === 'nurbs-curve')
-  // 2 点的开放折线在构造时规范化为直线提示。
-  assert.ok(def.primitive?.kind === 'line')
-  assert.deepEqual(def.primitive.start, [0, 0, 0])
-  assert.deepEqual(def.primitive.end, [1, 0, 0])
+  // 2 点的开放折线在构造时规范化为直线（分类器反推）。
+  const lineShape = classifyNurbsCurve(def)
+  assert.ok(lineShape?.kind === 'line')
+  assert.deepEqual(lineShape.start, [0, 0, 0])
+  assert.deepEqual(lineShape.end, [1, 0, 0])
 })
 
 function closeTo(actual: number, expected: number, tolerance = 1e-6): void {
@@ -785,23 +793,27 @@ test('创建曲线族：共用 curve 计数器，法向按原值保存', () => {
 
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef?.kind === 'nurbs-curve')
-  // 构造器把法向归一化后写进 primitive 提示（几何真值在极点上）。
-  assert.ok(circleDef.primitive?.kind === 'circle')
-  assert.deepEqual(circleDef.primitive.normal, [0, 0, 1])
+  const circleShape = classifyNurbsCurve(circleDef)
+  assert.ok(circleShape?.kind === 'arc')
+  assert.ok(Math.abs(circleShape.normal[2]) > 0.999)
   assert.deepEqual(circleDef.style, { name: '圆' })
   const ellipseDef = findGeoObject(store.document, ellipse)
   assert.ok(ellipseDef?.kind === 'nurbs-curve')
-  assert.ok(ellipseDef.primitive?.kind === 'ellipse')
-  assert.equal(ellipseDef.primitive.rotation, 0)
+  const ellipseShape = classifyNurbsCurve(ellipseDef)
+  assert.ok(ellipseShape?.kind === 'ellipse')
+  assert.deepEqual(ellipseShape.xAxis, [1, 0, 0])
   const splineDef = findGeoObject(store.document, spline)
   assert.ok(splineDef?.kind === 'nurbs-curve')
-  assert.ok(splineDef.primitive?.kind === 'spline')
-  // 入参是点 id（旧格式），落盘是点坐标（极点/提示里都是 Vec3）。
-  assert.deepEqual(splineDef.primitive.fitPoints, [
-    [2, 1, 0],
-    [3, 1, 0],
-    [4, 1, 0],
-  ])
+  assert.equal(classifyNurbsCurve(splineDef), undefined)
+  // 入参是点 id（旧格式），落盘是点坐标；拟合点 = 每段 Bézier 端点。
+  assert.deepEqual(
+    splineDef.controlPoints.filter((_, index) => index % 3 === 0),
+    [
+      [2, 1, 0],
+      [3, 1, 0],
+      [4, 1, 0],
+    ],
+  )
   assert.equal(store.history.undoLabel, '创建 NURBS 曲线')
 })
 
@@ -835,7 +847,7 @@ test('曲线长度与采样：圆周、弧长、椭圆近似、样条过点', ()
   assert.ok(sampleCurve(document, arcDef).length >= 9)
   assert.ok(sampleCurve(document, splineDef).length > 9)
   assert.ok(arcDef.kind === 'nurbs-curve')
-  const arcPrimitive = curvePrimitive(arcDef)
+  const arcPrimitive = classifyNurbsCurve(arcDef)
   assert.ok(arcPrimitive?.kind === 'arc')
   closeTo(arcPrimitive.endAngle - arcPrimitive.startAngle, Math.PI)
 })
@@ -863,10 +875,8 @@ test('更新曲线：引用/半径/长短轴/拟合点，undo 全量恢复', () 
 
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef?.kind === 'nurbs-curve')
-  // 几何编辑后 primitive 被删除（提示是派生数据，编辑方负责重算或删除）。
-  assert.equal(circleDef.primitive, undefined)
-  const circleShape = curvePrimitive(circleDef)
-  assert.ok(circleShape?.kind === 'circle')
+  const circleShape = classifyNurbsCurve(circleDef)
+  assert.ok(circleShape?.kind === 'arc')
   closeTo(circleShape.center[0], 1, 1e-12)
   closeTo(circleShape.center[1], 1, 1e-12)
   closeTo(circleShape.center[2], 0, 1e-12)
@@ -876,19 +886,23 @@ test('更新曲线：引用/半径/长短轴/拟合点，undo 全量恢复', () 
   closeTo(circleShape.radius, 3)
   const ellipseDef = findGeoObject(store.document, ellipse)
   assert.ok(ellipseDef?.kind === 'nurbs-curve')
-  const ellipseShape = curvePrimitive(ellipseDef)
+  const ellipseShape = classifyNurbsCurve(ellipseDef)
   assert.ok(ellipseShape?.kind === 'ellipse')
   closeTo(ellipseShape.majorRadius, 5)
-  closeTo(ellipseShape.rotation, 0.5)
+  // xAxis 是长轴方向；rotation=0.5 时 = cos0.5·u + sin0.5·v。
+  closeTo(ellipseShape.xAxis[0], Math.cos(0.5))
+  closeTo(ellipseShape.xAxis[1], Math.sin(0.5))
   const splineDef = findGeoObject(store.document, spline)
   assert.ok(splineDef?.kind === 'nurbs-curve')
-  const splineShape = curvePrimitive(splineDef)
-  assert.ok(splineShape?.kind === 'spline')
-  assert.deepEqual(splineShape.fitPoints, [
-    [4, 1, 0],
-    [3, 1, 0],
-    [2, 1, 0],
-  ])
+  assert.equal(classifyNurbsCurve(splineDef), undefined)
+  assert.deepEqual(
+    splineDef.controlPoints.filter((_, index) => index % 3 === 0),
+    [
+      [4, 1, 0],
+      [3, 1, 0],
+      [2, 1, 0],
+    ],
+  )
 
   // 四次更新 = 四条 undo；全部撤掉后回到创建前的快照。
   for (let index = 0; index < 4; index += 1) store.undo()
@@ -911,13 +925,13 @@ test('点与自带坐标曲线解耦：移动点不改曲线，删除点也不�
   store.updatePoint(center, { point: [5, 5, 5] })
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef?.kind === 'nurbs-curve')
-  const circleShape = curvePrimitive(circleDef)
-  assert.ok(circleShape?.kind === 'circle')
+  const circleShape = classifyNurbsCurve(circleDef)
+  assert.ok(circleShape?.kind === 'arc')
   assert.deepEqual(circleShape.center, [0, 0, 0])
   store.updatePoint(through, { point: [0, 2, 0] })
   const arcDef = findGeoObject(store.document, arc)
   assert.ok(arcDef?.kind === 'nurbs-curve')
-  const arcShape = curvePrimitive(arcDef)
+  const arcShape = classifyNurbsCurve(arcDef)
   assert.ok(arcShape?.kind === 'arc')
   // 仍是原始三点 (1,0)、(0,1)、(−1,0) 的外接圆：圆心 (0,0)。
   closeTo(arcShape.center[0], 0)
@@ -927,7 +941,7 @@ test('点与自带坐标曲线解耦：移动点不改曲线，删除点也不�
   updateArc(store, arc, { through: [0, 2, 0] })
   const updatedArc = findGeoObject(store.document, arc)
   assert.ok(updatedArc?.kind === 'nurbs-curve')
-  const updatedShape = curvePrimitive(updatedArc)
+  const updatedShape = classifyNurbsCurve(updatedArc)
   assert.ok(updatedShape?.kind === 'arc')
   closeTo(updatedShape.center[1], 0.75)
 
@@ -966,71 +980,87 @@ test('NURBS 曲线非法写入零写入：重数和、极点重复、primitive �
   )
   assert.ok(repeatedPole.issues?.some((issue) => issue.code === 'geo-nurbs-curve-invalid'))
 
+  // v6 不再存 primitive：提示与几何不一致时**不硬转**，退回自由 NURBS（不伪造类型）。
   const circleShape = circleToNurbs([0, 0, 0], [0, 0, 1], 1)
   assert.ok(circleShape !== undefined)
-  const mismatched = expectStoreError(
-    () =>
-      store.createNurbsCurve({
-        ...circleShape,
-        primitive: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] },
-      }),
-    'geo-invalid-document',
-  )
-  assert.ok(mismatched.issues?.some((issue) => issue.code === 'geo-nurbs-primitive-mismatch'))
-
+  const id = store.createNurbsCurve({
+    ...circleShape,
+    primitive: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] },
+  })
+  const created = findGeoObject(store.document, id)
+  assert.ok(created?.kind === 'nurbs-curve')
+  assert.equal(classifyNurbsCurve(created)?.kind, 'arc')
+  store.undo()
   assert.equal(serializeArchDocument(store.document), before)
-  assert.deepEqual(store.history, historyBefore)
+  assert.equal(store.history.depth, historyBefore.depth)
 })
 
-test('一步构造（3c）：六种 primitive 一步建曲线，可采样且提示保留', () => {
+test('一步构造（3c）：六种 primitive 一步建类型化曲线，可采样', () => {
   const store = new GeoStore()
-  const primitives: GeoCurvePrimitive[] = [
-    { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  const cases: { primitive: GeoCurvePrimitiveInput; kind: string }[] = [
+    { primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] }, kind: 'line' },
     {
+      primitive: {
+        kind: 'polyline',
+        vertices: [
+          [0, 0, 0],
+          [2, 0, 0],
+          [2, 2, 0],
+        ],
+        closed: false,
+      },
       kind: 'polyline',
-      vertices: [
-        [0, 0, 0],
-        [2, 0, 0],
-        [2, 2, 0],
-      ],
-      closed: false,
     },
-    { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 1.5 },
+    { primitive: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 1.5 }, kind: 'arc' },
     {
+      primitive: {
+        kind: 'arc',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 2,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
+      },
       kind: 'arc',
-      center: [0, 0, 0],
-      normal: [0, 0, 1],
-      radius: 2,
-      startAngle: 0,
-      endAngle: Math.PI / 2,
     },
     {
+      primitive: {
+        kind: 'ellipse',
+        center: [1, 1, 0],
+        normal: [0, 0, 1],
+        majorRadius: 3,
+        minorRadius: 1,
+        rotation: Math.PI / 6,
+      },
       kind: 'ellipse',
-      center: [1, 1, 0],
-      normal: [0, 0, 1],
-      majorRadius: 3,
-      minorRadius: 1,
-      rotation: Math.PI / 6,
     },
     {
-      kind: 'spline',
-      fitPoints: [
-        [0, 0, 0],
-        [1, 2, 0],
-        [3, 0, 0],
-      ],
-      closed: false,
+      // 样条没有类型化对应物：保留 nurbs-curve（不伪造 spline kind）。
+      primitive: {
+        kind: 'spline',
+        fitPoints: [
+          [0, 0, 0],
+          [1, 2, 0],
+          [3, 0, 0],
+        ],
+        closed: false,
+      },
+      kind: 'nurbs-curve',
     },
   ]
 
-  for (const primitive of primitives) {
-    const id = store.createNurbsCurveFromPrimitive({ primitive })
-    const def = nurbsDef(store, id)
-    const sampled = sampleCurve(store.document, def)
-    assert.ok(sampled.length >= 2, `${primitive.kind} 应可采样`)
-    const kept = curvePrimitive(def)
-    assert.equal(kept?.kind, primitive.kind)
-    assert.deepEqual(kept, primitive, `${primitive.kind} 提示原样落盘（深拷贝）`)
+  for (const entry of cases) {
+    const id = store.createNurbsCurveFromPrimitive({ primitive: entry.primitive })
+    const def = findGeoObject(store.document, id)
+    assert.ok(def !== undefined)
+    // v6 文档不落 primitive：旧一步构造入口仍写自由 NURBS，类型由分类器反推。
+    assert.equal(def.kind, 'nurbs-curve')
+    // 样条没有类型化对应物：分类器返回 undefined，几何仍是 nurbs-curve。
+    assert.equal(
+      classifyNurbsCurve(def)?.kind,
+      entry.primitive.kind === 'spline' ? undefined : entry.kind,
+    )
+    assert.ok(sampleCurve(store.document, def).length >= 2, `${entry.primitive.kind} 应可采样`)
   }
 
   // 深拷贝：入参数组改掉不影响已写入文档。
@@ -1043,16 +1073,15 @@ test('一步构造（3c）：六种 primitive 一步建曲线，可采样且提�
     primitive: { kind: 'polyline', vertices, closed: false },
   })
   vertices[0] = [9, 9, 9]
-  const polylineDef = nurbsDef(store, polylineId)
-  assert.deepEqual(curvePrimitive(polylineDef), {
-    kind: 'polyline',
-    vertices: [
-      [0, 0, 0],
-      [1, 0, 0],
-      [1, 1, 0],
-    ],
-    closed: false,
-  })
+  const polylineDef = findGeoObject(store.document, polylineId)
+  assert.ok(polylineDef?.kind === 'nurbs-curve')
+  const polylineShape = classifyNurbsCurve(polylineDef)
+  assert.ok(polylineShape?.kind === 'polyline')
+  assert.deepEqual(polylineShape.vertices, [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+  ])
 })
 
 test('一步构造（3c）：退化 primitive 报 geo-nurbs-curve-invalid 且零写入', () => {
@@ -1060,7 +1089,7 @@ test('一步构造（3c）：退化 primitive 报 geo-nurbs-curve-invalid 且零
   const before = serializeArchDocument(store.document)
   const historyBefore = store.history
 
-  const degenerate: GeoCurvePrimitive[] = [
+  const degenerate: GeoCurvePrimitiveInput[] = [
     { kind: 'line', start: [0, 0, 0], end: [0, 0, 0] },
     { kind: 'polyline', vertices: [[0, 0, 0]], closed: false },
     { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 0 },
@@ -1102,68 +1131,43 @@ test('一步构造（3c）：退化 primitive 报 geo-nurbs-curve-invalid 且零
   assert.deepEqual(store.history, historyBefore)
 })
 
-test('NURBS 补丁 primitive：显式重贴需与几何一致；几何编辑缺省丢提示', () => {
+test('NURBS 补丁：几何编辑保持 NURBS；类型化曲线只开放样式更新', () => {
   const store = new GeoStore()
-  const line = store.createNurbsCurveFromPrimitive({
-    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
-  })
+  const shape = lineToNurbs([0, 0, 0], [2, 0, 0])
+  assert.ok(shape !== undefined)
+  const line = store.createNurbsCurve({ ...shape })
 
-  // 只改样式：提示保留。
+  // 只改样式：几何不变。
   store.updateNurbsCurve(line, { style: { color: '#FF0000' } })
-  assert.deepEqual(curvePrimitive(nurbsDef(store, line)), {
+  assert.deepEqual(classifyNurbsCurve(nurbsDef(store, line)), {
     kind: 'line',
     start: [0, 0, 0],
     end: [2, 0, 0],
   })
 
-  // 显式贴一条与几何一致的提示：保留。
-  store.updateNurbsCurve(line, {
-    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
-  })
-  assert.equal(curvePrimitive(nurbsDef(store, line))?.kind, 'line')
-
-  // 显式贴一条与几何不一致的提示：写闸门报 mismatch，零写入。
-  const failed = expectStoreError(
-    () =>
-      store.updateNurbsCurve(line, {
-        primitive: { kind: 'line', start: [0, 0, 0], end: [9, 0, 0] },
-      }),
-    'geo-invalid-document',
-  )
-  assert.ok(failed.issues?.some((issue) => issue.code === 'geo-nurbs-primitive-mismatch'))
-
-  // 几何编辑（不传 primitive）：提示按既有语义丢弃。
-  store.updateNurbsCurve(line, {
-    controlPoints: [
-      [0, 0, 0],
-      [3, 0, 0],
-    ],
-  })
-  const edited = nurbsDef(store, line)
-  assert.equal('primitive' in edited, false, '几何编辑后旧提示必须丢弃')
-
-  // 几何编辑 + 显式新提示：一起写入。
+  // 几何编辑：直接写回 NURBS（v6 没有可过期的 primitive 提示）。
   store.updateNurbsCurve(line, {
     controlPoints: [
       [0, 0, 0],
       [4, 0, 0],
     ],
-    primitive: { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] },
   })
-  assert.deepEqual(curvePrimitive(nurbsDef(store, line)), {
+  const edited = nurbsDef(store, line)
+  assert.equal('primitive' in edited, false, 'v6 文档不得出现 primitive 字段')
+  assert.deepEqual(classifyNurbsCurve(edited), {
     kind: 'line',
     start: [0, 0, 0],
     end: [4, 0, 0],
   })
 
-  // 并集补丁（GeoObjectUpdatePatch）同样支持 primitive。
-  store.updateObjects([
-    {
-      id: line,
-      patch: { primitive: { kind: 'line', start: [0, 0, 0], end: [4, 0, 0] } },
-    },
-  ])
-  assert.equal(curvePrimitive(nurbsDef(store, line))?.kind, 'line')
+  // 旧一步构造入口仍写自由 NURBS，可继续用 NURBS 补丁；类型化曲线的几何编辑
+  // 在 R3 的 typed 编辑算子落地（R2 只开放 style）。
+  const legacyLine = store.createNurbsCurveFromPrimitive({
+    primitive: { kind: 'line', start: [0, 0, 0], end: [2, 0, 0] },
+  })
+  assert.equal(findGeoObject(store.document, legacyLine)?.kind, 'nurbs-curve')
+  store.updateNurbsCurve(legacyLine, { style: { color: '#00FF00' } })
+  assert.equal(findGeoObject(store.document, legacyLine)?.style?.color, '#00FF00')
 })
 
 test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {
@@ -1195,15 +1199,15 @@ test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {
   const reopenedAgain = new GeoStore(parsedAgain.document)
   const circleDef = findGeoObject(reopenedAgain.document, circle)
   assert.ok(circleDef?.kind === 'nurbs-curve')
-  const circleShape = curvePrimitive(circleDef)
-  assert.ok(circleShape?.kind === 'circle')
+  const circleShape = classifyNurbsCurve(circleDef)
+  assert.ok(circleShape?.kind === 'arc')
   closeTo(circleShape.radius, 3)
 })
 
 test('图层 CRUD：默认字段、id/计数器、更新与当前层，一次写一条 undo', () => {
   const store = new GeoStore()
   const initial = store.document
-  assert.equal(initial.version, 5)
+  assert.equal(initial.version, 6)
   assert.equal(initial.layers.length, 1)
   assert.deepEqual(initial.layers[0], {
     id: 'ly-1',
@@ -1447,7 +1451,7 @@ test('图层保存/重开：版本原样往返、计数器继续；旧版本载�
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
   assert.deepEqual(parsed.document, store.document)
-  assert.equal(parsed.document.version, 5)
+  assert.equal(parsed.document.version, 6)
   assert.equal(parsed.document.layers.length, 3)
   assert.equal(findGeoObject(parsed.document, p1)?.layerId, 'ly-2')
 
@@ -1966,9 +1970,10 @@ test('旧点数组入参兼容：同一提交追加曲线；更新时替换孤�
   assert.ok(def.kind === 'extrude-surface')
   const profile = findGeoObject(store.document, def.profile)
   assert.ok(profile?.kind === 'nurbs-curve')
-  assert.ok(profile.primitive?.kind === 'polyline')
-  assert.equal(profile.primitive.closed, true)
-  assert.deepEqual(profile.primitive.vertices, [
+  const profileShape = classifyNurbsCurve(profile)
+  assert.ok(profileShape?.kind === 'polyline')
+  assert.equal(profileShape.closed, true)
+  assert.deepEqual(profileShape.vertices, [
     [0, 0, 0],
     [1, 0, 0],
     [1, 1, 0],
@@ -1992,8 +1997,9 @@ test('旧点数组入参兼容：同一提交追加曲线；更新时替换孤�
   })
   const updatedProfile = findGeoObject(store.document, updated.profile)
   assert.ok(updatedProfile?.kind === 'nurbs-curve')
-  assert.ok(updatedProfile.primitive?.kind === 'polyline')
-  assert.deepEqual(updatedProfile.primitive.vertices, [
+  const updatedProfileShape = classifyNurbsCurve(updatedProfile)
+  assert.ok(updatedProfileShape?.kind === 'polyline')
+  assert.deepEqual(updatedProfileShape.vertices, [
     [0, 0, 0],
     [1, 0, 0],
     [1, 1, 0],
@@ -2469,14 +2475,14 @@ test('批量更新：一次提交一条 undo，引用跟随，undo 全量还原'
   // 坐标补丁落到文档；圆半径同样生效。
   const lineDef = findGeoObject(store.document, line)
   assert.ok(lineDef?.kind === 'nurbs-curve')
-  const lineShape = curvePrimitive(lineDef)
+  const lineShape = classifyNurbsCurve(lineDef)
   assert.ok(lineShape?.kind === 'line')
   assert.deepEqual(lineShape.start, [1, 1, 0])
   assert.deepEqual(lineShape.end, [4, 5, 0])
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef?.kind === 'nurbs-curve')
-  const circleShape = curvePrimitive(circleDef)
-  assert.ok(circleShape?.kind === 'circle')
+  const circleShape = classifyNurbsCurve(circleDef)
+  assert.ok(circleShape?.kind === 'arc')
   closeTo(circleShape.radius, 2.5)
 
   // 一条 undo 把整批还原（点、线、圆一起回到批前）。
@@ -2484,21 +2490,21 @@ test('批量更新：一次提交一条 undo，引用跟随，undo 全量还原'
   assert.equal(store.history.depth, depthBefore)
   const restoredLine = findGeoObject(store.document, line)
   assert.ok(restoredLine?.kind === 'nurbs-curve')
-  const restoredLineShape = curvePrimitive(restoredLine)
+  const restoredLineShape = classifyNurbsCurve(restoredLine)
   assert.ok(restoredLineShape?.kind === 'line')
   assert.deepEqual(restoredLineShape.start, [0, 0, 0])
   assert.deepEqual(restoredLineShape.end, [3, 4, 0])
   const restoredCircle = findGeoObject(store.document, circle)
   assert.ok(restoredCircle?.kind === 'nurbs-curve')
-  const restoredCircleShape = curvePrimitive(restoredCircle)
-  assert.ok(restoredCircleShape?.kind === 'circle')
+  const restoredCircleShape = classifyNurbsCurve(restoredCircle)
+  assert.ok(restoredCircleShape?.kind === 'arc')
   closeTo(restoredCircleShape.radius, 2)
   // redo 恢复整批。
   store.redo()
   const redoneCircle = findGeoObject(store.document, circle)
   assert.ok(redoneCircle?.kind === 'nurbs-curve')
-  const redoneCircleShape = curvePrimitive(redoneCircle)
-  assert.ok(redoneCircleShape?.kind === 'circle')
+  const redoneCircleShape = classifyNurbsCurve(redoneCircle)
+  assert.ok(redoneCircleShape?.kind === 'arc')
   closeTo(redoneCircleShape.radius, 2.5)
 })
 
@@ -2605,8 +2611,8 @@ test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/
   closeTo(arcStart[1], 3, 1e-12)
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef?.kind === 'nurbs-curve')
-  const circleShape = curvePrimitive(circleDef)
-  assert.ok(circleShape?.kind === 'circle')
+  const circleShape = classifyNurbsCurve(circleDef)
+  assert.ok(circleShape?.kind === 'arc')
   assert.deepEqual(circleShape.normal, [0, 0, -1])
   const surfaceDef = findGeoObject(store.document, surface)
   assert.ok(surfaceDef !== undefined && surfaceDef.kind === 'planar-surface')

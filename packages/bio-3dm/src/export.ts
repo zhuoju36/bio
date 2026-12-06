@@ -21,7 +21,7 @@
  */
 
 import {
-  curvePrimitive,
+  curveShapeToNurbs,
   decodeMeshBase64,
   decodeMeshDef,
   hasGeoErrors,
@@ -32,13 +32,14 @@ import type {
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
   GeoBrepDef,
-  GeoCurvePrimitive,
+  GeoCurveDef,
+  GeoCurveShape,
   GeoLayerId,
-  GeoNurbsCurveDef,
   GeoObjectDef,
   Vec3,
 } from '@building-in-one/bio-geo'
 import type {
+  Curve,
   File3dm,
   GeometryBase,
   InstanceReference,
@@ -196,19 +197,43 @@ function instanceReference(
   return disposer.track(new Ctor(parentIdefId, transform))
 }
 
-/** 圆/弧上的点：角度按 `planeBasis(normal)` 解释（与 arc 提示同口径）。 */
+/** 圆弧/椭圆的平面参考轴：`xAxis`（缺省 `planeBasis(normal).u`）与第二轴。 */
+function curveFrame(normal: Vec3, xAxis: Vec3 | undefined): { u: Vec3; v: Vec3 } {
+  const basis = planeBasis(normal)
+  if (xAxis === undefined) return basis
+  const u = normalize(xAxis) ?? basis.u
+  const n = normalize(normal) ?? [0, 0, 1]
+  const v = normalize(cross(n, u)) ?? basis.v
+  return { u, v }
+}
+
+function normalize(vector: Vec3): Vec3 | undefined {
+  const length = Math.hypot(vector[0], vector[1], vector[2])
+  if (!(length > 0) || !Number.isFinite(length)) return undefined
+  return [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+/** 圆/椭圆上的点：角度相对 `curveFrame` 的参考轴逆时针。 */
 function conicPoint(
   center: Vec3,
-  normal: Vec3,
-  radius: number,
+  frame: { u: Vec3; v: Vec3 },
+  majorRadius: number,
+  minorRadius: number,
   angle: number,
 ): [number, number, number] {
-  const basis = planeBasis(normal)
   const point = addVec(
     center,
     addVec(
-      scaleVec(basis.u, radius * Math.cos(angle)),
-      scaleVec(basis.v, radius * Math.sin(angle)),
+      scaleVec(frame.u, majorRadius * Math.cos(angle)),
+      scaleVec(frame.v, minorRadius * Math.sin(angle)),
     ),
   )
   return [point[0], point[1], point[2]]
@@ -221,102 +246,135 @@ function positiveSweep(startAngle: number, endAngle: number): number {
   return sweep <= 0 ? sweep + twoPi : sweep
 }
 
-/**
- * `nurbs-curve` 的派生提示 → rhino3dm 原语。返回 undefined 表示按提示写失败
- * （例如三点弧退化），调用方会退回“直接写控制点 NURBS”这条精确路径。
- */
-function geometryFromNurbsPrimitive(
-  primitive: GeoCurvePrimitive,
-  object: GeoNurbsCurveDef,
-  disposer: EmbindDisposer,
-): GeometryBase | undefined {
-  switch (primitive.kind) {
-    case 'line':
-      return disposer.track(
-        new rhino.LineCurve(toArray(primitive.start), toArray(primitive.end)),
-      )
-    case 'polyline': {
-      const coordinates: Vec3[] = [...primitive.vertices]
-      if (coordinates.length < 2) return undefined
-      const first = coordinates[0]
-      if (primitive.closed && first !== undefined) coordinates.push(first)
-      return disposer.track(
-        new rhino.PolylineCurve(coordinates.map((point) => toArray(point))),
-      )
-    }
-    case 'circle':
-      return buildConicNurbs(
-        rhino,
-        primitive.center,
-        primitive.normal,
-        primitive.radius,
-        primitive.radius,
-        0,
-        disposer,
-      )
-    case 'ellipse':
-      return buildConicNurbs(
-        rhino,
-        primitive.center,
-        primitive.normal,
-        primitive.majorRadius,
-        primitive.minorRadius,
-        primitive.rotation,
-        disposer,
-      )
-    case 'arc': {
-      const sweep = positiveSweep(primitive.startAngle, primitive.endAngle)
-      const start = conicPoint(primitive.center, primitive.normal, primitive.radius, primitive.startAngle)
-      const through = conicPoint(
-        primitive.center,
-        primitive.normal,
-        primitive.radius,
-        primitive.startAngle + sweep / 2,
-      )
-      const end = conicPoint(
-        primitive.center,
-        primitive.normal,
-        primitive.radius,
-        primitive.startAngle + sweep,
-      )
-      const arc = disposer.track(rhino.Arc.createFromPoints(start, through, end))
-      if (!arc.isValid) return undefined
-      return disposer.track(rhino.ArcCurve.createFromArc(arc))
-    }
-    case 'spline':
-      // 样条的控制点 NURBS 就是几何真值：直接用写回函数，**不再**过拟合点。
-      return writeNurbsShape(rhino, object, disposer)
-  }
+/** `xAxis` 相对 `planeBasis(normal).u` 的转角（conic 构造器用这个口径）。 */
+function xAxisRotation(normal: Vec3, xAxis: Vec3 | undefined): number {
+  if (xAxis === undefined) return 0
+  const basis = planeBasis(normal)
+  const u = normalize(xAxis)
+  if (u === undefined) return 0
+  return Math.atan2(
+    u[0] * basis.v[0] + u[1] * basis.v[1] + u[2] * basis.v[2],
+    u[0] * basis.u[0] + u[1] * basis.u[1] + u[2] * basis.u[2],
+  )
 }
 
 /**
- * `nurbs-curve` → 3dm 几何：有可识别提示时写回对应 Rhino 原语（线/折线/三点弧/
- * 9 极点有理二次圆椭圆），没有提示或按提示写失败时直接写极点 NURBS。
+ * 类型化曲线 → 3dm 几何（逐类型映射，ADR-0061）。
  *
- * 两条路径都是**精确**的：conic 的 9 极点 clamped 写法与文档里的周期 8 极点
- * 表示是同一几何（Stage 1 已用 OCCT 验证），控制点 NURBS 则是原样搬运。
+ * - line → `LineCurve`；polyline → `PolylineCurve`（闭合补首点）；
+ * - arc → 整圆写 9 极点有理二次 `NurbsCurve`（OpenNURBS 的标准精确表示，导入端
+ *   会按 conic 识别回整圆）；圆弧写三点 `ArcCurve`（精确、保留圆弧类型）；
+ * - ellipse → 整椭圆写 9 极点 conic；椭圆弧写控制点 NURBS（3dm 的 `ON_Ellipse`
+ *   没有角度区间；导入端按 NURBS 保留，类型降级在导出 warning 里显式说明）；
+ * - polycurve → `PolyCurve` 逐段追加（各段保留自己的 Rhino 类型）；
+ * - nurbs-curve → 直接写极点/权/节点。
  */
-function geometryForNurbsCurve(
-  object: GeoNurbsCurveDef,
+function geometryForCurve(
+  object: GeoCurveDef,
   warnings: string[],
   description: string,
   disposer: EmbindDisposer,
 ): GeometryBase | undefined {
-  const primitive = curvePrimitive(object)
-  if (primitive !== undefined) {
-    const geometry = geometryFromNurbsPrimitive(primitive, object, disposer)
-    if (geometry !== undefined) return geometry
-    warnings.push(
-      `${description} 的派生提示 ${primitive.kind} 无法写成 3dm 原语，已改为直接写控制点 NURBS`,
-    )
+  switch (object.kind) {
+    case 'line':
+      return disposer.track(new rhino.LineCurve(toArray(object.start), toArray(object.end)))
+    case 'polyline': {
+      const coordinates: Vec3[] = [...object.vertices]
+      if (coordinates.length < 2) return undefined
+      const first = coordinates[0]
+      if (object.closed && first !== undefined) coordinates.push(first)
+      return disposer.track(new rhino.PolylineCurve(coordinates.map((point) => toArray(point))))
+    }
+    case 'arc': {
+      const sweep = positiveSweep(object.startAngle, object.endAngle)
+      if (sweep >= Math.PI * 2 - 1e-9) {
+        return buildConicNurbs(
+          rhino,
+          object.center,
+          object.normal,
+          object.radius,
+          object.radius,
+          xAxisRotation(object.normal, object.xAxis),
+          disposer,
+        )
+      }
+      const frame = curveFrame(object.normal, object.xAxis)
+      const start = conicPoint(object.center, frame, object.radius, object.radius, object.startAngle)
+      const through = conicPoint(object.center, frame, object.radius, object.radius, object.startAngle + sweep / 2)
+      const end = conicPoint(object.center, frame, object.radius, object.radius, object.startAngle + sweep)
+      const arc = disposer.track(rhino.Arc.createFromPoints(start, through, end))
+      if (!arc.isValid) {
+        warnings.push(`${description} 的三点弧退化，已改为写控制点 NURBS`)
+        const nurbs = curveShapeToNurbs(object)
+        return nurbs === undefined ? undefined : writeNurbsShape(rhino, nurbs, disposer)
+      }
+      return disposer.track(rhino.ArcCurve.createFromArc(arc))
+    }
+    case 'ellipse': {
+      const sweep = positiveSweep(object.startAngle, object.endAngle)
+      if (sweep >= Math.PI * 2 - 1e-9) {
+        return buildConicNurbs(
+          rhino,
+          object.center,
+          object.normal,
+          object.majorRadius,
+          object.minorRadius,
+          xAxisRotation(object.normal, object.xAxis),
+          disposer,
+        )
+      }
+      warnings.push(
+        `${description} 是椭圆弧：3dm 的 ON_Ellipse 只有整椭圆，已按控制点 NURBS 导出（几何精确、类型降级）`,
+      )
+      const nurbs = curveShapeToNurbs(object)
+      return nurbs === undefined ? undefined : writeNurbsShape(rhino, nurbs, disposer)
+    }
+    case 'polycurve': {
+      const polycurve = disposer.track(new rhino.PolyCurve())
+      for (let index = 0; index < object.segments.length; index += 1) {
+        const segment = object.segments[index]
+        if (segment === undefined) return undefined
+        const geometry = geometryForShape(segment, warnings, `${description} 的第 ${index + 1} 段`, disposer)
+        if (geometry === undefined) {
+          warnings.push(`${description} 的第 ${index + 1} 段无法写入 3dm，整条 polycurve 已跳过`)
+          return undefined
+        }
+        const appended = polycurve.appendSegment(geometry as unknown as Curve)
+        if (!appended) {
+          warnings.push(`${description} 的第 ${index + 1} 段无法追加到 PolyCurve，整条 polycurve 已跳过`)
+          return undefined
+        }
+      }
+      if (object.closed) {
+        warnings.push(`${description} 是闭合 polycurve：3dm PolyCurve 不保存闭合标志，闭合性由首尾段几何体现`)
+      }
+      return polycurve
+    }
+    case 'nurbs-curve': {
+      const curve = writeNurbsShape(rhino, object, disposer)
+      if (curve === undefined) {
+        warnings.push(
+          `${description} 的 NURBS 节点结构无法精确写入 3dm（周期节点窗口/重数不合法），已跳过`,
+        )
+      }
+      return curve
+    }
   }
-  const curve = writeNurbsShape(rhino, object, disposer)
-  if (curve === undefined) {
-    warnings.push(
-      `${description} 的 NURBS 节点结构无法精确写入 3dm（周期节点窗口/重数不合法），已跳过`,
-    )
-  }
-  return curve
+}
+
+/** 类型化几何（无文档身份）→ 3dm 几何（polycurve 段递归用）。 */
+function geometryForShape(
+  shape: GeoCurveShape,
+  warnings: string[],
+  description: string,
+  disposer: EmbindDisposer,
+): GeometryBase | undefined {
+  return geometryForCurve(
+    { ...shape, id: 'exp-0', layerId: 'ly-0' } as GeoCurveDef,
+    warnings,
+    description,
+    disposer,
+  )
 }
 
 /**
@@ -377,8 +435,13 @@ function geometryFor(
       }
       return mesh
     }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'nurbs-curve':
-      return geometryForNurbsCurve(object, warnings, description, disposer)
+      return geometryForCurve(object, warnings, description, disposer)
     case 'polysurface': {
       // P259：3dm 端没有“从 OCCT BREP 字节直接构造 Rhino Brep”的 API；能如实
       // 落地的是**三角网格**。精确多面 B-Rep 仍在 .bio JSON 的 brepBase64 里，

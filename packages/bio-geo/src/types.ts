@@ -12,28 +12,23 @@ import type { BioGeomBrep } from '@building-in-one/bio-geom'
 export type Vec3 = readonly [number, number, number]
 
 /**
- * 建筑几何文档版本（曲线统一 Stage 3 起为 5）。
+ * 建筑几何文档版本（v6 起曲线类型化，ADR-0061）。
  *
- * v3 的核心变化：**曲线自带坐标**。曲线不再引用 `point` 对象，端点/圆心/拟合点/
- * 极点直接存 `Vec3`。
+ * v3：**曲线自带坐标**（不再引用 point 对象）。
+ * v4：**曲面引用曲线**（planar/extrude/… 引用 `cv-` id）。
+ * v5：**曲线统一为 nurbs-curve**（初等曲线参数降级为 `primitive` 派生提示）。
+ * v6：**曲线类型化**（ADR-0061）。`line/arc/ellipse/polyline/polycurve/
+ * nurbs-curve` 是六个并列的 kind，`kind` 就是几何类型本身；`primitive` 提示与
+ * `GeoCurvePrimitive` 删除。整圆 = 扫角 2π 的 `arc`；自由 NURBS / 无法精确
+ * 识别的曲线保留 `nurbs-curve` 兜底。**写出永远是 v6**。
  *
- * v4 的核心变化：**曲面引用曲线**。planar/extrude/revolve/loft/sweep/patch 不再
- * 引用点数组，而是引用曲线 id（`cv-N`）；曲面几何由曲线坐标在查询时解析，不存
- * B-rep。新增 `trimmed-surface` / `joined-surface` 保存修剪/缝合的来源历史。
+ * 迁移：`parseArchDocument` 打开 v5 时**显式一次性迁移**（`migrateArchDocumentV5ToV6`）：
+ * 旧 `primitive` 提示 → 类型化并用 NURBS 采样做几何一致性校验；提示缺失/为
+ * `spline`/校验超差 → 保留 `nurbs-curve` 并记录诊断。v1–v4 仍不支持。
  *
- * v5 的核心变化：**曲线统一为 nurbs-curve**。line/polyline/circle/arc/ellipse/
- * spline 六个旧 kind 被删除，全部以 NURBS 真值存储，初等曲线参数降级为
- * `GeoNurbsCurveDef.primitive` 派生提示。项目未上线，**不提供 v1–v4 迁移**：
- * `parseArchDocument` 对旧版本直接报 `geo-version-unsupported`，旧文档需用旧版
- * 客户端重新导出。
- *
- * M1-B2 新增中性 `brep` kind（3dm 导入零 OCCT 重建），是**加法式**变化：
- * 复用 `sf-` 前缀与 `surface` 计数器，不新增必填字段，因此**不升版**；不含
- * brep 的旧 v5 文档继续按 v5 读写。含 brep 的新文档旧客户端会报未知 kind，
- * 项目未上线，按“客户端/服务端同版本发布”处理。`polysurface` 保留原语义
- * （OCCT BRep 字节快照），两种对象并存、各自走自己的显示/导出路径。
+ * M1-B2 新增中性 `brep` kind，复用 `sf-` 前缀与 `surface` 计数器，不再单独升版。
  */
-export const ARCH_DOCUMENT_VERSION = 5
+export const ARCH_DOCUMENT_VERSION = 6
 
 /** 形如 `pt-1` / `cv-1` / `sf-1` / `ms-1`；前缀由对象类型决定。 */
 export type GeoObjectId = string
@@ -42,9 +37,10 @@ export type GeoObjectId = string
 export type GeoLayerId = string
 
 /**
- * 对象类型。曲线只有 `nurbs-curve`（含 trimmed/offset 两个内核历史 kind），共用
- * `cv-` 前缀与 `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是
- * `sf-`，共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`；注释对象
+ * 对象类型。曲线族是六种类型化曲线（`line/arc/ellipse/polyline/polycurve/
+ * nurbs-curve`）+ trimmed/offset 两个内核历史 kind，全部共用 `cv-` 前缀与
+ * `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是 `sf-`，
+ * 共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`；注释对象
  * （尺寸/文字/引线/标高）共用 `an-` 前缀与 `counters.annotation` 计数器。
  *
  * P237/B1 起新增块族：块定义是 `blk-`、块实例是 `bin-`，两者共用
@@ -52,6 +48,11 @@ export type GeoLayerId = string
  */
 export type GeoObjectKind =
   | 'point'
+  | 'line'
+  | 'arc'
+  | 'ellipse'
+  | 'polyline'
+  | 'polycurve'
   | 'trimmed-curve'
   | 'offset-curve'
   | 'nurbs-curve'
@@ -161,70 +162,105 @@ export interface GeoOffsetCurveDef {
 }
 
 /**
- * 初等曲线参数：`nurbs-curve` 的**派生提示**（曲线统一 Stage 1）。
+ * 曲线的**纯几何**部分：去掉文档身份字段（`id`/`layerId`/`style`）。
  *
- * 曲线统一后文档只以 `nurbs-curve` 存几何真值；这里的参数**不是**第二份真值，
- * 而是给"知道这是线/折线/圆/弧/椭圆/样条才做得好"的算法一个入口：对象捕捉、
- * 精确 offset、圆弧起止角、导出到 3dm/dxf/IFC，以及用户面板显示。
+ * v6 起曲线是**类型化 union**（ADR-0061）：`kind` 就是几何类型本身，不再有
+ * "NURBS 真值 + primitive 提示"两套口径。`GeoCurveShape` 供构造器、迁移、
+ * 导入导出与块展开等"只关心几何"的路径使用；文档对象是
+ * `GeoCurveIdentity & GeoCurveShape`（见各 `Geo*CurveDef`）。
  *
- * 因此有三条硬约束：
- * - 有提示时加载期必须能被分类器在容差内重新识别成同一组参数，否则报
- *   `geo-nurbs-primitive-mismatch`（见 `validateArchDocument`）；
- * - 几何编辑（拖极点、改权/节点、修剪、布尔）后提示必须重算或删除；丢弃提示
- *   是安全的，`curvePrimitive`/`classifyNurbsCurve` 会从 NURBS 重新识别；
- * - 读取几何一律以 NURBS 为准，提示不能"覆盖"曲线几何。
- *
- * `primitive.kind` 与 `GeoNurbsCurveDef.kind` 是两件事：前者是"这条 NURBS 恰好
- * 是哪种初等曲线"，后者永远是 `'nurbs-curve'`。
+ * 字段口径（与 geom-rs `docs/schema.md` §3.1 对齐）：
+ * - 角度是弧度，绕 `normal` **逆时针**为正；`startAngle < endAngle`（跨 0 时
+ *   `endAngle` 可以大于 2π，例如 350° → 370°）；整圆/整椭圆是 `[0, 2π)`；
+ * - `arc.xAxis` 是角度 0 的**参考轴**（平面内单位向量，缺省 `planeBasis(normal).u`）；
+ * - `ellipse.xAxis` 是**长轴方向**（平面内单位向量），角度从它量起；
+ * - `ellipse.majorRadius >= minorRadius > 0`；
+ * - `polyline.vertices` 是折线顶点，`closed` 表示首尾隐式相连；
+ * - `polycurve.segments` 是段几何（各自带类型，不能再套 `polycurve`），
+ *   `continuity` 是所有接点的最低连续性（`g0`/`g1`），`closed` 表示首尾相连。
  */
-export type GeoCurvePrimitive =
-  | { kind: 'line'; start: Vec3; end: Vec3 }
-  | { kind: 'polyline'; vertices: readonly Vec3[]; closed: boolean }
-  | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
-  | {
-      kind: 'arc'
-      center: Vec3
-      normal: Vec3
-      radius: number
-      /** 起点角（弧度，绕 normal 逆时针）；与 `endAngle` 一起给出方向与跨度。 */
-      startAngle: number
-      endAngle: number
-    }
-  | {
-      kind: 'ellipse'
-      center: Vec3
-      normal: Vec3
-      majorRadius: number
-      minorRadius: number
-      /** 长轴相对 `planeBasis(normal)` 的转角（弧度）。 */
-      rotation: number
-    }
-  | { kind: 'spline'; fitPoints: readonly Vec3[]; closed: boolean }
+export interface GeoCurveIdentity {
+  id: GeoObjectId
+  layerId: GeoLayerId
+  style?: GeoStyle
+}
 
-/** 初等曲线提示的种类（`curveKindOf` 的返回值用；不含自由 NURBS）。 */
-export type GeoCurvePrimitiveKind = GeoCurvePrimitive['kind']
+/** 直线段。 */
+export interface GeoLineCurveShape {
+  kind: 'line'
+  start: Vec3
+  end: Vec3
+}
 
 /**
- * 真 NURBS 控制点曲线（P206/阶段 B）：把内核 `createGeoNurbsCurve` 的输入
- * 落成**可保存/撤销/图层化**的文档对象。
+ * 圆弧（**含整圆**：整圆 = 扫角 2π）。
  *
- * 曲线统一后它是**唯一的曲线存储形式**：初等曲线（线/折线/圆/弧/椭圆/样条）
- * 由 `@building-in-one/bio-geo` 的 `lineToNurbs` 等构造器写成精确 NURBS，参数
- * 保存在 {@link GeoNurbsCurveDef.primitive} 提示里。
+ * `normal` 是平面法向（单位向量），`xAxis` 是角度 0 的参考轴（平面内单位向量）；
+ * 缺省时按 `planeBasis(normal).u` 解释——与 3dm/DXF 导入导出的角度口径一致。
+ */
+export interface GeoArcCurveShape {
+  kind: 'arc'
+  center: Vec3
+  normal: Vec3
+  radius: number
+  /** 角度 0 的参考轴；缺省 = `planeBasis(normal).u`。 */
+  xAxis?: Vec3
+  startAngle: number
+  endAngle: number
+}
+
+/**
+ * 椭圆 / 椭圆弧。`xAxis` 是长轴方向（角度 0 的参考轴），角度绕 `normal`
+ * 逆时针；整椭圆是 `[0, 2π)`。`majorRadius >= minorRadius > 0`。
+ */
+export interface GeoEllipseCurveShape {
+  kind: 'ellipse'
+  center: Vec3
+  normal: Vec3
+  /** 长轴方向（平面内单位向量）。 */
+  xAxis: Vec3
+  majorRadius: number
+  minorRadius: number
+  startAngle: number
+  endAngle: number
+}
+
+/** 折线；`closed` 表示首尾隐式相连（顶点数组不重复首点）。 */
+export interface GeoPolylineCurveShape {
+  kind: 'polyline'
+  vertices: readonly Vec3[]
+  closed: boolean
+}
+
+/**
+ * 复合曲线：按顺序相连的多段曲线，每段保留自己的类型（Rhino `PolyCurve`）。
  *
- * `controlPoints` 是**极点坐标**（P231/v3 起自带坐标）：曲线是自包含几何，移动
- * 极点不再通过 point 对象、而是改这个数组。`weights` 缺省 = 非有理曲线；给出时
- * 长度必须等于极点数，全部为正有限数（全相等时 OCCT 会退化成非有理，这是数学
- * 定义而非数据丢失）。
+ * `segments` 不能嵌套 `polycurve`（导入/join 时先摊平）；`continuity` 是所有
+ * 接点的最低连续性（`g0` = 仅位置连续，`g1` = 切向连续）；`segmentDomains`
+ * 可选，给出每段在复合曲线总参数域中的区间（首尾相接、严格递增）。
+ */
+export interface GeoPolyCurveShape {
+  kind: 'polycurve'
+  segments: readonly GeoCurveShape[]
+  segmentDomains?: readonly (readonly [number, number])[]
+  continuity: 'g0' | 'g1'
+  closed: boolean
+}
+
+/**
+ * 自由 NURBS 曲线：类型化曲线的**兜底**（无法精确识别的曲线保持 NURBS）。
+ *
+ * `controlPoints` 是**极点坐标**（自包含几何）。`weights` 缺省 = 非有理；给出时
+ * 长度必须等于极点数、全部为正有限数。`rational`/`closed` 是**派生量**：
+ * 有理 = 给出了 `weights`，闭合 = `periodic` 或首尾端点在容差内重合；不落盘，
+ * 避免出现第二份可能与几何漂移的真值。
  *
  * 节点口径与内核 `Geom_BSplineCurve_1` 完全一致：非周期
  * `sum(multiplicities) = poles + degree + 1`，周期
  * `sum(multiplicities) - multiplicities[0] = poles`（首尾重数相等且 ≤ degree）。
  */
-export interface GeoNurbsCurveDef {
+export interface GeoNurbsCurveShape {
   kind: 'nurbs-curve'
-  id: GeoObjectId
-  layerId: GeoLayerId
   /** 曲线次数；1..25（OCCT 的 `MaxDegree()`）。 */
   degree: number
   /** 极点坐标（按顺序，不重复）；至少 degree+1 个。 */
@@ -237,16 +273,27 @@ export interface GeoNurbsCurveDef {
   multiplicities: readonly number[]
   /** 周期曲线标志；必须原样传给内核，不能按数据“猜”。 */
   periodic: boolean
-  /**
-   * 初等曲线提示（**派生提示，不是第二份真值**）。
-   *
-   * 给出时加载期会重分类比对：形状不合法或与 NURBS 识别结果不一致直接报
-   * `geo-nurbs-primitive-mismatch`，不做静默修正。几何编辑后由编辑方重算或删除
-   * 该字段（删除后 `curvePrimitive` 会用分类结果补上，读几何仍以 NURBS 为准）。
-   */
-  primitive?: GeoCurvePrimitive
-  style?: GeoStyle
 }
+
+/** 所有点式曲线的纯几何 union（trimmed/offset 是历史包装，不含在内）。 */
+export type GeoCurveShape =
+  | GeoLineCurveShape
+  | GeoArcCurveShape
+  | GeoEllipseCurveShape
+  | GeoPolylineCurveShape
+  | GeoPolyCurveShape
+  | GeoNurbsCurveShape
+
+/** 类型化曲线的 kind 词表。 */
+export type GeoCurveKind = GeoCurveShape['kind']
+
+/** 文档曲线对象：几何 union + 文档身份。 */
+export interface GeoLineCurveDef extends GeoCurveIdentity, GeoLineCurveShape {}
+export interface GeoArcCurveDef extends GeoCurveIdentity, GeoArcCurveShape {}
+export interface GeoEllipseCurveDef extends GeoCurveIdentity, GeoEllipseCurveShape {}
+export interface GeoPolylineCurveDef extends GeoCurveIdentity, GeoPolylineCurveShape {}
+export interface GeoPolyCurveDef extends GeoCurveIdentity, GeoPolyCurveShape {}
+export interface GeoNurbsCurveDef extends GeoCurveIdentity, GeoNurbsCurveShape {}
 
 /**
  * 文档级 NURBS 曲面（P293）：把内核 B 样条曲面的**控制网**落成可保存/撤销的
@@ -884,25 +931,46 @@ export function isAnnotationKind(kind: GeoObjectKind): kind is GeoAnnotationKind
 }
 
 /**
- * 曲线族：所有 `cv-` 对象。曲线统一后只剩 NURBS 真值 + 两个内核历史 kind；
- * 查询函数仍按 kind 分派，不要在这里做联合假设。
+ * 曲线族：所有 `cv-` 对象（六种类型化曲线 + trimmed/offset 历史包装）。
+ * 查询/校验函数按 kind 分派，不要在这里做联合假设。
  */
-export type GeoCurveDef = GeoTrimmedCurveDef | GeoOffsetCurveDef | GeoNurbsCurveDef
+export type GeoCurveDef =
+  | GeoLineCurveDef
+  | GeoArcCurveDef
+  | GeoEllipseCurveDef
+  | GeoPolylineCurveDef
+  | GeoPolyCurveDef
+  | GeoNurbsCurveDef
+  | GeoTrimmedCurveDef
+  | GeoOffsetCurveDef
 
 /**
- * 可被内核直接建出精确曲线的 kind，也是 **trimmed/offset 的 source 白名单**与
- * `resolveCurveChain` 能解出 base 的 kind 集合。
+ * 可被内核建出精确曲线的 **base** kind（`resolveCurveChain` 的终点），也是
+ * trimmed/offset 的 source 白名单。
  *
- * 曲线统一后 NURBS 就是内核曲线，因此唯一的基础曲线是 `nurbs-curve`；
- * trimmed/offset 只是它上面的历史包装。
+ * v6 起六种类型化曲线都是 base：R2 文档层把 typed 曲线转成 NURBS spec 交给
+ * 现有内核（内核类型化编辑是 R3）；`nurbs-curve` 是兜底。
  *
- * **offset 的白名单更窄**（只接受初等提示为圆/弧/椭圆的 nurbs-curve 及其
- * trimmed/offset 链）：自由 NURBS/样条没有可靠平面法向，`offsetGeoCurve` 接不住。
- * 这一点由校验器按“链上最内层 base 的 primitive”单独判断，不能复用本清单。
+ * **offset 的白名单更窄**：只接受圆/弧/椭圆（含 `arc` 整圆、`ellipse`）及其
+ * trimmed/offset 链——自由 NURBS/折线没有可靠平面法向，`offsetGeoCurve` 接不住。
+ * 这由校验器按 base 的实际类型单独判断。
  */
-export type GeoKernelCurveKind = 'nurbs-curve' | 'trimmed-curve' | 'offset-curve'
+export type GeoKernelCurveKind =
+  | 'line'
+  | 'arc'
+  | 'ellipse'
+  | 'polyline'
+  | 'polycurve'
+  | 'nurbs-curve'
+  | 'trimmed-curve'
+  | 'offset-curve'
 
 const GEO_KERNEL_CURVE_KINDS: readonly GeoKernelCurveKind[] = [
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -914,6 +982,18 @@ export const KERNEL_CURVE_KINDS: readonly GeoKernelCurveKind[] = GEO_KERNEL_CURV
 /** kind 是否能作为 trimmed/offset 的 source，或链式解出内核曲线 spec。 */
 export function isKernelCurveKind(kind: GeoObjectKind): kind is GeoKernelCurveKind {
   return GEO_KERNEL_CURVE_KINDS.some((candidate) => candidate === kind)
+}
+
+/** kind 是否是类型化曲线（不含 trimmed/offset 历史包装）。 */
+export function isCurveKind(kind: GeoObjectKind): kind is GeoCurveKind {
+  return (
+    kind === 'line' ||
+    kind === 'arc' ||
+    kind === 'ellipse' ||
+    kind === 'polyline' ||
+    kind === 'polycurve' ||
+    kind === 'nurbs-curve'
+  )
 }
 
 /**

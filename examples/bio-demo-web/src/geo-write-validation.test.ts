@@ -57,7 +57,7 @@ function makeDocument(count = 3000): ArchDocument {
   const objects = Array.from({ length: count }, (_, index) => makeCurve(index))
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],

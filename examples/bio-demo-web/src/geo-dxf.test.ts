@@ -18,8 +18,12 @@ import { test } from 'node:test'
 import { createDocumentFromJson, createMemoryBackend } from '@building-in-one/bio-draft'
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import {
+  arcCurveShape,
   arcToNurbs,
   circleToNurbs,
+  polylineCurveShape,
+  lineCurveShape,
+  ellipseCurveShape,
   ellipseToNurbs,
   emptyArchDocument,
   evaluateNurbsCurve,
@@ -28,7 +32,7 @@ import {
   splineToNurbs,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
-import type { ArchDocument, GeoNurbsCurveShape, GeoObjectDef } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoCurveShape, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
   GEO_DXF_INSUNITS,
@@ -41,6 +45,20 @@ import {
   toDraftWriteJson,
 } from './geo-dxf.ts'
 
+function assertVecClose(
+  actual: readonly number[] | undefined,
+  expected: readonly number[],
+): void {
+  assert.ok(actual !== undefined)
+  assert.equal(actual.length, expected.length)
+  for (let index = 0; index < expected.length; index += 1) {
+    assert.ok(
+      Math.abs((actual[index] ?? 0) - (expected[index] ?? 0)) < 1e-9,
+      `分量 ${index}：期望 ${expected[index]}，实际 ${actual[index]}`,
+    )
+  }
+}
+
 function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return { ...emptyArchDocument(), objects: [...objects] }
 }
@@ -50,7 +68,7 @@ function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
  * line/polyline/circle/arc/ellipse/spline 六种 kind 了。构造器返回 undefined 说明
  * 夹具参数退化，测试直接失败（比造出一份不合法的文档更好定位）。
  */
-function curveOf(id: string, shape: GeoNurbsCurveShape | undefined): GeoObjectDef {
+function curveOf(id: string, shape: GeoCurveShape | undefined): GeoObjectDef {
   assert.ok(shape !== undefined, `夹具曲线 ${id} 构造失败（参数退化）`)
   return { ...shape, id, layerId: 'ly-1' }
 }
@@ -114,8 +132,8 @@ test('导出：line/polyline 保留 Z，circle/arc 保留 elevation 与法向', 
   assert.deepEqual(polyline3d?.points3d, [0, 0, 0, 1, 1, 2, 2, 2, 0])
   assert.equal(circle.kind, 'circle')
   assert.equal(circle.elevation, 4)
-  assert.deepEqual(circle.normal, [0, 0, 1])
-  assert.deepEqual(circle.points, [2, 3, 1.5])
+  assertVecClose(circle.normal, [0, 0, 1])
+  assertVecClose(circle.points, [2, 3, 1.5])
   assert.equal(arc.kind, 'arc')
   // 半圆：从 +X 逆时针到 -X，扫掠 π。
   const points = arc.points
@@ -128,7 +146,7 @@ test('导出：斜平面圆走 OCS，圆心 elevation 保留三维位置', () =>
   const document = docWith([curveOf('cv-1', circleToNurbs([1, 2, 3], [0, 0, -1], 2))])
   const circle = documentToDxf(document).entities[0]
   assert.ok(circle !== undefined)
-  assert.deepEqual(circle.normal, [0, 0, -1])
+  assertVecClose(circle.normal, [0, 0, -1])
   // Ax = Wy × N = (-1,0,0)，Ay = N × Ax = (0,1,0)：OCS 圆心 = (-1, 2, -3)。
   assert.ok(Math.abs((circle.elevation ?? 0) + 3) < 1e-9)
   assert.ok(Math.abs((circle.points[0] ?? 0) + 1) < 1e-9)
@@ -256,7 +274,7 @@ test('导入：LINE/LWPOLYLINE/CIRCLE/ARC，单位 mm 换算、Z 与 OCS 圆心�
   assert.deepEqual(polyline.primitive.vertices[0], [0, 0, 0.01])
   assert.equal(circle?.primitive?.kind, 'circle')
   if (circle?.primitive?.kind !== 'circle') assert.fail('CIRCLE 应带 circle 提示')
-  assert.deepEqual(circle.primitive.center, [2, 0, 0.02])
+  assertVecClose(circle.primitive.center, [2, 0, 0.02])
   assert.equal(circle.primitive.radius, 0.5)
   assert.equal(arc?.primitive?.kind, 'arc')
   // 半圆弧：起点 (1,0,0) → 经过 (0,1,0) → 终点 (-1,0,0)，半径 1m。
@@ -483,6 +501,51 @@ test('纯 round-trip：导出实体 → 内存 DraftDocument → 导入，坐标
   assert.equal(circle.primitive.radius, 1)
 })
 
+test('DXF 类型计数 round-trip：line/arc/circle/polyline 直方图一致；ellipse 显式近似', () => {
+  const typed = [
+    lineCurveShape([0, 0, 0], [2, 0, 0]),
+    arcCurveShape([0, 0, 0], [0, 0, 1], 2, 0, Math.PI),
+    arcCurveShape([5, 0, 0], [0, 0, 1], 1, 0, Math.PI * 2),
+    polylineCurveShape([[0, 0, 2], [2, 0, 2], [2, 2, 2]], false),
+  ]
+  for (const shape of typed) assert.ok(shape !== undefined)
+  const source = docWith(
+    typed.map((shape, index) => curveOf(`cv-${index + 1}`, shape as NonNullable<typeof shape>)),
+  )
+  const exported = documentToDxf(source)
+  assert.equal(exported.skipped.length, 0)
+  const draft = fakeDraft([...exported.entities], exported.insunits)
+  const imported = draftToImportInputs(draft)
+  assert.equal(imported.ok, true)
+  if (!imported.ok) return
+  const kinds = imported.objects.map((object) => {
+    const primitive = object.primitive
+    if (primitive === undefined) return 'nurbs'
+    if (primitive.kind === 'ellipse') return 'ellipse'
+    if (primitive.kind === 'polyline') return 'polyline'
+    if (primitive.kind === 'line') return 'line'
+    if (primitive.kind === 'circle') return 'circle'
+    return 'arc'
+  })
+  assert.deepEqual(kinds.sort(), ['arc', 'circle', 'line', 'polyline'])
+
+  // 椭圆在 DXF 端没有 ELLIPSE 图元：必须按折线近似，并在 notes 里显式说明。
+  const ellipseDocument = docWith([
+    curveOf(
+      'cv-1',
+      ellipseCurveShape([0, 0, 0], [0, 0, 1], [1, 0, 0], 3, 2, 0, Math.PI * 2) as NonNullable<
+        ReturnType<typeof ellipseCurveShape>
+      >,
+    ),
+  ])
+  const ellipseExport = documentToDxf(ellipseDocument)
+  assert.equal(ellipseExport.entities.length, 1)
+  assert.ok(
+    ellipseExport.notes.some((note) => note.includes('折线近似')),
+    ellipseExport.notes.join(' / '),
+  )
+})
+
 test('三点弧几何：逆时针半圆与斜平面弧都能求出圆心/扫掠', () => {
   const half = arcGeometryOf([1, 0, 0], [0, 1, 0], [-1, 0, 0])
   assert.ok(half !== undefined)
@@ -550,7 +613,7 @@ test('导入：ELLIPSE → 周期有理二次 NURBS + ellipse 提示', () => {
   const ellipse = converted.objects[0]
   assert.equal(ellipse?.primitive?.kind, 'ellipse')
   if (ellipse?.primitive?.kind !== 'ellipse') assert.fail('ELLIPSE 应带 ellipse 提示')
-  assert.deepEqual(ellipse.primitive.center, [1, 2, 0])
+  assertVecClose(ellipse.primitive.center, [1, 2, 0])
   assert.deepEqual(ellipse.primitive.normal, [0, 0, 1])
   assert.ok(Math.abs(ellipse.primitive.majorRadius - 2) < 1e-9)
   assert.ok(Math.abs(ellipse.primitive.minorRadius - 1) < 1e-9)

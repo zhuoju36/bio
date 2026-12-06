@@ -21,6 +21,9 @@
 
 import {
   ARCH_DOCUMENT_VERSION,
+  curveShapeFromPrimitiveInput,
+  lineCurveShape,
+  polylineCurveShape,
   GEO_MESH_MAX_BYTES,
   arcToNurbs,
   circleToNurbs,
@@ -34,7 +37,8 @@ import {
 import type {
   ArchDocument,
   GeoCounters,
-  GeoCurvePrimitive,
+  GeoCurvePrimitiveInput,
+  GeoCurveShape,
   GeoLayerId,
   GeoNurbsCurveShape,
   GeoObjectDef,
@@ -929,7 +933,7 @@ function readVec3List(value: unknown): Vec3[] | undefined {
  * 逐字段做形状校验：extras 是外部可改的 JSON，字段缺失/NaN/类型不对一律
  * 当作“没有提示”，退回按 LINES 顶点还原，绝不让坏 extras 抛断整份导入。
  */
-function readCurvePrimitive(value: unknown): GeoCurvePrimitive | undefined {
+function readCurvePrimitive(value: unknown): GeoCurvePrimitiveInput | undefined {
   if (!isRecord(value)) return undefined
   switch (value['kind']) {
     case 'line': {
@@ -991,12 +995,153 @@ function readCurvePrimitive(value: unknown): GeoCurvePrimitive | undefined {
 }
 
 /**
+ * 读 `extras.bio.curve`（v6 导出的类型化曲线几何）。
+ *
+ * extras 是外部可改 JSON：逐字段校验，任何不合法都当“没有类型信息”退回折线，
+ * 不让坏 extras 抛断整份导入。`polycurve` 递归读段（段里不允许再嵌套 polycurve）。
+ */
+function readTypedCurveShape(value: unknown): GeoCurveShape | undefined {
+  if (!isRecord(value)) return undefined
+  switch (value['kind']) {
+    case 'line': {
+      const start = readVec3(value['start'])
+      const end = readVec3(value['end'])
+      if (start === undefined || end === undefined) return undefined
+      return { kind: 'line', start, end }
+    }
+    case 'polyline': {
+      const vertices = readVec3List(value['vertices'])
+      const closed = value['closed']
+      if (vertices === undefined || typeof closed !== 'boolean') return undefined
+      return { kind: 'polyline', vertices, closed }
+    }
+    case 'arc': {
+      const center = readVec3(value['center'])
+      const normal = readVec3(value['normal'])
+      const radius = readFiniteNumber(value['radius'])
+      const startAngle = readFiniteNumber(value['startAngle'])
+      const endAngle = readFiniteNumber(value['endAngle'])
+      if (
+        center === undefined || normal === undefined || radius === undefined ||
+        startAngle === undefined || endAngle === undefined
+      ) {
+        return undefined
+      }
+      const shape: GeoCurveShape & { kind: 'arc'; xAxis?: Vec3 } = {
+        kind: 'arc',
+        center,
+        normal,
+        radius,
+        startAngle,
+        endAngle,
+      }
+      const xAxis = readVec3(value['xAxis'])
+      if (xAxis !== undefined) shape.xAxis = xAxis
+      return shape
+    }
+    case 'ellipse': {
+      const center = readVec3(value['center'])
+      const normal = readVec3(value['normal'])
+      const xAxis = readVec3(value['xAxis'])
+      const majorRadius = readFiniteNumber(value['majorRadius'])
+      const minorRadius = readFiniteNumber(value['minorRadius'])
+      const startAngle = readFiniteNumber(value['startAngle'])
+      const endAngle = readFiniteNumber(value['endAngle'])
+      if (
+        center === undefined || normal === undefined || xAxis === undefined ||
+        majorRadius === undefined || minorRadius === undefined ||
+        startAngle === undefined || endAngle === undefined
+      ) {
+        return undefined
+      }
+      return { kind: 'ellipse', center, normal, xAxis, majorRadius, minorRadius, startAngle, endAngle }
+    }
+    case 'polycurve': {
+      const raw = value['segments']
+      const continuity = value['continuity']
+      const closed = value['closed']
+      if (!Array.isArray(raw) || raw.length === 0) return undefined
+      if (continuity !== 'g0' && continuity !== 'g1') return undefined
+      if (typeof closed !== 'boolean') return undefined
+      const segments: GeoCurveShape[] = []
+      for (const entry of raw) {
+        if (isRecord(entry) && entry['kind'] === 'polycurve') return undefined
+        const segment = readTypedCurveShape(entry)
+        if (segment === undefined) return undefined
+        segments.push(segment)
+      }
+      const shape: GeoCurveShape = { kind: 'polycurve', segments, continuity, closed }
+      const domainsRaw = value['segmentDomains']
+      if (Array.isArray(domainsRaw)) {
+        const domains: (readonly [number, number])[] = []
+        for (const domain of domainsRaw) {
+          if (!Array.isArray(domain) || domain.length !== 2) return undefined
+          const from = readFiniteNumber(domain[0])
+          const to = readFiniteNumber(domain[1])
+          if (from === undefined || to === undefined) return undefined
+          domains.push([from, to])
+        }
+        return { ...shape, segmentDomains: domains }
+      }
+      return shape
+    }
+    case 'nurbs-curve': {
+      const degree = readFiniteNumber(value['degree'])
+      const controlPoints = readVec3List(value['controlPoints'])
+      const knotsRaw = value['knots']
+      const multiplicitiesRaw = value['multiplicities']
+      const periodic = value['periodic']
+      if (
+        degree === undefined || controlPoints === undefined ||
+        !Array.isArray(knotsRaw) || !Array.isArray(multiplicitiesRaw) ||
+        typeof periodic !== 'boolean'
+      ) {
+        return undefined
+      }
+      const knots: number[] = []
+      for (const raw of knotsRaw) {
+        const knot = readFiniteNumber(raw)
+        if (knot === undefined) return undefined
+        knots.push(knot)
+      }
+      const multiplicities: number[] = []
+      for (const raw of multiplicitiesRaw) {
+        const multiplicity = readFiniteNumber(raw)
+        if (multiplicity === undefined || !Number.isInteger(multiplicity) || multiplicity < 1) {
+          return undefined
+        }
+        multiplicities.push(multiplicity)
+      }
+      const base: GeoCurveShape = {
+        kind: 'nurbs-curve',
+        degree,
+        controlPoints,
+        knots,
+        multiplicities,
+        periodic,
+      }
+      const weightsRaw = value['weights']
+      if (!Array.isArray(weightsRaw)) return base
+      const weights: number[] = []
+      for (const raw of weightsRaw) {
+        const weight = readFiniteNumber(raw)
+        if (weight === undefined || !(weight > 0)) return undefined
+        weights.push(weight)
+      }
+      return { ...base, weights }
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
  * 派生提示 → 精确 NURBS 形状（复用 bio-geo 的构造器）。
  *
  * 构造器负责规范形与退化判定；返回 undefined（半径非正、点数不足、相邻拟合点
  * 重合等）时调用方退回 LINES 顶点还原，并告警。
  */
-function shapeFromPrimitive(primitive: GeoCurvePrimitive): GeoNurbsCurveShape | undefined {
+function shapeFromPrimitive(primitive: GeoCurvePrimitiveInput): GeoNurbsCurveShape | undefined {
   switch (primitive.kind) {
     case 'line':
       return lineToNurbs(primitive.start, primitive.end)
@@ -1049,6 +1194,20 @@ function addNurbsCurveObject(
   context.objects.push(
     attachStyle({ ...shape, kind: 'nurbs-curve' as const, id, layerId }, style),
   )
+}
+
+/** 类型化曲线对象（v6 文档口径）。 */
+function addTypedCurveObject(
+  context: ImportContext,
+  shape: GeoCurveShape,
+  label: string,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+): void {
+  if (!reserveObject(context, 'curve')) return
+  context.counters.curve += 1
+  const id = `cv-${context.counters.curve}`
+  context.objects.push(attachStyle({ ...shape, id, layerId }, style))
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,23 +1315,27 @@ function importLines(
       context.warnings.push(`${label} 的连续段不足，已跳过一条${closed ? '闭合' : ''}折线`)
       return
     }
-    // 2 顶点开放折线在构造器里就是直线（返回 line 提示），几何精确一致。
-    addNurbsCurveObject(
+    // 2 顶点开放折线在构造器里就是直线（返回 line），几何精确一致。
+    const shape = polylineCurveShape(keys.map(positionOf), closed)
+    if (shape === undefined) {
+      context.warnings.push(`${label} 的一条折线顶点退化，已跳过`)
+      return
+    }
+    addTypedCurveObject(
       context,
-      polylineToNurbs(keys.map(positionOf), closed),
+      shape,
       `${label} 的一条${closed ? '闭合' : ''}折线`,
       layerId,
       style,
     )
   }
   const addIsolatedLine = (keyA: string, keyB: string): void => {
-    addNurbsCurveObject(
-      context,
-      lineToNurbs(positionOf(keyA), positionOf(keyB)),
-      `${label} 的一条线段`,
-      layerId,
-      style,
-    )
+    const shape = lineCurveShape(positionOf(keyA), positionOf(keyB))
+    if (shape === undefined) {
+      context.warnings.push(`${label} 的一条线段退化，已跳过`)
+      return
+    }
+    addTypedCurveObject(context, shape, `${label} 的一条线段`, layerId, style)
   }
 
   const visited = new Set<string>()
@@ -1307,7 +1470,8 @@ function importPrimitive(
   primitive: Record<string, unknown>,
   matrix: Mat4,
   layerId: GeoLayerId,
-  curvePrimitiveHint: GeoCurvePrimitive | undefined,
+  curveShapeHint: GeoCurveShape | undefined,
+  curvePrimitiveHint: GeoCurvePrimitiveInput | undefined,
 ): void {
   const label = primitiveDescription(nodeName, primitiveIndex)
   const attributes = primitive['attributes']
@@ -1391,9 +1555,24 @@ function importPrimitive(
   }
 
   if (mode === MODE_LINES) {
-    // Bio→Bio 往返：导出端把派生提示写在 extras.bio.primitive，这里按构造器精确
-    // 重建圆/弧/椭圆/样条（glTF 本体只有采样折线，无法从折点反推这些参数）。
+    // Bio→Bio 往返：v6 导出写 extras.bio.curve（类型化几何）；旧文件兼容
+    // extras.bio.primitive。glTF 本体只有采样折线，无法从折点反推这些参数。
+    if (curveShapeHint !== undefined) {
+      addTypedCurveObject(context, curveShapeHint, `${label}（extras.bio.curve=${curveShapeHint.kind}）`, layerId, style)
+      return
+    }
     if (curvePrimitiveHint !== undefined) {
+      const typed = curveShapeFromPrimitiveInput(curvePrimitiveHint)
+      if (typed !== undefined) {
+        addTypedCurveObject(
+          context,
+          typed,
+          `${label}（extras.bio.primitive=${curvePrimitiveHint.kind}）`,
+          layerId,
+          style,
+        )
+        return
+      }
       const shape = shapeFromPrimitive(curvePrimitiveHint)
       if (shape !== undefined) {
         addNurbsCurveObject(
@@ -1596,8 +1775,12 @@ function importNode(
   // 提示按**局部坐标**保存，而 LINES 顶点会被烘焙到世界坐标：节点带非单位变换时
   // 提示与顶点口径不一致，此时忽略提示、走采样折线路径（Bio 自己的导出从不写
   // 节点变换，所以正常往返不受影响）。
+  const curveShapeHint =
+    isIdentityMatrix(world) && nodeBio?.['kind'] !== undefined
+      ? readTypedCurveShape(nodeBio['curve'])
+      : undefined
   const curvePrimitiveHint =
-    isIdentityMatrix(world) && nodeBio?.['kind'] === 'nurbs-curve'
+    curveShapeHint === undefined && isIdentityMatrix(world) && nodeBio?.['kind'] === 'nurbs-curve'
       ? readCurvePrimitive(nodeBio['primitive'])
       : undefined
 
@@ -1621,8 +1804,9 @@ function importNode(
           }
           // 提示是节点级字段，只对“单 primitive 的曲线节点”生效；多 primitive 的
           // 外部 mesh 若照搬同一个提示会重复生成同一条曲线。
+          const shapeHint = primitives.length === 1 ? curveShapeHint : undefined
           const hint = primitives.length === 1 ? curvePrimitiveHint : undefined
-          importPrimitive(context, nodeName, primitiveIndex, primitive, world, layerId, hint)
+          importPrimitive(context, nodeName, primitiveIndex, primitive, world, layerId, shapeHint, hint)
         })
       }
     }

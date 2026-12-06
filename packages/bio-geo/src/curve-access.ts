@@ -1,32 +1,37 @@
 /**
- * NURBS 曲线的分类器与查询门面（曲线统一 Stage 1）。
+ * 类型化曲线的求值、分类（迁移/导入用）与查询门面（v6，ADR-0061）。
  *
- * 曲线统一后文档只存 `nurbs-curve`；本模块回答三个问题：
- * 1. **这条 NURBS 是哪种初等曲线？** —— `classifyNurbsCurve`：按
- *    line → polyline → circle → arc → ellipse → spline 的顺序反推 `primitive`；
- *    认不出（自由 NURBS）返回 undefined。
- * 2. **它带的提示可信吗？** —— `curvePrimitive`：有 `primitive` 时用分类结果
- *    在容差内比对，一致才返回提示；不一致/无提示返回分类结果。**不抛错**。
- * 3. **统一的查询入口** —— `curveKindOf` / `curveEndpoints` / `curveClosestPoint`，
- *    以及底层精确求值 `evaluateNurbsCurve`。
+ * 文档曲线已经是类型化 union（`GeoCurveShape`），本模块提供三类能力：
+ * 1. **参数求值** —— `evaluateCurveShape(shape, t)`：逐类型解析求值（线/折线/
+ *    弧/椭圆/复合曲线），NURBS 走 de Boor；`sampleCurveShape` 是显示/包围盒用的
+ *    折线采样，`curveShapeLength` 是解析或 Gauss 积分长度。
+ * 2. **NURBS → 类型识别** —— `classifyNurbsCurve`：只认**结构 + 容差**能证明的
+ *    规范形（line/polyline/arc/ellipse），失败返回 undefined。它只服务于
+ *    **迁移与导入**（v5 迁移、3dm/DXF 导入、自由 NURBS 的显示类型），**不再**是
+ *    文档加载期的一致性校验，也不存在"primitive 提示"。
+ * 3. **查询门面** —— `curveKindOf` / `curveEndpoints` / `curveClosestPoint`，
+ *    以及 `curveShapeEquivalent`（迁移诊断/导入校验用）。
  *
  * 分类口径（为什么这样能"精确反推"）：
  * - 构造器（`curve-build.ts`）产出的都是**规范形**：一次曲线的极点就是顶点；
  *   圆/椭圆是周期二次、内部节点重数 2（每段独立 90° 有理二次弧）；圆弧是
- *   等分 clamped 二次（节点重数 [3,2,...,3]）；样条是三次、内部重数 3。
- *   这些结构让"段 ↔ 极点 + 权"一一对应，反推不需要拟合/迭代。
+ *   等分 clamped 二次（节点重数 [3,2,...,3]）。
  * - 圆锥曲线段用**仿射像**解析：有理二次段 (P0,w0,P1,w1,P2,w2)（w0=w2=1、
  *   w1=cosα）是单位圆 θ∈[0,2α] 在某个仿射 A 下的像；由
  *   `P1−P0 = tanα·A(0,1)`、`P2 = C + cos2α·A(1,0) + sin2α·A(0,1)` 解出圆心/中心
- *   C 和 A(1,0)/A(0,1)，再对 A 做 2×2 SVD 得到长短轴与转角。全程只用极点/权，
- *   不采样拟合；采样只用来**校验**反推结果（整条曲线是否真落在该圆锥上）。
+ *   C 和 A(1,0)/A(0,1)，再对 A 做 2×2 SVD 得到长短轴与方向。全程只用极点/权，
+ *   不采样拟合；采样只用来**校验**反推结果。
  * - 求值用 OCCT 同口径：周期曲线先按 `BSplCLib::Unperiodize` 展成非周期
- *   （两端各补 `degree+1-mults[0]` 个节点与极点），再走 de Boor。该展开与 OCCT
- *   `Geom_BSplineCurve` 的求值在开发期逐点比对过（误差 ≤1e-15）。
+ *   （两端各补 `degree+1-mults[0]` 个节点与极点），再走 de Boor。
  */
 import type {
-  GeoCurvePrimitive,
-  GeoCurvePrimitiveKind,
+  GeoArcCurveShape,
+  GeoCurveShape,
+  GeoEllipseCurveShape,
+  GeoLineCurveShape,
+  GeoNurbsCurveShape,
+  GeoPolylineCurveShape,
+  GeoCurveKind,
   Vec3,
 } from './types.ts'
 import {
@@ -40,21 +45,23 @@ import {
   normalizeAngle,
   normalizeVec,
   planeBasis,
+  positiveSweep,
   scaleVec,
-  splineToNurbs,
   subtractVec,
   TWO_PI,
-  type GeoNurbsCurveShape,
 } from './curve-build.ts'
 
 /**
  * 分类/比对的默认长度容差（m）。
  *
- * 文档校验会传文档容差（默认 1e-6）；这里给 1e-9，用于 `curvePrimitive` 这种
- * "没有文档上下文"的调用——比默认文档容差更严，宁可返回 undefined 也不给出
- * 一个和 NURBS 差到容差量级的提示。
+ * 文档校验会传文档容差（默认 1e-6）；这里给 1e-9，用于"没有文档上下文"的
+ * 调用——比默认文档容差更严，宁可返回 undefined 也不给出一个与几何差到
+ * 容差量级的类型。
  */
-export const NURBS_PRIMITIVE_TOLERANCE = 1e-9
+export const CURVE_TYPE_TOLERANCE = 1e-9
+
+/** @deprecated 旧名保留一版兼容；新代码用 {@link CURVE_TYPE_TOLERANCE}。 */
+export const NURBS_PRIMITIVE_TOLERANCE = CURVE_TYPE_TOLERANCE
 
 /** 最近点查询结果（`parameter` 是归一化参数 t∈[0,1]）。 */
 export interface GeoCurveClosestPoint {
@@ -265,6 +272,264 @@ export function evaluateNurbsCurve(
   return evaluateNonPeriodic(target, low + (high - low) * t)
 }
 
+/* ─────────────── 类型化曲线求值 ─────────────── */
+
+/** 圆弧/椭圆的平面参考轴：`xAxis`（缺省 `planeBasis(normal).u`）与第二轴。 */
+function conicFrame(
+  normal: Vec3,
+  xAxis: Vec3 | undefined,
+): { u: Vec3; v: Vec3 } | undefined {
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) return undefined
+  if (xAxis === undefined) return planeBasis(unitNormal)
+  const u = normalizeVec(xAxis)
+  if (u === undefined) return undefined
+  const v = normalizeVec(crossVec(unitNormal, u))
+  if (v === undefined) return undefined
+  return { u, v }
+}
+
+/** 椭圆参数角 θ 处的点：`center + cosθ·a·u + sinθ·b·v`。 */
+function pointOnEllipse(
+  center: Vec3,
+  frame: { u: Vec3; v: Vec3 },
+  majorRadius: number,
+  minorRadius: number,
+  angle: number,
+): Vec3 {
+  return addVec(
+    center,
+    addVec(
+      scaleVec(frame.u, majorRadius * Math.cos(angle)),
+      scaleVec(frame.v, minorRadius * Math.sin(angle)),
+    ),
+  )
+}
+
+/**
+ * 在归一化参数 t∈[0,1] 处求值（类型化曲线）。
+ *
+ * - line/polyline：参数按**段数**均分（折线的 t 不是弧长参数，但采样/长度另有
+ *   精确实现，这里只要求连续、端点正确）；
+ * - arc/ellipse：t 线性映射到角度区间（逆时针，`positiveSweep` 口径）；
+ * - polycurve：优先按 `segmentDomains` 归一化定位，缺省按段数均分；
+ * - nurbs：走 `evaluateNurbsCurve`（OCCT 同口径）。
+ */
+export function evaluateCurveShape(
+  shape: GeoCurveShape,
+  parameter: number,
+): Vec3 | undefined {
+  if (!Number.isFinite(parameter)) return undefined
+  const t = Math.min(Math.max(parameter, 0), 1)
+  switch (shape.kind) {
+    case 'line':
+      return addVec(shape.start, scaleVec(subtractVec(shape.end, shape.start), t))
+    case 'polyline': {
+      const vertices = shape.vertices
+      if (vertices.length < 2) return undefined
+      const spans = shape.closed ? vertices.length : vertices.length - 1
+      if (spans < 1) return undefined
+      const scaled = t * spans
+      const index = Math.min(Math.floor(scaled), spans - 1)
+      const local = scaled - index
+      const from = vertices[index]
+      const to = vertices[(index + 1) % vertices.length]
+      if (from === undefined || to === undefined) return undefined
+      return addVec(from, scaleVec(subtractVec(to, from), local))
+    }
+    case 'arc': {
+      const frame = conicFrame(shape.normal, shape.xAxis)
+      if (frame === undefined) return undefined
+      const sweep = positiveSweep(shape.startAngle, shape.endAngle)
+      return pointOnEllipse(shape.center, frame, shape.radius, shape.radius, shape.startAngle + sweep * t)
+    }
+    case 'ellipse': {
+      const frame = conicFrame(shape.normal, shape.xAxis)
+      if (frame === undefined) return undefined
+      const sweep = positiveSweep(shape.startAngle, shape.endAngle)
+      return pointOnEllipse(
+        shape.center,
+        frame,
+        shape.majorRadius,
+        shape.minorRadius,
+        shape.startAngle + sweep * t,
+      )
+    }
+    case 'polycurve': {
+      const domains = shape.segmentDomains
+      const total = domains === undefined ? shape.segments.length : (domains[domains.length - 1]?.[1] ?? 0)
+      if (!(total > 0)) return undefined
+      const scaled = t * total
+      for (let index = 0; index < shape.segments.length; index += 1) {
+        const segment = shape.segments[index]
+        if (segment === undefined) return undefined
+        const from = domains?.[index]?.[0] ?? index
+        const to = domains?.[index]?.[1] ?? index + 1
+        if (!(to > from)) continue
+        if (scaled <= to || index === shape.segments.length - 1) {
+          const local = (scaled - from) / (to - from)
+          return evaluateCurveShape(segment, Math.min(Math.max(local, 0), 1))
+        }
+      }
+      return undefined
+    }
+    case 'nurbs-curve':
+      return evaluateNurbsCurve(shape, t)
+  }
+}
+
+/** 单条曲线在参数域上的折线采样（显示/包围盒/近似长度）。 */
+export function sampleCurveShape(shape: GeoCurveShape, maxSegments?: number): Vec3[] {
+  const requested =
+    maxSegments !== undefined && Number.isFinite(maxSegments)
+      ? Math.min(Math.max(Math.floor(maxSegments), 2), 4096)
+      : 64
+  const sample = (from: number, to: number, count: number): Vec3[] => {
+    const points: Vec3[] = []
+    for (let index = 0; index <= count; index += 1) {
+      const point = evaluateCurveShape(shape, from + ((to - from) * index) / count)
+      if (point === undefined) return []
+      points.push(point)
+    }
+    return points
+  }
+  switch (shape.kind) {
+    case 'line':
+      return [copyVec(shape.start), copyVec(shape.end)]
+    case 'polyline': {
+      const points = shape.vertices.map(copyVec)
+      if (shape.closed) {
+        const first = points[0]
+        if (first !== undefined) points.push(copyVec(first))
+      }
+      return points
+    }
+    case 'polycurve': {
+      const points: Vec3[] = []
+      for (let index = 0; index < shape.segments.length; index += 1) {
+        const segment = shape.segments[index]
+        if (segment === undefined) return []
+        const part = sampleCurveShape(segment, Math.max(2, Math.ceil(requested / shape.segments.length)))
+        for (const point of part) {
+          const previous = points[points.length - 1]
+          if (previous !== undefined && distanceOf(previous, point) <= 1e-12) continue
+          points.push(point)
+        }
+      }
+      if (shape.closed) {
+        const first = points[0]
+        const last = points[points.length - 1]
+        if (first !== undefined && last !== undefined && distanceOf(first, last) > 1e-12) {
+          points.push(copyVec(first))
+        }
+      }
+      return points
+    }
+    case 'arc':
+    case 'ellipse':
+    case 'nurbs-curve':
+      // `maxSegments` 是“整条曲线的采样段数”：圆弧也要按它采样（不按扫角比例
+      // 缩减），否则 32 段的半圆会变成 16 段，与导出端的段数契约不一致。
+      return sample(0, 1, requested)
+  }
+}
+
+/** 单条曲线长度（m）：线/折线/弧解析；椭圆 16 点 Gauss 积分；NURBS 交给查询层。 */
+export function curveShapeLength(shape: GeoCurveShape): number | undefined {
+  switch (shape.kind) {
+    case 'line':
+      return distanceOf(shape.start, shape.end)
+    case 'polyline': {
+      const vertices = shape.vertices
+      if (vertices.length < 2) return undefined
+      let total = 0
+      const spans = shape.closed ? vertices.length : vertices.length - 1
+      for (let index = 0; index < spans; index += 1) {
+        const from = vertices[index]
+        const to = vertices[(index + 1) % vertices.length]
+        if (from === undefined || to === undefined) return undefined
+        total += distanceOf(from, to)
+      }
+      return total
+    }
+    case 'arc':
+      return shape.radius * positiveSweep(shape.startAngle, shape.endAngle)
+    case 'ellipse': {
+      const sweep = positiveSweep(shape.startAngle, shape.endAngle)
+      const a = shape.majorRadius
+      const b = shape.minorRadius
+      // 16 点 Gauss-Legendre × 16 段：椭圆积分的相对误差 < 1e-12（圆退化为 2πr）。
+      const nodes = [
+        -0.9894009349916499, -0.9445750230732326, -0.8656312023878318,
+        -0.755404408355003, -0.6178762444026438, -0.4580167776572274,
+        -0.2816035507792589, -0.09501250983763744, 0.09501250983763744,
+        0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
+        0.755404408355003, 0.8656312023878318, 0.9445750230732326,
+        0.9894009349916499,
+      ]
+      const weights = [
+        0.027152459411754096, 0.06225352393864789, 0.09515851168249278,
+        0.12462897125553387, 0.14959598881657673, 0.16915651939500254,
+        0.1826034150449236, 0.1894506104550685, 0.1894506104550685,
+        0.1826034150449236, 0.16915651939500254, 0.14959598881657673,
+        0.12462897125553387, 0.09515851168249278, 0.06225352393864789,
+        0.027152459411754096,
+      ]
+      const segments = 16
+      const half = sweep / segments / 2
+      let total = 0
+      for (let segment = 0; segment < segments; segment += 1) {
+        const middle = shape.startAngle + (segment + 0.5) * (sweep / segments)
+        for (let index = 0; index < nodes.length; index += 1) {
+          const node = nodes[index]
+          const weight = weights[index]
+          if (node === undefined || weight === undefined) continue
+          const angle = middle + half * node
+          const speed = Math.hypot(a * Math.sin(angle), b * Math.cos(angle))
+          total += half * weight * speed
+        }
+      }
+      return total
+    }
+    case 'polycurve': {
+      let total = 0
+      for (const segment of shape.segments) {
+        const length = curveShapeLength(segment)
+        if (length === undefined) return undefined
+        total += length
+      }
+      return total
+    }
+    case 'nurbs-curve':
+      return undefined
+  }
+}
+
+/** 曲线是否闭合（几何判据：首尾点在容差内重合，或类型本身声明闭合）。 */
+export function curveShapeIsClosed(shape: GeoCurveShape, tolerance: number): boolean {
+  switch (shape.kind) {
+    case 'polyline':
+      return shape.closed
+    case 'polycurve':
+      return shape.closed
+    case 'arc':
+    case 'ellipse':
+      return positiveSweep(shape.startAngle, shape.endAngle) >= TWO_PI - FULL_TURN_EPSILON
+    case 'line':
+      return false
+    case 'nurbs-curve': {
+      if (shape.periodic) return true
+      const start = evaluateNurbsCurve(shape, 0)
+      const end = evaluateNurbsCurve(shape, 1)
+      return (
+        start !== undefined &&
+        end !== undefined &&
+        distanceOf(start, end) <= tolerance
+      )
+    }
+  }
+}
+
 /* ─────────────── 分类器 ─────────────── */
 
 function copyVec(point: Vec3): Vec3 {
@@ -282,35 +547,7 @@ function linearTolerance(tolerance: number, scale: number): number {
   return Math.max(tolerance, 1e-12 * Math.abs(scale))
 }
 
-/** 方向（单位向量）夹角：`|atan2(sinΔ, cosΔ)|` ∈ [0, π]。 */
-function angleDistance(a: number, b: number): number {
-  return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
-}
-
-function directionCross(normalA: Vec3, normalB: Vec3): number | undefined {
-  const a = normalizeVec(normalA)
-  const b = normalizeVec(normalB)
-  if (a === undefined || b === undefined) return undefined
-  return lengthOf(crossVec(a, b))
-}
-
-function sameDirection(normalA: Vec3, normalB: Vec3, tolerance: number): boolean {
-  const cross = directionCross(normalA, normalB)
-  if (cross === undefined) return false
-  const a = normalizeVec(normalA)
-  const b = normalizeVec(normalB)
-  if (a === undefined || b === undefined) return false
-  return cross <= tolerance && dotVec(a, b) > 0
-}
-
-/** 方向忽略正负（平面的法向对闭合圆/椭圆只是朝向，不是行进方向）。 */
-function parallelDirection(normalA: Vec3, normalB: Vec3, tolerance: number): boolean {
-  const cross = directionCross(normalA, normalB)
-  if (cross === undefined) return false
-  return cross <= tolerance
-}
-
-function classifyLine(curve: GeoNurbsCurveShape): GeoCurvePrimitive | undefined {
+function classifyLine(curve: GeoNurbsCurveShape): GeoLineCurveShape | undefined {
   if (curve.degree !== 1 || curve.periodic) return undefined
   const poles = curve.controlPoints
   if (poles.length !== 2) return undefined
@@ -323,7 +560,7 @@ function classifyLine(curve: GeoNurbsCurveShape): GeoCurvePrimitive | undefined 
   return { kind: 'line', start: copyVec(start), end: copyVec(end) }
 }
 
-function classifyPolyline(curve: GeoNurbsCurveShape): GeoCurvePrimitive | undefined {
+function classifyPolyline(curve: GeoNurbsCurveShape): GeoPolylineCurveShape | undefined {
   if (curve.degree !== 1) return undefined
   const poles = curve.controlPoints
   const multiplicities = curve.multiplicities
@@ -545,7 +782,7 @@ function affineAxes(
 function classifyConic(
   curve: GeoNurbsCurveShape,
   tolerance: number,
-): GeoCurvePrimitive | undefined {
+): GeoArcCurveShape | GeoEllipseCurveShape | undefined {
   const spans = quadraticSpans(curve)
   if (spans === undefined || spans.length === 0) return undefined
   const first = spans[0]
@@ -612,215 +849,122 @@ function classifyConic(
   const circular =
     axes.major - axes.minor <= axes.major * CONIC_CIRCULAR_EPSILON
 
+  // 闭合曲线（整圆/整椭圆）按 [0, 2π) 的规范角度区间表示：整圈几何与参数
+  // 起点无关，固定 0 起点让 3dm/DXF 导出与 UI 显示有稳定口径。
   if (closed) {
     if (circular) {
       const radius = (axes.major + axes.minor) / 2
-      return { kind: 'circle', center: copyVec(center), normal, radius }
+      return { kind: 'arc', center: copyVec(center), normal, radius, startAngle: 0, endAngle: TWO_PI }
     }
-    const rotation = ellipseRotation(normal, axes.direction)
     return {
       kind: 'ellipse',
       center: copyVec(center),
       normal,
+      xAxis: axes.direction,
       majorRadius: axes.major,
       minorRadius: axes.minor,
-      rotation,
+      startAngle: 0,
+      endAngle: TWO_PI,
     }
   }
 
-  // 开放的椭圆弧没有对应的 primitive（ellipse 提示表示**整**椭圆），退回 undefined。
-  if (!circular) return undefined
-  const radius = (axes.major + axes.minor) / 2
-  // 校验扫角与端点一致：起止点都应在「起点角 + 累计扫角」上。
   const { u, v } = planeBasis(normal)
+  if (circular) {
+    const radius = (axes.major + axes.minor) / 2
+    const startAngle = normalizeAngle(
+      Math.atan2(
+        dotVec(subtractVec(startPoint, center), v),
+        dotVec(subtractVec(startPoint, center), u),
+      ),
+    )
+    const endAngle = startAngle + sweep
+    const expectedEnd = addVec(
+      center,
+      addVec(
+        scaleVec(u, radius * Math.cos(endAngle)),
+        scaleVec(v, radius * Math.sin(endAngle)),
+      ),
+    )
+    if (distanceOf(expectedEnd, endPoint) > tol) return undefined
+    return {
+      kind: 'arc',
+      center: copyVec(center),
+      normal,
+      radius,
+      startAngle,
+      endAngle,
+    }
+  }
+
+  // 开放椭圆弧：椭圆是单位圆的仿射像，扫角与参数角同值，因此可以直接从
+  // 长轴/短轴反推起止角（与圆共用同一套 `sweep`）。
+  const majorAxis = axes.direction
+  const minorAxis = normalizeVec(crossVec(normal, majorAxis))
+  if (minorAxis === undefined) return undefined
+  const startOffset = subtractVec(startPoint, center)
   const startAngle = normalizeAngle(
-    Math.atan2(dotVec(subtractVec(startPoint, center), v), dotVec(subtractVec(startPoint, center), u)),
+    Math.atan2(dotVec(startOffset, minorAxis), dotVec(startOffset, majorAxis)),
   )
   const endAngle = startAngle + sweep
   const expectedEnd = addVec(
     center,
     addVec(
-      scaleVec(u, radius * Math.cos(endAngle)),
-      scaleVec(v, radius * Math.sin(endAngle)),
+      scaleVec(majorAxis, axes.major * Math.cos(endAngle)),
+      scaleVec(minorAxis, axes.minor * Math.sin(endAngle)),
     ),
   )
   if (distanceOf(expectedEnd, endPoint) > tol) return undefined
   return {
-    kind: 'arc',
+    kind: 'ellipse',
     center: copyVec(center),
     normal,
-    radius,
+    xAxis: majorAxis,
+    majorRadius: axes.major,
+    minorRadius: axes.minor,
     startAngle,
     endAngle,
   }
 }
 
-/** 长轴方向 → 相对 `planeBasis(normal)` 的 rotation（弧度，[0,2π)）。 */
-function ellipseRotation(normal: Vec3, majorDirection: Vec3): number {
-  const { u, v } = planeBasis(normal)
-  return normalizeAngle(Math.atan2(dotVec(majorDirection, v), dotVec(majorDirection, u)))
-}
-
 /**
- * 样条反推：要求三次、非有理（或全等权）、内部节点重数 3（开放端 4），
- * 且**重建结果与输入一致**——只有真的按 Catmull-Rom 摆出来的曲线才认。
+ * 从 NURBS 反推**类型化曲线**（迁移/导入用）；认不出返回 undefined。
  *
- * 只按"结构像三次分片"就返回 spline 会制造一个可疑的提示：任意三次 NURBS
- * 都能被误读成某个拟合点序列的插值，重建后却是另一条曲线。用重建比对把
- * "恰好是 Catmull-Rom 插值"和"只是同为三次"分开。
- */
-function classifySpline(
-  curve: GeoNurbsCurveShape,
-  tolerance: number,
-): GeoCurvePrimitive | undefined {
-  if (curve.degree !== 3) return undefined
-  const poles = curve.controlPoints
-  const knots = curve.knots
-  const multiplicities = curve.multiplicities
-  const weights = curve.weights
-  if (knots.length !== multiplicities.length || knots.length < 2) return undefined
-  if (weights !== undefined) {
-    if (weights.length !== poles.length) return undefined
-    for (const weight of weights) {
-      if (!(Math.abs(weight - 1) <= 1e-12)) return undefined
-    }
-  }
-  const spans = knots.length - 1
-  let closed = false
-  let fitPoints: Vec3[]
-  if (curve.periodic) {
-    if (multiplicities.some((multiplicity) => multiplicity !== 3)) return undefined
-    if (poles.length !== 3 * spans) return undefined
-    closed = true
-    fitPoints = []
-    for (let span = 0; span < spans; span += 1) {
-      const point = poles[3 * span]
-      if (point === undefined) return undefined
-      fitPoints.push(point)
-    }
-  } else {
-    if (multiplicities[0] !== 4 || multiplicities[multiplicities.length - 1] !== 4) {
-      return undefined
-    }
-    for (let index = 1; index < multiplicities.length - 1; index += 1) {
-      if (multiplicities[index] !== 3) return undefined
-    }
-    if (poles.length !== 3 * spans + 1) return undefined
-    fitPoints = []
-    for (let span = 0; span <= spans; span += 1) {
-      const point = poles[3 * span]
-      if (point === undefined) return undefined
-      fitPoints.push(point)
-    }
-  }
-  const rebuilt = splineToNurbs(fitPoints, closed)
-  if (rebuilt === undefined) return undefined
-  if (!sameNurbsShape(rebuilt, curve, tolerance)) return undefined
-  return {
-    kind: 'spline',
-    fitPoints: fitPoints.map(copyVec),
-    closed,
-  }
-}
-
-/** 两条 NURBS 的"同一控制网"比对（分类重建校验用）。 */
-function sameNurbsShape(
-  rebuilt: GeoNurbsCurveShape,
-  curve: GeoNurbsCurveShape,
-  tolerance: number,
-): boolean {
-  if (rebuilt.degree !== curve.degree) return false
-  if (rebuilt.periodic !== curve.periodic) return false
-  const rebuiltPoles = rebuilt.controlPoints
-  const poles = curve.controlPoints
-  if (rebuiltPoles.length !== poles.length) return false
-  if (rebuilt.knots.length !== curve.knots.length) return false
-  if (rebuilt.multiplicities.length !== curve.multiplicities.length) return false
-  let scale = 1
-  for (const pole of poles) scale = Math.max(scale, lengthOf(pole))
-  const tol = linearTolerance(tolerance, scale)
-  for (let index = 0; index < poles.length; index += 1) {
-    const expected = rebuiltPoles[index]
-    const actual = poles[index]
-    if (expected === undefined || actual === undefined) return false
-    if (!(distanceOf(expected, actual) <= tol)) return false
-  }
-  for (let index = 0; index < curve.knots.length; index += 1) {
-    const expected = rebuilt.knots[index]
-    const actual = curve.knots[index]
-    if (expected === undefined || actual === undefined) return false
-    if (Math.abs(expected - actual) > 1e-12 * Math.max(1, Math.abs(expected))) return false
-  }
-  for (let index = 0; index < curve.multiplicities.length; index += 1) {
-    if (rebuilt.multiplicities[index] !== curve.multiplicities[index]) return false
-  }
-  const rebuiltWeights = rebuilt.weights
-  const weights = curve.weights
-  if (rebuiltWeights !== undefined || weights !== undefined) {
-    const count = Math.max(rebuiltWeights?.length ?? 0, weights?.length ?? 0)
-    for (let index = 0; index < count; index += 1) {
-      const expected = rebuiltWeights?.[index] ?? 1
-      const actual = weights?.[index] ?? 1
-      if (Math.abs(expected - actual) > 1e-12 * Math.max(1, Math.abs(expected))) return false
-    }
-  }
-  return true
-}
-
-/**
- * 从 NURBS 反推初等曲线提示；认不出返回 undefined。
+ * 顺序 line → polyline → conic（arc/ellipse）；只认**结构 + 容差**能证明的
+ * 规范形，不做任何拟合。自由 NURBS 返回 undefined，调用方保留 `nurbs-curve`
+ * ——这正是不伪造类型的约束。
  *
- * 顺序 line → polyline → circle → arc → ellipse → spline；`tolerance` 是长度容差
- * （m），缺省 1e-9。分类只读极点/权/节点，不做采样拟合；采样只用于校验反推
- * 结果，因此"恰好落在圆锥上"的曲线才可能拿到 circle/arc/ellipse 提示。
+ * `tolerance` 是长度容差（m），缺省 1e-9；文档校验/迁移会传文档容差。
  */
 export function classifyNurbsCurve(
   curve: GeoNurbsCurveShape,
-  tolerance: number = NURBS_PRIMITIVE_TOLERANCE,
-): GeoCurvePrimitive | undefined {
+  tolerance: number = CURVE_TYPE_TOLERANCE,
+): GeoCurveShape | undefined {
   if (!Number.isFinite(tolerance) || tolerance < 0) return undefined
   const line = classifyLine(curve)
   if (line !== undefined) return line
   const polyline = classifyPolyline(curve)
   if (polyline !== undefined) return polyline
-  const conic = classifyConic(curve, tolerance)
-  if (conic !== undefined) return conic
-  return classifySpline(curve, tolerance)
+  return classifyConic(curve, tolerance)
 }
 
 /**
- * 曲线提示门面：有 `primitive` 且与分类结果在容差内一致时返回提示，否则返回
- * 分类结果（可能 undefined）。**不抛错**——坏提示不能阻断读取几何。
- *
- * 为什么以分类结果为准：提示是派生数据，可能与 NURBS 不同步（旧数据、手改、
- * 编辑后忘记重算）。直接信任提示会让捕捉/offset 用到错误参数。
+ * 曲线种类（UI/属性面板用）：类型化曲线直接返回 `kind`；`nurbs-curve` 在
+ * 容差内能识别成类型化曲线时返回识别结果，否则返回 `'nurbs'`。
  */
-export function curvePrimitive(
-  curve: GeoNurbsCurveShape,
-  tolerance: number = NURBS_PRIMITIVE_TOLERANCE,
-): GeoCurvePrimitive | undefined {
-  const classified = classifyNurbsCurve(curve, tolerance)
-  const stored = curve.primitive
-  if (stored !== undefined && classified !== undefined) {
-    if (curvePrimitiveEquivalent(stored, classified, tolerance)) return stored
-  }
-  return classified
-}
-
-/** 曲线种类：有提示/能分类时返回初等种类，自由 NURBS 返回 `'nurbs'`。 */
 export function curveKindOf(
-  curve: GeoNurbsCurveShape,
-  tolerance: number = NURBS_PRIMITIVE_TOLERANCE,
-): GeoCurvePrimitiveKind | 'nurbs' {
-  return curvePrimitive(curve, tolerance)?.kind ?? 'nurbs'
+  curve: GeoCurveShape,
+  tolerance: number = CURVE_TYPE_TOLERANCE,
+): GeoCurveKind | 'nurbs' {
+  if (curve.kind !== 'nurbs-curve') return curve.kind
+  return classifyNurbsCurve(curve, tolerance)?.kind ?? 'nurbs'
 }
 
 /** 曲线首尾点（闭合曲线首尾同点）。坏数据返回 undefined，不抛错。 */
 export function curveEndpoints(
-  curve: GeoNurbsCurveShape,
+  curve: GeoCurveShape,
 ): { start: Vec3; end: Vec3 } | undefined {
-  const start = evaluateNurbsCurve(curve, 0)
-  const end = evaluateNurbsCurve(curve, 1)
+  const start = evaluateCurveShape(curve, 0)
+  const end = evaluateCurveShape(curve, 1)
   if (start === undefined || end === undefined) return undefined
   return { start: copyVec(start), end: copyVec(end) }
 }
@@ -828,12 +972,12 @@ export function curveEndpoints(
 /**
  * 曲线上的最近点：先均匀采样定位候选区间，再在区间上做黄金分割细化。
  *
- * 为什么不用解析投影：曲线可能是任意 NURBS（自由曲线），解析投影需要解高次
- * 方程；捕捉只需要"足够准 + 稳定"，采样 + 一维极小化没有收敛失败的分支。
+ * 为什么不用解析投影：曲线可能是自由 NURBS/复合曲线，解析投影需要解高次方程；
+ * 捕捉只需要"足够准 + 稳定"，采样 + 一维极小化没有收敛失败的分支。
  * 返回的 `parameter` 是归一化参数 t∈[0,1]。
  */
 export function curveClosestPoint(
-  curve: GeoNurbsCurveShape,
+  curve: GeoCurveShape,
   target: Vec3,
   samples = 64,
 ): GeoCurveClosestPoint | undefined {
@@ -844,7 +988,7 @@ export function curveClosestPoint(
   let bestDistance = Infinity
   for (let index = 0; index <= count; index += 1) {
     const t = index / count
-    const point = evaluateNurbsCurve(curve, t)
+    const point = evaluateCurveShape(curve, t)
     if (point === undefined) return undefined
     const dist = distanceOf(point, target)
     if (dist < bestDistance) {
@@ -861,8 +1005,8 @@ export function curveClosestPoint(
   for (let iteration = 0; iteration < 64; iteration += 1) {
     const left = high - ratio * (high - low)
     const right = low + ratio * (high - low)
-    const leftPoint = evaluateNurbsCurve(curve, left)
-    const rightPoint = evaluateNurbsCurve(curve, right)
+    const leftPoint = evaluateCurveShape(curve, left)
+    const rightPoint = evaluateCurveShape(curve, right)
     if (leftPoint === undefined || rightPoint === undefined) break
     if (distanceOf(leftPoint, target) <= distanceOf(rightPoint, target)) {
       high = right
@@ -871,7 +1015,7 @@ export function curveClosestPoint(
     }
   }
   const refinedT = (low + high) / 2
-  const refinedPoint = evaluateNurbsCurve(curve, refinedT) ?? bestPoint
+  const refinedPoint = evaluateCurveShape(curve, refinedT) ?? bestPoint
   return {
     point: copyVec(refinedPoint),
     parameter: refinedT,
@@ -879,145 +1023,81 @@ export function curveClosestPoint(
   }
 }
 
-/* ─────────────── 提示等价（校验器用） ─────────────── */
+/* ─────────────── 迁移/导入的几何一致性（NURBS 比对） ─────────────── */
 
-function primitiveScale(primitive: GeoCurvePrimitive): number {
-  switch (primitive.kind) {
-    case 'line':
-      return Math.max(1, lengthOf(primitive.start), lengthOf(primitive.end))
-    case 'polyline': {
-      let scale = 1
-      for (const vertex of primitive.vertices) scale = Math.max(scale, lengthOf(vertex))
-      return scale
-    }
-    case 'circle':
-      return Math.max(1, lengthOf(primitive.center), primitive.radius)
-    case 'arc':
-      return Math.max(1, lengthOf(primitive.center), primitive.radius)
-    case 'ellipse':
-      return Math.max(1, lengthOf(primitive.center), primitive.majorRadius)
-    case 'spline': {
-      let scale = 1
-      for (const point of primitive.fitPoints) scale = Math.max(scale, lengthOf(point))
-      return scale
+const NURBS_COMPARE_KNOT_EPSILON = 1e-12
+
+/**
+ * 两条 NURBS 是否表示同一控制网（同次数/周期/节点/重数/极点/权，容差内）。
+ *
+ * 这是迁移的**快速路径**：v5 的 `primitive` 由同一批构造器生成，按提示重建成
+ * 类型化曲线后再转回 NURBS 应当逐字段一致；不一致时调用方再走采样偏差。
+ */
+export function nurbsShapesEquivalent(
+  a: GeoNurbsCurveShape,
+  b: GeoNurbsCurveShape,
+  tolerance: number = CURVE_TYPE_TOLERANCE,
+): boolean {
+  if (a.degree !== b.degree) return false
+  if (a.periodic !== b.periodic) return false
+  if (a.controlPoints.length !== b.controlPoints.length) return false
+  if (a.knots.length !== b.knots.length) return false
+  if (a.multiplicities.length !== b.multiplicities.length) return false
+  let scale = 1
+  for (const pole of a.controlPoints) scale = Math.max(scale, lengthOf(pole))
+  for (const pole of b.controlPoints) scale = Math.max(scale, lengthOf(pole))
+  const tol = linearTolerance(tolerance, scale)
+  for (let index = 0; index < a.controlPoints.length; index += 1) {
+    const left = a.controlPoints[index]
+    const right = b.controlPoints[index]
+    if (left === undefined || right === undefined) return false
+    if (!(distanceOf(left, right) <= tol)) return false
+  }
+  for (let index = 0; index < a.knots.length; index += 1) {
+    const left = a.knots[index]
+    const right = b.knots[index]
+    if (left === undefined || right === undefined) return false
+    if (Math.abs(left - right) > NURBS_COMPARE_KNOT_EPSILON * Math.max(1, Math.abs(left))) {
+      return false
     }
   }
-}
-
-function pointVector(primitive: GeoCurvePrimitive): number[] {
-  switch (primitive.kind) {
-    case 'line':
-      return [...primitive.start, ...primitive.end]
-    case 'polyline':
-      return primitive.vertices.flat()
-    case 'circle':
-    case 'arc':
-      return [...primitive.center, ...primitive.normal]
-    case 'ellipse':
-      return [...primitive.center, ...primitive.normal, primitive.majorRadius, primitive.minorRadius]
-    case 'spline':
-      return primitive.fitPoints.flat()
+  for (let index = 0; index < a.multiplicities.length; index += 1) {
+    if (a.multiplicities[index] !== b.multiplicities[index]) return false
   }
-}
-
-function shapeIsFinite(primitive: GeoCurvePrimitive): boolean {
-  const values = pointVector(primitive)
-  return values.every((value) => Number.isFinite(value))
+  if (a.weights !== undefined || b.weights !== undefined) {
+    const count = Math.max(a.weights?.length ?? 0, b.weights?.length ?? 0)
+    if ((a.weights?.length ?? 0) !== (b.weights?.length ?? 0)) return false
+    for (let index = 0; index < count; index += 1) {
+      const left = a.weights?.[index] ?? 1
+      const right = b.weights?.[index] ?? 1
+      if (Math.abs(left - right) > NURBS_COMPARE_KNOT_EPSILON * Math.max(1, Math.abs(left))) {
+        return false
+      }
+    }
+  }
+  return true
 }
 
 /**
- * 两条提示是否描述同一几何（容差内）。用于校验"primitive 与分类结果一致"。
+ * 逐点采样偏差：在归一化参数 t 上同时求值两条 NURBS，返回最大点距（m）。
  *
- * 闭合圆/椭圆的法向只是平面朝向，允许整体反号；弧的法向决定行进方向，必须同向。
- * 角度按模 2π 比较，弧的扫角按 `normalizePositive(end−start)` 比较（350°→370°
- * 与 350°→10° 是同一段弧）。
+ * 两条曲线必须由同一套构造口径生成（参数化一致），这正是 v5 迁移的场景：
+ * 旧 NURBS 与新类型化曲线的 NURBS 表示同源，采样比对能发现"提示被改坏"
+ * 的几何偏差。参数化不同的曲线不做这种逐点比较（无意义），迁移里也不会出现。
  */
-export function curvePrimitiveEquivalent(
-  a: GeoCurvePrimitive,
-  b: GeoCurvePrimitive,
-  tolerance: number = NURBS_PRIMITIVE_TOLERANCE,
-): boolean {
-  if (a.kind !== b.kind) return false
-  if (!shapeIsFinite(a) || !shapeIsFinite(b)) return false
-  const scale = Math.max(primitiveScale(a), primitiveScale(b))
-  const tol = linearTolerance(tolerance, scale)
-  const directionTolerance = Math.max(1e-12, Math.min(1e-3, tol))
-  switch (a.kind) {
-    case 'line': {
-      if (b.kind !== 'line') return false
-      return distanceOf(a.start, b.start) <= tol && distanceOf(a.end, b.end) <= tol
-    }
-    case 'polyline': {
-      if (b.kind !== 'polyline') return false
-      if (a.closed !== b.closed) return false
-      if (a.vertices.length !== b.vertices.length) return false
-      for (let index = 0; index < a.vertices.length; index += 1) {
-        const expected = a.vertices[index]
-        const actual = b.vertices[index]
-        if (expected === undefined || actual === undefined) return false
-        if (distanceOf(expected, actual) > tol) return false
-      }
-      return true
-    }
-    case 'circle': {
-      if (b.kind !== 'circle') return false
-      return (
-        distanceOf(a.center, b.center) <= tol &&
-        Math.abs(a.radius - b.radius) <= tol &&
-        parallelDirection(a.normal, b.normal, directionTolerance)
-      )
-    }
-    case 'arc': {
-      if (b.kind !== 'arc') return false
-      if (distanceOf(a.center, b.center) > tol) return false
-      if (Math.abs(a.radius - b.radius) > tol) return false
-      if (!sameDirection(a.normal, b.normal, directionTolerance)) return false
-      const startError = angleDistance(a.startAngle, b.startAngle) * a.radius
-      const sweepA = normalizeSweep(a.startAngle, a.endAngle)
-      const sweepB = normalizeSweep(b.startAngle, b.endAngle)
-      const sweepError = angleDistance(sweepA, sweepB) * a.radius
-      return startError <= tol && sweepError <= tol
-    }
-    case 'ellipse': {
-      if (b.kind !== 'ellipse') return false
-      if (distanceOf(a.center, b.center) > tol) return false
-      if (Math.abs(a.majorRadius - b.majorRadius) > tol) return false
-      if (Math.abs(a.minorRadius - b.minorRadius) > tol) return false
-      // 长轴是无向直线：rotation 差 π 表示同一椭圆（长短轴定义唯一，major≥minor）。
-      const axisA = ellipseMajorAxisDirection(a.normal, a.rotation)
-      const axisB = ellipseMajorAxisDirection(b.normal, b.rotation)
-      if (axisA === undefined || axisB === undefined) return false
-      const cross = lengthOf(crossVec(axisA, axisB))
-      return cross <= directionTolerance
-    }
-    case 'spline': {
-      if (b.kind !== 'spline') return false
-      if (a.closed !== b.closed) return false
-      if (a.fitPoints.length !== b.fitPoints.length) return false
-      for (let index = 0; index < a.fitPoints.length; index += 1) {
-        const expected = a.fitPoints[index]
-        const actual = b.fitPoints[index]
-        if (expected === undefined || actual === undefined) return false
-        if (distanceOf(expected, actual) > tol) return false
-      }
-      return true
-    }
+export function nurbsShapeMaxDeviation(
+  candidate: GeoNurbsCurveShape,
+  reference: GeoNurbsCurveShape,
+  samples = 64,
+): number | undefined {
+  const count = Math.min(Math.max(Math.floor(samples), 8), 2048)
+  let maximum = 0
+  for (let index = 0; index <= count; index += 1) {
+    const t = index / count
+    const left = evaluateNurbsCurve(candidate, t)
+    const right = evaluateNurbsCurve(reference, t)
+    if (left === undefined || right === undefined) return undefined
+    maximum = Math.max(maximum, distanceOf(left, right))
   }
-}
-
-function normalizeSweep(startAngle: number, endAngle: number): number {
-  const sweep = (endAngle - startAngle) % TWO_PI
-  return sweep <= 0 ? sweep + TWO_PI : sweep
-}
-
-function ellipseMajorAxisDirection(
-  normal: Vec3,
-  rotation: number,
-): Vec3 | undefined {
-  const unitNormal = normalizeVec(normal)
-  if (unitNormal === undefined) return undefined
-  const { u, v } = planeBasis(unitNormal)
-  return normalizeVec(
-    addVec(scaleVec(u, Math.cos(rotation)), scaleVec(v, Math.sin(rotation))),
-  )
+  return maximum
 }

@@ -161,7 +161,6 @@ function assertSameGeometry(
       }
       case 'nurbs-curve': {
         if (right.kind !== 'nurbs-curve') assert.fail('kind 不一致')
-        assert.equal(left.primitive?.kind, right.primitive?.kind)
         assert.equal(left.periodic, right.periodic)
         // 曲线按归一化参数逐点对拍：几何相同则参数化也相同（Stage 1 构造器规范形）。
         for (let step = 0; step <= 32; step += 1) {
@@ -225,7 +224,6 @@ test(
         if (left === undefined || right === undefined) assert.fail(`第 ${index} 个对象缺失`)
         assert.equal(left.kind, right.kind)
         if (left.kind !== 'nurbs-curve' || right.kind !== 'nurbs-curve') continue
-        assert.equal(left.primitive?.kind, right.primitive?.kind)
         for (let step = 0; step <= 32; step += 1) {
           const leftPoint = evaluateNurbsCurve(left, step / 32)
           const rightPoint = evaluateNurbsCurve(right, step / 32)

@@ -55,7 +55,7 @@ const DEFAULT_LAYER: LayerDef = {
 function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -457,8 +457,7 @@ test('展开：世界坐标 + 引用重写；块内引用指向展开后的同�
   assert.equal(circleOut.object.kind, 'nurbs-curve')
   assert.equal(trimmedOut.object.kind, 'trimmed-curve')
   if (circleOut.object.kind !== 'nurbs-curve' || trimmedOut.object.kind !== 'trimmed-curve') return
-  // 块展开只变换极点并**丢弃 primitive**：提示是派生数据，变换后必须重算或删除。
-  assert.equal(circleOut.object.primitive, undefined)
+  // 块里存的是自由 NURBS：展开只变换极点（几何精确），不引入 typed 形。
   const bounds = curveBounds(document, circleOut.object)
   assert.ok(bounds !== undefined)
   assertVec(bounds.min, [3, -2, 0])

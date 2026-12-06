@@ -11,7 +11,7 @@ import {
   blockInstanceBounds,
   circleToNurbs,
   curveBounds,
-  curvePrimitive,
+  classifyNurbsCurve,
   findGeoObject,
   lineToNurbs,
   parseArchDocument,
@@ -65,7 +65,6 @@ function createShape(store: GeoStore, shape: GeoNurbsCurveShape): string {
     knots: shape.knots,
     multiplicities: shape.multiplicities,
     periodic: shape.periodic,
-    ...(shape.primitive === undefined ? {} : { primitive: shape.primitive }),
   })
 }
 
@@ -252,7 +251,7 @@ test('炸开块实例：世界坐标、替换实例、一条 undo；redo 可再�
 
   const created = objectOf(store, 'cv-2')
   assert.ok(created.kind === 'nurbs-curve')
-  const primitive = curvePrimitive(created)
+  const primitive = classifyNurbsCurve(created)
   assert.ok(primitive?.kind === 'line')
   // 局部 [0,0]–[2,0] ×2 → [0,0]–[4,0]，旋转 90° → [0,0]–[0,4]，再平移到 (10,0,0)。
   assertVec(primitive.start, [10, 0, 0])
@@ -301,7 +300,6 @@ test('炸开：非等比缩放对 NURBS 是精确仿射变换，primitive 被丢
   assert.equal(store.history.depth, depth + 1)
   const created = objectOf(store, result.created[0] ?? '')
   assert.equal(created.kind, 'nurbs-curve')
-  assert.equal(created.primitive, undefined)
   // 单位圆 x∈[-1,1]、y∈[-1,1] 被缩放成椭圆 x∈[-2,2]、y∈[-1,1]。
   const bounds = curveBounds(store.document, created)
   assert.ok(bounds !== undefined)

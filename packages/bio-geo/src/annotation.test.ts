@@ -123,7 +123,7 @@ function validObjects(): GeoObjectDef[] {
 function createDocument(objects: readonly unknown[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -466,7 +466,7 @@ test('旧版本文档直接拒绝；当前版本缺 counters.annotation 仍报�
     assert.equal(parsed.issues[0]?.code, 'geo-version-unsupported')
   }
   // 当前版本缺 counters.annotation：写闸门不静默补字段。
-  assert.ok(issueCodes({ ...raw, version: 5, counters }).includes('geo-counters-invalid'))
+  assert.ok(issueCodes({ ...raw, version: 6, counters }).includes('geo-counters-invalid'))
 })
 
 test('计数器：四类注释共用 annotation，nextGeoObjectId 与 withCounterBumped 同口径', () => {

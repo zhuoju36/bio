@@ -18,7 +18,7 @@ import type { ArchDocument } from './index.ts'
 function baseDocument(objects: readonly unknown[]): unknown {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
     units: 'm',

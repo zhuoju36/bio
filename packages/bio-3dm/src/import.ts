@@ -16,16 +16,18 @@
 
 import {
   ARCH_DOCUMENT_VERSION,
+  arcCurveShape,
   arcToNurbs,
-  circleToNurbs,
   classifyNurbsCurve,
-  ellipseToNurbs,
+  curveShapeToNurbs,
+  ellipseCurveShape,
   encodeMesh,
   evaluateNurbsCurve,
   hasGeoErrors,
-  lineToNurbs,
+  lineCurveShape,
   nextGeoObjectId,
-  polylineToNurbs,
+  nurbsShapesEquivalent,
+  polylineCurveShape,
   splineToNurbs,
   validateArchDocument,
   withCounterBumped,
@@ -35,6 +37,7 @@ import type {
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
   GeoCounters,
+  GeoCurveShape,
   GeoLayerId,
   GeoNurbsCurveShape,
   GeoObjectDef,
@@ -328,6 +331,35 @@ function pushNurbsCurve(
   return true
 }
 
+/** 类型化曲线 → 文档对象（v6 口径；id 共用 `cv-` 计数器）。 */
+function pushTypedCurve(
+  context: ImportContext,
+  shape: GeoCurveShape | undefined,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): boolean {
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的曲线参数退化（半径/法向/点数非法），已跳过`)
+    return false
+  }
+  const id = nextObjectId(context, shape.kind)
+  const base = { ...shape, id, layerId }
+  context.objects.push(style === undefined ? base : { ...base, style })
+  return true
+}
+
+/** 长轴方向（相对 planeBasis 的 rotation）→ ellipse.xAxis。 */
+function xAxisFromRotation(normal: Vec3, rotation: number): Vec3 | undefined {
+  const basis = planeBasis(normal)
+  const xAxis: Vec3 = [
+    basis.u[0] * Math.cos(rotation) + basis.v[0] * Math.sin(rotation),
+    basis.u[1] * Math.cos(rotation) + basis.v[1] * Math.sin(rotation),
+    basis.u[2] * Math.cos(rotation) + basis.v[2] * Math.sin(rotation),
+  ]
+  return normalizeVec(xAxis)
+}
+
 /** 直线 → 一次 NURBS。 */
 function pushLine(
   context: ImportContext,
@@ -341,7 +373,7 @@ function pushLine(
     context.warnings.push(`${description} 的直线两端点重合，已跳过`)
     return false
   }
-  return pushNurbsCurve(context, lineToNurbs(start, end), layerId, style, description)
+  return pushTypedCurve(context, lineCurveShape(start, end), layerId, style, description)
 }
 
 /**
@@ -373,9 +405,9 @@ function pushPolyline(
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
     return false
   }
-  return pushNurbsCurve(
+  return pushTypedCurve(
     context,
-    polylineToNurbs(cleaned, isClosed),
+    polylineCurveShape(cleaned, isClosed),
     layerId,
     style,
     description,
@@ -418,8 +450,13 @@ function pushRhinoArc(
   const basis = planeBasis(normal)
   const startVector = subtractVec(start, center)
   const endVector = subtractVec(end, center)
-  const startAngle = Math.atan2(dotVec(startVector, basis.v), dotVec(startVector, basis.u))
-  const endAngle = Math.atan2(dotVec(endVector, basis.v), dotVec(endVector, basis.u))
+  const rawStart = Math.atan2(dotVec(startVector, basis.v), dotVec(startVector, basis.u))
+  const rawEnd = Math.atan2(dotVec(endVector, basis.v), dotVec(endVector, basis.u))
+  // 文档 arc 约定 end > start（跨 0 时 end 可 > 2π）：把 atan2 的 [-π,π] 归一成
+  // 规范区间，扫角仍按逆时针。
+  const startAngle = normalizeAngle(rawStart)
+  const sweep = ((rawEnd - rawStart) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
+  const endAngle = startAngle + (sweep === 0 ? Math.PI * 2 : sweep)
   const shape = arcToNurbs(center, normal, radius, startAngle, endAngle)
   if (shape === undefined) {
     context.warnings.push(`${description} 的弧起止角无法构造曲线，已跳过`)
@@ -437,7 +474,13 @@ function pushRhinoArc(
     context.warnings.push(`${description} 的弧首尾点与参数不一致，已跳过`)
     return false
   }
-  return pushNurbsCurve(context, shape, layerId, style, description)
+  return pushTypedCurve(
+    context,
+    arcCurveShape(center, normal, radius, startAngle, endAngle),
+    layerId,
+    style,
+    description,
+  )
 }
 
 /**
@@ -540,15 +583,17 @@ function importNurbsCurve(
   const conic = readConicNurbs(curve, disposer)
   if (conic !== undefined) {
     const shape = conic.isCircle
-      ? circleToNurbs(conic.center, conic.normal, conic.majorRadius)
-      : ellipseToNurbs(
+      ? arcCurveShape(conic.center, conic.normal, conic.majorRadius, 0, Math.PI * 2)
+      : ellipseCurveShape(
           conic.center,
           conic.normal,
+          xAxisFromRotation(conic.normal, conic.rotation) ?? conic.normal,
           conic.majorRadius,
           conic.minorRadius,
-          conic.rotation,
+          0,
+          Math.PI * 2,
         )
-    if (pushNurbsCurve(context, shape, layerId, style, description)) return
+    if (pushTypedCurve(context, shape, layerId, style, description)) return
   }
 
   // 2) 精确圆/弧（外部 Rhino 曲线常见）。
@@ -558,8 +603,8 @@ function importNurbsCurve(
     const normal = toVec3(circle.normal)
     const radius = circle.radius * context.metersPerUnit
     if (center !== undefined && normal !== undefined) {
-      const shape = circleToNurbs(center, normal, radius)
-      if (pushNurbsCurve(context, shape, layerId, style, description)) return
+      const shape = arcCurveShape(center, normal, radius, 0, Math.PI * 2)
+      if (pushTypedCurve(context, shape, layerId, style, description)) return
     }
   }
 
@@ -584,13 +629,21 @@ function importNurbsCurve(
     return
   }
 
-  // 4) 自由 NURBS：极点/权/节点原样保存；能分类出初等曲线就附派生提示。
+  // 4) 自由 NURBS：能在容差内被分类器精确识别成规范 typed 形的，落成类型化
+  //    曲线（3dm 导入保型）；否则极点/权/节点原样保存为 nurbs-curve。
   const shape = readNurbsShape(curve, context.metersPerUnit, context.tolerance, disposer)
   if (shape !== undefined) {
-    const primitive = classifyNurbsCurve(shape, context.tolerance)
-    const withPrimitive =
-      primitive === undefined ? shape : { ...shape, primitive: primitive }
-    if (pushNurbsCurve(context, withPrimitive, layerId, style, description)) return
+    const typed = classifyNurbsCurve(shape, context.tolerance)
+    if (typed !== undefined && typed.kind !== 'nurbs-curve') {
+      const candidate = curveShapeToNurbs(typed)
+      if (
+        candidate !== undefined &&
+        nurbsShapesEquivalent(candidate, shape, context.tolerance)
+      ) {
+        if (pushTypedCurve(context, typed, layerId, style, description)) return
+      }
+    }
+    if (pushNurbsCurve(context, shape, layerId, style, description)) return
   }
 
   // 5) 确实无法精确表示：采样兜底 + 明确告警（不静默丢对象）。
@@ -616,7 +669,18 @@ function importCurveObject(
   const before = context.objects.length
   importGeometry(context, geometry, layerId, style, description, disposer)
   const created = context.objects[before]
-  return created?.kind === 'nurbs-curve' ? created.id : undefined
+  if (created === undefined) return undefined
+  const kind = created.kind
+  return (
+    kind === 'line' ||
+    kind === 'arc' ||
+    kind === 'ellipse' ||
+    kind === 'polyline' ||
+    kind === 'polycurve' ||
+    kind === 'nurbs-curve'
+  )
+    ? created.id
+    : undefined
 }
 
 /**
@@ -870,7 +934,13 @@ function importGeometry(
         context.warnings.push(`${description} 是整圆但中心/法向无法读取，已跳过`)
         return
       }
-      pushNurbsCurve(context, circleToNurbs(center, normal, radius), layerId, style, description)
+      pushTypedCurve(
+        context,
+        arcCurveShape(center, normal, radius, 0, Math.PI * 2),
+        layerId,
+        style,
+        description,
+      )
       return
     }
     pushRhinoArc(context, arc, layerId, style, description)

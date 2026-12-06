@@ -48,7 +48,7 @@ import {
 import type {
   ArchDocument,
   GeoCounters,
-  GeoCurvePrimitive,
+  GeoCurvePrimitiveInput,
   GeoIssue,
   GeoLayerId,
   GeoMeshInput,
@@ -546,6 +546,13 @@ export function geoAiTool(name: string): GeoAiToolDefinition | undefined {
  */
 const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['kind', 'point', 'style'],
+  // R2：类型化曲线由导入/迁移产生；直接创建仍走 nurbs-curve + primitive（R4 再给
+  // 逐类型创建表单）。空清单让这些 kind 的创建请求落在 default 分支明确拒绝。
+  line: [],
+  arc: [],
+  ellipse: [],
+  polyline: [],
+  polycurve: [],
   'trimmed-curve': ['kind', 'source', 'start', 'end', 'style'],
   'offset-curve': ['kind', 'source', 'distance', 'style'],
   'nurbs-curve': [
@@ -624,6 +631,12 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
 /** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
 const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['point', 'style'],
+  // R2：类型化曲线先只开放样式；typed 几何编辑在 R3/R4。
+  line: ['style'],
+  arc: ['style'],
+  ellipse: ['style'],
+  polyline: ['style'],
+  polycurve: ['style'],
   // source 不在 patch 里：改来源等于换曲线且可能成环，只能删掉重建。
   'trimmed-curve': ['start', 'end', 'style'],
   'offset-curve': ['distance', 'style'],
@@ -768,7 +781,7 @@ type CreateSpec =
       readonly multiplicities: readonly number[]
       readonly periodic: boolean
       /** 初等曲线提示（可选，派生数据；读几何以极点/权/节点为准）。 */
-      readonly primitive?: GeoCurvePrimitive
+      readonly primitive?: GeoCurvePrimitiveInput
       readonly style?: GeoStyle
     }
   | {
@@ -1674,7 +1687,7 @@ function parsePolySurfaceTopology(
 /* ─────────────── 初等曲线提示（nurbs-curve 的 primitive） ─────────────── */
 
 /** primitive 各 kind 的字段白名单；多余字段 400（与顶层白名单同口径）。 */
-const PRIMITIVE_FIELDS: Readonly<Record<GeoCurvePrimitive['kind'], readonly string[]>> = {
+const PRIMITIVE_FIELDS: Readonly<Record<GeoCurvePrimitiveInput['kind'], readonly string[]>> = {
   line: ['kind', 'start', 'end'],
   polyline: ['kind', 'vertices', 'closed'],
   circle: ['kind', 'center', 'normal', 'radius'],
@@ -1719,7 +1732,7 @@ function parsePrimitivePointArray(
  * 这样服务端构造精确 NURBS 时不必回查文档，批量创建也不会出现「同批前向引用」
  * 的时序问题（极点路径已由 store 的试算文档覆盖）。
  */
-function parseCurvePrimitive(value: unknown, field: string): ParseResult<GeoCurvePrimitive> {
+function parseCurvePrimitive(value: unknown, field: string): ParseResult<GeoCurvePrimitiveInput> {
   if (!isRecord(value)) return fail(`${field} 必须是 {kind,...} 对象`, field)
   const kindValue = value['kind']
   if (
@@ -1830,7 +1843,7 @@ function parseCurvePrimitive(value: unknown, field: string): ParseResult<GeoCurv
  * undefined，由调用方报 422 `geo-nurbs-curve-invalid`——构造器不抛异常，与
  * `bio-3dm` 的 `buildConicNurbs` 同口径。
  */
-function nurbsShapeFromPrimitive(primitive: GeoCurvePrimitive): GeoNurbsCurveShape | undefined {
+function nurbsShapeFromPrimitive(primitive: GeoCurvePrimitiveInput): GeoNurbsCurveShape | undefined {
   switch (primitive.kind) {
     case 'line':
       return lineToNurbs(primitive.start, primitive.end)
@@ -1861,13 +1874,14 @@ function nurbsShapeFromPrimitive(primitive: GeoCurvePrimitive): GeoNurbsCurveSha
 
 /** 初等提示 → 创建规格（服务端构造精确 NURBS）；退化输入返回 undefined。 */
 function curveSpecFromPrimitive(
-  primitive: GeoCurvePrimitive,
+  primitive: GeoCurvePrimitiveInput,
   style?: GeoStyle,
 ): CreateSpec | undefined {
-  // 构造器返回的 shape 自带 kind:'nurbs-curve' 与 primitive 提示，直接展开即可。
   const shape = nurbsShapeFromPrimitive(primitive)
   if (shape === undefined) return undefined
-  return { ...shape, ...(style === undefined ? {} : { style }) }
+  // 创建入参同时带显式 NURBS 与 primitive：store 会按 primitive 落成类型化曲线，
+  // 并用显式 NURBS 做几何一致性核对。
+  return { ...shape, primitive, ...(style === undefined ? {} : { style }) }
 }
 
 function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
@@ -1960,7 +1974,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       ] as const
       const explicitCount = explicitFields.filter((field) => body[field] !== undefined).length
 
-      let primitive: GeoCurvePrimitive | undefined
+      let primitive: GeoCurvePrimitiveInput | undefined
       if (body['primitive'] !== undefined) {
         const parsed = parseCurvePrimitive(body['primitive'], 'primitive')
         if (!parsed.ok) return parsed
@@ -2401,6 +2415,12 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       }
       return okay(style === undefined ? base : { ...base, style })
     }
+    default:
+      return fail(
+        `暂不支持直接创建 ${kind}；类型化曲线由导入/迁移产生，` +
+          '创建请用 nurbs-curve + primitive（R4 再开放逐类型创建表单）',
+        'kind',
+      )
   }
 }
 

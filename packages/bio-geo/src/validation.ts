@@ -5,11 +5,17 @@
  */
 
 import type {
-  GeoCurvePrimitive,
-  GeoCurvePrimitiveKind,
+  GeoArcCurveShape,
+  GeoCurveKind,
+  GeoCurveShape,
+  GeoEllipseCurveShape,
   GeoLayerId,
+  GeoLineCurveShape,
+  GeoNurbsCurveShape,
   GeoObjectId,
   GeoObjectKind,
+  GeoPolyCurveShape,
+  GeoPolylineCurveShape,
   Vec3,
 } from './types.ts'
 import {
@@ -26,12 +32,7 @@ import {
 import { validateBrep } from '@building-in-one/bio-geom'
 
 import { decodeBase64 } from './base64.ts'
-import {
-  classifyNurbsCurve,
-  curvePrimitiveEquivalent,
-  evaluateNurbsCurve,
-} from './curve-access.ts'
-import type { GeoNurbsCurveShape } from './curve-build.ts'
+import { classifyNurbsCurve, curveShapeIsClosed } from './curve-access.ts'
 
 /**
  * 错误码词表。前四个 `geo-layer-last/current/in-use/not-found` 只由存储层的写闸门
@@ -55,6 +56,8 @@ export const GEO_ISSUE_CODES = [
   'geo-layer-in-use',
   'geo-layer-not-found',
   'geo-object-kind-unknown',
+  /** 曲线/对象字段形状错误（不是已知 kind、不是对象）。 */
+  'geo-object-invalid',
   'geo-duplicate-id',
   'geo-id-invalid',
   'geo-point-invalid',
@@ -74,14 +77,16 @@ export const GEO_ISSUE_CODES = [
   'geo-offset-curve-invalid',
   /** 真 NURBS 曲线的次数/极点/权/节点/重数不满足 `Geom_BSplineCurve_1` 的口径。 */
   'geo-nurbs-curve-invalid',
-  /**
-   * NURBS 曲线自带的初等曲线提示（`primitive`）不合法或与 NURBS 不一致：
-   * 形状不合法，或分类器在容差内反推出的参数与提示不同。
-   *
-   * 提示是**派生数据**，加载期只报错、不静默修正；正确做法是删除 primitive
-   * （读几何仍以 NURBS 为准）或用 `classifyNurbsCurve` 重算。
-   */
-  'geo-nurbs-primitive-mismatch',
+  /** 类型化直线：端点缺失/非有限/重合。 */
+  'geo-line-curve-invalid',
+  /** 类型化圆弧：半径/法向/参考轴/角度不合法。 */
+  'geo-arc-curve-invalid',
+  /** 类型化椭圆：长短轴/法向/参考轴/角度不合法。 */
+  'geo-ellipse-curve-invalid',
+  /** 类型化折线：顶点不足/重合/闭合标志不合法。 */
+  'geo-polyline-curve-invalid',
+  /** 类型化复合曲线：段为空/嵌套/接点不连续/闭合标志不合法。 */
+  'geo-polycurve-curve-invalid',
   /**
    * 文档级 NURBS 曲面的控制网不合法：次数/极点网格/权/节点重数/闭合标志不满足
    * `Geom_BSplineSurface_1` 的口径，或节点不是本阶段支持的 clamped 均匀节点。
@@ -160,6 +165,11 @@ const BLOCK_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 /** 所有曲线共用 `cv-`；面是 `sf-`，点是 `pt-`，网格是 `ms-`，注释是 `an-`。 */
 const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
   point: 'pt',
+  line: 'cv',
+  arc: 'cv',
+  ellipse: 'cv',
+  polyline: 'cv',
+  polycurve: 'cv',
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
   'nurbs-curve': 'cv',
@@ -187,6 +197,11 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk
 
 const GEO_OBJECT_KINDS = [
   'point',
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'planar-surface',
   'trimmed-curve',
   'offset-curve',
@@ -343,7 +358,8 @@ interface SurfaceSourceLink {
  */
 interface CurveShapeInfo {
   closed: boolean
-  primitiveKind?: GeoCurvePrimitiveKind
+  /** 曲线类型（nurbs 也算 `nurbs-curve`；offset 白名单据此判断）。 */
+  curveKind?: GeoCurveKind
   pointCount?: number
   vertices?: readonly Vec3[]
 }
@@ -748,64 +764,6 @@ function readAnnotationHeight(
   return value
 }
 
-/**
- * 法向是“方向”而不是“长度”：文档允许非单位向量，但零向量/近零向量
- * 定不出平面，必须在写闸门拒掉。`tolerance` 用文档容差，查询时再归一化。
- */
-function readNormal(
-  value: unknown,
-  path: string,
-  code: GeoIssueCode,
-  issues: GeoIssue[],
-  objectId: GeoObjectId | undefined,
-  tolerance: number,
-  label: string,
-): Vec3 | undefined {
-  if (!isVec3(value)) {
-    pushIssue(issues, code, `${path} 必须是三个有限数字组成的向量`, path, objectId)
-    return undefined
-  }
-  const normalLength = Math.hypot(value[0], value[1], value[2])
-  if (!(normalLength > tolerance)) {
-    pushIssue(
-      issues,
-      code,
-      `${label} 的法向长度 ${normalLength} 不大于容差 ${tolerance}，定不出平面`,
-      path,
-      objectId,
-    )
-    return undefined
-  }
-  return value
-}
-
-/** 半径/半轴：必须有限且严格大于容差；`NaN`、`Infinity` 与 0 一样不可用。 */
-function readPositiveLength(
-  value: unknown,
-  path: string,
-  code: GeoIssueCode,
-  issues: GeoIssue[],
-  objectId: GeoObjectId | undefined,
-  tolerance: number,
-  label: string,
-): number | undefined {
-  if (!isFiniteNumber(value)) {
-    pushIssue(issues, code, `${path} 必须是有限数字`, path, objectId)
-    return undefined
-  }
-  if (!(value > tolerance)) {
-    pushIssue(
-      issues,
-      code,
-      `${label} ${value} 必须大于容差 ${tolerance}`,
-      path,
-      objectId,
-    )
-    return undefined
-  }
-  return value
-}
-
 /** 角度上界常量：2π 是整圈旋转的上界（含）。 */
 const TWO_PI = Math.PI * 2
 
@@ -1032,385 +990,425 @@ function readNurbsNumberArray(
   return allValid ? numbers : undefined
 }
 
-/**
- * 读一个提示里的坐标点。错误码统一用 `geo-nurbs-primitive-mismatch`：提示字段
- * 坏了与"提示和 NURBS 不一致"对客户端是同一种修法（删掉提示或重算）。
- */
-function readPrimitivePoint(
-  value: unknown,
-  path: string,
-  objectId: GeoObjectId | undefined,
-  issues: GeoIssue[],
-  label: string,
-): Vec3 | undefined {
-  return readCurvePoint(value, path, 'geo-nurbs-primitive-mismatch', issues, objectId, label)
-}
 
-/** 读一个提示里的有限标量（半径/角度/转角）。 */
-function readPrimitiveNumber(
+
+/** 读一个有限数字（类型化曲线的半径/角度）。 */
+function readCurveNumber(
   value: unknown,
   path: string,
-  objectId: GeoObjectId | undefined,
+  code: GeoIssueCode,
   issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
   label: string,
 ): number | undefined {
-  if (!isFiniteNumber(value)) {
-    pushIssue(
-      issues,
-      'geo-nurbs-primitive-mismatch',
-      `${label} 必须是有限数字，实际是 ${String(value)}`,
-      path,
-      objectId,
-    )
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    pushIssue(issues, code, `${label} 必须是有限数字，实际是 ${String(value)}`, path, objectId)
     return undefined
   }
   return value
 }
 
-/** 读提示里的坐标数组（polyline.vertices / spline.fitPoints）。 */
-function readPrimitivePoints(
+/** 类型化曲线的方向/参考轴：有限、非零。 */
+function readCurveDirection(
   value: unknown,
   path: string,
-  objectId: GeoObjectId | undefined,
+  code: GeoIssueCode,
   issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
   label: string,
-): Vec3[] | undefined {
-  if (!Array.isArray(value)) {
+): Vec3 | undefined {
+  const point = readCurvePoint(value, path, code, issues, objectId, label)
+  if (point === undefined) return undefined
+  if (!(Math.hypot(point[0], point[1], point[2]) > 0)) {
+    pushIssue(issues, code, `${label} 不能是零向量`, path, objectId)
+    return undefined
+  }
+  return point
+}
+
+/** 角度区间：有限、end > start、扫角 ≤ 2π。 */
+function readAngleRange(
+  startRaw: unknown,
+  endRaw: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  label: string,
+): boolean {
+  const start = readCurveNumber(startRaw, `${path}.startAngle`, code, issues, objectId, `${label}.startAngle`)
+  const end = readCurveNumber(endRaw, `${path}.endAngle`, code, issues, objectId, `${label}.endAngle`)
+  if (start === undefined || end === undefined) return false
+  if (!(end > start)) {
     pushIssue(
       issues,
-      'geo-nurbs-primitive-mismatch',
-      `${label} 必须是坐标数组（Vec3[]）`,
+      code,
+      `${label} 的 endAngle 必须大于 startAngle（当前 ${start} → ${end}；` +
+        '跨 0 时用 350° → 370°，整圈是 [0, 2π)）',
       path,
       objectId,
     )
-    return undefined
+    return false
   }
-  const points: Vec3[] = []
-  for (let index = 0; index < value.length; index += 1) {
-    const point = readPrimitivePoint(
-      value[index],
-      `${path}[${index}]`,
-      objectId,
+  if (end - start > 2 * Math.PI + 1e-9) {
+    pushIssue(
       issues,
-      `${label}[${index}]`,
+      code,
+      `${label} 的扫角不能超过 2π（当前 ${end - start} rad）；整圈请写 [0, 2π)`,
+      path,
+      objectId,
     )
-    if (point === undefined) return undefined
-    points.push(point)
+    return false
   }
-  return points
+  return true
 }
 
 /**
- * 校验并解析 `primitive` 提示的**形状**（不比对几何，比对在
- * `validateNurbsPrimitive` 里做）。
+ * 读一条**纯几何**曲线（无 id/layerId），供类型化曲线对象与 `polycurve` 段共用。
  *
- * 只接受 `GeoCurvePrimitive` 词表里的六种 kind；未知 kind 直接报错，而不是
- * "忽略未知字段"——提示被当成真值用的入口（捕捉/offset/导出）不该收到半懂的数据。
- * 函数对畸形输入只报问题、不抛异常。
+ * 只做字段形状与几何合法性检查；`nurbs-curve` 段直接复用 NURBS 校验（不登记）。
+ * 嵌套 `polycurve` 一律拒绝（段必须先摊平）。
  */
-function readCurvePrimitive(
+function readCurveShape(
   value: unknown,
   path: string,
-  objectId: GeoObjectId | undefined,
   issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
   tolerance: number,
-): GeoCurvePrimitive | undefined {
+  collection: ObjectCollection,
+  allowPolyCurve: boolean,
+): GeoCurveShape | undefined {
   if (!isRecord(value)) {
-    pushIssue(
-      issues,
-      'geo-nurbs-primitive-mismatch',
-      'nurbs-curve.primitive 必须是对象（初等曲线提示；没有提示就不要写这个键）',
-      path,
-      objectId,
-    )
+    pushIssue(issues, 'geo-object-invalid', '曲线必须是对象', path, objectId)
     return undefined
   }
   const kind = value['kind']
+  const kindPath = `${path}.kind`
   switch (kind) {
     case 'line': {
-      const start = readPrimitivePoint(value['start'], `${path}.start`, objectId, issues, 'primitive.start')
-      const end = readPrimitivePoint(value['end'], `${path}.end`, objectId, issues, 'primitive.end')
+      const code: GeoIssueCode = 'geo-line-curve-invalid'
+      const start = readCurvePoint(value['start'], `${path}.start`, code, issues, objectId, 'line.start')
+      const end = readCurvePoint(value['end'], `${path}.end`, code, issues, objectId, 'line.end')
       if (start === undefined || end === undefined) return undefined
-      return { kind: 'line', start, end }
-    }
-    case 'polyline': {
-      const vertices = readPrimitivePoints(
-        value['vertices'],
-        `${path}.vertices`,
-        objectId,
-        issues,
-        'primitive.vertices',
-      )
-      if (vertices === undefined) return undefined
-      const closed = value['closed']
-      if (typeof closed !== 'boolean') {
-        pushIssue(
-          issues,
-          'geo-nurbs-primitive-mismatch',
-          'primitive.closed 必须是布尔值',
-          `${path}.closed`,
-          objectId,
-        )
+      if (samePoint(start, end, tolerance)) {
+        pushIssue(issues, code, 'line 的两端点重合（零长直线）', path, objectId)
         return undefined
       }
-      if (vertices.length < 2) {
-        pushIssue(
-          issues,
-          'geo-nurbs-primitive-mismatch',
-          `折线提示至少需要 2 个顶点（当前 ${vertices.length} 个）`,
-          `${path}.vertices`,
-          objectId,
-        )
-        return undefined
-      }
-      if (closed && vertices.length < 3) {
-        pushIssue(
-          issues,
-          'geo-nurbs-primitive-mismatch',
-          `闭合折线提示至少需要 3 个顶点（当前 ${vertices.length} 个）`,
-          `${path}.vertices`,
-          objectId,
-        )
-        return undefined
-      }
-      return { kind: 'polyline', vertices, closed }
-    }
-    case 'circle': {
-      const center = readPrimitivePoint(
-        value['center'],
-        `${path}.center`,
-        objectId,
-        issues,
-        'primitive.center',
-      )
-      const normal = readNormal(
-        value['normal'],
-        `${path}.normal`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.normal',
-      )
-      const radius = readPositiveLength(
-        value['radius'],
-        `${path}.radius`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.radius',
-      )
-      if (center === undefined || normal === undefined || radius === undefined) return undefined
-      return { kind: 'circle', center, normal, radius }
+      const line: GeoLineCurveShape = { kind: 'line', start, end }
+      return line
     }
     case 'arc': {
-      const center = readPrimitivePoint(
-        value['center'],
-        `${path}.center`,
-        objectId,
-        issues,
-        'primitive.center',
-      )
-      const normal = readNormal(
-        value['normal'],
-        `${path}.normal`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.normal',
-      )
-      const radius = readPositiveLength(
-        value['radius'],
-        `${path}.radius`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.radius',
-      )
-      const startAngle = readPrimitiveNumber(
-        value['startAngle'],
-        `${path}.startAngle`,
-        objectId,
-        issues,
-        'primitive.startAngle',
-      )
-      const endAngle = readPrimitiveNumber(
-        value['endAngle'],
-        `${path}.endAngle`,
-        objectId,
-        issues,
-        'primitive.endAngle',
-      )
+      const code: GeoIssueCode = 'geo-arc-curve-invalid'
+      const center = readCurvePoint(value['center'], `${path}.center`, code, issues, objectId, 'arc.center')
+      const normal = readCurveDirection(value['normal'], `${path}.normal`, code, issues, objectId, 'arc.normal')
+      const radius = readCurveNumber(value['radius'], `${path}.radius`, code, issues, objectId, 'arc.radius')
+      if (center === undefined || normal === undefined || radius === undefined) return undefined
+      if (!(radius > tolerance)) {
+        pushIssue(issues, code, `arc.radius 必须大于文档容差（当前 ${radius}）`, `${path}.radius`, objectId)
+        return undefined
+      }
+      if (!readAngleRange(value['startAngle'], value['endAngle'], path, code, issues, objectId, 'arc')) {
+        return undefined
+      }
+      const arc: GeoArcCurveShape = {
+        kind: 'arc',
+        center,
+        normal,
+        radius,
+        startAngle: value['startAngle'] as number,
+        endAngle: value['endAngle'] as number,
+      }
+      if (value['xAxis'] !== undefined) {
+        const xAxis = readCurveDirection(value['xAxis'], `${path}.xAxis`, code, issues, objectId, 'arc.xAxis')
+        if (xAxis === undefined) return undefined
+        // 参考轴必须落在法向决定的平面内（归一化后与 normal 正交）。
+        const unitNormal = normalizeDirection(normal)
+        const unitXAxis = normalizeDirection(xAxis)
+        if (unitNormal !== undefined && unitXAxis !== undefined) {
+          const dot = unitNormal[0] * unitXAxis[0] + unitNormal[1] * unitXAxis[1] + unitNormal[2] * unitXAxis[2]
+          if (Math.abs(dot) > 1e-6) {
+            pushIssue(
+              issues,
+              code,
+              `arc.xAxis 必须垂直于 normal（当前点积 ${dot}）；参考轴是平面内单位向量`,
+              `${path}.xAxis`,
+              objectId,
+            )
+            return undefined
+          }
+        }
+        arc.xAxis = xAxis
+      }
+      return arc
+    }
+    case 'ellipse': {
+      const code: GeoIssueCode = 'geo-ellipse-curve-invalid'
+      const center = readCurvePoint(value['center'], `${path}.center`, code, issues, objectId, 'ellipse.center')
+      const normal = readCurveDirection(value['normal'], `${path}.normal`, code, issues, objectId, 'ellipse.normal')
+      const xAxis = readCurveDirection(value['xAxis'], `${path}.xAxis`, code, issues, objectId, 'ellipse.xAxis')
+      const majorRadius = readCurveNumber(value['majorRadius'], `${path}.majorRadius`, code, issues, objectId, 'ellipse.majorRadius')
+      const minorRadius = readCurveNumber(value['minorRadius'], `${path}.minorRadius`, code, issues, objectId, 'ellipse.minorRadius')
       if (
-        center === undefined || normal === undefined || radius === undefined ||
-        startAngle === undefined || endAngle === undefined
+        center === undefined || normal === undefined || xAxis === undefined ||
+        majorRadius === undefined || minorRadius === undefined
       ) {
         return undefined
       }
-      return { kind: 'arc', center, normal, radius, startAngle, endAngle }
-    }
-    case 'ellipse': {
-      const center = readPrimitivePoint(
-        value['center'],
-        `${path}.center`,
-        objectId,
-        issues,
-        'primitive.center',
-      )
-      const normal = readNormal(
-        value['normal'],
-        `${path}.normal`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.normal',
-      )
-      const majorRadius = readPositiveLength(
-        value['majorRadius'],
-        `${path}.majorRadius`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.majorRadius',
-      )
-      const minorRadius = readPositiveLength(
-        value['minorRadius'],
-        `${path}.minorRadius`,
-        'geo-nurbs-primitive-mismatch',
-        issues,
-        objectId,
-        tolerance,
-        'primitive.minorRadius',
-      )
-      const rotation = readPrimitiveNumber(
-        value['rotation'],
-        `${path}.rotation`,
-        objectId,
-        issues,
-        'primitive.rotation',
-      )
-      if (
-        center === undefined || normal === undefined || majorRadius === undefined ||
-        minorRadius === undefined || rotation === undefined
-      ) {
+      if (!(minorRadius > tolerance)) {
+        pushIssue(issues, code, `ellipse.minorRadius 必须大于文档容差（当前 ${minorRadius}）`, `${path}.minorRadius`, objectId)
         return undefined
       }
       if (majorRadius < minorRadius) {
         pushIssue(
           issues,
-          'geo-nurbs-primitive-mismatch',
-          `primitive.majorRadius (${majorRadius}) 必须大于等于 minorRadius (${minorRadius})；` +
-            '长短轴写反了（分类器按 major ≥ minor 反推）',
+          code,
+          `ellipse.majorRadius (${majorRadius}) 必须大于等于 minorRadius (${minorRadius})；` +
+            '长短轴定义反了会改变 xAxis 的语义',
           `${path}.majorRadius`,
           objectId,
         )
         return undefined
       }
-      return { kind: 'ellipse', center, normal, majorRadius, minorRadius, rotation }
+      if (!readAngleRange(value['startAngle'], value['endAngle'], path, code, issues, objectId, 'ellipse')) {
+        return undefined
+      }
+      const unitNormal = normalizeDirection(normal)
+      const unitXAxis = normalizeDirection(xAxis)
+      if (unitNormal !== undefined && unitXAxis !== undefined) {
+        const dot = unitNormal[0] * unitXAxis[0] + unitNormal[1] * unitXAxis[1] + unitNormal[2] * unitXAxis[2]
+        if (Math.abs(dot) > 1e-6) {
+          pushIssue(
+            issues,
+            code,
+            `ellipse.xAxis 必须垂直于 normal（当前点积 ${dot}）；xAxis 是长轴方向`,
+            `${path}.xAxis`,
+            objectId,
+          )
+          return undefined
+        }
+      }
+      const ellipse: GeoEllipseCurveShape = {
+        kind: 'ellipse',
+        center,
+        normal,
+        xAxis,
+        majorRadius,
+        minorRadius,
+        startAngle: value['startAngle'] as number,
+        endAngle: value['endAngle'] as number,
+      }
+      return ellipse
     }
-    case 'spline': {
-      const fitPoints = readPrimitivePoints(
-        value['fitPoints'],
-        `${path}.fitPoints`,
-        objectId,
-        issues,
-        'primitive.fitPoints',
-      )
-      if (fitPoints === undefined) return undefined
-      const closed = value['closed']
-      if (typeof closed !== 'boolean') {
+    case 'polyline': {
+      const code: GeoIssueCode = 'geo-polyline-curve-invalid'
+      const raw = value['vertices']
+      const closedValue = value['closed']
+      if (typeof closedValue !== 'boolean') {
+        pushIssue(issues, code, 'polyline.closed 必须是布尔值', `${path}.closed`, objectId)
+        return undefined
+      }
+      if (!Array.isArray(raw)) {
+        pushIssue(issues, code, 'polyline.vertices 必须是坐标数组', `${path}.vertices`, objectId)
+        return undefined
+      }
+      if (raw.length < 2 || (closedValue && raw.length < 3)) {
         pushIssue(
           issues,
-          'geo-nurbs-primitive-mismatch',
-          'primitive.closed 必须是布尔值',
-          `${path}.closed`,
+          code,
+          `polyline 至少需要 ${closedValue ? 3 : 2} 个顶点（当前 ${raw.length} 个）`,
+          `${path}.vertices`,
           objectId,
         )
         return undefined
       }
-      if (fitPoints.length < 2) {
-        pushIssue(
+      const vertices: Vec3[] = []
+      for (let index = 0; index < raw.length; index += 1) {
+        const point = readCurvePoint(
+          raw[index],
+          `${path}.vertices[${index}]`,
+          code,
           issues,
-          'geo-nurbs-primitive-mismatch',
-          `样条提示至少需要 2 个拟合点（当前 ${fitPoints.length} 个）`,
-          `${path}.fitPoints`,
           objectId,
+          `polyline.vertices[${index}]`,
         )
-        return undefined
+        if (point === undefined) return undefined
+        const previous = vertices[vertices.length - 1]
+        if (previous !== undefined && samePoint(previous, point, tolerance)) {
+          pushIssue(
+            issues,
+            code,
+            `polyline 顶点 ${index - 1} 与 ${index} 重合；零长段会让显示/长度/导出不稳定`,
+            `${path}.vertices[${index}]`,
+            objectId,
+          )
+          return undefined
+        }
+        vertices.push(point)
       }
-      if (closed && fitPoints.length < 3) {
-        pushIssue(
-          issues,
-          'geo-nurbs-primitive-mismatch',
-          `闭合样条提示至少需要 3 个拟合点（当前 ${fitPoints.length} 个）`,
-          `${path}.fitPoints`,
-          objectId,
-        )
-        return undefined
+      if (closedValue) {
+        const first = vertices[0]
+        const last = vertices[vertices.length - 1]
+        if (first !== undefined && last !== undefined && samePoint(first, last, tolerance)) {
+          pushIssue(
+            issues,
+            code,
+            '闭合 polyline 不能重复首点：closed 已表示首尾相连，去掉末尾重复顶点',
+            `${path}.vertices`,
+            objectId,
+          )
+          return undefined
+        }
       }
-      return { kind: 'spline', fitPoints, closed }
+      const polyline: GeoPolylineCurveShape = { kind: 'polyline', vertices, closed: closedValue }
+      return polyline
     }
-    default: {
-      pushIssue(
-        issues,
-        'geo-nurbs-primitive-mismatch',
-        `nurbs-curve.primitive.kind 必须是 line/polyline/circle/arc/ellipse/spline 之一，` +
-          `实际是 ${String(kind)}`,
-        `${path}.kind`,
-        objectId,
-      )
+    case 'polycurve': {
+      if (!allowPolyCurve) {
+        pushIssue(issues, 'geo-polycurve-curve-invalid', 'polycurve 不能嵌套；请把段摊平', kindPath, objectId)
+        return undefined
+      }
+      const code: GeoIssueCode = 'geo-polycurve-curve-invalid'
+      const raw = value['segments']
+      const closedValue = value['closed']
+      const continuity = value['continuity']
+      if (continuity !== 'g0' && continuity !== 'g1') {
+        pushIssue(issues, code, 'polycurve.continuity 必须是 "g0" 或 "g1"', `${path}.continuity`, objectId)
+        return undefined
+      }
+      if (typeof closedValue !== 'boolean') {
+        pushIssue(issues, code, 'polycurve.closed 必须是布尔值', `${path}.closed`, objectId)
+        return undefined
+      }
+      if (!Array.isArray(raw) || raw.length === 0) {
+        pushIssue(issues, code, 'polycurve.segments 必须是非空数组', `${path}.segments`, objectId)
+        return undefined
+      }
+      const segments: GeoCurveShape[] = []
+      for (let index = 0; index < raw.length; index += 1) {
+        const segment = readCurveShape(
+          raw[index],
+          `${path}.segments[${index}]`,
+          issues,
+          objectId,
+          tolerance,
+          collection,
+          false,
+        )
+        if (segment === undefined) return undefined
+        segments.push(segment)
+      }
+      const polycurve: GeoPolyCurveShape = {
+        kind: 'polycurve',
+        segments,
+        continuity,
+        closed: closedValue,
+      }
+      const domainsValue = value['segmentDomains']
+      if (domainsValue !== undefined) {
+        if (!Array.isArray(domainsValue) || domainsValue.length !== segments.length) {
+          pushIssue(
+            issues,
+            code,
+            `polycurve.segmentDomains 必须与段数等长（${segments.length} 段）`,
+            `${path}.segmentDomains`,
+            objectId,
+          )
+          return undefined
+        }
+        const domains: (readonly [number, number])[] = []
+        let previousEnd = -Infinity
+        for (let index = 0; index < domainsValue.length; index += 1) {
+          const domain = domainsValue[index]
+          if (!Array.isArray(domain) || domain.length !== 2) {
+            pushIssue(issues, code, 'polycurve.segmentDomains[i] 必须是 [from, to]', `${path}.segmentDomains[${index}]`, objectId)
+            return undefined
+          }
+          const from = domain[0]
+          const to = domain[1]
+          if (
+            typeof from !== 'number' || !Number.isFinite(from) ||
+            typeof to !== 'number' || !Number.isFinite(to) ||
+            !(to > from)
+          ) {
+            pushIssue(issues, code, 'polycurve.segmentDomains[i] 必须是有限且 to > from 的区间', `${path}.segmentDomains[${index}]`, objectId)
+            return undefined
+          }
+          if (!(from >= previousEnd)) {
+            pushIssue(issues, code, 'polycurve.segmentDomains 必须首尾相接、严格递增', `${path}.segmentDomains[${index}]`, objectId)
+            return undefined
+          }
+          previousEnd = to
+          domains.push([from, to])
+        }
+        polycurve.segmentDomains = domains
+      }
+      return polycurve
+    }
+    case 'nurbs-curve': {
+      // 段里的 NURBS：走同一份 NURBS 字段校验，但不登记/不递归（objectId=undefined）。
+      validateNurbsCurveObjectUncached(value, path, undefined, issues, tolerance, collection)
+      // 校验通过与否都返回形状，闭合/点数信息由上层登记逻辑用 classify 兜底。
+      return readLooseNurbsShape(value)
+    }
+    default:
+      pushIssue(issues, 'geo-object-kind-unknown', `未知的曲线 kind：${String(kind)}`, kindPath, objectId)
       return undefined
-    }
   }
 }
 
-/**
- * 提示与 NURBS 的一致性校验：提示声明"这是哪种初等曲线"，就必须能被分类器
- * 在容差内原样反推出来。
- *
- * 不静默修正：把错误的提示改对会让撤销/审计看不到"这份数据原本是坏的"。报错
- * 信息直接给修法（删除 primitive 或重算）。
- *
- * 曲线本身字段有错时跳过比对（那些错误已经足够定位，重复报"提示不一致"只会
- * 淹没根因）。
- */
-function validateNurbsPrimitive(
-  primitive: GeoCurvePrimitive,
-  path: string,
-  objectId: GeoObjectId | undefined,
-  issues: GeoIssue[],
-  tolerance: number,
-  curve: GeoNurbsCurveShape,
-): void {
-  const classified = classifyNurbsCurve(curve, tolerance)
-  if (classified === undefined) {
-    pushIssue(
-      issues,
-      'geo-nurbs-primitive-mismatch',
-      `nurbs-curve.primitive 声明为 ${primitive.kind}，但这条 NURBS 在容差 ${tolerance} 内` +
-        '不能被分类器识别成任何初等曲线；提示是派生数据，请删除 primitive 或按几何重算',
-      path,
-      objectId,
-    )
-    return
-  }
-  if (curvePrimitiveEquivalent(primitive, classified, tolerance)) return
-  pushIssue(
-    issues,
-    'geo-nurbs-primitive-mismatch',
-    `nurbs-curve.primitive 与 NURBS 反推结果不一致：提示是 ${primitive.kind}，` +
-      `分类结果是 ${classified.kind}（容差 ${tolerance} m）；提示不是独立真值，` +
-      '请删除 primitive（读几何仍以 NURBS 为准）或按几何重算',
-    path,
-    objectId,
-  )
+function normalizeDirection(vector: Vec3): Vec3 | undefined {
+  const length = Math.hypot(vector[0], vector[1], vector[2])
+  if (!(length > 0) || !Number.isFinite(length)) return undefined
+  return [vector[0] / length, vector[1] / length, vector[2] / length]
 }
 
+/** 读 NURBS 形状（宽松；调用方已做过字段校验）。 */
+function readLooseNurbsShape(value: Record<string, unknown>): GeoNurbsCurveShape | undefined {
+  const degree = value['degree']
+  const controlPoints = value['controlPoints']
+  const knots = value['knots']
+  const multiplicities = value['multiplicities']
+  const periodic = value['periodic']
+  if (
+    typeof degree !== 'number' || !Number.isInteger(degree) || degree < 1 ||
+    !Array.isArray(controlPoints) || !Array.isArray(knots) ||
+    !Array.isArray(multiplicities) || typeof periodic !== 'boolean'
+  ) {
+    return undefined
+  }
+  const poles: Vec3[] = []
+  for (const raw of controlPoints) {
+    if (!isVec3(raw)) return undefined
+    poles.push(raw)
+  }
+  const knotValues: number[] = []
+  for (const raw of knots) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+    knotValues.push(raw)
+  }
+  const multValues: number[] = []
+  for (const raw of multiplicities) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) return undefined
+    multValues.push(raw)
+  }
+  const base: GeoNurbsCurveShape = {
+    kind: 'nurbs-curve',
+    degree,
+    controlPoints: poles,
+    knots: knotValues,
+    multiplicities: multValues,
+    periodic,
+  }
+  const weights = value['weights']
+  if (weights === undefined) return base
+  if (!Array.isArray(weights)) return undefined
+  const weightValues: number[] = []
+  for (const raw of weights) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || !(raw > 0)) return undefined
+    weightValues.push(raw)
+  }
+  return { ...base, weights: weightValues }
+}
 
 /**
  * 单条 NURBS 曲线校验结果缓存（P2 写校验优化）。
@@ -1482,8 +1480,8 @@ function hasNearDuplicatePoles(poles: readonly Vec3[], tolerance: number): boole
  * 整数、重数上限（非周期首尾 ≤ degree+1、内部 ≤ degree；周期首尾相等且 ≤ degree）、
  * 以及重数之和公式（非周期 = poles+degree+1；周期 = poles+mults[0]）。
  *
- * 曲线统一 Stage 1 起还检查**派生提示** `primitive`：形状合法 + 与分类器反推
- * 结果在容差内一致（不一致报 `geo-nurbs-primitive-mismatch`，不静默修正）。
+ * v6 起 `nurbs-curve` 是**自由 NURBS 兜底**，不再带 `primitive` 提示；类型化
+ * 曲线由各自的 kind 校验（见 `readCurveShape`）。
  *
  * 极点是否存在/是否为 point 由第二轮 `validateRefs` 统一判断（复用 `geo-ref-*`），
  * 与其余引用型对象同一条路径。函数对畸形输入**只报问题、不抛异常**。
@@ -1536,12 +1534,6 @@ function validateNurbsCurveObjectUncached(
 ): void {
   const code: GeoIssueCode = 'geo-nurbs-curve-invalid'
   const degree = readNurbsDegree(raw['degree'], `${path}.degree`, objectId, issues)
-  // 提示的形状先独立校验（曲线本身坏了也要能指出"提示字段不对"）。
-  const primitiveValue = raw['primitive']
-  const primitive =
-    primitiveValue === undefined
-      ? undefined
-      : readCurvePrimitive(primitiveValue, `${path}.primitive`, objectId, issues, tolerance)
 
   let poleCount: number | undefined
   const parsedPoles: Vec3[] = []
@@ -1790,10 +1782,8 @@ function validateNurbsCurveObjectUncached(
     )
   }
 
-  // 提示一致性 + 曲面引用所需的闭合/点数信息：曲线字段都解析成功、权/极点形状
-  // 都对时才做（曲线本身有错时那些错误已足够定位；再报一条"提示不一致"只会淹没
-  // 根因）。
-  if (polesAllValid && !weightsInvalid) {
+  // 曲面引用所需的闭合/点数信息：曲线字段都解析成功、权/极点形状都对时才登记。
+  if (polesAllValid && !weightsInvalid && degree !== undefined && knots !== undefined) {
     const curve: GeoNurbsCurveShape =
       parsedWeights === undefined
         ? {
@@ -1813,57 +1803,37 @@ function validateNurbsCurveObjectUncached(
             multiplicities,
             periodic,
           }
-    if (primitive !== undefined) {
-      validateNurbsPrimitive(
-        primitive,
-        `${path}.primitive`,
-        objectId,
-        issues,
-        tolerance,
-        curve,
-      )
-    }
-    registerNurbsCurveShape(collection, objectId, primitive, curve, tolerance)
+    registerCurveShape(collection, objectId, curve, tolerance)
   }
 }
 
 /**
- * 登记曲线给曲面引用检查用的结构信息。
+ * 登记曲线给曲面引用检查用的结构信息（类型化曲线与 NURBS 共用）。
  *
- * 闭合性以**几何**为准：首尾端点距离不超过容差即闭合（圆/椭圆/闭合折线/闭合
- * 样条的 NURBS 表示都满足）。`pointCount` 只在 primitive 给出精确点数时登记（
- * 放样等点数检查）；`vertices` 只在 primitive 为折线时登记（平面面退化判定）。
+ * 闭合性以**几何**为准（`curveShapeIsClosed`）；`pointCount`/`vertices` 只在
+ * 折线有精确顶点时登记（放样等点数、平面面退化判定）；`curveKind` 是曲线自身
+ * 类型，NURBS 在容差内能识别出初等曲线时用识别结果（只用于 offset 白名单）。
  */
-function registerNurbsCurveShape(
+function registerCurveShape(
   collection: ObjectCollection,
   objectId: GeoObjectId | undefined,
-  primitive: GeoCurvePrimitive | undefined,
-  curve: GeoNurbsCurveShape,
+  curve: GeoCurveShape,
   tolerance: number,
 ): void {
   if (objectId === undefined || collection.curveShapes.has(objectId)) return
-  const classified = primitive ?? classifyNurbsCurve(curve, tolerance)
-  let closed: boolean
-  if (classified === undefined) {
-    const start = evaluateNurbsCurve(curve, 0)
-    const end = evaluateNurbsCurve(curve, 1)
-    closed = start !== undefined && end !== undefined && distance(start, end) <= tolerance
-  } else if (classified.kind === 'circle' || classified.kind === 'ellipse') {
-    closed = true
-  } else if (classified.kind === 'polyline' || classified.kind === 'spline') {
-    closed = classified.closed
-  } else {
-    closed = false
-  }
-  const info: CurveShapeInfo = { closed }
-  if (classified !== undefined) {
-    info.primitiveKind = classified.kind
-    if (classified.kind === 'polyline') {
-      info.pointCount = classified.vertices.length
-      info.vertices = classified.vertices
-    } else if (classified.kind === 'spline') {
-      info.pointCount = classified.fitPoints.length
+  const info: CurveShapeInfo = { closed: curveShapeIsClosed(curve, tolerance), curveKind: curve.kind }
+  if (curve.kind === 'nurbs-curve') {
+    const classified = classifyNurbsCurve(curve, tolerance)
+    if (classified !== undefined) {
+      info.curveKind = classified.kind
+      if (classified.kind === 'polyline') {
+        info.pointCount = classified.vertices.length
+        info.vertices = classified.vertices
+      }
     }
+  } else if (curve.kind === 'polyline') {
+    info.pointCount = curve.vertices.length
+    info.vertices = curve.vertices
   }
   collection.curveShapes.set(objectId, info)
 }
@@ -3903,7 +3873,7 @@ function collectObjects(
       pushIssue(
         issues,
         'geo-object-kind-unknown',
-        `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
+        `未知对象类型：${String(kindValue)}（支持 point / line / arc / ellipse / polyline / polycurve / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
           'nurbs-surface / extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
           'trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / brep / ' +
@@ -4524,6 +4494,15 @@ function collectObjects(
         validateMeshObject(raw, path, id, issues)
         break
       }
+      case 'line':
+      case 'arc':
+      case 'ellipse':
+      case 'polyline':
+      case 'polycurve': {
+        const shape = readCurveShape(raw, path, issues, id, tolerance, collection, true)
+        if (shape !== undefined) registerCurveShape(collection, id, shape, tolerance)
+        break
+      }
       case 'nurbs-curve': {
         validateNurbsCurveObject(
           raw,
@@ -4565,7 +4544,16 @@ function validateRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
 
 /** 内核能从其采样出 wire（≥2 个顶点）的曲线 kind。 */
 function isWireCurveKind(kind: GeoObjectKind): boolean {
-  return kind === 'nurbs-curve' || kind === 'trimmed-curve' || kind === 'offset-curve'
+  return (
+    kind === 'line' ||
+    kind === 'arc' ||
+    kind === 'ellipse' ||
+    kind === 'polyline' ||
+    kind === 'polycurve' ||
+    kind === 'nurbs-curve' ||
+    kind === 'trimmed-curve' ||
+    kind === 'offset-curve'
+  )
 }
 
 /** Newell 向量的原始值：方向是平面法向，长度 = 2 × 多边形面积。 */
@@ -4614,13 +4602,12 @@ function validateCurveRefs(
       }
       continue
     }
-    if (kind !== 'nurbs-curve') {
+    if (!isWireCurveKind(kind)) {
       pushIssue(
         issues,
         check.code,
         `${check.label} 引用的 ${check.ref} 是 ${kind}，不能当闭合轮廓：` +
-          '只接受闭合 nurbs-curve（primitive 为 circle/ellipse、polyline/spline 的 ' +
-          'closed:true，或首尾重合的自由 NURBS）',
+          '只接受曲线对象（line/arc/ellipse/polyline/polycurve/nurbs-curve 及其 trimmed/offset）',
         check.path,
         check.objectId,
       )
@@ -4632,14 +4619,14 @@ function validateCurveRefs(
         issues,
         check.code,
         `${check.label} 引用的 ${check.ref} 是开放曲线：` +
-          '请把曲线闭合（primitive 的 closed 置 true，或让首尾端点重合）',
+          '请把曲线闭合（polyline/polycurve 的 closed 置 true，或让首尾端点重合）',
         check.path,
         check.objectId,
       )
       continue
     }
-    // 平面面：外边界能精确点数（primitive 为折线）时用 Newell 面积判退化。
-    if (check.planarBoundary === true && shape.primitiveKind === 'polyline') {
+    // 平面面：外边界能精确点数（类型化折线）时用 Newell 面积判退化。
+    if (check.planarBoundary === true && shape.curveKind === 'polyline') {
       const vertices = shape.vertices
       if (vertices !== undefined) {
         const area = Math.hypot(...newellVectorOf(vertices)) / 2
@@ -4753,11 +4740,11 @@ function validateSurfaceRefs(collection: ObjectCollection, issues: GeoIssue[]): 
  * 存在性复用 `geo-ref-missing`（客户端只要知道“引用的对象没了”）；类型不符走
  * 具体曲线码，错误信息必须给出可操作改法。
  */
-/** 沿 trimmed/offset 的 source 链找到最内层 base 曲线的初等提示种类；成环/缺失返回 undefined。 */
-function baseCurvePrimitiveKindOf(
+/** 沿 trimmed/offset 的 source 链找到最内层 base 曲线的种类；成环/缺失返回 undefined。 */
+function baseCurveKindOf(
   collection: ObjectCollection,
   source: GeoObjectId,
-): GeoCurvePrimitiveKind | undefined {
+): GeoCurveKind | undefined {
   let current: GeoObjectId | undefined = source
   const seen = new Set<GeoObjectId>()
   while (current !== undefined) {
@@ -4770,7 +4757,7 @@ function baseCurvePrimitiveKindOf(
       current = link?.source
       continue
     }
-    return collection.curveShapes.get(current)?.primitiveKind
+    return collection.curveShapes.get(current)?.curveKind
   }
   return undefined
 }
@@ -4802,18 +4789,14 @@ function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]):
     // offset 的内核实现只支持圆/弧/椭圆；自由 NURBS/样条可以 trim，但 offset 会 422。
     // 文档层提前拒绝，避免“能保存、一调内核就失败”的假成功。
     if (check.code === 'geo-offset-curve-invalid') {
-      const basePrimitive = baseCurvePrimitiveKindOf(collection, check.source)
-      if (
-        basePrimitive !== 'circle' &&
-        basePrimitive !== 'arc' &&
-        basePrimitive !== 'ellipse'
-      ) {
+      const baseKind = baseCurveKindOf(collection, check.source)
+      if (baseKind !== 'arc' && baseKind !== 'ellipse') {
         pushIssue(
           issues,
           'geo-offset-curve-invalid',
           `offset-curve ${check.objectId} 的 source ${check.source} 基础曲线是 ` +
-            `${basePrimitive ?? '自由 NURBS'}：内核 offset 只支持圆/弧/椭圆` +
-            '（样条/自由 NURBS 偏移不支持）；请改用圆/弧/椭圆作为源',
+            `${baseKind ?? '自由 NURBS'}：内核 offset 只支持圆/弧/椭圆` +
+            '（弧与整圆都是 arc）；请改用圆/弧/椭圆作为源',
           check.path,
           check.objectId,
         )

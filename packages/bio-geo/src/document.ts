@@ -2,19 +2,22 @@
  * 文档的构造、解析与克隆。解析只在**全量校验通过**后返回深拷贝：
  * 存储层和内核都依赖“拿到的文档一定合法”这个前提，因此这里不做静默修复。
  *
- * 曲线统一（v5）后项目未上线，**不提供旧版本迁移**：`parseArchDocument` 只接受
- * 当前版本，v1–v4 文档直接报 `geo-version-unsupported`，需用旧版客户端重新导出。
- * 因此写出（`serializeArchDocument`）永远是完整的 v5。
+ * 版本策略（ADR-0061）：写出永远是 v6；`parseArchDocument` 打开 **v5** 时先做
+ * 一次性迁移（`migrateArchDocumentV5ToV6`），v1–v4 仍不支持、直接报
+ * `geo-version-unsupported`。迁移只做“旧 primitive 提示 → 类型化曲线”，不猜测：
+ * 提示缺失/为 `spline`/与 NURBS 几何超差时保留 `nurbs-curve`。
  */
 
 import { cloneBrep } from '@building-in-one/bio-geom'
 
 import type {
   ArchDocument,
+  GeoArcCurveShape,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
   GeoBrepDef,
-  GeoCurvePrimitive,
+  GeoCurveDef,
+  GeoCurveShape,
   GeoExtrudeSurfaceDef,
   GeoJoinedSurfaceDef,
   GeoLeaderDef,
@@ -23,13 +26,14 @@ import type {
   GeoLayerId,
   GeoLoftSurfaceDef,
   GeoMeshDef,
-  GeoNurbsCurveDef,
+  GeoNurbsCurveShape,
   GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoOffsetSurfaceDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
+  GeoPolyCurveShape,
   GeoPolySurfaceDef,
   GeoRevolveSurfaceDef,
   GeoShellSurfaceDef,
@@ -45,6 +49,17 @@ import type {
 import { ARCH_DOCUMENT_VERSION, isAnnotationKind, isBlockKind, isSurfaceKind } from './types.ts'
 import { hasGeoErrors, validateArchDocument } from './validation.ts'
 import type { GeoIssue } from './validation.ts'
+import {
+  arcCurveShape,
+  curveShapeToNurbs,
+  ellipseCurveShape,
+  lineCurveShape,
+  polylineCurveShape,
+} from './curve-build.ts'
+import {
+  nurbsShapeMaxDeviation,
+  nurbsShapesEquivalent,
+} from './curve-access.ts'
 
 /** 米制默认容差：1e-6 m = 1 μm，远小于建筑构件精度、又能躲开浮点噪声。 */
 const DEFAULT_TOLERANCE = 1e-6
@@ -81,21 +96,312 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/**
- * v1 → v2：补默认图层、所有对象归入 `ly-1`、`counters.layer = 1`。
- *
- * 其余字段原样透传（包括缺失/畸形字段），交给校验器逐条报错——迁移只做
- * “补结构”，不做静默修复；v1 里本来就坏的对象不该因为迁移而看起来正常。
- * 保留原 point/curve/surface 计数，id 才能继续往后编。
- */
 function versionIssue(version: unknown): GeoIssue {
   return {
     code: 'geo-version-unsupported',
     message:
-      `不支持的文档版本：${String(version)}（只支持 ${ARCH_DOCUMENT_VERSION}；` +
-      '曲线统一后不提供旧版本迁移，请用旧版客户端重新导出）',
+      `不支持的文档版本：${String(version)}（只支持 ${ARCH_DOCUMENT_VERSION}，` +
+      '以及可一次性迁移到 v6 的 v5；v1–v4 请用旧版客户端重新导出）',
     severity: 'error',
     path: 'version',
+  }
+}
+
+/** v5 文档里存 NURBS 五元组的最小结构（迁移用，字段缺失时由校验器兜底）。 */
+function readNurbsShapeForMigration(
+  object: Record<string, unknown>,
+): GeoNurbsCurveShape | undefined {
+  const degree = object['degree']
+  if (typeof degree !== 'number' || !Number.isInteger(degree) || degree < 1) return undefined
+  if (!Array.isArray(object['controlPoints'])) return undefined
+  const controlPoints: Vec3[] = []
+  for (const raw of object['controlPoints']) {
+    const point = readVec3(raw)
+    if (point === undefined) return undefined
+    controlPoints.push(point)
+  }
+  const knotsRaw = object['knots']
+  const multiplicitiesRaw = object['multiplicities']
+  if (!Array.isArray(knotsRaw) || !Array.isArray(multiplicitiesRaw)) return undefined
+  if (knotsRaw.length !== multiplicitiesRaw.length || knotsRaw.length < 2) return undefined
+  const knots: number[] = []
+  for (const raw of knotsRaw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+    const previous = knots[knots.length - 1]
+    if (previous !== undefined && !(raw > previous)) return undefined
+    knots.push(raw)
+  }
+  const multiplicities: number[] = []
+  for (const raw of multiplicitiesRaw) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) return undefined
+    multiplicities.push(raw)
+  }
+  const periodic = object['periodic']
+  if (typeof periodic !== 'boolean') return undefined
+  const weightsRaw = object['weights']
+  const base: GeoNurbsCurveShape = {
+    kind: 'nurbs-curve',
+    degree,
+    controlPoints,
+    knots,
+    multiplicities,
+    periodic,
+  }
+  if (weightsRaw === undefined) return base
+  if (!Array.isArray(weightsRaw) || weightsRaw.length !== controlPoints.length) return undefined
+  const weights: number[] = []
+  for (const raw of weightsRaw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || !(raw > 0)) return undefined
+    weights.push(raw)
+  }
+  return { ...base, weights }
+}
+
+function readVec3(value: unknown): Vec3 | undefined {
+  if (!Array.isArray(value) || value.length < 3) return undefined
+  const x = value[0]
+  const y = value[1]
+  const z = value[2]
+  if (
+    typeof x !== 'number' || !Number.isFinite(x) ||
+    typeof y !== 'number' || !Number.isFinite(y) ||
+    typeof z !== 'number' || !Number.isFinite(z)
+  ) {
+    return undefined
+  }
+  return [x, y, z]
+}
+
+function readNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** 旧 v5 `primitive` 提示 → 类型化几何；spline/不支持/字段坏都返回 undefined。 */
+function typedShapeFromLegacyPrimitive(
+  primitive: Record<string, unknown>,
+): GeoCurveShape | undefined {
+  switch (primitive['kind']) {
+    case 'line': {
+      const start = readVec3(primitive['start'])
+      const end = readVec3(primitive['end'])
+      if (start === undefined || end === undefined) return undefined
+      return lineCurveShape(start, end)
+    }
+    case 'polyline': {
+      const raw = primitive['vertices']
+      if (!Array.isArray(raw)) return undefined
+      const vertices: Vec3[] = []
+      for (const value of raw) {
+        const point = readVec3(value)
+        if (point === undefined) return undefined
+        vertices.push(point)
+      }
+      const closed = primitive['closed']
+      if (typeof closed !== 'boolean') return undefined
+      return polylineCurveShape(vertices, closed)
+    }
+    case 'circle': {
+      const center = readVec3(primitive['center'])
+      const normal = readVec3(primitive['normal'])
+      const radius = readNumber(primitive['radius'])
+      if (center === undefined || normal === undefined || radius === undefined) return undefined
+      // 整圆 = 扫角 2π 的 arc（union 没有独立 circle kind；ADR-0061）。
+      return arcCurveShape(center, normal, radius, 0, Math.PI * 2)
+    }
+    case 'arc': {
+      const center = readVec3(primitive['center'])
+      const normal = readVec3(primitive['normal'])
+      const radius = readNumber(primitive['radius'])
+      const startAngle = readNumber(primitive['startAngle'])
+      const endAngle = readNumber(primitive['endAngle'])
+      if (
+        center === undefined || normal === undefined || radius === undefined ||
+        startAngle === undefined || endAngle === undefined
+      ) {
+        return undefined
+      }
+      return arcCurveShape(center, normal, radius, startAngle, endAngle)
+    }
+    case 'ellipse': {
+      const center = readVec3(primitive['center'])
+      const normal = readVec3(primitive['normal'])
+      const majorRadius = readNumber(primitive['majorRadius'])
+      const minorRadius = readNumber(primitive['minorRadius'])
+      const rotation = readNumber(primitive['rotation'])
+      if (
+        center === undefined || normal === undefined || majorRadius === undefined ||
+        minorRadius === undefined || rotation === undefined
+      ) {
+        return undefined
+      }
+      const unitNormal = normalizeVecForMigration(normal)
+      if (unitNormal === undefined) return undefined
+      const { u, v } = planeBasisForMigration(unitNormal)
+      const xAxis = normalizeVecForMigration([
+        u[0] * Math.cos(rotation) + v[0] * Math.sin(rotation),
+        u[1] * Math.cos(rotation) + v[1] * Math.sin(rotation),
+        u[2] * Math.cos(rotation) + v[2] * Math.sin(rotation),
+      ])
+      if (xAxis === undefined) return undefined
+      return ellipseCurveShape(center, unitNormal, xAxis, majorRadius, minorRadius, 0, Math.PI * 2)
+    }
+    default:
+      // `spline` 没有类型化对应物（自由 NURBS 就是 nurbs-curve）；未知 kind 也不猜。
+      return undefined
+  }
+}
+
+function normalizeVecForMigration(vector: Vec3): Vec3 | undefined {
+  const length = Math.hypot(vector[0], vector[1], vector[2])
+  if (!(length > 0) || !Number.isFinite(length)) return undefined
+  return [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+/** 与 `curve-build.planeBasis` 同口径（document 不能反向 import，避免环）。 */
+function planeBasisForMigration(normal: Vec3): { u: Vec3; v: Vec3 } {
+  const reference: Vec3 = Math.abs(normal[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+  const cross: Vec3 = [
+    reference[1] * normal[2] - reference[2] * normal[1],
+    reference[2] * normal[0] - reference[0] * normal[2],
+    reference[0] * normal[1] - reference[1] * normal[0],
+  ]
+  const u = normalizeVecForMigration(cross) ?? [1, 0, 0]
+  const v: Vec3 = [
+    normal[1] * u[2] - normal[2] * u[1],
+    normal[2] * u[0] - normal[0] * u[2],
+    normal[0] * u[1] - normal[1] * u[0],
+  ]
+  return { u, v }
+}
+
+/** 单条曲线的迁移计数（`migrateArchDocumentV5ToV6` 汇总）。 */
+export interface CurveMigrationReport {
+  /** 成功用旧提示重建为类型化曲线的条数。 */
+  migrated: number
+  /** 缺少提示/提示为 spline/参数退化而保留 NURBS 的条数。 */
+  keptNurbs: number
+  /** 有提示但与 NURBS 几何超差、保留 NURBS 的条数。 */
+  mismatch: number
+  /** 逐条迁移警告（中文；超过 50 条后只保留前 50 条，避免大文件淹没）。 */
+  warnings: readonly string[]
+}
+
+/** 单条 v5 曲线的迁移结果。 */
+export interface CurveV5ToV6Migration {
+  object: Record<string, unknown>
+  status: 'migrated' | 'kept-nurbs' | 'mismatch'
+  warning?: string
+}
+
+/**
+ * 单条 v5 曲线迁移：旧 `primitive` 提示 → 类型化曲线，并用 NURBS 采样做几何
+ * 一致性校验（偏差 ≤ 文档容差才接受提示）。
+ *
+ * 策略（任务口径）：
+ * - 提示为 line/polyline/circle/arc/ellipse：按提示参数构造 typed，再用其精确
+ *   NURBS 与旧 NURBS 比对（结构一致走快速路径，否则 129 点采样求最大偏差）；
+ * - 提示为 spline 或没有提示：保留 `nurbs-curve`；
+ * - 提示与几何不一致/构造退化：保留 `nurbs-curve` 并计入 `mismatch`。
+ *
+ * 无论哪条路径，输出对象都**不带 `primitive` 字段**（v6 不再有该字段）。
+ */
+export function migrateCurveV5ToV6(
+  object: Record<string, unknown>,
+  tolerance: number,
+): CurveV5ToV6Migration {
+  const stripped = { ...object }
+  delete stripped['primitive']
+  const shape = readNurbsShapeForMigration(object)
+  if (shape === undefined) {
+    return { object: stripped, status: 'kept-nurbs' }
+  }
+  const primitive = object['primitive']
+  if (!isRecord(primitive)) {
+    return { object: stripped, status: 'kept-nurbs' }
+  }
+  const typed = typedShapeFromLegacyPrimitive(primitive)
+  if (typed === undefined) {
+    // primitive 为 spline / 未知 kind / 字段退化：不是"不一致"，只是不可类型化。
+    return { object: stripped, status: 'kept-nurbs' }
+  }
+  const candidate = curveShapeToNurbs(typed)
+  if (candidate === undefined) {
+    return {
+      object: stripped,
+      status: 'mismatch',
+      warning: `曲线 ${String(object['id'])} 的 primitive 参数无法构造精确 NURBS，已保留 nurbs-curve`,
+    }
+  }
+  if (
+    nurbsShapesEquivalent(candidate, shape, tolerance) ||
+    (nurbsShapeMaxDeviation(candidate, shape, 128) ?? Infinity) <= tolerance
+  ) {
+    const id = object['id']
+    const layerId = object['layerId']
+    if (typeof id !== 'string' || typeof layerId !== 'string') {
+      return { object: stripped, status: 'kept-nurbs' }
+    }
+    const style = object['style']
+    const def: GeoCurveDef = {
+      ...typed,
+      id,
+      layerId,
+      ...(isRecord(style) ? { style: style as GeoStyle } : {}),
+    }
+    return { object: def as unknown as Record<string, unknown>, status: 'migrated' }
+  }
+  return {
+    object: stripped,
+    status: 'mismatch',
+    warning:
+      `曲线 ${String(object['id'])} 的 primitive（${String(primitive['kind'])}）与 NURBS 几何` +
+      `在容差 ${tolerance} m 内不一致，已保留 nurbs-curve（不按提示硬转）`,
+  }
+}
+
+/**
+ * v5 → v6 文档迁移：逐条曲线调用 {@link migrateCurveV5ToV6}，并把 `version` 改成 6。
+ *
+ * 非曲线对象原样透传；弯曲数据结构不做静默修复，交给随后的校验器报错。
+ */
+export function migrateArchDocumentV5ToV6(value: unknown): {
+  document: unknown
+  report: CurveMigrationReport
+} {
+  if (!isRecord(value) || value['version'] !== 5) {
+    return {
+      document: value,
+      report: { migrated: 0, keptNurbs: 0, mismatch: 0, warnings: [] },
+    }
+  }
+  const toleranceRaw = value['tolerance']
+  const tolerance =
+    typeof toleranceRaw === 'number' && Number.isFinite(toleranceRaw) && toleranceRaw > 0
+      ? toleranceRaw
+      : DEFAULT_TOLERANCE
+  const report: {
+    migrated: number
+    keptNurbs: number
+    mismatch: number
+    warnings: string[]
+  } = { migrated: 0, keptNurbs: 0, mismatch: 0, warnings: [] }
+  const objects = value['objects']
+  const migratedObjects = Array.isArray(objects)
+    ? objects.map((object) => {
+        if (!isRecord(object) || object['kind'] !== 'nurbs-curve') return object
+        const result = migrateCurveV5ToV6(object, tolerance)
+        if (result.status === 'migrated') report.migrated += 1
+        else if (result.status === 'mismatch') report.mismatch += 1
+        else report.keptNurbs += 1
+        if (result.warning !== undefined && report.warnings.length < 50) {
+          report.warnings.push(result.warning)
+        }
+        return result.object
+      })
+    : objects
+  return {
+    document: { ...value, version: ARCH_DOCUMENT_VERSION, objects: migratedObjects },
+    report,
   }
 }
 
@@ -103,18 +409,21 @@ export function parseArchDocument(
   value: unknown,
 ): { ok: true; document: ArchDocument } | { ok: false; issues: GeoIssue[] } {
   /*
-   * 版本判断先于结构校验：v1–v4 的曲线/曲面字段与 v5 不同，直接喂给校验器只会
-   * 得到“旧 kind / 缺字段”的噪声；旧文档唯一可操作的改法是重新导出。
+   * 版本判断先于结构校验：v5 先做一次性曲线迁移（旧 primitive → 类型化），
+   * v1–v4 直接报不支持；否则旧 kind/缺字段只会在校验器里变成噪声。
    */
+  let candidate: unknown = value
   if (isRecord(value)) {
     const version = value['version']
-    if (version !== ARCH_DOCUMENT_VERSION) {
+    if (version === 5) {
+      candidate = migrateArchDocumentV5ToV6(value).document
+    } else if (version !== ARCH_DOCUMENT_VERSION) {
       return { ok: false, issues: [versionIssue(version)] }
     }
   }
-  const issues = validateArchDocument(value)
+  const issues = validateArchDocument(candidate)
   if (hasGeoErrors(issues)) return { ok: false, issues }
-  if (!isArchDocument(value)) {
+  if (!isArchDocument(candidate)) {
     // 理论上不可达；保留兜底是为了不在类型守卫失效时把坏数据放进来。
     return {
       ok: false,
@@ -123,7 +432,7 @@ export function parseArchDocument(
       ],
     }
   }
-  return { ok: true, document: cloneArchDocument(value) }
+  return { ok: true, document: cloneArchDocument(candidate) }
 }
 
 function cloneStyle(style: GeoStyle): GeoStyle {
@@ -152,53 +461,66 @@ function cloneRefs(refs: readonly string[]): string[] {
 }
 
 /**
- * 初等曲线提示的深拷贝。
+ * 类型化曲线几何的深拷贝（不含 id/layerId/style）。
  *
- * 提示虽然是派生数据，但 `vertices`/`fitPoints` 是数组：撤销快照、块定义复制
- * 与保存都拿 `cloneGeoObject` 的结果，共享可变数组会让"改一个顶点"污染上一版
- * 历史（与极点数组同一条理由）。
+ * 数组/嵌套段必须深拷贝：撤销快照、块定义复制与保存都拿 `cloneGeoObject`
+ * 的结果，共享可变数组会让"改一个顶点"污染上一版历史。
  */
-function cloneCurvePrimitive(primitive: GeoCurvePrimitive): GeoCurvePrimitive {
-  switch (primitive.kind) {
+function cloneCurveShape(shape: GeoCurveShape): GeoCurveShape {
+  switch (shape.kind) {
     case 'line':
-      return { kind: 'line', start: cloneVec(primitive.start), end: cloneVec(primitive.end) }
-    case 'polyline':
-      return {
-        kind: 'polyline',
-        vertices: primitive.vertices.map(cloneVec),
-        closed: primitive.closed,
-      }
-    case 'circle':
-      return {
-        kind: 'circle',
-        center: cloneVec(primitive.center),
-        normal: cloneVec(primitive.normal),
-        radius: primitive.radius,
-      }
-    case 'arc':
-      return {
+      return { kind: 'line', start: cloneVec(shape.start), end: cloneVec(shape.end) }
+    case 'arc': {
+      const base: GeoArcCurveShape = {
         kind: 'arc',
-        center: cloneVec(primitive.center),
-        normal: cloneVec(primitive.normal),
-        radius: primitive.radius,
-        startAngle: primitive.startAngle,
-        endAngle: primitive.endAngle,
+        center: cloneVec(shape.center),
+        normal: cloneVec(shape.normal),
+        radius: shape.radius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
       }
-    case 'ellipse':
-      return {
-        kind: 'ellipse',
-        center: cloneVec(primitive.center),
-        normal: cloneVec(primitive.normal),
-        majorRadius: primitive.majorRadius,
-        minorRadius: primitive.minorRadius,
-        rotation: primitive.rotation,
+      if (shape.xAxis !== undefined) base.xAxis = cloneVec(shape.xAxis)
+      return base
+    }
+    case 'ellipse': {
+      const base = {
+        kind: 'ellipse' as const,
+        center: cloneVec(shape.center),
+        normal: cloneVec(shape.normal),
+        xAxis: cloneVec(shape.xAxis),
+        majorRadius: shape.majorRadius,
+        minorRadius: shape.minorRadius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
       }
-    case 'spline':
-      return {
-        kind: 'spline',
-        fitPoints: primitive.fitPoints.map(cloneVec),
-        closed: primitive.closed,
+      return base
+    }
+    case 'polyline':
+      return { kind: 'polyline', vertices: shape.vertices.map(cloneVec), closed: shape.closed }
+    case 'polycurve': {
+      const base: GeoPolyCurveShape = {
+        kind: 'polycurve',
+        segments: shape.segments.map(cloneCurveShape),
+        continuity: shape.continuity,
+        closed: shape.closed,
       }
+      if (shape.segmentDomains !== undefined) {
+        base.segmentDomains = shape.segmentDomains.map(([from, to]) => [from, to])
+      }
+      return base
+    }
+    case 'nurbs-curve': {
+      const base: GeoNurbsCurveShape = {
+        kind: 'nurbs-curve',
+        degree: shape.degree,
+        controlPoints: shape.controlPoints.map(cloneVec),
+        knots: [...shape.knots],
+        multiplicities: [...shape.multiplicities],
+        periodic: shape.periodic,
+      }
+      if (shape.weights !== undefined) base.weights = [...shape.weights]
+      return base
+    }
   }
 }
 
@@ -251,22 +573,16 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
       }
       return style === undefined ? base : { ...base, style }
     }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'nurbs-curve': {
-      const base: GeoNurbsCurveDef = {
-        kind: 'nurbs-curve',
-        id: object.id,
-        layerId,
-        degree: object.degree,
-        controlPoints: object.controlPoints.map(cloneVec),
-        knots: [...object.knots],
-        multiplicities: [...object.multiplicities],
-        periodic: object.periodic,
-      }
-      // weights 的“有无”是语义（缺省 = 非有理），不能补成空数组。
-      if (object.weights !== undefined) base.weights = [...object.weights]
-      // 初等曲线提示是派生数据，但克隆必须深拷贝：撤销快照/块定义复制不能与
-      // 上一版共享同一个 vertices/fitPoints 数组。
-      if (object.primitive !== undefined) base.primitive = cloneCurvePrimitive(object.primitive)
+      // 类型化曲线的几何字段可能含数组/嵌套段：统一走 cloneCurveShape 深拷贝，
+      // 再补回文档身份字段。weights 的“有无”是语义（缺省 = 非有理），不能补空数组。
+      const geometry = cloneCurveShape(object)
+      const base = { ...geometry, id: object.id, layerId } as GeoCurveDef
       return style === undefined ? base : { ...base, style }
     }
     case 'nurbs-surface': {
