@@ -329,6 +329,49 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
       },
     },
     {
+      // 当前样式常驻可见：不打开管理器也能知道"下一个标注/文字用什么样式"。
+      id: 'bio-plugin-cad.dimstyle',
+      commandId: 'cad.status.dimstyle',
+      order: 50,
+      text: () => {
+        const snapshot = stateOf(viewportOf)
+        if (snapshot?.drawingLoaded !== true) return '标注样式 -'
+        return `标注 ${snapshot?.dimStyleCurrent ?? 'Standard'}`
+      },
+      title: () => {
+        const snapshot = stateOf(viewportOf)
+        return (
+          `当前标注样式：${snapshot?.dimStyleCurrent ?? 'Standard'}（共 ${snapshot?.dimStyleCount ?? 0} 个）\n` +
+          '点击下拉切换（选中即生效）；「标注样式管理器」可新建/编辑参数。'
+        )
+      },
+      onClick: () => {
+        const opened = globalThis.window?.__draftCadUi?.openDimStyleCurrent?.()
+        if (opened === false) notify('标注样式下拉在当前宿主不可用', 'warn')
+      },
+    },
+    {
+      id: 'bio-plugin-cad.textstyle',
+      commandId: 'cad.status.textstyle',
+      order: 60,
+      text: () => {
+        const snapshot = stateOf(viewportOf)
+        if (snapshot?.drawingLoaded !== true) return '文字样式 -'
+        return `文字 ${snapshot?.textStyleCurrent ?? 'Standard'}`
+      },
+      title: () => {
+        const snapshot = stateOf(viewportOf)
+        return (
+          `当前文字样式：${snapshot?.textStyleCurrent ?? 'Standard'}（共 ${snapshot?.textStyleCount ?? 0} 个）\n` +
+          '点击下拉切换（选中即生效）；「文字样式管理器」可改字体/高度/宽高比。'
+        )
+      },
+      onClick: () => {
+        const opened = globalThis.window?.__draftCadUi?.openTextStyleCurrent?.()
+        if (opened === false) notify('文字样式下拉在当前宿主不可用', 'warn')
+      },
+    },
+    {
       id: 'bio-plugin-cad.space',
       commandId: 'cad.status.space',
       order: 40,

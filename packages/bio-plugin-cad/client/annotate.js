@@ -30,6 +30,23 @@ export { formatMeasurement }
 export const ANNOTATION_LAYER = '标注'
 
 /**
+ * 造一个文字图元并带上文字样式/高度。
+ *
+ * 标注组合（半径/直径/角度/引线）里的文字也要跟当前文字样式走，否则"改了
+ * 文字样式却没生效"——它们不是真实 DIMENSION，样式名只能挂在各自的 TEXT 上。
+ */
+function textPiece({ point, text, layer, style, textHeight }) {
+  return {
+    kind: 'text',
+    layer,
+    points: point,
+    text,
+    ...(typeof style === 'string' && style !== '' ? { style } : {}),
+    ...(Number.isFinite(textHeight) && textHeight > 0 ? { textHeight } : {}),
+  }
+}
+
+/**
  * 线性 / 对齐标注：返回**一个真实的 DIMENSION 图元**。
  *
  * DXF 里 `first_point` / `second_point` 是两条尺寸界线的原点，
@@ -43,6 +60,7 @@ export const ANNOTATION_LAYER = '标注'
  * @param {boolean} options.aligned true = 对齐（平行于两点连线），false = 线性（水平/垂直）
  * @param {string} options.layer
  * @param {string} [options.text] 文字替代（缺省用测量值）
+ * @param {string} [options.style] 标注样式名（缺省 Standard；新建时用当前样式）
  * @returns {object[]} 新图元（0 或 1 个 `dimension`）
  */
 export function buildLinearDimension({
@@ -52,6 +70,7 @@ export function buildLinearDimension({
   aligned = false,
   layer = ANNOTATION_LAYER,
   text,
+  style = 'Standard',
 }) {
   const [x1, y1] = p1
   const [x2, y2] = p2
@@ -68,16 +87,17 @@ export function buildLinearDimension({
     ? distance(x1, y1, x2, y2)
     : Math.abs(Math.abs(dx) >= Math.abs(dy) ? dx : dy)
   if (!(measured > 1e-9)) return []
-  const label = text ?? formatMeasurement(measured)
   return [
     {
       kind: 'dimension',
       layer,
       dimType: aligned ? 'aligned' : 'linear',
       points3d: [x1, y1, 0, x2, y2, 0, linePoint[0], linePoint[1], 0],
-      text: label,
+      // 只有用户显式给了文字替代才写 `text`（DXF 组码 1）。留空时由标注样式
+      // 的精度（DIMDEC）现算——否则"改精度"永远被这段覆盖文字顶掉。
+      ...(text !== undefined ? { text } : {}),
       measurement: measured,
-      style: 'Standard',
+      style,
       attachment: 5,
     },
   ]
@@ -93,7 +113,15 @@ export function buildLinearDimension({
  * @param {string} options.layer
  * @returns {object[]}
  */
-export function buildRadiusDimension({ center, radius, point, layer = ANNOTATION_LAYER, text }) {
+export function buildRadiusDimension({
+  center,
+  radius,
+  point,
+  layer = ANNOTATION_LAYER,
+  text,
+  textStyle,
+  textHeight,
+}) {
   const [cx, cy] = center
   const direction = unit(point[0] - cx, point[1] - cy) ?? [1, 0]
   const onCircle = [cx + direction[0] * radius, cy + direction[1] * radius]
@@ -106,12 +134,20 @@ export function buildRadiusDimension({ center, radius, point, layer = ANNOTATION
   return [
     line(cx, cy, onCircle[0], onCircle[1], layer),
     ...arrowHead(onCircle[0], onCircle[1], direction, size, layer),
-    { kind: 'text', layer, points: textAt, text: label },
+    textPiece({ point: textAt, text: label, layer, style: textStyle, textHeight }),
   ]
 }
 
 /** 直径标注：过圆心的整条引线，两端箭头 + `Ø…` 文字。 */
-export function buildDiameterDimension({ center, radius, point, layer = ANNOTATION_LAYER, text }) {
+export function buildDiameterDimension({
+  center,
+  radius,
+  point,
+  layer = ANNOTATION_LAYER,
+  text,
+  textStyle,
+  textHeight,
+}) {
   const [cx, cy] = center
   const direction = unit(point[0] - cx, point[1] - cy) ?? [1, 0]
   const a = [cx - direction[0] * radius, cy - direction[1] * radius]
@@ -121,12 +157,13 @@ export function buildDiameterDimension({ center, radius, point, layer = ANNOTATI
     line(a[0], a[1], b[0], b[1], layer),
     ...arrowHead(a[0], a[1], [-direction[0], -direction[1]], size, layer),
     ...arrowHead(b[0], b[1], direction, size, layer),
-    {
-      kind: 'text',
-      layer,
-      points: [cx + direction[0] * radius * 0.5, cy + direction[1] * radius * 0.5],
+    textPiece({
+      point: [cx + direction[0] * radius * 0.5, cy + direction[1] * radius * 0.5],
       text: text ?? `Ø${formatMeasurement(radius * 2)}`,
-    },
+      layer,
+      style: textStyle,
+      textHeight,
+    }),
   ]
 }
 
@@ -135,7 +172,15 @@ export function buildDiameterDimension({ center, radius, point, layer = ANNOTATI
  *
  * 弧半径取"到两条边约束点距离的较小值的一半"，保证弧落在角内。
  */
-export function buildAngularDimension({ vertex, legA, legB, layer = ANNOTATION_LAYER, text }) {
+export function buildAngularDimension({
+  vertex,
+  legA,
+  legB,
+  layer = ANNOTATION_LAYER,
+  text,
+  textStyle,
+  textHeight,
+}) {
   const [vx, vy] = vertex
   const a = unit(legA[0] - vx, legA[1] - vy)
   const b = unit(legB[0] - vx, legB[1] - vy)
@@ -172,15 +217,16 @@ export function buildAngularDimension({ vertex, legA, legB, layer = ANNOTATION_L
     },
     ...arrowHead(arcStartPoint[0], arcStartPoint[1], startTangent, size, layer),
     ...arrowHead(arcEndPoint[0], arcEndPoint[1], endTangent, size, layer),
-    {
-      kind: 'text',
-      layer,
-      points: [
+    textPiece({
+      point: [
         vx + Math.cos(midAngle) * (radius + textOffset(radius) * 0.4),
         vy + Math.sin(midAngle) * (radius + textOffset(radius) * 0.4),
       ],
       text: text ?? `${formatMeasurement(angleDegrees)}°`,
-    },
+      layer,
+      style: textStyle,
+      textHeight,
+    }),
   ]
 }
 
@@ -192,7 +238,13 @@ export function buildAngularDimension({ vertex, legA, legB, layer = ANNOTATION_L
  * @param {string} options.label
  * @param {string} options.layer
  */
-export function buildLeader({ points, label, layer = ANNOTATION_LAYER }) {
+export function buildLeader({
+  points,
+  label,
+  layer = ANNOTATION_LAYER,
+  textStyle,
+  textHeight,
+}) {
   if (!Array.isArray(points) || points.length < 2) return []
   const flat = points.flat()
   const last = points[points.length - 1]
@@ -209,20 +261,33 @@ export function buildLeader({ points, label, layer = ANNOTATION_LAYER }) {
     { kind: 'polyline', layer, points: flat },
     line(last[0], last[1], end[0], end[1], layer),
     ...arrowHead(points[0][0], points[0][1], towardStart, size, layer),
-    {
-      kind: 'text',
-      layer,
-      points: [midLanding[0] + normal[0] * 120, midLanding[1] + normal[1] * 120],
+    textPiece({
+      point: [midLanding[0] + normal[0] * 120, midLanding[1] + normal[1] * 120],
       text: typeof label === 'string' && label !== '' ? label : ' ',
-    },
+      layer,
+      style: textStyle,
+      textHeight,
+    }),
   ]
 }
 
-/** 单行文字图元。 */
-export function buildText({ point, text, layer = ANNOTATION_LAYER }) {
+/**
+ * 单行文字图元。
+ *
+ * `style` / `textHeight` 来自当前文字样式：新文字写成"自己的高度 + 样式名"，
+ * 与 AutoCAD 的 TEXT（组码 40 + 7）一致；旧图没有这两个字段时渲染方按
+ * Standard / 300 处理。
+ */
+export function buildText({
+  point,
+  text,
+  layer = ANNOTATION_LAYER,
+  style,
+  textHeight,
+}) {
   const value = typeof text === 'string' ? text : ''
   if (value.trim() === '') return []
-  return [{ kind: 'text', layer, points: [point[0], point[1]], text: value }]
+  return [textPiece({ point: [point[0], point[1]], text: value, layer, style, textHeight })]
 }
 
 /**

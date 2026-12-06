@@ -72,7 +72,7 @@ test('DIMENSION：对齐标注的尺寸线平行于两点连线；退化输入�
 test('DIMENSION：包围盒覆盖展开后的全部线段；命中距离按线段算', () => {
   const bounds = dimensionBounds(linearDimension())
   assert.ok(bounds.minX <= 0 && bounds.maxX >= 100)
-  assert.ok(bounds.minY <= 0 && bounds.maxY >= 40)
+  assert.ok(bounds.minY <= 1 && bounds.maxY >= 40)
   // 点在尺寸线上 → 距离 0；远处点 → 大于 0
   assert.ok(dimensionDistance(linearDimension(), 50, 40) < 1e-9)
   assert.ok(dimensionDistance(linearDimension(), 50, 4000) > 3000)

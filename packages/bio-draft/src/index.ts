@@ -18,6 +18,10 @@ export {
   createDocumentFromRaw,
   createDraftService,
   createMemoryBackend,
+  normalizeStyleReferences,
+  resolveCurrentStyle,
+  toDimStyles,
+  toTextStyles,
 } from './document.ts'
 export { createDraftNodeBackend } from './node-backend.ts'
 export type { DraftIoModule } from './node-backend.ts'

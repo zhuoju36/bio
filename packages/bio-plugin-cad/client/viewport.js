@@ -48,6 +48,18 @@ import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
 import { PARAM_DEFAULTS } from './params.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
 import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
+import {
+  DEFAULT_TEXT_HEIGHT,
+  clampStyleParam,
+  copyStyleName,
+  findDimStyle,
+  findTextStyle,
+  normalizeDimStyles,
+  normalizeTextStyles,
+  resolveStyleName,
+  styleUsageOf,
+  validateStyleName,
+} from './styles.js'
 import { TOOLS, createToolSession } from './tools.js'
 
 export const draftViewportPanel = {
@@ -177,6 +189,17 @@ export const draftViewportPanel = {
      * 没有颜色的图层仍用 `paint.js` 的默认色板。
      */
     const layerColors = new Map()
+    /**
+     * 标注 / 文字样式表（DXF DIMSTYLE / STYLE）。
+     *
+     * 与图层颜色同一口径：是**文档数据**，随打开读入、随保存写回；这里只是
+     * 会话里的当前副本。缺表/坏条目由 `styles.js` 降级（Standard 恒存在）。
+     */
+    let dimStyles = normalizeDimStyles(null)
+    let textStyles = normalizeTextStyles(null)
+    /** 当前样式名：新建标注/文字用它（打开图纸时取 DXF 的当前样式）。 */
+    let dimStyleCurrent = resolveStyleName(null, dimStyles)
+    let textStyleCurrent = resolveStyleName(null, textStyles)
     /** 当前图层：新图元落到这里（editor.inkLayer 的同一次写入）。 */
     let currentLayer = '梁'
     /** 布局页（DXF LAYOUT；随保存写出，见 layouts.js）。 */
@@ -351,7 +374,13 @@ export const draftViewportPanel = {
           ? '标注'
           : editor.inkLayer
       // 只有 session / points 型命令需要点序会话；pointer 型点一次立即执行
-      session = needsPointSession(commandId) ? createToolSession(next, sessionLayer) : null
+      session = needsPointSession(commandId)
+        ? createToolSession(next, sessionLayer, {
+            dimStyle: dimStyleCurrent,
+            textStyle: textStyleCurrent,
+            textHeight: currentTextHeight(),
+          })
+        : null
       // 换工具就丢掉"已选第一条线"与未提交的文字输入。
       pending.id = null
       pendingText = null
@@ -655,6 +684,8 @@ export const draftViewportPanel = {
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
         // P325：图层颜色来自文档（缺省由 paint.js 的色板决定）
         layerColors: Object.fromEntries(layerColors),
+        // 标注 / 文字样式：渲染按图元的 style 名查表（缺失回退 Standard）
+        styles: { dimStyles, textStyles },
         // P314：布局空间、外部参照与视口
         space,
         layouts,
@@ -711,6 +742,11 @@ export const draftViewportPanel = {
         groupImport: groupImport,
         blockCount: blockSummaries().length,
         blockRows: blockRowsState(),
+        // 当前标注 / 文字样式（功能区勾选态、状态栏、命令栏提示读它）。
+        dimStyleCurrent,
+        textStyleCurrent,
+        dimStyleCount: dimStyles.length,
+        textStyleCount: textStyles.length,
         // 2D-B：未加载的块（状态栏/块管理器读；按插入次数排序）。
         missingBlocks: getMissingBlocks().length,
         missingBlockRows: getMissingBlocks(),
@@ -2910,6 +2946,350 @@ export const draftViewportPanel = {
       }
     }
 
+    /* ── 标注 / 文字样式（文档数据；管理器与当前样式命令共用） ── */
+
+    /** 当前文字样式的有效字高：固定高度优先，否则新建文字用 300（历史口径）。 */
+    function currentTextHeight() {
+      const style = findTextStyle(textStyles, textStyleCurrent)
+      return style.height > 0 ? style.height : DEFAULT_TEXT_HEIGHT
+    }
+
+    /** 标注样式快照（管理器读；拷贝一份避免 UI 直接改内部数组）。 */
+    function dimStyleState() {
+      return {
+        styles: dimStyles.map((style) => ({ ...style })),
+        current: dimStyleCurrent,
+        textStyles: textStyles.map((style) => ({ ...style })),
+      }
+    }
+    function textStyleState() {
+      return {
+        styles: textStyles.map((style) => ({ ...style })),
+        current: textStyleCurrent,
+      }
+    }
+
+    /** 新建标注样式 = 复制当前（参数全拷贝，名字自动去重）。 */
+    function createDimStyle(name) {
+      const target =
+        typeof name === 'string' && name.trim() !== ''
+          ? name.trim()
+          : copyStyleName(dimStyles, dimStyleCurrent)
+      const checked = validateStyleName(target, dimStyles)
+      if (checked.ok !== true) return { ok: false, message: checked.message }
+      const style = { ...findDimStyle(dimStyles, dimStyleCurrent), name: checked.name }
+      dimStyles = [...dimStyles, style]
+      refresh()
+      emitMessage('info', `已新建标注样式「${style.name}」（复制自 ${dimStyleCurrent}）`)
+      return { ok: true, message: `已新建标注样式「${style.name}」`, name: style.name }
+    }
+
+    function createTextStyle(name) {
+      const target =
+        typeof name === 'string' && name.trim() !== ''
+          ? name.trim()
+          : copyStyleName(textStyles, textStyleCurrent)
+      const checked = validateStyleName(target, textStyles)
+      if (checked.ok !== true) return { ok: false, message: checked.message }
+      const style = { ...findTextStyle(textStyles, textStyleCurrent), name: checked.name }
+      textStyles = [...textStyles, style]
+      refresh()
+      emitMessage('info', `已新建文字样式「${style.name}」（复制自 ${textStyleCurrent}）`)
+      return { ok: true, message: `已新建文字样式「${style.name}」`, name: style.name }
+    }
+
+    /** 改标注样式参数（数值/颜色/文字样式引用）。 */
+    function updateDimStyle(name, patch) {
+      const index = dimStyles.findIndex(
+        (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (index < 0) return { ok: false, message: `标注样式「${name}」不存在` }
+      const current = dimStyles[index]
+      const next = { ...current }
+      for (const field of [
+        'textHeight',
+        'arrowSize',
+        'extensionOffset',
+        'extensionExtend',
+        'dimLineGap',
+        'precision',
+        'scale',
+      ]) {
+        if (patch?.[field] === undefined) continue
+        const result = clampStyleParam(current, field, patch[field])
+        if (result.ok !== true) return { ok: false, message: result.message }
+        next[field] = result.value
+      }
+      if (patch?.textStyle !== undefined) {
+        const candidate = typeof patch.textStyle === 'string' ? patch.textStyle.trim() : ''
+        const found = textStyles.find(
+          (style) => style.name.toLowerCase() === candidate.toLowerCase(),
+        )
+        if (found === undefined) {
+          return { ok: false, message: `文字样式「${candidate}」不存在：请先在文字样式管理器里创建` }
+        }
+        next.textStyle = found.name
+      }
+      if (patch?.color !== undefined) {
+        if (patch.color === null || patch.color === '') delete next.color
+        else if (typeof patch.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.color)) {
+          next.color = patch.color.toLowerCase()
+        } else return { ok: false, message: '颜色格式应为 #rrggbb' }
+      }
+      dimStyles = dimStyles.map((style, position) => (position === index ? next : style))
+      refresh()
+      return { ok: true, message: `已修改标注样式「${next.name}」` }
+    }
+
+    /** 改文字样式参数（字体/大字体/高度/宽高比/倾斜）。 */
+    function updateTextStyle(name, patch) {
+      const index = textStyles.findIndex(
+        (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (index < 0) return { ok: false, message: `文字样式「${name}」不存在` }
+      const current = textStyles[index]
+      const next = { ...current }
+      if (patch?.fontFamily !== undefined) {
+        const font = typeof patch.fontFamily === 'string' ? patch.fontFamily.trim() : ''
+        if (font === '') return { ok: false, message: '字体族不能为空' }
+        next.fontFamily = font
+      }
+      if (patch?.bigFont !== undefined) {
+        if (patch.bigFont === null || String(patch.bigFont).trim() === '') delete next.bigFont
+        else next.bigFont = String(patch.bigFont).trim()
+      }
+      if (patch?.height !== undefined) {
+        const value = Number(patch.height)
+        if (!Number.isFinite(value) || value < 0) {
+          return { ok: false, message: '固定高度不能为负' }
+        }
+        next.height = value
+      }
+      if (patch?.widthFactor !== undefined) {
+        const value = Number(patch.widthFactor)
+        if (!Number.isFinite(value) || !(value > 0)) {
+          return { ok: false, message: '宽高比必须大于 0' }
+        }
+        next.widthFactor = value
+      }
+      if (patch?.oblique !== undefined) {
+        const value = Number(patch.oblique)
+        if (!Number.isFinite(value)) return { ok: false, message: '倾斜角必须是数字' }
+        next.oblique = value
+      }
+      textStyles = textStyles.map((style, position) => (position === index ? next : style))
+      refresh()
+      return { ok: true, message: `已修改文字样式「${next.name}」` }
+    }
+
+    /** 重命名标注样式（Standard 不可改名；引用它的标注同步改）。 */
+    function renameDimStyle(name, nextName) {
+      const current = dimStyles.find(
+        (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (current === undefined) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (current.name.toLowerCase() === 'standard') {
+        return { ok: false, message: '内置 Standard 不能重命名（可改参数、可新建副本）' }
+      }
+      const checked = validateStyleName(nextName, dimStyles, { allowName: current.name })
+      if (checked.ok !== true) return { ok: false, message: checked.message }
+      if (checked.name.toLowerCase() === current.name.toLowerCase()) {
+        return { ok: false, message: '新旧名字相同' }
+      }
+      const oldLabel = current.name
+      const oldKey = oldLabel.toLowerCase()
+      dimStyles = dimStyles.map((style) =>
+        style.name.toLowerCase() === oldKey ? { ...style, name: checked.name } : style,
+      )
+      if (dimStyleCurrent.toLowerCase() === oldKey) dimStyleCurrent = checked.name
+      editor.transaction(`重命名标注样式「${oldLabel}」`, () => {
+        const previous = []
+        for (const entity of editor.entities) {
+          if (entity.kind !== 'dimension') continue
+          const style = typeof entity.style === 'string' ? entity.style : 'Standard'
+          if (style.toLowerCase() !== oldKey) continue
+          previous.push([entity, entity.style])
+          entity.style = checked.name
+        }
+        return () => {
+          for (const [entity, style] of previous) entity.style = style
+        }
+      })
+      refresh()
+      return { ok: true, message: `已将标注样式「${oldLabel}」重命名为「${checked.name}」` }
+    }
+
+    /** 重命名文字样式（Standard 不可改名；文字与标注样式的引用同步改）。 */
+    function renameTextStyle(name, nextName) {
+      const current = textStyles.find(
+        (style) => style.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (current === undefined) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (current.name.toLowerCase() === 'standard') {
+        return { ok: false, message: '内置 Standard 不能重命名（可改参数、可新建副本）' }
+      }
+      const checked = validateStyleName(nextName, textStyles, { allowName: current.name })
+      if (checked.ok !== true) return { ok: false, message: checked.message }
+      if (checked.name.toLowerCase() === current.name.toLowerCase()) {
+        return { ok: false, message: '新旧名字相同' }
+      }
+      const oldLabel = current.name
+      const oldKey = oldLabel.toLowerCase()
+      textStyles = textStyles.map((style) =>
+        style.name.toLowerCase() === oldKey ? { ...style, name: checked.name } : style,
+      )
+      if (textStyleCurrent.toLowerCase() === oldKey) textStyleCurrent = checked.name
+      // 标注样式里的 DIMTXSTY 引用也要跟着改（否则保存时后端报悬空引用）。
+      dimStyles = dimStyles.map((style) =>
+        style.textStyle.toLowerCase() === oldKey ? { ...style, textStyle: checked.name } : style,
+      )
+      editor.transaction(`重命名文字样式「${oldLabel}」`, () => {
+        const previous = []
+        for (const entity of editor.entities) {
+          if (entity.kind !== 'text') continue
+          const style = typeof entity.style === 'string' ? entity.style : 'Standard'
+          if (style.toLowerCase() !== oldKey) continue
+          previous.push([entity, entity.style])
+          entity.style = checked.name
+        }
+        return () => {
+          for (const [entity, style] of previous) entity.style = style
+        }
+      })
+      refresh()
+      return { ok: true, message: `已将文字样式「${oldLabel}」重命名为「${checked.name}」` }
+    }
+
+    /** 删除标注样式：Standard / 被引用时**可读拒绝**（不静默改实体）。 */
+    function deleteDimStyle(name) {
+      const style = dimStyles.find(
+        (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (style === undefined) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (style.name.toLowerCase() === 'standard') {
+        return { ok: false, message: '内置 Standard 不能删除（改参数或新建副本）' }
+      }
+      const used = styleUsageOf([...editor.entities, ...paperEntities], 'dimension', style.name)
+      if (used > 0) {
+        return {
+          ok: false,
+          message: `标注样式「${style.name}」正被 ${used} 个标注使用：先改这些标注的样式，或删除它们后再删`,
+        }
+      }
+      dimStyles = dimStyles.filter((candidate) => candidate !== style)
+      if (dimStyleCurrent.toLowerCase() === style.name.toLowerCase()) {
+        dimStyleCurrent = resolveStyleName('Standard', dimStyles)
+      }
+      refresh()
+      return { ok: true, message: `已删除标注样式「${style.name}」` }
+    }
+
+    /** 删除文字样式：Standard / 被文字或标注样式引用时拒绝。 */
+    function deleteTextStyle(name) {
+      const style = textStyles.find(
+        (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (style === undefined) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (style.name.toLowerCase() === 'standard') {
+        return { ok: false, message: '内置 Standard 不能删除（改参数或新建副本）' }
+      }
+      const users = dimStyles.filter(
+        (candidate) => candidate.textStyle.toLowerCase() === style.name.toLowerCase(),
+      )
+      if (users.length > 0) {
+        return {
+          ok: false,
+          message:
+            `文字样式「${style.name}」被标注样式 ${users.map((item) => `「${item.name}」`).join('、')} 引用：` +
+            '请先把这些标注样式的文字样式换成别的再删除',
+        }
+      }
+      const used = styleUsageOf([...editor.entities, ...paperEntities], 'text', style.name)
+      if (used > 0) {
+        return {
+          ok: false,
+          message: `文字样式「${style.name}」正被 ${used} 个文字使用：先改这些文字的样式，或删除它们后再删`,
+        }
+      }
+      textStyles = textStyles.filter((candidate) => candidate !== style)
+      if (textStyleCurrent.toLowerCase() === style.name.toLowerCase()) {
+        textStyleCurrent = resolveStyleName('Standard', textStyles)
+      }
+      refresh()
+      return { ok: true, message: `已删除文字样式「${style.name}」` }
+    }
+
+    function setCurrentDimStyle(name) {
+      const style = dimStyles.find(
+        (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (style === undefined) return { ok: false, message: `标注样式「${name}」不存在` }
+      if (dimStyleCurrent === style.name) {
+        return { ok: false, message: `「${style.name}」已经是当前标注样式` }
+      }
+      dimStyleCurrent = style.name
+      emitMessage('info', `当前标注样式：${style.name}`)
+      refresh()
+      return { ok: true, message: `当前标注样式已设为「${style.name}」` }
+    }
+
+    function setCurrentTextStyle(name) {
+      const style = textStyles.find(
+        (candidate) => candidate.name.toLowerCase() === String(name ?? '').toLowerCase(),
+      )
+      if (style === undefined) return { ok: false, message: `文字样式「${name}」不存在` }
+      if (textStyleCurrent === style.name) {
+        return { ok: false, message: `「${style.name}」已经是当前文字样式` }
+      }
+      textStyleCurrent = style.name
+      emitMessage('info', `当前文字样式：${style.name}`)
+      refresh()
+      return { ok: true, message: `当前文字样式已设为「${style.name}」` }
+    }
+
+    /**
+     * 改单个图元的样式名（属性面板；一次撤销可还原）。
+     */
+    function setEntityStyle(id, styleName) {
+      const entity = editor.entities.find((candidate) => candidate.id === id)
+      if (entity === undefined) return { ok: false, message: `图元 ${id} 不存在` }
+      const isDimension = entity.kind === 'dimension'
+      if (!isDimension && entity.kind !== 'text') {
+        return { ok: false, message: '只有标注与文字图元有样式' }
+      }
+      const styles = isDimension ? dimStyles : textStyles
+      const target = styles.find(
+        (style) => style.name.toLowerCase() === String(styleName ?? '').toLowerCase(),
+      )
+      if (target === undefined) {
+        return {
+          ok: false,
+          message: `${isDimension ? '标注' : '文字'}样式「${styleName}」不存在`,
+        }
+      }
+      if ((entity.style ?? 'Standard') === target.name) {
+        return { ok: false, message: `已经使用样式「${target.name}」` }
+      }
+      const previous = entity.style
+      editor.transaction(`更改${isDimension ? '标注' : '文字'}样式`, () => {
+        entity.style = target.name
+        return () => {
+          entity.style = previous
+        }
+      })
+      refresh()
+      return { ok: true, message: `已改为样式「${target.name}」` }
+    }
+
+    /** 新建标注/文字要落的样式（工具会话与命令共用）。 */
+    function currentStyles() {
+      return {
+        dimStyle: dimStyleCurrent,
+        textStyle: textStyleCurrent,
+        textHeight: currentTextHeight(),
+      }
+    }
+
     /* ── 文字 / 引线输入 ──────────────────────────────────── */
 
     const annotationLayerName = () => (layerNames.includes('标注') ? '标注' : currentLayer)
@@ -2922,8 +3302,20 @@ export const draftViewportPanel = {
       const layer = annotationLayerName()
       const entities =
         sourceTool === 'leader'
-          ? buildLeader({ points: anchor, label: value, layer })
-          : buildText({ point: anchor[0], text: value, layer })
+          ? buildLeader({
+              points: anchor,
+              label: value,
+              layer,
+              textStyle: textStyleCurrent,
+              textHeight: currentTextHeight(),
+            })
+          : buildText({
+              point: anchor[0],
+              text: value,
+              layer,
+              style: textStyleCurrent,
+              textHeight: currentTextHeight(),
+            })
       pendingText = null
       if (entities.length === 0) return { ok: false, message: '无法创建文字图元（点无效）' }
       const ids = editor.addEntities(entities, sourceTool === 'leader' ? '引线标注' : '单行文字')
@@ -3094,6 +3486,11 @@ export const draftViewportPanel = {
         layers: layerNames,
         // P325：颜色是文档数据，随保存写出（后端按 aci / rgb 写图层表）。
         layerColors: Array.isArray(drawing?.layerColors) ? drawing.layerColors : [],
+        // 样式表 / 当前样式：随保存写回 DXF 的 DIMSTYLE / STYLE 表。
+        dimStyles,
+        textStyles,
+        dimStyleCurrent,
+        textStyleCurrent,
         entities,
         blocks: blocks.map((block) => ({
           name: block.name,
@@ -3286,6 +3683,11 @@ export const draftViewportPanel = {
             : {}),
         }))
       for (const entry of drawing.layerColors) layerColors.set(entry.name, entry.rgb)
+      // 样式表：旧文件没有该字段 → 内置 Standard；当前样式缺失回退 Standard。
+      dimStyles = normalizeDimStyles(payload.dimStyles)
+      textStyles = normalizeTextStyles(payload.textStyles)
+      dimStyleCurrent = resolveStyleName(payload.dimStyleCurrent, dimStyles)
+      textStyleCurrent = resolveStyleName(payload.textStyleCurrent, textStyles)
       layerNames = []
       // Node 测试桩没有 location：裁掉这一层而不是让整次打开失败。
       let hideParam = null
@@ -3502,14 +3904,23 @@ export const draftViewportPanel = {
           return { ok: false, message: payload.error ?? `${action}失败（HTTP ${response.status}）` }
         }
         currentFile = { name: payload.name ?? name, path: payload.path ?? null }
+        // 保存时被回退的样式引用必须让用户看见（不能静默改成 Standard）。
+        const warnings = Array.isArray(payload.warnings) ? payload.warnings : []
+        for (const warning of warnings) {
+          const text = typeof warning?.message === 'string' ? warning.message : String(warning)
+          emitMessage('warn', text)
+        }
         // 保存后「保存」按钮从"先另存为"变成可用：派发状态事件让功能区重算。
         refresh()
         emitMessage('info', `${action}：${payload.path}`)
+        const warningText =
+          warnings.length === 0 ? '' : `（${warnings.length} 条样式引用已回退，见命令栏）`
         return {
           ok: true,
-          message: `${action}：${payload.path}`,
+          message: `${action}：${payload.path}${warningText}`,
           path: payload.path ?? null,
           name: payload.name ?? name,
+          warnings: warnings.length,
         }
       } catch (failure) {
         return { ok: false, message: `${action}失败：${failure.message}` }
@@ -3704,6 +4115,13 @@ export const draftViewportPanel = {
           layer: entity.layer,
           points: [...entity.points],
           ...(entity.text !== undefined ? { text: entity.text } : {}),
+          // 样式事实：属性面板显示 style 名并可改（标注/文字）。
+          ...(entity.style !== undefined ? { style: entity.style } : {}),
+          ...(entity.textHeight !== undefined ? { textHeight: entity.textHeight } : {}),
+          ...(entity.widthFactor !== undefined ? { widthFactor: entity.widthFactor } : {}),
+          ...(entity.oblique !== undefined ? { oblique: entity.oblique } : {}),
+          ...(entity.measurement !== undefined ? { measurement: entity.measurement } : {}),
+          ...(entity.dimType !== undefined ? { dimType: entity.dimType } : {}),
           // 块插入：属性面板据此显示块名/变换/可编辑的 ATTRIB 值。
           ...(entity.kind === 'insert'
             ? {
@@ -3732,6 +4150,41 @@ export const draftViewportPanel = {
         return result.changed === true
           ? { ok: true, message: result.reason ?? '已修改文字' }
           : { ok: false, message: result.reason ?? '修改文字失败' }
+      },
+
+      /* ── 标注 / 文字样式（管理器、当前样式命令、属性面板） ── */
+      /** 标注样式快照：`{ styles, current }`（另带文字样式供引用下拉）。 */
+      dimStyles: dimStyleState,
+      /** 文字样式快照：`{ styles, current }`。 */
+      textStyles: textStyleState,
+      createDimStyle,
+      updateDimStyle,
+      renameDimStyle,
+      deleteDimStyle,
+      setCurrentDimStyle,
+      createTextStyle,
+      updateTextStyle,
+      renameTextStyle,
+      deleteTextStyle,
+      setCurrentTextStyle,
+      /** 改单个标注/文字图元的样式名（一次撤销）。 */
+      setEntityStyle,
+      /** 当前样式（命令/工具会话创建新标注与文字时使用）。 */
+      currentStyles,
+      /** 每个样式被多少图元引用（管理器显示/删除提示用）。 */
+      styleUsage(kind) {
+        const isText = kind === 'text'
+        const styles = isText ? textStyles : dimStyles
+        const entityKind = isText ? 'text' : 'dimension'
+        const counts = {}
+        for (const style of styles) {
+          counts[style.name] = styleUsageOf(
+            [...editor.entities, ...paperEntities],
+            entityKind,
+            style.name,
+          )
+        }
+        return counts
       },
 
       /** 布局/空间快照（布局管理器、属性面板、AI 工具）。 */
@@ -3937,16 +4390,8 @@ export const draftViewportPanel = {
         const response = await fetch('/api/draft/save', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            layers: drawing?.layers ?? [],
-            layerColors: Array.isArray(drawing?.layerColors) ? drawing.layerColors : [],
-            entities: editor.entities.map((entity) => ({
-              kind: entity.kind,
-              layer: entity.layer,
-              points: entity.points,
-              ...(entity.text !== undefined ? { text: entity.text } : {}),
-            })),
-          }),
+          // 与「导出 DXF」命令同一份载荷：样式表/当前样式/块/布局都写进文件。
+          body: JSON.stringify(drawingPayload()),
         })
         const payload = await response.json()
         if (!response.ok) throw new Error(payload.error ?? '导出失败')

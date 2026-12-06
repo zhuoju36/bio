@@ -183,6 +183,15 @@ export function describeEntity(entity) {
   } else if (p.length >= 2) {
     rows.push(['位置', `${formatNumber(p[0])}, ${formatNumber(p[1])}`])
   }
+  if (entity.kind === 'dimension') {
+    rows.push(['标注样式', String(entity.style ?? 'Standard')])
+  }
+  if (entity.kind === 'text') {
+    rows.push(['文字样式', String(entity.style ?? 'Standard')])
+    if (Number.isFinite(entity.textHeight)) {
+      rows.push(['字高', formatNumber(entity.textHeight)])
+    }
+  }
   if (typeof entity.text === 'string') rows.push(['内容', entity.text])
   return rows
 }
@@ -414,6 +423,38 @@ export function createDraftPropertiesPanel() {
           }),
         )
         box.append(field)
+        // 标注 / 文字的样式名可改（一次撤销）；下拉读视口的样式表。
+        if (entity.kind === 'dimension' || entity.kind === 'text') {
+          const isDimension = entity.kind === 'dimension'
+          const state = isDimension ? view.dimStyles?.() : view.textStyles?.()
+          if (state !== null && state !== undefined) {
+            const styleField = document.createElement('div')
+            styleField.className = 'bio-cad-props-field'
+            const styleLabel = document.createElement('span')
+            styleLabel.className = 'bio-cad-props-field-label'
+            styleLabel.textContent = '样式'
+            const select = document.createElement('select')
+            select.className = 'bio-cad-props-select'
+            select.dataset.role = 'cad-property-style'
+            const currentStyle = entity.style ?? 'Standard'
+            const names = state.styles.map((style) => style.name)
+            if (!names.includes(currentStyle)) names.unshift(currentStyle)
+            for (const name of names) {
+              const option = document.createElement('option')
+              option.value = name
+              option.textContent = name
+              if (name === currentStyle) option.selected = true
+              select.append(option)
+            }
+            select.addEventListener('change', () => {
+              const result = view.setEntityStyle?.(entity.id, select.value)
+              if (result?.ok === false) showError(result.message ?? '修改样式失败')
+              else showError(null)
+            })
+            styleField.append(styleLabel, select)
+            box.append(styleField)
+          }
+        }
         if (entity.kind === 'text') {
           const textField = document.createElement('div')
           textField.className = 'bio-cad-props-field'

@@ -13,6 +13,7 @@
  * 画布不能用 CSS 变量而是 JS 色值，硬编码色值会绕过主题，也会触发样式门禁。
  */
 import { dimensionPieces } from '../dimensions.js'
+import { DEFAULT_TEXT_HEIGHT, fontStackOf, findTextStyle } from '../styles.js'
 import { modelToPaper } from '../layouts.js'
 import { arcPolyline } from '../geometry.js'
 import { TOOLS } from '../tools.js'
@@ -104,8 +105,14 @@ function drawGrid(context, toScreen, width, height, scale) {
   context.stroke()
 }
 
-/** 画一个图元（共用实体与预览）。 */
-export function strokeEntity(context, toScreen, scale, entity, color, dashed) {
+/**
+ * 画一个图元（共用实体与预览）。
+ *
+ * `styles` 是 `{ dimStyles, textStyles }`（视口从图纸里读出的样式表）。
+ * 为 `null` 时按旧行为画：文字 11px 屏幕字号、标注用旧的尺寸比例——
+ * 布局空间与外部参照走这条（纸面单位不能当模型单位用）。
+ */
+export function strokeEntity(context, toScreen, scale, entity, color, dashed, styles = null) {
   const p = entity.points
   context.strokeStyle = color
   context.fillStyle = color
@@ -157,30 +164,54 @@ export function strokeEntity(context, toScreen, scale, entity, color, dashed) {
   } else if (entity.kind === 'text') {
     if (p.length < 2) return
     const [x, y] = toScreen(p[0], p[1])
-    context.font = '11px system-ui, sans-serif'
+    // 文字样式：字体 / 高 / 宽高比 / 倾斜 / 颜色。样式表缺失（布局空间、
+    // 外部参照、预览）时退回旧的 11px 屏幕字号。
+    const textStyle =
+      styles === null ? null : findTextStyle(styles.textStyles ?? [], entity.style)
+    const heightWorld = Number.isFinite(entity.textHeight)
+      ? entity.textHeight
+      : textStyle !== null && textStyle.height > 0
+        ? textStyle.height
+        : styles === null
+          ? null
+          : DEFAULT_TEXT_HEIGHT
+    const size = heightWorld === null ? 11 : Math.max(heightWorld * scale, 8)
+    const family =
+      styles === null
+        ? 'system-ui, sans-serif'
+        : fontStackOf(entity.fontFamily ?? textStyle?.fontFamily ?? 'txt')
+    const widthFactor =
+      Number.isFinite(entity.widthFactor)
+        ? entity.widthFactor
+        : textStyle?.widthFactor ?? 1
+    const oblique = Number.isFinite(entity.oblique) ? entity.oblique : textStyle?.oblique ?? 0
+    const rotation = Number.isFinite(entity.rotation) ? entity.rotation : 0
+    context.font = `${Math.max(size, 1)}px ${family}`
     context.textAlign = 'center'
     context.textBaseline = 'middle'
-    const rotation = Number.isFinite(entity.rotation) ? entity.rotation : 0
-    if (rotation === 0) {
+    if (rotation === 0 && widthFactor === 1 && oblique === 0) {
       context.fillText(entity.text ?? '', x, y)
     } else {
       // 块属性按插入旋转：世界逆时针 → 画布顺时针，所以取负角。
-      // 只影响文字的朝向，不改变字形大小（字号仍是屏幕像素口径）。
+      // 宽高比是横向缩放；倾斜是沿 Y 的剪切（正角向右倾，与 AutoCAD 一致）。
       context.save()
       context.translate(x, y)
-      context.rotate(-rotation)
+      if (rotation !== 0) context.rotate(-rotation)
+      if (widthFactor !== 1) context.scale(widthFactor, 1)
+      if (oblique !== 0) context.transform(1, 0, Math.tan(-oblique), 1, 0, 0)
       context.fillText(entity.text ?? '', 0, 0)
       context.restore()
     }
   } else if (entity.kind === 'dimension') {
-    // DXF DIMENSION 的显示几何由 dimensions.js 现算（与命中/框选同一份）。
-    for (const piece of dimensionPieces(entity)) {
-      strokeEntity(context, toScreen, scale, piece, color, dashed)
+    // DXF DIMENSION 的显示几何由 dimensions.js 现算（与命中/框选同一份）；
+    // 样式参数（字高/箭头/界线/精度/比例/颜色/文字样式）在这里应用。
+    for (const piece of dimensionPieces(entity, styles, { scale })) {
+      strokeEntity(context, toScreen, scale, piece, piece.color ?? color, dashed, styles)
     }
   } else if (entity.kind === 'insert') {
     // INSERT 的显示几何是块定义的展开（preview 由视口在每次变更后刷新）。
     for (const piece of entity.preview ?? []) {
-      strokeEntity(context, toScreen, scale, piece, color, dashed)
+      strokeEntity(context, toScreen, scale, piece, color, dashed, styles)
     }
   }
   context.setLineDash([])
@@ -307,13 +338,15 @@ function drawLayoutSpace(context, deps) {
         entity,
         highlighted ? SELECTED_COLOR : colorOf(entity.layer, layerColors),
         false,
+        // 布局空间也应用样式：模型图元在视口里按同一套字高/箭头画。
+        deps.styles ?? null,
       )
     }
     // 外部参照：只读虚线，颜色走 muted token
     const referenceColor = tokenColor(context, '--bio-muted', colorOf('0', layerColors))
     context.lineWidth = 1
     for (const entity of references) {
-      strokeEntity(context, toViewportScreen, scale, entity, referenceColor, true)
+      strokeEntity(context, toViewportScreen, scale, entity, referenceColor, true, deps.styles ?? null)
     }
     context.restore()
     // 视口边框：选中时加粗 + 右下角把柄
@@ -327,7 +360,8 @@ function drawLayoutSpace(context, deps) {
   }
   // 图纸空间自己的图元（标题栏、表格线等）：直接按纸面坐标画，不属于任何视口。
   for (const entity of paperEntities ?? []) {
-    strokeEntity(context, paperToScreen, layoutView.scale, entity, colorOf(entity.layer), false)
+    // 纸面图元（标题栏）用纸面单位，样式参数不适用：保持旧的 11px 口径。
+    strokeEntity(context, paperToScreen, layoutView.scale, entity, colorOf(entity.layer), false, null)
   }
   // 悬停提示：布局空间里告诉用户拖拽/缩放怎么用（不画十字光标）
   if (hover !== undefined && hover.worldX !== undefined && layout.viewports.length === 0) {
@@ -344,7 +378,7 @@ export function drawScene(deps) {
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
     hoverGrip, toScreen, hud, status, statusOverride,
     space, layout, layoutView, selectedViewportId, xrefs, paperToScreen, paperEntities,
-    layerColors,
+    layerColors, styles,
   } = deps
 
   const w = width()
@@ -410,7 +444,7 @@ export function drawScene(deps) {
             : selected
               ? SELECTED_COLOR
               : colorOf(entity.layer, layerColors)
-      strokeEntity(context, toScreen, scale, entity, color, false)
+      strokeEntity(context, toScreen, scale, entity, color, false, styles ?? null)
     }
 
     // 外部参照：只读虚线（不参与选择/编辑，但看得见、可捕捉）
@@ -418,7 +452,7 @@ export function drawScene(deps) {
       const referenceColor = tokenColor(context, '--bio-muted', colorOf('0', layerColors))
       context.lineWidth = 1
       for (const entity of references) {
-        strokeEntity(context, toScreen, scale, entity, referenceColor, true)
+        strokeEntity(context, toScreen, scale, entity, referenceColor, true, styles ?? null)
       }
     }
 
@@ -426,7 +460,8 @@ export function drawScene(deps) {
     if (session !== null && session.started) {
       context.lineWidth = 1.4
       for (const preview of session.preview(hover.worldX, hover.worldY)) {
-        strokeEntity(context, toScreen, scale, preview, PREVIEW_COLOR, true)
+        // 预览也带样式：新标注/文字落下来的样子与最终一致。
+        strokeEntity(context, toScreen, scale, preview, PREVIEW_COLOR, true, styles ?? null)
       }
     }
 

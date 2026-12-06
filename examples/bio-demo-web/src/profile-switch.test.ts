@@ -575,8 +575,8 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
   const cadIds = manifestsOf(CAD_ONLY_PROFILE).map((manifest) => manifest.id)
   assert.deepEqual(
     cadIds,
-    ['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'],
-    'cad-only = 命令运行时 + CAD + AI（P342 起命令坞由薄插件注册）',
+    ['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-files', 'bio-plugin-ai'],
+    'cad-only = 命令运行时 + CAD + 工作区 + AI（P342 起命令坞由薄插件注册）',
   )
 })
 

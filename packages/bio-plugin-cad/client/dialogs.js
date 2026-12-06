@@ -18,6 +18,16 @@ import {
   parseLayerList,
 } from './draft-file.js'
 import { filterBlockRows } from './block-manager.js'
+import {
+  DIM_STYLE_FIELDS,
+  defaultDimColor,
+  FONT_CHOICES,
+  degrees,
+  dimStyleSummary,
+  radians,
+  sortStyles,
+  textStyleSummary,
+} from './styles.js'
 
 /** 对话框样式（只使用 token）。 */
 export const CAD_DIALOG_STYLES = `
@@ -147,6 +157,57 @@ export const CAD_DIALOG_STYLES = `
 .bio-cad-dialog-inline {
   display: flex;
   gap: var(--bio-space-1);
+}
+.bio-cad-style-pop {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  max-width: 320px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  box-shadow: var(--bio-shadow);
+  font: var(--bio-font-ui) / 1.5 system-ui, sans-serif;
+}
+.bio-cad-style-pop-title {
+  margin: var(--bio-space-1);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-cad-style-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 0;
+  border-radius: var(--bio-radius-md);
+  background: transparent;
+  color: var(--bio-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bio-cad-style-option:hover {
+  background: var(--bio-hover);
+}
+.bio-cad-style-option.is-current {
+  background: var(--bio-sel);
+}
+.bio-cad-style-option-meta {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-cad-style-pop-divider {
+  height: 1px;
+  margin: var(--bio-space-1) 0;
+  background: var(--bio-line);
 }
 `
 
@@ -1477,4 +1538,630 @@ export async function promptViewportScale(api, viewport) {
   ])
   handle.setOnSubmit(submit)
   handle.focusInitial()
+}
+
+/* ───────────────────── 标注 / 文字样式管理器 ───────────────────── */
+
+/**
+ * 管理器里的一行样式：名字 + 摘要 + 引用数 + 行内动作（当前/编辑/重命名/删除）。
+ *
+ * 列表每次都从视口快照重建（不保存本地副本）：样式被命令栏/属性面板改动后，
+ * 对话框里再点一次就能看到最新状态，不会出现"窗口里一套、画布上一套"。
+ */
+function styleRow(api, doc, options) {
+  const { name, summary, current, usage, onCurrent, onEdit, onRename, onDelete } = options
+  const row = doc.createElement('div')
+  row.className = `bio-cad-dialog-row${current ? ' is-current' : ''}`
+  row.dataset.style = name
+  const main = doc.createElement('span')
+  main.className = 'bio-cad-dialog-row-main'
+  main.textContent = name
+  const meta = doc.createElement('span')
+  meta.className = 'bio-cad-dialog-row-meta'
+  meta.textContent = `${current ? '当前 · ' : ''}${summary}${usage > 0 ? ` · 引用 ${usage}` : ''}`
+  const actions = doc.createElement('span')
+  actions.className = 'bio-cad-dialog-row-actions'
+  if (!current) {
+    actions.append(actionButton(doc, '设为当前', onCurrent, 'cad-style-current'))
+  }
+  actions.append(
+    actionButton(doc, '编辑', onEdit, 'cad-style-edit'),
+    actionButton(doc, '重命名', onRename, 'cad-style-rename'),
+    actionButton(doc, '删除', onDelete, 'cad-style-delete'),
+  )
+  main.title = summary
+  row.append(main, meta, actions)
+  return row
+}
+
+/** 「新建（复制当前）」按钮：创建后直接打开参数编辑。 */
+function styleCreateButton(doc, onCreate) {
+  return actionButton(doc, '新建（复制当前）', onCreate, 'cad-style-create')
+}
+
+/**
+ * 管理器里的紧凑字段行：label 与控件**同一行**（左标签右控件）。
+ *
+ * 不用平台 `api.ui.Field`：那里是"标签在上、居中"的表单排版，参数一多
+ * （7 个数值 + 颜色 + 引用）就把管理器撑成一列长条，和 CAD 样式对话框的
+ * 紧凑列表习惯相反。
+ */
+function compactFieldRow(doc, label, input, hintText = undefined) {
+  const row = doc.createElement('label')
+  row.className = 'bio-cad-dialog-field'
+  const text = doc.createElement('span')
+  text.className = 'bio-cad-dialog-label'
+  text.textContent = label
+  row.append(text, input)
+  if (hintText !== undefined) {
+    const hint = doc.createElement('span')
+    hint.className = 'bio-cad-dialog-row-meta'
+    hint.textContent = hintText
+    row.append(hint)
+  }
+  return row
+}
+
+/** 一条数值参数行（管理器编辑表单）。 */
+function styleNumberRow(api, doc, field, value, role) {
+  const input = doc.createElement('input')
+  input.className = 'bio-cad-dialog-input'
+  input.type = 'number'
+  input.step = String(field.step)
+  if (field.min !== undefined) input.min = String(field.min)
+  if (field.max !== undefined) input.max = String(field.max)
+  input.value = String(value)
+  input.dataset.role = role ?? `cad-style-field-${field.key}`
+  return { row: compactFieldRow(doc, field.label, input), input }
+}
+
+/**
+ * 标注样式管理器：CRUD + 参数 + 文字样式引用 + 设为当前。
+ *
+ * 删除/重命名遵循 CAD 语义：Standard 不可删/不可改名；被图元引用时**可读拒绝**
+ * （提示"先改这些标注"），绝不静默把实体改成别的样式。
+ */
+export function openDimStyleManager(api, viewport) {
+  if (viewport === null || typeof viewport?.dimStyles !== 'function') {
+    api?.notify?.('图纸视口尚未就绪：请先打开一张图纸再管理标注样式', 'error')
+    return false
+  }
+  const shell = scaffold(api, {
+    id: 'bio-plugin-cad.dim-style-manager',
+    title: '标注样式管理器',
+    description: '新建/重命名/删除标注样式，编辑参数并设为当前；参数随 DXF 的 DIMSTYLE 表保存。',
+    hint: '当前样式决定新标注的字高/箭头/精度等；改参数后已画的标注会按样式实时重绘。',
+    role: 'cad-dim-style-manager',
+    size: 'wide',
+  })
+  if (shell === null) return false
+  const { doc, form, showError, button, handle } = shell
+  const toolbar = doc.createElement('div')
+  toolbar.className = 'bio-cad-dialog-inline'
+  toolbar.append(styleCreateButton(doc, () => create()))
+  const list = doc.createElement('div')
+  list.className = 'bio-cad-dialog-list'
+  list.dataset.role = 'cad-dim-style-list'
+  const detail = doc.createElement('div')
+  detail.className = 'bio-cad-dialog-section'
+  form.append(toolbar, list, detail)
+  button('关闭', false, () => handle.close())
+
+  /** 正在编辑的样式名（null = 显示列表 + 空白）。 */
+  let editing = null
+
+  const create = () => {
+    const result = viewport.createDimStyle()
+    if (result?.ok !== true) {
+      showError(result?.message ?? '新建标注样式失败')
+      return
+    }
+    showError(null)
+    editing = result.name ?? null
+    render()
+  }
+
+  const setCurrent = (name) => {
+    const result = viewport.setCurrentDimStyle(name)
+    showError(result?.ok === true ? null : result?.message ?? '设为当前失败')
+    render()
+  }
+
+  const remove = async (name) => {
+    const confirmFn = api?.ui?.confirm
+    if (typeof confirmFn === 'function') {
+      const confirmed = await confirmFn({
+        title: '删除标注样式',
+        message: `确定删除标注样式「${name}」？被引用的样式会被拒绝删除。`,
+        confirmLabel: '删除',
+      })
+      if (confirmed !== true) return
+    }
+    const result = viewport.deleteDimStyle(name)
+    if (result?.ok !== true) {
+      showError(result?.message ?? '删除标注样式失败')
+      return
+    }
+    showError(null)
+    if (editing !== null && editing.toLowerCase() === name.toLowerCase()) editing = null
+    render()
+  }
+
+  const rename = async (name) => {
+    if (typeof api?.ui?.prompt !== 'function') {
+      showError('当前宿主没有输入对话框；请用「新建（复制当前）」再删除旧样式')
+      return
+    }
+    const nextName = await api.ui.prompt({
+      title: '重命名标注样式',
+      label: '新名称',
+      value: name,
+      placeholder: name,
+    })
+    if (nextName === null || nextName === undefined) return
+    const result = viewport.renameDimStyle(name, nextName)
+    if (result?.ok !== true) {
+      showError(result?.message ?? '重命名失败')
+      return
+    }
+    showError(null)
+    if (editing !== null && editing.toLowerCase() === name.toLowerCase()) {
+      editing = result.name ?? nextName
+    }
+    render()
+  }
+
+  /** 参数表单：数值 + 颜色 + 文字样式引用。 */
+  const renderEditor = (state, name) => {
+    const style = state.styles.find((entry) => entry.name.toLowerCase() === name.toLowerCase())
+    if (style === undefined) {
+      editing = null
+      return
+    }
+    detail.textContent = ''
+    const title = doc.createElement('p')
+    title.className = 'bio-cad-dialog-title'
+    title.textContent = `参数：${style.name}`
+    detail.append(title)
+    const inputs = {}
+    for (const field of DIM_STYLE_FIELDS) {
+      const { row, input } = styleNumberRow(api, doc, field, style[field.key])
+      inputs[field.key] = input
+      detail.append(row)
+    }
+    // 颜色：留空 = 随图层（DIMCLRD=0）；DXF 只存索引色，写回取最接近的索引色。
+    const colorInput = doc.createElement('input')
+    colorInput.className = 'bio-cad-dialog-input'
+    colorInput.type = 'color'
+    colorInput.value = typeof style.color === 'string' ? style.color : defaultDimColor()
+    colorInput.dataset.role = 'cad-style-color'
+    const colorByLayer = doc.createElement('input')
+    colorByLayer.type = 'checkbox'
+    colorByLayer.checked = typeof style.color !== 'string'
+    colorByLayer.dataset.role = 'cad-style-color-by-layer'
+    colorInput.disabled = colorByLayer.checked
+    colorByLayer.addEventListener('change', () => {
+      colorInput.disabled = colorByLayer.checked
+    })
+    const colorField = doc.createElement('label')
+    colorField.className = 'bio-cad-dialog-field'
+    const colorLabel = doc.createElement('span')
+    colorLabel.className = 'bio-cad-dialog-label'
+    colorLabel.textContent = '颜色'
+    const byLayerText = doc.createElement('span')
+    byLayerText.className = 'bio-cad-dialog-row-meta'
+    byLayerText.textContent = '随层'
+    colorField.append(colorLabel, colorInput, colorByLayer, byLayerText)
+    detail.append(colorField)
+    // 文字样式引用（DIMTXSTY）
+    const refSelect = doc.createElement('select')
+    refSelect.className = 'bio-cad-dialog-input'
+    refSelect.dataset.role = 'cad-style-text-style'
+    for (const textStyle of sortStyles(state.textStyles ?? [])) {
+      const option = doc.createElement('option')
+      option.value = textStyle.name
+      option.textContent = textStyle.name
+      if (textStyle.name === style.textStyle) option.selected = true
+      refSelect.append(option)
+    }
+    detail.append(compactFieldRow(doc, '文字样式', refSelect))
+
+    const save = doc.createElement('button')
+    save.type = 'button'
+    save.className = 'bio-cad-dialog-btn is-primary'
+    save.textContent = '保存参数'
+    save.dataset.role = 'cad-style-save'
+    save.addEventListener('click', () => {
+      const patch = {}
+      for (const field of DIM_STYLE_FIELDS) patch[field.key] = inputs[field.key].value
+      patch.color = colorByLayer.checked ? null : colorInput.value
+      patch.textStyle = refSelect.value
+      const result = viewport.updateDimStyle(style.name, patch)
+      if (result?.ok !== true) {
+        showError(result?.message ?? '保存标注样式失败')
+        return
+      }
+      showError(null)
+      editing = null
+      render()
+    })
+    const cancel = doc.createElement('button')
+    cancel.type = 'button'
+    cancel.className = 'bio-cad-dialog-btn'
+    cancel.textContent = '收起'
+    cancel.addEventListener('click', () => {
+      editing = null
+      render()
+    })
+    const actions = doc.createElement('div')
+    actions.className = 'bio-cad-dialog-inline'
+    actions.append(save, cancel)
+    detail.append(actions)
+    detail.dataset.role = 'cad-style-editor'
+  }
+
+  const render = () => {
+    const state = viewport.dimStyles()
+    const usage = viewport.styleUsage?.('dim') ?? {}
+    list.textContent = ''
+    for (const style of sortStyles(state.styles)) {
+      list.append(
+        styleRow(api, doc, {
+          name: style.name,
+          summary: dimStyleSummary(style),
+          current: style.name === state.current,
+          usage: usage[style.name] ?? 0,
+          onCurrent: () => setCurrent(style.name),
+          onEdit: () => {
+            editing = style.name
+            render()
+          },
+          onRename: () => {
+            void rename(style.name)
+          },
+          onDelete: () => {
+            void remove(style.name)
+          },
+        }),
+      )
+    }
+    detail.textContent = ''
+    if (editing !== null) renderEditor(state, editing)
+  }
+
+  render()
+  return true
+}
+
+/**
+ * 文字样式管理器：字体/大字体/高度/宽高比/倾斜 + CRUD + 设为当前。
+ *
+ * 字体族按 DXF STYLE 的主字体文件名存储（如 `simsun.ttf`）；浏览器缺字体时按
+ * 系统 fallback 渲染——窗口里有一句明确提示，不假装字体已加载。
+ */
+export function openTextStyleManager(api, viewport) {
+  if (viewport === null || typeof viewport?.textStyles !== 'function') {
+    api?.notify?.('图纸视口尚未就绪：请先打开一张图纸再管理文字样式', 'error')
+    return false
+  }
+  const shell = scaffold(api, {
+    id: 'bio-plugin-cad.text-style-manager',
+    title: '文字样式管理器',
+    description: '新建/重命名/删除文字样式，编辑字体与字形参数并设为当前；随 DXF 的 STYLE 表保存。',
+    hint:
+      '字体按 DXF 字体文件名保存（如 simsun.ttf）；浏览器没有该字体时按系统字体回退渲染。' +
+      'DXF 的 STYLE 表不存颜色，文字颜色仍随图层。',
+    role: 'cad-text-style-manager',
+    size: 'wide',
+  })
+  if (shell === null) return false
+  const { doc, form, showError, button, handle } = shell
+  const toolbar = doc.createElement('div')
+  toolbar.className = 'bio-cad-dialog-inline'
+  toolbar.append(styleCreateButton(doc, () => create()))
+  const list = doc.createElement('div')
+  list.className = 'bio-cad-dialog-list'
+  list.dataset.role = 'cad-text-style-list'
+  const detail = doc.createElement('div')
+  detail.className = 'bio-cad-dialog-section'
+  form.append(toolbar, list, detail)
+  button('关闭', false, () => handle.close())
+
+  let editing = null
+
+  const create = () => {
+    const result = viewport.createTextStyle()
+    if (result?.ok !== true) {
+      showError(result?.message ?? '新建文字样式失败')
+      return
+    }
+    showError(null)
+    editing = result.name ?? null
+    render()
+  }
+
+  const setCurrent = (name) => {
+    const result = viewport.setCurrentTextStyle(name)
+    showError(result?.ok === true ? null : result?.message ?? '设为当前失败')
+    render()
+  }
+
+  const rename = async (name) => {
+    if (typeof api?.ui?.prompt !== 'function') {
+      showError('当前宿主没有输入对话框；请用「新建（复制当前）」再删除旧样式')
+      return
+    }
+    const nextName = await api.ui.prompt({
+      title: '重命名文字样式',
+      label: '新名称',
+      value: name,
+      placeholder: name,
+    })
+    if (nextName === null || nextName === undefined) return
+    const result = viewport.renameTextStyle(name, nextName)
+    if (result?.ok !== true) {
+      showError(result?.message ?? '重命名失败')
+      return
+    }
+    showError(null)
+    if (editing !== null && editing.toLowerCase() === name.toLowerCase()) {
+      editing = result.name ?? nextName
+    }
+    render()
+  }
+
+  const remove = async (name) => {
+    const confirmFn = api?.ui?.confirm
+    if (typeof confirmFn === 'function') {
+      const confirmed = await confirmFn({
+        title: '删除文字样式',
+        message: `确定删除文字样式「${name}」？被文字或标注样式引用的样式会被拒绝删除。`,
+        confirmLabel: '删除',
+      })
+      if (confirmed !== true) return
+    }
+    const result = viewport.deleteTextStyle(name)
+    if (result?.ok !== true) {
+      showError(result?.message ?? '删除文字样式失败')
+      return
+    }
+    showError(null)
+    if (editing !== null && editing.toLowerCase() === name.toLowerCase()) editing = null
+    render()
+  }
+
+  const renderEditor = (state, name) => {
+    const style = state.styles.find((entry) => entry.name.toLowerCase() === name.toLowerCase())
+    if (style === undefined) {
+      editing = null
+      return
+    }
+    detail.textContent = ''
+    const title = doc.createElement('p')
+    title.className = 'bio-cad-dialog-title'
+    title.textContent = `参数：${style.name}`
+    detail.append(title)
+
+    // 字体族：常见字体给下拉；当前值不在清单里时补一项（不硬塞成别的字体）。
+    const fontSelect = doc.createElement('select')
+    fontSelect.className = 'bio-cad-dialog-input'
+    fontSelect.dataset.role = 'cad-style-font'
+    const known = FONT_CHOICES.some((choice) => choice.value === style.fontFamily)
+    const choices = known
+      ? FONT_CHOICES
+      : [{ value: style.fontFamily, label: style.fontFamily }, ...FONT_CHOICES]
+    for (const choice of choices) {
+      const option = doc.createElement('option')
+      option.value = choice.value
+      option.textContent = choice.label
+      if (choice.value === style.fontFamily) option.selected = true
+      fontSelect.append(option)
+    }
+    detail.append(compactFieldRow(doc, '字体族', fontSelect))
+
+    const bigFontInput = textInput(doc, style.bigFont ?? '', 'bigfont.shx', 'cad-style-big-font')
+    detail.append(compactFieldRow(doc, '大字体', bigFontInput, '中文图纸常用；留空表示不设'))
+
+    const heightField = { key: 'height', label: '固定高度（0 = 可变）', step: 1, min: 0 }
+    const heightRow = styleNumberRow(api, doc, heightField, style.height, 'cad-style-height')
+    detail.append(heightRow.row)
+    const widthField = { key: 'widthFactor', label: '宽高比', step: 0.1, min: 0.01 }
+    const widthRow = styleNumberRow(api, doc, widthField, style.widthFactor, 'cad-style-width-factor')
+    detail.append(widthRow.row)
+    const obliqueField = { key: 'oblique', label: '倾斜（度）', step: 1 }
+    const obliqueRow = styleNumberRow(
+      api,
+      doc,
+      obliqueField,
+      degrees(style.oblique),
+      'cad-style-oblique',
+    )
+    detail.append(obliqueRow.row)
+
+    const fontHint = doc.createElement('p')
+    fontHint.className = 'bio-cad-dialog-hint'
+    fontHint.textContent = '浏览器缺少该字体时按系统 fallback 渲染（文字内容与版面数据不受影响）。'
+    detail.append(fontHint)
+
+    const save = doc.createElement('button')
+    save.type = 'button'
+    save.className = 'bio-cad-dialog-btn is-primary'
+    save.textContent = '保存参数'
+    save.dataset.role = 'cad-style-save'
+    save.addEventListener('click', () => {
+      const result = viewport.updateTextStyle(style.name, {
+        fontFamily: fontSelect.value,
+        bigFont: bigFontInput.value,
+        height: heightRow.input.value,
+        widthFactor: widthRow.input.value,
+        oblique: radians(Number(obliqueRow.input.value)),
+      })
+      if (result?.ok !== true) {
+        showError(result?.message ?? '保存文字样式失败')
+        return
+      }
+      showError(null)
+      editing = null
+      render()
+    })
+    const cancel = doc.createElement('button')
+    cancel.type = 'button'
+    cancel.className = 'bio-cad-dialog-btn'
+    cancel.textContent = '收起'
+    cancel.addEventListener('click', () => {
+      editing = null
+      render()
+    })
+    const actions = doc.createElement('div')
+    actions.className = 'bio-cad-dialog-inline'
+    actions.append(save, cancel)
+    detail.append(actions)
+    detail.dataset.role = 'cad-style-editor'
+  }
+
+  const render = () => {
+    const state = viewport.textStyles()
+    const usage = viewport.styleUsage?.('text') ?? {}
+    list.textContent = ''
+    for (const style of sortStyles(state.styles)) {
+      list.append(
+        styleRow(api, doc, {
+          name: style.name,
+          summary: textStyleSummary(style),
+          current: style.name === state.current,
+          usage: usage[style.name] ?? 0,
+          onCurrent: () => setCurrent(style.name),
+          onEdit: () => {
+            editing = style.name
+            render()
+          },
+          onRename: () => {
+            void rename(style.name)
+          },
+          onDelete: () => {
+            void remove(style.name)
+          },
+        }),
+      )
+    }
+    detail.textContent = ''
+    if (editing !== null) renderEditor(state, editing)
+  }
+
+  render()
+  return true
+}
+
+/* ───────────────────── 当前样式下拉（非阻塞） ───────────────────── */
+
+/** 打开的当前样式弹层（同一时刻只留一个）。 */
+let activeStylePicker = null
+
+function closeStylePicker() {
+  if (activeStylePicker === null) return
+  activeStylePicker.cleanup()
+  activeStylePicker = null
+}
+
+/**
+ * 打开"当前样式"下拉：点一个样式立刻设为当前并关闭。
+ *
+ * 刻意**不用对话框**：切当前样式是高频动作，阻塞窗口会把画布挡住。
+ * 弹层点外部/Esc 关闭，与状态栏的捕捉弹层同一套交互。
+ *
+ * @param {'dim'|'text'} kind
+ * @returns {boolean} 是否真的打开了（宿主没有 DOM 时 false，命令据此给提示）
+ */
+function openStylePicker(api, viewport, kind) {
+  const isDim = kind === 'dim'
+  if (viewport === null || typeof viewport?.dimStyles !== 'function') {
+    api?.notify?.('图纸视口尚未就绪：请先打开一张图纸再切换当前样式', 'error')
+    return false
+  }
+  const owner = globalThis.document
+  if (!owner?.body) return false
+  closeStylePicker()
+  const state = isDim ? viewport.dimStyles() : viewport.textStyles()
+  const label = isDim ? '当前标注样式' : '当前文字样式'
+  const pop = owner.createElement('div')
+  pop.className = 'bio-cad-style-pop'
+  pop.dataset.role = isDim ? 'cad-dim-style-popover' : 'cad-text-style-popover'
+  const title = owner.createElement('p')
+  title.className = 'bio-cad-style-pop-title'
+  title.textContent = label
+  pop.append(title)
+
+  for (const style of sortStyles(state.styles)) {
+    const option = owner.createElement('button')
+    option.type = 'button'
+    option.className = `bio-cad-style-option${style.name === state.current ? ' is-current' : ''}`
+    option.dataset.style = style.name
+    const primary = owner.createElement('span')
+    primary.textContent = `${style.name}${style.name === state.current ? '（当前）' : ''}`
+    const meta = owner.createElement('span')
+    meta.className = 'bio-cad-style-option-meta'
+    meta.textContent = isDim ? dimStyleSummary(style) : textStyleSummary(style)
+    option.append(primary, meta)
+    option.addEventListener('click', () => {
+      const result = isDim
+        ? viewport.setCurrentDimStyle(style.name)
+        : viewport.setCurrentTextStyle(style.name)
+      api?.notify?.(
+        result?.message ?? `${label}：${style.name}`,
+        result?.ok === true ? 'info' : 'error',
+      )
+      closeStylePicker()
+    })
+    pop.append(option)
+  }
+
+  const divider = owner.createElement('div')
+  divider.className = 'bio-cad-style-pop-divider'
+  const manager = owner.createElement('button')
+  manager.type = 'button'
+  manager.className = 'bio-cad-style-option'
+  manager.dataset.role = 'cad-style-open-manager'
+  manager.textContent = isDim ? '标注样式管理器…' : '文字样式管理器…'
+  manager.addEventListener('click', () => {
+    closeStylePicker()
+    if (isDim) openDimStyleManager(api, viewport)
+    else openTextStyleManager(api, viewport)
+  })
+  pop.append(divider, manager)
+
+  // 位置：贴着画布左上（没有画布时退回屏幕中部上方）。
+  const rect = owner.querySelector?.('canvas')?.getBoundingClientRect?.()
+  const left = Math.max(8, Math.round(rect?.left ?? (globalThis.innerWidth ?? 0) / 2 - 130) + 12)
+  const top = Math.max(8, Math.round(rect?.top ?? 80) + 12)
+  pop.style.setProperty('left', `${left}px`)
+  pop.style.setProperty('top', `${top}px`)
+  owner.body.append(pop)
+
+  const onPointerDown = (event) => {
+    if (pop.contains?.(event.target) === true) return
+    closeStylePicker()
+  }
+  const onKey = (event) => {
+    if (event.key === 'Escape') closeStylePicker()
+  }
+  owner.addEventListener?.('pointerdown', onPointerDown, true)
+  owner.addEventListener?.('keydown', onKey, true)
+  activeStylePicker = {
+    cleanup() {
+      owner.removeEventListener?.('pointerdown', onPointerDown, true)
+      owner.removeEventListener?.('keydown', onKey, true)
+      pop.remove()
+    },
+  }
+  return true
+}
+
+/** 「当前标注样式」下拉（命令 cmd:dimStyleCurrent）。 */
+export function openDimStyleCurrent(api, viewport) {
+  return openStylePicker(api, viewport, 'dim')
+}
+
+/** 「当前文字样式」下拉（命令 cmd:textStyleCurrent）。 */
+export function openTextStyleCurrent(api, viewport) {
+  return openStylePicker(api, viewport, 'text')
 }

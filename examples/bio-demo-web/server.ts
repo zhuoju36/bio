@@ -16,6 +16,7 @@ import { cpus, homedir, loadavg } from 'node:os'
 
 import {
   DRAFT_SIDECAR_INSTALL_STEPS,
+  normalizeStyleReferences,
   planDraftOpen,
   resolveDraftFileName,
   type DraftGeometryEntity,
@@ -4599,6 +4600,12 @@ async function handleRequest(
             layouts: document.layouts,
             xrefs: document.xrefs,
             groups: document.groups,
+            // 样式表 + 当前样式：browser 打开后新建标注/文字按当前样式，渲染按
+            // 各图元的样式名查表（缺失回退 Standard）。
+            dimStyles: document.dimStyles,
+            textStyles: document.textStyles,
+            dimStyleCurrent: document.dimStyleCurrent,
+            textStyleCurrent: document.textStyleCurrent,
             // 2D-B：DXF 走 wasm，块定义整份读入（旧路径不变），这里给同形字段，
             // 客户端不需要按格式分支。
             blocksMode: 'all',
@@ -4678,6 +4685,10 @@ async function handleRequest(
           layouts: document.layouts,
           xrefs: document.xrefs,
           groups: document.groups,
+          dimStyles: document.dimStyles,
+          textStyles: document.textStyles,
+          dimStyleCurrent: document.dimStyleCurrent,
+          textStyleCurrent: document.textStyleCurrent,
           // 2D-B：块模式 / 跳过的块内图元 / 块名清单 / 编组导入报告。
           blocksMode: plan.limits.blocksMode,
           groupsRequested: plan.limits.groups,
@@ -4838,6 +4849,10 @@ async function handleRequest(
         layouts?: unknown
         xrefs?: unknown
         groups?: unknown
+        dimStyles?: unknown
+        textStyles?: unknown
+        dimStyleCurrent?: unknown
+        textStyleCurrent?: unknown
       } = {}
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -4857,17 +4872,38 @@ async function handleRequest(
       }
       const started = Date.now()
       let bytes: Uint8Array
+      // 悬空样式引用 → 回退 Standard + warning（不因一条坏引用丢掉整张图）。
+      const styleReport = normalizeStyleReferences({
+        layers: Array.isArray(payload.layers) ? (payload.layers as string[]) : [],
+        entities: payload.entities as never,
+        ...(Array.isArray(payload.dimStyles)
+          ? { dimStyles: payload.dimStyles as never }
+          : {}),
+        ...(Array.isArray(payload.textStyles)
+          ? { textStyles: payload.textStyles as never }
+          : {}),
+        ...(typeof payload.dimStyleCurrent === 'string'
+          ? { dimStyleCurrent: payload.dimStyleCurrent }
+          : {}),
+        ...(typeof payload.textStyleCurrent === 'string'
+          ? { textStyleCurrent: payload.textStyleCurrent }
+          : {}),
+      })
       try {
         bytes = await host.ctx.cad.save({
-          layers: Array.isArray(payload.layers) ? (payload.layers as string[]) : [],
+          layers: styleReport.input.layers,
           ...(Array.isArray(payload.layerColors)
             ? { layerColors: payload.layerColors as never }
             : {}),
-          entities: payload.entities as never,
+          entities: styleReport.input.entities as never,
           ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
           ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
           ...(Array.isArray(payload.xrefs) ? { xrefs: payload.xrefs as never } : {}),
           ...(Array.isArray(payload.groups) ? { groups: payload.groups as never } : {}),
+          dimStyles: styleReport.input.dimStyles,
+          textStyles: styleReport.input.textStyles,
+          dimStyleCurrent: styleReport.input.dimStyleCurrent,
+          textStyleCurrent: styleReport.input.textStyleCurrent,
         })
       } catch (error) {
         // 未支持的图元类型必须把错误透出去，不能假装保存成功
@@ -4897,6 +4933,11 @@ async function handleRequest(
           path: targetPath,
           bytes: bytes.length,
           elapsedMs: Date.now() - started,
+          ...(styleReport.warnings.length === 0 ? {} : { warnings: styleReport.warnings }),
+          dimStyleCurrent: styleReport.input.dimStyleCurrent,
+          textStyleCurrent: styleReport.input.textStyleCurrent,
+          dimStyleCount: styleReport.input.dimStyles?.length ?? 0,
+          textStyleCount: styleReport.input.textStyles?.length ?? 0,
         })
       } catch (error) {
         json(response, 422, {
@@ -5105,6 +5146,10 @@ async function handleRequest(
         layouts: document.layouts,
         xrefs: document.xrefs,
         groups: document.groups,
+        dimStyles: document.dimStyles,
+        textStyles: document.textStyles,
+        dimStyleCurrent: document.dimStyleCurrent,
+        textStyleCurrent: document.textStyleCurrent,
       })
       return
     }
@@ -5122,29 +5167,58 @@ async function handleRequest(
         layouts?: unknown[]
         xrefs?: unknown[]
         groups?: unknown[]
+        dimStyles?: unknown[]
+        textStyles?: unknown[]
+        dimStyleCurrent?: unknown
+        textStyleCurrent?: unknown
       }
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可写出的图元' })
         return
       }
       const started = Date.now()
+      const styleReport = normalizeStyleReferences({
+        layers: payload.layers ?? [],
+        entities: payload.entities as never,
+        ...(Array.isArray(payload.dimStyles)
+          ? { dimStyles: payload.dimStyles as never }
+          : {}),
+        ...(Array.isArray(payload.textStyles)
+          ? { textStyles: payload.textStyles as never }
+          : {}),
+        ...(typeof payload.dimStyleCurrent === 'string'
+          ? { dimStyleCurrent: payload.dimStyleCurrent }
+          : {}),
+        ...(typeof payload.textStyleCurrent === 'string'
+          ? { textStyleCurrent: payload.textStyleCurrent }
+          : {}),
+      })
       try {
         const bytes = await host.ctx.cad.save({
-          layers: payload.layers ?? [],
+          layers: styleReport.input.layers,
           ...(Array.isArray(payload.layerColors)
             ? { layerColors: payload.layerColors as never }
             : {}),
-          entities: payload.entities as never,
+          entities: styleReport.input.entities as never,
           ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
           ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
           ...(Array.isArray(payload.xrefs) ? { xrefs: payload.xrefs as never } : {}),
           ...(Array.isArray(payload.groups) ? { groups: payload.groups as never } : {}),
+          dimStyles: styleReport.input.dimStyles,
+          textStyles: styleReport.input.textStyles,
+          dimStyleCurrent: styleReport.input.dimStyleCurrent,
+          textStyleCurrent: styleReport.input.textStyleCurrent,
         })
         json(response, 200, {
           bytes: bytes.length,
           elapsedMs: Date.now() - started,
           /** base64：避免在 JSON 里塞二进制数组 */
           data: Buffer.from(bytes).toString('base64'),
+          ...(styleReport.warnings.length === 0 ? {} : { warnings: styleReport.warnings }),
+          dimStyleCurrent: styleReport.input.dimStyleCurrent,
+          textStyleCurrent: styleReport.input.textStyleCurrent,
+          dimStyleCount: styleReport.input.dimStyles?.length ?? 0,
+          textStyleCount: styleReport.input.textStyles?.length ?? 0,
         })
       } catch (error) {
         // 未支持的图元类型必须把错误透出去，不能假装成功

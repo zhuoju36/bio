@@ -46,10 +46,14 @@ import {
 import {
   CAD_DIALOG_STYLES,
   openBlockManagerDialog,
+  openDimStyleCurrent,
+  openDimStyleManager,
   openFileOpenDialog,
   openGroupManagerDialog,
   openLayoutManagerDialog,
   openSaveAsDialog,
+  openTextStyleCurrent,
+  openTextStyleManager,
   openXrefAttachDialog,
   openXrefManagerDialog,
   promptViewportScale,
@@ -229,6 +233,11 @@ export default {
       openXrefManager: () => openXrefManagerDialog(api, currentViewport()),
       openLayoutManager: () => openLayoutManagerDialog(api, currentViewport()),
       openGroupManager: () => openGroupManagerDialog(api, currentViewport()),
+      // 注释页样式（P-样式）：管理器是对话框，当前样式是下拉弹层。
+      openDimStyleManager: () => openDimStyleManager(api, currentViewport()),
+      openDimStyleCurrent: () => openDimStyleCurrent(api, currentViewport()),
+      openTextStyleManager: () => openTextStyleManager(api, currentViewport()),
+      openTextStyleCurrent: () => openTextStyleCurrent(api, currentViewport()),
       // 2D-B：`focus='missing'` 时块管理器把「未加载的块」放在最上面（命令
       // `cmd:loadBlocks` 用它，不新增 ribbon 页签）。
       openBlockManager: (focus) => openBlockManagerDialog(api, currentViewport(), focus),

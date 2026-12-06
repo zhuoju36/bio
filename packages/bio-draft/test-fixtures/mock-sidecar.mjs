@@ -77,6 +77,44 @@ const header = {
     { name: '梁', color: '#ff0000', aci: 1, visible: true, locked: false },
   ],
   counts: { entities: 3, blocks: 1, xrefs: 1 },
+  // 样式表（协议加法）：sidecar 只转达 acadrust 读出的 DIMSTYLE / STYLE。
+  dimStyles: [
+    {
+      name: 'Standard',
+      textHeight: 2.5,
+      arrowSize: 2.5,
+      extensionOffset: 0.625,
+      extensionExtend: 1.25,
+      dimLineGap: 0.625,
+      precision: 2,
+      scale: 1,
+      textStyle: 'Standard',
+    },
+    {
+      name: '出图',
+      textHeight: 300,
+      arrowSize: 200,
+      extensionOffset: 100,
+      extensionExtend: 200,
+      dimLineGap: 80,
+      precision: 3,
+      scale: 1,
+      textStyle: '宋体',
+      color: '#ff0000',
+    },
+  ],
+  textStyles: [
+    { name: 'Standard', fontFamily: 'txt', height: 0, widthFactor: 1, oblique: 0 },
+    {
+      name: '宋体',
+      fontFamily: 'simsun.ttf',
+      height: 0,
+      widthFactor: 0.8,
+      oblique: 0.1,
+    },
+  ],
+  dimStyleCurrent: '出图',
+  textStyleCurrent: '宋体',
 }
 
 const entities = [

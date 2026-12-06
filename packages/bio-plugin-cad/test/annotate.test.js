@@ -20,6 +20,7 @@ import {
   buildText,
   formatMeasurement,
 } from '../client/annotate.js'
+import { dimensionLabel } from '../client/dimensions.js'
 
 const kinds = (entities) => entities.map((entity) => entity.kind)
 const textOf = (entities) => entities.filter((entity) => entity.kind === 'text').map((entity) => entity.text)
@@ -43,15 +44,16 @@ test('线性标注：一个真实 DIMENSION 图元（三个定义点 + 实测值
   assert.equal(dimension.dimType, 'linear')
   assert.equal(dimension.layer, ANNOTATION_LAYER)
   assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
-  assert.equal(dimension.text, '100')
+  assert.equal(dimension.text, undefined, '无文字替代，由样式精度现算')
+  assert.equal(dimensionLabel(dimension), '100')
   assert.equal(dimension.measurement, 100)
 })
 
 test('线性标注：长边决定量 X 还是量 Y；重合点构不成标注', () => {
   const vertical = buildLinearDimension({ p1: [0, 0], p2: [0, 200], linePoint: [50, 100] })
-  assert.equal(vertical[0].text, '200')
+  assert.equal(dimensionLabel(vertical[0]), '200')
   const horizontal = buildLinearDimension({ p1: [0, 0], p2: [300, 10], linePoint: [150, 100] })
-  assert.equal(horizontal[0].text, '300')
+  assert.equal(dimensionLabel(horizontal[0]), '300')
   assert.deepEqual(buildLinearDimension({ p1: [5, 5], p2: [5, 5], linePoint: [9, 9] }), [])
 })
 
@@ -64,7 +66,7 @@ test('对齐标注：dimType=aligned，长度取两点距离（不是水平投�
   })
   assert.equal(entities[0].kind, 'dimension')
   assert.equal(entities[0].dimType, 'aligned')
-  assert.equal(entities[0].text, '50')
+  assert.equal(dimensionLabel(entities[0]), '50')
   assert.equal(entities[0].measurement, 50)
 })
 
