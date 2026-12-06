@@ -1,0 +1,5 @@
+# OpenNURBS 源码与构建产物：按固定 tag 现拉，不入库（与 3dm-sidecar 一致）。
+build/
+# 随机几何数据集（3dm/NDJSON/expected JSON）由固定种子生成，体积不适合入库；
+# 一键复现：tools/geom-fuzz/run.sh
+out/
