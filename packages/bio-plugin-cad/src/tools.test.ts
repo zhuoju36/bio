@@ -76,6 +76,22 @@ const FAKE_DOCUMENT: DraftDocument = {
   layouts: [],
   xrefs: [],
   groups: [],
+  dimStyles: [
+    {
+      name: 'Standard',
+      textHeight: 2.5,
+      arrowSize: 2.5,
+      extensionOffset: 0.625,
+      extensionExtend: 1.25,
+      dimLineGap: 0.625,
+      precision: 2,
+      scale: 1,
+      textStyle: 'Standard',
+    },
+  ],
+  textStyles: [{ name: 'Standard', fontFamily: 'txt', height: 0, widthFactor: 1, oblique: 0 }],
+  dimStyleCurrent: 'Standard',
+  textStyleCurrent: 'Standard',
   entities: (): readonly DraftEntity[] => [
     { kind: 'line', rawType: 'LINE', layer: '梁', points: [0, 0, 1, 0] },
     { kind: 'text', rawType: 'TEXT', layer: '轴网', points: [0, 0], text: 'B1' },

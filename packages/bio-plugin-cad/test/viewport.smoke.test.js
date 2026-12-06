@@ -424,7 +424,8 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
     const dimension = api.editor.entities.at(-1)
     assert.equal(dimension.kind, 'dimension')
     assert.equal(dimension.dimType, 'linear')
-    assert.equal(dimension.text, '100', '线性标注文字应是测量值 100')
+    assert.equal(dimension.text, undefined, '无文字替代：文字由样式精度现算')
+    assert.equal(dimension.measurement, 100)
     assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
 
     /* 图层：新建 → 当前层 → 可见性 */

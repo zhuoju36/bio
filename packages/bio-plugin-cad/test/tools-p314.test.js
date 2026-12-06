@@ -260,7 +260,8 @@ test('标注：AI 创建的线性标注是真实 DIMENSION（dimType/定义点/�
   assert.ok(dimension, '线性标注应落成真实 dimension 图元')
   assert.equal(dimension.dimType, 'linear')
   assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
-  assert.equal(dimension.text, '100')
+  assert.equal(dimension.text, undefined, '无文字替代，渲染时按样式精度现算')
+  assert.equal(dimension.measurement, 100)
   assert.equal(dimension.layer, '标注', '标注落到「标注」层')
 })
 

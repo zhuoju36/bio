@@ -90,6 +90,19 @@ test('流式组装：header / entity / block / xref / layout / done', async () =
   assert.deepEqual(document.bbox, { minX: 0, minY: 0, maxX: 10, maxY: 5 })
   assert.equal(document.skipped, 0)
 
+  // 样式表（DWG 走 sidecar 时与 DXF 的 wasm 路径同一套契约字段）
+  assert.deepEqual(
+    document.dimStyles.map((style) => style.name),
+    ['Standard', '出图'],
+  )
+  assert.equal(document.dimStyleCurrent, '出图')
+  assert.equal(document.textStyleCurrent, '宋体')
+  const dimStyle = document.dimStyles.find((style) => style.name === '出图')
+  assert.equal(dimStyle?.textHeight, 300)
+  assert.equal(dimStyle?.precision, 3)
+  assert.equal(dimStyle?.color, '#ff0000')
+  assert.equal(document.textStyles.find((style) => style.name === '宋体')?.fontFamily, 'simsun.ttf')
+
   // 图元（与 draft-io 扁平口径一致，契约层完成降级）
   const entities = document.entities()
   assert.equal(entities.length, 3)

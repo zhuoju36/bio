@@ -977,11 +977,14 @@ export const COMMANDS = {
         return noChange('半径标注只支持圆/圆弧；请点击圆或圆弧')
       }
       const [cx, cy, radius] = entity.points
+      const styles = ctx.api?.currentStyles?.() ?? {}
       const entities = buildRadiusDimension({
         center: [cx, cy],
         radius,
         point: [world.x, world.y],
         layer: annotationLayerOf(ctx),
+        textStyle: styles.textStyle,
+        textHeight: styles.textHeight,
       })
       const ids = ctx.editor.addEntities(entities, '半径标注')
       return ids.length > 0 ? ok(`已标注半径 R${Math.round(radius)}`) : noChange('无法生成半径标注')
@@ -1001,11 +1004,14 @@ export const COMMANDS = {
         return noChange('直径标注只支持圆/圆弧；请点击圆或圆弧')
       }
       const [cx, cy, radius] = entity.points
+      const styles = ctx.api?.currentStyles?.() ?? {}
       const entities = buildDiameterDimension({
         center: [cx, cy],
         radius,
         point: [world.x, world.y],
         layer: annotationLayerOf(ctx),
+        textStyle: styles.textStyle,
+        textHeight: styles.textHeight,
       })
       const ids = ctx.editor.addEntities(entities, '直径标注')
       return ids.length > 0 ? ok(`已标注直径 Ø${Math.round(radius * 2)}`) : noChange('无法生成直径标注')
@@ -1018,6 +1024,58 @@ export const COMMANDS = {
     tab: 'annotate',
     group: 'dim',
     kind: 'session',
+  },
+  'cmd:dimStyleManager': {
+    label: '标注样式',
+    hint: '打开标注样式管理器（新建/重命名/删除/参数/设为当前）',
+    icon: 'dimStyle',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openDimStyleManager?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开标注样式管理器')
+    },
+  },
+  'cmd:dimStyleCurrent': {
+    label: '当前标注样式',
+    hint: '下拉选择当前标注样式（选中即生效，不弹阻塞对话框）',
+    icon: 'dimStyleCurrent',
+    tab: 'annotate',
+    group: 'dim',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openDimStyleCurrent?.() === false
+        ? noChange('当前宿主没有弹出层能力')
+        : ok('已打开当前标注样式下拉')
+    },
+  },
+  'cmd:textStyleManager': {
+    label: '文字样式',
+    hint: '打开文字样式管理器（字体/高度/宽高比/倾斜）',
+    icon: 'textStyle',
+    tab: 'annotate',
+    group: 'text',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openTextStyleManager?.() === false
+        ? noChange('当前宿主没有对话框能力')
+        : ok('已打开文字样式管理器')
+    },
+  },
+  'cmd:textStyleCurrent': {
+    label: '当前文字样式',
+    hint: '下拉选择当前文字样式（新文字使用它）',
+    icon: 'textStyleCurrent',
+    tab: 'annotate',
+    group: 'text',
+    kind: 'immediate',
+    run(ctx) {
+      return ctx.ui?.openTextStyleCurrent?.() === false
+        ? noChange('当前宿主没有弹出层能力')
+        : ok('已打开当前文字样式下拉')
+    },
   },
   'tool:text': {
     label: '单行文字',

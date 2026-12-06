@@ -75,6 +75,19 @@ export interface DraftSidecarHeader {
   readonly units?: number
   readonly layers: readonly DraftSidecarLayer[]
   readonly counts: DraftSidecarCounts
+  /**
+   * 标注样式表（DIMSTYLE，协议加法）。
+   *
+   * 条目的字段校验交给契约层（`createDocumentFromRaw`）：sidecar 只转达
+   * acadrust 读出的表，不在这里做第二套降级规则。老 sidecar 没有该字段。
+   */
+  readonly dimStyles?: readonly Readonly<Record<string, unknown>>[]
+  /** 文字样式表（STYLE，协议加法）。 */
+  readonly textStyles?: readonly Readonly<Record<string, unknown>>[]
+  /** 当前标注样式名（`$DIMSTYLE`）。 */
+  readonly dimStyleCurrent?: string
+  /** 当前文字样式名（`$TEXTSTYLE`）。 */
+  readonly textStyleCurrent?: string
 }
 
 /**
@@ -424,7 +437,33 @@ export function parseSidecarHeader(value: unknown): DraftSidecarHeader {
     ...(typeof units === 'number' && Number.isInteger(units) && units > 0 ? { units } : {}),
     layers,
     counts,
+    ...parseSidecarStyleList(value.dimStyles, 'dimStyles'),
+    ...parseSidecarStyleList(value.textStyles, 'textStyles'),
+    ...(typeof value.dimStyleCurrent === 'string' && value.dimStyleCurrent !== ''
+      ? { dimStyleCurrent: value.dimStyleCurrent }
+      : {}),
+    ...(typeof value.textStyleCurrent === 'string' && value.textStyleCurrent !== ''
+      ? { textStyleCurrent: value.textStyleCurrent }
+      : {}),
   }
+}
+
+/**
+ * 解析 header 里的可选样式表：缺省 = 老 sidecar，不报错；给了但不是对象数组
+ * 才是协议错误（那说明产物与后端版本不匹配，静默丢掉会让样式"看起来没有"）。
+ */
+function parseSidecarStyleList(
+  value: unknown,
+  field: 'dimStyles' | 'textStyles',
+): { readonly [key: string]: readonly Readonly<Record<string, unknown>>[] } {
+  if (value === undefined || value === null) return {}
+  if (!Array.isArray(value)) throw protocolError(`header.${field} 应是数组`)
+  const entries: Readonly<Record<string, unknown>>[] = []
+  for (const [index, entry] of value.entries()) {
+    if (!isRecord(entry)) throw protocolError(`header.${field}[${index}] 应是对象`)
+    entries.push(entry)
+  }
+  return { [field]: entries }
 }
 
 /** 可选计数（老 sidecar 没有该字段时按 0；有但不是非负整数才是协议错误）。 */
@@ -953,6 +992,15 @@ async function runSidecar(
       layouts: state.layouts,
       xrefs: state.xrefs,
       groups,
+      // 样式表：sidecar 只转达，字段降级由 createDocumentFromRaw 统一做。
+      ...(header.dimStyles === undefined ? {} : { dimStyles: header.dimStyles as never }),
+      ...(header.textStyles === undefined ? {} : { textStyles: header.textStyles as never }),
+      ...(header.dimStyleCurrent === undefined
+        ? {}
+        : { dimStyleCurrent: header.dimStyleCurrent }),
+      ...(header.textStyleCurrent === undefined
+        ? {}
+        : { textStyleCurrent: header.textStyleCurrent }),
     }
     return { document: createDocumentFromRaw(raw), done }
   } finally {

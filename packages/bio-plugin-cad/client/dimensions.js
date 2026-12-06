@@ -20,6 +20,32 @@
  * 共用本模块，避免三处各写一套展开。
  */
 
+import { findDimStyle, findTextStyle } from './styles.js'
+
+/**
+ * 标注样式解析上下文：`{ dimStyles, textStyles }`（视口每次绘制传入）。
+ *
+ * 为 `null` 时按内置 Standard 渲染——命中测试、框选与旧调用方不需要样式表。
+ */
+export function dimensionStyleContext(entity, styles, options = {}) {
+  const dimStyle = findDimStyle(styles?.dimStyles ?? [], entity?.style)
+  const textStyle = findTextStyle(styles?.textStyles ?? [], dimStyle.textStyle)
+  const dimScale = dimStyle.scale > 0 ? dimStyle.scale : 1
+  const viewScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 0
+  // 屏幕可读下限：参数是图纸单位，缩得很小时按 8px 文字 / 4px 箭头兜底，
+  // 否则 Standard 的 DIMTXT=2.5 在大图上会缩成一个点（AutoCAD 里也一样，
+  // 但演示场景需要"建完就看得见"）。参数够大时以参数为准。
+  const textHeightWorld = Math.max(
+    dimStyle.textHeight * dimScale,
+    viewScale > 0 ? 8 / viewScale : 0,
+  )
+  const arrowWorld = Math.max(
+    dimStyle.arrowSize * dimScale,
+    viewScale > 0 ? 4 / viewScale : 0,
+  )
+  return { dimStyle, textStyle, dimScale, textHeightWorld, arrowWorld }
+}
+
 /** 箭头长度：按测量长度的 4% 取，夹在 [20, 120]（图纸单位）。 */
 export function arrowSize(length) {
   return Math.min(Math.max(length * 0.04, 20), 120)
@@ -30,11 +56,22 @@ export function textOffset(length) {
   return Math.min(Math.max(length * 0.06, 60), 240)
 }
 
-/** 数值 → 标注文字：整数不带小数点，否则最多两位。 */
-export function formatMeasurement(value) {
+/**
+ * 数值 → 标注文字。
+ *
+ * `precision` 来自标注样式（DIMDEC，0–6）：固定小数位的 CAD 口径。缺省 2 位，
+ * 且**整数不带小数点**（旧行为只有这一种；样式精度是新增能力）。
+ */
+export function formatMeasurement(value, precision = null) {
   if (!Number.isFinite(value)) return '—'
-  const rounded = Math.round(value * 100) / 100
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded)
+  // 无样式（AI/旧图元/单测）沿用旧的去尾零；有标注样式时按 DIMDEC 固定小数位。
+  if (!Number.isInteger(precision)) {
+    if (!Number.isFinite(value)) return '—'
+    return String(Math.round(value * 100) / 100)
+  }
+  const places = Math.min(6, Math.max(0, precision))
+  if (places === 0) return String(Math.round(value))
+  return value.toFixed(places)
 }
 
 /** 单位向量；退化时返回 null（构不成方向）。 */
@@ -85,13 +122,13 @@ export function dimensionPoints(entity) {
  * 标注文字：优先图元自己的 `text`（DXF 组码 1 的文字覆盖），
  * 否则按 `measurement` / 两点几何算，再退回直角符号。
  */
-export function dimensionLabel(entity) {
+export function dimensionLabel(entity, precision = null) {
   if (typeof entity.text === 'string' && entity.text !== '') return entity.text
   const points = dimensionPoints(entity)
   if (points === null) return '—'
   const [[x1, y1], [x2, y2]] = points
   if (typeof entity.measurement === 'number' && Number.isFinite(entity.measurement)) {
-    return formatMeasurement(entity.measurement)
+    return formatMeasurement(entity.measurement, precision)
   }
   const measured =
     entity.dimType === 'aligned'
@@ -100,7 +137,7 @@ export function dimensionLabel(entity) {
           // 线性标注沿较长轴量（与 DIMLINEAR 的阅读习惯一致）
           Math.abs(x2 - x1) >= Math.abs(y2 - y1) ? x2 - x1 : y2 - y1,
         )
-  return formatMeasurement(measured)
+  return formatMeasurement(measured, precision)
 }
 
 /**
@@ -109,10 +146,16 @@ export function dimensionLabel(entity) {
  * 返回 `[]` 表示几何退化（两点重合 / 没有三个定义点），调用方应跳过绘制，
  * 而不是画一条零长度线。
  */
-export function dimensionPieces(entity) {
+export function dimensionPieces(entity, styles = null, options = {}) {
   if (entity?.kind !== 'dimension') return []
   const points = dimensionPoints(entity)
   if (points === null) return []
+  const { dimStyle, textStyle, dimScale, textHeightWorld, arrowWorld } =
+    dimensionStyleContext(entity, styles, options)
+  const styled = (piece) => ({
+    ...piece,
+    ...(typeof dimStyle.color === 'string' ? { color: dimStyle.color } : {}),
+  })
   const [[x1, y1], [x2, y2], linePoint] = points
   const dx = x2 - x1
   const dy = y2 - y1
@@ -138,8 +181,14 @@ export function dimensionPieces(entity) {
   if (!(length > 1e-9)) return []
   const normal = unit(-dir[1], dir[0])
   if (normal === null) return []
-  const size = arrowSize(length)
-  const offset = textOffset(length)
+  // 样式参数优先；`arrowSize=0`（样式里显式关掉箭头）才退回旧的比例口径。
+  const size = arrowWorld > 0 ? arrowWorld : arrowSize(length)
+  // 尺寸界线：起点离原点 `extensionOffset`，终点超出尺寸线 `extensionExtend`。
+  const offsetStart = Math.max(0, dimStyle.extensionOffset * dimScale)
+  const extendBeyond = Math.max(0, dimStyle.extensionExtend * dimScale)
+  // 文字与尺寸线的间隙：DIMGAP + 半个字高（文字按中心定位）。
+  const gap = Math.max(0, dimStyle.dimLineGap * dimScale)
+  const offset = textHeightWorld > 0 ? gap + textHeightWorld / 2 : textOffset(length)
   const mid = [(d1[0] + d2[0]) / 2, (d1[1] + d2[1]) / 2]
   const layer = entity.layer ?? '0'
   const extension = (from, to) => unit(to[0] - from[0], to[1] - from[1]) ?? normal
@@ -147,21 +196,43 @@ export function dimensionPieces(entity) {
   const ext2 = extension([x2, y2], d2)
 
   const pieces = [
-    // 尺寸界线：从原点到尺寸线，再向外延伸 2 倍箭头长度。
-    line(x1, y1, d1[0] + ext1[0] * size * 2, d1[1] + ext1[1] * size * 2, layer),
-    line(x2, y2, d2[0] + ext2[0] * size * 2, d2[1] + ext2[1] * size * 2, layer),
+    // 尺寸界线：从"偏移后的原点"到尺寸线 + 超出段（AutoCAD 的 DIMEXO / DIMEXE）。
+    styled(
+      line(
+        x1 + ext1[0] * offsetStart,
+        y1 + ext1[1] * offsetStart,
+        d1[0] + ext1[0] * extendBeyond,
+        d1[1] + ext1[1] * extendBeyond,
+        layer,
+      ),
+    ),
+    styled(
+      line(
+        x2 + ext2[0] * offsetStart,
+        y2 + ext2[1] * offsetStart,
+        d2[0] + ext2[0] * extendBeyond,
+        d2[1] + ext2[1] * extendBeyond,
+        layer,
+      ),
+    ),
     // 尺寸线
-    line(d1[0], d1[1], d2[0], d2[1], layer),
+    styled(line(d1[0], d1[1], d2[0], d2[1], layer)),
   ]
   pieces.push(
-    ...arrowHead(d1[0], d1[1], [-dir[0], -dir[1]], size, layer),
-    ...arrowHead(d2[0], d2[1], dir, size, layer),
+    ...arrowHead(d1[0], d1[1], [-dir[0], -dir[1]], size, layer).map(styled),
+    ...arrowHead(d2[0], d2[1], dir, size, layer).map(styled),
   )
   pieces.push({
     kind: 'text',
     layer,
+    ...(typeof dimStyle.color === 'string' ? { color: dimStyle.color } : {}),
     points: [mid[0] + normal[0] * offset, mid[1] + normal[1] * offset],
-    text: dimensionLabel(entity),
+    text: dimensionLabel(entity, dimStyle.precision),
+    // 渲染用：文字按标注样式的字高与文字样式（字体/宽高比/倾斜）。
+    textHeight: textHeightWorld,
+    ...(textStyle.widthFactor !== 1 ? { widthFactor: textStyle.widthFactor } : {}),
+    ...(textStyle.oblique !== 0 ? { oblique: textStyle.oblique } : {}),
+    ...(textStyle.fontFamily !== 'txt' ? { fontFamily: textStyle.fontFamily } : {}),
   })
   return pieces
 }

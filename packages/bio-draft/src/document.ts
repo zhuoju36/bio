@@ -1,9 +1,10 @@
-import { DRAFT_ENTITY_KINDS } from './types.ts'
+import { DRAFT_ENTITY_KINDS, STANDARD_DIM_STYLE, STANDARD_TEXT_STYLE } from './types.ts'
 import type {
   DraftAttribute,
   DraftBackend,
   DraftBBox,
   DraftBlock,
+  DraftDimStyle,
   DraftDimensionType,
   DraftDocument,
   DraftEntity,
@@ -12,7 +13,10 @@ import type {
   DraftLayout,
   DraftLoop,
   DraftQuery,
+  DraftSaveInput,
   DraftService,
+  DraftStyleWarning,
+  DraftTextStyle,
   DraftXref,
 } from './types.ts'
 
@@ -30,6 +34,38 @@ interface RawDrawing {
   readonly layouts?: readonly RawLayout[]
   readonly xrefs?: readonly RawXref[]
   readonly groups?: readonly RawGroup[]
+  /** 标注样式表（draft-rs 读出的 DIMSTYLE 扁平列表）。 */
+  readonly dimStyles?: readonly RawDimStyle[]
+  /** 文字样式表（STYLE）。 */
+  readonly textStyles?: readonly RawTextStyle[]
+  /** 当前标注样式名（`$DIMSTYLE`）。 */
+  readonly dimStyleCurrent?: string
+  /** 当前文字样式名（`$TEXTSTYLE`）。 */
+  readonly textStyleCurrent?: string
+}
+
+/** 后端返回的标注样式（字段可能缺失/类型不对，解析时降级）。 */
+interface RawDimStyle {
+  readonly name?: unknown
+  readonly textHeight?: unknown
+  readonly arrowSize?: unknown
+  readonly extensionOffset?: unknown
+  readonly extensionExtend?: unknown
+  readonly dimLineGap?: unknown
+  readonly precision?: unknown
+  readonly scale?: unknown
+  readonly textStyle?: unknown
+  readonly color?: unknown
+}
+
+/** 后端返回的文字样式。 */
+interface RawTextStyle {
+  readonly name?: unknown
+  readonly fontFamily?: unknown
+  readonly bigFont?: unknown
+  readonly height?: unknown
+  readonly widthFactor?: unknown
+  readonly oblique?: unknown
 }
 
 /** 后端返回的图层颜色（P325）。 */
@@ -63,6 +99,12 @@ interface RawEntity {
   readonly textPoint?: readonly number[]
   readonly measurement?: number
   readonly style?: string
+  /** 文字高度（图纸单位；仅 `text`） */
+  readonly textHeight?: number
+  /** 文字宽高比（仅 `text`） */
+  readonly widthFactor?: number
+  /** 文字倾斜角（弧度；仅 `text`） */
+  readonly oblique?: number
   readonly attachment?: number
   readonly textRotation?: number
   readonly width?: number
@@ -203,6 +245,16 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
   const textPoint = isFiniteTriple(raw.textPoint) ? raw.textPoint : undefined
   const measurement = finiteNumber(raw.measurement)
   const style = typeof raw.style === 'string' && raw.style !== '' ? raw.style : undefined
+  const textHeight =
+    typeof raw.textHeight === 'number' && Number.isFinite(raw.textHeight) && raw.textHeight > 0
+      ? raw.textHeight
+      : undefined
+  const widthFactor =
+    typeof raw.widthFactor === 'number' && Number.isFinite(raw.widthFactor) && raw.widthFactor > 0
+      ? raw.widthFactor
+      : undefined
+  const oblique =
+    typeof raw.oblique === 'number' && Number.isFinite(raw.oblique) ? raw.oblique : undefined
   const attachment = integerInRange(raw.attachment, 1, 9)
   const textRotation = finiteNumber(raw.textRotation)
   const width = finiteNumber(raw.width)
@@ -230,6 +282,9 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
     ...(textPoint === undefined ? {} : { textPoint }),
     ...(measurement === undefined ? {} : { measurement }),
     ...(style === undefined ? {} : { style }),
+    ...(textHeight === undefined ? {} : { textHeight }),
+    ...(widthFactor === undefined ? {} : { widthFactor }),
+    ...(oblique === undefined ? {} : { oblique }),
     ...(attachment === undefined ? {} : { attachment }),
     ...(textRotation === undefined ? {} : { textRotation }),
     ...(width === undefined ? {} : { width }),
@@ -434,6 +489,118 @@ function toLayouts(value: unknown): readonly DraftLayout[] {
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
 
 /**
+ * 有限数值或回退值。
+ *
+ * 样式参数坏掉（NaN / 字符串 / 缺失）时**单字段回退**，不丢整个样式：
+ * 打开一张手改坏的图纸时，样式还在、只是某项回到缺省，比整张样式表消失好。
+ */
+function numberOr(value: unknown, fallback: number, { positive = false } = {}): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  if (positive && value <= 0) return fallback
+  return value
+}
+
+/** 文字样式/标注样式名：去空白、非空才算。 */
+function styleName(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+}
+
+/**
+ * 标注样式表（DIMSTYLE）：逐条降级 + 保证内置 `Standard`。
+ *
+ * 表名在 DXF 里不区分大小写：重复名只保留第一条（后面的不会让界面出现两个
+ * 同名样式）。`Standard` 缺失时补在**最前面**——它必须始终可作为回退目标。
+ */
+export function toDimStyles(value: unknown): readonly DraftDimStyle[] {
+  if (!Array.isArray(value)) return [STANDARD_DIM_STYLE]
+  const styles: DraftDimStyle[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawDimStyle
+    const name = styleName(raw.name)
+    if (name === null || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    const color =
+      typeof raw.color === 'string' && HEX_COLOR.test(raw.color)
+        ? raw.color.toLowerCase()
+        : undefined
+    const precision = numberOr(raw.precision, STANDARD_DIM_STYLE.precision)
+    styles.push({
+      name,
+      textHeight: Math.max(0, numberOr(raw.textHeight, STANDARD_DIM_STYLE.textHeight)),
+      arrowSize: Math.max(0, numberOr(raw.arrowSize, STANDARD_DIM_STYLE.arrowSize)),
+      extensionOffset: Math.max(
+        0,
+        numberOr(raw.extensionOffset, STANDARD_DIM_STYLE.extensionOffset),
+      ),
+      extensionExtend: Math.max(
+        0,
+        numberOr(raw.extensionExtend, STANDARD_DIM_STYLE.extensionExtend),
+      ),
+      dimLineGap: Math.max(0, numberOr(raw.dimLineGap, STANDARD_DIM_STYLE.dimLineGap)),
+      // 契约声明的精度是 0–6：文件里的 8/负数一律夹住（DIMDEC 允许更大，
+      // 但界面只暴露 0–6，读入时就收在契约范围内）。
+      precision: Math.min(6, Math.max(0, Math.round(precision))),
+      scale: numberOr(raw.scale, STANDARD_DIM_STYLE.scale, { positive: true }),
+      textStyle: styleName(raw.textStyle) ?? STANDARD_DIM_STYLE.textStyle,
+      ...(color === undefined ? {} : { color }),
+    })
+  }
+  if (!styles.some((style) => style.name.toLowerCase() === 'standard')) {
+    styles.unshift(STANDARD_DIM_STYLE)
+  }
+  return styles
+}
+
+/** 文字样式表（STYLE）：逐条降级 + 保证内置 `Standard`。 */
+export function toTextStyles(value: unknown): readonly DraftTextStyle[] {
+  if (!Array.isArray(value)) return [STANDARD_TEXT_STYLE]
+  const styles: DraftTextStyle[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawTextStyle
+    const name = styleName(raw.name)
+    if (name === null || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    const bigFont = styleName(raw.bigFont)
+    styles.push({
+      name,
+      fontFamily: styleName(raw.fontFamily) ?? STANDARD_TEXT_STYLE.fontFamily,
+      ...(bigFont === null ? {} : { bigFont }),
+      height: Math.max(0, numberOr(raw.height, 0)),
+      widthFactor: numberOr(raw.widthFactor, 1, { positive: true }),
+      oblique: numberOr(raw.oblique, 0),
+    })
+  }
+  if (!styles.some((style) => style.name.toLowerCase() === 'standard')) {
+    styles.unshift(STANDARD_TEXT_STYLE)
+  }
+  return styles
+}
+
+/**
+ * 当前样式名：声明值在表里（不区分大小写）就用表里的原名，否则 `Standard`。
+ *
+ * 用表里的原大小写而不是 header 的写法：界面/保存都以表为准，避免
+ * `standard` / `Standard` 两个"看起来不同"的当前样式名。
+ */
+export function resolveCurrentStyle(
+  declared: unknown,
+  styles: readonly { readonly name: string }[],
+): string {
+  const name = styleName(declared)
+  if (name !== null) {
+    const match = styles.find((style) => style.name.toLowerCase() === name.toLowerCase())
+    if (match !== undefined) return match.name
+  }
+  return (
+    styles.find((style) => style.name.toLowerCase() === 'standard')?.name ?? 'Standard'
+  )
+}
+
+/**
  * 图层颜色（P325）：坏条目单丢，图层本身不受影响。
  *
  * 降级口径与其它后端字段一致——**颜色坏了丢颜色，不丢图层**：图纸还是能打开，
@@ -554,6 +721,9 @@ export function createDocumentFromRaw(rawInput: unknown): DraftDocument {
       ? rawUnits
       : undefined
 
+  const dimStyles = toDimStyles(raw?.dimStyles)
+  const textStyles = toTextStyles(raw?.textStyles)
+
   return {
     format: raw?.format === 'dwg' ? 'dwg' : 'dxf',
     layers: Array.isArray(raw?.layers) ? raw.layers.filter((name) => typeof name === 'string') : [],
@@ -565,6 +735,10 @@ export function createDocumentFromRaw(rawInput: unknown): DraftDocument {
     layouts: toLayouts(raw?.layouts),
     xrefs: toXrefs(raw?.xrefs),
     groups: toGroups(raw?.groups, entities.length),
+    dimStyles,
+    textStyles,
+    dimStyleCurrent: resolveCurrentStyle(raw?.dimStyleCurrent, dimStyles),
+    textStyleCurrent: resolveCurrentStyle(raw?.textStyleCurrent, textStyles),
     entities(query?: DraftQuery) {
       if (!query) return entities
       const layerSet = query.layers ? new Set(query.layers) : null
@@ -611,6 +785,9 @@ function entityToJson(entity: DraftEntity): Record<string, unknown> {
     ...(entity.textPoint === undefined ? {} : { textPoint: entity.textPoint }),
     ...(entity.measurement === undefined ? {} : { measurement: entity.measurement }),
     ...(entity.style === undefined ? {} : { style: entity.style }),
+    ...(entity.textHeight === undefined ? {} : { textHeight: entity.textHeight }),
+    ...(entity.widthFactor === undefined ? {} : { widthFactor: entity.widthFactor }),
+    ...(entity.oblique === undefined ? {} : { oblique: entity.oblique }),
     ...(entity.attachment === undefined ? {} : { attachment: entity.attachment }),
     ...(entity.textRotation === undefined ? {} : { textRotation: entity.textRotation }),
     ...(entity.width === undefined ? {} : { width: entity.width }),
@@ -634,6 +811,102 @@ function blockToJson(block: DraftBlock): Record<string, unknown> {
 }
 
 /**
+ * 规整后的保存输入：样式表/当前样式一定存在（不会再是 undefined）。
+ *
+ * 服务端路由据此把 `dimStyleCurrent` 等直接交给 `save`，并通过
+ * `exactOptionalPropertyTypes` 的检查。
+ */
+export interface DraftNormalizedSaveInput extends DraftSaveInput {
+  readonly dimStyles: readonly DraftDimStyle[]
+  readonly textStyles: readonly DraftTextStyle[]
+  readonly dimStyleCurrent: string
+  readonly textStyleCurrent: string
+}
+
+/** 保存前规整样式引用的结果：规整后的输入 + 需要展示的 warning。 */
+export interface DraftNormalizedSave {
+  readonly input: DraftNormalizedSaveInput
+  readonly warnings: readonly DraftStyleWarning[]
+}
+
+/**
+ * 保存前校验样式引用：悬空的 `style` 名回退 `Standard` 并产出可读 warning。
+ *
+ * 为什么不在后端抛错：用户只是把一个标注/文字的样式名留在了被删除的样式上，
+ * 这不该让整张图存不出去。回退是**有记录的**（warning 里带原样式名与位置），
+ * 界面据此提示"某某图元的样式 X 已回退 Standard"，而不是悄悄改掉。
+ *
+ * 样式表本身也在这里规整（补 `Standard`、夹参数），所以保存一定写出合法表。
+ */
+export function normalizeStyleReferences(input: DraftSaveInput): DraftNormalizedSave {
+  const textStyles = toTextStyles(input.textStyles)
+  const textStyleNames = new Set(textStyles.map((style) => style.name.toLowerCase()))
+  const warnings: DraftStyleWarning[] = []
+  // 标注样式引用的文字样式（DIMTXSTY）也要在表里：悬空时回退 Standard 并记录。
+  const dimStyles = toDimStyles(input.dimStyles).map((style) => {
+    if (style.textStyle.toLowerCase() === 'standard') return style
+    if (textStyleNames.has(style.textStyle.toLowerCase())) return style
+    warnings.push({
+      kind: 'dimension-style',
+      style: style.textStyle,
+      fallback: 'Standard',
+      where: `标注样式「${style.name}」`,
+      message:
+        `标注样式「${style.name}」的文字样式「${style.textStyle}」不存在：` +
+        '已回退为 Standard 保存。若要保留该字体，请先创建同名文字样式。',
+    })
+    return { ...style, textStyle: 'Standard' }
+  })
+  const dimNames = new Set(dimStyles.map((style) => style.name.toLowerCase()))
+  const textNames = new Set(textStyles.map((style) => style.name.toLowerCase()))
+
+  const fix = (entity: DraftEntity, where: string): DraftEntity => {
+    if (entity.kind !== 'dimension' && entity.kind !== 'text') return entity
+    const declared =
+      typeof entity.style === 'string' && entity.style.trim() !== ''
+        ? entity.style.trim()
+        : undefined
+    if (declared === undefined) return entity
+    const exists = entity.kind === 'dimension' ? dimNames.has(declared.toLowerCase()) : textNames.has(declared.toLowerCase())
+    if (exists) return entity
+    warnings.push({
+      kind: entity.kind,
+      style: declared,
+      fallback: 'Standard',
+      where,
+      message:
+        `${where}的${entity.kind === 'dimension' ? '标注' : '文字'}样式「${declared}」不存在：` +
+        '已回退为 Standard 保存。若要保留该样式，请先创建同名样式。',
+    })
+    return { ...entity, style: 'Standard' }
+  }
+
+  const entities = input.entities.map((entity, index) => fix(entity, `第 ${index} 个图元`))
+  const blocks =
+    input.blocks === undefined
+      ? undefined
+      : input.blocks.map((block) => ({
+          ...block,
+          entities: block.entities.map((entity, index) =>
+            fix(entity, `块「${block.name}」第 ${index} 个图元`),
+          ),
+        }))
+
+  return {
+    input: {
+      ...input,
+      entities,
+      ...(blocks === undefined ? {} : { blocks }),
+      dimStyles,
+      textStyles,
+      dimStyleCurrent: resolveCurrentStyle(input.dimStyleCurrent, dimStyles),
+      textStyleCurrent: resolveCurrentStyle(input.textStyleCurrent, textStyles),
+    },
+    warnings,
+  }
+}
+
+/**
  * 用给定后端创建图纸服务。
  *
  * 契约与后端之间只有 `read(bytes, format) → JSON` 一个接触面，
@@ -651,14 +924,25 @@ export function createDraftService(backend: DraftBackend): DraftService {
     async save(input, format = 'dxf') {
       if (format !== 'dxf') throw new Error(`暂不支持写出 ${format}：v0 只保证 DXF`)
       if (input.entities.length === 0) throw new Error('没有可写出的图元')
+      // 悬空样式引用在这里**回退 Standard**（并交给调用方 warning），而不是
+      // 让后端抛错把整个保存搞失败：用户只画了一个标错样式的标注，不该丢整张图。
+      const normalized = normalizeStyleReferences(input)
       const json = JSON.stringify({
-        layers: input.layers,
-        ...(input.layerColors === undefined ? {} : { layerColors: input.layerColors }),
-        entities: input.entities.map(entityToJson),
-        ...(input.blocks === undefined ? {} : { blocks: input.blocks.map(blockToJson) }),
-        ...(input.layouts === undefined ? {} : { layouts: input.layouts }),
-        ...(input.xrefs === undefined ? {} : { xrefs: input.xrefs }),
-        ...(input.groups === undefined ? {} : { groups: input.groups }),
+        layers: normalized.input.layers,
+        ...(normalized.input.layerColors === undefined
+          ? {}
+          : { layerColors: normalized.input.layerColors }),
+        entities: normalized.input.entities.map(entityToJson),
+        ...(normalized.input.blocks === undefined
+          ? {}
+          : { blocks: normalized.input.blocks.map(blockToJson) }),
+        ...(normalized.input.layouts === undefined ? {} : { layouts: normalized.input.layouts }),
+        ...(normalized.input.xrefs === undefined ? {} : { xrefs: normalized.input.xrefs }),
+        ...(normalized.input.groups === undefined ? {} : { groups: normalized.input.groups }),
+        dimStyles: normalized.input.dimStyles ?? [STANDARD_DIM_STYLE],
+        textStyles: normalized.input.textStyles ?? [STANDARD_TEXT_STYLE],
+        dimStyleCurrent: normalized.input.dimStyleCurrent ?? 'Standard',
+        textStyleCurrent: normalized.input.textStyleCurrent ?? 'Standard',
       })
       return backend.write(json, 'dxf')
     },
@@ -682,6 +966,10 @@ export function createMemoryBackend(drawing: {
   layouts?: readonly DraftLayout[]
   xrefs?: readonly DraftXref[]
   groups?: readonly DraftGroup[]
+  dimStyles?: readonly DraftDimStyle[]
+  textStyles?: readonly DraftTextStyle[]
+  dimStyleCurrent?: string
+  textStyleCurrent?: string
 }): DraftBackend {
   const entities: RawEntity[] = drawing.entities.map((entity) => {
     // `entityToJson` 的返回是给后端的宽 Record；这里补回读取侧的形状。
@@ -703,6 +991,10 @@ export function createMemoryBackend(drawing: {
     ...(drawing.layouts === undefined ? {} : { layouts: drawing.layouts }),
     ...(drawing.xrefs === undefined ? {} : { xrefs: drawing.xrefs }),
     ...(drawing.groups === undefined ? {} : { groups: drawing.groups }),
+    dimStyles: toDimStyles(drawing.dimStyles),
+    textStyles: toTextStyles(drawing.textStyles),
+    dimStyleCurrent: resolveCurrentStyle(drawing.dimStyleCurrent, toDimStyles(drawing.dimStyles)),
+    textStyleCurrent: resolveCurrentStyle(drawing.textStyleCurrent, toTextStyles(drawing.textStyles)),
   }
   const json = JSON.stringify(payload)
 

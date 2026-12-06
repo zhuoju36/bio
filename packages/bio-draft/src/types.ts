@@ -131,8 +131,14 @@ export interface DraftEntity {
   readonly textPoint?: readonly [number, number, number]
   /** `dimension` 的实测值（DXF 组码 42）。 */
   readonly measurement?: number
-  /** `dimension` 的标注样式名。 */
+  /** `dimension` 的标注样式名 / `text` 的文字样式名。 */
   readonly style?: string
+  /** `text` 的文字高度（图纸单位，DXF 组码 40）；缺省时渲染方按样式高度。 */
+  readonly textHeight?: number
+  /** `text` 的宽高比（DXF 组码 41）；缺省 1。 */
+  readonly widthFactor?: number
+  /** `text` 的倾斜角（弧度，DXF 组码 50 以度存储）；缺省 0。 */
+  readonly oblique?: number
   /** `dimension` 的文字附着点（1–9）。 */
   readonly attachment?: number
   /** `dimension` 的文字旋转角（弧度）。 */
@@ -250,6 +256,114 @@ export interface DraftBBox {
   readonly maxY: number
 }
 
+/**
+ * 标注样式（对应 DXF DIMSTYLE）。
+ *
+ * 只收界面与渲染真正用到的参数。DIMSTYLE 里还有公差、换算单位、箭头块等
+ * 几十个字段，本契约**不假装支持**：它们既不进模型，也没有对应界面。
+ *
+ * 单位都是图纸单位（与 `DraftEntity.points` 同一坐标系）；`scale` 是
+ * AutoCAD 的 DIMSCALE（总比例），渲染时尺寸 = 参数 × `scale`。
+ */
+export interface DraftDimStyle {
+  /** 样式名（DXF 表名不区分大小写，但保留原名的大小写） */
+  readonly name: string
+  /** 标注文字高度（DIMTXT） */
+  readonly textHeight: number
+  /** 箭头大小（DIMASZ） */
+  readonly arrowSize: number
+  /** 尺寸界线相对尺寸界线原点的偏移（DIMEXO） */
+  readonly extensionOffset: number
+  /** 尺寸界线超出尺寸线的长度（DIMEXE） */
+  readonly extensionExtend: number
+  /** 尺寸线与文字之间的间隙（DIMGAP） */
+  readonly dimLineGap: number
+  /** 线性标注小数位（0–6，DIMDEC） */
+  readonly precision: number
+  /** 标注总比例（DIMSCALE），> 0 */
+  readonly scale: number
+  /** 标注文字使用的文字样式名（DIMTXSTY） */
+  readonly textStyle: string
+  /**
+   * 标注颜色 `#rrggbb`（DIMCLRD）。
+   *
+   * DXF 的 DIMSTYLE 只存 ACAD 索引色：写回时取**最接近**的索引色，因此
+   * 重新打开后颜色可能略有偏差（不是静默丢弃，但也不是真彩色）。
+   */
+  readonly color?: string
+}
+
+/**
+ * 文字样式（对应 DXF STYLE）。
+ *
+ * **没有颜色字段**：DXF 的 STYLE 表不存颜色，文字颜色来自图元/图层。
+ * 这里不提供写不进文件的参数，避免"改了却静默丢失"。
+ */
+export interface DraftTextStyle {
+  /** 样式名 */
+  readonly name: string
+  /**
+   * 字体族（对应 DXF 主字体文件名，组码 3）。
+   *
+   * 可以是 SHX 名（`txt`）或字体文件名（`simsun.ttf`）；浏览器渲染时按
+   * 系统已安装字体匹配，缺字体则回退到系统默认字体（不阻塞打开）。
+   */
+  readonly fontFamily: string
+  /** 大字体文件名（组码 4，中文图纸常见 `bigfont.shx`） */
+  readonly bigFont?: string
+  /** 固定文字高度（0 = 可变，由文字图元自己的高度决定） */
+  readonly height: number
+  /** 宽高比（组码 41），> 0 */
+  readonly widthFactor: number
+  /** 倾斜角（弧度；DXF 组码 50 以度存储） */
+  readonly oblique: number
+}
+
+/** 内置标注样式 `Standard`（与 AutoCAD 的 DXF 缺省一致）。 */
+export const STANDARD_DIM_STYLE: DraftDimStyle = Object.freeze({
+  name: 'Standard',
+  textHeight: 2.5,
+  arrowSize: 2.5,
+  extensionOffset: 0.625,
+  extensionExtend: 1.25,
+  dimLineGap: 0.625,
+  precision: 2,
+  scale: 1,
+  textStyle: 'Standard',
+})
+
+/** 内置文字样式 `Standard`（字体族 `txt`，高度为可变）。 */
+export const STANDARD_TEXT_STYLE: DraftTextStyle = Object.freeze({
+  name: 'Standard',
+  fontFamily: 'txt',
+  height: 0,
+  widthFactor: 1,
+  oblique: 0,
+})
+
+/**
+ * 保存时发现并回退的样式引用（悬空 style 名）。
+ *
+ * `message` 是给人看的中文；保存接口把它作为 warning 返回，界面据此提示，
+ * **不静默**把实体改成 Standard。
+ */
+export interface DraftStyleWarning {
+  /**
+   * `dimension` / `text`：图元引用了不存在的样式；
+   * `dimension-style`：标注样式引用了不存在的文字样式（DIMTXSTY）。
+   */
+  readonly kind: 'dimension' | 'text' | 'dimension-style'
+  /** 悬空样式名（文件里引用的那个） */
+  readonly style: string
+  /** 回退后的样式名（恒为 `Standard`） */
+  readonly fallback: string
+  /** 图元在本次输入里的位置（顶层下标；块内图元时为 `块名#序号`） */
+  readonly where: string
+  /** 可读说明 */
+  readonly message: string
+}
+
+
 /** 图元查询条件。全部为 AND 语义。 */
 export interface DraftQuery {
   /** 限定图层（精确匹配）。 */
@@ -305,6 +419,16 @@ export interface DraftDocument {
   readonly xrefs: readonly DraftXref[]
   /** 命名编组；没有时为 `[]`。 */
   readonly groups: readonly DraftGroup[]
+  /**
+   * 标注样式表；至少含内置 `Standard`（旧图没有 DIMSTYLE 表时由契补充）。
+   */
+  readonly dimStyles: readonly DraftDimStyle[]
+  /** 文字样式表；至少含内置 `Standard`。 */
+  readonly textStyles: readonly DraftTextStyle[]
+  /** 当前标注样式名（`$DIMSTYLE`）；缺失/悬空时回退 `Standard`。 */
+  readonly dimStyleCurrent: string
+  /** 当前文字样式名（`$TEXTSTYLE`）；缺失/悬空时回退 `Standard`。 */
+  readonly textStyleCurrent: string
   /** 按条件取图元。 */
   entities(query?: DraftQuery): readonly DraftEntity[]
 }
@@ -352,6 +476,14 @@ export interface DraftSaveInput {
   readonly xrefs?: readonly DraftXref[]
   /** 命名编组；成员是 `entities` 的下标。 */
   readonly groups?: readonly DraftGroup[]
+  /** 标注样式表；缺省写内置 `Standard`。 */
+  readonly dimStyles?: readonly DraftDimStyle[]
+  /** 文字样式表；缺省写内置 `Standard`。 */
+  readonly textStyles?: readonly DraftTextStyle[]
+  /** 当前标注样式名；缺省 `Standard`（必须在 `dimStyles` 里）。 */
+  readonly dimStyleCurrent?: string
+  /** 当前文字样式名；缺省 `Standard`（必须在 `textStyles` 里）。 */
+  readonly textStyleCurrent?: string
 }
 
 /** 图纸服务（挂到 `ctx.draft`）。 */

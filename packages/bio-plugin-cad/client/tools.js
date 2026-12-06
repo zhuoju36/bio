@@ -250,7 +250,7 @@ export function requiredPoints(toolId) {
 }
 
 /** 由已收集的点构造图元。 */
-function buildEntities(toolId, points) {
+function buildEntities(toolId, points, options = {}) {
   if (toolId === 'point') {
     return [{ kind: 'point', points: [points[0][0], points[0][1]] }]
   }
@@ -288,6 +288,7 @@ function buildEntities(toolId, points) {
       p2: [x2, y2],
       linePoint: [lx, ly],
       aligned: false,
+      style: options.dimStyle,
     })
   }
   if (toolId === 'dimAligned') {
@@ -298,12 +299,19 @@ function buildEntities(toolId, points) {
       p2: [x2, y2],
       linePoint: [lx, ly],
       aligned: true,
+      style: options.dimStyle,
     })
   }
   if (toolId === 'dimAngular') {
     if (points.length < 3) return []
     const [[vx, vy], [ax, ay], [bx, by]] = points
-    return buildAngularDimension({ vertex: [vx, vy], legA: [ax, ay], legB: [bx, by] })
+    return buildAngularDimension({
+      vertex: [vx, vy],
+      legA: [ax, ay],
+      legB: [bx, by],
+      textStyle: options.textStyle,
+      textHeight: options.textHeight,
+    })
   }
   if (toolId === 'polyline') {
     if (points.length < 2) return []
@@ -318,9 +326,15 @@ function buildEntities(toolId, points) {
  * @param toolId 工具 id
  * @param layer 新图元所属图层
  */
-export function createToolSession(toolId, layer) {
+export function createToolSession(toolId, layer, options = {}) {
   /** 已收集的点。 */
   let points = []
+  /** 新建标注/文字要落的样式（当前样式；视口在 setTool 时给定）。 */
+  const styles = {
+    dimStyle: typeof options.dimStyle === 'string' ? options.dimStyle : undefined,
+    textStyle: typeof options.textStyle === 'string' ? options.textStyle : undefined,
+    textHeight: Number.isFinite(options.textHeight) ? options.textHeight : undefined,
+  }
 
   return {
     toolId,
@@ -374,7 +388,7 @@ export function createToolSession(toolId, layer) {
       const need = requiredPoints(toolId)
       if (points.length < need) return { done: false, entities: [] }
 
-      const entities = buildEntities(toolId, points)
+      const entities = buildEntities(toolId, points, styles)
       const discarded = entities.length === 0
       points = []
       return {
@@ -398,7 +412,7 @@ export function createToolSession(toolId, layer) {
         return { done: true, entities: [] }
       }
       if (toolId !== 'polyline') return { done: true, entities: [] }
-      const entities = buildEntities(toolId, points)
+      const entities = buildEntities(toolId, points, styles)
       const count = points.length
       points = []
       return {
@@ -429,21 +443,34 @@ export function createToolSession(toolId, layer) {
       if (toolId === 'dimLinear' || toolId === 'dimAligned') {
         if (withCursor.length < 3) return [{ kind: 'polyline', points: withCursor.flat() }]
         const [[x1, y1], [x2, y2], [lx, ly]] = withCursor
+        // 预览也带当前样式：落下来的样子与预览一致（字高/箭头/精度）。
         return buildLinearDimension({
           p1: [x1, y1],
           p2: [x2, y2],
           linePoint: [lx, ly],
           aligned: toolId === 'dimAligned',
+          style: styles.dimStyle,
         })
       }
       if (toolId === 'dimAngular') {
         if (withCursor.length < 3) return [{ kind: 'polyline', points: withCursor.flat() }]
         const [[vx, vy], [ax, ay], [bx, by]] = withCursor
-        return buildAngularDimension({ vertex: [vx, vy], legA: [ax, ay], legB: [bx, by] })
+        return buildAngularDimension({
+      vertex: [vx, vy],
+      legA: [ax, ay],
+      legB: [bx, by],
+      textStyle: options.textStyle,
+      textHeight: options.textHeight,
+    })
       }
       if (toolId === 'leader') {
         if (withCursor.length < 3) return [{ kind: 'polyline', points: withCursor.flat() }]
-        return buildLeader({ points: withCursor.slice(0, 3), label: '' })
+        return buildLeader({
+          points: withCursor.slice(0, 3),
+          label: '',
+          textStyle: styles.textStyle,
+          textHeight: styles.textHeight,
+        })
       }
       if (TOOLS[toolId]?.command || toolId === 'polyline' || toolId === 'line') {
         return [{ kind: 'polyline', points: withCursor.flat() }]

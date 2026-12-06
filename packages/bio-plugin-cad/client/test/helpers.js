@@ -72,6 +72,45 @@ export const DRAWING = {
   layerColors: [],
   bbox: { minX: -100, minY: -300, maxX: 500, maxY: 100 },
   skipped: 0,
+  // 样式表：一个自定义标注样式 + 一个自定义文字样式，当前标注样式是自定义的。
+  dimStyles: [
+    {
+      name: 'Standard',
+      textHeight: 2.5,
+      arrowSize: 2.5,
+      extensionOffset: 0.625,
+      extensionExtend: 1.25,
+      dimLineGap: 0.625,
+      precision: 2,
+      scale: 1,
+      textStyle: 'Standard',
+    },
+    {
+      name: '出图',
+      textHeight: 300,
+      arrowSize: 200,
+      extensionOffset: 100,
+      extensionExtend: 200,
+      dimLineGap: 80,
+      precision: 3,
+      scale: 1,
+      textStyle: '宋体',
+      color: '#ff0000',
+    },
+  ],
+  textStyles: [
+    { name: 'Standard', fontFamily: 'txt', height: 0, widthFactor: 1, oblique: 0 },
+    {
+      name: '宋体',
+      fontFamily: 'simsun.ttf',
+      bigFont: 'bigfont.shx',
+      height: 0,
+      widthFactor: 0.8,
+      oblique: 0.17453292519943295,
+    },
+  ],
+  dimStyleCurrent: '出图',
+  textStyleCurrent: 'Standard',
   blocks: [
     {
       name: 'COLUMN',
