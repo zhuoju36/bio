@@ -98,7 +98,7 @@ test('映射：可见注册表命令都有一条外壳命令，id 带插件命�
   for (const id of ids) assert.match(id, /^cad\.[^\s]+$/)
   for (const command of commands) {
     assert.ok(
-      ['cad.start', 'cad.layout', 'cad.annotate', 'file'].includes(command.tab),
+      ['cad.start', 'cad.manage', 'cad.layout', 'cad.annotate', 'file'].includes(command.tab),
       `未知页签 ${command.tab}`,
     )
   }
@@ -127,12 +127,12 @@ test('映射：页签/分组/标题/图标/提示/尺寸与 commands.js 注册�
   assert.equal(line.title, lineSpec.label, '按钮文字沿用注册表 label')
   assert.equal(line.hint, lineSpec.hint, 'hint 原样带过去（tooltip 用得到）')
   assert.match(line.icon, /^<svg /, '图标是 Inline SVG（外壳直接 innerHTML）')
-  assert.equal(line.size, 'large', '绘制动作是 AutoCAD 大按钮')
+  assert.equal(line.size, 'small', '除文件页外 CAD 按钮为小按钮')
   assert.equal(line.tab, CAD_RIBBON_TAB_ID)
 
   // 开关类用小按钮；撤销是动作大按钮
   assert.equal(find(commands, 'cmd:grid').size, 'small')
-  assert.equal(find(commands, 'cmd:undo').size, 'large')
+  assert.equal(find(commands, 'cmd:undo').size, 'small', '非文件页动作也是小按钮')
 
   // 分组顺序：绘图在最前、视图在最后（开始页）
   const home = commands.filter((command) => command.tab === 'cad.start')
@@ -283,7 +283,7 @@ test('页签：cadRibbonAllowed 只在非结构 profile 注册；tab 元数据�
   assert.ok(CAD_RIBBON_TAB_ORDER < 100, 'CAD 页签排在平台默认 order 100 之前')
   assert.deepEqual(
     CAD_RIBBON_TABS.map((tab) => tab.id),
-    ['cad.start', 'cad.layout', 'cad.annotate'],
+    ['cad.start', 'cad.manage', 'cad.layout', 'cad.annotate'],
   )
 })
 

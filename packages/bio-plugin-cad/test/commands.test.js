@@ -71,8 +71,8 @@ test('ribbon：从注册表派生 4 个页签，可见条目恰好出现一次',
   const tabs = buildRibbonTabs()
   assert.deepEqual(
     tabs.map((tab) => tab.id),
-    ['file', 'home', 'layout', 'annotate'],
-    '页签按 order 排序：文件(5) → 开始(10) → 布局(18) → 注释(19)',
+    ['file', 'home', 'manage', 'layout', 'annotate'],
+    '页签按 order 排序：文件(5) → 绘图(10) → 管理(15) → 布局(18) → 注释(19)',
   )
   const buttons = tabs.flatMap((tab) => tab.groups.flatMap((group) => group.buttons))
   const ids = buttons.map((button) => button.id)
@@ -91,19 +91,25 @@ test('ribbon：从注册表派生 4 个页签，可见条目恰好出现一次',
   }
 })
 
-test('ribbon：AutoCAD 的「开始」分组齐全（绘图/修改/图层/块/组/特性/剪贴板）', () => {
+test('ribbon：绘图页（开始）与管���页分组齐全', () => {
   const home = buildRibbonTabs().find((tab) => tab.id === 'home')
   assert.ok(home !== undefined)
-  const labels = home.groups.map((group) => group.label)
-  for (const expected of ['绘图', '修改', '图层', '块', '组', '特性', '剪贴板']) {
-    assert.ok(labels.includes(expected), `开始页缺分组「${expected}」`)
+  const homeLabels = home.groups.map((group) => group.label)
+  for (const expected of ['绘图', '修改', '特性', '剪贴板', '视图']) {
+    assert.ok(homeLabels.includes(expected), `绘图页缺分组「${expected}」`)
   }
-  // 块：创建/插入都必须是真实命令（P317 后端已支持 BLOCK/INSERT），不再置灰。
-  const block = home.groups.find((group) => group.label === '块')
+  const manage = buildRibbonTabs().find((tab) => tab.id === 'manage')
+  assert.ok(manage !== undefined)
+  assert.deepEqual(manage.groups.map((group) => group.label), ['图层', '编组', '块'])
+  const block = manage.groups.find((group) => group.label === '块')
   assert.ok(block.buttons.length >= 2)
   assert.ok(block.buttons.every((button) => button.unavailable === undefined))
   assert.ok(block.buttons.some((button) => button.id === 'cmd:blockCreate'))
   assert.ok(block.buttons.some((button) => button.id === 'cmd:blockInsert'))
+  const layer = manage.groups.find((group) => group.label === '图层')
+  assert.ok(layer.buttons.some((button) => button.id === 'cmd:layerManager'))
+  const group = manage.groups.find((group) => group.label === '编组')
+  assert.ok(group.buttons.some((button) => button.id === 'cmd:groupCreate'))
 })
 
 test('捕捉/正交：已从功能区移到状态栏（hidden，但注册表仍在）', () => {

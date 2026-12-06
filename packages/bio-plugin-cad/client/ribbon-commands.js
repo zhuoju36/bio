@@ -39,6 +39,7 @@ export const CAD_RIBBON_TAB_ORDER = 10
 /** 命令注册表的页签 id → 外壳页签 id（`file` 是平台页签）。 */
 export const SHELL_TAB_OF = Object.freeze({
   home: CAD_RIBBON_TAB_ID,
+  manage: 'cad.manage',
   layout: 'cad.layout',
   annotate: 'cad.annotate',
   file: 'file',
@@ -52,6 +53,7 @@ export const SHELL_TAB_OF = Object.freeze({
  */
 export const CAD_RIBBON_TABS = [
   { id: CAD_RIBBON_TAB_ID, title: CAD_RIBBON_TAB_TITLE, order: CAD_RIBBON_TAB_ORDER },
+  { id: 'cad.manage', title: () => t('cad.ribbon.tab.manage'), order: 15 },
   { id: 'cad.layout', title: () => t('cad.ribbon.tab.layout'), order: 18 },
   { id: 'cad.annotate', title: () => t('cad.ribbon.tab.annotate'), order: 19 },
 ]
@@ -288,7 +290,8 @@ export function createCadRibbonCommands({ viewportOf, notify }) {
           groupLabel: group.label,
           order: baseOf(groupIndex) + index,
           // AutoCAD 习惯：动作/工具是大按钮（图标在上），开关类是小按钮。
-          size: entry.kind === 'toggle' ? 'small' : 'large',
+          // 除平台「开始（文件）」页外，CAD 页签按钮一律小按钮。
+          size: shellTab === 'file' ? 'large' : 'small',
           icon: iconOf(entry.icon ?? commandId),
           ...(entry.hint !== undefined ? { hint: entry.hint } : {}),
           ...(hasCheck ? { checked: () => isChecked(commandId, readState()) } : {}),
