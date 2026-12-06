@@ -1149,6 +1149,9 @@ export const draftViewportPanel = {
             snapshot: editor.selectedEntities().map((entity) => ({
               id: entity.id,
               points: [...entity.points],
+              ...(entity.alignmentPoint === undefined
+                ? {}
+                : { alignmentPoint: [...entity.alignmentPoint] }),
             })),
             startX: screenX,
             startY: screenY,
@@ -1184,7 +1187,13 @@ export const draftViewportPanel = {
           startY: screenY,
           snapshot: editor.entities
             .filter((entity) => editor.selection.has(entity.id))
-            .map((entity) => ({ id: entity.id, points: [...entity.points] })),
+            .map((entity) => ({
+              id: entity.id,
+              points: [...entity.points],
+              ...(entity.alignmentPoint === undefined
+                ? {}
+                : { alignmentPoint: [...entity.alignmentPoint] }),
+            })),
           moved: false,
         }
         canvas.setPointerCapture(event.pointerId)
@@ -1271,11 +1280,19 @@ export const draftViewportPanel = {
         const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
         for (const saved of drag.snapshot) {
           const entity = byId.get(saved.id)
-          if (entity) entity.points = [...saved.points]
+          if (!entity) continue
+          entity.points = [...saved.points]
+          if (saved.alignmentPoint !== undefined) {
+            entity.alignmentPoint = [...saved.alignmentPoint]
+          }
         }
-        for (const { id, points } of editor.gripPreview(drag.grip, worldX, worldY)) {
-          const entity = byId.get(id)
-          if (entity) entity.points = [...points]
+        for (const preview of editor.gripPreview(drag.grip, worldX, worldY)) {
+          const entity = byId.get(preview.id)
+          if (!entity) continue
+          entity.points = [...preview.points]
+          if (preview.alignmentPoint !== undefined) {
+            entity.alignmentPoint = [...preview.alignmentPoint]
+          }
         }
         draw()
         return
@@ -1289,7 +1306,19 @@ export const draftViewportPanel = {
       for (const saved of drag.snapshot) {
         const entity = byId.get(saved.id)
         if (!entity) continue
-        entity.points = translateEntity({ ...entity, points: saved.points }, dx, dy).points
+        // 以快照为基准做平移：拖动过程中实体可能已被上一帧改过，不能叠加。
+        const base = {
+          ...entity,
+          points: saved.points,
+          ...(saved.alignmentPoint === undefined
+            ? {}
+            : { alignmentPoint: saved.alignmentPoint }),
+        }
+        const translated = translateEntity(base, dx, dy)
+        entity.points = [...translated.points]
+        if (translated.alignmentPoint !== undefined) {
+          entity.alignmentPoint = [...translated.alignmentPoint]
+        }
       }
       draw()
     }
@@ -1313,7 +1342,11 @@ export const draftViewportPanel = {
         const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
         for (const saved of drag.snapshot) {
           const entity = byId.get(saved.id)
-          if (entity) entity.points = [...saved.points]
+          if (!entity) continue
+          entity.points = [...saved.points]
+          if (saved.alignmentPoint !== undefined) {
+            entity.alignmentPoint = [...saved.alignmentPoint]
+          }
         }
         drag = null
         hoverGrip = null
@@ -1333,7 +1366,11 @@ export const draftViewportPanel = {
         }))
         for (const saved of drag.snapshot) {
           const entity = byId.get(saved.id)
-          if (entity) entity.points = [...saved.points]
+          if (!entity) continue
+          entity.points = [...saved.points]
+          if (saved.alignmentPoint !== undefined) {
+            entity.alignmentPoint = [...saved.alignmentPoint]
+          }
         }
         const first = preview[0]
         if (first) {
@@ -2374,10 +2411,10 @@ export const draftViewportPanel = {
       if (clipboard.length === 0) return { ok: false, message: '剪贴板为空' }
       pasteCount += 1
       const offset = PASTE_STEP * pasteCount
-      const inputs = clipboard.map((entity) => ({
-        ...entity,
-        points: translateEntity({ ...entity, points: entity.points }, offset, -offset).points,
-      }))
+      // 粘贴偏移：整条图元平移（文字的对齐点也要跟着走，否则居中文字会留在原处）。
+      const inputs = clipboard.map((entity) =>
+        translateEntity({ ...entity, points: entity.points }, offset, -offset),
+      )
       const ids = editor.addEntities(inputs, '粘贴')
       editor.setSelection(ids)
       return { ok: true, message: `已粘贴 ${ids.length} 个图元（偏移 ${offset}）` }
@@ -4300,6 +4337,19 @@ export const draftViewportPanel = {
           ...(entity.textHeight !== undefined ? { textHeight: entity.textHeight } : {}),
           ...(entity.widthFactor !== undefined ? { widthFactor: entity.widthFactor } : {}),
           ...(entity.oblique !== undefined ? { oblique: entity.oblique } : {}),
+          // 文字排版事实（属性面板显示/编辑；TEXT 对齐、MTEXT 附着/宽度/行距）。
+          ...(entity.rotation !== undefined && entity.kind !== 'insert'
+            ? { rotation: entity.rotation }
+            : {}),
+          ...(entity.halign !== undefined ? { halign: entity.halign } : {}),
+          ...(entity.valign !== undefined ? { valign: entity.valign } : {}),
+          ...(Array.isArray(entity.alignmentPoint)
+            ? { alignmentPoint: [...entity.alignmentPoint] }
+            : {}),
+          ...(entity.attachment !== undefined ? { attachment: entity.attachment } : {}),
+          ...(entity.lineSpacing !== undefined ? { lineSpacing: entity.lineSpacing } : {}),
+          ...(entity.direction !== undefined ? { direction: entity.direction } : {}),
+          ...(entity.width !== undefined ? { width: entity.width } : {}),
           ...(entity.measurement !== undefined ? { measurement: entity.measurement } : {}),
           ...(entity.dimType !== undefined ? { dimType: entity.dimType } : {}),
           // 块插入：属性面板据此显示块名/变换/可编辑的 ATTRIB 值。
@@ -4330,6 +4380,19 @@ export const draftViewportPanel = {
         return result.changed === true
           ? { ok: true, message: result.reason ?? '已修改文字' }
           : { ok: false, message: result.reason ?? '修改文字失败' }
+      },
+      /**
+       * 修改文字排版（TEXT 对齐 / 字高 / 旋转 / 宽高比 / 倾斜；
+       * MTEXT 附着 / 宽度 / 行距 / 旋转 / 字高）。一次撤销。
+       *
+       * 属性面板与 AI 工具共用；非法值整体拒绝（不静默改成别的值）。
+       */
+      setTextLayout(id, patch) {
+        const result = editor.setTextLayout(id, patch)
+        refresh()
+        return result.changed === true
+          ? { ok: true, message: result.reason ?? '已修改文字排版' }
+          : { ok: false, message: result.reason ?? '修改文字排版失败' }
       },
 
       /* ── 标注 / 文字样式（管理器、当前样式命令、属性面板） ── */

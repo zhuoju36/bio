@@ -182,15 +182,29 @@ export function scaleEntity(entity, cx, cy, factor) {
  *
  * 圆 / 弧的 `points` 后面跟着半径与角度，不能按 x、y 交替平移
  * （那样会把半径和角度也加上位移）。
+ *
+ * TEXT 的 `alignmentPoint`（对齐点）也是世界坐标，必须跟着走——只挪插入点
+ * 会让"居中文字"移动后仍画在旧位置（看起来像没动）。
  */
 export function translateEntity(entity, dx, dy) {
   const points = [...entity.points]
+  let moved
   if (entity.kind === 'circle' || entity.kind === 'arc') {
     const [cx, cy, ...rest] = points
-    return { ...entity, points: [cx + dx, cy + dy, ...rest] }
+    moved = { ...entity, points: [cx + dx, cy + dy, ...rest] }
+  } else {
+    moved = {
+      ...entity,
+      points: points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
+    }
   }
-  return {
-    ...entity,
-    points: points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
+  if (
+    entity.kind === 'text' &&
+    Array.isArray(entity.alignmentPoint) &&
+    entity.alignmentPoint.length >= 2
+  ) {
+    const [ax, ay, az] = entity.alignmentPoint
+    moved.alignmentPoint = [ax + dx, ay + dy, Number.isFinite(az) ? az : 0]
   }
+  return moved
 }

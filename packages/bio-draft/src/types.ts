@@ -26,6 +26,7 @@ export const DRAFT_ENTITY_KINDS = [
   'polyline',
   'point',
   'text',
+  'mtext',
   'polyline3d',
   'face3d',
   'hatch',
@@ -66,7 +67,7 @@ export type DraftLoop = readonly (readonly [number, number, number])[]
  * | `circle` | `[cx, cy, r]` | `elevation`、`normal` |
  * | `arc` | `[cx, cy, r, startAngle, endAngle]`（弧度） | `elevation`、`normal` |
  * | `polyline` | `[x0, y0, x1, y1, …]`（顶点） | `points3d`、`elevation`、`closed`、`bulges` |
- * | `point` / `text` | `[x, y]` | `points3d`（仅 `point`） |
+ * | `point` / `text` / `mtext` | `[x, y]`（插入点） | `points3d`（仅 `point`）、文字排版字段 |
  * | `polyline3d` | **空** | `points3d`、`closed` |
  * | `face3d` | **空** | `points3d`（3 或 4 个顶点） |
  * | `hatch` | **空** | `loops`、`arcApprox` |
@@ -83,7 +84,7 @@ export interface DraftEntity {
   readonly layer: string
   /** 扁平二维坐标。 */
   readonly points: readonly number[]
-  /** 文字内容（仅 `text`）。 */
+  /** 文字内容（`text` / `mtext`；`mtext` 的段落标记已转成换行）。 */
   readonly text?: string
   /**
    * 扁平三维坐标 `[x0, y0, z0, …]`（图纸单位）。
@@ -121,7 +122,7 @@ export interface DraftEntity {
   readonly blockName?: string
   /** `insert` 的 X/Y/Z 比例；全 1 时省略。 */
   readonly scale?: readonly [number, number, number]
-  /** `insert` 的旋转角（弧度）/ `dimension` 的尺寸线方向。 */
+  /** `insert` 的旋转角（弧度）/ `dimension` 的尺寸线方向 / 文字旋转角。 */
   readonly rotation?: number
   /** `insert` 的块属性（ATTRIB）。 */
   readonly attributes?: readonly DraftAttribute[]
@@ -131,19 +132,43 @@ export interface DraftEntity {
   readonly textPoint?: readonly [number, number, number]
   /** `dimension` 的实测值（DXF 组码 42）。 */
   readonly measurement?: number
-  /** `dimension` 的标注样式名 / `text` 的文字样式名。 */
+  /** `dimension` 的标注样式名 / `text` / `mtext` 的文字样式名。 */
   readonly style?: string
-  /** `text` 的文字高度（图纸单位，DXF 组码 40）；缺省时渲染方按样式高度。 */
+  /** 文字高度（图纸单位，DXF 组码 40）：`text` / `mtext`；缺省时渲染方按样式高度。 */
   readonly textHeight?: number
-  /** `text` 的宽高比（DXF 组码 41）；缺省 1。 */
+  /**
+   * 宽高比：`text` 自己的（DXF 组码 41）。
+   *
+   * `mtext` 没有逐图元的宽高比，这个值是**文字样式的**（只读派生值）；
+   * 改它不会写回 MTEXT 实体本身（要改请改文字样式）。
+   */
   readonly widthFactor?: number
-  /** `text` 的倾斜角（弧度，DXF 组码 50 以度存储）；缺省 0。 */
+  /** 文字倾斜角（弧度，DXF 组码 50/51 以度存储）；缺省 0。 */
   readonly oblique?: number
-  /** `dimension` 的文字附着点（1–9）。 */
+  /** `dimension` / `mtext` 的附着点（1–9）。 */
   readonly attachment?: number
   /** `dimension` 的文字旋转角（弧度）。 */
   readonly textRotation?: number
-  /** `viewport` 的纸面宽 / 高。 */
+  /**
+   * `text` 的水平对齐（DXF 组码 72）：0 左 / 1 中 / 2 右 / 3 对齐 / 4 中间 / 5 适应。
+   *
+   * 0 是 DXF 的缺省值，但契约**恒写**（后端读出来就给），调用方不必推断。
+   */
+  readonly halign?: number
+  /** `text` 的垂直对齐（DXF 组码 73）：0 基线 / 1 底 / 2 中 / 3 顶。 */
+  readonly valign?: number
+  /**
+   * `text` 的对齐点（DXF 组码 11/21/31，WCS）。
+   *
+   * `alignmentPoint` **优先于插入点**（`points`）作为绘制锚点；文件里没有
+   * 11 组码时后端填插入点，因此它出现时一定可用。
+   */
+  readonly alignmentPoint?: readonly [number, number, number]
+  /** `mtext` 的行距因子（DXF 组码 44）；缺省 1。 */
+  readonly lineSpacing?: number
+  /** `mtext` 的绘制方向（DXF 组码 72）：1 左→右 / 3 上→下 / 5 随样式。 */
+  readonly direction?: number
+  /** `viewport` 的纸面宽 / `mtext` 的参考宽度（图纸单位）。 */
   readonly width?: number
   readonly height?: number
   /** `viewport` 的模型视图中心。 */
@@ -349,10 +374,10 @@ export const STANDARD_TEXT_STYLE: DraftTextStyle = Object.freeze({
  */
 export interface DraftStyleWarning {
   /**
-   * `dimension` / `text`：图元引用了不存在的样式；
+   * `dimension` / `text` / `mtext`：图元引用了不存在的样式；
    * `dimension-style`：标注样式引用了不存在的文字样式（DIMTXSTY）。
    */
-  readonly kind: 'dimension' | 'text' | 'dimension-style'
+  readonly kind: 'dimension' | 'text' | 'mtext' | 'dimension-style'
   /** 悬空样式名（文件里引用的那个） */
   readonly style: string
   /** 回退后的样式名（恒为 `Standard`） */

@@ -123,10 +123,31 @@ const KIND_LABELS = {
   polyline: '多段线',
   point: '点',
   text: '文字',
+  mtext: '多行文字',
   insert: '块插入',
   dimension: '标注',
   viewport: '视口',
   other: '其它',
+}
+
+/** TEXT 水平对齐（DXF 组码 72）的中文标签。 */
+const HALIGN_LABELS = ['左', '中', '右', '对齐', '中间', '适应']
+/** TEXT 垂直对齐（DXF 组码 73）的中文标签。 */
+const VALIGN_LABELS = ['基线', '底', '中', '顶']
+/** MTEXT 附着点（DXF 组码 71）的中文标签。 */
+const ATTACHMENT_LABELS = ['左上', '中上', '右上', '左中', '正中', '右中', '左下', '中下', '右下']
+/** MTEXT 绘制方向（DXF 组码 72）。 */
+const DIRECTION_LABELS = { 1: '左→右', 3: '上→下', 5: '随样式' }
+
+function integerIn(value, min, max, fallback) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : fallback
+}
+
+function degreesText(radians) {
+  if (!Number.isFinite(radians)) return '—'
+  return `${formatNumber((radians * 180) / Math.PI)}°`
 }
 
 /** 数值显示：最多两位小数（属性面板口径，不做单位换算）。 */
@@ -186,11 +207,39 @@ export function describeEntity(entity) {
   if (entity.kind === 'dimension') {
     rows.push(['标注样式', String(entity.style ?? 'Standard')])
   }
-  if (entity.kind === 'text') {
+  if (entity.kind === 'text' || entity.kind === 'mtext') {
     rows.push(['文字样式', String(entity.style ?? 'Standard')])
     if (Number.isFinite(entity.textHeight)) {
       rows.push(['字高', formatNumber(entity.textHeight)])
     }
+    if (entity.kind === 'text') {
+      const halign = integerIn(entity.halign, 0, 5, 0)
+      const valign = integerIn(entity.valign, 0, 3, 0)
+      rows.push(['水平对齐', HALIGN_LABELS[halign] ?? String(halign)])
+      rows.push(['垂直对齐', VALIGN_LABELS[valign] ?? String(valign)])
+      if (Array.isArray(entity.alignmentPoint) && entity.alignmentPoint.length >= 2) {
+        rows.push([
+          '对齐点',
+          `${formatNumber(entity.alignmentPoint[0])}, ${formatNumber(entity.alignmentPoint[1])}`,
+        ])
+      }
+      if (Number.isFinite(entity.widthFactor)) {
+        rows.push(['宽高比', formatNumber(entity.widthFactor)])
+      }
+      if (Number.isFinite(entity.oblique)) rows.push(['倾斜', degreesText(entity.oblique)])
+    } else {
+      const attachment = integerIn(entity.attachment, 1, 9, 1)
+      rows.push(['附着点', ATTACHMENT_LABELS[attachment - 1]])
+      if (Number.isFinite(entity.width)) rows.push(['参考宽度', formatNumber(entity.width)])
+      if (Number.isFinite(entity.lineSpacing)) {
+        rows.push(['行距', `${formatNumber(entity.lineSpacing)} 倍`])
+      }
+      if (Number.isFinite(entity.direction)) {
+        rows.push(['方向', DIRECTION_LABELS[entity.direction] ?? String(entity.direction)])
+      }
+      rows.push(['宽高比', '随文字样式'])
+    }
+    if (Number.isFinite(entity.rotation)) rows.push(['旋转', degreesText(entity.rotation)])
   }
   if (typeof entity.text === 'string') rows.push(['内容', entity.text])
   return rows
@@ -424,7 +473,7 @@ export function createDraftPropertiesPanel() {
         )
         box.append(field)
         // 标注 / 文字的样式名可改（一次撤销）；下拉读视口的样式表。
-        if (entity.kind === 'dimension' || entity.kind === 'text') {
+        if (entity.kind === 'dimension' || entity.kind === 'text' || entity.kind === 'mtext') {
           const isDimension = entity.kind === 'dimension'
           const state = isDimension ? view.dimStyles?.() : view.textStyles?.()
           if (state !== null && state !== undefined) {
@@ -455,7 +504,7 @@ export function createDraftPropertiesPanel() {
             box.append(styleField)
           }
         }
-        if (entity.kind === 'text') {
+        if (entity.kind === 'text' || entity.kind === 'mtext') {
           const textField = document.createElement('div')
           textField.className = 'bio-cad-props-field'
           const textLabel = document.createElement('span')
@@ -474,6 +523,144 @@ export function createDraftPropertiesPanel() {
           })
           textField.append(textLabel, input)
           box.append(textField, hint('回车应用文字修改（一次撤销可还原）'))
+
+          // 排版参数：TEXT 的对齐 / 宽高比 / 倾斜，MTEXT 的附着 / 宽度 / 行距。
+          // 一并给字高与旋转（两者都用图纸单位/度输入，写回时转弧度）。
+          const isText = entity.kind === 'text'
+          const layoutBox = document.createElement('div')
+          layoutBox.className = 'bio-cad-props-section'
+          layoutBox.dataset.role = 'cad-text-layout'
+          const fieldRow = (label, node) => {
+            const row = document.createElement('label')
+            row.className = 'bio-cad-props-field'
+            const text = document.createElement('span')
+            text.className = 'bio-cad-props-field-label'
+            text.textContent = label
+            row.append(text, node)
+            return row
+          }
+          const numberInput = (value, step, role) => {
+            const node = document.createElement('input')
+            node.className = 'bio-cad-props-input'
+            node.type = 'number'
+            node.step = String(step)
+            node.value = Number.isFinite(value) ? String(value) : ''
+            node.dataset.role = role
+            return node
+          }
+          const selectInput = (options, value, role) => {
+            const node = document.createElement('select')
+            node.className = 'bio-cad-props-select'
+            node.dataset.role = role
+            for (const [optionValue, label] of options) {
+              const option = document.createElement('option')
+              option.value = String(optionValue)
+              option.textContent = label
+              if (Number(optionValue) === Number(value)) option.selected = true
+              node.append(option)
+            }
+            return node
+          }
+
+          const degrees = (radians) => Math.round(((radians * 180) / Math.PI) * 100) / 100
+          // 没有逐图元字高时按新建文字的缺省 300（与 text-layout 的 resolveTextHeight
+          // 同一口径）；留空会让「应用排版」把 0 当成非法值而整体拒绝。
+          const heightInput = numberInput(
+            Number.isFinite(entity.textHeight) ? entity.textHeight : 300,
+            0.5,
+            'cad-text-height',
+          )
+          const rotationInput = numberInput(
+            Number.isFinite(entity.rotation) ? degrees(entity.rotation) : 0,
+            1,
+            'cad-text-rotation',
+          )
+          layoutBox.append(fieldRow('字高', heightInput), fieldRow('旋转°', rotationInput))
+
+          let halignInput = null
+          let valignInput = null
+          let widthFactorInput = null
+          let obliqueInput = null
+          let attachmentInput = null
+          let widthInput = null
+          let lineSpacingInput = null
+          if (isText) {
+            halignInput = selectInput(
+              HALIGN_LABELS.map((label, index) => [index, label]),
+              integerIn(entity.halign, 0, 5, 0),
+              'cad-text-halign',
+            )
+            valignInput = selectInput(
+              VALIGN_LABELS.map((label, index) => [index, label]),
+              integerIn(entity.valign, 0, 3, 0),
+              'cad-text-valign',
+            )
+            widthFactorInput = numberInput(entity.widthFactor ?? 1, 0.1, 'cad-text-width-factor')
+            obliqueInput = numberInput(
+              Number.isFinite(entity.oblique) ? degrees(entity.oblique) : 0,
+              1,
+              'cad-text-oblique',
+            )
+            layoutBox.append(
+              fieldRow('水平对齐', halignInput),
+              fieldRow('垂直对齐', valignInput),
+              fieldRow('宽高比', widthFactorInput),
+              fieldRow('倾斜°', obliqueInput),
+            )
+          } else {
+            attachmentInput = selectInput(
+              ATTACHMENT_LABELS.map((label, index) => [index + 1, label]),
+              integerIn(entity.attachment, 1, 9, 1),
+              'cad-text-attachment',
+            )
+            widthInput = numberInput(entity.width ?? 0, 1, 'cad-text-width')
+            lineSpacingInput = numberInput(
+              entity.lineSpacing ?? 1,
+              0.1,
+              'cad-text-line-spacing',
+            )
+            layoutBox.append(
+              fieldRow('附着点', attachmentInput),
+              fieldRow('宽度', widthInput),
+              fieldRow('行距', lineSpacingInput),
+            )
+          }
+
+          const applyLayout = document.createElement('button')
+          applyLayout.type = 'button'
+          applyLayout.className = 'bio-cad-props-button'
+          applyLayout.textContent = '应用排版'
+          applyLayout.dataset.role = 'cad-text-layout-apply'
+          applyLayout.addEventListener('click', () => {
+            const viewNow = viewport()
+            if (viewNow === null || typeof viewNow.setTextLayout !== 'function') return
+            const patch = {
+              textHeight: Number(heightInput.value),
+              rotation: (Number(rotationInput.value) * Math.PI) / 180,
+            }
+            if (isText) {
+              patch.halign = Number(halignInput.value)
+              patch.valign = Number(valignInput.value)
+              patch.widthFactor = Number(widthFactorInput.value)
+              patch.oblique = (Number(obliqueInput.value) * Math.PI) / 180
+            } else {
+              patch.attachment = Number(attachmentInput.value)
+              patch.width = Number(widthInput.value)
+              patch.lineSpacing = Number(lineSpacingInput.value)
+            }
+            const result = viewNow.setTextLayout(entity.id, patch)
+            if (result?.ok === false) showError(result.message ?? '修改文字排版失败')
+            else showError(null)
+          })
+          layoutBox.append(applyLayout)
+          box.append(
+            layoutBox,
+            hint(
+              isText
+                ? '对齐按 DXF 的 72/73 组码；「对齐 / 适应」用插入点与对齐点两点确定跨度。'
+                : '多行文字按参考宽度自动换行；行距是字高的倍数，附着点决定多行块的锚点。',
+            ),
+          )
         }
         if (entity.kind === 'insert') {
           const attributes = Array.isArray(entity.attributes) ? entity.attributes : []

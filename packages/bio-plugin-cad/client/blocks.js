@@ -86,6 +86,9 @@ export function attributePieces(insert) {
       points: [x, y],
       text: tag === '' ? value : `${tag}=${value}`,
       rotation: Number.isFinite(insert.rotation) ? insert.rotation : 0,
+      // 属性行按 10 个图纸单位一行排；不给字高会落到 300 的缺省值，
+      // 既遮住块图形，也把拾取/包围盒撑到不可思议的大。显示近似值即可。
+      textHeight: 10,
       attribute: true,
       tag,
     })
@@ -152,7 +155,63 @@ function expandEntity(entity, insert, blocks, depth, options) {
     case 'text': {
       if (p.length < 2) return []
       const point = place([p[0], p[1]], insert)
-      return [{ kind: 'text', layer: entity.layer, points: point, text: entity.text ?? '' }]
+      const piece = {
+        kind: 'text',
+        layer: entity.layer,
+        points: point,
+        text: entity.text ?? '',
+        // 块内文字的对齐 / 字高 / 样式要带出去：只留 text 会让块里的居中
+        // 文字全部按左基线画，字号也回落到 300 的缺省值。
+        ...(Number.isFinite(entity.rotation) ? { rotation: entity.rotation } : {}),
+        ...(typeof entity.style === 'string' ? { style: entity.style } : {}),
+        ...(Number.isFinite(entity.textHeight) && entity.textHeight > 0
+          ? { textHeight: entity.textHeight * Math.abs(insert.scale?.[1] ?? 1) }
+          : {}),
+        ...(Number.isFinite(entity.widthFactor) ? { widthFactor: entity.widthFactor } : {}),
+        ...(Number.isFinite(entity.oblique) ? { oblique: entity.oblique } : {}),
+        ...(Number.isInteger(entity.halign) ? { halign: entity.halign } : {}),
+        ...(Number.isInteger(entity.valign) ? { valign: entity.valign } : {}),
+      }
+      if (Number.isFinite(insert.rotation) && insert.rotation !== 0) {
+        piece.rotation = (piece.rotation ?? 0) + insert.rotation
+      }
+      if (Array.isArray(entity.alignmentPoint) && entity.alignmentPoint.length >= 2) {
+        const alignment = place([entity.alignmentPoint[0], entity.alignmentPoint[1]], insert)
+        piece.alignmentPoint = [
+          alignment[0],
+          alignment[1],
+          Number.isFinite(entity.alignmentPoint[2]) ? entity.alignmentPoint[2] : 0,
+        ]
+      }
+      return [piece]
+    }
+    case 'mtext': {
+      if (p.length < 2) return []
+      const point = place([p[0], p[1]], insert)
+      return [
+        {
+          kind: 'mtext',
+          layer: entity.layer,
+          points: point,
+          text: entity.text ?? '',
+          ...(Number.isFinite(entity.rotation) ? { rotation: entity.rotation } : {}),
+          ...(typeof entity.style === 'string' ? { style: entity.style } : {}),
+          ...(Number.isFinite(entity.textHeight) && entity.textHeight > 0
+            ? { textHeight: entity.textHeight * Math.abs(insert.scale?.[1] ?? 1) }
+            : {}),
+          ...(Number.isFinite(entity.width) && entity.width > 0
+            ? { width: entity.width * Math.abs(insert.scale?.[0] ?? 1) }
+            : {}),
+          ...(Number.isInteger(entity.attachment) ? { attachment: entity.attachment } : {}),
+          ...(Number.isFinite(entity.lineSpacing) ? { lineSpacing: entity.lineSpacing } : {}),
+          ...(Number.isFinite(entity.widthFactor) ? { widthFactor: entity.widthFactor } : {}),
+          ...(Number.isFinite(entity.oblique) ? { oblique: entity.oblique } : {}),
+          ...(Number.isInteger(entity.direction) ? { direction: entity.direction } : {}),
+          ...(Number.isFinite(insert.rotation) && insert.rotation !== 0
+            ? { rotation: (entity.rotation ?? 0) + insert.rotation }
+            : {}),
+        },
+      ]
     }
     case 'insert': {
       // 嵌套块：把外层变换叠到内层插入上（旋转/比例先不做矩阵合成，

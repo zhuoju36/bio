@@ -90,6 +90,7 @@ const CREATABLE_KINDS = ['line', 'circle', 'arc', 'polyline', 'point', 'text'] a
  */
 const ALL_KINDS = [
   ...CREATABLE_KINDS,
+  'mtext',
   'polyline3d',
   'face3d',
   'hatch',
