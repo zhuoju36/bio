@@ -320,7 +320,6 @@ export function createDraftLayersPanel(api = null) {
       root.className = 'bio-cad-layers'
       root.dataset.role = 'cad-layers-panel'
 
-      const drawingBox = document.createElement('div')
       const createRow = document.createElement('div')
       createRow.className = 'bio-cad-layers-create'
       const input = document.createElement('input')
@@ -344,7 +343,7 @@ export function createDraftLayersPanel(api = null) {
         '双击图层名重命名（Enter 提交、Esc 取消）；点色块改显示色；' +
         '点击图层名或 ◎ 设为当前图层。各专业按图层取用自己关心的部分——' +
         '这是"提取规则归专业"的入口。'
-      root.append(drawingBox, createRow, errorLine, listBox, note)
+      root.append(createRow, errorLine, listBox, note)
       container.append(root)
 
       /**
@@ -410,12 +409,11 @@ export function createDraftLayersPanel(api = null) {
         if (editing !== null && editRendered) return
         const view = viewport()
         if (view === null || typeof view.layers !== 'function') {
-          drawingBox.textContent = ''
           listBox.textContent = ''
           const waiting = document.createElement('p')
           waiting.className = 'bio-cad-layers-note'
           waiting.textContent = '等待图纸…'
-          drawingBox.append(waiting)
+          listBox.append(waiting)
           return
         }
         const state = view.layers()
@@ -426,27 +424,7 @@ export function createDraftLayersPanel(api = null) {
         const parentScrollTop = root.parentElement?.scrollTop ?? 0
         const selectionStart = editing?.selectionStart ?? null
         const selectionEnd = editing?.selectionEnd ?? null
-        drawingBox.textContent = ''
         listBox.textContent = ''
-        if (state.drawing !== null && state.drawing !== undefined) {
-          const dl = document.createElement('dl')
-          dl.className = 'bio-cad-layers-dl'
-          for (const [key, value] of [
-            ['图纸', state.drawing.title ?? state.drawing.name ?? '未命名'],
-            ['格式', String(state.drawing.format ?? 'dxf').toUpperCase()],
-            ['图元', String(state.entityCount ?? 0)],
-            ['当前层', state.currentLayer ?? '—'],
-          ]) {
-            const dt = document.createElement('dt')
-            dt.className = 'bio-cad-layers-dt'
-            dt.textContent = key
-            const dd = document.createElement('dd')
-            dd.className = 'bio-cad-layers-dd'
-            dd.textContent = value
-            dl.append(dt, dd)
-          }
-          drawingBox.append(dl)
-        }
         state.layers.forEach((layer, index) => {
           const isCurrent = layer.name === state.currentLayer || layer.current === true
           const row = document.createElement('div')

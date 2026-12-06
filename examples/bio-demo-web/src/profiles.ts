@@ -323,7 +323,13 @@ export const CAD_ONLY_PROFILE: BioProfile = {
   id: 'cad-only',
   name: '二维绘图',
   description: '不装专业插件时的 2D 图纸编辑器',
-  layers: [COMMAND_LAYER, CAD_BASELINE, AI_LAYER],
+  // 工作区（文件管理器）是跨套件共用工具：2D 绘图也装，左栏与图层并列。
+  layers: [
+    COMMAND_LAYER,
+    CAD_BASELINE,
+    { bundle: '@building-in-one/bio-bundle-files', manifests: [FILES_MANIFEST] },
+    AI_LAYER,
+  ],
 }
 
 /**
