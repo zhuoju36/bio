@@ -407,3 +407,24 @@ test('失败：缺少 done 时不会返回半成品文档', async () => {
   }
   assert.equal(document, undefined)
 })
+
+/* ───────────────────────── R7 源参数域 ───────────────────────── */
+
+test('R7：sourceDomain 与类型自然域不同时写入 parameterization', async () => {
+  const result = await runFake('curve-domains')
+  const line = result.document.objects[0]
+  assert.equal(line?.kind, 'line')
+  if (line === undefined || line.kind !== 'line') return
+  assert.deepEqual(line.parameterization?.domain, [2, 5])
+
+  const polyline = result.document.objects[1]
+  assert.equal(polyline?.kind, 'polyline')
+  if (polyline === undefined || polyline.kind !== 'polyline') return
+  assert.deepEqual(polyline.parameterization?.domain, [0, 2])
+
+  // 与自然域相同不落键（普通导入的字节不变）。
+  const natural = result.document.objects[2]
+  assert.equal(natural?.kind, 'line')
+  if (natural === undefined || natural.kind !== 'line') return
+  assert.equal(natural.parameterization, undefined)
+})

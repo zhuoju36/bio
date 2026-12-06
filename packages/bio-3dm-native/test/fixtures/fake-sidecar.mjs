@@ -289,6 +289,48 @@ switch (mode) {
   case 'extrusion':
     emitExtrusions()
     break
+  case 'curve-domains':
+    emit(header)
+    emit({
+      type: 'object',
+      kind: 'line',
+      index: 1,
+      layerId: 'layer-a',
+      layerIndex: 0,
+      start: [0, 0, 0],
+      end: [1, 0, 0],
+      // R7：类型自然域是 [0,1]，但源 NURBS 域是 [2,5]。
+      sourceDomain: [2, 5],
+    })
+    emit({
+      type: 'object',
+      kind: 'polyline',
+      index: 2,
+      layerId: 'layer-a',
+      layerIndex: 0,
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+      ],
+      closed: false,
+      // 3dm 自然域是 [0,3]；源域是 [0,2]。
+      sourceDomain: [0, 2],
+    })
+    emit({
+      type: 'object',
+      kind: 'line',
+      index: 3,
+      layerId: 'layer-a',
+      layerIndex: 0,
+      start: [0, 1, 0],
+      end: [1, 1, 0],
+      // 与自然域相同：导入不应写 parameterization。
+      sourceDomain: [0, 1],
+    })
+    emit(done)
+    break
   case 'many': {
     emit({
       ...header,

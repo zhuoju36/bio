@@ -595,6 +595,10 @@ struct Payload {
   double minor_radius = 0.0;
   double start_angle = 0.0;
   double end_angle = 0.0;
+
+  /* R7：源曲线的 NURBS/类型参数域（普通 object 行的 sourceDomain）。 */
+  bool has_domain = false;
+  double domain[2] = {0.0, 0.0};
 };
 
 /**
@@ -698,6 +702,10 @@ bool ClassifyGeometry(const ON_Geometry* geometry, bool allow_ellipse, Payload& 
     payload.kind = Payload::Kind::Line;
     payload.start = line->m_line.from;
     payload.end = line->m_line.to;
+    const ON_Interval domain = line->Domain();
+    payload.has_domain = true;
+    payload.domain[0] = domain[0];
+    payload.domain[1] = domain[1];
     return true;
   }
   if (const ON_PolylineCurve* polyline = ON_PolylineCurve::Cast(geometry)) {
@@ -707,11 +715,19 @@ bool ClassifyGeometry(const ON_Geometry* geometry, bool allow_ellipse, Payload& 
     for (int i = 0; i < polyline->PointCount(); ++i) {
       payload.points.Append(polyline->m_pline[i]);
     }
+    const ON_Interval domain = polyline->Domain();
+    payload.has_domain = true;
+    payload.domain[0] = domain[0];
+    payload.domain[1] = domain[1];
     return true;
   }
   if (const ON_ArcCurve* arc_curve = ON_ArcCurve::Cast(geometry)) {
     const ON_Arc& arc = arc_curve->m_arc;
     if (!arc.IsValid()) return false;  // Python: arc_curve_payload → None
+    const ON_Interval domain = arc_curve->Domain();
+    payload.has_domain = true;
+    payload.domain[0] = domain[0];
+    payload.domain[1] = domain[1];
     if (arc_curve->IsCircle()) {
       payload.kind = Payload::Kind::Circle;
       payload.center = arc.Center();
@@ -726,7 +742,12 @@ bool ClassifyGeometry(const ON_Geometry* geometry, bool allow_ellipse, Payload& 
     return true;
   }
   if (const ON_NurbsCurve* nurbs = ON_NurbsCurve::Cast(geometry)) {
-    return ClassifyNurbsCurve(*nurbs, allow_ellipse, payload);
+    if (!ClassifyNurbsCurve(*nurbs, allow_ellipse, payload)) return false;
+    const ON_Interval domain = nurbs->Domain();
+    payload.has_domain = true;
+    payload.domain[0] = domain[0];
+    payload.domain[1] = domain[1];
+    return true;
   }
   if (const ON_Mesh* mesh = ON_Mesh::Cast(geometry)) {
     // Python: vertex_count < 3 or face_count < 1 → None → 计入 skipped。
@@ -1799,9 +1820,14 @@ bool TypedParameterAt(const TypedCurve& typed, const ON_3dPoint& point, double& 
   return false;
 }
 
+// 前置声明：实现在 Brep 拓扑输出段（R7 `sourceDomain` 共用同一口径）。
+bool RawCurveNurbsDomain(const ON_Curve* curve, ON_Interval& domain);
+double Clean(double value);
+
 /**
  * 带类型字段的曲线 JSON：先按旧路径写 NURBS，再在对象末尾追加
- * `curveType` / `typedCurve`。`typed_curves=false` 时与 R2 输出逐字节一致。
+ * `curveType` / `typedCurve`（R7 起再加可选 `sourceDomain`）。
+ * `typed_curves=false` 时与 R2 输出逐字节一致。
  */
 bool WriteCurveJsonTyped(std::string& out, const ON_Curve* curve, bool two_dimensional,
                          const ON_Interval& domain, bool reversed, bool typed_curves,
@@ -1813,6 +1839,17 @@ bool WriteCurveJsonTyped(std::string& out, const ON_Curve* curve, bool two_dimen
   // 去掉旧对象的收尾 `}`，补字段后再封口。
   out.pop_back();
   AppendTypedCurveFields(out, typed, two_dimensional);
+  // R7：typed 曲线的 NURBS 源参数域。若与类型自然域不同，消费方据它做映射。
+  ON_Interval source_domain;
+  if (RawCurveNurbsDomain(curve, source_domain)) {
+    out += ',';
+    AppendKey(out, "sourceDomain");
+    out += '[';
+    AppendNumber(out, Clean(source_domain[0]));
+    out += ',';
+    AppendNumber(out, Clean(source_domain[1]));
+    out += ']';
+  }
   out += '}';
   return true;
 }
@@ -2101,6 +2138,24 @@ bool WriteNurbsSurfaceJson(std::string& out, const ON_NurbsSurface& surface,
     AppendKey(out, mults_key);
     out += mults;
   }
+  // R7：显式 u/v 参数域 + 周期标志（NURBS 曲面；周期曲面目前仍不支持，
+  // 因此 periodicU/V 恒为 false——不伪造）。
+  out += ',';
+  AppendKey(out, "domainU");
+  out += '[';
+  AppendNumber(out, Clean(surface.Domain(0)[0]));
+  out += ',';
+  AppendNumber(out, Clean(surface.Domain(0)[1]));
+  out += ']';
+  out += ',';
+  AppendKey(out, "domainV");
+  out += '[';
+  AppendNumber(out, Clean(surface.Domain(1)[0]));
+  out += ',';
+  AppendNumber(out, Clean(surface.Domain(1)[1]));
+  out += ']';
+  AppendBoolField(out, "periodicU", false);
+  AppendBoolField(out, "periodicV", false);
   out += '}';
   return true;
 }
@@ -2200,6 +2255,27 @@ bool WriteSurfaceJson(std::string& out, const ON_Surface* surface, std::string& 
     AppendNumber(out, Clean(axis.z));
     out += ']';
     out += '}';
+    // R7：u 域 = 角度域（m_t == m_angle，已验证），v 域 = 轮廓曲线域；
+    // 整周旋转 u 方向周期，接缝在域起点。
+    out += ',';
+    AppendKey(out, "domainU");
+    out += '[';
+    AppendNumber(out, Clean(revolution->m_t[0]));
+    out += ',';
+    AppendNumber(out, Clean(revolution->m_t[1]));
+    out += ']';
+    out += ',';
+    AppendKey(out, "domainV");
+    out += '[';
+    AppendNumber(out, Clean(revolution->m_curve->Domain()[0]));
+    out += ',';
+    AppendNumber(out, Clean(revolution->m_curve->Domain()[1]));
+    out += ']';
+    AppendBoolField(out, "periodicU", true);
+    AppendBoolField(out, "periodicV", false);
+    out += ',';
+    AppendKey(out, "seamU");
+    AppendNumber(out, Clean(revolution->m_t[0]));
     out += '}';
     return true;
   }
@@ -2261,6 +2337,23 @@ bool WriteSurfaceJson(std::string& out, const ON_Surface* surface, std::string& 
     out += ',';
     AppendNumber(out, Clean(vector.z));
     out += ']';
+    // R7：u/v 显式域（ON_Extrusion 的路径参数域与轮廓参数域）。
+    out += ',';
+    AppendKey(out, "domainU");
+    out += '[';
+    AppendNumber(out, Clean(extrusion->Domain(0)[0]));
+    out += ',';
+    AppendNumber(out, Clean(extrusion->Domain(0)[1]));
+    out += ']';
+    out += ',';
+    AppendKey(out, "domainV");
+    out += '[';
+    AppendNumber(out, Clean(extrusion->Domain(1)[0]));
+    out += ',';
+    AppendNumber(out, Clean(extrusion->Domain(1)[1]));
+    out += ']';
+    AppendBoolField(out, "periodicU", false);
+    AppendBoolField(out, "periodicV", false);
     out += '}';
     return true;
   }
@@ -2355,7 +2448,26 @@ bool WriteRawCurveJson(std::string& out, const ON_Curve* curve, std::string& why
 }
 
 /**
- * 同上，但按 R3 追加 `curveType` / `typedCurve`。
+ * `topology.curves[]` 那条曲线的 NURBS 参数域。
+ *
+ * 与 [`WriteRawCurveJson`] 写出的 `domain` 同口径（`GetNurbForm` 之后的域），
+ * 供 R7 的 `sourceDomain` 使用：消费方据此知道 typed 曲线对应的 NURBS 域。
+ */
+bool RawCurveNurbsDomain(const ON_Curve* curve, ON_Interval& domain) {
+  if (curve == nullptr) return false;
+  if (const ON_NurbsCurve* nurbs = ON_NurbsCurve::Cast(curve)) {
+    domain = nurbs->Domain();
+    return true;
+  }
+  ON_NurbsCurve nurbs;
+  if (curve->GetNurbForm(nurbs) < 1) return false;
+  domain = nurbs.Domain();
+  return true;
+}
+
+/**
+ * 同上，但按 R3 追加 `curveType` / `typedCurve`，并按 R7 追加 `sourceDomain`
+ * （类型化曲线的 NURBS 源参数域）。
  *
  * `topology.curves[]` 是**整条**曲线（完整参数域），所以 typed 参数与 NURBS 是
  * 同一段几何；edge 只取子区间时由 `edges[].typedDomain` 给出类型参数域。
@@ -2368,6 +2480,18 @@ bool WriteRawCurveJsonTyped(std::string& out, const ON_Curve* curve, bool typed_
   if (!ClassifyTypedCurve(curve, false, typed)) return true;
   out.pop_back();
   AppendTypedCurveFields(out, typed, false);
+  // R7：typed 曲线的源参数域（可选加法字段）。NURBS 域在这里是权威，
+  // 消费方用它判断“类型自然参数化是否等价”，不做任何猜测。
+  ON_Interval source_domain;
+  if (RawCurveNurbsDomain(curve, source_domain)) {
+    out += ',';
+    AppendKey(out, "sourceDomain");
+    out += '[';
+    AppendNumber(out, Clean(source_domain[0]));
+    out += ',';
+    AppendNumber(out, Clean(source_domain[1]));
+    out += ']';
+  }
   out += '}';
   return true;
 }
@@ -3247,6 +3371,14 @@ bool BuildObjectRecordImpl(const ON_Geometry* geometry,
     line += '{';
     AppendStringField(line, "kind", PayloadKindName(profile.kind));
     AppendPayload(line, profile);
+    if (profile.has_domain) {
+      AppendKey(line, "sourceDomain");
+      line += '[';
+      AppendNumber(line, profile.domain[0]);
+      line += ',';
+      AppendNumber(line, profile.domain[1]);
+      line += ']';
+    }
     line += '}';
     AppendKey(line, "vector");
     line += '[';
@@ -3272,6 +3404,16 @@ bool BuildObjectRecordImpl(const ON_Geometry* geometry,
   line = "{";
   AppendObjectFields(line, PayloadKindName(payload.kind), index, attributes, layers, &user_data);
   AppendPayload(line, payload);
+  // R7：曲线 object 行追加源参数域（可选）。只有真正有域的曲线才写；
+  // point/mesh 不写，保持旧行不变。
+  if (payload.has_domain) {
+    AppendKey(line, "sourceDomain");
+    line += '[';
+    AppendNumber(line, payload.domain[0]);
+    line += ',';
+    AppendNumber(line, payload.domain[1]);
+    line += ']';
+  }
   line += '}';
   return true;
 }
