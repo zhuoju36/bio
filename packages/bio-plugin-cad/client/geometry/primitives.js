@@ -5,6 +5,7 @@
  * 绘图工具最容易错的地方（弧的圆心、角度区间、中点）都在这里。
  */
 import { dimensionBounds, dimensionDistance } from '../dimensions.js'
+import { distanceToTextEntity, hasKnownTextHeight, textEntityBounds } from '../text-layout.js'
 
 /** 两点距离。 */
 export function distance(x1, y1, x2, y2) {
@@ -197,9 +198,17 @@ export function distanceToEntity(entity, x, y) {
       return best
     }
     case 'point':
-    case 'text':
       if (p.length < 2) return Infinity
       return Math.hypot(x - p[0], y - p[1])
+    case 'text':
+    case 'mtext': {
+      if (p.length < 2) return Infinity
+      // 没有逐图元字高时不臆造 300 的缺省值：按插入点距离（旧口径）。
+      // 真实 DXF 的 TEXT / MTEXT 都有 40 组码，正常都能按文字块命中。
+      if (!hasKnownTextHeight(entity)) return Math.hypot(x - p[0], y - p[1])
+      // 文字按真实文字块命中：点在图块内距离为 0，落在对齐点之外仍可选中。
+      return distanceToTextEntity(entity, x, y)
+    }
     case 'dimension':
       // DIMENSION 没有 `points`：命中距离由展开后的显示几何给出。
       return dimensionDistance(entity, x, y)
@@ -323,6 +332,15 @@ export function entityBounds(entity) {
     return boundsOfPieces(entity.preview ?? [])
   }
   const points = entity.points ?? []
+  // 文字：按真实对齐点 / 多行范围 / 旋转算包围盒（不再只取插入点）。
+  // 没有逐图元字高时退回插入点（旧口径），不凭空造一个 300 的方块。
+  if (entity.kind === 'text' || entity.kind === 'mtext') {
+    if (points.length < 2) return null
+    if (!hasKnownTextHeight(entity)) {
+      return { minX: points[0], minY: points[1], maxX: points[0], maxY: points[1] }
+    }
+    return textEntityBounds(entity)
+  }
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -347,6 +365,7 @@ export function entityBounds(entity) {
   }
   return seen ? { minX, minY, maxX, maxY } : null
 }
+
 
 /** 一组显示 piece 的合并包围盒（块插入用）。 */
 function boundsOfPieces(pieces) {

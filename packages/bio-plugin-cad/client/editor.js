@@ -645,15 +645,17 @@ export class DraftEditor {
   }
 
   /**
-   * 修改单行文字内容（P314 属性面板；一次撤销可还原）。
+   * 修改文字内容（单行 TEXT 与多行 MTEXT；一次撤销可还原）。
    *
    * 空文字被拒绝而不是写成空串：空文字图元在画布上不可见、也不可再选中，
-   * 等于把图元弄丢。要删除请用 Delete。
+   * 等于把图元弄丢。要删除请用 Delete。多行文字允许包含换行。
    */
   setTextContent(id, text) {
     const entity = this.entities.find((candidate) => candidate.id === id)
     if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
-    if (entity.kind !== 'text') return { changed: false, reason: '选中的图元不是文字' }
+    if (entity.kind !== 'text' && entity.kind !== 'mtext') {
+      return { changed: false, reason: '选中的图元不是文字' }
+    }
     if (typeof text !== 'string' || text.trim() === '') {
       return { changed: false, reason: '文字内容不能为空（要删除请用 Delete）' }
     }
@@ -670,6 +672,120 @@ export class DraftEditor {
       }),
     )
     return { changed: true, reason: '已修改文字' }
+  }
+
+  /**
+   * 修改文字排版参数（TEXT 的对齐 / 字高 / 旋转 / 宽高比 / 倾斜，
+   * MTEXT 的附着 / 宽度 / 行距 / 旋转 / 字高）。一次撤销可还原。
+   *
+   * 白名单 + 逐项校验：非法值**整体拒绝**，不"猜一个值"静默改掉。
+   * MTEXT 的宽高比来自文字样式（只读派生），这里不接受修改。
+   *
+   * @param patch `{ halign?, valign?, alignmentPoint?, attachment?, width?,
+   *   lineSpacing?, textHeight?, widthFactor?, oblique?, rotation? }`
+   */
+  setTextLayout(id, patch) {
+    const entity = this.entities.find((candidate) => candidate.id === id)
+    if (entity === undefined) return { changed: false, reason: `图元 ${id} 不存在` }
+    if (entity.kind !== 'text' && entity.kind !== 'mtext') {
+      return { changed: false, reason: '选中的图元不是文字' }
+    }
+    if (patch === null || typeof patch !== 'object') {
+      return { changed: false, reason: '排版参数必须是对象' }
+    }
+    const isText = entity.kind === 'text'
+    const next = {}
+    const reject = (reason) => ({ changed: false, reason })
+
+    if (patch.halign !== undefined) {
+      if (!isText) return reject('多行文字没有逐图元的水平对齐')
+      const value = Number(patch.halign)
+      if (!Number.isInteger(value) || value < 0 || value > 5) {
+        return reject('水平对齐必须是 0–5 的整数')
+      }
+      next.halign = value
+    }
+    if (patch.valign !== undefined) {
+      if (!isText) return reject('多行文字没有逐图元的垂直对齐')
+      const value = Number(patch.valign)
+      if (!Number.isInteger(value) || value < 0 || value > 3) {
+        return reject('垂直对齐必须是 0–3 的整数')
+      }
+      next.valign = value
+    }
+    if (patch.alignmentPoint !== undefined) {
+      if (!isText) return reject('多行文字没有对齐点')
+      const point = patch.alignmentPoint
+      if (!Array.isArray(point) || point.length < 2 || !point.slice(0, 2).every(Number.isFinite)) {
+        return reject('对齐点必须是 [x, y]（可带 z）')
+      }
+      next.alignmentPoint = [point[0], point[1], Number.isFinite(point[2]) ? point[2] : 0]
+    }
+    if (patch.attachment !== undefined) {
+      if (isText) return reject('单行文字没有 MTEXT 附着点')
+      const value = Number(patch.attachment)
+      if (!Number.isInteger(value) || value < 1 || value > 9) {
+        return reject('附着点必须是 1–9 的整数')
+      }
+      next.attachment = value
+    }
+    if (patch.width !== undefined) {
+      if (isText) return reject('单行文字没有参考宽度')
+      const value = Number(patch.width)
+      if (!Number.isFinite(value) || value < 0) return reject('参考宽度必须是非负数')
+      next.width = value
+    }
+    if (patch.lineSpacing !== undefined) {
+      if (isText) return reject('单行文字没有行距')
+      const value = Number(patch.lineSpacing)
+      if (!Number.isFinite(value) || value <= 0) return reject('行距必须是正数')
+      next.lineSpacing = value
+    }
+    if (patch.textHeight !== undefined) {
+      const value = Number(patch.textHeight)
+      if (!Number.isFinite(value) || value <= 0) return reject('字高必须是正数')
+      next.textHeight = value
+    }
+    if (patch.rotation !== undefined) {
+      const value = Number(patch.rotation)
+      if (!Number.isFinite(value)) return reject('旋转角必须是数字（弧度）')
+      next.rotation = value
+    }
+    if (patch.widthFactor !== undefined) {
+      if (!isText) return reject('多行文字的宽高比来自文字样式，不能逐图元修改')
+      const value = Number(patch.widthFactor)
+      if (!Number.isFinite(value) || value <= 0) return reject('宽高比必须是正数')
+      next.widthFactor = value
+    }
+    if (patch.oblique !== undefined) {
+      if (!isText) return reject('多行文字的倾斜来自文字样式，不能逐图元修改')
+      const value = Number(patch.oblique)
+      if (!Number.isFinite(value)) return reject('倾斜角必须是数字（弧度）')
+      next.oblique = value
+    }
+
+    const changedKeys = Object.keys(next).filter(
+      (key) => JSON.stringify(entity[key]) !== JSON.stringify(next[key]),
+    )
+    if (changedKeys.length === 0) {
+      return { changed: false, reason: '排版参数没有变化' }
+    }
+    const previous = {}
+    for (const key of changedKeys) previous[key] = entity[key]
+    this.stack.run(
+      defineCommand('修改文字排版', () => {
+        for (const key of changedKeys) entity[key] = next[key]
+        this.#changed()
+        return () => {
+          for (const key of changedKeys) {
+            if (previous[key] === undefined) delete entity[key]
+            else entity[key] = previous[key]
+          }
+          this.#changed()
+        }
+      }),
+    )
+    return { changed: true, reason: '已修改文字排版' }
   }
 
   /**
@@ -1305,7 +1421,7 @@ export class DraftEditor {
   /**
    * 夹点拖动到 (x, y) 时的预览几何。
    *
-   * @returns `[{ id, points }]`；无效几何返回空数组
+   * @returns `[{ id, points, alignmentPoint? }]`；无效几何返回空数组
    */
   gripPreview(grip, x, y) {
     const entity = this.entities.find((candidate) => candidate.id === grip.entityId)
@@ -1313,10 +1429,17 @@ export class DraftEditor {
     if (grip.role === 'move') {
       const dx = x - grip.x
       const dy = y - grip.y
-      return this.selectedEntities().map((target) => ({
-        id: target.id,
-        points: translateEntity(target, dx, dy).points,
-      }))
+      return this.selectedEntities().map((target) => {
+        const moved = translateEntity(target, dx, dy)
+        return {
+          id: target.id,
+          points: [...moved.points],
+          // 文字的对齐点随着整体移动一起走（否则居中文字会"留在原地"）。
+          ...(moved.alignmentPoint === undefined
+            ? {}
+            : { alignmentPoint: [...moved.alignmentPoint] }),
+        }
+      })
     }
     const points = stretchedPoints(entity, grip, x, y)
     return points === null ? [] : [{ id: entity.id, points }]
@@ -1331,13 +1454,30 @@ export class DraftEditor {
     const preview = this.gripPreview(grip, x, y)
     if (preview.length === 0) return 0
     const byId = new Map(this.entities.map((entity) => [entity.id, entity]))
-    const before = preview.map(({ id }) => ({ id, points: [...byId.get(id).points] }))
+    const before = preview.map(({ id }) => {
+      const entity = byId.get(id)
+      return {
+        id,
+        points: [...entity.points],
+        ...(entity.alignmentPoint === undefined
+          ? {}
+          : { alignmentPoint: [...entity.alignmentPoint] }),
+      }
+    })
     this.stack.run(
       defineCommand('夹点拉伸', () => {
-        for (const { id, points } of preview) byId.get(id).points = [...points]
+        for (const { id, points, alignmentPoint } of preview) {
+          const entity = byId.get(id)
+          entity.points = [...points]
+          if (alignmentPoint !== undefined) entity.alignmentPoint = [...alignmentPoint]
+        }
         this.#changed()
         return () => {
-          for (const { id, points } of before) byId.get(id).points = [...points]
+          for (const { id, points, alignmentPoint } of before) {
+            const entity = byId.get(id)
+            entity.points = [...points]
+            if (alignmentPoint !== undefined) entity.alignmentPoint = [...alignmentPoint]
+          }
           this.#changed()
         }
       }),
@@ -1354,14 +1494,18 @@ export class DraftEditor {
     return inputs.map((input) => translateEntity(input, dx, dy))
   }
 
-  /** 把图元转成 `addEntities` 的输入（复制/阵列/镜像共用）。 */
+  /**
+   * 把图元转成 `addEntities` 的输入（复制 / 阵列 / 镜像共用）。
+   *
+   * 用展开而不是白名单：文字的对齐 / 字高 / 旋转、块属性、HATCH 边界等
+   * 可选字段都会随复制保留；白名单迟早漏一个，漏一个就等于静默丢字段。
+   * 只去掉纯客户端字段（id / 显示缓存）。
+   */
   #toInputs(entities) {
-    return entities.map((entity) => ({
-      kind: entity.kind,
-      layer: entity.layer,
-      points: [...entity.points],
-      ...(entity.text !== undefined ? { text: entity.text } : {}),
-    }))
+    return entities.map((entity) => {
+      const { id, preview, xrefId, derived, derivedFrom, ...input } = entity
+      return { ...input, points: [...(entity.points ?? [])] }
+    })
   }
 
   /**
@@ -1472,21 +1616,35 @@ export class DraftEditor {
   moveSelected(dx, dy) {
     if (this.selection.size === 0 || (dx === 0 && dy === 0)) return 0
     const moved = this.entities.filter((entity) => this.selection.has(entity.id))
-    // 先算出目标几何（圆/弧不能按 x、y 交替平移），撤消时再按原位移逆变换回去
-    const targets = moved.map((entity) => ({
-      id: entity.id,
-      points: translateEntity(entity, dx, dy).points,
-    }))
+    // 先算出目标几何（圆/弧不能按 x、y 交替平移；文字还要动对齐点），
+    // 撤销时按原位移逆变换回去。
+    const targets = moved.map((entity) => {
+      const translated = translateEntity(entity, dx, dy)
+      return {
+        id: entity.id,
+        points: [...translated.points],
+        ...(translated.alignmentPoint === undefined
+          ? {}
+          : { alignmentPoint: [...translated.alignmentPoint] }),
+      }
+    })
     this.stack.run(
       defineCommand(`移动 ${moved.length} 个图元`, () => {
         for (const target of targets) {
           const entity = moved.find((candidate) => candidate.id === target.id)
           entity.points = [...target.points]
+          if (target.alignmentPoint !== undefined) {
+            entity.alignmentPoint = [...target.alignmentPoint]
+          }
         }
         this.#changed()
         return () => {
           for (const entity of moved) {
-            entity.points = translateEntity(entity, -dx, -dy).points
+            const restored = translateEntity(entity, -dx, -dy)
+            entity.points = [...restored.points]
+            if (restored.alignmentPoint !== undefined) {
+              entity.alignmentPoint = [...restored.alignmentPoint]
+            }
           }
           this.#changed()
         }

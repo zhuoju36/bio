@@ -13,7 +13,8 @@
  * 画布不能用 CSS 变量而是 JS 色值，硬编码色值会绕过主题，也会触发样式门禁。
  */
 import { dimensionPieces } from '../dimensions.js'
-import { DEFAULT_TEXT_HEIGHT, fontStackOf, findTextStyle } from '../styles.js'
+import { fontStackOf, findTextStyle } from '../styles.js'
+import { layoutTextEntity, resolveTextHeight } from '../text-layout.js'
 import { modelToPaper } from '../layouts.js'
 import { arcPolyline } from '../geometry.js'
 import { TOOLS } from '../tools.js'
@@ -115,6 +116,73 @@ function drawGrid(context, toScreen, width, height, scale) {
 }
 
 /**
+ * 画一条文字图元（TEXT / MTEXT）。
+ *
+ * 排版（对齐 / 多行 / 换行 / 附着 / 行距）全部交给 `text-layout.js`：绘制、
+ * 包围盒、拾取共用同一份规则。这里只做画布相关的事：
+ *  - 世界字高 → 画布字号（世界高度 × 视口比例）；
+ *  - 世界逆时针 → 画布顺时针（旋转取负角）；
+ *  - 用真实字体度量喂给排版（自动换行按实际字宽，不按字数瞎猜）。
+ *
+ * 变换顺序与 AutoCAD 的语义一致：旋转 → 宽高比（横向缩放）→ 倾斜（剪切）。
+ * 顺序写在 Canvas 的变换栈上就是 translate → rotate → scale → transform。
+ */
+function drawTextEntity(context, toScreen, scale, entity, styles) {
+  const points = entity.points ?? []
+  if (points.length < 2) return
+  const textStyle =
+    styles === null ? null : findTextStyle(styles.textStyles ?? [], entity.style)
+  const family =
+    styles === null
+      ? 'system-ui, sans-serif'
+      : fontStackOf(entity.fontFamily ?? textStyle?.fontFamily ?? 'txt')
+  // 样式表缺失（布局纸面、外部参照、预览）时退回旧的 11px 屏幕字号：
+  // 纸面单位不能当模型单位用，但文字仍要看得见。
+  //
+  // 有样式表时字高严格 = 世界高度 × 视口比例（AutoCAD 语义：缩小后文字跟着
+  // 变小，而不是停在某个屏幕字号）。1px 只是防 0/负字号的兜底。
+  const worldHeight = styles === null ? null : resolveTextHeight(entity, textStyle)
+  const baseSize = worldHeight === null ? 11 : Math.max(worldHeight * scale, 1)
+  const measure = (text, fontSize) => {
+    context.font = `${Math.max(fontSize, 1)}px ${family}`
+    if (typeof context.measureText !== 'function') {
+      return { width: 0, ascent: fontSize * 0.8, descent: fontSize * 0.2 }
+    }
+    const metrics = context.measureText(text)
+    return {
+      width: Number.isFinite(metrics?.width) ? metrics.width : 0,
+      ascent: Number.isFinite(metrics?.actualBoundingBoxAscent)
+        ? metrics.actualBoundingBoxAscent
+        : fontSize * 0.8,
+      descent: Number.isFinite(metrics?.actualBoundingBoxDescent)
+        ? metrics.actualBoundingBoxDescent
+        : fontSize * 0.2,
+    }
+  }
+  const layout = layoutTextEntity(entity, {
+    style: textStyle,
+    size: baseSize,
+    measure,
+    pixelsPerUnit: scale,
+  })
+  const [anchorX, anchorY] = toScreen(layout.anchor[0], layout.anchor[1])
+  // font / textAlign / textBaseline 都进 save/restore：MTEXT 用 'top'，不能
+  // 泄漏到后面的 HUD / 错误文字上（Canvas 的这些属性是全局绘状态）。
+  context.save()
+  context.font = `${Math.max(layout.size, 1)}px ${family}`
+  context.textAlign = 'left'
+  context.translate(anchorX, anchorY)
+  if (layout.rotation !== 0) context.rotate(-layout.rotation)
+  if (layout.widthFactor !== 1) context.scale(layout.widthFactor, 1)
+  if (layout.oblique !== 0) context.transform(1, 0, Math.tan(-layout.oblique), 1, 0, 0)
+  for (const line of layout.lines) {
+    context.textBaseline = line.baseline
+    context.fillText(line.text, line.x, line.y)
+  }
+  context.restore()
+}
+
+/**
  * 画一个图元（共用实体与预览）。
  *
  * `styles` 是 `{ dimStyles, textStyles }`（视口从图纸里读出的样式表）。
@@ -170,47 +238,8 @@ export function strokeEntity(context, toScreen, scale, entity, color, dashed, st
     context.moveTo(x, y - arm)
     context.lineTo(x, y + arm)
     context.stroke()
-  } else if (entity.kind === 'text') {
-    if (p.length < 2) return
-    const [x, y] = toScreen(p[0], p[1])
-    // 文字样式：字体 / 高 / 宽高比 / 倾斜 / 颜色。样式表缺失（布局空间、
-    // 外部参照、预览）时退回旧的 11px 屏幕字号。
-    const textStyle =
-      styles === null ? null : findTextStyle(styles.textStyles ?? [], entity.style)
-    const heightWorld = Number.isFinite(entity.textHeight)
-      ? entity.textHeight
-      : textStyle !== null && textStyle.height > 0
-        ? textStyle.height
-        : styles === null
-          ? null
-          : DEFAULT_TEXT_HEIGHT
-    const size = heightWorld === null ? 11 : Math.max(heightWorld * scale, 8)
-    const family =
-      styles === null
-        ? 'system-ui, sans-serif'
-        : fontStackOf(entity.fontFamily ?? textStyle?.fontFamily ?? 'txt')
-    const widthFactor =
-      Number.isFinite(entity.widthFactor)
-        ? entity.widthFactor
-        : textStyle?.widthFactor ?? 1
-    const oblique = Number.isFinite(entity.oblique) ? entity.oblique : textStyle?.oblique ?? 0
-    const rotation = Number.isFinite(entity.rotation) ? entity.rotation : 0
-    context.font = `${Math.max(size, 1)}px ${family}`
-    context.textAlign = 'center'
-    context.textBaseline = 'middle'
-    if (rotation === 0 && widthFactor === 1 && oblique === 0) {
-      context.fillText(entity.text ?? '', x, y)
-    } else {
-      // 块属性按插入旋转：世界逆时针 → 画布顺时针，所以取负角。
-      // 宽高比是横向缩放；倾斜是沿 Y 的剪切（正角向右倾，与 AutoCAD 一致）。
-      context.save()
-      context.translate(x, y)
-      if (rotation !== 0) context.rotate(-rotation)
-      if (widthFactor !== 1) context.scale(widthFactor, 1)
-      if (oblique !== 0) context.transform(1, 0, Math.tan(-oblique), 1, 0, 0)
-      context.fillText(entity.text ?? '', 0, 0)
-      context.restore()
-    }
+  } else if (entity.kind === 'text' || entity.kind === 'mtext') {
+    drawTextEntity(context, toScreen, scale, entity, styles)
   } else if (entity.kind === 'dimension') {
     // DXF DIMENSION 的显示几何由 dimensions.js 现算（与命中/框选同一份）；
     // 样式参数（字高/箭头/界线/精度/比例/颜色/文字样式）在这里应用。

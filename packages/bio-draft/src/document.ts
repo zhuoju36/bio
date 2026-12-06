@@ -99,11 +99,11 @@ interface RawEntity {
   readonly textPoint?: readonly number[]
   readonly measurement?: number
   readonly style?: string
-  /** 文字高度（图纸单位；仅 `text`） */
+  /** 文字高度（图纸单位；`text` / `mtext`） */
   readonly textHeight?: number
-  /** 文字宽高比（仅 `text`） */
+  /** 文字宽高比（`text`；`mtext` 上是由样式派生的只读值） */
   readonly widthFactor?: number
-  /** 文字倾斜角（弧度；仅 `text`） */
+  /** 文字倾斜角（弧度；`text`） */
   readonly oblique?: number
   readonly attachment?: number
   readonly textRotation?: number
@@ -113,6 +113,16 @@ interface RawEntity {
   readonly viewHeight?: number
   readonly viewportId?: number
   readonly locked?: boolean
+  /** `text` 的水平对齐（DXF 组码 72，0–5） */
+  readonly halign?: number
+  /** `text` 的垂直对齐（DXF 组码 73，0–3） */
+  readonly valign?: number
+  /** `text` 的对齐点（DXF 组码 11/21/31，WCS） */
+  readonly alignmentPoint?: readonly number[]
+  /** `mtext` 的行距因子（DXF 组码 44） */
+  readonly lineSpacing?: number
+  /** `mtext` 的绘制方向（DXF 组码 72，1/3/5） */
+  readonly direction?: number
 }
 
 /** 后端返回的块定义。 */
@@ -265,6 +275,21 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
   const viewHeight = finiteNumber(raw.viewHeight)
   const viewportId = integerInRange(raw.viewportId, 2, 32767)
   const locked = raw.locked === true ? true : undefined
+  // 文字排版：对齐码是 0 起的小整数，坏值丢字段而不是丢图元（缺省即左/基线）。
+  const halign = integerInRange(raw.halign, 0, 5)
+  const valign = integerInRange(raw.valign, 0, 3)
+  const alignmentPoint = isFiniteTriple(raw.alignmentPoint) ? raw.alignmentPoint : undefined
+  const lineSpacing =
+    typeof raw.lineSpacing === 'number' &&
+    Number.isFinite(raw.lineSpacing) &&
+    raw.lineSpacing > 0
+      ? raw.lineSpacing
+      : undefined
+  // DXF 的 MTEXT 方向只有 1 / 3 / 5（2、4 是 TEXT 时代的旧码，不收）。
+  const direction =
+    raw.direction === 1 || raw.direction === 3 || raw.direction === 5
+      ? raw.direction
+      : undefined
   return {
     ...(points3d === undefined || points3d.length === 0 ? {} : { points3d }),
     ...(closed === undefined ? {} : { closed }),
@@ -293,6 +318,11 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
     ...(viewHeight === undefined ? {} : { viewHeight }),
     ...(viewportId === undefined ? {} : { viewportId }),
     ...(locked === undefined ? {} : { locked }),
+    ...(halign === undefined ? {} : { halign }),
+    ...(valign === undefined ? {} : { valign }),
+    ...(alignmentPoint === undefined ? {} : { alignmentPoint }),
+    ...(lineSpacing === undefined ? {} : { lineSpacing }),
+    ...(direction === undefined ? {} : { direction }),
   }
 }
 
@@ -796,6 +826,13 @@ function entityToJson(entity: DraftEntity): Record<string, unknown> {
     ...(entity.viewHeight === undefined ? {} : { viewHeight: entity.viewHeight }),
     ...(entity.viewportId === undefined ? {} : { viewportId: entity.viewportId }),
     ...(entity.locked === undefined ? {} : { locked: entity.locked }),
+    // 文字排版（TEXT 对齐 / MTEXT 行距与方向）：不转出等于"打开→存回"把
+    // 对齐方式、行距、多行文本丢掉。
+    ...(entity.halign === undefined ? {} : { halign: entity.halign }),
+    ...(entity.valign === undefined ? {} : { valign: entity.valign }),
+    ...(entity.alignmentPoint === undefined ? {} : { alignmentPoint: entity.alignmentPoint }),
+    ...(entity.lineSpacing === undefined ? {} : { lineSpacing: entity.lineSpacing }),
+    ...(entity.direction === undefined ? {} : { direction: entity.direction }),
   }
 }
 
@@ -861,21 +898,29 @@ export function normalizeStyleReferences(input: DraftSaveInput): DraftNormalized
   const textNames = new Set(textStyles.map((style) => style.name.toLowerCase()))
 
   const fix = (entity: DraftEntity, where: string): DraftEntity => {
-    if (entity.kind !== 'dimension' && entity.kind !== 'text') return entity
+    // 文字（单行 TEXT 与多行 MTEXT）都引用文字样式表；标注引用标注样式表。
+    if (entity.kind !== 'dimension' && entity.kind !== 'text' && entity.kind !== 'mtext') {
+      return entity
+    }
     const declared =
       typeof entity.style === 'string' && entity.style.trim() !== ''
         ? entity.style.trim()
         : undefined
     if (declared === undefined) return entity
-    const exists = entity.kind === 'dimension' ? dimNames.has(declared.toLowerCase()) : textNames.has(declared.toLowerCase())
+    const exists =
+      entity.kind === 'dimension'
+        ? dimNames.has(declared.toLowerCase())
+        : textNames.has(declared.toLowerCase())
     if (exists) return entity
+    const label =
+      entity.kind === 'dimension' ? '标注' : entity.kind === 'mtext' ? '多行文字' : '文字'
     warnings.push({
       kind: entity.kind,
       style: declared,
       fallback: 'Standard',
       where,
       message:
-        `${where}的${entity.kind === 'dimension' ? '标注' : '文字'}样式「${declared}」不存在：` +
+        `${where}的${label}样式「${declared}」不存在：` +
         '已回退为 Standard 保存。若要保留该样式，请先创建同名样式。',
     })
     return { ...entity, style: 'Standard' }

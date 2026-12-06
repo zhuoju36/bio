@@ -371,7 +371,7 @@ test('query 拒绝未知种类，问题清单可读', async () => {
   const drawingId = await sampleDrawing(registry)
   const failure = await callFail(registry, 'cad.query', { drawingId, kinds: ['spline'] })
   assert.deepEqual(failure.issues, [
-    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "polyline3d" | "face3d" | "hatch" | "insert" | "dimension" | "viewport" | "other"，实际是 "spline"',
+    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "mtext" | "polyline3d" | "face3d" | "hatch" | "insert" | "dimension" | "viewport" | "other"，实际是 "spline"',
   ])
 })
 

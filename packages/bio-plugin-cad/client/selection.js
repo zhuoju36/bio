@@ -13,6 +13,7 @@
  */
 import { dimensionPieces } from './dimensions.js'
 import { arcPolyline, rectangleCorners } from './geometry.js'
+import { hasKnownTextHeight, textEntityCorners } from './text-layout.js'
 
 /** 由拖拽的两个角点归一化出矩形。 */
 export function rectFromPoints(ax, ay, bx, by) {
@@ -163,8 +164,14 @@ export function entityPoints(entity) {
     for (let i = 0; i + 1 < p.length; i += 2) points.push([p[i], p[i + 1]])
     return points
   }
-  if (entity.kind === 'point' || entity.kind === 'text') {
+  if (entity.kind === 'point') {
     return p.length >= 2 ? [[p[0], p[1]]] : []
+  }
+  // 文字：特征点是**真实文字块**的四角（对齐点 / 多行 / 旋转都算进去）。
+  // 没有逐图元字高时退回插入点（旧口径），不凭空造 300 的方块。
+  if (entity.kind === 'text' || entity.kind === 'mtext') {
+    if (p.length < 2) return []
+    return hasKnownTextHeight(entity) ? textEntityCorners(entity) : [[p[0], p[1]]]
   }
   return []
 }
@@ -210,9 +217,13 @@ export function entityCrossesRect(entity, rect) {
   if (box === null) return false
   if (!rectIntersectsRect(box, rect)) return false
 
-  // 点/文字：落在框内即可
-  if (entity.kind === 'point' || entity.kind === 'text') {
+  // 点：落在框内即可
+  if (entity.kind === 'point') {
     return rectContainsPoint(rect, entity.points[0], entity.points[1])
+  }
+  // 文字：按**文字块矩形**判定（多行/对齐后的范围，已含旋转）。
+  if (entity.kind === 'text' || entity.kind === 'mtext') {
+    return true
   }
 
   for (const [x1, y1, x2, y2] of toPolylines(entity)) {
