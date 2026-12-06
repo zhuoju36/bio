@@ -109,6 +109,54 @@ tools/3dm-sidecar/
    `layers` 的数组下标就是对象 `layerIndex` 的取值。坐标一律是**文件单位**，
    换算到米由 Node 侧做（ArchDocument 只支持 `m`）。
 
+### R3：类型化曲线（`--typed-curves`，默认开）
+
+在**不改变**既有 NURBS 字段的前提下，给 Brep 的每条 2D/3D 曲线追加精确类型
+参数；顶层椭圆直接输出 `kind:"ellipse"`（不再降级成样条）。`--no-typed-curves`
+关闭后输出与 R2 逐字节一致（旧消费方/旧验收脚本用这个开关）。
+
+```jsonc
+// topology.curves[i] / trims[].curve2d / faces[].loops[].trims[].edge3d
+{"kind":"bspline", …既有 NURBS 字段不变…,
+ "curveType":"arc",                       // line/arc/circle/ellipse/polyline/bspline
+ "typedCurve":{"center":[x,y,z],"normal":[…],"xAxis":[…],
+               "radius":r,"startAngle":a0,"endAngle":a1}}
+// 2D 曲线：点是 (u,v) 两元组，省略 normal（隐含 +Z）
+```
+
+| `curveType` | `typedCurve` 字段 |
+|---|---|
+| `line` | `start`, `end` |
+| `arc` / `circle` | `center`, `normal`（2D 省略）, `xAxis`, `radius`, `startAngle`, `endAngle` |
+| `ellipse` | `center`, `normal`（2D 省略）, `xAxis`（长轴方向）, `majorRadius`, `minorRadius`, `startAngle`, `endAngle` |
+| `polyline` | `points`, `closed` |
+| `bspline` | —（不写 `typedCurve`；自由 NURBS/椭圆弧/PolyCurve 都走这里） |
+
+`topology.edges[]` 额外给 `typedDomain`：同一区间在**类型参数域**里的值（线段
+`[0,1]`、弧/椭圆角度）。`domain` 仍是 NURBS 参数域——消费方用 typed 曲线时读
+`typedDomain`，退回 NURBS 时读 `domain`。polyline 边不输出 `typedDomain`（闭合
+点重复会让段号映射不可靠），消费方对它退回 NURBS。
+
+判定原则：**宁缺毋滥**。`ON_Curve::IsEllipse` 只认圆，椭圆由 `ConicFromNurbs`
+（有理二次结构 + 采样验证）反推；识别不了的曲线不写 `curveType`。
+
+写回通道（`--write-brep-json`）同样接受类型化曲线：`kind:"line"|"polyline"|
+"arc"|"circle"|"ellipse"` + 参数（平铺或放在 `typedCurve` 里都行），sidecar 用
+精确的有理二次/一次 NURBS 重建。edge/trim 的 `domain` 若是类型参数域，会按
+`t_nurbs = s·scale + offset` 换算到重建出的 NURBS 参数域（线段 `[0,1]`、圆锥
+曲线按分段扫角）。
+
+性能（同一台机器，Release）：
+
+| 输入 | 关闭 typed | 开启 typed | 差异 |
+|---|---|---|---|
+| 206 MiB 文件 `--breps --breps-topology --breps-limit 50` | 3,399,476 B；4.13 / 4.23 s；RSS 429 MB | 4,100,597 B；4.26 / 4.11 s；RSS 429 MB | +701,121 B（+20.6%）；耗时在噪声内；RSS 相同 |
+| geom-fuzz `surfaces.3dm`（24 个单面 Brep） | 210,751 B | 274,150 B | +63,399 B（+30.1%；曲线全是线，typed 元数据占比高） |
+| geom-fuzz `curves.3dm`（240 条，含 ellipse ×40） | 127,322 B | 117,874 B | **−9,448 B（−7.4%）**：椭圆类型参数比“降级成 spline 的控制点”更短 |
+
+类型化只多写少量标量/点字段，主要成本仍是 3dm 解析本身；输出体积取决于曲线
+类型（全部是少量控制点的线时占比高，含椭圆时反而更小）。
+
 2. **object**（每个可导入对象一行）
 
    ```json

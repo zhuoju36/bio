@@ -57,7 +57,7 @@ echo "== 1. sidecar Brep JSON → 3dm → --breps-topology 重读"
 grep -q '"type":"write-done"' "${TMP_DIR}/square.write.json"
 grep -q '"isValid":true' "${TMP_DIR}/square.write.json"
 grep -q '"breps":1' "${TMP_DIR}/square.write.json"
-"${BINARY}" "${TMP_DIR}/square.3dm" --breps-topology > "${TMP_DIR}/square.rt.ndjson"
+"${BINARY}" "${TMP_DIR}/square.3dm" --breps-topology --no-typed-curves > "${TMP_DIR}/square.rt.ndjson"
 check "topology 深对拍（1e-12）" python3 "${COMPARE}" \
   "${FIXTURES}/square-plane-brep.json" "${TMP_DIR}/square.rt.ndjson" 1e-12
 check "重读后没有 warnings" test "$(python3 - "${TMP_DIR}/square.rt.ndjson" <<'PY'
@@ -82,14 +82,14 @@ open(sys.argv[2], "w").write("\n".join(out) + "\n")
 PY
 "${BINARY}" --write-brep-json "${TMP_DIR}/square2.ndjson" --out "${TMP_DIR}/square2.3dm" \
   > "${TMP_DIR}/square2.write.json"
-"${BINARY}" "${TMP_DIR}/square2.3dm" --breps-topology > "${TMP_DIR}/square2.rt.ndjson"
+"${BINARY}" "${TMP_DIR}/square2.3dm" --breps-topology --no-typed-curves > "${TMP_DIR}/square2.rt.ndjson"
 check "二次写回 topology 仍一致" python3 "${COMPARE}" \
   "${FIXTURES}/square-plane-brep.json" "${TMP_DIR}/square2.rt.ndjson" 1e-12
 
 echo "== 3. bio-geom 文档 → 3dm"
 "${BINARY}" --write-brep-json "${FIXTURES}/square-plane-bio-geom.json" \
   --out "${TMP_DIR}/bio.3dm" > "${TMP_DIR}/bio.write.json"
-"${BINARY}" "${TMP_DIR}/bio.3dm" --breps-topology > "${TMP_DIR}/bio.rt.ndjson"
+"${BINARY}" "${TMP_DIR}/bio.3dm" --breps-topology --no-typed-curves > "${TMP_DIR}/bio.rt.ndjson"
 check "bio-geom topology 深对拍" python3 "${COMPARE}" \
   "${FIXTURES}/square-plane-brep.json" "${TMP_DIR}/bio.rt.ndjson" 1e-12
 
@@ -97,13 +97,13 @@ echo "== 3c. rotation/extrusion 曲面（有理圆 + 闭合边 + seam trim）"
 for name in cylinder-rev cylinder-ext plane-ext; do
   "${BINARY}" --write-brep-json "${FIXTURES}/${name}-brep.json" \
     --out "${TMP_DIR}/${name}.3dm" > /dev/null
-  "${BINARY}" "${TMP_DIR}/${name}.3dm" --breps-topology > "${TMP_DIR}/${name}.rt.ndjson"
+  "${BINARY}" "${TMP_DIR}/${name}.3dm" --breps-topology --no-typed-curves > "${TMP_DIR}/${name}.rt.ndjson"
   check "${name} topology 深对拍" python3 "${COMPARE}" \
     "${FIXTURES}/${name}-brep.json" "${TMP_DIR}/${name}.rt.ndjson" 1e-12
 done
 "${BINARY}" --write-brep-json "${FIXTURES}/cylinder-rev-bio-geom.json" \
   --out "${TMP_DIR}/cylinder-rev-bg.3dm" > /dev/null
-"${BINARY}" "${TMP_DIR}/cylinder-rev-bg.3dm" --breps-topology > "${TMP_DIR}/cylinder-rev-bg.rt.ndjson"
+"${BINARY}" "${TMP_DIR}/cylinder-rev-bg.3dm" --breps-topology --no-typed-curves > "${TMP_DIR}/cylinder-rev-bg.rt.ndjson"
 check "bio-geom 有理圆旋转曲面（欧氏 controlPoints）" python3 "${COMPARE}" \
   "${FIXTURES}/cylinder-rev-brep.json" "${TMP_DIR}/cylinder-rev-bg.rt.ndjson" 1e-12
 
@@ -190,6 +190,61 @@ fi
 check "坏 JSON 不生成输出文件" test ! -e "${TMP_DIR}/broken.3dm"
 fail_case "坏 JSON 报可读错误" "${TMP_DIR}/broken.err"
 check "没有遗留临时文件" test "$(find "${TMP_DIR}" -maxdepth 1 -name '*.tmp-*' | wc -l)" = "0"
+
+echo "== 8b. R3 类型化曲线（--typed-curves，默认开）"
+# 默认输出的 Brep 曲线带 curveType/typedCurve；edge 带 typedDomain（类型参数域）。
+"${BINARY}" --write-brep-json "${FIXTURES}/square-plane-brep.json" \
+  --out "${TMP_DIR}/typed.3dm" > /dev/null
+"${BINARY}" "${TMP_DIR}/typed.3dm" --breps-topology > "${TMP_DIR}/typed.ndjson"
+check "方形单面：4 条 line 曲线 + 4 个 typedDomain" python3 - "${TMP_DIR}/typed.ndjson" <<'PY2'
+import json, sys
+for line in open(sys.argv[1]):
+    value = json.loads(line)
+    if value.get("kind") != "brep":
+        continue
+    topology = value.get("topology") or {}
+    kinds = [curve.get("curveType") for curve in topology.get("curves", [])]
+    assert kinds == ["line"] * 4, kinds
+    for curve in topology["curves"]:
+        typed = curve.get("typedCurve") or {}
+        assert len(typed.get("start", [])) == 3, typed
+        assert len(typed.get("end", [])) == 3, typed
+    for edge in topology.get("edges", []):
+        domain = edge.get("typedDomain")
+        assert domain is not None, edge
+        assert abs(domain[0]) < 1e-12 and abs(domain[1] - 1.0) < 1e-12, domain
+    for trim in topology.get("trims", []):
+        curve2d = trim["curve2d"]
+        assert curve2d["curveType"] == "line", curve2d.get("curveType")
+        assert len(curve2d["typedCurve"]["start"]) == 2, curve2d["typedCurve"]
+    print("ok")
+    break
+else:
+    raise SystemExit("没有找到 Brep 行")
+PY2
+"${BINARY}" "${TMP_DIR}/typed.3dm" --breps-topology --no-typed-curves > "${TMP_DIR}/typed-r2.ndjson"
+check "关闭模式无 curveType/typedCurve/typedDomain" python3 - "${TMP_DIR}/typed-r2.ndjson" <<'PY2'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+for key in ("curveType", "typedCurve", "typedDomain"):
+    assert key not in text, key
+print("ok")
+PY2
+# 类型化 JSON → 3dm → 重读：类型与 typedDomain 保持（走写回通道的 typed 输入）。
+python3 - "${TMP_DIR}/typed.ndjson" "${TMP_DIR}/typed-in.ndjson" <<'PY2'
+import json, sys
+out = []
+for line in open(sys.argv[1]):
+    value = json.loads(line)
+    if value.get("kind") == "brep":
+        out.append(json.dumps(value, separators=(",", ":")))
+open(sys.argv[2], "w").write("\n".join(out) + "\n")
+PY2
+"${BINARY}" --write-brep-json "${TMP_DIR}/typed-in.ndjson" --out "${TMP_DIR}/typed2.3dm" \
+  > "${TMP_DIR}/typed2.write.json"
+"${BINARY}" "${TMP_DIR}/typed2.3dm" --breps-topology > "${TMP_DIR}/typed2.ndjson"
+check "typed 写回后拓扑/类型/typedDomain 一致" python3 "${SCRIPT_DIR}/compare_typed.py" \
+  "${TMP_DIR}/typed.ndjson" "${TMP_DIR}/typed2.ndjson" 1e-12
 
 echo ""
 echo "OK: ${pass} 项检查通过"

@@ -229,6 +229,33 @@ test('导入链路：--breps-topology → 文档 brep 对象（不调用 OCCT）
   assert.ok(result.warnings.some((warning) => warning.includes('中性 B-Rep')))
 })
 
+test('导入链路：R3 typed 曲线保持类型，edge 域换成类型参数域', async () => {
+  const result = await import3dmFromPath(dummyFile, {
+    binaryPath: fakeBinary,
+    backend: 'native',
+    timeoutMs: 10_000,
+    maxBreps: 0,
+    brepImporter: {
+      importBrepJson: async () => {
+        throw new Error('中性模式不该调用 OCCT')
+      },
+    },
+    env: { FAKE_NATIVE_BIN_MODE: 'brep-typed' },
+  })
+  const breps = result.document.objects.filter((object) => object.kind === 'brep')
+  assert.equal(breps.length, 1)
+  const brep = breps[0]
+  if (brep?.kind !== 'brep') assert.fail('没有 brep 对象')
+  // sidecar 的 24 条 3D 曲线都是直线；导入后必须是 typed `line`，不能再压成 NURBS。
+  const curve3d = brep.brep.curves.slice(0, 24)
+  assert.equal(curve3d.every((curve) => curve.kind === 'line'), true)
+  // edge.domain 换成了类型参数域 [0,1]（原 NURBS 域是 [0, 长度]）。
+  for (const edge of brep.brep.edges) {
+    assert.deepEqual(edge.domain, [0, 1])
+  }
+  assert.deepEqual(validateArchDocument(result.document), [])
+})
+
 test('导入链路：只有 faces 的旧 Brep 行按不完整中性 Brep 导入、不偷偷回退 OCCT', async () => {
   const result = await import3dmFromPath(dummyFile, {
     binaryPath: fakeBinary,

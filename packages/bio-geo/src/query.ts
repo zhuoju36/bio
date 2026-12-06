@@ -1448,6 +1448,20 @@ export type GeoCurveBaseSpec = {
  */
 export type GeoCurveChainStep =
   | { type: 'base'; spec: GeoCurveBaseSpec }
+  /**
+   * polycurve 的“base”是**逐段**给出的（R3）：每段是一条精确 NURBS spec，
+   * 段在总参数域里的区间 `segmentDomains` 与文档 `GeoPolyCurveShape` 同口径。
+   *
+   * 为什么不在文档层把多段合成一条 NURBS：那需要升次 + 结点拼接（join 算子），
+   * 属内核职责；文档层给出可执行的逐段序列，消费方按序建段后交给内核 join。
+   */
+  | {
+      type: 'base-polycurve'
+      segments: readonly GeoCurveBaseSpec[]
+      segmentDomains: readonly (readonly [number, number])[]
+      continuity: 'g0' | 'g1'
+      closed: boolean
+    }
   | { type: 'trim'; start: number; end: number }
   | { type: 'offset'; distance: number }
 
@@ -1501,18 +1515,142 @@ export function resolveCurveChain(
       continue
     }
 
+    if (object.kind === 'polycurve') {
+      return resolvePolyCurveChain(object, modifiers)
+    }
     const spec = baseCurveSpec(document, object)
     if (spec === undefined) {
       return {
         ok: false,
         reason:
           `曲线 ${object.id} 是 ${object.kind}，无法解析成内核曲线 spec；` +
-          'base 必须是类型化曲线或 nurbs-curve（polycurve 暂不能作为 trim/offset 的 base）',
+          'base 必须是类型化曲线或 nurbs-curve',
       }
     }
     // modifiers 是“从外到内”收集的，反转后才是内核要的执行顺序。
     return { ok: true, steps: [{ type: 'base', spec }, ...modifiers.reverse()] }
   }
+}
+
+/**
+ * polycurve 作为 trim/offset 的 base（R3，逐段）。
+ *
+ * - **trim**：允许。返回 `base-polycurve`（各段精确 spec + 段域），消费方按
+ *   `[0,1]` 归一化参数在这条复合曲线上取段、再调 trim；
+ * - **offset**：明确拒绝并给改法——内核 offset 只对圆/弧/椭圆成立，复合曲线
+ *   整体偏移会产生段间缺口/自交，逐段偏移才是可执行语义；这里不伪造“整体
+ *   偏移”的链。
+ *
+ * 失败原因都带对象 id 与改法，调用方可以直接显示。
+ */
+function resolvePolyCurveChain(
+  object: GeoObjectDef,
+  modifiers: readonly GeoCurveChainStep[],
+): GeoCurveChainResolution {
+  if (object.kind !== 'polycurve') {
+    return { ok: false, reason: `对象 ${object.id} 不是 polycurve` }
+  }
+  const offset = modifiers.find((step) => step.type === 'offset')
+  if (offset !== undefined) {
+    return {
+      ok: false,
+      reason:
+        `polycurve ${object.id} 不能作为 offset 的 base：内核偏移只对圆/弧/椭圆成立，` +
+        '多段复合曲线整体偏移会产生段间缺口/自交。请把 polycurve 炸开成段后逐段偏移' +
+        '（每段再各自走 offset 链），或改用单段圆弧/椭圆。',
+    }
+  }
+  if (object.segments.length === 0) {
+    return { ok: false, reason: `polycurve ${object.id} 没有段，无法作为 trim 的 base` }
+  }
+  const segments: GeoCurveBaseSpec[] = []
+  const segmentDomains: [number, number][] = []
+  let cursor = 0
+  for (let index = 0; index < object.segments.length; index += 1) {
+    const segment = object.segments[index]
+    if (segment === undefined) {
+      return { ok: false, reason: `polycurve ${object.id} 的第 ${index} 段缺失` }
+    }
+    if (segment.kind === 'polycurve') {
+      return {
+        ok: false,
+        reason:
+          `polycurve ${object.id} 的第 ${index} 段又是 polycurve：文档不允许嵌套复合曲线，` +
+          '请先用 join/展开把它摊平成单层。',
+      }
+    }
+    const spec = baseCurveSpecOfShape(segment)
+    if (spec === undefined) {
+      return {
+        ok: false,
+        reason:
+          `polycurve ${object.id} 的第 ${index} 段（${segment.kind}）无法转成 NURBS spec；` +
+          '请检查该段的角度/半径/控制点是否完整。',
+      }
+    }
+    segments.push(spec)
+    const explicit = object.segmentDomains?.[index]
+    if (explicit !== undefined) {
+      if (!(explicit[1] > explicit[0])) {
+        return {
+          ok: false,
+          reason: `polycurve ${object.id} 的第 ${index} 段参数域 [${explicit[0]}, ${explicit[1]}] 非法`,
+        }
+      }
+      segmentDomains.push([explicit[0], explicit[1]])
+      cursor = explicit[1]
+    } else {
+      const length = polygonLengthOfSpec(spec)
+      if (length === undefined) {
+        return {
+          ok: false,
+          reason: `polycurve ${object.id} 的第 ${index} 段没有可用参数域，无法确定复合参数化`,
+        }
+      }
+      segmentDomains.push([cursor, cursor + length])
+      cursor += length
+    }
+  }
+  const steps: GeoCurveChainStep[] = [
+    {
+      type: 'base-polycurve',
+      segments,
+      segmentDomains,
+      continuity: object.continuity,
+      closed: object.closed,
+    },
+    ...[...modifiers].reverse(),
+  ]
+  return { ok: true, steps }
+}
+
+/** 段几何（非 polycurve）→ 内核 NURBS spec。 */
+function baseCurveSpecOfShape(shape: GeoCurveShape): GeoCurveBaseSpec | undefined {
+  const nurbs = curveShapeToNurbs(shape)
+  if (nurbs === undefined) return undefined
+  const base: GeoCurveBaseSpec = {
+    kind: 'nurbs',
+    degree: nurbs.degree,
+    poles: nurbs.controlPoints.map(copyVec),
+    knots: [...nurbs.knots],
+    multiplicities: [...nurbs.multiplicities],
+    periodic: nurbs.periodic,
+  }
+  return nurbs.weights === undefined ? base : { ...base, weights: [...nurbs.weights] }
+}
+
+/**
+ * spec 的自然参数域长度（首末 distinct 结点之差）；结点非法时 undefined。
+ *
+ * `GeoCurveBaseSpec.knots` 是 distinct 结点（与内核 `Geom_BSplineCurve_1`
+ * 同口径，重数在 `multiplicities`），所以参数域 = `[knots[0], knots[last]]`。
+ */
+function polygonLengthOfSpec(spec: GeoCurveBaseSpec): number | undefined {
+  const start = spec.knots[0]
+  const end = spec.knots[spec.knots.length - 1]
+  if (start === undefined || end === undefined) return undefined
+  const span = end - start
+  return Number.isFinite(span) && span > 0 ? span : undefined
 }
 
 /** base 曲线 → 内核 spec；类型化曲线先精确转 NURBS，自由 NURBS 原样。 */

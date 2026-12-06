@@ -179,6 +179,26 @@ B-Rep 的 `trim.curve2d`（参数域 pcurve）与 `trim.curve3d` / `edge` 的 3D
 - 验收：类型计数 round-trip、编辑后保型率、trim/join/offset 保型三项指标达到
   下方门限。
 
+#### R3 实施记录（3dm / B-Rep 部分，已落地）
+
+- **C++ sidecar**：B-Rep 的 `topology.curves[]` / `trims[].curve2d` /
+  `faces[].loops[].trims[].edge3d` 在既有 NURBS 字段之后追加
+  `curveType` / `typedCurve`；`edges[]` 追加 `typedDomain`（类型参数域）。
+  顶层对象新增 `kind:"ellipse"`（`ON_Curve::IsEllipse` 只认圆，椭圆由有理二次
+  结构 + 采样验证反推）。`--no-typed-curves` 关闭后逐字节回到 R2。
+- **geom-core `io::three_dm`**：typed 字段优先建 `Line/Arc/Ellipse/Polyline`，
+  无 typed / 子区间 / 字段非法时回退 NURBS；被 edge 引用的曲线只有每条 edge
+  都给 `typedDomain` 才切换参数域。回写写 typed-only，再读类型/域不变。
+- **bio-geom**：`BioGeomCurve` 增加 `ellipse`；`three-dm.ts` 双向 `typed` 映射
+  （sidecar NURBS+typed / typed-only 都能读），`document.ts` 序列化同步。
+- **bio-3dm-native**：顶层椭圆按 `xAxis`（长轴方向）直接映射，旧 `rotation`
+  仅在无 `xAxis` 时兜底；B-Rep 经 bio-geom 落文档，类型随 JSON 保持。
+- **bio-geo**：`resolveCurveChain` 对 `polycurve` 返回 `base-polycurve` 逐段
+  spec（trim 可用）；offset 明确拒绝并提示逐段偏移。
+
+尚未落地（留 R3 余量/R4）：join 产出 `polycurve`、split/trim 保型度量、
+offset 逐段 + 接点检查。这三项属编辑算子层，不在本轮 3dm/DXF 类型保真范围。
+
 ### R4：验收与收口
 
 - 全量 3dm/DXF 夹具类型计数 round-trip；性能不回退（类型化不引入额外转换）；

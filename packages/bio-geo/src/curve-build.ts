@@ -796,9 +796,9 @@ export function polyCurveShape(
  * 类型化曲线 → 精确 NURBS（供尚未类型化的内核与 3dm/glTF 导出使用）。
  *
  * - line/polyline/arc/ellipse/nurbs-curve：逐类型精确转换；
- * - polycurve：R2 暂不做"升次 + 拼接"的精确单曲线化，返回 `undefined`——调用方
- *   应走**逐段**路径（3dm 写 `PolyCurve`、显示按段采样）。静默采样成折线会
- *   伪造几何类型，明确拒绝。
+ * - polycurve：不做"升次 + 拼接"的精确单曲线化，返回 `undefined`——调用方应走
+ *   **逐段**路径（`resolveCurveChain` 的 `base-polycurve` 步骤给出每段的精确
+ *   NURBS spec）。静默采样成折线会伪造几何类型，明确拒绝。
  *
  * 这是 R2 的过渡层：R3 把内核与编辑算子接到 geom-rs 的类型化曲线后，这里的
  * 转换只保留给导出/兼容层使用。

@@ -98,6 +98,13 @@ struct SidecarOptions {
   bool breps = false;
   bool breps_topology = false;  // --breps-topology：在 Brep 行内追加完整 topology
   long long breps_limit = -1;  // < 0 表示不限制
+  /**
+   * R3 `--typed-curves`：默认开。开启后：
+   *  - Brep 曲线追加 `curveType` / `typedCurve`（加法字段，NURBS 不变）；
+   *  - 顶层椭圆输出 `kind:"ellipse"`（不再降级成样条）。
+   * `--no-typed-curves` 关闭，输出与 R2 逐字节一致（旧消费方/旧验收脚本用）。
+   */
+  bool typed_curves = true;
 };
 
 /** --breps 的统计（写进 done.stats，便于 Node 侧区分预算/失败）。 */
@@ -374,7 +381,7 @@ std::vector<LayerRecord> ReadLayers(const ONX_Model& model, std::vector<std::str
 
 /** 解析后的对象几何；只保存“一行 NDJSON 需要的标量/少量点”。 */
 struct Payload {
-  enum class Kind { Point, Line, Polyline, Arc, Spline, Circle, Mesh };
+  enum class Kind { Point, Line, Polyline, Arc, Spline, Circle, Ellipse, Mesh };
   Kind kind = Kind::Point;
 
   ON_3dPoint point;
@@ -389,6 +396,14 @@ struct Payload {
   ON_SimpleArray<ON_3dPoint> points;
   /** 网格直接借用 model 里的对象；不复制几百万个顶点。 */
   const ON_Mesh* mesh = nullptr;
+
+  /* R3 类型化：椭圆的额外参数（其它 kind 不用）。 */
+  /** 长轴方向（单位向量），角度从这里量起。 */
+  ON_3dVector x_axis;
+  double major_radius = 0.0;
+  double minor_radius = 0.0;
+  double start_angle = 0.0;
+  double end_angle = 0.0;
 };
 
 /**
@@ -429,12 +444,18 @@ void AppendPoints(std::string& out, const ON_SimpleArray<ON_3dPoint>& points) {
   out += ']';
 }
 
+// 圆锥识别实现在文件后部（依赖 TypedCurve）；这里只做前置声明。
+bool ClassifyConicPayload(const ON_NurbsCurve& curve, Payload& payload);
+
 /**
- * NurbsCurve 的降级顺序与 Python 版一致：精确折线 → 精确圆 → 精确弧 →
- * 控制点样条（近似）。椭圆刻意不走 IsEllipse：Node 侧没有椭圆 kind，退化成
- * 控制点样条比伪造一个不存在的类型更诚实。
+ * NurbsCurve 的降级顺序：精确折线 → 精确圆 → 精确弧 → 精确椭圆（R3）→
+ * 控制点样条（近似）。
+ *
+ * `allow_ellipse`（R3 的 `--typed-curves`，默认开）为 false 时保持 R2 行为：
+ * 椭圆退化成控制点样条。为 true 时才输出 `kind:"ellipse"`——R3 的 Node/geom-rs
+ * 消费方已经能接住它。
  */
-bool ClassifyNurbsCurve(const ON_NurbsCurve& curve, Payload& payload) {
+bool ClassifyNurbsCurve(const ON_NurbsCurve& curve, bool allow_ellipse, Payload& payload) {
   ON_SimpleArray<ON_3dPoint> polyline;
   if (curve.IsPolyline(&polyline) >= 2 && polyline.Count() >= 2) {
     payload.kind = Payload::Kind::Polyline;
@@ -457,6 +478,7 @@ bool ClassifyNurbsCurve(const ON_NurbsCurve& curve, Payload& payload) {
     }
     return true;
   }
+  if (allow_ellipse && ClassifyConicPayload(curve, payload)) return true;
   payload.kind = Payload::Kind::Spline;
   payload.closed = curve.IsClosed() ? true : false;
   const int count = curve.CVCount();
@@ -473,7 +495,7 @@ bool ClassifyNurbsCurve(const ON_NurbsCurve& curve, Payload& payload) {
  * 按 Rhino 类型分派；返回 false 表示“不支持/不可用”，调用方计入
  * skippedByKind（类型名由 {@link RhinoKindName} 给出）。
  */
-bool ClassifyGeometry(const ON_Geometry* geometry, Payload& payload) {
+bool ClassifyGeometry(const ON_Geometry* geometry, bool allow_ellipse, Payload& payload) {
   if (geometry == nullptr) return false;
 
   if (const ON_Point* point = ON_Point::Cast(geometry)) {
@@ -513,7 +535,7 @@ bool ClassifyGeometry(const ON_Geometry* geometry, Payload& payload) {
     return true;
   }
   if (const ON_NurbsCurve* nurbs = ON_NurbsCurve::Cast(geometry)) {
-    return ClassifyNurbsCurve(*nurbs, payload);
+    return ClassifyNurbsCurve(*nurbs, allow_ellipse, payload);
   }
   if (const ON_Mesh* mesh = ON_Mesh::Cast(geometry)) {
     // Python: vertex_count < 3 or face_count < 1 → None → 计入 skipped。
@@ -536,21 +558,21 @@ bool ClassifyGeometry(const ON_Geometry* geometry, Payload& payload) {
  * `Profile3d()` 返回**堆上**曲线，所有权在调用方；这里分类完立即 delete，
  * 不让 profile 曲线跟着整份文件驻留内存。
  */
-bool ClassifyExtrusion(const ON_Extrusion& extrusion, Payload& profile,
+bool ClassifyExtrusion(const ON_Extrusion& extrusion, bool allow_ellipse, Payload& profile,
                        ON_3dVector& vector, bool& capped_top, bool& capped_bottom,
                        int& profile_count) {
   profile_count = extrusion.ProfileCount();
   if (profile_count < 1) return false;
   ON_Curve* curve = extrusion.Profile3d(0, 0.0);
   if (curve == nullptr) return false;
-  bool classified = ClassifyGeometry(curve, profile);
+  bool classified = ClassifyGeometry(curve, allow_ellipse, profile);
   // PolyCurve 等没有专用分支的曲线：退到 OpenNURBS 的 NURBS 形式再分类。
   // 这样 profile 仍与曲线行同构；Node 侧对 spline 的既有近似口径（控制点当
   // 拟合点）会附带聚合告警，不会静默改形。
   if (!classified && curve->HasNurbForm()) {
     ON_NurbsCurve nurb_form;
     if (curve->GetNurbForm(nurb_form) >= 1) {
-      classified = ClassifyNurbsCurve(nurb_form, profile);
+      classified = ClassifyNurbsCurve(nurb_form, allow_ellipse, profile);
     }
   }
   delete curve;
@@ -604,6 +626,34 @@ void AppendPayload(std::string& line, const Payload& payload) {
       AppendNumber(line, payload.normal.z);
       line += ']';
       AppendNumberField(line, "radius", payload.radius);
+      return;
+    case Payload::Kind::Ellipse:
+      // R3：整椭圆直映（Node/geom-rs 已有 ellipse kind）。`xAxis` 是长轴方向，
+      // 与 geom-rs `EllipseCurve.xAxis` / bio `GeoEllipseCurveShape.xAxis` 同口径；
+      // 角度从 xAxis 量起。旧消费方（只认 R2 kind 集合）不会走到这里，因为
+      // `--no-typed-curves` 已把椭圆降级成样条。
+      AppendKey(line, "center");
+      AppendPoint(line, payload.center);
+      AppendKey(line, "normal");
+      line += '[';
+      AppendNumber(line, payload.normal.x);
+      line += ',';
+      AppendNumber(line, payload.normal.y);
+      line += ',';
+      AppendNumber(line, payload.normal.z);
+      line += ']';
+      AppendKey(line, "xAxis");
+      line += '[';
+      AppendNumber(line, payload.x_axis.x);
+      line += ',';
+      AppendNumber(line, payload.x_axis.y);
+      line += ',';
+      AppendNumber(line, payload.x_axis.z);
+      line += ']';
+      AppendNumberField(line, "majorRadius", payload.major_radius);
+      AppendNumberField(line, "minorRadius", payload.minor_radius);
+      AppendNumberField(line, "startAngle", payload.start_angle);
+      AppendNumberField(line, "endAngle", payload.end_angle);
       return;
     case Payload::Kind::Mesh: {
       const ON_Mesh& mesh = *payload.mesh;
@@ -686,6 +736,8 @@ const char* PayloadKindName(Payload::Kind kind) {
       return "spline";
     case Payload::Kind::Circle:
       return "circle";
+    case Payload::Kind::Ellipse:
+      return "ellipse";
     case Payload::Kind::Mesh:
       return "mesh";
   }
@@ -830,6 +882,729 @@ void AppendObjectFields(std::string& line, const char* kind, long long index,
     if (!attributes->IsVisible()) AppendBoolField(line, "visible", false);
     if (attributes->Mode() == ON::locked_object) AppendBoolField(line, "locked", true);
   }
+}
+
+
+/* ─────────────────── 类型化曲线（R3，`--typed-curves`） ─────────────────── */
+
+/*
+ * 目的：在**不改变**既有 NURBS 描述的前提下，给 Brep 的每条 2D/3D 曲线补一份
+ * 精确类型参数。消费方有三种读法：
+ *   1. 只读 NURBS（R2 行为，旧字段逐字节不变）；
+ *   2. 读 `curveType` + `typedCurve` 直接建 Line/Arc/Ellipse/Polyline；
+ *   3. 两者都读：typed 用于语义/编辑，NURBS 用于几何兜底。
+ *
+ * 判定原则：**宁缺毋滥**。只在 OpenNURBS 能给出精确类型时输出；识别不了
+ * （自由 NURBS、椭圆弧、PolyCurve、2D 曲线落在非 XY 平面、退化几何）就不写
+ * `curveType`，消费方自然退回 NURBS——绝不把“看起来像”的曲线说成某个类型。
+ *
+ * 2D 约定：`typedCurve` 里的点是 `(u, v)` 两元组；平面法向恒为 uv 平面的 +Z，
+ * 因此不给 `normal`。3D 的点是三元组，带 `normal`（单位向量）。
+ */
+
+// 类型化包装在旧 NURBS 序列化之上，定义顺序上前置声明一下（实现在 Brep 段）。
+bool WriteCurveJson(std::string& out, const ON_Curve* curve, bool two_dimensional,
+                    const ON_Interval& domain, bool reversed, std::string& why);
+
+struct TypedCurve {
+  enum class Kind { None, Line, Arc, Circle, Ellipse, Polyline };
+  Kind kind = Kind::None;
+  ON_3dPoint start;
+  ON_3dPoint end;
+  ON_3dPoint center;
+  ON_3dVector normal;  // 3D 才有意义；2D 恒为 +Z
+  ON_3dVector x_axis;
+  double radius = 0.0;
+  double major_radius = 0.0;
+  double minor_radius = 0.0;
+  double start_angle = 0.0;
+  double end_angle = 0.0;
+  ON_SimpleArray<ON_3dPoint> points;
+  bool closed = false;
+};
+
+/** 类型判定里“落在平面上/方向平行”这类结构判断的相对容差。 */
+constexpr double kTypedCurveTolerance = 1e-9;
+
+const char* TypedCurveKindName(TypedCurve::Kind kind) {
+  switch (kind) {
+    case TypedCurve::Kind::Line:
+      return "line";
+    case TypedCurve::Kind::Arc:
+      return "arc";
+    case TypedCurve::Kind::Circle:
+      return "circle";
+    case TypedCurve::Kind::Ellipse:
+      return "ellipse";
+    case TypedCurve::Kind::Polyline:
+      return "polyline";
+    case TypedCurve::Kind::None:
+      break;
+  }
+  return "bspline";
+}
+
+/** 坐标是否在数值意义上等于 0（按自身量级缩放，避免绝对值容差误判 km 级坐标）。 */
+bool NearZero(double value, double scale) {
+  return std::fabs(value) <= kTypedCurveTolerance * std::max(1.0, std::fabs(scale));
+}
+
+bool NearEqual(double a, double b, double scale) {
+  return std::fabs(a - b) <= kTypedCurveTolerance * std::max(1.0, std::fabs(scale));
+}
+
+bool IsUnitVector(const ON_3dVector& vector) {
+  return std::isfinite(vector.x) && std::isfinite(vector.y) && std::isfinite(vector.z) &&
+         NearEqual(vector.Length(), 1.0, 1.0);
+}
+
+/** 2D 平面：法向必须平行 ±Z、原点 z 必须在数值 0 上，x 轴才能安全压成 (u, v)。 */
+bool IsUvPlane(const ON_Plane& plane) {
+  const ON_3dVector& normal = plane.zaxis;
+  if (!IsUnitVector(normal)) return false;
+  if (std::fabs(std::fabs(normal.z) - 1.0) > 1e-9) return false;
+  return NearZero(plane.origin.z, plane.origin.z);
+}
+
+/* ── 有理二次圆锥识别（椭圆 / 椭圆弧 / 圆弧的 NURBS 反推） ── */
+
+/*
+ * OpenNURBS 的 `ON_Curve::IsEllipse` **只认圆**（基类实现直接复用 IsArc 的结果，
+ * 没有椭圆实现），所以椭圆必须自己从 NURBS 结构反推。这里移植 geom-rs
+ * `geom-nurbs/src/typed.rs` 的 `conic_from`：
+ *   1. 只认“每段都是独立有理二次 Bézier”的规范结构（首末重数 3、内部重数 2、
+ *      控制点数 = 2·段数 + 1）；
+ *   2. 由第一段反推中心与仿射轴（u, v），长/短半轴 = Gram 矩阵奇异值；
+ *   3. 采样 64 点验证残差、首末点与角度区间一致；
+ *   4. 长短半轴相等（相对差 ≤ 1e-9）时按圆/圆弧返回。
+ * 结构或几何对不上就返回 false，调用方退回 NURBS。
+ */
+
+struct QuadraticSpan {
+  ON_3dPoint p0;
+  ON_3dPoint p1;
+  ON_3dPoint p2;
+  double w0 = 1.0;
+  double w1 = 1.0;
+  double w2 = 1.0;
+};
+
+/** 完整结点向量（首尾各补一个，与 MakeCurveSpec/BuildNurbsCurve 的展开口径一致）。 */
+std::vector<double> FullKnotVector(const ON_NurbsCurve& curve) {
+  std::vector<double> knots;
+  const int knot_count = curve.KnotCount();
+  if (knot_count < 2) return knots;
+  knots.reserve(static_cast<std::size_t>(knot_count) + 2);
+  knots.push_back(curve.Knot(0));
+  for (int index = 0; index < knot_count; ++index) knots.push_back(curve.Knot(index));
+  knots.push_back(curve.Knot(knot_count - 1));
+  return knots;
+}
+
+/** distinct 结点 + 重数。 */
+std::vector<std::pair<double, int>> DistinctKnots(const std::vector<double>& knots) {
+  std::vector<std::pair<double, int>> result;
+  for (const double knot : knots) {
+    if (!result.empty()) {
+      const double value = result.back().first;
+      if (std::fabs(knot - value) <= 1e-12 * std::max(1.0, std::fabs(value))) {
+        result.back().second += 1;
+        continue;
+      }
+    }
+    result.push_back({knot, 1});
+  }
+  return result;
+}
+
+/**
+ * 抽出“每段都是独立有理二次 Bézier”的规范结构；其它二次 B 样条/周期形拒绝。
+ *
+ * 注意 ON 的结点数组比完整向量少首尾各一个，所以端点重数在 ON 里是 degree=2。
+ */
+bool QuadraticSpans(const ON_NurbsCurve& curve, std::vector<QuadraticSpan>& spans) {
+  if (curve.Order() != 3 || !curve.IsRational()) return false;
+  const int control_count = curve.CVCount();
+  if (control_count < 3) return false;
+  const std::vector<double> full = FullKnotVector(curve);
+  if (full.size() != static_cast<std::size_t>(control_count) + 3) return false;
+  const std::vector<std::pair<double, int>> distinct = DistinctKnots(full);
+  if (distinct.size() < 2) return false;
+  const int span_count = static_cast<int>(distinct.size()) - 1;
+  if (distinct.front().second != 3 || distinct.back().second != 3) return false;
+  for (std::size_t index = 1; index + 1 < distinct.size(); ++index) {
+    if (distinct[index].second != 2) return false;
+  }
+  if (control_count != 2 * span_count + 1) return false;
+
+  const int weight_index = 3;
+  spans.clear();
+  spans.reserve(static_cast<std::size_t>(span_count));
+  for (int span = 0; span < span_count; ++span) {
+    const double* cv0 = curve.CV(2 * span);
+    const double* cv1 = curve.CV(2 * span + 1);
+    const double* cv2 = curve.CV(2 * span + 2);
+    if (cv0 == nullptr || cv1 == nullptr || cv2 == nullptr) return false;
+    QuadraticSpan item;
+    item.w0 = cv0[weight_index];
+    item.w1 = cv1[weight_index];
+    item.w2 = cv2[weight_index];
+    if (!(item.w0 > 0.0) || !(item.w1 > 0.0) || !(item.w2 > 0.0)) return false;
+    if (!std::isfinite(item.w0) || !std::isfinite(item.w1) || !std::isfinite(item.w2)) {
+      return false;
+    }
+    // 齐次 → 欧氏（NURBS 的 CV 存的是乘过权的坐标）。
+    item.p0 = ON_3dPoint(cv0[0] / item.w0, cv0[1] / item.w0, cv0[2] / item.w0);
+    item.p1 = ON_3dPoint(cv1[0] / item.w1, cv1[1] / item.w1, cv1[2] / item.w1);
+    item.p2 = ON_3dPoint(cv2[0] / item.w2, cv2[1] / item.w2, cv2[2] / item.w2);
+    spans.push_back(item);
+  }
+  return true;
+}
+
+ON_3dPoint QuadraticPoint(const QuadraticSpan& span, double t) {
+  const double one_minus = 1.0 - t;
+  const double b0 = one_minus * one_minus;
+  const double b1 = 2.0 * t * one_minus;
+  const double b2 = t * t;
+  const double w0 = b0 * span.w0;
+  const double w1 = b1 * span.w1;
+  const double w2 = b2 * span.w2;
+  const double denominator = w0 + w1 + w2;
+  if (denominator == 0.0) return ON_3dPoint(0, 0, 0);
+  return ON_3dPoint(
+      (span.p0.x * w0 + span.p1.x * w1 + span.p2.x * w2) / denominator,
+      (span.p0.y * w0 + span.p1.y * w1 + span.p2.y * w2) / denominator,
+      (span.p0.z * w0 + span.p1.z * w1 + span.p2.z * w2) / denominator);
+}
+
+ON_3dVector QuadraticDerivative(const QuadraticSpan& span, double t) {
+  const double one_minus = 1.0 - t;
+  const double b0 = one_minus * one_minus;
+  const double b1 = 2.0 * t * one_minus;
+  const double b2 = t * t;
+  const double denominator = b0 * span.w0 + b1 * span.w1 + b2 * span.w2;
+  if (denominator == 0.0) return ON_3dVector(0, 0, 0);
+  const ON_3dPoint point = QuadraticPoint(span, t);
+  const ON_3dVector numerator =
+      ON_3dVector(span.p0) * (-2.0 * one_minus * span.w0) +
+      ON_3dVector(span.p1) * ((2.0 - 4.0 * t) * span.w1) +
+      ON_3dVector(span.p2) * (2.0 * t * span.w2);
+  const double denominator_derivative =
+      -2.0 * one_minus * span.w0 + (2.0 - 4.0 * t) * span.w1 + 2.0 * t * span.w2;
+  return (numerator - ON_3dVector(point) * denominator_derivative) / denominator;
+}
+
+/** 椭圆参数角（不是极角）：θ = atan2(py/b, px/a)。 */
+double EllipseParameterAngle(const ON_3dPoint& center, const ON_3dVector& x_axis,
+                             const ON_3dVector& y_axis, double major, double minor,
+                             const ON_3dPoint& point) {
+  const ON_3dVector relative = point - center;
+  return std::atan2(ON_DotProduct(relative, y_axis) / minor,
+                    ON_DotProduct(relative, x_axis) / major);
+}
+
+/** 点到椭圆的残差（径向偏差量化为长度 + 离面距离）。 */
+double EllipseResidual(const ON_3dPoint& center, const ON_3dVector& normal,
+                       const ON_3dVector& x_axis, const ON_3dVector& y_axis, double major,
+                       double minor, const ON_3dPoint& point) {
+  const ON_3dVector relative = point - center;
+  const double px = ON_DotProduct(relative, x_axis);
+  const double py = ON_DotProduct(relative, y_axis);
+  const double pz = ON_DotProduct(relative, normal);
+  const double radial = std::sqrt((px / major) * (px / major) + (py / minor) * (py / minor));
+  return std::fabs(radial - 1.0) * std::max(major, minor) + std::fabs(pz);
+}
+
+/** 有理二次 NURBS → 椭圆 / 椭圆弧 / 圆 / 圆弧（结构 + 采样双验证）。 */
+bool ConicFromNurbs(const ON_NurbsCurve& curve, TypedCurve& out) {
+  std::vector<QuadraticSpan> spans;
+  if (!QuadraticSpans(curve, spans) || spans.empty()) return false;
+
+  // 每段两端权相等、w1/w0 ∈ (0,1)：圆锥弧。抛物线/双曲线在此被排除。
+  double total_sweep = 0.0;
+  for (const QuadraticSpan& span : spans) {
+    const double weight_scale = std::max(std::max(std::fabs(span.w0), std::fabs(span.w2)), 1.0);
+    if (!(span.w0 > 0.0) || !(span.w2 > 0.0)) return false;
+    if (std::fabs(span.w0 - span.w2) > 1e-9 * weight_scale) return false;
+    const double ratio = span.w1 / span.w0;
+    if (!std::isfinite(ratio) || ratio <= 1e-6 || ratio >= 1.0 - 1e-12) return false;
+    total_sweep += 2.0 * std::acos(ratio);
+  }
+  if (!std::isfinite(total_sweep) || total_sweep <= 0.0 ||
+      total_sweep > 2.0 * ON_PI + 1e-9) {
+    return false;
+  }
+
+  // 由第一段反推中心与仿射轴：E(φ) = C + u·cosφ + v·sinφ。
+  const QuadraticSpan& first = spans.front();
+  const double alpha = std::acos(first.w1 / first.w0);
+  const double sine = std::sin(alpha);
+  const double cosine = std::cos(alpha);
+  if (std::fabs(sine) <= 1e-9) return false;
+  const ON_3dPoint center_line(
+      0.5 * (first.p0.x + first.p2.x), 0.5 * (first.p0.y + first.p2.y),
+      0.5 * (first.p0.z + first.p2.z));
+  const ON_3dVector half_chord = (ON_3dVector(first.p2) - ON_3dVector(first.p0)) * 0.5;
+  const ON_3dVector u =
+      (ON_3dVector(first.p1) - ON_3dVector(center_line)) * (cosine / (sine * sine));
+  const ON_3dVector v = half_chord * (1.0 / sine);
+  const ON_3dPoint center = center_line - u * cosine;
+  if (!std::isfinite(u.Length()) || !std::isfinite(v.Length()) ||
+      !std::isfinite(center.DistanceTo(ON_3dPoint(0, 0, 0)))) {
+    return false;
+  }
+
+  // 主半轴 = 仿射映射的奇异值（Gram 矩阵特征值开方）。
+  const double uu = ON_DotProduct(u, u);
+  const double vv = ON_DotProduct(v, v);
+  const double uv = ON_DotProduct(u, v);
+  const double discriminant = std::sqrt((uu - vv) * (uu - vv) + 4.0 * uv * uv);
+  const double lambda_max = 0.5 * (uu + vv + discriminant);
+  const double lambda_min = 0.5 * (uu + vv - discriminant);
+  if (!std::isfinite(lambda_max) || lambda_max <= 0.0 || lambda_min <= 0.0) return false;
+  const double major = std::sqrt(lambda_max);
+  const double minor = std::sqrt(lambda_min);
+
+  double e_x = 1.0;
+  double e_y = 0.0;
+  if (std::fabs(uv) > 1e-12 * std::max(uu, vv)) {
+    const double candidate_a_x = uv;
+    const double candidate_a_y = lambda_max - uu;
+    const double length_a =
+        std::sqrt(candidate_a_x * candidate_a_x + candidate_a_y * candidate_a_y);
+    const double candidate_b_x = lambda_max - vv;
+    const double candidate_b_y = uv;
+    const double length_b =
+        std::sqrt(candidate_b_x * candidate_b_x + candidate_b_y * candidate_b_y);
+    if (length_a >= length_b && length_a > 0.0) {
+      e_x = candidate_a_x / length_a;
+      e_y = candidate_a_y / length_a;
+    } else if (length_b > 0.0) {
+      e_x = candidate_b_x / length_b;
+      e_y = candidate_b_y / length_b;
+    } else {
+      return false;
+    }
+  } else if (uu < vv) {
+    e_x = 0.0;
+    e_y = 1.0;
+  }
+  ON_3dVector x_axis = u * e_x + v * e_y;
+  if (!std::isfinite(x_axis.Length()) || !x_axis.Unitize()) return false;
+  ON_3dVector normal = ON_CrossProduct(u, v);
+  if (!std::isfinite(normal.Length()) || !normal.Unitize()) return false;
+  const ON_3dVector y_axis = ON_CrossProduct(normal, x_axis);
+
+  const double scale = std::max(major, 1.0);
+  const double tolerance = 1e-9 * scale;
+
+  // 扫角方向：第一段中点处 (E - C) × E' 与 normal 的符号。
+  const ON_3dPoint mid_point = QuadraticPoint(first, 0.5);
+  const ON_3dVector mid_derivative = QuadraticDerivative(first, 0.5);
+  const double orientation =
+      ON_DotProduct(ON_CrossProduct(ON_3dVector(mid_point) - ON_3dVector(center),
+                                    mid_derivative),
+                    normal);
+  if (std::fabs(orientation) <= 1e-18) return false;
+  const double direction = orientation > 0.0 ? 1.0 : -1.0;
+  const double start_angle =
+      EllipseParameterAngle(center, x_axis, y_axis, major, minor, first.p0);
+  const double end_angle = start_angle + direction * total_sweep;
+
+  // 采样验证：所有点都落在同一椭圆上，首末点与角度区间一致。
+  const ON_Interval domain = curve.Domain();
+  if (!std::isfinite(domain[0]) || !std::isfinite(domain[1]) || domain[1] <= domain[0]) {
+    return false;
+  }
+  const int samples = 64;
+  for (int step = 0; step <= samples; ++step) {
+    const double t =
+        domain[0] + (domain[1] - domain[0]) * static_cast<double>(step) / samples;
+    const ON_3dPoint point = curve.PointAt(t);
+    if (EllipseResidual(center, normal, x_axis, y_axis, major, minor, point) > tolerance) {
+      return false;
+    }
+  }
+
+  TypedCurve typed;
+  typed.kind = (major - minor <= major * 1e-9) ? TypedCurve::Kind::Arc
+                                               : TypedCurve::Kind::Ellipse;
+  if (typed.kind == TypedCurve::Kind::Arc) {
+    typed.radius = 0.5 * (major + minor);
+    typed.major_radius = typed.radius;
+    typed.minor_radius = typed.radius;
+  } else {
+    typed.major_radius = major;
+    typed.minor_radius = minor;
+  }
+  typed.center = center;
+  typed.normal = normal;
+  typed.x_axis = x_axis;
+  typed.start_angle = start_angle;
+  typed.end_angle = end_angle;
+  out = typed;
+  return true;
+}
+
+/**
+ * 顶层曲线行：有理二次 NURBS → `kind:"ellipse"` 参数。
+ *
+ * 只认**整椭圆**（扫角 2π、长短轴不等）；椭圆弧/圆/一般 NURBS 返回 false，
+ * 由既有降级链继续处理（圆/弧在上面已单独识别）。
+ */
+bool ClassifyConicPayload(const ON_NurbsCurve& curve, Payload& payload) {
+  TypedCurve typed;
+  if (!ConicFromNurbs(curve, typed)) return false;
+  if (typed.kind != TypedCurve::Kind::Ellipse) return false;
+  if (std::fabs(std::fabs(typed.end_angle - typed.start_angle) - 2.0 * ON_PI) > 1e-6) {
+    return false;
+  }
+  payload.kind = Payload::Kind::Ellipse;
+  payload.center = typed.center;
+  payload.normal = typed.normal;
+  payload.x_axis = typed.x_axis;
+  payload.major_radius = typed.major_radius;
+  payload.minor_radius = typed.minor_radius;
+  payload.start_angle = 0.0;
+  payload.end_angle = 2.0 * ON_PI;
+  return true;
+}
+
+/** 3D 类型参数 → uv 平面参数（要求法向平行 ±Z、中心 z = 0）。 */
+bool FlattenTypedCurveToUv(TypedCurve& typed) {
+  if (std::fabs(std::fabs(typed.normal.z) - 1.0) > 1e-9) return false;
+  if (!NearZero(typed.center.z, typed.center.z)) return false;
+  ON_3dVector flattened(typed.x_axis.x, typed.x_axis.y, 0.0);
+  if (!std::isfinite(flattened.Length()) || !flattened.Unitize()) return false;
+  typed.center.z = 0.0;
+  typed.normal = ON_3dVector(0.0, 0.0, 1.0);
+  typed.x_axis = flattened;
+  return true;
+}
+
+/**
+ * 一条曲线 → 精确类型参数；返回 false 表示“类型不确定”，调用方不写 typed 字段。
+ *
+ * `two_dimensional` 来自消费上下文（Brep trim 的 2D 曲线 vs 3D 边），不是曲线
+ * 自身的 Dimension()：Rhino 的 m_C2 里也常见 3 维存储的“平面曲线”，只要几何
+ * 真的落在 uv 平面上就能安全压成 (u, v)。
+ */
+bool ClassifyTypedCurve(const ON_Curve* curve, bool two_dimensional, TypedCurve& out) {
+  out = TypedCurve();
+  if (curve == nullptr) return false;
+
+  // 1) 直线。ON_LineCurve 也可能是退化线段，长度必须为正。
+  if (const ON_LineCurve* line = ON_LineCurve::Cast(curve)) {
+    TypedCurve typed;
+    typed.kind = TypedCurve::Kind::Line;
+    typed.start = line->m_line.from;
+    typed.end = line->m_line.to;
+    const double length = typed.start.DistanceTo(typed.end);
+    if (!(length > 0.0) || !std::isfinite(length)) return false;
+    const double scale = std::max(
+        std::max(std::fabs(typed.start.x), std::fabs(typed.start.y)),
+        std::max(std::fabs(typed.end.x), std::fabs(typed.end.y)));
+    if (two_dimensional &&
+        (!NearZero(typed.start.z, scale) || !NearZero(typed.end.z, scale))) {
+      return false;
+    }
+    out = typed;
+    return true;
+  }
+
+  // 2) 折线。顶点数 >= 2，且不能有相邻重合点（退化段会让类型参数失真）。
+  //    只有 2 个顶点时它就是线段，按 line 返回（Rhino 里 2D trim 常见这种存储）。
+  if (const ON_PolylineCurve* polyline = ON_PolylineCurve::Cast(curve)) {
+    const int count = polyline->PointCount();
+    if (count < 2) return false;
+    ON_SimpleArray<ON_3dPoint> points;
+    const double scale = count > 0 ? std::max(std::fabs(polyline->m_pline[0].x),
+                                              std::fabs(polyline->m_pline[0].y))
+                                   : 1.0;
+    for (int index = 0; index < count; ++index) {
+      const ON_3dPoint& point = polyline->m_pline[index];
+      if (two_dimensional && !NearZero(point.z, scale)) return false;
+      if (index > 0 && !(polyline->m_pline[index - 1].DistanceTo(point) > 0.0)) return false;
+      points.Append(point);
+    }
+    if (count == 2) {
+      TypedCurve typed;
+      typed.kind = TypedCurve::Kind::Line;
+      typed.start = points[0];
+      typed.end = points[1];
+      out = typed;
+      return true;
+    }
+    TypedCurve typed;
+    typed.kind = TypedCurve::Kind::Polyline;
+    typed.closed = polyline->IsClosed() ? true : false;
+    typed.points = points;
+    out = typed;
+    return true;
+  }
+
+  // 3) 圆弧 / 圆。ON_ArcCurve 的几何一定是精确圆弧。
+  if (const ON_ArcCurve* arc_curve = ON_ArcCurve::Cast(curve)) {
+    const ON_Arc& arc = arc_curve->m_arc;
+    if (!arc.IsValid()) return false;
+    TypedCurve typed;
+    typed.kind = arc_curve->IsCircle() ? TypedCurve::Kind::Circle
+                                       : TypedCurve::Kind::Arc;
+    typed.center = arc.Center();
+    typed.normal = arc.Normal();
+    typed.x_axis = arc.Plane().xaxis;
+    typed.radius = arc.Radius();
+    if (!(typed.radius > 0.0) || !IsUnitVector(typed.normal) ||
+        !IsUnitVector(typed.x_axis)) {
+      return false;
+    }
+    // 角度区间：ON_Arc 的 m_angle 就是参数角（绕 normal 逆时针）。
+    typed.start_angle = arc.Domain()[0];
+    typed.end_angle = arc.Domain()[1];
+    if (two_dimensional && !IsUvPlane(arc.Plane())) return false;
+    if (two_dimensional && !FlattenTypedCurveToUv(typed)) return false;
+    out = typed;
+    return true;
+  }
+
+  // 4) NURBS：只有精确识别成折线/圆/弧/整椭圆时才带类型。
+  if (const ON_NurbsCurve* nurbs = ON_NurbsCurve::Cast(curve)) {
+    ON_SimpleArray<ON_3dPoint> polyline;
+    if (nurbs->IsPolyline(&polyline) >= 2 && polyline.Count() >= 2) {
+      TypedCurve typed;
+      typed.closed = nurbs->IsClosed() ? true : false;
+      bool usable = true;
+      for (int index = 0; index < polyline.Count(); ++index) {
+        const ON_3dPoint& point = polyline[index];
+        if (two_dimensional && !NearZero(point.z, point.z)) {
+          usable = false;
+          break;
+        }
+        if (index > 0 && !(typed.points[index - 1].DistanceTo(point) > 0.0)) {
+          usable = false;
+          break;
+        }
+        typed.points.Append(point);
+      }
+      if (usable) {
+        if (polyline.Count() == 2) {
+          // 2 个顶点 = 线段，按 line 返回更精确。
+          typed.kind = TypedCurve::Kind::Line;
+          typed.start = typed.points[0];
+          typed.end = typed.points[1];
+          out = typed;
+          return true;
+        }
+        typed.kind = TypedCurve::Kind::Polyline;
+        out = typed;
+        return true;
+      }
+    }
+    ON_Arc arc;
+    if (nurbs->IsArc(nullptr, &arc) && arc.IsValid()) {
+      TypedCurve typed;
+      typed.kind = arc.IsCircle() ? TypedCurve::Kind::Circle : TypedCurve::Kind::Arc;
+      typed.center = arc.Center();
+      typed.normal = arc.Normal();
+      typed.x_axis = arc.Plane().xaxis;
+      typed.radius = arc.Radius();
+      typed.start_angle = arc.Domain()[0];
+      typed.end_angle = arc.Domain()[1];
+      if (!(typed.radius > 0.0) || !IsUnitVector(typed.normal) ||
+          !IsUnitVector(typed.x_axis)) {
+        return false;
+      }
+      if (two_dimensional && !IsUvPlane(arc.Plane())) return false;
+      if (two_dimensional && !FlattenTypedCurveToUv(typed)) return false;
+      out = typed;
+      return true;
+    }
+    // ON_Curve::IsEllipse 实际只认圆（见 ConicFromNurbs 注释），椭圆/椭圆弧
+    // 必须自己从有理二次结构反推。
+    TypedCurve conic;
+    if (ConicFromNurbs(*nurbs, conic)) {
+      if (two_dimensional && !FlattenTypedCurveToUv(conic)) return false;
+      out = conic;
+      return true;
+    }
+    return false;
+  }
+
+  // 5) PolyCurve 等复合类型：类型参数不是单一曲线，留 NURBS 兜底。
+  return false;
+}
+
+void AppendUvOrXyz(std::string& out, const ON_3dPoint& point, bool two_dimensional) {
+  out += '[';
+  AppendNumber(out, point.x);
+  out += ',';
+  AppendNumber(out, point.y);
+  if (!two_dimensional) {
+    out += ',';
+    AppendNumber(out, point.z);
+  }
+  out += ']';
+}
+
+void AppendUvOrXyzVector(std::string& out, const ON_3dVector& vector,
+                         bool two_dimensional) {
+  out += '[';
+  AppendNumber(out, vector.x);
+  out += ',';
+  AppendNumber(out, vector.y);
+  if (!two_dimensional) {
+    out += ',';
+    AppendNumber(out, vector.z);
+  }
+  out += ']';
+}
+
+/** 把 typed 字段追加到一个已经有 NURBS 字段的曲线对象末尾（调用方已去掉 `}`）。 */
+void AppendTypedCurveFields(std::string& out, const TypedCurve& typed,
+                            bool two_dimensional) {
+  out += ',';
+  AppendKey(out, "curveType");
+  AppendString(out, TypedCurveKindName(typed.kind));
+  if (typed.kind == TypedCurve::Kind::None) return;
+
+  out += ',';
+  AppendKey(out, "typedCurve");
+  out += '{';
+  bool first = true;
+  auto key = [&](const char* name) {
+    if (!first) out += ',';
+    first = false;
+    AppendKey(out, name);
+  };
+  switch (typed.kind) {
+    case TypedCurve::Kind::Line:
+      key("start");
+      AppendUvOrXyz(out, typed.start, two_dimensional);
+      key("end");
+      AppendUvOrXyz(out, typed.end, two_dimensional);
+      break;
+    case TypedCurve::Kind::Arc:
+    case TypedCurve::Kind::Circle:
+    case TypedCurve::Kind::Ellipse:
+      key("center");
+      AppendUvOrXyz(out, typed.center, two_dimensional);
+      if (!two_dimensional) {
+        key("normal");
+        AppendUvOrXyzVector(out, typed.normal, false);
+      }
+      key("xAxis");
+      AppendUvOrXyzVector(out, typed.x_axis, two_dimensional);
+      if (typed.kind == TypedCurve::Kind::Ellipse) {
+        key("majorRadius");
+        AppendNumber(out, typed.major_radius);
+        key("minorRadius");
+        AppendNumber(out, typed.minor_radius);
+      } else {
+        key("radius");
+        AppendNumber(out, typed.radius);
+      }
+      key("startAngle");
+      AppendNumber(out, typed.start_angle);
+      key("endAngle");
+      AppendNumber(out, typed.end_angle);
+      break;
+    case TypedCurve::Kind::Polyline:
+      key("points");
+      out += '[';
+      for (int index = 0; index < typed.points.Count(); ++index) {
+        if (index != 0) out += ',';
+        AppendUvOrXyz(out, typed.points[index], two_dimensional);
+      }
+      out += ']';
+      key("closed");
+      out += typed.closed ? "true" : "false";
+      break;
+    case TypedCurve::Kind::None:
+      break;
+  }
+  out += '}';
+}
+
+/* ── 类型化参数 ↔ 点：edge 的 `typedDomain` 用（NURBS 参数域之外的第二套域） ── */
+
+double WrapToTwoPi(double angle) {
+  const double two_pi = 2.0 * ON_PI;
+  double wrapped = std::fmod(angle, two_pi);
+  if (wrapped < 0.0) wrapped += two_pi;
+  if (wrapped >= two_pi) wrapped -= two_pi;
+  return wrapped;
+}
+
+/** 把角度解到 [lo, hi] 这一圈（弧/椭圆弧的自然参数域）。 */
+double UnwrapAngleToRange(double angle, double lo, double hi) {
+  const double two_pi = 2.0 * ON_PI;
+  double value = lo + WrapToTwoPi(angle - lo);
+  // lo..lo+2π 里唯一；若 hi 超过一圈（整圆 [0,2π) 的端点），保留原值。
+  if (value > hi + 1e-12 && value - two_pi >= lo - 1e-12) value -= two_pi;
+  return value;
+}
+
+/**
+ * 点在类型参数域里的参数。
+ *
+ * 只处理 line / arc / circle / ellipse（polyline 不给 typedDomain：折线的“段号”
+ * 映射在闭合点重复时容易与消费方的重建口径错位，宁可退回 NURBS）。
+ */
+bool TypedParameterAt(const TypedCurve& typed, const ON_3dPoint& point, double& parameter) {
+  switch (typed.kind) {
+    case TypedCurve::Kind::Line: {
+      const ON_3dVector direction = typed.end - typed.start;
+      const double length_squared = direction.LengthSquared();
+      if (!(length_squared > 0.0)) return false;
+      const double raw = ON_DotProduct(point - typed.start, direction) / length_squared;
+      // 端点可能因浮点误差略微越界；只夹到 [-1e-6, 1+1e-6] 再报错。
+      if (raw < -1e-6 || raw > 1.0 + 1e-6) return false;
+      parameter = std::min(1.0, std::max(0.0, raw));
+      return true;
+    }
+    case TypedCurve::Kind::Arc:
+    case TypedCurve::Kind::Circle: {
+      const ON_3dVector y_axis = ON_CrossProduct(typed.normal, typed.x_axis);
+      const ON_3dVector offset = point - typed.center;
+      const double angle = std::atan2(ON_DotProduct(offset, y_axis),
+                                      ON_DotProduct(offset, typed.x_axis));
+      parameter = UnwrapAngleToRange(angle, typed.start_angle, typed.end_angle);
+      return std::isfinite(parameter);
+    }
+    case TypedCurve::Kind::Ellipse: {
+      const ON_3dVector y_axis = ON_CrossProduct(typed.normal, typed.x_axis);
+      const ON_3dVector offset = point - typed.center;
+      if (!(typed.major_radius > 0.0) || !(typed.minor_radius > 0.0)) return false;
+      const double u = ON_DotProduct(offset, typed.x_axis) / typed.major_radius;
+      const double v = ON_DotProduct(offset, y_axis) / typed.minor_radius;
+      const double angle = std::atan2(v, u);
+      parameter = UnwrapAngleToRange(angle, typed.start_angle, typed.end_angle);
+      return std::isfinite(parameter);
+    }
+    case TypedCurve::Kind::Polyline:
+    case TypedCurve::Kind::None:
+      return false;
+  }
+  return false;
+}
+
+/**
+ * 带类型字段的曲线 JSON：先按旧路径写 NURBS，再在对象末尾追加
+ * `curveType` / `typedCurve`。`typed_curves=false` 时与 R2 输出逐字节一致。
+ */
+bool WriteCurveJsonTyped(std::string& out, const ON_Curve* curve, bool two_dimensional,
+                         const ON_Interval& domain, bool reversed, bool typed_curves,
+                         std::string& why) {
+  if (!WriteCurveJson(out, curve, two_dimensional, domain, reversed, why)) return false;
+  if (!typed_curves || out.empty() || out.back() != '}') return true;
+  TypedCurve typed;
+  if (!ClassifyTypedCurve(curve, two_dimensional, typed)) return true;
+  // 去掉旧对象的收尾 `}`，补字段后再封口。
+  out.pop_back();
+  AppendTypedCurveFields(out, typed, two_dimensional);
+  out += '}';
+  return true;
 }
 
 
@@ -1370,6 +2145,24 @@ bool WriteRawCurveJson(std::string& out, const ON_Curve* curve, std::string& why
 }
 
 /**
+ * 同上，但按 R3 追加 `curveType` / `typedCurve`。
+ *
+ * `topology.curves[]` 是**整条**曲线（完整参数域），所以 typed 参数与 NURBS 是
+ * 同一段几何；edge 只取子区间时由 `edges[].typedDomain` 给出类型参数域。
+ */
+bool WriteRawCurveJsonTyped(std::string& out, const ON_Curve* curve, bool typed_curves,
+                            std::string& why) {
+  if (!WriteRawCurveJson(out, curve, why)) return false;
+  if (!typed_curves || out.empty() || out.back() != '}') return true;
+  TypedCurve typed;
+  if (!ClassifyTypedCurve(curve, false, typed)) return true;
+  out.pop_back();
+  AppendTypedCurveFields(out, typed, false);
+  out += '}';
+  return true;
+}
+
+/**
  * 一条 edge 的参数域（NURBS 参数空间，按 edge 自身方向排列）。
  *
  * `edge_reversed=true` 表示 edge 方向与 NURBS 参数方向相反，此时域写成
@@ -1423,14 +2216,14 @@ ON_3dPoint SurfacePointAt(const ON_Surface* surface, const ON_2dPoint& uv) {
 
 /** 一条 trim → `{curve2d, edge3d?, start, end, tolerance}`。 */
 bool WriteBrepTrimJson(std::string& out, const ON_Brep& brep, const ON_BrepTrim& trim,
-                       std::string& why) {
+                       bool typed_curves, std::string& why) {
   out += '{';
   bool wrote_field = false;
   if (trim.m_c2i >= 0 && trim.m_c2i < brep.m_C2.Count()) {
     std::string curve_json;
     std::string curve_why;
-    if (!WriteCurveJson(curve_json, trim.TrimCurveOf(), true, trim.ProxyCurveDomain(),
-                        trim.ProxyCurveIsReversed(), curve_why)) {
+    if (!WriteCurveJsonTyped(curve_json, trim.TrimCurveOf(), true, trim.ProxyCurveDomain(),
+                             trim.ProxyCurveIsReversed(), typed_curves, curve_why)) {
       why = "trim 2D 曲线：" + curve_why;
       return false;
     }
@@ -1444,8 +2237,8 @@ bool WriteBrepTrimJson(std::string& out, const ON_Brep& brep, const ON_BrepTrim&
     std::string curve_why;
     // 3D 边在 loop 里的方向 = 边自身方向 XOR trim.m_bRev3d。
     const bool reversed = edge.ProxyCurveIsReversed() != trim.m_bRev3d;
-    if (!WriteCurveJson(curve_json, edge.EdgeCurveOf(), false, edge.ProxyCurveDomain(),
-                        reversed, curve_why)) {
+    if (!WriteCurveJsonTyped(curve_json, edge.EdgeCurveOf(), false, edge.ProxyCurveDomain(),
+                             reversed, typed_curves, curve_why)) {
       why = "trim 3D 边：" + curve_why;
       return false;
     }
@@ -1511,7 +2304,8 @@ bool WriteBrepTrimJson(std::string& out, const ON_Brep& brep, const ON_BrepTrim&
  * 序列化结果，避免同一张曲面写两遍）。
  */
 bool WriteBrepFaceJson(std::string& out, const ON_Brep& brep, int face_index,
-                       const std::string& surface_json, std::string& why) {
+                       const std::string& surface_json, bool typed_curves,
+                       std::string& why) {
   if (face_index < 0 || face_index >= brep.m_F.Count()) {
     why = "面号越界";
     return false;
@@ -1569,7 +2363,7 @@ bool WriteBrepFaceJson(std::string& out, const ON_Brep& brep, int face_index,
       if (ti != 0) out += ',';
       std::string trim_why;
       std::string trim_json;
-      if (!WriteBrepTrimJson(trim_json, brep, *trim, trim_why)) {
+      if (!WriteBrepTrimJson(trim_json, brep, *trim, typed_curves, trim_why)) {
         why = "trim[" + std::to_string(ti) + "]：" + trim_why;
         return false;
       }
@@ -1623,7 +2417,7 @@ void UniteSets(std::vector<int>& parent, int a, int b) {
 bool WriteBrepTopologyJson(std::string& out, const ON_Brep& brep,
                            const std::vector<std::string>& surface_json,
                            const std::vector<int>& surface_position,
-                           const std::vector<int>& surface_order,
+                           const std::vector<int>& surface_order, bool typed_curves,
                            std::vector<std::string>& warnings, std::string& why) {
   const int face_count = brep.m_F.Count();
   if (face_count <= 0) {
@@ -1799,7 +2593,7 @@ bool WriteBrepTopologyJson(std::string& out, const ON_Brep& brep,
   for (std::size_t i = 0; i < curve_order.size(); ++i) {
     if (i != 0) out += ',';
     std::string curve_why;
-    if (!WriteRawCurveJson(out, brep.m_C3[curve_order[i]], curve_why)) {
+    if (!WriteRawCurveJsonTyped(out, brep.m_C3[curve_order[i]], typed_curves, curve_why)) {
       why = "topology.curves[" + std::to_string(i) + "]：" + curve_why;
       return false;
     }
@@ -1856,6 +2650,63 @@ bool WriteBrepTopologyJson(std::string& out, const ON_Brep& brep,
     out += ',';
     AppendNumber(out, domain[1]);
     out += ']';
+
+    /*
+     * R3：edge 在**类型参数域**里的区间（`typedDomain`）。
+     *
+     * `domain` 永远是 NURBS 参数空间的（消费方退回 NURBS 时用它）；一旦消费方
+     * 用 `typedCurve` 建了 Line/Arc/Ellipse，参数域就换成角度 / [0,1]，必须用
+     * 这一份。两端点由曲线求值 + 类型几何反解，顺序与 `domain` 一致（方向由
+     * 递增/递减表达）。polyline 不输出（闭合点重复会让“段号”映射不可靠），
+     * 消费方对 polyline 曲线自然退回 NURBS。
+     */
+    if (typed_curves) {
+      const ON_Curve* raw_curve = brep.m_C3[edge.m_c3i];
+      TypedCurve typed;
+      if (ClassifyTypedCurve(raw_curve, false, typed) &&
+          typed.kind != TypedCurve::Kind::Polyline) {
+        const ON_Interval curve_domain = raw_curve->Domain();
+        const double curve_span = curve_domain[1] - curve_domain[0];
+        const double edge_span = std::fabs(domain[1] - domain[0]);
+        const bool full_edge =
+            curve_span > 0.0 && std::fabs(edge_span - curve_span) <= 1e-9 * curve_span;
+        double typed_start = 0.0;
+        double typed_end = 0.0;
+        bool have_domain = false;
+        if (full_edge) {
+          /*
+           * 整条曲线：直接用类型自然域，**不经过“点 → 参数”反解**。反解在
+           * 端点会有浮点噪声（角度差 ~1e-6 rad），而整条曲线的类型域是精确的
+           * （线段 [0,1]、弧/椭圆角度区间、整圈 [0,2π]）。
+           */
+          typed_start = typed.start_angle;
+          typed_end = typed.end_angle;
+          if (typed.kind == TypedCurve::Kind::Line) {
+            typed_start = 0.0;
+            typed_end = 1.0;
+          } else if (typed.kind == TypedCurve::Kind::Polyline) {
+            typed_start = 0.0;
+            typed_end = 1.0;
+          }
+          if (domain[0] > domain[1]) std::swap(typed_start, typed_end);
+          have_domain = true;
+        } else {
+          const ON_3dPoint start_point = raw_curve->PointAt(domain[0]);
+          const ON_3dPoint end_point = raw_curve->PointAt(domain[1]);
+          have_domain = TypedParameterAt(typed, start_point, typed_start) &&
+                        TypedParameterAt(typed, end_point, typed_end);
+        }
+        if (have_domain) {
+          out += ',';
+          AppendKey(out, "typedDomain");
+          out += '[';
+          AppendNumber(out, typed_start);
+          out += ',';
+          AppendNumber(out, typed_end);
+          out += ']';
+        }
+      }
+    }
     out += '}';
   }
   out += ']';
@@ -1871,8 +2722,9 @@ bool WriteBrepTopologyJson(std::string& out, const ON_Brep& brep,
       AppendKey(out, "curve2d");
       std::string curve_json;
       std::string curve_why;
-      if (!WriteCurveJson(curve_json, trim.TrimCurveOf(), true, trim.ProxyCurveDomain(),
-                          trim.ProxyCurveIsReversed(), curve_why)) {
+      if (!WriteCurveJsonTyped(curve_json, trim.TrimCurveOf(), true,
+                               trim.ProxyCurveDomain(), trim.ProxyCurveIsReversed(),
+                               typed_curves, curve_why)) {
         why = "topology.trims[" + std::to_string(i) + "].curve2d：" + curve_why;
         return false;
       }
@@ -2017,7 +2869,7 @@ bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep,
     std::string face_json;
     std::string face_why;
     if (!WriteBrepFaceJson(face_json, brep, face_index, surface_json[surface_index],
-                           face_why)) {
+                           options.typed_curves, face_why)) {
       if (warnings.size() < 64) {
         warnings.push_back("face[" + std::to_string(face_index) + "] 已跳过：" + face_why);
       }
@@ -2044,7 +2896,8 @@ bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep,
     std::vector<std::string> topology_warnings;
     std::string topology_why;
     if (WriteBrepTopologyJson(topology_json, brep, surface_json, surface_position,
-                              surface_order, topology_warnings, topology_why)) {
+                              surface_order, options.typed_curves, topology_warnings,
+                              topology_why)) {
       line += ',';
       AppendKey(line, "topology");
       line += topology_json;
@@ -2147,8 +3000,8 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
     bool capped_top = false;
     bool capped_bottom = false;
     int profile_count = 0;
-    if (!ClassifyExtrusion(*extrusion, profile, vector, capped_top, capped_bottom,
-                           profile_count)) {
+    if (!ClassifyExtrusion(*extrusion, options.typed_curves, profile, vector, capped_top,
+                           capped_bottom, profile_count)) {
       skipped.Add("Extrusion");
       return false;
     }
@@ -2176,7 +3029,7 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
   }
 
   Payload payload;
-  if (!ClassifyGeometry(geometry, payload)) {
+  if (!ClassifyGeometry(geometry, options.typed_curves, payload)) {
     skipped.Add(RhinoKindName(geometry));
     return false;
   }
@@ -2202,6 +3055,12 @@ int RunSidecarCli(int argc, char** argv) {
       // 显式开关：默认关闭，保证旧验收脚本 `--breps` 的输出逐字节不变。
       options.breps_topology = true;
       options.breps = true;  // 隐含开启（README 的约定）
+    } else if (argument == "--typed-curves") {
+      // R3：类型化曲线（默认开；显式写出便于脚本自解释）。
+      options.typed_curves = true;
+    } else if (argument == "--no-typed-curves") {
+      // 关闭后输出与 R2 逐字节一致（旧消费方/旧验收脚本用）。
+      options.typed_curves = false;
     } else if (argument == "--breps-limit") {
       if (index + 1 >= argc) {
         EmitErrorLine("usage", "--breps-limit 需要一个非负整数参数");
@@ -2229,7 +3088,8 @@ int RunSidecarCli(int argc, char** argv) {
     } else if (argument.size() > 0 && argument[0] == '-') {
       EmitErrorLine("usage",
                     "未知参数：" + argument +
-                        "（可选 --breps、--breps-topology、--breps-limit N）");
+                        "（可选 --breps、--breps-topology、--breps-limit N、"
+                        "--typed-curves/--no-typed-curves）");
       return kExitHardFailure;
     } else if (path.empty()) {
       path = argument;
@@ -2241,7 +3101,7 @@ int RunSidecarCli(int argc, char** argv) {
   if (path.empty()) {
     EmitErrorLine("usage",
                   "用法：3dm-sidecar <file.3dm> [--breps] [--breps-topology] "
-                  "[--breps-limit N]");
+                  "[--breps-limit N] [--no-typed-curves]");
     return kExitHardFailure;
   }
 
