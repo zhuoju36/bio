@@ -140,7 +140,11 @@ export function normalizeAngle(angle: number): number {
  * 350° → 10° 是 20° 小弧（跨 0/2π），10° → 350° 是 340° 大弧（>180°）。
  */
 export function positiveSweep(startAngle: number, endAngle: number): number {
-  const sweep = (endAngle - startAngle) % TWO_PI
+  const raw = endAngle - startAngle
+  // 整圈用 startAngle + 2π 表示；浮点下差值可能比 2π 多出 1e-15，取模会变成
+  // 一个接近 0 的正数，必须按“整圈”处理，否则圆会被误判成一段极短弧。
+  if (raw >= TWO_PI - 1e-9) return TWO_PI
+  const sweep = raw % TWO_PI
   return sweep <= 0 ? sweep + TWO_PI : sweep
 }
 

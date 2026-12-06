@@ -50,6 +50,10 @@ import {
   objectOutline,
   planeBasis,
 } from './geo-model.js'
+import {
+  curveShapeOf,
+  transformCurveShape,
+} from './geo-typed-curve.js'
 
 /** 曲线来源链的递归深度上限：合法文档无环，这里只兜底手改坏的文档。 */
 const MAX_CHAIN_DEPTH = 32
@@ -271,7 +275,16 @@ export function selectionCenter(document, ids) {
   ]
 }
 
-const CURVE_KINDS = new Set(['nurbs-curve', 'trimmed-curve', 'offset-curve'])
+const CURVE_KINDS = new Set([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
 
 function isCurveKind(kind) {
   return CURVE_KINDS.has(kind)
@@ -476,12 +489,42 @@ function hasCoordinateCurvePoints(object) {
 }
 
 /**
- * 曲线的坐标补丁：直接对已有极点做仿射变换（平移/旋转/缩放/镜像都精确）。
+ * 变换 op → 类型化曲线 mapper。`uniform` 只看缩放：move/rotate 恒等比；
+ * `scale` 带 axis 时是轴向非等比（arc/ellipse 要显式降级）。
+ */
+function curveMapperOf(op) {
+  return {
+    mapPoint: (point) => transformPoint(point, op) ?? undefined,
+    mapVector: (vector) => transformVector(vector, op) ?? undefined,
+    uniform: !(op.kind === 'scale' && isVec3(op.axis)),
+    scale: op.kind === 'scale' ? op.factor : 1,
+  }
+}
+
+/**
+ * 曲线的坐标补丁（R4）。
  *
- * 只发 `controlPoints` 是刻意的：HTTP update 白名单没有 `primitive`，几何编辑
- * 后旧提示必然过期，store 会按既有语义丢弃它；读取端用采样/分类兜底。
+ * - 六种类型化曲线走 `transformCurveShape`：line/arc/ellipse/polyline/polycurve
+ *   保型；非等比缩放 arc/ellipse **显式降级为 NURBS** 并带 warning；
+ * - v5 遗留的 `nurbs-curve + controlPoints` 仍走极点直改（精确）。
+ *
+ * @returns {{ok:true, patch:object, warnings:string[], downgraded:boolean}|null}
  */
 function coordinateCurvePatch(object, op) {
+  const shape = curveShapeOf(object)
+  // nurbs-curve 继续走 controlPoints 补丁（HTTP 白名单既有字段；几何同样精确）；
+  // 只有 R4 的五种类型化曲线用整条 shape 替换。
+  if (shape !== undefined && shape.kind !== 'nurbs-curve') {
+    const transformed = transformCurveShape(shape, curveMapperOf(op))
+    if (transformed.ok !== true) return null
+    // 只发 shape：HTTP PATCH 白名单里 typed 曲线只接受整条 shape 替换。
+    return {
+      ok: true,
+      patch: { shape: transformed.shape },
+      warnings: transformed.warnings,
+      downgraded: transformed.downgraded,
+    }
+  }
   if (!hasCoordinateCurvePoints(object)) return null
   const controlPoints = []
   for (const value of object.controlPoints) {
@@ -489,7 +532,7 @@ function coordinateCurvePatch(object, op) {
     if (moved === null) return null
     controlPoints.push(moved)
   }
-  return { controlPoints }
+  return { ok: true, patch: { controlPoints }, warnings: [], downgraded: false }
 }
 
 /**
@@ -651,6 +694,8 @@ export function buildTransformPatches(document, ids, rawOp) {
   const patches = []
   const pointIds = []
   const curveIds = []
+  const warnings = []
+  const downgradedIds = []
   for (const [targetId, target] of targets) {
     if (target.kind === 'point') {
       if (!isVec3(target.point)) {
@@ -662,13 +707,15 @@ export function buildTransformPatches(document, ids, rawOp) {
       pointIds.push(targetId)
       continue
     }
-    // v3 曲线自带坐标：直接改自身坐标字段（不用点对象中转）。
+    // v3/R4 曲线自带坐标：直接改自身坐标字段（不用点对象中转）。
     const coordinate = coordinateCurvePatch(target, op)
     if (coordinate === null) {
       return fail(`曲线 ${targetId}（${target.kind}）的坐标无法变换。`)
     }
-    patches.push({ id: targetId, patch: coordinate })
+    patches.push({ id: targetId, patch: coordinate.patch })
     curveIds.push(targetId)
+    warnings.push(...coordinate.warnings)
+    if (coordinate.downgraded) downgradedIds.push(targetId)
   }
 
   const patchedIds = [...pointIds, ...curveIds]
@@ -677,8 +724,10 @@ export function buildTransformPatches(document, ids, rawOp) {
     const coordinate = coordinateCurvePatch(object, op)
     if (coordinate !== null) {
       if (!patchedIds.includes(object.id)) {
-        patches.push({ id: object.id, patch: coordinate })
+        patches.push({ id: object.id, patch: coordinate.patch })
         patchedIds.push(object.id)
+        warnings.push(...coordinate.warnings)
+        if (coordinate.downgraded) downgradedIds.push(object.id)
       }
       continue
     }
@@ -693,6 +742,8 @@ export function buildTransformPatches(document, ids, rawOp) {
     patches,
     pointIds,
     patchedIds,
+    warnings,
+    downgradedIds,
     selectedCount: selection.objects.length,
   }
 }
@@ -1149,14 +1200,18 @@ export function describeTransform(op, result = {}) {
     : Array.isArray(result.patchedIds)
       ? result.patchedIds.length
       : 0
+  const warning =
+    Array.isArray(result.warnings) && result.warnings.length > 0
+      ? `；降级 ${result.warnings.length} 条：${result.warnings[0]}`
+      : ''
   if (op.kind === 'move') {
-    return `已移动 ${count} 个对象（偏移 ${op.delta.map((value) => formatMeters(value)).join(', ')} m）。`
+    return `已移动 ${count} 个对象（偏移 ${op.delta.map((value) => formatMeters(value)).join(', ')} m）${warning}。`
   }
   if (op.kind === 'rotate') {
-    return `已旋转 ${count} 个对象（${formatDegrees(op.angle)}°）。`
+    return `已旋转 ${count} 个对象（${formatDegrees(op.angle)}°）${warning}。`
   }
   const axis = isVec3(op.axis) ? `沿 ${formatAxis(op.axis)} 轴，` : ''
-  return `已缩放 ${count} 个对象（${axis}系数 ${op.factor}）。`
+  return `已缩放 ${count} 个对象（${axis}系数 ${op.factor}）${warning}。`
 }
 
 /** 轴向量 → X/Y/Z 标签（补丁摘要用；非坐标轴时退回分量）。 */

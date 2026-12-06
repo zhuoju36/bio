@@ -216,6 +216,7 @@ import {
   openCurveOffsetDialog,
   openCurveSplitDialog,
   openCurveTrimDialog,
+  openTypedCurveEditDialog,
   openDeleteLayerDialog,
   openEllipseDialog,
   openExtrudeSurfaceDialog,
@@ -327,10 +328,13 @@ import { nurbsKnotCounts, nurbsKnotSignature, planNurbsKnotEdit } from './geo-kn
 import { createGeoCurveSession } from './geo-curve-session.js'
 import {
   analyticDivision,
+  buildTypedJoinScriptActions,
   isAnalyticCurveObject,
   isKernelCurveObject,
+  joinTypedCurves,
   nearestOnAnalyticCurve,
 } from './geo-curve-edit.js'
+import { curveShapeOf, reverseCurveShape } from './geo-typed-curve.js'
 import {
   CURVE_PROMPT_KINDS,
   CURVE_PROMPT_LABELS,
@@ -1674,6 +1678,43 @@ export default {
         return openAnnotationLeaderDialog(api, { session: geoSession, annotation: object })
       }
       return openAnnotationLevelDialog(api, { session: geoSession, annotation: object })
+    }
+
+    /** 编辑类型化曲线参数（R4）：面板「编辑参数…」入口，提交整条 shape。 */
+    function openTypedCurveEditor(id) {
+      const object = findObject(geoSession.getState().document, id)
+      const shape = curveShapeOf(object)
+      if (shape === undefined || shape.kind === 'nurbs-curve' || shape.kind === 'polycurve') {
+        notify(
+          shape === undefined
+            ? `对象 ${String(id)} 不是可编辑曲线。`
+            : `对象 ${String(id)}（${shape.kind}）请用控制点模式/split/join 编辑。`,
+          'error',
+        )
+        return { ok: false, message: '该曲线没有可逐参数编辑的类型。' }
+      }
+      return openTypedCurveEditDialog(api, { session: geoSession, objectId: id })
+    }
+
+    /**
+     * 反转曲线方向（R4）：保持类型，一条 update（shape 替换）= 一条 undo。
+     * line 交换端点、polyline 倒序、arc/ellipse 翻法向并取负角度、polycurve 段倒序。
+     */
+    async function reverseTypedCurve(id) {
+      const object = findObject(geoSession.getState().document, id)
+      const shape = curveShapeOf(object)
+      if (shape === undefined) {
+        notify(`对象 ${String(id)} 不是可反转曲线。`, 'error')
+        return { ok: false, message: '对象不是曲线。' }
+      }
+      const reversed = reverseCurveShape(shape)
+      if (reversed === undefined) {
+        notify(`曲线 ${String(id)}（${shape.kind}）暂不支持反转。`, 'error')
+        return { ok: false, message: '该类型暂不支持反转。' }
+      }
+      const result = await geoSession.update(id, { shape: reversed })
+      if (result.ok === true) notify(`已反转曲线 ${String(id)} 的方向。`, 'info')
+      return result
     }
 
     function detachGeoOverlay() {
@@ -4103,6 +4144,9 @@ export default {
       actions: {
         // 注释属性区的「编辑标注…」：按 kind 打开创建时同一个对话框（预填）。
         editAnnotation: (id) => openAnnotationEditor(id),
+        // R4 类型化曲线：参数编辑 / 反转方向（都是 session.update，一条 undo）。
+        editCurve: (id) => openTypedCurveEditor(id),
+        reverseCurve: (id) => reverseTypedCurve(id),
         // P240：面板「边界边 / 非流形边」点击 → 视口高亮（只读）。
         // 高亮动作自己给 toast；这里返回 ok 避免 runAction 把“没有边界边”
         // 再报一次错（那是正常状态，不是图层操作失败）。
@@ -4509,6 +4553,31 @@ export default {
           const reason = joinUnavailableReason(state)
           if (reason !== null) return { ok: false, message: reason }
           const sources = selectedObjects(state)
+          // R4：类型化曲线 → 一条 polycurve（保每段类型）。旧 v5 的
+          // `nurbs-curve + primitive` 仍走 joinPolylines（结果 polyline）。
+          const typedShapes = sources.map((object) => curveShapeOf(object))
+          if (
+            typedShapes.length >= 2 &&
+            typedShapes.every((shape) => shape !== undefined && shape.kind !== 'nurbs-curve')
+          ) {
+            const typed = joinTypedCurves(state.document, sources)
+            if (!typed.ok) return typed
+            const scripted = buildTypedJoinScriptActions(
+              typed,
+              sources.map((object) => object.id),
+            )
+            if (!scripted.ok) return scripted
+            const result = await geoSession.script(scripted.actions)
+            if (!result.ok) return result
+            const id = result.ids[0]
+            if (typeof id === 'string') geoSession.select(id)
+            notify(
+              `已连接 ${sources.length} 条曲线为 1 条复合曲线（${typed.shape.segments.length} 段，` +
+                `${typed.shape.closed ? '闭合' : '开放'}）。`,
+              'info',
+            )
+            return { ok: true, id, closed: typed.shape.closed, shape: typed.shape }
+          }
           const joined = joinPolylines(sources, state.document?.objects ?? [])
           if (!joined.ok) return joined
           const scripted = buildJoinScriptActions(

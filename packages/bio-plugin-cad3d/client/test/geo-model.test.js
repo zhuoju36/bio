@@ -856,7 +856,8 @@ test('文档守卫：v2/v3 需要 layers/currentLayerId，v1 作为旧快照继�
   assert.equal(isArchDocument({ ...document, currentLayerId: '' }), false, '必须有当前层')
   assert.equal(isArchDocument({ ...document, version: 4 }), true, 'v4 曲面引用曲线')
   assert.equal(isArchDocument({ ...document, version: 5 }), true, 'v5 曲线统一文档')
-  assert.equal(isArchDocument({ ...document, version: 6 }), false, '未知版本拒绝')
+  assert.equal(isArchDocument({ ...document, version: 6 }), true, 'v6 类型化曲线文档')
+  assert.equal(isArchDocument({ ...document, version: 7 }), false, '未知版本拒绝')
 })
 
 test('图层查询：findLayer / currentLayer / layerObjectCount / layersOf', () => {
@@ -1414,8 +1415,13 @@ test('曲线编辑 kind：折线拾取优先级、内核白名单与 base 回溯
   assert.equal(GEO_PICK_PRIORITY['trimmed-curve'], 1)
   assert.equal(GEO_PICK_PRIORITY['offset-curve'], 1)
   assert.ok(GEO_CURVE_KINDS.includes('trimmed-curve') && GEO_CURVE_KINDS.includes('offset-curve'))
-  // 曲线统一后内核链只认 nurbs-curve（初等种类是它的提示）与 trimmed/offset。
+  // R3/R4 起内核链直接消费六种类型化曲线（不再依赖 primitive 提示）+ trimmed/offset。
   assert.deepEqual([...GEO_KERNEL_CURVE_KINDS], [
+    'line',
+    'arc',
+    'ellipse',
+    'polyline',
+    'polycurve',
     'nurbs-curve',
     'trimmed-curve',
     'offset-curve',

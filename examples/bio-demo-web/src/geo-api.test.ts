@@ -535,11 +535,13 @@ test('非法创建 body：非对象 / 未知 kind / 缺字段 / 类型错 / 多�
   assert.equal(badPointRef.status, 400)
   assert.equal(errorOf(badPointRef).field, 'primitive.vertices[0]')
 
-  // 已删除的旧 kind 明确拒绝（不静默当成 nurbs-curve）。
-  const legacyLine = service.create({ kind: 'line', start: [0, 0, 0], end: [1, 0, 0] })
-  assert.equal(legacyLine.status, 400)
-  assert.equal(errorOf(legacyLine).field, 'kind')
-  assert.match(errorOf(legacyLine).message, /nurbs-curve \+ primitive/)
+  // R4：line 是 v6 的正式曲线 kind，可以直建（不再是“旧 kind”）；用独立
+  // service 验证，避免污染本用例末尾“零写入”的断言。
+  const { service: typedService } = makeService()
+  const typedLine = typedService.create({ kind: 'line', start: [0, 0, 0], end: [1, 0, 0] })
+  assert.equal(typedLine.status, 200)
+  const typedLineId = (typedLine.body as { id: string }).id
+  assert.equal(documentOf(typedService.state()).objects.find((o) => o.id === typedLineId)?.kind, 'line')
 
   const badStyle = service.create({ kind: 'point', point: [0, 0, 0], style: { color: 1 } })
   assert.equal(badStyle.status, 400)

@@ -30,6 +30,7 @@ import {
   sampleCurveObject,
 } from './geo-model.js'
 import { curveCreateSpec } from './geo-curve-primitive.js'
+import { typedCurveCreateSpec } from './geo-typed-curve.js'
 import { normalizeCPlane } from './geo-cplane.js'
 import { clampedUniformKnots, sampleNurbsPoints } from './geo-nurbs.js'
 
@@ -335,6 +336,72 @@ export function buildNurbsPayload(points) {
 }
 
 /**
+ * 绘制用的初等提示 → R4 类型化创建 payload。
+ *
+ * line/polyline/circle/arc/ellipse 直接落成 v6 的 typed kind（圆是扫角 2π 的
+ * arc，椭圆带 xAxis）；spline 没有 typed kind，仍走 `nurbs-curve + primitive`
+ * 由服务端构造精确 NURBS。返回 undefined 时调用方回退旧路径。
+ */
+export function typedDrawSpec(primitive) {
+  if (primitive === null || typeof primitive !== 'object') return undefined
+  if (primitive.kind === 'line') {
+    return typedCurveCreateSpec({
+      kind: 'line',
+      start: [...primitive.start],
+      end: [...primitive.end],
+    })
+  }
+  if (primitive.kind === 'polyline') {
+    return typedCurveCreateSpec({
+      kind: 'polyline',
+      vertices: primitive.vertices.map((point) => [...point]),
+      closed: primitive.closed === true,
+    })
+  }
+  if (primitive.kind === 'circle') {
+    return typedCurveCreateSpec({
+      kind: 'arc',
+      center: [...primitive.center],
+      normal: [...primitive.normal],
+      radius: primitive.radius,
+      startAngle: 0,
+      endAngle: Math.PI * 2,
+    })
+  }
+  if (primitive.kind === 'arc') {
+    return typedCurveCreateSpec({
+      kind: 'arc',
+      center: [...primitive.center],
+      normal: [...primitive.normal],
+      radius: primitive.radius,
+      startAngle: primitive.startAngle,
+      endAngle: primitive.endAngle,
+    })
+  }
+  if (primitive.kind === 'ellipse') {
+    const normal = primitive.normal
+    const basis = planeBasis(normal)
+    const rotation = Number.isFinite(primitive.rotation) ? primitive.rotation : 0
+    const xAxis = [
+      basis.u[0] * Math.cos(rotation) + basis.v[0] * Math.sin(rotation),
+      basis.u[1] * Math.cos(rotation) + basis.v[1] * Math.sin(rotation),
+      basis.u[2] * Math.cos(rotation) + basis.v[2] * Math.sin(rotation),
+    ]
+    return typedCurveCreateSpec({
+      kind: 'ellipse',
+      center: [...primitive.center],
+      normal: [...normal],
+      xAxis,
+      majorRadius: primitive.majorRadius,
+      minorRadius: primitive.minorRadius,
+      startAngle: 0,
+      endAngle: Math.PI * 2,
+    })
+  }
+  return undefined
+}
+
+/**
  * 状态 → 创建请求体。commit 前最后一道校验：点数/闭合/退化都拦在客户端，
  * 避免把一条必然 422 的请求发出去。
  *
@@ -358,7 +425,7 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: curveCreateSpec({
+      payload: typedCurveCreateSpec({
         kind: 'line',
         start: copyPoint(list[0]),
         end: copyPoint(list[1]),
@@ -380,7 +447,7 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: curveCreateSpec({
+      payload: typedCurveCreateSpec({
         kind: 'polyline',
         vertices: list.map(copyPoint),
         closed: closing,
@@ -404,11 +471,13 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     return {
       ok: true,
-      payload: curveCreateSpec({
-        kind: 'circle',
+      payload: typedCurveCreateSpec({
+        kind: 'arc',
         center: copyPoint(list[0]),
         normal,
         radius,
+        startAngle: 0,
+        endAngle: Math.PI * 2,
       }),
     }
   }
@@ -418,7 +487,27 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     }
     const built = ellipseGeometry(list, options)
     if (built.ok !== true) return built
-    return { ok: true, payload: curveCreateSpec({ kind: 'ellipse', ...built.geometry }) }
+    const geometry = built.geometry
+    const basis = planeBasis(geometry.normal)
+    const rotation = geometry.rotation
+    const xAxis = [
+      basis.u[0] * Math.cos(rotation) + basis.v[0] * Math.sin(rotation),
+      basis.u[1] * Math.cos(rotation) + basis.v[1] * Math.sin(rotation),
+      basis.u[2] * Math.cos(rotation) + basis.v[2] * Math.sin(rotation),
+    ]
+    return {
+      ok: true,
+      payload: typedCurveCreateSpec({
+        kind: 'ellipse',
+        center: geometry.center,
+        normal: geometry.normal,
+        xAxis,
+        majorRadius: geometry.majorRadius,
+        minorRadius: geometry.minorRadius,
+        startAngle: 0,
+        endAngle: Math.PI * 2,
+      }),
+    }
   }
   if (mode === 'arc') {
     if (list.length !== 3 || !list.every(isPoint3)) {
@@ -449,7 +538,7 @@ export function buildDrawPayload(mode, points, closed = false, options = {}) {
     if (primitive === undefined) {
       return { ok: false, message: '三点共线或重合，无法确定弧，请换一个经过点。' }
     }
-    return { ok: true, payload: curveCreateSpec(primitive) }
+    return { ok: true, payload: typedDrawSpec(primitive) ?? curveCreateSpec(primitive) }
   }
   if (mode === 'spline') {
     if (list.length < 2 || !list.every(isPoint3)) {

@@ -49,6 +49,7 @@ import type {
   ArchDocument,
   GeoCounters,
   GeoCurvePrimitiveInput,
+  GeoCurveShape,
   GeoIssue,
   GeoLayerId,
   GeoMeshInput,
@@ -546,13 +547,22 @@ export function geoAiTool(name: string): GeoAiToolDefinition | undefined {
  */
 const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['kind', 'point', 'style'],
-  // R2：类型化曲线由导入/迁移产生；直接创建仍走 nurbs-curve + primitive（R4 再给
-  // 逐类型创建表单）。空清单让这些 kind 的创建请求落在 default 分支明确拒绝。
-  line: [],
-  arc: [],
-  ellipse: [],
-  polyline: [],
-  polycurve: [],
+  // R4：六种类型化曲线可直接创建（UI 绘制走这条路径，不再绕 primitive → NURBS）。
+  line: ['kind', 'start', 'end', 'style'],
+  arc: ['kind', 'center', 'normal', 'radius', 'xAxis', 'startAngle', 'endAngle', 'style'],
+  ellipse: [
+    'kind',
+    'center',
+    'normal',
+    'xAxis',
+    'majorRadius',
+    'minorRadius',
+    'startAngle',
+    'endAngle',
+    'style',
+  ],
+  polyline: ['kind', 'vertices', 'closed', 'style'],
+  polycurve: ['kind', 'segments', 'segmentDomains', 'continuity', 'closed', 'style'],
   'trimmed-curve': ['kind', 'source', 'start', 'end', 'style'],
   'offset-curve': ['kind', 'source', 'distance', 'style'],
   'nurbs-curve': [
@@ -631,12 +641,12 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
 /** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
 const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['point', 'style'],
-  // R2：类型化曲线先只开放样式；typed 几何编辑在 R3/R4。
-  line: ['style'],
-  arc: ['style'],
-  ellipse: ['style'],
-  polyline: ['style'],
-  polycurve: ['style'],
+  // R4：类型化曲线整条 shape 替换（可跨曲线 kind，用于显式降级 NURBS）。
+  line: ['shape', 'style'],
+  arc: ['shape', 'style'],
+  ellipse: ['shape', 'style'],
+  polyline: ['shape', 'style'],
+  polycurve: ['shape', 'style'],
   // source 不在 patch 里：改来源等于换曲线且可能成环，只能删掉重建。
   'trimmed-curve': ['start', 'end', 'style'],
   'offset-curve': ['distance', 'style'],
@@ -710,6 +720,11 @@ const UPDATE_LAYER_PATCH_FIELDS = [
 
 const GEO_OBJECT_KINDS = [
   'point',
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'trimmed-curve',
   'offset-curve',
   'nurbs-curve',
@@ -759,6 +774,47 @@ type ParseResult<T> = { readonly ok: true; readonly value: T } | ParseFailure
  */
 type CreateSpec =
   | { readonly kind: 'point'; readonly point: Vec3; readonly style?: GeoStyle }
+  | {
+      readonly kind: 'line'
+      readonly start: Vec3
+      readonly end: Vec3
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'arc'
+      readonly center: Vec3
+      readonly normal: Vec3
+      readonly radius: number
+      readonly xAxis?: Vec3
+      readonly startAngle: number
+      readonly endAngle: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'ellipse'
+      readonly center: Vec3
+      readonly normal: Vec3
+      readonly xAxis: Vec3
+      readonly majorRadius: number
+      readonly minorRadius: number
+      readonly startAngle: number
+      readonly endAngle: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polyline'
+      readonly vertices: readonly Vec3[]
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polycurve'
+      readonly segments: readonly GeoCurveShape[]
+      readonly segmentDomains?: readonly (readonly [number, number])[]
+      readonly continuity: 'g0' | 'g1'
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
   | {
       readonly kind: 'trimmed-curve'
       readonly source: GeoObjectId
@@ -964,6 +1020,8 @@ interface UpdatePatch {
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
+  /** 类型化曲线（R4）：整条 shape 替换（保型编辑 / 显式降级）。 */
+  shape?: GeoCurveShape
   /** 文档级 NURBS 曲面（P293）。 */
   degreeU?: number
   degreeV?: number
@@ -1081,6 +1139,262 @@ function firstUnknownKey(
     if (!allowed.includes(key)) return key
   }
   return undefined
+}
+
+/** 类型化曲线 shape 的字段白名单（R4；`kind` 之外每类只允许这些键）。 */
+const CURVE_SHAPE_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  line: ['start', 'end'],
+  arc: ['center', 'normal', 'radius', 'xAxis', 'startAngle', 'endAngle'],
+  ellipse: ['center', 'normal', 'xAxis', 'majorRadius', 'minorRadius', 'startAngle', 'endAngle'],
+  polyline: ['vertices', 'closed'],
+  polycurve: ['segments', 'segmentDomains', 'continuity', 'closed'],
+  'nurbs-curve': ['degree', 'controlPoints', 'weights', 'knots', 'multiplicities', 'periodic'],
+}
+
+function parseVec3Array(value: unknown, field: string): ParseResult<readonly Vec3[]> {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail(`${field} 必须是非空坐标数组`, field)
+  }
+  const points: Vec3[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const parsed = parseVec3(value[index], `${field}[${index}]`)
+    if (!parsed.ok) return parsed
+    points.push(parsed.value)
+  }
+  return okay(points)
+}
+
+/**
+ * 解析一条类型化曲线 shape（R4）。
+ *
+ * 这里只做**字段形状**校验：几何退化（端点重合、半径 ≤0、长短轴写反、节点
+ * 不合法）交给 store 的 `#commit` 全量校验 → 422 带 `geo-*-invalid`，与既有
+ * 写闸门共用一份判据。`shape` 允许跨曲线 kind（显式降级），但仍必须是曲线。
+ */
+function parseCurveShape(value: unknown, field: string): ParseResult<GeoCurveShape> {
+  if (!isRecord(value)) return fail(`${field} 必须是对象`, field)
+  const kindValue = value['kind']
+  if (typeof kindValue !== 'string' || CURVE_SHAPE_FIELDS[kindValue] === undefined) {
+    return fail(
+      `${field}.kind 必须是 ${Object.keys(CURVE_SHAPE_FIELDS).join(' / ')}（收到 ${String(kindValue)}）`,
+      `${field}.kind`,
+    )
+  }
+  const kind = kindValue
+  const allowedFields = CURVE_SHAPE_FIELDS[kind]
+  if (allowedFields === undefined) {
+    return fail(`${field}.kind 未知`, `${field}.kind`)
+  }
+  const unknown = firstUnknownKey(value, ['kind', ...allowedFields])
+  if (unknown !== undefined) {
+    return fail(
+      `${field}（${kind}）不接受字段 ${unknown}；只接受 kind, ${allowedFields.join(', ')}`,
+      `${field}.${unknown}`,
+    )
+  }
+  switch (kind) {
+    case 'line': {
+      const start = parseVec3(value['start'], `${field}.start`)
+      if (!start.ok) return start
+      const end = parseVec3(value['end'], `${field}.end`)
+      if (!end.ok) return end
+      return okay({ kind: 'line', start: start.value, end: end.value })
+    }
+    case 'arc': {
+      const center = parseVec3(value['center'], `${field}.center`)
+      if (!center.ok) return center
+      const normal = parseVec3(value['normal'], `${field}.normal`)
+      if (!normal.ok) return normal
+      const radius = parseNumber(value['radius'], `${field}.radius`)
+      if (!radius.ok) return radius
+      const startAngle = parseNumber(value['startAngle'], `${field}.startAngle`)
+      if (!startAngle.ok) return startAngle
+      const endAngle = parseNumber(value['endAngle'], `${field}.endAngle`)
+      if (!endAngle.ok) return endAngle
+      let xAxis: Vec3 | undefined
+      if (value['xAxis'] !== undefined) {
+        const parsed = parseVec3(value['xAxis'], `${field}.xAxis`)
+        if (!parsed.ok) return parsed
+        xAxis = parsed.value
+      }
+      return okay({
+        kind: 'arc',
+        center: center.value,
+        normal: normal.value,
+        radius: radius.value,
+        ...(xAxis === undefined ? {} : { xAxis }),
+        startAngle: startAngle.value,
+        endAngle: endAngle.value,
+      })
+    }
+    case 'ellipse': {
+      const center = parseVec3(value['center'], `${field}.center`)
+      if (!center.ok) return center
+      const normal = parseVec3(value['normal'], `${field}.normal`)
+      if (!normal.ok) return normal
+      const xAxis = parseVec3(value['xAxis'], `${field}.xAxis`)
+      if (!xAxis.ok) return xAxis
+      const majorRadius = parseNumber(value['majorRadius'], `${field}.majorRadius`)
+      if (!majorRadius.ok) return majorRadius
+      const minorRadius = parseNumber(value['minorRadius'], `${field}.minorRadius`)
+      if (!minorRadius.ok) return minorRadius
+      const startAngle = parseNumber(value['startAngle'], `${field}.startAngle`)
+      if (!startAngle.ok) return startAngle
+      const endAngle = parseNumber(value['endAngle'], `${field}.endAngle`)
+      if (!endAngle.ok) return endAngle
+      return okay({
+        kind: 'ellipse',
+        center: center.value,
+        normal: normal.value,
+        xAxis: xAxis.value,
+        majorRadius: majorRadius.value,
+        minorRadius: minorRadius.value,
+        startAngle: startAngle.value,
+        endAngle: endAngle.value,
+      })
+    }
+    case 'polyline': {
+      const vertices = parseVec3Array(value['vertices'], `${field}.vertices`)
+      if (!vertices.ok) return vertices
+      if (typeof value['closed'] !== 'boolean') {
+        return fail(`${field}.closed 必须是布尔值`, `${field}.closed`)
+      }
+      return okay({ kind: 'polyline', vertices: vertices.value, closed: value['closed'] })
+    }
+    case 'polycurve': {
+      if (!Array.isArray(value['segments']) || value['segments'].length === 0) {
+        return fail(`${field}.segments 必须是非空段数组`, `${field}.segments`)
+      }
+      const segments: GeoCurveShape[] = []
+      for (let index = 0; index < value['segments'].length; index += 1) {
+        const parsed = parseCurveShape(value['segments'][index], `${field}.segments[${index}]`)
+        if (!parsed.ok) return parsed
+        if (parsed.value.kind === 'polycurve') {
+          return fail(`${field}.segments[${index}] 不能嵌套 polycurve`, `${field}.segments[${index}]`)
+        }
+        segments.push(parsed.value)
+      }
+      const continuity = value['continuity'] ?? 'g0'
+      if (continuity !== 'g0' && continuity !== 'g1') {
+        return fail(`${field}.continuity 必须是 g0 / g1`, `${field}.continuity`)
+      }
+      if (typeof value['closed'] !== 'boolean') {
+        return fail(`${field}.closed 必须是布尔值`, `${field}.closed`)
+      }
+      let segmentDomains: (readonly [number, number])[] | undefined
+      if (value['segmentDomains'] !== undefined) {
+        if (!Array.isArray(value['segmentDomains'])) {
+          return fail(`${field}.segmentDomains 必须是数组`, `${field}.segmentDomains`)
+        }
+        const domains: (readonly [number, number])[] = []
+        for (let index = 0; index < value['segmentDomains'].length; index += 1) {
+          const entry = value['segmentDomains'][index]
+          if (!Array.isArray(entry) || entry.length !== 2) {
+            return fail(`${field}.segmentDomains[${index}] 必须是 [from,to]`, `${field}.segmentDomains[${index}]`)
+          }
+          const from = parseNumber(entry[0], `${field}.segmentDomains[${index}][0]`)
+          if (!from.ok) return from
+          const to = parseNumber(entry[1], `${field}.segmentDomains[${index}][1]`)
+          if (!to.ok) return to
+          domains.push([from.value, to.value] as const)
+        }
+        segmentDomains = domains
+      }
+      return okay({
+        kind: 'polycurve',
+        segments,
+        ...(segmentDomains === undefined ? {} : { segmentDomains }),
+        continuity,
+        closed: value['closed'],
+      })
+    }
+    case 'nurbs-curve': {
+      const degree = parseNumber(value['degree'], `${field}.degree`)
+      if (!degree.ok) return degree
+      const controlPoints = parseVec3Array(value['controlPoints'], `${field}.controlPoints`)
+      if (!controlPoints.ok) return controlPoints
+      const knots = parseNumberArray(value['knots'], `${field}.knots`)
+      if (!knots.ok) return knots
+      const multiplicities = parseNumberArray(value['multiplicities'], `${field}.multiplicities`)
+      if (!multiplicities.ok) return multiplicities
+      let weights: readonly number[] | undefined
+      if (value['weights'] !== undefined) {
+        const parsed = parseNumberArray(value['weights'], `${field}.weights`)
+        if (!parsed.ok) return parsed
+        weights = parsed.value
+      }
+      const periodic = value['periodic'] ?? false
+      if (typeof periodic !== 'boolean') {
+        return fail(`${field}.periodic 必须是布尔值`, `${field}.periodic`)
+      }
+      return okay({
+        kind: 'nurbs-curve',
+        degree: degree.value,
+        controlPoints: controlPoints.value,
+        ...(weights === undefined ? {} : { weights }),
+        knots: knots.value,
+        multiplicities: multiplicities.value,
+        periodic,
+      })
+    }
+    default:
+      return fail(`${field}.kind 未知`, `${field}.kind`)
+  }
+}
+
+/** shape → 创建规格（顶层字段与 create 请求同形；扣掉 style 已单独解析）。 */
+function createSpecOfCurveShape(shape: GeoCurveShape, style: GeoStyle | undefined): CreateSpec {
+  const withStyle = <T extends object>(value: T): T =>
+    style === undefined ? value : { ...value, style }
+  switch (shape.kind) {
+    case 'line':
+      return withStyle({ kind: 'line' as const, start: shape.start, end: shape.end })
+    case 'arc':
+      return withStyle({
+        kind: 'arc' as const,
+        center: shape.center,
+        normal: shape.normal,
+        radius: shape.radius,
+        ...(shape.xAxis === undefined ? {} : { xAxis: shape.xAxis }),
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+      })
+    case 'ellipse':
+      return withStyle({
+        kind: 'ellipse' as const,
+        center: shape.center,
+        normal: shape.normal,
+        xAxis: shape.xAxis,
+        majorRadius: shape.majorRadius,
+        minorRadius: shape.minorRadius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+      })
+    case 'polyline':
+      return withStyle({ kind: 'polyline' as const, vertices: shape.vertices, closed: shape.closed })
+    case 'polycurve':
+      return withStyle({
+        kind: 'polycurve' as const,
+        segments: shape.segments,
+        ...(shape.segmentDomains === undefined ? {} : { segmentDomains: shape.segmentDomains }),
+        continuity: shape.continuity,
+        closed: shape.closed,
+      })
+    case 'nurbs-curve':
+      return withStyle({
+        kind: 'nurbs-curve' as const,
+        degree: shape.degree,
+        controlPoints: shape.controlPoints,
+        ...(shape.weights === undefined ? {} : { weights: shape.weights }),
+        knots: shape.knots,
+        multiplicities: shape.multiplicities,
+        periodic: shape.periodic,
+      })
+    default: {
+      const exhaustive: never = shape
+      throw new Error(`未知曲线形状 ${String(exhaustive)}`)
+    }
+  }
 }
 
 function parseId(value: unknown, field: string): ParseResult<GeoObjectId> {
@@ -1933,6 +2247,16 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
           : { kind, point: point.value, style },
       )
     }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve': {
+      // 顶层 body 就是一条 shape（kind + 几何字段 + style 已单独解析）。
+      const shape = parseCurveShape(body, 'body')
+      if (!shape.ok) return shape
+      return okay(createSpecOfCurveShape(shape.value, style))
+    }
     case 'trimmed-curve': {
       const source = parseId(body['source'], 'source')
       if (!source.ok) return source
@@ -2497,6 +2821,18 @@ function parseUpdatePatchFields(
         const distance = parseNumber(value['distance'], 'patch.distance')
         if (!distance.ok) return distance
         patch.offsetDistance = distance.value
+      }
+      break
+    }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve': {
+      if (value['shape'] !== undefined) {
+        const shape = parseCurveShape(value['shape'], 'patch.shape')
+        if (!shape.ok) return shape
+        patch.shape = shape.value
       }
       break
     }
@@ -3504,6 +3840,15 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     switch (spec.kind) {
       case 'point':
         return store.createPoint(spec.point, spec.style)
+      case 'line':
+      case 'arc':
+      case 'ellipse':
+      case 'polyline':
+      case 'polycurve': {
+        // R4：typed create 走 store 的批量输入（一条 undo；id/图层由 store 分配）。
+        const ids = store.createObjects([spec])
+        return ids[0] as GeoObjectId
+      }
       case 'trimmed-curve':
         return store.createTrimmedCurve(spec.source, spec.start, spec.end, spec.style)
       case 'offset-curve':
@@ -3680,6 +4025,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     switch (object.kind) {
       case 'point':
         if (patch.point !== undefined) target.point = patch.point
+        break
+      case 'line':
+      case 'arc':
+      case 'ellipse':
+      case 'polyline':
+      case 'polycurve':
+        // R4：整条 shape 替换（同类型参数编辑与显式降级共用）。
+        if (patch.shape !== undefined) target.shape = patch.shape
         break
       case 'trimmed-curve':
         if (patch.trimStart !== undefined) target.trimStart = patch.trimStart

@@ -38,6 +38,7 @@ import {
 } from './geo-model.js'
 import { nurbsWeightsOf } from './geo-nurbs.js'
 import { curveCreateSpec, curvePrimitive } from './geo-curve-primitive.js'
+import { curveShapeIsClosed, curveShapeOf } from './geo-typed-curve.js'
 
 /** 拾取模式 → 中文名（点数不足时拼进同一句话）。 */
 const MODE_LABELS = Object.freeze({
@@ -2041,6 +2042,18 @@ export function joinUnavailableReason(state) {
     return `连接至少需要 2 条直线/多段线（当前选中 ${ids.length} 个对象）。`
   }
   if (objects.length !== ids.length) return '选中的对象已不存在，请重新选择。'
+  // R4：全部是类型化曲线时允许连接（结果是一条 polycurve，每段保留类型；
+  // 圆弧/椭圆弧也能参与）。闭合对象仍明确拒绝。
+  const typedShapes = objects.map((object) => curveShapeOf(object))
+  if (typedShapes.every((shape) => shape !== undefined && shape.kind !== 'nurbs-curve')) {
+    for (let index = 0; index < typedShapes.length; index += 1) {
+      const shape = typedShapes[index]
+      if (curveShapeIsClosed(shape)) {
+        return `选中的 ${objects[index].id} 是闭合曲线，没有自由端点，不能连接。`
+      }
+    }
+    return null
+  }
   for (const object of objects) {
     const primitive = curvePrimitive(object)
     if (primitive === undefined || (primitive.kind !== 'line' && primitive.kind !== 'polyline')) {

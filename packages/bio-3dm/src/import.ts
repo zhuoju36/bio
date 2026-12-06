@@ -360,6 +360,26 @@ function xAxisFromRotation(normal: Vec3, rotation: number): Vec3 | undefined {
   return normalizeVec(xAxis)
 }
 
+/**
+ * 曲线 NURBS 与候选 typed 形是否**精确等价**（容差内）。
+ *
+ * 3dm 的 `tryGetCircle`/`tryGetArc` 对非圆的有理 NURBS 也可能返回一个近似
+ * 结果；不加这道校验会把椭圆弧静默改成“近似圆/弧”，几何误差肉眼可见。
+ * 只在候选能重建出同一条 NURBS 时接受 typed 形，否则保留 NURBS 并告警。
+ */
+function typedShapeExactForCurve(
+  context: ImportContext,
+  curve: NurbsCurve,
+  typed: GeoCurveShape,
+  disposer: EmbindDisposer,
+): boolean {
+  const source = readNurbsShape(curve, context.metersPerUnit, context.tolerance, disposer)
+  if (source === undefined) return false
+  const candidate = curveShapeToNurbs(typed)
+  if (candidate === undefined) return false
+  return nurbsShapesEquivalent(candidate, source, context.tolerance)
+}
+
 /** 直线 → 一次 NURBS。 */
 function pushLine(
   context: ImportContext,
@@ -604,13 +624,18 @@ function importNurbsCurve(
     const radius = circle.radius * context.metersPerUnit
     if (center !== undefined && normal !== undefined) {
       const shape = arcCurveShape(center, normal, radius, 0, Math.PI * 2)
-      if (pushTypedCurve(context, shape, layerId, style, description)) return
+      if (shape !== undefined && typedShapeExactForCurve(context, curve, shape, disposer)) {
+        if (pushTypedCurve(context, shape, layerId, style, description)) return
+      }
     }
   }
 
   const arc = asArc(disposer.track(curve.tryGetArc()))
   if (arc !== undefined && arc.isValid) {
-    if (pushRhinoArc(context, arc, layerId, style, description)) return
+    const arcShape = arcShapeOf(context, arc)
+    if (arcShape !== undefined && typedShapeExactForCurve(context, curve, arcShape, disposer)) {
+      if (pushTypedCurve(context, arcShape, layerId, style, description)) return
+    }
   }
 
   // 3) 能精确表示为折线的 NURBS（degree 1）按折线导入，几何不近似。
@@ -874,6 +899,170 @@ function importMesh(
   )
 }
 
+/** ArcCurve 的弧参数 → 文档 arc shape（中心/法向/半径/起止角）。 */
+function arcShapeOf(context: ImportContext, arc: Arc): GeoCurveShape | undefined {
+  const center = scaledPoint(context, arc.center)
+  const plane = arc.plane as unknown as { zAxis?: number[] }
+  const rawNormal = toVec3(plane.zAxis)
+  const start = scaledPoint(context, arc.startPoint)
+  const end = scaledPoint(context, arc.endPoint)
+  if (center === undefined || rawNormal === undefined || start === undefined || end === undefined) {
+    return undefined
+  }
+  const normal = normalizeVec(rawNormal)
+  if (normal === undefined) return undefined
+  const radius = arc.radius * context.metersPerUnit
+  if (!(radius > context.tolerance)) return undefined
+  const basis = planeBasis(normal)
+  const startVector = subtractVec(start, center)
+  const endVector = subtractVec(end, center)
+  const rawStart = Math.atan2(dotVec(startVector, basis.v), dotVec(startVector, basis.u))
+  const rawEnd = Math.atan2(dotVec(endVector, basis.v), dotVec(endVector, basis.u))
+  const startAngle = normalizeAngle(rawStart)
+  const sweep = ((rawEnd - rawStart) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
+  const endAngle = startAngle + (sweep === 0 ? Math.PI * 2 : sweep)
+  return arcCurveShape(center, normal, radius, startAngle, endAngle)
+}
+
+/**
+ * PolyCurve 的单段 → 文档 typed shape（不写对象）。
+ *
+ * 与 `importNurbsCurve` 同一套识别顺序，但不 push：PolyCurve 要先把所有段
+ * 转成 shape，整条成功后才作为一条 `polycurve` 落盘（段保留各自类型）。
+ */
+function polycurveSegmentShape(
+  context: ImportContext,
+  curve: GeometryBase,
+  description: string,
+  disposer: EmbindDisposer,
+): GeoCurveShape | undefined {
+  if (curve instanceof rhino.LineCurve) {
+    const start = scaledPoint(context, curve.line.from)
+    const end = scaledPoint(context, curve.line.to)
+    return start === undefined || end === undefined ? undefined : lineCurveShape(start, end)
+  }
+  if (curve instanceof rhino.PolylineCurve) {
+    const coordinates: Vec3[] = []
+    for (let index = 0; index < curve.pointCount; index += 1) {
+      const point = scaledPoint(context, curve.point(index))
+      if (point === undefined) return undefined
+      coordinates.push(point)
+    }
+    return polylineCurveShape(coordinates, curve.isClosed === true)
+  }
+  if (curve instanceof rhino.ArcCurve) {
+    const arc = disposer.track(curve.arc())
+    if (!arc.isValid) return undefined
+    if (curve.isCompleteCircle === true) {
+      const center = scaledPoint(context, arc.center)
+      const plane = arc.plane as unknown as { zAxis?: number[] }
+      const normal = toVec3(plane.zAxis)
+      const radius = arc.radius * context.metersPerUnit
+      if (center === undefined || normal === undefined) return undefined
+      return arcCurveShape(center, normal, radius, 0, Math.PI * 2)
+    }
+    return arcShapeOf(context, arc)
+  }
+  if (curve instanceof rhino.NurbsCurve) {
+    const conic = readConicNurbs(curve, disposer)
+    if (conic !== undefined) {
+      return conic.isCircle
+        ? arcCurveShape(conic.center, conic.normal, conic.majorRadius, 0, Math.PI * 2)
+        : ellipseCurveShape(
+            conic.center,
+            conic.normal,
+            xAxisFromRotation(conic.normal, conic.rotation) ?? conic.normal,
+            conic.majorRadius,
+            conic.minorRadius,
+            0,
+            Math.PI * 2,
+          )
+    }
+    const circle = asCircle(disposer.track(curve.tryGetCircle()))
+    if (circle !== undefined && circle.isValid) {
+      const center = scaledPoint(context, circle.center)
+      const normal = toVec3(circle.normal)
+      const radius = circle.radius * context.metersPerUnit
+      if (center !== undefined && normal !== undefined) {
+        return arcCurveShape(center, normal, radius, 0, Math.PI * 2)
+      }
+    }
+    const arc = asArc(disposer.track(curve.tryGetArc()))
+    if (arc !== undefined && arc.isValid) {
+      const shape = arcShapeOf(context, arc)
+      if (shape !== undefined) return shape
+    }
+    const polyline = asPolyline(disposer.track(curve.tryGetPolyline()))
+    if (polyline !== undefined && polyline.count >= 2) {
+      const coordinates: Vec3[] = []
+      for (let index = 0; index < polyline.count; index += 1) {
+        const point = scaledPoint(context, polyline.get(index))
+        if (point === undefined) return undefined
+        coordinates.push(point)
+      }
+      return polylineCurveShape(coordinates, curve.isClosed === true)
+    }
+    const shape = readNurbsShape(curve, context.metersPerUnit, context.tolerance, disposer)
+    if (shape !== undefined) {
+      return classifyNurbsCurve(shape, context.tolerance) ?? shape
+    }
+  }
+  return undefined
+}
+
+/** 3dm PolyCurve → 文档一条 `polycurve`（段保留 line/arc/ellipse/polyline/NURBS）。 */
+function importPolyCurve(
+  context: ImportContext,
+  curve: Curve & { explode?: () => Curve[]; isClosed?: boolean },
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+  disposer: EmbindDisposer,
+): void {
+  let explode = typeof curve.explode === 'function' ? curve.explode() : []
+  if (explode.length === 0) {
+    context.warnings.push(`${description} 是 PolyCurve 但没有段，已跳过`)
+    return
+  }
+  // 嵌套 PolyCurve（3dm 允许）：先摊平，文档 polycurve 不允许嵌套。
+  const flat: Curve[] = []
+  for (const segment of explode) {
+    if (segment instanceof rhino.PolyCurve && typeof segment.explode === 'function') {
+      const nested = disposer.track(segment)
+      const nestedSegments = nested === undefined ? [] : nested.explode()
+      flat.push(...nestedSegments)
+    } else {
+      flat.push(segment)
+    }
+  }
+  const segments: GeoCurveShape[] = []
+  for (let index = 0; index < flat.length; index += 1) {
+    const segment = flat[index]
+    if (segment === undefined) continue
+    const shape = polycurveSegmentShape(
+      context,
+      segment,
+      `${description} 的第 ${index + 1} 段`,
+      disposer,
+    )
+    if (shape === undefined || shape.kind === 'polycurve') {
+      context.warnings.push(
+        `${description} 的第 ${index + 1} 段无法精确导入，整条 polycurve 已跳过`,
+      )
+      return
+    }
+    segments.push(shape)
+  }
+  const closed = curve.isClosed === true
+  const shape: GeoCurveShape = {
+    kind: 'polycurve',
+    segments,
+    continuity: 'g0',
+    closed,
+  }
+  pushTypedCurve(context, shape, layerId, style, description)
+}
+
 function importGeometry(
   context: ImportContext,
   geometry: GeometryBase,
@@ -944,6 +1133,10 @@ function importGeometry(
       return
     }
     pushRhinoArc(context, arc, layerId, style, description)
+    return
+  }
+  if (geometry instanceof rhino.PolyCurve) {
+    importPolyCurve(context, geometry, layerId, style, description, disposer)
     return
   }
   if (geometry instanceof rhino.NurbsCurve) {

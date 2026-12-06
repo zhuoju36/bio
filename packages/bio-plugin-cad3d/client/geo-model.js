@@ -33,6 +33,19 @@ import {
 import { buildMeshTopology } from './geo-mesh-topology.js'
 import { nurbsPolylineLength, nurbsWeightsOf, sampleNurbsPoints } from './geo-nurbs.js'
 import {
+  cloneCurveShape,
+  curveShapeEndpoints,
+  curveShapeHistogram,
+  curveShapeIsClosed,
+  curveShapeLength,
+  curveShapeOf,
+  curveShapeSignature,
+  isFullTurnSweep,
+  isTypedCurveKind,
+  positiveSweep as shapePositiveSweep,
+  sampleCurveShape,
+} from './geo-typed-curve.js'
+import {
   curveCreateSpec,
   curvePrimitive as curvePrimitiveOf,
   curvePrimitiveSignature,
@@ -48,6 +61,11 @@ import {
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
   point: '点',
+  line: '直线',
+  arc: '圆弧',
+  ellipse: '椭圆',
+  polyline: '多段线',
+  polycurve: '复合曲线',
   'nurbs-curve': 'NURBS 曲线',
   'nurbs-surface': 'NURBS 曲面',
   'trimmed-curve': '修剪曲线',
@@ -74,10 +92,17 @@ export const GEO_KIND_LABELS = Object.freeze({
 })
 
 /**
- * 曲线族：曲线统一后只有 `nurbs-curve`（+ trimmed/offset 派生曲线）三种；
- * 初等种类由 `primitive` 提示表达，面板/捕捉用 `curvePrimitive` 读取。
+ * 曲线族（R4 / 文档 v6）：六种类型化曲线 + trimmed/offset 两个内核历史 kind。
+ *
+ * `kind` 就是几何类型本身（ADR-0061），不再依赖 `primitive` 提示；旧 v5 文档
+ * 打开时已由服务端迁移成同一种落盘形态，客户端只保留 `primitive` 读取兼容。
  */
 export const GEO_CURVE_KINDS = Object.freeze([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -85,9 +110,14 @@ export const GEO_CURVE_KINDS = Object.freeze([
 
 /**
  * 可交给内核的曲线 kind：trimmed/offset 的 source 白名单，也是求交/分割的
- * 可用范围。曲线统一后 `nurbs-curve` 是唯一可进内核的基曲线。
+ * 可用范围。R3 typed 内核已能消费六种类型化曲线，全部列入。
  */
 export const GEO_KERNEL_CURVE_KINDS = Object.freeze([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -132,6 +162,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   circle: 1,
   arc: 1,
   ellipse: 1,
+  polycurve: 1,
   spline: 1,
   'nurbs-curve': 1,
   'trimmed-curve': 1,
@@ -568,8 +599,18 @@ export function isArchDocument(value) {
     return false
   }
   if (value.version === 1) return true
-  // 曲线统一后文档版本是 5；2–4 是历史快照（只读读取），结构相同。
-  if (value.version !== 2 && value.version !== 3 && value.version !== 4 && value.version !== 5) return false
+  // R2 起文档版本是 **6**（曲线类型化，ADR-0061）；2–5 是历史快照（只读读取），
+  // 结构相同。客户端必须接受 6，否则 R2 之后服务端返回的每一份文档都会被
+  // 判成“未加载”。
+  if (
+    value.version !== 2 &&
+    value.version !== 3 &&
+    value.version !== 4 &&
+    value.version !== 5 &&
+    value.version !== 6
+  ) {
+    return false
+  }
   return (
     Array.isArray(value.layers) &&
     value.layers.length > 0 &&
@@ -921,7 +962,14 @@ function findCurveObject(document, id) {
  * 可用提示的自由 NURBS 用采样首尾是否重合兜底。
  */
 export function closedCurvePolygon(document, def) {
-  if (!isRecord(def) || def.kind !== 'nurbs-curve') return null
+  if (!isRecord(def)) return null
+  if (isTypedCurveKind(def.kind) && def.kind !== 'nurbs-curve') {
+    const shape = curveShapeOf(def)
+    if (shape === undefined || !curveShapeIsClosed(shape)) return null
+    const sampled = sampleCurveShape(shape)
+    return stripClosingDuplicate(sampled.points)
+  }
+  if (def.kind !== 'nurbs-curve') return null
   const primitive = curvePrimitiveOf(def)
   if (primitive !== undefined) {
     if (primitive.kind === 'polyline') {
@@ -1828,6 +1876,15 @@ function sampleTangent(points, index) {
 function curvePlaneNormal(document, def, depth = 0) {
   if (depth > CURVE_CHAIN_MAX_DEPTH || !isRecord(def)) return undefined
   switch (def.kind) {
+    case 'line':
+    case 'polyline':
+    case 'polycurve':
+      return newellNormal(sampleCurveObject(document, def).points)
+    case 'arc':
+    case 'ellipse': {
+      const shape = curveShapeOf(def)
+      return shape === undefined ? undefined : normalizeVector(vec(shape.normal))
+    }
     case 'nurbs-curve': {
       const primitive = curvePrimitiveOf(def)
       if (primitive === undefined) return undefined
@@ -1893,6 +1950,12 @@ export function baseCurveKind(document, object) {
       // 偏移白名单按提示种类判断（圆/弧/椭圆可精确偏移；自由 NURBS 返回 'nurbs'）。
       return curvePrimitiveOf(current)?.kind ?? 'nurbs'
     }
+    if (current.kind === 'arc') {
+      const shape = curveShapeOf(current)
+      return shape !== undefined && isFullTurnSweep(shape.startAngle, shape.endAngle)
+        ? 'circle'
+        : 'arc'
+    }
     return current.kind
   }
   return undefined
@@ -1951,6 +2014,16 @@ function curveSampleSignature(document, def, maxSegments, depth = 0) {
   if (!isRecord(def) || depth > CURVE_CHAIN_MAX_DEPTH) return undefined
   const segments = maxSegments === undefined ? '' : signatureNumber(maxSegments)
   switch (def.kind) {
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve': {
+      const shape = curveShapeOf(def)
+      return shape === undefined
+        ? undefined
+        : `${curveShapeSignature(shape)}|${segments}`
+    }
     case 'nurbs-curve': {
       const primitive = curvePrimitiveOf(def)
       // 提示决定显示几何（圆/弧/椭圆按提示采样，周期 NURBS 不直接展开）；
@@ -2094,6 +2167,15 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
   if (!isRecord(def)) return empty
   if (depth > CURVE_CHAIN_MAX_DEPTH) return empty
   switch (def.kind) {
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve': {
+      const shape = curveShapeOf(def)
+      if (shape === undefined) return empty
+      return sampleCurveShape(shape, maxSegments)
+    }
     case 'nurbs-curve': {
       const primitive = curvePrimitiveOf(def)
       if (primitive !== undefined) return samplePrimitiveCurve(primitive, maxSegments)
@@ -2154,6 +2236,14 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
 export function curveLengthObject(document, def, cache, limit) {
   if (!isRecord(def)) return undefined
   switch (def.kind) {
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve': {
+      const shape = curveShapeOf(def)
+      return shape === undefined ? undefined : curveShapeLength(shape)
+    }
     case 'nurbs-curve': {
       const primitive = curvePrimitiveOf(def)
       if (primitive !== undefined) {
@@ -2757,7 +2847,10 @@ export function buildDrawData(document, options = {}) {
       const maxSegments = curveMaxSegments?.(object)
       // 直线/多段线的"采样"就是直接取顶点，缓存只会增加指纹与 Map 开销；
       // 只对真正要算的圆/弧/椭圆/样条/NURBS/trimmed/offset 走缓存。
-      const primitiveKind = curvePrimitiveOf(object)?.kind
+      const typedShape = curveShapeOf(object)
+      // 旧 v5 文档的 `nurbs-curve + primitive` 与 R4 的 typed kind 共用同一条
+      // 显示路径：primitive 提示优先（旧文档的线/圆/弧靠它选采样函数）。
+      const primitiveKind = curvePrimitiveOf(object)?.kind ?? typedShape?.kind
       const sampled =
         primitiveKind === 'line' || primitiveKind === 'polyline'
           ? sampleCurveObject(document, object, maxSegments)
@@ -2770,17 +2863,38 @@ export function buildDrawData(document, options = {}) {
             )
       if (sampled.points.length === 0) continue
       const length = curveLengthObject(document, object, curveCache, curveCacheLimit)
-      data.curves.push({
+      const curveData = {
         id: object.id,
         kind: object.kind,
-        // 曲线统一后所有曲线共用采样折线绘制路径；初等提示只决定采样几何，
-        // 不再有独立的 line/polyline 显示桶（避免同一条曲线画两遍）。
-        primitiveKind: curvePrimitiveOf(object)?.kind,
+        // R4：`kind` 就是几何类型；`primitiveKind` 保留旧字段名，值来自 typed
+        // shape（或 v5 遗留的 primitive 提示），过滤器/面板/验收共用。
+        primitiveKind,
         segments: sampled.points,
         closed: sampled.closed,
         length,
         ...common,
-      })
+      }
+      // 复合曲线分段显示：每段单独给采样与类型，视口可按段着色/高亮。
+      if (typedShape?.kind === 'polycurve') {
+        curveData.parts = typedShape.segments.map((segment) => {
+          const sampledPart = sampleCurveShape(segment, maxSegments)
+          return {
+            kind: segment.kind,
+            segments: sampledPart.points,
+            closed: sampledPart.closed,
+            length: curveShapeLength(segment) ?? null,
+          }
+        })
+        curveData.partCount = typedShape.segments.length
+        curveData.continuity = typedShape.continuity
+      }
+      // NURBS 控制点显示：控制点模式/属性面板用同一份极点坐标。
+      if (typedShape?.kind === 'nurbs-curve') {
+        curveData.controlPoints = typedShape.controlPoints.map((point) => [...point])
+        curveData.degree = typedShape.degree
+        if (Array.isArray(typedShape.weights)) curveData.weights = [...typedShape.weights]
+      }
+      data.curves.push(curveData)
       continue
     }
 
@@ -3179,6 +3293,23 @@ export function objectCenter(document, id) {
     // 与框选/包围盒都得到直观结果。
     return annotationLabelAnchor(document, object) ?? null
   }
+  if (isTypedCurveKind(object.kind) && object.kind !== 'nurbs-curve') {
+    const shape = curveShapeOf(object)
+    if (shape !== undefined) {
+      if (shape.kind === 'line') {
+        return [
+          (shape.start[0] + shape.end[0]) / 2,
+          (shape.start[1] + shape.end[1]) / 2,
+          (shape.start[2] + shape.end[2]) / 2,
+        ]
+      }
+      if (shape.kind === 'polyline') return averageOf(shape.vertices)
+      if (shape.kind === 'arc' || shape.kind === 'ellipse') return [...shape.center]
+      const sampled = sampleCurveShape(shape)
+      return sampled.points.length === 0 ? null : sampledCenter(sampled.points)
+    }
+    return null
+  }
   if (object.kind === 'nurbs-curve') {
     const primitive = curvePrimitiveOf(object)
     if (primitive !== undefined) {
@@ -3371,6 +3502,74 @@ export function describeObject(document, id, extras = {}) {
     } else if (object.kind === 'level') {
       summary.positionRef = object.point
     }
+    return summary
+  }
+  if (isTypedCurveKind(object.kind) && object.kind !== 'nurbs-curve') {
+    // R4：属性面板按类型给字段（线/弧/椭圆/折线/复合曲线），不再只显示
+    // “这是一条 NURBS”。字段名与 `geo-typed-curve.js` 的 shape 同口径。
+    const shape = curveShapeOf(object)
+    if (shape === undefined) return summary
+    summary.curveType = shape.kind
+    summary.length = curveShapeLength(shape)
+    summary.closed = curveShapeIsClosed(shape)
+    if (shape.kind === 'line') {
+      summary.start = [...shape.start]
+      summary.end = [...shape.end]
+      const direction = subtract(shape.end, shape.start)
+      summary.angle = Math.atan2(direction[1], direction[0])
+      summary.direction = direction
+    } else if (shape.kind === 'arc') {
+      summary.center = [...shape.center]
+      summary.normal = normalizeVector(vec(shape.normal)) ?? null
+      summary.radius = shape.radius
+      summary.startAngle = shape.startAngle
+      summary.endAngle = shape.endAngle
+      summary.sweep = shapePositiveSweep(shape.startAngle, shape.endAngle)
+      summary.fullCircle = isFullTurnSweep(shape.startAngle, shape.endAngle)
+      const ends = curveShapeEndpoints(shape)
+      if (ends !== undefined) {
+        summary.start = ends.start
+        summary.end = ends.end
+      }
+      if (Array.isArray(shape.xAxis)) summary.xAxis = [...shape.xAxis]
+    } else if (shape.kind === 'ellipse') {
+      summary.center = [...shape.center]
+      summary.normal = normalizeVector(vec(shape.normal)) ?? null
+      summary.xAxis = [...shape.xAxis]
+      summary.majorRadius = shape.majorRadius
+      summary.minorRadius = shape.minorRadius
+      summary.startAngle = shape.startAngle
+      summary.endAngle = shape.endAngle
+      summary.sweep = shapePositiveSweep(shape.startAngle, shape.endAngle)
+      summary.fullEllipse = isFullTurnSweep(shape.startAngle, shape.endAngle)
+      // 周长 = **整椭圆**周长（数值积分，复合 Simpson 1024 区间）；
+      // 椭圆弧的 `length` 是按扫角比例折算的弧长。
+      summary.circumference = curveShapeLength({
+        ...shape,
+        startAngle: 0,
+        endAngle: Math.PI * 2,
+      })
+      const ends = curveShapeEndpoints(shape)
+      if (ends !== undefined) {
+        summary.start = ends.start
+        summary.end = ends.end
+      }
+    } else if (shape.kind === 'polyline') {
+      summary.vertices = shape.vertices.map((point) => [...point])
+      summary.vertexCount = shape.vertices.length
+      summary.closed = shape.closed === true
+    } else if (shape.kind === 'polycurve') {
+      summary.segments = shape.segments.map((segment) => cloneCurveShape(segment))
+      summary.segmentCount = shape.segments.length
+      summary.continuity = shape.continuity
+      summary.closed = shape.closed === true
+      summary.segmentTypes = curveShapeHistogram(shape.segments)
+      summary.segmentKinds = shape.segments.map((segment) => segment.kind)
+      if (Array.isArray(shape.segmentDomains)) {
+        summary.segmentDomains = shape.segmentDomains.map((entry) => [entry[0], entry[1]])
+      }
+    }
+    summary.controlPointGroups = []
     return summary
   }
   if (object.kind === 'nurbs-curve') {

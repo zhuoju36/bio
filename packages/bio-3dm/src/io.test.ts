@@ -1318,3 +1318,64 @@ test('Extrusion 场景往返：轮廓曲线导出再导入数量/几何稳定，
   assert.equal(third.document.objects.length, second.document.objects.length)
   assert.equal(third.document.objects[0]?.kind, 'polyline')
 })
+
+test('R4：PolyCurve 导出→导入还原为 polycurve（段保留类型）', () => {
+  const baseDocument = emptyArchDocument()
+  const definition = {
+    kind: 'polycurve' as const,
+    id: 'cv-1',
+    layerId: baseDocument.currentLayerId,
+    segments: [
+      { kind: 'line' as const, start: [0, 0, 0] as const, end: [2, 0, 0] as const },
+      {
+        kind: 'arc' as const,
+        center: [2, 1, 0] as const,
+        normal: [0, 0, 1] as const,
+        radius: 1,
+        startAngle: -Math.PI / 2,
+        endAngle: 0,
+      },
+    ],
+    continuity: 'g0' as const,
+    closed: false,
+  }
+  const document = {
+    ...baseDocument,
+    objects: [...baseDocument.objects, definition],
+    counters: { ...baseDocument.counters, curve: 1 },
+  }
+  const exported = export3dm(document)
+  const imported = import3dm(exported.bytes)
+  const curve = imported.document.objects.find((object) => object.kind === 'polycurve')
+  assert.ok(curve !== undefined, `导入结果里应有 polycurve：${imported.warnings.join('；')}`)
+  if (curve.kind !== 'polycurve') return
+  assert.equal(curve.segments.length, 2)
+  assert.deepEqual(curve.segments.map((segment) => segment.kind), ['line', 'arc'])
+  assert.equal(curve.continuity, 'g0')
+})
+
+test('R4：椭圆弧导出为 NURBS 后重导入仍是 NURBS，不悄悄变成近似圆弧', () => {
+  const baseDocument = emptyArchDocument()
+  const definition = {
+    kind: 'ellipse' as const,
+    id: 'cv-1',
+    layerId: baseDocument.currentLayerId,
+    center: [0, 0, 0] as const,
+    normal: [0, 0, 1] as const,
+    xAxis: [1, 0, 0] as const,
+    majorRadius: 2,
+    minorRadius: 1,
+    startAngle: 0.2,
+    endAngle: 1.4,
+  }
+  const document = {
+    ...baseDocument,
+    objects: [...baseDocument.objects, definition],
+    counters: { ...baseDocument.counters, curve: 1 },
+  }
+  const exported = export3dm(document)
+  assert.ok(exported.warnings.some((warning) => warning.includes('椭圆弧')), '导出必须显式告警类型降级')
+  const imported = import3dm(exported.bytes)
+  assert.equal(imported.document.objects.length, 1, '不能整条曲线丢失')
+  assert.equal(imported.document.objects[0]?.kind, 'nurbs-curve')
+})

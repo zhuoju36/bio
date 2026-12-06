@@ -16,6 +16,15 @@
 
 import { GEO_KERNEL_CURVE_KINDS, findObject, sampleCurveObject } from './geo-model.js'
 import { curveCreateSpec, curvePrimitive } from './geo-curve-primitive.js'
+import {
+  curveShapeEndpoints,
+  curveShapeIsClosed,
+  curveShapeOf,
+  curveShapeSubRange,
+  joinCurveShapes,
+  splitCurveShape,
+  typedCurveCreateSpec,
+} from './geo-typed-curve.js'
 
 /** 文档容差兜底（米）；与 bio-geo 的默认容差同量级。 */
 const FALLBACK_TOLERANCE = 1e-6
@@ -90,6 +99,10 @@ export function isKernelCurveObject(object) {
 
 /** 曲线是否开放（有端点、可以打断/延伸）：闭合对象直接拒绝。 */
 export function isClosedCurveObject(object) {
+  const typedShape = curveShapeOf(object)
+  if (typedShape !== undefined && typedShape.kind !== 'nurbs-curve') {
+    return curveShapeIsClosed(typedShape)
+  }
   if (!isRecord(object) || object.kind !== 'nurbs-curve') return false
   if (object.periodic === true) return true
   const primitive = curvePrimitive(object)
@@ -101,6 +114,10 @@ export function isClosedCurveObject(object) {
 
 /** 曲线是否可用“解析线段”路径处理：提示为 line/polyline。 */
 export function isAnalyticCurveObject(object) {
+  const typedShape = curveShapeOf(object)
+  if (typedShape !== undefined && typedShape.kind !== 'nurbs-curve') {
+    return typedShape.kind === 'line' || typedShape.kind === 'polyline'
+  }
   const primitive = curvePrimitive(object)
   return primitive !== undefined && (primitive.kind === 'line' || primitive.kind === 'polyline')
 }
@@ -111,6 +128,20 @@ export function isAnalyticCurveObject(object) {
  * @returns {{ok:true, points:number[][], closed:boolean} | {ok:false, message:string}}
  */
 export function flatPolylineOf(document, object) {
+  const typedShape = curveShapeOf(object)
+  if (typedShape !== undefined && typedShape.kind !== 'nurbs-curve') {
+    if (typedShape.kind === 'line') {
+      return { ok: true, points: [typedShape.start, typedShape.end], closed: false }
+    }
+    if (typedShape.kind === 'polyline') {
+      return {
+        ok: true,
+        points: typedShape.vertices.map((point) => [...point]),
+        closed: typedShape.closed === true,
+      }
+    }
+    return { ok: false, message: `曲线 ${object?.id ?? '?'} 不是直线/折线。` }
+  }
   if (!isAnalyticCurveObject(object)) {
     return { ok: false, message: `曲线 ${object?.id ?? '?'} 不是直线/折线。` }
   }
@@ -479,6 +510,22 @@ export function piecesForIntervals(document, object, intervals) {
   if (list.some((interval) => interval[0] <= 1e-9 && interval[1] >= 1 - 1e-9)) {
     return { ok: false, message: '修剪后保留整条曲线（没有可移除的段）。' }
   }
+  // R4：类型化曲线直接按子区间产出同类型 shape（弧仍是弧、椭圆仍是椭圆）。
+  const typedShape = curveShapeOf(object)
+  if (typedShape !== undefined && typedShape.kind !== 'nurbs-curve') {
+    const payloads = []
+    for (const [from, to] of list) {
+      const piece = curveShapeSubRange(typedShape, from, to)
+      if (piece === undefined) {
+        return { ok: false, message: '修剪区间超出曲线范围。' }
+      }
+      const spec = typedCurveCreateSpec(piece)
+      if (spec === undefined) return { ok: false, message: '修剪段构造失败。' }
+      payloads.push(spec)
+    }
+    if (payloads.length === 0) return { ok: false, message: '修剪后没有可写入的段。' }
+    return { ok: true, payloads }
+  }
   if (isAnalyticCurveObject(object)) {
     const flat = flatPolylineOf(document, object)
     if (flat.ok !== true) return flat
@@ -610,6 +657,20 @@ export function splitCurvePayloads(document, object, boundaries) {
   const stops = [0, ...unique, 1]
   if (unique.length === 0) {
     return { ok: false, message: '至少需要 1 个内部分割点（切 2 段）。' }
+  }
+  // R4：类型化曲线按参数拆分后保持每段类型（整圆切成两条弧，椭圆弧仍是椭圆）。
+  const typedShape = curveShapeOf(object)
+  if (typedShape !== undefined && typedShape.kind !== 'nurbs-curve') {
+    const split = splitCurveShape(typedShape, unique)
+    if (split.ok !== true) return { ok: false, message: split.message }
+    const payloads = []
+    for (const shape of split.shapes) {
+      const spec = typedCurveCreateSpec(shape)
+      if (spec === undefined) return { ok: false, message: '拆分后的段构造失败。' }
+      payloads.push(spec)
+    }
+    const intervals = stops.slice(0, -1).map((from, index) => [from, stops[index + 1]])
+    return { ok: true, payloads, intervals }
   }
   if (isAnalyticCurveObject(object)) {
     const flat = flatPolylineOf(document, object)
@@ -1180,4 +1241,66 @@ export function nearestCurveEnd(document, object, point) {
 /** 查找文档对象；找不到时返回 undefined（与 geo-model 同口径）。 */
 export function findCurveObject(document, id) {
   return findObject(document, id)
+}
+
+
+/* ─────────────────── 类型化曲线连接（R4） ─────────────────── */
+
+/**
+ * 类型化曲线连接（同端点、容差 1e-6）→ 一条 `polycurve`，每段保留自己的类型。
+ *
+ * 与 `joinPolylines`（只产一条 `polyline`、要求全部是直线/折线）不同：这里
+ * 允许直线/折线/圆弧/椭圆弧混合，自动排序与翻转方向；闭合链返回 closed。
+ *
+ * @returns {{ok:true, shape:object, order:number[], reversed:boolean[]} |
+ *   {ok:false, message:string}}
+ */
+export function joinTypedCurves(document, objects) {
+  if (!Array.isArray(objects) || objects.length < 2) {
+    return { ok: false, message: '连接至少需要 2 条曲线。' }
+  }
+  const shapes = []
+  for (const object of objects) {
+    const shape = curveShapeOf(object)
+    if (shape === undefined || shape.kind === 'nurbs-curve') {
+      return {
+        ok: false,
+        message: `对象 ${object?.id ?? '?'} 不是类型化初等/复合曲线；NURBS 连接请用极点方式。`,
+      }
+    }
+    shapes.push(shape)
+  }
+  const tolerance = Number.isFinite(document?.tolerance) ? document.tolerance : FALLBACK_TOLERANCE
+  return joinCurveShapes(shapes, tolerance)
+}
+
+/**
+ * 连接 → 脚本事务：先 create 一条 polycurve，再 delete 源对象（一条 undo）。
+ *
+ * 与 `buildJoinScriptActions` 同一顺序：失败时整段回滚，不会出现“源删了、
+ * 结果没建”的半成品。
+ */
+export function buildTypedJoinScriptActions(joined, sourceIds) {
+  if (!isRecord(joined) || joined.ok !== true || !isRecord(joined.shape)) {
+    return { ok: false, message: '连接结果无效；未写入文档。' }
+  }
+  const spec = typedCurveCreateSpec(joined.shape)
+  if (spec === undefined) return { ok: false, message: '连接结果无法转成创建请求；未写入文档。' }
+  if (!Array.isArray(sourceIds) || sourceIds.length < 2) {
+    return { ok: false, message: '连接至少需要 2 条源对象；未写入文档。' }
+  }
+  const ids = []
+  for (const id of sourceIds) {
+    if (typeof id !== 'string' || id === '') {
+      return { ok: false, message: '连接源对象 id 不合法；未写入文档。' }
+    }
+    if (!ids.includes(id)) ids.push(id)
+  }
+  if (ids.length < 2) {
+    return { ok: false, message: '连接至少需要 2 条不同的源对象；未写入文档。' }
+  }
+  return {
+    ok: true,
+    actions: [{ op: 'create', objects: [spec] }, { op: 'delete', ids }],
+  }
 }
