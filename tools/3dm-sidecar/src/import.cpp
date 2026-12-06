@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cmath>
 #include <cstdlib>
 #include <utility>
@@ -80,6 +81,31 @@ struct LayerRecord {
   std::string color;
   bool visible = true;
   bool locked = false;
+  /** R5：图层用户字符串（ON_Layer 是 ON_Object，带 ON_UserStringList）。 */
+  std::vector<std::pair<std::string, std::string>> user_strings;
+};
+
+/** 一条不透明用户数据（R5）；只有未知类才带原始字节。 */
+struct UserDataRecord {
+  std::string plugin_id;
+  std::string class_id;
+  std::string class_name;
+  std::string data_base64;
+  bool has_data = false;
+  long long archive_version = 0;
+};
+
+/** 用户数据统计：未知类可安全保留，已知类只能报告“不写出”。 */
+struct UserDataStats {
+  long long opaque = 0;
+  long long unsupported = 0;
+  std::map<std::string, long long> unsupported_by_class;
+};
+
+/** 文档级/图层级/对象级用户字符串与用户数据的聚合（R5）。 */
+struct UserDataData {
+  std::vector<std::pair<std::string, std::string>> user_strings;
+  std::vector<UserDataRecord> user_data;
 };
 
 /** 按 Rhino 类型名聚合的跳过计数（有序 map：done 输出稳定、便于对拍）。 */
@@ -105,6 +131,28 @@ struct SidecarOptions {
    * `--no-typed-curves` 关闭，输出与 R2 逐字节一致（旧消费方/旧验收脚本用）。
    */
   bool typed_curves = true;
+  /**
+   * R5 数据级兼容开关（默认全开）：
+   *  - blocks：输出 block-definition 行（定义内几何 + 嵌套实例）；
+   *  - groups：输出 group 行（成员用 3dm 对象 GUID 指回 object 行）；
+   *  - user_data：对象/图层/文档的 userStrings 与 userData 字段。
+   *
+   * `--no-blocks` 等关闭后输出与 R4 逐字节一致，用于老验收脚本/性能对照。
+   */
+  bool blocks = true;
+  bool groups = true;
+  bool user_data = true;
+};
+
+/** R5 块/组/用户数据的计数（写进 done.stats，便于 Node 侧报告）。 */
+struct LibraryCounters {
+  long long block_definitions = 0;
+  long long block_instances = 0;
+  long long groups = 0;
+  long long user_strings = 0;
+  long long user_data_opaque = 0;
+  long long user_data_unsupported = 0;
+  long long failed_definitions = 0;
 };
 
 /** --breps 的统计（写进 done.stats，便于 Node 侧区分预算/失败）。 */
@@ -179,6 +227,146 @@ void WriteLine(const std::string& line) {
   std::fwrite(line.data(), 1, line.size(), stdout);
   std::fputc('\n', stdout);
   std::fflush(stdout);
+}
+
+/* ─────────────────── R5：用户字符串 / 用户数据 / base64 ─────────────────── */
+
+/** 标准 base64（未知用户数据的原始字节要原样往返，不能丢信息）。 */
+std::string Base64Encode(const unsigned char* data, std::size_t size) {
+  static const char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((size + 2) / 3) * 4);
+  std::size_t index = 0;
+  while (index + 3 <= size) {
+    const unsigned int value = (static_cast<unsigned int>(data[index]) << 16) |
+                               (static_cast<unsigned int>(data[index + 1]) << 8) |
+                               static_cast<unsigned int>(data[index + 2]);
+    out.push_back(kAlphabet[(value >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(value >> 12) & 0x3F]);
+    out.push_back(kAlphabet[(value >> 6) & 0x3F]);
+    out.push_back(kAlphabet[value & 0x3F]);
+    index += 3;
+  }
+  if (index < size) {
+    const unsigned int b0 = static_cast<unsigned int>(data[index]);
+    const unsigned int b1 = index + 1 < size ? static_cast<unsigned int>(data[index + 1]) : 0;
+    const unsigned int value = (b0 << 16) | (b1 << 8);
+    out.push_back(kAlphabet[(value >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(value >> 12) & 0x3F]);
+    out.push_back(index + 1 < size ? kAlphabet[(value >> 6) & 0x3F] : '=');
+    out.push_back('=');
+  }
+  return out;
+}
+
+/**
+ * 读一个对象的用户字符串。
+ *
+ * `ON_Object::GetUserStrings` 会在对象自身和挂在它上面的 ON_UserStringList 里
+ * 找；同一个键只返回一次。这里按返回顺序保存（3dm 的顺序对插件有意义，不排序），
+ * 空键跳过（写回时 OpenNURBS 本身也不接受空键）。
+ */
+void CollectUserStrings(const ON_Object* object,
+                        std::vector<std::pair<std::string, std::string>>& out) {
+  if (object == nullptr) return;
+  ON_ClassArray<ON_UserString> strings;
+  const int count = object->GetUserStrings(strings);
+  if (count <= 0) return;
+  out.reserve(out.size() + static_cast<std::size_t>(count));
+  for (int index = 0; index < count; ++index) {
+    const ON_UserString& entry = strings[index];
+    const std::string key = ToUtf8(entry.m_key);
+    if (key.empty()) continue;
+    out.emplace_back(key, ToUtf8(entry.m_string_value));
+  }
+}
+
+/** 遍历对象上的 ON_UserData：未知类给原始字节，已知类只给类信息。 */
+void CollectUserData(const ON_Object* object, UserDataStats& stats,
+                     std::vector<UserDataRecord>& out) {
+  if (object == nullptr) return;
+  for (const ON_UserData* data = object->FirstUserData(); data != nullptr;
+       data = data->Next()) {
+    if (data == nullptr) break;
+    UserDataRecord record;
+    record.plugin_id = UuidString(data->m_application_uuid);
+    if (record.plugin_id.empty() || IsNilUuid(data->m_application_uuid)) {
+      // 没有 application uuid 的 userdata 不会写进 3dm（OpenNURBS 也拒绝），
+      // 但仍然报告出来，避免“文件里有东西却没被告知”。
+      record.plugin_id = "00000000-0000-0000-0000-000000000000";
+    }
+    record.class_id = UuidString(data->UserDataClassUuid());
+    if (const ON_ClassId* class_id = ON_ClassId::ClassId(data->UserDataClassUuid())) {
+      record.class_name = class_id->ClassName() == nullptr ? "" : class_id->ClassName();
+    }
+    // ON_UserStringList 已经由 CollectUserStrings 汇总成 userStrings；它是
+    // 用户字符串的内部存储，不是“另一条不透明用户数据”，不能重复计数。
+    if (ON_UserStringList::Cast(data) != nullptr) continue;
+    const ON_UnknownUserData* unknown = ON_UnknownUserData::Cast(data);
+    if (unknown != nullptr && unknown->m_buffer != nullptr && unknown->m_sizeof_buffer > 0) {
+      record.data_base64 = Base64Encode(
+          static_cast<const unsigned char*>(unknown->m_buffer),
+          static_cast<std::size_t>(unknown->m_sizeof_buffer));
+      record.has_data = true;
+      record.archive_version = unknown->m_3dm_version;
+      ++stats.opaque;
+    } else {
+      ++stats.unsupported;
+      stats.unsupported_by_class[record.class_name.empty() ? record.class_id : record.class_name] += 1;
+    }
+    out.push_back(std::move(record));
+  }
+}
+
+/** 追加 `"userStrings":{...}`；空表不写键（旧文档/无元数据对象保持原样）。 */
+void AppendUserStringsField(std::string& line,
+                            const std::vector<std::pair<std::string, std::string>>& strings) {
+  if (strings.empty()) return;
+  AppendKey(line, "userStrings");
+  line += '{';
+  for (std::size_t index = 0; index < strings.size(); ++index) {
+    if (index != 0) line += ',';
+    AppendString(line, strings[index].first);
+    line += ':';
+    AppendString(line, strings[index].second);
+  }
+  line += '}';
+}
+
+/** 追加 `"userData":[...]`；未知类带 dataBase64，已知类只有类信息。 */
+void AppendUserDataField(std::string& line, const std::vector<UserDataRecord>& entries) {
+  if (entries.empty()) return;
+  AppendKey(line, "userData");
+  line += '[';
+  for (std::size_t index = 0; index < entries.size(); ++index) {
+    if (index != 0) line += ',';
+    const UserDataRecord& entry = entries[index];
+    std::string record = "{";
+    AppendStringField(record, "pluginId", entry.plugin_id);
+    if (!entry.class_id.empty()) AppendStringField(record, "classId", entry.class_id);
+    if (!entry.class_name.empty()) AppendStringField(record, "className", entry.class_name);
+    if (entry.has_data) {
+      AppendStringField(record, "dataBase64", entry.data_base64);
+      AppendIntegerField(record, "archiveVersion", entry.archive_version);
+    }
+    record += '}';
+    line += record;
+  }
+  line += ']';
+}
+
+/** 一个对象（attributes + geometry）的用户字符串/用户数据的合并视图。 */
+UserDataData ReadObjectUserData(const ON_3dmObjectAttributes* attributes,
+                                const ON_Geometry* geometry, UserDataStats& stats,
+                                bool enabled) {
+  UserDataData data;
+  if (!enabled) return data;
+  CollectUserStrings(attributes, data.user_strings);
+  CollectUserStrings(geometry, data.user_strings);
+  CollectUserData(attributes, stats, data.user_data);
+  CollectUserData(geometry, stats, data.user_data);
+  return data;
 }
 
 /** 硬失败的 error 行；调用方随后以非零码退出。 */
@@ -363,6 +551,9 @@ std::vector<LayerRecord> ReadLayers(const ONX_Model& model, std::vector<std::str
       record.has_color = true;
       record.color = std::move(color);
     }
+    // R5：图层级用户字符串。ON_Layer 与对象一样是 ON_Object，直接读它的
+    // ON_UserStringList；空表不写键，旧文件/普通图层输出不变。
+    CollectUserStrings(layer, record.user_strings);
     layers.push_back(std::move(record));
   }
 
@@ -759,7 +950,7 @@ long long CountObjects(const ONX_Model& model) {
 }
 
 void EmitHeader(const UnitInfo& units, long long object_count,
-                const std::vector<LayerRecord>& layers) {
+                const std::vector<LayerRecord>& layers, const UserDataData& document_data) {
   std::string line = "{";
   AppendStringField(line, "type", "header");
   AppendIntegerField(line, "protocol", kProtocolVersion);
@@ -791,10 +982,15 @@ void EmitHeader(const UnitInfo& units, long long object_count,
     }
     AppendBoolField(record, "visible", layer.visible);
     AppendBoolField(record, "locked", layer.locked);
+    AppendUserStringsField(record, layer.user_strings);
     record += '}';
     line += record;
   }
   line += ']';
+  // R5：文档级用户字符串/用户数据（ONX_Model::GetDocumentUserStrings 与
+  // document user data 表）。空表不写键，维持旧输出。
+  AppendUserStringsField(line, document_data.user_strings);
+  AppendUserDataField(line, document_data.user_data);
   line += '}';
   WriteLine(line);
 }
@@ -803,7 +999,8 @@ void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& ski
               long long object_count, long long imported, long long failed,
               long long layer_count, const UnitInfo& units, long long elapsed_ms,
               long long max_rss_bytes, const BrepCounters& breps,
-              bool topology_enabled) {
+              bool topology_enabled, const LibraryCounters& library,
+              const UserDataStats& user_data) {
   std::string line = "{";
   AppendStringField(line, "type", "done");
   AppendKey(line, "warnings");
@@ -842,6 +1039,14 @@ void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& ski
   if (topology_enabled) AppendIntegerField(line, "brepsTopology", breps.topology);
   AppendIntegerField(line, "brepsLimited", breps.limited);
   AppendIntegerField(line, "brepsFailed", breps.failed);
+  // R5 库/元数据计数：Node 侧用它们写报告与「不静默丢块」的聚合 warning。
+  AppendIntegerField(line, "blockDefinitions", library.block_definitions);
+  AppendIntegerField(line, "blockInstances", library.block_instances);
+  AppendIntegerField(line, "groups", library.groups);
+  AppendIntegerField(line, "userStrings", library.user_strings);
+  AppendIntegerField(line, "userDataOpaque", user_data.opaque);
+  AppendIntegerField(line, "userDataUnsupported", user_data.unsupported);
+  AppendIntegerField(line, "blockDefinitionsFailed", library.failed_definitions);
   line += '}';
   line += '}';
   WriteLine(line);
@@ -857,7 +1062,8 @@ void EmitDone(const std::vector<std::string>& warnings, const SkippedCounts& ski
  */
 void AppendObjectFields(std::string& line, const char* kind, long long index,
                         const ON_3dmObjectAttributes* attributes,
-                        const std::vector<LayerRecord>& layers) {
+                        const std::vector<LayerRecord>& layers,
+                        const UserDataData* user_data = nullptr) {
   AppendStringField(line, "type", "object");
   AppendStringField(line, "kind", kind);
   AppendStringField(line, "id",
@@ -881,6 +1087,10 @@ void AppendObjectFields(std::string& line, const char* kind, long long index,
     }
     if (!attributes->IsVisible()) AppendBoolField(line, "visible", false);
     if (attributes->Mode() == ON::locked_object) AppendBoolField(line, "locked", true);
+  }
+  if (user_data != nullptr) {
+    AppendUserStringsField(line, user_data->user_strings);
+    AppendUserDataField(line, user_data->user_data);
   }
 }
 
@@ -2919,13 +3129,27 @@ bool WriteBrepObjectFields(std::string& line, const ON_Brep& brep,
   return true;
 }
 
-/** 写 Brep 对象行；返回 false 表示该 Brep 跳过（原因写 why）。 */
+/** 4×4 矩阵按行优先输出；`transformOrder` 明确口径，消费方不需要猜。 */
+void AppendXformField(std::string& line, const char* key, const ON_Xform& xform) {
+  AppendKey(line, key);
+  line += '[';
+  for (int row = 0; row < 4; ++row) {
+    for (int column = 0; column < 4; ++column) {
+      if (row != 0 || column != 0) line += ',';
+      AppendNumber(line, xform.m_xform[row][column]);
+    }
+  }
+  line += ']';
+}
+
+/** 写 Brep 对象行；返回 false 表示该 Brep 跳过（原因写 stderr）。 */
 bool EmitBrepObject(const ON_Brep& brep, const ON_3dmObjectAttributes* attributes,
                     long long index, const std::vector<LayerRecord>& layers,
                     const SidecarOptions& options, std::string& line,
-                    long long& face_count, bool& topology_emitted) {
+                    long long& face_count, bool& topology_emitted,
+                    const UserDataData* user_data) {
   line = "{";
-  AppendObjectFields(line, "brep", index, attributes, layers);
+  AppendObjectFields(line, "brep", index, attributes, layers, user_data);
   std::string why;
   if (!WriteBrepObjectFields(line, brep, options, why, face_count, topology_emitted)) {
     line.clear();
@@ -2934,30 +3158,27 @@ bool EmitBrepObject(const ON_Brep& brep, const ON_3dmObjectAttributes* attribute
     return false;
   }
   line += '}';
-  WriteLine(line);
   return true;
 }
 
 /**
- * 一条 object 记录 → 一行 NDJSON。
+ * 一条对象几何 → 一行 object 记录（不写 stdout）。
  *
- * 返回 false 表示对象被跳过（类型不支持/几何不可用），由调用方按类型名计数；
- * 抛异常（bad_alloc 等）由调用方计 failedObjects，不中断整份文件——单个坏
- * 对象不该让 1.73 GiB 的导入整体失败。
+ * 抽出来是为了让**顶层对象**与**块定义内部对象**共用同一套几何分类/序列化：
+ * 块内对象如果走另一条路径，迟早会出现“顶层支持、块内不支持”的漂移。
+ *
+ * 返回 false 表示对象被跳过（类型不支持/几何不可用），由调用方按类型名计数。
  */
-bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
-                const std::vector<LayerRecord>& layers, SkippedCounts& skipped,
-                std::string& line, const SidecarOptions& options,
-                BrepCounters& breps) {
-  const ON_3dmObjectAttributes* attributes = component.Attributes(nullptr);
-  // 块定义内部对象会在顶层对象表里再出现一次；不跳过会和块实例重复，
-  // 且 3dm 块本身不支持（Python 版同样处理）。
-  if (attributes != nullptr && attributes->IsInstanceDefinitionObject()) {
-    skipped.Add("InstanceDefinitionObject");
-    return false;
-  }
-  const ON_Geometry* geometry = component.Geometry(nullptr);
+bool BuildObjectRecordImpl(const ON_Geometry* geometry,
+                           const ON_3dmObjectAttributes* attributes, long long index,
+                           const std::vector<LayerRecord>& layers, SkippedCounts& skipped,
+                           const SidecarOptions& options, BrepCounters& breps,
+                           UserDataStats& user_stats, std::size_t& user_string_count,
+                           std::string& line) {
   if (geometry == nullptr) return false;
+  const UserDataData user_data =
+      ReadObjectUserData(attributes, geometry, user_stats, options.user_data);
+  user_string_count = user_data.user_strings.size();
 
   /*
    * Brep（P362，`--breps`）：默认仍按“不支持”跳过；开启后逐对象输出精确的
@@ -2977,7 +3198,7 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
     long long face_count = 0;
     bool topology_emitted = false;
     if (!EmitBrepObject(*brep, attributes, index, layers, options, line, face_count,
-                        topology_emitted)) {
+                        topology_emitted, &user_data)) {
       ++breps.failed;
       skipped.Add("Brep");
       return false;
@@ -2985,6 +3206,21 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
     ++breps.emitted;
     breps.faces += face_count;
     if (topology_emitted) ++breps.topology;
+    return true;
+  }
+
+  /*
+   * 块实例（R5）：ON_InstanceRef 只保存“定义 guid + 4×4 变换”。这里输出
+   * `kind:"instance-reference"`，Node 侧按 guid → 文档块定义 id 映射，并分解
+   * 相似变换；变换不可表达时由 Node 明确告警跳过（不在这里近似）。
+   */
+  if (const ON_InstanceRef* reference = ON_InstanceRef::Cast(geometry)) {
+    line = "{";
+    AppendObjectFields(line, "instance-reference", index, attributes, layers, &user_data);
+    AppendStringField(line, "definitionId", UuidString(reference->m_instance_definition_uuid));
+    AppendXformField(line, "transform", reference->m_xform);
+    AppendStringField(line, "transformOrder", "row-major");
+    line += '}';
     return true;
   }
 
@@ -3006,7 +3242,7 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
       return false;
     }
     line = "{";
-    AppendObjectFields(line, "extrusion", index, attributes, layers);
+    AppendObjectFields(line, "extrusion", index, attributes, layers, &user_data);
     AppendKey(line, "profile");
     line += '{';
     AppendStringField(line, "kind", PayloadKindName(profile.kind));
@@ -3024,7 +3260,6 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
     AppendBoolField(line, "cappedBottom", capped_bottom);
     AppendIntegerField(line, "profileCount", profile_count);
     line += '}';
-    WriteLine(line);
     return true;
   }
 
@@ -3035,11 +3270,206 @@ bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
   }
 
   line = "{";
-  AppendObjectFields(line, PayloadKindName(payload.kind), index, attributes, layers);
+  AppendObjectFields(line, PayloadKindName(payload.kind), index, attributes, layers, &user_data);
   AppendPayload(line, payload);
   line += '}';
+  return true;
+}
+
+/** 把局部用户数据统计并回全局（只统计真正输出成 object 行的对象）。 */
+void MergeUserDataStats(UserDataStats& target, const UserDataStats& source) {
+  target.opaque += source.opaque;
+  target.unsupported += source.unsupported;
+  for (const auto& entry : source.unsupported_by_class) {
+    target.unsupported_by_class[entry.first] += entry.second;
+  }
+}
+
+/**
+ * 一条对象几何 → object 记录；只有真正输出成行时才把用户字符串计入统计。
+ *
+ * 被跳过的 Brep/不支持类型即使带用户字符串也不进文档，把它们算进
+ * `done.stats.userStrings` 会让报告对不上。
+ */
+bool BuildObjectRecord(const ON_Geometry* geometry, const ON_3dmObjectAttributes* attributes,
+                       long long index, const std::vector<LayerRecord>& layers,
+                       SkippedCounts& skipped, const SidecarOptions& options,
+                       BrepCounters& breps, UserDataStats& user_stats,
+                       LibraryCounters& library, std::string& line) {
+  std::size_t user_string_count = 0;
+  // 用户数据先记到局部统计：被跳过的对象（Brep/不支持类型）即使带 userData，
+  // 也没有写进文档，不能算进 done.stats。
+  UserDataStats local_user_stats;
+  if (!BuildObjectRecordImpl(geometry, attributes, index, layers, skipped, options, breps,
+                             local_user_stats, user_string_count, line)) {
+    return false;
+  }
+  MergeUserDataStats(user_stats, local_user_stats);
+  library.user_strings += static_cast<long long>(user_string_count);
+  // 块实例计数放在这里：只有真正输出成 instance-reference 行才计入。
+  if (ON_InstanceRef::Cast(geometry) != nullptr) ++library.block_instances;
+  return true;
+}
+
+/**
+ * 一条顶层 object 记录 → 一行 NDJSON。
+ *
+ * 块定义内部对象会在顶层对象表里再出现一次；不跳过会和块实例重复，且它们的
+ * 语义属于定义（局部坐标），所以只计 skippedByKind 的 InstanceDefinitionObject。
+ */
+bool EmitObject(const ON_ModelGeometryComponent& component, long long index,
+                const std::vector<LayerRecord>& layers, SkippedCounts& skipped,
+                std::string& line, const SidecarOptions& options,
+                BrepCounters& breps, UserDataStats& user_stats,
+                LibraryCounters& library) {
+  const ON_3dmObjectAttributes* attributes = component.Attributes(nullptr);
+  if (attributes != nullptr && attributes->IsInstanceDefinitionObject()) {
+    skipped.Add("InstanceDefinitionObject");
+    return false;
+  }
+  const ON_Geometry* geometry = component.Geometry(nullptr);
+  if (geometry == nullptr) return false;
+  if (!BuildObjectRecord(geometry, attributes, index, layers, skipped, options, breps,
+                         user_stats, library, line)) {
+    return false;
+  }
   WriteLine(line);
   return true;
+}
+
+/**
+ * R5：块定义行。
+ *
+ * 定义不是“展开后的普通对象”：内部几何放在 `objects` 数组里、坐标是文件单位，
+ * 嵌套实例只写 `definitionId`（定义 guid），由 Node 侧决定是否可映射。读不到
+ * 内部对象/几何不支持时写进 `skippedByKind`，**不伪造几何**。
+ */
+bool EmitBlockDefinition(const ONX_Model& model, const ON_InstanceDefinition& definition,
+                         long long index, const std::vector<LayerRecord>& layers,
+                         const SidecarOptions& options, BrepCounters& breps,
+                         UserDataStats& user_stats, LibraryCounters& library,
+                         SkippedCounts& total_skipped) {
+  std::string line = "{";
+  AppendStringField(line, "type", "block-definition");
+  AppendStringField(line, "id", UuidString(definition.Id()));
+  AppendIntegerField(line, "index", index);
+  AppendStringField(line, "name", ToUtf8(definition.Name()));
+  const std::string description = ToUtf8(definition.Description());
+  if (!description.empty()) AppendStringField(line, "description", description);
+  std::vector<std::pair<std::string, std::string>> definition_user_strings;
+  CollectUserStrings(&definition, definition_user_strings);
+  AppendUserStringsField(line, definition_user_strings);
+  library.user_strings += static_cast<long long>(definition_user_strings.size());
+  const ON_SimpleArray<ON_UUID>& geometry_ids = definition.InstanceGeometryIdList();
+  AppendIntegerField(line, "objectCount", static_cast<long long>(geometry_ids.Count()));
+  AppendKey(line, "objects");
+  line += '[';
+  SkippedCounts skipped;
+  long long emitted = 0;
+  long long object_index = 0;
+  for (int geometry_index = 0; geometry_index < geometry_ids.Count(); ++geometry_index) {
+    ++object_index;
+    const ON_ModelGeometryComponent& component =
+        model.ModelGeometryComponentFromId(geometry_ids[geometry_index]);
+    if (component.IsEmpty()) {
+      skipped.Add("MissingGeometry");
+      continue;
+    }
+    const ON_3dmObjectAttributes* attributes = component.Attributes(nullptr);
+    const ON_Geometry* geometry = component.Geometry(nullptr);
+    std::string record;
+    try {
+      if (!BuildObjectRecord(geometry, attributes, object_index, layers, skipped, options,
+                             breps, user_stats, library, record)) {
+        continue;
+      }
+    } catch (...) {
+      skipped.Add("ReadFailed");
+      continue;
+    }
+    if (emitted != 0) line += ',';
+    line += record;
+    ++emitted;
+  }
+  line += ']';
+  AppendKey(line, "skippedByKind");
+  line += '{';
+  bool first = true;
+  for (const auto& entry : skipped.counts()) {
+    if (!first) line += ',';
+    AppendString(line, entry.first);
+    line += ':';
+    AppendInteger(line, entry.second);
+    first = false;
+    // 只按次数累加：一次 Add 只记 1，块内多对象跳过要逐次补上。
+    for (long long count = 0; count < entry.second; ++count) total_skipped.Add(entry.first);
+  }
+  line += '}';
+  line += '}';
+  WriteLine(line);
+  ++library.block_definitions;
+  if (emitted == 0) ++library.failed_definitions;
+  return true;
+}
+
+/**
+ * R5：组行。
+ *
+ * 3dm 的组成员关系存在**对象属性**的 group index 里（ON_Group 本身不存成员），
+ * 所以这里反查所有模型空间对象。块定义内部对象不参与组（它们不是模型空间
+ * 对象）；没有成员的组仍然输出（Node 侧保留空组并告警）。
+ */
+void EmitGroups(const ONX_Model& model, const std::vector<LayerRecord>& layers,
+                std::vector<std::string>& warnings, LibraryCounters& library) {
+  (void)layers;
+  std::map<int, std::vector<std::string>> members_by_index;
+  ONX_ModelComponentIterator geometry_iterator(model, ON_ModelComponent::Type::ModelGeometry);
+  for (const ON_ModelComponent* component = geometry_iterator.FirstComponent();
+       component != nullptr; component = geometry_iterator.NextComponent()) {
+    const ON_ModelGeometryComponent* geometry_component =
+        ON_ModelGeometryComponent::Cast(component);
+    if (geometry_component == nullptr) continue;
+    const ON_3dmObjectAttributes* attributes = geometry_component->Attributes(nullptr);
+    if (attributes == nullptr || attributes->IsInstanceDefinitionObject()) continue;
+    ON_SimpleArray<int> groups;
+    const int count = attributes->GetGroupList(groups);
+    for (int group_index = 0; group_index < count; ++group_index) {
+      members_by_index[groups[group_index]].push_back(UuidString(attributes->m_uuid));
+    }
+  }
+
+  long long index = 0;
+  ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::Group);
+  for (const ON_ModelComponent* component = iterator.FirstComponent(); component != nullptr;
+       component = iterator.NextComponent()) {
+    const ON_Group* group = ON_Group::Cast(component);
+    if (group == nullptr) continue;
+    ++index;
+    std::string line = "{";
+    AppendStringField(line, "type", "group");
+    AppendStringField(line, "id", UuidString(group->Id()));
+    AppendIntegerField(line, "index", index);
+    AppendStringField(line, "name", ToUtf8(group->Name()));
+    const auto members = members_by_index.find(group->Index());
+    const std::vector<std::string> empty;
+    const std::vector<std::string>& ids =
+        members == members_by_index.end() ? empty : members->second;
+    AppendIntegerField(line, "memberCount", static_cast<long long>(ids.size()));
+    AppendKey(line, "memberIds");
+    line += '[';
+    for (std::size_t member = 0; member < ids.size(); ++member) {
+      if (member != 0) line += ',';
+      AppendString(line, ids[member]);
+    }
+    line += ']';
+    line += '}';
+    WriteLine(line);
+    ++library.groups;
+  }
+  if (library.groups == 0) {
+    // 没有组是正常状态；不写 warning，避免空文件噪声。
+  }
+  (void)warnings;
 }
 
 }  // namespace
@@ -3061,6 +3491,18 @@ int RunSidecarCli(int argc, char** argv) {
     } else if (argument == "--no-typed-curves") {
       // 关闭后输出与 R2 逐字节一致（旧消费方/旧验收脚本用）。
       options.typed_curves = false;
+    } else if (argument == "--blocks") {
+      options.blocks = true;
+    } else if (argument == "--no-blocks") {
+      options.blocks = false;
+    } else if (argument == "--groups") {
+      options.groups = true;
+    } else if (argument == "--no-groups") {
+      options.groups = false;
+    } else if (argument == "--user-data") {
+      options.user_data = true;
+    } else if (argument == "--no-user-data") {
+      options.user_data = false;
     } else if (argument == "--breps-limit") {
       if (index + 1 >= argc) {
         EmitErrorLine("usage", "--breps-limit 需要一个非负整数参数");
@@ -3089,7 +3531,8 @@ int RunSidecarCli(int argc, char** argv) {
       EmitErrorLine("usage",
                     "未知参数：" + argument +
                         "（可选 --breps、--breps-topology、--breps-limit N、"
-                        "--typed-curves/--no-typed-curves）");
+                        "--typed-curves/--no-typed-curves、--blocks/--no-blocks、"
+                        "--groups/--no-groups、--user-data/--no-user-data）");
       return kExitHardFailure;
     } else if (path.empty()) {
       path = argument;
@@ -3101,7 +3544,8 @@ int RunSidecarCli(int argc, char** argv) {
   if (path.empty()) {
     EmitErrorLine("usage",
                   "用法：3dm-sidecar <file.3dm> [--breps] [--breps-topology] "
-                  "[--breps-limit N] [--no-typed-curves]");
+                  "[--breps-limit N] [--no-typed-curves] [--no-blocks] "
+                  "[--no-groups] [--no-user-data]");
     return kExitHardFailure;
   }
 
@@ -3124,16 +3568,66 @@ int RunSidecarCli(int argc, char** argv) {
 
   std::vector<std::string> warnings;
   const UnitInfo units = ReadUnits(model);
-  const std::vector<LayerRecord> layers = ReadLayers(model, warnings);
+  std::vector<LayerRecord> layers = ReadLayers(model, warnings);
   const long long object_count = CountObjects(model);
 
-  EmitHeader(units, object_count, layers);
+  // R5：文档级用户字符串（3dm document user text）；文档级 user data 是原始
+  // goo，没有安全的类型化入口，只报告数量、不伪造内容。
+  UserDataData document_data;
+  if (options.user_data) {
+    ON_ClassArray<ON_UserString> document_strings;
+    const int document_string_count = model.GetDocumentUserStrings(document_strings);
+    for (int index = 0; index < document_string_count; ++index) {
+      const ON_UserString& entry = document_strings[index];
+      const std::string key = ToUtf8(entry.m_key);
+      if (key.empty()) continue;
+      document_data.user_strings.emplace_back(key, ToUtf8(entry.m_string_value));
+    }
+    if (model.m_userdata_table.Count() > 0) {
+      warnings.push_back(
+          "3dm 文档级用户数据（document user data）共 " +
+          std::to_string(model.m_userdata_table.Count()) +
+          " 条：OpenNURBS 只暴露原始 goo，无法安全类型化，未写入文档（不伪造）");
+    }
+  }
+  // 图层级用户字符串已经随 ReadLayers 读出（与对象同一套 ON_UserString 口径）。
+
+  EmitHeader(units, object_count, layers, document_data);
 
   SkippedCounts skipped;
   BrepCounters breps;
+  UserDataStats user_stats;
+  LibraryCounters library;
   long long imported = 0;
   long long failed = 0;
   std::string line;
+
+  // R5：块定义必须在顶层对象之前输出。Node 侧边读边建 guid → 定义 id 映射，
+  // 后面的顶层 instance-reference 才能直接解析；嵌套实例也按同样顺序引用。
+  if (options.blocks) {
+    ONX_ModelComponentIterator definition_iterator(
+        model, ON_ModelComponent::Type::InstanceDefinition);
+    long long definition_index = 0;
+    for (const ON_ModelComponent* component = definition_iterator.FirstComponent();
+         component != nullptr; component = definition_iterator.NextComponent()) {
+      const ON_InstanceDefinition* definition = ON_InstanceDefinition::Cast(component);
+      if (definition == nullptr) continue;
+      ++definition_index;
+      try {
+        EmitBlockDefinition(model, *definition, definition_index, layers, options, breps,
+                            user_stats, library, skipped);
+      } catch (...) {
+        ++failed;
+        warnings.push_back("第 " + std::to_string(definition_index) +
+                           " 个块定义读取失败，已跳过（不伪造块）");
+      }
+    }
+  }
+
+  // R5：组行。成员是 3dm 对象 GUID；Node 侧在对象全部导入后按 GUID 映射，
+  // 映射不到的成员逐条丢弃并告警（不留下悬空 id）。
+  if (options.groups) EmitGroups(model, layers, warnings, library);
+
   ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::ModelGeometry);
   long long index = 0;
   for (const ON_ModelComponent* component = iterator.FirstComponent(); component != nullptr;
@@ -3146,13 +3640,37 @@ int RunSidecarCli(int argc, char** argv) {
       continue;
     }
     try {
-      if (EmitObject(*geometry_component, index, layers, skipped, line, options, breps))
+      if (EmitObject(*geometry_component, index, layers, skipped, line, options, breps,
+                     user_stats, library)) {
         ++imported;
+      }
     } catch (...) {
       // 单个对象损坏/内存不足不阻断整份文件；Node 侧按 failedObjects 聚合告警。
       ++failed;
     }
   }
+
+  // 用户数据聚合：已知类没有安全字节，明确告警而不是静默丢掉。
+  if (user_stats.unsupported > 0) {
+    std::string detail;
+    for (const auto& entry : user_stats.unsupported_by_class) {
+      if (!detail.empty()) detail += "、";
+      detail += entry.first + " × " + std::to_string(entry.second);
+    }
+    warnings.push_back(
+        "3dm 用户数据（ON_UserData）中 " + std::to_string(user_stats.unsupported) +
+        " 条属于已知类、无法安全序列化为不透明字节，已跳过（不伪造）：" + detail);
+  }
+  if (user_stats.opaque > 0) {
+    warnings.push_back(
+        "3dm 用户数据中 " + std::to_string(user_stats.opaque) +
+        " 条未知类已按原始字节（base64）保留，未解释其含义");
+  }
+  // 统计用户字符串数量（对象 + 文档 + 图层），供验收报告使用。
+  for (const auto& layer : layers) {
+    library.user_strings += static_cast<long long>(layer.user_strings.size());
+  }
+  library.user_strings += static_cast<long long>(document_data.user_strings.size());
 
   const long long elapsed_ms = static_cast<long long>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3160,7 +3678,7 @@ int RunSidecarCli(int argc, char** argv) {
           .count());
   EmitDone(warnings, skipped, object_count, imported, failed,
            static_cast<long long>(layers.size()), units, elapsed_ms, MaxRssBytes(), breps,
-           options.breps_topology);
+           options.breps_topology, library, user_stats);
   return 0;
 }
 

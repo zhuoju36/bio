@@ -66,6 +66,7 @@ add_executable(3dm-sidecar
   src/json_writer.cpp
   src/json_parser.cpp
   src/write_brep.cpp
+  src/write_doc.cpp
 )
 
 target_include_directories(3dm-sidecar PRIVATE src)

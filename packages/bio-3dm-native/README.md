@@ -83,9 +83,24 @@ sidecar 脚本默认从仓库 `tools/rhino3dm-sidecar/import_3dm.py` 解析；�
 
 ## 支持的几何
 
-`point` / `line` / `polyline` / `arc` / `spline` / `circle` / `mesh` /
-`extrusion`，以及（检测到 OCCT sidecar 时）**Brep → `polysurface`**。3dm 块
-（InstanceDefinition / InstanceReference）不支持。
+`point` / `line` / `polyline` / `arc` / `spline` / `circle` / `ellipse` /
+`mesh` / `extrusion` / **块定义 + 块实例（R5）**，以及（检测到 OCCT sidecar 时）
+**Brep → `polysurface`**；组与用户字符串/不透明用户数据随 R5 一起导入。
+
+### R5：块/组/用户数据
+
+- `InstanceDefinition` → `block-definition`（定义内几何保持在定义里，嵌套实例
+  只写 `definitionId`）；`InstanceReference` → `block-instance`。实例不会被展开
+  成普通对象，块内部对象也不会进顶层 `objects`；变换只支持“平移 + 绕 Z 旋转 +
+  三轴缩放”，其它变换告警跳过。
+- `ON_Group` → `document.groups`：成员按 3dm 对象 GUID 映射，映射不到的对象
+  从组里移除并聚合告警。
+- 对象/图层/文档 `userStrings` 原样导入；未知类 `ON_UserData` 以
+  `{pluginId,classId,dataBase64,archiveVersion}` 保留；已知类只有类信息、不能
+  安全转字节，明确告警跳过。
+- 开关：`{ blocks: false }` / `{ groups: false }` / `{ userData: false }` 只对
+  C++ 后端生效（Python 回退本来就不输出块）。
+- `stats` 追加 `blocks / blockInstances / groups / userStrings / userDataOpaque`。
 
 ## Brep → `polysurface`（P362）
 
@@ -137,7 +152,6 @@ const { document, stats, warnings } = await import3dmFromPath('/data/model.3dm',
 - 没有 Brep 三角化（wasm 路径也没有，但 wasm 路径有 64 MiB 上限）；
 - NurbsCurve 的精确圆/弧用 OpenNURBS 的 `IsArc`（圆再判 `IsCircle`）还原；椭圆
   没有对应的 API 分支，退化成控制点样条（近似）并聚合告警；
-- 不导入块定义/实例。
 
 ## 测试
 

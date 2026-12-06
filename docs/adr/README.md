@@ -70,3 +70,4 @@
 | [0059](0059-section-material-composition-v8.md) | 结构文档 v8：材料独立对象 + 截面 parts 组合（SRC/CFST/纤维预留），删除 `member.materialId`；不向后兼容 | 已接受 | 2026-12-05 |
 | [0060](0060-brep-kernel-openNURBS-storage.md) | 几何内核：NURBS/B-Rep/网格存储用 OpenNURBS 兼容中性结构；高级编辑先借 OCCT、逐步净室自研 `geom-rs`；主仓保持 MIT/Apache | 已接受 | 2026-12-05 |
 | [0061](0061-typed-curve-storage.md) | 文档曲线改为类型化存储（line/arc/ellipse/polyline/polycurve/nurbs-curve），删除 `primitive` 提示；B-Rep trim 保持 2D pcurve + 3D 类型化曲线；v5→v6 迁移、识别失败保留 NURBS | 已接受（R1） | 2026-12-06 |
+| [0062](0062-r5-3dm-blocks-groups-userdata.md) | 3dm 数据级兼容：块/实例、组、用户字符串、未知类不透明用户数据（v6 加法字段）；选择集/已知类用户数据明确 N/A；`--write-doc` 写回 | 已接受（R5） | 2026-12-06 |

@@ -36,6 +36,7 @@ import type {
   GeoCurveShape,
   GeoLayerId,
   GeoObjectDef,
+  GeoObjectId,
   Vec3,
 } from '@building-in-one/bio-geo'
 import type {
@@ -85,10 +86,19 @@ function attributesFor(
   object: GeoObjectDef,
   layerIndexById: ReadonlyMap<GeoLayerId, number>,
   disposer: EmbindDisposer,
+  groupIndicesByObjectId?: ReadonlyMap<GeoObjectId, readonly number[]>,
 ): ObjectAttributes {
   const attributes = disposer.track(new rhino.ObjectAttributes())
   const layerIndex = layerIndexById.get(object.layerId)
   if (layerIndex !== undefined) attributes.layerIndex = layerIndex
+  // R5：用户字符串原样写回；3dm 的 setUserString 会覆盖同名键。
+  for (const [key, value] of Object.entries(object.userStrings ?? {})) {
+    attributes.setUserString(key, value)
+  }
+  // R5：组必须在组表建好之后按 index 挂到属性上（3dm 的成员关系存属性）。
+  for (const groupIndex of groupIndicesByObjectId?.get(object.id) ?? []) {
+    attributes.addToGroup(groupIndex)
+  }
   const style = object.style
   if (style === undefined) return attributes
   if (style.name !== undefined && style.name.length > 0) attributes.name = style.name
@@ -128,6 +138,10 @@ function writeLayers(
     if (color !== undefined) rhinoLayer.color = color
     rhinoLayer.visible = layer.visible
     rhinoLayer.locked = layer.locked
+    // R5：图层用户字符串（3dm ON_Layer 的 ON_UserStringList）。
+    for (const [key, value] of Object.entries(layer.userStrings ?? {})) {
+      rhinoLayer.setUserString(key, value)
+    }
     if (layer.parentId !== undefined) {
       const parentGuid = rhinoLayerIdByBioId.get(layer.parentId)
       if (parentGuid === undefined) {
@@ -143,6 +157,52 @@ function writeLayers(
     rhinoLayerIdByBioId.set(layer.id, disposer.track(layerTable.get(index)).id)
   }
   return layerIndexById
+}
+
+/**
+ * R5：把文档组写成 3dm 组，并返回“对象 id → 组 index”映射。
+ *
+ * 3dm 的成员关系存在**对象属性**里，所以必须先把组表建好、拿到 index，再在
+ * 添加对象时 `addToGroup(index)`。块定义（库对象）不在模型空间，不能进组；
+ * 成员未导出（不支持类型）时该成员自然缺失，不伪造占位对象。
+ */
+function writeGroups(
+  file: File3dm,
+  document: ArchDocument,
+  warnings: string[],
+  disposer: EmbindDisposer,
+): Map<GeoObjectId, number[]> {
+  const groupIndicesByObjectId = new Map<GeoObjectId, number[]>()
+  const groups = document.groups ?? []
+  if (groups.length === 0) return groupIndicesByObjectId
+  let table: ReturnType<File3dm['groups']>
+  try {
+    table = disposer.track(file.groups())
+  } catch (error) {
+    warnings.push(`组表创建失败（${messageOf(error)}），已跳过全部组`)
+    return groupIndicesByObjectId
+  }
+  // 组表没有 `count`，但 3dm 的组 index 就是“按顺序 add 的第几个”（0 起）；
+  // add 不会回填 rhinoGroup.index（仍是 -2147483647），所以自己维护序号。
+  let writtenGroups = 0
+  for (const group of groups) {
+    const rhinoGroup = disposer.track(new rhino.Group())
+    rhinoGroup.name = group.name
+    try {
+      table.add(rhinoGroup)
+    } catch (error) {
+      warnings.push(`组「${group.name}」写入 3dm 失败（${messageOf(error)}），已跳过`)
+      continue
+    }
+    const groupIndex = writtenGroups
+    writtenGroups += 1
+    for (const objectId of group.objectIds) {
+      const existing = groupIndicesByObjectId.get(objectId)
+      if (existing === undefined) groupIndicesByObjectId.set(objectId, [groupIndex])
+      else existing.push(groupIndex)
+    }
+  }
+  return groupIndicesByObjectId
 }
 
 /**
@@ -531,6 +591,7 @@ function writeBrepObjects(
   file: File3dm,
   document: ArchDocument,
   layerIndexById: ReadonlyMap<GeoLayerId, number>,
+  groupIndicesByObjectId: ReadonlyMap<GeoObjectId, readonly number[]>,
   warnings: string[],
   disposer: EmbindDisposer,
   options: Export3dmOptions,
@@ -574,7 +635,10 @@ function writeBrepObjects(
     if (brepObject === undefined) continue
     const source = disposer.track(sourceTable.get(index))
     const geometry = disposer.track(source.geometry())
-    objectTable.add(geometry, attributesFor(brepObject, layerIndexById, disposer))
+    objectTable.add(
+      geometry,
+      attributesFor(brepObject, layerIndexById, disposer, groupIndicesByObjectId),
+    )
   }
   warnings.push(
     `Brep：${brepObjects.length} 个中性 B-Rep 由原生 sidecar 写入 3dm（--write-brep-json）`,
@@ -621,6 +685,7 @@ function writeBlockObjects(
   file: File3dm,
   document: ArchDocument,
   layerIndexById: ReadonlyMap<GeoLayerId, number>,
+  groupIndicesByObjectId: ReadonlyMap<GeoObjectId, readonly number[]>,
   warnings: string[],
   disposer: EmbindDisposer,
 ): Map<string, string> {
@@ -686,7 +751,12 @@ function writeBlockObjects(
       warnings.push(`块定义 ${definition.id}（${definition.name}）写入 3dm 实例定义失败，已跳过`)
       continue
     }
-    const guid = disposer.track(definitionTable.get(index)).id
+    const storedDefinition = disposer.track(definitionTable.get(index))
+    // R5：块定义自身的用户字符串（InstanceDefinition 也是 ON_Object）。
+    for (const [key, value] of Object.entries(definition.userStrings ?? {})) {
+      storedDefinition.setUserString(key, value)
+    }
+    const guid = storedDefinition.id
     if (typeof guid !== 'string' || guid === '') {
       warnings.push(`块定义 ${definition.id}（${definition.name}）的 3dm 定义 guid 无法读取，已跳过`)
       continue
@@ -708,7 +778,7 @@ function writeBlockObjects(
     }
     objectTable.addInstanceObject(
       instanceReference(parentGuid, transformOfInstance(object, disposer), disposer),
-      attributesFor(object, layerIndexById, disposer),
+      attributesFor(object, layerIndexById, disposer, groupIndicesByObjectId),
     )
     warnings.push(
       `块实例 ${object.id}（block-instance）已映射为 3dm 实例引用（定义 ${object.definitionId}）`,
@@ -767,8 +837,17 @@ function writeDocument(
   }
 
   const layerIndexById = writeLayers(file, document, warnings, disposer)
+  // 组要先建表拿到 index，顶层对象/块实例/Brep 在 add 时把成员关系写进属性。
+  const groupIndicesByObjectId = writeGroups(file, document, warnings, disposer)
   // 块定义必须先写：顶层实例与嵌套实例都依赖定义 guid。
-  writeBlockObjects(file, document, layerIndexById, warnings, disposer)
+  writeBlockObjects(
+    file,
+    document,
+    layerIndexById,
+    groupIndicesByObjectId,
+    warnings,
+    disposer,
+  )
 
   const objectTable = disposer.track(file.objects())
   for (const object of document.objects) {
@@ -782,9 +861,48 @@ function writeDocument(
     }
     const geometry = geometryFor(object, warnings, `对象 ${object.id}`, disposer)
     if (geometry === undefined) continue
-    objectTable.add(geometry, attributesFor(object, layerIndexById, disposer))
+    objectTable.add(
+      geometry,
+      attributesFor(object, layerIndexById, disposer, groupIndicesByObjectId),
+    )
   }
-  writeBrepObjects(file, document, layerIndexById, warnings, disposer, options)
+  writeBrepObjects(
+    file,
+    document,
+    layerIndexById,
+    groupIndicesByObjectId,
+    warnings,
+    disposer,
+    options,
+  )
+
+  // R5：文档级用户字符串（3dm string table / document user text）。
+  const documentStrings = Object.entries(document.userStrings ?? {})
+  if (documentStrings.length > 0) {
+    try {
+      const strings = disposer.track(file.strings())
+      for (const [key, value] of documentStrings) strings.set(key, value)
+    } catch (error) {
+      warnings.push(`文档级用户字符串写入 3dm 失败（${messageOf(error)}），已跳过`)
+    }
+  }
+  // R5：wasm 没有 ON_UserData 级 API，无法写不透明用户数据；明确 N/A，不静默丢。
+  const opaqueUserData =
+    (document.userData ?? []).length +
+    document.objects.reduce((sum, object) => sum + (object.userData?.length ?? 0), 0)
+  if (opaqueUserData > 0) {
+    warnings.push(
+      `文档有 ${opaqueUserData} 条不透明用户数据（userData）：rhino3dm wasm 没有 ` +
+        'ON_UserData 级写入 API，已跳过（不伪造）；需要往返请走原生 --write-doc',
+    )
+  }
+  // 3dm 没有命名选择集的存储入口：保留在文档里，但导出时明确 N/A。
+  if ((document.selectionSets ?? []).length > 0) {
+    warnings.push(
+      `文档有 ${(document.selectionSets ?? []).length} 个命名选择集：3dm 不存储选择集` +
+        '（OpenNURBS/rhino3dm 无公开 API），已跳过（不伪造）',
+    )
+  }
 
   return { bytes: file.toByteArray(), warnings }
 }

@@ -4848,10 +4848,13 @@ export class GeoStore {
               )
             }
           }
-          document = {
-            ...document,
-            objects: document.objects.filter((object) => !removeSet.has(object.id)),
-          }
+          document = this.#withoutLibraryMembers(
+            {
+              ...document,
+              objects: document.objects.filter((object) => !removeSet.has(object.id)),
+            },
+            removeSet,
+          )
           results.push({ op: 'delete', ids: deduped })
           break
         }
@@ -4872,6 +4875,41 @@ export class GeoStore {
     return { ids: created, results }
   }
 
+  /**
+   * R5：删对象时同步摘掉组/选择集里的成员。
+   *
+   * 组不是几何引用（`refsOf` 只描述对象之间的引用），但“成员 id 必须存在”是
+   * 文档校验的硬约束；不在这里摘成员，删一个已编组的对象会让整份文档校验失败。
+   * Rhino 的语义也是“删对象 = 从组里消失”，所以这里做级联清理而不是报 geo-in-use。
+   */
+  #withoutLibraryMembers(document: ArchDocument, removeSet: ReadonlySet<GeoObjectId>): ArchDocument {
+    if (
+      (document.groups === undefined || document.groups.length === 0) &&
+      (document.selectionSets === undefined || document.selectionSets.length === 0)
+    ) {
+      return document
+    }
+    return {
+      ...document,
+      ...(document.groups !== undefined
+        ? {
+            groups: document.groups.map((group) => ({
+              ...group,
+              objectIds: group.objectIds.filter((member) => !removeSet.has(member)),
+            })),
+          }
+        : {}),
+      ...(document.selectionSets !== undefined
+        ? {
+            selectionSets: document.selectionSets.map((set) => ({
+              ...set,
+              objectIds: set.objectIds.filter((member) => !removeSet.has(member)),
+            })),
+          }
+        : {}),
+    }
+  }
+
   deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {
     this.#require(id)
     const referrers = referrersOf(this.#document, id)
@@ -4887,10 +4925,13 @@ export class GeoStore {
     if (force) this.#collectCascade(id, deleted)
     else deleted.push(id)
     const removeSet = new Set(deleted)
-    this.#commit('删除几何对象', (document) => ({
-      ...document,
-      objects: document.objects.filter((object) => !removeSet.has(object.id)),
-    }))
+    this.#commit('删除几何对象', (document) => {
+      const withoutObjects: ArchDocument = {
+        ...document,
+        objects: document.objects.filter((object) => !removeSet.has(object.id)),
+      }
+      return this.#withoutLibraryMembers(withoutObjects, removeSet)
+    })
     return { deleted }
   }
 

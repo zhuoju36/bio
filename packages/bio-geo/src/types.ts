@@ -113,6 +113,13 @@ export interface LayerDef {
   /** 有限整数，面板顺序（不要求连续）。 */
   order: number
   parentId?: GeoLayerId
+  /**
+   * 图层用户字符串（3dm `ON_Layer` 的 `ON_UserStringList`，R5）。
+   *
+   * 加法字段：旧文档没有它，打开后保持 `undefined`（不是空对象），这样保存/重开
+   * 不会给旧文档凭空加键。值只用于交换/元数据，不参与图层求值或几何派生。
+   */
+  userStrings?: Readonly<Record<string, string>>
 }
 
 export interface GeoPointDef {
@@ -1073,6 +1080,13 @@ export interface GeoBlockDefinitionDef {
   layerId: GeoLayerId
   /** 块名，1..64 字符、无控制字符，在文档内不区分大小写唯一。 */
   name: string
+  /**
+   * 块说明（R5，加法字段）。来自 3dm `ON_InstanceDefinition::Description()`；
+   * 只用于交换/展示，不参与几何派生。缺省表示源文件没有说明。
+   */
+  description?: string
+  /** 定义自身的用户字符串（3dm ON_InstanceDefinition 的 ON_UserStringList）。 */
+  userStrings?: Readonly<Record<string, string>>
   /** 局部坐标几何；可包含 block-instance 以嵌套引用其它定义，但不能内嵌块定义。 */
   objects: readonly GeoObjectDef[]
   style?: GeoStyle
@@ -1123,7 +1137,42 @@ export function isBlockKind(kind: GeoObjectKind): kind is GeoBlockKind {
   return GEO_BLOCK_KINDS.some((candidate) => candidate === kind)
 }
 
-export type GeoObjectDef =
+/**
+ * 对象级用户数据（R5）：3dm `ON_UserData` 的**不透明**保留。
+ *
+ * 为什么不做强类型解释：ON_UserData 是插件私有格式，同一 uuid 的字节只对写它的
+ * 插件有意义。BiO 能安全读懂的是“类 id + 应用 id + 原始字节”，所以只保留这些。
+ * `dataBase64` 缺省表示 sidecar 读到了类信息但没有可安全复用的原始字节（已知
+ * 类、无法序列化）；这种条目只用于报告，**不会被写入**，也不伪造内容。
+ */
+export interface GeoUserDataEntry {
+  /** 写数据的应用/插件 UUID（3dm `ON_UserData::m_application_uuid`）。 */
+  readonly pluginId: string
+  /** 3dm 用户数据类 UUID（未知类来自 `ON_UnknownUserData`）。 */
+  readonly classId?: string
+  /** 类名/描述，仅用于排障与报告；不参与任何语义。 */
+  readonly className?: string
+  /** 原始记录字节（base64）；只有未知类能给出。 */
+  readonly dataBase64?: string
+  /** 原始记录写入时的 3dm archive 版本（仅未知类）。 */
+  readonly archiveVersion?: number
+}
+
+/**
+ * 所有对象共享的元数据（R5，加法式）。
+ *
+ * 用交叉类型挂到 {@link GeoObjectDef} 上，而不是给二十多个对象接口逐个加字段：
+ * 用户字符串/用户数据对所有 kind 语义相同，重复声明只会让新 kind 忘记带上。
+ */
+export interface GeoObjectMeta {
+  /** 对象用户字符串（3dm `ON_UserStringList`），键值都按原样保存。 */
+  userStrings?: Readonly<Record<string, string>>
+  /** 对象级不透明用户数据；只有未知类能带 `dataBase64`。 */
+  userData?: readonly GeoUserDataEntry[]
+}
+
+/** 对象的几何/样式主体；`kind` 判别 + 各 kind 自己的字段。 */
+export type GeoObjectCore =
   | GeoPointDef
   | GeoCurveDef
   | GeoSurfaceObjectDef
@@ -1131,6 +1180,9 @@ export type GeoObjectDef =
   | GeoMeshDef
   | GeoAnnotationDef
   | GeoBlockDef
+
+/** 文档对象 = 几何主体 + 共享元数据（用户字符串/用户数据）。 */
+export type GeoObjectDef = GeoObjectCore & GeoObjectMeta
 
 /**
  * 已用编号（每个类型独立）。删除对象/图层**不回收**编号，保存/重开后 id 必须稳定，
@@ -1173,6 +1225,37 @@ export interface GeoCounters {
  * v1 补默认图层、v2/v3 把曲线点引用解析成坐标、v3 把曲面点数组转成曲线对象，
  * 写出永远是 v4。
  */
+/**
+ * 对象组（R5）：3dm `ON_Group` 的对应物。
+ *
+ * 组是**成员关系**，不是几何容器：它不改变对象的图层/样式/包围盒，也不像
+ * 块实例那样参与展开。3dm 的组以“对象属性里的 group index”存储，导入时由
+ * sidecar 反查成员；写出时按 `objectIds` 写回属性。
+ *
+ * `id` 是 `grp-N`（文档内唯一），不占用几何对象计数器——组没有几何，删除/新建
+ * 不影响 `cv-N` 的稳定性。旧文档没有 `groups` 字段，打开后按空数组处理。
+ */
+export interface GeoGroupDef {
+  readonly id: string
+  /** 1–64 字符、无控制字符、文档内不区分大小写唯一（与图层/块名同口径）。 */
+  readonly name: string
+  /** 组内成员；必须是文档里真实存在的对象 id，且同一组内不重复。 */
+  readonly objectIds: readonly GeoObjectId[]
+}
+
+/**
+ * 命名选择集（R5）。
+ *
+ * **3dm 不存储选择集**（OpenNURBS/rhino3dm 都没有公开 API），所以 3dm 导入永远
+ * 得到空数组、导出显式告警 N/A。这里保留数据模型是为了别的交换格式/客户端
+ * 预设不必再改文档版本；读 3dm 时不会伪造。
+ */
+export interface GeoSelectionSetDef {
+  readonly id: string
+  readonly name: string
+  readonly objectIds: readonly GeoObjectId[]
+}
+
 export interface ArchDocument {
   readonly format: 'bio-arch'
   readonly version: typeof ARCH_DOCUMENT_VERSION
@@ -1184,4 +1267,15 @@ export interface ArchDocument {
   readonly currentLayerId: GeoLayerId
   readonly counters: GeoCounters
   readonly objects: readonly GeoObjectDef[]
+  /**
+   * 对象组（R5）。加法字段：缺省 = 空；旧文档照常打开，`clone`/保存不会凭空
+   * 写一个空数组。
+   */
+  readonly groups?: readonly GeoGroupDef[]
+  /** 命名选择集（R5）。加法字段：3dm 不存储，读写口径见 {@link GeoSelectionSetDef}。 */
+  readonly selectionSets?: readonly GeoSelectionSetDef[]
+  /** 文档级用户字符串（3dm `ONX_Model::GetDocumentUserStrings`）。 */
+  readonly userStrings?: Readonly<Record<string, string>>
+  /** 文档级不透明用户数据（写入 3dm 的 document user data 表）。 */
+  readonly userData?: readonly GeoUserDataEntry[]
 }

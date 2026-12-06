@@ -138,6 +138,25 @@ export const GEO_ISSUE_CODES = [
   'geo-block-cycle',
   /** 块名在文档内不区分大小写重复。 */
   'geo-block-name-duplicate',
+  /**
+   * 对象组（R5）：id/name/members 形状不合法。成员引用不存在仍复用
+   * `geo-group-ref-missing`，成员不能是块定义（库对象不在模型空间）。
+   */
+  'geo-group-invalid',
+  /** 组名在文档内不区分大小写重复。 */
+  'geo-group-name-duplicate',
+  /** 组里的对象 id 不存在，或指向块定义。 */
+  'geo-group-ref-missing',
+  /** 命名选择集（R5）id/name/members 形状不合法。 */
+  'geo-selection-set-invalid',
+  /** 选择集名在文档内不区分大小写重复。 */
+  'geo-selection-set-name-duplicate',
+  /** 选择集里的对象 id 不存在。 */
+  'geo-selection-set-ref-missing',
+  /** 用户字符串不是“键 1..256 字符、值 <=8192 字符”的扁平字符串表。 */
+  'geo-user-strings-invalid',
+  /** 不透明用户数据的 pluginId/classId/dataBase64 形状或大小不合法。 */
+  'geo-user-data-invalid',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -161,6 +180,34 @@ const LAYER_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 /** 块名长度上限：与图层名同口径，避免面板/导出格式被超长名字撑坏。 */
 const BLOCK_NAME_MAX_LENGTH = 64
 const BLOCK_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
+
+/**
+ * 组/选择集（R5）的 id 与名称口径。
+ *
+ * 组没有几何，不占 `counters.*`；编号只要求文档内唯一（`grp-1`/`sel-1`）。
+ * 名称与图层/块名同口径（1..64、无控制字符、不区分大小写唯一），面板与
+ * 3dm 导出才有稳定的比较键。
+ */
+const GROUP_ID_PATTERN = /^grp-[1-9]\d*$/
+const SELECTION_SET_ID_PATTERN = /^sel-[1-9]\d*$/
+const LIBRARY_NAME_MAX_LENGTH = 64
+const LIBRARY_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
+
+/**
+ * 用户字符串上限。
+ *
+ * 3dm 本身不限制数量，但文档层如果把“任意大”的键值表收进来，HTTP/内存与
+ * 序列化都会被单个恶意对象拖垮。256 条 × 8 KiB 对真实 Rhino 模型足够宽裕。
+ */
+const USER_STRING_MAX_ENTRIES = 256
+const USER_STRING_KEY_MAX_LENGTH = 256
+const USER_STRING_VALUE_MAX_LENGTH = 8192
+const USER_STRING_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
+
+/** 不透明用户数据：条数/单条 base64 长度上限（避免把 3dm 附件级字节塞进文档）。 */
+const USER_DATA_MAX_ENTRIES = 64
+const USER_DATA_BASE64_MAX_LENGTH = 8 * 1024 * 1024
+const USER_DATA_BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
 
 /** 所有曲线共用 `cv-`；面是 `sf-`，点是 `pt-`，网格是 `ms-`，注释是 `an-`。 */
 const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
@@ -3636,6 +3683,9 @@ function collectLayers(value: unknown, issues: GeoIssue[]): LayerCollection {
         }
       }
     }
+
+    // R5：图层用户字符串（3dm ON_Layer 的 ON_UserStringList）；缺省合法。
+    validateUserStrings(raw['userStrings'], `${path}.userStrings`, issues, undefined)
   }
 
   // 父引用存在性：不存在就无法得到一棵面板树。
@@ -3716,6 +3766,354 @@ function readBlockName(
 }
 
 /**
+ * 对象/图层/文档级用户字符串（R5）。
+ *
+ * 只做结构与上限校验，不改变值：Rhino 的键值可以含空格/Unicode，静默 trim 会
+ * 让保存前后对不上。返回 `undefined` 表示“字段缺省”；返回对象表示“有内容”，
+ * 空对象也合法（3dm 写回时会自然消失）。
+ */
+function validateUserStrings(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): void {
+  if (value === undefined) return
+  if (!isRecord(value)) {
+    pushIssue(
+      issues,
+      'geo-user-strings-invalid',
+      'userStrings 必须是扁平字符串表（Record<string,string>）',
+      path,
+      objectId,
+    )
+    return
+  }
+  const keys = Object.keys(value)
+  if (keys.length > USER_STRING_MAX_ENTRIES) {
+    pushIssue(
+      issues,
+      'geo-user-strings-invalid',
+      `userStrings 最多 ${USER_STRING_MAX_ENTRIES} 项（当前 ${keys.length}）`,
+      path,
+      objectId,
+    )
+  }
+  for (const key of keys) {
+    const entryPath = `${path}.${key}`
+    if (key.length === 0 || key.length > USER_STRING_KEY_MAX_LENGTH) {
+      pushIssue(
+        issues,
+        'geo-user-strings-invalid',
+        `userStrings 的键长度必须在 1..${USER_STRING_KEY_MAX_LENGTH} 字符之间`,
+        entryPath,
+        objectId,
+      )
+      continue
+    }
+    if (USER_STRING_CONTROL_PATTERN.test(key)) {
+      pushIssue(
+        issues,
+        'geo-user-strings-invalid',
+        'userStrings 的键不能包含控制字符',
+        entryPath,
+        objectId,
+      )
+      continue
+    }
+    const entry = value[key]
+    if (typeof entry !== 'string') {
+      pushIssue(
+        issues,
+        'geo-user-strings-invalid',
+        'userStrings 的值必须是字符串（3dm 用户字符串只有字符串值）',
+        entryPath,
+        objectId,
+      )
+      continue
+    }
+    if (entry.length > USER_STRING_VALUE_MAX_LENGTH) {
+      pushIssue(
+        issues,
+        'geo-user-strings-invalid',
+        `userStrings 的值最长 ${USER_STRING_VALUE_MAX_LENGTH} 字符（当前 ${entry.length}）`,
+        entryPath,
+        objectId,
+      )
+    }
+  }
+}
+
+/**
+ * 不透明用户数据（R5）。
+ *
+ * 只在字段确实存在时校验；`dataBase64` 缺失是合法的“只有类信息、没有可安全
+ * 保留的字节”，读 3dm 时已知类就是这种状态，不能因此报错——但也绝不能给它
+ * 编一段字节。
+ */
+function validateUserData(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): void {
+  if (value === undefined) return
+  if (!Array.isArray(value)) {
+    pushIssue(
+      issues,
+      'geo-user-data-invalid',
+      'userData 必须是数组（每条含 pluginId，可选 classId/dataBase64）',
+      path,
+      objectId,
+    )
+    return
+  }
+  if (value.length > USER_DATA_MAX_ENTRIES) {
+    pushIssue(
+      issues,
+      'geo-user-data-invalid',
+      `userData 最多 ${USER_DATA_MAX_ENTRIES} 条（当前 ${value.length}）`,
+      path,
+      objectId,
+    )
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const entryPath = `${path}[${index}]`
+    const raw: unknown = value[index]
+    if (!isRecord(raw)) {
+      pushIssue(issues, 'geo-user-data-invalid', 'userData 的每一项必须是对象', entryPath, objectId)
+      continue
+    }
+    const pluginId = raw['pluginId']
+    if (typeof pluginId !== 'string' || pluginId.length === 0 || pluginId.length > 128) {
+      pushIssue(
+        issues,
+        'geo-user-data-invalid',
+        'userData.pluginId 必须是 1..128 字符的非空字符串（写数据的应用/插件 uuid）',
+        `${entryPath}.pluginId`,
+        objectId,
+      )
+    }
+    for (const key of ['classId', 'className'] as const) {
+      const entry = raw[key]
+      if (entry === undefined) continue
+      const limit = key === 'classId' ? 128 : 256
+      if (typeof entry !== 'string' || entry.length > limit) {
+        pushIssue(
+          issues,
+          'geo-user-data-invalid',
+          `userData.${key} 必须是不超过 ${limit} 字符的字符串`,
+          `${entryPath}.${key}`,
+          objectId,
+        )
+      }
+    }
+    const data = raw['dataBase64']
+    if (data !== undefined) {
+      if (typeof data !== 'string') {
+        pushIssue(
+          issues,
+          'geo-user-data-invalid',
+          'userData.dataBase64 必须是 base64 字符串（未知类原始字节）',
+          `${entryPath}.dataBase64`,
+          objectId,
+        )
+      } else if (data.length > USER_DATA_BASE64_MAX_LENGTH) {
+        pushIssue(
+          issues,
+          'geo-user-data-invalid',
+          `userData.dataBase64 最长 ${USER_DATA_BASE64_MAX_LENGTH} 字符`,
+          `${entryPath}.dataBase64`,
+          objectId,
+        )
+      } else if (!USER_DATA_BASE64_PATTERN.test(data) || data.length % 4 !== 0) {
+        pushIssue(
+          issues,
+          'geo-user-data-invalid',
+          'userData.dataBase64 不是合法 base64（长度必须是 4 的倍数）',
+          `${entryPath}.dataBase64`,
+          objectId,
+        )
+      }
+    }
+    const archiveVersion = raw['archiveVersion']
+    if (
+      archiveVersion !== undefined &&
+      (typeof archiveVersion !== 'number' ||
+        !Number.isInteger(archiveVersion) ||
+        archiveVersion < 0)
+    ) {
+      pushIssue(
+        issues,
+        'geo-user-data-invalid',
+        'userData.archiveVersion 必须是非负整数（3dm archive 版本）',
+        `${entryPath}.archiveVersion`,
+        objectId,
+      )
+    }
+  }
+}
+
+/** 组/选择集名称：与图层/块名同口径（1..64、无控制字符、非纯空白）。 */
+function readLibraryName(
+  value: unknown,
+  path: string,
+  code: 'geo-group-invalid' | 'geo-selection-set-invalid',
+  label: string,
+  issues: GeoIssue[],
+): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    pushIssue(issues, code, `${label} name 必须是非空字符串（1..64 字符）`, path)
+    return undefined
+  }
+  if (value.length > LIBRARY_NAME_MAX_LENGTH) {
+    pushIssue(
+      issues,
+      code,
+      `${label} name 最多 ${LIBRARY_NAME_MAX_LENGTH} 字符（当前 ${value.length}）`,
+      path,
+    )
+    return undefined
+  }
+  if (LIBRARY_NAME_CONTROL_PATTERN.test(value)) {
+    pushIssue(issues, code, `${label} name 不能包含控制字符（换行/制表等）`, path)
+    return undefined
+  }
+  if (value.trim().length === 0) {
+    pushIssue(issues, code, `${label} name 不能只有空白字符`, path)
+    return undefined
+  }
+  return value
+}
+
+/**
+ * 组/选择集的公共校验：id、名称唯一、成员存在且不是库对象。
+ *
+ * 成员只允许**模型空间对象**：块定义是库（不在模型空间、也没有独立显示），
+ * 把它放进组/选择集在 3dm 里没有对应语义，文档层直接拒绝而不是写出时再丢。
+ */
+function validateMembers(
+  value: unknown,
+  path: string,
+  code: 'geo-group-ref-missing' | 'geo-selection-set-ref-missing',
+  invalidCode: 'geo-group-invalid' | 'geo-selection-set-invalid',
+  label: string,
+  collection: ObjectCollection,
+  issues: GeoIssue[],
+): void {
+  if (!Array.isArray(value)) {
+    pushIssue(
+      issues,
+      invalidCode,
+      `${label} objectIds 必须是对象 id 数组`,
+      path,
+    )
+    return
+  }
+  const seen = new Set<string>()
+  for (let index = 0; index < value.length; index += 1) {
+    const itemPath = `${path}[${index}]`
+    const item = value[index]
+    if (typeof item !== 'string' || item.length === 0) {
+      pushIssue(issues, code, `${label} 成员必须是对象 id 字符串`, itemPath)
+      continue
+    }
+    if (seen.has(item)) {
+      pushIssue(issues, code, `${label} 里的 ${item} 重复（成员只记一次）`, itemPath)
+      continue
+    }
+    seen.add(item)
+    const kind = collection.kinds.get(item)
+    if (kind === undefined) {
+      pushIssue(issues, code, `${label} 的成员 ${item} 在文档中不存在`, itemPath)
+    } else if (kind === 'block-definition') {
+      pushIssue(
+        issues,
+        code,
+        `${label} 的成员 ${item} 是块定义（库对象，不在模型空间）；请放块实例`,
+        itemPath,
+      )
+    }
+  }
+}
+
+/** 文档级组/选择集/用户字符串/用户数据（R5）。 */
+function validateDocumentLibraries(
+  value: Record<string, unknown>,
+  collection: ObjectCollection,
+  issues: GeoIssue[],
+): void {
+  for (const [key, idPattern, label, code, nameCode, refCode, duplicateCode] of [
+    [
+      'groups',
+      GROUP_ID_PATTERN,
+      '组',
+      'geo-group-invalid',
+      'geo-group-invalid',
+      'geo-group-ref-missing',
+      'geo-group-name-duplicate',
+    ],
+    [
+      'selectionSets',
+      SELECTION_SET_ID_PATTERN,
+      '选择集',
+      'geo-selection-set-invalid',
+      'geo-selection-set-invalid',
+      'geo-selection-set-ref-missing',
+      'geo-selection-set-name-duplicate',
+    ],
+  ] as const) {
+    const rawValue = value[key]
+    if (rawValue === undefined) continue
+    if (!Array.isArray(rawValue)) {
+      pushIssue(issues, code, `${key} 必须是数组（缺省 = 空）`, key)
+      continue
+    }
+    const seenIds = new Set<string>()
+    const nameOwners = new Map<string, string>()
+    for (let index = 0; index < rawValue.length; index += 1) {
+      const path = `${key}[${index}]`
+      const raw: unknown = rawValue[index]
+      if (!isRecord(raw)) {
+        pushIssue(issues, code, `${label}必须是对象`, path)
+        continue
+      }
+      const idValue = raw['id']
+      if (typeof idValue !== 'string' || !idPattern.test(idValue)) {
+        pushIssue(
+          issues,
+          code,
+          `${label} id 必须形如 ${key === 'groups' ? 'grp-1' : 'sel-1'}（正整数）`,
+          `${path}.id`,
+        )
+      } else if (seenIds.has(idValue)) {
+        pushIssue(issues, code, `${label} id ${idValue} 在文档内重复`, `${path}.id`)
+      } else {
+        seenIds.add(idValue)
+      }
+      const name = readLibraryName(raw['name'], `${path}.name`, nameCode, label, issues)
+      if (name !== undefined) {
+        const nameKey = name.toLowerCase()
+        const owner = nameOwners.get(nameKey)
+        if (owner !== undefined) {
+          pushIssue(
+            issues,
+            duplicateCode,
+            `${label}名称 ${name} 与 ${owner} 重复（不区分大小写）`,
+            `${path}.name`,
+          )
+        } else {
+          nameOwners.set(nameKey, name)
+        }
+      }
+      validateMembers(raw['objectIds'], `${path}.objectIds`, refCode, code, label, collection, issues)
+    }
+  }
+  validateUserStrings(value['userStrings'], 'userStrings', issues, undefined)
+  validateUserData(value['userData'], 'userData', issues, undefined)
+}
+
+/**
  * 块定义：名字唯一性与内嵌几何校验。
  *
  * 内嵌几何用一份**独立的** collection 校验：引用只能在定义内部解析（自给自足），
@@ -3746,6 +4144,28 @@ function readBlockDefinition(
       )
     } else {
       collection.blockNames.set(nameKey, { id, path: `${path}.name` })
+    }
+  }
+
+  // R5：说明是可选文本；只限长度与类型，不参与任何派生。
+  const description = raw['description']
+  if (description !== undefined) {
+    if (typeof description !== 'string') {
+      pushIssue(
+        issues,
+        'geo-block-definition-invalid',
+        '块定义 description 必须是字符串（3dm 的实例定义说明）',
+        `${path}.description`,
+        id,
+      )
+    } else if (description.length > 1024) {
+      pushIssue(
+        issues,
+        'geo-block-definition-invalid',
+        `块定义 description 最长 1024 字符（当前 ${description.length}）`,
+        `${path}.description`,
+        id,
+      )
     }
   }
 
@@ -3925,6 +4345,9 @@ function collectObjects(
     }
 
     validateStyle(raw['style'], `${path}.style`, issues, id)
+    // R5：对象级用户字符串/不透明用户数据是共享元数据，所有 kind 同一口径。
+    validateUserStrings(raw['userStrings'], `${path}.userStrings`, issues, id)
+    validateUserData(raw['userData'], `${path}.userData`, issues, id)
 
     /*
      * 对象归属图层：v2 起必填。缺字段与“引用不存在的层”分开报——前者是写代码/迁移
@@ -5025,6 +5448,8 @@ function validateDocument(value: unknown, objectCache = false): GeoIssue[] {
   validateSurfaceRefs(collection, issues)
   validateCurveSources(collection, issues)
   validateBlockRefs(collection, issues)
+  // R5：组/选择集/文档级用户字符串必须在对象表建好后判成员存在性。
+  validateDocumentLibraries(value, collection, issues)
   return issues
 }
 
