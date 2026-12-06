@@ -46,6 +46,11 @@ const MAX_CHAIN_DEPTH = 32
  */
 const CLIPBOARD_KINDS = Object.freeze([
   'point',
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -97,9 +102,13 @@ function dependencyIdsOf(object) {
   switch (object.kind) {
     case 'point':
     case 'mesh':
-      break
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'nurbs-curve':
-      // 曲线统一后极点/提示都是自带坐标，不引用 point 对象。
+      // R4：类型化曲线的几何是自带坐标（含 polycurve 段），不引用 point 对象。
       break
     case 'trimmed-curve':
     case 'offset-curve':
@@ -319,6 +328,56 @@ function cloneStyle(style) {
  * 调用前已保证依赖齐全（`remapClipboard` 的存活集合），因此 `idMap.get` 一定
  * 命中；仍按可选值处理，避免手改快照把 undefined 写进文档。
  */
+/** polycurve 段：逐段深拷贝坐标（段内不再有 id 引用，除非旧点 id）。 */
+function remapCurveShapeOf(shape, mapPointValue) {
+  const mapped = (values) => (Array.isArray(values) ? values.map(mapPointValue) : [])
+  switch (shape?.kind) {
+    case 'line':
+      return { kind: 'line', start: mapPointValue(shape.start), end: mapPointValue(shape.end) }
+    case 'arc':
+      return {
+        kind: 'arc',
+        center: mapPointValue(shape.center),
+        normal: [...shape.normal],
+        radius: shape.radius,
+        ...(Array.isArray(shape.xAxis) ? { xAxis: [...shape.xAxis] } : {}),
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+      }
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        center: mapPointValue(shape.center),
+        normal: [...shape.normal],
+        xAxis: [...shape.xAxis],
+        majorRadius: shape.majorRadius,
+        minorRadius: shape.minorRadius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+      }
+    case 'polyline':
+      return {
+        kind: 'polyline',
+        vertices: mapped(shape.vertices),
+        closed: shape.closed === true,
+      }
+    case 'nurbs-curve': {
+      const definition = {
+        kind: 'nurbs-curve',
+        degree: shape.degree,
+        controlPoints: mapped(shape.controlPoints),
+        knots: [...shape.knots],
+        multiplicities: [...shape.multiplicities],
+        periodic: shape.periodic === true,
+      }
+      if (Array.isArray(shape.weights)) definition.weights = [...shape.weights]
+      return definition
+    }
+    default:
+      return null
+  }
+}
+
 function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
   const mapRef = (ref) => idMap.get(ref)
   // v3 曲线字段是坐标（数组）：原样深拷贝；旧点 id 才按 idMap 重写。
@@ -335,6 +394,55 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
   switch (object.kind) {
     case 'point':
       return withStyle({ ...base, point: cloneVector(object.point) })
+    case 'line':
+      return withStyle({
+        ...base,
+        start: cloneVector(object.start),
+        end: cloneVector(object.end),
+      })
+    case 'arc': {
+      const definition = {
+        ...base,
+        center: cloneVector(object.center),
+        normal: cloneVector(object.normal),
+        radius: object.radius,
+        startAngle: object.startAngle,
+        endAngle: object.endAngle,
+      }
+      if (Array.isArray(object.xAxis)) definition.xAxis = cloneVector(object.xAxis)
+      return withStyle(definition)
+    }
+    case 'ellipse':
+      return withStyle({
+        ...base,
+        center: cloneVector(object.center),
+        normal: cloneVector(object.normal),
+        xAxis: cloneVector(object.xAxis),
+        majorRadius: object.majorRadius,
+        minorRadius: object.minorRadius,
+        startAngle: object.startAngle,
+        endAngle: object.endAngle,
+      })
+    case 'polyline':
+      return withStyle({
+        ...base,
+        vertices: mapPointValues(object.vertices),
+        closed: object.closed === true,
+      })
+    case 'polycurve': {
+      const definition = {
+        ...base,
+        segments: (Array.isArray(object.segments) ? object.segments : []).map((segment) =>
+          remapCurveShapeOf(segment, mapPointValue),
+        ),
+        continuity: object.continuity === 'g1' ? 'g1' : 'g0',
+        closed: object.closed === true,
+      }
+      if (Array.isArray(object.segmentDomains)) {
+        definition.segmentDomains = object.segmentDomains.map((entry) => [entry[0], entry[1]])
+      }
+      return withStyle(definition)
+    }
     case 'nurbs-curve': {
       const definition = {
         ...base,

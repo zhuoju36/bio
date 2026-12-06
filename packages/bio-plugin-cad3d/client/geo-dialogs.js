@@ -32,7 +32,14 @@ import {
 } from './geo-commands.js'
 import { cplaneDetailText } from './geo-cplane.js'
 import { curveCreateSpec } from './geo-curve-primitive.js'
+import {
+  curveShapeOf,
+  editCurveShape,
+  offsetCurveShape,
+  typedCurveCreateSpec,
+} from './geo-typed-curve.js'
 import { isValidCPlaneName } from './geo-cplane-store.js'
+import { GEO_KIND_LABELS } from './geo-model.js'
 import {
   groupNamesInDocument,
   isValidGroupName,
@@ -122,6 +129,7 @@ export const GEO_CURVE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-trim'
 
 /** 分割曲线对话框稳定 id（P174）。 */
 export const GEO_CURVE_SPLIT_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-split'
+export const GEO_TYPED_CURVE_EDIT_DIALOG_ID = 'bio-plugin-cad3d.geo.typed-curve-edit'
 
 /** 创建 NURBS 控制点曲线对话框稳定 id（阶段 B）。 */
 export const GEO_NURBS_DIALOG_ID = 'bio-plugin-cad3d.geo.nurbs'
@@ -1069,6 +1077,252 @@ export function openEllipseDialog(api, options = {}) {
   return { ok: true, opened: true }
 }
 
+/* ─────────────────── 类型化曲线参数编辑（R4） ─────────────────── */
+
+/** 顶点文本：`x,y,z; x,y,z; …`（分号/换行分隔点，逗号/空白分隔分量）。 */
+export function parseVerticesText(text) {
+  if (typeof text !== 'string' || text.trim() === '') return undefined
+  const rows = text
+    .split(/[;\n]/)
+    .map((row) => row.trim())
+    .filter((row) => row !== '')
+  const vertices = []
+  for (const row of rows) {
+    const parts = row.split(/[,\s]+/).filter((part) => part !== '')
+    if (parts.length !== 3) return undefined
+    const values = parts.map((part) => Number(part))
+    if (!values.every((value) => Number.isFinite(value))) return undefined
+    vertices.push(values)
+  }
+  return vertices.length >= 2 ? vertices : undefined
+}
+
+/** 顶点数组 → 文本（与 `parseVerticesText` 互逆，便于预填/验收）。 */
+export function formatVerticesText(vertices) {
+  if (!Array.isArray(vertices)) return ''
+  return vertices
+    .map((point) => point.map((value) => String(Number(Number(value).toFixed(9)))).join(','))
+    .join('; ')
+}
+
+/** 点坐标 → 三个输入框的初值。 */
+function vecFields(prefix, label, point) {
+  const axes = ['x', 'y', 'z']
+  return axes.map((axis, index) => ({
+    key: `${prefix}${axis}`,
+    label: `${label} ${axis.toUpperCase()}（m）`,
+    param: `${prefix}${axis}`,
+    value: String(Number(Number(point?.[index] ?? 0).toFixed(9))),
+  }))
+}
+
+function pointFromValues(values, prefix) {
+  return [values[`${prefix}x`], values[`${prefix}y`], values[`${prefix}z`]]
+}
+
+const DEG = Math.PI / 180
+
+/**
+ * 打开「曲线参数…」对话框（R4）：按类型编辑 line/arc/ellipse/polyline。
+ *
+ * - line：起点/终点；
+ * - arc：圆心/半径/起始角/终止角（度）；
+ * - ellipse：中心/长半轴/短半轴/起始角/终止角（度）；
+ * - polyline：顶点文本（分号分隔，可增删顶点）+ 闭合；
+ * - polycurve/NURBS：不在这里逐参数编辑（段由 split/join 管理，控制点走
+ *   控制点模式/权重对话框），调用方应先给可读原因。
+ *
+ * 提交走 `session.update(id, {shape})`：服务端整条 shape 替换，一条 undo。
+ *
+ * @returns {{ok:boolean, message?:string, opened?:boolean, focused?:boolean}}
+ */
+export function openTypedCurveEditDialog(api, options = {}) {
+  const session = options.session
+  const objectId = typeof options.objectId === 'string' ? options.objectId : ''
+  if (objectId === '') {
+    const message = '编辑曲线参数需要对象 id。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const state = session?.getState?.()
+  const object = findObject(state?.document, objectId)
+  const shape = curveShapeOf(object)
+  if (shape === undefined || shape.kind === 'nurbs-curve' || shape.kind === 'polycurve') {
+    const message =
+      shape === undefined
+        ? `对象 ${objectId} 不是可编辑的曲线。`
+        : `对象 ${objectId} 是 ${shape.kind}，请用控制点模式/split/join 编辑。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+
+  const fields = []
+  let title = '曲线参数'
+  let hintText = '坐标单位 m，角度单位度；提交一条 undo。'
+  if (shape.kind === 'line') {
+    title = '直线参数'
+    fields.push(...vecFields('s', '起点', shape.start), ...vecFields('e', '终点', shape.end))
+  } else if (shape.kind === 'arc') {
+    title = '圆弧参数'
+    fields.push(...vecFields('c', '圆心', shape.center))
+    fields.push(
+      { key: 'radius', label: '半径（m）', param: 'radius', value: String(shape.radius) },
+      {
+        key: 'start',
+        label: '起始角（°）',
+        param: 'start',
+        value: String(Number(((shape.startAngle / DEG) % 360).toFixed(6))),
+      },
+      {
+        key: 'end',
+        label: '终止角（°）',
+        param: 'end',
+        value: String(Number(((shape.endAngle / DEG) % 360).toFixed(6))),
+      },
+    )
+    hintText = '半径必须 > 0；绕法向逆时针，终止角需大于起始角（整圆 0 → 360）。'
+  } else if (shape.kind === 'ellipse') {
+    title = '椭圆参数'
+    fields.push(...vecFields('c', '中心', shape.center))
+    fields.push(
+      {
+        key: 'major',
+        label: '长半轴（m）',
+        param: 'major',
+        value: String(shape.majorRadius),
+      },
+      {
+        key: 'minor',
+        label: '短半轴（m）',
+        param: 'minor',
+        value: String(shape.minorRadius),
+      },
+      {
+        key: 'start',
+        label: '起始角（°）',
+        param: 'start',
+        value: String(Number(((shape.startAngle / DEG) % 360).toFixed(6))),
+      },
+      {
+        key: 'end',
+        label: '终止角（°）',
+        param: 'end',
+        value: String(Number(((shape.endAngle / DEG) % 360).toFixed(6))),
+      },
+    )
+    hintText = '长半轴 ≥ 短半轴 > 0；角度从 xAxis（长轴）量起。'
+  } else {
+    title = '多段线参数'
+    fields.push({
+      key: 'vertices',
+      label: '顶点（x,y,z; x,y,z; …）',
+      param: 'vertices',
+      control: 'textarea',
+      rows: 6,
+      value: formatVerticesText(shape.vertices),
+    })
+    fields.push({
+      key: 'closed',
+      label: '闭合',
+      param: 'closed',
+      control: 'checkbox',
+      value: shape.closed === true,
+    })
+    hintText = '每行（或分号）一个顶点，逗号/空格分隔 x y z；至少 2 点（闭合 3 点）。'
+    // checkbox 在 wireForm 里走 Boolean 解析，不需要坐标解析。
+  }
+
+  const shell = openDialogShell(api, {
+    id: GEO_TYPED_CURVE_EDIT_DIALOG_ID,
+    title,
+    description: `编辑 ${objectId} 的${GEO_KIND_LABELS?.[shape.kind] ?? shape.kind}参数。`,
+    dialogKind: 'typed-curve-edit',
+    actionText: '编辑曲线参数',
+    hintText,
+    fields,
+    submitText: '应用',
+    busyText: '提交中…',
+    session,
+    requireMethod: 'update',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: fields.map((field) => {
+      if (field.control === 'checkbox') {
+        return { ...field, parse: (value) => value === true }
+      }
+      if (field.control === 'textarea') {
+        return { ...field, parse: (value) => parseVerticesText(value) }
+      }
+      if (field.key === 'radius' || field.key === 'major' || field.key === 'minor') {
+        return { ...field, parse: parsePositiveLength, hint: '大于 0 的米制小数' }
+      }
+      return field
+    }),
+    validate: (values) => {
+      if (shape.kind === 'line') {
+        const start = pointFromValues(values, 's')
+        const end = pointFromValues(values, 'e')
+        const gap = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
+        return gap <= 1e-12 ? { message: '直线起点与终点重合。', index: 3 } : null
+      }
+      if (shape.kind === 'arc' || shape.kind === 'ellipse') {
+        if (values.end <= values.start) {
+          return { message: '终止角必须大于起始角（整圆请输入 0 → 360）。', index: fields.length - 1 }
+        }
+        if (shape.kind === 'ellipse' && values.major < values.minor) {
+          return { message: '长半轴必须大于等于短半轴。', index: fields.length - 4 }
+        }
+      }
+      if (shape.kind === 'polyline') {
+        if (values.vertices === undefined) {
+          return { message: '顶点格式应为 x,y,z; x,y,z; …（至少 2 点）。', index: 0 }
+        }
+        if (values.closed === true && values.vertices.length < 3) {
+          return { message: '闭合多段线至少需要 3 个顶点。', index: 0 }
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      let patch
+      if (shape.kind === 'line') {
+        patch = { start: pointFromValues(values, 's'), end: pointFromValues(values, 'e') }
+      } else if (shape.kind === 'arc') {
+        patch = {
+          center: pointFromValues(values, 'c'),
+          radius: values.radius,
+          startAngle: values.start * DEG,
+          endAngle: values.end * DEG,
+        }
+      } else if (shape.kind === 'ellipse') {
+        patch = {
+          center: pointFromValues(values, 'c'),
+          majorRadius: values.major,
+          minorRadius: values.minor,
+          startAngle: values.start * DEG,
+          endAngle: values.end * DEG,
+        }
+      } else {
+        patch = { vertices: values.vertices, closed: values.closed === true }
+      }
+      const edited = editCurveShape(shape, patch)
+      if (edited.ok !== true) return { ok: false, message: edited.message }
+      return session.update(objectId, { shape: edited.shape })
+    },
+    onSuccess: (result) => {
+      const updated = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已更新曲线${updated} 的参数。`, 'info')
+    },
+    actionText: '编辑曲线参数',
+    submitText: '应用',
+    busyText: '提交中…',
+  })
+  return { ok: true, opened: true }
+}
+
 /* ─────────────────────── NURBS 曲线对话框（阶段 B） ─────────────────────── */
 
 /**
@@ -1544,12 +1798,39 @@ export function openCurveOffsetDialog(api, options = {}) {
       values.distance === 0
         ? { message: '偏移距离不能为 0（零偏移就是源曲线）；请输入非零距离。', index: 0 }
         : null,
-    perform: (values) =>
-      options.session.create({
+    perform: (values) => {
+      // R4：类型化圆弧解析保型（半径 ± 距离，仍是 arc）；非圆椭圆的精确
+      // 偏移不是椭圆，显式 warning 后回落内核 offset-curve（近似），不伪装保型。
+      const state = options.session.getState?.()
+      const sourceObject = findObject(state?.document, sourceId)
+      const shape = curveShapeOf(sourceObject)
+      if (shape !== undefined && shape.kind !== 'nurbs-curve') {
+        const offset = offsetCurveShape(shape, values.distance)
+        if (offset.ok === true) {
+          if (offset.warning !== undefined) api.notify?.(offset.warning, 'warn')
+          const spec = typedCurveCreateSpec(offset.shape)
+          if (spec === undefined) return { ok: false, message: '偏移结果构造失败。' }
+          return options.session.create(spec)
+        }
+        if (offset.approximate === true) {
+          api.notify?.(
+            `${offset.message}：已回落 offset-curve（内核近似，非保型）。`,
+            'warn',
+          )
+          return options.session.create({
+            kind: 'offset-curve',
+            source: sourceId,
+            distance: values.distance,
+          })
+        }
+        return { ok: false, message: offset.message }
+      }
+      return options.session.create({
         kind: 'offset-curve',
         source: sourceId,
         distance: values.distance,
-      }),
+      })
+    },
     onSuccess: (result) => {
       const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
       api.notify?.(`已创建偏移曲线${created}。`, 'info')

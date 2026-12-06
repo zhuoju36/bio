@@ -242,7 +242,10 @@ function conicPoint(
 /** 逆时针扫角 (0, 2π]：与 `bio-geo` 的 `positiveSweep` 同口径。 */
 function positiveSweep(startAngle: number, endAngle: number): number {
   const twoPi = Math.PI * 2
-  const sweep = (endAngle - startAngle) % twoPi
+  const raw = endAngle - startAngle
+  // 整圈的差值可能因浮点多出 1e-15；取模后不能把它当成一段极短弧。
+  if (raw >= twoPi - 1e-9) return twoPi
+  const sweep = raw % twoPi
   return sweep <= 0 ? sweep + twoPi : sweep
 }
 

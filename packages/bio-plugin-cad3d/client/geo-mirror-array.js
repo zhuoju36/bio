@@ -56,6 +56,10 @@ import {
   isObjectVisible,
   planeBasis,
 } from './geo-model.js'
+import {
+  curveShapeOf,
+  transformCurveShape,
+} from './geo-typed-curve.js'
 import { clipboardCreateSpecs, collectClipboard, remapClipboard } from './geo-clipboard.js'
 import { normalizeTransformOp, transformPoint, transformVector } from './geo-transform.js'
 
@@ -108,6 +112,11 @@ export const WORLD_MIRROR_PLANES = Object.freeze({
 /** 文档对象 kind 全集：镜像/阵列的“可表达”清单（与 GeoObjectKind 联合一一对应）。 */
 const SUPPORTED_KINDS = Object.freeze([
   'point',
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -457,8 +466,25 @@ function hasCoordinateCurvePoints(object) {
   )
 }
 
-/** 曲线极点在镜像下的新值：NURBS 对极点做仿射变换是精确的。 */
+/**
+ * 曲线自身坐标在镜像下的新值。
+ *
+ * - 五种类型化曲线走 `transformCurveShape`：line/polyline/polycurve 保型，
+ *   arc/ellipse 用“翻法向 + 角度不变”保持类型（反射 det<0）；
+ * - NURBS 对极点做仿射变换是精确的，继续走 controlPoints（HTTP 既有字段）。
+ */
 function mirroredCoordinateCurveFields(object, plane) {
+  const shape = curveShapeOf(object)
+  if (shape !== undefined && shape.kind !== 'nurbs-curve') {
+    const transformed = transformCurveShape(shape, {
+      mapPoint: (point) => reflectPoint(point, plane) ?? undefined,
+      mapVector: (vector) => reflectVector(vector, plane) ?? undefined,
+      uniform: true,
+      reversed: true,
+      scale: 1,
+    })
+    return transformed.ok === true ? { shape: transformed.shape } : null
+  }
   if (object.kind !== 'nurbs-curve') return null
   const controlPoints = []
   for (const value of object.controlPoints) {
@@ -517,7 +543,16 @@ function mirroredNonPointFields(object, plane) {
 
 /* ───────────────────────── 选择 / 点引用 ───────────────────────── */
 
-const CURVE_KINDS = new Set(['nurbs-curve', 'trimmed-curve', 'offset-curve'])
+const CURVE_KINDS = new Set([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
 
 /** 对象自身引用的几何对象 id（v4 曲线引用 + v3 点引用）；与 geo-transform 同规则。 */
 function directGeometryRefs(object) {

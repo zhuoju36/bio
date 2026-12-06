@@ -430,6 +430,16 @@ export interface GeoObjectUpdatePatch {
   multiplicities?: readonly number[]
   periodic?: boolean
   /**
+   * 类型化曲线（R4）：整条 shape 替换。
+   *
+   * 与逐字段补丁相比，shape 是 v6 文档的**同一份**曲线 union：客户端把
+   * line/arc/ellipse/polyline/polycurve 的几何编辑（端点、半径、轴、顶点、
+   * split/join/reverse/offset 结果）一次性写回。允许跨曲线 kind（全部共用
+   * `cv-` 前缀与 curve 计数器），用于“非等比缩放 arc/ellipse 显式降级
+   * NURBS”这类有 warning 的类型转换；几何合法性仍由 `#commit` 的全量校验兜住。
+   */
+  shape?: GeoCurveShape
+  /**
    * NURBS 曲线：显式重贴初等曲线提示（可选）。
    *
    * 缺省 = 沿用现有语义（几何编辑丢提示、只改样式保留）；给了就与新几何一起
@@ -2939,19 +2949,59 @@ function blockInstanceDefOf(
   return withStyle<GeoBlockInstanceDef>(base, mergeStyle(target.style, patch.style))
 }
 
+/** 曲线 kind 集合（shape 替换允许在这六种之间切换，计数器都是 curve）。 */
+const CURVE_KIND_SET: ReadonlySet<GeoObjectKind> = new Set<GeoObjectKind>([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
+  'nurbs-curve',
+])
+
+/**
+ * 类型化曲线补丁：`shape` 整条替换（可跨曲线 kind），否则只改样式。
+ *
+ * 这里不逐字段重建 line/arc/...，因为 v6 的 shape 就是文档几何本身；逐字段
+ * 重建只会多一份可能与校验器漂移的实现。`id/layerId` 始终来自 target，
+ * 客户端不能借 shape 改身份；样式缺省沿用目标对象。
+ */
+function typedCurveDefOf(
+  target: GeoObjectDef,
+  patch: GeoObjectUpdatePatch,
+  document: ArchDocument,
+): GeoObjectDef {
+  void document
+  if (patch.shape === undefined) {
+    return withStyle(
+      target,
+      patch.style === undefined ? undefined : mergeStyle(target.style, patch.style),
+    )
+  }
+  const shape = patch.shape
+  if (!CURVE_KIND_SET.has(shape.kind)) {
+    throw new GeoStoreError(
+      'geo-invalid-patch',
+      `对象 ${target.id}（${target.kind}）的 shape.kind=${String(shape.kind)} 不是曲线类型`,
+    )
+  }
+  const style = mergeStyle(target.style, patch.style)
+  const base = { ...shape, id: target.id, layerId: target.layerId } as GeoObjectDef
+  return withStyle(base, style)
+}
+
 /**
  * 补丁里“属于该 kind”的字段清单（键名与 {@link GeoObjectUpdatePatch} 一致）。
  * 用来拒绝“对线应用 point 字段”这类调用方错误，而不是静默忽略。
  */
 const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['point', 'style'],
-  // R2：类型化曲线的几何编辑（拖控制点/改半径/扫角）在 R3 的 typed 编辑算子落地；
-  // 本阶段先只开放样式，避免用 NURBS 字段去改一条 arc/ellipse。
-  line: ['style'],
-  arc: ['style'],
-  ellipse: ['style'],
-  polyline: ['style'],
-  polycurve: ['style'],
+  // R4：类型化曲线用整条 shape 替换（保型编辑 / 显式降级）。
+  line: ['shape', 'style'],
+  arc: ['shape', 'style'],
+  ellipse: ['shape', 'style'],
+  polyline: ['shape', 'style'],
+  polycurve: ['shape', 'style'],
   'trimmed-curve': ['trimStart', 'trimEnd', 'style'],
   'offset-curve': ['offsetDistance', 'style'],
   'nurbs-curve': [
@@ -3047,9 +3097,7 @@ function updateDefOf(
     case 'ellipse':
     case 'polyline':
     case 'polycurve':
-      return plainUpdate(
-        withStyle(target, patch.style === undefined ? undefined : mergeStyle(target.style, patch.style)),
-      )
+      return plainUpdate(typedCurveDefOf(target, patch, document))
     case 'nurbs-curve':
       return plainUpdate(
         nurbsCurveDefOf(target, {

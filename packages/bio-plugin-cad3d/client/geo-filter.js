@@ -37,13 +37,15 @@ const GENERATED_SURFACE_KINDS = GEO_SURFACE_KINDS.filter((kind) => kind !== 'pla
  */
 export const GEO_FILTER_TYPES = Object.freeze([
   { key: 'point', label: '点', kinds: Object.freeze(['point']) },
-  // 曲线统一后六种初等曲线共用文档 kind `nurbs-curve`：过滤器按 `primitive`
-  // 提示细分；没有提示的自由 NURBS 仍归「NURBS 曲线」。
-  { key: 'line', label: '直线', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['line']) },
-  { key: 'polyline', label: '多段线', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['polyline']) },
+  // R4：v6 文档的曲线 kind 就是几何类型；`primitiveKinds` 继续兼容 v5 遗留的
+  // `nurbs-curve + primitive`。整圆在 typed 侧是扫角 2π 的 `arc`，由
+  // `filterTypeOfObject` 拆到「圆」桶。
+  { key: 'line', label: '直线', kinds: Object.freeze(['line']), primitiveKinds: Object.freeze(['line']) },
+  { key: 'polyline', label: '多段线', kinds: Object.freeze(['polyline']), primitiveKinds: Object.freeze(['polyline']) },
   { key: 'circle', label: '圆', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['circle']) },
-  { key: 'arc', label: '弧', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['arc']) },
-  { key: 'ellipse', label: '椭圆', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['ellipse']) },
+  { key: 'arc', label: '弧', kinds: Object.freeze(['arc']), primitiveKinds: Object.freeze(['arc']) },
+  { key: 'ellipse', label: '椭圆', kinds: Object.freeze(['ellipse']), primitiveKinds: Object.freeze(['ellipse']) },
+  { key: 'polycurve', label: '复合曲线', kinds: Object.freeze(['polycurve']) },
   { key: 'spline', label: '样条', kinds: Object.freeze([]), primitiveKinds: Object.freeze(['spline']) },
   { key: 'nurbs-curve', label: 'NURBS 曲线', kinds: Object.freeze(['nurbs-curve']) },
   { key: 'trimmed-curve', label: '修剪曲线', kinds: Object.freeze(['trimmed-curve']) },
@@ -94,6 +96,15 @@ export function filterTypeOfObject(object) {
       }
     }
     return 'nurbs-curve'
+  }
+  // typed 整圆是 `arc` + 扫角 2π：选择过滤器里仍归「圆」，与旧 UI 心智一致。
+  if (object.kind === 'arc') {
+    const start = object.startAngle
+    const end = object.endAngle
+    if (Number.isFinite(start) && Number.isFinite(end)) {
+      const sweep = ((end - start) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
+      if (Math.abs(sweep - Math.PI * 2) <= 1e-9 || sweep === 0) return 'circle'
+    }
   }
   return filterTypeOf(object.kind)
 }

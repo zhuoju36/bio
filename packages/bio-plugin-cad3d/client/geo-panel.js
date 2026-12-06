@@ -554,6 +554,80 @@ function appendProps(doc, root, summary, options = {}) {
     // 让“为什么变换/控制点按钮不适用”在属性区也有答案，而不是只靠禁用提示。
     add('变换', '不适用：移动被引用点后注释自动跟随')
     add('控制点', '不适用：注释由引用点与参数生成')
+  } else if (summary.kind === 'line') {
+    add('起点', Array.isArray(summary.start) ? `(${formatVec3(summary.start)}) m` : '—')
+    add('终点', Array.isArray(summary.end) ? `(${formatVec3(summary.end)}) m` : '—')
+    add('长度', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    add(
+      '角度',
+      Number.isFinite(summary.angle)
+        ? `${formatAngleDegrees(summary.angle)}（XY 平面内，逆时针为正）`
+        : '—',
+    )
+  } else if (summary.kind === 'arc') {
+    add('圆心', Array.isArray(summary.center) ? `(${formatVec3(summary.center)}) m` : '—')
+    add('半径', Number.isFinite(summary.radius) ? formatLength(summary.radius) : '—')
+    add(
+      '起始角',
+      Number.isFinite(summary.startAngle) ? formatAngleDegrees(summary.startAngle) : '—',
+    )
+    add('终止角', Number.isFinite(summary.endAngle) ? formatAngleDegrees(summary.endAngle) : '—')
+    add('圆心角', Number.isFinite(summary.sweep) ? formatAngleDegrees(summary.sweep) : '—')
+    add('法向', Array.isArray(summary.normal) ? `(${formatVec3(summary.normal)})` : '—')
+    add('整圆', summary.fullCircle === true ? '是（扫角 2π）' : '否')
+    add('弧长', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+  } else if (summary.kind === 'ellipse') {
+    add('中心', Array.isArray(summary.center) ? `(${formatVec3(summary.center)}) m` : '—')
+    add('长半轴', Number.isFinite(summary.majorRadius) ? formatLength(summary.majorRadius) : '—')
+    add('短半轴', Number.isFinite(summary.minorRadius) ? formatLength(summary.minorRadius) : '—')
+    add('长轴 xAxis', Array.isArray(summary.xAxis) ? `(${formatVec3(summary.xAxis)})` : '—')
+    add(
+      '起始角',
+      Number.isFinite(summary.startAngle) ? formatAngleDegrees(summary.startAngle) : '—',
+    )
+    add('终止角', Number.isFinite(summary.endAngle) ? formatAngleDegrees(summary.endAngle) : '—')
+    add('整周', summary.fullEllipse === true ? '是（扫角 2π）' : '否')
+    add(
+      '周长（数值积分）',
+      Number.isFinite(summary.circumference) ? formatLength(summary.circumference) : '—',
+    )
+    add('弧长', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+  } else if (summary.kind === 'polyline') {
+    add('顶点数', `${summary.vertexCount ?? 0} 个`)
+    add('闭合', summary.closed === true ? '是' : '否')
+    add('长度', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    if (Array.isArray(summary.vertices) && summary.vertices.length > 0) {
+      const preview = summary.vertices
+        .slice(0, 4)
+        .map((point) => `(${formatVec3(point)})`)
+        .join(' → ')
+      add(
+        '顶点',
+        summary.vertices.length > 4 ? `${preview} → …（共 ${summary.vertices.length} 点）` : preview,
+      )
+    }
+  } else if (summary.kind === 'polycurve') {
+    add('段数', `${summary.segmentCount ?? 0} 段`)
+    const histogram = summary.segmentTypes ?? {}
+    const histogramText = Object.entries(histogram)
+      .filter(([, count]) => count > 0)
+      .map(([kind, count]) => `${GEO_KIND_LABELS[kind] ?? kind} ${count}`)
+      .join(' · ')
+    add('类型直方图', histogramText === '' ? '—' : histogramText)
+    add('continuity', summary.continuity === 'g1' ? 'G1（切向连续）' : 'G0（位置连续）')
+    add('闭合', summary.closed === true ? '是' : '否')
+    add('总长', Number.isFinite(summary.length) ? formatLength(summary.length) : '—')
+    if (Array.isArray(summary.segmentKinds)) {
+      add('分段', summary.segmentKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join(' → '))
+    }
+    if (Array.isArray(summary.segmentDomains)) {
+      add(
+        '段参数域',
+        summary.segmentDomains
+          .map((entry) => `[${formatNumber(entry[0], 3)}, ${formatNumber(entry[1], 3)}]`)
+          .join(' '),
+      )
+    }
   } else if (summary.kind === 'nurbs-curve') {
     // 初等提示：面板先回答“这条 NURBS 其实是线/圆/弧/…”，再列 NURBS 字段。
     const primitiveKind = summary.primitiveKind
@@ -1390,6 +1464,40 @@ export function createGeoObjectsPanel(session, options = {}) {
         props.append(button)
       }
 
+      /** 类型化曲线属性区的编辑入口：参数编辑 + 反转方向（R4）。 */
+      function appendTypedCurveAction(summary) {
+        const editable = ['line', 'arc', 'ellipse', 'polyline'].includes(summary.kind)
+        const reversible = ['line', 'arc', 'ellipse', 'polyline', 'polycurve', 'nurbs-curve'].includes(
+          summary.kind,
+        )
+        if (!editable && !reversible) return
+        const row = doc.createElement('div')
+        row.className = 'bio-geo-dialogs-row'
+        if (editable && typeof actions.editCurve === 'function') {
+          const button = doc.createElement('button')
+          button.type = 'button'
+          button.className = 'bio-geo-btn bio-geo-typed-curve-edit'
+          button.setAttribute('data-action', 'edit-curve')
+          button.setAttribute('data-geo-id', summary.id)
+          setText(button, '编辑参数…')
+          button.title = '按类型编辑端点/圆心半径角度/长短轴/折线顶点（一条 undo）'
+          button.addEventListener('click', () => runAction('editCurve', summary.id))
+          row.append(button)
+        }
+        if (reversible && typeof actions.reverseCurve === 'function') {
+          const button = doc.createElement('button')
+          button.type = 'button'
+          button.className = 'bio-geo-btn bio-geo-typed-curve-reverse'
+          button.setAttribute('data-action', 'reverse-curve')
+          button.setAttribute('data-geo-id', summary.id)
+          setText(button, '反转方向')
+          button.title = '保持类型反转曲线参数方向（一条 undo）'
+          button.addEventListener('click', () => runAction('reverseCurve', summary.id))
+          row.append(button)
+        }
+        if (row.childElementCount > 0) props.append(row)
+      }
+
       /** 只读测量区（P217）：最近一次距离/角度/面积；点选命令后自动刷新。 */
       function appendMeasurementSection() {
         const current = measurements?.get?.() ?? null
@@ -1633,6 +1741,7 @@ export function createGeoObjectsPanel(session, options = {}) {
             onSurfaceAnalyze: (objectId, kind) => runAction('surfaceAnalyze', objectId, kind),
           })
           appendAnnotationAction(summary)
+          appendTypedCurveAction(summary)
         }
         appendMeasurementSection()
         // 控制点区（阶段 A）：与选中属性并列，显示组数/点数/可增删原因。

@@ -1,0 +1,49 @@
+服务已启动：http://127.0.0.1:5293/（profile=modeling，端口 5293）
+页面就绪：__cad3dGeo 可见
+── ① 新建六种类型化曲线 ──
+PASS 客户端 typed create 落盘 8 条曲线：line,line,arc,arc,ellipse,polyline,polycurve,nurbs-curve
+PASS 文档包含 line
+PASS 文档包含 arc
+PASS 文档包含 ellipse
+PASS 文档包含 polyline
+PASS 文档包含 polycurve
+PASS 文档包含 nurbs-curve
+截图 /tmp/r4-typed-00-created.png
+── ② 选择 + 按类型属性面板 ──
+PASS 直线属性：起点/终点/长度：选中对象 |  | ID | cv-1 | 类型 | 直线 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 起点 | (0.000, 0.000, 0.000) m | 终点 | (4.000, 3.000, 0.000) m | 长度 | 5.000 m | 角度 | 36.870°（XY 平面内，逆时针为正） | 编辑参数…反转方向 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选） | 原生控制网 | 不可用 | 能力 | 不可用 | 不可用原因 | 原生控制网不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。 | 曲面 | 未创建 | 未修剪面 | — |  | 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
+截图 /tmp/r4-typed-01-props-line.png
+PASS 圆弧属性：半径/角度/弧长：选中对象 |  | ID | cv-3 | 类型 | 圆弧 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 圆心 | (10.000, 0.000, 0.000) m | 半径 | 2.000 m | 起始角 | 0.000° | 终止角 | 90.000° | 圆心角 | 90.000° | 法向 | (0.000, 0.000, 1.000) | 整圆 | 否 | 弧长 | 3.142 m | 编辑参数…反转方向 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选） | 原生控制网 | 不可用 | 能力 | 不可用 | 不可用原因 | 原生控制网不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。 | 曲面 | 未创建 | 未修剪面 | — |  | 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
+PASS 椭圆属性：长短轴/周长（数值积分）：选中对象 |  | ID | cv-5 | 类型 | 椭圆 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 中心 | (10.000, 8.000, 0.000) m | 长半轴 | 4.000 m | 短半轴 | 2.000 m | 长轴 xAxis | (1.000, 0.000, 0.000) | 起始角 | 0.000° | 终止角 | 360.000° | 整周 | 是（扫角 2π） | 周长（数值积分） | 19.377 m | 弧长 | 19.377 m | 编辑参数…反转方向 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选） | 原生控制网 | 不可用 | 能力 | 不可用 | 不可用原因 | 原生控制网不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。 | 曲面 | 未创建 | 未修剪面 | — |  | 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
+PASS 折线属性：顶点数/闭合：选中对象 |  | ID | cv-6 | 类型 | 多段线 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点数 | 4 个 | 闭合 | 是 | 长度 | 12.000 m | 顶点 | (0.000, 8.000, 0.000) → (3.000, 8.000, 0.000) → (3.000, 11.000, 0.000) → (0.000, 11.000, 0.000) | 编辑参数…反转方向 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选） | 原生控制网 | 不可用 | 能力 | 不可用 | 不可用原因 | 原生控制网不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。 | 曲面 | 未创建 | 未修剪面 | — |  | 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
+PASS 复合曲线属性：段数/类型直方图/continuity：选中对象 |  | ID | cv-7 | 类型 | 复合曲线 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 段数 | 2 段 | 类型直方图 | 直线 1 · 圆弧 1 | continuity | G0（位置连续） | 闭合 | 否 | 总长 | 4.571 m | 分段 | 直线 → 圆弧 | 反转方向 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选） | 原生控制网 | 不可用 | 能力 | 不可用 | 不可用原因 | 原生控制网不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。 | 曲面 | 未创建 | 未修剪面 | — |  | 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
+PASS NURBS 属性：极点/次数：选中对象 |  | ID | cv-8 | 类型 | NURBS 曲线 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 次数 | 2 | 极点 | 3 个 | 节点 | 2 个（内部 0 个） | knots | [0.0000, 1.0000] | 重数 | [3, 3] | 有理 | 否（权重默认 1） | 周期 | 否 | 控制点组 | 3 个极点（1 组，不可增删） | 权重 | —（非有理） | 长度（近似） | 6.419 m | 反转方向 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选） | 原生控制网 | 不可用 | 能力 | 不可用 | 不可用原因 | 原生控制网不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。 | 曲面 | 未创建 | 未修剪面 | — |  | 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
+截图 /tmp/r4-typed-02-props-types.png
+── ③ 面板参数编辑 + 反转 ──
+截图 /tmp/r4-typed-03-edit-dialog.png
+PASS 面板编辑圆弧半径保持 arc：{"kind":"arc","center":[10,0,0],"normal":[0,0,1],"radius":3,"startAngle":0,"endAngle":1.5707963267948966,"id":"cv-3","layerId":"ly-1"}
+PASS 反转直线保持 line 且端点交换：{"kind":"line","start":[4,3,0],"end":[0,0,0],"id":"cv-1","layerId":"ly-1"}
+── ④ split / join / offset ──
+PASS split 类型化直线 → 2 条 line（源 1 条变 2 条）：{"line":2,"arc":2,"ellipse":1,"polyline":1,"polycurve":1,"nurbs-curve":1,"trimmed-curve":0,"offset-curve":0} → {"line":3,"arc":2,"ellipse":1,"polyline":1,"polycurve":1,"nurbs-curve":1,"trimmed-curve":0,"offset-curve":0}
+PASS join 生成一条 2 段 polycurve（源 line 类型保留在段里）：["line","line"]
+PASS 圆弧 offset 解析保型（半径 3 → 3.5 的 arc）
+截图 /tmp/r4-typed-04-split-join-offset.png
+── ⑤ 保存/重开 + 3dm 往返 ──
+PASS session.save 成功：""
+PASS 3dm 导出成功
+PASS 3dm 重导入成功：{"ok":true,"document":{"format":"bio-arch","version":6,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0,"color":"#000000"}],"currentLayerId
+PASS 3dm 导出→重导入类型计数一致：{"line":3,"arc":3,"ellipse":1,"polyline":1,"polycurve":2,"nurbs-curve":1,"trimmed-curve":0,"offset-curve":0} vs {"line":3,"arc":3,"ellipse":1,"polyline":1,"polycurve":2,"nurbs-curve":1,"trimmed-curve":0,"offset-curve":0}
+截图 /tmp/r4-typed-07-3dm-roundtrip.png
+PASS session.open 成功：""
+PASS 保存 → 重开类型直方图一致：{"line":3,"arc":3,"ellipse":1,"polyline":1,"polycurve":2,"nurbs-curve":1,"trimmed-curve":0,"offset-curve":0} vs {"line":3,"arc":3,"ellipse":1,"polyline":1,"polycurve":2,"nurbs-curve":1,"trimmed-curve":0,"offset-curve":0}
+截图 /tmp/r4-typed-06-reopen.png
+── ⑤ 变换保型 / 非等比降级 ──
+PASS 移动命令返回 ok：{"ok":true,"ids":["cv-2","cv-3"],"patches":[{"id":"cv-2","patch":{"shape":{"kind":"line","start":[6,4,0],"end":[9,4,0]}}},{"id":"cv-3","patch":{"shape":{"kind":"arc","center":[12,1,0],"normal":[0,0,1],"xAxis":[1,0,0],"radius":3,"startAngle":0,"endAngle":1.5707963267948966}}}],"count":2}
+PASS 移动保持 line/arc：line,arc
+PASS 轴向非等比缩放提交成功：""
+PASS 轴向非等比缩放 arc/ellipse 显式降级 NURBS：nurbs-curve,nurbs-curve
+PASS 降级提示带 warning 文案：已移动 2 个对象（偏移 2, 1, 0 m）。 | 已缩放 2 个对象（沿 X 轴，系数 2）；降级 2 条：圆弧在非等比缩放下不能保持类型，已显式降级为 NURBS 曲线（原始 NURBS 极点精确变换）。。
+截图 /tmp/r4-typed-05-scale-downgrade.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+
+结果：31/31 PASS
