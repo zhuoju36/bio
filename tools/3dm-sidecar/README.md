@@ -89,7 +89,8 @@ tools/3dm-sidecar/
 ├── src/json_writer.*   # 流式 JSON：一行一写、最短往返数字、UTF-8 原样
 ├── src/json_parser.*   # 写回用：最小 JSON DOM 解析（带字节偏移错误）
 ├── src/write_brep.*    # 写回：JSON → ON_Brep → .3dm（--write-brep-json）
-└── test/               # 写回集成测试：write-brep.sh + compare_topology.py + fixtures
+├── src/write_doc.*     # 写回：bio-arch JSON → 3dm（--write-doc，R5 数据级）
+└── test/               # 写回集成测试：write-brep.sh / typed-curves.sh / r5-blocks.sh
 ```
 
 ## 线协议（与 Python 版一致，protocol 1）
@@ -203,6 +204,60 @@ tools/3dm-sidecar/
    ```
 
    `code`：`usage`（参数不对）、`read-failed`（不是 3dm/版本过新/损坏）。
+
+### R5：块/实例、组、用户字符串、不透明用户数据
+
+R5 起默认输出（`--no-blocks` / `--no-groups` / `--no-user-data` 可关）：
+
+```jsonc
+// header 加法字段：文档 user text；layers[i].userStrings 是图层用户字符串
+{"type":"header",…,"userStrings":{"site":"r5"},
+ "layers":[{…,"userStrings":{"discipline":"structure"}}]}
+
+// 块定义：定义内几何复用 object 行形状；嵌套实例只写 definitionId
+{"type":"block-definition","id":"<idef guid>","index":1,"name":"Widget",
+ "description":"…","objectCount":2,"objects":[<object 行>,…],"skippedByKind":{…}}
+
+// 组：成员是 3dm 对象 GUID；Node 侧在对象映射完成后组 id
+{"type":"group","id":"<group guid>","index":1,"name":"Bracket",
+ "memberCount":2,"memberIds":["<guid>","<guid>"]}
+
+// object / instance-reference 行加法字段
+{…,"userStrings":{"role":"edge"},
+ "userData":[{"pluginId":"<uuid>","classId":"<uuid>","dataBase64":"…","archiveVersion":80}]}
+{"type":"object","kind":"instance-reference","definitionId":"<idef guid>",
+ "transform":[16 个数],"transformOrder":"row-major"}
+```
+
+- `ON_InstanceDefinition` → `block-definition`（名称/说明/内部对象/嵌套引用）；
+  `ON_InstanceRef` → `instance-reference`（顶层与定义内同一形状）；变换按
+  **行优先** 4×4 输出，由 Node 分解成 `insert/rotation/scale`。
+- 组：`ON_Group` 本身不存成员，成员关系在对象属性的 group index 里；这里反查
+  所有模型空间对象，块定义内部对象不参与组。
+- 用户字符串：对象/图层/文档三级；`ON_UserStringList` 不再重复计成“用户数据”。
+- 用户数据：只有 **未知类** `ON_UnknownUserData` 能安全保留原始字节（base64）；
+  已知类只报告类名/数量并告警跳过（没有通用字节导出，不伪造）。
+- `done.stats` 追加 `blockDefinitions` / `blockInstances` / `groups` /
+  `userStrings` / `userDataOpaque` / `userDataUnsupported` /
+  `blockDefinitionsFailed`。被跳过对象（如 Brep）上的元数据不计入，避免报告虚高。
+- 兼容：Python 回退后端没有块输出；Node 侧不能把“Python 没有块”当成“文件没有块”。
+
+写回 `--write-doc`（bio-arch JSON → 3dm）覆盖：
+
+| 类别 | 支持 |
+|---|---|
+| 几何 | point / line / polyline / arc / ellipse / nurbs-curve / mesh |
+| 块 | block-definition（含嵌套 block-instance）、顶层 block-instance（4×4 行优先或 insert/rotation/scale） |
+| 元数据 | 图层/对象/文档 userStrings、未知类 userData（opaque，base64 原样） |
+| 组 | 组表 + 对象属性 group index |
+| 选择集 | 3dm 无存储：summary.selectionSets 计数 + warning N/A |
+| 其它 | 曲面/B-Rep 走 `--write-brep-json`；其它 kind 写 warning 跳过，不伪造 |
+
+```bash
+3dm-sidecar --write-doc doc.json --out out.3dm [--units m]
+3dm-sidecar out.3dm --no-blocks --no-groups --no-user-data   # 旧形状
+bash tools/3dm-sidecar/test/r5-blocks.sh                     # 8 项验收
+```
 
 ### Brep：默认聚合跳过，`--breps` 时输出精确描述（P362）
 

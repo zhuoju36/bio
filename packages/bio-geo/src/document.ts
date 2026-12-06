@@ -36,6 +36,7 @@ import type {
   GeoPolyCurveShape,
   GeoPolySurfaceDef,
   GeoRevolveSurfaceDef,
+  GeoSelectionSetDef,
   GeoShellSurfaceDef,
   GeoStyle,
   GeoSurfaceOptions,
@@ -43,6 +44,8 @@ import type {
   GeoTextDef,
   GeoTrimmedCurveDef,
   GeoTrimmedSurfaceDef,
+  GeoUserDataEntry,
+  GeoGroupDef,
   LayerDef,
   Vec3,
 } from './types.ts'
@@ -534,6 +537,7 @@ function cloneLayer(layer: LayerDef): LayerDef {
   }
   if (layer.color !== undefined) cloned.color = layer.color
   if (layer.parentId !== undefined) cloned.parentId = layer.parentId
+  if (layer.userStrings !== undefined) cloned.userStrings = { ...layer.userStrings }
   return cloned
 }
 
@@ -542,7 +546,7 @@ function cloneLayer(layer: LayerDef): LayerDef {
  * 单独导出而不是让调用方走整份文档的 `cloneArchDocument`，避免“为了复制一条
  * 线先复制整份文档”的浪费。
  */
-export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
+function cloneGeoObjectCore(object: GeoObjectDef): GeoObjectDef {
   const style = object.style === undefined ? undefined : cloneStyle(object.style)
   const layerId = object.layerId
   switch (object.kind) {
@@ -867,6 +871,7 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         name: object.name,
         objects: object.objects.map(cloneGeoObject),
       }
+      if (object.description !== undefined) base.description = object.description
       return style === undefined ? base : { ...base, style }
     }
     case 'block-instance': {
@@ -883,6 +888,67 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
       return style === undefined ? base : { ...base, style }
     }
   }
+}
+
+/**
+ * 对象级用户字符串/用户数据的深拷贝。
+ *
+ * `undefined` 必须保持 `undefined`：旧文档没有这些键，保存时不应凭空写入空对象，
+ * 否则“打开旧文件再存盘”会改变字节内容，也会让基于序列化的对拍失效。
+ */
+function cloneUserStrings(
+  value: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return { ...value }
+}
+
+function cloneUserData(value: readonly GeoUserDataEntry[]): GeoUserDataEntry[] {
+  return value.map((entry) => {
+    // 逐字段复制：可选字段的“有无”是契约的一部分（尤其 dataBase64：没有就是
+    // “无法安全保留”，不能补成空串）。
+    const cloned: {
+      pluginId: string
+      classId?: string
+      className?: string
+      dataBase64?: string
+      archiveVersion?: number
+    } = { pluginId: entry.pluginId }
+    if (entry.classId !== undefined) cloned.classId = entry.classId
+    if (entry.className !== undefined) cloned.className = entry.className
+    if (entry.dataBase64 !== undefined) cloned.dataBase64 = entry.dataBase64
+    if (entry.archiveVersion !== undefined) cloned.archiveVersion = entry.archiveVersion
+    return cloned
+  })
+}
+
+/** 文档对象 = 几何主体 + 用户字符串/用户数据；元数据必须在历史快照间独立。 */
+export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
+  const base = cloneGeoObjectCore(object)
+  const userStrings =
+    object.userStrings === undefined ? undefined : cloneUserStrings(object.userStrings)
+  const userData = object.userData === undefined ? undefined : cloneUserData(object.userData)
+  if (userStrings === undefined && userData === undefined) return base
+  return {
+    ...base,
+    ...(userStrings !== undefined ? { userStrings } : {}),
+    ...(userData !== undefined ? { userData } : {}),
+  }
+}
+
+function cloneGroups(groups: readonly GeoGroupDef[]): GeoGroupDef[] {
+  return groups.map((group) => ({
+    id: group.id,
+    name: group.name,
+    objectIds: [...group.objectIds],
+  }))
+}
+
+function cloneSelectionSets(sets: readonly GeoSelectionSetDef[]): GeoSelectionSetDef[] {
+  return sets.map((set) => ({
+    id: set.id,
+    name: set.name,
+    objectIds: [...set.objectIds],
+  }))
 }
 
 /**
@@ -907,6 +973,17 @@ export function cloneArchDocument(document: ArchDocument): ArchDocument {
       block: document.counters.block,
       layer: document.counters.layer,
     },
+    // 加法字段：旧文档没有这些键时必须保持“没有”，而不是补空数组/空对象。
+    ...(document.groups !== undefined ? { groups: cloneGroups(document.groups) } : {}),
+    ...(document.selectionSets !== undefined
+      ? { selectionSets: cloneSelectionSets(document.selectionSets) }
+      : {}),
+    ...(document.userStrings !== undefined
+      ? { userStrings: cloneUserStrings(document.userStrings) }
+      : {}),
+    ...(document.userData !== undefined
+      ? { userData: cloneUserData(document.userData) }
+      : {}),
   }
 }
 

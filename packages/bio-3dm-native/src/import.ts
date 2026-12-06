@@ -46,14 +46,19 @@ import {
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
+  GeoBlockDefinitionDef,
+  GeoBlockInstanceDef,
   GeoCounters,
   GeoCurveShape,
+  GeoGroupDef,
   GeoLayerId,
   GeoNurbsCurveShape,
   GeoBrepDef,
   GeoObjectDef,
   GeoObjectId,
+  GeoObjectMeta,
   GeoStyle,
+  GeoUserDataEntry,
   LayerDef,
   Vec3,
 } from '@building-in-one/bio-geo'
@@ -82,8 +87,11 @@ import type {
   Import3dmNativeResult,
   Import3dmNativeStats,
   Native3dmBackend,
+  Native3dmBlockDefinitionRecord,
   Native3dmDoneStats,
+  Native3dmGroupRecord,
   Native3dmLayerRecord,
+  Native3dmUserDataRecord,
 } from './types.ts'
 
 /** 文档容差（米）：与 `emptyArchDocument` 的默认值一致。 */
@@ -107,6 +115,7 @@ interface LayerInput {
   readonly color?: string
   readonly visible: boolean
   readonly locked: boolean
+  readonly userStrings?: Readonly<Record<string, string>>
 }
 
 interface ImportedLayers {
@@ -121,6 +130,16 @@ interface ParsedHeader {
   readonly metersPerUnit: number | null
   readonly objectCount: number
   readonly layers: readonly Native3dmLayerRecord[]
+  /** R5：文档级用户字符串（sidecar header.userStrings）。 */
+  readonly userStrings: Readonly<Record<string, string>>
+  /** R5：文档级不透明用户数据（当前 C++ sidecar 不产出，保留解析位）。 */
+  readonly userData: readonly Native3dmUserDataRecord[]
+}
+
+/** 顶层块实例记录延后到块定义导入之后处理（定义可能排在对象后面）。 */
+interface PendingInstance {
+  readonly record: Record<string, unknown>
+  readonly description: string
 }
 
 interface MapContext {
@@ -156,6 +175,30 @@ interface MapContext {
   brepTopologyFails: number
   /** 成功转换的中性 Brep 行 JSON 累计字节数（输出体积报告）。 */
   brepJsonBytes: number
+  /** R5：按流顺序收集的块定义（定义内几何在流结束后统一导入）。 */
+  readonly blockRecords: Native3dmBlockDefinitionRecord[]
+  /** R5：按流顺序收集的组（成员要等对象 id 全部映射完）。 */
+  readonly groupRecords: Native3dmGroupRecord[]
+  /** R5：块定义 guid → 文档块定义 id（所有定义先分配 id，再导入几何）。 */
+  readonly definitionIdByGuid: Map<string, GeoObjectId>
+  /** R5：导入失败的块定义 id；引用它们的实例/外层定义要一起跳过。 */
+  readonly failedDefinitionIds: Set<GeoObjectId>
+  /** R5：成功导入的块定义（文档 `objects` 的前半段）。 */
+  readonly definitions: GeoBlockDefinitionDef[]
+  /** R5：顶层对象的 3dm guid → 文档对象 id（组映射用）。 */
+  readonly objectIdByGuid: Map<string, GeoObjectId>
+  /** R5：顶层块实例延后导入（定义映射在流结束后才完整）。 */
+  readonly pendingInstances: PendingInstance[]
+  /** R5：导入的组（成员映射完成后）。 */
+  readonly groups: GeoGroupDef[]
+  /** R5：当前上下文是否顶层；块定义内部对象不参与组/guid 映射。 */
+  readonly topLevel: boolean
+  /** R5 统计。 */
+  blocksImported: number
+  blockInstancesImported: number
+  groupsImported: number
+  userStringsImported: number
+  userDataOpaque: number
 }
 
 /**
@@ -291,6 +334,7 @@ function readLayerInputs(records: readonly Native3dmLayerRecord[]): LayerInput[]
     const guid = typeof record.id === 'string' ? record.id : ''
     const rawParent = typeof record.parentId === 'string' ? record.parentId : ''
     const color = hexColor(record.color)
+    const userStrings = readUserStrings(record.userStrings)
     return {
       index,
       guid,
@@ -300,8 +344,86 @@ function readLayerInputs(records: readonly Native3dmLayerRecord[]): LayerInput[]
       ...(color !== undefined ? { color } : {}),
       visible: record.visible !== false,
       locked: record.locked === true,
+      ...(userStrings !== undefined ? { userStrings } : {}),
     }
   })
+}
+
+/** R5：用户字符串；只保留字符串值（3dm 用户字符串只有字符串）。 */
+function readUserStrings(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (!isRecord(value)) return undefined
+  const strings: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '' || typeof entry !== 'string') continue
+    strings[key] = entry
+  }
+  return Object.keys(strings).length === 0 ? undefined : strings
+}
+
+/**
+ * R5：不透明用户数据。
+ *
+ * 只有带 `dataBase64` 的未知类能真正往返；只有类信息、没有字节的条目计数后
+ * 丢弃（sidecar 已在 warnings 里说明原因），绝不补一段假字节。
+ */
+function readUserData(
+  value: unknown,
+  context: Pick<MapContext, 'warnings' | 'userDataOpaque'>,
+): readonly GeoUserDataEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const entries: GeoUserDataEntry[] = []
+  let withoutBytes = 0
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const pluginId = item['pluginId']
+    if (typeof pluginId !== 'string' || pluginId === '') continue
+    const dataBase64 = item['dataBase64']
+    if (typeof dataBase64 !== 'string' || dataBase64 === '') {
+      withoutBytes += 1
+      continue
+    }
+    const entry: {
+      pluginId: string
+      classId?: string
+      className?: string
+      dataBase64?: string
+      archiveVersion?: number
+    } = { pluginId, dataBase64 }
+    if (typeof item['classId'] === 'string') entry.classId = item['classId']
+    if (typeof item['className'] === 'string') entry.className = item['className']
+    const archiveVersion = finiteNumber(item['archiveVersion'])
+    if (archiveVersion !== undefined && Number.isInteger(archiveVersion)) {
+      entry.archiveVersion = archiveVersion
+    }
+    entries.push(entry)
+    context.userDataOpaque += 1
+  }
+  if (withoutBytes > 0) {
+    context.warnings.push(
+      `${withoutBytes} 条已知类用户数据没有安全的原始字节，已跳过（不伪造）`,
+    )
+  }
+  return entries.length === 0 ? undefined : entries
+}
+
+/** 对象级元数据：userStrings + 可往返的 userData；空对象返回 undefined。 */
+function readObjectMeta(
+  record: Record<string, unknown>,
+  context: Pick<MapContext, 'warnings' | 'userDataOpaque' | 'userStringsImported'>,
+): GeoObjectMeta | undefined {
+  const userStrings = readUserStrings(record['userStrings'])
+  const userData = readUserData(record['userData'], context)
+  if (userStrings === undefined && userData === undefined) return undefined
+  const meta: {
+    userStrings?: Readonly<Record<string, string>>
+    userData?: readonly GeoUserDataEntry[]
+  } = {}
+  if (userStrings !== undefined) {
+    meta.userStrings = userStrings
+    context.userStringsImported += Object.keys(userStrings).length
+  }
+  if (userData !== undefined) meta.userData = userData
+  return meta
 }
 
 /** 图层表 → ArchDocument 图层；没有图层表时给默认层，保证文档合法。 */
@@ -361,6 +483,7 @@ function importLayers(
       locked: input.locked,
       order: input.index,
       ...(parentId !== undefined ? { parentId } : {}),
+      ...(input.userStrings !== undefined ? { userStrings: input.userStrings } : {}),
     })
     byIndex.push(id)
   }
@@ -1065,7 +1188,7 @@ function pushPolySurface(
  * 数据形状错误按**单个对象**处理（warning + 跳过），只有 sidecar 协议本身
  * 坏掉（不是 JSON 对象 / 未知记录类型）才抛错。
  */
-function mapObject(context: MapContext, record: Record<string, unknown>): void {
+function mapObjectCore(context: MapContext, record: Record<string, unknown>): void {
   const kindValue = record['kind']
   if (typeof kindValue !== 'string' || kindValue === '') {
     throw protocolError('object 记录缺少 kind')
@@ -1189,13 +1312,413 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
       return
     }
     default:
-      // instance-reference 等：sidecar 正常不会逐行输出，但保留这条路径
-      // 让“协议里出现未知 kind”也能被统计而不是崩溃。
+      // 未知 kind：统计后跳过，不让一条坏记录中断整份文件。
       recordSkip(context, kind)
   }
 }
 
+/** 相似变换分解容差：相对量，避免大坐标/大缩放下的浮点噪声误判。 */
+const XFORM_EPSILON = 1e-6
+
+function normalizeAngle(value: number): number {
+  const twoPi = Math.PI * 2
+  let angle = value % twoPi
+  if (angle > Math.PI) angle -= twoPi
+  if (angle <= -Math.PI) angle += twoPi
+  return angle
+}
+
+/**
+ * 3dm 4×4（行优先）→ 文档 `{insert, rotation?, scale?}`。
+ *
+ * 与 `bio-3dm` wasm 路径同一口径：文档只能表达“绕世界 Z 旋转 + 三轴缩放 +
+ * 平移”，剪切/绕 X/Y 轴旋转/镜像一律返回 undefined（调用方告警跳过），
+ * 不在这里做近似。
+ */
+function decomposeInstanceTransform(
+  matrix: readonly number[],
+  metersPerUnit: number,
+): { insert: Vec3; rotation?: number; scale?: Vec3 } | undefined {
+  if (matrix.length !== 16) return undefined
+  if (!matrix.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+    return undefined
+  }
+  const m00 = matrix[0] as number
+  const m01 = matrix[1] as number
+  const m02 = matrix[2] as number
+  const m03 = matrix[3] as number
+  const m10 = matrix[4] as number
+  const m11 = matrix[5] as number
+  const m12 = matrix[6] as number
+  const m13 = matrix[7] as number
+  const m20 = matrix[8] as number
+  const m21 = matrix[9] as number
+  const m22 = matrix[10] as number
+  const m23 = matrix[11] as number
+  const m30 = matrix[12] as number
+  const m31 = matrix[13] as number
+  const m32 = matrix[14] as number
+  const m33 = matrix[15] as number
+  const maxEntry = Math.max(...matrix.map((value) => Math.abs(value)))
+  const tolerance = Math.max(1, maxEntry) * XFORM_EPSILON
+  const nearZero = (value: number): boolean => Math.abs(value) <= tolerance
+  if (!nearZero(m30) || !nearZero(m31) || !nearZero(m32) || Math.abs(m33 - 1) > tolerance) {
+    return undefined
+  }
+  if (!nearZero(m02) || !nearZero(m12) || !nearZero(m20) || !nearZero(m21)) {
+    return undefined
+  }
+  const sx = Math.hypot(m00, m10)
+  const sy = Math.hypot(m01, m11)
+  const sz = m22
+  if (!(sx > XFORM_EPSILON) || !(sy > XFORM_EPSILON) || !(sz > XFORM_EPSILON)) {
+    return undefined
+  }
+  const rotationFromX = Math.atan2(m10, m00)
+  const rotationFromY = Math.atan2(-m01, m11)
+  if (Math.abs(normalizeAngle(rotationFromX - rotationFromY)) > XFORM_EPSILON) {
+    return undefined
+  }
+  const cos = Math.cos(rotationFromX)
+  const sin = Math.sin(rotationFromX)
+  const expected = [sx * cos, -sy * sin, 0, sx * sin, sy * cos, 0, 0, 0, sz] as const
+  const actual = [m00, m01, m02, m10, m11, m12, m20, m21, m22] as const
+  for (let index = 0; index < expected.length; index += 1) {
+    if (Math.abs((expected[index] ?? 0) - (actual[index] ?? 0)) > tolerance) return undefined
+  }
+  const result: { insert: Vec3; rotation?: number; scale?: Vec3 } = {
+    insert: [m03 * metersPerUnit, m13 * metersPerUnit, m23 * metersPerUnit],
+  }
+  const rotation = normalizeAngle(rotationFromX)
+  if (Math.abs(rotation) > 1e-12) result.rotation = rotation
+  if (Math.abs(sx - 1) > 1e-9 || Math.abs(sy - 1) > 1e-9 || Math.abs(sz - 1) > 1e-9) {
+    result.scale = [sx, sy, sz]
+  }
+  return result
+}
+
+/**
+ * 一条 instance-reference 记录 → block-instance（顶层或块定义内部）。
+ *
+ * 目标定义没导入成功时告警跳过，绝不留下悬空 definitionId。
+ */
+function mapInstanceReference(
+  context: MapContext,
+  record: Record<string, unknown>,
+  description: string,
+): void {
+  const guid = typeof record['definitionId'] === 'string' ? record['definitionId'] : ''
+  if (guid === '') {
+    context.warnings.push(`${description} 的 instance-reference 缺少 definitionId，已跳过`)
+    return
+  }
+  const definitionId = context.definitionIdByGuid.get(guid)
+  if (definitionId === undefined || context.failedDefinitionIds.has(definitionId)) {
+    context.warnings.push(
+      `${description} 引用的块定义 ${guid} 没有成功导入（或含不可导入几何），已跳过该实例`,
+    )
+    return
+  }
+  const order = record['transformOrder']
+  if (order !== undefined && order !== 'row-major') {
+    context.warnings.push(
+      `${description} 的变换矩阵口径是 ${String(order)}，本包只支持 row-major，已跳过`,
+    )
+    return
+  }
+  const rawTransform = record['transform']
+  if (!Array.isArray(rawTransform)) {
+    context.warnings.push(`${description} 的 instance-reference 缺少 16 元变换矩阵，已跳过`)
+    return
+  }
+  const transform = decomposeInstanceTransform(
+    rawTransform.filter((value): value is number => typeof value === 'number'),
+    context.metersPerUnit,
+  )
+  if (transform === undefined) {
+    context.warnings.push(
+      `${description} 的变换不是“平移 + 绕 Z 旋转 + 三轴缩放”（可能是剪切/绕任意轴旋转/镜像），` +
+        'BiO 文档无法精确表达，已跳过该实例',
+    )
+    return
+  }
+  const id = nextObjectId(context, 'block-instance')
+  const base: GeoBlockInstanceDef = {
+    kind: 'block-instance',
+    id,
+    layerId: layerFor(context, record),
+    definitionId,
+    insert: transform.insert,
+  }
+  if (transform.rotation !== undefined) base.rotation = transform.rotation
+  if (transform.scale !== undefined) base.scale = transform.scale
+  const style = readStyle(record)
+  const object = style === undefined ? base : { ...base, style }
+  const meta = readObjectMeta(record, context)
+  context.objects.push(meta === undefined ? object : { ...object, ...meta })
+  const guidId = record['id']
+  if (context.topLevel && typeof guidId === 'string' && guidId !== '') {
+    context.objectIdByGuid.set(guidId, id)
+  }
+  context.blockInstancesImported += 1
+}
+
+/**
+ * 一条 object 记录 → 文档对象；在外面统一挂用户字符串/用户数据。
+ *
+ * 不在每个 push 点重复 `readObjectMeta`：对象构造分支有十几条（点/曲线/网格/
+ * 拉伸/...），靠一层包装才能保证“新 kind 不会忘记带元数据”。
+ */
+function mapObject(context: MapContext, record: Record<string, unknown>): void {
+  const kind = record['kind']
+  const indexValue = finiteNumber(record['index'])
+  const description = `第 ${
+    indexValue !== undefined && Number.isInteger(indexValue) && indexValue > 0
+      ? indexValue
+      : context.objects.length + 1
+  } 个对象`
+  if (kind === 'instance-reference') {
+    if (context.topLevel) {
+      // 顶层实例延后到块定义映射完整后（sidecar 正常先发块定义，但 Python/
+      // 手工流不保证顺序；延后处理对两种顺序都正确）。
+      context.pendingInstances.push({ record, description })
+      return
+    }
+    mapInstanceReference(context, record, description)
+    return
+  }
+  const before = context.objects.length
+  mapObjectCore(context, record)
+  if (context.objects.length <= before) return
+  const meta = readObjectMeta(record, context)
+  if (meta !== undefined) {
+    const last = context.objects.length - 1
+    const object = context.objects[last]
+    if (object !== undefined) context.objects[last] = { ...object, ...meta }
+  }
+  if (context.topLevel) {
+    const id = record['id']
+    const last = context.objects[context.objects.length - 1]
+    if (typeof id === 'string' && id !== '' && last !== undefined) {
+      context.objectIdByGuid.set(id, last.id)
+    }
+  }
+}
+
+/** 块/组名称清洗：1..64、无控制字符、不区分大小写唯一（与 bio-geo 校验同口径）。 */
+function sanitizeLibraryName(
+  rawName: string,
+  index: number,
+  used: Set<string>,
+  label: string,
+  warnings: string[],
+): string {
+  let name = rawName.replace(/\p{Cc}/gu, ' ').trim()
+  if (name.length === 0) {
+    name = `${label} ${index + 1}`
+    warnings.push(`${label} ${index + 1} 名称为空，已改用「${name}」`)
+  }
+  if (name.length > 64) {
+    name = name.slice(0, 64)
+    warnings.push(`${label} ${index + 1} 名称超过 64 字符，已截断为「${name}」`)
+  }
+  let candidate = name
+  let suffix = 2
+  while (used.has(candidate.toLowerCase())) {
+    const tail = ` (${suffix})`
+    candidate = `${name.slice(0, 64 - tail.length)}${tail}`
+    suffix += 1
+  }
+  if (candidate !== rawName) {
+    warnings.push(`${label} ${index + 1} 名称「${rawName}」已改为「${candidate}」（不能为空/重复/超长）`)
+  }
+  used.add(candidate.toLowerCase())
+  return candidate
+}
+
+/**
+ * 块定义导入（流结束后统一做）。
+ *
+ * 两遍：先给**所有**定义分配 `blk-N`（嵌套实例可能引用后面的定义），再逐个
+ * 导入定义内几何。失败定义与引用失败定义的外层定义一起剔除，绝不留下悬空的
+ * `definitionId`——这与 wasm 路径的 `importBlocks` 同一口径。
+ */
+function importBlocks(context: MapContext): void {
+  interface Entry {
+    readonly record: Native3dmBlockDefinitionRecord
+    readonly guid: string
+    readonly definitionId: GeoObjectId
+  }
+  const entries: Entry[] = []
+  const seenGuids = new Set<string>()
+  for (const record of context.blockRecords) {
+    const guid = typeof record.id === 'string' ? record.id : ''
+    if (guid === '') {
+      context.warnings.push('一个 3dm 块定义没有 guid，已跳过')
+      continue
+    }
+    if (seenGuids.has(guid)) continue
+    seenGuids.add(guid)
+    const definitionId = nextObjectId(context, 'block-definition')
+    context.definitionIdByGuid.set(guid, definitionId)
+    entries.push({ record, guid, definitionId })
+  }
+
+  const usedNames = new Set<string>()
+  const imported: { entry: Entry; definition: GeoBlockDefinitionDef }[] = []
+  for (const entry of entries) {
+    const child: MapContext = {
+      warnings: context.warnings,
+      metersPerUnit: context.metersPerUnit,
+      tolerance: context.tolerance,
+      layers: context.layers,
+      counters: {
+        point: 0,
+        curve: 0,
+        surface: 0,
+        mesh: 0,
+        annotation: 0,
+        block: 0,
+        layer: context.counters.layer,
+      },
+      objects: [],
+      missingLayerObjects: 0,
+      skippedObserved: new Map(),
+      splineApproximations: 0,
+      openExtrusions: 0,
+      cappedExtrusions: 0,
+      holeExtrusions: 0,
+      brepMode: context.brepMode,
+      brepRecords: [],
+      malformedBreps: 0,
+      brepTopologyCount: 0,
+      brepFacesOnly: 0,
+      brepTopologyFails: 0,
+      brepJsonBytes: 0,
+      blockRecords: context.blockRecords,
+      groupRecords: context.groupRecords,
+      definitionIdByGuid: context.definitionIdByGuid,
+      failedDefinitionIds: context.failedDefinitionIds,
+      definitions: context.definitions,
+      objectIdByGuid: context.objectIdByGuid,
+      pendingInstances: context.pendingInstances,
+      groups: context.groups,
+      topLevel: false,
+      blocksImported: 0,
+      blockInstancesImported: 0,
+      groupsImported: 0,
+      userStringsImported: 0,
+      userDataOpaque: 0,
+    }
+    const rawName = typeof entry.record.name === 'string' ? entry.record.name : ''
+    const description =
+      typeof entry.record.description === 'string' && entry.record.description !== ''
+        ? entry.record.description
+        : undefined
+    const name = sanitizeLibraryName(
+      rawName,
+      imported.length,
+      usedNames,
+      '块定义',
+      context.warnings,
+    )
+    const objects = Array.isArray(entry.record.objects) ? entry.record.objects : []
+    for (const raw of objects) {
+      if (!isRecord(raw)) {
+        context.warnings.push(`块定义「${name}」里有非对象记录，已跳过`)
+        continue
+      }
+      mapObject(child, raw)
+    }
+    // 计数/统计从子上下文并回父上下文（child 的用户字符串/用户数据是本定义内的）。
+    context.userStringsImported += child.userStringsImported
+    context.userDataOpaque += child.userDataOpaque
+    if (child.objects.length === 0) {
+      context.failedDefinitionIds.add(entry.definitionId)
+      context.warnings.push(
+        `块定义「${name}」（${entry.guid}）没有可导入的局部几何，已跳过；引用它的实例也不会导入`,
+      )
+      continue
+    }
+    const firstLayer = child.objects[0]?.layerId
+    const definition: GeoBlockDefinitionDef = {
+      kind: 'block-definition',
+      id: entry.definitionId,
+      layerId: firstLayer ?? context.layers.defaultLayerId,
+      name,
+      objects: child.objects,
+    }
+    if (description !== undefined) definition.description = description
+    const definitionUserStrings = readUserStrings(entry.record.userStrings)
+    if (definitionUserStrings !== undefined) {
+      definition.userStrings = definitionUserStrings
+      context.userStringsImported += Object.keys(definitionUserStrings).length
+    }
+    imported.push({ entry, definition })
+  }
+
+  // 传播失败：外层定义里有引用失败定义的嵌套实例 → 外层也失败（迭代到稳定）。
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const item of imported) {
+      if (context.failedDefinitionIds.has(item.definition.id)) continue
+      let bad = false
+      for (const inner of item.definition.objects) {
+        if (inner.kind !== 'block-instance') continue
+        if (context.failedDefinitionIds.has(inner.definitionId)) bad = true
+      }
+      if (bad) {
+        context.failedDefinitionIds.add(item.definition.id)
+        context.warnings.push(
+          `块定义「${item.definition.name}」引用了未成功导入的嵌套定义，已跳过该外层定义`,
+        )
+        changed = true
+      }
+    }
+  }
+  for (const item of imported) {
+    if (context.failedDefinitionIds.has(item.definition.id)) continue
+    context.definitions.push(item.definition)
+  }
+  context.blocksImported = context.definitions.length
+}
+
+/** 组导入：成员按 3dm 对象 guid 映射；映射不到的成员逐条丢弃并聚合告警。 */
+function importGroups(context: MapContext): void {
+  const usedNames = new Set<string>()
+  let dropped = 0
+  for (let index = 0; index < context.groupRecords.length; index += 1) {
+    const record = context.groupRecords[index]
+    if (record === undefined) continue
+    const rawName = typeof record.name === 'string' ? record.name : ''
+    const name = sanitizeLibraryName(rawName, index, usedNames, '组', context.warnings)
+    const objectIds: GeoObjectId[] = []
+    const seen = new Set<GeoObjectId>()
+    const memberIds = Array.isArray(record.memberIds) ? record.memberIds : []
+    for (const memberId of memberIds) {
+      if (typeof memberId !== 'string' || memberId === '') continue
+      const objectId = context.objectIdByGuid.get(memberId)
+      if (objectId === undefined) {
+        dropped += 1
+        continue
+      }
+      if (seen.has(objectId)) continue
+      seen.add(objectId)
+      objectIds.push(objectId)
+    }
+    context.groups.push({ id: `grp-${index + 1}`, name, objectIds })
+  }
+  if (dropped > 0) {
+    context.warnings.push(
+      `组里有 ${dropped} 个成员在 3dm 对象表中没有成功导入（不支持的类型或已跳过），已从组中移除`,
+    )
+  }
+  context.groupsImported = context.groups.length
+}
+
 function createContext(header: ParsedHeader, brepMode: 'neutral' | 'occt' | 'off'): MapContext {
+
   const warnings: string[] = []
   const metersPerUnit = header.metersPerUnit
   if (metersPerUnit === null || !(metersPerUnit > 0)) {
@@ -1234,6 +1757,20 @@ function createContext(header: ParsedHeader, brepMode: 'neutral' | 'occt' | 'off
     brepFacesOnly: 0,
     brepTopologyFails: 0,
     brepJsonBytes: 0,
+    blockRecords: [],
+    groupRecords: [],
+    definitionIdByGuid: new Map(),
+    failedDefinitionIds: new Set(),
+    definitions: [],
+    objectIdByGuid: new Map(),
+    pendingInstances: [],
+    groups: [],
+    topLevel: true,
+    blocksImported: 0,
+    blockInstancesImported: 0,
+    groupsImported: 0,
+    userStringsImported: 0,
+    userDataOpaque: 0,
   }
 }
 
@@ -1260,6 +1797,7 @@ function parseHeader(value: Record<string, unknown>): ParsedHeader {
   if (Array.isArray(rawLayers)) {
     for (const item of rawLayers) {
       if (!isRecord(item)) continue
+      const layerUserStrings = readUserStrings(item['userStrings'])
       layers.push({
         ...(typeof item['id'] === 'string' ? { id: item['id'] } : {}),
         ...(typeof item['name'] === 'string' ? { name: item['name'] } : {}),
@@ -1268,10 +1806,20 @@ function parseHeader(value: Record<string, unknown>): ParsedHeader {
         ...(typeof item['color'] === 'string' ? { color: item['color'] } : {}),
         ...(typeof item['visible'] === 'boolean' ? { visible: item['visible'] } : {}),
         ...(typeof item['locked'] === 'boolean' ? { locked: item['locked'] } : {}),
+        ...(layerUserStrings !== undefined ? { userStrings: layerUserStrings } : {}),
       })
     }
   }
-  return { units, metersPerUnit, objectCount, layers }
+  return {
+    units,
+    metersPerUnit,
+    objectCount,
+    layers,
+    userStrings: readUserStrings(value['userStrings']) ?? {},
+    userData: Array.isArray(value['userData'])
+      ? value['userData'].filter((item): item is Native3dmUserDataRecord => isRecord(item) && typeof item['pluginId'] === 'string')
+      : [],
+  }
 }
 
 function parseDoneStats(value: Record<string, unknown>): Native3dmDoneStats {
@@ -1300,6 +1848,13 @@ function parseDoneStats(value: Record<string, unknown>): Native3dmDoneStats {
   const brepsFaces = readFinite('brepsFaces')
   const brepsLimited = readFinite('brepsLimited')
   const brepsFailed = readFinite('brepsFailed')
+  const blockDefinitions = readFinite('blockDefinitions')
+  const blockInstances = readFinite('blockInstances')
+  const groups = readFinite('groups')
+  const userStrings = readFinite('userStrings')
+  const userDataOpaque = readFinite('userDataOpaque')
+  const userDataUnsupported = readFinite('userDataUnsupported')
+  const blockDefinitionsFailed = readFinite('blockDefinitionsFailed')
   return {
     ...(objectCount !== undefined ? { objectCount } : {}),
     ...(importedObjects !== undefined ? { importedObjects } : {}),
@@ -1313,6 +1868,13 @@ function parseDoneStats(value: Record<string, unknown>): Native3dmDoneStats {
     ...(brepsFaces !== undefined ? { brepsFaces } : {}),
     ...(brepsLimited !== undefined ? { brepsLimited } : {}),
     ...(brepsFailed !== undefined ? { brepsFailed } : {}),
+    ...(blockDefinitions !== undefined ? { blockDefinitions } : {}),
+    ...(blockInstances !== undefined ? { blockInstances } : {}),
+    ...(groups !== undefined ? { groups } : {}),
+    ...(userStrings !== undefined ? { userStrings } : {}),
+    ...(userDataOpaque !== undefined ? { userDataOpaque } : {}),
+    ...(userDataUnsupported !== undefined ? { userDataUnsupported } : {}),
+    ...(blockDefinitionsFailed !== undefined ? { blockDefinitionsFailed } : {}),
   }
 }
 
@@ -1332,7 +1894,11 @@ function mergeSkipped(
 }
 
 /** 把聚合后的跳过计数翻译成可读 warning。 */
-function pushSkippedWarnings(warnings: string[], skipped: Readonly<Record<string, number>>): void {
+function pushSkippedWarnings(
+  warnings: string[],
+  skipped: Readonly<Record<string, number>>,
+  blocksImported: number,
+): void {
   const blockKinds = new Set(['InstanceReference', 'InstanceDefinitionObject'])
   let blockCount = 0
   for (const kind of Object.keys(skipped).sort()) {
@@ -1354,9 +1920,12 @@ function pushSkippedWarnings(warnings: string[], skipped: Readonly<Record<string
       warnings.push(`3dm 中有 ${count} 个 ${kind} 对象暂不支持导入，已跳过`)
     }
   }
-  if (blockCount > 0) {
+  if (blockCount > 0 && blocksImported === 0) {
+    // 块定义已导入时这些内部对象本来就不该进顶层 objects；只有“没导入到任何
+    // 定义”时才说明确实丢了块（旧 sidecar、--no-blocks 或全定义失败）。
     warnings.push(
-      `3dm 中有 ${blockCount} 个块定义/块实例内部对象：原生导入尚不支持 3dm 块（InstanceDefinition），已跳过`,
+      `3dm 中有 ${blockCount} 个块定义/块实例内部对象没有被导入：` +
+        '本次没有可用的块定义输出（旧 sidecar、关闭了 --blocks，或定义内没有可导入几何）',
     )
   }
 }
@@ -1514,6 +2083,17 @@ export async function import3dmFromPath(
       : brepMode === 'occt' && brepConfig.enabled
         ? ['--breps', '--breps-limit', String(brepConfig.maxBreps)]
         : []
+  /*
+   * R5：块/组/用户数据开关默认全开；关闭时显式传 `--no-*`（C++ sidecar 默认
+   * 开）。只对 C++ 后端传——Python 回退不认这些参数，也没有实现块导入。
+   */
+  const r5Args: string[] = []
+  if (backend === 'native-cpp') {
+    if (options.blocks === false) r5Args.push('--no-blocks')
+    if (options.groups === false) r5Args.push('--no-groups')
+    if (options.userData === false) r5Args.push('--no-user-data')
+  }
+  const sidecarArgs = [...brepArgs, ...r5Args]
 
   let header: ParsedHeader | undefined
   let context: MapContext | undefined
@@ -1539,6 +2119,18 @@ export async function import3dmFromPath(
       if (options.onProgress !== undefined && objectRecords % PROGRESS_INTERVAL === 0) {
         options.onProgress({ objects: objectRecords, elapsedMs: Date.now() - started })
       }
+      return
+    }
+    if (type === 'block-definition') {
+      if (context === undefined) throw protocolError('block-definition 不能先于 header')
+      // 定义内几何在流结束后统一导入（嵌套定义可能排在后面）。
+      context.blockRecords.push(value as unknown as Native3dmBlockDefinitionRecord)
+      return
+    }
+    if (type === 'group') {
+      if (context === undefined) throw protocolError('group 不能先于 header')
+      // 组成员要等 object id 映射完才能落成文档 id。
+      context.groupRecords.push(value as unknown as Native3dmGroupRecord)
       return
     }
     if (type === 'done') {
@@ -1570,7 +2162,7 @@ export async function import3dmFromPath(
       ? await runNative3dmSidecar({
           binPath: binaryPath,
           filePath,
-          ...(brepArgs.length > 0 ? { args: brepArgs } : {}),
+          ...(sidecarArgs.length > 0 ? { args: sidecarArgs } : {}),
           timeoutMs: options.timeoutMs ?? DEFAULT_SIDECAR_TIMEOUT_MS,
           ...(options.env !== undefined ? { env: options.env } : {}),
           onRecord,
@@ -1615,6 +2207,30 @@ export async function import3dmFromPath(
   for (const { record, result } of brepOutcome.converted) {
     pushPolySurface(mapContext, record.record, result)
   }
+
+  // R5：先块定义（内部几何/嵌套实例），再顶层块实例（定义映射现在完整），
+  // 最后组（成员要等所有顶层对象 id 映射完）。
+  if (options.blocks !== false && mapContext.blockRecords.length > 0) {
+    importBlocks(mapContext)
+  }
+  for (const pending of mapContext.pendingInstances) {
+    mapInstanceReference(mapContext, pending.record, pending.description)
+  }
+  if (options.groups !== false && mapContext.groupRecords.length > 0) {
+    importGroups(mapContext)
+  }
+  // 实例计数从最终文档结构重算：失败定义里的实例不能算“导入成功”。
+  let blockInstancesImported = 0
+  for (const definition of mapContext.definitions) {
+    for (const inner of definition.objects) {
+      if (inner.kind === 'block-instance') blockInstancesImported += 1
+    }
+  }
+  for (const object of mapContext.objects) {
+    if (object.kind === 'block-instance') blockInstancesImported += 1
+  }
+  mapContext.blockInstancesImported = blockInstancesImported
+
   const skippedByKind = mergeSkipped(mapContext.skippedObserved, doneStats.skippedByKind)
   // 3dm sidecar 的 skippedByKind 只统计"没输出成 brep 行"的；转换失败/只有
   // faces/畸形记录也要计入，否则 objectCount 的四项分解会少一截。
@@ -1715,7 +2331,7 @@ export async function import3dmFromPath(
   if (mapContext.malformedBreps > 0) {
     warnings.push(`${mapContext.malformedBreps} 个 Brep 记录缺少 faces，已跳过`)
   }
-  pushSkippedWarnings(warnings, skippedByKind)
+  pushSkippedWarnings(warnings, skippedByKind, mapContext.blocksImported)
   if (mapContext.missingLayerObjects > 0) {
     warnings.push(
       `有 ${mapContext.missingLayerObjects} 个对象引用了不存在的图层，` +
@@ -1735,7 +2351,16 @@ export async function import3dmFromPath(
     layers: mapContext.layers.layers,
     currentLayerId: mapContext.layers.defaultLayerId,
     counters: mapContext.counters,
-    objects: mapContext.objects,
+    // 块定义是库对象，按文档契约排在模型空间对象之前；实例保持实例语义
+    // （不在这里展开成普通对象）。
+    objects: [...mapContext.definitions, ...mapContext.objects],
+    ...(mapContext.groups.length > 0 ? { groups: mapContext.groups } : {}),
+    ...(Object.keys(parsedHeader.userStrings).length > 0
+      ? { userStrings: parsedHeader.userStrings }
+      : {}),
+    ...(parsedHeader.userData.length > 0
+      ? { userData: parsedHeader.userData.filter((entry) => typeof entry.dataBase64 === 'string') }
+      : {}),
   }
   const issues = validateArchDocument(document)
   if (hasGeoErrors(issues)) {
@@ -1776,6 +2401,17 @@ export async function import3dmFromPath(
       (brepMode === 'neutral' && (doneStats.brepsLimited ?? 0) > 0) ||
       (brepConfig.enabled && (brepOutcome.budgetHit || (doneStats.brepsLimited ?? 0) > 0)),
     brepsJsonBytes: mapContext.brepJsonBytes,
+    blocks: mapContext.blocksImported,
+    blockInstances: mapContext.blockInstancesImported,
+    groups: mapContext.groups.length,
+    userStrings:
+      mapContext.userStringsImported +
+      Object.keys(parsedHeader.userStrings).length +
+      mapContext.layers.layers.reduce(
+        (sum, layer) => sum + Object.keys(layer.userStrings ?? {}).length,
+        0,
+      ),
+    userDataOpaque: mapContext.userDataOpaque,
   }
   return { document, warnings, stats }
 }

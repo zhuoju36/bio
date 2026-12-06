@@ -36,6 +36,7 @@ import type {
   ArchDocument,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
+  GeoGroupDef,
   GeoCounters,
   GeoCurveShape,
   GeoLayerId,
@@ -54,6 +55,7 @@ import type {
   File3dm,
   File3dmLayerTable,
   GeometryBase,
+  Group,
   InstanceDefinition,
   InstanceReference,
   Mesh,
@@ -99,6 +101,8 @@ interface ImportContext {
   readonly objects: GeoObjectDef[]
   /** Extrusion 特有的聚合计数（封盖/内层洞/开放轮廓都在结尾统一告警）。 */
   readonly extrusionStats: ExtrusionStats
+  /** R5：3dm 对象 guid → 文档对象 id（组映射用；块内局部对象不登记）。 */
+  readonly objectIdByGuid: Map<string, GeoObjectId>
 }
 
 /** Extrusion 导入时没有文档语义、只能告警的信息。 */
@@ -120,6 +124,8 @@ interface LayerRecord {
   readonly color?: string
   readonly visible: boolean
   readonly locked: boolean
+  /** R5：图层用户字符串（3dm ON_Layer 的 ON_UserStringList）。 */
+  readonly userStrings?: Readonly<Record<string, string>>
 }
 
 interface ImportedLayers {
@@ -197,6 +203,9 @@ function readLayerRecords(
     const fullPath = typeof layer.fullPath === 'string' ? layer.fullPath : name
     const guid = typeof layer.id === 'string' ? layer.id : ''
     const parentGuid = typeof layer.parentLayerId === 'string' ? layer.parentLayerId : ''
+    const userStrings = readAttributesUserStrings(
+      layer as unknown as { getUserStrings?: () => unknown },
+    )
     records.push({
       index,
       guid,
@@ -206,6 +215,7 @@ function readLayerRecords(
       ...(color !== undefined ? { color } : {}),
       visible: layer.visible !== false,
       locked: layer.locked === true,
+      ...(userStrings !== undefined ? { userStrings } : {}),
     })
   }
   return records
@@ -264,6 +274,7 @@ function importLayers(
       locked: record.locked,
       order: record.index,
       ...(parentId !== undefined ? { parentId } : {}),
+      ...(record.userStrings !== undefined ? { userStrings: record.userStrings } : {}),
     })
     byIndex.push(id)
   }
@@ -290,6 +301,194 @@ function layerFor(context: ImportContext, layerIndex: number): GeoLayerId {
     `对象引用了不存在的图层索引 ${layerIndex}，已归入默认图层（${context.defaultLayerId}）`,
   )
   return context.defaultLayerId
+}
+
+/**
+ * R5：对象属性上的用户字符串。
+ *
+ * rhino3dm 的 d.ts 把 `getUserStrings()` 声明成 `string[]`，运行时实际是
+ * `[key, value][]` 的成对数组；两种形状都接受，非字符串/空键跳过，绝不补值。
+ */
+function readAttributesUserStrings(
+  attributes: { getUserStrings?: () => unknown },
+): Readonly<Record<string, string>> | undefined {
+  const raw = attributes.getUserStrings
+  if (typeof raw !== 'function') return undefined
+  let pairs: unknown
+  try {
+    pairs = raw.call(attributes)
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(pairs)) return undefined
+  const strings: Record<string, string> = {}
+  for (const item of pairs) {
+    if (!Array.isArray(item) || item.length < 2) continue
+    const key = item[0]
+    const value = item[1]
+    if (typeof key !== 'string' || key === '' || typeof value !== 'string') continue
+    strings[key] = value
+  }
+  return Object.keys(strings).length === 0 ? undefined : strings
+}
+
+/**
+ * 对象刚 push 之后挂用户字符串并登记 guid → 文档 id。
+ *
+ * 每个导入分支（点/曲线/曲面/块实例/...）都自己 push；用“push 前后长度”的
+ * 方式统一挂元数据，避免新 kind 忘记带 userStrings。
+ */
+function attachObjectMeta(
+  context: ImportContext,
+  previousLength: number,
+  attributes: ObjectAttributes,
+): void {
+  if (context.objects.length <= previousLength) return
+  const userStrings = readAttributesUserStrings(attributes)
+  if (userStrings !== undefined) {
+    const last = context.objects.length - 1
+    const object = context.objects[last]
+    if (object !== undefined) context.objects[last] = { ...object, userStrings }
+  }
+  const guid = typeof attributes.id === 'string' ? attributes.id : ''
+  if (guid !== '') {
+    const last = context.objects[context.objects.length - 1]
+    if (last !== undefined) context.objectIdByGuid.set(guid, last.id)
+  }
+}
+
+/** R5：组名清洗（与块名/图层名同口径）。 */
+function sanitizeGroupName(
+  rawName: string,
+  index: number,
+  used: Set<string>,
+  warnings: string[],
+): string {
+  let name = rawName.replace(/\p{Cc}/gu, ' ').trim()
+  if (name.length === 0) {
+    name = `组 ${index + 1}`
+    warnings.push(`组 ${index + 1} 名称为空，已改用「${name}」`)
+  }
+  if (name.length > 64) {
+    name = name.slice(0, 64)
+    warnings.push(`组 ${index + 1} 名称超过 64 字符，已截断为「${name}」`)
+  }
+  let candidate = name
+  let suffix = 2
+  while (used.has(candidate.toLowerCase())) {
+    const tail = ` (${suffix})`
+    candidate = `${name.slice(0, 64 - tail.length)}${tail}`
+    suffix += 1
+  }
+  if (candidate !== rawName) {
+    warnings.push(`组 ${index + 1} 名称「${rawName}」已改为「${candidate}」（不能为空/重复/超长）`)
+  }
+  used.add(candidate.toLowerCase())
+  return candidate
+}
+
+/**
+ * R5：3dm 组 → 文档 groups。
+ *
+ * 成员用对象属性 id 映射；没导入成功的成员（不支持的几何/被跳过）从组里移除
+ * 并聚合告警，不留下悬空引用。
+ */
+function importGroups(
+  file: File3dm,
+  context: ImportContext,
+  warnings: string[],
+  disposer: EmbindDisposer,
+): readonly GeoGroupDef[] {
+  let table: ReturnType<File3dm['groups']>
+  try {
+    table = disposer.track(file.groups())
+  } catch (error) {
+    warnings.push(`3dm 组表读取失败（${messageOf(error)}），已跳过全部组`)
+    return []
+  }
+  const count = typeof table.count === 'number' ? table.count : 0
+  if (!(count > 0)) return []
+  const groups: GeoGroupDef[] = []
+  const usedNames = new Set<string>()
+  let dropped = 0
+  for (let index = 0; index < count; index += 1) {
+    let group: Group
+    try {
+      group = disposer.track(table.get(index))
+    } catch (error) {
+      warnings.push(`第 ${index + 1} 个组读取失败（${messageOf(error)}），已跳过`)
+      continue
+    }
+    if (group === null || group === undefined) continue
+    const rawName = typeof group.name === 'string' ? group.name : ''
+    const name = sanitizeGroupName(rawName, index, usedNames, warnings)
+    const objectIds: GeoObjectId[] = []
+    const seen = new Set<GeoObjectId>()
+    let members: readonly { attributes(): ObjectAttributes }[] = []
+    try {
+      const rawMembers = table.groupMembers(index)
+      if (Array.isArray(rawMembers)) members = rawMembers
+    } catch (error) {
+      warnings.push(`组「${name}」的成员读取失败（${messageOf(error)}）`)
+    }
+    for (const member of members) {
+      let attributes: ObjectAttributes
+      try {
+        attributes = disposer.track(member.attributes())
+      } catch {
+        dropped += 1
+        continue
+      }
+      const guid = typeof attributes.id === 'string' ? attributes.id : ''
+      const objectId = guid === '' ? undefined : context.objectIdByGuid.get(guid)
+      if (objectId === undefined) {
+        dropped += 1
+        continue
+      }
+      if (seen.has(objectId)) continue
+      seen.add(objectId)
+      objectIds.push(objectId)
+    }
+    groups.push({ id: `grp-${index + 1}`, name, objectIds })
+  }
+  if (dropped > 0) {
+    warnings.push(
+      `组里有 ${dropped} 个成员没有成功导入（不支持的类型或已跳过），已从组中移除`,
+    )
+  }
+  return groups
+}
+
+/** R5：3dm 文档字符串表（document user text）→ 文档级 userStrings。 */
+function importDocumentUserStrings(
+  file: File3dm,
+  warnings: string[],
+  disposer: EmbindDisposer,
+): Readonly<Record<string, string>> | undefined {
+  let table: ReturnType<File3dm['strings']>
+  try {
+    table = disposer.track(file.strings())
+  } catch (error) {
+    warnings.push(`3dm 文档字符串表读取失败（${messageOf(error)}），已跳过`)
+    return undefined
+  }
+  const count = typeof table.count === 'number' ? table.count : 0
+  if (!(count > 0)) return undefined
+  const strings: Record<string, string> = {}
+  for (let index = 0; index < count; index += 1) {
+    try {
+      const pair = table.get(index) as unknown
+      if (!Array.isArray(pair) || pair.length < 2) continue
+      const key = pair[0]
+      const value = pair[1]
+      if (typeof key !== 'string' || key === '' || typeof value !== 'string') continue
+      strings[key] = value
+    } catch {
+      // 单条坏记录不影响整份文档；字符串表没有“第几条”契约，跳过即可。
+      continue
+    }
+  }
+  return Object.keys(strings).length === 0 ? undefined : strings
 }
 
 /** 连续重复点合并（折线闭合判定/退化段都依赖它）。 */
@@ -1180,6 +1379,7 @@ interface ImportedDefinition {
   readonly objectIds: readonly string[]
   objects: GeoObjectDef[]
   layerId: GeoLayerId
+  userStrings?: Readonly<Record<string, string>>
   failed: boolean
 }
 
@@ -1326,6 +1526,8 @@ function childImportContext(parent: ImportContext): ImportContext {
     objects: [],
     // 块定义内的 Extrusion 与顶层共用一份统计：告警按整份文件汇总。
     extrusionStats: parent.extrusionStats,
+    // 块内对象是局部 id，不参与文档级组映射。
+    objectIdByGuid: new Map(),
   }
 }
 
@@ -1408,6 +1610,9 @@ function readDefinitionRecords(
       warnings.push(`块定义「${definition.name}」的对象 id 读取失败（${messageOf(error)}）`)
     }
     const rawName = typeof definition.name === 'string' ? definition.name : ''
+    const userStrings = readAttributesUserStrings(
+      definition as unknown as { getUserStrings?: () => unknown },
+    )
     records.push({
       index,
       guid,
@@ -1417,6 +1622,7 @@ function readDefinitionRecords(
       objectIds,
       objects: [],
       layerId: '',
+      ...(userStrings !== undefined ? { userStrings } : {}),
       failed: false,
     })
   }
@@ -1469,6 +1675,7 @@ function importBlocks(
       }
       const layerId = layerFor(child, attributes.layerIndex)
       const style = readStyle(attributes)
+      const previousLength = child.objects.length
       if (geometry instanceof rhino.InstanceReference) {
         importInstanceReference(
           child,
@@ -1479,6 +1686,7 @@ function importBlocks(
           `${description} 的嵌套实例 ${objectId}`,
           disposer,
         )
+        attachObjectMeta(child, previousLength, attributes)
         continue
       }
       importGeometry(
@@ -1489,6 +1697,7 @@ function importBlocks(
         `${description} 的局部对象 ${objectId}`,
         disposer,
       )
+      attachObjectMeta(child, previousLength, attributes)
     }
     record.objects = child.objects
     const firstLayer = child.objects[0]?.layerId
@@ -1535,6 +1744,7 @@ function importBlocks(
       layerId: record.layerId,
       name: record.name,
       objects: record.objects,
+      ...(record.userStrings !== undefined ? { userStrings: record.userStrings } : {}),
     })
     validIdByGuid.set(record.guid, record.definitionId)
   }
@@ -1617,6 +1827,7 @@ function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResu
     },
     objects: [],
     extrusionStats: { open: 0, capped: 0, holes: 0 },
+    objectIdByGuid: new Map(),
   }
 
   // 块定义先导入：顶层实例要引用它们，嵌套定义也要按 3dm 里的 guid 建映射。
@@ -1666,16 +1877,19 @@ function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResu
     }
     const id = nextObjectId(context, 'point')
     const style = readStyle(record.attributes)
+    const before = context.objects.length
     context.objects.push(
       style === undefined
         ? { kind: 'point', id, layerId, point: position }
         : { kind: 'point', id, layerId, point: position, style },
     )
+    attachObjectMeta(context, before, record.attributes)
   }
   for (const record of readObjects) {
     if (record.geometry instanceof rhino.Point) continue
     const layerId = layerFor(context, record.attributes.layerIndex)
     const style = readStyle(record.attributes)
+    const before = context.objects.length
     if (record.geometry instanceof rhino.InstanceReference) {
       importInstanceReference(
         context,
@@ -1686,10 +1900,16 @@ function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResu
         record.description,
         disposer,
       )
+      attachObjectMeta(context, before, record.attributes)
       continue
     }
     importGeometry(context, record.geometry, layerId, style, record.description, disposer)
+    attachObjectMeta(context, before, record.attributes)
   }
+
+  // R5：组必须在顶层对象 id 映射完成后导入。
+  const groups = importGroups(file, context, warnings, disposer)
+  const documentUserStrings = importDocumentUserStrings(file, warnings, disposer)
 
   if (context.extrusionStats.open > 0) {
     warnings.push(
@@ -1720,6 +1940,8 @@ function importBytes(bytes: Uint8Array, disposer: EmbindDisposer): Import3dmResu
     counters: context.counters,
     // 定义先于模型空间对象：与 BiO 文档“定义只是库、实例才在模型空间”一致。
     objects: [...blocks.definitions, ...context.objects],
+    ...(groups.length > 0 ? { groups } : {}),
+    ...(documentUserStrings !== undefined ? { userStrings: documentUserStrings } : {}),
   }
   const issues = validateArchDocument(document)
   if (hasGeoErrors(issues)) {

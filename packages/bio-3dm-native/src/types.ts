@@ -100,6 +100,18 @@ export interface Import3dmFromPathOptions {
   readonly brepFallback?: 'none' | 'occt'
   /** 是否请求 `--breps-topology`（缺省 true）；只在 `brepFallback='none'` 时有意义。 */
   readonly brepTopology?: boolean
+  /**
+   * 是否导入块定义/块实例（R5，缺省 true）。
+   *
+   * 只在 C++ 后端生效：`--no-blocks` 让 sidecar 不输出 block-definition 行。
+   * Python 回退后端本来就不输出块（它没有实现定义内几何的导入），所以这里
+   * 不能把“没块”误报成“文档里没有块”。
+   */
+  readonly blocks?: boolean
+  /** 是否导入组（R5，缺省 true）；`--no-groups` 关闭。 */
+  readonly groups?: boolean
+  /** 是否导入用户字符串/不透明用户数据（R5，缺省 true）；`--no-user-data` 关闭。 */
+  readonly userData?: boolean
   /** 显式 OCCT sidecar 可执行文件；只在 `brepFallback='occt'` 时使用。 */
   readonly occtBinPath?: string
   /**
@@ -204,6 +216,16 @@ export interface Import3dmNativeStats {
   readonly brepsBudgetHit: boolean
   /** 中性 Brep 行 JSON 的累计字节数（输出体积报告用；仅 neutral 模式非 0）。 */
   readonly brepsJsonBytes: number
+  /** 成功导入的块定义数（R5）。 */
+  readonly blocks: number
+  /** 成功导入的块实例数（含块定义内部嵌套实例，R5）。 */
+  readonly blockInstances: number
+  /** 成功导入的组数（成员映射不到的对象会逐条丢弃并告警，R5）。 */
+  readonly groups: number
+  /** 对象/图层/文档级用户字符串总条数（R5）。 */
+  readonly userStrings: number
+  /** 按原始字节保留的未知类用户数据条数（R5）。 */
+  readonly userDataOpaque: number
 }
 
 /** 导入结果：合法 ArchDocument v3 + 逐条可读的告警 + 统计。 */
@@ -300,6 +322,8 @@ export interface Native3dmLayerRecord {
   readonly color?: string | null
   readonly visible?: boolean
   readonly locked?: boolean
+  /** R5：图层用户字符串（3dm ON_Layer 的 ON_UserStringList）。 */
+  readonly userStrings?: Readonly<Record<string, string>>
 }
 
 /** 首行：单位、图层表、对象总数。 */
@@ -313,6 +337,10 @@ export interface Native3dmHeaderRecord {
   /** 3dm 对象表里的对象总数（含被跳过的 Brep）。 */
   readonly objectCount?: number
   readonly layers?: readonly Native3dmLayerRecord[]
+  /** R5：文档级用户字符串（3dm document user text）。 */
+  readonly userStrings?: Readonly<Record<string, string>>
+  /** R5：文档级不透明用户数据（当前 sidecar 不产出，保留协议位）。 */
+  readonly userData?: readonly Native3dmUserDataRecord[]
 }
 
 /**
@@ -367,6 +395,23 @@ export interface Native3dmObjectRecord {
   readonly normals?: readonly number[] | null
 
   /**
+   * instance-reference（R5）：被实例化的 3dm 块定义 guid。
+   *
+   * 只出现在 sidecar 的顶层/定义内 instance-reference 行；Node 侧按
+   * `block-definition.id` → 文档 `blk-N` 映射，映射不到就告警跳过该实例。
+   */
+  readonly definitionId?: string
+  /** instance-reference：4×4 变换，按 `transformOrder` 解释。 */
+  readonly transform?: readonly number[]
+  /** instance-reference：矩阵口径；当前 sidecar 恒为 `row-major`。 */
+  readonly transformOrder?: string
+
+  /** R5：对象用户字符串（3dm ON_UserStringList）。 */
+  readonly userStrings?: Readonly<Record<string, string>>
+  /** R5：不透明用户数据（未知类才有 dataBase64）。 */
+  readonly userData?: readonly Native3dmUserDataRecord[]
+
+  /**
    * extrusion：外层 3D 轮廓。字段与普通曲线行**同构**（kind + 几何字段），
    * 但没有 type/id/layerIndex：它随 extrusion 行一起出现，图层/样式用父行的。
    */
@@ -396,6 +441,54 @@ export interface Native3dmDoneStats {
   readonly brepsFaces?: number
   readonly brepsLimited?: number
   readonly brepsFailed?: number
+  /** R5 块/组/用户数据计数（旧 sidecar 没有这些项）。 */
+  readonly blockDefinitions?: number
+  readonly blockInstances?: number
+  readonly groups?: number
+  readonly userStrings?: number
+  readonly userDataOpaque?: number
+  readonly userDataUnsupported?: number
+  readonly blockDefinitionsFailed?: number
+}
+
+/** R5：sidecar 输出的一条不透明用户数据。 */
+export interface Native3dmUserDataRecord {
+  /** 写数据的应用/插件 uuid。 */
+  readonly pluginId: string
+  /** 3dm 用户数据类 uuid。 */
+  readonly classId?: string
+  /** 类名/描述，仅排障。 */
+  readonly className?: string
+  /** 未知类的原始记录字节（base64）；已知类没有。 */
+  readonly dataBase64?: string
+  /** 原始记录写入时的 3dm archive 版本（未知类才有）。 */
+  readonly archiveVersion?: number
+}
+
+/** R5：块定义记录（定义内几何复用 object 记录形状）。 */
+export interface Native3dmBlockDefinitionRecord {
+  readonly type: 'block-definition'
+  /** 3dm 实例定义 guid；顶层/嵌套实例用 `definitionId` 指回来。 */
+  readonly id?: string
+  readonly index?: number
+  readonly name?: string
+  readonly description?: string
+  readonly objectCount?: number
+  readonly objects?: readonly Native3dmObjectRecord[]
+  /** 定义自身的用户字符串（ON_InstanceDefinition 的 ON_UserStringList）。 */
+  readonly userStrings?: Readonly<Record<string, string>>
+  /** 定义内被跳过的几何（按 Rhino 类型名聚合）。 */
+  readonly skippedByKind?: Readonly<Record<string, number>>
+}
+
+/** R5：组记录（成员是 3dm 对象 guid）。 */
+export interface Native3dmGroupRecord {
+  readonly type: 'group'
+  readonly id?: string
+  readonly index?: number
+  readonly name?: string
+  readonly memberCount?: number
+  readonly memberIds?: readonly string[]
 }
 
 /** 末行：sidecar 级告警（单位识别、读对象失败等）+ 统计。 */
@@ -416,5 +509,7 @@ export interface Native3dmErrorRecord {
 export type Native3dmRecord =
   | Native3dmHeaderRecord
   | Native3dmObjectRecord
+  | Native3dmBlockDefinitionRecord
+  | Native3dmGroupRecord
   | Native3dmDoneRecord
   | Native3dmErrorRecord

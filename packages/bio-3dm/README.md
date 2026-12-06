@@ -70,6 +70,19 @@ const { bytes: out, warnings: exportWarnings } = export3dm(document)
 导出按同样三项写回；`style.visible === false` → `attributes.visible = false`，
 `style.locked === true` → `attributes.mode = ObjectMode.Locked`。
 
+## R5：块/组/用户字符串
+
+- 块定义/实例沿 P251 映射（定义内几何留在定义里，实例保持实例语义）；R5 给
+  定义补 `description`。
+- 组：`file.groups()` → `document.groups`（成员按对象属性 `id` 映射，映射不到
+  的成员丢弃并告警）；导出先建组表拿 index，再在对象属性上 `addToGroup`。
+- 用户字符串：对象 `attributes.getUserStrings()` → `object.userStrings`；
+  图层 `layer.getUserStrings()` → `layer.userStrings`；文档
+  `file.strings()` ↔ `document.userStrings`。导出逐条 `setUserString`。
+- 命名选择集：3dm 没有存储入口，导入不产生、导出写 warning N/A。
+- 不透明用户数据：wasm 没有 `ON_UserData` 级 API，无法安全读写；只有 C++ 原生
+  sidecar 能保留未知类字节。文档层支持字段，wasm 路径不伪造。
+
 ## 依赖与许可
 
 | 依赖 | 版本 | 许可 | 说明 |

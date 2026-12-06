@@ -16,6 +16,7 @@
 
 #include "import.h"
 #include "write_brep.h"
+#include "write_doc.h"
 
 int main(int argc, char** argv) {
   // 1 MiB 全缓冲，减少 1.73 GiB 文件逐行 flush 的系统调用；每行仍会 flush，
@@ -29,18 +30,27 @@ int main(int argc, char** argv) {
   ON_EnableDebugErrorMessage(0);
 
   // 写回模式独立分流：旧读路径（3dm → NDJSON）完全不受影响。
-  bool write_mode = false;
+  bool write_brep_mode = false;
+  bool write_doc_mode = false;
   for (int index = 1; index < argc; ++index) {
     if (argv[index] == nullptr) continue;
     const std::string argument = argv[index];
     if (argument == "--write-brep-json" ||
         argument.rfind("--write-brep-json=", 0) == 0) {
-      write_mode = true;
-      break;
+      write_brep_mode = true;
+    } else if (argument == "--write-doc" ||
+               argument.rfind("--write-doc=", 0) == 0) {
+      write_doc_mode = true;
     }
   }
-  const int exit_code = write_mode ? bio3dm::RunWriteBrepCli(argc, argv)
-                                   : bio3dm::RunSidecarCli(argc, argv);
+  int exit_code = 0;
+  if (write_doc_mode) {
+    exit_code = bio3dm::RunWriteDocCli(argc, argv);
+  } else if (write_brep_mode) {
+    exit_code = bio3dm::RunWriteBrepCli(argc, argv);
+  } else {
+    exit_code = bio3dm::RunSidecarCli(argc, argv);
+  }
 
   ON::End();
   return exit_code;
