@@ -182,7 +182,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
     const report = await runtime.apply(withTestKernels(CAD_ONLY_PROFILE, draftStub.modulePath))
     assert.deepEqual(report.failed, [], 'cad-only 的清单应全部装配成功')
     const applied = report.applied.map((entry) => entry.pluginId)
-    assert.deepEqual(applied.toSorted(), ['bio-plugin-ai', 'bio-plugin-cad', 'bio-plugin-command'])
+    assert.deepEqual(applied.toSorted(), ['bio-plugin-ai', 'bio-plugin-cad', 'bio-plugin-command', 'bio-plugin-files'])
     assert.deepEqual(capabilitiesOf(report), {
       cad: true,
       cad3d: false,
