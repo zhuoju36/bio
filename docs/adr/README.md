@@ -69,3 +69,4 @@
 | [0058](0058-bim-viewer-suite.md) | 新增 BIM/IFC 查看套件（独立专业，三栏工作台；IFC 只读交换层） | 实施中 | 2026-12-04 |
 | [0059](0059-section-material-composition-v8.md) | 结构文档 v8：材料独立对象 + 截面 parts 组合（SRC/CFST/纤维预留），删除 `member.materialId`；不向后兼容 | 已接受 | 2026-12-05 |
 | [0060](0060-brep-kernel-openNURBS-storage.md) | 几何内核：NURBS/B-Rep/网格存储用 OpenNURBS 兼容中性结构；高级编辑先借 OCCT、逐步净室自研 `geom-rs`；主仓保持 MIT/Apache | 已接受 | 2026-12-05 |
+| [0061](0061-typed-curve-storage.md) | 文档曲线改为类型化存储（line/arc/ellipse/polyline/polycurve/nurbs-curve），删除 `primitive` 提示；B-Rep trim 保持 2D pcurve + 3D 类型化曲线；v5→v6 迁移、识别失败保留 NURBS | 已接受（R1） | 2026-12-06 |
