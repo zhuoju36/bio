@@ -946,6 +946,26 @@ function importNurbsCurve(
     return
   }
 
+  // 3.5) rhino3dm 写出的 AddArc/AddCircle 在 JS 侧是 NurbsCurve，但底层
+  //      ON_NurbsCurve 仍可精确还原成 Arc/Circle。优先用 rhino3dm 的
+  //      tryGetArc（与 C++/Python 后端同一判据），避免把弧降级成 NURBS。
+  const tryGetArc = (curve as unknown as { tryGetArc?: () => unknown }).tryGetArc
+  if (typeof tryGetArc === 'function') {
+    const arcTuple = tryGetArc.call(curve)
+    if (Array.isArray(arcTuple) && arcTuple[0] === true && arcTuple[1] !== undefined) {
+      const shape = arcShapeOf(context, arcTuple[1] as Arc)
+      if (shape !== undefined && pushTypedCurve(context, shape, layerId, style, description)) {
+        return
+      }
+    }
+  }
+
+  // 3.6) 几何兜底：rhino3dm.js tryGetArc 对部分文件失效时，用采样点验证圆弧。
+  const sampledArc = arcShapeFromNurbsSamples(context, curve, description)
+  if (sampledArc !== undefined && pushTypedCurve(context, sampledArc, layerId, style, description)) {
+    return
+  }
+
   // 4) 自由 NURBS：能在容差内被分类器精确识别成规范 typed 形的，落成类型化
   //    曲线（3dm 导入保型）；否则极点/权/节点原样保存为 nurbs-curve。
   const shape = readNurbsShape(curve, context.metersPerUnit, context.tolerance, disposer)
@@ -1224,6 +1244,86 @@ function arcShapeOf(context: ImportContext, arc: Arc): GeoCurveShape | undefined
   const sweep = ((rawEnd - rawStart) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
   const endAngle = startAngle + (sweep === 0 ? Math.PI * 2 : sweep)
   return arcCurveShape(center, normal, radius, startAngle, endAngle)
+}
+
+/**
+ * NURBS 弧的几何兜底识别：rhino3dm.js 的 tryGetArc 对部分文件返回 false，
+ * 但曲线本身仍是精确有理圆弧。取首/中/末三点求外接圆，再用采样点验证
+ * （半径/平面/整周），全部在文档容差内才返回 arc，否则 undefined。
+ *
+ * 只用于导入识别，不改变任何几何；验证失败时调用方仍回退 NURBS。
+ */
+function arcShapeFromNurbsSamples(
+  context: ImportContext,
+  curve: Curve,
+  description: string,
+): GeoCurveShape | undefined {
+  const pointAt = (curve as unknown as { pointAt?: (t: number) => unknown }).pointAt
+  const domain = (curve as unknown as { domain?: [number, number] }).domain
+  if (typeof pointAt !== 'function' || !Array.isArray(domain) || domain.length < 2) return undefined
+  const [t0, t1] = domain
+  if (!(t1 > t0)) return undefined
+  const raw = (t: number) => {
+    const value = pointAt.call(curve, t)
+    return value === undefined ? undefined : scaledPoint(context, value as never)
+  }
+  const closed = (curve as unknown as { isClosed?: boolean }).isClosed === true
+  const start = raw(t0)
+  // 闭合圆的首末点重合，三点外接圆会退化；改用 1/4、1/2 两个内部点。
+  const middle = closed ? raw(t0 + (t1 - t0) / 4) : raw((t0 + t1) / 2)
+  const end = closed ? raw(t0 + (t1 - t0) / 2) : raw(t1)
+  if (start === undefined || middle === undefined || end === undefined) return undefined
+  const ab = subtractVec(middle, start)
+  const ac = subtractVec(end, start)
+  const normalRaw = [
+    ab[1] * ac[2] - ab[2] * ac[1],
+    ab[2] * ac[0] - ab[0] * ac[2],
+    ab[0] * ac[1] - ab[1] * ac[0],
+  ] as Vec3
+  const normalLength = Math.hypot(normalRaw[0], normalRaw[1], normalRaw[2])
+  if (!(normalLength > context.tolerance)) return undefined
+  const ab2 = dotVec(ab, ab)
+  const ac2 = dotVec(ac, ac)
+  // 外心：solve d·ab=|ab|²/2, d·ac=|ac|²/2（d=center−start）。
+  const denominator = 2 * normalLength * normalLength
+  const left: Vec3 = [
+    normalRaw[1] * ab[2] - normalRaw[2] * ab[1],
+    normalRaw[2] * ab[0] - normalRaw[0] * ab[2],
+    normalRaw[0] * ab[1] - normalRaw[1] * ab[0],
+  ]
+  const right: Vec3 = [
+    ac[1] * normalRaw[2] - ac[2] * normalRaw[1],
+    ac[2] * normalRaw[0] - ac[0] * normalRaw[2],
+    ac[0] * normalRaw[1] - ac[1] * normalRaw[0],
+  ]
+  const offset: Vec3 = [
+    (left[0] * ac2 + right[0] * ab2) / denominator,
+    (left[1] * ac2 + right[1] * ab2) / denominator,
+    (left[2] * ac2 + right[2] * ab2) / denominator,
+  ]
+  const center: Vec3 = [start[0] + offset[0], start[1] + offset[1], start[2] + offset[2]]
+  const radius = Math.hypot(offset[0], offset[1], offset[2])
+  if (!(radius > context.tolerance)) return undefined
+  const normal = normalizeVec(normalRaw)
+  if (normal === undefined) return undefined
+  // 采样验证：9 个点都必须落在同一圆上，且共面。
+  const tolerance = Math.max(context.tolerance, radius * 1e-7)
+  for (let step = 0; step <= 8; step += 1) {
+    const point = raw(t0 + ((t1 - t0) * step) / 8)
+    if (point === undefined) return undefined
+    const radial = subtractVec(point, center)
+    if (Math.abs(Math.hypot(radial[0], radial[1], radial[2]) - radius) > tolerance) return undefined
+    if (Math.abs(dotVec(radial, normal)) > tolerance) return undefined
+  }
+  const basis = planeBasis(normal)
+  const angleOf = (point: Vec3) => {
+    const radial = subtractVec(point, center)
+    return Math.atan2(dotVec(radial, basis.v), dotVec(radial, basis.u))
+  }
+  const startAngle = normalizeAngle(angleOf(start))
+  const sweepRaw = ((angleOf(end) - angleOf(start)) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
+  const sweep = closed ? Math.PI * 2 : sweepRaw === 0 ? Math.PI * 2 : sweepRaw
+  return arcCurveShape(center, normal, radius, startAngle, startAngle + sweep)
 }
 
 /**
