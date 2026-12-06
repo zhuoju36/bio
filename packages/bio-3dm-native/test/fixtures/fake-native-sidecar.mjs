@@ -84,6 +84,120 @@ if (mode === 'brep-topology') {
       brepsTopology: 1,
     },
   })
+} else if (mode === 'typed-curves') {
+  // R3：顶层六种曲线（line/polyline/arc/circle/ellipse/spline），验证 native
+  // 导入把 sidecar 的 typed 输出直接映射成文档类型化曲线（不再先转 NURBS）。
+  emit({
+    type: 'header',
+    protocol: 1,
+    units: 'mm',
+    metersPerUnit: 0.001,
+    objectCount: 6,
+    layers: [
+      {
+        id: 'layer-a',
+        name: 'A',
+        fullPath: 'A',
+        parentId: null,
+        color: '#FF0000',
+        visible: true,
+        locked: false,
+      },
+    ],
+  })
+  const objects = [
+    { kind: 'line', start: [0, 0, 0], end: [1000, 0, 0] },
+    { kind: 'polyline', points: [[0, 0, 0], [1000, 0, 0], [1000, 1000, 0]], closed: false },
+    {
+      kind: 'arc',
+      start: [1000, 0, 0],
+      through: [707.1067811865476, 707.1067811865476, 0],
+      end: [0, 1000, 0],
+    },
+    { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2000 },
+    {
+      kind: 'ellipse',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      xAxis: [1, 0, 0],
+      majorRadius: 3000,
+      minorRadius: 2000,
+      startAngle: 0,
+      endAngle: Math.PI * 2,
+    },
+    { kind: 'spline', points: [[0, 0, 0], [1000, 0, 0], [1000, 1000, 0], [0, 1000, 0]], closed: false },
+  ]
+  objects.forEach((object, index) => {
+    emit({
+      type: 'object',
+      ...object,
+      id: `c${index + 1}`,
+      index: index + 1,
+      layerId: 'layer-a',
+      layerIndex: 0,
+    })
+  })
+  emit({
+    type: 'done',
+    warnings: [],
+    stats: {
+      objectCount: 6,
+      importedObjects: 6,
+      failedObjects: 0,
+      skippedByKind: {},
+      layerCount: 1,
+      unitSystem: 'mm',
+      elapsedMs: 1,
+      maxRssBytes: 1024,
+      brepsEmitted: 0,
+      brepsFaces: 0,
+      brepsLimited: 0,
+      brepsFailed: 0,
+    },
+  })
+} else if (mode === 'brep-typed') {
+  // R3：同一份 Brep 夹具，曲线带 curveType/typedCurve、edge 带 typedDomain。
+  const fixture = JSON.parse(
+    readFileSync(new URL('./brep-typed.json', import.meta.url), 'utf8'),
+  )
+  emit({
+    type: 'header',
+    protocol: 1,
+    units: 'm',
+    metersPerUnit: 1,
+    objectCount: 1,
+    layers: [
+      {
+        id: 'layer-a',
+        name: 'A',
+        fullPath: 'A',
+        parentId: null,
+        color: '#FF0000',
+        visible: true,
+        locked: false,
+      },
+    ],
+  })
+  emit({ ...fixture, layerId: 'layer-a', layerIndex: 0, index: 1 })
+  emit({
+    type: 'done',
+    warnings: [],
+    stats: {
+      objectCount: 1,
+      importedObjects: 1,
+      failedObjects: 0,
+      skippedByKind: {},
+      layerCount: 1,
+      unitSystem: 'm',
+      elapsedMs: 1,
+      maxRssBytes: 1024,
+      brepsEmitted: 1,
+      brepsFaces: 10,
+      brepsLimited: 0,
+      brepsFailed: 0,
+      brepsTopology: 1,
+    },
+  })
 } else if (mode === 'brep') {
   // P330：一条 kind:'brep' 记录 + done 统计；faces 结构只需非空（真实转换由
   // 测试注入的 fake importer 完成）。

@@ -869,12 +869,14 @@ function mapCurveRecord(
       return pushCircle(context, center, normal, metersRadius, layerId, style, description)
     }
     case 'ellipse': {
-      // 防御式支持：sidecar 若升级到直接输出椭圆，按 center/normal/长短轴/角度映射。
-      // 旧 sidecar 不产出该 kind，走不到这里。
+      // R3：sidecar 直接输出椭圆（center/normal/xAxis/长短轴/角度）。`xAxis` 是
+      // 长轴方向，无歧义；`rotation` 只作为旧 sidecar 的兼容输入（相对
+      // planeBasis(normal) 的转角）。
       const center = scaledPoint(context, record['center'])
       const normal = readTriple(record['normal'])
       const majorRadius = finiteNumber(record['majorRadius'])
       const minorRadius = finiteNumber(record['minorRadius'])
+      const explicitAxis = readTriple(record['xAxis'])
       const rotation = finiteNumber(record['rotation']) ?? 0
       const startAngle = finiteNumber(record['startAngle']) ?? 0
       const endAngle = finiteNumber(record['endAngle']) ?? Math.PI * 2
@@ -885,12 +887,22 @@ function mapCurveRecord(
         context.warnings.push(`${description} 的椭圆参数不是有限数，已跳过`)
         return undefined
       }
-      const basis = planeBasis(normal)
-      const xAxis: Vec3 = [
-        basis.u[0] * Math.cos(rotation) + basis.v[0] * Math.sin(rotation),
-        basis.u[1] * Math.cos(rotation) + basis.v[1] * Math.sin(rotation),
-        basis.u[2] * Math.cos(rotation) + basis.v[2] * Math.sin(rotation),
-      ]
+      let xAxis: Vec3
+      if (explicitAxis !== undefined) {
+        const length = Math.hypot(explicitAxis[0], explicitAxis[1], explicitAxis[2])
+        if (!(length > 0)) {
+          context.warnings.push(`${description} 的椭圆 xAxis 是零向量，已跳过`)
+          return undefined
+        }
+        xAxis = [explicitAxis[0] / length, explicitAxis[1] / length, explicitAxis[2] / length]
+      } else {
+        const basis = planeBasis(normal)
+        xAxis = [
+          basis.u[0] * Math.cos(rotation) + basis.v[0] * Math.sin(rotation),
+          basis.u[1] * Math.cos(rotation) + basis.v[1] * Math.sin(rotation),
+          basis.u[2] * Math.cos(rotation) + basis.v[2] * Math.sin(rotation),
+        ]
+      }
       const shape = ellipseCurveShape(
         center,
         normal,
@@ -1095,6 +1107,7 @@ function mapObject(context: MapContext, record: Record<string, unknown>): void {
     case 'polyline':
     case 'arc':
     case 'circle':
+    case 'ellipse':
     case 'spline': {
       mapCurveRecord(context, record, layerId, style, description)
       return

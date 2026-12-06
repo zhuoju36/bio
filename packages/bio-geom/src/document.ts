@@ -108,6 +108,18 @@ function cloneCurve(curve: BioGeomCurve): BioGeomCurve {
         endAngle: curve.endAngle,
         ...(curve.reversed === undefined ? {} : { reversed: curve.reversed }),
       }
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        center: copyVec(curve.center),
+        normal: copyVec(curve.normal),
+        xAxis: copyVec(curve.xAxis),
+        majorRadius: curve.majorRadius,
+        minorRadius: curve.minorRadius,
+        startAngle: curve.startAngle,
+        endAngle: curve.endAngle,
+        ...(curve.reversed === undefined ? {} : { reversed: curve.reversed }),
+      }
     case 'polyline':
       return {
         kind: 'polyline',
@@ -260,6 +272,21 @@ function includeCurve(curve: BioGeomCurve, include: (point: Vec3) => void): void
       include([curve.center[0] - curve.radius, curve.center[1] - curve.radius, curve.center[2] - curve.radius])
       include([curve.center[0] + curve.radius, curve.center[1] + curve.radius, curve.center[2] + curve.radius])
       return
+    case 'ellipse': {
+      // 保守框：长短半轴的最大值（不采样、不引入三角函数近似）。
+      const extent = Math.max(curve.majorRadius, curve.minorRadius)
+      include([
+        curve.center[0] - extent,
+        curve.center[1] - extent,
+        curve.center[2] - extent,
+      ])
+      include([
+        curve.center[0] + extent,
+        curve.center[1] + extent,
+        curve.center[2] + extent,
+      ])
+      return
+    }
     case 'polyline':
       for (const point of curve.points) include(point)
       return
@@ -371,6 +398,18 @@ function curveToValue(curve: BioGeomCurve): Record<string, unknown> {
         radius: curve.radius,
         normal: [...curve.normal],
         xAxis: [...curve.xAxis],
+        startAngle: curve.startAngle,
+        endAngle: curve.endAngle,
+      }
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        reversed: curve.reversed === true,
+        center: [...curve.center],
+        normal: [...curve.normal],
+        xAxis: [...curve.xAxis],
+        majorRadius: curve.majorRadius,
+        minorRadius: curve.minorRadius,
         startAngle: curve.startAngle,
         endAngle: curve.endAngle,
       }

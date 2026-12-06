@@ -291,6 +291,39 @@ function readCurve(value: unknown, path: string, dimension: 2 | 3, issues: BioGe
       readBool(value['reversed'], `${path}.reversed`, false, issues)
       return
     }
+    case 'ellipse': {
+      readPoint(value['center'], `${path}.center`, issues)
+      readNonZeroVec(value['normal'], `${path}.normal`, issues)
+      readNonZeroVec(value['xAxis'], `${path}.xAxis`, issues)
+      const major = value['majorRadius']
+      const minor = value['minorRadius']
+      if (!positiveFinite(major)) {
+        push(issues, 'radius.non-positive', `${path}.majorRadius`, '椭圆长半轴必须是有限正数')
+      }
+      if (!positiveFinite(minor)) {
+        push(issues, 'radius.non-positive', `${path}.minorRadius`, '椭圆短半轴必须是有限正数')
+      }
+      if (positiveFinite(major) && positiveFinite(minor) && minor > major) {
+        push(
+          issues,
+          'curve.ellipse-axes',
+          `${path}.minorRadius`,
+          `椭圆必须满足 majorRadius >= minorRadius > 0（当前 ${major} < ${minor}）`,
+        )
+      }
+      const startAngle = readFiniteNumber(value['startAngle'], `${path}.startAngle`, issues)
+      const endAngle = readFiniteNumber(value['endAngle'], `${path}.endAngle`, issues)
+      if (startAngle !== undefined && endAngle !== undefined && !(endAngle > startAngle)) {
+        push(
+          issues,
+          'curve.angle-order',
+          `${path}.endAngle`,
+          `椭圆弧必须满足 endAngle > startAngle（当前 ${startAngle} → ${endAngle}）`,
+        )
+      }
+      readBool(value['reversed'], `${path}.reversed`, false, issues)
+      return
+    }
     case 'polyline': {
       const points = readPointArray(value['points'], `${path}.points`, issues)
       if (points !== undefined && points.length < 2) {
@@ -589,13 +622,16 @@ function readEdge(
       push(issues, 'edge.domain-degenerate', `${path}.domain`, 'edge.domain 长度不能为 0')
     } else if (isIndex(curve) && curve < curveCount && domain[0] !== undefined && domain[1] !== undefined) {
       const curveValue = curves[curve]
-      if (isRecord(curveValue) && curveValue['kind'] === 'nurbs') {
-        const knotDomain = nurbsCurveDomain(curveValue)
+      if (isRecord(curveValue)) {
+        const knotDomain = curveNaturalDomain(curveValue)
         if (knotDomain !== undefined) {
           const lo = Math.min(domain[0], domain[1])
           const hi = Math.max(domain[0], domain[1])
           const scale = Math.max(Math.abs(knotDomain[0]), Math.abs(knotDomain[1]), 1)
-          const epsilon = 1e-9 * scale
+          // NURBS 域是结点值，用相对容差；typed 域是角度/归一化参数，端点反解会
+          // 有 ~1e-6 的浮点噪声，给 1e-6 的绝对容差（1e-6 rad ≈ 6e-5°）。
+          const epsilon =
+            curveValue['kind'] === 'nurbs' ? 1e-9 * scale : Math.max(1e-9 * scale, 1e-6)
           if (lo < knotDomain[0] - epsilon || hi > knotDomain[1] + epsilon) {
             push(
               issues,
@@ -607,6 +643,29 @@ function readEdge(
         }
       }
     }
+  }
+}
+
+/**
+ * 曲线自然参数域：typed 曲线按自身定义（线段/折线 [0,1]、弧/椭圆角度区间，
+ * 与 geom-rs `Curve::natural_domain` 一致），NURBS 用结点域。
+ */
+function curveNaturalDomain(value: Record<string, unknown>): readonly [number, number] | undefined {
+  switch (value['kind']) {
+    case 'line':
+    case 'polyline':
+      return [0, 1]
+    case 'arc':
+    case 'ellipse': {
+      const start = value['startAngle']
+      const end = value['endAngle']
+      if (!finite(start) || !finite(end) || !(end > start)) return undefined
+      return [start, end]
+    }
+    case 'nurbs':
+      return nurbsCurveDomain(value)
+    default:
+      return undefined
   }
 }
 

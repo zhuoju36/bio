@@ -948,12 +948,14 @@ export type GeoCurveDef =
  * 可被内核建出精确曲线的 **base** kind（`resolveCurveChain` 的终点），也是
  * trimmed/offset 的 source 白名单。
  *
- * v6 起六种类型化曲线都是 base：R2 文档层把 typed 曲线转成 NURBS spec 交给
- * 现有内核（内核类型化编辑是 R3）；`nurbs-curve` 是兜底。
+ * v6 起六种类型化曲线都是 base；`nurbs-curve` 是兜底。`trimmed-curve` 可以
+ * 引用 `polycurve`（R3：`resolveCurveChain` 返回 `base-polycurve` 的**逐段**
+ * spec，消费方按段建曲线后交给内核 join）。
  *
  * **offset 的白名单更窄**：只接受圆/弧/椭圆（含 `arc` 整圆、`ellipse`）及其
- * trimmed/offset 链——自由 NURBS/折线没有可靠平面法向，`offsetGeoCurve` 接不住。
- * 这由校验器按 base 的实际类型单独判断。
+ * trimmed/offset 链——自由 NURBS/折线没有可靠平面法向，`offsetGeoCurve` 接不住；
+ * `polycurve` 整体偏移会产生段间缺口/自交，`resolveCurveChain` 明确拒绝并提示
+ * 逐段偏移。这由校验器按 base 的实际类型单独判断。
  */
 export type GeoKernelCurveKind =
   | 'line'

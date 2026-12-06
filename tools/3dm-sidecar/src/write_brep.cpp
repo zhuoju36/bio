@@ -381,7 +381,23 @@ struct CurveSpec {
   // sidecar JSON 的 rational poles 是齐次坐标；bio-geom 的 controlPoints 是欧氏坐标。
   bool homogeneous_poles = false;
   std::string source_kind;
+  /*
+   * R3：来源是**类型化**曲线（line/arc/ellipse/polyline）时，输入 JSON 的
+   * edge.domain / trim.curve2d.domain 是“类型自然参数域”（线段 [0,1]、角度、
+   * 折线段号归一化），而 ON_Brep 里存的是这里构造出的 NURBS 参数域。
+   * 二者是仿射关系：t_nurbs = s * scale + offset。
+   * bspline 来源没有这项（domain 本来就是 NURBS 参数域）。
+   */
+  bool has_typed_domain_map = false;
+  double typed_domain_scale = 1.0;
+  double typed_domain_offset = 0.0;
 };
+
+/** 把输入的类型参数域映射到本 spec 的 NURBS 参数域。 */
+double MapTypedParameterToNurbs(const CurveSpec& spec, double parameter) {
+  if (!spec.has_typed_domain_map) return parameter;
+  return parameter * spec.typed_domain_scale + spec.typed_domain_offset;
+}
 
 struct SurfaceSpec {
   enum class Kind { Plane, Nurbs, Revolution, Extrusion };
@@ -590,6 +606,18 @@ bool MakeCurveSpec(int degree, std::vector<double> knots,
   return true;
 }
 
+/**
+ * R3 类型化曲线（`kind:"line"|"polyline"|"arc"|"circle"|"ellipse"`）→ NURBS spec。
+ *
+ * 写回通道**同时**接受 typed 与 NURBS：typed 由消费方（geom-core / bio-geom）
+ * 直接给出类型参数，这里精确转成 NURBS 再进 ON_Brep（3dm 的 m_C3 是 NURBS，
+ * 但 line/arc/ellipse 的 NURBS 表示是精确的，几何零损失）。这样消费方不需要
+ * 在 TS/Rust 里各写一份“初等曲线 → NURBS”的数学，避免两处实现漂移。
+ */
+bool ParseTypedCurve(const JsonValue& value, const std::string& kind,
+                     const std::string& path, bool two_dimensional, CurveSpec& out,
+                     std::string& error);
+
 /** 3dm sidecar 的曲线（kind:"bspline"，poles + 压缩结点）。 */
 bool ParseSidecarCurve(const JsonValue& value, const std::string& path,
                        bool two_dimensional, CurveSpec& out, std::string& error) {
@@ -599,8 +627,13 @@ bool ParseSidecarCurve(const JsonValue& value, const std::string& path,
   if (!RequireMember(value, "kind", path, kind_value, error)) return false;
   if (!GetString(*kind_value, path + ".kind", kind, error)) return false;
   if (kind != "bspline") {
-    return SetError(error, path + "：M1-B1 只支持曲线 kind=\"bspline\"（实际为 \"" + kind +
-                                "\"；3dm sidecar 已把所有 2D/3D 曲线转成 NURBS）");
+    // R3：line/polyline/arc/circle/ellipse 直接按类型参数精确重建（无需先转 NURBS）。
+    if (kind == "line" || kind == "polyline" || kind == "arc" || kind == "circle" ||
+        kind == "ellipse") {
+      return ParseTypedCurve(value, kind, path, two_dimensional, out, error);
+    }
+    return SetError(error, path + "：不支持的曲线 kind=\"" + kind +
+                                "\"（支持 bspline / line / polyline / arc / circle / ellipse）");
   }
   int degree = 0;
   const JsonValue* degree_value = nullptr;
@@ -698,8 +731,14 @@ bool ParseBioGeomCurve(const JsonValue& value, const std::string& path,
   if (!RequireMember(value, "kind", path, kind_value, error)) return false;
   if (!GetString(*kind_value, path + ".kind", kind, error)) return false;
   if (kind != "nurbs") {
-    return SetError(error, path + "：M1-B1 只支持曲线 kind=\"nurbs\"（实际为 \"" + kind +
-                                "\"；line/arc/polyline 请先转 NURBS）");
+    // 中性 brep 的 curves 表同样允许类型化曲线（R3）：bio-geom 的
+    // `curveToThreeDm` 会按曲线自身类型写出，不必先合成为 NURBS。
+    if (kind == "line" || kind == "polyline" || kind == "arc" || kind == "circle" ||
+        kind == "ellipse") {
+      return ParseTypedCurve(value, kind, path, two_dimensional, out, error);
+    }
+    return SetError(error, path + "：不支持的曲线 kind=\"" + kind +
+                                "\"（支持 nurbs / line / polyline / arc / circle / ellipse）");
   }
   int degree = 0;
   const JsonValue* degree_value = nullptr;
@@ -774,6 +813,387 @@ bool ParseBioGeomCurve(const JsonValue& value, const std::string& path,
   }
   out.homogeneous_poles = false;
   return true;
+}
+
+/* ───────────────────── R3 类型化曲线输入（精确重建） ───────────────────── */
+
+/**
+ * 读类型化点/向量：接受 2 元组 (u,v, z=0) 或 3 元组。
+ *
+ * 为什么两种都收：bio-geom 的 `brep.curves` 是**混合表**（2D trim 与 3D 边共用
+ * 一张表、靠引用区分），解析单条曲线时还不知道它最终是 2D 还是 3D。2 元组
+ * 一律补 z=0；`two_dimensional=true` 的上下文（sidecar 的 trim.curve2d）要求
+ * z≈0，避免把 3D 曲线压成 (u,v) 后几何改变。
+ */
+bool GetPoint2or3(const JsonValue& value, const std::string& path, bool two_dimensional,
+                  ON_3dPoint& out, std::string& error) {
+  if (!value.IsArray()) return SetError(error, path + "：期望长度 2 或 3 的数组");
+  if (value.items.size() != 2 && value.items.size() != 3) {
+    return SetError(error, path + "：期望 2 或 3 个坐标分量");
+  }
+  const std::size_t count = value.items.size();
+  std::vector<double> coordinates;
+  if (!GetFixedArray(value, path, count, coordinates, error)) return false;
+  const double z = count == 3 ? coordinates[2] : 0.0;
+  if (two_dimensional && std::fabs(z) > 1e-9) {
+    return SetError(error, path + ".z：2D 曲线的 z 必须为 0，实际为 " + std::to_string(z));
+  }
+  out = ON_3dPoint(coordinates[0], coordinates[1], two_dimensional ? 0.0 : z);
+  return true;
+}
+
+bool GetVector2or3(const JsonValue& value, const std::string& path, bool two_dimensional,
+                   ON_3dVector& out, std::string& error) {
+  ON_3dPoint point;
+  if (!GetPoint2or3(value, path, two_dimensional, point, error)) return false;
+  out = ON_3dVector(point.x, point.y, point.z);
+  return true;
+}
+
+/** 把欧氏控制点 + 权写进有理 NURBS（ON 的 CV 是齐次坐标）。 */
+bool SetRationalCv(ON_NurbsCurve& curve, int index, const ON_3dPoint& point, double weight,
+                   bool two_dimensional) {
+  if (!(weight > 0.0) || !std::isfinite(weight)) return false;
+  if (two_dimensional) {
+    return curve.SetCV(index, ON_4dPoint(weight * point.x, weight * point.y, 0.0, weight));
+  }
+  return curve.SetCV(index,
+                     ON_4dPoint(weight * point.x, weight * point.y, weight * point.z, weight));
+}
+
+/**
+ * 圆锥曲线（圆/圆弧/椭圆/椭圆弧）→ 精确有理二次 NURBS。
+ *
+ * 每段扫角 ≤ 90°：段内三个控制点（端点 + 切向交点），中点权 `cos(Δ/2)`。
+ * 整圈用 4 段（9 控制点），与 Rhino 写圆/椭圆的 NURBS 结构同构。
+ */
+bool BuildConicCurveSpec(const ON_3dPoint& center, const ON_3dVector& normal,
+                         const ON_3dVector& x_axis, double radius_x, double radius_y,
+                         double start_angle, double end_angle, bool two_dimensional,
+                         bool reversed, const std::string& source_kind,
+                         const std::string& path, CurveSpec& out, std::string& error) {
+  if (!(radius_x > 0.0) || !(radius_y > 0.0)) {
+    return SetError(error, path + "：半径/长短轴必须是有限正数");
+  }
+  ON_3dVector unit_normal = normal;
+  if (!std::isfinite(unit_normal.Length()) || !unit_normal.Unitize()) {
+    return SetError(error, path + ".normal：法向不能为零向量");
+  }
+  // xAxis 必须在法向平面内：去掉法向分量再单位化（输入有噪声也能用）。
+  ON_3dVector unit_x = x_axis - unit_normal * ON_DotProduct(x_axis, unit_normal);
+  if (!std::isfinite(unit_x.Length()) || !unit_x.Unitize()) {
+    return SetError(error, path + ".xAxis：长轴方向不能与法向平行");
+  }
+  const ON_3dVector unit_y = ON_CrossProduct(unit_normal, unit_x);
+
+  const double two_pi = 2.0 * ON_PI;
+  if (!std::isfinite(start_angle) || !std::isfinite(end_angle)) {
+    return SetError(error, path + "：角度必须是有限数");
+  }
+  double sweep = end_angle - start_angle;
+  if (!(sweep > 0.0)) {
+    return SetError(error, path + "：endAngle 必须大于 startAngle");
+  }
+  if (sweep > two_pi + 1e-9) {
+    return SetError(error, path + "：扫角超过 2π（不是圆锥曲线的一段）");
+  }
+  if (sweep > two_pi - 1e-9) sweep = two_pi;
+  const bool full = std::fabs(sweep - two_pi) <= 1e-9;
+  int spans = 1;
+  if (!full) {
+    spans = static_cast<int>(std::ceil(sweep / (0.5 * ON_PI) - 1e-12));
+    if (spans < 1) spans = 1;
+  } else {
+    spans = 4;
+  }
+  const double delta = sweep / static_cast<double>(spans);
+  const double mid_weight = std::cos(0.5 * delta);
+  if (!(mid_weight > 0.0)) {
+    return SetError(error, path + "：分段扫角过大，圆锥曲线构造失败");
+  }
+  const int control_count = 2 * spans + 1;
+  const int dimension = two_dimensional ? 2 : 3;
+  ON_NurbsCurve curve;
+  if (!curve.Create(dimension, true, 3, control_count)) {
+    return SetError(error, path + "：ON_NurbsCurve::Create 失败");
+  }
+  // 完整结点向量：首尾重 3、内部重 2（段数 spans）。
+  std::vector<double> full_knots;
+  full_knots.reserve(static_cast<std::size_t>(control_count) + 3);
+  full_knots.push_back(0.0);
+  full_knots.push_back(0.0);
+  full_knots.push_back(0.0);
+  for (int span = 1; span < spans; ++span) {
+    full_knots.push_back(static_cast<double>(span));
+    full_knots.push_back(static_cast<double>(span));
+  }
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    full_knots.push_back(static_cast<double>(spans));
+  }
+  const int on_knot_count = curve.KnotCount();
+  if (static_cast<std::size_t>(on_knot_count) + 2 != full_knots.size()) {
+    return SetError(error, path + "：圆锥曲线结点数与控制点数不匹配");
+  }
+  for (int index = 0; index < on_knot_count; ++index) {
+    if (!curve.SetKnot(index, full_knots[static_cast<std::size_t>(index) + 1])) {
+      return SetError(error, path + "：设置结点失败");
+    }
+  }
+  for (int span = 0; span < spans; ++span) {
+    const double angle0 = start_angle + static_cast<double>(span) * delta;
+    const double angle1 = angle0 + delta;
+    const double angle_mid = 0.5 * (angle0 + angle1);
+    const ON_3dPoint point0 = center + unit_x * (radius_x * std::cos(angle0)) +
+                              unit_y * (radius_y * std::sin(angle0));
+    const ON_3dPoint point2 = center + unit_x * (radius_x * std::cos(angle1)) +
+                              unit_y * (radius_y * std::sin(angle1));
+    const ON_3dPoint point_mid =
+        center + unit_x * (radius_x * std::cos(angle_mid) / mid_weight) +
+        unit_y * (radius_y * std::sin(angle_mid) / mid_weight);
+    const int base = 2 * span;
+    if (span == 0 && !SetRationalCv(curve, base, point0, 1.0, two_dimensional)) {
+      return SetError(error, path + "：设置控制点失败");
+    }
+    if (!SetRationalCv(curve, base + 1, point_mid, mid_weight, two_dimensional) ||
+        !SetRationalCv(curve, base + 2, point2, 1.0, two_dimensional)) {
+      return SetError(error, path + "：设置控制点失败");
+    }
+  }
+  if (!curve.IsValid()) {
+    return SetError(error, path + "：构造出的圆锥曲线 NURBS 不合法");
+  }
+
+  // ON_Curve → CurveSpec：控制点转欧氏、结点展开成完整向量。
+  const int cv_count = curve.CVCount();
+  const int order = curve.Order();
+  std::vector<ON_3dPoint> points;
+  std::vector<double> weights;
+  points.reserve(static_cast<std::size_t>(cv_count));
+  weights.reserve(static_cast<std::size_t>(cv_count));
+  const int weight_index = two_dimensional ? 2 : 3;
+  for (int index = 0; index < cv_count; ++index) {
+    const double* cv = curve.CV(index);
+    if (cv == nullptr) return SetError(error, path + "：控制点读取失败");
+    const double weight = cv[weight_index];
+    if (!(weight > 0.0) || !std::isfinite(weight)) {
+      return SetError(error, path + "：控制点权重非法");
+    }
+    points.emplace_back(cv[0] / weight, cv[1] / weight,
+                        two_dimensional ? 0.0 : cv[2] / weight);
+    weights.push_back(weight);
+  }
+  std::vector<double> knots;
+  knots.reserve(static_cast<std::size_t>(cv_count) + static_cast<std::size_t>(order));
+  const int knot_count = curve.KnotCount();
+  knots.push_back(curve.Knot(0));
+  for (int index = 0; index < knot_count; ++index) knots.push_back(curve.Knot(index));
+  knots.push_back(curve.Knot(knot_count - 1));
+  if (!MakeCurveSpec(order - 1, std::move(knots), std::move(points), std::move(weights),
+                     true, two_dimensional, reversed, source_kind, path, out, error)) {
+    return false;
+  }
+  out.homogeneous_poles = false;
+  // 每段参数区间长度 1、对应角度 delta：t_nurbs = (angle - startAngle) / delta。
+  if (!(delta > 0.0)) {
+    return SetError(error, path + "：圆锥曲线分段角度非法");
+  }
+  out.has_typed_domain_map = true;
+  out.typed_domain_scale = 1.0 / delta;
+  out.typed_domain_offset = -start_angle / delta;
+  return true;
+}
+
+/** 任意 ON_Curve → CurveSpec（欧氏控制点 + 完整结点向量）。 */
+bool ConvertOnCurveToSpec(const ON_Curve& curve, bool two_dimensional, bool reversed,
+                          const std::string& source_kind, const std::string& path,
+                          CurveSpec& out, std::string& error) {
+  ON_NurbsCurve nurbs;
+  if (curve.GetNurbForm(nurbs) < 1) {
+    return SetError(error, path + "：曲线无法转成精确 NURBS（GetNurbForm 返回 0）");
+  }
+  const int cv_count = nurbs.CVCount();
+  const int order = nurbs.Order();
+  if (cv_count < order || order < 2) {
+    return SetError(error, path + "：NURBS 控制点数/阶数非法");
+  }
+  const bool rational = nurbs.IsRational();
+  const int weight_index = two_dimensional ? 2 : 3;
+  std::vector<ON_3dPoint> points;
+  std::vector<double> weights;
+  points.reserve(static_cast<std::size_t>(cv_count));
+  weights.reserve(static_cast<std::size_t>(cv_count));
+  for (int index = 0; index < cv_count; ++index) {
+    const double* cv = nurbs.CV(index);
+    if (cv == nullptr) return SetError(error, path + "：控制点读取失败");
+    const double weight = rational ? cv[weight_index] : 1.0;
+    if (!(weight > 0.0) || !std::isfinite(weight)) {
+      return SetError(error, path + "：控制点权重非法");
+    }
+    points.emplace_back(cv[0] / weight, cv[1] / weight,
+                        two_dimensional ? 0.0 : cv[2] / weight);
+    if (rational) weights.push_back(weight);
+  }
+  std::vector<double> knots;
+  knots.reserve(static_cast<std::size_t>(cv_count) + static_cast<std::size_t>(order));
+  const int knot_count = nurbs.KnotCount();
+  knots.push_back(nurbs.Knot(0));
+  for (int index = 0; index < knot_count; ++index) knots.push_back(nurbs.Knot(index));
+  knots.push_back(nurbs.Knot(knot_count - 1));
+  if (!MakeCurveSpec(order - 1, std::move(knots), std::move(points), std::move(weights),
+                     rational, two_dimensional, reversed, source_kind, path, out, error)) {
+    return false;
+  }
+  out.homogeneous_poles = false;
+  return true;
+}
+
+/** 类型化曲线 JSON → CurveSpec。字段口径与 3dm sidecar 的 `typedCurve` 一致。 */
+bool ParseTypedCurve(const JsonValue& value, const std::string& kind,
+                     const std::string& path, bool two_dimensional, CurveSpec& out,
+                     std::string& error) {
+  if (!RequireObject(value, path, error)) return false;
+  bool reversed = false;
+  if (!GetOptionalBool(value, "reversed", path, reversed, error)) return false;
+  /*
+   * 两种 typed 形态都收：
+   *  - geom-core 回写：`{"kind":"line","typedCurve":{"start":…}}`（参数在
+   *    `typedCurve` 里，kind 在外层）；
+   *  - bio-geom 文档：`{"kind":"line","start":…}`（参数平铺）。
+   */
+  const JsonValue* nested = value.Find("typedCurve");
+  const JsonValue& params =
+      (nested != nullptr && nested->IsObject()) ? *nested : value;
+
+  if (kind == "line") {
+    const JsonValue* start_value = nullptr;
+    const JsonValue* end_value = nullptr;
+    if (!RequireMember(params, "start", path, start_value, error)) return false;
+    if (!RequireMember(params, "end", path, end_value, error)) return false;
+    ON_3dPoint start;
+    ON_3dPoint end;
+    if (!GetPoint2or3(*start_value, path + ".start", two_dimensional, start, error) ||
+        !GetPoint2or3(*end_value, path + ".end", two_dimensional, end, error)) {
+      return false;
+    }
+    if (!(start.DistanceTo(end) > 0.0)) {
+      return SetError(error, path + "：直线两端点重合");
+    }
+    // 线段直接建 degree 1 NURBS（域 [0,1]）：typed 参数域与 NURBS 参数域一致，
+    // edge.domain 无需换算（has_typed_domain_map 保持恒等）。
+    std::vector<double> knots = {0.0, 0.0, 1.0, 1.0};
+    if (!MakeCurveSpec(1, std::move(knots), {start, end}, {}, false, two_dimensional,
+                       reversed, kind, path, out, error)) {
+      return false;
+    }
+    out.has_typed_domain_map = true;
+    out.typed_domain_scale = 1.0;
+    out.typed_domain_offset = 0.0;
+    return true;
+  }
+
+  if (kind == "polyline") {
+    const JsonValue* points_value = nullptr;
+    if (!RequireMember(params, "points", path, points_value, error)) return false;
+    if (!points_value->IsArray() || points_value->items.size() < 2) {
+      return SetError(error, path + ".points：折线至少需要 2 个点");
+    }
+    ON_SimpleArray<ON_3dPoint> points;
+    for (std::size_t index = 0; index < points_value->items.size(); ++index) {
+      ON_3dPoint point;
+      if (!GetPoint2or3(points_value->items[index],
+                        path + ".points[" + std::to_string(index) + "]", two_dimensional,
+                        point, error)) {
+        return false;
+      }
+      points.Append(point);
+    }
+    bool closed = false;
+    if (!GetOptionalBool(value, "closed", path, closed, error)) return false;
+    if (closed && points.Count() >= 2 &&
+        !(points[0].DistanceTo(points[points.Count() - 1]) <= 0.0)) {
+      // 闭合但点表未重复首点：补一个，闭合语义是首尾重合。
+      points.Append(points[0]);
+    }
+    const int count = points.Count();
+    std::vector<ON_3dPoint> poles;
+    poles.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) poles.push_back(points[index]);
+    // degree 1、每段一个单位参数区间：typed 参数 s ∈ [0,1] ↔ NURBS t = s·(count-1)。
+    std::vector<double> knots;
+    knots.reserve(static_cast<std::size_t>(count) + 2);
+    knots.push_back(0.0);
+    knots.push_back(0.0);
+    for (int segment = 1; segment <= count - 2; ++segment) {
+      knots.push_back(static_cast<double>(segment));
+    }
+    knots.push_back(static_cast<double>(count - 1));
+    knots.push_back(static_cast<double>(count - 1));
+    if (!MakeCurveSpec(1, std::move(knots), std::move(poles), {}, false, two_dimensional,
+                       reversed, kind, path, out, error)) {
+      return false;
+    }
+    out.has_typed_domain_map = true;
+    out.typed_domain_scale = static_cast<double>(count - 1);
+    out.typed_domain_offset = 0.0;
+    return true;
+  }
+
+  if (kind == "arc" || kind == "circle" || kind == "ellipse") {
+    const JsonValue* center_value = nullptr;
+    if (!RequireMember(params, "center", path, center_value, error)) return false;
+    ON_3dPoint center;
+    if (!GetPoint2or3(*center_value, path + ".center", two_dimensional, center, error)) {
+      return false;
+    }
+    ON_3dVector normal(0.0, 0.0, 1.0);
+    if (const JsonValue* normal_value = params.Find("normal")) {
+      if (!normal_value->IsNull() &&
+          !GetVector2or3(*normal_value, path + ".normal", false, normal, error)) {
+        return false;
+      }
+    }
+    const JsonValue* x_axis_value = nullptr;
+    if (!RequireMember(params, "xAxis", path, x_axis_value, error)) return false;
+    ON_3dVector x_axis;
+    if (!GetVector2or3(*x_axis_value, path + ".xAxis", two_dimensional, x_axis, error)) {
+      return false;
+    }
+    double radius = 0.0;
+    double radius_y = 0.0;
+    if (kind == "ellipse") {
+      const JsonValue* major_value = nullptr;
+      const JsonValue* minor_value = nullptr;
+      if (!RequireMember(params, "majorRadius", path, major_value, error)) return false;
+      if (!RequireMember(params, "minorRadius", path, minor_value, error)) return false;
+      if (!GetNumber(*major_value, path + ".majorRadius", radius, error) ||
+          !GetNumber(*minor_value, path + ".minorRadius", radius_y, error)) {
+        return false;
+      }
+    } else {
+      const JsonValue* radius_value = nullptr;
+      if (!RequireMember(params, "radius", path, radius_value, error)) return false;
+      if (!GetNumber(*radius_value, path + ".radius", radius, error)) return false;
+      radius_y = radius;
+    }
+    double start_angle = 0.0;
+    double end_angle = 2.0 * ON_PI;
+    if (kind != "circle") {
+      const JsonValue* start_value = nullptr;
+      const JsonValue* end_value = nullptr;
+      if (!RequireMember(params, "startAngle", path, start_value, error)) return false;
+      if (!RequireMember(params, "endAngle", path, end_value, error)) return false;
+      if (!GetNumber(*start_value, path + ".startAngle", start_angle, error) ||
+          !GetNumber(*end_value, path + ".endAngle", end_angle, error)) {
+        return false;
+      }
+    }
+    return BuildConicCurveSpec(center, normal, x_axis, radius, radius_y, start_angle,
+                               end_angle, two_dimensional, reversed, kind, path, out,
+                               error);
+  }
+
+  return SetError(error, path + "：不支持的曲线 kind=\"" + kind +
+                              "\"（支持 bspline/nurbs/line/polyline/arc/circle/ellipse）");
 }
 
 bool ParseNurbsSurfaceArrays(const JsonValue& value, const std::string& path,
@@ -1142,11 +1562,14 @@ bool ParseSidecarEdges(const JsonValue& array_value, const std::string& path,
           return SetError(error, item_path + ".domain：必须是长度非 0 的有限区间");
         }
         edge.has_domain = true;
-        edge.domain[0] = domain[0];
-        edge.domain[1] = domain[1];
-        edge.reversed = domain[0] > domain[1];
-        edge.subdomain[0] = std::min(domain[0], domain[1]);
-        edge.subdomain[1] = std::max(domain[0], domain[1]);
+        // R3：曲线是 typed 时，输入的 domain 在类型自然参数域里，换算到 NURBS 域。
+        const CurveSpec& curve_spec =
+            spec.curves3d[static_cast<std::size_t>(edge.curve)];
+        edge.domain[0] = MapTypedParameterToNurbs(curve_spec, domain[0]);
+        edge.domain[1] = MapTypedParameterToNurbs(curve_spec, domain[1]);
+        edge.reversed = edge.domain[0] > edge.domain[1];
+        edge.subdomain[0] = std::min(edge.domain[0], edge.domain[1]);
+        edge.subdomain[1] = std::max(edge.domain[0], edge.domain[1]);
       }
     }
     spec.edges.push_back(edge);
@@ -1184,9 +1607,17 @@ bool ParseSidecarTrims(const JsonValue& array_value, const std::string& path,
             domain[0] >= domain[1]) {
           return SetError(error, item_path + ".curve2d.domain：必须是递增有限区间");
         }
+        // R3：curve2d 若是 typed 曲线（line/arc/ellipse/polyline），输入的
+        // domain 在类型自然参数域里；换算到刚构造出的 NURBS 参数域。
+        const CurveSpec& curve2d_spec = spec.curves2d[static_cast<std::size_t>(trim.curve2d)];
+        const double mapped0 = MapTypedParameterToNurbs(curve2d_spec, domain[0]);
+        const double mapped1 = MapTypedParameterToNurbs(curve2d_spec, domain[1]);
+        if (!(mapped1 > mapped0)) {
+          return SetError(error, item_path + ".curve2d.domain：类型参数域映射后不是递增区间");
+        }
         trim.has_curve2d_domain = true;
-        trim.curve2d_domain[0] = domain[0];
-        trim.curve2d_domain[1] = domain[1];
+        trim.curve2d_domain[0] = mapped0;
+        trim.curve2d_domain[1] = mapped1;
       }
     }
     if (trim.curve2d < 0) {
@@ -1637,11 +2068,14 @@ bool ParseBioGeomDocument(const JsonValue& value, const std::string& path, BrepS
           return SetError(error, item_path + ".domain：必须是长度非 0 的有限区间");
         }
         edge.has_domain = true;
-        edge.domain[0] = domain[0];
-        edge.domain[1] = domain[1];
-        edge.reversed = domain[0] > domain[1];
-        edge.subdomain[0] = std::min(domain[0], domain[1]);
-        edge.subdomain[1] = std::max(domain[0], domain[1]);
+        // R3：同 ParseSidecarEdges；这里曲线表还没拆分，用 all_curves 取 typed 映射。
+        const CurveSpec& curve_spec =
+            all_curves[static_cast<std::size_t>(edge.curve)];
+        edge.domain[0] = MapTypedParameterToNurbs(curve_spec, domain[0]);
+        edge.domain[1] = MapTypedParameterToNurbs(curve_spec, domain[1]);
+        edge.reversed = edge.domain[0] > edge.domain[1];
+        edge.subdomain[0] = std::min(edge.domain[0], edge.domain[1]);
+        edge.subdomain[1] = std::max(edge.domain[0], edge.domain[1]);
       }
     }
     spec.edges.push_back(edge);

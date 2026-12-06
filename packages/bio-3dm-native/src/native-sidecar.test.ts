@@ -26,7 +26,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { findGeoObject } from '@building-in-one/bio-geo'
+import { findGeoObject, validateArchDocument } from '@building-in-one/bio-geo'
 
 import { import3dmFromPath } from './import.ts'
 import {
@@ -378,4 +378,23 @@ test('binaryPath 与 backend=python 同时给出 → unavailable（意图冲突�
       return true
     },
   )
+})
+
+test('R3：native 顶层 typed 曲线按类型落文档（line/polyline/arc/circle→arc/ellipse/nurbs）', async () => {
+  const result = await import3dmFromPath(dummyFile, {
+    binaryPath: fakeBinaryPath,
+    backend: 'native',
+    timeoutMs: 10_000,
+    maxBreps: 0,
+    env: { FAKE_NATIVE_BIN_MODE: 'typed-curves' },
+  })
+  const kinds = result.document.objects.map((object) => object.kind).sort()
+  assert.deepEqual(kinds, ['arc', 'arc', 'ellipse', 'line', 'nurbs-curve', 'polyline'])
+  const ellipse = result.document.objects.find((object) => object.kind === 'ellipse')
+  assert.ok(ellipse !== undefined && ellipse.kind === 'ellipse')
+  // mm → m，半径 3000 mm / 2000 mm。
+  assert.equal(ellipse.majorRadius, 3)
+  assert.equal(ellipse.minorRadius, 2)
+  assert.deepEqual(ellipse.xAxis, [1, 0, 0])
+  assert.deepEqual(validateArchDocument(result.document), [])
 })

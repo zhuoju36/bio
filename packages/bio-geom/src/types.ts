@@ -20,8 +20,18 @@ export type Vec2 = readonly [number, number]
 /** 环类型：outer（外环，每面唯一）/ inner（内环/洞）。 */
 export type LoopKind = 'outer' | 'inner'
 
-/** 曲线：以 `kind` 区分。中性层统一成 3D 结构，2D trim 曲线 `z = 0`。 */
-export type BioGeomCurve = BioGeomLineCurve | BioGeomArcCurve | BioGeomPolylineCurve | BioGeomNurbsCurve
+/**
+ * 曲线：以 `kind` 区分。中性层统一成 3D 结构，2D trim 曲线 `z = 0`。
+ *
+ * R3 起 `line`/`arc`/`ellipse`/`polyline` 都是**一等类型**（与 geom-rs
+ * `Curve` 变体一一对应）；只有无法精确识别的曲线才落成 `nurbs`。
+ */
+export type BioGeomCurve =
+  | BioGeomLineCurve
+  | BioGeomArcCurve
+  | BioGeomEllipseCurve
+  | BioGeomPolylineCurve
+  | BioGeomNurbsCurve
 
 /**
  * 直线段。
@@ -43,6 +53,26 @@ export interface BioGeomArcCurve {
   readonly radius: number
   readonly normal: Vec3
   readonly xAxis: Vec3
+  readonly startAngle: number
+  readonly endAngle: number
+  readonly reversed?: boolean
+}
+
+/**
+ * 椭圆 / 椭圆弧（R3）。
+ *
+ * B-Rep 的 3D 边和 2D pcurve 都可能落在椭圆上（Rhino 的圆孔/椭圆孔 trim）。
+ * 与 geom-rs `Curve::Ellipse` / 文档层 `GeoEllipseCurveShape` 同口径：
+ * `xAxis` 是**长轴方向**（单位向量），角度绕 `normal` 逆时针；整椭圆是
+ * `[0, 2π)`。2D 时 `normal` 恒为 +Z、点为 (u, v)。
+ */
+export interface BioGeomEllipseCurve {
+  readonly kind: 'ellipse'
+  readonly center: Vec3
+  readonly normal: Vec3
+  readonly xAxis: Vec3
+  readonly majorRadius: number
+  readonly minorRadius: number
   readonly startAngle: number
   readonly endAngle: number
   readonly reversed?: boolean

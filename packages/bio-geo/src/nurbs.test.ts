@@ -456,3 +456,83 @@ test('parseArchDocument：当前版本文档直接接受 NURBS，坐标原样保
     [2, 0, 0],
   ])
 })
+
+
+/* ───────────────────── R3：polycurve 作 trim/offset base ───────────────────── */
+
+/** 两段 line 组成的 polycurve（v6 类型化曲线）。 */
+const POLYCURVE = {
+  kind: 'polycurve',
+  id: 'cv-1',
+  layerId: 'ly-1',
+  segments: [
+    { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] },
+    { kind: 'line', start: [1, 0, 0], end: [1, 1, 0] },
+  ],
+  continuity: 'g0',
+  closed: false,
+} as const
+
+test('resolveCurveChain：polycurve 返回逐段 base-polycurve（trim 可用）', () => {
+  const document = documentWith([...points(), POLYCURVE as unknown as GeoObjectDef])
+  assert.deepEqual(validateArchDocument(document), [])
+  const resolution = resolveCurveChain(document, 'cv-1')
+  assert.equal(resolution.ok, true)
+  if (!resolution.ok) return
+  const base = resolution.steps[0]
+  assert.ok(base !== undefined && base.type === 'base-polycurve')
+  assert.equal(base.segments.length, 2)
+  assert.equal(base.segmentDomains.length, 2)
+  // 每段都是精确 NURBS：一次曲线、两个极点。
+  for (const spec of base.segments) {
+    assert.equal(spec.kind, 'nurbs')
+    assert.equal(spec.degree, 1)
+    assert.equal(spec.poles.length, 2)
+  }
+  // 段域首尾相接、严格递增。
+  const first = base.segmentDomains[0]
+  const second = base.segmentDomains[1]
+  assert.ok(first !== undefined && second !== undefined)
+  assert.ok(second[0] >= first[1])
+  assert.equal(base.closed, false)
+})
+
+test('resolveCurveChain：trimmed(polycurve) 的链是 base-polycurve → trim', () => {
+  const trimmed = {
+    kind: 'trimmed-curve',
+    id: 'cv-2',
+    layerId: 'ly-1',
+    source: 'cv-1',
+    start: 0.2,
+    end: 0.8,
+  } as const
+  const document = documentWith([
+    ...points(),
+    POLYCURVE as unknown as GeoObjectDef,
+    trimmed as unknown as GeoObjectDef,
+  ])
+  assert.deepEqual(validateArchDocument(document), [])
+  const chain = resolveCurveChain(document, 'cv-2')
+  assert.equal(chain.ok, true)
+  if (!chain.ok) return
+  assert.deepEqual(
+    chain.steps.map((step) => step.type),
+    ['base-polycurve', 'trim'],
+  )
+})
+
+test('polycurve 不能作 offset base：校验器给可读改法', () => {
+  const offset = {
+    kind: 'offset-curve',
+    id: 'cv-3',
+    layerId: 'ly-1',
+    source: 'cv-1',
+    distance: 0.5,
+  }
+  const issues = validateArchDocument(
+    dirtyDocument([...points(), POLYCURVE, offset]),
+  )
+  const issue = issues.find((item) => item.code === 'geo-offset-curve-invalid')
+  assert.ok(issue !== undefined, JSON.stringify(issues.map((item) => item.code)))
+  assert.match(issue.message, /polycurve|圆\/弧\/椭圆/)
+})

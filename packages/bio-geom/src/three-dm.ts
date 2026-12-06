@@ -14,12 +14,20 @@
  *
  * 有理曲线/曲面的 3dm `poles` 是**齐次坐标**（OpenNURBS 口径），中性层
  * `controlPoints` 是欧氏坐标；导入除以权、回写乘以权，两侧都不能漏。
+ *
+ * R3 类型化曲线：sidecar 在 NURBS 字段之外追加 `curveType` / `typedCurve`，
+ * `topology.edges[]` 追加 `typedDomain`。导入时优先建 `line`/`arc`/`ellipse`/
+ * `polyline`，无 typed（或只有子区间/字段非法）时保持 `nurbs`；被 edge 引用的
+ * 曲线只有**每条 edge 都带 typedDomain** 才切换参数域，否则整条退回 NURBS。
+ * 回写时类型化曲线直接写 `kind:"line"|…` + `typedCurve`（不转 NURBS），C++ /
+ * geom-rs 两条写回通道都按类型参数精确重建。
  */
 
 import type {
   BioGeomBrep,
   BioGeomCurve,
   BioGeomEdge,
+  BioGeomEllipseCurve,
   BioGeomFace,
   BioGeomLoop,
   BioGeomNurbsCurve,
@@ -234,10 +242,17 @@ function importTopology(value: unknown): DraftBrep {
   for (let index = 0; index < surfaceValues.length; index += 1) {
     surfaces.push(parseSurface(surfaceValues[index], `topology.surfaces[${index}]`))
   }
-  const curves: BioGeomCurve[] = []
+  // 曲线先按“NURBS + 可选 typed”成对解析；等 edge 读完再决定用哪一种
+  // （被 edge 引用的曲线，只有每条 edge 都带 typedDomain 时才切类型参数域）。
+  const parsedCurves: ParsedCurvePair[] = []
   for (let index = 0; index < curveValues.length; index += 1) {
-    curves.push(parseCurve(curveValues[index], `topology.curves[${index}]`, 3))
+    parsedCurves.push(parseCurvePair(curveValues[index], `topology.curves[${index}]`, 3))
   }
+  const useTyped: boolean[] = parsedCurves.map((pair) => pair.typed !== undefined && pair.nurbs !== undefined)
+  // typed-only 曲线（我们自己回写的形态）没有 NURBS 兜底，参数域本来就是 typed 域。
+  const typedOnly: boolean[] = parsedCurves.map(
+    (pair) => pair.typed !== undefined && pair.nurbs === undefined,
+  )
   const vertices: BioGeomVertex[] = []
   for (let index = 0; index < vertexValues.length; index += 1) {
     const vertex = record(vertexValues[index], `topology.vertices[${index}]`)
@@ -275,6 +290,22 @@ function importTopology(value: unknown): DraftBrep {
       if (t0 === t1) fail('edge.domain', `${path}.domain`, 'edge 参数域长度不能为 0')
       domain = [t0, t1]
     }
+    // R3：被 edge 引用的曲线只要有任一条 edge 没给 typedDomain，就不能切 typed
+    // （否则 edge.domain 与曲线参数化错位）。
+    if (useTyped[curve] === true && typedOnly[curve] !== true) {
+      const typedDomain = edge['typedDomain']
+      if (typedDomain === undefined || typedDomain === null) {
+        useTyped[curve] = false
+      } else {
+        if (!Array.isArray(typedDomain) || typedDomain.length !== 2) {
+          fail('edge.typedDomain', `${path}.typedDomain`, 'typedDomain 必须是长度 2 的数组')
+        }
+        const s0 = num(typedDomain[0], `${path}.typedDomain[0]`)
+        const s1 = num(typedDomain[1], `${path}.typedDomain[1]`)
+        if (s0 === s1) fail('edge.typedDomain', `${path}.typedDomain`, 'typedDomain 长度不能为 0')
+        domain = [s0, s1]
+      }
+    }
     const tolerance = positiveTolerance(edge['tolerance'], `${path}.tolerance`, DEFAULT_BREP_TOLERANCE)
     edges.push({
       curve,
@@ -285,6 +316,11 @@ function importTopology(value: unknown): DraftBrep {
     })
   }
 
+  // 曲线定稿必须在 edge 读完之后：edge 缺 typedDomain 会把对应曲线降回 NURBS，
+  // 反过来 edge.domain 才能与曲线参数化一致。
+  const curves: BioGeomCurve[] = parsedCurves.map((pair, index) =>
+    useTyped[index] === true ? (pair.typed as BioGeomCurve) : (pair.nurbs ?? (pair.typed as BioGeomCurve)),
+  )
   const trims: BioGeomTrim[] = []
   for (let index = 0; index < trimValues.length; index += 1) {
     const path = `topology.trims[${index}]`
@@ -592,10 +628,163 @@ function parseNurbsSurface(value: Record<string, unknown>, path: string): BioGeo
   }
 }
 
-function parseCurve(value: unknown, path: string, dimension: 2 | 3): BioGeomCurve {
+/** 一条曲线在 sidecar 行里的两种形态（NURBS 权威 + 可选 typed 替身）。 */
+interface ParsedCurvePair {
+  /** `kind:"bspline"` 的 NURBS 表示；typed-only 行没有。 */
+  readonly nurbs?: BioGeomCurve
+  /** 类型化表示（`curveType` + `typedCurve`，或 `kind` 本身就是类型化曲线）。 */
+  readonly typed?: BioGeomCurve
+}
+
+/** 类型名是否是 R3 类型化曲线。 */
+function isTypedCurveKind(kind: string): boolean {
+  return kind === 'line' || kind === 'polyline' || kind === 'arc' || kind === 'ellipse'
+}
+
+/** `typedCurve` 参数在 `typedCurve` 子对象里（geom-core）或平铺（bio-geom）。 */
+function typedCurveParams(
+  value: Record<string, unknown>,
+  path: string,
+): Record<string, unknown> {
+  const nested = value['typedCurve']
+  return nested === undefined ? value : record(nested, `${path}.typedCurve`)
+}
+
+/** 由类型名 + 参数重建 `BioGeomCurve`；字段非法直接报错（写回方的数据必须自洽）。 */
+function parseTypedCurveFields(
+  kind: string,
+  value: Record<string, unknown>,
+  path: string,
+  dimension: 2 | 3,
+): BioGeomCurve {
+  const params = typedCurveParams(value, path)
+  const reversed = bool(value['reversed'], `${path}.reversed`, false)
+  const unitVec = (point: Vec3): Vec3 => {
+    const length = Math.hypot(point[0], point[1], point[2])
+    if (!(length > 0)) fail('value.degenerate', `${path}.normal`, '方向向量不能是零向量')
+    return [point[0] / length, point[1] / length, point[2] / length]
+  }
+  switch (kind) {
+    case 'line': {
+      const start = vec2or3(params['start'], `${path}.start`, dimension)
+      const end = vec2or3(params['end'], `${path}.end`, dimension)
+      if (start[0] === end[0] && start[1] === end[1] && start[2] === end[2]) {
+        fail('curve.degenerate', path, '直线起点与终点重合')
+      }
+      return { kind: 'line', start, end, reversed }
+    }
+    case 'polyline': {
+      const points = array(params['points'], `${path}.points`).map((point, index) =>
+        vec2or3(point, `${path}.points[${index}]`, dimension),
+      )
+      if (points.length < 2) fail('curve.control-points', `${path}.points`, '折线至少需要 2 点')
+      return {
+        kind: 'polyline',
+        points,
+        closed: bool(params['closed'], `${path}.closed`, false),
+        reversed,
+      }
+    }
+    case 'arc': {
+      const center = vec2or3(params['center'], `${path}.center`, dimension)
+      const radius = num(params['radius'], `${path}.radius`)
+      if (!(radius > 0)) fail('radius.non-positive', `${path}.radius`, '圆弧半径必须是有限正数')
+      const normal: Vec3 =
+        dimension === 2 ? [0, 0, 1] : unitVec(vec3(params['normal'], `${path}.normal`))
+      const xAxis = unitVec(vec2or3(params['xAxis'], `${path}.xAxis`, dimension))
+      const startAngle = num(params['startAngle'], `${path}.startAngle`)
+      const endAngle = num(params['endAngle'], `${path}.endAngle`)
+      if (!(endAngle > startAngle)) {
+        fail('curve.angle-order', `${path}.endAngle`, '圆弧必须满足 endAngle > startAngle')
+      }
+      return { kind: 'arc', center, radius, normal, xAxis, startAngle, endAngle, reversed }
+    }
+    case 'ellipse': {
+      const center = vec2or3(params['center'], `${path}.center`, dimension)
+      const majorRadius = num(params['majorRadius'], `${path}.majorRadius`)
+      const minorRadius = num(params['minorRadius'], `${path}.minorRadius`)
+      if (!(majorRadius > 0) || !(minorRadius > 0) || minorRadius > majorRadius) {
+        fail('radius.non-positive', `${path}.majorRadius`, '椭圆必须满足 majorRadius >= minorRadius > 0')
+      }
+      const normal: Vec3 =
+        dimension === 2 ? [0, 0, 1] : unitVec(vec3(params['normal'], `${path}.normal`))
+      const xAxis = unitVec(vec2or3(params['xAxis'], `${path}.xAxis`, dimension))
+      const startAngle = num(params['startAngle'], `${path}.startAngle`)
+      const endAngle = num(params['endAngle'], `${path}.endAngle`)
+      if (!(endAngle > startAngle)) {
+        fail('curve.angle-order', `${path}.endAngle`, '椭圆弧必须满足 endAngle > startAngle')
+      }
+      return {
+        kind: 'ellipse',
+        center,
+        normal,
+        xAxis,
+        majorRadius,
+        minorRadius,
+        startAngle,
+        endAngle,
+        reversed,
+      }
+    }
+    default:
+      return fail('curve.kind', `${path}.kind`, `不支持的曲线 kind：${kind}`)
+  }
+}
+
+/** 曲线对象是否是“整条曲线”（`domain` 缺省或等于 NURBS 结点域）。 */
+function usesFullCurveDomain(curve: Record<string, unknown>, path: string): boolean {
+  const domain = curve['domain']
+  if (domain === undefined || domain === null) return true
+  if (!Array.isArray(domain) || domain.length !== 2) return false
+  const t0 = num(domain[0], `${path}.domain[0]`)
+  const t1 = num(domain[1], `${path}.domain[1]`)
+  const degree = int(curve['degree'], `${path}.degree`)
+  // sidecar 的 knots 是 distinct + multiplicities（压缩形），先展开。
+  const knots = expandKnots(
+    array(curve['knots'], `${path}.knots`),
+    array(curve['multiplicities'], `${path}.multiplicities`),
+    `${path}.knots`,
+  )
+  const poles = array(curve['poles'] ?? curve['controlPoints'], `${path}.poles`)
+  const startKnot = knots[degree]
+  const endKnot = knots[poles.length]
+  if (typeof startKnot !== 'number' || typeof endKnot !== 'number') return false
+  const scale = Math.max(Math.abs(startKnot), Math.abs(endKnot), 1)
+  const epsilon = 1e-9 * scale
+  return Math.abs(t0 - startKnot) <= epsilon && Math.abs(t1 - endKnot) <= epsilon
+}
+
+/** 解析一条曲线：NURBS（bspline）+ 可选 typed（R3）。 */
+function parseCurvePair(value: unknown, path: string, dimension: 2 | 3): ParsedCurvePair {
   const curve = record(value, path)
   const kind = text(curve['kind'], `${path}.kind`)
+  if (isTypedCurveKind(kind)) {
+    return { typed: parseTypedCurveFields(kind, curve, path, dimension) }
+  }
   if (kind !== 'bspline') fail('curve.kind', `${path}.kind`, `不支持的曲线 kind：${kind}`)
+  const nurbs = parseBsplineCurve(curve, path, dimension)
+  const curveType = curve['curveType']
+  if (typeof curveType === 'string' && isTypedCurveKind(curveType) && usesFullCurveDomain(curve, path)) {
+    return { nurbs, typed: parseTypedCurveFields(curveType, curve, path, dimension) }
+  }
+  return { nurbs }
+}
+
+/** 单条曲线：优先 typed，回退 NURBS。 */
+function parseCurve(value: unknown, path: string, dimension: 2 | 3): BioGeomCurve {
+  const pair = parseCurvePair(value, path, dimension)
+  const curve = pair.typed ?? pair.nurbs
+  if (curve === undefined) fail('curve.kind', path, '曲线既没有 NURBS 也没有 typed 表示')
+  return curve
+}
+
+/** `kind:"bspline"`（sidecar 口径）→ `BioGeomNurbsCurve`。 */
+function parseBsplineCurve(
+  curve: Record<string, unknown>,
+  path: string,
+  dimension: 2 | 3,
+): BioGeomCurve {
+
   const degree = int(curve['degree'], `${path}.degree`)
   const poleValues = array(curve['poles'], `${path}.poles`)
   if (poleValues.length === 0) fail('nurbs.control-points', `${path}.poles`, 'NURBS 曲线控制点不能为空')
@@ -936,11 +1125,20 @@ function requireCurve(brep: BioGeomBrep, index: number, path: string): BioGeomCu
 }
 
 function curveDomain(curve: BioGeomCurve): readonly [number, number] | undefined {
-  if (curve.kind !== 'nurbs') return undefined
-  const start = curve.knots[curve.degree]
-  const end = curve.knots[curve.controlPoints.length]
-  if (start === undefined || end === undefined) return undefined
-  return [start, end]
+  switch (curve.kind) {
+    case 'line':
+    case 'polyline':
+      return [0, 1]
+    case 'arc':
+    case 'ellipse':
+      return [curve.startAngle, curve.endAngle]
+    case 'nurbs': {
+      const start = curve.knots[curve.degree]
+      const end = curve.knots[curve.controlPoints.length]
+      if (start === undefined || end === undefined) return undefined
+      return [start, end]
+    }
+  }
 }
 
 function surfaceToThreeDm(surface: BioGeomSurface): Record<string, unknown> {
@@ -998,9 +1196,59 @@ function homogeneousPoint(point: Vec3, surface: BioGeomNurbsSurface, weight: unk
   return [point[0] * w, point[1] * w, point[2] * w]
 }
 
+/**
+ * 曲线 → sidecar 行。
+ *
+ * R3：类型化曲线写成 `kind:"line"|"polyline"|"arc"|"ellipse"` + `typedCurve`
+ * 参数（参数不转 NURBS，避免在 TS 里重写一遍二次曲线数学）；`nurbs` 仍写成
+ * `kind:"bspline"`。两条通道都吃：C++ `--write-brep-json` 按类型参数精确重建
+ * 曲线，geom-rs `three_dm` 也按 typed 建 `Curve`。
+ */
 function curveToThreeDm(curve: BioGeomCurve, dimension: 2 | 3): Record<string, unknown> {
-  if (curve.kind !== 'nurbs') {
-    fail('curve.kind', 'curve', `不支持的曲线 kind：${curve.kind}（3dm 只写回 NURBS）`)
+  const point = (value: Vec3): number[] =>
+    dimension === 2 ? [value[0], value[1]] : [value[0], value[1], value[2]]
+  switch (curve.kind) {
+    case 'line':
+      return {
+        kind: 'line',
+        reversed: curve.reversed === true,
+        typedCurve: { start: point(curve.start), end: point(curve.end) },
+      }
+    case 'polyline':
+      return {
+        kind: 'polyline',
+        reversed: curve.reversed === true,
+        typedCurve: { points: curve.points.map(point), closed: curve.closed },
+      }
+    case 'arc':
+      return {
+        kind: 'arc',
+        reversed: curve.reversed === true,
+        typedCurve: {
+          center: point(curve.center),
+          ...(dimension === 2 ? {} : { normal: point(curve.normal) }),
+          xAxis: point(curve.xAxis),
+          radius: curve.radius,
+          startAngle: curve.startAngle,
+          endAngle: curve.endAngle,
+        },
+      }
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        reversed: curve.reversed === true,
+        typedCurve: {
+          center: point(curve.center),
+          ...(dimension === 2 ? {} : { normal: point(curve.normal) }),
+          xAxis: point(curve.xAxis),
+          majorRadius: curve.majorRadius,
+          minorRadius: curve.minorRadius,
+          startAngle: curve.startAngle,
+          endAngle: curve.endAngle,
+        },
+      }
+    case 'nurbs':
+      break
   }
   const { knots, multiplicities } = collapseKnots(curve.knots)
   const poles = curve.controlPoints.map((point, index) => {
@@ -1053,6 +1301,25 @@ function edgeVertexPoint(brep: BioGeomBrep, trim: BioGeomTrim, start: boolean): 
   return index === undefined ? undefined : brep.vertices[index]?.point
 }
 
+function ellipseCurvePoint(curve: BioGeomEllipseCurve, angle: number): Vec3 {
+  const yAxisCross = [
+    curve.normal[1] * curve.xAxis[2] - curve.normal[2] * curve.xAxis[1],
+    curve.normal[2] * curve.xAxis[0] - curve.normal[0] * curve.xAxis[2],
+    curve.normal[0] * curve.xAxis[1] - curve.normal[1] * curve.xAxis[0],
+  ] as const
+  return [
+    curve.center[0] +
+      curve.xAxis[0] * curve.majorRadius * Math.cos(angle) +
+      yAxisCross[0] * curve.minorRadius * Math.sin(angle),
+    curve.center[1] +
+      curve.xAxis[1] * curve.majorRadius * Math.cos(angle) +
+      yAxisCross[1] * curve.minorRadius * Math.sin(angle),
+    curve.center[2] +
+      curve.xAxis[2] * curve.majorRadius * Math.cos(angle) +
+      yAxisCross[2] * curve.minorRadius * Math.sin(angle),
+  ]
+}
+
 function directedCurvePoint(curve: BioGeomCurve | undefined, start: boolean): Vec3 | undefined {
   if (curve === undefined) return undefined
   const forward = start !== (curve.reversed === true)
@@ -1064,6 +1331,9 @@ function directedCurvePoint(curve: BioGeomCurve | undefined, start: boolean): Ve
       return forward ? curve.points[0] : curve.points[curve.points.length - 1]
     case 'arc':
       return undefined
+    case 'ellipse':
+      // 参数角端点可解析求值：P(θ) = C + major·cosθ·X + minor·sinθ·Y。
+      return ellipseCurvePoint(curve, forward ? curve.startAngle : curve.endAngle)
     case 'nurbs': {
       const degree = curve.degree
       if (curve.controlPoints.length < degree + 1) return undefined
