@@ -2,18 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  arcToNurbs,
   circleToNurbs,
   cloneArchDocument,
   closedCurvePointCount,
   closedCurvePoints,
   curveBounds,
   curveLength,
-  curvePrimitive,
+  curveKindOf,
   documentBounds,
   documentStats,
   effectiveGeoStyle,
-  ellipseToNurbs,
   emptyArchDocument,
   findGeoObject,
   findLayer,
@@ -83,7 +81,7 @@ function nurbsCircle(id: string, center: Vec3, normal: Vec3, radius: number): Ge
 function validDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -122,14 +120,12 @@ function withObjects(objects: readonly unknown[]): unknown {
  * - 样条：三个共线拟合点 → 直线，长度 2。
  */
 function curveDocument(): ArchDocument {
-  const circle = circleToNurbs([0, 0, 0], [0, 0, 2], 2)
-  const arc = arcToNurbs([0, 0, 0], [0, 0, 1], 1, 0, Math.PI)
-  const ellipse = ellipseToNurbs([0, 0, 0], [0, 0, 1], 4, 2, 0)
+  // v6：曲线是类型化 union；cv-4 故意留成自由 NURBS，锁“认不出就保留 NURBS”。
   const spline = splineToNurbs([[2, 1, 0], [3, 1, 0], [4, 1, 0]], false)
-  assert.ok(circle && arc && ellipse && spline)
+  assert.ok(spline)
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -142,9 +138,41 @@ function curveDocument(): ArchDocument {
       { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [2, 1, 0] },
       { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [3, 1, 0] },
       { kind: 'point', id: 'pt-7', layerId: 'ly-1', point: [4, 1, 0] },
-      { ...circle, id: 'cv-1', layerId: 'ly-1' },
-      { ...arc, id: 'cv-2', layerId: 'ly-1' },
-      { ...ellipse, id: 'cv-3', layerId: 'ly-1' },
+      // cv-1 整圆（扫角 2π 的 arc）
+      {
+        kind: 'arc',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 2,
+        startAngle: 0,
+        endAngle: Math.PI * 2,
+      },
+      // cv-2 半圆弧
+      {
+        kind: 'arc',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 1,
+        startAngle: 0,
+        endAngle: Math.PI,
+      },
+      // cv-3 椭圆
+      {
+        kind: 'ellipse',
+        id: 'cv-3',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        xAxis: [1, 0, 0],
+        majorRadius: 4,
+        minorRadius: 2,
+        startAngle: 0,
+        endAngle: Math.PI * 2,
+      },
       { ...spline, id: 'cv-4', layerId: 'ly-1' },
     ],
     counters: { point: 7, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
@@ -173,7 +201,7 @@ test('畸形输入不抛异常且逐条报错', () => {
 
   const deepMalformed: unknown = {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -338,7 +366,7 @@ test('查询与几何数字', () => {
 test('闭合 nurbs 折线周长包含回边', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -361,7 +389,7 @@ test('闭合 nurbs 折线周长包含回边', () => {
 test('退化面的法向与面积', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -461,7 +489,7 @@ test('文档统计与空文档', () => {
     blocks: 0,
   })
   const empty = emptyArchDocument()
-  assert.equal(empty.version, 5)
+  assert.equal(empty.version, 6)
   assert.equal(empty.tolerance, 1e-6)
   assert.deepEqual(empty.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   assert.deepEqual(empty.objects, [])
@@ -492,7 +520,7 @@ test('曲线族：合法文档零错误、引用与统计', () => {
 function docOf(objects: readonly unknown[]): unknown {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -509,28 +537,21 @@ function closeTo(actual: number, expected: number, tolerance = 1e-6): void {
   )
 }
 
-test('nurbs-curve：带/不带 primitive 都合法，长度/采样按 NURBS 真值', () => {
+test('类型化曲线文档：arc/ellipse 长度/采样/闭合、自由 NURBS 兜底', () => {
   const document = curveDocument()
   assert.deepEqual(validateArchDocument(document), [])
 
-  // 构造器都带 primitive；提示与几何一致，校验不报 mismatch。
-  for (const id of ['cv-1', 'cv-2', 'cv-3', 'cv-4']) {
-    const curve = findGeoObject(document, id)
-    assert.ok(curve !== undefined && curve.kind === 'nurbs-curve')
-    assert.ok(curve.primitive !== undefined, `${id} 构造器应带 primitive 提示`)
-  }
-
-  // 圆：周长 4π，采样 65 点（4 个节点区间 × 16 段 + 首点）且全部落在半径 2 上。
+  // cv-1 整圆：周长 4π，采样 65 点（64 段 + 首点）且全部落在半径 2 上。
   const circle = findGeoObject(document, 'cv-1')
-  assert.ok(circle !== undefined)
+  assert.ok(circle !== undefined && circle.kind === 'arc')
   closeTo(curveLength(document, circle) ?? Number.NaN, 4 * Math.PI, 1e-9)
   const circleSamples = sampleCurve(document, circle)
   assert.equal(circleSamples.length, 65)
   for (const point of circleSamples) closeTo(Math.hypot(point[0], point[1]), 2, 1e-9)
 
-  // 弧：半圆弧长 π，首尾就是构造时的起止点。
+  // cv-2 半圆弧：弧长 π，首尾就是构造时的起止点。
   const arc = findGeoObject(document, 'cv-2')
-  assert.ok(arc !== undefined)
+  assert.ok(arc !== undefined && arc.kind === 'arc')
   closeTo(curveLength(document, arc) ?? Number.NaN, Math.PI, 1e-9)
   const arcSamples = sampleCurve(document, arc)
   assert.deepEqual(arcSamples[0], [1, 0, 0])
@@ -539,10 +560,10 @@ test('nurbs-curve：带/不带 primitive 都合法，长度/采样按 NURBS 真�
   closeTo(arcEnd[0], -1)
   closeTo(arcEnd[1], 0)
 
-  // 椭圆：周长、包围盒；闭合曲线能直接当曲面轮廓。
+  // cv-3 椭圆：周长、包围盒；闭合曲线能直接当曲面轮廓。
   const ellipse = findGeoObject(document, 'cv-3')
-  assert.ok(ellipse !== undefined)
-  closeTo(curveLength(document, ellipse) ?? Number.NaN, 19.37689643226017, 1e-7)
+  assert.ok(ellipse !== undefined && ellipse.kind === 'ellipse')
+  closeTo(curveLength(document, ellipse) ?? Number.NaN, 19.37689643226017, 1e-6)
   const ellipseBound = curveBounds(document, ellipse)
   assert.ok(ellipseBound)
   closeTo(ellipseBound.min[0], -4)
@@ -551,37 +572,25 @@ test('nurbs-curve：带/不带 primitive 都合法，长度/采样按 NURBS 真�
   closeTo(ellipseBound.max[1], 2)
   assert.equal(closedCurvePoints(document, ellipse)?.length, 64)
 
-  // 样条：共线拟合点 → 直线，长度 2；primitive 提示为 spline。
+  // cv-4 自由 NURBS：几何是样条，但类型就是 nurbs-curve（不硬分类）。
   const spline = findGeoObject(document, 'cv-4')
-  assert.ok(spline !== undefined)
+  assert.ok(spline !== undefined && spline.kind === 'nurbs-curve')
   closeTo(curveLength(document, spline) ?? Number.NaN, 2, 1e-9)
-  assert.ok(spline.kind === 'nurbs-curve')
-  assert.equal(curvePrimitive(spline)?.kind, 'spline')
+  assert.equal(curveKindOf(spline), 'nurbs')
   assert.equal(nurbsControlPoints(document, spline)?.length, spline.controlPoints.length)
+  // 圆弧/椭圆没有独立“控制网”字段，不伪造极点。
+  assert.equal(nurbsControlPoints(document, circle), undefined)
+  closeTo(curveLength(document, circle) ?? Number.NaN, 4 * Math.PI, 1e-9)
 
-  // 不带 primitive：几何仍是同一条 NURBS，校验合法、查询结果不变。
-  const bare = document.objects.map((object) => {
-    if (object.kind !== 'nurbs-curve' || object.id !== 'cv-1') return object
-    const { primitive: _primitive, ...rest } = object
-    return rest as GeoNurbsCurveDef
-  })
-  const bareDocument: ArchDocument = { ...document, objects: bare }
-  assert.deepEqual(validateArchDocument(bareDocument), [])
-  const bareCircle = findGeoObject(bareDocument, 'cv-1')
-  assert.ok(bareCircle !== undefined)
-  assert.equal(bareCircle.kind === 'nurbs-curve' && bareCircle.primitive, undefined)
-  closeTo(curveLength(bareDocument, bareCircle) ?? Number.NaN, 4 * Math.PI, 1e-9)
-  assert.equal(sampleCurve(bareDocument, bareCircle).length, 65)
-  assert.equal(closedCurvePointCount(bareDocument, bareCircle), 64)
-
-  // 自由 NURBS（无提示、非闭合）：closedCurvePoints 返回 undefined。
+  // 自由 NURBS（非闭合）：closedCurvePoints 返回 undefined。
   const lineDocument = docOf([
     { kind: 'nurbs-curve', ...lineToNurbs([0, 0, 0], [1, 0, 0]), id: 'cv-1', layerId: 'ly-1' },
   ])
   assert.deepEqual(validateArchDocument(lineDocument), [])
-  const line = findGeoObject(isArchDocument(lineDocument) ? lineDocument : validDocument(), 'cv-1')
+  assert.ok(isArchDocument(lineDocument))
+  const line = findGeoObject(lineDocument, 'cv-1')
   assert.ok(line !== undefined)
-  assert.equal(closedCurvePoints(document, findGeoObject(document, 'cv-2') ?? line), undefined)
+  assert.equal(closedCurvePoints(lineDocument, line), undefined)
 })
 
 test('图层校验：空表、id、重名、颜色、布尔、order、父引用、环、当前层、对象归属', () => {
@@ -745,7 +754,7 @@ test('图层查询与 ByLayer：可见/锁定/颜色覆盖、对象计数、可�
 function surfaceDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -1366,7 +1375,7 @@ test('修剪/缝合曲面：resolveSurfaceChain 给出可从内到外重放的�
 function chainDocument(center: Vec3 = [0, 0, 0]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -1443,7 +1452,7 @@ test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/�
   )
   assert.ok(
     splineOffset.some(
-      (issue) => issue.code === 'geo-offset-curve-invalid' && issue.message.includes('spline'),
+      (issue) => issue.code === 'geo-offset-curve-invalid' && issue.message.includes('nurbs-curve'),
     ),
     `期望样条 offset 被拒，实际：${splineOffset.map((issue) => issue.message).join(' | ')}`,
   )
@@ -1565,7 +1574,7 @@ test('曲线链 spec：base 是 nurbs 坐标 + 从内到外的 trim/offset，引
   // 非曲线目标：ok:false + 可操作的中文原因（不是空数组或抛错）。
   const pointResult = resolveCurveChain(validDocument(), 'pt-1')
   assert.equal(pointResult.ok, false)
-  if (!pointResult.ok) assert.ok(pointResult.reason.includes('不是可内核化的曲线'))
+  if (!pointResult.ok) assert.ok(pointResult.reason.includes('无法解析成内核曲线 spec'))
 
   // 缺失引用与环同样返回 ok:false。
   const missing = resolveCurveChain(

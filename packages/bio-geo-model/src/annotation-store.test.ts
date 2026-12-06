@@ -370,13 +370,13 @@ test('旧版本文档被拒绝；当前版本缺 counters.annotation 由写闸�
 
   // 当前版本缺字段：校验/load 都拒绝，不静默补 0。
   assert.ok(
-    validateArchDocument({ ...raw, version: 5, counters }).some(
+    validateArchDocument({ ...raw, version: 6, counters }).some(
       (issue) => issue.code === 'geo-counters-invalid',
     ),
   )
   const reopened = new GeoStore()
   expectStoreError(
-    () => reopened.load({ ...raw, version: 5, counters } as unknown as ArchDocument),
+    () => reopened.load({ ...raw, version: 6, counters } as unknown as ArchDocument),
     'geo-invalid-document',
   )
   // 旧版本（v4 缺 counters.annotation）同样直接拒绝。

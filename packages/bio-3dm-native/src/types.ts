@@ -324,7 +324,7 @@ export interface Native3dmHeaderRecord {
  */
 export interface Native3dmObjectRecord {
   readonly type: 'object'
-  /** Rhino 类型名的小写形式：point/line/polyline/arc/spline/circle/mesh/extrusion；
+  /** Rhino 类型名的小写形式：point/line/polyline/arc/spline/circle/ellipse/mesh/extrusion；
    * 不支持的模块（brep/instance-reference/…）也会给出，便于聚合统计。 */
   readonly kind: string
   /** 3dm 对象 GUID；仅用于排障，ArchDocument 的 id 由计数器重新编号。 */
@@ -355,6 +355,12 @@ export interface Native3dmObjectRecord {
   readonly center?: readonly number[]
   readonly normal?: readonly number[]
   readonly radius?: number
+  /** ellipse（可选；旧 sidecar 不产出）：center/normal + 长短轴 + 角度。 */
+  readonly majorRadius?: number
+  readonly minorRadius?: number
+  readonly rotation?: number
+  readonly startAngle?: number
+  readonly endAngle?: number
   /** mesh：扁平数组，positions 为 x,y,z 连续；indices 每 3 个一三角。 */
   readonly positions?: readonly number[]
   readonly indices?: readonly number[]

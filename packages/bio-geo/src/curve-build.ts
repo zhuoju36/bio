@@ -1,38 +1,35 @@
 /**
- * 初等曲线 → **精确有理 NURBS** 的构造器（曲线统一 Stage 1）。
+ * 曲线构造器：**类型化曲线**（v6）与它们的**精确有理 NURBS** 表示（内核/交换格式）。
  *
- * 背景：曲线统一后文档只以 `nurbs-curve` 存几何真值，初等曲线参数（`line` /
- * `polyline` / `circle` / `arc` / `ellipse` / `spline`）降级为 `primitive` 提示。
- * 本模块把每种初等曲线**按数学定义精确**地写成极点 + 权 + 节点，而不是用采样
- * 点拟合——采样会丢掉"这是圆/弧/椭圆"的精确性，之后的捕捉、精确 offset、
- * 起止角和导出都会跟着错。
+ * v6 起文档曲线是类型化 union（`line/arc/ellipse/polyline/polycurve/nurbs-curve`），
+ * `kind` 就是几何类型本身。本模块同时提供两层能力：
+ * 1. **类型化构造器**（`lineCurveShape` / `arcCurveShape` / `ellipseCurveShape` /
+ *    `polylineCurveShape` / `polyCurveShape`）：只做参数与退化检查，不转 NURBS；
+ *    保存/撤销/命中测试/属性面板都直接用它们。
+ * 2. **精确 NURBS 转换**（`lineToNurbs` / `arcToNurbs` / …、`curveShapeToNurbs`）：
+ *    按数学定义把类型化曲线写成极点 + 权 + 节点，供**尚未类型化的内核**
+ *    （R3 才接 geom-rs typed 曲线）与 3dm/glTF 等交换格式使用，不是采样拟合。
  *
  * 为什么闭曲线用**周期**表示而不是"首尾极点重合"的 clamped 表示：
- * `bio-geo` 的 `nurbs-curve` 校验明确禁止重复极点（`nurbs.test.ts` 锁死了这条：
- * 同一极点只能出现一次，周期/闭合由 periodic + 首尾重数表达）。圆/椭圆/闭合
- * 折线/闭合样条如果用 clamped 形式，首尾极点必然重合，必然无法通过文档校验。
- * 周期形式是 OCCT 自身的闭合 B 样条口径（`sum(mults) - mults[0] = poles`），
- * 且与 clamped 形式表示同一个几何：以圆心 8 极点表示为例，OCCT
- * `Geom_BSplineCurve(... periodic=true)` 在 65 个采样点上与解析圆的半径误差
- * ≤ 2.3e-16（本文件构造的节点/重数/权正是这套参数）。
+ * `bio-geo` 的 `nurbs-curve` 校验明确禁止重复极点。圆/椭圆/闭合折线的周期形式
+ * 是 OCCT 自身口径（`sum(mults) - mults[0] = poles`），与 clamped 表示同一个几何。
  *
- * 所有构造器返回 `GeoNurbsCurveShape`（**不含 id/layerId**）：id 与图层由调用
- * 方按 `nextGeoObjectId` 补，构造器不猜计数器状态。退化输入（半径非正、法向
- * 为零、点数不足、相邻点重合等）返回 `undefined`，与 `bio-3dm` 的
- * `buildConicNurbs` 同口径——不抛异常。
- *
- * 本模块的向量数学与 `query.ts` 的私有 helper、`bio-3dm/src/basis.ts` 同口径
- * （bio-geo 不能反向依赖 bio-3dm）；Stage 2 可上移成共享数学模块。
+ * 所有 shape 构造器返回**不含 id/layerId** 的纯几何；id 与图层由调用方补。
+ * 退化输入（半径非正、法向为零、点数不足、相邻点重合等）返回 `undefined`，
+ * 不抛异常。
  */
-import type { GeoNurbsCurveDef, Vec3 } from './types.ts'
+import type {
+  GeoArcCurveShape,
+  GeoCurveShape,
+  GeoEllipseCurveShape,
+  GeoLineCurveShape,
+  GeoNurbsCurveShape,
+  GeoPolyCurveShape,
+  GeoPolylineCurveShape,
+  Vec3,
+} from './types.ts'
 
-/**
- * 曲线的**几何部分**：NURBS 定义去掉文档身份字段。
- *
- * 构造器只产出几何；调用方补 `id`/`layerId`/`style`。这样 `classifyNurbsCurve`
- * 与校验器也能拿同一类型做"纯几何"重分类，不需要伪造文档对象。
- */
-export type GeoNurbsCurveShape = Omit<GeoNurbsCurveDef, 'id' | 'layerId'>
+export type { GeoNurbsCurveShape } from './types.ts'
 
 /** 2π；与 `query.ts` 同值。 */
 export const TWO_PI = Math.PI * 2
@@ -248,8 +245,17 @@ export function lineToNurbs(start: Vec3, end: Vec3): GeoNurbsCurveShape | undefi
     knots: [0, 1],
     multiplicities: [2, 2],
     periodic: false,
-    primitive: { kind: 'line', start: copyVec(start), end: copyVec(end) },
   }
+}
+
+/**
+ * 类型化直线段。两端点必须有限且不重合（重合线段的长度/方向没有定义，
+ * 与 `lineToNurbs` 同口径返回 undefined）。
+ */
+export function lineCurveShape(start: Vec3, end: Vec3): GeoLineCurveShape | undefined {
+  if (!isFiniteVec(start) || !isFiniteVec(end)) return undefined
+  if (!(distanceOf(start, end) > DEGENERATE_EPSILON)) return undefined
+  return { kind: 'line', start: copyVec(start), end: copyVec(end) }
 }
 
 /**
@@ -285,7 +291,7 @@ export function polylineToNurbs(
   if (closed && !(distanceOf(first, last) > DEGENERATE_EPSILON)) return undefined
 
   if (!closed && vertices.length === 2) {
-    // 几何上就是直线：走直线的规范化提示（见函数注释）。
+    // 几何上就是直线：走直线的规范 NURBS（分类口径一致）。
     return lineToNurbs(first, last)
   }
 
@@ -302,11 +308,6 @@ export function polylineToNurbs(
       knots,
       multiplicities,
       periodic: false,
-      primitive: {
-        kind: 'polyline',
-        vertices: vertices.map(copyVec),
-        closed: false,
-      },
     }
   }
 
@@ -319,7 +320,40 @@ export function polylineToNurbs(
     knots,
     multiplicities: new Array<number>(knots.length).fill(1),
     periodic: true,
-    primitive: { kind: 'polyline', vertices: vertices.map(copyVec), closed: true },
+  }
+}
+
+/**
+ * 类型化折线。
+ *
+ * 与 `polylineToNurbs` 同一套清洗口径：至少 2 点，闭合至少 3 点；相邻顶点
+ * 不允许重合（零长段会让显示/长度/导出都不稳定）。**2 点开放折线按直线返回**
+ * ——几何上就是直线，保留 polyline 只会让类型与几何不一致。
+ */
+export function polylineCurveShape(
+  vertices: readonly Vec3[],
+  closed: boolean,
+): GeoLineCurveShape | GeoPolylineCurveShape | undefined {
+  if (vertices.length < 2) return undefined
+  if (closed && vertices.length < 3) return undefined
+  for (const vertex of vertices) {
+    if (!isFiniteVec(vertex)) return undefined
+  }
+  for (let index = 1; index < vertices.length; index += 1) {
+    const previous = vertices[index - 1]
+    const current = vertices[index]
+    if (previous === undefined || current === undefined) return undefined
+    if (!(distanceOf(previous, current) > DEGENERATE_EPSILON)) return undefined
+  }
+  const first = vertices[0]
+  const last = vertices[vertices.length - 1]
+  if (first === undefined || last === undefined) return undefined
+  if (closed && !(distanceOf(first, last) > DEGENERATE_EPSILON)) return undefined
+  if (!closed && vertices.length === 2) return lineCurveShape(first, last)
+  return {
+    kind: 'polyline',
+    vertices: vertices.map(copyVec),
+    closed,
   }
 }
 
@@ -344,65 +378,67 @@ export function circleToNurbs(
   const unitNormal = normalizeVec(normal)
   if (unitNormal === undefined) return undefined
   const { u, v } = planeBasis(unitNormal)
-  return {
-    ...conicNurbs(center, u, v, radius, radius),
-    primitive: { kind: 'circle', center: copyVec(center), normal: unitNormal, radius },
-  }
+  return conicNurbs(center, u, v, radius, radius)
 }
 
 /**
- * 圆弧 → clamped 有理二次 NURBS，按 ≤90° 等分拼接（每段 3 极点、共享端点）。
+ * 圆锥弧（圆/椭圆共用）→ clamped 有理二次 NURBS，按 ≤90° 等分拼接
+ * （每段 3 极点、共享端点）。
+ *
+ * `u`/`v` 是平面内一对正交单位向量，分别对应两条半轴 `majorRadius`/`minorRadius`
+ * 的方向——椭圆是单位圆的仿射像，单位圆上的有理二次段做仿射变换仍是精确的
+ * 椭圆段，所以同一套控制点公式对圆/椭圆都成立。
  *
  * 为什么等分而不是"整 90° 段 + 余段"：等分保证每段半角 ≤45°，权 = cos(半角)
  * 严格小于 1（有理曲线可构造），且起止角就是首尾极点的角度——**精确**，
  * 不依赖采样。跨 0/2π（350°→10°）与 >180°（0°→270°）都靠 `positiveSweep`
  * 归一到 (0, 2π] 后统一处理。
  *
- * `sweep == 2π` 的弧就是整圆：委托 `circleToNurbs` 返回 circle 提示——分类器
- * 对闭合曲线只会识别出 circle/ellipse，硬留一个 arc 提示会与分类结果不一致。
+ * `sweep == 2π` 的弧就是整圆/整椭圆：返回**周期**表示（4 段 90°、8 极点），
+ * 与 `circleToNurbs`/`ellipseToNurbs` 的整圈口径一致。
  */
-export function arcToNurbs(
+function conicArcNurbs(
   center: Vec3,
-  normal: Vec3,
-  radius: number,
+  u: Vec3,
+  v: Vec3,
+  majorRadius: number,
+  minorRadius: number,
   startAngle: number,
   endAngle: number,
 ): GeoNurbsCurveShape | undefined {
   if (!isFiniteVec(center)) return undefined
-  if (!Number.isFinite(radius) || !(radius > DEGENERATE_EPSILON)) return undefined
+  if (!Number.isFinite(majorRadius) || !(majorRadius > DEGENERATE_EPSILON)) return undefined
+  if (!Number.isFinite(minorRadius) || !(minorRadius > DEGENERATE_EPSILON)) return undefined
   if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) return undefined
-  const unitNormal = normalizeVec(normal)
-  if (unitNormal === undefined) return undefined
   const sweep = positiveSweep(startAngle, endAngle)
   if (sweep >= TWO_PI - FULL_TURN_EPSILON) {
-    return circleToNurbs(center, unitNormal, radius)
+    return conicNurbs(center, u, v, majorRadius, minorRadius)
   }
   const segments = Math.max(1, Math.ceil(sweep / HALF_PI))
   const delta = sweep / segments
   const half = delta / 2
   const cornerScale = 1 / Math.cos(half)
-  const { u, v } = planeBasis(unitNormal)
 
   const controlPoints: Vec3[] = []
   const weights: number[] = []
   for (let segment = 0; segment < segments; segment += 1) {
     const from = startAngle + segment * delta
     const middle = from + half
-    controlPoints.push(pointOnConic(center, u, v, radius, radius, from))
+    controlPoints.push(pointOnConic(center, u, v, majorRadius, minorRadius, from))
     weights.push(1)
     controlPoints.push(
       addVec(
         center,
         addVec(
-          scaleVec(u, radius * cornerScale * Math.cos(middle)),
-          scaleVec(v, radius * cornerScale * Math.sin(middle)),
+          scaleVec(u, majorRadius * cornerScale * Math.cos(middle)),
+          scaleVec(v, minorRadius * cornerScale * Math.sin(middle)),
         ),
       ),
     )
     weights.push(Math.cos(half))
   }
   controlPoints.push(
-    pointOnConic(center, u, v, radius, radius, startAngle + sweep),
+    pointOnConic(center, u, v, majorRadius, minorRadius, startAngle + sweep),
   )
   weights.push(1)
 
@@ -423,15 +459,62 @@ export function arcToNurbs(
     knots,
     multiplicities,
     periodic: false,
-    primitive: {
-      kind: 'arc',
-      center: copyVec(center),
-      normal: unitNormal,
-      radius,
-      startAngle,
-      endAngle,
-    },
   }
+}
+
+/**
+ * 圆弧 → 精确有理二次 NURBS（整圆委托 `circleToNurbs` 的周期表示）。
+ *
+ * 角度按 `planeBasis(normal)` 解释；类型化 `arc.xAxis` 的参考轴换算由
+ * `curveShapeToNurbs` 负责（这里保持"平面基角度"的单一入口）。
+ */
+export function arcToNurbs(
+  center: Vec3,
+  normal: Vec3,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+): GeoNurbsCurveShape | undefined {
+  if (!isFiniteVec(center)) return undefined
+  if (!Number.isFinite(radius) || !(radius > DEGENERATE_EPSILON)) return undefined
+  if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) return undefined
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) return undefined
+  const { u, v } = planeBasis(unitNormal)
+  return conicArcNurbs(center, u, v, radius, radius, startAngle, endAngle)
+}
+
+/**
+ * 类型化圆弧（含整圆：扫角 2π）。
+ *
+ * `xAxis` 是角度 0 的参考轴（平面内单位向量）；缺省按 `planeBasis(normal).u`。
+ * 半径必须大于 0，法向/参考轴必须非零有限；角度必须有限。
+ */
+export function arcCurveShape(
+  center: Vec3,
+  normal: Vec3,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+  xAxis?: Vec3,
+): GeoArcCurveShape | undefined {
+  if (!isFiniteVec(center)) return undefined
+  if (!Number.isFinite(radius) || !(radius > DEGENERATE_EPSILON)) return undefined
+  if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) return undefined
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) return undefined
+  const base: GeoArcCurveShape = {
+    kind: 'arc',
+    center: copyVec(center),
+    normal: unitNormal,
+    radius,
+    startAngle,
+    endAngle,
+  }
+  if (xAxis === undefined) return base
+  const unitXAxis = normalizeVec(xAxis)
+  if (unitXAxis === undefined) return undefined
+  return { ...base, xAxis: unitXAxis }
 }
 
 /**
@@ -472,16 +555,81 @@ export function ellipseToNurbs(
   if (majorAxis === undefined) return undefined
   const minorAxis = normalizeVec(crossVec(unitNormal, majorAxis))
   if (minorAxis === undefined) return undefined
+  return conicNurbs(center, majorAxis, minorAxis, majorRadius, minorRadius)
+}
+
+/**
+ * 椭圆（含椭圆弧）→ 精确有理二次 NURBS。`xAxis` 是长轴方向，角度从它量起。
+ *
+ * 整椭圆（扫角 2π）返回周期表示；椭圆弧按 ≤90° 等分，同样是**精确**的仿射像，
+ * 不是拟合。`majorRadius >= minorRadius`；长短轴在 1e-9 相对误差内相等时按圆
+ * 处理（与旧 `ellipse` 语义、分类器口径一致）。
+ */
+export function ellipseArcToNurbs(
+  center: Vec3,
+  normal: Vec3,
+  xAxis: Vec3,
+  majorRadius: number,
+  minorRadius: number,
+  startAngle: number,
+  endAngle: number,
+): GeoNurbsCurveShape | undefined {
+  if (!isFiniteVec(center)) return undefined
+  if (!Number.isFinite(majorRadius) || !(majorRadius > DEGENERATE_EPSILON)) return undefined
+  if (!Number.isFinite(minorRadius) || !(minorRadius > DEGENERATE_EPSILON)) return undefined
+  if (majorRadius < minorRadius) return undefined
+  if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) return undefined
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) return undefined
+  // 长轴投影到平面并归一（调用方偶尔会带一点法向分量；投影后仍是同一平面）。
+  const projected: Vec3 = [
+    xAxis[0] - unitNormal[0] * dotVec(unitNormal, xAxis),
+    xAxis[1] - unitNormal[1] * dotVec(unitNormal, xAxis),
+    xAxis[2] - unitNormal[2] * dotVec(unitNormal, xAxis),
+  ]
+  const majorAxis = normalizeVec(projected)
+  if (majorAxis === undefined) return undefined
+  if (majorRadius - minorRadius <= majorRadius * CONIC_CIRCULAR_EPSILON) {
+    return conicArcNurbs(center, majorAxis, crossVec(unitNormal, majorAxis), majorRadius, minorRadius, startAngle, endAngle)
+  }
+  const minorAxis = normalizeVec(crossVec(unitNormal, majorAxis))
+  if (minorAxis === undefined) return undefined
+  return conicArcNurbs(center, majorAxis, minorAxis, majorRadius, minorRadius, startAngle, endAngle)
+}
+
+/**
+ * 类型化椭圆/椭圆弧。
+ *
+ * `xAxis` 是长轴方向（平面内单位向量）；`majorRadius >= minorRadius > 0`。
+ * 长短轴相等时仍返回 `ellipse`（类型由调用方声明），但 3dm 导出会按圆处理。
+ */
+export function ellipseCurveShape(
+  center: Vec3,
+  normal: Vec3,
+  xAxis: Vec3,
+  majorRadius: number,
+  minorRadius: number,
+  startAngle: number,
+  endAngle: number,
+): GeoEllipseCurveShape | undefined {
+  if (!isFiniteVec(center)) return undefined
+  if (!Number.isFinite(majorRadius) || !(majorRadius > DEGENERATE_EPSILON)) return undefined
+  if (!Number.isFinite(minorRadius) || !(minorRadius > DEGENERATE_EPSILON)) return undefined
+  if (majorRadius < minorRadius) return undefined
+  if (!Number.isFinite(startAngle) || !Number.isFinite(endAngle)) return undefined
+  const unitNormal = normalizeVec(normal)
+  if (unitNormal === undefined) return undefined
+  const unitXAxis = normalizeVec(xAxis)
+  if (unitXAxis === undefined) return undefined
   return {
-    ...conicNurbs(center, majorAxis, minorAxis, majorRadius, minorRadius),
-    primitive: {
-      kind: 'ellipse',
-      center: copyVec(center),
-      normal: unitNormal,
-      majorRadius,
-      minorRadius,
-      rotation,
-    },
+    kind: 'ellipse',
+    center: copyVec(center),
+    normal: unitNormal,
+    xAxis: unitXAxis,
+    majorRadius,
+    minorRadius,
+    startAngle,
+    endAngle,
   }
 }
 
@@ -608,10 +756,188 @@ export function splineToNurbs(
     knots,
     multiplicities,
     periodic: closed,
-    primitive: {
-      kind: 'spline',
-      fitPoints: fitPoints.map(copyVec),
-      closed,
-    },
   }
+}
+
+/**
+ * 复合曲线：把按顺序相接的段收成 `polycurve`。
+ *
+ * 约束（与校验器同口径）：
+ * - 至少 1 段；段不能是 `polycurve`（先摊平，避免嵌套类型）；
+ * - 相邻段在文档语义上是"首尾相接"（G0）；这里不重算接点容差，接点连续性
+ *   由调用方通过 `continuity` 声明（`g1` 表示所有接点切向连续）；
+ * - `closed` 表示首尾相接；`segmentDomains` 若给出必须与段数等长。
+ */
+export function polyCurveShape(
+  segments: readonly GeoCurveShape[],
+  continuity: 'g0' | 'g1' = 'g0',
+  closed = false,
+  segmentDomains?: readonly (readonly [number, number])[],
+): GeoPolyCurveShape | undefined {
+  if (segments.length === 0) return undefined
+  for (const segment of segments) {
+    if (segment.kind === 'polycurve') return undefined
+  }
+  if (segmentDomains !== undefined) {
+    if (segmentDomains.length !== segments.length) return undefined
+    let previousEnd = -Infinity
+    for (const domain of segmentDomains) {
+      const [from, to] = domain
+      if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) return undefined
+      if (!(from >= previousEnd)) return undefined
+      previousEnd = to
+    }
+  }
+  const base: GeoPolyCurveShape = { kind: 'polycurve', segments, continuity, closed }
+  return segmentDomains === undefined ? base : { ...base, segmentDomains }
+}
+
+/**
+ * 类型化曲线 → 精确 NURBS（供尚未类型化的内核与 3dm/glTF 导出使用）。
+ *
+ * - line/polyline/arc/ellipse/nurbs-curve：逐类型精确转换；
+ * - polycurve：R2 暂不做"升次 + 拼接"的精确单曲线化，返回 `undefined`——调用方
+ *   应走**逐段**路径（3dm 写 `PolyCurve`、显示按段采样）。静默采样成折线会
+ *   伪造几何类型，明确拒绝。
+ *
+ * 这是 R2 的过渡层：R3 把内核与编辑算子接到 geom-rs 的类型化曲线后，这里的
+ * 转换只保留给导出/兼容层使用。
+ */
+export function curveShapeToNurbs(shape: GeoCurveShape): GeoNurbsCurveShape | undefined {
+  switch (shape.kind) {
+    case 'nurbs-curve':
+      return {
+        kind: 'nurbs-curve',
+        degree: shape.degree,
+        controlPoints: shape.controlPoints.map(copyVec),
+        knots: [...shape.knots],
+        multiplicities: [...shape.multiplicities],
+        periodic: shape.periodic,
+        ...(shape.weights === undefined ? {} : { weights: [...shape.weights] }),
+      }
+    case 'line':
+      return lineToNurbs(shape.start, shape.end)
+    case 'polyline':
+      return polylineToNurbs(shape.vertices, shape.closed)
+    case 'arc': {
+      const normal = normalizeVec(shape.normal)
+      if (normal === undefined) return undefined
+      const basis = planeBasis(normal)
+      let offset = 0
+      if (shape.xAxis !== undefined) {
+        const xAxis = normalizeVec(shape.xAxis)
+        if (xAxis === undefined) return undefined
+        offset = Math.atan2(dotVec(xAxis, basis.v), dotVec(xAxis, basis.u))
+      }
+      return arcToNurbs(
+        shape.center,
+        normal,
+        shape.radius,
+        shape.startAngle + offset,
+        shape.endAngle + offset,
+      )
+    }
+    case 'ellipse':
+      return ellipseArcToNurbs(
+        shape.center,
+        shape.normal,
+        shape.xAxis,
+        shape.majorRadius,
+        shape.minorRadius,
+        shape.startAngle,
+        shape.endAngle,
+      )
+    case 'polycurve':
+      return undefined
+  }
+}
+
+/* ─────────────── 旧「初等曲线提示」输入兼容层（仅创建入参，不落盘） ─────────────── */
+
+/**
+ * **仅创建入参**的初等曲线描述（旧 v5 `primitive` 的词表）。
+ *
+ * v6 文档不再保存 `primitive`；但 HTTP/AI/客户端仍可用这套参数“一步建曲线”。
+ * 服务端用 {@link curveShapeFromPrimitiveInput} 把它转成类型化几何后落盘。
+ * 把它当成**输入 DTO**，不要写进文档、不要与 `GeoCurveShape` 混用。
+ */
+export type GeoCurvePrimitiveInput =
+  | { kind: 'line'; start: Vec3; end: Vec3 }
+  | { kind: 'polyline'; vertices: readonly Vec3[]; closed: boolean }
+  | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
+  | {
+      kind: 'arc'
+      center: Vec3
+      normal: Vec3
+      radius: number
+      startAngle: number
+      endAngle: number
+    }
+  | {
+      kind: 'ellipse'
+      center: Vec3
+      normal: Vec3
+      majorRadius: number
+      minorRadius: number
+      rotation: number
+    }
+  | { kind: 'spline'; fitPoints: readonly Vec3[]; closed: boolean }
+
+/**
+ * 创建入参的初等曲线 → 类型化几何。`spline` 没有类型化对应物（自由 NURBS 就是
+ * `nurbs-curve`），返回 undefined，由调用方走 NURBS 构造路径。
+ */
+export function curveShapeFromPrimitiveInput(
+  input: GeoCurvePrimitiveInput,
+): GeoCurveShape | undefined {
+  switch (input.kind) {
+    case 'line':
+      return lineCurveShape(input.start, input.end)
+    case 'polyline':
+      return polylineCurveShape(input.vertices, input.closed)
+    case 'circle':
+      // 整圆 = 扫角 2π 的 arc（v6 没有独立 circle kind）。
+      return arcCurveShape(input.center, input.normal, input.radius, 0, TWO_PI)
+    case 'arc':
+      return arcCurveShape(
+        input.center,
+        input.normal,
+        input.radius,
+        input.startAngle,
+        input.endAngle,
+      )
+    case 'ellipse': {
+      const unitNormal = normalizeVec(input.normal)
+      if (unitNormal === undefined) return undefined
+      const { u, v } = planeBasis(unitNormal)
+      const xAxis = normalizeVec(addVec(
+        scaleVec(u, Math.cos(input.rotation)),
+        scaleVec(v, Math.sin(input.rotation)),
+      ))
+      if (xAxis === undefined) return undefined
+      return ellipseCurveShape(
+        input.center,
+        unitNormal,
+        xAxis,
+        input.majorRadius,
+        input.minorRadius,
+        0,
+        TWO_PI,
+      )
+    }
+    case 'spline':
+      return undefined
+  }
+}
+
+/**
+ * 创建入参的初等曲线 → 精确 NURBS（旧兼容路径；`spline` 用 Catmull-Rom 重建）。
+ * 退化输入返回 undefined。
+ */
+export function nurbsShapeFromPrimitiveInput(
+  input: GeoCurvePrimitiveInput,
+): GeoNurbsCurveShape | undefined {
+  if (input.kind === 'spline') return splineToNurbs(input.fitPoints, input.closed)
+  const shape = curveShapeFromPrimitiveInput(input)
+  return shape === undefined ? undefined : curveShapeToNurbs(shape)
 }

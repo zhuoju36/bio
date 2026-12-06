@@ -17,18 +17,15 @@ import {
   encodeMeshQuad,
   expandBlockInstance,
   findGeoObject,
+  classifyNurbsCurve,
   isAnnotationKind,
   findLayer,
   hasGeoErrors,
   nextGeoObjectId,
   nextLayerId,
+  nurbsShapeFromPrimitiveInput,
   parseArchDocument,
   polylineToNurbs,
-  arcToNurbs,
-  circleToNurbs,
-  ellipseToNurbs,
-  lineToNurbs,
-  splineToNurbs,
   referrersOf,
   refsOf,
   validateArchDocument,
@@ -41,7 +38,8 @@ import type {
   GeoAnnotationDef,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
-  GeoCurvePrimitive,
+  GeoCurvePrimitiveInput,
+  GeoCurveShape,
   GeoExtrudeSurfaceDef,
   GeoIssue,
   GeoIssueCode,
@@ -57,7 +55,6 @@ import type {
   GeoMeshQuadDef,
   GeoMeshQuadInput,
   GeoNurbsCurveDef,
-  GeoNurbsCurveShape,
   GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
@@ -247,10 +244,13 @@ export interface CreateNurbsCurveInput {
   multiplicities: readonly number[]
   periodic: boolean
   /**
-   * 初等曲线派生提示（可选）。曲线统一后调用方用 `lineToNurbs` 等构造器先拿到
-   * `primitive`，创建时原样透传；不给就是自由 NURBS，读几何仍以极点/权/节点为准。
+   * 旧「初等曲线提示」**创建入参**（可选，兼容 v5 客户端/AI 工具）。
+   *
+   * v6 文档不再保存该字段：store 在创建时把它转成类型化曲线（line/arc/ellipse/
+   * polyline），并用给出的 NURBS 几何做一致性核对；`spline` 没有类型化对应物，
+   * 仍按自由 NURBS 落库。**不要**把它当成文档真值读写。
    */
-  primitive?: GeoCurvePrimitive
+  primitive?: GeoCurvePrimitiveInput
   style?: GeoStyle
 }
 
@@ -267,11 +267,6 @@ export interface UpdateNurbsCurvePatch {
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
-  /**
-   * 显式重贴初等曲线提示（可选）。**缺省**沿用“几何编辑丢提示、只改样式保留”；
-   * 给了就必须与更新后的 NURBS 几何一致，否则写闸门报 `geo-nurbs-primitive-mismatch`。
-   */
-  primitive?: GeoCurvePrimitive
   style?: Partial<GeoStyle>
 }
 
@@ -285,7 +280,7 @@ export interface UpdateNurbsCurvePatch {
  * `geo-nurbs-curve-invalid` 错误，不抛未捕获异常。
  */
 export type CreateNurbsCurveFromPrimitiveInput = {
-  primitive: GeoCurvePrimitive
+  primitive: GeoCurvePrimitiveInput
 } & Omit<
   CreateNurbsCurveInput,
   'degree' | 'controlPoints' | 'weights' | 'knots' | 'multiplicities' | 'periodic'
@@ -438,9 +433,9 @@ export interface GeoObjectUpdatePatch {
    * NURBS 曲线：显式重贴初等曲线提示（可选）。
    *
    * 缺省 = 沿用现有语义（几何编辑丢提示、只改样式保留）；给了就与新几何一起
-   * 写入，写闸门会比对提示与分类结果，不一致报 `geo-nurbs-primitive-mismatch`。
+   * 写入前转成类型化曲线（与 v6 文档口径一致）。
    */
-  primitive?: GeoCurvePrimitive
+  primitive?: GeoCurvePrimitiveInput
   /** 文档级 NURBS 曲面（P293）：U/V 次数、极点网格、节点/重数、闭合标志。 */
   degreeU?: number
   degreeV?: number
@@ -643,8 +638,49 @@ export type GeoObjectCreateInput =
       readonly knots: readonly number[]
       readonly multiplicities: readonly number[]
       readonly periodic: boolean
-      /** 初等曲线提示（可选）；与 `CreateNurbsCurveInput.primitive` 同口径。 */
-      readonly primitive?: GeoCurvePrimitive
+      /** 初等曲线提示（创建入参）；与 `CreateNurbsCurveInput.primitive` 同口径。 */
+      readonly primitive?: GeoCurvePrimitiveInput
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'line'
+      readonly start: Vec3
+      readonly end: Vec3
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'arc'
+      readonly center: Vec3
+      readonly normal: Vec3
+      readonly radius: number
+      readonly xAxis?: Vec3
+      readonly startAngle: number
+      readonly endAngle: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'ellipse'
+      readonly center: Vec3
+      readonly normal: Vec3
+      readonly xAxis: Vec3
+      readonly majorRadius: number
+      readonly minorRadius: number
+      readonly startAngle: number
+      readonly endAngle: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polyline'
+      readonly vertices: readonly Vec3[]
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polycurve'
+      readonly segments: readonly GeoCurveShape[]
+      readonly segmentDomains?: readonly (readonly [number, number])[]
+      readonly continuity: 'g0' | 'g1'
+      readonly closed: boolean
       readonly style?: GeoStyle
     }
   | {
@@ -871,9 +907,77 @@ function buildCreateDefinitionSingle(
         periodic: input.periodic,
       }
       if (input.weights !== undefined) base.weights = [...input.weights]
-      if (input.primitive !== undefined) base.primitive = cloneCurvePrimitive(input.primitive)
+      // `primitive` 只是兼容旧客户端的**创建入参**：v6 文档不落该字段，几何仍以
+      // 极点/权/节点为准（自由 NURBS）。要建类型化曲线请用 typed create input。
       return withStyle<GeoNurbsCurveDef>(base, style)
     }
+    case 'line':
+      return withStyle<GeoObjectDef>(
+        {
+          kind: 'line',
+          id,
+          layerId,
+          start: cloneVec(input.start),
+          end: cloneVec(input.end),
+        },
+        style,
+      )
+    case 'arc': {
+      const base = {
+        kind: 'arc' as const,
+        id,
+        layerId,
+        center: cloneVec(input.center),
+        normal: cloneVec(input.normal),
+        radius: input.radius,
+        startAngle: input.startAngle,
+        endAngle: input.endAngle,
+        ...(input.xAxis === undefined ? {} : { xAxis: cloneVec(input.xAxis) }),
+      }
+      return withStyle<GeoObjectDef>(base, style)
+    }
+    case 'ellipse':
+      return withStyle<GeoObjectDef>(
+        {
+          kind: 'ellipse',
+          id,
+          layerId,
+          center: cloneVec(input.center),
+          normal: cloneVec(input.normal),
+          xAxis: cloneVec(input.xAxis),
+          majorRadius: input.majorRadius,
+          minorRadius: input.minorRadius,
+          startAngle: input.startAngle,
+          endAngle: input.endAngle,
+        },
+        style,
+      )
+    case 'polyline':
+      return withStyle<GeoObjectDef>(
+        {
+          kind: 'polyline',
+          id,
+          layerId,
+          vertices: input.vertices.map(cloneVec),
+          closed: input.closed,
+        },
+        style,
+      )
+    case 'polycurve':
+      return withStyle<GeoObjectDef>(
+        {
+          kind: 'polycurve',
+          id,
+          layerId,
+          segments: input.segments.map(cloneCurveShape),
+          ...(input.segmentDomains === undefined
+            ? {}
+            : { segmentDomains: input.segmentDomains.map(([from, to]) => [from, to] as const) }),
+          continuity: input.continuity,
+          closed: input.closed,
+        },
+        style,
+      )
     case 'mesh': {
       // 网格只在文档里存 base64；这里重新编码一次，与 createMesh 走同一份实现。
       const encoded = encodeMesh(input.positions, input.indices, input.normals)
@@ -1260,93 +1364,61 @@ function cloneVec(point: Vec3): Vec3 {
   return [point[0], point[1], point[2]]
 }
 
-function cloneRefs(refs: readonly GeoObjectId[]): GeoObjectId[] {
-  return [...refs]
-}
-
-/**
- * 初等曲线提示的深拷贝：提示里的 vertices/fitPoints 是数组，批量创建/复制时
- * 不能与调用方入参共享可变数组。
- */
-function cloneCurvePrimitive(primitive: GeoCurvePrimitive): GeoCurvePrimitive {
-  switch (primitive.kind) {
+/** 纯几何曲线深拷贝（复合曲线的段递归复制）。 */
+function cloneCurveShape(shape: GeoCurveShape): GeoCurveShape {
+  switch (shape.kind) {
     case 'line':
-      return { kind: 'line', start: cloneVec(primitive.start), end: cloneVec(primitive.end) }
-    case 'polyline':
-      return {
-        kind: 'polyline',
-        vertices: primitive.vertices.map(cloneVec),
-        closed: primitive.closed,
+      return { kind: 'line', start: cloneVec(shape.start), end: cloneVec(shape.end) }
+    case 'arc': {
+      const base = {
+        kind: 'arc' as const,
+        center: cloneVec(shape.center),
+        normal: cloneVec(shape.normal),
+        radius: shape.radius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+        ...(shape.xAxis === undefined ? {} : { xAxis: cloneVec(shape.xAxis) }),
       }
-    case 'circle':
-      return {
-        kind: 'circle',
-        center: cloneVec(primitive.center),
-        normal: cloneVec(primitive.normal),
-        radius: primitive.radius,
-      }
-    case 'arc':
-      return {
-        kind: 'arc',
-        center: cloneVec(primitive.center),
-        normal: cloneVec(primitive.normal),
-        radius: primitive.radius,
-        startAngle: primitive.startAngle,
-        endAngle: primitive.endAngle,
-      }
+      return base
+    }
     case 'ellipse':
       return {
         kind: 'ellipse',
-        center: cloneVec(primitive.center),
-        normal: cloneVec(primitive.normal),
-        majorRadius: primitive.majorRadius,
-        minorRadius: primitive.minorRadius,
-        rotation: primitive.rotation,
+        center: cloneVec(shape.center),
+        normal: cloneVec(shape.normal),
+        xAxis: cloneVec(shape.xAxis),
+        majorRadius: shape.majorRadius,
+        minorRadius: shape.minorRadius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
       }
-    case 'spline':
+    case 'polyline':
+      return { kind: 'polyline', vertices: shape.vertices.map(cloneVec), closed: shape.closed }
+    case 'polycurve':
       return {
-        kind: 'spline',
-        fitPoints: primitive.fitPoints.map(cloneVec),
-        closed: primitive.closed,
+        kind: 'polycurve',
+        segments: shape.segments.map(cloneCurveShape),
+        ...(shape.segmentDomains === undefined
+          ? {}
+          : { segmentDomains: shape.segmentDomains.map(([from, to]) => [from, to] as const) }),
+        continuity: shape.continuity,
+        closed: shape.closed,
+      }
+    case 'nurbs-curve':
+      return {
+        kind: 'nurbs-curve',
+        degree: shape.degree,
+        controlPoints: shape.controlPoints.map(cloneVec),
+        knots: [...shape.knots],
+        multiplicities: [...shape.multiplicities],
+        periodic: shape.periodic,
+        ...(shape.weights === undefined ? {} : { weights: [...shape.weights] }),
       }
   }
 }
 
-/**
- * 初等提示 → 精确 NURBS 形状（与 `bio-geo` 的 `curve-build` 构造器一一对应）。
- *
- * 退化输入统一返回 `undefined`：调用方翻成 `geo-nurbs-curve-invalid`，不猜一组
- * 看起来能用的几何。`primitive` 提示由构造器自己带上（与几何同源，不会错位）。
- */
-function nurbsShapeFromPrimitive(
-  primitive: GeoCurvePrimitive,
-): GeoNurbsCurveShape | undefined {
-  switch (primitive.kind) {
-    case 'line':
-      return lineToNurbs(primitive.start, primitive.end)
-    case 'polyline':
-      return polylineToNurbs(primitive.vertices, primitive.closed)
-    case 'circle':
-      return circleToNurbs(primitive.center, primitive.normal, primitive.radius)
-    case 'arc':
-      return arcToNurbs(
-        primitive.center,
-        primitive.normal,
-        primitive.radius,
-        primitive.startAngle,
-        primitive.endAngle,
-      )
-    case 'ellipse':
-      return ellipseToNurbs(
-        primitive.center,
-        primitive.normal,
-        primitive.majorRadius,
-        primitive.minorRadius,
-        primitive.rotation,
-      )
-    case 'spline':
-      return splineToNurbs(primitive.fitPoints, primitive.closed)
-  }
+function cloneRefs(refs: readonly GeoObjectId[]): GeoObjectId[] {
+  return [...refs]
 }
 
 function isVec3Value(value: unknown): value is Vec3 {
@@ -1584,9 +1656,12 @@ function isOrphanCurve(
   curveId: GeoObjectId,
 ): boolean {
   const object = findGeoObject(document, curveId)
-  if (object === undefined || object.kind !== 'nurbs-curve') return false
-  // 只清理“点数组入参自动生成”的折线；显式传入的 nurbs 曲线不动。
-  if (object.primitive?.kind !== 'polyline') return false
+  if (object === undefined) return false
+  // 只清理“点数组入参自动生成”的折线；显式传入的 free NURBS 不动。
+  const isPolyline =
+    object.kind === 'polyline' ||
+    (object.kind === 'nurbs-curve' && classifyNurbsCurve(object)?.kind === 'polyline')
+  if (!isPolyline) return false
   const referrers = referrersOf(document, curveId)
   return referrers.length === 1 && referrers[0]?.id === surfaceId
 }
@@ -1703,10 +1778,13 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
   switch (object.kind) {
     case 'point':
       return { ...object, layerId }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'trimmed-curve':
-      return { ...object, layerId }
     case 'offset-curve':
-      return { ...object, layerId }
     case 'nurbs-curve':
       return { ...object, layerId }
     case 'nurbs-surface':
@@ -1764,10 +1842,13 @@ function withObjectId(object: GeoObjectDef, id: GeoObjectId): GeoObjectDef {
   switch (object.kind) {
     case 'point':
       return { ...object, id }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'trimmed-curve':
-      return { ...object, id }
     case 'offset-curve':
-      return { ...object, id }
     case 'nurbs-curve':
       return { ...object, id }
     case 'nurbs-surface':
@@ -1838,6 +1919,11 @@ function withRemappedObjectRefs(
   }
   switch (object.kind) {
     case 'point':
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'nurbs-curve':
     case 'nurbs-surface':
     case 'brep':
@@ -1995,14 +2081,6 @@ function nurbsCurveDefOf(
   patch: UpdateNurbsCurvePatch,
   document: ArchDocument,
 ): GeoNurbsCurveDef {
-  /*
-   * 几何编辑（次数/极点/权/节点/重数/周期）后 primitive 提示必然过期：这里一律
-   * 丢弃，让 `curvePrimitive` 从新 NURBS 重新分类。只改样式时保留提示（深拷贝，
-   * 撤销快照之间不共享数组）。
-   *
-   * `patch.primitive` 是**显式重贴**：给了就以它为准（即便同批改了极点），
-   * 一致性由写闸门比对分类结果；不给仍走上面的“编辑即丢提示”规则。
-   */
   const geometryChanged =
     patch.degree !== undefined ||
     patch.controlPoints !== undefined ||
@@ -2011,12 +2089,9 @@ function nurbsCurveDefOf(
     patch.multiplicities !== undefined ||
     patch.periodic !== undefined
   if (!geometryChanged) {
-    const cloned = cloneGeoObject(target) as GeoNurbsCurveDef
-    if (patch.primitive !== undefined) {
-      cloned.primitive = cloneCurvePrimitive(patch.primitive)
-    }
+    // 只改样式：深拷贝后换 style（撤销快照之间不共享数组）。
     return withStyle<GeoNurbsCurveDef>(
-      cloned,
+      cloneGeoObject(target) as GeoNurbsCurveDef,
       mergeStyle(target.style, patch.style),
     )
   }
@@ -2037,7 +2112,6 @@ function nurbsCurveDefOf(
   const weights = curveWeightsOf(patch.weights)
   if (weights !== undefined) base.weights = weights
   else if (target.weights !== undefined) base.weights = [...target.weights]
-  if (patch.primitive !== undefined) base.primitive = cloneCurvePrimitive(patch.primitive)
   return withStyle<GeoNurbsCurveDef>(base, mergeStyle(target.style, patch.style))
 }
 
@@ -2871,6 +2945,13 @@ function blockInstanceDefOf(
  */
 const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['point', 'style'],
+  // R2：类型化曲线的几何编辑（拖控制点/改半径/扫角）在 R3 的 typed 编辑算子落地；
+  // 本阶段先只开放样式，避免用 NURBS 字段去改一条 arc/ellipse。
+  line: ['style'],
+  arc: ['style'],
+  ellipse: ['style'],
+  polyline: ['style'],
+  polycurve: ['style'],
   'trimmed-curve': ['trimStart', 'trimEnd', 'style'],
   'offset-curve': ['offsetDistance', 'style'],
   'nurbs-curve': [
@@ -2880,7 +2961,6 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'knots',
     'multiplicities',
     'periodic',
-    'primitive',
     'style',
   ],
   'nurbs-surface': [
@@ -2962,6 +3042,14 @@ function updateDefOf(
           ...(patch.style === undefined ? {} : { style: patch.style }),
         }),
       )
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
+      return plainUpdate(
+        withStyle(target, patch.style === undefined ? undefined : mergeStyle(target.style, patch.style)),
+      )
     case 'nurbs-curve':
       return plainUpdate(
         nurbsCurveDefOf(target, {
@@ -2975,7 +3063,6 @@ function updateDefOf(
             ? {}
             : { multiplicities: patch.multiplicities }),
           ...(patch.periodic === undefined ? {} : { periodic: patch.periodic }),
-          ...(patch.primitive === undefined ? {} : { primitive: patch.primitive }),
           ...(patch.style === undefined ? {} : { style: patch.style }),
         }, document),
       )
@@ -3024,6 +3111,11 @@ function updateDefOf(
 /** 单条更新的撤销标签：批量路径用统一标签，单条路径保持“更新<类型>”。 */
 export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   point: '更新点',
+  line: '更新直线',
+  arc: '更新圆弧',
+  ellipse: '更新椭圆',
+  polyline: '更新折线',
+  polycurve: '更新复合曲线',
   'trimmed-curve': '更新修剪曲线',
   'offset-curve': '更新偏移曲线',
   'nurbs-curve': '更新 NURBS 曲线',
@@ -4162,10 +4254,10 @@ export class GeoStore {
    * `GeoStoreError('geo-nurbs-curve-invalid')`，与 HTTP 层/写闸门同码。
    */
   createNurbsCurveFromPrimitive(input: CreateNurbsCurveFromPrimitiveInput): GeoObjectId {
-    const shape = nurbsShapeFromPrimitive(input.primitive)
+    const shape = nurbsShapeFromPrimitiveInput(input.primitive)
     if (shape === undefined) {
       const message =
-        `primitive 声明为 ${input.primitive.kind}，但构造器无法生成精确 NURBS：` +
+        `primitive 声明为 ${input.primitive.kind}，但构造器无法生成精确几何：` +
         '请检查半径/法向是否为零、点是否重合、点数组是否够长、椭圆长短轴是否写反'
       const issue: GeoIssue = {
         code: 'geo-nurbs-curve-invalid',
@@ -4175,7 +4267,8 @@ export class GeoStore {
       }
       throw new GeoStoreError('geo-nurbs-curve-invalid', message, { issues: [issue] })
     }
-    // shape 自带与几何同源的 primitive；原样交给 createNurbsCurve 深拷贝。
+    // 交给 createNurbsCurve：builder 会把可类型化的 primitive 落成 typed 曲线，
+    // spline 则落成自由 NURBS；两条路径都保持一条 undo + 写闸门校验。
     return this.createNurbsCurve({
       degree: shape.degree,
       controlPoints: shape.controlPoints,
@@ -4183,7 +4276,7 @@ export class GeoStore {
       knots: shape.knots,
       multiplicities: shape.multiplicities,
       periodic: shape.periodic,
-      primitive: shape.primitive ?? input.primitive,
+      primitive: input.primitive,
       ...(input.style === undefined ? {} : { style: input.style }),
     })
   }

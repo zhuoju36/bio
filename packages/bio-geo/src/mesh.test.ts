@@ -92,7 +92,7 @@ test('encodeMesh / decodeMeshDef：小端 base64 往返、计数与可选法向'
 test('网格校验：合法立方体零错误、ms- 前缀与 counters.mesh', () => {
   const document = documentWith(cubeDef())
   assert.deepEqual(validateArchDocument(document), [])
-  assert.equal(document.version, 5)
+  assert.equal(document.version, 6)
   assert.deepEqual(documentStats(document), {
     points: 0,
     curves: 0,

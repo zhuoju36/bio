@@ -10,22 +10,21 @@
  *  - 图层表写在 `scenes[].extras.bio.layers`，单位/容差写在
  *    `asset.extras.bio`，都是 glTF 允许携带任意 `extras` 的标准位置，不需要
  *    注册自定义扩展；
- *  - 曲线统一后文档只有 `nurbs-curve`，导出按 `curvePrimitive` 分派：
- *    line 写两个端点、polyline 写顶点（闭合补首点），二者精确；circle/ellipse
- *    64 段、arc 32 段、spline 与自由 NURBS 按节点区间采样——glTF 没有 NURBS/
- *    圆锥曲线的公共表示，采样折线是**有损**转换（尤其圆/弧/样条），README 写明；
+ *  - 曲线是类型化 union（v6）：line 写两个端点、polyline 写顶点（闭合补首点），
+ *    二者精确；arc/ellipse/polycurve/自由 NURBS 按几何采样——glTF 没有 NURBS/
+ *    圆锥曲线的公共表示，采样折线是**有损**转换。Bio→Bio 往返靠 `extras.bio.curve`
+ *    保存类型化几何（角度/长短轴/段列表），第三方读取者仍看到折线；
  *  - 生成曲面、trimmed/offset 等未覆盖类型逐条写 warning，绝不伪造几何。
  */
 
 import {
-  curvePrimitive,
   decodeMeshDef,
   sampleCurve,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
-  GeoCurvePrimitive,
+  GeoCurveShape,
   GeoObjectDef,
   LayerDef,
   Vec3,
@@ -63,14 +62,13 @@ interface GltfBioNodeExtras {
   objectId: string
   kind: string
   /**
-   * `nurbs-curve` 的派生提示（`GeoCurvePrimitive`）。
+   * 类型化曲线几何（`GeoCurveShape`，无 id/layerId/style）。
    *
-   * glTF 本体只有采样折线，没有精确 NURBS/圆锥曲线；把提示同时写进 `extras`
-   * 后，**Bio→Bio 往返**可以按构造器精确重建 circle/arc/ellipse/spline，而第三方
-   * 读取者仍看到折线、可忽略这个字段。提示是派生数据：几何在外部被编辑后，
-   * 编辑者应重算或删除它（与文档里 `primitive` 的契约一致）。
+   * glTF 本体只有采样折线，没有精确 NURBS/圆锥曲线；把类型化几何同时写进
+   * `extras` 后，**Bio→Bio 往返**可以精确重建 line/arc/ellipse/polyline/
+   * polycurve/nurbs-curve，而第三方读取者仍看到折线、可忽略这个字段。
    */
-  primitive?: GeoCurvePrimitive
+  curve?: GeoCurveShape
 }
 
 interface GltfAccessorDef {
@@ -262,36 +260,40 @@ function boundsOfFloat32(values: Float32Array): {
  * 曲线采样段数：圆/椭圆 64、弧 32（样条与自由 NURBS 沿用 bio-geo 的按节点区间
  * 细分）。line/polyline 直接写端点/顶点，不走采样。
  */
-function sampleSegmentsFor(primitive: GeoCurvePrimitive | undefined): number | undefined {
-  switch (primitive?.kind) {
-    case 'circle':
+function sampleSegmentsFor(shape: GeoCurveShape | undefined): number | undefined {
+  switch (shape?.kind) {
     case 'ellipse':
       return CIRCLE_SEGMENTS
-    case 'arc':
-      return ARC_SEGMENTS
+    case 'arc': {
+      // 整圆按 64 段、圆弧 32 段——与旧 primitive 口径一致。
+      const sweep = Math.abs(shape.endAngle - shape.startAngle)
+      return sweep >= Math.PI * 2 - 1e-9 ? CIRCLE_SEGMENTS : ARC_SEGMENTS
+    }
+    case 'polycurve':
+      return undefined
     default:
       return undefined
   }
 }
 
 /** 采样型曲线是否闭合：闭合时末点强制等于首点，外部导入才能按坐标接成环。 */
-function isClosedSample(
-  object: Extract<GeoObjectDef, { kind: 'nurbs-curve' }>,
-  primitive: GeoCurvePrimitive | undefined,
-): boolean {
-  if (primitive !== undefined) {
-    switch (primitive.kind) {
-      case 'circle':
-      case 'ellipse':
-        return true
-      case 'spline':
-        return primitive.closed
-      default:
-        return false
+function isClosedSample(shape: GeoCurveShape | undefined): boolean {
+  if (shape === undefined) return false
+  switch (shape.kind) {
+    case 'polyline':
+      return shape.closed
+    case 'polycurve':
+      return shape.closed
+    case 'arc':
+    case 'ellipse': {
+      const sweep = Math.abs(shape.endAngle - shape.startAngle)
+      return sweep >= Math.PI * 2 - 1e-9
     }
+    case 'nurbs-curve':
+      return shape.periodic
+    default:
+      return false
   }
-  // 认不出初等类型的自由 NURBS：周期标志就是闭合语义。
-  return object.periodic
 }
 
 interface LineGeometry {
@@ -320,8 +322,15 @@ function sampleLineGeometry(
       }
       return { positions: toFloat32([point]), mode: MODE_POINTS }
     }
+    case 'line':
+    case 'polyline':
+      return exactLineGeometry(object, warnings)
+    case 'arc':
+    case 'ellipse':
+    case 'polycurve':
+      return sampledCurveGeometry(document, object, warnings)
     case 'nurbs-curve':
-      return sampleNurbsCurveGeometry(document, object, warnings)
+      return sampledCurveGeometry(document, object, warnings)
     default:
       // trimmed/offset 与全部曲面：M6 不覆盖，显式告警（与原逻辑一致，不伪造）。
       warnings.push(`对象 ${object.id}（${object.kind}）暂不支持导出为 glTF，已跳过`)
@@ -329,56 +338,53 @@ function sampleLineGeometry(
   }
 }
 
-/**
- * `nurbs-curve` → glTF LINES 顶点：精确的 line/polyline 直接写端点/顶点，
- * 其余按派生提示选采样段数后采样。
- *
- * 为什么不把采样点再“分类”回圆/弧：glTF 里丢的正是精确参数，从折点反推只会
- * 得到与原件有采样误差的另一条曲线。精确往返靠写进 node `extras.bio.primitive`
- * 的派生提示（Bio→Bio）；没有提示的外部文件才按折点还原成 line/polyline，
- * 这条路径是有损的，README 里显式写明。
- */
-function sampleNurbsCurveGeometry(
-  document: ArchDocument,
-  object: Extract<GeoObjectDef, { kind: 'nurbs-curve' }>,
+/** 精确折线/直线 → glTF LINES 顶点（闭合折线补首点）。 */
+function exactLineGeometry(
+  object: Extract<GeoObjectDef, { kind: 'line' | 'polyline' }>,
   warnings: string[],
 ): LineGeometry | undefined {
-  const primitive = curvePrimitive(object)
-  switch (primitive?.kind) {
-    case 'line':
-      return { positions: toFloat32([primitive.start, primitive.end]), mode: MODE_LINES }
-    case 'polyline': {
-      const points: Vec3[] = [...primitive.vertices]
-      if (points.length < 2) {
-        warnings.push(`折线 ${object.id} 的有效点不足 2 个，已跳过`)
-        return undefined
-      }
-      const first = points[0]
-      const last = points[points.length - 1]
-      if (primitive.closed && first !== undefined && last !== undefined && !samePoint(first, last)) {
-        points.push(first)
-      }
-      return { positions: toFloat32(points), mode: MODE_LINES }
-    }
-    default: {
-      const points = sampleCurve(document, object, sampleSegmentsFor(primitive))
-      if (points.length < 2) {
-        warnings.push(`曲线 ${object.id}（${primitive?.kind ?? 'nurbs'}）采样点不足 2 个，已跳过`)
-        return undefined
-      }
-      if (!points.every((point) => point.every((value) => Number.isFinite(value)))) {
-        warnings.push(`曲线 ${object.id}（${primitive?.kind ?? 'nurbs'}）的采样点不是有限数，已跳过`)
-        return undefined
-      }
-      // 采样在 2π 处用 cos/sin 重算，末点与首点只差浮点噪声（sin(2π) ≠ 0）。
-      // 闭合曲线必须让末点严格等于首点，导入端才能按坐标把线段接成环。
-      if (isClosedSample(object, primitive)) {
-        const first = points[0]
-        if (first !== undefined) points[points.length - 1] = first
-      }
-      return { positions: toFloat32(points), mode: MODE_LINES }
-    }
+  if (object.kind === 'line') {
+    return { positions: toFloat32([object.start, object.end]), mode: MODE_LINES }
   }
+  const points: Vec3[] = [...object.vertices]
+  if (points.length < 2) {
+    warnings.push(`折线 ${object.id} 的有效点不足 2 个，已跳过`)
+    return undefined
+  }
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (object.closed && first !== undefined && last !== undefined && !samePoint(first, last)) {
+    points.push(first)
+  }
+  return { positions: toFloat32(points), mode: MODE_LINES }
+}
+
+/**
+ * 弧/椭圆/复合曲线/自由 NURBS → glTF LINES 顶点（采样）。
+ *
+ * glTF 没有 NURBS/圆锥曲线的公共表示，采样折线是**有损**转换；Bio→Bio 往返靠
+ * node `extras.bio.curve` 保存类型化几何，第三方读取者只看到折线。
+ */
+function sampledCurveGeometry(
+  document: ArchDocument,
+  object: Extract<GeoObjectDef, { kind: 'arc' | 'ellipse' | 'polycurve' | 'nurbs-curve' }>,
+  warnings: string[],
+): LineGeometry | undefined {
+  const points = sampleCurve(document, object, sampleSegmentsFor(object))
+  if (points.length < 2) {
+    warnings.push(`曲线 ${object.id}（${object.kind}）采样点不足 2 个，已跳过`)
+    return undefined
+  }
+  if (!points.every((point) => point.every((value) => Number.isFinite(value)))) {
+    warnings.push(`曲线 ${object.id}（${object.kind}）的采样点不是有限数，已跳过`)
+    return undefined
+  }
+  // 闭合曲线必须让末点严格等于首点，导入端才能按坐标把线段接成环。
+  if (isClosedSample(object)) {
+    const first = points[0]
+    if (first !== undefined) points[points.length - 1] = first
+  }
+  return { positions: toFloat32(points), mode: MODE_LINES }
 }
 
 function samePoint(left: Vec3, right: Vec3): boolean {
@@ -548,10 +554,17 @@ export function exportGltf(document: ArchDocument): ExportGltfResult {
       objectId: object.id,
       kind: object.kind,
     }
-    if (object.kind === 'nurbs-curve') {
-      // 只写**校验过**的提示（`curvePrimitive` 会丢弃与 NURBS 不一致的旧提示）。
-      const primitive = curvePrimitive(object)
-      if (primitive !== undefined) nodeBio.primitive = primitive
+    if (
+      object.kind === 'line' ||
+      object.kind === 'arc' ||
+      object.kind === 'ellipse' ||
+      object.kind === 'polyline' ||
+      object.kind === 'polycurve' ||
+      object.kind === 'nurbs-curve'
+    ) {
+      // 类型化曲线几何写进 extras：Bio→Bio 精确往返，第三方可忽略。
+      const { id: _id, layerId: _layerId, style: _style, ...curve } = object
+      nodeBio.curve = curve
     }
     nodes.push({
       name: nodeName,

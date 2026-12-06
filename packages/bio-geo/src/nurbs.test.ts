@@ -99,7 +99,7 @@ function points(): GeoObjectDef[] {
 function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -447,7 +447,7 @@ test('parseArchDocument：当前版本文档直接接受 NURBS，坐标原样保
   const parsed = parseArchDocument(JSON.parse(JSON.stringify(document)) as unknown)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 5)
+  assert.equal(parsed.document.version, 6)
   const def = findGeoObject(parsed.document, 'cv-1')
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
   assert.deepEqual(def.controlPoints, [

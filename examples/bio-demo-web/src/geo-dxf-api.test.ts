@@ -29,7 +29,7 @@ import { GeoStore } from '@building-in-one/bio-geo-model'
 import {
   arcToNurbs,
   circleToNurbs,
-  curvePrimitive,
+  classifyNurbsCurve,
   emptyArchDocument,
   lineToNurbs,
   polylineToNurbs,
@@ -241,28 +241,28 @@ test('round-trip：line/polyline/circle/arc/spline、Z、单位、一条 undo', 
   //（createObjects 的创建输入还没有 primitive 字段，Stage 3 迁移 bio-geo-model）。
   const line = document.objects[0]
   assert.ok(line !== undefined && line.kind === 'nurbs-curve')
-  const linePrimitive = curvePrimitive(line)
+  const linePrimitive = classifyNurbsCurve(line)
   assert.equal(linePrimitive?.kind, 'line')
   if (linePrimitive?.kind !== 'line') assert.fail('LINE 应能反推出 line 提示')
   assert.deepEqual(linePrimitive.start, [0, 0, 1.5])
   assert.deepEqual(linePrimitive.end, [2, 0, 1.5])
   const polyline = document.objects[1]
   assert.ok(polyline !== undefined && polyline.kind === 'nurbs-curve')
-  const polylinePrimitive = curvePrimitive(polyline)
+  const polylinePrimitive = classifyNurbsCurve(polyline)
   assert.equal(polylinePrimitive?.kind, 'polyline')
   if (polylinePrimitive?.kind !== 'polyline') assert.fail('折线应能反推出 polyline 提示')
   assert.equal(polylinePrimitive.closed, true)
   assert.deepEqual(polylinePrimitive.vertices[0], [0, 0, 0.25])
   const circle = document.objects[2]
   assert.ok(circle !== undefined && circle.kind === 'nurbs-curve')
-  const circlePrimitive = curvePrimitive(circle)
-  assert.equal(circlePrimitive?.kind, 'circle')
-  if (circlePrimitive?.kind !== 'circle') assert.fail('圆应能反推出 circle 提示')
+  const circlePrimitive = classifyNurbsCurve(circle)
+  assert.equal(circlePrimitive?.kind, 'arc')
+  if (circlePrimitive?.kind !== 'arc') assert.fail('圆应能反推出整圆 arc')
   assert.deepEqual(circlePrimitive.center, [3, 3, 2])
   // spline 被折线近似（note 已说明）：导入侧是按采样点重建的折线 NURBS，Z 仍保留。
   const splineAsPolyline = document.objects[4]
   assert.ok(splineAsPolyline !== undefined && splineAsPolyline.kind === 'nurbs-curve')
-  const splinePolylinePrimitive = curvePrimitive(splineAsPolyline)
+  const splinePolylinePrimitive = classifyNurbsCurve(splineAsPolyline)
   assert.equal(splinePolylinePrimitive?.kind, 'polyline')
   if (splinePolylinePrimitive?.kind !== 'polyline') assert.fail('spline 折线近似应带 polyline 提示')
   assert.ok(splinePolylinePrimitive.vertices.some((point) => Math.abs(point[2] - 2) < 1e-9))

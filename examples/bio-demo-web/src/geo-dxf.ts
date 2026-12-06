@@ -39,7 +39,6 @@ import {
   arcToNurbs,
   circleToNurbs,
   classifyNurbsCurve,
-  curvePrimitive,
   ellipseToNurbs,
   lineToNurbs,
   planeBasis,
@@ -49,7 +48,8 @@ import {
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
-  GeoCurvePrimitive,
+  GeoCurvePrimitiveInput,
+  GeoCurveShape,
   GeoNurbsCurveShape,
   GeoObjectDef,
   Vec3,
@@ -189,6 +189,11 @@ export interface GeoDxfImportFailure {
  * `primitive` 提示——导出按提示分派回 DXF 原语。
  */
 const EXPORT_CURVE_KINDS: ReadonlySet<string> = new Set([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
@@ -200,7 +205,12 @@ const EXPORT_CURVE_KINDS: ReadonlySet<string> = new Set([
  * nurbs-curve 不在这里：它先按 primitive 分派（line/polyline/circle/arc 精确
  * 写出），只有自由 NURBS / 椭圆 / 样条提示才退回采样，由 `usedSampled` 记账。
  */
-const SAMPLED_KINDS: ReadonlySet<string> = new Set(['trimmed-curve', 'offset-curve'])
+const SAMPLED_KINDS: ReadonlySet<string> = new Set([
+  'ellipse',
+  'polycurve',
+  'trimmed-curve',
+  'offset-curve',
+])
 
 const EPS = 1e-9
 
@@ -603,37 +613,42 @@ function skipReasonOf(def: GeoObjectDef): string {
 }
 
 /**
- * nurbs-curve 的派生提示 → 精确 DXF 原语。
+ * 类型化曲线 → DXF 原语。
  *
- * 只处理 draft-rs 写得出的四种：LINE / LWPOLYLINE / CIRCLE / ARC。ellipse 提
- * 示写成采样折线（写出端没有 ELLIPSE），spline/自由 NURBS 同理；返回失败时
- * 调用方退回采样，不丢对象。
+ * draft-rs 写得出的只有 LINE / LWPOLYLINE / CIRCLE / ARC：
+ * - line/polyline/arc 直接映射；
+ * - ellipse/polycurve/自由 NURBS / trimmed/offset 没有对应原生图元，退回采样
+ *   折线（调用方记 note，不静默当成精确曲线）。
  */
-function nurbsPrimitiveEntity(
-  primitive: GeoCurvePrimitive | undefined,
+function typedCurveEntity(
+  shape: GeoCurveShape,
   layer: string,
 ): DraftEntity | { reason: string } {
-  if (primitive === undefined) return { reason: '自由 NURBS 没有初等提示' }
-  switch (primitive.kind) {
+  switch (shape.kind) {
     case 'line':
-      return lineEntityFromPoints(primitive.start, primitive.end, layer)
+      return lineEntityFromPoints(shape.start, shape.end, layer)
     case 'polyline':
-      return polylineEntityFromVertices(primitive.vertices, primitive.closed, layer)
-    case 'circle':
-      return circleEntityFromParams(primitive.center, primitive.normal, primitive.radius, layer)
-    case 'arc':
+      return polylineEntityFromVertices(shape.vertices, shape.closed, layer)
+    case 'arc': {
+      const sweep = shape.endAngle - shape.startAngle
+      if (sweep >= Math.PI * 2 - 1e-9) {
+        return circleEntityFromParams(shape.center, shape.normal, shape.radius, layer)
+      }
       return arcEntityFromParams(
-        primitive.center,
-        primitive.normal,
-        primitive.radius,
-        primitive.startAngle,
-        primitive.endAngle,
+        shape.center,
+        shape.normal,
+        shape.radius,
+        shape.startAngle,
+        shape.endAngle,
         layer,
       )
+    }
     case 'ellipse':
       return { reason: 'draft-rs 的 write_dxf 没有 ELLIPSE，椭圆按折线近似导出' }
-    case 'spline':
-      return { reason: 'draft-rs 的 write_dxf 没有 SPLINE，样条按折线近似导出' }
+    case 'polycurve':
+      return { reason: 'draft-rs 的 write_dxf 不能表达复合曲线，按折线近似导出' }
+    case 'nurbs-curve':
+      return { reason: '自由 NURBS 没有对应 DXF 原语（draft-rs 不写 SPLINE），按折线近似导出' }
   }
 }
 
@@ -662,12 +677,27 @@ export function documentToDxf(
     curves += 1
     let converted: DraftEntity | { reason: string }
     let usedSampled = false
-    if (def.kind === 'nurbs-curve') {
-      // 曲线统一 Stage 2/3b：初等曲线以 nurbs-curve + primitive 存储，导出按提示
-      // 写回 DXF 原语（line/polyline/circle/arc 精确）；椭圆/样条提示与自由 NURBS
-      // 退回采样折线（draft-rs 的 write_dxf 没有 ELLIPSE / SPLINE）。
-      const primitive = curvePrimitive(def)
-      converted = nurbsPrimitiveEntity(primitive, layer)
+    if (
+      def.kind === 'line' ||
+      def.kind === 'arc' ||
+      def.kind === 'ellipse' ||
+      def.kind === 'polyline' ||
+      def.kind === 'polycurve'
+    ) {
+      // 类型化曲线逐类型映射；椭圆/复合曲线退回采样折线。
+      converted = typedCurveEntity(def, layer)
+      if ('reason' in converted) {
+        converted = sampledPolylineEntity(document, def, layer)
+        usedSampled = true
+      }
+    } else if (def.kind === 'nurbs-curve') {
+      // 兼容旧文档：自由 NURBS 在容差内能识别成规范 typed 形时按类型写出，
+      // 认不出（样条/一般 NURBS）才退回采样折线。
+      const typed = classifyNurbsCurve(def)
+      converted =
+        typed === undefined
+          ? { reason: '自由 NURBS 没有对应 DXF 原语' }
+          : typedCurveEntity(typed, layer)
       if ('reason' in converted) {
         converted = sampledPolylineEntity(document, def, layer)
         usedSampled = true
@@ -734,12 +764,11 @@ export function toDraftWriteJson(exported: GeoDxfExport): string {
 /* ───────────────────────────── DXF → 文档对象 ───────────────────────────── */
 
 /**
- * 导入侧只产生曲线，且统一是 `nurbs-curve`（曲线统一 Stage 2）。
+ * 导入侧的创建输入：统一是 `nurbs-curve`（精确 NURBS）+ 可选旧 `primitive` 提示。
  *
- * `primitive` 是 Stage 1 的派生提示：转换层会带上，`GeoStore.createObjects` 的
- * 创建输入从 Stage 3b 起接受该字段并原样落进文档；读几何仍以 NURBS 为准，
- * 加载期校验器会重分类比对（不一致报 `geo-nurbs-primitive-mismatch`）——因此它
- * **不是**第二份真值。
+ * v6 文档不落 `primitive`；转换层附上它只是为了兼容旧创建入参与可读性测试
+ * （`GeoStore.createObjects` 只按几何落库）。类型由 `classifyNurbsCurve` 在需要
+ * 时反推。
  */
 export type GeoDxfCreateInput = {
   readonly kind: 'nurbs-curve'
@@ -749,7 +778,8 @@ export type GeoDxfCreateInput = {
   readonly knots: readonly number[]
   readonly multiplicities: readonly number[]
   readonly periodic: boolean
-  readonly primitive?: GeoCurvePrimitive
+  /** 旧初等提示（创建入参）：store 会转成类型化曲线。 */
+  readonly primitive?: GeoCurvePrimitiveInput
 }
 
 /** 原始 DXF 扫描到的 SPLINE（draft-rs 只报 `other`，几何要自己补）。 */
@@ -984,8 +1014,20 @@ function scalePoint(point: Vec3, factor: number): [number, number, number] {
 }
 
 /** 一条曲线几何 → 导入创建输入（统一 nurbs-curve）；失败给可读原因。 */
-function nurbsInput(shape: GeoNurbsCurveShape | undefined, reason: string): GeoDxfCreateInput | { reason: string } {
+function nurbsInput(
+  shape: GeoNurbsCurveShape | undefined,
+  reason: string,
+  primitive?: GeoCurvePrimitiveInput,
+): GeoDxfCreateInput | { reason: string } {
   if (shape === undefined) return { reason }
+  // 旧创建入参带 primitive：能精确识别的规范 NURBS 顺手附上提示（store 会忽略它、
+  // 只按几何落库；这里的提示用于转换层测试与旧客户端兼容）。
+  const hint =
+    primitive ??
+    (() => {
+      const typed = classifyNurbsCurve(shape)
+      return typed === undefined ? undefined : primitiveInputOf(typed)
+    })()
   return {
     kind: 'nurbs-curve',
     degree: shape.degree,
@@ -994,7 +1036,48 @@ function nurbsInput(shape: GeoNurbsCurveShape | undefined, reason: string): GeoD
     knots: [...shape.knots],
     multiplicities: [...shape.multiplicities],
     periodic: shape.periodic,
-    ...(shape.primitive === undefined ? {} : { primitive: shape.primitive }),
+    ...(hint === undefined ? {} : { primitive: hint }),
+  }
+}
+
+/** 类型化曲线 → 旧创建入参（DXF 导入统一走 nurbs-curve + primitive）。 */
+function primitiveInputOf(shape: GeoCurveShape): GeoCurvePrimitiveInput | undefined {
+  switch (shape.kind) {
+    case 'line':
+      return { kind: 'line', start: shape.start, end: shape.end }
+    case 'polyline':
+      return { kind: 'polyline', vertices: shape.vertices, closed: shape.closed }
+    case 'arc': {
+      const sweep = shape.endAngle - shape.startAngle
+      if (sweep >= Math.PI * 2 - 1e-9) {
+        return { kind: 'circle', center: shape.center, normal: shape.normal, radius: shape.radius }
+      }
+      return {
+        kind: 'arc',
+        center: shape.center,
+        normal: shape.normal,
+        radius: shape.radius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+      }
+    }
+    case 'ellipse': {
+      const basis = planeBasis(shape.normal)
+      const rotation = Math.atan2(
+        shape.xAxis[0] * basis.v[0] + shape.xAxis[1] * basis.v[1] + shape.xAxis[2] * basis.v[2],
+        shape.xAxis[0] * basis.u[0] + shape.xAxis[1] * basis.u[1] + shape.xAxis[2] * basis.u[2],
+      )
+      return {
+        kind: 'ellipse',
+        center: shape.center,
+        normal: shape.normal,
+        majorRadius: shape.majorRadius,
+        minorRadius: shape.minorRadius,
+        rotation,
+      }
+    }
+    default:
+      return undefined
   }
 }
 
@@ -1052,11 +1135,9 @@ function rawSplineToNurbs(
     periodic: spline.periodic,
     ...(weights === undefined ? {} : { weights: [...weights] }),
   }
-  const primitive = classifyNurbsCurve(shape)
-  return nurbsInput(
-    primitive === undefined ? shape : { ...shape, primitive },
-    'SPLINE 无法构造 NURBS',
-  )
+  const typed = classifyNurbsCurve(shape)
+  const primitive = typed === undefined ? undefined : primitiveInputOf(typed)
+  return nurbsInput(shape, 'SPLINE 无法构造 NURBS', primitive)
 }
 
 /** 只有拟合点的 SPLINE → 向心 Catmull-Rom NURBS（Stage 1 构造器，提示 spline）。 */
@@ -1081,6 +1162,7 @@ function fitSplineToNurbs(
   return nurbsInput(
     fitPointsToNurbs(fitPoints, closed),
     'SPLINE 的拟合点无法构造向心样条（相邻点重合）',
+    { kind: 'spline', fitPoints, closed },
   )
 }
 

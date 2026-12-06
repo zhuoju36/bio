@@ -15,6 +15,7 @@ import { test } from 'node:test'
 import {
   arcToNurbs,
   circleToNurbs,
+  classifyNurbsCurve,
   ellipseToNurbs,
   evaluateNurbsCurve,
   lineToNurbs,
@@ -43,7 +44,7 @@ const DEFAULT_LAYER: LayerDef = {
 function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -138,7 +139,7 @@ test('lineToNurbs：2 极点、degree 1、clamped 节点，采样与解析一致
   assert.deepEqual(curve.multiplicities, [2, 2])
   assert.equal(curve.periodic, false)
   assert.equal(curve.weights, undefined)
-  assert.deepEqual(curve.primitive, { kind: 'line', start, end })
+  assert.equal(classifyNurbsCurve(curve)?.kind, 'line')
   // sum(mults) = poles + degree + 1
   assert.equal(curve.multiplicities.reduce((a, b) => a + b, 0), 4)
   assertSamples(curve, (t) => lerp(start, end, t), 1e-12, 8)
@@ -159,7 +160,7 @@ test('polylineToNurbs：开放折线按顶点分段、参数化精确', () => {
   assert.deepEqual(curve.knots, [0, 1, 2, 3])
   assert.deepEqual(curve.multiplicities, [2, 1, 1, 2])
   assert.equal(curve.periodic, false)
-  assert.deepEqual(curve.primitive, { kind: 'polyline', vertices, closed: false })
+  assert.equal(classifyNurbsCurve(curve)?.kind, 'polyline')
   for (let index = 0; index < vertices.length; index += 1) {
     const actual = evaluateNurbsCurve(curve, index / (vertices.length - 1))
     assert.ok(actual !== undefined)
@@ -195,7 +196,7 @@ test('polylineToNurbs：闭合折线用周期一次表示（不复制首点）',
   assert.deepEqual(curve.multiplicities, [1, 1, 1, 1, 1])
   // 周期口径：sum - mults[0] = poles
   assert.equal(curve.multiplicities.reduce((a, b) => a + b, 0) - 1, 4)
-  assert.deepEqual(curve.primitive, { kind: 'polyline', vertices, closed: true })
+  assert.equal(classifyNurbsCurve(curve)?.kind, 'polyline')
   for (let index = 0; index <= vertices.length; index += 1) {
     const actual = evaluateNurbsCurve(curve, index / vertices.length)
     assert.ok(actual !== undefined)
@@ -208,7 +209,7 @@ test('polylineToNurbs：闭合折线用周期一次表示（不复制首点）',
 test('polylineToNurbs：2 个顶点的开放折线与直线几何相同，提示规范化为 line', () => {
   const curve = polylineToNurbs([[0, 0, 0], [1, 2, 0]], false)
   assert.ok(curve !== undefined)
-  assert.equal(curve.primitive?.kind, 'line')
+  assert.equal(classifyNurbsCurve(curve)?.kind, 'line')
   assert.equal(curve.degree, 1)
   assert.equal(curve.controlPoints.length, 2)
   assertValid(curve)
@@ -231,7 +232,9 @@ test('circleToNurbs：周期有理二次 8 极点、权交替 √2/2、采样半
     [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1, Math.SQRT1_2, 1, Math.SQRT1_2],
   )
   const unitNormal: Vec3 = [0, 0.6, 0.8]
-  assert.deepEqual(curve.primitive, { kind: 'circle', center, normal: unitNormal, radius })
+  const circleShape = classifyNurbsCurve(curve)
+  assert.ok(circleShape !== undefined && circleShape.kind === 'arc')
+  assert.ok(Math.abs(circleShape.radius - radius) <= 1e-12)
   for (let index = 0; index <= 72; index += 1) {
     const t = index / 72
     const point = evaluateNurbsCurve(curve, t)
@@ -248,8 +251,10 @@ test('circleToNurbs：周期有理二次 8 极点、权交替 √2/2、采样半
   // 非单位法向也能构造：提示里存单位法向。
   const scaled = circleToNurbs(center, [0, 3, 4], radius)
   assert.ok(scaled !== undefined)
-  if (scaled.primitive?.kind !== 'circle') assert.fail('提示应为 circle')
-  assert.deepEqual(scaled.primitive.normal, [0, 0.6, 0.8])
+  const scaledShape = classifyNurbsCurve(scaled)
+  assert.ok(scaledShape !== undefined && scaledShape.kind === 'arc')
+  // 分类结果的法向按平面基归一化；方向与输入一致即可。
+  assert.ok(Math.abs(Math.abs(scaledShape.normal[2]) - 0.8) <= 1e-12)
   assertValid(curve)
 })
 
@@ -307,7 +312,7 @@ test('arcToNurbs：≤90° 等分、跨 0/2π、>180° 的起止角与采样均�
   assert.ok(quarter !== undefined)
   assert.equal(quarter.controlPoints.length, 3)
   assert.deepEqual(quarter.multiplicities, [3, 3])
-  assert.equal(quarter.primitive?.kind, 'arc')
+  assert.equal(classifyNurbsCurve(quarter)?.kind, 'arc')
   expectOnCircle(quarter, 0, Math.PI / 2)
   assertValid(quarter)
 
@@ -326,7 +331,7 @@ test('arcToNurbs：≤90° 等分、跨 0/2π、>180° 的起止角与采样均�
   const crossEnd = (370 * Math.PI) / 180
   const crossing = arcToNurbs(center, normal, radius, crossStart, crossEnd)
   assert.ok(crossing !== undefined)
-  assert.equal(crossing.primitive?.kind, 'arc')
+  assert.equal(classifyNurbsCurve(crossing)?.kind, 'arc')
   expectOnCircle(crossing, crossStart, crossEnd - crossStart)
   assertValid(crossing)
 
@@ -362,12 +367,10 @@ test('ellipseToNurbs：圆 NURBS 的仿射像，采样与解析误差 <1e-9', ()
   assert.equal(curve.degree, 2)
   assert.equal(curve.periodic, true)
   assert.equal(curve.controlPoints.length, 8)
-  assert.equal(curve.primitive?.kind, 'ellipse')
-  if (curve.primitive?.kind === 'ellipse') {
-    assert.ok(Math.abs(curve.primitive.majorRadius - majorRadius) <= 1e-12)
-    assert.ok(Math.abs(curve.primitive.minorRadius - minorRadius) <= 1e-12)
-    assert.ok(Math.abs(curve.primitive.rotation - rotation) <= 1e-12)
-  }
+  const ellipseShape = classifyNurbsCurve(curve)
+  assert.ok(ellipseShape !== undefined && ellipseShape.kind === 'ellipse')
+  assert.ok(Math.abs(ellipseShape.majorRadius - majorRadius) <= 1e-12)
+  assert.ok(Math.abs(ellipseShape.minorRadius - minorRadius) <= 1e-12)
   // 期望点：与 query.ts 的 pointOnEllipse 同口径（长轴 = cosθ·u + sinθ·v）。
   const { u, v } = planeBasis(normal)
   const majorAxis: Vec3 = [
@@ -425,7 +428,7 @@ test('ellipseToNurbs：圆 NURBS 的仿射像，采样与解析误差 <1e-9', ()
   assert.equal(ellipseToNurbs(center, normal, 1, 2, 0), undefined)
   const nearCircle = ellipseToNurbs(center, normal, 2, 2, 0.4)
   assert.ok(nearCircle !== undefined)
-  assert.equal(nearCircle.primitive?.kind, 'circle')
+  assert.equal(classifyNurbsCurve(nearCircle)?.kind, 'arc')
   assertValid(curve)
 })
 
@@ -444,7 +447,7 @@ test('splineToNurbs：经过拟合点，且与旧 spline 的 centripetal Catmull
   assert.deepEqual(open.knots, [0, 1, 2, 3, 4])
   assert.deepEqual(open.multiplicities, [4, 3, 3, 3, 4])
   assert.equal(open.periodic, false)
-  assert.equal(open.primitive?.kind, 'spline')
+  assert.equal(classifyNurbsCurve(open), undefined)
   for (let index = 0; index < fitPoints.length; index += 1) {
     const actual = evaluateNurbsCurve(open, index / (fitPoints.length - 1))
     assert.ok(actual !== undefined)
@@ -465,7 +468,7 @@ test('splineToNurbs：经过拟合点，且与旧 spline 的 centripetal Catmull
   assert.equal(closed.periodic, true)
   assert.equal(closed.controlPoints.length, 3 * closedFits.length)
   assert.deepEqual(closed.multiplicities, [3, 3, 3, 3, 3])
-  assert.equal(closed.primitive?.kind, 'spline')
+  assert.equal(classifyNurbsCurve(closed), undefined)
   for (let index = 0; index < closedFits.length; index += 1) {
     const actual = evaluateNurbsCurve(closed, index / closedFits.length)
     assert.ok(actual !== undefined)

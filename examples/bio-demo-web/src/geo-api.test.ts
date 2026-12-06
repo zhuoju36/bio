@@ -21,7 +21,7 @@ import {
   circleToNurbs,
   curveEndpoints,
   curveLength,
-  curvePrimitive,
+  classifyNurbsCurve,
   decodeMeshDef,
   ellipseToNurbs,
   encodeMesh,
@@ -29,6 +29,7 @@ import {
   lineToNurbs,
   meshBounds,
   meshVolume,
+  planeBasis,
   resolveAnnotation,
   resolvePoint,
   sampleCurve,
@@ -38,7 +39,7 @@ import {
 } from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
-  GeoCurvePrimitive,
+  GeoCurvePrimitiveInput,
   GeoNurbsCurveDef,
   GeoNurbsCurveShape,
   GeoObjectDef,
@@ -166,9 +167,69 @@ function nurbsOf(def: GeoObjectDef): GeoNurbsCurveDef {
   return def
 }
 
-/** 曲线的初等提示：有提示且与几何一致时返回提示，否则回退分类结果。 */
-function primitiveOf(def: GeoObjectDef): GeoCurvePrimitive {
-  const primitive = curvePrimitive(nurbsOf(def))
+/**
+ * 测试用的“旧初等提示”视图：把类型化曲线/规范 NURBS 映射回 v5 的 primitive DTO。
+ * 断言仍按旧口径（circle/ellipse/rotation/fitPoints）写，比较好读懂；产品代码
+ * 已经不再存 primitive。
+ */
+type LegacyPrimitive = GeoCurvePrimitiveInput
+
+function legacyPrimitiveOf(def: GeoObjectDef): LegacyPrimitive | undefined {
+  const shape = def.kind === 'nurbs-curve' ? classifyNurbsCurve(def) : def
+  if (shape === undefined) {
+    // 自由三次 NURBS（样条）：拟合点 = 每段 Bézier 端点。
+    if (def.kind === 'nurbs-curve' && def.degree === 3) {
+      return {
+        kind: 'spline',
+        fitPoints: def.controlPoints.filter((_, index) => index % 3 === 0),
+        closed: def.periodic,
+      }
+    }
+    return undefined
+  }
+  switch (shape.kind) {
+    case 'line':
+      return { kind: 'line', start: shape.start, end: shape.end }
+    case 'polyline':
+      return { kind: 'polyline', vertices: shape.vertices, closed: shape.closed }
+    case 'arc': {
+      const sweep = shape.endAngle - shape.startAngle
+      if (sweep >= Math.PI * 2 - 1e-9) {
+        return { kind: 'circle', center: shape.center, normal: shape.normal, radius: shape.radius }
+      }
+      return {
+        kind: 'arc',
+        center: shape.center,
+        normal: shape.normal,
+        radius: shape.radius,
+        startAngle: shape.startAngle,
+        endAngle: shape.endAngle,
+      }
+    }
+    case 'ellipse': {
+      const basis = planeBasis(shape.normal)
+      const rotation = Math.atan2(
+        shape.xAxis[0] * basis.v[0] + shape.xAxis[1] * basis.v[1] + shape.xAxis[2] * basis.v[2],
+        shape.xAxis[0] * basis.u[0] + shape.xAxis[1] * basis.u[1] + shape.xAxis[2] * basis.u[2],
+      )
+      return {
+        kind: 'ellipse',
+        center: shape.center,
+        normal: shape.normal,
+        majorRadius: shape.majorRadius,
+        minorRadius: shape.minorRadius,
+        rotation,
+      }
+    }
+    case 'nurbs-curve':
+      return undefined
+    default:
+      return undefined
+  }
+}
+
+function primitiveOf(def: GeoObjectDef): LegacyPrimitive {
+  const primitive = legacyPrimitiveOf(def)
   assert.ok(primitive !== undefined, '曲线应能反推出初等提示')
   return primitive
 }
@@ -317,7 +378,7 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
   assert.equal(response.body['ok'], true)
   const document = documentOf(response)
   assert.equal(document.format, 'bio-arch')
-  assert.equal(document.version, 5)
+  assert.equal(document.version, 6)
   assert.equal(document.units, 'm')
   assert.equal(document.objects.length, 0)
   assert.deepEqual(document.layers, [
@@ -353,7 +414,7 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
     [0, 0, 0],
     [3, 4, 0],
   ])
-  assert.deepEqual(line.primitive, { kind: 'line', start: [0, 0, 0], end: [3, 4, 0] })
+  assert.equal(classifyNurbsCurve(line)?.kind, 'line')
   const endpoints = endpointsOf(line)
   // v3：曲线自带坐标（不引用点对象），首尾点就是创建时的快照。
   assert.deepEqual(endpoints.start, [0, 0, 0])
@@ -539,8 +600,6 @@ test('更新点不改曲线；曲线 patch 走极点；patch 不允许改 id/kin
   assert.equal(updated.status, 200)
   const updatedLine = nurbsOf(objectOf(documentOf(updated), 'cv-1'))
   assert.deepEqual(updatedLine.controlPoints[1], [3, 0, 0])
-  // 几何编辑丢弃已过期的 primitive 提示，读取端按几何重分类。
-  assert.equal(updatedLine.primitive, undefined)
   assert.deepEqual(endpointsOf(updatedLine).end, [3, 0, 0])
 
   const tryId = service.update({ id: p2, patch: { id: 'pt-9' } })
@@ -963,8 +1022,6 @@ test('曲线 patch：几何只走极点/权/节点，拒绝 id/kind、旧字段�
   assert.equal(circleUpdated.status, 200)
   assert.equal(historyOf(circleUpdated).undoLabel, '更新 NURBS 曲线')
   const circleDef = nurbsOf(objectOf(documentOf(circleUpdated), circle))
-  // 几何编辑丢弃已过期的 primitive 提示，读端按几何重分类。
-  assert.equal(circleDef.primitive, undefined)
   const circlePrimitive = primitiveOf(circleDef)
   assert.equal(circlePrimitive.kind, 'circle')
   if (circlePrimitive.kind !== 'circle') throw new Error('unreachable')
@@ -1480,7 +1537,7 @@ test('图层保存/打开：v4 原样往返；v1 文档打开时迁移为 v4 并
     objects: { layerId: string }[]
     counters: Record<string, number>
   }
-  assert.equal(onDisk.version, 5)
+  assert.equal(onDisk.version, 6)
   assert.equal(onDisk.layers.length, 2)
   assert.equal(onDisk.currentLayerId, wall)
   assert.equal(onDisk.objects[0]?.layerId, wall)
@@ -1530,7 +1587,7 @@ test('图层保存/打开：v4 原样往返；v1 文档打开时迁移为 v4 并
   assert.equal(objectOf(documentOf(service.state()), p1).layerId, wall)
   assert.equal(service.save().status, 200)
   const rewritten = JSON.parse(readFileSync(legacyPath, 'utf8')) as { version: number }
-  assert.equal(rewritten.version, 5)
+  assert.equal(rewritten.version, 6)
 })
 
 // ─────────────────────────── P172 生成曲面（v4 引用曲线） ───────────────────────────
@@ -2313,7 +2370,7 @@ test('打开旧版本文档：v1–v4 一律拒绝（geo-version-unsupported）�
     assert.equal(historyOf(service.state()).depth, 0)
   }
 
-  // v5 文档正常打开：曲线仍是 nurbs-curve（旧 line kind 已不存在）。
+  // v5 文档打开时迁移到 v6：曲线仍是 nurbs-curve（无 primitive 提示，不猜类型）。
   const circle = circleToNurbs([0, 0, 0], [0, 0, 1], 1)
   assert.ok(circle !== undefined)
   writeFileSync(
@@ -2332,7 +2389,7 @@ test('打开旧版本文档：v1–v4 一律拒绝（geo-version-unsupported）�
   const reopened = service.open()
   assert.equal(reopened.status, 200)
   const document = documentOf(reopened)
-  assert.equal(document.version, 5)
+  assert.equal(document.version, 6)
   assert.equal(document.objects.filter((object) => object.kind === 'nurbs-curve').length, 1)
 })
 
@@ -3451,7 +3508,7 @@ test('网格 HTTP：坏 base64/未知字段 400、索引越界 422 且零写入�
 function threeDmFixtureDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [
@@ -3509,13 +3566,20 @@ test('3dm HTTP：导入替换文档并清历史；导出往返层数/对象数�
   assert.equal(history.canRedo, false)
   // 曲线统一 Stage 2：导入只产出 nurbs-curve；圆/椭圆能分类出初等提示，
   // 以控制点写出的样条是自由 NURBS（没有提示）。不再有“样条按控制点近似”告警。
-  const curves = document.objects.filter((object) => object.kind === 'nurbs-curve')
-  assert.equal(curves.length, 3)
-  const primitives = curves.map((object) =>
-    object.kind === 'nurbs-curve' ? object.primitive?.kind ?? 'nurbs' : '',
+  const curves = document.objects.filter(
+    (object) =>
+      object.kind === 'arc' ||
+      object.kind === 'ellipse' ||
+      object.kind === 'polyline' ||
+      object.kind === 'line' ||
+      object.kind === 'nurbs-curve',
   )
-  // 3dm 往返保留圆/椭圆/样条的初等提示（构造器提示随几何一起回去）。
-  assert.deepEqual(primitives.sort(), ['circle', 'ellipse', 'spline'])
+  assert.equal(curves.length, 3)
+  // v6：3dm 导入直接落成类型化曲线（圆 → arc、椭圆 → ellipse、样条 → nurbs-curve）。
+  assert.deepEqual(
+    curves.map((object) => object.kind).sort(),
+    ['arc', 'ellipse', 'nurbs-curve'],
+  )
   const warnings = imported.body['warnings']
   assert.ok(Array.isArray(warnings), '导入响应必须带 warnings 数组')
   assert.equal(warnings.length, 0, `3dm 往返不应产生告警：${JSON.stringify(warnings)}`)
@@ -3875,8 +3939,10 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
   const circlePrimitive = primitiveOf(objectOf(documentOf(circle), 'cv-2'))
   assert.equal(circlePrimitive.kind, 'circle')
   if (circlePrimitive.kind === 'circle') {
-    assert.equal(circlePrimitive.radius, 2)
-    assert.deepEqual(circlePrimitive.center, [10, 0, 0])
+    closeTo(circlePrimitive.radius, 2, 1e-9)
+    assert.ok(Math.abs(circlePrimitive.center[0] - 10) < 1e-9)
+    assert.ok(Math.abs(circlePrimitive.center[1]) < 1e-9)
+    assert.ok(Math.abs(circlePrimitive.center[2]) < 1e-9)
   }
   assert.equal(historyOf(circle).depth, 2)
 
@@ -5438,7 +5504,7 @@ function brepDocumentForExport(): ArchDocument {
   if (!imported.ok) throw new Error('unreachable')
   return {
     format: 'bio-arch',
-    version: 5,
+    version: 6,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],

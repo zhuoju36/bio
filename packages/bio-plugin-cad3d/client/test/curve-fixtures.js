@@ -12,9 +12,11 @@ import {
   circleToNurbs,
   ellipseToNurbs,
   lineToNurbs,
+  planeBasis,
   polylineToNurbs,
   splineToNurbs,
 } from '../../../bio-geo/src/curve-build.ts'
+import { classifyNurbsCurve } from '../../../bio-geo/src/curve-access.ts'
 
 const LEGACY_CURVE_KINDS = new Set([
   'line',
@@ -127,6 +129,58 @@ function arcParameters(start, through, end) {
   return undefined
 }
 
+/** 把规范 NURBS 还原成旧 v5 的 `primitive` DTO（客户端测试仍按旧口径读）。 */
+function legacyPrimitiveOf(shape, legacyKind) {
+  const typed = classifyNurbsCurve(shape)
+  if (typed === undefined) {
+    if (legacyKind === 'spline' && shape.degree === 3) {
+      return {
+        kind: 'spline',
+        fitPoints: shape.controlPoints.filter((_, index) => index % 3 === 0),
+        closed: shape.periodic,
+      }
+    }
+    return undefined
+  }
+  switch (typed.kind) {
+    case 'line':
+      return { kind: 'line', start: typed.start, end: typed.end }
+    case 'polyline':
+      return { kind: 'polyline', vertices: typed.vertices, closed: typed.closed }
+    case 'arc': {
+      const sweep = typed.endAngle - typed.startAngle
+      if (sweep >= Math.PI * 2 - 1e-9) {
+        return { kind: 'circle', center: typed.center, normal: typed.normal, radius: typed.radius }
+      }
+      return {
+        kind: 'arc',
+        center: typed.center,
+        normal: typed.normal,
+        radius: typed.radius,
+        startAngle: typed.startAngle,
+        endAngle: typed.endAngle,
+      }
+    }
+    case 'ellipse': {
+      const basis = planeBasis(typed.normal)
+      const rotation = Math.atan2(
+        typed.xAxis[0] * basis.v[0] + typed.xAxis[1] * basis.v[1] + typed.xAxis[2] * basis.v[2],
+        typed.xAxis[0] * basis.u[0] + typed.xAxis[1] * basis.u[1] + typed.xAxis[2] * basis.u[2],
+      )
+      return {
+        kind: 'ellipse',
+        center: typed.center,
+        normal: typed.normal,
+        majorRadius: typed.majorRadius,
+        minorRadius: typed.minorRadius,
+        rotation,
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
 function applyShape(object, shape) {
   const result = {
     kind: 'nurbs-curve',
@@ -137,7 +191,7 @@ function applyShape(object, shape) {
     knots: [...shape.knots],
     multiplicities: [...shape.multiplicities],
     periodic: shape.periodic,
-    primitive: shape.primitive,
+    primitive: legacyPrimitiveOf(shape, object.kind),
   }
   if (shape.weights !== undefined) result.weights = [...shape.weights]
   if (object.style !== undefined) result.style = object.style

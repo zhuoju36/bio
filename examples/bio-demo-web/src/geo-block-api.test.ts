@@ -255,7 +255,6 @@ test('POST block/explode：一次事务替换实例、返回 created/deleted，u
     [10, 0, 0],
     [10, 4, 0],
   ])
-  assert.equal(exploded.primitive, undefined)
 
   const undone = service.undo()
   assert.equal(undone.status, 200)
@@ -285,7 +284,6 @@ test('POST block/explode：非等比缩放下 NURBS 精确、偏移曲线 422；
   const expandedId = (expanded.body['created'] as readonly string[])[0] ?? ''
   const expandedCurve = objectOf(documentOf(expanded), expandedId)
   assert.ok(expandedCurve.kind === 'nurbs-curve')
-  assert.equal(expandedCurve.primitive, undefined, '仿射变换后提示过期，必须丢弃')
   // 圆的 4 个角点 (1,0)/(0,1)/(-1,0)/(0,-1) 只被 x 方向拉伸 2 倍
   // （控制点顺序：角点、切线交点交替，所以下标 0/2 是相邻两个角点）。
   assert.equal(expandedCurve.controlPoints.length, 8)

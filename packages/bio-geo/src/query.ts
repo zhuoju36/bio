@@ -11,9 +11,12 @@
 import type {
   ArchDocument,
   GeoAnnotationKind,
+  GeoArcCurveShape,
   GeoBlockDefinitionDef,
   GeoBlockInstanceDef,
   GeoCounters,
+  GeoCurveDef,
+  GeoCurveShape,
   GeoExtrudeSurfaceDef,
   GeoJoinedSurfaceDef,
   GeoLayerId,
@@ -54,10 +57,22 @@ import {
   isSurfaceKind,
 } from './types.ts'
 import { decodeBase64, encodeBase64 } from './base64.ts'
-import { curvePrimitive, evaluateNurbsCurve } from './curve-access.ts'
+import {
+  classifyNurbsCurve,
+  curveShapeIsClosed,
+  curveShapeLength,
+  evaluateNurbsCurve,
+  sampleCurveShape,
+} from './curve-access.ts'
+import { curveShapeToNurbs } from './curve-build.ts'
 
 const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   point: 'point',
+  line: 'curve',
+  arc: 'curve',
+  ellipse: 'curve',
+  polyline: 'curve',
+  polycurve: 'curve',
   'trimmed-curve': 'curve',
   'offset-curve': 'curve',
   'nurbs-curve': 'curve',
@@ -86,6 +101,11 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
 
 const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
   point: 'pt',
+  line: 'cv',
+  arc: 'cv',
+  ellipse: 'cv',
+  polyline: 'cv',
+  polycurve: 'cv',
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
   'nurbs-curve': 'cv',
@@ -249,8 +269,13 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
   switch (object.kind) {
     case 'point':
       return []
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
     case 'nurbs-curve':
-      // v3：曲线自包含坐标，不引用其它文档对象。
+      // v3/v6：曲线自包含坐标（复合曲线连段几何也内联），不引用其它文档对象。
       return []
     case 'nurbs-surface':
       // P293：控制网自包含（极点坐标、权、节点都在对象内），不引用曲线/点。
@@ -404,8 +429,19 @@ export function nurbsControlPoints(
   _document: ArchDocument,
   def: GeoObjectDef,
 ): Vec3[] | undefined {
-  if (def.kind !== 'nurbs-curve') return undefined
-  return [...def.controlPoints]
+  switch (def.kind) {
+    case 'nurbs-curve':
+      return [...def.controlPoints]
+    case 'line':
+      // 直线的“控制点”就是两个端点（属性面板/控制柄按同一定义画）。
+      return [def.start, def.end]
+    case 'polyline':
+      return [...def.vertices]
+    default:
+      // 圆弧/椭圆/复合曲线没有独立于参数的“控制网”真值：控制柄走几何编辑，
+      // 不在文档层伪造一组极点。
+      return undefined
+  }
 }
 
 function sampleNurbsCurve(def: GeoNurbsCurveDef, maxSegments: number | undefined): Vec3[] {
@@ -575,6 +611,12 @@ function sampleCurveAt(
       const points = sampleCurveAt(document, source, maxSegments, depth + 1)
       return sampleOffsetPoints(points, def.distance, curvePlaneNormal(document, source, depth + 1))
     }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
+      return sampleCurveShape(def, maxSegments)
     case 'nurbs-curve':
       return sampleNurbsCurve(def, maxSegments)
     case 'point':
@@ -619,6 +661,12 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
        */
       return sampledPolylineLength(sampleCurve(document, def))
     }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
+      return curveShapeLength(def)
     case 'nurbs-curve':
       return nurbsCurveLength(def)
     case 'point':
@@ -654,42 +702,64 @@ export function curveBounds(
 }
 
 /**
- * 曲线是否闭合：primitive 为 circle/ellipse 天然闭合，polyline/spline 看
- * `closed`；没有可用提示（自由 NURBS）时退回首尾端点是否在容差内重合。
+ * 曲线是否闭合：polyline/polycurve 看 `closed`；arc/ellipse 看扫角是否整圈；
+ * NURBS 看 `periodic` 或首尾端点在容差内重合（`curveShapeIsClosed`）。
  */
-function isClosedNurbsCurve(def: GeoNurbsCurveDef, tolerance: number): boolean {
-  const primitive = curvePrimitive(def)
-  if (primitive !== undefined) {
-    if (primitive.kind === 'circle' || primitive.kind === 'ellipse') return true
-    if (primitive.kind === 'polyline' || primitive.kind === 'spline') return primitive.closed
+function isClosedCurve(def: GeoObjectDef, tolerance: number): boolean {
+  switch (def.kind) {
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
+    case 'nurbs-curve':
+      return curveShapeIsClosed(def, tolerance)
+    default:
+      return false
   }
-  const start = evaluateNurbsCurve(def, 0)
-  const end = evaluateNurbsCurve(def, 1)
-  return start !== undefined && end !== undefined && distance(start, end) <= tolerance
 }
 
 /**
  * 把闭合曲线解析成**多边形顶点**（不重复首点，供内核 profile/section 使用）。
  *
  * 文档层只保存曲线引用；内核 `GeoSurfaceSpec` 只接受点列，所以这里是"曲线 →
- * 顶点"的唯一转换口径。曲线统一后只有 `nurbs-curve` 可能围出闭合环：
- * - primitive 为闭合折线：直接返回顶点（精确、不重采样）；
- * - 其它闭合曲线（圆/椭圆/闭合样条/首尾重合的自由 NURBS）：64 段采样后去掉
- *   重复末点——内核 planar/extrude 的轮廓是多边形，精确圆只能靠采样逼近；
+ * 顶点"的唯一转换口径：
+ * - 闭合折线：直接返回顶点（精确、不重采样）；
+ * - 其它闭合曲线（圆/椭圆/闭合复合曲线/闭合样条/首尾重合的自由 NURBS）：
+ *   按 64 段采样后去掉重复末点——内核 planar/extrude 的轮廓是多边形，
+ *   精确圆只能靠采样逼近；
  * - trimmed/offset 是链式历史包装，不能单独围出有面积的环，返回 undefined。
  */
 export function closedCurvePoints(
   document: ArchDocument,
   def: GeoObjectDef,
 ): Vec3[] | undefined {
-  if (def.kind !== 'nurbs-curve') return undefined
-  if (!isClosedNurbsCurve(def, document.tolerance)) return undefined
-  const primitive = curvePrimitive(def)
-  if (primitive?.kind === 'polyline') {
-    if (primitive.vertices.length < 3) return undefined
-    return primitive.vertices.map(copyVec)
+  switch (def.kind) {
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve':
+    case 'nurbs-curve':
+      break
+    default:
+      return undefined
   }
-  return closeRing(sampleNurbsCurve(def, DEFAULT_CURVE_SEGMENTS), document.tolerance)
+  if (!isClosedCurve(def, document.tolerance)) return undefined
+  if (def.kind === 'polyline') {
+    if (def.vertices.length < 3) return undefined
+    return def.vertices.map(copyVec)
+  }
+  if (def.kind === 'nurbs-curve') {
+    // 有精确顶点的一次 NURBS（折线）直接返回顶点，避免 64 段采样把 4 点矩形
+    // 扩成 64 点（平面面四角/等点数检查依赖精确点数）。
+    const classified = classifyNurbsCurve(def, document.tolerance)
+    if (classified?.kind === 'polyline') {
+      if (classified.vertices.length < 3) return undefined
+      return closeRing(classified.vertices.map(copyVec), document.tolerance)
+    }
+  }
+  return closeRing(sampleCurve(document, def, DEFAULT_CURVE_SEGMENTS), document.tolerance)
 }
 
 /** 闭合曲线的顶点数；无法当闭合环时 undefined（与 `closedCurvePoints` 同口径）。 */
@@ -1355,10 +1425,10 @@ function resolveSurfaceChainAt(
 /**
  * 与内核 `GeoNurbsCurveSpec` **结构相同**的坐标化曲线。
  *
- * 曲线统一后链的 base 只可能是 `nurbs-curve`：所有初等曲线都以 NURBS 真值存储，
- * 文档层不再为圆/弧/椭圆/样条生成额外的内核 spec 分支。UI 遇到它应调
- * `createGeoNurbsCurve`：内核解析器只读已知字段，多余键被忽略（既有行为），
- * 因此 spec 可以原样透传，不需要客户端再裁一次。
+ * v6 文档曲线是类型化的，但内核（R2 阶段）仍只吃 NURBS spec：查询层把
+ * line/arc/ellipse/polyline 用 `curveShapeToNurbs` 精确转成 NURBS 再下发；
+ * R3 接 geom-rs 类型化曲线后，这一步只保留给兼容层。`polycurve` 暂不能转成
+ * 单条 NURBS（需要升次拼接，R3 的 join 算子做），显式返回 undefined。
  */
 export type GeoCurveBaseSpec = {
   kind: 'nurbs'
@@ -1436,8 +1506,8 @@ export function resolveCurveChain(
       return {
         ok: false,
         reason:
-          `曲线 ${object.id} 是 ${object.kind}，不是可内核化的曲线；` +
-          'curve spec 的 base 只能是 nurbs-curve',
+          `曲线 ${object.id} 是 ${object.kind}，无法解析成内核曲线 spec；` +
+          'base 必须是类型化曲线或 nurbs-curve（polycurve 暂不能作为 trim/offset 的 base）',
       }
     }
     // modifiers 是“从外到内”收集的，反转后才是内核要的执行顺序。
@@ -1445,22 +1515,34 @@ export function resolveCurveChain(
   }
 }
 
-/** base 曲线 → 内核 spec；只有 nurbs-curve 能当 base。 */
+/** base 曲线 → 内核 spec；类型化曲线先精确转 NURBS，自由 NURBS 原样。 */
 function baseCurveSpec(
   _document: ArchDocument,
   def: GeoObjectDef,
 ): GeoCurveBaseSpec | undefined {
-  if (def.kind !== 'nurbs-curve') return undefined
+  let nurbs
+  switch (def.kind) {
+    case 'nurbs-curve':
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+      nurbs = curveShapeToNurbs(def)
+      break
+    default:
+      return undefined
+  }
+  if (nurbs === undefined) return undefined
   const base: GeoCurveBaseSpec = {
     kind: 'nurbs',
-    degree: def.degree,
-    poles: def.controlPoints.map(copyVec),
-    knots: [...def.knots],
-    multiplicities: [...def.multiplicities],
-    periodic: def.periodic,
+    degree: nurbs.degree,
+    poles: nurbs.controlPoints.map(copyVec),
+    knots: [...nurbs.knots],
+    multiplicities: [...nurbs.multiplicities],
+    periodic: nurbs.periodic,
   }
   // weights 的“有无”就是有理/非有理，不能补成空数组或全 1 数组。
-  return def.weights === undefined ? base : { ...base, weights: [...def.weights] }
+  return nurbs.weights === undefined ? base : { ...base, weights: [...nurbs.weights] }
 }
 
 /** 按引用顺序解析点坐标；任一引用缺失就整体返回 undefined（不返回半份几何）。 */
@@ -1942,6 +2024,114 @@ function blockRefs(
 /** 等比缩放下把局部方向旋到世界方向（用于法向/轴方向）。 */
 
 /**
+ * 块展开时的曲线变换：等比缩放保型，非等比缩放对圆弧/椭圆显式退化成 NURBS。
+ *
+ * 块实例只允许正缩放 + 绕 Z 旋转（相似变换 + 轴向缩放）：
+ * - 等比：line/polyline 保型；arc/ellipse 只改中心/法向/参考轴（方向用
+ *   `transformBlockVector` 变换后再归一化），半径乘系数；polycurve 逐段递归；
+ * - 非等比：line/polyline 仍是同一类型（仿射保直线）；arc/ellipse 会把圆映射成
+ *   椭圆、把椭圆映射成一般二次曲线，文档层没有退化后的类型字段，因此**显式
+ *   转成 `nurbs-curve`**（极点在任意仿射下都是精确变换），并写一条 warning。
+ *
+ * 为什么非等比不硬塞进 `ellipse`：旋转 + 非等比缩放后的像的轴方向/长短轴需要
+ * 重新算，圆→椭圆还可能长短轴互换；用 NURBS 精确承载是诚实降级，R3 内核类型化
+ * 后再按 `transform` 的 typed 实现保型。
+ */
+function transformCurveShapeForBlock(
+  shape: GeoCurveShape,
+  point: (value: Vec3) => Vec3,
+  vector: (value: Vec3) => Vec3,
+  uniform: number | undefined,
+  warnings: string[],
+): GeoCurveShape {
+  switch (shape.kind) {
+    case 'line':
+      return { kind: 'line', start: point(shape.start), end: point(shape.end) }
+    case 'polyline':
+      return {
+        kind: 'polyline',
+        vertices: shape.vertices.map(point),
+        closed: shape.closed,
+      }
+    case 'nurbs-curve':
+      return {
+        kind: 'nurbs-curve',
+        degree: shape.degree,
+        controlPoints: shape.controlPoints.map(point),
+        knots: [...shape.knots],
+        multiplicities: [...shape.multiplicities],
+        periodic: shape.periodic,
+        ...(shape.weights === undefined ? {} : { weights: [...shape.weights] }),
+      }
+    case 'polycurve': {
+      const segments = shape.segments.map((segment) =>
+        transformCurveShapeForBlock(segment, point, vector, uniform, warnings),
+      )
+      return {
+        kind: 'polycurve',
+        segments,
+        continuity: shape.continuity,
+        closed: shape.closed,
+        ...(shape.segmentDomains === undefined
+          ? {}
+          : { segmentDomains: shape.segmentDomains.map(([from, to]) => [from, to] as const) }),
+      }
+    }
+    case 'arc':
+    case 'ellipse': {
+      const scale = uniform
+      if (scale !== undefined) {
+        const normal = normalizeVec(vector(shape.normal))
+        if (shape.kind === 'arc') {
+          const base: GeoArcCurveShape = {
+            kind: 'arc',
+            center: point(shape.center),
+            normal: normal ?? [0, 0, 1],
+            radius: shape.radius * scale,
+            startAngle: shape.startAngle,
+            endAngle: shape.endAngle,
+          }
+          if (shape.xAxis !== undefined) {
+            const xAxis = normalizeVec(vector(shape.xAxis))
+            if (xAxis !== undefined) base.xAxis = xAxis
+          }
+          return base
+        }
+        const xAxis = normalizeVec(vector(shape.xAxis)) ?? [1, 0, 0]
+        return {
+          kind: 'ellipse',
+          center: point(shape.center),
+          normal: normal ?? [0, 0, 1],
+          xAxis,
+          majorRadius: shape.majorRadius * scale,
+          minorRadius: shape.minorRadius * scale,
+          startAngle: shape.startAngle,
+          endAngle: shape.endAngle,
+        }
+      }
+      const nurbs = curveShapeToNurbs(shape)
+      if (nurbs === undefined) {
+        // 理论上不可达（arc/ellipse 都能精确转 NURBS）；退化为空折线不伪造。
+        return { kind: 'polyline', vertices: [], closed: false }
+      }
+      warnings.push(
+        `块展开：${shape.kind === 'arc' ? '圆弧' : '椭圆'}在非等比缩放下无法保型，` +
+          '已显式转为 nurbs-curve（几何精确，类型丢失）',
+      )
+      return {
+        kind: 'nurbs-curve',
+        degree: nurbs.degree,
+        controlPoints: nurbs.controlPoints.map(point),
+        knots: [...nurbs.knots],
+        multiplicities: [...nurbs.multiplicities],
+        periodic: nurbs.periodic,
+        ...(nurbs.weights === undefined ? {} : { weights: [...nurbs.weights] }),
+      }
+    }
+  }
+}
+
+/**
  * 把一个内嵌对象变换到世界坐标，并把引用改写成占位 id。
  *
  * 只处理“叶子”几何；块实例由展开器递归处理（不产出一层块实例）。
@@ -1951,6 +2141,7 @@ function transformBlockObject(
   placeholderId: GeoObjectId,
   transform: BlockTransform,
   refs: ReadonlyMap<GeoObjectId, GeoObjectId>,
+  warnings: string[],
 ): GeoObjectDef {
   const style = blockStyle(object.style)
   const layerId = object.layerId
@@ -1995,6 +2186,15 @@ function transformBlockObject(
         },
         style,
       )
+    }
+    case 'line':
+    case 'arc':
+    case 'ellipse':
+    case 'polyline':
+    case 'polycurve': {
+      const transformed = transformCurveShapeForBlock(object, point, vector, uniform, warnings)
+      const base = { ...transformed, id: placeholderId, layerId } as GeoCurveDef
+      return withBlockStyle<GeoCurveDef>(base, style)
     }
     case 'nurbs-curve': {
       const base: GeoNurbsCurveDef = {
@@ -2341,7 +2541,7 @@ function expandBlockDefinition(
     state.objects.push({
       definitionId: definition.id,
       sourceId: inner.id,
-      object: transformBlockObject(inner, placeholderId, transform, placeholders),
+      object: transformBlockObject(inner, placeholderId, transform, placeholders, state.warnings),
     })
   }
 }
@@ -2879,9 +3079,11 @@ function sampleTangent(points: readonly Vec3[], index: number): Vec3 | undefined
 }
 
 /**
- * 曲线所在平面的法向（偏移方向需要它）：从 nurbs-curve 的初等提示取
- * （circle/ellipse/arc 有显式法向，spline 用拟合点的 Newell 法向近似）；
- * trimmed/offset 递归到它的 source。自由 NURBS 没有可信法向，返回 undefined。
+ * 曲线所在平面的法向（偏移方向需要它）：
+ * - arc/ellipse 有显式 `normal`；polyline/polycurve 用顶点的 Newell 法向近似；
+ * - line 没有唯一平面法向，返回 undefined；
+ * - 自由 NURBS 在容差内能识别成 arc/ellipse 时用其法向，否则 undefined；
+ * - trimmed/offset 递归到它的 source。
  */
 function curvePlaneNormal(
   document: ArchDocument,
@@ -2890,19 +3092,31 @@ function curvePlaneNormal(
 ): Vec3 | undefined {
   if (depth > CURVE_CHAIN_MAX_DEPTH) return undefined
   switch (def.kind) {
-    case 'nurbs-curve': {
-      const primitive = curvePrimitive(def)
-      if (primitive === undefined) return undefined
-      switch (primitive.kind) {
-        case 'circle':
-        case 'ellipse':
-        case 'arc':
-          return normalizeVec(primitive.normal)
-        case 'spline':
-          return primitive.fitPoints.length < 3 ? undefined : newellNormal(primitive.fitPoints)
-        default:
-          return undefined
+    case 'arc':
+    case 'ellipse':
+      return normalizeVec(def.normal)
+    case 'polyline':
+      return def.vertices.length < 3 ? undefined : newellNormal(def.vertices)
+    case 'polycurve': {
+      const points: Vec3[] = []
+      for (const segment of def.segments) {
+        if (segment.kind === 'arc' || segment.kind === 'ellipse') {
+          return normalizeVec(segment.normal)
+        }
+        if (segment.kind === 'line') {
+          points.push(segment.start, segment.end)
+        } else if (segment.kind === 'polyline') {
+          points.push(...segment.vertices)
+        }
       }
+      return points.length < 3 ? undefined : newellNormal(points)
+    }
+    case 'nurbs-curve': {
+      const classified = classifyNurbsCurve(def)
+      if (classified?.kind === 'arc' || classified?.kind === 'ellipse') {
+        return normalizeVec(classified.normal)
+      }
+      return undefined
     }
     case 'trimmed-curve':
     case 'offset-curve': {

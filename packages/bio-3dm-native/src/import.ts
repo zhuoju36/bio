@@ -32,14 +32,14 @@ import { brepBounds, brepFromThreeDmRecord } from '@building-in-one/bio-geom'
 
 import {
   ARCH_DOCUMENT_VERSION,
-  arcToNurbs,
-  circleToNurbs,
+  arcCurveShape,
+  ellipseCurveShape,
   encodeMesh,
   hasGeoErrors,
-  lineToNurbs,
+  lineCurveShape,
   nextGeoObjectId,
   planeBasis,
-  polylineToNurbs,
+  polylineCurveShape,
   splineToNurbs,
   validateArchDocument,
   withCounterBumped,
@@ -47,6 +47,7 @@ import {
 import type {
   ArchDocument,
   GeoCounters,
+  GeoCurveShape,
   GeoLayerId,
   GeoNurbsCurveShape,
   GeoBrepDef,
@@ -462,6 +463,24 @@ function pushNurbsCurve(
   return id
 }
 
+/** 类型化曲线 → 文档对象（v6 口径；sidecar 已给 line/polyline/arc/circle）。 */
+function pushTypedCurve(
+  context: MapContext,
+  shape: GeoCurveShape | undefined,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  description: string,
+): GeoObjectId | undefined {
+  if (shape === undefined) {
+    context.warnings.push(`${description} 的曲线参数退化（半径/法向/点数非法），已跳过`)
+    return undefined
+  }
+  const id = nextObjectId(context, shape.kind)
+  const base = { ...shape, id, layerId }
+  context.objects.push(style === undefined ? base : { ...base, style })
+  return id
+}
+
 /** 折线 → 一次 NURBS（连续重复点合并、首尾重合改成 closed，与 wasm 路径同口径）。 */
 function pushPolyline(
   context: MapContext,
@@ -486,9 +505,9 @@ function pushPolyline(
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
     return undefined
   }
-  return pushNurbsCurve(
+  return pushTypedCurve(
     context,
-    polylineToNurbs(cleaned, isClosed),
+    polylineCurveShape(cleaned, isClosed),
     layerId,
     style,
     description,
@@ -514,9 +533,9 @@ function pushCircle(
     context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
     return undefined
   }
-  return pushNurbsCurve(
+  return pushTypedCurve(
     context,
-    circleToNurbs(center, unitNormal, radius),
+    arcCurveShape(center, unitNormal, radius, 0, Math.PI * 2),
     layerId,
     style,
     description,
@@ -535,7 +554,7 @@ function arcShapeFromPoints(
   start: Vec3,
   through: Vec3,
   end: Vec3,
-): GeoNurbsCurveShape | undefined {
+): GeoCurveShape | undefined {
   if (
     samePoint(start, through, context.tolerance) ||
     samePoint(through, end, context.tolerance) ||
@@ -582,15 +601,23 @@ function arcShapeFromPoints(
   const basis = planeBasis(normal)
   const startVector: Vec3 = [start[0] - center[0], start[1] - center[1], start[2] - center[2]]
   const endVector: Vec3 = [end[0] - center[0], end[1] - center[1], end[2] - center[2]]
-  const startAngle = Math.atan2(
+  const rawStart = Math.atan2(
     startVector[0] * basis.v[0] + startVector[1] * basis.v[1] + startVector[2] * basis.v[2],
     startVector[0] * basis.u[0] + startVector[1] * basis.u[1] + startVector[2] * basis.u[2],
   )
-  const endAngle = Math.atan2(
+  const rawEnd = Math.atan2(
     endVector[0] * basis.v[0] + endVector[1] * basis.v[1] + endVector[2] * basis.v[2],
     endVector[0] * basis.u[0] + endVector[1] * basis.u[1] + endVector[2] * basis.u[2],
   )
-  return arcToNurbs(center, normal, radius, startAngle, endAngle)
+  // 文档 arc 约定 end > start；atan2 的 [-π,π] 归一后按逆时针扫角重算 end。
+  const normalize = (angle: number): number => {
+    const wrapped = angle % (Math.PI * 2)
+    return wrapped < 0 ? wrapped + Math.PI * 2 : wrapped
+  }
+  const startAngle = normalize(rawStart)
+  const sweep = ((rawEnd - rawStart) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)
+  const endAngle = startAngle + (sweep === 0 ? Math.PI * 2 : sweep)
+  return arcCurveShape(center, normal, radius, startAngle, endAngle)
 }
 
 /** 三点弧 → 文档曲线；三点退化时告警跳过。 */
@@ -608,7 +635,7 @@ function pushArc(
     context.warnings.push(`${description} 的弧三点重合/共线，已跳过`)
     return undefined
   }
-  return pushNurbsCurve(context, shape, layerId, style, description)
+  return pushTypedCurve(context, shape, layerId, style, description)
 }
 
 /** 极点两两重合判定（文档校验禁止重复极点；样条重建可能因浮点退化产生）。 */
@@ -803,7 +830,7 @@ function mapCurveRecord(
         context.warnings.push(`${description} 的直线两端点重合，已跳过`)
         return undefined
       }
-      return pushNurbsCurve(context, lineToNurbs(start, end), layerId, style, description)
+      return pushTypedCurve(context, lineCurveShape(start, end), layerId, style, description)
     }
     case 'polyline': {
       const coordinates = scaledPoints(context, record['points'])
@@ -841,6 +868,40 @@ function mapCurveRecord(
       const metersRadius = radius * context.metersPerUnit
       return pushCircle(context, center, normal, metersRadius, layerId, style, description)
     }
+    case 'ellipse': {
+      // 防御式支持：sidecar 若升级到直接输出椭圆，按 center/normal/长短轴/角度映射。
+      // 旧 sidecar 不产出该 kind，走不到这里。
+      const center = scaledPoint(context, record['center'])
+      const normal = readTriple(record['normal'])
+      const majorRadius = finiteNumber(record['majorRadius'])
+      const minorRadius = finiteNumber(record['minorRadius'])
+      const rotation = finiteNumber(record['rotation']) ?? 0
+      const startAngle = finiteNumber(record['startAngle']) ?? 0
+      const endAngle = finiteNumber(record['endAngle']) ?? Math.PI * 2
+      if (
+        center === undefined || normal === undefined ||
+        majorRadius === undefined || minorRadius === undefined
+      ) {
+        context.warnings.push(`${description} 的椭圆参数不是有限数，已跳过`)
+        return undefined
+      }
+      const basis = planeBasis(normal)
+      const xAxis: Vec3 = [
+        basis.u[0] * Math.cos(rotation) + basis.v[0] * Math.sin(rotation),
+        basis.u[1] * Math.cos(rotation) + basis.v[1] * Math.sin(rotation),
+        basis.u[2] * Math.cos(rotation) + basis.v[2] * Math.sin(rotation),
+      ]
+      const shape = ellipseCurveShape(
+        center,
+        normal,
+        xAxis,
+        majorRadius * context.metersPerUnit,
+        minorRadius * context.metersPerUnit,
+        startAngle,
+        endAngle,
+      )
+      return pushTypedCurve(context, shape, layerId, style, description)
+    }
     case 'spline': {
       const coordinates = scaledPoints(context, record['points'])
       if (coordinates === undefined) {
@@ -871,7 +932,7 @@ function mapCurveRecord(
  */
 function profileIsClosed(profile: Record<string, unknown>): boolean {
   const kind = profile['kind']
-  if (kind === 'circle') return true
+  if (kind === 'circle' || kind === 'ellipse') return true
   if (kind === 'polyline' || kind === 'spline') return profile['closed'] === true
   return false
 }
