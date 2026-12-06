@@ -273,6 +273,73 @@ export function blockDefinitionInstanceCount(document, definitionId) {
   ).length
 }
 
+/**
+ * 块定义向下嵌套的层数：没有内嵌实例 = 0；Assembly（内含 Widget 实例）= 1。
+ *
+ * 只用于属性面板/浏览器的“嵌套深度”。成环文档（合法文档不会有）按 0 截断，
+ * 避免递归爆栈；真正的展开路径另有 `BLOCK_RENDER_MAX_DEPTH` 与环检测。
+ */
+export function blockDefinitionNestingDepth(document, definitionId, path = new Set(), depth = 0) {
+  if (!isArchDocument(document) || typeof definitionId !== 'string' || depth > 32) return 0
+  if (path.has(definitionId)) return 0
+  const definition = findBlockDefinition(document, definitionId)
+  if (definition === undefined) return 0
+  const nextPath = new Set(path)
+  nextPath.add(definitionId)
+  let max = 0
+  for (const inner of Array.isArray(definition.objects) ? definition.objects : []) {
+    if (!isBlockInstance(inner) || typeof inner.definitionId !== 'string') continue
+    max = Math.max(
+      max,
+      1 + blockDefinitionNestingDepth(document, inner.definitionId, nextPath, depth + 1),
+    )
+  }
+  return max
+}
+
+/** 块实例的嵌套深度：直接引用平块 = 1；嵌套两层 = 2。定义缺失按 1。 */
+export function blockInstanceNestingDepth(document, instance) {
+  if (!isBlockInstance(instance) || typeof instance.definitionId !== 'string') return 0
+  return 1 + blockDefinitionNestingDepth(document, instance.definitionId)
+}
+
+/** 文档组名（对象在多个组时按文档顺序）；没有返回空数组。 */
+function documentGroupNamesForObject(document, objectId) {
+  if (!isArchDocument(document) || !Array.isArray(document.groups)) return []
+  if (typeof objectId !== 'string' || objectId === '') return []
+  return document.groups
+    .filter((group) => Array.isArray(group?.objectIds) && group.objectIds.includes(objectId))
+    .map((group) => (typeof group.name === 'string' ? group.name.trim() : ''))
+    .filter((name) => name !== '')
+}
+
+/** 对象 userStrings 的安全副本：只保留字符串值，非表/坏值不伪造。 */
+function normalizedUserStrings(value) {
+  if (!isRecord(value)) return undefined
+  const result = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== 'string') continue
+    result[key] = entry
+  }
+  return Object.keys(result).length === 0 ? undefined : result
+}
+
+/** 对象 userData 的安全副本：只保留有 pluginId 的条目，不解释内容。 */
+function normalizedUserData(value) {
+  if (!Array.isArray(value)) return undefined
+  const result = []
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.pluginId !== 'string' || entry.pluginId === '') continue
+    const row = { pluginId: entry.pluginId }
+    if (typeof entry.classId === 'string' && entry.classId !== '') row.classId = entry.classId
+    if (typeof entry.className === 'string' && entry.className !== '') row.className = entry.className
+    if (typeof entry.dataBase64 === 'string' && entry.dataBase64 !== '') row.dataBase64 = entry.dataBase64
+    if (Number.isInteger(entry.archiveVersion)) row.archiveVersion = entry.archiveVersion
+    result.push(row)
+  }
+  return result.length === 0 ? undefined : result
+}
+
 function finiteVec3(value, fallback) {
   if (!Array.isArray(value) || value.length < 3) return [...fallback]
   const [x, y, z] = value
@@ -3435,9 +3502,20 @@ export function describeObject(document, id, extras = {}) {
     locked: effective.locked,
     layerId: typeof object.layerId === 'string' ? object.layerId : '',
     layerName: typeof layer?.name === 'string' ? layer.name : '',
-    // 用户编组（P212）借 style.group 承载；空串 = 无组。
-    group: typeof style.group === 'string' ? style.group.trim() : '',
+    // 用户编组：R5 `document.groups` 优先；旧 P212 `style.group` 只在对象
+    // **没有文档组归属**时作为兼容虚拟组（映射策略见 geo-groups.js 文件头）。
+    group: documentGroupNamesForObject(document, object.id)[0] ?? (typeof style.group === 'string' ? style.group.trim() : ''),
   }
+  const docGroupNames = documentGroupNamesForObject(document, object.id)
+  if (docGroupNames.length > 1) summary.groups = docGroupNames
+  const legacyGroup = typeof style.group === 'string' ? style.group.trim() : ''
+  if (legacyGroup !== '' && docGroupNames.length === 0) summary.legacyGroup = legacyGroup
+  const userStrings = normalizedUserStrings(object.userStrings)
+  if (userStrings !== undefined) summary.userStrings = userStrings
+  const userData = normalizedUserData(object.userData)
+  if (userData !== undefined) summary.userData = userData
+  summary.userStringCount = userStrings === undefined ? 0 : Object.keys(userStrings).length
+  summary.userDataCount = userData === undefined ? 0 : userData.length
   if (effective.color !== undefined) summary.color = effective.color
   if (object.kind === 'point') {
     const position = vec(object.point)
@@ -3452,6 +3530,7 @@ export function describeObject(document, id, extras = {}) {
     summary.definitionObjectCount = definitionObjects.length
     summary.instanceCount = blockDefinitionInstanceCount(document, object.id)
     summary.nested = definitionObjects.some((inner) => inner?.kind === 'block-instance')
+    summary.nestingDepth = blockDefinitionNestingDepth(document, object.id)
     summary.objectKinds = [...new Set(definitionObjects.map((inner) => inner?.kind).filter(Boolean))]
     // 块定义不在模型空间，不能移动/旋转；面板给明确原因而不是一排「—」。
     summary.transformHint = '定义不直接显示，请在实例上插入/变换'
@@ -3466,6 +3545,7 @@ export function describeObject(document, id, extras = {}) {
     summary.definitionId = typeof object.definitionId === 'string' ? object.definitionId : ''
     summary.definitionObjectCount = definitionObjects.length
     summary.nested = definitionObjects.some((inner) => inner?.kind === 'block-instance')
+    summary.nestingDepth = blockInstanceNestingDepth(document, object)
     summary.insert = finiteVec3(object.insert, [0, 0, 0])
     summary.rotation = Number.isFinite(object.rotation) ? object.rotation : 0
     summary.scale = finiteVec3(object.scale, GEO_BLOCK_DEFAULT_SCALE)

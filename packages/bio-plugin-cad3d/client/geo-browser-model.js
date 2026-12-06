@@ -33,7 +33,7 @@ export const ANNOTATION_LABELS = Object.freeze({
 /** 左栏六个页签（顺序即渲染顺序；P312 用户要求「图层」第一、「模型」最后）。 */
 export const BROWSER_TABS = Object.freeze([
   { key: 'layers', title: '图层' },
-  { key: 'groups', title: '组' },
+  { key: 'groups', title: '组/选择集' },
   { key: 'blocks', title: '块' },
   { key: 'annotations', title: '注释' },
   { key: 'views', title: '视图' },
@@ -443,21 +443,54 @@ export function annotationRows(document) {
 }
 
 /**
- * 组行：名称 + 成员数 + 成员 id。
+ * 组行（R6）：文档组 `document.groups` 为权威数据。
  *
- * 组名沿用 P212 的 `style.group`；空串 = 无组。顺序按组名首次出现的文档顺序。
+ * 行形状保持 P212 的 `{name, count, ids}` 并补 `id` / `source`：组管理器的
+ * 重命名/删除需要 `grp-N`，成员查看需要 ids。没有 `groups` 的旧文档返回空，
+ * 旧 `style.group` 由 {@link legacyGroupRows} 单独列出（不混在一起，避免同一
+ * 对象在管理器中出现两次）。
  */
 export function groupRows(document) {
+  if (!isRecord(document) || !Array.isArray(document.groups)) return []
+  const rows = []
+  for (const group of document.groups) {
+    if (!isRecord(group) || typeof group.id !== 'string') continue
+    const ids = Array.isArray(group.objectIds)
+      ? group.objectIds.filter((id) => typeof id === 'string')
+      : []
+    rows.push({
+      id: group.id,
+      name: typeof group.name === 'string' ? group.name.trim() : '',
+      count: ids.length,
+      ids: [...ids],
+      source: 'document',
+    })
+  }
+  return rows
+}
+
+/**
+ * 旧编组行（`style.group`，兼容视图）。
+ *
+ * 只列没有文档组归属的对象；迁移后它应为空。组管理器用独立小节展示并给
+ * 「迁移为文档组」入口，未迁移时旧文档仍能整组选择。
+ */
+export function legacyGroupRows(document) {
   if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  const grouped = new Set()
+  for (const group of Array.isArray(document.groups) ? document.groups : []) {
+    for (const id of group?.objectIds ?? []) grouped.add(id)
+  }
   const order = []
   const byName = new Map()
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
+    if (grouped.has(object.id)) continue
     const name = typeof object.style?.group === 'string' ? object.style.group.trim() : ''
     if (name === '') continue
     let row = byName.get(name)
     if (row === undefined) {
-      row = { name, ids: [] }
+      row = { name, ids: [], source: 'legacy' }
       byName.set(name, row)
       order.push(name)
     }
@@ -465,8 +498,27 @@ export function groupRows(document) {
   }
   return order.map((name) => {
     const row = byName.get(name)
-    return { name, count: row.ids.length, ids: [...row.ids] }
+    return { name, count: row.ids.length, ids: [...row.ids], source: 'legacy' }
   })
+}
+
+/** 选择集行（R6）：`document.selectionSets` → 管理器的只读派生。 */
+export function selectionSetRows(document) {
+  if (!isRecord(document) || !Array.isArray(document.selectionSets)) return []
+  const rows = []
+  for (const set of document.selectionSets) {
+    if (!isRecord(set) || typeof set.id !== 'string' || typeof set.name !== 'string') continue
+    const ids = Array.isArray(set.objectIds)
+      ? set.objectIds.filter((id) => typeof id === 'string')
+      : []
+    rows.push({
+      id: set.id,
+      name: typeof set.name === 'string' ? set.name.trim() : '',
+      count: ids.length,
+      ids: [...ids],
+    })
+  }
+  return rows
 }
 
 /** 当前激活的命名视图/工作平面在左栏列表里显示“当前”徽标。 */

@@ -568,3 +568,40 @@ test('hasGeoErrors 对合法块文档为 false，对成环文档为 true', () =>
   const selfCycle = docWith([definition({ objects: [nested] })])
   assert.equal(hasGeoErrors(validateArchDocument(selfCycle)), true)
 })
+
+
+test('R6 展开/炸开：对象 userStrings 与不透明 userData 跟着副本走', () => {
+  const source: GeoObjectDef = {
+    ...point(),
+    userStrings: { role: 'marker', room: 'A101' },
+    userData: [
+      {
+        pluginId: '11111111-1111-1111-1111-111111111111',
+        classId: '22222222-2222-2222-2222-222222222222',
+        dataBase64: 'AAECAw==',
+      },
+    ],
+  }
+  const document = docWith([
+    definition({ objects: [source] }),
+    instance({ insert: [5, 0, 0] }),
+  ])
+  assert.deepEqual(validateArchDocument(document), [])
+  const expansion = expandBlockInstance(document, instance({ insert: [5, 0, 0] }))
+  assert.equal(expansion.ok, true)
+  if (!expansion.ok) return
+  const expanded = expansion.objects[0]
+  assert.ok(expanded !== undefined)
+  assert.deepEqual(expanded.object.userStrings, { role: 'marker', room: 'A101' })
+  assert.deepEqual(expanded.object.userData, [
+    {
+      pluginId: '11111111-1111-1111-1111-111111111111',
+      classId: '22222222-2222-2222-2222-222222222222',
+      dataBase64: 'AAECAw==',
+    },
+  ])
+  // 元数据是副本：改展开结果不能反向影响定义（文档不可变契约）。
+  const copied = expanded.object.userStrings as Record<string, string>
+  copied.role = 'changed'
+  assert.equal(source.userStrings?.role, 'marker')
+})

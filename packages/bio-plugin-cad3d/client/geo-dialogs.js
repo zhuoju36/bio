@@ -44,6 +44,9 @@ import {
   groupNamesInDocument,
   isValidGroupName,
   suggestGroupName,
+  findSelectionSet,
+  selectionSetNamesInDocument,
+  suggestSelectionSetName,
 } from './geo-groups.js'
 import { isValidViewName } from './geo-view-store.js'
 import {
@@ -263,6 +266,12 @@ export const GEO_CPLANE_MANAGE_DIALOG_ID = 'bio-plugin-cad3d.cplane.manage'
 
 /** 编组对话框稳定 id（P212）。 */
 export const GEO_GROUP_DIALOG_ID = 'bio-plugin-cad3d.geo.group'
+
+/** R6：组重命名 / 选择集保存 / 选择集重命名 / 选择集恢复。 */
+export const GEO_GROUP_RENAME_DIALOG_ID = 'bio-plugin-cad3d.geo.group-rename'
+export const GEO_SELECTION_SET_SAVE_DIALOG_ID = 'bio-plugin-cad3d.geo.selection-set-save'
+export const GEO_SELECTION_SET_RENAME_DIALOG_ID = 'bio-plugin-cad3d.geo.selection-set-rename'
+export const GEO_SELECTION_SET_RESTORE_DIALOG_ID = 'bio-plugin-cad3d.geo.selection-set-restore'
 
 /** 命名视图：保存对话框稳定 id（P212）。 */
 export const GEO_VIEW_SAVE_DIALOG_ID = 'bio-plugin-cad3d.view.save'
@@ -5615,6 +5624,261 @@ export function openGroupDialog(api, options = {}) {
     actionText: '编组',
     submitText: '编组',
     busyText: '编组中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 重命名文档组（R6）：只改名称，不改变成员。
+ *
+ * 与旧编组对话框分开：创建允许“同名并入”，重命名必须拒绝重名（否则会把两个
+ * 组意外合并）。重名由这里预检 + 服务端校验双保险。
+ */
+export function openGroupRenameDialog(api, options = {}) {
+  const group = options.group
+  if (group === null || typeof group !== 'object') {
+    const message = '先选择一个文档组。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const document = options.document
+  const shell = openDialogShell(api, {
+    id: GEO_GROUP_RENAME_DIALOG_ID,
+    title: '重命名组',
+    description: `文档组 ${group.id}：修改组名（成员不变）。`,
+    dialogKind: 'group-rename',
+    actionText: '重命名组',
+    hintText: `当前名称：${group.name}。名称 1–64 字符、文档内不区分大小写唯一；不会与其它组合并。`,
+    fields: [
+      { key: 'name', label: '组名', param: 'name', value: group.name, inputMode: 'text' },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+    ...(options.session === undefined ? {} : { session: options.session }),
+    requireMethod: undefined,
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '组名',
+        parse: (text) => (typeof text === 'string' ? text.trim() : ''),
+      },
+    ],
+    validate: (values) => {
+      if (!isValidGroupName(values.name)) {
+        return { message: '组名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      if (values.name === group.name) return null
+      const wanted = values.name.toLowerCase()
+      const duplicate = groupNamesInDocument(document).find(
+        (name) => name.toLowerCase() === wanted && name !== group.name,
+      )
+      if (duplicate !== undefined) {
+        return { message: `已经存在同名组「${duplicate}」；重命名不能把两个组合并。`, index: 0 }
+      }
+      return null
+    },
+    perform: (values) =>
+      values.name === group.name ? { ok: true, unchanged: true } : options.perform(values.name),
+    onSuccess: (result) => {
+      if (result?.unchanged === true) {
+        api.notify?.('组名没有改动，未发送请求。', 'info')
+        return
+      }
+      options.onSuccess?.(result)
+      api.notify?.(`已重命名文档组「${group.name}」→「${result?.name ?? ''}」。`, 'info')
+    },
+    actionText: '重命名组',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 保存选择集（R6）：把当前选择存成命名选择；同名时覆盖成员。
+ */
+export function openSelectionSetSaveDialog(api, options = {}) {
+  const document = options.document
+  const shell = openDialogShell(api, {
+    id: GEO_SELECTION_SET_SAVE_DIALOG_ID,
+    title: '保存选择集',
+    description: '把当前选择存成命名选择集；选择集只记录对象 id，不改变图层/样式/分组。',
+    dialogKind: 'selection-set-save',
+    actionText: '保存选择集',
+    hintText:
+      `${options.selectionText ?? '当前选择'}。名称 1–64 字符；同名选择集会**覆盖成员**` +
+      '（命名选择是当前选择的快照）。一次写入 = 一条 undo。',
+    fields: [
+      {
+        key: 'name',
+        label: '选择集名称',
+        param: 'name',
+        value: suggestSelectionSetName(document),
+        inputMode: 'text',
+        placeholder: '例如：屋面构件',
+      },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '选择集名称',
+        parse: (text) => (typeof text === 'string' ? text.trim() : ''),
+      },
+    ],
+    validate: (values) => {
+      if (!isValidGroupName(values.name)) {
+        return { message: '选择集名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      return null
+    },
+    perform: (values) => options.perform(values.name),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      const name = result?.name ?? ''
+      api.notify?.(
+        `${result?.replaced === true ? '已覆盖' : '已保存'}选择集「${name}」：${result?.count ?? 0} 个对象（一条 undo）。`,
+        'info',
+      )
+    },
+    actionText: '保存选择集',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/** 重命名选择集（R6）：成员不变，重名拒绝（避免两个选择集在恢复列表里混淆）。 */
+export function openSelectionSetRenameDialog(api, options = {}) {
+  const set = options.set
+  if (set === null || typeof set !== 'object') {
+    const message = '先选择一个选择集。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const document = options.document
+  const shell = openDialogShell(api, {
+    id: GEO_SELECTION_SET_RENAME_DIALOG_ID,
+    title: '重命名选择集',
+    description: `选择集 ${set.id}：修改名称（成员不变）。`,
+    dialogKind: 'selection-set-rename',
+    actionText: '重命名选择集',
+    hintText: `当前名称：${set.name}。名称 1–64 字符、文档内不区分大小写唯一。`,
+    fields: [
+      { key: 'name', label: '选择集名称', param: 'name', value: set.name, inputMode: 'text' },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '选择集名称',
+        parse: (text) => (typeof text === 'string' ? text.trim() : ''),
+      },
+    ],
+    validate: (values) => {
+      if (!isValidGroupName(values.name)) {
+        return { message: '选择集名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      if (values.name === set.name) return null
+      const duplicate = selectionSetNamesInDocument(document).find(
+        (name) => name.toLowerCase() === values.name.toLowerCase() && name !== set.name,
+      )
+      if (duplicate !== undefined) {
+        return { message: `已经存在同名选择集「${duplicate}」。`, index: 0 }
+      }
+      return null
+    },
+    perform: (values) =>
+      values.name === set.name ? { ok: true, unchanged: true } : options.perform(values.name),
+    onSuccess: (result) => {
+      if (result?.unchanged === true) {
+        api.notify?.('选择集名称没有改动，未发送请求。', 'info')
+        return
+      }
+      options.onSuccess?.(result)
+      api.notify?.(`已重命名选择集「${set.name}」→「${result?.name ?? ''}」。`, 'info')
+    },
+    actionText: '重命名选择集',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/** 恢复选择集（R6）：从命名选择恢复选中对象（不改变文档）。 */
+export function openSelectionSetRestoreDialog(api, options = {}) {
+  const sets = Array.isArray(options.sets) ? options.sets : []
+  if (sets.length === 0) {
+    const message = '当前文档还没有选择集；先选中对象并「保存选择集…」。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const optionsList = sets.map((set) => ({
+    value: set.id,
+    label: `${set.name}（${set.count} 个对象）`,
+  }))
+  const shell = openDialogShell(api, {
+    id: GEO_SELECTION_SET_RESTORE_DIALOG_ID,
+    title: '恢复选择集',
+    description: '从命名选择集恢复选择；没有改动文档，不产生 undo。',
+    dialogKind: 'selection-set-restore',
+    actionText: '恢复选择集',
+    hintText: '隐藏/锁定/被选择过滤器排除的成员不会进入选择，动作层会说明数量。',
+    fields: [
+      {
+        key: 'id',
+        label: '选择集',
+        param: 'id',
+        control: 'select',
+        value: optionsList[0]?.value ?? '',
+        options: optionsList,
+      },
+    ],
+    submitText: '恢复',
+    busyText: '恢复中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'id',
+        label: '选择集',
+        parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
+      },
+    ],
+    validate: (values) =>
+      findSelectionSet(options.document, values.id) === undefined
+        ? { message: '选择集不存在（可能已被删除）。', index: 0 }
+        : null,
+    perform: (values) => options.perform(values.id),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      const name = result?.name ?? ''
+      const excluded = Number.isFinite(result?.excluded) ? result.excluded : 0
+      api.notify?.(
+        `已恢复选择集「${name}」：${result?.count ?? 0} 个对象` +
+          `${excluded > 0 ? `（${excluded} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+        'info',
+      )
+    },
+    actionText: '恢复选择集',
+    submitText: '恢复',
+    busyText: '恢复中…',
   })
   return { ok: true, opened: true }
 }

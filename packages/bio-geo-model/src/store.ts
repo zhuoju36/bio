@@ -41,6 +41,7 @@ import type {
   GeoCurvePrimitiveInput,
   GeoCurveShape,
   GeoExtrudeSurfaceDef,
+  GeoGroupDef,
   GeoIssue,
   GeoIssueCode,
   GeoCounters,
@@ -69,6 +70,7 @@ import type {
   GeoPolySurfaceMesh,
   GeoPolySurfaceTopology,
   GeoRevolveSurfaceDef,
+  GeoSelectionSetDef,
   GeoShellSurfaceDef,
   GeoStyle,
   GeoSurfaceKind,
@@ -578,6 +580,111 @@ export interface BlockExplodeResult {
   readonly created: readonly GeoObjectId[]
   readonly deleted: GeoObjectId
   readonly warnings: readonly string[]
+}
+
+/* ─────────────────────────── 组 / 选择集（R6） ─────────────────────────── */
+
+/**
+ * 组写动作（R6）。
+ *
+ * 为什么是“动作数组 + 一次提交”而不是 create/update/delete 三个方法：
+ *  - 解组选中对象可能同时触发“从 A 组摘成员 → A 组空了要删 → 从 B 组摘成员”，
+ *    逐条调用会写成多条 undo；一次动作数组只产生一条历史；
+ *  - 旧 `style.group` 的清理与组写必须原子：否则中间失败会留下“组删了、
+ *    旧字段还在”的半批状态；
+ *  - 迁移旧编组 = 一次 create 动作数组 + 一次旧字段清理，用户按一次 Ctrl+Z
+ *    就能整体回退。
+ */
+export type GeoGroupAction =
+  | {
+      readonly op: 'create'
+      readonly name: string
+      readonly objectIds: readonly GeoObjectId[]
+    }
+  | {
+      readonly op: 'update'
+      readonly id: string
+      readonly name?: string
+      readonly objectIds?: readonly GeoObjectId[]
+    }
+  | { readonly op: 'delete'; readonly id: string }
+
+/** 选择集写动作（R6）；语义与 {@link GeoGroupAction} 相同，只是没有旧字段兼容。 */
+export type GeoSelectionSetAction =
+  | {
+      readonly op: 'create'
+      readonly name: string
+      readonly objectIds: readonly GeoObjectId[]
+    }
+  | {
+      readonly op: 'update'
+      readonly id: string
+      readonly name?: string
+      readonly objectIds?: readonly GeoObjectId[]
+    }
+  | { readonly op: 'delete'; readonly id: string }
+
+/** 组/选择集批量写结果：三类 id 都按动作顺序、去重后给出。 */
+export interface GeoLibraryActionResult {
+  readonly created: readonly string[]
+  readonly updated: readonly string[]
+  readonly deleted: readonly string[]
+}
+
+/** 组写选项：同一提交里清掉这些对象的旧 `style.group`（R6 兼容迁移）。 */
+export interface GeoGroupWriteOptions {
+  readonly clearLegacyObjectIds?: readonly GeoObjectId[]
+}
+
+/**
+ * 下一个 `grp-N` / `sel-N`。
+ *
+ * 组/选择集不占几何计数器（没有几何），编号按**文档内已用最大编号 + 1**分配：
+ * 删除不回收、重开文档后仍可复现；不引入新计数器，R5 schema 不用改。
+ */
+function nextLibraryId(
+  items: readonly { readonly id: string }[],
+  prefix: 'grp' | 'sel',
+): string {
+  let max = 0
+  const pattern = new RegExp(`^${prefix}-([1-9]\\d*)$`)
+  for (const item of items) {
+    const matched = pattern.exec(item.id)
+    if (matched === null) continue
+    const value = Number(matched[1])
+    if (Number.isSafeInteger(value) && value > max) max = value
+  }
+  return `${prefix}-${max + 1}`
+}
+
+/** 对象当前 `style.group`（trim 后）；空串表示无旧编组。 */
+function legacyGroupNameOf(object: GeoObjectDef): string {
+  const group = object.style?.group
+  return typeof group === 'string' ? group.trim() : ''
+}
+
+/**
+ * 清掉指定对象的旧 `style.group`（写空串墓碑，不删 style 其它字段）。
+ *
+ * 返回 `undefined` 表示一个都没有变（调用方据此避免空 undo）。
+ */
+function withoutLegacyGroups(
+  objects: readonly GeoObjectDef[],
+  ids: ReadonlySet<GeoObjectId>,
+  names: readonly string[] | null,
+): readonly GeoObjectDef[] | undefined {
+  if (ids.size === 0) return undefined
+  const wanted = names === null ? null : new Set(names.map((name) => name.toLowerCase()))
+  let changed = false
+  const next = objects.map((object) => {
+    if (!ids.has(object.id)) return object
+    const current = legacyGroupNameOf(object)
+    if (current === '') return object
+    if (wanted !== null && !wanted.has(current.toLowerCase())) return object
+    changed = true
+    return { ...object, style: { ...(object.style ?? {}), group: '' } } as GeoObjectDef
+  })
+  return changed ? next : undefined
 }
 
 /* ─────────────────────────── 脚本事务（M8/P185） ─────────────────────────── */
@@ -3281,8 +3388,10 @@ export class GeoStore {
       }
       this.#requireLayer(patch.parentId)
     }
+    // 以现有图层为底再覆盖补丁字段：R5 的加法字段（userStrings 等）不属于
+    // 任何更新补丁，重建对象时漏掉它们会在“切可见/改颜色”后静默丢数据。
     const next: LayerDef = {
-      id: target.id,
+      ...target,
       name: patch.name ?? target.name,
       visible: patch.visible ?? target.visible,
       locked: patch.locked ?? target.locked,
@@ -4933,6 +5042,163 @@ export class GeoStore {
       return this.#withoutLibraryMembers(withoutObjects, removeSet)
     })
     return { deleted }
+  }
+
+  // ─────────────────────────── 组 / 选择集（R6） ───────────────────────────
+
+  /**
+   * 批量写几何组（R6）：创建/改名/换成员/删除，一次 `#commit` = 一条 undo。
+   *
+   * - 成员只允许文档里真实存在的对象；组里不能放块定义。这两条由全量校验器
+   *   兜底，失败整批零写入；
+   * - `clearLegacyObjectIds` 是 R5 旧 `style.group` 的**兼容迁移**：同一提交里
+   *   把指定对象的旧字段写成空串墓碑，避免“组已迁移、旧字段还在”导致 UI 里
+   *   同一个组出现两次；
+   * - 从组里移除成员/删除组时，若成员的旧 `style.group` 与组名相同，也会在
+   *   同一提交里清掉——否则删除文档组后该对象会“退回”旧虚拟组，用户会以为
+   *   解组没生效。
+   */
+  applyGroupActions(
+    actions: readonly GeoGroupAction[],
+    options?: GeoGroupWriteOptions,
+  ): GeoLibraryActionResult {
+    const current = this.#document
+    const groups: GeoGroupDef[] = [...(current.groups ?? [])]
+    const created: string[] = []
+    const updated: string[] = []
+    const deleted: string[] = []
+    const clearByName = new Map<string, Set<GeoObjectId>>()
+    let changed = false
+
+    const addClear = (name: string, ids: readonly GeoObjectId[]) => {
+      if (ids.length === 0) return
+      const key = name.toLowerCase()
+      const bucket = clearByName.get(key) ?? new Set<GeoObjectId>()
+      for (const id of ids) bucket.add(id)
+      clearByName.set(key, bucket)
+    }
+
+    for (const action of actions) {
+      if (action.op === 'create') {
+        const id = nextLibraryId(groups, 'grp')
+        groups.push({ id, name: action.name, objectIds: [...action.objectIds] })
+        created.push(id)
+        changed = true
+        continue
+      }
+      const index = groups.findIndex((group) => group.id === action.id)
+      if (index < 0) {
+        throw new GeoStoreError('geo-not-found', `未找到几何组 ${action.id}`)
+      }
+      const target = groups[index]
+      if (target === undefined) continue
+      if (action.op === 'delete') {
+        addClear(target.name, target.objectIds)
+        groups.splice(index, 1)
+        deleted.push(target.id)
+        changed = true
+        continue
+      }
+      const nextMembers =
+        action.objectIds === undefined ? [...target.objectIds] : [...action.objectIds]
+      if (action.objectIds !== undefined) {
+        const kept = new Set(nextMembers)
+        addClear(
+          target.name,
+          target.objectIds.filter((member) => !kept.has(member)),
+        )
+      }
+      groups[index] = {
+        id: target.id,
+        name: action.name ?? target.name,
+        objectIds: nextMembers,
+      }
+      updated.push(target.id)
+      changed = true
+    }
+
+    // 兼容清理：旧 `style.group` 只接受对象级 id，不按组名全局清，避免误伤同名旧组。
+    const clearIds = new Set(options?.clearLegacyObjectIds ?? [])
+    let objects: readonly GeoObjectDef[] = current.objects
+    for (const [name, ids] of clearByName) {
+      for (const id of ids) {
+        const object = objects.find((candidate) => candidate.id === id)
+        if (object !== undefined && legacyGroupNameOf(object).toLowerCase() === name) {
+          clearIds.add(id)
+        }
+      }
+    }
+    if (clearIds.size > 0) {
+      const cleared = withoutLegacyGroups(objects, clearIds, null)
+      if (cleared !== undefined) {
+        objects = cleared
+        changed = true
+      }
+    }
+
+    // 空动作/全空清理不写历史：与 updateObjects/createObjects 的空批同口径。
+    if (!changed) return { created, updated, deleted }
+
+    this.#commit(actions.length > 0 ? '更新几何组' : '迁移旧编组', (document) => ({
+      ...document,
+      groups,
+      objects,
+    }))
+    return { created, updated, deleted }
+  }
+
+  /**
+   * 批量写命名选择集（R6）：语义与 {@link applyGroupActions} 相同。
+   *
+   * 选择集是**命名选择**而不是文档结构：成员不改变图层/样式/显示，也不像组
+   * 那样参与“点选整组”。3dm 不存储选择集（R5 N/A），所以这里的数据只存在于
+   * BiO 文档/其它交换格式中，不伪造 3dm 往返。
+   */
+  applySelectionSetActions(
+    actions: readonly GeoSelectionSetAction[],
+  ): GeoLibraryActionResult {
+    const current = this.#document
+    const sets: GeoSelectionSetDef[] = [...(current.selectionSets ?? [])]
+    const created: string[] = []
+    const updated: string[] = []
+    const deleted: string[] = []
+    let changed = false
+
+    for (const action of actions) {
+      if (action.op === 'create') {
+        const id = nextLibraryId(sets, 'sel')
+        sets.push({ id, name: action.name, objectIds: [...action.objectIds] })
+        created.push(id)
+        changed = true
+        continue
+      }
+      const index = sets.findIndex((set) => set.id === action.id)
+      if (index < 0) {
+        throw new GeoStoreError('geo-not-found', `未找到选择集 ${action.id}`)
+      }
+      const target = sets[index]
+      if (target === undefined) continue
+      if (action.op === 'delete') {
+        sets.splice(index, 1)
+        deleted.push(target.id)
+        changed = true
+        continue
+      }
+      sets[index] = {
+        id: target.id,
+        name: action.name ?? target.name,
+        objectIds: action.objectIds === undefined ? [...target.objectIds] : [...action.objectIds],
+      }
+      updated.push(target.id)
+      changed = true
+    }
+
+    if (!changed) return { created, updated, deleted }
+    this.#commit('更新选择集', (document) => ({
+      ...document,
+      selectionSets: sets,
+    }))
+    return { created, updated, deleted }
   }
 
   // ─────────────────────────── 历史 / 持久化 ───────────────────────────

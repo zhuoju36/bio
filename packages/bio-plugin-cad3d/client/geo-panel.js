@@ -39,6 +39,10 @@ import { formatFilterState, isFilterDefault } from './geo-filter.js'
 import { formatSubSelectionState } from './geo-subobject.js'
 import { polySurfaceSubObjectProperties } from './geo-polysurface-subobject.js'
 import { formatVisibilityState } from './geo-visibility.js'
+import {
+  objectUserDataModel,
+  userDataSizeText,
+} from './geo-userdata.js'
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
 function isGeneratedSurfaceKind(kind) {
@@ -102,6 +106,44 @@ export const GEO_PANEL_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-panel);
   padding: 0;
+}
+
+/* R6 用户数据（只读）：键值表与不透明条目都用同一套行样式，不新增色值。 */
+.bio-geo-userdata {
+  margin-top: var(--bio-space-3);
+  border-top: 1px solid var(--bio-line);
+  padding-top: var(--bio-space-2);
+}
+.bio-geo-userdata-title {
+  margin: 0 0 var(--bio-space-1);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+}
+.bio-geo-userdata-list {
+  display: grid;
+  grid-template-columns: minmax(72px, auto) 1fr;
+  gap: 2px var(--bio-space-2);
+  margin: 0;
+}
+.bio-geo-userdata-list dt {
+  color: var(--bio-muted);
+  overflow-wrap: anywhere;
+}
+.bio-geo-userdata-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.bio-geo-userdata-entry {
+  margin: var(--bio-space-1) 0 0;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.bio-geo-userdata-hint {
+  margin: var(--bio-space-1) 0 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
 }
 .bio-geo-panel-count {
   margin-left: auto;
@@ -503,6 +545,7 @@ function appendProps(doc, root, summary, options = {}) {
     add('局部对象', `${summary.definitionObjectCount ?? 0} 个`)
     add('实例数', `${summary.instanceCount ?? 0} 个`)
     add('嵌套', summary.nested === true ? '是（内含块实例）' : '否')
+    add('嵌套深度', `${summary.nestingDepth ?? 0} 层（向下；0 = 平块）`)
     if (Array.isArray(summary.objectKinds) && summary.objectKinds.length > 0) {
       add('对象类型', summary.objectKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join('、'))
     }
@@ -516,9 +559,13 @@ function appendProps(doc, root, summary, options = {}) {
       `${formatAngleDegrees(summary.rotation ?? 0)}（${formatNumber(summary.rotation ?? 0, 4)} rad，绕世界 Z 轴）`,
     )
     add('缩放', Array.isArray(summary.scale) ? summary.scale.map((value) => formatNumber(value, 4)).join(' × ') : '—')
-    add('定义对象', `${summary.definitionObjectCount ?? 0} 个`)
+    add('定义内对象数', `${summary.definitionObjectCount ?? 0} 个`)
     add('显示图元', `${summary.primitiveCount ?? 0} 个（已展开定义几何）`)
     add('嵌套', summary.nested === true ? '是（定义内含块实例）' : '否')
+    add('嵌套深度', `${summary.nestingDepth ?? 1} 层（含本实例；1 = 平块）`)
+    if (summary.userStringCount > 0) {
+      add('块属性（用户字符串）', `${summary.userStringCount} 条（只读，见下方用户数据）`)
+    }
     if (Array.isArray(summary.blockWarnings) && summary.blockWarnings.length > 0) {
       add('展开告警', summary.blockWarnings.join('；'))
     }
@@ -1005,6 +1052,74 @@ function appendProps(doc, root, summary, options = {}) {
  *
  * 不在这里放操作按钮：切换显示/清空是功能区命令，面板只做只读汇报。
  */
+/**
+ * 用户数据小节（R6，只读）：对象 `userStrings` 键值 + 不透明 `userData`。
+ *
+ * 不渲染输入框：R5 只保证“导入能读、未知类字节能往返”，文档 API 没有通用的
+ * 用户字符串写入口；给可编辑控件会让人以为改动会保存/可撤销。面板明确写
+ * “只读 + 原因”，把能力边界摆在用户眼前。
+ */
+function appendUserDataSection(doc, root, summary) {
+  if (summary === null || typeof summary !== 'object') return
+  const model = objectUserDataModel(summary)
+  if (model.userStrings.length === 0 && model.userData.length === 0) return
+  const section = doc.createElement('section')
+  section.className = 'bio-geo-userdata'
+  section.setAttribute('data-role', 'geo-userdata')
+  const title = doc.createElement('p')
+  title.className = 'bio-geo-userdata-title'
+  setText(title, '用户数据（只读）')
+  section.append(title)
+
+  if (model.userStrings.length > 0) {
+    const list = doc.createElement('dl')
+    list.className = 'bio-geo-userdata-list'
+    list.setAttribute('data-role', 'geo-user-strings')
+    for (const row of model.userStrings) {
+      const dt = doc.createElement('dt')
+      setText(dt, row.key)
+      const dd = doc.createElement('dd')
+      setText(dd, row.value)
+      list.append(dt, dd)
+    }
+    section.append(list)
+  }
+
+  if (model.userData.length > 0) {
+    const list = doc.createElement('div')
+    list.setAttribute('data-role', 'geo-user-data')
+    for (const row of model.userData) {
+      const entry = doc.createElement('dl')
+      entry.className = 'bio-geo-userdata-list bio-geo-userdata-entry'
+      const add = (key, value) => {
+        const dt = doc.createElement('dt')
+        setText(dt, key)
+        const dd = doc.createElement('dd')
+        setText(dd, value)
+        entry.append(dt, dd)
+      }
+      add('插件 ID', row.pluginId)
+      if (row.className !== '') add('类名', row.className)
+      if (row.classId !== '') add('类 ID', row.classId)
+      add('大小', userDataSizeText(row))
+      if (row.archiveVersion !== null) add('归档版本', String(row.archiveVersion))
+      list.append(entry)
+    }
+    section.append(list)
+  }
+
+  const hint = doc.createElement('p')
+  hint.className = 'bio-geo-userdata-hint'
+  setText(
+    hint,
+    model.userData.length > 0
+      ? '不透明用户数据来自 3dm 插件私有格式：只展示类/字节大小，不解释、不可编辑。'
+      : '用户字符串来自 3dm；当前为只读展示（R5 未提供通用写入口）。',
+  )
+  section.append(hint)
+  root.append(section)
+}
+
 function appendBrepResults(doc, root, brepState) {
   if (brepState === null || brepState === undefined) return
   const results = Array.isArray(brepState.results) ? brepState.results : []
@@ -1740,6 +1855,7 @@ export function createGeoObjectsPanel(session, options = {}) {
             // P258/S5：曲面分析四行——点一行就跑同一只读分析（不写文档）。
             onSurfaceAnalyze: (objectId, kind) => runAction('surfaceAnalyze', objectId, kind),
           })
+          appendUserDataSection(doc, props, summary)
           appendAnnotationAction(summary)
           appendTypedCurveAction(summary)
         }

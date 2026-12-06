@@ -43,6 +43,9 @@ export const GEO_ENDPOINTS = Object.freeze({
   update: '/api/geo/update',
   /** 批量更新（M7）：一次提交多个 patch，服务端写成一条 undo。 */
   updateBatch: '/api/geo/update/batch',
+  /** R6：几何组 / 命名选择集（一次动作数组 = 一条 undo；响应是 full document）。 */
+  groups: '/api/geo/groups',
+  selectionSets: '/api/geo/selection-sets',
   delete: '/api/geo/delete',
   layers: '/api/geo/layers',
   layerUpdate: '/api/geo/layers/update',
@@ -1209,6 +1212,70 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * 几何组批量写（R6）：`actions` 与 `/api/geo/groups` 同形。
+   *
+   * 组不是 GeoObject，增量响应的 changed/deleted 表达不了它，所以这里**不发
+   * delta 头**，直接吃服务端的 full document。`clearLegacyObjectIds` 用于旧
+   * `style.group` 迁移：与组写在同一条 undo 里清空旧字段。
+   */
+  async function applyGroups(actions, clearLegacyObjectIds = []) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!Array.isArray(actions)) {
+      return fail('组写需要 actions 数组。', 'geo-invalid-parameter')
+    }
+    if (!Array.isArray(clearLegacyObjectIds)) {
+      return fail('clearLegacyObjectIds 必须是对象 id 数组。', 'geo-invalid-parameter')
+    }
+    if (actions.length === 0 && clearLegacyObjectIds.length === 0) {
+      return fail('组写需要至少一个动作或旧编组清理。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.groups, {
+        payload: { actions, clearLegacyObjectIds },
+      })
+      if (!result.ok) return result
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      return {
+        ok: true,
+        id: Array.isArray(result.payload.created) ? result.payload.created[0] ?? null : null,
+        created: Array.isArray(result.payload.created) ? result.payload.created : [],
+        updated: Array.isArray(result.payload.updated) ? result.payload.updated : [],
+        deleted: Array.isArray(result.payload.deleted) ? result.payload.deleted : [],
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /** 命名选择集批量写（R6）：形状与 {@link applyGroups} 相同，无旧字段清理。 */
+  async function applySelectionSets(actions) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!Array.isArray(actions) || actions.length === 0) {
+      return fail('选择集写需要至少一个动作。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.selectionSets, {
+        payload: { actions },
+      })
+      if (!result.ok) return result
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      return {
+        ok: true,
+        id: Array.isArray(result.payload.created) ? result.payload.created[0] ?? null : null,
+        created: Array.isArray(result.payload.created) ? result.payload.created : [],
+        updated: Array.isArray(result.payload.updated) ? result.payload.updated : [],
+        deleted: Array.isArray(result.payload.deleted) ? result.payload.deleted : [],
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
    * 删除对象；被引用时服务端 409（`geo-in-use`），**不自动 force**。
    * 命令据此把引用者列给用户，让用户先删引用者。
    */
@@ -1889,6 +1956,8 @@ export function createGeoSession(options = {}) {
     createBatch,
     update,
     updateBatch,
+    applyGroups,
+    applySelectionSets,
     recapturePolySurface,
     remove,
     // 图层：新建/改名改色/删除/当前层/改归属（P171）。

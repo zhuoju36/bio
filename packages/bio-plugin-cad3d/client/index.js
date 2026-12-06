@@ -173,16 +173,22 @@ import {
 import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
 import {
   createGeoGroupCommands,
+  createGeoSelectionSetCommands,
+  documentGroupList,
   expandSelectionByGroup,
+  findSelectionSet,
+  groupActionForSelection,
   groupMembers,
   groupNamesInDocument,
   groupNamesOf,
   groupOf,
-  groupPatch,
   groupSelectionReason,
+  migrateLegacyGroupsPlan,
   renameGroupStylesForCopy,
   selectGroupReason,
-  ungroupPatch,
+  selectionSetActionForSelection,
+  selectionSetRows,
+  ungroupPlan,
   ungroupSelectionReason,
 } from './geo-groups.js'
 import { createGeoMirrorArrayCommands } from './geo-mirror-array-commands.js'
@@ -223,6 +229,7 @@ import {
   openGeoAiToolsDialog,
   openGroupDialog,
   openGeoScriptDialog,
+  openGroupRenameDialog,
   openLayerEditDialog,
   openLayerNewDialog,
   openMeshBooleanDialog,
@@ -241,6 +248,9 @@ import {
   openSaveAsDialog,
   openSectionDialog,
   openSelectFilterDialog,
+  openSelectionSetRenameDialog,
+  openSelectionSetRestoreDialog,
+  openSelectionSetSaveDialog,
   openSnapSettingsDialog,
   openControlPoleDialog,
   openSurfaceDraftDialog,
@@ -308,6 +318,7 @@ import {
   formatArea,
   formatNumber,
   formatVolume,
+  isArchDocument,
   isBlockDefinition,
   isBlockInstance,
   layerRows,
@@ -2225,7 +2236,7 @@ export default {
       return applySelectionFilters(expandGroupSelectionRaw(ids))
     }
 
-    /** 编组命令：打开对话框；提交时用“打开时的选择”生成一条批量更新。 */
+    /** 编组命令：提交时用“打开时的选择”创建/并入文档组（一条 undo）。 */
     function openGroupDialogFor() {
       const state = geoSession.getState()
       const reason = groupSelectionReason(state)
@@ -2237,38 +2248,50 @@ export default {
         perform: async (name) => {
           // 对话框是非模态的：提交时重读文档，但目标仍是打开时那批 id。
           const current = geoSession.getState()
-          const built = groupPatch(current.document, ids, name)
+          const built = groupActionForSelection(current.document, ids, name)
           if (built.ok !== true) return built
-          const result = await geoSession.updateBatch(built.patches)
-          if (result.ok !== true) return result
-          return { ok: true, name: built.name, count: built.count, ids: built.ids }
+          const result = await geoSession.applyGroups([built.action])
+          if (!result.ok) return result
+          return {
+            ok: true,
+            id: result.id,
+            name: built.name,
+            count: built.ids.length,
+            ids: built.ids,
+          }
         },
         onSaved: () => {
           // 文档/选择变化已由会话订阅刷新状态栏；这里只让功能区重算启用态。
           api.refreshRibbon?.()
+          refreshProjectBrowser()
         },
       })
     }
 
-    /** 取消编组：只给“确实有组”的对象发补丁；一条 undo。 */
+    /**
+     * 取消编组：把选中对象从所有文档组里摘掉，同一条 undo 清理旧
+     * `style.group`；组空了就删除。文档组 + 旧编组混合也仍是一条 undo。
+     */
     async function ungroupSelection() {
       const state = geoSession.getState()
       const reason = ungroupSelectionReason(state)
       if (reason !== null) return { ok: false, message: reason }
-      const built = ungroupPatch(state.document, selectedObjectIds(state))
-      if (built.ok !== true) return built
-      const result = await geoSession.updateBatch(built.patches)
+      const plan = ungroupPlan(state.document, selectedObjectIds(state))
+      if (plan.ok !== true) return plan
+      const result = await geoSession.applyGroups(plan.actions, plan.clearLegacyObjectIds)
       if (result.ok !== true) return result
+      const count = plan.actions.reduce(
+        (sum, action) => sum + (action.op === 'update' ? action.objectIds.length : 0),
+        0,
+      )
       notify(
-        `已取消编组：${built.count} 个对象（组 ${built.names.join('、')}；一条 undo）。`,
+        `已取消编组：组 ${plan.names.length > 0 ? plan.names.join('、') : '（旧编组）'}` +
+          `${count > 0 ? `；保留 ${count} 个其它成员` : ''}；一条 undo。`,
         'info',
       )
-      return {
-        ok: true,
-        count: built.count,
-        ids: built.ids,
-        names: built.names,
-      }
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return { ok: true, actions: plan.actions.length, names: plan.names }
     }
 
     /** 选择同组：选中对象涉及的每个组都展开为全体成员（过隐藏/锁定/过滤器）。 */
@@ -2276,7 +2299,7 @@ export default {
       const state = geoSession.getState()
       const reason = selectGroupReason(state)
       if (reason !== null) return { ok: false, message: reason }
-      const names = groupNamesOf(selectedObjects(state))
+      const names = groupNamesOf(selectedObjects(state), state.document)
       const candidates = []
       const seen = new Set()
       for (const name of names) {
@@ -2298,10 +2321,192 @@ export default {
       return { ok: true, ids: selected, groups: names, excluded }
     }
 
+    /** 重命名文档组：只改名称，成员不变；重名拒绝（不合并）。 */
+    function renameGroupAction(groupId) {
+      const state = geoSession.getState()
+      const group = documentGroupList(state.document).find((candidate) => candidate.id === groupId)
+      if (group === undefined) {
+        return { ok: false, message: `文档组 ${groupId} 不存在。` }
+      }
+      return openGroupRenameDialog(api, {
+        document: state.document,
+        group: { id: group.id, name: group.name, objectIds: group.objectIds },
+        perform: async (name) => {
+          const result = await geoSession.applyGroups([{ op: 'update', id: group.id, name }])
+          if (!result.ok) return result
+          return { ...result, name }
+        },
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 删除文档组成员关系：组本身删除，不改对象几何/图层。 */
+    async function deleteGroupAction(groupId) {
+      const state = geoSession.getState()
+      const group = documentGroupList(state.document).find((candidate) => candidate.id === groupId)
+      if (group === undefined) {
+        return { ok: false, message: `文档组 ${groupId} 不存在。` }
+      }
+      const result = await geoSession.applyGroups([{ op: 'delete', id: group.id }])
+      if (!result.ok) return result
+      notify(`已删除文档组「${group.name}」（${group.objectIds.length} 个成员；一条 undo）。`, 'info')
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return result
+    }
+
+    /** 迁移旧 `style.group` 编组 → 文档组（创建 + 清旧字段同一条 undo）。 */
+    async function migrateLegacyGroupsAction() {
+      const state = geoSession.getState()
+      const plan = migrateLegacyGroupsPlan(state.document)
+      if (plan.ok !== true) return plan
+      const result = await geoSession.applyGroups(plan.actions, plan.clearLegacyObjectIds)
+      if (!result.ok) return result
+      notify(
+        `已迁移 ${plan.names.length} 个旧编组为文档组：${plan.names.join('、')}（一条 undo）。`,
+        'info',
+      )
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return result
+    }
+
     const groupActions = {
       dialog: () => openGroupDialogFor(),
       ungroup: () => ungroupSelection(),
       selectGroup: () => selectSameGroup(),
+      rename: (groupId) => renameGroupAction(groupId),
+      delete: (groupId) => deleteGroupAction(groupId),
+      migrate: () => migrateLegacyGroupsAction(),
+    }
+
+    /* ──────────────── 选择集（R6） ──────────────── */
+
+    /** 当前选择里出现块定义/未加载时给可操作原因（选择集成员必须是模型对象）。 */
+    function selectionSetSaveReason(state) {
+      if (!state.loaded || !isArchDocument(state.document)) return '几何文档尚未加载。'
+      if (state.busy) return '正在执行其它几何操作，请稍候。'
+      if (selectedObjectIds(state).length === 0) return '先选择对象再保存选择集。'
+      for (const object of selectedObjects(state)) {
+        if (isBlockDefinition(object)) {
+          return `选中的 ${object.id} 是块定义（库对象），不能作为选择集成员；请选择实例或普通几何。`
+        }
+      }
+      return null
+    }
+
+    /** 保存当前选择集（R6）：命名选择是当前选择的快照，同名覆盖成员。 */
+    function saveSelectionSetAction() {
+      const state = geoSession.getState()
+      const reason = selectionSetSaveReason(state)
+      if (reason !== null) return { ok: false, message: reason }
+      const ids = [...selectedObjectIds(state)]
+      return openSelectionSetSaveDialog(api, {
+        document: state.document,
+        selectionText: selectionText(ids),
+        perform: async (name) => {
+          const current = geoSession.getState()
+          const built = selectionSetActionForSelection(current.document, ids, name)
+          if (built.ok !== true) return built
+          const result = await geoSession.applySelectionSets([built.action])
+          if (!result.ok) return result
+          return {
+            ok: true,
+            id: result.id,
+            name: built.name,
+            count: built.count,
+            replaced: built.replaced,
+          }
+        },
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 恢复选择集：按 id 把成员并回当前选择并过隐藏/锁定/过滤器。 */
+    function restoreSelectionSetAction(selectionSetId) {
+      const state = geoSession.getState()
+      const rows =
+        typeof selectionSetId === 'string' && selectionSetId !== ''
+          ? selectionSetRows(state.document).filter((row) => row.id === selectionSetId)
+          : selectionSetRows(state.document)
+      if (typeof selectionSetId === 'string' && selectionSetId !== '' && rows.length === 0) {
+        return { ok: false, message: `选择集 ${selectionSetId} 不存在。` }
+      }
+      const restore = (id) => {
+        const current = geoSession.getState()
+        const row = selectionSetRows(current.document).find((candidate) => candidate.id === id)
+        if (row === undefined) return { ok: false, message: `选择集 ${id} 不存在。` }
+        const existing = row.ids.filter((member) => findObject(current.document, member) !== undefined)
+        const allowed = applySelectionFilters(existing)
+        if (allowed.length === 0) {
+          return {
+            ok: false,
+            message: `选择集「${row.name}」没有可恢复的对象（已删除或被隐藏/锁定/过滤器排除）。`,
+          }
+        }
+        geoSession.selectMany(allowed)
+        return {
+          ok: true,
+          name: row.name,
+          count: allowed.length,
+          excluded: existing.length - allowed.length,
+        }
+      }
+      if (rows.length === 1 && typeof selectionSetId === 'string' && selectionSetId !== '') {
+        return restore(rows[0].id)
+      }
+      return openSelectionSetRestoreDialog(api, {
+        document: state.document,
+        sets: rows,
+        perform: (id) => restore(id),
+        onSuccess: () => api.refreshRibbon?.(),
+      })
+    }
+
+    /** 重命名选择集：成员不变；重名拒绝。 */
+    function renameSelectionSetAction(selectionSetId) {
+      const state = geoSession.getState()
+      const set = selectionSetRows(state.document).find((row) => row.id === selectionSetId)
+      if (set === undefined) return { ok: false, message: `选择集 ${selectionSetId} 不存在。` }
+      return openSelectionSetRenameDialog(api, {
+        document: state.document,
+        set,
+        perform: async (name) => {
+          const result = await geoSession.applySelectionSets([{ op: 'update', id: set.id, name }])
+          if (!result.ok) return result
+          return { ...result, name }
+        },
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 删除选择集：只删命名选择，不动文档对象。 */
+    async function deleteSelectionSetAction(selectionSetId) {
+      const state = geoSession.getState()
+      const set = selectionSetRows(state.document).find((row) => row.id === selectionSetId)
+      if (set === undefined) return { ok: false, message: `选择集 ${selectionSetId} 不存在。` }
+      const result = await geoSession.applySelectionSets([{ op: 'delete', id: set.id }])
+      if (!result.ok) return result
+      notify(`已删除选择集「${set.name}」（一条 undo）。`, 'info')
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return result
+    }
+
+    const selectionSetActions = {
+      save: () => saveSelectionSetAction(),
+      restore: (id) => restoreSelectionSetAction(id),
+      rename: (id) => renameSelectionSetAction(id),
+      delete: (id) => deleteSelectionSetAction(id),
     }
 
     /* ──────────────── 块（P241） ──────────────── */
@@ -2809,6 +3014,32 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: groupActions,
+    })
+
+    /** R6：选择集命令（保存/恢复/管理器）与组命令并列在「编辑」分组。 */
+    const selectionSetCommands = createGeoSelectionSetCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: {
+        save: () => selectionSetActions.save(),
+        restore: (id) => {
+          const result = selectionSetActions.restore(id)
+          // 管理器/命令都要能看到恢复结果；对话框路径由 onSuccess 通知。
+          if (result !== null && typeof result === 'object' && result.ok === true) {
+            notify(
+              `已恢复选择集「${result.name ?? ''}」：${result.count ?? 0} 个对象` +
+                `${(result.excluded ?? 0) > 0 ? `（${result.excluded} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+              'info',
+            )
+          }
+          return result
+        },
+        manager: () => {
+          projectBrowser?.showTab?.('groups')
+          return { ok: true }
+        },
+      },
     })
 
     const namedViewCommands = createGeoNamedViewCommands({
@@ -3507,7 +3738,7 @@ export default {
       }
       if (modifiers.additive === true) {
         // Ctrl/⌘ 点击 = 只切换这个成员，不展开整组（用户要单独编辑组内一个对象）。
-        const inGroup = picked !== undefined && groupNamesOf([picked]).length > 0
+        const inGroup = picked !== undefined && groupNamesOf([picked], state.document).length > 0
         geoSession.toggleSelect(hit.id)
         if (inGroup) {
           notify(`Ctrl/⌘ 点击：只选择组成员 ${hit.id}；单击空白对象可选整组。`, 'info')
@@ -4080,6 +4311,15 @@ export default {
         deleteLayer: layerActions.deleteLayer,
         assignSelected: layerActions.assignLayer,
         groupSelected: groupActions.dialog,
+        renameGroup: (id) => groupActions.rename(id),
+        deleteGroup: (id) => groupActions.delete(id),
+        migrateLegacyGroups: () => groupActions.migrate(),
+        saveSelectionSet: () => selectionSetActions.save(),
+        renameSelectionSet: (id) => selectionSetActions.rename(id),
+        deleteSelectionSet: (id) => selectionSetActions.delete(id),
+        zoomExtents: () => {
+          view?.fit?.()
+        },
         hideObjects: (ids) => applyVisibilityTo('hide', ids),
         isolateObjects: (ids) => applyVisibilityTo('isolate', ids),
         // P241：左栏「块」页签：创建/插入/炸开/实例变换。
@@ -11053,6 +11293,7 @@ export default {
       ...nurbsSurfaceCommands,
       ...editCommands,
       ...groupCommands,
+      ...selectionSetCommands,
       ...clipboardCommands,
       ...mirrorArrayCommands,
       ...selectCommands,
@@ -12144,7 +12385,7 @@ export default {
         return `选择中：${stage.title}${stepText} · ${countText}`
       }
       /** 同一个非空组的名字；混合组/无组返回 null（P212）。 */
-      const groupNow = () => groupOf(selectedObjects(geoSession.getState()))
+      const groupNow = () => groupOf(selectedObjects(geoSession.getState()), geoSession.getState().document)
       /** 当前唯一选中的注释对象（P217）；不是注释/多选时 null。 */
       const selectedAnnotationNow = () => {
         const state = geoSession.getState()
@@ -12918,19 +13159,53 @@ export default {
       deleteBlockDefinition: (id) => blockActions.deleteDefinition(id),
       // P212 编组：组名列表/当前选择的共同组/直接驱动三条命令。
       groupNames: () => groupNamesInDocument(geoSession.getState().document),
-      groupOfSelection: () => groupOf(selectedObjects(geoSession.getState())),
+      groupOfSelection: () => groupOf(selectedObjects(geoSession.getState()), geoSession.getState().document),
       groupMembers: (name) => groupMembers(geoSession.getState().document, name),
       /** 直接给当前选择编组（验收/脚本；功能区走对话框同一补丁函数）。 */
       groupSelection: async (name) => {
         const state = geoSession.getState()
-        const built = groupPatch(state.document, selectedObjectIds(state), name)
+        const built = groupActionForSelection(state.document, selectedObjectIds(state), name)
         if (built.ok !== true) return built
-        const result = await geoSession.updateBatch(built.patches)
+        const result = await geoSession.applyGroups([built.action])
         if (result.ok !== true) return result
-        return { ok: true, name: built.name, count: built.count, ids: built.ids }
+        return { ok: true, id: result.id, name: built.name, count: built.ids.length, ids: built.ids }
       },
+      /** 文档组只读快照（R6 验收/调试）：id/name/成员。 */
+      groups: () =>
+        documentGroupList(geoSession.getState().document).map((group) => ({
+          id: group.id,
+          name: group.name,
+          objectIds: [...group.objectIds],
+        })),
       ungroupSelection: () => groupActions.ungroup(),
       selectGroup: () => groupActions.selectGroup(),
+      renameGroup: (id) => groupActions.rename(id),
+      deleteGroup: (id) => groupActions.delete(id),
+      migrateLegacyGroups: () => groupActions.migrate(),
+      // R6 选择集：命名选择（文档结构之外），保存/恢复/改名/删除都走批量接口。
+      selectionSets: () => selectionSetRows(geoSession.getState().document),
+      saveSelectionSet: async (name) => {
+        const state = geoSession.getState()
+        const built = selectionSetActionForSelection(state.document, selectedObjectIds(state), name)
+        if (built.ok !== true) return built
+        const result = await geoSession.applySelectionSets([built.action])
+        if (result.ok !== true) return result
+        return {
+          ok: true,
+          id: result.id,
+          name: built.name,
+          count: built.count,
+          replaced: built.replaced,
+        }
+      },
+      restoreSelectionSet: (id) => restoreSelectionSetAction(id),
+      renameSelectionSet: (id, name) => {
+        const set = selectionSetRows(geoSession.getState().document).find((row) => row.id === id)
+        return set === undefined
+          ? { ok: false, message: `选择集 ${id} 不存在。` }
+          : geoSession.applySelectionSets([{ op: 'update', id, name }])
+      },
+      deleteSelectionSet: (id) => selectionSetActions.delete(id),
       // P200 选择过滤器：状态、直接改值、命令动作与对话框入口。
       filters: () => ({
         ...selectionFilters.get(),

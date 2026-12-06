@@ -1550,6 +1550,12 @@ function geoBodyResponse(
     // 路径不同（`update/batch` 不会被 `update` 前缀误吃，靠的是精确匹配）。
     case 'update/batch':
       return geoService.updateBatch(body, writeOptions)
+    // R6：几何组 / 命名选择集（一次动作数组 = 一条 undo）。组/选择集不是
+    // GeoObject，增量响应表达不了，服务端固定回 full document。
+    case 'groups':
+      return geoService.groupBatch(body, writeOptions)
+    case 'selection-sets':
+      return geoService.selectionSetBatch(body, writeOptions)
     case 'delete':
       return geoService.remove(body, writeOptions)
     case 'layers':

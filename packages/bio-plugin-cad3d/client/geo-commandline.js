@@ -85,6 +85,23 @@ export const COMMANDLINE_ALIASES = Object.freeze({
   intersect: 'cad3d.geo.curve-intersect',
   ex: 'cad3d.geo.curve-extend',
   extend: 'cad3d.geo.curve-extend',
+  // R6：块 / 组 / 选择集命令入口（短名避开既有别名；不覆盖任何命令）。
+  block: 'cad3d.block.create',
+  mkblock: 'cad3d.block.create',
+  insertblock: 'cad3d.block.insert',
+  iblock: 'cad3d.block.insert',
+  explode: 'cad3d.block.explode',
+  xplode: 'cad3d.block.explode',
+  group: 'cad3d.edit.group',
+  g: 'cad3d.edit.group',
+  ungroup: 'cad3d.edit.ungroup',
+  ug: 'cad3d.edit.ungroup',
+  selectgroup: 'cad3d.edit.select-group',
+  sg: 'cad3d.edit.select-group',
+  selset: 'cad3d.edit.selection-set-save',
+  ss: 'cad3d.edit.selection-set-save',
+  restoreset: 'cad3d.edit.selection-set-restore',
+  rs: 'cad3d.edit.selection-set-restore',
 })
 
 /** 命令 id → 别名列表（`?` 列表与状态输出共用）。 */
