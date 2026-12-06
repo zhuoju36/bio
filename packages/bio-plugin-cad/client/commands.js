@@ -55,6 +55,7 @@ export const RIBBON_TABS = [
       { id: 'layer', label: '图层' },
       { id: 'group', label: '编组' },
       { id: 'block', label: '块' },
+      { id: 'xref', label: '外部参照' },
     ],
   },
   {
@@ -82,8 +83,8 @@ export const RIBBON_TABS = [
     label: '文件',
     order: 5,
     groups: [
-      { id: 'file', label: '图纸' },
-      { id: 'xref', label: '外部参照' },
+      { id: 'file', label: '文件' },
+      { id: 'io', label: '导入/导出' },
     ],
   },
 ]
@@ -1208,6 +1209,7 @@ export const COMMANDS = {
     tab: 'file',
     group: 'file',
     kind: 'immediate',
+    size: 'small',
     run(ctx) {
       return ctx.ui?.openFileOpen?.() === false
         ? noChange('当前宿主没有对话框能力')
@@ -1221,6 +1223,7 @@ export const COMMANDS = {
     tab: 'file',
     group: 'file',
     kind: 'immediate',
+    size: 'small',
     async run(ctx) {
       const result = await ctx.api?.saveFile?.()
       return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '保存失败')
@@ -1233,6 +1236,7 @@ export const COMMANDS = {
     tab: 'file',
     group: 'file',
     kind: 'immediate',
+    size: 'small',
     run(ctx) {
       return ctx.ui?.openSaveAs?.() === false
         ? noChange('当前宿主没有对话框能力')
@@ -1244,8 +1248,9 @@ export const COMMANDS = {
     hint: '下载当前图纸为 DXF 文件',
     icon: 'export',
     tab: 'file',
-    group: 'file',
+    group: 'io',
     kind: 'immediate',
+    size: 'small',
     async run(ctx) {
       return ctx.exportDxf()
     },
@@ -1254,7 +1259,7 @@ export const COMMANDS = {
     label: '附着参照',
     hint: '把一张 DXF/DWG 作为外部参照读入（DWG 只读）',
     icon: 'xrefAttach',
-    tab: 'file',
+    tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     run(ctx) {
@@ -1267,7 +1272,7 @@ export const COMMANDS = {
     label: '参照管理',
     hint: '重载/卸载/绑定/移除外部参照',
     icon: 'xrefManage',
-    tab: 'file',
+    tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     run(ctx) {
@@ -1280,7 +1285,7 @@ export const COMMANDS = {
     label: '重载参照',
     hint: '重新读取全部外部参照文件',
     icon: 'xrefReload',
-    tab: 'file',
+    tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     async run(ctx) {
@@ -1292,7 +1297,7 @@ export const COMMANDS = {
     label: '卸载参照',
     hint: '隐藏全部外部参照（不删文件）',
     icon: 'xrefUnload',
-    tab: 'file',
+    tab: 'manage',
     group: 'xref',
     kind: 'immediate',
     run(ctx) {
