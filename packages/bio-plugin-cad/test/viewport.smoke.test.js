@@ -797,6 +797,12 @@ test('视口：命中图元单击直接选中、Shift 加选，拖拽平移不�
     assert.equal(api.state().selected, 2, 'Shift 加选仍工作')
 
     // 中键拖拽平移：视图偏移变化，不改变选择集。
+    //
+    // 中键「350ms 内二次按下 = 双击 → 缩放到全图」是跨事件的模块内状态，而本例整段
+    // 只跑 ~30ms、后面还有第二次中键拖拽：不隔开判定窗口时，前一次（甚至上一个用例
+    // 留下的）中键按下一进入双击分支就变成 fit()，平移断言自然失败。CI 上稳定命中、
+    // 本机因耗时更长而躲开——先等过判定窗口再开始测平移。
+    await new Promise((resolve) => setTimeout(resolve, 400))
     const beforePan = api.viewInfo().view
     const selectedBeforePan = api.state().selected
     pointer(api, 'pointerdown', { x: 400, y: 300 }, { button: 1 })
@@ -814,6 +820,8 @@ test('视口：命中图元单击直接选中、Shift 加选，拖拽平移不�
     assert.equal(api.state().selected, selectedBeforePan, '平移不改选择集')
 
     // 框选待定期间中键平移仍然优先：不把 pan 位移当成对角点。
+    // 同样先隔开 350ms 的中键双击判定窗口，否则这次会被判成双击 → fit()。
+    await new Promise((resolve) => setTimeout(resolve, 400))
     api.editor.clearSelection()
     api.refresh()
     const emptyCorner = api.worldToScreen(14000, 11000)
