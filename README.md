@@ -1,6 +1,6 @@
-# BiO —— Building in One
+# BiO —— AI 驱动、开源免费的组合式工程设计平台
 
-> **AI 驱动、开源的组合式建筑工程设计平台** — 在浏览器与本地 Node 运行时中，将 **3D NURBS/B-Rep 建模、2D CAD 制图、Rust/WASM 结构有限元与 266 工具原生 AI 副驾驶** 装配为一套热插拔工作台。
+> **打破封闭壁垒，让AI真正接入工程设计** — 基于Cordis，将 **3D NURBS/B-Rep 建模、2D CAD 制图、Rust/WASM 结构有限元与 266 工具原生 AI 助手** 装配为一套热插拔工作台。Building in One，让工程设计中的任何专业人士都可以拥有自己的专属AI助理。
 
 **中文** | [English](README.en.md)
 
@@ -38,7 +38,7 @@ bio plugin list                   # 查看已安装的外部用户插件
 bio plugin install <npm-package>  # 从 npm 安装外部插件
 ```
 
-> ⚠️ **工程免责声明**：本软件为开源设计辅助工具，**不用于施工图审查、执业签字或竣工验收**；所有结构计算、规范验算与 AI 输出必须由注册工程师独立复核（全文见 **[DISCLAIMER.md](DISCLAIMER.md)**）。
+> ⚠️ **工程免责声明**：本软件为开源设计辅助工具，**不用于施工图审查、执业签字或竣工验收**；所有计算、规范验算与 AI 输出必须由注册工程师独立复核（全文见 **[DISCLAIMER.md](DISCLAIMER.md)**）。
 
 ---
 
@@ -47,9 +47,9 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 | 维度 | 传统工程软件 | BiO（Building in One） |
 |---|---|---|
 | **授权与生态** | 封闭商用、高昂年费、难二次开发 | 开源免费，按需定制你自己的插件和套件 |
-| **多专业协同** | 臃肿大一统或割裂的文件导来导去 | **组合式插件架构**（Cordis + `bio-sdk`），按 Profile 热插拔装配 |
+| **多工作协同** | 多种不同专业软件，割裂的文件导来导去 | **组合式插件架构**（Cordis + `bio-sdk`），按工作流程需求热插拔装配，套件快速切换 |
 | **AI 融合方式** | 外挂聊天框、易产生幻觉、无法撤销 | AI工具原生接入，与界面共享所有操作，自由选择模型|
-| **数值可靠性** | 黑盒求解或脆弱脚本 | **Rust/WASM 确定性内核**（`fem-rs` / `draft-rs` / OCCT），所有结果附带 `inputHash` 溯源 |
+| **可靠与信任** | 黑盒求解或脆弱脚本 | 100%开源，随时审查或修改源代码 |
 | **安装与更新** | 数 GB 安装包、平台绑定 | **`npx` 10 秒启动**、跨平台 Web 工作台、内置自更新与快照回滚 |
 
 ---
@@ -59,26 +59,26 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 <table>
   <tr>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="三维建模套件" />
-      <br /><strong>三维建模（<code>--profile modeling</code>）</strong><br />
-      NURBS 曲面、B-Rep 实体（OCCT WASM / 可选原生 Sidecar）、Manifold 网格布尔、libfive SDF，支持 <code>STEP / .3dm / glTF</code>。
-    </td>
-    <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="结构设计套件" />
-      <br /><strong>结构设计（<code>--profile structural</code>）</strong><br />
-      静力/模态/屈曲/时程/非线性施工阶段有限元（<code>fem-rs</code>），内置 GB 50017 钢结构与 GB 50010 混凝土 3D D/C 云图验算。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="二维制图套件" />
       <br /><strong>二维制图（<code>--profile cad</code>）</strong><br />
       基于 <code>draft-rs</code> WASM 的二维绘图引擎：对象捕捉、图层编辑、可停靠命令坞（<code>CommandDock</code>）、DXF 双向读写与构件提取。
     </td>
     <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="三维建模套件" />
+      <br /><strong>三维建模（<code>--profile modeling</code>）</strong><br />
+      NURBS 曲面、B-Rep 实体（OCCT WASM / 可选原生 Sidecar）、Manifold 网格布尔、libfive SDF，支持 <code>STEP / .3dm / glTF</code>。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="建筑方案套件" />
       <br /><strong>建筑方案（<code>--profile arch</code>）</strong><br />
       面向建筑概念推敲的轻量方案工作台，融合体块建模、空间属性检查与对话式 AI 辅助生成。
+    </td>
+        <td width="50%">
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="结构设计套件" />
+      <br /><strong>结构设计（<code>--profile structural</code>）</strong><br />
+      静力/模态/屈曲/时程/非线性施工阶段有限元（<code>fem-rs</code>），内置 GB 50017 钢结构与 GB 50010 混凝土 3D D/C 云图验算。
     </td>
   </tr>
 </table>
@@ -89,12 +89,12 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 
 | 领域 | 已交付能力 |
 |---|---|
-| **结构建模与有限元** | 文档模型 **v7（joints 一等实体）**：构件只存节点 id 与属性，打开只接受 v7（旧 v4–v6 文件显式拒绝）；线性静力、重力、模态、屈曲、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；反应谱库、全局单位换算、解析内力图与结果持久化 |
-| **规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）与 **混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
-| **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
-| **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
 | **原生 AI 助手** | **266 条工具 / 16 篇手册**；按 Profile 注入专业规则包；DeepSeek / Kimi 流式适配；KV-Cache 前缀冻结、`<untrusted_context>` 防注入、`/compact` 语义压缩、`/plan` 审阅与一键「撤销本轮」 |
 | **插件与自更新体系** | 内置版本检查/一键升级/快照回滚、外部用户插件安装/更新/卸载、`bio plugin` CLI 与设置页按需「发现插件」目录 |
+| **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
+| **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
+| **结构建模与有限元** | 线性静力、重力、模态、屈曲、反应谱、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；全局单位换算、解析内力图与结果持久化 |
+| **结构规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）与 **混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
 
 ---
 
@@ -111,14 +111,6 @@ flowchart TB
   Host --> Core["零依赖契约层 (bio-core · bio-geo · bio-draft · bio-struct-analysis)"]
   Plugins --> Kernels["确定性计算内核 (fem-rs WASM · draft-rs WASM · OCCT · Manifold · libfive)"]
 ```
-
-**六条设计铁律**（每条都对应明确的架构否决边界）：
-1. **组合优先于统一** — 拒绝试图包揽全部专业的大一统模型；
-2. **共享服务，不共享模型** — 统一标识、空间、单位与撤销栈，保持专业语义独立；
-3. **交换视图，不做真相** — IFC 与渲染网格是派生物，真相留在专业模型与历史日志；
-4. **契约优先于实现** — 面向稳定契约编程，不把插件绑死在单一内核库；
-5. **确定性优先于智能** — 所有工程数值必须来自确定性求解器并附带 `inputHash` 溯源；
-6. **显式失败优先于静默降级** — 缺数据或能力不支持时显式报错，绝不静默补零。
 
 ---
 
