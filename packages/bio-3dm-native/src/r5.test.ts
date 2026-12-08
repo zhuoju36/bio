@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -17,10 +17,15 @@ import { import3dmFromPath } from './import.ts'
 import { native3dmBinaryCandidates, resolveNative3dmBinary } from './sidecar.ts'
 
 const resolution = resolveNative3dmBinary({ pathValue: '', envValue: '' })
+// 兜底候选必须**按存在性**筛，不能无条件取第一个：`find(() => true)` 会让 binary
+// 永远有值，于是 `skip` 永远为 false，没有构建 sidecar 的环境（CI）会在 before 里
+// spawn 一个不存在的路径，报成 `sidecar --write-doc 失败：undefined`。
 const binary =
   resolution.ok && resolution.binPath !== undefined
     ? resolution.binPath
-    : native3dmBinaryCandidates({ pathValue: '', envValue: '' }).find(() => true)?.path
+    : native3dmBinaryCandidates({ pathValue: '', envValue: '' })
+        .map((candidate) => candidate.path)
+        .find((candidatePath) => existsSync(candidatePath))
 const skip = binary === undefined ? '没有构建 tools/3dm-sidecar（3dm-sidecar）' : false
 
 /** 一份最小 bio-arch 文档：块/嵌套实例/组/用户字符串/选择集/未知用户数据。 */
