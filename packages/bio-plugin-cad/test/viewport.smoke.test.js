@@ -803,8 +803,14 @@ test('视口：命中图元单击直接选中、Shift 加选，拖拽平移不�
     pointer(api, 'pointermove', { x: 460, y: 340 }, { button: 1 })
     pointer(api, 'pointerup', { x: 460, y: 340 }, { button: 1 })
     const afterPan = api.viewInfo().view
-    assert.notEqual(afterPan.offsetX, beforePan.offsetX, '中键拖拽应平移视图')
-    assert.notEqual(afterPan.offsetY, beforePan.offsetY)
+    // 失败时把前后值与缩放一起带出来：这条在 CI 上偶发失败（本地稳定通过），
+    // 没有数值就没法判断是「没进入平移分支」还是「平移量被吸收」。
+    const panDetail =
+      `before=(${beforePan.offsetX}, ${beforePan.offsetY}) ` +
+      `after=(${afterPan.offsetX}, ${afterPan.offsetY}) ` +
+      `scale=${beforePan.scale}`
+    assert.notEqual(afterPan.offsetX, beforePan.offsetX, `中键拖拽应平移视图；${panDetail}`)
+    assert.notEqual(afterPan.offsetY, beforePan.offsetY, `中键拖拽应纵向平移；${panDetail}`)
     assert.equal(api.state().selected, selectedBeforePan, '平移不改选择集')
 
     // 框选待定期间中键平移仍然优先：不把 pan 位移当成对角点。
