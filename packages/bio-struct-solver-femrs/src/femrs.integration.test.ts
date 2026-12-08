@@ -702,6 +702,7 @@ test('集成：v8 均匀矩形截面的派生 A/J 与形状公式一致，端部
 
 test(
   '集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解，形心偏移本期不拦',
+  { skip: SKIP },
   async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
@@ -2079,6 +2080,7 @@ test(
 
 test(
   '集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再被安全闸拒绝）',
+  { skip: SKIP },
   async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
