@@ -1,0 +1,29 @@
+P362 真机验收：3dm Brep → 文档 polysurface（modeling profile，2026-12-05）
+
+环境
+- 3dm-sidecar: tools/3dm-sidecar/build/cmake/3dm-sidecar（OpenNURBS 8.35，静态）
+- OCCT sidecar: /tmp/bio-occt-sidecar/bin/bio-occt-sidecar（OCCT 7.9.1 最小构建）
+- 服务：BIO_PROFILE=modeling PORT=5699，BIO_3DM_OCCT_BIN 指向 OCCT sidecar，
+  BIO_3DM_MAX_BREPS=50；浏览器：Chromium 1234 无头 + SwiftShader。
+
+A. 206 MiB 真实文件（/home/zhuoju36/software-automation/bio-workspaces/221125_Export 3D Model.3dm）
+- `--breps` 关闭：Node 文档 1,934 对象；sidecar skippedByKind {Brep:30552, PolyCurve:4}；
+  5.53 s，峰值 RSS 429 MB（原有数字不变）。
+- `--breps-limit 50`：50 个 Brep / 329 面 / 2.56 MB JSON；5.23 s，峰值 RSS 429 MB；
+  done.stats {brepsEmitted:50, brepsFaces:329, brepsLimited:30502, brepsFailed:0}。
+- OCCT 50 次 importBrepJson：4.04 s，峰值 RSS 29.4 MB；46 成功 / 4 失败；
+  17,137 三角形；成功快照 BRep 共 546,779 B（平均 11,887 B/Brep）。
+- 端到端（Node 调用 import3dmFromPath + 两个 sidecar）：10.42 s；
+  文档 1,980 对象（1,934 + 46 polysurface）；brepsImported=46, brepsSkipped=30506,
+  brepsBudgetHit=true；3dm sidecar 峰值 RSS 440 MB，Node RSS 121 MB。
+- 4 个失败都是同一类：NURBS 面 pcurve 重建/缝合后无法三角化
+  （第 3/193/206/226 个 Brep，消息「三角剖分后仍有面没有网格」）；如实跳过，
+  不输出半成品 polysurface。
+
+B. 最小真机截图（/tmp/p330-boxes.3dm：2 个 ON_Brep 长方体，6 面/12 边）
+- HTTP：POST /api/geo/import-3dm-path → 200；brepsImported=2, brepsSkipped=0；
+  两个 polysurface 均 valid=true、solid=true、12 三角形；
+  面积 108 m² / 94 m²（解析值一致），包围盒 (0,0,0)~(6,4,3) 与 (8,0,0)~(12,3,5)。
+- 截图 p362-brep-polysurface-scene.png：modeling 视口渲染两个 polysurface。
+- 截图 p362-brep-polysurface-selected.png：属性面板显示「多重曲面 / 6 面 12 边 /
+  封闭实体 是 / BRep 有效 是 / 面积 108 m²」。
