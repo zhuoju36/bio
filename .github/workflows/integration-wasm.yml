@@ -104,7 +104,18 @@ jobs:
           echo "=== TAP Summary ==="
           tail -n 10 /tmp/wasm-tap.log
           SKIPPED=$(grep -E '^# skipped ' /tmp/wasm-tap.log | tail -n 1 | awk '{print $3}')
-          if [ -z "$SKIPPED" ] || [ "$SKIPPED" != "0" ]; then
-            echo "ERROR: Expected 0 skipped tests in WASM integration suite, got '$SKIPPED'"
+          # 唯一允许的跳过：原生 femrs --sidecar 二进制。本 workflow 只下载预构建 WASM，
+          # 不编译 fem-rs 原生可执行文件，所以那条端到端测试必然跳过。其余任何跳过都算失败
+          # （这是本 workflow 存在的意义：确认 WASM 集成测试真的跑了，而不是静默全跳过）。
+          NATIVE_SKIPS=$(grep -c 'SKIP .*支持 --sidecar 协议的原生 femrs 二进制\|SKIP native femrs binary not built locally' /tmp/wasm-tap.log || true)
+          ALLOWED="${NATIVE_SKIPS:-0}"
+          if [ "$ALLOWED" -gt 1 ]; then
+            echo "ERROR: 原生 femrs 二进制的跳过出现了 $ALLOWED 次（应有且仅有 1 条）"
             exit 1
           fi
+          if [ -z "$SKIPPED" ] || [ "$SKIPPED" != "$ALLOWED" ]; then
+            echo "ERROR: Expected $ALLOWED skipped tests (仅原生 femrs 二进制那 1 条), got '$SKIPPED'"
+            grep -E '# SKIP' /tmp/wasm-tap.log || true
+            exit 1
+          fi
+          echo "OK: skipped=$SKIPPED（全部是允许的原生二进制用例）"

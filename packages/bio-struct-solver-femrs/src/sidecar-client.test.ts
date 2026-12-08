@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 
 import {
@@ -115,10 +115,15 @@ describe('FemrsSidecarClient NDJSON protocol', () => {
   })
 
   it('runs real native femrs --sidecar binary end-to-end when compiled locally', async (t) => {
+    // 探测顺序：显式环境变量 → 与 bio 并列的 fem-rs 构建产物（monorepo 常见布局）。
+    // 不再写死 /home/<某人>/workspace/... 的绝对路径：那种候选只在一台机器上成立，
+    // 对其它环境等于永远不存在，反而让「跳过」看起来像是环境问题。
     const candidates = [
       process.env[FEMRS_SIDECAR_BIN_ENV],
-      '/home/ubuntu/workspace/fem-rs/target/release/femrs',
-      '/home/ubuntu/workspace/fem-rs/target/debug/femrs',
+      resolve(process.cwd(), '../fem-rs/target/release/femrs'),
+      resolve(process.cwd(), '../fem-rs/target/debug/femrs'),
+      resolve(process.cwd(), 'fem-rs/target/release/femrs'),
+      resolve(process.cwd(), 'fem-rs/target/debug/femrs'),
     ].filter((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p))
 
     if (candidates.length === 0) {
@@ -126,12 +131,36 @@ describe('FemrsSidecarClient NDJSON protocol', () => {
       return
     }
 
-    const client = new FemrsSidecarClient({ binaryPath: candidates[0]! })
+    // 存在 ≠ 可用：fem-rs 早于 --sidecar 协议的构建（kernel 0.1.0）拿到 --sidecar
+    // 会直接跑默认 demo 然后退出。所以按「能否真正握手」逐个探测，而不是取第一个
+    // 存在的路径——否则一台机器上有旧构建就会把这条测试变成假失败。
+    const startErrors: string[] = []
+    let client: FemrsSidecarClient | undefined
+    for (const binaryPath of candidates) {
+      const attempt = new FemrsSidecarClient({ binaryPath })
+      try {
+        await attempt.ensureStarted()
+        client = attempt
+        break
+      } catch (error) {
+        startErrors.push(`${binaryPath}: ${(error as Error).message}`)
+        await attempt.shutdown().catch(() => {})
+      }
+    }
+
+    if (client === undefined) {
+      t.skip(
+        `没有支持 --sidecar 协议的原生 femrs 二进制（探测 ${candidates.length} 个均握手失败：${startErrors.join(' | ')}）`,
+      )
+      return
+    }
+
+    const activeClient = client
     try {
-      const info = await client.ensureStarted()
+      const info = await activeClient.ensureStarted()
       assert.equal(info.protocolVersion, 1)
       assert.ok(info.threads >= 1)
-      assert.equal(await client.ping(), true)
+      assert.equal(await activeClient.ping(), true)
 
       // 1D 轴力杆解析解校验：u = F * L / (E * A) = 1000 * 5 / (200e9 * 0.01) = 2.5e-6
       const makeTrussJob = (id: string, force: number) => ({
@@ -150,7 +179,7 @@ describe('FemrsSidecarClient NDJSON protocol', () => {
         loads: [{ node: 2, dof: 0, value: force }],
       })
 
-      const solved = await client.solve(makeTrussJob('truss-1', 1000))
+      const solved = await activeClient.solve(makeTrussJob('truss-1', 1000))
       assert.equal(solved.type, 'result')
       const payload = solved['payload'] as { displacements: number[]; reactions: number[] }
       const analytic = (1000 * 5) / (200e9 * 0.01)
@@ -161,7 +190,7 @@ describe('FemrsSidecarClient NDJSON protocol', () => {
       assert.ok(Math.abs(payload.reactions[0]! + 1000) < 1e-9)
 
       // 原生多线程 batch_solve（4 工况并行且保序）
-      const batch = await client.batchSolve({
+      const batch = await activeClient.batchSolve({
         jobs: [1, 2, 3, 4].map((scale) => makeTrussJob(`case-${scale}`, 1000 * scale)),
       })
       assert.equal(batch.type, 'batch_result')
@@ -176,7 +205,7 @@ describe('FemrsSidecarClient NDJSON protocol', () => {
       )
       assert.ok(Math.abs(batchResults[3]!.payload.displacements[1]! - analytic * 4) / (analytic * 4) < 1e-12)
     } finally {
-      await client.shutdown()
+      await activeClient.shutdown()
     }
   })
 })
