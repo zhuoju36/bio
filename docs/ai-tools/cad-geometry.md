@@ -1,6 +1,6 @@
 # 三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换
 
-> 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。
+> 先 `cad.get_state` 读当前文档，再按“点/曲线 → 标注 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。
 
 ## 1. 文档与对象模型
 
@@ -32,6 +32,26 @@
 
 所有“坐标 / 点 id 二选一”的参数在参数表里按数组声明；工具内部校验字符串 id，混用会被拒绝。
 
+### 2.1 标注（线性尺寸 / 文字 / 引线 / 标高）
+
+`cad.create_annotation` 一条工具按 `kind` 分派四族（文档层 `an-N`，四族共用 `counters.annotation`）：
+
+| kind | 必填 | 可选 | 说明 |
+|---|---|---|---|
+| `linear-dimension` | `start` / `end` | `offset` | 两端可给**坐标或已有点 id**（可混用）；`offset` 是尺寸线的米制位移，缺省 `[0, 0, 0.5]`（与标注对话框同值）。两端引用同一个点会被写闸门拒绝。 |
+| `text` | `position` + `text` | `rotation`（**度**）/ `height` | `rotation` 文档存弧度，工具内由度换算；`height` 米、缺省 0.25（与文字对话框同值）。 |
+| `leader` | `points`（≥2）+ `text` | `height` | `points` 每项可给坐标或点 id；同一引线内不能重复引用同一个点。 |
+| `level` | `position` | `text` | 锚点 Z 自动作为标高值；`text` 写入 `textOverride`（例如 `±0.000`），留空 = 自动显示 `Z=… m`。 |
+
+- 坐标端点会在**同一批**里先建点（按 `counters` 试算 `pt-N`），注释再引用这些 id；整批只产生**一条 undo**。只给点 id 时不会重复建点。
+- 失败带稳定错误码：`annotation-kind-unknown`（未知/缺 `kind`）、`annotation-text-missing`（文字/引线缺 `text`）、
+  `annotation-text-too-long`、`annotation-endpoints-missing`（尺寸缺 `start`/`end`）、`annotation-points-missing`、
+  `annotation-points-duplicate`、`annotation-position-missing`、`annotation-point-invalid`、`annotation-offset-invalid`、
+  `annotation-height-invalid`。空串/非字符串等形状错误由参数校验先拦（零请求）。
+- 读回：`cad.list_objects` 对注释对象带 `kind` + 关键字段（`start`/`end`/`points`/`position`/`point`/`offset`/`text`/`textOverride`/`height`/`rotation`/`precision`），
+  `cad.get_state.byKind` 给计数。三维没有 `query_entities`，`list_objects` 就是等价读法。
+- 改文字：`cad.update_objects` 的 `patch.text`（整体替换，只适用于 `text` / `leader`；标高用 `textOverride`）。删除走 `cad.delete_objects`。
+
 ## 3. 变换与复制
 
 - `cad.move_objects`：按 `delta` 平移；点引用一起移动。
@@ -56,8 +76,9 @@
   - `style.color` 必须 `#rrggbb`（6 位十六进制，大小写不敏感）；`style.visible` / `style.locked` 只能**进一步**关闭/锁定，图层仍优先（ByLayer）。
   - `userStrings`：扁平字符串表，**整体替换**；`{}` = 清空；键 1..256 字符且不含控制字符、值 ≤ 8192、≤ 256 条。
   - `userData`：`{pluginId, classId?, className?, dataBase64?, archiveVersion?}` 数组，**整体替换**；`[]` = 清空；≤ 64 条，`dataBase64` 必须合法（长度是 4 的倍数、≤ 8 MB）。`dataBase64` 是插件私有字节，**不要**试图解释内容。
+  - `text`：标注文字**整体替换**（1..512 字符，首尾空格裁掉）；只适用于 `text` / `leader` 两种注释（`level` 的覆盖文字是 `textOverride`，不在本补丁里）。它是 `cad.create_annotation` 的“改”入口：建 → 改 → 删都走文档 store，一条 undo。
 - 删除单个 userStrings 键：没有“按键删除”参数，必须把**完整目标表**传回来（整体替换）。先读全量再删键，别漏掉其它键。
-- 校验失败**零写入**，错误码对模型可操作：`cad-invalid-ids`（空/类型错）、`cad-duplicate-ids`、`cad-object-not-found`、`patch-field-unsupported`（未知 patch 字段）、`style-field-unsupported`、`cad-invalid-color`、`cad-invalid-user-strings`、`cad-invalid-user-data`、`cad-empty-patch`；服务端写闸门另有 `geo-user-strings-invalid` / `geo-user-data-invalid`（上限/编码）。
+- 校验失败**零写入**，错误码对模型可操作：`cad-invalid-ids`（空/类型错）、`cad-duplicate-ids`、`cad-object-not-found`、`patch-field-unsupported`（未知 patch 字段）、`style-field-unsupported`、`cad-invalid-color`、`cad-invalid-user-strings`、`cad-invalid-user-data`、`cad-invalid-text`（空/超长）、`patch-text-unsupported`（目标不是 text/leader）、`cad-empty-patch`；服务端写闸门另有 `geo-user-strings-invalid` / `geo-user-data-invalid`（上限/编码）。
 
 **便捷包装（对象显隐）**
 
@@ -190,6 +211,14 @@
 - 导入侧 DXF 图层未映射成文档图层（全部落在当前图层，`notes` 列出原图层名）；INSERT 块引用不导入，`skipped`/`notes` 报告块名与数量；MTEXT/DIMENSION/HATCH 等不支持的实体逐条报告，不静默丢弃。
 - 无 draft wasm 时服务端返回 **503**（不伪造 DXF）；解析失败/单位不支持/没有可导入曲线时**零写入**。
 
+### 9.3 STEP（不提供 AI 工具，只说明边界）
+
+STEP 导入/导出在界面上已实现，但**故意不注册** `cad.*` AI 工具：
+
+- **导入需要用户选本地文件。** 现有入口是 `session.importStep`（`/api/solid/import`）背后的文件选择器，AI 手里没有本地路径、也不该猜路径；把路径当参数等于让模型请求“读我碰不到的文件”。真要让 AI 参与，正确做法是用户先导入、再由 AI 用 `cad.list_objects` / `cad.get_polysurface` 读结果，而不是造一个“猜路径”的工具。
+- **导出是字节流下载。** `/api/solid/export` 直接把 STEP 字节交给浏览器下载；塞进工具返回值只能靠 base64，一份实体 STEP 的 base64 足以撑爆上下文（与 3dm/网格导出“只回 `{filename, bytes}`、base64 不进上下文”同口径）。而 `session.exportStep` 的结果本身也不是“一条 undo 的文档层写”，无法用 undo 对账。
+- 因此 STEP 的能力边界写在这里、不落到工具表：**不要**寻找不存在的 STEP 导入/导出工具；需要交换时请用户在文件界面操作，之后再用只读工具核对结果。
+
 ## 10. 失败与确认口径
 
 - `impact: read` 直接执行；`reversible`（改内存文档、一条 undo）自动执行；`irreversible`（替换文档/删除）必须确认。
@@ -198,4 +227,4 @@
 
 ## 相关工具（真实名）
 
-cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.update_objects、cad.hide_objects、cad.isolate_objects、cad.show_all、cad.update_document、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf、cad.untrim_surface_face、cad.match_surface
+cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_annotation、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.update_objects、cad.hide_objects、cad.isolate_objects、cad.show_all、cad.update_document、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf、cad.untrim_surface_face、cad.match_surface

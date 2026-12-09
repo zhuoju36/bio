@@ -71,10 +71,10 @@ const near = (actual, expected, tolerance = 1e-9) =>
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：68 个客户端工具（P1 的 15 + P314/P317/P325 补齐 + 阶段 2 图纸单位 + 阶段 3 对象可见性），全部点分小写并声明在客户端执行', () => {
+test('工具表：71 个客户端工具（P1 的 15 + P314/P317/P325 补齐 + 阶段 2 图纸单位 + 阶段 3 对象可见性 + 阶段 5 块编辑闭环），全部点分小写并声明在客户端执行', () => {
   const { bridge } = bridgeOver()
   const tools = bridge.list()
-  assert.equal(tools.length, 68)
+  assert.equal(tools.length, 71)
   for (const tool of tools) {
     assert.match(tool.name, /^cad\.[a-z_]+$/)
     assert.equal(tool.execution, 'client')
@@ -135,6 +135,10 @@ test('工具表：68 个客户端工具（P1 的 15 + P314/P317/P325 补齐 + �
     'cad.file_save',
     'cad.file_save_as',
     'cad.block_manage',
+    // 阶段 5 收尾：块就地编辑三条专用工具（enter/save/cancel）。
+    'cad.enter_block_edit',
+    'cad.save_block_edit',
+    'cad.cancel_block_edit',
     'cad.hide_objects',
     'cad.isolate_objects',
     'cad.show_all',
@@ -146,7 +150,7 @@ test('工具表：68 个客户端工具（P1 的 15 + P314/P317/P325 补齐 + �
 test('functions() 投影出模型的 function schema', () => {
   const { bridge } = bridgeOver()
   const functions = bridge.functions()
-  assert.equal(functions.length, 68)
+  assert.equal(functions.length, 71)
   const move = functions.find((fn) => fn.name === 'cad.move')
   assert.ok(move)
   assert.equal(move.parameters.type, 'object')
@@ -191,6 +195,9 @@ test('影响面正确：读工具只读；文件写盘/换文档是 irreversible
       'cad.layers',
       'cad.layouts',
       'cad.blocks',
+      // 阶段 5 收尾：块编辑的进入/取消只切换会话编辑态，不写文档、不进撤销栈。
+      'cad.enter_block_edit',
+      'cad.cancel_block_edit',
       'cad.xref_list',
       'cad.xref_reload',
     ],
@@ -487,7 +494,7 @@ test('换视口时新桥不继承旧桥的工具（dispose 后登记会撞错）
   bridge.dispose()
   assert.equal(bridge.list().length, 0)
   const second = createToolBridge(fakeViewport())
-  assert.equal(second.list().length, 68)
+  assert.equal(second.list().length, 71)
 })
 
 /* ──────────────────────── 图纸单位（阶段 2） ──────────────────────── */

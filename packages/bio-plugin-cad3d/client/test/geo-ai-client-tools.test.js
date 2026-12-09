@@ -3,7 +3,7 @@
  * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 111 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF + P305 的 2 条混接 + P306 的 1 条曲面匹配 + P307 的面级反修剪 + 阶段 6 的 1 条对象属性 patch + 文档级元数据 1 条 + 阶段 3 的对象可见性 3 条）、
+ *  - 工具表 112 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF + P305 的 2 条混接 + P306 的 1 条曲面匹配 + P307 的面级反修剪 + 阶段 6 的 1 条对象属性 patch + 文档级元数据 1 条 + 阶段 3 的对象可见性 3 条 + 阶段 5 收尾的 1 条三维标注）、
  *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
  *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
@@ -686,13 +686,13 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：111 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：112 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    111,
-    111,
-    `工具数应为 111（103 + P305 的 2 条混接工具 + P306 的曲面匹配 + P307 的面级反修剪 + 阶段 2 的文档级元数据 + 阶段 3 的 3 条对象可见性），实际 ${tools.length}`,
+    112,
+    112,
+    `工具数应为 112（103 + P305 的 2 条混接工具 + P306 的曲面匹配 + P307 的面级反修剪 + 阶段 2 的文档级元数据 + 阶段 3 的 3 条对象可见性 + 阶段 5 收尾的 1 条三维标注），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -722,6 +722,8 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.create_line',
       'cad.create_circle',
       'cad.create_spline',
+      // 阶段 5 收尾：三维标注（4 种 kind 共用一条工具）。
+      'cad.create_annotation',
       'cad.create_extrude_surface',
       'cad.delete_objects',
       'cad.run_script',
@@ -878,6 +880,8 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.create_line',
     'cad.create_circle',
     'cad.create_spline',
+    // 阶段 5 收尾：三维标注写文档（坐标端点同批建点），一条 undo。
+    'cad.create_annotation',
     'cad.create_extrude_surface',
     'cad.run_script',
     'cad.create_arc',
@@ -4065,7 +4069,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 111)
+  assert.equal(tools.length, 112)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
