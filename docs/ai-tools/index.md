@@ -9,9 +9,9 @@
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
 | [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 51 |
-| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 38 |
+| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 41 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 16 |
-| [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义、frame 构件与面构件（三角面 / 四角面）；体块仍需在工作台或导入。 | 19 |
+| [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料（mat）与四族截面（frame / surface / solid / cable），也能建 frame 构件、面构件、体块（solid）与索（cable）构件；体块与索的几何也按 `joints` 表达。 | 22 |
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 27 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | v7 里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 21 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 16 |
@@ -25,7 +25,7 @@
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（276 个）
+## 工具 → 主题（278 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -40,7 +40,7 @@
 | `struct.run_staged` | read | 对当前已打开的结构项目做**逐阶段（施工阶段）**求解（ADR-0022）：每个阶段解一次增量问题并把增量累加成阶段末总量（新结点的刚体延伸、端力按单元累加都在编排层完成） | internal（施工阶段求解只能由用户点击/命令触发；AI 不调用，用户求解后只读已有结果） |
 | `struct.validate` | read | 只读校验**当前已打开**的结构文档：按当前装配的特化插件现算问题清单，返回 error / warning 计数与前若干条 issues（code / severity /… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.get_member` | read | 读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）；joints 是构件引用的节点身份（有序… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
-| `struct.list_joints` | read | 列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
+| `struct.list_joints` | read | 列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.list_loads` | read | 列出当前文档的全部荷载样式与每条荷载（patternId + loadIndex + 荷载内容） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.move_joint` | reversible | 移动一个**节点（joint）**：joint 是 v8 文档实体、有持久 id；移动它会让所有引用它的对象（构件节点 / 连接 Link、刚性连接、编组节点成员）**一起*… | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.translate_members` | reversible | 平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"） | [overview](overview.md)、[geometry-move](geometry-move.md) |
@@ -53,7 +53,9 @@
 | `struct.update_surface_member` | reversible | 修改一个**面构件**（补丁语义）：面截面 / 材料 / 名称 / 角点 / 面刚度行为；只给要改的字段，缺键保持原值 | [members-sections-materials](members-sections-materials.md) |
 | `struct.delete_members` | reversible | 按 id 批量删除构件 | [overview](overview.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_member` | reversible | 新建一根**框架构件**：两个端点坐标 + 截面 id + 材料 id（可选名称 / beta / 释放 / 细分 / 面行为按 store 支持） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
-| `struct.add_surface_member` | reversible | 新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id（可选名称 / 面刚度行为） | [members-sections-materials](members-sections-materials.md) |
+| `struct.add_surface_member` | reversible | 新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id（可选名称 / 面刚度行为） | [modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
+| `struct.add_solid_member` | reversible | 新建一个**体块构件**：4 个 joint（tet4 四面体）或 8 个 joint（hex8 六面体）+ 体块截面 id（可选名称） | [modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
+| `struct.add_cable_member` | reversible | 新建一根**索构件**：恰好 2 个 joint + 索截面 id + 可选 prestrain（ε0，负 = 预张） | [modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_joint` | reversible | 新建一个**节点（joint）**：坐标 + 后续可从它画构件 / 建 Link；返回持久的 **joint id** | [modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md) |
 | `struct.delete_joint` | reversible | 删除一个节点（joint，按 joint id） | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.delete_joints` | reversible | 按 id **批量删除节点**（joint） | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |

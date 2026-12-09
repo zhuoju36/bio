@@ -519,6 +519,103 @@ test('截面：面截面单 part + thickness；v6 的 params / 缺厚度都被�
   assert.equal(undoSteps(harness), 1, '三次失败都不该记历史')
 })
 
+test('截面：索截面 cable（materialId + area）→ 列出 / 改面积 / 删除；被索引用时拒绝并点名引用', async () => {
+  const harness = createHarness()
+  const created = await call(harness, 'struct.add_section', {
+    category: 'cable',
+    name: '索 Φ15',
+    materialId: 'mat-1',
+    area: 0.0005,
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const sectionId = created.value.sectionId as string
+  assert.equal(created.value.category, 'cable')
+  assert.equal(created.value.recorded, true)
+  assert.equal(undoSteps(harness), 1)
+  const stored = documentOf(harness).cableSections.find((item) => item.id === sectionId)
+  assert.equal(stored?.family, 'cable')
+  assert.equal(stored?.materialId, 'mat-1')
+  assert.equal(stored?.area, 0.0005)
+
+  // list_definitions：索截面单独一类，带面积与材料。
+  const listed = await call(harness, 'struct.list_definitions', { kind: 'cable-section' })
+  assert.equal(listed.ok, true)
+  if (!listed.ok) return
+  const listedCable = listed.value.cableSections as { id: string; name: string; area: number; materialId: string }[]
+  assert.deepEqual(
+    listedCable.map((section) => section.id),
+    [sectionId],
+  )
+  assert.equal(listedCable[0]?.area, 0.0005)
+  const counts = listed.value.counts as Record<string, number>
+  assert.equal(counts['cableSections'], 1)
+
+  // 更新：只改面积，材料保持原值；恰好 1 步历史。
+  const updated = await call(harness, 'struct.update_section', {
+    id: sectionId,
+    category: 'cable',
+    area: 0.0002,
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  if (!updated.ok) return
+  assert.equal(updated.value.category, 'cable')
+  assert.equal(undoSteps(harness), 2)
+  const afterUpdate = documentOf(harness).cableSections.find((item) => item.id === sectionId)
+  assert.equal(afterUpdate?.area, 0.0002)
+  assert.equal(afterUpdate?.materialId, 'mat-1')
+
+  // 非法：area ≤ 0 / 缺 materialId 都被拒绝，且不记历史。
+  const badArea = await call(harness, 'struct.add_section', {
+    category: 'cable',
+    name: '索 0',
+    materialId: 'mat-1',
+    area: 0,
+  })
+  assert.equal(badArea.ok, false)
+  if (!badArea.ok) assert.match(badArea.error, /section-area-invalid|area/)
+  const missingMaterial = await call(harness, 'struct.add_section', {
+    category: 'cable',
+    name: '索 无材料',
+    area: 0.0005,
+  })
+  assert.equal(missingMaterial.ok, false)
+  if (!missingMaterial.ok) assert.match(missingMaterial.error, /materialId/)
+  assert.equal(undoSteps(harness), 2, '失败的写不记历史')
+
+  // 删除未被引用的索截面成功；undo 可回退。
+  const deleted = await call(harness, 'struct.delete_section', {
+    id: sectionId,
+    category: 'cable',
+  })
+  assert.equal(deleted.ok, true, deleted.ok ? '' : deleted.error)
+  assert.equal(undoSteps(harness), 3)
+  assert.equal(
+    documentOf(harness).cableSections.some((item) => item.id === sectionId),
+    false,
+  )
+  undo(harness)
+  assert.ok(documentOf(harness).cableSections.some((item) => item.id === sectionId))
+
+  // 仍被构件引用：真实 cable-suspension 夹具（1 条索截面 / 4 根索构件）必须拒绝删除。
+  const cableWorkspace = buildWorkspace('cable-suspension')
+  const cableHarness = createHarness(cableWorkspace.document)
+  const inUse = cableWorkspace.document.cableSections[0]
+  assert.ok(inUse !== undefined)
+  const rejected = await call(cableHarness, 'struct.delete_section', {
+    id: inUse.id,
+    category: 'cable',
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) {
+    assert.match(rejected.error, /引用/)
+    assert.match(rejected.error, /4 根构件/)
+    // 引用方点名到构件 id（模型据此直接改 sectionId，不用再猜是哪几根）。
+    assert.match(rejected.error, /引用方：#[0-9]+/)
+  }
+  assert.equal(undoSteps(cableHarness), 0, '被拒绝的删除不能占撤销步')
+})
+
 /* ────────────────────────────── 荷载样式 ────────────────────────────── */
 
 test('荷载样式：新增（含荷载）→ 补丁更新（改名同步工况引用）→ 被工况引用时拒绝删除', async () => {

@@ -32,7 +32,7 @@
 
 ## 4. 几何（AI 可写，但能力有限）
 
-- `struct.add_member` **只支持新建 frame（两点框架构件）**；面、体块、连接、刚性连接要用工作台或导入。
+- `struct.add_member` **只支持新建 frame（两点框架构件）**；面构件用 `struct.add_surface_member`（3 / 4 个角点）、体块用 `struct.add_solid_member`（4 或 8 个已有 joint）、索用 `struct.add_cable_member`（2 个 joint + 索截面 + 可选 `prestrain`）；连接与刚性连接要用工作台或导入。
 - 新建时给 `points` 两个端点即可：服务端按 1e-6 m 容差复用 / 新建 **joint**，落库是 joint 身份（响应带 `joints`）。之后的改几何只能按 joint id，不再接受 `points` 补丁。
 - 同一坐标上的柱顶/梁端会复用同一个 joint；移动 / 删除一个 joint 会带走所有引用。构件引用了哪些 joint 用 `struct.get_member` 的 `joints` 查，节点清单用 `struct.list_joints` 看 **joint id**、坐标与引用摘要。
 - 新建一根构件 = 一步撤销；批量新建请一次一条命令，不要留下半成品。

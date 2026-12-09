@@ -24,7 +24,7 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl
 } from '@building-in-one/bio-struct-analysis'
-import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { documentV8FromCoordinates, solidSignedVolume, validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { DocumentV8CoordinateSource, Point3, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -192,7 +192,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：31 个编辑工具，名字与顺序稳定；三个只读 + 二十八个可逆（含 undo/redo）', () => {
+test('工具表：33 个编辑工具，名字与顺序稳定；三个只读 + 三十个可逆（含 undo/redo）', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -212,6 +212,8 @@ test('工具表：31 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.delete_members:reversible',
       'struct.add_member:reversible',
       'struct.add_surface_member:reversible',
+      'struct.add_solid_member:reversible',
+      'struct.add_cable_member:reversible',
       'struct.add_joint:reversible',
       'struct.delete_joint:reversible',
       'struct.delete_joints:reversible',
@@ -1660,4 +1662,305 @@ test('struct.delete_members：删除面构件回归（一条 undo）', async () 
     harness.workbench.document().members.some((member) => member.id === id),
     true,
   )
+})
+
+/* ───────────────────── 体块（solid）与索（cable）AI 工具（阶段 4） ───────────────────── */
+
+const AI_SOLID_SECTION = {
+  id: 'sec-21',
+  name: '体块 C30',
+  family: 'solid',
+  materialId: 'mat-1',
+} as const
+
+const AI_CABLE_SECTION = {
+  id: 'sec-22',
+  name: '索 Φ15',
+  family: 'cable',
+  materialId: 'mat-1',
+  area: 0.00014,
+} as const
+
+/** 4 顶点四面体 / 8 顶点六面体，顶点顺序按核右手法则（正体积）。 */
+const AI_TET_VERTICES = [
+  [10, 0, 0],
+  [11, 0, 0],
+  [10, 1, 0],
+  [10, 0, 1],
+]
+const AI_HEX_VERTICES = [
+  [0, 0, 5],
+  [1, 0, 5],
+  [1, 1, 5],
+  [0, 1, 5],
+  [0, 0, 6],
+  [1, 0, 6],
+  [1, 1, 6],
+  [0, 1, 6],
+]
+
+function aiSolidCableDocument(): DocumentV8CoordinateSource {
+  return {
+    ...baseDocument(),
+    nextId: 20,
+    surfaceSections: [AI_SURFACE_SECTION],
+    solidSections: [AI_SOLID_SECTION],
+    cableSections: [AI_CABLE_SECTION],
+  }
+}
+
+/** 用 `struct.add_joint` 逐点建节点，返回持久 joint id（失败直接抛）。 */
+async function addJoints(harness: Harness, points: readonly (readonly number[])[]): Promise<number[]> {
+  const ids: number[] = []
+  for (const point of points) {
+    const created = await call(harness, 'struct.add_joint', { point })
+    assert.equal(created.ok, true, JSON.stringify(created))
+    if (!created.ok) throw new Error('建点失败')
+    ids.push(Number(created.value.id))
+  }
+  return ids
+}
+
+/** 构件引用 → 顶点坐标（顺序即 document.members[].joints 顺序）。 */
+function memberVertexCoords(harness: Harness, memberId: number): readonly (readonly number[])[] {
+  const document = harness.workbench.document()
+  const member = document.members.find((candidate) => candidate.id === memberId)
+  assert.ok(member !== undefined, `构件 ${memberId} 应该在文档里`)
+  return member.joints.map((jointId) => {
+    const joint = document.joints.find((candidate) => candidate.id === jointId)
+    assert.ok(joint !== undefined, `joint ${jointId} 应该在文档里`)
+    return joint.coords
+  })
+}
+
+test('struct.add_solid_member：4 顶点 → tet4，派生成功且体积 / 弹性模量为有限数值', async () => {
+  const harness = createHarness(aiSolidCableDocument())
+  const joints = await addJoints(harness, AI_TET_VERTICES)
+  const beforeUndo = undoSteps(harness)
+  const created = await call(harness, 'struct.add_solid_member', {
+    joints,
+    solidSectionId: 'sec-21',
+    name: 'AI 体块 tet',
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  assert.equal(created.value.kind, 'solid')
+  assert.equal(created.value.vertexCount, 4)
+  assert.equal(created.value.recorded, true)
+  assert.deepEqual(created.value.joints, joints, '返回的 joints 顺序 = 输入顶点顺序')
+  assert.equal(undoSteps(harness), beforeUndo + 1, '一次调用恰好一条历史')
+
+  const id = Number((created.value.ids as readonly number[])[0])
+  const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
+  assert.equal(member?.kind, 'solid')
+  assert.equal(member?.sectionId, 'sec-21')
+  assert.equal(member?.name, 'AI 体块 tet')
+  assert.deepEqual(member?.joints, joints)
+  assert.equal(Object.hasOwn(member as object, 'vertices'), false, 'v7 文档没有 vertices 字段（几何只在 joints 里）')
+
+  // 派生：tet4 + 有限刚度；体积 = 1/6 m³（不是 NaN、也不为 0）。
+  const derivation = harness.workbench.derivation()
+  const element = derivation.model.elements.find((candidate) => candidate.type === 'tet4')
+  assert.ok(element !== undefined, '体块必须派生为 tet4')
+  assert.equal(element.nodes.length, 4)
+  const props = element.props as Record<string, unknown>
+  assert.equal(typeof props['E'], 'number')
+  assert.equal(Number.isFinite(props['E']), true, 'E 必须是有限数')
+  assert.equal(Number.isFinite(props['nu']), true, 'ν 必须是有限数')
+  assert.equal(Number.isFinite(props['density']), true, 'ρ 必须是有限数')
+
+  const volume = solidSignedVolume(memberVertexCoords(harness, id) as unknown as Point3[])
+  assert.equal(typeof volume, 'number')
+  assert.equal(Number.isFinite(volume), true, '体积必须是有限数（不是 NaN）')
+  assert.ok(Math.abs((volume ?? 0) - 1 / 6) < 1e-12, `tet4 体积应为 1/6，实际 ${volume}`)
+  assert.deepEqual(
+    validateProjectDocumentV8(harness.workbench.document()).issues,
+    [],
+    '体块写入后文档必须 0 问题',
+  )
+})
+
+test('struct.add_solid_member：8 顶点 → hex8，派生成功且体积 / 刚度为有限数值', async () => {
+  const harness = createHarness(aiSolidCableDocument())
+  const joints = await addJoints(harness, AI_HEX_VERTICES)
+  const beforeUndo = undoSteps(harness)
+  const created = await call(harness, 'struct.add_solid_member', {
+    joints,
+    solidSectionId: 'sec-21',
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  assert.equal(created.value.vertexCount, 8)
+  assert.equal(undoSteps(harness), beforeUndo + 1)
+  const id = Number((created.value.ids as readonly number[])[0])
+
+  const derivation = harness.workbench.derivation()
+  const element = derivation.model.elements.find((candidate) => candidate.type === 'hex8')
+  assert.ok(element !== undefined, '8 顶点体块必须派生为 hex8')
+  assert.equal(element.nodes.length, 8)
+  const props = element.props as Record<string, unknown>
+  assert.equal(Number.isFinite(props['E']), true)
+  assert.equal(Number.isFinite(props['nu']), true)
+
+  const volume = solidSignedVolume(memberVertexCoords(harness, id) as unknown as Point3[])
+  assert.equal(Number.isFinite(volume), true, '体积必须是有限数（不是 NaN）')
+  assert.ok(Math.abs((volume ?? 0) - 1) < 1e-12, `hex8 体积应为 1，实际 ${volume}`)
+  assert.deepEqual(validateProjectDocumentV8(harness.workbench.document()).issues, [])
+})
+
+test('struct.add_solid_member：3 / 5 / 6 顶点、面截面、重复 / 悬空 joint 各自错误码且零写入', async () => {
+  const harness = createHarness(aiSolidCableDocument())
+  const joints = await addJoints(harness, AI_TET_VERTICES)
+  const extra = await addJoints(harness, [
+    [12, 0, 0],
+    [13, 0, 0],
+  ])
+  const before = harness.workbench.document()
+  const beforeUndo = undoSteps(harness)
+  const cases: readonly { args: Record<string, unknown>; code: string }[] = [
+    { args: { joints: joints.slice(0, 3), solidSectionId: 'sec-21' }, code: 'member-joints-count-invalid' },
+    { args: { joints: [...joints, joints[0]], solidSectionId: 'sec-21' }, code: 'member-joints-count-invalid' },
+    // 6 顶点楔形是文档预留、派生未接通：创建入口也只放行能派生的 4 / 8。
+    { args: { joints: [...joints, ...extra], solidSectionId: 'sec-21' }, code: 'member-joints-count-invalid' },
+    { args: { joints, solidSectionId: 'sec-11' }, code: 'section-kind-mismatch' },
+    { args: { joints: [joints[0], joints[0], joints[1], joints[2]], solidSectionId: 'sec-21' }, code: 'member-joints-duplicate' },
+    { args: { joints: [joints[0], joints[1], joints[2], 999_999], solidSectionId: 'sec-21' }, code: 'member-joint-missing' },
+    { args: { joints, solidSectionId: 'sec-404' }, code: 'member-section-missing' },
+    // 顶点顺序反了（负体积）在写入前就拒绝：store 只查 id，派生失败会被刷新吞掉。
+    { args: { joints: [joints[0], joints[1], joints[3], joints[2]], solidSectionId: 'sec-21' }, code: 'member-vertices-degenerate' },
+  ]
+  for (const { args, code } of cases) {
+    const rejected = await call(harness, 'struct.add_solid_member', args)
+    assert.equal(rejected.ok, false, `${JSON.stringify(args)} 应被拒绝`)
+    if (rejected.ok) continue
+    assert.match(rejected.error, new RegExp(code), `${JSON.stringify(args)} 应报 ${code}`)
+    assert.deepEqual(harness.workbench.document(), before, '失败零写入')
+    assert.equal(undoSteps(harness), beforeUndo, '失败不记步')
+  }
+  // frame 专属字段显式拒绝并说明体块没有该语义。
+  const withBeta = await call(harness, 'struct.add_solid_member', {
+    joints,
+    solidSectionId: 'sec-21',
+    beta: 0.3,
+  })
+  assert.equal(withBeta.ok, false)
+  if (!withBeta.ok) {
+    assert.match(withBeta.error, /solid-field-not-applicable/)
+    assert.match(withBeta.error, /beta/)
+  }
+  assert.deepEqual(harness.workbench.document(), before)
+  assert.equal(undoSteps(harness), beforeUndo)
+})
+
+test('struct.add_cable_member：2 节点 + 索截面 + prestrain=-0.002 → 派生 cable 单元，ε0 生效', async () => {
+  const harness = createHarness(aiSolidCableDocument())
+  const joints = await addJoints(harness, [
+    [10, 5, 0],
+    [13, 5, 0],
+  ])
+  const beforeUndo = undoSteps(harness)
+  const created = await call(harness, 'struct.add_cable_member', {
+    joints,
+    cableSectionId: 'sec-22',
+    name: 'AI 索 1',
+    prestrain: -0.002,
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  assert.equal(created.value.kind, 'cable')
+  assert.equal(created.value.recorded, true)
+  assert.equal(created.value.prestrain, -0.002)
+  assert.deepEqual(created.value.joints, joints)
+  assert.equal(undoSteps(harness), beforeUndo + 1, '一次调用恰好一条历史')
+
+  const id = Number((created.value.ids as readonly number[])[0])
+  const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
+  assert.equal(member?.kind, 'cable')
+  assert.equal(member?.sectionId, 'sec-22')
+  assert.equal(member?.prestrain, -0.002)
+  assert.deepEqual(member?.joints, joints)
+
+  const derivation = harness.workbench.derivation()
+  const element = derivation.model.elements.find((candidate) => candidate.type === 'cable')
+  assert.ok(element !== undefined, '索必须派生为 cable 单元')
+  assert.equal(element.nodes.length, 2)
+  const props = element.props as Record<string, unknown>
+  assert.equal(props['A'], 0.00014, 'A 来自索截面 area（m²）')
+  assert.equal(props['prestrain'], -0.002, 'ε0 必须逐位进 IR（负 = 预张）')
+  assert.equal(Number.isFinite(props['E']), true)
+  assert.equal(props['sectionId'], 'sec-22')
+  assert.deepEqual(validateProjectDocumentV8(harness.workbench.document()).issues, [])
+})
+
+test('struct.add_cable_member：3 节点 / 框架截面 / prestrain 越界 / beta 各自错误码且零写入', async () => {
+  const harness = createHarness(aiSolidCableDocument())
+  const joints = await addJoints(harness, [
+    [20, 0, 0],
+    [20, 3, 0],
+    [20, 6, 0],
+  ])
+  const before = harness.workbench.document()
+  const beforeUndo = undoSteps(harness)
+  const twoJoints = joints.slice(0, 2)
+
+  const three = await call(harness, 'struct.add_cable_member', {
+    joints,
+    cableSectionId: 'sec-22',
+  })
+  assert.equal(three.ok, false)
+  if (!three.ok) assert.match(three.error, /member-joints-count-invalid/)
+  assert.deepEqual(harness.workbench.document(), before)
+  assert.equal(undoSteps(harness), beforeUndo)
+
+  const frameSection = await call(harness, 'struct.add_cable_member', {
+    joints: twoJoints,
+    cableSectionId: 'sec-1',
+  })
+  assert.equal(frameSection.ok, false)
+  if (!frameSection.ok) assert.match(frameSection.error, /section-kind-mismatch/)
+  assert.deepEqual(harness.workbench.document(), before)
+  assert.equal(undoSteps(harness), beforeUndo)
+
+  const outOfRange = await call(harness, 'struct.add_cable_member', {
+    joints: twoJoints,
+    cableSectionId: 'sec-22',
+    prestrain: -1,
+  })
+  assert.equal(outOfRange.ok, false)
+  if (!outOfRange.ok) assert.match(outOfRange.error, /cable-prestrain-out-of-range/)
+  assert.deepEqual(harness.workbench.document(), before)
+  assert.equal(undoSteps(harness), beforeUndo)
+
+  // NaN 在工具参数校验层就被拒（JSON 无法表达 NaN；域层的
+  // `cable-prestrain-invalid` 只对直接调用 / HTTP 生效）。
+  const notANumber = await call(harness, 'struct.add_cable_member', {
+    joints: twoJoints,
+    cableSectionId: 'sec-22',
+    prestrain: Number.NaN,
+  })
+  assert.equal(notANumber.ok, false)
+  if (!notANumber.ok) assert.match(notANumber.error, /参数不合法/)
+  assert.deepEqual(harness.workbench.document(), before)
+  assert.equal(undoSteps(harness), beforeUndo)
+
+  const withBeta = await call(harness, 'struct.add_cable_member', {
+    joints: twoJoints,
+    cableSectionId: 'sec-22',
+    beta: 0.1,
+  })
+  assert.equal(withBeta.ok, false)
+  if (!withBeta.ok) {
+    assert.match(withBeta.error, /cable-field-not-applicable/)
+    assert.match(withBeta.error, /只受拉/)
+  }
+  assert.deepEqual(harness.workbench.document(), before)
+  assert.equal(undoSteps(harness), beforeUndo)
+
+  // 合法调用仍可写（上面的拒绝没有留下半成品 / 脏历史）。
+  const ok = await call(harness, 'struct.add_cable_member', {
+    joints: twoJoints,
+    cableSectionId: 'sec-22',
+  })
+  assert.equal(ok.ok, true, JSON.stringify(ok))
+  assert.equal(undoSteps(harness), beforeUndo + 1)
 })
