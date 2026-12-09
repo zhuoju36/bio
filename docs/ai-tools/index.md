@@ -18,14 +18,14 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 15 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
-| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 73 |
+| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 74 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 | [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 64 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（270 个）
+## 工具 → 主题（271 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -133,6 +133,7 @@
 | `cad.rotate_objects` | reversible | 绕世界 Z 轴旋转指定对象，angle 单位度；center 缺省为对象包围盒中心 | [cad-geometry](cad-geometry.md) |
 | `cad.scale_objects` | reversible | 以 center（缺省为对象包围盒中心）为中心等比缩放指定对象，scale 必须 > 0 | [cad-geometry](cad-geometry.md) |
 | `cad.copy_objects` | reversible | 复制指定对象并偏移 delta [dx,dy,dz]（米）；被引用的点和 trimmed/offset 来源链一起复制 | [cad-geometry](cad-geometry.md) |
+| `cad.update_objects` | reversible | 批量修改对象属性（补丁语义）：name / style{color,visible,locked} / userStrings / userData | [cad-geometry](cad-geometry.md) |
 | `cad.list_layers` | read | 列出全部图层：id、名称、颜色、可见/锁定、对象数、是否当前层，以及当前图层 id | [cad-geometry](cad-geometry.md) |
 | `cad.create_layer` | reversible | 新建图层（name 必填，可带 color/visible/locked） | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.update_layer` | reversible | 修改图层字段：patch 只接受 name/color/visible/locked 中的项（至少一项） | [cad-geometry](cad-geometry.md) |

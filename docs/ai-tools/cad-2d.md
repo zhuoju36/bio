@@ -104,6 +104,12 @@ P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类
 - `cad.group`：`create` / `select` / `ungroup`；编组写入 DXF 的 ACAD_GROUP 字典（成员是图元下标），随保存持久化。
 - `cad.set_snap` / `cad.set_ortho` / `cad.set_grid`：显式设值；`cad.set_snap` 至少给总开关或一个捕捉项。
 
+## 对象属性与元数据（本 profile 无工具）
+
+- 二维图纸**没有**对象级 `userStrings` / `userData`，也没有对象级 `style{color,visible,locked}`：DXF 的对象只有图层归属与几何/文字属性。颜色、显隐、锁定都在**图层**上，用 `cad.set_layer_color` / `cad.set_layer_visibility` / `cad.layers`。
+- 因此本 profile **不注册**三维那套通用对象属性 patch 工具（见 [cad-geometry](cad-geometry.md) 的 4.1 与能力矩阵）。需要“改一批图元的名称/颜色/元数据”时不要去找它，按图层或 `cad.update_text` 处理；`cad.query_entities` 的输出也不会出现 `hasUserData` 字段。
+- 图元级能改且**写盘持久**的属性只有：所属图层（`cad.set_layer`）、文字内容（`cad.update_text`）、文字/标注样式（属性面板或 `cad.annotate` 的样式参数）。
+
 ## 常见坑
 
 - **布局空间不能改模型几何**：`cad.annotate`、`cad.move` 等在布局空间会失败并提示先切模型空间；布局里只能改视口。
