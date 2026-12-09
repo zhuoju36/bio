@@ -43,6 +43,8 @@ export const GEO_ENDPOINTS = Object.freeze({
   update: '/api/geo/update',
   /** 批量更新（M7）：一次提交多个 patch，服务端写成一条 undo。 */
   updateBatch: '/api/geo/update/batch',
+  /** 文档级元数据（阶段 2）：{userStrings?, userData?}，一次写 = 一条 undo。 */
+  document: '/api/geo/document',
   /** R6：几何组 / 命名选择集（一次动作数组 = 一条 undo；响应是 full document）。 */
   groups: '/api/geo/groups',
   selectionSets: '/api/geo/selection-sets',
@@ -1212,6 +1214,31 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * 文档级元数据（阶段 2）：`POST /api/geo/document`，`{userStrings?, userData?}`。
+   *
+   * 与对象补丁同一口径：键存在 = 整体替换，`{}` / `[]` = 清空；缺键保持原值。
+   * 一次调用 = 服务端一条 undo。文档级字段不是 GeoObject，增量协议表达不了，
+   * 服务端固定回整份 document，因此这里不发 delta 头。
+   */
+  async function updateDocument(patch) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!isRecord(patch)) {
+      return fail('文档元数据补丁必须是对象 {userStrings?, userData?}。', 'geo-invalid-parameter')
+    }
+    if (Object.keys(patch).length === 0) {
+      return fail('文档元数据补丁至少要给 userStrings 或 userData。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.document, { payload: patch })
+      if (!result.ok) return result
+      const applied = await applyWritePayload(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      return { ok: true, document: state.document, history: state.history }
+    })
+  }
+
+  /**
    * 几何组批量写（R6）：`actions` 与 `/api/geo/groups` 同形。
    *
    * 组不是 GeoObject，增量响应的 changed/deleted 表达不了它，所以这里**不发
@@ -1956,6 +1983,7 @@ export function createGeoSession(options = {}) {
     createBatch,
     update,
     updateBatch,
+    updateDocument,
     applyGroups,
     applySelectionSets,
     recapturePolySurface,

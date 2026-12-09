@@ -60,6 +60,24 @@ INSERT 的 ATTRIB 随插入变换显示在视口里（只读文本）；属性�
   读到的索引色（DXF ACI）会以 `#rrggbb` 显示、写回仍按索引色。
 - **隐藏图层不参与绘制、选择、捕捉**；移动前先确认目标层是可见的，否则 `cad.move` 会改到"看不见"的图元上。
 
+## 图纸单位（`$INSUNITS`）
+
+- `cad.set_units`：设置当前图纸的单位，参数 `units` 是 **DXF `$INSUNITS` 代码**，只接受 `0..20` 的已定义值：`0` 无单位、`1` 英寸、`2` 英尺、`3` 英里、`4` 毫米、`5` 厘米、`6` 米、`7` 千米、`8` 微英寸、`9` 密耳、`10` 码、`11` 埃、`12` 纳米、`13` 微米、`14` 分米、`15` 十米、`16` 百米、`17` 十亿米、`18` 天文单位、`19` 光年、`20` 秒差距。
+- **单位是图纸的解释语义，不是变换**：改单位**不会缩放任何已有图元**。要真正把毫米图换成米，请重画或显式缩放，然后再改单位。
+- 一次调用 = **一个撤销步**（`cad.undo` 可回退）；相同值不写历史。保存后写回 DXF 头部 `$INSUNITS`，重新打开同一张图仍是该值。
+- 非法值显式拒绝，错误码 `cad-invalid-units`：`99`、`-1` → 不在允许集；`3.5` → 必须是整数；`"mm"` 这类非数字走通用参数校验，不会执行。**不要**把像素/文字里的“mm”直接当参数传。
+- 读侧：`cad.get_state` 的 `units` 是当前图纸单位代码；没有声明时按 `0`（无单位）报告。`0` 与“文件里没写”在 DXF 语义上同义，界面上按无单位处理即可。
+
+**能力矩阵（与三维对照）**
+
+| 能力 | 二维图纸（本 profile） | 三维（`arch-scheme`） |
+|---|---|---|
+| 图纸单位 | **支持**：`cad.set_units`（`$INSUNITS` 0..20），保存写回 DXF | **不支持改**：`units: 'm'` 是字面量，模型只支持米 |
+| 文档级 `userStrings` / `userData` | **不支持**：DXF 没有该通道 | **支持**：三维文档级元数据工具（见 [cad-geometry](cad-geometry.md) 的 4.2） |
+| 对象级元数据 | **不支持**：DXF 无对象通道 | 支持（4.1/4.2） |
+
+反过来三维也没有 `$INSUNITS` 这种“图纸单位”概念：它只有模型单位米。两边各自缺什么，是数据格式的能力边界，不是工具忘了注册。
+
 ## 标注（线性/对齐是真实 DXF DIMENSION）
 
 P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类：
@@ -119,4 +137,4 @@ P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类
 
 ## 相关工具（真实名）
 
-`cad.get_state`、`cad.query_entities`、`cad.intersections`、`cad.create_line`、`cad.create_entities`、`cad.update_text`、`cad.move`、`cad.copy`、`cad.rotate`、`cad.scale`、`cad.mirror`、`cad.delete`、`cad.array_rect`、`cad.array_polar`、`cad.break`、`cad.trim`、`cad.extend`、`cad.fillet`、`cad.chamfer`、`cad.explode`、`cad.divide`、`cad.measure`、`cad.break_at_intersections`、`cad.batch_trim`、`cad.batch_extend`、`cad.layers`、`cad.create_layer`、`cad.set_current_layer`、`cad.set_layer`、`cad.set_layer_visibility`、`cad.set_layer_color`、`cad.annotate`、`cad.create_layout`、`cad.rename_layout`、`cad.delete_layout`、`cad.create_viewport`、`cad.update_viewport`、`cad.delete_viewport`、`cad.set_space`、`cad.layouts`、`cad.export_layout`、`cad.xref_attach`、`cad.xref_list`、`cad.xref_reload`、`cad.xref_unload`、`cad.xref_detach`、`cad.xref_bind`、`cad.file_open`、`cad.file_save`、`cad.file_save_as`、`cad.clipboard`、`cad.group`、`cad.set_snap`、`cad.set_ortho`、`cad.set_grid`、`cad.undo`、`cad.redo`、`cad.fit_view`、`cad.select`
+`cad.get_state`、`cad.set_units`、`cad.query_entities`、`cad.intersections`、`cad.create_line`、`cad.create_entities`、`cad.update_text`、`cad.move`、`cad.copy`、`cad.rotate`、`cad.scale`、`cad.mirror`、`cad.delete`、`cad.array_rect`、`cad.array_polar`、`cad.break`、`cad.trim`、`cad.extend`、`cad.fillet`、`cad.chamfer`、`cad.explode`、`cad.divide`、`cad.measure`、`cad.break_at_intersections`、`cad.batch_trim`、`cad.batch_extend`、`cad.layers`、`cad.create_layer`、`cad.set_current_layer`、`cad.set_layer`、`cad.set_layer_visibility`、`cad.set_layer_color`、`cad.annotate`、`cad.create_layout`、`cad.rename_layout`、`cad.delete_layout`、`cad.create_viewport`、`cad.update_viewport`、`cad.delete_viewport`、`cad.set_space`、`cad.layouts`、`cad.export_layout`、`cad.xref_attach`、`cad.xref_list`、`cad.xref_reload`、`cad.xref_unload`、`cad.xref_detach`、`cad.xref_bind`、`cad.file_open`、`cad.file_save`、`cad.file_save_as`、`cad.clipboard`、`cad.group`、`cad.set_snap`、`cad.set_ortho`、`cad.set_grid`、`cad.undo`、`cad.redo`、`cad.fit_view`、`cad.select`

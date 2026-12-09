@@ -421,6 +421,11 @@ function normalizeEntityInput(input, id, defaultLayer) {
   }
 }
 
+/** 图纸单位（DXF `$INSUNITS`）：只接受 0..20 的已定义代码；其它值视为未声明。 */
+function normalizeInsunits(value) {
+  return Number.isInteger(value) && value >= 0 && value <= 20 ? value : undefined
+}
+
 /**
  * 图纸编辑器。
  *
@@ -436,6 +441,12 @@ export class DraftEditor {
     this.nextId = 1
     this.hiddenLayers = new Set()
     this.inkLayer = '梁'
+    /**
+     * 图纸单位（DXF `$INSUNITS`，0..20；`undefined` = 文件没声明）。
+     *
+     * 这是**文档级解释语义**，不是图元属性：改它不缩放任何几何。
+     */
+    this.insunits = undefined
     /** 变化回调 */
     this.listeners = new Set()
   }
@@ -460,6 +471,7 @@ export class DraftEditor {
   load(drawing) {
     this.entities = drawing.entities.map((entity) => normalizeEntityInput(entity, this.nextId++))
     this.layers = drawing.layers
+    this.insunits = normalizeInsunits(drawing.insunits)
     this.selection.clear()
     this.stack.clear()
     this.#changed()
@@ -494,6 +506,32 @@ export class DraftEditor {
         }
       }),
     )
+  }
+
+  /**
+   * 设置图纸单位（DXF `$INSUNITS`）。
+   *
+   * 单位是图纸的**解释语义**：这里只改文档字段，**不缩放任何图元**
+   * （要真正换单位请重画或显式缩放）。一次调用 = 一个撤销步；相同值不写历史。
+   *
+   * @param {number} units 0..20 的 DXF INSUNITS 代码（0 = 无单位）
+   * @returns {boolean} 是否真的改了
+   */
+  setUnits(units) {
+    if (!Number.isInteger(units) || units < 0 || units > 20) {
+      throw new Error(
+        `图纸单位必须是 0..20 的整数（DXF INSUNITS 代码），收到 ${String(units)}`,
+      )
+    }
+    if (this.insunits === units) return false
+    const previous = this.insunits
+    this.transaction('设置图纸单位', () => {
+      this.insunits = units
+      return () => {
+        this.insunits = previous
+      }
+    })
+    return true
   }
 
   visibleEntities() {

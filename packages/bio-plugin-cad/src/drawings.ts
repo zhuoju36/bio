@@ -41,6 +41,11 @@ export interface DrawingInput {
   readonly layers?: readonly string[]
   /** 图层颜色（P325，可选）；缺省 = 全部用默认色板。 */
   readonly layerColors?: readonly DraftLayerColor[]
+  /**
+   * 图纸单位（DXF `$INSUNITS`，0..20；0 = 无单位）。缺省 = 没有声明。
+   * 只是解释语义，保存时原样写回，**不缩放任何图元**。
+   */
+  readonly insunits?: number
   readonly entities?: readonly DrawingEntityInput[]
 }
 
@@ -54,6 +59,8 @@ export interface DrawingRecord {
    * 无头图纸也要"打开 → 存回"不丢颜色。
    */
   readonly layerColors: readonly DraftLayerColor[]
+  /** 图纸单位（DXF `$INSUNITS`，0..20）；缺省 = 文件没声明。 */
+  readonly insunits?: number
   /**
    * 图元，**只读视图**。
    *
@@ -95,6 +102,7 @@ interface MutableDrawing {
   name: string
   layers: string[]
   layerColors: DraftLayerColor[]
+  insunits?: number
   entities: DraftGeometryEntity[]
   version: number
   /** 下一个可分配的图元 id。只增不减，因此不会与既有 id 冲突。 */
@@ -187,6 +195,7 @@ export class DrawingStore {
       layers: [],
       // 只保留指向本图纸图层表的名字：颜色条目指向不存在的图层没有意义。
       layerColors: [],
+      ...(input.insunits === undefined ? {} : { insunits: input.insunits }),
       entities: [],
       version: 1,
       nextId: 1,
@@ -333,6 +342,7 @@ export class DrawingStore {
       name: record.name,
       layers: record.layers,
       layerColors: record.layerColors,
+      ...(record.insunits === undefined ? {} : { insunits: record.insunits }),
       entities: record.entities,
       bbox: computeBBox(record.entities),
       version: record.version,

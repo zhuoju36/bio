@@ -826,6 +826,8 @@ function openDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDesc
           layers: document.layers,
           // P325：图层颜色是图纸数据，无头打开也不能丢（save_dxf 会写回）。
           layerColors: document.layerColors,
+          // 阶段 2：图纸单位同样随 open → save 保留，不能把用户的 $INSUNITS 丢掉。
+          ...(document.insunits === undefined ? {} : { insunits: document.insunits }),
           entities: document.entities().map(toEntityInput),
         })
         return {
@@ -872,6 +874,7 @@ function saveDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDesc
         const bytes = await files.save({
           layers: record.layers,
           layerColors: record.layerColors,
+          ...(record.insunits === undefined ? {} : { insunits: record.insunits }),
           entities: record.entities,
         })
         await files.write(args.path, bytes)

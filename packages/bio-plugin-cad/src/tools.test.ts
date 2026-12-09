@@ -72,6 +72,7 @@ const FAKE_DOCUMENT: DraftDocument = {
   ],
   bbox: null,
   skipped: 2,
+  insunits: 4,
   blocks: [],
   layouts: [],
   xrefs: [],
@@ -324,6 +325,8 @@ test('打开与保存：字节进出、skipped 如实上报', async () => {
   )
   // P325：图层颜色随 open → save 保留（无头图纸也不丢图纸数据）
   assert.deepEqual(fake.saves[0]?.layerColors, FAKE_DOCUMENT.layerColors)
+  // 阶段 2：图纸单位同样随 open → save 保留（$INSUNITS=4 不能被无头路径丢掉）
+  assert.equal(fake.saves[0]?.insunits, 4)
 })
 
 /* ────────────────────────────── 查询 ────────────────────────────── */

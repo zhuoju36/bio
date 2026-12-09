@@ -393,3 +393,36 @@ test('契约：畸形图层颜色降级（丢颜色不丢图层/文档）', () =
   assert.deepEqual(document.layers, ['0', '梁', '柱'], '图层表不受坏颜色影响')
   assert.equal(document.entities().length, 1)
 })
+
+test('契约：图纸单位 insunits 随 save 写进后端载荷；缺省不写；非法值显式拒绝', async () => {
+  const written: string[] = []
+  const capture = {
+    name: 'capture',
+    version: '0',
+    read: () => '{}',
+    write: (json: string) => {
+      written.push(json)
+      return new Uint8Array([1])
+    },
+  }
+  const service = createDraftService(capture)
+  const entities: DraftEntity[] = [
+    { kind: 'line', rawType: 'LINE', layer: '0', points: [0, 0, 10, 5] },
+  ]
+
+  await service.save({ layers: ['0'], entities, insunits: 4 })
+  const withUnits = JSON.parse(written[0]!) as { insunits?: number }
+  assert.equal(withUnits.insunits, 4, 'save 必须在 JSON 顶层透传 insunits')
+
+  await service.save({ layers: ['0'], entities })
+  const withoutUnits = JSON.parse(written[1]!) as { insunits?: number }
+  assert.equal('insunits' in withoutUnits, false, '缺省时不写该变量（旧调用方兼容）')
+
+  for (const bad of [99, -1, 3.5]) {
+    await assert.rejects(
+      () => service.save({ layers: ['0'], entities, insunits: bad }),
+      /insunits 必须是 0\.\.20 的整数/,
+    )
+  }
+  assert.equal(written.length, 2, '非法单位零写出')
+})

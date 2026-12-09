@@ -7,6 +7,7 @@ export type {
   CreateNurbsSurfaceInput,
   CreateLayerInput,
   DeleteLayerOptions,
+  GeoDocumentMetadataPatch,
   GeoGroupAction,
   GeoGroupWriteOptions,
   GeoHistoryState,

@@ -204,6 +204,18 @@ export interface GeoHistoryState {
   depth: number
 }
 
+/**
+ * 文档级元数据补丁（3dm document user strings / user data）。
+ *
+ * 与对象级补丁同一口径：键存在 = **整体替换**（`userStrings: {}` /
+ * `userData: []` = 清空并删除字段），键缺省 = 保持不变。
+ * 值上限/base64 合法性由 bio-geo 的文档校验器在 `#commit` 里把关。
+ */
+export interface GeoDocumentMetadataPatch {
+  userStrings?: Readonly<Record<string, string>>
+  userData?: readonly GeoUserDataEntry[]
+}
+
 /** 新建图层的输入。`order` 缺省时追加到面板末尾（max(order) + 1）。 */
 export interface CreateLayerInput {
   name: string
@@ -3227,6 +3239,37 @@ function withObjectMeta(
 }
 
 /**
+ * 文档级用户字符串：空表 = 清空（删字段），非空 = 整体替换。
+ *
+ * 用 `delete` 而不是写 `{}`：文档是 3dm 持久化的来源，空对象在存档里没有
+ * 意义；读侧把缺失与空表同样视为“没有元数据”。
+ */
+function withDocumentUserStrings(
+  document: ArchDocument,
+  strings: Readonly<Record<string, string>>,
+): ArchDocument {
+  if (Object.keys(strings).length === 0) {
+    const next = { ...document }
+    delete next.userStrings
+    return next
+  }
+  return { ...document, userStrings: strings }
+}
+
+/** 文档级不透明用户数据：空数组 = 清空（删字段），非空 = 整体替换。 */
+function withDocumentUserData(
+  document: ArchDocument,
+  data: readonly GeoUserDataEntry[],
+): ArchDocument {
+  if (data.length === 0) {
+    const next = { ...document }
+    delete next.userData
+    return next
+  }
+  return { ...document, userData: data }
+}
+
+/**
  * 按目标 kind 把并集补丁写成完整定义。调用方必须先用 `hasApplicableField`
  * 检查过（否则这里返回的是“字段全都没变”的同值定义）。
  */
@@ -3419,6 +3462,52 @@ export class GeoStore {
     if (undo !== undefined) state.undoLabel = undo.label
     if (redo !== undefined) state.redoLabel = redo.label
     return state
+  }
+
+  // ─────────────────────────── 文档级元数据 ───────────────────────────
+
+  /**
+   * 更新文档级元数据（3dm 的 document user strings / document user data）。
+   *
+   * 语义与对象级补丁一致：**键存在 = 整体替换**，`userStrings: {}` /
+   * `userData: []` 表示清空（字段从文档里删除）；键缺省 = 保持原值。
+   * 一次调用只产生**一条** undo（与所有公开写共用 `#commit`）。
+   *
+   * 校验：值类型、条数上限、base64 形状全部交给 `#commit` 的
+   * `validateArchDocument`；非法输入抛 `geo-invalid-document` + issues，
+   * 零写入（文档与两个历史栈都不动）。
+   */
+  updateDocumentMetadata(patch: GeoDocumentMetadataPatch): void {
+    const unknown = Object.keys(patch).filter(
+      (key) => key !== 'userStrings' && key !== 'userData',
+    )
+    if (unknown.length > 0) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        `文档元数据补丁不接受字段 ${unknown.join(', ')}；只接受 userStrings, userData。`,
+      )
+    }
+    const hasStrings = patch.userStrings !== undefined
+    const hasData = patch.userData !== undefined
+    if (!hasStrings && !hasData) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        '文档元数据补丁没有任何可更新字段（userStrings / userData）；空补丁不会产生改动。',
+      )
+    }
+    this.#commit('更新文档元数据', (document) => {
+      let next: ArchDocument = document
+      if (hasStrings && patch.userStrings !== undefined) {
+        const copy: Record<string, string> = {}
+        for (const [key, value] of Object.entries(patch.userStrings)) copy[key] = value
+        next = withDocumentUserStrings(next, copy)
+      }
+      if (hasData && patch.userData !== undefined) {
+        // 不在这里 trim/转字符串：值与 base64 的合法性归 bio-geo 校验器。
+        next = withDocumentUserData(next, patch.userData.map((entry) => ({ ...entry })))
+      }
+      return next
+    })
   }
 
   // ─────────────────────────── 图层 ───────────────────────────

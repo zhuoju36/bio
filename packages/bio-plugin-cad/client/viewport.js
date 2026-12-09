@@ -3701,6 +3701,9 @@ export const draftViewportPanel = {
       const indexOfId = new Map(editor.entities.map((entity, index) => [entity.id, index]))
       return {
         layers: layerNames,
+        // 阶段 2：图纸单位（DXF $INSUNITS）是文档数据，随保存写回头部。
+        // `undefined` = 文件没声明（不写该变量）；0 = 用户显式选的“无单位”。
+        ...(editor.insunits === undefined ? {} : { insunits: editor.insunits }),
         // P325：颜色是文档数据，随保存写出（后端按 aci / rgb 写图层表）。
         layerColors: Array.isArray(drawing?.layerColors) ? drawing.layerColors : [],
         // 样式表 / 当前样式：随保存写回 DXF 的 DIMSTYLE / STYLE 表。
