@@ -81,6 +81,7 @@ import type {
   GeoTrimKeep,
   GeoTrimmedCurveDef,
   GeoTrimmedSurfaceDef,
+  GeoUserDataEntry,
   LayerDef,
   Vec3,
 } from '@building-in-one/bio-geo'
@@ -511,6 +512,17 @@ export interface GeoObjectUpdatePatch {
   /** 块定义（P237/B1）：块名与内嵌几何（`objects` 是文档对象 id 数组）。 */
   name?: string
   objects?: readonly GeoObjectId[]
+  /**
+   * 对象级用户字符串（R5 `ON_UserStringList`）：**整体替换**，键存在即写入。
+   * 空对象 `{}` 表示清空；省略键 = 保持原值。键/值/条数上限由 bio-geo 的
+   * `validateUserStrings` 在 `#commit` 的统一校验里把关。
+   */
+  userStrings?: Readonly<Record<string, string>>
+  /**
+   * 对象级不透明用户数据（R5 `ON_UserData`）：**整体替换**。
+   * 空数组 `[]` 表示清空；省略键 = 保持原值。
+   */
+  userData?: readonly GeoUserDataEntry[]
   /** 块实例：被引用的定义、插入点、缩放（旋转复用 `rotation`）。 */
   definitionId?: GeoObjectId
   insert?: Vec3
@@ -3162,6 +3174,9 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
 
 /** 补丁是否至少给出一个该 kind 的字段；`normals` 显式 undefined 也算。 */
 function hasApplicableField(kind: GeoObjectKind, patch: GeoObjectUpdatePatch): boolean {
+  // R5：userStrings/userData 是**所有 kind 共享**的对象级元数据，不参与
+  // UPDATE_FIELDS 的逐 kind 白名单（否则新增 kind 会忘记带上它们）。
+  if (patch.userStrings !== undefined || patch.userData !== undefined) return true
   for (const field of UPDATE_FIELDS[kind]) {
     if (field === 'normals') {
       if ('normals' in patch) return true
@@ -3173,10 +3188,49 @@ function hasApplicableField(kind: GeoObjectKind, patch: GeoObjectUpdatePatch): b
 }
 
 /**
+ * 把对象级元数据带到新定义上（R5）。
+ *
+ * 两种来源，**逐字段**决定：
+ *  - 补丁给了该键 = **整体替换**（`userStrings: {}` / `userData: []` 就是清空）；
+ *  - 补丁没给 = 保留目标对象上的原值。
+ *
+ * 为什么必须显式“保留原值”：各 kind 的 builder 只认识几何/样式字段，重建定义
+ * 时会丢掉不属于该 builder 的加法字段（R5 之前图层更新也踩过同一个坑）。
+ * 不在这里补回来，“只改颜色”会静默清空用户字符串。
+ */
+function withObjectMeta(
+  target: GeoObjectDef,
+  updated: UpdatedObject,
+  patch: GeoObjectUpdatePatch,
+): UpdatedObject {
+  const stringsSource =
+    patch.userStrings !== undefined ? patch.userStrings : target.userStrings
+  const dataSource = patch.userData !== undefined ? patch.userData : target.userData
+  if (stringsSource === undefined && dataSource === undefined) return updated
+  let definition: GeoObjectDef = updated.definition
+  if (stringsSource !== undefined) {
+    const userStrings: Record<string, string> = {}
+    for (const [key, value] of Object.entries(stringsSource)) {
+      // 不在这里 trim/转字符串：值与键的合法性归 bio-geo 校验器，伪造会让
+      // “写进去的值和读回来的值不一样”。
+      userStrings[key] = value
+    }
+    definition = { ...definition, userStrings }
+  }
+  if (dataSource !== undefined) {
+    definition = {
+      ...definition,
+      userData: dataSource.map((entry) => ({ ...entry })),
+    }
+  }
+  return { ...updated, definition }
+}
+
+/**
  * 按目标 kind 把并集补丁写成完整定义。调用方必须先用 `hasApplicableField`
  * 检查过（否则这里返回的是“字段全都没变”的同值定义）。
  */
-function updateDefOf(
+function updateKindDefOf(
   target: GeoObjectDef,
   patch: GeoObjectUpdatePatch,
   document: ArchDocument,
@@ -3261,6 +3315,19 @@ function updateDefOf(
     case 'block-instance':
       return plainUpdate(blockInstanceDefOf(target, patch))
   }
+}
+
+/**
+ * 并集补丁 → 新定义：先按 kind 合并几何/样式，再叠加所有 kind 共享的对象级
+ * 元数据（`userStrings` / `userData`）。两层分开是为了让“元数据对每个 kind
+ * 都可用”不依赖 {@link UPDATE_FIELDS} 的逐 kind 列表。
+ */
+function updateDefOf(
+  target: GeoObjectDef,
+  patch: GeoObjectUpdatePatch,
+  document: ArchDocument,
+): UpdatedObject {
+  return withObjectMeta(target, updateKindDefOf(target, patch, document), patch)
 }
 
 /** 单条更新的撤销标签：批量路径用统一标签，单条路径保持“更新<类型>”。 */

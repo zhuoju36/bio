@@ -63,6 +63,7 @@ import type {
   GeoStyle,
   GeoSurfaceOptions,
   GeoTrimKeep,
+  GeoUserDataEntry,
   Vec3,
 } from '@building-in-one/bio-geo'
 import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@building-in-one/bio-geo-model'
@@ -716,6 +717,17 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'block-instance': ['definitionId', 'insert', 'rotation', 'scale', 'style'],
 }
 
+/**
+ * 对象级元数据补丁字段（R5）：所有 kind 共享，不写进上面的逐 kind 白名单——
+ * 否则新增 kind 会忘记带上它们。语义是**整体替换**（`{}` / `[]` = 清空）。
+ */
+const META_PATCH_FIELDS = ['userStrings', 'userData'] as const
+
+/** 某 kind 的 patch 字段全集：逐 kind 字段 + 共享元数据。 */
+function patchFieldsOf(kind: GeoObjectKind): readonly string[] {
+  return [...PATCH_FIELDS[kind], ...META_PATCH_FIELDS]
+}
+
 const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
 const STYLE_STRING_FIELDS = ['name', 'color', 'group'] as const
 const STYLE_BOOLEAN_FIELDS = ['visible', 'locked'] as const
@@ -1088,6 +1100,10 @@ interface UpdatePatch {
   scale?: Vec3
   /** 多重曲面逐面颜色（P261）：完整替换表，空对象 = 清除全部覆盖。 */
   faceColors?: Readonly<Record<string, string>>
+  /** 对象级用户字符串（R5）：整体替换，`{}` = 清空。 */
+  userStrings?: Readonly<Record<string, string>>
+  /** 对象级不透明用户数据（R5）：整体替换，`[]` = 清空。 */
+  userData?: readonly GeoUserDataEntry[]
   style?: GeoStyle
 }
 
@@ -3288,10 +3304,104 @@ function parseUpdatePatchFields(
       break
     }
   }
+  const userStrings = parsePatchUserStrings(value['userStrings'], 'patch.userStrings')
+  if (!userStrings.ok) return userStrings
+  if (userStrings.value !== undefined) patch.userStrings = userStrings.value
+  const userData = parsePatchUserData(value['userData'], 'patch.userData')
+  if (!userData.ok) return userData
+  if (userData.value !== undefined) patch.userData = userData.value
   const style = parseStyle(value['style'], 'patch.style')
   if (!style.ok) return style
-  if (style.value !== undefined) patch.style = style.value
+  if (style.value !== undefined) {
+    if (style.value.color !== undefined && !HEX_COLOR_PATTERN.test(style.value.color)) {
+      return fail('patch.style.color 必须是 #rrggbb（6 位十六进制）', 'patch.style.color')
+    }
+    patch.style = style.value
+  }
   return okay(patch)
+}
+
+/** 与 bio-geo 图层/对象样式同口径：`#rrggbb`（大小写不敏感）。 */
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+
+/** 与 bio-geo `validateUserData` 同口径的 base64 形状（字节内容不解释）。 */
+const USER_DATA_BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * 对象级用户字符串（R5）：只校验形状（扁平字符串表）；条数 / 键 / 值长度上限
+ * 由 `bio-geo` 的 `validateUserStrings` 在写闸门统一判（422
+ * `geo-user-strings-invalid`），HTTP 层不复制第二套阈值。
+ */
+function parsePatchUserStrings(
+  value: unknown,
+  field: string,
+): ParseResult<Readonly<Record<string, string>> | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (!isRecord(value)) return fail(`${field} 必须是扁平字符串表 {key: string}`, field)
+  const result: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== 'string') {
+      return fail(`${field}.${key} 必须是字符串（用户字符串只有字符串值）`, `${field}.${key}`)
+    }
+    result[key] = entry
+  }
+  return okay(result)
+}
+
+/**
+ * 对象级不透明用户数据（R5）：`pluginId` 必填，`classId`/`className`/`dataBase64`/
+ * `archiveVersion` 可选。形状与 base64 编码在这里判（400）；条数/字节上限仍归
+ * 写闸门（422 `geo-user-data-invalid`），避免 HTTP 层复制第二套阈值。
+ */
+function parsePatchUserData(
+  value: unknown,
+  field: string,
+): ParseResult<readonly GeoUserDataEntry[] | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (!Array.isArray(value)) return fail(`${field} 必须是数组`, field)
+  const entries: GeoUserDataEntry[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const raw: unknown = value[index]
+    const entryField = `${field}[${index}]`
+    if (!isRecord(raw)) return fail(`${entryField} 必须是 {pluginId, …} 对象`, entryField)
+    const pluginId = raw['pluginId']
+    if (typeof pluginId !== 'string' || pluginId === '') {
+      return fail(`${entryField}.pluginId 必须是非空字符串`, `${entryField}.pluginId`)
+    }
+    const entry: {
+      pluginId: string
+      classId?: string
+      className?: string
+      dataBase64?: string
+      archiveVersion?: number
+    } = { pluginId }
+    for (const key of ['classId', 'className', 'dataBase64'] as const) {
+      const fieldValue = raw[key]
+      if (fieldValue === undefined) continue
+      if (typeof fieldValue !== 'string') {
+        return fail(`${entryField}.${key} 必须是字符串`, `${entryField}.${key}`)
+      }
+      if (
+        key === 'dataBase64' &&
+        (!USER_DATA_BASE64_PATTERN.test(fieldValue) || fieldValue.length % 4 !== 0)
+      ) {
+        return fail(
+          `${entryField}.dataBase64 不是合法 base64（长度必须是 4 的倍数）`,
+          `${entryField}.dataBase64`,
+        )
+      }
+      entry[key] = fieldValue
+    }
+    const archiveVersion = raw['archiveVersion']
+    if (archiveVersion !== undefined) {
+      if (typeof archiveVersion !== 'number' || !Number.isInteger(archiveVersion)) {
+        return fail(`${entryField}.archiveVersion 必须是非负整数`, `${entryField}.archiveVersion`)
+      }
+      entry.archiveVersion = archiveVersion
+    }
+    entries.push(entry)
+  }
+  return okay(entries)
 }
 
 /**
@@ -4274,6 +4384,9 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         break
       }
     }
+    // R5：对象级元数据对所有 kind 通用，不参与上面的逐 kind 分派。
+    if (patch.userStrings !== undefined) target.userStrings = patch.userStrings
+    if (patch.userData !== undefined) target.userData = patch.userData
     if (patch.style !== undefined) target.style = patch.style
     return { ok: true, patch: target }
   }
@@ -4352,12 +4465,12 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         ),
       }
     }
-    const unknownPatchKey = firstUnknownKey(patchValue, PATCH_FIELDS[object.kind])
+    const unknownPatchKey = firstUnknownKey(patchValue, patchFieldsOf(object.kind))
     if (unknownPatchKey !== undefined) {
       return {
         ok: false,
         response: badRequest(
-          `${object.kind} 的 patch 不接受字段 ${unknownPatchKey}；只接受 ${PATCH_FIELDS[object.kind].join(', ')}`,
+          `${object.kind} 的 patch 不接受字段 ${unknownPatchKey}；只接受 ${patchFieldsOf(object.kind).join(', ')}`,
           fieldPath(label, `patch.${unknownPatchKey}`),
         ),
       }

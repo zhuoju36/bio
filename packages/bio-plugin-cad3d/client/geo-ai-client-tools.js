@@ -475,7 +475,7 @@ function objectsOf(document) {
  * 刻意不回整份定义——列表工具要回答的是“有哪些 id 可以引用”，
  * 几何细节应当读文档本身，不占模型的上下文。
  */
-function objectSummary(object) {
+function objectSummary(object, includeUserData = false) {
   const summary = {
     id: object.id,
     kind: object.kind,
@@ -492,7 +492,76 @@ function objectSummary(object) {
   if (isBlockInstance(object) && typeof object.definitionId === 'string') {
     summary.definitionId = object.definitionId
   }
+  // R5 元数据：列表默认只给布尔提示。`query_entities` 一类的结果可能上千条，
+  // 每条带 userData 的 base64 会把上下文直接塞满；全量必须用 includeUserData
+  // 显式请求（单对象详情工具则默认给全量）。
+  if (hasUserMeta(object)) {
+    summary.hasUserData = true
+    if (includeUserData === true) {
+      const userStrings = normalizedUserStrings(object.userStrings)
+      if (userStrings !== undefined) summary.userStrings = userStrings
+      const userData = normalizedUserData(object.userData)
+      if (userData !== undefined) summary.userData = userData
+    }
+  }
   return summary
+}
+
+/* ─────────────────────── 对象级元数据（R5）─────────────────────── */
+
+/** 对象 userStrings 的安全副本：只保留字符串值；空表返回 undefined。 */
+function normalizedUserStrings(value) {
+  if (!isRecord(value)) return undefined
+  const result = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== 'string') continue
+    result[key] = entry
+  }
+  return Object.keys(result).length === 0 ? undefined : result
+}
+
+/** 对象 userData 的安全副本：只保留有 pluginId 的条目；坏输入不伪造。 */
+function normalizedUserData(value) {
+  if (!Array.isArray(value)) return undefined
+  const result = []
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.pluginId !== 'string' || entry.pluginId === '') continue
+    const row = { pluginId: entry.pluginId }
+    if (typeof entry.classId === 'string' && entry.classId !== '') row.classId = entry.classId
+    if (typeof entry.className === 'string' && entry.className !== '') {
+      row.className = entry.className
+    }
+    if (typeof entry.dataBase64 === 'string' && entry.dataBase64 !== '') {
+      row.dataBase64 = entry.dataBase64
+    }
+    if (Number.isInteger(entry.archiveVersion)) row.archiveVersion = entry.archiveVersion
+    result.push(row)
+  }
+  return result.length === 0 ? undefined : result
+}
+
+/** 对象是否带非空元数据（列表提示用）。 */
+function hasUserMeta(object) {
+  return (
+    normalizedUserStrings(object?.userStrings) !== undefined ||
+    normalizedUserData(object?.userData) !== undefined
+  )
+}
+
+/**
+ * 元数据 → 输出字段（单对象详情用）：`hasUserData` 恒给，全量按需。
+ *
+ * 与 `objectSummary` 不同，这里是“详情”路径（`cad.get_polysurface`），
+ * 单条结果不会撑爆上下文，因此默认给全量。
+ */
+function userMetaFields(object) {
+  const fields = { hasUserData: hasUserMeta(object) }
+  if (fields.hasUserData !== true) return fields
+  const userStrings = normalizedUserStrings(object.userStrings)
+  if (userStrings !== undefined) fields.userStrings = userStrings
+  const userData = normalizedUserData(object.userData)
+  if (userData !== undefined) fields.userData = userData
+  return fields
 }
 
 /** 文档里按 id 找对象。 */
@@ -634,9 +703,11 @@ function getState(session) {
   if (loaded.error !== undefined) return fail(loaded.error)
   const { state, document } = loaded
   const byKind = {}
+  let objectsWithUserData = 0
   for (const object of objectsOf(document)) {
     if (!isRecord(object) || typeof object.kind !== 'string') continue
     byKind[object.kind] = (byKind[object.kind] ?? 0) + 1
+    if (hasUserMeta(object)) objectsWithUserData += 1
   }
   const layers = (Array.isArray(document.layers) ? document.layers : [])
     .filter((layer) => isRecord(layer) && typeof layer.id === 'string')
@@ -652,6 +723,9 @@ function getState(session) {
     version: document.version,
     units: document.units,
     objectCount: objectsOf(document).length,
+    // R5：只给“有多少对象带元数据”的计数；具体键值与二进制走
+    // cad.list_objects(includeUserData:true) 或 cad.get_polysurface。
+    objectsWithUserData,
     byKind,
     layers,
     currentLayerId:
@@ -683,13 +757,14 @@ function listObjects(session, args) {
       )
     }
   }
+  const includeUserData = args.includeUserData === true
   const objects = objectsOf(document)
     .filter((object) => isRecord(object) && (kind === undefined || object.kind === kind))
-    .map(objectSummary)
+    .map((object) => objectSummary(object, includeUserData))
   return ok({ count: objects.length, objects })
 }
 
-function readSelection(session, selectionGetter) {
+function readSelection(session, selectionGetter, includeUserData = false) {
   const state = stateOf(session)
   const selected = typeof selectionGetter === 'function' ? selectionGetter() : state?.selectedIds
   const ids = Array.isArray(selected)
@@ -702,7 +777,7 @@ function readSelection(session, selectionGetter) {
       : ids
           .map((id) => findObject(document, id))
           .filter((object) => object !== undefined)
-          .map(objectSummary)
+          .map((object) => objectSummary(object, includeUserData === true))
   return ok({ count: ids.length, ids: [...ids], objects })
 }
 
@@ -1514,6 +1589,248 @@ async function copyObjects(session, args) {
       payloadCount: built.payloads.length,
     }),
   )
+}
+
+/* ───────────────────── 通用对象属性 patch（R5） ───────────────────── */
+
+/** 3D `cad.update_objects` 接受的 patch 字段（二维没有本工具，见手册能力矩阵）。 */
+const UPDATE_PATCH_FIELDS = ['name', 'style', 'userStrings', 'userData']
+const UPDATE_STYLE_FIELDS = ['color', 'visible', 'locked']
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
+/** 与 bio-geo 校验器同口径的上限（先在这里给可操作错误，非法输入零请求）。 */
+const USER_STRING_MAX_ENTRIES = 256
+const USER_STRING_KEY_MAX = 256
+const USER_STRING_VALUE_MAX = 8192
+const USER_CONTROL = /[\u0000-\u001F\u007F]/
+const USER_DATA_MAX_ENTRIES = 64
+const USER_DATA_BASE64_MAX = 8 * 1024 * 1024
+const USER_DATA_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * 补丁里的 userStrings（R5）：键值都必须是字符串；键 1..256、值 ≤8192、≤256 条。
+ * 整体替换语义，空对象 = 清空。
+ */
+function patchUserStringsOf(value) {
+  if (!isRecord(value)) return { error: 'userStrings 必须是扁平字符串表 {key: string}。' }
+  const keys = Object.keys(value)
+  if (keys.length > USER_STRING_MAX_ENTRIES) {
+    return { error: `userStrings 最多 ${USER_STRING_MAX_ENTRIES} 项（当前 ${keys.length}）。` }
+  }
+  const result = {}
+  for (const key of keys) {
+    const entry = value[key]
+    if (key.length === 0 || key.length > USER_STRING_KEY_MAX) {
+      return { error: `userStrings 的键长度必须在 1..${USER_STRING_KEY_MAX} 字符之间（收到 ${JSON.stringify(key)}）。` }
+    }
+    if (USER_CONTROL.test(key)) {
+      return { error: `userStrings 的键不能包含控制字符（收到 ${JSON.stringify(key)}）。` }
+    }
+    if (typeof entry !== 'string') {
+      return { error: `userStrings.${key} 必须是字符串（收到 ${JSON.stringify(entry)}）。` }
+    }
+    if (entry.length > USER_STRING_VALUE_MAX) {
+      return { error: `userStrings.${key} 的值最长 ${USER_STRING_VALUE_MAX} 字符。` }
+    }
+    result[key] = entry
+  }
+  return { value: result }
+}
+
+/**
+ * 补丁里的 userData（R5）：每项必须给 pluginId；classId/className/dataBase64/
+ * archiveVersion 可选，但给了就要合法。整体替换语义，空数组 = 清空。
+ */
+function patchUserDataOf(value) {
+  if (!Array.isArray(value)) return { error: 'userData 必须是数组。' }
+  if (value.length > USER_DATA_MAX_ENTRIES) {
+    return { error: `userData 最多 ${USER_DATA_MAX_ENTRIES} 条（当前 ${value.length}）。` }
+  }
+  const result = []
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index]
+    const label = `userData[${index}]`
+    if (!isRecord(entry)) return { error: `${label} 必须是对象。` }
+    if (typeof entry.pluginId !== 'string' || entry.pluginId === '') {
+      return { error: `${label}.pluginId 必须是非空字符串。` }
+    }
+    if (entry.pluginId.length > 128) return { error: `${label}.pluginId 最长 128 字符。` }
+    const row = { pluginId: entry.pluginId }
+    for (const key of ['classId', 'className']) {
+      if (entry[key] === undefined) continue
+      if (typeof entry[key] !== 'string') return { error: `${label}.${key} 必须是字符串。` }
+      const limit = key === 'classId' ? 128 : 256
+      if (entry[key].length > limit) return { error: `${label}.${key} 最长 ${limit} 字符。` }
+      row[key] = entry[key]
+    }
+    if (entry.dataBase64 !== undefined) {
+      if (typeof entry.dataBase64 !== 'string') {
+        return { error: `${label}.dataBase64 必须是 base64 字符串。` }
+      }
+      if (entry.dataBase64.length > USER_DATA_BASE64_MAX) {
+        return { error: `${label}.dataBase64 超过 ${USER_DATA_BASE64_MAX} 字符上限。` }
+      }
+      if (!USER_DATA_BASE64.test(entry.dataBase64) || entry.dataBase64.length % 4 !== 0) {
+        return { error: `${label}.dataBase64 不是合法 base64（长度必须是 4 的倍数）。` }
+      }
+      row.dataBase64 = entry.dataBase64
+    }
+    if (entry.archiveVersion !== undefined) {
+      if (!Number.isInteger(entry.archiveVersion) || entry.archiveVersion < 0) {
+        return { error: `${label}.archiveVersion 必须是非负整数。` }
+      }
+      row.archiveVersion = entry.archiveVersion
+    }
+    result.push(row)
+  }
+  return { value: result }
+}
+
+/** 服务端失败 → 带错误码的原文透传（`geo-*` 码对模型可操作）。 */
+function passthroughCode(result) {
+  const message =
+    typeof result.message === 'string' && result.message !== '' ? result.message : '几何请求失败。'
+  const code = typeof result.code === 'string' && result.code !== '' ? result.code : ''
+  return fail(code === '' ? message : `${code}：${message}`)
+}
+
+/**
+ * 批量修改对象属性（补丁语义）。
+ *
+ * 一次调用 = **一条 undo**：所有对象合成一批 `{id, patch}` 交给
+ * `session.updateBatch`，服务端 store 在一次 `#commit` 里写入。
+ *
+ * 校验顺序：参数形状 → id 非空/不重复/存在 → patch 字段白名单 → 逐字段类型
+ * → 空补丁。任何一步失败都**不发请求**；服务端仍会再校验一次（写闸门）。
+ */
+async function updateObjects(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const ids = parseIds(args.ids, 'ids', '对象 id ')
+  if (ids.error !== undefined) {
+    return fail(`cad-invalid-ids：${ids.error}`, ['ids：应为非空对象 id 数组'])
+  }
+  const seen = new Set()
+  const duplicates = []
+  for (const id of ids.value) {
+    if (seen.has(id)) duplicates.push(id)
+    seen.add(id)
+  }
+  if (duplicates.length > 0) {
+    return fail(
+      `cad-duplicate-ids：ids 里重复出现 ${[...new Set(duplicates)].join('、')}；同一对象只能出现一次。`,
+      ['ids：不能重复'],
+    )
+  }
+  const missing = ids.value.filter((id) => findObject(loaded.document, id) === undefined)
+  if (missing.length > 0) {
+    const available = objectsOf(loaded.document)
+      .map((object) => object.id)
+      .filter((id) => typeof id === 'string')
+      .slice(0, 20)
+    return fail(
+      `cad-object-not-found：对象不存在：${missing.join('、')}。` +
+        `可用 id 示例：${available.length === 0 ? '（文档里还没有对象）' : available.join('、')}。`,
+      ['ids：应为文档中存在的对象 id'],
+    )
+  }
+
+  const patchValue = args.patch
+  if (!isRecord(patchValue)) {
+    return fail('cad-invalid-patch：patch 必须是对象 {name?, style?, userStrings?, userData?}。')
+  }
+  const unknownPatchKey = Object.keys(patchValue).find(
+    (key) => !UPDATE_PATCH_FIELDS.includes(key),
+  )
+  if (unknownPatchKey !== undefined) {
+    return fail(
+      `patch-field-unsupported：patch 不接受字段 ${unknownPatchKey}；` +
+        `只接受 ${UPDATE_PATCH_FIELDS.join(', ')}。`,
+      [`patch.${unknownPatchKey}：未声明的字段`],
+    )
+  }
+
+  const style = {}
+  if (patchValue.style !== undefined) {
+    if (!isRecord(patchValue.style)) {
+      return fail('cad-invalid-patch：patch.style 必须是对象 {color?, visible?, locked?}。')
+    }
+    const unknownStyleKey = Object.keys(patchValue.style).find(
+      (key) => !UPDATE_STYLE_FIELDS.includes(key),
+    )
+    if (unknownStyleKey !== undefined) {
+      return fail(
+        `style-field-unsupported：style 不接受字段 ${unknownStyleKey}；` +
+          `只接受 ${UPDATE_STYLE_FIELDS.join(', ')}。`,
+        [`patch.style.${unknownStyleKey}：未声明的字段`],
+      )
+    }
+    if (patchValue.style.color !== undefined) {
+      if (typeof patchValue.style.color !== 'string' || !HEX_COLOR.test(patchValue.style.color)) {
+        return fail(
+          `cad-invalid-color：style.color 必须是 #rrggbb（6 位十六进制），` +
+            `收到 ${JSON.stringify(patchValue.style.color)}。`,
+          ['patch.style.color：应为 #rrggbb'],
+        )
+      }
+      style.color = patchValue.style.color
+    }
+    for (const key of ['visible', 'locked']) {
+      if (patchValue.style[key] === undefined) continue
+      if (typeof patchValue.style[key] !== 'boolean') {
+        return fail(`cad-invalid-style：style.${key} 必须是布尔值。`, [
+          `patch.style.${key}：应为布尔值`,
+        ])
+      }
+      style[key] = patchValue.style[key]
+    }
+  }
+  if (patchValue.name !== undefined) {
+    if (typeof patchValue.name !== 'string') {
+      return fail('cad-invalid-name：patch.name 必须是字符串。', ['patch.name：应为字符串'])
+    }
+    // 对象名是 GeoStyle.name（与块定义的顶层 name 不是同一字段）。
+    style.name = patchValue.name
+  }
+
+  const storePatch = {}
+  if (Object.keys(style).length > 0) storePatch.style = style
+  if (patchValue.userStrings !== undefined) {
+    const userStrings = patchUserStringsOf(patchValue.userStrings)
+    if (userStrings.error !== undefined) {
+      return fail(`cad-invalid-user-strings：${userStrings.error}`, [
+        'patch.userStrings：扁平字符串表',
+      ])
+    }
+    storePatch.userStrings = userStrings.value
+  }
+  if (patchValue.userData !== undefined) {
+    const userData = patchUserDataOf(patchValue.userData)
+    if (userData.error !== undefined) {
+      return fail(`cad-invalid-user-data：${userData.error}`, ['patch.userData：合法条目数组'])
+    }
+    storePatch.userData = userData.value
+  }
+  if (Object.keys(storePatch).length === 0) {
+    return fail(
+      'cad-empty-patch：patch 至少要给一个字段（name / style / userStrings / userData），' +
+        '否则调用不会产生任何改动。',
+    )
+  }
+
+  const result = await session.updateBatch(
+    ids.value.map((id) => ({ id, patch: storePatch })),
+  )
+  if (result?.ok !== true) return passthroughCode(result ?? {})
+  const document = isRecord(result.document) ? result.document : null
+  return ok({
+    ids: Array.isArray(result.ids) ? result.ids : ids.value,
+    count: ids.value.length,
+    changedFields: Object.keys(storePatch),
+    history: isRecord(result.history)
+      ? { ...result.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+    ...(document !== null && document.version !== undefined ? { version: document.version } : {}),
+  })
 }
 
 /* ─────────────────────────── 图层 / 选择（P194） ─────────────────────────── */
@@ -3278,6 +3595,8 @@ function getPolysurface(session, args) {
     sources: Array.isArray(object.sources)
       ? object.sources.filter((id) => typeof id === 'string' && id !== '')
       : [],
+    // 单对象详情：默认带全量元数据（一条结果不会撑爆上下文）。
+    ...userMetaFields(object),
   }
   if (Array.isArray(object.editHistory) && object.editHistory.length > 0) {
     value.editHistory = object.editHistory.map((step) => ({
@@ -4941,11 +5260,15 @@ export function createCadClientTools(options = {}) {
       name: 'cad.list_objects',
       title: '列出几何对象',
       description:
-        '列出当前文档里的几何对象摘要（id/kind/layerId/名称），可按 kind 过滤（如 point/line/circle/extrude-surface）。列表只给可引用的 id，细节请读文档。',
+        '列出当前文档里的几何对象摘要（id/kind/layerId/名称），可按 kind 过滤（如 point/line/circle/extrude-surface）。列表只给可引用的 id，细节请读文档；带 userStrings/userData 的对象只标记 hasUserData，要全量请传 includeUserData:true（对象多时上下文会明显变大）。',
       parameters: {
         kind: {
           type: 'string',
           description: '可选的对象类型过滤，如 point/line/circle/spline/extrude-surface',
+        },
+        includeUserData: {
+          type: 'boolean',
+          description: 'true 时每条对象带上完整 userStrings/userData（缺省只给 hasUserData 布尔提示）',
         },
       },
       impact: 'read',
@@ -5079,10 +5402,15 @@ export function createCadClientTools(options = {}) {
       name: 'cad.get_selection',
       title: '当前选择',
       description:
-        '读取用户当前选中的几何对象（id 与摘要）。用户说“这个/选中的”时先读它，不要猜 id。',
-      parameters: {},
+        '读取用户当前选中的几何对象（id 与摘要）。用户说“这个/选中的”时先读它，不要猜 id。默认只标记 hasUserData；要完整 userStrings/userData 请传 includeUserData:true。',
+      parameters: {
+        includeUserData: {
+          type: 'boolean',
+          description: 'true 时每条对象带上完整 userStrings/userData（缺省只给 hasUserData 布尔提示）',
+        },
+      },
       impact: 'read',
-      execute: () => readSelection(session, selectionOf),
+      execute: (args) => readSelection(session, selectionOf, args.includeUserData === true),
     }),
     /* ── 阶段 1：曲线编辑（P194） ── */
     define({
@@ -5265,6 +5593,64 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => copyObjects(session, args),
+    }),
+    define({
+      name: 'cad.update_objects',
+      title: '修改对象属性',
+      description:
+        '批量修改对象属性（补丁语义）：name / style{color,visible,locked} / userStrings / userData。' +
+        '缺字段保持原值；userStrings 与 userData 是整体替换，{} 与 [] 表示清空。' +
+        '一次调用 = 一条 undo（所有 id 在一次历史提交里写入）。校验失败零写入，' +
+        '错误码：cad-invalid-ids / cad-duplicate-ids / cad-object-not-found / ' +
+        'patch-field-unsupported / style-field-unsupported / cad-invalid-color / ' +
+        'cad-invalid-user-strings / cad-invalid-user-data / cad-empty-patch。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要修改的对象 id 数组（至少 1 个，不能重复）',
+        },
+        patch: {
+          type: 'object',
+          required: true,
+          properties: {
+            name: { type: 'string', description: '对象显示名称（写入 GeoStyle.name）' },
+            style: {
+              type: 'object',
+              properties: {
+                color: { type: 'string', description: '对象颜色 #rrggbb（覆盖图层颜色）' },
+                visible: { type: 'boolean', description: '对象自身是否可见（只能进一步关闭）' },
+                locked: { type: 'boolean', description: '对象自身是否锁定（只能进一步锁定）' },
+              },
+              description: '对象样式覆盖 {color?, visible?, locked?}',
+            },
+            userStrings: {
+              type: 'object',
+              properties: {},
+              description:
+                '对象用户字符串 {key: string}：整体替换，{} = 清空；键 1..256 字符、值 ≤8192、≤256 条',
+            },
+            userData: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  pluginId: { type: 'string', required: true, description: '写数据的应用/插件 uuid' },
+                  classId: { type: 'string', description: '3dm 用户数据类 uuid' },
+                  className: { type: 'string', description: '类名/描述（仅排障）' },
+                  dataBase64: { type: 'string', description: '原始记录字节的 base64' },
+                  archiveVersion: { type: 'number', description: '3dm archive 版本（非负整数）' },
+                },
+              },
+              description: '对象级不透明用户数据：整体替换，[] = 清空；≤64 条',
+            },
+          },
+          description: '要改的字段（只接受 name/style/userStrings/userData）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => updateObjects(session, args),
     }),
     /* ── 阶段 1：图层 / 选择（P194） ── */
     define({
