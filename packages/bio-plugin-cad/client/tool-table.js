@@ -2159,6 +2159,96 @@ export function cadClientTools(api) {
       },
     }),
 
+    /*
+     * 块就地编辑的**三条专用工具**（阶段 5 收尾）。
+     *
+     * `cad.block_manage` 也支持 edit/save_edit/cancel_edit，但那是“块管理动作”
+     * 的总入口；这里把编辑闭环拆成三个语义单一的工具，模型不必先理解 action
+     * 枚举就能表达“进入 → 改 → 保存/放弃”。
+     *
+     * **impact 取舍**（任务书要求说明）：
+     *  - `enter` / `cancel` 声明 `read`：它们只切换/放弃会话编辑态，**不写文档**
+     *    （取消后图元与进入前逐位相同）。若声明 `reversible`，AI 运行时的
+     *    “写后 undo 必须恰好 +1”对账会报 `write_undo_missing`，把一次无害的
+     *    模式切换记成坏写。
+     *  - `save` 声明 `reversible`：保存把定义写回文档并联动全部插入，恰好一条
+     *    undo，符合“可撤销的文档写”。
+     */
+    defineTool({
+      name: 'cad.enter_block_edit',
+      impact: 'read',
+      description:
+        '进入块编辑：隔离显示块定义，后续 cad.create_entities / cad.move 等工具作用于块定义而不是图纸。' +
+        'block 省略时用当前选中的块插入（与「编辑块」命令同语义）。只支持一层；已在块编辑中会拒绝。' +
+        '进入不写文档；用 cad.save_block_edit 保存（一次撤销）或 cad.cancel_block_edit 放弃。',
+      execution: 'client',
+      parameters: {
+        block: { type: 'string', description: '要编辑的块名；省略 = 当前选中的块插入' },
+      },
+      output: {
+        schema: actionSchema({
+          editingBlock: { type: 'string', description: '正在编辑的块名' },
+        }),
+        render: renderAction,
+      },
+      execute(args) {
+        const result =
+          typeof args.block === 'string' && args.block !== ''
+            ? api.enterBlockEdit?.(args.block)
+            : api.editSelectedBlock?.()
+        const checked = requireOk(result)
+        api.refresh?.()
+        return {
+          ok: true,
+          message: checked.message ?? '已进入块编辑',
+          ...(typeof checked.editingBlock === 'string' && checked.editingBlock !== ''
+            ? { editingBlock: checked.editingBlock }
+            : {}),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.save_block_edit',
+      impact: 'reversible',
+      description:
+        '保存当前块编辑：把隔离编辑后的图元写成新的块定义，并联动刷新全部插入；整次编辑 = 一次撤销（cad.undo 可回退）。' +
+        '当前不在块编辑模式时拒绝。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: actionSchema({
+          entityCount: { type: 'number', integer: true, description: '保存后块定义里的图元数' },
+        }),
+        render: renderAction,
+      },
+      execute() {
+        const checked = requireOk(api.saveBlockEdit?.())
+        api.refresh?.()
+        return {
+          ok: true,
+          message: checked.message ?? '已保存块编辑',
+          ...(Number.isInteger(checked.entityCount) ? { entityCount: checked.entityCount } : {}),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.cancel_block_edit',
+      impact: 'read',
+      description:
+        '取消当前块编辑：丢弃隔离编辑期间的改动并回到图纸，文档与进入前**逐位相同**；不产生 undo。' +
+        '当前不在块编辑模式时拒绝。',
+      execution: 'client',
+      parameters: {},
+      output: { schema: actionSchema(), render: renderAction },
+      execute() {
+        const checked = requireOk(api.cancelBlockEdit?.())
+        api.refresh?.()
+        return { ok: true, message: checked.message ?? '已取消块编辑' }
+      },
+    }),
+
     defineTool({
       name: 'cad.block_create',
       impact: 'reversible',

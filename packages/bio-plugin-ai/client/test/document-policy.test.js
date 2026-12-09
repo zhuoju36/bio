@@ -73,6 +73,23 @@ test('会话态：SDF 编辑与块编辑模式不写文档 store → 拒绝', ()
   assert.deepEqual(classifyToolAccess('cad.sdf_to_mesh', 'reversible'), { access: 'write' })
 })
 
+test('块就地编辑（二维）：enter/cancel 按 read 放行、save 按一条 undo 的文档写放行', () => {
+  // 进入/取消只切换会话编辑态：不写文档，取消后图元与进入前逐位相同。
+  assert.deepEqual(classifyToolAccess('cad.enter_block_edit', 'read'), { access: 'read' })
+  assert.deepEqual(classifyToolAccess('cad.cancel_block_edit', 'read'), { access: 'read' })
+  // 保存是写回块定义的一条 undo。
+  assert.deepEqual(classifyToolAccess('cad.save_block_edit', 'reversible'), { access: 'write' })
+  // impact 声明错仍然拒绝：enter/cancel 不能声明可写（没有 undo 可对账），
+  // save 不能声明只读或不可恢复（文件存盘闸门不受影响）。
+  assert.equal(classifyToolAccess('cad.enter_block_edit', 'reversible').access, 'reject')
+  assert.equal(classifyToolAccess('cad.cancel_block_edit', 'reversible').access, 'reject')
+  assert.equal(classifyToolAccess('cad.save_block_edit', 'read').access, 'reject')
+  assert.equal(classifyToolAccess('cad.save_block_edit', 'irreversible').access, 'reject')
+  // 例外只限这三个名字：同前缀的文件存盘/导出仍被名字黑名单拦住。
+  assert.equal(classifyToolAccess('cad.save_dxf', 'irreversible').access, 'reject')
+  assert.equal(classifyToolAccess('cad.export_dxf', 'read').access, 'reject')
+})
+
 test('文档写：cad / struct 的可撤销写放行', () => {
   for (const name of [
     'cad.create_point',

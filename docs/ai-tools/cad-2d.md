@@ -47,6 +47,15 @@
   - `save_edit` / `cancel_edit`：保存后全部插入联动刷新（一次撤销可回退整次编辑）；取消不改文档；
   - `set_attribute`（`insertId` 或当前唯一选中插入 + `tag`/`value`）：写回 INSERT 的 ATTRIB 值。
 
+**块就地编辑（专用工具，推荐用这三条）**
+
+块编辑是“进入隔离定义 → 用普通绘图/修改工具改定义 → 保存或取消”的会话流程。除 `cad.block_manage` 的 `edit`/`save_edit`/`cancel_edit` 外，也可以用三条语义单一的工具：
+
+- `cad.enter_block_edit`（`block` 省略 = 当前选中的块插入）：进入块编辑，隔离显示块定义；**进入不写文档、不产生 undo**。只支持一层，已在编辑中会拒绝。
+- 进入后，`cad.create_entities` / `cad.create_line` / `cad.move` / `cad.delete` 等普通工具作用于**块定义**而不是图纸（例如 `cad.create_entities` 建的新线只进定义）。
+- `cad.save_block_edit`：把编辑后的定义写回，并联动刷新**全部插入**；整次编辑 = **一条 undo**（`cad.undo` 一次全回退块定义与所有插入）。
+- `cad.cancel_block_edit`：丢弃本次改动，**文档与进入前逐位相同**，不产生 undo。
+
 块定义与插入都是 DXF BLOCKS/INSERT，随保存持久化；块定义内部的图元不参与模型空间渲染（只有 INSERT 引用时才显示）。
 INSERT 的 ATTRIB 随插入变换显示在视口里（只读文本）；属性值的编辑写回文档，保存后重开仍在。
 块定义里的 ATTDEF 暂只读（本次不提供编辑）。
@@ -151,4 +160,4 @@ P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类
 
 ## 相关工具（真实名）
 
-`cad.get_state`、`cad.set_units`、`cad.query_entities`、`cad.intersections`、`cad.create_line`、`cad.create_entities`、`cad.update_text`、`cad.move`、`cad.copy`、`cad.rotate`、`cad.scale`、`cad.mirror`、`cad.delete`、`cad.array_rect`、`cad.array_polar`、`cad.break`、`cad.trim`、`cad.extend`、`cad.fillet`、`cad.chamfer`、`cad.explode`、`cad.divide`、`cad.measure`、`cad.break_at_intersections`、`cad.batch_trim`、`cad.batch_extend`、`cad.layers`、`cad.create_layer`、`cad.set_current_layer`、`cad.set_layer`、`cad.set_layer_visibility`、`cad.set_layer_color`、`cad.hide_objects`、`cad.isolate_objects`、`cad.show_all`、`cad.annotate`、`cad.create_layout`、`cad.rename_layout`、`cad.delete_layout`、`cad.create_viewport`、`cad.update_viewport`、`cad.delete_viewport`、`cad.set_space`、`cad.layouts`、`cad.export_layout`、`cad.xref_attach`、`cad.xref_list`、`cad.xref_reload`、`cad.xref_unload`、`cad.xref_detach`、`cad.xref_bind`、`cad.file_open`、`cad.file_save`、`cad.file_save_as`、`cad.clipboard`、`cad.group`、`cad.set_snap`、`cad.set_ortho`、`cad.set_grid`、`cad.undo`、`cad.redo`、`cad.fit_view`、`cad.select`
+`cad.get_state`、`cad.set_units`、`cad.query_entities`、`cad.intersections`、`cad.create_line`、`cad.create_entities`、`cad.update_text`、`cad.move`、`cad.copy`、`cad.rotate`、`cad.scale`、`cad.mirror`、`cad.delete`、`cad.array_rect`、`cad.array_polar`、`cad.break`、`cad.trim`、`cad.extend`、`cad.fillet`、`cad.chamfer`、`cad.explode`、`cad.divide`、`cad.measure`、`cad.break_at_intersections`、`cad.batch_trim`、`cad.batch_extend`、`cad.layers`、`cad.create_layer`、`cad.set_current_layer`、`cad.set_layer`、`cad.set_layer_visibility`、`cad.set_layer_color`、`cad.hide_objects`、`cad.isolate_objects`、`cad.show_all`、`cad.blocks`、`cad.block_create`、`cad.block_insert`、`cad.block_explode`、`cad.block_manage`、`cad.enter_block_edit`、`cad.save_block_edit`、`cad.cancel_block_edit`、`cad.annotate`、`cad.create_layout`、`cad.rename_layout`、`cad.delete_layout`、`cad.create_viewport`、`cad.update_viewport`、`cad.delete_viewport`、`cad.set_space`、`cad.layouts`、`cad.export_layout`、`cad.xref_attach`、`cad.xref_list`、`cad.xref_reload`、`cad.xref_unload`、`cad.xref_detach`、`cad.xref_bind`、`cad.file_open`、`cad.file_save`、`cad.file_save_as`、`cad.clipboard`、`cad.group`、`cad.set_snap`、`cad.set_ortho`、`cad.set_grid`、`cad.undo`、`cad.redo`、`cad.fit_view`、`cad.select`

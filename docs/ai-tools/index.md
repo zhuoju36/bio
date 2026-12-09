@@ -18,14 +18,14 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 15 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
-| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 79 |
+| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 标注 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 80 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
-| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 69 |
+| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 72 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（278 个）
+## 工具 → 主题（280 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -119,6 +119,7 @@
 | `cad.create_line` | reversible | 创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线 | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.create_circle` | reversible | 创建圆：圆心坐标 + 半径（米）；normal 缺省 [0,0,1] | [cad-geometry](cad-geometry.md) |
 | `cad.create_spline` | reversible | 过拟合点创建样条：fitPoints 是 [[x,y,z], ...] 坐标数组，closed 表示首尾闭合 | [cad-geometry](cad-geometry.md) |
+| `cad.create_annotation` | reversible | 创建一条三维标注（P216 文档层）：`kind=linear-dimension` 用 `start`/`end`（坐标或点 id）+ 可选 `offset`（米制位移，缺… | [cad-geometry](cad-geometry.md) |
 | `cad.create_extrude_surface` | reversible | 把闭合轮廓曲线沿 vector 拉伸成曲面 | [cad-geometry](cad-geometry.md) |
 | `cad.delete_objects` | irreversible | 删除多个几何对象（不可撤销：调用前必须由用户确认） | [cad-geometry](cad-geometry.md) |
 | `cad.run_script` | reversible | 执行一段脚本事务（create/update/delete），整段原子写入且只产生一条 undo；后一个动作能看到前一个动作的结果 | [cad-geometry](cad-geometry.md) |
@@ -135,7 +136,7 @@
 | `cad.rotate_objects` | reversible | 绕世界 Z 轴旋转指定对象，angle 单位度；center 缺省为对象包围盒中心 | [cad-geometry](cad-geometry.md) |
 | `cad.scale_objects` | reversible | 以 center（缺省为对象包围盒中心）为中心等比缩放指定对象，scale 必须 > 0 | [cad-geometry](cad-geometry.md) |
 | `cad.copy_objects` | reversible | 复制指定对象并偏移 delta [dx,dy,dz]（米）；被引用的点和 trimmed/offset 来源链一起复制 | [cad-geometry](cad-geometry.md) |
-| `cad.update_objects` | reversible | 批量修改对象属性（补丁语义）：name / style{color,visible,locked} / userStrings / userData | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
+| `cad.update_objects` | reversible | 批量修改对象属性（补丁语义）：name / style{color,visible,locked} / userStrings / userData / text | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.hide_objects` | reversible | 隐藏对象：把 ids（省略 = 当前选中）的 style.visible 写成 false | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.isolate_objects` | reversible | 隔离：只让 ids（省略 = 当前选中）可见，其余对象的 style.visible 全部写成 false | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.show_all` | reversible | 把所有 style.visible=false 的对象恢复为 visible=true（持久化文档数据；一次批量 = 一条 undo） | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
@@ -185,8 +186,8 @@
 | `cad.insert_block` | reversible | 在文档里插入一个块实例：definitionId 必须是已存在的 block-definition（见 cad.list_blocks），insert 是插入点 [x,y,z… | [cad-geometry](cad-geometry.md) |
 | `cad.explode_block` | reversible | 把一个块实例炸开成展开后的普通几何对象，并删除实例；整批一条 undo | [cad-geometry](cad-geometry.md) |
 | `cad.open_block_definition` | reversible | 进入块定义编辑模式：文档切换为该定义的局部几何（提升为顶层对象），供后续编辑；此时不能用普通写工具改真实文档，需 cad.save_block_edit 保存或 cad.ca… | [cad-geometry](cad-geometry.md) |
-| `cad.save_block_edit` | reversible | 把块编辑模式下的局部几何写回定义（可选同时改名），回到真实文档；写回属于真实文档的一次 undo（标签「编辑块定义」） | [cad-geometry](cad-geometry.md) |
-| `cad.cancel_block_edit` | reversible | 丢弃块编辑模式下的改动并回到真实文档；不产生 undo | [cad-geometry](cad-geometry.md) |
+| `cad.save_block_edit` | reversible | 把块编辑模式下的局部几何写回定义（可选同时改名），回到真实文档；写回属于真实文档的一次 undo（标签「编辑块定义」） | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
+| `cad.cancel_block_edit` | reversible | 丢弃块编辑模式下的改动并回到真实文档；不产生 undo | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.mesh_measure` | read | 测量一个文档网格：体积、面积、三角数、是否流形（内核测量，只读、不写文档） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
 | `cad.mesh_boolean` | reversible | 对两个文档网格做并集/差集/交集（a − b 指 idA − idB），结果写入文档为一个**新网格**对象，两个源对象保留；一条 undo | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_simplify` | reversible | 按比例减面并**更新原网格对象**（id/图层/名称保留），一条 undo | [cad-mesh](cad-mesh.md) |
@@ -272,6 +273,7 @@
 | `cad.set_space` | reversible | 切换模型空间 / 布局空间 | [cad-2d](cad-2d.md) |
 | `cad.blocks` | read | 读块定义（DXF BLOCKS）：名称、图元数、顶层插入次数、嵌套引用、是否被引用、匿名标记 | [cad-2d](cad-2d.md) |
 | `cad.block_manage` | reversible | 块管理动作（一次调用 = 一个撤销步）：rename 重命名并同步全部引用；delete 删除（仅未引用，被引用时给出可读拒绝）；redefine 用当前选中图元重建定义并替… | [cad-2d](cad-2d.md) |
+| `cad.enter_block_edit` | read | 进入块编辑：隔离显示块定义，后续 cad.create_entities / cad.move 等工具作用于块定义而不是图纸 | [cad-2d](cad-2d.md) |
 | `cad.block_create` | reversible | 把选中图元定义成块（DXF BLOCK），并用一个真实 INSERT 替换选中集 | [cad-2d](cad-2d.md) |
 | `cad.block_insert` | reversible | 在 (x, y) 插入一个块定义（真实 DXF INSERT，带块名/比例/旋转） | [cad-2d](cad-2d.md) |
 | `cad.block_explode` | reversible | 炸开选中的块插入：按插入变换展开块定义里的图元，INSERT 被替换成普通图元 | [cad-2d](cad-2d.md) |

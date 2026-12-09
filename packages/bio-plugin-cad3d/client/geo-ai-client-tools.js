@@ -170,6 +170,24 @@
  * **不伪造数字/能力**：面积、面数、valid、volume 都来自内核或文档原文；
  * `network_surface` / `fillet_polysurface_edges` 在 wasm 或 native 能力未声明时
  * 直接把能力阻塞原因返回给模型（与命令 disabledReason 同一句），不发假请求。
+ *
+ * ## 阶段 6（P216 收尾）：三维标注
+ *
+ * 工具表从 111 条扩到 112 条，只新增 `cad.create_annotation`：
+ *  - 文档层早已支持 4 种注释（`linear-dimension` / `text` / `leader` / `level`，
+ *    `createAnnotation` + 写闸门），UI 也有命令，但 AI 侧 0 工具；这里只做
+ *    参数分派，不复制校验：坐标端点在同一批里建点（试算 `pt-N`），注释引用
+ *    这些 id，整批一条 undo。缺参/未知 kind 在客户端先给**稳定错误码**
+ *    （`annotation-*`），几何/引用合法性仍由服务端写闸门原文拒绝。
+ *  - 读回：`cad.list_objects` 对注释对象带关键字段（端点/锚点/文字/字高/偏移/
+ *    精度），`cad.get_state` 的 `byKind` 给计数；这是三维侧没有 `query_entities`
+ *    时的等价读法。
+ *  - 改文字：`cad.update_objects` 的 patch 新增 `text`（整体替换，store 的
+ *    `GeoObjectUpdatePatch.text` 早已存在、`UPDATE_FIELDS` 对 text/leader 也
+ *    早白名单，此前只是工具层没暴露）。删除仍走 `cad.delete_objects`。
+ *  - STEP 导入/导出**不提供** AI 工具：导入需要用户选本地文件、导出是字节流
+ *    下载，二者都不是“一条 undo 的文档层写”，做法见 `docs/ai-tools/cad-geometry.md`
+ *    的 9.3 节。
  */
 
 import {
@@ -470,10 +488,43 @@ function objectsOf(document) {
 }
 
 /**
+ * 注释对象四族（与 bio-geo 的 `GeoAnnotationKind` 同一份清单）。
+ *
+ * 注释只存引用与标注参数（起点/终点/锚点/折线顶点/文字/字高/偏移/精度），
+ * 不存渲染结果；因此列表读回这些字段就足以核对“建出来的是哪一种、引用了谁”。
+ */
+const ANNOTATION_KINDS = Object.freeze(['linear-dimension', 'text', 'leader', 'level'])
+
+/** 注释对象的关键字段 → 列表摘要（只带文档里真实存在的字段，不补默认值）。 */
+function annotationSummaryFields(object) {
+  const fields = {}
+  for (const key of [
+    'start',
+    'end',
+    'points',
+    'position',
+    'point',
+    'offset',
+    'text',
+    'textOverride',
+    'height',
+    'rotation',
+    'precision',
+  ]) {
+    const value = object[key]
+    if (value === undefined) continue
+    fields[key] = Array.isArray(value) ? [...value] : value
+  }
+  return fields
+}
+
+/**
  * 对象摘要：id/kind/layerId + 可选名称。
  *
  * 刻意不回整份定义——列表工具要回答的是“有哪些 id 可以引用”，
- * 几何细节应当读文档本身，不占模型的上下文。
+ * 几何细节应当读文档本身，不占模型的上下文。注释对象是例外：它们没有几何
+ * 可以“读文档细看”，关键字段（文字/端点/偏移/字高）就是全部语义，不带回来
+ * 模型无法确认自己建的是什么；因此按 {@link ANNOTATION_KINDS} 回关键字段。
  */
 function objectSummary(object, includeUserData = false) {
   const summary = {
@@ -483,6 +534,9 @@ function objectSummary(object, includeUserData = false) {
   }
   const name = isRecord(object.style) && typeof object.style.name === 'string' ? object.style.name : ''
   if (name !== '') summary.name = name
+  if (ANNOTATION_KINDS.includes(object.kind)) {
+    Object.assign(summary, annotationSummaryFields(object))
+  }
   // 块定义的名字是顶层 `name`（不是 style.name）：插入块要先按名字认出定义，
   // 列表里不带名字会让模型只能盲选 blk-N。
   if (isBlockDefinition(object) && typeof object.name === 'string' && object.name !== '') {
@@ -651,6 +705,11 @@ const ID_RULES = Object.freeze({
   'sweep-surface': { prefix: 'sf', field: 'surface' },
   'patch-surface': { prefix: 'sf', field: 'surface' },
   'nurbs-surface': { prefix: 'sf', field: 'surface' },
+  // 注释四族共用 `an-` 前缀与 `counters.annotation`（见 bio-geo types）。
+  'linear-dimension': { prefix: 'an', field: 'annotation' },
+  text: { prefix: 'an', field: 'annotation' },
+  leader: { prefix: 'an', field: 'annotation' },
+  level: { prefix: 'an', field: 'annotation' },
 })
 
 /** 文档计数器副本；缺字段按 0（坏文档也不让试算崩）。 */
@@ -661,6 +720,9 @@ function countersOf(document) {
     curve: Number.isInteger(counters.curve) && counters.curve >= 0 ? counters.curve : 0,
     surface: Number.isInteger(counters.surface) && counters.surface >= 0 ? counters.surface : 0,
     mesh: Number.isInteger(counters.mesh) && counters.mesh >= 0 ? counters.mesh : 0,
+    // 注释对象有独立计数器（四族共用），试算 `an-N` 时必须一起推进。
+    annotation:
+      Number.isInteger(counters.annotation) && counters.annotation >= 0 ? counters.annotation : 0,
     layer: Number.isInteger(counters.layer) && counters.layer >= 0 ? counters.layer : 0,
   }
 }
@@ -926,6 +988,270 @@ async function createSpline(session, args) {
   )
   if (result?.ok !== true) return passthrough(result ?? {})
   return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
+}
+
+/* ───────────────────── 三维标注（P216 文档层，阶段 5 补齐） ───────────────────── */
+
+/** 四族标注的中文名（错误文案与提示共用）。 */
+const ANNOTATION_KIND_LABELS = Object.freeze({
+  'linear-dimension': '线性尺寸',
+  text: '文字',
+  leader: '引线',
+  level: '标高',
+})
+
+/** 文字/引线文本长度上限（与 bio-geo `GEO_ANNOTATION_MAX_TEXT_LENGTH` 同值）。 */
+const ANNOTATION_MAX_TEXT_LENGTH = 512
+
+/**
+ * 标注失败：与其它工具的 `{ok:false,error,issues}` 同形，另带稳定 `code`。
+ *
+ * 任务书要求“缺 text / 未知 kind / 缺端点”各自有可判定的错误码；如果只在
+ * 一句中文里描述，调用方与测试都只能靠子串猜。`code` 同时写进 `error` 前缀，
+ * 模型看文本、脚本看字段，两边是同一份事实。
+ */
+function annotationFail(code, message, issues) {
+  return {
+    ...fail(`${code}：${message}`, issues),
+    code,
+  }
+}
+
+/** 单条注释点引用：坐标 → 同批新建点（试算 id）；点 id → 校验后引用。 */
+function annotationPointRef(document, planner, value, field) {
+  if (typeof value === 'string' && value !== '') {
+    const object = findObject(document, value)
+    if (object === undefined) {
+      return { error: `${field}：引用的点 ${value} 不存在` }
+    }
+    if (!isPointObject(object)) {
+      return { error: `${field}：${value} 是 ${object.kind}，不是点对象` }
+    }
+    return { id: value, payload: null }
+  }
+  const parsed = parseVec3(value)
+  if (parsed.error !== undefined) return { error: `${field}：${parsed.error}` }
+  return {
+    id: planner.reserve('point'),
+    payload: { kind: 'point', point: parsed.value },
+  }
+}
+
+/** 标注文字：非空、≤512 字符（与写闸门同一上限）；首尾空格裁掉、内部保留。 */
+function annotationTextOf(value) {
+  if (typeof value !== 'string') {
+    return {
+      failure: annotationFail(
+        'annotation-text-missing',
+        '缺少 text（标注文字）；文字/引线必须有非空文字。',
+        ['text：必填'],
+      ),
+    }
+  }
+  const text = value.trim()
+  if (text === '') {
+    return {
+      failure: annotationFail(
+        'annotation-text-missing',
+        'text 不能为空；文字/引线必须有非空文字（要删除标注请用 cad.delete_objects）。',
+        ['text：不能为空'],
+      ),
+    }
+  }
+  if (text.length > ANNOTATION_MAX_TEXT_LENGTH) {
+    return {
+      failure: annotationFail(
+        'annotation-text-too-long',
+        `text 超过 ${ANNOTATION_MAX_TEXT_LENGTH} 字符（当前 ${text.length} 个）。`,
+        [`text：≤ ${ANNOTATION_MAX_TEXT_LENGTH} 字符`],
+      ),
+    }
+  }
+  return { value: text }
+}
+
+/** 字高：缺省 0.25 m（与「文字/引线」对话框同一默认值）；给了必须 > 0。 */
+function annotationHeightOf(value) {
+  if (value === undefined) return { value: 0.25 }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return {
+      failure: annotationFail(
+        'annotation-height-invalid',
+        `height 必须是大于 0 的有限数字（米），收到 ${JSON.stringify(value)}。`,
+        ['height：应 > 0'],
+      ),
+    }
+  }
+  return { value }
+}
+
+/**
+ * `cad.create_annotation`：按 kind 组装一条注释 + 同批新建缺坐标的引用点。
+ *
+ * 语义全部落在文档层已有的 `POST /api/geo/objects/batch` 上（`store.
+ * createObjects` 顺序建、批内可互相引用）：坐标端点先建点、注释再引用试算 id，
+ * 整批一条 undo。半径/字高/精度等“参数”不在客户端算，交给写闸门校验；
+ * 这里只拦三类**形状错误**，并给稳定错误码。
+ */
+async function createAnnotation(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+
+  const kind = args.kind
+  if (typeof kind !== 'string' || !ANNOTATION_KINDS.includes(kind)) {
+    const available = ANNOTATION_KINDS.map(
+      (item) => `${item}（${ANNOTATION_KIND_LABELS[item]}）`,
+    ).join('、')
+    return annotationFail(
+      'annotation-kind-unknown',
+      `未知的标注 kind=${JSON.stringify(kind)}；可用：${available}。`,
+      ['kind：未知标注类型'],
+    )
+  }
+
+  const planner = createIdPlanner(document)
+  const pointPayloads = []
+
+  /** 取一个点引用；缺参/坏引用转成带 code 的失败结果。 */
+  const pointOf = (value, field, missingCode, missingLabel) => {
+    if (value === undefined) {
+      return {
+        failure: annotationFail(
+          missingCode,
+          `缺少 ${field}（${missingLabel}）。`,
+          [`${field}：必填`],
+        ),
+      }
+    }
+    const ref = annotationPointRef(document, planner, value, field)
+    if (ref.error !== undefined) {
+      return {
+        failure: annotationFail('annotation-point-invalid', `${ref.error}。`, [
+          `${field}：点引用不合法`,
+        ]),
+      }
+    }
+    if (ref.payload !== null) pointPayloads.push(ref.payload)
+    return { id: ref.id }
+  }
+
+  let payload
+  if (kind === 'linear-dimension') {
+    const start = pointOf(
+      args.start,
+      'start',
+      'annotation-endpoints-missing',
+      '测量起点坐标或点 id',
+    )
+    if (start.failure !== undefined) return start.failure
+    const end = pointOf(
+      args.end,
+      'end',
+      'annotation-endpoints-missing',
+      '测量终点坐标或点 id',
+    )
+    if (end.failure !== undefined) return end.failure
+    let offset = [0, 0, 0.5]
+    if (args.offset !== undefined) {
+      const parsed = parseVec3(args.offset)
+      if (parsed.error !== undefined) {
+        return annotationFail('annotation-offset-invalid', `offset ${parsed.error}。`, [
+          'offset：应为 [x, y, z]',
+        ])
+      }
+      offset = parsed.value
+    }
+    payload = { kind, start: start.id, end: end.id, offset }
+  } else if (kind === 'text') {
+    const position = pointOf(
+      args.position,
+      'position',
+      'annotation-position-missing',
+      '文字锚点坐标或点 id',
+    )
+    if (position.failure !== undefined) return position.failure
+    const text = annotationTextOf(args.text)
+    if (text.failure !== undefined) return text.failure
+    const height = annotationHeightOf(args.height)
+    if (height.failure !== undefined) return height.failure
+    payload = { kind, position: position.id, text: text.value, height: height.value }
+    if (args.rotation !== undefined) {
+      if (typeof args.rotation !== 'number' || !Number.isFinite(args.rotation)) {
+        return annotationFail('annotation-rotation-invalid', 'rotation 必须是有限数字（度）。', [
+          'rotation：应为有限数字',
+        ])
+      }
+      // 与其它三维工具一致：参数用度，文档存弧度。
+      payload.rotation = (args.rotation * Math.PI) / 180
+    }
+  } else if (kind === 'leader') {
+    if (args.points === undefined) {
+      return annotationFail('annotation-points-missing', '引线缺少 points（≥2 个顶点）。', [
+        'points：必填',
+      ])
+    }
+    if (!Array.isArray(args.points) || args.points.length < 2) {
+      const count = Array.isArray(args.points) ? args.points.length : 0
+      return annotationFail(
+        'annotation-points-missing',
+        `引线 points 至少需要 2 个顶点（当前 ${count} 个）。`,
+        ['points：至少 2 个'],
+      )
+    }
+    const ids = []
+    for (let index = 0; index < args.points.length; index += 1) {
+      const point = pointOf(
+        args.points[index],
+        `points[${index}]`,
+        'annotation-points-missing',
+        '引线顶点坐标或点 id',
+      )
+      if (point.failure !== undefined) return point.failure
+      ids.push(point.id)
+    }
+    if (new Set(ids).size !== ids.length) {
+      return annotationFail('annotation-points-duplicate', '引线顶点不能重复引用同一个点。', [
+        'points：id 重复',
+      ])
+    }
+    const text = annotationTextOf(args.text)
+    if (text.failure !== undefined) return text.failure
+    const height = annotationHeightOf(args.height)
+    if (height.failure !== undefined) return height.failure
+    payload = { kind, points: ids, text: text.value, height: height.value }
+  } else {
+    // level：锚点 + 可选覆盖文字（文档字段名是 textOverride）。
+    const position = pointOf(
+      args.position,
+      'position',
+      'annotation-position-missing',
+      '标高锚点坐标或点 id',
+    )
+    if (position.failure !== undefined) return position.failure
+    payload = { kind, point: position.id }
+    if (args.text !== undefined) {
+      const text = annotationTextOf(args.text)
+      if (text.failure !== undefined) return text.failure
+      payload.textOverride = text.value
+    }
+  }
+
+  // 注释 id 与点 id 来自不同计数器：先试算注释 id 仅用于“响应缺 ids 时兜底”。
+  const fallbackId = planner.reserve(kind)
+  const result = await session.createBatch([...pointPayloads, payload])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const ids = Array.isArray(result.ids)
+    ? result.ids.filter((id) => typeof id === 'string' && id !== '')
+    : []
+  const annotationId = ids.length > 0 ? ids.at(-1) : fallbackId
+  return ok(
+    changeValue(result.document, result.history, ids, {
+      annotationId,
+      kind,
+      createdPoints: pointPayloads.length,
+    }),
+  )
 }
 
 async function createExtrudeSurface(session, args) {
@@ -1606,7 +1932,10 @@ async function copyObjects(session, args) {
 /* ───────────────────── 通用对象属性 patch（R5） ───────────────────── */
 
 /** 3D `cad.update_objects` 接受的 patch 字段（二维没有本工具，见手册能力矩阵）。 */
-const UPDATE_PATCH_FIELDS = ['name', 'style', 'userStrings', 'userData']
+// `text`：标注（text/leader）的文字内容**整体替换**。文档层 `GeoObjectUpdatePatch`
+// 早已有 `text`（`UPDATE_FIELDS.text/leader` 都收它），此前只是工具层没暴露，
+// 于是“标注能建不能改”。这里补上，与 store 的白名单一起构成增/改/删闭环。
+const UPDATE_PATCH_FIELDS = ['name', 'style', 'userStrings', 'userData', 'text']
 const UPDATE_STYLE_FIELDS = ['color', 'visible', 'locked']
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
 /** 与 bio-geo 校验器同口径的上限（先在这里给可操作错误，非法输入零请求）。 */
@@ -1822,9 +2151,42 @@ async function updateObjects(session, args) {
     }
     storePatch.userData = userData.value
   }
+  if (patchValue.text !== undefined) {
+    if (typeof patchValue.text !== 'string') {
+      return fail('cad-invalid-text：patch.text 必须是字符串。', ['patch.text：应为字符串'])
+    }
+    // 与「文字/引线」对话框同一口径：裁掉首尾空格，空文字没有意义。
+    const text = patchValue.text.trim()
+    if (text === '') {
+      return fail(
+        'cad-invalid-text：patch.text 不能为空；要删除标注请用 cad.delete_objects。',
+        ['patch.text：不能为空'],
+      )
+    }
+    if (text.length > ANNOTATION_MAX_TEXT_LENGTH) {
+      return fail(
+        `cad-invalid-text：patch.text 不能超过 ${ANNOTATION_MAX_TEXT_LENGTH} 个字符（当前 ${text.length}）。`,
+        [`patch.text：≤ ${ANNOTATION_MAX_TEXT_LENGTH} 字符`],
+      )
+    }
+    // 文档白名单里只有 text / leader 两种注释有 `text`（标高用 textOverride）；
+    // 提前说清楚，避免一次 422 往返后模型仍不知道换哪个字段。
+    const unsupported = ids.value.filter((id) => {
+      const object = findObject(loaded.document, id)
+      return object === undefined || (object.kind !== 'text' && object.kind !== 'leader')
+    })
+    if (unsupported.length > 0) {
+      return fail(
+        `patch-text-unsupported：text 只能改文字/引线标注；${unsupported.join('、')} 不是。` +
+          '标高改文字请用 textOverride（本工具暂不暴露）。',
+        ['patch.text：目标必须是 text / leader 标注'],
+      )
+    }
+    storePatch.text = text
+  }
   if (Object.keys(storePatch).length === 0) {
     return fail(
-      'cad-empty-patch：patch 至少要给一个字段（name / style / userStrings / userData），' +
+      'cad-empty-patch：patch 至少要给一个字段（name / style / userStrings / userData / text），' +
         '否则调用不会产生任何改动。',
     )
   }
@@ -5569,6 +5931,50 @@ export function createCadClientTools(options = {}) {
       execute: (args) => createSpline(session, args),
     }),
     define({
+      name: 'cad.create_annotation',
+      title: '创建三维标注',
+      description:
+        '创建一条三维标注（P216 文档层）：' +
+        '`kind=linear-dimension` 用 `start`/`end`（坐标或点 id）+ 可选 `offset`（米制位移，缺省 [0,0,0.5]）；' +
+        '`kind=text` 用 `position` + `text` + 可选 `rotation`（**度**）/`height`（米，缺省 0.25）；' +
+        '`kind=leader` 用 `points`（≥2 个坐标或点 id）+ `text` + 可选 `height`；' +
+        '`kind=level` 用 `position` + 可选 `text`（写入文档 textOverride）。' +
+        '坐标端点在同一批里建点，整批只产生一条 undo。读回用 cad.list_objects（注释对象带关键字段）。' +
+        '错误码：annotation-kind-unknown / annotation-text-missing / annotation-text-too-long / ' +
+        'annotation-endpoints-missing / annotation-points-missing / annotation-points-duplicate / ' +
+        'annotation-position-missing / annotation-point-invalid / annotation-offset-invalid / ' +
+        'annotation-height-invalid / annotation-rotation-invalid。',
+      parameters: {
+        kind: {
+          type: 'string',
+          required: true,
+          enum: [...ANNOTATION_KINDS],
+          description: '标注类型：linear-dimension（线性尺寸）/ text（文字）/ leader（引线）/ level（标高）',
+        },
+        start: { ...pointRef('[x, y, z] 坐标；或已有点 id（如 pt-1）'), description: 'linear-dimension 的测量起点' },
+        end: { ...pointRef('[x, y, z] 坐标；或已有点 id（如 pt-2）'), description: 'linear-dimension 的测量终点' },
+        offset: vec3('linear-dimension 的尺寸线位移 [dx, dy, dz]（米），缺省 [0, 0, 0.5]'),
+        position: {
+          ...pointRef('[x, y, z] 坐标；或已有点 id'),
+          description: 'text / level 的锚点',
+        },
+        points: {
+          type: 'array',
+          items: pointRef('[x, y, z] 坐标；或已有点 id'),
+          description: 'leader 的折线顶点（≥2 个，坐标或点 id）',
+        },
+        text: {
+          type: 'string',
+          description:
+            'text / leader 的文字内容（1..512 字符）；level 用它在 textOverride 里覆盖自动标高值',
+        },
+        height: { type: 'number', description: 'text / leader 的字高（米，> 0；缺省 0.25）' },
+        rotation: { type: 'number', description: 'text 的旋转角（度；文档存弧度，缺省 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => createAnnotation(session, args),
+    }),
+    define({
       name: 'cad.create_extrude_surface',
       title: '创建拉伸面',
       description:
@@ -5829,12 +6235,14 @@ export function createCadClientTools(options = {}) {
       name: 'cad.update_objects',
       title: '修改对象属性',
       description:
-        '批量修改对象属性（补丁语义）：name / style{color,visible,locked} / userStrings / userData。' +
-        '缺字段保持原值；userStrings 与 userData 是整体替换，{} 与 [] 表示清空。' +
+        '批量修改对象属性（补丁语义）：name / style{color,visible,locked} / userStrings / userData / text。' +
+        '缺字段保持原值；userStrings 与 userData 是整体替换，{} 与 [] 表示清空；' +
+        'text 是标注（text/leader）文字内容整体替换，配合 cad.create_annotation 构成“增/改/删”闭环。' +
         '一次调用 = 一条 undo（所有 id 在一次历史提交里写入）。校验失败零写入，' +
         '错误码：cad-invalid-ids / cad-duplicate-ids / cad-object-not-found / ' +
         'patch-field-unsupported / style-field-unsupported / cad-invalid-color / ' +
-        'cad-invalid-user-strings / cad-invalid-user-data / cad-empty-patch。',
+        'cad-invalid-user-strings / cad-invalid-user-data / cad-invalid-text / ' +
+        'patch-text-unsupported / cad-empty-patch。',
       parameters: {
         ids: {
           type: 'array',
@@ -5876,8 +6284,13 @@ export function createCadClientTools(options = {}) {
               },
               description: '对象级不透明用户数据：整体替换，[] = 清空；≤64 条',
             },
+            text: {
+              type: 'string',
+              description:
+                '标注文字内容（整体替换，1..512 字符；只用于 text / leader 标注，标高用 textOverride）',
+            },
           },
-          description: '要改的字段（只接受 name/style/userStrings/userData）',
+          description: '要改的字段（只接受 name/style/userStrings/userData/text）',
         },
       },
       impact: 'reversible',

@@ -93,7 +93,24 @@ const SESSION_ONLY_TOOLS = new Set([
   // `cad.save_block_edit` 写回真实文档（一条 undo），不在本表。
   'cad.open_block_definition',
   'cad.cancel_block_edit',
+  // 二维同名工具（cad-only profile，与三维不会同时装配）：进入块编辑是会话
+  // 模式切换；按 `read` 精确放行的规则见下面的 BLOCK_EDIT_READ_TOOLS。
+  'cad.enter_block_edit',
 ])
+
+/**
+ * 块就地编辑（二维 cad-only profile）：`enter` / `cancel` 只切换/放弃会话编辑态，
+ * **不写文档**（取消后图元与进入前逐位相同），`save` 才是写回定义的一条 undo。
+ *
+ * 为什么需要这组例外：`cad.save_block_edit` 的名字会命中 `save` 黑名单，
+ * `cad.cancel_block_edit` 在上面的会话态集合里；不加区分的话，AI 连“进入块编辑
+ * → 改 → 保存/取消”的入口都没有。这里按**名字 + 精确 impact**放行：
+ *  - enter/cancel 必须声明 `read`，声明可写仍按会话态拒绝（没有 undo 可对账）；
+ *  - save 必须声明 `reversible`，声明 read/irreversible 都拒绝（文件存盘闸门不变）。
+ * 导出/导入/存盘/换文档等其它名字黑名单完全不受影响。
+ */
+const BLOCK_EDIT_READ_TOOLS = new Set(['cad.enter_block_edit', 'cad.cancel_block_edit'])
+const BLOCK_EDIT_WRITE_TOOLS = new Set(['cad.save_block_edit'])
 
 /**
  * 声明为 `irreversible`、但实际由文档 store 一条 undo 兜底的写工具。
@@ -153,6 +170,27 @@ export function classifyToolAccess(name, impact) {
   // 会直接放行。工具表里已经不暴露它，这一层是 defense in depth：旧对话 /
   // 脚本 / 被改过的客户端拿真实名直调也过不去。
   if (isAiSolveTool(toolName)) return reject(toolName, AI_SOLVE_BLOCKED_REASON)
+  // 块就地编辑（二维）：按名字 + 精确 impact 放行，必须排在名字黑名单/会话态之前。
+  // 只放这三个名字；`save` 的 `reversible` 恰好是一条 undo 的文档写，
+  // `enter`/`cancel` 的 `read` 不写文档。声明错 impact 的调用直接拒绝。
+  if (BLOCK_EDIT_READ_TOOLS.has(toolName)) {
+    if (impact !== 'read') {
+      return reject(
+        toolName,
+        `${toolName} 只切换块编辑会话态、不写文档；必须声明 impact='read'，否则无法用 undo 对账`,
+      )
+    }
+    return { access: 'read' }
+  }
+  if (BLOCK_EDIT_WRITE_TOOLS.has(toolName)) {
+    if (impact !== 'reversible') {
+      return reject(
+        toolName,
+        `${toolName} 写回块定义必须声明 impact='reversible'（一次保存 = 一条 undo）`,
+      )
+    }
+    return { access: 'write' }
+  }
   // 名字黑名单排在 read 之前：`cad.export_dxf` 声明为 read，但它仍然是导出，
   // 不能因为“不写文档”就允许模型/只读角色把整份图纸下载走。
   for (const pattern of REJECT_NAME_PATTERNS) {
