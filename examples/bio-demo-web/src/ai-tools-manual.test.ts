@@ -6,7 +6,7 @@
  * 错误输出与 index 写盘。
  *
  * 钉住的决策点：
- *  - `--check` 对当前仓库资料通过（工具 273 / 主题 16）；
+ *  - `--check` 对当前仓库资料通过（工具 276 / 主题 16）；
  *  - 生成模式写 index，且与校验用的期望文本一致；
  *  - 手册引用未注册工具名 → exit 1，并点名工具；
  *  - 缺必需主题 / 缺生成物 index → exit 1，并点名缺什么；
@@ -47,12 +47,12 @@ function runScript(args: readonly string[], cwd = REPO) {
   }
 }
 
-test('--check：当前仓库资料通过（273 工具 / 16 主题）', () => {
+test('--check：当前仓库资料通过（276 工具 / 16 主题）', () => {
   const dir = tempManuals()
   try {
     const result = runScript(['--check', '--docs-dir', dir])
     assert.equal(result.status, 0, result.output)
-    assert.match(result.stdout, /校验通过：273 个工具 \/ 16 个主题/)
+    assert.match(result.stdout, /校验通过：276 个工具 \/ 16 个主题/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -131,5 +131,5 @@ test('每个已注册工具在 index 里都有手册归属（不出现“待补�
   const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
   assert.doesNotMatch(index, /\*\*待补\*\*/, '已注册工具必须被手册覆盖，或在脚本里登记 internal')
   const rows = index.split('\n').filter((line) => line.startsWith('| `'))
-  assert.equal(rows.length, 273, `工具表应有 273 行，实际 ${rows.length}`)
+  assert.equal(rows.length, 276, `工具表应有 276 行，实际 ${rows.length}`)
 })

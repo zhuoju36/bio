@@ -1845,6 +1845,150 @@ async function updateObjects(session, args) {
   })
 }
 
+/* ───────────────────── 可见性便捷包装（阶段 3） ───────────────────── */
+
+/**
+ * 三维的隐藏/隔离/全显是**持久化文档数据**（`style.visible`）：
+ * 一次批量 = 一条 undo，与 `cad.update_objects` 共用同一份历史。
+ *
+ * 三个工具只是 `cad.update_objects` 的便捷包装，不引入新的写入通道：
+ * 参数化补丁（同一 patch 应用到一批 id）表达不了"保留这些、其余隐藏"，
+ * 因此这里直接构造**每条 id 自己的 patch**，仍然只发一次 `updateBatch`。
+ */
+
+/** 文档里对象级可见（`style.visible !== false`）与隐藏的计数。 */
+function hiddenObjectCountOf(document) {
+  let count = 0
+  for (const object of objectsOf(document)) {
+    if (isRecord(object.style) && object.style.visible === false) count += 1
+  }
+  return count
+}
+
+/**
+ * 可见性工具的目标：显式 ids 优先，否则当前选中。
+ *
+ * 返回 `{document, ids}` 或 `{error}`。校验顺序与 `updateObjects` 一致：
+ * 空/类型（`cad-invalid-ids`）→ 重复（`cad-duplicate-ids`）→ 不存在
+ * （`cad-object-not-found`）；任何一步失败都**零请求**。
+ */
+function visibilityTargets(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return { error: loaded.error }
+  const explicit = Array.isArray(args.ids) ? args.ids : []
+  if (explicit.length > 0) {
+    const parsed = parseIds(explicit, 'ids', '对象 id ')
+    if (parsed.error !== undefined) return { error: `cad-invalid-ids：${parsed.error}` }
+    const seen = new Set()
+    const duplicates = []
+    for (const id of parsed.value) {
+      if (seen.has(id)) duplicates.push(id)
+      seen.add(id)
+    }
+    if (duplicates.length > 0) {
+      return {
+        error:
+          `cad-duplicate-ids：ids 里重复出现 ${[...new Set(duplicates)].join('、')}；` +
+          '同一对象只能出现一次。',
+      }
+    }
+    const missing = parsed.value.filter((id) => findObject(loaded.document, id) === undefined)
+    if (missing.length > 0) {
+      return { error: `cad-object-not-found：对象不存在：${missing.join('、')}。` }
+    }
+    return { document: loaded.document, ids: parsed.value }
+  }
+  const selected = Array.isArray(loaded.state.selectedIds)
+    ? loaded.state.selectedIds.filter((id) => typeof id === 'string' && id !== '')
+    : []
+  if (selected.length === 0) {
+    return {
+      error:
+        '没有给 ids，当前也没有选中任何对象。先用 cad.select_objects 选中要处理的对象，' +
+        '或在 ids 里点名。',
+    }
+  }
+  return { document: loaded.document, ids: [...selected] }
+}
+
+/** `updateBatch` 结果 → 可见性工具的统一返回值（含历史，便于确认一条 undo）。 */
+function visibilityValue(result, requested, extra = {}) {
+  const document = isRecord(result.document) ? result.document : null
+  return ok({
+    ids: Array.isArray(result.ids) ? result.ids : requested,
+    count: requested.length,
+    hiddenObjectCount: document === null ? 0 : hiddenObjectCountOf(document),
+    history: isRecord(result.history)
+      ? { ...result.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+    ...(document !== null && document.version !== undefined ? { version: document.version } : {}),
+    ...extra,
+  })
+}
+
+/** 隐藏：给 ids 写 `style.visible=false`（一批 = 一条 undo）。 */
+async function hideObjects(session, args) {
+  const resolved = visibilityTargets(session, args)
+  if (resolved.error !== undefined) return fail(resolved.error)
+  const result = await session.updateBatch(
+    resolved.ids.map((id) => ({ id, patch: { style: { visible: false } } })),
+  )
+  if (result?.ok !== true) return passthroughCode(result ?? {})
+  return visibilityValue(result, resolved.ids)
+}
+
+/**
+ * 隔离：只让 ids 可见，其余全部 `style.visible=false`；目标显式写 `true`，
+ * 让隔离可重复调用（不依赖它们原来的 style）。
+ */
+async function isolateObjects(session, args) {
+  const resolved = visibilityTargets(session, args)
+  if (resolved.error !== undefined) return fail(resolved.error)
+  const keep = new Set(resolved.ids)
+  const updates = []
+  for (const object of objectsOf(resolved.document)) {
+    if (!isRecord(object) || typeof object.id !== 'string') continue
+    updates.push({ id: object.id, patch: { style: { visible: keep.has(object.id) } } })
+  }
+  if (updates.length === 0) {
+    return fail('cad-object-not-found：当前文档没有可隔离的对象。')
+  }
+  const result = await session.updateBatch(updates)
+  if (result?.ok !== true) return passthroughCode(result ?? {})
+  return visibilityValue(result, resolved.ids, { kept: resolved.ids.length })
+}
+
+/**
+ * 全显：把所有 `style.visible === false` 的对象恢复 `true`（一批 = 一条 undo）。
+ *
+ * **只碰对象级**：图层 `visible` 是另一层文档字段，归 `cad.update_layer` 管。
+ */
+async function showAllObjects(session) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const targets = objectsOf(loaded.document).filter(
+    (object) => isRecord(object) && isRecord(object.style) && object.style.visible === false,
+  )
+  if (targets.length === 0) {
+    const state = loaded.state
+    return ok({
+      ids: [],
+      count: 0,
+      hiddenObjectCount: 0,
+      unchanged: true,
+      history: isRecord(state.history)
+        ? { ...state.history }
+        : { canUndo: false, canRedo: false, depth: 0 },
+    })
+  }
+  const ids = targets.map((object) => object.id)
+  const result = await session.updateBatch(
+    ids.map((id) => ({ id, patch: { style: { visible: true } } })),
+  )
+  if (result?.ok !== true) return passthroughCode(result ?? {})
+  return visibilityValue(result, ids)
+}
+
 /* ───────────────────── 文档级元数据（阶段 2） ───────────────────── */
 
 /** 文档级 patch 接受的字段（与 store `updateDocumentMetadata` 同口径）。 */
@@ -5738,6 +5882,52 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => updateObjects(session, args),
+    }),
+    /* ── 阶段 3：对象可见性便捷包装（持久化 style.visible，一批一条 undo） ── */
+    define({
+      name: 'cad.hide_objects',
+      title: '隐藏对象',
+      description:
+        '隐藏对象：把 ids（省略 = 当前选中）的 style.visible 写成 false。' +
+        '这是**持久化文档数据**（与二维的视图状态不同）：随文档保存/读回，' +
+        '一次批量 = 一条 undo，cad.undo 可恢复。只改对象级，图层 visible 不受影响。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要隐藏的对象 id 数组；省略表示当前选中的对象',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => hideObjects(session, args),
+    }),
+    define({
+      name: 'cad.isolate_objects',
+      title: '隔离对象',
+      description:
+        '隔离：只让 ids（省略 = 当前选中）可见，其余对象的 style.visible 全部写成 false。' +
+        '持久化文档数据，整批一次写入 = 一条 undo（一次 cad.undo 全部恢复）；' +
+        '目标对象显式写 visible=true，因此可重复隔离。图层 visible 不受影响。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要保留显示的对象 id 数组；省略表示当前选中的对象',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => isolateObjects(session, args),
+    }),
+    define({
+      name: 'cad.show_all',
+      title: '显示全部对象',
+      description:
+        '把所有 style.visible=false 的对象恢复为 visible=true（持久化文档数据；' +
+        '一次批量 = 一条 undo）。**只清对象级隐藏**，图层 visible 是另一层字段，' +
+        '用 cad.update_layer 管；没有隐藏对象时不写历史。',
+      parameters: {},
+      impact: 'reversible',
+      execute: () => showAllObjects(session),
     }),
     /* ── 阶段 2：文档级元数据（3dm document user strings / user data） ── */
     define({

@@ -439,7 +439,21 @@ export class DraftEditor {
     this.stack = new CommandStack()
     this.version = 0
     this.nextId = 1
+    /**
+     * 图层级隐藏：**视图状态**，不进撤销栈、不写盘（AutoCAD 的图层关/冻结同口径）。
+     *
+     * 与 `hiddenEntities` 是两条并列真相：显示/隐藏图层不影响对象级隐藏，
+     * `cad.show_all` 只清对象级、不动这里。
+     */
     this.hiddenLayers = new Set()
+    /**
+     * 对象级隐藏：同样是**视图状态**（不写 DXF、不进 transaction）。
+     *
+     * 与三维不同：三维对象的 `style.visible` 是持久化文档数据（可 undo），
+     * 二维 DXF 没有对象级显隐通道，所以这里只是"用户眼前不画/不可拾取"，
+     * 保存再打开不会残留。隐藏后同时把该对象移出选中集（避免"看不见却能动"）。
+     */
+    this.hiddenEntities = new Set()
     this.inkLayer = '梁'
     /**
      * 图纸单位（DXF `$INSUNITS`，0..20；`undefined` = 文件没声明）。
@@ -473,6 +487,8 @@ export class DraftEditor {
     this.layers = drawing.layers
     this.insunits = normalizeInsunits(drawing.insunits)
     this.selection.clear()
+    // 新图元会重新编号：旧的对象级隐藏 id 不再有意义，必须丢弃。
+    this.hiddenEntities.clear()
     this.stack.clear()
     this.#changed()
   }
@@ -534,8 +550,110 @@ export class DraftEditor {
     return true
   }
 
+  /**
+   * 当前**可见**图元：图层未隐藏、且对象自身未被隐藏。
+   *
+   * 绘制、命中测试、框选、捕捉、全选都走这里——因此两条隐藏真相
+   * （图层级 + 对象级）对"能不能看见/选中/捕捉"是同一口径。
+   */
   visibleEntities() {
-    return this.entities.filter((entity) => !this.hiddenLayers.has(entity.layer))
+    return this.entities.filter(
+      (entity) => !this.hiddenLayers.has(entity.layer) && !this.hiddenEntities.has(entity.id),
+    )
+  }
+
+  /** 当前被对象级隐藏的图元数（只算仍存在的 id）。 */
+  hiddenObjectCount() {
+    let count = 0
+    for (const entity of this.entities) if (this.hiddenEntities.has(entity.id)) count += 1
+    return count
+  }
+
+  /** 隐藏集合里仍存在的 id（升序；`hiddenObjectCount()` 的同源读侧）。 */
+  hiddenEntityIds() {
+    return this.entities
+      .filter((entity) => this.hiddenEntities.has(entity.id))
+      .map((entity) => entity.id)
+      .sort((a, b) => a - b)
+  }
+
+  /**
+   * 对象级隐藏若干图元（**视图状态**：不写盘、不进撤销栈）。
+   *
+   * @returns 实际新增隐藏的图元数（已隐藏的不重复计数）
+   */
+  hideEntities(ids) {
+    const known = new Set(this.entities.map((entity) => entity.id))
+    let added = 0
+    for (const id of new Set(ids)) {
+      if (this.hiddenEntities.has(id) || !known.has(id)) continue
+      this.hiddenEntities.add(id)
+      added += 1
+    }
+    if (added === 0) return 0
+    this.#pruneSelectionToVisible()
+    this.#changed()
+    return added
+  }
+
+  /**
+   * 隔离：只保留给定图元可见，其余全部对象级隐藏（视图状态，不进撤销栈）。
+   *
+   * 与 `hideEntities` 一样会清掉被隐藏对象的选中项；给定目标自身不会被隐藏，
+   * 因此"隔离后只显示这些"这条语义可重复调用（幂等）。
+   *
+   * @returns 隔离后仍被对象级隐藏的图元数
+   */
+  isolateEntities(ids) {
+    const keep = new Set(ids)
+    const next = new Set()
+    for (const entity of this.entities) if (!keep.has(entity.id)) next.add(entity.id)
+    let same = next.size === this.hiddenEntities.size
+    if (same) {
+      for (const id of next) {
+        if (!this.hiddenEntities.has(id)) {
+          same = false
+          break
+        }
+      }
+    }
+    if (!same) {
+      this.hiddenEntities = next
+      this.#pruneSelectionToVisible()
+      this.#changed()
+    }
+    return this.hiddenObjectCount()
+  }
+
+  /**
+   * 清空**对象级**隐藏（视图状态，不进撤销栈）。
+   *
+   * **不动** `hiddenLayers`：图层级显示/隐藏是另一条真相，归图层工具管。
+   *
+   * @returns 恢复显示的图元数
+   */
+  showAllHiddenEntities() {
+    const restored = this.hiddenObjectCount()
+    if (restored === 0) return 0
+    this.hiddenEntities.clear()
+    this.#changed()
+    return restored
+  }
+
+  /** 隐藏后清理选中集：与 `setLayerVisible` 隐藏图层时的口径一致。 */
+  #pruneSelectionToVisible() {
+    if (this.selection.size === 0) return
+    const visible = new Set(this.visibleEntities().map((entity) => entity.id))
+    const next = new Set([...this.selection].filter((id) => visible.has(id)))
+    if (next.size !== this.selection.size) this.selection = next
+  }
+
+  /** 图元被删除/撤销后，隐藏集合里可能留下不存在的 id：清掉。 */
+  #pruneHiddenEntities() {
+    const ids = new Set(this.entities.map((entity) => entity.id))
+    for (const id of this.hiddenEntities) {
+      if (!ids.has(id)) this.hiddenEntities.delete(id)
+    }
   }
 
   /** 命中测试：返回最接近且在容差内的图元 id。 */
@@ -1696,12 +1814,14 @@ export class DraftEditor {
     // 撤销后选中项可能已不存在，清理掉
     const ids = new Set(this.entities.map((entity) => entity.id))
     this.selection = new Set([...this.selection].filter((id) => ids.has(id)))
+    this.#pruneHiddenEntities()
     this.#changed()
     return true
   }
 
   redo() {
     if (!this.stack.redo()) return false
+    this.#pruneHiddenEntities()
     this.#changed()
     return true
   }

@@ -3052,6 +3052,8 @@ export const draftViewportPanel = {
         documentSelection: new Set(editor.selection),
         documentStack: editor.stack,
         hiddenLayers: new Set(editor.hiddenLayers),
+        // 对象级隐藏也是视图状态：块编辑期间 `load` 会清空，退出时必须还回来。
+        hiddenEntities: new Set(editor.hiddenEntities),
       }
       // 临时栈：编辑期间的每一步都能撤销，但退出时（取消）整段丢弃；
       // 保存时只把最终定义作为一条命令压回原栈。
@@ -3081,6 +3083,7 @@ export const draftViewportPanel = {
       const edited = editor.entities.map((entity) => entityPayload(entity))
       blockEdit = null
       editor.hiddenLayers = session.hiddenLayers
+      editor.hiddenEntities = session.hiddenEntities
       editor.entities = session.documentEntities
       editor.selection = new Set(session.documentSelection)
       editor.stack = session.documentStack
@@ -3112,6 +3115,7 @@ export const draftViewportPanel = {
       const session = blockEdit
       blockEdit = null
       editor.hiddenLayers = session.hiddenLayers
+      editor.hiddenEntities = session.hiddenEntities
       editor.entities = session.documentEntities
       editor.selection = new Set(session.documentSelection)
       editor.stack = session.documentStack
