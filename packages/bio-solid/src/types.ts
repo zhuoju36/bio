@@ -321,13 +321,25 @@ export const KERNEL_FEATURES = [
   'brep',
   /** 曲面控制网（NURBS 控制点读/改）。只有原生后端规划该能力。 */
   'surfaceControlNet',
-  /** 修剪历史（可回滚的 trim 记录）。只有原生后端规划该能力。 */
+  /**
+   * 修剪历史（可回滚的 trim 记录）。只有原生后端规划该能力。
+   *
+   * **当前没有任何绑定路径**：wasm 恒 false；native 的
+   * `capabilitiesFromHandshake`（`bio-occt-native/src/kernel.ts`）不推导这一位，
+   * 所以即便 sidecar 齐全也恒 false。要真正启用需先在内核侧实现并可查询。
+   */
   'trimHistory',
   /** 反修剪（untrim，恢复被裁掉的曲面区域）。只有原生后端规划该能力。 */
   'untrim',
   /** 曲面混合 / 混接（BlendSrf，G1/G2 过渡面）。只有原生后端规划该能力。 */
   'surfaceBlend',
-  /** 曲面圆角（FilletSrf，两张面之间的定半径过渡）。只有原生后端规划。 */
+  /**
+   * 曲面圆角（FilletSrf，两张面之间的定半径过渡）。只有原生后端规划。
+   *
+   * **当前没有任何绑定路径**：wasm 恒 false；native 的
+   * `capabilitiesFromHandshake` 不推导这一位（它绑定的是 `brepFillet`，即
+   * B-rep 边圆角），所以即便 sidecar 齐全也恒 false。
+   */
   'surfaceFillet',
   /** 曲面匹配（MatchSrf，G0/G1/G2 边界匹配）。只有原生后端规划。 */
   'surfaceMatch',
@@ -371,7 +383,10 @@ export const NATIVE_ONLY_FEATURES = [
   'surfaceFillet',
   'surfaceMatch',
   'surfaceNetwork',
-  // P266 面级 B-rep 编辑三项：wasm 没有对应 OCCT 调用，native 也还没绑定。
+  // P266 面级 B-rep 编辑三项：wasm 没有对应 OCCT 调用；native 侧**已绑定**
+  // （`bio-occt-native/src/kernel.ts` 的 capabilitiesFromHandshake 按握手
+  // filletBrepEdges / blendBrepEdges / untrimBrepFace 逐项打开——sidecar 未声明
+  // 时为 false）。
   'brepFillet',
   'brepBlend',
   'brepUntrim',
