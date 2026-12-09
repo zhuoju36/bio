@@ -277,8 +277,8 @@ export function cadClientTools(api) {
       name: 'cad.get_state',
       impact: 'read',
       description:
-        '看用户眼前这张图：当前工具、选中的图元 id、图元总数、图层与隐藏状态、正交/捕捉/网格开关。' +
-        '**改图前先调它**——之后省略 ids 的工具都作用在"选中"上。只读，不改图。',
+        '看用户眼前这张图：当前工具、选中的图元 id、图元总数、图层隐藏、对象级隐藏数、' +
+        '正交/捕捉/网格开关。**改图前先调它**——之后省略 ids 的工具都作用在"选中"上。只读，不改图。',
       execution: 'client',
       parameters: {
         selectionLimit: {
@@ -300,6 +300,12 @@ export function cadClientTools(api) {
               type: 'array',
               required: true,
               items: { type: 'number', integer: true },
+            },
+            hiddenObjectCount: {
+              type: 'number',
+              integer: true,
+              required: true,
+              description: '被对象级隐藏的图元数（视图状态；图层级隐藏单独在 layers[].hidden）',
             },
             layers: {
               type: 'array',
@@ -328,7 +334,9 @@ export function cadClientTools(api) {
         render: (_args, value) => [
           {
             type: 'text',
-            text: `${value.entities} 个图元，选中 ${value.selected} 个，当前工具 ${value.tool}，版本 v${value.version}`,
+            text:
+              `${value.entities} 个图元（对象级隐藏 ${value.hiddenObjectCount}），` +
+              `选中 ${value.selected} 个，当前工具 ${value.tool}，版本 v${value.version}`,
           },
         ],
       },
@@ -353,6 +361,7 @@ export function cadClientTools(api) {
           entities: editor.entities.length,
           selected: editor.selection.size,
           selection,
+          hiddenObjectCount: editor.hiddenObjectCount(),
           layers,
           ortho: state.orthoEnabled,
           snap: state.snapEnabled,
@@ -368,8 +377,9 @@ export function cadClientTools(api) {
       name: 'cad.query_entities',
       impact: 'read',
       description:
-        '按图层 / 种类 / 包围盒筛图元，分页返回 id 与坐标。' +
-        'total 与 returned 不等说明还有下一页（用 offset）。' +
+        '按图层 / 种类 / 包围盒筛图元，分页返回 id、坐标与 hidden（对象级隐藏）。' +
+        '图层级隐藏的图元不出现在结果里；对象级隐藏的图元会出现并标 hidden=true，' +
+        '便于识别后用 cad.show_all 恢复。total 与 returned 不等说明还有下一页（用 offset）。' +
         '**先用它拿到 id，再交给改动类工具**，比"全选再改"安全得多。只读。',
       execution: 'client',
       parameters: {
@@ -413,6 +423,11 @@ export function cadClientTools(api) {
                   kind: { type: 'string', required: true },
                   layer: { type: 'string', required: true },
                   points: { type: 'array', required: true, items: { type: 'number' } },
+                  hidden: {
+                    type: 'boolean',
+                    required: true,
+                    description: '对象级隐藏（视图状态；图层级隐藏的图元不会返回）',
+                  },
                 },
               },
             },
@@ -430,11 +445,16 @@ export function cadClientTools(api) {
       },
       execute(args) {
         const editor = requireEditor(api)
-        const matched = filterEntities(editor.visibleEntities(), {
-          layers: args.layers,
-          kinds: args.kinds,
-          bbox: args.bbox,
-        })
+        // 只按图层排除：对象级隐藏仍要能被读侧看到（hidden=true），否则模型
+        // 无法知道哪些 id 被隐藏，`cad.show_all` 也失去可解释的前因。
+        const matched = filterEntities(
+          editor.entities.filter((entity) => !editor.hiddenLayers.has(entity.layer)),
+          {
+            layers: args.layers,
+            kinds: args.kinds,
+            bbox: args.bbox,
+          },
+        )
         const limit = Math.min(args.limit ?? 50, 200)
         const offset = args.offset ?? 0
         const page = matched.slice(offset, offset + limit)
@@ -448,6 +468,7 @@ export function cadClientTools(api) {
             kind: entity.kind,
             layer: entity.layer,
             points: entity.points,
+            hidden: editor.hiddenEntities.has(entity.id),
           })),
         }
       },
@@ -805,6 +826,153 @@ export function cadClientTools(api) {
       execute() {
         api.fit()
         return { fitted: true }
+      },
+    }),
+
+    /* ────────────────────── 可见性（二维：视图状态） ────────────────────── */
+    /*
+     * 对象级隐藏 / 隔离 / 全显改的是**视图状态**，不是文档数据：
+     *  - 不写 transaction（`cad.undo` 不能恢复隐藏，历史深度也不变）；
+     *  - 不写 DXF（保存再打开没有残留）——与图层隐藏（`setLayerVisible`）同口径；
+     *  - 只影响绘制、命中测试、框选、捕捉与选中集。
+     *
+     * 因此三者都声明 `impact: 'read'`，**不能**声明 `reversible`：本文件头把
+     * reversible 定义为"撤销或重新读入可恢复"，而隐藏状态既不在撤销栈、也不落盘，
+     * 声明 reversible 会让调用方误以为 `cad.undo` 能把它还原。
+     * 三维的 `style.visible` 是持久化文档数据，同名工具在三维是 `reversible`
+     * （见 docs/ai-tools 的能力矩阵），两边语义故意不统一。
+     */
+    defineTool({
+      name: 'cad.hide_objects',
+      impact: 'read',
+      description:
+        '对象级隐藏：把 ids（省略 = 当前选中）设为隐藏。**视图状态**：不写盘、不进撤销栈，' +
+        '`cad.undo` 不会恢复隐藏；隐藏后不可点选/框选/捕捉，选中项会被清掉。' +
+        '只隐藏对象级，图层级隐藏不受影响。要恢复用 `cad.show_all`。',
+      execution: 'client',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'number', integer: true },
+          description: '要隐藏的图元 id；省略表示"当前选中的图元"',
+        },
+      },
+      output: {
+        schema: actionSchema({
+          hiddenObjectCount: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '隐藏后仍被对象级隐藏的图元总数',
+          },
+          selected: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '操作后的选中图元数（被隐藏对象已从选中集移除）',
+          },
+        }),
+        render: renderAction,
+      },
+      execute(args) {
+        const editor = requireEditor(api)
+        const picked = targets(api, args.ids)
+        const added = editor.hideEntities(picked.map((entity) => entity.id))
+        api.refresh()
+        const hiddenObjectCount = editor.hiddenObjectCount()
+        return {
+          ok: true,
+          message:
+            added === 0
+              ? `这 ${picked.length} 个图元已经是隐藏状态（对象级隐藏共 ${hiddenObjectCount} 个）`
+              : `已隐藏 ${added} 个图元（视图状态，不进撤销；对象级隐藏共 ${hiddenObjectCount} 个）`,
+          hiddenObjectCount,
+          selected: editor.selection.size,
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.isolate_objects',
+      impact: 'read',
+      description:
+        '隔离：只显示 ids（省略 = 当前选中）这些图元，其余全部对象级隐藏（视图状态：' +
+        '不写盘、不进撤销栈）。隐藏对象不可点选/框选/捕捉，选中项会随之清理；' +
+        '用 `cad.show_all` 退出隔离。图层级隐藏不受影响。',
+      execution: 'client',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'number', integer: true },
+          description: '要保留显示的图元 id；省略表示"当前选中的图元"',
+        },
+      },
+      output: {
+        schema: actionSchema({
+          isolated: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '本次保留显示的图元数',
+          },
+          hiddenObjectCount: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '隔离后仍被对象级隐藏的图元总数',
+          },
+          selected: { type: 'number', integer: true, required: true },
+        }),
+        render: renderAction,
+      },
+      execute(args) {
+        const editor = requireEditor(api)
+        const picked = targets(api, args.ids)
+        const hiddenObjectCount = editor.isolateEntities(picked.map((entity) => entity.id))
+        api.refresh()
+        return {
+          ok: true,
+          message:
+            `已隔离 ${picked.length} 个图元：其余 ${hiddenObjectCount} 个对象级隐藏` +
+            '（视图状态，不进撤销）',
+          isolated: picked.length,
+          hiddenObjectCount,
+          selected: editor.selection.size,
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.show_all',
+      impact: 'read',
+      description:
+        '清空**对象级**隐藏，恢复显示全部图元（视图状态：不写盘、不进撤销栈）。' +
+        '**不动图层级隐藏**——图层显示/隐藏是另一条真相，用 `cad.set_layer_visibility` 管。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: actionSchema({
+          restored: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '本次恢复显示的图元数',
+          },
+        }),
+        render: renderAction,
+      },
+      execute() {
+        const editor = requireEditor(api)
+        const restored = editor.showAllHiddenEntities()
+        api.refresh()
+        return {
+          ok: true,
+          message:
+            restored === 0
+              ? '没有对象级隐藏的图元（图层级隐藏保持不变）'
+              : `已恢复显示 ${restored} 个对象级隐藏图元（图层级隐藏保持不变）`,
+          restored,
+        }
       },
     }),
 

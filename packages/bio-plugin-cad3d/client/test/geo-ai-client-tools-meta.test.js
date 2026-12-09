@@ -417,3 +417,182 @@ test('cad.update_document → cad.get_state：文档级两字段在工具层写�
   assert.deepEqual(read.value.documentUserStrings, USER_STRINGS)
   assert.deepEqual(read.value.documentUserData, USER_DATA)
 })
+
+/* ─────────────────── 阶段 3：对象可见性便捷包装（style.visible） ─────────────────── */
+
+/**
+ * 有状态假会话：`updateBatch` 真的把 `style` 补丁落到文档上，并维护一个
+ * 只按“一次 updateBatch = 一条历史”计的撤销栈——用来验证三个便捷包装
+ * 没有绕过 `cad.update_objects` 的“一批一条 undo”契约。
+ */
+function createVisibilitySession({ document = makeDocument(), selectedIds = [] } = {}) {
+  const calls = []
+  const undoStack = []
+  const state = {
+    document,
+    loaded: true,
+    selectedIds: [...selectedIds],
+    selectedId: null,
+    history: { canUndo: false, canRedo: false, depth: 0 },
+  }
+  const historyOf = () => ({ ...state.history })
+  return {
+    calls,
+    state,
+    getState: () => state,
+    async updateBatch(patches) {
+      calls.push({ method: 'updateBatch', patches })
+      const snapshot = JSON.parse(JSON.stringify(state.document))
+      for (const entry of patches) {
+        const object = state.document.objects.find((candidate) => candidate.id === entry.id)
+        if (object === undefined) {
+          return { ok: false, code: 'geo-not-found', message: `对象不存在：${entry.id}` }
+        }
+        object.style = { ...(object.style ?? {}), ...(entry.patch.style ?? {}) }
+      }
+      undoStack.push(snapshot)
+      state.history = {
+        canUndo: true,
+        canRedo: false,
+        depth: state.history.depth + 1,
+        undoLabel: '批量更新几何对象',
+      }
+      return {
+        ok: true,
+        ids: patches.map((entry) => entry.id),
+        document: state.document,
+        history: historyOf(),
+      }
+    },
+    undo() {
+      const snapshot = undoStack.pop()
+      if (snapshot === undefined) return { ok: false, message: '没有可撤销的操作' }
+      state.document = snapshot
+      state.history = {
+        canUndo: undoStack.length > 0,
+        canRedo: true,
+        depth: undoStack.length,
+      }
+      return { ok: true, document: state.document, history: historyOf() }
+    },
+  }
+}
+
+const visibleOf = (session, id) =>
+  session.state.document.objects.find((object) => object.id === id)?.style?.visible
+
+function visibilityDocument() {
+  return makeDocument([
+    pointObject('pt-1', [0, 0, 0]),
+    pointObject('pt-2', [1, 0, 0]),
+    pointObject('pt-3', [2, 0, 0]),
+  ])
+}
+
+test('三维三个可见性工具：存在、impact=reversible、ids 可省略', () => {
+  const { byName } = table(createVisibilitySession({ document: visibilityDocument() }))
+  for (const name of ['cad.hide_objects', 'cad.isolate_objects', 'cad.show_all']) {
+    const tool = byName.get(name)
+    assert.ok(tool, `缺工具 ${name}`)
+    assert.equal(tool.impact, 'reversible', `${name} 写的是持久化文档数据，可 undo`)
+  }
+  assert.notEqual(byName.get('cad.hide_objects').parameters.ids.required, true, 'ids 可省略')
+  assert.notEqual(byName.get('cad.isolate_objects').parameters.ids.required, true, 'ids 可省略')
+})
+
+test('cad.hide_objects（三维）：一批一次 updateBatch、深度只 +1、一次 undo 全恢复', async () => {
+  const session = createVisibilitySession({ document: visibilityDocument() })
+  const { byName } = table(session)
+
+  const result = await call(byName, 'cad.hide_objects', { ids: ['pt-1', 'pt-2'] })
+  assert.equal(result.ok, true)
+  assert.equal(session.calls.length, 1, '两个对象必须合成一次批量请求')
+  assert.deepEqual(session.calls[0].patches, [
+    { id: 'pt-1', patch: { style: { visible: false } } },
+    { id: 'pt-2', patch: { style: { visible: false } } },
+  ])
+  assert.equal(result.value.count, 2)
+  assert.equal(result.value.hiddenObjectCount, 2)
+  assert.equal(result.value.history.depth, 1, '一次批量 = 一条 undo')
+  assert.equal(visibleOf(session, 'pt-1'), false)
+  assert.equal(visibleOf(session, 'pt-2'), false)
+  assert.equal(visibleOf(session, 'pt-3'), undefined, '没点名的对象不被改动')
+
+  session.undo()
+  assert.equal(session.state.history.depth, 0)
+  assert.equal(visibleOf(session, 'pt-1'), undefined, '一次 undo 两个对象一起恢复')
+  assert.equal(visibleOf(session, 'pt-2'), undefined)
+})
+
+test('cad.isolate_objects（三维）：保留对象写 visible=true、其余 false，一批一条 undo', async () => {
+  const session = createVisibilitySession({ document: visibilityDocument() })
+  const { byName } = table(session)
+
+  const result = await call(byName, 'cad.isolate_objects', { ids: ['pt-2'] })
+  assert.equal(result.ok, true)
+  assert.equal(session.calls.length, 1)
+  assert.equal(session.calls[0].patches.length, 3, '隔离是一批覆盖全部对象')
+  assert.equal(result.value.kept, 1)
+  assert.equal(result.value.history.depth, 1)
+  assert.equal(visibleOf(session, 'pt-1'), false)
+  assert.equal(visibleOf(session, 'pt-2'), true, '目标显式可见，隔离可重复调用')
+  assert.equal(visibleOf(session, 'pt-3'), false)
+
+  session.undo()
+  assert.equal(visibleOf(session, 'pt-1'), undefined)
+  assert.equal(visibleOf(session, 'pt-2'), undefined)
+  assert.equal(visibleOf(session, 'pt-3'), undefined)
+})
+
+test('cad.show_all（三维）：只恢复 style.visible=false 的对象；空隐藏零请求', async () => {
+  const session = createVisibilitySession({ document: visibilityDocument() })
+  const { byName } = table(session)
+
+  const empty = await call(byName, 'cad.show_all', {})
+  assert.equal(empty.ok, true)
+  assert.equal(empty.value.unchanged, true)
+  assert.equal(session.calls.length, 0, '没有隐藏对象时不发写请求')
+  assert.equal(empty.value.history.depth, 0)
+
+  await call(byName, 'cad.hide_objects', { ids: ['pt-1', 'pt-3'] })
+  assert.equal(session.state.history.depth, 1)
+
+  const restored = await call(byName, 'cad.show_all', {})
+  assert.equal(restored.ok, true)
+  assert.equal(session.calls.length, 2)
+  assert.deepEqual(
+    session.calls[1].patches.map((entry) => entry.id),
+    ['pt-1', 'pt-3'],
+    '只点名当前隐藏的对象，不重写可见对象',
+  )
+  assert.equal(restored.value.history.depth, 2)
+  assert.equal(visibleOf(session, 'pt-1'), true)
+  assert.equal(visibleOf(session, 'pt-3'), true)
+
+  session.undo()
+  assert.equal(visibleOf(session, 'pt-1'), false, '一次 undo 恢复全显之前的状态')
+  assert.equal(visibleOf(session, 'pt-3'), false)
+})
+
+test('三维可见性：省略 ids 用当前选中；没有选中时给可操作错误且零请求', async () => {
+  const session = createVisibilitySession({
+    document: visibilityDocument(),
+    selectedIds: ['pt-2'],
+  })
+  const { byName } = table(session)
+  const result = await call(byName, 'cad.hide_objects', {})
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls[0].patches, [{ id: 'pt-2', patch: { style: { visible: false } } }])
+
+  const empty = createVisibilitySession({ document: visibilityDocument() })
+  const failed = await call(table(empty).byName, 'cad.hide_objects', {})
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /没有给 ids/)
+  assert.equal(empty.calls.length, 0)
+
+  const missing = await call(table(createVisibilitySession({ document: visibilityDocument() })).byName, 'cad.isolate_objects', {
+    ids: ['pt-404'],
+  })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /^cad-object-not-found/)
+})

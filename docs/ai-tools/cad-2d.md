@@ -6,8 +6,8 @@
 
 ## 先看再改
 
-- `cad.get_state`：当前工具、选中 id、图元数、图层/隐藏、捕捉/正交/栅格开关、当前空间。
-- `cad.query_entities`：按图层/种类/包围盒查 id；**不要猜 id**。
+- `cad.get_state`：当前工具、选中 id、图元数、图层隐藏、对象级隐藏数（`hiddenObjectCount`）、捕捉/正交/栅格开关、当前空间。
+- `cad.query_entities`：按图层/种类/包围盒查 id，每行带 `hidden`（对象级隐藏）；**不要猜 id**。
 - `cad.intersections`：选中（或 ids）两两求交，只读；打断前先看交点在哪。
 - `cad.layers` / `cad.layouts` / `cad.xref_list`：图层、布局视口、外部参照的只读快照。
 
@@ -59,6 +59,17 @@ INSERT 的 ATTRIB 随插入变换显示在视口里（只读文本）；属性�
   **颜色是图纸数据**（P325）：随「保存」写进 DXF 图层表，重开同一张图颜色不变；
   读到的索引色（DXF ACI）会以 `#rrggbb` 显示、写回仍按索引色。
 - **隐藏图层不参与绘制、选择、捕捉**；移动前先确认目标层是可见的，否则 `cad.move` 会改到"看不见"的图元上。
+- 图层级与对象级是**两条并列真相**：`cad.set_layer_visibility` 只管图层，`cad.hide_objects` / `cad.isolate_objects` 只管对象；`cad.show_all` 只清对象级。
+
+## 对象级隐藏 / 隔离 / 全显（视图状态）
+
+- `cad.hide_objects`：隐藏 `ids`（省略 = 当前选中）。
+- `cad.isolate_objects`：只显示 `ids`（省略 = 当前选中），其余对象级隐藏；用 `cad.show_all` 退出隔离。
+- `cad.show_all`：**只清对象级隐藏**；图层级隐藏（`cad.set_layer_visibility` / `cad.layers`）是另一条真相，不会被它恢复。
+- 三者都是 `impact: read`：隐藏是**视图状态**——不写 transaction、不进撤销栈、不写 DXF。`cad.undo` 不会恢复隐藏（历史深度也不变）；保存再打开也不会有隐藏残留。这与三维 `style.visible`（持久化文档数据、可 undo）**故意不统一**，见下节能力矩阵。
+- 隐藏后不可点选/框选/捕捉：绘制、命中测试、框选、捕捉、全选都走 `visibleEntities()`，同时过滤图层级与对象级。隐藏会把被隐藏对象移出选中集（与隐藏图层同口径，避免"看不见却能动"）。
+- 读侧：`cad.get_state` 给 `hiddenObjectCount`；`cad.query_entities` 每行带 `hidden`。**图层级隐藏的图元不出现在 query 结果里；对象级隐藏的会出现并标 `hidden=true`**，便于先认出 id 再决定是否 `cad.show_all`。
+- 与图层隐藏同口径：用 `ids` 显式点名仍能让改动类工具处理隐藏对象（代码层不拦），但模型看不见它——改之前先 `cad.show_all` 或确认目标。
 
 ## 图纸单位（`$INSUNITS`）
 
@@ -75,6 +86,7 @@ INSERT 的 ATTRIB 随插入变换显示在视口里（只读文本）；属性�
 | 图纸单位 | **支持**：`cad.set_units`（`$INSUNITS` 0..20），保存写回 DXF | **不支持改**：`units: 'm'` 是字面量，模型只支持米 |
 | 文档级 `userStrings` / `userData` | **不支持**：DXF 没有该通道 | **支持**：三维文档级元数据工具（见 [cad-geometry](cad-geometry.md) 的 4.2） |
 | 对象级元数据 | **不支持**：DXF 无对象通道 | 支持（4.1/4.2） |
+| 对象级显隐 | **视图状态**：`cad.hide_objects` / `cad.isolate_objects` / `cad.show_all`；不写盘、不进 undo、隐藏后不可拾取 | **持久化文档数据**：`style.visible`（`cad.update_objects` 或同名便捷包装），一批一条 undo、随存档持久化 |
 
 反过来三维也没有 `$INSUNITS` 这种“图纸单位”概念：它只有模型单位米。两边各自缺什么，是数据格式的能力边界，不是工具忘了注册。
 
@@ -124,7 +136,8 @@ P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类
 
 ## 对象属性与元数据（本 profile 无工具）
 
-- 二维图纸**没有**对象级 `userStrings` / `userData`，也没有对象级 `style{color,visible,locked}`：DXF 的对象只有图层归属与几何/文字属性。颜色、显隐、锁定都在**图层**上，用 `cad.set_layer_color` / `cad.set_layer_visibility` / `cad.layers`。
+- 二维图纸**没有**对象级 `userStrings` / `userData`，也没有**可持久化**的对象级 `style{color,visible,locked}`：DXF 的对象只有图层归属与几何/文字属性。颜色与锁定在**图层**上，用 `cad.set_layer_color` / `cad.layers`。
+- 对象级**显隐**只有视图状态工具（`cad.hide_objects` / `cad.isolate_objects` / `cad.show_all`）：不写盘、不进 undo，见上节；它不改变 DXF 里任何对象属性。
 - 因此本 profile **不注册**三维那套通用对象属性 patch 工具（见 [cad-geometry](cad-geometry.md) 的 4.1 与能力矩阵）。需要“改一批图元的名称/颜色/元数据”时不要去找它，按图层或 `cad.update_text` 处理；`cad.query_entities` 的输出也不会出现 `hasUserData` 字段。
 - 图元级能改且**写盘持久**的属性只有：所属图层（`cad.set_layer`）、文字内容（`cad.update_text`）、文字/标注样式（属性面板或 `cad.annotate` 的样式参数）。
 
@@ -132,9 +145,10 @@ P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类
 
 - **布局空间不能改模型几何**：`cad.annotate`、`cad.move` 等在布局空间会失败并提示先切模型空间；布局里只能改视口。
 - **夹具图纸没有文件路径**：`cad.file_save` 失败是预期行为，不是工具坏了。
-- **一次工具调用 = 一条撤销**：批量操作失败时不会留下半截改动；但布局/编组/参照是非图元状态，不受 undo 覆盖。
+- **文档写工具一次调用 = 一条撤销**：批量操作失败时不会留下半截改动；但布局/编组/参照是非图元状态，不受 undo 覆盖。**可见性三个工具（`cad.hide_objects` / `cad.isolate_objects` / `cad.show_all`）改的是视图状态，根本不进撤销栈**。
+- **对象级隐藏不写盘**：`cad.hide_objects` 后保存 DXF 再打开，隐藏状态不会残留（DXF 没有可靠的对象级显隐通道）；需要“文件里也看不见”时请删除图元或按业务流程处理。
 - **不要用像素坐标**：所有点都是图纸世界坐标；从 `cad.query_entities` 拿图元后按几何算。
 
 ## 相关工具（真实名）
 
-`cad.get_state`、`cad.set_units`、`cad.query_entities`、`cad.intersections`、`cad.create_line`、`cad.create_entities`、`cad.update_text`、`cad.move`、`cad.copy`、`cad.rotate`、`cad.scale`、`cad.mirror`、`cad.delete`、`cad.array_rect`、`cad.array_polar`、`cad.break`、`cad.trim`、`cad.extend`、`cad.fillet`、`cad.chamfer`、`cad.explode`、`cad.divide`、`cad.measure`、`cad.break_at_intersections`、`cad.batch_trim`、`cad.batch_extend`、`cad.layers`、`cad.create_layer`、`cad.set_current_layer`、`cad.set_layer`、`cad.set_layer_visibility`、`cad.set_layer_color`、`cad.annotate`、`cad.create_layout`、`cad.rename_layout`、`cad.delete_layout`、`cad.create_viewport`、`cad.update_viewport`、`cad.delete_viewport`、`cad.set_space`、`cad.layouts`、`cad.export_layout`、`cad.xref_attach`、`cad.xref_list`、`cad.xref_reload`、`cad.xref_unload`、`cad.xref_detach`、`cad.xref_bind`、`cad.file_open`、`cad.file_save`、`cad.file_save_as`、`cad.clipboard`、`cad.group`、`cad.set_snap`、`cad.set_ortho`、`cad.set_grid`、`cad.undo`、`cad.redo`、`cad.fit_view`、`cad.select`
+`cad.get_state`、`cad.set_units`、`cad.query_entities`、`cad.intersections`、`cad.create_line`、`cad.create_entities`、`cad.update_text`、`cad.move`、`cad.copy`、`cad.rotate`、`cad.scale`、`cad.mirror`、`cad.delete`、`cad.array_rect`、`cad.array_polar`、`cad.break`、`cad.trim`、`cad.extend`、`cad.fillet`、`cad.chamfer`、`cad.explode`、`cad.divide`、`cad.measure`、`cad.break_at_intersections`、`cad.batch_trim`、`cad.batch_extend`、`cad.layers`、`cad.create_layer`、`cad.set_current_layer`、`cad.set_layer`、`cad.set_layer_visibility`、`cad.set_layer_color`、`cad.hide_objects`、`cad.isolate_objects`、`cad.show_all`、`cad.annotate`、`cad.create_layout`、`cad.rename_layout`、`cad.delete_layout`、`cad.create_viewport`、`cad.update_viewport`、`cad.delete_viewport`、`cad.set_space`、`cad.layouts`、`cad.export_layout`、`cad.xref_attach`、`cad.xref_list`、`cad.xref_reload`、`cad.xref_unload`、`cad.xref_detach`、`cad.xref_bind`、`cad.file_open`、`cad.file_save`、`cad.file_save_as`、`cad.clipboard`、`cad.group`、`cad.set_snap`、`cad.set_ortho`、`cad.set_grid`、`cad.undo`、`cad.redo`、`cad.fit_view`、`cad.select`
