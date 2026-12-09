@@ -64,6 +64,7 @@ import {
   membersBatchUpdateRequest,
   createMemberFromCoordsRequest,
   membersRequest,
+  solidMemberCreateRequest,
   updateMemberFromCoordsRequest,
   mirrorRequest,
   jointPatchRequest,
@@ -1179,6 +1180,282 @@ function surfaceSummary(
     cornerCount,
     triangle: cornerCount === 3,
   }
+}
+
+/* ─────────────── 体块（solid）与索（cable）构件（阶段 4） ─────────────── */
+
+/**
+ * 索 / 体块**不接受**的 frame 专属字段。
+ *
+ * 工具 schema 里没有这些键，但网关的 `validateArgs` 只校验**声明过**的参数
+ * （`additionalProperties: true`，见 `bio-core/src/tools.ts`），调用方仍可能把
+ * `beta` / `segments` 递进来。静默丢弃会让模型以为"给了释放所以两端铰接"已经
+ * 生效，而求解器只算一根只受拉二力杆 / 一个实体单元——所以显式拒绝。
+ */
+const CABLE_FORBIDDEN_FIELDS = [
+  'segments',
+  'beta',
+  'plasticHinge',
+  'surface',
+  'interiorJoints',
+  'stiffness',
+] as const
+
+/** 体块同样不接受这些框架字段（朝向由顶点顺序表达；没有端部 / 分段 / 铰）。 */
+const SOLID_FORBIDDEN_FIELDS = [
+  'beta',
+  'offsets',
+  'releases',
+  'segments',
+  'plasticHinge',
+  'surface',
+  'interiorJoints',
+  'stiffness',
+  'taper',
+  'taperSegments',
+] as const
+
+/** 参数里出现了不允许的字段时抛领域错误（失败不记历史、不写文档）。 */
+function rejectFields(
+  args: Record<string, unknown>,
+  forbidden: readonly string[],
+  code: string,
+  explanation: string,
+): void {
+  const present = forbidden.filter((key) => args[key] !== undefined)
+  if (present.length === 0) return
+  throw new ToolDomainError(`${code}: ${explanation}（收到 ${present.join('、')}）`)
+}
+
+/**
+ * `struct.add_solid_member`：新建**体块构件**（4 顶点四面体 / 8 顶点六面体）。
+ *
+ * 体块没有点画入口（`DRAWABLE_MEMBER_KINDS` 只含 frame / surface / cable），
+ * 但模型层与派生一直支持 solid：`joints` 4 → tet4、8 → hex8，截面只提供材料
+ * （E / ν / ρ），朝向由顶点顺序表达。本工具把这条能力开放给 AI：**只收 joints**
+ * （顶点是文档结点身份，不按坐标重新吸附），校验与写入走
+ * `solidMemberCreateRequest`（与 store 入口守卫同一套引用 / 族校验）。
+ */
+function addSolidMemberTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.add_solid_member',
+    impact: 'reversible',
+    description:
+      '新建一个**体块构件**：4 个 joint（tet4 四面体）或 8 个 joint（hex8 六面体）+ 体块截面 id' +
+      '（可选名称）。顶点顺序即内核结点顺序（右手法则，负体积会被拒绝）；' +
+      '体块截面只提供材料（E / ν / ρ），没有 A / I / 厚度。' +
+      '一次调用 = 1 步历史（Ctrl+Z / struct.undo 可撤销）。' +
+      '新建前请用 struct.get_document 查体块截面 id、用 struct.list_joints 查结点 id。',
+    parameters: {
+      joints: {
+        type: 'array' as const,
+        required: true as const,
+        items: { type: 'number' as const },
+        description:
+          '恰好 4 个或 8 个 joint id（顶点顺序即内核结点顺序：tet4 基面 1-2-3、顶点 4；' +
+          'hex8 底面 1-2-3-4 + 顶面 5-6-7-8 一一对应）；不重复、必须已存在',
+      },
+      solidSectionId: {
+        type: 'string' as const,
+        required: true as const,
+        description:
+          '体块截面 id（v8 字符串，如 sec-3；必须在 solidSections 里，family=solid，' +
+          '只有 materialId）',
+      },
+      name: { type: 'string' as const, description: '构件名称（可选）' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          kind: { type: 'string', required: true },
+          joints: {
+            type: 'array',
+            required: true,
+            items: { type: 'number' },
+            description: '体块构件引用的 joint id（顺序即顶点顺序）',
+          },
+          vertexCount: {
+            type: 'number',
+            required: true,
+            description: '4 = tet4 四面体，8 = hex8 六面体',
+          },
+        },
+      },
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            `已新建体块构件 #${value.ids[0] ?? 0}` +
+            `（${value.vertexCount} 顶点 → ${value.vertexCount === 4 ? 'tet4' : 'hex8'}）；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      rejectFields(
+        args as unknown as Record<string, unknown>,
+        SOLID_FORBIDDEN_FIELDS,
+        'solid-field-not-applicable',
+        '体块没有 beta / 端部刚臂 / 释放 / 分段 / 塑性铰 / 面行为这些框架语义，' +
+          '朝向由 vertices（joint 顺序）表达；静默忽略会让你以为它们已经生效。' +
+          '请删除这些字段，或把构件改成 frame 按梁柱算',
+      )
+      const { value, recorded, session } = runEdit(
+        deps,
+        '新建体块构件',
+        (analysis) =>
+          solidMemberCreateRequest(analysis, {
+            joints: args.joints,
+            sectionId: args.solidSectionId,
+            ...(args.name === undefined ? {} : { name: args.name }),
+          }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('新建体块构件被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const id = value.id ?? 0
+      return {
+        ...summarize(analysis, session, {
+          changed: recorded ? 1 : 0,
+          ids: [id],
+          fields: ['joints', 'sectionId', ...(args.name === undefined ? [] : ['name'])],
+          recorded,
+          note: `已新建体块构件 #${id}（${args.joints.length} 顶点）`,
+        }),
+        kind: 'solid',
+        joints: [...(value.joints ?? []).map((joint) => joint.id)],
+        vertexCount: args.joints.length,
+      }
+    },
+  })
+}
+
+/**
+ * `struct.add_cable_member`：新建**索构件**（只受拉二力杆 + 几何非线性）。
+ *
+ * 索的文档形状是 `kind:'cable'` + 恰好 2 个 joint + 索截面（材料 + 面积）+ 可选
+ * `prestrain`（ε0，负 = 预张）。写入走 `createMemberFromCoordsRequest`——与
+ * `POST /api/struct/members` create 同一套解析器（截面族、prestrain 范围、
+ * 两端不重合、文档自洽都在那里判）。本工具层只补两件 HTTP 入口不做的事：
+ *
+ *  1. joints 个数先按**索**的语义报（否则错误会退化成"框架构件必须有两个端点"）；
+ *  2. 显式拒绝 frame 专属字段并说明"索只受拉"。
+ */
+function addCableMemberTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.add_cable_member',
+    impact: 'reversible',
+    description:
+      '新建一根**索构件**：恰好 2 个 joint + 索截面 id + 可选 prestrain（ε0，负 = 预张）。' +
+      '索只受拉、不传递弯矩 / 扭矩 / 剪力，必须引用索截面（cableSections：材料 + 面积，无 I / J）；' +
+      '不接受 segments / beta / plasticHinge / surface / interiorJoints / stiffness 等框架字段。' +
+      'prestrain 必须有限且 > −1（无应力长度 L0·(1+ε0) 在 ε0 ≤ −1 时为 0 或负）。' +
+      '索只能在非线性静力（或弧长法）里求解；一次调用 = 1 步历史。',
+    parameters: {
+      joints: {
+        type: 'array' as const,
+        required: true as const,
+        items: { type: 'number' as const },
+        description: '恰好 2 个 joint id（i → j，按文档结点身份；两端不能重合）',
+      },
+      cableSectionId: {
+        type: 'string' as const,
+        required: true as const,
+        description: '索截面 id（v8 字符串，如 sec-2；必须在 cableSections 里，area > 0）',
+      },
+      name: { type: 'string' as const, description: '构件名称（可选）' },
+      prestrain: {
+        type: 'number' as const,
+        description:
+          '索的均匀初始（无应力）应变 ε0（无量纲）：负值 = 预张（无应力长度变短、轴力为拉），' +
+          '正值 = 预压（会立即松弛）；省略 = 0；必须 > −1。预张通常取 −0.001 ~ −0.01',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          kind: { type: 'string', required: true },
+          joints: {
+            type: 'array',
+            required: true,
+            items: { type: 'number' },
+            description: '索构件的 i / j 两端 joint id',
+          },
+          prestrain: {
+            type: 'number',
+            description: '写入的 ε0（省略 = 0，不写该键）',
+          },
+        },
+      },
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            `已新建索构件 #${value.ids[0] ?? 0}` +
+            (value.prestrain === undefined ? '' : `（ε0=${String(value.prestrain)}，负值 = 预张）`) +
+            `；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      rejectFields(
+        args as unknown as Record<string, unknown>,
+        CABLE_FORBIDDEN_FIELDS,
+        'cable-field-not-applicable',
+        '索（cable）只受拉、不传递弯矩 / 扭矩 / 剪力，也没有端部释放 / 刚臂 / 变截面 / ' +
+          '塑性铰 / 分段 / 内部连接点 / 面行为这些语义；静默忽略会让你以为它们已经生效。' +
+          '请删除这些字段，或把构件改成 frame 按梁柱算',
+      )
+      if (args.joints.length !== 2) {
+        throw new ToolDomainError(
+          `member-joints-count-invalid: 索（cable）需要恰好 2 个 joint（i → j），` +
+            `实际 ${args.joints.length} 个；索是单单元二力杆，多段请拆成多根索构件。`,
+        )
+      }
+      const { value, recorded, session } = runEdit(
+        deps,
+        '新建索构件',
+        (analysis) =>
+          createMemberFromCoordsRequest(analysis, {
+            member: {
+              kind: 'cable',
+              joints: args.joints,
+              sectionId: args.cableSectionId,
+              ...(args.name === undefined ? {} : { name: args.name }),
+              ...(args.prestrain === undefined ? {} : { prestrain: args.prestrain }),
+            },
+          }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('新建索构件被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const id = value.id ?? 0
+      return {
+        ...summarize(analysis, session, {
+          changed: recorded ? 1 : 0,
+          ids: [id],
+          fields: [
+            'joints',
+            'sectionId',
+            ...(args.prestrain === undefined ? [] : ['prestrain']),
+            ...(args.name === undefined ? [] : ['name']),
+          ],
+          recorded,
+          note:
+            `已新建索构件 #${id}` +
+            (args.prestrain === undefined
+              ? ''
+              : `（ε0=${String(args.prestrain)}${args.prestrain < 0 ? '，预张' : ''}）`),
+        }),
+        kind: 'cable',
+        joints: [...(value.joints ?? []).map((joint) => joint.id)],
+        ...(args.prestrain === undefined ? {} : { prestrain: args.prestrain }),
+      }
+    },
+  })
 }
 
 /**
@@ -4342,6 +4619,8 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     deleteMembersTool(deps),
     addMemberTool(deps),
     addSurfaceMemberTool(deps),
+    addSolidMemberTool(deps),
+    addCableMemberTool(deps),
     addJointTool(deps),
     deleteJointTool(deps),
     deleteJointsTool(deps),
@@ -4381,6 +4660,8 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.delete_members',
   'struct.add_member',
   'struct.add_surface_member',
+  'struct.add_solid_member',
+  'struct.add_cable_member',
   'struct.add_joint',
   'struct.delete_joint',
   'struct.delete_joints',

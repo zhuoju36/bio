@@ -988,10 +988,14 @@ export function sectionDefinitionRequest(
           (category === 'cable' && member.kind === 'cable')),
     )
     if (references.length > 0) {
+      // 引用方列出前 8 个构件 id：模型据此能直接改 `sectionId`，不必再猜"是哪几根"。
+      // 超过 8 根只报数量，避免一条错误消息随模型规模膨胀。
+      const shown = references.slice(0, 8).map((member) => `#${member.id}`).join('、')
       return fail(
         'definition-in-use',
         `${categoryLabel} ${section.name} 被 ${references.length} 根构件引用，不能删除。` +
-          '请先把这些构件的截面改到别的定义，再删除。',
+          '请先把这些构件的截面改到别的定义，再删除。' +
+          `（引用方：${shown}${references.length > 8 ? ` 等 ${references.length} 根` : ''}）`,
         'id',
       )
     }

@@ -46,6 +46,7 @@ import {
   STRUCT_MATERIAL_KINDS,
 } from '@building-in-one/bio-struct-analysis'
 import type {
+  CableSection,
   FrameSection,
   SectionPart,
   SolidSection,
@@ -91,6 +92,7 @@ export const DEFINITION_KINDS = [
   'frame-section',
   'surface-section',
   'solid-section',
+  'cable-section',
   'load-pattern',
   'load-case',
   'load-combination',
@@ -161,7 +163,7 @@ const SECTION_OUTPUT_FIELDS = {
   category: {
     type: 'string' as const,
     required: true as const,
-    description: '截面类别：frame（框架）/ surface（面）/ solid（体块）',
+    description: '截面类别：frame（框架）/ surface（面）/ solid（体块）/ cable（索）',
   },
   name: { type: 'string' as const, description: '截面名（delete 时取操作前文档，读不到则省略）' },
 } as const
@@ -507,7 +509,19 @@ const SECTION_PART_GEOMETRY_PARAMS = {
 
 const SECTION_KIND_DESCRIPTION =
   '截面类别：frame（框架截面：均匀单 part 或 composite SRC/CFST）/ surface（面截面：单 rect part + thickness）/ ' +
-  'solid（体块截面：只有 materialId）。v8 的截面 id 是字符串（sec-N），材料在 part 里。'
+  'solid（体块截面：只有 materialId）/ cable（索截面：materialId + area，无 I / J / parts / 厚度）。' +
+  'v8 的截面 id 是字符串（sec-N），材料和几何在 part / materialId 里。'
+
+/** 截面族的可读名（工具摘要与错误提示共用一份，避免四族各写一遍三元表达式）。 */
+function sectionFamilyLabel(category: 'frame' | 'surface' | 'solid' | 'cable'): string {
+  return category === 'frame'
+    ? '框架截面'
+    : category === 'surface'
+      ? '面截面'
+      : category === 'cable'
+        ? '索截面'
+        : '体块截面'
+}
 
 /** 读一个有限数参数。 */
 function numberArg(value: unknown): number | undefined {
@@ -584,9 +598,10 @@ function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       '新建一条**截面定义**（v8：截面 = parts 组合，材料在 part 里）。' +
       '普通截面给 category + shape + 几何尺寸 + materialId（自动造 uniform 单 part）；' +
       '组合截面给 category=frame + kind=composite + parts 数组 + compositeType（SRC / CFST）。' +
+      '体块截面给 category=solid + materialId；索截面给 category=cable + materialId + area（m²）。' +
       '成功返回 sectionId（字符串），恰好记 1 步历史。',
     parameters: {
-      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid'], description: SECTION_KIND_DESCRIPTION },
+      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid', 'cable'], description: SECTION_KIND_DESCRIPTION },
       name: { type: 'string', required: true, description: '截面名（同类内唯一）' },
       kind: {
         type: 'string',
@@ -594,7 +609,11 @@ function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         description: '框架截面类型：uniform（恰好 1 个 part）/ composite（≥2 个 part，SRC / CFST）',
       },
       shape: { type: 'string', enum: SECTION_PART_SHAPES, description: 'uniform 框架截面的 part 形状' },
-      materialId: { type: 'string', description: 'uniform 截面 / 体块截面的材料 id（mat-N）' },
+      materialId: { type: 'string', description: 'uniform 截面 / 体块截面 / 索截面的材料 id（mat-N）' },
+      area: {
+        type: 'number',
+        description: '索截面的截面面积（**m²**，必须 > 0；界面按 mm² / cm² 显示，存储换算为 m²）',
+      },
       ...SECTION_PART_GEOMETRY_PARAMS,
       thickness: { type: 'number', description: '面截面的板厚（米，与 part 的 width / height / diameter 一致）' },
       parts: {
@@ -623,7 +642,7 @@ function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         {
           type: 'text',
           text:
-            `已新建${entityLabel(value.category === 'frame' ? '框架截面' : value.category === 'surface' ? '面截面' : '体块截面', value.name, value.sectionId)}` +
+            `已新建${entityLabel(sectionFamilyLabel(value.category as 'frame' | 'surface' | 'solid' | 'cable'), value.name, value.sectionId)}` +
             `（字段：${value.fields.join('、') || '无'}；${value.note}）`,
         },
       ],
@@ -632,7 +651,22 @@ function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       const raw: Record<string, unknown> = { name: args.name }
       const category = args.category
       const parts = partsFromArgs(args.parts)
-      if (category === 'solid') {
+      if (category === 'cable') {
+        // 索截面 = 材料 + 面积（无 I / J / parts / 厚度）：预应变是构件级属性，
+        // 不进截面（同一根索截面可用于不同张拉力的索）。
+        if (args.materialId === undefined) {
+          throw new ToolDomainError('索截面必须给 materialId（E / density 全部来自材料引用）。')
+        }
+        const area = numberArg(args.area)
+        if (area === undefined) {
+          throw new ToolDomainError(
+            '索截面必须给 area（截面面积，m²，正数）；界面按 mm² / cm² 输入，存储仍是 m²。',
+          )
+        }
+        raw['family'] = 'cable'
+        raw['materialId'] = args.materialId
+        raw['area'] = area
+      } else if (category === 'solid') {
         raw['materialId'] = args.materialId
         raw['family'] = 'solid'
       } else if (category === 'surface') {
@@ -678,7 +712,7 @@ function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         canUndo: session.historyState().canUndo,
         resultStale: resultStaleOf(analysis),
         fields: Object.keys(raw),
-        note: mutationNote(session, `已新建${category}截面「${args.name}」（id ${value.id}）`, recorded, resultStaleOf(analysis)),
+        note: mutationNote(session, `已新建${sectionFamilyLabel(category)}「${args.name}」（id ${value.id}）`, recorded, resultStaleOf(analysis)),
       }
     },
   })
@@ -690,16 +724,18 @@ function updateSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '修改一条**截面定义**（补丁语义：只给要改的字段）。可改 name / materialId（改写所有 part 的材料）/ ' +
-      'uniform 形状与尺寸 / 面厚 thickness / 直接替换 parts / 组合类型。' +
+      'uniform 形状与尺寸 / 面厚 thickness / 直接替换 parts / 组合类型；' +
+      '索截面可改 materialId / area。' +
       'v8 的 id 是字符串（sec-N）。成功恰好记 1 步历史；改截面会让引用它的构件结果失效。',
     parameters: {
       id: { type: 'string', required: true, description: '截面 id（v8 字符串，如 sec-1）' },
-      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid'], description: SECTION_KIND_DESCRIPTION },
+      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid', 'cable'], description: SECTION_KIND_DESCRIPTION },
       name: { type: 'string', description: '新名称；省略保持原值' },
-      materialId: { type: 'string', description: '替换所有 part 的材料；省略保持原值' },
+      materialId: { type: 'string', description: '替换所有 part 的材料 / 体块与索截面的材料；省略保持原值' },
       shape: { type: 'string', enum: SECTION_PART_SHAPES, description: 'uniform 框架截面换形状（须同时给完整尺寸）' },
       ...SECTION_PART_GEOMETRY_PARAMS,
       thickness: { type: 'number', description: '面截面新厚度（米）' },
+      area: { type: 'number', description: '索截面的新面积（**m²**，必须 > 0）；省略保持原值' },
       parts: {
         type: 'array',
         description: '直接替换 v8 parts 数组（组合 / 钢筋层）',
@@ -726,7 +762,7 @@ function updateSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         {
           type: 'text',
           text:
-            `已更新${entityLabel(value.category === 'frame' ? '框架截面' : value.category === 'surface' ? '面截面' : '体块截面', value.name, value.sectionId)}` +
+            `已更新${entityLabel(sectionFamilyLabel(value.category as 'frame' | 'surface' | 'solid' | 'cable'), value.name, value.sectionId)}` +
             `（字段：${value.fields.join('、') || '无'}；${value.note}）`,
         },
       ],
@@ -738,18 +774,31 @@ function updateSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         (previous) => describeOperation('/api/struct/definitions/section', { action: 'update', id: args.id }, previous),
         (analysis) => {
           const document = analysis.document()
-          const collection: readonly (FrameSection | SurfaceSection | SolidSection | undefined)[] =
+          const collection: readonly (
+            | FrameSection
+            | SurfaceSection
+            | SolidSection
+            | CableSection
+            | undefined
+          )[] =
             category === 'frame'
               ? document.frameSections
               : category === 'surface'
                 ? document.surfaceSections
-                : document.solidSections
+                : category === 'cable'
+                  ? document.cableSections
+                  : document.solidSections
           const existing = collection.find((item) => item?.id === args.id)
           if (existing === undefined) {
             return sectionDefinitionRequest(analysis, category, { action: 'update', id: args.id })
           }
           const raw: Record<string, unknown> = { name: existing.name }
-          if (category === 'solid') {
+          if (category === 'cable') {
+            const cable = existing as CableSection
+            raw['family'] = 'cable'
+            raw['materialId'] = args.materialId ?? cable.materialId
+            raw['area'] = args.area ?? cable.area
+          } else if (category === 'solid') {
             raw['materialId'] = args.materialId ?? (existing as SolidSection).materialId
           } else if (category === 'surface') {
             const surface = existing as SurfaceSection
@@ -819,18 +868,18 @@ function deleteSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.delete_section',
     impact: 'reversible',
     description:
-      '删除一条**截面定义**。仍被同族构件引用时**拒绝删除**并列出引用数（不级联清空引用）。' +
+      '删除一条**截面定义**。仍被同族构件引用时**拒绝删除**并列出引用数与引用名（不级联清空引用）。' +
       'v8 的 id 是字符串（sec-N）。成功恰好记 1 步历史。',
     parameters: {
       id: { type: 'string', required: true, description: '截面 id（v8 字符串，如 sec-1）' },
-      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid'], description: SECTION_KIND_DESCRIPTION },
+      category: { type: 'string', required: true, enum: ['frame', 'surface', 'solid', 'cable'], description: SECTION_KIND_DESCRIPTION },
     },
     output: {
       schema: SECTION_OUTPUT,
       render: (_args, value) => [
         {
           type: 'text',
-          text: `已删除${entityLabel(value.category === 'frame' ? '框架截面' : value.category === 'surface' ? '面截面' : '体块截面', value.name, value.sectionId)}；${value.note}`,
+          text: `已删除${entityLabel(sectionFamilyLabel(value.category as 'frame' | 'surface' | 'solid' | 'cable'), value.name, value.sectionId)}；${value.note}`,
         },
       ],
     },
@@ -846,7 +895,9 @@ function deleteSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
               ? document.frameSections
               : args.category === 'surface'
                 ? document.surfaceSections
-                : document.solidSections
+                : args.category === 'cable'
+                  ? document.cableSections
+                  : document.solidSections
           name = (collection as readonly { id: string; name: string }[]).find((item) => item.id === args.id)?.name
           return sectionDefinitionRequest(analysis, args.category, { action: 'delete', id: args.id })
         },
@@ -1552,14 +1603,14 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '列出文档里的**定义**（v8）：材料（elastic.E kPa / density kN/m³ / design 强度）、框架截面（parts 组合 + 组合类型）、' +
-      '面截面（厚度 + 单 part）、体块截面（materialId）、荷载样式 / 工况 / 组合。' +
+      '面截面（厚度 + 单 part）、体块截面（materialId）、索截面（materialId + area m²）、荷载样式 / 工况 / 组合。' +
       '分页：limit（每个种类 1–500，缺省 100）+ offset；kind 可只取一类。' +
       '写任何定义前先用它确认真实 id（字符串）/ 名字；只读，可安全重试。',
     parameters: {
       kind: {
         type: 'string',
         enum: DEFINITION_KINDS,
-        description: '只列这一类定义；省略 = 七类都列',
+        description: '只列这一类定义；省略 = 八类都列',
       },
       limit: {
         type: 'number',
@@ -1589,6 +1640,7 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
               frameSections: { type: 'number', required: true },
               surfaceSections: { type: 'number', required: true },
               solidSections: { type: 'number', required: true },
+              cableSections: { type: 'number', required: true },
               loadPatterns: { type: 'number', required: true },
               loadCases: { type: 'number', required: true },
               loadCombinations: { type: 'number', required: true },
@@ -1647,6 +1699,22 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
               },
             },
           },
+          cableSections: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+                materialId: { type: 'string', required: true },
+                area: {
+                  type: 'number',
+                  required: true,
+                  description: '截面面积 A（m²，正数；索只用 EA 与 ε0）',
+                },
+              },
+            },
+          },
           patterns: {
             type: 'array',
             items: {
@@ -1701,6 +1769,7 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         if (value.frameSections !== undefined) parts.push(`框架截面 ${value.frameSections.length}/${value.counts.frameSections}`)
         if (value.surfaceSections !== undefined) parts.push(`面截面 ${value.surfaceSections.length}/${value.counts.surfaceSections}`)
         if (value.solidSections !== undefined) parts.push(`体块截面 ${value.solidSections.length}/${value.counts.solidSections}`)
+        if (value.cableSections !== undefined) parts.push(`索截面 ${value.cableSections.length}/${value.counts.cableSections}`)
         if (value.patterns !== undefined) parts.push(`荷载样式 ${value.patterns.length}/${value.counts.loadPatterns}`)
         if (value.cases !== undefined) parts.push(`荷载工况 ${value.cases.length}/${value.counts.loadCases}`)
         if (value.combinations !== undefined) parts.push(`荷载组合 ${value.combinations.length}/${value.counts.loadCombinations}`)
@@ -1726,6 +1795,11 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         }
         for (const section of value.solidSections ?? []) {
           detail.push(`体块截面 ${section.id}「${section.name}」材料=${section.materialId}`)
+        }
+        for (const section of value.cableSections ?? []) {
+          detail.push(
+            `索截面 ${section.id}「${section.name}」A=${String(section.area)}m² 材料=${section.materialId}`,
+          )
         }
         for (const pattern of value.patterns ?? []) {
           detail.push(
@@ -1771,6 +1845,7 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         frameSections: document.frameSections.length,
         surfaceSections: document.surfaceSections.length,
         solidSections: document.solidSections.length,
+        cableSections: document.cableSections.length,
         loadPatterns: document.patterns.length,
         loadCases: document.loadCases.length,
         loadCombinations: document.loadCombinations.length,
@@ -1821,6 +1896,16 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
                 id: section.id,
                 name: section.name,
                 materialId: section.materialId,
+              })),
+            }
+          : {}),
+        ...(wants('cable-section')
+          ? {
+              cableSections: page(document.cableSections).map((section) => ({
+                id: section.id,
+                name: section.name,
+                materialId: section.materialId,
+                area: section.area,
               })),
             }
           : {}),

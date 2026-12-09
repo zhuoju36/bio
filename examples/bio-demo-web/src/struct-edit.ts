@@ -93,6 +93,8 @@ import {
   isGroupMembership,
   isMemberJointCountValid,
   memberJointCountsOf,
+  SOLID_VERTEX_COUNTS,
+  solidVolumeIssue,
   isSurfaceBehavior,
   isSurfaceKind,
   nodeKey,
@@ -6491,6 +6493,248 @@ export function createMemberFromCoordsRequest(
   payload: unknown,
 ): StructEditResult {
   return createMember(service, payload, { allowCoordinates: true })
+}
+
+/**
+ * **体块构件（solid）的 joints 入口**（AI 工具 `struct.add_solid_member` 使用）。
+ *
+ * ## 为什么单列一个入口，而不是复用 `createMember`
+ *
+ * 点画 / HTTP 的 `POST /api/struct/members` create 只接受
+ * `DRAWABLE_MEMBER_KINDS`（frame / surface / cable）：体块的顶点编辑归
+ * P5.1b / P6，接口面暂不开放（`parseMemberDefinition` 对 `kind:'solid'` 报
+ * `member-kind-invalid`，有测试锁住这个拒绝）。但**模型层早就支持 solid**：
+ * `store.addMemberV8` 的入口守卫会校验 joint 个数（文档表 4 / 6 / 8）、引用存在、
+ * 不重复、截面族必须 solid；派生只接通 4 → tet4、8 → hex8（6 顶点楔形是文档
+ * 预留）。AI 没有理由只能建梁柱与面，所以这里给一个**只收 joints** 的创建入口
+ * （并把个数收窄到派生能接通的 4 / 8）。
+ *
+ * ## 与其它构件入口同一套口径
+ *
+ *  - 校验顺序与错误码沿用构件入口：`member-joints-count-invalid` /
+ *    `member-joint-missing` / `member-joints-duplicate` /
+ *    `member-section-missing` / `section-kind-mismatch` / `member-name-invalid`；
+ *  - 写完仍由 store 的 `#assertMemberV8Definition` 收口（本函数只补"字段级
+ *    错误一次列全"，不重写 store 的引用 / 族校验）；
+ *  - 失败零写入（校正在 `service.edit` 之前），成功恰好一条 store 命令 = 一步历史。
+ *
+ * 请求体形状：`{ joints: [id...], sectionId: 'sec-N', name?: string }`。
+ */
+export function solidMemberCreateRequest(
+  service: StructEditService,
+  member: unknown,
+): StructEditResult {
+  if (!isRecord(member)) {
+    return fail([
+      issue(
+        'member-invalid',
+        `新建体块需要 member 对象（实际 ${describeValue(member)}）：` +
+          '形如 { "joints": [1,2,3,4], "sectionId": "sec-3" }。',
+        'member',
+      ),
+    ])
+  }
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，点画写入会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再画构件。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const parsedJoints = parseJointIds(member['joints'], 'member.joints')
+  if (!parsedJoints.ok) return fail(parsedJoints.issues)
+  // 文档层的 joint 表允许 4 / 6 / 8（6 是计划 §3 预留的楔形），但**派生只接通
+  // 4 → tet4、8 → hex8**（`SOLID_VERTEX_COUNTS`），6 会在派生入口
+  // `view-solid-joints-invalid` 失败。创建入口只放行能派生的两种。
+  if (!SOLID_VERTEX_COUNTS.includes(parsedJoints.ids.length as 4 | 8)) {
+    return fail([
+      issue(
+        'member-joints-count-invalid',
+        `体块（solid）需要 4 或 8 个 joint（4 → tet4 四面体、8 → hex8 六面体），` +
+          `实际 ${parsedJoints.ids.length} 个；顶点个数决定派生单元类型，` +
+          '不能按最近的形状静默解释（6 顶点楔形是文档预留、派生尚未接通）。',
+        'member.joints',
+      ),
+    ])
+  }
+
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const issues: StructEditIssue[] = []
+  const seen = new Set<number>()
+  const infos: JointV7Info[] = []
+  const coords: Point3[] = []
+  for (const [index, id] of parsedJoints.ids.entries()) {
+    const joint = jointById.get(id)
+    if (joint === undefined) {
+      issues.push(
+        issue(
+          'member-joint-missing',
+          `member.joints[${index}]=${id} 不在当前文档中；请先 POST /api/struct/joints 建点，` +
+            '或改用已有节点编号。',
+          `member.joints[${index}]`,
+        ),
+      )
+      continue
+    }
+    if (seen.has(id)) {
+      issues.push(
+        issue(
+          'member-joints-duplicate',
+          `member.joints[${index}]=${id} 与前一个引用重复：同一个结点不能在体块单元里出现两次` +
+            '（会得到零体积 / 退化单元）。请为每个顶点用不同的 joint。',
+          `member.joints[${index}]`,
+        ),
+      )
+      continue
+    }
+    seen.add(id)
+    infos.push(jointInfoOf(joint, { created: false }))
+    coords.push([joint.coords[0], joint.coords[1], joint.coords[2]])
+  }
+
+  // 体块几何病态在**写入前**判（判据与派生 `solidVertices` 同一份）：
+  // store 入口只查 joint id 的个数 / 存在 / 重复，不做坐标级的体积判据；而
+  // `addMemberV8` 的刷新把派生失败吞掉，坏体块会"存得进去、算不出来"。
+  if (issues.length === 0) {
+    let duplicate: readonly [number, number] | undefined
+    for (let i = 0; i < coords.length && duplicate === undefined; i += 1) {
+      for (let j = i + 1; j < coords.length; j += 1) {
+        const first = coords[i]
+        const second = coords[j]
+        if (first !== undefined && second !== undefined && nodeKey(first) === nodeKey(second)) {
+          duplicate = [i, j]
+          break
+        }
+      }
+    }
+    if (duplicate !== undefined) {
+      const [i, j] = duplicate
+      issues.push(
+        issue(
+          'member-vertices-duplicate',
+          `体块的第 ${i + 1} 个与第 ${j + 1} 个顶点在结点容差内重合：派生会把它们合并成` +
+            '同一结点、单元退化（零体积）。同一个结点不能在单元里出现两次。',
+          'member.joints',
+        ),
+      )
+    }
+  }
+  if (issues.length === 0) {
+    const volumeIssue = solidVolumeIssue(coords)
+    if (volumeIssue !== undefined) {
+      issues.push(
+        issue(
+          'member-vertices-degenerate',
+          `体块的顶点几何退化：` +
+            (volumeIssue === 'inverted'
+              ? '有符号体积为负——顶点顺序反了（左手系）。'
+              : '有符号体积为零或近零——顶点共面 / 共线 / 重合。') +
+            'femrs 对 Jacobian 取绝对值、不会报错，但结果不可解释。' +
+            '请按右手法则重排：tet4 基面 1-2-3 自顶点 4 看逆时针；' +
+            'hex8 底面 1-2-3-4 自外法向看逆时针、顶面 5-6-7-8 与底面一一对应。',
+          'member.joints',
+        ),
+      )
+    }
+  }
+
+  const rawSectionId = member['sectionId']
+  const sectionId =
+    typeof rawSectionId === 'string' && rawSectionId.length > 0 ? rawSectionId : undefined
+  if (sectionId === undefined) {
+    issues.push(
+      issue(
+        'member-section-missing',
+        '体块构件没有 sectionId：v8 的体块截面只有 materialId，体块刚度（E / ν / ρ）全部来自它。' +
+          '请先用 struct.add_section（category:"solid"）建一条体块截面。',
+        'member.sectionId',
+      ),
+    )
+  } else if (!document.solidSections.some((candidate) => candidate.id === sectionId)) {
+    const otherFamily = (['frame', 'surface', 'cable'] as const).find((family) =>
+      (family === 'frame'
+        ? document.frameSections
+        : family === 'surface'
+          ? document.surfaceSections
+          : document.cableSections
+      ).some((candidate) => candidate.id === sectionId),
+    )
+    if (otherFamily !== undefined) {
+      issues.push(
+        issue(
+          'section-kind-mismatch',
+          `截面 ${JSON.stringify(sectionId)} 属于另一族（${otherFamily}）：` +
+            '体块构件只能引用体块截面（solidSections）：体块的刚度只由材料 E / ν 与顶点几何决定，' +
+            '框架 / 面 / 索截面派生不出实体单元。',
+          'member.sectionId',
+        ),
+      )
+    } else {
+      issues.push(
+        issue(
+          'member-section-missing',
+          `截面 ${JSON.stringify(sectionId)} 不是当前文档里的体块截面（可能已被删除）。` +
+            `可用体块截面：${
+              document.solidSections
+                .map((candidate) => `${JSON.stringify(candidate.id)} ${candidate.name}`)
+                .join('、') || '（没有）'
+            }。`,
+          'member.sectionId',
+        ),
+      )
+    }
+  }
+
+  const rawName = member['name']
+  if (
+    rawName !== undefined &&
+    rawName !== null &&
+    (typeof rawName !== 'string' || rawName.trim() === '')
+  ) {
+    issues.push(
+      issue(
+        'member-name-invalid',
+        `构件名称必须是非空字符串（或省略），实际 ${describeValue(rawName)}。`,
+        'member.name',
+      ),
+    )
+  }
+  if (issues.length > 0) return fail(issues)
+
+  let createdId = 0
+  try {
+    service.edit((store) => {
+      createdId = store.addMemberV8({
+        kind: 'solid',
+        joints: [...parsedJoints.ids],
+        sectionId: sectionId as string,
+        ...(typeof rawName === 'string' && rawName.trim() !== '' ? { name: rawName.trim() } : {}),
+      })
+    })
+  } catch (error) {
+    return fail([issue('create-member-failed', messageOf(error), 'member')])
+  }
+  const after = currentDocument(service)
+  const created = after.ok
+    ? after.document.members.find((candidate) => candidate.id === createdId)
+    : undefined
+  return {
+    ok: true,
+    action: 'create',
+    id: createdId,
+    ...(created === undefined ? {} : { member: memberV7Info(created) }),
+    joints: infos,
+    issues: documentIssuesAfter(service),
+  }
 }
 
 /**
