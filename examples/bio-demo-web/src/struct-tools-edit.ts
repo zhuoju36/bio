@@ -1242,17 +1242,17 @@ function addSolidMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '新建一个**体块构件**：4 个 joint（tet4 四面体）或 8 个 joint（hex8 六面体）+ 体块截面 id' +
-      '（可选名称）。顶点顺序即内核结点顺序（右手法则，负体积会被拒绝）；' +
+      '（可选名称）。顶点顺序即内核的单元节点顺序（右手法则，负体积会被拒绝）；' +
       '体块截面只提供材料（E / ν / ρ），没有 A / I / 厚度。' +
       '一次调用 = 1 步历史（Ctrl+Z / struct.undo 可撤销）。' +
-      '新建前请用 struct.get_document 查体块截面 id、用 struct.list_joints 查结点 id。',
+      '新建前请用 struct.get_document 查体块截面 id、用 struct.list_joints 查节点 id。',
     parameters: {
       joints: {
         type: 'array' as const,
         required: true as const,
         items: { type: 'number' as const },
         description:
-          '恰好 4 个或 8 个 joint id（顶点顺序即内核结点顺序：tet4 基面 1-2-3、顶点 4；' +
+          '恰好 4 个或 8 个 joint id（顶点顺序即内核的单元节点顺序：tet4 基面 1-2-3、顶点 4；' +
           'hex8 底面 1-2-3-4 + 顶面 5-6-7-8 一一对应）；不重复、必须已存在',
       },
       solidSectionId: {
@@ -1357,7 +1357,7 @@ function addCableMemberTool(deps: StructEditToolDeps): ToolDescriptor {
         type: 'array' as const,
         required: true as const,
         items: { type: 'number' as const },
-        description: '恰好 2 个 joint id（i → j，按文档结点身份；两端不能重合）',
+        description: '恰好 2 个 joint id（i → j，按文档节点身份；两端不能重合）',
       },
       cableSectionId: {
         type: 'string' as const,

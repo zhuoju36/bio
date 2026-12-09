@@ -6589,7 +6589,7 @@ export function solidMemberCreateRequest(
       issues.push(
         issue(
           'member-joints-duplicate',
-          `member.joints[${index}]=${id} 与前一个引用重复：同一个结点不能在体块单元里出现两次` +
+          `member.joints[${index}]=${id} 与前一个引用重复：同一个节点不能在体块单元里出现两次` +
             '（会得到零体积 / 退化单元）。请为每个顶点用不同的 joint。',
           `member.joints[${index}]`,
         ),
@@ -6621,8 +6621,8 @@ export function solidMemberCreateRequest(
       issues.push(
         issue(
           'member-vertices-duplicate',
-          `体块的第 ${i + 1} 个与第 ${j + 1} 个顶点在结点容差内重合：派生会把它们合并成` +
-            '同一结点、单元退化（零体积）。同一个结点不能在单元里出现两次。',
+          `体块的第 ${i + 1} 个与第 ${j + 1} 个顶点在节点容差内重合：派生会把它们合并成` +
+            '同一节点、单元退化（零体积）。同一个节点不能在单元里出现两次。',
           'member.joints',
         ),
       )
