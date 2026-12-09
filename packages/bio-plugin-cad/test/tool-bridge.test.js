@@ -71,10 +71,10 @@ const near = (actual, expected, tolerance = 1e-9) =>
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：64 个客户端工具（P1 的 15 + P314/P317/P325 补齐），全部点分小写并声明在客户端执行', () => {
+test('工具表：65 个客户端工具（P1 的 15 + P314/P317/P325 补齐 + 阶段 2 图纸单位），全部点分小写并声明在客户端执行', () => {
   const { bridge } = bridgeOver()
   const tools = bridge.list()
-  assert.equal(tools.length, 64)
+  assert.equal(tools.length, 65)
   for (const tool of tools) {
     assert.match(tool.name, /^cad\.[a-z_]+$/)
     assert.equal(tool.execution, 'client')
@@ -117,6 +117,7 @@ test('工具表：64 个客户端工具（P1 的 15 + P314/P317/P325 补齐）�
     'cad.batch_extend',
     'cad.layers',
     'cad.set_layer',
+    'cad.set_units',
     'cad.set_snap',
     'cad.set_ortho',
     'cad.annotate',
@@ -142,7 +143,7 @@ test('工具表：64 个客户端工具（P1 的 15 + P314/P317/P325 补齐）�
 test('functions() 投影出模型的 function schema', () => {
   const { bridge } = bridgeOver()
   const functions = bridge.functions()
-  assert.equal(functions.length, 64)
+  assert.equal(functions.length, 65)
   const move = functions.find((fn) => fn.name === 'cad.move')
   assert.ok(move)
   assert.equal(move.parameters.type, 'object')
@@ -480,5 +481,62 @@ test('换视口时新桥不继承旧桥的工具（dispose 后登记会撞错）
   bridge.dispose()
   assert.equal(bridge.list().length, 0)
   const second = createToolBridge(fakeViewport())
-  assert.equal(second.list().length, 64)
+  assert.equal(second.list().length, 65)
+})
+
+/* ──────────────────────── 图纸单位（阶段 2） ──────────────────────── */
+
+test('set_units：设 4（毫米）→ get_state 读到 4，且所有图元坐标逐位不变', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const before = viewport.editor.entities.map((entity) => ({
+    id: entity.id,
+    points: [...entity.points],
+  }))
+  assert.equal((await ok(bridge, 'cad.get_state')).value.units, 0, '缺省单位按 0（无单位）报告')
+
+  const changed = await ok(bridge, 'cad.set_units', { units: 4 })
+  assert.equal(changed.value.units, 4)
+  assert.match(changed.content[0].text, /毫米/)
+  assert.equal(viewport.editor.insunits, 4)
+
+  const state = (await ok(bridge, 'cad.get_state')).value
+  assert.equal(state.units, 4)
+
+  // INSUNITS 是解释语义，不是变换：坐标逐位不变（不是 near，是 ===）。
+  const after = viewport.editor.entities.map((entity) => ({
+    id: entity.id,
+    points: [...entity.points],
+  }))
+  assert.deepEqual(after, before)
+})
+
+test('set_units：非法单位各自错误码，且零改动', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const cases = [
+    [99, /不在允许集/],
+    [-1, /不在允许集/],
+    [3.5, /必须是整数/],
+  ]
+  for (const [units, message] of cases) {
+    const outcome = await fail(bridge, 'cad.set_units', { units })
+    assert.match(outcome.error, /^cad-invalid-units：/)
+    assert.match(outcome.error, message)
+    assert.equal(viewport.editor.insunits, undefined, `units=${units} 不应写入`)
+  }
+  // 参数形状错误走通用参数校验（没有执行到 setUnits）。
+  const wrongType = await fail(bridge, 'cad.set_units', { units: 'mm' })
+  assert.match(wrongType.error, /参数不合法/)
+})
+
+test('set_units：一次调用 = 一个撤销步，undo 回到设置前的单位', async () => {
+  const { bridge, viewport } = bridgeOver()
+  await ok(bridge, 'cad.set_units', { units: 4 })
+  assert.equal(viewport.editor.insunits, 4)
+
+  // 相同值不写历史：没有产生第二条 undo。
+  const same = await ok(bridge, 'cad.set_units', { units: 4 })
+  assert.match(same.content[0].text, /未改动/)
+
+  await ok(bridge, 'cad.undo')
+  assert.equal(viewport.editor.insunits, undefined)
 })

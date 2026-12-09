@@ -499,6 +499,19 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
     const savedBeam = savedBodies.at(-1)?.layerColors?.find((entry) => entry.name === '梁')
     assert.deepEqual(savedBeam, { name: '梁', rgb: '#00ff00' }, '保存载荷带图层颜色（新色无索引色）')
 
+    /* 阶段 2：图纸单位是文档数据 —— 改单位后保存载荷带 insunits，且图元坐标不变 */
+    const pointsBeforeUnits = api.editor.entities.map((entity) => [...entity.points])
+    api.editor.setUnits(4)
+    assert.equal(api.editor.insunits, 4)
+    const savedUnits = await api.saveFileAs('units.dxf')
+    assert.equal(savedUnits.ok, true)
+    assert.equal(savedBodies.at(-1)?.insunits, 4, '保存载荷带图纸单位（DXF $INSUNITS）')
+    assert.deepEqual(
+      api.editor.entities.map((entity) => [...entity.points]),
+      pointsBeforeUnits,
+      '改单位不缩放任何图元',
+    )
+
     /* 布局：新建布局 → 自带视口 → 增/改/删视口 → 切回模型 */
     const created = api.createLayout('布局A')
     assert.equal(created.ok, true)

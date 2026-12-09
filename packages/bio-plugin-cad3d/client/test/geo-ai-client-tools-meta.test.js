@@ -45,7 +45,11 @@ function pointObject(id, point, extra = {}) {
 }
 
 /** 假会话：只实现本组工具用到的 getState / updateBatch。 */
-function createMockSession({ document = makeDocument(), updateBatchResult } = {}) {
+function createMockSession({
+  document = makeDocument(),
+  updateBatchResult,
+  updateDocumentResult,
+} = {}) {
   const calls = []
   const state = {
     document,
@@ -68,6 +72,10 @@ function createMockSession({ document = makeDocument(), updateBatchResult } = {}
           history: { ...HISTORY },
         }
       )
+    },
+    async updateDocument(patch) {
+      calls.push({ method: 'updateDocument', patch })
+      return updateDocumentResult ?? { ok: true, document, history: { ...HISTORY } }
     },
   }
 }
@@ -273,4 +281,139 @@ test('读：单对象详情（get_polysurface）默认带全量元数据', async
   assert.equal(result.value.hasUserData, true)
   assert.deepEqual(result.value.userStrings, USER_STRINGS)
   assert.deepEqual(result.value.userData, USER_DATA)
+})
+
+
+/* ───────────────── 文档级元数据（阶段 2） ───────────────── */
+
+test('cad.update_document：存在、impact=reversible、patch 必填', () => {
+  const { byName } = table(createMockSession())
+  const tool = byName.get('cad.update_document')
+  assert.ok(tool)
+  assert.equal(tool.namespace, 'cad')
+  assert.equal(tool.impact, 'reversible')
+  assert.equal(tool.parameters.patch.required, true)
+  assert.equal(tool.parameters.patch.type, 'object')
+})
+
+test('cad.update_document：一次调用一次 session.updateDocument（服务端一条 undo），补丁逐字段透传', async () => {
+  const session = createMockSession()
+  const { byName } = table(session)
+  const result = await call(byName, 'cad.update_document', {
+    patch: {
+      userStrings: { 项目编号: 'P-2026-001' },
+      userData: USER_DATA.map((entry) => ({ ...entry })),
+    },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(session.calls.length, 1)
+  assert.equal(session.calls[0].method, 'updateDocument')
+  assert.deepEqual(session.calls[0].patch, {
+    userStrings: { 项目编号: 'P-2026-001' },
+    userData: USER_DATA,
+  })
+  assert.deepEqual(result.value.changedFields, ['userStrings', 'userData'])
+  assert.equal(result.value.history.depth, HISTORY.depth)
+})
+
+test('cad.update_document：校验矩阵全部零请求，错误码可操作', async () => {
+  const session = createMockSession()
+  const { byName } = table(session)
+
+  const cases = [
+    { patch: 'x', code: '参数有误' },
+    { patch: { foo: 1 }, code: 'patch-field-unsupported' },
+    { patch: { userStrings: { bad: 42 } }, code: 'cad-invalid-user-strings' },
+    { patch: { userData: [{ pluginId: 'p', dataBase64: 'not-base64!' }] }, code: 'cad-invalid-user-data' },
+    { patch: {}, code: 'cad-empty-patch' },
+  ]
+  for (const { patch, code } of cases) {
+    const result = await call(byName, 'cad.update_document', { patch })
+    assert.equal(result.ok, false, `${code} 应失败`)
+    assert.match(result.error, new RegExp(`^${code}：`), `${code}：${result.error}`)
+  }
+  assert.equal(session.calls.length, 0, '客户端校验失败不得发请求')
+})
+
+test('cad.update_document：服务端失败原文透传（带 geo-* 错误码）', async () => {
+  const session = createMockSession({
+    updateDocumentResult: {
+      ok: false,
+      code: 'geo-invalid-document',
+      message: '更新文档元数据后文档校验不通过：userStrings 的值必须是字符串',
+    },
+  })
+  const { byName } = table(session)
+  const result = await call(byName, 'cad.update_document', {
+    patch: { userStrings: { ok: '1' } },
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /^geo-invalid-document：/)
+})
+
+test('cad.get_state：文档级元数据默认只给布尔，includeUserData 给全量', async () => {
+  const objects = [pointObject('pt-1', [0, 0, 0], { userStrings: { k: 'v' } })]
+  const document = {
+    ...makeDocument(objects),
+    userStrings: USER_STRINGS,
+    userData: USER_DATA,
+  }
+  const { byName } = table(createMockSession({ document }))
+
+  const summary = await call(byName, 'cad.get_state')
+  assert.equal(summary.ok, true)
+  assert.equal(summary.value.hasDocumentUserData, true)
+  assert.equal(summary.value.documentUserStrings, undefined)
+  assert.equal(summary.value.documentUserData, undefined)
+
+  const full = await call(byName, 'cad.get_state', { includeUserData: true })
+  assert.equal(full.ok, true)
+  assert.deepEqual(full.value.documentUserStrings, USER_STRINGS)
+  assert.deepEqual(full.value.documentUserData, USER_DATA)
+
+  // 没有文档级元数据时布尔为 false，全量请求也不给空壳字段。
+  const empty = await call(
+    table(createMockSession({ document: makeDocument() })).byName,
+    'cad.get_state',
+    { includeUserData: true },
+  )
+  assert.equal(empty.value.hasDocumentUserData, false)
+  assert.equal(empty.value.documentUserStrings, undefined)
+  assert.equal(empty.value.documentUserData, undefined)
+})
+
+test('cad.update_document → cad.get_state：文档级两字段在工具层写读闭环逐字段一致', async () => {
+  // 有状态假会话：updateDocument 真的把补丁落到文档上，get_state 再读同一份。
+  const state = {
+    document: makeDocument(),
+    loaded: true,
+    selectedIds: [],
+    selectedId: null,
+    history: { canUndo: false, canRedo: false, depth: 0 },
+  }
+  const session = {
+    getState: () => state,
+    async updateDocument(patch) {
+      state.document = { ...state.document, ...patch }
+      state.history = { canUndo: true, canRedo: false, depth: 1, undoLabel: '更新文档元数据' }
+      return { ok: true, document: state.document, history: state.history }
+    },
+  }
+  const { byName } = table(session)
+
+  const written = await call(byName, 'cad.update_document', {
+    patch: {
+      userStrings: USER_STRINGS,
+      userData: USER_DATA,
+    },
+  })
+  assert.equal(written.ok, true)
+  assert.deepEqual(written.value.changedFields, ['userStrings', 'userData'])
+  assert.equal(written.value.history.depth, 1, '一次调用只产生一条历史')
+
+  const read = await call(byName, 'cad.get_state', { includeUserData: true })
+  assert.equal(read.ok, true)
+  assert.equal(read.value.hasDocumentUserData, true)
+  assert.deepEqual(read.value.documentUserStrings, USER_STRINGS)
+  assert.deepEqual(read.value.documentUserData, USER_DATA)
 })

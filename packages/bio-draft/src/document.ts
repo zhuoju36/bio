@@ -969,6 +969,15 @@ export function createDraftService(backend: DraftBackend): DraftService {
     async save(input, format = 'dxf') {
       if (format !== 'dxf') throw new Error(`暂不支持写出 ${format}：v0 只保证 DXF`)
       if (input.entities.length === 0) throw new Error('没有可写出的图元')
+      // $INSUNITS 是 DXF 头部变量；只接受规范里的 0..20，未知值不静默写出。
+      if (
+        input.insunits !== undefined &&
+        (!Number.isInteger(input.insunits) || input.insunits < 0 || input.insunits > 20)
+      ) {
+        throw new Error(
+          `insunits 必须是 0..20 的整数（DXF INSUNITS 代码），收到 ${String(input.insunits)}`,
+        )
+      }
       // 悬空样式引用在这里**回退 Standard**（并交给调用方 warning），而不是
       // 让后端抛错把整个保存搞失败：用户只画了一个标错样式的标注，不该丢整张图。
       const normalized = normalizeStyleReferences(input)
@@ -977,6 +986,10 @@ export function createDraftService(backend: DraftBackend): DraftService {
         ...(normalized.input.layerColors === undefined
           ? {}
           : { layerColors: normalized.input.layerColors }),
+        // 阶段 2：图纸单位随保存写回 DXF 头部（0 = 无单位也显式写出）。
+        ...(normalized.input.insunits === undefined
+          ? {}
+          : { insunits: normalized.input.insunits }),
         entities: normalized.input.entities.map(entityToJson),
         ...(normalized.input.blocks === undefined
           ? {}

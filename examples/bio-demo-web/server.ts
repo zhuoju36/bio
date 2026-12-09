@@ -1530,6 +1530,27 @@ function wantsGeoDelta(request: import('node:http').IncomingMessage): boolean {
  * 判定与响应体都在 `src/geo-api.ts`（可单测）；返回 undefined 表示“不是带 body 的
  * action”，由路由末尾统一回 404，而不是在这里猜一个 200。
  */
+/**
+ * 保存载荷里的图纸单位（DXF `$INSUNITS`）。
+ *
+ * 缺省 = 不写该变量（旧客户端兼容）；给了就必须是规范里的 0..20 整数。
+ * 单位只是解释语义，不缩放几何，所以这里只做范围校验，不碰图元。
+ */
+function parseDraftInsunits(
+  value: unknown,
+): { readonly ok: true; readonly value: number | undefined } | { readonly ok: false; readonly message: string } {
+  if (value === undefined) return { ok: true, value: undefined }
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 20) {
+    return {
+      ok: false,
+      message:
+        '图纸单位 insunits 必须是 0..20 的整数（DXF INSUNITS 代码，0 = 无单位），' +
+        `收到 ${JSON.stringify(value)}。`,
+    }
+  }
+  return { ok: true, value }
+}
+
 function geoBodyResponse(
   action: string,
   body: unknown,
@@ -1550,6 +1571,9 @@ function geoBodyResponse(
     // 路径不同（`update/batch` 不会被 `update` 前缀误吃，靠的是精确匹配）。
     case 'update/batch':
       return geoService.updateBatch(body, writeOptions)
+    // 阶段 2：文档级元数据（userStrings/userData），一次调用 = 一条 undo。
+    case 'document':
+      return geoService.updateDocument(body, writeOptions)
     // R6：几何组 / 命名选择集（一次动作数组 = 一条 undo）。组/选择集不是
     // GeoObject，增量响应表达不了，服务端固定回 full document。
     case 'groups':
@@ -4586,6 +4610,7 @@ async function handleRequest(
             source: 'wasm',
             elapsedMs: Date.now() - started,
             format: document.format,
+            insunits: document.insunits,
             fileFormat: 'dxf',
             readOnly: document.format === 'dwg',
             truncated: false,
@@ -4668,6 +4693,7 @@ async function handleRequest(
           serverElapsedMs: Date.now() - started,
           parseMs: Math.round(done.parseMs),
           format: document.format,
+          insunits: document.insunits,
           fileFormat: 'dwg',
           // 只有解析结果真的是 DWG 才只读；扩展名是 .dwg、内容是 DXF 时按实际格式。
           readOnly: document.format === 'dwg',
@@ -4777,6 +4803,7 @@ async function handleRequest(
             path: filePath,
             source: 'wasm',
             format: document.format,
+            insunits: document.insunits,
             elapsedMs: Date.now() - started,
             blocks: selected.blocks,
             missing: selected.missing,
@@ -4850,6 +4877,7 @@ async function handleRequest(
         name?: unknown
         layers?: unknown
         layerColors?: unknown
+        insunits?: unknown
         entities?: unknown
         blocks?: unknown
         layouts?: unknown
@@ -4874,6 +4902,11 @@ async function handleRequest(
       }
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可写出的图元' })
+        return
+      }
+      const insunits = parseDraftInsunits(payload.insunits)
+      if (insunits.ok !== true) {
+        json(response, 400, { error: insunits.message })
         return
       }
       const started = Date.now()
@@ -4901,6 +4934,7 @@ async function handleRequest(
           ...(Array.isArray(payload.layerColors)
             ? { layerColors: payload.layerColors as never }
             : {}),
+          ...(insunits.value === undefined ? {} : { insunits: insunits.value }),
           entities: styleReport.input.entities as never,
           ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
           ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
@@ -5026,6 +5060,7 @@ async function handleRequest(
             source: 'wasm',
             elapsedMs: Date.now() - started,
             format: document.format,
+            insunits: document.insunits,
             fileFormat: 'dxf',
             readOnly: document.format === 'dwg',
             truncated: false,
@@ -5083,6 +5118,7 @@ async function handleRequest(
           serverElapsedMs: Date.now() - started,
           parseMs: Math.round(done.parseMs),
           format: document.format,
+          insunits: document.insunits,
           fileFormat: 'dwg',
           readOnly: document.format === 'dwg',
           truncated: done.truncated,
@@ -5143,6 +5179,7 @@ async function handleRequest(
         version: host.ctx.cad.version,
         elapsedMs: Date.now() - started,
         format: document.format,
+        insunits: document.insunits,
         layers: document.layers,
         layerColors: document.layerColors,
         bbox: document.bbox,
@@ -5168,6 +5205,7 @@ async function handleRequest(
       const payload = (await readJsonBody(request)) as {
         layers?: string[]
         layerColors?: unknown[]
+        insunits?: unknown
         entities?: unknown[]
         blocks?: unknown[]
         layouts?: unknown[]
@@ -5180,6 +5218,11 @@ async function handleRequest(
       }
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可写出的图元' })
+        return
+      }
+      const insunits = parseDraftInsunits(payload.insunits)
+      if (insunits.ok !== true) {
+        json(response, 400, { error: insunits.message })
         return
       }
       const started = Date.now()
@@ -5205,6 +5248,7 @@ async function handleRequest(
           ...(Array.isArray(payload.layerColors)
             ? { layerColors: payload.layerColors as never }
             : {}),
+          ...(insunits.value === undefined ? {} : { insunits: insunits.value }),
           entities: styleReport.input.entities as never,
           ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
           ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
@@ -6367,7 +6411,7 @@ async function handleRequest(
           code: 'geo-unknown-route',
           message:
             `接口不存在：${url.pathname}。` +
-            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、' +
+            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、document、' +
         'polysurfaces/recapture、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
             'block/edit/open、block/edit/save、block/edit/cancel、save-as、' +

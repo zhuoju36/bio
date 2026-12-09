@@ -56,6 +56,42 @@ const IDS = {
 /** 图元种类。 */
 const KINDS = ['line', 'circle', 'arc', 'polyline', 'point', 'text', 'other']
 
+/**
+ * 图纸单位（DXF `$INSUNITS`）的已定义代码 0..20。
+ *
+ * 0 = 无单位、4 = 毫米、5 = 厘米、6 = 米……这是**解释语义**：改单位不缩放
+ * 已有几何；要真正换单位请重画/显式缩放。
+ */
+const INSUNITS_LABELS = [
+  '无单位',
+  '英寸',
+  '英尺',
+  '英里',
+  '毫米',
+  '厘米',
+  '米',
+  '千米',
+  '微英寸',
+  '密耳',
+  '码',
+  '埃',
+  '纳米',
+  '微米',
+  '分米',
+  '十米',
+  '百米',
+  '十亿米',
+  '天文单位',
+  '光年',
+  '秒差距',
+]
+const INSUNITS_VALUES = INSUNITS_LABELS.map((_label, code) => code)
+const INSUNITS_ALLOWED_TEXT = INSUNITS_LABELS.map((label, code) => `${code}（${label}）`).join('、')
+const insunitsLabel = (units) =>
+  Number.isInteger(units) && INSUNITS_LABELS[units] !== undefined
+    ? INSUNITS_LABELS[units]
+    : String(units)
+
 /** 改动类工具共有的输出字段。 */
 function changeSchema(extra = {}) {
   return {
@@ -280,6 +316,12 @@ export function cadClientTools(api) {
             ortho: { type: 'boolean', required: true },
             snap: { type: 'boolean', required: true },
             grid: { type: 'boolean', required: true },
+            units: {
+              type: 'number',
+              integer: true,
+              required: true,
+              description: '图纸单位（DXF INSUNITS 代码，0 = 无单位、4 = 毫米、6 = 米）',
+            },
             version: { type: 'number', integer: true, required: true },
           },
         },
@@ -315,6 +357,8 @@ export function cadClientTools(api) {
           ortho: state.orthoEnabled,
           snap: state.snapEnabled,
           grid: state.gridEnabled,
+          // 图纸单位：编辑器里的文档字段；旧视口没有该字段时按 0（无单位）报告。
+          units: Number.isInteger(editor.insunits) ? editor.insunits : 0,
           version: editor.version,
         }
       },
@@ -1311,6 +1355,60 @@ export function cadClientTools(api) {
           throw new Error('图层颜色不可用：图纸视口尚未就绪')
         }
         return actionValue(api.setLayerColor(args.layer, args.color))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_units',
+      title: '设置图纸单位',
+      impact: 'reversible',
+      description:
+        '设置当前图纸单位（DXF `$INSUNITS` 代码 0..20：0=无单位、1=英寸、2=英尺、3=英里、' +
+        '4=毫米、5=厘米、6=米、7=千米……）。单位是**图纸解释语义**：改它不会缩放已有几何；' +
+        '要真正换单位请重画/显式缩放。一次调用 = 一个撤销步，保存后写回 DXF 头部。',
+      execution: 'client',
+      parameters: {
+        units: {
+          type: 'number',
+          required: true,
+          description: `DXF INSUNITS 代码；允许 ${INSUNITS_ALLOWED_TEXT}`,
+        },
+      },
+      output: {
+        schema: actionSchema({
+          units: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '设置后的图纸单位代码',
+          },
+        }),
+        render: renderAction,
+      },
+      execute(args) {
+        const units = args.units
+        if (!Number.isInteger(units)) {
+          throw new Error(
+            `cad-invalid-units：units 必须是整数（DXF INSUNITS 代码），` +
+              `收到 ${JSON.stringify(units)}。允许 ${INSUNITS_ALLOWED_TEXT}。`,
+          )
+        }
+        if (!INSUNITS_VALUES.includes(units)) {
+          throw new Error(
+            `cad-invalid-units：units=${units} 不在允许集；` +
+              `允许 ${INSUNITS_ALLOWED_TEXT}。`,
+          )
+        }
+        const editor = requireEditor(api)
+        const changed = editor.setUnits(units)
+        if (changed) api.refresh()
+        return {
+          ok: true,
+          message: changed
+            ? `图纸单位已设为 ${units}（${insunitsLabel(units)}）`
+            : `图纸单位已经是 ${units}（${insunitsLabel(units)}），未改动`,
+          units,
+        }
       },
     }),
 

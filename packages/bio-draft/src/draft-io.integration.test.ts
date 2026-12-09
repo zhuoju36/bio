@@ -113,6 +113,24 @@ test('集成：读 → 写 → 再读，图元与坐标一致', { skip: SKIP }, 
   }
 })
 
+test('集成：图纸单位 $INSUNITS 随 save 写回；DXF 往返后仍为 4 且坐标逐位不变', { skip: SKIP }, async () => {
+  const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
+  const service = createDraftService(backend)
+  const original = await service.open(readFileSync(FIXTURE))
+
+  const saved = await service.save({
+    layers: original.layers,
+    entities: original.entities(),
+    insunits: 4,
+  })
+  const reloaded = await service.open(saved)
+
+  assert.equal(reloaded.insunits, 4, '保存 DXF 后重新打开，$INSUNITS 必须仍是 4（毫米）')
+  const before = original.entities().map((entity) => [...entity.points])
+  const after = reloaded.entities().map((entity) => [...entity.points])
+  assert.deepEqual(after, before, '改单位是解释语义，不应改动任何图元坐标')
+})
+
 test('集成：写出的字节可被 real DXF 解析器接受（含中文图层）', { skip: SKIP }, async () => {
   const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
   const service = createDraftService(backend)

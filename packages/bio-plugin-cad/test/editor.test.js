@@ -431,3 +431,30 @@ test('选择：removeSelection 从选择集移除并触发重绘', () => {
   assert.deepEqual([...editor.selection], [second.id])
   assert.equal(editor.removeSelection([first.id]), 0, '重复移除是空操作')
 })
+
+test('图纸单位：load 读入 insunits；setUnits 可撤销、相同值不写历史、不改几何', () => {
+  const editor = new DraftEditor()
+  editor.load({ ...DRAWING, insunits: 4 })
+  assert.equal(editor.insunits, 4)
+
+  const before = editor.entities.map((entity) => [...entity.points])
+  assert.equal(editor.setUnits(6), true)
+  assert.equal(editor.insunits, 6)
+  assert.equal(editor.setUnits(6), false, '相同值不产生撤销步')
+
+  editor.undo()
+  assert.equal(editor.insunits, 4, 'undo 回到设置前的单位')
+  assert.deepEqual(
+    editor.entities.map((entity) => [...entity.points]),
+    before,
+    '改单位是解释语义，图元坐标逐位不变',
+  )
+
+  for (const bad of [99, -1, 3.5]) {
+    assert.throws(
+      () => editor.setUnits(bad),
+      /0\.\.20 的整数/,
+      `units=${bad} 应被拒绝`,
+    )
+  }
+})

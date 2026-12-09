@@ -75,6 +75,29 @@
 
 二维 CAD 是并列 profile，**不注册**本工具；需要改二维图元请用 [cad-2d](cad-2d.md) 里的图层/文字工具。
 
+## 4.2 文档级元数据（`cad.update_document`）
+
+> 与 4.1 的对象级元数据不是一层：这里写的是**整份文档**的 3dm document user strings / user data，读侧在 `cad.get_state`。
+
+- `cad.update_document`：`patch: {userStrings?, userData?}`，一次调用 = **一条 undo**（与对象写共用同一份历史，撤销标签「更新文档元数据」）。
+- 语义与对象级一致：**键存在 = 整体替换**，`userStrings: {}` / `userData: []` = 清空；缺键保持原值。`userStrings` 键 1..256 字符、值 ≤ 8192、≤ 256 条；`userData` 每项 `pluginId` 必填（1..128 字符），`classId`/`className`/`dataBase64` 可选（`dataBase64` 必须合法 base64，长度是 4 的倍数），≤ 64 条。
+- 校验失败**零写入**，客户端先给可读错误码（零请求）：`cad-invalid-patch`（patch 不是对象）、`patch-field-unsupported`（未知字段）、`cad-invalid-user-strings`、`cad-invalid-user-data`、`cad-empty-patch`；服务端写闸门另有 `geo-invalid-document` + issues（值上限/编码）。
+- 读侧：`cad.get_state` 默认只给 `hasDocumentUserData` 布尔；传 `includeUserData: true` 才返回全量 `documentUserStrings` / `documentUserData`（与对象列表的“默认提示、显式全量”同口径）。
+- 持久化边界（不要向用户含糊）：
+  - **Bio 文档自身**（`/api/geo/save` 的 `arch-geo.json`）会原样保存两个字段，重开仍在。
+  - **3dm**：`userStrings` 由导入/导出通道真实读写（`document.userStrings` ↔ 3dm document strings）；**`userData` 在 wasm 导出时明确 N/A**——rhino3dm wasm 没有 `ON_UserData` 写 API，导出会给 warning 并跳过，需要往返请走原生 `--write-doc`。不是静默丢，但也不是“随便导出 3dm 就带上”。
+- 这一步没有开放 `units`：三维 `ArchDocument.units` 是字面量 `'m'`（模型只支持米），多单位是模型级工程，不在本轮；`tolerance` 只读且改它会让既有几何/派生结果失效，契约未定前不开放。
+
+**能力矩阵（文档级）**
+
+| 能力 | 三维（`arch-scheme`） | 二维图纸（`cad-only`） |
+|---|---|---|
+| 文档级 `userStrings` / `userData` | **支持**：`cad.update_document` 写、`cad.get_state` 读；Bio 文档持久化；3dm 只对 `userStrings` 真实往返（`userData` wasm 导出 N/A） | **不支持**：DXF 没有文档级用户字符串/用户数据通道 |
+| 图纸单位 | **不支持改**：`units: 'm'` 是字面量，模型只支持米 | **支持**：DXF `$INSUNITS` 0..20，保存写回；工具见 [cad-2d](cad-2d.md) 的“图纸单位” |
+| `tolerance` | **只读**：没有 setter，改它会让既有几何/派生结果失效，契约未定前不动 | — |
+
+反过来二维也缺 4.1 的对象级元数据（DXF 无对象通道），这是**能力边界**，不是工具忘了注册。
+
 ## 5. 曲面
 
 | 工具 | 做什么 |
@@ -168,4 +191,4 @@
 
 ## 相关工具（真实名）
 
-cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.update_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf、cad.untrim_surface_face、cad.match_surface
+cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.update_objects、cad.update_document、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf、cad.untrim_surface_face、cad.match_surface

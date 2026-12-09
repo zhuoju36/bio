@@ -698,7 +698,7 @@ function passthrough(result) {
   return fail(typeof result.message === 'string' && result.message !== '' ? result.message : '几何请求失败。')
 }
 
-function getState(session) {
+function getState(session, args = {}) {
   const loaded = requireDocument(session)
   if (loaded.error !== undefined) return fail(loaded.error)
   const { state, document } = loaded
@@ -709,6 +709,11 @@ function getState(session) {
     byKind[object.kind] = (byKind[object.kind] ?? 0) + 1
     if (hasUserMeta(object)) objectsWithUserData += 1
   }
+  // 文档级元数据（R5）：默认只给一个布尔提示；全量必须 includeUserData:true。
+  const documentUserStrings = normalizedUserStrings(document.userStrings)
+  const documentUserData = normalizedUserData(document.userData)
+  const hasDocumentUserData =
+    documentUserStrings !== undefined || documentUserData !== undefined
   const layers = (Array.isArray(document.layers) ? document.layers : [])
     .filter((layer) => isRecord(layer) && typeof layer.id === 'string')
     .map((layer) => ({
@@ -718,7 +723,7 @@ function getState(session) {
       locked: layer.locked === true,
       order: Number.isInteger(layer.order) ? layer.order : 0,
     }))
-  return ok({
+  const value = {
     loaded: true,
     version: document.version,
     units: document.units,
@@ -726,6 +731,8 @@ function getState(session) {
     // R5：只给“有多少对象带元数据”的计数；具体键值与二进制走
     // cad.list_objects(includeUserData:true) 或 cad.get_polysurface。
     objectsWithUserData,
+    // 文档级元数据：默认只有布尔提示，全量由 includeUserData 显式请求。
+    hasDocumentUserData,
     byKind,
     layers,
     currentLayerId:
@@ -738,7 +745,12 @@ function getState(session) {
           ? state.selectedIds[0]
           : null,
     history: isRecord(state.history) ? { ...state.history } : { canUndo: false, canRedo: false, depth: 0 },
-  })
+  }
+  if (args.includeUserData === true) {
+    if (documentUserStrings !== undefined) value.documentUserStrings = documentUserStrings
+    if (documentUserData !== undefined) value.documentUserData = documentUserData
+  }
+  return ok(value)
 }
 
 function listObjects(session, args) {
@@ -1825,6 +1837,74 @@ async function updateObjects(session, args) {
   return ok({
     ids: Array.isArray(result.ids) ? result.ids : ids.value,
     count: ids.value.length,
+    changedFields: Object.keys(storePatch),
+    history: isRecord(result.history)
+      ? { ...result.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+    ...(document !== null && document.version !== undefined ? { version: document.version } : {}),
+  })
+}
+
+/* ───────────────────── 文档级元数据（阶段 2） ───────────────────── */
+
+/** 文档级 patch 接受的字段（与 store `updateDocumentMetadata` 同口径）。 */
+const DOCUMENT_PATCH_FIELDS = ['userStrings', 'userData']
+
+/**
+ * 更新文档级元数据（3dm document user strings / user data）。
+ *
+ * 一次调用 = **一条 undo**；键存在 = 整体替换，`{}` / `[]` = 清空。
+ * 校验顺序与 `cad.update_objects` 一致：patch 形状 → 字段白名单 → 逐字段类型
+ * → 空补丁。任何一步失败都**不发请求**；服务端写闸门仍会再校验一次
+ * （值上限/base64 形状 → 422 `geo-invalid-document` + issues）。
+ */
+async function updateDocument(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const patchValue = args.patch
+  if (!isRecord(patchValue)) {
+    return fail('cad-invalid-patch：patch 必须是对象 {userStrings?, userData?}。')
+  }
+  const unknownPatchKey = Object.keys(patchValue).find(
+    (key) => !DOCUMENT_PATCH_FIELDS.includes(key),
+  )
+  if (unknownPatchKey !== undefined) {
+    return fail(
+      `patch-field-unsupported：文档 patch 不接受字段 ${unknownPatchKey}；` +
+        `只接受 ${DOCUMENT_PATCH_FIELDS.join(', ')}。`,
+      [`patch.${unknownPatchKey}：未声明的字段`],
+    )
+  }
+  const storePatch = {}
+  if (patchValue.userStrings !== undefined) {
+    const userStrings = patchUserStringsOf(patchValue.userStrings)
+    if (userStrings.error !== undefined) {
+      return fail(`cad-invalid-user-strings：${userStrings.error}`, [
+        'patch.userStrings：扁平字符串表',
+      ])
+    }
+    storePatch.userStrings = userStrings.value
+  }
+  if (patchValue.userData !== undefined) {
+    const userData = patchUserDataOf(patchValue.userData)
+    if (userData.error !== undefined) {
+      return fail(`cad-invalid-user-data：${userData.error}`, ['patch.userData：合法条目数组'])
+    }
+    storePatch.userData = userData.value
+  }
+  if (Object.keys(storePatch).length === 0) {
+    return fail(
+      'cad-empty-patch：patch 至少要给 userStrings 或 userData，' +
+        '否则调用不会产生任何改动。',
+    )
+  }
+  if (typeof session.updateDocument !== 'function') {
+    return fail('cad-update-document-unavailable：当前几何会话不支持文档级元数据写入。')
+  }
+  const result = await session.updateDocument(storePatch)
+  if (result?.ok !== true) return passthroughCode(result ?? {})
+  const document = isRecord(result.document) ? result.document : null
+  return ok({
     changedFields: Object.keys(storePatch),
     history: isRecord(result.history)
       ? { ...result.history }
@@ -5251,10 +5331,17 @@ export function createCadClientTools(options = {}) {
       name: 'cad.get_state',
       title: '几何文档状态',
       description:
-        '读取当前几何文档摘要：版本、单位、对象总数与各类型计数、图层、当前选中 id、撤销历史。改图前先读它。',
-      parameters: {},
+        '读取当前几何文档摘要：版本、单位、对象总数与各类型计数、图层、当前选中 id、撤销历史、' +
+        '文档级元数据提示（hasDocumentUserData）。要读全量文档级 userStrings/userData 传 includeUserData:true。改图前先读它。',
+      parameters: {
+        includeUserData: {
+          type: 'boolean',
+          description:
+            'true 时额外返回 documentUserStrings / documentUserData 全量（缺省只给 hasDocumentUserData 布尔）',
+        },
+      },
       impact: 'read',
-      execute: () => getState(session),
+      execute: (args) => getState(session, args),
     }),
     define({
       name: 'cad.list_objects',
@@ -5651,6 +5738,47 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => updateObjects(session, args),
+    }),
+    /* ── 阶段 2：文档级元数据（3dm document user strings / user data） ── */
+    define({
+      name: 'cad.update_document',
+      title: '修改文档元数据',
+      description:
+        '写文档级元数据（不是对象级）：userStrings / userData。缺字段保持原值；两个字段都是整体替换，' +
+        '{} 与 [] 表示清空。一次调用 = 一条 undo（与对象写共用同一份历史）。校验失败零写入，' +
+        '错误码：cad-invalid-patch / patch-field-unsupported / cad-invalid-user-strings / ' +
+        'cad-invalid-user-data / cad-empty-patch；服务端写闸门另有 geo-invalid-document（含 issues）。',
+      parameters: {
+        patch: {
+          type: 'object',
+          required: true,
+          properties: {
+            userStrings: {
+              type: 'object',
+              properties: {},
+              description:
+                '文档用户字符串 {key: string}：整体替换，{} = 清空；键 1..256 字符、值 ≤8192、≤256 条',
+            },
+            userData: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  pluginId: { type: 'string', required: true, description: '写数据的应用/插件 uuid' },
+                  classId: { type: 'string', description: '3dm 用户数据类 uuid' },
+                  className: { type: 'string', description: '类名/描述（仅排障）' },
+                  dataBase64: { type: 'string', description: '原始记录字节的 base64' },
+                  archiveVersion: { type: 'number', description: '3dm archive 版本（非负整数）' },
+                },
+              },
+              description: '文档级不透明用户数据：整体替换，[] = 清空；≤64 条',
+            },
+          },
+          description: '要写的文档元数据（只接受 userStrings/userData）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => updateDocument(session, args),
     }),
     /* ── 阶段 1：图层 / 选择（P194） ── */
     define({

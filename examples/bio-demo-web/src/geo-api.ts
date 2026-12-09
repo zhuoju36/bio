@@ -69,6 +69,7 @@ import type {
 import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@building-in-one/bio-geo-model'
 import type {
   CreateLayerInput,
+  GeoDocumentMetadataPatch,
   GeoGroupAction,
   GeoObjectUpdate,
   GeoObjectUpdatePatch,
@@ -208,6 +209,12 @@ export interface GeoService {
    * （一条 undo）；任一条非法时整批回滚（零写入）。
    */
   updateBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
+  /**
+   * `POST /api/geo/document`：`{userStrings?, userData?}`，文档级元数据
+   * （3dm document user strings / user data）。一次调用 = 一条 undo；
+   * 键存在 = 整体替换，`{}` / `[]` = 清空。
+   */
+  updateDocument(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
    * `POST /api/geo/groups`：`{actions:[{op:'create'|'update'|'delete', …}],
    * clearLegacyObjectIds?:[…]}`，一次动作数组 = 一条 undo。
@@ -4693,6 +4700,54 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   /**
+   * 文档级元数据（`POST /api/geo/document`）：`{userStrings?, userData?}`。
+   *
+   * 形状错误 400（未知字段/空补丁/值类型/base64 形状），值上限等语义错误
+   * 交给 store 的 `#commit`（422 `geo-invalid-document` + issues）；一次调用
+   * 只产生一条 undo，失败零写入。
+   */
+  function updateDocument(body: unknown, options?: GeoWriteOptions): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    const unknownKey = firstUnknownKey(body, ['userStrings', 'userData'])
+    if (unknownKey !== undefined) {
+      return badRequest(
+        `文档元数据补丁不接受字段 ${unknownKey}；只接受 userStrings, userData`,
+        unknownKey,
+      )
+    }
+    const hasStrings = body['userStrings'] !== undefined
+    const hasData = body['userData'] !== undefined
+    if (!hasStrings && !hasData) {
+      return badRequest(
+        '文档元数据补丁至少要给 userStrings 或 userData（空补丁不会产生改动）',
+        'body',
+      )
+    }
+    const patch: GeoDocumentMetadataPatch = {}
+    if (hasStrings) {
+      const userStrings = parsePatchUserStrings(body['userStrings'], 'userStrings')
+      if (!userStrings.ok) return badRequest(userStrings.message, userStrings.field)
+      if (userStrings.value !== undefined) patch.userStrings = userStrings.value
+    }
+    if (hasData) {
+      const userData = parsePatchUserData(body['userData'], 'userData')
+      if (!userData.ok) return badRequest(userData.message, userData.field)
+      if (userData.value !== undefined) patch.userData = userData.value
+    }
+    try {
+      store.updateDocumentMetadata(patch)
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+    // 文档级元数据不是 GeoObject，当前增量协议（changed/deleted）表达不了它；
+    // 这里**固定回整份 document**，避免客户端按 delta 落地时把 userStrings/
+    // userData 留成旧值。一次写只有几 MB，且元数据写本来就不频繁。
+    return finishWrite({ status: 200, body: { ok: true, ...snapshot() } })
+  }
+
+  /**
    * 曲面文档对象 → 内核 spec / 重建链。
    *
    * 只做映射，不调内核、不创建曲面：UI 先拿这份 spec 再 `POST /api/geo/surface`，
@@ -5867,6 +5922,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     createBatch,
     update,
     updateBatch,
+    updateDocument,
     groupBatch,
     selectionSetBatch,
     recapturePolySurface,

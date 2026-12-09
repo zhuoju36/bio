@@ -493,6 +493,12 @@ export interface DraftSaveInput {
   readonly layerColors?: readonly DraftLayerColor[]
   /** 要写出的图元。 */
   readonly entities: readonly DraftEntity[]
+  /**
+   * 图纸长度单位（DXF `$INSUNITS`，原始枚举值 0..20；0 = 无单位）。
+   *
+   * 缺省 = 不写该变量。它只是**解释语义**：写回时原样写入，**不缩放任何图元**。
+   */
+  readonly insunits?: number
   /** 块定义；缺省不写。 */
   readonly blocks?: readonly DraftBlock[]
   /** 布局；缺省时只写模型空间（后端会保留默认布局）。 */
