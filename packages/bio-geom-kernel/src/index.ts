@@ -5,8 +5,8 @@
  * - `@building-in-one/bio-solid`：`SolidKernel` 契约与能力表（跨后端）；
  * - `@building-in-one/bio-geom`：中性 B-Rep 与 `geom-sidecar` 的 Node 发现；
  * - 本包：把 `geom-sidecar --model` 的 NDJSON 会话适配成 `SolidKernel`，
- *   以及曲线 / 曲面 / 形状三个子内核（`GeoCurveKernel` / `GeoSurfaceKernel` /
- *   `GeoShapeKernel`，与 body 共用同一会话）。
+ *   以及曲线 / 曲面 / 形状 / B-rep 编辑四个子内核（`GeoCurveKernel` /
+ *   `GeoSurfaceKernel` / `GeoShapeKernel` / `GeoBrepKernel`，与 body 共用同一会话）。
  *
  * 只从 Node 导入（spawn 进程 / 读 `/proc`）：不进浏览器包。上层（demo 服务端）
  * 通过 `GeomRustKernelFactory` 注入，不直接 import 本包的任何传输细节。
@@ -34,4 +34,9 @@ export type {
   GeomKernelCreateBodySpec,
   GeomRustKernelOptions,
 } from './kernel.ts'
-export { GeomCurveKernel, GeomShapeKernel, GeomSurfaceKernel } from './extensions.ts'
+export {
+  GeomBrepKernel,
+  GeomCurveKernel,
+  GeomShapeKernel,
+  GeomSurfaceKernel,
+} from './extensions.ts'

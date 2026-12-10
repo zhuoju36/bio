@@ -14,18 +14,18 @@
  * | `import` / `export` | **本阶段不绑定**：明确 `solid-kernel-unavailable` |
  * | `dispose` / `close` / `status` | 支持 |
  *
- * 同一个实例还实现曲线 / 曲面 / 形状三个子内核（`GeoCurveKernel` /
- * `GeoSurfaceKernel` / `GeoShapeKernel`）：三者与 body 共用**同一个**
- * `GeomModelSession`（同一条 NDJSON 串行队列、同一个 sidecar 进程），
- * sidecar 内部按 `body-N` / `curve-N` / `surface-N` / `shape-N` 隔离 id 命名
- * 空间。实现见 `extensions.ts`，本类只做生命周期与转发，不复制字段翻译。
+ * 同一个实例还实现曲线 / 曲面 / 形状 / B-rep 编辑四个子内核（`GeoCurveKernel` /
+ * `GeoSurfaceKernel` / `GeoShapeKernel` / `GeoBrepKernel`）：四者与 body 共用
+ * **同一个** `GeomModelSession`（同一条 NDJSON 串行队列、同一个 sidecar 进程），
+ * sidecar 内部按 `body-N` / `curve-N` / `surface-N` / `shape-N` / `brep-N` 隔离
+ * id 命名空间。实现见 `extensions.ts`，本类只做生命周期与转发，不复制字段翻译。
  *
  * 能力表见 `bio-solid` 的 `geomKernelCapabilities`：`brep:true`、`curve` /
  * `surface:false`、高级能力全 false。**曲线/曲面能力位本轮保持 false**（用户
  * 决定：能力位翻开会改变客户端的 UI 门禁与验收口径，等真机集成后再单独翻），
- * 但方法本身已绑定：直接调用 `/api/geo/curve|surface|shape` 的路由不再被
- * 替身拦成 503。`/api/solid/capability` 预检仍按能力表回 503，二者口径不同，
- * 部署方不要用预检结果推断路由是否可用。
+ * 但方法本身已绑定：直接调用 `/api/geo/curve|surface|shape|solid/brep`
+ * 的路由不再被替身拦成 503。`/api/solid/capability` 预检仍按能力表回 503，
+ * 二者口径不同，部署方不要用预检结果推断路由是否可用。
  *
  * **射线不经过能力位门禁**：`KernelCapabilities` 没有 `ray` 位（本轮不新增，
  * 避免改变客户端 UI 门禁），`query({kind:'ray'})` 直接走同一套路由；不支持
@@ -96,6 +96,11 @@ import type {
   GeoCurveTessellation,
   GeoCurveTessellationOptions,
   GeoCurveWeightEdit,
+  GeoBrepChainStep,
+  GeoBrepKernel,
+  GeoBrepOp,
+  GeoBrepResult,
+  GeoBrepSnapshot,
   GeoNurbsCurveSpec,
   GeoShapeId,
   GeoShapeInfo,
@@ -108,6 +113,9 @@ import type {
   GeoSurfaceKernel,
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
+  GeoTrimCurveCutter,
+  GeoTrimCurveKeep,
+  GeoTrimPlane,
   ImportFormat,
   ImportResult,
   IoFormat,
@@ -127,7 +135,7 @@ import type {
   Vec3,
 } from '@building-in-one/bio-solid'
 
-import { GeomCurveKernel, GeomShapeKernel, GeomSurfaceKernel } from './extensions.ts'
+import { GeomBrepKernel, GeomCurveKernel, GeomShapeKernel, GeomSurfaceKernel } from './extensions.ts'
 import {
   readMesh,
   readRayHit,
@@ -274,17 +282,23 @@ function processRssBytes(pid: number | undefined): number {
  * 进程崩溃/超时终止后，body 表随进程丢失（真实语义）——实现清空本地映射，
  * 旧 id 一律 `solid-body-not-found`，不会假装还能用。
  *
- * 同时实现 `GeoCurveKernel` / `GeoSurfaceKernel` / `GeoShapeKernel`，三个子内核
- * 复用同一个 `#session`（见 `extensions.ts`），因此 body 与曲线/曲面/形状的
- * 请求共享同一条串行队列，不会在 sidecar 里交错。
+ * 同时实现 `GeoCurveKernel` / `GeoSurfaceKernel` / `GeoShapeKernel` /
+ * `GeoBrepKernel`，四个子内核复用同一个 `#session`（见 `extensions.ts`），因此
+ * body 与曲线/曲面/形状/B-rep 的请求共享同一条串行队列，不会在 sidecar 里交错。
  */
 export class GeomRustKernel
-  implements SolidKernel, GeoCurveKernel, GeoSurfaceKernel, GeoShapeKernel
+  implements
+    SolidKernel,
+    GeoCurveKernel,
+    GeoSurfaceKernel,
+    GeoShapeKernel,
+    GeoBrepKernel
 {
   readonly #session: GeomModelSession
   readonly #curve: GeomCurveKernel
   readonly #surface: GeomSurfaceKernel
   readonly #shape: GeomShapeKernel
+  readonly #brep: GeomBrepKernel
   readonly #bodies = new Map<BodyId, BodyState>()
   #sequence = 0
   #sidecarVersion: string | null = null
@@ -307,10 +321,11 @@ export class GeomRustKernel
         this.#bodies.clear()
       },
     })
-    // 三个子内核只持有同一个会话：它们自己无状态，id 由 sidecar 管理。
+    // 四个子内核只持有同一个会话：它们自己无状态，id 由 sidecar 管理。
     this.#curve = new GeomCurveKernel(this.#session)
     this.#surface = new GeomSurfaceKernel(this.#session)
     this.#shape = new GeomShapeKernel(this.#session)
+    this.#brep = new GeomBrepKernel(this.#session)
   }
 
   /** 后端标识：`geom-sidecar@<version>`（启动前 `unknown`；不是 OCCT 版本）。 */
@@ -707,6 +722,84 @@ export class GeomRustKernel
   async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
     this.#requireOpen()
     return this.#shape.disposeGeoShape(shapeId)
+  }
+
+  /* ─────────────────── B-rep 编辑 / 快照子内核（复用同一会话） ─────────────────── */
+
+  async applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult> {
+    this.#requireOpen()
+    return this.#brep.applyGeoBrep(op)
+  }
+
+  async sewGeoSurfaces(
+    surfaceIds: readonly GeoSurfaceId[],
+    tolerance?: number,
+  ): Promise<GeoBrepResult> {
+    this.#requireOpen()
+    return this.#brep.sewGeoSurfaces(surfaceIds, tolerance)
+  }
+
+  async trimGeoSurface(
+    surfaceId: GeoSurfaceId,
+    plane: GeoTrimPlane,
+  ): Promise<GeoBrepResult> {
+    this.#requireOpen()
+    return this.#brep.trimGeoSurface(surfaceId, plane)
+  }
+
+  async trimGeoSurfaceByCurves(
+    surfaceId: GeoSurfaceId,
+    cutters: readonly GeoTrimCurveCutter[],
+    keep: GeoTrimCurveKeep,
+  ): Promise<GeoBrepResult> {
+    this.#requireOpen()
+    return this.#brep.trimGeoSurfaceByCurves(surfaceId, cutters, keep)
+  }
+
+  async buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult> {
+    this.#requireOpen()
+    return this.#brep.buildGeoSurfaceChain(steps)
+  }
+
+  async captureGeoBrep(brepId: string): Promise<GeoBrepSnapshot> {
+    this.#requireOpen()
+    return this.#brep.captureGeoBrep(brepId)
+  }
+
+  async captureGeoSurface(surfaceId: GeoSurfaceId): Promise<GeoBrepSnapshot> {
+    this.#requireOpen()
+    return this.#brep.captureGeoSurface(surfaceId)
+  }
+
+  async captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot> {
+    this.#requireOpen()
+    return this.#brep.captureGeoBrepFace(brepId, faceId)
+  }
+
+  async captureGeoBrepFaces(
+    brepId: string,
+    faceIds: readonly number[],
+  ): Promise<GeoBrepSnapshot> {
+    this.#requireOpen()
+    return this.#brep.captureGeoBrepFaces(brepId, faceIds)
+  }
+
+  async restoreGeoBrep(snapshot: GeoBrepSnapshot): Promise<GeoBrepResult> {
+    this.#requireOpen()
+    return this.#brep.restoreGeoBrep(snapshot)
+  }
+
+  async tessellateGeoBrep(
+    brepId: string,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation> {
+    this.#requireOpen()
+    return this.#brep.tessellateGeoBrep(brepId, options)
+  }
+
+  async disposeGeoBrep(brepId: string): Promise<boolean> {
+    this.#requireOpen()
+    return this.#brep.disposeGeoBrep(brepId)
   }
 
   /* ─────────────────────────── 释放 ─────────────────────────── */

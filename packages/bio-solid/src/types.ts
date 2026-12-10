@@ -1356,6 +1356,15 @@ export interface GeoBrepResult {
   bounds: SolidBBox
   faceCount: number
   valid: boolean
+  /**
+   * 可选告警：几何做出来了但语义与请求不完全一致（例如"只对部分边倒圆角"）。
+   *
+   * 与错误不同——结果是**可用**的，调用方不应因为它失败；但也不应把
+   * `valid:true` 当成"请求的每一步都精确完成"。只有后端确实知道差异时才填
+   * （geom 的 `note` / `requestedEdges !== filletedEdges` / `sewn:false`），
+   * wasm / native 暂时不填。空数组与省略等价。
+   */
+  readonly warnings?: readonly string[]
 }
 
 /**

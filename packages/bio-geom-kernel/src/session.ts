@@ -29,14 +29,17 @@
  * ## 错误映射
  *
  * sidecar 的稳定错误码（`body-not-found` / `curve-not-found` /
- * `surface-not-found` / `shape-not-found` / `invalid-parameter` /
+ * `surface-not-found` / `shape-not-found` / `brep-not-found` /
+ * `unsupported-codec` / `invalid-payload` / `invalid-parameter` /
  * `operation-failed` / `unsupported-kind`）在这里翻成 `bio-solid` 契约错误码，
  * 进程级故障映射成 503 类错误；**进程存活**是协议承诺的一部分：一条坏请求
  * 只得到一条错误响应，不会杀会话。
  *
- * 四类 not-found 都映射到契约的 `solid-body-not-found`（`bio-solid` 为所有
+ * 五类 not-found 都映射到契约的 `solid-body-not-found`（`bio-solid` 为所有
  * 内核对象只定义了这一个"不存在"码），靠 `field` 区分对象种类：`bodyId` /
- * `curveId` / `surfaceId` / `shapeId`。调用方据此把错误指到请求里的具体字段。
+ * `curveId` / `surfaceId` / `shapeId` / `brepId`。调用方据此把错误指到请求里
+ * 的具体字段。快照 codec/payload 错误映射 `solid-import-failed`（422），与
+ * `bio-solid` 的 `brepCodecError` 同族。
  */
 
 import { spawn } from 'node:child_process'
@@ -102,16 +105,28 @@ interface PendingRequest {
   readonly resolve: (value: GeomModelResponse) => void
   readonly reject: (error: SolidKernelError) => void
   readonly timer: NodeJS.Timeout
+  /** 该在途请求的 op：错误码翻译需要区分 `brep.*` 的 `unsupported-kind`。 */
+  readonly op: unknown
 }
 
 /**
  * sidecar 错误码 → 契约错误码。
  *
- * `unsupported-kind` 映射到 `solid-invalid-parameter`（brief 的映射表）：
- * 对调用方来说"这个 kind 不能建"就是参数被拒，可用 `field:'kind'` 定位；
- * 报文里保留 sidecar 的原因（支持哪些 kind），不吞细节。
+ * `unsupported-kind` 对普通的 create 类 op 映射到 `solid-invalid-parameter`
+ * （"这个 kind 不能建"就是参数被拒），但 `brep.*` 的 `unsupported-kind` 是
+ * "后端不实现这个语义"（例如 `brep.apply` 的 `section`：bio 要"两实体交线"，
+ * geom 只有"实体 × 平面 → 截面面片"）——那是能力缺失，按
+ * `solid-kernel-unavailable`（503）透出，不伪装成参数错误。报文里保留 sidecar
+ * 的解释（见 `#handleLine` 的 `geom-sidecar:` 前缀）。
+ *
+ * 快照还原的两个错误码（`unsupported-codec` / `invalid-payload`）都映射
+ * `solid-import-failed`（422），与 `bio-solid` 的 `brepCodecError` 同族。
  */
-function mapSidecarErrorCode(code: unknown): { readonly code: SolidErrorCode; readonly field?: string } {
+function mapSidecarErrorCode(
+  code: unknown,
+  op: unknown,
+): { readonly code: SolidErrorCode; readonly field?: string } {
+  const brepOp = typeof op === 'string' && op.startsWith('brep.')
   switch (code) {
     case 'body-not-found':
       return { code: 'solid-body-not-found', field: 'bodyId' }
@@ -123,12 +138,20 @@ function mapSidecarErrorCode(code: unknown): { readonly code: SolidErrorCode; re
       return { code: 'solid-body-not-found', field: 'surfaceId' }
     case 'shape-not-found':
       return { code: 'solid-body-not-found', field: 'shapeId' }
+    case 'brep-not-found':
+      return { code: 'solid-body-not-found', field: 'brepId' }
+    case 'unsupported-codec':
+      return { code: 'solid-import-failed', field: 'codec' }
+    case 'invalid-payload':
+      return { code: 'solid-import-failed', field: 'data' }
     case 'invalid-parameter':
       return { code: 'solid-invalid-parameter' }
     case 'operation-failed':
       return { code: 'solid-operation-failed' }
     case 'unsupported-kind':
-      return { code: 'solid-invalid-parameter', field: 'kind' }
+      return brepOp
+        ? { code: 'solid-kernel-unavailable' }
+        : { code: 'solid-invalid-parameter', field: 'kind' }
     default:
       return { code: 'solid-operation-failed' }
   }
@@ -288,7 +311,7 @@ export class GeomModelSession {
           ),
         )
       }, this.#timeoutMs)
-      this.#pending = { resolve, reject, timer }
+      this.#pending = { resolve, reject, timer, op: fields['op'] }
       try {
         child.stdin.write(`${JSON.stringify(fields)}\n`)
       } catch (error) {
@@ -468,7 +491,7 @@ export class GeomModelSession {
       return
     }
     if (response['ok'] === false) {
-      const mapped = mapSidecarErrorCode(response['code'])
+      const mapped = mapSidecarErrorCode(response['code'], this.#pending?.op)
       const text = typeof response['message'] === 'string' ? response['message'] : 'geom-sidecar 操作失败'
       this.#rejectPending(
         solidError(

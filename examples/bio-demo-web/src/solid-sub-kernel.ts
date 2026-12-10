@@ -6,7 +6,7 @@
  * demo 的 `/api/geo/shape|surface|curve|brep` 是 `SolidKernel` 的扩展
  * （`GeoShapeKernel` / `GeoSurfaceKernel` / `GeoCurveKernel` / `GeoBrepKernel`）：
  * wasm 由 `SolidKernelClient` 实现，geom 由 `GeomRustKernel` 实现 shape / surface /
- * curve 三个（brep 仍未绑定）；native 与其它后端都没有这些扩展。服务端不能用
+ * curve / brep 四个；native 与其它后端都没有这些扩展。服务端不能用
  * "backend !== 'wasm' 就退出"（那正是 P316 要拆掉的卡点），也不能把这些路由
  * 悄悄变成 404。
  *

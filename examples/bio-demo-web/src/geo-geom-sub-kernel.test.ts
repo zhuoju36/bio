@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { GeomRustKernel } from '@building-in-one/bio-geom-kernel'
 
+import { createGeoBrepService } from './geo-brep-api.ts'
 import { createGeoCurveService } from './geo-api.ts'
 import { createGeoShapeService } from './geo-shape-api.ts'
 import { createGeoSurfaceService } from './geo-surface-api.ts'
@@ -154,6 +155,81 @@ describe('geom 子内核接入 /api/geo/* 服务层（协议替身）', () => {
         (removed.body as { curveId: string }).curveId,
         spline.curveId,
       )
+    } finally {
+      await kernel.close()
+    }
+  })
+})
+
+describe('geom 子内核接入 /api/solid/brep/* 服务层（协议替身）', () => {
+  test('apply/tessellate/snapshot/restore/dispose 不再 503；section 明确 503', async () => {
+    const kernel = new GeomRustKernel({
+      binPath: process.execPath,
+      args: [FAKE_SIDECAR, 'normal'],
+      timeoutMs: 5_000,
+      startupTimeoutMs: 5_000,
+    })
+    try {
+      // 与 server.ts 的 geom 装配一致：HTTP 层按后端 codec 判快照来源。
+      const brepService = createGeoBrepService(kernel, { backendCodec: 'geom-brep@1' })
+      const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+      const other = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+
+      // 之前 geom 后端下这条路由是替身 503；现在是真实 brep.apply（200）。
+      const applied = await brepService.apply({
+        kind: 'fillet',
+        bodyId: box.bodyId,
+        radius: 0.1,
+      })
+      assert.equal(applied.status, 200)
+      const result = (applied.body as {
+        result: { brepId: string; kind: string; warnings?: readonly string[] }
+      }).result
+      assert.match(result.brepId, /^brep-\d+$/)
+      assert.equal(result.kind, 'fillet')
+      assert.ok((result.warnings ?? []).length > 0)
+
+      const tessellated = await brepService.tessellate({ brepId: result.brepId })
+      assert.equal(tessellated.status, 200)
+
+      const snapshot = await brepService.snapshot({ brepId: result.brepId })
+      assert.equal(snapshot.status, 200)
+      const payload = snapshot.body as {
+        brep: { codec: string; dataBase64: string }
+        faceCount: number
+      }
+      assert.equal(payload.brep.codec, 'geom-brep@1')
+      assert.ok(payload.brep.dataBase64.length > 0)
+      // fillet 夹具在 6 面上再加 4 张圆角面。
+      assert.equal(payload.faceCount, 10)
+
+      const restored = await brepService.restore({
+        codec: payload.brep.codec,
+        dataBase64: payload.brep.dataBase64,
+      })
+      assert.equal(restored.status, 200)
+      const restoredResult = (restored.body as { result: { brepId: string; kind: string } }).result
+      assert.equal(restoredResult.kind, 'polysurface')
+
+      const disposed = await brepService.dispose({ brepId: restoredResult.brepId })
+      assert.equal(disposed.status, 200)
+      assert.deepEqual(disposed.body, { ok: true, disposed: true })
+      assert.equal(await kernel.disposeGeoBrep(result.brepId), true)
+
+      // section：语义不兼容 → 503 solid-kernel-unavailable（不是 400，也不是
+      // 200 的近似截面）。
+      const section = await brepService.apply({
+        kind: 'section',
+        bodyId: box.bodyId,
+        otherBodyId: other.bodyId,
+      })
+      assert.equal(section.status, 503)
+      const failure = (section.body as { error: { code: string; message: string } }).error
+      assert.equal(failure.code, 'solid-kernel-unavailable')
+      assert.match(failure.message, /两实体交线/)
+
+      await kernel.dispose(box.bodyId)
+      await kernel.dispose(other.bodyId)
     } finally {
       await kernel.close()
     }
