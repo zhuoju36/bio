@@ -16,6 +16,11 @@
  * `geom-curve-surface-protocol.md` 的字段（含 `cp:null`、`parameterRange`、
  * `remainder`、线状 shape 的 0 三角形 + edges），但采样点/面积/长度只做粗略
  * 计算——这里锁的是**适配层字段映射与错误码翻译**，不是 geom-rs 的数值。
+ *
+ * `body.raycast` / `shape.raycast`（协议 §9）同样只是字段夹具：按包围盒求交
+ * 并固定 `face:0`，锁 `face → faceId`、`point/distance/normal` 透出与
+ * `hit:null` / 零方向 `invalid-parameter` 的映射；真机距离/face 由 demo 的
+ * 真机集成测试覆盖。
  */
 
 import { createInterface } from 'node:readline'
@@ -1094,6 +1099,104 @@ function shapeDispose(request) {
   send({ ok: true, op: 'shape.dispose', id: request.id, freed })
 }
 
+/* ───────────────────────── 射线（协议 §9，字段夹具） ───────────────────────── */
+
+/**
+ * 射线场景的**字段夹具**：只锁 `hit` 映射，不做真几何。
+ *
+ * 实体与 face 类 shape 都按轴对齐包围盒做 slab 求交（`face` 固定 0、法线固定
+ * +Z），足够验证 `face → faceId`、`point/distance/normal` 透出与 `null`/错误码；
+ * 线状 shape 按契约一律 `null`。真几何数值由
+ * `examples/bio-demo-web/src/solid-geom-kernel-raycast.integration.test.ts`
+ * 在真实 `geom-sidecar` 上覆盖。
+ */
+function readRayVector(value) {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    !value.every((item) => typeof item === 'number' && Number.isFinite(item))
+  ) {
+    return undefined
+  }
+  return value
+}
+
+function raycastBounds(bounds, origin, direction) {
+  const length = Math.hypot(direction[0], direction[1], direction[2])
+  if (!Number.isFinite(length) || length <= 0) return null
+  const unit = [direction[0] / length, direction[1] / length, direction[2] / length]
+  let tMin = -Infinity
+  let tMax = Infinity
+  for (let axis = 0; axis < 3; axis += 1) {
+    if (Math.abs(unit[axis]) <= 1e-12) {
+      if (origin[axis] < bounds.min[axis] || origin[axis] > bounds.max[axis]) return null
+      continue
+    }
+    let t1 = (bounds.min[axis] - origin[axis]) / unit[axis]
+    let t2 = (bounds.max[axis] - origin[axis]) / unit[axis]
+    if (t1 > t2) [t1, t2] = [t2, t1]
+    tMin = Math.max(tMin, t1)
+    tMax = Math.min(tMax, t2)
+    if (tMin > tMax) return null
+  }
+  if (tMax < 0) return null
+  const distance = tMin >= 0 ? tMin : tMax
+  if (!Number.isFinite(distance) || distance < 0) return null
+  return {
+    face: 0,
+    point: [
+      origin[0] + unit[0] * distance,
+      origin[1] + unit[1] * distance,
+      origin[2] + unit[2] * distance,
+    ],
+    distance,
+    normal: [0, 0, 1],
+  }
+}
+
+/** 读并校验 origin/direction；零方向按协议回 invalid-parameter（不是 null）。 */
+function rayParameters(request, op) {
+  const origin = readRayVector(request.origin)
+  const direction = readRayVector(request.direction)
+  if (origin === undefined || direction === undefined) {
+    fail(op, 'invalid-parameter', 'origin/direction 必须是长度 3 的有限数值数组')
+    return undefined
+  }
+  const length = Math.hypot(direction[0], direction[1], direction[2])
+  if (!Number.isFinite(length) || length <= 0) {
+    fail(op, 'invalid-parameter', 'direction 不能是零向量或非有限向量')
+    return undefined
+  }
+  return { origin, direction }
+}
+
+function bodyRaycast(request) {
+  const body = bodies.get(request.id)
+  if (body === undefined) {
+    fail('body.raycast', 'body-not-found', `${String(request.id)} 不存在`)
+    return
+  }
+  const ray = rayParameters(request, 'body.raycast')
+  if (ray === undefined) return
+  send({ ok: true, op: 'body.raycast', hit: raycastBounds(body.bounds, ray.origin, ray.direction) })
+}
+
+function shapeRaycast(request) {
+  const shape = shapes.get(request.id)
+  if (shape === undefined) {
+    fail('shape.raycast', 'shape-not-found', `${String(request.id)} 不存在`)
+    return
+  }
+  // 线状 shape 也先校验方向：零方向是参数错误（协议 §9），不是"没命中"。
+  const ray = rayParameters(request, 'shape.raycast')
+  if (ray === undefined) return
+  if (shape.kind !== 'face') {
+    send({ ok: true, op: 'shape.raycast', hit: null })
+    return
+  }
+  send({ ok: true, op: 'shape.raycast', hit: raycastBounds(shape.bounds, ray.origin, ray.direction) })
+}
+
 function handle(request) {
   if (request === null || typeof request !== 'object' || Array.isArray(request)) {
     fail('', 'invalid-parameter', '请求必须是 JSON 对象')
@@ -1205,8 +1308,14 @@ function handle(request) {
     case 'shape.tessellate':
       shapeTessellate(request)
       return
+    case 'shape.raycast':
+      shapeRaycast(request)
+      return
     case 'shape.dispose':
       shapeDispose(request)
+      return
+    case 'body.raycast':
+      bodyRaycast(request)
       return
     case 'dispose': {
       const freed = bodies.delete(request.id)

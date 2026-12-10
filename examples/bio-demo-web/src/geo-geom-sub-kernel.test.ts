@@ -4,6 +4,8 @@
  * 目的：确认 `server.ts` 的装配语义——geom 后端把 `GeomRustKernel` 直接交给
  * `/api/geo/shape|surface|curve` 三个服务，因此这些路由**不再**被
  * `unavailableSubKernel` 拦成 503；同时能力表 `curve/surface` 仍是 false。
+ * 射线（`shape.raycast`，协议 §9）也走同一服务：线状 shape 回 `hit:null`，
+ * face 回命中对象——不再是 503。
  *
  * 为什么放在 examples 而不在 `bio-geom-kernel`：这里锁的是"服务层 + 内核"的
  * 装配结果（`createGeoShapeService` 等纯函数），不是 sidecar 协议本身；真实
@@ -86,12 +88,37 @@ describe('geom 子内核接入 /api/geo/* 服务层（协议替身）', () => {
       })
       assert.equal(divided.status, 200)
 
-      // 本轮未绑定的两项仍是明确的 503，而不是 200 假成功。
-      const ray = await shapeService.ray({
+      // 射线已接线：线状 shape → 200 + hit:null（不再是 503）。
+      const lineRay = await shapeService.ray({
         shapeId: shape.shapeId,
         ray: { origin: [0, 0, 0], direction: [0, 0, 1] },
       })
-      assert.equal(ray.status, 503)
+      assert.equal(lineRay.status, 200)
+      assert.deepEqual(lineRay.body, { ok: true, hit: null })
+
+      // face 类 shape → 200 + hit（faceId/point/distance/normal 原样透出）。
+      const faceCreated = await shapeService.create({
+        kind: 'face',
+        points: [
+          [0, 0, 0],
+          [2, 0, 0],
+          [2, 2, 0],
+          [0, 2, 0],
+        ],
+      })
+      assert.equal(faceCreated.status, 200)
+      const face = (faceCreated.body as { shape: { shapeId: string } }).shape
+      const faceRay = await shapeService.ray({
+        shapeId: face.shapeId,
+        ray: { origin: [1, 1, 3], direction: [0, 0, -1] },
+      })
+      assert.equal(faceRay.status, 200)
+      assert.deepEqual(faceRay.body, {
+        ok: true,
+        hit: { faceId: 0, point: [1, 1, 0], distance: 3, normal: [0, 0, 1] },
+      })
+
+      // 仍未绑定的 removeKnot 是明确的 503，而不是 200 假成功。
       const removeKnot = await curveService.removeKnot({ curveId: curve.curveId, index: 1 })
       assert.equal(removeKnot.status, 503)
     } finally {

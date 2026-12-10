@@ -21,7 +21,10 @@
  *
  * - `removeGeoCurveKnot`：协议本轮没有 `curve.remove_knot`，回 503
  *   `solid-kernel-unavailable` 并说明原因（不实现"假删除"）。
- * - `raycastGeoShape`：geom-rs 没有公开射线 API，回 503。
+ *
+ * 射线拾取已绑定（协议 §9）：`raycastGeoShape` → `shape.raycast`，`hit` 直接
+ * 映射 `GeoShapeRayHit{faceId←face, point, distance, normal}`；线状 shape 回
+ * `null`（sidecar 口径），零方向向量抛 `solid-invalid-parameter`（wasm 口径）。
  *
  * 返回的 `solid-body-not-found` 由 sidecar 的 `*-not-found` 翻译而来，`field`
  * 分别是 `curveId` / `surfaceId` / `shapeId`。
@@ -68,6 +71,7 @@ import { GEO_CURVE_KINDS, GEO_SHAPE_KINDS, GEO_SURFACE_KINDS } from '@building-i
 import {
   protocolError,
   readMesh,
+  readRayHit,
   requireBooleanField,
   requireBounds,
   requireIntegerField,
@@ -472,10 +476,39 @@ function shapeInfoOf(response: GeomModelResponse): GeoShapeInfo {
 }
 
 /**
+ * 请求里的射线：`origin` / `direction` 必须是 3 个有限数。
+ *
+ * 零方向向量**抛 `solid-invalid-parameter`**，不是返回 `null`——与 wasm /
+ * native 的 `assertQuerySpec` 同口径。sidecar 也会拒绝（`invalid-parameter`），
+ * 这里先挡一次是为了不把参数错误拖到 41–55 ms 的冷启动之后，且三个后端的
+ * 错误码/field 保持一致。`direction` 不必归一（协议 §9：sidecar 负责归一）。
+ */
+function requireRayRequest(ray: SolidRay): { readonly origin: Vec3; readonly direction: Vec3 } {
+  const origin = requireRayVector(ray.origin, 'ray.origin')
+  const direction = requireRayVector(ray.direction, 'ray.direction')
+  if (Math.hypot(direction[0], direction[1], direction[2]) <= 0) {
+    throw solidError(
+      'solid-invalid-parameter',
+      'ray.direction 不能是零向量',
+      'ray.direction',
+    )
+  }
+  return { origin, direction }
+}
+
+function requireRayVector(value: Vec3, field: string): Vec3 {
+  if (!Array.isArray(value) || value.length !== 3 || value.some((item) => !isFiniteNumber(item))) {
+    throw solidError('solid-invalid-parameter', `${field} 必须是长度 3 的有限数值数组`, field)
+  }
+  return [value[0], value[1], value[2]]
+}
+
+/**
  * `GeoShapeKernel` 的 geom 实现。
  *
  * 线状 shape（vertex/edge/polyline）的网格化结果是**0 三角形 + edges 折线**，
- * 与 wasm/native 同口径；`raycastGeoShape` 明确不可用（geom-rs 没有射线 API）。
+ * 与 wasm/native 同口径；`raycastGeoShape` 走 `shape.raycast`（协议 §9），只有
+ * face 类 shape 会命中，线状 shape 由 sidecar 统一回 `hit:null`。
  */
 export class GeomShapeKernel implements GeoShapeKernel {
   readonly #session: GeomModelSession
@@ -511,13 +544,15 @@ export class GeomShapeKernel implements GeoShapeKernel {
     return { mesh, faceCount }
   }
 
-  async raycastGeoShape(_shapeId: GeoShapeId, _ray: SolidRay): Promise<GeoShapeRayHit | null> {
-    throw solidError(
-      'solid-kernel-unavailable',
-      'geom 后端未绑定射线拾取：geom-rs 没有公开 raycast API；' +
-        '需要拾取请用 wasm 或 native 后端。',
-      'ray',
-    )
+  async raycastGeoShape(shapeId: GeoShapeId, ray: SolidRay): Promise<GeoShapeRayHit | null> {
+    const request = requireRayRequest(ray)
+    const response = await this.#session.request({
+      op: 'shape.raycast',
+      id: shapeId,
+      origin: request.origin,
+      direction: request.direction,
+    })
+    return readRayHit(response)
   }
 
   async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
