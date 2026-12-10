@@ -28,10 +28,15 @@
  *
  * ## 错误映射
  *
- * sidecar 的稳定错误码（`body-not-found` / `invalid-parameter` /
+ * sidecar 的稳定错误码（`body-not-found` / `curve-not-found` /
+ * `surface-not-found` / `shape-not-found` / `invalid-parameter` /
  * `operation-failed` / `unsupported-kind`）在这里翻成 `bio-solid` 契约错误码，
  * 进程级故障映射成 503 类错误；**进程存活**是协议承诺的一部分：一条坏请求
  * 只得到一条错误响应，不会杀会话。
+ *
+ * 四类 not-found 都映射到契约的 `solid-body-not-found`（`bio-solid` 为所有
+ * 内核对象只定义了这一个"不存在"码），靠 `field` 区分对象种类：`bodyId` /
+ * `curveId` / `surfaceId` / `shapeId`。调用方据此把错误指到请求里的具体字段。
  */
 
 import { spawn } from 'node:child_process'
@@ -110,6 +115,14 @@ function mapSidecarErrorCode(code: unknown): { readonly code: SolidErrorCode; re
   switch (code) {
     case 'body-not-found':
       return { code: 'solid-body-not-found', field: 'bodyId' }
+    // 曲线/曲面/形状与 body 共用契约的 `solid-body-not-found`（bio-solid 没有
+    // 为扩展对象另立错误码），由 field 指明调用方该检查哪个 id 字段。
+    case 'curve-not-found':
+      return { code: 'solid-body-not-found', field: 'curveId' }
+    case 'surface-not-found':
+      return { code: 'solid-body-not-found', field: 'surfaceId' }
+    case 'shape-not-found':
+      return { code: 'solid-body-not-found', field: 'shapeId' }
     case 'invalid-parameter':
       return { code: 'solid-invalid-parameter' }
     case 'operation-failed':

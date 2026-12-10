@@ -332,6 +332,7 @@ import type {
   SolidKernel,
   SolidKernelError,
 } from '@building-in-one/bio-solid'
+import { GeomRustKernel } from '@building-in-one/bio-geom-kernel'
 import { SolidKernelClient, asSolidError } from './src/solid-kernel.ts'
 import { handleSolidOperation } from './src/solid-service-api.ts'
 import { unavailableSubKernel } from './src/solid-sub-kernel.ts'
@@ -791,22 +792,38 @@ console.log(
   `[bio-demo] 几何后端：${geometrySelection.backend}（${geometrySelection.reason}）`,
 )
 /**
- * wasm 内核的扩展面（shape/surface/curve/brep）。
+ * 内核扩展面（shape/surface/curve/brep）。
  *
- * 只有 `SolidKernelClient` 实现这四个接口；native / geom 后端装配明确拒绝的
- * 替身（见 `unavailableSubKernel`）。用 `instanceof` 而不是 `backend ===
- * 'wasm'`：后端名与具体实现类不必一一对应（测试也会注入别的实现）。
+ * - **wasm**：`SolidKernelClient` 实现四个接口（shape/surface/curve/brep）；
+ * - **geom**：`GeomRustKernel` 实现 shape/surface/curve 三个（与 body 共用同一个
+ *   `geom-sidecar --model` 会话 / 串行队列，id 命名空间由 sidecar 隔离）；
+ *   **brep 本轮未绑定**，仍走替身；
+ * - **native / 其它**：四个接口都走"明确 503"的替身。
+ *
+ * 用 `instanceof` 而不是 `backend === 'wasm'`：后端名与具体实现类不必一一对应
+ * （测试也会注入别的实现）。
+ *
+ * 注意：geom 的 `capabilities.curve/surface` 本轮仍为 false（用户决定不翻能力
+ * 位），但方法已绑定，`/api/geo/curve|surface|shape` 路由不再被替身拦成 503。
+ * `/api/solid/capability` 预检仍按能力表回 503——两者口径不同，不要混用。
  */
 const wasmExtensions: SolidKernelClient | null =
   solidKernel instanceof SolidKernelClient ? solidKernel : null
+const geomExtensions: GeomRustKernel | null =
+  solidKernel instanceof GeomRustKernel ? solidKernel : null
 const backend = solidKernel.capabilities.backend
+/**
+ * shape / surface / curve 共用的扩展实现：wasm 或 geom；两者都不是时由各服务
+ * 装配 `unavailableSubKernel` 替身（native / 未知后端）。
+ */
+const geometryExtensions = wasmExtensions ?? geomExtensions
 /**
  * 几何 shape 服务（P170/M1b）：shape 与实体 body 共用同一个 worker / 串行队列，
  * 所以这里把同一个 `solidKernel` 实例交给它。请求校验与错误映射在
  * `src/geo-shape-api.ts`（纯函数，可单测），本文件只做 HTTP 适配。
  */
 const geoShapeService = createGeoShapeService(
-  wasmExtensions ?? unavailableSubKernel<GeoShapeKernel>(backend, 'shape'),
+  geometryExtensions ?? unavailableSubKernel<GeoShapeKernel>(backend, 'shape'),
 )
 /**
  * 几何曲面服务（M3）：surface 与实体 body / shape 共用同一个 worker 的串行通道
@@ -815,7 +832,7 @@ const geoShapeService = createGeoShapeService(
  * 本文件只做读 body / 写帧。
  */
 const geoSurfaceService = createGeoSurfaceService(
-  wasmExtensions ?? unavailableSubKernel<GeoSurfaceKernel>(backend, 'surface'),
+  geometryExtensions ?? unavailableSubKernel<GeoSurfaceKernel>(backend, 'surface'),
 )
 /**
  * 原生曲面控制网服务（S5/P258）：**独立的懒 sidecar**，与文档几何后端无关。
@@ -832,12 +849,15 @@ const nativeSurfaceService = createNativeSurfaceService({ env: process.env })
  * 路由判定在 `src/geo-api.ts`（纯函数，可单测），本文件只做读 body / 写帧。
  */
 const geoCurveService = createGeoCurveService(
-  wasmExtensions ?? unavailableSubKernel<GeoCurveKernel>(backend, 'curve'),
+  geometryExtensions ?? unavailableSubKernel<GeoCurveKernel>(backend, 'curve'),
 )
 /**
  * B-rep 编辑服务（M4）：圆角/倒角/抽壳/偏移/加厚/截面与 body/shape/surface/curve
  * 共用同一个 worker 的串行通道（`brep-N` 是独立命名空间）。请求校验（复用
  * `parseGeoBrepOp`）、错误映射与路由判定在 `src/geo-brep-api.ts`（纯函数，可单测）。
+ *
+ * geom 后端本轮**没有绑定 BREP 编辑**：显式走替身（503），不把 body 的布尔
+ * 能力误当成 brep 编辑能力。
  */
 const geoBrepService = createGeoBrepService(
   wasmExtensions ?? unavailableSubKernel<GeoBrepKernel>(backend, 'brep'),
