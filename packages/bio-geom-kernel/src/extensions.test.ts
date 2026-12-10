@@ -692,3 +692,342 @@ describe('geom 子内核共用同一会话（串行队列）', () => {
     )
   })
 })
+
+describe('geom B-rep 子内核（geom-sidecar --model 协议替身）', () => {
+  let kernel: GeomRustKernel
+
+  before(() => {
+    kernel = createKernel()
+  })
+
+  after(async () => {
+    await kernel.close()
+  })
+
+  test('apply：六种 kind 的字段映射；section 明确 503 并透传语义解释', async () => {
+    // 能力位本轮不翻（brep 本来就 true），这里只确认方法真的绑上了。
+    assert.equal(kernel.capabilities.brep, true)
+    const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+    try {
+      const fillet = await kernel.applyGeoBrep({
+        kind: 'fillet',
+        bodyId: box.bodyId,
+        radius: 0.1,
+      })
+      assert.match(fillet.brepId, /^brep-\d+$/)
+      assert.equal(fillet.kind, 'fillet')
+      assert.ok((fillet.volume ?? 0) > 0)
+      // note 原样进 warnings（不静默丢弃"只倒了一部分边"）。
+      assert.equal(fillet.warnings?.length, 1)
+      assert.match(fillet.warnings?.[0] ?? '', /极大不相邻边集/)
+
+      const chamfer = await kernel.applyGeoBrep({
+        kind: 'chamfer',
+        bodyId: box.bodyId,
+        distance: 0.1,
+      })
+      assert.equal(chamfer.kind, 'chamfer')
+      // 只有计数、没有 note：适配层派生"仅对 N/M 条边倒圆角"。
+      assert.deepEqual(chamfer.warnings, ['仅对 4/12 条边倒圆角'])
+
+      const shell = await kernel.applyGeoBrep({
+        kind: 'shell',
+        bodyId: box.bodyId,
+        thickness: 0.1,
+        faceIds: [0, 1],
+      })
+      assert.equal(shell.kind, 'shell')
+      assert.equal(shell.warnings, undefined)
+
+      const offset = await kernel.applyGeoBrep({
+        kind: 'offset',
+        bodyId: box.bodyId,
+        distance: 0.1,
+      })
+      assert.equal(offset.kind, 'offset')
+
+      const surface = await kernel.createGeoSurface({
+        kind: 'planar',
+        points: [
+          [0, 0, 0],
+          [2, 0, 0],
+          [2, 2, 0],
+          [0, 2, 0],
+        ],
+      })
+      const thicken = await kernel.applyGeoBrep({
+        kind: 'thicken',
+        bodyId: surface.surfaceId,
+        thickness: 0.5,
+      })
+      assert.equal(thicken.kind, 'thicken')
+      assert.ok(Math.abs((thicken.volume ?? 0) - 2) <= 1e-9)
+
+      // section：bio 的"两实体交线"≠ geom 的"实体×平面→面片"。必须是
+      // solid-kernel-unavailable（503），message 保留 sidecar 的解释。
+      const other = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+      await assert.rejects(
+        kernel.applyGeoBrep({
+          kind: 'section',
+          bodyId: box.bodyId,
+          otherBodyId: other.bodyId,
+        }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-kernel-unavailable')
+          assert.match((error as { message: string }).message, /两实体交线/)
+          return true
+        },
+      )
+
+      for (const result of [fillet, chamfer, shell, offset, thicken]) {
+        assert.equal(await kernel.disposeGeoBrep(result.brepId), true)
+      }
+      await kernel.disposeGeoSurface(surface.surfaceId)
+      await kernel.dispose(other.bodyId)
+    } finally {
+      await kernel.dispose(box.bodyId)
+    }
+  })
+
+  test('sew / trim / trim_by_curves / chain：字段映射与源保留', async () => {
+    const left = await kernel.createGeoSurface({
+      kind: 'planar',
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+      ],
+    })
+    const right = await kernel.createGeoSurface({
+      kind: 'planar',
+      points: [
+        [1, 0, 0],
+        [2, 0, 0],
+        [2, 1, 0],
+        [1, 1, 0],
+      ],
+    })
+    try {
+      const sewn = await kernel.sewGeoSurfaces([left.surfaceId, right.surfaceId], 1e-6)
+      assert.match(sewn.brepId, /^brep-\d+$/)
+      assert.equal(sewn.kind, 'sew')
+      // sewn:false → warning（替身把开放输入按复合体返回，与真实 sidecar 同口径）。
+      assert.equal(sewn.warnings?.length, 1)
+      assert.match(sewn.warnings?.[0] ?? '', /水密|复合体/)
+
+      const trimmed = await kernel.trimGeoSurface(left.surfaceId, {
+        origin: [0, 0, 0.5],
+        normal: [0, 0, 1],
+        keepSide: 'positive',
+      })
+      assert.equal(trimmed.kind, 'trim')
+
+      const trimmedCurves = await kernel.trimGeoSurfaceByCurves(
+        left.surfaceId,
+        [
+          {
+            points: [
+              [0.2, 0.2, 0],
+              [0.8, 0.2, 0],
+              [0.8, 0.8, 0],
+              [0.2, 0.8, 0],
+            ],
+          },
+        ],
+        'inside',
+      )
+      assert.equal(trimmedCurves.kind, 'trim')
+
+      // chain：surface → trim → offset，最后一步决定 kind。若 trim/offset 的
+      // 字段名写错，替身会回 invalid-parameter，这条测试先失败。
+      const chained = await kernel.buildGeoSurfaceChain([
+        {
+          type: 'surface',
+          spec: {
+            kind: 'planar',
+            points: [
+              [0, 0, 0],
+              [1, 0, 0],
+              [1, 1, 0],
+              [0, 1, 0],
+            ],
+          },
+        },
+        {
+          type: 'trim',
+          keep: 'inside',
+          cutters: [
+            {
+              points: [
+                [0.2, 0.2, 0],
+                [0.8, 0.2, 0],
+                [0.8, 0.8, 0],
+                [0.2, 0.8, 0],
+              ],
+            },
+          ],
+        },
+        { type: 'offset', distance: 0.1 },
+      ])
+      assert.equal(chained.kind, 'offset')
+
+      // brep 底步骤：{codec, dataBase64} 原样下发。
+      const fromBrep = await kernel.buildGeoSurfaceChain([
+        {
+          type: 'brep',
+          codec: 'geom-brep@1',
+          dataBase64: Buffer.from('{"faceCount":6}').toString('base64'),
+        },
+        {
+          type: 'trim',
+          keep: 'inside',
+          cutters: [
+            {
+              points: [
+                [0.2, 0.2, 0],
+                [0.8, 0.2, 0],
+                [0.8, 0.8, 0],
+                [0.2, 0.8, 0],
+              ],
+            },
+          ],
+        },
+      ])
+      assert.equal(fromBrep.kind, 'trim')
+
+      for (const result of [sewn, trimmed, trimmedCurves, chained, fromBrep]) {
+        assert.equal(await kernel.disposeGeoBrep(result.brepId), true)
+      }
+    } finally {
+      await kernel.disposeGeoSurface(left.surfaceId)
+      await kernel.disposeGeoSurface(right.surfaceId)
+    }
+  })
+
+  test('captureGeoBrep / captureGeoSurface：codec + 字节 + 拓扑 + 网格组装', async () => {
+    const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+    const surface = await kernel.createGeoSurface({
+      kind: 'planar',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+        [0, 2, 0],
+      ],
+    })
+    try {
+      const snapshot = await kernel.captureGeoBrep(box.bodyId)
+      assert.equal(snapshot.codec, 'geom-brep@1')
+      assert.ok(snapshot.data instanceof Uint8Array)
+      assert.ok(snapshot.data.byteLength > 0)
+      assert.equal(snapshot.faceCount, 6)
+      assert.equal(snapshot.edgeCount, 12)
+      assert.equal(snapshot.vertexCount, 8)
+      assert.equal(snapshot.topology.faceAreas.length, 6)
+      assert.equal(snapshot.topology.faceTriangleCounts.length, 6)
+      assert.ok(snapshot.topology.edges.length > 0)
+      assert.ok(snapshot.topology.edges[0]?.points instanceof Float32Array)
+      assert.ok(snapshot.topology.edges[0]?.faceIndices instanceof Uint32Array)
+      assert.ok(snapshot.mesh.positions instanceof Float32Array)
+      assert.ok(snapshot.mesh.indices instanceof Uint32Array)
+      assert.equal(snapshot.mesh.faceOfTriangle.length, snapshot.mesh.indices.length / 3)
+      // 网格三角形必须能映射回 B-Rep 面号（< faceCount）。
+      for (const face of snapshot.mesh.faceOfTriangle) {
+        assert.ok(face < snapshot.faceCount)
+      }
+
+      const surfaceSnapshot = await kernel.captureGeoSurface(surface.surfaceId)
+      assert.equal(surfaceSnapshot.codec, 'geom-brep@1')
+      assert.equal(surfaceSnapshot.faceCount, 1)
+      assert.equal(surfaceSnapshot.topology.faceAreas.length, 1)
+      assert.ok(Math.abs(surfaceSnapshot.area - 4) <= 1e-9)
+
+      const faceSnapshot = await kernel.captureGeoBrepFace(box.bodyId, 0)
+      assert.equal(faceSnapshot.faceCount, 1)
+      const facesSnapshot = await kernel.captureGeoBrepFaces(box.bodyId, [0, 2])
+      assert.equal(facesSnapshot.faceCount, 2)
+      await assert.rejects(
+        kernel.captureGeoBrepFace(box.bodyId, 6),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-invalid-parameter')
+          return true
+        },
+      )
+    } finally {
+      await kernel.disposeGeoSurface(surface.surfaceId)
+      await kernel.dispose(box.bodyId)
+    }
+  })
+
+  test('restore：codec 先判（含两边 codec 文案）；payload 损坏走 solid-import-failed', async () => {
+    const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+    try {
+      const snapshot = await kernel.captureGeoBrep(box.bodyId)
+      const restored = await kernel.restoreGeoBrep(snapshot)
+      assert.match(restored.brepId, /^brep-\d+$/)
+      assert.equal(restored.kind, 'polysurface')
+      assert.equal(restored.faceCount, 6)
+      const tessellated = await kernel.tessellateGeoBrep(restored.brepId)
+      assert.equal(tessellated.faceCount, 6)
+      assert.ok(tessellated.mesh.indices.length > 0)
+
+      const badCodec = await kernel
+        .restoreGeoBrep({ ...snapshot, codec: 'occt-brep@1' })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+      assert.equal(codeOf(badCodec), 'solid-import-failed')
+      assert.match((badCodec as { message: string }).message, /occt-brep@1.*geom-brep@1/)
+      assert.equal(fieldOf(badCodec), 'codec')
+
+      const corrupt = await kernel
+        .restoreGeoBrep({ ...snapshot, data: new TextEncoder().encode('{bad json') })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+      assert.equal(codeOf(corrupt), 'solid-import-failed')
+      assert.equal(fieldOf(corrupt), 'data')
+
+      // 空 data 在适配层先被 brepSnapshotImportError 拒掉（不 spawn 请求）。
+      const empty = await kernel
+        .restoreGeoBrep({ ...snapshot, data: new Uint8Array() })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+      assert.equal(codeOf(empty), 'solid-import-failed')
+
+      assert.equal(await kernel.disposeGeoBrep(restored.brepId), true)
+      assert.equal(await kernel.disposeGeoBrep(restored.brepId), false)
+    } finally {
+      await kernel.dispose(box.bodyId)
+    }
+  })
+
+  test('tessellate / dispose：brep-not-found → solid-body-not-found + field brepId', async () => {
+    const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+    try {
+      const applied = await kernel.applyGeoBrep({
+        kind: 'thicken',
+        bodyId: box.bodyId,
+        thickness: 0.5,
+      })
+      const tessellated = await kernel.tessellateGeoBrep(applied.brepId, { chord: 0.01 })
+      assert.ok(tessellated.faceCount > 0)
+      assert.ok(validateMesh(tessellated.mesh, tessellated.faceCount).length === 0)
+
+      await assert.rejects(kernel.tessellateGeoBrep('brep-999'), (error: unknown) => {
+        assert.equal(codeOf(error), 'solid-body-not-found')
+        assert.equal(fieldOf(error), 'brepId')
+        return true
+      })
+      // dispose 是幂等的：不存在的 id 回 200 + freed:false，不报错。
+      assert.equal(await kernel.disposeGeoBrep('brep-999'), false)
+    } finally {
+      await kernel.dispose(box.bodyId)
+    }
+  })
+})

@@ -771,9 +771,10 @@ const DRAFT_FIXTURES = {
  * `/api/solid/*` 的实体路径只依赖 `bio-solid` 契约（create/boolean/transform/
  * tessellate/query/import/export/dispose/status），三个后端都实现它。之前这里
  * 写死 `SolidKernelClient`，导致 native / geom 一选中就整进程退出——P316 拆掉
- * 了这个卡点。shape/surface/curve/brep 是 **wasm 内核的扩展能力**，由
- * `wasmExtensions` 判型：非 wasm 后端把四个服务装配成"明确 503"的替身
- * （见 `src/solid-sub-kernel.ts`），路由语义不变，也不会假装这些功能可用。
+ * 了这个卡点。shape/surface/curve/brep 是**内核的扩展能力**，由
+ * `wasmExtensions` / `geomExtensions` 判型：两种后端都没有实现的接口才把服务
+ * 装配成"明确 503"的替身（见 `src/solid-sub-kernel.ts`），路由语义不变，也不会
+ * 假装这些功能可用。
  */
 const geometrySelection = await selectGeometryKernel().catch((error: unknown) => {
   const failure = asSolidError(error)
@@ -795,17 +796,18 @@ console.log(
  * 内核扩展面（shape/surface/curve/brep）。
  *
  * - **wasm**：`SolidKernelClient` 实现四个接口（shape/surface/curve/brep）；
- * - **geom**：`GeomRustKernel` 实现 shape/surface/curve 三个（与 body 共用同一个
- *   `geom-sidecar --model` 会话 / 串行队列，id 命名空间由 sidecar 隔离）；
- *   **brep 本轮未绑定**，仍走替身；
+ * - **geom**：`GeomRustKernel` 实现四个接口（shape/surface/curve/brep），与 body
+ *   共用同一个 `geom-sidecar --model` 会话 / 串行队列，id 命名空间由 sidecar
+ *   隔离；
  * - **native / 其它**：四个接口都走"明确 503"的替身。
  *
  * 用 `instanceof` 而不是 `backend === 'wasm'`：后端名与具体实现类不必一一对应
  * （测试也会注入别的实现）。
  *
  * 注意：geom 的 `capabilities.curve/surface` 本轮仍为 false（用户决定不翻能力
- * 位），但方法已绑定，`/api/geo/curve|surface|shape` 路由不再被替身拦成 503。
- * `/api/solid/capability` 预检仍按能力表回 503——两者口径不同，不要混用。
+ * 位），但方法已绑定，`/api/geo/curve|surface|shape` 与 `/api/solid/brep/*`
+ * 路由不再被替身拦成 503。`/api/solid/capability` 预检仍按能力表回 503——两者
+ * 口径不同，不要混用。
  */
 const wasmExtensions: SolidKernelClient | null =
   solidKernel instanceof SolidKernelClient ? solidKernel : null
@@ -813,8 +815,8 @@ const geomExtensions: GeomRustKernel | null =
   solidKernel instanceof GeomRustKernel ? solidKernel : null
 const backend = solidKernel.capabilities.backend
 /**
- * shape / surface / curve 共用的扩展实现：wasm 或 geom；两者都不是时由各服务
- * 装配 `unavailableSubKernel` 替身（native / 未知后端）。
+ * shape / surface / curve / brep 共用的扩展实现：wasm 或 geom；两者都不是时由
+ * 各服务装配 `unavailableSubKernel` 替身（native / 未知后端）。
  */
 const geometryExtensions = wasmExtensions ?? geomExtensions
 /**
@@ -856,11 +858,17 @@ const geoCurveService = createGeoCurveService(
  * 共用同一个 worker 的串行通道（`brep-N` 是独立命名空间）。请求校验（复用
  * `parseGeoBrepOp`）、错误映射与路由判定在 `src/geo-brep-api.ts`（纯函数，可单测）。
  *
- * geom 后端本轮**没有绑定 BREP 编辑**：显式走替身（503），不把 body 的布尔
- * 能力误当成 brep 编辑能力。
+ * geom 后端已绑定 BREP 编辑（协议 §11）：与 shape/surface/curve 一样直接复用
+ * `GeomRustKernel` 的同一个 sidecar 会话；`section` 语义不兼容时由适配层回
+ * 503（`solid-kernel-unavailable`），不把 body 的布尔能力误当成 brep 编辑能力。
+ *
+ * `backendCodec` 必须与后端一致：geom 写 `geom-brep@1`，wasm/native 写
+ * `occt-brep@1`。HTTP 层在进内核之前先判 codec，传错会把刚从 `/snapshot`
+ * 捕获的快照拒成"跨后端"422。
  */
 const geoBrepService = createGeoBrepService(
-  wasmExtensions ?? unavailableSubKernel<GeoBrepKernel>(backend, 'brep'),
+  geometryExtensions ?? unavailableSubKernel<GeoBrepKernel>(backend, 'brep'),
+  { backendCodec: backend === 'geom' ? 'geom-brep@1' : 'occt-brep@1' },
 )
 /**
  * 网格内核单例（M5a）：**第一次 `/api/mesh/*` 请求**才装载 manifold-3d wasm。

@@ -33,6 +33,10 @@ function codeOf(error: unknown): string | undefined {
   return isSolidKernelError(error) ? error.code : undefined
 }
 
+function fieldOf(error: unknown): string | undefined {
+  return isSolidKernelError(error) ? error.field : undefined
+}
+
 describe('geom-sidecar --model 会话（协议替身）', () => {
   test('status/create/query/dispose/close：字段原样对位，close 退出码 0', async () => {
     const session = createSession()
@@ -186,5 +190,67 @@ describe('geom-sidecar --model 会话（协议替身）', () => {
       assert.equal(codeOf(error), 'solid-kernel-unavailable')
       return true
     })
+  })
+})
+
+describe('geom-sidecar brep 错误码映射（协议 §10、§11）', () => {
+  test('brep-not-found / unsupported-codec / invalid-payload → 对应契约码', async () => {
+    const session = createSession()
+    try {
+      await assert.rejects(
+        session.request({ op: 'brep.tessellate', id: 'brep-9' }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-body-not-found')
+          assert.equal(fieldOf(error), 'brepId')
+          return true
+        },
+      )
+      await assert.rejects(
+        session.request({ op: 'brep.restore', codec: 'occt-brep@1', data: '{}' }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-import-failed')
+          assert.equal(fieldOf(error), 'codec')
+          return true
+        },
+      )
+      await assert.rejects(
+        session.request({ op: 'brep.restore', codec: 'geom-brep@1', data: '{bad' }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-import-failed')
+          assert.equal(fieldOf(error), 'data')
+          return true
+        },
+      )
+      // 坏请求之后进程仍存活。
+      const status = await session.request({ op: 'status' })
+      assert.equal(status['breps'], 0)
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('brep.* 的 unsupported-kind → solid-kernel-unavailable（503），普通 create 仍是 400', async () => {
+    const session = createSession()
+    try {
+      await assert.rejects(
+        session.request({ op: 'brep.chain', steps: [{ type: 'nope' }] }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-kernel-unavailable')
+          assert.match((error as { message: string }).message, /nope/)
+          return true
+        },
+      )
+      // 非 brep op 的 unsupported-kind 保持参数错误口径（回归）。
+      await assert.rejects(
+        session.request({ op: 'create', id: 's1', kind: 'sphere', params: { radius: 1 } }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-invalid-parameter')
+          assert.equal(fieldOf(error), 'kind')
+          return true
+        },
+      )
+    } finally {
+      await session.close()
+    }
   })
 })

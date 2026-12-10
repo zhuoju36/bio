@@ -1258,6 +1258,614 @@ function shapeRaycast(request) {
   send({ ok: true, op: 'shape.raycast', hit: raycastBounds(shape.bounds, ray.origin, ray.direction) })
 }
 
+
+/* ─────────────────── B-rep 编辑 / 快照（协议 §10、§11；字段夹具） ─────────────────── */
+
+/**
+ * `brep-N` 表。
+ *
+ * 几何数值只是**字段夹具**（与 body/curve/surface/shape 同口径）：这里锁的是
+ * 适配层的字段映射、告警透出与错误码翻译，不是 geom-rs 的几何正确性。
+ *
+ * @type {Map<string,{kind:string,bounds:{min:number[],max:number[]},area:number,volume?:number,faceCount:number,edgeCount:number,vertexCount:number,solid:boolean}>}
+ */
+const breps = new Map()
+let brepSequence = 0
+
+/** 按命名空间找快照/编辑源；找不到返回 undefined（调用方再按前缀给错误码）。 */
+function brepSourceOf(id) {
+  const body = bodies.get(id)
+  if (body !== undefined) {
+    return {
+      namespace: 'body',
+      kind: body.kind,
+      bounds: body.bounds,
+      area: body.area,
+      volume: body.volume,
+      faceCount: 6,
+      edgeCount: 12,
+      vertexCount: 8,
+      solid: true,
+    }
+  }
+  const surface = surfaces.get(id)
+  if (surface !== undefined) {
+    return {
+      namespace: 'surface',
+      kind: surface.kind,
+      bounds: surface.bounds,
+      area: surface.area,
+      faceCount: surface.faceCount,
+      edgeCount: 4,
+      vertexCount: 4,
+      solid: false,
+    }
+  }
+  const shape = shapes.get(id)
+  if (shape !== undefined) {
+    return {
+      namespace: 'shape',
+      kind: shape.kind,
+      bounds: shape.bounds,
+      area: shape.area ?? 1,
+      faceCount: shape.faceCount,
+      edgeCount: shape.faceCount === 0 ? 1 : 4,
+      vertexCount: shape.faceCount === 0 ? 2 : 4,
+      solid: false,
+    }
+  }
+  const brep = breps.get(id)
+  if (brep !== undefined) return { namespace: 'brep', ...brep }
+  return undefined
+}
+
+/** 源不存在：按 id 前缀回对应命名空间的 not-found（与 sidecar 一致）。 */
+function brepSourceMissing(op, id) {
+  if (id.startsWith('surface-')) return fail(op, 'surface-not-found', `${id} 不存在`)
+  if (id.startsWith('shape-')) return fail(op, 'shape-not-found', `${id} 不存在`)
+  if (id.startsWith('brep-')) return fail(op, 'brep-not-found', `${id} 不存在`)
+  return fail(op, 'body-not-found', `${id} 不存在`)
+}
+
+function newBrep(fields) {
+  brepSequence += 1
+  const id = `brep-${brepSequence}`
+  breps.set(id, { ...fields })
+  return id
+}
+
+function brepResponse(op, id, brep, extra = {}) {
+  const response = {
+    ok: true,
+    op,
+    id,
+    kind: brep.kind,
+    area: brep.area,
+    bounds: brep.bounds,
+    faceCount: brep.faceCount,
+    valid: true,
+    ...(brep.volume === undefined ? {} : { volume: brep.volume }),
+    ...extra,
+  }
+  send(response)
+}
+
+/** `brep.apply`：6 个 kind 的字段校验 + 结果夹具。 */
+function brepApply(request) {
+  const id = request.id
+  if (typeof id !== 'string' || id === '') {
+    return fail('brep.apply', 'invalid-parameter', 'brep.apply 需要非空字符串 id')
+  }
+  const source = brepSourceOf(id)
+  if (source === undefined) return brepSourceMissing('brep.apply', id)
+  if (source.faceCount === 0) {
+    return fail('brep.apply', 'invalid-parameter', '线状 shape（vertex/edge/polyline）没有面，不能做 B-rep 编辑')
+  }
+  const kind = request.kind
+  switch (kind) {
+    case 'fillet': {
+      if (!(num(request.radius) > 0)) {
+        return fail('brep.apply', 'invalid-parameter', 'radius 必须是有限正数')
+      }
+      const result = newBrep({
+        kind,
+        bounds: source.bounds,
+        area: source.area * 0.99,
+        ...(source.volume === undefined ? {} : { volume: source.volume * 0.99 }),
+        faceCount: source.faceCount + 4,
+        edgeCount: source.edgeCount + 8,
+        vertexCount: source.vertexCount,
+        solid: source.solid,
+      })
+      // 真实 sidecar 在"全部边"退化为极大不相邻边集时同时给 note + 计数。
+      return brepResponse('brep.apply', result, breps.get(result), {
+        requestedEdges: source.edgeCount,
+        filletedEdges: 4,
+        note: 'geom 的圆角只支持互不相邻的边；全部边需要角部混合（未实现），本次只对极大不相邻边集倒圆角',
+      })
+    }
+    case 'chamfer': {
+      if (!(num(request.distance) > 0)) {
+        return fail('brep.apply', 'invalid-parameter', 'distance 必须是有限正数')
+      }
+      const result = newBrep({
+        kind,
+        bounds: source.bounds,
+        area: source.area * 0.98,
+        ...(source.volume === undefined ? {} : { volume: source.volume * 0.98 }),
+        faceCount: source.faceCount + 4,
+        edgeCount: source.edgeCount + 8,
+        vertexCount: source.vertexCount,
+        solid: source.solid,
+      })
+      // 刻意**不给 note**：覆盖适配层由 requestedEdges !== filletedEdges 派生
+      // 告警的分支（真实 sidecar 两种都会给；这里只锁适配层口径）。
+      return brepResponse('brep.apply', result, breps.get(result), {
+        requestedEdges: source.edgeCount,
+        filletedEdges: 4,
+      })
+    }
+    case 'shell': {
+      const thickness = num(request.thickness)
+      if (thickness === undefined || thickness === 0) {
+        return fail('brep.apply', 'invalid-parameter', 'thickness 必须是非零有限数')
+      }
+      if (request.faceIds !== undefined) {
+        if (!Array.isArray(request.faceIds) || request.faceIds.length === 0) {
+          return fail('brep.apply', 'invalid-parameter', 'faceIds 必须是非空面号数组')
+        }
+        const seen = new Set()
+        for (const face of request.faceIds) {
+          if (!Number.isInteger(face) || face < 0 || face >= source.faceCount) {
+            return fail('brep.apply', 'invalid-parameter', `faceIds 含非法面号 ${String(face)}`)
+          }
+          if (seen.has(face)) return fail('brep.apply', 'invalid-parameter', 'faceIds 不能重复')
+          seen.add(face)
+        }
+      }
+      const result = newBrep({
+        kind,
+        bounds: source.bounds,
+        area: source.area,
+        volume: Math.abs(source.volume ?? source.area) * Math.abs(thickness),
+        faceCount: source.faceCount + 2,
+        edgeCount: source.edgeCount + 4,
+        vertexCount: source.vertexCount,
+        solid: true,
+      })
+      return brepResponse('brep.apply', result, breps.get(result))
+    }
+    case 'offset': {
+      const distance = num(request.distance)
+      if (distance === undefined || distance === 0) {
+        return fail('brep.apply', 'invalid-parameter', 'distance 必须是有限非零数')
+      }
+      const result = newBrep({
+        kind,
+        bounds: source.bounds,
+        area: source.area * 1.01,
+        ...(source.volume === undefined ? {} : { volume: source.volume * 1.01 }),
+        faceCount: source.faceCount,
+        edgeCount: source.edgeCount,
+        vertexCount: source.vertexCount,
+        solid: source.solid,
+      })
+      return brepResponse('brep.apply', result, breps.get(result))
+    }
+    case 'thicken': {
+      if (!(num(request.thickness) > 0)) {
+        return fail('brep.apply', 'invalid-parameter', 'thickness 必须是有限正数')
+      }
+      const result = newBrep({
+        kind,
+        bounds: source.bounds,
+        area: source.area,
+        volume: source.area * request.thickness,
+        faceCount: source.faceCount + 2,
+        edgeCount: source.edgeCount + 4,
+        vertexCount: source.vertexCount,
+        solid: true,
+      })
+      return brepResponse('brep.apply', result, breps.get(result))
+    }
+    case 'section':
+      // 与真实 sidecar 相同的语义拒绝：unsupported-kind（会话层映射 503）。
+      return fail(
+        'brep.apply',
+        'unsupported-kind',
+        'bio 的 section 是两实体交线，geom 的 section 是实体×平面→截面面片，语义不同；geom 后端不冒充支持（请改用 body 布尔或其它后端）',
+      )
+    default:
+      return fail(
+        'brep.apply',
+        'unsupported-kind',
+        `不支持的 brep.apply kind：${String(kind)}（支持 fillet/chamfer/shell/offset/thicken/section）`,
+      )
+  }
+}
+
+function brepSew(request) {
+  const surfacesIn = request.surfaces
+  if (!Array.isArray(surfacesIn) || surfacesIn.length < 2) {
+    return fail('brep.sew', 'invalid-parameter', 'brep.sew 需要至少 2 个 surface-N')
+  }
+  const seen = new Set()
+  let bounds
+  let area = 0
+  let faceCount = 0
+  for (const id of surfacesIn) {
+    if (typeof id !== 'string' || id === '') {
+      return fail('brep.sew', 'invalid-parameter', 'surfaces 的每一项都必须是非空字符串')
+    }
+    if (seen.has(id)) return fail('brep.sew', 'invalid-parameter', `surfaces 重复指定了 ${id}`)
+    seen.add(id)
+    const source = brepSourceOf(id)
+    if (source === undefined) return brepSourceMissing('brep.sew', id)
+    bounds = bounds === undefined ? source.bounds : mergeBounds(bounds, source.bounds)
+    area += source.area
+    faceCount += source.faceCount
+  }
+  if (request.tolerance !== undefined) {
+    const tolerance = num(request.tolerance)
+    if (tolerance === undefined || tolerance <= 0) {
+      return fail('brep.sew', 'invalid-parameter', 'tolerance 必须是有限正数')
+    }
+  }
+  const result = newBrep({
+    kind: 'sew',
+    bounds,
+    area,
+    faceCount,
+    edgeCount: faceCount * 2,
+    vertexCount: faceCount + 2,
+    solid: false,
+  })
+  // 格式面（planar/extrude/…）都是开放输入：替身与真实 sidecar 一样退化为
+  // 复合体（sewn:false + note），适配层必须把它变成 warnings。
+  return brepResponse('brep.sew', result, breps.get(result), {
+    sourceCount: surfacesIn.length,
+    sewn: false,
+    note: 'geom 的 sew_faces 只接受水密结果；开放输入以复合体返回（共享边不焊接），faceCount/valid 如实报告',
+  })
+}
+
+/** 读 3 元数组（平面原点/法向/边界点用）。 */
+function brepVec3(value) {
+  return Array.isArray(value) && value.length === 3 && value.every((item) => num(item) !== undefined)
+    ? value
+    : undefined
+}
+
+function brepTrim(request) {
+  const id = request.surface ?? request.id ?? request.source
+  if (typeof id !== 'string' || id === '') {
+    return fail('brep.trim', 'invalid-parameter', 'brep.trim 需要 surface 字段')
+  }
+  const source = brepSourceOf(id)
+  if (source === undefined) return brepSourceMissing('brep.trim', id)
+  const plane = request.plane
+  if (plane === null || typeof plane !== 'object' || Array.isArray(plane)) {
+    return fail('brep.trim', 'invalid-parameter', 'brep.trim 需要 plane 对象')
+  }
+  const origin = brepVec3(plane.origin)
+  const normal = brepVec3(plane.normal)
+  if (origin === undefined) return fail('brep.trim', 'invalid-parameter', 'plane.origin 必须是 [x,y,z]')
+  if (normal === undefined) return fail('brep.trim', 'invalid-parameter', 'plane.normal 必须是 [x,y,z]')
+  if (Math.hypot(normal[0], normal[1], normal[2]) === 0) {
+    return fail('brep.trim', 'invalid-parameter', 'plane.normal 不能是零向量')
+  }
+  if (plane.keepSide !== 'positive' && plane.keepSide !== 'negative') {
+    return fail('brep.trim', 'invalid-parameter', 'plane.keepSide 必须是 positive|negative')
+  }
+  const result = newBrep({
+    kind: 'trim',
+    bounds: source.bounds,
+    area: source.area / 2,
+    ...(source.volume === undefined ? {} : { volume: source.volume / 2 }),
+    faceCount: source.faceCount,
+    edgeCount: source.edgeCount,
+    vertexCount: source.vertexCount,
+    solid: source.solid,
+  })
+  return brepResponse('brep.trim', result, breps.get(result))
+}
+
+function brepTrimByCurves(request) {
+  const id = request.surface ?? request.id ?? request.source
+  if (typeof id !== 'string' || id === '') {
+    return fail('brep.trim_by_curves', 'invalid-parameter', 'brep.trim_by_curves 需要 surface 字段')
+  }
+  const source = brepSourceOf(id)
+  if (source === undefined) return brepSourceMissing('brep.trim_by_curves', id)
+  if (!Array.isArray(request.cutters) || request.cutters.length === 0) {
+    return fail('brep.trim_by_curves', 'invalid-parameter', 'cutters 必须是非空边界数组')
+  }
+  for (const [index, cutter] of request.cutters.entries()) {
+    if (cutter === null || typeof cutter !== 'object' || !Array.isArray(cutter.points) || cutter.points.length < 3) {
+      return fail('brep.trim_by_curves', 'invalid-parameter', `cutters[${index}].points 至少需要 3 个点`)
+    }
+    for (const point of cutter.points) {
+      if (brepVec3(point) === undefined) {
+        return fail('brep.trim_by_curves', 'invalid-parameter', `cutters[${index}].points 含非法点`)
+      }
+    }
+  }
+  if (request.keep !== 'inside' && request.keep !== 'outside') {
+    return fail('brep.trim_by_curves', 'invalid-parameter', "keep 必须是 'inside' 或 'outside'")
+  }
+  const result = newBrep({
+    kind: 'trim',
+    bounds: source.bounds,
+    area: source.area / 2,
+    ...(source.volume === undefined ? {} : { volume: source.volume / 2 }),
+    faceCount: source.faceCount,
+    edgeCount: source.edgeCount,
+    vertexCount: source.vertexCount,
+    solid: source.solid,
+  })
+  return brepResponse('brep.trim_by_curves', result, breps.get(result))
+}
+
+/** 链步骤的字段检查（与 sidecar 的栈语义一致：弹/压数量决定可重放性）。 */
+function brepChain(request) {
+  if (!Array.isArray(request.steps) || request.steps.length === 0) {
+    return fail('brep.chain', 'invalid-parameter', 'brep.chain 的 steps 不能为空')
+  }
+  let depth = 0
+  let lastKind = 'surface'
+  for (const [index, step] of request.steps.entries()) {
+    if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+      return fail('brep.chain', 'invalid-parameter', `steps[${index}] 必须是对象`)
+    }
+    switch (step.type) {
+      case 'surface': {
+        if (step.spec === null || typeof step.spec !== 'object' || Array.isArray(step.spec)) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}] 需要 spec 对象`)
+        }
+        depth += 1
+        break
+      }
+      case 'brep': {
+        if (step.codec !== 'geom-brep@1') {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].codec 不是 geom-brep@1`)
+        }
+        if (typeof step.dataBase64 !== 'string' || step.dataBase64 === '') {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].dataBase64 必须是非空字符串`)
+        }
+        if (depth !== 0) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}] 的 brep 底步骤必须出现在链首`)
+        }
+        depth += 1
+        break
+      }
+      case 'trim': {
+        if (depth < 1) return fail('brep.chain', 'invalid-parameter', `steps[${index}] 前没有可用结果`)
+        if (!Array.isArray(step.cutters) || step.cutters.length === 0) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].cutters 必须是非空数组`)
+        }
+        if (step.keep !== 'inside' && step.keep !== 'outside') {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].keep 非法`)
+        }
+        break
+      }
+      case 'sew': {
+        const count = num(step.sourceCount)
+        if (count === undefined || !Number.isInteger(count) || count < 1) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].sourceCount 必须是正整数`)
+        }
+        if (depth < count) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].sourceCount 超过当前栈深度`)
+        }
+        depth = depth - count + 1
+        break
+      }
+      case 'offset': {
+        if (depth < 1) return fail('brep.chain', 'invalid-parameter', `steps[${index}] 前没有可用结果`)
+        if (num(step.distance) === undefined) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].distance 必须是有限数`)
+        }
+        break
+      }
+      case 'shell': {
+        if (depth < 1) return fail('brep.chain', 'invalid-parameter', `steps[${index}] 前没有可用结果`)
+        if (!(num(step.thickness) > 0)) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].thickness 必须大于 0`)
+        }
+        break
+      }
+      case 'flip': {
+        if (depth < 1) return fail('brep.chain', 'invalid-parameter', `steps[${index}] 前没有可用结果`)
+        break
+      }
+      default:
+        return fail('brep.chain', 'unsupported-kind', `steps[${index}] 的链步骤类型 ${String(step.type)} 不受支持`)
+    }
+    lastKind = step.type
+  }
+  if (depth !== 1) {
+    return fail('brep.chain', 'invalid-parameter', `链执行完栈内应恰好剩 1 个结果，实际 ${depth} 个`)
+  }
+  if (lastKind === 'surface' || lastKind === 'brep') {
+    return fail('brep.chain', 'invalid-parameter', '链尾必须是 trim/sew/offset/shell/flip 结果')
+  }
+  const resultKind = lastKind === 'trim' ? 'trim' : lastKind
+  const result = newBrep({
+    kind: resultKind,
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+    area: 1,
+    volume: 1,
+    faceCount: 6,
+    edgeCount: 12,
+    vertexCount: 8,
+    solid: true,
+  })
+  return brepResponse('brep.chain', result, breps.get(result))
+}
+
+function brepTessellate(request) {
+  const brep = breps.get(request.id)
+  if (brep === undefined) {
+    return fail('brep.tessellate', 'brep-not-found', `${String(request.id)} 不存在`)
+  }
+  send({
+    ok: true,
+    op: 'brep.tessellate',
+    id: request.id,
+    positions: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+    normals: [
+      [0, 0, 1],
+      [0, 0, 1],
+      [0, 0, 1],
+      [0, 0, 1],
+    ],
+    indices: [
+      [0, 1, 2],
+      [0, 2, 3],
+    ],
+    faceOfTriangle: [0, 0],
+    edges: [{ points: [[0, 0, 0], [1, 0, 0]], faceIds: [0] }],
+    faceCount: brep.faceCount,
+    seamCount: 0,
+  })
+}
+
+function brepDispose(request) {
+  const freed = breps.delete(request.id)
+  send({ ok: true, op: 'brep.dispose', id: request.id, freed })
+}
+
+/** 快照响应的公共字段（`brep.capture` / `brep.capture_faces`）。 */
+function brepSnapshotResponse(op, snapshot) {
+  send({ ok: true, op, ...snapshot })
+}
+
+function snapshotOfSource(source) {
+  const faceAreas = Array.from({ length: source.faceCount }, () => source.area / source.faceCount)
+  const faceTriangleCounts = Array.from({ length: source.faceCount }, () => 2)
+  return {
+    codec: 'geom-brep@1',
+    data: JSON.stringify({
+      kind: source.kind,
+      bounds: source.bounds,
+      area: source.area,
+      ...(source.volume === undefined ? {} : { volume: source.volume }),
+      faceCount: source.faceCount,
+      edgeCount: source.edgeCount,
+      vertexCount: source.vertexCount,
+      solid: source.solid,
+    }),
+    topology: {
+      solid: source.solid,
+      faceAreas,
+      faceTriangleCounts,
+      edges: [{ points: [[0, 0, 0], [1, 0, 0]], faceIndices: [0] }],
+    },
+    area: source.area,
+    bounds: source.bounds,
+    valid: true,
+    faceCount: source.faceCount,
+    edgeCount: source.edgeCount,
+    vertexCount: source.vertexCount,
+  }
+}
+
+function brepCapture(request) {
+  const id = request.id
+  if (typeof id !== 'string' || id === '') {
+    return fail('brep.capture', 'invalid-parameter', 'brep.capture 需要非空字符串 id')
+  }
+  const source = brepSourceOf(id)
+  if (source === undefined) return brepSourceMissing('brep.capture', id)
+  return brepSnapshotResponse('brep.capture', snapshotOfSource(source))
+}
+
+function brepCaptureFaces(request) {
+  const id = request.id
+  if (typeof id !== 'string' || id === '') {
+    return fail('brep.capture_faces', 'invalid-parameter', 'brep.capture_faces 需要非空字符串 id')
+  }
+  const source = brepSourceOf(id)
+  if (source === undefined) return brepSourceMissing('brep.capture_faces', id)
+  if (!Array.isArray(request.faces) || request.faces.length === 0) {
+    return fail('brep.capture_faces', 'invalid-parameter', 'faces 不能为空')
+  }
+  const seen = new Set()
+  for (const face of request.faces) {
+    if (!Number.isInteger(face) || face < 0 || face >= source.faceCount) {
+      return fail('brep.capture_faces', 'invalid-parameter', `faces 含越界/非法面号 ${String(face)}`)
+    }
+    if (seen.has(face)) return fail('brep.capture_faces', 'invalid-parameter', 'faces 不能重复')
+    seen.add(face)
+  }
+  const selected = {
+    ...source,
+    kind: `${source.kind}-faces`,
+    faceCount: request.faces.length,
+    edgeCount: request.faces.length * 2,
+    vertexCount: request.faces.length * 2,
+    solid: false,
+  }
+  return brepSnapshotResponse('brep.capture_faces', snapshotOfSource(selected))
+}
+
+function brepRestore(request) {
+  const codec = request.codec
+  if (typeof codec !== 'string') {
+    return fail('brep.restore', 'invalid-parameter', 'brep.restore 需要字符串字段 codec')
+  }
+  if (codec !== 'geom-brep@1') {
+    return fail('brep.restore', 'unsupported-codec', `codec=${codec} 不是本后端能读的 geom-brep@1`)
+  }
+  const data = request.data
+  if (typeof data !== 'string' || data === '') {
+    return fail('brep.restore', 'invalid-payload', 'data 必须是非空字符串')
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(data)
+  } catch (error) {
+    return fail('brep.restore', 'invalid-payload', `JSON 损坏：${error.message}`)
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return fail('brep.restore', 'invalid-payload', 'payload 必须是对象')
+  }
+  if (!Number.isInteger(parsed.faceCount) || parsed.faceCount < 0) {
+    return fail('brep.restore', 'invalid-payload', 'payload.faceCount 必须是非负整数')
+  }
+  if (parsed.bounds === null || typeof parsed.bounds !== 'object' || brepVec3(parsed.bounds.min) === undefined || brepVec3(parsed.bounds.max) === undefined) {
+    return fail('brep.restore', 'invalid-payload', 'payload.bounds 非法')
+  }
+  if (num(parsed.area) === undefined) {
+    return fail('brep.restore', 'invalid-payload', 'payload.area 必须是有限数')
+  }
+  const id = newBrep({
+    kind: 'polysurface',
+    bounds: parsed.bounds,
+    area: parsed.area,
+    ...(num(parsed.volume) === undefined ? {} : { volume: parsed.volume }),
+    faceCount: parsed.faceCount,
+    edgeCount: Number.isInteger(parsed.edgeCount) ? parsed.edgeCount : parsed.faceCount * 2,
+    vertexCount: Number.isInteger(parsed.vertexCount) ? parsed.vertexCount : parsed.faceCount * 2,
+    solid: parsed.solid === true,
+  })
+  const brep = breps.get(id)
+  send({
+    ok: true,
+    op: 'brep.restore',
+    id,
+    kind: 'polysurface',
+    area: brep.area,
+    bounds: brep.bounds,
+    faceCount: brep.faceCount,
+    valid: true,
+  })
+}
+
 function handle(request) {
   if (request === null || typeof request !== 'object' || Array.isArray(request)) {
     fail('', 'invalid-parameter', '请求必须是 JSON 对象')
@@ -1285,6 +1893,7 @@ function handle(request) {
         curves: curves.size,
         surfaces: surfaces.size,
         shapes: shapes.size,
+        breps: breps.size,
         version: '0.0.0-test',
       })
       return
@@ -1380,6 +1989,36 @@ function handle(request) {
       return
     case 'body.raycast':
       bodyRaycast(request)
+      return
+    case 'brep.apply':
+      brepApply(request)
+      return
+    case 'brep.sew':
+      brepSew(request)
+      return
+    case 'brep.trim':
+      brepTrim(request)
+      return
+    case 'brep.trim_by_curves':
+      brepTrimByCurves(request)
+      return
+    case 'brep.chain':
+      brepChain(request)
+      return
+    case 'brep.capture':
+      brepCapture(request)
+      return
+    case 'brep.capture_faces':
+      brepCaptureFaces(request)
+      return
+    case 'brep.restore':
+      brepRestore(request)
+      return
+    case 'brep.tessellate':
+      brepTessellate(request)
+      return
+    case 'brep.dispose':
+      brepDispose(request)
       return
     case 'dispose': {
       const freed = bodies.delete(request.id)

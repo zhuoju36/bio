@@ -60,15 +60,35 @@ import type {
   GeoSurfaceKernel,
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
+  GeoBrepChainStep,
+  GeoBrepCodec,
+  GeoBrepEdgeInfo,
+  GeoBrepKernel,
+  GeoBrepOp,
+  GeoBrepResult,
+  GeoBrepResultKind,
+  GeoBrepSnapshot,
+  GeoBrepTopology,
+  GeoTrimCurveCutter,
+  GeoTrimCurveKeep,
+  GeoTrimPlane,
   MeshData,
+  SolidBBox,
   SolidRay,
   TessellationOptions,
   Vec3,
 } from '@building-in-one/bio-solid'
 
-import { GEO_CURVE_KINDS, GEO_SHAPE_KINDS, GEO_SURFACE_KINDS } from '@building-in-one/bio-solid'
+import {
+  GEO_CURVE_KINDS,
+  GEO_SHAPE_KINDS,
+  GEO_SURFACE_KINDS,
+  brepSnapshotImportError,
+  encodeBase64,
+} from '@building-in-one/bio-solid'
 
 import {
+  flattenTriples,
   protocolError,
   readMesh,
   readRayHit,
@@ -107,6 +127,16 @@ function validateGeometryMesh(mesh: MeshData, faceCount: number): void {
     `geom-sidecar 网格结构不自洽：${first?.message ?? '未知问题'}`,
     first?.field,
   )
+}
+
+/** 用调用方给的面数读网格（body 的 `tessellate` 响应不带 `faceCount`）。 */
+function readMeshWithFaceCount(
+  response: GeomModelResponse,
+  faceCount: number,
+): MeshData {
+  const mesh = readMesh(response)
+  validateGeometryMesh(mesh, faceCount)
+  return mesh
 }
 
 /* ─────────────────────────── 曲线 ─────────────────────────── */
@@ -568,5 +598,539 @@ export class GeomShapeKernel implements GeoShapeKernel {
   async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
     const response = await this.#session.request({ op: 'shape.dispose', id: shapeId })
     return requireBooleanField(response, 'freed')
+  }
+}
+
+/* ─────────────────────── B-rep 编辑 / 快照（协议 §10、§11） ─────────────────────── */
+
+/**
+ * geom 后端写出的快照 codec。
+ *
+ * `data` 是 geom-core `Brep` 的 serde JSON 文本（不是 base64）；适配层用
+ * `TextEncoder` 转成 `Uint8Array` 后交给 `GeoBrepSnapshot.data`，入库时再由
+ * 文档层 base64。还原时先按这个 codec 判"字节是不是我写的"，绝不跨 codec 猜。
+ */
+const GEOM_BREP_CODEC: GeoBrepCodec = 'geom-brep@1'
+
+/**
+ * 响应里的 `kind` 合法取值。
+ *
+ * 前六种来自 `brep.apply`，`sew` / `trim` / `flip` 来自曲面级操作与重建链，
+ * `polysurface` 来自 `brep.restore`。`pyramidal` 之类不在这里的取值一律按
+ * 协议异常拒绝，不拿调用方的 op 冒充结果种类。
+ */
+const GEO_BREP_RESULT_KINDS: readonly GeoBrepResultKind[] = [
+  'fillet',
+  'chamfer',
+  'shell',
+  'offset',
+  'thicken',
+  'section',
+  'sew',
+  'trim',
+  'flip',
+  'polysurface',
+]
+
+/** 可选非负整数字段（`requestedEdges` / `filletedEdges` 等计数）。 */
+function requireOptionalIntegerField(
+  response: GeomModelResponse,
+  field: string,
+): number | undefined {
+  const value = requireOptionalNumberField(response, field)
+  if (value === undefined) return undefined
+  if (!Number.isInteger(value) || value < 0) {
+    throw protocolError(`${field} 必须是非负整数`, field)
+  }
+  return value
+}
+
+/**
+ * 结果告警（`GeoBrepResult.warnings`）：sidecar 明说"与请求不完全一致"时
+ * **不能静默丢弃**。
+ *
+ * 三个来源：
+ *  1. `note`：sidecar 对差异的原文解释（圆角/倒角只做了极大不相邻边集、
+ *     缝合退化成复合体等）；
+ *  2. `requestedEdges !== filletedEdges`：sidecar 没给 note 时的派生态，
+ *     文案与契约示例一致（"仅对 N/M 条边倒圆角"）；
+ *  3. `sewn:false`：缝合没有缝成水密壳（结果可用，但不是壳）。
+ *
+ * 同一个事实只产生一条告警：有 note 时 note 已经解释差异，不再叠加派生态；
+ * `sewn:false` 也只在没有 note 时补一条。
+ */
+function brepWarningsOf(response: GeomModelResponse): string[] {
+  const warnings: string[] = []
+  const note = response['note']
+  if (note !== undefined && note !== null) {
+    if (typeof note !== 'string' || note === '') {
+      throw protocolError('note 必须是非空字符串', 'note')
+    }
+    warnings.push(note)
+  }
+  const requested = requireOptionalIntegerField(response, 'requestedEdges')
+  const completed = requireOptionalIntegerField(response, 'filletedEdges')
+  if (
+    warnings.length === 0 &&
+    requested !== undefined &&
+    completed !== undefined &&
+    requested !== completed
+  ) {
+    warnings.push(`仅对 ${completed}/${requested} 条边倒圆角`)
+  }
+  const sewn = response['sewn']
+  if (sewn !== undefined && typeof sewn !== 'boolean') {
+    throw protocolError('sewn 必须是布尔值', 'sewn')
+  }
+  if (sewn === false && warnings.length === 0) {
+    warnings.push(
+      '缝合未得到水密壳（sewn:false）：开放输入按复合体返回，共享边未焊接，faceCount/valid 如实报告',
+    )
+  }
+  return warnings
+}
+
+/** `brep.apply` / `brep.sew` / `brep.trim*` / `brep.chain` / `brep.restore` 的结果。 */
+function brepResultOf(response: GeomModelResponse): GeoBrepResult {
+  const volume = requireOptionalNumberField(response, 'volume')
+  const warnings = brepWarningsOf(response)
+  return {
+    brepId: requireStringField(response, 'id'),
+    kind: requireKind(response, GEO_BREP_RESULT_KINDS),
+    ...(volume === undefined ? {} : { volume }),
+    area: requireNumberField(response, 'area'),
+    bounds: requireBounds(response),
+    faceCount: requireIntegerField(response, 'faceCount'),
+    valid: requireBooleanField(response, 'valid'),
+    ...(warnings.length === 0 ? {} : { warnings }),
+  }
+}
+
+/** 快照拓扑里的一条边：点列摊平 + 相邻面索引。 */
+function readBrepEdgeInfo(value: unknown, field: string): GeoBrepEdgeInfo {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw protocolError(`${field} 必须是对象`, field)
+  }
+  const record = value as GeomModelResponse
+  const points = flattenTriples(requireNumberTriples(record, 'points'))
+  const raw = record['faceIndices']
+  if (!Array.isArray(raw)) {
+    throw protocolError(`${field}.faceIndices 必须是数组`, `${field}.faceIndices`)
+  }
+  const faceIndices = new Uint32Array(raw.length)
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index]
+    if (!isFiniteNumber(item) || !Number.isInteger(item) || item < 0) {
+      throw protocolError(
+        `${field}.faceIndices[${index}] 必须是非负整数`,
+        `${field}.faceIndices`,
+      )
+    }
+    faceIndices[index] = item
+  }
+  return { points, faceIndices }
+}
+
+/** 快照拓扑摘要（`brep.capture` 响应的 `topology` 字段）。 */
+function readBrepTopology(response: GeomModelResponse): GeoBrepTopology {
+  const value = response['topology']
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw protocolError('缺少 topology 对象', 'topology')
+  }
+  const record = value as GeomModelResponse
+  const solid = requireBooleanField(record, 'solid')
+  const faceAreas = requireNumberArray(record, 'faceAreas')
+  const triangleCounts = requireNumberArray(record, 'faceTriangleCounts')
+  if (triangleCounts.length !== faceAreas.length) {
+    throw protocolError(
+      `topology.faceTriangleCounts 长度 ${triangleCounts.length} 与 faceAreas 长度 ${faceAreas.length} 不一致`,
+      'topology.faceTriangleCounts',
+    )
+  }
+  for (const [index, count] of triangleCounts.entries()) {
+    if (!Number.isInteger(count) || count < 0) {
+      throw protocolError(
+        `topology.faceTriangleCounts[${index}] 必须是非负整数`,
+        'topology.faceTriangleCounts',
+      )
+    }
+  }
+  const rawEdges = record['edges']
+  if (!Array.isArray(rawEdges)) {
+    throw protocolError('topology.edges 必须是数组', 'topology.edges')
+  }
+  const edges = rawEdges.map((item, index) =>
+    readBrepEdgeInfo(item, `topology.edges[${index}]`),
+  )
+  return { solid, faceAreas, faceTriangleCounts: triangleCounts, edges }
+}
+
+/** 快照响应里除网格之外的部分（网格要另外走一次 tessellate）。 */
+interface BrepCapturePayload {
+  readonly codec: GeoBrepCodec
+  readonly data: string
+  readonly topology: GeoBrepTopology
+  readonly area: number
+  readonly bounds: SolidBBox
+  readonly valid: boolean
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+}
+
+/** `brep.capture` / `brep.capture_faces` 响应 → 快照载荷。 */
+function capturePayloadOf(response: GeomModelResponse): BrepCapturePayload {
+  const codec = requireStringField(response, 'codec')
+  if (codec !== GEOM_BREP_CODEC) {
+    throw protocolError(
+      `brep.capture 返回 codec=${codec}，期望 ${GEOM_BREP_CODEC}`,
+      'codec',
+    )
+  }
+  return {
+    codec: GEOM_BREP_CODEC,
+    data: requireStringField(response, 'data'),
+    topology: readBrepTopology(response),
+    area: requireNumberField(response, 'area'),
+    bounds: requireBounds(response),
+    valid: requireBooleanField(response, 'valid'),
+    faceCount: requireIntegerField(response, 'faceCount'),
+    edgeCount: requireIntegerField(response, 'edgeCount'),
+    vertexCount: requireIntegerField(response, 'vertexCount'),
+  }
+}
+
+/** 载荷 + 网格 → 契约快照（`data` 是 JSON 文本，契约要字节）。 */
+function snapshotOf(
+  payload: BrepCapturePayload,
+  mesh: MeshData,
+  meshFaceCount: number,
+): GeoBrepSnapshot {
+  validateGeometryMesh(mesh, meshFaceCount)
+  // 快照的 `mesh` 契约要求"已含边折线"：body 的 `tessellate` 响应不带 `edges`，
+  // 而快照拓扑摘要里有（同一条边折线、同一套面号）。只在网格没有边时补，
+  // `brep.tessellate` / `surface.tessellate` 自己给边的路径保持原样。
+  const withEdges: MeshData =
+    mesh.edges.length === 0 && payload.topology.edges.length > 0
+      ? {
+          ...mesh,
+          edges: payload.topology.edges.map((edge) => ({
+            points: edge.points,
+            faceIds: edge.faceIndices,
+          })),
+        }
+      : mesh
+  return {
+    codec: payload.codec,
+    data: new TextEncoder().encode(payload.data),
+    topology: payload.topology,
+    mesh: withEdges,
+    area: payload.area,
+    bounds: payload.bounds,
+    valid: payload.valid,
+    faceCount: payload.faceCount,
+    edgeCount: payload.edgeCount,
+    vertexCount: payload.vertexCount,
+  }
+}
+
+/** `GeoBrepOp` → `brep.apply` 请求字段（白名单，不夹带调用方多余字段）。 */
+function applyRequestFields(op: GeoBrepOp): Record<string, unknown> {
+  const base = { id: op.bodyId, kind: op.kind }
+  switch (op.kind) {
+    case 'fillet':
+      return { ...base, radius: op.radius }
+    case 'chamfer':
+      return { ...base, distance: op.distance }
+    case 'shell':
+      return {
+        ...base,
+        thickness: op.thickness,
+        ...(op.faceIds === undefined ? {} : { faceIds: [...op.faceIds] }),
+      }
+    case 'offset':
+      return { ...base, distance: op.distance }
+    case 'thicken':
+      return { ...base, thickness: op.thickness }
+    case 'section':
+      return { ...base, otherBodyId: op.otherBodyId }
+  }
+  // 类型上不可达；运行时调用方绕过类型时明确拒绝，而不是发一条没有 kind 的请求。
+  const unknown = op as { readonly kind: unknown }
+  throw solidError(
+    'solid-invalid-parameter',
+    `未知的 brep op kind：${String(unknown.kind)}`,
+    'kind',
+  )
+}
+
+/**
+ * 链上 `brep` 底步骤的字节。
+ *
+ * 契约类型里它是 `dataBase64` 字符串（文档层的 `polysurface` 就是这种形态）；
+ * 这里也接受运行时的原始 `Uint8Array`（`data`），用 `encodeBase64` 转换——
+ * 不把二进制数组直接 JSON 序列化成对象数组。
+ */
+function chainBrepDataBase64(step: GeoBrepChainStep): string {
+  if (step.type !== 'brep') {
+    throw solidError('solid-invalid-parameter', '只有 brep 底步骤需要字节', 'steps')
+  }
+  const withBytes = step as unknown as {
+    readonly dataBase64?: unknown
+    readonly data?: unknown
+  }
+  if (typeof withBytes.dataBase64 === 'string') return withBytes.dataBase64
+  if (withBytes.data instanceof Uint8Array) return encodeBase64(withBytes.data)
+  throw solidError(
+    'solid-invalid-parameter',
+    'brep 底步骤缺少 dataBase64（或 Uint8Array 的 data）',
+    'steps.dataBase64',
+  )
+}
+
+/** `GeoBrepChainStep` → `brep.chain` 的步骤对象（字段名与协议 §11 一致）。 */
+function chainStepFields(step: GeoBrepChainStep): Record<string, unknown> {
+  switch (step.type) {
+    case 'surface':
+      return { type: step.type, spec: step.spec }
+    case 'brep':
+      return {
+        type: step.type,
+        codec: step.codec,
+        dataBase64: chainBrepDataBase64(step),
+      }
+    case 'trim':
+      return {
+        type: step.type,
+        keep: step.keep,
+        cutters: step.cutters.map((cutter: GeoTrimCurveCutter) => ({
+          points: cutter.points.map((point: Vec3) => [point[0], point[1], point[2]]),
+        })),
+      }
+    case 'sew':
+      return { type: step.type, sourceCount: step.sourceCount }
+    case 'offset':
+      return { type: step.type, distance: step.distance }
+    case 'shell':
+      return { type: step.type, thickness: step.thickness }
+    case 'flip':
+      return { type: step.type }
+  }
+  const unknown = step as { readonly type: unknown }
+  throw solidError(
+    'solid-invalid-parameter',
+    `未知的链步骤类型：${String(unknown.type)}`,
+    'steps.type',
+  )
+}
+
+/**
+ * `GeoBrepKernel` 的 geom 实现（协议 §10 快照 + §11 编辑 op）。
+ *
+ * 与 curve/surface/shape 共用同一个 `GeomModelSession`：`brep-N` 是 sidecar 进程内
+ * 的独立 id 命名空间，绕过串行队列会让"哪条响应对应哪个请求"失去对位依据。
+ *
+ * 语义差异如实失败：`section`（bio 的"两实体交线"）在 geom 侧是
+ * `unsupported-kind`，会话层映射成 `solid-kernel-unavailable`（503），message
+ * 保留 sidecar 对语义差异的解释——不冒充参数错误，也不返回近似的截面面片。
+ *
+ * 快照的 `mesh` 不重复实现：`brep.capture` 只回 codec/字节/拓扑（协议 §10），
+ * 显示网格另走既有 `brep.tessellate`（源是 `surface-N` 时走
+ * `surface.tessellate`）。`capture_faces` 的结果不注册 `brep-N`，所以面级捕获
+ * 先临时 `brep.restore` 一份再 tessellate，拿到网格后立即 dispose（源不变）。
+ *
+ * 结果与请求不完全一致时（部分圆角/非水密缝合），sidecar 的 `note` 与计数会进
+ * `GeoBrepResult.warnings`，不静默丢弃。
+ */
+export class GeomBrepKernel implements GeoBrepKernel {
+  readonly #session: GeomModelSession
+
+  constructor(session: GeomModelSession) {
+    this.#session = session
+  }
+
+  async applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult> {
+    const response = await this.#session.request({
+      op: 'brep.apply',
+      ...applyRequestFields(op),
+    })
+    return brepResultOf(response)
+  }
+
+  async sewGeoSurfaces(
+    surfaceIds: readonly GeoSurfaceId[],
+    tolerance?: number,
+  ): Promise<GeoBrepResult> {
+    const response = await this.#session.request({
+      op: 'brep.sew',
+      surfaces: [...surfaceIds],
+      ...(tolerance === undefined ? {} : { tolerance }),
+    })
+    return brepResultOf(response)
+  }
+
+  async trimGeoSurface(
+    surfaceId: GeoSurfaceId,
+    plane: GeoTrimPlane,
+  ): Promise<GeoBrepResult> {
+    const response = await this.#session.request({
+      op: 'brep.trim',
+      surface: surfaceId,
+      plane: {
+        origin: plane.origin,
+        normal: plane.normal,
+        keepSide: plane.keepSide,
+      },
+    })
+    return brepResultOf(response)
+  }
+
+  async trimGeoSurfaceByCurves(
+    surfaceId: GeoSurfaceId,
+    cutters: readonly GeoTrimCurveCutter[],
+    keep: GeoTrimCurveKeep,
+  ): Promise<GeoBrepResult> {
+    const response = await this.#session.request({
+      op: 'brep.trim_by_curves',
+      surface: surfaceId,
+      cutters: cutters.map((cutter) => ({
+        points: cutter.points.map((point) => [point[0], point[1], point[2]]),
+      })),
+      keep,
+    })
+    return brepResultOf(response)
+  }
+
+  async buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult> {
+    const response = await this.#session.request({
+      op: 'brep.chain',
+      steps: steps.map(chainStepFields),
+    })
+    return brepResultOf(response)
+  }
+
+  async captureGeoBrep(brepId: string): Promise<GeoBrepSnapshot> {
+    const payload = capturePayloadOf(
+      await this.#session.request({ op: 'brep.capture', id: brepId }),
+    )
+    // 网格另走一次 tessellate（按源 id 的命名空间分派）；源对象不被修改。
+    const mesh = await this.#meshOfSource(brepId, payload.faceCount)
+    return snapshotOf(payload, mesh, payload.faceCount)
+  }
+
+  async captureGeoSurface(surfaceId: GeoSurfaceId): Promise<GeoBrepSnapshot> {
+    // 协议 §10 的 `brep.capture` 也接受 `surface-N`（并行任务）；网格走
+    // `surface.tessellate`，与 `captureGeoBrep` 的 brep.tessellate 对应。
+    const payload = capturePayloadOf(
+      await this.#session.request({ op: 'brep.capture', id: surfaceId }),
+    )
+    const mesh = await this.#meshOfSource(surfaceId, payload.faceCount)
+    return snapshotOf(payload, mesh, payload.faceCount)
+  }
+
+  async captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot> {
+    const payload = capturePayloadOf(
+      await this.#session.request({
+        op: 'brep.capture_faces',
+        id: brepId,
+        faces: [faceId],
+      }),
+    )
+    return this.#snapshotMeshOf(payload)
+  }
+
+  async captureGeoBrepFaces(
+    brepId: string,
+    faceIds: readonly number[],
+  ): Promise<GeoBrepSnapshot> {
+    const payload = capturePayloadOf(
+      await this.#session.request({
+        op: 'brep.capture_faces',
+        id: brepId,
+        faces: [...faceIds],
+      }),
+    )
+    return this.#snapshotMeshOf(payload)
+  }
+
+  async restoreGeoBrep(snapshot: GeoBrepSnapshot): Promise<GeoBrepResult> {
+    // 先判 codec + data 形状：跨后端复用文档时给显式 422，不把别人的字节喂给
+    // geom（文案与 wasm/native 共用 `bio-solid` 的纯函数）。
+    const failure = brepSnapshotImportError(snapshot, GEOM_BREP_CODEC)
+    if (failure !== undefined) throw failure
+    const data = new TextDecoder().decode(snapshot.data)
+    const response = await this.#session.request({
+      op: 'brep.restore',
+      codec: snapshot.codec,
+      data,
+    })
+    return brepResultOf(response)
+  }
+
+  async tessellateGeoBrep(
+    brepId: string,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation> {
+    const resolved = resolveTessellationOptions(options)
+    if (!resolved.ok) throw resolved.error
+    const response = await this.#session.request({
+      op: 'brep.tessellate',
+      id: brepId,
+      options: { chord: resolved.value.chord },
+    })
+    const mesh = readMesh(response)
+    const faceCount = requireFaceCount(response)
+    validateGeometryMesh(mesh, faceCount)
+    const seamCount = requireOptionalNumberField(response, 'seamCount')
+    if (seamCount !== undefined && (!Number.isInteger(seamCount) || seamCount < 0)) {
+      throw protocolError('seamCount 必须是非负整数', 'seamCount')
+    }
+    return { mesh, faceCount, ...(seamCount === undefined ? {} : { seamCount }) }
+  }
+
+  async disposeGeoBrep(brepId: string): Promise<boolean> {
+    const response = await this.#session.request({ op: 'brep.dispose', id: brepId })
+    return requireBooleanField(response, 'freed')
+  }
+
+  /**
+   * `capture_faces` 结果的显示网格。
+   *
+   * 该 op 只返回快照载荷、不注册 `brep-N`，所以没有可直接 tessellate 的 id。
+   * 临时 restore 一份（codec 已经过 `capturePayloadOf` 校验）、tessellate 后
+   * 无论成功失败都 dispose；源 brep 从未被修改。
+   */
+  async #snapshotMeshOf(payload: BrepCapturePayload): Promise<GeoBrepSnapshot> {
+    const restored = await this.#session.request({
+      op: 'brep.restore',
+      codec: payload.codec,
+      data: payload.data,
+    })
+    const id = requireStringField(restored, 'id')
+    try {
+      const mesh = await this.#meshOfSource(id, payload.faceCount)
+      return snapshotOf(payload, mesh, payload.faceCount)
+    } finally {
+      await this.#session.request({ op: 'brep.dispose', id }).catch(() => undefined)
+    }
+  }
+
+  /**
+   * 按源 id 的命名空间取显示网格。
+   *
+   * 协议 §10 的 `brep.capture` 请求示例就是 `id:"body-1"`（快照源可以是
+   * body-N），并行任务又把它扩到 `surface-N` / `brep-N`；但 tessellate op 是
+   * 分命名空间的：`brep-N` 走 `brep.tessellate`，`surface-N` 走
+   * `surface.tessellate`，`body-N`（及自定义 id）走 body 的 `tessellate`。
+   * 用 capture 响应的 `faceCount` 校验网格，而不是猜 tessellate 响应的面数
+   * （body 的 `tessellate` 响应不带 `faceCount`）。
+   */
+  async #meshOfSource(id: string, faceCount: number): Promise<MeshData> {
+    const response = id.startsWith('surface-')
+      ? await this.#session.request({ op: 'surface.tessellate', id })
+      : id.startsWith('brep-')
+        ? await this.#session.request({ op: 'brep.tessellate', id })
+        : await this.#session.request({ op: 'tessellate', id })
+    return readMeshWithFaceCount(response, faceCount)
   }
 }
