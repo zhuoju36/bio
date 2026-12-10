@@ -1251,6 +1251,25 @@ export interface GeoTrimCurveCutter {
 }
 
 /**
+ * B-rep 快照的编解码器标识（**谁写的这份字节**）。
+ *
+ * 快照字节不是自描述的：`occt-brep@1` 是 OCCT `BRepTools::Write` 文本，
+ * `geom-brep@1` 预留给 geom 后端。还原方必须先看 `codec` 再决定怎么读；
+ * 不认识/不匹配就报 `solid-import-failed`（422），**不按"看起来像 OCCT"
+ * 去猜**——猜错会把别人的字节喂给本后端，损坏数据或读出错误几何。
+ *
+ * 新增后端时在这里追加 codec 并同步文档层（`bio-geo` 的
+ * `GEO_POLYSURFACE_BREP_CODECS`，依赖方向不允许 bio-geo import bio-solid）。
+ */
+export const GEO_BREP_CODECS = ['occt-brep@1', 'geom-brep@1'] as const
+export type GeoBrepCodec = (typeof GEO_BREP_CODECS)[number]
+
+/** 是否是已知的 B-rep 快照 codec（校验外部输入的纯函数）。 */
+export function isGeoBrepCodec(value: unknown): value is GeoBrepCodec {
+  return typeof value === 'string' && (GEO_BREP_CODECS as readonly string[]).includes(value)
+}
+
+/**
  * 曲面重建链的一步（trimmed/joined/offset/shell/flip 的执行面）。
  *
  * 与 `bio-geo` 的 `GeoSurfaceChainStep` 结构对齐，但这里只保留内核需要的字段：
@@ -1272,14 +1291,19 @@ export type GeoBrepChainStep =
    * 以**已持久化的多重曲面 B-rep 字节**作为链的底（P266）。
    *
    * 为什么需要它：`offset-surface` / `shell-surface` 的语义是"来源曲面 + 一个
-   * 弹 1 压 1 的步骤"，而多重曲面的几何真值是 `brepBase64` 而不是可重放的
+   * 弹 1 压 1 的步骤"，而多重曲面的几何真值是 `brep`（codec + dataBase64）而不是可重放的
    * 曲面链。加一种底步骤，S4 的偏移/壳就能直接作用于多面 B-Rep，不需要为
    * "多重曲面偏移"再复制一套文档对象与显示链。
    *
-   * `bytesBase64` 是 `captureGeoBrep` 写出的 OCCT BREP 文本字节的 base64；
-   * 解析/大小限制与 `POST /api/solid/brep/restore` 同一口径。
+   * `codec` / `dataBase64` 是 `captureGeoBrep` 写出的快照（`codec` + 字节的
+   * base64）；解析/大小限制与 `POST /api/solid/brep/restore` 同一口径。链底
+   * 的 codec 必须是后端认识的，否则在还原时 422。
    */
-  | { readonly type: 'brep'; readonly bytesBase64: string }
+  | {
+      readonly type: 'brep'
+      readonly codec: GeoBrepCodec
+      readonly dataBase64: string
+    }
   | {
       readonly type: 'trim'
       readonly keep: GeoTrimCurveKeep
@@ -1362,16 +1386,19 @@ export interface GeoBrepTopology {
 }
 
 /**
- * 多面 B-rep 快照（P259）：精确 BRep 字节 + 拓扑 + 显示网格。
+ * 多面 B-rep 快照（P259）：codec + 精确 BRep 字节 + 拓扑 + 显示网格。
  *
  * 这是 `polysurface` 文档对象的来源：内核负责把当前结果写成可持久化的
- * OCCT BREP 字节，文档层只存字节/拓扑/网格，不保存 `brep-N` id（worker 重启
- * 后 id 表会丢，BRep 字节不会）。`restoreGeoBrep` 用同一份字节还原成新的
- * `brep-N`，因此保存/重开后的精确几何与捕获时一致（不是网格近似）。
+ * 字节，文档层只存 `codec`/字节/拓扑/网格，不保存 `brep-N` id（worker 重启
+ * 后 id 表会丢，字节不会）。`restoreGeoBrep` 收到**整个快照**（而不是裸字节），
+ * 先按 `codec` 判断"这份字节是不是我写的"再读，因此跨后端复用一份文档时
+ * 失败是显式的 422，而不是把别的后端的字节读成空形状或错误几何。
  */
 export interface GeoBrepSnapshot {
-  /** OCCT `BRepTools.Write` 字节（`brep` 文本格式）。 */
-  readonly bytes: Uint8Array
+  /** 谁写的这份字节（`occt-brep@1` = 本仓库的 wasm/native OCCT 后端）。 */
+  readonly codec: GeoBrepCodec
+  /** 精确 B-Rep 字节；语义由 `codec` 决定（`occt-brep@1` 是 BREP 文本）。 */
+  readonly data: Uint8Array
   readonly topology: GeoBrepTopology
   /** 显示网格（三角化结果；已含边折线）。 */
   readonly mesh: MeshData
@@ -1454,15 +1481,16 @@ export interface GeoBrepKernel {
   /**
    * 把一个 `brep-N` 结果捕获成**可持久化快照**（P259）。
    *
-   * 返回 OCCT BREP 字节 + 拓扑 + 显示网格；调用方负责把字节 base64 化后存进
-   * 文档（`polysurface`），不依赖 `brep-N` 存活。源结果不被 dispose、不被修改。
+   * 返回 `codec='occt-brep@1'` + 字节 + 拓扑 + 显示网格；调用方负责把
+   * `codec`/`data` 存进文档（`polysurface`），不依赖 `brep-N` 存活。源结果
+   * 不被 dispose、不被修改。
    */
   captureGeoBrep(brepId: string): Promise<GeoBrepSnapshot>
   /**
    * 把一个 `surface-N` 曲面捕获成同样格式的快照（P259）。
    *
    * 单张基础曲面没有 `brep-N` id，但同样需要一个精确快照才能写成 `polysurface`；
-   * 语义与 {@link captureGeoBrep} 相同，只是来源命名空间不同。
+   * 语义与 {@link captureGeoBrep} 相同（含 `codec`），只是来源命名空间不同。
    */
   captureGeoSurface(surfaceId: GeoSurfaceId): Promise<GeoBrepSnapshot>
   /**
@@ -1496,13 +1524,17 @@ export interface GeoBrepKernel {
     faceIds: readonly number[],
   ): Promise<GeoBrepSnapshot>
   /**
-   * 用快照字节还原一个**新的** `brep-N`（P259）。
+   * 用快照还原一个**新的** `brep-N`（P259）。
    *
-   * 字节来自 `captureGeoBrep` / `captureGeoSurface`；损坏/非 BREP 报
-   * `solid-import-failed`（422），不返回空形状。还原结果与捕获时的精确几何一致，
-   * 需要单独 `disposeGeoBrep`。
+   * **先判 codec**：不等于本后端写出的 codec → `solid-import-failed`（422），
+   * message 写明双方 codec（例如"快照 codec=occt-brep@1，当前后端 geom-brep@1"），
+   * 不尝试读取。codec 匹配后，字节损坏/校验失败同样是 `solid-import-failed`
+   * （422），message 区分数据损坏与几何非法；任何失败都不返回空形状。
+   *
+   * 还原结果与捕获时的精确几何一致，需要单独 `disposeGeoBrep`。快照里除
+   * `codec`/`data` 之外的字段（拓扑/网格/面积）不参与还原，只用于文档显示。
    */
-  restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult>
+  restoreGeoBrep(snapshot: GeoBrepSnapshot): Promise<GeoBrepResult>
   tessellateGeoBrep(
     brepId: string,
     options?: TessellationOptions,

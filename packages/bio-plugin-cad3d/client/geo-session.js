@@ -1139,7 +1139,7 @@ export function createGeoSession(options = {}) {
    *
    * 与 `update` 分开是刻意的：`update` 的 patch 白名单里没有几何字段（改几何
    * 只能重新 capture），重建是那条 capture 路径的文档侧终点，请求体必须带
-   * **完整**快照（brepBase64/topology/mesh/area/bounds/valid）。服务端再做一次
+   * **完整**快照（brep{codec, dataBase64}/topology/mesh/area/bounds/valid）。服务端再做一次
    * 全量文档校验，失败时零写入（一条 undo 都没有）。
    *
    * @param {string} id 多重曲面 id（`sf-N`）
@@ -1151,15 +1151,15 @@ export function createGeoSession(options = {}) {
     if (typeof id !== 'string' || id === '') {
       return fail('重建多重曲面需要对象 id。', 'geo-invalid-parameter')
     }
-    if (!isRecord(snapshot)) {
-      return fail('重建需要内核快照（brepBase64/topology/mesh）。', 'geo-invalid-parameter')
+    if (!isRecord(snapshot) || !isRecord(snapshot.brep)) {
+      return fail('重建需要内核快照（brep{codec, dataBase64}/topology/mesh）。', 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.recapturePolySurface, {
         delta: true,
         payload: {
           id,
-          brepBase64: snapshot.brepBase64,
+          brep: snapshot.brep,
           topology: snapshot.topology,
           mesh: snapshot.mesh,
           area: snapshot.area,

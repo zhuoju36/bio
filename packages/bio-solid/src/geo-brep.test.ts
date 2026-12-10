@@ -445,33 +445,45 @@ describe('parseGeoBrepChain（曲面重建链）', () => {
     }
   })
 
-  test('P266：brep 底步骤必须在链首，且 base64/大小受限', () => {
-    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+  test('P266：brep 底步骤必须在链首，且 codec/base64/大小受限', () => {
+    const dataBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    const brepStep = { type: 'brep', codec: 'occt-brep@1', dataBase64 }
     assert.deepEqual(
-      parseGeoBrepChain({ steps: [{ type: 'brep', bytesBase64 }, { type: 'offset', distance: 0.5 }] }),
-      { ok: true, spec: { steps: [{ type: 'brep', bytesBase64 }, { type: 'offset', distance: 0.5 }] } },
+      parseGeoBrepChain({ steps: [brepStep, { type: 'offset', distance: 0.5 }] }),
+      { ok: true, spec: { steps: [brepStep, { type: 'offset', distance: 0.5 }] } },
     )
     assert.deepEqual(
-      parseGeoBrepChain({ steps: [{ type: 'brep', bytesBase64 }, { type: 'shell', thickness: 0.1 }] }),
+      parseGeoBrepChain({ steps: [brepStep, { type: 'shell', thickness: 0.1 }] }),
       {
         ok: true,
-        spec: { steps: [{ type: 'brep', bytesBase64 }, { type: 'shell', thickness: 0.1 }] },
+        spec: { steps: [brepStep, { type: 'shell', thickness: 0.1 }] },
       },
     )
     const malformed: readonly { readonly value: unknown; readonly field: string }[] = [
       // brep 不是链首（前面已经压了一个曲面）。
       {
-        value: { steps: [{ type: 'surface', spec }, { type: 'brep', bytesBase64 }, { type: 'sew', sourceCount: 2 }] },
+        value: { steps: [{ type: 'surface', spec }, brepStep, { type: 'sew', sourceCount: 2 }] },
         field: 'steps[1].type',
       },
-      { value: { steps: [{ type: 'brep' }] }, field: 'steps[0].bytesBase64' },
-      { value: { steps: [{ type: 'brep', bytesBase64: '' }] }, field: 'steps[0].bytesBase64' },
+      // 没有 codec / 未知 codec / 空 data / 坏 base64 都是参数错误。
+      { value: { steps: [{ type: 'brep', dataBase64 }] }, field: 'steps[0].codec' },
       {
-        value: { steps: [{ type: 'brep', bytesBase64: 'not base64!!' }, { type: 'offset', distance: 0.5 }] },
-        field: 'steps[0].bytesBase64',
+        value: { steps: [{ type: 'brep', codec: 'nope@9', dataBase64 }] },
+        field: 'steps[0].codec',
+      },
+      { value: { steps: [{ type: 'brep', codec: 'occt-brep@1' }] }, field: 'steps[0].dataBase64' },
+      {
+        value: { steps: [{ type: 'brep', codec: 'occt-brep@1', dataBase64: '' }] },
+        field: 'steps[0].dataBase64',
+      },
+      {
+        value: {
+          steps: [{ type: 'brep', codec: 'occt-brep@1', dataBase64: 'not base64!!' }, { type: 'offset', distance: 0.5 }],
+        },
+        field: 'steps[0].dataBase64',
       },
       // 只有 brep 底、没有产生新结果的步骤：链尾不合规。
-      { value: { steps: [{ type: 'brep', bytesBase64 }] }, field: 'steps' },
+      { value: { steps: [brepStep] }, field: 'steps' },
     ]
     for (const { value, field } of malformed) {
       const parsed = parseGeoBrepChain(value)

@@ -3870,7 +3870,7 @@ async function filletPolysurfaceEdges(session, brepSession, getKernelState, args
     edgeSelectors.push({ points: selectorPoints, tolerance: 0.02 })
   }
 
-  const computed = await brepSession.filletEdges(object.brepBase64, {
+  const computed = await brepSession.filletEdges(object.brep, {
     edgeSelectors,
     radius: args.radius,
   })
@@ -3984,7 +3984,7 @@ async function blendPolysurfaceEdges(session, brepSession, getKernelState, args)
 
   const selectorResult = buildPolyEdgeSelectors(object, edges.indices)
   if (selectorResult.ok !== true) return fail(selectorResult.message)
-  const computed = await brepSession.blendEdges(object.brepBase64, {
+  const computed = await brepSession.blendEdges(object.brep, {
     edgeSelectors: selectorResult.selectors,
     continuity,
     ...(radiusArgs.radius === undefined ? {} : { radius: radiusArgs.radius }),
@@ -4050,7 +4050,7 @@ async function blendPolysurfaceSurfaces(session, brepSession, getKernelState, ar
 
   const selectorResult = buildPolyEdgeSelectors(object, edges.indices)
   if (selectorResult.ok !== true) return fail(selectorResult.message)
-  const computed = await brepSession.blendSurfaces(object.brepBase64, {
+  const computed = await brepSession.blendSurfaces(object.brep, {
     edgeSelectors: selectorResult.selectors,
     continuity,
     output,
@@ -4117,7 +4117,7 @@ async function untrimPolysurfaceFace(session, brepSession, getKernelState, args)
   )
   if (capability !== null) return fail(capability)
 
-  const computed = await brepSession.untrimFace(object.brepBase64, args.faceIndex)
+  const computed = await brepSession.untrimFace(object.brep, args.faceIndex)
   if (computed?.ok !== true) return passthrough(computed ?? {})
   const snapshot = computed.snapshot
   const checked = checkPolySurfaceRebuild(object, snapshot)
@@ -4280,7 +4280,7 @@ async function extractPolysurfaceFaces(session, brepSession, args) {
   }
   const payloads = []
   for (const faceIndex of faces.indices) {
-    const snapshot = await brepSession.extractFace(object.brepBase64, faceIndex)
+    const snapshot = await brepSession.extractFace(object.brep, faceIndex)
     if (snapshot?.ok !== true) return passthrough(snapshot ?? {})
     const built = buildExtractedPolySurfacePayload(object.id, snapshot, {
       op: 'extract',
@@ -4324,7 +4324,7 @@ async function explodePolysurface(session, brepSession, args) {
   for (const object of objects) {
     const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
     for (let faceIndex = 0; faceIndex < faceCount; faceIndex += 1) {
-      const snapshot = await brepSession.extractFace(object.brepBase64, faceIndex)
+      const snapshot = await brepSession.extractFace(object.brep, faceIndex)
       if (snapshot?.ok !== true) return passthrough(snapshot ?? {})
       const built = buildExtractedPolySurfacePayload('', snapshot, {
         op: 'explode',
@@ -4383,7 +4383,7 @@ async function splitPolysurface(session, brepSession, getKernelState, args) {
     : splitFaceGroupsByEdges(object, args.edgeIndices)
   if (split.ok !== true) return fail(split.message)
   const captured = await brepSession.splitFaces(
-    object.brepBase64,
+    object.brep,
     split.groups.map((group) => group.faceIndices),
   )
   if (captured?.ok !== true) return passthrough(captured ?? {})
@@ -4435,7 +4435,7 @@ async function rebuildPolysurface(session, brepSession, getKernelState, args) {
   if (brepSession === null || typeof brepSession.recaptureSnapshot !== 'function') {
     return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
   }
-  const captured = await brepSession.recaptureSnapshot(object.brepBase64)
+  const captured = await brepSession.recaptureSnapshot(object.brep)
   if (captured?.ok !== true) return passthrough(captured ?? {})
   const checked = checkPolySurfaceRebuild(object, captured.snapshot)
   if (checked.ok !== true) return fail(checked.message)

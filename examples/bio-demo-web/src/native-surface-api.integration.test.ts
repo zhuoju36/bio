@@ -155,7 +155,7 @@ describe('原生 MeshToNURBS HTTP 服务（真机 sidecar，P262）', () => {
       assert.equal(response.status, 200, JSON.stringify(response.body))
       const body = response.body as {
         meshToBrep: {
-          brepBase64: string
+          brep: { codec: string; dataBase64: string }
           byteLength: number
           faceCount: number
           edgeCount: number
@@ -181,7 +181,8 @@ describe('原生 MeshToNURBS HTTP 服务（真机 sidecar，P262）', () => {
       assert.ok(Math.abs((result.volume ?? 0) - 1) < 1e-9)
       assert.equal(result.topology.faceAreas.length, 6)
       assert.ok(result.topology.edges.every((edge) => edge.faceIndices.length === 2))
-      const text = Buffer.from(result.brepBase64, 'base64')
+      assert.equal(result.brep.codec, 'occt-brep@1')
+      const text = Buffer.from(result.brep.dataBase64, 'base64')
       assert.match(text.toString('utf8'), /CASCADE Topology/)
       assert.equal(text.length, result.byteLength)
     } finally {

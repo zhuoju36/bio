@@ -744,8 +744,14 @@ export class SolidKernelClient
     })
   }
 
-  async restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult> {
-    return this.#enqueue<GeoBrepResult>('brep-restore', { bytes })
+  async restoreGeoBrep(snapshot: GeoBrepSnapshot): Promise<GeoBrepResult> {
+    // 只把 codec/data 送进 worker：拓扑/网格是文档显示用的，还原不需要，也避免
+    // 把大块 Float32Array 结构克隆过线程。codec 校验在 worker 侧统一做（同一套
+    // 错误文案），主线程不重复判。
+    return this.#enqueue<GeoBrepResult>('brep-restore', {
+      codec: snapshot.codec,
+      data: snapshot.data,
+    })
   }
 
   async tessellateGeoBrep(

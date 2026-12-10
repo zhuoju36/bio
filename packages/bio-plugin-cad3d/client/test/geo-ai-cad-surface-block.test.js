@@ -63,7 +63,7 @@ function polysurface(id, { faces = 2, area = 4, name = '' } = {}) {
     id,
     layerId: 'ly-1',
     sources: ['sf-1'],
-    brepBase64: `BREP-${id}`,
+    brep: { codec: 'occt-brep@1', dataBase64: `BREP-${id}` },
     topology: {
       solid: true,
       faces: Array.from({ length: faces }, () => ({ area: area / faces })),
@@ -96,7 +96,7 @@ function blockInstance(id, definitionId, insert) {
 function snapshotPayload(tag = 'S') {
   return {
     ok: true,
-    brepBase64: `BREP-${tag}`,
+    brep: { codec: 'occt-brep@1', dataBase64: `BREP-${tag}` },
     topology: {
       solid: false,
       faces: [{ area: 2 }, { area: 2 }],
@@ -300,8 +300,8 @@ function createMockBrepSession(overrides = {}) {
       calls.push({ method: 'snapshot', body })
       return overrides.snapshot ?? snapshotPayload()
     },
-    async extractFace(brepBase64, faceIndex) {
-      calls.push({ method: 'extractFace', brepBase64, faceIndex })
+    async extractFace(brep, faceIndex) {
+      calls.push({ method: 'extractFace', brep, faceIndex })
       return (
         overrides.extractFace ?? {
           ...snapshotPayload(`F${faceIndex}`),
@@ -310,8 +310,8 @@ function createMockBrepSession(overrides = {}) {
         }
       )
     },
-    async splitFaces(brepBase64, faceGroups) {
-      calls.push({ method: 'splitFaces', brepBase64, faceGroups })
+    async splitFaces(brep, faceGroups) {
+      calls.push({ method: 'splitFaces', brep, faceGroups })
       return (
         overrides.splitFaces ?? {
           ok: true,
@@ -324,8 +324,8 @@ function createMockBrepSession(overrides = {}) {
         }
       )
     },
-    async recaptureSnapshot(brepBase64) {
-      calls.push({ method: 'recaptureSnapshot', brepBase64 })
+    async recaptureSnapshot(brep) {
+      calls.push({ method: 'recaptureSnapshot', brep })
       return (
         overrides.recapture ?? {
           ok: true,
@@ -337,8 +337,8 @@ function createMockBrepSession(overrides = {}) {
         }
       )
     },
-    async filletEdges(brepBase64, request) {
-      calls.push({ method: 'filletEdges', brepBase64, request })
+    async filletEdges(brep, request) {
+      calls.push({ method: 'filletEdges', brep, request })
       return (
         overrides.fillet ?? {
           ok: true,
@@ -734,7 +734,7 @@ test('get_polysurface：只读面/边拓扑摘要，不回 B-Rep 字节', async 
   assert.equal(result.value.edgeCount, 2)
   assert.equal(result.value.solid, true)
   assert.deepEqual(result.value.edges[0].faceIndices, [0, 1])
-  assert.equal(Object.hasOwn(result.value, 'brepBase64'), false)
+  assert.equal(Object.hasOwn(result.value, 'brep'), false)
   assert.deepEqual(session.calls, [])
 
   const notPoly = await call(byName, 'cad.get_polysurface', { objectId: 'sf-1' })
@@ -874,7 +874,7 @@ test('rebuild_polysurface：recapture → 写回同一个对象（一条 recaptu
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.deepEqual(brepSession.calls[0], {
     method: 'recaptureSnapshot',
-    brepBase64: 'BREP-sf-5',
+    brep: { codec: 'occt-brep@1', dataBase64: 'BREP-sf-5' },
   })
   assert.deepEqual(
     session.calls.map((entry) => entry.method),
@@ -1239,7 +1239,7 @@ test('HTTP 集成：capture_polysurface 多张 → chain + snapshot + dispose + 
       response(200, {
         ok: true,
         ...snapshotPayload(),
-        ...(body.brepId === 'brep-1' ? { brepBase64: 'CAPTURED' } : {}),
+        ...(body.brepId === 'brep-1' ? { brep: { codec: 'occt-brep@1', dataBase64: 'CAPTURED' } } : {}),
       }),
     [GEO_BREP_ENDPOINTS.dispose]: () => response(200, { ok: true, disposed: true }),
     [GEO_ENDPOINTS.objects]: ({ body }) =>
@@ -1266,7 +1266,7 @@ test('HTTP 集成：capture_polysurface 多张 → chain + snapshot + dispose + 
   assert.deepEqual(snapshotCall.body, { brepId: 'brep-1' })
   const createCall = calls.find((entry) => entry.path === GEO_ENDPOINTS.objects)
   assert.equal(createCall.body.kind, 'polysurface')
-  assert.equal(createCall.body.brepBase64, 'CAPTURED')
+  assert.equal(createCall.body.brep.dataBase64, 'CAPTURED')
   assert.equal(createCall.body.valid, true)
   assert.equal(createCall.body.area, 4)
   assert.deepEqual(createCall.body.sources, ['sf-1', 'sf-2'])

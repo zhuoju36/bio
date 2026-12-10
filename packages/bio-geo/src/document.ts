@@ -779,7 +779,10 @@ function cloneGeoObjectCoreInner(object: GeoObjectDef): GeoObjectDef {
         id: object.id,
         layerId,
         sources: [...object.sources],
-        brepBase64: object.brepBase64,
+        brep: {
+          codec: object.brep.codec,
+          dataBase64: object.brep.dataBase64,
+        },
         topology,
         mesh,
         area: object.area,

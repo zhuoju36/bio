@@ -43,7 +43,7 @@ function polySurface(overrides: Record<string, unknown> = {}): Record<string, un
     id: 'sf-1',
     layerId: 'ly-1',
     sources: [],
-    brepBase64: BREP_BASE64,
+    brep: { codec: 'occt-brep@1', dataBase64: BREP_BASE64 },
     topology: {
       solid: false,
       faces: [

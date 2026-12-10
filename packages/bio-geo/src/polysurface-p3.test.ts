@@ -49,7 +49,7 @@ function polySurface(overrides: Record<string, unknown> = {}): Record<string, un
     id: 'sf-1',
     layerId: 'ly-1',
     sources: [],
-    brepBase64: BREP_BASE64,
+    brep: { codec: 'occt-brep@1', dataBase64: BREP_BASE64 },
     topology: {
       solid: false,
       faces: [
@@ -155,7 +155,9 @@ test('P266 曲面链：多重曲面的链底是它自己的 brep 字节（S4 偏
   const chain = resolveSurfaceChain(document, 'sf-1')
   assert.equal(chain.ok, true, chain.ok ? '' : chain.reason)
   if (!chain.ok) return
-  assert.deepEqual(chain.steps, [{ type: 'brep', bytesBase64: BREP_BASE64 }])
+  assert.deepEqual(chain.steps, [
+    { type: 'brep', codec: 'occt-brep@1', dataBase64: BREP_BASE64 },
+  ])
   assert.deepEqual(chain.sourceIds, [])
 })
 
@@ -174,10 +176,38 @@ test('P266 曲面链：offset-surface 以多重曲面为来源 → brep 底 + of
   assert.equal(chain.ok, true, chain.ok ? '' : chain.reason)
   if (!chain.ok) return
   assert.deepEqual(chain.steps, [
-    { type: 'brep', bytesBase64: BREP_BASE64 },
+    { type: 'brep', codec: 'occt-brep@1', dataBase64: BREP_BASE64 },
     { type: 'offset', distance: 0.5 },
   ])
   assert.deepEqual(chain.sourceIds, ['sf-1'])
+})
+
+test('P259 快照 codec：旧 brepBase64、缺 codec、未知 codec 都明确 solid-import-failed', () => {
+  // 旧文档只有 brepBase64：不静默迁移，错误信息必须点出旧字段。
+  const legacy = polySurface()
+  delete legacy.brep
+  legacy.brepBase64 = BREP_BASE64
+  const legacyErrors = errorsFor([legacy])
+  assert.ok(
+    legacyErrors.some(
+      (error) => error.startsWith('solid-import-failed:') && error.includes('brepBase64'),
+    ),
+    legacyErrors.join(' / '),
+  )
+
+  const missingCodec = polySurface({ brep: { dataBase64: BREP_BASE64 } })
+  assert.ok(
+    errorsFor([missingCodec]).some(
+      (error) => error.startsWith('solid-import-failed:') && error.includes('缺少 codec'),
+    ),
+  )
+
+  const unknownCodec = polySurface({ brep: { codec: 'nope@9', dataBase64: BREP_BASE64 } })
+  assert.ok(
+    errorsFor([unknownCodec]).some(
+      (error) => error.startsWith('solid-import-failed:') && error.includes('nope@9'),
+    ),
+  )
 })
 
 test('P266 editHistory：cloneArchDocument 深拷贝（快照/撤销不共享数组）', () => {

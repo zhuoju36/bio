@@ -44,6 +44,9 @@
 
 import { encodeMesh } from '@building-in-one/bio-geo'
 import {
+  brepCodecError,
+  brepDataCorruptionError,
+  brepRestoreInput,
   errorFromUnknown,
   httpStatusOf,
   parseGeoBrepChain,
@@ -53,8 +56,10 @@ import {
   parseGeoBrepTrimCurves,
 } from '@building-in-one/bio-solid'
 import type {
+  GeoBrepCodec,
   GeoBrepKernel,
   GeoBrepResult,
+  GeoBrepSnapshot,
   SolidKernelError,
   TessellationLod,
   TessellationOptions,
@@ -140,7 +145,7 @@ export interface GeoBrepService {
    * `editHistory`。组数、重叠、越界都在参数层拒绝（400）。
    */
   splitFaces(body: unknown): Promise<GeoBrepApiResponse>
-  /** 从快照字节还原：`{bytesBase64}` → 新 `brep-N`（P259）。 */
+  /** 从快照还原：`{codec, dataBase64}` → 新 `brep-N`（P259）。 */
   restore(body: unknown): Promise<GeoBrepApiResponse>
 }
 
@@ -252,7 +257,8 @@ function pointArray(points: Float32Array): number[][] {
 
 /** 快照 → `polysurface` 创建 payload 的几何部分（客户端原样转发给 /api/geo/objects）。 */
 function snapshotPayload(snapshot: {
-  readonly bytes: Uint8Array
+  readonly codec: GeoBrepCodec
+  readonly data: Uint8Array
   readonly topology: {
     readonly solid: boolean
     readonly faceAreas: readonly number[]
@@ -276,7 +282,12 @@ function snapshotPayload(snapshot: {
 }): Record<string, unknown> {
   const encoded = encodeMesh(snapshot.mesh.positions, snapshot.mesh.indices, snapshot.mesh.normals)
   return {
-    brepBase64: Buffer.from(snapshot.bytes).toString('base64'),
+    // 文档层存 `{codec, dataBase64}`：谁写的 + 字节本身。读取方先看 codec 再读，
+    // 不做"没有 codec 就当 occt"的隐式约定。
+    brep: {
+      codec: snapshot.codec,
+      dataBase64: Buffer.from(snapshot.data).toString('base64'),
+    },
     topology: {
       solid: snapshot.topology.solid,
       faces: snapshot.topology.faceAreas.map((area, index) => {
@@ -442,12 +453,12 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     }
   }
 
-  /** 从快照字节还原（P259）：`{bytesBase64}` → 新 `brep-N`。 */
+  /** 从快照还原（P259）：`{codec, dataBase64}` → 新 `brep-N`。 */
   async function restore(body: unknown): Promise<GeoBrepApiResponse> {
-    const decoded = readBrepBytes(body)
+    const decoded = readBrepSnapshot(body)
     if (!decoded.ok) return decoded.response
     try {
-      return success({ result: await kernel.restoreGeoBrep(decoded.value) })
+      return success({ result: await kernel.restoreGeoBrep(restoreInput(decoded.value)) })
     } catch (error) {
       return kernelFailure(error)
     }
@@ -461,7 +472,7 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
    * 结果列表里多了一个可显示对象。
    */
   async function extractFace(body: unknown): Promise<GeoBrepApiResponse> {
-    const decoded = readBrepBytes(body)
+    const decoded = readBrepSnapshot(body)
     if (!decoded.ok) return decoded.response
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const faceId = body['faceId']
@@ -470,7 +481,7 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     }
     let restored: GeoBrepResult
     try {
-      restored = await kernel.restoreGeoBrep(decoded.value)
+      restored = await kernel.restoreGeoBrep(restoreInput(decoded.value))
     } catch (error) {
       return kernelFailure(error)
     }
@@ -519,11 +530,11 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     body: unknown,
     run: (brepId: string) => Promise<T>,
   ): Promise<Parsed<T>> {
-    const decoded = readBrepBytes(body)
+    const decoded = readBrepSnapshot(body)
     if (!decoded.ok) return decoded
     let restored: GeoBrepResult
     try {
-      restored = await kernel.restoreGeoBrep(decoded.value)
+      restored = await kernel.restoreGeoBrep(restoreInput(decoded.value))
     } catch (error) {
       const failure = kernelFailure(error)
       return { ok: false, response: failure }
@@ -619,32 +630,73 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
   }
 }
 
+/** restore 只读取快照的 `codec` + `data`；HTTP body 不带拓扑/网格。 */
+export interface BrepRestoreInput {
+  readonly codec: GeoBrepCodec
+  readonly data: Uint8Array
+}
+
 /**
- * `{bytesBase64}` → 字节。空/非法 base64 回 400；BRep 内容是否有效由内核
- * restore 判（422），HTTP 层不猜 OCCT 文本格式。
+ * `{codec, dataBase64}` → 还原输入。
+ *
+ * - 缺 codec / 未知 codec → 422 `solid-import-failed`（"旧快照不做隐式迁移"，
+ *   不按 occt-brep 兜底）；
+ * - base64 非法/空字节 → 422 `solid-import-failed`（快照数据损坏），不再报
+ *   400 参数错误：请求形状是对的，坏的是快照内容。
+ *
+ * 字节能不能读出几何由内核 restore 判（同样是 422，message 区分"数据损坏"与
+ * "几何非法"）；HTTP 层不猜 BREP 文本格式。
  */
-function readBrepBytes(
+function readBrepSnapshot(
   body: unknown,
 ):
-  | { readonly ok: true; readonly value: Uint8Array }
+  | { readonly ok: true; readonly value: BrepRestoreInput }
   | { readonly ok: false; readonly response: GeoBrepApiResponse } {
   if (!isRecord(body)) {
     return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
   }
-  const text = body['bytesBase64']
+  const codecError = brepCodecError(body['codec'], 'occt-brep@1')
+  if (codecError !== undefined) {
+    return { ok: false, response: failureFrame(codecError) }
+  }
+  const codec = body['codec'] as GeoBrepCodec
+  const text = body['dataBase64']
   if (typeof text !== 'string' || text.length === 0) {
-    return { ok: false, response: badRequest('bytesBase64 必须是非空字符串', 'bytesBase64') }
+    return {
+      ok: false,
+      response: failureFrame(brepDataCorruptionError('dataBase64 必须是非空字符串')),
+    }
   }
   let bytes: Uint8Array
   try {
     bytes = Uint8Array.from(Buffer.from(text, 'base64'))
   } catch {
-    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
+    return {
+      ok: false,
+      response: failureFrame(brepDataCorruptionError('dataBase64 不是合法 base64')),
+    }
   }
   if (bytes.length === 0) {
-    return { ok: false, response: badRequest('bytesBase64 解码后为空', 'bytesBase64') }
+    return {
+      ok: false,
+      response: failureFrame(brepDataCorruptionError('dataBase64 解码后为空')),
+    }
   }
-  return { ok: true, value: bytes }
+  return { ok: true, value: { codec, data: bytes } }
+}
+
+/**
+ * 还原输入 → `GeoBrepSnapshot`：`restoreGeoBrep` 的契约收整个快照，但还原只
+ * 读取 `codec`/`data`；HTTP 请求没有文档里的拓扑/网格，也不该为还原重复传。
+ * 用 `bio-solid` 的 `brepRestoreInput` 构造还原用的最小快照。
+ */
+function restoreInput(snapshot: BrepRestoreInput): GeoBrepSnapshot {
+  return brepRestoreInput(snapshot.codec, snapshot.data)
+}
+
+/** 契约错误 → HTTP 帧（`httpStatusOf` 决定状态码）。 */
+function failureFrame(error: SolidKernelError): GeoBrepApiResponse {
+  return { status: httpStatusOf(error.code), body: { ok: false, error } }
 }
 
 /** 未知路径/操作/方法：统一 404 `geo-brep-unknown-route`。 */

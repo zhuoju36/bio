@@ -382,7 +382,7 @@ test(
     const sample = valid[0]
     if (sample?.kind !== 'polysurface') assert.fail('没有有效的 polysurface')
     assert.ok(sample.mesh.triangleCount > 0)
-    assert.ok(sample.brepBase64.length > 0)
+    assert.ok(sample.brep.dataBase64.length > 0)
     assert.ok(sample.topology.faces.length > 0)
     assert.ok(warnings.some((warning) => warning.includes('Brep：已转换')))
   },

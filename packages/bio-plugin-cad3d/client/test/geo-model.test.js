@@ -1910,7 +1910,7 @@ test('多重曲面（P259）：文档自带网格直接绘制、包围盒/中心
         id: 'sf-1',
         layerId: 'ly-1',
         sources: [],
-        brepBase64: encodeBase64Bytes(new TextEncoder().encode('ISO-10303-21;')),
+        brep: { codec: 'occt-brep@1', dataBase64: encodeBase64Bytes(new TextEncoder().encode('ISO-10303-21;')) },
         topology: {
           solid: false,
           faces: [{ area: 8 }],

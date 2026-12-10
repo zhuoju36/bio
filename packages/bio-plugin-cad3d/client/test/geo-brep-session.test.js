@@ -709,7 +709,7 @@ test('P261 extractFace：一次 POST 带 brepBase64/faceId，返回单面快照�
   const route = GEO_BREP_ENDPOINTS.extractFace
   const snapshot = {
     ok: true,
-    brepBase64: 'AAAA',
+    brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' },
     topology: { solid: false, faces: [{ area: 16, triangleCount: 2 }], edges: [] },
     mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 2, vertexCount: 4 },
     area: 16,
@@ -718,14 +718,14 @@ test('P261 extractFace：一次 POST 带 brepBase64/faceId，返回单面快照�
   }
   const { fetchImpl, calls } = mockFetch({ [route]: () => response(200, snapshot) })
   const session = createGeoBrepSession({ fetchImpl })
-  const result = await session.extractFace('AAAA', 1)
+  const result = await session.extractFace({ codec: 'occt-brep@1', dataBase64: 'AAAA' }, 1)
   assert.equal(result.ok, true)
-  assert.equal(result.brepBase64, 'AAAA')
+  assert.equal(result.brep.dataBase64, 'AAAA')
   assert.equal(result.topology.faces[0].triangleCount, 2)
   assert.deepEqual(calls[0], {
     path: route,
     method: 'POST',
-    body: { bytesBase64: 'AAAA', faceId: 1 },
+    body: { codec: 'occt-brep@1', dataBase64: 'AAAA', faceId: 1 },
   })
 
   // 本地校验：空 base64 / 负 faceIndex 不发请求。
@@ -738,7 +738,7 @@ test('P261 extractFace：一次 POST 带 brepBase64/faceId，返回单面快照�
 test('P266 extractFaces/splitFaces：多面走一个请求，面号升序去重；坏参数零请求', async () => {
   const snapshot = (faceCount) => ({
     ok: true,
-    brepBase64: 'AAAA',
+    brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' },
     topology: { solid: false, faces: Array.from({ length: faceCount }, () => ({ area: 16, triangleCount: 2 })), edges: [] },
     mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: faceCount * 2, vertexCount: 4 },
     area: 16 * faceCount,
@@ -757,23 +757,23 @@ test('P266 extractFaces/splitFaces：多面走一个请求，面号升序去重�
       }),
   })
   const session = createGeoBrepSession({ fetchImpl })
-  const extracted = await session.extractFaces('AAAA', [2, 0])
+  const extracted = await session.extractFaces({ codec: 'occt-brep@1', dataBase64: 'AAAA' }, [2, 0])
   assert.equal(extracted.ok, true)
   // 面号本地升序：请求体与文档 editHistory 的 faces 口径一致。
-  assert.deepEqual(calls[0].body, { bytesBase64: 'AAAA', faceIds: [0, 2] })
+  assert.deepEqual(calls[0].body, { codec: 'occt-brep@1', dataBase64: 'AAAA', faceIds: [0, 2] })
 
-  const split = await session.splitFaces('AAAA', [[1], [0]])
+  const split = await session.splitFaces({ codec: 'occt-brep@1', dataBase64: 'AAAA' }, [[1], [0]])
   assert.equal(split.ok, true)
   assert.equal(split.parts.length, 2)
   assert.deepEqual(split.parts[0].faceIds, [0])
   assert.equal(split.parts[1].topology.faces.length, 1)
-  assert.deepEqual(calls[1].body, { bytesBase64: 'AAAA', faceGroups: [[1], [0]] })
+  assert.deepEqual(calls[1].body, { codec: 'occt-brep@1', dataBase64: 'AAAA', faceGroups: [[1], [0]] })
 
   const before = calls.length
-  assert.equal((await session.extractFaces('', [0])).ok, false)
-  assert.equal((await session.extractFaces('AAAA', [])).ok, false)
-  assert.equal((await session.extractFaces('AAAA', [1, 1])).ok, false)
-  assert.equal((await session.splitFaces('AAAA', [])).ok, false)
+  assert.equal((await session.extractFaces({ codec: 'occt-brep@1', dataBase64: '' }, [0])).ok, false)
+  assert.equal((await session.extractFaces({ codec: 'occt-brep@1', dataBase64: 'AAAA' }, [])).ok, false)
+  assert.equal((await session.extractFaces({ codec: 'occt-brep@1', dataBase64: 'AAAA' }, [1, 1])).ok, false)
+  assert.equal((await session.splitFaces({ codec: 'occt-brep@1', dataBase64: 'AAAA' }, [])).ok, false)
   assert.equal(calls.length, before, '坏参数不发请求')
   session.release?.()
 })
@@ -788,7 +788,7 @@ test('P266 recaptureSnapshot：restore → snapshot → dispose 一次走完，�
     [GEO_BREP_ENDPOINTS.snapshot]: () =>
       response(200, {
         ok: true,
-        brepBase64: 'BBBB',
+        brep: { codec: 'occt-brep@1', dataBase64: 'BBBB' },
         topology: { solid: false, faces: [{ area: 16, triangleCount: 2 }, { area: 16, triangleCount: 2 }], edges: [] },
         mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 4, vertexCount: 4 },
         area: 32,
@@ -798,16 +798,16 @@ test('P266 recaptureSnapshot：restore → snapshot → dispose 一次走完，�
     [GEO_BREP_ENDPOINTS.dispose]: () => response(200, { ok: true, disposed: true }),
   })
   const session = createGeoBrepSession({ fetchImpl })
-  const captured = await session.recaptureSnapshot('AAAA')
+  const captured = await session.recaptureSnapshot({ codec: 'occt-brep@1', dataBase64: 'AAAA' })
   assert.equal(captured.ok, true)
-  assert.equal(captured.snapshot.brepBase64, 'BBBB')
+  assert.equal(captured.snapshot.brep.dataBase64, 'BBBB')
   assert.deepEqual(
     calls.map((call) => call.path),
     [GEO_BREP_ENDPOINTS.restore, GEO_BREP_ENDPOINTS.snapshot, GEO_BREP_ENDPOINTS.dispose],
   )
   // 临时结果不进结果列表（重建不产生可显示的 brep 结果）。
   assert.equal(session.state().results.length, 0)
-  assert.equal((await session.recaptureSnapshot('')).ok, false)
+  assert.equal((await session.recaptureSnapshot({ codec: 'occt-brep@1', dataBase64: '' })).ok, false)
   session.release?.()
 })
 
@@ -820,7 +820,7 @@ test('P266 recaptureSnapshot：捕获失败也释放临时 brep-N（不留内核
     [GEO_BREP_ENDPOINTS.dispose]: () => response(200, { ok: true, disposed: true }),
   })
   const session = createGeoBrepSession({ fetchImpl })
-  const captured = await session.recaptureSnapshot('AAAA')
+  const captured = await session.recaptureSnapshot({ codec: 'occt-brep@1', dataBase64: 'AAAA' })
   assert.equal(captured.ok, false)
   assert.equal(captured.message, 'BRep 读取失败')
   assert.deepEqual(
@@ -889,7 +889,7 @@ test('refreshNativeStatus：网络失败也记成不可用 + 原文，命令应�
 
 test('filletEdges：POST brepBase64/edgeIndices/radius，返回与 snapshot 同形', async () => {
   const snapshot = {
-    brepBase64: 'Q0FTQ0FERQ==',
+    brep: { codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' },
     topology: { solid: false, faces: [{ area: 0.5, triangleCount: 1 }], edges: [] },
     mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 1, vertexCount: 3 },
     area: 0.5,
@@ -900,11 +900,12 @@ test('filletEdges：POST brepBase64/edgeIndices/radius，返回与 snapshot 同�
     '/api/native/brep/fillet-edges': () => response(200, { ok: true, snapshot }),
   })
   const session = createGeoBrepSession({ fetchImpl })
-  const result = await session.filletEdges('Q0FTQ0FERQ==', { edgeIndices: [0, 2], radius: 0.1 })
+  const result = await session.filletEdges({ codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' }, { edgeIndices: [0, 2], radius: 0.1 })
   assert.equal(result.ok, true)
-  assert.equal(result.snapshot.brepBase64, snapshot.brepBase64)
+  assert.equal(result.snapshot.brep.dataBase64, snapshot.brep.dataBase64)
   assert.deepEqual(calls[0].body, {
-    bytesBase64: 'Q0FTQ0FERQ==',
+    codec: 'occt-brep@1',
+    dataBase64: 'Q0FTQ0FERQ==',
     edgeIndices: [0, 2],
     radius: 0.1,
   })
@@ -913,7 +914,7 @@ test('filletEdges：POST brepBase64/edgeIndices/radius，返回与 snapshot 同�
 
 test('untrimFace：POST brepBase64/faceId，返回与 snapshot 同形', async () => {
   const snapshot = {
-    brepBase64: 'Q0FTQ0FERQ==',
+    brep: { codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' },
     topology: { solid: false, faces: [{ area: 1.5, triangleCount: 2 }], edges: [] },
     mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 2, vertexCount: 3 },
     area: 1.5,
@@ -930,11 +931,12 @@ test('untrimFace：POST brepBase64/faceId，返回与 snapshot 同形', async ()
     '/api/native/brep/untrim-face': () => response(200, { ok: true, snapshot }),
   })
   const session = createGeoBrepSession({ fetchImpl })
-  const result = await session.untrimFace('Q0FTQ0FERQ==', 0, { tolerance: 1e-4 })
+  const result = await session.untrimFace({ codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' }, 0, { tolerance: 1e-4 })
   assert.equal(result.ok, true)
-  assert.equal(result.snapshot.brepBase64, snapshot.brepBase64)
+  assert.equal(result.snapshot.brep.dataBase64, snapshot.brep.dataBase64)
   assert.deepEqual(calls[0].body, {
-    bytesBase64: 'Q0FTQ0FERQ==',
+    codec: 'occt-brep@1',
+    dataBase64: 'Q0FTQ0FERQ==',
     faceId: 0,
     tolerance: 1e-4,
   })
@@ -953,18 +955,19 @@ test('untrimFace：非法输入本地拒绝（零请求）；内核失败原文�
       }),
   })
   const session = createGeoBrepSession({ fetchImpl })
+  const OK_BREP = { codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' }
   for (const [brep, faceId] of [
-    ['', 0],
-    ['Q0FTQ0FERQ==', -1],
-    ['Q0FTQ0FERQ==', 1.5],
-    ['Q0FTQ0FERQ==', Number.NaN],
+    [{ ...OK_BREP, dataBase64: '' }, 0],
+    [OK_BREP, -1],
+    [OK_BREP, 1.5],
+    [OK_BREP, Number.NaN],
   ]) {
     const rejected = await session.untrimFace(brep, faceId)
     assert.equal(rejected.ok, false)
     assert.equal(rejected.code, 'brep-invalid-parameter')
   }
   assert.equal(calls.length, 0, '本地拒绝不发请求')
-  const failed = await session.untrimFace('Q0FTQ0FERQ==', 0)
+  const failed = await session.untrimFace(OK_BREP, 0)
   assert.equal(failed.ok, false)
   assert.match(failed.message, /自然参数域/)
   session.release()
@@ -979,17 +982,18 @@ test('filletEdges：非法输入本地拒绝（零请求）；内核失败原文
       }),
   })
   const session = createGeoBrepSession({ fetchImpl })
+  const OK_BREP = { codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' }
   for (const [brep, request] of [
-    ['', { edgeIndices: [0], radius: 0.1 }],
-    ['Q0FTQ0FERQ==', { edgeIndices: [], radius: 0.1 }],
-    ['Q0FTQ0FERQ==', { edgeIndices: [0], radius: 0 }],
+    [{ ...OK_BREP, dataBase64: '' }, { edgeIndices: [0], radius: 0.1 }],
+    [OK_BREP, { edgeIndices: [], radius: 0.1 }],
+    [OK_BREP, { edgeIndices: [0], radius: 0 }],
   ]) {
     const rejected = await session.filletEdges(brep, request)
     assert.equal(rejected.ok, false)
     assert.equal(rejected.code, 'brep-invalid-parameter')
   }
   assert.equal(calls.length, 0, '本地拒绝不发请求')
-  const failed = await session.filletEdges('Q0FTQ0FERQ==', { edgeIndices: [0], radius: 9 })
+  const failed = await session.filletEdges({ codec: 'occt-brep@1', dataBase64: 'Q0FTQ0FERQ==' }, { edgeIndices: [0], radius: 9 })
   assert.equal(failed.ok, false)
   assert.match(failed.message, /半径过大/)
   session.release()

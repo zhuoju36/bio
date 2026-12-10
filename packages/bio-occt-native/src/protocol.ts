@@ -32,8 +32,16 @@
  * 不等于就拒绝启动（K3 换协议时宁可明确失败，也不要按旧字段猜）。
  */
 
-import { messageOf } from '@building-in-one/bio-solid'
-import type { MassProperties, MeshData, MeshEdge, RayHit, SolidBBox, Vec3 } from '@building-in-one/bio-solid'
+import { messageOf, OCCT_BREP_CODEC } from '@building-in-one/bio-solid'
+import type {
+  GeoBrepCodec,
+  MassProperties,
+  MeshData,
+  MeshEdge,
+  RayHit,
+  SolidBBox,
+  Vec3,
+} from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
 import { NATIVE_SIDECAR_PROTOCOL_VERSION } from './protocol-version.ts'
@@ -99,7 +107,7 @@ export type NativeSidecarMethod = (typeof NATIVE_SIDECAR_METHODS)[number]
  *
  * 与 sidecar 的 `kMaxMeshToBrepTriangles` 同值：客户端提前拒绝能给出更早的
  * 可读错误；sidecar 仍会再判一次（它才是资源上限的权威）。**它不是可落库
- * 上限**——P259 的 `brepBase64` 上限是 8 MB，不合并共面的网格约 5,500 三角
+ * 上限**——P259 的 `brep.dataBase64` 上限是 8 MB，不合并共面的网格约 5,500 三角
  * 就到顶，见 `docs/p262-mesh-to-nurbs.md`。
  */
 export const NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES = 10_000
@@ -117,7 +125,7 @@ export const NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS = 5000
  * 单次 BRep 响应的字节上限（32 MB）。
  *
  * 这是**协议层**上限：sidecar 在 10,000 三角时约写 10 MB 文本，编码成 base64
- * 约 14 MB，仍在 64 M 字符的单行预算内。文档层 `polysurface.brepBase64` 的
+ * 约 14 MB，仍在 64 M 字符的单行预算内。文档层 `polysurface.brep.dataBase64` 的
  * 8 MB 上限更严，两者不要混为一谈。
  */
 export const NATIVE_MESH_BREP_MAX_BYTES = 32 * 1024 * 1024
@@ -351,6 +359,8 @@ export interface NativeMeshBrepTopology {
  */
 export interface NativeMeshBrepResult {
   readonly shapeId: string
+  /** 快照 codec：native sidecar 落的也是 OCCT BREP 文本。 */
+  readonly codec: GeoBrepCodec
   /** OCCT BREP 字节（文本格式）。 */
   readonly bytes: Uint8Array
   /** 字节数（= bytes.length；wire 上是 `byteLength`）。 */
@@ -573,12 +583,13 @@ export interface NativeBrepImportEdgeInfo {
 /**
  * `importBrepJson` 的结果（P362）。
  *
- * `bytes` 是 `BRepTools::Write` 文本字节，可直接写进文档 `polysurface.brepBase64`
+ * `bytes` 是 `BRepTools::Write` 文本字节，可直接写进文档 `polysurface.brep.dataBase64`
  * （解码后即是 `bytes`）。`topology.faces[i].triangleCount` 与 `mesh` 的自洽性
  * 由解析器校验，保证面选择用的前缀和不会指错面。
  */
 export interface NativeBrepImportResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   /** 输入 JSON 的面数（含失败面）。 */
@@ -627,6 +638,7 @@ export interface NativeBrepFilletTopology extends NativeMeshBrepTopology {
  */
 export interface NativeBrepFilletResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -663,6 +675,7 @@ export interface NativeBrepFilletResult {
  */
 export interface NativeBrepUntrimResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -710,6 +723,7 @@ export type NativeBlendRadiusMode = 'constant' | 'two-radii' | 'variable'
  */
 export interface NativeBrepBlendEdgeResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -745,6 +759,7 @@ export interface NativeBrepBlendEdgeResult {
  */
 export interface NativeBrepBlendSurfaceResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -784,6 +799,7 @@ export type NativeNetworkSurfaceMode =
  */
 export interface NativeNetworkSurfaceResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -853,6 +869,7 @@ export interface NativeMatchSurfaceDeviation {
  */
 export interface NativeMatchSurfaceResult {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -1675,6 +1692,7 @@ export function parseMeshBrepResult(
 
   return {
     shapeId: requireString(record['shapeId'], 'shapeId'),
+    codec: OCCT_BREP_CODEC,
     bytes,
     byteLength,
     inputTriangleCount,
@@ -1716,7 +1734,7 @@ export function parseBrepImportResult(
   if (bytes.length > maxBytes) {
     throw protocolError(
       `importBrepJson 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；该 Brep 过大，` +
-        '文档 polysurface.brepBase64 上限为 8 MB，请拆分后再导入。',
+        '文档 polysurface.brep.dataBase64 上限为 8 MB，请拆分后再导入。',
     )
   }
   const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
@@ -1852,6 +1870,7 @@ export function parseBrepImportResult(
 
   return {
     shapeId: requireString(record['shapeId'], 'shapeId'),
+    codec: OCCT_BREP_CODEC,
     bytes,
     byteLength,
     inputFaceCount,
@@ -1884,6 +1903,7 @@ export function parseBrepImportResult(
  */
 interface NativeBrepSnapshotCore {
   readonly shapeId: string
+  readonly codec: GeoBrepCodec
   readonly bytes: Uint8Array
   readonly byteLength: number
   readonly faceCount: number
@@ -1970,6 +1990,7 @@ function parseBrepSnapshotCore(
 
   return {
     shapeId: requireString(record['shapeId'], 'shapeId'),
+    codec: OCCT_BREP_CODEC,
     bytes,
     byteLength,
     faceCount,
@@ -2273,6 +2294,7 @@ export function parseBrepUntrimResult(
 
   return {
     shapeId: requireString(record['shapeId'], 'shapeId'),
+    codec: OCCT_BREP_CODEC,
     bytes,
     byteLength,
     faceCount,
@@ -2430,6 +2452,7 @@ export function parseNetworkSurfaceResult(
 
   return {
     shapeId: requireString(record['shapeId'], 'shapeId'),
+    codec: OCCT_BREP_CODEC,
     bytes,
     byteLength,
     faceCount,
@@ -2661,6 +2684,7 @@ export function parseMatchSurfaceResult(
 
   return {
     shapeId: requireString(record['shapeId'], 'shapeId'),
+    codec: OCCT_BREP_CODEC,
     bytes,
     byteLength,
     faceCount,

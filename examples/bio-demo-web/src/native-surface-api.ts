@@ -32,11 +32,14 @@
 import { existsSync as nodeExistsSync } from 'node:fs'
 
 import {
+  brepCodecError,
   errorFromUnknown,
   httpStatusOf,
   isSolidKernelError,
+  OCCT_BREP_CODEC,
 } from '@building-in-one/bio-solid'
 import type {
+  GeoBrepCodec,
   GeoBsplineSurfaceSpec,
   GeoSurfaceControlNet,
   GeoSurfacePoleEdit,
@@ -175,6 +178,80 @@ function badRequest(message: string, field?: string): GeoShapeApiResponse {
   const error: Record<string, unknown> = { code: 'native-surface-invalid', message }
   if (field !== undefined) error['field'] = field
   return { status: 400, body: { ok: false, error } }
+}
+
+/**
+ * B-rep 快照 import 失败（422 `solid-import-failed`）。
+ *
+ * 与 `/api/solid/brep/restore` 同口径：codec 缺失/不匹配、dataBase64 损坏都
+ * 是"快照内容坏了"，不是请求参数语法错（那才是 400 `native-surface-invalid`）。
+ */
+function brepImportFailure(message: string, field?: string): GeoShapeApiResponse {
+  const error: SolidKernelError = {
+    code: 'solid-import-failed',
+    message,
+    ...(field === undefined ? {} : { field }),
+  }
+  return { status: httpStatusOf(error.code), body: { ok: false, error } }
+}
+
+/** 原生 B-rep 编辑的输入快照：文档层存的 `{codec, dataBase64}`。 */
+export interface BrepSnapshotInput {
+  readonly codec: GeoBrepCodec
+  readonly dataBase64: string
+}
+
+/**
+ * `{codec, dataBase64}` 校验（原生 B-rep 编辑入口共用）。
+ *
+ * 原生后端写出的也是 OCCT BREP 文本，所以只接受 `occt-brep@1`；geom 后端
+ * 的 `geom-brep@1` 到这里必须显式 422，不把别的后端的字节交给原生 sidecar。
+ */
+function parseBrepSnapshotInput(
+  value: Record<string, unknown>,
+  label: string,
+  maxBytes: number,
+): Parsed<BrepSnapshotInput> {
+  const codecError = brepCodecError(value['codec'], OCCT_BREP_CODEC)
+  if (codecError !== undefined) {
+    return {
+      ok: false,
+      response: brepImportFailure(codecError.message, 'codec'),
+    }
+  }
+  const dataBase64 = value['dataBase64']
+  if (typeof dataBase64 !== 'string' || dataBase64 === '') {
+    return {
+      ok: false,
+      response: brepImportFailure(
+        `快照数据损坏：dataBase64 必须是非空字符串（${label} 的 B-Rep 字节）`,
+        'dataBase64',
+      ),
+    }
+  }
+  if (dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+    return {
+      ok: false,
+      response: brepImportFailure('快照数据损坏：dataBase64 不是合法 base64', 'dataBase64'),
+    }
+  }
+  const decodedLength = Buffer.from(dataBase64, 'base64').length
+  if (decodedLength === 0) {
+    return {
+      ok: false,
+      response: brepImportFailure('快照数据损坏：dataBase64 解码后为空字节', 'dataBase64'),
+    }
+  }
+  if (decodedLength > maxBytes) {
+    return {
+      ok: false,
+      response: brepImportFailure(
+        `快照数据损坏/超限：B-Rep 字节 ${String(decodedLength)} B 超过${label}上限 ${String(maxBytes)} B`,
+        'dataBase64',
+      ),
+    }
+  }
+  return { ok: true, value: { codec: OCCT_BREP_CODEC, dataBase64 } }
 }
 
 function unavailableResponse(reason: string): GeoShapeApiResponse {
@@ -528,7 +605,10 @@ export function parseMeshBrepRequest(value: unknown): Parsed<NativeMeshBrepSpec>
 export function meshBrepToJson(result: NativeMeshBrepResult): Record<string, unknown> {
   return {
     shapeId: result.shapeId,
-    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    brep: {
+      codec: result.codec,
+      dataBase64: Buffer.from(result.bytes).toString('base64'),
+    },
     byteLength: result.byteLength,
     inputTriangleCount: result.inputTriangleCount,
     mergeCoplanar: result.mergeCoplanar,
@@ -564,7 +644,7 @@ export function meshBrepToJson(result: NativeMeshBrepResult): Record<string, unk
  * OCCT 判定并把可操作原文透出。
  */
 export interface ParsedBrepFilletRequest {
-  readonly bytesBase64: string
+  readonly snapshot: BrepSnapshotInput
   readonly radius: number
   readonly edgeIndices?: readonly number[]
   /** 几何边选择器：`{points: Vec3[], tolerance?}`（跨内核稳定）。 */
@@ -581,29 +661,8 @@ const NATIVE_BREP_EDIT_MAX_BYTES = 16 * 1024 * 1024
 
 export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletRequest> {
   if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
-  const bytesBase64 = value['bytesBase64']
-  if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
-    return {
-      ok: false,
-      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
-    }
-  }
-  if (bytesBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytesBase64)) {
-    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
-  }
-  const decodedLength = Buffer.from(bytesBase64, 'base64').length
-  if (decodedLength === 0) {
-    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
-  }
-  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
-    return {
-      ok: false,
-      response: badRequest(
-        `BRep 字节 ${String(decodedLength)} B 超过边圆角上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
-        'bytesBase64',
-      ),
-    }
-  }
+  const snapshot = parseBrepSnapshotInput(value, '边圆角', NATIVE_BREP_EDIT_MAX_BYTES)
+  if (!snapshot.ok) return snapshot
   const radius = value['radius']
   if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
     return { ok: false, response: badRequest('radius 必须是正有限数（米）', 'radius') }
@@ -741,7 +800,7 @@ export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletR
   return {
     ok: true,
     value: {
-      bytesBase64,
+      snapshot: snapshot.value,
       radius,
       ...(edgeIndices === undefined ? {} : { edgeIndices }),
       ...(edgeSelectors === undefined ? {} : { edgeSelectors }),
@@ -753,7 +812,7 @@ export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletR
 
 /** 边混接请求（P305）：BRep 字节 + 边选择 + 连续性 + 常量/两端/变半径。 */
 export interface ParsedBrepBlendEdgeRequest {
-  readonly bytesBase64: string
+  readonly snapshot: BrepSnapshotInput
   readonly continuity: 'G1' | 'G2'
   readonly radius?: number
   readonly radiusLaw?:
@@ -774,7 +833,7 @@ export interface ParsedBrepBlendEdgeRequest {
 
 /** 面混接请求（P305）：BRep 字节 + 恰好 2 条开放边界边 + G0/G1 + 输出面/壳。 */
 export interface ParsedBrepBlendSurfaceRequest {
-  readonly bytesBase64: string
+  readonly snapshot: BrepSnapshotInput
   readonly continuity: 'G0' | 'G1'
   readonly output: 'face' | 'shell'
   readonly edgeIndices?: readonly number[]
@@ -787,30 +846,11 @@ export interface ParsedBrepBlendSurfaceRequest {
 }
 
 /** 解析合法的 base64 BRep 字节（与 FilletEdge 同口径：16 MiB 上限）。 */
-function parseBrepBytesBase64(value: unknown): Parsed<string> {
-  if (typeof value !== 'string' || value === '') {
-    return {
-      ok: false,
-      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
-    }
-  }
-  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
-    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
-  }
-  const decodedLength = Buffer.from(value, 'base64').length
-  if (decodedLength === 0) {
-    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
-  }
-  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
-    return {
-      ok: false,
-      response: badRequest(
-        `BRep 字节 ${String(decodedLength)} B 超过编辑上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
-        'bytesBase64',
-      ),
-    }
-  }
-  return { ok: true, value }
+function parseBrepBytesBase64(
+  value: Record<string, unknown>,
+  label: string,
+): Parsed<BrepSnapshotInput> {
+  return parseBrepSnapshotInput(value, label, NATIVE_BREP_EDIT_MAX_BYTES)
 }
 
 /** 解析边选择（edgeIndices / edgeSelectors / selectAll 恰好一个）。 */
@@ -954,7 +994,7 @@ export function parseBrepBlendEdgeRequest(
   value: unknown,
 ): Parsed<ParsedBrepBlendEdgeRequest> {
   if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
-  const bytes = parseBrepBytesBase64(value['bytesBase64'])
+  const bytes = parseBrepBytesBase64(value, '边混接')
   if (!bytes.ok) return bytes
   const continuity = value['continuity'] ?? 'G1'
   if (continuity !== 'G1' && continuity !== 'G2') {
@@ -1099,7 +1139,7 @@ export function parseBrepBlendEdgeRequest(
   return {
     ok: true,
     value: {
-      bytesBase64: bytes.value,
+      snapshot: bytes.value,
       continuity,
       ...(radius === undefined ? {} : { radius }),
       ...(radiusLaw === undefined ? {} : { radiusLaw }),
@@ -1115,7 +1155,7 @@ export function parseBrepBlendSurfaceRequest(
   value: unknown,
 ): Parsed<ParsedBrepBlendSurfaceRequest> {
   if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
-  const bytes = parseBrepBytesBase64(value['bytesBase64'])
+  const bytes = parseBrepBytesBase64(value, '面混接')
   if (!bytes.ok) return bytes
   const continuity = value['continuity'] ?? 'G0'
   if (continuity !== 'G0' && continuity !== 'G1') {
@@ -1176,7 +1216,7 @@ export function parseBrepBlendSurfaceRequest(
   return {
     ok: true,
     value: {
-      bytesBase64: bytes.value,
+      snapshot: bytes.value,
       continuity,
       output,
       ...selection.value,
@@ -1193,7 +1233,7 @@ export function parseBrepBlendSurfaceRequest(
  * 是几何事实，由 sidecar 的 OCCT 判定并把可操作原文透出（422）。
  */
 export interface ParsedBrepUntrimRequest {
-  readonly bytesBase64: string
+  readonly snapshot: BrepSnapshotInput
   readonly faceId: number
   readonly tolerance?: number
   readonly deflection?: number
@@ -1201,29 +1241,8 @@ export interface ParsedBrepUntrimRequest {
 
 export function parseBrepUntrimRequest(value: unknown): Parsed<ParsedBrepUntrimRequest> {
   if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
-  const bytesBase64 = value['bytesBase64']
-  if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
-    return {
-      ok: false,
-      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
-    }
-  }
-  if (bytesBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytesBase64)) {
-    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
-  }
-  const decodedLength = Buffer.from(bytesBase64, 'base64').length
-  if (decodedLength === 0) {
-    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
-  }
-  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
-    return {
-      ok: false,
-      response: badRequest(
-        `BRep 字节 ${String(decodedLength)} B 超过面级反修剪上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
-        'bytesBase64',
-      ),
-    }
-  }
+  const snapshot = parseBrepSnapshotInput(value, '面级反修剪', NATIVE_BREP_EDIT_MAX_BYTES)
+  if (!snapshot.ok) return snapshot
   const faceId = value['faceId']
   if (typeof faceId !== 'number' || !Number.isInteger(faceId) || faceId < 0) {
     return {
@@ -1253,7 +1272,7 @@ export function parseBrepUntrimRequest(value: unknown): Parsed<ParsedBrepUntrimR
   return {
     ok: true,
     value: {
-      bytesBase64,
+      snapshot: snapshot.value,
       faceId,
       ...(tolerance === undefined ? {} : { tolerance }),
       ...(deflection === undefined ? {} : { deflection }),
@@ -1531,7 +1550,10 @@ export function matchSurfaceSnapshotJson(
   const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
   return {
     shapeId: result.shapeId,
-    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    brep: {
+      codec: result.codec,
+      dataBase64: Buffer.from(result.bytes).toString('base64'),
+    },
     byteLength: result.byteLength,
     topology: {
       solid: false,
@@ -1649,7 +1671,10 @@ function brepEditSnapshotBase(
 ): Record<string, unknown> {
   const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
   return {
-    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    brep: {
+      codec: result.codec,
+      dataBase64: Buffer.from(result.bytes).toString('base64'),
+    },
     byteLength: result.byteLength,
     topology: {
       solid: result.solid,
@@ -1688,7 +1713,10 @@ export function brepUntrimSnapshotJson(
   const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
   return {
     shapeId: result.shapeId,
-    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    brep: {
+      codec: result.codec,
+      dataBase64: Buffer.from(result.bytes).toString('base64'),
+    },
     byteLength: result.byteLength,
     topology: {
       solid: result.solid,
@@ -1738,7 +1766,10 @@ export function networkSurfaceSnapshotJson(
   const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
   return {
     shapeId: result.shapeId,
-    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    brep: {
+      codec: result.codec,
+      dataBase64: Buffer.from(result.bytes).toString('base64'),
+    },
     byteLength: result.byteLength,
     topology: {
       solid: false,
@@ -2120,7 +2151,7 @@ export function createNativeSurfaceService(
     if (!request.ok) return request.response
     return withKernel(async (active) => {
       const result = await active.filletBrepEdges({
-        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        bytes: Buffer.from(request.value.snapshot.dataBase64, 'base64'),
         radius: request.value.radius,
         ...(request.value.edgeIndices === undefined
           ? {}
@@ -2150,7 +2181,7 @@ export function createNativeSurfaceService(
     if (!request.ok) return request.response
     return withKernel(async (active) => {
       const result = await active.untrimBrepFace({
-        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        bytes: Buffer.from(request.value.snapshot.dataBase64, 'base64'),
         faceId: request.value.faceId,
         ...(request.value.tolerance === undefined
           ? {}
@@ -2175,7 +2206,7 @@ export function createNativeSurfaceService(
     if (!request.ok) return request.response
     return withKernel(async (active) => {
       const result = await active.blendBrepEdges({
-        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        bytes: Buffer.from(request.value.snapshot.dataBase64, 'base64'),
         continuity: request.value.continuity,
         ...(request.value.radius === undefined ? {} : { radius: request.value.radius }),
         ...(request.value.radiusLaw === undefined
@@ -2211,7 +2242,7 @@ export function createNativeSurfaceService(
     if (!request.ok) return request.response
     return withKernel(async (active) => {
       const result = await active.blendBrepSurfaces({
-        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        bytes: Buffer.from(request.value.snapshot.dataBase64, 'base64'),
         continuity: request.value.continuity,
         output: request.value.output,
         ...(request.value.edgeIndices === undefined

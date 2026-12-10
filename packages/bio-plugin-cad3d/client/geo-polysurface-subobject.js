@@ -17,6 +17,17 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** 文档快照 `{codec, dataBase64}` 的形状复核（没有 codec 不猜）。 */
+function isBrepSnapshot(value) {
+  return (
+    isRecord(value) &&
+    typeof value.codec === 'string' &&
+    value.codec !== '' &&
+    typeof value.dataBase64 === 'string' &&
+    value.dataBase64 !== ''
+  )
+}
+
 function isNonNegativeInteger(value) {
   return Number.isInteger(value) && value >= 0
 }
@@ -344,10 +355,10 @@ export function buildExtractedPolySurfacePayload(sourceId, snapshot, edit) {
     return { ok: false, message: '提取面需要来源多重曲面 id（或空串表示不记录来源）。' }
   }
   if (!isRecord(snapshot)) {
-    return { ok: false, message: '提取面需要内核快照（brepBase64/topology/mesh）。' }
+    return { ok: false, message: '提取面需要内核快照（brep/topology/mesh）。' }
   }
-  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
-    return { ok: false, message: '内核快照缺少 brepBase64；无法写入精确 B-Rep。' }
+  if (!isBrepSnapshot(snapshot.brep)) {
+    return { ok: false, message: '内核快照缺少 brep{codec, dataBase64}；无法写入精确 B-Rep。' }
   }
   if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
     return { ok: false, message: '内核快照缺少 topology.faces。' }
@@ -378,7 +389,7 @@ export function buildExtractedPolySurfacePayload(sourceId, snapshot, edit) {
     payload: {
       kind: 'polysurface',
       sources: sourceId === '' ? [] : [sourceId],
-      brepBase64: snapshot.brepBase64,
+      brep: snapshot.brep,
       topology: snapshot.topology,
       mesh: snapshot.mesh,
       area: snapshot.area,
@@ -666,10 +677,10 @@ export function buildSplitPolySurfacePayload(options, faceIndices, snapshot) {
     return { ok: false, message: '分割结果需要来源多重曲面 id（用于面级编辑溯源）。' }
   }
   if (!isRecord(snapshot)) {
-    return { ok: false, message: '分割需要内核快照（brepBase64/topology/mesh）。' }
+    return { ok: false, message: '分割需要内核快照（brep/topology/mesh）。' }
   }
-  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
-    return { ok: false, message: '内核快照缺少 brepBase64；无法写入精确 B-Rep。' }
+  if (!isBrepSnapshot(snapshot.brep)) {
+    return { ok: false, message: '内核快照缺少 brep{codec, dataBase64}；无法写入精确 B-Rep。' }
   }
   if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
     return { ok: false, message: '内核快照缺少 topology.faces。' }
@@ -689,7 +700,7 @@ export function buildSplitPolySurfacePayload(options, faceIndices, snapshot) {
     payload: {
       kind: 'polysurface',
       sources: [],
-      brepBase64: snapshot.brepBase64,
+      brep: snapshot.brep,
       topology: snapshot.topology,
       mesh: snapshot.mesh,
       area: snapshot.area,
@@ -718,10 +729,10 @@ export function checkPolySurfaceRebuild(object, snapshot) {
     return { ok: false, message: '重建多面体需要 1 个多重曲面。' }
   }
   if (!isRecord(snapshot)) {
-    return { ok: false, message: '重建需要内核快照（brepBase64/topology/mesh）。' }
+    return { ok: false, message: '重建需要内核快照（brep/topology/mesh）。' }
   }
-  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
-    return { ok: false, message: '内核快照缺少 brepBase64；无法保存精确 B-Rep。' }
+  if (!isBrepSnapshot(snapshot.brep)) {
+    return { ok: false, message: '内核快照缺少 brep{codec, dataBase64}；无法保存精确 B-Rep。' }
   }
   if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
     return { ok: false, message: '内核快照缺少 topology.faces。' }

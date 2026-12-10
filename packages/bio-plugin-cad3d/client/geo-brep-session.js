@@ -159,11 +159,27 @@ function normalizeFaceIndexList(value) {
   return { ok: true, faceIds }
 }
 
-/** 快照响应形状复核：缺 brepBase64/topology 不能当成功写入文档。 */
+/**
+ * 文档快照 `{codec, dataBase64}` 的形状复核。
+ *
+ * 快照字节不自描述：没有 codec 就不知道归哪个后端读。客户端只做形状检查，
+ * `codec` 是否被当前后端支持由服务端/内核判（明确 422，不猜）。
+ */
+function isBrepSnapshot(value) {
+  return (
+    isRecord(value) &&
+    typeof value.codec === 'string' &&
+    value.codec !== '' &&
+    typeof value.dataBase64 === 'string' &&
+    value.dataBase64 !== ''
+  )
+}
+
+/** 快照响应形状复核：缺 brep`{codec, dataBase64}`/topology 不能当成功写入文档。 */
 function normalizeSnapshotResponse(payload) {
-  if (!isRecord(payload) || typeof payload.brepBase64 !== 'string' || !isRecord(payload.topology)) {
+  if (!isRecord(payload) || !isBrepSnapshot(payload.brep) || !isRecord(payload.topology)) {
     return fail(
-      '快照响应缺少 brepBase64/topology，无法写入多重曲面。',
+      '快照响应缺少 brep{codec, dataBase64}/topology，无法写入多重曲面。',
       'brep-invalid-response',
     )
   }
@@ -1143,16 +1159,17 @@ export function createGeoBrepSession(options = {}) {
    *
    * 失败时同样释放临时结果；返回与 `/snapshot` 同形的 HTTP 快照。
    */
-  function recaptureSnapshot(brepBase64) {
+  function recaptureSnapshot(brep) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('重建需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('重建需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       const restored = await requestJson(GEO_BREP_ENDPOINTS.restore, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
       })
       if (!restored.ok) return rejectLocal(restored)
       const brepId = restored.payload?.result?.brepId
@@ -1187,9 +1204,9 @@ export function createGeoBrepSession(options = {}) {
       const response = await requestJson(GEO_BREP_ENDPOINTS.snapshot, body)
       if (!response.ok) return rejectLocal(response)
       const payload = response.payload
-      if (typeof payload.brepBase64 !== 'string' || !isRecord(payload.topology)) {
+      if (!isBrepSnapshot(payload.brep) || !isRecord(payload.topology)) {
         return fail(
-          '快照响应缺少 brepBase64/topology，无法持久化多重曲面。',
+          '快照响应缺少 brep{codec, dataBase64}/topology，无法持久化多重曲面。',
           'brep-invalid-response',
         )
       }
@@ -1283,16 +1300,16 @@ export function createGeoBrepSession(options = {}) {
    * 命令层拿到后自己走 `geoSession.recapturePolySurface`（一条 undo）。失败
    * （半径过大/开放边/无 binary）原文透出，**零写入**，原对象保留。
    *
-   * @param {string} brepBase64 多重曲面的 BRep 字节（文档对象字段）
+   * @param {{codec: string, dataBase64: string}} brep 多重曲面的 BRep 快照（文档对象字段）
    * @param {{edgeIndices?: number[], edgeSelectors?: {points:number[][], tolerance?:number}[],
    *   radius: number, deflection?: number}} request
    */
-  function filletEdges(brepBase64, request) {
+  function filletEdges(brep, request) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('边圆角需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('边圆角需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       if (!isRecord(request)) {
@@ -1320,7 +1337,8 @@ export function createGeoBrepSession(options = {}) {
         })
       }
       const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.filletEdges, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
         ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
         radius: request.radius,
@@ -1340,19 +1358,19 @@ export function createGeoBrepSession(options = {}) {
    * 与 `filletEdges` 同一契约：服务端不写文档，返回的 `snapshot` 与
    * `/api/solid/brep/snapshot` 同形，命令层拿到后自己 recapture（一条 undo）。
    *
-   * @param {string} brepBase64
+   * @param {{codec: string, dataBase64: string}} brep
    * @param {{edgeIndices?: number[], edgeSelectors?: {points:number[][], tolerance?:number}[],
    *   continuity: 'G1'|'G2', radius?: number,
    *   radiusLaw?: {type:'two-radii',startRadius:number,endRadius:number}
    *     | {type:'variable',points:{t:number,radius:number}[]},
    *   angularTolerance?: number, deflection?: number}} request
    */
-  function blendEdges(brepBase64, request) {
+  function blendEdges(brep, request) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('边混接需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('边混接需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       if (!isRecord(request)) {
@@ -1386,7 +1404,8 @@ export function createGeoBrepSession(options = {}) {
         return fail('边混接半径必须是正数（米）。', 'brep-invalid-parameter', { field: 'radius' })
       }
       const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.blendEdges, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
         ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
         continuity: request.continuity,
@@ -1411,17 +1430,17 @@ export function createGeoBrepSession(options = {}) {
    * `output` 缺省 shell（与输入形状缝合）；`face` 只返回混接面。失败（G1 未达
    * 相切阈值/G2/不在同一自由边界环）原文透出，命令层零写入。
    *
-   * @param {string} brepBase64
+   * @param {{codec: string, dataBase64: string}} brep
    * @param {{edgeIndices?: number[], edgeSelectors?: {points:number[][], tolerance?:number}[],
    *   continuity: 'G0'|'G1', output?: 'face'|'shell', tolerance?: number,
    *   deflection?: number}} request
    */
-  function blendSurfaces(brepBase64, request) {
+  function blendSurfaces(brep, request) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('面混接需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('面混接需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       if (!isRecord(request)) {
@@ -1451,7 +1470,8 @@ export function createGeoBrepSession(options = {}) {
         })
       }
       const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.blendSurfaces, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
         ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
         continuity: request.continuity,
@@ -1475,17 +1495,19 @@ export function createGeoBrepSession(options = {}) {
    * 命令层拿到后走 `geoSession.recapturePolySurface`（一条 undo）。非 B 样条
    * 面/已未修剪/面号越界/结果无效时原文透出，**零写入**，原对象保留。
    *
-   * @param {string} brepBase64 多重曲面的 BRep 字节（文档对象字段）
+   * @param {{codec: string, dataBase64: string}} brep 多重曲面的 BRep 快照（文档对象字段）
    * @param {number} faceId 0 基面号（`topology.faces` 口径）
    * @param {{tolerance?: number, deflection?: number}} [request]
    */
-  function untrimFace(brepBase64, faceId, request = {}) {
+  function untrimFace(brep, faceId, request = {}) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('面级反修剪需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
-        })
+      if (!isBrepSnapshot(brep)) {
+        return fail(
+          '面级反修剪需要多重曲面的 brep（{codec, dataBase64}）。',
+          'brep-invalid-parameter',
+          { field: 'brep' },
+        )
       }
       if (!Number.isInteger(faceId) || faceId < 0) {
         return fail('面级反修剪需要非负整数 faceId（0 基面号）。', 'brep-invalid-parameter', {
@@ -1499,7 +1521,8 @@ export function createGeoBrepSession(options = {}) {
       }
       const options = isRecord(request) ? request : {}
       const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.untrimFace, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         faceId,
         ...(options.tolerance === undefined ? {} : { tolerance: options.tolerance }),
         ...(options.deflection === undefined ? {} : { deflection: options.deflection }),
@@ -1516,15 +1539,15 @@ export function createGeoBrepSession(options = {}) {
    * 从多重曲面的 BRep 字节提取**一张面**的快照（P261 ExtractSrf / Explode）。
    *
    * 服务端负责 restore → 捕获指定面 → dispose 临时结果；一次 POST，不在
-   * 客户端维护临时 `brep-N`。`brepBase64` 来自文档对象，**不经过**结果列表，
+   * 客户端维护临时 `brep-N`。`brep`（`{codec, dataBase64}`）来自文档对象，**不经过**结果列表，
    * 因此不受内核会话重启影响。
    */
-  function extractFace(brepBase64, faceIndex) {
+  function extractFace(brep, faceIndex) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('提取面需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('提取面需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       if (!Number.isInteger(faceIndex) || faceIndex < 0) {
@@ -1533,14 +1556,15 @@ export function createGeoBrepSession(options = {}) {
         })
       }
       const response = await requestJson(GEO_BREP_ENDPOINTS.extractFace, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         faceId: faceIndex,
       })
       if (!response.ok) return rejectLocal(response)
       const payload = response.payload
-      if (typeof payload.brepBase64 !== 'string' || !isRecord(payload.topology)) {
+      if (!isBrepSnapshot(payload.brep) || !isRecord(payload.topology)) {
         return fail(
-          '提取面响应缺少 brepBase64/topology，无法写入多重曲面。',
+          '提取面响应缺少 brep{codec, dataBase64}/topology，无法写入多重曲面。',
           'brep-invalid-response',
         )
       }
@@ -1554,18 +1578,19 @@ export function createGeoBrepSession(options = {}) {
    * 面号集合在本地先做形态校验（非空、非负整数、不重复、升序），让"空组/
    * 重复面号"零请求就被拒；越界面号交给内核（它知道 B-Rep 实际有几张面）。
    */
-  function extractFaces(brepBase64, faceIndices) {
+  function extractFaces(brep, faceIndices) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('提取面组需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('提取面组需要多重曲面的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       const normalized = normalizeFaceIndexList(faceIndices)
       if (!normalized.ok) return normalized
       const response = await requestJson(GEO_BREP_ENDPOINTS.extractFaces, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         faceIds: normalized.faceIds,
       })
       if (!response.ok) return rejectLocal(response)
@@ -1579,12 +1604,12 @@ export function createGeoBrepSession(options = {}) {
    * 一次请求拿回所有分组的快照（服务端只 restore 一次）；`parts[i].faceIds`
    * 原样回显请求的面号，客户端据此写 `editHistory`。分组在本地先判形态。
    */
-  function splitFaces(brepBase64, faceGroups) {
+  function splitFaces(brep, faceGroups) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
-      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-        return fail('分割多重曲面需要它的 brepBase64。', 'brep-invalid-parameter', {
-          field: 'brepBase64',
+      if (!isBrepSnapshot(brep)) {
+        return fail('分割多重曲面需要它的 brep（{codec, dataBase64}）。', 'brep-invalid-parameter', {
+          field: 'brep',
         })
       }
       if (!Array.isArray(faceGroups) || faceGroups.length === 0) {
@@ -1597,7 +1622,8 @@ export function createGeoBrepSession(options = {}) {
         groups.push(normalized.faceIds)
       }
       const response = await requestJson(GEO_BREP_ENDPOINTS.split, {
-        bytesBase64: brepBase64,
+        codec: brep.codec,
+        dataBase64: brep.dataBase64,
         faceGroups: groups,
       })
       if (!response.ok) return rejectLocal(response)

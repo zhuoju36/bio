@@ -23,6 +23,7 @@ import {
   GEO_ANNOTATION_MAX_PRECISION,
   GEO_ANNOTATION_MAX_TEXT_LENGTH,
   GEO_MESH_MAX_BYTES,
+  GEO_POLYSURFACE_BREP_CODECS,
   GEO_POLYSURFACE_MAX_BREP_BYTES,
   GEO_POLYSURFACE_MAX_EDGE_POINTS,
   isKernelCurveKind,
@@ -109,6 +110,14 @@ export const GEO_ISSUE_CODES = [
   'geo-shell-surface-invalid',
   /** 多重曲面的 BRep/拓扑/网格/包围盒字段不合法（P259）。 */
   'geo-polysurface-invalid',
+  /**
+   * 多重曲面的 B-rep 快照缺失/未知 codec，或快照数据损坏。
+   *
+   * 与 `bio-solid` 的 `solid-import-failed` 同一个错误码：文档层读旧字段
+   * （`brepBase64`）或读到一个本层不认识的 codec 时，必须明确失败，不能按
+   * "看起来像 OCCT BREP" 兜底。HTTP 层保持 422。
+   */
+  'solid-import-failed',
   /** 多重曲面的 BRep 或显示网格解码后超过上限（P259）。 */
   'geo-polysurface-too-large',
   /** 中性 B-Rep 对象（M1-B2）的结构/包围盒/显示网格不合法。 */
@@ -2820,42 +2829,90 @@ function validatePolySurfaceObject(
     }
   }
 
-  const brepValue = raw['brepBase64']
-  if (typeof brepValue !== 'string' || brepValue.length === 0) {
+  // 精确几何快照：`{codec, dataBase64}`。旧文档的裸 `brepBase64` **明确拒绝**，
+  // 不做"没有 codec 就当 occt-brep@1"的隐式迁移（那正是本契约要拆掉的约定）。
+  const brepValue = raw['brep']
+  if (brepValue === undefined) {
+    const legacy = raw['brepBase64'] !== undefined
     pushIssue(
       issues,
-      'geo-polysurface-invalid',
-      'polysurface.brepBase64 必须是非空字符串（OCCT BREP 字节的 base64）',
-      `${path}.brepBase64`,
+      'solid-import-failed',
+      legacy
+        ? 'polysurface.brep 缺失：旧版文档只有 brepBase64，没有 codec；本版本不做隐式迁移，' +
+            '请用内核重新捕获（codec + dataBase64）后写回'
+        : 'polysurface.brep 必须是 {codec, dataBase64} 对象（B-rep 快照）',
+      `${path}.brep`,
+      objectId,
+    )
+  } else if (!isRecord(brepValue)) {
+    pushIssue(
+      issues,
+      'solid-import-failed',
+      'polysurface.brep 必须是 {codec, dataBase64} 对象',
+      `${path}.brep`,
       objectId,
     )
   } else {
-    const bytes = decodeBase64(brepValue)
-    if (bytes === undefined) {
+    const codec = brepValue['codec']
+    if (codec === undefined) {
       pushIssue(
         issues,
-        'geo-polysurface-invalid',
-        'polysurface.brepBase64 不是合法 base64（只接受标准字母表，可选 = padding，不能有空白）',
-        `${path}.brepBase64`,
+        'solid-import-failed',
+        `polysurface.brep 缺少 codec（可选 ${GEO_POLYSURFACE_BREP_CODECS.join(' / ')}）；` +
+          '旧快照不做隐式迁移',
+        `${path}.brep.codec`,
         objectId,
       )
-    } else if (bytes.byteLength === 0) {
+    } else if (
+      typeof codec !== 'string' ||
+      !(GEO_POLYSURFACE_BREP_CODECS as readonly string[]).includes(codec)
+    ) {
       pushIssue(
         issues,
-        'geo-polysurface-invalid',
-        'polysurface.brepBase64 解码后为空；BRep 快照不能是 0 字节',
-        `${path}.brepBase64`,
+        'solid-import-failed',
+        `polysurface.brep.codec=${String(codec)} 不是已知的 B-rep codec（可选 ` +
+          `${GEO_POLYSURFACE_BREP_CODECS.join(' / ')}）`,
+        `${path}.brep.codec`,
         objectId,
       )
-    } else if (bytes.byteLength > GEO_POLYSURFACE_MAX_BREP_BYTES) {
+    }
+    const dataValue = brepValue['dataBase64']
+    if (typeof dataValue !== 'string' || dataValue.length === 0) {
       pushIssue(
         issues,
-        'geo-polysurface-too-large',
-        `polysurface.brepBase64 解码后 ${bytes.byteLength} 字节超过上限 ` +
-          `${GEO_POLYSURFACE_MAX_BREP_BYTES} 字节；请拆分或改用来源历史对象（joined-surface）`,
-        `${path}.brepBase64`,
+        'solid-import-failed',
+        'polysurface.brep.dataBase64 必须是非空字符串（B-rep 快照字节的 base64）',
+        `${path}.brep.dataBase64`,
         objectId,
       )
+    } else {
+      const bytes = decodeBase64(dataValue)
+      if (bytes === undefined) {
+        pushIssue(
+          issues,
+          'solid-import-failed',
+          'polysurface.brep.dataBase64 不是合法 base64（只接受标准字母表，可选 = padding，不能有空白）',
+          `${path}.brep.dataBase64`,
+          objectId,
+        )
+      } else if (bytes.byteLength === 0) {
+        pushIssue(
+          issues,
+          'solid-import-failed',
+          'polysurface.brep.dataBase64 解码后为空；B-rep 快照不能是 0 字节',
+          `${path}.brep.dataBase64`,
+          objectId,
+        )
+      } else if (bytes.byteLength > GEO_POLYSURFACE_MAX_BREP_BYTES) {
+        pushIssue(
+          issues,
+          'geo-polysurface-too-large',
+          `polysurface.brep.dataBase64 解码后 ${bytes.byteLength} 字节超过上限 ` +
+            `${GEO_POLYSURFACE_MAX_BREP_BYTES} 字节；请拆分或改用来源历史对象（joined-surface）`,
+          `${path}.brep.dataBase64`,
+          objectId,
+        )
+      }
     }
   }
 

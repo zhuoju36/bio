@@ -22,6 +22,8 @@ import type {
   Vec3,
 } from '@building-in-one/bio-solid'
 
+import { brepRestoreInput } from '@building-in-one/bio-solid'
+
 import { SolidKernelClient } from './solid-kernel.ts'
 
 const kernel = new SolidKernelClient({ timeoutMs: 180_000, startupTimeoutMs: 180_000 })
@@ -78,7 +80,7 @@ describe('polysurface BRep snapshot/restore（P259）', () => {
     assert.equal(joined.faceCount, 2)
 
     const snapshot = await kernel.captureGeoBrep(joined.brepId)
-    assert.equal(snapshot.bytes.length > 0, true, 'BRep 字节不能为空')
+    assert.equal(snapshot.data.length > 0, true, 'BRep 字节不能为空')
     assert.equal(snapshot.faceCount, 2, '快照面数 = 2')
     assert.equal(snapshot.edgeCount >= 6, true, `快照边数应 >= 6（当前 ${snapshot.edgeCount}）`)
     close(snapshot.area, 32, 1e-9, '快照面积')
@@ -92,7 +94,7 @@ describe('polysurface BRep snapshot/restore（P259）', () => {
     assert.equal(snapshot.topology.solid, false, '两张开放面不是封闭实体')
     assert.deepEqual(snapshot.bounds.min.map((value) => Math.round(value * 1e9) / 1e9), [0, 0, 0])
 
-    const restored = await kernel.restoreGeoBrep(snapshot.bytes)
+    const restored = await kernel.restoreGeoBrep(brepRestoreInput(snapshot.codec, snapshot.data))
     breps.add(restored.brepId)
     close(restored.area, snapshot.area, 1e-9, '还原面积')
     assert.equal(restored.faceCount, snapshot.faceCount, '还原面数')
@@ -123,10 +125,10 @@ describe('polysurface BRep snapshot/restore（P259）', () => {
     assert.equal(face.topology.faceAreas.length, 1)
     assert.equal(face.topology.faceTriangleCounts.length, 1)
     close(face.area, 16, 1e-9, '提取面面积')
-    assert.equal(face.bytes.length > 0, true, '提取面 BRep 字节非空')
+    assert.equal(face.data.length > 0, true, '提取面 BRep 字节非空')
     assert.equal(face.valid, true, '提取面 valid')
 
-    const restored = await kernel.restoreGeoBrep(face.bytes)
+    const restored = await kernel.restoreGeoBrep(brepRestoreInput(face.codec, face.data))
     breps.add(restored.brepId)
     close(restored.area, 16, 1e-9, '提取面还原面积')
     assert.equal(restored.faceCount, 1)
@@ -148,18 +150,35 @@ describe('polysurface BRep snapshot/restore（P259）', () => {
     assert.equal(snapshot.faceCount, 1)
     close(snapshot.area, 16, 1e-9, '单面面积')
     assert.equal(snapshot.topology.faceAreas.length, 1)
-    assert.equal(snapshot.bytes.length > 0, true)
-    const restored = await kernel.restoreGeoBrep(snapshot.bytes)
+    assert.equal(snapshot.data.length > 0, true)
+    const restored = await kernel.restoreGeoBrep(brepRestoreInput(snapshot.codec, snapshot.data))
     breps.add(restored.brepId)
     close(restored.area, 16, 1e-9, '单面还原面积')
   })
 
-  test('损坏的 BRep 字节被如实拒绝（422）', async () => {
+  test('损坏的 BRep 字节被如实拒绝（422，message 指明数据损坏）', async () => {
     await assert.rejects(
-      () => kernel.restoreGeoBrep(new TextEncoder().encode('not a brep')),
+      () => kernel.restoreGeoBrep(brepRestoreInput('occt-brep@1', new TextEncoder().encode('not a brep'))),
       (error: unknown) => {
-        const code = (error as { code?: string }).code
-        assert.equal(code, 'solid-import-failed')
+        const failure = error as { code?: string; message?: string }
+        assert.equal(failure.code, 'solid-import-failed')
+        assert.match(String(failure.message), /数据损坏/)
+        return true
+      },
+    )
+  })
+
+  test('codec 不匹配在读取字节之前就被拒绝（422，message 带双方 codec）', async () => {
+    const planar = await createSurface({ kind: 'planar', points: square(30, 0) })
+    const snapshot = await kernel.captureGeoSurface(planar.surfaceId)
+    assert.equal(snapshot.codec, 'occt-brep@1')
+    await assert.rejects(
+      () => kernel.restoreGeoBrep(brepRestoreInput('geom-brep@1', snapshot.data)),
+      (error: unknown) => {
+        const failure = error as { code?: string; message?: string }
+        assert.equal(failure.code, 'solid-import-failed')
+        assert.match(String(failure.message), /geom-brep@1/)
+        assert.match(String(failure.message), /occt-brep@1/)
         return true
       },
     )

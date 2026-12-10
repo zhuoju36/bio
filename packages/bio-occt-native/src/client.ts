@@ -210,7 +210,7 @@ export interface NativeMeshBrepSpec {
 /**
  * `filletBrepEdges` 参数（P269）：任意 B-Rep 的**选定边**倒圆角。
  *
- * `bytes` 是 OCCT BREP 文本字节（例如 `polysurface.brepBase64` 解码后、或
+ * `bytes` 是 OCCT BREP 文本字节（例如 `polysurface.brep.dataBase64` 解码后、或
  * `exportBody('brep')` 的结果）。`edgeIndices` 是 0 基边号，顺序与
  * `topology.edges` / `TopExp::MapShapes(TopAbs_EDGE)` 一致；`selectAll: true`
  * 表示全部唯一边（用于盒体 12 棱统一切）。二者必须**恰好给一个**。
@@ -302,7 +302,7 @@ export interface NativeBrepBlendSurfaceSpec {
 /**
  * `untrimBrepFace` 参数（P307）：B-Rep 单张面的反修剪。
  *
- * `bytes` 是 OCCT BREP 文本字节（`polysurface.brepBase64` 解码后）。`faceId`
+ * `bytes` 是 OCCT BREP 文本字节（`polysurface.brep.dataBase64` 解码后）。`faceId`
  * 是 0 基面号，顺序与 `topology.faces` / `TopExp_Explorer` 的面号一致。
  * sidecar 取该面底层 `Geom_BSplineSurface`，按自然参数域重建并用
  * `BRepTools_ReShape` 替换单面；非 B 样条面（平面/圆柱/球面…）会被明确拒绝。
@@ -1332,7 +1332,7 @@ export class NativeOcctSidecar {
    *
    * 语义是**逐面诚实**：不能表达的面由 sidecar 记进 `warnings` 并跳过，成功
    * 的面照样返回；只有全部失败才报错。结果可直接写进文档 `polysurface`
-   * （`bytes` → `brepBase64`，`topology`/`mesh`/`area`/`bounds` 同名字段）。
+   * （`bytes` → `brep.dataBase64`，`topology`/`mesh`/`area`/`bounds` 同名字段）。
    *
    * 调用不建 session/句柄：快照由调用方持久化，sidecar 不保留副本。
    */

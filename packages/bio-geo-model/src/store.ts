@@ -65,6 +65,7 @@ import type {
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
+  GeoPolySurfaceBrep,
   GeoPolySurfaceDef,
   GeoPolySurfaceEditStep,
   GeoPolySurfaceMesh,
@@ -914,7 +915,7 @@ export type GeoObjectCreateInput =
   | {
       readonly kind: 'polysurface'
       readonly sources: readonly GeoObjectId[]
-      readonly brepBase64: string
+      readonly brep: GeoPolySurfaceBrep
       readonly topology: GeoPolySurfaceTopology
       readonly mesh: GeoMeshInput
       readonly area: number
@@ -1432,7 +1433,7 @@ function buildCreateDefinition(
             id,
             layerId,
             sources: cloneRefs(input.sources),
-            brepBase64: input.brepBase64,
+            brep: clonePolySurfaceBrep(input.brep),
             topology: clonePolySurfaceTopology(input.topology),
             mesh,
             area: input.area,
@@ -2899,6 +2900,11 @@ function clonePolySurfaceEditHistory(
 }
 
 /** 多重曲面显示网格深拷贝（base64 是不可变字符串，计数是标量）。 */
+/** 快照 `{codec, dataBase64}` 的不可变副本（字符串本身不可变，这里只防未来改结构）。 */
+function clonePolySurfaceBrep(brep: GeoPolySurfaceBrep): GeoPolySurfaceBrep {
+  return { codec: brep.codec, dataBase64: brep.dataBase64 }
+}
+
 function clonePolySurfaceMesh(mesh: GeoPolySurfaceMesh): GeoPolySurfaceMesh {
   return {
     positionsBase64: mesh.positionsBase64,
@@ -4302,7 +4308,7 @@ export class GeoStore {
    */
   createPolySurface(input: {
     sources?: readonly GeoObjectId[]
-    brepBase64: string
+    brep: GeoPolySurfaceBrep
     topology: GeoPolySurfaceTopology
     mesh: GeoMeshInput
     area: number
@@ -4335,7 +4341,7 @@ export class GeoStore {
         id,
         layerId: this.#document.currentLayerId,
         sources: cloneRefs(input.sources ?? []),
-        brepBase64: input.brepBase64,
+        brep: clonePolySurfaceBrep(input.brep),
         topology: clonePolySurfaceTopology(input.topology),
         mesh,
         area: input.area,
@@ -4369,7 +4375,7 @@ export class GeoStore {
 
   /**
    * 面级编辑后**重建**多重曲面的几何（P266）：用内核重新捕获的快照替换
-   * `brepBase64` / `topology` / `mesh` / `area` / `bounds` / `valid`，一条 undo。
+   * `brep`（`{codec, dataBase64}`）/ `topology` / `mesh` / `area` / `bounds` / `valid`，一条 undo。
    *
    * 为什么是独立方法而不是让 `updatePolySurface` 收几何：P1/P2 的 patch 只允许
    * 样式与逐面颜色（几何字段一律 400），"改几何必须重新 capture"是刻意的约束；
@@ -4383,7 +4389,7 @@ export class GeoStore {
   recapturePolySurface(
     id: GeoObjectId,
     snapshot: {
-      brepBase64: string
+      brep: GeoPolySurfaceBrep
       topology: GeoPolySurfaceTopology
       mesh: GeoMeshInput
       area: number
@@ -4424,7 +4430,7 @@ export class GeoStore {
       id: target.id,
       layerId: target.layerId,
       sources: cloneRefs(target.sources),
-      brepBase64: snapshot.brepBase64,
+      brep: clonePolySurfaceBrep(snapshot.brep),
       topology: clonePolySurfaceTopology(snapshot.topology),
       mesh,
       area: snapshot.area,

@@ -44,7 +44,7 @@ function twoFacePolySurface(overrides = {}) {
 
 function snapshot(faceCount = 1) {
   return {
-    brepBase64: 'AAAA',
+    brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' },
     topology: {
       solid: false,
       faces: Array.from({ length: faceCount }, () => ({ area: 16, triangleCount: 2 })),
@@ -173,7 +173,7 @@ test('P266 buildSplitPolySurfacePayload：缺 B-Rep/拓扑/网格/面积都给�
   const cases = [
     [{}, snapshot()],
     [{ sourceId: '', op: 'split' }, snapshot()],
-    [{ sourceId: 'sf-1', op: 'split' }, { ...snapshot(), brepBase64: '' }],
+    [{ sourceId: 'sf-1', op: 'split' }, { ...snapshot(), brep: { codec: 'occt-brep@1', dataBase64: '' } }],
     [{ sourceId: 'sf-1', op: 'split' }, { ...snapshot(), topology: {} }],
     [{ sourceId: 'sf-1', op: 'split' }, { ...snapshot(), mesh: {} }],
     [{ sourceId: 'sf-1', op: 'split' }, { ...snapshot(), area: Number.NaN }],
@@ -199,6 +199,6 @@ test('P266 checkPolySurfaceRebuild：面数/面积如实报告，坏快照给原
   assert.equal(changed.nextFaceCount, 1)
 
   assert.equal(checkPolySurfaceRebuild({ kind: 'point' }, snapshot()).ok, false)
-  assert.equal(checkPolySurfaceRebuild(object, { ...snapshot(), brepBase64: '' }).ok, false)
+  assert.equal(checkPolySurfaceRebuild(object, { ...snapshot(), brep: { codec: 'occt-brep@1', dataBase64: '' } }).ok, false)
   assert.equal(checkPolySurfaceRebuild(object, { ...snapshot(), area: Number.POSITIVE_INFINITY }).ok, false)
 })

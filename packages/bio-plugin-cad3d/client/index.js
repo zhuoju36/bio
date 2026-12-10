@@ -6159,7 +6159,7 @@ export default {
         const object = target.objects.get(group.objectId)
         if (object === undefined) continue
         for (const faceIndex of group.faceIndices) {
-          const snapshot = await brepSession.extractFace(object.brepBase64, faceIndex)
+          const snapshot = await brepSession.extractFace(object.brep, faceIndex)
           if (snapshot.ok !== true) {
             return {
               ok: false,
@@ -6889,7 +6889,7 @@ export default {
           )
         }
         const captured = await brepSession.splitFaces(
-          object.brepBase64,
+          object.brep,
           split.groups.map((entry) => entry.faceIndices),
         )
         if (captured.ok !== true) return captured
@@ -6952,7 +6952,7 @@ export default {
           }
         }
         const object = objects[0]
-        const captured = await brepSession.recaptureSnapshot(object.brepBase64)
+        const captured = await brepSession.recaptureSnapshot(object.brep)
         if (captured.ok !== true) return captured
         const checked = checkPolySurfaceRebuild(object, captured.snapshot)
         if (checked.ok !== true) return checked
@@ -7091,7 +7091,7 @@ export default {
           if (currentObject === undefined) {
             return { reason: `多重曲面 ${object.id} 已不存在。` }
           }
-          if (currentObject.brepBase64 !== object.brepBase64) {
+          if (currentObject.brep?.dataBase64 !== object.brep?.dataBase64) {
             return {
               reason: `多重曲面 ${object.id} 的几何已变化；请关闭对话框后重新选择边。`,
             }
@@ -7108,7 +7108,7 @@ export default {
             const currentObject = checked.currentObject
             const currentEdges = checked.edgeIndices
             // 原生预览：真正跑 BRepFilletAPI，但不写文档（失败零写入）。
-            const computed = await brepSession.filletEdges(currentObject.brepBase64, {
+            const computed = await brepSession.filletEdges(currentObject.brep, {
               edgeSelectors,
               radius,
             })
@@ -7215,7 +7215,7 @@ export default {
           }
           const currentObject = findObject(current.document, object.id)
           if (currentObject === undefined) return { reason: `多重曲面 ${object.id} 已不存在。` }
-          if (currentObject.brepBase64 !== object.brepBase64) {
+          if (currentObject.brep?.dataBase64 !== object.brep?.dataBase64) {
             return { reason: `多重曲面 ${object.id} 的几何已变化；请关闭对话框后重新选择边。` }
           }
           return { reason: null, currentObject }
@@ -7228,7 +7228,7 @@ export default {
             const checked = recheck()
             if (checked.reason !== null) return { ok: false, message: checked.reason }
             const currentObject = checked.currentObject
-            const computed = await brepSession.blendEdges(currentObject.brepBase64, {
+            const computed = await brepSession.blendEdges(currentObject.brep, {
               edgeSelectors,
               continuity: params.continuity,
               ...(params.radius === undefined ? {} : { radius: params.radius }),
@@ -7339,7 +7339,7 @@ export default {
           }
           const currentObject = findObject(current.document, object.id)
           if (currentObject === undefined) return { reason: `多重曲面 ${object.id} 已不存在。` }
-          if (currentObject.brepBase64 !== object.brepBase64) {
+          if (currentObject.brep?.dataBase64 !== object.brep?.dataBase64) {
             return { reason: `多重曲面 ${object.id} 的几何已变化；请关闭对话框后重新选择边。` }
           }
           return { reason: null, currentObject }
@@ -7352,7 +7352,7 @@ export default {
             const checked = recheck()
             if (checked.reason !== null) return { ok: false, message: checked.reason }
             const currentObject = checked.currentObject
-            const computed = await brepSession.blendSurfaces(currentObject.brepBase64, {
+            const computed = await brepSession.blendSurfaces(currentObject.brep, {
               edgeSelectors,
               continuity: params.continuity,
               output: params.output,
@@ -7461,7 +7461,7 @@ export default {
           }
         }
 
-        const computed = await brepSession.untrimFace(object.brepBase64, faceIndex)
+        const computed = await brepSession.untrimFace(object.brep, faceIndex)
         if (computed.ok !== true) return computed
         const snapshot = computed.snapshot
         const checked = checkPolySurfaceRebuild(object, snapshot)
