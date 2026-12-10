@@ -73,6 +73,18 @@ GEOM_SIDECAR_BIN（显式，无效时立即失败、不回退）
 - **旧构建识别**：不认识 `--model` 的 geom-sidecar 会以
   `solid-kernel-unavailable` 报告并给出重建/`GEOM_SIDECAR_BIN` 指引。
 
+### 部署必读：release 二进制必须与本源同步
+
+发现顺序**优先 `target/release`**，而 `--model` 是后加的模式。所以：
+
+- `Cargo.toml`/`--model` 相关改动合入后，**必须重建 release**：
+  `cargo build --release -p geom-sidecar`
+- 若现场只能拿到旧 release（不认识 `--model`），显式指定 debug 或自建路径：
+  `GEOM_SIDECAR_BIN=/path/to/geom-sidecar`
+- 忽略这条的症状是"每一个请求都 503"，日志里是"不支持 `--model`（旧构建）"，
+  **不是**内核坏了。集成测试在探测失败时会 **skip 并说明**，不会失败——
+  CI 绿不代表现场可用，部署后请跑一次 `{"op":"status"}` 冒烟。
+
 ## 错误映射
 
 | sidecar `code` | 契约错误码 | HTTP |
