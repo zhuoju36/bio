@@ -12,6 +12,7 @@ import { describe, test } from 'node:test'
 import {
   KERNEL_FEATURES,
   NATIVE_ONLY_FEATURES,
+  geomKernelCapabilities,
   httpStatusOf,
   isKernelFeature,
   isNativeOnlyFeature,
@@ -184,5 +185,40 @@ describe('能力闸门（表驱动）', () => {
     const error = requireKernelFeature(broken, 'curve')
     assert.equal(error?.code, 'solid-kernel-unavailable')
     assert.equal(error?.field, 'feature')
+  })
+})
+
+describe('geom 后端能力表（P316）', () => {
+  test('backend=geom、brep 可用、curve/surface 与高级能力全部 false', () => {
+    const capabilities = geomKernelCapabilities('geom-sidecar@0.1.0')
+    assert.equal(capabilities.backend, 'geom')
+    assert.equal(capabilities.occtVersion, 'geom-sidecar@0.1.0')
+    assert.equal(capabilities.brep, true)
+    assert.equal(capabilities.curve, false)
+    assert.equal(capabilities.surface, false)
+    for (const feature of NATIVE_ONLY_FEATURES) {
+      assert.equal(capabilities[feature], false, `geom 不得谎报 ${feature}`)
+    }
+    assert.deepEqual(capabilities.nativeOnly, [...NATIVE_ONLY_FEATURES])
+    // 表视图覆盖全部能力项（新增能力项时这里会先失败）。
+    assert.deepEqual(
+      kernelFeatureTable(capabilities).map((entry) => entry.feature),
+      [...KERNEL_FEATURES],
+    )
+  })
+
+  test('能力闸门：brep 放行；curve/surface 报 solid-kernel-unavailable；native-only 报换后端', () => {
+    const capabilities = geomKernelCapabilities('geom-sidecar@0.1.0')
+    assert.equal(requireKernelFeature(capabilities, 'brep'), null)
+    for (const feature of ['curve', 'surface'] as const) {
+      const error = requireKernelFeature(capabilities, feature)
+      assert.equal(error?.code, 'solid-kernel-unavailable')
+      assert.ok(error?.message.includes('geom'), error?.message)
+    }
+    for (const feature of NATIVE_ONLY_FEATURES) {
+      const error = requireKernelFeature(capabilities, feature)
+      assert.equal(error?.code, 'geometry-native-required', feature)
+      assert.equal(httpStatusOf(error.code), 503)
+    }
   })
 })

@@ -1,12 +1,17 @@
 /**
- * 几何后端运行时选择（K1）：`BIO_GEOMETRY_RUNTIME=auto|wasm|native`。
+ * 几何后端运行时选择（K1/K3/P316）：
+ * `BIO_GEOMETRY_RUNTIME=auto|wasm|native|geom`。
  *
- * ## 规则（ADR-0054 的"双后端、同一契约"落地点）
+ * ## 规则（ADR-0054 的"多后端、同一契约"落地点）
  *
  * - `wasm`：显式选 wasm，**不探测**原生（配置了 sidecar 也不用）；
  * - `auto`（缺省）：原生探测通过 → native，否则 wasm。回退是 auto 的**约定**，
- *   但原因必须写进 `reason` 并在启动日志/状态里可见——不是静默降级；
- * - `native`：原生探测失败 → `geometry-native-unavailable`，**不回退**。
+ *   但原因必须写进 `reason` 并在启动日志/状态里可见——不是静默降级。
+ *   **`auto` 不选 geom**：geom 是显式实验后端，只有显式 `geom` 才用；
+ * - `native`：原生探测失败 → `geometry-native-unavailable`，**不回退**；
+ * - `geom`：选 geom-rs 的 `geom-sidecar --model` 会话。二进制在**第一次请求**
+ *   时才解析/启动（与 wasm 懒启动同理），失败以 `solid-kernel-unavailable`
+ *   返回可读原因，不回退 wasm。
  *
  * ## 为什么选择是 `async`
  *
@@ -23,6 +28,8 @@
 
 import { solidError } from '@building-in-one/bio-solid'
 
+import { GEOM_SIDECAR_BIN_ENV, GeomRustKernelFactory } from '@building-in-one/bio-geom-kernel'
+
 import { SolidKernelClientFactory, solidKernelClientOptionsFromEnv } from './solid-kernel.ts'
 import type { SolidKernelClientOptions } from './solid-kernel.ts'
 import { NATIVE_BIN_ENV, NATIVE_SETUP_HINT, NativeOcctKernelFactory } from './solid-native.ts'
@@ -31,8 +38,8 @@ import type { NativeProbe } from './solid-native.ts'
 /** 运行时选择环境变量。 */
 export const GEOMETRY_RUNTIME_ENV = 'BIO_GEOMETRY_RUNTIME'
 
-/** 可选值；`auto` 是缺省。 */
-export const GEOMETRY_RUNTIMES = ['auto', 'wasm', 'native'] as const
+/** 可选值；`auto` 是缺省（且不选 geom）。 */
+export const GEOMETRY_RUNTIMES = ['auto', 'wasm', 'native', 'geom'] as const
 export type GeometryRuntime = (typeof GEOMETRY_RUNTIMES)[number]
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -68,6 +75,12 @@ export type GeometryKernelSelection =
       readonly factory: NativeOcctKernelFactory
       readonly reason: string
     }
+  | {
+      readonly runtime: 'geom'
+      readonly backend: 'geom'
+      readonly factory: GeomRustKernelFactory
+      readonly reason: string
+    }
 
 /**
  * 解析运行时枚举。
@@ -83,11 +96,12 @@ export function parseGeometryRuntime(raw: string | undefined): GeometryRuntime {
     case 'auto':
     case 'wasm':
     case 'native':
+    case 'geom':
       return value
     default:
       throw solidError(
         'solid-invalid-parameter',
-        `未知的 ${GEOMETRY_RUNTIME_ENV}=${String(raw)}（可选 auto / wasm / native；缺省 auto）`,
+        `未知的 ${GEOMETRY_RUNTIME_ENV}=${String(raw)}（可选 auto / wasm / native / geom；缺省 auto）`,
       )
   }
 }
@@ -111,6 +125,19 @@ export async function selectGeometryKernel(
       backend: 'wasm',
       factory: new SolidKernelClientFactory(wasmOptions),
       reason: `${GEOMETRY_RUNTIME_ENV}=wasm：显式选择 wasm 后端`,
+    }
+  }
+
+  // geom 是**显式**后端：auto 不选它（保持 wasm 默认），也绝不把 native 的
+  // 探测失败回退到 geom。二进制发现/启动推迟到第一次请求（懒启动）。
+  if (runtime === 'geom') {
+    return {
+      runtime,
+      backend: 'geom',
+      factory: new GeomRustKernelFactory({ env }),
+      reason:
+        `${GEOMETRY_RUNTIME_ENV}=geom：显式选择 geom-rs 后端（geom-sidecar --model）；` +
+        `二进制按 ${GEOM_SIDECAR_BIN_ENV} 或构建产物发现在首次请求时启动`,
     }
   }
 

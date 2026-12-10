@@ -134,7 +134,6 @@ import type { GeoApiResponse, GeoWriteOptions } from './src/geo-api.ts'
 import {
   createGeoShapeService,
   dispatchGeoShapeAction,
-  meshToJson,
 } from './src/geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './src/geo-shape-api.ts'
 import {
@@ -322,31 +321,21 @@ import { S2K_EXPORT_ENDPOINT, s2kExportRequest } from './src/s2k-export.ts'
 import { FRAME_STRESS_ENDPOINT, frameStressRequest } from './src/frame-stress.ts'
 import {
   SOLID_MAX_IMPORT_BYTES,
-  base64LengthWithin,
-  decodeBase64,
-  encodeBase64,
   httpStatusOf,
   solidError,
 } from '@building-in-one/bio-solid'
 import type {
-  BodyId,
-  BooleanOp,
-  CreateBodySpec,
-  ImportFormat,
-  IoFormat,
-  MassProperties,
+  GeoBrepKernel,
+  GeoCurveKernel,
+  GeoShapeKernel,
+  GeoSurfaceKernel,
+  SolidKernel,
   SolidKernelError,
-  SolidQuery,
-  SolidRay,
-  TessellationOptions,
-  TransformSpec,
 } from '@building-in-one/bio-solid'
-import { asSolidError } from './src/solid-kernel.ts'
-import type { SolidKernelClient } from './src/solid-kernel.ts'
-import {
-  checkCapability,
-  solidStatusBody,
-} from './src/solid-capability-api.ts'
+import { SolidKernelClient, asSolidError } from './src/solid-kernel.ts'
+import { handleSolidOperation } from './src/solid-service-api.ts'
+import { unavailableSubKernel } from './src/solid-sub-kernel.ts'
+import { solidStatusBody } from './src/solid-capability-api.ts'
 import { selectGeometryKernel } from './src/solid-runtime.ts'
 import {
   documentJsonResponse,
@@ -762,57 +751,72 @@ const DRAFT_FIXTURES = {
 } as const
 
 /**
- * 几何后端选择（K1，ADR-0054）：`BIO_GEOMETRY_RUNTIME=auto|wasm|native`。
+ * 几何后端选择（K1/K3/P316，ADR-0054）：
+ * `BIO_GEOMETRY_RUNTIME=auto|wasm|native|geom`。
  *
  * - `auto`（缺省）：原生探测通过才用 native，否则 wasm（原因写启动日志）；
+ *   **auto 不选 geom**（geom 是显式实验后端）；
  * - `wasm`：显式 wasm，不探测原生；
- * - `native`：原生不可用时**不回退**，以 `geometry-native-unavailable` 退出。
+ * - `native`：原生不可用时**不回退**，以 `geometry-native-unavailable` 退出；
+ * - `geom`：geom-rs 的 `geom-sidecar --model`；二进制在首次请求时发现/启动，
+ *   不可用时该请求回 503，不回退 wasm。
  *
  * 选择放在模块顶层（TLA）而不是放进工厂：服务端只有一份内核实例要交给
  * shape/surface/curve/brep 四个服务，先定后端再构造，避免"先建 wasm 客户端、
- * 再发现配置要 native"的两套状态。K3 已有完整 SolidKernel 核心，但 demo 的
- * `/api/solid/*` 服务层仍只接 wasm `SolidKernelClient` 形状，所以 native 分支
- * 仍以明确错误退出——这正是"不静默
- * 回退"。
+ * 再发现配置要 native"的两套状态。
+ *
+ * ## 内核类型放宽为契约 `SolidKernel`
+ *
+ * `/api/solid/*` 的实体路径只依赖 `bio-solid` 契约（create/boolean/transform/
+ * tessellate/query/import/export/dispose/status），三个后端都实现它。之前这里
+ * 写死 `SolidKernelClient`，导致 native / geom 一选中就整进程退出——P316 拆掉
+ * 了这个卡点。shape/surface/curve/brep 是 **wasm 内核的扩展能力**，由
+ * `wasmExtensions` 判型：非 wasm 后端把四个服务装配成"明确 503"的替身
+ * （见 `src/solid-sub-kernel.ts`），路由语义不变，也不会假装这些功能可用。
  */
 const geometrySelection = await selectGeometryKernel().catch((error: unknown) => {
   const failure = asSolidError(error)
   console.error(`[bio-demo] 几何后端不可用（${failure.code}）：${failure.message}`)
   process.exit(1)
 })
-if (geometrySelection.backend === 'native') {
-  console.error(
-    '[bio-demo] 已选中原生 OCCT 后端，但 demo 的 /api/solid/* 服务层仍只接 wasm ' +
-      'SolidKernelClient 形状（曲线/曲面/B-rep 方法），尚未把 K3 完整 body 内核接进去；' +
-      '为避免静默回退到 wasm，服务退出。原生 body 内核验证请直接用 ' +
-      'NativeOcctKernelFactory（见 docs/native-occt-k3.md）。',
-  )
-  process.exit(1)
-}
 /**
- * 三维实体内核（ADR-0054，P8.0）。
+ * 三维实体内核（ADR-0054，P8.0 + P316）。
  *
- * 懒启动：构造时不 spawn worker，第一次 `/api/solid/*` 请求才加载 66 MB wasm。
- * 能力缺失（缺包 / wasm 加载失败 / `BIO_SOLID_DISABLE=1`）→ 503，
- * 不拖垮 profile 与其余 demo 功能。
+ * 懒启动：构造时不 spawn worker / sidecar，第一次 `/api/solid/*` 请求才启动。
+ * 能力缺失（缺包 / wasm 加载失败 / sidecar 不可用 / `BIO_SOLID_DISABLE=1`）→
+ * 503，不拖垮 profile 与其余 demo 功能。
  */
-const solidKernel: SolidKernelClient = await geometrySelection.factory.create()
+const solidKernel: SolidKernel = await geometrySelection.factory.create()
 console.log(
   `[bio-demo] 几何后端：${geometrySelection.backend}（${geometrySelection.reason}）`,
 )
+/**
+ * wasm 内核的扩展面（shape/surface/curve/brep）。
+ *
+ * 只有 `SolidKernelClient` 实现这四个接口；native / geom 后端装配明确拒绝的
+ * 替身（见 `unavailableSubKernel`）。用 `instanceof` 而不是 `backend ===
+ * 'wasm'`：后端名与具体实现类不必一一对应（测试也会注入别的实现）。
+ */
+const wasmExtensions: SolidKernelClient | null =
+  solidKernel instanceof SolidKernelClient ? solidKernel : null
+const backend = solidKernel.capabilities.backend
 /**
  * 几何 shape 服务（P170/M1b）：shape 与实体 body 共用同一个 worker / 串行队列，
  * 所以这里把同一个 `solidKernel` 实例交给它。请求校验与错误映射在
  * `src/geo-shape-api.ts`（纯函数，可单测），本文件只做 HTTP 适配。
  */
-const geoShapeService = createGeoShapeService(solidKernel)
+const geoShapeService = createGeoShapeService(
+  wasmExtensions ?? unavailableSubKernel<GeoShapeKernel>(backend, 'shape'),
+)
 /**
  * 几何曲面服务（M3）：surface 与实体 body / shape 共用同一个 worker 的串行通道
  * （三者 id 命名空间独立），所以同样把 `solidKernel` 实例交给它。请求校验、
  * 错误映射与路由判定在 `src/geo-surface-api.ts`（纯函数，可单测），
  * 本文件只做读 body / 写帧。
  */
-const geoSurfaceService = createGeoSurfaceService(solidKernel)
+const geoSurfaceService = createGeoSurfaceService(
+  wasmExtensions ?? unavailableSubKernel<GeoSurfaceKernel>(backend, 'surface'),
+)
 /**
  * 原生曲面控制网服务（S5/P258）：**独立的懒 sidecar**，与文档几何后端无关。
  *
@@ -827,13 +831,17 @@ const nativeSurfaceService = createNativeSurfaceService({ env: process.env })
  * 保存“源 + 参数”。与 shape/surface 共用同一个 worker；请求校验、错误映射与
  * 路由判定在 `src/geo-api.ts`（纯函数，可单测），本文件只做读 body / 写帧。
  */
-const geoCurveService = createGeoCurveService(solidKernel)
+const geoCurveService = createGeoCurveService(
+  wasmExtensions ?? unavailableSubKernel<GeoCurveKernel>(backend, 'curve'),
+)
 /**
  * B-rep 编辑服务（M4）：圆角/倒角/抽壳/偏移/加厚/截面与 body/shape/surface/curve
  * 共用同一个 worker 的串行通道（`brep-N` 是独立命名空间）。请求校验（复用
  * `parseGeoBrepOp`）、错误映射与路由判定在 `src/geo-brep-api.ts`（纯函数，可单测）。
  */
-const geoBrepService = createGeoBrepService(solidKernel)
+const geoBrepService = createGeoBrepService(
+  wasmExtensions ?? unavailableSubKernel<GeoBrepKernel>(backend, 'brep'),
+)
 /**
  * 网格内核单例（M5a）：**第一次 `/api/mesh/*` 请求**才装载 manifold-3d wasm。
  *
@@ -1952,20 +1960,9 @@ async function geoImport3dmPathResponse(
 
 /* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
 
-/**
- * 质量属性的 HTTP 形态。
- *
- * 契约里叫 `bounds`（与 `bio-solid` 的 `MassProperties` 一致）；并行开发的
- * `bio-plugin-cad3d` 最初按 `bbox` 命名，这里两者都给，避免客户端字段假设
- * 不同而拿不到包围盒。两键同值，后续可只保留一个。
- */
-function massToJson(mass: MassProperties): MassProperties & { bbox: MassProperties['bounds'] } {
-  return { ...mass, bbox: mass.bounds }
-}
-
 /*
- * 网格的 TypedArray → JSON 数组在 `src/geo-shape-api.ts` 的 `meshToJson`
- * （实体与 shape 两条 tessellate 路由共用一份，避免两份转换漂移）。
+ * 网格的 TypedArray → JSON 数组、质量属性的 HTTP 形态（`bounds` + `bbox`）都在
+ * `src/solid-service-api.ts`（实体路由的纯函数层）。
  */
 
 /**
@@ -2106,147 +2103,6 @@ async function sdfResponse(
     }
   }
   return dispatchSdfAction(sdfService, route.action, body)
-}
-
-/**
- * `/api/solid/*` 的 operation 分发。
- *
- * 这里**不做字段级校验**：worker 是唯一的校验点（它才知道 box 要 3 个正尺寸、
- * cone 的第二半径可以为 0 等）。HTTP 层只做两件它必须做的事：
- * base64 解码与请求体上限；否则会把 64 MB 的坏数据送进 wasm 再报错。
- */
-async function handleSolidOperation(
-  operation: string,
-  body: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  switch (operation) {
-    case 'create': {
-      // payload 原样交给 worker 校验；这里的断言只用于穿过 TypeScript 的静态类型。
-      const spec = {
-        kind: body.kind,
-        size: body.size,
-        ...(body.position === undefined ? {} : { position: body.position }),
-      } as unknown as CreateBodySpec
-      const result = await solidKernel.create(spec)
-      return { ok: true, ...result, mass: massToJson(result.mass) }
-    }
-    case 'boolean': {
-      const result = await solidKernel.boolean(
-        body.op as BooleanOp,
-        body.a as BodyId,
-        body.b as BodyId,
-      )
-      return { ok: true, ...result, mass: massToJson(result.mass) }
-    }
-    case 'transform': {
-      const result = await solidKernel.transform(body as unknown as TransformSpec)
-      return { ok: true, ...result, mass: massToJson(result.mass) }
-    }
-    case 'tessellate': {
-      const options: TessellationOptions = {
-        ...(body.chord === undefined ? {} : { chord: body.chord as number }),
-        ...(body.angle === undefined ? {} : { angle: body.angle as number }),
-        ...(body.lod === undefined ? {} : { lod: body.lod as NonNullable<TessellationOptions['lod']> }),
-      }
-      const result = await solidKernel.tessellate(
-        body.bodyId as BodyId,
-        Object.keys(options).length === 0 ? undefined : options,
-      )
-      return { ok: true, ...result, mesh: meshToJson(result.mesh) }
-    }
-    case 'query': {
-      const kind = body.kind
-      if (kind !== 'mass' && kind !== 'bbox' && kind !== 'valid' && kind !== 'ray') {
-        throw solidError(
-          'solid-invalid-parameter',
-          `未知查询 kind：${String(kind)}（可选 mass / bbox / valid / ray）`,
-          'kind',
-        )
-      }
-      const query: SolidQuery =
-        kind === 'mass'
-          ? { kind: 'mass', ...(body.withInertia === true ? { withInertia: true } : {}) }
-          : kind === 'bbox'
-            ? { kind: 'bbox' }
-            : kind === 'valid'
-              ? { kind: 'valid' }
-              : { kind: 'ray', ray: body.ray as SolidRay }
-      const result = await solidKernel.query(body.bodyId as BodyId, query)
-      return result.kind === 'mass'
-        ? { ok: true, ...result, mass: massToJson(result.mass) }
-        : { ok: true, ...result }
-    }
-    case 'import': {
-      const format = body.format
-      if (format !== 'step' && format !== 'iges' && format !== 'brep') {
-        throw solidError(
-          'solid-unsupported-format',
-          `不支持的导入格式：${String(format)}（本期 STEP / IGES / BREP；STL 只导出）`,
-          'format',
-        )
-      }
-      const dataBase64 = body.dataBase64
-      if (typeof dataBase64 !== 'string') {
-        throw solidError('solid-invalid-parameter', '缺少 dataBase64', 'dataBase64')
-      }
-      if (!base64LengthWithin(dataBase64.length, SOLID_MAX_IMPORT_BYTES)) {
-        throw solidError(
-          'solid-too-large',
-          `导入数据超过 ${(SOLID_MAX_IMPORT_BYTES / 1024 / 1024).toFixed(0)} MB 原始字节上限。`,
-          'dataBase64',
-        )
-      }
-      const bytes = decodeBase64(dataBase64)
-      const result = await solidKernel.import(format as ImportFormat, bytes)
-      return { ok: true, ...result, mass: massToJson(result.mass) }
-    }
-    case 'export': {
-      const format = body.format
-      if (format !== 'step' && format !== 'iges' && format !== 'stl' && format !== 'brep') {
-        throw solidError(
-          'solid-invalid-parameter',
-          `未知导出格式：${String(format)}（可选 step / iges / stl / brep）`,
-          'format',
-        )
-      }
-      const result = await solidKernel.export(body.bodyId as BodyId, format as IoFormat)
-      return {
-        ok: true,
-        dataBase64: encodeBase64(result.bytes),
-        filename: result.filename,
-        format,
-        bytes: result.bytes.length,
-      }
-    }
-    case 'dispose': {
-      const bodyId = body.bodyId
-      if (typeof bodyId !== 'string' || bodyId.length === 0) {
-        throw solidError('solid-invalid-parameter', '缺少 bodyId', 'bodyId')
-      }
-      const disposed = await solidKernel.dispose(bodyId)
-      if (!disposed) {
-        throw solidError('solid-body-not-found', `body 不存在或已 dispose：${bodyId}`, 'bodyId')
-      }
-      return { ok: true }
-    }
-    /*
-     * 能力预检（K1）：`{feature}` → 200 或 503 `geometry-native-required`。
-     *
-     * 放在 `/api/solid/*` 的 operation 分发里（而不是另开路由）：它和
-     * status 一样只读能力表、不碰 worker，客户端可在发几何请求前统一预检。
-     */
-    case 'capability': {
-      const checked = checkCapability(solidKernel.capabilities, body)
-      if (!checked.ok) throw checked.error
-      return { ok: true, backend: checked.backend, feature: checked.feature }
-    }
-    default:
-      throw solidError(
-        'solid-invalid-parameter',
-        `未知的 solid 操作：${operation}（可选 create / boolean / transform / tessellate / query / import / export / dispose / capability）`,
-        'operation',
-      )
-  }
 }
 
 /**
@@ -4365,6 +4221,18 @@ async function handleRequest(
         })
         return
       }
+      if (!(solidKernel instanceof SolidKernelClient)) {
+        // `/api/solid/_restart` 的语义是"丢掉 wasm worker 重载"；geom / native
+        // 的 sidecar 由各自会话管理，没有这条热重启路径，明确拒绝而不是假装重启。
+        writeSolidError(
+          response,
+          solidError(
+            'solid-kernel-unavailable',
+            `后端 ${solidKernel.capabilities.backend} 不支持热重启（/api/solid/_restart 只对 wasm worker 有效）。`,
+          ),
+        )
+        return
+      }
       await solidKernel.restart()
       json(response, 200, { ok: true, restarted: true })
       return
@@ -4441,7 +4309,7 @@ async function handleRequest(
       const operation = url.pathname.slice('/api/solid/'.length)
       try {
         const body = await readSolidJsonBody(request)
-        json(response, 200, await handleSolidOperation(operation, body))
+        json(response, 200, await handleSolidOperation(solidKernel, operation, body))
       } catch (error) {
         writeSolidError(response, asSolidError(error))
       }

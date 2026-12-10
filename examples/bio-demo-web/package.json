@@ -38,6 +38,8 @@
     "@building-in-one/bio-draft": "workspace:*",
     "@building-in-one/bio-geo": "workspace:*",
     "@building-in-one/bio-geo-model": "workspace:*",
+    "@building-in-one/bio-geom": "workspace:*",
+    "@building-in-one/bio-geom-kernel": "workspace:*",
     "@building-in-one/bio-host": "workspace:*",
     "@building-in-one/bio-i18n": "workspace:*",
     "@building-in-one/bio-mesh": "workspace:*",
@@ -70,8 +72,7 @@
     "@building-in-one/bio-updater": "workspace:*",
     "@building-in-one/bio-viewport": "workspace:*",
     "opencascade.js": "1.1.1",
-    "three": "^0.187.0",
-    "@building-in-one/bio-geom": "workspace:*"
+    "three": "^0.187.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/prepare-assets.mjs",

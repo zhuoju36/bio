@@ -19,6 +19,7 @@ export {
   solidError,
 } from './errors.ts'
 export {
+  geomKernelCapabilities,
   isKernelFeature,
   isNativeOnlyFeature,
   kernelFeatureAvailable,

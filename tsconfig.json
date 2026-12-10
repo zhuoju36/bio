@@ -53,6 +53,9 @@
       "path": "packages/bio-occt-native"
     },
     {
+      "path": "packages/bio-geom-kernel"
+    },
+    {
       "path": "packages/bio-struct-from-draft"
     },
     {
