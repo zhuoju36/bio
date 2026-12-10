@@ -56,6 +56,45 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
 }
 
 /**
+ * geom-rs 后端能力表（P316 第四运行时）。
+ *
+ * `occtVersion` 位置沿用契约字段，但值是 geom-sidecar 的构建标识
+ * （`geom-sidecar@0.1.0`；启动前是 `geom-sidecar@unknown`）。它**不是**
+ * OCCT 版本——geom-rs 是净室实现，进程里没有 OCCT。
+ *
+ * 口径（按当前 `geom-sidecar --model` 实际绑定的协议面推）：
+ * - `brep: true`：实体建体（box/cylinder/cone/torus）与精确布尔（union /
+ *   intersection / difference）已绑定，`/api/solid/*` 的实体路径可用；
+ * - `curve` / `surface`: false：`--model` 没有曲线/曲面 op，`GeomRustKernel`
+ *   也不实现 `GeoCurveKernel` / `GeoSurfaceKernel`，能力闸门必须拦下；
+ * - 高级能力全部 false；`brep` 的细分编辑（圆角/倒角/抽壳…）同样未绑定，
+ *   由 `brepFillet` / `brepBlend` / `brepUntrim` 等独立能力位如实报 false。
+ *
+ * native-only 清单与其他后端同一份分类：这些项在 geom 上不可用，能力闸门
+ * 会回 `geometry-native-required`（要它们就换 native OCCT 后端）。
+ */
+export function geomKernelCapabilities(occtVersion: string): KernelCapabilities {
+  return {
+    backend: 'geom',
+    occtVersion,
+    curve: false,
+    surface: false,
+    brep: true,
+    surfaceControlNet: false,
+    trimHistory: false,
+    untrim: false,
+    surfaceBlend: false,
+    surfaceFillet: false,
+    surfaceMatch: false,
+    surfaceNetwork: false,
+    brepFillet: false,
+    brepBlend: false,
+    brepUntrim: false,
+    nativeOnly: [...NATIVE_ONLY_FEATURES],
+  }
+}
+
+/**
  * 原生后端已绑定的能力项（K3）。
  *
  * 只列**当前构建真的实现了**的项；缺省一律 false。

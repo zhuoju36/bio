@@ -50,6 +50,9 @@ importers:
       '@building-in-one/bio-geom':
         specifier: workspace:*
         version: link:../../packages/bio-geom
+      '@building-in-one/bio-geom-kernel':
+        specifier: workspace:*
+        version: link:../../packages/bio-geom-kernel
       '@building-in-one/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
@@ -235,6 +238,15 @@ importers:
         version: link:../bio-geo
 
   packages/bio-geom: {}
+
+  packages/bio-geom-kernel:
+    dependencies:
+      '@building-in-one/bio-geom':
+        specifier: workspace:*
+        version: link:../bio-geom
+      '@building-in-one/bio-solid':
+        specifier: workspace:*
+        version: link:../bio-solid
 
   packages/bio-gltf:
     dependencies:

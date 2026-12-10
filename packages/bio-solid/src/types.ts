@@ -299,10 +299,15 @@ export interface ExportResult {
 /**
  * 内核后端。
  *
- * `wasm` = `opencascade.js` worker（本期唯一有实现的路径）；
- * `native` = 原生 OCCT sidecar（同一契约，K1 只落工厂骨架，RPC 在 K2）。
+ * `wasm` = `opencascade.js` worker（完整契约实现）；
+ * `native` = 原生 OCCT sidecar（同一契约，K2/K3 按需绑定）；
+ * `geom` = geom-rs 的 `geom-sidecar --model` 常驻会话（P316；实体建体/布尔/
+ * 变换/网格/查询可用，曲线/曲面/IO 未绑定，见 `geomKernelCapabilities`）。
+ *
+ * 三者共用同一份 {@link SolidKernel} 契约与能力闸门；后端只改声明，不改
+ * 调用方分支的语义。
  */
-export const KERNEL_BACKENDS = ['wasm', 'native'] as const
+export const KERNEL_BACKENDS = ['wasm', 'native', 'geom'] as const
 export type KernelBackend = (typeof KERNEL_BACKENDS)[number]
 
 /**
@@ -317,7 +322,12 @@ export const KERNEL_FEATURES = [
   'curve',
   /** 几何曲面构造（拉伸/旋转/放样/扫掠/patch）。 */
   'surface',
-  /** B-rep 编辑（圆角/倒角/抽壳/偏移/加厚/截面/缝合/修剪）。 */
+  /**
+   * B-rep 实体能力（建体/布尔等基础实体路径；圆角/倒角/抽壳等细分编辑
+   * 能力有独立能力位，见 `brepFillet` / `brepBlend` / `brepUntrim`）。
+   *
+   * 该位为 true 只表示本后端声明的实体/B-rep 路径可用，不替细分编辑项背书。
+   */
   'brep',
   /** 曲面控制网（NURBS 控制点读/改）。只有原生后端规划该能力。 */
   'surfaceControlNet',

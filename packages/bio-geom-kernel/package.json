@@ -1,0 +1,41 @@
+{
+  "name": "@building-in-one/bio-geom-kernel",
+  "version": "0.1.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "geom-rs 后端适配：geom-sidecar --model 常驻 NDJSON 会话与 SolidKernel 实现（Node-only）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-geom-kernel"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-geom-kernel",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-geom": "workspace:*",
+    "@building-in-one/bio-solid": "workspace:*"
+  }
+}
