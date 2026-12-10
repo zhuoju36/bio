@@ -10,7 +10,7 @@
  * | `boolean` | union / cut / common（精确 B-Rep 布尔） |
  * | `transform` | translate / rotate / scale（同一 bodyId 就地替换） |
  * | `tessellate` | 逐面三角化，带 `faceOfTriangle` |
- * | `query` | mass / bbox / valid（ray 未绑定，明确拒绝） |
+ * | `query` | mass / bbox / valid / ray（`body.raycast`，协议 §9） |
  * | `import` / `export` | **本阶段不绑定**：明确 `solid-kernel-unavailable` |
  * | `dispose` / `close` / `status` | 支持 |
  *
@@ -26,6 +26,10 @@
  * 但方法本身已绑定：直接调用 `/api/geo/curve|surface|shape` 的路由不再被
  * 替身拦成 503。`/api/solid/capability` 预检仍按能力表回 503，二者口径不同，
  * 部署方不要用预检结果推断路由是否可用。
+ *
+ * **射线不经过能力位门禁**：`KernelCapabilities` 没有 `ray` 位（本轮不新增，
+ * 避免改变客户端 UI 门禁），`query({kind:'ray'})` 直接走同一套路由；不支持
+ * 射线的旧 sidecar 会回 `invalid-parameter`（未知 op），不会被静默当成未命中。
  *
  * ## 契约与 sidecar 的语义差
  *
@@ -126,6 +130,7 @@ import type {
 import { GeomCurveKernel, GeomShapeKernel, GeomSurfaceKernel } from './extensions.ts'
 import {
   readMesh,
+  readRayHit,
   requireBooleanField,
   requireBounds,
   requireIntegerField,
@@ -481,12 +486,23 @@ export class GeomRustKernel
     return this.#call(async () => {
       const state = this.#requireBody(bodyId)
       if (query.kind === 'ray') {
-        throw solidError(
-          'solid-kernel-unavailable',
-          'geom 后端未绑定射线查询（geom-sidecar --model 没有 ray op）；' +
-            '需要拾取请用 wasm 或 native 后端。',
-          'ray',
-        )
+        // 零方向是参数错误，不是"没命中"——与 wasm/native 的 `assertQuerySpec` 同口径。
+        const origin = requireVec3(query.ray.origin, 'query.ray.origin')
+        const direction = requireVec3(query.ray.direction, 'query.ray.direction')
+        if (Math.hypot(direction[0], direction[1], direction[2]) <= 0) {
+          throw solidError(
+            'solid-invalid-parameter',
+            'query.ray.direction 不能是零向量',
+            'query.ray.direction',
+          )
+        }
+        const response = await this.#request({
+          op: 'body.raycast',
+          id: state.sidecarId,
+          origin,
+          direction,
+        })
+        return { kind: 'ray', hit: readRayHit(response) }
       }
       const response = await this.#request({ op: 'query', id: state.sidecarId })
       switch (query.kind) {

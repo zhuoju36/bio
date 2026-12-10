@@ -166,6 +166,57 @@ export function requireBounds(response: GeomModelResponse): SolidBBox {
   }
 }
 
+/**
+ * 射线命中（协议 §9 的 `hit` 字段，`body.raycast` / `shape.raycast` 共用）。
+ *
+ * 字段与 `bio-solid` 的 `RayHit` / `GeoShapeRayHit` 一一对应：`face` → `faceId`，
+ * `point` / `distance` / `normal` 同名；`normal` 可省（协议当前总是给，归一化
+ * 实现里按"给了才透出"处理，不伪造）。
+ */
+export interface RayHitPayload {
+  faceId: number
+  point: Vec3
+  distance: number
+  normal?: Vec3
+}
+
+/**
+ * 读 `hit`：`null` = 无交（成功语义，不是错误）；对象 = 命中。
+ *
+ * `hit` 字段缺失是**协议异常**（sidecar 必须显式给 `null`），不是"没命中"；
+ * `face` 必须是非负整数、`distance` 必须是非负有限数（米），否则 `field`
+ * 指向 `hit.*`。
+ */
+export function readRayHit(response: GeomModelResponse): RayHitPayload | null {
+  if (!('hit' in response)) throw protocolError('缺少 hit 字段（未命中用 null）', 'hit')
+  const value = response['hit']
+  if (value === null) return null
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw protocolError('hit 必须是对象或 null', 'hit')
+  }
+  const record = value as { face?: unknown; point?: unknown; distance?: unknown; normal?: unknown }
+  const faceId = requireHitFaceId(record.face)
+  const point = requireTriple(record.point, 'hit.point')
+  const distance = requireHitDistance(record.distance)
+  const normal = record.normal
+  if (normal === undefined || normal === null) return { faceId, point, distance }
+  return { faceId, point, distance, normal: requireTriple(normal, 'hit.normal') }
+}
+
+function requireHitFaceId(value: unknown): number {
+  if (!isFiniteNumber(value) || !Number.isInteger(value) || value < 0) {
+    throw protocolError('hit.face 必须是非负整数', 'hit.face')
+  }
+  return value
+}
+
+function requireHitDistance(value: unknown): number {
+  if (!isFiniteNumber(value) || value < 0) {
+    throw protocolError('hit.distance 必须是非负有限数值', 'hit.distance')
+  }
+  return value
+}
+
 /** `faceOfTriangle`：每三角形一个非负整数面序号。 */
 function requireTriangleFaceIds(response: GeomModelResponse): Uint32Array {
   const value = response['faceOfTriangle']

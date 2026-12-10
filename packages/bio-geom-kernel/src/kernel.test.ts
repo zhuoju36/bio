@@ -3,7 +3,8 @@
  *
  * 锁的是 `bio-solid` 契约与 sidecar 字段/语义之间的**映射**：box 原点修正、
  * 布尔三 op 的体积、transform 就地替换（bodyId 不变、旧 sidecar id 释放）、
- * tessellate 的 TypedArray 布局、以及 import/export/ray 的明确不可用。
+ * tessellate 的 TypedArray 布局、`query.ray` 的 `face → faceId` 映射与零方向
+ * 参数错误，以及 import/export 的明确不可用。
  *
  * 真实几何数值（解析体积对拍、容差 1e-9）由
  * `examples/bio-demo-web/src/solid-geom-kernel.integration.test.ts` 在真机构建
@@ -139,22 +140,51 @@ describe('GeomRustKernel（geom-sidecar --model 协议替身）', () => {
     }
   })
 
-  test('query：mass / bbox / valid 可用；ray 明确 solid-kernel-unavailable', async () => {
+  test('query：mass / bbox / valid / ray 可用；零方向是参数错误（不是 hit:null）', async () => {
     const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
     try {
       const bbox = await kernel.query(box.bodyId, { kind: 'bbox' })
       assert.deepEqual(bbox, { kind: 'bbox', bounds: { min: [0, 0, 0], max: [1, 1, 1] } })
       const valid = await kernel.query(box.bodyId, { kind: 'valid' })
       assert.deepEqual(valid, { kind: 'valid', valid: true })
+
+      // body.raycast 的映射：hit 对象 → RayHit{faceId←face, point, distance, normal}。
+      const rayHit = await kernel.query(box.bodyId, {
+        kind: 'ray',
+        ray: { origin: [0.5, 0.5, 3], direction: [0, 0, -1] },
+      })
+      assert.deepEqual(rayHit, {
+        kind: 'ray',
+        hit: { faceId: 0, point: [0.5, 0.5, 1], distance: 2, normal: [0, 0, 1] },
+      })
+
+      // 背向 → 无交（成功语义，不是错误）。
+      const rayMiss = await kernel.query(box.bodyId, {
+        kind: 'ray',
+        ray: { origin: [0.5, 0.5, 3], direction: [0, 0, 1] },
+      })
+      assert.deepEqual(rayMiss, { kind: 'ray', hit: null })
+
+      // 零方向 → solid-invalid-parameter（与 wasm/native 同口径）。
       await assert.rejects(
         kernel.query(box.bodyId, {
           kind: 'ray',
-          ray: { origin: [0, 0, 0], direction: [0, 0, 1] },
+          ray: { origin: [0, 0, 0], direction: [0, 0, 0] },
         }),
         (error: unknown) => {
-          assert.equal(codeOf(error), 'solid-kernel-unavailable')
+          assert.equal(codeOf(error), 'solid-invalid-parameter')
+          assert.equal((error as { field?: string }).field, 'query.ray.direction')
           return true
         },
+      )
+
+      // 不存在的 body 仍走 body-not-found（射线不改变既有错误语义）。
+      await assert.rejects(
+        kernel.query('body-missing', {
+          kind: 'ray',
+          ray: { origin: [0, 0, 0], direction: [0, 0, 1] },
+        }),
+        (error: unknown) => codeOf(error) === 'solid-body-not-found',
       )
     } finally {
       await kernel.dispose(box.bodyId)

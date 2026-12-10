@@ -11,7 +11,9 @@
  * - 三个 `*-not-found` → `solid-body-not-found` + 对应 field；
  * - `unsupported-kind` → `solid-invalid-parameter` + `field:'kind'`；
  * - 幂等 dispose 的 `freed:false`；
- * - `removeGeoCurveKnot` / `raycastGeoShape` 的明确 503。
+ * - `raycastGeoShape` 的 `shape.raycast` 映射（`faceId←face`）、`null`、
+ *   零方向 `solid-invalid-parameter` 与 `shape-not-found`；
+ * - `removeGeoCurveKnot` 的明确 503。
  *
  * 数值（长度/面积/采样点）由替身给出，**不代表 geom-rs**；真实几何由
  * `examples/bio-demo-web` 的集成测试在二进制存在时覆盖。
@@ -484,12 +486,74 @@ describe('geom 形状子内核（geom-sidecar --model 协议替身）', () => {
     })
   })
 
-  test('raycastGeoShape：geom 无射线 API → solid-kernel-unavailable', async () => {
+  test('raycastGeoShape：shape.raycast 的 hit 映射 faceId←face；miss → null', async () => {
+    const face = await kernel.createGeoShape({
+      kind: 'face',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+        [0, 2, 0],
+      ],
+    })
+    try {
+      const hit = await kernel.raycastGeoShape(face.shapeId, {
+        origin: [1, 1, 3],
+        direction: [0, 0, -1],
+      })
+      // 替身按包围盒求交：face 固定 0，法线 +Z；锁的是字段映射不是几何。
+      assert.deepEqual(hit, {
+        faceId: 0,
+        point: [1, 1, 0],
+        distance: 3,
+        normal: [0, 0, 1],
+      })
+
+      // 背向 / 包围盒外 → null（成功语义，不是错误）。
+      const miss = await kernel.raycastGeoShape(face.shapeId, {
+        origin: [1, 1, 3],
+        direction: [0, 0, 1],
+      })
+      assert.equal(miss, null)
+    } finally {
+      await kernel.disposeGeoShape(face.shapeId)
+    }
+  })
+
+  test('raycastGeoShape：线状 shape → null；零方向 → solid-invalid-parameter', async () => {
+    const edge = await kernel.createGeoShape({ kind: 'edge', start: [0, 0, 0], end: [2, 0, 0] })
+    try {
+      // 线状 shape 不参与拾取（协议 §9：vertex/edge/polyline 一律 hit:null）。
+      assert.equal(
+        await kernel.raycastGeoShape(edge.shapeId, {
+          origin: [1, 0, 3],
+          direction: [0, 0, -1],
+        }),
+        null,
+      )
+      // 但零方向仍然是参数错误，不是 null（与 wasm/native 同口径）。
+      await assert.rejects(
+        kernel.raycastGeoShape(edge.shapeId, {
+          origin: [1, 0, 3],
+          direction: [0, 0, 0],
+        }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-invalid-parameter')
+          assert.equal(fieldOf(error), 'ray.direction')
+          return true
+        },
+      )
+    } finally {
+      await kernel.disposeGeoShape(edge.shapeId)
+    }
+  })
+
+  test('raycastGeoShape：shape-not-found → solid-body-not-found + field shapeId', async () => {
     await assert.rejects(
-      kernel.raycastGeoShape('shape-1', { origin: [0, 0, 0], direction: [0, 0, 1] }),
+      kernel.raycastGeoShape('shape-missing', { origin: [0, 0, 0], direction: [0, 0, 1] }),
       (error: unknown) => {
-        assert.equal(codeOf(error), 'solid-kernel-unavailable')
-        assert.match((error as { message: string }).message, /raycast/)
+        assert.equal(codeOf(error), 'solid-body-not-found')
+        assert.equal(fieldOf(error), 'shapeId')
         return true
       },
     )
