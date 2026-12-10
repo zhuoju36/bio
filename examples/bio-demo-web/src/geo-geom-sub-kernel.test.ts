@@ -118,9 +118,42 @@ describe('geom 子内核接入 /api/geo/* 服务层（协议替身）', () => {
         hit: { faceId: 0, point: [1, 1, 0], distance: 3, normal: [0, 0, 1] },
       })
 
-      // 仍未绑定的 removeKnot 是明确的 503，而不是 200 假成功。
-      const removeKnot = await curveService.removeKnot({ curveId: curve.curveId, index: 1 })
-      assert.equal(removeKnot.status, 503)
+      // removeKnot 已绑定：圆没有自有节点向量 → 400（参数被拒，不是 503）。
+      const removeOnCircle = await curveService.removeKnot({
+        curveId: curve.curveId,
+        index: 1,
+      })
+      assert.equal(removeOnCircle.status, 400)
+
+      // 样条插入后删除同一节点：200 + 编辑后的控制点/info。
+      const splineCreated = await curveService.create({
+        kind: 'spline',
+        fitPoints: [
+          [0, 0, 0],
+          [1, 1, 0],
+          [2, 0, 0],
+        ],
+        closed: false,
+      })
+      assert.equal(splineCreated.status, 200)
+      const spline = (splineCreated.body as { curve: { curveId: string } }).curve
+      const inserted = await curveService.insertKnot({
+        curveId: spline.curveId,
+        u: 0.5,
+        times: 1,
+      })
+      assert.equal(inserted.status, 200)
+      const insertedBody = (
+        inserted.body as { controlPoints: { knots: readonly number[] } }
+      ).controlPoints
+      const index = insertedBody.knots.indexOf(0.5) + 1
+      assert.ok(index >= 2)
+      const removed = await curveService.removeKnot({ curveId: spline.curveId, index })
+      assert.equal(removed.status, 200)
+      assert.equal(
+        (removed.body as { curveId: string }).curveId,
+        spline.curveId,
+      )
     } finally {
       await kernel.close()
     }

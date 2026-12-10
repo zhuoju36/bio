@@ -636,13 +636,65 @@ function curveInsertKnot(request) {
     return fail('curve.insert_knot', 'invalid-parameter', 'times 必须是正整数')
   }
   // 结构上插一个节点 + 一个极点（几何不变不是替身的职责）。
-  curve.cp.knots.push(u)
-  curve.cp.knots.sort((a, b) => a - b)
+  const position = curve.cp.knots.findIndex((knot) => knot >= u)
+  const at = position === -1 ? curve.cp.knots.length : position
+  if (curve.cp.knots[at] === u) {
+    curve.cp.multiplicities[at] = (curve.cp.multiplicities[at] ?? 1) + times
+  } else {
+    curve.cp.knots.splice(at, 0, u)
+    curve.cp.multiplicities.splice(at, 0, times)
+  }
   curve.cp.poles.push([...curve.cp.poles[curve.cp.poles.length - 1]])
-  curve.cp.multiplicities.push(times)
   send({
     ok: true,
     op: 'curve.insert_knot',
+    cp: { ...curve.cp },
+    info: {
+      id: request.id,
+      kind: curve.kind,
+      length: curve.length,
+      bounds: curve.bounds,
+      closed: curve.closed,
+    },
+  })
+}
+
+function curveRemoveKnot(request) {
+  const curve = findCurve(request, 'curve.remove_knot')
+  if (curve === undefined) return
+  if (curve.cp === null) return fail('curve.remove_knot', 'invalid-parameter', '该曲线没有节点向量')
+  const index = num(request.index)
+  if (index === undefined || !Number.isInteger(index) || index < 1 || index > curve.cp.knots.length) {
+    return fail('curve.remove_knot', 'invalid-parameter', 'index 必须是 1..NbKnots 的整数')
+  }
+  const times = request.times === undefined ? 1 : num(request.times)
+  if (times === undefined || !Number.isInteger(times) || times < 1) {
+    return fail('curve.remove_knot', 'invalid-parameter', 'times 必须是正整数')
+  }
+  const position = index - 1
+  const multiplicity = curve.cp.multiplicities[position] ?? 1
+  if (index === 1 || index === curve.cp.knots.length) {
+    return fail('curve.remove_knot', 'invalid-parameter', '首尾节点不能删除')
+  }
+  if (times > multiplicity) {
+    return fail(
+      'curve.remove_knot',
+      'invalid-parameter',
+      `times 超过节点重数 ${String(multiplicity)}`,
+    )
+  }
+  // 结构上删节点 + 极点（保形不是替身的职责；真二进制走完整校验）。
+  const remaining = multiplicity - times
+  if (remaining === 0) {
+    curve.cp.knots.splice(position, 1)
+    curve.cp.multiplicities.splice(position, 1)
+  } else {
+    curve.cp.multiplicities[position] = remaining
+  }
+  curve.cp.poles.pop()
+  send({
+    ok: true,
+    op: 'curve.remove_knot',
     cp: { ...curve.cp },
     info: {
       id: request.id,
@@ -925,19 +977,28 @@ function surfaceCreate(request) {
       if (spec.boundaries.length > 4) {
         return fail('surface.create', 'invalid-parameter', 'patch 最多 4 条边界')
       }
-      // 3–4 边填充面本轮不做：协议要求回 unsupported-kind（不是假成功）。
-      if (spec.boundaries.length >= 3) {
-        return fail(
-          'surface.create',
-          'unsupported-kind',
-          `patch 的 ${spec.boundaries.length} 条边界需要填充面，本轮未实现（只支持 2 条边直纹面）`,
-        )
-      }
+      // 3–4 条边界：Coons 填充面。替身只回结构字段（kind/area/bounds/
+      // faceCount）；真实数值由二进制集成测试覆盖。
       const boundaries = spec.boundaries.map((boundary) => parsePointList(boundary, 2))
       if (boundaries.some((boundary) => boundary === undefined)) {
         return fail('surface.create', 'invalid-parameter', 'patch 的每条边界至少需要 2 个点')
       }
       const all = boundaries.flat()
+      if (spec.boundaries.length >= 3) {
+        const ring = [
+          boundaries[0][0],
+          boundaries[0][boundaries[0].length - 1],
+          boundaries[1][boundaries[1].length - 1],
+          boundaries[boundaries.length - 1][0],
+        ]
+        surface = {
+          kind,
+          area: polygonArea(ring),
+          bounds: boundsOfPoints(all),
+          faceCount: 1,
+        }
+        break
+      }
       surface = { kind, area: polygonArea(all), bounds: boundsOfPoints(all), faceCount: 1 }
       break
     }
@@ -1265,6 +1326,9 @@ function handle(request) {
       return
     case 'curve.insert_knot':
       curveInsertKnot(request)
+      return
+    case 'curve.remove_knot':
+      curveRemoveKnot(request)
       return
     case 'curve.tessellate':
       curveTessellate(request)

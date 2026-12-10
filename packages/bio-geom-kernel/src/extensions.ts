@@ -17,10 +17,10 @@
  * - 网格响应 → `MeshData`（TypedArray 布局与 wasm/native 相同）；
  * - 错误码由 `session.ts` 的 `mapSidecarErrorCode` 统一翻译，这里不重复映射。
  *
- * ## 未绑定的方法
- *
- * - `removeGeoCurveKnot`：协议本轮没有 `curve.remove_knot`，回 503
- *   `solid-kernel-unavailable` 并说明原因（不实现"假删除"）。
+ * 结点编辑（`insertGeoCurveKnot` / `removeGeoCurveKnot`）都绑定到 sidecar 的
+ * `curve.*_knot`：请求原样下发，响应里的完整控制点 `cp` + `info` 组成契约的
+ * `GeoCurveKnotEditResult`。删除失败（含 sidecar 的保形失败）时 sidecar 不改
+ * 表项，同一 `curveId` 的原曲线保持可用。
  *
  * 射线拾取已绑定（协议 §9）：`raycastGeoShape` → `shape.raycast`，`hit` 直接
  * 映射 `GeoShapeRayHit{faceId←face, point, distance, normal}`；线状 shape 回
@@ -261,15 +261,22 @@ export class GeomCurveKernel implements GeoCurveKernel {
   }
 
   async removeGeoCurveKnot(
-    _curveId: GeoCurveId,
-    _index: number,
-    _times?: number,
+    curveId: GeoCurveId,
+    index: number,
+    times?: number,
   ): Promise<GeoCurveKnotEditResult> {
-    throw solidError(
-      'solid-kernel-unavailable',
-      'geom 后端未绑定 remove_knot：geom-sidecar --model 本轮没有 curve.remove_knot op；' +
-        '需要删除控制节点请用 wasm 或 native 后端。',
-    )
+    const response = await this.#session.request({
+      op: 'curve.remove_knot',
+      id: curveId,
+      index,
+      ...(times === undefined ? {} : { times }),
+    })
+    const cp = readControlPoints(response['cp'])
+    const infoValue = response['info']
+    if (infoValue === null || typeof infoValue !== 'object' || Array.isArray(infoValue)) {
+      throw protocolError('缺少 info 对象', 'info')
+    }
+    return { ...cp, info: curveInfoOf(infoValue as GeomModelResponse, curveId) }
   }
 
   async disposeGeoCurve(curveId: GeoCurveId): Promise<boolean> {
@@ -414,8 +421,11 @@ function surfaceInfoOf(response: GeomModelResponse): GeoSurfaceInfo {
 /**
  * `GeoSurfaceKernel` 的 geom 实现。
  *
- * `patch` 的 3–4 条边界由 sidecar 回 `unsupported-kind`（本期不做填充面），
- * 会话层把它翻成 `solid-invalid-parameter` + `field:'kind'`；本类不另造错误码。
+ * `patch` 的 2 条边界走直纹面，3–4 条走 sidecar 的 Coons 填充面
+ * （`geom_ops::patch_surface`）；两种情形都回同一 `GeoSurfaceInfo`。
+ * 边界参数类错误（`patch.boundaries` / `patch.points` / `patch.closed`）
+ * 由 sidecar 报 `invalid-parameter`，会话层翻成 `solid-invalid-parameter`；
+ * 退化/拓扑失败报 `operation-failed` → `solid-operation-failed`。
  */
 export class GeomSurfaceKernel implements GeoSurfaceKernel {
   readonly #session: GeomModelSession
