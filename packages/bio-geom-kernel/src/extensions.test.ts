@@ -13,7 +13,9 @@
  * - 幂等 dispose 的 `freed:false`；
  * - `raycastGeoShape` 的 `shape.raycast` 映射（`faceId←face`）、`null`、
  *   零方向 `solid-invalid-parameter` 与 `shape-not-found`；
- * - `removeGeoCurveKnot` 的明确 503。
+ * - `insertGeoCurveKnot` / `removeGeoCurveKnot` 的 `cp + info` 映射与
+ *   结点编辑错误（`curve-not-found`、参数被拒）；
+ * - `patch` 的 2 条边界（直纹面）与 3–4 条边界（填充面）都建面成功。
  *
  * 数值（长度/面积/采样点）由替身给出，**不代表 geom-rs**；真实几何由
  * `examples/bio-demo-web` 的集成测试在二进制存在时覆盖。
@@ -305,12 +307,55 @@ describe('geom 曲线子内核（geom-sidecar --model 协议替身）', () => {
     })
   })
 
-  test('removeGeoCurveKnot：geom 未绑定 remove_knot → solid-kernel-unavailable', async () => {
-    await assert.rejects(kernel.removeGeoCurveKnot('curve-1', 1, 1), (error: unknown) => {
-      assert.equal(codeOf(error), 'solid-kernel-unavailable')
-      assert.match((error as { message: string }).message, /remove_knot/)
+  test('removeGeoCurveKnot：插入后删除回到原极点，info 与 cp 映射', async () => {
+    const spline = await kernel.createGeoCurve({
+      kind: 'spline',
+      fitPoints: [
+        [0, 0, 0],
+        [1, 1, 0],
+        [2, 0, 0],
+        [3, 1, 0],
+        [4, 0, 0],
+      ],
+      closed: false,
+    })
+    const before = await kernel.readGeoCurveControlPoints(spline.curveId)
+    assert.ok(before !== null)
+    const inserted = await kernel.insertGeoCurveKnot(spline.curveId, 0.5, 1)
+    assert.equal(inserted.poles.length, before.poles.length + 1)
+    const index = inserted.knots.indexOf(0.5) + 1
+    assert.ok(index >= 2, '0.5 应是内部 distinct 结点')
+
+    const removed = await kernel.removeGeoCurveKnot(spline.curveId, index, 1)
+    assert.equal(removed.info.curveId, spline.curveId)
+    assert.equal(removed.info.kind, 'spline')
+    assert.equal(removed.poles.length, before.poles.length, '删除后极点应回到插入前')
+    near(removed.info.length, inserted.info.length)
+    await kernel.disposeGeoCurve(spline.curveId)
+  })
+
+  test('removeGeoCurveKnot：id 不存在 / 参数被拒的错误映射', async () => {
+    await assert.rejects(kernel.removeGeoCurveKnot('curve-missing', 1, 1), (error: unknown) => {
+      assert.equal(codeOf(error), 'solid-body-not-found')
+      assert.equal(fieldOf(error), 'curveId')
       return true
     })
+
+    const spline = await kernel.createGeoCurve({
+      kind: 'spline',
+      fitPoints: [
+        [0, 0, 0],
+        [1, 1, 0],
+        [2, 0, 0],
+      ],
+      closed: false,
+    })
+    // 首尾结点不能删（替身与真 sidecar 同口径：参数被拒）。
+    await assert.rejects(kernel.removeGeoCurveKnot(spline.curveId, 1, 1), (error: unknown) => {
+      assert.equal(codeOf(error), 'solid-invalid-parameter')
+      return true
+    })
+    await kernel.disposeGeoCurve(spline.curveId)
   })
 })
 
@@ -354,7 +399,7 @@ describe('geom 曲面子内核（geom-sidecar --model 协议替身）', () => {
     assert.equal(await kernel.disposeGeoSurface(surface.surfaceId), false)
   })
 
-  test('patch 2 条边界可建；3–4 条 → solid-invalid-parameter + field kind', async () => {
+  test('patch：2 条边界建直纹面；3–4 条边界建填充面', async () => {
     const ruled = await kernel.createGeoSurface({
       kind: 'patch',
       boundaries: [
@@ -369,33 +414,59 @@ describe('geom 曲面子内核（geom-sidecar --model 协议替身）', () => {
       ],
     })
     assert.equal(ruled.kind, 'patch')
+    assert.equal(ruled.faceCount, 1)
     await kernel.disposeGeoSurface(ruled.surfaceId)
 
-    await assert.rejects(
-      kernel.createGeoSurface({
-        kind: 'patch',
-        boundaries: [
-          [
-            [0, 0, 0],
-            [1, 0, 0],
-          ],
-          [
-            [1, 0, 0],
-            [1, 1, 0],
-          ],
-          [
-            [1, 1, 0],
-            [0, 1, 0],
-          ],
+    // 4 边：平面正方形（环顺序首尾相接）。
+    const quad = await kernel.createGeoSurface({
+      kind: 'patch',
+      boundaries: [
+        [
+          [0, 0, 0],
+          [2, 0, 0],
         ],
-      }),
-      (error: unknown) => {
-        assert.equal(codeOf(error), 'solid-invalid-parameter')
-        assert.equal(fieldOf(error), 'kind')
-        assert.match((error as { message: string }).message, /填充面/)
-        return true
-      },
-    )
+        [
+          [2, 0, 0],
+          [2, 2, 0],
+        ],
+        [
+          [2, 2, 0],
+          [0, 2, 0],
+        ],
+        [
+          [0, 2, 0],
+          [0, 0, 0],
+        ],
+      ],
+    })
+    assert.equal(quad.kind, 'patch')
+    assert.equal(quad.faceCount, 1)
+    near(quad.area, 4)
+    assert.deepEqual(quad.bounds, { min: [0, 0, 0], max: [2, 2, 0] })
+    await kernel.disposeGeoSurface(quad.surfaceId)
+
+    // 3 边：直角三角形。
+    const triangle = await kernel.createGeoSurface({
+      kind: 'patch',
+      boundaries: [
+        [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        [
+          [1, 0, 0],
+          [0, 1, 0],
+        ],
+        [
+          [0, 1, 0],
+          [0, 0, 0],
+        ],
+      ],
+    })
+    assert.equal(triangle.kind, 'patch')
+    assert.equal(triangle.faceCount, 1)
+    near(triangle.area, 0.5)
+    await kernel.disposeGeoSurface(triangle.surfaceId)
   })
 
   test('surface-not-found → solid-body-not-found + field surfaceId', async () => {
