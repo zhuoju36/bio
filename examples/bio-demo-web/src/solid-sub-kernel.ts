@@ -3,15 +3,16 @@
  *
  * ## 为什么需要它
  *
- * demo 的 `/api/solid/*` 走 `SolidKernel` 契约，现在有 wasm / native / geom
- * 三个后端；而 `/api/geo/shape|surface|curve|brep` 是 wasm `SolidKernelClient`
- * 的**扩展**（`GeoShapeKernel` / `GeoSurfaceKernel` / `GeoCurveKernel` /
- * `GeoBrepKernel`），native / geom 没有绑定这些方法。服务端不能用"backend !==
- * 'wasm' 就退出"（那正是 P316 要拆掉的卡点），也不能把这些路由悄悄变成 404。
+ * demo 的 `/api/geo/shape|surface|curve|brep` 是 `SolidKernel` 的扩展
+ * （`GeoShapeKernel` / `GeoSurfaceKernel` / `GeoCurveKernel` / `GeoBrepKernel`）：
+ * wasm 由 `SolidKernelClient` 实现，geom 由 `GeomRustKernel` 实现 shape / surface /
+ * curve 三个（brep 仍未绑定）；native 与其它后端都没有这些扩展。服务端不能用
+ * "backend !== 'wasm' 就退出"（那正是 P316 要拆掉的卡点），也不能把这些路由
+ * 悄悄变成 404。
  *
- * 做法：四个服务照常装配；非 wasm 后端用一个"每个方法都回 503"的替身。这样
- * 路由/能力门禁的行为不变——请求合法、只是当前后端不具备该能力——
- * 错误码仍是 `solid-kernel-unavailable`（503），与能力表口径一致。
+ * 做法：服务照常装配；没有实现的后端用一个"每个方法都回 503"的替身。这样
+ * 路由/能力门禁的行为不变——请求合法、只是当前后端不具备该扩展——
+ * 错误码仍是 `solid-kernel-unavailable`（503）。
  *
  * 替身只用 `Proxy` 覆盖方法读取：调用方拿到的是 async 函数，不会误以为它是
  * 真的内核对象（`then` / `toJSON` 等特殊键返回 undefined，避免把替身当成

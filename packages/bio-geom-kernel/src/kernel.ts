@@ -14,9 +14,18 @@
  * | `import` / `export` | **本阶段不绑定**：明确 `solid-kernel-unavailable` |
  * | `dispose` / `close` / `status` | 支持 |
  *
+ * 同一个实例还实现曲线 / 曲面 / 形状三个子内核（`GeoCurveKernel` /
+ * `GeoSurfaceKernel` / `GeoShapeKernel`）：三者与 body 共用**同一个**
+ * `GeomModelSession`（同一条 NDJSON 串行队列、同一个 sidecar 进程），
+ * sidecar 内部按 `body-N` / `curve-N` / `surface-N` / `shape-N` 隔离 id 命名
+ * 空间。实现见 `extensions.ts`，本类只做生命周期与转发，不复制字段翻译。
+ *
  * 能力表见 `bio-solid` 的 `geomKernelCapabilities`：`brep:true`、`curve` /
- * `surface:false`、高级能力全 false。曲线/曲面/IO 的"假成功"比"不可用"更糟，
- * 所以这些入口全部显式报错。
+ * `surface:false`、高级能力全 false。**曲线/曲面能力位本轮保持 false**（用户
+ * 决定：能力位翻开会改变客户端的 UI 门禁与验收口径，等真机集成后再单独翻），
+ * 但方法本身已绑定：直接调用 `/api/geo/curve|surface|shape` 的路由不再被
+ * 替身拦成 503。`/api/solid/capability` 预检仍按能力表回 503，二者口径不同，
+ * 部署方不要用预检结果推断路由是否可用。
  *
  * ## 契约与 sidecar 的语义差
  *
@@ -68,19 +77,45 @@ import type {
   BodyId,
   CreateBodyResult,
   ExportResult,
+  GeoCurveControlPoints,
+  GeoCurveDivideRequest,
+  GeoCurveDivision,
+  GeoCurveId,
+  GeoCurveInfo,
+  GeoCurveIntersection,
+  GeoCurveKernel,
+  GeoCurveKnotEditResult,
+  GeoCurvePoleEdit,
+  GeoCurveProjection,
+  GeoCurveSegment,
+  GeoCurveSpec,
+  GeoCurveTessellation,
+  GeoCurveTessellationOptions,
+  GeoCurveWeightEdit,
+  GeoNurbsCurveSpec,
+  GeoShapeId,
+  GeoShapeInfo,
+  GeoShapeKernel,
+  GeoShapeRayHit,
+  GeoShapeSpec,
+  GeoShapeTessellation,
+  GeoSurfaceId,
+  GeoSurfaceInfo,
+  GeoSurfaceKernel,
+  GeoSurfaceSpec,
+  GeoSurfaceTessellation,
   ImportFormat,
   ImportResult,
   IoFormat,
   KernelCapabilities,
   MassProperties,
-  MeshData,
   PrimitiveKind,
-  SolidBBox,
   SolidKernel,
   SolidKernelFactory,
   SolidKernelStatus,
   SolidQuery,
   SolidQueryResult,
+  SolidRay,
   TessellationOptions,
   TessellationResult,
   TransformResult,
@@ -88,6 +123,14 @@ import type {
   Vec3,
 } from '@building-in-one/bio-solid'
 
+import { GeomCurveKernel, GeomShapeKernel, GeomSurfaceKernel } from './extensions.ts'
+import {
+  readMesh,
+  requireBooleanField,
+  requireBounds,
+  requireIntegerField,
+  requireNumberField,
+} from './protocol.ts'
 import { GeomModelSession } from './session.ts'
 import type { GeomModelResponse } from './session.ts'
 
@@ -140,83 +183,9 @@ const SIDECAR_OP_NAMES: Readonly<Record<BooleanOp, string>> = {
 
 /* ─────────────────────────── 字段读取（响应即协议） ─────────────────────────── */
 
-function protocolError(message: string, field?: string) {
-  return solidError('solid-operation-failed', `geom-sidecar 响应异常：${message}`, field)
-}
-
-function requireNumberField(response: GeomModelResponse, field: string): number {
-  const value = response[field]
-  if (!isFiniteNumber(value)) throw protocolError(`缺少有限数值字段 ${field}`, field)
-  return value
-}
-
-function requireIntegerField(response: GeomModelResponse, field: string): number {
-  const value = requireNumberField(response, field)
-  if (!Number.isInteger(value) || value < 0) throw protocolError(`${field} 必须是非负整数`, field)
-  return value
-}
-
-function requireBooleanField(response: GeomModelResponse, field: string): boolean {
-  const value = response[field]
-  if (typeof value !== 'boolean') throw protocolError(`缺少布尔字段 ${field}`, field)
-  return value
-}
-
-function requireNumberTriples(response: GeomModelResponse, field: string): number[][] {
-  const value = response[field]
-  if (!Array.isArray(value)) throw protocolError(`${field} 必须是数组`, field)
-  const triples: number[][] = []
-  for (let index = 0; index < value.length; index += 1) {
-    const item: unknown = value[index]
-    if (!Array.isArray(item) || item.length !== 3) {
-      throw protocolError(`${field}[${index}] 必须是长度 3 的数值数组`, `${field}[${index}]`)
-    }
-    const triple: number[] = []
-    for (let axis = 0; axis < 3; axis += 1) {
-      const component: unknown = item[axis]
-      if (!isFiniteNumber(component)) {
-        throw protocolError(`${field}[${index}][${axis}] 必须是有限数值`, `${field}[${index}]`)
-      }
-      triple.push(component)
-    }
-    triples.push(triple)
-  }
-  return triples
-}
-
-function requireIndexTriples(response: GeomModelResponse, field: string): number[][] {
-  const value = response[field]
-  if (!Array.isArray(value)) throw protocolError(`${field} 必须是数组`, field)
-  const triples: number[][] = []
-  for (let index = 0; index < value.length; index += 1) {
-    const item: unknown = value[index]
-    if (!Array.isArray(item) || item.length !== 3) {
-      throw protocolError(`${field}[${index}] 必须是长度 3 的下标数组`, `${field}[${index}]`)
-    }
-    const triple: number[] = []
-    for (let corner = 0; corner < 3; corner += 1) {
-      const component: unknown = item[corner]
-      if (!isFiniteNumber(component) || !Number.isInteger(component) || component < 0) {
-        throw protocolError(
-          `${field}[${index}][${corner}] 必须是非负整数`,
-          `${field}[${index}]`,
-        )
-      }
-      triple.push(component)
-    }
-    triples.push(triple)
-  }
-  return triples
-}
-
-function requireBounds(response: GeomModelResponse): SolidBBox {
-  const value = response['bounds']
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw protocolError('缺少 bounds 对象', 'bounds')
-  }
-  const record = value as { min?: unknown; max?: unknown }
-  return { min: requireVec3(record.min, 'bounds.min'), max: requireVec3(record.max, 'bounds.max') }
-}
+// 响应字段读取（number / integer / bool / triples / bounds / mesh）集中在
+// `protocol.ts`，与曲线/曲面/形状子内核共用；本文件只保留读**请求**参数的
+// 校验（下面这些是 `solid-invalid-parameter`，与响应协议异常分开）。
 
 function hasFiniteShape(value: unknown): value is readonly number[] {
   return Array.isArray(value) && value.length === 3 && value.every((item) => isFiniteNumber(item))
@@ -299,9 +268,18 @@ function processRssBytes(pid: number | undefined): number {
  * 一个实例对应一个 `geom-sidecar --model` 会话；首次请求时才 spawn。
  * 进程崩溃/超时终止后，body 表随进程丢失（真实语义）——实现清空本地映射，
  * 旧 id 一律 `solid-body-not-found`，不会假装还能用。
+ *
+ * 同时实现 `GeoCurveKernel` / `GeoSurfaceKernel` / `GeoShapeKernel`，三个子内核
+ * 复用同一个 `#session`（见 `extensions.ts`），因此 body 与曲线/曲面/形状的
+ * 请求共享同一条串行队列，不会在 sidecar 里交错。
  */
-export class GeomRustKernel implements SolidKernel {
+export class GeomRustKernel
+  implements SolidKernel, GeoCurveKernel, GeoSurfaceKernel, GeoShapeKernel
+{
   readonly #session: GeomModelSession
+  readonly #curve: GeomCurveKernel
+  readonly #surface: GeomSurfaceKernel
+  readonly #shape: GeomShapeKernel
   readonly #bodies = new Map<BodyId, BodyState>()
   #sequence = 0
   #sidecarVersion: string | null = null
@@ -324,6 +302,10 @@ export class GeomRustKernel implements SolidKernel {
         this.#bodies.clear()
       },
     })
+    // 三个子内核只持有同一个会话：它们自己无状态，id 由 sidecar 管理。
+    this.#curve = new GeomCurveKernel(this.#session)
+    this.#surface = new GeomSurfaceKernel(this.#session)
+    this.#shape = new GeomShapeKernel(this.#session)
   }
 
   /** 后端标识：`geom-sidecar@<version>`（启动前 `unknown`；不是 OCCT 版本）。 */
@@ -477,22 +459,7 @@ export class GeomRustKernel implements SolidKernel {
         deflection: resolved.value.chord,
         angle: resolved.value.angle,
       })
-      const positions = flattenTriples(requireNumberTriples(response, 'positions'))
-      const normals = flattenTriples(requireNumberTriples(response, 'normals'))
-      const indices = flattenIndexTriples(requireIndexTriples(response, 'indices'))
-      const faceOfTriangleRaw = response['faceOfTriangle']
-      if (!Array.isArray(faceOfTriangleRaw)) {
-        throw protocolError('缺少 faceOfTriangle 数组', 'faceOfTriangle')
-      }
-      const faceOfTriangle = new Uint32Array(faceOfTriangleRaw.length)
-      for (let index = 0; index < faceOfTriangleRaw.length; index += 1) {
-        const value: unknown = faceOfTriangleRaw[index]
-        if (!isFiniteNumber(value) || !Number.isInteger(value) || value < 0) {
-          throw protocolError(`faceOfTriangle[${index}] 必须是非负整数`, 'faceOfTriangle')
-        }
-        faceOfTriangle[index] = value
-      }
-      const mesh: MeshData = { positions, normals, indices, faceOfTriangle, edges: [] }
+      const mesh = readMesh(response)
       const issues = validateMesh(mesh, state.faces)
       if (issues.length > 0) {
         const first = issues[0]
@@ -505,7 +472,7 @@ export class GeomRustKernel implements SolidKernel {
       return {
         mesh,
         faceCount: state.faces,
-        triangleCount: indices.length / 3,
+        triangleCount: mesh.indices.length / 3,
       }
     })
   }
@@ -569,6 +536,161 @@ export class GeomRustKernel implements SolidKernel {
         '几何导出请用 wasm 或 native 后端。',
       'format',
     )
+  }
+
+  /* ─────────────────── 曲线 / 曲面 / 形状子内核（复用同一会话） ─────────────────── */
+
+  async createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo> {
+    this.#requireOpen()
+    return this.#curve.createGeoCurve(spec)
+  }
+
+  async createGeoNurbsCurve(spec: GeoNurbsCurveSpec): Promise<GeoCurveInfo> {
+    this.#requireOpen()
+    return this.#curve.createGeoNurbsCurve(spec)
+  }
+
+  async readGeoCurveControlPoints(
+    curveId: GeoCurveId,
+  ): Promise<GeoCurveControlPoints | null> {
+    this.#requireOpen()
+    return this.#curve.readGeoCurveControlPoints(curveId)
+  }
+
+  async setGeoCurvePoles(
+    curveId: GeoCurveId,
+    edits: readonly GeoCurvePoleEdit[],
+  ): Promise<GeoCurveInfo> {
+    this.#requireOpen()
+    return this.#curve.setGeoCurvePoles(curveId, edits)
+  }
+
+  async setGeoCurveWeights(
+    curveId: GeoCurveId,
+    edits: readonly GeoCurveWeightEdit[],
+  ): Promise<GeoCurveInfo> {
+    this.#requireOpen()
+    return this.#curve.setGeoCurveWeights(curveId, edits)
+  }
+
+  async insertGeoCurveKnot(
+    curveId: GeoCurveId,
+    u: number,
+    times?: number,
+  ): Promise<GeoCurveKnotEditResult> {
+    this.#requireOpen()
+    return this.#curve.insertGeoCurveKnot(curveId, u, times)
+  }
+
+  async removeGeoCurveKnot(
+    curveId: GeoCurveId,
+    index: number,
+    times?: number,
+  ): Promise<GeoCurveKnotEditResult> {
+    this.#requireOpen()
+    return this.#curve.removeGeoCurveKnot(curveId, index, times)
+  }
+
+  async disposeGeoCurve(curveId: GeoCurveId): Promise<boolean> {
+    this.#requireOpen()
+    return this.#curve.disposeGeoCurve(curveId)
+  }
+
+  async tessellateGeoCurve(
+    curveId: GeoCurveId,
+    options?: GeoCurveTessellationOptions,
+  ): Promise<GeoCurveTessellation> {
+    this.#requireOpen()
+    return this.#curve.tessellateGeoCurve(curveId, options)
+  }
+
+  async projectPointToGeoCurve(
+    curveId: GeoCurveId,
+    point: Vec3,
+  ): Promise<GeoCurveProjection | null> {
+    this.#requireOpen()
+    return this.#curve.projectPointToGeoCurve(curveId, point)
+  }
+
+  async intersectGeoCurves(a: GeoCurveId, b: GeoCurveId): Promise<GeoCurveIntersection[]> {
+    this.#requireOpen()
+    return this.#curve.intersectGeoCurves(a, b)
+  }
+
+  async divideGeoCurve(
+    curveId: GeoCurveId,
+    request: GeoCurveDivideRequest,
+  ): Promise<GeoCurveDivision> {
+    this.#requireOpen()
+    return this.#curve.divideGeoCurve(curveId, request)
+  }
+
+  async splitGeoCurve(
+    curveId: GeoCurveId,
+    parameters: readonly number[],
+  ): Promise<GeoCurveSegment[]> {
+    this.#requireOpen()
+    return this.#curve.splitGeoCurve(curveId, parameters)
+  }
+
+  async trimGeoCurve(
+    curveId: GeoCurveId,
+    start: number,
+    end: number,
+  ): Promise<GeoCurveSegment> {
+    this.#requireOpen()
+    return this.#curve.trimGeoCurve(curveId, start, end)
+  }
+
+  async offsetGeoCurve(curveId: GeoCurveId, distance: number): Promise<GeoCurveInfo> {
+    this.#requireOpen()
+    return this.#curve.offsetGeoCurve(curveId, distance)
+  }
+
+  async createGeoSurface(spec: GeoSurfaceSpec): Promise<GeoSurfaceInfo> {
+    this.#requireOpen()
+    return this.#surface.createGeoSurface(spec)
+  }
+
+  async tessellateGeoSurface(
+    surfaceId: GeoSurfaceId,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation> {
+    this.#requireOpen()
+    return this.#surface.tessellateGeoSurface(surfaceId, options)
+  }
+
+  async disposeGeoSurface(surfaceId: GeoSurfaceId): Promise<boolean> {
+    this.#requireOpen()
+    return this.#surface.disposeGeoSurface(surfaceId)
+  }
+
+  async createGeoShape(spec: GeoShapeSpec): Promise<GeoShapeInfo> {
+    this.#requireOpen()
+    return this.#shape.createGeoShape(spec)
+  }
+
+  async updateGeoShape(shapeId: GeoShapeId, spec: GeoShapeSpec): Promise<GeoShapeInfo> {
+    this.#requireOpen()
+    return this.#shape.updateGeoShape(shapeId, spec)
+  }
+
+  async tessellateGeoShape(
+    shapeId: GeoShapeId,
+    options?: TessellationOptions,
+  ): Promise<GeoShapeTessellation> {
+    this.#requireOpen()
+    return this.#shape.tessellateGeoShape(shapeId, options)
+  }
+
+  async raycastGeoShape(shapeId: GeoShapeId, ray: SolidRay): Promise<GeoShapeRayHit | null> {
+    this.#requireOpen()
+    return this.#shape.raycastGeoShape(shapeId, ray)
+  }
+
+  async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
+    this.#requireOpen()
+    return this.#shape.disposeGeoShape(shapeId)
   }
 
   /* ─────────────────────────── 释放 ─────────────────────────── */
@@ -776,30 +898,6 @@ export class GeomRustKernel implements SolidKernel {
     // 至少一个分量），直接按当前几何返回。
     return Object.keys(step).length === 0 ? [] : [step]
   }
-}
-
-function flattenTriples(triples: readonly (readonly number[])[]): Float32Array {
-  const flat = new Float32Array(triples.length * 3)
-  for (let index = 0; index < triples.length; index += 1) {
-    const triple = triples[index]
-    if (triple === undefined) continue
-    flat[index * 3] = triple[0] as number
-    flat[index * 3 + 1] = triple[1] as number
-    flat[index * 3 + 2] = triple[2] as number
-  }
-  return flat
-}
-
-function flattenIndexTriples(triples: readonly (readonly number[])[]): Uint32Array {
-  const flat = new Uint32Array(triples.length * 3)
-  for (let index = 0; index < triples.length; index += 1) {
-    const triple = triples[index]
-    if (triple === undefined) continue
-    flat[index * 3] = triple[0] as number
-    flat[index * 3 + 1] = triple[1] as number
-    flat[index * 3 + 2] = triple[2] as number
-  }
-  return flat
 }
 
 /**

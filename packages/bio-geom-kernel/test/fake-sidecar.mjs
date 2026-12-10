@@ -11,6 +11,11 @@
  *
  * 几何只做**轴对齐盒子**的解析计算（体积/包围盒），足够验证建体→布尔→查询→
  * 网格→释放的映射；圆柱/圆锥/环面的体积按解析公式给出，包围盒只保证有限。
+ *
+ * `curve.*` / `surface.*` / `shape.*` 是**协议字段夹具**：它们产出符合
+ * `geom-curve-surface-protocol.md` 的字段（含 `cp:null`、`parameterRange`、
+ * `remainder`、线状 shape 的 0 三角形 + edges），但采样点/面积/长度只做粗略
+ * 计算——这里锁的是**适配层字段映射与错误码翻译**，不是 geom-rs 的数值。
  */
 
 import { createInterface } from 'node:readline'
@@ -29,6 +34,16 @@ if (mode === 'old-binary') {
 
 /** @type {Map<string,{kind:string,bounds:{min:number[],max:number[]},volume:number,area:number,params:Record<string,unknown>}>} */
 const bodies = new Map()
+
+/** @type {Map<string,{kind:string,length:number,bounds:{min:number[],max:number[]},closed:boolean,path:number[][],cp:object|null,radius?:number}>} */
+const curves = new Map()
+/** @type {Map<string,{kind:string,area:number,bounds:{min:number[],max:number[]},faceCount:number}>} */
+const surfaces = new Map()
+/** @type {Map<string,{kind:string,bounds:{min:number[],max:number[]},faceCount:number,length?:number,area?:number,tess:object}>} */
+const shapes = new Map()
+let curveSequence = 0
+let surfaceSequence = 0
+let shapeSequence = 0
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`)
@@ -285,6 +300,800 @@ function tessellate(request) {
   })
 }
 
+/* ─────────────────── 曲线 / 曲面 / 形状（字段夹具） ─────────────────── */
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function boundsOfPoints(points) {
+  const min = [Infinity, Infinity, Infinity]
+  const max = [-Infinity, -Infinity, -Infinity]
+  for (const point of points) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      if (point[axis] < min[axis]) min[axis] = point[axis]
+      if (point[axis] > max[axis]) max[axis] = point[axis]
+    }
+  }
+  return { min, max }
+}
+
+function distance(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+}
+
+function polylineLength(points, closed) {
+  let length = 0
+  for (let index = 1; index < points.length; index += 1) {
+    length += distance(points[index - 1], points[index])
+  }
+  if (closed && points.length > 2) length += distance(points[points.length - 1], points[0])
+  return length
+}
+
+function normalizeVec(vector) {
+  const length = Math.hypot(vector[0], vector[1], vector[2])
+  return length === 0 ? undefined : [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+function crossVec(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/** 法平面上的两个正交基（替身用；不要求与侧车一致）。 */
+function planeBasis(normal) {
+  const n = normalizeVec(normal)
+  if (n === undefined) return undefined
+  const helper = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]
+  const u = normalizeVec(crossVec(helper, n))
+  if (u === undefined) return undefined
+  const v = crossVec(n, u)
+  return [u, v]
+}
+
+function circlePath(center, normal, radius, count) {
+  const basis = planeBasis(normal)
+  if (basis === undefined) return undefined
+  const [u, v] = basis
+  const points = []
+  for (let index = 0; index < count; index += 1) {
+    const angle = (2 * Math.PI * index) / count
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    points.push([
+      center[0] + radius * (u[0] * cos + v[0] * sin),
+      center[1] + radius * (u[1] * cos + v[1] * sin),
+      center[2] + radius * (u[2] * cos + v[2] * sin),
+    ])
+  }
+  return points
+}
+
+function ellipsePath(center, normal, majorRadius, minorRadius, count) {
+  const basis = planeBasis(normal)
+  if (basis === undefined) return undefined
+  const [u, v] = basis
+  const points = []
+  for (let index = 0; index < count; index += 1) {
+    const angle = (2 * Math.PI * index) / count
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    points.push([
+      center[0] + majorRadius * u[0] * cos + minorRadius * v[0] * sin,
+      center[1] + majorRadius * u[1] * cos + minorRadius * v[1] * sin,
+      center[2] + majorRadius * u[2] * cos + minorRadius * v[2] * sin,
+    ])
+  }
+  return points
+}
+
+/** 折线参数化：`t ∈ [0,1]` 线性落在折线各段上（替身不是弧长参数化）。 */
+function pointOnPath(path, t, closed) {
+  if (path.length === 1) return [...path[0]]
+  const segments = closed ? path.length : path.length - 1
+  const wrapped = closed ? ((t % 1) + 1) % 1 : Math.min(Math.max(t, 0), 1)
+  const scaled = wrapped * segments
+  const index = Math.min(Math.floor(scaled), segments - 1)
+  const local = scaled - index
+  const a = path[index]
+  const b = path[(index + 1) % path.length]
+  return [a[0] + (b[0] - a[0]) * local, a[1] + (b[1] - a[1]) * local, a[2] + (b[2] - a[2]) * local]
+}
+
+function samplePath(path, segments, closed) {
+  const count = closed ? segments : segments + 1
+  const points = []
+  for (let index = 0; index < count; index += 1) {
+    points.push(pointOnPath(path, index / segments, closed))
+  }
+  return points
+}
+
+function controlPointsFromPoles(poles) {
+  const degree = Math.min(3, Math.max(1, poles.length - 1))
+  return {
+    degree,
+    rational: false,
+    periodic: false,
+    poles: poles.map((point) => [...point]),
+    weights: null,
+    knots: [0, 1, 2],
+    multiplicities: [degree + 1, 1, degree + 1],
+  }
+}
+
+function curveResponse(curve, id) {
+  return {
+    ok: true,
+    op: 'curve.create',
+    id,
+    kind: curve.kind,
+    length: curve.length,
+    bounds: curve.bounds,
+    closed: curve.closed,
+  }
+}
+
+function findCurve(request, op) {
+  const curve = curves.get(request.id)
+  if (curve === undefined) {
+    fail(op, 'curve-not-found', `${String(request.id)} 不存在`)
+    return undefined
+  }
+  return curve
+}
+
+function curveCreate(request) {
+  const spec = request.spec
+  if (!isRecord(spec)) return fail('curve.create', 'invalid-parameter', 'curve.create 需要 spec 对象')
+  const kind = spec.kind
+  let curve
+  switch (kind) {
+    case 'circle': {
+      const center = vec3(spec.center)
+      const normal = vec3(spec.normal)
+      const radius = num(spec.radius)
+      if (center === undefined || normal === undefined || radius === undefined || radius <= 0) {
+        return fail('curve.create', 'invalid-parameter', 'circle 需要 center/normal 与正 radius')
+      }
+      const path = circlePath(center, normal, radius, 8)
+      if (path === undefined) return fail('curve.create', 'invalid-parameter', 'circle 的 normal 不能为零向量')
+      curve = { kind, length: 2 * Math.PI * radius, bounds: boundsOfPoints(path), closed: true, path, cp: null, radius }
+      break
+    }
+    case 'arc': {
+      const start = vec3(spec.start)
+      const through = vec3(spec.through)
+      const end = vec3(spec.end)
+      if (start === undefined || through === undefined || end === undefined) {
+        return fail('curve.create', 'invalid-parameter', 'arc 需要 start/through/end 三个点')
+      }
+      const path = [start, through, end]
+      curve = {
+        kind,
+        length: distance(start, through) + distance(through, end),
+        bounds: boundsOfPoints(path),
+        closed: false,
+        path,
+        cp: null,
+      }
+      break
+    }
+    case 'ellipse': {
+      const center = vec3(spec.center)
+      const normal = vec3(spec.normal)
+      const major = num(spec.majorRadius)
+      const minor = num(spec.minorRadius)
+      if (
+        center === undefined ||
+        normal === undefined ||
+        major === undefined ||
+        minor === undefined ||
+        minor <= 0 ||
+        major < minor
+      ) {
+        return fail('curve.create', 'invalid-parameter', 'ellipse 需要 majorRadius >= minorRadius > 0')
+      }
+      const path = ellipsePath(center, normal, major, minor, 8)
+      if (path === undefined) return fail('curve.create', 'invalid-parameter', 'ellipse 的 normal 不能为零向量')
+      curve = {
+        kind,
+        // 替身用粗略周长（Ramanujan 一阶），不代表侧车的参数积分。
+        length: Math.PI * (3 * (major + minor) - Math.sqrt((3 * major + minor) * (major + 3 * minor))),
+        bounds: boundsOfPoints(path),
+        closed: true,
+        path,
+        cp: null,
+      }
+      break
+    }
+    case 'spline': {
+      const fitPoints = Array.isArray(spec.fitPoints) ? spec.fitPoints.map((point) => vec3(point)) : undefined
+      if (fitPoints === undefined || fitPoints.some((point) => point === undefined)) {
+        return fail('curve.create', 'invalid-parameter', 'spline 的 fitPoints 必须是点数组')
+      }
+      const closed = spec.closed === true
+      if (fitPoints.length < (closed ? 3 : 2)) {
+        return fail('curve.create', 'invalid-parameter', `spline 需要至少 ${closed ? 3 : 2} 个拟合点`)
+      }
+      curve = {
+        kind,
+        length: polylineLength(fitPoints, closed),
+        bounds: boundsOfPoints(fitPoints),
+        closed,
+        path: fitPoints,
+        cp: controlPointsFromPoles(fitPoints),
+      }
+      break
+    }
+    default:
+      return fail(
+        'curve.create',
+        'invalid-parameter',
+        `不支持的 curve kind：${String(kind)}（支持 circle/arc/ellipse/spline）`,
+      )
+  }
+  curveSequence += 1
+  const id = `curve-${curveSequence}`
+  curves.set(id, curve)
+  send(curveResponse(curve, id))
+}
+
+function curveNurbsCreate(request) {
+  const spec = request.spec
+  if (!isRecord(spec)) return fail('curve.nurbs_create', 'invalid-parameter', '需要 spec 对象')
+  const poles = Array.isArray(spec.poles) ? spec.poles.map((point) => vec3(point)) : undefined
+  if (poles === undefined || poles.some((point) => point === undefined) || poles.length < 2) {
+    return fail('curve.nurbs_create', 'invalid-parameter', 'poles 至少需要 2 个点')
+  }
+  const degree = num(spec.degree)
+  if (degree === undefined || !Number.isInteger(degree) || degree < 1 || poles.length < degree + 1) {
+    return fail('curve.nurbs_create', 'invalid-parameter', 'degree 必须是正整数且 poles.length >= degree+1')
+  }
+  curveSequence += 1
+  const id = `curve-${curveSequence}`
+  const weights = Array.isArray(spec.weights) ? spec.weights.map((weight) => num(weight)) : null
+  const cp = {
+    degree,
+    rational: weights !== null && weights.every((weight) => weight !== undefined),
+    periodic: spec.periodic === true,
+    poles: poles.map((point) => [...point]),
+    weights: weights === null ? null : weights,
+    knots: Array.isArray(spec.knots) ? [...spec.knots] : [0, 1],
+    multiplicities: Array.isArray(spec.multiplicities) ? [...spec.multiplicities] : [degree + 1, degree + 1],
+  }
+  const curve = {
+    kind: 'nurbs',
+    length: polylineLength(poles, false),
+    bounds: boundsOfPoints(poles),
+    closed: cp.periodic,
+    path: poles,
+    cp,
+  }
+  curves.set(id, curve)
+  send({ ok: true, op: 'curve.nurbs_create', id, kind: 'nurbs', length: curve.length, bounds: curve.bounds, closed: curve.closed })
+}
+
+function curveControlPoints(request) {
+  const curve = findCurve(request, 'curve.control_points')
+  if (curve === undefined) return
+  // 圆/弧/椭圆/段 → cp:null（它们没有自有控制点，不是错误）。
+  send({ ok: true, op: 'curve.control_points', cp: curve.cp === null ? null : { ...curve.cp } })
+}
+
+function curveSetPoles(request) {
+  const curve = findCurve(request, 'curve.set_poles')
+  if (curve === undefined) return
+  if (curve.cp === null) return fail('curve.set_poles', 'invalid-parameter', '该曲线没有自有控制点')
+  if (!Array.isArray(request.edits)) return fail('curve.set_poles', 'invalid-parameter', '需要 edits 数组')
+  for (const edit of request.edits) {
+    if (!isRecord(edit) || !Number.isInteger(edit.index) || edit.index < 0) {
+      return fail('curve.set_poles', 'invalid-parameter', 'edits[].index 必须是非负整数')
+    }
+    const point = vec3(edit.point)
+    if (point === undefined || curve.cp.poles[edit.index] === undefined) {
+      return fail('curve.set_poles', 'invalid-parameter', `edits 的 index ${String(edit.index)} 越界或 point 非法`)
+    }
+    curve.cp.poles[edit.index] = point
+  }
+  curve.bounds = boundsOfPoints(curve.cp.poles)
+  send({ ...curveResponse(curve, request.id), op: 'curve.set_poles' })
+}
+
+function curveSetWeights(request) {
+  const curve = findCurve(request, 'curve.set_weights')
+  if (curve === undefined) return
+  if (curve.cp === null || curve.cp.weights === null) {
+    return fail('curve.set_weights', 'invalid-parameter', '非有理曲线没有可改的权值')
+  }
+  if (!Array.isArray(request.edits)) return fail('curve.set_weights', 'invalid-parameter', '需要 edits 数组')
+  for (const edit of request.edits) {
+    if (!isRecord(edit) || !Number.isInteger(edit.index) || edit.index < 0) {
+      return fail('curve.set_weights', 'invalid-parameter', 'edits[].index 必须是非负整数')
+    }
+    const weight = num(edit.weight)
+    if (weight === undefined || weight <= 0 || curve.cp.weights[edit.index] === undefined) {
+      return fail('curve.set_weights', 'invalid-parameter', 'edits[].weight 必须为正数且 index 不越界')
+    }
+    curve.cp.weights[edit.index] = weight
+  }
+  send({ ...curveResponse(curve, request.id), op: 'curve.set_weights' })
+}
+
+function curveInsertKnot(request) {
+  const curve = findCurve(request, 'curve.insert_knot')
+  if (curve === undefined) return
+  if (curve.cp === null) return fail('curve.insert_knot', 'invalid-parameter', '该曲线没有节点向量')
+  const u = num(request.u)
+  if (u === undefined) return fail('curve.insert_knot', 'invalid-parameter', 'u 必须是有限数')
+  const times = request.times === undefined ? 1 : num(request.times)
+  if (times === undefined || !Number.isInteger(times) || times < 1) {
+    return fail('curve.insert_knot', 'invalid-parameter', 'times 必须是正整数')
+  }
+  // 结构上插一个节点 + 一个极点（几何不变不是替身的职责）。
+  curve.cp.knots.push(u)
+  curve.cp.knots.sort((a, b) => a - b)
+  curve.cp.poles.push([...curve.cp.poles[curve.cp.poles.length - 1]])
+  curve.cp.multiplicities.push(times)
+  send({
+    ok: true,
+    op: 'curve.insert_knot',
+    cp: { ...curve.cp },
+    info: {
+      id: request.id,
+      kind: curve.kind,
+      length: curve.length,
+      bounds: curve.bounds,
+      closed: curve.closed,
+    },
+  })
+}
+
+function curveTessellate(request) {
+  const curve = findCurve(request, 'curve.tessellate')
+  if (curve === undefined) return
+  const options = isRecord(request.options) ? request.options : {}
+  const defaultSegments = curve.kind === 'arc' ? 32 : 64
+  const segments = num(options.segments) ?? defaultSegments
+  send({
+    ok: true,
+    op: 'curve.tessellate',
+    points: samplePath(curve.path, segments, curve.closed),
+    closed: curve.closed,
+    length: curve.length,
+  })
+}
+
+function curveProject(request) {
+  const curve = findCurve(request, 'curve.project')
+  if (curve === undefined) return
+  const point = vec3(request.point)
+  if (point === undefined) return fail('curve.project', 'invalid-parameter', 'point 必须是 [x,y,z]')
+  const projected = pointOnPath(curve.path, 0.5, curve.closed)
+  send({
+    ok: true,
+    op: 'curve.project',
+    projection: { point: projected, distance: distance(point, projected), parameter: 0.5 },
+  })
+}
+
+function curveIntersect(request) {
+  const a = curves.get(request.a)
+  if (a === undefined) return fail('curve.intersect', 'curve-not-found', `${String(request.a)} 不存在`)
+  const b = curves.get(request.b)
+  if (b === undefined) return fail('curve.intersect', 'curve-not-found', `${String(request.b)} 不存在`)
+  if (a.path === b.path) {
+    // 同一段区间重合：有限个点不能冒充求交结果。
+    return fail('curve.intersect', 'operation-failed', '两条曲线在一段区间上重合，交集不是有限点集')
+  }
+  const point = pointOnPath(a.path, 0.25, a.closed)
+  send({
+    ok: true,
+    op: 'curve.intersect',
+    intersections: [{ point, parameterA: 0.25, parameterB: 0.75, separation: 1e-14 }],
+  })
+}
+
+function curveDivide(request) {
+  const curve = findCurve(request, 'curve.divide')
+  if (curve === undefined) return
+  const hasSegments = request.segments !== undefined
+  const hasDistance = request.distance !== undefined
+  if (hasSegments === hasDistance) {
+    return fail('curve.divide', 'invalid-parameter', 'segments 与 distance 必须恰给一个')
+  }
+  let parameters = []
+  let remainder = 0
+  let echo
+  if (hasSegments) {
+    const segments = num(request.segments)
+    if (segments === undefined || !Number.isInteger(segments) || segments < 2) {
+      return fail('curve.divide', 'invalid-parameter', 'segments 必须是 >= 2 的整数')
+    }
+    echo = segments
+    const start = curve.closed ? 0 : 1
+    for (let index = start; index <= segments - 1; index += 1) parameters.push(index / segments)
+  } else {
+    const spacing = num(request.distance)
+    if (spacing === undefined || spacing <= 0) {
+      return fail('curve.divide', 'invalid-parameter', 'distance 必须是正数')
+    }
+    echo = spacing
+    const count = Math.max(0, Math.ceil(curve.length / spacing) - 1)
+    for (let index = 1; index <= count; index += 1) parameters.push((index * spacing) / curve.length)
+    remainder = curve.length - count * spacing
+  }
+  send({
+    ok: true,
+    op: 'curve.divide',
+    points: parameters.map((parameter) => ({
+      point: pointOnPath(curve.path, parameter, curve.closed),
+      parameter,
+    })),
+    segments: echo,
+    length: curve.length,
+    remainder,
+    closed: curve.closed,
+  })
+}
+
+function addCurveSegment(source, range) {
+  curveSequence += 1
+  const id = `curve-${curveSequence}`
+  const [start, end] = range
+  const coarse = samplePath(source.path, 16, source.closed)
+  const sample = (t) => pointOnPath(source.path, start + (end - start) * t, source.closed)
+  const segment = {
+    kind: source.kind,
+    length: source.length * (end - start),
+    bounds: boundsOfPoints(coarse.length === 0 ? [source.path[0] ?? [0, 0, 0]] : coarse),
+    closed: false,
+    path: [sample(0), sample(0.5), sample(1)],
+    cp: null,
+  }
+  curves.set(id, segment)
+  return {
+    id,
+    kind: segment.kind,
+    length: segment.length,
+    bounds: segment.bounds,
+    parameterRange: [start, end],
+  }
+}
+
+function curveSplit(request) {
+  const curve = findCurve(request, 'curve.split')
+  if (curve === undefined) return
+  if (!Array.isArray(request.parameters) || request.parameters.length === 0) {
+    return fail('curve.split', 'invalid-parameter', 'parameters 至少需要一个分割参数')
+  }
+  let previous = 0
+  const segments = []
+  for (const parameter of request.parameters) {
+    const value = num(parameter)
+    if (value === undefined || value <= previous || value >= 1) {
+      return fail('curve.split', 'invalid-parameter', 'parameters 必须严格升序且落在 (0,1)')
+    }
+    segments.push(addCurveSegment(curve, [previous, value]))
+    previous = value
+  }
+  segments.push(addCurveSegment(curve, [previous, 1]))
+  send({ ok: true, op: 'curve.split', segments })
+}
+
+function curveTrim(request) {
+  const curve = findCurve(request, 'curve.trim')
+  if (curve === undefined) return
+  const start = num(request.start)
+  const end = num(request.end)
+  if (start === undefined || end === undefined || !(start < end) || start < 0 || end > 1) {
+    return fail('curve.trim', 'invalid-parameter', 'start/end 必须满足 0 <= start < end <= 1')
+  }
+  send({ ok: true, op: 'curve.trim', segment: addCurveSegment(curve, [start, end]) })
+}
+
+function curveOffset(request) {
+  const curve = findCurve(request, 'curve.offset')
+  if (curve === undefined) return
+  if (curve.kind === 'spline' || curve.kind === 'nurbs') {
+    return fail('curve.offset', 'invalid-parameter', `curve.offset 不支持 ${curve.kind}（没有平面法向）`)
+  }
+  const distanceValue = num(request.distance)
+  if (distanceValue === undefined) {
+    return fail('curve.offset', 'invalid-parameter', 'distance 必须是有限数')
+  }
+  curveSequence += 1
+  const id = `curve-${curveSequence}`
+  const bounds = {
+    min: curve.bounds.min.map((value) => value - Math.abs(distanceValue)),
+    max: curve.bounds.max.map((value) => value + Math.abs(distanceValue)),
+  }
+  const length = Math.abs(curve.length + 2 * Math.PI * distanceValue)
+  const offset = {
+    kind: curve.kind,
+    length,
+    bounds,
+    closed: curve.closed,
+    path: curve.path,
+    cp: null,
+  }
+  curves.set(id, offset)
+  send(curveResponse(offset, id))
+}
+
+function curveDispose(request) {
+  const freed = curves.delete(request.id)
+  send({ ok: true, op: 'curve.dispose', id: request.id, freed })
+}
+
+function parsePointList(value, minimum) {
+  if (!Array.isArray(value) || value.length < minimum) return undefined
+  const points = value.map((point) => vec3(point))
+  return points.some((point) => point === undefined) ? undefined : points
+}
+
+function polygonArea(points) {
+  // 3D 多边形面积：扇形三角面积之和（替身的粗算）。
+  if (points.length < 3) return 0
+  let area = 0
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const ab = [points[index][0] - points[0][0], points[index][1] - points[0][1], points[index][2] - points[0][2]]
+    const ac = [points[index + 1][0] - points[0][0], points[index + 1][1] - points[0][1], points[index + 1][2] - points[0][2]]
+    const cross = crossVec(ab, ac)
+    area += Math.hypot(cross[0], cross[1], cross[2]) / 2
+  }
+  return area
+}
+
+function surfaceCreate(request) {
+  const spec = request.spec
+  if (!isRecord(spec)) return fail('surface.create', 'invalid-parameter', 'surface.create 需要 spec 对象')
+  const kind = spec.kind
+  let surface
+  switch (kind) {
+    case 'planar': {
+      const points = parsePointList(spec.points, 3)
+      if (points === undefined) return fail('surface.create', 'invalid-parameter', 'planar 需要至少 3 个点')
+      surface = { kind, area: polygonArea(points), bounds: boundsOfPoints(points), faceCount: 1 }
+      break
+    }
+    case 'extrude': {
+      const profile = parsePointList(spec.profile, 3)
+      const vector = vec3(spec.vector)
+      if (profile === undefined || vector === undefined) {
+        return fail('surface.create', 'invalid-parameter', 'extrude 需要 profile 与 vector')
+      }
+      const top = profile.map((point) => [point[0] + vector[0], point[1] + vector[1], point[2] + vector[2]])
+      surface = {
+        kind,
+        area: polygonArea(profile) * 2 + polylineLength(profile, true) * Math.hypot(vector[0], vector[1], vector[2]),
+        bounds: boundsOfPoints([...profile, ...top]),
+        faceCount: 6,
+      }
+      break
+    }
+    case 'revolve': {
+      const profile = parsePointList(spec.profile, 2)
+      if (profile === undefined) return fail('surface.create', 'invalid-parameter', 'revolve 需要 profile')
+      surface = { kind, area: polylineLength(profile, false) * 2 * Math.PI, bounds: boundsOfPoints(profile), faceCount: 1 }
+      break
+    }
+    case 'loft': {
+      if (!Array.isArray(spec.sections) || spec.sections.length < 2) {
+        return fail('surface.create', 'invalid-parameter', 'loft 至少需要 2 个截面')
+      }
+      const sections = spec.sections.map((section) => parsePointList(section, 2))
+      if (sections.some((section) => section === undefined)) {
+        return fail('surface.create', 'invalid-parameter', 'loft 的每个截面至少需要 2 个点')
+      }
+      const width = sections[0].length
+      if (sections.some((section) => section.length !== width)) {
+        return fail('surface.create', 'invalid-parameter', 'loft 各截面点数必须一致')
+      }
+      const all = sections.flat()
+      surface = {
+        kind,
+        area: polylineLength(sections[0], false) * sections.length,
+        bounds: boundsOfPoints(all),
+        faceCount: sections.length - 1,
+      }
+      break
+    }
+    case 'sweep': {
+      const profile = parsePointList(spec.profile, 3)
+      const path = parsePointList(spec.path, 2)
+      if (profile === undefined || path === undefined) {
+        return fail('surface.create', 'invalid-parameter', 'sweep 需要 profile 与 path')
+      }
+      surface = {
+        kind,
+        area: polylineLength(profile, true) * polylineLength(path, false),
+        bounds: boundsOfPoints([...profile, ...path]),
+        faceCount: 1,
+      }
+      break
+    }
+    case 'patch': {
+      if (!Array.isArray(spec.boundaries) || spec.boundaries.length < 2) {
+        return fail('surface.create', 'invalid-parameter', 'patch 至少需要 2 条边界')
+      }
+      if (spec.boundaries.length > 4) {
+        return fail('surface.create', 'invalid-parameter', 'patch 最多 4 条边界')
+      }
+      // 3–4 边填充面本轮不做：协议要求回 unsupported-kind（不是假成功）。
+      if (spec.boundaries.length >= 3) {
+        return fail(
+          'surface.create',
+          'unsupported-kind',
+          `patch 的 ${spec.boundaries.length} 条边界需要填充面，本轮未实现（只支持 2 条边直纹面）`,
+        )
+      }
+      const boundaries = spec.boundaries.map((boundary) => parsePointList(boundary, 2))
+      if (boundaries.some((boundary) => boundary === undefined)) {
+        return fail('surface.create', 'invalid-parameter', 'patch 的每条边界至少需要 2 个点')
+      }
+      const all = boundaries.flat()
+      surface = { kind, area: polygonArea(all), bounds: boundsOfPoints(all), faceCount: 1 }
+      break
+    }
+    default:
+      return fail(
+        'surface.create',
+        'unsupported-kind',
+        `不支持的 surface kind：${String(kind)}（支持 planar/extrude/revolve/loft/sweep/patch）`,
+      )
+  }
+  surfaceSequence += 1
+  const id = `surface-${surfaceSequence}`
+  surfaces.set(id, surface)
+  send({ ok: true, op: 'surface.create', id, kind: surface.kind, area: surface.area, bounds: surface.bounds, faceCount: surface.faceCount })
+}
+
+function surfaceTessellate(request) {
+  const surface = surfaces.get(request.id)
+  if (surface === undefined) return fail('surface.tessellate', 'surface-not-found', `${String(request.id)} 不存在`)
+  send({
+    ok: true,
+    op: 'surface.tessellate',
+    positions: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+    normals: [
+      [0, 0, 1],
+      [0, 0, 1],
+      [0, 0, 1],
+      [0, 0, 1],
+    ],
+    indices: [
+      [0, 1, 2],
+      [0, 2, 3],
+    ],
+    faceOfTriangle: [0, 0],
+    edges: [{ points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]], faceIds: [0] }],
+    faceCount: 1,
+    seamCount: 0,
+  })
+}
+
+function surfaceDispose(request) {
+  const freed = surfaces.delete(request.id)
+  send({ ok: true, op: 'surface.dispose', id: request.id, freed })
+}
+
+/** 网格化结果：线状 shape = 0 三角形 + edges 折线；face = 扇形三角化。 */
+function tessellateShape(path, faceCount) {
+  if (faceCount === 0) {
+    return {
+      positions: [],
+      normals: [],
+      indices: [],
+      faceOfTriangle: [],
+      edges: [{ points: path.map((point) => [...point]), faceIds: [] }],
+      faceCount: 0,
+    }
+  }
+  const indices = []
+  for (let index = 1; index < path.length - 1; index += 1) indices.push([0, index, index + 1])
+  return {
+    positions: path.map((point) => [...point]),
+    normals: path.map(() => [0, 0, 1]),
+    indices,
+    faceOfTriangle: indices.map(() => 0),
+    edges: [{ points: [...path, path[0]].map((point) => [...point]), faceIds: [0] }],
+    faceCount: 1,
+  }
+}
+
+function buildShape(spec) {
+  if (!isRecord(spec)) return { ok: false, code: 'invalid-parameter', message: 'shape spec 必须是对象' }
+  const kind = spec.kind
+  if (kind === 'vertex') {
+    const point = vec3(spec.point)
+    if (point === undefined) return { ok: false, code: 'invalid-parameter', message: 'vertex 需要 point' }
+    return {
+      ok: true,
+      info: { kind, bounds: boundsOfPoints([point]), faceCount: 0 },
+      tess: tessellateShape([point], 0),
+    }
+  }
+  if (kind === 'edge') {
+    const start = vec3(spec.start)
+    const end = vec3(spec.end)
+    if (start === undefined || end === undefined) {
+      return { ok: false, code: 'invalid-parameter', message: 'edge 需要 start/end' }
+    }
+    return {
+      ok: true,
+      info: { kind, bounds: boundsOfPoints([start, end]), faceCount: 0, length: distance(start, end) },
+      tess: tessellateShape([start, end], 0),
+    }
+  }
+  if (kind === 'polyline') {
+    const points = parsePointList(spec.points, 2)
+    if (points === undefined) {
+      return { ok: false, code: 'invalid-parameter', message: 'polyline 至少需要 2 个点' }
+    }
+    const closed = spec.closed === true
+    const path = closed ? [...points, points[0]] : points
+    return {
+      ok: true,
+      info: {
+        kind,
+        bounds: boundsOfPoints(points),
+        faceCount: 0,
+        length: polylineLength(points, closed),
+      },
+      tess: tessellateShape(path, 0),
+    }
+  }
+  if (kind === 'face') {
+    const points = parsePointList(spec.points, 3)
+    if (points === undefined) {
+      return { ok: false, code: 'invalid-parameter', message: 'face 至少需要 3 个点' }
+    }
+    return {
+      ok: true,
+      info: { kind, bounds: boundsOfPoints(points), faceCount: 1, area: polygonArea(points) },
+      tess: tessellateShape(points, 1),
+    }
+  }
+  return { ok: false, code: 'invalid-parameter', message: `不支持的 shape kind：${String(kind)}` }
+}
+
+function shapeCreate(request) {
+  const built = buildShape(request.spec)
+  if (!built.ok) return fail('shape.create', built.code, built.message)
+  shapeSequence += 1
+  const id = `shape-${shapeSequence}`
+  shapes.set(id, { ...built.info, tess: built.tess })
+  send({ ok: true, op: 'shape.create', id, ...built.info })
+}
+
+function shapeUpdate(request) {
+  if (!shapes.has(request.id)) {
+    return fail('shape.update', 'shape-not-found', `${String(request.id)} 不存在`)
+  }
+  const built = buildShape(request.spec)
+  // 失败时不替换旧 shape：先校验再写入。
+  if (!built.ok) return fail('shape.update', built.code, built.message)
+  shapes.set(request.id, { ...built.info, tess: built.tess })
+  send({ ok: true, op: 'shape.update', id: request.id, ...built.info })
+}
+
+function shapeTessellate(request) {
+  const shape = shapes.get(request.id)
+  if (shape === undefined) return fail('shape.tessellate', 'shape-not-found', `${String(request.id)} 不存在`)
+  send({ ok: true, op: 'shape.tessellate', ...shape.tess })
+}
+
+function shapeDispose(request) {
+  const freed = shapes.delete(request.id)
+  send({ ok: true, op: 'shape.dispose', id: request.id, freed })
+}
+
 function handle(request) {
   if (request === null || typeof request !== 'object' || Array.isArray(request)) {
     fail('', 'invalid-parameter', '请求必须是 JSON 对象')
@@ -305,7 +1114,15 @@ function handle(request) {
   }
   switch (op) {
     case 'status':
-      send({ ok: true, op: 'status', bodies: bodies.size, version: '0.0.0-test' })
+      send({
+        ok: true,
+        op: 'status',
+        bodies: bodies.size,
+        curves: curves.size,
+        surfaces: surfaces.size,
+        shapes: shapes.size,
+        version: '0.0.0-test',
+      })
       return
     case 'create':
       create(request)
@@ -327,6 +1144,69 @@ function handle(request) {
       return
     case 'query':
       query(request)
+      return
+    case 'curve.create':
+      curveCreate(request)
+      return
+    case 'curve.nurbs_create':
+      curveNurbsCreate(request)
+      return
+    case 'curve.control_points':
+      curveControlPoints(request)
+      return
+    case 'curve.set_poles':
+      curveSetPoles(request)
+      return
+    case 'curve.set_weights':
+      curveSetWeights(request)
+      return
+    case 'curve.insert_knot':
+      curveInsertKnot(request)
+      return
+    case 'curve.tessellate':
+      curveTessellate(request)
+      return
+    case 'curve.project':
+      curveProject(request)
+      return
+    case 'curve.intersect':
+      curveIntersect(request)
+      return
+    case 'curve.divide':
+      curveDivide(request)
+      return
+    case 'curve.split':
+      curveSplit(request)
+      return
+    case 'curve.trim':
+      curveTrim(request)
+      return
+    case 'curve.offset':
+      curveOffset(request)
+      return
+    case 'curve.dispose':
+      curveDispose(request)
+      return
+    case 'surface.create':
+      surfaceCreate(request)
+      return
+    case 'surface.tessellate':
+      surfaceTessellate(request)
+      return
+    case 'surface.dispose':
+      surfaceDispose(request)
+      return
+    case 'shape.create':
+      shapeCreate(request)
+      return
+    case 'shape.update':
+      shapeUpdate(request)
+      return
+    case 'shape.tessellate':
+      shapeTessellate(request)
+      return
+    case 'shape.dispose':
+      shapeDispose(request)
       return
     case 'dispose': {
       const freed = bodies.delete(request.id)
