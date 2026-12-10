@@ -138,6 +138,7 @@ interface FakeKernelState {
 function fakeMeshBrep(): NativeMeshBrepResult {
   return {
     shapeId: 'shape-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
     byteLength: 7,
     inputTriangleCount: 1,
@@ -176,6 +177,7 @@ function fakeMeshBrep(): NativeMeshBrepResult {
 function fakeBrepFillet(): NativeBrepFilletResult {
   return {
     shapeId: 'shape-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
     byteLength: 7,
     faceCount: 2,
@@ -216,6 +218,7 @@ function fakeBrepFillet(): NativeBrepFilletResult {
 function fakeBrepUntrim(): NativeBrepUntrimResult {
   return {
     shapeId: 'shape-untrim-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
     byteLength: 7,
     faceCount: 2,
@@ -268,6 +271,7 @@ function fakeNetworkSurface(
 ): NativeNetworkSurfaceResult {
   return {
     shapeId: 'shape-network-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
     byteLength: 7,
     faceCount: 1,
@@ -314,6 +318,7 @@ function fakeMatchSurface(
 ): NativeMatchSurfaceResult {
   return {
     shapeId: 'shape-match-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
     byteLength: 7,
     faceCount: 1,
@@ -847,7 +852,9 @@ describe('原生 MeshToNURBS（P262）', () => {
     assert.equal(response.status, 200)
     const body = response.body['meshToBrep'] as Record<string, unknown>
     assert.equal(body['faceCount'], 2)
-    assert.equal(body['brepBase64'], Buffer.from(fakeMeshBrep().bytes).toString('base64'))
+    const brepJson = body['brep'] as { codec: string; dataBase64: string }
+    assert.equal(brepJson.codec, 'occt-brep@1')
+    assert.equal(brepJson.dataBase64, Buffer.from(fakeMeshBrep().bytes).toString('base64'))
     assert.equal(body['freeEdgeCount'], 1)
     const topology = body['topology'] as { edges: { points: number[]; faceIndices: number[] }[] }
     assert.deepEqual(topology.edges[0]?.points, [0, 0, 0, 1, 0, 0])
@@ -903,7 +910,8 @@ describe('原生 MeshToNURBS（P262）', () => {
 
 describe('原生边圆角（P269）', () => {
   const brep = Buffer.from('CASCADE Topology V1\nfake\n', 'utf8').toString('base64')
-  const request = { bytesBase64: brep, radius: 0.1, edgeIndices: [0, 1] }
+  const snapshot = { codec: 'occt-brep@1', dataBase64: brep }
+  const request = { ...snapshot, radius: 0.1, edgeIndices: [0, 1] }
 
   test('POST body → {snapshot}：字节回 base64、拓扑/网格转 polysurface 口径、调用内核', async () => {
     const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
@@ -911,7 +919,9 @@ describe('原生边圆角（P269）', () => {
     assert.equal(response.status, 200)
     const snapshot = response.body['snapshot'] as Record<string, unknown>
     assert.equal(snapshot['faceCount'], 2)
-    assert.equal(snapshot['brepBase64'], Buffer.from(fakeBrepFillet().bytes).toString('base64'))
+    const brepJson = snapshot['brep'] as { codec: string; dataBase64: string }
+    assert.equal(brepJson.codec, 'occt-brep@1')
+    assert.equal(brepJson.dataBase64, Buffer.from(fakeBrepFillet().bytes).toString('base64'))
     assert.equal(snapshot['selectedEdgeCount'], 2)
     assert.equal(snapshot['radius'], 0.1)
     const topology = snapshot['topology'] as {
@@ -943,32 +953,42 @@ describe('原生边圆角（P269）', () => {
     const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
     for (const body of [
       null,
-      { radius: 0.1, selectAll: true },
-      { bytesBase64: '***', radius: 0.1, selectAll: true },
-      { bytesBase64: brep, radius: 0, selectAll: true },
-      { bytesBase64: brep, radius: 0.1 },
-      { bytesBase64: brep, radius: 0.1, edgeIndices: [] },
-      { bytesBase64: brep, radius: 0.1, edgeIndices: [0, 0] },
-      { bytesBase64: brep, radius: 0.1, edgeIndices: [-1] },
-      { bytesBase64: brep, radius: 0.1, edgeIndices: [0], selectAll: true },
-      { bytesBase64: brep, radius: 0.1, edgeIndices: [0], deflection: 0 },
+      { ...snapshot, radius: 0, selectAll: true },
+      { ...snapshot, radius: 0.1 },
+      { ...snapshot, radius: 0.1, edgeIndices: [] },
+      { ...snapshot, radius: 0.1, edgeIndices: [0, 0] },
+      { ...snapshot, radius: 0.1, edgeIndices: [-1] },
+      { ...snapshot, radius: 0.1, edgeIndices: [0], selectAll: true },
+      { ...snapshot, radius: 0.1, edgeIndices: [0], deflection: 0 },
     ]) {
       const response = await service.filletEdges(body)
       assert.equal(response.status, 400, JSON.stringify(body))
       assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    // 快照内容坏了是 422 solid-import-failed（不是请求语法错）：codec 缺失/不匹配、
+    // dataBase64 损坏。都不 spawn 内核。
+    for (const body of [
+      { radius: 0.1, selectAll: true },
+      { ...snapshot, radius: 0.1, selectAll: true, codec: undefined },
+      { ...snapshot, radius: 0.1, selectAll: true, codec: 'geom-brep@1' },
+      { ...snapshot, dataBase64: '***', radius: 0.1, selectAll: true },
+    ]) {
+      const response = await service.filletEdges(body)
+      assert.equal(response.status, 422, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'solid-import-failed')
     }
     assert.equal(opens(), 0)
   })
 
   test('解析器：选择器二选一、半径上限、base64 形状', () => {
     assert.equal(parseBrepFilletRequest(request).ok, true)
-    assert.equal(parseBrepFilletRequest({ bytesBase64: brep, radius: 0.1, selectAll: true }).ok, true)
+    assert.equal(parseBrepFilletRequest({ ...snapshot, radius: 0.1, selectAll: true }).ok, true)
     for (const body of [
-      { bytesBase64: brep, radius: 1001, selectAll: true },
-      { bytesBase64: brep, radius: 0.1 },
-      { bytesBase64: brep, radius: 0.1, edgeIndices: [0], selectAll: true },
-      { bytesBase64: '', radius: 0.1, selectAll: true },
-      { bytesBase64: 'AAAA', radius: 0.1, selectAll: 'yes' },
+      { ...snapshot, radius: 1001, selectAll: true },
+      { ...snapshot, radius: 0.1 },
+      { ...snapshot, radius: 0.1, edgeIndices: [0], selectAll: true },
+      { ...snapshot, dataBase64: '', radius: 0.1, selectAll: true },
+      { ...snapshot, dataBase64: 'AAAA', radius: 0.1, selectAll: 'yes' },
     ]) {
       assert.equal(parseBrepFilletRequest(body).ok, false, JSON.stringify(body))
     }
@@ -984,7 +1004,8 @@ describe('原生边圆角（P269）', () => {
 
 describe('原生面级反修剪（P307）', () => {
   const brep = Buffer.from('CASCADE Topology V1\nfake\n', 'utf8').toString('base64')
-  const request = { bytesBase64: brep, faceId: 0 }
+  const snapshot = { codec: 'occt-brep@1', dataBase64: brep }
+  const request = { ...snapshot, faceId: 0 }
 
   test('POST body → {snapshot}：面号/自然域/目标面面积/开闭状态带出、调用内核', async () => {
     const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
@@ -1000,7 +1021,9 @@ describe('原生面级反修剪（P307）', () => {
     assert.equal(snapshot['surfaceType'], 'bspline')
     assert.equal(snapshot['sewApplied'], true)
     assert.deepEqual(snapshot['naturalBounds'], { u: [0, 1], v: [0, 1] })
-    assert.equal(snapshot['brepBase64'], Buffer.from(fakeBrepUntrim().bytes).toString('base64'))
+    const brepJson = snapshot['brep'] as { codec: string; dataBase64: string }
+    assert.equal(brepJson.codec, 'occt-brep@1')
+    assert.equal(brepJson.dataBase64, Buffer.from(fakeBrepUntrim().bytes).toString('base64'))
     const topology = snapshot['topology'] as {
       faces: { area: number; triangleCount: number }[]
       edges: { points: number[][]; faceIndices: number[] }[]
@@ -1037,18 +1060,26 @@ describe('原生面级反修剪（P307）', () => {
     const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
     for (const body of [
       null,
-      { faceId: 0 },
-      { bytesBase64: '***', faceId: 0 },
-      { bytesBase64: brep, faceId: -1 },
-      { bytesBase64: brep, faceId: 1.5 },
-      { bytesBase64: brep, faceId: '0' },
-      { bytesBase64: brep, faceId: 0, tolerance: 0 },
-      { bytesBase64: brep, faceId: 0, tolerance: 2 },
-      { bytesBase64: brep, faceId: 0, deflection: 0 },
+      { ...snapshot, faceId: -1 },
+      { ...snapshot, faceId: 1.5 },
+      { ...snapshot, faceId: '0' },
+      { ...snapshot, faceId: 0, tolerance: 0 },
+      { ...snapshot, faceId: 0, tolerance: 2 },
+      { ...snapshot, faceId: 0, deflection: 0 },
     ]) {
       const response = await service.untrimFace(body)
       assert.equal(response.status, 400, JSON.stringify(body))
       assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    for (const body of [
+      { faceId: 0 },
+      { ...snapshot, faceId: 0, codec: undefined },
+      { ...snapshot, faceId: 0, codec: 'geom-brep@1' },
+      { ...snapshot, dataBase64: '***', faceId: 0 },
+    ]) {
+      const response = await service.untrimFace(body)
+      assert.equal(response.status, 422, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'solid-import-failed')
     }
     assert.equal(opens(), 0)
   })
@@ -1056,17 +1087,17 @@ describe('原生面级反修剪（P307）', () => {
   test('解析器：faceId 非负整数、容差 (0,1]、base64 形状', () => {
     assert.equal(parseBrepUntrimRequest(request).ok, true)
     assert.equal(
-      parseBrepUntrimRequest({ bytesBase64: brep, faceId: 2, tolerance: 0.01 }).ok,
+      parseBrepUntrimRequest({ ...snapshot, faceId: 2, tolerance: 0.01 }).ok,
       true,
     )
     for (const body of [
-      { bytesBase64: brep, faceId: -1 },
-      { bytesBase64: brep, faceId: 1.5 },
-      { bytesBase64: brep, faceId: '0' },
-      { bytesBase64: '', faceId: 0 },
-      { bytesBase64: 'AAAA', faceId: 0, tolerance: 0 },
-      { bytesBase64: 'AAAA', faceId: 0, tolerance: 1.5 },
-      { bytesBase64: 'AAAA', faceId: 0, deflection: -0.1 },
+      { ...snapshot, faceId: -1 },
+      { ...snapshot, faceId: 1.5 },
+      { ...snapshot, faceId: '0' },
+      { ...snapshot, dataBase64: '', faceId: 0 },
+      { ...snapshot, dataBase64: 'AAAA', faceId: 0, tolerance: 0 },
+      { ...snapshot, dataBase64: 'AAAA', faceId: 0, tolerance: 1.5 },
+      { ...snapshot, dataBase64: 'AAAA', faceId: 0, deflection: -0.1 },
     ]) {
       assert.equal(parseBrepUntrimRequest(body).ok, false, JSON.stringify(body))
     }
@@ -1128,7 +1159,7 @@ describe('原生曲线网建面（P274 NetworkSrf）', () => {
     assert.equal(snapshot['surfaceType'], 'bspline')
     assert.equal(snapshot['degreeU'], 1)
     assert.equal(snapshot['degreeV'], 1)
-    assert.equal(typeof snapshot['brepBase64'], 'string')
+    assert.equal(typeof (snapshot['brep'] as { dataBase64?: unknown }).dataBase64, 'string')
     const topology = snapshot['topology'] as {
       solid: boolean
       faces: { area: number; triangleCount: number }[]

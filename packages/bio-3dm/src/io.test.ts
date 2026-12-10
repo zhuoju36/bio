@@ -862,7 +862,7 @@ test('多重曲面（P259）导出 3dm：落地为网格并如实告警（不伪
         id: 'sf-1',
         layerId: 'ly-1',
         sources: [],
-        brepBase64: Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64'),
+        brep: { codec: 'occt-brep@1', dataBase64: Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64') },
         topology: {
           solid: false,
           faces: [{ area: 8 }],
@@ -886,7 +886,7 @@ test('多重曲面（P259）导出 3dm：落地为网格并如实告警（不伪
       (warning) =>
         warning.includes('多重曲面') &&
         warning.includes('三角网格') &&
-        warning.includes('brepBase64'),
+        warning.includes('brep'),
     ),
     exported.warnings.join(' / '),
   )

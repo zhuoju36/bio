@@ -125,7 +125,7 @@ const { document, stats, warnings } = await import3dmFromPath('/data/model.3dm',
   `BIO_3DM_BREP_BUDGET_MS`（默认 120 s）、`BIO_3DM_BREP_MAX_RSS_MB`（默认 4 GiB）。
   命中任一预算就停止后续转换，已转换对象照常返回；
 - **stats**：`brepsImported / brepsSkipped / brepsBudgetHit`；超过 8 MB 的
-  B-Rep 快照跳过（文档 `polysurface.brepBase64` 硬上限），不写坏文档；
+  B-Rep 快照跳过（文档 `polysurface.brep.dataBase64` 硬上限），不写坏文档；
 - **诚实失败**：OCCT 逐面重建，单面/单对象失败只记 warning；失败原因按条数
   聚合，不伪造几何。具体面类型支持矩阵见
   [`docs/native-occt-sidecar.md`](../../docs/native-occt-sidecar.md) §3.2；

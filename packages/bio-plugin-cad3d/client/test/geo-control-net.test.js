@@ -93,7 +93,7 @@ function makeHarness(handlers = {}) {
       response(200, {
         ok: true,
         snapshot: {
-          brepBase64: 'QUJD',
+          brep: { codec: 'occt-brep@1', dataBase64: 'QUJD' },
           topology: { solid: false, faces: [{ area: 1, triangleCount: 2 }], edges: [] },
           mesh: { positionsBase64: 'AAAA', indicesBase64: 'AAAA', triangleCount: 2, vertexCount: 4 },
           area: 1,
@@ -530,7 +530,7 @@ test('P274 会话：networkSurface 发曲线/分组，成功返回原生快照',
   }
   const result = await harness.session.networkSurface(spec)
   assert.equal(result.ok, true)
-  assert.equal(result.snapshot.brepBase64, 'QUJD')
+  assert.equal(result.snapshot.brep.dataBase64, 'QUJD')
   assert.equal(result.snapshot.mode, 'network-2x2')
   const call = harness.calls.find((entry) => entry.path === CONTROL_NET_ENDPOINTS.network)
   assert.ok(call !== undefined)
@@ -560,7 +560,7 @@ test('P274 会话：服务端 422 原文透出，不返回快照、不伪造网�
   assert.match(harness.session.getState().error, /不闭合/)
 })
 
-test('P274 会话：响应缺 brepBase64 → native-surface-invalid（不写半截快照）', async () => {
+test('P274 会话：响应缺 brep → native-surface-invalid（不写半截快照）', async () => {
   const harness = makeHarness({
     [CONTROL_NET_ENDPOINTS.network]: () =>
       response(200, { ok: true, snapshot: { topology: {}, mesh: {} } }),
@@ -570,7 +570,7 @@ test('P274 会话：响应缺 brepBase64 → native-surface-invalid（不写半�
   })
   assert.equal(result.ok, false)
   assert.equal(result.code, 'native-surface-invalid')
-  assert.match(result.message, /brepBase64/)
+  assert.match(result.message, /brep/)
 })
 
 test('P274 状态归一化：保留 surfaceNetwork/brepFillet/meshToBrep 实际绑定', async () => {

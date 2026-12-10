@@ -1202,7 +1202,8 @@ function mapExtrusion(
  * OCCT 重建结果 → 文档 `polysurface`（P362）。
  *
  * 几何已在 OCCT sidecar 里按 `unitScale` 缩放到米，这里只做编码/组装：
- * - `brepBase64` = BRepTools::Write 字节的 base64（文档精确快照）；
+ * - `brep = {codec, dataBase64}`（文档精确快照；native sidecar 落 OCCT BREP 文本，
+ *   所以 codec 是 `occt-brep@1`，由 `NativeBrepImportResult.codec` 给出）；
  * - `topology.faces[i].triangleCount` 与 mesh 三角形前缀和自洽（客户端已校验）；
  * - `topology.edges` 的折线是米制世界坐标，`faceIndices` 指向 faces 下标。
  *
@@ -1231,7 +1232,10 @@ function pushPolySurface(
     id,
     layerId: layerFor(context, record),
     sources: [],
-    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    brep: {
+      codec: result.codec,
+      dataBase64: Buffer.from(result.bytes).toString('base64'),
+    },
     topology: {
       solid: result.solid,
       faces: result.topology.faces.map((face) => ({

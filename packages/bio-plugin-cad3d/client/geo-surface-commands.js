@@ -651,10 +651,22 @@ export function surfacePolySurfaceReason(geoState, kernelState) {
 }
 
 /**
- * 构造 `polysurface` 创建 payload：来源历史 + 内核快照（P259）。
+ * 文档快照 `{codec, dataBase64}` 的形状复核（与服务端同一口径：没有 codec 不猜）。
+ */
+function isBrepSnapshot(value) {
+  return (
+    isRecord(value) &&
+    typeof value.codec === 'string' &&
+    value.codec !== '' &&
+    typeof value.dataBase64 === 'string' &&
+    value.dataBase64 !== ''
+  )
+}
+
+/** 构造 `polysurface` 创建 payload：来源历史 + 内核快照（P259）。
  *
  * 快照来自 `POST /api/solid/brep/snapshot`，已经是服务端编码好的
- * `brepBase64/topology/mesh/area/bounds/valid`；这里只做**形状**复核，避免把
+ * `brep{codec, dataBase64}/topology/mesh/area/bounds/valid`；这里只做**形状**复核，避免把
  * 缺字段的响应带进文档（真正校验仍由服务端写闸门做）。
  */
 export function buildPolySurfacePayload(sourceIds, snapshot) {
@@ -672,10 +684,10 @@ export function buildPolySurfacePayload(sourceIds, snapshot) {
     sources.push(id)
   }
   if (!isRecord(snapshot)) {
-    return fail('多重曲面需要内核快照（brepBase64/topology/mesh）。', 'surface-edit-invalid')
+    return fail('多重曲面需要内核快照（brep/topology/mesh）。', 'surface-edit-invalid')
   }
-  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
-    return fail('内核快照缺少 brepBase64；无法持久化精确 B-Rep。', 'surface-edit-invalid')
+  if (!isBrepSnapshot(snapshot.brep)) {
+    return fail('内核快照缺少 brep{codec, dataBase64}；无法持久化精确 B-Rep。', 'surface-edit-invalid')
   }
   if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
     return fail('内核快照缺少 topology.faces。', 'surface-edit-invalid')
@@ -694,7 +706,7 @@ export function buildPolySurfacePayload(sourceIds, snapshot) {
     payload: {
       kind: 'polysurface',
       sources,
-      brepBase64: snapshot.brepBase64,
+      brep: snapshot.brep,
       topology: snapshot.topology,
       mesh: snapshot.mesh,
       area: snapshot.area,
@@ -1224,15 +1236,15 @@ export function resolveNetworkSurfaceSpec(geoState) {
  * 原生曲线网结果快照 → `polysurface` 创建 payload（P274）。
  *
  * `sources` 为空：这张面来自曲线，不是某个曲面对象的派生；几何真值以
- * `brepBase64` 为准（与 P259 的 BRep restore 同语义）。字段缺失/无效直接
+ * `brep`（`{codec, dataBase64}`）为准（与 P259 的 BRep restore 同语义）。字段缺失/无效直接
  * 拒绝，不让半成品进文档。
  */
 export function buildNetworkSurfacePayload(snapshot) {
   if (!isRecord(snapshot)) {
-    return fail('曲线网建面需要原生快照（brepBase64/topology/mesh）。', 'surface-edit-invalid')
+    return fail('曲线网建面需要原生快照（brep/topology/mesh）。', 'surface-edit-invalid')
   }
-  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
-    return fail('原生曲线网快照缺少 brepBase64；无法持久化精确 B-Rep。', 'surface-edit-invalid')
+  if (!isBrepSnapshot(snapshot.brep)) {
+    return fail('原生曲线网快照缺少 brep{codec, dataBase64}；无法持久化精确 B-Rep。', 'surface-edit-invalid')
   }
   if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
     return fail('原生曲线网快照缺少 topology.faces。', 'surface-edit-invalid')
@@ -1254,7 +1266,7 @@ export function buildNetworkSurfacePayload(snapshot) {
     payload: {
       kind: 'polysurface',
       sources: [],
-      brepBase64: snapshot.brepBase64,
+      brep: snapshot.brep,
       topology: snapshot.topology,
       mesh: snapshot.mesh,
       area: snapshot.area,
@@ -1493,10 +1505,10 @@ export function suggestMatchSides(source, target) {
  */
 export function buildMatchSurfacePatch(source, snapshot) {
   if (!isRecord(snapshot)) {
-    return fail('曲面匹配需要原生快照（poles/brepBase64/网格）。', 'surface-edit-invalid')
+    return fail('曲面匹配需要原生快照（poles/brep/网格）。', 'surface-edit-invalid')
   }
-  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
-    return fail('原生匹配快照缺少 brepBase64；无法持久化精确 B-Rep。', 'surface-edit-invalid')
+  if (!isBrepSnapshot(snapshot.brep)) {
+    return fail('原生匹配快照缺少 brep{codec, dataBase64}；无法持久化精确 B-Rep。', 'surface-edit-invalid')
   }
   if (snapshot.valid !== true) {
     return fail('原生匹配快照 valid 不为 true；不能把无效面写进文档。', 'surface-edit-invalid')

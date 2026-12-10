@@ -332,7 +332,7 @@ test('多重曲面子对象框选（P261）：面重心 / 边折线中点，顶�
     id: 'sf-1',
     layerId: 'ly-1',
     sources: [],
-    brepBase64: 'AAAA',
+    brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' },
     topology: {
       solid: false,
       faces: [

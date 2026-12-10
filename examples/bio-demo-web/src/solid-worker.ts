@@ -38,8 +38,13 @@ import {
   errorFromUnknown,
   isFiniteNumber,
   isSolidKernelError,
+  brepCodecError,
+  brepDataCorruptionError,
+  brepGeometryInvalidError,
+  brepSnapshotImportError,
   lengthVec3,
   normalizeVec3,
+  OCCT_BREP_CODEC,
   parseGeoBrepChain,
   parseGeoBrepOp,
   parseGeoBrepSew,
@@ -2233,7 +2238,7 @@ function writeShapeBrep(oc: OcctModule, shape: OcctShape): Uint8Array {
 /** OCCT BREP 字节 → 形状（损坏/空形状报 422 `solid-import-failed`）。 */
 function readShapeBrep(oc: OcctModule, bytes: Uint8Array): OcctShape {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-    throw solidError('solid-invalid-parameter', 'BRep 快照 bytes 必须是非空 Uint8Array', 'bytes')
+    throw brepDataCorruptionError('BRep 快照字节必须是非空 Uint8Array')
   }
   const name = memfsName('r', 'brep')
   oc.FS.writeFile(name, bytes)
@@ -2244,11 +2249,7 @@ function readShapeBrep(oc: OcctModule, bytes: Uint8Array): OcctShape {
     const ok = oc.BRepTools.Read_2(shape, name, builder, progress)
     if (!ok || shape.IsNull()) {
       safeDelete(shape)
-      throw solidError(
-        'solid-import-failed',
-        'BRep 快照读取失败；字节可能损坏或不是 OCCT BREP 格式',
-        'bytes',
-      )
+      throw brepDataCorruptionError('BRep 读取失败；字节可能损坏或不是 OCCT BREP 文本')
     }
     return shape
   } finally {
@@ -2417,7 +2418,8 @@ function snapshotShape(oc: OcctModule, shape: OcctShape): GeoBrepSnapshot {
     throw solidError('solid-operation-failed', '多重曲面面积不是有限数，无法持久化')
   }
   return {
-    bytes: writeShapeBrep(oc, shape),
+    codec: OCCT_BREP_CODEC,
+    data: writeShapeBrep(oc, shape),
     topology: {
       solid: volume > 1e-12,
       faceAreas,
@@ -3290,9 +3292,14 @@ function applySurfaceChain(
         continue
       }
       if (step.type === 'brep') {
-        // P266：以持久化多重曲面的 B-Rep 字节作链底（S4 偏移/壳作用在多面 B-Rep 上）。
-        // `parseGeoBrepChain` 已经校验过非空/合法 base64/8 MB 上限，这里只解码。
-        stack.push(readShapeBrep(oc, decodeBase64(step.bytesBase64, `steps[${index}].bytesBase64`)))
+        // P266：以持久化多重曲面的 B-Rep 快照作链底（S4 偏移/壳作用在多面 B-Rep 上）。
+        // `parseGeoBrepChain` 只保证 codec 在已知列表里；wasm 后端还要拒绝别的
+        // 后端写的字节（`brepCodecError` → 422 solid-import-failed）。
+        const codecError = brepCodecError(step.codec, OCCT_BREP_CODEC)
+        if (codecError !== undefined) throw codecError
+        stack.push(
+          readShapeBrep(oc, decodeBase64(step.dataBase64, `steps[${index}].dataBase64`)),
+        )
         continue
       }
       if (step.type === 'trim') {
@@ -3590,13 +3597,31 @@ function opBrepCaptureFaces(oc: OcctModule, payload: unknown): unknown {
   }
 }
 
+/**
+ * 快照还原（P259）：**先判 codec**，再读字节。
+ *
+ * `codec` 不是本后端写出的 `occt-brep@1` 时直接 422 `solid-import-failed`，
+ * 不把别的后端的字节喂给 OCCT（不做"看起来像 BREP 就读"的隐式猜测）。
+ * 字节读不出是"数据损坏"；能读出但拓扑完全为空（无面/边/点）是"几何非法"——
+ * 两者同码不同文案。
+ *
+ * 注意：**纯边结果（section）是合法快照**（有边、没有面），不能按"面数 0"
+ * 判非法；只有面/边/顶点全为 0 才是空几何。
+ */
 function opBrepRestore(oc: OcctModule, payload: unknown): unknown {
   const record = requireRecord(payload, 'payload')
-  const bytes = record.bytes
-  if (!(bytes instanceof Uint8Array)) {
-    throw solidError('solid-invalid-parameter', 'bytes 必须是 Uint8Array', 'bytes')
+  const importError = brepSnapshotImportError(record, OCCT_BREP_CODEC)
+  if (importError !== undefined) throw importError
+  const shape = readShapeBrep(oc, record.data as Uint8Array)
+  if (
+    faceCountOf(oc, shape) === 0 &&
+    edgeCountOf(oc, shape) === 0 &&
+    vertexCountOf(oc, shape) === 0
+  ) {
+    safeDelete(shape)
+    throw brepGeometryInvalidError('BRep 读回后面/边/顶点全为空，不是可还原的 B-rep 快照')
   }
-  return finishBrep(oc, readShapeBrep(oc, bytes), 'polysurface')
+  return finishBrep(oc, shape, 'polysurface')
 }
 
 /* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */

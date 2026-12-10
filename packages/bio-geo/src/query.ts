@@ -38,6 +38,7 @@ import type {
   GeoOffsetSurfaceDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
+  GeoPolySurfaceBrepCodec,
   GeoPointDef,
   GeoRevolveSurfaceDef,
   GeoShellSurfaceDef,
@@ -1123,7 +1124,7 @@ function resolveBaseSurface(document: ArchDocument, def: GeoObjectDef): BaseSurf
         ok: false,
         reason:
           `多重曲面 ${def.id}（polysurface）是已持久化的多面 B-rep：` +
-          '显示用文档里的 mesh，精确几何用 brepBase64 还原，不走曲面重建链',
+          '显示用文档里的 mesh，精确几何用 brep（codec + dataBase64）还原，不走曲面重建链',
       }
     default:
       return { ok: false, reason: `对象 ${def.id} 是 ${def.kind}，不是曲面` }
@@ -1178,13 +1179,19 @@ export type GeoSurfaceChainStep =
    */
   | { type: 'control-net'; surface: ResolvedGeoNurbsSurface }
   /**
-   * 以已持久化的多重曲面 B-Rep 字节作链底（P266）。
+   * 以已持久化的多重曲面 B-Rep 快照作链底（P266）。
    *
-   * 多重曲面没有可重放的曲面链，几何真值就是 `brepBase64`；把它当成一种底
-   * 步骤后，S4 的 `offset-surface` / `shell-surface`（以及显示链）可以直接
-   * 作用在多面 B-Rep 上，不需要另立一套"多重曲面偏移"文档对象。
+   * 多重曲面没有可重放的曲面链，几何真值就是 `brep`；把它当成一种底步骤后，
+   * S4 的 `offset-surface` / `shell-surface`（以及显示链）可以直接作用在多面
+   * B-Rep 上，不需要另立一套"多重曲面偏移"文档对象。
+   *
+   * `codec` 原样透传：内核在还原前会判它是不是本后端写的，不匹配就 422。
    */
-  | { type: 'brep'; bytesBase64: string }
+  | {
+      type: 'brep'
+      codec: GeoPolySurfaceBrepCodec
+      dataBase64: string
+    }
   | {
       type: 'trim'
       keep: GeoTrimKeep
@@ -1310,7 +1317,13 @@ function resolveSurfaceChainAt(
     // 一个文档对象；`sources` 仍然只是历史，不参与几何重算。
     return {
       ok: true,
-      steps: [{ type: 'brep', bytesBase64: object.brepBase64 }],
+      steps: [
+        {
+          type: 'brep',
+          codec: object.brep.codec,
+          dataBase64: object.brep.dataBase64,
+        },
+      ],
       sourceIds,
     }
   }

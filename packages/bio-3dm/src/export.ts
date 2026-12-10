@@ -605,7 +605,8 @@ function geometryFor(
       return geometryForCurve(object, warnings, description, disposer)
     case 'polysurface': {
       // P259：3dm 端没有“从 OCCT BREP 字节直接构造 Rhino Brep”的 API；能如实
-      // 落地的是**三角网格**。精确多面 B-Rep 仍在 .bio JSON 的 brepBase64 里，
+      // 落地的是**三角网格**。精确多面 B-Rep 仍在 .bio JSON 的 brep（codec +
+      // dataBase64）里，
       // 这里显式告警，不伪装成 NURBS 多重曲面。
       const nested = object.mesh
       const decoded = decodeMeshBase64(
@@ -653,7 +654,7 @@ function geometryFor(
       }
       warnings.push(
         `多重曲面 ${object.id} 以三角网格导出为 3dm Mesh（${triangleCount} 三角）；` +
-          'Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brepBase64',
+          'Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brep{codec, dataBase64}',
       )
       return mesh
     }

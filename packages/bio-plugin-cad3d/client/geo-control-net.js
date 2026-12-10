@@ -56,6 +56,17 @@ export const DEFAULT_CONTROL_NET_POLES = Object.freeze([
 
 import { isSurfaceObject } from './geo-model.js'
 
+/** 文档快照 `{codec, dataBase64}` 的形状复核（没有 codec 不猜）。 */
+function isBrepSnapshot(value) {
+  return (
+    isRecord(value) &&
+    typeof value.codec === 'string' &&
+    value.codec !== '' &&
+    typeof value.dataBase64 === 'string' &&
+    value.dataBase64 !== ''
+  )
+}
+
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -601,9 +612,9 @@ export function createControlNetSession(options = {}) {
       state.busy = false
       if (!result.ok) return setError(result.message, result.code)
       const snapshot = result.payload?.snapshot
-      if (!isRecord(snapshot) || typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
+      if (!isRecord(snapshot) || !isBrepSnapshot(snapshot.brep)) {
         return setError(
-          '原生 sidecar 返回的曲线网结果无法识别（缺 brepBase64/网格快照）。',
+          '原生 sidecar 返回的曲线网结果无法识别（缺 brep{codec, dataBase64}/网格快照）。',
           'native-surface-invalid',
         )
       }
@@ -634,12 +645,11 @@ export function createControlNetSession(options = {}) {
       const snapshot = result.payload?.snapshot
       if (
         !isRecord(snapshot) ||
-        typeof snapshot.brepBase64 !== 'string' ||
-        snapshot.brepBase64 === '' ||
+        !isBrepSnapshot(snapshot.brep) ||
         !Array.isArray(snapshot.poles)
       ) {
         return setError(
-          '原生 sidecar 返回的匹配结果无法识别（缺 brepBase64/poles 快照）。',
+          '原生 sidecar 返回的匹配结果无法识别（缺 brep{codec, dataBase64}/poles 快照）。',
           'native-surface-invalid',
         )
       }

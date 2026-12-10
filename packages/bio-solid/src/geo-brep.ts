@@ -22,8 +22,14 @@ import { solidError } from './errors.ts'
 import { isFiniteNumber, lengthVec3 } from './geometry.ts'
 import { SOLID_MAX_CHAIN_BREP_BYTES } from './limits.ts'
 import { parseGeoSurfaceSpec } from './geo-surface.ts'
+import {
+  GEO_BREP_CODECS,
+  isGeoBrepCodec,
+} from './types.ts'
 import type {
   GeoBrepChainStep,
+  GeoBrepCodec,
+  GeoBrepSnapshot,
   GeoBrepOp,
   GeoTrimCurveCutter,
   GeoTrimCurveKeep,
@@ -42,6 +48,89 @@ export const GEO_BREP_KINDS = [
   'thicken',
   'section',
 ] as const
+
+/**
+ * wasm / native 两个 OCCT 后端写出的快照 codec。
+ *
+ * 两个后端都落 OCCT `BRepTools::Write` 文本，所以**同一个 codec**；geom 后端
+ * 将来写 `geom-brep@1`，互不读取对方的字节。
+ */
+export const OCCT_BREP_CODEC: GeoBrepCodec = 'occt-brep@1'
+
+/**
+ * 快照 import 失败（422）：codec 缺失/未知/不匹配，或 `data` 不是非空字节。
+ *
+ * 返回 `undefined` 表示"codec 与数据形状都通过"，调用方继续读字节。放在这里
+ * 是因为 wasm worker、native 客户端与 HTTP 层都要给出**同一套** codec 失败
+ * 文案；各写一份必然漂移。
+ *
+ * 注意：这里只判形状，不判几何。字节读不出/读回后无面由调用方按"数据损坏"
+ * 或"几何非法"再报，同样是 `solid-import-failed`（422）。
+ */
+export function brepCodecError(
+  codec: unknown,
+  backendCodec: GeoBrepCodec,
+): SolidKernelError | undefined {
+  if (codec === undefined || codec === null) {
+    return solidError(
+      'solid-import-failed',
+      `快照缺少 codec（可选 ${GEO_BREP_CODECS.join(' / ')}）；旧版快照/文档不做隐式迁移，` +
+        '请重新捕获或显式迁移。',
+      'codec',
+    )
+  }
+  if (!isGeoBrepCodec(codec)) {
+    return solidError(
+      'solid-import-failed',
+      `快照 codec=${String(codec)} 不是已知的 B-rep codec（可选 ${GEO_BREP_CODECS.join(' / ')}）`,
+      'codec',
+    )
+  }
+  if (codec !== backendCodec) {
+    return solidError(
+      'solid-import-failed',
+      `快照 codec=${codec}，当前后端 ${backendCodec}；codec 不一致，无法还原`,
+      'codec',
+    )
+  }
+  return undefined
+}
+
+export function brepSnapshotImportError(
+  snapshot: { readonly codec?: unknown; readonly data?: unknown },
+  backendCodec: GeoBrepCodec,
+): SolidKernelError | undefined {
+  const codecError = brepCodecError(snapshot.codec, backendCodec)
+  if (codecError !== undefined) return codecError
+  if (!(snapshot.data instanceof Uint8Array) || snapshot.data.byteLength === 0) {
+    return solidError('solid-import-failed', '快照数据损坏：data 必须是非空字节数组', 'data')
+  }
+  return undefined
+}
+
+/**
+ * 构造 `restoreGeoBrep` 的最小快照输入。
+ *
+ * `restoreGeoBrep(snapshot)` 的契约收整个 {@link GeoBrepSnapshot}，但还原只
+ * 读取 `codec`/`data`：拓扑、网格、面积只服务文档显示。从原生结果或文档快照
+ * 还原时用这个构造器，避免调用方为了过类型检查伪造一堆不参与还原的字段。
+ */
+export function brepRestoreInput(
+  codec: GeoBrepCodec,
+  data: Uint8Array,
+): GeoBrepSnapshot {
+  return { codec, data } as GeoBrepSnapshot
+}
+
+/** 快照字节损坏/格式不对（422，`solid-import-failed`）。 */
+export function brepDataCorruptionError(detail: string): SolidKernelError {
+  return solidError('solid-import-failed', `快照数据损坏：${detail}`, 'data')
+}
+
+/** 快照字节能读出形状、但几何非法（422，`solid-import-failed`）。 */
+export function brepGeometryInvalidError(detail: string): SolidKernelError {
+  return solidError('solid-import-failed', `快照几何非法：${detail}`, 'data')
+}
 
 /** 解析结果：成功给出规范化后的操作，失败给出契约错误。 */
 export type GeoBrepOpParseResult =
@@ -549,27 +638,38 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
       continue
     }
     if (type === 'brep') {
-      const bytesBase64 = step.bytesBase64
-      if (typeof bytesBase64 !== 'string' || bytesBase64.length === 0) {
+      const codec = step.codec
+      if (!isGeoBrepCodec(codec)) {
         return fail(
           solidError(
             'solid-invalid-parameter',
-            `steps[${index}].bytesBase64 必须是非空字符串（多重曲面 B-Rep 字节的 base64）`,
-            `steps[${index}].bytesBase64`,
+            `steps[${index}].codec 必须是已知的 B-rep 快照 codec（${GEO_BREP_CODECS.join(' / ')}，` +
+              `当前 ${String(codec)}）`,
+            `steps[${index}].codec`,
+          ),
+        )
+      }
+      const dataBase64 = step.dataBase64
+      if (typeof dataBase64 !== 'string' || dataBase64.length === 0) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].dataBase64 必须是非空字符串（多重曲面 B-Rep 快照字节的 base64）`,
+            `steps[${index}].dataBase64`,
           ),
         )
       }
       let decoded: Uint8Array
       try {
-        decoded = decodeBase64(bytesBase64, `steps[${index}].bytesBase64`)
+        decoded = decodeBase64(dataBase64, `steps[${index}].dataBase64`)
       } catch (error) {
         // decodeBase64 抛的是 solid-invalid-parameter，带上链内位置再抛。
         const message = error instanceof Error ? error.message : String(error)
         return fail(
           solidError(
             'solid-invalid-parameter',
-            `steps[${index}].bytesBase64 不是合法 base64：${message}`,
-            `steps[${index}].bytesBase64`,
+            `steps[${index}].dataBase64 不是合法 base64：${message}`,
+            `steps[${index}].dataBase64`,
           ),
         )
       }
@@ -577,9 +677,9 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
         return fail(
           solidError(
             'solid-invalid-parameter',
-            `steps[${index}].bytesBase64 解码后 ${decoded.byteLength} 字节，超过重建链上限 ` +
+            `steps[${index}].dataBase64 解码后 ${decoded.byteLength} 字节，超过重建链上限 ` +
               `${SOLID_MAX_CHAIN_BREP_BYTES}；多重曲面 B-Rep 已在文档层限制在 8 MB`,
-            `steps[${index}].bytesBase64`,
+            `steps[${index}].dataBase64`,
           ),
         )
       }
@@ -592,7 +692,7 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
           ),
         )
       }
-      steps.push({ type: 'brep', bytesBase64 })
+      steps.push({ type: 'brep', codec, dataBase64 })
       depth += 1
       lastKind = type
       continue

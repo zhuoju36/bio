@@ -845,6 +845,7 @@ describe('NativeOcctKernel 生命周期', () => {
 describe('NativeOcctKernel MeshToNURBS（P262）', () => {
   const meshBrep: NativeMeshBrepResult = {
     shapeId: 'shape-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([1, 2, 3]),
     byteLength: 3,
     inputTriangleCount: 1,
@@ -926,6 +927,7 @@ describe('NativeOcctKernel MeshToNURBS（P262）', () => {
 describe('NativeOcctKernel 边圆角（P269）', () => {
   const result: NativeBrepFilletResult = {
     shapeId: 'shape-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([1, 2, 3]),
     byteLength: 3,
     faceCount: 8,
@@ -1006,6 +1008,7 @@ describe('NativeOcctKernel 边圆角（P269）', () => {
 describe('NativeOcctKernel 面级反修剪（P307 brepUntrim）', () => {
   const untrimResult: NativeBrepUntrimResult = {
     shapeId: 'shape-untrim-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([1, 2, 3]),
     byteLength: 3,
     faceCount: 2,
@@ -1096,6 +1099,7 @@ describe('NativeOcctKernel 面级反修剪（P307 brepUntrim）', () => {
 describe('NativeOcctKernel 曲线网建面（P274 surfaceNetwork）', () => {
   const networkResult: NativeNetworkSurfaceResult = {
     shapeId: 'shape-network-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([1, 2, 3]),
     byteLength: 3,
     faceCount: 1,
@@ -1205,6 +1209,7 @@ describe('NativeOcctKernel 曲线网建面（P274 surfaceNetwork）', () => {
 describe('NativeOcctKernel 曲面匹配（P306 surfaceMatch）', () => {
   const matchResult: NativeMatchSurfaceResult = {
     shapeId: 'shape-match-1',
+    codec: 'occt-brep@1',
     bytes: Uint8Array.from([1, 2, 3]),
     byteLength: 3,
     faceCount: 1,

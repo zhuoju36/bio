@@ -57,6 +57,7 @@ function fakeResult(overrides: Partial<NativeBrepImportResult> = {}): NativeBrep
   const indices = new Uint32Array([0, 1, 2])
   return {
     shapeId: 'brep-import',
+    codec: 'occt-brep@1',
     bytes: new TextEncoder().encode('CASCADE Topology V1, (c) Matra-Datavision\n'),
     byteLength: 0,
     inputFaceCount: 1,

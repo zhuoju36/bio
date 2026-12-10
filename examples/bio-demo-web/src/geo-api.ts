@@ -41,6 +41,7 @@ import {
   resolvePoint,
   resolveSurfaceChain,
   serializeArchDocument,
+  GEO_POLYSURFACE_BREP_CODECS,
   splineToNurbs,
   validateArchDocument,
   withCounterBumped,
@@ -58,6 +59,7 @@ import type {
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoPolySurfaceBrep,
   GeoPolySurfaceEditStep,
   GeoPolySurfaceTopology,
   GeoStyle,
@@ -227,7 +229,7 @@ export interface GeoService {
   /** `POST /api/geo/selection-sets`：`{actions:[…]}`，一次动作数组 = 一条 undo。 */
   selectionSetBatch(body: unknown, options?: GeoWriteOptions): GeoApiResponse
   /**
-   * `POST /api/geo/polysurfaces/recapture`：`{id, brepBase64, topology, mesh, area,
+   * `POST /api/geo/polysurfaces/recapture`：`{id, brep, topology, mesh, area,
    * bounds, valid}`。
    *
    * 面级编辑后的**重建**入口（P266）：用内核重新捕获的完整快照替换多重曲面的
@@ -626,7 +628,7 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   polysurface: [
     'kind',
     'sources',
-    'brepBase64',
+    'brep',
     'topology',
     'mesh',
     'area',
@@ -955,7 +957,7 @@ type CreateSpec =
   | {
       readonly kind: 'polysurface'
       readonly sources: readonly GeoObjectId[]
-      readonly brepBase64: string
+      readonly brep: GeoPolySurfaceBrep
       readonly topology: GeoPolySurfaceTopology
       readonly mesh: GeoMeshInput
       readonly area: number
@@ -1160,6 +1162,58 @@ function fail(message: string, field?: string): ParseFailure {
  */
 function semanticFailure(message: string, field: string): ParseFailure {
   return { ok: false, message, field, status: 422, code: 'geo-nurbs-curve-invalid' }
+}
+
+/** 多重曲面快照 import 失败（422 `solid-import-failed`）：codec/数据不是参数语法问题。 */
+function brepImportFailure(message: string, field?: string): ParseFailure {
+  const failure: { ok: false; message: string; field?: string; status: number; code: string } = {
+    ok: false,
+    message,
+    status: 422,
+    code: 'solid-import-failed',
+  }
+  if (field !== undefined) failure.field = field
+  return failure
+}
+
+/**
+ * 多重曲面快照 `{codec, dataBase64}` 的 HTTP 形状校验。
+ *
+ * 只判"能不能读"（codec 已知、base64 非空且解得出）；字节里是不是合法 B-rep、
+ * 几何是否有效由内核与文档校验器判。旧文档的裸 `brepBase64`（没有 codec）
+ * 在这里明确 422，**不做**"没有 codec 就当 occt-brep@1"的隐式兜底。
+ */
+function parsePolySurfaceBrep(value: unknown): ParseResult<GeoPolySurfaceBrep> {
+  if (!isRecord(value)) {
+    return fail('brep 必须是 {codec, dataBase64} 对象（B-rep 快照）', 'brep')
+  }
+  const codec = value['codec']
+  if (codec === undefined) {
+    return brepImportFailure(
+      `brep 缺少 codec（可选 ${GEO_POLYSURFACE_BREP_CODECS.join(' / ')}）；旧快照不做隐式迁移`,
+      'brep.codec',
+    )
+  }
+  if (
+    typeof codec !== 'string' ||
+    !(GEO_POLYSURFACE_BREP_CODECS as readonly string[]).includes(codec)
+  ) {
+    return brepImportFailure(
+      `brep.codec=${String(codec)} 不是已知的 B-rep codec（可选 ${GEO_POLYSURFACE_BREP_CODECS.join(' / ')}）`,
+      'brep.codec',
+    )
+  }
+  const dataBase64 = value['dataBase64']
+  if (typeof dataBase64 !== 'string' || dataBase64.length === 0) {
+    return brepImportFailure(
+      '快照数据损坏：brep.dataBase64 必须是非空字符串（B-rep 快照字节的 base64）',
+      'brep.dataBase64',
+    )
+  }
+  return okay({
+    codec: codec as GeoPolySurfaceBrep['codec'],
+    dataBase64,
+  })
 }
 
 function okay<T>(value: T): ParseResult<T> {
@@ -2682,10 +2736,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         if (!parsedSources.ok) return parsedSources
         sources = parsedSources.value
       }
-      const brepBase64 = body['brepBase64']
-      if (typeof brepBase64 !== 'string' || brepBase64.length === 0) {
-        return fail('brepBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'brepBase64')
-      }
+      const brep = parsePolySurfaceBrep(body['brep'])
+      if (!brep.ok) return brep
       const topology = parsePolySurfaceTopology(body['topology'], 'topology')
       if (!topology.ok) return topology
       const meshRecord = body['mesh']
@@ -2714,7 +2766,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       const base = {
         kind,
         sources,
-        brepBase64,
+        brep: brep.value,
         topology: topology.value,
         mesh: mesh.value,
         area,
@@ -4121,7 +4173,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       case 'polysurface':
         return store.createPolySurface({
           sources: spec.sources,
-          brepBase64: spec.brepBase64,
+          brep: spec.brep,
           topology: spec.topology,
           mesh: spec.mesh,
           area: spec.area,
@@ -4523,7 +4575,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (blocked !== undefined) return blocked
     const unknownKey = firstUnknownKey(body, [
       'id',
-      'brepBase64',
+      'brep',
       'topology',
       'mesh',
       'area',
@@ -4532,7 +4584,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     ])
     if (unknownKey !== undefined) {
       return badRequest(
-        `重建多重曲面不接受字段 ${unknownKey}；只接受 id/brepBase64/topology/mesh/area/bounds/valid`,
+        `重建多重曲面不接受字段 ${unknownKey}；只接受 id/brep/topology/mesh/area/bounds/valid`,
         unknownKey,
       )
     }
@@ -4550,10 +4602,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         'id',
       )
     }
-    const brepBase64 = body['brepBase64']
-    if (typeof brepBase64 !== 'string' || brepBase64 === '') {
-      return badRequest('brepBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'brepBase64')
-    }
+    const brep = parsePolySurfaceBrep(body['brep'])
+    if (!brep.ok) return parseFailureResponse(brep)
     const topology = parsePolySurfaceTopology(body['topology'], 'topology')
     if (!topology.ok) return badRequest(topology.message, topology.field)
     const meshRecord = body['mesh']
@@ -4579,7 +4629,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     try {
       store.recapturePolySurface(parsedId.value, {
-        brepBase64,
+        brep: brep.value,
         topology: topology.value,
         mesh: mesh.value,
         area,

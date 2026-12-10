@@ -2969,9 +2969,10 @@ test('多重曲面（P259）：BRep/拓扑/网格落文档、一条 undo、保�
   const base = store.createPlanarSurface(boundary)
   const before = store.document
   const brepBase64 = Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64')
+  const brep = { codec: 'occt-brep@1' as const, dataBase64: brepBase64 }
   const id = store.createPolySurface({
     sources: [base],
-    brepBase64,
+    brep,
     topology: {
       solid: false,
       faces: [{ area: 16 }],
@@ -2996,7 +2997,7 @@ test('多重曲面（P259）：BRep/拓扑/网格落文档、一条 undo、保�
   const object = findGeoObject(document, id)
   assert.ok(object?.kind === 'polysurface')
   assert.deepEqual(object.sources, [base])
-  assert.equal(object.brepBase64, brepBase64)
+  assert.deepEqual(object.brep, brep)
   assert.equal(object.topology.faces.length, 1)
   assert.equal(object.topology.edges[1]?.points[1]?.[1], 4)
   assert.equal(object.mesh.triangleCount, 2)
@@ -3018,7 +3019,7 @@ test('多重曲面（P259）：BRep/拓扑/网格落文档、一条 undo、保�
   assert.equal(reopened.objects.length, document.objects.length)
   const roundTrip = findGeoObject(reopened, id)
   assert.ok(roundTrip?.kind === 'polysurface')
-  assert.equal(roundTrip.brepBase64, brepBase64)
+  assert.deepEqual(roundTrip.brep, brep)
   assert.equal(roundTrip.mesh.triangleCount, 2)
 
   // 一条 undo 回到创建前（对象、计数器、面积都不残留）。
@@ -3034,7 +3035,7 @@ test('多重曲面（P261）：逐面 triangleCount 与 faceColors patch / 保�
   const store = new GeoStore()
   const brepBase64 = Buffer.from('fake-brep-p261').toString('base64')
   const id = store.createPolySurface({
-    brepBase64,
+    brep: { codec: 'occt-brep@1', dataBase64: brepBase64 },
     topology: {
       solid: false,
       faces: [
@@ -3089,13 +3090,14 @@ test('多重曲面（P261）：逐面 triangleCount 与 faceColors patch / 保�
 test('多重曲面（P266）：重建快照一条 undo，保留样式/溯源并按新面数裁剪逐面颜色', () => {
   const store = new GeoStore()
   const brepBase64 = Buffer.from('fake-brep-p266').toString('base64')
+  const brep = { codec: 'occt-brep@1' as const, dataBase64: brepBase64 }
   const meshOf = (withNormals: number | undefined) => ({
     positions: Float32Array.from([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
     indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
     ...(withNormals === undefined ? {} : { normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]) }),
   })
   const id = store.createPolySurface({
-    brepBase64,
+    brep,
     topology: {
       solid: false,
       faces: [
@@ -3119,7 +3121,10 @@ test('多重曲面（P266）：重建快照一条 undo，保留样式/溯源并�
 
   // 重建：面数从 2 → 1（内核重写了 B-Rep），面积一起变。
   store.recapturePolySurface(id, {
-    brepBase64: Buffer.from('fake-brep-p266-rebuilt').toString('base64'),
+    brep: {
+      codec: 'occt-brep@1',
+      dataBase64: Buffer.from('fake-brep-p266-rebuilt').toString('base64'),
+    },
     topology: {
       solid: false,
       faces: [{ area: 25, triangleCount: 2 }],
@@ -3158,7 +3163,7 @@ test('多重曲面（P266）：重建快照一条 undo，保留样式/溯源并�
   const pointId = store.createPoint([0, 0, 0])
   assert.throws(() =>
     store.recapturePolySurface(pointId, {
-      brepBase64,
+      brep,
       topology: { solid: false, faces: [{ area: 1 }], edges: [] },
       mesh: meshOf(undefined),
       area: 1,

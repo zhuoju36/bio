@@ -751,7 +751,7 @@ test('P259 多重曲面：≥1 个曲面可用、payload 带 BRep/拓扑/网格�
   assert.match(surfacePolySurfaceReason({ ...state, selectedIds: [], selectedId: null }, kernel), /至少 1 个曲面/)
 
   const snapshot = {
-    brepBase64: 'ZmFrZQ==',
+    brep: { codec: 'occt-brep@1', dataBase64: 'ZmFrZQ==' },
     topology: {
       solid: false,
       faces: [{ area: 8 }],
@@ -766,12 +766,12 @@ test('P259 多重曲面：≥1 个曲面可用、payload 带 BRep/拓扑/网格�
   assert.equal(built.ok, true)
   assert.equal(built.payload.kind, 'polysurface')
   assert.deepEqual(built.payload.sources, ['sf-1'])
-  assert.equal(built.payload.brepBase64, 'ZmFrZQ==')
+  assert.equal(built.payload.brep.dataBase64, 'ZmFrZQ==')
   assert.equal(built.payload.area, 8)
   assert.equal(built.payload.valid, true)
-  // 空来源 / 缺 brepBase64 / 缺 mesh 都必须在发请求前拒绝。
+  // 空来源 / 缺 brep / 缺 mesh 都必须在发请求前拒绝。
   assert.equal(buildPolySurfacePayload([], snapshot).ok, false)
-  assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, brepBase64: '' }).ok, false)
+  assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, brep: { codec: 'occt-brep@1', dataBase64: '' } }).ok, false)
   assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, mesh: null }).ok, false)
   assert.equal(buildPolySurfacePayload(['sf-1', 'sf-1'], snapshot).ok, false)
 })
@@ -1059,7 +1059,7 @@ test('P274 resolveNetworkSurfaceSpec：2/3/4 条开放曲线；4 条给 uCount=2
 
 test('P274 buildNetworkSurfacePayload：sources 为空、BRep/拓扑/网格必填、valid 必 true', () => {
   const snapshot = {
-    brepBase64: 'QUJD',
+    brep: { codec: 'occt-brep@1', dataBase64: 'QUJD' },
     topology: { solid: false, faces: [{ area: 1, triangleCount: 2 }], edges: [] },
     mesh: { positionsBase64: 'AAAA', indicesBase64: 'AAAA', triangleCount: 2, vertexCount: 4 },
     area: 1,
@@ -1070,12 +1070,12 @@ test('P274 buildNetworkSurfacePayload：sources 为空、BRep/拓扑/网格必�
   assert.equal(built.ok, true)
   assert.equal(built.payload.kind, 'polysurface')
   assert.deepEqual(built.payload.sources, [])
-  assert.equal(built.payload.brepBase64, 'QUJD')
+  assert.equal(built.payload.brep.dataBase64, 'QUJD')
   assert.equal(built.payload.valid, true)
 
   for (const bad of [
     null,
-    { ...snapshot, brepBase64: '' },
+    { ...snapshot, brep: { codec: 'occt-brep@1', dataBase64: '' } },
     { ...snapshot, topology: null },
     { ...snapshot, mesh: null },
     { ...snapshot, area: 0 },
@@ -1115,7 +1115,7 @@ const NURBS_B = {
 
 function matchSnapshot(overrides = {}) {
   return {
-    brepBase64: 'ZmFrZQ==',
+    brep: { codec: 'occt-brep@1', dataBase64: 'ZmFrZQ==' },
     valid: true,
     poles: [
       [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
@@ -1285,7 +1285,7 @@ test('P306 buildMatchSurfacePatch：只改极点；形状/有效性/缺字段都
 
   assert.equal(buildMatchSurfacePatch(source, null).ok, false)
   assert.equal(
-    buildMatchSurfacePatch(source, matchSnapshot({ brepBase64: '' })).ok,
+    buildMatchSurfacePatch(source, matchSnapshot({ brep: { codec: 'occt-brep@1', dataBase64: '' } })).ok,
     false,
   )
   assert.equal(buildMatchSurfacePatch(source, matchSnapshot({ valid: false })).ok, false)

@@ -76,7 +76,8 @@ const FAKE_MESH: MeshData = {
 
 /** 假快照：BRep 字节用固定 ASCII，拓扑/网格与 FAKE_MESH 同口径。 */
 const FAKE_SNAPSHOT: GeoBrepSnapshot = {
-  bytes: new TextEncoder().encode('fake-brep-bytes'),
+  codec: 'occt-brep@1',
+  data: new TextEncoder().encode('fake-brep-bytes'),
   topology: {
     solid: false,
     faceAreas: [3, 3],
@@ -95,6 +96,12 @@ const FAKE_SNAPSHOT: GeoBrepSnapshot = {
   edgeCount: 2,
   vertexCount: 4,
 }
+
+/** 还原请求体：文档层存下的 `{codec, dataBase64}`。 */
+const SNAPSHOT_BODY = {
+  codec: 'occt-brep@1',
+  dataBase64: Buffer.from('fake-brep-bytes').toString('base64'),
+} as const
 
 /** 假内核的确定性结果：不追求几何正确，只要求沿 kind 可区分、可断言。 */
 function resultFor(op: GeoBrepOp, sequence: number): GeoBrepResult {
@@ -141,7 +148,7 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   readonly captured: { kind: 'brep' | 'surface' | 'face' | 'faces'; id: string }[] = []
   /** 多面提取：记录面号集合（P266）。 */
   readonly capturedFaces: { brepId: string; faceIds: readonly number[] }[] = []
-  readonly restored: Uint8Array[] = []
+  readonly restored: GeoBrepSnapshot[] = []
   readonly disposed: string[] = []
   /** true = 模拟"已经 dispose 过"（内核回 false）。 */
   disposeMiss = false
@@ -247,9 +254,9 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
     return FAKE_SNAPSHOT
   }
 
-  async restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult> {
+  async restoreGeoBrep(snapshot: GeoBrepSnapshot): Promise<GeoBrepResult> {
     this.#guard()
-    this.restored.push(Uint8Array.from(bytes))
+    this.restored.push({ ...snapshot, data: Uint8Array.from(snapshot.data) })
     return {
       brepId: `brep-restore-${this.restored.length}`,
       kind: 'polysurface',
@@ -662,8 +669,9 @@ describe('B-rep 路由判定', () => {
     const { kernel, service } = makeService()
     const fromBrep = await service.snapshot({ brepId: 'brep-1' })
     assert.equal(fromBrep.status, 200)
-    assert.equal(typeof fromBrep.body['brepBase64'], 'string')
-    assert.equal((fromBrep.body['brepBase64'] as string).length > 0, true)
+    const brep = fromBrep.body['brep'] as { codec: string; dataBase64: string }
+    assert.equal(brep.codec, 'occt-brep@1')
+    assert.equal(brep.dataBase64.length > 0, true)
     const topology = fromBrep.body['topology'] as {
       solid: boolean
       faces: { area: number }[]
@@ -691,10 +699,9 @@ describe('B-rep 路由判定', () => {
 
   test('extract-face：restore → 捕获指定面 → dispose 临时 brep-N（P261）', async () => {
     const { kernel, service } = makeService()
-    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
-    const response = await service.extractFace({ bytesBase64, faceId: 1 })
+    const response = await service.extractFace({ ...SNAPSHOT_BODY, faceId: 1 })
     assert.equal(response.status, 200)
-    assert.equal(typeof response.body['brepBase64'], 'string')
+    assert.equal(typeof (response.body['brep'] as { dataBase64?: unknown }).dataBase64, 'string')
     const topology = response.body['topology'] as {
       faces: { area: number; triangleCount?: number }[]
     }
@@ -711,23 +718,21 @@ describe('B-rep 路由判定', () => {
 
   test('extract-face：非法 faceId/空字节 → 400 且不进内核', async () => {
     const { kernel, service } = makeService()
-    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
-    const badFace = await service.extractFace({ bytesBase64, faceId: -1 })
+    const badFace = await service.extractFace({ ...SNAPSHOT_BODY, faceId: -1 })
     assert.equal(badFace.status, 400)
     assert.equal(errorOf(badFace).field, 'faceId')
-    const badBytes = await service.extractFace({ bytesBase64: '', faceId: 0 })
-    assert.equal(badBytes.status, 400)
-    assert.equal(errorOf(badBytes).field, 'bytesBase64')
+    const badBytes = await service.extractFace({ ...SNAPSHOT_BODY, dataBase64: '', faceId: 0 })
+    assert.equal(badBytes.status, 422)
+    assert.equal(errorOf(badBytes).code, 'solid-import-failed')
     assert.equal(kernel.restored.length, 0)
     assert.equal(kernel.captured.length, 0)
   })
 
   test('extract-faces：一组面 → restore 一次、按组捕获、dispose 临时 brep-N（P266）', async () => {
     const { kernel, service } = makeService()
-    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
-    const response = await service.extractFaces({ bytesBase64, faceIds: [1] })
+    const response = await service.extractFaces({ ...SNAPSHOT_BODY, faceIds: [1] })
     assert.equal(response.status, 200)
-    assert.equal(typeof response.body['brepBase64'], 'string')
+    assert.equal(typeof (response.body['brep'] as { dataBase64?: unknown }).dataBase64, 'string')
     assert.deepEqual(kernel.capturedFaces, [{ brepId: 'brep-restore-1', faceIds: [1] }])
     // 面号本地升序：调用方给 [1] 与内核/文档口径一致。
     assert.deepEqual(kernel.disposed, ['brep-restore-1'])
@@ -736,21 +741,20 @@ describe('B-rep 路由判定', () => {
 
   test('extract-faces：空/重复/负数面号 → 400，且不进内核', async () => {
     const { kernel, service } = makeService()
-    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
     for (const faceIds of [[], [1, 1], [-1], ['0']]) {
-      const response = await service.extractFaces({ bytesBase64, faceIds })
+      const response = await service.extractFaces({ ...SNAPSHOT_BODY, faceIds })
       assert.equal(response.status, 400, JSON.stringify(faceIds))
       assert.equal(errorOf(response).field, 'faceIds')
     }
-    const badBytes = await service.extractFaces({ bytesBase64: '', faceIds: [0] })
-    assert.equal(badBytes.status, 400)
+    const badBytes = await service.extractFaces({ ...SNAPSHOT_BODY, dataBase64: '', faceIds: [0] })
+    assert.equal(badBytes.status, 422)
+    assert.equal(errorOf(badBytes).code, 'solid-import-failed')
     assert.equal(kernel.restored.length, 0)
   })
 
   test('split：每组一个快照、一次 restore；重叠/空组 → 400（P266）', async () => {
     const { kernel, service } = makeService()
-    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
-    const response = await service.splitFaces({ bytesBase64, faceGroups: [[0], [1]] })
+    const response = await service.splitFaces({ ...SNAPSHOT_BODY, faceGroups: [[0], [1]] })
     assert.equal(response.status, 200)
     const parts = response.body['parts'] as { faceIds: number[]; snapshot: unknown }[]
     assert.equal(parts.length, 2)
@@ -763,10 +767,10 @@ describe('B-rep 路由判定', () => {
     )
     assert.deepEqual(kernel.disposed, ['brep-restore-1'])
 
-    const overlap = await service.splitFaces({ bytesBase64, faceGroups: [[0, 1], [1]] })
+    const overlap = await service.splitFaces({ ...SNAPSHOT_BODY, faceGroups: [[0, 1], [1]] })
     assert.equal(overlap.status, 400)
     assert.equal(errorOf(overlap).code, 'solid-invalid-parameter')
-    const empty = await service.splitFaces({ bytesBase64, faceGroups: [] })
+    const empty = await service.splitFaces({ ...SNAPSHOT_BODY, faceGroups: [] })
     assert.equal(empty.status, 400)
     assert.equal(errorOf(empty).field, 'faceGroups')
     // 被拒的请求不再进内核（restore 次数保持 1）。
@@ -783,20 +787,33 @@ describe('B-rep 路由判定', () => {
     assert.equal(kernel.captured.length, 0)
   })
 
-  test('restore：bytesBase64 → 新 brep-N；坏 base64/空字节 400', async () => {
+  test('restore：{codec, dataBase64} → 新 brep-N；缺 codec/坏快照 422', async () => {
     const { kernel, service } = makeService()
-    const ok = await service.restore({
-      bytesBase64: Buffer.from('fake-brep-bytes').toString('base64'),
-    })
+    const ok = await service.restore({ ...SNAPSHOT_BODY })
     assert.equal(ok.status, 200)
     const result = resultOf(ok)
     assert.equal(result.brepId, 'brep-restore-1')
     assert.equal(result.kind, 'polysurface')
-    assert.deepEqual(Array.from(kernel.restored[0] ?? []), Array.from(Buffer.from('fake-brep-bytes')))
+    assert.equal(kernel.restored[0]?.codec, 'occt-brep@1')
+    assert.deepEqual(
+      Array.from(kernel.restored[0]?.data ?? []),
+      Array.from(Buffer.from('fake-brep-bytes')),
+    )
 
-    const missing = await service.restore({})
-    assert.equal(missing.status, 400)
-    assert.equal(errorOf(missing).code, 'solid-invalid-parameter')
+    // 旧文档只有 brepBase64/bytesBase64、没有 codec：明确 422，不按 occt 兜底。
+    const missing = await service.restore({ dataBase64: SNAPSHOT_BODY.dataBase64 })
+    assert.equal(missing.status, 422)
+    assert.equal(errorOf(missing).code, 'solid-import-failed')
+    assert.match(errorOf(missing).message, /codec/)
+    const unknown = await service.restore({ ...SNAPSHOT_BODY, codec: 'geom-brep@1' })
+    assert.equal(unknown.status, 422)
+    assert.match(errorOf(unknown).message, /occt-brep@1/)
+    assert.match(errorOf(unknown).message, /geom-brep@1/)
+    const corrupt = await service.restore({ ...SNAPSHOT_BODY, dataBase64: '***' })
+    assert.equal(corrupt.status, 422)
+    assert.equal(errorOf(corrupt).code, 'solid-import-failed')
+    assert.match(errorOf(corrupt).message, /数据损坏/)
+    assert.equal(kernel.restored.length, 1)
   })
 
   test('snapshot / restore 的内核错误按 httpStatusOf 映射', async () => {
@@ -804,7 +821,7 @@ describe('B-rep 路由判定', () => {
     kernel.failure = { code: 'solid-body-not-found', message: 'brep 不存在', field: 'brepId' }
     const snapshot = await service.snapshot({ brepId: 'brep-404' })
     assert.equal(snapshot.status, 404)
-    const restore = await service.restore({ bytesBase64: 'ZmFrZQ==' })
+    const restore = await service.restore({ ...SNAPSHOT_BODY })
     assert.equal(restore.status, 404)
   })
 

@@ -609,21 +609,56 @@ export interface GeoShellSurfaceDef {
 }
 
 /**
+ * 多重曲面快照的 codec 词表（谁写的这份 B-rep 字节）。
+ *
+ * 与 `@building-in-one/bio-solid` 的 `GEO_BREP_CODECS` 是**同一个词表**。依赖
+ * 方向是 solid → geo（`bio-geo` 零依赖，不能 import `bio-solid`），所以这里
+ * 保留一份副本；两边一旦分叉，文档层会接受内核不认识的 codec，必须在评审时
+ * 同步修改。
+ */
+export const GEO_POLYSURFACE_BREP_CODECS = ['occt-brep@1', 'geom-brep@1'] as const
+export type GeoPolySurfaceBrepCodec = (typeof GEO_POLYSURFACE_BREP_CODECS)[number]
+
+/** 是否是文档层认识的 B-rep 快照 codec。 */
+export function isGeoPolySurfaceBrepCodec(
+  value: unknown,
+): value is GeoPolySurfaceBrepCodec {
+  return (
+    typeof value === 'string' &&
+    (GEO_POLYSURFACE_BREP_CODECS as readonly string[]).includes(value)
+  )
+}
+
+/**
+ * 多重曲面的精确几何快照：`codec` + 字节（base64）。
+ *
+ * 为什么不是一个裸 `brepBase64` 字符串：字节本身不自描述。没有 codec 时，
+ * 读取方只能按"看起来像 OCCT BREP"去猜——换后端/换内核后这正是损坏数据的
+ * 源头。旧文档的 `brepBase64` **不再接受**（不做隐式迁移），读取时明确报错。
+ */
+export interface GeoPolySurfaceBrep {
+  /** 谁写的这份字节（`occt-brep@1` = OCCT `BRepTools::Write` 文本）。 */
+  readonly codec: GeoPolySurfaceBrepCodec
+  /** 快照字节的 base64；语义由 `codec` 决定。 */
+  readonly dataBase64: string
+}
+
+/**
  * 多重曲面（Polysurface，P259）：**持久化的多面 B-rep 文档对象**。
  *
  * 与 `joined-surface` 的区别：Join 只保存来源历史，显示/面积靠重建链实时重放；
- * 本对象把执行结果（OCCT BREP 字节 + face/edge 拓扑 + 显示网格）**落进文档**，
- * 保存/重开后不需要来源曲面仍在、也不需要重新执行 Join/Sew。
+ * 本对象把执行结果（codec + BRep 字节 + face/edge 拓扑 + 显示网格）**落进
+ * 文档**，保存/重开后不需要来源曲面仍在、也不需要重新执行 Join/Sew。
  *
  * 为什么同时存三份：
- *  - `brepBase64` 是精确的多面 B-rep（OCCT `BRepTools.Write` 字节），是几何的
- *    唯一真值，可交给内核 `restore` 后继续编辑/导出；
+ *  - `brep`（`{codec, dataBase64}`）是精确的多面 B-rep，是几何的唯一真值，
+ *    可交给内核 `restore` 后继续编辑/导出；`codec` 决定这份字节归谁读；
  *  - `topology` 是 face/edge 摘要（面积、边折线、相邻面），显示边界线、属性面板
  *    与统计不依赖内核，也能回答"这张多重曲面由几张面/几条边组成"；
  *  - `mesh` 是三角化显示网格（base64），保存/重开直接画，不要求内核在线。
  *
- * 限制（如实）：BRep 是 OCCT 私有文本格式，不是 Rhino/STEP 的交换格式；其它
- * CAD 读不了，3dm 导出目前只能落地三角网格（见 `bio-3dm` 告警）。
+ * 限制（如实）：`occt-brep@1` 是 OCCT 私有文本格式，不是 Rhino/STEP 的交换格式；
+ * 其它 CAD 读不了，3dm 导出目前只能落地三角网格（见 `bio-3dm` 告警）。
  */
 export interface GeoPolySurfaceFaceInfo {
   /** 面面积（m²，内核精确积分）。 */
@@ -683,7 +718,7 @@ export interface GeoPolySurfaceMesh {
  *    面板能回答"它来自谁、由哪几张面派生"，重建命令也能据此复核来源是否还在。
  *
  * 语义限制（如实）：历史是**记录**，不是重放。改来源对象不会自动改本对象
- * （几何真值仍是 `brepBase64`），要跟随来源请重新提取/分割。
+ * （几何真值仍是 `brep.dataBase64`），要跟随来源请重新提取/分割。
  */
 export interface GeoPolySurfaceEditStep {
   /**
@@ -701,7 +736,7 @@ export interface GeoPolySurfaceEditStep {
  * 多重曲面文档对象：多面 B-rep 的持久化快照。
  *
  * `sources` 是捕获时的来源曲面（Join/Sew 的输入）；从 BRep 快照恢复/导入的
- * 对象可以为空。来源只用于历史/删除保护，几何本身以 `brepBase64` 为准——改来源
+ * 对象可以为空。来源只用于历史/删除保护，几何本身以 `brep` 为准——改来源
  * 曲面不会改变本对象（这与 joined-surface 的"实时重放"语义相反，也是本对象
  * 能持久化精确 B-rep 的前提）。
  */
@@ -711,8 +746,8 @@ export interface GeoPolySurfaceDef {
   layerId: GeoLayerId
   /** 历史来源曲面 id（可为空；不参与几何重算）。 */
   sources: readonly GeoObjectId[]
-  /** OCCT `BRepTools.Write` 字节的 base64；多面 B-rep 的精确快照。 */
-  brepBase64: string
+  /** 精确几何快照：`codec` 决定字节语义，`dataBase64` 是字节本体。 */
+  brep: GeoPolySurfaceBrep
   /** face/edge 拓扑摘要（显示/统计/选择不依赖内核）。 */
   topology: GeoPolySurfaceTopology
   /** 三角化显示网格（保存/重开直接画）。 */

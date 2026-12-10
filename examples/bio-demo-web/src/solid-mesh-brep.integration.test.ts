@@ -18,6 +18,8 @@ import { after, before, describe, test } from 'node:test'
 
 import { NativeOcctSidecar } from '@building-in-one/bio-occt-native'
 
+import { brepRestoreInput } from '@building-in-one/bio-solid'
+
 import { SolidKernelClient } from './solid-kernel.ts'
 
 const BIN_ENV = 'BIO_OCCT_NATIVE_BIN'
@@ -79,7 +81,7 @@ describe('native MeshToNURBS → wasm polysurface（真机，P262）', () => {
     assert.equal(captured.solid, true)
     assert.equal(captured.valid, true)
 
-    const restored = await wasm.restoreGeoBrep(captured.bytes)
+    const restored = await wasm.restoreGeoBrep(brepRestoreInput(captured.codec, captured.bytes))
     assert.equal(restored.kind, 'polysurface')
     assert.equal(restored.faceCount, 6)
     assert.equal(restored.valid, true)
@@ -97,7 +99,7 @@ describe('native MeshToNURBS → wasm polysurface（真机，P262）', () => {
     assert.equal(snapshot.topology.faceAreas.length, 6)
     assert.ok(snapshot.topology.faceAreas.every((area) => Math.abs(area - 1) < 1e-9))
     assert.ok(snapshot.edgeCount >= 12)
-    assert.ok(snapshot.bytes.length > 0)
+    assert.ok(snapshot.data.length > 0)
     assert.ok(snapshot.mesh.indices.length > 0)
     await wasm.disposeGeoBrep(restored.brepId)
   })
@@ -109,7 +111,7 @@ describe('native MeshToNURBS → wasm polysurface（真机，P262）', () => {
     assert.equal(captured.solid, false)
     assert.equal(captured.closed, false)
 
-    const restored = await wasm.restoreGeoBrep(captured.bytes)
+    const restored = await wasm.restoreGeoBrep(brepRestoreInput(captured.codec, captured.bytes))
     assert.equal(restored.faceCount, 1)
     assert.equal(restored.valid, true)
     assert.ok(Math.abs(restored.area - 1) < 1e-9)
@@ -123,7 +125,7 @@ describe('native MeshToNURBS → wasm polysurface（真机，P262）', () => {
     skip: hasBinary ? false : SKIP_REASON,
   }, async () => {
     await assert.rejects(
-      () => wasm.restoreGeoBrep(new TextEncoder().encode('not a brep')),
+      () => wasm.restoreGeoBrep(brepRestoreInput('occt-brep@1', new TextEncoder().encode('not a brep'))),
       (error: unknown) => {
         const code = (error as { code?: string }).code
         assert.equal(code, 'solid-import-failed')

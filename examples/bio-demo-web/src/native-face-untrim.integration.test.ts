@@ -93,9 +93,9 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
     await kernel.close()
   })
 
-  /** 造一张被平面修剪过的 B 样条面，返回 BRep 字节与文档侧快照。 */
+  /** 造一张被平面修剪过的 B 样条面，返回文档侧快照（codec + dataBase64）。 */
   async function trimmedBsplineFixture(): Promise<{
-    bytesBase64: string
+    brep: { codec: string; dataBase64: string }
     area: number
     faceCount: number
   }> {
@@ -113,10 +113,17 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
     })
     aliveBreps.add(trimmed.brepId)
     const captured = await kernel.captureGeoBrep(trimmed.brepId)
-    assert.ok(captured.bytes.byteLength > 0, '捕获的 BRep 字节不能为空')
+    assert.ok(captured.data.byteLength > 0, '捕获的 BRep 字节不能为空')
+    assert.equal(captured.codec, 'occt-brep@1')
     assert.equal(captured.topology.solid, false, '修剪面是壳，不是实体')
-    const bytesBase64 = Buffer.from(captured.bytes).toString('base64')
-    return { bytesBase64, area: captured.area, faceCount: captured.faceCount }
+    return {
+      brep: {
+        codec: captured.codec,
+        dataBase64: Buffer.from(captured.data).toString('base64'),
+      },
+      area: captured.area,
+      faceCount: captured.faceCount,
+    }
   }
 
   test(
@@ -127,7 +134,7 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
       const service = makeService()
       try {
         const response = await service.untrimFace({
-          bytesBase64: fixture.bytesBase64,
+          ...fixture.brep,
           faceId: 0,
         })
         assert.equal(response.status, 200, JSON.stringify(response.body))
@@ -154,7 +161,9 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
         // 自然域通常超出原修剪边界 → 壳开放；closed 必须与自由边数自洽。
         const freeEdges = Number(snapshot['freeEdgeCount'])
         assert.equal(snapshot['closed'], freeEdges === 0)
-        assert.ok(typeof snapshot['brepBase64'] === 'string' && snapshot['brepBase64'] !== '')
+        const brep = snapshot['brep'] as { codec?: string; dataBase64?: string }
+        assert.equal(brep.codec, 'occt-brep@1')
+        assert.ok(typeof brep.dataBase64 === 'string' && brep.dataBase64 !== '')
         assert.ok(Array.isArray((snapshot['topology'] as { faces: unknown[] }).faces))
       } finally {
         await service.close()
@@ -169,11 +178,11 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
       const fixture = await trimmedBsplineFixture()
       const service = makeService()
       try {
-        const first = await service.untrimFace({ bytesBase64: fixture.bytesBase64, faceId: 0 })
+        const first = await service.untrimFace({ ...fixture.brep, faceId: 0 })
         assert.equal(first.status, 200, JSON.stringify(first.body))
         const snapshot = first.body['snapshot'] as Record<string, unknown>
         const second = await service.untrimFace({
-          bytesBase64: snapshot['brepBase64'],
+          ...(snapshot['brep'] as { codec: string; dataBase64: string }),
           faceId: 0,
         })
         assert.equal(second.status, 422)
@@ -196,7 +205,8 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
       const service = makeService()
       try {
         const response = await service.untrimFace({
-          bytesBase64: Buffer.from(captured.bytes).toString('base64'),
+          codec: captured.codec,
+          dataBase64: Buffer.from(captured.data).toString('base64'),
           faceId: 0,
         })
         assert.equal(response.status, 422)
@@ -217,7 +227,7 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
       const service = makeService()
       try {
         const response = await service.untrimFace({
-          bytesBase64: fixture.bytesBase64,
+          ...fixture.brep,
           faceId: 99,
         })
         assert.equal(response.status, 400)
@@ -229,7 +239,7 @@ describe('P307 面级 Untrim（真机：wasm 造面 + native sidecar 反修剪�
 
       const noBinary = makeService({ [BIN_ENV]: undefined })
       const missing = await noBinary.untrimFace({
-        bytesBase64: fixture.bytesBase64,
+        ...fixture.brep,
         faceId: 0,
       })
       assert.equal(missing.status, 503)

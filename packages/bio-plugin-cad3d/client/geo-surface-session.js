@@ -161,9 +161,11 @@ export function surfaceChainSteps(payload) {
       continue
     }
     if (step.type === 'brep') {
-      // P266：多重曲面的链底（持久化 B-Rep 字节）；S4 偏移/壳直接作用在它上面。
-      if (typeof step.bytesBase64 !== 'string' || step.bytesBase64 === '') return null
-      steps.push({ type: 'brep', bytesBase64: step.bytesBase64 })
+      // P266：多重曲面的链底（持久化 B-Rep 快照）；S4 偏移/壳直接作用在它上面。
+      // codec 原样透传：内核在还原前判它是不是本后端写的，不匹配明确 422。
+      if (typeof step.codec !== 'string' || step.codec === '') return null
+      if (typeof step.dataBase64 !== 'string' || step.dataBase64 === '') return null
+      steps.push({ type: 'brep', codec: step.codec, dataBase64: step.dataBase64 })
       continue
     }
     if (step.type === 'trim') {

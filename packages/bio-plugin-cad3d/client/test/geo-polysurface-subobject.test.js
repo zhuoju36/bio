@@ -196,7 +196,7 @@ test('applyFaceColors：设置/清除/整表替换；坏颜色/坏面号零变�
 
 test('buildExtractedPolySurfacePayload：来源可选；缺快照字段给可操作原因', () => {
   const snapshot = {
-    brepBase64: 'AAAA',
+    brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' },
     topology: TOPOLOGY,
     mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==' },
     area: 3,
@@ -213,7 +213,7 @@ test('buildExtractedPolySurfacePayload：来源可选；缺快照字段给可操
   assert.equal(detached.ok, true)
   assert.deepEqual(detached.payload.sources, [])
   assert.equal(buildExtractedPolySurfacePayload('sf-1', null).ok, false)
-  assert.match(buildExtractedPolySurfacePayload('sf-1', { ...snapshot, brepBase64: '' }).message, /brepBase64/)
+  assert.match(buildExtractedPolySurfacePayload('sf-1', { ...snapshot, brep: { codec: 'occt-brep@1', dataBase64: '' } }).message, /brep/)
   assert.equal(buildExtractedPolySurfacePayload('sf-1', { ...snapshot, mesh: {} }).ok, false)
   assert.equal(buildExtractedPolySurfacePayload('sf-1', { ...snapshot, area: Number.NaN }).ok, false)
 })

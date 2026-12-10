@@ -1591,7 +1591,7 @@ function geoBodyResponse(
       return geoService.createBatch(body, writeOptions)
     case 'update':
       return geoService.update(body, writeOptions)
-    // 多重曲面重建（P266）：{id, brepBase64, topology, mesh, area, bounds, valid}。
+    // 多重曲面重建（P266）：{id, brep:{codec, dataBase64}, topology, mesh, area, bounds, valid}。
     // 面级编辑后把内核重新捕获的快照整体写回，一条 undo；几何字段只在这里可写。
     case 'polysurfaces/recapture':
       return geoService.recapturePolySurface(body, writeOptions)

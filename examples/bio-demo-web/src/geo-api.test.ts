@@ -5158,10 +5158,11 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
     Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
   )
   const brepBase64 = Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64')
+  const brep = { codec: 'occt-brep@1', dataBase64: brepBase64 }
   const created = service.create({
     kind: 'polysurface',
     sources: [baseId],
-    brepBase64,
+    brep,
     topology: {
       solid: false,
       faces: [{ area: 8 }],
@@ -5184,7 +5185,7 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   const object = findGeoObject(document, id)
   assert.ok(object?.kind === 'polysurface')
   assert.deepEqual(object.sources, [baseId])
-  assert.equal(object.brepBase64, brepBase64)
+  assert.deepEqual(object.brep, brep)
   assert.equal(object.area, 8)
   assert.equal(object.topology.faces.length, 1)
   assert.equal(object.mesh.triangleCount, 2)
@@ -5198,7 +5199,7 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   assert.equal(opened.status, 200)
   const reopenedObject = findGeoObject(opened.body['document'] as ArchDocument, id)
   assert.ok(reopenedObject?.kind === 'polysurface')
-  assert.equal(reopenedObject.brepBase64, brepBase64)
+  assert.deepEqual(reopenedObject.brep, brep)
   assert.equal(reopenedObject.mesh.vertexCount, 4)
   assert.equal((opened.body['history'] as HistoryView).depth, 0)
 
@@ -5207,7 +5208,7 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   assert.equal(exported.status, 200)
   const warnings = exported.body['warnings'] as string[]
   assert.ok(
-    warnings.some((warning) => warning.includes('多重曲面') && warning.includes('brepBase64')),
+    warnings.some((warning) => warning.includes('多重曲面') && warning.includes('brep')),
     warnings.join(' / '),
   )
 
@@ -5215,7 +5216,7 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   const bad = service.create({
     kind: 'polysurface',
     sources: [baseId],
-    brepBase64: '***not-base64***',
+    brep: { codec: 'occt-brep@1', dataBase64: '***not-base64***' },
     topology: {
       solid: false,
       faces: [{ area: 8 }],
@@ -5231,9 +5232,43 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   assert.equal(badError.code, 'geo-invalid-document')
   assert.ok(
     Array.isArray(badError.issues) &&
-      badError.issues.some((issue) => issue.code === 'geo-polysurface-invalid'),
+      badError.issues.some((issue) => issue.code === 'solid-import-failed'),
     JSON.stringify(badError.issues),
   )
+
+  // 旧文档语义：只有 brepBase64、没有 codec → 422 solid-import-failed，不按 occt 兜底。
+  const legacy = service.create({
+    kind: 'polysurface',
+    sources: [baseId],
+    brepBase64,
+    topology: {
+      solid: false,
+      faces: [{ area: 8 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh,
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+  })
+  assert.equal(legacy.status, 400)
+  assert.equal((legacy.body['error'] as ErrorView).code, 'geo-invalid-parameter')
+  const missingCodec = service.create({
+    kind: 'polysurface',
+    sources: [baseId],
+    brep: { dataBase64: brepBase64 },
+    topology: {
+      solid: false,
+      faces: [{ area: 8 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh,
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+  })
+  assert.equal(missingCodec.status, 422)
+  assert.equal((missingCodec.body['error'] as ErrorView).code, 'solid-import-failed')
 
   // patch 只允许样式；几何字段不在白名单里（400），不会误改快照。
   const patched = service.update({ id, patch: { style: { color: '#112233' } } })
@@ -5241,7 +5276,7 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   const patchedObject = findGeoObject(service.store.document, id)
   assert.ok(patchedObject?.kind === 'polysurface')
   assert.equal(patchedObject.style?.color, '#112233')
-  const geometryPatch = service.update({ id, patch: { brepBase64: 'AAAA' } })
+  const geometryPatch = service.update({ id, patch: { brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' } } })
   assert.equal(geometryPatch.status, 400)
 })
 
@@ -5253,10 +5288,11 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
     Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
   )
   const brepBase64 = Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64')
+  const brep = { codec: 'occt-brep@1', dataBase64: brepBase64 }
   const created = service.create({
     kind: 'polysurface',
     sources: [],
-    brepBase64,
+    brep,
     topology: {
       solid: false,
       faces: [{ area: 8, triangleCount: 2 }],
@@ -5278,7 +5314,10 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
   )
   const rebuilt = service.recapturePolySurface({
     id,
-    brepBase64: Buffer.from('ISO-10303-21;\nREBUILT\n').toString('base64'),
+    brep: {
+      codec: 'occt-brep@1',
+      dataBase64: Buffer.from('ISO-10303-21;\nREBUILT\n').toString('base64'),
+    },
     topology: {
       solid: false,
       faces: [{ area: 8, triangleCount: 2 }],
@@ -5294,7 +5333,7 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
   assert.equal((rebuilt.body['history'] as HistoryView).undoLabel, '重建多重曲面')
   const object = findGeoObject(service.store.document, id)
   assert.ok(object?.kind === 'polysurface')
-  assert.notEqual(object.brepBase64, brepBase64)
+  assert.notEqual(object.brep.dataBase64, brepBase64)
   assert.deepEqual(object.editHistory, [{ op: 'split', sourceId: 'sf-9', faces: [0] }])
   assert.equal(object.style?.name, '面块')
 
@@ -5303,7 +5342,7 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
   assert.equal(undone.status, 200)
   const original = findGeoObject(service.store.document, id)
   assert.ok(original?.kind === 'polysurface')
-  assert.equal(original.brepBase64, brepBase64)
+  assert.deepEqual(original.brep, brep)
 
   // 形状/语义错误：未知字段 400、非多重曲面 400、面数不一致 422（零写入）。
   assert.equal(service.recapturePolySurface({ id, extra: 1 }).status, 400)
@@ -5312,7 +5351,7 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
   assert.equal(
     service.recapturePolySurface({
       id: pointId,
-      brepBase64,
+      brep,
       topology: { solid: false, faces: [{ area: 1 }], edges: [] },
       mesh,
       area: 1,
@@ -5324,7 +5363,7 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
   assert.equal(
     service.recapturePolySurface({
       id,
-      brepBase64,
+      brep,
       topology: { solid: false, faces: [{ area: 8, triangleCount: 1 }], edges: [] },
       mesh,
       area: 8,

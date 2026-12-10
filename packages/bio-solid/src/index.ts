@@ -64,7 +64,13 @@ export type { GeoShapeSpecParseResult } from './geo-shape.ts'
 export { GEO_SURFACE_KINDS, parseGeoSurfaceSpec } from './geo-surface.ts'
 export type { GeoSurfaceSpecParseResult } from './geo-surface.ts'
 export {
+  brepCodecError,
+  brepDataCorruptionError,
+  brepGeometryInvalidError,
+  brepRestoreInput,
+  brepSnapshotImportError,
   GEO_BREP_KINDS,
+  OCCT_BREP_CODEC,
   parseGeoBrepChain,
   parseGeoBrepOp,
   parseGeoBrepSew,

@@ -40,7 +40,7 @@ function polySurface(id, layerId = 'ly-1', style) {
     id,
     layerId,
     sources: [],
-    brepBase64: 'AAAA',
+    brep: { codec: 'occt-brep@1', dataBase64: 'AAAA' },
     topology: {
       solid: false,
       faces: [
