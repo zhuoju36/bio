@@ -1638,6 +1638,29 @@ function brepApply(request) {
   }
 }
 
+/** `brep.section`：两实体交线（边-only Brep）。 */
+function brepSection(request) {
+  const a = request.a
+  const b = request.b
+  if (typeof a !== 'string' || a === '') {
+    return fail('brep.section', 'invalid-parameter', 'brep.section 需要非空字符串 a')
+  }
+  if (typeof b !== 'string' || b === '') {
+    return fail('brep.section', 'invalid-parameter', 'brep.section 需要非空字符串 b')
+  }
+  const first = bodies.get(a)
+  if (first === undefined) return fail('brep.section', 'body-not-found', `body ${a} 不存在`)
+  const second = bodies.get(b)
+  if (second === undefined) return fail('brep.section', 'body-not-found', `body ${b} 不存在`)
+  const id = newBrep({
+    kind: 'section',
+    area: 0,
+    bounds: first.bounds,
+    faceCount: 0,
+  })
+  brepResponse('brep.section', id, breps.get(id), { edgeCount: 1, curveCount: 1 })
+}
+
 function brepSew(request) {
   const surfacesIn = request.surfaces
   if (!Array.isArray(surfacesIn) || surfacesIn.length < 2) {
@@ -2156,6 +2179,9 @@ function handle(request) {
       return
     case 'body.raycast':
       bodyRaycast(request)
+      return
+    case 'brep.section':
+      brepSection(request)
       return
     case 'brep.apply':
       brepApply(request)

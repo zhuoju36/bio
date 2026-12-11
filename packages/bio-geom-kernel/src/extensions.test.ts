@@ -860,21 +860,18 @@ describe('geom B-rep 子内核（geom-sidecar --model 协议替身）', () => {
       assert.equal(thicken.kind, 'thicken')
       assert.ok(Math.abs((thicken.volume ?? 0) - 2) <= 1e-9)
 
-      // section：bio 的"两实体交线"≠ geom 的"实体×平面→面片"。必须是
-      // solid-kernel-unavailable（503），message 保留 sidecar 的解释。
+      // section：走独立入口 brep.section（协议 §12）——结果是边-only Brep。
       const other = await kernel.create({ kind: 'box', size: [1, 1, 1] })
-      await assert.rejects(
-        kernel.applyGeoBrep({
-          kind: 'section',
-          bodyId: box.bodyId,
-          otherBodyId: other.bodyId,
-        }),
-        (error: unknown) => {
-          assert.equal(codeOf(error), 'solid-kernel-unavailable')
-          assert.match((error as { message: string }).message, /两实体交线/)
-          return true
-        },
-      )
+      const section = await kernel.applyGeoBrep({
+        kind: 'section',
+        bodyId: box.bodyId,
+        otherBodyId: other.bodyId,
+      })
+      assert.equal(section.kind, 'section')
+      assert.equal(section.faceCount, 0)
+      assert.equal(section.area, 0)
+      assert.equal(section.volume, undefined)
+      assert.equal(section.valid, true)
 
       for (const result of [fillet, chamfer, shell, offset, thicken]) {
         assert.equal(await kernel.disposeGeoBrep(result.brepId), true)
