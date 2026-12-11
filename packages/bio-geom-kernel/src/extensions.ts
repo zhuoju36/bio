@@ -1036,9 +1036,9 @@ function chainStepFields(step: GeoBrepChainStep): Record<string, unknown> {
  * 与 curve/surface/shape 共用同一个 `GeomModelSession`：`brep-N` 是 sidecar 进程内
  * 的独立 id 命名空间，绕过串行队列会让"哪条响应对应哪个请求"失去对位依据。
  *
- * 语义差异如实失败：`section`（bio 的"两实体交线"）在 geom 侧是
- * `unsupported-kind`，会话层映射成 `solid-kernel-unavailable`（503），message
- * 保留 sidecar 对语义差异的解释——不冒充参数错误，也不返回近似的截面面片。
+ * `section`（bio 的"两实体交线"）走独立入口 `brep.section`（协议 §12）：结果是
+ * 只含边/顶点的 Brep（`faceCount=0`、`area=0`、`volume` 缺席、`valid` 为内核
+ * `Brep::validate` 的真实结果），不冒充实体，也不返回近似的截面面片。
  *
  * 快照的 `mesh` 不重复实现：`brep.capture` 只回 codec/字节/拓扑（协议 §10），
  * 显示网格另走既有 `brep.tessellate`（源是 `surface-N` 时走
@@ -1056,6 +1056,17 @@ export class GeomBrepKernel implements GeoBrepKernel {
   }
 
   async applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult> {
+    // `section` 是 bio 的"两实体交线"，geom 侧有独立入口 `brep.section`
+    // （协议 §12）：结果只含边/顶点，`faceCount=0`、`area=0`、`valid` 由内核
+    // `Brep::validate` 判定；`volume` 缺席。其余 kind 仍走统一的 `brep.apply`。
+    if (op.kind === 'section') {
+      const response = await this.#session.request({
+        op: 'brep.section',
+        a: op.bodyId,
+        b: op.otherBodyId,
+      })
+      return brepResultOf(response)
+    }
     const response = await this.#session.request({
       op: 'brep.apply',
       ...applyRequestFields(op),

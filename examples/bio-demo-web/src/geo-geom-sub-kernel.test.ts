@@ -218,17 +218,19 @@ describe('geom 子内核接入 /api/solid/brep/* 服务层（协议替身）', (
       assert.deepEqual(disposed.body, { ok: true, disposed: true })
       assert.equal(await kernel.disposeGeoBrep(result.brepId), true)
 
-      // section：语义不兼容 → 503 solid-kernel-unavailable（不是 400，也不是
-      // 200 的近似截面）。
+      // section：走独立入口 brep.section，返回边-only Brep（faceCount=0、
+      // area=0、valid=true），不再是 503。
       const section = await brepService.apply({
         kind: 'section',
         bodyId: box.bodyId,
         otherBodyId: other.bodyId,
       })
-      assert.equal(section.status, 503)
-      const failure = (section.body as { error: { code: string; message: string } }).error
-      assert.equal(failure.code, 'solid-kernel-unavailable')
-      assert.match(failure.message, /两实体交线/)
+      assert.equal(section.status, 200)
+      const sectionResult = (section.body as { result: { kind: string; faceCount: number; area: number; valid: boolean } }).result
+      assert.equal(sectionResult.kind, 'section')
+      assert.equal(sectionResult.faceCount, 0)
+      assert.equal(sectionResult.area, 0)
+      assert.equal(sectionResult.valid, true)
 
       await kernel.dispose(box.bodyId)
       await kernel.dispose(other.bodyId)

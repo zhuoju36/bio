@@ -272,19 +272,24 @@ describe('geom B-rep 真机（geom-sidecar --model，协议 §10、§11）', () 
     }
   })
 
-  test('brep.apply section：geom 语义不同 → solid-kernel-unavailable（503）', async (t) => {
+  test('brep.apply section：边-only Brep（faceCount=0、area=0、valid=true）', async () => {
+    // 两个偏心单位盒：交线应是 6 点闭环；bio 的 section 结果只含边。
     const a = await kernel.create({ kind: 'box', size: [1, 1, 1] })
-    const b = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+    const b = await kernel.create({ kind: 'box', position: [0.5, 0.5, 0.5], size: [1, 1, 1] })
     try {
-      await assert.rejects(
-        kernel.applyGeoBrep({ kind: 'section', bodyId: a.bodyId, otherBodyId: b.bodyId }),
-        (error: unknown) => {
-          t.diagnostic(`section：${codeOf(error)}：${(error as { message: string }).message}`)
-          assert.equal(codeOf(error), 'solid-kernel-unavailable')
-          assert.match((error as { message: string }).message, /两实体交线/)
-          return true
-        },
-      )
+      const result = await kernel.applyGeoBrep({
+        kind: 'section',
+        bodyId: a.bodyId,
+        otherBodyId: b.bodyId,
+      })
+      assert.match(result.brepId, /^brep-\d+$/)
+      assert.equal(result.kind, 'section')
+      // 边-only：没有面/体积，valid 来自内核 Brep::validate。
+      assert.equal(result.faceCount, 0)
+      assert.equal(result.area, 0)
+      assert.equal(result.volume, undefined)
+      assert.equal(result.valid, true)
+      assert.equal(await kernel.disposeGeoBrep(result.brepId), true)
     } finally {
       await kernel.dispose(a.bodyId)
       await kernel.dispose(b.bodyId)
