@@ -32,6 +32,9 @@ const EXPECTED: ReadonlyArray<{
   readonly native: SolidErrorCode | null
 }> = [
   { feature: 'curve', wasm: null, native: 'solid-kernel-unavailable' },
+  // P5：自交检测不是 native-only（geom 有、wasm/native 都没有）→ 闸门统一回
+  // solid-kernel-unavailable（503），不误报“换 native 后端”。
+  { feature: 'curveSelfIntersect', wasm: 'solid-kernel-unavailable', native: 'solid-kernel-unavailable' },
   { feature: 'surface', wasm: null, native: 'solid-kernel-unavailable' },
   { feature: 'brep', wasm: null, native: 'solid-kernel-unavailable' },
   { feature: 'surfaceControlNet', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
@@ -189,11 +192,13 @@ describe('能力闸门（表驱动）', () => {
 })
 
 describe('geom 后端能力表（P316）', () => {
-  test('backend=geom、brep 可用、curve/surface 与高级能力全部 false', () => {
+  test('backend=geom、brep 与曲线自交可用、curve/surface 与高级能力 false', () => {
     const capabilities = geomKernelCapabilities('geom-sidecar@0.1.0')
     assert.equal(capabilities.backend, 'geom')
     assert.equal(capabilities.occtVersion, 'geom-sidecar@0.1.0')
     assert.equal(capabilities.brep, true)
+    // P5：自交检测已绑定，但曲线构造能力位仍是 false（两个独立能力位）。
+    assert.equal(capabilities.curveSelfIntersect, true)
     assert.equal(capabilities.curve, false)
     assert.equal(capabilities.surface, false)
     for (const feature of NATIVE_ONLY_FEATURES) {

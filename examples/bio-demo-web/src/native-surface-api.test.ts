@@ -400,6 +400,7 @@ function fakeKernel(
     backend: 'native',
     occtVersion: 'occt@7.9.1',
     curve: false,
+    curveSelfIntersect: false,
     surface: false,
     brep: false,
     surfaceControlNet: true,

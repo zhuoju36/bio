@@ -44,6 +44,8 @@ import type {
   GeoCurvePoleEdit,
   GeoCurveProjection,
   GeoCurveSegment,
+  GeoCurveSelfIntersectKernel,
+  GeoCurveSelfIntersectPoint,
   GeoCurveSpec,
   GeoCurveTessellation,
   GeoCurveTessellationOptions,
@@ -214,13 +216,49 @@ function readProjection(value: unknown): GeoCurveProjection {
 }
 
 /**
- * `GeoCurveKernel` 的 geom 实现。
+ * 自交请求响应里的一条点。
+ *
+ * 与交点/投影一样逐字段校验：`point` 必须是 3 个有限数、两个参数有限、
+ * `transverse` 是布尔；坏形状按协议异常拒绝，不把 NaN 参数交给上层。
+ * `parameterA < parameterB` 由内核保证（P5 口径），适配层不重排、不改写。
+ */
+function readSelfIntersectPoint(value: unknown, index: number): GeoCurveSelfIntersectPoint {
+  const field = `points[${index}]`
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw protocolError(`${field} 必须是对象`, field)
+  }
+  const record = value as GeomModelResponse
+  const parameterA = record['parameterA']
+  const parameterB = record['parameterB']
+  const transverse = record['transverse']
+  if (!isFiniteNumber(parameterA)) throw protocolError(`${field}.parameterA 必须是有限数`, `${field}.parameterA`)
+  if (!isFiniteNumber(parameterB)) throw protocolError(`${field}.parameterB 必须是有限数`, `${field}.parameterB`)
+  if (typeof transverse !== 'boolean') {
+    throw protocolError(`${field}.transverse 必须是布尔值`, `${field}.transverse`)
+  }
+  return {
+    point: requireTriple(record['point'], `${field}.point`),
+    parameterA,
+    parameterB,
+    transverse,
+  }
+}
+
+/**
+ * `GeoCurveKernel` + `GeoCurveSelfIntersectKernel` 的 geom 实现。
  *
  * 无本地 id 表：曲线 id 由 sidecar 分配并持久化在它的会话里；本层只把请求
  * 原样发过去。进程崩溃后 sidecar 表丢失，旧 id 会得到 `curve-not-found`
  * （契约语义：会话对象随进程消失）。
+ *
+ * 自交检测（P5，协议 §12）是**可选能力**：能力位
+ * `capabilities.curveSelfIntersect` 由 `geomKernelCapabilities` 报 true。
+ * 错误码由会话层（`mapSidecarErrorCode`）统一翻译：`curve-not-found` →
+ * `solid-body-not-found`（field `curveId`）、`invalid-parameter` →
+ * `solid-invalid-parameter`、其它 → `solid-operation-failed`；`warnings`
+ * 原样透传，不吞。
  */
-export class GeomCurveKernel implements GeoCurveKernel {
+export class GeomCurveKernel implements GeoCurveKernel, GeoCurveSelfIntersectKernel {
   readonly #session: GeomModelSession
 
   constructor(session: GeomModelSession) {
@@ -358,6 +396,36 @@ export class GeomCurveKernel implements GeoCurveKernel {
         separation: requireNumberField(intersection, 'separation'),
       }
     })
+  }
+
+  async selfIntersectGeoCurve(
+    curveId: GeoCurveId,
+    options?: { tolerance?: number },
+  ): Promise<{
+    points: readonly GeoCurveSelfIntersectPoint[]
+    warnings: readonly string[]
+  }> {
+    const response = await this.#session.request({
+      op: 'curve.self_intersect',
+      id: curveId,
+      ...(options?.tolerance === undefined ? {} : { tolerance: options.tolerance }),
+    })
+    const value = response['points']
+    if (!Array.isArray(value)) throw protocolError('points 必须是数组', 'points')
+    const points = value.map((item: unknown, index: number) =>
+      readSelfIntersectPoint(item, index),
+    )
+    // warnings 是后端的诊断原文（相切/重合/降级）：只校验形状，不改写、不丢弃。
+    const rawWarnings = response['warnings']
+    if (rawWarnings === undefined || rawWarnings === null) return { points, warnings: [] }
+    if (!Array.isArray(rawWarnings)) throw protocolError('warnings 必须是数组', 'warnings')
+    const warnings = rawWarnings.map((warning: unknown, index: number) => {
+      if (typeof warning !== 'string') {
+        throw protocolError(`warnings[${index}] 必须是字符串`, `warnings[${index}]`)
+      }
+      return warning
+    })
+    return { points, warnings }
   }
 
   async divideGeoCurve(

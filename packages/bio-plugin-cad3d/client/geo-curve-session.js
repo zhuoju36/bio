@@ -8,6 +8,7 @@
  *                                   POST /api/geo/curve/trim     （重放 trim）
  *                                   POST /api/geo/curve/offset   （重放 offset）
  *                                   POST /api/geo/curve/intersect（求交）
+ *                                   POST /api/geo/curve/self-intersect（自交）
  *                                   POST /api/geo/curve/project  （点到曲线投影）
  *                                   POST /api/geo/curve/dispose  （删除对象/卸载）
  * ```
@@ -35,6 +36,7 @@ export const GEO_CURVE_ENDPOINTS = Object.freeze({
   trim: '/api/geo/curve/trim',
   offset: '/api/geo/curve/offset',
   intersect: '/api/geo/curve/intersect',
+  selfIntersect: '/api/geo/curve/self-intersect',
   divide: '/api/geo/curve/divide',
   project: '/api/geo/curve/project',
   insertKnot: '/api/geo/curve/insert-knot',
@@ -215,6 +217,41 @@ function normalizeIntersections(value) {
     intersections.push(intersection)
   }
   return intersections
+}
+
+/**
+ * 自交结果的形态校验：`points[{point,parameterA,parameterB,transverse}]` +
+ * `warnings`（字符串数组）。
+ *
+ * 与交点一样，坏点直接丢弃（不画假点）；warnings 只保留字符串原文。内核/服务端
+ * 版本不匹配时该数组可能是 undefined，按空数组处理而不是伪造一条 warning。
+ */
+function normalizeSelfIntersections(value) {
+  const points = []
+  const warnings = []
+  if (isRecord(value)) {
+    if (Array.isArray(value.points)) {
+      for (const item of value.points) {
+        if (!isRecord(item) || !Array.isArray(item.point) || item.point.length < 3) continue
+        const [x, y, z] = item.point
+        if (![x, y, z].every((coordinate) => Number.isFinite(coordinate))) continue
+        if (!Number.isFinite(item.parameterA) || !Number.isFinite(item.parameterB)) continue
+        if (typeof item.transverse !== 'boolean') continue
+        points.push({
+          point: [x, y, z],
+          parameterA: item.parameterA,
+          parameterB: item.parameterB,
+          transverse: item.transverse,
+        })
+      }
+    }
+    if (Array.isArray(value.warnings)) {
+      for (const warning of value.warnings) {
+        if (typeof warning === 'string') warnings.push(warning)
+      }
+    }
+  }
+  return { points, warnings }
 }
 
 /**
@@ -646,6 +683,53 @@ export function createGeoCurveSession(options = {}) {
   }
 
   /**
+   * 曲线自交检测（P5）：文档曲线 ensure（base + trim/offset 重放）后调内核
+   * `curve.self_intersect`。
+   *
+   * 返回值 `{ok:true, points, warnings, curveId}`；内核失败（503/422/网络）原样
+   * 返回 `{ok:false, code, message}`。**只读**：不写文档、不注册新曲线。
+   * `warnings` 是后端对相切/重合的原文说明，原样交给调用方展示。
+   */
+  function selfIntersectObject(objectId, tolerance) {
+    return queue(async () => {
+      const document = lastDocument
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      if (!isArchDocument(document)) return fail('几何文档尚未加载。', 'curve-not-loaded')
+      if (typeof objectId !== 'string' || objectId === '') {
+        return fail('自交检测需要一个曲线对象 id。', 'curve-invalid-parameter')
+      }
+      if (tolerance !== undefined && (!Number.isFinite(tolerance) || tolerance <= 0)) {
+        return fail('自交检测容差必须是有限正数。', 'curve-invalid-parameter')
+      }
+      const object = findObject(document, objectId)
+      if (object === undefined) return fail(`未找到几何对象 ${objectId}。`, 'curve-not-found')
+      if (!GEO_KERNEL_CURVE_KINDS.includes(object.kind)) {
+        return fail(
+          `对象 ${object.id} 是 ${object.kind}：不是内核曲线，不能做自交检测。`,
+          'curve-not-kernelizable',
+        )
+      }
+      const ensured = await ensureInDocument(document, object)
+      if (!ensured.ok) return ensured
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      const result = await requestJson(GEO_CURVE_ENDPOINTS.selfIntersect, {
+        payload: {
+          curveId: ensured.curveId,
+          ...(tolerance === undefined ? {} : { tolerance }),
+        },
+      })
+      if (!result.ok) return result
+      const normalized = normalizeSelfIntersections(result.payload)
+      return {
+        ok: true,
+        curveId: ensured.curveId,
+        points: normalized.points,
+        warnings: normalized.warnings,
+      }
+    })
+  }
+
+  /**
    * 内核曲线 × 文档直线/折线（解析曲线）的精确求交（P298）。
    *
    * line/polyline 没有内核对象，按段生成 **2 点样条**（OCCT 上就是一条精确
@@ -1030,6 +1114,7 @@ export function createGeoCurveSession(options = {}) {
     retry,
     intersectObjects,
     intersectObjectWithSegments,
+    selfIntersectObject,
     divideObject,
     projectPointToCurve,
     insertKnot,

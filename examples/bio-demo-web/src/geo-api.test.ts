@@ -57,7 +57,11 @@ import {
   resolveNative3dmBinary,
 } from '@building-in-one/bio-3dm-native'
 
-import { solidError } from '@building-in-one/bio-solid'
+import {
+  geomKernelCapabilities,
+  solidError,
+  wasmKernelCapabilities,
+} from '@building-in-one/bio-solid'
 import type {
   GeoCurveKernel,
   GeoCurveKnotEditResult,
@@ -3215,7 +3219,64 @@ test('曲线内核 HTTP：divide 二选一校验、响应透出 division（只�
   }
 })
 
-test('曲线内核路由：POST 九个动作；非 POST / 未知动作 / 未知路径 404', () => {
+test('曲线内核 HTTP：self-intersect 能力位 false → 503、true → 200；warnings 透传', async () => {
+  // wasm/native 没有 curveSelfIntersect：能力闸门在进内核前回 503，内核零调用。
+  const gatedCalls: unknown[][] = []
+  const gated = createGeoCurveService(makeCurveKernel(gatedCalls), {
+    capabilities: wasmKernelCapabilities('opencascade.js@1.1.1'),
+  })
+  const blocked = await gated.selfIntersect({ curveId: 'curve-1' })
+  assert.equal(blocked.status, 503)
+  assert.equal(errorOf(blocked).code, 'solid-kernel-unavailable')
+  assert.equal(errorOf(blocked).field, 'feature')
+  assert.equal(gatedCalls.length, 0)
+
+  // geom 能力位 true + 替身自交接口：成功体摊平为 {ok, points, warnings}。
+  const points = [
+    { point: [1, 1, 0] as const, parameterA: 0.25, parameterB: 0.75, transverse: true },
+  ]
+  const warnings = ['相切自触：替身告警原文']
+  const seen: unknown[][] = []
+  const selfIntersect = {
+    async selfIntersectGeoCurve(curveId: string, options?: { tolerance?: number }) {
+      seen.push([curveId, options])
+      return { points, warnings }
+    },
+  }
+  const service = createGeoCurveService(makeCurveKernel([]), {
+    capabilities: geomKernelCapabilities('geom-sidecar@0.1.0'),
+    selfIntersect,
+  })
+  const accepted = await service.selfIntersect({ curveId: 'curve-1', tolerance: 1e-9 })
+  assert.equal(accepted.status, 200)
+  assert.deepEqual(accepted.body, { ok: true, points, warnings })
+  assert.deepEqual(seen[0], ['curve-1', { tolerance: 1e-9 }])
+
+  // 缺省 tolerance 不夹带字段；400 是请求形状错误，仍在内核之前判掉。
+  await service.selfIntersect({ curveId: 'curve-1' })
+  assert.deepEqual(seen[1], ['curve-1', undefined])
+  for (const body of [{ curveId: 'curve-1', tolerance: 0 }, { curveId: 'curve-1', tolerance: 'x' }, {}]) {
+    const rejected = await service.selfIntersect(body)
+    assert.equal(rejected.status, 400, JSON.stringify(body))
+    assert.equal(errorOf(rejected).code, 'geo-invalid-parameter')
+  }
+
+  // 内核错误原样映射：solid-body-not-found → 404。
+  const missing = createGeoCurveService(makeCurveKernel([]), {
+    capabilities: geomKernelCapabilities('geom-sidecar@0.1.0'),
+    selfIntersect: {
+      async selfIntersectGeoCurve() {
+        throw solidError('solid-body-not-found', '曲线 curve-9 不存在', 'curveId')
+      },
+    },
+  })
+  const notFound = await missing.selfIntersect({ curveId: 'curve-9' })
+  assert.equal(notFound.status, 404)
+  assert.equal(errorOf(notFound).code, 'solid-body-not-found')
+  assert.equal(errorOf(notFound).field, 'curveId')
+})
+
+test('曲线内核路由：POST 十个动作；非 POST / 未知动作 / 未知路径 404', () => {
   assert.deepEqual(resolveGeoCurveRoute('POST', '/api/geo/curve'), {
     kind: 'action',
     action: 'create',
@@ -3228,6 +3289,7 @@ test('曲线内核路由：POST 九个动作；非 POST / 未知动作 / 未知�
     'insert-knot',
     'remove-knot',
     'divide',
+    'self-intersect',
     'dispose',
   ] as const) {
     assert.deepEqual(resolveGeoCurveRoute('POST', `/api/geo/curve/${action}`), {

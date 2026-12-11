@@ -38,6 +38,8 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
     backend: 'wasm',
     occtVersion,
     curve: true,
+    // P5：wasm 后端没有曲线自交检测（OCCT 也没有现成 op）。
+    curveSelfIntersect: false,
     surface: true,
     brep: true,
     surfaceControlNet: false,
@@ -67,6 +69,9 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
  *   intersection / difference）已绑定，`/api/solid/*` 的实体路径可用；
  * - `curve` / `surface`: false：`--model` 没有曲线/曲面 op，`GeomRustKernel`
  *   也不实现 `GeoCurveKernel` / `GeoSurfaceKernel`，能力闸门必须拦下；
+ * - `curveSelfIntersect: true`（P5）：协议 §12 的 `curve.self_intersect` 已
+ *   绑定，`GeomCurveKernel` 实现可选接口 `GeoCurveSelfIntersectKernel`；
+ *   注意它与 `curve` 是两个能力位——曲线构造仍未绑定；
  * - 高级能力全部 false；`brep` 的细分编辑（圆角/倒角/抽壳…）同样未绑定，
  *   由 `brepFillet` / `brepBlend` / `brepUntrim` 等独立能力位如实报 false。
  *
@@ -78,6 +83,8 @@ export function geomKernelCapabilities(occtVersion: string): KernelCapabilities 
     backend: 'geom',
     occtVersion,
     curve: false,
+    // P5：geom 后端已绑定 `curve.self_intersect`（协议 §12）。
+    curveSelfIntersect: true,
     surface: false,
     brep: true,
     surfaceControlNet: false,
@@ -105,7 +112,9 @@ export function geomKernelCapabilities(occtVersion: string): KernelCapabilities 
  * 后端——正是"接口全有但假成功"。等 native 真正绑上曲线/曲面/B-rep 时，由
  * 实现方把对应项传 true，能力表与闸门自动一致。
  */
-export type NativeKernelBindings = Partial<Pick<KernelCapabilities, KernelFeature>>
+export type NativeKernelBindings = Partial<
+  Pick<KernelCapabilities, Exclude<KernelFeature, 'curveSelfIntersect'>>
+>
 
 /**
  * 原生后端能力表。
@@ -123,6 +132,8 @@ export function nativeKernelCapabilities(
     backend: 'native',
     occtVersion,
     curve: bindings.curve ?? false,
+    // P5：native 侧没有自交检测，恒 false（不属于可绑定的 native 能力）。
+    curveSelfIntersect: false,
     surface: bindings.surface ?? false,
     brep: bindings.brep ?? false,
     surfaceControlNet: bindings.surfaceControlNet ?? false,
@@ -221,6 +232,8 @@ export function kernelFeatureLabel(feature: KernelFeature): string {
   switch (feature) {
     case 'curve':
       return '精确曲线'
+    case 'curveSelfIntersect':
+      return '曲线自交检测'
     case 'surface':
       return '曲面构造'
     case 'brep':
