@@ -14,8 +14,9 @@
  * | `import` / `export` | **本阶段不绑定**：明确 `solid-kernel-unavailable` |
  * | `dispose` / `close` / `status` | 支持 |
  *
- * 同一个实例还实现曲线 / 曲面 / 形状 / B-rep 编辑四个子内核（`GeoCurveKernel` /
- * `GeoSurfaceKernel` / `GeoShapeKernel` / `GeoBrepKernel`）：四者与 body 共用
+ * 同一个实例还实现曲线 / 曲线自交 / 曲面 / 形状 / B-rep 编辑五个子内核
+ * （`GeoCurveKernel` / `GeoCurveSelfIntersectKernel` / `GeoSurfaceKernel` /
+ * `GeoShapeKernel` / `GeoBrepKernel`）：五者与 body 共用
  * **同一个** `GeomModelSession`（同一条 NDJSON 串行队列、同一个 sidecar 进程），
  * sidecar 内部按 `body-N` / `curve-N` / `surface-N` / `shape-N` / `brep-N` 隔离
  * id 命名空间。实现见 `extensions.ts`，本类只做生命周期与转发，不复制字段翻译。
@@ -92,6 +93,8 @@ import type {
   GeoCurvePoleEdit,
   GeoCurveProjection,
   GeoCurveSegment,
+  GeoCurveSelfIntersectKernel,
+  GeoCurveSelfIntersectPoint,
   GeoCurveSpec,
   GeoCurveTessellation,
   GeoCurveTessellationOptions,
@@ -282,14 +285,16 @@ function processRssBytes(pid: number | undefined): number {
  * 进程崩溃/超时终止后，body 表随进程丢失（真实语义）——实现清空本地映射，
  * 旧 id 一律 `solid-body-not-found`，不会假装还能用。
  *
- * 同时实现 `GeoCurveKernel` / `GeoSurfaceKernel` / `GeoShapeKernel` /
- * `GeoBrepKernel`，四个子内核复用同一个 `#session`（见 `extensions.ts`），因此
- * body 与曲线/曲面/形状/B-rep 的请求共享同一条串行队列，不会在 sidecar 里交错。
+ * 同时实现 `GeoCurveKernel` / `GeoCurveSelfIntersectKernel` / `GeoSurfaceKernel` /
+ * `GeoShapeKernel` / `GeoBrepKernel`，五个子内核复用同一个 `#session`（见
+ * `extensions.ts`），因此 body 与曲线/曲面/形状/B-rep 的请求共享同一条串行
+ * 队列，不会在 sidecar 里交错。
  */
 export class GeomRustKernel
   implements
     SolidKernel,
     GeoCurveKernel,
+    GeoCurveSelfIntersectKernel,
     GeoSurfaceKernel,
     GeoShapeKernel,
     GeoBrepKernel
@@ -321,7 +326,8 @@ export class GeomRustKernel
         this.#bodies.clear()
       },
     })
-    // 四个子内核只持有同一个会话：它们自己无状态，id 由 sidecar 管理。
+    // 四个子内核实例只持有同一个会话：它们自己无状态，id 由 sidecar 管理；
+    // 曲线自交是 `GeoCurveKernel` 之上的可选接口，由同一个实例转发。
     this.#curve = new GeomCurveKernel(this.#session)
     this.#surface = new GeomSurfaceKernel(this.#session)
     this.#shape = new GeomShapeKernel(this.#session)
@@ -647,6 +653,17 @@ export class GeomRustKernel
   async intersectGeoCurves(a: GeoCurveId, b: GeoCurveId): Promise<GeoCurveIntersection[]> {
     this.#requireOpen()
     return this.#curve.intersectGeoCurves(a, b)
+  }
+
+  async selfIntersectGeoCurve(
+    curveId: GeoCurveId,
+    options?: { tolerance?: number },
+  ): Promise<{
+    points: readonly GeoCurveSelfIntersectPoint[]
+    warnings: readonly string[]
+  }> {
+    this.#requireOpen()
+    return this.#curve.selfIntersectGeoCurve(curveId, options)
   }
 
   async divideGeoCurve(

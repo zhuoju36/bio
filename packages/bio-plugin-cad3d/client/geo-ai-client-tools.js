@@ -208,6 +208,7 @@ import {
 } from './geo-commands.js'
 import {
   GEO_CURVE_KINDS,
+  GEO_KERNEL_CURVE_KINDS,
   GEO_KIND_LABELS,
   blockDefinitionInstanceCount,
   blockDefinitionsIn,
@@ -1813,6 +1814,43 @@ async function intersectCurves(session, curveSession, args) {
       points: built.payloads.map((payload) => payload.point),
     }),
   )
+}
+
+/**
+ * 曲线自交检测（P5）：**只读**，返回交点与后端 warnings，不写文档。
+ *
+ * 与两曲线求交不同：自交不创建点对象，因为它是诊断结果（用户通常先看"有没有
+ * 自交"再决定怎么改）。需要落点时可继续用 `cad.intersect_curves` 或手工建点。
+ * `warnings`（相切/重合说明）必须原样返回，不能吞成"没有交点"。
+ */
+async function selfIntersectCurve(session, curveSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requireObject(document, args.id)
+  if (found.error !== undefined) return fail(found.error)
+  if (!GEO_KERNEL_CURVE_KINDS.includes(found.object.kind)) {
+    return fail(
+      `对象 ${found.object.id} 是 ${found.object.kind}：不是内核曲线，不能做自交检测。`,
+      ['id：需要圆/弧/椭圆/样条/NURBS 曲线'],
+    )
+  }
+  if (curveSession === null || typeof curveSession.selfIntersectObject !== 'function') {
+    return fail('曲线内核会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  if (typeof curveSession.sync === 'function') await curveSession.sync(document)
+  const result = await curveSession.selfIntersectObject(args.id, args.tolerance)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok({
+    curveId: result.curveId,
+    points: result.points,
+    warnings: result.warnings,
+    count: result.points.length,
+    message:
+      result.points.length === 0
+        ? '曲线没有自交点。'
+        : `检测到 ${result.points.length} 个自交点。`,
+  })
 }
 
 /** 变换的公共写入口：一批 `{id, patch}` → 一次批量更新（一条 undo）。 */
@@ -6159,6 +6197,21 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => intersectCurves(session, curveSession, args),
+    }),
+    define({
+      name: 'cad.self_intersect_curve',
+      title: '曲线自交检测',
+      description:
+        '检测一条曲线（圆/弧/椭圆/样条/NURBS 及其修剪/偏移结果）与自身的交点，返回 points（坐标 + 两处参数 + transverse）与 warnings（相切/重合说明）。只读：不写文档、不建点；没有自交时 points 为空数组。',
+      parameters: {
+        id: { type: 'string', required: true, description: '要检测的曲线 id' },
+        tolerance: {
+          type: 'number',
+          description: '可选的 3D 残差容差（米，有限正数）；缺省由内核决定',
+        },
+      },
+      impact: 'read',
+      execute: (args) => selfIntersectCurve(session, curveSession, args),
     }),
     /* ── 阶段 1：变换（P194） ── */
     define({

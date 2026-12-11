@@ -3,7 +3,7 @@
  * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 112 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF + P305 的 2 条混接 + P306 的 1 条曲面匹配 + P307 的面级反修剪 + 阶段 6 的 1 条对象属性 patch + 文档级元数据 1 条 + 阶段 3 的对象可见性 3 条 + 阶段 5 收尾的 1 条三维标注）、
+ *  - 工具表 113 条（P5 新增 1 条曲线自交检测）（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF + P305 的 2 条混接 + P306 的 1 条曲面匹配 + P307 的面级反修剪 + 阶段 6 的 1 条对象属性 patch + 文档级元数据 1 条 + 阶段 3 的对象可见性 3 条 + 阶段 5 收尾的 1 条三维标注）、
  *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
  *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
@@ -686,13 +686,13 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：112 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：113 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    112,
-    112,
-    `工具数应为 112（103 + P305 的 2 条混接工具 + P306 的曲面匹配 + P307 的面级反修剪 + 阶段 2 的文档级元数据 + 阶段 3 的 3 条对象可见性 + 阶段 5 收尾的 1 条三维标注），实际 ${tools.length}`,
+    113,
+    113,
+    `工具数应为 113（112 + P5 的 1 条曲线自交检测），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -737,6 +737,8 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.join_curves',
       'cad.project_point',
       'cad.intersect_curves',
+      // P5：曲线自交检测（只读诊断，不写文档）。
+      'cad.self_intersect_curve',
       // 阶段 1：变换
       'cad.move_objects',
       'cad.rotate_objects',
@@ -867,6 +869,8 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     // 阶段 5（P280）：多重曲面拓扑 / 块清单只读。
     'cad.get_polysurface',
     'cad.list_blocks',
+    // P5：曲线自交检测只读（不写文档、不建点）。
+    'cad.self_intersect_curve',
   ]) {
     assert.equal(byName.get(name).impact, 'read', `${name} 应为 read`)
   }
@@ -1008,6 +1012,8 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.join_curves'), ['ids'])
   assert.deepEqual(requiredOf('cad.project_point'), ['curveId', 'pointId'])
   assert.deepEqual(requiredOf('cad.intersect_curves'), ['idA', 'idB'])
+  // P5：自交检测只要求曲线 id；tolerance 可选。
+  assert.deepEqual(requiredOf('cad.self_intersect_curve'), ['id'])
   assert.deepEqual(requiredOf('cad.move_objects'), ['delta', 'ids'])
   assert.deepEqual(requiredOf('cad.rotate_objects'), ['angle', 'ids'])
   assert.deepEqual(requiredOf('cad.scale_objects'), ['ids', 'scale'])
@@ -1569,7 +1575,13 @@ function circle(id, center, radius = 2, layerId = 'ly-1') {
 }
 
 /** 假曲线内核会话：记录调用，按用例返回投影/交点。 */
-function createMockCurveSession({ projection, intersections, failWith } = {}) {
+function createMockCurveSession({
+  projection,
+  intersections,
+  selfIntersections,
+  selfWarnings = [],
+  failWith,
+} = {}) {
   const calls = []
   return {
     calls,
@@ -1582,6 +1594,16 @@ function createMockCurveSession({ projection, intersections, failWith } = {}) {
       calls.push({ method: 'intersectObjects', idA, idB })
       if (failWith !== undefined) return failWith
       return { ok: true, intersections: intersections ?? [] }
+    },
+    async selfIntersectObject(curveId, tolerance) {
+      calls.push({ method: 'selfIntersectObject', curveId, tolerance })
+      if (failWith !== undefined) return failWith
+      return {
+        ok: true,
+        curveId,
+        points: selfIntersections ?? [],
+        warnings: selfWarnings,
+      }
     },
   }
 }
@@ -2082,6 +2104,59 @@ test('intersect_curves：交点批量建点并按 1e-6 去重；无交点不写�
   const same = await call(noTools, 'cad.intersect_curves', { idA: 'cv-1', idB: 'cv-1' })
   assert.equal(same.ok, false)
   assert.match(same.error, /不能对同一条曲线求交/)
+})
+
+test('self_intersect_curve：只读检测，返回 points/warnings，不写文档', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [0, 0, 0]), circle('cv-1', 'pt-1')],
+    { point: 1, curve: 1 },
+  )
+  const curveSession = createMockCurveSession({
+    selfIntersections: [
+      { point: [1, 1, 0], parameterA: 0.25, parameterB: 0.75, transverse: true },
+    ],
+    selfWarnings: ['相切自触：替身告警原文'],
+  })
+  const session = createMockSession({ document })
+  const { byName } = table({ session, curveSession })
+  const result = await call(byName, 'cad.self_intersect_curve', {
+    id: 'cv-1',
+    tolerance: 1e-9,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.count, 1)
+  assert.deepEqual(result.value.points, [
+    { point: [1, 1, 0], parameterA: 0.25, parameterB: 0.75, transverse: true },
+  ])
+  assert.deepEqual(result.value.warnings, ['相切自触：替身告警原文'])
+  assert.deepEqual(curveSession.calls, [
+    { method: 'selfIntersectObject', curveId: 'cv-1', tolerance: 1e-9 },
+  ])
+  // 只读：没有任何文档写调用。
+  assert.equal(session.calls.length, 0)
+
+  // 内核会话缺失 → 可操作错误；内核失败原样透传。
+  const noKernel = table({ session }).byName
+  const missing = await call(noKernel, 'cad.self_intersect_curve', { id: 'cv-1' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /内核会话尚未就绪/)
+
+  const failing = createMockCurveSession({ failWith: { ok: false, message: 'geom-sidecar: 自交检测失败' } })
+  const failingTools = table({ session, curveSession: failing }).byName
+  const failed = await call(failingTools, 'cad.self_intersect_curve', { id: 'cv-1' })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.error, 'geom-sidecar: 自交检测失败')
+
+  // 非曲线对象（点）在客户端先拒绝（零内核调用）。
+  const pointDocument = makeDocument([pt('cv-1', [0, 0, 0])], { point: 1 })
+  const rejected = await call(
+    table({ session: createMockSession({ document: pointDocument }), curveSession }).byName,
+    'cad.self_intersect_curve',
+    { id: 'cv-1' },
+  )
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.error, /不能做自交检测/)
+  assert.equal(curveSession.calls.length, 1)
 })
 
 test('move_objects：点引用一起移动，一条批量 update', async () => {
@@ -4069,7 +4144,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 112)
+  assert.equal(tools.length, 113)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')

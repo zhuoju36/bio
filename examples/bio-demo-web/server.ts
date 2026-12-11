@@ -327,6 +327,7 @@ import {
 import type {
   GeoBrepKernel,
   GeoCurveKernel,
+  GeoCurveSelfIntersectKernel,
   GeoShapeKernel,
   GeoSurfaceKernel,
   SolidKernel,
@@ -846,12 +847,36 @@ const geoSurfaceService = createGeoSurfaceService(
  */
 const nativeSurfaceService = createNativeSurfaceService({ env: process.env })
 /**
+ * 曲线自交检测（P5）：**可选接口**，只有 geom 后端绑定
+ * （`capabilities.curveSelfIntersect` 为 true）。wasm/native 没有该方法，
+ * 服务在进内核前按能力位回 503，不给每个后端写一个“抛不支持”的桩。
+ *
+ * `typeof` 判型而不是 `instanceof GeomRustKernel`：结构上实现接口的后端
+ * （测试替身、未来的别的内核）也能被装配，服务层不复制后端名单。
+ */
+const curveSelfIntersectKernel: GeoCurveSelfIntersectKernel | undefined =
+  geometryExtensions !== null &&
+  typeof (geometryExtensions as Partial<GeoCurveSelfIntersectKernel>)
+    .selfIntersectGeoCurve === 'function'
+    ? (geometryExtensions as GeoCurveSelfIntersectKernel)
+    : undefined
+/**
  * 曲线内核服务（P174/M2b）：trimmed/offset 的求交要真正调 OCCT，而文档层只
  * 保存“源 + 参数”。与 shape/surface 共用同一个 worker；请求校验、错误映射与
  * 路由判定在 `src/geo-api.ts`（纯函数，可单测），本文件只做读 body / 写帧。
+ *
+ * 自交检测（P5）走同一个服务但受独立能力位 `curveSelfIntersect` 门禁：
+ * 能力表来自 `solidKernel.capabilities`，保证 HTTP 503 与 `/api/solid/status`
+ * 是同一份声明。
  */
 const geoCurveService = createGeoCurveService(
   geometryExtensions ?? unavailableSubKernel<GeoCurveKernel>(backend, 'curve'),
+  {
+    capabilities: solidKernel.capabilities,
+    ...(curveSelfIntersectKernel === undefined
+      ? {}
+      : { selfIntersect: curveSelfIntersectKernel }),
+  },
 )
 /**
  * B-rep 编辑服务（M4）：圆角/倒角/抽壳/偏移/加厚/截面与 body/shape/surface/curve

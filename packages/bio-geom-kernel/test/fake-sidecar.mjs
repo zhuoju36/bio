@@ -7,7 +7,7 @@
  * solid-geom-kernel.integration.test.ts` 在二进制存在时覆盖——两者不互相替代：
  * 这里锁"进程边界 + 字段映射"，真机锁几何数值。
  *
- * 用法：node fake-sidecar.mjs [normal|hang|bad-json|exit-immediately|crash-on-op]
+ * 用法：node fake-sidecar.mjs [normal|hang|bad-json|exit-immediately|crash-on-op|self-intersect-failed]
  *
  * 几何只做**轴对齐盒子**的解析计算（体积/包围盒），足够验证建体→布尔→查询→
  * 网格→释放的映射；圆柱/圆锥/环面的体积按解析公式给出，包围盒只保证有限。
@@ -957,6 +957,81 @@ function curveOffset(request) {
   }
   curves.set(id, offset)
   send(curveResponse(offset, id))
+}
+
+/**
+ * 折线段的二维交点（`z` 线性插值；端点处相交不算自交）。
+ *
+ * 替身只做协议字段夹具：这里用折线近似代替 geom-rs 的自适应折线化 + BVH +
+ * Newton 精化，自交点的**坐标/参数**只保证结构正确，不代表真实数值。
+ */
+function segmentCrossing(a, b, c, d) {
+  const rx = b[0] - a[0]
+  const ry = b[1] - a[1]
+  const sx = d[0] - c[0]
+  const sy = d[1] - c[1]
+  const denominator = rx * sy - ry * sx
+  if (Math.abs(denominator) < 1e-12) return undefined
+  const t = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / denominator
+  const u = ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / denominator
+  const epsilon = 1e-9
+  if (t <= epsilon || t >= 1 - epsilon || u <= epsilon || u >= 1 - epsilon) return undefined
+  const z = a[2] + t * (b[2] - a[2])
+  return { point: [a[0] + t * rx, a[1] + t * ry, z], t, u }
+}
+
+/**
+ * `curve.self_intersect`（协议 §12）：正常返回 0/1..N 个交点、0 点、未知 id。
+ *
+ * 真实数值由 `examples/bio-demo-web/src/solid-geom-kernel-self-intersect.integration.test.ts`
+ * 在 geom-rs 二进制上覆盖；这里锁的是 `points[{point,parameterA,parameterB,transverse}]`
+ * 的字段映射、`warnings` 透传与 `curve-not-found` / `invalid-parameter` /
+ * `operation-failed` 的错误码翻译。模式 `self-intersect-failed` 专门产生后者。
+ */
+function curveSelfIntersect(request) {
+  const curve = findCurve(request, 'curve.self_intersect')
+  if (curve === undefined) return
+  if (mode === 'self-intersect-failed') {
+    return fail('curve.self_intersect', 'operation-failed', '替身：自交检测失败（用于锁错误码翻译）')
+  }
+  if (request.tolerance !== undefined) {
+    const tolerance = num(request.tolerance)
+    if (tolerance === undefined || tolerance <= 0) {
+      return fail('curve.self_intersect', 'invalid-parameter', 'tolerance 必须是有限正数')
+    }
+  }
+  const path = curve.path
+  const segmentCount = curve.closed ? path.length : path.length - 1
+  const points = []
+  for (let first = 0; first < segmentCount; first += 1) {
+    for (let second = first + 1; second < segmentCount; second += 1) {
+      // 相邻段共端点；闭环时首段与末段也算相邻（接缝不算自交）。
+      if (second === first + 1) continue
+      if (curve.closed && first === 0 && second === segmentCount - 1) continue
+      const hit = segmentCrossing(
+        path[first],
+        path[(first + 1) % path.length],
+        path[second],
+        path[(second + 1) % path.length],
+      )
+      if (hit === undefined) continue
+      points.push({
+        point: hit.point,
+        parameterA: (first + hit.t) / segmentCount,
+        parameterB: (second + hit.u) / segmentCount,
+        transverse: true,
+      })
+    }
+  }
+  points.sort((left, right) => left.parameterA - right.parameterA)
+  send({
+    ok: true,
+    op: 'curve.self_intersect',
+    points,
+    curves: [],
+    warnings:
+      points.length === 0 ? [] : ['替身：自交按折线近似检测（只锁协议字段，不代表 geom-rs 数值）'],
+  })
 }
 
 function curveDispose(request) {
@@ -2048,6 +2123,9 @@ function handle(request) {
       return
     case 'curve.offset':
       curveOffset(request)
+      return
+    case 'curve.self_intersect':
+      curveSelfIntersect(request)
       return
     case 'curve.dispose':
       curveDispose(request)

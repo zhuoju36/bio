@@ -320,6 +320,14 @@ export type KernelBackend = (typeof KERNEL_BACKENDS)[number]
 export const KERNEL_FEATURES = [
   /** 精确曲线（圆/弧/椭圆/样条/NURBS）。 */
   'curve',
+  /**
+   * 曲线自交检测（P5：同一条曲线在不同参数处经过同一点）。
+   *
+   * 只有 geom 后端绑定（`geomKernelCapabilities` 为 true）；wasm / native
+   * 都没有该能力，报告 false 并由能力闸门回 503。它与 `curve` 是**两个**
+   * 能力位：geom 的曲线构造仍未绑定（`curve:false`），但自交检测 op 可用。
+   */
+  'curveSelfIntersect',
   /** 几何曲面构造（拉伸/旋转/放样/扫掠/patch）。 */
   'surface',
   /**
@@ -415,6 +423,8 @@ export interface KernelCapabilities {
   /** OCCT 构建标识，例如 `opencascade.js@1.1.1`；未启动时带 `unknown`。 */
   readonly occtVersion: string
   readonly curve: boolean
+  /** 曲线自交检测（可选接口 {@link GeoCurveSelfIntersectKernel}）。 */
+  readonly curveSelfIntersect: boolean
   readonly surface: boolean
   readonly brep: boolean
   readonly surfaceControlNet: boolean
@@ -1179,6 +1189,52 @@ export interface GeoCurveKernel {
    *   B-Rep 离散边的积分，椭圆偏移的离散误差见实现注释。
    */
   offsetGeoCurve(curveId: GeoCurveId, distance: number): Promise<GeoCurveInfo>
+}
+
+/* ─────────────── 曲线自交检测（P5，可选能力） ─────────────── */
+
+/**
+ * 曲线的一个自交点：同一条曲线在**两个不同参数**处经过同一点。
+ *
+ * `parameterA` / `parameterB` 是曲线上的归一化参数（`[0,1]`，与
+ * {@link GeoCurveProjection.parameter} 同口径），且恒有
+ * `parameterA < parameterB`；`point` 取 `parameterA` 处的求值点。
+ *
+ * `transverse === false` 表示相切自触（两处切向平行）：它是真实的零维自交，
+ * 但曲线没有横穿自身；内核同时会把原因写进 `warnings`，调用方不应把
+ * `false` 当成"无交点"。
+ */
+export interface GeoCurveSelfIntersectPoint {
+  readonly point: Vec3
+  readonly parameterA: number
+  readonly parameterB: number
+  readonly transverse: boolean
+}
+
+/**
+ * 曲线自交检测扩展（可选能力，`capabilities.curveSelfIntersect`）。
+ *
+ * 为什么不并进 {@link GeoCurveKernel}：wasm / native 后端都没有自交检测，
+ * 并进去会强迫每个后端实现一个"抛不支持"的桩，也违反"能力表之外的失败
+ * 才是异常"。调用方必须先查 `capabilities.curveSelfIntersect`，再决定是否
+ * 拿到本接口；方法内部仍按契约抛 `solid-*` 错误。
+ *
+ * 检测口径由后端实现声明（geom 后端走协议 §12 `curve.self_intersect`）：
+ * - 闭合曲线的参数 0/1 接缝**不是**自交，不返回；
+ * - 曲线沿一段区间与自身重合（非零维交集）时**不伪造无穷多点**，只通过
+ *   `warnings` 说明；
+ * - `warnings` 是后端对"相切/重合/降级"的可读说明，调用方必须原样展示，
+ *   不能吞掉。
+ */
+export interface GeoCurveSelfIntersectKernel {
+  /** 自交检测：返回曲线与自身相交的点，`warnings` 里是相切/重合说明。 */
+  selfIntersectGeoCurve(
+    curveId: GeoCurveId,
+    options?: { tolerance?: number },
+  ): Promise<{
+    points: readonly GeoCurveSelfIntersectPoint[]
+    warnings: readonly string[]
+  }>
 }
 
 /* ─────────────────────── B-rep 编辑（M4） ─────────────────────── */

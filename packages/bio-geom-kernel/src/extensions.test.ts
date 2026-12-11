@@ -202,6 +202,103 @@ describe('geom 曲线子内核（geom-sidecar --model 协议替身）', () => {
     for (const curve of [circle, line]) await kernel.disposeGeoCurve(curve.curveId)
   })
 
+  test('selfIntersectGeoCurve：1 点字段映射、0 点、warnings 原样透传', async () => {
+    // P5：能力位与接口同轮上线；geom 报 true（curve 构造仍是 false）。
+    assert.equal(kernel.capabilities.curveSelfIntersect, true)
+    const eight = await kernel.createGeoCurve({
+      kind: 'spline',
+      fitPoints: [
+        [0, 0, 0],
+        [2, 2, 0],
+        [2, 0, 0],
+        [0, 2, 0],
+      ],
+      closed: false,
+    })
+    const crossed = await kernel.selfIntersectGeoCurve(eight.curveId)
+    assert.equal(crossed.points.length, 1)
+    const hit = crossed.points[0]
+    assert.ok(hit !== undefined)
+    assert.deepEqual(hit.point, [1, 1, 0])
+    assert.ok(hit.parameterA < hit.parameterB, `a=${hit.parameterA} b=${hit.parameterB}`)
+    assert.equal(hit.transverse, true)
+    // 替身的 warnings 是后端原文：适配层只校验形状，不改写、不丢弃。
+    assert.deepEqual(crossed.warnings, [
+      '替身：自交按折线近似检测（只锁协议字段，不代表 geom-rs 数值）',
+    ])
+    // tolerance 是可选字段：给定时原样下发（替身校验正数）。
+    const withTolerance = await kernel.selfIntersectGeoCurve(eight.curveId, {
+      tolerance: 1e-9,
+    })
+    assert.deepEqual(withTolerance, crossed)
+
+    // 0 点：圆没有自交，warnings 为空数组（不是 undefined/缺字段）。
+    const circle = await kernel.createGeoCurve({
+      kind: 'circle',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 1,
+    })
+    assert.deepEqual(await kernel.selfIntersectGeoCurve(circle.curveId), {
+      points: [],
+      warnings: [],
+    })
+
+    for (const curve of [eight, circle]) await kernel.disposeGeoCurve(curve.curveId)
+  })
+
+  test('selfIntersectGeoCurve：curve-not-found / invalid-parameter / operation-failed 翻译', async () => {
+    await assert.rejects(kernel.selfIntersectGeoCurve('curve-999'), (error: unknown) => {
+      assert.equal(codeOf(error), 'solid-body-not-found')
+      assert.equal(fieldOf(error), 'curveId')
+      return true
+    })
+
+    const circle = await kernel.createGeoCurve({
+      kind: 'circle',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 1,
+    })
+    try {
+      await assert.rejects(
+        kernel.selfIntersectGeoCurve(circle.curveId, { tolerance: 0 }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-invalid-parameter')
+          return true
+        },
+      )
+    } finally {
+      await kernel.disposeGeoCurve(circle.curveId)
+    }
+
+    // 其它 sidecar 失败（operation-failed）不能被吞成空结果。
+    const failing = new GeomRustKernel({
+      binPath: process.execPath,
+      args: [FAKE_SIDECAR, 'self-intersect-failed'],
+      timeoutMs: 5_000,
+      startupTimeoutMs: 5_000,
+    })
+    try {
+      const curve = await failing.createGeoCurve({
+        kind: 'circle',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 1,
+      })
+      await assert.rejects(
+        failing.selfIntersectGeoCurve(curve.curveId),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'solid-operation-failed')
+          assert.match((error as { message: string }).message, /自交检测失败/)
+          return true
+        },
+      )
+    } finally {
+      await failing.close()
+    }
+  })
+
   test('divide：segments 回显段数、distance 回显间距并给出 remainder', async () => {
     const circle = await kernel.createGeoCurve({
       kind: 'circle',

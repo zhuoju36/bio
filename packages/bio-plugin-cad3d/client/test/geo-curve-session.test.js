@@ -149,6 +149,19 @@ function mockFetch(options = {}) {
         ],
       })
     }
+    if (path === GEO_CURVE_ENDPOINTS.selfIntersect) {
+      if (options.selfIntersectError !== undefined) return options.selfIntersectError
+      return response(
+        200,
+        options.selfIntersect ?? {
+          ok: true,
+          points: [
+            { point: [1, 1, 0], parameterA: 0.25, parameterB: 0.75, transverse: true },
+          ],
+          warnings: ['相切自触：替身告警原文'],
+        },
+      )
+    }
     if (path === GEO_CURVE_ENDPOINTS.project) {
       if (options.projectError !== undefined) return options.projectError
       const projection =
@@ -177,6 +190,49 @@ function mockFetch(options = {}) {
   const paths = () => calls.map((call) => call.path)
   return { fetchImpl, calls, paths }
 }
+
+test('自交：只读请求返回 points/warnings，容差原样下发，内核失败原文透传', async () => {
+  const mock = mockFetch()
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(makeDocument())
+
+  const result = await session.selfIntersectObject('cv-1')
+  assert.equal(result.ok, true)
+  assert.equal(result.curveId, 'curve-1')
+  assert.deepEqual(result.points, [
+    { point: [1, 1, 0], parameterA: 0.25, parameterB: 0.75, transverse: true },
+  ])
+  assert.deepEqual(result.warnings, ['相切自触：替身告警原文'])
+  assert.equal(mock.calls.at(-1).path, GEO_CURVE_ENDPOINTS.selfIntersect)
+  assert.deepEqual(mock.calls.at(-1).body, { curveId: 'curve-1' })
+
+  const withTolerance = await session.selfIntersectObject('cv-1', 1e-9)
+  assert.equal(withTolerance.ok, true)
+  assert.deepEqual(mock.calls.at(-1).body, { curveId: 'curve-1', tolerance: 1e-9 })
+
+  // 非有限/非正容差在客户端拒掉，不发请求。
+  const callsBefore = mock.calls.length
+  const badTolerance = await session.selfIntersectObject('cv-1', 0)
+  assert.equal(badTolerance.ok, false)
+  assert.equal(badTolerance.code, 'curve-invalid-parameter')
+  assert.equal(mock.calls.length, callsBefore)
+
+  // 内核 503 的 message 原样透传，不伪造成空点集。
+  const failing = mockFetch({
+    selfIntersectError: response(503, {
+      ok: false,
+      error: { code: 'solid-kernel-unavailable', message: '后端不支持曲线自交检测' },
+    }),
+  })
+  const failingSession = createGeoCurveSession({ fetchImpl: failing.fetchImpl })
+  await failingSession.sync(makeDocument())
+  const failed = await failingSession.selfIntersectObject('cv-1')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.code, 'solid-kernel-unavailable')
+  assert.equal(failed.message, '后端不支持曲线自交检测')
+  await session.disposeAll()
+  await failingSession.disposeAll()
+})
 
 test('求交：base 建一次、trim 重放、内核精确求交；定义哈希命中零请求', async () => {
   const mock = mockFetch()

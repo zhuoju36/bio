@@ -97,8 +97,16 @@ import {
   parseGeoCurveSpec,
   parseGeoCurveTrimRange,
   parseGeoNurbsCurveSpec,
+  requireKernelFeature,
+  solidError,
 } from '@building-in-one/bio-solid'
-import type { GeoCurveKernel, GeoCurveKnotEditResult } from '@building-in-one/bio-solid'
+import type {
+  GeoCurveKernel,
+  GeoCurveKnotEditResult,
+  GeoCurveSelfIntersectKernel,
+  GeoCurveSelfIntersectPoint,
+  KernelCapabilities,
+} from '@building-in-one/bio-solid'
 
 import type { GeoDxfCreateInput } from './geo-dxf.ts'
 
@@ -6074,6 +6082,58 @@ function normalizeCurveProjection(
 }
 
 /**
+ * 自交检测的可选容差：缺省合法；给定时必须是有限正数（与协议 §12 同口径）。
+ */
+function readCurveSelfIntersectTolerance(value: unknown): ParseResult<number | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return fail('tolerance 必须是有限正数（单位与模型一致，米）', 'tolerance')
+  }
+  return okay(value)
+}
+
+/**
+ * 自交交点 → 可安全交给客户端的字段（否则 null）。
+ *
+ * 与投影一样做一次防御性归一化：内核/服务端版本错配时不能把 NaN 参数或
+ * 缺 transverse 的点写进响应；`parameterA < parameterB` 由内核保证，这里
+ * 只校验不重排。
+ */
+function normalizeSelfIntersectPoints(value: unknown): GeoCurveSelfIntersectPoint[] | null {
+  if (!Array.isArray(value)) return null
+  const points: GeoCurveSelfIntersectPoint[] = []
+  for (const item of value) {
+    if (!isRecord(item)) return null
+    const point = item['point']
+    const parameterA = item['parameterA']
+    const parameterB = item['parameterB']
+    const transverse = item['transverse']
+    if (!isVec3(point)) return null
+    if (typeof parameterA !== 'number' || !Number.isFinite(parameterA)) return null
+    if (typeof parameterB !== 'number' || !Number.isFinite(parameterB)) return null
+    if (typeof transverse !== 'boolean') return null
+    points.push({ point, parameterA, parameterB, transverse })
+  }
+  return points
+}
+
+/**
+ * 自交 warnings → 字符串数组（否则 null）。
+ *
+ * **原样返回**，不按关键词过滤、不改写：相切/重合说明是调用方要展示给用户的
+ * 诊断信息，路由层吞掉它就等于把"结果不完整"藏起来。
+ */
+function normalizeSelfIntersectWarnings(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  const warnings: string[] = []
+  for (const warning of value) {
+    if (typeof warning !== 'string') return null
+    warnings.push(warning)
+  }
+  return warnings
+}
+
+/**
  * 内核节点编辑结果 → 可安全写进文档的控制点结构（否则 null）。
  *
  * 内核返回的是完整 `GeoCurveKnotEditResult`，但它是**跨线程/跨版本**的数据：
@@ -6232,7 +6292,29 @@ export interface GeoCurveService {
    * 的形状问题回 400；曲线不存在回 404（内核 `solid-body-not-found`）。
    */
   divide(body: unknown): Promise<GeoApiResponse>
+  /**
+   * `POST /api/geo/curve/self-intersect`：`{curveId, tolerance?}`（P5）。
+   *
+   * **只读**：返回 `{ok, points, warnings}`，`warnings` 是后端对相切/重合/降级
+   * 的原文说明，原样透出。能力位 `curveSelfIntersect` 为 false 的后端一律
+   * 503 `solid-kernel-unavailable`（与其它可选能力同口径），不伪造空点集。
+   */
+  selfIntersect(body: unknown): Promise<GeoApiResponse>
   dispose(body: unknown): Promise<GeoApiResponse>
+}
+
+/** 曲线服务的可选扩展装配（缺省 = 只有基础 curve 契约）。 */
+export interface GeoCurveServiceExtensions {
+  /**
+   * 当前后端能力表。提供时用它做 `curveSelfIntersect` 的能力闸门：
+   * false → 503，不进入内核（wasm/native 没有该方法）。
+   */
+  readonly capabilities?: KernelCapabilities
+  /**
+   * 可选自交接口（geom 后端的 `GeomCurveKernel`）。能力位为 true 但这里没给，
+   * 视为装配错误并回 503，绝不返回空结果冒充"没有自交"。
+   */
+  readonly selfIntersect?: GeoCurveSelfIntersectKernel
 }
 
 /**
@@ -6241,8 +6323,37 @@ export interface GeoCurveService {
  * 不在客户端做“这条曲线能不能求交”的预判：`curve-spec` 已经把文档链解成内核
  * 可执行的步骤，内核才是唯一知道样条/直线能不能参与求交的地方；预判只会制造
  * 第二套口径。
+ *
+ * 自交检测是**可选接口**（`GeoCurveSelfIntersectKernel`），所以这里额外接受
+ * `capabilities` / `selfIntersect`：wasm/native 的能力位是 false，路由在进内核
+ * 之前就回 503，不需要给每个后端写"抛不支持"的桩。
  */
-export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
+export function createGeoCurveService(
+  kernel: GeoCurveKernel,
+  extensions: GeoCurveServiceExtensions = {},
+): GeoCurveService {
+  const capabilities = extensions.capabilities
+  const selfIntersectKernel = extensions.selfIntersect
+
+  /** 能力位门禁：false / 未装配都回 503（与 `requireKernelFeature` 同码）。 */
+  function selfIntersectGate(): GeoApiResponse | null {
+    if (capabilities !== undefined) {
+      const gate = requireKernelFeature(capabilities, 'curveSelfIntersect')
+      if (gate !== null) {
+        return { status: httpStatusOf(gate.code), body: { ok: false, error: gate } }
+      }
+    }
+    if (selfIntersectKernel === undefined) {
+      const error = solidError(
+        'solid-kernel-unavailable',
+        '当前内核未装配曲线自交接口（curveSelfIntersect）；' +
+          'wasm/native 后端没有该能力，请使用 geom 后端或显式注入实现。',
+        'feature',
+      )
+      return { status: httpStatusOf(error.code), body: { ok: false, error } }
+    }
+    return null
+  }
   async function create(body: unknown): Promise<GeoApiResponse> {
     if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象（GeoCurveSpec）', 'body')
     // 同一个 `POST /api/geo/curve` 承载两种 spec：圆/弧/椭圆/样条用
@@ -6447,6 +6558,47 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
+  /**
+   * 曲线自交检测（P5）：`{curveId, tolerance?}`。
+   *
+   * 先过能力闸门再解析 body：能力位 false 的后端（wasm/native）对任何请求都
+   * 回 503 `solid-kernel-unavailable`，与其它可选能力同口径；能力位 true 时
+   * body 形状错误仍是 400，内核错误（404/422/503）原样透出。成功体只含
+   * `points` / `warnings`，响应结构按任务契约摊平，不套 `result` 键。
+   */
+  async function selfIntersect(body: unknown): Promise<GeoApiResponse> {
+    const gate = selfIntersectGate()
+    if (gate !== null) return gate
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    const tolerance = readCurveSelfIntersectTolerance(body['tolerance'])
+    if (!tolerance.ok) return curveBadRequest(tolerance.message, tolerance.field)
+    try {
+      const result = await selfIntersectKernel!.selfIntersectGeoCurve(
+        curveId.value,
+        tolerance.value === undefined ? undefined : { tolerance: tolerance.value },
+      )
+      const points = normalizeSelfIntersectPoints(result.points)
+      const warnings = normalizeSelfIntersectWarnings(result.warnings)
+      if (points === null || warnings === null) {
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            error: {
+              code: 'solid-operation-failed',
+              message: `曲线 ${curveId.value} 的自交检测结果不完整（点缺坐标/参数/transverse，或 warnings 非字符串数组）。`,
+            },
+          },
+        }
+      }
+      return { status: 200, body: { ok: true, points, warnings } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
   async function dispose(body: unknown): Promise<GeoApiResponse> {
     if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
     const curveId = readCurveId(body['curveId'], 'curveId')
@@ -6459,7 +6611,18 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
-  return { create, trim, offset, intersect, project, insertKnot, removeKnot, divide, dispose }
+  return {
+    create,
+    trim,
+    offset,
+    intersect,
+    project,
+    insertKnot,
+    removeKnot,
+    divide,
+    selfIntersect,
+    dispose,
+  }
 }
 
 /** 曲线内核路由的基础路径。 */
@@ -6481,6 +6644,7 @@ export type GeoCurveAction =
   | 'insert-knot'
   | 'remove-knot'
   | 'divide'
+  | 'self-intersect'
   | 'dispose'
 
 export type GeoCurveRoute =
@@ -6499,7 +6663,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       kind: 'response',
       response: curveUnknownRoute(
         `接口不存在：${method} ${pathname}。` +
-          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/dispose。',
+          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/self-intersect、/dispose。',
       ),
     }
   }
@@ -6514,6 +6678,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       action === 'insert-knot' ||
       action === 'remove-knot' ||
       action === 'divide' ||
+      action === 'self-intersect' ||
       action === 'dispose'
     ) {
       return { kind: 'action', action }
@@ -6521,7 +6686,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
     return {
       kind: 'response',
       response: curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/self-intersect、/dispose。`,
       ),
     }
   }
@@ -6554,11 +6719,13 @@ export async function dispatchGeoCurveAction(
       return service.removeKnot(body)
     case 'divide':
       return service.divide(body)
+    case 'self-intersect':
+      return service.selfIntersect(body)
     case 'dispose':
       return service.dispose(body)
     default:
       return curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/self-intersect、/dispose。`,
       )
   }
 }
