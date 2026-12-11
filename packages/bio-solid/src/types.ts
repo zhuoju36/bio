@@ -1254,14 +1254,15 @@ export interface GeoTrimCurveCutter {
  * B-rep 快照的编解码器标识（**谁写的这份字节**）。
  *
  * 快照字节不是自描述的：`occt-brep@1` 是 OCCT `BRepTools::Write` 文本，
- * `geom-brep@1` 预留给 geom 后端。还原方必须先看 `codec` 再决定怎么读；
+ * `geom-brep@1`（legacy 字符串载体）与 `geom-brep@2`（结构化 JSON 载体）用于 geom 后端。
+ * 还原方必须先看 `codec` 再决定怎么读；
  * 不认识/不匹配就报 `solid-import-failed`（422），**不按"看起来像 OCCT"
  * 去猜**——猜错会把别人的字节喂给本后端，损坏数据或读出错误几何。
  *
  * 新增后端时在这里追加 codec 并同步文档层（`bio-geo` 的
  * `GEO_POLYSURFACE_BREP_CODECS`，依赖方向不允许 bio-geo import bio-solid）。
  */
-export const GEO_BREP_CODECS = ['occt-brep@1', 'geom-brep@1'] as const
+export const GEO_BREP_CODECS = ['occt-brep@1', 'geom-brep@1', 'geom-brep@2'] as const
 export type GeoBrepCodec = (typeof GEO_BREP_CODECS)[number]
 
 /** 是否是已知的 B-rep 快照 codec（校验外部输入的纯函数）。 */

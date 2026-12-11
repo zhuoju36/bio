@@ -868,7 +868,7 @@ const geoCurveService = createGeoCurveService(
  */
 const geoBrepService = createGeoBrepService(
   geometryExtensions ?? unavailableSubKernel<GeoBrepKernel>(backend, 'brep'),
-  { backendCodec: backend === 'geom' ? 'geom-brep@1' : 'occt-brep@1' },
+  { backendCodec: backend === 'geom' ? ['geom-brep@2', 'geom-brep@1'] : 'occt-brep@1' },
 )
 /**
  * 网格内核单例（M5a）：**第一次 `/api/mesh/*` 请求**才装载 manifold-3d wasm。

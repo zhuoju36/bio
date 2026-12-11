@@ -171,7 +171,9 @@ describe('geom 子内核接入 /api/solid/brep/* 服务层（协议替身）', (
     })
     try {
       // 与 server.ts 的 geom 装配一致：HTTP 层按后端 codec 判快照来源。
-      const brepService = createGeoBrepService(kernel, { backendCodec: 'geom-brep@1' })
+      const brepService = createGeoBrepService(kernel, {
+        backendCodec: ['geom-brep@2', 'geom-brep@1'],
+      })
       const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
       const other = await kernel.create({ kind: 'box', size: [1, 1, 1] })
 
@@ -198,7 +200,7 @@ describe('geom 子内核接入 /api/solid/brep/* 服务层（协议替身）', (
         brep: { codec: string; dataBase64: string }
         faceCount: number
       }
-      assert.equal(payload.brep.codec, 'geom-brep@1')
+      assert.equal(payload.brep.codec, 'geom-brep@2')
       assert.ok(payload.brep.dataBase64.length > 0)
       // fillet 夹具在 6 面上再加 4 张圆角面。
       assert.equal(payload.faceCount, 10)

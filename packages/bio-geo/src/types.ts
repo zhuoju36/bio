@@ -616,7 +616,7 @@ export interface GeoShellSurfaceDef {
  * 保留一份副本；两边一旦分叉，文档层会接受内核不认识的 codec，必须在评审时
  * 同步修改。
  */
-export const GEO_POLYSURFACE_BREP_CODECS = ['occt-brep@1', 'geom-brep@1'] as const
+export const GEO_POLYSURFACE_BREP_CODECS = ['occt-brep@1', 'geom-brep@1', 'geom-brep@2'] as const
 export type GeoPolySurfaceBrepCodec = (typeof GEO_POLYSURFACE_BREP_CODECS)[number]
 
 /** 是否是文档层认识的 B-rep 快照 codec。 */
