@@ -62,5 +62,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 失败时只报 "exit code 1" 无法定位：把完整输出存成 artifact（同名日志
+      # 在本地排查时也能直接对照）。
       - name: Run workspace unit tests
-        run: pnpm test
+        run: |
+          set -o pipefail
+          pnpm test 2>&1 | tee /tmp/pnpm-test.log
+
+      - name: Upload test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pnpm-test-log
+          path: /tmp/pnpm-test.log
+          if-no-files-found: ignore
