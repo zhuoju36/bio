@@ -278,12 +278,90 @@ function query(request) {
   })
 }
 
+function flattenMeshPayload(payload, request) {
+  if (request.flat !== true) return payload
+  const flatPayload = {
+    ...payload,
+    positions: payload.positions.flat(),
+    normals: payload.normals.flat(),
+    indices: payload.indices.flat(),
+  }
+  if (Array.isArray(payload.edges)) {
+    flatPayload.edges = payload.edges.map((edge) => ({
+      ...edge,
+      points: edge.points.flat(),
+    }))
+  }
+  return flatPayload
+}
+
+function sendMesh(op, request, payload) {
+  send({ ok: true, op, ...flattenMeshPayload(payload, request) })
+}
+
 function tessellate(request) {
+  const id = String(request.id ?? '')
+  if (id.startsWith('surface-')) {
+    const surface = surfaces.get(id)
+    if (surface === undefined) return fail('tessellate', 'surface-not-found', `${id} 不存在`)
+    return sendMesh('tessellate', request, {
+      positions: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+      ],
+      normals: [
+        [0, 0, 1],
+        [0, 0, 1],
+        [0, 0, 1],
+        [0, 0, 1],
+      ],
+      indices: [
+        [0, 1, 2],
+        [0, 2, 3],
+      ],
+      faceOfTriangle: [0, 0],
+      edges: [{ points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]], faceIds: [0] }],
+      faceCount: 1,
+      seamCount: 0,
+    })
+  }
+  if (id.startsWith('brep-')) {
+    const brep = breps.get(id)
+    if (brep === undefined) return fail('tessellate', 'brep-not-found', `${id} 不存在`)
+    return sendMesh('tessellate', request, {
+      id,
+      positions: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+      ],
+      normals: [
+        [0, 0, 1],
+        [0, 0, 1],
+        [0, 0, 1],
+        [0, 0, 1],
+      ],
+      indices: [
+        [0, 1, 2],
+        [0, 2, 3],
+      ],
+      faceOfTriangle: [0, 0],
+      edges: [{ points: [[0, 0, 0], [1, 0, 0]], faceIds: [0] }],
+      faceCount: brep.faceCount,
+      seamCount: 0,
+    })
+  }
+  if (id.startsWith('shape-')) {
+    const shape = shapes.get(id)
+    if (shape === undefined) return fail('tessellate', 'shape-not-found', `${id} 不存在`)
+    return sendMesh('tessellate', request, shape.tess)
+  }
   const body = bodies.get(request.id)
   if (body === undefined) return fail('tessellate', 'body-not-found', `${String(request.id)} 不存在`)
-  send({
-    ok: true,
-    op: 'tessellate',
+  sendMesh('tessellate', request, {
     id: request.id,
     positions: [
       [0, 0, 0],
@@ -302,6 +380,9 @@ function tessellate(request) {
       [0, 2, 3],
     ],
     faceOfTriangle: [0, 0],
+    ...(request.includeEdges === true
+      ? { edges: [{ points: [[0, 0, 0], [1, 0, 0]], faceIds: [0] }] }
+      : {}),
   })
 }
 
@@ -1018,9 +1099,7 @@ function surfaceCreate(request) {
 function surfaceTessellate(request) {
   const surface = surfaces.get(request.id)
   if (surface === undefined) return fail('surface.tessellate', 'surface-not-found', `${String(request.id)} 不存在`)
-  send({
-    ok: true,
-    op: 'surface.tessellate',
+  sendMesh('surface.tessellate', request, {
     positions: [
       [0, 0, 0],
       [1, 0, 0],
@@ -1152,7 +1231,7 @@ function shapeUpdate(request) {
 function shapeTessellate(request) {
   const shape = shapes.get(request.id)
   if (shape === undefined) return fail('shape.tessellate', 'shape-not-found', `${String(request.id)} 不存在`)
-  send({ ok: true, op: 'shape.tessellate', ...shape.tess })
+  sendMesh('shape.tessellate', request, shape.tess)
 }
 
 function shapeDispose(request) {
@@ -1626,11 +1705,14 @@ function brepChain(request) {
         break
       }
       case 'brep': {
-        if (step.codec !== 'geom-brep@1') {
-          return fail('brep.chain', 'invalid-parameter', `steps[${index}].codec 不是 geom-brep@1`)
+        if (step.codec !== 'geom-brep@1' && step.codec !== 'geom-brep@2') {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}].codec 不是 geom-brep@2 或 geom-brep@1`)
         }
-        if (typeof step.dataBase64 !== 'string' || step.dataBase64 === '') {
-          return fail('brep.chain', 'invalid-parameter', `steps[${index}].dataBase64 必须是非空字符串`)
+        const hasBase64 = typeof step.dataBase64 === 'string' && step.dataBase64 !== ''
+        const hasStr = typeof step.data === 'string' && step.data !== ''
+        const hasObj = isRecord(step.data)
+        if (!hasBase64 && !hasStr && !hasObj) {
+          return fail('brep.chain', 'invalid-parameter', `steps[${index}] 需要非空 data 或 dataBase64`)
         }
         if (depth !== 0) {
           return fail('brep.chain', 'invalid-parameter', `steps[${index}] 的 brep 底步骤必须出现在链首`)
@@ -1707,9 +1789,7 @@ function brepTessellate(request) {
   if (brep === undefined) {
     return fail('brep.tessellate', 'brep-not-found', `${String(request.id)} 不存在`)
   }
-  send({
-    ok: true,
-    op: 'brep.tessellate',
+  sendMesh('brep.tessellate', request, {
     id: request.id,
     positions: [
       [0, 0, 0],
@@ -1748,8 +1828,8 @@ function snapshotOfSource(source) {
   const faceAreas = Array.from({ length: source.faceCount }, () => source.area / source.faceCount)
   const faceTriangleCounts = Array.from({ length: source.faceCount }, () => 2)
   return {
-    codec: 'geom-brep@1',
-    data: JSON.stringify({
+    codec: 'geom-brep@2',
+    data: {
       kind: source.kind,
       bounds: source.bounds,
       area: source.area,
@@ -1758,7 +1838,7 @@ function snapshotOfSource(source) {
       edgeCount: source.edgeCount,
       vertexCount: source.vertexCount,
       solid: source.solid,
-    }),
+    },
     topology: {
       solid: source.solid,
       faceAreas,
@@ -1818,18 +1898,27 @@ function brepRestore(request) {
   if (typeof codec !== 'string') {
     return fail('brep.restore', 'invalid-parameter', 'brep.restore 需要字符串字段 codec')
   }
-  if (codec !== 'geom-brep@1') {
-    return fail('brep.restore', 'unsupported-codec', `codec=${codec} 不是本后端能读的 geom-brep@1`)
-  }
-  const data = request.data
-  if (typeof data !== 'string' || data === '') {
-    return fail('brep.restore', 'invalid-payload', 'data 必须是非空字符串')
+  if (codec !== 'geom-brep@1' && codec !== 'geom-brep@2') {
+    return fail('brep.restore', 'unsupported-codec', `codec=${codec} 不是本后端能读的 geom-brep@2 / geom-brep@1`)
   }
   let parsed
-  try {
-    parsed = JSON.parse(data)
-  } catch (error) {
-    return fail('brep.restore', 'invalid-payload', `JSON 损坏：${error.message}`)
+  if (isRecord(request.data)) {
+    parsed = request.data
+  } else {
+    const raw =
+      typeof request.data === 'string' && request.data !== ''
+        ? request.data
+        : typeof request.dataBase64 === 'string' && request.dataBase64 !== ''
+          ? Buffer.from(request.dataBase64, 'base64').toString('utf8')
+          : undefined
+    if (raw === undefined) {
+      return fail('brep.restore', 'invalid-payload', 'data 必须是 JSON 对象或非空字符串')
+    }
+    try {
+      parsed = JSON.parse(raw)
+    } catch (error) {
+      return fail('brep.restore', 'invalid-payload', `JSON 损坏：${error.message}`)
+    }
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return fail('brep.restore', 'invalid-payload', 'payload 必须是对象')

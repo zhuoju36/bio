@@ -248,8 +248,7 @@ function requireMeshEdges(value: unknown): MeshEdge[] {
       throw protocolError(`edges[${index}] 必须是对象`, `edges[${index}]`)
     }
     const record = item as { points?: unknown; faceIds?: unknown }
-    const points = requireTripleList(record.points, `edges[${index}].points`)
-    const flat = flattenTriples(points)
+    const flat = readFloatFlatOrTriples(record.points, `edges[${index}].points`)
     if (record.faceIds === undefined) {
       edges.push({ points: flat })
       continue
@@ -273,26 +272,88 @@ function requireMeshEdges(value: unknown): MeshEdge[] {
   return edges
 }
 
-/** 点列（数组的数组）→ 扁平 Float32Array；与 `requireNumberTriples` 同一口径。 */
-function requireTripleList(value: unknown, field: string): Vec3[] {
-  if (!Array.isArray(value)) throw protocolError(`${field} 必须是点数组`, field)
-  const points: Vec3[] = []
-  for (let index = 0; index < value.length; index += 1) {
-    points.push(requireTriple(value[index], `${field}[${index}]`))
+/**
+ * 读取扁平 `[x, y, z, ...]` 或嵌套 `[[x, y, z], ...]` 坐标列表为 Float32Array。
+ */
+function readFloatFlatOrTriples(value: unknown, field: string): Float32Array {
+  if (!Array.isArray(value)) throw protocolError(`${field} 必须是数组`, field)
+  if (value.length === 0) return new Float32Array(0)
+  if (typeof value[0] === 'number') {
+    if (value.length % 3 !== 0) {
+      throw protocolError(`${field} 扁平数组长度必须是 3 的倍数`, field)
+    }
+    const flat = new Float32Array(value.length)
+    for (let index = 0; index < value.length; index += 1) {
+      const item: unknown = value[index]
+      if (!isFiniteNumber(item)) {
+        throw protocolError(`${field}[${index}] 必须是有限数值`, field)
+      }
+      flat[index] = item
+    }
+    return flat
   }
-  return points
+  const flat = new Float32Array(value.length * 3)
+  for (let index = 0; index < value.length; index += 1) {
+    const triple = requireTriple(value[index], `${field}[${index}]`)
+    flat[index * 3] = triple[0]
+    flat[index * 3 + 1] = triple[1]
+    flat[index * 3 + 2] = triple[2]
+  }
+  return flat
+}
+
+/**
+ * 读取扁平 `[i0, i1, i2, ...]` 或嵌套 `[[i0, i1, i2], ...]` 下标列表为 Uint32Array。
+ */
+function readIndexFlatOrTriples(value: unknown, field: string): Uint32Array {
+  if (!Array.isArray(value)) throw protocolError(`${field} 必须是数组`, field)
+  if (value.length === 0) return new Uint32Array(0)
+  if (typeof value[0] === 'number') {
+    if (value.length % 3 !== 0) {
+      throw protocolError(`${field} 扁平数组长度必须是 3 的倍数`, field)
+    }
+    const flat = new Uint32Array(value.length)
+    for (let index = 0; index < value.length; index += 1) {
+      const item: unknown = value[index]
+      if (!isFiniteNumber(item) || !Number.isInteger(item) || item < 0) {
+        throw protocolError(`${field}[${index}] 必须是非负整数`, field)
+      }
+      flat[index] = item
+    }
+    return flat
+  }
+  const triples: number[][] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const item: unknown = value[index]
+    if (!Array.isArray(item) || item.length !== 3) {
+      throw protocolError(`${field}[${index}] 必须是长度 3 的下标数组`, `${field}[${index}]`)
+    }
+    const triple: number[] = []
+    for (let corner = 0; corner < 3; corner += 1) {
+      const component: unknown = item[corner]
+      if (!isFiniteNumber(component) || !Number.isInteger(component) || component < 0) {
+        throw protocolError(
+          `${field}[${index}][${corner}] 必须是非负整数`,
+          `${field}[${index}]`,
+        )
+      }
+      triple.push(component)
+    }
+    triples.push(triple)
+  }
+  return flattenIndexTriples(triples)
 }
 
 /**
  * sidecar 网格响应 → 契约 {@link MeshData}。
  *
- * 列式布局与 wasm/native 相同；所有 TypedArray 在这里一次性建好，调用方不再
- * 逐字段做类型判断。
+ * 列式布局与 wasm/native 相同；同时支持侧车 `flat: true` 扁平一维数组与旧版
+ * 嵌套三元组。所有 TypedArray 在这里一次性建好，调用方不再逐字段做类型判断。
  */
 export function readMesh(response: GeomModelResponse): MeshData {
-  const positions = flattenTriples(requireNumberTriples(response, 'positions'))
-  const normals = flattenTriples(requireNumberTriples(response, 'normals'))
-  const indices = flattenIndexTriples(requireIndexTriples(response, 'indices'))
+  const positions = readFloatFlatOrTriples(response['positions'], 'positions')
+  const normals = readFloatFlatOrTriples(response['normals'], 'normals')
+  const indices = readIndexFlatOrTriples(response['indices'], 'indices')
   const faceOfTriangle = requireTriangleFaceIds(response)
   const edges = requireMeshEdges(response['edges'])
   return { positions, normals, indices, faceOfTriangle, edges }

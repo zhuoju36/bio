@@ -872,11 +872,11 @@ describe('geom B-rep 子内核（geom-sidecar --model 协议替身）', () => {
       ])
       assert.equal(chained.kind, 'offset')
 
-      // brep 底步骤：{codec, dataBase64} 原样下发。
+      // brep 底步骤：v2 结构化对象或 v1 base64 均支持，这里测试 v2 + 向后兼容 v1。
       const fromBrep = await kernel.buildGeoSurfaceChain([
         {
           type: 'brep',
-          codec: 'geom-brep@1',
+          codec: 'geom-brep@2',
           dataBase64: Buffer.from('{"faceCount":6}').toString('base64'),
         },
         {
@@ -918,7 +918,7 @@ describe('geom B-rep 子内核（geom-sidecar --model 协议替身）', () => {
     })
     try {
       const snapshot = await kernel.captureGeoBrep(box.bodyId)
-      assert.equal(snapshot.codec, 'geom-brep@1')
+      assert.equal(snapshot.codec, 'geom-brep@2')
       assert.ok(snapshot.data instanceof Uint8Array)
       assert.ok(snapshot.data.byteLength > 0)
       assert.equal(snapshot.faceCount, 6)
@@ -938,7 +938,7 @@ describe('geom B-rep 子内核（geom-sidecar --model 协议替身）', () => {
       }
 
       const surfaceSnapshot = await kernel.captureGeoSurface(surface.surfaceId)
-      assert.equal(surfaceSnapshot.codec, 'geom-brep@1')
+      assert.equal(surfaceSnapshot.codec, 'geom-brep@2')
       assert.equal(surfaceSnapshot.faceCount, 1)
       assert.equal(surfaceSnapshot.topology.faceAreas.length, 1)
       assert.ok(Math.abs(surfaceSnapshot.area - 4) <= 1e-9)
@@ -979,8 +979,17 @@ describe('geom B-rep 子内核（geom-sidecar --model 协议替身）', () => {
           (error: unknown) => error,
         )
       assert.equal(codeOf(badCodec), 'solid-import-failed')
-      assert.match((badCodec as { message: string }).message, /occt-brep@1.*geom-brep@1/)
+      assert.match((badCodec as { message: string }).message, /occt-brep@1.*geom-brep@2/)
       assert.equal(fieldOf(badCodec), 'codec')
+
+      // 向后兼容读取 legacy geom-brep@1 快照。
+      const restoredLegacy = await kernel.restoreGeoBrep({
+        ...snapshot,
+        codec: 'geom-brep@1',
+      })
+      assert.equal(restoredLegacy.kind, 'polysurface')
+      assert.equal(restoredLegacy.faceCount, 6)
+      assert.equal(await kernel.disposeGeoBrep(restoredLegacy.brepId), true)
 
       const corrupt = await kernel
         .restoreGeoBrep({ ...snapshot, data: new TextEncoder().encode('{bad json') })

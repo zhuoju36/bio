@@ -317,7 +317,7 @@ export interface GeoBrepServiceOptions {
    * 缺省 `occt-brep@1`（wasm / native）；geom 后端必须传 `geom-brep@1`，否则
    * 刚从 `/snapshot` 捕获的 geom 快照会在 HTTP 层就被当成跨后端快照拒成 422。
    */
-  readonly backendCodec?: GeoBrepCodec
+  readonly backendCodec?: GeoBrepCodec | readonly GeoBrepCodec[]
 }
 
 /** 构造 brep 服务。`backendCodec` 决定 restore 接受的快照来源。 */
@@ -325,7 +325,8 @@ export function createGeoBrepService(
   kernel: GeoBrepKernel,
   options: GeoBrepServiceOptions = {},
 ): GeoBrepService {
-  const backendCodec: GeoBrepCodec = options.backendCodec ?? 'occt-brep@1'
+  const backendCodec: GeoBrepCodec | readonly GeoBrepCodec[] =
+    options.backendCodec ?? 'occt-brep@1'
   async function apply(body: unknown): Promise<GeoBrepApiResponse> {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象（GeoBrepOp）', 'body')
     const parsed = parseGeoBrepOp(body)
@@ -665,7 +666,7 @@ export interface BrepRestoreInput {
  */
 function readBrepSnapshot(
   body: unknown,
-  backendCodec: GeoBrepCodec,
+  backendCodec: GeoBrepCodec | readonly GeoBrepCodec[],
 ):
   | { readonly ok: true; readonly value: BrepRestoreInput }
   | { readonly ok: false; readonly response: GeoBrepApiResponse } {

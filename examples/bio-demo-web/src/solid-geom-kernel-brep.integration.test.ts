@@ -134,7 +134,7 @@ describe('geom B-rep 真机（geom-sidecar --model，协议 §10、§11）', () 
           `faceCount=${snapshot.faceCount} edgeCount=${snapshot.edgeCount} ` +
           `vertexCount=${snapshot.vertexCount} area=${snapshot.area}`,
       )
-      assert.equal(snapshot.codec, 'geom-brep@1')
+      assert.equal(snapshot.codec, 'geom-brep@2')
       assert.ok(snapshot.data.byteLength > 0)
       assert.equal(snapshot.faceCount, 6)
       assert.equal(snapshot.edgeCount, 12)
@@ -191,7 +191,7 @@ describe('geom B-rep 真机（geom-sidecar --model，协议 §10、§11）', () 
         `captureFace：faceCount=${face.faceCount} bytes=${face.data.byteLength} ` +
           `area=${face.area} solid=${face.topology.solid}`,
       )
-      assert.equal(face.codec, 'geom-brep@1')
+      assert.equal(face.codec, 'geom-brep@2')
       assert.equal(face.faceCount, 1)
       assert.equal(face.topology.faceAreas.length, 1)
       assert.ok(face.mesh.indices.length > 0)

@@ -479,6 +479,7 @@ export class GeomSurfaceKernel implements GeoSurfaceKernel {
       op: 'surface.tessellate',
       id: surfaceId,
       options: { chord: resolved.value.chord },
+      flat: true,
     })
     const mesh = readMesh(response)
     const faceCount = requireFaceCount(response)
@@ -577,6 +578,7 @@ export class GeomShapeKernel implements GeoShapeKernel {
       op: 'shape.tessellate',
       id: shapeId,
       options: { chord: resolved.value.chord },
+      flat: true,
     })
     const mesh = readMesh(response)
     const faceCount = requireFaceCount(response)
@@ -604,13 +606,14 @@ export class GeomShapeKernel implements GeoShapeKernel {
 /* ─────────────────────── B-rep 编辑 / 快照（协议 §10、§11） ─────────────────────── */
 
 /**
- * geom 后端写出的快照 codec。
- *
- * `data` 是 geom-core `Brep` 的 serde JSON 文本（不是 base64）；适配层用
- * `TextEncoder` 转成 `Uint8Array` 后交给 `GeoBrepSnapshot.data`，入库时再由
- * 文档层 base64。还原时先按这个 codec 判"字节是不是我写的"，绝不跨 codec 猜。
+ * geom 后端写出的快照 codec（v2 为结构化 JSON `data`，兼容读取 v1 字符串载荷）。
  */
-const GEOM_BREP_CODEC: GeoBrepCodec = 'geom-brep@1'
+const GEOM_BREP_CODEC: GeoBrepCodec = 'geom-brep@2'
+const LEGACY_GEOM_BREP_CODEC: GeoBrepCodec = 'geom-brep@1'
+const GEOM_BREP_READABLE_CODECS: readonly GeoBrepCodec[] = [
+  GEOM_BREP_CODEC,
+  LEGACY_GEOM_BREP_CODEC,
+]
 
 /**
  * 响应里的 `kind` 合法取值。
@@ -781,15 +784,24 @@ interface BrepCapturePayload {
 /** `brep.capture` / `brep.capture_faces` 响应 → 快照载荷。 */
 function capturePayloadOf(response: GeomModelResponse): BrepCapturePayload {
   const codec = requireStringField(response, 'codec')
-  if (codec !== GEOM_BREP_CODEC) {
+  if (codec !== GEOM_BREP_CODEC && codec !== LEGACY_GEOM_BREP_CODEC) {
     throw protocolError(
-      `brep.capture 返回 codec=${codec}，期望 ${GEOM_BREP_CODEC}`,
+      `brep.capture 返回 codec=${codec}，期望 ${GEOM_BREP_CODEC} / ${LEGACY_GEOM_BREP_CODEC}`,
       'codec',
     )
   }
+  const rawData = response['data']
+  let data: string
+  if (typeof rawData === 'string' && rawData.length > 0) {
+    data = rawData
+  } else if (rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData)) {
+    data = JSON.stringify(rawData)
+  } else {
+    throw protocolError('data 必须是 JSON 对象或非空字符串', 'data')
+  }
   return {
-    codec: GEOM_BREP_CODEC,
-    data: requireStringField(response, 'data'),
+    codec,
+    data,
     topology: readBrepTopology(response),
     area: requireNumberField(response, 'area'),
     bounds: requireBounds(response),
@@ -864,28 +876,58 @@ function applyRequestFields(op: GeoBrepOp): Record<string, unknown> {
   )
 }
 
+function parseJsonObjectText(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    // 非 JSON 对象（例如损坏快照测试），保留原始字符串交由服务端校验报错。
+  }
+  return undefined
+}
+
 /**
- * 链上 `brep` 底步骤的字节。
- *
- * 契约类型里它是 `dataBase64` 字符串（文档层的 `polysurface` 就是这种形态）；
- * 这里也接受运行时的原始 `Uint8Array`（`data`），用 `encodeBase64` 转换——
- * 不把二进制数组直接 JSON 序列化成对象数组。
+ * 链上 `brep` 底步骤的载荷：v2 优先传结构化 `data` 对象，否则透传 `dataBase64`。
  */
-function chainBrepDataBase64(step: GeoBrepChainStep): string {
+function chainBrepPayload(step: GeoBrepChainStep): Record<string, unknown> {
   if (step.type !== 'brep') {
     throw solidError('solid-invalid-parameter', '只有 brep 底步骤需要字节', 'steps')
   }
-  const withBytes = step as unknown as {
+  const raw = step as unknown as {
     readonly dataBase64?: unknown
     readonly data?: unknown
   }
-  if (typeof withBytes.dataBase64 === 'string') return withBytes.dataBase64
-  if (withBytes.data instanceof Uint8Array) return encodeBase64(withBytes.data)
-  throw solidError(
-    'solid-invalid-parameter',
-    'brep 底步骤缺少 dataBase64（或 Uint8Array 的 data）',
-    'steps.dataBase64',
-  )
+  if (raw.data !== null && typeof raw.data === 'object' && !(raw.data instanceof Uint8Array) && !Array.isArray(raw.data)) {
+    return { type: step.type, codec: step.codec, data: raw.data }
+  }
+  let base64: string
+  let text: string | undefined
+  if (typeof raw.dataBase64 === 'string') {
+    base64 = raw.dataBase64
+    if (step.codec === GEOM_BREP_CODEC) {
+      text = Buffer.from(base64, 'base64').toString('utf8')
+    }
+  } else if (raw.data instanceof Uint8Array) {
+    base64 = encodeBase64(raw.data)
+    if (step.codec === GEOM_BREP_CODEC) {
+      text = new TextDecoder().decode(raw.data)
+    }
+  } else {
+    throw solidError(
+      'solid-invalid-parameter',
+      'brep 底步骤缺少 dataBase64（或 Uint8Array 的 data）',
+      'steps.dataBase64',
+    )
+  }
+  if (text !== undefined) {
+    const parsed = parseJsonObjectText(text)
+    if (parsed !== undefined) {
+      return { type: step.type, codec: step.codec, data: parsed }
+    }
+  }
+  return { type: step.type, codec: step.codec, dataBase64: base64 }
 }
 
 /** `GeoBrepChainStep` → `brep.chain` 的步骤对象（字段名与协议 §11 一致）。 */
@@ -894,11 +936,7 @@ function chainStepFields(step: GeoBrepChainStep): Record<string, unknown> {
     case 'surface':
       return { type: step.type, spec: step.spec }
     case 'brep':
-      return {
-        type: step.type,
-        codec: step.codec,
-        dataBase64: chainBrepDataBase64(step),
-      }
+      return chainBrepPayload(step)
     case 'trim':
       return {
         type: step.type,
@@ -1056,9 +1094,10 @@ export class GeomBrepKernel implements GeoBrepKernel {
   async restoreGeoBrep(snapshot: GeoBrepSnapshot): Promise<GeoBrepResult> {
     // 先判 codec + data 形状：跨后端复用文档时给显式 422，不把别人的字节喂给
     // geom（文案与 wasm/native 共用 `bio-solid` 的纯函数）。
-    const failure = brepSnapshotImportError(snapshot, GEOM_BREP_CODEC)
+    const failure = brepSnapshotImportError(snapshot, GEOM_BREP_READABLE_CODECS)
     if (failure !== undefined) throw failure
-    const data = new TextDecoder().decode(snapshot.data)
+    const text = new TextDecoder().decode(snapshot.data)
+    const data: unknown = parseJsonObjectText(text) ?? text
     const response = await this.#session.request({
       op: 'brep.restore',
       codec: snapshot.codec,
@@ -1077,6 +1116,7 @@ export class GeomBrepKernel implements GeoBrepKernel {
       op: 'brep.tessellate',
       id: brepId,
       options: { chord: resolved.value.chord },
+      flat: true,
     })
     const mesh = readMesh(response)
     const faceCount = requireFaceCount(response)
@@ -1101,10 +1141,11 @@ export class GeomBrepKernel implements GeoBrepKernel {
    * 无论成功失败都 dispose；源 brep 从未被修改。
    */
   async #snapshotMeshOf(payload: BrepCapturePayload): Promise<GeoBrepSnapshot> {
+    const data: unknown = parseJsonObjectText(payload.data) ?? payload.data
     const restored = await this.#session.request({
       op: 'brep.restore',
       codec: payload.codec,
-      data: payload.data,
+      data,
     })
     const id = requireStringField(restored, 'id')
     try {
@@ -1116,21 +1157,16 @@ export class GeomBrepKernel implements GeoBrepKernel {
   }
 
   /**
-   * 按源 id 的命名空间取显示网格。
-   *
-   * 协议 §10 的 `brep.capture` 请求示例就是 `id:"body-1"`（快照源可以是
-   * body-N），并行任务又把它扩到 `surface-N` / `brep-N`；但 tessellate op 是
-   * 分命名空间的：`brep-N` 走 `brep.tessellate`，`surface-N` 走
-   * `surface.tessellate`，`body-N`（及自定义 id）走 body 的 `tessellate`。
-   * 用 capture 响应的 `faceCount` 校验网格，而不是猜 tessellate 响应的面数
-   * （body 的 `tessellate` 响应不带 `faceCount`）。
+   * 按源 id 取显示网格：Phase 1 统一走 `tessellate`（带 `flat: true` 零重拍与
+   * `includeEdges: true`），仍用 capture 响应的 `faceCount` 校验网格。
    */
   async #meshOfSource(id: string, faceCount: number): Promise<MeshData> {
-    const response = id.startsWith('surface-')
-      ? await this.#session.request({ op: 'surface.tessellate', id })
-      : id.startsWith('brep-')
-        ? await this.#session.request({ op: 'brep.tessellate', id })
-        : await this.#session.request({ op: 'tessellate', id })
+    const response = await this.#session.request({
+      op: 'tessellate',
+      id,
+      flat: true,
+      includeEdges: true,
+    })
     return readMeshWithFaceCount(response, faceCount)
   }
 }

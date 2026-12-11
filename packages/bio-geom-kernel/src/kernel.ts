@@ -478,6 +478,7 @@ export class GeomRustKernel
         id: state.sidecarId,
         deflection: resolved.value.chord,
         angle: resolved.value.angle,
+        flat: true,
       })
       const mesh = readMesh(response)
       const issues = validateMesh(mesh, state.faces)

@@ -69,7 +69,7 @@ export const OCCT_BREP_CODEC: GeoBrepCodec = 'occt-brep@1'
  */
 export function brepCodecError(
   codec: unknown,
-  backendCodec: GeoBrepCodec,
+  backendCodec: GeoBrepCodec | readonly GeoBrepCodec[],
 ): SolidKernelError | undefined {
   if (codec === undefined || codec === null) {
     return solidError(
@@ -86,10 +86,13 @@ export function brepCodecError(
       'codec',
     )
   }
-  if (codec !== backendCodec) {
+  const accepted: readonly GeoBrepCodec[] = Array.isArray(backendCodec)
+    ? backendCodec
+    : [backendCodec]
+  if (!accepted.includes(codec)) {
     return solidError(
       'solid-import-failed',
-      `快照 codec=${codec}，当前后端 ${backendCodec}；codec 不一致，无法还原`,
+      `快照 codec=${codec}，当前后端 ${accepted.join(' / ')}；codec 不一致，无法还原`,
       'codec',
     )
   }
@@ -98,7 +101,7 @@ export function brepCodecError(
 
 export function brepSnapshotImportError(
   snapshot: { readonly codec?: unknown; readonly data?: unknown },
-  backendCodec: GeoBrepCodec,
+  backendCodec: GeoBrepCodec | readonly GeoBrepCodec[],
 ): SolidKernelError | undefined {
   const codecError = brepCodecError(snapshot.codec, backendCodec)
   if (codecError !== undefined) return codecError
