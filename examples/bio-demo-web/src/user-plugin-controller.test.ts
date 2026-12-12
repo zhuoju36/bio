@@ -282,7 +282,13 @@ test('UserPluginManagerController：checkUpdates 使用 mock fetch 并跳过 dro
   }
 })
 
-test('UserPluginManagerController：install / rollback / update / remove 完整生命周期与钩子回落', async () => {
+test('UserPluginManagerController：install / rollback / update / remove 完整生命周期与钩子回落', async (t) => {
+  // 假 npm 是带 shebang 的 `.mjs`：POSIX 靠内核 shebang 直接执行，Windows 的
+  // CreateProcess 不认 shebang / PATHEXT 里的 .mjs，无法把它当可执行文件启动。
+  if (process.platform === 'win32') {
+    t.skip('假 npm 是带 shebang 的 .mjs 脚本；Windows 的 CreateProcess 不认 shebang，无法作为 npmBin 直接启动')
+    return
+  }
   const root = mkdtempSync(join(tmpdir(), 'bio-upc-lifecycle-'))
   const pluginsDir = join(root, 'plugins')
   const fakeNpm = writeFakeNpm(root)

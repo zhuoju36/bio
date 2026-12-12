@@ -17,6 +17,7 @@
     "node_modules",
     "src/**/*.test.ts",
     "src/struct-wiring-test-helpers.ts",
-    "src/test-support.ts"
+    "src/test-support.ts",
+    "src/test-platform.ts"
   ]
 }

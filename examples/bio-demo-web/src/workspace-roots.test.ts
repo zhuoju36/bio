@@ -43,6 +43,7 @@ import {
   WorkspaceProjectError,
   createProjectWorkspace,
 } from './workspace-projects.ts'
+import { DIRECTORY_LINK_TYPE } from './test-platform.ts'
 
 /** 一套临时目录：实例数据目录 / 默认根 / 第二个根 / 假主目录。 */
 interface Fixture {
@@ -278,7 +279,7 @@ test('添加：重复 canonical 路径 409（含符号链接别名），重复 i
   try {
     await mkdir(fixture.second, { recursive: true })
     const alias = join(fixture.base, 'second-alias')
-    await symlink(fixture.second, alias)
+    await symlink(fixture.second, alias, DIRECTORY_LINK_TYPE)
     const registry = open(fixture, fixture.seed)
     registry.add({ id: 'second', name: '第二根', path: fixture.second })
 
@@ -675,7 +676,7 @@ test('文件浏览：按根列举；`..` 与指向根外的符号链接都被拒
     await mkdir(join(fixture.seed, 'default-proj'), { recursive: true })
     await writeFile(join(fixture.seed, 'default-proj', 'project.json'), '{}', 'utf8')
     await mkdir(join(fixture.second, 'work-proj'), { recursive: true })
-    await symlink(fixture.seed, join(fixture.second, 'escape-link'))
+    await symlink(fixture.seed, join(fixture.second, 'escape-link'), DIRECTORY_LINK_TYPE)
 
     const listing = await listWorkspaceDirectory({ root: fixture.second, path: '' })
     assert.equal(listing.root, fixture.second)

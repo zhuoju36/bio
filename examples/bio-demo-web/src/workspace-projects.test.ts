@@ -44,6 +44,7 @@ import {
   validateProjectName,
 } from './workspace-projects.ts'
 import { saveWorkspaceDocument } from './workspace-save.ts'
+import { DIRECTORY_LINK_TYPE } from './test-platform.ts'
 
 /** 造一个测试根目录；结束时由调用方 rm。 */
 async function makeRoot(): Promise<string> {
@@ -252,7 +253,7 @@ test('创建：父目录是符号链接指向 root 之外 → 拒绝（realpath 
   const root = await makeRoot()
   const outside = await makeRoot()
   try {
-    await symlink(outside, join(root, 'escape'), 'dir')
+    await symlink(outside, join(root, 'escape'), DIRECTORY_LINK_TYPE)
     const error = syncRejectionOf(() => createProjectWorkspace(root, { parent: 'escape', name: 'p' }))
     assert.equal(error.code, 'workspace-project-outside')
     assert.deepEqual(await readdir(outside), [], 'root 之外不应被写入')
@@ -276,7 +277,7 @@ test('发现：含 project.json 的目录就是项目；深度 ≤3；跳过隐�
     await writeProjectMarker(join(root, '.hidden', 'hp'), 'hp')
     await writeProjectMarker(join(root, 'node_modules', 'np'), 'np')
     await writeProjectMarker(join(outside, 'op'), 'op')
-    await symlink(join(outside, 'op'), join(root, 'linked-project'), 'dir')
+    await symlink(join(outside, 'op'), join(root, 'linked-project'), DIRECTORY_LINK_TYPE)
 
     const found = discoverProjectWorkspaces(root)
     assert.deepEqual(

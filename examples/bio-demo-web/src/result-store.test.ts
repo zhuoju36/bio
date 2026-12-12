@@ -19,7 +19,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { serialize } from 'node:v8'
@@ -42,6 +42,7 @@ import {
   resolveResultsRoot,
   saveRunFragment,
 } from './result-store.ts'
+import { DIRECTORY_LINK_TYPE, fileSymlinkOrSkipAsync } from './test-platform.ts'
 
 async function tempRoot(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'bio-result-store-'))
@@ -455,40 +456,45 @@ test('guid 非法字符替换为 _，文件仍在 resultsRoot 内', async () => 
       join(root, '___2026_A', 'cafebabe.bin.gz'),
       '非 [A-Za-z0-9._-] 字符逐个替换',
     )
-    assert.ok(saved.path.startsWith(`${root}/`))
+    assert.ok(saved.path.startsWith(root + sep))
     assert.notEqual(await loadRun(root, guid, 'cafebabe'), null)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test('symlink 的 guid 目录 / 结果文件：拒绝写、不跟随读', async () => {
+test('symlink 的 guid 目录 / 结果文件：拒绝写、不跟随读', async (t) => {
   const root = await tempRoot()
   const outside = await tempRoot()
+  const guid = 'evil'
+  const guidDir = join(root, guidSegmentOf(guid))
   try {
-    const guid = 'evil'
-    // guid 目录是指向 resultsRoot 之外的 symlink。
-    await symlink(outside, join(root, guidSegmentOf(guid)), 'dir')
-    await assert.rejects(
-      saveRunFragment({ resultsRoot: root, guid, run: makeRun('deadbeef', {}) }),
-      ResultStoreError,
-    )
-    const loaded = await loadRun(root, guid, 'deadbeef')
-    assert.equal(loaded, null)
-    assert.deepEqual(await readdir(outside), [], '不得顺着链接写到根目录之外')
-
-    // 结果文件本身是 symlink。
-    await rm(join(root, guidSegmentOf(guid)), { force: true })
-    await mkdir(join(root, guidSegmentOf(guid)), { recursive: true })
+    // 1) 结果文件本身是 symlink：必须是被拒绝覆盖的**文件**软链，junction 只能指向
+    //    目录，替代不了（Windows 无创建特权时由 helper 显式 skip 并说明原因）。
+    await mkdir(guidDir, { recursive: true })
     const outsideFile = join(outside, 'target.bin.gz')
     await writeFile(outsideFile, Buffer.from('keep me', 'utf8'))
-    await symlink(outsideFile, join(root, guidSegmentOf(guid), 'deadbeef.bin.gz'))
+    if (!(await fileSymlinkOrSkipAsync(t, outsideFile, join(guidDir, 'deadbeef.bin.gz')))) return
     await assert.rejects(
       saveRunFragment({ resultsRoot: root, guid, run: makeRun('deadbeef', {}) }),
       ResultStoreError,
     )
     assert.equal(await loadRun(root, guid, 'deadbeef'), null)
     assert.equal((await stat(outsideFile)).size, 7, '根目录外的目标文件不能被改写')
+
+    // 2) guid 目录本身是 symlink：用目录软链（Windows 上 junction，创建不需要特权）。
+    await rm(guidDir, { recursive: true, force: true })
+    await symlink(outside, guidDir, DIRECTORY_LINK_TYPE)
+    await assert.rejects(
+      saveRunFragment({ resultsRoot: root, guid, run: makeRun('deadbeef', {}) }),
+      ResultStoreError,
+    )
+    assert.equal(await loadRun(root, guid, 'deadbeef'), null)
+    assert.deepEqual(
+      await readdir(outside),
+      ['target.bin.gz'],
+      '不得顺着链接写到根目录之外',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
     await rm(outside, { recursive: true, force: true })
@@ -539,7 +545,7 @@ test('prune：每个 guid 只保留最近 N 个 hash（按 mtime）', async () =
     }
     const report = await pruneResults(root, { keepHashesPerGuid: 2 })
     assert.deepEqual(
-      report.deleted.map((path) => path.slice(path.lastIndexOf('/') + 1)).sort(),
+      report.deleted.map((path) => basename(path)).sort(),
       ['11111111.bin.gz', '22222222.bin.gz'],
     )
     const remaining = (await readdir(join(root, guidSegmentOf(guid)))).sort()
@@ -593,7 +599,7 @@ test('prune：不跟随 symlink 的 guid 目录', async () => {
   try {
     const file = join(outside, 'deadbeef.bin.gz')
     await writeFile(file, Buffer.from('outside', 'utf8'))
-    await symlink(outside, join(root, 'linked-guid'), 'dir')
+    await symlink(outside, join(root, 'linked-guid'), DIRECTORY_LINK_TYPE)
     const report = await pruneResults(root, { keepHashesPerGuid: 0, maxTotalBytes: 0 })
     assert.deepEqual(report.deleted, [])
     assert.equal((await stat(file)).size, 7, '根目录外的文件不能被 GC 删掉')
@@ -606,12 +612,12 @@ test('prune：不跟随 symlink 的 guid 目录', async () => {
 /* ─────────────────────────── 配置 ─────────────────────────── */
 
 test('resolveResultsRoot：BIO_RESULTS_DIR 优先，否则 <DATA_DIR>/struct-results', () => {
-  assert.equal(resolveResultsRoot('/data', {}), '/data/struct-results')
-  assert.equal(
-    resolveResultsRoot('/data', { BIO_RESULTS_DIR: '/custom/results' }),
-    '/custom/results',
-  )
-  assert.equal(resolveResultsRoot('/data', { BIO_RESULTS_DIR: '' }), '/data/struct-results')
+  // 期望值用 join 拼，不写 '/data/...'：posix 字面量在 Windows 上会被 join 换成反斜杠。
+  const dataDir = join(tmpdir(), 'bio-results-data')
+  const custom = join(tmpdir(), 'bio-results-custom')
+  assert.equal(resolveResultsRoot(dataDir, {}), join(dataDir, 'struct-results'))
+  assert.equal(resolveResultsRoot(dataDir, { BIO_RESULTS_DIR: custom }), custom)
+  assert.equal(resolveResultsRoot(dataDir, { BIO_RESULTS_DIR: '' }), join(dataDir, 'struct-results'))
 })
 
 test('resolveResultQuota：env 覆盖；非法值回落默认', () => {
