@@ -79,3 +79,7 @@ jobs:
           name: pnpm-test-log
           path: /tmp/pnpm-test.log
           if-no-files-found: ignore
+
+      # wall-clock 性能断言不进并发套件（会被 CPU 抢占放大成假红），单独串行跑。
+      - name: Run performance assertions (serial)
+        run: BIO_PERF=1 node --test packages/bio-struct-model/src/derive-v7.test.ts
