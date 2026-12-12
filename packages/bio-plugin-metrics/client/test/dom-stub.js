@@ -163,6 +163,12 @@ class StubElement {
 
 class StubDocument {
   createElement(tagName) {
+    // 与浏览器同款校验：标签名不能含空格/大写。把 `createElement(doc, CLASS)`
+    // 这种少传参数的写法在单测里就炸出来，而不是等真机 `InvalidCharacterError`
+    // 把整个面板挂载搞死（ADR-0067 M2 真机验收就抓到过一处）。
+    if (typeof tagName !== 'string' || !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tagName)) {
+      throw new TypeError(`createElement: 非法标签名 ${JSON.stringify(tagName)}`)
+    }
     return new StubElement(tagName, this)
   }
 

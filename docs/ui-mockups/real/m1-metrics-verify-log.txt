@@ -12,6 +12,11 @@ PASS 输入口径标注为估算（AABB）  {"footprintUnion":"rectilinear-sweep
 panel/far/density/status: {"far":"2.00","density":"100.0%","status":"达标（ok）"}
 PASS 面板 FAR 显示 2.00  2.00
 PASS 面板密度显示 100.0%  100.0%
+PASS 保存快照成功（列表 1 条）  count=1 text=方案 1 · 2026-12-12 19:27 · FAR 2.00 · 密度 100.0% · 高 6.0 m删除
+PASS 选中快照出现对比表
+download: 经济技术指标-北京-20261212.csv bytes=245
+PASS 导出文件名含城市与日期  经济技术指标-北京-20261212.csv
+PASS CSV 表头与数值正确  ﻿metric,value,unit,limit,status | 总建筑面积,200.0,m2,,
 PASS 无 pageerror  
 PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m1-metrics.png
 ALL_OK

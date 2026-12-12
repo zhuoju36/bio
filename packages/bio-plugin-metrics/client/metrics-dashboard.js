@@ -327,7 +327,7 @@ export function createMetricsDashboardPanel(options) {
       const exportButton = createButton(doc, '导出指标表', METRICS_ROLES.exportButton)
       exportActions.append(exportFormat, exportButton)
       exportSection.append(exportActions)
-      const exportStatus = createElement(doc, EXPORT_STATUS_CLASS)
+      const exportStatus = createElement(doc, 'p', EXPORT_STATUS_CLASS)
       exportStatus.dataset.role = METRICS_ROLES.exportStatus
       exportSection.append(exportStatus)
       root.append(exportSection)
