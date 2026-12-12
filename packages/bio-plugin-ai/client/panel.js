@@ -22,6 +22,7 @@ import { formatContextUsage } from './context-budget.js'
 import { IMPACT_LABELS, buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
+import { describeKernelStatus } from './kernel-capabilities.js'
 import { renderMarkdownInto } from './markdown.js'
 import { ROLE_LABELS } from './roles.js'
 import { createRulesClient } from './rules-client.js'
@@ -627,6 +628,7 @@ export function createAssistantPanel(options = {}) {
           const docBrief = formatDocumentBrief(documentSnapshot)
           return {
             ...(lastContext ?? {}),
+            ...(kernelStatusText === '' ? {} : { kernel: kernelStatusText }),
             ...(docBrief === '' ? {} : { documentSummary: docBrief }),
             // profile 来自宿主 facade 的 `/api/profile` 快照；缺省时不放字段，
             // 运行时按“未知 profile”回退结构领域段（兼容旧宿主与单测）。
@@ -2127,6 +2129,46 @@ export function createAssistantPanel(options = {}) {
         focusInput()
       }
 
+      /* ───────────── 内核能力表（后端差异，注入动态上下文） ───────────── */
+
+      /**
+       * 一次 turn 最多读一次能力表；失败/缺宿主时静默——不让"读不到后端能力"
+       * 变成 turn 失败。能力表来自 `GET /api/solid/status`（与 UI 同一份真值）。
+       */
+      let kernelStatusText = ''
+      let kernelStatusLoaded = false
+      let kernelStatusPending = null
+      const readKernelStatus =
+        typeof options.readKernelStatus === 'function' ? options.readKernelStatus : undefined
+      const ensureKernelStatus = async () => {
+        if (readKernelStatus === undefined || kernelStatusLoaded) return
+        if (kernelStatusPending !== null) {
+          await kernelStatusPending
+          return
+        }
+        kernelStatusPending = (async () => {
+          try {
+            const payload = await readKernelStatus()
+            let names = []
+            try {
+              const table = typeof getTools === 'function' ? getTools() : null
+              if (table !== null && typeof table.list === 'function') {
+                names = table.list().map((tool) => tool?.name).filter((name) => typeof name === 'string')
+              }
+            } catch {
+              names = []
+            }
+            kernelStatusText = describeKernelStatus(payload, { toolNames: names })
+            kernelStatusLoaded = true
+          } catch {
+            // 读不到就当作没有能力表；下一轮再试（不置 loaded）
+          } finally {
+            kernelStatusPending = null
+          }
+        })()
+        await kernelStatusPending
+      }
+
       const send = async () => {
         const text = input.value.trim()
         if (text === '') return
@@ -2145,6 +2187,8 @@ export function createAssistantPanel(options = {}) {
         const token = ++sendToken
         try {
           const status = await probeStatus()
+          // 能力表只在需要时读一次；读不到不阻塞 turn。
+          await ensureKernelStatus()
           // 探测期间用户点了「停止」：这次发送作废（不能再起 turn）
           if (token !== sendToken || !busy) return
           if (status !== null && status.configured === false) {

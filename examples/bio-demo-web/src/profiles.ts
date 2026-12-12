@@ -366,18 +366,50 @@ if (archSchemeProfile === null) {
 export const ARCH_SCHEME_PROFILE: BioProfile = archSchemeProfile
 
 /**
- * 三维建模：与 `arch-scheme` **完全相同的插件组合**，只换 profile 身份。
+ * 三维 CAD 层（`arch-scheme` base bundle 的第四层）。
  *
- * 为什么单独存在：有些用户只想要三维建模工作台，不需要“建筑方案”这个专业
- * 语义（AI 身份、文案、未来的建筑专用 addon）。层与 manifest 直接复用
- * `arch-scheme` 的 base 组合结果，保证插件/能力逐字段一致；仅 id/name/
- * description 不同。若以后需要独立版本节奏，再抽成 `bio-bundle-modeling`。
+ * 为什么在 demo 里再写一份（而不是读 `ARCH_SCHEME_BUNDLE.layers[3]`）：
+ * `modeling` 是**独立的装配**，它的插件组合必须能脱离 `arch-scheme` 的清单
+ * 单独演进。这里显式列出 `arch-scheme` 当前的第 4 层，字段与它逐项相同，
+ * 由 `profile-bundle.test.ts` 钉住"当前组合一致"这一事实。
+ */
+const CAD3D_LAYER = {
+  bundle: '@building-in-one/bio-bundle-arch',
+  manifests: [
+    {
+      id: 'bio-plugin-cad3d',
+      entry: '@building-in-one/bio-plugin-cad3d',
+      name: '三维 CAD',
+      trustLevel: 'official' as const,
+      provides: ['cad3d'],
+      capabilities: ['cad3d'],
+      client: './client/index.js',
+    },
+  ],
+}
+
+/**
+ * 三维建模：与 `arch-scheme` **当前**插件组合相同的 **独立装配**。
+ *
+ * 为什么不再 `...ARCH_SCHEME_PROFILE` 浅拷贝：`arch-scheme` 是"建筑方案"专业，
+ * 它的 addon 层（ADR-0064 M1 起的日照分析 `bio-plugin-sunlight` 以及后续的
+ * 建筑专用能力）会挂在 **arch-scheme 的装配**上。如果 `modeling` 继续浅拷贝
+ * 它，每加一个建筑专业 addon 都会**自动泄漏**到纯三维建模工作台——用户只是
+ * 想要一个建模器，却多出日照页签/气象城市库/建筑规范判定。
+ *
+ * 因此这里显式列出层：AI → 命令运行时 → 三维视口 → 三维 CAD。插件/能力
+ * 目前与 `arch-scheme` 逐字段一致（`profile-bundle.test.ts` 断言"当前相等"），
+ * 但**组合来源不同**：arch-scheme 的 addon 不会自动进入这里；将来建模工作台
+ * 需要什么，必须在本数组里显式加一行。
+ *
+ * 若以后需要独立版本节奏，再抽成 `bio-bundle-modeling`（本轮不做，避免为
+ * 一个空 bundle 改装配契约）。
  */
 export const MODELING_PROFILE: BioProfile = {
-  ...ARCH_SCHEME_PROFILE,
   id: 'modeling',
   name: '三维建模',
   description: '纯三维建模：AI + 三维 CAD；插件组合与建筑方案一致，不含建筑专业语义',
+  layers: [AI_LAYER, COMMAND_LAYER, VIEWPORT_LAYER, CAD3D_LAYER],
 }
 
 /** 全部内置 profile。 */
