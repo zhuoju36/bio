@@ -29,8 +29,23 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 失败时 GitHub 只给 "exit code 1"（日志接口 403），所以把完整输出 tee 到
+      # 工作区文件并作为 artifact 上传；与 ci.yml 的 unit-tests job 保持同一套机制。
+      # 日志写到 GITHUB_WORKSPACE 而不是 /tmp：windows 运行器没有 /tmp，
+      # 相对路径对 upload-artifact 与 Git Bash 都无歧义。
       - name: Generate coverage report
-        run: pnpm run test:coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm run test:coverage 2>&1 | tee nightly-coverage-test.log
+
+      - name: Upload coverage test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pnpm-coverage-test-log
+          path: nightly-coverage-test.log
+          if-no-files-found: ignore
 
       - name: Upload coverage summary artifact
         uses: actions/upload-artifact@v4
@@ -61,5 +76,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # windows 运行器默认 shell 是 pwsh（没有 pipefail / tee），必须显式
+      # shell: bash（Git Bash）；git bash 的 pipefail 保证 pnpm 失败时整条管道
+      # 仍然返回非零，不会被 tee 的成功退出码吞掉。GITHUB_WORKSPACE 相对路径
+      # 同时适用于 windows / macos，不依赖 /tmp。
       - name: Build & test
-        run: pnpm test
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm test 2>&1 | tee nightly-pnpm-test.log
+
+      - name: Upload test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pnpm-test-log-${{ matrix.os }}
+          path: nightly-pnpm-test.log
+          if-no-files-found: ignore
