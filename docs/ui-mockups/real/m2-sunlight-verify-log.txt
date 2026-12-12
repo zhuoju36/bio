@@ -1,0 +1,15 @@
+创建实体：ok=true bodyId=body-1
+PASS 实体创建成功
+PASS 点击「日照」页签
+PASS 点击「累计日照」面板页签
+诊断：{"sceneMeshes":["body-1"],"status":"已完成","error":"","runDisabled":false}
+摘要：采样点8时刻数36步长10 分钟模式worker平均315 分钟最小160 分钟最大360 分钟时间窗360 分钟规范达标率—（规范判定将在 M3 提供）
+PASS 云图 provider 已 build
+PASS 云图点数 > 0  points=8
+PASS 云图点已在场景里
+PASS 窗口 360 分钟（默认冬至日 9–15）  360
+PASS 摘要写明采样点/时刻/步长  采样点8时刻数36步长10 分钟模式worker平均315 分钟最小160 分钟最大360 分钟时间窗360 分钟规范达标率—（规范判定将在 M3 提供）
+PASS colorbar 已挂到面板
+PASS 无 pageerror  
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m2-sunlight.png
+ALL_OK
