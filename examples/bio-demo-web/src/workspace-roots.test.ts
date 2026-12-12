@@ -14,7 +14,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -62,6 +62,16 @@ async function makeFixture(): Promise<Fixture> {
   return { base, data, seed: join(base, 'default-root'), second: join(base, 'second'), home }
 }
 
+/**
+ * 期望值的 canonical 形式：实现登记的是 `realpath` 之后的路径，所以期望值也要
+ * 走同一个 `realpathSync` 再比较。`TMPDIR` 本身可能是符号链接（macOS 的
+ * `/var` → `/private/var`），此时 `mkdtemp` 的原样路径与实现返回的 canonical
+ * 路径必然不同——这不是放宽断言，只是让两边比较同一种路径表示。
+ */
+function canonical(path: string): string {
+  return realpathSync(path)
+}
+
 function open(fixture: Fixture, seedPath?: string): WorkspaceRootsRegistry {
   return openWorkspaceRoots({
     dataDir: fixture.data,
@@ -104,12 +114,14 @@ test('初始化：无配置文件用 seedPath 播种 default 根，目录自动�
     const registry = open(fixture, fixture.seed)
     const roots = registry.roots()
     assert.equal(roots.length, 1)
-    assert.deepEqual(roots[0], { id: DEFAULT_ROOT_ID, name: '项目', path: fixture.seed })
+    assert.deepEqual(roots[0], { id: DEFAULT_ROOT_ID, name: '项目', path: canonical(fixture.seed) })
     assert.equal(existsSync(fixture.seed), true, '默认根目录应被 mkdir -p 创建')
 
     const config = await readConfig(fixture)
     assert.equal(config.version, 1)
-    assert.deepEqual(config.roots, [{ id: 'default', name: '项目', path: fixture.seed }])
+    assert.deepEqual(config.roots, [
+      { id: 'default', name: '项目', path: canonical(fixture.seed) },
+    ])
 
     const snapshot = registry.snapshot()
     assert.equal(snapshot.defaultRootId, DEFAULT_ROOT_ID)
@@ -127,7 +139,7 @@ test('初始化：没有 seedPath 时默认 ~/bio-projects（homeDir 注入）',
   const fixture = await makeFixture()
   try {
     const registry = open(fixture)
-    const expected = join(fixture.home, 'bio-projects')
+    const expected = canonical(join(fixture.home, 'bio-projects'))
     assert.equal(registry.defaultRoot()?.path, expected)
     assert.equal(existsSync(expected), true)
   } finally {
@@ -173,8 +185,8 @@ test('初始化：已有配置后 BIO_WORKSPACE_DIR（seedPath）不再覆盖用
     assert.deepEqual(
       reopened.roots().map((root) => [root.id, root.name, root.path]),
       [
-        ['default', '我的项目', fixture.seed],
-        ['second', '第二根', fixture.second],
+        ['default', '我的项目', canonical(fixture.seed)],
+        ['second', '第二根', canonical(fixture.second)],
       ],
     )
     assert.equal(existsSync(otherSeed), false, '已有配置时不应创建新的播种目录')
@@ -189,7 +201,7 @@ test('初始化：配置文件损坏 → 备份原文件 + 默认根可用 + war
     await writeFile(configFile(fixture), '{ 这不是 JSON', 'utf8')
     const registry = open(fixture, fixture.seed)
 
-    assert.equal(registry.defaultRoot()?.path, fixture.seed)
+    assert.equal(registry.defaultRoot()?.path, canonical(fixture.seed))
     assert.ok(
       registry.warnings().some((warning) => warning.includes('备份')),
       `warnings 应说明已备份，实际：${registry.warnings().join(' | ')}`,
@@ -229,8 +241,8 @@ test('添加：绝对路径 + canonical；相对路径 / 不存在 / 文件 / �
     const registry = open(fixture, fixture.seed)
 
     const added = registry.add({ id: 'second', name: '第二根', path: fixture.second })
-    assert.deepEqual(added, { id: 'second', name: '第二根', path: fixture.second })
-    assert.equal(registry.get('second')?.path, fixture.second)
+    assert.deepEqual(added, { id: 'second', name: '第二根', path: canonical(fixture.second) })
+    assert.equal(registry.get('second')?.path, canonical(fixture.second))
 
     const relative = rejectionOf(() => registry.add({ name: 'x', path: 'relative/dir' }), WorkspaceRootError)
     assert.match(relative.message, /绝对路径/u)
@@ -354,13 +366,13 @@ test('修改：改名 / 改路径持久化；未知 id 404；没有字段 400；
     const moved = join(fixture.base, 'moved')
     await mkdir(moved)
     const updated = registry.update({ id: 'second', path: moved })
-    assert.equal(updated.path, moved)
+    assert.equal(updated.path, canonical(moved))
     assert.equal(updated.name, '资料盘')
 
     // 重新打开：改动已写盘。
     const reopened = open(fixture)
     assert.equal(reopened.get('second')?.name, '资料盘')
-    assert.equal(reopened.get('second')?.path, moved)
+    assert.equal(reopened.get('second')?.path, canonical(moved))
 
     assert.equal(
       rejectionOf(() => registry.update({ id: 'nope', name: 'x' }), WorkspaceRootError).status,
@@ -442,17 +454,17 @@ test('id：新 <根 id>:<相对路径> 与旧 fs:<相对路径> 都解析到正�
 
     assert.deepEqual(locateWorkspaceProject(registry, 'work:子目录/项目'), {
       rootId: 'work',
-      rootPath: fixture.second,
+      rootPath: canonical(fixture.second),
       relPath: '子目录/项目',
     })
     assert.deepEqual(locateWorkspaceProject(registry, 'fs:旧项目'), {
       rootId: 'default',
-      rootPath: fixture.seed,
+      rootPath: canonical(fixture.seed),
       relPath: '旧项目',
     })
     assert.deepEqual(locateWorkspaceProject(registry, 'default:项目'), {
       rootId: 'default',
-      rootPath: fixture.seed,
+      rootPath: canonical(fixture.seed),
       relPath: '项目',
     })
 
