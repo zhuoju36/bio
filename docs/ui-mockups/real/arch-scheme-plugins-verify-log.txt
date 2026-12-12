@@ -1,0 +1,16 @@
+PASS arch-scheme 装配四套专业插件  ["bio-plugin-ai","bio-plugin-command","bio-plugin-viewport","bio-plugin-cad3d","bio-plugin-sunlight","bio-plugin-site","bio-plugin-metrics","bio-plugin-arch-mass"]
+PASS 四个插件验收钩子都存在
+PASS 存在「日照」页签
+PASS 存在「场地」页签
+PASS 存在「指标」页签
+PASS 存在「体块」页签
+PASS 发布 site.context.v1  ["arch-mass.context.v1","site.context.v1"]
+PASS 发布 arch-mass.context.v1
+PASS 场地 context 可读（真北 15°）
+PASS 体块 context 可读（2 层 + 1 个已标注体块）  {"levels":2,"buildings":1}
+PASS 指标采用精确逐层面积（exact:true）  {"exact":true,"gross":200}
+PASS 指标 FAR 可用（净用地 400 m²）  far=0.5 gross=200
+PASS 体块叠加层有标高线与楼板环  {"levels":4,"rings":2,"grids":6}
+PASS 无 pageerror  
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/arch-scheme-plugins.png
+ALL_OK
