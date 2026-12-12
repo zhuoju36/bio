@@ -43,7 +43,6 @@ import type {
   GroupV7,
   Joint,
   Load,
-  LoadPattern,
   LoadPatternV7,
   LoadV7,
   MassSourceDef,
@@ -9482,13 +9481,10 @@ export class StructModelStore {
         `质量源名 ${JSON.stringify(name)} 已存在：工况按名字引用质量源，名字必须唯一。请换一个名字。`,
       )
     }
-    // 质量源只读样式里的荷载「种类 / 方向 / 分量」，与锚点是 joint 还是
-    // member-end 无关；v7 的 `LoadPatternV7` 在这里按 v6 样式形状交给共用检查函数
-    // （断言安全：两者只在荷载锚点字段上不同，检查函数不读锚点）。
-    const patternByName = new Map<string, LoadPattern>()
+    // 质量源只读样式里的荷载「种类 / 方向 / 分量」，与锚点无关；共用检查函数直接接收 LoadPatternV7。
+    const patternByName = new Map<string, LoadPatternV7>()
     for (const pattern of this.#doc.patterns) {
-      const legacy = pattern as unknown as LoadPattern
-      if (!patternByName.has(legacy.name)) patternByName.set(legacy.name, legacy)
+      if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
     }
     const memberIds = new Set(this.#doc.members.map((member) => member.id))
     const issues = massSourceDefinitionIssues(

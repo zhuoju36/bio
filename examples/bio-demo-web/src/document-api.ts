@@ -15,8 +15,8 @@
  * 所有失败统一成 `{ error: { code, message, field } }`，message 是中文可操作文本。
  */
 
-import type { DocumentIssue, ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
-import { StructSpecializationRegistry, validateDocumentForOpen, validateProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { validateDocumentForOpen, validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 // 编排服务的类型住在 workbench；`import type` 运行时擦除，与 solve.ts 同一约定。
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -97,7 +97,7 @@ const DOCUMENT_SUFFIX = '.bio.json'
  * 否则 Node 会因为 HTTP 头里出现中文直接抛 `ERR_INVALID_CHAR`。
  */
 export function documentJsonResponse(
-  document: ProjectDocument | ProjectDocumentV8 | null | undefined,
+  document: ProjectDocumentV8 | null | undefined,
 ): ApiResponse {
   if (document === null || document === undefined) {
     return errorResponse(
@@ -254,17 +254,8 @@ export interface DocumentValidationResult {
 }
 
 export function validateDocumentRequest(raw: unknown): DocumentValidationResult {
-  const reportOf = (document: unknown): DocumentValidationResult => {
-    // 断言说明：入参来自请求体，运行时形状不可信；`validateProjectDocument`
-    // 的契约正是"接受畸形输入、报问题而不抛异常"，断言只用于过类型检查。
-    const report = validateProjectDocument(document as unknown as ProjectDocument, {
-      specializations: new StructSpecializationRegistry(),
-    })
-    return { ok: report.ok, issues: serializeDocumentIssues(report.issues) }
-  }
-
   try {
-    // 只接受 v8；再用打开路径的校验器（v7 + v6 投影合并去重）给出问题清单。
+    // 只接受 v8；再用打开路径的校验器给出完整问题清单。
     const document = normalizeOpenDocument(raw)
     const issues = validateDocumentForOpen(document)
     return {
@@ -272,9 +263,10 @@ export function validateDocumentRequest(raw: unknown): DocumentValidationResult 
       issues: serializeDocumentIssues(issues),
     }
   } catch {
-    // 版本门就拒绝了：对**原始值**校验以给出具体问题（非对象 → document-malformed，
+    // 版本门就拒绝了：对**原始值**跑 v8 校验以给出具体问题（非对象 → document-malformed，
     // 版本不对 → format-version-unsupported），而不是只剩一句"打不开"。
-    return { ...reportOf(raw), ok: false }
+    const report = validateProjectDocumentV8(raw as ProjectDocumentV8)
+    return { ok: false, issues: serializeDocumentIssues(report.issues) }
   }
 }
 
