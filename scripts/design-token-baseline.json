@@ -1,27 +1,21 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T19:50:42.269Z",
-  "scannedFiles": 516,
+  "generatedAt": "2026-12-12T01:46:17.031Z",
+  "scannedFiles": 777,
   "totals": {
-    "color": 371,
-    "inlineStyle": 215,
+    "color": 311,
+    "inlineStyle": 182,
     "globalSelector": 17,
     "styleTag": 2
   },
   "files": {
     "examples/bio-demo-web/public/app.js": {
       "color": {
-        "total": 14,
+        "total": 8,
         "fingerprints": {
-          "#121a23": 1,
-          "#16222e": 1,
-          "#2a3644": 1,
           "#2e2415": 1,
-          "#33506e": 1,
           "#3a1d1d": 1,
-          "#7f95aa": 1,
           "#9fb3c6": 2,
-          "#d8e2ec": 1,
           "#e0a23c": 1,
           "#ff6b6b": 1,
           "#ffd7d7": 1,
@@ -148,13 +142,13 @@
     },
     "packages/bio-plugin-ai/client/styles.js": {
       "color": {
-        "total": 18,
+        "total": 14,
         "fingerprints": {
-          "#26313d": 5,
+          "#26313d": 4,
           "#4cc2ff": 1,
-          "#5dd39e": 2,
-          "#7d8b9a": 7,
-          "#d8e2ec": 2,
+          "#5dd39e": 1,
+          "#7d8b9a": 6,
+          "#d8e2ec": 1,
           "#ff6b6b": 1
         }
       }
@@ -168,27 +162,6 @@
           "#333d4a": 1,
           "#d8e2ec": 1,
           "rgba(0,0,0,0.45)": 1
-        }
-      }
-    },
-    "packages/bio-plugin-cad/client/layers.js": {
-      "color": {
-        "total": 8,
-        "fingerprints": {
-          "#0d1218": 1,
-          "#4cc2ff": 1,
-          "#5f6b78": 1,
-          "#7d8b9a": 1,
-          "#8e9aa8": 2,
-          "#d8e2ec": 1,
-          "#ff8080": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 6,
-        "fingerprints": {
-          "style.cssText": 5,
-          "style.flex": 1
         }
       }
     },
@@ -267,25 +240,6 @@
         }
       }
     },
-    "packages/bio-plugin-struct-workbench/client/case-tree.js": {
-      "color": {
-        "total": 17,
-        "fingerprints": {
-          "#121922": 1,
-          "#17212c": 1,
-          "#26313d": 1,
-          "#2f4a63": 2,
-          "#3f9d5a": 1,
-          "#4cc2ff": 1,
-          "#7c8b9a": 3,
-          "#7d8b9a": 1,
-          "#9fb3c6": 1,
-          "#d8e2ec": 2,
-          "#e0584c": 1,
-          "#e0a23c": 2
-        }
-      }
-    },
     "packages/bio-plugin-struct-workbench/client/file-commands.js": {
       "color": {
         "total": 8,
@@ -335,11 +289,11 @@
         }
       },
       "inlineStyle": {
-        "total": 23,
+        "total": 22,
         "fingerprints": {
           "style.borderColor": 2,
           "style.color": 5,
-          "style.cssText": 13,
+          "style.cssText": 12,
           "style.outline": 2,
           "style.width": 1
         }
@@ -379,17 +333,6 @@
         "total": 2,
         "fingerprints": {
           "style.cssText": 2
-        }
-      }
-    },
-    "packages/bio-plugin-struct-workbench/client/results.js": {
-      "color": {
-        "total": 4,
-        "fingerprints": {
-          "#1c2732": 1,
-          "#26313d": 1,
-          "#9fb3c6": 1,
-          "#d8e2ec": 1
         }
       }
     },
@@ -490,14 +433,6 @@
         }
       }
     },
-    "packages/bio-plugin-struct/client/legend-layout.js": {
-      "color": {
-        "total": 1,
-        "fingerprints": {
-          "rgb(${math.round(r*255)": 1
-        }
-      }
-    },
     "packages/bio-plugin-struct/client/prompt.js": {
       "color": {
         "total": 24,
@@ -563,56 +498,36 @@
         }
       }
     },
-    "packages/bio-plugin-struct/client/toast.js": {
-      "inlineStyle": {
-        "total": 5,
-        "fingerprints": {
-          "style.display": 2,
-          "style.opacity": 3
-        }
-      }
-    },
     "packages/bio-plugin-struct/client/viewport.js": {
       "color": {
-        "total": 68,
+        "total": 48,
         "fingerprints": {
           "#0b1015": 2,
           "#0d1218": 1,
           "#16202b": 2,
           "#173244": 1,
-          "#1d2a35": 1,
-          "#241417": 1,
-          "#26313d": 2,
+          "#26313d": 1,
           "#2f6b8a": 1,
-          "#33414e": 5,
+          "#33414e": 4,
           "#35506b": 1,
           "#42d392": 2,
           "#4cc2ff": 2,
-          "#5c4721": 1,
           "#5f6d7a": 1,
-          "#6f7d8a": 1,
-          "#7a2f35": 2,
+          "#7a2f35": 1,
           "#7a5a25": 1,
-          "#7d8b9a": 7,
-          "#8d9aa7": 1,
-          "#9fb0c0": 5,
+          "#7d8b9a": 5,
+          "#9fb0c0": 4,
           "#c08a45": 1,
-          "#c8d6e2": 1,
-          "#cfe0ee": 2,
+          "#cfe0ee": 1,
           "#cfe9ff": 1,
-          "#d8e2ec": 5,
+          "#d8e2ec": 4,
           "#dcecff": 1,
-          "#e6c98f": 1,
-          "#ffb4b8": 2,
+          "#ffb4b8": 1,
           "#ffd9a0": 1,
-          "rgba(0,0,0,.45)": 1,
           "rgba(0,0,0,.55)": 1,
-          "rgba(0,0,0,.75)": 1,
           "rgba(13,18,24,.9)": 1,
           "rgba(13,18,24,.92)": 2,
-          "rgba(13,18,24,.97)": 1,
           "rgba(13,18,24,.98)": 1,
-          "rgba(38,29,16,.85)": 1,
           "rgba(40,16,18,.9)": 1,
           "rgba(46,36,14,.9)": 1,
           "rgba(66,211,146,.12)": 1,
@@ -620,17 +535,17 @@
         }
       },
       "inlineStyle": {
-        "total": 100,
+        "total": 79,
         "fingerprints": {
           "style.background": 3,
           "style.border": 1,
           "style.borderColor": 1,
-          "style.cssText": 53,
-          "style.display": 30,
+          "style.cssText": 43,
+          "style.display": 24,
           "style.height": 1,
-          "style.left": 4,
-          "style.top": 5,
-          "style.width": 2
+          "style.left": 2,
+          "style.top": 3,
+          "style.width": 1
         }
       }
     },

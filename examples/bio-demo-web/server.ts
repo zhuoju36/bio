@@ -333,6 +333,7 @@ import type {
   SolidKernel,
   SolidKernelError,
 } from '@building-in-one/bio-solid'
+import { NativeOcctKernel } from '@building-in-one/bio-occt-native'
 import { GeomRustKernel } from '@building-in-one/bio-geom-kernel'
 import { SolidKernelClient, asSolidError } from './src/solid-kernel.ts'
 import { handleSolidOperation } from './src/solid-service-api.ts'
@@ -838,14 +839,17 @@ const geoSurfaceService = createGeoSurfaceService(
   geometryExtensions ?? unavailableSubKernel<GeoSurfaceKernel>(backend, 'surface'),
 )
 /**
- * 原生曲面控制网服务（S5/P258）：**独立的懒 sidecar**，与文档几何后端无关。
+ * 原生曲面控制网服务（S5/P258）：
  *
- * 文档后端是 wasm 时也可以有原生控制网（`surfaceControlNet` 在 wasm 恒为
- * false，控制网只存在于原生 sidecar 的 B 样条曲面上）。是否可用只取决于
- * `BIO_OCCT_NATIVE_BIN`；没有 binary 时每个操作 503 `geometry-native-unavailable`
- * 并给出可读原因，不返回默认控制网/网格。
+ * - 当 `solidKernel` 已是 `NativeOcctKernel`（`BIO_GEOMETRY_RUNTIME=native` 或 `auto` 选中
+ *   native）时直接复用同一内核实例，避免重复 spawn 第二个 `bio-occt-sidecar` 常驻进程；
+ * - 文档后端是 wasm / geom 时仍按懒加载起独立的 sidecar（仅在 `BIO_OCCT_NATIVE_BIN` 存在
+ *   且收到原生操作请求时开启）。
  */
-const nativeSurfaceService = createNativeSurfaceService({ env: process.env })
+const nativeSurfaceService = createNativeSurfaceService({
+  env: process.env,
+  ...(solidKernel instanceof NativeOcctKernel ? { sharedKernel: solidKernel } : {}),
+})
 /**
  * 曲线自交检测（P5）：**可选接口**，只有 geom 后端绑定
  * （`capabilities.curveSelfIntersect` 为 true）。wasm/native 没有该方法，

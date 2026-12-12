@@ -1044,7 +1044,7 @@ export function documentStats(document: ArchDocument): {
     else if (object.kind === 'mesh') meshes += 1
     else if (isBlockKind(object.kind)) blocks += 1
     else if (isAnnotationKind(object.kind)) annotations += 1
-    else if (isSurfaceKind(object.kind)) surfaces += 1
+    else if (object.kind === 'brep' || isSurfaceKind(object.kind)) surfaces += 1
     else curves += 1
   }
   return {
