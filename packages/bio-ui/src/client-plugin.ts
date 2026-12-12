@@ -1,3 +1,5 @@
+import type { ViewportService } from '@building-in-one/bio-viewport'
+
 import type { ClientToolRegistry } from './client-tools.ts'
 import type { CommandService } from './command-service.ts'
 import type { MessageDialogApi } from './message-dialogs.ts'
@@ -99,6 +101,21 @@ export interface ClientPluginApi {
    * 按 `api.commands !== undefined` 判断并给出可诊断的降级，而不是假装可用。
    */
   readonly commands?: CommandService
+  /**
+   * 主三维视口服务（M0，[ADR-0064](../../../docs/adr/0064-arch-scheme-sunlight-analysis.md) §3）。
+   *
+   * 由应用装配层创建（`createViewportService()`）并挂到 facade 上，真实宿主由
+   * `bio-plugin-cad3d` 在 `createViewportHost()` 成功后 `attachHost()`。
+   *
+   * 为什么是**可选**字段：旧宿主没有它。插件必须按 `api.viewport !== undefined`
+   * 判断并给出可诊断的降级（例如日照插件：没有主视口时不注册「日照」页签，
+   * 而不是装出一个点不动的按钮）。这也是本 facade 一贯的口径——类型上有、
+   * 运行时没有会变成假契约，所以宁可让缺失在类型上可见。
+   *
+   * 边界：视口服务只转发 provider 注册与只读网格快照，不把 renderer/camera
+   * 暴露出去；插件不得通过它 import 宿主或其它插件的实现。
+   */
+  readonly viewport?: ViewportService
 }
 
 /**

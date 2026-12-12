@@ -22,6 +22,9 @@
       "path": "../bio-command"
     },
     {
+      "path": "../bio-viewport"
+    },
+    {
       "path": "../bio-i18n"
     }
   ]

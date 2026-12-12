@@ -667,6 +667,10 @@ importers:
       '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
+    devDependencies:
+      '@building-in-one/bio-viewport':
+        specifier: workspace:*
+        version: link:../bio-viewport
 
   packages/bio-updater: {}
 
