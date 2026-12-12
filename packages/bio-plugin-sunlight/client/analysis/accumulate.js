@@ -48,6 +48,19 @@
  * - 遮挡只由 BVH 决定，不看采样点的法线：**背面命中也算遮挡**（遮挡体
  *   是封闭体块，双面求交更保守）；法线留给 M3 的"朝向过滤"。
  *
+ * ## 逐时刻命中序列（M3 的 `recordHits`）
+ *
+ * `recordHits: true` 时额外返回 `hits`：长度 `sampleCount × sunCount` 的
+ * `Uint8Array`（行优先，1 = 该时刻有日照）。它是**连续日照**判定的唯一
+ * 合法输入（见 `standards.js` 的 `maxContinuousMinutes`）：累计分钟数会丢掉
+ * "哪几分钟"的信息——`[1,1,0,1,1,1]` 与 `[1,0,1,1,0,1]` 累计都是 4 步，
+ * 最长连续段却分别是 3 与 2，用累计值永远反推不出来。
+ *
+ * 默认**不记录**：序列大小是 采样点 × 时刻（2 万点 × 48 时刻 = 960 KB），
+ * 面板只在"点 × 时刻 ≤ 400 万"时才要（`analysis-session.js` 的
+ * `SUNLIGHT_MAX_HIT_SERIES_CELLS`），超过就只给累计值并在界面写明。
+ * 地平线以下的时刻不发射射线、命中位保持 0：它们天然打断连续段。
+ *
  * ## 与 runner 的关系
  *
  * 本函数是**同步、单块**的；worker 与 inline 都按采样点分块调用它
@@ -163,8 +176,13 @@ export function computeSunlightStats(minutesPerSample, context) {
  *   stepMinutes: number,
  *   epsilon?: number,
  *   maxDistance?: number,
+ *   recordHits?: boolean,
  * }} input
- * @returns {{minutesPerSample: Float32Array, stats: ReturnType<typeof computeSunlightStats>}}
+ * @returns {{
+ *   minutesPerSample: Float32Array,
+ *   hits: Uint8Array|null,
+ *   stats: ReturnType<typeof computeSunlightStats>,
+ * }}
  */
 export function accumulateSunlightMinutes(input) {
   if (input === null || typeof input !== 'object') {
@@ -209,6 +227,11 @@ export function accumulateSunlightMinutes(input) {
   const sampleCount = positions.length / 3
   const sunCount = sunVectors.length / 3
   const minutesPerSample = new F32(sampleCount)
+  /**
+   * 可选：长度 sampleCount × sunCount 的逐时刻命中位。M3 的连续日照判定要它；
+   * 不给就只算累计值（默认，省内存）。
+   */
+  const hits = input.recordHits === true ? new Uint8Array(sampleCount * sunCount) : null
   const scratch = new F64(2)
   let aboveHorizonCount = 0
   for (let sun = 0; sun < sunCount; sun += 1) {
@@ -221,6 +244,7 @@ export function accumulateSunlightMinutes(input) {
     const px = positions[base]
     const py = positions[base + 1]
     const pz = positions[base + 2]
+    const hitRow = hits === null ? -1 : sample * sunCount
     let minutes = 0
     for (let sun = 0; sun < sunCount; sun += 1) {
       const vector = sun * 3
@@ -232,6 +256,7 @@ export function accumulateSunlightMinutes(input) {
       castRayCount += 1
       if (occluder === null) {
         minutes += stepMinutes
+        if (hitRow >= 0) hits[hitRow + sun] = 1
         continue
       }
       const distance = intersectRay(
@@ -246,13 +271,17 @@ export function accumulateSunlightMinutes(input) {
         0,
         scratch,
       )
-      if (distance === Infinity) minutes += stepMinutes
+      if (distance === Infinity) {
+        minutes += stepMinutes
+        if (hitRow >= 0) hits[hitRow + sun] = 1
+      }
     }
     minutesPerSample[sample] = minutes
   }
 
   return {
     minutesPerSample,
+    hits,
     stats: computeSunlightStats(minutesPerSample, {
       stepMinutes,
       sunCount,

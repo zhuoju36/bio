@@ -367,6 +367,9 @@ export function createSunlightSettingsPanel(options) {
           latitude: city.latitude,
           longitude: city.longitude,
           timeZoneOffsetMinutes: city.timeZoneOffsetMinutes,
+          // M3：城市预设自带建筑气候区划（规范判定的阈值由它决定），
+          // 切城市时一并带过去；用户仍可在「累计日照」面板里改区划。
+          climateZone: city.climateZone,
         })
       })
 

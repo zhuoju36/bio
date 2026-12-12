@@ -127,11 +127,14 @@ function mountPanel(options = {}) {
       yieldToEventLoop: () => Promise.resolve(),
     })
   const styleCalls = []
+  const downloads = []
   const panel = createSunlightAnalysisPanel({
     state,
     viewport,
     heatmap,
     runner,
+    // 报告导出注入假下载：测试不依赖真实 Blob/URL.createObjectURL。
+    download: options.download ?? ((file) => downloads.push(file)),
     injectStylesOnce: (id, css) => {
       styleCalls.push({ id, css })
       return () => {}
@@ -152,7 +155,9 @@ function mountPanel(options = {}) {
     ownership,
     runner,
     styleCalls,
+    downloads,
     byRole,
+    root: () => byRole('sunlight-analysis-panel'),
   }
 }
 
@@ -176,8 +181,8 @@ test('面板身份与初始状态：id 带命名空间、执行可用、取消�
     assert.equal(fixture.byRole('sunlight-analysis-samples').textContent, '—')
     assert.equal(
       fixture.byRole('sunlight-analysis-compliance').textContent,
-      '—（规范判定将在 M3 提供）',
-      '达标率是 M3 的事，M2 不能编造数值',
+      '—',
+      '没有结果时达标率必须是占位，不能编造数值',
     )
     // 规范日默认窗口：默认状态是冬至 → 9:00–15:00。
     assert.equal(fixture.byRole('sunlight-analysis-start').value, '09:00')
@@ -185,6 +190,11 @@ test('面板身份与初始状态：id 带命名空间、执行可用、取消�
     assert.equal(fixture.byRole('sunlight-analysis-step').value, '10')
     assert.equal(fixture.byRole('sunlight-analysis-progress').value, 0)
     assert.equal(fixture.byRole('sunlight-analysis-max-samples').value, '20000')
+    // M3：气候区划与老年人标准选项（读同一份 viewer-state）。
+    assert.equal(fixture.byRole('sunlight-analysis-zone').value, 'II')
+    assert.equal(fixture.byRole('sunlight-analysis-elderly').checked, false)
+    // 没有结果时导出禁用。
+    assert.equal(fixture.byRole('sunlight-analysis-export').disabled, true)
   } finally {
     fixture.unmount()
   }
@@ -208,10 +218,17 @@ test('执行 → 进度 → 结果摘要 → colorbar → 云图收到结果', a
     assert.equal(fixture.byRole('sunlight-analysis-min').textContent, '360 分钟')
     assert.equal(fixture.byRole('sunlight-analysis-max').textContent, '360 分钟')
     assert.equal(fixture.byRole('sunlight-analysis-window').textContent, '360 分钟')
+    // 默认状态：北京（Ⅱ 区）、冬至日。GB 50180-2018 4.0.9 给 Ⅱ 区定的是
+    // 大寒日 ≥2h，所以冬至日的结果**不能**套阈值 → 数据不足（不静默判达标）。
     assert.equal(
       fixture.byRole('sunlight-analysis-compliance').textContent,
-      '—（规范判定将在 M3 提供）',
+      '数据不足（未判定）',
     )
+    assert.match(
+      fixture.byRole('sunlight-analysis-judgment-note').textContent,
+      /未能判定/,
+    )
+    assert.equal(fixture.root().dataset.verdict, 'insufficient-data')
     const explain = fixture.byRole('sunlight-analysis-explain').textContent
     assert.match(explain, /当前结果基于 4 个采样点、36 个时刻、步长 10 分钟、模式 inline/)
 
@@ -233,11 +250,18 @@ test('执行 → 进度 → 结果摘要 → colorbar → 云图收到结果', a
     )
     assert.equal(colorbar.childNodes[0].textContent, '累计日照（h）')
 
-    // 云图 provider 收到 4 个采样点，颜色属性存在。
+    // 云图 provider：M3 默认 mesh 模式（顶点着色副本网格），4 个顶点全部着色。
     const stats = fixture.heatmap.stats()
-    assert.equal(stats.pointCount, 4)
+    assert.equal(stats.mode, 'mesh')
+    assert.equal(stats.vertexCount, 4)
+    assert.equal(stats.pointCount, 0)
     assert.equal(stats.windowMinutes, 360)
+    assert.equal(stats.ratioMin, 1)
+    assert.equal(stats.ratioMax, 1)
     assert.equal(fixture.scene.children.length, 1)
+
+    // M3：有结果后导出可用。
+    assert.equal(fixture.byRole('sunlight-analysis-export').disabled, false)
 
     assert.equal(fixture.byRole('sunlight-analysis-run').disabled, false)
     assert.equal(fixture.byRole('sunlight-analysis-cancel').disabled, true)
@@ -408,4 +432,121 @@ test('parseClockText：HH:MM / H:MM / 24:00 合法，其余返回 null', () => {
   assert.equal(parseClockText('0800'), null)
   assert.equal(parseClockText(''), null)
   assert.equal(parseClockText(null), null)
+})
+
+/* ── M3：规范判定 ─────────────────────────────────────────────── */
+
+test('M3 判定：大寒日 + Ⅱ 区 → 达标；改气候区/标准日会重算判定（不重跑分析）', async () => {
+  const fixture = mountPanel()
+  try {
+    // 切到大寒日（默认窗口自动变 08:00–16:00），再执行。
+    const dateSelect = fixture.byRole('sunlight-analysis-date')
+    dateSelect.value = 'dahan'
+    dateSelect.dispatch('change')
+    assert.equal(fixture.byRole('sunlight-analysis-start').value, '08:00')
+    assert.equal(fixture.byRole('sunlight-analysis-end').value, '16:00')
+
+    fixture.byRole('sunlight-analysis-run').dispatch('click')
+    await waitFor(
+      () => fixture.byRole('sunlight-analysis-status').textContent === '已完成',
+      '分析完成',
+    )
+    // 北京 Ⅱ 区、大寒日：480 分钟 ≥ 120 分钟 → 达标。
+    assert.equal(fixture.root().dataset.verdict, 'pass')
+    assert.equal(
+      fixture.byRole('sunlight-analysis-compliance').textContent,
+      '达标率 100.0%（4/4 达标）',
+    )
+    assert.equal(fixture.byRole('sunlight-analysis-threshold').textContent, '2.0 h（120 分钟）')
+    assert.match(fixture.byRole('sunlight-analysis-verdict').textContent, /^达标：全部 4 个采样点/)
+    assert.match(
+      fixture.byRole('sunlight-analysis-judgment-note').textContent,
+      /GB 50180-2018 4\.0\.9/,
+    )
+    // 无遮挡：整窗连续 = 48 个时刻 × 10 分钟。
+    assert.equal(fixture.byRole('sunlight-analysis-continuous').textContent, '480 分钟')
+
+    // 把气候区改成 Ⅴ 区：规范判定日变成冬至日 → 大寒日结果不能套阈值。
+    const zone = fixture.byRole('sunlight-analysis-zone')
+    zone.value = 'V'
+    zone.dispatch('change')
+    assert.equal(fixture.root().dataset.verdict, 'insufficient-data')
+    assert.equal(
+      fixture.byRole('sunlight-analysis-compliance').textContent,
+      '数据不足（未判定）',
+    )
+    assert.match(fixture.byRole('sunlight-analysis-judgment-note').textContent, /冬至日/)
+    // 判定重算不重跑分析：采样点数与摘要不变。
+    assert.equal(fixture.byRole('sunlight-analysis-samples').textContent, '4')
+    assert.equal(fixture.byRole('sunlight-analysis-mean').textContent, '480 分钟')
+
+    // 切回冬至日（默认窗口 09:00–15:00）再执行：Ⅴ 区 1 h，360 分钟达标。
+    dateSelect.value = 'winter'
+    dateSelect.dispatch('change')
+    assert.equal(fixture.byRole('sunlight-analysis-start').value, '09:00')
+    fixture.byRole('sunlight-analysis-run').dispatch('click')
+    await waitFor(
+      () =>
+        fixture.byRole('sunlight-analysis-status').textContent === '已完成' &&
+        fixture.root().dataset.verdict === 'pass',
+      '冬至日分析完成',
+    )
+    assert.equal(fixture.byRole('sunlight-analysis-threshold').textContent, '1.0 h（60 分钟）')
+    assert.equal(fixture.byRole('sunlight-analysis-window').textContent, '360 分钟')
+
+    // 勾选老年人居住建筑：冬至日阈值变 2 h（120 分钟）；360 分钟仍然达标。
+    const elderly = fixture.byRole('sunlight-analysis-elderly')
+    elderly.checked = true
+    elderly.dispatch('change')
+    assert.equal(fixture.state.get().elderly, true)
+    assert.equal(fixture.byRole('sunlight-analysis-threshold').textContent, '2.0 h（120 分钟）')
+    assert.match(fixture.byRole('sunlight-analysis-judgment-note').textContent, /老年人居住建筑/)
+  } finally {
+    fixture.unmount()
+  }
+})
+
+test('M3 导出报告：一次下载 .md + .csv，内容与屏幕摘要同源', async () => {
+  const fixture = mountPanel()
+  try {
+    const dateSelect = fixture.byRole('sunlight-analysis-date')
+    dateSelect.value = 'dahan'
+    dateSelect.dispatch('change')
+    fixture.byRole('sunlight-analysis-run').dispatch('click')
+    await waitFor(
+      () => fixture.byRole('sunlight-analysis-status').textContent === '已完成',
+      '分析完成',
+    )
+    assert.equal(fixture.byRole('sunlight-analysis-export').disabled, false)
+
+    fixture.byRole('sunlight-analysis-export').dispatch('click')
+    assert.equal(fixture.downloads.length, 2)
+    const [markdownFile, csvFile] = fixture.downloads
+    assert.equal(markdownFile.filename, '日照分析报告-北京-2024-01-20.md')
+    assert.equal(csvFile.filename, '日照分析报告-北京-2024-01-20.csv')
+    assert.match(markdownFile.mime, /markdown/)
+    assert.match(csvFile.mime, /csv/)
+
+    // 与屏幕摘要同源：同一份 result（4 点 / 480 分钟 / 达标）。
+    assert.match(markdownFile.text, /^# 日照分析报告/)
+    assert.match(markdownFile.text, /北京/)
+    assert.match(markdownFile.text, /2024-01-20/)
+    assert.match(markdownFile.text, /\| 采样点数 \| 4 \|/)
+    assert.match(markdownFile.text, /480\.0 分钟/)
+    assert.match(markdownFile.text, /达标率 \| 100\.0%/)
+    assert.match(markdownFile.text, /不替代施工图审查/)
+    assert.match(markdownFile.text, /当地民用时/)
+
+    const csvLines = csvFile.text.trimEnd().split('\n')
+    assert.equal(csvLines[0], 'x,y,z,minutes,compliant')
+    assert.equal(csvLines.length, 5, '4 个采样点 + 表头')
+    assert.ok(csvLines.slice(1).every((line) => line.endsWith(',1')), '全部达标')
+    assert.match(
+      fixture.byRole('sunlight-analysis-export-note').textContent,
+      /已导出 .*\.md 与 .*\.csv/,
+    )
+    assert.equal(fixture.byRole('sunlight-analysis-status').textContent, '已导出')
+  } finally {
+    fixture.unmount()
+  }
 })

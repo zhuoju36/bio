@@ -2,7 +2,7 @@
   "name": "@building-in-one/bio-plugin-sunlight",
   "version": "0.1.1",
   "private": true,
-  "description": "日照分析插件（M1 + M2）：太阳位置天文算法、太阳轨迹球与实时阴影；WebWorker/主线程 BVH 累计日照、热力云图与 colorbar；只装配到 arch-scheme",
+  "description": "日照分析插件（M1–M3）：太阳位置天文算法、太阳轨迹球与实时阴影；WebWorker/主线程 BVH 累计日照、顶点着色云图与 colorbar；GB 50180-2018 规范判定、Markdown/CSV 报告导出与 sunlight.* 客户端 AI 工具；只装配到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

@@ -46,9 +46,13 @@
  *   mode: 'worker' | 'inline',
  *   cancelled: false,
  *   minutes: Float32Array,   // 每采样点有效日照分钟数
+ *   hits: Uint8Array | null, // M3：逐时刻命中位（仅 recordHits:true 时非 null）
  *   stats: { sampleCount, sunDirectionCount, stepMinutes, windowMinutes, min, max, mean, … },
  * }
  * ```
+ *
+ * `hits` 长度 = 采样点数 × 时刻数（行优先），给 `standards.js` 的连续日照
+ * 判定用；不请求时是 `null`（不分配几十万字节）。
  *
  * 失败时**不 reject**：`result` 解析为 `{mode, cancelled:false, error}` 并回调
  * `onError(error)`。这样调用方只用回调也不会产生 unhandled rejection。
@@ -165,6 +169,8 @@ function normalizeRequest(request) {
   if (!Array.isArray(meshes)) {
     throw new TypeError('meshes 必须是 M0 快照的 meshes 数组。')
   }
+  // M3：逐时刻命中序列（连续日照用）。只接受布尔语义，缺省 false。
+  const recordHits = request.recordHits === true
   return {
     meshes,
     samples,
@@ -172,6 +178,7 @@ function normalizeRequest(request) {
     stepMinutes,
     epsilon,
     maxDistance,
+    recordHits,
     sampleCount: samples.length / 3,
     sunCount: sunVectors.length / 3,
   }
@@ -345,6 +352,8 @@ export function createSunlightRunner(options = {}) {
               mode: 'worker',
               cancelled: false,
               minutes,
+              // M3：只有请求了 recordHits 才有；worker 用 Transferable 移交。
+              hits: message.hits instanceof Uint8Array ? message.hits : null,
               stats: message.stats,
             }
             terminateWorker()
@@ -383,6 +392,7 @@ export function createSunlightRunner(options = {}) {
           stepMinutes: normalized.stepMinutes,
           epsilon: normalized.epsilon,
           maxDistance: normalized.maxDistance,
+          recordHits: normalized.recordHits,
           samplesPerMessage,
         })
       } catch (error) {
@@ -402,6 +412,9 @@ export function createSunlightRunner(options = {}) {
           normalized.meshes.length === 0 ? null : buildTriangleBvh(normalized.meshes)
         const sampleCount = normalized.sampleCount
         const minutes = new F32(sampleCount)
+        const hits = normalized.recordHits
+          ? new Uint8Array(sampleCount * normalized.sunCount)
+          : null
         const aboveHorizonCount = countAboveHorizon(normalized.sunVectors)
         const maxChunk = Math.max(1, Math.min(MAX_INLINE_CHUNK_SAMPLES, sampleCount))
         let chunk = Math.max(1, Math.min(inlineChunkSamples, maxChunk))
@@ -417,8 +430,12 @@ export function createSunlightRunner(options = {}) {
             stepMinutes: normalized.stepMinutes,
             epsilon: normalized.epsilon,
             maxDistance: normalized.maxDistance,
+            recordHits: hits !== null,
           })
           minutes.set(part.minutesPerSample, done)
+          if (hits !== null && part.hits !== null) {
+            hits.set(part.hits, done * normalized.sunCount)
+          }
           done += take
           onProgress({ done, total: sampleCount, mode: 'inline' })
           const elapsed = now() - startedAt
@@ -437,7 +454,7 @@ export function createSunlightRunner(options = {}) {
           epsilon: normalized.epsilon,
           castRayCount: sampleCount * aboveHorizonCount,
         })
-        const value = { mode: 'inline', cancelled: false, minutes, stats }
+        const value = { mode: 'inline', cancelled: false, minutes, hits, stats }
         settle(value)
         onDone(value)
       } catch (error) {
