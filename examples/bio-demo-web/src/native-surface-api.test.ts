@@ -1429,4 +1429,39 @@ describe('曲面匹配（P306 MatchSrf）', () => {
     }).service.status()
     assert.equal(disabled.surfaceMatch, false)
   })
+
+  test('sharedKernel 复用主原生内核时不重复 openKernel，且 close 不关闭共享内核', async () => {
+    const state: FakeKernelState = { calls: [], closed: false }
+    const shared = fakeKernel(state)
+    let opens = 0
+    const service = createNativeSurfaceService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      exists: () => true,
+      probe: fakeProbe(),
+      sharedKernel: shared,
+      openKernel: async () => {
+        opens += 1
+        return shared
+      },
+    })
+    const created = await service.create({
+      degreeU: 1,
+      degreeV: 1,
+      poles: [
+        [[0, 0, 0], [1, 0, 0]],
+        [[0, 1, 0], [1, 1, 0]],
+      ],
+      knotsU: [0, 1],
+      knotsV: [0, 1],
+      multsU: [2, 2],
+      multsV: [2, 2],
+    })
+    assert.equal(created.status, 200)
+    assert.equal(opens, 0)
+    assert.deepEqual(state.calls, ['create:2x2', 'untrim:surf-1:medium'])
+    const closed = await service.close()
+    assert.equal(closed.status, 200)
+    assert.deepEqual(closed.body, { ok: true, closed: false })
+    assert.equal(state.closed, false)
+  })
 })

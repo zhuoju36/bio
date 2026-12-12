@@ -43,6 +43,9 @@ jobs:
       - name: Verify legal & license compliance
         run: pnpm run check:legal
 
+      - name: Verify structural v6 boundary & workspace version consistency
+        run: pnpm run check:no-v6 && node scripts/check-release-version.mjs --base HEAD
+
   unit-tests:
     name: Unit & Client Tests
     runs-on: ubuntu-latest

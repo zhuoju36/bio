@@ -1818,12 +1818,14 @@ export function untrimmedFaceToJson(face: GeoUntrimmedFace): Record<string, unkn
  * 构造原生曲面服务。
  *
  * @param options.env 环境变量来源（测试注入，不读宿主机）
+ * @param options.sharedKernel 复用主内核实例（当后端已是 `NativeOcctKernel` 时避免重复 spawn sidecar）
  * @param options.openKernel 注入"打开最小内核"（测试用；缺省真的 spawn sidecar）
  * @param options.probe 注入握手（测试用；缺省真的 spawn + handshake）
  * @param options.exists 文件存在判断（测试注入）
  */
 export interface NativeSurfaceServiceOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
+  readonly sharedKernel?: NativeSurfaceKernel
   readonly openKernel?: (binPath: string) => Promise<NativeSurfaceKernel>
   readonly probe?: NativeProbe
   readonly exists?: (path: string) => boolean
@@ -2010,6 +2012,10 @@ export function createNativeSurfaceService(
   async function requireKernel(): Promise<
     { readonly ok: true; readonly kernel: NativeSurfaceKernel } | { readonly ok: false; readonly reason: string }
   > {
+    if (options.sharedKernel !== undefined) {
+      kernel = options.sharedKernel
+      return { ok: true, kernel }
+    }
     const state = await availability()
     if (!state.available) return { ok: false, reason: state.reason ?? '原生曲面不可用（原因未知）。' }
     if (kernel !== null) return { ok: true, kernel }
@@ -2119,7 +2125,7 @@ export function createNativeSurfaceService(
     const active = kernel
     kernel = null
     kernelPromise = null
-    if (active === null) return success({ closed: false })
+    if (active === null || active === options.sharedKernel) return success({ closed: false })
     try {
       await active.close()
       return success({ closed: true })

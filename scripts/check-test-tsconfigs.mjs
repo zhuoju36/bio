@@ -88,6 +88,19 @@ for (const configPath of configs) {
   }
 }
 
+try {
+  const rootPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+  const typecheckCmd = typeof rootPkg?.scripts?.typecheck === 'string' ? rootPkg.scripts.typecheck : ''
+  for (const configPath of configs) {
+    const label = relative(repoRoot, configPath).replaceAll('\\', '/')
+    if (!typecheckCmd.includes(label)) {
+      problems.push(`package.json: scripts.typecheck 遗漏了 ${label}，导致 CI 跳过该包测试类型检查。`)
+    }
+  }
+} catch (error) {
+  problems.push(`package.json: 读取 scripts.typecheck 失败（${String(error)}）。`)
+}
+
 if (problems.length > 0) {
   console.error(`tsconfig.test.json 检查失败（${problems.length} 项）：`)
   for (const problem of problems) console.error(`- ${problem}`)

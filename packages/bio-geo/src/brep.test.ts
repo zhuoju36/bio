@@ -13,6 +13,7 @@ import type { BioGeomBrep } from '@building-in-one/bio-geom'
 import {
   cloneArchDocument,
   cloneGeoObject,
+  documentStats,
   emptyArchDocument,
   parseArchDocument,
   serializeArchDocument,
@@ -88,6 +89,16 @@ test('id 前缀与 surface 计数器共用（sf-N）', () => {
   assert.equal(parsed.ok, true, parsed.ok ? '' : JSON.stringify(parsed.issues))
   if (!parsed.ok) return
   assert.equal(parsed.document.objects[0]?.kind, 'brep')
+  assert.deepEqual(documentStats(parsed.document), {
+    points: 0,
+    curves: 0,
+    surfaces: 1,
+    meshes: 0,
+    annotations: 0,
+    blocks: 0,
+    objects: 1,
+    layers: 1,
+  })
 })
 
 test('brep 结构错误映射为 geo-brep-invalid，带 brep 内路径', () => {
