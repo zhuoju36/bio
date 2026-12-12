@@ -426,3 +426,68 @@ test('输入校验：非法 samples / stepMinutes / epsilon / maxDistance 抛可
   assert.equal(stats.mean, 5)
   assert.equal(stats.windowMinutes, 20)
 })
+
+/* ── M3：逐时刻命中序列（recordHits）───────────────────────────── */
+
+test('recordHits：命中位数 × 步长 == 累计分钟数，且地平线以下时刻是 0', () => {
+  const sun = sunFor(8 * 60, 16 * 60, 10)
+  const samples = new Float32Array([0, 0, 0, 0, 5, 0])
+  const withoutHits = accumulateSunlightMinutes({
+    samples,
+    occluder: null,
+    sunVectors: sun.vectors,
+    stepMinutes: 10,
+  })
+  assert.equal(withoutHits.hits, null, '不请求时不分配命中序列')
+
+  const withHits = accumulateSunlightMinutes({
+    samples,
+    occluder: null,
+    sunVectors: sun.vectors,
+    stepMinutes: 10,
+    recordHits: true,
+  })
+  assert.ok(withHits.hits instanceof Uint8Array)
+  assert.equal(withHits.hits.length, 2 * sun.count)
+  assert.deepEqual(Array.from(withHits.minutesPerSample), [480, 480])
+
+  // 每一行的 1 的个数 × 步长 = 该点的累计分钟数（两条口径互相对得上）。
+  for (let sample = 0; sample < 2; sample += 1) {
+    let ones = 0
+    for (let sunIndex = 0; sunIndex < sun.count; sunIndex += 1) {
+      const value = withHits.hits[sample * sun.count + sunIndex]
+      assert.ok(value === 0 || value === 1)
+      ones += value
+    }
+    assert.equal(ones * 10, withHits.minutesPerSample[sample])
+  }
+
+  // 地平线以下时刻的命中位必须是 0（不能被当成"有日照"连成一段）。
+  // 窗口 6:00–7:00 全部在地平线以下（北京冬至日出 07:32）。
+  const earlySun = sunFor(6 * 60, 7 * 60, 10)
+  assert.equal(earlySun.aboveHorizonCount, 0)
+  const early = accumulateSunlightMinutes({
+    samples: new Float32Array([0, 0, 0]),
+    occluder: null,
+    sunVectors: earlySun.vectors,
+    stepMinutes: 10,
+    recordHits: true,
+  })
+  assert.deepEqual(Array.from(early.minutesPerSample), [0])
+  assert.deepEqual(Array.from(early.hits), new Array(earlySun.count).fill(0))
+})
+
+test('recordHits：有遮挡时命中位与分钟数同源（顶板下全 0）', async () => {
+  const sun = sunFor(8 * 60, 16 * 60, 10)
+  // 用足够大的顶板（half=1000）：窗口末端的太阳几乎贴地平线，窄板会"漏"过去。
+  const occluder = buildTriangleBvh([slabMesh(1)])
+  const result = accumulateSunlightMinutes({
+    samples: new Float32Array([0, 0, 0]),
+    occluder,
+    sunVectors: sun.vectors,
+    stepMinutes: 10,
+    recordHits: true,
+  })
+  assert.deepEqual(Array.from(result.minutesPerSample), [0])
+  assert.deepEqual(Array.from(result.hits), new Array(sun.count).fill(0))
+})

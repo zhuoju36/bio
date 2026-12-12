@@ -65,6 +65,8 @@ export const REQUIRED_TOPICS = [
   'steel-design',
   // 混凝土设计（P327）：独立插件，首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
   'concrete-design',
+  // 建筑日照分析（ADR-0064 M3）：GB 50180 判定、报告导出与 sunlight.* 客户端工具。
+  'sunlight-analysis',
 ]
 
 /**
@@ -88,8 +90,8 @@ export const INTERNAL_TOOLS = new Map([
   ],
 ])
 
-/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete)\.[a-z][a-z0-9_]*\b/g
+/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*`）。 */
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|sunlight)\.[a-z][a-z0-9_]*\b/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -120,6 +122,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-steel-design/src/tools.ts'),
       // 混凝土设计（P327）：同上。
       import('../packages/bio-plugin-concrete-design/src/tools.ts'),
+      // 建筑日照分析（ADR-0064 M3）：客户端工具表（纯逻辑；只读 name/impact/description）。
+      import('../packages/bio-plugin-sunlight/client/tools.js'),
     ])
   } catch (error) {
     throw new Error(
@@ -140,6 +144,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     cad2dModule,
     steelToolsModule,
     concreteToolsModule,
+    sunlightModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -169,6 +174,9 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     ...cad2dModule.cadClientTools({}),
     ...steelToolsModule.steelTools({ service: {} }),
     ...concreteToolsModule.concreteTools({ service: {} }),
+    // 日照（ADR-0064 M3）：handler 不会被执行——这里只读 name/impact/description。
+    // 工厂要求 viewer-state 实例，给一个"只实现 get()"的替身即可（不会被读）。
+    ...sunlightModule.createSunlightClientTools({ state: { get: () => ({}) } }),
   ].map((tool) => ({
     name: tool.name,
     impact: tool.impact,

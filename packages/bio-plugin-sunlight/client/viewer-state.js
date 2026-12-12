@@ -20,11 +20,18 @@
  *    允许拖到右端，`instantUtcMs` 因此可能落在次日零点——这是刻意的，
  *    "24:00"是当天结束的合法表达）；
  *  - `shadowEnabled`：是否让 `DirectionalLight` 投影；
- *  - `pathVisible`：太阳轨迹弧线与太阳位置小球是否可见。
+ *  - `pathVisible`：太阳轨迹弧线与太阳位置小球是否可见；
+ *  - `climateZone`：**建筑气候区划**（M3，`Ⅰ`–`Ⅶ`，见 GB 50180-2018 4.0.9），
+ *    规范判定用它选阈值；城市预设自带一个（北京 Ⅱ、上海 Ⅲ、广州 Ⅳ、
+ *    哈尔滨 Ⅰ、乌鲁木齐 Ⅵ），自定义经纬度时必须显式给；
+ *  - `elderly`：是否按**老年人居住建筑**标准（冬至日 ≥ 2 h）判定。默认 false
+ *    ——这是"单独选项"，不会因为项目里出现居住建筑就自动套用。
  *
  * 状态只做**字段级校验与钳制**，不做天文计算（那是 `solar-position.js` 的事），
  * 也不碰 three/DOM。
  */
+
+import { normalizeClimateZone } from './standards.js'
 
 /** 内置城市（经纬度取自公开城市中心坐标；时区偏移按现行民用时区）。 */
 export const CITY_PRESETS = Object.freeze([
@@ -35,6 +42,7 @@ export const CITY_PRESETS = Object.freeze([
     latitude: 39.9,
     longitude: 116.4,
     timeZoneOffsetMinutes: 480,
+    climateZone: 'II',
   }),
   Object.freeze({
     id: 'shanghai',
@@ -43,6 +51,7 @@ export const CITY_PRESETS = Object.freeze([
     latitude: 31.23,
     longitude: 121.47,
     timeZoneOffsetMinutes: 480,
+    climateZone: 'III',
   }),
   Object.freeze({
     id: 'guangzhou',
@@ -51,6 +60,7 @@ export const CITY_PRESETS = Object.freeze([
     latitude: 23.13,
     longitude: 113.26,
     timeZoneOffsetMinutes: 480,
+    climateZone: 'IV',
   }),
   Object.freeze({
     id: 'harbin',
@@ -59,6 +69,7 @@ export const CITY_PRESETS = Object.freeze([
     latitude: 45.8,
     longitude: 126.53,
     timeZoneOffsetMinutes: 480,
+    climateZone: 'I',
   }),
   Object.freeze({
     id: 'urumqi',
@@ -67,6 +78,7 @@ export const CITY_PRESETS = Object.freeze([
     latitude: 43.83,
     longitude: 87.62,
     timeZoneOffsetMinutes: 480,
+    climateZone: 'VI',
   }),
 ])
 
@@ -99,7 +111,18 @@ function assertFinite(value, name) {
   return value
 }
 
-/** 默认状态：北京、冬至日、当地 12:00、阴影与轨迹都开。 */
+/** 建筑气候区划：接受 `II`/`ii`/`Ⅱ`；无法识别时抛错（不静默退回默认值）。 */
+function normalizeClimateZoneOrThrow(value) {
+  const zone = normalizeClimateZone(value)
+  if (zone === null) {
+    throw new TypeError(
+      `climateZone 必须是建筑气候区划 Ⅰ–Ⅶ 之一（收到 ${String(value)}）。`,
+    )
+  }
+  return zone
+}
+
+/** 默认状态：北京、冬至日、当地 12:00、阴影与轨迹都开；非老年人标准。 */
 export function defaultViewerState() {
   const city = CITY_PRESETS[0]
   return {
@@ -114,6 +137,8 @@ export function defaultViewerState() {
     minutesOfDay: 12 * 60,
     shadowEnabled: true,
     pathVisible: true,
+    climateZone: city.climateZone,
+    elderly: false,
   }
 }
 
@@ -196,6 +221,10 @@ export function createViewerState(initial = {}) {
       minutesOfDay: clamp(assertFinite(next.minutesOfDay, 'minutesOfDay'), 0, MINUTES_PER_DAY),
       shadowEnabled: next.shadowEnabled !== false,
       pathVisible: next.pathVisible !== false,
+      // 建筑气候区划：非法值直接抛错（面板下拉与 AI 工具都会先校验）。
+      // 不静默退回默认区划——区划决定阈值，猜一个会让判定结论看起来有依据。
+      climateZone: normalizeClimateZoneOrThrow(next.climateZone),
+      elderly: next.elderly === true,
     }
     // 2 月 30 日这类"钳制后仍不存在"的日期落到月末：日界计算用 JS 日历语义，
     // 不在这里另写一套闰年表；`stateInstantUtcMs` 会自然滚到下月 1 日，而面板

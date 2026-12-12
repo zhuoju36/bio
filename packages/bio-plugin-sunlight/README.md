@@ -1,6 +1,6 @@
 # `@building-in-one/bio-plugin-sunlight`
 
-建筑方案日照分析插件（[ADR-0064](../../docs/adr/0064-arch-scheme-sunlight-analysis.md) M1 + M2）。
+建筑方案日照分析插件（[ADR-0064](../../docs/adr/0064-arch-scheme-sunlight-analysis.md) M1 + M2 + M3）。
 
 ## 装到哪
 
@@ -30,7 +30,7 @@
 | 时间窗 → 单位太阳方向序列（主线程算，worker 不再算天文） | `client/analysis/sun-samples.js` |
 | WebWorker 入口 + `handleMessage` 协议（progress/done/cancel/error） | `client/sunlight-worker.js` |
 | 执行器（worker / inline 分块退化，`mode` 如实上报） | `client/analysis/runner.js` |
-| 热力云图 `SceneProvider`（自有 `THREE.Points`，顶点色 `sizeAttenuation=false`） | `client/analysis/heatmap-provider.js` |
+| 热力云图 `SceneProvider`（M3 默认顶点着色副本网格，回退 `THREE.Points`） | `client/analysis/heatmap-provider.js` |
 | 色阶纯函数（蓝→青→绿→黄→红）+ colorbar 刻度/渐变 | `client/analysis/color-scale.js` |
 
 ### 一次分析的数据链
@@ -53,6 +53,31 @@ viewer-state（城市/日期/真北）+ 面板本地（时间窗/步长/采样�
   `maxDistance = Infinity`；只按 BVH 判定遮挡，不看采样点法线。
 - **单位**：与 `SceneMeshSnapshot.lengthUnit` 相同，不做换算。
 
+## M3 提供什么（规范判定 + 报告 + AI 工具 + 顶点着色云图）
+
+| 贡献 | 位置 |
+|---|---|
+| GB 50180-2018 4.0.9 判定（三态：pass/fail/insufficient-data）+ 连续日照 | `client/standards.js` |
+| 报告导出（Markdown + 逐点 CSV，同一份 result，不重算） | `client/report.js` |
+| 共享执行链（面板与 AI 工具同一条链、同一份 `lastRun`） | `client/analysis-session.js` |
+| `sunlight.get_state` / `.set_city` / `.run_analysis` / `.export_report` | `client/tools.js` |
+| 顶点着色副本网格（克隆 positions/indices，`MeshBasicMaterial({vertexColors:true})`） | `client/analysis/vertex-colors.js` + `heatmap-provider.js` |
+| 逐时刻命中序列（连续日照的合法输入，`recordHits`） | `accumulate.js` / `runner.js` / `sunlight-worker.js` |
+
+### M3 的口径（验收按这几条）
+
+- **判定日/阈值**：Ⅰ/Ⅱ/Ⅲ/Ⅶ 大寒日 ≥2h、Ⅳ 大寒日 ≥3h、Ⅴ/Ⅵ 冬至日 ≥1h；
+  老年人居住建筑冬至日 ≥2h 是**单独选项**，不按区划自动套用；
+- **边界**：`minutes === threshold` 算达标（≥）；空数据/窗口与标准日不匹配/
+  区划与标准日不匹配 → `insufficient-data`，阈值与达标率都是 `null`；
+- **时间带**：GB 50180 写"当地真太阳时"，本实现按**当地民用时**（时区偏移）
+  执行——这是已声明口径，M1/M2/M3 一致，不在判定层偷偷加减分钟数；
+- **云图**：默认 `mesh`（顶点数 > 20 万或没有网格快照时自动 `points`），
+  缺值顶点按**最近采样点**填充（不做质心加权，避免把不达标区域涂淡）；
+  克隆几何**不修改** cad3d 快照数组；
+- **AI 工具**：`run_analysis` 默认等 120 s，超时返回 `status:'running'`
+  （不假完成）；`export_report` 只回文本，不写服务器文件。
+
 ## 边界
 
 - 客户端模块是浏览器 ESM：只 import 相对路径、`three`、`@building-in-one/bio-i18n`、
@@ -62,11 +87,13 @@ viewer-state（城市/日期/真北）+ 面板本地（时间窗/步长/采样�
   阴影相机用它定 near/far/left/right；发 worker 时 `meshes` **只做结构化克隆**
   （绝不放 Transferable，避免 detach 视口几何）；只有本任务新建的 `minutes`
   走 Transferable；
-- 云图是**自有** `THREE.Points`：不改 cad3d 的 geometry/material，采样点几何
-  登记到 `context.ownership`，`dispose()`/`clear()` 后 `ownership.size` 归零；
+- 云图是**自有** three 对象（M3：顶点着色 `THREE.Mesh`，回退 `THREE.Points`）：
+  不改 cad3d 的 geometry/material，几何/材质登记到 `context.ownership`，
+  `dispose()`/`clear()` 后 `ownership.size` 归零；
 - `api.viewport` 缺席时降级：面板显示「三维视口未就绪」，命令禁用并在 tooltip
   说明原因，累计日照面板禁用执行并常驻可读原因——不假装成功；
-- **M2 不做**：规范判定（GB 50180/50033）、报告导出、`sunlight.*` AI 工具（M3）。
+- **M3 不做**：GB 50033 采光系数/窗地比、4.0.9 的城区常住人口分档、
+  "底层窗台面"计算起点；判定结果不替代施工图审查/正式日照分析软件结论。
 
 ## 测试
 

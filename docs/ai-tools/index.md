@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（16 篇）
+## 主题（17 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -24,8 +24,9 @@
 | [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 72 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
+| [建筑日照分析：GB 50180 规范判定、报告导出与 sunlight.* 工具](sunlight-analysis.md) | 日照分析只看**用户眼前这个三维场景**：`sunlight.run_analysis` 在浏览器里用三角网格 BVH 打阴影射线算出每个采样点的累计日照，`sunlight.export_report` 把最近一次结果导成 Markdown + CSV **文本**。工具不写几何文档、不落盘；判定口径是 GB 50180-2018 4.0.9，采样点是场景顶点而不是"底层窗台面"。 | 4 |
 
-## 工具 → 主题（281 个）
+## 工具 → 主题（285 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -310,5 +311,9 @@
 | `concrete.set_member_override` | irreversible | 设置一个构件的设计覆盖项（b/h、as、保护层、混凝土/纵筋/箍筋等级、抗震等级、D/C 限值） | [concrete-design](concrete-design.md) |
 | `concrete.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [concrete-design](concrete-design.md) |
 | `concrete.list_supported` | read | 列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/双向偏心/二阶效应等） | [concrete-design](concrete-design.md) |
+| `sunlight.get_state` | read | 读取当前日照分析状态：城市/经纬度/时区/真北偏角、建筑气候区划与老年人标准选项、计算日（含是否规范判定日）、最近一次累计日照结果的摘要（模式、采样点数、时间窗与步长、平均/… | [sunlight-analysis](sunlight-analysis.md) |
+| `sunlight.set_city` | reversible | 设置日照分析的场地条件 | [sunlight-analysis](sunlight-analysis.md) |
+| `sunlight.run_analysis` | reversible | 在**当前三维场景**上跑一次累计日照分析（BVH 阴影射线，WebWorker 或主线程分块），返回摘要：模式、采样点数、时间窗与步长、平均/最小/最大累计分钟数、遮挡体网… | [sunlight-analysis](sunlight-analysis.md) |
+| `sunlight.export_report` | read | 把**最近一次**累计日照结果导出成 Markdown 报告与逐采样点 CSV **文本**（返回 `{markdown, csv}`，不写服务器文件、不下载）：Markdo… | [sunlight-analysis](sunlight-analysis.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。

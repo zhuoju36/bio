@@ -15,10 +15,10 @@
  *
  * ```text
  * 主线程 → worker  {type:'run', meshes, samples, sunVectors, stepMinutes,
- *                   samplesPerMessage?, epsilon?, maxDistance?}
+ *                   samplesPerMessage?, epsilon?, maxDistance?, recordHits?}
  * 主线程 → worker  {type:'cancel'}
  * worker → 主线程  {type:'progress', done, total}   // done/total = 采样点数
- * worker → 主线程  {type:'done', minutes: Float32Array, stats}  // minutes 走 Transferable
+ * worker → 主线程  {type:'done', minutes: Float32Array, hits?: Uint8Array, stats}  // 走 Transferable
  * worker → 主线程  {type:'cancelled', done, total}
  * worker → 主线程  {type:'error', code, message}
  * ```
@@ -117,6 +117,10 @@ export async function handleMessage(message, context = {}) {
       request.meshes.length === 0 ? null : buildTriangleBvh(request.meshes)
     const sampleCount = request.sampleCount
     const minutes = new F32(sampleCount)
+    // M3：逐时刻命中位（连续日照判定用）；不请求时不分配。
+    const hits = request.recordHits
+      ? new Uint8Array(sampleCount * request.sunCount)
+      : null
     const aboveHorizonCount = countAboveHorizon(request.sunVectors)
     post({ type: 'progress', done: 0, total: sampleCount })
     onProgress(0, sampleCount)
@@ -136,8 +140,12 @@ export async function handleMessage(message, context = {}) {
         stepMinutes: request.stepMinutes,
         epsilon: request.epsilon,
         maxDistance: request.maxDistance,
+        recordHits: hits !== null,
       })
       minutes.set(part.minutesPerSample, done)
+      if (hits !== null && part.hits !== null) {
+        hits.set(part.hits, done * request.sunCount)
+      }
       done += take
       post({ type: 'progress', done, total: sampleCount })
       onProgress(done, sampleCount)
@@ -157,7 +165,11 @@ export async function handleMessage(message, context = {}) {
       castRayCount: sampleCount * aboveHorizonCount,
     })
     // Transferable：把本任务新建的 buffer 移交主线程（meshes 绝不移交）。
-    post({ type: 'done', minutes, stats }, [minutes.buffer])
+    if (hits === null) {
+      post({ type: 'done', minutes, stats }, [minutes.buffer])
+    } else {
+      post({ type: 'done', minutes, hits, stats }, [minutes.buffer, hits.buffer])
+    }
     return { done: true, stats }
   } catch (error) {
     const text = errorMessageOf(error)
@@ -224,6 +236,8 @@ export function normalizeRunMessage(message) {
     samplesPerMessage,
     epsilon,
     maxDistance,
+    // M3：只认严格 true；其它值一律当"不记录"（与 runner 同口径）。
+    recordHits: message.recordHits === true,
     sampleCount: samples.length / 3,
     sunCount: sunVectors.length / 3,
   }

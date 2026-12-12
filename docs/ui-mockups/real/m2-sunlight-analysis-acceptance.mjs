@@ -133,8 +133,16 @@ try {
   }))
 
   check('云图 provider 已 build', after.heatmap.built === true)
-  check('云图点数 > 0', after.heatmap.pointCount > 0, `points=${after.heatmap.pointCount}`)
-  check('云图点已在场景里', after.heatmap.groupInScene === true)
+  // M3 起默认是顶点着色副本网格（`mode: 'mesh'`），点云只在回退时出现；
+  // 这里按"实际模式"断言有内容，不再写死 pointCount（M2 的旧断言会误报）。
+  check(
+    '云图有内容（mesh 顶点数或 points 点数 > 0）',
+    after.heatmap.mode === 'mesh'
+      ? after.heatmap.vertexCount > 0
+      : after.heatmap.pointCount > 0,
+    `mode=${after.heatmap.mode} vertices=${after.heatmap.vertexCount} points=${after.heatmap.pointCount}`,
+  )
+  check('云图已在场景里', after.heatmap.groupInScene === true)
   // 面板默认计算日是冬至日（GB 50180 口径），时间窗 9:00–15:00 = 360 分钟。
   check('窗口 360 分钟（默认冬至日 9–15）', after.heatmap.windowMinutes === 360, String(after.heatmap.windowMinutes))
   check('摘要写明采样点/时刻/步长', /采样点/.test(after.summary) && /步长/.test(after.summary), after.summary.slice(0, 120))

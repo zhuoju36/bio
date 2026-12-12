@@ -9,7 +9,8 @@
  * | 命令 | `sunlight.toggle` / `sunlight.now` / `sunlight.date` / `sunlight.shadow` |
  * | 面板 | `bio-plugin-sunlight.settings`（M1 参数）+ `bio-plugin-sunlight.analysis`（M2 累计日照） |
  * | 场景 provider | 太阳方向光（含阴影）+ 太阳轨迹 `LineSegments` + 太阳小球 |
- * | 场景 provider（M2） | 累计日照热力云图 `THREE.Points`（`bio-plugin-sunlight.analysis.heatmap`） |
+ * | 场景 provider（M2/M3） | 累计日照热力云图：默认顶点着色副本网格 `THREE.Mesh`，回退 `THREE.Points`（`bio-plugin-sunlight.analysis.heatmap`） |
+ * | AI 工具（M3） | `sunlight.get_state` / `sunlight.set_city` / `sunlight.run_analysis` / `sunlight.export_report` |
  *
  * ## M2 的接线
  *
@@ -53,6 +54,8 @@ import {
   createSunlightAnalysisPanel,
   SUNLIGHT_ANALYSIS_PANEL_ID,
 } from './analysis-panel.js'
+import { createSunlightAnalysisSession } from './analysis-session.js'
+import { createSunlightClientTools } from './tools.js'
 import {
   createSunlightHeatmapProvider,
   SUNLIGHT_HEATMAP_PROVIDER_ID,
@@ -143,6 +146,17 @@ const plugin = {
       notify('api.viewport 没有 registerSceneProvider；日照阴影与累计日照云图不会出现在视口里。', 'warn')
     }
 
+    /**
+     * 共享分析会话（M3）：面板与 AI 工具走**同一条**执行链，报告导出读同一份
+     * `lastRun`。放在面板之前创建，`sunlight.run_analysis` 的结果能立刻出现在
+     * 已打开的面板里（面板订阅会话）。
+     */
+    const analysisSession = createSunlightAnalysisSession({
+      state,
+      viewport: viewportReady ? viewport : null,
+      heatmap,
+    })
+
     /* ── 面板（先于命令：参数面板是用户最先看到的入口） ────────── */
     const injectStylesOnce =
       typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null
@@ -164,11 +178,31 @@ const plugin = {
           state,
           viewport: viewportReady ? viewport : null,
           heatmap,
+          session: analysisSession,
           injectStylesOnce,
           styles: SUNLIGHT_STYLES,
         }),
       ),
     )
+
+    /* ── AI 客户端工具（M3）────────────────────────────────────── */
+    // 注册方式与 cad3d 相同：`api.tools.register(tool)`。宿主没有 `api.tools`
+    // （旧宿主）时**不静默失败**：跳过注册并 warn，面板与命令照常工作。
+    const aiToolDisposers = []
+    if (
+      api.tools !== undefined &&
+      api.tools !== null &&
+      typeof api.tools.register === 'function'
+    ) {
+      const tools = createSunlightClientTools({ state, session: analysisSession })
+      for (const tool of tools) aiToolDisposers.push(api.tools.register(tool))
+      // 工具注销与面板/provider 同一批处理：换 profile/热重载后不留悬空实现。
+      disposers.push(...aiToolDisposers)
+    } else {
+      console.warn(
+        '[bio-plugin-sunlight] 宿主没有 api.tools（旧宿主），日照 AI 工具未注册；面板与命令不受影响。',
+      )
+    }
 
     /* ── Ribbon 页签与命令 ─────────────────────────────────────── */
     if (typeof api.registerRibbonTab === 'function') {
@@ -295,6 +329,8 @@ const plugin = {
         // 验收读运行态（光线位置/castShadow/轨迹）走 stats()，不猜内部字段。
         provider,
         heatmap,
+        // M3：验收可直接跑一次分析并读最近结果/工具表。
+        session: analysisSession,
       }
     }
 
@@ -307,6 +343,12 @@ const plugin = {
         }
       }
       offState()
+      // 共享会话先释放（取消在跑的任务、摘掉订阅），再释放 three 资源。
+      try {
+        analysisSession.dispose()
+      } catch (error) {
+        console.error('[bio-plugin-sunlight] 释放分析会话失败', error)
+      }
       // 宿主 remove 会 dispose provider；未 attach 时没人替它释放，这里兜底。
       // dispose 是幂等的：宿主已释放过再调一次是 no-op。
       try {

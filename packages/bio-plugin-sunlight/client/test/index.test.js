@@ -39,11 +39,12 @@ function createFakeViewport({ withRegister = true } = {}) {
   return { viewport, registered }
 }
 
-function createFakeApi({ viewport = null, ribbon = true } = {}) {
+function createFakeApi({ viewport = null, ribbon = true, toolRegistry = false } = {}) {
   const tabs = []
   const commands = []
   const panels = []
   const notifications = []
+  const registeredTools = []
   const api = {
     shell: {},
     ui: {},
@@ -68,6 +69,15 @@ function createFakeApi({ viewport = null, ribbon = true } = {}) {
     setStatus() {},
     injectStylesOnce: () => () => {},
   }
+  if (toolRegistry) {
+    api.tools.register = (tool) => {
+      registeredTools.push(tool)
+      return () => {
+        const index = registeredTools.indexOf(tool)
+        if (index !== -1) registeredTools.splice(index, 1)
+      }
+    }
+  }
   if (ribbon) {
     api.registerRibbonTab = (tab) => {
       tabs.push(tab)
@@ -78,7 +88,7 @@ function createFakeApi({ viewport = null, ribbon = true } = {}) {
       return () => commands.splice(commands.indexOf(command), 1)
     }
   }
-  return { api, tabs, commands, panels, notifications }
+  return { api, tabs, commands, panels, notifications, registeredTools }
 }
 
 function applyPlugin(options = {}) {
@@ -235,6 +245,46 @@ test('宿主没有功能区 API：notify 明确缺的是 registerRibbonTab/regis
     assert.ok(notifications.some((note) => /registerRibbonTab/.test(note.message)))
     assert.ok(notifications.some((note) => /registerRibbonCommand/.test(note.message)))
     assert.ok(notifications.every((note) => note.kind === 'error'))
+  } finally {
+    unload()
+  }
+})
+
+/* ── M3：AI 工具注册 ───────────────────────────────────────────── */
+
+test('M3：sunlight.* 四个工具登记进 api.tools，卸载后全部注销', () => {
+  const { viewport } = createFakeViewport()
+  const { registeredTools, unload } = applyPlugin({ viewport, toolRegistry: true })
+  try {
+    assert.deepEqual(
+      registeredTools.map((tool) => tool.name),
+      [
+        'sunlight.get_state',
+        'sunlight.set_city',
+        'sunlight.run_analysis',
+        'sunlight.export_report',
+      ],
+    )
+    for (const tool of registeredTools) {
+      assert.equal(tool.namespace, 'sunlight')
+      assert.equal(typeof tool.handler, 'function')
+      assert.ok(['read', 'reversible', 'irreversible'].includes(tool.impact))
+    }
+    // 注册顺序稳定（AI 侧 KV 缓存不会每轮失效）。
+    assert.equal(registeredTools.length, 4)
+  } finally {
+    unload()
+  }
+  assert.equal(registeredTools.length, 0, '卸载后不留悬空工具实现')
+})
+
+test('M3：宿主没有 api.tools 时跳过注册并 warn，面板/命令照常工作', () => {
+  const { viewport } = createFakeViewport()
+  const { registeredTools, panels, commands, unload } = applyPlugin({ viewport })
+  try {
+    assert.equal(registeredTools.length, 0)
+    assert.equal(panels.length, 2, '两个面板仍然注册')
+    assert.equal(commands.length, 4)
   } finally {
     unload()
   }

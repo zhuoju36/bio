@@ -55,6 +55,40 @@ export const SUNLIGHT_REGULATION_WINDOWS = Object.freeze({
 const FALLBACK_WINDOW = Object.freeze({ startMinutes: 8 * 60, endMinutes: 16 * 60 })
 
 /**
+ * 解析 `HH:MM`（`type="time"` 的规范值）成当地分钟数；非法输入返回 null。
+ *
+ * 也接受 `H:MM` 与 `24:00`（当天结束的合法表达，与 M1 滑块的 1440 一致）。
+ * 面板输入框、AI 工具的参数解析共用这一份，避免两处对"24:01"给出不同判定。
+ *
+ * @param {unknown} text
+ * @returns {number|null}
+ */
+export function parseClockText(text) {
+  if (typeof text !== 'string') return null
+  const match = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(text)
+  if (match === null) return null
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return null
+  if (hours < 0 || hours > 24 || minutes < 0 || minutes > 59) return null
+  if (hours === 24 && minutes !== 0) return null
+  return hours * 60 + minutes
+}
+
+/**
+ * 分钟数 → `HH:MM`（与 `parseClockText` 互逆；1440 输出 `24:00`）。
+ *
+ * @param {number} minutes
+ * @returns {string}
+ */
+export function formatClockText(minutes) {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) return ''
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return `${String(hours).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+/**
  * 某个计算日的规范默认时间窗（见文件头表格）。
  *
  * @param {number} month 1–12
