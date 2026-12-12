@@ -480,7 +480,15 @@ function longChain(count: number): TestDocument {
   return baseDocument({ members, nextId: count + 2 })
 }
 
-test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并）', () => {
+test('v7 性能：10 万构件 v7 派生不慢于 v6（省掉 1 µm 容差合并）', (t) => {
+  // 这是 wall-clock 性能用例：全量套件里 `node --test` 会并发跑几十个文件，
+  // 10 万构件的派生被 CPU 抢占后 v6/v7 的相对耗时不再可比（实测 v7 3664 ms
+  // vs 单跑 ~1 s）。性能断言必须在串行环境单独跑，否则它只会制造假红。
+  // CI 的 ci.yml 有专门一步 `BIO_PERF=1 node --test <本文件>`。
+  if (process.env.BIO_PERF !== '1') {
+    t.skip('性能用例需串行环境：BIO_PERF=1 单独运行（见 ci.yml 的 perf 步骤）')
+    return
+  }
   const count = 100_000
   const document = longChain(count)
   const v7Document = documentV8FromCoordinates(document).document
