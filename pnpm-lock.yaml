@@ -32,6 +32,9 @@ importers:
       '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../../packages/bio-bundle
+      '@building-in-one/bio-bundle-addon-sunlight':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-addon-sunlight
       '@building-in-one/bio-bundle-arch-scheme':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-arch-scheme
@@ -110,6 +113,9 @@ importers:
       '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench
+      '@building-in-one/bio-plugin-sunlight':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-sunlight
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-viewport
@@ -188,6 +194,19 @@ importers:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+
+  packages/bio-bundle-addon-sunlight:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-sunlight':
+        specifier: workspace:*
+        version: link:../bio-plugin-sunlight
+    devDependencies:
+      '@building-in-one/bio-bundle-arch-scheme':
+        specifier: workspace:*
+        version: link:../bio-bundle-arch-scheme
 
   packages/bio-bundle-arch-scheme:
     dependencies:
@@ -559,6 +578,25 @@ importers:
       '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
+
+  packages/bio-plugin-sunlight:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+    devDependencies:
+      '@building-in-one/bio-viewport':
+        specifier: workspace:*
+        version: link:../bio-viewport
+      '@types/three':
+        specifier: ^0.187.0
+        version: 0.187.0
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
 
   packages/bio-plugin-viewport:
     dependencies:

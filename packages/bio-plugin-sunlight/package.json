@@ -1,0 +1,51 @@
+{
+  "name": "@building-in-one/bio-plugin-sunlight",
+  "version": "0.1.1",
+  "private": true,
+  "description": "日照分析插件（M1）：太阳位置天文算法 + 「日照」Ribbon 页签 + 太阳轨迹球与实时阴影滑块；只装配到 arch-scheme",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-sunlight"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-sunlight#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "client",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test client/test/*.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-i18n": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@building-in-one/bio-viewport": "workspace:*",
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0"
+  }
+}

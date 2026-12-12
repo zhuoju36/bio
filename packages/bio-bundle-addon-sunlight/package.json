@@ -1,0 +1,46 @@
+{
+  "name": "@building-in-one/bio-bundle-addon-sunlight",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "官方 addon bundle：建筑方案日照分析（太阳位置 / 「日照」页签 / 太阳轨迹与实时阴影），只叠加到 arch-scheme",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bundle-addon-sunlight"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bundle-addon-sunlight#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "bundle.json",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-bundle": "workspace:*",
+    "@building-in-one/bio-plugin-sunlight": "workspace:*"
+  },
+  "devDependencies": {
+    "@building-in-one/bio-bundle-arch-scheme": "workspace:*"
+  }
+}

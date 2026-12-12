@@ -9,7 +9,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { composeBundles, type BioBundleManifest } from '@building-in-one/bio-bundle'
+import { composeBundles } from '@building-in-one/bio-bundle'
+import { SUNLIGHT_ADDON } from '@building-in-one/bio-bundle-addon-sunlight'
 import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@building-in-one/bio-bundle-arch-scheme'
 import type { BioProfile } from '@building-in-one/bio-core'
 
@@ -76,17 +77,36 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
         },
       ],
     },
+    {
+      // ADR-0064 M1：日照分析是**官方 addon**，叠在 base 之后。
+      bundle: '@building-in-one/bio-bundle-addon-sunlight',
+      manifests: [
+        {
+          id: 'bio-plugin-sunlight',
+          entry: '@building-in-one/bio-plugin-sunlight',
+          name: '日照分析',
+          trustLevel: 'official',
+          provides: ['sunlight'],
+          capabilities: ['sunlight'],
+          client: './client/index.js',
+        },
+      ],
+    },
   ],
 }
 
-test('demo：arch-scheme 由 base bundle 组合，与旧手写 profile 逐字段相等', () => {
+test('demo：arch-scheme 由 base bundle + 日照 addon 组合，与预期 profile 逐字段相等', () => {
   assert.deepEqual(ARCH_SCHEME_PROFILE, LEGACY_ARCH_SCHEME_PROFILE)
   assert.deepEqual(
     ARCH_SCHEME_PROFILE,
-    composeBundles({ base: ARCH_SCHEME_BUNDLE }).profile,
-    'demo 必须走通用组合器，而不是另一份手写清单',
+    composeBundles({ base: ARCH_SCHEME_BUNDLE, addons: [SUNLIGHT_ADDON] }).profile,
+    'demo 必须走通用组合器（base + addon），而不是另一份手写清单',
   )
-  assert.deepEqual(createArchSchemeProfile(), LEGACY_ARCH_SCHEME_PROFILE)
+  assert.deepEqual(
+    createArchSchemeProfile(),
+    composeBundles({ base: ARCH_SCHEME_BUNDLE }).profile,
+    'arch-scheme base 包本身只组合 base（日照是 addon，不属于 base）',
+  )
 })
 
 test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口 → 三维 CAD（装配报告顺序）', () => {
@@ -97,11 +117,18 @@ test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口
       '@building-in-one/bio-bundle-command',
       '@building-in-one/bio-bundle-viewport',
       '@building-in-one/bio-bundle-arch',
+      '@building-in-one/bio-bundle-addon-sunlight',
     ],
   )
   assert.deepEqual(
     ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
-    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
+    [
+      'bio-plugin-ai',
+      'bio-plugin-command',
+      'bio-plugin-viewport',
+      'bio-plugin-cad3d',
+      'bio-plugin-sunlight',
+    ],
   )
 })
 
@@ -162,16 +189,29 @@ test('demo：arch-scheme 的 capability 集合仍能从 bundle lock 读到', () 
   ])
 })
 
-test('demo：modeling 当前组合与 arch-scheme 逐字段相同，但 layers 是独立装配（不是浅拷贝）', () => {
+test('demo：modeling 是独立装配，与 arch-scheme 的 base 一致但不含日照 addon', () => {
   assert.equal(MODELING_PROFILE.id, 'modeling')
   assert.equal(MODELING_PROFILE.name, '三维建模')
-  // 行为不变：本轮插件的**内容**仍与 arch-scheme 一致（M1 加日照之前）。
-  assert.deepEqual(MODELING_PROFILE.layers, ARCH_SCHEME_PROFILE.layers)
-  // 语义变了：不再共享 arch-scheme 的 layers 数组（浅拷贝已移除）。
+  // 语义变了：不再共享 arch-scheme 的 layers 数组（浅拷贝已移除），
+  // 内容也不再相同——arch-scheme 多了日照 addon 一层。
   assert.notEqual(
     MODELING_PROFILE.layers,
     ARCH_SCHEME_PROFILE.layers,
     'modeling 必须有自己的 layers 数组：arch-scheme 的 addon 不得自动泄漏',
+  )
+  assert.deepEqual(
+    MODELING_PROFILE.layers,
+    ARCH_SCHEME_PROFILE.layers.slice(0, 4),
+    'modeling 的层 = arch-scheme base 的四层（AI → 命令 → 视口 → 三维 CAD）',
+  )
+  assert.deepEqual(
+    MODELING_PROFILE.layers.map((layer) => layer.bundle),
+    [
+      '@building-in-one/bio-bundle-ai',
+      '@building-in-one/bio-bundle-command',
+      '@building-in-one/bio-bundle-viewport',
+      '@building-in-one/bio-bundle-arch',
+    ],
   )
   assert.deepEqual(
     MODELING_PROFILE.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
@@ -182,40 +222,30 @@ test('demo：modeling 当前组合与 arch-scheme 逐字段相同，但 layers �
   assert.equal(findProfile('modeling'), MODELING_PROFILE)
 })
 
-test('demo：arch-scheme 的 addon（M1 日照）不会泄漏到 modeling', () => {
-  // ADR-0064 的 M1 会以 addon 形式叠加到 arch-scheme；这里的替身只表达
-  // "arch-scheme 多了一层"，不引入任何日照插件代码。
-  const sunlightAddon: BioBundleManifest = {
-    schemaVersion: 1,
-    kind: 'addon',
-    id: 'arch-scheme-sunlight',
-    name: '日照分析',
-    version: '0.1.0',
-    publisher: { id: 'bio', official: true },
-    extends: 'arch-scheme',
-    layers: [
-      {
-        bundle: '@building-in-one/bio-bundle-sunlight',
-        manifests: [
-          {
-            id: 'bio-plugin-sunlight',
-            entry: '@building-in-one/bio-plugin-sunlight',
-            name: '日照分析',
-            trustLevel: 'official',
-            capabilities: ['sunlight'],
-            client: './client/index.js',
-          },
-        ],
-      },
-    ],
-  }
-  const composed = composeBundles({ base: ARCH_SCHEME_BUNDLE, addons: [sunlightAddon] })
+test('demo：arch-scheme 的真实日照 addon 不会泄漏到 modeling', () => {
+  // ADR-0064 M1：用**真实**的官方 addon（不是替身）组合，证明两件事：
+  //  1. addon 真的能叠到 arch-scheme 上（组合诊断为空、插件在列表里）；
+  //  2. modeling 是独立装配——它不会因为 arch-scheme 叠了 addon 而多出日照。
+  assert.equal(SUNLIGHT_ADDON.kind, 'addon')
+  assert.equal(SUNLIGHT_ADDON.id, 'arch-scheme-sunlight')
+  assert.deepEqual(SUNLIGHT_ADDON.extends, { bundle: 'arch-scheme', range: '^0.1.0' })
+
+  const composed = composeBundles({ base: ARCH_SCHEME_BUNDLE, addons: [SUNLIGHT_ADDON] })
   assert.deepEqual(composed.diagnostics, [])
   assert.ok(composed.profile !== null)
-  const archIds = composed.profile.layers.flatMap((layer) =>
+  const archLayers = composed.profile.layers
+  assert.equal(
+    archLayers.at(-1)?.bundle,
+    '@building-in-one/bio-bundle-addon-sunlight',
+    'addon 层必须叠加在 base 的层之后（装配报告顺序 = 装配顺序）',
+  )
+  const archIds = archLayers.flatMap((layer) =>
     layer.manifests.map((manifest) => manifest.id),
   )
   assert.ok(archIds.includes('bio-plugin-sunlight'), 'addon 应出现在 arch-scheme 组合里')
+  // demo 的 ARCH_SCHEME_PROFILE 必须就是这条真实组合路径的产物。
+  assert.deepEqual(ARCH_SCHEME_PROFILE, composed.profile)
+
   const modelingIds = MODELING_PROFILE.layers.flatMap((layer) =>
     layer.manifests.map((manifest) => manifest.id),
   )

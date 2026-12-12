@@ -1,4 +1,5 @@
 import { composeBundles } from '@building-in-one/bio-bundle'
+import { SUNLIGHT_ADDON } from '@building-in-one/bio-bundle-addon-sunlight'
 import { ARCH_SCHEME_BUNDLE } from '@building-in-one/bio-bundle-arch-scheme'
 import type { BioProfile } from '@building-in-one/bio-core'
 
@@ -350,8 +351,17 @@ export const CAD_ONLY_PROFILE: BioProfile = {
  * 结构 / CAD2D 仍然不装：方案阶段不做求解与二维图纸。将来若需要「结构反算 /
  * 从实体提取轴网」，会作为 **addon 层**叠到这个 base 上，而不是把结构插件
  * 塞进 base。
+ *
+ * ADR-0064 M1 起，日照分析 `bio-plugin-sunlight` 作为**官方 addon**
+ * （`@building-in-one/bio-bundle-addon-sunlight`）叠在 base 之后。为什么不是
+ * 塞进 base：`modeling`（纯三维建模）是独立装配，base 里的东西会随
+ * `composeBundles({ base: ARCH_SCHEME_BUNDLE })` 自动出现在每个组合里；
+ * addon 让"建筑专业能力"显式、可整体卸载，也让第三方 addon 走同一条路径。
  */
-const archSchemeComposition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
+const archSchemeComposition = composeBundles({
+  base: ARCH_SCHEME_BUNDLE,
+  addons: [SUNLIGHT_ADDON],
+})
 const archSchemeProfile = archSchemeComposition.profile
 
 if (archSchemeProfile === null) {
@@ -370,8 +380,8 @@ export const ARCH_SCHEME_PROFILE: BioProfile = archSchemeProfile
  *
  * 为什么在 demo 里再写一份（而不是读 `ARCH_SCHEME_BUNDLE.layers[3]`）：
  * `modeling` 是**独立的装配**，它的插件组合必须能脱离 `arch-scheme` 的清单
- * 单独演进。这里显式列出 `arch-scheme` 当前的第 4 层，字段与它逐项相同，
- * 由 `profile-bundle.test.ts` 钉住"当前组合一致"这一事实。
+ * 单独演进。这里显式列出 `arch-scheme` base 的第 4 层（三维 CAD），字段与它
+ * 逐项相同，由 `profile-bundle.test.ts` 钉住"base 内容一致"这一事实。
  */
 const CAD3D_LAYER = {
   bundle: '@building-in-one/bio-bundle-arch',
@@ -398,9 +408,10 @@ const CAD3D_LAYER = {
  * 想要一个建模器，却多出日照页签/气象城市库/建筑规范判定。
  *
  * 因此这里显式列出层：AI → 命令运行时 → 三维视口 → 三维 CAD。插件/能力
- * 目前与 `arch-scheme` 逐字段一致（`profile-bundle.test.ts` 断言"当前相等"），
- * 但**组合来源不同**：arch-scheme 的 addon 不会自动进入这里；将来建模工作台
- * 需要什么，必须在本数组里显式加一行。
+ * 与 `arch-scheme` 的 **base** 逐字段一致，但**组合来源不同**：arch-scheme 的
+ * addon（M1 起是日照分析）不会自动进入这里；将来建模工作台需要什么，必须
+ * 在本数组里显式加一行。`profile-bundle.test.ts` 用真实 addon 钉住"日照不泄漏
+ * 到 modeling"。
  *
  * 若以后需要独立版本节奏，再抽成 `bio-bundle-modeling`（本轮不做，避免为
  * 一个空 bundle 改装配契约）。
@@ -408,7 +419,7 @@ const CAD3D_LAYER = {
 export const MODELING_PROFILE: BioProfile = {
   id: 'modeling',
   name: '三维建模',
-  description: '纯三维建模：AI + 三维 CAD；插件组合与建筑方案一致，不含建筑专业语义',
+  description: '纯三维建模：AI + 三维 CAD；与建筑方案的 base 一致，不含日照等建筑专业 addon',
   layers: [AI_LAYER, COMMAND_LAYER, VIEWPORT_LAYER, CAD3D_LAYER],
 }
 
