@@ -104,6 +104,11 @@ test('路径校验：空 / 相对路径 / 控制字符被拒；绝对路径去�
   assert.equal(validateRootPath('relative/dir').ok, false)
   assert.equal(validateRootPath('/tmp/\u0001bad').ok, false)
   assert.equal(validateRootPath(42).ok, false)
+  // Windows 用户的盘符 / UNC 路径也是绝对路径（权威校验在服务器）。
+  assert.deepEqual(validateRootPath('C:\\work\\bio'), { ok: true, path: 'C:\\work\\bio' })
+  assert.deepEqual(validateRootPath('D:/work'), { ok: true, path: 'D:/work' })
+  assert.deepEqual(validateRootPath('\\\\server\\share\\bio'), { ok: true, path: '\\\\server\\share\\bio' })
+  assert.equal(validateRootPath('C:relative').ok, false)
 })
 
 /* ───────────────────────────── 请求体构造 ───────────────────────────── */
