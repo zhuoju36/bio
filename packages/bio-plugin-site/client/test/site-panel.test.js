@@ -520,3 +520,192 @@ test('视口未附着：面板顶部有可读降级提示，参数仍可写', as
   await waitFor(() => postOf(backend, '/api/geo/document').length === 1, '参数写入不受视口影响')
   unmount()
 })
+
+/* ── M2：周边遮挡体 + 地形 + 摘要复制 ───────────────────────────── */
+
+/** 假视口：只实现面板/场景网格用到的两个方法。 */
+function createFakeViewport(initialSnapshot) {
+  let snapshot = initialSnapshot
+  const listeners = new Set()
+  return {
+    attached: true,
+    sceneMesh: () => snapshot,
+    onSceneMeshChange(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setSnapshot(next) {
+      snapshot = next
+      for (const listener of [...listeners]) listener({ revision: 2, kinds: ['geometry'] })
+    },
+    get listenerCount() {
+      return listeners.size
+    },
+  }
+}
+
+/** 一个 body 的网格条目（positions/indices 是 M0 契约的扁平数组）。 */
+function meshEntry(bodyId, points) {
+  const flat = []
+  for (const point of points) flat.push(point[0], point[1], point[2])
+  return {
+    bodyId,
+    positions: new Float32Array(flat),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 1]),
+  }
+}
+
+const BODY_A = meshEntry('body-a', [
+  [0, 0, 0],
+  [1000, 0, 0],
+  [0, 1000, 0],
+])
+const BODY_B = meshEntry('body-b', [
+  [2000, 0, 0],
+  [3000, 0, 0],
+  [2000, 1000, 5000],
+])
+
+test('M2 遮挡体：列表来自 sceneMesh，勾选写 contextOccluders，开关只切叠加层', async () => {
+  const backend = createBackend({ context: CONTEXT })
+  const viewport = createFakeViewport({ revision: 1, lengthUnit: 'mm', meshes: [BODY_A, BODY_B] })
+  const { byRole, state, unmount } = mountPanel({ backend, viewport })
+  await waitFor(() => byRole('site-occluder-list').children.length === 2, '列出两个 body')
+  await waitFor(() => state.get().context !== null, '面板读到场地上下文')
+
+  const items = byRole('site-occluder-list').children
+  assert.match(items[0].textContent, /body-a/)
+  assert.match(items[0].textContent, /2 三角形/)
+  assert.match(items[0].textContent, /X 0–1000/)
+  const checkboxes = findByData(byRole('site-occluder-list'), 'role', 'site-occluder-checkbox')
+  assert.equal(checkboxes.length, 2)
+  assert.equal(checkboxes[0].checked, false)
+
+  checkboxes[0].checked = true
+  checkboxes[0].dispatch('change')
+  await waitFor(() => postOf(backend, '/api/geo/document').length === 1, '勾选写文档')
+  const written = contextOf(postOf(backend, '/api/geo/document')[0])
+  assert.deepEqual(written.contextOccluders, ['body-a'])
+  assert.equal(state.get().context.contextOccluders[0], 'body-a')
+
+  // 显隐开关只改界面状态，不写文档、不碰 cad3d 本体。
+  const toggle = byRole('site-occluders-visible')
+  assert.equal(toggle.checked, true)
+  toggle.checked = false
+  toggle.dispatch('change')
+  assert.equal(state.get().occludersVisible, false)
+  assert.equal(postOf(backend, '/api/geo/document').length, 1, '显隐开关不写文档')
+
+  // 再取消勾选 → 清空标记（字段被删除，不写空数组）。
+  findByData(byRole('site-occluder-list'), 'role', 'site-occluder-checkbox')[0].checked = false
+  findByData(byRole('site-occluder-list'), 'role', 'site-occluder-checkbox')[0].dispatch('change')
+  await waitFor(() => postOf(backend, '/api/geo/document').length === 2, '取消勾选写文档')
+  const cleared = contextOf(postOf(backend, '/api/geo/document')[1])
+  assert.equal('contextOccluders' in cleared, false)
+  unmount()
+})
+
+test('M2 遮挡体：快照消失的 body 保留标记并在摘要提示「未加载」', async () => {
+  const backend = createBackend({
+    context: { ...CONTEXT, contextOccluders: ['body-a', 'ghost-body'] },
+  })
+  const viewport = createFakeViewport({ revision: 1, lengthUnit: 'mm', meshes: [BODY_B] })
+  const { byRole, state, unmount } = mountPanel({ backend, viewport })
+  await waitFor(() => state.get().sceneBodies.length === 1, '读到当前快照')
+  await waitFor(() => state.get().context !== null, '面板读到场地上下文')
+
+  const note = byRole('site-occluder-note').textContent
+  assert.match(note, /已标记 2 个/)
+  assert.match(note, /未加载 2 个：body-a、ghost-body/)
+  assert.match(byRole('site-report-text').textContent, /未加载 2 个：body-a、ghost-body/)
+
+  // body 增删 → 重新读快照并更新列表；标记仍保留。
+  viewport.setSnapshot({
+    revision: 3,
+    lengthUnit: 'mm',
+    meshes: [BODY_A, BODY_B],
+  })
+  await waitFor(() => byRole('site-occluder-list').children.length === 2, '快照变化后列表更新')
+  assert.equal(state.get().context.contextOccluders.length, 2, '标记不因快照变化被删')
+  assert.match(byRole('site-occluder-note').textContent, /未加载 1 个：ghost-body/)
+  unmount()
+})
+
+test('M2 地形：基准高程写入文档；坏 JSON 只报原因、零写入', async () => {
+  const backend = createBackend({ context: CONTEXT })
+  const { byRole, state, unmount, notifications } = mountPanel({ backend })
+  await waitFor(() => state.get().context !== null, '面板读到场地上下文')
+
+  byRole('site-terrain-elevation').value = '12000'
+  byRole('site-terrain-elevation-apply').dispatch('click')
+  await waitFor(() => postOf(backend, '/api/geo/document').length === 1, '写基准高程')
+  const written = contextOf(postOf(backend, '/api/geo/document')[0])
+  assert.deepEqual(written.terrain, { kind: 'elevation', elevation: 12000 })
+  assert.equal(state.get().context.terrain.kind, 'elevation')
+  assert.match(byRole('site-terrain-readout').textContent, /12000\.0 mm/)
+  assert.match(byRole('site-report-text').textContent, /场地地形：基准高程 12000\.0 mm/)
+
+  // 坏 JSON：给可读原因，不发请求。
+  byRole('site-terrain-heights').value = '{bad json'
+  byRole('site-terrain-import').dispatch('click')
+  await waitFor(() => /JSON 解析失败/.test(byRole('site-terrain-status').textContent), '显示坏 JSON 原因')
+  assert.match(byRole('site-status').textContent, /JSON 解析失败/)
+  assert.equal(postOf(backend, '/api/geo/document').length, 1, '坏 JSON 不得写文档')
+
+  // 好 JSON：写入 heightmap。
+  byRole('site-terrain-heights').value = JSON.stringify({
+    origin: [0, 0],
+    spacing: 1000,
+    rows: 2,
+    cols: 2,
+    heights: [0, 1000, 2000, 3000],
+  })
+  byRole('site-terrain-import').dispatch('click')
+  await waitFor(() => postOf(backend, '/api/geo/document').length === 2, '写高程网格')
+  const heightmap = contextOf(postOf(backend, '/api/geo/document')[1])
+  assert.equal(heightmap.terrain.kind, 'heightmap')
+  assert.deepEqual(heightmap.terrain.heights, [0, 1000, 2000, 3000])
+  assert.match(byRole('site-terrain-status').textContent, /高程网格/)
+  assert.ok(notifications.length >= 1)
+  unmount()
+})
+
+test('M2 摘要复制：没有剪贴板时把 Markdown 发到提示栏（不写文件）', async () => {
+  const backend = createBackend({
+    context: {
+      ...CONTEXT,
+      siteBoundary: { objectId: 'cv-1', netArea: 100_000_000 },
+      constraints: { maxHeight: 30000, setbackRules: { default: 1000, bySide: { east: 2000 } } },
+      contextOccluders: ['body-a'],
+      terrain: { kind: 'elevation', elevation: 12000 },
+    },
+  })
+  const viewport = createFakeViewport({ revision: 1, lengthUnit: 'mm', meshes: [BODY_A] })
+  const { byRole, state, unmount, notifications } = mountPanel({ backend, viewport })
+  await waitFor(() => state.get().context !== null, '面板读到场地上下文')
+  const before = notifications.length
+  byRole('site-copy-summary').dispatch('click')
+  await waitFor(() => notifications.length > before, '摘要发到提示栏')
+  const summary = notifications.at(-1)
+  assert.equal(summary.kind, 'info')
+  assert.match(summary.message, /^## 场地摘要/m)
+  assert.match(summary.message, /真北偏角：10\.00°/)
+  assert.match(summary.message, /净用地面积 100\.00 m²/)
+  assert.match(summary.message, /规划控高：30000 mm（30\.00 m）/)
+  assert.match(summary.message, /退距规则：默认 1000 mm；east 2000 mm/)
+  assert.match(summary.message, /周边遮挡体：已标记 1 个（当前快照加载 1 个）/)
+  assert.match(summary.message, /场地地形：基准高程 12000\.0 mm/)
+  unmount()
+})
+
+test('M2 视口缺失：遮挡体列表给可读原因，地形仍可写', async () => {
+  const backend = createBackend({ context: CONTEXT })
+  const { byRole, state, unmount } = mountPanel({ backend, viewport: null })
+  await waitFor(() => state.get().context !== null, '面板读到场地上下文')
+  assert.match(byRole('site-occluder-note').textContent, /三维视口未就绪/)
+  assert.equal(byRole('site-occluder-list').children.length, 0)
+  byRole('site-terrain-elevation').value = '500'
+  byRole('site-terrain-elevation-apply').dispatch('click')
+  await waitFor(() => postOf(backend, '/api/geo/document').length === 1, '无视口也能写地形')
+  unmount()
+})

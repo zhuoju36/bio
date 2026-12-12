@@ -182,6 +182,8 @@ export function createSunlightAnalysisPanel(options) {
   }
   const viewport = options.viewport ?? null
   const heatmap = options.heatmap ?? null
+  // M2 场地联动：读真北/高程/周边标记数（没有 site.context.v1 时为 null）。
+  const siteLink = options.siteLink ?? null
   const styles = options.styles ?? SUNLIGHT_STYLES
   const injectedRunner = options.runner ?? null
 
@@ -226,6 +228,7 @@ export function createSunlightAnalysisPanel(options) {
             viewport,
             runner,
             heatmap,
+            site: siteLink,
           })
         : options.session
       const ownsRunner = ownsSession && injectedRunner === null
@@ -442,6 +445,8 @@ export function createSunlightAnalysisPanel(options) {
         ['instants', 'sunlight.analysis.readout.instants'],
         ['step', 'sunlight.analysis.readout.step'],
         ['mode', 'sunlight.analysis.readout.mode'],
+        ['occluders', 'sunlight.analysis.readout.occluders'],
+        ['site-terrain', 'sunlight.analysis.readout.site-terrain'],
         ['mean', 'sunlight.analysis.readout.mean'],
         ['min', 'sunlight.analysis.readout.min'],
         ['max', 'sunlight.analysis.readout.max'],
@@ -465,7 +470,10 @@ export function createSunlightAnalysisPanel(options) {
       const judgmentNote = createElement(doc, 'p', 'bio-sunlight-note bio-sunlight-judgment')
       judgmentNote.dataset.role = 'sunlight-analysis-judgment-note'
       judgmentNote.hidden = true
-      results.append(summary, explain, judgmentNote)
+      const siteNote = createElement(doc, 'p', 'bio-sunlight-note')
+      siteNote.dataset.role = 'sunlight-analysis-site-basis'
+      siteNote.hidden = true
+      results.append(summary, explain, judgmentNote, siteNote)
 
       const colorbarHost = createElement(doc, 'div', 'bio-sunlight-colorbar-host')
       colorbarHost.dataset.role = 'sunlight-analysis-colorbar'
@@ -686,6 +694,16 @@ export function createSunlightAnalysisPanel(options) {
               })
       }
 
+      /** 周边遮挡体读数：总数 + 其中的场地标记数（M2 场地联动）。 */
+      function occludersTextOf(current) {
+        const total = current?.result?.occluderBodyCount
+        const marked = current?.result?.contextOccluderCount
+        if (!Number.isFinite(total)) return '—'
+        return Number.isFinite(marked)
+          ? t('sunlight.analysis.occluders', { total, marked })
+          : t('sunlight.analysis.occluders-plain', { total })
+      }
+
       function updateSummary(current) {
         if (current === null) return
         const stats = current.result.stats ?? {}
@@ -700,6 +718,21 @@ export function createSunlightAnalysisPanel(options) {
           current.result.mode,
           current.fallbackReason,
         )
+        readoutValues.get('occluders').textContent = occludersTextOf(current)
+        const basis = current.result.siteBasis ?? null
+        readoutValues.get('site-terrain').textContent =
+          basis === null || typeof basis.terrainText !== 'string' ? '—' : basis.terrainText
+        if (basis !== null && basis.linked === true) {
+          siteNote.hidden = false
+          siteNote.textContent = t('sunlight.analysis.site-basis', {
+            north: Number(current.state?.trueNorthDeg ?? 0).toFixed(2),
+            terrain: basis.terrainText,
+            occluders: basis.contextOccluderCount ?? 0,
+          })
+        } else {
+          siteNote.hidden = true
+          siteNote.textContent = ''
+        }
         readoutValues.get('mean').textContent = minutesText(stats.mean)
         readoutValues.get('min').textContent = minutesText(stats.min)
         readoutValues.get('max').textContent = minutesText(stats.max)
@@ -740,6 +773,10 @@ export function createSunlightAnalysisPanel(options) {
           readoutValues.get('instants').textContent = '—'
           readoutValues.get('step').textContent = '—'
           readoutValues.get('mode').textContent = '—'
+          readoutValues.get('occluders').textContent = '—'
+          readoutValues.get('site-terrain').textContent = '—'
+          siteNote.hidden = true
+          siteNote.textContent = ''
           readoutValues.get('mean').textContent = '—'
           readoutValues.get('min').textContent = '—'
           readoutValues.get('max').textContent = '—'

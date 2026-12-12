@@ -8,6 +8,14 @@
  * | 控高包络 | `bio-plugin-site.envelope` | 红线多边形按 `constraints.maxHeight` 竖直挤出的半透明棱柱（自建 `THREE.BufferGeometry`，`DoubleSide` + `depthWrite:false`） |
  * | 超界高亮 | `bio-plugin-site.violation:<bodyId>` | 超界体块外包的红色半透明框（包围盒放大 2%，避免与实体表面 z-fighting） |
  * | 退界线 | `bio-plugin-site.setback-line` | 退界控制线 `LineLoop`，**不同颜色**显示（与 cad3d 里红线的默认色区分） |
+ * | 周边遮挡体线框 | `bio-plugin-site.occluder:<bodyId>`（子组 `bio-plugin-site.occluders`） | 按 `context.contextOccluders` 从 `sceneMesh()` 的 `positions/indices` 自建 `MeshBasicMaterial{wireframe:true}` 半透明壳；**不改** cad3d 几何 |
+ * | 地形地面网格 | `bio-plugin-site.terrain` | `terrain.kind='elevation'` 时按红线包围盒铺水平网格；`kind='heightmap'` 时按高程数组建线框三角网 |
+ *
+ * ## 能力边界（不假装）
+ *
+ * 遮挡体线框与地形地面都是本插件**叠加**的参考对象。facade 没有隐藏 cad3d
+ * 本体的能力，所以面板的「显示周边线框」只切 `occluderGroup.visible`；
+ * 用户要隐藏 cad3d 里的白模本身，仍要回到 cad3d 的对象显隐。
  *
  * ## 数据来源与口径
  *
@@ -34,7 +42,12 @@
 
 import * as THREE from 'three'
 
-import { boundaryPolygonOf, envelopePolygonOf } from './site-state.js'
+import {
+  boundaryPolygonOf,
+  envelopePolygonOf,
+  formatBounds,
+} from './site-state.js'
+import { describeTerrain } from './site-context.js'
 import { buildEnvelopePrism, evaluateEnvelope } from './envelope.js'
 
 /** provider id（视口诊断/验收按它确认场地内容已注册）。 */
@@ -55,14 +68,41 @@ export const SITE_VIOLATION_PREFIX = 'bio-plugin-site.violation:'
 /** 退界线对象名。 */
 export const SITE_SETBACK_LINE_NAME = 'bio-plugin-site.setback-line'
 
+/** 周边遮挡体线框子组名。 */
+export const SITE_OCCLUDER_GROUP_NAME = 'bio-plugin-site.occluders'
+
+/** 单个遮挡体线框的名字前缀（后接 `bodyId`）。 */
+export const SITE_OCCLUDER_PREFIX = 'bio-plugin-site.occluder:'
+
+/** 地形地面网格对象名。 */
+export const SITE_TERRAIN_MESH_NAME = 'bio-plugin-site.terrain'
+
 /** 包络材质参数（半透明参考体；不写深度避免挡住后面的实体）。 */
 export const ENVELOPE_OPACITY = 0.16
 
 /** 超界框材质参数。 */
 export const VIOLATION_OPACITY = 0.28
 
+/** 周边遮挡体线框的不透明度（本插件叠加层，不遮蔽 cad3d 本体）。 */
+export const OCCLUDER_OPACITY = 0.55
+
+/** 地形地面网格的不透明度。 */
+export const TERRAIN_OPACITY = 0.32
+
 /** 超界框相对体块包围盒的放大比例（防 z-fighting）。 */
 const VIOLATION_EXPAND = 1.02
+
+/** 高程网格渲染上限（节点数）：超过就只给原因，不生成上百万顶点的网格。 */
+export const TERRAIN_MAX_HEIGHTMAP_NODES = 250000
+
+/** 基准高程地面网格的分段数（每边），间距按红线包围盒自适应。 */
+const TERRAIN_GRID_SEGMENTS = 20
+
+/** 高程网格线框的颜色（与包络/退界线区分）。 */
+const TERRAIN_COLOR = 0x7a8f6a
+
+/** 周边遮挡体线框的颜色。 */
+const OCCLUDER_COLOR = 0xd08a2e
 
 function polygonSignature(polygon) {
   if (!Array.isArray(polygon) || polygon.length < 3) return 'none'
@@ -97,6 +137,7 @@ export function createSiteSceneProvider(options) {
 
   let group = null
   let violationGroup = null
+  let occluderGroup = null
   let envelopeMesh = null
   let envelopeGeometry = null
   let envelopeMaterial = null
@@ -104,8 +145,14 @@ export function createSiteSceneProvider(options) {
   let setbackGeometry = null
   let setbackMaterial = null
   let violationMaterial = null
+  let occluderMaterial = null
   /** @type {{mesh: THREE.Mesh, geometry: THREE.BufferGeometry}[]} */
   let violationBoxes = []
+  /** @type {{bodyId:string, mesh:THREE.Mesh, geometry:THREE.BufferGeometry}[]} */
+  let occluderMeshes = []
+  let terrainMesh = null
+  let terrainGeometry = null
+  let terrainMaterial = null
   let offState = null
   let offSceneMesh = null
 
@@ -113,6 +160,13 @@ export function createSiteSceneProvider(options) {
   let envelopeKey = null
   /** 上一次退界线键（点列 + 底面 Z）。 */
   let setbackKey = null
+  /** 上一次周边遮挡体键（标记 bodyId + 显隐）。 */
+  let occluderKey = null
+  /** 上一次地形重建键（terrain 引用 + 红线签名）。 */
+  let terrainRef = undefined
+  let terrainPolygonKey = null
+  /** 上一次地形失败原因（避免每次状态变化都重置 state）。 */
+  let terrainNote = null
   /** 上一次超界签名（用于避免无意义的 state 写入与重建）。 */
   let violationSignature = null
   /** 上一次超界检查键（判定多边形 + 控高）：状态里与检查无关的变化不重算。 */
@@ -152,6 +206,295 @@ export function createSiteSceneProvider(options) {
       release(entry.geometry)
     }
     violationBoxes = []
+  }
+
+  function clearOccluderMeshes() {
+    for (const entry of occluderMeshes) {
+      if (occluderGroup !== null) occluderGroup.remove(entry.mesh)
+      release(entry.geometry)
+    }
+    occluderMeshes = []
+    occluderKey = null
+  }
+
+  function disposeTerrain() {
+    if (terrainMesh !== null && group !== null) group.remove(terrainMesh)
+    release(terrainGeometry)
+    release(terrainMaterial)
+    terrainGeometry = null
+    terrainMaterial = null
+    terrainMesh = null
+    terrainRef = undefined
+    terrainPolygonKey = null
+  }
+
+  function reportTerrainNote(note) {
+    if (note === terrainNote) return
+    terrainNote = note
+    state.set({ terrainNote: note })
+  }
+
+  /**
+   * 按 `contextOccluders` 从场景网格快照建**本插件自有**的线框（M2）。
+   *
+   * 只读 `positions` / `indices`：不改 cad3d 几何、不隐藏 cad3d 本体。显隐开关
+   * 只切这个子组（`state.occludersVisible`）。快照里消失的 body **保留标记**，
+   * 只是不画线框（面板摘要提示"未加载"）。
+   *
+   * @param {boolean} force 场景网格变化时强制重读快照
+   */
+  function refreshOccluders(force = false) {
+    if (!built || disposed) return
+    const snapshotState = state.get()
+    const markedRaw = snapshotState.context?.contextOccluders
+    const marked = Array.isArray(markedRaw)
+      ? markedRaw.filter((id) => typeof id === 'string' && id !== '')
+      : []
+    const visible = snapshotState.occludersVisible !== false
+    const key = `${marked.join('|')}|${visible}`
+    if (!force && key === occluderKey) return
+    occluderKey = key
+    clearOccluderMeshes()
+    occluderKey = key
+    if (occluderGroup !== null) occluderGroup.visible = visible
+    if (marked.length === 0) return
+    if (viewport === null || typeof viewport.sceneMesh !== 'function') return
+
+    let snapshot = null
+    try {
+      snapshot = viewport.sceneMesh()
+    } catch {
+      return
+    }
+    const meshes = Array.isArray(snapshot?.meshes) ? snapshot.meshes : []
+    const byBodyId = new Map()
+    for (const mesh of meshes) {
+      const bodyId = typeof mesh?.bodyId === 'string' ? mesh.bodyId : ''
+      if (bodyId === '' || byBodyId.has(bodyId)) continue
+      byBodyId.set(bodyId, mesh)
+    }
+    for (const bodyId of marked) {
+      const entry = byBodyId.get(bodyId)
+      if (entry === undefined) continue
+      const positions = entry.positions
+      if (positions === null || positions === undefined || positions.length < 3) continue
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute(
+        'position',
+        new THREE.BufferAttribute(
+          positions instanceof Float32Array ? positions : Float32Array.from(positions),
+          3,
+        ),
+      )
+      if (entry.indices !== undefined && entry.indices !== null && entry.indices.length > 0) {
+        geometry.setIndex(
+          new THREE.BufferAttribute(
+            entry.indices instanceof Uint32Array ? entry.indices : Uint32Array.from(entry.indices),
+            1,
+          ),
+        )
+      }
+      geometry.computeBoundingSphere()
+      const mesh = new THREE.Mesh(geometry, occluderMaterial)
+      mesh.name = `${SITE_OCCLUDER_PREFIX}${bodyId}`
+      mesh.userData = {
+        providerId: id,
+        bodyId,
+        vertexCount: Math.floor(positions.length / 3),
+        triangleCount: Math.floor((entry.indices?.length ?? 0) / 3),
+        lengthUnit: 'mm',
+        overlay: true,
+      }
+      if (occluderGroup !== null) occluderGroup.add(mesh)
+      occluderMeshes.push({ bodyId, mesh, geometry })
+      if (ownership !== null) ownership.add(geometry, 'site-occluder-geometry')
+    }
+    requestRender()
+  }
+
+  /**
+   * 按 `context.terrain` 画半透明地面网格（M2）。
+   *
+   * - `elevation`：以红线包围盒为范围、按 20 段自适应间距铺水平网格；
+   * - `heightmap`：按 `origin/spacing/rows/cols/heights` 建三角网格（线框）。
+   *
+   * 不覆盖 cad3d 地面/网格：它是本插件叠加的参考面，登记 ownership、重建前释放。
+   */
+  function refreshTerrain() {
+    if (!built || disposed) return
+    const snapshotState = state.get()
+    const terrain = snapshotState.context?.terrain
+    const boundaryPolygon = boundaryPolygonOf(snapshotState)
+    const polygonKey = polygonSignature(boundaryPolygon)
+    if (terrain === undefined || terrain === null) {
+      if (terrainMesh !== null || terrainNote !== null) {
+        disposeTerrain()
+        reportTerrainNote(null)
+        requestRender()
+      }
+      return
+    }
+    if (terrain === terrainRef && polygonKey === terrainPolygonKey) return
+    const previousTerrain = terrainRef
+    const previousPolygon = terrainPolygonKey
+    disposeTerrain()
+    terrainRef = terrain
+    terrainPolygonKey = polygonKey
+    const built2 = buildTerrainObject(terrain, boundaryPolygon)
+    if (!built2.ok) {
+      // 建不出来就把原因交给面板；不抛错、不影响包络/超界。
+      terrainRef = previousTerrain === undefined ? undefined : previousTerrain
+      terrainPolygonKey = previousPolygon
+      reportTerrainNote(`地形地面未生成：${built2.reason}`)
+      requestRender()
+      return
+    }
+    reportTerrainNote(null)
+    requestRender()
+  }
+
+  /** 真正建地形对象；失败返回可读原因（不抛）。 */
+  function buildTerrainObject(terrain, boundaryPolygon) {
+    if (terrain !== null && typeof terrain === 'object' && terrain.kind === 'heightmap') {
+      const { origin, spacing, rows, cols, heights } = terrain
+      if (
+        !Array.isArray(origin) ||
+        !Number.isFinite(origin[0]) ||
+        !Number.isFinite(origin[1]) ||
+        !Number.isFinite(spacing) ||
+        !(spacing > 0) ||
+        !Number.isInteger(rows) ||
+        !Number.isInteger(cols) ||
+        rows < 2 ||
+        cols < 2 ||
+        !Array.isArray(heights) ||
+        heights.length !== rows * cols
+      ) {
+        return { ok: false, reason: '高程网格结构不合法（origin/spacing/rows/cols/heights）' }
+      }
+      if (rows * cols > TERRAIN_MAX_HEIGHTMAP_NODES) {
+        return {
+          ok: false,
+          reason: `高程网格节点数 ${rows * cols} 超过渲染上限 ${TERRAIN_MAX_HEIGHTMAP_NODES}`,
+        }
+      }
+      const positions = new Float32Array(rows * cols * 3)
+      for (let row = 0; row < rows; row += 1) {
+        for (let column = 0; column < cols; column += 1) {
+          const index = row * cols + column
+          positions[index * 3] = origin[0] + column * spacing
+          positions[index * 3 + 1] = origin[1] + row * spacing
+          positions[index * 3 + 2] = heights[index]
+        }
+      }
+      const indices = []
+      for (let row = 0; row < rows - 1; row += 1) {
+        for (let column = 0; column < cols - 1; column += 1) {
+          const a = row * cols + column
+          const b = a + 1
+          const c = a + cols
+          const d = c + 1
+          indices.push(a, b, d, a, d, c)
+        }
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      geometry.setIndex(indices)
+      geometry.computeVertexNormals()
+      const material = new THREE.MeshBasicMaterial({
+        color: TERRAIN_COLOR,
+        wireframe: true,
+        transparent: true,
+        opacity: TERRAIN_OPACITY,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.name = SITE_TERRAIN_MESH_NAME
+      mesh.userData = {
+        providerId: id,
+        kind: 'heightmap',
+        rows,
+        cols,
+        spacing,
+        triangleCount: indices.length / 3,
+        lengthUnit: 'mm',
+      }
+      terrainGeometry = geometry
+      terrainMaterial = material
+      terrainMesh = mesh
+      if (group !== null) group.add(mesh)
+      if (ownership !== null) {
+        ownership.add(geometry, 'site-terrain-geometry')
+        ownership.add(material, 'site-terrain-material')
+      }
+      return { ok: true }
+    }
+    if (terrain === null || typeof terrain !== 'object' || terrain.kind !== 'elevation') {
+      return { ok: false, reason: 'terrain.kind 不是 elevation / heightmap' }
+    }
+    if (!Number.isFinite(terrain.elevation)) {
+      return { ok: false, reason: '基准高程不是有限数' }
+    }
+    if (!Array.isArray(boundaryPolygon) || boundaryPolygon.length < 3) {
+      return { ok: false, reason: '没有用地红线，无法确定地面网格范围（高度图不需要红线）' }
+    }
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const point of boundaryPolygon) {
+      const x = point?.[0]
+      const y = point?.[1]
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+      if (x < minX) minX = x
+      if (y < minY) minY = y
+      if (x > maxX) maxX = x
+      if (y > maxY) maxY = y
+    }
+    const width = maxX - minX
+    const height = maxY - minY
+    if (!(width > 0) || !(height > 0)) {
+      return { ok: false, reason: '红线包围盒退化（宽或高为 0）' }
+    }
+    const segments = TERRAIN_GRID_SEGMENTS
+    const z = terrain.elevation
+    const positions = []
+    for (let index = 0; index <= segments; index += 1) {
+      const x = minX + (width * index) / segments
+      positions.push(x, minY, z, x, maxY, z)
+      const y = minY + (height * index) / segments
+      positions.push(minX, y, z, maxX, y, z)
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(positions), 3),
+    )
+    const material = new THREE.LineBasicMaterial({
+      color: TERRAIN_COLOR,
+      transparent: true,
+      opacity: TERRAIN_OPACITY,
+    })
+    const lines = new THREE.LineSegments(geometry, material)
+    lines.name = SITE_TERRAIN_MESH_NAME
+    lines.userData = {
+      providerId: id,
+      kind: 'elevation',
+      elevation: z,
+      segments,
+      segmentCount: segments * 2 * 2,
+      lengthUnit: 'mm',
+    }
+    terrainGeometry = geometry
+    terrainMaterial = material
+    terrainMesh = lines
+    if (group !== null) group.add(lines)
+    if (ownership !== null) {
+      ownership.add(geometry, 'site-terrain-geometry')
+      ownership.add(material, 'site-terrain-material')
+    }
+    return { ok: true }
   }
 
   function buildEnvelopeMesh(polygon, baseZ, maxHeight) {
@@ -294,6 +637,8 @@ export function createSiteSceneProvider(options) {
       setbackKey = null
     }
 
+    refreshOccluders(false)
+    refreshTerrain()
     requestRender()
   }
 
@@ -369,6 +714,10 @@ export function createSiteSceneProvider(options) {
       violationGroup.name = SITE_VIOLATION_GROUP_NAME
       group.add(violationGroup)
 
+      occluderGroup = new THREE.Group()
+      occluderGroup.name = SITE_OCCLUDER_GROUP_NAME
+      group.add(occluderGroup)
+
       violationMaterial = new THREE.MeshBasicMaterial({
         color: 0xff3b30,
         transparent: true,
@@ -377,6 +726,17 @@ export function createSiteSceneProvider(options) {
         depthWrite: false,
       })
       if (ownership !== null) ownership.add(violationMaterial, 'site-violation-material')
+
+      // 共享一份遮挡体线框材质：每个 body 只差几何；释放时随 provider 一起走。
+      occluderMaterial = new THREE.MeshBasicMaterial({
+        color: OCCLUDER_COLOR,
+        wireframe: true,
+        transparent: true,
+        opacity: OCCLUDER_OPACITY,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      if (ownership !== null) ownership.add(occluderMaterial, 'site-occluder-material')
 
       scene.add(group)
       built = true
@@ -388,6 +748,7 @@ export function createSiteSceneProvider(options) {
       })
       if (viewport !== null && typeof viewport.onSceneMeshChange === 'function') {
         offSceneMesh = viewport.onSceneMeshChange(() => {
+          refreshOccluders(true)
           refreshViolations({ force: true })
         })
       }
@@ -402,18 +763,24 @@ export function createSiteSceneProvider(options) {
       offState = null
       offSceneMesh = null
       clearViolationBoxes()
+      clearOccluderMeshes()
       checkKey = null
       disposeSetback()
       disposeEnvelope()
+      disposeTerrain()
       release(violationMaterial)
       violationMaterial = null
+      release(occluderMaterial)
+      occluderMaterial = null
       if (scene !== null && group !== null) scene.remove(group)
       violationGroup = null
+      occluderGroup = null
       group = null
       scene = null
       ownership = null
       built = false
       violationSignature = null
+      terrainNote = null
     },
     /** 诊断：验收脚本/测试读它，不猜内部字段。 */
     stats() {
@@ -444,6 +811,43 @@ export function createSiteSceneProvider(options) {
         violationMeshCount: violationBoxes.length,
         violations: state.get().violations,
         violationNote: state.get().violationNote,
+        occluders: {
+          marked: Array.isArray(state.get().context?.contextOccluders)
+            ? state.get().context.contextOccluders.length
+            : 0,
+          meshCount: occluderMeshes.length,
+          bodyIds: occluderMeshes.map((entry) => entry.bodyId),
+          visible: occluderGroup === null ? false : occluderGroup.visible !== false,
+          wireframe: occluderMaterial?.wireframe === true,
+          opacity: occluderMaterial?.opacity,
+          overlayOnly: true,
+        },
+        terrain:
+          terrainMesh === null
+            ? null
+            : {
+                name: terrainMesh.name,
+                kind: terrainMesh.userData?.kind,
+                visible: terrainMesh.visible !== false,
+                vertexCount: terrainMesh.geometry?.getAttribute?.('position')?.count ?? 0,
+                pointCount: state.get().context?.terrain?.kind === 'heightmap'
+                  ? (state.get().context.terrain.rows ?? 0) * (state.get().context.terrain.cols ?? 0)
+                  : 0,
+                elevation: terrainMesh.userData?.elevation,
+                rows: terrainMesh.userData?.rows,
+                cols: terrainMesh.userData?.cols,
+                spacing: terrainMesh.userData?.spacing,
+                triangleCount: terrainMesh.userData?.triangleCount,
+                text: describeTerrain(state.get().context?.terrain),
+              },
+        terrainNote,
+        sceneBodies: Array.isArray(state.get().sceneBodies)
+          ? state.get().sceneBodies.map((body) => ({
+              bodyId: body.bodyId,
+              boundsText: formatBounds(body.bounds),
+              triangleCount: body.triangleCount,
+            }))
+          : [],
       }
     },
   }

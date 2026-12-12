@@ -61,6 +61,12 @@ export const sunlightMessages = {
     'sunlight.readout.polar-night': '极夜：当日太阳不升',
     'sunlight.readout.below-horizon': '太阳在地平线以下（夜间，不投影）',
     'sunlight.readout.minutes': '{count} 分钟',
+    // M2 场地联动：来源与地形（`{source}` 是「场地」/「本地」）
+    'sunlight.readout.location-source': '位置来源',
+    'sunlight.readout.true-north-source': '真北来源',
+    'sunlight.readout.site-terrain': '场地地形',
+    'sunlight.source.site': '场地',
+    'sunlight.source.local': '本地',
 
     // ── 降级提示 ───────────────────────────────────────────────
     'sunlight.viewport-missing': '三维视口未就绪：当前宿主没有 api.viewport，日照阴影不会出现在视口里。',
@@ -101,6 +107,12 @@ export const sunlightMessages = {
     'sunlight.analysis.readout.min': '最小',
     'sunlight.analysis.readout.max': '最大',
     'sunlight.analysis.readout.window': '时间窗',
+    'sunlight.analysis.readout.occluders': '遮挡体',
+    'sunlight.analysis.readout.site-terrain': '场地高程',
+    'sunlight.analysis.occluders': '{total} 个（其中周边标记 {marked} 个）',
+    'sunlight.analysis.occluders-plain': '{total} 个',
+    'sunlight.analysis.site-basis':
+      '场地基准：真北 {north}°、高程 {terrain}、周边遮挡体 {occluders} 个（遮挡仍用全部场景网格，保守）',
     'sunlight.analysis.readout.compliance': '规范达标率',
     'sunlight.analysis.readout.threshold': '规范阈值',
     'sunlight.analysis.readout.continuous': '最不利点连续日照',
@@ -182,6 +194,12 @@ export const sunlightMessages = {
     'sunlight.readout.polar-night': 'Polar night: the sun never rises',
     'sunlight.readout.below-horizon': 'Sun below the horizon (night, no shadows)',
     'sunlight.readout.minutes': '{count} min',
+    // needs-review: M2 site linkage, machine-translated
+    'sunlight.readout.location-source': 'Location source',
+    'sunlight.readout.true-north-source': 'True-north source',
+    'sunlight.readout.site-terrain': 'Site terrain',
+    'sunlight.source.site': 'site',
+    'sunlight.source.local': 'local',
 
     'sunlight.viewport-missing': '3D viewport is not ready: this host has no api.viewport, so sunlight shadows cannot be shown.',
     'sunlight.viewport-waiting': 'The 3D viewport has no host yet; shadows and the sun path appear once it is created.',
@@ -221,6 +239,12 @@ export const sunlightMessages = {
     'sunlight.analysis.readout.min': 'Min',
     'sunlight.analysis.readout.max': 'Max',
     'sunlight.analysis.readout.window': 'Window',
+    'sunlight.analysis.readout.occluders': 'Occluders',
+    'sunlight.analysis.readout.site-terrain': 'Site elevation',
+    'sunlight.analysis.occluders': '{total} (context-occluders marked: {marked})',
+    'sunlight.analysis.occluders-plain': '{total}',
+    'sunlight.analysis.site-basis':
+      'Site basis: true north {north}°, elevation {terrain}, context occluders {occluders} (shading still uses the full scene mesh, conservatively)',
     'sunlight.analysis.readout.compliance': 'Compliance rate',
     'sunlight.analysis.readout.threshold': 'Code threshold',
     'sunlight.analysis.readout.continuous': 'Longest continuous (worst point)',

@@ -15,6 +15,8 @@
  * ## 报告里必须有的东西
  *
  * - 项目/城市/经纬度/真北/计算日/有效时间带/时间步长/采样点数/遮挡体数量；
+ * - **场地基准**（有 `result.siteBasis.linked` 时）：真北、场地高程、周边遮挡体
+ *   标记数；没有 site 服务时这几行**不出现**，报告结构不变；
  * - 平均·最小·最大累计日照；
  * - 规范判定（条款、阈值、达标率、不达标采样点数）；
  * - **免责声明**：本报告为计算摘要，不替代施工图审查/正式日照分析软件结论。
@@ -246,6 +248,19 @@ export function buildSunlightReportMarkdown(input) {
   lines.push(`| 纬度 | ${formatNumber(state.latitude, 4)}° |`)
   lines.push(`| 经度 | ${formatNumber(state.longitude, 4)}° |`)
   lines.push(`| 真北偏角 | ${trueNorth === null ? DASH : `${formatNumber(trueNorth, 2)}°（真北在图纸北顺时针）`} |`)
+  // M2 场地联动：只有真的读了 site.context.v1 才写这一段（无 site 则报告不变）。
+  const siteBasis = result.siteBasis ?? null
+  if (siteBasis !== null && siteBasis.linked === true) {
+    const terrainText =
+      typeof siteBasis.terrainText === 'string' && siteBasis.terrainText !== ''
+        ? siteBasis.terrainText
+        : DASH
+    const marked = finiteOrNull(siteBasis.contextOccluderCount)
+    lines.push(
+      `| 场地基准 | 真北 ${trueNorth === null ? DASH : `${formatNumber(trueNorth, 2)}°`}、` +
+        `高程 ${terrainText}、周边遮挡体 ${marked === null ? DASH : String(marked)} 个 |`,
+    )
+  }
   lines.push(`| 长度单位 | ${unit === null ? `${DASH}（快照未提供）` : unit} |`)
   lines.push(`| 坐标约定 | Z 向上；遮挡体与采样点均取自三维视口只读网格快照，不做单位换算 |`)
   lines.push('')
@@ -259,7 +274,22 @@ export function buildSunlightReportMarkdown(input) {
   lines.push(`| 时间步长 | ${result.stepMinutes === undefined ? DASH : `${formatNumber(result.stepMinutes, 0)} 分钟`} |`)
   lines.push(`| 时刻数 | ${result.sunDirectionCount === undefined ? DASH : String(result.sunDirectionCount)} |`)
   lines.push(`| 采样点数 | ${String(sampleCount)} |`)
-  lines.push(`| 遮挡体 | ${result.occluderBodyCount === undefined ? DASH : `${result.occluderBodyCount} 个网格（bodyId）`} |`)
+  const markedOccluders = finiteOrNull(result.contextOccluderCount)
+  lines.push(
+    `| 遮挡体 | ${
+      result.occluderBodyCount === undefined
+        ? DASH
+        : `${result.occluderBodyCount} 个网格（bodyId）` +
+          (markedOccluders === null ? '' : `，其中周边标记 ${markedOccluders} 个`)
+    } |`,
+  )
+  if (siteBasis !== null && siteBasis.linked === true) {
+    lines.push(
+      `| 场地高程 | ${
+        typeof siteBasis.terrainText === 'string' ? siteBasis.terrainText : DASH
+      }${siteBasis.terrainApplied === true ? '（已加到采样点 Z；遮挡体网格不动）' : ''} |`,
+    )
+  }
   lines.push(`| 计算模式 | ${result.mode ?? DASH} |`)
   lines.push('')
   lines.push('## 3. 结果摘要')
@@ -304,6 +334,13 @@ export function buildSunlightReportMarkdown(input) {
     '- 采样点取自三维场景顶点（M0 只读快照），不区分"底层窗台面"等规范计算起点；结论针对当前采样点集合。',
   )
   lines.push('- 逐采样点明细见同名 CSV（x,y,z,minutes,compliant）。')
+  if (siteBasis !== null && siteBasis.linked === true) {
+    lines.push(
+      '- 场地基准来自 `site.context.v1`：真北/经纬度可能是场地给的默认值（用户在日照面板改过则以用户为准）；' +
+        '地形高程只加在**采样点 Z** 上，遮挡体网格保持模型坐标；周边遮挡体标记只用于计数，' +
+        '射线仍对全部场景网格求交（保守，不漏遮挡）。',
+    )
+  }
   lines.push(`- 生成时间：${generatedText}`)
   lines.push('')
   return lines.join('\n')

@@ -60,13 +60,14 @@ function createFakeOwnership() {
   }
 }
 
-function mountPanel({ viewport = null, state = createViewerState() } = {}) {
+function mountPanel({ viewport = null, state = createViewerState(), siteLink = null } = {}) {
   const document = createStubDocument()
   const container = document.createElement('div')
   const styleCalls = []
   const panel = createSunlightSettingsPanel({
     state,
     viewport,
+    siteLink,
     injectStylesOnce: (id, css) => {
       styleCalls.push({ id, css })
       return () => {}
@@ -264,4 +265,30 @@ test('空场景提示：有 viewport 但没有模型时说明轨迹为何不显�
   })
   assert.equal(withModel.byRole('sunlight-empty-scene').hidden, true, '有模型时不提示')
   withModel.unmount()
+})
+
+test('M2 场地联动：没有 site 时来源显示「本地」、地形占位；有 site 时显示「场地」与地形文字', () => {
+  const noSite = mountPanel()
+  try {
+    assert.equal(noSite.byRole('sunlight-readout-location-source').textContent, '本地')
+    assert.equal(noSite.byRole('sunlight-readout-true-north-source').textContent, '本地')
+    assert.equal(noSite.byRole('sunlight-readout-site-terrain').textContent, '—')
+  } finally {
+    noSite.unmount()
+  }
+
+  const withSite = mountPanel({
+    state: createViewerState({ locationSource: 'site', trueNorthSource: 'site' }),
+    siteLink: {
+      getContext: () => ({ location: { lat: 39.9, lng: 116.4, trueNorthDeg: 30 } }),
+      terrainText: () => '基准高程 12000.0 mm（12.00 m）',
+    },
+  })
+  try {
+    assert.equal(withSite.byRole('sunlight-readout-location-source').textContent, '场地')
+    assert.equal(withSite.byRole('sunlight-readout-true-north-source').textContent, '场地')
+    assert.match(withSite.byRole('sunlight-readout-site-terrain').textContent, /12000\.0 mm/)
+  } finally {
+    withSite.unmount()
+  }
 })

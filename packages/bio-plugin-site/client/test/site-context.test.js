@@ -15,6 +15,7 @@ import {
   SITE_STRING_KEYS,
   boundaryPolygonFromDocument,
   clearRole,
+  describeTerrain,
   isSiteRole,
   markRole,
   normalizeSiteContext,
@@ -24,6 +25,7 @@ import {
   readRole,
   serializeSiteContext,
   siteContextFromDocument,
+  terrainElevationAt,
 } from '../site-context.js'
 
 /** 最小合法场地上下文。 */
@@ -420,4 +422,109 @@ test('siteContextFromDocument：角色红线补进 siteBoundary（objectId + sho
   const brokenParsed = siteContextFromDocument(broken)
   assert.equal(brokenParsed.ok, true)
   assert.deepEqual(brokenParsed.value.siteBoundary, { objectId: 'cv-2' })
+})
+
+/* ── M2：地形（terrain）─────────────────────────────────────────── */
+
+/** 2×2 高程网格：h00=0 / h10=1000 / h01=2000 / h11=3000（行优先）。 */
+function heightmapTerrain(overrides = {}) {
+  return {
+    kind: 'heightmap',
+    origin: [0, 0],
+    spacing: 1000,
+    rows: 2,
+    cols: 2,
+    heights: [0, 1000, 2000, 3000],
+    ...overrides,
+  }
+}
+
+test('terrain：elevation 归一化 + 序列化往返（字段顺序稳定）', () => {
+  const result = normalizeSiteContext({
+    version: 1,
+    location: minimalLocation(),
+    terrain: { kind: 'elevation', elevation: -1500, unknown: 'drop' },
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.value.terrain, { kind: 'elevation', elevation: -1500 })
+  const serialized = serializeSiteContext(result.value)
+  assert.equal(serialized.includes('unknown'), false, '未知字段不进序列化')
+  const roundtrip = parseSiteContext(serialized)
+  assert.equal(roundtrip.ok, true)
+  assert.deepEqual(roundtrip.value, result.value)
+  assert.equal(terrainElevationAt(result.value.terrain, 0, 0), -1500)
+  assert.equal(terrainElevationAt(result.value.terrain, 99999, -99999), -1500)
+})
+
+test('terrain：heightmap 归一化 + 双线性插值（含越界钳制，不外推）', () => {
+  const result = normalizeSiteContext({
+    version: 1,
+    location: minimalLocation(),
+    terrain: heightmapTerrain(),
+  })
+  assert.equal(result.ok, true)
+  const terrain = result.value.terrain
+  assert.deepEqual(terrain, heightmapTerrain())
+  // 四个节点值。
+  assert.equal(terrainElevationAt(terrain, 0, 0), 0)
+  assert.equal(terrainElevationAt(terrain, 1000, 0), 1000)
+  assert.equal(terrainElevationAt(terrain, 0, 1000), 2000)
+  assert.equal(terrainElevationAt(terrain, 1000, 1000), 3000)
+  // 网格中心 = 四个节点的双线性均值。
+  assert.equal(terrainElevationAt(terrain, 500, 500), 1500)
+  assert.equal(terrainElevationAt(terrain, 250, 750), 1750)
+  // 越界钳制到边界节点（不外推）。
+  assert.equal(terrainElevationAt(terrain, -5000, -5000), 0)
+  assert.equal(terrainElevationAt(terrain, 5000, 5000), 3000)
+  // 非法坐标/非法地形 → null。
+  assert.equal(terrainElevationAt(terrain, Number.NaN, 0), null)
+  assert.equal(terrainElevationAt({ kind: 'elevation', elevation: Number.NaN }, 0, 0), null)
+})
+
+test('terrain：坏地形只报 terrain.* 错误，不连累其它合法字段', () => {
+  const result = normalizeSiteContext({
+    version: 1,
+    location: minimalLocation(),
+    constraints: { maxHeight: 30000 },
+    terrain: { kind: 'heightmap', origin: [0, 0], spacing: 0, rows: 2, cols: 2, heights: [0] },
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.errors.length, 1, `只应有一条错误，实际：${result.errors.join('；')}`)
+  assert.match(result.errors[0], /terrain\.spacing/)
+  // 其它字段合法：错误信息里不应出现 location/constraints。
+  assert.equal(result.errors.some((error) => /location|constraints/.test(error)), false)
+
+  // rows/cols 至少 2；heights 长度必须 rows×cols；数值必须有限。
+  for (const [terrain, pattern] of [
+    [heightmapTerrain({ rows: 1 }), /terrain\.rows/],
+    [heightmapTerrain({ cols: 1 }), /terrain\.cols/],
+    [heightmapTerrain({ heights: [0, 1, 2] }), /terrain\.heights 长度/],
+    [heightmapTerrain({ heights: [0, 1, 2, Number.NaN] }), /terrain\.heights\[3\]/],
+    [heightmapTerrain({ origin: [0] }), /terrain\.origin/],
+    [{ kind: 'tin' }, /terrain\.kind/],
+  ]) {
+    const bad = normalizeSiteContext({ version: 1, location: minimalLocation(), terrain })
+    assert.equal(bad.ok, false)
+    assert.match(bad.errors.join('；'), pattern)
+  }
+})
+
+test('terrain：没有 terrain 的旧 context 仍合法；坏 JSON 里的 terrain 给可读 reason', () => {
+  const legacy = normalizeSiteContext({ version: 1, location: minimalLocation() })
+  assert.equal(legacy.ok, true)
+  assert.equal('terrain' in legacy.value, false, '旧上下文归一化不凭空加 terrain')
+  assert.equal(serializeSiteContext(legacy.value).includes('terrain'), false)
+
+  const parsed = parseSiteContext(
+    JSON.stringify({ version: 1, location: minimalLocation(), terrain: { kind: 'heightmap', heights: [] } }),
+  )
+  assert.equal(parsed.ok, false)
+  assert.match(parsed.reason, /terrain/)
+})
+
+test('terrain：describeTerrain 的两种形态文字', () => {
+  assert.match(describeTerrain({ kind: 'elevation', elevation: 12000 }), /12000\.0 mm.*12\.00 m/)
+  assert.match(describeTerrain(heightmapTerrain()), /高程网格 2×2/)
+  assert.match(describeTerrain(heightmapTerrain()), /0\.0–3000\.0 mm/)
+  assert.equal(describeTerrain(undefined), '未设置')
 })

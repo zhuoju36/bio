@@ -74,6 +74,8 @@ export function createSunlightSettingsPanel(options) {
     throw new TypeError('createSunlightSettingsPanel 需要 viewer-state 实例。')
   }
   const viewport = options.viewport ?? null
+  // M2 场地联动：来源读数（场地/本地）与地形文字。没有服务时传 null。
+  const siteLink = options.siteLink ?? null
 
   return {
     id: SUNLIGHT_PANEL_ID,
@@ -270,6 +272,9 @@ export function createSunlightSettingsPanel(options) {
         ['sunrise', 'sunlight.readout.sunrise'],
         ['sunset', 'sunlight.readout.sunset'],
         ['solar-noon', 'sunlight.readout.solar-noon'],
+        ['location-source', 'sunlight.readout.location-source'],
+        ['true-north-source', 'sunlight.readout.true-north-source'],
+        ['site-terrain', 'sunlight.readout.site-terrain'],
       ]
       const readoutValues = new Map()
       for (const [role, key] of readoutRows) {
@@ -348,11 +353,32 @@ export function createSunlightSettingsPanel(options) {
         }
       }
 
+      /**
+       * 场地联动读数（M2）：经纬度/真北的来源 + 场地地形。
+       *
+       * 来源是 `viewer-state` 的字段（场地默认值 → `'site'`，用户改过 → `'local'`），
+       * 不是"有没有 site 服务"：用户覆盖之后即使场地还在，也应当显示「本地」。
+       */
+      function syncSiteReadout(stateSnapshot) {
+        const sourceText = (source) =>
+          source === 'site' ? t('sunlight.source.site') : t('sunlight.source.local')
+        readoutValues.get('location-source').textContent = sourceText(
+          stateSnapshot.locationSource,
+        )
+        readoutValues.get('true-north-source').textContent = sourceText(
+          stateSnapshot.trueNorthSource,
+        )
+        const context = siteLink === null ? null : siteLink.getContext()
+        readoutValues.get('site-terrain').textContent =
+          context === null || siteLink === null ? '—' : siteLink.terrainText()
+      }
+
       function refreshFromState() {
         const stateSnapshot = state.get()
         updateViewportWarning(stateSnapshot)
         syncControls(stateSnapshot)
         syncReadout(stateSnapshot)
+        syncSiteReadout(stateSnapshot)
       }
 
       /* ── 输入 → 状态 ───────────────────────────────────────── */
@@ -370,6 +396,8 @@ export function createSunlightSettingsPanel(options) {
           // M3：城市预设自带建筑气候区划（规范判定的阈值由它决定），
           // 切城市时一并带过去；用户仍可在「累计日照」面板里改区划。
           climateZone: city.climateZone,
+          // M2 场地联动：用户选了城市 = 位置来源改为本地，之后场地再变不覆盖。
+          locationSource: 'local',
         })
       })
 
@@ -381,12 +409,22 @@ export function createSunlightSettingsPanel(options) {
         })
       }
       bindNumber(latitudeInput, (value) =>
-        state.set({ cityId: 'custom', latitude: Math.max(-90, Math.min(90, value)) }),
+        state.set({
+          cityId: 'custom',
+          latitude: Math.max(-90, Math.min(90, value)),
+          locationSource: 'local',
+        }),
       )
       bindNumber(longitudeInput, (value) =>
-        state.set({ cityId: 'custom', longitude: Math.max(-180, Math.min(180, value)) }),
+        state.set({
+          cityId: 'custom',
+          longitude: Math.max(-180, Math.min(180, value)),
+          locationSource: 'local',
+        }),
       )
-      bindNumber(trueNorthInput, (value) => state.set({ trueNorthDeg: value }))
+      bindNumber(trueNorthInput, (value) =>
+        state.set({ trueNorthDeg: value, trueNorthSource: 'local' }),
+      )
 
       dateSelect.addEventListener('change', () => {
         if (dateSelect.value === 'custom') return

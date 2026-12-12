@@ -78,6 +78,25 @@ viewer-state（城市/日期/真北）+ 面板本地（时间窗/步长/采样�
 - **AI 工具**：`run_analysis` 默认等 120 s，超时返回 `status:'running'`
   （不假完成）；`export_report` 只回文本，不写服务器文件。
 
+## 场地联动（ADR-0065 M2）
+
+`arch-scheme` 里若同时装了 `bio-plugin-site`，日照插件在 `apply()` 时读
+`api.services.get('site.context.v1')`（发布服务对象 `{get, subscribe}`；服务
+晚于日照装配时经 `api.services.subscribe` 延迟 attach）。联动模块是
+`client/site-linkage.js`，**不 import** 场地插件实现：
+
+- **默认值，不是强制值**：场地经纬度/真北写进 `viewer-state`，来源标成
+  `'site'`；用户改过对应字段后来源变 `'local'`，场地再变不覆盖。面板读数
+  「位置来源 / 真北来源 / 场地地形」显示「场地」或「本地」。
+- **高程基准**：`terrain.elevation`（或 `heightmap` 在采样点 `[x, y]` 处双线性
+  高程）加到**采样点 Z**（`Z += h`），只改交给 ray-cast 的副本；`result.positions`
+  （云图/CSV）仍是模型坐标，遮挡体网格不动。场景单位 assumed **mm**（cad3d
+  默认），地形 mm 直接相加，不做米/毫米换算。
+- **遮挡集合不变**：`contextOccluders` 只用于摘要/报告里的计数（N 个网格，其中
+  周边标记 M 个）；射线仍对**全部** `sceneMesh()` 网格求交（保守）。
+- **没有 site 服务时行为完全不变**：`site-linkage.test.js` 用同一算例钉住
+  "无 site vs 基线"的分钟数逐值一致。
+
 ## 边界
 
 - 客户端模块是浏览器 ESM：只 import 相对路径、`three`、`@building-in-one/bio-i18n`、

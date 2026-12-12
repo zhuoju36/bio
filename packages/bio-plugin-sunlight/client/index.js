@@ -11,6 +11,7 @@
  * | 场景 provider | 太阳方向光（含阴影）+ 太阳轨迹 `LineSegments` + 太阳小球 |
  * | 场景 provider（M2/M3） | 累计日照热力云图：默认顶点着色副本网格 `THREE.Mesh`，回退 `THREE.Points`（`bio-plugin-sunlight.analysis.heatmap`） |
  * | AI 工具（M3） | `sunlight.get_state` / `sunlight.set_city` / `sunlight.run_analysis` / `sunlight.export_report` |
+ * | 场地联动（ADR-0065 M2） | 只读 `site.context.v1`：经纬度/真北默认值与来源、地形高程基准、周边遮挡体计数 |
  *
  * ## M2 的接线
  *
@@ -71,6 +72,7 @@ import {
   solarDayPresetIdOf,
 } from './viewer-state.js'
 import { SUNLIGHT_STYLES } from './styles.js'
+import { createSiteDefaultsBridge, createSiteLink } from './site-linkage.js'
 import { t } from './i18n.js'
 
 /** 插件 id（与 profile 清单一致）。 */
@@ -125,6 +127,13 @@ const plugin = {
     }
 
     const state = createViewerState()
+    /**
+     * M2 场地联动：只读 `site.context.v1`（场地 addon 可能更晚装配，链接会在
+     * 服务发布时自动 attach）。没有 `api.services`（旧宿主）时 getContext()
+     * 恒为 null，行为与 M1 完全一致。
+     */
+    const siteLink = createSiteLink({ services: api.services })
+    const siteBridge = createSiteDefaultsBridge({ siteLink, state })
     const viewport =
       api.viewport !== null && typeof api.viewport === 'object' ? api.viewport : null
     const canRegisterProvider =
@@ -155,6 +164,7 @@ const plugin = {
       state,
       viewport: viewportReady ? viewport : null,
       heatmap,
+      site: siteLink,
     })
 
     /* ── 面板（先于命令：参数面板是用户最先看到的入口） ────────── */
@@ -165,6 +175,7 @@ const plugin = {
         createSunlightSettingsPanel({
           state,
           viewport: viewportReady ? viewport : null,
+          siteLink,
           injectStylesOnce,
           styles: SUNLIGHT_STYLES,
         }),
@@ -179,6 +190,7 @@ const plugin = {
           viewport: viewportReady ? viewport : null,
           heatmap,
           session: analysisSession,
+          siteLink,
           injectStylesOnce,
           styles: SUNLIGHT_STYLES,
         }),
@@ -331,6 +343,8 @@ const plugin = {
         heatmap,
         // M3：验收可直接跑一次分析并读最近结果/工具表。
         session: analysisSession,
+        // M2：场地联动（真北/高程/周边标记）。
+        siteLink,
       }
     }
 
@@ -348,6 +362,13 @@ const plugin = {
         analysisSession.dispose()
       } catch (error) {
         console.error('[bio-plugin-sunlight] 释放分析会话失败', error)
+      }
+      // M2：先摘场地默认值订阅，再退服务链接（两个都幂等）。
+      try {
+        siteBridge.dispose()
+        siteLink.dispose()
+      } catch (error) {
+        console.error('[bio-plugin-sunlight] 释放场地联动失败', error)
       }
       // 宿主 remove 会 dispose provider；未 attach 时没人替它释放，这里兜底。
       // dispose 是幂等的：宿主已释放过再调一次是 no-op。

@@ -1,5 +1,5 @@
 /**
- * `@building-in-one/bio-plugin-site` 的客户端模块（ADR-0065 **M1**）。
+ * `@building-in-one/bio-plugin-site` 的客户端模块（ADR-0065 **M2**）。
  *
  * 注册的东西全部走宿主 facade（不 import `bio-ui`、不 import 其它插件）：
  *
@@ -8,8 +8,9 @@
  * | Ribbon 页签 | `site`「场地」，`order: 92`（体块 91 之后、指标 93 之前） |
  * | 命令 | `site.locate` / `site.boundary` / `site.setback` / `site.envelope` / `site.report` |
  * | 面板 | `bio-plugin-site.panel`（场地参数 / 红线 / 退距 / 控高包络 / 摘要） |
- * | 场景 provider | 控高包络棱柱 + 超界体块红色高亮 + 退界线（不同颜色） |
+ * | 场景 provider | 控高包络棱柱 + 超界体块红色高亮 + 退界线 + 周边遮挡体线框 + 地形地面网格 |
  * | 只读服务 | `site.context.v1`（M0 契约；写成功后推送新值，不轮询） |
+ * | AI 工具（M2） | `site.get_context` / `site.set_location` / `site.bind_boundary` / `site.generate_setback` / `site.check_envelope` |
  *
  * ## 装配顺序与降级
  *
@@ -30,10 +31,11 @@
  * 只有**本插件自己的写操作成功**才会推送；外部改文档不会自动推送（M2 接
  * cad3d 文档变更事件，见 README「已知限制」）。M1 **不轮询**。
  *
- * ## 不注册 AI 工具
+ * ## AI 工具（M2）
  *
- * `site.*` 工具面是 ADR-0065 的 M2；M1 只做界面与几何，不新增 AI 工具
- * （`pnpm run check:ai-tools` 的数量不变）。
+ * 五条 `site.*` 工具经 `api.tools.register(tool)` 登记（与 cad3d / 日照同形）；
+ * 旧宿主没有 `api.tools` 时只 console.warn 一次，面板/命令照常工作。工具与
+ * 面板共用同一个 `site-session`，所以 AI 写完后已打开的面板会立刻看到新值。
  */
 
 import {
@@ -45,6 +47,7 @@ import { createSiteSession } from './site-session.js'
 import { createSitePanel, SITE_PANEL_ID, SITE_SECTIONS } from './site-panel.js'
 import { createSiteSceneProvider, SITE_SCENE_PROVIDER_ID } from './scene-provider.js'
 import { cityIdOfContext, createSiteState, describeSiteState } from './site-state.js'
+import { createSiteClientTools, SITE_TOOL_NAMES } from './tools.js'
 import { SITE_STYLES, SITE_STYLE_ID } from './styles.js'
 
 /** 插件 id（与 profile 清单一致）。 */
@@ -52,7 +55,7 @@ export const PLUGIN_ID = 'bio-plugin-site'
 
 export { SITE_CONTEXT_SERVICE_ID, SITE_STRING_KEYS, SITE_ROLES }
 
-export { SITE_PANEL_ID, SITE_SCENE_PROVIDER_ID }
+export { SITE_PANEL_ID, SITE_SCENE_PROVIDER_ID, SITE_TOOL_NAMES }
 
 /** 「场地」页签描述；`order: 92` 是 ADR-0065 §3 的产品位次。 */
 export const SITE_TAB = Object.freeze({
@@ -182,6 +185,24 @@ const plugin = {
       )
     } else {
       notify('宿主没有 api.registerPanel（旧宿主）：「场地参数」面板未注册。', 'warn')
+    }
+
+    /* ── AI 客户端工具（M2）───────────────────────────────────── */
+    if (
+      api.tools !== undefined &&
+      api.tools !== null &&
+      typeof api.tools.register === 'function'
+    ) {
+      const tools = createSiteClientTools({
+        session,
+        state,
+        viewport: viewport !== null ? viewport : null,
+      })
+      for (const tool of tools) disposers.push(api.tools.register(tool))
+    } else {
+      console.warn(
+        '[bio-plugin-site] 宿主没有 api.tools（旧宿主），site.* AI 工具未注册；面板与命令不受影响。',
+      )
     }
 
     /* ── 启动读：恢复控件 + 预热服务快照 ───────────────────────── */
