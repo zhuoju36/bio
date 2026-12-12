@@ -465,6 +465,8 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
+  packages/bio-plugin-metrics: {}
+
   packages/bio-plugin-norm-cn:
     dependencies:
       '@building-in-one/bio-sdk':

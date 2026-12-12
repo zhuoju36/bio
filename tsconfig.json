@@ -107,6 +107,9 @@
       "path": "packages/bio-plugin-site"
     },
     {
+      "path": "packages/bio-plugin-metrics"
+    },
+    {
       "path": "packages/bio-plugin-cad3d"
     },
     {
