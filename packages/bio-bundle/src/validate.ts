@@ -11,8 +11,8 @@
  * bio-core 的 `PluginManifest`，这里只要求 id/entry 可装配。
  */
 
+import { isNonEmptyString, isRecord } from '@building-in-one/bio-core'
 import type { BioBundleIssue } from './types.ts'
-import { isNonEmptyString, isRecord } from './record.ts'
 import { isValidSemverRange, parseSemver } from './semver.ts'
 
 /** bundle id 的格式：小写字母/数字开头，允许 `.` `_` `-`。 */

@@ -42,11 +42,14 @@
  * 用户可见的决策点，应该被纯单测覆盖，而不是只能靠起真机服务验证。
  */
 
+import { isRecord } from '@building-in-one/bio-core'
 import { encodeMesh } from '@building-in-one/bio-geo'
 import {
   brepCodecError,
   brepDataCorruptionError,
   brepRestoreInput,
+  decodeBase64,
+  encodeBase64,
   errorFromUnknown,
   httpStatusOf,
   parseGeoBrepChain,
@@ -67,6 +70,7 @@ import type {
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+import { apiBadRequest, apiSuccess, rebaseSpecField } from './http-reply.ts'
 
 /**
  * 一次路由判定的结果：`server.ts` 只把它写进 `json(response, status, body)`。
@@ -153,23 +157,12 @@ type Parsed<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly response: GeoBrepApiResponse }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 /** 请求侧参数错误：与 `/api/solid/*` 同族（`solid-invalid-parameter` → 400）。 */
 function badRequest(message: string, field?: string): GeoBrepApiResponse {
-  const error: SolidKernelError = {
-    code: 'solid-invalid-parameter',
-    message,
-    ...(field === undefined ? {} : { field }),
-  }
-  return { status: httpStatusOf(error.code), body: { ok: false, error } }
+  return apiBadRequest('solid-invalid-parameter', message, field)
 }
 
-function success(extra: Record<string, unknown>): GeoBrepApiResponse {
-  return { status: 200, body: { ok: true, ...extra } }
-}
+const success = apiSuccess
 
 /**
  * 内核错误 → HTTP 帧。
@@ -183,22 +176,10 @@ function kernelFailure(error: unknown): GeoBrepApiResponse {
 }
 
 /**
- * 解析器字段路径 → 本路由请求体里的实际字段。
- *
- * `parseGeoBrepOp` 面向 worker 的 `{op}` payload：整个 op 在 `spec` 键下，未知 kind
- * 报 `spec.kind`。HTTP 上请求体**就是** op，原样透出会指到一个不存在的 `spec` 键。
+ * 解析失败 → 400 帧（code 由解析器给，仍是 `solid-invalid-parameter`）。
  */
-function rebaseField(field: string | undefined): string | undefined {
-  if (field === undefined) return undefined
-  if (field === 'spec') return 'body'
-  if (field === 'spec.kind') return 'kind'
-  if (!field.startsWith('spec.')) return field
-  return field.slice('spec.'.length)
-}
-
-/** 解析失败 → 400 帧（code 由解析器给，仍是 `solid-invalid-parameter`）。 */
 function parseFailure(error: SolidKernelError): GeoBrepApiResponse {
-  const field = rebaseField(error.field)
+  const field = rebaseSpecField(error.field)
   const rebased: SolidKernelError = field === undefined ? error : { ...error, field }
   return { status: httpStatusOf(rebased.code), body: { ok: false, error: rebased } }
 }
@@ -286,7 +267,7 @@ function snapshotPayload(snapshot: {
     // 不做"没有 codec 就当 occt"的隐式约定。
     brep: {
       codec: snapshot.codec,
-      dataBase64: Buffer.from(snapshot.data).toString('base64'),
+      dataBase64: encodeBase64(snapshot.data),
     },
     topology: {
       solid: snapshot.topology.solid,
@@ -687,7 +668,7 @@ function readBrepSnapshot(
   }
   let bytes: Uint8Array
   try {
-    bytes = Uint8Array.from(Buffer.from(text, 'base64'))
+    bytes = decodeBase64(text)
   } catch {
     return {
       ok: false,

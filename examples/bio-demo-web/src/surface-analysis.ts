@@ -26,6 +26,7 @@
  * 出的 `mesh-*` 错误按 `httpStatusOf` 映射（400/422），message 原样保留。
  */
 
+import { isRecord } from '@building-in-one/bio-core'
 import {
   analyzeMeshCurvature,
   analyzeMeshDraft,
@@ -44,6 +45,7 @@ import type {
 import { DEFAULT_DRAFT_TOLERANCE_DEG, MESH_CURVATURE_KINDS } from '@building-in-one/bio-mesh'
 
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+import { apiBadRequest, apiSuccess } from './http-reply.ts'
 
 /** 曲面分析种类（断面单独一类，因为它返回线段而不是逐顶点/逐面值）。 */
 export const SURFACE_ANALYSIS_KINDS = ['curvature', 'draft', 'section', 'statistics'] as const
@@ -82,19 +84,11 @@ type Parsed<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly response: GeoShapeApiResponse }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 function badRequest(message: string, field?: string): GeoShapeApiResponse {
-  const error: Record<string, unknown> = { code: 'geo-invalid-parameter', message }
-  if (field !== undefined) error['field'] = field
-  return { status: 400, body: { ok: false, error } }
+  return apiBadRequest('geo-invalid-parameter', message, field)
 }
 
-function success(extra: Record<string, unknown>): GeoShapeApiResponse {
-  return { status: 200, body: { ok: true, ...extra } }
-}
+const success = apiSuccess
 
 /**
  * `mesh` 字段 → 只读网格输入。

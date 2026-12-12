@@ -25,10 +25,12 @@
  * 按 code 显示不同下一步。
  */
 
+import { isRecord } from '@building-in-one/bio-core'
 import { sdfErrorFromUnknown, validateSdfMeshRequest } from '@building-in-one/bio-sdf'
 import type { SdfBounds, SdfErrorCode, SdfKernel, SdfNode } from '@building-in-one/bio-sdf'
 
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+import { apiBadRequest, apiSuccess } from './http-reply.ts'
 
 /** 本路由的路径前缀（`server.ts` 与路由判定共用，避免两处字符串漂移）。 */
 export const SDF_PATH = '/api/sdf'
@@ -74,13 +76,7 @@ export function createLazySdfKernel(load: () => Promise<SdfKernel>): SdfKernelPr
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function success(extra: Record<string, unknown>): GeoShapeApiResponse {
-  return { status: 200, body: { ok: true, ...extra } }
-}
+const success = apiSuccess
 
 /** 内核错误码 → HTTP 状态码（README 的错误码表是唯一来源）。 */
 export function sdfHttpStatus(code: SdfErrorCode): number {
@@ -99,17 +95,7 @@ export function sdfHttpStatus(code: SdfErrorCode): number {
 }
 
 function badRequest(message: string, field?: string): GeoShapeApiResponse {
-  return {
-    status: 400,
-    body: {
-      ok: false,
-      error: {
-        code: 'sdf-invalid-tree',
-        message,
-        ...(field === undefined ? {} : { field }),
-      },
-    },
-  }
+  return apiBadRequest('sdf-invalid-tree', message, field)
 }
 
 /** 内核不可用（worker/wasm 装载失败）→ 503；只用于 provider 失败。 */

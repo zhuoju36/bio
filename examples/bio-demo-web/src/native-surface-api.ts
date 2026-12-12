@@ -31,8 +31,10 @@
 
 import { existsSync as nodeExistsSync } from 'node:fs'
 
+import { isRecord } from '@building-in-one/bio-core'
 import {
   brepCodecError,
+  decodeBase64,
   errorFromUnknown,
   httpStatusOf,
   isSolidKernelError,
@@ -70,6 +72,7 @@ import { encodeMesh } from '@building-in-one/bio-geo'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+import { apiBadRequest, apiSuccess } from './http-reply.ts'
 import { NATIVE_BIN_ENV, NATIVE_SETUP_HINT, NativeOcctKernelFactory } from './solid-native.ts'
 import type { NativeProbe, NativeProbeResult } from './solid-native.ts'
 
@@ -170,14 +173,8 @@ type Parsed<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly response: GeoShapeApiResponse }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 function badRequest(message: string, field?: string): GeoShapeApiResponse {
-  const error: Record<string, unknown> = { code: 'native-surface-invalid', message }
-  if (field !== undefined) error['field'] = field
-  return { status: 400, body: { ok: false, error } }
+  return apiBadRequest('native-surface-invalid', message, field)
 }
 
 /**
@@ -229,13 +226,15 @@ function parseBrepSnapshotInput(
       ),
     }
   }
-  if (dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+  let decodedLength: number
+  try {
+    decodedLength = decodeBase64(dataBase64).byteLength
+  } catch {
     return {
       ok: false,
       response: brepImportFailure('快照数据损坏：dataBase64 不是合法 base64', 'dataBase64'),
     }
   }
-  const decodedLength = Buffer.from(dataBase64, 'base64').length
   if (decodedLength === 0) {
     return {
       ok: false,
@@ -264,9 +263,7 @@ function unavailableResponse(reason: string): GeoShapeApiResponse {
   }
 }
 
-function success(extra: Record<string, unknown>): GeoShapeApiResponse {
-  return { status: 200, body: { ok: true, ...extra } }
-}
+const success = apiSuccess
 
 function failureResponse(error: unknown): GeoShapeApiResponse {
   const failure: SolidKernelError = isSolidKernelError(error)

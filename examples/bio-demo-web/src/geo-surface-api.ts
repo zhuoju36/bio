@@ -35,6 +35,7 @@
  * 这段判定是用户可见的决策点，应该被纯单测覆盖，而不是只能靠起真机服务验证。
  */
 
+import { isRecord } from '@building-in-one/bio-core'
 import {
   errorFromUnknown,
   httpStatusOf,
@@ -49,6 +50,7 @@ import type {
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+import { apiBadRequest, apiSuccess, rebaseSpecField } from './http-reply.ts'
 
 /**
  * 一次路由判定的结果：`server.ts` 只把它写进 `json(response, status, body)`。
@@ -86,19 +88,11 @@ function problem(message: string, field?: string): Problem {
   return field === undefined ? { ok: false, message } : { ok: false, message, field }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 function badRequest(message: string, field?: string): GeoSurfaceApiResponse {
-  const error: Record<string, unknown> = { code: 'geo-invalid-parameter', message }
-  if (field !== undefined) error['field'] = field
-  return { status: 400, body: { ok: false, error } }
+  return apiBadRequest('geo-invalid-parameter', message, field)
 }
 
-function success(extra: Record<string, unknown>): GeoSurfaceApiResponse {
-  return { status: 200, body: { ok: true, ...extra } }
-}
+const success = apiSuccess
 
 /**
  * 内核错误 → HTTP 帧。
@@ -109,20 +103,6 @@ function success(extra: Record<string, unknown>): GeoSurfaceApiResponse {
 function kernelFailure(error: unknown): GeoSurfaceApiResponse {
   const failure = errorFromUnknown(error, 'solid-operation-failed', 'surface 操作失败')
   return { status: httpStatusOf(failure.code), body: { ok: false, error: failure } }
-}
-
-/**
- * 把校验器的字段路径重定基到本路由的实际字段名。
- *
- * `parseGeoSurfaceSpec` 面向 worker 的 `{spec}` payload，字段一律以 `spec.` 开头；
- * create 的请求体**就是** spec，原样透出 `spec.points[1]` 会让客户端去请求体里找
- * 一个不存在的 `spec` 键。
- */
-function rebaseSpecField(field: string | undefined): string | undefined {
-  if (field === undefined) return undefined
-  if (field === 'spec') return 'body'
-  if (!field.startsWith('spec.')) return field
-  return field.slice('spec.'.length)
 }
 
 /** spec 校验：复用 worker 的同一个解析器，只把错误路径换个前缀。 */
