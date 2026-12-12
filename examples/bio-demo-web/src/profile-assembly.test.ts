@@ -202,7 +202,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
   }
 })
 
-test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD（不需要 DRAFT 模块）', async () => {
+test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照 addon（不需要 DRAFT 模块）', async () => {
   const host = createHost()
   await host.start()
   installLoader(host, { root: APP_ROOT })
@@ -215,8 +215,15 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD�
     assert.deepEqual(report.failed, [], 'arch-scheme 的清单应全部装配成功')
     assert.deepEqual(
       report.applied.map((entry) => entry.pluginId),
-      ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
-      '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD，按 layers 顺序装配；不能混入 struct / CAD',
+      [
+        'bio-plugin-ai',
+        'bio-plugin-command',
+        'bio-plugin-viewport',
+        'bio-plugin-cad3d',
+        // ADR-0064 M1：日照 addon 作为第五层装配（服务端入口是最小插件）。
+        'bio-plugin-sunlight',
+      ],
+      '建筑方案 = AI + 命令 + 三维视口 + 三维 CAD + 日照 addon，按 layers 顺序装配；不能混入 struct / CAD',
     )
     assert.deepEqual(report.degraded, [])
     assert.deepEqual(capabilitiesOf(report), {

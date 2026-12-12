@@ -1,0 +1,272 @@
+/**
+ * `@building-in-one/bio-plugin-sunlight` 的客户端模块（M1，ADR-0064）。
+ *
+ * 注册三样东西，全部走宿主 facade（不 import `bio-ui`、不 import 其它插件）：
+ *
+ * | 贡献 | 内容 |
+ * |---|---|
+ * | Ribbon 页签 | `sunlight`「日照」，`order: 95`（变换 90 之后、工具 1000 之前） |
+ * | 命令 | `sunlight.toggle` / `sunlight.now` / `sunlight.date` / `sunlight.shadow` |
+ * | 面板 | `bio-plugin-sunlight.settings`（右栏 `analysis` 分组） |
+ * | 场景 provider | 太阳方向光（含阴影）+ 太阳轨迹 `LineSegments` + 太阳小球 |
+ *
+ * ## 装配顺序与降级
+ *
+ * arch-scheme 的装配是 AI → 命令 → 视口 → 三维 CAD → 日照（addon 层最后），
+ * 但**不能**假设 `bio-plugin-cad3d` 已经建好三维视口宿主：`api.viewport`
+ * 是"注册与附着解耦"的服务（M0），provider 先排队、宿主 `attachHost()` 后
+ * 才 build。因此这里注册 provider 不检查 `attached`。
+ *
+ * 降级口径（`api.viewport` / 页签 API / 命令 API 都是可选契约）：
+ *
+ *  - 没有 `api.viewport`：**不注册** provider，面板顶部显示「三维视口未就绪」，
+ *    四条命令 `enabled=false` 且 tooltip 写明原因；`api.notify` 提示一次；
+ *  - 没有 `registerRibbonTab` / `registerRibbonCommand`：`api.notify` 明确说
+ *    缺的是哪个 API，不假装成功（命令/页签不会出现）；
+ *  - provider 建场景失败（宿主给的不是 three 场景）：异常交给宿主，面板仍可用
+ *    （用户能看到太阳位置读数），不吞错。
+ *
+ * ## three 从哪来
+ *
+ * `scene-provider.js` 用 `import * as THREE from 'three'`，与
+ * `bio-plugin-cad3d/client/viewport.js` 相同：import map 把 `three` 指到
+ * `/vendor/three.module.js`。本文件不 import three。
+ */
+
+import { createSunlightSettingsPanel, SUNLIGHT_PANEL_ID } from './panel.js'
+import {
+  createSunlightSceneProvider,
+  SUNLIGHT_SCENE_PROVIDER_ID,
+} from './scene-provider.js'
+import {
+  SOLAR_DAY_PRESETS,
+  createViewerState,
+  localCalendarOf,
+  solarDayPresetIdOf,
+} from './viewer-state.js'
+import { SUNLIGHT_STYLES } from './styles.js'
+import { t } from './i18n.js'
+
+/** 插件 id（与 profile 清单一致）。 */
+export const PLUGIN_ID = 'bio-plugin-sunlight'
+
+/** 「日照」页签描述；`order: 95` 是 ADR-0064 §2 的产品位次。 */
+export const SUNLIGHT_TAB = Object.freeze({
+  id: 'sunlight',
+  title: () => t('sunlight.tab.title'),
+  order: 95,
+  empty: {
+    title: () => t('sunlight.tab.empty-title'),
+    hint: () => t('sunlight.tab.empty-hint'),
+  },
+})
+
+/** 功能区四个分组（稳定 id；标题走 i18n 函数，切语言时重新求值）。 */
+export const SUNLIGHT_GROUPS = Object.freeze({
+  site: Object.freeze({ id: 'sunlight-site', label: () => t('sunlight.group.site') }),
+  time: Object.freeze({ id: 'sunlight-time', label: () => t('sunlight.group.time') }),
+})
+
+/** 命令 id（验收/测试按它取按钮）。 */
+export const SUNLIGHT_COMMAND_IDS = Object.freeze({
+  toggle: 'sunlight.toggle',
+  now: 'sunlight.now',
+  date: 'sunlight.date',
+  shadow: 'sunlight.shadow',
+})
+
+/** 当前 `sunlight.date` 对应的预设（自定义日期 → null）。 */
+function currentDayPreset(state) {
+  const presetId = solarDayPresetIdOf(state.get())
+  return SOLAR_DAY_PRESETS.find((preset) => preset.id === presetId) ?? null
+}
+
+/**
+ * 插件默认导出。`apply(api)` 返回卸载函数（注销命令/面板/provider 并退订状态）。
+ */
+const plugin = {
+  id: PLUGIN_ID,
+  apply(api) {
+    if (api === null || typeof api !== 'object' || typeof api.registerPanel !== 'function') {
+      // 开发期错误用英文：这是宿主契约缺失，不是终端用户会看到的界面文案。
+      throw new Error('bio-plugin-sunlight: host facade must provide api.registerPanel(panel)')
+    }
+    const notify = (message, kind) => {
+      if (typeof api.notify === 'function') api.notify(message, kind ?? 'info')
+    }
+    const refreshRibbon = () => {
+      if (typeof api.refreshRibbon === 'function') api.refreshRibbon()
+    }
+
+    const state = createViewerState()
+    const viewport =
+      api.viewport !== null && typeof api.viewport === 'object' ? api.viewport : null
+    const canRegisterProvider =
+      viewport !== null && typeof viewport.registerSceneProvider === 'function'
+    const viewportReady = canRegisterProvider
+    const viewportMissingReason = () => t('sunlight.command-needs-viewport')
+
+    const disposers = []
+    const provider = createSunlightSceneProvider({ state, viewport: viewportReady ? viewport : null })
+    if (canRegisterProvider) {
+      disposers.push(viewport.registerSceneProvider(provider))
+    } else if (viewport === null) {
+      // 只提示一次：面板顶部有常驻说明，重复 toast 会变成噪声。
+      notify(t('sunlight.viewport-missing'), 'warn')
+    } else {
+      notify('api.viewport 没有 registerSceneProvider；日照阴影不会出现在视口里。', 'warn')
+    }
+
+    /* ── 面板（先于命令：参数面板是用户最先看到的入口） ────────── */
+    disposers.push(
+      api.registerPanel(
+        createSunlightSettingsPanel({
+          state,
+          viewport: viewportReady ? viewport : null,
+          injectStylesOnce:
+            typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
+          styles: SUNLIGHT_STYLES,
+        }),
+      ),
+    )
+
+    /* ── Ribbon 页签与命令 ─────────────────────────────────────── */
+    if (typeof api.registerRibbonTab === 'function') {
+      disposers.push(api.registerRibbonTab(SUNLIGHT_TAB))
+    } else {
+      notify(t('sunlight.tab-missing'), 'error')
+    }
+
+    const commands = [
+      {
+        id: SUNLIGHT_COMMAND_IDS.toggle,
+        tab: SUNLIGHT_TAB.id,
+        group: SUNLIGHT_GROUPS.time.id,
+        groupLabel: SUNLIGHT_GROUPS.time.label,
+        title: () => t('sunlight.command.toggle'),
+        hint: t('sunlight.command.toggle-hint'),
+        order: 10,
+        size: 'small',
+        checked: () => state.get().pathVisible,
+        enabled: () => viewportReady,
+        disabledReason: viewportMissingReason,
+        run: () => {
+          if (!viewportReady) {
+            notify(viewportMissingReason(), 'warn')
+            return
+          }
+          state.set({ pathVisible: !state.get().pathVisible })
+        },
+      },
+      {
+        id: SUNLIGHT_COMMAND_IDS.now,
+        tab: SUNLIGHT_TAB.id,
+        group: SUNLIGHT_GROUPS.time.id,
+        groupLabel: SUNLIGHT_GROUPS.time.label,
+        title: () => t('sunlight.command.now'),
+        hint: t('sunlight.command.now-hint'),
+        order: 20,
+        size: 'small',
+        enabled: () => viewportReady,
+        disabledReason: viewportMissingReason,
+        run: () => {
+          if (!viewportReady) {
+            notify(viewportMissingReason(), 'warn')
+            return
+          }
+          const stateSnapshot = state.get()
+          const local = localCalendarOf(Date.now(), stateSnapshot.timeZoneOffsetMinutes)
+          state.set(local)
+        },
+      },
+      {
+        id: SUNLIGHT_COMMAND_IDS.date,
+        tab: SUNLIGHT_TAB.id,
+        group: SUNLIGHT_GROUPS.site.id,
+        groupLabel: SUNLIGHT_GROUPS.site.label,
+        title: () => {
+          const preset = currentDayPreset(state)
+          return t('sunlight.command.date', { name: preset === null ? t('sunlight.field.custom') : preset.name })
+        },
+        hint: t('sunlight.command.date-hint'),
+        order: 30,
+        size: 'small',
+        enabled: () => viewportReady,
+        disabledReason: viewportMissingReason,
+        run: () => {
+          if (!viewportReady) {
+            notify(viewportMissingReason(), 'warn')
+            return
+          }
+          const current = currentDayPreset(state)
+          const index = current === null ? -1 : SOLAR_DAY_PRESETS.indexOf(current)
+          const next = SOLAR_DAY_PRESETS[(index + 1) % SOLAR_DAY_PRESETS.length]
+          state.set({ month: next.month, day: next.day })
+        },
+      },
+      {
+        id: SUNLIGHT_COMMAND_IDS.shadow,
+        tab: SUNLIGHT_TAB.id,
+        group: SUNLIGHT_GROUPS.time.id,
+        groupLabel: SUNLIGHT_GROUPS.time.label,
+        title: () => {
+          const on = state.get().shadowEnabled
+          return t('sunlight.command.shadow', {
+            state: on ? t('sunlight.command.on') : t('sunlight.command.off'),
+          })
+        },
+        hint: t('sunlight.command.shadow-hint'),
+        order: 40,
+        size: 'small',
+        checked: () => state.get().shadowEnabled,
+        enabled: () => viewportReady,
+        disabledReason: viewportMissingReason,
+        run: () => {
+          if (!viewportReady) {
+            notify(viewportMissingReason(), 'warn')
+            return
+          }
+          state.set({ shadowEnabled: !state.get().shadowEnabled })
+        },
+      },
+    ]
+
+    if (typeof api.registerRibbonCommand === 'function') {
+      for (const command of commands) disposers.push(api.registerRibbonCommand(command))
+    } else {
+      notify(t('sunlight.command-missing'), 'error')
+    }
+
+    // 勾选态/标题是读状态的函数：状态变了要让功能区重算，否则按钮上的
+    // 「阴影：开」会停在旧值直到下一次无关刷新。
+    const offState = state.subscribe(refreshRibbon)
+
+    // 真机验收钩子（与 `window.__bioViewport` / `__bioBim` 同一约定）：
+    // 只读暴露状态，供 Playwright 读太阳位置/时刻；卸载时摘掉。
+    const debugKey = '__bioSunlight'
+    if (typeof window !== 'undefined' && window !== null) {
+      window[debugKey] = {
+        pluginId: PLUGIN_ID,
+        panelId: SUNLIGHT_PANEL_ID,
+        providerId: SUNLIGHT_SCENE_PROVIDER_ID,
+        state,
+      }
+    }
+
+    return () => {
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose()
+        } catch (error) {
+          console.error('[bio-plugin-sunlight] 卸载贡献失败', error)
+        }
+      }
+      offState()
+      if (typeof window !== 'undefined' && window !== null && window[debugKey] !== undefined) {
+        delete window[debugKey]
+      }
+    }
+  },
+}
+
+export default plugin

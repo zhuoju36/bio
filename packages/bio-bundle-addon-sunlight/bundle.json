@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "kind": "addon",
+  "id": "arch-scheme-sunlight",
+  "name": "日照分析",
+  "description": "建筑方案 addon：太阳位置、「日照」Ribbon 页签、太阳轨迹球与实时阴影（ADR-0064 M1）",
+  "version": "0.1.0",
+  "publisher": {
+    "id": "bio",
+    "official": true,
+    "verified": true
+  },
+  "extends": {
+    "bundle": "arch-scheme",
+    "range": "^0.1.0"
+  },
+  "order": 10,
+  "layers": [
+    {
+      "bundle": "@building-in-one/bio-bundle-addon-sunlight",
+      "manifests": [
+        {
+          "id": "bio-plugin-sunlight",
+          "entry": "@building-in-one/bio-plugin-sunlight",
+          "name": "日照分析",
+          "trustLevel": "official",
+          "provides": ["sunlight"],
+          "capabilities": ["sunlight"],
+          "client": "./client/index.js"
+        }
+      ]
+    }
+  ],
+  "capabilities": ["sunlight"],
+  "permissions": ["ui.ribbon", "cad.read"],
+  "engines": {
+    "bio": ">=0.1.0"
+  }
+}

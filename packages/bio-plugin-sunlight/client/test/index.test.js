@@ -1,0 +1,234 @@
+/**
+ * 日照插件**装配面**测试（`client/index.js`）。
+ *
+ * 用假宿主 facade 跑生产 `apply()`，钉住 ADR-0064 M1 的装配契约：
+ *
+ *  - 「日照」页签 `id: 'sunlight'`、`order: 95`（变换 90 之后、工具 1000 之前）；
+ *  - 四条命令的 id / 分组 / 勾选态随状态变化；
+ *  - 参数面板 id 带命名空间；场景 provider 真的注册进 `api.viewport`；
+ *  - `api.viewport` / `registerRibbonTab` / `registerRibbonCommand` 缺席时
+ *    **明确降级**（notify 可读原因、命令 disabled），不假装成功；
+ *  - 卸载时把 provider 从视口服务摘掉。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import plugin, { PLUGIN_ID, SUNLIGHT_COMMAND_IDS, SUNLIGHT_TAB } from '../index.js'
+import { SUNLIGHT_PANEL_ID } from '../panel.js'
+import { SUNLIGHT_SCENE_PROVIDER_ID } from '../scene-provider.js'
+
+function createFakeViewport({ withRegister = true } = {}) {
+  const registered = []
+  const viewport = {
+    attached: false,
+    sceneMesh: () => null,
+    onSceneMeshChange: () => () => {},
+  }
+  if (withRegister) {
+    viewport.registerSceneProvider = (provider) => {
+      registered.push(provider)
+      return () => {
+        const index = registered.indexOf(provider)
+        if (index !== -1) registered.splice(index, 1)
+      }
+    }
+  }
+  return { viewport, registered }
+}
+
+function createFakeApi({ viewport = null, ribbon = true } = {}) {
+  const tabs = []
+  const commands = []
+  const panels = []
+  const notifications = []
+  const api = {
+    shell: {},
+    ui: {},
+    tools: { list: () => [], functions: () => [], call: async () => ({}) },
+    params: new URLSearchParams(),
+    viewport,
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+    refreshRibbon() {},
+    registerPanel(panel) {
+      panels.push(panel)
+      return () => {
+        const index = panels.indexOf(panel)
+        if (index !== -1) panels.splice(index, 1)
+      }
+    },
+    registerRegionContribution: () => () => {},
+    registerSettingsSection: () => () => {},
+    setWorkspaces() {},
+    onWorkspaceChange: () => () => {},
+    setStatus() {},
+    injectStylesOnce: () => () => {},
+  }
+  if (ribbon) {
+    api.registerRibbonTab = (tab) => {
+      tabs.push(tab)
+      return () => tabs.splice(tabs.indexOf(tab), 1)
+    }
+    api.registerRibbonCommand = (command) => {
+      commands.push(command)
+      return () => commands.splice(commands.indexOf(command), 1)
+    }
+  }
+  return { api, tabs, commands, panels, notifications }
+}
+
+function applyPlugin(options = {}) {
+  const harness = createFakeApi(options)
+  const unload = plugin.apply(harness.api)
+  return { ...harness, unload }
+}
+
+function commandOf(commands, id) {
+  const command = commands.find((candidate) => candidate.id === id)
+  assert.ok(command !== undefined, `缺少命令 ${id}`)
+  return command
+}
+
+test('插件身份：id 与清单一致，apply 返回卸载函数', () => {
+  assert.equal(plugin.id, 'bio-plugin-sunlight')
+  assert.equal(PLUGIN_ID, 'bio-plugin-sunlight')
+  const { unload } = applyPlugin({ viewport: createFakeViewport().viewport })
+  assert.equal(typeof unload, 'function')
+  unload()
+})
+
+test('「日照」页签：id/order 95/空态可读；四条命令按分组注册', () => {
+  const { viewport } = createFakeViewport()
+  const { tabs, commands, unload } = applyPlugin({ viewport })
+  try {
+    assert.equal(tabs.length, 1)
+    const tab = tabs[0]
+    assert.equal(tab.id, 'sunlight')
+    assert.equal(SUNLIGHT_TAB.order, 95)
+    assert.equal(tab.order, 95)
+    assert.equal(tab.title(), '日照')
+    assert.equal(typeof tab.empty?.title(), 'string')
+
+    assert.deepEqual(
+      commands.map((command) => command.id),
+      [
+        'sunlight.toggle',
+        'sunlight.now',
+        'sunlight.date',
+        'sunlight.shadow',
+      ],
+    )
+    for (const command of commands) {
+      assert.equal(command.tab, 'sunlight')
+      assert.ok(command.group.length > 0)
+      assert.equal(command.enabled(), true)
+    }
+    assert.equal(commandOf(commands, SUNLIGHT_COMMAND_IDS.toggle).group, 'sunlight-time')
+    assert.equal(commandOf(commands, SUNLIGHT_COMMAND_IDS.date).group, 'sunlight-site')
+  } finally {
+    unload()
+  }
+})
+
+test('命令行为：轨迹/阴影开关翻勾选态，计算日在四个预设之间循环', () => {
+  const { viewport } = createFakeViewport()
+  const { commands, unload } = applyPlugin({ viewport })
+  try {
+    const toggle = commandOf(commands, SUNLIGHT_COMMAND_IDS.toggle)
+    assert.equal(toggle.checked(), true)
+    toggle.run({})
+    assert.equal(toggle.checked(), false)
+    toggle.run({})
+    assert.equal(toggle.checked(), true)
+
+    const shadow = commandOf(commands, SUNLIGHT_COMMAND_IDS.shadow)
+    assert.equal(shadow.checked(), true)
+    assert.match(shadow.title(), /开/)
+    shadow.run({})
+    assert.equal(shadow.checked(), false)
+    assert.match(shadow.title(), /关/)
+
+    const date = commandOf(commands, SUNLIGHT_COMMAND_IDS.date)
+    const seen = []
+    for (let index = 0; index < 5; index += 1) {
+      seen.push(date.title())
+      date.run({})
+    }
+    // 预设顺序是大寒 → 冬至 → 夏至 → 春秋分；默认冬至，所以先到夏至。
+    assert.match(seen[0], /冬至日/)
+    assert.match(seen[1], /夏至日/)
+    assert.match(seen[2], /春秋分/)
+    assert.match(seen[3], /大寒日/)
+    assert.match(seen[4], /冬至日/)
+  } finally {
+    unload()
+  }
+})
+
+test('参数面板与场景 provider：panel id 带命名空间，provider 注册进视口服务', () => {
+  const { viewport, registered } = createFakeViewport()
+  const { panels, unload } = applyPlugin({ viewport })
+  try {
+    assert.equal(panels.length, 1)
+    assert.equal(panels[0].id, SUNLIGHT_PANEL_ID)
+    assert.equal(panels[0].id, 'bio-plugin-sunlight.settings')
+    assert.equal(panels[0].slot, 'right')
+
+    assert.equal(registered.length, 1)
+    assert.equal(registered[0].id, SUNLIGHT_SCENE_PROVIDER_ID)
+    assert.equal(registered[0].id, 'bio-plugin-sunlight.scene')
+  } finally {
+    unload()
+  }
+  assert.equal(registered.length, 0, '卸载必须把 provider 从视口服务摘掉')
+})
+
+test('api.viewport 缺失：notify 说明原因、命令禁用、面板仍注册（读数可用）', () => {
+  const { api, tabs, commands, panels, notifications, unload } = applyPlugin({ viewport: null })
+  try {
+    assert.equal(tabs.length, 1, '页签仍注册：面板是可用入口')
+    assert.equal(commands.length, 4)
+    for (const command of commands) {
+      assert.equal(command.enabled(), false)
+      assert.match(command.disabledReason(), /三维视口未就绪/)
+    }
+    assert.equal(panels.length, 1)
+    assert.ok(notifications.some((note) => /三维视口未就绪/.test(note.message)))
+    // 真正点下去也不能假装成功：notify 可读原因，不改状态。
+    const toggle = commandOf(commands, SUNLIGHT_COMMAND_IDS.toggle)
+    const before = toggle.checked()
+    toggle.run({})
+    assert.equal(toggle.checked(), before)
+    assert.ok(notifications.some((note) => /三维视口未就绪/.test(note.message)))
+    assert.equal(api.viewport, null)
+  } finally {
+    unload()
+  }
+})
+
+test('api.viewport 存在但没有 registerSceneProvider：明确说缺哪个方法', () => {
+  const { viewport } = createFakeViewport({ withRegister: false })
+  const { notifications, unload } = applyPlugin({ viewport })
+  try {
+    assert.ok(
+      notifications.some((note) => /registerSceneProvider/.test(note.message)),
+      '降级信息必须点出缺失的方法名，而不是笼统失败',
+    )
+  } finally {
+    unload()
+  }
+})
+
+test('宿主没有功能区 API：notify 明确缺的是 registerRibbonTab/registerRibbonCommand', () => {
+  const { viewport } = createFakeViewport()
+  const { notifications, unload } = applyPlugin({ viewport, ribbon: false })
+  try {
+    assert.ok(notifications.some((note) => /registerRibbonTab/.test(note.message)))
+    assert.ok(notifications.some((note) => /registerRibbonCommand/.test(note.message)))
+    assert.ok(notifications.every((note) => note.kind === 'error'))
+  } finally {
+    unload()
+  }
+})
