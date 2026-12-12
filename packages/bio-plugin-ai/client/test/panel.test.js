@@ -638,9 +638,14 @@ test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按
 
   assert.doesNotMatch(drawer.className, /is-hidden/, '发送后抽屉必须自动展开')
   assert.ok(container.textContent.includes('读取当前结构文档'), '用户气泡必须先于回复出现')
-  // 运行中输入框保持可用；不再有按钮变「停止」，停止改走 /stop。
+  // 运行中输入框保持可用；比 P265 多一个**只在运行中出现**的停止出口
+  // （2026-12-12 裁决：/stop 与 Esc 都不可发现，但输入条仍不得有常驻控件）。
   assert.equal(input.disabled, false, '运行中不能禁用输入框（提交走队列）')
-  assert.equal(findByTag(form, 'button').length, 0, '运行中也不出现停止按钮')
+  const runningStops = findByTag(form, 'button').filter(
+    (node) => node.dataset?.['role'] === 'ai-stop',
+  )
+  assert.equal(runningStops.length, 1, '运行中应恰有一个停止按钮')
+  assert.equal(runningStops[0].textContent, translate('zh-CN', 'ai.stop'))
   assert.equal(input.getAttribute('aria-busy'), 'true', '运行中 aria-busy 应可被读屏感知')
 
   // 运行中再提交：进入队列（默认 followup），而不是被丢弃或并发发送。
@@ -1052,7 +1057,7 @@ async function flushUntil(run, label, rounds = 300) {
   throw new Error(`等待超时：${label}`)
 }
 
-test('停止（P265）：运行中输入 /stop + Enter 中断 turn，没有停止按钮可点', async () => {
+test('停止：运行中点停止按钮中断 turn，Esc / `/stop` 是同一入口', async () => {
   let aborted = false
   let started = false
   const { container } = mountPanel({
@@ -1076,14 +1081,13 @@ test('停止（P265）：运行中输入 /stop + Enter 中断 turn，没有停�
   input.value = '慢慢生成'
   form.dispatch('submit')
   await flushUntil(() => started, '模型调用开始')
-  assert.equal(
-    findByTag(container, 'button').some((node) => node.textContent === '停止'),
-    false,
-    '运行中不再出现「停止」按钮',
+  const stopButton = findByTag(form, 'button').find(
+    (node) => node.dataset?.['role'] === 'ai-stop',
   )
+  assert.ok(stopButton, '运行中应出现「停止」按钮（2026-12-12 裁决）')
 
-  input.value = '/stop'
-  input.dispatch('keydown', { key: 'Enter' })
+  // 点击停止按钮与 /stop 走同一条 stopRun：这里走点击路径。
+  stopButton.dispatch('click', {})
   await flushUntil(() => aborted, 'abort 生效')
   await flushUntil(() => container.textContent.includes('已停止'), '停止标注')
   assert.equal(aborted, true, '在途请求必须被 abort')

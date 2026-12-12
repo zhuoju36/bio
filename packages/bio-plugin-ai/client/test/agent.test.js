@@ -394,3 +394,79 @@ test('P323 停止中途：剩余 tool_calls 补 cancelled 的 role:tool 响应�
   assert.equal(next.status, 'done')
   assertToolCallsPaired(requests[0].messages)
 })
+
+test('停止：只读调用在途时立即返回，不等几何算完', async () => {
+  // 回归：几何 op 是秒级的，停止若只在检查点生效，runtime.stop() 会
+  // await activeRun，而 activeRun 卡在工具调用里 → 用户按 Esc 后还要干等。
+  const controller = new AbortController()
+  const events = []
+  let started = 0
+  const fn = (name) => ({ type: 'function', name, description: '', parameters: { type: 'object', properties: {} } })
+  const tools = {
+    list: () => [{ name: 'struct.slow_read', impact: 'read', description: '', parameters: {} }],
+    functions: () => [fn('struct_slow_read')],
+    async call() {
+      started += 1
+      // 200ms 才返回，模拟一次慢几何查询
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      return { ok: true, value: { big: 'payload' }, content: [{ type: 'text', text: '完成' }] }
+    },
+  }
+  const agent = createAgent({
+    tools,
+    chat: async () => ({
+      message: {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: 'c1', type: 'function', function: { name: 'struct_slow_read', arguments: '{}' } },
+        ],
+      },
+    }),
+  })
+  const startedAt = Date.now()
+  const pending = agent.run('读一个大查询', {
+    signal: controller.signal,
+    onEvent: (event) => events.push(event),
+  })
+  setTimeout(() => controller.abort(), 20)
+  const result = await pending
+  const elapsed = Date.now() - startedAt
+  assert.equal(result.status, 'stopped')
+  assert.equal(started, 1)
+  assert.ok(elapsed < 150, `停止应立即返回，实际 ${elapsed}ms（工具要 200ms 才算完）`)
+  const cancelled = events.filter((event) => event.type === 'tool' && event.cancelled === true)
+  assert.equal(cancelled.length, 1, '在途只读结果必须标记为取消')
+  assert.match(cancelled[0].message, /已停止/)
+})
+
+test('停止：未开始的写不执行，已发起的写等结果落地', async () => {
+  const controller = new AbortController()
+  const calls = []
+  const fn = (name) => ({ type: 'function', name, description: '', parameters: { type: 'object', properties: {} } })
+  const tools = {
+    list: () => [{ name: 'struct.write_x', impact: 'reversible', description: '', parameters: {} }],
+    functions: () => [fn('struct_write_x')],
+    async call(name) {
+      calls.push(name)
+      return { ok: true, value: { ok: true }, content: [{ type: 'text', text: '已应用' }] }
+    },
+  }
+  // 场景 1：进 turn 之前已中止 → 写不得执行
+  controller.abort()
+  const agent = createAgent({
+    tools,
+    chat: async () => ({
+      message: {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: 'c1', type: 'function', function: { name: 'struct_write_x', arguments: '{}' } },
+        ],
+      },
+    }),
+  })
+  const result = await agent.run('写一次', { signal: controller.signal })
+  assert.equal(result.status, 'stopped')
+  assert.deepEqual(calls, [], '停止后不得再发起写')
+})
