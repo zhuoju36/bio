@@ -1,21 +1,22 @@
-import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_V8, nodeKey } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
   DocumentMemberV8,
   StagedConstructionStage,
-  LoadPattern,
-  NodalLoad,
+  Joint,
+  JointSupport,
+  LoadPatternV7,
+  NodalLoadV7,
   Point3,
   ProjectDocumentV8,
   FrameSection,
   SurfaceSection,
-  Support,
   SurfaceLoad,
 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-core'
 import { StructModelStore, parseSection } from '@building-in-one/bio-struct-model'
-import type { DerivationResult, StructMember, StructModel } from '@building-in-one/bio-struct-model'
+import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
 import {
   cfstCircularSection,
@@ -187,6 +188,30 @@ function templateDocument(name: string, fields: TemplateDocumentFields): Project
     ...fields,
     analysisConfig: templateAnalysisConfig(),
   }
+}
+
+/** 网格/规则模型装配的共享 joint 去重表：按 `nodeKey` 复用节点，同时允许按坐标补挂支座。 */
+function createJointTable() {
+  const joints: Joint[] = []
+  const idByKey = new Map<string, number>()
+
+  const ensure = (coords: Point3, support?: JointSupport): number => {
+    const key = nodeKey(coords)
+    const existing = idByKey.get(key)
+    if (existing !== undefined) {
+      if (support !== undefined) {
+        const index = existing - 1
+        joints[index] = { ...joints[index]!, support }
+      }
+      return existing
+    }
+    const id = joints.length + 1
+    joints.push(support === undefined ? { id, coords } : { id, coords, support })
+    idByKey.set(key, id)
+    return id
+  }
+
+  return { joints, ensure }
 }
 
 /** 一根框架构件的装配参数：几何只给 joint id，不重复写坐标。 */
@@ -375,7 +400,6 @@ const PLATE_MATERIAL_ID = 'mat-1'
 const PLATE_SECTION_ID = 'sec-1'
 const EDGE_BEAM_SECTION_ID = 'sec-2'
 const PLATE_PATTERN_ID = 40
-const PLATE_SUPPORT_ID = 60
 
 /** 4×4 网格：每向 4 个 1 m 单元，覆盖 4 m × 4 m；边梁按同样的 1 m 分段。 */
 const PLATE_GRID = 4
@@ -435,8 +459,9 @@ const EDGE_BEAM_SECTION: FrameSection = rectFrameSection(
  * 于是 `direction: 'local-z'` 的 `q = −10 kN/m²` 就是**向下**的面荷载；
  * 反力之和因此是 `−q·A = +160 kN`（反力与荷载反号）。
  */
-function plateModel(): StructModel {
-  const members: StructMember[] = []
+function plateDocument(): ProjectDocumentV8 {
+  const { joints, ensure } = createJointTable()
+  const members: DocumentMemberV8[] = []
   const surfaceLoads: SurfaceLoad[] = []
 
   for (let column = 0; column < PLATE_GRID; column += 1) {
@@ -446,28 +471,28 @@ function plateModel(): StructModel {
       const y0 = row
       const x1 = column + 1
       const y1 = row + 1
-      // 逆时针 1→2→3→4（从上往下看）；控制点取角点的对角线两端，满足
-      // "points[0] 与 corners[0] 重合、points[last] 与 corners[2] 重合"。
-      const corners: readonly [Point3, Point3, Point3, Point3] = [
-        [x0, y0, 0],
-        [x1, y0, 0],
-        [x1, y1, 0],
-        [x0, y1, 0],
-      ]
+      // 逆时针 1→2→3→4（从上往下看）。
       members.push({
         id,
         kind: 'surface',
         name: `板 ${column + 1}-${row + 1}`,
         sectionId: PLATE_SECTION_ID,
-        points: [corners[0], corners[2]],
-        corners,
+        joints: [
+          ensure([x0, y0, 0]),
+          ensure([x1, y0, 0]),
+          ensure([x1, y1, 0]),
+          ensure([x0, y1, 0]),
+        ],
       })
       surfaceLoads.push({ kind: 'surface', member: id, direction: 'local-z', q: PLATE_LOAD_Q })
     }
   }
 
-  // 边梁：南 / 东 / 北 / 西各 4 段，端点落在板网格的周边节点上（坐标合并）。
-  const firstEdgeId = members.length + 1
+  // 边梁：南 / 东 / 北 / 西各 4 段，端点与板网格周边节点共用同一 joint，并就地挂载简支边界。
+  const perimeterSupport = ([x, y]: Point3): JointSupport => {
+    const isCorner = (x === 0 || x === PLATE_GRID) && (y === 0 || y === PLATE_GRID)
+    return { preset: isCorner ? 'pinned' : 'roller' }
+  }
   const edges: { readonly name: string; readonly from: Point3; readonly to: Point3 }[] = []
   for (let index = 0; index < PLATE_GRID; index += 1) {
     edges.push({ name: `边梁 S${index + 1}`, from: [index, 0, 0], to: [index + 1, 0, 0] })
@@ -495,52 +520,25 @@ function plateModel(): StructModel {
       kind: 'frame',
       name: edge.name,
       sectionId: EDGE_BEAM_SECTION_ID,
-      points: [edge.from, edge.to],
+      joints: [
+        ensure(edge.from, perimeterSupport(edge.from)),
+        ensure(edge.to, perimeterSupport(edge.to)),
+      ],
     })
   }
 
-  // 支座锚在边梁端点：每个周边节点**恰好一次**（同一节点两条支座会被
-  // support-target-duplicate 拒绝，所以相邻段只取一个端点）。
-  const supports: Support[] = []
-  let supportId = PLATE_SUPPORT_ID
-  const anchor = (member: number, end: 'i' | 'j', x: number, y: number): void => {
-    const isCorner =
-      (x === 0 || x === PLATE_GRID) && (y === 0 || y === PLATE_GRID)
-    supports.push({
-      id: supportId,
-      target: { kind: 'member-end', member, end },
-      preset: isCorner ? 'pinned' : 'roller',
-    })
-    supportId += 1
-  }
-  // 南边 5 个节点：S1 两端 + S2/S3/S4 的 j 端。
-  anchor(firstEdgeId, 'i', 0, 0)
-  anchor(firstEdgeId, 'j', 1, 0)
-  for (let index = 1; index < PLATE_GRID; index += 1) {
-    anchor(firstEdgeId + index, 'j', index + 1, 0)
-  }
-  // 东边 (4,1)–(4,4)；北边 (1,4)–(3,4)（东边已覆盖 (4,4)）；西边 (0,1)–(0,4)。
-  for (let index = 0; index < PLATE_GRID; index += 1) {
-    anchor(firstEdgeId + PLATE_GRID + index, 'j', PLATE_GRID, index + 1)
-  }
-  for (let index = 0; index < PLATE_GRID - 1; index += 1) {
-    anchor(firstEdgeId + PLATE_GRID * 2 + index, 'j', index + 1, PLATE_GRID)
-  }
-  for (let index = 0; index < PLATE_GRID; index += 1) {
-    anchor(firstEdgeId + PLATE_GRID * 3 + index, 'j', 0, index + 1)
-  }
-
-  return {
-    name: '四边简支方板',
+  return templateDocument('四边简支方板', {
+    nextId: PLATE_PATTERN_ID + 1,
+    nextJointId: joints.length + 1,
+    joints,
     members,
     frameSections: [EDGE_BEAM_SECTION],
     surfaceSections: [PLATE_SECTION],
     materials: [CONCRETE_C30_SHELL],
-    supports,
     patterns: [{ id: PLATE_PATTERN_ID, name: '面荷载样式', kind: 'dead', loads: surfaceLoads }],
     loadCases: [linearCase('面荷载', [{ pattern: '面荷载样式', factor: 1 }])],
     loadCombinations: [],
-  }
+  })
 }
 
 /* ───────────────────── two-story-staged：两层框架 + 3 个施工阶段 ───────────────────── */
@@ -549,7 +547,6 @@ function plateModel(): StructModel {
 const STAGED_MATERIAL_ID = 'mat-1'
 const STAGED_COLUMN_SECTION_ID = 'sec-1'
 const STAGED_BEAM_SECTION_ID = 'sec-2'
-const STAGED_SUPPORT_ID = 30
 const STAGED_PATTERN_1_ID = 40
 const STAGED_PATTERN_2_ID = 41
 const STAGED_PATTERN_3_ID = 42
@@ -609,8 +606,9 @@ const STAGED_SLAB_NODE_LOAD = -STAGED_SLAB_WEIGHT / 5
  * 阶段 k ≥ 2 的新构件必须与已建结构共用节点，否则派生报 `stage-island`
  * （浮空构件没有"已建结构"可定义无应力安装构形）。
  */
-function twoStoryStagedModel(): StructModel {
-  const members: StructMember[] = []
+function twoStoryStagedDocument(): ProjectDocumentV8 {
+  const { joints, ensure } = createJointTable()
+  const members: DocumentMemberV8[] = []
   let nextMemberId = 1
   // `role` 只是这个演示的内部命名 / 截面选择（柱 / 梁），通用层只有 frame。
   const frame = (role: 'vertical' | 'horizontal', name: string, from: Point3, to: Point3): void => {
@@ -619,7 +617,7 @@ function twoStoryStagedModel(): StructModel {
       kind: 'frame',
       name,
       sectionId: role === 'vertical' ? STAGED_COLUMN_SECTION_ID : STAGED_BEAM_SECTION_ID,
-      points: [from, to],
+      joints: [ensure(from), ensure(to)],
     })
     nextMemberId += 1
   }
@@ -656,49 +654,46 @@ function twoStoryStagedModel(): StructModel {
   frame('horizontal', 'G3', [0, 2, 6], [3, 2, 6])
   frame('horizontal', 'G4', [3, 2, 6], [6, 2, 6])
 
-  const supports: Support[] = plan.map((_point, index) => ({
-    id: STAGED_SUPPORT_ID + index,
-    // 支座锚在一层柱脚（i 端）；阶段化 v1 要求支座从第 1 阶段起生效。
-    target: { kind: 'member-end', member: index + 1, end: 'i' },
-    preset: 'fixed',
-  }))
+  // 支座挂载在一层柱脚 joint；阶段化 v1 要求支座从第 1 阶段起生效。
+  for (const [x, y] of plan) {
+    ensure([x, y, 0], { preset: 'fixed' })
+  }
 
-  const storeyPattern = (
-    id: number,
-    name: string,
-    memberIds: readonly number[],
-  ): LoadPattern => ({
+  const storeyPattern = (id: number, name: string, z: number): LoadPatternV7 => ({
     id,
     name,
     kind: 'dead',
-    loads: memberIds.map((member) => ({
+    loads: plan.map(([x, y]) => ({
       kind: 'nodal' as const,
-      member,
-      end: 'j' as const,
+      joint: ensure([x, y, z]),
       components: { fz: STAGED_STOREY_LOAD },
     })),
   })
 
   // 阶段 3 的"板自重"折算到梁格的 5 个节点：G1.i / G1.j / G2.j / G3.i / G4.j。
-  // 每个节点只声明一次（同一工况内一节点一条），锚点用该节点所在的构件端点。
-  const slabWeightLoads: readonly NodalLoad[] = [
-    { kind: 'nodal', member: 21, end: 'i', components: { fz: STAGED_SLAB_NODE_LOAD } },
-    { kind: 'nodal', member: 21, end: 'j', components: { fz: STAGED_SLAB_NODE_LOAD } },
-    { kind: 'nodal', member: 22, end: 'j', components: { fz: STAGED_SLAB_NODE_LOAD } },
-    { kind: 'nodal', member: 23, end: 'i', components: { fz: STAGED_SLAB_NODE_LOAD } },
-    { kind: 'nodal', member: 24, end: 'j', components: { fz: STAGED_SLAB_NODE_LOAD } },
+  const slabWeightNodes: readonly Point3[] = [
+    [3, 0, 6],
+    [3, 2, 6],
+    [3, 4, 6],
+    [0, 2, 6],
+    [6, 2, 6],
   ]
+  const slabWeightLoads: readonly NodalLoadV7[] = slabWeightNodes.map((point) => ({
+    kind: 'nodal',
+    joint: ensure(point),
+    components: { fz: STAGED_SLAB_NODE_LOAD },
+  }))
 
-  return {
-    name: '两层框架（三阶段）',
+  return templateDocument('两层框架（三阶段）', {
+    nextId: STAGED_PATTERN_3_ID + 1,
+    nextJointId: joints.length + 1,
+    joints,
     members,
     frameSections: [STAGED_COLUMN_SECTION, STAGED_BEAM_SECTION],
-    surfaceSections: [],
     materials: [STAGED_MATERIAL],
-    supports,
     patterns: [
-      storeyPattern(STAGED_PATTERN_1_ID, '一层恒载', [1, 2, 3, 4]),
-      storeyPattern(STAGED_PATTERN_2_ID, '二层恒载', [9, 10, 11, 12]),
+      storeyPattern(STAGED_PATTERN_1_ID, '一层恒载', 3),
+      storeyPattern(STAGED_PATTERN_2_ID, '二层恒载', 6),
       { id: STAGED_PATTERN_3_ID, name: '板自重折算', kind: 'dead', loads: slabWeightLoads },
     ],
     // v5：施工阶段是**一类工况**（`staged-construction` 的 spec.stages），
@@ -711,7 +706,7 @@ function twoStoryStagedModel(): StructModel {
       },
     ],
     loadCombinations: [],
-  }
+  })
 }
 
 /**
@@ -744,11 +739,6 @@ const STAGED_STAGES: readonly StagedConstructionStage[] = [
  * 完整 v5 文档：施工阶段在 `staged-construction` 工况的 spec 里，
  * 模板装配出的文档直接就是它（不需要再补模型级字段）。
  */
-function twoStoryStagedDocument(): ProjectDocumentV8 {
-  return new StructModelStore(twoStoryStagedModel()).documentV8()
-}
-
-/** 四边简支方板：4 m × 4 m、16 个 surface(shell4) + 边梁；用于验证面与面荷载渲染。 */
 const PLATE: DocumentWorkspaceDefinition = {
   info: {
     id: 'plate',
@@ -757,7 +747,7 @@ const PLATE: DocumentWorkspaceDefinition = {
       '4 m × 4 m、面厚 150 mm（4×4 网格 = 16 个 surface，派生 shell4）；四边简支、面荷载 10 kN/m²（局部法向）。' +
       '用于验证面（壳）棱柱、面荷载箭头与面端力。',
   },
-  buildDocument: () => new StructModelStore(plateModel()).documentV8(),
+  buildDocument: plateDocument,
 }
 
 /**
@@ -784,15 +774,17 @@ const SOLID_BLOCK: DocumentWorkspaceDefinition = {
       [1, 1, 1],
       [0, 1, 1],
     ]
-    const store = new StructModelStore({
-      name: '体块显示算例',
+    const joints: Joint[] = VERTICES.map((coords, index) => ({ id: index + 1, coords }))
+    return templateDocument('体块显示算例', {
+      nextId: 2,
+      nextJointId: joints.length + 1,
+      joints,
       members: [
         {
           id: 1,
           kind: 'solid',
           name: 'V1',
-          points: [VERTICES[0]!, VERTICES[7]!],
-          vertices: VERTICES,
+          joints: joints.map((joint) => joint.id),
           // v8：体块的材料由 **body 截面**承载（SolidSection.materialId），
           // 构件只引用 sectionId——没有构件级 materialId。
           sectionId: 'sec-1',
@@ -802,11 +794,11 @@ const SOLID_BLOCK: DocumentWorkspaceDefinition = {
         materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', grade: 'C30', E: 3.0e10, density: 2500 }),
       ],
       frameSections: [],
-      surfaceSections: [],
       solidSections: [solidSectionOf('sec-1', '体块 C30', 'mat-1')],
-      cableSections: [],
+      patterns: [],
+      loadCases: [],
+      loadCombinations: [],
     })
-    return store.documentV8()
   },
 }
 
@@ -886,7 +878,6 @@ const TRUSS_MEMBER_COUNT =
  */
 const TRUSS_MATERIAL_ID = 'mat-1'
 const TRUSS_SECTION_ID = 'sec-1'
-const TRUSS_SUPPORT_ID = TRUSS_MEMBER_COUNT + 10
 const TRUSS_PATTERN_DEAD_ID = TRUSS_MEMBER_COUNT + 20
 const TRUSS_PATTERN_LIVE_ID = TRUSS_MEMBER_COUNT + 21
 
@@ -926,31 +917,9 @@ function trussUpperPoint(i: number, j: number): Point3 {
   return [(i + 0.5) * TRUSS_A, (j + 0.5) * TRUSS_A, TRUSS_DEPTH]
 }
 
-/** 下弦 X 向杆 id（按 j 外层、i 内层编号）；支撑锚点要用它。 */
-function trussLowerXMemberId(i: number, j: number): number {
-  return 1 + j * TRUSS_N + i
-}
-
-/**
- * 网格 (i, j) 的第一根腹杆 id（腹杆按 i 外层、j 内层、每格 4 根编号）。
- *
- * 第一根是"上弦节点 → 下弦 (i, j)"，因此它的 `i` 端就是该网格的上弦节点：
- * 节点荷载锚在这里，既确定又不需要额外的节点编号表。
- */
-function trussWebMemberId(i: number, j: number): number {
-  return (
-    TRUSS_LOWER_MEMBER_COUNT + TRUSS_UPPER_MEMBER_COUNT + 1 + 4 * (i * TRUSS_N + j)
-  )
-}
-
-/**
- * 双层正放四角锥网架（2521 节点 / 9800 根构件）。
- *
- * 结构是**纯几何生成**的，循环顺序固定 ⇒ 同一进程里多次调用得到逐位相同的
- * 构件 id、坐标与引用（测试里有"连续 build 两次完全一致"的断言）。
- */
-function spaceTrussModel(): StructModel {
-  const members: StructMember[] = []
+function spaceTrussDocument(): ProjectDocumentV8 {
+  const { joints, ensure } = createJointTable()
+  const members: DocumentMemberV8[] = []
   /** 依次追加一根 `frame`；id 由数组长度决定，顺序即编号。 */
   const addMember = (name: string, from: Point3, to: Point3): void => {
     members.push({
@@ -959,7 +928,7 @@ function spaceTrussModel(): StructModel {
       kind: 'frame',
       name,
       sectionId: TRUSS_SECTION_ID,
-      points: [from, to],
+      joints: [ensure(from), ensure(to)],
     })
   }
 
@@ -1020,62 +989,42 @@ function spaceTrussModel(): StructModel {
   }
 
   // 4) 支座：4 个角点下弦节点，pinned（三向平动固定、转动自由）。
-  //    锚在该角点所在的下弦 X 向杆端点上（i 端 = 起点，j 端 = 终点）。
-  const supports: Support[] = [
-    {
-      id: TRUSS_SUPPORT_ID,
-      target: { kind: 'member-end', member: trussLowerXMemberId(0, 0), end: 'i' },
-      preset: 'pinned',
-    },
-    {
-      id: TRUSS_SUPPORT_ID + 1,
-      target: { kind: 'member-end', member: trussLowerXMemberId(TRUSS_N - 1, 0), end: 'j' },
-      preset: 'pinned',
-    },
-    {
-      id: TRUSS_SUPPORT_ID + 2,
-      target: { kind: 'member-end', member: trussLowerXMemberId(0, TRUSS_N), end: 'i' },
-      preset: 'pinned',
-    },
-    {
-      id: TRUSS_SUPPORT_ID + 3,
-      target: {
-        kind: 'member-end',
-        member: trussLowerXMemberId(TRUSS_N - 1, TRUSS_N),
-        end: 'j',
-      },
-      preset: 'pinned',
-    },
+  const lowerCorners: readonly Point3[] = [
+    trussLowerPoint(0, 0),
+    trussLowerPoint(TRUSS_N, 0),
+    trussLowerPoint(0, TRUSS_N),
+    trussLowerPoint(TRUSS_N, TRUSS_N),
   ]
+  for (const corner of lowerCorners) {
+    ensure(corner, { preset: 'pinned' })
+  }
 
-  // 5) 屋面荷载：每个上弦节点一条，锚在该网格第一根腹杆的 i 端（= 上弦节点）。
-  const deadLoads: NodalLoad[] = []
-  const liveLoads: NodalLoad[] = []
+  // 5) 屋面荷载：每个上弦节点一条，直接作用在对应的上弦 joint 上。
+  const deadLoads: NodalLoadV7[] = []
+  const liveLoads: NodalLoadV7[] = []
   for (let i = 0; i < TRUSS_N; i += 1) {
     for (let j = 0; j < TRUSS_N; j += 1) {
-      const member = trussWebMemberId(i, j)
+      const joint = ensure(trussUpperPoint(i, j))
       deadLoads.push({
         kind: 'nodal',
-        member,
-        end: 'i',
+        joint,
         components: { fz: TRUSS_DEAD_NODE_LOAD },
       })
       liveLoads.push({
         kind: 'nodal',
-        member,
-        end: 'i',
+        joint,
         components: { fz: TRUSS_LIVE_NODE_LOAD },
       })
     }
   }
 
-  return {
-    name: '大跨度网架',
+  return templateDocument('大跨度网架', {
+    nextId: TRUSS_PATTERN_LIVE_ID + 1,
+    nextJointId: joints.length + 1,
+    joints,
     members,
     frameSections: [TRUSS_SECTION],
-    surfaceSections: [],
     materials: [STEEL_Q355],
-    supports,
     patterns: [
       { id: TRUSS_PATTERN_DEAD_ID, name: '屋面恒载', kind: 'dead', loads: deadLoads },
       { id: TRUSS_PATTERN_LIVE_ID, name: '屋面活载', kind: 'live', loads: liveLoads },
@@ -1087,7 +1036,7 @@ function spaceTrussModel(): StructModel {
     loadCombinations: [
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
     ],
-  }
+  })
 }
 
 /**
@@ -1120,50 +1069,23 @@ const STEEL_H400_SECTION: FrameSection = iFrameSection(
   { height: 0.4, flangeWidth: 0.3, webThickness: 0.01, flangeThickness: 0.016 },
 )
 
-function steelFrameModel(): StructModel {
-  const members: StructMember[] = [
-    {
-      id: 3,
-      kind: 'frame',
-      name: '左柱',
-      sectionId: STEEL_H400_SECTION.id,
-      points: [
-        [0, 0, 0],
-        [0, 0, 4],
-      ],
-    },
-    {
-      id: 4,
-      kind: 'frame',
-      name: '横梁',
-      sectionId: STEEL_H400_SECTION.id,
-      points: [
-        [0, 0, 4],
-        [6, 0, 4],
-      ],
-    },
-    {
-      id: 5,
-      kind: 'frame',
-      name: '右柱',
-      sectionId: STEEL_H400_SECTION.id,
-      points: [
-        [6, 0, 4],
-        [6, 0, 0],
-      ],
-    },
-  ]
-  const supports: Support[] = [
-    { id: 6, target: { kind: 'member-end', member: 3, end: 'i' }, preset: 'fixed' },
-    { id: 7, target: { kind: 'member-end', member: 5, end: 'j' }, preset: 'fixed' },
-  ]
-  return {
-    name: '钢结构门式刚架',
-    members,
+function steelFrameDocument(): ProjectDocumentV8 {
+  return templateDocument('钢结构门式刚架', {
+    nextId: 11,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+      { id: 2, coords: [0, 0, 4] },
+      { id: 3, coords: [6, 0, 4] },
+      { id: 4, coords: [6, 0, 0], support: { preset: 'fixed' } },
+    ],
+    members: [
+      { id: 3, kind: 'frame', name: '左柱', sectionId: STEEL_H400_SECTION.id, joints: [1, 2] },
+      { id: 4, kind: 'frame', name: '横梁', sectionId: STEEL_H400_SECTION.id, joints: [2, 3] },
+      { id: 5, kind: 'frame', name: '右柱', sectionId: STEEL_H400_SECTION.id, joints: [3, 4] },
+    ],
     frameSections: [STEEL_H400_SECTION],
-    surfaceSections: [],
     materials: [STEEL_Q355_MATERIAL],
-    supports,
     patterns: [
       {
         id: 8,
@@ -1181,14 +1103,7 @@ function steelFrameModel(): StructModel {
         id: 10,
         name: '柱顶风载',
         kind: 'wind',
-        loads: [
-          {
-            kind: 'nodal',
-            member: 4,
-            end: 'i',
-            components: { fx: 20_000 },
-          },
-        ],
+        loads: [{ kind: 'nodal', joint: 2, components: { fx: 20_000 } }],
       },
     ],
     loadCases: [
@@ -1200,7 +1115,7 @@ function steelFrameModel(): StructModel {
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
       { name: '风组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4, 风载: 0.84 } },
     ],
-  }
+  })
 }
 
 /** 钢结构门式刚架：钢材料 + H 型钢，给钢结构设计插件一条真实验算链路。 */
@@ -1211,7 +1126,7 @@ const STEEL_FRAME: DocumentWorkspaceDefinition = {
     description:
       '6 m 跨、4 m 高钢框架：H400×300×10×16 / Q355、柱脚固接；梁恒载 15 kN/m + 活载 8 kN/m、柱顶风载 20 kN；基本组合/风组合。用于钢结构设计（P296）真机验收。',
   },
-  buildDocument: () => new StructModelStore(steelFrameModel()).documentV8(),
+  buildDocument: steelFrameDocument,
 }
 
 /**
@@ -1263,50 +1178,23 @@ const CONCRETE_BEAM_SECTION: FrameSection = rectFrameSection(
   0.6,
 )
 
-function concreteFrameModel(): StructModel {
-  const members: StructMember[] = [
-    {
-      id: 1,
-      kind: 'frame',
-      name: '左柱',
-      sectionId: STEEL_H400_SECTION.id,
-      points: [
-        [0, 0, 0],
-        [0, 0, 3],
-      ],
-    },
-    {
-      id: 2,
-      kind: 'frame',
-      name: '右柱',
-      sectionId: STEEL_H400_SECTION.id,
-      points: [
-        [0, 6, 0],
-        [0, 6, 3],
-      ],
-    },
-    {
-      id: 3,
-      kind: 'frame',
-      name: '横梁',
-      sectionId: CONCRETE_BEAM_SECTION.id,
-      points: [
-        [0, 0, 3],
-        [0, 6, 3],
-      ],
-    },
-  ]
-  const supports: Support[] = [
-    { id: 4, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
-    { id: 5, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'fixed' },
-  ]
-  return {
-    name: '混凝土门式刚架',
-    members,
+function concreteFrameDocument(): ProjectDocumentV8 {
+  return templateDocument('混凝土门式刚架', {
+    nextId: 9,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, 0], support: { preset: 'fixed' } },
+      { id: 2, coords: [0, 0, 3] },
+      { id: 3, coords: [0, 6, 0], support: { preset: 'fixed' } },
+      { id: 4, coords: [0, 6, 3] },
+    ],
+    members: [
+      { id: 1, kind: 'frame', name: '左柱', sectionId: CONCRETE_COLUMN_SECTION.id, joints: [1, 2] },
+      { id: 2, kind: 'frame', name: '右柱', sectionId: CONCRETE_COLUMN_SECTION.id, joints: [3, 4] },
+      { id: 3, kind: 'frame', name: '横梁', sectionId: CONCRETE_BEAM_SECTION.id, joints: [2, 4] },
+    ],
     frameSections: [CONCRETE_COLUMN_SECTION, CONCRETE_BEAM_SECTION],
-    surfaceSections: [],
     materials: [CONCRETE_C30_MATERIAL],
-    supports,
     patterns: [
       {
         id: 6,
@@ -1325,8 +1213,8 @@ function concreteFrameModel(): StructModel {
         name: '水平地震',
         kind: 'seismic',
         loads: [
-          { kind: 'nodal', member: 3, end: 'i', components: { fy: 20_000 } },
-          { kind: 'nodal', member: 3, end: 'j', components: { fy: 20_000 } },
+          { kind: 'nodal', joint: 2, components: { fy: 20_000 } },
+          { kind: 'nodal', joint: 4, components: { fy: 20_000 } },
         ],
       },
     ],
@@ -1339,7 +1227,7 @@ function concreteFrameModel(): StructModel {
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
       { name: '地震组合', kind: 'linear-add', factors: { 恒载: 1.0, 地震: 1.0 } },
     ],
-  }
+  })
 }
 
 /** 混凝土门式刚架：矩形梁柱 + 混凝土材料，给混凝土设计插件一条真实验算链路。 */
@@ -1352,7 +1240,7 @@ const CONCRETE_FRAME: DocumentWorkspaceDefinition = {
       '梁恒载 20 kN/m + 活载 10 kN/m、柱顶水平地震等效荷载 2×20 kN；基本组合/地震组合。' +
       '用于混凝土设计（P327）真机验收。',
   },
-  buildDocument: () => new StructModelStore(concreteFrameModel()).documentV8(),
+  buildDocument: concreteFrameDocument,
 }
 
 /**
@@ -1371,7 +1259,7 @@ const SPACE_TRUSS: DocumentWorkspaceDefinition = {
       '2521 个节点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
       '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（frame / frame3d）建模，不是只受轴力的桁架单元。',
   },
-  buildDocument: () => new StructModelStore(spaceTrussModel()).documentV8(),
+  buildDocument: spaceTrussDocument,
 }
 
 /* ─────────────── cfst-column：CFST 圆管混凝土柱（P2 设计验算夹具） ─────────────── */

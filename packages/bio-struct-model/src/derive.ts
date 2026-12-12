@@ -109,9 +109,12 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
+  DocumentMemberV8,
   DocumentLink,
   DocumentRigidLink,
+  DocumentRigidLinkV7,
   DisplacementLoad,
+  DisplacementLoadV7,
   ElementFacePressure,
   ElementInitialStrain,
   ElementInitialStrain2D,
@@ -122,16 +125,21 @@ import type {
   FrameAxes,
   GroundMotionLoad,
   Group,
+  Joint,
+  JointSupport,
   LineLoad,
   Load,
   LoadCase,
   LoadEntry,
   LoadPattern,
+  LoadPatternV7,
+  LoadV7,
   LocalAxes,
   MassSourceDef,
   ResponseSpectrumDef,
   MemberEnd,
   NodalLoad,
+  NodalLoadV7,
   NodalLoadComponents,
   NodeLocalAxes,
   NonlinearityMode,
@@ -187,14 +195,6 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
  * 最小模型也照常派生（缺省 = 没有 Link，派生结果与引入 Link 之前逐位一致）。
  */
 export type DerivationSource = StructModel
-
-/**
- * 派生入口实际消费的文档形状（v4，ADR-0024 §1）。
- *
- * 派生**不再**把 v4 投影回 v3：每条工况自带类型 / 专属参数 / 初始条件，
- * 派生直接把这些字段搬进 IR 的 `AnalysisCase`（见 {@link deriveLoadCases}）。
- */
-type DerivationDocument = DerivationSource
 
 /**
  * 派生规则：工程模型 → 分析模型 IR 的映射。
@@ -438,7 +438,7 @@ function isLinkStiffness(value: unknown): value is SixDof {
  * 六向全 0 在这里也显式拒绝：那不是"一个很软的连接"，而是**什么也没连**，
  * 派生出来只会让相关自由度矩阵奇异（内核报 MATRIX_SINGULAR），错误离原因太远。
  */
-function assertDocumentLink(link: DocumentLink): void {
+function assertDocumentLink(link: DocumentLink | DocumentMemberV8, isV8 = false): void {
   const raw: unknown = link
   if (!isRecord(raw)) {
     throw new Error(
@@ -452,19 +452,21 @@ function assertDocumentLink(link: DocumentLink): void {
         '非正/非整数 id 会让结果标注与外部引用无法稳定指向同一个 Link。',
     )
   }
-  const positions: unknown = raw['positions']
-  if (!Array.isArray(positions) || positions.length !== 2) {
-    throw new Error(
-      `link-positions-invalid: Link ${id} 的 positions 必须是两个坐标 [p1, p2]（米），` +
-        `实际 ${describeValue(positions)}。`,
-    )
-  }
-  for (const [index, point] of positions.entries()) {
-    if (!isPoint3(point)) {
+  if (!isV8) {
+    const positions: unknown = raw['positions']
+    if (!Array.isArray(positions) || positions.length !== 2) {
       throw new Error(
-        `link-positions-invalid: Link ${id} 的第 ${index + 1} 个坐标必须是 3 个有限数值（米），` +
-          `实际 ${describeValue(point)}；NaN / Infinity 会让结点合并键失真。`,
+        `link-positions-invalid: Link ${id} 的 positions 必须是两个坐标 [p1, p2]（米），` +
+          `实际 ${describeValue(positions)}。`,
       )
+    }
+    for (const [index, point] of positions.entries()) {
+      if (!isPoint3(point)) {
+        throw new Error(
+          `link-positions-invalid: Link ${id} 的第 ${index + 1} 个坐标必须是 3 个有限数值（米），` +
+            `实际 ${describeValue(point)}；NaN / Infinity 会让结点合并键失真。`,
+        )
+      }
     }
   }
   const stiffness: unknown = raw['stiffness']
@@ -3731,6 +3733,64 @@ interface AnchorContext {
   readonly memberJointIds?: ReadonlyMap<number, readonly number[]>
   /** v7：joint id → 分析结点 id（已被单元使用、且未在孤立结点剔除中被删）。 */
   readonly jointNodes?: ReadonlyMap<number, number>
+  /** v8 原生荷载解析上下文：存在时直接按 joint id 解析节点荷载 / 强制位移，不再构造 `{member, end}` 假锚点。 */
+  readonly v8?: {
+    readonly axesById: ReadonlyMap<number, LocalAxes>
+    readonly solidOnlyJoints: ReadonlySet<number>
+    readonly frameJoints: ReadonlySet<number>
+    readonly warnedSkipped: Set<string>
+    readonly skippedWarnings: DerivationWarning[]
+  }
+}
+
+interface ResolvedV8LoadJoint {
+  readonly node: number
+  readonly joint: number
+  readonly axes: LocalAxes | undefined
+  readonly isSolidOnly: boolean
+  readonly isFrame: boolean
+}
+
+/** v8 荷载节点解析：直接按 joint id 查已派生分析结点；孤立节点发出一次警告并跳过。 */
+function resolveV8LoadJoint(
+  context: AnchorContext,
+  rawJoint: unknown,
+  patternId: number,
+  loadIndex: number,
+  loadKind: string,
+  label: string,
+): ResolvedV8LoadJoint | undefined {
+  const v8 = context.v8
+  if (v8 === undefined) {
+    throw new Error(`派生内部不一致：${label} 在缺少 v8 上下文时收到 joint 引用。`)
+  }
+  if (typeof rawJoint !== 'number' || !Number.isInteger(rawJoint) || rawJoint <= 0) {
+    throw new Error(
+      `${label}：结点引用 ${describeValue(rawJoint)} 不是正整数 joint id。`,
+    )
+  }
+  const node = context.jointNodes?.get(rawJoint)
+  if (node === undefined) {
+    const key = `${patternId}:${loadIndex}`
+    if (!v8.warnedSkipped.has(key)) {
+      v8.warnedSkipped.add(key)
+      v8.skippedWarnings.push({
+        code: 'anchor-not-on-member-endpoint',
+        message:
+          `荷载样式 ${patternId} 的 loads[${loadIndex}]（${loadKind}）被跳过：` +
+          `锚定的结点 ${rawJoint} 不属于任何已派生构件（孤立 joint），` +
+          '不进分析 IR。给该结点接一根构件后这条荷载自动生效；文档里的荷载行没有被删除。',
+      })
+    }
+    return undefined
+  }
+  return {
+    node,
+    joint: rawJoint,
+    axes: v8.axesById.get(rawJoint),
+    isSolidOnly: v8.solidOnlyJoints.has(rawJoint),
+    isFrame: v8.frameJoints.has(rawJoint),
+  }
 }
 
 /** 按 id 找构件；找不到时给出可操作说明（锚点不能悬空）。 */
@@ -3960,6 +4020,196 @@ function localVectorToGlobal(
  * `settlement` 非零分量本身就是约束（等价于带值的固定），因此
  * 即使 `fixed === 0` 也不构成"空支座"——见下面的 `support-empty` 判断。
  */
+/** 校验单条支座的力学约束字段并产出 `Restraint` 核心（v6 Support 与 v8 JointSupport 共用）。 */
+function validateRestraintFields(args: {
+  readonly node: number
+  readonly label: string
+  readonly rawPreset: unknown
+  readonly rawFixed: unknown
+  readonly springs: unknown
+  readonly settlement: unknown
+  readonly isSolidSettlementTarget: boolean
+  readonly solidAnchorLabel?: string
+  readonly dofs: number
+}): Restraint {
+  const { node, label, rawPreset, rawFixed, springs, settlement, isSolidSettlementTarget, dofs } = args
+  if (!isSupportPreset(rawPreset)) {
+    throw new Error(
+      `${label} 的预设 ${describeValue(rawPreset)} 不被派生识别；` +
+        `可用值：${SUPPORT_PRESETS.join(' / ')}。请改正该值或升级程序。`,
+    )
+  }
+
+  // 给了 fixed 就以 fixed 为准：它是 IR 层面的机械量。
+  // 与 preset 是否一致属于文档校验（support-mask-preset-mismatch），这里不重复裁决。
+  // `custom` 是唯一没有默认掩码的预设：缺 fixed 时派生无法猜用户要约束什么，
+  // 必须报错而不是静默按 0 处理（0 会被当成"空支座"）。
+  const defaultFixed = supportPresetFixed(rawPreset)
+  if (rawFixed === undefined && defaultFixed === undefined) {
+    throw new Error(
+      `${label} 的预设是自定义（custom），但没有给出 fixed 掩码：` +
+        '自定义预设没有默认映射，必须显式给出 6 个自由度里哪些被固定（0–63 整数）。' +
+        '只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 ' +
+        '[uX,uY,uZ,rX,rY,rZ] 位序给掩码。',
+    )
+  }
+  const fixed = rawFixed ?? defaultFixed ?? 0
+  if (typeof fixed !== 'number' || !Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
+    throw new Error(
+      `${label} 的固定掩码 fixed=${describeValue(fixed)} 非法：必须是 0–63 的整数` +
+        '（6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释）。',
+    )
+  }
+  if (maskWidth(fixed) > dofs) {
+    throw new Error(
+      `${label} 的固定掩码 0b${fixed.toString(2).padStart(6, '0')} 位宽超出模型自由度 dofs=${dofs}：` +
+        `该模型没有第 ${dofs} 个之后的自由度。请把规则 dofs 设为 ${FRAME3D_DOFS}，或改用只约束可用自由度的预设（如 pinned）。`,
+    )
+  }
+
+  if (springs !== undefined) {
+    const valid =
+      Array.isArray(springs) &&
+      springs.length === dofs &&
+      springs.every(isNonNegativeFinite)
+    if (!valid) {
+      throw new Error(
+        `${label} 的弹簧刚度必须是 ${dofs} 个非负有限数值（N/m、N·m/rad），` +
+          `实际 ${describeValue(springs)}；长度必须与模型自由度一致，非法值会污染刚度矩阵。`,
+      )
+    }
+  } else if (rawPreset === 'spring') {
+    throw new Error(
+      `${label} 的预设是 spring，但没有给出 springs：弹性支座不固定任何自由度，` +
+        '缺刚度等于一个什么都不约束的空支座。请补 6 个分量，或把预设改为不带刚度的形式。',
+    )
+  }
+
+  // 同一自由度既被固定掩码约束、又挂了非零弹簧 → 物理矛盾（内核 INVALID_MODEL）。
+  if (springs !== undefined) {
+    const typedSprings = springs as readonly number[]
+    const conflicts: string[] = []
+    for (let dof = 0; dof < 6 && dof < typedSprings.length; dof++) {
+      const stiffness = typedSprings[dof] ?? 0
+      if (stiffness === 0) continue
+      if (((fixed >> dof) & 1) !== 1) continue
+      conflicts.push(`自由度 ${dof}（固定掩码位=1，弹簧 k=${formatNumber(stiffness)}）`)
+    }
+    if (conflicts.length > 0) {
+      throw new Error(
+        `${label} 在${conflicts.join('、')}上既固定又加弹簧：` +
+          '被强制的自由度再挂弹簧在物理上矛盾，内核会报 INVALID_MODEL。' +
+          '请二选一；同一结点的不同自由度可以分别固定 / 加弹簧。',
+      )
+    }
+  }
+
+  if (settlement !== undefined) {
+    const valid =
+      Array.isArray(settlement) && settlement.length === dofs && settlement.every(isFiniteNumber)
+    if (!valid) {
+      throw new Error(
+        `${label} 的沉降 settlement 必须是 ${dofs} 个有限数值（平动 m、转动 rad），` +
+          `实际 ${describeValue(settlement)}；长度必须与模型自由度一致，` +
+          'NaN / Infinity 会让整条位移向量变成 NaN。' +
+          '注意符号约定：缺省（无 axes）时值沿该分量的**全局正方向**，给了 axes 时沿对应' +
+          '**局部轴的正方向**；向下沉降 δ（全局 Z 向上、无 axes）请写 -δ——' +
+          '派生不会替你翻转符号。',
+      )
+    }
+    const typedSettlement = settlement as readonly number[]
+    const typedSprings = springs as readonly number[] | undefined
+    for (let dof = 0; dof < typedSettlement.length; dof++) {
+      const value = typedSettlement[dof]
+      const spring = typedSprings?.[dof]
+      if (value !== undefined && value !== 0 && spring !== undefined && spring !== 0) {
+        throw new Error(
+          `${label} 的第 ${dof} 个自由度同时给出了非零沉降（${formatNumber(value)}）与` +
+            `弹簧刚度（${formatNumber(spring)}）：被强制的自由度再挂弹簧在物理上矛盾，` +
+            '内核会报 INVALID_MODEL。请二选一（同一结点的其它自由度可以分别处理）。',
+        )
+      }
+    }
+  }
+
+  if (
+    isSolidSettlementTarget &&
+    Array.isArray(settlement) &&
+    (settlement as readonly number[]).some((value) => value !== 0)
+  ) {
+    throw new Error(
+      `solid-settlement-unsupported: ${label} ${args.solidAnchorLabel ?? '所在结点属于体块构件'}，` +
+        '并给出了非零沉降 / 指定位移：P5.1 不支持对实体施加指定位移' +
+        '（实体结点只有平动自由度，纯实体结点的转动分量由内核自动约束，' +
+        '平动指定位移与自动约束语义冲突）。' +
+        '请改用支座固定（fixed 掩码）或弹簧约束该结点，或把指定位移折算成结点力；' +
+        '体块的指定位移归 P5.2。',
+    )
+  }
+
+  const typedSprings = springs as readonly number[] | undefined
+  const typedSettlement = settlement as readonly number[] | undefined
+  const noEffectiveSpring =
+    typedSprings === undefined || typedSprings.every((value) => value === 0)
+  const hasEffectiveSettlement =
+    typedSettlement !== undefined && typedSettlement.some((value) => value !== 0)
+  if (fixed === 0 && noEffectiveSpring && !hasEffectiveSettlement) {
+    throw new Error(
+      `support-empty: ${label} 的固定掩码 fixed=0 且没有有效的 springs（缺省或全为 0）或 settlement，` +
+        '不约束任何自由度；派生后它是一个"空支座"，求解时会被当成没有约束（模型可能奇异）。' +
+        '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度 / 沉降；' +
+        '自定义（custom）预设请显式勾选至少一个自由度。',
+    )
+  }
+
+  return {
+    node,
+    fixed,
+    ...(typedSprings === undefined ? {} : { springs: [...typedSprings] }),
+    ...(typedSettlement === undefined ? {} : { settlement: [...typedSettlement] }),
+  }
+}
+
+/** v8 原生结点支座 → `Restraint`（直接读 `Joint.support`，不构造假 `Support`）。 */
+function deriveJointRestraints(
+  joints: readonly Joint[],
+  jointNodes: ReadonlyMap<number, number>,
+  solidOnlyJoints: ReadonlySet<number>,
+  dofs: number,
+  warnings: DerivationWarning[],
+): readonly Restraint[] {
+  const restraints: Restraint[] = []
+  for (const joint of joints) {
+    const support: JointSupport | undefined = joint.support
+    if (support === undefined) continue
+    const node = jointNodes.get(joint.id)
+    if (node === undefined) {
+      warnings.push({
+        code: 'anchor-not-on-member-endpoint',
+        message:
+          `结点 ${joint.id} 的支座被跳过：该结点不属于任何已派生构件（孤立 joint），` +
+          '不进分析 IR，支座没有自由度可约束。给该结点接一根构件后支座自动生效；' +
+          '这条只是跳过，文档里的支座没有被删除。',
+      })
+      continue
+    }
+    restraints.push(
+      validateRestraintFields({
+        node,
+        label: `支座 ${describeValue(joint.id)}`,
+        rawPreset: support.preset,
+        rawFixed: support.fixed,
+        springs: support.springs,
+        settlement: support.settlement,
+        isSolidSettlementTarget: solidOnlyJoints.has(joint.id),
+        solidAnchorLabel: `锚在体块结点 ${joint.id} 上`,
+        dofs,
+      }),
+    )
+  }
+  return restraints
+}
+
 function deriveRestraints(
   supports: readonly Support[],
   members: ReadonlyMap<number, StructMember>,
@@ -4003,151 +4253,24 @@ function deriveRestraints(
       label,
     )
 
-    const rawPreset: unknown = support.preset
-    if (!isSupportPreset(rawPreset)) {
-      throw new Error(
-        `${label} 的预设 ${describeValue(rawPreset)} 不被派生识别；` +
-          `可用值：${SUPPORT_PRESETS.join(' / ')}。请改正该值或升级程序。`,
-      )
-    }
+    const restraint = validateRestraintFields({
+      node: anchor.node,
+      label,
+      rawPreset: support.preset,
+      rawFixed: support.fixed,
+      springs: support.springs,
+      settlement: support.settlement,
+      isSolidSettlementTarget: isSolidKind(anchor.member.kind),
+      solidAnchorLabel: `锚在体块构件 ${anchor.member.id} 的 ${anchor.end} 端`,
+      dofs,
+    })
 
-    // 给了 fixed 就以 fixed 为准：它是 IR 层面的机械量。
-    // 与 preset 是否一致属于文档校验（support-mask-preset-mismatch），这里不重复裁决。
-    // `custom` 是唯一没有默认掩码的预设：缺 fixed 时派生无法猜用户要约束什么，
-    // 必须报错而不是静默按 0 处理（0 会被当成"空支座"）。
-    const defaultFixed = supportPresetFixed(rawPreset)
-    if (support.fixed === undefined && defaultFixed === undefined) {
-      throw new Error(
-        `${label} 的预设是自定义（custom），但没有给出 fixed 掩码：` +
-          '自定义预设没有默认映射，必须显式给出 6 个自由度里哪些被固定（0–63 整数）。' +
-          '只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 ' +
-          '[uX,uY,uZ,rX,rY,rZ] 位序给掩码。',
-      )
-    }
-    const fixed = support.fixed ?? defaultFixed ?? 0
-    if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
-      throw new Error(
-        `${label} 的固定掩码 fixed=${describeValue(fixed)} 非法：必须是 0–63 的整数` +
-          '（6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释）。',
-      )
-    }
-    if (maskWidth(fixed) > dofs) {
-      throw new Error(
-        `${label} 的固定掩码 0b${fixed.toString(2).padStart(6, '0')} 位宽超出模型自由度 dofs=${dofs}：` +
-          `该模型没有第 ${dofs} 个之后的自由度。请把规则 dofs 设为 ${FRAME3D_DOFS}，或改用只约束可用自由度的预设（如 pinned）。`,
-      )
-    }
-
-    const springs = support.springs
-    if (springs !== undefined) {
-      const valid =
-        Array.isArray(springs) &&
-        springs.length === dofs &&
-        springs.every(isNonNegativeFinite)
-      if (!valid) {
-        throw new Error(
-          `${label} 的弹簧刚度必须是 ${dofs} 个非负有限数值（N/m、N·m/rad），` +
-            `实际 ${describeValue(springs)}；长度必须与模型自由度一致，非法值会污染刚度矩阵。`,
-        )
-      }
-    } else if (rawPreset === 'spring') {
-      throw new Error(
-        `${label} 的预设是 spring，但没有给出 springs：弹性支座不固定任何自由度，` +
-          '缺刚度等于一个什么都不约束的空支座。请补 6 个分量，或把预设改为不带刚度的形式。',
-      )
-    }
-
-    // 同一自由度既被固定掩码约束、又挂了非零弹簧 → 物理矛盾（内核 INVALID_MODEL）。
-    // 与文档校验器 `support-springs-conflict`、store 入口守卫同一口径；派生
-    // 不重新裁决预设/掩码一致性，但**表达不了**的组合必须在这里抛出可读错误。
-    if (springs !== undefined) {
-      const conflicts: string[] = []
-      for (let dof = 0; dof < 6 && dof < springs.length; dof++) {
-        const stiffness = springs[dof] ?? 0
-        if (stiffness === 0) continue
-        if (((fixed >> dof) & 1) !== 1) continue
-        conflicts.push(`自由度 ${dof}（固定掩码位=1，弹簧 k=${formatNumber(stiffness)}）`)
-      }
-      if (conflicts.length > 0) {
-        throw new Error(
-          `${label} 在${conflicts.join('、')}上既固定又加弹簧：` +
-            '被强制的自由度再挂弹簧在物理上矛盾，内核会报 INVALID_MODEL。' +
-            '请二选一；同一结点的不同自由度可以分别固定 / 加弹簧。',
-        )
-      }
-    }
-
-    const settlement = support.settlement
-    if (settlement !== undefined) {
-      const valid =
-        Array.isArray(settlement) && settlement.length === dofs && settlement.every(isFiniteNumber)
-      if (!valid) {
-        throw new Error(
-          `${label} 的沉降 settlement 必须是 ${dofs} 个有限数值（平动 m、转动 rad），` +
-            `实际 ${describeValue(settlement)}；长度必须与模型自由度一致，` +
-            'NaN / Infinity 会让整条位移向量变成 NaN。' +
-            '注意符号约定：缺省（无 axes）时值沿该分量的**全局正方向**，给了 axes 时沿对应' +
-            '**局部轴的正方向**；向下沉降 δ（全局 Z 向上、无 axes）请写 -δ——' +
-            '派生不会替你翻转符号。',
-        )
-      }
-      for (let dof = 0; dof < settlement.length; dof++) {
-        const value = settlement[dof]
-        const spring = springs?.[dof]
-        if (value !== 0 && spring !== undefined && spring !== 0) {
-          throw new Error(
-            `${label} 的第 ${dof} 个自由度同时给出了非零沉降（${formatNumber(value)}）与` +
-              `弹簧刚度（${formatNumber(spring)}）：被强制的自由度再挂弹簧在物理上矛盾，` +
-              '内核会报 INVALID_MODEL。请二选一（同一结点的其它自由度可以分别处理）。',
-          )
-        }
-      }
-    }
-
-    // 体块：指定位移（沉降）在 P5.1 没有实现。实体结点只有平动自由度，
-    // 指定位移会与"零刚度自动约束"的语义冲突（被自动约束的自由度不能同时被
-    // 指定为非零值）；转动分量更是无自由度。支座 `fixed` / 弹簧仍然可用。
-    if (
-      isSolidKind(anchor.member.kind) &&
-      settlement !== undefined &&
-      settlement.some((value) => value !== 0)
-    ) {
-      throw new Error(
-        `solid-settlement-unsupported: ${label} 锚在体块构件 ${anchor.member.id} 的 ${anchor.end} 端，` +
-          '并给出了非零沉降 / 指定位移：P5.1 不支持对实体施加指定位移' +
-          '（实体结点只有平动自由度，纯实体结点的转动分量由内核自动约束，' +
-          '平动指定位移与自动约束语义冲突）。' +
-          '请改用支座固定（fixed 掩码）或弹簧约束该结点，或把指定位移折算成结点力；' +
-          '体块的指定位移归 P5.2。',
-      )
-    }
-
-    // 局部坐标轴只查**形状**：单位性 / 正交性 / 右手性由文档校验器
-    // （`support-axes-*`）裁决，派生不重新裁决——否则"校验说通过、派生说不过"
-    // 会让用户不知道该信哪一层。但形状不对时写进 `nodeAxes` 的会是
-    // `{x: null}` 之类无法解释的值，必须在进 IR 前拦住。
     const axes = support.axes
     if (axes !== undefined && !isLocalAxesShape(axes)) {
       throw new Error(
         `${label} 的局部坐标轴 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
           `（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(axes)}；` +
           '形状不对无法确定约束方向，请补齐或删掉 axes（缺省 = 全局轴）。',
-      )
-    }
-
-    // 空支座不会约束任何自由度：它在派生结果里"看起来有个支座"，求解时却等于没有，
-    // 模型可能直接奇异。`springs` 缺省、或全为 0，都不构成约束；
-    // 但非零 `settlement` 本身就是约束（指定位移），这类支座不是空的。
-    const noEffectiveSpring =
-      springs === undefined || springs.every((value) => value === 0)
-    const hasEffectiveSettlement =
-      settlement !== undefined && settlement.some((value) => value !== 0)
-    if (fixed === 0 && noEffectiveSpring && !hasEffectiveSettlement) {
-      throw new Error(
-        `support-empty: ${label} 的固定掩码 fixed=0 且没有有效的 springs（缺省或全为 0）或 settlement，` +
-          '不约束任何自由度；派生后它是一个"空支座"，求解时会被当成没有约束（模型可能奇异）。' +
-          '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度 / 沉降；' +
-          '自定义（custom）预设请显式勾选至少一个自由度。',
       )
     }
 
@@ -4163,8 +4286,6 @@ function deriveRestraints(
     }
     byNode.set(anchor.node, { id: support.id, member: anchor.member.id, end: anchor.end })
 
-    // 轴基汇总放在重复支座判定之后：同一结点两条支座时，先报
-    // `support-target-duplicate`（既有语义），轴冲突不会再被另一条错误盖住。
     if (axes !== undefined) {
       const previousAxes = nodeAxesByNode.get(anchor.node)
       if (previousAxes !== undefined && !sameLocalAxes(previousAxes, axes)) {
@@ -4178,14 +4299,7 @@ function deriveRestraints(
       if (previousAxes === undefined) nodeAxesByNode.set(anchor.node, copyLocalAxes(axes))
     }
 
-    // `Restraint` 已删除 `axes`：局部轴是结点属性，走 `AnalysisModel.nodeAxes`
-    // （ADR-0057 §3）。同一份 IR 里不允许出现"约束自带轴"与"结点轴"两套真相。
-    restraints.push({
-      node: anchor.node,
-      fixed,
-      ...(springs === undefined ? {} : { springs: [...springs] }),
-      ...(settlement === undefined ? {} : { settlement: [...settlement] }),
-    })
+    restraints.push(restraint)
   }
 
   // 按结点升序输出：同一输入的 IR 遍历顺序 / 哈希稳定，不依赖支座声明顺序。
@@ -4370,8 +4484,9 @@ function assertAxialLineLoadApplicable(
 interface NodalDeclaration {
   /** 这条声明来自哪个样式——冲突报告必须能指出贡献者。 */
   readonly pattern: string
-  readonly member: number
-  readonly end: MemberEnd
+  readonly joint?: number
+  readonly member?: number
+  readonly end?: MemberEnd
   /** 已经乘过样式参与系数的分量。 */
   readonly total: Float64Array
 }
@@ -4439,7 +4554,7 @@ function isNotImplementedPatternKind(value: unknown): value is NotImplementedPat
  */
 function assertReferencedPatternKindsDerivable(
   loadCases: readonly DocumentLoadCase[],
-  patterns: readonly LoadPattern[],
+  patterns: readonly (LoadPattern | LoadPatternV7)[],
 ): void {
   // 先收集"样式 id → 引用它的工况名"：错误消息必须点名用户该去改哪条工况，
   // 而且多个工况引用同一样式时要一次列全，不让用户修一个再撞下一个。
@@ -4492,8 +4607,10 @@ function assertReferencedPatternKindsDerivable(
  * "这批荷载不能当外力算"，由 {@link assertReferencedPatternKindsDerivable}
  * 在派生入口硬拒，不能留到这里才静默展开。
  */
-function indexPatterns(input: readonly LoadPattern[]): ReadonlyMap<number, LoadPattern> {
-  const byId = new Map<number, LoadPattern>()
+function indexPatterns(
+  input: readonly (LoadPattern | LoadPatternV7)[],
+): ReadonlyMap<number, LoadPattern | LoadPatternV7> {
+  const byId = new Map<number, LoadPattern | LoadPatternV7>()
   for (const [index, pattern] of input.entries()) {
     if (!isRecord(pattern)) {
       throw new Error(
@@ -4538,9 +4655,11 @@ function indexPatterns(input: readonly LoadPattern[]): ReadonlyMap<number, LoadP
 
 /** 结点荷载 → `LoadEntry`（分量已乘系数），并登记到本工况的结点分组。 */
 function appendNodalLoad(
-  nodal: NodalLoad,
+  nodal: NodalLoad | NodalLoadV7,
   loadCaseName: string,
+  patternId: number,
   patternName: string,
+  loadIndex: number,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
   context: AnchorContext,
@@ -4548,18 +4667,43 @@ function appendNodalLoad(
   forces: LoadEntry[],
   groups: NodalGroups,
 ): void {
-  const label =
-    `荷载工况 ${loadCaseName} 的结点荷载（样式 ${patternName}，系数 ${formatNumber(factor)}，` +
-    `构件 ${describeValue(nodal.member)}, ${describeValue(nodal.end)} 端）`
-  const anchor = resolveAnchor(members, context, nodal.member, nodal.end, label)
+  const rawNodal = nodal as unknown as Record<string, unknown>
+  const isV8Nodal = context.v8 !== undefined && 'joint' in rawNodal
+  let node: number
+  let anchorJoint: number | undefined
+  let anchorMember: StructMember | undefined
+  let anchorEnd: MemberEnd | undefined
+  let jointAxes: LocalAxes | undefined
+  let isSolidTarget = false
+  let label: string
 
-  /**
-   * 结点荷载的两种形式：`components` 三分量，或 `direction: 'gravity'` + `q`。
-   *
-   * 重力形式在这里就折成 `fz = q × GRAVITY_VECTOR[2] = −q`，下游（自由度检查、
-   * 冲突登记、IR 写入）只认六个分量——**符号只算一次**，不在每个消费方各写
-   * 一个 `-q`。这也让 `gravity, q` 与显式 `fz: −q` 派生出的 IR 逐位一致。
-   */
+  if (isV8Nodal) {
+    const resolved = resolveV8LoadJoint(
+      context,
+      rawNodal['joint'],
+      patternId,
+      loadIndex,
+      'nodal',
+      `荷载工况 ${loadCaseName} 的结点荷载（样式 ${patternName}，系数 ${formatNumber(factor)}，结点 ${describeValue(rawNodal['joint'])}）`,
+    )
+    if (resolved === undefined) return
+    node = resolved.node
+    anchorJoint = resolved.joint
+    jointAxes = resolved.axes
+    isSolidTarget = resolved.isSolidOnly
+    label = `荷载工况 ${loadCaseName} 的结点荷载（样式 ${patternName}，系数 ${formatNumber(factor)}，结点 ${resolved.joint}）`
+  } else {
+    const v6Nodal = nodal as NodalLoad
+    label =
+      `荷载工况 ${loadCaseName} 的结点荷载（样式 ${patternName}，系数 ${formatNumber(factor)}，` +
+      `构件 ${describeValue(v6Nodal.member)}, ${describeValue(v6Nodal.end)} 端）`
+    const anchor = resolveAnchor(members, context, v6Nodal.member, v6Nodal.end, label)
+    node = anchor.node
+    anchorMember = anchor.member
+    anchorEnd = anchor.end
+    isSolidTarget = isSolidKind(anchor.member.kind)
+  }
+
   const direction: unknown = nodal.direction
   let components: unknown = nodal.components
   if (direction !== undefined) {
@@ -4601,6 +4745,16 @@ function appendNodalLoad(
       `${label} 缺少 components（或不是对象）；请按 { fx, fy, fz, mx, my, mz } 给出全局坐标下的分量（N / N·m），` +
         '或用 { direction: "gravity", q }（q > 0 向下）表达重力方向。',
     )
+  }
+  if (direction === undefined && jointAxes !== undefined && anchorJoint !== undefined) {
+    components = rotateNodalComponentsToGlobal(
+      components as NodalLoadComponents,
+      jointAxes,
+      `结点 ${anchorJoint} 的结点荷载`,
+    )
+  }
+  if (!isRecord(components)) {
+    throw new Error(`${label} 缺少 components（或不是对象）。`)
   }
 
   const values: number[] = []
@@ -4645,15 +4799,11 @@ function appendNodalLoad(
     )
   }
 
-  // 实体结点没有转动自由度：在体块构件端点施加弯矩没有传力路径
-  // （该结点若只被实体单元引用，内核会把转动分量零刚度自动约束，荷载 INVALID_MODEL）。
-  // 与框架共结点时框架提供转动刚度，但那条路径的语义是**铰接**（实体不传弯矩），
-  // 所以这里仍按 ADR-0030 D6 fail-closed，避免用户以为弯矩传进了实体。
-  if (isSolidKind(anchor.member.kind)) {
+  if (isSolidTarget) {
     const rotational = values.slice(3).some((value) => value !== 0)
     if (rotational) {
       throw new Error(
-        `solid-rotational-load-unsupported: ${label} 在体块构件 ${anchor.member.id} 的端点施加了` +
+        `solid-rotational-load-unsupported: ${label} 在体块${anchorMember !== undefined ? `构件 ${anchorMember.id} 的端点` : `结点 ${String(anchorJoint)}`}施加了` +
           '转动分量（mx / my / mz），但实体结点没有转动自由度：纯实体结点的转动分量会被' +
           '内核零刚度自动约束隐式固定、荷载没有传力路径（内核报 INVALID_MODEL）；' +
           '与框架共结点时实体-框架按**铰接**连接，弯矩不会传入实体。' +
@@ -4665,20 +4815,19 @@ function appendNodalLoad(
 
   for (const [dof, value] of values.entries()) {
     // 0 表示"该分量不施加"，不需要在 IR 里生成一条 0 荷载。
-    if (value !== 0) forces.push({ node: anchor.node, dof, value })
+    if (value !== 0) forces.push({ node, dof, value })
   }
 
   const declaration: NodalDeclaration = {
     pattern: patternName,
-    member: anchor.member.id,
-    end: anchor.end,
-    // 只记**这一条声明**的分量；合力在冲突报告里再加总，
-    // 否则第二条起会把自己也算进"上一条"，合力翻倍。
+    ...(anchorJoint !== undefined ? { joint: anchorJoint } : {}),
+    ...(anchorMember !== undefined ? { member: anchorMember.id } : {}),
+    ...(anchorEnd !== undefined ? { end: anchorEnd } : {}),
     total: Float64Array.from(values),
   }
-  const declarations = groups.get(anchor.node)
+  const declarations = groups.get(node)
   if (declarations === undefined) {
-    groups.set(anchor.node, [declaration])
+    groups.set(node, [declaration])
     return
   }
   declarations.push(declaration)
@@ -4689,9 +4838,10 @@ function assertNoNodalConflicts(groups: NodalGroups, loadCaseName: string): void
   for (const [node, declarations] of groups) {
     if (declarations.length <= 1) continue
     const entries = declarations
-      .map(
-        (declaration) =>
-          `(样式 ${declaration.pattern}，构件 ${declaration.member}, ${declaration.end} 端)`,
+      .map((declaration) =>
+        declaration.joint !== undefined
+          ? `(样式 ${declaration.pattern}，结点 ${declaration.joint})`
+          : `(样式 ${declaration.pattern}，构件 ${String(declaration.member)}, ${String(declaration.end)} 端)`,
       )
       .join('、')
     // 合力取**全部声明**的和：用户需要看到冲突本身，以及这些声明究竟施加了多大。
@@ -6511,9 +6661,11 @@ function prescribedDisplacementsOf(
  * 落不到已派生结点就失败，绝不新建孤立结点。
  */
 function appendDisplacementLoad(
-  load: DisplacementLoad,
+  load: DisplacementLoad | DisplacementLoadV7,
   loadCaseName: string,
+  patternId: number,
   patternName: string,
+  loadIndex: number,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
   context: AnchorContext,
@@ -6522,9 +6674,11 @@ function appendDisplacementLoad(
   supported: boolean,
   pathLabel: string,
 ): void {
-  const label =
-    `荷载工况 ${loadCaseName} 的强制节点位移（样式 ${patternName}，系数 ${formatNumber(factor)}，` +
-    `构件 ${describeValue(load.member)}, ${describeValue(load.end)} 端）`
+  const rawLoad = load as unknown as Record<string, unknown>
+  const isV8Load = context.v8 !== undefined && 'joint' in rawLoad
+  const label = isV8Load
+    ? `荷载工况 ${loadCaseName} 的强制节点位移（样式 ${patternName}，系数 ${formatNumber(factor)}，结点 ${describeValue(rawLoad['joint'])}）`
+    : `荷载工况 ${loadCaseName} 的强制节点位移（样式 ${patternName}，系数 ${formatNumber(factor)}，构件 ${describeValue((load as DisplacementLoad).member)}, ${describeValue((load as DisplacementLoad).end)} 端）`
   if (!supported) {
     throw new Error(
       `displacement-analysis-unsupported: ${label} 所在工况的类型是 ${pathLabel}：` +
@@ -6536,16 +6690,38 @@ function appendDisplacementLoad(
     )
   }
 
-  const anchor = resolveAnchor(members, context, load.member, load.end, label)
-  if (anchor.member.kind !== 'frame') {
-    throw new Error(
-      `displacement-load-not-frame: ${label}：构件 ${anchor.member.id} 是 ${anchor.member.kind}，` +
-        '但强制节点位移只允许施加在框架构件（frame）的端点上——' +
-        '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同；' +
-        '实体结点没有转动自由度，P5.1 也不支持对体块施加指定位移（P5.2）。' +
-        '混用会得到"看着在约束、方向却错了"的结果。请改选一根梁 / 柱，' +
-        '或改用支座（Support）约束实体结点。',
+  let node: number
+  if (isV8Load) {
+    const resolved = resolveV8LoadJoint(
+      context,
+      rawLoad['joint'],
+      patternId,
+      loadIndex,
+      'displacement',
+      label,
     )
+    if (resolved === undefined) return
+    if (!resolved.isFrame) {
+      throw new Error(
+        `displacement-load-not-frame: ${label}：结点 ${resolved.joint} 不属于任何框架构件（frame），` +
+          '强制节点位移只允许施加在框架构件的端点上。',
+      )
+    }
+    node = resolved.node
+  } else {
+    const v6Load = load as DisplacementLoad
+    const anchor = resolveAnchor(members, context, v6Load.member, v6Load.end, label)
+    if (anchor.member.kind !== 'frame') {
+      throw new Error(
+        `displacement-load-not-frame: ${label}：构件 ${anchor.member.id} 是 ${anchor.member.kind}，` +
+          '但强制节点位移只允许施加在框架构件（frame）的端点上——' +
+          '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同；' +
+          '实体结点没有转动自由度，P5.1 也不支持对体块施加指定位移（P5.2）。' +
+          '混用会得到"看着在约束、方向却错了"的结果。请改选一根梁 / 柱，' +
+          '或改用支座（Support）约束实体结点。',
+      )
+    }
+    node = anchor.node
   }
 
   const components: unknown = load.components
@@ -6596,9 +6772,9 @@ function appendDisplacementLoad(
     )
   }
 
-  const existing = prescribed.get(anchor.node)
+  const existing = prescribed.get(node)
   if (existing === undefined) {
-    prescribed.set(anchor.node, values)
+    prescribed.set(node, values)
     return
   }
   for (let dof = 0; dof < dofs; dof += 1) {
@@ -7104,12 +7280,12 @@ function mergeRatios(
  */
 function planLoadOnlySplits(
   loadCases: readonly DocumentLoadCase[],
-  patterns: readonly LoadPattern[],
+  patterns: readonly (LoadPattern | LoadPatternV7)[],
   members: ReadonlyMap<number, StructMember>,
   tolerance: number,
 ): ReadonlyMap<number, readonly number[]> {
   // v4 按样式名引用：先建 name → pattern（重名由文档校验报，首个生效与 indexPatterns 一致）。
-  const patternByName = new Map<string, LoadPattern>()
+  const patternByName = new Map<string, LoadPattern | LoadPatternV7>()
   for (const pattern of patterns) {
     if (!isRecord(pattern)) continue
     const name: unknown = pattern['name']
@@ -7623,8 +7799,8 @@ function massPolygonArea(points: readonly Point3[], label: string): number {
  */
 function resolveCaseMassSource(args: {
   readonly analysisCase: AnalysisCase
-  readonly patterns: readonly LoadPattern[]
-  readonly patternByName: ReadonlyMap<string, LoadPattern>
+  readonly patterns: readonly (LoadPattern | LoadPatternV7)[]
+  readonly patternByName: ReadonlyMap<string, LoadPattern | LoadPatternV7>
   readonly massSourceByName: ReadonlyMap<string, MassSourceDef>
   readonly members: ReadonlyMap<number, StructMember>
   readonly context: AnchorContext
@@ -7892,6 +8068,46 @@ function resolveCaseMassSource(args: {
          * 已报 `nodal-load-form-conflict`；这里再独立判一次，避免绕过校验的
          * 路径把一条 gravity 荷载当 0 质量静默丢掉）。
          */
+        let massNode: number
+        let componentsRaw: unknown
+        let resolvedAxes: LocalAxes | undefined
+        if (context.v8 !== undefined && 'joint' in rawLoad) {
+          const resolved = resolveV8LoadJoint(
+            context,
+            rawLoad['joint'],
+            pattern.id,
+            loadIndex,
+            'nodal',
+            `${entryLabel} 的节点荷载`,
+          )
+          if (resolved === undefined) continue
+          massNode = resolved.node
+          resolvedAxes = resolved.axes
+          componentsRaw = rawLoad['components']
+        } else {
+          const loadMember: unknown = rawLoad['member']
+          const loadEnd: unknown = rawLoad['end']
+          if (
+            typeof loadMember !== 'number' ||
+            !Number.isInteger(loadMember) ||
+            loadMember <= 0 ||
+            (loadEnd !== 'i' && loadEnd !== 'j')
+          ) {
+            throw new Error(
+              `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
+                `施加点非法（member=${describeValue(loadMember)}、end=${describeValue(loadEnd)}）。`,
+            )
+          }
+          const anchor = resolveAnchor(
+            members,
+            context,
+            loadMember,
+            loadEnd,
+            `${entryLabel} 的节点荷载`,
+          )
+          massNode = anchor.node
+          componentsRaw = rawLoad['components']
+        }
         const gravityDirection: unknown = rawLoad['direction']
         let force = 0
         if (gravityDirection === 'gravity') {
@@ -7904,13 +8120,20 @@ function resolveCaseMassSource(args: {
           }
           force = Math.abs(q)
         } else {
-          const components: unknown = rawLoad['components']
-          if (!isRecord(components)) {
+          if (!isRecord(componentsRaw)) {
             throw new Error(
               `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载缺少 components。`,
             )
           }
-          const fz: unknown = components['fz']
+          const components =
+            resolvedAxes === undefined
+              ? componentsRaw
+              : rotateNodalComponentsToGlobal(
+                  componentsRaw as NodalLoadComponents,
+                  resolvedAxes,
+                  `结点 ${massNode} 的结点荷载`,
+                )
+          const fz: unknown = isRecord(components) ? components['fz'] : undefined
           if (fz !== undefined && (typeof fz !== 'number' || !Number.isFinite(fz))) {
             throw new Error(
               `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
@@ -7921,29 +8144,9 @@ function resolveCaseMassSource(args: {
         }
         const mass = (force * factor) / STANDARD_GRAVITY
         if (mass === 0) continue
-        const loadMember: unknown = rawLoad['member']
-        const loadEnd: unknown = rawLoad['end']
-        if (
-          typeof loadMember !== 'number' ||
-          !Number.isInteger(loadMember) ||
-          loadMember <= 0 ||
-          (loadEnd !== 'i' && loadEnd !== 'j')
-        ) {
-          throw new Error(
-            `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
-              `施加点非法（member=${describeValue(loadMember)}、end=${describeValue(loadEnd)}）。`,
-          )
-        }
-        const anchor = resolveAnchor(
-          members,
-          context,
-          loadMember,
-          loadEnd,
-          `${entryLabel} 的节点荷载`,
-        )
         // 竖向荷载 → 质量：三个平动分量都加同一个 m（与 SAP2000 的节点质量
         // 在三个平动方向都生效一致），转动分量不加密。
-        addMass(anchor.node, [mass, mass, mass, 0, 0, 0])
+        addMass(massNode, [mass, mass, mass, 0, 0, 0])
       }
     })
   }
@@ -8052,9 +8255,9 @@ interface RigidLinkJointAnchors {
 }
 
 function deriveRigidLinks(
-  rigidLinks: readonly DocumentRigidLink[],
+  rigidLinks: readonly (DocumentRigidLink | DocumentRigidLinkV7)[],
   members: ReadonlyMap<number, StructMember>,
-  links: readonly DocumentLink[],
+  _links: readonly (DocumentLink | DocumentMemberV8)[],
   nodeIndex: ReadonlyMap<string, number>,
   tolerance: number,
   dofs: number,
@@ -8073,37 +8276,43 @@ function deriveRigidLinks(
     }
     const linkId: unknown = raw['id']
     const label = `刚性连接 ${describeValue(linkId)}`
-    const positions: unknown = raw['positions']
-    if (!Array.isArray(positions) || positions.length !== 2) {
-      throw new Error(
-        `rigid-link-positions-invalid: ${label} 的 positions 必须是两个坐标（米），` +
-          `实际 ${describeValue(positions)}。`,
-      )
-    }
-    const [first, second] = positions
-    if (!isFinitePoint3(first) || !isFinitePoint3(second)) {
-      throw new Error(
-        `rigid-link-positions-invalid: ${label} 的坐标必须是 3 个有限数（米）；` +
-          'NaN / Infinity 会让结点合并键失真。',
-      )
-    }
-
     const directJoints = jointAnchors?.joints.get(
       typeof linkId === 'number' && Number.isInteger(linkId) ? linkId : -1,
     )
+    let first: Point3 | undefined
+    let second: Point3 | undefined
+    if (directJoints === undefined) {
+      const positions: unknown = raw['positions']
+      if (!Array.isArray(positions) || positions.length !== 2) {
+        throw new Error(
+          `rigid-link-positions-invalid: ${label} 的 positions 必须是两个坐标（米），` +
+            `实际 ${describeValue(positions)}。`,
+        )
+      }
+      const [p1, p2] = positions
+      if (!isFinitePoint3(p1) || !isFinitePoint3(p2)) {
+        throw new Error(
+          `rigid-link-positions-invalid: ${label} 的坐标必须是 3 个有限数（米）；` +
+            'NaN / Infinity 会让结点合并键失真。',
+        )
+      }
+      first = p1
+      second = p2
+    }
+
     const master =
       directJoints === undefined
-        ? nodeIndex.get(nodeKey(first, tolerance))
+        ? nodeIndex.get(nodeKey(first!, tolerance))
         : jointAnchors?.nodeOf(directJoints[0])
     const slave =
       directJoints === undefined
-        ? nodeIndex.get(nodeKey(second, tolerance))
+        ? nodeIndex.get(nodeKey(second!, tolerance))
         : jointAnchors?.nodeOf(directJoints[1])
     for (const [index, node] of [master, slave].entries()) {
       if (node !== undefined) continue
       throw new Error(
         `rigid-link-anchor-missing: ${label} 的第 ${index + 1} 个端点 ` +
-          `${directJoints === undefined ? formatPoint(index === 0 ? first : second) : `（joint ${String(directJoints[index])}）`}` +
+          `${directJoints === undefined ? formatPoint(index === 0 ? first! : second!) : `（joint ${String(directJoints[index])}）`}` +
           '没有对应的派生结点；' +
           '刚性连接的两端必须落在构件端点 / 体块顶点 / Link 端点上（文档层结点是派生产物，' +
           '派生不会为孤立端点新建结点——那样两端都没有刚度，MPC 等于没连）。' +
@@ -8122,11 +8331,11 @@ function deriveRigidLinks(
 
     const kindMaster =
       directJoints === undefined
-        ? memberAnchorKindAt(first, memberList as unknown as readonly DocumentMember[], tolerance)
+        ? memberAnchorKindAt(first!, memberList as unknown as readonly DocumentMember[], tolerance)
         : jointAnchors?.kindOf(directJoints[0])
     const kindSlave =
       directJoints === undefined
-        ? memberAnchorKindAt(second, memberList as unknown as readonly DocumentMember[], tolerance)
+        ? memberAnchorKindAt(second!, memberList as unknown as readonly DocumentMember[], tolerance)
         : jointAnchors?.kindOf(directJoints[1])
     const touchesSolid = kindMaster === 'solid' || kindSlave === 'solid'
 
@@ -8172,7 +8381,7 @@ function deriveRigidLinks(
 
 function deriveLoadCases(
   input: readonly DocumentLoadCase[],
-  patterns: readonly LoadPattern[],
+  patterns: readonly (LoadPattern | LoadPatternV7)[],
   members: ReadonlyMap<number, StructMember>,
   materialByMember: ReadonlyMap<number, ResolvedMaterial>,
   /** 材料 id → SI 视图；组合截面温度荷载按分区算等效 α 时要用。 */
@@ -8232,7 +8441,7 @@ function deriveLoadCases(
     if (typeof massSourceName !== 'string' || massSourceName.length === 0) continue
     if (!massSourceByName.has(massSourceName)) massSourceByName.set(massSourceName, massSource)
   }
-  const patternByName = new Map<string, LoadPattern>()
+  const patternByName = new Map<string, LoadPattern | LoadPatternV7>()
   for (const pattern of patterns) {
     const patternName: unknown = pattern['name']
     if (typeof patternName !== 'string') continue
@@ -8496,9 +8705,9 @@ function deriveLoadCases(
       const loads =
         rawLoads === undefined
           ? []
-          : requireCollection<Load>(rawLoads, `patterns[${String(patternId)}].loads`)
+          : requireCollection<Load | LoadV7>(rawLoads, `patterns[${String(patternId)}].loads`)
 
-      for (const load of loads) {
+      for (const [loadIndex, load] of loads.entries()) {
         if (!isRecord(load)) {
           throw new Error(
             `document-malformed: 荷载样式 ${pattern.name} 里有一条荷载不是对象` +
@@ -8511,7 +8720,9 @@ function deriveLoadCases(
             appendNodalLoad(
               load,
               name,
+              pattern.id,
               pattern.name,
+              loadIndex,
               factor,
               members,
               context,
@@ -8614,7 +8825,9 @@ function deriveLoadCases(
             appendDisplacementLoad(
               load,
               name,
+              pattern.id,
               pattern.name,
+              loadIndex,
               factor,
               members,
               context,
@@ -8844,7 +9057,7 @@ function describeAvailableMembers(members: ReadonlyMap<number, StructMember>): s
 function deriveTimeSeriesFromFunctions(
   entries: readonly TimeHistoryPatternLoad[],
   caseName: string,
-  patterns: readonly LoadPattern[],
+  patterns: readonly (LoadPattern | LoadPatternV7)[],
   timeFunctions: readonly TimeFunction[],
   members: ReadonlyMap<number, StructMember>,
   context: AnchorContext,
@@ -8852,7 +9065,7 @@ function deriveTimeSeriesFromFunctions(
 ): readonly TimeSeriesLoad[] | undefined {
   if (entries.length === 0) return undefined
 
-  const patternByName = new Map<string, LoadPattern>()
+  const patternByName = new Map<string, LoadPattern | LoadPatternV7>()
   for (const pattern of patterns) {
     const name: unknown = pattern['name']
     if (typeof name !== 'string' || name.length === 0) continue
@@ -8927,7 +9140,7 @@ function deriveTimeSeriesFromFunctions(
     }
     let nodalCount = 0
     const loadCountBefore = loads.length
-    for (const load of rawLoads) {
+    for (const [loadIndex, load] of rawLoads.entries()) {
       if (!isRecord(load)) {
         throw new Error(
           `time-history-pattern-loads-invalid: ${label} 引用的荷载样式 ` +
@@ -8945,21 +9158,45 @@ function deriveTimeSeriesFromFunctions(
       }
       nodalCount += 1
 
-      const components: unknown = load['components']
-      if (!isRecord(components)) {
+      let rawComponents: unknown = load['components']
+      if (!isRecord(rawComponents)) {
         throw new Error(
           `nodal-load-invalid: ${label} 引用的样式 ${JSON.stringify(patternName)} 里有一条节点荷载缺少 ` +
-            `components（实际 ${describeValue(components)}）；请按 { fx, fy, fz, mx, my, mz } 给出。`,
+            `components（实际 ${describeValue(rawComponents)}）；请按 { fx, fy, fz, mx, my, mz } 给出。`,
         )
       }
-      // 施加点与结点荷载同一套锚定：构件端点 → 派生结点（ADR-0017 §七）。
-      const anchor = resolveAnchor(
-        members,
-        context,
-        load['member'],
-        load['end'],
-        `${label} 的节点荷载（样式 ${JSON.stringify(patternName)}）`,
-      )
+      let targetNode: number
+      if (context.v8 !== undefined && 'joint' in load) {
+        const resolved = resolveV8LoadJoint(
+          context,
+          load['joint'],
+          pattern.id,
+          loadIndex,
+          'nodal',
+          `${label} 的节点荷载（样式 ${JSON.stringify(patternName)}）`,
+        )
+        if (resolved === undefined) continue
+        targetNode = resolved.node
+        rawComponents =
+          resolved.axes === undefined
+            ? rawComponents
+            : rotateNodalComponentsToGlobal(
+                rawComponents as NodalLoadComponents,
+                resolved.axes,
+                `结点 ${resolved.joint} 的结点荷载`,
+              )
+      } else {
+        // 施加点与结点荷载同一套锚定：构件端点 → 派生结点（ADR-0017 §七）。
+        const anchor = resolveAnchor(
+          members,
+          context,
+          load['member'],
+          load['end'],
+          `${label} 的节点荷载（样式 ${JSON.stringify(patternName)}）`,
+        )
+        targetNode = anchor.node
+      }
+      const components = rawComponents as Record<string, unknown>
       for (const [dof, key] of NODAL_COMPONENT_KEYS.entries()) {
         const raw: unknown = components[key]
         if (raw === undefined) continue
@@ -8977,7 +9214,7 @@ function deriveTimeSeriesFromFunctions(
               `${key}（${formatNumber(raw)}）乘 scale（${formatNumber(scale)}）后不是有限数值。`,
           )
         }
-        appendScaledSeries(loads, waveform, anchor.node, dof, amplitude, label, dofs)
+        appendScaledSeries(loads, waveform, targetNode, dof, amplitude, label, dofs)
       }
     }
     if (nodalCount === 0) {
@@ -9066,7 +9303,7 @@ function appendScaledSeries(
 }
 
 /** 可用样式名的可读清单（错误消息里告诉用户能填什么）。 */
-function describePatternNames(patterns: readonly LoadPattern[]): string {
+function describePatternNames(patterns: readonly (LoadPattern | LoadPatternV7)[]): string {
   const names = patterns
     .map((pattern) => pattern['name'])
     .filter((name): name is string => typeof name === 'string' && name.length > 0)
@@ -9111,7 +9348,7 @@ function deriveTimeSeries(
   context: AnchorContext,
   dofs: number,
   infos: DerivationInfo[],
-  patterns: readonly LoadPattern[],
+  patterns: readonly (LoadPattern | LoadPatternV7)[],
   timeFunctions: readonly TimeFunction[],
 ): readonly TimeSeriesLoad[] | undefined {
   // 只有 time-history 工况带时程输入；其它类型即使给了也不会被读成时程荷载。
@@ -9778,7 +10015,7 @@ function expandStagedGroupReferences(
   loadCases: readonly DocumentLoadCase[],
   members: readonly StructMember[],
   groups: readonly Group[],
-  links: readonly DocumentLink[],
+  links: readonly (DocumentLink | DocumentMemberV8)[],
 ): StagedGroupExpansion {
   const stagedIndexes: number[] = []
   for (const [index, loadCase] of loadCases.entries()) {
@@ -10077,7 +10314,7 @@ interface StageBuildContext {
   readonly materialByMember: ReadonlyMap<number, ResolvedMaterial>
   /** 材料 id → SI 视图；阶段温度荷载按组合截面的分区算等效 α 时需要。 */
   readonly materialById: ReadonlyMap<string, ResolvedMaterial>
-  readonly patterns: readonly LoadPattern[]
+  readonly patterns: readonly (LoadPattern | LoadPatternV7)[]
   readonly memberToElements: ReadonlyMap<number, readonly number[]>
   readonly memberToNodes: ReadonlyMap<number, readonly number[]>
   readonly elementRatios: ReadonlyMap<number, readonly [number, number]>
@@ -10087,6 +10324,7 @@ interface StageBuildContext {
   readonly loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>
   readonly anchorContext: AnchorContext
   readonly supports: readonly Support[]
+  readonly v8Joints?: readonly Joint[]
   /** 派生警告收集器（阶段自重的空操作警告追加到这里）。 */
   readonly warnings: DerivationWarning[]
 }
@@ -10249,7 +10487,7 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
   /** 第 1 阶段激活的构件 id。 */
   const stageOneMembers = new Set<number>()
   /** 样式 id → 样式；阶段引用悬空必须在派生期显式失败（不静默丢荷载）。 */
-  const patternById = new Map<number, LoadPattern>()
+  const patternById = new Map<number, LoadPattern | LoadPatternV7>()
   for (const pattern of ctx.patterns) {
     if (!patternById.has(pattern.id)) patternById.set(pattern.id, pattern)
   }
@@ -10429,32 +10667,61 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
   }
 
   // ── 支座：v1 全部第 1 阶段生效、且不允许沉降 ────────────────────
-  for (const support of ctx.supports) {
-    const target: unknown = support.target
-    if (isRecord(target) && target['kind'] === 'member-end') {
-      const rawMember: unknown = target['member']
-      if (
-        typeof rawMember === 'number' &&
-        Number.isInteger(rawMember) &&
-        !stageOneMembers.has(rawMember)
-      ) {
+  if (ctx.v8Joints !== undefined) {
+    const stageOneNodeIds = new Set<number>()
+    for (const memberId of stageOneMembers) {
+      for (const nodeId of ctx.memberToNodes.get(memberId) ?? []) stageOneNodeIds.add(nodeId)
+    }
+    for (const joint of ctx.v8Joints) {
+      if (joint.support === undefined) continue
+      const nodeId = ctx.anchorContext.jointNodes?.get(joint.id)
+      if (nodeId !== undefined && !stageOneNodeIds.has(nodeId)) {
         throw new Error(
-          `stage-support-inactive: 支座 ${support.id} 锚固在构件 ${rawMember} 上，但该构件不在第 1 个阶段激活；` +
+          `stage-support-inactive: 支座 ${joint.id} 所在结点 ${nodeId} 不在第 1 个阶段激活；` +
             'v1 不支持临时支座 / 支座拆除 / 体系转换，支座必须从第 1 阶段起生效。',
         )
       }
+      const rawSettlement: unknown = joint.support.settlement
+      if (
+        Array.isArray(rawSettlement) &&
+        (rawSettlement as readonly unknown[]).some(
+          (value) => typeof value === 'number' && value !== 0,
+        )
+      ) {
+        throw new Error(
+          `stage-settlement: 支座 ${joint.id} 有非零沉降，但 v1 不支持"在某一阶段施加强制位移"；` +
+            '请把沉降置 0，或删除 documentStages 做一次性分析。',
+        )
+      }
     }
-    const rawSettlement: unknown = support.settlement
-    if (
-      Array.isArray(rawSettlement) &&
-      (rawSettlement as readonly unknown[]).some(
-        (value) => typeof value === 'number' && value !== 0,
-      )
-    ) {
-      throw new Error(
-        `stage-settlement: 支座 ${support.id} 有非零沉降，但 v1 不支持"在某一阶段施加强制位移"；` +
-          '请把沉降置 0，或删除 documentStages 做一次性分析。',
-      )
+  } else {
+    for (const support of ctx.supports) {
+      const target: unknown = support.target
+      if (isRecord(target) && target['kind'] === 'member-end') {
+        const rawMember: unknown = target['member']
+        if (
+          typeof rawMember === 'number' &&
+          Number.isInteger(rawMember) &&
+          !stageOneMembers.has(rawMember)
+        ) {
+          throw new Error(
+            `stage-support-inactive: 支座 ${support.id} 锚固在构件 ${rawMember} 上，但该构件不在第 1 个阶段激活；` +
+              'v1 不支持临时支座 / 支座拆除 / 体系转换，支座必须从第 1 阶段起生效。',
+          )
+        }
+      }
+      const rawSettlement: unknown = support.settlement
+      if (
+        Array.isArray(rawSettlement) &&
+        (rawSettlement as readonly unknown[]).some(
+          (value) => typeof value === 'number' && value !== 0,
+        )
+      ) {
+        throw new Error(
+          `stage-settlement: 支座 ${support.id} 有非零沉降，但 v1 不支持"在某一阶段施加强制位移"；` +
+            '请把沉降置 0，或删除 documentStages 做一次性分析。',
+        )
+      }
     }
   }
 
@@ -10780,6 +11047,18 @@ interface DerivationJoints {
    * 用独立命名空间 `an:<n>`：编号从 `maxJointId + 1` 起，永不与 joint id 冲突。
    */
   readonly maxJointId: number
+  readonly jointsList: readonly Joint[]
+  readonly axesById: ReadonlyMap<number, LocalAxes>
+  readonly solidOnlyJoints: ReadonlySet<number>
+  readonly frameJoints: ReadonlySet<number>
+}
+
+interface InternalDerivationSource
+  extends Omit<DerivationSource, 'links' | 'rigidLinks' | 'patterns' | 'supports'> {
+  readonly supports?: readonly Support[]
+  readonly links?: readonly (DocumentLink | DocumentMemberV8)[]
+  readonly rigidLinks?: readonly (DocumentRigidLink | DocumentRigidLinkV7)[]
+  readonly patterns?: readonly (LoadPattern | LoadPatternV7)[]
 }
 
 /** 内部派生实现的返回：结果 + v7 的 joint → 分析结点登记表（v6 为空）。 */
@@ -10854,14 +11133,14 @@ export function deriveAnalysisModel(
 
 /** {@link deriveAnalysisModel} 与 {@link deriveAnalysisModelV8} 共用的实现。 */
 function deriveInternal(
-  documentV4: DerivationSource,
+  documentV4: InternalDerivationSource,
   rules: DerivationRules,
   joints?: DerivationJoints,
 ): InternalDerivation {
   // ADR-0024 P2：**不再投影**。v4 文档的 `loadCases` / `loadCombinations` /
   // `analysisConfig` 直接就是派生输入——每条工况自带类型与专属参数，
   // 派生把它们原样搬进 IR 的 `AnalysisCase`（见 deriveLoadCases）。
-  const model: DerivationDocument = documentV4
+  const model: InternalDerivationSource = documentV4
   const dofs = resolveDofs(rules)
   const members = requireCollection<StructMember>(model.members, 'members')
   // 四族截面是**独立集合**（ADR-0059 / P4-A）：frame → frameSections，
@@ -10905,14 +11184,18 @@ function deriveInternal(
     model.supports === undefined ? [] : requireCollection<Support>(model.supports, 'supports')
   // Link 是独立实体（不是构件）：缺失 = 没有 Link，与旧文档的派生结果逐位一致。
   const links =
-    model.links === undefined ? [] : requireCollection<DocumentLink>(model.links, 'links')
+    model.links === undefined
+      ? []
+      : requireCollection<DocumentLink | DocumentMemberV8>(model.links, 'links')
   // 刚性连接（P5.2）：同样是可选字段，缺省 = 没有 MPC，旧文档逐位不变。
   const rigidLinks =
     model.rigidLinks === undefined
       ? []
-      : requireCollection<DocumentRigidLink>(model.rigidLinks, 'rigidLinks')
+      : requireCollection<DocumentRigidLink | DocumentRigidLinkV7>(model.rigidLinks, 'rigidLinks')
   const patterns =
-    model.patterns === undefined ? [] : requireCollection<LoadPattern>(model.patterns, 'patterns')
+    model.patterns === undefined
+      ? []
+      : requireCollection<LoadPattern | LoadPatternV7>(model.patterns, 'patterns')
   // 时程函数是**可选**字段：旧文档没有它，legacy 内联波形照常派生。
   const timeFunctions =
     model.timeFunctions === undefined
@@ -12153,7 +12436,8 @@ function deriveInternal(
   for (const link of links) {
     // 派生是公开入口（AGENTS §3），不能假设文档校验器已经跑过；畸形输入在这里
     // 显式失败并点名原因，而不是让后续 nodeKey / 刚度访问抛原生 TypeError。
-    assertDocumentLink(link)
+    const linkJoints = joints?.linkJointIds.get(link.id)
+    assertDocumentLink(link, linkJoints !== undefined)
     if (linkIds.has(link.id)) {
       throw new Error(
         `link-duplicate: Link id ${link.id} 重复；结果标注与外部引用都按 Link id 定位，` +
@@ -12161,16 +12445,19 @@ function deriveInternal(
       )
     }
     linkIds.add(link.id)
-    const [p1, p2] = link.positions
-    // v7：link 是构件，两端按 joint 身份落结点（坐标只用于 v6 兼容）。
-    const linkJoints = joints?.linkJointIds.get(link.id)
-    const n1 = linkJoints === undefined ? nodeOf(p1) : jointNodeOf(linkJoints[0])
-    const n2 = linkJoints === undefined ? nodeOf(p2) : jointNodeOf(linkJoints[1])
+    const n1 =
+      linkJoints === undefined
+        ? nodeOf((link as DocumentLink).positions[0])
+        : jointNodeOf(linkJoints[0])
+    const n2 =
+      linkJoints === undefined
+        ? nodeOf((link as DocumentLink).positions[1])
+        : jointNodeOf(linkJoints[1])
     if (joints !== undefined) linkNodes.set(link.id, [n1, n2])
     elementId += 1
     // props 键与内核 addLink 的参数逐位同名（k1..k6），顺序/单位见
     // `LINK_STIFFNESS_KEYS`：k1..k3 平动 N/m、k4..k6 转动 N·m/rad，全局坐标。
-    const [k1, k2, k3, k4, k5, k6] = link.stiffness
+    const [k1, k2, k3, k4, k5, k6] = link.stiffness!
     elements.push({
       id: elementId,
       type: LINK_ELEMENT_TYPE.id,
@@ -12332,6 +12619,8 @@ function deriveInternal(
 
   // 锚点只在**已派生出的结点**里找（nodeIndex 的键就是结点合并键），
   // 不因为一条支座/荷载声明就新建结点。
+  const warnedSkipped = new Set<string>()
+  const skippedWarnings: DerivationWarning[] = []
   const anchorContext: AnchorContext = {
     nodeIndex,
     tolerance: rules.nodeTolerance,
@@ -12341,9 +12630,28 @@ function deriveInternal(
           exactNodeIndex: nodeIndex,
           memberJointIds: joints.memberJointIds,
           jointNodes,
+          v8: {
+            axesById: joints.axesById,
+            solidOnlyJoints: joints.solidOnlyJoints,
+            frameJoints: joints.frameJoints,
+            warnedSkipped,
+            skippedWarnings,
+          },
         }),
   }
-  const { restraints, nodeAxes } = deriveRestraints(supports, memberById, anchorContext, dofs)
+  const { restraints, nodeAxes } =
+    joints === undefined
+      ? deriveRestraints(supports, memberById, anchorContext, dofs)
+      : {
+          restraints: deriveJointRestraints(
+            joints.jointsList,
+            jointNodes,
+            joints.solidOnlyJoints,
+            dofs,
+            warnings,
+          ),
+          nodeAxes: [] as readonly NodeLocalAxes[],
+        }
   // 刚性连接（P5.2 / ADR-0040）：两端坐标落到**已派生结点**上，逐自由度生成 MPC。
   // 必须在剔除孤立结点之后派生——结点号已重排定稿，MPC 引用才不会指向旧编号。
   const mpcs = deriveRigidLinks(
@@ -12562,9 +12870,11 @@ function deriveInternal(
         loadOnlyCorners,
         anchorContext,
         supports,
+        ...(joints === undefined ? {} : { v8Joints: joints.jointsList }),
         warnings,
       })
   }
+  if (skippedWarnings.length > 0) warnings.unshift(...skippedWarnings)
 
   return {
     result: {
@@ -12618,39 +12928,156 @@ function segmentParameterOf(point: Point3, start: Point3, end: Point3): number |
  * t 严格落在 (0,1) 且按升序；这里再排序 / 按精确值去重一次，让手写 v7 文档在
  * 跳过校验时也尽量确定性（真正的非法输入由派生几何检查显式失败）。
  */
-function buildDerivationJoints(documentV8: ProjectDocumentV8): DerivationJoints {
+function buildDerivationJoints(documentV8: ProjectDocumentV8): {
+  readonly joints: DerivationJoints
+  readonly members: readonly StructMember[]
+  readonly links: readonly DocumentMemberV8[]
+} {
   const coordsById = new Map<number, Point3>()
+  const axesById = new Map<number, LocalAxes>()
   let maxJointId = 0
   for (const joint of documentV8.joints) {
     coordsById.set(joint.id, joint.coords)
     if (joint.id > maxJointId) maxJointId = joint.id
+    if (joint.csys !== undefined) axesById.set(joint.id, joint.csys)
   }
+
+  const issues: DocumentIssue[] = []
+  const coordsOf = (member: ProjectDocumentV8['members'][number]): readonly Point3[] | undefined => {
+    const coords: Point3[] = []
+    for (const entry of member.joints) {
+      const point = coordsById.get(entry)
+      if (point === undefined) return undefined
+      coords.push(point)
+    }
+    return coords
+  }
+
+  const members: StructMember[] = []
+  const links: DocumentMemberV8[] = []
   const memberJointIds = new Map<number, readonly number[]>()
   const interiorJoints = new Map<number, readonly InteriorJointSplit[]>()
   const linkJointIds = new Map<number, readonly [number, number]>()
+  const solidTouched = new Set<number>()
+  const nonSolidTouched = new Set<number>()
+  const frameJoints = new Set<number>()
+
   for (const member of documentV8.members) {
-    // 直接引用文档的 joints 数组（不复制）：v7 文档按不可变数据处理。
     const memberJoints = member.joints
+    if (member.kind === 'solid') {
+      for (const jointId of memberJoints) solidTouched.add(jointId)
+    } else {
+      for (const jointId of memberJoints) nonSolidTouched.add(jointId)
+      if (member.kind === 'frame') {
+        for (const jointId of memberJoints) frameJoints.add(jointId)
+      }
+    }
+
     if (member.kind === 'link') {
-      const first = memberJoints[0]
-      const second = memberJoints[1]
-      if (first !== undefined && second !== undefined) linkJointIds.set(member.id, [first, second])
+      const first = memberJoints[0] === undefined ? undefined : coordsById.get(memberJoints[0])
+      const last = memberJoints[1] === undefined ? undefined : coordsById.get(memberJoints[1])
+      if (first === undefined || last === undefined) {
+        issues.push({
+          code: 'view-link-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（link）的 joints 不足 2 个 / 引用了不存在的 joint。`,
+          subject: member.id,
+        })
+        continue
+      }
+      linkJointIds.set(member.id, [memberJoints[0]!, memberJoints[1]!])
+      links.push(member)
       continue
     }
+
     memberJointIds.set(member.id, memberJoints)
+    if (member.kind === 'surface') {
+      if (memberJoints.length !== 3 && memberJoints.length !== 4) {
+        issues.push({
+          code: 'view-surface-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（surface）的 joints 个数是 ${memberJoints.length}，v6 派生只接受 3 / 4 个角点。`,
+          subject: member.id,
+        })
+        continue
+      }
+      const corners = coordsOf(member)
+      const first = corners?.[0]
+      const third = corners?.[2]
+      if (corners === undefined || first === undefined || third === undefined) {
+        issues.push({
+          code: 'view-member-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（surface）的 joints 引用了不存在的 joint。`,
+          subject: member.id,
+        })
+        continue
+      }
+      members.push({
+        ...(member as unknown as Omit<StructMember, 'points' | 'corners'>),
+        points: [first, third],
+        corners,
+      } as unknown as StructMember)
+      continue
+    }
+
+    if (member.kind === 'solid') {
+      if (memberJoints.length !== 4 && memberJoints.length !== 8) {
+        issues.push({
+          code: 'view-solid-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（solid）的 joints 个数是 ${memberJoints.length}，v6 派生只接受 4 / 8 个顶点。`,
+          subject: member.id,
+        })
+        continue
+      }
+      const vertices = coordsOf(member)
+      const first = vertices?.[0]
+      const last = vertices?.[vertices.length - 1]
+      if (vertices === undefined || first === undefined || last === undefined) {
+        issues.push({
+          code: 'view-member-joints-invalid',
+          severity: 'error',
+          message: `构件 ${member.id}（solid）的 joints 引用了不存在的 joint。`,
+          subject: member.id,
+        })
+        continue
+      }
+      members.push({
+        ...(member as unknown as Omit<StructMember, 'points' | 'vertices'>),
+        points: [first, last],
+        vertices,
+      } as unknown as StructMember)
+      continue
+    }
+
+    // frame / cable（与未知 kind：带出首末端点给 DerivationRules / defaultSectionFrame）。
+    const startJoint = memberJoints[0]
+    const endJoint = memberJoints[memberJoints.length - 1]
+    const first = startJoint === undefined ? undefined : coordsById.get(startJoint)
+    const last = endJoint === undefined ? undefined : coordsById.get(endJoint)
+    if (memberJoints.length < 2 || first === undefined || last === undefined) {
+      issues.push({
+        code: 'view-frame-joints-invalid',
+        severity: 'error',
+        message: `构件 ${member.id}（${member.kind}）的 joints 少于 2 个 / 引用了不存在的 joint。`,
+        subject: member.id,
+      })
+      continue
+    }
+    members.push({
+      ...(member as unknown as Omit<StructMember, 'points'>),
+      points: [first, last],
+    } as unknown as StructMember)
+
     if (member.kind !== 'frame') continue
     const rawInterior = member.interiorJoints
     if (rawInterior === undefined || rawInterior.length === 0) continue
-    const startJoint = memberJoints[0]
-    const endJoint = memberJoints[memberJoints.length - 1]
-    const start = startJoint === undefined ? undefined : coordsById.get(startJoint)
-    const end = endJoint === undefined ? undefined : coordsById.get(endJoint)
-    if (start === undefined || end === undefined) continue
     const splits: InteriorJointSplit[] = []
     for (const joint of rawInterior) {
       const point = coordsById.get(joint)
       if (point === undefined) continue
-      const at = segmentParameterOf(point, start, end)
+      const at = segmentParameterOf(point, first, last)
       if (at === undefined) continue
       splits.push({ joint, at })
     }
@@ -12663,17 +13090,35 @@ function buildDerivationJoints(documentV8: ProjectDocumentV8): DerivationJoints 
     }
     interiorJoints.set(member.id, ordered)
   }
+
+  if (issues.some((issue) => issue.severity === 'error')) {
+    throw v8DerivationFailure('project', issues)
+  }
+
+  const solidOnlyJoints = new Set<number>()
+  for (const jointId of solidTouched) {
+    if (!nonSolidTouched.has(jointId)) solidOnlyJoints.add(jointId)
+  }
+
   const rigidLinkJointIds = new Map<number, readonly [number, number]>()
   for (const link of documentV8.rigidLinks ?? []) {
     rigidLinkJointIds.set(link.id, [link.master, link.slave])
   }
   return {
-    coordsById,
-    memberJointIds,
-    interiorJoints,
-    linkJointIds,
-    rigidLinkJointIds,
-    maxJointId,
+    joints: {
+      coordsById,
+      memberJointIds,
+      interiorJoints,
+      linkJointIds,
+      rigidLinkJointIds,
+      maxJointId,
+      jointsList: documentV8.joints,
+      axesById,
+      solidOnlyJoints,
+      frameJoints,
+    },
+    members,
+    links,
   }
 }
 
@@ -12714,319 +13159,6 @@ function rotateNodalComponentsToGlobal(
     my: moment[1],
     mz: moment[2],
   }
-}
-
-/**
- * v7 → 派生输入（v6 形状）的**专用投影**。
- *
- * 与通用视图 {@link toV6View} 的差别只在"派生不需要的东西不做"：
- *  - 不需要 `isolatedNodes`（派生不读它）、`guid` / `nextId` 等文档元数据；
- *  - 只按**真正被支座 / 结点荷载引用的 joint** 建"joint → 构件端点"反查表，
- *    而不是给每个 joint 都登记一次；
- *  - `groups` 原样透传（派生只用 `memberIds` 做施工阶段按组展开，`jointIds`
- *    是 v6 视图才需要的坐标投影）。
- *
- * 这不是"两份投影实现"：通用视图仍由契约包 `toV6View` 提供（界面 / 验收脚本用），
- * 这里是派生链的窄接口，投影规则（面 `points = [c0, c2]`、体块回退到 vertices）
- * 与它逐条一致。10 万构件上省掉约 100 ms 的纯视图开销。
- *
- * @throws v7 文档里支座 / 结点荷载锚在"不是任何构件端点"的 joint 上时——
- *         v6 派生没有对应的锚点形状，必须显式失败，不能静默丢掉一条约束 / 荷载。
- */
-function derivationDocumentFromV8(
-  documentV8: ProjectDocumentV8,
-): { readonly document: DerivationSource; readonly warnings: readonly DerivationWarning[] } {
-  const jointById = new Map<number, Point3>()
-  /**
-   * 投影期跳过的锚点（支座 / 结点荷载 / 强制位移）：
-   *
-   * 派生链读的是 v6 形状，而 v6 只认"构件端点"锚点。v7 里结点可以因为**删构件**
-   * 或手工建点而暂时不属于任何构件——这类结点不进分析 IR，锚在上面的约束 / 荷载
-   * 也就没有自由度可作用。以前这里**抛错**，后果是整份文档派生不出来（视口空白）；
-   * 现在改成**跳过 + 警告**：其余构件照常派生，用户补一根构件后约束自动重新生效
-   * （文档数据一个字都不丢）。
-   */
-  const skippedAnchors: DerivationWarning[] = []
-  /** joint id → 局部轴基（v7 的轴挂在结点上：`Joint.csys`）。 */
-  const axesById = new Map<number, LocalAxes>()
-  for (const joint of documentV8.joints) {
-    jointById.set(joint.id, joint.coords)
-    if (joint.csys !== undefined) axesById.set(joint.id, joint.csys)
-  }
-  const issues: DocumentIssue[] = []
-  const coordsOf = (member: ProjectDocumentV8['members'][number]): readonly Point3[] | undefined => {
-    const coords: Point3[] = []
-    for (const entry of member.joints) {
-      const point = jointById.get(entry)
-      if (point === undefined) return undefined
-      coords.push(point)
-    }
-    return coords
-  }
-
-  // 只有支座与结点 / 强制位移荷载需要"joint → 构件端点"的反查。
-  const neededJoints = new Set<number>()
-  for (const joint of documentV8.joints) {
-    if (joint.support !== undefined) neededJoints.add(joint.id)
-  }
-  for (const pattern of documentV8.patterns) {
-    for (const load of pattern.loads) {
-      if (load.kind !== 'nodal' && load.kind !== 'displacement') continue
-      neededJoints.add(load.joint)
-    }
-  }
-  const anchorByJoint = new Map<number, { readonly member: number; readonly end: MemberEnd }>()
-  const considerAnchor = (joint: number | undefined, member: number, end: MemberEnd): void => {
-    if (joint === undefined || !neededJoints.has(joint)) return
-    const previous = anchorByJoint.get(joint)
-    if (
-      previous === undefined ||
-      member < previous.member ||
-      (member === previous.member && end === 'i' && previous.end === 'j')
-    ) {
-      anchorByJoint.set(joint, { member, end })
-    }
-  }
-
-  const members: StructMember[] = []
-  const links: DocumentLink[] = []
-  for (const member of documentV8.members) {
-    const memberJoints = member.joints
-    if (member.kind === 'link') {
-      const first = memberJoints[0] === undefined ? undefined : jointById.get(memberJoints[0])
-      const last = memberJoints[1] === undefined ? undefined : jointById.get(memberJoints[1])
-      if (first === undefined || last === undefined) {
-        issues.push({
-          code: 'view-link-joints-invalid',
-          severity: 'error',
-          message: `构件 ${member.id}（link）的 joints 不足 2 个 / 引用了不存在的 joint。`,
-          subject: member.id,
-        })
-        continue
-      }
-      // `joints` / `interiorJoints` / `kind: 'link'` 是多出来的键，派生层不读。
-      links.push({
-        ...(member as unknown as Omit<DocumentLink, 'positions' | 'stiffness'>),
-        positions: [first, last],
-        stiffness: (member.stiffness ?? [0, 0, 0, 0, 0, 0]) as DocumentLink['stiffness'],
-      })
-      continue
-    }
-    if (member.kind === 'surface') {
-      if (memberJoints.length !== 3 && memberJoints.length !== 4) {
-        issues.push({
-          code: 'view-surface-joints-invalid',
-          severity: 'error',
-          message: `构件 ${member.id}（surface）的 joints 个数是 ${memberJoints.length}，v6 派生只接受 3 / 4 个角点。`,
-          subject: member.id,
-        })
-        continue
-      }
-      const corners = coordsOf(member)
-      const first = corners?.[0]
-      const third = corners?.[2]
-      if (corners === undefined || first === undefined || third === undefined) {
-        issues.push({
-          code: 'view-member-joints-invalid',
-          severity: 'error',
-          message: `构件 ${member.id}（surface）的 joints 引用了不存在的 joint。`,
-          subject: member.id,
-        })
-        continue
-      }
-      members.push({
-        ...(member as unknown as Omit<StructMember, 'points' | 'corners'>),
-        points: [first, third],
-        corners,
-      } as unknown as StructMember)
-      considerAnchor(memberJoints[0], member.id, 'i')
-      considerAnchor(memberJoints[2], member.id, 'j')
-      continue
-    }
-    if (member.kind === 'solid') {
-      if (memberJoints.length !== 4 && memberJoints.length !== 8) {
-        issues.push({
-          code: 'view-solid-joints-invalid',
-          severity: 'error',
-          message: `构件 ${member.id}（solid）的 joints 个数是 ${memberJoints.length}，v6 派生只接受 4 / 8 个顶点。`,
-          subject: member.id,
-        })
-        continue
-      }
-      const vertices = coordsOf(member)
-      const first = vertices?.[0]
-      const last = vertices?.[vertices.length - 1]
-      if (vertices === undefined || first === undefined || last === undefined) {
-        issues.push({
-          code: 'view-member-joints-invalid',
-          severity: 'error',
-          message: `构件 ${member.id}（solid）的 joints 引用了不存在的 joint。`,
-          subject: member.id,
-        })
-        continue
-      }
-      members.push({
-        ...(member as unknown as Omit<StructMember, 'points' | 'vertices'>),
-        points: [first, last],
-        vertices,
-      } as unknown as StructMember)
-      considerAnchor(memberJoints[0], member.id, 'i')
-      considerAnchor(memberJoints[memberJoints.length - 1], member.id, 'j')
-      continue
-    }
-    // frame（与未知 kind：按 frame 形状投影，让派生层报未知种类）。
-    const startJoint = memberJoints[0]
-    const endJoint = memberJoints[memberJoints.length - 1]
-    const first = startJoint === undefined ? undefined : jointById.get(startJoint)
-    const last = endJoint === undefined ? undefined : jointById.get(endJoint)
-    if (memberJoints.length < 2 || first === undefined || last === undefined) {
-      issues.push({
-        code: 'view-frame-joints-invalid',
-        severity: 'error',
-        message: `构件 ${member.id}（frame）的 joints 少于 2 个 / 引用了不存在的 joint。`,
-        subject: member.id,
-      })
-      continue
-    }
-    members.push({
-      ...(member as unknown as Omit<StructMember, 'points'>),
-      points: [first, last],
-    } as unknown as StructMember)
-    considerAnchor(memberJoints[0], member.id, 'i')
-    considerAnchor(memberJoints[memberJoints.length - 1], member.id, 'j')
-  }
-
-  const anchorOrNull = (
-    joint: number,
-  ): { member: number; end: MemberEnd } | undefined => anchorByJoint.get(joint)
-
-  // 支座是结点属性（ADR-0057）：来源是 `joints[].support`，不再有独立支座实体。
-  // 合成一条 v6 形状的 `Support` 只是"喂给共用派生链"的载体：局部轴**不**写回
-  // 支座（由 v7 入口汇总成 IR `nodeAxes`），id 用 joint id（一个结点至多一条支座，
-  // 天然唯一；错误消息里的"支座 N"即该结点）。
-  const supports: Support[] = []
-  for (const joint of documentV8.joints) {
-    const support = joint.support
-    if (support === undefined) continue
-    const anchor = anchorOrNull(joint.id)
-    if (anchor === undefined) {
-      skippedAnchors.push({
-        code: 'anchor-not-on-member-endpoint',
-        message:
-          `结点 ${joint.id} 的支座被跳过：该结点不属于任何构件（孤立 / 只被内部连接点引用），` +
-          '不进分析 IR，支座没有自由度可约束。给该结点接一根构件后支座自动生效；' +
-          '这条只是跳过，文档里的支座没有被删除。',
-      })
-      continue
-    }
-    supports.push({
-      id: joint.id,
-      target: { kind: 'member-end', ...anchor },
-      preset: support.preset,
-      ...(support.fixed === undefined ? {} : { fixed: support.fixed }),
-      ...(support.springs === undefined ? {} : { springs: support.springs }),
-      ...(support.settlement === undefined ? {} : { settlement: support.settlement }),
-    })
-  }
-
-  const patterns: LoadPattern[] = []
-  for (const pattern of documentV8.patterns) {
-    const loads: Load[] = []
-    for (const [index, load] of pattern.loads.entries()) {
-      if (load.kind !== 'nodal' && load.kind !== 'displacement') {
-        loads.push(load as Load)
-        continue
-      }
-      const anchor = anchorOrNull(load.joint)
-      if (anchor === undefined) {
-        skippedAnchors.push({
-          code: 'anchor-not-on-member-endpoint',
-          message:
-            `荷载样式 ${pattern.id} 的 loads[${index}]（${load.kind}）被跳过：` +
-            `锚定的结点 ${load.joint} 不属于任何构件（孤立 / 只被内部连接点引用），` +
-            '不进分析 IR。给该结点接一根构件后这条荷载自动生效；文档里的荷载行没有被删除。',
-        })
-        continue
-      }
-      if (load.kind === 'nodal') {
-        // 结点荷载分量在投影时旋转到全局（IR 的 `LoadEntry` 恒全局）；
-        // `direction: 'gravity'` 没有分量、也不受 `csys` 影响，原样透传。
-        const components =
-          load.direction === 'gravity'
-            ? load.components
-            : rotateNodalComponentsToGlobal(
-                load.components,
-                axesById.get(load.joint),
-                `结点 ${load.joint} 的结点荷载`,
-              )
-        loads.push({
-          kind: 'nodal',
-          member: anchor.member,
-          end: anchor.end,
-          ...(components === undefined ? {} : { components }),
-          ...(load.direction === undefined ? {} : { direction: load.direction }),
-          ...(load.q === undefined ? {} : { q: load.q }),
-        })
-        continue
-      }
-      // 强制位移**原样透传**：v6 形状只负责把分量带到 IR，局部语义由内核按
-      // `nodeAxes` 解释。这里旋转一次、内核再转一次就错两次（ADR-0057 §4）。
-      loads.push({
-        kind: 'displacement',
-        member: anchor.member,
-        end: anchor.end,
-        components: load.components,
-      })
-    }
-    const { loads: _loads, ...rest } = pattern
-    void _loads
-    patterns.push({ ...rest, loads } as LoadPattern)
-  }
-
-  const rigidLinks: DocumentRigidLink[] = []
-  for (const link of documentV8.rigidLinks ?? []) {
-    const master = jointById.get(link.master)
-    const slave = jointById.get(link.slave)
-    if (master === undefined || slave === undefined) {
-      issues.push({
-        code: 'view-rigid-link-joint-missing',
-        severity: 'error',
-        message: `刚性连接 ${link.id} 的 master / slave joint 不存在。`,
-        subject: link.id,
-      })
-      continue
-    }
-    const { master: _master, slave: _slave, ...rest } = link
-    void _master
-    void _slave
-    rigidLinks.push({ ...rest, positions: [master, slave] })
-  }
-
-  if (issues.some((issue) => issue.severity === 'error')) {
-    throw v8DerivationFailure('project', issues)
-  }
-
-  const projected: DerivationSource = {
-    name: documentV8.name,
-    members,
-    frameSections: documentV8.frameSections,
-    surfaceSections: documentV8.surfaceSections,
-    solidSections: documentV8.solidSections,
-    cableSections: documentV8.cableSections,
-    materials: documentV8.materials,
-    groups: documentV8.groups as unknown as readonly Group[],
-    supports,
-    ...(links.length === 0 ? {} : { links }),
-    ...(rigidLinks.length === 0 ? {} : { rigidLinks }),
-    patterns,
-    timeFunctions: documentV8.timeFunctions,
-    massSources: documentV8.massSources,
-    responseSpectra: documentV8.responseSpectra,
-    loadCases: documentV8.loadCases,
-    loadCombinations: documentV8.loadCombinations,
-    analysisConfig: documentV8.analysisConfig,
-  } as unknown as DerivationSource
-  return { document: projected, warnings: skippedAnchors }
 }
 
 /** v7 校验 / 投影错误的统一措辞：列前几条，说清下一步。 */
@@ -13119,15 +13251,30 @@ export function deriveAnalysisModelV8(
     const report = validateProjectDocumentV8(documentV8)
     if (!report.ok) throw v8DerivationFailure('validate', report.issues)
   }
-  // 几何 / 锚点投影：v7 的 members 只存 joints，派生实现读的是 v6 形状的
-  // `points / corners / vertices` 与 `{kind:'member-end'}` 锚点。投影不丢信息
-  // （v7 有 error 时上面已经拒绝）；`interiorJoints` 不在 v6 形状里，由
-  // `buildDerivationJoints` 单独携带。
-  const projection = derivationDocumentFromV8(documentV8)
-  const joints = buildDerivationJoints(documentV8)
-  const internal = deriveInternal(projection.document, rules, joints)
-  // v7 的局部轴不在 v6 形状的 support 上（投影时已刻意不写回），派生链看不到；
-  // 这里按 joint id 汇总成 IR `nodeAxes` 再附加，并补跑一次互斥守卫。
+  const { joints, members, links } = buildDerivationJoints(documentV8)
+  const v8Source: InternalDerivationSource = {
+    name: documentV8.name,
+    members,
+    frameSections: documentV8.frameSections,
+    surfaceSections: documentV8.surfaceSections,
+    solidSections: documentV8.solidSections,
+    cableSections: documentV8.cableSections,
+    materials: documentV8.materials,
+    groups: documentV8.groups as unknown as readonly Group[],
+    supports: [],
+    ...(links.length === 0 ? {} : { links }),
+    ...(documentV8.rigidLinks === undefined || documentV8.rigidLinks.length === 0
+      ? {}
+      : { rigidLinks: documentV8.rigidLinks }),
+    patterns: documentV8.patterns,
+    ...(documentV8.timeFunctions === undefined ? {} : { timeFunctions: documentV8.timeFunctions }),
+    ...(documentV8.massSources === undefined ? {} : { massSources: documentV8.massSources }),
+    ...(documentV8.responseSpectra === undefined ? {} : { responseSpectra: documentV8.responseSpectra }),
+    loadCases: documentV8.loadCases,
+    loadCombinations: documentV8.loadCombinations,
+    analysisConfig: documentV8.analysisConfig,
+  }
+  const internal = deriveInternal(v8Source, rules, joints)
   const nodeAxes = nodeAxesFromV8(documentV8, internal.jointNodes)
   const result = withNodeAxes(internal.result, nodeAxes)
   assertNodeAxesCompatible(result.model.elements, nodeAxes)
@@ -13143,9 +13290,6 @@ export function deriveAnalysisModelV8(
     if (nodeId === undefined) continue
     jointToAnalysisNodes.set(joint, [{ nodeId, weight: 1 }])
   }
-  // 构件 → 分析结点：与 `memberToNodes` 同值；Link 构件也在这里补齐
-  // （v6 的 Link 不是构件，所以 `memberToNodes` 不含它）。没有 Link 时直接
-  // 复用同一份 Map——两张表的语义完全相同，复制 10 万项只会白付一次分配。
   let memberToAnalysisNodes: ReadonlyMap<number, readonly number[]> = result.memberToNodes
   if (internal.linkNodes.size > 0) {
     const withLinks = new Map<number, readonly number[]>(result.memberToNodes)
@@ -13156,11 +13300,6 @@ export function deriveAnalysisModelV8(
   }
   return {
     ...result,
-    // 投影期跳过的孤立锚点必须一路传到调用方（结果标签 / 计算书要能披露
-    // "这条约束没参与分析"）——跳过而不报 = 静默降级，正是契约禁止的。
-    ...(projection.warnings.length === 0
-      ? {}
-      : { warnings: [...projection.warnings, ...result.warnings] }),
     elementToMember,
     jointToAnalysisNodes,
     memberToAnalysisNodes,
