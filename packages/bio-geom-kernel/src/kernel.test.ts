@@ -49,12 +49,12 @@ describe('GeomRustKernel（geom-sidecar --model 协议替身）', () => {
     await kernel.close()
   })
 
-  test('capabilities/status：backend=geom，brep 可用，curve/surface 与高级能力 false', async () => {
+  test('capabilities/status：backend=geom，curve/surface/brep 可用，高级能力 false', async () => {
     const capabilities = kernel.capabilities
     assert.equal(capabilities.backend, 'geom')
     assert.equal(capabilities.brep, true)
-    assert.equal(capabilities.curve, false)
-    assert.equal(capabilities.surface, false)
+    assert.equal(capabilities.curve, true)
+    assert.equal(capabilities.surface, true)
     assert.equal(capabilities.surfaceControlNet, false)
     assert.equal(capabilities.brepFillet, false)
 
