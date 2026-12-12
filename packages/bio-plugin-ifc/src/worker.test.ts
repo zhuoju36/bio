@@ -203,11 +203,15 @@ test('分区 Worker（transfer 通道）：4 worker 合并结果与单 worker �
     cacheDir: false,
     geometryWorkers: 1,
   })
+  // 显式声明内存预算：`#plan` 会按可用内存逐级砍分区数，macOS/Windows runner
+  // 的 freemem 通常不足以撑 4 个 worker（曾把 macOS 的应用例降到 1）。这里要
+  // 验证的是"分区链路"，不是 runner 的内存。
   const partitioned = new IfcViewerService({
     log: () => {},
     workerLog: false,
     cacheDir: false,
     geometryWorkers: 4,
+    availableMemoryBytes: 64 * 1024 ** 3,
   })
   try {
     const singleOpen = await single.openPath(path)

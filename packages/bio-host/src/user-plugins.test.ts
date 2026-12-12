@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -142,13 +142,15 @@ test('scanUserPlugins: discovers drop-in and node_modules plugins, isolates malf
     assert.equal(scan.plugins[1]!.source, 'user-dropin')
 
     // resolvePluginClient works for both npm package and bio.plugin.json drop-in
+    // resolvePluginClient 对客户端入口做 realpathSync（防软链逃逸），所以期望值
+    // 也要过 realpath：macOS 的 os.tmpdir() 在 /var 下，而 /var → /private/var。
     assert.equal(
       resolvePluginClient(scan.plugins[0]!.manifest, '/unrelated/app/root'),
-      join(npmPkgDir, 'dist', 'client', 'index.js'),
+      join(realpathSync(npmPkgDir), 'dist', 'client', 'index.js'),
     )
     assert.equal(
       resolvePluginClient(scan.plugins[1]!.manifest, '/unrelated/app/root'),
-      join(dropinDir, 'web', 'panel.js'),
+      join(realpathSync(dropinDir), 'web', 'panel.js'),
     )
 
     assert.equal(scan.errors.length, 2)
@@ -374,7 +376,7 @@ test('resolvePluginClient: skips bare {"type":"module"} marker package.json and 
     assert.equal(scan.plugins.length, 1)
     assert.equal(
       resolvePluginClient(scan.plugins[0]!.manifest, '/unrelated/app/root'),
-      join(pkgDir, 'dist', 'client', 'index.js'),
+      join(realpathSync(pkgDir), 'dist', 'client', 'index.js'),
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

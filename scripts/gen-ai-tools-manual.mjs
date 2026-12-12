@@ -430,7 +430,10 @@ async function main() {
     } catch {
       issues.push(`缺少生成物 docs/ai-tools/index.md；请运行 pnpm docs:ai-tools`)
     }
-    if (actual !== '' && actual !== expected) {
+    // Windows checkout 默认可能把文件转成 CRLF，而生成物恒为 LF；不归一化会
+    // 让 check 在 windows runner 上必然漂移（nightly 跨平台红的主因之一）。
+    const normalized = actual.replace(/\r\n/g, '\n')
+    if (normalized !== '' && normalized !== expected) {
       issues.push('docs/ai-tools/index.md 与生成结果不一致（漂移）；请运行 pnpm docs:ai-tools 后提交')
     }
   }

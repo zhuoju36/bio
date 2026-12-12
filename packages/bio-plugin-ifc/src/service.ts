@@ -193,6 +193,14 @@ export interface IfcViewerServiceOptions {
   /** 单文件字节上限，缺省 512 MiB；超过时直接 400，不去分配内存。 */
   readonly maxFileBytes?: number
   /**
+   * 覆盖"可用内存"探测（字节），缺省读 `/proc/meminfo` 后回退 `os.freemem()`。
+   *
+   * 存在意义有两个：① 测试要能确定性地验证 `memory-cap` 分支，不受 runner
+   * 内存影响（macOS 的 freemem 会把 4 个 worker 降到 1）；② 容器里读不到
+   * `/proc/meminfo` 时由部署方显式声明预算。
+   */
+  readonly availableMemoryBytes?: number
+  /**
    * 覆盖几何 Worker 的入口 URL。
    *
    * 只给测试/非常规部署用：默认按 `import.meta.url` 找同目录的
@@ -333,6 +341,7 @@ export class IfcViewerService {
   readonly #cacheDir: string | undefined
   /** 几何 Worker 数配置；`undefined` = 自适应。 */
   readonly #geometryWorkers: number | undefined
+  readonly #availableMemoryBytes: number | undefined
   readonly #auxWorkerUrl: URL | undefined
   readonly #partitionStallTimeoutMs: number
   readonly #auxFaultInjection: { readonly crashAfterChunks?: number } | undefined
@@ -388,6 +397,7 @@ export class IfcViewerService {
         ? undefined
         : options.cacheDir ?? defaultIfcCacheDir()
     this.#geometryWorkers = options.geometryWorkers
+    this.#availableMemoryBytes = options.availableMemoryBytes
     this.#auxWorkerUrl = options.auxWorkerUrl
     this.#partitionStallTimeoutMs = options.partitionStallTimeoutMs ?? PARTITION_STALL_TIMEOUT_MS
     this.#auxFaultInjection = options.auxFaultInjection
@@ -513,7 +523,13 @@ export class IfcViewerService {
 
   /** 按文件大小/核数/可用内存决定几何 Worker 数（见 `geometry-workers.ts`）。 */
   #plan(bytes: number): GeometryWorkerPlan {
-    return resolveGeometryWorkers({ bytes, configured: this.#geometryWorkers })
+    return resolveGeometryWorkers({
+      bytes,
+      configured: this.#geometryWorkers,
+      ...(this.#availableMemoryBytes === undefined
+        ? {}
+        : { availableBytes: this.#availableMemoryBytes }),
+    })
   }
 
   /** 摘要 + 当前诊断快照。几何/属性诊断在 Worker 里追加，这里可能略滞后。 */
