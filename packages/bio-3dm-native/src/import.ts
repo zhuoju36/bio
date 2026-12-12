@@ -28,6 +28,7 @@
 import { stat as statFile } from 'node:fs/promises'
 import { resolve as resolvePath } from 'node:path'
 
+import { normalizeVec, samePoint, sanitizeLayerName } from '@building-in-one/bio-3dm/helpers'
 import { brepBounds, brepFromThreeDmRecord } from '@building-in-one/bio-geom'
 
 import {
@@ -96,9 +97,6 @@ import type {
 
 /** 文档容差（米）：与 `emptyArchDocument` 的默认值一致。 */
 const DEFAULT_TOLERANCE = 1e-6
-
-/** ArchDocument 图层名上限（见 bio-geo 校验器）。 */
-const LAYER_NAME_MAX_LENGTH = 64
 
 /** 空 GUID：3dm 用全零 GUID 表示“没有父图层”。 */
 const EMPTY_GUID = '00000000-0000-0000-0000-000000000000'
@@ -272,50 +270,9 @@ function scaledPoints(context: MapContext, value: unknown): Vec3[] | undefined {
   return points.map((point): Vec3 => [point[0] * factor, point[1] * factor, point[2] * factor])
 }
 
-function normalizeVec(value: Vec3): Vec3 | undefined {
-  const length = Math.hypot(value[0], value[1], value[2])
-  if (!Number.isFinite(length) || length <= 0) return undefined
-  return [value[0] / length, value[1] / length, value[2] / length]
-}
-
-/** 两点是否在容差内重合（与 wasm 路径同口径）。 */
-function samePoint(a: Vec3, b: Vec3, tolerance: number): boolean {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= tolerance
-}
-
 function hexColor(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toUpperCase() : undefined
-}
-
-/** 与 `bio-3dm` 的 `sanitizeLayerName` 同口径（bio-3dm 未导出该函数，故复制）。 */
-function sanitizeLayerName(
-  rawName: string,
-  index: number,
-  used: Set<string>,
-  warnings: string[],
-): string {
-  let name = rawName.replace(/\p{Cc}/gu, ' ').trim()
-  if (name.length === 0) {
-    name = `图层 ${index + 1}`
-    warnings.push(`图层 ${index + 1} 名称为空，已改用「${name}」`)
-  }
-  if (name.length > LAYER_NAME_MAX_LENGTH) {
-    name = name.slice(0, LAYER_NAME_MAX_LENGTH)
-    warnings.push(`图层 ${index + 1} 名称超过 ${LAYER_NAME_MAX_LENGTH} 字符，已截断为「${name}」`)
-  }
-  let candidate = name
-  let suffix = 2
-  while (used.has(candidate.toLowerCase())) {
-    const tail = ` (${suffix})`
-    candidate = `${name.slice(0, LAYER_NAME_MAX_LENGTH - tail.length)}${tail}`
-    suffix += 1
-  }
-  if (candidate !== rawName) {
-    warnings.push(`图层 ${index + 1} 名称「${rawName}」已改为「${candidate}」（不能为空/重复/超长）`)
-  }
-  used.add(candidate.toLowerCase())
-  return candidate
 }
 
 /** 取 fullPath 的父路径；Rhino 用 `::`，少数导出器用 `/`。 */

@@ -14,14 +14,20 @@
  *
  * ## 派生量
  *
- * `bio-struct-model` 的 `section-props.ts` 是派生量的唯一权威，但 P1-B 尚未把它
- * 导出到包主出口。示例需要"给界面看的截面对拍数字"（`/api/state` 的截面摘要、
- * 导出器的截面特性），所以这里按同一套公式（同一份内置形状注册表 +
- * 平行轴定理 + 换算截面法）实现 {@link frameSectionDerived}，并在注释里钉住
- * "与 section-props 同式"。接口导出后这里应改为直接调用，删除本地公式。
+ * 派生量直接复用 `@building-in-one/bio-struct-model` 的 `section-props.ts`
+ * （`partShapeParams` / `partGeometry` / `frameSectionGeometry` / `resolveStructMaterial`），
+ * 不在示例层复制截面公式。
  */
 
-import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
+import { isRecord } from '@building-in-one/bio-core'
+import {
+  DENSITY_KN_PER_M3_TO_KG_PER_M3 as MODEL_DENSITY_FACTOR,
+  frameSectionGeometry,
+  partGeometry as modelPartGeometry,
+  partShapeParams,
+  resolveStructMaterial,
+} from '@building-in-one/bio-struct-model'
+import type { ResolvedMaterial } from '@building-in-one/bio-struct-model'
 import type {
   DerivedSectionProperties,
   FrameSection,
@@ -36,16 +42,13 @@ import type {
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 
-/** 普通对象守卫（旧口径输入来自插件，运行时不可信）。 */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+export { partShapeParams }
 
 /** 1 kPa = 1000 Pa（v8 的 E 用 kPa）。 */
 export const PA_PER_KPA = 1000
 
 /** kg/m³ → kN/m³ 的换算因子（与 `bio-struct-model` 的 `DENSITY_KN_PER_M3_TO_KG_PER_M3` 互逆）。 */
-export const DENSITY_KN_PER_M3_TO_KG_PER_M3 = 1000 / 9.80665
+export const DENSITY_KN_PER_M3_TO_KG_PER_M3 = MODEL_DENSITY_FACTOR
 
 /** Pa → kPa。 */
 export function paToKPa(pascal: number): number {
@@ -56,9 +59,6 @@ export function paToKPa(pascal: number): number {
 export function kgPerM3ToKnPerM3(kilogramPerCubicMetre: number): number {
   return (kilogramPerCubicMetre * 9.80665) / 1000
 }
-
-/** 内置形状注册表：part 几何公式与派生层同一份实现。 */
-const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
 
 /* ─────────────────────────── 材料 ─────────────────────────── */
 
@@ -567,74 +567,6 @@ export function frameSectionFromShape(options: {
 
 /* ─────────────────────── part 几何 → 形状公式 ─────────────────────── */
 
-/**
- * part → 内置形状公式的 `kind + params`（与 `bio-struct-model/src/section-props.ts`
- * 的 `partShapeParams` 逐项一致）。`rebar-layer` 没有对应形状，返回 `undefined`。
- */
-export function partShapeParams(part: SectionPart):
-  | { readonly shape: string; readonly params: Readonly<Record<string, number>> }
-  | undefined {
-  switch (part.shape) {
-    case 'rect':
-      return { shape: 'rect', params: { b: part.width, h: part.height } }
-    case 'circle':
-      return { shape: 'circle', params: { d: part.diameter } }
-    case 'circle-tube':
-      return { shape: 'ring', params: { d: part.outer, t: part.thickness } }
-    case 'rect-tube':
-      return {
-        shape: 'box',
-        params: { b: part.outer, h: part.height ?? part.outer, t: part.thickness },
-      }
-    case 'I':
-      return {
-        shape: 'h',
-        params: {
-          h: part.height,
-          b: part.flangeWidth,
-          tw: part.webThickness,
-          tf: part.flangeThickness,
-        },
-      }
-    case 'box':
-      return { shape: 'box', params: { b: part.width, h: part.height, t: part.wallThickness } }
-    case 'tee':
-      return {
-        shape: 'tee',
-        params: {
-          h: part.height,
-          bf: part.flangeWidth,
-          tw: part.webThickness,
-          tf: part.flangeThickness,
-        },
-      }
-    case 'channel':
-      return {
-        shape: 'channel',
-        params: {
-          h: part.height,
-          b: part.flangeWidth,
-          tw: part.webThickness,
-          tf: part.flangeThickness,
-        },
-      }
-    case 'angle':
-      return { shape: 'angle', params: { a: part.legA, b: part.legB, t: part.thickness } }
-    case 'zed':
-      return {
-        shape: 'zed',
-        params: {
-          h: part.height,
-          b: part.flangeWidth,
-          tw: part.webThickness,
-          tf: part.flangeThickness,
-        },
-      }
-    case 'rebar-layer':
-      return undefined
-  }
-}
-
 /** 单个 part 的自身几何（面积 / 惯性矩 / 扭转常数 / 剪切面积）与其形心。 */
 export interface PartGeometry {
   readonly A: number
@@ -646,68 +578,18 @@ export interface PartGeometry {
   readonly centroid: readonly [number, number]
 }
 
-/** `rebar-layer` 的几何：钢筋面积 / 平行轴惯性矩（与 section-props 同式）。 */
-function rebarLayerGeometry(part: Extract<SectionPart, { readonly shape: 'rebar-layer' }>): PartGeometry {
-  const barArea = (Math.PI * part.barDiameter ** 2) / 4
-  const A = barArea * part.barCount
-  if (!(A > 0)) return { A: 0, Iu: 0, Iv: 0, J: 0, Asu: 0, Asv: 0, centroid: [0, 0] }
-  let sy = 0
-  let sz = 0
-  for (const position of part.positions) {
-    sy += position[0]
-    sz += position[1]
-  }
-  const yBar = sy / part.barCount
-  const zBar = sz / part.barCount
-  const ownI = (Math.PI * part.barDiameter ** 4) / 64
-  const ownJ = (Math.PI * part.barDiameter ** 4) / 32
-  let Iu = 0
-  let Iv = 0
-  let J = 0
-  for (const position of part.positions) {
-    const dy = position[0] - yBar
-    const dz = position[1] - zBar
-    Iu += ownI + barArea * dz ** 2
-    Iv += ownI + barArea * dy ** 2
-    J += ownJ + barArea * (dy ** 2 + dz ** 2)
-  }
-  return { A, Iu, Iv, J, Asu: A, Asv: A, centroid: [yBar, zBar] }
-}
-
-/** 单个 part 的自身几何 + 形心（含 `offset`）。 */
+/** 单个 part 的自身几何 + 形心（含 `offset`），直接复用 `bio-struct-model::partGeometry`。 */
 export function partGeometry(part: SectionPart): PartGeometry {
   const offset = part.offset ?? [0, 0]
-  if (part.shape === 'rebar-layer') {
-    const geometry = rebarLayerGeometry(part)
-    return {
-      ...geometry,
-      centroid: [geometry.centroid[0] + offset[0], geometry.centroid[1] + offset[1]],
-    }
-  }
-  const mapped = partShapeParams(part)
-  if (mapped === undefined) {
-    throw new Error(`part ${part.id} 的 shape 无法映射到内置形状公式。`)
-  }
-  const spec = SECTION_SHAPES.get(mapped.shape)
-  if (spec === undefined) {
-    throw new Error(`part ${part.id} 的形状 ${mapped.shape} 没有内置公式。`)
-  }
-  const computed = spec.compute(mapped.params)
-  const centroid = computed.centroidOffset ?? [0, 0]
+  const { geometry, centroid } = modelPartGeometry(part)
   return {
-    A: computed.A,
-    Iu: computed.Iu,
-    Iv: computed.Iv,
-    J: computed.J,
-    Asu: computed.Asu ?? (5 / 6) * computed.A,
-    Asv: computed.Asv ?? (5 / 6) * computed.A,
+    ...geometry,
     centroid: [centroid[0] + offset[0], centroid[1] + offset[1]],
   }
 }
 
 /**
- * 框架截面 → 派生量（**换算截面法**，与 `bio-struct-model` 的
- * `frameSectionGeometry` 同一套公式；见文件头「派生量」）。
+ * 框架截面 → 派生量（直接复用 `bio-struct-model::frameSectionGeometry`）。
  *
  * `materialById` 里缺 part / 参考材料的 E 时抛错——派生不猜 E。
  */
@@ -715,79 +597,31 @@ export function frameSectionDerived(
   section: FrameSection,
   materials: readonly StructMaterial[],
 ): DerivedSectionProperties {
-  const materialById = new Map(materials.map((material) => [material.id, material] as const))
+  const resolvedById = new Map<string, ResolvedMaterial>()
+  for (const material of materials) {
+    resolvedById.set(material.id, resolveStructMaterial(material))
+  }
   const referenceId =
     section.composite?.referenceMaterialId ?? section.parts[0]?.materialId
-  if (referenceId === undefined) {
-    throw new Error(`截面「${section.name}」没有 parts，无法派生截面特性。`)
-  }
-  const reference = materialById.get(referenceId)
+  const reference = referenceId === undefined ? undefined : resolvedById.get(referenceId)
+  const geometry = frameSectionGeometry(section, resolvedById)
   if (reference === undefined) {
-    throw new Error(`截面「${section.name}」的参考材料 ${JSON.stringify(referenceId)} 不存在。`)
+    throw new Error(`截面「${section.name}」缺少有效参考材料。`)
   }
-  const eRef = reference.elastic.E
-  if (!(Number.isFinite(eRef) && eRef > 0)) {
-    throw new Error(`截面「${section.name}」的参考材料 E 非法（${String(eRef)} kPa）。`)
-  }
-
-  let sumNA = 0
-  let sumNAy = 0
-  let sumNAz = 0
-  let sumNIu = 0
-  let sumNIv = 0
-  let sumNJ = 0
-  let sumNAsu = 0
-  let sumNAsv = 0
-  let mass = 0
-  for (const part of section.parts) {
-    const material = materialById.get(part.materialId)
-    if (material === undefined) {
-      throw new Error(
-        `截面「${section.name}」的 part ${part.id} 引用了不存在的材料 ${JSON.stringify(part.materialId)}。`,
-      )
-    }
-    const n = material.elastic.E / eRef
-    const geometry = partGeometry(part)
-    const [y, z] = geometry.centroid
-    sumNA += n * geometry.A
-    sumNAy += n * geometry.A * y
-    sumNAz += n * geometry.A * z
-    sumNIu += n * geometry.Iu + n * geometry.A * z ** 2
-    sumNIv += n * geometry.Iv + n * geometry.A * y ** 2
-    sumNJ += n * geometry.J
-    sumNAsu += n * geometry.Asu
-    sumNAsv += n * geometry.Asv
-    mass += material.elastic.density * geometry.A
-  }
-  if (!(sumNA > 0)) {
-    throw new Error(`截面「${section.name}」的 parts 换算后面积为 0。`)
-  }
-  const yBar = sumNAy / sumNA
-  const zBar = sumNAz / sumNA
+  const eRefPa = reference.E
   return {
-    A: sumNA,
-    centroid: [yBar, zBar],
-    // 约定与 v6 / section-shapes 一致：Iy = ∫z²dA（绕 y 轴、对应高度方向）、
-    // Iz = ∫y²dA。`sumNIu` 是 ∫z²dA 的换算值（section-props 的 u 轴），
-    // `sumNIv` 是 ∫y²dA——名字不同但几何轴相同，这里换算回 Iy / Iz。
-    Iy: sumNIu - sumNA * zBar ** 2,
-    Iz: sumNIv - sumNA * yBar ** 2,
-    J: sumNJ,
-    EA: sumNA * eRef * 1000,
-    EIy: (sumNIu - sumNA * zBar ** 2) * eRef * 1000,
-    EIz: (sumNIv - sumNA * yBar ** 2) * eRef * 1000,
-    GJ: sumNJ * (eRef * 1000) / (2 * (1 + (reference.elastic.nu ?? 0.2))),
-    // 文档口径：density [kN/m³] × A [m²] = kN/m（**重量**线密度）。
-    // `DerivedSectionProperties.massPerLength` 的契约就是 kN/m（与工作台
-    // section-summary 的客户端实现同口径）。**不要**在这里按 kg/m 再换算一次：
-    // v8 的 density 是重度，`mass` 已经是 kN/m；乘 1000/9.80665 得 kg/m，
-    // 但把它写进这个字段会让同一字段在两处表示不同的物理量。
-    massPerLength: mass,
-    // 剪切面积：Asy 对应沿 y 方向剪切（弱向），Asz 沿 z（强向）；
-    // section-props 的 Asu 是“绕 u 轴”的剪切面积（= 沿 v/z 方向），
-    // 因此这里 Asz ← Asu、Asy ← Asv。
-    Asy: sumNAsv,
-    Asz: sumNAsu,
+    A: geometry.A,
+    centroid: geometry.centroidOffset ?? [0, 0],
+    Iy: geometry.Iu,
+    Iz: geometry.Iv,
+    J: geometry.J,
+    EA: geometry.A * eRefPa,
+    EIy: geometry.Iu * eRefPa,
+    EIz: geometry.Iv * eRefPa,
+    GJ: (geometry.J * eRefPa) / (2 * (1 + (reference?.nu ?? 0.2))),
+    massPerLength: geometry.massPerLength / MODEL_DENSITY_FACTOR,
+    Asy: geometry.Asv,
+    Asz: geometry.Asu,
   }
 }
 

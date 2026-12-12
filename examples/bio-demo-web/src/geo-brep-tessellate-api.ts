@@ -27,6 +27,7 @@
 
 import { availableParallelism } from 'node:os'
 
+import { isRecord } from '@building-in-one/bio-core'
 import {
   DEFAULT_TESSELLATE_ANGLE,
   DEFAULT_TESSELLATE_DEFLECTION,
@@ -49,6 +50,9 @@ import {
 import type { GeomTessellateRunResult } from '@building-in-one/bio-geom/node'
 import type { BioGeomBrep } from '@building-in-one/bio-geom'
 
+import { apiBadRequest } from './http-reply.ts'
+import type { ApiJsonFrame } from './http-reply.ts'
+
 /** 一次请求最多几个 Brep（显示调度按单条发，批量给脚本/其它客户端）。 */
 export const MAX_TESSELLATE_BREPS = 16
 
@@ -59,10 +63,7 @@ export const MAX_TESSELLATE_BODY_BYTES = 16 * 1024 * 1024
 export const MAX_TESSELLATE_TRIANGLES = 1_000_000
 
 /** 响应帧（与 `/api/geo/*` 的 `{status, body}` 同形）。 */
-export interface GeoBrepTessellateResponse {
-  status: number
-  body: Record<string, unknown>
-}
+export type GeoBrepTessellateResponse = ApiJsonFrame
 
 /** 一条三角化输入（服务端内部形状）。 */
 export interface BrepTessellateInput {
@@ -115,14 +116,8 @@ export interface GeoBrepTessellateService {
   clearCache(): Promise<Record<string, unknown>>
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function badRequest(message: string, field?: string): GeoBrepTessellateResponse {
-  const error: Record<string, unknown> = { code: 'geo-invalid-parameter', message }
-  if (field !== undefined) error['field'] = field
-  return { status: 400, body: { ok: false, error } }
+  return apiBadRequest('geo-invalid-parameter', message, field)
 }
 
 function failureResponse(error: unknown): GeoBrepTessellateResponse {

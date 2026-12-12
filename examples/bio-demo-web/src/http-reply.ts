@@ -161,3 +161,37 @@ export function finishResponseQuietly(response: ServerResponse): void {
   }
   response.end()
 }
+
+/** 纯函数 API 服务的标准 HTTP 响应帧（`geo-*-api` / `mesh-api` / `sdf-api` / `native-surface-api` 共用）。 */
+export interface ApiJsonFrame {
+  readonly status: number
+  readonly body: Record<string, unknown>
+}
+
+export function apiSuccess(extra: Record<string, unknown>): ApiJsonFrame {
+  return { status: 200, body: { ok: true, ...extra } }
+}
+
+export function apiBadRequest(
+  code: string,
+  message: string,
+  field?: string,
+): ApiJsonFrame {
+  const error: Record<string, unknown> = { code, message }
+  if (field !== undefined) error['field'] = field
+  return { status: 400, body: { ok: false, error } }
+}
+
+/**
+ * 把 worker/spec 校验器返回的 `spec.*` 字段路径重定基到 HTTP 请求体的实际前缀。
+ */
+export function rebaseSpecField(
+  field: string | undefined,
+  prefix: string | null = null,
+): string | undefined {
+  if (field === undefined) return undefined
+  if (field === 'spec') return prefix ?? 'body'
+  if (!field.startsWith('spec.')) return field
+  const rest = field.slice('spec.'.length)
+  return prefix === null ? rest : `${prefix}.${rest}`
+}

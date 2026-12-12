@@ -76,6 +76,7 @@ import {
 } from './basis.ts'
 import { readConicNurbs } from './conic.ts'
 import { EmbindDisposer } from './dispose.ts'
+import { sanitizeLayerName } from './helpers.ts'
 import { readNurbsShape } from './nurbs.ts'
 import { rhino } from './rhino.ts'
 import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError } from './types.ts'
@@ -84,9 +85,6 @@ import { unitScaleOf } from './units.ts'
 
 /** 文档容差（米）：与 `emptyArchDocument` 的默认值一致。 */
 const DEFAULT_TOLERANCE = 1e-6
-
-/** ArchDocument 图层名上限（见 bio-geo 校验器）。 */
-const LAYER_NAME_MAX_LENGTH = 64
 
 /** 空 GUID：3dm 用全零 GUID 表示“没有父图层”。 */
 const EMPTY_GUID = '00000000-0000-0000-0000-000000000000'
@@ -151,35 +149,6 @@ function nextObjectId(context: ImportContext, kind: GeoObjectDef['kind']): GeoOb
   const id = nextGeoObjectId(kind, context.counters)
   context.counters = withCounterBumped(context.counters, kind)
   return id
-}
-
-function sanitizeLayerName(
-  rawName: string,
-  index: number,
-  used: Set<string>,
-  warnings: string[],
-): string {
-  let name = rawName.replace(/\p{Cc}/gu, ' ').trim()
-  if (name.length === 0) {
-    name = `图层 ${index + 1}`
-    warnings.push(`图层 ${index + 1} 名称为空，已改用「${name}」`)
-  }
-  if (name.length > LAYER_NAME_MAX_LENGTH) {
-    name = name.slice(0, LAYER_NAME_MAX_LENGTH)
-    warnings.push(`图层 ${index + 1} 名称超过 ${LAYER_NAME_MAX_LENGTH} 字符，已截断为「${name}」`)
-  }
-  let candidate = name
-  let suffix = 2
-  while (used.has(candidate.toLowerCase())) {
-    const tail = ` (${suffix})`
-    candidate = `${name.slice(0, LAYER_NAME_MAX_LENGTH - tail.length)}${tail}`
-    suffix += 1
-  }
-  if (candidate !== rawName) {
-    warnings.push(`图层 ${index + 1} 名称「${rawName}」已改为「${candidate}」（不能为空/重复/超长）`)
-  }
-  used.add(candidate.toLowerCase())
-  return candidate
 }
 
 /** 取 fullPath 的父路径；Rhino 用 `::`，少数导出器用 `/`。 */

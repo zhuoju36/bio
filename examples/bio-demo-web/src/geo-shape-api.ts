@@ -24,6 +24,7 @@
  * 一遍范围检查。
  */
 
+import { isRecord } from '@building-in-one/bio-core'
 import {
   errorFromUnknown,
   httpStatusOf,
@@ -40,11 +41,11 @@ import type {
   TessellationOptions,
 } from '@building-in-one/bio-solid'
 
+import { apiBadRequest, apiSuccess, rebaseSpecField } from './http-reply.ts'
+import type { ApiJsonFrame } from './http-reply.ts'
+
 /** 一次路由判定的结果：`server.ts` 只把它写进 `json(response, status, body)`。 */
-export interface GeoShapeApiResponse {
-  status: number
-  body: Record<string, unknown>
-}
+export type GeoShapeApiResponse = ApiJsonFrame
 
 /** 网格的 HTTP 形态：TypedArray 全部摊成普通数组（JSON 不能表达 TypedArray）。 */
 export interface MeshJson {
@@ -82,19 +83,11 @@ function problem(message: string, field?: string): Problem {
   return field === undefined ? { ok: false, message } : { ok: false, message, field }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 function badRequest(message: string, field?: string): GeoShapeApiResponse {
-  const error: Record<string, unknown> = { code: 'geo-invalid-parameter', message }
-  if (field !== undefined) error['field'] = field
-  return { status: 400, body: { ok: false, error } }
+  return apiBadRequest('geo-invalid-parameter', message, field)
 }
 
-function success(extra: Record<string, unknown>): GeoShapeApiResponse {
-  return { status: 200, body: { ok: true, ...extra } }
-}
+const success = apiSuccess
 
 /**
  * 内核错误 → HTTP 帧。
@@ -105,21 +98,6 @@ function success(extra: Record<string, unknown>): GeoShapeApiResponse {
 function kernelFailure(error: unknown): GeoShapeApiResponse {
   const failure = errorFromUnknown(error, 'solid-operation-failed', 'shape 操作失败')
   return { status: httpStatusOf(failure.code), body: { ok: false, error: failure } }
-}
-
-/**
- * 把校验器的字段路径重定基到本路由的实际字段名。
- *
- * `parseGeoShapeSpec` 面向 worker 的 `{spec}` payload，字段一律以 `spec.` 开头；
- * 但 HTTP 上 create 的请求体**就是** spec，update 的 spec 在 `shape` 键下。
- * 原样透出 `spec.points[1]` 会让客户端去请求体里找一个不存在的 `spec` 键。
- */
-function rebaseSpecField(field: string | undefined, prefix: 'shape' | null): string | undefined {
-  if (field === undefined) return undefined
-  if (field === 'spec') return prefix ?? 'body'
-  if (!field.startsWith('spec.')) return field
-  const rest = field.slice('spec.'.length)
-  return prefix === null ? rest : `${prefix}.${rest}`
 }
 
 function parseShapeId(body: Record<string, unknown>): Parsed<string> {
