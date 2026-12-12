@@ -5,21 +5,25 @@
 | 里程碑 | 交付 | 状态 |
 |---|---|---|
 | **M0** | 零 DOM / 零 three / 零 fetch 的语义模型与切片内核：`LevelTable` / `BuildingSpec` 校验与持久化契约、三角网格水平剖切逐层面积 | 已完成 |
-| **M1** | 「体块」Ribbon 页签（`order: 91`）、标高/轴网管理面板、体块标注、Overlay 楼板线随体块编辑同步刷新 | 未开始 |
+| **M1** | 「体块」Ribbon 页签（`order: 91`）、文档级语义存储、标高/轴网管理面板、体块标注、标高线/轴网/派生楼板线叠加（300 ms 节流） | 已完成 |
 | **M2** | 立面分段/朝向窗墙比、体形系数、`arch_mass.*` AI 工具、与指标插件（ADR-0067）联动 | 未开始 |
 
-M0 **不装配**：不加 Ribbon、不加面板、不加 Overlay、不注册 AI 工具、不写
-addon / profile 清单，也不读写文档。M1 起只通过官方 addon 叠加到
-`arch-scheme`；`modeling` / `cad-only` / `struct` / `bim` 都不装。
+M1 起只通过官方 addon `@building-in-one/bio-bundle-addon-arch-mass` 叠加到
+`arch-scheme`；`modeling` / `cad-only` / `struct` / `bim` 都不装。服务端入口仍是
+最小 cordis 组件（无 IO / 无服务），全部 UI 与文档读写都在 `client/`。
 
-## 提供什么（M0）
+## 提供什么
 
 | 模块 | 内容 |
 |---|---|
-| `client/semantics/level-table.js` | 项目级标高表：`normalizeLevelTable` / `serializeLevelTable` / `parseLevelTable` / `levelAtElevation` / `totalHeight`；持久化键 `bio.arch-mass.levels.v1` |
-| `client/semantics/building-spec.js` | 单体语义：`normalizeBuildingSpec` / `serializeBuildingSpec` / `parseBuildingSpec`；持久化键 `bio.arch-mass.building.v1` |
-| `client/semantics/slice.js` | 水平剖切内核：`sliceMeshAtZ` / `sliceMeshLevels` / `meshSliceRange` |
-| `client/semantics/index.js` | 上述公开 API 的唯一入口（M1 只 import 它） |
+| `client/semantics/level-table.js` | 项目级标高表：`normalizeLevelTable` / `serializeLevelTable` / `parseLevelTable` / `levelAtElevation` / `totalHeight`；M0 键名常量 `bio.arch-mass.levels.v1` |
+| `client/semantics/building-spec.js` | 单体语义：`normalizeBuildingSpec` / `serializeBuildingSpec` / `parseBuildingSpec`；M0 键名常量 `bio.arch-mass.building.v1` |
+| `client/semantics/slice.js` | 水平剖切内核：`sliceMeshAtZ` / `sliceMeshLevels`（每层结果带 `loops` 供 M1 画楼板线）/ `meshSliceRange` |
+| `client/semantics/document-store.js` | **M1**：文档级记录 `bio.arch-mass.doc.v1` 的校验/序列化/解析、`parseGridValueList`、`createDocumentStore`（读-改-写、坏数据不覆盖、只读服务数据源） |
+| `client/semantics/index.js` | 上述公开 API 的唯一入口 |
+| `client/mass-panel.js` | **M1**：「体块」面板（标高 / 体块标注 / 轴网 + 摘要） |
+| `client/mass-overlay.js` | **M1**：SceneProvider——标高线 / 正交轴网 / M0 切片楼板线，300 ms 节流重建 |
+| `client/index.js` | **M1**：Ribbon 页签（`order 91`）、四条命令、面板/provider 注册、`arch-mass.context.v1` 只读服务 |
 
 输入长度一律 **mm**、面积 **mm²**；切片结果另给 `areaM2 = area / 1e6`。
 
@@ -65,6 +69,48 @@ addon / profile 清单，也不读写文档。M1 起只通过官方 addon 叠加
 - `grossFactor > 0`、`wwr ∈ [0, 1]`、`sliceStep > 0`（mm）、`counted` /
   `enableLevels` 为布尔；未知字段丢弃；
 - `normalizeBuildingSpec` **不抛异常**，非法输入返回 `{ ok:false, errors }`。
+
+## M1：文档存储与装配
+
+### 文档级 `userStrings`
+
+```text
+ArchDocument.userStrings['bio.arch-mass.doc.v1'] =
+  '{"version":1,"levels":{...},"buildings":{"<bodyId>":{...}},"grids":{...}}'
+```
+
+- `levels` 内嵌 M0 `LevelTable`（`{version, levels[]}`，mm）；
+- `buildings` 键是 `sceneMesh()` 的 `bodyId`，值按 M0 `BuildingSpec` 校验；
+- `grids` 是 `{x:{values},y:{values},labels}`，轴线坐标 mm、排序去重；
+- 所有写路径（`setLevels` / `setBuilding` / `removeBuilding` / `setGrids`）都是
+  **读-改-写**：GET 文档 → 只改本插件的键 → POST `/api/geo/document`，
+  **一次写 = 一条 undo**，其它 `userStrings` 原样保留；
+- 坏 JSON / 坏结构 → `{ok:false, reason}`，写路径**拒绝覆盖**并说明原因。
+
+### 只读服务
+
+`api.services.provide('arch-mass.context.v1', { get(), subscribe() })`。只在
+**本插件读成功 / 写成功后**推送；`subscribe` 与 `PluginServices` 同口径，订阅时
+立即回调一次当前值，**启动读成功也通知一次**。
+
+### Ribbon / 面板 / 叠加层
+
+| 贡献 | 内容 |
+|---|---|
+| 页签 | `mass`「体块」，`order: 91` |
+| 命令 | `mass.levels` / `mass.buildings` / `mass.grids` / `mass.sync` |
+| 面板 | `bio-plugin-arch-mass.panel`（右栏 analysis；`data-role` 见下） |
+| 叠加层 | 标高线（每层底/顶，共 `层数 × 2` 段）、正交轴网（`X+Y` 条，截断到场景 AABB）、楼板线（M0 切片环） |
+
+面板 `data-role`：`mass-levels-list`、`mass-level-add`、`mass-level-elevation`、
+`mass-level-height`、`mass-level-remove`、`mass-building-select`、
+`mass-building-usetype`、`mass-building-counted`、`mass-building-wwr`、
+`mass-building-enable-levels`、`mass-grids-x`、`mass-grids-y`、`mass-grids-apply`、
+`mass-summary`。
+
+叠加层性能闸值：已标注 body **> 100 个**或顶点 **> 500 000** 时只画标高/轴网，
+跳过逐层切片，并在面板摘要（`state.overlayNote`）里说明。空网格 / 文档无语义
+时清空叠加层，不保留旧线。
 
 ## 切片内核
 
@@ -114,10 +160,13 @@ pnpm run test        # node --test，含 client/test/*.test.js
 pnpm run check:ai-tools  # 295 工具 / 19 主题（M0 不加工具）
 ```
 
-## 已知限制（M0 之后）
+## 已知限制（M1）
 
-- 未做 Ribbon / 面板 / Overlay / 楼层线标注 / 窗墙比 UI / `arch_mass.*` AI 工具，
-  也未与指标插件（ADR-0067）联动——这些是 M1 / M2；
+- **窗墙比只持久化**：M1 未做立面分段/朝向窗墙比 UI，也未联动日照/采光/能耗；
+- **未做体形系数**（表面积/体积比）面板与 `arch_mass.*` AI 工具，也未与指标插件
+  （ADR-0067）联调——这些是 M2；
+- **未做半透明表皮**：M1 只有标高线/轴网/楼板线，`cad3d` 网格本身不透明；
+- **标高/轴号气泡标签未画**：M1 先画线 + 面板列表；sprite/canvas texture 后置；
 - 切片只处理三角网格，不直接对 `cad3d` B-Rep 求交；网格来自 `sceneMesh()`；
 - 不做自交轮廓修复、不做布尔并集；同层多个 body 的面积相加由 M2 消费方决定；
 - 纯 double 运算 + 1e-6 mm 容差，不做精确谓词；极端薄片可能被容差合并。

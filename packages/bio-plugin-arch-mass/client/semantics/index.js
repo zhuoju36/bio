@@ -34,3 +34,19 @@ export {
   sliceMeshLevels,
   meshSliceRange,
 } from './slice.js'
+
+export {
+  DOC_STORE_KEY,
+  DOC_STORE_VERSION,
+  DOC_CONTEXT_SERVICE_ID,
+  GRID_AXES,
+  defaultLevelTable,
+  emptyGrids,
+  defaultDocStore,
+  normalizeGrids,
+  normalizeDocStore,
+  serializeDocStore,
+  parseDocStore,
+  parseGridValueList,
+  createDocumentStore,
+} from './document-store.js'
