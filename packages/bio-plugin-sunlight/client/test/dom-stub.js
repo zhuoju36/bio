@@ -84,6 +84,29 @@ class StubElement {
     return this.childNodes.filter((child) => child.nodeType === 1)
   }
 
+  get firstChild() {
+    return this.childNodes[0] ?? null
+  }
+
+  /** `createColorbar` 等内核组件用 appendChild（比 append 更老派的 API）。 */
+  appendChild(node) {
+    this.append(node)
+    return node
+  }
+
+  insertBefore(node, reference) {
+    const index = this.childNodes.indexOf(reference)
+    if (index < 0) return this.appendChild(node)
+    const child =
+      typeof node === 'string' || typeof node === 'number'
+        ? this.ownerDocument.createTextNode(String(node))
+        : node
+    if (typeof child !== 'object' || child === null) return node
+    child.parentNode = this
+    this.childNodes.splice(index, 0, child)
+    return child
+  }
+
   replaceChildren(...nodes) {
     for (const child of this.childNodes) child.parentNode = null
     this.childNodes = []

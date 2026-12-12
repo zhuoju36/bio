@@ -1,14 +1,29 @@
 /**
- * `@building-in-one/bio-plugin-sunlight` 的客户端模块（M1，ADR-0064）。
+ * `@building-in-one/bio-plugin-sunlight` 的客户端模块（M1 + M2，ADR-0064）。
  *
- * 注册三样东西，全部走宿主 facade（不 import `bio-ui`、不 import 其它插件）：
+ * 注册的东西全部走宿主 facade（不 import `bio-ui`、不 import 其它插件）：
  *
  * | 贡献 | 内容 |
  * |---|---|
  * | Ribbon 页签 | `sunlight`「日照」，`order: 95`（变换 90 之后、工具 1000 之前） |
  * | 命令 | `sunlight.toggle` / `sunlight.now` / `sunlight.date` / `sunlight.shadow` |
- * | 面板 | `bio-plugin-sunlight.settings`（右栏 `analysis` 分组） |
+ * | 面板 | `bio-plugin-sunlight.settings`（M1 参数）+ `bio-plugin-sunlight.analysis`（M2 累计日照） |
  * | 场景 provider | 太阳方向光（含阴影）+ 太阳轨迹 `LineSegments` + 太阳小球 |
+ * | 场景 provider（M2） | 累计日照热力云图 `THREE.Points`（`bio-plugin-sunlight.analysis.heatmap`） |
+ *
+ * ## M2 的接线
+ *
+ * ```text
+ * analysis 面板 ── runner（worker/inline）──> minutes
+ *      │                                        │
+ *      │ setResult                              │
+ *      ▼                                        ▼
+ * heatmap provider（自有 Points）        colorbar（createColorbar，面板内）
+ * ```
+ *
+ * 云图 provider 与 M1 的太阳光 provider 是两个独立注册项：云图关掉/清空
+ * 不影响太阳光，反之亦然。两者都遵守"先注册后 attach"（M0 视口服务），
+ * 所以这里同样不检查 `attached`。
  *
  * ## 装配顺序与降级
  *
@@ -34,6 +49,14 @@
  */
 
 import { createSunlightSettingsPanel, SUNLIGHT_PANEL_ID } from './panel.js'
+import {
+  createSunlightAnalysisPanel,
+  SUNLIGHT_ANALYSIS_PANEL_ID,
+} from './analysis-panel.js'
+import {
+  createSunlightHeatmapProvider,
+  SUNLIGHT_HEATMAP_PROVIDER_ID,
+} from './analysis/heatmap-provider.js'
 import {
   createSunlightSceneProvider,
   SUNLIGHT_SCENE_PROVIDER_ID,
@@ -108,23 +131,40 @@ const plugin = {
 
     const disposers = []
     const provider = createSunlightSceneProvider({ state, viewport: viewportReady ? viewport : null })
+    // M2 云图 provider：与太阳光 provider 分开注册/释放（关云图不影响太阳光）。
+    const heatmap = createSunlightHeatmapProvider()
     if (canRegisterProvider) {
       disposers.push(viewport.registerSceneProvider(provider))
+      disposers.push(viewport.registerSceneProvider(heatmap))
     } else if (viewport === null) {
       // 只提示一次：面板顶部有常驻说明，重复 toast 会变成噪声。
       notify(t('sunlight.viewport-missing'), 'warn')
     } else {
-      notify('api.viewport 没有 registerSceneProvider；日照阴影不会出现在视口里。', 'warn')
+      notify('api.viewport 没有 registerSceneProvider；日照阴影与累计日照云图不会出现在视口里。', 'warn')
     }
 
     /* ── 面板（先于命令：参数面板是用户最先看到的入口） ────────── */
+    const injectStylesOnce =
+      typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null
     disposers.push(
       api.registerPanel(
         createSunlightSettingsPanel({
           state,
           viewport: viewportReady ? viewport : null,
-          injectStylesOnce:
-            typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
+          injectStylesOnce,
+          styles: SUNLIGHT_STYLES,
+        }),
+      ),
+    )
+    // M2：累计日照面板（时间窗/步长/执行/结果摘要/colorbar）。
+    // 没有 `api.viewport` 时仍然注册：面板会常驻显示可读原因并禁用执行。
+    disposers.push(
+      api.registerPanel(
+        createSunlightAnalysisPanel({
+          state,
+          viewport: viewportReady ? viewport : null,
+          heatmap,
+          injectStylesOnce,
           styles: SUNLIGHT_STYLES,
         }),
       ),
@@ -248,10 +288,13 @@ const plugin = {
       window[debugKey] = {
         pluginId: PLUGIN_ID,
         panelId: SUNLIGHT_PANEL_ID,
+        analysisPanelId: SUNLIGHT_ANALYSIS_PANEL_ID,
         providerId: SUNLIGHT_SCENE_PROVIDER_ID,
+        heatmapProviderId: SUNLIGHT_HEATMAP_PROVIDER_ID,
         state,
         // 验收读运行态（光线位置/castShadow/轨迹）走 stats()，不猜内部字段。
         provider,
+        heatmap,
       }
     }
 
@@ -264,6 +307,13 @@ const plugin = {
         }
       }
       offState()
+      // 宿主 remove 会 dispose provider；未 attach 时没人替它释放，这里兜底。
+      // dispose 是幂等的：宿主已释放过再调一次是 no-op。
+      try {
+        heatmap.dispose()
+      } catch (error) {
+        console.error('[bio-plugin-sunlight] 释放云图 provider 失败', error)
+      }
       if (typeof window !== 'undefined' && window !== null && window[debugKey] !== undefined) {
         delete window[debugKey]
       }

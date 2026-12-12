@@ -16,6 +16,8 @@ import { test } from 'node:test'
 
 import plugin, { PLUGIN_ID, SUNLIGHT_COMMAND_IDS, SUNLIGHT_TAB } from '../index.js'
 import { SUNLIGHT_PANEL_ID } from '../panel.js'
+import { SUNLIGHT_ANALYSIS_PANEL_ID } from '../analysis-panel.js'
+import { SUNLIGHT_HEATMAP_PROVIDER_ID } from '../analysis/heatmap-provider.js'
 import { SUNLIGHT_SCENE_PROVIDER_ID } from '../scene-provider.js'
 
 function createFakeViewport({ withRegister = true } = {}) {
@@ -167,18 +169,23 @@ test('命令行为：轨迹/阴影开关翻勾选态，计算日在四个预设�
   }
 })
 
-test('参数面板与场景 provider：panel id 带命名空间，provider 注册进视口服务', () => {
+test('参数面板与场景 provider：M1 设置 + M2 分析两个面板，两个 provider 都注册进视口服务', () => {
   const { viewport, registered } = createFakeViewport()
   const { panels, unload } = applyPlugin({ viewport })
   try {
-    assert.equal(panels.length, 1)
+    assert.equal(panels.length, 2)
     assert.equal(panels[0].id, SUNLIGHT_PANEL_ID)
     assert.equal(panels[0].id, 'bio-plugin-sunlight.settings')
     assert.equal(panels[0].slot, 'right')
+    assert.equal(panels[1].id, SUNLIGHT_ANALYSIS_PANEL_ID)
+    assert.equal(panels[1].id, 'bio-plugin-sunlight.analysis')
+    assert.equal(panels[1].slot, 'right')
 
-    assert.equal(registered.length, 1)
+    assert.equal(registered.length, 2)
     assert.equal(registered[0].id, SUNLIGHT_SCENE_PROVIDER_ID)
     assert.equal(registered[0].id, 'bio-plugin-sunlight.scene')
+    assert.equal(registered[1].id, SUNLIGHT_HEATMAP_PROVIDER_ID)
+    assert.equal(registered[1].id, 'bio-plugin-sunlight.analysis.heatmap')
   } finally {
     unload()
   }
@@ -194,7 +201,7 @@ test('api.viewport 缺失：notify 说明原因、命令禁用、面板仍注册
       assert.equal(command.enabled(), false)
       assert.match(command.disabledReason(), /三维视口未就绪/)
     }
-    assert.equal(panels.length, 1)
+    assert.equal(panels.length, 2)
     assert.ok(notifications.some((note) => /三维视口未就绪/.test(note.message)))
     // 真正点下去也不能假装成功：notify 可读原因，不改状态。
     const toggle = commandOf(commands, SUNLIGHT_COMMAND_IDS.toggle)
