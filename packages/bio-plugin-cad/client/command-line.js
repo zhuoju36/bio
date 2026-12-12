@@ -113,6 +113,9 @@ export const COMMAND_ALIASES = Object.freeze({
   measure: 'tool:measure',
   me: 'tool:measure',
   定距等分: 'tool:measure',
+  offset: 'tool:offset',
+  o: 'tool:offset',
+  偏移: 'tool:offset',
   erase: 'cmd:delete',
   delete: 'cmd:delete',
   del: 'cmd:delete',
@@ -197,8 +200,120 @@ export const COMMAND_ALIASES = Object.freeze({
  * @param {[number, number] | null} lastPoint 相对坐标的基准
  * @returns {[number, number] | null} 非法时 null
  */
+const OPTION_ALIASES = {
+  c: 'c',
+  close: 'c',
+  闭合: 'c',
+  copy: 'c',
+  复制: 'c',
+  u: 'u',
+  undo: 'u',
+  放弃: 'u',
+  d: 'd',
+  diameter: 'd',
+  直径: 'd',
+  dimensions: 'd',
+  dimension: 'd',
+  尺寸: 'd',
+  distance: 'd',
+  距离: 'd',
+  r: 'r',
+  radius: 'r',
+  半径: 'r',
+  reference: 'r',
+  参照: 'r',
+  y: 'y',
+  yes: 'y',
+  是: 'y',
+  n: 'n',
+  no: 'n',
+  否: 'n',
+  t: 't',
+  through: 't',
+  通过: 't',
+}
+
+/**
+ * 将命令行短字母、英文或中文选项规范化为标准键。
+ *
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function normalizeOptionInput(text) {
+  if (typeof text !== 'string') return null
+  const key = text.trim().toLowerCase()
+  if (key === '') return null
+  return OPTION_ALIASES[key] ?? null
+}
+
+/**
+ * 解析极坐标输入：`@distance<angle` 或 `distance<angle`。
+ *
+ * @param {string} text
+ * @param {[number, number] | null} lastPoint
+ * @returns {[number, number] | null}
+ */
+export function parsePolarInput(text, lastPoint = null) {
+  if (typeof text !== 'string') return null
+  let value = text.trim().replace(/＜/g, '<')
+  if (!value.includes('<')) return null
+  let relative = false
+  if (value.startsWith('@')) {
+    relative = true
+    value = value.slice(1).trim()
+  }
+  const parts = value.split('<')
+  if (parts.length !== 2) return null
+  const distStr = parts[0].trim()
+  const degStr = parts[1].trim()
+  if (distStr === '' || degStr === '') return null
+  const dist = Number(distStr)
+  const deg = Number(degStr)
+  if (!Number.isFinite(dist) || !Number.isFinite(deg)) return null
+  const origin = relative
+    ? (Array.isArray(lastPoint) && lastPoint.length >= 2 ? lastPoint : null)
+    : (Array.isArray(lastPoint) && lastPoint.length >= 2 ? lastPoint : [0, 0])
+  if (origin === null) return null
+  const rad = (deg * Math.PI) / 180
+  return [
+    origin[0] + dist * Math.cos(rad),
+    origin[1] + dist * Math.sin(rad),
+  ]
+}
+
+/**
+ * 直接距离输入：从基点沿当前光标方向（可选正交锁）推进指定距离。
+ *
+ * @param {[number, number] | null} origin
+ * @param {[number, number] | null} cursor
+ * @param {number} distance
+ * @param {boolean} [orthoEnabled=false]
+ * @returns {[number, number] | null}
+ */
+export function pointFromDistanceDirection(origin, cursor, distance, orthoEnabled = false) {
+  if (!Array.isArray(origin) || origin.length < 2) return null
+  if (!Number.isFinite(distance) || distance <= 0) return null
+  const [ox, oy] = origin
+  let dx = Array.isArray(cursor) && cursor.length >= 2 ? cursor[0] - ox : 1
+  let dy = Array.isArray(cursor) && cursor.length >= 2 ? cursor[1] - oy : 0
+  if (orthoEnabled) {
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      dx = dx >= 0 ? 1 : -1
+      dy = 0
+    } else {
+      dx = 0
+      dy = dy >= 0 ? 1 : -1
+    }
+  }
+  const len = Math.hypot(dx, dy)
+  if (len <= 1e-9) return [ox + distance, oy]
+  return [ox + (distance * dx) / len, oy + (distance * dy) / len]
+}
+
 export function parsePointInput(text, lastPoint = null) {
   if (typeof text !== 'string') return null
+  const polar = parsePolarInput(text, lastPoint)
+  if (polar !== null) return polar
   let value = text.trim().replace(/[，、]/g, ',')
   let relative = false
   if (value.startsWith('@')) {
@@ -207,6 +322,7 @@ export function parsePointInput(text, lastPoint = null) {
   }
   const parts = value.split(',').map((part) => part.trim())
   if (parts.length !== 2) return null
+  if (parts[0] === '' || parts[1] === '') return null
   const x = Number(parts[0])
   const y = Number(parts[1])
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null
@@ -223,7 +339,10 @@ export function parsePointInput(text, lastPoint = null) {
  * @param {boolean} [context.awaitingText] 文字/引线在等内容
  * @param {[number, number] | null} [context.lastPoint] 上一个已放置点（相对坐标基准）
  * @param {boolean} [context.sessionActive] 是否在点序会话中
+ * @param {string[]} [context.toolOptions] 当前步骤允许的子选项标准键
+ * @param {boolean} [context.acceptsNumber] 当前步骤是否接收纯数字标量（半径/角度/倍率/距离）
  * @returns {{kind:'empty'}|{kind:'text',text:string}|{kind:'point',point:[number,number]}
+ *   |{kind:'option',option:string}|{kind:'number',value:number}
  *   |{kind:'command',commandId:string}|{kind:'unknown',text:string}}
  */
 export function resolveCommandInput(text, context = {}) {
@@ -233,6 +352,18 @@ export function resolveCommandInput(text, context = {}) {
   if (context.awaitingText === true) return { kind: 'text', text: raw }
   const point = parsePointInput(trimmed, context.lastPoint ?? null)
   if (point !== null) return { kind: 'point', point }
+  if (context.sessionActive === true) {
+    if (Array.isArray(context.toolOptions) && context.toolOptions.length > 0) {
+      const option = normalizeOptionInput(trimmed)
+      if (option !== null && context.toolOptions.includes(option)) {
+        return { kind: 'option', option }
+      }
+    }
+    const num = Number(trimmed)
+    if (Number.isFinite(num) && (context.acceptsNumber === true || Array.isArray(context.lastPoint))) {
+      return { kind: 'number', value: num }
+    }
+  }
   const key = trimmed.toLowerCase()
   const commandId = COMMAND_ALIASES[key] ?? COMMAND_ALIASES[trimmed]
   if (commandId !== undefined) return { kind: 'command', commandId }

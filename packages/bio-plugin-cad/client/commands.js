@@ -470,6 +470,20 @@ export const COMMANDS = {
       return ids.length > 0 ? ok(`已放置 ${ids.length} 个定距点`) : noChange('这个位置没有可等分的长度')
     },
   },
+  'tool:offset': {
+    label: '偏移',
+    hint: '生成平行线或同心圆/弧（指定距离或 [T] 通过点）',
+    icon: 'offset',
+    tab: 'home',
+    group: 'modify',
+    kind: 'pointer',
+    run(ctx, world) {
+      const id = ctx.editor.hitTest(world.x, world.y, hitTolerance(ctx))
+      if (id === null) return noChange('请点击要偏移的图元')
+      const created = ctx.editor.offsetEntity(id, ctx.offsetDistance ?? 200, world)
+      return created !== null ? ok(`已偏移（距离 ${ctx.offsetDistance ?? 200}）`) : noChange('该图元不支持此距离的偏移')
+    },
+  },
 
   // ── 批量（走场景会话，失败回退无状态通道） ─────────────────
   'cmd:breakIntersections': {

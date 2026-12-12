@@ -149,20 +149,22 @@ test('没有实体：禁用并提示先创建/导入', () => {
   assert.match(byId.get('cad3d.brep.chamfer').disabledReason(), /还没有三维实体/)
 })
 
-test('有实体但没选中：单实体/双实体命令分别给原因', () => {
+test('有实体但没选中：单实体/双实体命令仍可先启动（命令行后拾取），纯函数校验仍给出明确原因', () => {
   const { byId } = makeHarness({
     state: solidState(),
     selection: baseSelection(),
     brepState: { results: [], displayMode: 'both' },
   })
-  assert.equal(byId.get('cad3d.brep.offset').enabled(), false)
-  assert.equal(byId.get('cad3d.brep.offset').disabledReason(), '先选中一个三维实体。')
-  assert.equal(byId.get('cad3d.brep.section').disabledReason(), '截面需要选中两个三维实体。')
+  assert.equal(byId.get('cad3d.brep.offset').enabled(), true)
+  assert.equal(byId.get('cad3d.brep.section').enabled(), true)
+  assert.equal(brepSelectionReason(solidState(), baseSelection(), 1), '先选中一个三维实体。')
+  assert.equal(brepSelectionReason(solidState(), baseSelection(), 2), '截面需要选中两个三维实体。')
 })
 
-test('选中 1 个实体：圆角/倒角/抽壳/偏移可用；截面因数量不足禁用', () => {
+test('只有一个实体时：单实体命令可用，双实体截面禁用', () => {
+  const oneBodyState = solidState({ bodies: [BODY_1] })
   const { byId } = makeHarness({
-    state: solidState({ selectedBodyIds: ['body-1'], selectedBodyId: 'body-1' }),
+    state: oneBodyState,
     selection: baseSelection({ bodyIds: ['body-1'] }),
     brepState: { results: [], displayMode: 'both' },
   })
@@ -176,22 +178,19 @@ test('选中 1 个实体：圆角/倒角/抽壳/偏移可用；截面因数量�
     assert.equal(byId.get(id).disabledReason(), '', id)
   }
   assert.equal(byId.get('cad3d.brep.section').enabled(), false)
-  assert.equal(
-    byId.get('cad3d.brep.section').disabledReason(),
-    '截面需要恰好 2 个三维实体（当前选中 1 个）。',
-  )
+  assert.equal(byId.get('cad3d.brep.section').disabledReason(), '截面需要至少 2 个三维实体。')
 })
 
-test('选中 2 个实体：截面可用；其余单实体命令禁用', () => {
+test('选中 2 个实体：命令仍保持可用（命令行接管选体），纯函数校验可判数量', () => {
   const { byId } = makeHarness({
     state: solidState({ selectedBodyIds: ['body-1', 'body-2'], selectedBodyId: 'body-2' }),
     selection: baseSelection({ bodyIds: ['body-1', 'body-2'] }),
     brepState: { results: [], displayMode: 'both' },
   })
   assert.equal(byId.get('cad3d.brep.section').enabled(), true)
-  assert.equal(byId.get('cad3d.brep.fillet').enabled(), false)
+  assert.equal(byId.get('cad3d.brep.fillet').enabled(), true)
   assert.equal(
-    byId.get('cad3d.brep.fillet').disabledReason(),
+    brepSelectionReason(solidState(), baseSelection({ bodyIds: ['body-1', 'body-2'] }), 1),
     '需要恰好 1 个三维实体（当前选中 2 个）。',
   )
 })

@@ -77,16 +77,10 @@ export function cadRibbonAllowed(profile) {
   return profile?.capabilities?.struct !== true
 }
 
-/** 需要至少选中一个图元才能执行的命令。 */
+/** 需要至少选中一个图元才能执行的命令（M2 变换类已支持 Verb-Noun，无需预选）。 */
 const SELECTION_REQUIRED = new Set([
   'cmd:delete',
   'cmd:explode',
-  'tool:move',
-  'tool:copy',
-  'tool:mirror',
-  'tool:rotate',
-  'tool:scale',
-  'tool:arrayPolar',
   'cmd:array',
   'cmd:batchTrim',
   'cmd:batchExtend',
@@ -119,6 +113,7 @@ const MODEL_SPACE_ONLY = new Set([
   'tool:arrayPolar',
   'tool:divide',
   'tool:measure',
+  'tool:offset',
   'tool:dimLinear',
   'tool:dimAligned',
   'tool:dimRadius',

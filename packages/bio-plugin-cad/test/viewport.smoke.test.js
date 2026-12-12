@@ -880,3 +880,68 @@ test('视口：十字光标覆盖层随指针显示/隐藏，不拦截点击', a
     dispose()
   }
 })
+
+test('视口 M1/M2 命令行端到端：极坐标/直接距离/子选项/Verb-Noun/OFFSET', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    // 1. 多段线 + 放弃上一点(U) + 闭合(C)
+    const beforePl = api.editor.entities.length
+    assert.equal(api.runCommandLine('pl').ok, true)
+    api.runCommandLine('0,0')
+    api.runCommandLine('100,0')
+    api.runCommandLine('100,50')
+    assert.equal(api.commandPrompt().chips.some((c) => c.value === 'c'), true)
+    assert.equal(api.runCommandLine('u').ok, true)
+    api.runCommandLine('50,80')
+    assert.equal(api.runCommandLine('c').ok, true)
+    assert.equal(api.editor.entities.length, beforePl + 1)
+    const createdPl = api.editor.entities[api.editor.entities.length - 1]
+    assert.equal(createdPl.kind, 'polyline')
+    assert.deepEqual(createdPl.points, [0, 0, 100, 0, 50, 80, 0, 0])
+
+    // 2. 圆 [D] 直径 + 直接数值
+    assert.equal(api.runCommandLine('c').ok, true)
+    api.runCommandLine('10,20')
+    assert.equal(api.runCommandLine('d').ok, true)
+    assert.equal(api.runCommandLine('40').ok, true)
+    const createdCircle = api.editor.entities[api.editor.entities.length - 1]
+    assert.equal(createdCircle.kind, 'circle')
+    assert.deepEqual(createdCircle.points, [10, 20, 20])
+
+    // 3. 直线直接距离输入 + 极坐标
+    assert.equal(api.runCommandLine('l').ok, true)
+    api.runCommandLine('0,0')
+    assert.equal(api.runCommandLine('500').ok, true)
+    const lineDirect = api.editor.entities[api.editor.entities.length - 1]
+    assert.deepEqual(lineDirect.points, [0, 0, 500, 0])
+
+    assert.equal(api.runCommandLine('l').ok, true)
+    api.runCommandLine('10,10')
+    assert.equal(api.runCommandLine('@100<90').ok, true)
+    const linePolar = api.editor.entities[api.editor.entities.length - 1]
+    assert.ok(Math.abs(linePolar.points[2] - 10) < 1e-6 && Math.abs(linePolar.points[3] - 110) < 1e-6)
+
+    // 4. Verb-Noun：无预选启动 MOVE → 选中第一条线 → Enter → 0,0 → 20,0
+    api.editor.clearSelection()
+    const targetId = api.editor.entities[0].id
+    assert.equal(api.runCommandLine('m').ok, true)
+    assert.match(api.commandPrompt().text, /选择对象/)
+    api.editor.select(targetId)
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.match(api.commandPrompt().text, /指定基点/)
+    api.runCommandLine('0,0')
+    assert.equal(api.runCommandLine('20,0').ok, true)
+    assert.equal(api.editor.entities[0].points[0], 20)
+
+    // 5. OFFSET 命令行距离 + 点击偏移
+    const countBeforeOffset = api.editor.entities.length
+    assert.equal(api.runCommandLine('o').ok, true)
+    assert.equal(api.runCommandLine('15').ok, true)
+    api.clickWorld([[40, 0], [40, 20]])
+    assert.equal(api.editor.entities.length, countBeforeOffset + 1)
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.commandPrompt().active, false)
+  } finally {
+    dispose()
+  }
+})

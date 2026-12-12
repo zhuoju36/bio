@@ -70,38 +70,21 @@ test('注释命令：7 条、注释页、四组、标题/提示完整', () => {
   assert.equal(commands.filter((command) => command.group === 'cad3d-annotate-measure').length, 3)
 })
 
-test('点数门槛：不足时全部禁用且原因带“还差几个点”', () => {
-  const state = stateWithPoints(1)
-  assert.equal(geoAnnotationPointCount(state), 1)
+test('无点对象也直接可用（命令行交互拾取/输坐标），仅校验已知命令与会话状态', () => {
+  const zero = stateWithPoints(0)
+  assert.equal(geoAnnotationPointCount(zero), 0)
   for (const id of IDS) {
-    const reason = annotationCommandReason(state, id)
-    const needed = ANNOTATION_POINT_REQUIREMENTS[id]
-    if (needed > 1) {
-      assert.equal(typeof reason, 'string', id)
-      assert.match(reason, /至少需要/, id)
-      assert.match(reason, /当前只有 1 个/, id)
-      assert.match(reason, /「点…」/, id)
-    } else {
-      // 文字/标高只需要 1 个点：1 个点时已可用。
-      assert.equal(reason, null, id)
-    }
+    assert.equal(annotationCommandReason(zero, id), null, id)
   }
-  // 2 个点：尺寸/引线/距离可用；角度/面积还要第 3 个点。
-  const two = stateWithPoints(2)
-  assert.equal(annotationCommandReason(two, 'cad3d.annotate.dimension'), null)
-  assert.equal(annotationCommandReason(two, 'cad3d.annotate.leader'), null)
-  assert.equal(annotationCommandReason(two, 'cad3d.annotate.measure-distance'), null)
-  assert.match(
-    annotationCommandReason(two, 'cad3d.annotate.measure-angle'),
-    /测量角度至少需要 3 个点/,
-  )
-  const three = stateWithPoints(3)
-  assert.equal(annotationCommandReason(three, 'cad3d.annotate.measure-angle'), null)
-  assert.equal(annotationCommandReason(three, 'cad3d.annotate.measure-area'), null)
-  assert.match(
-    annotationCommandReason(stateWithPoints(1), 'cad3d.annotate.dimension'),
-    /创建线性尺寸至少需要 2 个点/,
-  )
+  const commands = createGeoAnnotationCommands({
+    getState: () => zero,
+    notify: () => {},
+    actions: {},
+  })
+  for (const command of commands) {
+    assert.equal(command.enabled(), true, command.id)
+    assert.equal(command.disabledReason(), '', command.id)
+  }
 })
 
 test('会话门槛：未加载/忙时禁用并透出原文', () => {

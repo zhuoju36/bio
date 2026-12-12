@@ -197,6 +197,8 @@ export const ICONS = {
   xrefManage: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/>'),
   xrefReload: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M10 13a3 3 0 1 1-1 5"/><path d="M8 15v3h3"/>'),
   xrefUnload: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M9 12h6M9 16h6"/>'),
+  /** 偏移：双平行曲线 + 间距箭头 */
+  offset: svg('<path d="M5 17a12 12 0 0 1 12-12"/><path d="M9 19a10 10 0 0 1 10-10" stroke-dasharray="2.5 2"/><path d="M10 10l4 4"/>'),
 }
 
 /** 取图标；未知 id 返回一个占位方框（宁可显示空框，也不要崩）。 */

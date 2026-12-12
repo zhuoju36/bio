@@ -223,6 +223,22 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
     }
   }
 
+  const buildRichChips = (chips) =>
+    chips.map((chip) => ({
+      label: String(chip.label ?? ''),
+      ...(typeof chip.action === 'string' ? { action: chip.action } : {}),
+      ...(typeof chip.title === 'string' ? { title: chip.title } : {}),
+      pressed: chip.active === true,
+      className: 'bio-cmd-dock-chip',
+      onClick: () => {
+        const target = viewport()
+        if (target === null) return
+        if (chip.action === 'cancel') target.cancelCommand?.()
+        else if (chip.action === 'finish') target.runCommandLine?.('')
+        else if (typeof chip.value === 'string') target.runCommandLine?.(chip.value)
+      },
+    }))
+
   return {
     id: CAD_COMMAND_PROVIDER_ID,
     label: '二维图纸',
@@ -235,6 +251,9 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
       const prompt = promptOf()
       const resolved = resolveCommandInput(context.raw, {
         awaitingText: prompt?.step === 'text',
+        sessionActive: prompt?.active === true,
+        ...(Array.isArray(prompt?.toolOptions) ? { toolOptions: prompt.toolOptions } : {}),
+        ...(prompt?.acceptsNumber === true ? { acceptsNumber: true } : {}),
       })
       return { cad2d: resolved, awaitingText: prompt?.step === 'text' }
     },
@@ -341,6 +360,9 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
         { label: '完成', action: 'finish' },
         { label: '取消', action: 'cancel' },
       ],
+      onBackspace() {
+        return viewport()?.backspaceCommand?.() === true
+      },
       /** 视口事件桥：与旧 dock 完全相同的事件名与去抖语义。 */
       subscribe(sink) {
         if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
@@ -352,7 +374,13 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
         }
         const onPrompt = (event) => {
           const detail = event.detail ?? {}
-          sink.setPrompt(String(detail.text ?? ''), detail.active === true)
+          const text = String(detail.text ?? '')
+          const active = detail.active === true
+          if (Array.isArray(detail.chips) && detail.chips.length > 0) {
+            sink.setPrompt({ text, active, chips: buildRichChips(detail.chips) }, active)
+            return
+          }
+          sink.setPrompt(text, active)
         }
         const onTyping = (event) => {
           const text = event.detail?.text
@@ -374,6 +402,9 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
         return {
           text: String(prompt.text ?? ''),
           active: prompt.active === true,
+          ...(Array.isArray(prompt.chips) && prompt.chips.length > 0
+            ? { chips: buildRichChips(prompt.chips) }
+            : {}),
         }
       },
     },
