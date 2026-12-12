@@ -69,6 +69,8 @@ export const REQUIRED_TOPICS = [
   'sunlight-analysis',
   // 建筑方案场地规划（ADR-0065 M2）：真北/红线/退距/控高包络与 site.* 客户端工具。
   'site-planning',
+  // 经济技术指标（ADR-0067 M2）：实时核算、快照比选、报表导出与 metrics.* 客户端工具。
+  'metrics-analysis',
 ]
 
 /**
@@ -92,8 +94,8 @@ export const INTERNAL_TOOLS = new Map([
   ],
 ])
 
-/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `site.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|sunlight|site)\.[a-z][a-z0-9_]*(?![\w.])/g
+/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `site.*` / `metrics.*`）。 */
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|sunlight|site|metrics)\.[a-z][a-z0-9_]*(?![\w.])/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -128,6 +130,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-sunlight/client/tools.js'),
       // 建筑方案场地规划（ADR-0065 M2）：客户端工具表（同上，不执行 handler）。
       import('../packages/bio-plugin-site/client/tools.js'),
+      // 经济技术指标（ADR-0067 M2）：客户端工具表（同上；快照存储给内存替身）。
+      import('../packages/bio-plugin-metrics/client/tools.js'),
     ])
   } catch (error) {
     throw new Error(
@@ -150,6 +154,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     concreteToolsModule,
     sunlightModule,
     siteModule,
+    metricsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -187,6 +192,16 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       session: { get: () => null, readContext: async () => ({ ok: false }) },
       state: { get: () => ({}), set: () => false },
       viewport: null,
+    }),
+    // 指标（ADR-0067 M2）：handler 不执行；假 live/快照存储只满足工厂前置。
+    ...metricsModule.createMetricsClientTools({
+      live: { getState: () => ({ status: 'idle', result: null, reason: null }), recompute: () => ({ status: 'idle', result: null, reason: null }) },
+      snapshots: {
+        max: 10,
+        list: () => [],
+        get: () => null,
+        save: () => ({ ok: false, reason: '手册生成时不会真的保存快照。' }),
+      },
     }),
   ].map((tool) => ({
     name: tool.name,

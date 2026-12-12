@@ -86,6 +86,22 @@ export const METRICS_STATUS_NO_MESH = 'no-mesh'
 export const METRICS_STATUS_ERROR = 'error'
 
 /**
+ * `site.context.v1` 里的城市名——**只用于报表标题/文件名**（ADR-0067 M2）。
+ *
+ * 取不到就是 `null`（报表写「未指定城市」），不从经纬度反推城市、不猜。
+ *
+ * @param {unknown} context 场地上下文（或 null）
+ * @returns {string | null}
+ */
+function cityNameOfContext(context) {
+  if (context === null || typeof context !== 'object' || Array.isArray(context)) return null
+  const location = context.location
+  if (location === null || typeof location !== 'object' || Array.isArray(location)) return null
+  const name = location.cityName
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : null
+}
+
+/**
  * 创建实时核算控制器。
  *
  * @param {{
@@ -173,6 +189,9 @@ export function createMetricsLive(options = {}) {
       source: read.bound ? SITE_SOURCE_SERVICE : SITE_SOURCE_NONE,
       hasServices: services !== null,
       serviceId: METRICS_SITE_SERVICE_ID,
+      // 城市只用于**报表标题**（ADR-0067 M2：导出文件名带城市）；缺失时 null，
+      // 面板/报表写「未指定城市」，不猜。
+      cityName: cityNameOfContext(siteContext),
     }
   }
 

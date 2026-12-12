@@ -1,17 +1,20 @@
 /**
- * 「指标看板」右栏面板（ADR-0067 **M1 §3**）。
+ * 「指标看板」右栏面板（ADR-0067 **M1 §3** + **M2 §3/§4**）。
  *
  * 面板是**只读展示面**：它不读文档、不发请求、不算公式——数值全部来自
- * `metrics-live`（内部调用 M0 引擎 `computeMetrics`）。这样"屏幕上的数"与
- * `window.__bioMetrics.lastResult` / 将来的导出报告（M2）永远是同一份结果。
+ * `metrics-live`（内部调用 M0 引擎 `computeMetrics`）。这样"屏幕上的数"、
+ * `window.__bioMetrics.lastResult` 与导出报告永远是**同一份**结果（导出拿的就是
+ * `live.getState().result`，不重算）。
  *
- * ## 版面（四段 + 状态灯）
+ * ## 版面（六段 + 状态灯）
  *
  * ```text
  * [状态灯 ok/over/unbound]  [不可用原因（没有视口/没有网格/核算失败）]
  * ── 汇总 ─────── 总建面 / 计容 / 基底 / 建筑密度 / 容积率 / 最高高度 / 建筑数量
  * ── 分业态 ───── useType | 总建面 | 计容 | 占比
  * ── 约束与超限 ─ 净用地、限值（maxFar/maxDensity/maxHeight）、超限红色标记
+ * ── 快照 ─────── 标签输入 + 保存快照 + 快照清单（点击与当前对比）
+ * ── 导出 ─────── 格式下拉（MD/CSV/HTML）+ 导出指标表（Blob 下载）
  * ── 脚注 ─────── 建筑轮廓取自包围盒（估算） / 数据来源 / methods.exact / 净用地来源 / 单位
  * ```
  *
@@ -26,6 +29,16 @@
  * | `metrics-by-use` | 分业态表 |
  * | `metrics-warnings` | 超限/口径 warning 列表（超限项 `.is-over` 红） |
  * | `metrics-source-note` | 口径脚注（数据来源 / 是否估算 / 净用地来源 / 单位） |
+ * | `metrics-save-snapshot` | 「保存快照」按钮 |
+ * | `metrics-snapshot-label` | 快照标签输入框 |
+ * | `metrics-snapshot-list` | 快照清单容器 |
+ * | `metrics-snapshot-item` | 单个快照按钮（`data-snapshot-id`；点击=与当前对比） |
+ * | `metrics-snapshot-remove` | 删除快照按钮（`data-snapshot-id`） |
+ * | `metrics-snapshot-note` | 快照存储/保存结果提示（失败原因写这里，不静默） |
+ * | `metrics-comparison` | 对比表（当前 vs 选中快照；没选中时 `hidden`） |
+ * | `metrics-export-format` | 导出格式下拉（markdown / csv / html） |
+ * | `metrics-export` | 「导出指标表」按钮 |
+ * | `metrics-export-status` | 导出结果提示（无 DOM/Blob/无结果时写可读原因） |
  *
  * 另有 `metrics-gross` / `metrics-counted` / `metrics-base` / `metrics-max-height` /
  * `metrics-building-count` / `metrics-notice` / `metrics-limit-*` 便于验收脚本细读。
@@ -35,13 +48,19 @@
  * 面板只信 `state.result`：`null` 时每个数值格是 `—`（`MISSING_TEXT`），
  * 顶部给出可读原因（"视口未就绪" / "无网格" / 具体错误），**不**渲染一排
  * `0.0 m²`——那会被读成"指标确实是 0"。同理"未绑定用地红线"显示 `—` + 灰灯，
- * 不显示 `FAR 0.00`。
+ * 不显示 `FAR 0.00`；快照/导出在没有结果时给可读提示而不是生成空文件。
  *
  * 不 import three、不 import 其它插件、不用 `innerHTML`（用户数据一律
  * `textContent`）。
  */
 
-import { MISSING_TEXT, formatArea, formatFar, formatHeight, formatPercent } from './metrics/index.js'
+import {
+  MISSING_TEXT,
+  formatArea,
+  formatFar,
+  formatHeight,
+  formatPercent,
+} from './metrics/index.js'
 import { METRICS_STYLE_ID, METRICS_STYLES } from './metrics-styles.js'
 import {
   METRICS_STATUS_ERROR,
@@ -50,6 +69,16 @@ import {
   METRICS_STATUS_NO_VIEWPORT,
   METRICS_STATUS_READY,
 } from './metrics-live.js'
+import { createSnapshotStore, snapshotLabel } from './metrics-snapshots.js'
+import {
+  REPORT_FORMATS,
+  REPORT_FORMAT_MARKDOWN,
+  buildMetricsReport,
+  compareMetrics,
+  comparisonRows,
+  formatDelta,
+} from './metrics-report.js'
+import { downloadReport } from './metrics-download.js'
 
 /** 面板 id（带插件命名空间；宿主按它去重与定位）。 */
 export const METRICS_PANEL_ID = 'bio-plugin-metrics.dashboard'
@@ -77,6 +106,16 @@ export const METRICS_ROLES = Object.freeze({
   limitFar: 'metrics-limit-far',
   limitDensity: 'metrics-limit-density',
   limitHeight: 'metrics-limit-height',
+  snapshotLabelInput: 'metrics-snapshot-label',
+  saveSnapshot: 'metrics-save-snapshot',
+  snapshotList: 'metrics-snapshot-list',
+  snapshotItem: 'metrics-snapshot-item',
+  snapshotRemove: 'metrics-snapshot-remove',
+  snapshotNote: 'metrics-snapshot-note',
+  comparison: 'metrics-comparison',
+  exportFormat: 'metrics-export-format',
+  exportButton: 'metrics-export',
+  exportStatus: 'metrics-export-status',
 })
 
 /** 状态灯三档文案（与引擎 `site.status` 同名）。 */
@@ -99,6 +138,34 @@ function createElement(doc, tagName, className, text) {
   if (className !== undefined) element.className = className
   if (text !== undefined) element.textContent = text
   return element
+}
+
+/** 快照区提示的固定类名（`is-warn` 由 setStatusText 追加）。 */
+const SNAPSHOT_NOTE_CLASS = 'bio-metrics-note bio-metrics-snapshot-note'
+
+/** 导出区状态的固定类名。 */
+const EXPORT_STATUS_CLASS = 'bio-metrics-note bio-metrics-export-status'
+
+/** 面板按钮（统一 `data-role` 与类型，验收脚本按 `data-role` 点击）。 */
+function createButton(doc, text, role) {
+  const button = doc.createElement('button')
+  button.type = 'button'
+  button.className = 'bio-metrics-button'
+  button.dataset.role = role
+  button.textContent = text
+  return button
+}
+
+/** 提示行：`warn` 走警告色，其余走次要色（不覆盖元素的基础类名）。 */
+function setStatusText(element, baseClass, text, kind) {
+  element.className = kind === 'warn' ? `${baseClass} is-warn` : baseClass
+  element.textContent = text
+}
+
+/** 快照时间：ISO 字符串截到分钟（不依赖本地时区/locale，验收可断言）。 */
+function snapshotTimeText(takenAt) {
+  if (typeof takenAt !== 'string' || takenAt === '') return MISSING_TEXT
+  return takenAt.length >= 16 ? takenAt.slice(0, 16).replace('T', ' ') : takenAt
 }
 
 /** 一行"标签 + 值"；`role` 落在**值**元素上（验收按它读数）。 */
@@ -213,6 +280,58 @@ export function createMetricsDashboardPanel(options) {
       limitsSection.append(warnings)
       root.append(limitsSection)
 
+      /* ── 快照（M2 §3：多方案比选）────────────────────────────── */
+      // 存储与下载都可注入：单测用内存 storage / 假下载断言"存了什么、导出了什么"。
+      const snapshotStore = options.snapshots ?? createSnapshotStore()
+      const download =
+        typeof options.download === 'function' ? options.download : (report) => downloadReport(report)
+      let selectedSnapshotId = null
+
+      const snapshotSection = createElement(doc, 'section', 'bio-metrics-section')
+      snapshotSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '快照'))
+      const snapshotActions = createElement(doc, 'div', 'bio-metrics-actions')
+      const snapshotLabelInput = doc.createElement('input')
+      snapshotLabelInput.type = 'text'
+      snapshotLabelInput.className = 'bio-metrics-input'
+      snapshotLabelInput.placeholder = '标签（可选）'
+      snapshotLabelInput.dataset.role = METRICS_ROLES.snapshotLabelInput
+      const saveSnapshotButton = createButton(doc, '保存快照', METRICS_ROLES.saveSnapshot)
+      snapshotActions.append(snapshotLabelInput, saveSnapshotButton)
+      snapshotSection.append(snapshotActions)
+      const snapshotNote = createElement(doc, 'p', SNAPSHOT_NOTE_CLASS)
+      snapshotNote.dataset.role = METRICS_ROLES.snapshotNote
+      snapshotSection.append(snapshotNote)
+      const snapshotList = createElement(doc, 'ul', 'bio-metrics-snapshot-list')
+      snapshotList.dataset.role = METRICS_ROLES.snapshotList
+      snapshotSection.append(snapshotList)
+      const comparison = createElement(doc, 'div', 'bio-metrics-comparison')
+      comparison.dataset.role = METRICS_ROLES.comparison
+      comparison.hidden = true
+      snapshotSection.append(comparison)
+      root.append(snapshotSection)
+
+      /* ── 导出（M2 §4：MD / CSV / HTML）───────────────────────── */
+      const exportSection = createElement(doc, 'section', 'bio-metrics-section')
+      exportSection.append(createElement(doc, 'h3', 'bio-metrics-section-title', '导出'))
+      const exportActions = createElement(doc, 'div', 'bio-metrics-actions')
+      const exportFormat = doc.createElement('select')
+      exportFormat.className = 'bio-metrics-select'
+      exportFormat.dataset.role = METRICS_ROLES.exportFormat
+      for (const format of REPORT_FORMATS) {
+        const option = doc.createElement('option')
+        option.value = format.id
+        option.textContent = format.label
+        exportFormat.append(option)
+      }
+      exportFormat.value = REPORT_FORMAT_MARKDOWN
+      const exportButton = createButton(doc, '导出指标表', METRICS_ROLES.exportButton)
+      exportActions.append(exportFormat, exportButton)
+      exportSection.append(exportActions)
+      const exportStatus = createElement(doc, EXPORT_STATUS_CLASS)
+      exportStatus.dataset.role = METRICS_ROLES.exportStatus
+      exportSection.append(exportStatus)
+      root.append(exportSection)
+
       /* ── 脚注 ────────────────────────────────────────────────── */
       const sourceNote = createElement(doc, 'p', 'bio-metrics-note')
       sourceNote.dataset.role = METRICS_ROLES.sourceNote
@@ -267,6 +386,7 @@ export function createMetricsDashboardPanel(options) {
           byUseBody.append(emptyRow)
           renderWarnings(warnings, state?.warnings ?? [])
           sourceNote.textContent = buildSourceNote(state)
+          renderComparison(state)
           return
         }
 
@@ -313,6 +433,7 @@ export function createMetricsDashboardPanel(options) {
 
         renderWarnings(warnings, state?.warnings ?? [])
         sourceNote.textContent = buildSourceNote(state)
+        renderComparison(state)
       }
 
       /** 限值行：没设限值 → `未设置`；超限 → 行与值都标红并写"超限"。 */
@@ -328,9 +449,226 @@ export function createMetricsDashboardPanel(options) {
         kpi.row.className = over === true ? 'bio-metrics-row is-over' : 'bio-metrics-row'
       }
 
+      /* ── 快照清单 / 对比表 ────────────────────────────────────── */
+
+      /** 一行快照摘要：标签 · 时间 · FAR · 密度 · 高度（口径与汇总区一致）。 */
+      function snapshotSummaryText(snapshot) {
+        const metrics = snapshot?.metrics ?? {}
+        const site = metrics.site ?? {}
+        const totals = metrics.totals ?? {}
+        return [
+          snapshotLabel(snapshot),
+          snapshotTimeText(snapshot.takenAt),
+          `FAR ${formatFar(site.far)}`,
+          `密度 ${formatPercent(site.density)}`,
+          `高 ${formatHeight(totals.maxHeightM)}`,
+        ].join(' · ')
+      }
+
+      /**
+       * 重画快照清单。
+       *
+       * `hint:true`（面板挂载）时把存储状态写进提示行；保存/删除之后的调用
+       * 保留操作结果，不被"存储正常"这句覆盖。
+       */
+      function renderSnapshots({ hint = false } = {}) {
+        snapshotList.replaceChildren()
+        const list = snapshotStore.list()
+        if (list.length === 0) {
+          snapshotList.append(
+            createElement(doc, 'li', 'bio-metrics-empty', '还没有快照：点「保存快照」定格当前指标。'),
+          )
+        }
+        for (const snapshot of list) {
+          const item = doc.createElement('li')
+          item.className = 'bio-metrics-snapshot-row'
+          const button = createButton(doc, snapshotSummaryText(snapshot), METRICS_ROLES.snapshotItem)
+          button.className =
+            selectedSnapshotId === snapshot.id
+              ? 'bio-metrics-snapshot-button is-selected'
+              : 'bio-metrics-snapshot-button'
+          button.dataset.snapshotId = snapshot.id
+          button.addEventListener('click', () => {
+            // 再点一次取消选中（对比表回到 hidden，不留下上一次的差值）。
+            selectedSnapshotId = selectedSnapshotId === snapshot.id ? null : snapshot.id
+            renderSnapshots()
+            renderComparison(live.getState())
+          })
+          const remove = createButton(doc, '删除', METRICS_ROLES.snapshotRemove)
+          remove.className = 'bio-metrics-remove'
+          remove.dataset.snapshotId = snapshot.id
+          remove.addEventListener('click', () => {
+            const outcome = snapshotStore.remove(snapshot.id)
+            if (outcome.ok !== true) {
+              setStatusText(
+                snapshotNote,
+                SNAPSHOT_NOTE_CLASS,
+                `删除快照失败：${outcome.reason}`,
+                'warn',
+              )
+              return
+            }
+            if (selectedSnapshotId === snapshot.id) selectedSnapshotId = null
+            setStatusText(
+              snapshotNote,
+              SNAPSHOT_NOTE_CLASS,
+              `已删除快照「${snapshotLabel(snapshot)}」。`,
+              'info',
+            )
+            renderSnapshots()
+            renderComparison(live.getState())
+          })
+          item.append(button, remove)
+          snapshotList.append(item)
+        }
+
+        const status = snapshotStore.status()
+        if (status.ok !== true) {
+          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, `快照不可用：${status.reason}`, 'warn')
+        } else if (status.loadError !== null) {
+          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, status.loadError, 'warn')
+        } else if (hint) {
+          setStatusText(
+            snapshotNote,
+            SNAPSHOT_NOTE_CLASS,
+            `快照只存在浏览器本地（${status.key}），最多 ${status.max} 个；不写文档、不进撤销栈。`,
+            'info',
+          )
+        }
+      }
+
+      /** 对比表：当前结果 vs 选中快照；没有选中/没有结果时整块隐藏。 */
+      function renderComparison(state) {
+        comparison.replaceChildren()
+        const result = state?.result ?? null
+        const snapshot =
+          selectedSnapshotId === null ? null : snapshotStore.get(selectedSnapshotId)
+        if (snapshot === null || result === null) {
+          comparison.hidden = true
+          if (selectedSnapshotId !== null && snapshot === null) selectedSnapshotId = null
+          return
+        }
+        comparison.hidden = false
+        comparison.append(
+          createElement(
+            doc,
+            'p',
+            'bio-metrics-note',
+            `对比：当前 vs ${snapshotLabel(snapshot)}（${snapshotTimeText(snapshot.takenAt)}）`,
+          ),
+        )
+        const table = createElement(doc, 'table', 'bio-metrics-table')
+        table.dataset.role = 'metrics-comparison-table'
+        const thead = doc.createElement('thead')
+        const headRow = doc.createElement('tr')
+        for (const label of ['指标', '当前', '快照', '差值']) {
+          headRow.append(createElement(doc, 'th', undefined, label))
+        }
+        thead.append(headRow)
+        table.append(thead)
+        const tbody = doc.createElement('tbody')
+        for (const row of comparisonRows(compareMetrics(result, snapshot))) {
+          const tr = doc.createElement('tr')
+          tr.dataset.metric = row.key
+          tr.append(createElement(doc, 'td', undefined, row.label))
+          tr.append(createElement(doc, 'td', undefined, row.format(row.current)))
+          tr.append(createElement(doc, 'td', undefined, row.format(row.previous)))
+          tr.append(
+            createElement(
+              doc,
+              'td',
+              undefined,
+              row.deltaFormat === 'none' ? MISSING_TEXT : formatDelta(row.delta, row.deltaFormat),
+            ),
+          )
+          tbody.append(tr)
+        }
+        table.append(tbody)
+        comparison.append(table)
+      }
+
+      /* ── 保存 / 导出 ─────────────────────────────────────────── */
+
+      saveSnapshotButton.addEventListener('click', () => {
+        const state = live.getState()
+        const result = state?.result ?? null
+        if (result === null) {
+          setStatusText(
+            snapshotNote,
+            SNAPSHOT_NOTE_CLASS,
+            '没有可保存的指标结果：视口未就绪/无网格时不存空快照。',
+            'warn',
+          )
+          return
+        }
+        const outcome = snapshotStore.save(result, snapshotLabelInput.value)
+        if (outcome.ok !== true) {
+          // 存储不可用/额度满：把原因写在面板上，不静默丢。
+          setStatusText(snapshotNote, SNAPSHOT_NOTE_CLASS, `保存快照失败：${outcome.reason}`, 'warn')
+          return
+        }
+        snapshotLabelInput.value = ''
+        const evicted =
+          outcome.evicted === null || outcome.evicted === undefined
+            ? ''
+            : `；已按上限 ${snapshotStore.max} 丢最旧快照 ${outcome.evicted}`
+        setStatusText(
+          snapshotNote,
+          SNAPSHOT_NOTE_CLASS,
+          `已保存「${snapshotLabel(outcome.snapshot)}」（${snapshotSummaryText(outcome.snapshot)}）${evicted}`,
+          'info',
+        )
+        renderSnapshots()
+        renderComparison(live.getState())
+      })
+
+      exportButton.addEventListener('click', () => {
+        const state = live.getState()
+        const result = state?.result ?? null
+        if (result === null) {
+          setStatusText(
+            exportStatus,
+            EXPORT_STATUS_CLASS,
+            `没有可导出的指标结果：${state?.reason ?? '指标还没有算过'}`,
+            'warn',
+          )
+          return
+        }
+        const snapshot =
+          selectedSnapshotId === null ? null : snapshotStore.get(selectedSnapshotId)
+        // 导出内容与屏幕**同一份 result**（不重算）；选中快照时附带对比表。
+        const built = buildMetricsReport(result, {
+          format: exportFormat.value,
+          snapshots: snapshotStore.list(),
+          comparison: snapshot === null ? undefined : compareMetrics(result, snapshot),
+          meta: { cityName: state?.site?.cityName ?? null },
+        })
+        if (built.ok !== true) {
+          setStatusText(exportStatus, EXPORT_STATUS_CLASS, `导出失败：${built.reason}`, 'warn')
+          return
+        }
+        const outcome = download(built)
+        if (outcome.ok !== true) {
+          setStatusText(
+            exportStatus,
+            EXPORT_STATUS_CLASS,
+            `导出失败：${outcome.reason}`,
+            'warn',
+          )
+          return
+        }
+        setStatusText(
+          exportStatus,
+          EXPORT_STATUS_CLASS,
+          `已导出 ${built.fileName}（${built.format}，${built.bytes} 字节）`,
+          'info',
+        )
+      })
+
       const off = live.subscribe(render)
       live.activate()
       render(live.getState())
+      renderSnapshots({ hint: true })
 
       return () => {
         off()

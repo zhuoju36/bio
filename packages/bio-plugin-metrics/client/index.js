@@ -1,15 +1,17 @@
 /**
- * `@building-in-one/bio-plugin-metrics` 的客户端模块（ADR-0067 **M1**）。
+ * `@building-in-one/bio-plugin-metrics` 的客户端模块（ADR-0067 **M1 + M2**）。
  *
  * 注册的东西全部走宿主 facade（不 import `bio-ui`、不 import 其它插件）：
  *
  * | 贡献 | 内容 |
  * |---|---|
  * | Ribbon 页签 | `metrics`「指标」，`order: 93`（场地 92 之后、日照 95 之前） |
- * | 命令 | `metrics.dashboard`（打开看板）/ `metrics.recompute`（立即重算）/ `metrics.export`（M1 只给可读提示） |
- * | 面板 | `bio-plugin-metrics.dashboard`（汇总 / 分业态 / 约束与超限 / 口径脚注） |
+ * | 命令 | `metrics.dashboard`（打开看板）/ `metrics.recompute`（立即重算）/ `metrics.export`（导出 Markdown 指标表） |
+ * | 面板 | `bio-plugin-metrics.dashboard`（汇总 / 分业态 / 约束 / 快照比选 / 导出 / 口径脚注） |
+ * | 快照 | `createSnapshotStore()`：会话内 localStorage 快照（最多 10 个，不写文档、不进 undo） |
+ * | AI 工具 | `metrics.get_kpis` / `diagnose_over_limit` / `save_snapshot` / `compare_snapshots` / `export_report` |
  * | 实时输入 | `api.viewport.onSceneMeshChange` + `api.services('site.context.v1')`，300 ms 节流合并重算 |
- * | 验收钩子 | `window.__bioMetrics = { state, lastResult, recompute }`（与 `__bioSite` / `__bioSunlight` 同约定） |
+ * | 验收钩子 | `window.__bioMetrics = { state, lastResult, recompute, exportReport, snapshots }` |
  *
  * ## 数据链（一条，不例外）
  *
@@ -19,13 +21,21 @@
  *                                                     ▼
  *                                             M0 引擎 computeMetrics()
  *                                                     │
- *                         ┌───────────────────────────┴───────────────────────┐
- *                         ▼                                                   ▼
- *                 面板（metrics-dashboard）                          功能区命令标题（FAR 2.60）
+ *              ┌──────────────────────────────────────┼──────────────────────────┐
+ *              ▼                                      ▼                          ▼
+ *      面板（metrics-dashboard）            功能区命令标题（FAR 2.60）   导出 / 快照 / AI 工具
  * ```
  *
- * 面板与命令标题读的是**同一个** `live.getState().result`：屏幕上的数与
- * `window.__bioMetrics.lastResult` 不会出现两份口径。
+ * 面板、命令标题、导出与五条 AI 工具读的是**同一个** `live.getState().result`：
+ * 屏幕上的数与 `window.__bioMetrics.lastResult`、导出的报表不会出现两份口径，
+ * 导出也**不重算**。
+ *
+ * ## 导出（M2 §4）
+ *
+ * `metrics.export` 命令真正生成并下载一份 **Markdown** 指标表（文件名带城市/日期）；
+ * CSV / HTML 在「指标看板 → 导出」里选格式。没有 DOM / Blob / `URL.createObjectURL`
+ * 的宿主（Node、旧宿主）**不假装下载成功**，`notify` 给可读原因；AI 工具
+ * `metrics.export_report` 只回文本、不落盘。
  *
  * ## 降级（facade 字段全是可选的）
  *
@@ -36,19 +46,21 @@
  * - 没有 `api.registerPanel`：功能区命令仍注册，`metrics.dashboard` 给可读提示；
  * - 没有 `api.services`（旧宿主）：`site` 不传，引擎给 `unbound`，面板显示
  *   「净用地来源：未绑定」——**不编造**默认用地面积；
- * - 没有 `api.shell.openPanel`：命令给可读提示，不假装打开了面板。
- *
- * ## M1 的边界（不做的部分）
- *
- * 导出（`metrics.export`）、快照比选、`metrics.*` AI 工具、arch-mass 精确切片
- * 都是 M2/M0 之外的后续里程碑；本文件**不生成文件**、不注册 AI 工具
- * （`check:ai-tools` 保持 290 工具 / 18 主题）。
+ * - 没有 `api.tools`（旧宿主）：`metrics.*` AI 工具不注册，`notify` 说清楚，
+ *   面板/命令/快照不受影响；
+ * - 没有 `api.shell.openPanel`：命令给可读提示，不假装打开了面板；
+ * - 没有 `localStorage`（Node/隐私模式）：保存快照给 `{ok:false, reason}`，面板
+ *   提示行说明原因，**不静默丢**。
  */
 
 import { MISSING_TEXT, formatFar, formatPercent } from './metrics/index.js'
 import { createMetricsLive } from './metrics-live.js'
 import { METRICS_PANEL_ID, createMetricsDashboardPanel } from './metrics-dashboard.js'
 import { METRICS_STYLE_ID, METRICS_STYLES } from './metrics-styles.js'
+import { createSnapshotStore } from './metrics-snapshots.js'
+import { buildMetricsReport } from './metrics-report.js'
+import { downloadReport } from './metrics-download.js'
+import { METRICS_TOOL_NAMES, createMetricsClientTools } from './tools.js'
 
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-metrics'
@@ -70,6 +82,7 @@ export const METRICS_TAB = Object.freeze({
 export const METRICS_GROUPS = Object.freeze({
   dashboard: Object.freeze({ id: 'metrics-dashboard', label: () => '看板' }),
   compute: Object.freeze({ id: 'metrics-compute', label: () => '核算' }),
+  output: Object.freeze({ id: 'metrics-output', label: () => '比选与导出' }),
 })
 
 /** 命令 id（验收/测试按它取按钮）。 */
@@ -90,7 +103,7 @@ export function kpiSummary(state) {
 }
 
 /**
- * 插件默认导出。`apply(api)` 返回卸载函数（撤销命令/面板/页签/订阅，摘掉钩子）。
+ * 插件默认导出。`apply(api)` 返回卸载函数（撤销命令/面板/页签/工具/订阅，摘掉钩子）。
  */
 const plugin = {
   id: PLUGIN_ID,
@@ -114,6 +127,9 @@ const plugin = {
       services: api.services ?? null,
       notify,
     })
+
+    /* ── 会话内快照存储（M2：localStorage，可按宿主注入） ──────── */
+    const snapshots = createSnapshotStore()
 
     if (viewport === null) {
       notify(
@@ -140,12 +156,41 @@ const plugin = {
       )
     }
 
+    /* ── 导出（命令与验收钩子共用一条路径） ───────────────────── */
+    const exportReport = (format = 'markdown') => {
+      const state = live.getState()
+      const result = state.result
+      if (result === null) {
+        return {
+          ok: false,
+          reason: `没有可导出的指标结果：${state.reason ?? '指标还没有算过'}`,
+        }
+      }
+      // 导出内容与屏幕同一份 result（不重算）；把快照清单一起写进报表。
+      const built = buildMetricsReport(result, {
+        format,
+        snapshots: snapshots.list(),
+        meta: { cityName: state.site?.cityName ?? null },
+      })
+      if (built.ok !== true) return { ok: false, reason: built.reason }
+      const outcome = downloadReport(built)
+      if (outcome.ok !== true) return { ok: false, reason: outcome.reason, report: built }
+      return {
+        ok: true,
+        fileName: built.fileName,
+        format: built.format,
+        bytes: built.bytes,
+        text: built.text,
+      }
+    }
+
     /* ── 面板 ─────────────────────────────────────────────────── */
     if (typeof api.registerPanel === 'function') {
       disposers.push(
         api.registerPanel(
           createMetricsDashboardPanel({
             live,
+            snapshots,
             injectStylesOnce:
               typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
             styles: METRICS_STYLES,
@@ -190,7 +235,7 @@ const plugin = {
         group: METRICS_GROUPS.dashboard.id,
         groupLabel: METRICS_GROUPS.dashboard.label,
         title: () => '指标看板',
-        hint: '打开实时指标看板：总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度',
+        hint: '打开实时指标看板：总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度 / 快照比选',
         order: 10,
         size: 'small',
         run: () => openDashboard(),
@@ -227,17 +272,22 @@ const plugin = {
       {
         id: METRICS_COMMAND_IDS.export,
         tab: METRICS_TAB.id,
-        group: METRICS_GROUPS.compute.id,
-        groupLabel: METRICS_GROUPS.compute.label,
+        group: METRICS_GROUPS.output.id,
+        groupLabel: METRICS_GROUPS.output.label,
         title: () => '导出指标表',
-        hint: 'M2 提供：CSV / Markdown / HTML 经济技术指标表导出（M1 不生成文件）',
+        hint: '导出经济技术指标表（默认 Markdown，文件名带城市与日期）；CSV / HTML 在「指标看板 → 导出」里选格式',
         order: 30,
         size: 'small',
         run: () => {
-          // 不发假文件、不弹假下载框：M1 只说清楚什么时候会有。
+          const outcome = exportReport('markdown')
+          if (outcome.ok !== true) {
+            // 没有 DOM/Blob（Node/旧宿主）时也说清楚"为什么没有文件"，不假装成功。
+            notify(`导出指标表失败：${outcome.reason}`, 'warn')
+            return
+          }
           notify(
-            '导出将在 M2 提供（ADR-0067 M2：指标快照比选 + CSV / Markdown / HTML 指标表导出）；' +
-              'M1 不生成任何文件。',
+            `已导出 ${outcome.fileName}（Markdown，${outcome.bytes} 字节）；` +
+              'CSV / HTML 在「指标看板 → 导出」里选格式。',
             'info',
           )
         },
@@ -249,6 +299,21 @@ const plugin = {
     } else {
       notify(
         '宿主没有 api.registerRibbonCommand（旧宿主）：三条指标命令未注册；面板仍可用。',
+        'warn',
+      )
+    }
+
+    /* ── AI 客户端工具（M2 §5）───────────────────────────────── */
+    if (
+      api.tools !== undefined &&
+      api.tools !== null &&
+      typeof api.tools.register === 'function'
+    ) {
+      const tools = createMetricsClientTools({ live, snapshots })
+      for (const tool of tools) disposers.push(api.tools.register(tool))
+    } else {
+      notify(
+        '宿主没有 api.tools（旧宿主）：metrics.* AI 工具未注册；面板、命令与快照不受影响。',
         'warn',
       )
     }
@@ -265,6 +330,9 @@ const plugin = {
         panelId: METRICS_PANEL_ID,
         styleId: METRICS_STYLE_ID,
         commandIds: Object.values(METRICS_COMMAND_IDS),
+        toolNames: Object.values(METRICS_TOOL_NAMES),
+        snapshotKey: snapshots.key,
+        snapshots,
         // getter：验收在重算之后直接读，永远是最新一份（不是装配时的空壳）。
         get state() {
           return live.getState()
@@ -273,6 +341,7 @@ const plugin = {
           return live.getState().result
         },
         recompute: () => live.recompute(),
+        exportReport,
         live,
       }
     }

@@ -1,6 +1,6 @@
 # ADR-0067：建筑方案经济技术指标实时核算插件（`bio-plugin-metrics`）
 
-- **状态**：已接受（规划路线图，暂未实施）
+- **状态**：已接受（M0 / M1 / M2 均已实施）
 - **日期**：2026-12-12
 - **影响**：新增插件 `@building-in-one/bio-plugin-metrics`、新增官方 addon、`examples/bio-demo-web/src/profiles.ts`（仅 `arch-scheme`）、消费 `bio-plugin-site`（ADR-0065）与 `bio-plugin-arch-mass`（ADR-0066）只读状态、AI 工具面与报告导出
 

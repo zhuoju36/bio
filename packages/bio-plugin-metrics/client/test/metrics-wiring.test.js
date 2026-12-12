@@ -5,9 +5,11 @@
  *
  *  - 「指标」页签 `id: 'metrics'`、`order: 93`（场地 92 之后、日照 95 之前）；
  *  - 三条命令 `metrics.dashboard` / `metrics.recompute` / `metrics.export` 落在
- *    稳定分组里，命令标题带 KPI 摘要（`FAR 1.00`），状态变化后 `refreshRibbon()`
- *    被调用；
- *  - `metrics.export` 只给"M2 提供"的可读提示，**不生成任何文件**；
+ *    稳定分组里（导出在 `metrics-output`「比选与导出」组），命令标题带 KPI
+ *    摘要（`FAR 1.00`），状态变化后 `refreshRibbon()` 被调用；
+ *  - `metrics.export` **真正生成并下载** Markdown 指标表（文件名带城市/日期）；
+ *    没有 DOM/Blob 的宿主给可读提示，不假装成功；
+ *  - 五条 `metrics.*` AI 工具经 `api.tools.register` 登记，卸载时注销；
  *  - 面板注册/注销，`api.shell.openPanel` 打开的是看板；
  *  - `site.context.v1` 与 `sceneMesh` 两个订阅在卸载后**都解除**；
  *  - `window.__bioMetrics = { state, lastResult, recompute }` 存在并在卸载时摘除；
@@ -118,10 +120,12 @@ function createFakeApi({
   panels = true,
   shell = true,
   notify = true,
+  tools = true,
 } = {}) {
   const tabs = []
   const commands = []
   const registeredPanels = []
+  const registeredTools = []
   const notifications = []
   const opened = []
   let refreshCount = 0
@@ -152,6 +156,14 @@ function createFakeApi({
     }
   }
   if (services !== null) api.services = services
+  if (tools) {
+    api.tools = {
+      register(tool) {
+        registeredTools.push(tool)
+        return () => registeredTools.splice(registeredTools.indexOf(tool), 1)
+      },
+    }
+  }
   if (panels) {
     api.registerPanel = (panel) => {
       registeredPanels.push(panel)
@@ -173,6 +185,7 @@ function createFakeApi({
     tabs,
     commands,
     registeredPanels,
+    registeredTools,
     notifications,
     opened,
     viewport,
@@ -215,7 +228,7 @@ test('装配面：「指标」页签 order 93 + 三条命令 + 看板面板', ()
     }
     assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.dashboard).group, METRICS_GROUPS.dashboard.id)
     assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.recompute).group, METRICS_GROUPS.compute.id)
-    assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.export).group, METRICS_GROUPS.compute.id)
+    assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.export).group, METRICS_GROUPS.output.id)
 
     assert.deepEqual(
       harness.registeredPanels.map((panel) => panel.id),
@@ -223,6 +236,27 @@ test('装配面：「指标」页签 order 93 + 三条命令 + 看板面板', ()
     )
     assert.equal(harness.registeredPanels[0].slot, 'right')
     assert.equal(harness.registeredPanels[0].group, 'analysis')
+
+    // 五条 AI 工具：名字/命名空间/impact 与手册一致。
+    assert.deepEqual(
+      harness.registeredTools.map((tool) => tool.name),
+      [
+        'metrics.get_kpis',
+        'metrics.diagnose_over_limit',
+        'metrics.save_snapshot',
+        'metrics.compare_snapshots',
+        'metrics.export_report',
+      ],
+    )
+    for (const tool of harness.registeredTools) {
+      assert.equal(tool.namespace, 'metrics')
+      assert.equal(typeof tool.handler, 'function')
+      assert.match(tool.description, /AABB/)
+    }
+    assert.equal(
+      harness.registeredTools.find((tool) => tool.name === 'metrics.save_snapshot').impact,
+      'reversible',
+    )
     assert.equal(harness.notifications.length, 0, '正常装配不应有降级提示')
   } finally {
     unload()
@@ -230,9 +264,10 @@ test('装配面：「指标」页签 order 93 + 三条命令 + 看板面板', ()
   assert.deepEqual(harness.tabs, [], '卸载必须注销页签')
   assert.deepEqual(harness.commands, [], '卸载必须注销命令')
   assert.deepEqual(harness.registeredPanels, [])
+  assert.deepEqual(harness.registeredTools, [], '卸载必须注销 AI 工具')
 })
 
-test('命令行为：dashboard 打开看板；recompute 带 FAR 摘要；export 只给 M2 提示', () => {
+test('命令行为：dashboard 打开看板；recompute 带 FAR 摘要；export 在没有 DOM 时给可读原因', () => {
   globalThis.window = {}
   const harness = createFakeApi()
   const unload = plugin.apply(harness.api)
@@ -256,13 +291,77 @@ test('命令行为：dashboard 打开看板；recompute 带 FAR 摘要；export 
     // 标题里的 KPI 摘要来自同一份结果。
     assert.equal(recompute.title(), '立即重算（FAR 1.00）')
 
+    // Node 测试环境没有 document：导出必须给可读原因，不能假装下载成功。
     const exported = commandOf(harness.commands, METRICS_COMMAND_IDS.export)
     const before = harness.notifications.length
     exported.run()
     const exportNotice = harness.notifications[before]
-    assert.equal(exportNotice.kind, 'info')
-    assert.match(exportNotice.message, /导出将在 M2 提供/)
-    assert.match(exportNotice.message, /不生成任何文件/)
+    assert.equal(exportNotice.kind, 'warn')
+    assert.match(exportNotice.message, /导出指标表失败/)
+    assert.match(exportNotice.message, /DOM/)
+    assert.match(exportNotice.message, /metrics\.export_report|取回文本/)
+  } finally {
+    unload()
+  }
+})
+
+test('导出命令：有 DOM/Blob 时真正下载 Markdown 指标表（文件名带城市/日期）', () => {
+  globalThis.window = {}
+  const originalDocument = globalThis.document
+  const originalUrl = globalThis.URL
+  const clicked = []
+  const anchor = {
+    click() {
+      clicked.push(this.download)
+    },
+    remove() {},
+  }
+  globalThis.document = {
+    createElement: () => anchor,
+    body: { append() {} },
+  }
+  globalThis.URL = {
+    createObjectURL: () => 'blob:fake-metrics',
+    revokeObjectURL() {},
+  }
+  try {
+    const harness = createFakeApi()
+    const unload = plugin.apply(harness.api)
+    try {
+      // 先算一次（面板没挂载也能手动重算）。
+      commandOf(harness.commands, METRICS_COMMAND_IDS.recompute).run()
+      const before = harness.notifications.length
+      commandOf(harness.commands, METRICS_COMMAND_IDS.export).run()
+      const notice = harness.notifications[before]
+      assert.equal(notice.kind, 'info')
+      assert.match(notice.message, /已导出 .*经济技术指标-.*-\d{8}\.md/)
+      assert.match(notice.message, /Markdown/)
+      assert.equal(clicked.length, 1)
+      assert.match(clicked[0], /^经济技术指标-.*-\d{8}\.md$/)
+    } finally {
+      unload()
+    }
+  } finally {
+    globalThis.document = originalDocument
+    globalThis.URL = originalUrl
+  }
+})
+
+test('没有 api.tools（旧宿主）：AI 工具不注册，但面板/命令/快照照常', () => {
+  globalThis.window = {}
+  const harness = createFakeApi({ tools: false })
+  const unload = plugin.apply(harness.api)
+  try {
+    assert.equal(harness.registeredTools.length, 0)
+    assert.equal(harness.commands.length, 3)
+    assert.equal(harness.registeredPanels.length, 1)
+    const texts = harness.notifications.map((notice) => notice.message).join('\n')
+    assert.match(texts, /api\.tools/)
+    assert.match(texts, /metrics\.\*/)
+    // 快照存储仍然可用（验收钩子暴露 store；Node 没有 localStorage 时如实不可用）。
+    const store = globalThis.window.__bioMetrics.snapshots
+    assert.equal(typeof store.save, 'function')
+    assert.equal(store.list().length, 0)
   } finally {
     unload()
   }
@@ -279,7 +378,17 @@ test('验收钩子：window.__bioMetrics 的 state/lastResult/recompute，卸载
     assert.equal(hook.panelId, METRICS_PANEL_ID)
     assert.equal(hook.tabId, 'metrics')
     assert.deepEqual(hook.commandIds, ['metrics.dashboard', 'metrics.recompute', 'metrics.export'])
+    assert.deepEqual(hook.toolNames, [
+      'metrics.get_kpis',
+      'metrics.diagnose_over_limit',
+      'metrics.save_snapshot',
+      'metrics.compare_snapshots',
+      'metrics.export_report',
+    ])
+    assert.equal(typeof hook.snapshotKey, 'string')
+    assert.equal(typeof hook.snapshots.list, 'function')
     assert.equal(typeof hook.recompute, 'function')
+    assert.equal(typeof hook.exportReport, 'function')
 
     assert.equal(hook.state.status, 'idle', '还没算过（面板没挂载）')
     assert.equal(hook.lastResult, null)
@@ -289,6 +398,10 @@ test('验收钩子：window.__bioMetrics 的 state/lastResult/recompute，卸载
     assert.equal(state.result.totals.grossArea, 200)
     assert.equal(hook.state.status, 'ready', 'getter 读的是最新状态')
     assert.equal(hook.lastResult.site.far, 1)
+    // 导出钩子在没有 DOM 的测试环境里给可读原因（不抛）。
+    const report = hook.exportReport('markdown')
+    assert.equal(report.ok, false)
+    assert.match(report.reason, /DOM/)
   } finally {
     unload()
   }
@@ -344,18 +457,21 @@ test('旧宿主：没有功能区/面板/shell/视口/服务 → 各自一次可
     ribbon: false,
     panels: false,
     shell: false,
+    tools: false,
   })
   const unload = plugin.apply(harness.api)
   try {
     assert.equal(harness.tabs.length, 0)
     assert.equal(harness.commands.length, 0)
     assert.equal(harness.registeredPanels.length, 0)
+    assert.equal(harness.registeredTools.length, 0)
     const texts = harness.notifications.map((notice) => notice.message).join('\n')
     assert.match(texts, /api\.viewport/)
     assert.match(texts, /api\.services/)
     assert.match(texts, /registerRibbonTab/)
     assert.match(texts, /registerRibbonCommand/)
     assert.match(texts, /registerPanel/)
+    assert.match(texts, /api\.tools/)
     // 钩子仍然可用：没有视口时如实给 no-viewport，而不是一排 0。
     const state = globalThis.window.__bioMetrics.recompute()
     assert.equal(state.status, 'no-viewport')

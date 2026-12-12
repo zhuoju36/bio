@@ -6,12 +6,12 @@
 |---|---|---|
 | **M0** | 零 DOM / 零 three / 零 fetch 的纯函数内核：基底投影并集（正交精确 / 非正交降级）、分层面积与计容、FAR / 建筑密度 / 限高汇总、展示格式化 | 已完成 |
 | **M1** | 「指标」Ribbon 页签（`order: 93`）、三条命令、实时 KPI 看板面板、`sceneMesh` + `site.context.v1` 300 ms 节流重算、`window.__bioMetrics` 验收钩子 | 本文档 |
-| **M2** | 指标快照比选、CSV / Markdown / HTML 导出、`metrics.*` AI 只读工具 | 未开始 |
+| **M2** | 会话内指标快照（localStorage，上限 10）、对比表、Markdown / CSV / HTML 导出（Blob 下载 + AI 工具只回文本）、五条 `metrics.*` AI 工具 | 已完成 |
 
-M0 的引擎**不装配**、不加工具；M1 只通过官方 addon 叠加到 `arch-scheme`
+M0 的引擎**不装配**；M1/M2 只通过官方 addon 叠加到 `arch-scheme`
 （`@building-in-one/bio-bundle-addon-metrics`），`modeling` / `cad-only` /
-`struct` / `bim` 都不装。M1 仍然**不新增 AI 工具**（`check:ai-tools` 保持
-290 工具 / 18 主题）。
+`struct` / `bim` 都不装。M2 新增五条 `metrics.*` AI 工具，`check:ai-tools`
+因此从 290 工具 / 18 主题变为 **295 工具 / 19 主题**（新增 `metrics-analysis` 主题）。
 
 ## 提供什么（M0）
 
@@ -24,7 +24,11 @@ M0 的引擎**不装配**、不加工具；M1 只通过官方 addon 叠加到 `a
 | `client/metrics/index.js` | 上述公开 API 的唯一入口（M1 只 import 它） |
 | `client/metrics-input.js` | M1 采集器：`sceneMesh()` → 建筑输入（AABB 矩形 / 高度 / 跳过 warning）、`SiteContext` → `site` 输入 |
 | `client/metrics-live.js` | M1 实时控制器：300 ms 节流合并、状态快照、订阅生命周期 |
-| `client/metrics-dashboard.js` | M1 看板面板：KPI / 分业态 / 约束与超限 / 口径脚注 / `data-role` 钩子 |
+| `client/metrics-dashboard.js` | M1/M2 看板面板：KPI / 分业态 / 约束与超限 / 快照比选 / 导出 / 口径脚注 / `data-role` 钩子 |
+| `client/metrics-snapshots.js` | M2 会话内快照存储：localStorage（可注入）、上限 10、失败不静默、坏 JSON 恢复并给 reason |
+| `client/metrics-report.js` | M2 纯函数报表：Markdown / CSV / HTML、`compareMetrics`、文件名（城市 + 日期） |
+| `client/metrics-download.js` | M2 浏览器下载：`Blob` + `<a download>`，无 DOM/Blob 时给可读原因（CSV 加 UTF-8 BOM） |
+| `client/tools.js` | M2 五条 `metrics.*` AI 客户端工具（口径写在描述里） |
 | `client/metrics-styles.js` | 看板样式（全部 `var(--bio-*)` token） |
 | `client/index.js` | M1 装配：Ribbon 页签 / 三条命令 / 面板 / `window.__bioMetrics` |
 
@@ -141,10 +145,10 @@ import {
 | 贡献 | 内容 |
 |---|---|
 | Ribbon 页签 | `metrics`「指标」，`order: 93`（场地 92 之后、日照 95 之前） |
-| 命令 | `metrics.dashboard`（打开看板）/ `metrics.recompute`（立即重算，标题带 `FAR 2.60`）/ `metrics.export`（M1 只给"M2 提供"提示，**不发假文件**） |
+| 命令 | `metrics.dashboard`（打开看板）/ `metrics.recompute`（立即重算，标题带 `FAR 2.60`）/ `metrics.export`（真正导出 Markdown 指标表；无 DOM/Blob 时给可读原因，不发假文件） |
 | 面板 | `bio-plugin-metrics.dashboard`（右栏 `analysis` 段）：汇总 / 分业态 / 约束与超限 / 口径脚注 |
 | 实时输入 | `api.viewport.onSceneMeshChange` + `api.services('site.context.v1')` |
-| 验收钩子 | `window.__bioMetrics = { state, lastResult, recompute }`（卸载摘除） |
+| 验收钩子 | `window.__bioMetrics = { state, lastResult, recompute, exportReport, snapshots, toolNames }`（卸载摘除） |
 
 ### 输入采集口径（`client/metrics-input.js`）
 
@@ -187,13 +191,50 @@ import {
 `metrics-gross` / `metrics-counted` / `metrics-base` / `metrics-max-height` /
 `metrics-building-count` / `metrics-notice` / `metrics-limit-*`）。
 
-## 已知限制（M1 未做）
+## M2：快照比选 / 报表导出 / AI 工具
 
-- **基底是包围盒估算**：旋转/异形体块会被 AABB 放大；没有接 `bio-plugin-arch-mass`
-  （ADR-0066）的逐层精确切片，也没有真实轮廓提取；
-- **无** 快照比选、CSV / Markdown / HTML 导出（`metrics.export` 只提示 M2 提供）；
-- **无** `metrics.*` AI 工具（工具面不变）；
-- **业态一律「未分类」**：sceneMesh 没有业态语义，M1 不推断；
+### 会话内快照（`client/metrics-snapshots.js`）
+
+| 项 | 口径 |
+|---|---|
+| 存哪 | `localStorage`（默认键 `bio.metrics.snapshots.v1`），storage 可注入（测试用内存） |
+| 存什么 | `{id, takenAt, label, metrics:{totals, site, byUseType}, source}`：**只有数字**，没有网格/几何 |
+| 上限 | 10 个，超出丢最旧，`save()` 的 `evicted` 说明丢了哪个 id |
+| 不写文档 | 不写 `ArchDocument`、不进撤销栈；换浏览器/清缓存即丢 |
+| 失败 | storage 不可用 / 额度满 / 坏 JSON → `{ok:false, reason}` 或 `status().loadError`，不静默 |
+| 对比 | `compareMetrics(current, snapshot)`：差值 = 当前 − 快照；任一侧缺值是 `null`，渲染写 `—` |
+
+### 三种报表
+
+| 格式 | 关键内容 |
+|---|---|
+| Markdown | 项目/城市/口径（AABB 或精确、净用地来源）、汇总、分业态、限值达成、对比表、快照清单、免责声明 |
+| CSV | 表头 `metric,value,unit,limit,status`；总量 + 分业态行；RFC 4180 转义（逗号/引号/换行）；缺失值空单元格 + `not-set`/`unbound` |
+| HTML | 自包含（内联 CSS、无外链资源）、系统色、含免责声明「计算摘要，不替代报建/审查」 |
+
+导出内容与屏幕**同一份** `live.getState().result`（不重算）；文件名形如
+`经济技术指标-上海市-20261213.md`。面板用 `Blob` 下载；AI 工具
+`metrics.export_report` 只回文本、**不写服务器文件**。
+
+### 五条 `metrics.*` 工具
+
+| 工具 | impact | 说明 |
+|---|---|---|
+| `metrics.get_kpis` | `read` | 总量 / 净用地 / FAR / 密度 / 限高 / 达标状态 + 口径 + 分业态 + 限值余量 |
+| `metrics.diagnose_over_limit` | `read` | 逐项超限诊断（当前值 / 限值 / 超出量 / 原因提示）；未超限明确说「未超限」 |
+| `metrics.save_snapshot` | `reversible` | 存会话快照（不写文档、不进 undo），返回 id 与摘要 |
+| `metrics.compare_snapshots` | `read` | `{a?, b?}`（id 或 `current`）→ 差异表；找不到 id 返回 `{ok:false,error}` |
+| `metrics.export_report` | `read` | `{format:'markdown'|'csv'|'html', snapshotId?}` → 文本 + 文件名（不落盘） |
+
+工具描述写明三条口径：**基底是 AABB 估算**、**净用地来自 `site.context.v1`**、
+**超限判定 `当前值 > 限值`（等于限值算达标）**。
+
+## 已知限制（M2 之后）
+
+- **基底是包围盒估算**：旋转/异形体块会被 AABB 放大（密度可能偏高）；没有接
+  `bio-plugin-arch-mass`（ADR-0066）的逐层精确切片，也没有真实轮廓提取；
+- **快照只在浏览器本地**：不写文档、不同步，换浏览器/清缓存即丢；上限 10 个；
+- **业态一律「未分类」**：sceneMesh 没有业态语义，不推断；
 - 场地服务只在发布/撤销时推送；外部直接改文档不经过服务，不会自动刷新（与
   `bio-plugin-site` 的 M2 联动口径一致）；
 - 非正交轮廓的并集是采样估算（M1 的 AABB 矩形恒正交，所以实际走精确并集）；
@@ -205,5 +246,5 @@ import {
 pnpm run build       # tsc -b，含本包
 pnpm run typecheck   # 含 packages/bio-plugin-metrics/tsconfig.test.json
 pnpm run test        # node --test，含 client/test/*.test.js
-pnpm run check:ai-tools  # 保持 290 工具 / 18 主题（M1 不加工具）
+pnpm run check:ai-tools  # 295 工具 / 19 主题（M2 新增 metrics-analysis）
 ```
