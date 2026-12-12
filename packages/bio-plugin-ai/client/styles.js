@@ -98,6 +98,24 @@ export const ASSISTANT_STYLES = `
  * （DeepSeek · deepseek-flash）。flex:none + ellipsis，长模型名不会
  * 把输入框挤到不可用；配色与原来的标题栏一致（muted）。
  */
+/* 运行中的「停止」：只在忙碌时出现，空闲隐藏（P311 不放常驻按钮）。 */
+.bio-ai-form .bio-ai-stop {
+  flex: none;
+  margin-left: 8px;
+  padding: 2px 10px;
+  border: 1px solid var(--bio-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bio-muted);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1.4 inherit;
+}
+
+.bio-ai-form .bio-ai-stop:hover {
+  border-color: var(--bio-danger, var(--bio-warn));
+  color: var(--bio-danger, var(--bio-warn));
+}
+
 .bio-ai-form .bio-ai-model {
   flex: none;
   max-width: 36%;

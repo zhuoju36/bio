@@ -391,6 +391,20 @@ export function createAssistantPanel(options = {}) {
       input.setAttribute('aria-controls', slashMenu.id)
       input.setAttribute('aria-activedescendant', '')
 
+      /**
+       * 运行中的「停止」入口：只在 turn 在跑时出现。
+       *
+       * P311 决定不放**常驻**按钮（输入条已经很满），但"停止"是用户按得最急的
+       * 动作，藏进 /stop 命令不可发现；Esc 也只在知道的人手里有用。折中是
+       * 只在不忙时隐藏、忙时显示，且不占常驻宽度。
+       */
+      const stopChip = el('button', 'bio-ai-stop is-hidden', t('ai.stop'))
+      stopChip.type = 'button'
+      stopChip.dataset['role'] = 'ai-stop'
+      stopChip.setAttribute('aria-label', t('ai.stop-aria'))
+      stopChip.addEventListener('click', () => {
+        void stopRun()
+      })
       form.append(inputSign, input, modelLabel, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
@@ -1004,12 +1018,28 @@ export function createAssistantPanel(options = {}) {
         notifyBadge()
       }
 
+      /**
+       * 运行中才把「停止」挂进输入条。
+       *
+       * 为什么不是常驻按钮：P265/P311 明确输入条不放发送/停止/模式控件；
+       * 为什么又要有：`/stop` 与 Esc 都不可发现，而"停止"是用户最急的动作。
+       * 折中是**只在运行时存在**的控件——空闲 DOM 里它根本不在，布局断言不变。
+       */
+      const syncStopChip = (visible) => {
+        const attached = stopChip.parentNode !== null && stopChip.parentNode !== undefined
+        if (visible && !attached) form.append(stopChip)
+        if (!visible && attached) stopChip.remove()
+      }
+
       const setInputBusy = (value) => {
         busy = value
         if (dockMode) dockContext.activity.setRunning('ai', value === true)
         notifyBadge()
         input.disabled = false
         input.setAttribute('aria-busy', value ? 'true' : 'false')
+        // 停止只在运行中出现：空闲时**从 DOM 摘掉**，而不是留一个隐藏按钮——
+        // P265 的"输入条不得有常驻按钮"仍然成立，运行中才多这一个出口。
+        syncStopChip(value === true)
       }
 
       /* ────────────────────── 排队 / 模式提示 ────────────────────── */
@@ -2479,7 +2509,7 @@ export function createAssistantPanel(options = {}) {
         if (name === '/help') {
           appendNotice(
             `可用命令：${SLASH_COMMANDS.map((command) => `${command.name} ${command.label}`).join(' · ')}。` +
-              '输入 / 打开下拉，↑↓ 选择，Enter 执行，Esc 只关下拉。',
+              '输入 / 打开下拉，↑↓ 选择，Enter 执行，Esc 只关下拉；运行中按 Esc 停止（已执行的写不回滚）。',
             'is-plan',
           )
         }

@@ -16,6 +16,8 @@ export const aiMessages = {
     'ai.input-placeholder': '用自然语言操作…',
     'ai.input-aria': '用自然语言操作模型',
     'ai.slash-hint': '/ 指令',
+    'ai.stop': '停止',
+    'ai.stop-aria': '停止当前 turn（也可按 Esc）',
     'ai.no-tools': '没有可调用的工具',
     'ai.selected-members': '选中 {count} 构件',
     // 面板状态（设置保存后由 bio:settings-changed 即时重读）

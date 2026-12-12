@@ -623,6 +623,37 @@ export function createAgent(options) {
     }
   }
 
+  /**
+   * 与调用方 signal 竞速的中止承诺：停止后**立即**返回，不等工具算完。
+   *
+   * 只用于只读调用：几何 op 是秒级的（tessellate 大网格 2.8s、布尔更久），
+   * 若只在下一次检查点响应停止，用户按了 Esc 还要干等几秒——`runtime.stop()`
+   * 会 `await activeRun`，而 activeRun 正卡在这次工具调用里。
+   */
+  const abortPromise = (signal) =>
+    new Promise((resolve) => {
+      if (signal?.aborted === true) {
+        resolve({ aborted: true })
+        return
+      }
+      signal?.addEventListener?.('abort', () => resolve({ aborted: true }), { once: true })
+    })
+
+  /** 停止后的只读结果：明确是"取消"而不是失败，界面据此渲染。 */
+  const cancelledOutcome = (state, name, args, impact) => {
+    state.onEvent({
+      type: 'tool',
+      name,
+      ok: false,
+      message: '已停止：这次只读调用的结果已丢弃',
+      arguments: args,
+      impact,
+      readOnly: true,
+      cancelled: true,
+    })
+    return { ok: false, error: '已停止：结果丢弃', cancelled: true }
+  }
+
   /** 统一发 `tool_started`：运行时用它记录写前 undo 深度，界面不再渲染它。 */
   const emitToolStarted = (state, name, args, readOnly, impact) => {
     state.onEvent({
@@ -637,22 +668,16 @@ export function createAgent(options) {
   /** 执行一次只读调用，发 `tool` 事件并返回规范值。`name` 已经是真实名。 */
   const invokeRead = async (state, name, args, impact, signal) => {
     emitToolStarted(state, name, args, true, impact)
-    const outcome = await callTool(state.tools, name, args, undefined)
+    const pending = callTool(state.tools, name, args, undefined)
+    // 丢弃的那一支仍可能稍后 reject（例如 fetch 被中止）：接住它，别变成
+    // unhandledRejection；结果本身按"已停止"处理。
+    pending.catch(() => {})
+    const raced = await Promise.race([pending, abortPromise(signal)])
+    if (raced?.aborted === true) return cancelledOutcome(state, name, args, impact)
+    const outcome = raced
     // 停止后到达的只读结果**丢掉**：它不是用户要的答案，继续显示会让人
     // 误以为"停止前它算完了"。
-    if (signal?.aborted === true) {
-      state.onEvent({
-        type: 'tool',
-        name,
-        ok: false,
-        message: '已停止：这次只读调用的结果已丢弃',
-        arguments: args,
-        impact,
-        readOnly: true,
-        cancelled: true,
-      })
-      return { ok: false, error: '已停止：结果丢弃', cancelled: true }
-    }
+    if (signal?.aborted === true) return cancelledOutcome(state, name, args, impact)
     state.onEvent({
       type: 'tool',
       name,
@@ -675,6 +700,22 @@ export function createAgent(options) {
    * 直接按拒绝处理，不弹确认、不执行第二次。
    */
   const invokeWrite = async (state, name, args, impact) => {
+    // 写**不参与**竞速：一旦发起就必须等结果落地，否则会出现"写了却不知道
+    // 写没写"的未知状态。停止只能拦住"还没开始"的写——这条规则同时是
+    // `/stop` 的语义（已执行的写不回滚）。
+    if (state.signal?.aborted === true) {
+      state.onEvent({
+        type: 'tool',
+        name,
+        ok: false,
+        message: '已停止：这次写没有执行',
+        arguments: args,
+        impact,
+        readOnly: false,
+        cancelled: true,
+      })
+      return { ok: false, error: '已停止：写未执行', cancelled: true }
+    }
     emitToolStarted(state, name, args, false, impact)
     const outcome = await callTool(state.tools, name, args, WRITE_CONFIRM_OPTION)
     if (outcome?.ok === false && outcome.requiresConfirmation === true) {
