@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "kind": "addon",
+  "id": "arch-scheme-metrics",
+  "name": "经济技术指标",
+  "description": "建筑方案 addon：「指标」Ribbon 页签（order 93）、实时 KPI 看板（总建面/计容/基底/密度/FAR/限高）、300 ms 节流重算与 unbound/over 状态灯（ADR-0067 M1）",
+  "version": "0.1.0",
+  "publisher": {
+    "id": "bio",
+    "official": true,
+    "verified": true
+  },
+  "extends": {
+    "bundle": "arch-scheme",
+    "range": "^0.1.0"
+  },
+  "order": 30,
+  "layers": [
+    {
+      "bundle": "@building-in-one/bio-bundle-addon-metrics",
+      "manifests": [
+        {
+          "id": "bio-plugin-metrics",
+          "entry": "@building-in-one/bio-plugin-metrics",
+          "name": "经济技术指标",
+          "trustLevel": "official",
+          "provides": ["metrics"],
+          "capabilities": ["metrics"],
+          "client": "./client/index.js"
+        }
+      ]
+    }
+  ],
+  "capabilities": ["metrics"],
+  "permissions": ["ui.ribbon", "cad.read"],
+  "engines": {
+    "bio": ">=0.1.0"
+  }
+}

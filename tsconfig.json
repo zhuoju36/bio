@@ -20,6 +20,9 @@
       "path": "packages/bio-bundle-addon-site"
     },
     {
+      "path": "packages/bio-bundle-addon-metrics"
+    },
+    {
       "path": "packages/bio-host"
     },
     {

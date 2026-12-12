@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { composeBundles } from '@building-in-one/bio-bundle'
+import { METRICS_ADDON } from '@building-in-one/bio-bundle-addon-metrics'
 import { SITE_ADDON } from '@building-in-one/bio-bundle-addon-site'
 import { SUNLIGHT_ADDON } from '@building-in-one/bio-bundle-addon-sunlight'
 import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@building-in-one/bio-bundle-arch-scheme'
@@ -108,14 +109,32 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
         },
       ],
     },
+    {
+      // ADR-0067 M1：经济技术指标是第三个**官方 addon**，叠在场地之后。
+      bundle: '@building-in-one/bio-bundle-addon-metrics',
+      manifests: [
+        {
+          id: 'bio-plugin-metrics',
+          entry: '@building-in-one/bio-plugin-metrics',
+          name: '经济技术指标',
+          trustLevel: 'official',
+          provides: ['metrics'],
+          capabilities: ['metrics'],
+          client: './client/index.js',
+        },
+      ],
+    },
   ],
 }
 
-test('demo：arch-scheme 由 base bundle + 日照/场地 addon 组合，与预期 profile 逐字段相等', () => {
+test('demo：arch-scheme 由 base bundle + 日照/场地/指标 addon 组合，与预期 profile 逐字段相等', () => {
   assert.deepEqual(ARCH_SCHEME_PROFILE, LEGACY_ARCH_SCHEME_PROFILE)
   assert.deepEqual(
     ARCH_SCHEME_PROFILE,
-    composeBundles({ base: ARCH_SCHEME_BUNDLE, addons: [SUNLIGHT_ADDON, SITE_ADDON] }).profile,
+    composeBundles({
+      base: ARCH_SCHEME_BUNDLE,
+      addons: [SUNLIGHT_ADDON, SITE_ADDON, METRICS_ADDON],
+    }).profile,
     'demo 必须走通用组合器（base + addon），而不是另一份手写清单',
   )
   assert.deepEqual(
@@ -125,7 +144,7 @@ test('demo：arch-scheme 由 base bundle + 日照/场地 addon 组合，与预�
   )
 })
 
-test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口 → 三维 CAD → 日照 → 场地（装配报告顺序）', () => {
+test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口 → 三维 CAD → 日照 → 场地 → 指标（装配报告顺序）', () => {
   assert.deepEqual(
     ARCH_SCHEME_PROFILE.layers.map((layer) => layer.bundle),
     [
@@ -135,6 +154,7 @@ test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口
       '@building-in-one/bio-bundle-arch',
       '@building-in-one/bio-bundle-addon-sunlight',
       '@building-in-one/bio-bundle-addon-site',
+      '@building-in-one/bio-bundle-addon-metrics',
     ],
   )
   assert.deepEqual(
@@ -146,6 +166,7 @@ test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口
       'bio-plugin-cad3d',
       'bio-plugin-sunlight',
       'bio-plugin-site',
+      'bio-plugin-metrics',
     ],
   )
 })
@@ -207,11 +228,11 @@ test('demo：arch-scheme 的 capability 集合仍能从 bundle lock 读到', () 
   ])
 })
 
-test('demo：modeling 是独立装配，与 arch-scheme 的 base 一致但不含日照/场地 addon', () => {
+test('demo：modeling 是独立装配，与 arch-scheme 的 base 一致但不含日照/场地/指标 addon', () => {
   assert.equal(MODELING_PROFILE.id, 'modeling')
   assert.equal(MODELING_PROFILE.name, '三维建模')
   // 语义变了：不再共享 arch-scheme 的 layers 数组（浅拷贝已移除），
-  // 内容也不再相同——arch-scheme 多了日照与场地 addon 两层。
+  // 内容也不再相同——arch-scheme 多了日照/场地/指标三个 addon 层。
   assert.notEqual(
     MODELING_PROFILE.layers,
     ARCH_SCHEME_PROFILE.layers,
@@ -240,27 +261,31 @@ test('demo：modeling 是独立装配，与 arch-scheme 的 base 一致但不含
   assert.equal(findProfile('modeling'), MODELING_PROFILE)
 })
 
-test('demo：arch-scheme 的真实日照/场地 addon 不会泄漏到 modeling', () => {
-  // ADR-0064 M1 / ADR-0065 M0：用**真实**的官方 addon（不是替身）组合，证明两件事：
+test('demo：arch-scheme 的真实日照/场地/指标 addon 不会泄漏到 modeling', () => {
+  // ADR-0064 M1 / ADR-0065 M0 / ADR-0067 M1：用**真实**的官方 addon（不是替身）
+  // 组合，证明两件事：
   //  1. addon 真的能叠到 arch-scheme 上（组合诊断为空、插件在列表里）；
-  //  2. modeling 是独立装配——它不会因为 arch-scheme 叠了 addon 而多出日照/场地。
+  //  2. modeling 是独立装配——它不会因为 arch-scheme 叠了 addon 而多出这些能力。
   assert.equal(SUNLIGHT_ADDON.kind, 'addon')
   assert.equal(SUNLIGHT_ADDON.id, 'arch-scheme-sunlight')
   assert.deepEqual(SUNLIGHT_ADDON.extends, { bundle: 'arch-scheme', range: '^0.1.0' })
   assert.equal(SITE_ADDON.kind, 'addon')
   assert.equal(SITE_ADDON.id, 'arch-scheme-site')
   assert.deepEqual(SITE_ADDON.extends, { bundle: 'arch-scheme', range: '^0.1.0' })
+  assert.equal(METRICS_ADDON.kind, 'addon')
+  assert.equal(METRICS_ADDON.id, 'arch-scheme-metrics')
+  assert.deepEqual(METRICS_ADDON.extends, { bundle: 'arch-scheme', range: '^0.1.0' })
 
   const composed = composeBundles({
     base: ARCH_SCHEME_BUNDLE,
-    addons: [SUNLIGHT_ADDON, SITE_ADDON],
+    addons: [SUNLIGHT_ADDON, SITE_ADDON, METRICS_ADDON],
   })
   assert.deepEqual(composed.diagnostics, [])
   assert.ok(composed.profile !== null)
   const archLayers = composed.profile.layers
   assert.equal(
     archLayers.at(-1)?.bundle,
-    '@building-in-one/bio-bundle-addon-site',
+    '@building-in-one/bio-bundle-addon-metrics',
     'addon 层必须叠加在 base 的层之后（装配报告顺序 = 装配顺序）',
   )
   const archIds = archLayers.flatMap((layer) =>
@@ -268,13 +293,14 @@ test('demo：arch-scheme 的真实日照/场地 addon 不会泄漏到 modeling',
   )
   assert.ok(archIds.includes('bio-plugin-sunlight'), '日照 addon 应出现在 arch-scheme 组合里')
   assert.ok(archIds.includes('bio-plugin-site'), '场地 addon 应出现在 arch-scheme 组合里')
+  assert.ok(archIds.includes('bio-plugin-metrics'), '指标 addon 应出现在 arch-scheme 组合里')
   // demo 的 ARCH_SCHEME_PROFILE 必须就是这条真实组合路径的产物。
   assert.deepEqual(ARCH_SCHEME_PROFILE, composed.profile)
 
   const modelingIds = MODELING_PROFILE.layers.flatMap((layer) =>
     layer.manifests.map((manifest) => manifest.id),
   )
-  for (const forbidden of ['bio-plugin-sunlight', 'bio-plugin-site']) {
+  for (const forbidden of ['bio-plugin-sunlight', 'bio-plugin-site', 'bio-plugin-metrics']) {
     assert.equal(
       modelingIds.includes(forbidden),
       false,
