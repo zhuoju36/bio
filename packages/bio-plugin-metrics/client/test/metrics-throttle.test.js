@@ -307,3 +307,55 @@ test('场地服务发布 → 触发重算；净用地变化体现在 FAR 上', (
     live.dispose()
   }
 })
+
+
+test('site.context.v1 的发布值是服务对象（{get,subscribe}）时，指标必须取 get() 并跟随其推送', () => {
+  // 真机验收发现的缺陷：PluginServices 里存的是"只读服务对象"，不是 context。
+  // 早先版本把服务对象当 context → netArea 永远 null（FAR/密度显示 —）。
+  const snapshot = {
+    meshes: [
+      {
+        bodyId: 'b1',
+        positions: new Float32Array([0, 0, 0, 10000, 0, 0, 10000, 10000, 0, 0, 10000, 0, 0, 0, 6000]),
+        indices: new Uint32Array([0, 1, 2]),
+      },
+    ],
+  }
+  let context = {
+    version: 1,
+    location: { lat: 39.9, lng: 116.4, trueNorthDeg: 0 },
+    siteBoundary: { objectId: 'cv-1', netArea: 100_000_000 },
+    constraints: { maxFar: 3, maxDensity: 1.2 },
+  }
+  const serviceListeners = []
+  const service = {
+    get: () => context,
+    subscribe: (listener) => {
+      serviceListeners.push(listener)
+      return () => {}
+    },
+  }
+  const live = createMetricsLive({
+    viewport: { attached: true, sceneMesh: () => snapshot, onSceneMeshChange: () => () => {} },
+    services: {
+      get: () => service,
+      subscribe: (id, listener) => {
+        if (id === METRICS_SITE_SERVICE_ID) listener(service)
+        return () => {}
+      },
+    },
+    throttleMs: 0,
+    setTimeout: (fn) => { fn(); return 1 },
+    clearTimeout: () => {},
+  })
+  live.activate()
+  assert.equal(live.getState().result.site.netArea, 100, 'netArea 必须来自服务 get()（mm²→m²）')
+  assert.equal(live.getState().result.site.far, 2, 'FAR = 200/100')
+  assert.equal(live.getState().result.site.status, 'ok')
+
+  context = { ...context, siteBoundary: { objectId: 'cv-1', netArea: 200_000_000 } }
+  for (const listener of serviceListeners) listener(context)
+  assert.equal(live.getState().result.site.netArea, 200, '服务推送后 netArea 更新')
+  assert.equal(live.getState().result.site.far, 1, 'FAR 随净用地变化为 1.00')
+  live.dispose()
+})

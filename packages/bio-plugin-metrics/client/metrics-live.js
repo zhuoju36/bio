@@ -379,6 +379,43 @@ export function createMetricsLive(options = {}) {
     request()
   }
 
+  /**
+   * `site.context.v1` 的发布值是**只读服务对象**（`{get(), subscribe()}`，见
+   * ADR-0065 §2），不是 context 本身。早先版本把服务对象直接当 context 用，
+   * 结果 netArea 永远读不到（真机验收发现）。这里统一归一化：
+   *  - 服务对象：立刻 `get()` 取当前值，并订阅它的变更（场地写成功后推送）；
+   *  - 普通对象：直接当 context（兼容只发布快照的宿主）。
+   */
+  let siteServiceOff = null
+  let siteServiceValue = null
+  function applySiteValue(value) {
+    if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+      if (value !== siteServiceValue) {
+        if (typeof siteServiceOff === 'function') {
+          try { siteServiceOff() } catch { /* 退订失败不影响取值 */ }
+          siteServiceOff = null
+        }
+        siteServiceValue = value
+        if (typeof value.subscribe === 'function') {
+          try {
+            siteServiceOff = value.subscribe((next) => {
+              siteContext = next !== null && typeof next === 'object' ? next : null
+              request()
+            })
+          } catch {
+            siteServiceOff = null
+          }
+        }
+      }
+      let context = null
+      try { context = value.get() } catch { context = null }
+      siteContext = context !== null && typeof context === 'object' ? context : null
+      return
+    }
+    siteServiceValue = null
+    siteContext = value !== null && typeof value === 'object' ? value : null
+  }
+
   function attachSources() {
     if (sourcesAttached || disposed) return
     sourcesAttached = true
@@ -399,7 +436,7 @@ export function createMetricsLive(options = {}) {
         // PluginServices.subscribe：已发布时**立即**回调一次当前值，发布/撤销
         // 时也会通知。所以场地 addon 比指标 addon 晚装配也不会漏。
         siteOff = services.subscribe(METRICS_SITE_SERVICE_ID, (value) => {
-          siteContext = value === undefined ? null : value
+          applySiteValue(value)
           request()
         })
       } catch (error) {

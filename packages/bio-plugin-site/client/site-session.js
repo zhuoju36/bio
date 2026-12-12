@@ -291,7 +291,11 @@ export function createSiteSession({ fetch, notify }) {
      * GET `/api/geo/state` → 文档级 `SiteContext`。
      *
      * 读失败返回 `{ok:false,message,status?}`；文档还没写过场地上下文也走
-     * 失败分支（reason 可读）。读本身不通知订阅方（只有本会话的写才通知）。
+     * 失败分支（reason 可读）。
+     *
+     * **成功读到时必须通知订阅方**：首屏恢复是消费方（sunlight/metrics）第一次
+     * 拿到真实真北/净用地的唯一时机。早先版本"读不通知"，结果 metrics 在页面
+     * 刷新后永远看到 null（真机验收发现）；恢复出来的值对订阅方就是新信息。
      */
     async readContext() {
       const document = await fetchDocument()
@@ -299,6 +303,7 @@ export function createSiteSession({ fetch, notify }) {
       const parsed = siteContextFromDocument(document.document)
       if (!parsed.ok) return failure(parsed.reason)
       current = parsed.value
+      emit(current)
       return { ok: true, context: current }
     },
 
