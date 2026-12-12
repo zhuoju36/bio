@@ -1,0 +1,17 @@
+PASS 存在「指标」Ribbon 页签
+result: {"totals":{"grossArea":200,"countedArea":200,"baseArea":100,"baseAreaComplete":true,"buildingCount":1,"maxHeight":6000,"maxHeightM":6},"site":{"netArea":100,"netAreaMm2":100000000,"constraints":{"maxFar":3,"maxDensity":1.2,"maxHeight":8000},"far":2,"density":1,"farOverLimit":false,"densityOverLimit":false,"heightOverLimit":false,"status":"ok"},"methods":{"footprintUnion":"rectilinear-sweep","hasEstimated":true,"exact":false}}
+PASS 总建面 200 m²（2 层估算 × 100 m²）  200
+PASS 计容 200 m²  200
+PASS 基底 100 m²（AABB 并集）  100
+PASS 净用地来自场地 context = 100 m²  100
+PASS FAR = 2.00  2
+PASS 密度 = 1.00  1
+PASS 最高高度 6 m  6
+PASS 状态 ok（未超 maxFar 3 / maxDensity 1.2 / maxHeight 8m）  ok
+PASS 输入口径标注为估算（AABB）  {"footprintUnion":"rectilinear-sweep","hasEstimated":true,"exact":false}
+panel/far/density/status: {"far":"2.00","density":"100.0%","status":"达标（ok）"}
+PASS 面板 FAR 显示 2.00  2.00
+PASS 面板密度显示 100.0%  100.0%
+PASS 无 pageerror  
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m1-metrics.png
+ALL_OK
