@@ -416,39 +416,50 @@ export class IfcViewerService {
    * **文件字节由 Worker 自己读**：148 MiB 的文件不需要在主线程读一遍再拷过去。
    */
   async openPath(path: string): Promise<IfcOpenResult> {
-    const text = typeof path === 'string' ? path.trim() : ''
-    if (text === '') {
-      throw new IfcApiError('打开 IFC 需要非空的文件路径（body.path）。', 'ifc-open-path-invalid', 400)
-    }
-    const absolute = resolve(text)
-    let info
+    // 取号必须在**任何 await 之前**：见 #beginOpen 的注释。`stat` 是异步的，
+    // 若把取号推迟到它之后，两个并发 openPath 的先后就由 stat 的完成顺序决定。
+    const token = this.#beginOpen()
     try {
-      info = await stat(absolute)
+      const text = typeof path === 'string' ? path.trim() : ''
+      if (text === '') {
+        throw new IfcApiError('打开 IFC 需要非空的文件路径（body.path）。', 'ifc-open-path-invalid', 400)
+      }
+      const absolute = resolve(text)
+      let info
+      try {
+        info = await stat(absolute)
+      } catch (error) {
+        throw new IfcApiError(
+          `读不到 IFC 文件「${absolute}」：${describeError(error)}。请检查路径是否存在、是否有读取权限。`,
+          'file-read-failed',
+          400,
+        )
+      }
+      if (!info.isFile()) {
+        throw new IfcApiError(`「${absolute}」不是文件。`, 'file-read-failed', 400)
+      }
+      if (info.size > this.#maxFileBytes) {
+        throw new IfcApiError(
+          `IFC 文件 ${formatBytes(info.size)} 超过单文件上限 ${formatBytes(this.#maxFileBytes)}；` +
+            '请先在外部工具里裁剪模型，或调大插件的 maxFileBytes 配置。',
+          'file-too-large',
+          400,
+        )
+      }
+      // 只返回 #open 的 promise，**不 await**：打开本身失败（解析错误等）属于
+      // "已经入队"的失败，由调用方收到，不能在这里被当成校验失败去还号。
+      return this.#open(
+        token,
+        { kind: 'path', path: absolute },
+        basename(absolute),
+        { kind: 'path', path: absolute },
+        undefined,
+        this.#plan(info.size),
+      )
     } catch (error) {
-      throw new IfcApiError(
-        `读不到 IFC 文件「${absolute}」：${describeError(error)}。请检查路径是否存在、是否有读取权限。`,
-        'file-read-failed',
-        400,
-      )
+      this.#abandonOpen(token)
+      throw error
     }
-    if (!info.isFile()) {
-      throw new IfcApiError(`「${absolute}」不是文件。`, 'file-read-failed', 400)
-    }
-    if (info.size > this.#maxFileBytes) {
-      throw new IfcApiError(
-        `IFC 文件 ${formatBytes(info.size)} 超过单文件上限 ${formatBytes(this.#maxFileBytes)}；` +
-          '请先在外部工具里裁剪模型，或调大插件的 maxFileBytes 配置。',
-        'file-too-large',
-        400,
-      )
-    }
-    return this.#open(
-      { kind: 'path', path: absolute },
-      basename(absolute),
-      { kind: 'path', path: absolute },
-      undefined,
-      this.#plan(info.size),
-    )
   }
 
   /**
@@ -466,29 +477,38 @@ export class IfcViewerService {
     name?: string,
     source?: { readonly kind: 'path' | 'bytes'; readonly path?: string },
   ): Promise<IfcOpenResult> {
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-      throw new IfcApiError('IFC 输入为空：没有可解析的字节。', 'ifc-open-empty', 400)
-    }
-    if (bytes.byteLength > this.#maxFileBytes) {
-      throw new IfcApiError(
-        `IFC 输入 ${formatBytes(bytes.byteLength)} 超过单文件上限 ${formatBytes(this.#maxFileBytes)}。`,
-        'file-too-large',
-        400,
+    // 同 openPath：取号在调用时刻，先于任何校验/复制。
+    const token = this.#beginOpen()
+    try {
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+        throw new IfcApiError('IFC 输入为空：没有可解析的字节。', 'ifc-open-empty', 400)
+      }
+      if (bytes.byteLength > this.#maxFileBytes) {
+        throw new IfcApiError(
+          `IFC 输入 ${formatBytes(bytes.byteLength)} 超过单文件上限 ${formatBytes(this.#maxFileBytes)}。`,
+          'file-too-large',
+          400,
+        )
+      }
+      // 复制到独立 ArrayBuffer：既不改调用方的视图，又能把它 transfer 给 Worker。
+      const copy = new Uint8Array(bytes)
+      const plan = this.#plan(copy.byteLength)
+      const partitioned = plan.workers > 1
+      const workerBuffer = partitioned ? copy.buffer.slice(0) : copy.buffer
+      // 同 openPath：只返回 promise，不 await（打开失败不属于"校验失败"）。
+      return this.#open(
+        token,
+        { kind: 'bytes', bytes: workerBuffer, ...(name === undefined ? {} : { name }) },
+        name,
+        { kind: source?.kind ?? 'bytes', ...(source?.path === undefined ? {} : { path: source.path }) },
+        [workerBuffer],
+        plan,
+        partitioned ? { kind: 'bytes', bytes: copy.buffer, ...(name === undefined ? {} : { name }) } : undefined,
       )
+    } catch (error) {
+      this.#abandonOpen(token)
+      throw error
     }
-    // 复制到独立 ArrayBuffer：既不改调用方的视图，又能把它 transfer 给 Worker。
-    const copy = new Uint8Array(bytes)
-    const plan = this.#plan(copy.byteLength)
-    const partitioned = plan.workers > 1
-    const workerBuffer = partitioned ? copy.buffer.slice(0) : copy.buffer
-    return this.#open(
-      { kind: 'bytes', bytes: workerBuffer, ...(name === undefined ? {} : { name }) },
-      name,
-      { kind: source?.kind ?? 'bytes', ...(source?.path === undefined ? {} : { path: source.path }) },
-      [workerBuffer],
-      plan,
-      partitioned ? { kind: 'bytes', bytes: copy.buffer, ...(name === undefined ? {} : { name }) } : undefined,
-    )
   }
 
   /** 按文件大小/核数/可用内存决定几何 Worker 数（见 `geometry-workers.ts`）。 */
@@ -698,8 +718,33 @@ export class IfcViewerService {
 
   // ── 打开流程 ──────────────────────────────────────────────────────
 
-  /** 打开请求排队入口：取号（token）+ 串行执行。 */
+  /**
+   * 取一个打开序号（token）：**同步**，在公开入口的最开头调用。
+   *
+   * 为什么不能在 `#open` 里取（旧实现）：`openPath` 要先 `await stat()` 做校验，
+   * 取号被推到 I/O 回来之后，于是两个并发 openPath 的先后由 **stat 完成顺序**
+   * 决定而不是调用顺序；高负载下会随机反转，先发起的那个反而拿到更大的号，
+   * "最后一次 open 赢"失效（worker.test.ts 的并发 open 曾因此偶发失败）。
+   * 取号与调用同步后，序号顺序 == 调用顺序，与 I/O / 线程调度无关。
+   */
+  #beginOpen(): number {
+    return ++this.#openToken
+  }
+
+  /**
+   * 释放一个已取但**从未入队**的序号（校验失败）。
+   *
+   * 只有当前序号仍是我们取到的那个时才回退：期间若有更新的 open / close 取过号，
+   * 说明取代关系已经由它们建立，不能把它们的号改掉。回退保持了旧语义——
+   * 一个无效请求不会把并发进行中的有效打开判成"被取代"。
+   */
+  #abandonOpen(token: number): void {
+    if (this.#openToken === token) this.#openToken = token - 1
+  }
+
+  /** 打开请求排队入口：token 已由公开入口在调用时刻取好，这里只负责串行执行。 */
   async #open(
+    token: number,
     source: Extract<WorkerRequest, { type: 'open' }>['source'],
     name: string | undefined,
     openSource: { readonly kind: 'path' | 'bytes'; readonly path?: string },
@@ -707,9 +752,6 @@ export class IfcViewerService {
     plan?: GeometryWorkerPlan,
     auxSource?: WorkerOpenSource,
   ): Promise<IfcOpenResult> {
-    // token 在**调用时刻**取，而不是真正开始的时刻：排队期间用户点了关闭，
-    // 排队的打开也应该作废，而不是关闭之后又悄悄装上一个模型。
-    const token = ++this.#openToken
     const waitFor = this.#openQueue
     let release: () => void = () => {}
     this.#openQueue = new Promise<void>((resolve) => {
@@ -732,6 +774,11 @@ export class IfcViewerService {
     plan?: GeometryWorkerPlan,
     auxSource?: WorkerOpenSource,
   ): Promise<IfcOpenResult> {
+    // 排队期间已被更新的 open / close 取代：结果反正装不上，不必再起 Worker
+    // 解析一份马上就要丢掉的文件。最后一道检查在 open 响应回来之后（见下）。
+    if (token !== this.#openToken) {
+      throw new IfcApiError('这次打开已被更新的打开/关闭请求取代。', 'open-superseded', 409)
+    }
     const started = this.#now()
     // 上一次打开的辅助 Worker 必须先停：它们的 chunk 带旧 epoch，主 Worker 会
     // 丢弃，但让它们继续跑只会白占 CPU 和 ~600 MB 内存。

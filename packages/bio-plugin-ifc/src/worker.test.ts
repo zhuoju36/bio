@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -258,6 +258,8 @@ test('分区 Worker（transfer 通道）：4 worker 合并结果与单 worker �
 test('并发 open：串行化后"最后一次赢"，先发起的返回 open-superseded', async () => {
   const service = createService()
   try {
+    // 两次调用在同一个同步执行里取号，因此"谁是后来的"由调用顺序决定，
+    // 不依赖 stat/线程调度（见下面用路径 + 字节构造的确定性守卫）。
     const first = service.openPath(FIXTURE_PATH)
     const second = service.openPath(FIXTURE_PATH)
     const results = await Promise.allSettled([first, second])
@@ -270,6 +272,70 @@ test('并发 open：串行化后"最后一次赢"，先发起的返回 open-supe
     // 会话可用：说明串行队列没有把 Worker 的会话搞乱。
     assert.equal(service.summary().summary.elementCount, 1)
     assert.equal((await service.properties('40')).element.id, '40')
+  } finally {
+    service.close()
+  }
+})
+
+test('并发 open（路径 + 字节）：取号在调用时刻，先发起的被后发起的取代', async () => {
+  const service = createService()
+  try {
+    const bytes = new Uint8Array(readFileSync(FIXTURE_PATH))
+    // 这个组合把"取号时刻"变成确定的可观测点，完全不依赖 I/O 完成顺序：
+    //   - openPath 在调用后必须先 await stat() 才能继续；
+    //   - openBytes 在同一次同步执行里直接走到入队。
+    // 如果取号被推迟到 stat 之后（旧实现），先发起的 openPath 反而拿到更大的号，
+    // 结果会**确定性地反转**（先发起 fulfilled、后发起 open-superseded）。
+    const first = service.openPath(FIXTURE_PATH)
+    const second = service.openBytes(bytes, 'minimal-IFC4.ifc')
+    const results = await Promise.allSettled([first, second])
+    assert.equal(results[0]?.status, 'rejected')
+    assert.equal(results[1]?.status, 'fulfilled')
+    assert.equal((results[0] as PromiseRejectedResult).reason.code, 'open-superseded')
+    assert.equal(
+      service.sessionId,
+      (results[1] as PromiseFulfilledResult<{ sessionId: string }>).value.sessionId,
+    )
+    // 会话来自第二个 open（字节路径），可用且只有一份模型。
+    assert.equal(service.summary().summary.elementCount, 1)
+    assert.equal((await service.properties('40')).element.id, '40')
+  } finally {
+    service.close()
+  }
+})
+
+test('并发的无效 open 不会取代进行中的有效 open（校验失败归还取号）', async () => {
+  const service = createService()
+  try {
+    const bytes = new Uint8Array(readFileSync(FIXTURE_PATH))
+    const valid = service.openBytes(bytes, 'minimal-IFC4.ifc')
+    // 同步校验失败（空输入）：取到的号当场归还，不能把上面那次打开判成 superseded。
+    await assert.rejects(
+      service.openBytes(new Uint8Array(0)),
+      (error: unknown) =>
+        error instanceof Error && (error as { code?: string }).code === 'ifc-open-empty',
+    )
+    const opened = await valid
+    assert.equal(service.sessionId, opened.sessionId)
+    assert.equal(service.summary().summary.elementCount, 1)
+  } finally {
+    service.close()
+  }
+})
+
+test('close 会作废仍在校验中的 open：关闭后不会悄悄装回模型', async () => {
+  const service = createService()
+  try {
+    // close 发生在 openPath 的 stat 还没回来时：这次打开必须被取代，而不是在
+    // 关闭之后把模型装上（旧实现取号偏晚，会留下一个"已关闭但又有会话"的状态）。
+    const pending = service.openPath(FIXTURE_PATH)
+    assert.equal(service.close().closed, false)
+    await assert.rejects(
+      pending,
+      (error: unknown) =>
+        error instanceof Error && (error as { code?: string }).code === 'open-superseded',
+    )
+    assert.equal(service.sessionId, undefined)
   } finally {
     service.close()
   }
