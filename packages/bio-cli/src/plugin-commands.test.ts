@@ -23,6 +23,9 @@ import {
   updateUserPlugins,
 } from './plugin-commands.ts'
 
+/** 假 npm 是 POSIX shebang 脚本：Windows 需要真实 npm.cmd + shell，无法直接 spawn。 */
+const POSIX_FAKE_NPM_SKIP = '需要 POSIX 可执行假 npm（Windows 需真实 npm.cmd）'
+
 test('parsePluginArgs：解析 list / install / update / remove 及选项校验', () => {
   assert.equal(parsePluginArgs([]).ok, true)
   const help = parsePluginArgs(['--help'])
@@ -125,7 +128,9 @@ test('移除软链型外部插件时仅删除软链，不删源目录', async ()
   }
 })
 
-test('npm 插件安装校验、无效包回滚与 update / remove 受控执行', async () => {
+test('npm 插件安装校验、无效包回滚与 update / remove 受控执行', async (t) => {
+  // 假 npm 是 POSIX shebang 脚本；Windows 上 execFile 会 EFTYPE（生产走 npm.cmd + shell）。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_NPM_SKIP); return }
   const root = mkdtempSync(join(tmpdir(), 'bio-cli-npm-'))
   const pluginsDir = join(root, 'plugins')
   const fakeNpm = join(root, 'fake-npm.mjs')
@@ -329,7 +334,9 @@ process.exit(0)
   }
 })
 
-test('verifyPostInstall：本地软链插件错误定位与后装重名 id 冲突回滚', async () => {
+test('verifyPostInstall：本地软链插件错误定位与后装重名 id 冲突回滚', async (t) => {
+  // 假 npm 是 POSIX shebang 脚本；Windows 上 execFile 会 EFTYPE（生产走 npm.cmd + shell）。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_NPM_SKIP); return }
   const root = mkdtempSync(join(tmpdir(), 'bio-cli-verify-'))
   const pluginsDir = join(root, 'plugins')
   const localBadPkg = join(root, 'local-bad-sdk')
@@ -424,7 +431,9 @@ process.exit(1)
   }
 })
 
-test('removeUserPlugin（含异常插件）与 update 异常透传（JSON 与文本输出）', async () => {
+test('removeUserPlugin（含异常插件）与 update 异常透传（JSON 与文本输出）', async (t) => {
+  // 假 npm 是 POSIX shebang 脚本；Windows 上 execFile 会 EFTYPE（生产走 npm.cmd + shell）。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_NPM_SKIP); return }
   const root = mkdtempSync(join(tmpdir(), 'bio-cli-errors-'))
   const pluginsDir = join(root, 'plugins')
   mkdirSync(pluginsDir, { recursive: true })

@@ -161,10 +161,11 @@ describe('发现解析（planNativeSidecarResolution）', () => {
     assert.equal(resolution.ok, false)
     assert.equal(resolution.attempts.length, 4)
     const reason = resolution.reason ?? ''
-    assert.match(reason, /native\/bin/)
+    // 路径用 join 拼，分隔符随主机（Windows 是 \），断言不能把 / 写死。
+    assert.match(reason, /native[\\/]bin/)
     assert.match(reason, /BIO_OCCT_NATIVE_BIN/)
     assert.match(reason, /package-sidecar\.mjs/)
-    assert.match(reason, /docs\/native-occt-packaging\.md/)
+    assert.match(reason, /docs[\\/]native-occt-packaging\.md/)
   })
 
   test('不支持的平台且未显式配置：明确说只发布 linux-x64', () => {

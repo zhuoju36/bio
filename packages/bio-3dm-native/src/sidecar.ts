@@ -56,6 +56,24 @@ export const NATIVE_3DM_DISCOVERY_HINT =
   '构建见 tools/3dm-sidecar/README.md（tools/3dm-sidecar/build.sh），' +
   `也可以把 BIO_3DM_NATIVE_BIN 指向自己的 3dm-sidecar。`
 
+/**
+ * Windows 上 `spawn(shell:false)` 能**直接**执行的文件扩展名。
+ *
+ * Windows 没有 POSIX 的可执行位：`fs.accessSync(path, X_OK)` 在 Windows 上是
+ * 空操作（等价于 F_OK），任何存在的文件都会“通过”可执行判定。但本模块用
+ * `shell:false` 拉起原生 sidecar，只有 PE 可执行文件能被 CreateProcess 直接
+ * 执行：`.cmd`/`.bat` 需要 `shell:true`（本模块明确不用），shebang 脚本更是
+ * 直接 `spawn EFTYPE`。所以 Windows 上必须按扩展名判定——否则一个同名脚本
+ * 会被发现逻辑选中，错误推迟到 spawn 阶段，报错完全指不到“路径配错了”。
+ */
+export const WINDOWS_SPAWNABLE_EXTENSIONS = ['.exe', '.com'] as const
+
+/** 文件名是否是 Windows 可直接 spawn 的可执行文件（扩展名大小写不敏感）。 */
+export function isWindowsSpawnableBinary(path: string): boolean {
+  const lower = path.toLowerCase()
+  return WINDOWS_SPAWNABLE_EXTENSIONS.some((extension) => lower.endsWith(extension))
+}
+
 /** 默认的 Python sidecar 脚本位置（相对本文件；src 与 dist 到仓库根的深度相同）。 */
 export function defaultSidecarPath(): string {
   const fromEnv = process.env['BIO_3DM_NATIVE_SIDECAR']?.trim()
@@ -256,11 +274,13 @@ export interface Native3dmBinaryProbe {
   readonly isExecutable: (path: string) => boolean
 }
 
-function describeAttempt(attempt: Native3dmBinaryAttempt): string {
+function describeAttempt(attempt: Native3dmBinaryAttempt, platform: string): string {
   const problem =
     attempt.problem === 'missing'
       ? '不存在'
-      : '存在但不可执行（chmod +x 或重新构建）'
+      : platform === 'win32'
+        ? '存在但不是 Windows 可执行文件（需要 .exe/.com）'
+        : '存在但不可执行（chmod +x 或重新构建）'
   return `${attempt.path}（${problem}）`
 }
 
@@ -268,7 +288,10 @@ function describeAttempt(attempt: Native3dmBinaryAttempt): string {
 export function formatNative3dmBinaryFailure(input: {
   readonly attempts: readonly Native3dmBinaryAttempt[]
   readonly envValue: string
+  /** 决定“不可执行”的修复提示口径（Windows 无 chmod 概念）。 */
+  readonly platform?: string
 }): string {
+  const platform = input.platform ?? process.platform
   const lines: string[] = ['找不到可用的原生 3dm sidecar 可执行文件（3dm-sidecar）。']
   if (input.envValue !== '') {
     lines.push(
@@ -278,7 +301,9 @@ export function formatNative3dmBinaryFailure(input: {
   }
   if (input.attempts.length > 0) {
     lines.push('  尝试过的路径：')
-    for (const attempt of input.attempts) lines.push(`    - ${describeAttempt(attempt)}`)
+    for (const attempt of input.attempts) {
+      lines.push(`    - ${describeAttempt(attempt, platform)}`)
+    }
   }
   lines.push('  修复方式：')
   lines.push('    1) 从源码构建：tools/3dm-sidecar/build.sh（或 cmake -S tools/3dm-sidecar -B build）')
@@ -302,24 +327,30 @@ export function planNative3dmBinaryResolution(
 ): Native3dmBinaryResolution {
   const envRaw = spec.envValue !== undefined ? spec.envValue : process.env[NATIVE_3DM_BIN_ENV]
   const envValue = envRaw?.trim() ?? ''
+  const platform = spec.platform ?? process.platform
   const candidates = native3dmBinaryCandidates({ ...spec, envValue })
   const attempts: Native3dmBinaryAttempt[] = []
+  const failure = (): Native3dmBinaryResolution => ({
+    ok: false,
+    attempts,
+    reason: formatNative3dmBinaryFailure({ attempts, envValue, platform }),
+  })
 
   const envCandidate = candidates.find((candidate) => candidate.source === 'env')
   if (envCandidate !== undefined) {
     if (!spec.exists(envCandidate.path)) {
       attempts.push({ ...envCandidate, problem: 'missing' })
-      return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+      return failure()
     }
     if (!spec.isExecutable(envCandidate.path)) {
       attempts.push({ ...envCandidate, problem: 'not-executable' })
-      return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+      return failure()
     }
     return { ok: true, binPath: envCandidate.path, source: 'env', attempts: [] }
   }
 
   if (candidates.length === 0) {
-    return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+    return failure()
   }
 
   for (const candidate of candidates) {
@@ -333,7 +364,7 @@ export function planNative3dmBinaryResolution(
     }
     return { ok: true, binPath: candidate.path, source: candidate.source, attempts }
   }
-  return { ok: false, attempts, reason: formatNative3dmBinaryFailure({ attempts, envValue }) }
+  return failure()
 }
 
 /** 真实文件系统判定：存在且是普通文件才算候选（目录不能 spawn）。 */
@@ -345,9 +376,18 @@ function fileExists(path: string): boolean {
   }
 }
 
-function fileIsExecutable(path: string): boolean {
+/**
+ * 可执行判定（平台敏感）：
+ *
+ *  - POSIX：普通文件 + `X_OK`（缺文件/缺执行位都不算命中）；
+ *  - Windows：普通文件 + 扩展名在 {@link WINDOWS_SPAWNABLE_EXTENSIONS} 内。
+ *    `X_OK` 在 Windows 上是空操作，只按它判定会把任何同名脚本当成可执行，
+ *    最终在 spawn 阶段报 `EFTYPE`——那不是“发现”该给出的错误。
+ */
+function fileIsExecutable(path: string, platform: string): boolean {
   try {
     if (!statSync(path).isFile()) return false
+    if (platform === 'win32') return isWindowsSpawnableBinary(path)
     accessSync(path, constants.X_OK)
     return true
   } catch {
@@ -358,15 +398,20 @@ function fileIsExecutable(path: string): boolean {
 /**
  * 真实解析：读 `BIO_3DM_NATIVE_BIN` + 仓库构建产物 + `PATH`，探测文件系统。
  *
+ * `spec.platform` 同时影响候选文件名（Windows 加 `.exe`）与可执行判定，
+ * 保证“模拟另一个平台”的单测与真实运行走同一套语义。
+ *
  * 不抛异常（失败是值），调用方决定“回退 Python”还是直接报错。
  */
 export function resolveNative3dmBinary(
   spec: Native3dmBinaryCandidateSpec = {},
 ): Native3dmBinaryResolution {
+  const platform = spec.platform ?? process.platform
   return planNative3dmBinaryResolution({
     ...spec,
+    platform,
     exists: fileExists,
-    isExecutable: fileIsExecutable,
+    isExecutable: (path) => fileIsExecutable(path, platform),
   })
 }
 

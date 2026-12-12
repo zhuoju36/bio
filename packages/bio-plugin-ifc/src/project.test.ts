@@ -293,7 +293,11 @@ test('探测：size 与记录不一致 → status changed；未记录 size/mtime
   }
 })
 
-test('写失败（只读目录）→ bim-project-write-failed，且不留临时文件', async () => {
+test('写失败（只读目录）→ bim-project-write-failed，且不留临时文件', async (t) => {
+  // Windows 的目录 chmod 只改“只读”属性，不阻止在其中创建文件：POSIX 的
+  // 只读目录语义在 Windows 上无法复现，故显式跳过（写失败 → 422 的映射由
+  // 本文件其它路径校验用例在 Windows 上照常覆盖）。
+  if (process.platform === 'win32') { t.skip('需要 POSIX 只读目录语义'); return }
   const dir = mkdtempSync(join(tmpdir(), 'bio-bim-project-write-'))
   const readonly = join(dir, 'readonly')
   mkdirSync(readonly)
