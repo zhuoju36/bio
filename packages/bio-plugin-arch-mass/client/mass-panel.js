@@ -20,7 +20,12 @@
  * | `mass-building-select` | 场景 bodyId 下拉（来自 `sceneMesh()`） |
  * | `mass-building-usetype` | 业态（M0 固定词表） |
  * | `mass-building-counted` | 是否计容 |
- * | `mass-building-wwr` | 窗墙比（M1 只存，不联动分析） |
+ * | `mass-building-wwr` | 整栋窗墙比 |
+ * | `mass-wwr-north` / `mass-wwr-east` / `mass-wwr-south` / `mass-wwr-west` | 按朝向窗墙比（M2） |
+ * | `mass-facade-list` | 立面分段列表（M2） |
+ * | `mass-facade-orientation` / `mass-facade-from` / `mass-facade-to` / `mass-facade-wwr` | 每段朝向 / 底标高 / 顶标高（mm）/ 窗墙比 |
+ * | `mass-facade-add` / `mass-facade-remove` | 增删立面分段 |
+ * | `mass-shape-coefficient` | 体形系数（外表面积 / 体积，1/m；M2） |
  * | `mass-building-enable-levels` | 是否参与逐层切片 |
  * | `mass-grids-x` / `mass-grids-y` | 正交轴线坐标输入（逗号/空格分隔） |
  * | `mass-grids-apply` | 应用轴网 |
@@ -39,7 +44,10 @@
 import {
   BUILDING_USE_TYPES,
   DEFAULT_BUILDING_USE_TYPE,
-} from './semantics/building-spec.js'
+  FACADE_ORIENTATIONS,
+  WWR_ORIENTATIONS,
+  shapeCoefficient,
+} from './semantics/index.js'
 import { parseGridValueList } from './semantics/document-store.js'
 import { MASS_STYLES } from './styles.js'
 
@@ -253,6 +261,59 @@ export function createMassPanel(options) {
       buildingsSection.append(enableLevelsRow)
       root.append(buildingsSection)
 
+      /* ── 立面 / 窗墙比（M2） ──────────────────────────────────── */
+      const facadeSection = createElement(doc, 'section', 'bio-mass-section')
+      facadeSection.dataset.section = 'facades'
+      facadeSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '立面 / 窗墙比'))
+
+      const facadeNote = createElement(doc, 'p', 'bio-mass-note')
+      facadeNote.dataset.role = 'mass-facade-note'
+      facadeSection.append(facadeNote)
+
+      /** 当前选中体块的整栋 wwr（已有控件）之外，再来四个朝向输入。 */
+      const wwrByOrientationInputs = {}
+      const orientationLabels = { north: '北', east: '东', south: '南', west: '西' }
+      for (const orientation of WWR_ORIENTATIONS) {
+        const row = createElement(doc, 'div', 'bio-mass-row')
+        row.append(
+          createElement(doc, 'label', 'bio-mass-label', `${orientationLabels[orientation]}向窗墙比`),
+        )
+        const input = createElement(doc, 'input', 'bio-mass-input')
+        input.type = 'number'
+        input.dataset.role = `mass-wwr-${orientation}`
+        input.setAttribute('step', '0.05')
+        input.setAttribute('min', '0')
+        input.setAttribute('max', '1')
+        input.title = `${orientationLabels[orientation]}向窗墙比（0–1）；留空 = 不单独设置该朝向`
+        row.append(input)
+        facadeSection.append(row)
+        wwrByOrientationInputs[orientation] = input
+      }
+
+      const facadeList = createElement(doc, 'ul', 'bio-mass-list')
+      facadeList.dataset.role = 'mass-facade-list'
+      facadeSection.append(facadeList)
+
+      const facadeAddButton = createElement(doc, 'button', 'bio-mass-button', '添加立面段')
+      facadeAddButton.type = 'button'
+      facadeAddButton.dataset.role = 'mass-facade-add'
+      facadeSection.append(facadeAddButton)
+      root.append(facadeSection)
+
+      /* ── 体形系数（M2） ──────────────────────────────────────── */
+      const shapeSection = createElement(doc, 'section', 'bio-mass-section')
+      shapeSection.dataset.section = 'shape'
+      shapeSection.append(createElement(doc, 'h3', 'bio-mass-section-title', '体形系数'))
+      const shapeText = createElement(doc, 'p', 'bio-mass-shape')
+      shapeText.dataset.role = 'mass-shape-coefficient'
+      shapeSection.append(shapeText)
+      const shapeNote = createElement(doc, 'p', 'bio-mass-note')
+      shapeNote.dataset.role = 'mass-shape-note'
+      shapeNote.textContent =
+        '口径：体形系数 = 外表面积 / 体积（1/m）；只对闭合、外向绕序的体块有效，未闭合明确失败。'
+      shapeSection.append(shapeNote)
+      root.append(shapeSection)
+
       /* ── 轴网 ─────────────────────────────────────────────────── */
       const gridsSection = createElement(doc, 'section', 'bio-mass-section')
       gridsSection.dataset.section = 'grids'
@@ -299,6 +360,10 @@ export function createMassPanel(options) {
       let syncedSceneBodies = undefined
       let syncedSelected = undefined
       let syncedSection = undefined
+      let syncedFacadeDoc = undefined
+      let syncedFacadeSelected = undefined
+      let syncedShapeBodies = undefined
+      let syncedShapeDoc = undefined
 
       function reportStatus(kind, message) {
         state.set({ status: { kind, message } })
@@ -306,6 +371,13 @@ export function createMassPanel(options) {
 
       function reportError(message) {
         reportStatus('error', message)
+      }
+
+      /** 拒绝写入后强制回读文档重画立面控件（状态变化不会触发立面重画）。 */
+      function rerenderFacades() {
+        syncedFacadeDoc = undefined
+        syncedFacadeSelected = undefined
+        render()
       }
 
       function syncViewportWarning() {
@@ -364,6 +436,10 @@ export function createMassPanel(options) {
         countedInput.disabled = !canAnnotate
         wwrInput.disabled = !canAnnotate
         enableLevelsInput.disabled = !canAnnotate
+        facadeAddButton.disabled = !canAnnotate
+        for (const orientation of WWR_ORIENTATIONS) {
+          wwrByOrientationInputs[orientation].disabled = !canAnnotate
+        }
       }
 
       /** 当前文档里的层数组（没有文档时为空数组，不凭空造层）。 */
@@ -495,6 +571,267 @@ export function createMassPanel(options) {
           typeof spec?.wwr === 'number' && Number.isFinite(spec.wwr) ? String(spec.wwr) : ''
       }
 
+      /** 当前选中体块的 spec（没选 / 没标注 → undefined）。 */
+      function selectedSpec(documentSnapshot) {
+        const bodyId = state.get().selectedBodyId
+        if (typeof bodyId !== 'string' || bodyId === '') return { bodyId: null, spec: undefined }
+        const spec =
+          documentSnapshot !== null && typeof documentSnapshot?.buildings === 'object'
+            ? documentSnapshot.buildings[bodyId]
+            : undefined
+        return { bodyId, spec }
+      }
+
+      /** 场景 bodyId 的网格高度（mm）；读不到返回 null（不猜）。 */
+      function bodyHeightOf(bodyId) {
+        if (viewport === null || typeof viewport.sceneMesh !== 'function') return null
+        let snapshot
+        try {
+          snapshot = viewport.sceneMesh()
+        } catch {
+          return null
+        }
+        const meshes = Array.isArray(snapshot?.meshes) ? snapshot.meshes : []
+        const scale = snapshot?.lengthUnit === 'm' ? 1000 : 1
+        for (const mesh of meshes) {
+          if (typeof mesh?.bodyId !== 'string' || mesh.bodyId.trim() !== bodyId) continue
+          const positions = mesh.positions
+          if (positions === null || positions === undefined || typeof positions.length !== 'number') {
+            return null
+          }
+          let minZ = Infinity
+          let maxZ = -Infinity
+          for (let index = 2; index < positions.length; index += 3) {
+            const z = Number(positions[index]) * scale
+            if (!Number.isFinite(z)) return null
+            if (z < minZ) minZ = z
+            if (z > maxZ) maxZ = z
+          }
+          if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) return null
+          return maxZ - minZ
+        }
+        return null
+      }
+
+      /** 在给定朝向上找一个 [0, height] 内不与已有分段重叠的默认区间。 */
+      function nextFacadeDefault(facades, height) {
+        for (const orientation of FACADE_ORIENTATIONS) {
+          const list = facades
+            .filter((facade) => facade.orientation === orientation)
+            .slice()
+            .sort((left, right) => left.from - right.from)
+          let cursor = 0
+          for (const facade of list) {
+            if (facade.from - cursor >= 1) {
+              return { orientation, from: cursor, to: Math.min(facade.from, height) }
+            }
+            cursor = Math.max(cursor, facade.to)
+            if (cursor >= height) break
+          }
+          if (height - cursor >= 1) return { orientation, from: cursor, to: height }
+        }
+        return null
+      }
+
+      function readFacadeRow(controls) {
+        const from = parseNumberInput(controls.from)
+        if (!from.ok) return { ok: false, reason: `底标高${from.reason}` }
+        const to = parseNumberInput(controls.to)
+        if (!to.ok) return { ok: false, reason: `顶标高${to.reason}` }
+        const wwr = parseNumberInput(controls.wwr)
+        if (!wwr.ok) return { ok: false, reason: `窗墙比${wwr.reason}` }
+        if (from.value === undefined || to.value === undefined) {
+          return { ok: false, reason: '立面分段的底标高 / 顶标高不能为空' }
+        }
+        if (!(from.value >= 0)) {
+          return { ok: false, reason: `底标高必须 ≥ 0（收到 ${from.value} mm）` }
+        }
+        if (!(to.value > from.value)) {
+          return { ok: false, reason: `顶标高必须大于底标高（收到 ${from.value} → ${to.value} mm）` }
+        }
+        if (wwr.value === undefined || wwr.value < 0 || wwr.value > 1) {
+          return { ok: false, reason: `窗墙比必须在 0–1 内（收到 ${String(wwr.value)}）` }
+        }
+        return {
+          ok: true,
+          value: {
+            orientation: String(controls.orientation.value ?? ''),
+            from: from.value,
+            to: to.value,
+            wwr: wwr.value,
+          },
+        }
+      }
+
+      function renderFacades(documentSnapshot) {
+        const { bodyId, spec } = selectedSpec(documentSnapshot)
+        const byOrientation =
+          spec !== undefined && typeof spec.wwrByOrientation === 'object' && spec.wwrByOrientation !== null
+            ? spec.wwrByOrientation
+            : {}
+        for (const orientation of WWR_ORIENTATIONS) {
+          const input = wwrByOrientationInputs[orientation]
+          const value = byOrientation[orientation]
+          input.value = typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+          input.disabled = bodyId === null
+        }
+
+        facadeList.replaceChildren()
+        const facades = Array.isArray(spec?.facades) ? spec.facades : []
+        for (let index = 0; index < facades.length; index += 1) {
+          const facade = facades[index]
+          const item = createElement(doc, 'li', 'bio-mass-facade-item')
+          item.dataset.role = 'mass-facade-item'
+          item.dataset.index = String(index)
+          const orientationSelect = createElement(doc, 'select', 'bio-mass-select')
+          orientationSelect.dataset.role = 'mass-facade-orientation'
+          for (const candidate of FACADE_ORIENTATIONS) {
+            const option = doc.createElement('option')
+            option.value = candidate
+            option.textContent = candidate
+            orientationSelect.append(option)
+          }
+          orientationSelect.value = facade.orientation
+          const fromInput = createElement(doc, 'input', 'bio-mass-input')
+          fromInput.type = 'number'
+          fromInput.dataset.role = 'mass-facade-from'
+          fromInput.setAttribute('step', '100')
+          fromInput.title = '立面分段底标高（mm，≥ 0）'
+          fromInput.value = String(facade.from)
+          const toInput = createElement(doc, 'input', 'bio-mass-input')
+          toInput.type = 'number'
+          toInput.dataset.role = 'mass-facade-to'
+          toInput.setAttribute('step', '100')
+          toInput.title = '立面分段顶标高（mm，> 底标高）'
+          toInput.value = String(facade.to)
+          const wwrInput = createElement(doc, 'input', 'bio-mass-input')
+          wwrInput.type = 'number'
+          wwrInput.dataset.role = 'mass-facade-wwr'
+          wwrInput.setAttribute('step', '0.05')
+          wwrInput.setAttribute('min', '0')
+          wwrInput.setAttribute('max', '1')
+          wwrInput.title = '该分段窗墙比（0–1）'
+          wwrInput.value = String(facade.wwr)
+          const removeButton = createElement(doc, 'button', 'bio-mass-button', '删除')
+          removeButton.type = 'button'
+          removeButton.dataset.role = 'mass-facade-remove'
+          removeButton.dataset.index = String(index)
+          const sync = () => {
+            const read = readFacadeRow({
+              orientation: orientationSelect,
+              from: fromInput,
+              to: toInput,
+              wwr: wwrInput,
+            })
+            if (!read.ok) {
+              reportError(`立面分段${read.reason}`)
+              rerenderFacades()
+              return
+            }
+            void updateFacade(index, read.value)
+          }
+          orientationSelect.addEventListener('change', sync)
+          fromInput.addEventListener('change', sync)
+          toInput.addEventListener('change', sync)
+          wwrInput.addEventListener('change', sync)
+          removeButton.addEventListener('click', () => void removeFacade(index))
+          item.append(orientationSelect, fromInput, toInput, wwrInput, removeButton)
+          facadeList.append(item)
+        }
+
+        if (bodyId === null) {
+          facadeNote.textContent =
+            '先在「体块标注」里选一个体块：可设整栋 / 按朝向窗墙比，或按标高区间增删立面分段。'
+        } else {
+          const counts = WWR_ORIENTATIONS.filter((orientation) =>
+            typeof byOrientation[orientation] === 'number',
+          ).length
+          const whole = typeof spec?.wwr === 'number' ? spec.wwr : null
+          facadeNote.textContent =
+            `体块 ${bodyId}：整栋窗墙比 ${whole === null ? '未设置' : whole} · ` +
+            `按朝向 ${counts} 个 · 立面分段 ${facades.length} 段` +
+            (facades.length > 0
+              ? '；立面面积按法向分类（法向与朝向夹角 < 45°）计算，单位 mm 区间。'
+              : '；点「添加立面段」按体块高度补一段默认区间。')
+        }
+      }
+
+      function renderShape(documentSnapshot) {
+        void documentSnapshot
+        const snapshot = state.get()
+        const bodies = Array.isArray(snapshot.sceneBodies) ? snapshot.sceneBodies : []
+        if (viewport === null || typeof viewport.sceneMesh !== 'function') {
+          shapeText.textContent =
+            '体形系数需要三维视口（api.viewport.sceneMesh）：当前读不到网格，不显示 0 值。'
+          return
+        }
+        if (bodies.length === 0) {
+          shapeText.textContent = '场景没有体块：没有可计算的体形系数。'
+          return
+        }
+        let meshSnapshot
+        try {
+          meshSnapshot = viewport.sceneMesh()
+        } catch (error) {
+          shapeText.textContent = `读取场景网格失败：${
+            error instanceof Error ? error.message : String(error)
+          }`
+          return
+        }
+        const meshes = Array.isArray(meshSnapshot?.meshes) ? meshSnapshot.meshes : []
+        if (meshes.length === 0) {
+          shapeText.textContent = '视口没有网格（sceneMesh().meshes 为空）：不显示 0 值。'
+          return
+        }
+        const scale = meshSnapshot?.lengthUnit === 'm' ? 1000 : 1
+        const parts = []
+        for (const bodyId of bodies) {
+          const mesh = meshes.find((candidate) => {
+            const id = typeof candidate?.bodyId === 'string' ? candidate.bodyId.trim() : ''
+            return id === bodyId
+          })
+          if (mesh === undefined) {
+            parts.push(`${bodyId}：场景里找不到这个体块的网格`)
+            continue
+          }
+          const positions = mesh.positions
+          const indices = mesh.indices
+          if (
+            positions === null ||
+            positions === undefined ||
+            typeof positions.length !== 'number' ||
+            indices === null ||
+            indices === undefined
+          ) {
+            parts.push(`${bodyId}：网格缺少 positions / indices`)
+            continue
+          }
+          const scaledPositions =
+            scale === 1 ? positions : Float64Array.from(positions, (value) => Number(value) * scale)
+          const result = shapeCoefficient({ positions: scaledPositions, indices })
+          if (result.ok !== true) {
+            parts.push(`${bodyId}：不可用——${result.reason}`)
+            continue
+          }
+          parts.push(
+            `${bodyId}：${formatRatio(result.coefficient)} 1/m` +
+              `（外表面积 ${formatArea(result.surfaceAreaM2)} m² / 体积 ${formatArea(
+                result.volumeM3,
+              )} m³）`,
+          )
+        }
+        shapeText.textContent = parts.join('；')
+      }
+
+      /** 数字读数：保留 4 位，去掉多余的 0（面板用，不是存储口径）。 */
+      function formatRatio(value) {
+        return Number.isFinite(value) ? String(Number(value.toFixed(4))) : '—'
+      }
+
+      function formatArea(value) {
+        return Number.isFinite(value) ? value.toFixed(1) : '—'
+      }
+
       function renderSummary(documentSnapshot) {
         const snapshot = state.get()
         const levelCount = levelsOf(documentSnapshot).length
@@ -534,6 +871,16 @@ export function createMassPanel(options) {
           syncedDoc = documentSnapshot
           renderLevels(documentSnapshot)
           renderGrids(documentSnapshot)
+        }
+        if (snapshot.selectedBodyId !== syncedFacadeSelected || documentSnapshot !== syncedFacadeDoc) {
+          syncedFacadeSelected = snapshot.selectedBodyId
+          syncedFacadeDoc = documentSnapshot
+          renderFacades(documentSnapshot)
+        }
+        if (snapshot.sceneBodies !== syncedShapeBodies || documentSnapshot !== syncedShapeDoc) {
+          syncedShapeBodies = snapshot.sceneBodies
+          syncedShapeDoc = documentSnapshot
+          renderShape(documentSnapshot)
         }
         if (
           snapshot.sceneBodies !== syncedSceneBodies ||
@@ -745,6 +1092,139 @@ export function createMassPanel(options) {
         )
       }
 
+      /** 当前选中体块的已保存 spec（副本；没有就是 `{version:1}`）。 */
+      function existingSpecOf(bodyId) {
+        const documentSnapshot = store.get()
+        const spec = documentSnapshot?.buildings?.[bodyId]
+        return spec !== null && typeof spec === 'object' ? { ...spec } : { version: 1 }
+      }
+
+      /** 写一份体块语义（统一走 document store 的读-改-写 = 一条 undo）。 */
+      async function writeBuildingSpec(bodyId, spec, label, message) {
+        await runWrite(label, () => store.setBuilding(bodyId, spec), message)
+      }
+
+      /** 改/删/加立面分段（M2）：一次写 = 一条 undo，重叠由 store 校验拒绝。 */
+      async function updateFacade(index, patch) {
+        const bodyId = state.get().selectedBodyId
+        if (typeof bodyId !== 'string' || bodyId === '') {
+          reportError('先在「体块」下拉里选一个场景体块')
+          return
+        }
+        const existing = existingSpecOf(bodyId)
+        const facades = Array.isArray(existing.facades)
+          ? existing.facades.map((facade) => ({ ...facade }))
+          : []
+        if (index < 0 || index >= facades.length) {
+          reportError(`找不到立面分段 ${index}`)
+          rerenderFacades()
+          return
+        }
+        facades[index] = { ...facades[index], ...patch }
+        // 人工面积只在原区间成立；改了朝向/区间就清掉，让下游按网格重新算（不猜）。
+        delete facades[index].area
+        await writeBuildingSpec(
+          bodyId,
+          { ...existing, version: 1, facades },
+          '保存立面分段',
+          `已保存体块 ${bodyId} 的立面分段（${facades.length} 段，一条 undo）`,
+        )
+      }
+
+      async function removeFacade(index) {
+        const bodyId = state.get().selectedBodyId
+        if (typeof bodyId !== 'string' || bodyId === '') {
+          reportError('先在「体块」下拉里选一个场景体块')
+          return
+        }
+        const existing = existingSpecOf(bodyId)
+        const facades = Array.isArray(existing.facades) ? [...existing.facades] : []
+        if (index < 0 || index >= facades.length) {
+          reportError(`找不到立面分段 ${index}`)
+          rerenderFacades()
+          return
+        }
+        facades.splice(index, 1)
+        await writeBuildingSpec(
+          bodyId,
+          { ...existing, version: 1, facades },
+          '删除立面分段',
+          `已删除 1 段立面分段（剩 ${facades.length} 段，一条 undo）`,
+        )
+      }
+
+      async function addFacade() {
+        const bodyId = state.get().selectedBodyId
+        if (typeof bodyId !== 'string' || bodyId === '') {
+          reportError('先在「体块」下拉里选一个场景体块')
+          return
+        }
+        const existing = existingSpecOf(bodyId)
+        const facades = Array.isArray(existing.facades)
+          ? existing.facades.map((facade) => ({ ...facade }))
+          : []
+        const height = bodyHeightOf(bodyId)
+        const bodyHeight = height !== null && height > 0 ? height : DEFAULT_LEVEL_HEIGHT
+        const next = nextFacadeDefault(facades, bodyHeight)
+        if (next === null) {
+          reportError(
+            `四个朝向在 [0, ${bodyHeight} mm] 内都已有分段：没有空区间可加，请先删除或调整已有分段`,
+          )
+          return
+        }
+        const wwr = typeof existing.wwr === 'number' ? existing.wwr : 0.4
+        facades.push({ ...next, wwr })
+        await writeBuildingSpec(
+          bodyId,
+          { ...existing, version: 1, facades },
+          '添加立面分段',
+          `已添加立面 ${next.orientation} [${next.from}, ${next.to}] mm（窗墙比 ${wwr}，一条 undo）`,
+        )
+      }
+
+      /** 写某个朝向的窗墙比：留空 = 删除该朝向（整块为空时删掉字段）。 */
+      async function saveWwrByOrientation(orientation) {
+        const bodyId = state.get().selectedBodyId
+        if (typeof bodyId !== 'string' || bodyId === '') {
+          reportError('先在「体块」下拉里选一个场景体块')
+          return
+        }
+        const parsed = parseNumberInput(wwrByOrientationInputs[orientation])
+        if (!parsed.ok) {
+          reportError(`窗墙比${parsed.reason}`)
+          rerenderFacades()
+          return
+        }
+        if (
+          parsed.value !== undefined &&
+          (parsed.value < 0 || parsed.value > 1)
+        ) {
+          reportError(`窗墙比必须在 0–1 内（收到 ${parsed.value}）；已拒绝写入，不钳制`)
+          rerenderFacades()
+          return
+        }
+        const existing = existingSpecOf(bodyId)
+        const byOrientation =
+          existing.wwrByOrientation !== null &&
+          typeof existing.wwrByOrientation === 'object' &&
+          !Array.isArray(existing.wwrByOrientation)
+            ? { ...existing.wwrByOrientation }
+            : {}
+        if (parsed.value === undefined) delete byOrientation[orientation]
+        else byOrientation[orientation] = parsed.value
+        const next = { ...existing, version: 1 }
+        if (Object.keys(byOrientation).length === 0) delete next.wwrByOrientation
+        else next.wwrByOrientation = byOrientation
+        await writeBuildingSpec(
+          bodyId,
+          next,
+          '保存朝向窗墙比',
+          `已保存 ${orientation} 向窗墙比${
+            parsed.value === undefined ? '（已清除）' : ` ${parsed.value}`
+          }（一条 undo）`,
+        )
+      }
+
       async function applyGrids() {
         const x = parseGridValueList(gridsXInput.value)
         if (!x.ok) {
@@ -784,6 +1264,12 @@ export function createMassPanel(options) {
       countedInput.addEventListener('change', () => void saveBuilding())
       wwrInput.addEventListener('change', () => void saveBuilding())
       enableLevelsInput.addEventListener('change', () => void saveBuilding())
+      facadeAddButton.addEventListener('click', () => void addFacade())
+      for (const orientation of WWR_ORIENTATIONS) {
+        wwrByOrientationInputs[orientation].addEventListener('change', () =>
+          void saveWwrByOrientation(orientation),
+        )
+      }
 
       const offStore = store.subscribe(() => render())
       const offState = state.subscribe(() => render())

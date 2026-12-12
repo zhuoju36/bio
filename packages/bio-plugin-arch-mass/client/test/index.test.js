@@ -26,6 +26,7 @@ import {
   defaultDocStore,
   serializeDocStore,
 } from '../semantics/document-store.js'
+import { ARCH_MASS_TOOL_NAMES } from '../tools.js'
 
 const originalFetch = globalThis.fetch
 const originalWindow = globalThis.window
@@ -98,6 +99,7 @@ function createFakeApi({ viewport = createFakeViewport(), ribbon = true, panels 
   const tabs = []
   const commands = []
   const registeredPanels = []
+  const registeredTools = []
   const notifications = []
   const opened = []
   const api = {
@@ -107,7 +109,12 @@ function createFakeApi({ viewport = createFakeViewport(), ribbon = true, panels 
       },
     },
     ui: {},
-    tools: { register: () => () => {} },
+    tools: {
+      register(tool) {
+        registeredTools.push(tool)
+        return () => registeredTools.splice(registeredTools.indexOf(tool), 1)
+      },
+    },
     params: new URLSearchParams(),
     viewport,
     notify(message, kind) {
@@ -138,7 +145,16 @@ function createFakeApi({ viewport = createFakeViewport(), ribbon = true, panels 
       return () => commands.splice(commands.indexOf(command), 1)
     }
   }
-  return { api, tabs, commands, registeredPanels, notifications, opened, viewport }
+  return {
+    api,
+    tabs,
+    commands,
+    registeredPanels,
+    registeredTools,
+    notifications,
+    opened,
+    viewport,
+  }
 }
 
 async function settle(rounds = 4) {
@@ -292,4 +308,30 @@ test('坏文档：启动读失败只 console.warn，不阻断装配（面板自�
     if (unload !== undefined) unload()
     console.warn = originalWarn
   }
+})
+
+
+test('AI 工具与服务：六条 arch_mass.* 注册；getFloorAreas 无缓存返回 null', async () => {
+  installFetch({ userStrings: { [DOC_STORE_KEY]: serializeDocStore(defaultDocStore()) } })
+  const services = createFakeServices()
+  const harness = createFakeApi({ services })
+  const unload = plugin.apply(harness.api)
+  try {
+    await settle()
+    assert.deepEqual(
+      harness.registeredTools.map((tool) => tool.name),
+      Object.values(ARCH_MASS_TOOL_NAMES),
+    )
+    for (const tool of harness.registeredTools) {
+      assert.equal(tool.namespace, 'arch_mass')
+      assert.equal(typeof tool.handler, 'function')
+    }
+    const service = services.get(DOC_CONTEXT_SERVICE_ID)
+    assert.equal(typeof service.getFloorAreas, 'function')
+    // 叠加层没 build 过 / 没有网格：缓存为 null，消费方必须回退估算。
+    assert.equal(service.getFloorAreas(), null)
+  } finally {
+    unload()
+  }
+  assert.deepEqual(harness.registeredTools, [], '卸载必须注销 AI 工具')
 })

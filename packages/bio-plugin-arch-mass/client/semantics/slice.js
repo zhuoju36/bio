@@ -77,6 +77,16 @@ function isArrayLike(value) {
   )
 }
 
+/**
+ * 校验并复制网格输入；失败返回可读 reason，不抛异常。
+ *
+ * 语义层其它模块（立面面积 / 体形系数）复用同一口径：索引越界、长度不是 3 的
+ * 倍数、非有限坐标都在这里一次拒绝，不在各算法里各写一套。
+ */
+export function readMeshData(mesh) {
+  return readMesh(mesh)
+}
+
 /** 校验并复制网格输入；失败返回可读 reason，不抛异常。 */
 function readMesh(mesh) {
   if (!isRecord(mesh)) {

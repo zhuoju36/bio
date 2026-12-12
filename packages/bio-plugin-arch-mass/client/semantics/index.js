@@ -21,6 +21,8 @@ export {
   BUILDING_SPEC_VERSION,
   BUILDING_USE_TYPES,
   DEFAULT_BUILDING_USE_TYPE,
+  WWR_ORIENTATIONS,
+  FACADE_ORIENTATIONS,
   normalizeBuildingSpec,
   serializeBuildingSpec,
   parseBuildingSpec,
@@ -30,10 +32,19 @@ export {
   DEFAULT_TOLERANCE,
   DEFAULT_SAMPLE_RATIO,
   OPEN_CHAIN_REASON,
+  readMeshData,
   sliceMeshAtZ,
   sliceMeshLevels,
   meshSliceRange,
 } from './slice.js'
+
+export {
+  FACADE_DIRECTIONS,
+  FACADE_NORMAL_COS_THRESHOLD,
+  computeFacadeAreas,
+} from './facades.js'
+
+export { meshSurfaceArea, meshVolume, shapeCoefficient } from './shape.js'
 
 export {
   DOC_STORE_KEY,

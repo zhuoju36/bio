@@ -176,6 +176,8 @@ export function snapshotFromResult(result, options = {}) {
               footprintUnion: methods.footprintUnion ?? null,
               hasEstimated: methods.hasEstimated === true,
               exact: methods.exact === true,
+              floorAreaSource:
+                methods.floorAreaSource === 'arch-mass' ? 'arch-mass' : 'aabb-bbox',
             },
       netAreaSource: finiteOrNull(site.netArea) === null ? 'none' : 'site',
       referenceFloorHeight: finiteOrNull(result.referenceFloorHeight),

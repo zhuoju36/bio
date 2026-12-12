@@ -6,7 +6,7 @@
 |---|---|---|
 | **M0** | 零 DOM / 零 three / 零 fetch 的语义模型与切片内核：`LevelTable` / `BuildingSpec` 校验与持久化契约、三角网格水平剖切逐层面积 | 已完成 |
 | **M1** | 「体块」Ribbon 页签（`order: 91`）、文档级语义存储、标高/轴网管理面板、体块标注、标高线/轴网/派生楼板线叠加（300 ms 节流） | 已完成 |
-| **M2** | 立面分段/朝向窗墙比、体形系数、`arch_mass.*` AI 工具、与指标插件（ADR-0067）联动 | 未开始 |
+| **M2** | 立面分段/朝向窗墙比、体形系数、`arch_mass.*` 六条 AI 工具、`arch-mass.context.v1.getFloorAreas()` 与指标插件（ADR-0067）联动（逐层面积优先、估算回退） | 已完成 |
 
 M1 起只通过官方 addon `@building-in-one/bio-bundle-addon-arch-mass` 叠加到
 `arch-scheme`；`modeling` / `cad-only` / `struct` / `bim` 都不装。服务端入口仍是
@@ -17,15 +17,21 @@ M1 起只通过官方 addon `@building-in-one/bio-bundle-addon-arch-mass` 叠加
 | 模块 | 内容 |
 |---|---|
 | `client/semantics/level-table.js` | 项目级标高表：`normalizeLevelTable` / `serializeLevelTable` / `parseLevelTable` / `levelAtElevation` / `totalHeight`；M0 键名常量 `bio.arch-mass.levels.v1` |
-| `client/semantics/building-spec.js` | 单体语义：`normalizeBuildingSpec` / `serializeBuildingSpec` / `parseBuildingSpec`；M0 键名常量 `bio.arch-mass.building.v1` |
-| `client/semantics/slice.js` | 水平剖切内核：`sliceMeshAtZ` / `sliceMeshLevels`（每层结果带 `loops` 供 M1 画楼板线）/ `meshSliceRange` |
+| `client/semantics/building-spec.js` | 单体语义：`normalizeBuildingSpec` / `serializeBuildingSpec` / `parseBuildingSpec`；M2 增补 `wwrByOrientation` / `facades`（朝向 + 高度区间，同朝向不重叠） |
+| `client/semantics/slice.js` | 水平剖切内核：`sliceMeshAtZ` / `sliceMeshLevels`（每层结果带 `loops` 供 M1 画楼板线）/ `meshSliceRange` / `readMeshData` |
+| `client/semantics/facades.js` | **M2**：`computeFacadeAreas`——法向与朝向夹角 < 45° 的三角形面积之和，按立面高度区间裁剪；无匹配 → 面积 0 + warning |
+| `client/semantics/shape.js` | **M2**：`meshSurfaceArea` / `meshVolume`（散度定理 + 半边闭合检查）/ `shapeCoefficient`（外表面积 / 体积，1/m） |
 | `client/semantics/document-store.js` | **M1**：文档级记录 `bio.arch-mass.doc.v1` 的校验/序列化/解析、`parseGridValueList`、`createDocumentStore`（读-改-写、坏数据不覆盖、只读服务数据源） |
 | `client/semantics/index.js` | 上述公开 API 的唯一入口 |
 | `client/mass-panel.js` | **M1**：「体块」面板（标高 / 体块标注 / 轴网 + 摘要） |
 | `client/mass-overlay.js` | **M1**：SceneProvider——标高线 / 正交轴网 / M0 切片楼板线，300 ms 节流重建 |
-| `client/index.js` | **M1**：Ribbon 页签（`order 91`）、四条命令、面板/provider 注册、`arch-mass.context.v1` 只读服务 |
+| `client/tools.js` | **M2**：`arch_mass.*` 六条 AI 工具（context / levels / building / floor areas / shape coefficient / wwr） |
+| `client/mass-floor-cache.js` | **M2**：逐层面积同步缓存——叠加层算完切片后写入，`arch-mass.context.v1.getFloorAreas()` 直接读；无缓存返回 `null` |
+| `client/index.js` | **M1/M2**：Ribbon 页签（`order 91`）、四条命令、面板/provider/工具注册、`arch-mass.context.v1` 只读服务（`get` / `subscribe` / `getFloorAreas`） |
 
 输入长度一律 **mm**、面积 **mm²**；切片结果另给 `areaM2 = area / 1e6`。
+M2 的体形系数口径：**外表面积 / 体积（1/m）**，只对闭合、外向绕序网格有效
+（未闭合 / 体积 ≤ 0 → `{ok:false, reason}`，不返回负数）。
 
 ## 数据契约
 
@@ -157,7 +163,7 @@ ArchDocument.userStrings['bio.arch-mass.doc.v1'] =
 pnpm run build       # tsc -b，含本包
 pnpm run typecheck   # 含 packages/bio-plugin-arch-mass/tsconfig.test.json
 pnpm run test        # node --test，含 client/test/*.test.js
-pnpm run check:ai-tools  # 295 工具 / 19 主题（M0 不加工具）
+pnpm run check:ai-tools  # 301 工具 / 20 主题（M2 新增 arch_mass 六条工具与 arch-mass 主题）
 ```
 
 ## 已知限制（M1）

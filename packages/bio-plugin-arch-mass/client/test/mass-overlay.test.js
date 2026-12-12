@@ -31,6 +31,7 @@ import {
   createMassSceneProvider,
 } from '../mass-overlay.js'
 import { createMassState } from '../mass-state.js'
+import { createFloorAreaCache } from '../mass-floor-cache.js'
 import { boxMesh } from './mesh-fixtures.js'
 
 /** 与宿主 `createProviderOwnership()` 同语义的最小替身（记录释放次数）。 */
@@ -169,7 +170,12 @@ function cubeSnapshot(bodyId = 'body-1') {
  *
  * @param {{document?: object|null, snapshot?: object, state?: object}} [options]
  */
-function createHarness({ document = null, snapshot = cubeSnapshot(), state = createMassState() } = {}) {
+function createHarness({
+  document = null,
+  snapshot = cubeSnapshot(),
+  state = createMassState(),
+  floorAreas = null,
+} = {}) {
   const scene = new THREE.Scene()
   const ownership = createFakeOwnership()
   const store = createFakeStore(document)
@@ -180,6 +186,7 @@ function createHarness({ document = null, snapshot = cubeSnapshot(), state = cre
     store,
     state,
     viewport,
+    floorAreas,
     setTimeout: scheduler.setTimeout,
     clearTimeout: scheduler.clearTimeout,
   })
@@ -405,4 +412,44 @@ test('dispose：组离开场景、订阅退掉、ownership 归零，重复调用
   assert.equal(harness.provider.stats(), null)
   harness.provider.dispose()
   assert.equal(harness.ownership.size, 0)
+})
+
+
+test('逐层面积同步缓存：切片完成后写入（m²），空网格 / 超阈值 / dispose 清空', () => {
+  const cache = createFloorAreaCache()
+  const document = documentWith({
+    buildings: { 'body-1': { version: 1, useType: '住宅', enableLevels: true } },
+  })
+  const harness = createHarness({ document, floorAreas: cache })
+  try {
+    const entries = cache.get()
+    assert.ok(Array.isArray(entries), '叠加层切片后必须写入缓存')
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].bodyId, 'body-1')
+    assert.deepEqual(
+      entries[0].levels.map((level) => ({ levelId: level.levelId, areaM2: level.areaM2, ok: level.ok })),
+      [
+        { levelId: 'L1', areaM2: 100, ok: true },
+        { levelId: 'L2', areaM2: 100, ok: true },
+      ],
+    )
+
+    // 空场景 → 清空缓存（消费方回退估算，不读旧面积）。
+    harness.viewport.setSnapshot({ lengthUnit: 'mm', meshes: [] })
+    harness.scheduler.advance()
+    assert.equal(cache.get(), null)
+  } finally {
+    harness.provider.dispose()
+    assert.equal(cache.get(), null, 'dispose 必须清空缓存')
+  }
+})
+
+test('逐层面积同步缓存：没有已标注体块时不写缓存（返回 null）', () => {
+  const cache = createFloorAreaCache()
+  const harness = createHarness({ document: documentWith({ buildings: {} }), floorAreas: cache })
+  try {
+    assert.equal(cache.get(), null)
+  } finally {
+    harness.provider.dispose()
+  }
 })
