@@ -185,6 +185,9 @@ function stateSummary(state) {
     },
     time: { minutesOfDay: snapshot.minutesOfDay, clock: formatClockText(snapshot.minutesOfDay) },
     judgmentSettings: { climateZone: snapshot.climateZone, elderly: snapshot.elderly === true },
+    // M2 场地联动：当前经纬度/真北是谁给的（'site' = 场地默认值，'local' = 本地）。
+    locationSource: snapshot.locationSource ?? 'local',
+    trueNorthSource: snapshot.trueNorthSource ?? 'local',
   }
 }
 
@@ -221,6 +224,39 @@ function worstSampleIndexOf(minutes) {
     }
   }
   return index
+}
+
+/**
+ * `siteBasis` 里可能带整份高程网格（几十万个数字）；回给模型前只留摘要，
+ * 不把 heights 数组塞进上下文。
+ */
+function siteBasisSummary(basis) {
+  if (basis === null || typeof basis !== 'object') return null
+  const terrain = basis.terrain
+  return {
+    linked: basis.linked === true,
+    locationSource: basis.locationSource ?? 'local',
+    trueNorthSource: basis.trueNorthSource ?? 'local',
+    terrain:
+      terrain === null || typeof terrain !== 'object'
+        ? null
+        : terrain.kind === 'elevation'
+          ? { kind: 'elevation', elevation: terrain.elevation, units: 'mm' }
+          : {
+              kind: terrain.kind,
+              origin: Array.isArray(terrain.origin) ? [...terrain.origin] : null,
+              spacing: terrain.spacing,
+              rows: terrain.rows,
+              cols: terrain.cols,
+              heightCount: Array.isArray(terrain.heights) ? terrain.heights.length : 0,
+              units: 'mm',
+            },
+    terrainText: basis.terrainText ?? '未设置',
+    terrainApplied: basis.terrainApplied === true,
+    elevationRange: basis.elevationRange ?? null,
+    contextOccluderCount: basis.contextOccluderCount ?? 0,
+    occluderBodyCount: basis.occluderBodyCount ?? null,
+  }
 }
 
 /** 运行记录 + 判定 → 模型侧摘要（两个工具共用，字段不各写一套）。 */
@@ -261,6 +297,8 @@ function recordSummary(state, record, budgetMs) {
     minMinutes: stats.min ?? null,
     maxMinutes: stats.max ?? null,
     occluderBodyCount: record.result.occluderBodyCount,
+    contextOccluderCount: record.result.contextOccluderCount ?? 0,
+    siteBasis: siteBasisSummary(record.result.siteBasis),
     recordHits: record.result.recordHits === true,
     worstContinuousMinutes,
     // 规范判定（原样给结论，不让模型自己数）
@@ -465,7 +503,12 @@ export function createSunlightClientTools(options = {}) {
           patch.climateZone = preset.climateZone
         }
         if (climateZone !== null) patch.climateZone = climateZone
-        if (args.trueNorthDeg !== undefined) patch.trueNorthDeg = args.trueNorthDeg
+        // M2 场地联动：工具改场地 = 本地选择，之后场地上下文变化不再覆盖它。
+        patch.locationSource = 'local'
+        if (args.trueNorthDeg !== undefined) {
+          patch.trueNorthDeg = args.trueNorthDeg
+          patch.trueNorthSource = 'local'
+        }
         try {
           state.set(patch)
         } catch (error) {

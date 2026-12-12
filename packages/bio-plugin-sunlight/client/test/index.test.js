@@ -19,6 +19,7 @@ import { SUNLIGHT_PANEL_ID } from '../panel.js'
 import { SUNLIGHT_ANALYSIS_PANEL_ID } from '../analysis-panel.js'
 import { SUNLIGHT_HEATMAP_PROVIDER_ID } from '../analysis/heatmap-provider.js'
 import { SUNLIGHT_SCENE_PROVIDER_ID } from '../scene-provider.js'
+import { createStubDocument, findByData } from './dom-stub.js'
 
 function createFakeViewport({ withRegister = true } = {}) {
   const registered = []
@@ -39,7 +40,61 @@ function createFakeViewport({ withRegister = true } = {}) {
   return { viewport, registered }
 }
 
-function createFakeApi({ viewport = null, ribbon = true, toolRegistry = false } = {}) {
+function createSiteService(initialContext) {
+  let current = initialContext
+  const listeners = new Set()
+  return {
+    get: () => current,
+    subscribe(listener) {
+      listeners.add(listener)
+      listener(current)
+      return () => listeners.delete(listener)
+    },
+    setContext(next) {
+      current = next
+      for (const listener of [...listeners]) listener(current)
+    },
+  }
+}
+
+/** 宿主 `PluginServices` 的最小替身（与 bio-ui 的 provide/get/subscribe 同语义）。 */
+function createFakeServices(initial = null) {
+  const values = new Map()
+  const listeners = new Map()
+  if (initial !== null) values.set('site.context.v1', initial)
+  function notify(id, value) {
+    for (const listener of [...(listeners.get(id) ?? [])]) listener(value)
+  }
+  return {
+    get(id) {
+      return values.get(id)
+    },
+    provide(id, value) {
+      values.set(id, value)
+      notify(id, value)
+      return () => {
+        values.delete(id)
+        notify(id, undefined)
+      }
+    },
+    subscribe(id, listener) {
+      const set = listeners.get(id) ?? new Set()
+      set.add(listener)
+      listeners.set(id, set)
+      if (values.has(id)) listener(values.get(id))
+      return () => {
+        set.delete(listener)
+      }
+    },
+  }
+}
+
+function createFakeApi({
+  viewport = null,
+  ribbon = true,
+  toolRegistry = false,
+  services = undefined,
+} = {}) {
   const tabs = []
   const commands = []
   const panels = []
@@ -69,6 +124,7 @@ function createFakeApi({ viewport = null, ribbon = true, toolRegistry = false } 
     setStatus() {},
     injectStylesOnce: () => () => {},
   }
+  if (services !== undefined) api.services = services
   if (toolRegistry) {
     api.tools.register = (tool) => {
       registeredTools.push(tool)
@@ -287,5 +343,69 @@ test('M3：宿主没有 api.tools 时跳过注册并 warn，面板/命令照常�
     assert.equal(commands.length, 4)
   } finally {
     unload()
+  }
+})
+
+test('M2 场地联动：site.context.v1 作为默认值，面板来源显示「场地」；用户覆盖后不再被覆盖', async () => {
+  globalThis.window = {}
+  const service = createSiteService({
+    version: 1,
+    location: { cityName: '北京', lat: 39.9, lng: 116.4, trueNorthDeg: 30 },
+    contextOccluders: ['body-a', 'body-b'],
+    terrain: { kind: 'elevation', elevation: 12000 },
+  })
+  const services = createFakeServices(service)
+  const { viewport } = createFakeViewport()
+  const { panels, unload } = applyPlugin({ viewport, services })
+  try {
+    const state = globalThis.window.__bioSunlight.state
+    assert.equal(state.get().latitude, 39.9)
+    assert.equal(state.get().longitude, 116.4)
+    assert.equal(state.get().trueNorthDeg, 30)
+    assert.equal(state.get().locationSource, 'site')
+    assert.equal(state.get().trueNorthSource, 'site')
+    assert.equal(state.get().cityId, 'beijing')
+    // 场地不提供时区/气候区：沿用日照本地值，不猜。
+    assert.equal(state.get().timeZoneOffsetMinutes, 480)
+    assert.equal(state.get().climateZone, 'II')
+
+    const settingsPanel = panels.find((panel) => panel.id === SUNLIGHT_PANEL_ID)
+    const doc = createStubDocument()
+    const container = doc.createElement('div')
+    const unmount = settingsPanel.mount(container, {
+      workspaceId: null,
+      flash() {},
+      region() {
+        throw new Error('no region')
+      },
+      setData() {},
+    })
+    const byRole = (role) => findByData(container, 'role', role)[0]
+    assert.equal(byRole('sunlight-readout-location-source').textContent, '场地')
+    assert.equal(byRole('sunlight-readout-true-north-source').textContent, '场地')
+    assert.match(byRole('sunlight-readout-site-terrain').textContent, /12000\.0 mm/)
+
+    // 用户改真北 → 来源变本地；场地再改真北不覆盖，位置仍跟随场地。
+    const trueNorthInput = byRole('sunlight-true-north')
+    trueNorthInput.value = '15'
+    trueNorthInput.dispatch('input')
+    assert.equal(state.get().trueNorthDeg, 15)
+    assert.equal(state.get().trueNorthSource, 'local')
+    assert.equal(byRole('sunlight-readout-true-north-source').textContent, '本地')
+
+    service.setContext({
+      version: 1,
+      location: { cityName: '北京', lat: 39.95, lng: 116.45, trueNorthDeg: 45 },
+      contextOccluders: [],
+      terrain: { kind: 'elevation', elevation: 5000 },
+    })
+    assert.equal(state.get().trueNorthDeg, 15, '用户覆盖后以用户为准')
+    assert.equal(state.get().latitude, 39.95, '位置来源仍是场地，跟随场地')
+    assert.equal(state.get().locationSource, 'site')
+    assert.match(byRole('sunlight-readout-site-terrain').textContent, /5000\.0 mm/)
+    unmount()
+  } finally {
+    unload()
+    delete globalThis.window
   }
 })

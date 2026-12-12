@@ -19,12 +19,17 @@ import * as THREE from 'three'
 
 import {
   ENVELOPE_OPACITY,
+  OCCLUDER_OPACITY,
   SITE_ENVELOPE_MESH_NAME,
   SITE_GROUP_NAME,
+  SITE_OCCLUDER_GROUP_NAME,
+  SITE_OCCLUDER_PREFIX,
   SITE_SCENE_PROVIDER_ID,
   SITE_SETBACK_LINE_NAME,
+  SITE_TERRAIN_MESH_NAME,
   SITE_VIOLATION_GROUP_NAME,
   SITE_VIOLATION_PREFIX,
+  TERRAIN_OPACITY,
   createSiteSceneProvider,
 } from '../scene-provider.js'
 import { createSiteState } from '../site-state.js'
@@ -107,14 +112,21 @@ function meshEntry(bodyId, points) {
   return { bodyId, positions: new Float32Array(flat), indices: new Uint32Array([0, 1, 0]) }
 }
 
-function createHarness({ snapshot = null, maxHeight = 30000, envelopeVisible = true } = {}) {
+function createHarness({
+  snapshot = null,
+  maxHeight = 30000,
+  envelopeVisible = true,
+  context = null,
+  occludersVisible = true,
+} = {}) {
   const scene = new THREE.Scene()
   const ownership = createFakeOwnership()
   const viewport = createFakeViewport(snapshot)
   const state = createSiteState({
-    context: createContext(maxHeight),
+    context: context ?? createContext(maxHeight),
     envelopeVisible,
     boundaryZ: 0,
+    occludersVisible,
   })
   let renders = 0
   const provider = createSiteSceneProvider({ state, viewport })
@@ -337,4 +349,158 @@ test('build 两次 / 非法上下文：明确报错，不静默半初始化', ()
   assert.throws(() => provider.build(null), /SceneProviderContext/)
   assert.throws(() => provider.build({ scene: null }), /three 场景/)
   assert.throws(() => provider.build({}), /three 场景/)
+})
+
+/* ── M2：周边遮挡体线框 + 地形地面 ─────────────────────────────── */
+
+/** 一个 body 的网格条目（与 M0 契约同形）。 */
+function meshOf(bodyId, points, triangles = [0, 1, 2]) {
+  const flat = []
+  for (const point of points) flat.push(point[0], point[1], point[2])
+  return {
+    bodyId,
+    positions: new Float32Array(flat),
+    indices: new Uint32Array(triangles),
+  }
+}
+
+function contextWithOccluders(bodyIds) {
+  return { ...createContext(30000), contextOccluders: bodyIds }
+}
+
+test('M2 遮挡体：按 contextOccluders 从 sceneMesh 建自有线框（wireframe 半透明）', () => {
+  const snapshot = {
+    revision: 1,
+    lengthUnit: 'mm',
+    meshes: [
+      meshOf('body-a', [
+        [0, 0, 0],
+        [1000, 0, 0],
+        [0, 1000, 0],
+        [0, 0, 5000],
+      ]),
+      meshOf('body-b', [
+        [2000, 0, 0],
+        [3000, 0, 0],
+        [2000, 1000, 0],
+      ]),
+    ],
+  }
+  const harness = createHarness({
+    snapshot,
+    context: contextWithOccluders(['body-a', 'ghost-body']),
+  })
+  try {
+    const group = harness.scene.getObjectByName(SITE_OCCLUDER_GROUP_NAME)
+    assert.ok(group !== undefined, '遮挡体子组必须存在')
+    assert.equal(group.visible, true)
+    const wire = harness.scene.getObjectByName(`${SITE_OCCLUDER_PREFIX}body-a`)
+    assert.ok(wire !== undefined, '只给标记的 body 画线框')
+    assert.equal(harness.scene.getObjectByName(`${SITE_OCCLUDER_PREFIX}body-b`), undefined)
+    assert.equal(wire.geometry.getAttribute('position').count, 4)
+    assert.equal(wire.geometry.index.count, 3)
+    assert.equal(wire.material.wireframe, true)
+    assert.equal(wire.material.transparent, true)
+    assert.equal(wire.material.depthWrite, false)
+    assert.ok(Math.abs(wire.material.opacity - OCCLUDER_OPACITY) <= 1e-9)
+    assert.equal(wire.userData.overlay, true)
+    assert.equal(wire.userData.bodyId, 'body-a')
+
+    // ghost-body 未加载：不画，但标记仍在 context（provider 不改 context）。
+    assert.deepEqual(harness.state.get().context.contextOccluders, ['body-a', 'ghost-body'])
+    const stats = harness.provider.stats()
+    assert.equal(stats.occluders.marked, 2)
+    assert.equal(stats.occluders.meshCount, 1)
+    assert.deepEqual(stats.occluders.bodyIds, ['body-a'])
+    assert.equal(stats.occluders.overlayOnly, true)
+
+    // 显隐开关：只切叠加层，不碰 cad3d 本体（provider 里没有别的网格可切）。
+    harness.state.set({ occludersVisible: false })
+    assert.equal(group.visible, false)
+    harness.state.set({ occludersVisible: true })
+    assert.equal(group.visible, true)
+
+    // 场景网格变化：body-a 消失 → 线框摘掉，标记不动（"未加载"由面板提示）。
+    harness.viewport.setSnapshot({
+      revision: 2,
+      lengthUnit: 'mm',
+      meshes: [
+        meshOf('body-b', [
+          [2000, 0, 0],
+          [3000, 0, 0],
+          [2000, 1000, 0],
+        ]),
+      ],
+    })
+    assert.equal(harness.scene.getObjectByName(`${SITE_OCCLUDER_PREFIX}body-a`), undefined)
+    assert.equal(harness.provider.stats().occluders.meshCount, 0)
+    assert.deepEqual(harness.state.get().context.contextOccluders, ['body-a', 'ghost-body'])
+  } finally {
+    harness.provider.dispose()
+  }
+})
+
+test('M2 地形：基准高程画水平半透明网格；heightmap 画线框三角网；dispose 归零', () => {
+  const elevationContext = {
+    ...createContext(30000),
+    terrain: { kind: 'elevation', elevation: 12000 },
+  }
+  const elevationHarness = createHarness({ context: elevationContext })
+  try {
+    const lines = elevationHarness.scene.getObjectByName(SITE_TERRAIN_MESH_NAME)
+    assert.ok(lines !== undefined, '基准高程地面必须存在')
+    assert.ok(lines.isLineSegments, '基准高程地面用网格线（LineSegments）')
+    assert.ok(Math.abs(lines.material.opacity - TERRAIN_OPACITY) <= 1e-9)
+    assert.equal(lines.userData.kind, 'elevation')
+    assert.equal(lines.userData.elevation, 12000)
+    assert.ok(lines.geometry.getAttribute('position').count > 0)
+    assert.ok(elevationHarness.provider.stats().terrain !== null)
+
+    elevationHarness.provider.dispose()
+    assert.equal(elevationHarness.scene.getObjectByName(SITE_TERRAIN_MESH_NAME), undefined)
+    assert.equal(elevationHarness.ownership.size, 0)
+  } finally {
+    elevationHarness.provider.dispose()
+  }
+
+  const heightmapContext = {
+    ...createContext(30000),
+    terrain: {
+      kind: 'heightmap',
+      origin: [0, 0],
+      spacing: 1000,
+      rows: 2,
+      cols: 3,
+      heights: [0, 1000, 2000, 3000, 4000, 5000],
+    },
+  }
+  const heightmapHarness = createHarness({ context: heightmapContext })
+  try {
+    const mesh = heightmapHarness.scene.getObjectByName(SITE_TERRAIN_MESH_NAME)
+    assert.ok(mesh !== undefined)
+    assert.ok(mesh.isMesh, '高程网格用线框 Mesh')
+    assert.equal(mesh.material.wireframe, true)
+    assert.equal(mesh.geometry.getAttribute('position').count, 6, 'rows × cols 个节点')
+    assert.equal(mesh.userData.rows, 2)
+    assert.equal(mesh.userData.cols, 3)
+    assert.equal(mesh.userData.triangleCount, 4, '(2−1)×(3−1)×2 个三角形')
+  } finally {
+    heightmapHarness.provider.dispose()
+  }
+})
+
+test('M2 地形：没有红线时 elevation 只给原因（不抛）；heightmap 不需要红线', () => {
+  const harness = createHarness({
+    context: {
+      version: 1,
+      location: { lat: 0, lng: 0, trueNorthDeg: 0 },
+      terrain: { kind: 'elevation', elevation: 500 },
+    },
+  })
+  try {
+    assert.equal(harness.scene.getObjectByName(SITE_TERRAIN_MESH_NAME), undefined)
+    assert.match(String(harness.state.get().terrainNote), /红线/)
+  } finally {
+    harness.provider.dispose()
+  }
 })

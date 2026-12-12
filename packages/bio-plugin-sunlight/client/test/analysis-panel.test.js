@@ -133,6 +133,8 @@ function mountPanel(options = {}) {
     viewport,
     heatmap,
     runner,
+    session: options.session ?? null,
+    siteLink: options.siteLink ?? null,
     // 报告导出注入假下载：测试不依赖真实 Blob/URL.createObjectURL。
     download: options.download ?? ((file) => downloads.push(file)),
     injectStylesOnce: (id, css) => {
@@ -546,6 +548,110 @@ test('M3 导出报告：一次下载 .md + .csv，内容与屏幕摘要同源', 
       /已导出 .*\.md 与 .*\.csv/,
     )
     assert.equal(fixture.byRole('sunlight-analysis-status').textContent, '已导出')
+  } finally {
+    fixture.unmount()
+  }
+})
+
+/* ── M2 场地联动：摘要里的遮挡体/高程/场地基准 ─────────────────── */
+
+/** 假会话：只提供面板挂载时要读的一次结果。 */
+function fakeSessionWith(record) {
+  return {
+    getLastRun: () => record,
+    subscribe: () => () => {},
+    running: false,
+    run() {
+      throw new Error('本测试不执行分析')
+    },
+    cancel() {},
+    dispose() {},
+  }
+}
+
+/** 一份带场地基准的结果记录（形状与 analysis-session 的 record 对齐）。 */
+function recordWithSiteBasis(overrides = {}) {
+  const minutes = new Float32Array([240, 120, 60])
+  const positions = new Float32Array([
+    -10, -10, 0,
+    0, 0, 1000,
+    10, 10, 2000,
+  ])
+  return {
+    state: createViewerState().get(),
+    window: { startMinutes: 540, endMinutes: 900, stepMinutes: 10, windowMinutes: 360 },
+    meshes: [],
+    samples: { count: 3 },
+    sun: { count: 36 },
+    mode: 'inline',
+    fallbackReason: null,
+    elapsedMs: 10,
+    result: {
+      mode: 'inline',
+      minutes,
+      hits: null,
+      positions,
+      windowMinutes: 360,
+      startMinutes: 540,
+      endMinutes: 900,
+      stepMinutes: 10,
+      sunDirectionCount: 36,
+      aboveHorizonCount: 36,
+      stats: { sampleCount: 3, mean: 140, min: 60, max: 240, sunDirectionCount: 36 },
+      occluderBodyCount: 2,
+      contextOccluderCount: 2,
+      siteBasis: {
+        linked: true,
+        locationSource: 'site',
+        trueNorthSource: 'site',
+        terrain: { kind: 'elevation', elevation: 12000 },
+        terrainText: '基准高程 12000.0 mm（12.00 m）',
+        terrainApplied: true,
+        elevationRange: { min: 12000, max: 12000 },
+        contextOccluderCount: 2,
+        occluderBodyCount: 2,
+        lengthUnit: 'mm',
+      },
+      recordHits: false,
+      hitSeriesCells: 0,
+      lengthUnit: 'mm',
+    },
+    finishedAt: Date.now(),
+    ...overrides,
+  }
+}
+
+test('M2 场地联动：摘要写出遮挡体 N（其中周边标记 M）与场地高程，并给场地基准一行', () => {
+  const runState = createViewerState({
+    locationSource: 'site',
+    trueNorthSource: 'site',
+    trueNorthDeg: 30,
+  })
+  const record = recordWithSiteBasis({ state: runState.get() })
+  const fixture = mountPanel({ state: runState, session: fakeSessionWith(record) })
+  try {
+    assert.match(fixture.byRole('sunlight-analysis-occluders').textContent, /2 个（其中周边标记 2 个）/)
+    assert.match(fixture.byRole('sunlight-analysis-site-terrain').textContent, /12000\.0 mm/)
+    const note = fixture.byRole('sunlight-analysis-site-basis')
+    assert.equal(note.hidden, false)
+    assert.match(note.textContent, /场地基准：真北 30\.00°/)
+    assert.match(note.textContent, /基准高程 12000\.0 mm/)
+    assert.match(note.textContent, /周边遮挡体 2 个/)
+  } finally {
+    fixture.unmount()
+  }
+})
+
+test('M2 场地联动：没有 site 的旧结果不写场地基准（摘要保持原样）', () => {
+  const record = recordWithSiteBasis()
+  delete record.result.siteBasis
+  delete record.result.contextOccluderCount
+  const fixture = mountPanel({ session: fakeSessionWith(record) })
+  try {
+    assert.equal(fixture.byRole('sunlight-analysis-occluders').textContent, '2 个')
+    assert.equal(fixture.byRole('sunlight-analysis-site-terrain').textContent, '—')
+    assert.equal(fixture.byRole('sunlight-analysis-site-basis').hidden, true)
+    assert.equal(fixture.byRole('sunlight-analysis-site-basis').textContent, '')
   } finally {
     fixture.unmount()
   }

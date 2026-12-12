@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（17 篇）
+## 主题（18 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -25,8 +25,9 @@
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [建筑日照分析：GB 50180 规范判定、报告导出与 sunlight.* 工具](sunlight-analysis.md) | 日照分析只看**用户眼前这个三维场景**：`sunlight.run_analysis` 在浏览器里用三角网格 BVH 打阴影射线算出每个采样点的累计日照，`sunlight.export_report` 把最近一次结果导成 Markdown + CSV **文本**。工具不写几何文档、不落盘；判定口径是 GB 50180-2018 4.0.9，采样点是场景顶点而不是"底层窗台面"。 | 4 |
+| [建筑方案场地规划：真北、红线退距、控高包络与 site.* 工具](site-planning.md) | 场地面向"建筑方案"（`arch-scheme`）：`site.*` 工具把场地基准写进文档级 `bio.site.context.v1`（真北/经纬度/红线/控高/地形/周边遮挡体标记），再复用同一份上下文给日照与指标。工具写文档是**一条 undo**（绑红线是两条：对象角色 + 文档），只读工具不写任何东西。 | 9 |
 
-## 工具 → 主题（285 个）
+## 工具 → 主题（290 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -115,7 +116,7 @@
 | `help.list` | read | 列出可用的 AI 工具使用手册主题（id / 标题 / 一句话） | [overview](overview.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `help.get` | read | 读取一篇 AI 工具使用手册（markdown）：何时用哪个工具、怎么组合、坑在哪、失败怎么修 | [overview](overview.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `cad.get_state` | read | 读取当前几何文档摘要：版本、单位、对象总数与各类型计数、图层、当前选中 id、撤销历史、文档级元数据提示（hasDocumentUserData） | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
-| `cad.list_objects` | read | 列出当前文档里的几何对象摘要（id/kind/layerId/名称），可按 kind 过滤（如 point/line/circle/extrude-surface） | [cad-geometry](cad-geometry.md)、[cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `cad.list_objects` | read | 列出当前文档里的几何对象摘要（id/kind/layerId/名称），可按 kind 过滤（如 point/line/circle/extrude-surface） | [cad-geometry](cad-geometry.md)、[cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md)、[site-planning](site-planning.md) |
 | `cad.create_point` | reversible | 按坐标创建一个点对象（单位米） | [cad-geometry](cad-geometry.md) |
 | `cad.create_line` | reversible | 创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线 | [cad-geometry](cad-geometry.md)、[cad-2d](cad-2d.md) |
 | `cad.create_circle` | reversible | 创建圆：圆心坐标 + 半径（米）；normal 缺省 [0,0,1] | [cad-geometry](cad-geometry.md) |
@@ -311,9 +312,14 @@
 | `concrete.set_member_override` | irreversible | 设置一个构件的设计覆盖项（b/h、as、保护层、混凝土/纵筋/箍筋等级、抗震等级、D/C 限值） | [concrete-design](concrete-design.md) |
 | `concrete.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [concrete-design](concrete-design.md) |
 | `concrete.list_supported` | read | 列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/双向偏心/二阶效应等） | [concrete-design](concrete-design.md) |
-| `sunlight.get_state` | read | 读取当前日照分析状态：城市/经纬度/时区/真北偏角、建筑气候区划与老年人标准选项、计算日（含是否规范判定日）、最近一次累计日照结果的摘要（模式、采样点数、时间窗与步长、平均/… | [sunlight-analysis](sunlight-analysis.md) |
+| `sunlight.get_state` | read | 读取当前日照分析状态：城市/经纬度/时区/真北偏角、建筑气候区划与老年人标准选项、计算日（含是否规范判定日）、最近一次累计日照结果的摘要（模式、采样点数、时间窗与步长、平均/… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
 | `sunlight.set_city` | reversible | 设置日照分析的场地条件 | [sunlight-analysis](sunlight-analysis.md) |
-| `sunlight.run_analysis` | reversible | 在**当前三维场景**上跑一次累计日照分析（BVH 阴影射线，WebWorker 或主线程分块），返回摘要：模式、采样点数、时间窗与步长、平均/最小/最大累计分钟数、遮挡体网… | [sunlight-analysis](sunlight-analysis.md) |
-| `sunlight.export_report` | read | 把**最近一次**累计日照结果导出成 Markdown 报告与逐采样点 CSV **文本**（返回 `{markdown, csv}`，不写服务器文件、不下载）：Markdo… | [sunlight-analysis](sunlight-analysis.md) |
+| `sunlight.run_analysis` | reversible | 在**当前三维场景**上跑一次累计日照分析（BVH 阴影射线，WebWorker 或主线程分块），返回摘要：模式、采样点数、时间窗与步长、平均/最小/最大累计分钟数、遮挡体网… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
+| `sunlight.export_report` | read | 把**最近一次**累计日照结果导出成 Markdown 报告与逐采样点 CSV **文本**（返回 `{markdown, csv}`，不写服务器文件、不下载）：Markdo… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
+| `site.get_context` | read | 读取文档里的场地上下文（`bio.site.context.v1`）：城市/经纬度/海拔/真北偏角、用地红线（objectId 与净用地面积，mm² 与 m² 两种读数）、规… | [site-planning](site-planning.md) |
+| `site.set_location` | reversible | 设置场地位置与真北偏角（写入文档级 SiteContext，一条 undo） | [site-planning](site-planning.md) |
+| `site.bind_boundary` | reversible | 把一条**闭合**对象（闭合折线/闭合复合曲线/整圆/整椭圆）绑定为用地红线（`site-boundary`），返回净用地面积（mm² 与 m²） | [site-planning](site-planning.md) |
+| `site.generate_setback` | reversible | 按退距规则把已绑定的红线**向内偏置**，生成退界线（`setback` 对象）并写入 `constraints.setbackRules` | [site-planning](site-planning.md) |
+| `site.check_envelope` | read | 只读检查当前场景体块是否超出规划控高或退界控制线，返回超界 bodyId 与原因（`height` / `horizontal`） | [site-planning](site-planning.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。

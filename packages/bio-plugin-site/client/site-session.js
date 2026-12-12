@@ -1,5 +1,6 @@
 /**
- * 场地会话：把纯函数契约接到 `bio-geo` 的 HTTP 上（ADR-0065 M0）。
+ * 场地会话：把纯函数契约接到 `bio-geo` 的 HTTP 上（ADR-0065 M0；M2 追加
+ * `writeContextPatch`，供遮挡体标记/地形在**文档最新上下文**上打补丁）。
  *
  * 依赖**注入的 `fetch`**（浏览器传 `globalThis.fetch`，测试传假实现），因此
  * 本文件在 Node 与浏览器里跑的是同一份逻辑；不 import DOM / three / bio-ui。
@@ -249,6 +250,37 @@ export function createSiteSession({ fetch, notify }) {
     return { ...existing, [SITE_STRING_KEYS.context]: serialized }
   }
 
+  /**
+   * 写文档级 `SiteContext`：先 GET 保留其它 userStrings，再一次 POST（一条 undo）。
+   *
+   * @param {object} context
+   */
+  async function writeContextInternal(context) {
+    const normalized = normalizeSiteContext(context)
+    if (!normalized.ok) {
+      const message = `siteContext 不合法：${normalized.errors.join('；')}`
+      report(message)
+      return failure(message)
+    }
+    const document = await fetchDocument()
+    if (!document.ok) {
+      report(document.message)
+      return document
+    }
+    const userStrings = mergeDocumentContext(
+      document.document,
+      serializeSiteContext(normalized.value),
+    )
+    const written = await postJson(DOCUMENT_URL, { userStrings })
+    if (!written.ok) {
+      report(written.message)
+      return written
+    }
+    current = normalized.value
+    emit(current)
+    return { ok: true, context: current }
+  }
+
   return {
     /** 当前快照（可能过时；外部改动不推送）。 */
     get() {
@@ -285,30 +317,40 @@ export function createSiteSession({ fetch, notify }) {
      *
      * 先 GET 保留其它 userStrings；成功后更新快照并通知订阅方。
      */
-    async writeContext(context) {
-      const normalized = normalizeSiteContext(context)
-      if (!normalized.ok) {
-        const message = `siteContext 不合法：${normalized.errors.join('；')}`
-        report(message)
-        return failure(message)
+    writeContext: writeContextInternal,
+
+    /**
+     * 在当前文档上下文上打一个浅补丁再写回（M2：遮挡体标记 / 地形）。
+     *
+     * 与 `writeContext` 一样是**一条 undo**，区别是补丁以**文档里的最新上下文**
+     * 为基准，而不是调用方可能已经过时的 `state.context`；`undefined` 值表示
+     * 删除该字段（例如清空地形）。文档还没有上下文时返回可读失败，不凭空造
+     * 一个没有任何场地参数的上下文。
+     *
+     * @param {Record<string, unknown>} patch
+     */
+    async writeContextPatch(patch) {
+      if (patch === null || typeof patch !== 'object') {
+        return failure('writeContextPatch 需要对象补丁')
       }
       const document = await fetchDocument()
       if (!document.ok) {
         report(document.message)
         return document
       }
-      const userStrings = mergeDocumentContext(
-        document.document,
-        serializeSiteContext(normalized.value),
-      )
-      const written = await postJson(DOCUMENT_URL, { userStrings })
-      if (!written.ok) {
-        report(written.message)
-        return written
+      const parsed = siteContextFromDocument(document.document)
+      if (!parsed.ok) {
+        const message =
+          `文档还没有可用的场地上下文（${parsed.reason}）；请先写入经纬度与真北`
+        report(message)
+        return failure(message)
       }
-      current = normalized.value
-      emit(current)
-      return { ok: true, context: current }
+      const merged = { ...parsed.value }
+      for (const key of Object.keys(patch)) {
+        if (patch[key] === undefined) delete merged[key]
+        else merged[key] = patch[key]
+      }
+      return writeContextInternal(merged)
     },
 
     /**

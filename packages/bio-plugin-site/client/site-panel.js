@@ -1,8 +1,9 @@
 /**
- * 「场地参数」面板（ADR-0065 M1）。
+ * 「场地参数」面板（ADR-0065 M1 + M2）。
  *
  * 面板是用户输入面：城市/经纬度/海拔/真北罗盘、红线绑定、退距规则与生成、
- * 控高与包络开关、超界列表与场地摘要。它只做三件事：
+ * 控高与包络开关、超界列表与场地摘要；M2 追加「地形与周边」段（周边遮挡体
+ * 勾选、显隐、地形高程/高程网格导入）与摘要 Markdown 复制。它只做三件事：
  *
  * ```text
  * 读：session.readDocument() → 闭合对象清单 / 红线 / 退界线（只读取，不缓存几何）
@@ -33,17 +34,24 @@
 import {
   SITE_CITY_PRESETS,
   DEFAULT_CITY_ID,
+  bodiesFromSceneMesh,
+  buildSiteContext,
   cityIdOfContext,
+  describeOccluders,
+  describeSiteMarkdown,
   describeSiteState,
   describeViolation,
   findSiteCity,
   formatAreaM2,
+  formatBounds,
   formatLengthMm,
-  buildSiteContext,
+  occluderStateOf,
+  parseTerrainImportText,
 } from './site-state.js'
 import { SITE_STYLES } from './styles.js'
 import {
   boundaryPolygonFromDocument,
+  describeTerrain,
   normalizeTrueNorthDeg,
   polygonArea2d,
   readRole,
@@ -60,6 +68,7 @@ export const SITE_SECTIONS = Object.freeze({
   boundary: 'boundary',
   setback: 'setback',
   envelope: 'envelope',
+  surroundings: 'surroundings',
 })
 
 /** 能当红线候选的闭合曲线 kind（其余由 M0 的抽取函数拒绝）。 */
@@ -417,12 +426,112 @@ export function createSitePanel(options) {
       envelopeSection.append(violationNote)
       root.append(envelopeSection)
 
+      /* ── 地形与周边 ──────────────────────────────────────────── */
+      const surroundingsSection = createElement(doc, 'section', 'bio-site-section')
+      surroundingsSection.dataset.section = SITE_SECTIONS.surroundings
+      sectionElements.set(SITE_SECTIONS.surroundings, surroundingsSection)
+      surroundingsSection.append(
+        createElement(doc, 'h3', 'bio-site-section-title', '地形与周边'),
+      )
+
+      const occluderList = createElement(doc, 'ul', 'bio-site-occluders')
+      occluderList.dataset.role = 'site-occluder-list'
+      surroundingsSection.append(occluderList)
+
+      const occluderViewLine = createElement(doc, 'div', 'bio-site-checkline')
+      const occludersVisibleToggle = createElement(doc, 'input')
+      occludersVisibleToggle.type = 'checkbox'
+      occludersVisibleToggle.dataset.role = 'site-occluders-visible'
+      const occludersVisibleLabel = createElement(
+        doc,
+        'label',
+        'bio-site-label',
+        '显示周边线框（仅本插件叠加层）',
+      )
+      occludersVisibleLabel.title =
+        '只切换本插件叠加的半透明线框；cad3d 本体的显隐不受影响（facade 没有该能力）'
+      occluderViewLine.append(occludersVisibleToggle, occludersVisibleLabel)
+      surroundingsSection.append(occluderViewLine)
+
+      const occluderNote = createElement(doc, 'p', 'bio-site-note')
+      occluderNote.dataset.role = 'site-occluder-note'
+      occluderNote.textContent = '候选来自当前三维视口的只读网格快照（bodyId + 包围盒 + 三角形数）。'
+      surroundingsSection.append(occluderNote)
+
+      const terrainReadout = createElement(doc, 'dl', 'bio-site-readout')
+      const terrainValue = createElement(doc, 'dd')
+      terrainValue.dataset.role = 'site-terrain-readout'
+      terrainReadout.append(createElement(doc, 'dt', undefined, '当前地形'), terrainValue)
+      surroundingsSection.append(terrainReadout)
+
+      const terrainElevationRow = createElement(doc, 'div', 'bio-site-row')
+      terrainElevationRow.append(createElement(doc, 'label', 'bio-site-label', '基准高程（mm）'))
+      const terrainElevationInput = createElement(doc, 'input', 'bio-site-input')
+      terrainElevationInput.type = 'number'
+      terrainElevationInput.dataset.role = 'site-terrain-elevation'
+      terrainElevationInput.setAttribute('step', '100')
+      terrainElevationInput.title = '整场同一个基准高程（mm，可为负）；写入后采样点 Z 按它抬升'
+      terrainElevationRow.append(terrainElevationInput)
+      surroundingsSection.append(terrainElevationRow)
+
+      const terrainElevationButtons = createElement(doc, 'div', 'bio-site-checkline')
+      const terrainElevationApply = createElement(
+        doc,
+        'button',
+        'bio-site-button',
+        '写入基准高程',
+      )
+      terrainElevationApply.dataset.role = 'site-terrain-elevation-apply'
+      const terrainClear = createElement(doc, 'button', 'bio-site-button', '清除地形')
+      terrainClear.dataset.role = 'site-terrain-clear'
+      terrainElevationButtons.append(terrainElevationApply, terrainClear)
+      surroundingsSection.append(terrainElevationButtons)
+
+      const terrainHeightmapRow = createElement(doc, 'div', 'bio-site-row')
+      terrainHeightmapRow.append(createElement(doc, 'label', 'bio-site-label', '高程网格 JSON'))
+      const terrainHeightmapInput = createElement(doc, 'textarea', 'bio-site-input')
+      terrainHeightmapInput.dataset.role = 'site-terrain-heights'
+      terrainHeightmapInput.setAttribute('rows', '4')
+      terrainHeightmapInput.setAttribute(
+        'placeholder',
+        '{"origin":[0,0],"spacing":1000,"rows":2,"cols":2,"heights":[0,0,0,0]}',
+      )
+      terrainHeightmapInput.title =
+        '也可粘贴 {"terrain": {…}} 包装；kind 省略时按 heightmap 处理'
+      terrainHeightmapRow.append(terrainHeightmapInput)
+      surroundingsSection.append(terrainHeightmapRow)
+
+      const terrainImportButton = createElement(
+        doc,
+        'button',
+        'bio-site-button',
+        '导入高程网格',
+      )
+      terrainImportButton.dataset.role = 'site-terrain-import'
+      surroundingsSection.append(terrainImportButton)
+
+      const terrainStatus = createElement(doc, 'p', 'bio-site-note')
+      terrainStatus.dataset.role = 'site-terrain-status'
+      terrainStatus.textContent = '地形只写场地上下文；地面网格是本插件叠加的半透明参考面。'
+      surroundingsSection.append(terrainStatus)
+      root.append(surroundingsSection)
+
       /* ── 摘要 ───────────────────────────────────────────────── */
       const reportSection = createElement(doc, 'section', 'bio-site-section')
       reportSection.append(createElement(doc, 'h3', 'bio-site-section-title', '场地摘要'))
       const reportText = createElement(doc, 'p', 'bio-site-note')
       reportText.dataset.role = 'site-report-text'
       reportSection.append(reportText)
+
+      const copySummaryButton = createElement(
+        doc,
+        'button',
+        'bio-site-button',
+        '复制摘要（Markdown）',
+      )
+      copySummaryButton.dataset.role = 'site-copy-summary'
+      copySummaryButton.title = '复制为 Markdown 文本（不写文件、不发请求）'
+      reportSection.append(copySummaryButton)
       root.append(reportSection)
 
       const footer = createElement(
@@ -440,12 +549,19 @@ export function createSitePanel(options) {
       let syncedObjects
       let syncedViolations
       let syncedSection
+      let syncedSceneBodies = null
+      let syncedOccluders = null
+      /** 导入失败等面板级地形提示：非 null 时优先于场景 provider 的 terrainNote。 */
+      let terrainStatusOverride = null
+      /** 当前渲染出的遮挡体勾选框：bodyId → input。 */
+      const occluderCheckboxes = new Map()
 
       const SECTION_LABELS = Object.freeze({
         [SITE_SECTIONS.location]: '定位与朝向',
         [SITE_SECTIONS.boundary]: '用地红线',
         [SITE_SECTIONS.setback]: '退距控制线',
         [SITE_SECTIONS.envelope]: '控高与包络',
+        [SITE_SECTIONS.surroundings]: '地形与周边',
       })
 
       function setStatus(kind, message) {
@@ -534,6 +650,157 @@ export function createSitePanel(options) {
             : `共 ${snapshot.violations.length} 个体块超界：红色框是超界体块的包围盒。`)
       }
 
+      /**
+       * 重读场景网格快照 → `state.sceneBodies`（M2 周边遮挡体候选）。
+       *
+       * 面板不缓存几何：每次场景变化都重新取，body 增删/几何变都能反映；
+       * 已标记但本次快照里消失的 body 由 `occluderStateOf()` 算成"未加载"，
+       * 标记本身不删。
+       */
+      function refreshSceneBodies() {
+        if (viewport === null || typeof viewport.sceneMesh !== 'function') {
+          state.set({
+            sceneBodies: [],
+            sceneBodiesNote: '三维视口未就绪（没有 api.viewport.sceneMesh）：读不到周边白模。',
+          })
+          return
+        }
+        let snapshot
+        try {
+          snapshot = viewport.sceneMesh()
+        } catch (error) {
+          state.set({
+            sceneBodies: [],
+            sceneBodiesNote: `读取场景网格失败：${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          })
+          return
+        }
+        if (snapshot === null || snapshot === undefined) {
+          state.set({
+            sceneBodies: [],
+            sceneBodiesNote: '视口还没有网格快照（宿主尚未附着或场景未加载）。',
+          })
+          return
+        }
+        const bodies = bodiesFromSceneMesh(snapshot)
+        state.set({
+          sceneBodies: bodies,
+          sceneBodiesNote:
+            bodies.length === 0 ? '当前场景没有实体（sceneMesh().meshes 为空）。' : null,
+        })
+      }
+
+      /** 挡住用户勾选时把标记写回 `SiteContext.contextOccluders`（一条 undo）。 */
+      async function writeOccluderMarks(nextMarked) {
+        if (state.get().busy === true) return
+        const context = state.get().context
+        if (context === null) {
+          return reportError('请先写入场地参数（经纬度/真北）再标记周边遮挡体')
+        }
+        const nextContext = { ...context }
+        if (nextMarked.length === 0) delete nextContext.contextOccluders
+        else nextContext.contextOccluders = nextMarked
+        state.set({ busy: true })
+        const written = await session.writeContext(nextContext)
+        if (!written.ok) {
+          state.set({ busy: false })
+          // 写失败：勾选框回到文档里的真实标记，不留"看着已标记、文档没写"。
+          renderOccluders(state.get())
+          return reportError(written.message)
+        }
+        state.set({
+          busy: false,
+          context: written.context,
+          cityId: cityIdOfContext(written.context),
+          status: {
+            kind: 'info',
+            message:
+              nextMarked.length === 0
+                ? '已清除周边遮挡体标记（一条 undo）'
+                : `已标记 ${nextMarked.length} 个周边遮挡体（一条 undo）`,
+          },
+        })
+      }
+
+      /**
+       * 勾选框 → 标记列表。**未加载**的旧标记必须保留：勾选框只覆盖当前快照
+       * 里的 body，不能因为"这次没加载"就把文档里的周边建筑删掉。
+       */
+      function occluderMarksFromUi() {
+        const existing = Array.isArray(state.get().context?.contextOccluders)
+          ? state.get().context.contextOccluders
+          : []
+        const next = []
+        for (const bodyId of existing) {
+          const input = occluderCheckboxes.get(bodyId)
+          if (input === undefined) {
+            next.push(bodyId)
+            continue
+          }
+          if (input.checked === true) next.push(bodyId)
+        }
+        for (const [bodyId, input] of occluderCheckboxes) {
+          if (input.checked === true && !next.includes(bodyId)) next.push(bodyId)
+        }
+        return next
+      }
+
+      function renderOccluders(snapshot) {
+        occluderCheckboxes.clear()
+        occluderList.replaceChildren()
+        const bodies = Array.isArray(snapshot.sceneBodies) ? snapshot.sceneBodies : []
+        const marked = Array.isArray(snapshot.context?.contextOccluders)
+          ? snapshot.context.contextOccluders
+          : []
+        for (const body of bodies) {
+          const item = createElement(doc, 'li')
+          const label = createElement(doc, 'label', 'bio-site-checkline')
+          const input = createElement(doc, 'input')
+          input.type = 'checkbox'
+          input.dataset.role = 'site-occluder-checkbox'
+          input.dataset.bodyId = body.bodyId
+          input.checked = marked.includes(body.bodyId)
+          input.addEventListener('change', () => {
+            void writeOccluderMarks(occluderMarksFromUi())
+          })
+          occluderCheckboxes.set(body.bodyId, input)
+          const text = createElement(
+            doc,
+            'span',
+            'bio-site-occluder-label',
+            `${body.bodyId} · ${formatBounds(body.bounds)} · ${body.triangleCount} 三角形`,
+          )
+          label.append(input, text)
+          item.append(label)
+          occluderList.append(item)
+        }
+        const occluders = occluderStateOf(snapshot)
+        const parts = []
+        if (snapshot.sceneBodiesNote !== null) parts.push(snapshot.sceneBodiesNote)
+        if (bodies.length > 0) parts.push(`候选 ${bodies.length} 个`)
+        parts.push(describeOccluders(occluders))
+        occluderNote.textContent = parts.join('；')
+      }
+
+      /** 地形读数 + 导入状态。 */
+      function renderSurroundings(snapshot) {
+        terrainValue.textContent = describeTerrain(snapshot.context?.terrain)
+        const terrain = snapshot.context?.terrain
+        if (terrain?.kind === 'elevation' && doc.activeElement !== terrainElevationInput) {
+          terrainElevationInput.value = String(terrain.elevation)
+        }
+        if (terrainStatusOverride !== null) {
+          terrainStatus.textContent = terrainStatusOverride
+          return
+        }
+        terrainStatus.textContent =
+          typeof snapshot.terrainNote === 'string' && snapshot.terrainNote !== ''
+            ? snapshot.terrainNote
+            : '地形只写场地上下文；地面网格是本插件叠加的半透明参考面。'
+      }
+
       function syncStatus(snapshot) {
         const status = snapshot.status
         statusLine.textContent = status?.message ?? ''
@@ -598,6 +865,11 @@ export function createSitePanel(options) {
         bindButton.disabled = busy
         reloadButton.disabled = busy
         envelopeToggle.checked = snapshot.envelopeVisible === true
+        occludersVisibleToggle.checked = snapshot.occludersVisible !== false
+        for (const input of occluderCheckboxes.values()) input.disabled = busy
+        terrainElevationApply.disabled = busy
+        terrainClear.disabled = busy
+        terrainImportButton.disabled = busy
         // 没有红线就不能生成退界线（会话也会再校验一次，这里只是提前告知）。
         const hasBoundary = typeof snapshot.context?.siteBoundary?.objectId === 'string'
         generateButton.disabled = busy || !hasBoundary
@@ -632,6 +904,13 @@ export function createSitePanel(options) {
           syncedViolations = snapshot.violations
           renderViolations(snapshot)
         }
+        const occluders = snapshot.context?.contextOccluders
+        if (snapshot.sceneBodies !== syncedSceneBodies || occluders !== syncedOccluders) {
+          syncedSceneBodies = snapshot.sceneBodies
+          syncedOccluders = occluders
+          renderOccluders(snapshot)
+        }
+        renderSurroundings(snapshot)
         syncStatus(snapshot)
         syncReadouts(snapshot)
         syncButtons(snapshot)
@@ -863,6 +1142,94 @@ export function createSitePanel(options) {
         })
       }
 
+      /**
+       * 写地形（`terrain` 为 `null` = 清除）：只改 `SiteContext.terrain`。
+       *
+       * 与控高一样走 `session.writeContext`（一次 GET + 一次 POST = 一条 undo）。
+       * 失败时保留原上下文，不留下"面板显示新地形、文档还是旧的"。
+       *
+       * @param {object|null} terrain
+       * @param {string} successMessage
+       */
+      async function writeTerrain(terrain, successMessage) {
+        if (state.get().busy === true) return
+        const context = state.get().context
+        if (context === null) {
+          return reportError('请先写入场地参数（经纬度/真北）再设置地形')
+        }
+        const nextContext = { ...context }
+        if (terrain === null) delete nextContext.terrain
+        else nextContext.terrain = terrain
+        state.set({ busy: true })
+        const written = await session.writeContext(nextContext)
+        if (!written.ok) {
+          state.set({ busy: false })
+          return reportError(written.message)
+        }
+        terrainStatusOverride = null
+        state.set({
+          busy: false,
+          context: written.context,
+          cityId: cityIdOfContext(written.context),
+          terrainNote: null,
+          status: { kind: 'info', message: `${successMessage}（一条 undo）` },
+        })
+        terrainStatus.textContent = successMessage
+      }
+
+      async function applyTerrainElevation() {
+        if (state.get().busy === true) return
+        const parsed = parseNumberInput(terrainElevationInput)
+        if (!parsed.ok) return reportError(`基准高程${parsed.reason}`)
+        if (parsed.value === undefined) {
+          return reportError('请输入基准高程（mm），或点「清除地形」')
+        }
+        await writeTerrain(
+          { kind: 'elevation', elevation: parsed.value },
+          `场地基准高程已写入：${parsed.value} mm`,
+        )
+      }
+
+      async function importTerrainHeightmap() {
+        if (state.get().busy === true) return
+        const parsed = parseTerrainImportText(terrainHeightmapInput.value)
+        if (!parsed.ok) {
+          terrainStatusOverride = parsed.reason
+          terrainStatus.textContent = parsed.reason
+          return reportError(parsed.reason)
+        }
+        await writeTerrain(
+          parsed.terrain,
+          `高程网格已导入（${parsed.terrain.rows}×${parsed.terrain.cols}）`,
+        )
+      }
+
+      /** 场地摘要 → Markdown 文本（不写文件）；有剪贴板就复制，否则发到提示栏。 */
+      function copySiteSummary() {
+        const summary = describeSiteState(state.get())
+        if (summary.ok !== true) {
+          return reportError(summary.reason ?? '还没有场地上下文')
+        }
+        const markdown = describeSiteMarkdown(state.get())
+        const nav = typeof globalThis !== 'undefined' ? globalThis.navigator : undefined
+        const clipboard = nav === null || nav === undefined ? undefined : nav.clipboard
+        if (clipboard !== undefined && clipboard !== null && typeof clipboard.writeText === 'function') {
+          void Promise.resolve(clipboard.writeText(markdown)).then(
+            () => setStatus('info', '场地摘要已复制为 Markdown（未写文件）'),
+            (error) => {
+              setStatus(
+                'warn',
+                `复制失败（${error instanceof Error ? error.message : String(error)}）：已发到提示栏`,
+              )
+              if (notify !== null) notify(markdown, 'info')
+            },
+          )
+          return
+        }
+        setStatus('warn', '当前宿主没有剪贴板 API：摘要已发到提示栏（未写文件）')
+        if (notify !== null) notify(markdown, 'info')
+      }
+
       /* ── 控件 → 动作 ───────────────────────────────────────── */
       citySelect.addEventListener('change', () => {
         const city = findSiteCity(citySelect.value)
@@ -908,6 +1275,28 @@ export function createSitePanel(options) {
           setStatus('warn', '包络需要规划控高：先在「规划控高（mm）」里填一个值并回车。')
         }
       })
+      occludersVisibleToggle.addEventListener('change', () => {
+        state.set({ occludersVisible: occludersVisibleToggle.checked === true })
+        if (
+          occludersVisibleToggle.checked === true &&
+          (state.get().context?.contextOccluders ?? []).length === 0
+        ) {
+          setStatus('warn', '还没有标记周边遮挡体：在列表里勾选后才会出现半透明线框。')
+        }
+      })
+      terrainElevationApply.addEventListener('click', () => void applyTerrainElevation())
+      terrainClear.addEventListener('click', () => {
+        terrainHeightmapInput.value = ''
+        void writeTerrain(null, '已清除场地地形')
+      })
+      terrainImportButton.addEventListener('click', () => void importTerrainHeightmap())
+      copySummaryButton.addEventListener('click', () => copySiteSummary())
+
+      let offSceneMesh = null
+      if (viewport !== null && typeof viewport.onSceneMeshChange === 'function') {
+        offSceneMesh = viewport.onSceneMeshChange(() => refreshSceneBodies())
+      }
+      refreshSceneBodies()
 
       const offState = state.subscribe((snapshot) => refresh(snapshot))
       refresh(state.get())
@@ -915,6 +1304,7 @@ export function createSitePanel(options) {
 
       return () => {
         offState()
+        if (typeof offSceneMesh === 'function') offSceneMesh()
         root.remove()
       }
     },

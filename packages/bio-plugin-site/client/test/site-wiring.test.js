@@ -107,10 +107,12 @@ function createFakeApi({
   ribbon = true,
   panels = true,
   services,
+  tools = true,
 } = {}) {
   const tabs = []
   const commands = []
   const registeredPanels = []
+  const registeredTools = []
   const notifications = []
   const opened = []
   let refreshCount = 0
@@ -121,7 +123,15 @@ function createFakeApi({
       },
     },
     ui: {},
-    tools: { list: () => [], functions: () => [], call: async () => ({}) },
+    tools: {
+      register(tool) {
+        registeredTools.push(tool)
+        return () => {
+          const index = registeredTools.indexOf(tool)
+          if (index !== -1) registeredTools.splice(index, 1)
+        }
+      },
+    },
     params: new URLSearchParams(),
     viewport,
     notify(message, kind) {
@@ -154,11 +164,15 @@ function createFakeApi({
       return () => commands.splice(commands.indexOf(command), 1)
     }
   }
+  if (!tools) {
+    delete api.tools
+  }
   return {
     api,
     tabs,
     commands,
     registeredPanels,
+    registeredTools,
     notifications,
     opened,
     viewport,
@@ -374,5 +388,49 @@ test('subscriber 抛错不影响其它订阅方与服务本身', async () => {
   } finally {
     unload()
     console.error = originalError
+  }
+})
+
+test('M2 AI 工具：五条 site.* 经 api.tools.register 登记，卸载后全部注销', async () => {
+  installFetch()
+  const harness = createFakeApi({ services: createFakeServices() })
+  const unload = plugin.apply(harness.api)
+  try {
+    await settle()
+    assert.deepEqual(
+      harness.registeredTools.map((tool) => tool.name),
+      [
+        'site.get_context',
+        'site.set_location',
+        'site.bind_boundary',
+        'site.generate_setback',
+        'site.check_envelope',
+      ],
+    )
+    for (const tool of harness.registeredTools) {
+      assert.equal(tool.namespace, 'site')
+      assert.equal(typeof tool.handler, 'function')
+    }
+  } finally {
+    unload()
+  }
+  assert.deepEqual(harness.registeredTools, [], '卸载必须注销 AI 工具')
+})
+
+test('M2 AI 工具：旧宿主没有 api.tools 时只 warn，不注册、不影响面板', async () => {
+  installFetch()
+  const originalWarn = console.warn
+  const warnings = []
+  console.warn = (message) => warnings.push(String(message))
+  const harness = createFakeApi({ services: createFakeServices(), tools: false })
+  const unload = plugin.apply(harness.api)
+  try {
+    await settle()
+    assert.equal(harness.registeredTools.length, 0)
+    assert.ok(warnings.some((message) => /api\.tools/.test(message)))
+    assert.equal(harness.registeredPanels.length, 1)
+  } finally {
+    unload()
+    console.warn = originalWarn
   }
 })

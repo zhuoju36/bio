@@ -20,6 +20,14 @@
  * state，用户中途切了城市就会得到一份**条件与结果不匹配**的报告。所以
  * `record.state` 是运行开始时的快照，报告用它，屏幕摘要也用它。
  *
+ * ## 场地联动（ADR-0065 M2）
+ *
+ * 可选注入 `site`（`createSiteLink()`）：地形高程加到**采样点 Z** 的副本上
+ * （`Z += h`），只影响 ray-cast；`result.positions` 仍是模型坐标（云图/CSV
+ * 对齐）。`record.result.siteBasis` 记录本次运行时的真北来源、地形、遮挡体
+ * 计数，报告与摘要读它而不是"导出那一刻"的实时上下文。没有 site 时行为与
+ * M2 之前逐值一致。
+ *
  * ## 错误用 code 而不是文案
  *
  * 同一类失败要在面板（中文 i18n）与 AI 工具（中文可操作提示）里说清楚，
@@ -43,6 +51,7 @@ import { SUNLIGHT_ANALYSIS_DEFAULT_MAX_SAMPLES, sunVectorsForWindow, windowTimeC
 import { vertexSamples } from './analysis/sampling.js'
 import { createSunlightRunner } from './analysis/runner.js'
 import { stateSunlightInput } from './viewer-state.js'
+import { describeTerrainText, terrainElevationAt } from './site-linkage.js'
 
 /** 逐时刻命中序列的格数上限（采样点数 × 时刻数）。 */
 export const SUNLIGHT_MAX_HIT_SERIES_CELLS = 4000000
@@ -106,6 +115,7 @@ function countOccluderBodies(meshes) {
  *   viewport?: object|null,
  *   runner?: object|null,
  *   heatmap?: {setResult: (result: object) => unknown, clear?: () => unknown}|null,
+ *   site?: {getContext: () => object|null, terrainText: () => string}|null,
  *   workerFactory?: ((url: URL|string) => object|null)|null,
  *   now?: () => number,
  * }} options
@@ -117,6 +127,8 @@ export function createSunlightAnalysisSession(options = {}) {
   }
   const viewport = options.viewport ?? null
   const heatmap = options.heatmap ?? null
+  // M2 场地联动：只读 `site.context.v1`（没有服务时 null → 行为与基线一致）。
+  const site = options.site ?? null
   const now =
     typeof options.now === 'function'
       ? options.now
@@ -216,6 +228,47 @@ export function createSunlightAnalysisSession(options = {}) {
       )
     }
 
+    /**
+     * 场地联动（M2）：地形高程作为**采样点 Z 的基准**（`Z += h`）。
+     *
+     * 只改交给 ray-cast 的采样点副本，`samples.positions`（云图/CSV 用的模型
+     * 坐标）保持原样——否则云图会浮在体块上方，CSV 里的 z 也不再是模型坐标。
+     * 遮挡体集合仍是**全部**场景网格（保守），不因 `contextOccluders` 标记而减少。
+     */
+    const siteContext = site === null ? null : site.getContext()
+    const terrain = siteContext !== null && typeof siteContext === 'object'
+      ? siteContext.terrain ?? null
+      : null
+    let analysisPositions = samples.positions
+    let terrainApplied = false
+    let elevationMin = null
+    let elevationMax = null
+    if (terrain !== null && typeof terrain === 'object') {
+      const shifted = new Float32Array(samples.positions.length)
+      shifted.set(samples.positions)
+      let applied = false
+      for (let index = 0; index < samples.count; index += 1) {
+        const base = index * 3
+        const elevation = terrainElevationAt(
+          terrain,
+          shifted[base],
+          shifted[base + 1],
+        )
+        if (elevation === null) continue
+        shifted[base + 2] += elevation
+        applied = true
+        if (elevationMin === null || elevation < elevationMin) elevationMin = elevation
+        if (elevationMax === null || elevation > elevationMax) elevationMax = elevation
+      }
+      if (applied) {
+        analysisPositions = shifted
+        terrainApplied = true
+      }
+    }
+    const contextOccluderCount = Array.isArray(siteContext?.contextOccluders)
+      ? siteContext.contextOccluders.length
+      : 0
+
     let sun
     try {
       sun = sunVectorsForWindow({
@@ -247,7 +300,7 @@ export function createSunlightAnalysisSession(options = {}) {
     const handle = runner.run(
       {
         meshes,
-        samples: samples.positions,
+        samples: analysisPositions,
         sunVectors: sun.vectors,
         stepMinutes: window.stepMinutes,
         recordHits,
@@ -310,10 +363,33 @@ export function createSunlightAnalysisSession(options = {}) {
               aboveHorizonCount: sun.aboveHorizonCount,
               stats: value.stats,
               occluderBodyCount: countOccluderBodies(meshes),
+              contextOccluderCount,
               lengthUnit:
                 typeof snapshot?.lengthUnit === 'string' ? snapshot.lengthUnit : null,
               recordHits,
               hitSeriesCells: recordHits ? cells : 0,
+            },
+            /**
+             * 场地联动（M2）：报告与摘要按这份“运行时的场地基准”写，不读
+             * “点导出那一刻”的上下文（用户中途改场地不会污染旧结果）。
+             */
+            siteBasis: {
+              linked: siteContext !== null,
+              locationSource: stateSnapshot.locationSource ?? 'local',
+              trueNorthSource: stateSnapshot.trueNorthSource ?? 'local',
+              terrain: terrainApplied ? terrain : null,
+              // 用**运行时**读到的那份地形，不读"导出那一刻"的实时上下文。
+              terrainText:
+                terrain === null ? '未设置' : describeTerrainText(terrain),
+              terrainApplied,
+              elevationRange:
+                elevationMin === null || elevationMax === null
+                  ? null
+                  : { min: elevationMin, max: elevationMax },
+              contextOccluderCount,
+              occluderBodyCount: countOccluderBodies(meshes),
+              lengthUnit:
+                typeof snapshot?.lengthUnit === 'string' ? snapshot.lengthUnit : null,
             },
             finishedAt: Date.now(),
           }

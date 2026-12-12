@@ -1,6 +1,6 @@
 # ADR-0065：建筑方案场地规划与基准插件（`bio-plugin-site`）
 
-- **状态**：已接受（规划路线图，暂未实施）
+- **状态**：已接受（M0 契约、M1 Ribbon/红线/退距/包络、M2 周边白模/地形/`site.*` 工具均已实施）
 - **日期**：2026-12-12
 - **影响**：新增插件 `@building-in-one/bio-plugin-site`、新增官方 addon、`examples/bio-demo-web/src/profiles.ts`（仅 `arch-scheme`）、`bio-geo` / `cad3d` 只读几何与角色标记联动、`bio-plugin-sunlight`（ADR-0064）与 `bio-plugin-metrics`（ADR-0067）的上游真源
 
@@ -42,6 +42,9 @@
   2. **红线与退距**：将选中闭合曲线设为用地红线、按方向（东/南/西/北或逐边）输入退距生成建筑控制线、切换三维控高包络半透明参考体；
   3. **地形与周边**：快速导入周边现状白模（简化块体 / 复用仓内 `bio-geo` / GeoJSON 高程拉伸）、创建/平滑场地地形网格、一键切换周边遮挡体显隐或半透明线框。
 - 主视口通过 `bio-viewport` `OverlayProvider` / `SceneProvider` 叠加：右上或地面指北针罗盘、半透明规划控高盒体、越界体块实时红色高亮警告。
+- **M2 能力边界（不假装）**：周边遮挡体的"显隐开关"只切换本插件叠加的半透明
+  线框；`ClientPluginApi` 没有隐藏 cad3d 本体的能力，要隐藏白模本体仍回到
+  cad3d 的对象显隐。地形与线框都是参考叠加层，不写 cad3d 几何。
 
 ### 4. AI 工具面
 

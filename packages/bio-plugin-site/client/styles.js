@@ -169,6 +169,29 @@ export const SITE_STYLES = `
   text-anchor: middle;
 }
 
+.bio-site-occluders {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.bio-site-occluder-label {
+  color: var(--bio-text);
+  word-break: break-word;
+}
+
+textarea.bio-site-input {
+  min-height: 56px;
+  resize: vertical;
+  font: inherit;
+  white-space: pre;
+}
+
 .bio-site-violations {
   margin: 0;
   padding-left: 1.2em;

@@ -28,9 +28,27 @@
  *     maxFar?: number,          // 有限且 > 0
  *     maxDensity?: number       // 有限且 > 0
  *   },
+ *   terrain?:
+ *     | { kind: 'elevation', elevation: number }   // 场地基准高程（mm，可为负）
+ *     | { kind: 'heightmap', origin: [number, number], spacing: number,
+ *         rows: number, cols: number, heights: number[] }, // mm，行优先
  *   contextOccluders?: string[]
  * }
  * ```
+ *
+ * ## 地形（M2）
+ *
+ * 两种形态都描述**场地基准面**（bodies 的顶点 Z 通常是相对 0 的模型坐标）：
+ *
+ * - `elevation`：整场同一个基准高程（mm）；日照分析把采样点 `Z += elevation`；
+ * - `heightmap`：规则高程网格（mm），`origin` 是第 0 行第 0 列节点的 `[x, y]`，
+ *   `spacing` 是节点间距（mm），`heights[row * cols + col]` 行优先；
+ *   日照分析在采样点 `[x, y]` 处做**双线性**插值后 `Z += h`（超出网格范围按
+ *   最近边界节点取值，不外推）。`rows`/`cols` 至少为 2，否则双线性没有意义。
+ *
+ * 向后兼容：没有 `terrain` 的旧 context 仍然合法；坏 `terrain` 只产生一条
+ * 关于 `terrain.*` 的错误，不会让其它合法字段被误报（也不静默丢弃）。
+ *
  *
  * ## 校验口径（测试钉住）
  *
@@ -120,6 +138,7 @@ export function normalizeSiteContext(value) {
   const location = normalizeLocation(value.location, errors)
   const siteBoundary = normalizeSiteBoundary(value.siteBoundary, errors)
   const constraints = normalizeConstraints(value.constraints, errors)
+  const terrain = normalizeTerrain(value.terrain, errors)
   const contextOccluders = normalizeOccluders(value.contextOccluders, errors)
 
   if (errors.length > 0) return { ok: false, errors }
@@ -128,6 +147,7 @@ export function normalizeSiteContext(value) {
   const normalized = { version: SITE_CONTEXT_VERSION, location }
   if (siteBoundary !== undefined) normalized.siteBoundary = siteBoundary
   if (constraints !== undefined) normalized.constraints = constraints
+  if (terrain !== undefined) normalized.terrain = terrain
   if (contextOccluders !== undefined) normalized.contextOccluders = contextOccluders
   return { ok: true, value: normalized }
 }
@@ -317,6 +337,228 @@ function normalizeOccluders(value, errors) {
     ids.push(id)
   }
   return ids
+}
+
+/**
+ * 场地地形形态（M2）：`elevation` 单一基准 / `heightmap` 规则高程网格。
+ *
+ * @typedef {{kind:'elevation', elevation:number}
+ *   | {kind:'heightmap', origin:[number,number], spacing:number,
+ *      rows:number, cols:number, heights:number[]}} SiteTerrain
+ */
+
+/** 地形形态的合法取值。 */
+export const TERRAIN_KINDS = Object.freeze(['elevation', 'heightmap'])
+
+/** 是否已定义的地形形态。 */
+export function isTerrainKind(value) {
+  return typeof value === 'string' && TERRAIN_KINDS.includes(value)
+}
+
+/**
+ * 校验并归一化 `terrain`（M2）。
+ *
+ * 非法时**只压入一条** `terrain.*` 错误并返回 `undefined`：坏地形不能连累
+ * `location` / `siteBoundary` / `constraints` 的合法字段被报成错误。
+ *
+ * @param {unknown} value @param {string[]} errors
+ * @returns {SiteTerrain | undefined}
+ */
+export function normalizeTerrain(value, errors = []) {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    errors.push('terrain 必须是对象')
+    return undefined
+  }
+  const kind = value.kind
+  if (!isTerrainKind(kind)) {
+    errors.push(`terrain.kind 必须是 ${TERRAIN_KINDS.join(' / ')}（收到 ${String(kind)}）`)
+    return undefined
+  }
+  if (kind === 'elevation') {
+    if (!isFiniteNumber(value.elevation)) {
+      errors.push('terrain.elevation 必须是有限数（mm）')
+      return undefined
+    }
+    return { kind: 'elevation', elevation: value.elevation }
+  }
+  return normalizeHeightmapTerrain(value, errors)
+}
+
+/**
+ * 高程网格归一化：`origin` / `spacing` / `rows` / `cols` / `heights` 全量校验。
+ *
+ * 网格至少 2×2：1 行的"网格"做不了双线性插值，只会在下游变成一处静默的特例。
+ *
+ * @param {Record<string, unknown>} value @param {string[]} errors
+ * @returns {SiteTerrain | undefined}
+ */
+function normalizeHeightmapTerrain(value, errors) {
+  const origin = value.origin
+  if (
+    !Array.isArray(origin) ||
+    origin.length !== 2 ||
+    !isFiniteNumber(origin[0]) ||
+    !isFiniteNumber(origin[1])
+  ) {
+    errors.push('terrain.origin 必须是 [x, y]（有限数，mm）')
+    return undefined
+  }
+  if (!isFiniteNumber(value.spacing) || !(value.spacing > 0)) {
+    errors.push('terrain.spacing 必须是有限正数（mm）')
+    return undefined
+  }
+  const rowsOk = Number.isInteger(value.rows) && value.rows >= 2
+  const colsOk = Number.isInteger(value.cols) && value.cols >= 2
+  if (!rowsOk) {
+    errors.push('terrain.rows 必须是 ≥ 2 的整数')
+    return undefined
+  }
+  if (!colsOk) {
+    errors.push('terrain.cols 必须是 ≥ 2 的整数')
+    return undefined
+  }
+  const heights = value.heights
+  if (!Array.isArray(heights)) {
+    errors.push('terrain.heights 必须是数字数组（行优先）')
+    return undefined
+  }
+  const expected = value.rows * value.cols
+  if (heights.length !== expected) {
+    errors.push(
+      `terrain.heights 长度必须是 rows × cols = ${expected}（收到 ${heights.length}）`,
+    )
+    return undefined
+  }
+  /** @type {number[]} */
+  const normalizedHeights = []
+  for (let index = 0; index < heights.length; index += 1) {
+    const height = heights[index]
+    if (!isFiniteNumber(height)) {
+      errors.push(`terrain.heights[${index}] 必须是有限数`)
+      return undefined
+    }
+    normalizedHeights.push(height)
+  }
+  return {
+    kind: 'heightmap',
+    origin: [origin[0], origin[1]],
+    spacing: value.spacing,
+    rows: value.rows,
+    cols: value.cols,
+    heights: normalizedHeights,
+  }
+}
+
+/**
+ * 取地形在 `[x, y]` 处的基准高程（mm）；没有地形/地形非法返回 `null`。
+ *
+ * - `elevation`：整场同一个值；
+ * - `heightmap`：**双线性**插值，`u = (x − originX)/spacing`、
+ *   `v = (y − originY)/spacing`；越界按最近边界节点取值（**不外推**——外推
+ *   会把"网格没覆盖到的位置"凭空造出一个高程）。
+ *
+ * 日照插件不 import 本文件（跨插件红线），它的 `site-linkage.js` 按同一份
+ * 契约实现了同一算法；本函数是场地侧/指标侧与测试的参考实现。
+ *
+ * @param {unknown} terrain @param {number} x @param {number} y
+ * @returns {number | null}
+ */
+export function terrainElevationAt(terrain, x, y) {
+  if (!isRecord(terrain) || !isFiniteNumber(x) || !isFiniteNumber(y)) return null
+  if (terrain.kind === 'elevation') {
+    return isFiniteNumber(terrain.elevation) ? terrain.elevation : null
+  }
+  if (terrain.kind !== 'heightmap') return null
+  const { origin, spacing, rows, cols, heights } = terrain
+  if (
+    !Array.isArray(origin) ||
+    !isFiniteNumber(origin[0]) ||
+    !isFiniteNumber(origin[1]) ||
+    !isFiniteNumber(spacing) ||
+    !(spacing > 0) ||
+    !Number.isInteger(rows) ||
+    !Number.isInteger(cols) ||
+    rows < 2 ||
+    cols < 2 ||
+    !Array.isArray(heights) ||
+    heights.length !== rows * cols
+  ) {
+    return null
+  }
+  const u = Math.min(cols - 1, Math.max(0, (x - origin[0]) / spacing))
+  const v = Math.min(rows - 1, Math.max(0, (y - origin[1]) / spacing))
+  const column0 = Math.min(cols - 2, Math.floor(u))
+  const row0 = Math.min(rows - 2, Math.floor(v))
+  const column1 = column0 + 1
+  const row1 = row0 + 1
+  const fractionX = u - column0
+  const fractionY = v - row0
+  const h00 = heights[row0 * cols + column0]
+  const h10 = heights[row0 * cols + column1]
+  const h01 = heights[row1 * cols + column0]
+  const h11 = heights[row1 * cols + column1]
+  if (
+    !isFiniteNumber(h00) ||
+    !isFiniteNumber(h10) ||
+    !isFiniteNumber(h01) ||
+    !isFiniteNumber(h11)
+  ) {
+    return null
+  }
+  const bottom = h00 * (1 - fractionX) + h10 * fractionX
+  const top = h01 * (1 - fractionX) + h11 * fractionX
+  return bottom * (1 - fractionY) + top * fractionY
+}
+
+/**
+ * 地形文字的缓存：面板每次渲染都会读同一份 terrain 对象，高程网格可能有
+ * 几十万个节点；按对象身份缓存，避免重复遍历。
+ */
+const terrainTextCache = new WeakMap()
+
+/**
+ * 地形的可读摘要（面板/摘要/AI 工具共用，口径只写一份）。
+ *
+ * @param {unknown} terrain
+ * @returns {string}
+ */
+export function describeTerrain(terrain) {
+  if (!isRecord(terrain)) return '未设置'
+  const cached = terrainTextCache.get(terrain)
+  if (cached !== undefined) return cached
+  const text = describeTerrainUncached(terrain)
+  terrainTextCache.set(terrain, text)
+  return text
+}
+
+/** @param {Record<string, unknown>} terrain */
+function describeTerrainUncached(terrain) {
+  if (terrain.kind === 'elevation') {
+    return isFiniteNumber(terrain.elevation)
+      ? `基准高程 ${terrain.elevation.toFixed(1)} mm（${(terrain.elevation / 1000).toFixed(2)} m）`
+      : '基准高程（数值无效）'
+  }
+  if (terrain.kind === 'heightmap') {
+    // 不用 Math.min(...heights)：高程网格可以有几十万个节点，展开传参会爆栈。
+    let min = Infinity
+    let max = -Infinity
+    let count = 0
+    if (Array.isArray(terrain.heights)) {
+      for (const height of terrain.heights) {
+        if (!isFiniteNumber(height)) continue
+        count += 1
+        if (height < min) min = height
+        if (height > max) max = height
+      }
+    }
+    if (count === 0) return '高程网格（无有效高程）'
+    return (
+      `高程网格 ${terrain.rows}×${terrain.cols}，间距 ${terrain.spacing} mm，` +
+      `高程 ${min.toFixed(1)}–${max.toFixed(1)} mm`
+    )
+  }
+  return '未设置'
 }
 
 /**

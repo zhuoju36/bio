@@ -25,7 +25,11 @@
  *    规范判定用它选阈值；城市预设自带一个（北京 Ⅱ、上海 Ⅲ、广州 Ⅳ、
  *    哈尔滨 Ⅰ、乌鲁木齐 Ⅵ），自定义经纬度时必须显式给；
  *  - `elderly`：是否按**老年人居住建筑**标准（冬至日 ≥ 2 h）判定。默认 false
- *    ——这是"单独选项"，不会因为项目里出现居住建筑就自动套用。
+ *    ——这是"单独选项"，不会因为项目里出现居住建筑就自动套用；
+ *  - `locationSource` / `trueNorthSource`（M2 场地联动）：`'site'` = 当前值是
+ *    从 `site.context.v1` 的默认值来的；`'local'` = 用户自己设的/没有场地服务。
+ *    用户一旦改过对应字段就变 `'local'`，之后场地再变也不覆盖它（"以用户为准"）。
+ *    它们只用于读数与联动判定，不参与天文/阴影计算。
  *
  * 状态只做**字段级校验与钳制**，不做天文计算（那是 `solar-position.js` 的事），
  * 也不碰 three/DOM。
@@ -139,7 +143,18 @@ export function defaultViewerState() {
     pathVisible: true,
     climateZone: city.climateZone,
     elderly: false,
+    // M2 场地联动：没有 site.context.v1 时两个来源都是 local（行为与 M1 一致）。
+    locationSource: 'local',
+    trueNorthSource: 'local',
   }
+}
+
+/** 来源字段的合法取值。 */
+export const VIEWER_SOURCE_KINDS = Object.freeze(['local', 'site'])
+
+/** 归一化来源字段：只认 `'site'`，其它一律当 `'local'`。 */
+function normalizeSource(value) {
+  return value === 'site' ? 'site' : 'local'
 }
 
 /** 当地日界（UTC 毫秒）：`year/month/day` 在 `timeZoneOffsetMinutes` 的 00:00。 */
@@ -178,6 +193,21 @@ export function solarDayPresetIdOf(state) {
 /** 城市预设（找不到返回 undefined，调用方决定是报错还是当自定义经纬度）。 */
 export function findCityPreset(cityId) {
   return CITY_PRESETS.find((city) => city.id === cityId)
+}
+
+/**
+ * 按经纬度精确匹配城市预设（M2 场地联动回填 `cityId`）。
+ *
+ * 只做 1e-6° 的精确匹配：场地上下文给的是用户/城市库的坐标，不做"最近城市"
+ * 猜测——把上海郊区的坐标显示成"上海"，会让来源标签看起来比实际更确定。
+ */
+export function findCityPresetByLocation(latitude, longitude) {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return undefined
+  return CITY_PRESETS.find(
+    (city) =>
+      Math.abs(city.latitude - latitude) <= 1e-6 &&
+      Math.abs(city.longitude - longitude) <= 1e-6,
+  )
 }
 
 /** 按当地时区把绝对时刻拆成 `{year, month, day, minutesOfDay}`。 */
@@ -225,6 +255,9 @@ export function createViewerState(initial = {}) {
       // 不静默退回默认区划——区划决定阈值，猜一个会让判定结论看起来有依据。
       climateZone: normalizeClimateZoneOrThrow(next.climateZone),
       elderly: next.elderly === true,
+      // 来源只是联动标记，不参与计算；非法值静默按 local（旧状态/旧面板没有它）。
+      locationSource: normalizeSource(next.locationSource),
+      trueNorthSource: normalizeSource(next.trueNorthSource),
     }
     // 2 月 30 日这类"钳制后仍不存在"的日期落到月末：日界计算用 JS 日历语义，
     // 不在这里另写一套闰年表；`stateInstantUtcMs` 会自然滚到下月 1 日，而面板

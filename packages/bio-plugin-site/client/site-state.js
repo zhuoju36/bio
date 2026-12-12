@@ -20,7 +20,12 @@
  * 化、摘要文本。它们被面板、命令与测试共用。
  */
 
-import { normalizeSiteContext, polygonArea2d } from './site-context.js'
+import {
+  describeTerrain,
+  normalizeSiteContext,
+  normalizeTerrain,
+  polygonArea2d,
+} from './site-context.js'
 
 /** 城市预设（经纬度写死常量；海拔不预设，留给用户按项目填）。 */
 export const SITE_CITY_PRESETS = Object.freeze([
@@ -108,12 +113,197 @@ export function formatLengthMm(mm) {
   return `${mm.toFixed(0)} mm（${(mm / 1000).toFixed(2)} m）`
 }
 
+/** 包围盒格式化（mm；面板列表用）。 */
+export function formatBounds(bounds) {
+  if (bounds === null || bounds === undefined) return '—'
+  const min = bounds.min
+  const max = bounds.max
+  if (!Array.isArray(min) || !Array.isArray(max)) return '—'
+  const axis = (index) => `${Number(min[index]).toFixed(0)}–${Number(max[index]).toFixed(0)}`
+  return `X ${axis(0)} / Y ${axis(1)} / Z ${axis(2)} mm`
+}
+
+/**
+ * 从只读场景网格快照里列出**当前所有 body**（M2 周边遮挡体候选）。
+ *
+ * 不 import three：只读 `positions` / `indices`（M0 契约的扁平数组），算出
+ * 包围盒与三角形数。非有限顶点跳过；没有可用顶点的 body 也列出（三角形数 0），
+ * 用户仍能看到"它存在但几何读不出来"，而不是被静默从列表里删掉。
+ *
+ * @param {{meshes?: readonly object[], lengthUnit?: string}|null} snapshot
+ * @returns {{bodyId:string, bounds:{min:number[], max:number[]}|null,
+ *   vertexCount:number, triangleCount:number}[]}
+ */
+export function bodiesFromSceneMesh(snapshot) {
+  const meshes = Array.isArray(snapshot?.meshes) ? snapshot.meshes : []
+  const bodies = []
+  for (const mesh of meshes) {
+    if (mesh === null || typeof mesh !== 'object') continue
+    const bodyId = typeof mesh.bodyId === 'string' ? mesh.bodyId : ''
+    if (bodyId === '') continue
+    const positions = mesh.positions
+    const indices = mesh.indices
+    let min = [Infinity, Infinity, Infinity]
+    let max = [-Infinity, -Infinity, -Infinity]
+    let vertexCount = 0
+    if (positions !== null && positions !== undefined && typeof positions.length === 'number') {
+      for (let offset = 0; offset + 2 < positions.length; offset += 3) {
+        const x = positions[offset]
+        const y = positions[offset + 1]
+        const z = positions[offset + 2]
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+        vertexCount += 1
+        if (x < min[0]) min[0] = x
+        if (y < min[1]) min[1] = y
+        if (z < min[2]) min[2] = z
+        if (x > max[0]) max[0] = x
+        if (y > max[1]) max[1] = y
+        if (z > max[2]) max[2] = z
+      }
+    }
+    const bounds = vertexCount === 0 ? null : { min, max }
+    const triangleCount =
+      indices !== null && indices !== undefined && typeof indices.length === 'number'
+        ? Math.floor(indices.length / 3)
+        : 0
+    bodies.push({ bodyId, bounds, vertexCount, triangleCount })
+  }
+  return bodies
+}
+
+/**
+ * 周边遮挡体的加载状态：标记列表 vs 当前快照里真实存在的 body。
+ *
+ * 快照里消失的 body **保留标记**（文档记录的是"周边是哪些体块"，不因本次
+ * 视口没加载就抹掉），只是在下游统计里算作"未加载"。
+ *
+ * @param {{context?: object|null, sceneBodies?: readonly object[],
+ *   sceneBodiesNote?: string|null, occludersVisible?: boolean}} stateSnapshot
+ * @returns {{marked:string[], loaded:string[], missing:string[], visible:boolean,
+ *   note:string|null}}
+ */
+export function occluderStateOf(stateSnapshot) {
+  const context = stateSnapshot?.context ?? null
+  const markedRaw = context?.contextOccluders
+  const marked = Array.isArray(markedRaw)
+    ? markedRaw.filter((id) => typeof id === 'string' && id !== '')
+    : []
+  const bodies = Array.isArray(stateSnapshot?.sceneBodies) ? stateSnapshot.sceneBodies : []
+  const known = new Set(
+    bodies
+      .map((body) => (typeof body?.bodyId === 'string' ? body.bodyId : ''))
+      .filter((id) => id !== ''),
+  )
+  const loaded = marked.filter((id) => known.has(id))
+  const missing = marked.filter((id) => !known.has(id))
+  return {
+    marked,
+    loaded,
+    missing,
+    visible: stateSnapshot?.occludersVisible !== false,
+    note: typeof stateSnapshot?.sceneBodiesNote === 'string' ? stateSnapshot.sceneBodiesNote : null,
+  }
+}
+
+/**
+ * 退距规则的可读文字（`default` + 按方向 / 按边序号）。
+ *
+ * @param {{default?: number, bySide?: Record<string, number>}|undefined} rules
+ * @returns {string}
+ */
+export function describeSetbackRules(rules) {
+  if (rules === null || rules === undefined || typeof rules !== 'object') return '未设置'
+  const parts = []
+  if (Number.isFinite(rules.default)) parts.push(`默认 ${rules.default} mm`)
+  const bySide = rules.bySide
+  if (bySide !== null && typeof bySide === 'object') {
+    for (const key of Object.keys(bySide).sort()) {
+      if (!Number.isFinite(bySide[key])) continue
+      parts.push(`${key} ${bySide[key]} mm`)
+    }
+  }
+  return parts.length === 0 ? '未设置' : parts.join('；')
+}
+
+/** 按 `1 m² = 1e6 mm²` 把面积写成 `x.xx m²`（mm² 非法给 `—`）。 */
+function areaText(mm2) {
+  return Number.isFinite(mm2) ? formatAreaM2(mm2) : '—'
+}
+
+/**
+ * 周边遮挡体的一行可读文字（摘要 / 面板 / AI 工具共用）。
+ *
+ * @param {ReturnType<typeof occluderStateOf>} occluders
+ * @returns {string}
+ */
+export function describeOccluders(occluders) {
+  if (occluders.marked.length === 0) return '未标记周边遮挡体'
+  const base = `已标记 ${occluders.marked.length} 个（当前快照加载 ${occluders.loaded.length} 个`
+  return occluders.missing.length === 0
+    ? `${base}）`
+    : `${base}，未加载 ${occluders.missing.length} 个：${occluders.missing.join('、')}）`
+}
+
+/**
+ * 解析面板「导入 JSON 高程网格」的文本（M2）。
+ *
+ * 接受两种写法：
+ *  - `terrain` 对象本身：`{"kind":"heightmap", "origin":[0,0], …}`；
+ *    省略 `kind` 但带 `heights` 时按 `heightmap` 处理；
+ *  - `SiteContext` 形状的包装：`{"terrain": {…}}`（从别处复制上下文时省一步）。
+ *
+ * 坏 JSON / 坏结构都返回 `{ok:false, reason}`，不抛异常（面板直接显示原因）。
+ *
+ * @param {unknown} text
+ * @returns {{ok:true, terrain:object} | {ok:false, reason:string}}
+ */
+export function parseTerrainImportText(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, reason: '请粘贴 JSON 高程网格（例如 {"origin":[0,0],"spacing":1000,"rows":2,"cols":2,"heights":[…]}）' }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `JSON 解析失败：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  let candidate = parsed
+  if (
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    !Array.isArray(candidate) &&
+    candidate.terrain !== undefined
+  ) {
+    candidate = candidate.terrain
+  }
+  if (
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    !Array.isArray(candidate) &&
+    candidate.kind === undefined &&
+    candidate.heights !== undefined
+  ) {
+    candidate = { ...candidate, kind: 'heightmap' }
+  }
+  const errors = []
+  const terrain = normalizeTerrain(candidate, errors)
+  if (terrain === undefined) {
+    return { ok: false, reason: `地形数据不合法：${errors.join('；')}` }
+  }
+  return { ok: true, terrain }
+}
+
 /**
  * 当前场地摘要（`site.report` 命令与面板「摘要」段共用）。
  *
  * 只读、纯函数：不查文档、不发请求，只用上下文快照 + 超界列表。
  *
- * @param {{context: object|null, violations?: readonly object[], setbackPolygon?: number[][]|null}} stateSnapshot
+ * @param {{context: object|null, violations?: readonly object[], setbackPolygon?: number[][]|null,
+ *   sceneBodies?: readonly object[], sceneBodiesNote?: string|null,
+ *   occludersVisible?: boolean}} stateSnapshot
  * @returns {{ok:boolean, lines:string[], text:string, reason?:string}}
  */
 export function describeSiteState(stateSnapshot) {
@@ -134,6 +324,7 @@ export function describeSiteState(stateSnapshot) {
   lines.push(`经纬度：${Number(location.lat).toFixed(4)}°, ${Number(location.lng).toFixed(4)}°`)
   if (Number.isFinite(location.altitude)) lines.push(`海拔：${location.altitude.toFixed(1)} m`)
   lines.push(`真北偏角：${Number(location.trueNorthDeg).toFixed(2)}°`)
+  lines.push(`场地地形：${describeTerrain(context.terrain)}`)
   if (typeof boundary.objectId === 'string') {
     lines.push(
       `用地红线：${boundary.objectId}，净用地面积 ${formatAreaM2(boundary.netArea)}` +
@@ -147,15 +338,38 @@ export function describeSiteState(stateSnapshot) {
       ? `规划控高：${formatLengthMm(constraints.maxHeight)}`
       : '规划控高：未设置',
   )
-  if (Number.isFinite(constraints.setbackRules?.default)) {
-    lines.push(`默认退距：${constraints.setbackRules.default} mm`)
-  }
+  lines.push(`退距规则：${describeSetbackRules(constraints.setbackRules)}`)
+  lines.push(`周边遮挡体：${describeOccluders(occluderStateOf(stateSnapshot))}`)
   const violations = Array.isArray(stateSnapshot.violations) ? stateSnapshot.violations : []
   lines.push(`超界体块：${violations.length} 个`)
   for (const violation of violations) {
     lines.push(`  · ${describeViolation(violation)}`)
   }
   return { ok: true, lines, text: lines.join('\n') }
+}
+
+/**
+ * 场地摘要的 **Markdown** 版本（M2「可复制为 Markdown，不写文件」）。
+ *
+ * 与 {@link describeSiteState} 同源：同一份快照、同一套格式化函数；区别只是
+ * 输出成一段可粘贴进会议纪要的列表。没有场地上下文时返回一句说明，而不是
+ * 半截空列表。
+ *
+ * @param {Parameters<typeof describeSiteState>[0]} stateSnapshot
+ * @returns {string}
+ */
+export function describeSiteMarkdown(stateSnapshot) {
+  const summary = describeSiteState(stateSnapshot)
+  if (summary.ok !== true) return `（${summary.reason ?? '尚未配置场地'}）`
+  const lines = ['## 场地摘要', '']
+  for (const line of summary.lines) {
+    if (line.startsWith('  · ')) {
+      lines.push(`  - ${line.slice(4)}`)
+    } else {
+      lines.push(`- ${line}`)
+    }
+  }
+  return lines.join('\n')
 }
 
 /** 一条超界记录的可读描述（面板列表与摘要共用）。 */
@@ -238,6 +452,14 @@ export function createSiteState(initial = {}) {
     /** 最近生成的退界线（多边形 + 对象 id）。 */
     setbackPolygon: null,
     setbackObjectId: null,
+    /** 当前场景网格里的所有 body（周边遮挡体候选，`bodiesFromSceneMesh()`）。 */
+    sceneBodies: [],
+    /** 场景网格读不到时的可读原因（null = 正常）。 */
+    sceneBodiesNote: null,
+    /** 只控制本插件叠加的遮挡体线框，与 cad3d 本体显隐无关。 */
+    occludersVisible: true,
+    /** 地形导入/写入失败时的可读原因（面板「地形」段显示）。 */
+    terrainNote: null,
     /** 一条可读的操作结果/错误（面板顶部状态行）。 */
     status: null,
     /** 是否有写操作在跑（禁用按钮，避免重复点击）。 */
