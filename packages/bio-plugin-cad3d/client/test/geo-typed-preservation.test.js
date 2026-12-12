@@ -11,9 +11,11 @@
  *    （计入 `refused`，不计入分母）；
  *  - 几何误差 = 两条密度采样折线双向最大点—折线距离；类型/误差任一失败都计数。
  *
- * 结果写 `/tmp/r4-preservation-results.json`（真机报告取这份数字）。
+ * 结果写 `os.tmpdir()/r4-preservation-results.json`（真机报告取这份数字）。
  */
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -617,7 +619,7 @@ test('保型回归：每类 12 条随机曲线 × 11 种操作，保型率 ≥95
     byType: stats.byType,
     byOperation: stats.byOperation,
   }
-  writeFileSync('/tmp/r4-preservation-results.json', JSON.stringify(result, null, 2))
+  writeFileSync(join(tmpdir(), 'r4-preservation-results.json'), JSON.stringify(result, null, 2))
   console.log('R4 preservation summary', JSON.stringify({
     applied: stats.applied,
     preserved: stats.preserved,
@@ -670,7 +672,7 @@ test('3dm 导出→重导入：类型计数一致率 ≥99%（整椭圆；椭圆
     exportWarnings: exported.warnings,
     importWarnings: imported.warnings,
   }
-  writeFileSync('/tmp/r4-preservation-3dm.json', JSON.stringify(result, null, 2))
+  writeFileSync(join(tmpdir(), 'r4-preservation-3dm.json'), JSON.stringify(result, null, 2))
   console.log('R4 3dm round-trip', JSON.stringify(result))
   assert.ok(rate >= 0.99, `3dm 类型计数一致率 ${rate} < 0.99：${JSON.stringify({ before, after })}`)
   assert.deepEqual(after, before)
