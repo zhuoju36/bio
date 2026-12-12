@@ -28,7 +28,7 @@ export const METRICS_ADDON: BioBundleManifest = {
   name: '经济技术指标',
   description:
     '建筑方案 addon：「指标」Ribbon 页签（order 93）、实时 KPI 看板（总建面/计容/基底/密度/FAR/限高）、' +
-    '300 ms 节流重算与 unbound/over 状态灯（ADR-0067 M1）',
+    '300 ms 节流重算与 unbound/over 状态灯、会话内快照比选与 Markdown/CSV/HTML 导出、metrics.* AI 工具（ADR-0067 M1–M2）',
   version: '0.1.0',
   publisher: {
     id: 'bio',

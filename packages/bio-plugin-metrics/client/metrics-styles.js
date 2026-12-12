@@ -159,4 +159,109 @@ export const METRICS_STYLES = `
   font-size: var(--bio-font-xs, 10.5px);
   white-space: pre-line;
 }
+
+/* ── M2：快照与导出 ─────────────────────────────────────────── */
+
+.bio-metrics-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+
+.bio-metrics-input,
+.bio-metrics-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm, 3px);
+  background: var(--bio-control-bg, var(--bio-panel));
+  color: var(--bio-text);
+  font: inherit;
+}
+
+.bio-metrics-button {
+  flex: 0 0 auto;
+  padding: 2px var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm, 3px);
+  background: var(--bio-control-bg, var(--bio-panel));
+  color: var(--bio-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bio-metrics-button:hover {
+  background: var(--bio-row-hover, transparent);
+}
+
+.bio-metrics-snapshot-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bio-metrics-snapshot-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+
+.bio-metrics-snapshot-button {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px var(--bio-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm, 3px);
+  background: transparent;
+  color: var(--bio-text-dim);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bio-metrics-snapshot-button:hover {
+  border-color: var(--bio-line);
+}
+
+.bio-metrics-snapshot-button.is-selected {
+  border-color: var(--bio-accent);
+  color: var(--bio-text);
+}
+
+.bio-metrics-remove {
+  flex: 0 0 auto;
+  padding: 1px var(--bio-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm, 3px);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bio-metrics-remove:hover {
+  color: var(--bio-error);
+}
+
+.bio-metrics-snapshot-note,
+.bio-metrics-export-status {
+  margin: 0;
+}
+
+.bio-metrics-note.is-warn {
+  color: var(--bio-warn);
+}
+
+.bio-metrics-comparison {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+}
 `
