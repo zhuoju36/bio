@@ -1,0 +1,17 @@
+服务就绪：profile=arch-scheme；插件清单含日照=true
+PASS profile 是 arch-scheme  arch-scheme
+PASS profile 装配含 bio-plugin-sunlight
+PASS 存在「日照」Ribbon 页签
+PASS 右栏存在「日照参数」面板页签
+PASS 参数面板已挂载（含时刻滑块）
+PASS provider 已 build
+PASS DirectionalLight 存在且 castShadow  {"visible":true,"castShadow":true,"intensity":2.2,"position":[5520.982481970005,-98207.92450621443,49243.7033296184]}
+PASS 太阳球存在且可见（12:00 白天）  {"visible":true,"position":[0.050190293560694946,-0.8927911974092455,0.44766596057870744]}
+PASS 太阳轨迹有采样点且可见  samples=145
+PASS 阴影相机数值合理  {"left":-57499.99999999999,"right":57499.99999999999,"top":57499.99999999999,"bottom":-57499.99999999999,"near":30001.000000000015,"far":190001}
+PASS 拖滑块后 DirectionalLight 位置变化  [5520.982481970005,-98207.92450621443,49243.7033296184] → [90016.6736108912,-62840.82044154503,6946.204666131292]
+PASS 拖滑块后太阳球位置变化
+PASS 状态时刻更新为 480  480
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m1-sunlight.png
+PASS 无 pageerror  
+ALL_OK
