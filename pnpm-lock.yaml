@@ -32,6 +32,9 @@ importers:
       '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../../packages/bio-bundle
+      '@building-in-one/bio-bundle-addon-metrics':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-addon-metrics
       '@building-in-one/bio-bundle-addon-site':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-addon-site
@@ -98,6 +101,9 @@ importers:
       '@building-in-one/bio-plugin-ifc':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ifc
+      '@building-in-one/bio-plugin-metrics':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-metrics
       '@building-in-one/bio-plugin-python-sandbox':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-python-sandbox
@@ -200,6 +206,19 @@ importers:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+
+  packages/bio-bundle-addon-metrics:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-metrics':
+        specifier: workspace:*
+        version: link:../bio-plugin-metrics
+    devDependencies:
+      '@building-in-one/bio-bundle-arch-scheme':
+        specifier: workspace:*
+        version: link:../bio-bundle-arch-scheme
 
   packages/bio-bundle-addon-site:
     dependencies:
@@ -1127,6 +1146,7 @@ packages:
   glob@13.0.7:
     resolution: {integrity: sha512-wfsFgXQ8A3SEI9XGf7Nl3Y9l7ffSrGh7SUCT7vU/2CzYPep9kjxAn1S40F9OPKxAMGCVl7HtNlJhrCJUeUq83g==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}

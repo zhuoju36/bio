@@ -2,15 +2,17 @@
  * `@building-in-one/bio-plugin-metrics` —— 建筑方案经济技术指标核算插件的
  * **服务端半边**（[ADR-0067](../../../docs/adr/0067-arch-scheme-metrics.md) M0）。
  *
- * M0 的全部能力都是**零 DOM / 零 three / 零 fetch 的纯函数**：
+ * 计算内核（M0）与 M1 的采集/节流/看板全部是**零 DOM / 零 three / 零 fetch
+ * 的纯函数与纯 JS 模块**（看板只碰传入的 container，不 import three）：
  * `client/metrics/` 下的基底投影并集（正交多边形精确并集 + 非正交网格采样
  * 降级）、分层面积与计容、FAR/密度/限高汇总、以及显示格式化。它们既能在
  * 浏览器主线程里被 M1 的看板调用，也能在 Node 单测里直接跑同一份实现。
  *
  * 服务端没有任何可注册的东西：不注册服务、不注册 AI 工具、不开 HTTP 路由。
- * M0 也**不装配**到 profile / addon——这是 M1 的事。因此这里只导出稳定的契约
- * 常量与一个最小的合法 cordis 组件（`apply` 为空），避免装出一个"声称能算而
- * 其实没有"的假服务。
+ * M1 的「指标」页签 / 看板 / 节流重算都是**客户端**能力（`client/index.js`），
+ * 装配由官方 addon `@building-in-one/bio-bundle-addon-metrics` 负责（只叠到
+ * `arch-scheme`）。因此这里只导出稳定的契约常量与一个最小的合法 cordis 组件
+ * （`apply` 为空），避免装出一个"声称能算而其实没有"的假服务。
  *
  * 为什么仍保留一个合法的 cordis 组件（而不是把清单 entry 直接指向客户端目录）：
  * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并

@@ -1,4 +1,5 @@
 import { composeBundles } from '@building-in-one/bio-bundle'
+import { METRICS_ADDON } from '@building-in-one/bio-bundle-addon-metrics'
 import { SITE_ADDON } from '@building-in-one/bio-bundle-addon-site'
 import { SUNLIGHT_ADDON } from '@building-in-one/bio-bundle-addon-sunlight'
 import { ARCH_SCHEME_BUNDLE } from '@building-in-one/bio-bundle-arch-scheme'
@@ -356,14 +357,16 @@ export const CAD_ONLY_PROFILE: BioProfile = {
  * ADR-0064 M1 起，日照分析 `bio-plugin-sunlight` 作为**官方 addon**
  * （`@building-in-one/bio-bundle-addon-sunlight`）叠在 base 之后；ADR-0065 M0
  * 起，场地规划 `bio-plugin-site` 作为第二个官方 addon
- * （`@building-in-one/bio-bundle-addon-site`）叠在日照之后。为什么不是
+ * （`@building-in-one/bio-bundle-addon-site`）叠在日照之后；ADR-0067 M1
+ * 起，经济技术指标 `bio-plugin-metrics` 作为第三个官方 addon
+ * （`@building-in-one/bio-bundle-addon-metrics`）叠在场地之后。为什么不是
  * 塞进 base：`modeling`（纯三维建模）是独立装配，base 里的东西会随
  * `composeBundles({ base: ARCH_SCHEME_BUNDLE })` 自动出现在每个组合里；
  * addon 让"建筑专业能力"显式、可整体卸载，也让第三方 addon 走同一条路径。
  */
 const archSchemeComposition = composeBundles({
   base: ARCH_SCHEME_BUNDLE,
-  addons: [SUNLIGHT_ADDON, SITE_ADDON],
+  addons: [SUNLIGHT_ADDON, SITE_ADDON, METRICS_ADDON],
 })
 const archSchemeProfile = archSchemeComposition.profile
 
@@ -406,16 +409,17 @@ const CAD3D_LAYER = {
  *
  * 为什么不再 `...ARCH_SCHEME_PROFILE` 浅拷贝：`arch-scheme` 是"建筑方案"专业，
  * 它的 addon 层（ADR-0064 M1 起的日照分析 `bio-plugin-sunlight`、ADR-0065 M0
- * 起的场地规划 `bio-plugin-site`，以及后续的建筑专用能力）会挂在 **arch-scheme
+ * 起的场地规划 `bio-plugin-site`、ADR-0067 M1 起的经济技术指标
+ * `bio-plugin-metrics`，以及后续的建筑专用能力）会挂在 **arch-scheme
  * 的装配**上。如果 `modeling` 继续浅拷贝它，每加一个建筑专业 addon 都会
  * **自动泄漏**到纯三维建模工作台——用户只是想要一个建模器，却多出日照页签/
  * 气象城市库/建筑规范判定/场地经纬度与真北。
  *
  * 因此这里显式列出层：AI → 命令运行时 → 三维视口 → 三维 CAD。插件/能力
  * 与 `arch-scheme` 的 **base** 逐字段一致，但**组合来源不同**：arch-scheme 的
- * addon（日照分析、场地规划）不会自动进入这里；将来建模工作台需要什么，必须
- * 在本数组里显式加一行。`profile-bundle.test.ts` 用真实 addon 钉住"addon 不
- * 泄漏到 modeling"。
+ * addon（日照分析、场地规划、经济技术指标）不会自动进入这里；将来建模工作台
+ * 需要什么，必须在本数组里显式加一行。`profile-bundle.test.ts` 用真实 addon
+ * 钉住"addon 不泄漏到 modeling"。
  *
  * 若以后需要独立版本节奏，再抽成 `bio-bundle-modeling`（本轮不做，避免为
  * 一个空 bundle 改装配契约）。
@@ -424,7 +428,7 @@ export const MODELING_PROFILE: BioProfile = {
   id: 'modeling',
   name: '三维建模',
   description:
-    '纯三维建模：AI + 三维 CAD；与建筑方案的 base 一致，不含日照/场地等建筑专业 addon',
+    '纯三维建模：AI + 三维 CAD；与建筑方案的 base 一致，不含日照/场地/指标等建筑专业 addon',
   layers: [AI_LAYER, COMMAND_LAYER, VIEWPORT_LAYER, CAD3D_LAYER],
 }
 

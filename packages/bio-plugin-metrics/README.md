@@ -1,19 +1,17 @@
 # `@building-in-one/bio-plugin-metrics`
 
-建筑方案经济技术指标实时核算插件（[ADR-0067](../../docs/adr/0067-arch-scheme-metrics.md)
-**M0：纯核算引擎与单测**）。
+建筑方案经济技术指标实时核算插件（[ADR-0067](../../docs/adr/0067-arch-scheme-metrics.md)）。
 
-M0 只交付**零 DOM / 零 three / 零 fetch 的纯函数内核**与解析对照单测：建筑基底
-投影并集（正交精确 / 非正交降级）、分层面积与计容、FAR / 建筑密度 / 限高汇总、
-以及展示格式化。Ribbon、面板、AI 工具、快照与导出都是 M1/M2 的事，本包 M0
-**不装配**到任何 profile / addon，也**不新增 AI 工具**（`check:ai-tools` 保持
+| 里程碑 | 交付 | 状态 |
+|---|---|---|
+| **M0** | 零 DOM / 零 three / 零 fetch 的纯函数内核：基底投影并集（正交精确 / 非正交降级）、分层面积与计容、FAR / 建筑密度 / 限高汇总、展示格式化 | 已完成 |
+| **M1** | 「指标」Ribbon 页签（`order: 93`）、三条命令、实时 KPI 看板面板、`sceneMesh` + `site.context.v1` 300 ms 节流重算、`window.__bioMetrics` 验收钩子 | 本文档 |
+| **M2** | 指标快照比选、CSV / Markdown / HTML 导出、`metrics.*` AI 只读工具 | 未开始 |
+
+M0 的引擎**不装配**、不加工具；M1 只通过官方 addon 叠加到 `arch-scheme`
+（`@building-in-one/bio-bundle-addon-metrics`），`modeling` / `cad-only` /
+`struct` / `bim` 都不装。M1 仍然**不新增 AI 工具**（`check:ai-tools` 保持
 290 工具 / 18 主题）。
-
-## 装到哪（M1 再做）
-
-计划**只**通过官方 addon 叠加到 `arch-scheme`；`modeling`、`cad-only`、`struct`、
-`bim` 都不装。M0 没有 `examples/bio-demo-web/src/profiles.ts` 改动，也没有
-`bundle.json`。
 
 ## 提供什么（M0）
 
@@ -24,6 +22,11 @@ M0 只交付**零 DOM / 零 three / 零 fetch 的纯函数内核**与解析对�
 | `client/metrics/metrics-engine.js` | 汇总、分业态、FAR / 密度 / 限高与超限 warnings、口径字段 |
 | `client/metrics/format.js` | `formatArea` / `formatFar` / `formatPercent` / `formatHeight`（`null` → `—`） |
 | `client/metrics/index.js` | 上述公开 API 的唯一入口（M1 只 import 它） |
+| `client/metrics-input.js` | M1 采集器：`sceneMesh()` → 建筑输入（AABB 矩形 / 高度 / 跳过 warning）、`SiteContext` → `site` 输入 |
+| `client/metrics-live.js` | M1 实时控制器：300 ms 节流合并、状态快照、订阅生命周期 |
+| `client/metrics-dashboard.js` | M1 看板面板：KPI / 分业态 / 约束与超限 / 口径脚注 / `data-role` 钩子 |
+| `client/metrics-styles.js` | 看板样式（全部 `var(--bio-*)` token） |
+| `client/index.js` | M1 装配：Ribbon 页签 / 三条命令 / 面板 / `window.__bioMetrics` |
 
 输入长度一律 **mm**、面积 **mm²**；引擎输出面积 **m²**（`mm² / 1e6`），结果带
 `lengthUnit: 'mm'` / `areaUnit: 'm2'` 口径字段。
@@ -133,17 +136,68 @@ import {
 - `methods.exact` 只有在"基底并集正交精确 + 无估算建筑 + 基底完整"时才为 `true`；
 - 任一非法建筑 → 整单 `{ ok:false, reason }`，reason 带建筑 id，不静默丢弃。
 
-## 已知限制（M0 未做）
+## M1：Ribbon / 实时 KPI 看板 / 节流重算
 
-- **无** Ribbon 页签、指标面板、KPI 状态灯、超限高亮；
+| 贡献 | 内容 |
+|---|---|
+| Ribbon 页签 | `metrics`「指标」，`order: 93`（场地 92 之后、日照 95 之前） |
+| 命令 | `metrics.dashboard`（打开看板）/ `metrics.recompute`（立即重算，标题带 `FAR 2.60`）/ `metrics.export`（M1 只给"M2 提供"提示，**不发假文件**） |
+| 面板 | `bio-plugin-metrics.dashboard`（右栏 `analysis` 段）：汇总 / 分业态 / 约束与超限 / 口径脚注 |
+| 实时输入 | `api.viewport.onSceneMeshChange` + `api.services('site.context.v1')` |
+| 验收钩子 | `window.__bioMetrics = { state, lastResult, recompute }`（卸载摘除） |
+
+### 输入采集口径（`client/metrics-input.js`）
+
+```text
+每个 sceneMesh body（世界坐标三角网格）
+  → 顶点 XY 轴对齐包围盒（AABB）→ 4 点矩形        ← 基底（估算！）
+  → maxZ - minZ（mm）                            ← 高度（精确）
+  → useType = '未分类'                            ← 不猜业态
+```
+
+- **退化/零面积 body 跳过并记 warning**：`positions` 缺失/长度非法、非有限坐标、
+  XY 包围盒面积为 0、`maxZ - minZ ≤ 0`；
+- 单位：快照 `lengthUnit` 为 `mm` / `m`（换算成 mm），其它单位拒绝（不猜比例尺）；
+- 场地：`siteBoundary.netArea`（mm²）+ `constraints.maxFar / maxDensity / maxHeight`
+  原样交给引擎；没有服务或没有 `netArea` → `site` 不传，引擎给 `unbound`；
+- 面板脚注**必须**写"建筑轮廓取自包围盒（估算）"与"净用地来源：场地/未绑定"，
+  并原样展示引擎的 `methods.exact`（M1 恒为 `false`，因为面积走 `estimated`）。
+
+### 节流（`client/metrics-live.js`）
+
+- 任一输入变化 → 开一个 **300 ms** 窗口，尾沿执行**一次**合并重算；
+  窗口内的后续变化只合并（不叠加定时器、不排队第二次）；
+- 重算读取执行那一刻的最新快照，所以"拖体块"只得到一次跟手结果；
+- 「立即重算」命令**立即**执行并取消 pending（不重复算两次）；
+- ADR M1 验收"1 秒内刷新"远宽于 300 ms，单测用真实计时钉住（实测约 300 ms）；
+- **面板关闭** (`deactivate`) 取消 pending + 退订两个来源；**插件卸载**
+  (`dispose`) 之后任何变化都不再重算。
+
+### 不显示 0 假值
+
+`api.viewport` 缺失 / `sceneMesh()` 为 `null` / `meshes` 为空 / 全部 body 退化 →
+状态分别为 `no-viewport` / `no-mesh`，**`result` 为 null**，面板数值格一律 `—`
+并给出可读原因；只有至少一个建筑算成功才进入 `ready`。未绑定用地时 FAR/密度是
+`—`（灰灯"未绑定用地红线"），不是 `0.00`。
+
+### 稳定钩子
+
+`data-role`：`metrics-summary`、`metrics-far`、`metrics-density`、`metrics-status`、
+`metrics-by-use`、`metrics-warnings`、`metrics-source-note`（另有
+`metrics-gross` / `metrics-counted` / `metrics-base` / `metrics-max-height` /
+`metrics-building-count` / `metrics-notice` / `metrics-limit-*`）。
+
+## 已知限制（M1 未做）
+
+- **基底是包围盒估算**：旋转/异形体块会被 AABB 放大；没有接 `bio-plugin-arch-mass`
+  （ADR-0066）的逐层精确切片，也没有真实轮廓提取；
+- **无** 快照比选、CSV / Markdown / HTML 导出（`metrics.export` 只提示 M2 提供）；
 - **无** `metrics.*` AI 工具（工具面不变）；
-- **无** profile / addon 装配（M1）；
-- **无** 指标快照比选、CSV / Markdown / HTML 导出（M2）；
-- **未** 连接 `bio-plugin-arch-mass`（ADR-0066 尚未实现）：M0 只能消费调用方
-  传入的逐层面积；没有逐层数据时如实走 `estimated` 降级口径；
-- 非正交轮廓的并集是采样估算，且 `polygonsOverlap` 对非正交输入不做精确判定；
-- 不校验多边形自交；M0 假定输入轮廓来自已校验的体块 / 红线；
-- 未做真机验收（M0 没有 UI）。
+- **业态一律「未分类」**：sceneMesh 没有业态语义，M1 不推断；
+- 场地服务只在发布/撤销时推送；外部直接改文档不经过服务，不会自动刷新（与
+  `bio-plugin-site` 的 M2 联动口径一致）；
+- 非正交轮廓的并集是采样估算（M1 的 AABB 矩形恒正交，所以实际走精确并集）；
+- 未做真机（浏览器）验收：本轮以 `pnpm run test` 的装配/面板/节流测试为准。
 
 ## 门禁
 
@@ -151,5 +205,5 @@ import {
 pnpm run build       # tsc -b，含本包
 pnpm run typecheck   # 含 packages/bio-plugin-metrics/tsconfig.test.json
 pnpm run test        # node --test，含 client/test/*.test.js
-pnpm run check:ai-tools  # 保持 290 工具 / 18 主题（M0 不加工具）
+pnpm run check:ai-tools  # 保持 290 工具 / 18 主题（M1 不加工具）
 ```
