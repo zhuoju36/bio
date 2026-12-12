@@ -53,6 +53,10 @@ import {
 } from '/vendor/bio-ui/index.js'
 
 import { subscribeLocale, t } from '@building-in-one/bio-i18n'
+// M0（ADR-0064 §3）：主三维视口与外部插件（日照 M1）之间的唯一桥。浏览器经
+// 页面 importmap 解析为 `/vendor/bio-viewport/index.js`，与 CAD3D 用的是**同一份**
+// 内核构建产物——不能出现两个 `createViewportService` 实例。
+import { createViewportService } from '@building-in-one/bio-viewport'
 
 import {
   modelSettings,
@@ -253,10 +257,27 @@ const commandService = createCommandService()
 // 调试/验收钩子：与 `window.__draftViewportApi` 同一约定，不给插件 API 增加私有入口。
 window.__bioCommands = commandService
 
+/**
+ * 视口服务（M0，ADR-0064 §3）：**宿主级单例**。
+ *
+ * 为什么在宿主建而不是让 CAD3D 自己建：消费者（M1 的日照插件）可能比
+ * `bio-plugin-cad3d` 先 apply；服务负责"先注册后 attach"的排队，宿主只负责
+ * 建实例并挂到 facade。CAD3D 在 `createViewportHost()` 成功后 `attachHost()`。
+ *
+ * 旧宿主（没有这个字段）里插件必须按 `api.viewport !== undefined` 降级，
+ * 所以它是 facade 上的**可选**字段（见 `ClientPluginApi.viewport`）。
+ */
+const viewportService = createViewportService()
+// 验收钩子：与 `window.__bioCommands` 同一约定（M1 的真机验收要直接读快照）。
+window.__bioViewport = viewportService
+
 const api = {
   shell,
   tools: clientTools,
   commands: commandService,
+  // M0：主三维视口服务（可选契约）。没有 CAD3D 的 profile 里它存在但没有
+  // 宿主附着——插件应读 `api.viewport.attached`，而不是假设视口一定在。
+  viewport: viewportService,
   // 统一的 `<style>` 注入（P0）。客户端插件是服务端原样下发的浏览器模块，
   // 不能 import bio-ui；注入器因此经由 facade 暴露，插件只管传稳定 id + CSS，
   // 由 bio-ui 保证同一文档只插一次、卸载语义一致。

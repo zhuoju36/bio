@@ -15,6 +15,8 @@
  *    （`colorbar.ts`）、HUD/toast/右键菜单浮层宿主（`overlay.ts`）；
  *  - 对象捕捉（osnap）通用内核（`snap.ts`）：候选契约、屏幕最近命中、
  *    类型开关/半径、网格吸附与中文类型名；
+ *  - M0（ADR-0064）：只读三角网格快照契约与多来源注册表（`scene-mesh.ts`，
+ *    零 three 依赖）、先注册后 attach 的视口服务（`viewport-service.ts`）；
  *  - 契约错误类（重复 provider id、已销毁、非法交互模式）。
  *
  * 边界：本包是内核，不 import `bio-ui`、任何 `bio-plugin-*` 或领域模型；
@@ -367,6 +369,32 @@ export {
   createToastSlot,
   normalizeTone,
 } from './overlay.ts'
+
+/* ── M0：只读三角网格快照 + 视口服务（ADR-0064）────────────────────────── */
+
+/**
+ * 日照/声学这类**分析插件**要拿"当前视口真实渲染的三角网格"，但不能反向
+ * import 几何生产方（`bio-plugin-cad3d`）。于是把这条跨插件通道抽成纯数据
+ * 契约（`scene-mesh.ts`，零 three 依赖）与生命周期桥
+ * （`viewport-service.ts`，只转发 provider 增删）。
+ *
+ * M0 只有"一个来源（CAD3D 实体）→ 一个消费者（未来的日照插件）"，但注册表
+ * 与视口服务从一开始就按"先注册后 attach / 多来源合并"设计，M1 不需要改契约。
+ */
+export type {
+  SceneMeshChange,
+  SceneMeshChangeKind,
+  SceneMeshEntry,
+  SceneMeshRegistry,
+  SceneMeshSnapshot,
+  SceneMeshSource,
+} from './scene-mesh.ts'
+
+export { SCENE_MESH_CHANGE_KINDS, createSceneMeshRegistry } from './scene-mesh.ts'
+
+export type { ViewportHostPort, ViewportService } from './viewport-service.ts'
+
+export { createViewportService } from './viewport-service.ts'
 
 /* ── 对象捕捉（osnap）通用内核 ─────────────────────────────────────────── */
 
