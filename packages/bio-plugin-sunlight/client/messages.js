@@ -65,6 +65,8 @@ export const sunlightMessages = {
     // ── 降级提示 ───────────────────────────────────────────────
     'sunlight.viewport-missing': '三维视口未就绪：当前宿主没有 api.viewport，日照阴影不会出现在视口里。',
     'sunlight.viewport-waiting': '三维视口还没有宿主：阴影与太阳轨迹会在三维视口创建后自动出现。',
+    'sunlight.empty-scene':
+      '当前场景还没有模型：太阳轨迹要按模型尺寸定位，加载模型后才会显示（阴影仍按默认尺度工作）。',
     'sunlight.tab-missing': '当前宿主没有功能区页签 API（registerRibbonTab），日照页签无法显示。',
     'sunlight.command-missing': '当前宿主没有功能区（registerRibbonCommand），日照命令无法注册。',
     'sunlight.command-needs-viewport': '三维视口未就绪：没有 api.viewport 时无法把太阳光与轨迹加进场景。',
@@ -118,6 +120,8 @@ export const sunlightMessages = {
 
     'sunlight.viewport-missing': '3D viewport is not ready: this host has no api.viewport, so sunlight shadows cannot be shown.',
     'sunlight.viewport-waiting': 'The 3D viewport has no host yet; shadows and the sun path appear once it is created.',
+    'sunlight.empty-scene':
+      'No model in the scene yet: the sun path is sized from the model, so it appears only after a model is loaded.',
     'sunlight.tab-missing': 'This host has no ribbon tab API (registerRibbonTab); the Sunlight tab cannot be shown.',
     'sunlight.command-missing': 'This host has no ribbon (registerRibbonCommand); sunlight commands cannot be registered.',
     'sunlight.command-needs-viewport': '3D viewport is not ready: without api.viewport the sun light and path cannot be added to the scene.',
