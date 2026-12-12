@@ -6155,6 +6155,80 @@ export default {
       return { ok: true, patches, faceColors: color }
     }
 
+    /** OffsetSrf / Shell 共享标量执行入口（P363 命令行提示使用）。 */
+    async function applySurfaceScalarEdit(scalarKind, objectId, value) {
+      const current = geoSession.getState()
+      const reason = surfaceEditReason(current, session.getState(), 'scalar')
+      if (reason !== null) return { ok: false, message: reason }
+      const currentObject = findObject(current.document, objectId)
+      if (currentObject === undefined) {
+        return { ok: false, message: '目标曲面已失效，请重新选择曲面。' }
+      }
+      const chain = await surfaceSession.chainSteps(currentObject.id)
+      if (chain.ok !== true) return chain
+      const isOffset = scalarKind === 'surface-offset'
+      const steps = isOffset
+        ? [...chain.steps, { type: 'offset', distance: value }]
+        : [...chain.steps, { type: 'shell', thickness: value }]
+      const labelKey = isOffset ? 'offset-srf' : 'shell'
+      const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS[labelKey])
+      if (preview.ok !== true) return preview
+      const payload = isOffset
+        ? buildOffsetSurfacePayload(currentObject.id, value)
+        : buildShellSurfacePayload(currentObject.id, value)
+      if (payload.ok !== true) return payload
+      const created = await geoSession.create(payload.payload)
+      if (created.ok !== true) return created
+      if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+      const result = preview.result ?? {}
+      const detail = isOffset
+        ? Number.isFinite(result.area)
+          ? `，面积 ${formatArea(result.area)}`
+          : ''
+        : Number.isFinite(result.volume)
+          ? `，体积 ${formatVolume(result.volume)}`
+          : ''
+      notify(
+        `已${isOffset ? '偏移' : '加厚'} ${currentObject.id} → ${isOffset ? 'offset-surface' : 'shell-surface'} ${String(created.id)}${detail}；来源保留，一条 undo。`,
+        'info',
+      )
+      return { ok: true, id: created.id, payload: payload.payload }
+    }
+
+    extraPromptSession = createGeoExtraPromptSession({
+      getGeoState: () => geoSession.getState(),
+      getSdfState: () => sdfSession.getState(),
+      getCPlane: () => activeCPlane,
+      resolveCurveTarget: () => {
+        const target = curveEditTargets(1, 'offset')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        return { ok: true, object: target.objects[0] }
+      },
+      createGeoObject: (spec) => geoSession.create(spec),
+      resolveSurfaceTarget: () => {
+        const target = requiredSurfaceObjects('scalar')
+        if (target.error !== undefined) return { error: target.error }
+        const object = target.objects[0]
+        if (object === undefined) return { error: '曲面目标已失效，请重新选择曲面。' }
+        return { object }
+      },
+      applySurfaceScalar: (scalarKind, objectId, value) =>
+        applySurfaceScalarEdit(scalarKind, objectId, value),
+      sdfSession,
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+    })
+
     const surfaceActions = {
       sew: async () => {
         const target = requiredSurfaceObjects('sew')
@@ -6378,79 +6452,7 @@ export default {
         return { ok: true, id: trimmed.id, source }
       },
 
-      /** OffsetSrf / Shell 共享标量执行入口（P363 命令行提示使用）。 */
-      async function applySurfaceScalarEdit(scalarKind, objectId, value) {
-        const current = geoSession.getState()
-        const reason = surfaceEditReason(current, session.getState(), 'scalar')
-        if (reason !== null) return { ok: false, message: reason }
-        const currentObject = findObject(current.document, objectId)
-        if (currentObject === undefined) {
-          return { ok: false, message: '目标曲面已失效，请重新选择曲面。' }
-        }
-        const chain = await surfaceSession.chainSteps(currentObject.id)
-        if (chain.ok !== true) return chain
-        const isOffset = scalarKind === 'surface-offset'
-        const steps = isOffset
-          ? [...chain.steps, { type: 'offset', distance: value }]
-          : [...chain.steps, { type: 'shell', thickness: value }]
-        const labelKey = isOffset ? 'offset-srf' : 'shell'
-        const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS[labelKey])
-        if (preview.ok !== true) return preview
-        const payload = isOffset
-          ? buildOffsetSurfacePayload(currentObject.id, value)
-          : buildShellSurfacePayload(currentObject.id, value)
-        if (payload.ok !== true) return payload
-        const created = await geoSession.create(payload.payload)
-        if (created.ok !== true) return created
-        if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
-        const result = preview.result ?? {}
-        const detail = isOffset
-          ? Number.isFinite(result.area)
-            ? `，面积 ${formatArea(result.area)}`
-            : ''
-          : Number.isFinite(result.volume)
-            ? `，体积 ${formatVolume(result.volume)}`
-            : ''
-        notify(
-          `已${isOffset ? '偏移' : '加厚'} ${currentObject.id} → ${isOffset ? 'offset-surface' : 'shell-surface'} ${String(created.id)}${detail}；来源保留，一条 undo。`,
-          'info',
-        )
-        return { ok: true, id: created.id, payload: payload.payload }
-      }
 
-      extraPromptSession = createGeoExtraPromptSession({
-        getGeoState: () => geoSession.getState(),
-        getSdfState: () => sdfSession.getState(),
-        getCPlane: () => activeCPlane,
-        resolveCurveTarget: () => {
-          const target = curveEditTargets(1, 'offset')
-          if (target.error !== undefined) return { ok: false, message: target.error }
-          return { ok: true, object: target.objects[0] }
-        },
-        createGeoObject: (spec) => geoSession.create(spec),
-        resolveSurfaceTarget: () => {
-          const target = requiredSurfaceObjects('scalar')
-          if (target.error !== undefined) return { error: target.error }
-          const object = target.objects[0]
-          if (object === undefined) return { error: '曲面目标已失效，请重新选择曲面。' }
-          return { object }
-        },
-        applySurfaceScalar: (scalarKind, objectId, value) =>
-          applySurfaceScalarEdit(scalarKind, objectId, value),
-        sdfSession,
-        setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
-        clearPrompt: () => commandDock?.clearPrompt?.(),
-        notify,
-        record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
-        refreshRibbon: () => api.refreshRibbon?.(),
-        isCommandToken: (text) => {
-          try {
-            return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
-          } catch {
-            return false
-          }
-        },
-      })
 
       offsetSrf: () => extraPromptSession.start('surface-offset'),
 
