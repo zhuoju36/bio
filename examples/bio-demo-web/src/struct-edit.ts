@@ -126,7 +126,6 @@ import type {
   LocalAxes,
   SupportPreset,
   SurfaceBehavior,
-  SurfaceCorners,
   TaperStationV8,
 } from '@building-in-one/bio-struct-analysis'
 import {
@@ -1494,32 +1493,64 @@ function surfaceSectionThicknessIssue(
   )
 }
 
-/**
- * 解析并校验 `member` 定义。**一次收集全部问题**，不在第一条就返回。
- *
- * 这是 `action:'create'` 的完整定义入口；`action:'update'` 走
- * {@link parseMemberUpdate}（缺键保持原值、`null` 清空）。
- */
-function parseMemberDefinition(
-  raw: unknown,
-  document: ProjectDocumentV8,
-): { readonly ok: true; readonly definition: Omit<CoordinateMemberV8, 'id'>; readonly points: readonly [Point3, Point3] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
-  const issues: StructEditIssue[] = []
-  if (!isRecord(raw)) {
-    return {
-      ok: false,
-      issues: [
-        issue(
-          'member-invalid',
-          `缺少 member 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
-            '{"action":"create","member":{"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}；' +
-            '面构件形如 {"kind":"surface","corners":[[0,0,0],[4,0,0],[4,3,0],[0,3,0]],"sectionId":11,"materialId":1}。',
-          'member',
-        ),
-      ],
-    }
+function parseFramePairCoords(
+  rawPoints: unknown,
+  issues: StructEditIssue[],
+  fieldBase = 'member.points',
+): readonly [Point3, Point3] | undefined {
+  if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
+    issues.push(
+      issue(
+        'member-points-invalid',
+        `框架构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
+        fieldBase,
+      ),
+    )
+    return undefined
   }
+  const first: unknown = rawPoints[0]
+  const second: unknown = rawPoints[1]
+  if (!isPoint3(first)) {
+    issues.push(
+      issue(
+        'member-points-invalid',
+        `起点 ${describeValue(first)} 不是 3 个有限数（米）。`,
+        `${fieldBase}[0]`,
+      ),
+    )
+  }
+  if (!isPoint3(second)) {
+    issues.push(
+      issue(
+        'member-points-invalid',
+        `终点 ${describeValue(second)} 不是 3 个有限数（米）。`,
+        `${fieldBase}[1]`,
+      ),
+    )
+  }
+  if (isPoint3(first) && isPoint3(second)) {
+    if (nodeKey(first) === nodeKey(second)) {
+      issues.push(
+        issue(
+          'member-zero-length',
+          `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
+            `同一节点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
+            '请点两个不同的位置，或先改用「节点」放置锚点。',
+          fieldBase,
+        ),
+      )
+      return undefined
+    }
+    return [first, second]
+  }
+  return undefined
+}
 
+/** 校验可点画构件种类（不在 list 里时收集 `member-kind-invalid`）。 */
+function parseDrawableKind(
+  raw: Record<string, unknown>,
+  issues: StructEditIssue[],
+): (typeof DRAWABLE_MEMBER_KINDS)[number] | undefined {
   const kind = raw['kind']
   if (typeof kind !== 'string' || !(DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)) {
     issues.push(
@@ -1531,122 +1562,35 @@ function parseMemberDefinition(
         'member.kind',
       ),
     )
+    return undefined
   }
-  const validKind: MemberKindV7 | undefined =
-    typeof kind === 'string' && (DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)
-      ? (kind as MemberKindV7)
-      : undefined
-  const isSurface = validKind === 'surface'
+  return kind as (typeof DRAWABLE_MEMBER_KINDS)[number]
+}
 
-  // ── 几何：框架 = 恰好两个端点；面 = 3 / 4 个角点（corners，可选 points 别名）──
-  let points: readonly [Point3, Point3] | undefined
-  let corners: readonly Point3[] | undefined
-  if (isSurface) {
-    const rawPoints = raw['points']
-    // 面构件的 AI / 脚本入口用 `points` 传 3 / 4 个角点（工具参数就叫 points）；
-    // 文档层的 `points` 是两个锚点。两种写法都接受，但只要一个 3 / 4 角点来源。
-    const rawCorners = hasOwn(raw, 'corners')
-      ? raw['corners']
-      : Array.isArray(rawPoints) && (rawPoints.length === 3 || rawPoints.length === 4)
-        ? rawPoints
-        : undefined
-    if (rawCorners === undefined) {
-      issues.push(
-        issue(
-          'member-corners-missing',
-          `面构件必须有 3 或 4 个角点 corners（沿周边顺序，每个 [x, y, z]，米）：` +
-            '3 个 → 三角面（shell3 / plate3 / membrane3），4 个 → 四角面（shell4 / plate4 / membrane4）。' +
-            `实际 corners=${describeValue(raw['corners'])}、points=${describeValue(rawPoints)}。`,
-          'member.corners',
-        ),
-      )
-    } else {
-      corners = parseSurfaceCorners(rawCorners, memberLabel(undefined, 'surface'), issues)
-      if (corners !== undefined) points = surfaceAnchorsOf(corners)
-    }
-    // 同时给了两个锚点（文档层 `points`）时校验它与 corners 同口径，避免"两份几何各说各话"。
-    if (
-      hasOwn(raw, 'points') &&
-      Array.isArray(raw['points']) &&
-      rawCornerSourceIsCornersField(raw) &&
-      (raw['points'].length === 2 || raw['points'].length === 3 || raw['points'].length === 4)
-    ) {
-      const explicit = raw['points']
-      if (explicit.length === 2) {
-        const first = explicit[0]
-        const second = explicit[1]
-        if (
-          corners !== undefined &&
-          isPoint3(first) &&
-          isPoint3(second) &&
-          points !== undefined &&
-          (nodeKey(first) !== nodeKey(points[0]) || nodeKey(second) !== nodeKey(points[1]))
-        ) {
-          issues.push(
-            issue(
-              'member-corners-inconsistent',
-              `面构件的 points 与 corners 不一致：points 首点为 ${formatSurfacePoint(first)}、` +
-                `末点为 ${formatSurfacePoint(second)}，而契约要求 points[0]=corners[0]、points[last]=corners[2]。` +
-                'points 是从 corners 派生的锚点，不需要也不能单独指定；请只给 corners。',
-              'member.points',
-            ),
-          )
-        }
-      }
-    }
-  } else if (validKind === 'frame' || validKind === 'cable') {
-    const rawPoints = raw['points']
-    if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
-      issues.push(
-        issue(
-          'member-points-invalid',
-          `框架构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
-          'member.points',
-        ),
-      )
-    } else {
-      const first: unknown = rawPoints[0]
-      const second: unknown = rawPoints[1]
-      if (!isPoint3(first)) {
-        issues.push(
-          issue(
-            'member-points-invalid',
-            `起点 ${describeValue(first)} 不是 3 个有限数（米）。`,
-            'member.points[0]',
-          ),
-        )
-      }
-      if (!isPoint3(second)) {
-        issues.push(
-          issue(
-            'member-points-invalid',
-            `终点 ${describeValue(second)} 不是 3 个有限数（米）。`,
-            'member.points[1]',
-          ),
-        )
-      }
-      if (isPoint3(first) && isPoint3(second)) {
-        if (nodeKey(first) === nodeKey(second)) {
-          issues.push(
-            issue(
-              'member-zero-length',
-              `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
-                `同一节点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
-                '请点两个不同的位置，或先改用「节点」放置锚点。',
-              'member.points',
-            ),
-          )
-        } else {
-          points = [first, second]
-        }
-      }
-    }
-  } else if (raw['points'] !== undefined) {
-    // kind 已非法：不再按任何一种几何解释 points，避免叠加误导性的第二个错误。
+/** 直接按已解析节点坐标校验构件几何（不经 v6 `points / corners / vertices` 投影）。 */
+function validateDrawableGeometryCoords(
+  kind: MemberKindV7,
+  coords: readonly Point3[],
+  fieldBase: string,
+  issues: StructEditIssue[],
+): boolean {
+  if (kind === 'surface') {
+    return parseSurfaceCorners(coords, memberLabel(undefined, 'surface'), issues, fieldBase) !== undefined
   }
+  if (kind === 'frame' || kind === 'cable') {
+    return parseFramePairCoords(coords, issues, fieldBase) !== undefined
+  }
+  return false
+}
 
-  // 旧客户端 / 脚本仍可能带 materialId（v7 的字段）：显式拒绝，不静默忽略——
-  // 静默忽略会让用户以为"同形状换材料"生效了，实际材料来自已有截面的 part。
+/** 校验并提取构件属性（截面 / 名称 / beta / offsets / releases / segments / surface / prestrain）。 */
+function parseMemberAttributes(
+  raw: Record<string, unknown>,
+  validKind: MemberKindV7 | undefined,
+  surfaceCornerCount: number | undefined,
+  document: ProjectDocumentV8,
+  issues: StructEditIssue[],
+): Omit<MemberV8Definition, 'joints'> | undefined {
   if (hasOwn(raw, 'materialId')) {
     issues.push(
       issue(
@@ -1659,11 +1603,6 @@ function parseMemberDefinition(
     )
   }
 
-  // ── 截面：按构件类别解析到对应集合（v8 三族）────────────────────────
-  //
-  // v8 构件**没有 materialId**：材料由截面的 parts（solid 由 SolidSection）
-  // 承载，构件只给 sectionId（字符串）。引用到另一族截面算悬空——那一定是
-  // "把面截面挂到了框架构件上"之类的错，必须在编辑入口暴露。
   const sectionId = raw['sectionId']
   const sectionFamily: 'frame' | 'surface' | 'solid' | 'cable' | undefined =
     validKind === 'surface'
@@ -1756,7 +1695,6 @@ function parseMemberDefinition(
       surfaceSection = document.surfaceSections.find((candidate) => candidate.id === sectionId)
     }
   } else if (
-    // kind 非法时只查 id 是否存在；类别正确性等 kind 修好后再判。
     !(['frame', 'surface', 'solid', 'cable'] as const).some((family) =>
       sectionCollections[family].some((candidate) => candidate.id === sectionId),
     )
@@ -1781,8 +1719,6 @@ function parseMemberDefinition(
     )
   }
 
-  // beta / offsets / releases / segments 只对杆件有意义；校验器对"面 + 这些字段"
-  // 的规则必须只有一处口径，所以照旧传 validKind 进去（面构件给这些字段会显式报错）。
   const betaField = parseBetaField(raw, undefined, validKind, issues)
   const offsetsField = parseOffsetsField(raw, undefined, validKind, issues)
   const releasesField = parseReleasesField(raw, undefined, validKind, issues)
@@ -1790,14 +1726,13 @@ function parseMemberDefinition(
   const surfaceField = parseSurfaceField(raw, undefined, validKind, issues)
   const prestrainField = parsePrestrainField(raw, undefined, validKind, issues)
 
-  // 面行为：缺省 shell；三角面不允许 none（45° 屈服线按矩形四边推导）。
   let behavior: SurfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
   if (surfaceField.kind === 'value' && surfaceField.value.behavior !== undefined) {
     behavior = surfaceField.value.behavior
   }
-  if (isSurface && corners !== undefined) {
+  if (validKind === 'surface') {
     const subject = memberLabel(undefined, 'surface')
-    if (corners.length === 3 && behavior === 'none') {
+    if (surfaceCornerCount === 3 && behavior === 'none') {
       issues.push(
         issue(
           'member-corners-triangle-behavior-unsupported',
@@ -1809,30 +1744,16 @@ function parseMemberDefinition(
       )
     }
     if (surfaceSection !== undefined) {
-      surfaceSectionThicknessIssue(
-        surfaceSection,
-        subject,
-        behavior,
-        issues,
-      )
+      surfaceSectionThicknessIssue(surfaceSection, subject, behavior, issues)
     }
   }
 
-  if (
-    issues.length > 0 ||
-    points === undefined ||
-    validKind === undefined ||
-    typeof sectionId !== 'string' ||
-    sectionId.length === 0
-  ) {
-    return { ok: false, issues }
+  if (issues.length > 0 || validKind === undefined || typeof sectionId !== 'string' || sectionId.length === 0) {
+    return undefined
   }
-
-  const definition: Omit<CoordinateMemberV8, 'id'> = {
+  return {
     kind: validKind,
-    points,
     sectionId,
-    ...(corners === undefined ? {} : { corners: corners as SurfaceCorners }),
     ...(surfaceField.kind === 'value' ? { surface: surfaceField.value } : {}),
     ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
     ...(betaField.kind === 'value' ? { beta: betaField.value } : {}),
@@ -1841,7 +1762,148 @@ function parseMemberDefinition(
     ...(segmentsField.kind === 'value' ? { segments: segmentsField.value } : {}),
     ...(prestrainField.kind === 'value' ? { prestrain: prestrainField.value } : {}),
   }
-  return { ok: true, definition, points }
+}
+
+/** 更新几何时直接校验节点坐标与截面/行为耦合（不拼回 v6 构件再调 `parseMemberDefinition`）。 */
+function validateMemberGeometryUpdate(
+  previous: DocumentMemberV8,
+  patch: Record<string, unknown>,
+  document: ProjectDocumentV8,
+  coords: readonly Point3[],
+  fieldBase: string,
+): readonly StructEditIssue[] {
+  const issues: StructEditIssue[] = []
+  if (!(DRAWABLE_MEMBER_KINDS as readonly string[]).includes(previous.kind)) {
+    issues.push(
+      issue(
+        'member-kind-invalid',
+        `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(previous.kind)}。`,
+        'member.kind',
+      ),
+    )
+    return issues
+  }
+  validateDrawableGeometryCoords(previous.kind, coords, fieldBase, issues)
+  if (previous.kind === 'surface') {
+    const surfaceValue = hasOwn(patch, 'surface')
+      ? patch['surface'] === null
+        ? undefined
+        : (patch['surface'] as DocumentMemberV8['surface'])
+      : previous.surface
+    const behavior = surfaceValue?.behavior ?? DEFAULT_SURFACE_BEHAVIOR
+    if (coords.length === 3 && behavior === 'none') {
+      issues.push(
+        issue(
+          'member-corners-triangle-behavior-unsupported',
+          `${memberLabel(undefined, 'surface')} 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：` +
+            '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。' +
+            '三角面允许 shell / plate / membrane；只导荷请补成 4 个角点。',
+          'member.surface.behavior',
+        ),
+      )
+    }
+    const sectionId = hasOwn(patch, 'sectionId') ? patch['sectionId'] : previous.sectionId
+    const surfaceSection =
+      typeof sectionId === 'string'
+        ? document.surfaceSections.find((candidate) => candidate.id === sectionId)
+        : undefined
+    surfaceSectionThicknessIssue(surfaceSection, memberLabel(undefined, 'surface'), behavior, issues)
+  }
+  return issues
+}
+
+/**
+ * 解析并校验**坐标输入**的 `member` 定义。**一次收集全部问题**，不在第一条就返回。
+ *
+ * 只给 {@link createMemberFromCoordinates} 使用；按 `joints` 建构件的
+ * {@link createMemberWithJoints} 直接走 {@link parseMemberAttributes} + {@link validateDrawableGeometryCoords}。
+ */
+function parseMemberDefinition(
+  raw: unknown,
+  document: ProjectDocumentV8,
+):
+  | {
+      readonly ok: true
+      readonly attributes: Omit<MemberV8Definition, 'joints'>
+      readonly geometry: readonly Point3[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  const issues: StructEditIssue[] = []
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'member-invalid',
+          `缺少 member 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+            '{"action":"create","member":{"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}；' +
+            '面构件形如 {"kind":"surface","corners":[[0,0,0],[4,0,0],[4,3,0],[0,3,0]],"sectionId":11,"materialId":1}。',
+          'member',
+        ),
+      ],
+    }
+  }
+
+  const validKind = parseDrawableKind(raw, issues)
+  let geometry: readonly Point3[] | undefined
+  if (validKind === 'surface') {
+    const rawPoints = raw['points']
+    const rawCorners = hasOwn(raw, 'corners')
+      ? raw['corners']
+      : Array.isArray(rawPoints) && (rawPoints.length === 3 || rawPoints.length === 4)
+        ? rawPoints
+        : undefined
+    if (rawCorners === undefined) {
+      issues.push(
+        issue(
+          'member-corners-missing',
+          `面构件必须有 3 或 4 个角点 corners（沿周边顺序，每个 [x, y, z]，米）：` +
+            '3 个 → 三角面（shell3 / plate3 / membrane3），4 个 → 四角面（shell4 / plate4 / membrane4）。' +
+            `实际 corners=${describeValue(raw['corners'])}、points=${describeValue(rawPoints)}。`,
+          'member.corners',
+        ),
+      )
+    } else {
+      const corners = parseSurfaceCorners(rawCorners, memberLabel(undefined, 'surface'), issues)
+      geometry = corners
+      if (
+        hasOwn(raw, 'points') &&
+        Array.isArray(raw['points']) &&
+        rawCornerSourceIsCornersField(raw) &&
+        (raw['points'].length === 2 || raw['points'].length === 3 || raw['points'].length === 4)
+      ) {
+        const explicit = raw['points']
+        if (explicit.length === 2 && corners !== undefined) {
+          const first = explicit[0]
+          const second = explicit[1]
+          const anchors = surfaceAnchorsOf(corners)
+          if (
+            isPoint3(first) &&
+            isPoint3(second) &&
+            (nodeKey(first) !== nodeKey(anchors[0]) || nodeKey(second) !== nodeKey(anchors[1]))
+          ) {
+            issues.push(
+              issue(
+                'member-corners-inconsistent',
+                `面构件的 points 与 corners 不一致：points 首点为 ${formatSurfacePoint(first)}、` +
+                  `末点为 ${formatSurfacePoint(second)}，而契约要求 points[0]=corners[0]、points[last]=corners[2]。` +
+                  'points 是从 corners 派生的锚点，不需要也不能单独指定；请只给 corners。',
+                'member.points',
+              ),
+            )
+          }
+        }
+      }
+    }
+  } else if (validKind === 'frame' || validKind === 'cable') {
+    geometry = parseFramePairCoords(raw['points'], issues)
+  }
+
+  const attributes = parseMemberAttributes(raw, validKind, geometry?.length, document, issues)
+  if (issues.length > 0 || geometry === undefined || attributes === undefined) {
+    return { ok: false, issues }
+  }
+  return { ok: true, attributes, geometry }
 }
 
 /** 面构件几何是否来自显式的 `corners` 字段（而不是 `points` 3/4 别名）。 */
@@ -6104,30 +6166,11 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
 
 /* ── 构件 create/update 的 joints 分支（Phase 7） ─────────────────── */
 
-/** v6 构件定义 → v7 定义：几何换成 joints 引用，其余属性原样保留。 */
-function v7DefinitionFromV6(
-  definition: Omit<CoordinateMemberV8, 'id'>,
-  joints: readonly number[],
-): MemberV8Definition {
-  // 安全断言：这里只删除 v6 才有的三个几何字段；其余键名与 DocumentMemberV8
-  // 一一对应（ADR v7 计划 §3：属性字段不随坐标系存储改变）。
-  const record = definition as unknown as Record<string, unknown>
-  const rest: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(record)) {
-    if (key === 'points' || key === 'corners' || key === 'vertices') continue
-    if (value === undefined) continue
-    rest[key] = value
-  }
-  rest['joints'] = joints
-  return rest as unknown as MemberV8Definition
-}
-
 /**
- * create 的 joints 分支：按 joint id 建构件（不把坐标再换算回去）。
+ * create 的 joints 分支：按 joint id 直接校验属性与节点坐标后写入（不再先投影回 v6 几何）。
  *
  * `document` 由调用方（{@link createMember}）读一次后传进来：此前这里又调了
  * `currentDocument(service)`，同一请求要付两份深副本（10 万构件 ~36 MB）。
- * 现在只读一次，引用存在性检查与响应里的 joint 清单都基于同一份文档。
  */
 function createMemberWithJoints(
   service: StructEditService,
@@ -6157,15 +6200,13 @@ function createMemberWithJoints(
     infos.push(jointInfoOf(joint, { created: false }))
   }
   if (issues.length > 0) return fail(issues)
-  const kind = rawMember['kind']
-  const geometryKey = kind === 'surface' ? 'corners' : kind === 'solid' ? 'vertices' : 'points'
-  const candidate: Record<string, unknown> = { ...rawMember, [geometryKey]: coords }
-  delete candidate['joints']
-  // 属性（截面 / 材料 / 释放 / 分段 / 面行为 …）仍走 v6 解析器：判据与旧入口只有
-  // 一份，几何换成 joints 不改变"构件是什么"的规则。
-  const parsed = parseMemberDefinition(candidate, document)
-  if (!parsed.ok) return fail(parsed.issues)
-  const definition = v7DefinitionFromV6(parsed.definition, parsedJoints.ids)
+  const validKind = parseDrawableKind(rawMember, issues)
+  if (validKind !== undefined) {
+    validateDrawableGeometryCoords(validKind, coords, 'member.joints', issues)
+  }
+  const attributes = parseMemberAttributes(rawMember, validKind, coords.length, document, issues)
+  if (issues.length > 0 || attributes === undefined) return fail(issues)
+  const definition: MemberV8Definition = { ...attributes, joints: parsedJoints.ids }
   let createdId = 0
   try {
     service.edit((store) => {
@@ -6188,7 +6229,7 @@ function createMemberWithJoints(
   }
 }
 
-/** update 的 joints 分支：属性走属性补丁解析器，几何只接受 joints。 */
+/** update 的 joints 分支：属性走属性补丁解析器，几何直接按 joints 坐标校验。 */
 function updateMemberWithJoints(
   service: StructEditService,
   id: number,
@@ -6262,23 +6303,14 @@ function updateMemberWithJoints(
       infos.push(jointInfoOf(joint, {}))
     }
     if (issues.length > 0) return fail(issues)
-    // 几何复检（平面度 / 三角面只导荷 / 角点顺序 …）仍走 `parseMemberDefinition`：
-    // 这些判据与 create 只有一份，不能因为"几何换成了 joints"就只查引用存在。
-    const geometryKey =
-      previousMember.kind === 'surface'
-        ? 'corners'
-        : previousMember.kind === 'solid'
-          ? 'vertices'
-          : 'points'
-    const geometryCandidate: Record<string, unknown> = {
-      ...(previousMember as unknown as Record<string, unknown>),
-      [geometryKey]: coords,
-    }
-    // 面的 v6 形状同时带 `points`（锚点）与 `corners`：锚点必须由 corners 派生，
-    // 不能把旧锚点一起递进解析器（会得到 member-corners-inconsistent）。
-    if (previousMember.kind === 'surface') delete geometryCandidate['points']
-    const geometryParsed = parseMemberDefinition(geometryCandidate, document)
-    if (!geometryParsed.ok) return fail(geometryParsed.issues)
+    const geometryIssues = validateMemberGeometryUpdate(
+      previousMember,
+      patch,
+      document,
+      coords,
+      'member.joints',
+    )
+    if (geometryIssues.length > 0) return fail(geometryIssues)
     patch['joints'] = parsedJoints.ids
     joints = infos
   }
@@ -6434,34 +6466,20 @@ function createMemberFromCoordinates(
   rawCreate: Record<string, unknown>,
   document: ProjectDocumentV8,
 ): StructEditResult {
-  // 与 HTTP create 同一套解析器：几何 / 截面 / 材料 / 释放 / 分段都在这里判。
+  // 与 HTTP create 同一套校验：几何 / 截面 / 释放 / 分段都在这里判。
   const parsed = parseMemberDefinition(rawCreate, document)
   if (!parsed.ok) return fail(parsed.issues)
-  const definition = parsed.definition
-  const record = definition as unknown as Record<string, unknown>
-  const geometryKey =
-    definition.kind === 'surface' ? 'corners' : definition.kind === 'solid' ? 'vertices' : 'points'
-  const rawGeometry = record[geometryKey]
-  if (!Array.isArray(rawGeometry)) {
-    return fail([
-      issue(
-        'member-points-invalid',
-        `构件（${definition.kind}）缺少 ${geometryKey} 几何；无法建点。`,
-        `member.${geometryKey}`,
-      ),
-    ])
-  }
-  const geometry = rawGeometry as readonly Point3[]
   let createdId = 0
   let joints: readonly JointV7Info[] = []
   try {
     service.edit((store) => {
       store.transaction('新建构件', (tx) => {
-        const created = tx.addJoints(geometry)
+        const created = tx.addJoints(parsed.geometry)
         joints = created.map((joint) => jointInfoOf(joint, {}))
-        createdId = tx.addMemberV8(
-          v7DefinitionFromV6(definition, created.map((joint) => joint.id)),
-        )
+        createdId = tx.addMemberV8({
+          ...parsed.attributes,
+          joints: created.map((joint) => joint.id),
+        })
       })
     })
   } catch (error) {
@@ -6798,16 +6816,14 @@ export function updateMemberFromCoordsRequest(
       patch[key] = value === undefined ? null : value
     }
   }
-  // 几何复检：面构件不能把旧锚点 `points` 一起递进去（必须由 corners 派生）。
-  const geometryKey =
-    previous.kind === 'surface' ? 'corners' : previous.kind === 'solid' ? 'vertices' : 'points'
-  const geometryCandidate: Record<string, unknown> = {
-    ...(previous as unknown as Record<string, unknown>),
-    [geometryKey]: points,
-  }
-  if (previous.kind === 'surface') delete geometryCandidate['points']
-  const geometryParsed = parseMemberDefinition(geometryCandidate, document)
-  if (!geometryParsed.ok) return fail(geometryParsed.issues)
+  const geometryIssues = validateMemberGeometryUpdate(
+    previous,
+    patch,
+    document,
+    points,
+    previous.kind === 'surface' ? 'member.corners' : 'member.points',
+  )
+  if (geometryIssues.length > 0) return fail(geometryIssues)
   let joints: readonly JointV7Info[] = []
   try {
     service.edit((store) => {

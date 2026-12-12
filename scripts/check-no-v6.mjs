@@ -176,13 +176,6 @@ const ALLOWED = [
       + '经 test-only 的 toV6View 只读投影一次。',
   },
   {
-    file: 'examples/bio-demo-web/src/model.ts',
-    token: 'member-end',
-    reason:
-      '示例工作区的**模板输入**仍以构件端锚点描述支座，装配时由 StructModelStore ' +
-      '一次性迁移成 joint（输出文档是 v7，不再有 v6 编辑 / 显示 / 保存路径）。',
-  },
-  {
     file: 'examples/bio-demo-web/src/struct-edit.ts',
     token: '*',
     reason: '编辑端点必须识别并 4xx 拒绝旧的 v6 字段（nodeRefs / member-end 的消息）。',
