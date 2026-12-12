@@ -55,7 +55,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
@@ -190,6 +190,15 @@ function isWritableNow(path: string): boolean {
   }
 }
 
+/**
+ * 是否文件系统根目录：POSIX 的 `/`、Windows 的盘根 `C:\`、UNC 共享根
+ * `\\server\share\`。不要用 `sep` 比较——Windows 的 `sep` 是 `\`，而盘根是 `C:\`，
+ * 只比 `\` 会漏掉真正危险的盘根。
+ */
+function isFilesystemRoot(candidate: string): boolean {
+  return parse(candidate).root === candidate
+}
+
 /** realpath；失败时退回 `resolve` 后的字面路径（只用于比较，不用于返回给界面）。 */
 function canonicalOrSelf(path: string): string {
   try {
@@ -310,8 +319,10 @@ function validateRootPath(raw: unknown, homeDir: string): string {
   if (!isDirectory) {
     throw rootInvalid(`根目录必须是文件夹，而不是文件：${absolute}。`)
   }
-  if (canonical === sep) {
-    throw rootInvalid('不能把文件系统根目录 / 作为工作区根；请选择一个具体的工作目录。')
+  if (isFilesystemRoot(canonical)) {
+    throw rootInvalid(
+      `不能把文件系统根目录（${canonical}）作为工作区根；请选择一个具体的工作目录。`,
+    )
   }
   const home = canonicalOrSelf(homeDir)
   if (canonical === home) {
@@ -486,7 +497,7 @@ function parseRootEntry(
     return undefined
   }
   const path = canonicalOrSelf(fields.path)
-  if (path === sep || path === canonicalOrSelf(homeDir)) {
+  if (isFilesystemRoot(path) || path === canonicalOrSelf(homeDir)) {
     warnings.push(`工作区根「${fields.id}」指向危险位置（${path}），该条目已跳过。`)
     return undefined
   }

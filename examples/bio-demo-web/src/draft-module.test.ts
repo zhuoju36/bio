@@ -37,6 +37,7 @@ import {
   resolveDraftModule,
 } from './draft-module.ts'
 import { ARCH_SCHEME_PROFILE, CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+import { DIRECTORY_LINK_TYPE } from './test-platform.ts'
 
 /** 临时目录 + 一个真实 `.js` 文件；测试结束清理。 */
 function tempModule(t: { after: (fn: () => void) => void }): {
@@ -69,14 +70,17 @@ test('解析成功：绝对路径 → realpath；主变量优先', (t) => {
 
 test('符号链接：返回真实路径（realpath），而不是链接本身', (t) => {
   const { dir, modulePath } = tempModule(t)
-  const link = join(dir, 'draft_io-link.js')
-  symlinkSync(modulePath, link)
-  const result = resolveDraftModule({ [DRAFT_MODULE_ENV]: link })
+  // 这条钉的是 `resolveDraftModule` 走 realpath 解开符号链接，不是"文件软链"本身：
+  // 用**目录**软链做路径前缀即可（Windows 上是 junction，创建不需要特权）。
+  const linkDir = join(dir, 'draft_io-link')
+  symlinkSync(dir, linkDir, DIRECTORY_LINK_TYPE)
+  const viaLink = join(linkDir, 'draft_io.js')
+  const result = resolveDraftModule({ [DRAFT_MODULE_ENV]: viaLink })
 
   assert.equal(result.ok, true)
   if (!result.ok) return
   assert.equal(result.path, realpathSync(modulePath))
-  assert.notEqual(result.path, link)
+  assert.notEqual(result.path, viaLink)
 })
 
 test('未设置任何变量：missing，searched 列出两个来源', () => {
@@ -159,6 +163,11 @@ test('目录：unreadable，提示指向文件本身', (t) => {
 })
 
 test('无读权限：unreadable', (t) => {
+  // Windows 的 chmod 只切换只读位（文件仍然可读），"去掉读权限"这种 DAC 语义不存在。
+  if (process.platform === 'win32') {
+    t.skip('Windows 的 chmod 只改只读属性，0o000 的文件仍可读，无法构造"不可读"')
+    return
+  }
   const { modulePath } = tempModule(t)
   chmodSync(modulePath, 0o000)
   // root 不受 DAC 读权限限制，这种情况下本用例没有意义。

@@ -315,6 +315,12 @@ test('取消在途求解：solve-cancelled、SIGTERM 退出、登记表归零、
 })
 
 test('SIGTERM 被忽略：宽限期后 SIGKILL，仍然清理干净', async (t) => {
+  // Windows 上 `child.kill('SIGTERM')` 由 TerminateProcess 实现，子进程无法"忽略"
+  // 它，也不会等宽限期——"先 SIGTERM 再升级 SIGKILL"的时序不可观测。
+  if (process.platform === 'win32') {
+    t.skip('Windows 的 SIGTERM 是强制 TerminateProcess，子进程无法忽略，宽限期→SIGKILL 时序不可观测')
+    return
+  }
   const fake = createFakeSidecar(t, 'ignore-term')
   const backend = new SolveSidecarBackend({
     sidecarScript: fake.script,

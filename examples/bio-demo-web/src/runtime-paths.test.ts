@@ -62,8 +62,11 @@ test('resolveBundledOrDocsDir prefers env override, then assets/, then repo docs
     mkdirSync(bundledDir, { recursive: true })
     assert.equal(resolveBundledOrDocsDir(root, 'ai-tools', envKey), bundledDir)
 
-    process.env[envKey] = '/tmp/custom-ai-tools'
-    assert.equal(resolveBundledOrDocsDir(root, 'ai-tools', envKey), '/tmp/custom-ai-tools')
+    // 配置值按绝对路径解析后原样使用：用临时目录拼一个跨平台绝对路径，
+    // 不用 '/tmp/...' 这类只在 POSIX 下才"绝对且不变"的字面量。
+    const custom = join(root, 'custom-ai-tools')
+    process.env[envKey] = custom
+    assert.equal(resolveBundledOrDocsDir(root, 'ai-tools', envKey), custom)
   } finally {
     delete process.env[envKey]
     rmSync(root, { recursive: true, force: true })

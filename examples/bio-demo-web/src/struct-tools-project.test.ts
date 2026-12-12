@@ -55,6 +55,7 @@ import {
 } from './workspace-roots.ts'
 import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 import { PROJECT_FILE_NAME } from './workspace-projects.ts'
+import { DIRECTORY_LINK_TYPE, fileSymlinkOrSkip } from './test-platform.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -717,7 +718,8 @@ test('路径安全：绝对路径 / .. / 反斜杠 / 隐藏目录 / project.json
     const projectDir = harness.projectDir('proj-safe')
     const outside = join(harness.base, 'outside')
     mkdirSync(outside)
-    symlinkSync(outside, join(projectDir, 'escape'))
+    // 目录软链：Windows 上是 junction（创建不需要特权）；测的是"软链逃逸"，不是软链本身。
+    symlinkSync(outside, join(projectDir, 'escape'), DIRECTORY_LINK_TYPE)
 
     const cases: readonly (readonly [string, RegExp])[] = [
       ['/tmp/evil.csv', /绝对路径/u],
@@ -745,7 +747,7 @@ test('路径安全：绝对路径 / .. / 反斜杠 / 隐藏目录 / project.json
   }
 })
 
-test('路径安全：目标已存在且是符号链接时拒绝覆盖（不跟随链接写盘）', async () => {
+test('路径安全：目标已存在且是符号链接时拒绝覆盖（不跟随链接写盘）', async (t) => {
   const doc = documentNamed('链接目标')
   const harness = createHarness(analysisWithResult(doc))
   try {
@@ -754,7 +756,8 @@ test('路径安全：目标已存在且是符号链接时拒绝覆盖（不跟�
     const projectDir = harness.projectDir('proj-link')
     const outside = join(harness.base, 'outside-target.csv')
     writeFileSync(outside, '不要被覆盖\n', 'utf8')
-    symlinkSync(outside, join(projectDir, 'linked.csv'))
+    // 这里必须是被拒绝覆盖的**文件**软链本身：junction 只能指向目录，替代不了。
+    if (!fileSymlinkOrSkip(t, outside, join(projectDir, 'linked.csv'))) return
 
     const outcome = await call(harness, 'struct.export_results', { path: 'linked.csv' })
     assert.equal(outcome.ok, false)

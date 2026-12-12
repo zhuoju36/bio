@@ -8,6 +8,7 @@ import { resolvePluginClient } from '@building-in-one/bio-host'
 
 import { applyOverrides, pluginList } from './plugin-overrides.ts'
 import { CAD_ONLY_PROFILE } from './profiles.ts'
+import { DIRECTORY_LINK_TYPE } from './test-platform.ts'
 import {
   composeProfileWithUserPlugins,
   loadExternalUserPlugins,
@@ -76,12 +77,15 @@ test('loadExternalUserPlugins + composeProfileWithUserPlugins：合入 profile�
 test('resolveSafePluginStaticFile：拒绝指向插件目录之外的符号链接', () => {
   const root = mkdtempSync(join(tmpdir(), 'bio-demo-static-symlink-'))
   const clientDir = join(root, 'client')
-  const secret = join(root, 'secret.txt')
+  const outside = join(root, 'outside')
   mkdirSync(clientDir, { recursive: true })
-  writeFileSync(secret, 'top-secret', 'utf8')
-  symlinkSync(secret, join(clientDir, 'leak.txt'))
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'secret.txt'), 'top-secret', 'utf8')
+  // 目录软链（Windows 上是 junction，创建不需要特权）足以覆盖 realpath 越界判定：
+  // 这条测的是"软链逃逸防护"，不是文件软链本身。
+  symlinkSync(outside, join(clientDir, 'leak'), DIRECTORY_LINK_TYPE)
   try {
-    assert.equal(resolveSafePluginStaticFile(clientDir, 'leak.txt'), null)
+    assert.equal(resolveSafePluginStaticFile(clientDir, 'leak/secret.txt'), null)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -16,6 +16,7 @@ import {
   WorkspaceFilesError,
   listWorkspaceDirectory,
 } from './workspace-files.ts'
+import { DIRECTORY_LINK_TYPE } from './test-platform.ts'
 
 /** 造一个测试根目录；结束时由调用方 rm。 */
 async function makeRoot(): Promise<string> {
@@ -131,7 +132,8 @@ test('符号链接指向 root 外被拒（realpath 逃逸）', async () => {
   const outside = await makeRoot()
   try {
     await writeFile(join(outside, 'secret.txt'), 'secret')
-    await symlink(outside, join(root, 'escape'))
+    // 目录软链：Windows 上是 junction（创建不需要特权），Node 侧语义与 POSIX 目录软链一致。
+    await symlink(outside, join(root, 'escape'), DIRECTORY_LINK_TYPE)
     // 正常软链接本身出现在列表里时只记为 other，不跟随。
     const listing = await listWorkspaceDirectory({ root })
     const escape = listing.entries.find((entry) => entry.name === 'escape')
