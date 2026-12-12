@@ -20,7 +20,10 @@
  *
  * ## 口径必须写给模型看
  *
- * 1. **基底是 AABB 估算**：每个 body 顶点在 XY 的轴对齐包围盒 → 4 点矩形；旋转/
+ * 1. **面积优先用 arch-mass 逐层切片**（`arch-mass.context.v1.getFloorAreas()`，
+ *    方法 sliced）；没有服务/缓存/该体块 `enableLevels:false` 时回退 AABB 估算
+ *    （方法 estimated），`caliber.floorAreaSource` 明确标注来源；
+ * 2. **基底仍是 AABB 估算**：每个 body 顶点在 XY 的轴对齐包围盒 → 4 点矩形；旋转/
  *    异形体块会被放大，所以密度可能偏高（精确轮廓留给 arch-mass 切分）；
  * 2. **净用地来自场地**：`site.context.v1` → `siteBoundary.netArea`（文档单位
  *    mm²，工具同时给 m²）；没有场地服务时 FAR/密度是 `null`（`unbound`），
@@ -209,6 +212,11 @@ function caliberPayload(result) {
     exact: caliber?.exact === true,
     areaMethod: caliber?.exact === true ? 'exact' : 'estimated',
     areaMethodText: caliber?.areaText ?? null,
+    floorAreaSource: caliber?.floorAreaSource ?? 'aabb-bbox',
+    floorAreaText:
+      caliber?.floorAreaSource === 'arch-mass'
+        ? 'arch-mass 逐层切片（arch-mass.context.v1.getFloorAreas，方法 sliced）'
+        : 'AABB 估算回退（方法 estimated）',
     netAreaSource: view?.netAreaSource ?? 'none',
     netAreaSourceText: caliber?.netAreaText ?? null,
     referenceFloorHeightMm: view?.referenceFloorHeight ?? DEFAULT_REFERENCE_FLOOR_HEIGHT,
@@ -495,7 +503,10 @@ export function createMetricsClientTools(options = {}) {
         '① 基底按每个 body 的 XY **AABB 包围盒**估算（旋转/异形体块会被放大，不是精确轮廓）；' +
         '② 净用地来自场地 `site.context.v1` 的 `siteBoundary.netArea`（文档单位 mm²，另给 m²），' +
         '没有场地时 FAR/密度是 **null（unbound）**，不编造默认用地面积；' +
-        `③ 未切分层楼的建筑按「高度 ÷ 参考层高（${DEFAULT_REFERENCE_FLOOR_HEIGHT} mm）四舍五入取整 × 基底面积」估算，\`methods.exact\` 为 false 时不得当精确值。` +
+        '③ 面积**优先**用 arch-mass 插件的逐层切片（只读 `arch-mass.context.v1.getFloorAreas()`，方法 sliced）；' +
+        '没有该服务 / 缓存为 null / 体块 `enableLevels:false` 时**回退估算**（未切分楼层按「高度 ÷ 参考层高' +
+        `（${DEFAULT_REFERENCE_FLOOR_HEIGHT} mm）四舍五入取整 × 基底面积」，方法 estimated），` +
+        '\`methods.exact\` 为 false 时不得当精确值，面积来源见 `caliber.floorAreaSource`。' +
         `④ ${METRICS_OVER_LIMIT_NOTE}` +
         '没有结果时返回可读错误（{ok:false,error}），不抛异常、不返回 0 值。',
       parameters: {},
@@ -537,7 +548,8 @@ export function createMetricsClientTools(options = {}) {
         METRICS_OVER_LIMIT_NOTE +
         '**没有超限就明确说「未超限」，不编造问题**；未设置限值的项标 not-set、' +
         '未绑定用地红线的 FAR/密度标 unavailable（并说明原因），不会把「无法判定」说成「达标」。' +
-        '口径：基底是 AABB 包围盒估算（会放大旋转体块基底）；净用地来自场地 site.context.v1。',
+        '口径：面积来源见 caliber.floorAreaSource（arch-mass 逐层切片优先，缺服务/缓存时回退 AABB 估算）；' +
+        '基底是 AABB 包围盒估算（会放大旋转体块基底）；净用地来自场地 site.context.v1。',
       parameters: {},
       impact: 'read',
       execute: () => {
@@ -556,7 +568,8 @@ export function createMetricsClientTools(options = {}) {
       description:
         '把**当前**指标结果存成会话内快照（用于多方案比选），返回快照 id、标签、时间与指标摘要。' +
         '快照只存指标数字（总量 / 场地 / 分业态），**不存网格或几何，不写 geo 文档、不占撤销栈**；' +
-        '记录的是保存那一刻的结果，口径与 get_kpis 相同（基底 AABB 估算、净用地来自场地 site.context.v1）；' +
+        '记录的是保存那一刻的结果，口径与 get_kpis 相同（面积来源见 caliber.floorAreaSource：arch-mass 逐层切片优先、' +
+        '缺失则 AABB 估算；净用地来自场地 site.context.v1）；' +
         `存在浏览器 localStorage，最多保留 ${snapshots.max ?? 10} 个（超出丢最旧，` +
         '返回值的 evicted 会说明丢了哪个 id）。' +
         '存储不可用或额度满时返回 {ok:false,error}，**不会假装保存成功**。' +
@@ -600,7 +613,8 @@ export function createMetricsClientTools(options = {}) {
         '差值口径：delta = a − b（正数表示 a 更大）。每行给指标名、两侧原始值、差值与单位；' +
         '**任一侧缺值（null）时 delta 为 null、deltaText 写「—」，不写 0**。' +
         '找不到快照 id 时返回 {ok:false,error} 并列出可用 id，不抛异常。' +
-        '口径：基底 AABB 估算、净用地来自场地 site.context.v1；快照里存的是保存那一刻的数值。',
+        '口径：面积来源见 caliber.floorAreaSource（arch-mass 逐层切片优先，缺失则 AABB 估算）、' +
+        '净用地来自场地 site.context.v1；快照里存的是保存那一刻的数值。',
       parameters: {
         a: {
           type: 'string',
@@ -721,7 +735,8 @@ export function createMetricsClientTools(options = {}) {
         '`html`（自包含内联 CSS，可单独打开/打印，含免责声明）。' +
         '**不写服务器文件、不落盘**：内容只作为工具结果返回；要保存请由用户在自己的浏览器里用面板导出按钮。' +
         '`snapshotId` 指定导出某份快照（缺省导出当前结果）；找不到 id 时返回 {ok:false,error}。' +
-        '口径：基底 AABB 估算、净用地来自场地 site.context.v1、超限判定 `当前值 > 限值`（等于限值算达标）。',
+        '口径：面积来源见 caliber.floorAreaSource（arch-mass 逐层切片优先，缺失则 AABB 估算）、' +
+        '净用地来自场地 site.context.v1、超限判定 `当前值 > 限值`（等于限值算达标）。',
       parameters: {
         format: {
           type: 'string',

@@ -275,11 +275,20 @@ export function describeCaliber(input) {
   if (view === null) return null
   const exact = view.exact === true
   const footprintMethod = view.footprintMethod ?? view.methods?.footprintUnion ?? 'aabb-bbox'
+  // 面积来源（M2 联调）：arch-mass 逐层切片 / AABB 估算回退；缺字段按 M1 口径。
+  const floorAreaSource = view.methods?.floorAreaSource ?? 'aabb-bbox'
   const netBound = view.netAreaSource !== 'none' && num(view.site.netArea) !== null
   return {
     exact,
+    floorAreaSource,
+    floorAreaText:
+      floorAreaSource === 'arch-mass'
+        ? 'arch-mass 逐层切片（getFloorAreas，方法 sliced）'
+        : 'AABB 估算回退（未切分楼层，方法 estimated）',
     areaText: exact
-      ? '精确（逐层切分面积 + 正交并集）'
+      ? floorAreaSource === 'arch-mass'
+        ? '精确（arch-mass 逐层切片面积 + 正交并集）'
+        : '精确（逐层切分面积 + 正交并集）'
       : '估算（AABB 包围盒 / 未切分楼层：height ÷ 参考层高 四舍五入取层数 × 基底面积）',
     footprintText:
       footprintMethod === 'aabb-bbox'

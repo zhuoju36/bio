@@ -18,6 +18,7 @@ import { DOC_STORE_KEY, createDocumentStore, serializeDocStore } from '../semant
 import { MASS_PANEL_ID, createMassPanel } from '../mass-panel.js'
 import { createMassState } from '../mass-state.js'
 import { collectElements, createStubDocument, findByData } from './dom-stub.js'
+import { boxMesh } from './mesh-fixtures.js'
 
 const PANEL_CONTEXT = {
   workspaceId: null,
@@ -429,4 +430,216 @@ test('卸载：退订 store 与 sceneMesh 变化，DOM 节点移除', async () =
   assert.equal(harness.container.childNodes.length, 0, '卸载必须移除面板 DOM')
   harness.store.dispose()
   harness.state.dispose()
+})
+
+/* ───────────────────────── M2：立面 / 窗墙比 / 体形系数 ───────────────────────── */
+
+/** 真实立方体网格（10 m × 10 m × 6 m）的假视口。 */
+function createBoxViewport(mesh = boxMesh(), bodyIds = ['body-1']) {
+  const ids = [...bodyIds]
+  return {
+    attached: true,
+    sceneMesh() {
+      return {
+        lengthUnit: 'mm',
+        meshes: ids.map((bodyId) => ({
+          bodyId,
+          positions: mesh.positions,
+          indices: mesh.indices,
+        })),
+      }
+    },
+    onSceneMeshChange() {
+      return () => {}
+    },
+  }
+}
+
+test('立面分段：添加 → 改窗墙比/区间/朝向 → 删除，每次一条 undo', async () => {
+  const harness = mountPanel({ viewport: createBoxViewport() })
+  try {
+    await settle()
+    const select = roleOne(harness.container, 'mass-building-select')
+    select.value = 'body-1'
+    select.dispatch('change')
+
+    // 添加：默认区间按体块高度 6000 mm，默认朝向 N、窗墙比 0.4。
+    roleOne(harness.container, 'mass-facade-add').dispatch('click')
+    await settle()
+    assert.equal(harness.backend.posts.length, 1, '添加一段 = 一条 undo')
+    let doc = await readDoc(harness)
+    let facades = doc.buildings['body-1'].facades
+    assert.equal(facades.length, 1)
+    assert.deepEqual(
+      { orientation: facades[0].orientation, from: facades[0].from, to: facades[0].to, wwr: facades[0].wwr },
+      { orientation: 'N', from: 0, to: 6000, wwr: 0.4 },
+    )
+    assert.equal(role(harness.container, 'mass-facade-item').length, 1)
+
+    // 改窗墙比。
+    const wwrInput = roleOne(harness.container, 'mass-facade-wwr')
+    wwrInput.value = '0.5'
+    wwrInput.dispatch('change')
+    await settle()
+    doc = await readDoc(harness)
+    assert.equal(doc.buildings['body-1'].facades[0].wwr, 0.5)
+
+    // 改底标高（仍在顶标高之下）。
+    const fromInput = roleOne(harness.container, 'mass-facade-from')
+    fromInput.value = '3000'
+    fromInput.dispatch('change')
+    await settle()
+    doc = await readDoc(harness)
+    assert.equal(doc.buildings['body-1'].facades[0].from, 3000)
+    assert.equal(doc.buildings['body-1'].facades[0].to, 6000)
+
+    // 改朝向 N → S。
+    const orientationSelect = roleOne(harness.container, 'mass-facade-orientation')
+    orientationSelect.value = 'S'
+    orientationSelect.dispatch('change')
+    await settle()
+    doc = await readDoc(harness)
+    assert.equal(doc.buildings['body-1'].facades[0].orientation, 'S')
+
+    // 再加一段：N 朝向此时空闲（0–6000）。
+    roleOne(harness.container, 'mass-facade-add').dispatch('click')
+    await settle()
+    doc = await readDoc(harness)
+    facades = doc.buildings['body-1'].facades
+    assert.equal(facades.length, 2)
+    assert.deepEqual(
+      facades.map((facade) => `${facade.orientation}:${facade.from}-${facade.to}`),
+      ['N:0-6000', 'S:3000-6000'],
+    )
+
+    // 删除第一段。
+    role(harness.container, 'mass-facade-remove')[0].dispatch('click')
+    await settle()
+    doc = await readDoc(harness)
+    assert.equal(doc.buildings['body-1'].facades.length, 1)
+  } finally {
+    harness.unmount()
+    harness.store.dispose()
+    harness.state.dispose()
+  }
+})
+
+test('面朝向窗墙比：写入/清除；越界拒绝且不发 POST', async () => {
+  const harness = mountPanel({ viewport: createBoxViewport() })
+  try {
+    await settle()
+    const select = roleOne(harness.container, 'mass-building-select')
+    select.value = 'body-1'
+    select.dispatch('change')
+
+    const south = roleOne(harness.container, 'mass-wwr-south')
+    south.value = '0.6'
+    south.dispatch('change')
+    await settle()
+    let doc = await readDoc(harness)
+    assert.deepEqual(doc.buildings['body-1'].wwrByOrientation, { south: 0.6 })
+    assert.equal(harness.backend.posts.length, 1)
+
+    // 留空 = 清除该朝向（整块为空时删掉字段）。
+    south.value = ''
+    south.dispatch('change')
+    await settle()
+    doc = await readDoc(harness)
+    assert.equal('wwrByOrientation' in doc.buildings['body-1'], false)
+
+    const before = harness.backend.posts.length
+    south.value = '2'
+    south.dispatch('change')
+    await settle()
+    assert.equal(harness.backend.posts.length, before, '越界不得写入')
+    assert.match(roleOne(harness.container, 'mass-status').textContent, /窗墙比必须在 0–1/)
+  } finally {
+    harness.unmount()
+    harness.store.dispose()
+    harness.state.dispose()
+  }
+})
+
+test('立面分段重叠：store 拒绝写入并显示原因，旧文档保持不变', async () => {
+  const harness = mountPanel({
+    viewport: createBoxViewport(),
+    initial: {
+      version: 1,
+      levels: {
+        version: 1,
+        levels: [{ id: 'L1', name: '1F', elevation: 0, height: 3000 }],
+      },
+      buildings: {
+        'body-1': {
+          version: 1,
+          useType: '住宅',
+          facades: [
+            { orientation: 'S', from: 0, to: 3000, wwr: 0.4 },
+            { orientation: 'S', from: 3000, to: 6000, wwr: 0.4 },
+          ],
+        },
+      },
+      grids: { x: { values: [] }, y: { values: [] }, labels: {} },
+    },
+  })
+  try {
+    await settle()
+    const select = roleOne(harness.container, 'mass-building-select')
+    select.value = 'body-1'
+    select.dispatch('change')
+    await settle()
+    assert.equal(role(harness.container, 'mass-facade-item').length, 2)
+
+    const before = harness.backend.posts.length
+    const fromInputs = role(harness.container, 'mass-facade-from')
+    fromInputs[1].value = '2000'
+    fromInputs[1].dispatch('change')
+    await settle()
+    assert.equal(harness.backend.posts.length, before, '重叠不得写入')
+    assert.match(roleOne(harness.container, 'mass-status').textContent, /区间重叠/)
+    const doc = await readDoc(harness)
+    assert.equal(doc.buildings['body-1'].facades[1].from, 3000, '旧分段保持不变')
+  } finally {
+    harness.unmount()
+    harness.store.dispose()
+    harness.state.dispose()
+  }
+})
+
+test('体形系数：逐体块显示 1/m；开网格明确显示不可用（不显示 0）', async () => {
+  const harness = mountPanel({ viewport: createBoxViewport() })
+  try {
+    await settle()
+    const text = roleOne(harness.container, 'mass-shape-coefficient').textContent
+    assert.match(text, /body-1/)
+    assert.match(text, /0\.7333 1\/m/)
+    assert.match(text, /外表面积 440\.0 m²/)
+    assert.match(text, /体积 600\.0 m³/)
+    assert.match(
+      roleOne(harness.container, 'mass-shape-note').textContent,
+      /外表面积 \/ 体积/,
+    )
+  } finally {
+    harness.unmount()
+    harness.store.dispose()
+    harness.state.dispose()
+  }
+
+  const open = boxMesh()
+  const openMesh = {
+    positions: open.positions,
+    indices: open.indices.subarray(0, open.indices.length - 6),
+  }
+  const brokenHarness = mountPanel({ viewport: createBoxViewport(openMesh) })
+  try {
+    await settle()
+    const text = roleOne(brokenHarness.container, 'mass-shape-coefficient').textContent
+    assert.match(text, /不可用——/)
+    assert.match(text, /未闭合/)
+    assert.doesNotMatch(text, /0\.0000 1\/m/)
+  } finally {
+    brokenHarness.unmount()
+    brokenHarness.store.dispose()
+    brokenHarness.state.dispose()
+  }
 })

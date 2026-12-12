@@ -246,5 +246,5 @@ import {
 pnpm run build       # tsc -b，含本包
 pnpm run typecheck   # 含 packages/bio-plugin-metrics/tsconfig.test.json
 pnpm run test        # node --test，含 client/test/*.test.js
-pnpm run check:ai-tools  # 295 工具 / 19 主题（M2 新增 metrics-analysis）
+pnpm run check:ai-tools  # 301 工具 / 20 主题（M2 新增 metrics-analysis；arch-mass M2 后又新增 arch_mass.* 六条）
 ```

@@ -9,7 +9,8 @@
  * | 命令 | `mass.levels` / `mass.buildings` / `mass.grids` / `mass.sync` |
  * | 面板 | `bio-plugin-arch-mass.panel`（标高 / 体块标注 / 轴网 + 摘要） |
  * | 场景 provider | 标高线 + 正交轴网 + 派生楼板线（M0 切片） |
- * | 只读服务 | `arch-mass.context.v1`（`{get, subscribe}`；只在本插件读/写成功后推送） |
+ * | AI 工具 | `arch_mass.get_context` / `set_levels` / `assign_building` / `compute_floor_areas` / `shape_coefficient` / `set_wwr` |
+ * | 只读服务 | `arch-mass.context.v1`（`{get, subscribe, getFloorAreas}`；文档变化或逐层面积缓存更新后推送） |
  *
  * ## 装配顺序与降级
  *
@@ -31,10 +32,15 @@
  * **启动读成功也通知一次**（订阅方第一次拿到文档语义的时机）。外部改文档不会
  * 自动推送；`mass.sync` 命令显式重读。
  *
- * ## M1 不做
+ * ## M2 增补（ADR-0066 最后一个里程碑）
  *
- * 不做半透明表皮（M2）、不做 `arch_mass.*` AI 工具（M2）、不做窗墙比 UI 联动
- * 分析与体形系数；窗墙比在 M1 只持久化。
+ * - 窗墙比按朝向 / 立面分段（`BuildingSpec.wwrByOrientation` / `facades`）；
+ * - 面板「立面 / 窗墙比」与「体形系数」两段；
+ * - `arch_mass.*` 六条 AI 工具（`api.tools.register`）；
+ * - `arch-mass.context.v1` 增加 **`getFloorAreas()` 同步缓存**（M1 叠加层已算过
+ *   切片，这里复用；没有缓存返回 `null`），指标插件只读该服务，**不 import 本插件**。
+ *
+ * 半透明表皮仍未做（不属于 M2 验收）。
  */
 
 import {
@@ -42,15 +48,23 @@ import {
   DOC_STORE_KEY,
   createDocumentStore,
 } from './semantics/document-store.js'
+import { createFloorAreaCache } from './mass-floor-cache.js'
 import { createMassPanel, MASS_PANEL_ID } from './mass-panel.js'
 import { createMassSceneProvider, MASS_SCENE_PROVIDER_ID } from './mass-overlay.js'
 import { createMassState, MASS_SECTIONS } from './mass-state.js'
+import { createArchMassClientTools, ARCH_MASS_TOOL_NAMES } from './tools.js'
 import { MASS_STYLES, MASS_STYLE_ID } from './styles.js'
 
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-arch-mass'
 
-export { DOC_CONTEXT_SERVICE_ID, DOC_STORE_KEY, MASS_PANEL_ID, MASS_SCENE_PROVIDER_ID }
+export {
+  DOC_CONTEXT_SERVICE_ID,
+  DOC_STORE_KEY,
+  MASS_PANEL_ID,
+  MASS_SCENE_PROVIDER_ID,
+  ARCH_MASS_TOOL_NAMES,
+}
 
 /** 「体块」页签描述；`order: 91` 是 ADR-0066 §4 的产品位次。 */
 export const MASS_TAB = Object.freeze({
@@ -140,6 +154,27 @@ const plugin = {
     const state = createMassState()
     const disposers = []
 
+    /* ── 只读服务的订阅方与逐层面积缓存 ──────────────────────────
+     *
+     * `arch-mass.context.v1` 的订阅者有两类触发源：
+     *  1. 文档读/写成功（store 的 emit）；
+     *  2. 逐层面积同步缓存更新（M1 叠加层每轮重建后写入）。
+     * 两类都广播**当前文档快照**，让指标插件在切片缓存刚就绪时也能重算一次。
+     */
+    const serviceListeners = new Set()
+    function broadcastService() {
+      const value = store.get()
+      for (const deliver of [...serviceListeners]) {
+        try {
+          deliver(value)
+        } catch (error) {
+          console.error('[bio-plugin-arch-mass] arch-mass.context.v1 订阅方抛错：', error)
+        }
+      }
+    }
+    const floorAreas = createFloorAreaCache({ onChange: () => broadcastService() })
+    const offStoreBroadcast = store.subscribe(() => broadcastService())
+
     /* ── 服务注册表（可选，旧宿主可以没有） ────────────────────── */
     const services = api.services
     const canProvideService =
@@ -163,6 +198,7 @@ const plugin = {
       store,
       state,
       viewport: canRegisterProvider ? viewport : null,
+      floorAreas,
     })
     if (canRegisterProvider) {
       disposers.push(viewport.registerSceneProvider(provider))
@@ -205,6 +241,21 @@ const plugin = {
         `[bio-plugin-arch-mass] 启动读取文档体块语义失败：${result.message ?? result.reason ?? '未知原因'}`,
       )
     })
+
+    /* ── arch_mass.* AI 工具（M2 §3）───────────────────────────── */
+    if (
+      api.tools !== undefined &&
+      api.tools !== null &&
+      typeof api.tools.register === 'function'
+    ) {
+      const tools = createArchMassClientTools({ store, viewport, state })
+      for (const tool of tools) disposers.push(api.tools.register(tool))
+    } else {
+      notify(
+        '宿主没有 api.tools（旧宿主）：arch_mass.* AI 工具未注册；面板、叠加层与服务不受影响。',
+        'warn',
+      )
+    }
 
     /* ── Ribbon 页签与命令 ─────────────────────────────────────── */
     if (typeof api.registerRibbonTab === 'function') {
@@ -288,9 +339,31 @@ const plugin = {
 
     /* ── 只读服务 `arch-mass.context.v1` ──────────────────────── */
     const service = Object.freeze({
+      /**
+       * 当前文档语义快照（可能过时；外部改动不推送，`mass.sync` 显式重读）。
+       *
+       * @returns {object | null}
+       */
       get() {
         return store.get()
       },
+
+      /**
+       * 逐层面积**同步缓存**（M2 新增）：
+       * `[{bodyId, levels:[{levelId, name, areaM2, ok, reason?}]}] | null`。
+       *
+       * - 数据与单位：`areaM2` 是 **m²**；层表单位 mm；
+       * - `null` = 叠加层还没跑过切片 / 场景无网格 / 文档无层表 / 超过性能阈值；
+       *   消费方（指标插件）必须回退 AABB 估算并如实标 `exact:false`；
+       * - 同步返回，**不现场计算**：M1 叠加层已经算过环线，这里只读缓存。
+       *
+       * @returns {Array<object> | null}
+       */
+      getFloorAreas() {
+        return floorAreas.get()
+      },
+
+      /** 订阅文档快照变化（订阅时立即回调一次当前值）。 */
       subscribe(listener) {
         if (typeof listener !== 'function') {
           throw new TypeError('arch-mass.context.v1 subscribe(listener) 需要函数')
@@ -306,11 +379,11 @@ const plugin = {
         }
         // 与 PluginServices 同口径：订阅时立即回调一次当前值。
         deliver(store.get())
-        const off = store.subscribe(deliver)
+        serviceListeners.add(deliver)
         return () => {
           if (closed) return
           closed = true
-          off()
+          serviceListeners.delete(deliver)
         }
       },
     })
@@ -342,6 +415,8 @@ const plugin = {
         state,
         provider,
         service,
+        floorAreas,
+        toolNames: Object.values(ARCH_MASS_TOOL_NAMES),
       }
     }
 
@@ -366,6 +441,9 @@ const plugin = {
       } catch (error) {
         console.error('[bio-plugin-arch-mass] 释放体块场景 provider 失败', error)
       }
+      offStoreBroadcast()
+      serviceListeners.clear()
+      floorAreas.clear()
       store.dispose()
       state.dispose()
       if (win !== null && win[DEBUG_KEY] !== undefined) delete win[DEBUG_KEY]

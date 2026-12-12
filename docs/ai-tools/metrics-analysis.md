@@ -1,6 +1,6 @@
 # 经济技术指标：实时核算、快照比选与 metrics.* 工具
 
-> 指标面向"建筑方案"（`arch-scheme`）：`metrics.*` 工具只读当前三维场景与场地上下文，算出总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度，并与规划限值比对。口径是**AABB 包围盒估算**（不是精确轮廓）、净用地来自场地、超限判定为"当前值 > 限值才超限"；快照只存数字、不写文档。
+> 指标面向"建筑方案"（`arch-scheme`）：`metrics.*` 工具只读当前三维场景与场地上下文，算出总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度，并与规划限值比对。**面积优先用 arch-mass 的逐层切片**（`arch-mass.context.v1.getFloorAreas()`），没有服务/缓存时回退 AABB 包围盒估算（`caliber.floorAreaSource` 标明来源）、净用地来自场地、超限判定为"当前值 > 限值才超限"；快照只存数字、不写文档。
 
 ## 1. 边界先弄清
 
@@ -23,10 +23,11 @@
 
 ## 3. 判定口径（模型最容易搞错的地方）
 
-- **基底是 AABB 估算**：每个 body 全部顶点在 XY 平面的轴对齐包围盒 → 4 点矩形。旋转/异形体块会被包围盒放大，**建筑密度可能偏高**；精确轮廓要等 `arch-mass` 切分（`methods.exact: false` 时不得当精确值引用）。
+- **面积优先用逐层切片**：体块插件（`arch-mass`）把逐层面积发布成只读服务 `arch-mass.context.v1.getFloorAreas()`；某体块 `enableLevels !== false` 且切片有正面积层时，总建面/计容面积用逐层面积之和（方法 `sliced`，引擎 `methods.exact: true`）。没有该服务 / 缓存为 `null` / 切片全空 / `enableLevels:false` 时**逐体块回退** AABB 估算（方法 `estimated`），并在 `warnings` 里写明原因——**不会用估算值假装精确**。
+- **基底仍是 AABB 估算**：每个 body 全部顶点在 XY 平面的轴对齐包围盒 → 4 点矩形。旋转/异形体块会被包围盒放大，**建筑密度可能偏高**；基底面积不因逐层切片而变精确，`caliber.footprint` 恒为 `aabb-bbox`。
 - **净用地来自场地**：`site.context.v1` 的 `siteBoundary.netArea`（mm²）。没有场地服务/没有绑红线时 FAR 与密度是 `null`（状态 `unbound`），工具**不编造**默认用地面积。
 - **超限判定是边界敏感的**：`当前值 > 限值` 才超限，`当前值 ≤ 限值`（**正好等于限值**）算达标。高度用 `maxZ − minZ`（mm）与 `maxHeight`（mm）比较。
-- **未切分层楼的建筑按估算**：`层数 = height ÷ 参考层高（默认 3000 mm）四舍五入`，再乘基底面积；`methods.hasEstimated: true` 时面积是估算值。
+- **回退时仍按估算**：未切分层楼的建筑 `层数 = height ÷ 参考层高（默认 3000 mm）四舍五入`，再乘基底面积；`methods.hasEstimated: true` 时面积是估算值。
 - **建筑密度按投影并集**：多单体地面正投影的并集 ÷ 净用地面积，裙房/塔楼重叠不重复计。
 - **快照只存数字**：`{totals, site, byUseType}` + 口径 `source`；没有网格、没有几何。快照里的 FAR/密度等是**保存那一刻**的值，不会随场景变化自动更新。
 
@@ -59,3 +60,4 @@
 - `metrics.compare_snapshots`：对比两个快照或快照 vs 当前，出差值表（只读）。
 - `metrics.export_report`：生成 Markdown / CSV / HTML 指标表文本（只读、不落盘）。
 - 上游：`site.get_context` 读净用地与规划限值（FAR/密度/限高来自场地），`site.set_location` / `site.bind_boundary` 先配置场地；`cad.get_state` / `cad.list_objects` 找场景对象。
+- 体块联动：`arch_mass.get_context` 读层表/业态/窗墙比，`arch_mass.assign_building` 给体块标注业态与计容，`arch_mass.compute_floor_areas` 可单独核对逐层切片面积（也是指标精确面积的来源）。

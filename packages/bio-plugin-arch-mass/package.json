@@ -2,7 +2,7 @@
   "name": "@building-in-one/bio-plugin-arch-mass",
   "version": "0.1.0",
   "private": true,
-  "description": "建筑方案体块语义插件（ADR-0066 M1）：「体块」Ribbon 页签（order 91）、文档级 userStrings 语义存储（标高表 / 单体业态计容 / 正交轴网）、体块标注面板、标高线/轴网/派生楼板线视口叠加、arch-mass.context.v1 只读服务",
+  "description": "建筑方案体块语义插件（ADR-0066 M2）：「体块」Ribbon 页签（order 91）、文档级 userStrings 语义存储（标高表 / 单体业态计容 / 正交轴网 / 朝向与分段窗墙比）、体块标注面板、标高线/轴网/派生楼板线叠加、arch_mass.* 六条 AI 工具、arch-mass.context.v1 只读服务（含逐层面积同步缓存）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

@@ -6,13 +6,23 @@
  * ```text
  * api.viewport.onSceneMeshChange ─┐
  *                                 ├─ request() ──300ms 尾沿合并──> computeNow()
- * api.services('site.context.v1') ┘                                 │
- *                    │                                              ▼
- *                    └───────────── 直接读 sceneMesh() / 订阅值 ── computeMetrics()
- *                                                                   │
- *                                                                   ▼
- *                                                    state.result（面板/功能区/验收钩子）
+ * api.services('site.context.v1') ┤                                 │
+ * api.services('arch-mass.context.v1') ┘                            ▼
+ *                    │                         读 sceneMesh() + 两个服务
+ *                    │                                   │
+ *                    │                                   ▼
+ *                    │                 逐层面积（arch-mass getFloorAreas）优先，
+ *                    │                 否则回退 AABB 估算 → computeMetrics()
+ *                    ▼                                   │
+ *                                  state.result（面板/功能区/验收钩子）
  * ```
+ *
+ * ## 逐层面积优先（M2 联调）
+ *
+ * 每次重算都先 `api.services.get('arch-mass.context.v1')` 取服务对象，再读
+ * `getFloorAreas()`：有正面积层就替换 AABB 估算（`method:'sliced'`、引擎
+ * `methods.exact:true`）；服务缺失 / 缓存为 null / 该体块 `enableLevels:false`
+ * 则**逐体块回退** AABB 估算，并在 `warnings` 里写明原因（`exact:false`）。
  *
  * ## 节流口径
  *
@@ -63,6 +73,13 @@ import {
   SITE_SOURCE_NONE,
   SITE_SOURCE_SERVICE,
 } from './metrics-input.js'
+import {
+  FLOOR_AREA_SOURCE_AABB,
+  METRICS_MASS_SERVICE_ID,
+  applyMassContext,
+  readMassInputs,
+  readMassService,
+} from './metrics-mass.js'
 
 /** 节流窗口（ms）：ADR-0067 M1 §4 的 300 ms。 */
 export const METRICS_THROTTLE_MS = 300
@@ -143,12 +160,16 @@ export function createMetricsLive(options = {}) {
   const listeners = new Set()
   /** 场地上下文（`site.context.v1` 的最新值；没发布过是 null）。 */
   let siteContext = null
+  /** arch-mass 服务对象（`arch-mass.context.v1`；没发布过是 null）。 */
+  let massServiceValue = null
   let state = blankState()
   let disposed = false
   let active = false
   let timer = null
   let sceneOff = null
   let siteOff = null
+  let massOff = null
+  let massServiceOff = null
   let sourcesAttached = false
   let requestCount = 0
   let rejectedWhileInactive = 0
@@ -171,8 +192,17 @@ export function createMetricsLive(options = {}) {
       buildingCount: 0,
       /** 引擎口径对象（`footprintUnion` / `hasEstimated` / `exact`）；没算过是 null。 */
       methods: null,
-      /** 基底口径：M1 恒为包围盒。 */
+      /** 基底口径：M1 恒为包围盒（逐层面积来自 arch-mass 时仍然如此）。 */
       footprintMethod: 'aabb-bbox',
+      /** 面积来源：'arch-mass'（逐层切片）/ 'aabb-bbox'（估算回退）/ null（没算）。 */
+      floorAreaSource: null,
+      /** 是否发布了 arch-mass.context.v1（服务在 = true）。 */
+      massContextAvailable: false,
+      /** 逐层面积不可用的可读原因（服务缺失 / getFloorAreas 返回 null）。 */
+      massReason: null,
+      /** 用了逐层切片的体块数 / 回退估算的体块数。 */
+      slicedBuildingCount: 0,
+      estimatedBuildingCount: 0,
       computeCount: 0,
       lastComputedAt: null,
       /** 每次状态变化 +1（面板/验收可据此判断"要不要重画"）。 */
@@ -267,6 +297,11 @@ export function createMetricsLive(options = {}) {
         skippedCount: 0,
         buildingCount: 0,
         methods: null,
+        floorAreaSource: null,
+        massContextAvailable: false,
+        massReason: null,
+        slicedBuildingCount: 0,
+        estimatedBuildingCount: 0,
         computeCount,
         lastComputedAt: at,
         site: describeSite(),
@@ -285,15 +320,29 @@ export function createMetricsLive(options = {}) {
         skippedCount: 0,
         buildingCount: 0,
         methods: null,
+        floorAreaSource: null,
+        massContextAvailable: false,
+        massReason: null,
+        slicedBuildingCount: 0,
+        estimatedBuildingCount: 0,
         computeCount,
         lastComputedAt: at,
         site: describeSite(),
       })
     }
 
+    const mass = readMassInputs(readMassService(services))
+    const massApplied = applyMassContext(parsed.buildings, mass)
     const siteRead = siteInputFromContext(siteContext)
     const site = describeSite()
-    const inputWarnings = [...parsed.warnings, ...siteRead.warnings]
+    const inputWarnings = [...parsed.warnings, ...massApplied.warnings, ...siteRead.warnings]
+    const massPatch = {
+      floorAreaSource: massApplied.source,
+      massContextAvailable: mass.contextAvailable,
+      massReason: mass.floorAreasReason ?? mass.reason ?? null,
+      slicedBuildingCount: massApplied.slicedBodyIds.length,
+      estimatedBuildingCount: massApplied.estimatedBodyIds.length,
+    }
 
     if (parsed.buildings.length === 0) {
       // 没有建筑 → 引擎会给出全 0；那会被读成"指标是 0"，所以这里停在
@@ -313,13 +362,14 @@ export function createMetricsLive(options = {}) {
         skippedCount: parsed.skippedCount,
         buildingCount: 0,
         methods: null,
+        ...massPatch,
         computeCount,
         lastComputedAt: at,
         site,
       })
     }
 
-    const engineInput = { buildings: parsed.buildings, site: siteRead.site }
+    const engineInput = { buildings: massApplied.buildings, site: siteRead.site }
     if (referenceFloorHeight !== undefined) {
       engineInput.referenceFloorHeight = referenceFloorHeight
     }
@@ -335,22 +385,26 @@ export function createMetricsLive(options = {}) {
         skippedCount: parsed.skippedCount,
         buildingCount: 0,
         methods: null,
+        ...massPatch,
         computeCount,
         lastComputedAt: at,
         site,
       })
     }
 
+    // 口径字段随结果一起走：报表/快照/AI 工具读同一份 methods。
+    computed.methods = { ...computed.methods, floorAreaSource: massApplied.source }
     return apply({
       status: METRICS_STATUS_READY,
       result: computed,
       reason: null,
       warnings: [...inputWarnings, ...computed.warnings],
-      inputWarnings: parsed.warnings,
+      inputWarnings: [...parsed.warnings, ...massApplied.warnings],
       meshCount: parsed.meshCount,
       skippedCount: parsed.skippedCount,
-      buildingCount: parsed.buildings.length,
+      buildingCount: massApplied.buildings.length,
       methods: computed.methods,
+      ...massPatch,
       computeCount,
       lastComputedAt: at,
       site,
@@ -435,6 +489,36 @@ export function createMetricsLive(options = {}) {
     siteContext = value !== null && typeof value === 'object' ? value : null
   }
 
+  /**
+   * `arch-mass.context.v1` 的发布值有两种形状：服务对象（`{get, subscribe,
+   * getFloorAreas}`）或普通快照。服务对象要**订阅它自己的变更**（文档写成功 /
+   * 逐层面积缓存更新），否则指标插件会一直停在"服务刚发布时的旧面积"。
+   */
+  function applyMassValue(value) {
+    if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+      if (value !== massServiceValue) {
+        if (typeof massServiceOff === 'function') {
+          try { massServiceOff() } catch { /* 退订失败不影响取值 */ }
+          massServiceOff = null
+        }
+        massServiceValue = value
+        if (typeof value.subscribe === 'function') {
+          try {
+            massServiceOff = value.subscribe(() => request())
+          } catch {
+            massServiceOff = null
+          }
+        }
+      }
+      return
+    }
+    if (typeof massServiceOff === 'function') {
+      try { massServiceOff() } catch { /* 退订失败不影响取值 */ }
+      massServiceOff = null
+    }
+    massServiceValue = value !== null && typeof value === 'object' ? value : null
+  }
+
   function attachSources() {
     if (sourcesAttached || disposed) return
     sourcesAttached = true
@@ -467,9 +551,25 @@ export function createMetricsLive(options = {}) {
           'warn',
         )
       }
+      try {
+        massOff = services.subscribe(METRICS_MASS_SERVICE_ID, (value) => {
+          applyMassValue(value)
+          request()
+        })
+      } catch (error) {
+        massOff = null
+        notify(
+          `订阅 ${METRICS_MASS_SERVICE_ID} 失败：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          'warn',
+        )
+      }
     } else if (typeof services.get === 'function') {
       // 精简替身（没有 subscribe）：只能读一次当前值，行为如实降级为"未绑定"。
       siteContext = services.get(METRICS_SITE_SERVICE_ID) ?? null
+      const massValue = services.get(METRICS_MASS_SERVICE_ID) ?? null
+      applyMassValue(massValue)
     }
   }
 
@@ -492,6 +592,23 @@ export function createMetricsLive(options = {}) {
       }
       siteOff = null
     }
+    if (massOff !== null) {
+      try {
+        massOff()
+      } catch (error) {
+        console.error('[bio-plugin-metrics] 退订体块服务失败', error)
+      }
+      massOff = null
+    }
+    if (typeof massServiceOff === 'function') {
+      try {
+        massServiceOff()
+      } catch (error) {
+        console.error('[bio-plugin-metrics] 退订体块服务变更失败', error)
+      }
+      massServiceOff = null
+    }
+    massServiceValue = null
   }
 
   /* ── 生命周期 ─────────────────────────────────────────────────── */

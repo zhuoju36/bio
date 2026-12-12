@@ -718,9 +718,21 @@ function buildSourceNote(state) {
   const siteText = state?.site?.bound
     ? '场地（site.context.v1 → siteBoundary.netArea）'
     : '未绑定（没有 site.context.v1 的 siteBoundary.netArea）'
+  // 面积来源（M2 联调）：arch-mass 逐层切片 / AABB 估算回退；回退原因原样给出。
+  const floorAreaSource =
+    methods?.floorAreaSource ?? state?.floorAreaSource ?? 'aabb-bbox'
+  const massReason =
+    typeof state?.massReason === 'string' && state.massReason !== ''
+      ? `；回退原因：${state.massReason}`
+      : ''
+  const floorAreaText =
+    floorAreaSource === 'arch-mass'
+      ? 'arch-mass 逐层切片（arch-mass.context.v1.getFloorAreas，方法 sliced）'
+      : `AABB 估算（方法 estimated${massReason}）`
   return [
     '建筑轮廓取自包围盒（估算）：每个 body 的 XY 轴对齐包围盒 → 4 点矩形，不做精确轮廓提取。',
     `面积口径：${dataMethod}。`,
+    `面积来源：${floorAreaText}。`,
     `引擎 methods.exact：${exactText}。`,
     `净用地来源：${siteText}。`,
     '单位：输入 mm；面积 m²；高度 m；容积率与密度为比值。',

@@ -210,6 +210,7 @@ function positionsInMillimeters(positions, scale) {
  *     sceneMesh?: () => object|null,
  *     onSceneMeshChange?: (listener: (change: object) => void) => () => void,
  *   } | null,
+ *   floorAreas?: import('./mass-floor-cache.js').createFloorAreaCache | null,
  *   id?: string,
  *   throttleMs?: number,
  *   setTimeout?: (handler: () => void, ms: number) => unknown,
@@ -220,6 +221,7 @@ export function createMassSceneProvider(options = {}) {
   const store = options.store ?? null
   const state = options.state ?? null
   const viewport = options.viewport ?? null
+  const floorAreas = options.floorAreas ?? null
   const id = options.id ?? MASS_SCENE_PROVIDER_ID
   const throttleMs =
     Number.isFinite(options.throttleMs) && options.throttleMs >= 0
@@ -393,7 +395,15 @@ export function createMassSceneProvider(options = {}) {
       isRecord(documentSnapshot?.buildings) ? documentSnapshot.buildings : {}
     const info = annotatedMeshInfo(snapshot, buildings)
     if (info.bodyIds.length === 0) {
-      return { bodyCount: 0, slicedBodyCount: 0, ringCount: 0, segmentCount: 0, skippedSlicing: false, note: null }
+      return {
+        bodyCount: 0,
+        slicedBodyCount: 0,
+        ringCount: 0,
+        segmentCount: 0,
+        skippedSlicing: false,
+        floorAreaEntries: [],
+        note: null,
+      }
     }
     if (info.bodyIds.length > MAX_SLICE_BODY_COUNT || info.vertexCount > MAX_SLICE_VERTEX_COUNT) {
       return {
@@ -402,6 +412,7 @@ export function createMassSceneProvider(options = {}) {
         ringCount: 0,
         segmentCount: 0,
         skippedSlicing: true,
+        floorAreaEntries: [],
         note:
           `已标注体块 ${info.bodyIds.length} 个 / 顶点 ${info.vertexCount} 个，超过逐层切片阈值` +
           `（>${MAX_SLICE_BODY_COUNT} 个或 >${MAX_SLICE_VERTEX_COUNT} 顶点）：` +
@@ -413,6 +424,8 @@ export function createMassSceneProvider(options = {}) {
     let segmentCount = 0
     let failedLevelCount = 0
     const missingBodyIds = []
+    /** @type {Array<{bodyId:string, levels:Array<object>}>} 同步缓存给 ArchMassContext.getFloorAreas() */
+    const floorAreaEntries = []
     for (const bodyId of info.bodyIds) {
       const spec = buildings[bodyId]
       if (spec?.enableLevels === false) continue
@@ -439,6 +452,19 @@ export function createMassSceneProvider(options = {}) {
         building: spec,
       })
       slicedBodyCount += 1
+      floorAreaEntries.push({
+        bodyId,
+        levels: levelResults.map((result) => {
+          const level = {
+            levelId: result.levelId,
+            name: result.name,
+            areaM2: result.ok ? result.areaM2 : 0,
+            ok: result.ok,
+          }
+          if (!result.ok && typeof result.reason === 'string') level.reason = result.reason
+          return level
+        }),
+      })
       for (const result of levelResults) {
         if (result.ok !== true) {
           failedLevelCount += 1
@@ -503,6 +529,7 @@ export function createMassSceneProvider(options = {}) {
       ringCount,
       segmentCount,
       skippedSlicing: false,
+      floorAreaEntries,
       note: notes.length === 0 ? null : notes.join('；'),
     }
   }
@@ -534,6 +561,7 @@ export function createMassSceneProvider(options = {}) {
     const documentSnapshot = typeof store?.get === 'function' ? store.get() : null
     const read = readSceneMesh()
     if (!read.ok) {
+      floorAreas?.clear()
       lastStats = emptyStats(read.reason)
       publishNote(read.reason)
       requestRender()
@@ -541,6 +569,7 @@ export function createMassSceneProvider(options = {}) {
     }
     const unit = readUnitScale(read.snapshot)
     if (!unit.ok) {
+      floorAreas?.clear()
       lastStats = emptyStats(unit.reason)
       publishNote(unit.reason)
       requestRender()
@@ -548,6 +577,7 @@ export function createMassSceneProvider(options = {}) {
     }
     const bounds = sceneBoundsOf(read.snapshot, unit.scale)
     if (!bounds.ok) {
+      floorAreas?.clear()
       lastStats = emptyStats(bounds.reason)
       publishNote(bounds.reason)
       requestRender()
@@ -556,6 +586,7 @@ export function createMassSceneProvider(options = {}) {
     if (documentSnapshot === null) {
       const note =
         '文档还没有体块语义（bio.arch-mass.doc.v1）：保存标高/体块/轴网后叠加层才显示。'
+      floorAreas?.clear()
       lastStats = emptyStats(note, bounds, unit)
       publishNote(note)
       requestRender()
@@ -565,6 +596,10 @@ export function createMassSceneProvider(options = {}) {
     const levels = rebuildLevels(documentSnapshot, bounds, unit.scale)
     const grids = rebuildGrids(documentSnapshot, bounds, unit.scale)
     const floors = rebuildFloors(documentSnapshot, read.snapshot, unit.scale)
+    // 逐层面积同步缓存：只有真正跑过切片的 body 才进缓存；超阈值/没网格 → null。
+    floorAreas?.set(
+      floors.skippedSlicing ? null : floors.floorAreaEntries.length > 0 ? floors.floorAreaEntries : null,
+    )
     const notes = []
     if (floors.note !== null) notes.push(floors.note)
     if (grids.clampedCount > 0) {
@@ -707,6 +742,7 @@ export function createMassSceneProvider(options = {}) {
       offStore = null
       offSceneMesh = null
       clearLines()
+      floorAreas?.clear()
       release(levelMaterial)
       release(gridMaterial)
       release(floorMaterial)
