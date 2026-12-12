@@ -1,0 +1,14 @@
+红线对象：ok=true id=cv-1
+PASS 红线折线已创建
+PASS 实体已创建  bodyId=body-1
+PASS 红线角色已写入
+PASS SiteContext 已写入
+PASS 存在「场地」Ribbon 页签
+provider：{"envelope":{"name":"bio-plugin-site.envelope","visible":true,"pointCount":36,"maxHeight":1000,"baseZ":0,"topZ":1000,"triangleCount":12,"transparent":true,"opacity":0.16,"doubleSided":true,"depthWrite":false},"violations":[{"bodyId":"body-1","reasons":["height"],"maxZ":2000,"minZ":0,"heightExcess":1000,"outsideCount":0,"vertexCount":24,"bounds":{"min":[0,0,0],"max":[2000,2000,2000]}}]}
+PASS 控高包络已建（半透明棱柱）  points=36 transparent=true
+PASS 包络顶面 = 底面 + maxHeight(1000)  base=0 top=1000
+PASS 2 m 体块被判高度超界（maxHeight 1 m）  [{"id":"body-1","reasons":["height"]}]
+PASS SiteContext 服务可读且真北 15°  {"cityName":"北京","lat":39.9,"lng":116.4,"trueNorthDeg":15}
+PASS 无 pageerror  
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m1-site.png
+ALL_OK
