@@ -4091,6 +4091,14 @@ export default {
 
     const panel = createSolidViewportPanel(session, {
       brepSession,
+      /**
+       * M0（ADR-0064 §3）：主三维视口交给宿主 facade 上的视口服务。
+       *
+       * 视口在 `createViewportHost()` 成功后 `attachHost()`，面板销毁时 detach；
+       * 旧宿主没有 `api.viewport` 时传 null——视口照常工作（不假装有跨插件桥）。
+       * 只传 facade 上的服务，不 import 任何消费方插件（日照 M1）的源码。
+       */
+      viewportService: api?.viewport ?? null,
       onBodyPick: handleBodyPick,
       onViewChange: (next) => {
         // 面板换位置/DOM 重建：旧 controls 的 change 监听必须摘掉，否则旧视口

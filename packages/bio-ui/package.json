@@ -38,5 +38,8 @@
     "@building-in-one/bio-command": "workspace:*",
     "@building-in-one/bio-core": "workspace:*",
     "@building-in-one/bio-i18n": "workspace:*"
+  },
+  "devDependencies": {
+    "@building-in-one/bio-viewport": "workspace:*"
   }
 }

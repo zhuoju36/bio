@@ -32,6 +32,12 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
   `to top` 渐变）+ `colorbar.ts`（DOM 渲染、dataset 定位器、增量写入）
 - **浮层**：`overlay.ts` —— HUD 槽、顶部 toast 槽、右键菜单槽的通用宿主与
   生命周期；toast 时序 3600 + 250ms，颜色全部走 CSS 变量
+- **只读网格快照 / 视口服务**（M0，[ADR-0064](../../docs/adr/0064-arch-scheme-sunlight-analysis.md)）：
+  `scene-mesh.ts` 的 `SceneMeshSource` / `SceneMeshSnapshot` 契约（世界坐标
+  `Float32Array` / `Uint32Array`，**零 three 依赖**）与 `createSceneMeshRegistry()`
+  （多来源合并、`revision` 取最大值、重复 id 抛错）；`viewport-service.ts` 的
+  `createViewportService()`（**先注册后 attach**、detach 不 dispose 调用方对象、
+  重复 attach 抛错）——分析类插件经它拿几何，不 import 几何生产方
 
 结构视口已默认接入 host + picker + selection + gate + 相机预设/`fit` + 网格 +
 色条 + toast/菜单槽，Phase 5 起再以 4 个 provider 注册域内容
@@ -58,6 +64,35 @@ Phase 1–5 性能对比见
 Phase 2–4 验收见 [`p347-acceptance.md`](../../docs/ui-mockups/real/p347-acceptance.md)、
 [`p348-acceptance.md`](../../docs/ui-mockups/real/p348-acceptance.md)、
 [`p350-verify-log.txt`](../../docs/ui-mockups/real/p350-verify-log.txt)。
+
+## M0：跨插件视口桥（ADR-0064）
+
+```ts
+// 1) 宿主装配层：一个应用一个实例，挂到 facade 的 api.viewport 上
+import { createViewportService } from '@building-in-one/bio-viewport'
+const service = createViewportService()
+
+// 2) 几何生产方（bio-plugin-cad3d）：真实宿主就绪后附着
+const detach = service.attachHost({
+  addSceneProvider: (p) => host.addSceneProvider(p),
+  removeSceneProvider: (id) => host.removeSceneProvider(id),
+  addPickProvider: (p) => host.addPickProvider(p),
+  removePickProvider: (id) => host.removePickProvider(id),
+  addOverlayProvider: (p) => host.addOverlayProvider(p),
+  removeOverlayProvider: (id) => host.removeOverlayProvider(id),
+})
+
+// 3) 分析插件：注册 provider / 读只读网格快照（可以比宿主先 apply）
+api.viewport?.registerOverlayProvider(sunOverlay)
+const snapshot = api.viewport?.sceneMesh() ?? null // null = 没有来源/交不出
+
+// 4) 宿主销毁：先 detach（按注册倒序移除 provider，不 dispose 调用方对象）
+detach()
+```
+
+`SceneMeshEntry` 的 `positions` / `normals` / `indices` 都是**世界坐标**、只读；
+`lengthUnit` 沿用 `ViewportUnits.length`。生产方交不出时 `snapshot()` 返回
+`null`，**不**伪造空快照；空场景则是 `meshes: []` 的合法快照——两者含义不同。
 
 ## Phase 2 内核用法
 

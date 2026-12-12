@@ -45,6 +45,11 @@ import {
 
 import { trianglesOfFaces } from './geo-brep-session.js'
 import { createGizmo } from './geo-gizmo.js'
+import {
+  captureSceneMeshState,
+  createGeoSceneMeshSource,
+  diffSceneMeshState,
+} from './geo-scene-mesh.js'
 import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
 import { resolveViewportHostModeFromWindow } from './viewport-host-mode.js'
 import {
@@ -79,6 +84,7 @@ const DEFAULT_CAMERA = Object.freeze({ position: [5.5, -5.5, 4.5], target: [0, 0
  *   onViewChange?: (view: object|null) => void,
  *   onBodyPick?: (hit: {bodyId:any,faceId:number|null,triangleIndex:number|null,distance:number}|null, modifiers:{additive:boolean,facePick:boolean})=>void,
  *   brepSession?: {subscribe?:Function,state?:Function,get?:Function},
+ *   viewportService?: {attachHost?:Function,registerSceneMeshSource?:Function}|null,
  * }} [options]
  * @returns {{id:string,title:string,slot:string,order:number,icon:string,mount:(container:HTMLElement)=>()=>void}}
  */
@@ -168,6 +174,16 @@ export function createSolidViewportPanel(session, options = {}) {
             (hostFailure instanceof Error ? hostFailure.message : String(hostFailure)),
         )
       }
+      /**
+       * 视口服务（M0，ADR-0064 §3）：facade 上的 `api.viewport`（旧宿主没有）。
+       *
+       * 它让**其它插件**（日照 M1）注册 Scene/Pick/Overlay provider、订阅只读
+       * 网格快照，两条都不需要 import 本插件源码。真实宿主在 CAD 自己的四个
+       * provider 注册**之后**才附着（见下方 `attachHost`），这样外部 provider
+       * 的 id 冲突只会让附着失败并告警，不会把主视口弄崩。
+       */
+      const viewportService = options.viewportService ?? null
+
       // M7 剖切：逐材质 `clippingPlanes` 只有在这个开关打开时才生效。
       // 用逐材质而不是 renderer.clippingPlanes：工作平面网格/剖切面示意等
       // 辅助物不该被一起裁掉。
@@ -240,6 +256,27 @@ export function createSolidViewportPanel(session, options = {}) {
         }
         return pickEntriesSnapshot
       }
+
+      /**
+       * 只读三角网格快照来源（M0，ADR-0064 §3）：日照插件（M1）经
+       * `api.viewport.sceneMesh()` 拿到**当前渲染中的实体网格**，不 import
+       * 本插件、也不重新请求 `/api/geo/tessellate`。
+       *
+       * 粒度 = 每个实体一条（`bodyId` + 世界坐标 positions/normals/indices）；
+       * 隐藏的体与拾取同一口径不导出（见 `geo-scene-mesh.js`）。没有
+       * `api.viewport`（旧宿主）时不注册，来源也不占用任何订阅。
+       */
+      const sceneMeshSource =
+        typeof viewportService?.registerSceneMeshSource === 'function'
+          ? createGeoSceneMeshSource({
+              getEntries: () => [...entries.values()],
+              lengthUnit: 'mm',
+            })
+          : null
+      const unregisterSceneMeshSource =
+        sceneMeshSource === null
+          ? () => {}
+          : viewportService.registerSceneMeshSource(sceneMeshSource)
 
       const bodiesGroup = new THREE.Group()
 
@@ -842,6 +879,10 @@ export function createSolidViewportPanel(session, options = {}) {
 
       /** 把会话快照同步成场景对象；只增删差异，不整场重建。 */
       function applySnapshot(snapshot) {
+        // 变更前的可见性/网格摘要：快照来源据此得到 added/removed/geometry/
+        // visibility（不在消费方逐顶点 diff，也不让领域层手工猜 kind）。
+        const previousSceneMeshState =
+          sceneMeshSource === null ? null : captureSceneMeshState([...entries.values()])
         lastSolid = snapshot
         const ready = snapshot?.kernel?.ready === true
         if (ready) {
@@ -885,6 +926,12 @@ export function createSolidViewportPanel(session, options = {}) {
         // 结果颜色取决于"源实体是否选中"，体选择变化时同步重算结果 overlay。
         if (resultEntries.size > 0) rebuildBrepResults()
         applySelectionAppearance()
+        // 快照来源的变更通知放在可见性更新**之后**：`entry.object.visible`
+        // 此时才与 `body.visible` 一致，diff 得到的 visibility 才可信。
+        if (sceneMeshSource !== null) {
+          const kinds = diffSceneMeshState(previousSceneMeshState, [...entries.values()])
+          if (kinds.length > 0) sceneMeshSource.notifyChange(kinds)
+        }
         requestRender()
       }
 
@@ -1047,6 +1094,39 @@ export function createSolidViewportPanel(session, options = {}) {
       if (viewportHost !== null) viewportHost.addPickProvider(bodyPickProvider)
 
       /**
+       * M0 附着点（ADR-0064 §3）：**四个自有 provider 都注册之后**才把宿主
+       * 交给视口服务。
+       *
+       * 顺序有语义：先占住 `cad3d-bodies` / `cad3d-results` / `cad3d-gizmo` /
+       * `cad3d-body` 四个 id，外部插件（日照 M1）的任何 id 冲突都会让
+       * `attachHost` 抛错（这里捕获成告警），而不是让 CAD 自己的注册炸掉。
+       * legacy 回退路径没有宿主，服务保持未附着（插件按 `attached` 降级）。
+       */
+      let detachViewportService = null
+      if (
+        viewportHost !== null &&
+        viewportService !== null &&
+        typeof viewportService.attachHost === 'function'
+      ) {
+        try {
+          detachViewportService = viewportService.attachHost({
+            addSceneProvider: (provider) => viewportHost.addSceneProvider(provider),
+            removeSceneProvider: (id) => viewportHost.removeSceneProvider(id),
+            addPickProvider: (provider) => viewportHost.addPickProvider(provider),
+            removePickProvider: (id) => viewportHost.removePickProvider(id),
+            addOverlayProvider: (provider) => viewportHost.addOverlayProvider(provider),
+            removeOverlayProvider: (id) => viewportHost.removeOverlayProvider(id),
+          })
+        } catch (error) {
+          detachViewportService = null
+          console.warn(
+            '[bio-plugin-cad3d] api.viewport.attachHost 失败：' +
+              (error instanceof Error ? error.message : String(error)),
+          )
+        }
+      }
+
+      /**
        * 屏幕坐标 → 命中的实体与面号。
        *
        * 面号来自该体 tessellate 的 `faceOfTriangle`（与 brep shell 的 faceIds
@@ -1200,6 +1280,14 @@ export function createSolidViewportPanel(session, options = {}) {
         projectBody,
         /** 实体世界包围盒（Gumball 中心/框选；没有该体返回 null）。 */
         bodyInfo,
+        /**
+         * 只读网格快照（M0，ADR-0064 §3）。
+         *
+         * 既是给日照插件（经 `api.viewport.sceneMesh()`）的数据来源，也是
+         * 真机验收的直接入口：`view.sceneMesh()?.meshes` 就是"当前可见实体"。
+         * 未接 `api.viewport`（旧宿主）时返回 null。
+         */
+        sceneMesh: () => sceneMeshSource?.snapshot() ?? null,
         /** 指定体的 three 对象（Gumball 外部目标预览用；未知 id 跳过）。 */
         bodyObjects: (ids) =>
           (Array.isArray(ids) ? ids : []).flatMap((id) => {
@@ -1323,6 +1411,20 @@ export function createSolidViewportPanel(session, options = {}) {
         initialResizeFrame = 0
         unsubscribe()
         unsubscribeBrep()
+        // M0：先把视口从服务上摘下来（宿主 destroy 前），再退订网格来源：
+        // detach 会按注册倒序把**其它插件**的 provider 从宿主移除，避免
+        // 宿主 dispose 与服务的 attached 状态不一致；来源退订保证面板重建
+        // 期间 `sceneMesh()` 不会读到已释放的 entries。
+        try {
+          detachViewportService?.()
+        } catch (error) {
+          console.warn(
+            '[bio-plugin-cad3d] api.viewport detach 失败：' +
+              (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        detachViewportService = null
+        unregisterSceneMeshSource()
         element.removeEventListener('pointerdown', onPointerDown)
         element.removeEventListener('pointerup', onPointerUp)
         element.removeEventListener('keydown', onKeyDown)
