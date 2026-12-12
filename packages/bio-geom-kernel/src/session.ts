@@ -491,8 +491,19 @@ export class GeomModelSession {
       this.#buffer = ''
       const detail = this.#stderr.trim()
       // 旧构建不认识 --model：这是"装的二进制不对"（503），不是计算崩溃。
-      const incompatible = detail.includes('--model')
-      const failure = incompatible
+      // `--frame`（BIOF 帧传输，ADR-0063 阶段二）是**独立能力**：二进制可能
+      // 支持 --model 但不支持 --frame（例如 geom-rs main 当前就没有实现）。
+      // 两种情况都给 503，但诊断必须分开——否则用户会去重建一个"新"二进制，
+      // 重建完仍然不支持 --frame。
+      const frameMissing = detail.includes('--frame')
+      const incompatible = !frameMissing && detail.includes('--model')
+      const failure = frameMissing
+        ? solidError(
+            'solid-kernel-unavailable',
+            `geom-sidecar ${this.#bin?.binPath ?? ''} 不支持 --frame（BIOF 帧传输）：` +
+              '改用 framing: \'ndjson\'，或升级到实现了 --frame 的 geom-sidecar。',
+          )
+        : incompatible
         ? solidError(
             'solid-kernel-unavailable',
             `geom-sidecar ${this.#bin?.binPath ?? ''} 不支持 --model（旧构建）：` +
