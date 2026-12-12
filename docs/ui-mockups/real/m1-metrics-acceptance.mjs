@@ -78,9 +78,14 @@ try {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => Boolean(window.__bioMetrics), null, { timeout: 60_000 })
 
-  // 指标面板 mount 时才 activate（与产品一致）：先点右栏「指标看板」页签。
+  // 指标面板 mount 时才 activate（与产品一致）：先等右栏「指标看板」页签出现再点
+  // （插件是动态 import，直接 evaluate 点击会赶上"页签还没渲染"的竞态）。
+  await page.waitForFunction(() => {
+    const nodes = [...document.querySelectorAll('.bio-slot-right [role="tab"], .bio-slot-right .bio-tab, .bio-slot-right button')]
+    return nodes.some((candidate) => (candidate.textContent ?? '').trim() === '指标看板')
+  }, null, { timeout: 60_000 })
   await page.evaluate(() => {
-    const nodes = [...document.querySelectorAll('[role="tab"], .bio-tab')]
+    const nodes = [...document.querySelectorAll('.bio-slot-right [role="tab"], .bio-slot-right .bio-tab, .bio-slot-right button')]
     const node = nodes.find((candidate) => (candidate.textContent ?? '').trim() === '指标看板')
     if (node !== undefined) node.click()
   })
@@ -124,6 +129,42 @@ try {
   log(`panel/far/density/status: ${JSON.stringify({ far: info.far, density: info.density, status: info.status })}`)
   check('面板 FAR 显示 2.00', info.far.includes('2.00'), info.far)
   check('面板密度显示 100.0%', info.density.includes('100.0'), info.density)
+  // ── M2：保存快照 → 选中对比 → 导出 CSV（真实下载） ─────────────
+  await page.evaluate(() => {
+    const button = document.querySelector('[data-role="metrics-save-snapshot"]')
+    if (button !== null) button.click()
+  })
+  await page.waitForTimeout(400)
+  const snapshotInfo = await page.evaluate(() => {
+    const list = document.querySelector('[data-role="metrics-snapshot-list"]')
+    const items = [...document.querySelectorAll('[data-role="metrics-snapshot-item"]')]
+    if (items.length > 0) items[0].click()
+    return { count: items.length, text: (list?.textContent ?? '').trim().slice(0, 80) }
+  })
+  check('保存快照成功（列表 1 条）', snapshotInfo.count === 1, `count=${snapshotInfo.count} text=${snapshotInfo.text}`)
+  await page.waitForTimeout(400)
+  const comparisonVisible = await page.evaluate(() => {
+    const node = document.querySelector('[data-role="metrics-comparison"]')
+    return node !== null && node.hidden === false && node.textContent.trim().length > 0
+  })
+  check('选中快照出现对比表', comparisonVisible === true)
+
+  const downloadPromise = page.waitForEvent('download', { timeout: 30_000 })
+  await page.evaluate(() => {
+    const format = document.querySelector('[data-role="metrics-export-format"]')
+    if (format !== null) { format.value = 'csv'; format.dispatchEvent(new Event('change', { bubbles: true })) }
+    const button = document.querySelector('[data-role="metrics-export"]')
+    if (button !== null) button.click()
+  })
+  const download = await downloadPromise
+  const csvText = await download.path().then(async (path) => {
+    const { readFile } = await import('node:fs/promises')
+    return await readFile(path, 'utf8')
+  })
+  log(`download: ${download.suggestedFilename()} bytes=${csvText.length}`)
+  check('导出文件名含城市与日期', /经济技术指标-北京-\d{8}\.csv/.test(download.suggestedFilename()), download.suggestedFilename())
+  check('CSV 表头与数值正确', csvText.includes('metric,value,unit,limit,status') && csvText.includes('容积率'), csvText.split('\n').slice(0, 2).join(' | '))
+
   check('无 pageerror', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 
   await page.screenshot({ path: SHOT_PATH })

@@ -93,3 +93,17 @@
 - [ADR-0016：LLM 是一等调用方，不是一等层](0016-llm-as-caller.md)
 - [ADR-0065：建筑方案场地规划与基准插件（`bio-plugin-site`）](0065-arch-scheme-site-planning.md)
 - [ADR-0066：建筑方案标高、轴网与体块语义插件（`bio-plugin-arch-mass`）](0066-arch-scheme-massing-and-levels.md)
+
+---
+
+## 实施记录（2026-12-13）
+
+| 里程碑 | 提交 | 关键实测 |
+| --- | --- | --- |
+| M0 | `4e5b6b9e` | 纯核算引擎：正交并集精确（裙房+双塔并集 12000，不重复计）、非正交降级采样标 `exact:false`、逐层/估算 + 计容系数；ADR 算例独立复核 64000/52000/12000/0.6/2.6/60 m 与手算一致；无净用地 `null+unbound` |
+| M1 | `16cd2382`、`7841eb78` | 「指标」页签 order 93 + KPI 看板 + 300ms 节流（5 次变更只算 1 次）+ addon 只叠 arch-scheme；真机修复两处契约缺陷（site `readContext` 不通知、metrics 把 `site.context.v1` 的服务对象当 context），修复后真机 FAR 2.00 / 密度 100.0% / 状态 ok |
+| M2 | `89213f56` | 快照（localStorage 上限 10、坏 JSON 不崩、失败不静默）、CSV/MD/HTML 导出（CSV RFC 4180、HTML 自包含+免责声明两处）、5 个 `metrics.*` 工具（工具面 290→295、主题 18→19）、面板对比表；真机保存快照→选中对比→CSV 下载（文件名含城市/日期）全通 |
+
+真机验收还抓到面板挂载级 bug：`createElement(doc, EXPORT_STATUS_CLASS)` 少传 tagName，浏览器抛 `InvalidCharacterError` 导致整个指标面板挂不上（DOM stub 不校验标签名所以单测没拦住）。已修，并给 DOM stub 加浏览器同款标签名校验作为回归守卫。
+
+能力边界（不粉饰）：基底是 AABB 估算（arch-mass 未实现，旋转体块会放大密度）；快照只在浏览器 localStorage（不写文档、不同步、上限 10）；文件名日期取 UTC（北京时间 00:00–08:00 可能早一天）；面板未打开不自动重算。
