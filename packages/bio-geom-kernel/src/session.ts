@@ -54,6 +54,8 @@ import type { GeomSidecarCandidateSpec, GeomSidecarResolution } from '@building-
 import { SOLID_DEFAULT_TIMEOUT_MS, messageOf, solidError } from '@building-in-one/bio-solid'
 import type { SolidErrorCode, SolidKernelError } from '@building-in-one/bio-solid'
 
+import { FrameStreamDecoder, encodeRequestFrame } from './frame.ts'
+
 /** 缺省单请求超时（毫秒）：与 wasm 客户端同一建议值。 */
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000
 
@@ -80,6 +82,8 @@ export interface GeomModelSessionOptions {
    * `--model` 传给 Node 解释器）。
    */
   readonly args?: readonly string[]
+  /** 传输编码：缺省 `'ndjson'`；`'frame'` 启用 `--frame` 二进制长度前缀传输。 */
+  readonly framing?: 'ndjson' | 'frame'
   /** 单请求超时（毫秒）；缺省 {@link SOLID_DEFAULT_TIMEOUT_MS}。 */
   readonly timeoutMs?: number
   /** 启动（spawn）超时（毫秒）。 */
@@ -172,6 +176,8 @@ export class GeomModelSession {
   readonly #timeoutMs: number
   readonly #startupTimeoutMs: number
   readonly #maxLineChars: number
+  readonly #useFrame: boolean
+  readonly #frameDecoder = new FrameStreamDecoder()
   #child: ChildProcessWithoutNullStreams | null = null
   #pending: PendingRequest | null = null
   #tail: Promise<void> = Promise.resolve()
@@ -203,6 +209,9 @@ export class GeomModelSession {
       options.maxLineChars > 0
         ? options.maxLineChars
         : DEFAULT_MAX_LINE_CHARS
+    this.#useFrame =
+      options.framing === 'frame' ||
+      (Array.isArray(options.args) && options.args.includes('--frame'))
   }
 
   /** 当前会话进程 pid（未启动时 undefined）。 */
@@ -275,7 +284,11 @@ export class GeomModelSession {
     this.#child = null
     if (child === null) return
     try {
-      child.stdin.write(`${JSON.stringify({ op: 'close' })}\n`)
+      child.stdin.write(
+        this.#useFrame
+          ? encodeRequestFrame({ op: 'close' })
+          : `${JSON.stringify({ op: 'close' })}\n`,
+      )
       child.stdin.end()
     } catch {
       // 进程已经退出：按已关闭处理。
@@ -313,7 +326,11 @@ export class GeomModelSession {
       }, this.#timeoutMs)
       this.#pending = { resolve, reject, timer, op: fields['op'] }
       try {
-        child.stdin.write(`${JSON.stringify(fields)}\n`)
+        child.stdin.write(
+          this.#useFrame
+            ? encodeRequestFrame(fields)
+            : `${JSON.stringify(fields)}\n`,
+        )
       } catch (error) {
         this.#clearPending()
         reject(
@@ -342,7 +359,9 @@ export class GeomModelSession {
       )
     }
     const startedAt = Date.now()
-    const args = [...(this.#options.args ?? ['--model'])]
+    const args = [
+      ...(this.#options.args ?? (this.#useFrame ? ['--model', '--frame'] : ['--model'])),
+    ]
     let child: ChildProcessWithoutNullStreams
     try {
       child = spawn(bin.binPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -402,27 +421,46 @@ export class GeomModelSession {
   }
 
   #attach(child: ChildProcessWithoutNullStreams): void {
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      if (this.#child !== child) return
-      this.#buffer += chunk
-      if (this.#buffer.length > this.#maxLineChars && !this.#buffer.includes('\n')) {
-        this.#protocolFailure(
-          child,
-          'solid-memory-limit',
-          `geom-sidecar 输出单行超过 ${this.#maxLineChars} 字符上限。`,
-        )
-        return
-      }
-      let newline = this.#buffer.indexOf('\n')
-      while (newline >= 0) {
-        const line = this.#buffer.slice(0, newline).trim()
-        this.#buffer = this.#buffer.slice(newline + 1)
-        if (line !== '') this.#handleLine(child, line)
+    this.#frameDecoder.reset()
+    this.#buffer = ''
+    if (this.#useFrame) {
+      child.stdout.on('data', (chunk: Buffer) => {
         if (this.#child !== child) return
-        newline = this.#buffer.indexOf('\n')
-      }
-    })
+        let frames
+        try {
+          frames = this.#frameDecoder.push(chunk)
+        } catch (error) {
+          this.#protocolFailure(child, 'solid-kernel-crashed', messageOf(error))
+          return
+        }
+        for (const frame of frames) {
+          this.#handleResponse(child, frame.meta)
+          if (this.#child !== child) return
+        }
+      })
+    } else {
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk: string) => {
+        if (this.#child !== child) return
+        this.#buffer += chunk
+        if (this.#buffer.length > this.#maxLineChars && !this.#buffer.includes('\n')) {
+          this.#protocolFailure(
+            child,
+            'solid-memory-limit',
+            `geom-sidecar 输出单行超过 ${this.#maxLineChars} 字符上限。`,
+          )
+          return
+        }
+        let newline = this.#buffer.indexOf('\n')
+        while (newline >= 0) {
+          const line = this.#buffer.slice(0, newline).trim()
+          this.#buffer = this.#buffer.slice(newline + 1)
+          if (line !== '') this.#handleLine(child, line)
+          if (this.#child !== child) return
+          newline = this.#buffer.indexOf('\n')
+        }
+      })
+    }
     // sidecar 先退出时写 stdin 会 EPIPE；交给 exit 事件统一收尾，这里只吸收错误。
     child.stdin.on('error', () => undefined)
     child.stderr.on('data', (chunk: string) => {
@@ -483,6 +521,10 @@ export class GeomModelSession {
       this.#protocolFailure(child, 'solid-kernel-crashed', 'geom-sidecar 输出不是 JSON 对象。')
       return
     }
+    this.#handleResponse(child, response)
+  }
+
+  #handleResponse(child: ChildProcessWithoutNullStreams, response: GeomModelResponse): void {
     if (response['ok'] === true) {
       if (typeof response['version'] === 'string' && response['op'] === 'status') {
         this.#version = response['version']

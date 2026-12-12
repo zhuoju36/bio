@@ -220,6 +220,7 @@ function requireHitDistance(value: unknown): number {
 /** `faceOfTriangle`：每三角形一个非负整数面序号。 */
 function requireTriangleFaceIds(response: GeomModelResponse): Uint32Array {
   const value = response['faceOfTriangle']
+  if (value instanceof Uint32Array) return value
   if (!Array.isArray(value)) throw protocolError('缺少 faceOfTriangle 数组', 'faceOfTriangle')
   const faceOfTriangle = new Uint32Array(value.length)
   for (let index = 0; index < value.length; index += 1) {
@@ -253,6 +254,10 @@ function requireMeshEdges(value: unknown): MeshEdge[] {
       edges.push({ points: flat })
       continue
     }
+    if (record.faceIds instanceof Uint32Array) {
+      edges.push({ points: flat, faceIds: record.faceIds })
+      continue
+    }
     if (!Array.isArray(record.faceIds)) {
       throw protocolError(`edges[${index}].faceIds 必须是数组`, `edges[${index}].faceIds`)
     }
@@ -276,6 +281,12 @@ function requireMeshEdges(value: unknown): MeshEdge[] {
  * 读取扁平 `[x, y, z, ...]` 或嵌套 `[[x, y, z], ...]` 坐标列表为 Float32Array。
  */
 function readFloatFlatOrTriples(value: unknown, field: string): Float32Array {
+  if (value instanceof Float32Array) {
+    if (value.length % 3 !== 0) {
+      throw protocolError(`${field} 扁平数组长度必须是 3 的倍数`, field)
+    }
+    return value
+  }
   if (!Array.isArray(value)) throw protocolError(`${field} 必须是数组`, field)
   if (value.length === 0) return new Float32Array(0)
   if (typeof value[0] === 'number') {
@@ -306,6 +317,12 @@ function readFloatFlatOrTriples(value: unknown, field: string): Float32Array {
  * 读取扁平 `[i0, i1, i2, ...]` 或嵌套 `[[i0, i1, i2], ...]` 下标列表为 Uint32Array。
  */
 function readIndexFlatOrTriples(value: unknown, field: string): Uint32Array {
+  if (value instanceof Uint32Array) {
+    if (value.length % 3 !== 0) {
+      throw protocolError(`${field} 扁平数组长度必须是 3 的倍数`, field)
+    }
+    return value
+  }
   if (!Array.isArray(value)) throw protocolError(`${field} 必须是数组`, field)
   if (value.length === 0) return new Uint32Array(0)
   if (typeof value[0] === 'number') {

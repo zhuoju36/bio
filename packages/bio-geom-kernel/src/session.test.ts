@@ -7,11 +7,21 @@
  */
 
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { isSolidKernelError } from '@building-in-one/bio-solid'
 
+import {
+  FRAME_HEADER_LEN,
+  FRAME_MAGIC,
+  FRAME_VERSION,
+  FrameStreamDecoder,
+  align4Pad,
+  encodeRequestFrame,
+} from './frame.ts'
+import { GeomRustKernel } from './kernel.ts'
 import { GeomModelSession } from './session.ts'
 
 const FAKE_SIDECAR = fileURLToPath(new URL('../test/fake-sidecar.mjs', import.meta.url))
@@ -253,4 +263,86 @@ describe('geom-sidecar brep 错误码映射（协议 §10、§11）', () => {
       await session.close()
     }
   })
+})
+
+const LOCAL_DEBUG_SIDECAR = fileURLToPath(
+  new URL('../../../../geom-rs/target/debug/geom-sidecar', import.meta.url),
+)
+
+describe('ADR-0001 阶段二：BIOF 二进制帧传输', () => {
+  test('FrameStreamDecoder 支持分包/粘包并零拷贝水合 binaryMesh TypedArray', () => {
+    const req = encodeRequestFrame({ op: 'status' })
+    assert.equal(req.toString('ascii', 0, 4), FRAME_MAGIC)
+    assert.equal(req[4], FRAME_VERSION)
+    assert.equal(req.byteLength % 4, 0)
+
+    const meta = {
+      ok: true,
+      op: 'tessellate',
+      id: 'b1',
+      faceCount: 1,
+      edges: [{ pointCount: 2, faceIds: [0] }],
+      binaryMesh: {
+        positionsFloats: 6,
+        normalsFloats: 6,
+        indicesInts: 3,
+        faceOfTriangleInts: 1,
+        edgePointFloats: 6,
+      },
+    }
+    const metaBytes = Buffer.from(JSON.stringify(meta), 'utf8')
+    const pad = align4Pad(metaBytes.byteLength)
+    const bin = Buffer.alloc(22 * 4)
+    bin.writeFloatLE(1, 0)
+    bin.writeFloatLE(2, 4)
+    bin.writeFloatLE(3, 8)
+    bin.writeUInt32LE(2, 15 * 4) // faceOfTriangle[0]
+    bin.writeFloatLE(9, 16 * 4) // edge point 0 x
+
+    const fullFrame = Buffer.alloc(FRAME_HEADER_LEN + metaBytes.byteLength + pad + bin.byteLength)
+    fullFrame.write(FRAME_MAGIC, 0, 4, 'ascii')
+    fullFrame[4] = FRAME_VERSION
+    fullFrame[5] = 1
+    fullFrame.writeUInt32LE(metaBytes.byteLength, 8)
+    fullFrame.writeUInt32LE(bin.byteLength, 12)
+    metaBytes.copy(fullFrame, FRAME_HEADER_LEN)
+    bin.copy(fullFrame, FRAME_HEADER_LEN + metaBytes.byteLength + pad)
+
+    // 分片投喂（前半头 + 跨边界碎块 + 粘包第二帧）
+    const decoder = new FrameStreamDecoder()
+    assert.deepEqual(decoder.push(fullFrame.subarray(0, 10)), [])
+    const combined = Buffer.concat([fullFrame.subarray(10), req])
+    const out = decoder.push(combined)
+    assert.equal(out.length, 2)
+    assert.ok(out[0]!.meta['positions'] instanceof Float32Array)
+    assert.equal((out[0]!.meta['positions'] as Float32Array)[1], 2)
+    assert.ok(out[0]!.meta['faceOfTriangle'] instanceof Uint32Array)
+    assert.equal((out[0]!.meta['faceOfTriangle'] as Uint32Array)[0], 2)
+    const edges = out[0]!.meta['edges'] as Array<{ points: Float32Array }>
+    assert.ok(edges[0]!.points instanceof Float32Array)
+    assert.equal(edges[0]!.points[0], 9)
+    assert.equal(out[1]!.meta['op'], 'status')
+  })
+
+  test(
+    '真机 geom-sidecar --model --frame 与 NDJSON 网格逐字段一致',
+    { skip: !existsSync(LOCAL_DEBUG_SIDECAR) && '未找到本地 debug geom-sidecar' },
+    async () => {
+      const ndjsonKernel = new GeomRustKernel({ binPath: LOCAL_DEBUG_SIDECAR, framing: 'ndjson' })
+      const frameKernel = new GeomRustKernel({ binPath: LOCAL_DEBUG_SIDECAR, framing: 'frame' })
+      try {
+        const b1 = await ndjsonKernel.create({ kind: 'box', size: [2, 3, 4] })
+        const b2 = await frameKernel.create({ kind: 'box', size: [2, 3, 4] })
+        const m1 = await ndjsonKernel.tessellate(b1.bodyId)
+        const m2 = await frameKernel.tessellate(b2.bodyId)
+        assert.deepEqual(Array.from(m2.mesh.positions), Array.from(m1.mesh.positions))
+        assert.deepEqual(Array.from(m2.mesh.normals), Array.from(m1.mesh.normals))
+        assert.deepEqual(Array.from(m2.mesh.indices), Array.from(m1.mesh.indices))
+        assert.deepEqual(Array.from(m2.mesh.faceOfTriangle), Array.from(m1.mesh.faceOfTriangle))
+        assert.equal(m2.faceCount, m1.faceCount)
+      } finally {
+        await Promise.all([ndjsonKernel.close(), frameKernel.close()])
+      }
+    },
+  )
 })
