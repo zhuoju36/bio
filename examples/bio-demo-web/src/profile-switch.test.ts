@@ -82,13 +82,14 @@ const STRUCT_REPORT = report([
 
 const CAD_REPORT = report(['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'])
 
-/** arch-scheme 的完整装配：**AI + 命令 + 三维视口 + 三维 CAD + 日照 addon**（按 layers 顺序）。 */
+/** arch-scheme 的完整装配：**AI + 命令 + 三维视口 + 三维 CAD + 日照/场地 addon**（按 layers 顺序）。 */
 const ARCH_REPORT = report([
   'bio-plugin-ai',
   'bio-plugin-command',
   'bio-plugin-viewport',
   'bio-plugin-cad3d',
   'bio-plugin-sunlight',
+  'bio-plugin-site',
 ])
 
 /** 内存 store：记录每次写，用来断言"失败切换不持久化"。 */
@@ -452,7 +453,7 @@ test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', asy
   assert.deepEqual(store.writes, [])
 })
 
-test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD/日照 addon，能力表含 cad3d / ai', async () => {
+test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD/日照/场地 addon，能力表含 cad3d / ai', async () => {
   const { controller, events, store, changes } = harness()
   const result = await controller.switchTo('arch-scheme')
 
@@ -470,6 +471,7 @@ test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三�
       'bio-plugin-viewport',
       'bio-plugin-cad3d',
       'bio-plugin-sunlight',
+      'bio-plugin-site',
     ],
   )
   assert.deepEqual(controller.active?.active.capabilities, {
@@ -515,7 +517,7 @@ test('clientModules 只下发装配成功的插件；failed 的不下发', () =>
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-command', 'bio-plugin-cad'])
 })
 
-test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照 addon', () => {
+test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地 addon', () => {
   const manifests = ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests)
   assert.deepEqual(
     manifests.map((manifest) => manifest.id),
@@ -526,8 +528,10 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
       'bio-plugin-cad3d',
       // ADR-0064 M1：日照是 addon 层，排在 base 四层之后。
       'bio-plugin-sunlight',
+      // ADR-0065 M0：场地是第二个 addon 层，排在日照之后。
+      'bio-plugin-site',
     ],
-    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD + 日照 addon（不混结构/CAD2D）',
+    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地 addon（不混结构/CAD2D）',
   )
   const ai = manifests[0]
   assert.ok(ai !== undefined)
@@ -558,6 +562,12 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
   assert.equal(sunlight.client, './client/index.js')
   assert.deepEqual(sunlight.provides, ['sunlight'])
   assert.deepEqual(sunlight.capabilities, ['sunlight'])
+  const site = manifests[5]
+  assert.ok(site !== undefined)
+  assert.equal(site.entry, '@building-in-one/bio-plugin-site')
+  assert.equal(site.client, './client/index.js')
+  assert.deepEqual(site.provides, ['site'])
+  assert.deepEqual(site.capabilities, ['site'])
   assert.equal(ARCH_SCHEME_PROFILE.id, 'arch-scheme')
   assert.equal(ARCH_SCHEME_PROFILE.name, '建筑方案')
   assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)

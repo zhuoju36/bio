@@ -38,6 +38,7 @@ import {
   createCommandService,
   createMenu,
   createPopover,
+  createPluginServices,
   createShell,
   createClientToolRegistry,
   injectStylesOnce,
@@ -271,6 +272,18 @@ const viewportService = createViewportService()
 // 验收钩子：与 `window.__bioCommands` 同一约定（M1 的真机验收要直接读快照）。
 window.__bioViewport = viewportService
 
+/**
+ * 跨插件只读服务注册表（M0，ADR-0065 §2）：**宿主级单例**。
+ *
+ * 插件之间没有依赖注入图，只有这个 facade。场地插件在这里发布
+ * `site.context.v1`，日照/指标插件订阅同一份快照，彼此不 import 实现。
+ * 服务 id 必须带命名空间与主版本（`<plugin>.<name>.v<major>`），同 id 重复
+ * 发布抛错、撤销幂等；旧宿主的 facade 可以没有 `services`，插件按可选处理。
+ */
+const pluginServices = createPluginServices()
+// 验收钩子：与 `window.__bioViewport` 同一约定，真机验收直接读服务表。
+window.__bioServices = pluginServices
+
 const api = {
   shell,
   tools: clientTools,
@@ -278,6 +291,9 @@ const api = {
   // M0：主三维视口服务（可选契约）。没有 CAD3D 的 profile 里它存在但没有
   // 宿主附着——插件应读 `api.viewport.attached`，而不是假设视口一定在。
   viewport: viewportService,
+  // M0（ADR-0065 §2）：跨插件只读服务注册表（可选契约）。旧宿主没有它时，
+  // 插件必须 notify 可读降级而不是假装服务已发布。
+  services: pluginServices,
   // 统一的 `<style>` 注入（P0）。客户端插件是服务端原样下发的浏览器模块，
   // 不能 import bio-ui；注入器因此经由 facade 暴露，插件只管传稳定 id + CSS，
   // 由 bio-ui 保证同一文档只插一次、卸载语义一致。

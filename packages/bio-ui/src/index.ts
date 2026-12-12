@@ -18,6 +18,7 @@
 export * from './types.ts'
 export * from './client-plugin.ts'
 export * from './client-tools.ts'
+export * from './plugin-services.ts'
 export * from './layout.ts'
 export {
   DOCK_COLLAPSED_HEIGHT,

@@ -32,6 +32,9 @@ importers:
       '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../../packages/bio-bundle
+      '@building-in-one/bio-bundle-addon-site':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-addon-site
       '@building-in-one/bio-bundle-addon-sunlight':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-addon-sunlight
@@ -98,6 +101,9 @@ importers:
       '@building-in-one/bio-plugin-python-sandbox':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-python-sandbox
+      '@building-in-one/bio-plugin-site':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-site
       '@building-in-one/bio-plugin-steel-design':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-steel-design
@@ -194,6 +200,19 @@ importers:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+
+  packages/bio-bundle-addon-site:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-site':
+        specifier: workspace:*
+        version: link:../bio-plugin-site
+    devDependencies:
+      '@building-in-one/bio-bundle-arch-scheme':
+        specifier: workspace:*
+        version: link:../bio-bundle-arch-scheme
 
   packages/bio-bundle-addon-sunlight:
     dependencies:
@@ -476,6 +495,8 @@ importers:
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
+  packages/bio-plugin-site: {}
 
   packages/bio-plugin-steel-design:
     dependencies:

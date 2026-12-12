@@ -1,0 +1,719 @@
+/**
+ * 场地上下文（`SiteContext`）的**纯函数契约层**（ADR-0065 M0）。
+ *
+ * 这一层不碰 DOM、不依赖 three、不发请求：只做结构校验/归一化、序列化、
+ * 角色标记与从 `ArchDocument` 只读几何里取红线多边形。浏览器插件
+ * （`client/index.js`）与 Node 测试跑的是同一份实现。
+ *
+ * ## 数据契约（M0 冻结）
+ *
+ * ```ts
+ * {
+ *   version: 1,
+ *   location: {
+ *     cityName?: string,
+ *     lat: number,              // [-90, 90]
+ *     lng: number,              // [-180, 180]
+ *     altitude?: number,        // 有限数（可为负，例如低于海平面）
+ *     trueNorthDeg: number      // 输入 [-360, 360]，归一化到 (-180, 180]
+ *   },
+ *   siteBoundary?: {
+ *     objectId: string,
+ *     netArea?: number,         // 有限且 > 0
+ *     polygon2d?: number[][]    // 至少 3 个 [x, y]（忽略 Z）
+ *   },
+ *   constraints?: {
+ *     maxHeight?: number,       // 有限且 > 0
+ *     setbackRules?: { default?: number, bySide?: Record<string, number> },
+ *     maxFar?: number,          // 有限且 > 0
+ *     maxDensity?: number       // 有限且 > 0
+ *   },
+ *   contextOccluders?: string[]
+ * }
+ * ```
+ *
+ * ## 校验口径（测试钉住）
+ *
+ * `normalizeSiteContext` **不抛异常**，返回 `{ ok: true, value }` 或
+ * `{ ok: false, errors: string[] }`；只有 `serializeSiteContext` 在拿到非法
+ * 结构时抛 `TypeError`（它的调用方是写路径，非法输入应当在调用处暴露）。
+ *
+ *  - 未知字段**丢弃**（归一化产物只含上面的字段，字段顺序固定）；
+ *  - 缺失必填（`version` / `location.lat` / `location.lng` /
+ *    `location.trueNorthDeg`）→ 非法；
+ *  - `version` 不是 1 → 非法（主版本不兼容不做隐式迁移）；
+ *  - 面积/高度/退距/容积率必须有限且 > 0；`altitude` 只要求有限；
+ *  - 负数/超范围经纬度、超范围真北角 → 非法；真北合法值归一化到 `(-180, 180]`；
+ *  - 空对象约束/空规则表归一化时省略（不写出空壳）。
+ *
+ * ## userStrings 键
+ *
+ * 文档级与对象级都写 `Record<string,string>`（bio-geo R5 既有字段）：
+ *
+ *  - `bio.site.context.v1`：文档级，紧凑 JSON 字符串；
+ *  - `bio.site.role`：对象级，`site-boundary` / `setback` / `terrain` / `context-body`。
+ *
+ * 角色标记**只增删自己的键**，其它键原样保留，返回新对象（不可变）。
+ */
+
+/** 当前 `SiteContext` 主版本；不匹配一律按非法处理。 */
+export const SITE_CONTEXT_VERSION = 1
+
+/**
+ * 跨插件只读服务 id（与 `src/index.ts` 的 `SITE_CONTEXT_SERVICE_ID` 一致）。
+ *
+ * 形状 `<plugin>.<name>.v<major>`，由 `bio-ui` 的 `PluginServices` 校验。
+ */
+export const SITE_CONTEXT_SERVICE_ID = 'site.context.v1'
+
+/** `userStrings` 键名。改这些键就是改持久化格式，必须与 M1/M2 一起评审。 */
+export const SITE_STRING_KEYS = Object.freeze({
+  context: 'bio.site.context.v1',
+  role: 'bio.site.role',
+})
+
+/** 对象角色取值（M0 只定义，不改几何）。 */
+export const SITE_ROLES = Object.freeze([
+  'site-boundary',
+  'setback',
+  'terrain',
+  'context-body',
+])
+
+/** 是否是已定义的角色。 */
+export function isSiteRole(value) {
+  return typeof value === 'string' && SITE_ROLES.includes(value)
+}
+
+/** 是否是扁平字符串表（`Record<string,string>`）。 */
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 有限数（NaN/Infinity/非 number 都不算）。 */
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** 真北角归一化到 `(-180, 180]`（-180 归到 180，避免同一方向两种写法）。 */
+export function normalizeTrueNorthDeg(deg) {
+  let normalized = ((deg % 360) + 540) % 360 - 180
+  if (normalized === -180) normalized = 180
+  return normalized
+}
+
+/**
+ * 校验并归一化 `SiteContext`。
+ *
+ * @returns {{ok:true, value:object} | {ok:false, errors:string[]}}
+ */
+export function normalizeSiteContext(value) {
+  /** @type {string[]} */
+  const errors = []
+  if (!isRecord(value)) {
+    return { ok: false, errors: ['siteContext 必须是对象'] }
+  }
+  if (value.version !== SITE_CONTEXT_VERSION) {
+    errors.push(`version 必须是 ${SITE_CONTEXT_VERSION}`)
+  }
+
+  const location = normalizeLocation(value.location, errors)
+  const siteBoundary = normalizeSiteBoundary(value.siteBoundary, errors)
+  const constraints = normalizeConstraints(value.constraints, errors)
+  const contextOccluders = normalizeOccluders(value.contextOccluders, errors)
+
+  if (errors.length > 0) return { ok: false, errors }
+
+  // 字段顺序固定：序列化与 roundtrip 比较不随输入键顺序漂移。
+  const normalized = { version: SITE_CONTEXT_VERSION, location }
+  if (siteBoundary !== undefined) normalized.siteBoundary = siteBoundary
+  if (constraints !== undefined) normalized.constraints = constraints
+  if (contextOccluders !== undefined) normalized.contextOccluders = contextOccluders
+  return { ok: true, value: normalized }
+}
+
+/** @param {unknown} value @param {string[]} errors */
+function normalizeLocation(value, errors) {
+  if (!isRecord(value)) {
+    errors.push('location 必须是对象')
+    return undefined
+  }
+  const lat = value.lat
+  const lng = value.lng
+  const trueNorthDeg = value.trueNorthDeg
+  if (!isFiniteNumber(lat)) errors.push('location.lat 必须是有限数')
+  else if (lat < -90 || lat > 90) errors.push('location.lat 必须在 [-90, 90] 内')
+  if (!isFiniteNumber(lng)) errors.push('location.lng 必须是有限数')
+  else if (lng < -180 || lng > 180) errors.push('location.lng 必须在 [-180, 180] 内')
+  if (!isFiniteNumber(trueNorthDeg)) {
+    errors.push('location.trueNorthDeg 必须是有限数')
+  } else if (trueNorthDeg < -360 || trueNorthDeg > 360) {
+    errors.push('location.trueNorthDeg 必须在 [-360, 360] 内')
+  }
+
+  /** @type {Record<string, unknown>} */
+  const normalized = {}
+  if (value.cityName !== undefined) {
+    if (typeof value.cityName !== 'string' || value.cityName.trim() === '') {
+      errors.push('location.cityName 必须是非空字符串')
+    } else {
+      normalized.cityName = value.cityName
+    }
+  }
+  normalized.lat = lat
+  normalized.lng = lng
+  if (value.altitude !== undefined) {
+    if (!isFiniteNumber(value.altitude)) {
+      errors.push('location.altitude 必须是有限数')
+    } else {
+      normalized.altitude = value.altitude
+    }
+  }
+  normalized.trueNorthDeg = isFiniteNumber(trueNorthDeg)
+    ? normalizeTrueNorthDeg(trueNorthDeg)
+    : trueNorthDeg
+  return normalized
+}
+
+/** 有限正数校验；非法时压入一条错误并返回 undefined。 */
+function positiveNumber(value, field, errors) {
+  if (value === undefined) return undefined
+  if (!isFiniteNumber(value)) {
+    errors.push(`${field} 必须是有限数`)
+    return undefined
+  }
+  if (!(value > 0)) {
+    errors.push(`${field} 必须大于 0`)
+    return undefined
+  }
+  return value
+}
+
+/** @param {unknown} value @param {string[]} errors */
+function normalizeSiteBoundary(value, errors) {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    errors.push('siteBoundary 必须是对象')
+    return undefined
+  }
+  /** @type {Record<string, unknown>} */
+  const normalized = {}
+  if (typeof value.objectId !== 'string' || value.objectId.trim() === '') {
+    errors.push('siteBoundary.objectId 必须是非空字符串')
+  } else {
+    normalized.objectId = value.objectId
+  }
+  const netArea = positiveNumber(value.netArea, 'siteBoundary.netArea', errors)
+  if (netArea !== undefined) normalized.netArea = netArea
+
+  if (value.polygon2d !== undefined) {
+    const polygon = normalizePolygon2d(value.polygon2d, 'siteBoundary.polygon2d', errors)
+    if (polygon !== undefined) normalized.polygon2d = polygon
+  }
+  return normalized
+}
+
+/** 校验 `number[][]`：至少 3 个 `[x, y]`，全部有限。 */
+function normalizePolygon2d(value, field, errors) {
+  if (!Array.isArray(value)) {
+    errors.push(`${field} 必须是点数组`)
+    return undefined
+  }
+  if (value.length < 3) {
+    errors.push(`${field} 至少需要 3 个点`)
+    return undefined
+  }
+  /** @type {number[][]} */
+  const points = []
+  for (let index = 0; index < value.length; index += 1) {
+    const point = value[index]
+    if (!Array.isArray(point) || point.length !== 2) {
+      errors.push(`${field}[${index}] 必须是 [x, y]`)
+      return undefined
+    }
+    const [x, y] = point
+    if (!isFiniteNumber(x) || !isFiniteNumber(y)) {
+      errors.push(`${field}[${index}] 坐标必须是有限数`)
+      return undefined
+    }
+    points.push([x, y])
+  }
+  return points
+}
+
+/** @param {unknown} value @param {string[]} errors */
+function normalizeConstraints(value, errors) {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    errors.push('constraints 必须是对象')
+    return undefined
+  }
+  /** @type {Record<string, unknown>} */
+  const normalized = {}
+  const maxHeight = positiveNumber(value.maxHeight, 'constraints.maxHeight', errors)
+  if (maxHeight !== undefined) normalized.maxHeight = maxHeight
+  const maxFar = positiveNumber(value.maxFar, 'constraints.maxFar', errors)
+  if (maxFar !== undefined) normalized.maxFar = maxFar
+  const maxDensity = positiveNumber(value.maxDensity, 'constraints.maxDensity', errors)
+  if (maxDensity !== undefined) normalized.maxDensity = maxDensity
+
+  if (value.setbackRules !== undefined) {
+    const rules = normalizeSetbackRules(value.setbackRules, errors)
+    if (rules !== undefined) normalized.setbackRules = rules
+  }
+  return Object.keys(normalized).length === 0 ? undefined : normalized
+}
+
+/** @param {unknown} value @param {string[]} errors */
+function normalizeSetbackRules(value, errors) {
+  if (!isRecord(value)) {
+    errors.push('constraints.setbackRules 必须是对象')
+    return undefined
+  }
+  /** @type {Record<string, unknown>} */
+  const normalized = {}
+  const fallback = positiveNumber(
+    value.default,
+    'constraints.setbackRules.default',
+    errors,
+  )
+  if (fallback !== undefined) normalized.default = fallback
+  if (value.bySide !== undefined) {
+    if (!isRecord(value.bySide)) {
+      errors.push('constraints.setbackRules.bySide 必须是对象')
+    } else {
+      /** @type {Record<string, number>} */
+      const bySide = {}
+      // 排序键：同一组退距用不同输入顺序序列化时必须得到同一字符串。
+      for (const side of Object.keys(value.bySide).sort()) {
+        const distance = positiveNumber(
+          value.bySide[side],
+          `constraints.setbackRules.bySide.${side}`,
+          errors,
+        )
+        if (distance !== undefined) bySide[side] = distance
+      }
+      normalized.bySide = bySide
+    }
+  }
+  return Object.keys(normalized).length === 0 ? undefined : normalized
+}
+
+/** @param {unknown} value @param {string[]} errors */
+function normalizeOccluders(value, errors) {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    errors.push('contextOccluders 必须是对象 id 数组')
+    return undefined
+  }
+  /** @type {string[]} */
+  const ids = []
+  for (let index = 0; index < value.length; index += 1) {
+    const id = value[index]
+    if (typeof id !== 'string' || id.trim() === '') {
+      errors.push(`contextOccluders[${index}] 必须是非空字符串`)
+      return undefined
+    }
+    ids.push(id)
+  }
+  return ids
+}
+
+/**
+ * 序列化为**紧凑 JSON**（字段顺序稳定、无空白），用于 `userStrings`。
+ *
+ * 非法结构抛 `TypeError`——写路径不能把坏数据静默降级成空对象。
+ */
+export function serializeSiteContext(context) {
+  const normalized = normalizeSiteContext(context)
+  if (!normalized.ok) {
+    throw new TypeError(`siteContext 不合法：${normalized.errors.join('；')}`)
+  }
+  return JSON.stringify(normalized.value)
+}
+
+/**
+ * 解析 `userStrings` 里的场地上下文字符串。
+ *
+ * 坏 JSON / 坏结构都**不抛**，返回 `{ ok: false, reason }`，便于 UI 直接展示。
+ *
+ * @returns {{ok:true, value:object} | {ok:false, reason:string}}
+ */
+export function parseSiteContext(text) {
+  if (typeof text !== 'string') {
+    return { ok: false, reason: 'siteContext 必须是 JSON 字符串' }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, reason: `siteContext JSON 解析失败：${message}` }
+  }
+  const normalized = normalizeSiteContext(parsed)
+  if (!normalized.ok) {
+    return { ok: false, reason: `siteContext 结构不合法：${normalized.errors.join('；')}` }
+  }
+  return { ok: true, value: normalized.value }
+}
+
+/** 校验 `userStrings` 入参形状；非法直接抛（角色标记是写路径）。 */
+function assertUserStrings(userStrings) {
+  if (userStrings === undefined) return {}
+  if (!isRecord(userStrings)) {
+    throw new TypeError('userStrings 必须是扁平字符串表 {key: string}')
+  }
+  return userStrings
+}
+
+/**
+ * 在既有 `userStrings` 上写入/覆盖 `bio.site.role`，**不动其它键**，返回新对象。
+ *
+ * @param {Readonly<Record<string,string>> | undefined} userStrings
+ * @param {string} role 必须是 {@link SITE_ROLES} 之一
+ * @returns {Record<string,string>}
+ */
+export function markRole(userStrings, role) {
+  if (!isSiteRole(role)) {
+    throw new TypeError(`未知的场地角色：${String(role)}；可用：${SITE_ROLES.join(' / ')}`)
+  }
+  const existing = assertUserStrings(userStrings)
+  return { ...existing, [SITE_STRING_KEYS.role]: role }
+}
+
+/**
+ * 读对象角色；未知值/非字符串返回 `undefined`（向前兼容：旧版本/别的插件的值
+ * 不应该被误当成已知角色）。
+ *
+ * @param {Readonly<Record<string,string>> | undefined} userStrings
+ * @returns {string | undefined}
+ */
+export function readRole(userStrings) {
+  if (!isRecord(userStrings)) return undefined
+  const value = userStrings[SITE_STRING_KEYS.role]
+  return isSiteRole(value) ? value : undefined
+}
+
+/**
+ * 删除 `bio.site.role`，**不动其它键**，返回新对象（即使没有该键也返回拷贝）。
+ *
+ * @param {Readonly<Record<string,string>> | undefined} userStrings
+ * @returns {Record<string,string>}
+ */
+export function clearRole(userStrings) {
+  const existing = assertUserStrings(userStrings)
+  const next = { ...existing }
+  delete next[SITE_STRING_KEYS.role]
+  return next
+}
+
+/**
+ * 二维多边形面积（shoelace，绝对值，忽略 Z）。
+ *
+ * 退化（少于 3 点 / 坐标非有限 / 共线）→ 0。首尾重复点贡献 0，不需要先去掉。
+ *
+ * @param {readonly (readonly number[])[]} points
+ * @returns {number}
+ */
+export function polygonArea2d(points) {
+  if (!Array.isArray(points) || points.length < 3) return 0
+  let sum = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (!Array.isArray(current) || !Array.isArray(next)) return 0
+    const x1 = current[0]
+    const y1 = current[1]
+    const x2 = next[0]
+    const y2 = next[1]
+    if (!isFiniteNumber(x1) || !isFiniteNumber(y1) || !isFiniteNumber(x2) || !isFiniteNumber(y2)) {
+      return 0
+    }
+    sum += x1 * y2 - x2 * y1
+  }
+  return Math.abs(sum) / 2
+}
+
+/* ── 从 ArchDocument 只读几何取红线 ─────────────────────────────── */
+
+/** 3 维点 → `[x, y]`；非法返回 undefined。 */
+function xyOf(point) {
+  if (!Array.isArray(point)) return undefined
+  const x = point[0]
+  const y = point[1]
+  if (!isFiniteNumber(x) || !isFiniteNumber(y)) return undefined
+  return [x, y]
+}
+
+/** 去掉环里连续重复点与重复末点。 */
+function cleanRing(points) {
+  const cleaned = []
+  for (const point of points) {
+    const previous = cleaned.at(-1)
+    if (
+      previous !== undefined &&
+      Math.abs(previous[0] - point[0]) <= 1e-9 &&
+      Math.abs(previous[1] - point[1]) <= 1e-9
+    ) {
+      continue
+    }
+    cleaned.push(point)
+  }
+  const first = cleaned[0]
+  const last = cleaned.at(-1)
+  if (
+    first !== undefined &&
+    last !== undefined &&
+    cleaned.length > 1 &&
+    Math.abs(first[0] - last[0]) <= 1e-9 &&
+    Math.abs(first[1] - last[1]) <= 1e-9
+  ) {
+    cleaned.pop()
+  }
+  return cleaned
+}
+
+/** 单位化 3 维向量；零向量返回 undefined。 */
+function normalizeVec3(v) {
+  if (!Array.isArray(v) || v.length < 3) return undefined
+  const [x, y, z] = v
+  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) return undefined
+  const length = Math.hypot(x, y, z)
+  if (length === 0) return undefined
+  return [x / length, y / length, z / length]
+}
+
+function cross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+/** 平面基底：给定法向，返回两条互相垂直的单位向量。 */
+function planeBasis(normal) {
+  const helper = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]
+  const u = normalizeVec3(cross(normal, helper))
+  if (u === undefined) return undefined
+  const v = normalizeVec3(cross(normal, u))
+  if (v === undefined) return undefined
+  return [u, v]
+}
+
+/** 完整的 arc/ellipse 环（仅在扫角为整圈时接受）。 */
+function sampleFullEllipse(def) {
+  const center = def.center
+  if (!Array.isArray(center) || center.length < 3) return undefined
+  const normal = normalizeVec3(def.normal)
+  if (normal === undefined) return undefined
+  const radiusX = def.kind === 'ellipse' ? def.majorRadius : def.radius
+  const radiusY = def.kind === 'ellipse' ? def.minorRadius : def.radius
+  if (!isFiniteNumber(radiusX) || !isFiniteNumber(radiusY)) return undefined
+  if (!(radiusX > 0) || !(radiusY > 0)) return undefined
+  const startAngle = def.startAngle
+  const endAngle = def.endAngle
+  if (!isFiniteNumber(startAngle) || !isFiniteNumber(endAngle)) return undefined
+  const sweep = endAngle - startAngle
+  if (Math.abs(sweep - Math.PI * 2) > 1e-6) return undefined
+
+  let axisX
+  if (Array.isArray(def.xAxis) && def.xAxis.length >= 3) {
+    axisX = normalizeVec3(def.xAxis)
+  }
+  if (axisX === undefined) {
+    const basis = planeBasis(normal)
+    if (basis === undefined) return undefined
+    axisX = basis[0]
+  }
+  const axisY = normalizeVec3(cross(normal, axisX))
+  if (axisY === undefined) return undefined
+
+  const segments = 64
+  const points = []
+  for (let index = 0; index < segments; index += 1) {
+    const angle = startAngle + (sweep * index) / segments
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    points.push([
+      center[0] + axisX[0] * radiusX * cos + axisY[0] * radiusY * sin,
+      center[1] + axisX[1] * radiusX * cos + axisY[1] * radiusY * sin,
+    ])
+  }
+  return points
+}
+
+/** `polycurve` 的分段点列（只接受直线/折线分段；其它分段明确拒绝）。 */
+function polycurvePoints(def) {
+  if (!Array.isArray(def.segments)) return undefined
+  const points = []
+  for (const segment of def.segments) {
+    if (!isRecord(segment)) return undefined
+    if (segment.kind === 'line') {
+      const start = xyOf(segment.start)
+      const end = xyOf(segment.end)
+      if (start === undefined || end === undefined) return undefined
+      points.push(start, end)
+    } else if (segment.kind === 'polyline') {
+      if (!Array.isArray(segment.vertices)) return undefined
+      for (const vertex of segment.vertices) {
+        const point = xyOf(vertex)
+        if (point === undefined) return undefined
+        points.push(point)
+      }
+    } else {
+      return undefined
+    }
+  }
+  return points
+}
+
+/**
+ * 取闭合对象的多边形顶点（`[x, y]`，不重复首点）。
+ *
+ * M0 支持：闭合折线（`polyline` + `closed: true`）、闭合复合曲线
+ * （`line`/`polyline` 分段）、整圆/整椭圆。自由 NURBS / trimmed / offset
+ * 是链式历史包装或需要采样策略，M0 明确拒绝（M1 退界线生成时再按需接入）。
+ *
+ * @returns {{ok:true, points:number[][]} | {ok:false, reason:string}}
+ */
+function closedPolygonOfObject(def) {
+  switch (def.kind) {
+    case 'polyline': {
+      if (def.closed !== true) {
+        return { ok: false, reason: '折线未闭合（closed 必须为 true）' }
+      }
+      if (!Array.isArray(def.vertices)) {
+        return { ok: false, reason: '折线缺少 vertices' }
+      }
+      const points = []
+      for (const vertex of def.vertices) {
+        const point = xyOf(vertex)
+        if (point === undefined) {
+          return { ok: false, reason: '折线顶点不是有限坐标' }
+        }
+        points.push(point)
+      }
+      const ring = cleanRing(points)
+      if (ring.length < 3) {
+        return { ok: false, reason: `闭合折线至少需要 3 个不同顶点（实际 ${ring.length}）` }
+      }
+      return { ok: true, points: ring }
+    }
+    case 'polycurve': {
+      if (def.closed !== true) {
+        return { ok: false, reason: '复合曲线未闭合（closed 必须为 true）' }
+      }
+      const raw = polycurvePoints(def)
+      if (raw === undefined) {
+        return {
+          ok: false,
+          reason: '闭合复合曲线暂只支持直线/折线分段；请把红线做成闭合折线',
+        }
+      }
+      const ring = cleanRing(raw)
+      if (ring.length < 3) {
+        return { ok: false, reason: `闭合复合曲线至少需要 3 个不同顶点（实际 ${ring.length}）` }
+      }
+      return { ok: true, points: ring }
+    }
+    case 'arc':
+    case 'ellipse': {
+      const points = sampleFullEllipse(def)
+      if (points === undefined) {
+        return {
+          ok: false,
+          reason: `${def.kind === 'arc' ? '圆弧' : '椭圆'}不是整圈（未闭合），或几何字段不完整`,
+        }
+      }
+      return { ok: true, points }
+    }
+    case 'line':
+      return { ok: false, reason: '直线不构成闭合环' }
+    case 'nurbs-curve':
+      return { ok: false, reason: 'M0 暂不支持从自由 NURBS 曲线取红线；请用闭合折线' }
+    case 'trimmed-curve':
+    case 'offset-curve':
+      return { ok: false, reason: `${def.kind} 是链式历史包装，不能单独围出有面积的环` }
+    default:
+      return { ok: false, reason: `对象类型 ${String(def.kind)} 不是闭合曲线` }
+  }
+}
+
+/**
+ * 从 `ArchDocument` 的对象里取闭合折线点（`[x, y]`，忽略 Z）。
+ *
+ * 点不足 3 或未闭合 → `{ ok: false, reason }`；找不到对象/类型不支持同样
+ * 给出可读 reason，不抛异常。
+ *
+ * @returns {{ok:true, objectId:string, points:number[][]} | {ok:false, reason:string}}
+ */
+export function boundaryPolygonFromDocument(document, objectId) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) {
+    return { ok: false, reason: 'document 必须是含 objects 的 ArchDocument' }
+  }
+  if (typeof objectId !== 'string' || objectId.trim() === '') {
+    return { ok: false, reason: 'objectId 必须是非空字符串' }
+  }
+  const object = document.objects.find(
+    (candidate) => isRecord(candidate) && candidate.id === objectId,
+  )
+  if (object === undefined || !isRecord(object)) {
+    return { ok: false, reason: `找不到对象 ${objectId}` }
+  }
+  const polygon = closedPolygonOfObject(object)
+  if (!polygon.ok) return polygon
+  return { ok: true, objectId, points: polygon.points }
+}
+
+/**
+ * 从文档级 `userStrings['bio.site.context.v1']` 读 `SiteContext`，并把
+ * `bio.site.role === 'site-boundary'` 的对象补进 `siteBoundary`
+ * （`objectId` + 用 shoelace 算出的 `netArea` + 多边形点）。
+ *
+ * 读不到/坏 JSON/坏结构 → `{ ok: false, reason }`（不抛）。
+ *
+ * @returns {{ok:true, value:object} | {ok:false, reason:string}}
+ */
+export function siteContextFromDocument(document) {
+  if (!isRecord(document)) {
+    return { ok: false, reason: 'document 必须是 ArchDocument' }
+  }
+  const userStrings = document.userStrings
+  if (!isRecord(userStrings)) {
+    return { ok: false, reason: '文档没有 bio.site.context.v1（缺少 userStrings）' }
+  }
+  const text = userStrings[SITE_STRING_KEYS.context]
+  if (typeof text !== 'string') {
+    return { ok: false, reason: `文档没有 ${SITE_STRING_KEYS.context}` }
+  }
+  const parsed = parseSiteContext(text)
+  if (!parsed.ok) return parsed
+
+  let value = parsed.value
+  const roleBoundary = Array.isArray(document.objects)
+    ? document.objects.find(
+        (object) => isRecord(object) && readRole(object.userStrings) === 'site-boundary',
+      )
+    : undefined
+  if (isRecord(roleBoundary) && typeof roleBoundary.id === 'string') {
+    const polygon = boundaryPolygonFromDocument(document, roleBoundary.id)
+    const previous = isRecord(value.siteBoundary) ? value.siteBoundary : {}
+    if (polygon.ok) {
+      value = {
+        ...value,
+        siteBoundary: {
+          ...previous,
+          objectId: roleBoundary.id,
+          netArea: polygonArea2d(polygon.points),
+          polygon2d: polygon.points,
+        },
+      }
+    } else {
+      // 角色标记还在，但几何暂时读不出来：保留绑定关系，面积交给调用方从
+      // reason 诊断（M0 不把已绑定的红线静默丢掉）。
+      value = { ...value, siteBoundary: { ...previous, objectId: roleBoundary.id } }
+    }
+  }
+  return { ok: true, value }
+}
