@@ -1,0 +1,8 @@
+PASS cad-only profile 启动
+PASS 命令输入框可见
+PASS 别名 l 新建实体
+PASS 极坐标 5000<45 建出长度 5000 的线  [0,0,3535.533905932738,3535.5339059327375]
+PASS 直接距离输入 3000 建出长度 3000 的线  [0,0,2979.1370567744466,353.1888969847265]
+PASS 无 pageerror  
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m1-cad-command.png
+ALL_OK
