@@ -505,6 +505,36 @@ export function createSunlightSceneProvider(options) {
         radius: layout.radius,
         pathSampleCount: pathLine?.userData?.sampleCount ?? 0,
         lastSun,
+        // 光线/阴影/轨迹的运行态：真机验收（Playwright）靠这几个字段断言
+        // "拖滑块后光真的动了、castShadow 真的开"，而不是靠截图肉眼看。
+        light:
+          light === null
+            ? null
+            : {
+                visible: light.visible === true,
+                castShadow: light.castShadow === true,
+                intensity: light.intensity,
+                position: [light.position.x, light.position.y, light.position.z],
+              },
+        shadowCamera:
+          light?.shadow?.camera === undefined || light?.shadow?.camera === null
+            ? null
+            : {
+                left: light.shadow.camera.left,
+                right: light.shadow.camera.right,
+                top: light.shadow.camera.top,
+                bottom: light.shadow.camera.bottom,
+                near: light.shadow.camera.near,
+                far: light.shadow.camera.far,
+              },
+        sunMesh:
+          sunMesh === null
+            ? null
+            : {
+                visible: sunMesh.visible === true,
+                position: [sunMesh.position.x, sunMesh.position.y, sunMesh.position.z],
+              },
+        pathVisible: pathGroup === null ? null : pathGroup.visible !== false,
       }
     },
   }

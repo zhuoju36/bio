@@ -250,6 +250,8 @@ const plugin = {
         panelId: SUNLIGHT_PANEL_ID,
         providerId: SUNLIGHT_SCENE_PROVIDER_ID,
         state,
+        // 验收读运行态（光线位置/castShadow/轨迹）走 stats()，不猜内部字段。
+        provider,
       }
     }
 
