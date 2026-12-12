@@ -14,12 +14,13 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION, FORMAT_VERSION_V8 } from './document.ts'
 import type {
   DocumentMember,
   DocumentRegistries,
   MaterialDef,
   ProjectDocument,
+  ProjectDocumentV8,
 } from './index.ts'
 import { StructSpecializationRegistry, validateForAnalysis } from './index.ts'
 
@@ -324,4 +325,61 @@ test('旧文档（省略 nonlinearity）：几何非线性行为与错误码不�
   // 几何非线性 + tet4 的既有拒绝仍在。
   const tet = codesOf([solidMember({ vertices: TET })], [nonlinearCase(undefined)])
   assert.ok(tet.includes('solid-tet4-nonlinear-unsupported'))
+})
+
+test('v8 原生：validateForAnalysis 不经 toV6View 直接按 solidSections / joints 校验 J2 fy 与 tet4', () => {
+  const v8Doc = (vertices: readonly (readonly [number, number, number])[], fy?: number): ProjectDocumentV8 => ({
+    formatVersion: FORMAT_VERSION_V8,
+    guid: GUID,
+    name: 'v8-j2',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 10,
+    nextJointId: vertices.length + 1,
+    joints: vertices.map((coords, index) => ({
+      id: index + 1,
+      coords,
+      ...(index < 4 ? { support: { preset: 'pinned' as const } } : {}),
+    })),
+    members: [
+      {
+        id: 1,
+        kind: 'solid',
+        sectionId: 'sec-solid',
+        joints: vertices.map((_, index) => index + 1),
+      },
+    ],
+    frameSections: [],
+    surfaceSections: [],
+    solidSections: [{ id: 'sec-solid', family: 'solid', name: '体块钢', materialId: 'mat-steel' }],
+    cableSections: [],
+    materials: [
+      {
+        id: 'mat-steel',
+        name: 'Q355',
+        kind: 'steel',
+        elastic: { E: 206e6, nu: 0.3, density: 78.5 },
+        ...(fy === undefined ? {} : { design: { fy } }),
+      },
+    ],
+    groups: [],
+    patterns: [],
+    loadCases: [nonlinearCase('material') as unknown as ProjectDocumentV8['loadCases'][number]],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: true },
+    },
+  })
+
+  const missingFy = validateForAnalysis(v8Doc(HEX_CUBE), registries())
+  assert.ok(missingFy.issues.some((entry) => entry.code === 'solid-material-nonlinear-fy-missing'))
+
+  const withFy = validateForAnalysis(v8Doc(HEX_CUBE, 355_000), registries())
+  assert.equal(withFy.issues.some((entry) => entry.code === 'solid-material-nonlinear-fy-missing'), false)
+
+  const tet4 = validateForAnalysis(v8Doc(TET, 355_000), registries())
+  assert.ok(tet4.issues.some((entry) => entry.code === 'solid-tet4-material-nonlinear-unsupported'))
 })

@@ -105,7 +105,6 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
-  CoordinateMemberV8,
   DocumentRigidLinkV7,
   DocumentMemberReleases,
   DocumentMemberSurface,
@@ -614,7 +613,7 @@ function derivedWarningsAfter(
 
 /** 补丁构造期间可变；对外只以只读的 {@link MemberDefinitionPatch} 返回。 */
 type MutableMemberPatch = {
-  -readonly [K in keyof Omit<CoordinateMemberV8, 'id'>]?: Omit<CoordinateMemberV8, 'id'>[K] | undefined
+  -readonly [K in keyof Omit<MemberV8Definition, 'id'>]?: Omit<MemberV8Definition, 'id'>[K] | undefined
 }
 
 /** 一个可选字段在请求里的三种状态：没给 / 显式清空 / 给了值。 */
@@ -776,7 +775,7 @@ function parseSegmentsField(
   raw: Record<string, unknown>,
   id: number | undefined,
   kind: MemberKindV7 | undefined,
-  taper: CoordinateMemberV8['taper'],
+  taper: DocumentMemberV8['taper'],
   issues: StructEditIssue[],
 ): FieldOutcome<number> {
   if (!hasOwn(raw, 'segments')) return { kind: 'absent' }

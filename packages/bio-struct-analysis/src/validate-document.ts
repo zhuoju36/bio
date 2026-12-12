@@ -7445,18 +7445,10 @@ export function validateForAnalysis(
   document: ProjectDocument | ProjectDocumentV8,
   registries: DocumentRegistries,
 ): DocumentValidationReport {
-  // v8 是仓库内的唯一文档形状；分析级规则（工况类型 / 续算链 / 施工阶段拆除 /
-  // 板膜与体块路径门禁）仍写在 v6 校验器上。这里在**校验边界**投影一次：
-  // 文档级问题复用打开路径 `validateDocumentForOpen`（v8 校验器 + 投影后补齐
-  // 内容层规则），分析级规则再对投影后的 v6 形状执行；投影只在只读校验里发生，
-  // 不进入编辑 / 派生 / 显示路径（ADR-0056 D4）。
-  //
-  // v6 文档仍允许直接走本函数：它只是包内的**中间形状**（坐标构造 / 分析级
-  // 规则测试），不是可打开的文件版本；打开边界只接受 v8（见 validateDocumentForOpen）。
+  // v8 文档直接读原生结构（members[].joints / solidSections / materials），
+  // 不再经 toV6View 整份克隆构件与节点；v6 文档仍保留给构造 / 分析级规则夹具。
   const isV8 = (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION_V8
-  const doc: ProjectDocument = isV8
-    ? toV6View(document as ProjectDocumentV8)
-    : (document as ProjectDocument)
+  const doc = document as unknown
   const issues: DocumentIssue[] = isV8
     ? [...validateDocumentForOpen(document as ProjectDocumentV8, registries)]
     : [...validateProjectDocument(document as ProjectDocument, registries).issues]
@@ -7467,15 +7459,16 @@ export function validateForAnalysis(
   if (!isRecord(doc)) {
     return { ok: false, issues }
   }
-  const loadCases: unknown = doc.loadCases
+  const loadCases: unknown = doc['loadCases']
   if (!Array.isArray(loadCases)) {
     return { ok: !issues.some((issue) => issue.severity === 'error'), issues }
   }
 
   // 体块的分析路径门禁（ADR-0030 D5）：P5.1 只交付线性静力 + 模态。
   // 放在文档级"要算"的入口，用户在点运行前就能看到，而不是等派生 / 求解才失败。
-  const solidMembers: unknown[] = Array.isArray(doc.members)
-    ? doc.members.filter((member) => isRecord(member) && isSolidKind(member['kind']))
+  const rawMembers: unknown = doc['members']
+  const solidMembers: unknown[] = Array.isArray(rawMembers)
+    ? rawMembers.filter((member) => isRecord(member) && isSolidKind(member['kind']))
     : []
   const hasSolid = solidMembers.length > 0
   /**
@@ -7485,15 +7478,16 @@ export function validateForAnalysis(
    */
   const solidVertexCounts = solidMembers
     .map((member) => {
-      const vertices: unknown = (member as { readonly vertices?: unknown }).vertices
-      return Array.isArray(vertices) ? vertices.length : undefined
+      const record = member as Record<string, unknown>
+      const vertexList: unknown = isV8 ? record['joints'] : record['vertices']
+      return Array.isArray(vertexList) ? vertexList.length : undefined
     })
     .filter((count): count is number => count === 4 || count === 8)
   const hasTet4Solid = solidVertexCounts.includes(4)
 
   // 纯板 / 纯膜面（P4.2）：分析路径gate 与实体同一立场——文档级在"点运行前"报。
-  const plateMembraneMembers: unknown[] = Array.isArray(doc.members)
-    ? doc.members.filter((member) => {
+  const plateMembraneMembers: unknown[] = Array.isArray(rawMembers)
+    ? rawMembers.filter((member) => {
         if (!isRecord(member) || !isSurfaceKind(member['kind'])) return false
         const surface: unknown = member['surface']
         if (!isRecord(surface)) return false
@@ -7503,8 +7497,8 @@ export function validateForAnalysis(
     : []
   const hasPlateMembrane = plateMembraneMembers.length > 0
   // 张拉膜（P4-B）：**只有** nonlinear-static（standard）一条分析路径。
-  const tensionMembraneMembers: unknown[] = Array.isArray(doc.members)
-    ? doc.members.filter((member) => {
+  const tensionMembraneMembers: unknown[] = Array.isArray(rawMembers)
+    ? rawMembers.filter((member) => {
         if (!isRecord(member) || !isSurfaceKind(member['kind'])) return false
         return surfaceBehaviorOf(member as { readonly kind: unknown; readonly surface?: unknown }) ===
           'tension-membrane'
@@ -7517,8 +7511,8 @@ export function validateForAnalysis(
   /** 本模型里声明了材料非线性（`spec.nonlinearity === 'material'`）的工况。 */
   const materialNonlinearCases: { readonly name: string; readonly type: unknown }[] = []
   /** 非实体结构构件（框架 / 面）：材料非线性本期只支持实体，出现即拒绝。 */
-  const nonSolidStructuralMembers: unknown[] = Array.isArray(doc.members)
-    ? doc.members.filter(
+  const nonSolidStructuralMembers: unknown[] = Array.isArray(rawMembers)
+    ? rawMembers.filter(
         (member) => isRecord(member) && (isFrameKind(member['kind']) || isSurfaceKind(member['kind'])),
       )
     : []
@@ -7732,8 +7726,8 @@ export function validateForAnalysis(
   // 刚性连接（MPC）只在内核的**静力线性**装配里生效：模态 / 屈曲 / 时程 /
   // 反应谱 / P-Δ / 非线性 / 弧长 / 施工阶段都没有 MPC 入口。文档级按**工况**
   // 报出来，用户在点运行前就知道哪条工况不能用刚性连接（而不是求解时才失败）。
-  const rigidLinks = Array.isArray(doc.rigidLinks)
-    ? doc.rigidLinks.filter((entry) => isRecord(entry))
+  const rigidLinks = Array.isArray(doc['rigidLinks'])
+    ? doc['rigidLinks'].filter((entry) => isRecord(entry))
     : []
   if (rigidLinks.length > 0) {
     for (const loadCase of loadCases) {
@@ -7818,23 +7812,46 @@ export function validateForAnalysis(
       )
     }
     // 材料 fy：只在被 J2 实体引用时要求（未引用不强制，避免所有材料被迫填）。
-    const materialsRaw: unknown = doc.materials
-    const materialById = new Map<number, Record<string, unknown>>()
+    const materialById = new Map<string | number, Record<string, unknown>>()
+    const materialsRaw: unknown = doc['materials']
     if (Array.isArray(materialsRaw)) {
       for (const material of materialsRaw) {
-        if (isRecord(material) && typeof material['id'] === 'number') {
-          materialById.set(material['id'], material)
+        if (!isRecord(material)) continue
+        const matId: unknown = material['id']
+        if (isV8 && typeof matId === 'string') {
+          materialById.set(matId, material)
+        } else if (!isV8 && typeof matId === 'number') {
+          materialById.set(matId, material)
         }
       }
     }
-    const reportedMissing = new Set<number>()
+    const solidMaterialBySectionId = new Map<string, string>()
+    if (isV8 && Array.isArray(doc['solidSections'])) {
+      for (const section of doc['solidSections']) {
+        if (
+          isRecord(section) &&
+          typeof section['id'] === 'string' &&
+          typeof section['materialId'] === 'string'
+        ) {
+          solidMaterialBySectionId.set(section['id'], section['materialId'])
+        }
+      }
+    }
+    const reportedMissing = new Set<string | number>()
     for (const member of solidMembers) {
-      const materialId = (member as { readonly materialId?: unknown }).materialId
-      if (typeof materialId !== 'number' || !Number.isInteger(materialId)) continue
-      if (reportedMissing.has(materialId)) continue
+      const m = member as { readonly sectionId?: unknown; readonly materialId?: unknown }
+      const materialId: string | number | undefined = isV8
+        ? typeof m.sectionId === 'string'
+          ? solidMaterialBySectionId.get(m.sectionId)
+          : undefined
+        : typeof m.materialId === 'number' && Number.isInteger(m.materialId)
+          ? m.materialId
+          : undefined
+      if (materialId === undefined || reportedMissing.has(materialId)) continue
       const material = materialById.get(materialId)
       if (material === undefined) continue // 悬空材料引用由通用校验报
-      const fy = material['fy']
+      const design = isRecord(material['design']) ? material['design'] : undefined
+      const fy = isV8 ? design?.['fy'] : material['fy']
       if (typeof fy === 'number' && Number.isFinite(fy) && fy > 0) continue
       reportedMissing.add(materialId)
       add(
