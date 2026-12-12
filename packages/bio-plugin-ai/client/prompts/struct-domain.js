@@ -227,6 +227,10 @@ export function buildDynamicContext(input = {}) {
     lines.push(`当前 profile：${profile}${capabilityNames.length === 0 ? '' : `（能力：${capabilityNames.join('、')}）`}`)
   }
 
+  // 内核能力表（后端能力差异）：只报"当前后端不可用"的项，空串省略整段。
+  const kernel = text(source.kernel, 600)
+  if (kernel !== undefined) lines.push(kernel)
+
   const tools = Array.isArray(source.tools) ? source.tools : []
   const toolNames = tools
     .filter((tool) => tool !== null && typeof tool === 'object' && typeof tool.name === 'string' && tool.name !== '')
