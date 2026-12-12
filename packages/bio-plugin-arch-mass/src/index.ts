@@ -1,17 +1,16 @@
 /**
  * `@building-in-one/bio-plugin-arch-mass` —— 建筑方案体块语义插件的
- * **服务端半边**（[ADR-0066](../../../docs/adr/0066-arch-scheme-massing-and-levels.md) M0）。
+ * **服务端半边**（[ADR-0066](../../../docs/adr/0066-arch-scheme-massing-and-levels.md) M1）。
  *
- * M0 的全部能力都是**零 DOM / 零 three / 零 fetch 的纯函数**（`client/semantics/`
- * 下的 `LevelTable` / `BuildingSpec` 语义模型与水平剖切内核），既能被将来的
- * Ribbon 面板（M1）调用，也能在 Node 单测里直接跑同一份实现。
+ * 语义模型、文档读写、Ribbon/面板/叠加层全部在 `client/` 下（纯 JS，浏览器与
+ * Node 单测同一份实现）。**服务端仍然没有任何可注册的东西**：不注册服务、
+ * 不注册 AI 工具、不开 HTTP 路由。M1 的「体块」页签、面板与
+ * `arch-mass.context.v1` 只读服务都由客户端模块经宿主 facade 注册。
  *
- * 服务端没有任何可注册的东西：不注册服务、不注册 AI 工具、不开 HTTP 路由，
- * 也不触碰文档、不在对象 `userStrings` 上落任何键。M0 只冻结**数据结构契约**
- * 与**持久化键**（`bio.arch-mass.levels.v1` / `bio.arch-mass.building.v1`）；
- * 真正读写 `userStrings`、注册「体块」页签、画 Overlay 都是 M1 的事，动手前
- * 必须先有稳定契约。因此这里只导出稳定的契约常量与一个最小的合法 cordis
- * 组件（`apply` 为空），避免装出一个"声称能算而其实没有"的假服务。
+ * 这里只导出稳定的契约常量与一个最小的合法 cordis 组件（`apply` 为空）：
+ * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
+ * `ctx.use()`；返回带 `apply` 的对象是最小的合法形态。没有 `inject`：不依赖
+ * 任何槽位，装不装都不影响其它插件。
  *
  * 为什么仍保留一个合法的 cordis 组件（而不是把清单 entry 直接指向客户端目录）：
  * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
@@ -33,11 +32,11 @@ export const ARCH_MASS_CAPABILITY = 'arch-mass'
  */
 export const ARCH_MASS_SPEC_VERSION = 1
 
-/** 最小 cordis 组件：M0 没有服务端贡献（全部能力都是客户端纯函数）。 */
+/** 最小 cordis 组件：服务端没有贡献（全部能力都是客户端纯函数 + facade 注册）。 */
 const plugin = {
   id: ARCH_MASS_PLUGIN_ID,
   apply(): void {
-    // ADR-0066 M0：语义模型与切片内核在 client/semantics/ 下，纯函数、无 IO。
+    // ADR-0066：语义模型、文档读写、Ribbon/面板/叠加层都在 client/ 下。
   },
 }
 

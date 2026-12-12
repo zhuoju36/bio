@@ -23,6 +23,9 @@
       "path": "packages/bio-bundle-addon-metrics"
     },
     {
+      "path": "packages/bio-bundle-addon-arch-mass"
+    },
+    {
       "path": "packages/bio-host"
     },
     {

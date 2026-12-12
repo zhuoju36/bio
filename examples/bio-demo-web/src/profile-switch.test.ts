@@ -82,7 +82,7 @@ const STRUCT_REPORT = report([
 
 const CAD_REPORT = report(['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-ai'])
 
-/** arch-scheme 的完整装配：**AI + 命令 + 三维视口 + 三维 CAD + 日照/场地/指标 addon**（按 layers 顺序）。 */
+/** arch-scheme 的完整装配：**AI + 命令 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon**（按 layers 顺序）。 */
 const ARCH_REPORT = report([
   'bio-plugin-ai',
   'bio-plugin-command',
@@ -91,6 +91,7 @@ const ARCH_REPORT = report([
   'bio-plugin-sunlight',
   'bio-plugin-site',
   'bio-plugin-metrics',
+  'bio-plugin-arch-mass',
 ])
 
 /** 内存 store：记录每次写，用来断言"失败切换不持久化"。 */
@@ -454,7 +455,7 @@ test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', asy
   assert.deepEqual(store.writes, [])
 })
 
-test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD/日照/场地/指标 addon，能力表含 cad3d / ai', async () => {
+test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD/日照/场地/指标/体块 addon，能力表含 cad3d / ai', async () => {
   const { controller, events, store, changes } = harness()
   const result = await controller.switchTo('arch-scheme')
 
@@ -474,6 +475,7 @@ test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三�
       'bio-plugin-sunlight',
       'bio-plugin-site',
       'bio-plugin-metrics',
+      'bio-plugin-arch-mass',
     ],
   )
   assert.deepEqual(controller.active?.active.capabilities, {
@@ -519,7 +521,7 @@ test('clientModules 只下发装配成功的插件；failed 的不下发', () =>
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-command', 'bio-plugin-cad'])
 })
 
-test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标 addon', () => {
+test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon', () => {
   const manifests = ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests)
   assert.deepEqual(
     manifests.map((manifest) => manifest.id),
@@ -534,8 +536,10 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
       'bio-plugin-site',
       // ADR-0067 M1：指标是第三个 addon 层，排在场地之后。
       'bio-plugin-metrics',
+      // ADR-0066 M1：体块是第四个 addon 层，排在指标之后。
+      'bio-plugin-arch-mass',
     ],
-    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标 addon（不混结构/CAD2D）',
+    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon（不混结构/CAD2D）',
   )
   const ai = manifests[0]
   assert.ok(ai !== undefined)
@@ -578,6 +582,12 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
   assert.equal(metrics.client, './client/index.js')
   assert.deepEqual(metrics.provides, ['metrics'])
   assert.deepEqual(metrics.capabilities, ['metrics'])
+  const archMass = manifests[7]
+  assert.ok(archMass !== undefined)
+  assert.equal(archMass.entry, '@building-in-one/bio-plugin-arch-mass')
+  assert.equal(archMass.client, './client/index.js')
+  assert.deepEqual(archMass.provides, ['arch-mass'])
+  assert.deepEqual(archMass.capabilities, ['arch-mass'])
   assert.equal(ARCH_SCHEME_PROFILE.id, 'arch-scheme')
   assert.equal(ARCH_SCHEME_PROFILE.name, '建筑方案')
   assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)

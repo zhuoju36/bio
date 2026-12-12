@@ -571,7 +571,10 @@ export function sliceMeshAtZ(mesh, z, options) {
  * @param {unknown} levelTable 标高表原始对象（内部会校验）。
  * @param {{sampleRatio?:number, tolerance?:number, enableLevels?:boolean, building?:object}} [options]
  * @returns {Array<{levelId:string, name:string, elevation:number, height:number,
- *   sampleZ:number, area:number, areaM2:number, ok:boolean, reason?:string, warnings?:string[]}>}
+ *   sampleZ:number, area:number, areaM2:number, ok:boolean, loops?:number[][][],
+ *   reason?:string, warnings?:string[]}>}
+ *   `loops` 是每个切片环的顶点表（`[x, y]`，mm），供 M1 视口叠加直接画楼板线；
+ *   切片失败时省略。
  */
 export function sliceMeshLevels(mesh, levelTable, options) {
   if (isRecord(options) && options.enableLevels === false) return []
@@ -599,6 +602,7 @@ export function sliceMeshLevels(mesh, levelTable, options) {
       areaM2: slice.ok ? slice.areaM2 : 0,
       ok: slice.ok,
     }
+    if (slice.ok) item.loops = slice.loops
     if (!slice.ok) item.reason = slice.reason
     if (slice.warnings !== undefined) item.warnings = slice.warnings
     return item

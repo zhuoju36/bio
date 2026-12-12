@@ -2,7 +2,7 @@
   "name": "@building-in-one/bio-plugin-arch-mass",
   "version": "0.1.0",
   "private": true,
-  "description": "建筑方案体块语义插件（ADR-0066 M0）：零 UI 依赖的纯逻辑内核——LevelTable / BuildingSpec 校验与持久化契约、三角网格水平剖切逐层面积；M0 只做语义模型与切片算法与单测，M1 才装配 Ribbon 与面板",
+  "description": "建筑方案体块语义插件（ADR-0066 M1）：「体块」Ribbon 页签（order 91）、文档级 userStrings 语义存储（标高表 / 单体业态计容 / 正交轴网）、体块标注面板、标高线/轴网/派生楼板线视口叠加、arch-mass.context.v1 只读服务",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -36,5 +36,8 @@
     "build": "tsc -p tsconfig.json",
     "test": "node --test client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "devDependencies": {
+    "three": "^0.187.0"
   }
 }

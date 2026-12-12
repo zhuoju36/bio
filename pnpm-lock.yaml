@@ -32,6 +32,9 @@ importers:
       '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../../packages/bio-bundle
+      '@building-in-one/bio-bundle-addon-arch-mass':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-addon-arch-mass
       '@building-in-one/bio-bundle-addon-metrics':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-addon-metrics
@@ -80,6 +83,9 @@ importers:
       '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai
+      '@building-in-one/bio-plugin-arch-mass':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-arch-mass
       '@building-in-one/bio-plugin-bim':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-bim
@@ -206,6 +212,19 @@ importers:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+
+  packages/bio-bundle-addon-arch-mass:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-arch-mass':
+        specifier: workspace:*
+        version: link:../bio-plugin-arch-mass
+    devDependencies:
+      '@building-in-one/bio-bundle-arch-scheme':
+        specifier: workspace:*
+        version: link:../bio-bundle-arch-scheme
 
   packages/bio-bundle-addon-metrics:
     dependencies:
@@ -374,7 +393,11 @@ importers:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
-  packages/bio-plugin-arch-mass: {}
+  packages/bio-plugin-arch-mass:
+    devDependencies:
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
 
   packages/bio-plugin-bim:
     dependencies:
