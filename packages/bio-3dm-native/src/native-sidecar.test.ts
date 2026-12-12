@@ -9,6 +9,14 @@
  *
  * 假二进制是 Node 脚本 + chmod +x（见 `test/fixtures/fake-native-sidecar.mjs`），
  * 真实二进制与真实 3dm 对拍在 `native.integration.test.ts`。
+ *
+ * 平台差异的处置（nightly Windows 48 失败里本文件占 11 条）：
+ *  - **发现逻辑**（候选顺序 / `.exe` 后缀 / 可执行判定 / PATH 空格与中文）是
+ *    跨平台的，用例改成平台中立（`join` + 显式 `platform`），并在 Linux 上就把
+ *    Windows 语义测掉；
+ *  - **spawn 协议**用 POSIX shebang 假件模拟，Windows 需要真实 `.exe`，故显式
+ *    跳过；同一套 `runProcess` 错误映射另有 Python 后端覆盖（`import.test.ts`
+ *    用 `process.execPath` 作解释器，Windows 可跑）。
  */
 
 import assert from 'node:assert/strict'
@@ -31,6 +39,7 @@ import { findGeoObject, validateArchDocument } from '@building-in-one/bio-geo'
 import { import3dmFromPath } from './import.ts'
 import {
   NATIVE_3DM_BIN_ENV,
+  isWindowsSpawnableBinary,
   native3dmBinaryCandidates,
   planNative3dmBinaryResolution,
   resolveNative3dmBinary,
@@ -45,6 +54,9 @@ const FAKE_PYTHON_SIDECAR = fileURLToPath(
   new URL('../test/fixtures/fake-sidecar.mjs', import.meta.url),
 )
 
+/** 原生 sidecar 是平台二进制：POSIX 假件在 Windows 上 spawn 会直接 EFTYPE。 */
+const POSIX_FAKE_BINARY_SKIP = '需要 POSIX 可执行假件（Windows 需真实 .exe）'
+
 let tempDir = ''
 let emptyRepoRoot = ''
 let fakeBinaryPath = ''
@@ -54,9 +66,13 @@ let dummyFile = ''
  * 造一个“目录名/文件名含空格与中文”的可执行文件：Linux 的 execve 接受任意
  * 字节路径，真正容易出问题的是 Node 的 spawn 参数拼接或 shell 解析，这里
  * 刻意把两类字符都塞进路径。
+ *
+ * Windows 上文件名补 `.exe`：真实二进制是 `3dm-sidecar.exe`，发现逻辑按扩展名
+ * 判定可执行（`isWindowsSpawnableBinary`）；本文件只在这些用例上验证“发现”，
+ * 不 spawn（spawn 用例在 Windows 显式跳过）。
  */
 function installFakeBinary(dir: string, name: string): string {
-  const target = join(dir, name)
+  const target = join(dir, process.platform === 'win32' ? `${name}.exe` : name)
   copyFileSync(FAKE_BINARY, target)
   chmodSync(target, 0o755)
   return target
@@ -104,23 +120,55 @@ function runNative(
 /* ─────────────────────────── 二进制发现 ─────────────────────────── */
 
 test('发现：候选顺序是 env → 构建产物 → PATH', () => {
+  // 显式指定 linux：这里验证的是“排序契约”，与主机无关（Windows 的 .exe
+  // 后缀由下一条用例单独锁定）；路径用 join 拼，不把主机分隔符写进断言。
   const candidates = native3dmBinaryCandidates({
     envValue: '/opt/bio/3dm-sidecar',
     repoRoot: '/repo',
     pathValue: '/usr/local/bin:/usr/bin',
     pathDelimiter: ':',
+    platform: 'linux',
   })
   assert.deepEqual(
     candidates.map((candidate) => [candidate.source, candidate.path]),
     [
       ['env', '/opt/bio/3dm-sidecar'],
-      ['build', '/repo/tools/3dm-sidecar/build/cmake/3dm-sidecar'],
-      ['build', '/repo/tools/3dm-sidecar/build/3dm-sidecar'],
-      ['build', '/repo/tools/3dm-sidecar/build/bin/3dm-sidecar'],
-      ['path', '/usr/local/bin/3dm-sidecar'],
-      ['path', '/usr/bin/3dm-sidecar'],
+      ['build', join('/repo', 'tools', '3dm-sidecar', 'build', 'cmake', '3dm-sidecar')],
+      ['build', join('/repo', 'tools', '3dm-sidecar', 'build', '3dm-sidecar')],
+      ['build', join('/repo', 'tools', '3dm-sidecar', 'build', 'bin', '3dm-sidecar')],
+      ['path', join('/usr/local/bin', '3dm-sidecar')],
+      ['path', join('/usr/bin', '3dm-sidecar')],
     ],
   )
+})
+
+test('发现：Windows 候选用 .exe 后缀（Linux 上也能验）', () => {
+  // Windows 没有可执行位，二进制必须带 .exe 才能被 CreateProcess 找到；
+  // 这里在 Linux 上直接锁死 Windows 的候选命名。
+  const candidates = native3dmBinaryCandidates({
+    envValue: '',
+    repoRoot: '/repo',
+    pathValue: 'C:\\tools;C:\\bin',
+    pathDelimiter: ';',
+    platform: 'win32',
+  })
+  assert.equal(candidates.length, 5)
+  assert.ok(
+    candidates.every((candidate) => candidate.path.split(/[\\/]/).pop() === '3dm-sidecar.exe'),
+    `Windows 候选都应是 3dm-sidecar.exe：${JSON.stringify(candidates.map((c) => c.path))}`,
+  )
+  assert.ok(candidates.every((candidate) => isWindowsSpawnableBinary(candidate.path)))
+})
+
+test('发现：Windows 可执行判定按扩展名（X_OK 在 Windows 是空操作）', () => {
+  // POSIX 用 X_OK；Windows 上只有 .exe/.com 能被 spawn(shell:false) 直接拉起，
+  // 同名脚本/文本即使“存在”也不能算命中（否则错误会推迟成 spawn EFTYPE）。
+  assert.equal(isWindowsSpawnableBinary('C:\\bin\\3dm-sidecar.exe'), true)
+  assert.equal(isWindowsSpawnableBinary('C:\\bin\\3DM-SIDECAR.EXE'), true)
+  assert.equal(isWindowsSpawnableBinary('C:\\bin\\3dm-sidecar.com'), true)
+  assert.equal(isWindowsSpawnableBinary('C:\\bin\\3dm-sidecar'), false)
+  assert.equal(isWindowsSpawnableBinary('C:\\bin\\3dm-sidecar.mjs'), false)
+  assert.equal(isWindowsSpawnableBinary('C:\\bin\\3dm-sidecar.cmd'), false)
 })
 
 test('发现：ENV 显式配置优先，且文件存在即可执行才算命中', () => {
@@ -158,13 +206,15 @@ test('发现：ENV 不可用时立即失败，不回退构建产物或 PATH', ()
 })
 
 test('发现：构建产物先于 PATH；不可执行的构建产物被跳过但不阻断后续', () => {
-  const buildPath = '/repo/tools/3dm-sidecar/build/cmake/3dm-sidecar'
-  const pathPath = '/opt/bi n/3dm-sidecar'
+  const buildPath = join('/repo', 'tools', '3dm-sidecar', 'build', 'cmake', '3dm-sidecar')
+  const pathPath = join('/opt/bi n', '3dm-sidecar')
   const resolution = planNative3dmBinaryResolution({
     envValue: '',
     repoRoot: '/repo',
-    pathValue: `/opt/bi n`,
+    pathValue: '/opt/bi n',
     pathDelimiter: ':',
+    // 与候选命名保持同一口径（POSIX 名字由 platform 决定）。
+    platform: 'linux',
     exists: (path) => path === buildPath || path === pathPath,
     isExecutable: (path) => path === pathPath,
   })
@@ -180,19 +230,21 @@ test('发现：构建产物先于 PATH；不可执行的构建产物被跳过但
 })
 
 test('发现：真实文件系统上目录名/可执行位判定（含空格与中文）', () => {
-  // repoRoot 里按 build/cmake 布局放一个可执行假二进制。
+  // repoRoot 里按 build/cmake 布局放一个可执行假二进制（Windows 上补 .exe，
+  // 可执行判定按扩展名；POSIX 上按执行位）。
   const repoRoot = mkdtempSync(join(tmpdir(), 'bio-3dm-native-repo-'))
   try {
     const buildDir = join(repoRoot, 'tools', '3dm-sidecar', 'build', 'cmake')
     mkdirSync(buildDir, { recursive: true })
-    installFakeBinary(buildDir, '3dm-sidecar')
+    const installed = installFakeBinary(buildDir, '3dm-sidecar')
 
     const resolution = resolveNative3dmBinary({ envValue: '', repoRoot, pathValue: '' })
     assert.equal(resolution.ok, true)
     assert.equal(resolution.source, 'build')
-    assert.equal(resolution.binPath, join(buildDir, '3dm-sidecar'))
+    assert.equal(resolution.binPath, installed)
 
-    // 同目录放一个没有执行位的文件 → 应被记为 not-executable。
+    // 同目录放一个没有执行位（Windows：没有 .exe 扩展名）的文件 → 记为
+    // not-executable，而不是被选中后 spawn 才失败。
     const noExec = join(buildDir, 'no-exec')
     writeFileSync(noExec, '#!/bin/sh\nexit 0\n')
     const noExecResolution = resolveNative3dmBinary({
@@ -221,7 +273,9 @@ test('发现：PATH 上的 3dm-sidecar（路径含空格与中文）', () => {
 
 /* ─────────────────────────── spawn / 协议 ─────────────────────────── */
 
-test('原生后端：spawn 参数与协议映射（路径含空格/Unicode）', async () => {
+test('原生后端：spawn 参数与协议映射（路径含空格/Unicode）', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   const { document, warnings, stats } = await runNative(undefined)
 
   assert.equal(stats.backend, 'native-cpp')
@@ -240,7 +294,9 @@ test('原生后端：spawn 参数与协议映射（路径含空格/Unicode）', 
   assert.ok(!warnings.some((warning) => warning.includes('回退 Python')))
 })
 
-test('原生后端：非零退出码 → exit，message 带退出码与 stderr', async () => {
+test('原生后端：非零退出码 → exit，message 带退出码与 stderr', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   await assert.rejects(runNative('stderr-exit'), (error: unknown) => {
     assertErrorCode(error, 'bio-3dm-native-exit')
     assert.match(error.message, /退出码 3/)
@@ -249,7 +305,9 @@ test('原生后端：非零退出码 → exit，message 带退出码与 stderr',
   })
 })
 
-test('原生后端：解析中途崩溃（无 done 且非零退出）→ exit', async () => {
+test('原生后端：解析中途崩溃（无 done 且非零退出）→ exit', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   // 进程先写了 header 再异常退出：没有 done 本身就是硬失败，exit 比 protocol
   // 更准确（protocol 留给“进程正常退出但输出结构不对”）。
   await assert.rejects(runNative('crash'), (error: unknown) => {
@@ -259,7 +317,9 @@ test('原生后端：解析中途崩溃（无 done 且非零退出）→ exit', 
   })
 })
 
-test('原生后端：坏 JSON → protocol，带行号', async () => {
+test('原生后端：坏 JSON → protocol，带行号', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   await assert.rejects(runNative('bad-json'), (error: unknown) => {
     assertErrorCode(error, 'bio-3dm-native-protocol')
     assert.match(error.message, /第 1 行/)
@@ -267,7 +327,9 @@ test('原生后端：坏 JSON → protocol，带行号', async () => {
   })
 })
 
-test('原生后端：error 行 → sidecar-error，保留原始 code', async () => {
+test('原生后端：error 行 → sidecar-error，保留原始 code', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   await assert.rejects(runNative('error-record'), (error: unknown) => {
     assertErrorCode(error, 'bio-3dm-native-sidecar-error')
     assert.equal(error.details?.['sidecarCode'], 'read-failed')
@@ -275,7 +337,9 @@ test('原生后端：error 行 → sidecar-error，保留原始 code', async () 
   })
 })
 
-test('原生后端：超时 → timeout，并 SIGKILL 子进程', async () => {
+test('原生后端：超时 → timeout，并 SIGKILL 子进程', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   await assert.rejects(
     runNative('timeout', { timeoutMs: 300 }),
     (error: unknown) => {
@@ -380,7 +444,9 @@ test('binaryPath 与 backend=python 同时给出 → unavailable（意图冲突�
   )
 })
 
-test('R3：native 顶层 typed 曲线按类型落文档（line/polyline/arc/circle→arc/ellipse/nurbs）', async () => {
+test('R3：native 顶层 typed 曲线按类型落文档（line/polyline/arc/circle→arc/ellipse/nurbs）', async (t) => {
+  // 假二进制是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   const result = await import3dmFromPath(dummyFile, {
     binaryPath: fakeBinaryPath,
     backend: 'native',

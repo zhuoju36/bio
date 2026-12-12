@@ -33,6 +33,14 @@ writeFileSync(
 )
 after(() => rmSync(MOCK_DIR, { recursive: true, force: true }))
 
+/**
+ * 本文件用 POSIX `#!/bin/sh` 包装脚本冒充 draft-sidecar（mock-sidecar.sh）。
+ * draft-sidecar 是平台二进制，Windows 上必须是真实 .exe：shebang 脚本
+ * `spawn` 会直接 EFTYPE，这类用例在 Windows 显式跳过（生产路径在 Windows 上
+ * 走真实 sidecar 二进制，与此无关）。协议映射本身在 Linux/macOS 上照常覆盖。
+ */
+const POSIX_MOCK_SIDECAR_SKIP = '需要 POSIX 可执行假件（Windows 需真实 .exe）'
+
 function backend(): DraftNativeSidecarBackend {
   return createDraftNativeSidecarBackend({ binPath: WRAPPER })
 }
@@ -45,14 +53,18 @@ function envFor(mode: string): NodeJS.ProcessEnv {
 /** mock 不读输入文件，路径可以不存在。 */
 const MOCK_INPUT = '/tmp/bio-draft-mock-input.dwg'
 
-test('协议：header 版本不匹配时明确报错', async () => {
+test('协议：header 版本不匹配时明确报错', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('bad-protocol'), timeoutMs: 5000 }),
     /协议版本不匹配.*v1.*v2/,
   )
 })
 
-test('流式组装：header / entity / block / xref / layout / done', async () => {
+test('流式组装：header / entity / block / xref / layout / done', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const order: string[] = []
   const handlers: DraftSidecarHandlers = {
     header: (header) => order.push(`header:${header.format}`),
@@ -127,7 +139,9 @@ test('流式组装：header / entity / block / xref / layout / done', async () =
   assert.equal(document.layouts[0]!.paperWidth, 420)
 })
 
-test('stream：只解析不组装，返回 done 行', async () => {
+test('stream：只解析不组装，返回 done 行', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const done = await backend().stream(
     MOCK_INPUT,
     { warning: () => assert.fail('ok 模式不应有 warning') },
@@ -139,7 +153,9 @@ test('stream：只解析不组装，返回 done 行', async () => {
   assert.deepEqual(done.bbox, [0, 0, 10, 5])
 })
 
-test('Uint8Array 输入会落到临时文件再解析', async () => {
+test('Uint8Array 输入会落到临时文件再解析', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   // mock 不读文件内容，只验证"字节输入"这条路径能走通（生产里由 sidecar 读临时文件）
   const document = await backend().open(new Uint8Array([1, 2, 3]), {
     env: envFor('ok'),
@@ -148,28 +164,36 @@ test('Uint8Array 输入会落到临时文件再解析', async () => {
   assert.equal(document.entities().length, 3)
 })
 
-test('done 与 entity 行数不一致时拒绝（防止静默截断）', async () => {
+test('done 与 entity 行数不一致时拒绝（防止静默截断）', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('bad-done'), timeoutMs: 5000 }),
     /done\.entities=99.*不一致/,
   )
 })
 
-test('没有 done 行时拒绝（输出被截断）', async () => {
+test('没有 done 行时拒绝（输出被截断）', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('no-done'), timeoutMs: 5000 }),
     /没有输出 done 行/,
   )
 })
 
-test('非法 JSON 行报出行号', async () => {
+test('非法 JSON 行报出行号', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('malformed'), timeoutMs: 5000 }),
     /第 2 行不是合法 JSON/,
   )
 })
 
-test('sidecar 非 0 退出时把退出码与 stderr 带进错误', async () => {
+test('sidecar 非 0 退出时把退出码与 stderr 带进错误', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('fail'), timeoutMs: 5000 }),
     (error: unknown) => {
@@ -181,7 +205,9 @@ test('sidecar 非 0 退出时把退出码与 stderr 带进错误', async () => {
   )
 })
 
-test('超时会 kill 进程并报错', async () => {
+test('超时会 kill 进程并报错', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const started = Date.now()
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('timeout'), timeoutMs: 200 }),
@@ -190,7 +216,9 @@ test('超时会 kill 进程并报错', async () => {
   assert.ok(Date.now() - started < 5000, '超时必须真的打断进程，而不是等到它自己退出')
 })
 
-test('AbortSignal 取消：错误名是 AbortError', async () => {
+test('AbortSignal 取消：错误名是 AbortError', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const controller = new AbortController()
   const promise = backend().openFile(MOCK_INPUT, {
     env: envFor('timeout'),
@@ -201,7 +229,9 @@ test('AbortSignal 取消：错误名是 AbortError', async () => {
   await assert.rejects(promise, { name: 'AbortError' })
 })
 
-test('回调抛错会终止解析并原样抛给调用方', async () => {
+test('回调抛错会终止解析并原样抛给调用方', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openStream(
       MOCK_INPUT,
@@ -216,7 +246,9 @@ test('回调抛错会终止解析并原样抛给调用方', async () => {
   )
 })
 
-test('stderr 逐行回调（--stats 等诊断不污染 stdout）', async () => {
+test('stderr 逐行回调（--stats 等诊断不污染 stdout）', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const lines: string[] = []
   const document = await backend().openStream(
     MOCK_INPUT,
@@ -238,7 +270,9 @@ test('找不到可执行文件时错误里带路径', async () => {
   )
 })
 
-test('截断：done.truncated/totalEntities 与 warning 原样暴露，--stats 可读', async () => {
+test('截断：done.truncated/totalEntities 与 warning 原样暴露，--stats 可读', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const warnings: string[] = []
   let done: import('./native-sidecar-backend.ts').DraftSidecarDone | undefined
   let stats: DraftSidecarStats | undefined
@@ -289,7 +323,9 @@ test('协议版本常量是 1（后端与 sidecar 共用的契约）', () => {
 
 // ───────────────────────── 2D-B：编组 / 块模式 / 按需块加载 ─────────────────────────
 
-test('编组：sidecar 的句柄映射成实体下标，进入 DraftDocument.groups', async () => {
+test('编组：sidecar 的句柄映射成实体下标，进入 DraftDocument.groups', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const groups: string[] = []
   const document = await backend().openStream(
     MOCK_INPUT,
@@ -306,14 +342,18 @@ test('编组：sidecar 的句柄映射成实体下标，进入 DraftDocument.gro
   assert.deepEqual(document.groups[0]!.entities, [0, 2])
 })
 
-test('编组：done.groups 与实际 group 行数不一致时拒绝', async () => {
+test('编组：done.groups 与实际 group 行数不一致时拒绝', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   await assert.rejects(
     backend().openFile(MOCK_INPUT, { env: envFor('bad-groups'), timeoutMs: 5000 }),
     /done\.groups=9.*group 行数 1 不一致/,
   )
 })
 
-test('老 sidecar（done 缺 groups/blockNames）仍可读：按 0 / [] 降级', async () => {
+test('老 sidecar（done 缺 groups/blockNames）仍可读：按 0 / [] 降级', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const done = await backend().stream(MOCK_INPUT, {}, { env: envFor('ok'), timeoutMs: 5000 })
   assert.equal(done.groups, 0)
   assert.equal(done.blockEntitiesSkipped, 0)
@@ -339,7 +379,9 @@ test('老 sidecar（done 缺 groups/blockNames）仍可读：按 0 / [] 降级',
   assert.deepEqual(parsed.blockNames, [])
 })
 
-test('块模式/编组参数确实透传给 sidecar', async () => {
+test('块模式/编组参数确实透传给 sidecar', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const argvFile = join(MOCK_DIR, 'argv-blocks.json')
   await backend().stream(
     MOCK_INPUT,
@@ -366,7 +408,9 @@ test('块模式/编组参数确实透传给 sidecar', async () => {
   assert.ok((JSON.parse(readFileSync(groupsFile, 'utf8')) as string[]).includes('--groups'))
 })
 
-test('loadBlocks：只拉指定块定义，未找到的块名如实返回', async () => {
+test('loadBlocks：只拉指定块定义，未找到的块名如实返回', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const loaded = await backend().loadBlocks(MOCK_INPUT, ['B1'], {
     env: envFor('blocks-load'),
     timeoutMs: 5000,
@@ -389,7 +433,9 @@ test('loadBlocks：只拉指定块定义，未找到的块名如实返回', asyn
   await assert.rejects(backend().loadBlocks(MOCK_INPUT, [], { timeoutMs: 5000 }), /至少一个块名/)
 })
 
-test('loadBlocks：忽略 maxEntities（块加载不该被首屏预算截断）', async () => {
+test('loadBlocks：忽略 maxEntities（块加载不该被首屏预算截断）', async (t) => {
+  // mock sidecar 是 POSIX sh 包装脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_MOCK_SIDECAR_SKIP); return }
   const argvFile = join(MOCK_DIR, 'argv-load-blocks.json')
   await backend().loadBlocks(MOCK_INPUT, ['B1'], {
     env: { ...envFor('blocks-load'), BIO_DRAFT_MOCK_ARGV: argvFile },

@@ -26,6 +26,9 @@ import {
   type ScanUserPluginsFn,
 } from './index.ts'
 
+/** 假 npm 是 POSIX shebang 脚本：Windows 需要真实 npm.cmd + shell，无法直接 spawn。 */
+const POSIX_FAKE_NPM_SKIP = '需要 POSIX 可执行假 npm（Windows 需真实 npm.cmd）'
+
 test('semver 比较与破坏性升级判定', () => {
   assert.equal(compareSemver('0.2.0', '0.1.0'), 1)
   assert.equal(compareSemver('0.1.0', '0.1.0'), 0)
@@ -352,7 +355,9 @@ test('checkUserPluginUpdates：跳过 drop-in 网络请求并检查 npm 插件�
   }
 })
 
-test('user-plugins-manager：allowLocalPath=false 禁止本地目录安装并支持进度回调', async () => {
+test('user-plugins-manager：allowLocalPath=false 禁止本地目录安装并支持进度回调', async (t) => {
+  // 假 npm 是 POSIX shebang 脚本；Windows 上 execFile 会 EFTYPE（生产走 npm.cmd + shell）。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_NPM_SKIP); return }
   const root = mkdtempSync(join(tmpdir(), 'bio-updater-upm-'))
   const pluginsDir = join(root, 'plugins')
   const localDir = join(root, 'local-dropin')

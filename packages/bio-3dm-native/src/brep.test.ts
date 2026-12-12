@@ -24,6 +24,9 @@ import {
 import type { BrepImporter, BrepRecord } from './brep.ts'
 import { import3dmFromPath } from './import.ts'
 
+/** 原生 sidecar 是平台二进制：POSIX 假件在 Windows 上 spawn 会直接 EFTYPE。 */
+const POSIX_FAKE_BINARY_SKIP = '需要 POSIX 可执行假件（Windows 需真实 .exe）'
+
 let tempDir = ''
 let fakeBinary = ''
 let dummyFile = ''
@@ -174,7 +177,9 @@ test('convertBrepRecords：超 8 MB 的 B-Rep 跳过而不是写坏文档', asyn
   assert.ok(outcome.warnings.some((warning) => warning.includes('超过文档上限')))
 })
 
-test('导入链路：假 sidecar 的 brep 记录 + fake importer → polysurface', async () => {
+test('导入链路：假 sidecar 的 brep 记录 + fake importer → polysurface', async (t) => {
+  // 假 sidecar 是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   const result = await import3dmFromPath(dummyFile, {
     binaryPath: fakeBinary,
     backend: 'native',
@@ -196,7 +201,9 @@ test('导入链路：假 sidecar 的 brep 记录 + fake importer → polysurface
   await closeBrepImportConfig(resolveBrepImportConfig({}))
 })
 
-test('导入链路：--breps-topology → 文档 brep 对象（不调用 OCCT）', async () => {
+test('导入链路：--breps-topology → 文档 brep 对象（不调用 OCCT）', async (t) => {
+  // 假 sidecar 是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   let importerCalls = 0
   const result = await import3dmFromPath(dummyFile, {
     binaryPath: fakeBinary,
@@ -230,7 +237,9 @@ test('导入链路：--breps-topology → 文档 brep 对象（不调用 OCCT）
   assert.ok(result.warnings.some((warning) => warning.includes('中性 B-Rep')))
 })
 
-test('导入链路：R3 typed 曲线保持类型，edge 域换成类型参数域', async () => {
+test('导入链路：R3 typed 曲线保持类型，edge 域换成类型参数域', async (t) => {
+  // 假 sidecar 是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   const result = await import3dmFromPath(dummyFile, {
     binaryPath: fakeBinary,
     backend: 'native',
@@ -257,7 +266,9 @@ test('导入链路：R3 typed 曲线保持类型，edge 域换成类型参数域
   assert.deepEqual(validateArchDocument(result.document), [])
 })
 
-test('导入链路：只有 faces 的旧 Brep 行按不完整中性 Brep 导入、不偷偷回退 OCCT', async () => {
+test('导入链路：只有 faces 的旧 Brep 行按不完整中性 Brep 导入、不偷偷回退 OCCT', async (t) => {
+  // 假 sidecar 是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   const result = await import3dmFromPath(dummyFile, {
     binaryPath: fakeBinary,
     backend: 'native',
@@ -281,7 +292,9 @@ test('导入链路：只有 faces 的旧 Brep 行按不完整中性 Brep 导入�
   assert.ok(result.warnings.some((warning) => warning.includes('只有 faces')))
 })
 
-test('导入链路：没有 OCCT 时保留旧行为并明确告警', async () => {
+test('导入链路：没有 OCCT 时保留旧行为并明确告警', async (t) => {
+  // 假 sidecar 是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_BINARY_SKIP); return }
   const previous = process.env[BREP_MAX_ENV]
   try {
     delete process.env[BREP_MAX_ENV]

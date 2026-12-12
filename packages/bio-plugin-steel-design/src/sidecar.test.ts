@@ -5,11 +5,18 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 
 import { defaultPreferences } from './preferences.ts'
-import { emptySidecar, readSidecar, sidecarPath, validateSidecar, writeSidecar } from './sidecar.ts'
+import {
+  STEEL_SIDECAR_DIR,
+  emptySidecar,
+  readSidecar,
+  sidecarPath,
+  validateSidecar,
+  writeSidecar,
+} from './sidecar.ts'
 import { STEEL_SIDECAR_VERSION } from './types.ts'
 
 function tempDir() {
@@ -123,6 +130,8 @@ test('sidecar 校验：畸形首选项/设计组/覆盖项逐个回退并报问�
 
 test('sidecar 路径：guid 中的不安全字符被替换，仍在 steel-design 目录下', () => {
   const path = sidecarPath('/tmp/bio-data', 'a/b..c')
-  assert.match(path, /\/steel-design\//)
+  // 目录用 join 拼、分隔符随主机：断言目录结构本身，不把 `/steel-design/` 的
+  // 正斜杠写死（Windows 上是 `\steel-design\`）。
+  assert.equal(dirname(path), join('/tmp/bio-data', STEEL_SIDECAR_DIR))
   assert.match(path, /a_b__c\.json$/)
 })

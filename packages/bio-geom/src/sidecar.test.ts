@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { after, test } from 'node:test'
 
 import {
@@ -27,6 +27,9 @@ const tempDirs: string[] = []
 after(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
 })
+
+/** 假 sidecar 是 POSIX shebang 脚本：Windows 需真实 .exe，spawn 直接 EFTYPE。 */
+const POSIX_FAKE_SIDECAR_SKIP = '需要 POSIX 可执行假件（Windows 需真实 .exe）'
 
 function fixture(name: string): unknown {
   const url = new URL(`../test/fixtures/${name}`, import.meta.url)
@@ -86,6 +89,8 @@ process.exit(emitted === lines.length ? 0 : 1)
 }
 
 test('候选顺序：env 最前，仓库构建产物/随包 bin/PATH 依次', () => {
+  // `dedupeCandidates` 用 `resolve()` 规范化路径：Windows 上 `/custom/...` 会
+  // 变成带盘符的路径，所以断言也走 `resolve()`，不把主机根形式/分隔符写死。
   const candidates = geomSidecarCandidates({
     envValue: '/custom/geom-sidecar',
     repoRoot: '/repo',
@@ -95,19 +100,19 @@ test('候选顺序：env 最前，仓库构建产物/随包 bin/PATH 依次', ()
     binaryName: 'geom-sidecar',
   })
   assert.equal(candidates[0]?.source, 'env')
-  assert.equal(candidates[0]?.path, '/custom/geom-sidecar')
+  assert.equal(candidates[0]?.path, resolve('/custom/geom-sidecar'))
   assert.ok(
     candidates.some(
       (candidate) =>
         candidate.source === 'repo-build' &&
-        candidate.path === '/repo/geom-rs/target/release/geom-sidecar',
+        candidate.path === resolve('/repo/geom-rs/target/release/geom-sidecar'),
     ),
   )
   assert.ok(
     candidates.some(
       (candidate) =>
         candidate.source === 'package-bin' &&
-        candidate.path === '/repo/packages/bio-geom/bin/geom-sidecar',
+        candidate.path === resolve('/repo/packages/bio-geom/bin/geom-sidecar'),
     ),
   )
   assert.ok(candidates.some((candidate) => candidate.source === 'path'))
@@ -138,7 +143,9 @@ test('真实探测：env 指向假 sidecar 时可解析', () => {
   assert.equal(resolution.source, 'env')
 })
 
-test('批量三角化：一次 spawn、按输入顺序返回网格与统计', async () => {
+test('批量三角化：一次 spawn、按输入顺序返回网格与统计', async (t) => {
+  // 假件是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_SIDECAR_SKIP); return }
   const brep = importFixture('brep-topology.json')
   const bin = fakeEchoSidecar({ exact: true })
   const result = await runGeomTessellate([brep, brep], { binPath: bin })
@@ -155,7 +162,9 @@ test('批量三角化：一次 spawn、按输入顺序返回网格与统计', as
   assert.equal(result.stats.peakMemoryMb, 3.5)
 })
 
-test('批内坏 Brep：二分定位，好的成功、坏的给可读错误', async () => {
+test('批内坏 Brep：二分定位，好的成功、坏的给可读错误', async (t) => {
+  // 假件是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_SIDECAR_SKIP); return }
   const topology = importFixture('brep-topology.json')
   const facesOnly = importFixture('brep-faces-only.json')
   // 假 sidecar 只对含 topology 的记录输出网格；faces-only 行会被“校验失败”。
@@ -173,7 +182,9 @@ test('批内坏 Brep：二分定位，好的成功、坏的给可读错误', asy
   }
 })
 
-test('单条超时：返回该条超时错误而不是整批 500', async () => {
+test('单条超时：返回该条超时错误而不是整批 500', async (t) => {
+  // 假件是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_SIDECAR_SKIP); return }
   const brep = importFixture('brep-topology.json')
   const bin = writeFakeSidecar(`
 process.stdin.resume()
@@ -195,7 +206,9 @@ test('二进制不存在：抛 geo-geom-sidecar-unavailable', async () => {
   )
 })
 
-test('坏 Brep 在 spawn 之前折成逐条错误（不拖累同批）', async () => {
+test('坏 Brep 在 spawn 之前折成逐条错误（不拖累同批）', async (t) => {
+  // 假件是 POSIX shebang 脚本；Windows 需真实 .exe，spawn 会 EFTYPE。
+  if (process.platform === 'win32') { t.skip(POSIX_FAKE_SIDECAR_SKIP); return }
   const good = importFixture('brep-topology.json')
   const bin = fakeEchoSidecar({ exact: true })
   const result = await runGeomTessellate([emptyBrep(), good], { binPath: bin })

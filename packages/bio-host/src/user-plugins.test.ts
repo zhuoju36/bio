@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 
 import type { BioProfile } from '@building-in-one/bio-core'
@@ -16,12 +16,20 @@ import {
 } from './user-plugins.ts'
 
 test('resolveDefaultPluginsDir: supports env override and OS defaults', () => {
+  // 实现用 resolve()/join() 规范化：断言也走同样构造，Windows 上不会因为
+  // 盘符/分隔符不同而误报（这里验证的是“优先级与默认位置”，不是主机路径形状）。
   assert.equal(
     resolveDefaultPluginsDir('linux', { BIO_PLUGINS_DIR: ' /tmp/custom-bio-plugins ' }, '/home/alice'),
-    '/tmp/custom-bio-plugins',
+    resolve('/tmp/custom-bio-plugins'),
   )
-  assert.equal(resolveDefaultPluginsDir('linux', {}, '/home/alice'), '/home/alice/.bio/plugins')
-  assert.equal(resolveDefaultPluginsDir('darwin', {}, '/Users/alice'), '/Users/alice/.bio/plugins')
+  assert.equal(
+    resolveDefaultPluginsDir('linux', {}, '/home/alice'),
+    join('/home/alice', '.bio', 'plugins'),
+  )
+  assert.equal(
+    resolveDefaultPluginsDir('darwin', {}, '/Users/alice'),
+    join('/Users/alice', '.bio', 'plugins'),
+  )
   assert.equal(
     resolveDefaultPluginsDir('win32', { APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming' }, 'C:\\Users\\Alice'),
     join('C:\\Users\\Alice\\AppData\\Roaming', 'BiO', 'plugins'),
