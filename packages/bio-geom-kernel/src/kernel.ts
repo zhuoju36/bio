@@ -172,6 +172,8 @@ export interface GeomRustKernelOptions {
   readonly binPath?: string
   /** 传给 sidecar 的参数；缺省 `['--model']`（测试用 node + 脚本起替身时覆盖）。 */
   readonly args?: readonly string[]
+  /** 传输编码：缺省 `'ndjson'`；`'frame'` 启用 `--frame` 二进制帧传输。 */
+  readonly framing?: 'ndjson' | 'frame'
   /** 单请求超时（毫秒）；缺省 {@link SOLID_DEFAULT_TIMEOUT_MS}。 */
   readonly timeoutMs?: number
   /** 启动（spawn）超时（毫秒）。 */
@@ -313,6 +315,7 @@ export class GeomRustKernel
     this.#session = new GeomModelSession({
       ...(options.binPath === undefined ? {} : { binPath: options.binPath }),
       ...(options.args === undefined ? {} : { args: options.args }),
+      ...(options.framing === undefined ? {} : { framing: options.framing }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(options.startupTimeoutMs === undefined
         ? {}
