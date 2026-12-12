@@ -7,6 +7,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -269,6 +270,25 @@ const LOCAL_DEBUG_SIDECAR = fileURLToPath(
   new URL('../../../../geom-rs/target/debug/geom-sidecar', import.meta.url),
 )
 
+/**
+ * `--frame`（BIOF 帧传输）是独立能力：geom-rs main 当前**没有**实现，只有
+ * `--model`。本机装了 sidecar 但没 --frame 时，真机 parity 测试应 skip 并说明
+ * 原因——而不是把"上游没实现"变成 bio 的假失败。
+ */
+function sidecarSupportsFrame(binPath: string): boolean {
+  try {
+    const output = execFileSync(binPath, ['--help'], { encoding: 'utf8', stdio: 'pipe' })
+    return output.includes('--frame')
+  } catch (error) {
+    const stdout = typeof error === 'object' && error !== null && 'stdout' in error ? String(error.stdout) : ''
+    const stderr = typeof error === 'object' && error !== null && 'stderr' in error ? String(error.stderr) : ''
+    return (stdout + stderr).includes('--frame')
+  }
+}
+
+const FRAME_UNSUPPORTED_REASON =
+  '本地 geom-sidecar 未实现 --frame（BIOF 帧传输，geom-rs main 尚无此能力）'
+
 describe('ADR-0001 阶段二：BIOF 二进制帧传输', () => {
   test('FrameStreamDecoder 支持分包/粘包并零拷贝水合 binaryMesh TypedArray', () => {
     const req = encodeRequestFrame({ op: 'status' })
@@ -326,7 +346,12 @@ describe('ADR-0001 阶段二：BIOF 二进制帧传输', () => {
 
   test(
     '真机 geom-sidecar --model --frame 与 NDJSON 网格逐字段一致',
-    { skip: !existsSync(LOCAL_DEBUG_SIDECAR) && '未找到本地 debug geom-sidecar' },
+    {
+      skip:
+        !existsSync(LOCAL_DEBUG_SIDECAR)
+          ? '未找到本地 debug geom-sidecar'
+          : !sidecarSupportsFrame(LOCAL_DEBUG_SIDECAR) && FRAME_UNSUPPORTED_REASON,
+    },
     async () => {
       const ndjsonKernel = new GeomRustKernel({ binPath: LOCAL_DEBUG_SIDECAR, framing: 'ndjson' })
       const frameKernel = new GeomRustKernel({ binPath: LOCAL_DEBUG_SIDECAR, framing: 'frame' })
