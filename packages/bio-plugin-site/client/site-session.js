@@ -25,6 +25,30 @@
  * 标签页、`.3dm` 打开）改文档**不会**自动推送。M0 不做轮询——轮询会把
  * "没变"也变成流量，还会在视口高刷新时抖动。M2 由 cad3d 的文档变更事件接入
  * （见 README「已知限制」）。
+ *
+ * ## M1 追加：退界线生成（`generateSetback`）
+ *
+ * ```text
+ * GET  /api/geo/state           读红线多边形（M0 的 boundaryPolygonFromDocument）
+ * POST /api/geo/script          create 退界线 + update 写 bio.site.role='setback'
+ *                               = 同一次提交，**一条 undo**
+ * POST /api/geo/document        写 constraints.setbackRules = 第二条 undo
+ * ```
+ *
+ * 为什么用 `script` 而不是"先 create 再 update"：退界线的角色标记是新对象的
+ * 一部分，两步写会留下"线建好了、角色还没写"的中间态，而且多一条 undo。
+ * `/api/geo/script` 允许后一个动作看见前一个动作的结果，所以可以先 create、
+ * 再按 `cv-{counters.curve+1}` 给同一条新线打角色。
+ *
+ * **id 预测**：`nextGeoObjectId('polyline', counters) = 'cv-' + (counters.curve+1)`，
+ * 而 `counters` 来自同一次 GET 的文档。极端情况下（读到状态与提交之间别的
+ * 客户端也建了曲线）预测会落空，此时整条脚本**原子失败、零写入**，这里退回
+ * "先 create 再 update"的两步路径（三条 undo），不重试脚本、不猜第二次 id。
+ *
+ * **图层**：`POST /api/geo/objects` 与脚本 create 都不接受 `layerId`，新对象一律
+ * 落进**当前图层**（`document.currentLayerId`）。"图层沿用红线"因此**没有**
+ * 在 M1 做到；要改图层只能再发一次 `/api/geo/layers/assign`（又一条 undo），
+ * 本模块不做这件悄悄改图层的事。README「已知限制」已写明。
  */
 
 import {
@@ -37,11 +61,14 @@ import {
   serializeSiteContext,
   siteContextFromDocument,
 } from './site-context.js'
+import { offsetPolygon2d } from './offset-polygon.js'
 
 /** 这些路径与 `server.ts` 的 `/api/geo/*` 路由一一对应。 */
 const STATE_URL = '/api/geo/state'
 const DOCUMENT_URL = '/api/geo/document'
 const UPDATE_URL = '/api/geo/update'
+const OBJECTS_URL = '/api/geo/objects'
+const SCRIPT_URL = '/api/geo/script'
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -49,6 +76,50 @@ function isRecord(value) {
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 对象顶点所在的 Z（mm）：包络底面与退界线都在红线的水平面上。
+ *
+ * 读不到（圆弧/复合曲线/坏数据）按 0——M1 只支持平坦红线；有高程需求是 M2
+ * 地形的事，这里不猜。
+ */
+function objectBaseZ(object) {
+  if (!isRecord(object)) return 0
+  const vertices = object.vertices
+  if (!Array.isArray(vertices) || !Array.isArray(vertices[0])) return 0
+  const z = vertices[0][2]
+  return typeof z === 'number' && Number.isFinite(z) ? z : 0
+}
+
+/**
+ * 把生成退界线时**实际用到的**逐边距离写成 M0 的 `constraints.setbackRules`。
+ *
+ * M0 的规则形状只有 `{default?, bySide?}`（`normalizeSetbackRules` 会丢掉其它
+ * 字段），所以逐边距离用 `bySide['edge-N']` 表达（口径见 `offset-polygon.js`）：
+ *
+ * - 给了 `default`：只额外记与 default 不同的边；
+ * - 没给 default（纯逐边/按方向规则）：**每条边**都记进 `bySide`，这样这份规则
+ *   单独重放也能算出同一条退界线。
+ */
+function setbackRulesForDocument(rules, resolved) {
+  const record = isRecord(rules) ? rules : {}
+  const defaultDistance =
+    typeof record.default === 'number' && Number.isFinite(record.default) && record.default > 0
+      ? record.default
+      : undefined
+  /** @type {Record<string, number>} */
+  const bySide = {}
+  for (let index = 0; index < resolved.distances.length; index += 1) {
+    const distance = resolved.distances[index]
+    if (defaultDistance !== undefined && Math.abs(distance - defaultDistance) <= 1e-9) continue
+    bySide[`edge-${index + 1}`] = distance
+  }
+  /** @type {Record<string, unknown>} */
+  const documentRules = {}
+  if (defaultDistance !== undefined) documentRules.default = defaultDistance
+  if (Object.keys(bySide).length > 0) documentRules.bySide = bySide
+  return documentRules
 }
 
 /**
@@ -107,7 +178,7 @@ export function createSiteSession({ fetch, notify }) {
   }
 
   /** GET /api/geo/state → document。 */
-  async function readDocument() {
+  async function fetchDocument() {
     let response
     try {
       response = await fetch(STATE_URL, { method: 'GET' })
@@ -191,12 +262,22 @@ export function createSiteSession({ fetch, notify }) {
      * 失败分支（reason 可读）。读本身不通知订阅方（只有本会话的写才通知）。
      */
     async readContext() {
-      const document = await readDocument()
+      const document = await fetchDocument()
       if (!document.ok) return document
       const parsed = siteContextFromDocument(document.document)
       if (!parsed.ok) return failure(parsed.reason)
       current = parsed.value
       return { ok: true, context: current }
+    },
+
+    /**
+     * GET `/api/geo/state` → 文档快照（**只读**：不进会话快照、不通知订阅方）。
+     *
+     * 面板用它列出"文档里所有闭合对象"（红线候选）并读对象级 `bio.site.role`；
+     * 文档可能很大，所以只返回这次读取的结果，不在这里缓存第二份几何。
+     */
+    async readDocument() {
+      return await fetchDocument()
     },
 
     /**
@@ -211,7 +292,7 @@ export function createSiteSession({ fetch, notify }) {
         report(message)
         return failure(message)
       }
-      const document = await readDocument()
+      const document = await fetchDocument()
       if (!document.ok) {
         report(document.message)
         return document
@@ -242,7 +323,7 @@ export function createSiteSession({ fetch, notify }) {
       if (typeof objectId !== 'string' || objectId.trim() === '') {
         return failure('objectId 必须是非空字符串')
       }
-      const document = await readDocument()
+      const document = await fetchDocument()
       if (!document.ok) {
         report(document.message)
         return document
@@ -306,6 +387,156 @@ export function createSiteSession({ fetch, notify }) {
       current = nextContext
       emit(current)
       return { ok: true, context: current }
+    },
+
+    /**
+     * 按退距规则生成**退界控制线**（红线向内偏移），并写回文档。
+     *
+     * 写路径（见文件头）：
+     *
+     *  1. `POST /api/geo/script`：create 闭合折线 + update 同一对象的
+     *     `bio.site.role='setback'`——同一次提交，**一条 undo**；
+     *  2. `POST /api/geo/document`：`constraints.setbackRules`——**第二条 undo**。
+     *
+     * 脚本失败（id 预测落空等）时退回"create + update"两步（共三条 undo），
+     * 返回的 `undoCount` 如实告诉调用方这次是几条。
+     *
+     * 偏移本身用纯函数 `offsetPolygon2d`（内缩 / miter / 尖角截断 / 自交校验）；
+     * 失败时**不创建任何对象**，只返回可读 reason。
+     *
+     * @param {{objectId: string, rules: object}} options
+     * @returns {Promise<
+     *   {ok:true, context:object, objectId:string, polygon:number[][], area:number,
+     *    warnings:object[], undoCount:number, rules:object}
+     *   | {ok:false, message:string, status?:number}>}
+     */
+    async generateSetback(options) {
+      const objectId = options?.objectId
+      if (typeof objectId !== 'string' || objectId.trim() === '') {
+        return failure('生成退界线需要先绑定用地红线（objectId 必须是非空字符串）')
+      }
+      const document = await fetchDocument()
+      if (!document.ok) {
+        report(document.message)
+        return document
+      }
+      const polygon = boundaryPolygonFromDocument(document.document, objectId)
+      if (!polygon.ok) {
+        const message = `生成退界线失败：${polygon.reason}`
+        report(message)
+        return failure(message)
+      }
+      const userStrings = isRecord(document.document.userStrings) ? document.document.userStrings : {}
+      const parsed = parseSiteContext(userStrings[SITE_STRING_KEYS.context])
+      if (!parsed.ok) {
+        const message = `生成退界线失败：文档还没有可用的场地上下文（${parsed.reason}）；请先写入经纬度与真北`
+        report(message)
+        return failure(message)
+      }
+
+      const offset = offsetPolygon2d(polygon.points, options.rules ?? {})
+      if (!offset.ok) {
+        const message = `退距生成失败：${offset.reason}`
+        report(message)
+        return failure(message)
+      }
+
+      const object = document.document.objects.find(
+        (candidate) => isRecord(candidate) && candidate.id === objectId,
+      )
+      if (!isRecord(object)) {
+        const message = `生成退界线失败：找不到对象 ${objectId}`
+        report(message)
+        return failure(message)
+      }
+      const baseZ = objectBaseZ(object)
+      const vertices = offset.points.map(([x, y]) => [x, y, baseZ])
+      const createSpec = { kind: 'polyline', vertices, closed: true }
+      const counters = document.document.counters
+      const predictedId =
+        isRecord(counters) && Number.isInteger(counters.curve)
+          ? `cv-${counters.curve + 1}`
+          : null
+
+      let undoCount = 0
+      let createdId = null
+
+      // 路径 A：一次脚本事务 = create + role（一条 undo）。
+      if (predictedId !== null) {
+        const scriptWritten = await postJson(SCRIPT_URL, {
+          actions: [
+            { op: 'create', objects: [createSpec] },
+            {
+              op: 'update',
+              patches: [{ id: predictedId, patch: { userStrings: markRole({}, 'setback') } }],
+            },
+          ],
+        })
+        if (scriptWritten.ok) {
+          createdId = predictedId
+          undoCount = 1
+        }
+        // 脚本失败是原子的（零写入），可以直接退回两步路径；不重试脚本。
+      }
+
+      // 路径 B：create + update（两条 undo）。只在路径 A 没跑成时执行。
+      if (createdId === null) {
+        const created = await postJson(OBJECTS_URL, { objects: [createSpec] })
+        if (!created.ok) {
+          report(created.message)
+          return created
+        }
+        const id = isRecord(created.body) && typeof created.body.id === 'string' ? created.body.id : null
+        if (id === null) {
+          const message = '生成退界线失败：创建接口没有返回对象 id'
+          report(message)
+          return failure(message)
+        }
+        const roleWritten = await postJson(UPDATE_URL, {
+          id,
+          patch: { userStrings: markRole({}, 'setback') },
+        })
+        if (!roleWritten.ok) {
+          report(roleWritten.message)
+          return roleWritten
+        }
+        createdId = id
+        undoCount = 2
+      }
+
+      // 文档级：constraints.setbackRules（第二条 undo）。
+      const setbackRules = setbackRulesForDocument(options.rules ?? {}, offset)
+      const nextContext = {
+        ...parsed.value,
+        constraints: {
+          ...(isRecord(parsed.value.constraints) ? parsed.value.constraints : {}),
+          setbackRules,
+        },
+      }
+      const documentWritten = await postJson(DOCUMENT_URL, {
+        userStrings: mergeDocumentContext(
+          document.document,
+          serializeSiteContext(nextContext),
+        ),
+      })
+      if (!documentWritten.ok) {
+        report(documentWritten.message)
+        return documentWritten
+      }
+      undoCount += 1
+
+      current = nextContext
+      emit(current)
+      return {
+        ok: true,
+        context: current,
+        objectId: createdId,
+        polygon: offset.points,
+        area: offset.area,
+        warnings: offset.warnings,
+        undoCount,
+        rules: setbackRules,
+      }
     },
 
     /** 订阅本会话写操作后的快照；返回退订。 */

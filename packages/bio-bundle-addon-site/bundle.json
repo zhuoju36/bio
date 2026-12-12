@@ -3,7 +3,7 @@
   "kind": "addon",
   "id": "arch-scheme-site",
   "name": "场地规划",
-  "description": "建筑方案 addon：SiteContext（经纬度/真北/规划控制）契约与 userStrings 持久化、红线角色绑定与只读服务（ADR-0065 M0）",
+  "description": "建筑方案 addon：场地 Ribbon 页签、SiteContext（经纬度/真北/规划控制）契约与持久化、红线绑定/退距生成/控高包络与只读服务（ADR-0065 M1）",
   "version": "0.1.0",
   "publisher": {
     "id": "bio",

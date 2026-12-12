@@ -2,7 +2,7 @@
   "name": "@building-in-one/bio-plugin-site",
   "version": "0.1.0",
   "private": true,
-  "description": "建筑方案场地规划与基准插件（ADR-0065 M0）：SiteContext 契约/校验、userStrings 持久化与角色标记；只装配到 arch-scheme",
+  "description": "建筑方案场地规划与基准插件（ADR-0065 M1）：Ribbon「场地」页签、城市/经纬度/真北罗盘、红线绑定与退距生成、控高包络与超界高亮；只装配到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -35,5 +35,8 @@
     "build": "tsc -p tsconfig.json",
     "test": "node --test client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "devDependencies": {
+    "three": "^0.187.0"
   }
 }
