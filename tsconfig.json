@@ -17,6 +17,9 @@
       "path": "packages/bio-bundle-addon-sunlight"
     },
     {
+      "path": "packages/bio-bundle-addon-site"
+    },
+    {
       "path": "packages/bio-host"
     },
     {
@@ -99,6 +102,9 @@
     },
     {
       "path": "packages/bio-plugin-sunlight"
+    },
+    {
+      "path": "packages/bio-plugin-site"
     },
     {
       "path": "packages/bio-plugin-cad3d"

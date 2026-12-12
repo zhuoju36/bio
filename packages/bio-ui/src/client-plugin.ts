@@ -3,6 +3,7 @@ import type { ViewportService } from '@building-in-one/bio-viewport'
 import type { ClientToolRegistry } from './client-tools.ts'
 import type { CommandService } from './command-service.ts'
 import type { MessageDialogApi } from './message-dialogs.ts'
+import type { PluginServices } from './plugin-services.ts'
 import type { UiPrimitives } from './primitives.ts'
 import type {
   DockTab,
@@ -116,6 +117,22 @@ export interface ClientPluginApi {
    * 暴露出去；插件不得通过它 import 宿主或其它插件的实现。
    */
   readonly viewport?: ViewportService
+  /**
+   * 跨插件只读服务注册表（M0，[ADR-0065](../../../docs/adr/0065-arch-scheme-site-planning.md) §2）。
+   *
+   * 由宿主创建（`createPluginServices()`）并挂到 facade 上；插件用它发布/消费
+   * **只读**快照，例如场地插件发布 `site.context.v1`，日照/指标插件订阅同一份
+   * `SiteContext`，彼此不 import 实现。
+   *
+   * **旧宿主可以没有 `services`**（这个字段是加法契约）。插件必须按
+   * `api.services !== undefined` 判断：缺失时给出可诊断的降级（例如场地插件
+   * `api.notify` 一次并如实说明服务未发布），**不能假装可用**，也不能因为
+   * 宿主旧就抛错让整个 profile 装配失败。
+   *
+   * 服务 id 必须带命名空间与主版本：`<plugin>.<name>.v<major>`（如
+   * `site.context.v1`）；同 id 重复发布默认抛错，撤销幂等。
+   */
+  readonly services?: PluginServices
 }
 
 /**

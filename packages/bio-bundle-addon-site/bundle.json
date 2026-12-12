@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "kind": "addon",
+  "id": "arch-scheme-site",
+  "name": "场地规划",
+  "description": "建筑方案 addon：SiteContext（经纬度/真北/规划控制）契约与 userStrings 持久化、红线角色绑定与只读服务（ADR-0065 M0）",
+  "version": "0.1.0",
+  "publisher": {
+    "id": "bio",
+    "official": true,
+    "verified": true
+  },
+  "extends": {
+    "bundle": "arch-scheme",
+    "range": "^0.1.0"
+  },
+  "order": 20,
+  "layers": [
+    {
+      "bundle": "@building-in-one/bio-bundle-addon-site",
+      "manifests": [
+        {
+          "id": "bio-plugin-site",
+          "entry": "@building-in-one/bio-plugin-site",
+          "name": "场地规划",
+          "trustLevel": "official",
+          "provides": ["site"],
+          "capabilities": ["site"],
+          "client": "./client/index.js"
+        }
+      ]
+    }
+  ],
+  "capabilities": ["site"],
+  "permissions": ["ui.ribbon", "cad.read", "cad.write"],
+  "engines": {
+    "bio": ">=0.1.0"
+  }
+}
