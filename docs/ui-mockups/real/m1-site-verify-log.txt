@@ -9,6 +9,8 @@ PASS 控高包络已建（半透明棱柱）  points=36 transparent=true
 PASS 包络顶面 = 底面 + maxHeight(1000)  base=0 top=1000
 PASS 2 m 体块被判高度超界（maxHeight 1 m）  [{"id":"body-1","reasons":["height"]}]
 PASS SiteContext 服务可读且真北 15°  {"cityName":"北京","lat":39.9,"lng":116.4,"trueNorthDeg":15}
+PASS 周边遮挡体标记与线框叠加层（overlayOnly，不隐藏 cad3d 本体）  {"marked":1,"meshCount":1,"bodyIds":["body-1"],"visible":true,"wireframe":true,"opacity":0.55,"overlayOnly":true}
+PASS 场地高程网格已生成（elevation 500）  {"kind":"elevation","elevation":500,"vertices":84}
 PASS 无 pageerror  
 PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m1-site.png
 ALL_OK

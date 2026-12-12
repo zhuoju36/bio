@@ -77,6 +77,9 @@ try {
     location: { cityName: '北京', lat: 39.9, lng: 116.4, trueNorthDeg: 15 },
     siteBoundary: { objectId: boundaryId },
     constraints: { maxHeight: 1000 },
+    // M2：周边遮挡体标记 + 场地高程
+    contextOccluders: [box.bodyId],
+    terrain: { kind: 'elevation', elevation: 500 },
   }
   const written = await post('/api/geo/document', { userStrings: { 'bio.site.context.v1': JSON.stringify(context) } })
   check('SiteContext 已写入', written.ok === true)
@@ -140,6 +143,16 @@ try {
   check('SiteContext 服务可读且真北 15°',
     info.context !== null && info.context?.location?.trueNorthDeg === 15,
     JSON.stringify(info.context?.location ?? null))
+  check('周边遮挡体标记与线框叠加层（overlayOnly，不隐藏 cad3d 本体）',
+    info.stats.occluders?.marked === 1 &&
+      info.stats.occluders?.overlayOnly === true &&
+      info.stats.occluders?.wireframe === true,
+    JSON.stringify(info.stats.occluders))
+  check('场地高程网格已生成（elevation 500）',
+    info.stats.terrain !== null &&
+      info.stats.terrain.elevation === 500 &&
+      info.stats.terrain.vertexCount > 0,
+    JSON.stringify({ kind: info.stats.terrain?.kind, elevation: info.stats.terrain?.elevation, vertices: info.stats.terrain?.vertexCount }))
   check('无 pageerror', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 
   await page.screenshot({ path: SHOT_PATH })
