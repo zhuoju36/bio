@@ -1,0 +1,922 @@
+/**
+ * 「场地参数」面板（ADR-0065 M1）。
+ *
+ * 面板是用户输入面：城市/经纬度/海拔/真北罗盘、红线绑定、退距规则与生成、
+ * 控高与包络开关、超界列表与场地摘要。它只做三件事：
+ *
+ * ```text
+ * 读：session.readDocument() → 闭合对象清单 / 红线 / 退界线（只读取，不缓存几何）
+ * 写：session.writeContext / bindBoundary / generateSetback（面板不自己发 HTTP）
+ * 传：成功后 state.set({context,...}) → 场景 provider 与摘要跟着更新
+ * ```
+ *
+ * ## 为什么"读文档"和"写文档"分开
+ *
+ * 启动时读一次恢复控件；**每次渲染都不写文档**（写只在用户动作之后发生）。
+ * 控件值来自 `state.context`，而 `state.context` 只在读到/写入成功后更新——
+ * 这样"面板刷新"与"文档内容"不会因为回调顺序抖动而互相覆盖。
+ *
+ * ## 无三维视口时
+ *
+ * `api.viewport` 是 facade 的可选字段。缺席/未附着时面板顶部给可读提示，参数
+ * 仍可编辑并写回文档——不装出一个"点了没反应"的假面板。`api.viewport.attached`
+ * 为 false 时提示"等待宿主附着"（与日照面板同口径）。
+ *
+ * ## 视口点选北向（M1 没做到，如实写在这里）
+ *
+ * facade 上没有视口指针/射线事件（`api.viewport` 只转发 provider 注册与只读
+ * 网格快照），所以 M1 **没有**"在三维视口里点一下指定北向"的入口。替代方案是
+ * 面板里的罗盘：点击罗盘任意方向即把真北设到该方向（同一个 `trueNorthDeg`），
+ * 输入框也随时可改。README「已知限制」与验收报告同样如实记录。
+ */
+
+import {
+  SITE_CITY_PRESETS,
+  DEFAULT_CITY_ID,
+  cityIdOfContext,
+  describeSiteState,
+  describeViolation,
+  findSiteCity,
+  formatAreaM2,
+  formatLengthMm,
+  buildSiteContext,
+} from './site-state.js'
+import { SITE_STYLES } from './styles.js'
+import {
+  boundaryPolygonFromDocument,
+  normalizeTrueNorthDeg,
+  polygonArea2d,
+  readRole,
+  siteContextFromDocument,
+} from './site-context.js'
+import { COMPASS_SIDES, SIDE_LABELS } from './offset-polygon.js'
+
+/** 面板 id（带插件命名空间；宿主按它去重与定位）。 */
+export const SITE_PANEL_ID = 'bio-plugin-site.panel'
+
+/** 面板分段（命令用它把用户带到对应段）。 */
+export const SITE_SECTIONS = Object.freeze({
+  location: 'location',
+  boundary: 'boundary',
+  setback: 'setback',
+  envelope: 'envelope',
+})
+
+/** 能当红线候选的闭合曲线 kind（其余由 M0 的抽取函数拒绝）。 */
+const CLOSED_CURVE_KINDS = new Set(['polyline', 'polycurve', 'arc', 'ellipse'])
+
+/** 罗盘 SVG 命名空间。 */
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+function createElement(doc, tagName, className, text) {
+  const element = doc.createElement(tagName)
+  if (className !== undefined) element.className = className
+  if (text !== undefined) element.textContent = text
+  return element
+}
+
+/** 数字输入解析：空串 = "未填"（`undefined`），非法数字给可读 reason。 */
+export function parseNumberInput(input) {
+  const text = String(input?.value ?? '').trim()
+  if (text === '') return { ok: true, value: undefined }
+  const value = Number(text)
+  if (!Number.isFinite(value)) return { ok: false, reason: `「${text}」不是有效数字` }
+  return { ok: true, value }
+}
+
+/** 对象顶点所在的 Z（mm）；读不到按 0。 */
+function baseZOf(object) {
+  if (object === null || typeof object !== 'object') return 0
+  const vertices = object.vertices
+  if (!Array.isArray(vertices) || !Array.isArray(vertices[0])) return 0
+  const z = vertices[0][2]
+  return typeof z === 'number' && Number.isFinite(z) ? z : 0
+}
+
+/**
+ * 创建面板描述符。
+ *
+ * @param {{
+ *   session: {
+ *     get(): object|null,
+ *     readContext(): Promise<object>,
+ *     readDocument(): Promise<object>,
+ *     writeContext(context: object): Promise<object>,
+ *     bindBoundary(objectId: string): Promise<object>,
+ *     generateSetback(options: object): Promise<object>,
+ *   },
+ *   state: ReturnType<typeof createSiteState>,
+ *   viewport?: object | null,
+ *   injectStylesOnce?: ((id: string, css: string) => unknown) | null,
+ *   styles?: string,
+ *   notify?: ((message: string, kind?: string) => void) | null,
+ * }} options
+ */
+export function createSitePanel(options) {
+  const session = options?.session
+  if (session === null || typeof session !== 'object') {
+    throw new TypeError('createSitePanel 需要 site-session 实例。')
+  }
+  const state = options.state
+  if (state === null || typeof state !== 'object' || typeof state.get !== 'function') {
+    throw new TypeError('createSitePanel 需要 site-state 实例。')
+  }
+  const viewport = options.viewport ?? null
+  const notify = typeof options.notify === 'function' ? options.notify : null
+
+  return {
+    id: SITE_PANEL_ID,
+    title: '场地参数',
+    slot: 'right',
+    group: 'analysis',
+    order: 31,
+    mount(container, panelContext) {
+      void panelContext
+      const doc = container?.ownerDocument ?? globalThis.document
+      if (doc === null || typeof doc?.createElement !== 'function') {
+        throw new TypeError('场地参数面板需要 DOM 容器（container.ownerDocument）。')
+      }
+      if (typeof options.injectStylesOnce === 'function') {
+        options.injectStylesOnce(SITE_PANEL_ID, options.styles ?? SITE_STYLES)
+      }
+
+      const root = createElement(doc, 'div', 'bio-site-panel')
+      root.dataset.role = 'site-panel'
+
+      /** 顶部降级提示（视口缺失/未附着）。 */
+      const viewportWarning = createElement(doc, 'p', 'bio-site-warning')
+      viewportWarning.dataset.role = 'site-viewport-warning'
+      viewportWarning.hidden = true
+      root.append(viewportWarning)
+
+      /** 功能区命令把用户带到哪一段（`site.locate` / `site.boundary` …）。 */
+      const sectionHint = createElement(doc, 'p', 'bio-site-note')
+      sectionHint.dataset.role = 'site-active-section'
+      sectionHint.hidden = true
+      root.append(sectionHint)
+
+      /** 操作结果/错误（可读原因；错误用 is-error）。 */
+      const statusLine = createElement(doc, 'p', 'bio-site-status')
+      statusLine.dataset.role = 'site-status'
+      root.append(statusLine)
+
+      /** 段落元素表：命令设置 activeSection 后滚动到对应段（没有 scrollIntoView 就只更新提示）。 */
+      const sectionElements = new Map()
+
+      /* ── 场地参数 ────────────────────────────────────────────── */
+      const locationSection = createElement(doc, 'section', 'bio-site-section')
+      locationSection.dataset.section = SITE_SECTIONS.location
+      sectionElements.set(SITE_SECTIONS.location, locationSection)
+      locationSection.append(createElement(doc, 'h3', 'bio-site-section-title', '场地参数'))
+
+      const cityRow = createElement(doc, 'div', 'bio-site-row')
+      cityRow.append(createElement(doc, 'label', 'bio-site-label', '城市'))
+      const citySelect = createElement(doc, 'select', 'bio-site-select')
+      citySelect.dataset.role = 'site-city'
+      for (const city of SITE_CITY_PRESETS) {
+        const option = doc.createElement('option')
+        option.value = city.id
+        option.textContent = `${city.name}（${city.lat.toFixed(2)}, ${city.lng.toFixed(2)}）`
+        citySelect.append(option)
+      }
+      const customOption = doc.createElement('option')
+      customOption.value = 'custom'
+      customOption.textContent = '自定义'
+      citySelect.append(customOption)
+      cityRow.append(citySelect)
+      locationSection.append(cityRow)
+
+      function numberRow({ label, role, step, hint, value }) {
+        const row = createElement(doc, 'div', 'bio-site-row')
+        row.append(createElement(doc, 'label', 'bio-site-label', label))
+        const input = createElement(doc, 'input', 'bio-site-input')
+        input.type = 'number'
+        input.dataset.role = role
+        input.setAttribute('step', String(step))
+        if (hint !== undefined) input.title = hint
+        if (value !== undefined) input.value = String(value)
+        row.append(input)
+        locationSection.append(row)
+        return input
+      }
+
+      const latitudeInput = numberRow({ label: '纬度（°）', role: 'site-latitude', step: 0.0001 })
+      const longitudeInput = numberRow({ label: '经度（°）', role: 'site-longitude', step: 0.0001 })
+      const altitudeInput = numberRow({
+        label: '海拔（m）',
+        role: 'site-altitude',
+        step: 1,
+        hint: '可选；留空表示不写海拔',
+      })
+      const trueNorthInput = numberRow({
+        label: '真北偏角（°）',
+        role: 'site-true-north',
+        step: 0.5,
+        hint: '真北相对项目 +Y 的偏角，顺时针为正；写入前按 M0 归一化到 (-180, 180]',
+      })
+
+      const compassWrap = createElement(doc, 'div', 'bio-site-compass-wrap')
+      const createSvgElement = (tagName) =>
+        typeof doc.createElementNS === 'function'
+          ? doc.createElementNS(SVG_NS, tagName)
+          : doc.createElement(tagName)
+      const compass = createSvgElement('svg')
+      compass.setAttribute('viewBox', '0 0 100 100')
+      compass.dataset.role = 'site-compass'
+      compass.setAttribute('class', 'bio-site-compass')
+      compass.setAttribute('role', 'img')
+      compass.setAttribute('aria-label', '真北罗盘：点击指定北向')
+      const ring = createSvgElement('circle')
+      ring.setAttribute('cx', '50')
+      ring.setAttribute('cy', '50')
+      ring.setAttribute('r', '46')
+      ring.setAttribute('class', 'bio-site-compass-ring')
+      compass.append(ring)
+      const ticks = createSvgElement('g')
+      for (let index = 0; index < 8; index += 1) {
+        const angle = (index * Math.PI) / 4
+        const inner = index % 2 === 0 ? 36 : 40
+        const tick = createSvgElement('line')
+        tick.setAttribute('x1', String(50 + Math.sin(angle) * inner))
+        tick.setAttribute('y1', String(50 - Math.cos(angle) * inner))
+        tick.setAttribute('x2', String(50 + Math.sin(angle) * 44))
+        tick.setAttribute('y2', String(50 - Math.cos(angle) * 44))
+        tick.setAttribute('class', 'bio-site-compass-tick')
+        ticks.append(tick)
+      }
+      compass.append(ticks)
+      const arrowGroup = createSvgElement('g')
+      arrowGroup.dataset.role = 'site-compass-arrow'
+      arrowGroup.setAttribute('transform', 'rotate(0 50 50)')
+      const arrow = createSvgElement('path')
+      arrow.setAttribute('d', 'M50 12 L58 48 L50 42 L42 48 Z')
+      arrow.setAttribute('class', 'bio-site-compass-arrow')
+      arrowGroup.append(arrow)
+      const northLabel = createSvgElement('text')
+      northLabel.setAttribute('x', '50')
+      northLabel.setAttribute('y', '24')
+      northLabel.setAttribute('class', 'bio-site-compass-label')
+      northLabel.append('N')
+      arrowGroup.append(northLabel)
+      compass.append(arrowGroup)
+      compassWrap.append(compass)
+      const compassHint = createElement(
+        doc,
+        'p',
+        'bio-site-note',
+        '点击罗盘任意方向 = 把真北设到该方向；输入框随时可改。',
+      )
+      compassWrap.append(compassHint)
+      locationSection.append(compassWrap)
+
+      const locationStatus = createElement(doc, 'p', 'bio-site-note')
+      locationStatus.dataset.role = 'site-location-status'
+      locationStatus.textContent = '修改城市/经纬度/真北后自动写回文档（一次写 = 一条 undo）。'
+      locationSection.append(locationStatus)
+      root.append(locationSection)
+
+      /* ── 用地红线 ────────────────────────────────────────────── */
+      const boundarySection = createElement(doc, 'section', 'bio-site-section')
+      boundarySection.dataset.section = SITE_SECTIONS.boundary
+      sectionElements.set(SITE_SECTIONS.boundary, boundarySection)
+      boundarySection.append(createElement(doc, 'h3', 'bio-site-section-title', '用地红线'))
+
+      const boundaryRow = createElement(doc, 'div', 'bio-site-row')
+      boundaryRow.append(createElement(doc, 'label', 'bio-site-label', '闭合对象'))
+      const boundarySelect = createElement(doc, 'select', 'bio-site-select')
+      boundarySelect.dataset.role = 'site-boundary-select'
+      boundaryRow.append(boundarySelect)
+      boundarySection.append(boundaryRow)
+
+      const boundaryButtons = createElement(doc, 'div', 'bio-site-checkline')
+      const reloadButton = createElement(doc, 'button', 'bio-site-button', '重新读取')
+      reloadButton.dataset.role = 'site-reload-objects'
+      const bindButton = createElement(doc, 'button', 'bio-site-button', '设为红线')
+      bindButton.dataset.role = 'site-bind-boundary'
+      boundaryButtons.append(reloadButton, bindButton)
+      boundarySection.append(boundaryButtons)
+
+      const boundaryReadout = createElement(doc, 'dl', 'bio-site-readout')
+      const boundaryAreaValue = createElement(doc, 'dd')
+      boundaryAreaValue.dataset.role = 'site-boundary-area'
+      const boundaryObjectValue = createElement(doc, 'dd')
+      boundaryObjectValue.dataset.role = 'site-boundary-object'
+      boundaryReadout.append(
+        createElement(doc, 'dt', undefined, '红线对象'),
+        boundaryObjectValue,
+        createElement(doc, 'dt', undefined, '净用地面积'),
+        boundaryAreaValue,
+      )
+      boundarySection.append(boundaryReadout)
+      const boundaryNote = createElement(
+        doc,
+        'p',
+        'bio-site-note',
+        '面积口径：文档存 mm²，面板按 1 m² = 1e6 mm² 换算显示。',
+      )
+      boundarySection.append(boundaryNote)
+      root.append(boundarySection)
+
+      /* ── 退距控制线 ──────────────────────────────────────────── */
+      const setbackSection = createElement(doc, 'section', 'bio-site-section')
+      setbackSection.dataset.section = SITE_SECTIONS.setback
+      sectionElements.set(SITE_SECTIONS.setback, setbackSection)
+      setbackSection.append(createElement(doc, 'h3', 'bio-site-section-title', '退距控制线'))
+
+      const setbackDefaultRow = createElement(doc, 'div', 'bio-site-row')
+      setbackDefaultRow.append(createElement(doc, 'label', 'bio-site-label', '默认退距（mm）'))
+      const setbackDefaultInput = createElement(doc, 'input', 'bio-site-input')
+      setbackDefaultInput.type = 'number'
+      setbackDefaultInput.dataset.role = 'site-setback-default'
+      setbackDefaultInput.setAttribute('step', '1')
+      setbackDefaultRow.append(setbackDefaultInput)
+      setbackSection.append(setbackDefaultRow)
+
+      const sideInputs = {}
+      for (const side of COMPASS_SIDES) {
+        const row = createElement(doc, 'div', 'bio-site-row')
+        row.append(
+          createElement(doc, 'label', 'bio-site-label', `${SIDE_LABELS[side]}侧退距（mm）`),
+        )
+        const input = createElement(doc, 'input', 'bio-site-input')
+        input.type = 'number'
+        input.dataset.role = `site-setback-${side}`
+        input.setAttribute('step', '1')
+        input.title = '留空 = 用默认退距'
+        row.append(input)
+        setbackSection.append(row)
+        sideInputs[side] = input
+      }
+
+      const generateButton = createElement(doc, 'button', 'bio-site-button', '生成退界线')
+      generateButton.dataset.role = 'site-generate-setback'
+      setbackSection.append(generateButton)
+
+      const setbackReadout = createElement(doc, 'dl', 'bio-site-readout')
+      const setbackObjectValue = createElement(doc, 'dd')
+      setbackObjectValue.dataset.role = 'site-setback-object'
+      const setbackAreaValue = createElement(doc, 'dd')
+      setbackAreaValue.dataset.role = 'site-setback-area'
+      setbackReadout.append(
+        createElement(doc, 'dt', undefined, '退界线'),
+        setbackObjectValue,
+        createElement(doc, 'dt', undefined, '控制线内面积'),
+        setbackAreaValue,
+      )
+      setbackSection.append(setbackReadout)
+      const setbackStatus = createElement(doc, 'p', 'bio-site-note')
+      setbackStatus.dataset.role = 'site-setback-status'
+      setbackStatus.textContent =
+        '内缩方向、miter 截断与自交校验见 offset-polygon.js；失败时不会创建任何对象。'
+      setbackSection.append(setbackStatus)
+      root.append(setbackSection)
+
+      /* ── 控高与包络 ──────────────────────────────────────────── */
+      const envelopeSection = createElement(doc, 'section', 'bio-site-section')
+      envelopeSection.dataset.section = SITE_SECTIONS.envelope
+      sectionElements.set(SITE_SECTIONS.envelope, envelopeSection)
+      envelopeSection.append(createElement(doc, 'h3', 'bio-site-section-title', '控高与包络'))
+
+      const maxHeightRow = createElement(doc, 'div', 'bio-site-row')
+      maxHeightRow.append(createElement(doc, 'label', 'bio-site-label', '规划控高（mm）'))
+      const maxHeightInput = createElement(doc, 'input', 'bio-site-input')
+      maxHeightInput.type = 'number'
+      maxHeightInput.dataset.role = 'site-max-height'
+      maxHeightInput.setAttribute('step', '100')
+      maxHeightInput.title = '控高按文档单位 mm 存储；留空 = 清除'
+      maxHeightRow.append(maxHeightInput)
+      envelopeSection.append(maxHeightRow)
+
+      const envelopeLine = createElement(doc, 'div', 'bio-site-checkline')
+      const envelopeToggle = createElement(doc, 'input')
+      envelopeToggle.type = 'checkbox'
+      envelopeToggle.dataset.role = 'site-envelope-toggle'
+      const envelopeLabel = createElement(doc, 'label', 'bio-site-label', '显示控高包络')
+      envelopeLine.append(envelopeToggle, envelopeLabel)
+      envelopeSection.append(envelopeLine)
+
+      const envelopeReadout = createElement(doc, 'dl', 'bio-site-readout')
+      const envelopeHeightValue = createElement(doc, 'dd')
+      envelopeHeightValue.dataset.role = 'site-envelope-height'
+      const envelopeCountValue = createElement(doc, 'dd')
+      envelopeCountValue.dataset.role = 'site-envelope-violation-count'
+      envelopeReadout.append(
+        createElement(doc, 'dt', undefined, '控高'),
+        envelopeHeightValue,
+        createElement(doc, 'dt', undefined, '超界体块'),
+        envelopeCountValue,
+      )
+      envelopeSection.append(envelopeReadout)
+
+      const violationList = createElement(doc, 'ul', 'bio-site-violations')
+      violationList.dataset.role = 'site-violations'
+      envelopeSection.append(violationList)
+
+      const violationNote = createElement(doc, 'p', 'bio-site-note')
+      violationNote.dataset.role = 'site-violation-note'
+      envelopeSection.append(violationNote)
+      root.append(envelopeSection)
+
+      /* ── 摘要 ───────────────────────────────────────────────── */
+      const reportSection = createElement(doc, 'section', 'bio-site-section')
+      reportSection.append(createElement(doc, 'h3', 'bio-site-section-title', '场地摘要'))
+      const reportText = createElement(doc, 'p', 'bio-site-note')
+      reportText.dataset.role = 'site-report-text'
+      reportSection.append(reportText)
+      root.append(reportSection)
+
+      const footer = createElement(
+        doc,
+        'p',
+        'bio-site-footer',
+        '单位：文档 mm（面积显示换算 m²）；控高包络底面取红线 Z。',
+      )
+      root.append(footer)
+
+      container.append(root)
+
+      /* ── 状态 → 控件 ───────────────────────────────────────── */
+      let syncedContext
+      let syncedObjects
+      let syncedViolations
+      let syncedSection
+
+      const SECTION_LABELS = Object.freeze({
+        [SITE_SECTIONS.location]: '定位与朝向',
+        [SITE_SECTIONS.boundary]: '用地红线',
+        [SITE_SECTIONS.setback]: '退距控制线',
+        [SITE_SECTIONS.envelope]: '控高与包络',
+      })
+
+      function setStatus(kind, message) {
+        state.set({ status: { kind, message } })
+      }
+
+      function reportError(message) {
+        setStatus('error', message)
+        if (notify !== null) notify(message, 'warn')
+      }
+
+      function updateCompass(trueNorthDeg) {
+        const angle = Number.isFinite(trueNorthDeg) ? trueNorthDeg : 0
+        arrowGroup.setAttribute('transform', `rotate(${angle.toFixed(2)} 50 50)`)
+      }
+
+      function syncContextControls(contextSnapshot) {
+        const location = contextSnapshot?.location
+        citySelect.value = cityIdOfContext(contextSnapshot)
+        if (location !== undefined) {
+          latitudeInput.value = Number(location.lat).toFixed(4)
+          longitudeInput.value = Number(location.lng).toFixed(4)
+          trueNorthInput.value = Number(location.trueNorthDeg).toFixed(2)
+          altitudeInput.value =
+            typeof location.altitude === 'number' && Number.isFinite(location.altitude)
+              ? String(location.altitude)
+              : ''
+          updateCompass(location.trueNorthDeg)
+        } else {
+          const city = findSiteCity(DEFAULT_CITY_ID)
+          latitudeInput.value = city.lat.toFixed(4)
+          longitudeInput.value = city.lng.toFixed(4)
+          trueNorthInput.value = '0.00'
+          altitudeInput.value = ''
+          updateCompass(0)
+        }
+        const maxHeight = contextSnapshot?.constraints?.maxHeight
+        maxHeightInput.value =
+          typeof maxHeight === 'number' && Number.isFinite(maxHeight) ? String(maxHeight) : ''
+      }
+
+      function renderBoundaryOptions(snapshot) {
+        const previous = boundarySelect.value
+        boundarySelect.replaceChildren()
+        const placeholder = doc.createElement('option')
+        placeholder.value = ''
+        placeholder.textContent = snapshot.closedObjects.length === 0
+          ? '（文档里没有闭合对象）'
+          : '（未选择）'
+        boundarySelect.append(placeholder)
+        for (const object of snapshot.closedObjects) {
+          const option = doc.createElement('option')
+          option.value = object.id
+          const role =
+            object.role === 'site-boundary'
+              ? ' · 当前红线'
+              : object.role === 'setback'
+                ? ' · 退界线'
+                : ''
+          option.textContent = `${object.id} · ${object.kind} · ${formatAreaM2(object.area)}${role}`
+          boundarySelect.append(option)
+        }
+        const bound = snapshot.context?.siteBoundary?.objectId
+        if (
+          typeof bound === 'string' &&
+          snapshot.closedObjects.some((object) => object.id === bound)
+        ) {
+          boundarySelect.value = bound
+        } else if (previous !== '') {
+          boundarySelect.value = previous
+        }
+      }
+
+      function renderViolations(snapshot) {
+        violationList.replaceChildren()
+        for (const violation of snapshot.violations) {
+          const item = createElement(doc, 'li', undefined, describeViolation(violation))
+          item.dataset.role = 'site-violation-item'
+          if (typeof violation?.bodyId === 'string') item.dataset.bodyId = violation.bodyId
+          violationList.append(item)
+        }
+        violationNote.textContent =
+          snapshot.violationNote ??
+          (snapshot.violations.length === 0
+            ? '当前没有超界体块（没有模型时不判定，不猜）。'
+            : `共 ${snapshot.violations.length} 个体块超界：红色框是超界体块的包围盒。`)
+      }
+
+      function syncStatus(snapshot) {
+        const status = snapshot.status
+        statusLine.textContent = status?.message ?? ''
+        statusLine.className =
+          status?.kind === 'error'
+            ? 'bio-site-status is-error'
+            : status?.kind === 'warn'
+              ? 'bio-site-status is-warn'
+              : 'bio-site-status'
+      }
+
+      function syncViewportWarning() {
+        if (viewport === null) {
+          viewportWarning.hidden = false
+          viewportWarning.textContent =
+            '三维视口未就绪：控高包络与超界高亮不会显示；场地参数仍可编辑并写回文档。'
+          return
+        }
+        if (viewport.attached === false) {
+          viewportWarning.hidden = false
+          viewportWarning.textContent = '三维视口尚未附着宿主：包络与超界高亮要等视口就绪后才出现。'
+          return
+        }
+        viewportWarning.hidden = true
+        viewportWarning.textContent = ''
+      }
+
+      function syncReadouts(snapshot) {
+        const boundary = snapshot.context?.siteBoundary
+        boundaryObjectValue.textContent =
+          typeof boundary?.objectId === 'string' ? boundary.objectId : '未绑定'
+        boundaryAreaValue.textContent =
+          typeof boundary?.netArea === 'number' ? formatAreaM2(boundary.netArea) : '—'
+
+        if (snapshot.setbackObjectId === null) {
+          setbackObjectValue.textContent = '未生成'
+          setbackAreaValue.textContent = '—'
+        } else {
+          setbackObjectValue.textContent = snapshot.setbackObjectId
+          setbackAreaValue.textContent = formatAreaM2(
+            Array.isArray(snapshot.setbackPolygon) ? polygonArea2d(snapshot.setbackPolygon) : undefined,
+          )
+        }
+
+        const maxHeight = snapshot.context?.constraints?.maxHeight
+        envelopeHeightValue.textContent =
+          typeof maxHeight === 'number' ? formatLengthMm(maxHeight) : '未设置'
+
+
+        envelopeCountValue.textContent = `${snapshot.violations.length} 个`
+
+        const summary = describeSiteState(snapshot)
+        reportText.textContent = summary.text
+        locationStatus.textContent =
+          snapshot.busy === true
+            ? '正在写入文档…'
+            : '修改城市/经纬度/真北后自动写回文档（一次写 = 一条 undo）。'
+      }
+
+      function syncButtons(snapshot) {
+        const busy = snapshot.busy === true
+        bindButton.disabled = busy
+        reloadButton.disabled = busy
+        envelopeToggle.checked = snapshot.envelopeVisible === true
+        // 没有红线就不能生成退界线（会话也会再校验一次，这里只是提前告知）。
+        const hasBoundary = typeof snapshot.context?.siteBoundary?.objectId === 'string'
+        generateButton.disabled = busy || !hasBoundary
+        generateButton.title = hasBoundary ? '' : '先绑定用地红线'
+      }
+
+      function syncActiveSection(snapshot) {
+        if (snapshot.activeSection === syncedSection) return
+        syncedSection = snapshot.activeSection
+        const label = SECTION_LABELS[snapshot.activeSection]
+        sectionHint.hidden = label === undefined
+        sectionHint.textContent = label === undefined ? '' : `当前命令目标：${label}`
+        const section = sectionElements.get(snapshot.activeSection)
+        // 真实浏览器里把目标段滚到可视区；DOM 替身没有 scrollIntoView 就只留提示。
+        if (section !== undefined && typeof section.scrollIntoView === 'function') {
+          section.scrollIntoView({ block: 'nearest' })
+        }
+      }
+
+      function refresh(snapshot) {
+        syncViewportWarning()
+        syncActiveSection(snapshot)
+        if (snapshot.context !== syncedContext) {
+          syncedContext = snapshot.context
+          syncContextControls(snapshot.context)
+        }
+        if (snapshot.closedObjects !== syncedObjects) {
+          syncedObjects = snapshot.closedObjects
+          renderBoundaryOptions(snapshot)
+        }
+        if (snapshot.violations !== syncedViolations) {
+          syncedViolations = snapshot.violations
+          renderViolations(snapshot)
+        }
+        syncStatus(snapshot)
+        syncReadouts(snapshot)
+        syncButtons(snapshot)
+      }
+
+      /* ── 读文档（启动恢复控件 / 刷新闭合对象清单） ─────────── */
+      async function refreshDocument() {
+        const loaded = await session.readDocument()
+        if (!loaded.ok) {
+          setStatus('warn', loaded.message)
+          return
+        }
+        const document = loaded.document
+        const objects = Array.isArray(document.objects) ? document.objects : []
+        const closedObjects = []
+        for (const object of objects) {
+          if (object === null || typeof object !== 'object' || typeof object.id !== 'string') continue
+          if (!CLOSED_CURVE_KINDS.has(object.kind)) continue
+          const polygon = boundaryPolygonFromDocument(document, object.id)
+          if (!polygon.ok) continue
+          closedObjects.push({
+            id: object.id,
+            kind: object.kind,
+            area: polygonArea2d(polygon.points),
+            role: readRole(object.userStrings) ?? null,
+          })
+        }
+        const contextResult = siteContextFromDocument(document)
+        const context = contextResult.ok ? contextResult.value : state.get().context
+        const boundaryId = context?.siteBoundary?.objectId
+        const boundaryObject =
+          typeof boundaryId === 'string'
+            ? objects.find((object) => object?.id === boundaryId)
+            : undefined
+        const boundaryZ = baseZOf(boundaryObject)
+        let setbackObjectId = null
+        let setbackPolygon = null
+        const setbackObject = objects.find(
+          (object) => readRole(object?.userStrings) === 'setback',
+        )
+        if (setbackObject !== undefined && typeof setbackObject.id === 'string') {
+          const polygon = boundaryPolygonFromDocument(document, setbackObject.id)
+          if (polygon.ok) {
+            setbackObjectId = setbackObject.id
+            setbackPolygon = polygon.points
+          }
+        }
+        state.set({
+          closedObjects,
+          context,
+          cityId: cityIdOfContext(context),
+          boundaryZ,
+          setbackObjectId,
+          setbackPolygon,
+        })
+      }
+
+      /* ── 写路径 ─────────────────────────────────────────────── */
+
+      /** 把控件里的场地参数写入文档（越界拒绝，不钳制）。 */
+      async function applyLocation(overrides = {}) {
+        if (state.get().busy === true) return
+        const latitude = parseNumberInput(latitudeInput)
+        const longitude = parseNumberInput(longitudeInput)
+        if (!latitude.ok) return reportError(`纬度${latitude.reason}`)
+        if (!longitude.ok) return reportError(`经度${longitude.reason}`)
+        if (latitude.value === undefined) return reportError('纬度不能为空')
+        if (longitude.value === undefined) return reportError('经度不能为空')
+        if (!(latitude.value >= -90 && latitude.value <= 90)) {
+          return reportError(
+            `纬度必须在 [-90, 90] 内（收到 ${latitude.value}）；已拒绝写入文档，不做钳制`,
+          )
+        }
+        if (!(longitude.value >= -180 && longitude.value <= 180)) {
+          return reportError(
+            `经度必须在 [-180, 180] 内（收到 ${longitude.value}）；已拒绝写入文档，不做钳制`,
+          )
+        }
+        const trueNorth = parseNumberInput(trueNorthInput)
+        if (!trueNorth.ok) return reportError(`真北偏角${trueNorth.reason}`)
+        if (trueNorth.value === undefined) return reportError('真北偏角不能为空')
+        const altitude = parseNumberInput(altitudeInput)
+        if (!altitude.ok) return reportError(`海拔${altitude.reason}`)
+
+        // 城市名只在"选预设"或"经纬度没变"时保留：手改经纬度就是自定义，
+        // 但只改海拔/真北不该把用户选的北京/上海弄丢。
+        const existingLocation = state.get().context?.location
+        const coordinatesUnchanged =
+          existingLocation !== undefined &&
+          Math.abs(existingLocation.lat - latitude.value) <= 1e-9 &&
+          Math.abs(existingLocation.lng - longitude.value) <= 1e-9
+        const cityName =
+          overrides.cityName ??
+          (coordinatesUnchanged ? existingLocation.cityName : undefined)
+        const built = buildSiteContext(state.get().context, {
+          cityName,
+          lat: latitude.value,
+          lng: longitude.value,
+          altitude: altitude.value,
+          trueNorthDeg: normalizeTrueNorthDeg(trueNorth.value),
+        })
+        if (!built.ok) return reportError(`场地上下文不合法：${built.errors.join('；')}`)
+
+        state.set({ busy: true })
+        const written = await session.writeContext(built.value)
+        if (!written.ok) {
+          state.set({ busy: false })
+          reportError(written.message)
+          return
+        }
+        state.set({
+          busy: false,
+          context: written.context,
+          cityId: cityIdOfContext(written.context),
+          status: { kind: 'info', message: '场地参数已写入文档（一条 undo）' },
+        })
+      }
+
+      async function bindBoundary() {
+        if (state.get().busy === true) return
+        const objectId = boundarySelect.value
+        if (typeof objectId !== 'string' || objectId === '') {
+          return reportError('请先在下拉框里选择一条闭合对象')
+        }
+        state.set({ busy: true })
+        const result = await session.bindBoundary(objectId)
+        if (!result.ok) {
+          state.set({ busy: false })
+          return reportError(result.message)
+        }
+        await refreshDocument()
+        state.set({
+          busy: false,
+          context: result.context,
+          cityId: cityIdOfContext(result.context),
+          status: {
+            kind: 'info',
+            message: `已绑定红线 ${objectId}：净用地面积 ${formatAreaM2(
+              result.context.siteBoundary?.netArea,
+            )}（文档存储 mm²）`,
+          },
+        })
+      }
+
+      async function generateSetback() {
+        if (state.get().busy === true) return
+        const objectId = state.get().context?.siteBoundary?.objectId
+        if (typeof objectId !== 'string') {
+          return reportError('生成退界线需要先绑定用地红线')
+        }
+        const defaultDistance = parseNumberInput(setbackDefaultInput)
+        if (!defaultDistance.ok) return reportError(`默认退距${defaultDistance.reason}`)
+        /** @type {Record<string, number>} */
+        const bySide = {}
+        for (const side of COMPASS_SIDES) {
+          const parsed = parseNumberInput(sideInputs[side])
+          if (!parsed.ok) return reportError(`${SIDE_LABELS[side]}侧退距${parsed.reason}`)
+          if (parsed.value !== undefined) bySide[side] = parsed.value
+        }
+        const rules = {}
+        if (defaultDistance.value !== undefined) rules.default = defaultDistance.value
+        if (Object.keys(bySide).length > 0) rules.bySide = bySide
+        if (rules.default === undefined && rules.bySide === undefined) {
+          return reportError('请填写默认退距（mm），或至少给一个方向的退距')
+        }
+
+        state.set({ busy: true })
+        const result = await session.generateSetback({ objectId, rules })
+        if (!result.ok) {
+          state.set({ busy: false })
+          setbackStatus.textContent = result.message
+          return reportError(result.message)
+        }
+        const truncated = result.warnings.filter(
+          (warning) => warning.kind === 'miter-truncated',
+        ).length
+        state.set({
+          busy: false,
+          context: result.context,
+          cityId: cityIdOfContext(result.context),
+          setbackObjectId: result.objectId,
+          setbackPolygon: result.polygon,
+          status: {
+            kind: truncated > 0 ? 'warn' : 'info',
+            message:
+              `已生成退界线 ${result.objectId}：控制线内面积 ${formatAreaM2(result.area)}；` +
+              `本次 ${result.undoCount} 条 undo` +
+              (truncated > 0 ? `；${truncated} 处尖角已截断（见 warnings）` : ''),
+          },
+        })
+        await refreshDocument()
+      }
+
+      async function applyMaxHeight() {
+        if (state.get().busy === true) return
+        const context = state.get().context
+        if (context === null) {
+          return reportError('请先写入场地参数（经纬度/真北）再设置控高')
+        }
+        const parsed = parseNumberInput(maxHeightInput)
+        if (!parsed.ok) return reportError(`控高${parsed.reason}`)
+        if (parsed.value !== undefined && !(parsed.value > 0)) {
+          return reportError('控高必须是大于 0 的有限数（mm）')
+        }
+        const constraints = { ...(context.constraints ?? {}) }
+        if (parsed.value === undefined) delete constraints.maxHeight
+        else constraints.maxHeight = parsed.value
+        const nextContext = {
+          ...context,
+          constraints: Object.keys(constraints).length > 0 ? constraints : undefined,
+        }
+        state.set({ busy: true })
+        const written = await session.writeContext(nextContext)
+        if (!written.ok) {
+          state.set({ busy: false })
+          return reportError(written.message)
+        }
+        state.set({
+          busy: false,
+          context: written.context,
+          cityId: cityIdOfContext(written.context),
+          status: {
+            kind: 'info',
+            message:
+              parsed.value === undefined
+                ? '已清除规划控高（一条 undo）'
+                : `规划控高已写入：${formatLengthMm(parsed.value)}（一条 undo）`,
+          },
+        })
+      }
+
+      /* ── 控件 → 动作 ───────────────────────────────────────── */
+      citySelect.addEventListener('change', () => {
+        const city = findSiteCity(citySelect.value)
+        if (city === undefined) {
+          state.set({ cityId: 'custom' })
+          return
+        }
+        latitudeInput.value = city.lat.toFixed(4)
+        longitudeInput.value = city.lng.toFixed(4)
+        void applyLocation({ cityName: city.name })
+      })
+      latitudeInput.addEventListener('change', () => void applyLocation())
+      longitudeInput.addEventListener('change', () => void applyLocation())
+      altitudeInput.addEventListener('change', () => void applyLocation())
+      trueNorthInput.addEventListener('change', () => {
+        const parsed = parseNumberInput(trueNorthInput)
+        if (parsed.ok && parsed.value !== undefined) updateCompass(normalizeTrueNorthDeg(parsed.value))
+        void applyLocation()
+      })
+      compass.addEventListener('click', (event) => {
+        const element = event?.currentTarget ?? compass
+        const rect =
+          typeof element?.getBoundingClientRect === 'function'
+            ? element.getBoundingClientRect()
+            : null
+        if (rect === null || !(rect.width > 0) || !(rect.height > 0)) return
+        const deltaX = (event?.clientX ?? 0) - (rect.left + rect.width / 2)
+        const deltaY = (event?.clientY ?? 0) - (rect.top + rect.height / 2)
+        if (Math.hypot(deltaX, deltaY) < 4) return
+        // 屏幕 y 向下：atan2(dx, -dy) 给出"顺时针从正上方算起"的角度（= 真北偏角）。
+        const degrees = (Math.atan2(deltaX, -deltaY) * 180) / Math.PI
+        trueNorthInput.value = degrees.toFixed(2)
+        updateCompass(degrees)
+        void applyLocation()
+      })
+      reloadButton.addEventListener('click', () => void refreshDocument())
+      bindButton.addEventListener('click', () => void bindBoundary())
+      generateButton.addEventListener('click', () => void generateSetback())
+      maxHeightInput.addEventListener('change', () => void applyMaxHeight())
+      envelopeToggle.addEventListener('change', () => {
+        state.set({ envelopeVisible: envelopeToggle.checked === true })
+        if (envelopeToggle.checked === true && state.get().context?.constraints?.maxHeight === undefined) {
+          setStatus('warn', '包络需要规划控高：先在「规划控高（mm）」里填一个值并回车。')
+        }
+      })
+
+      const offState = state.subscribe((snapshot) => refresh(snapshot))
+      refresh(state.get())
+      void refreshDocument()
+
+      return () => {
+        offState()
+        root.remove()
+      }
+    },
+  }
+}

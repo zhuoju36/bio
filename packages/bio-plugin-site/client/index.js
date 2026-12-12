@@ -1,48 +1,91 @@
 /**
- * `@building-in-one/bio-plugin-site` 的客户端模块（ADR-0065 **M0**）。
+ * `@building-in-one/bio-plugin-site` 的客户端模块（ADR-0065 **M1**）。
  *
- * M0 只做**契约与持久化**，刻意不做 Ribbon / 面板 / 视口交互（M1 再做）。
- * 客户端模块现在只承担一件事：把文档级 `SiteContext` 以只读服务
- * （`site.context.v1`）发布到宿主 facade 上，供日照（ADR-0064）与指标
- * （ADR-0067）消费。
+ * 注册的东西全部走宿主 facade（不 import `bio-ui`、不 import 其它插件）：
  *
- * ## 服务契约
+ * | 贡献 | 内容 |
+ * |---|---|
+ * | Ribbon 页签 | `site`「场地」，`order: 92`（体块 91 之后、指标 93 之前） |
+ * | 命令 | `site.locate` / `site.boundary` / `site.setback` / `site.envelope` / `site.report` |
+ * | 面板 | `bio-plugin-site.panel`（场地参数 / 红线 / 退距 / 控高包络 / 摘要） |
+ * | 场景 provider | 控高包络棱柱 + 超界体块红色高亮 + 退界线（不同颜色） |
+ * | 只读服务 | `site.context.v1`（M0 契约；写成功后推送新值，不轮询） |
  *
- * ```js
- * api.services.provide('site.context.v1', {
- *   get(): SiteContext | null,
- *   subscribe(listener: (context: SiteContext | null) => void): () => void,
- * })
+ * ## 装配顺序与降级
+ *
+ * facade 上的 `api.viewport` / `api.registerPanel` / `api.registerRibbonTab` /
+ * `api.registerRibbonCommand` / `api.services` 都是**可选**契约（旧宿主可能没有），
+ * 每一种缺失都 `api.notify` 一次可读原因并继续注册其余能力——不装出一个
+ * "点了没反应"的按钮，也不让旧的宿主因为缺一个 API 就整体装配失败。
+ *
+ * 唯一的硬前置是 `fetch`：没有它连文档都读不到，面板与命令都没有意义，
+ * 因此如实提示并直接返回空卸载函数（与 M0 同口径）。
+ *
+ * ## 服务联动（不轮询）
+ *
+ * ```text
+ * 面板/命令写文档 ──> site-session 写成功 ──> session.emit ──> site.context.v1 订阅方
  * ```
  *
- * - `get()`：最近一次读到/写入的快照；还没有则为 `null`（不是空对象，避免
- *   消费者把"没配置"当成"配置为 0"）。
- * - `subscribe()`：订阅时立即回调一次当前值，之后只在**本插件自己的写操作**
- *   成功后回调。外部改文档不会自动推送（M2 接 cad3d 变更事件，见 README）。
+ * 只有**本插件自己的写操作成功**才会推送；外部改文档不会自动推送（M2 接
+ * cad3d 文档变更事件，见 README「已知限制」）。M1 **不轮询**。
  *
- * ## 降级
+ * ## 不注册 AI 工具
  *
- * 旧宿主可以没有 `api.services`（facade 上的可选字段）。此时**不伪造服务**：
- * `api.notify` 一次可读原因（服务未发布），`apply` 正常返回、不抛错，避免
- * 因为宿主旧就让整个 profile 装配失败。没有 `fetch`（非浏览器/受限运行环境）
- * 同样如实降级。
- *
- * M0 **不注册** Ribbon 页签、面板、命令或 AI 工具。
+ * `site.*` 工具面是 ADR-0065 的 M2；M1 只做界面与几何，不新增 AI 工具
+ * （`pnpm run check:ai-tools` 的数量不变）。
  */
 
-import { SITE_CONTEXT_SERVICE_ID } from './site-context.js'
+import {
+  SITE_CONTEXT_SERVICE_ID,
+  SITE_ROLES,
+  SITE_STRING_KEYS,
+} from './site-context.js'
 import { createSiteSession } from './site-session.js'
+import { createSitePanel, SITE_PANEL_ID, SITE_SECTIONS } from './site-panel.js'
+import { createSiteSceneProvider, SITE_SCENE_PROVIDER_ID } from './scene-provider.js'
+import { cityIdOfContext, createSiteState, describeSiteState } from './site-state.js'
+import { SITE_STYLES, SITE_STYLE_ID } from './styles.js'
 
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-site'
 
-export { SITE_CONTEXT_SERVICE_ID, SITE_STRING_KEYS, SITE_ROLES } from './site-context.js'
+export { SITE_CONTEXT_SERVICE_ID, SITE_STRING_KEYS, SITE_ROLES }
+
+export { SITE_PANEL_ID, SITE_SCENE_PROVIDER_ID }
+
+/** 「场地」页签描述；`order: 92` 是 ADR-0065 §3 的产品位次。 */
+export const SITE_TAB = Object.freeze({
+  id: 'site',
+  title: () => '场地',
+  order: 92,
+  empty: {
+    title: () => '暂无可用场地命令',
+    hint: () => '当前宿主没有功能区命令 API；场地参数面板仍可打开。',
+  },
+})
+
+/** 功能区分组（稳定 id；标题是函数，便于将来接 i18n）。 */
+export const SITE_GROUPS = Object.freeze({
+  location: Object.freeze({ id: 'site-location', label: () => '定位与朝向' }),
+  boundary: Object.freeze({ id: 'site-redline', label: () => '红线与退距' }),
+  envelope: Object.freeze({ id: 'site-envelope', label: () => '控高' }),
+})
+
+/** 命令 id（验收/测试按它取按钮）。 */
+export const SITE_COMMAND_IDS = Object.freeze({
+  locate: 'site.locate',
+  boundary: 'site.boundary',
+  setback: 'site.setback',
+  envelope: 'site.envelope',
+  report: 'site.report',
+})
 
 /** 真机验收钩子的全局键（与 `__bioViewport` / `__bioSunlight` 同一约定）。 */
 const DEBUG_KEY = '__bioSite'
 
 /**
- * 插件默认导出。`apply(api)` 返回卸载函数（撤销服务、释放会话与调试钩子）。
+ * 插件默认导出。`apply(api)` 返回卸载函数（撤销命令/面板/provider/服务）。
  */
 const plugin = {
   id: PLUGIN_ID,
@@ -53,32 +96,211 @@ const plugin = {
     const notify = (message, kind) => {
       if (typeof api.notify === 'function') api.notify(message, kind ?? 'info')
     }
-
-    const services = api.services
-    if (services === undefined || services === null || typeof services.provide !== 'function') {
-      // 旧宿主：facade 上没有服务注册表。不发布空壳服务——订阅方会以为
-      // "场地插件在、只是没有值"，而事实是根本没有通道。
-      notify(
-        '宿主没有 api.services（旧宿主）：场地插件无法发布 SiteContext 只读服务；' +
-          'M0 尚不注册 Ribbon 页签，因此本插件没有可见界面。',
-        'warn',
-      )
-      return () => {}
+    const refreshRibbon = () => {
+      if (typeof api.refreshRibbon === 'function') api.refreshRibbon()
+    }
+    const openPanel = () => {
+      if (api.shell !== null && typeof api.shell === 'object' && typeof api.shell.openPanel === 'function') {
+        try {
+          api.shell.openPanel(SITE_PANEL_ID)
+        } catch (error) {
+          notify(
+            `打开场地面板失败：${error instanceof Error ? error.message : String(error)}`,
+            'warn',
+          )
+        }
+      }
     }
 
+    /* ── 硬前置：fetch ─────────────────────────────────────────── */
     const fetchImpl =
       typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null
     if (fetchImpl === null) {
       notify(
-        '当前运行环境没有 fetch：场地插件无法读写文档级 SiteContext，服务未发布。',
+        '当前运行环境没有 fetch：场地插件无法读写文档级 SiteContext，面板与命令未注册。',
         'error',
       )
       return () => {}
     }
 
     const session = createSiteSession({ fetch: fetchImpl, notify })
+    const state = createSiteState()
+    const disposers = []
 
-    /** 只读服务：不把写路径（write/bind）暴露给其它插件。 */
+    /* ── 服务注册表（可选，旧宿主可以没有） ────────────────────── */
+    const services = api.services
+    const canProvideService =
+      services !== undefined &&
+      services !== null &&
+      typeof services.provide === 'function'
+    if (!canProvideService) {
+      // 旧宿主：面板/命令仍然可用，但其它插件（日照/指标）收不到场地上下文。
+      notify(
+        '宿主没有 api.services（旧宿主）：场地插件无法发布 SiteContext 只读服务；' +
+          '面板与命令仍可使用，但日照/指标等订阅方拿不到场地基准。',
+        'warn',
+      )
+    }
+
+    /* ── 场景 provider ─────────────────────────────────────────── */
+    const viewport =
+      api.viewport !== null && typeof api.viewport === 'object' ? api.viewport : null
+    const canRegisterProvider =
+      viewport !== null && typeof viewport.registerSceneProvider === 'function'
+    const provider = createSiteSceneProvider({
+      state,
+      viewport: canRegisterProvider ? viewport : null,
+    })
+    if (canRegisterProvider) {
+      disposers.push(viewport.registerSceneProvider(provider))
+    } else if (viewport === null) {
+      notify(
+        '宿主没有 api.viewport：控高包络、超界高亮与退界线不会出现在视口里；场地参数仍可写回文档。',
+        'warn',
+      )
+    } else {
+      notify(
+        'api.viewport 没有 registerSceneProvider：控高包络与超界高亮不会出现在视口里。',
+        'warn',
+      )
+    }
+
+    /* ── 面板 ─────────────────────────────────────────────────── */
+    if (typeof api.registerPanel === 'function') {
+      disposers.push(
+        api.registerPanel(
+          createSitePanel({
+            session,
+            state,
+            viewport: canRegisterProvider ? viewport : null,
+            injectStylesOnce:
+              typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
+            styles: SITE_STYLES,
+            notify,
+          }),
+        ),
+      )
+    } else {
+      notify('宿主没有 api.registerPanel（旧宿主）：「场地参数」面板未注册。', 'warn')
+    }
+
+    /* ── 启动读：恢复控件 + 预热服务快照 ───────────────────────── */
+    // 失败不弹提示——文档还没配置场地是正常初始状态（不是错误）。
+    void session.readContext().then((result) => {
+      if (result.ok !== true) return
+      state.set({
+        context: result.context,
+        cityId: cityIdOfContext(result.context),
+      })
+    })
+
+    /* ── Ribbon 页签与命令 ─────────────────────────────────────── */
+    if (typeof api.registerRibbonTab === 'function') {
+      disposers.push(api.registerRibbonTab(SITE_TAB))
+    } else {
+      notify(
+        '宿主没有 api.registerRibbonTab（旧宿主）：「场地」页签未注册；场地参数面板仍可用。',
+        'warn',
+      )
+    }
+
+    /** 打开面板并切到某一段（命令共用的入口）。 */
+    const openSection = (section) => {
+      state.set({ activeSection: section })
+      openPanel()
+    }
+
+    const commands = [
+      {
+        id: SITE_COMMAND_IDS.locate,
+        tab: SITE_TAB.id,
+        group: SITE_GROUPS.location.id,
+        groupLabel: SITE_GROUPS.location.label,
+        title: () => '场地参数',
+        hint: '打开场地参数面板：城市库、经纬度、海拔与真北罗盘',
+        order: 10,
+        size: 'small',
+        run: () => openSection(SITE_SECTIONS.location),
+      },
+      {
+        id: SITE_COMMAND_IDS.boundary,
+        tab: SITE_TAB.id,
+        group: SITE_GROUPS.boundary.id,
+        groupLabel: SITE_GROUPS.boundary.label,
+        title: () => '绑红线',
+        hint: '在面板里选一条文档闭合曲线作为用地红线，并显示净用地面积',
+        order: 20,
+        size: 'small',
+        run: () => openSection(SITE_SECTIONS.boundary),
+      },
+      {
+        id: SITE_COMMAND_IDS.setback,
+        tab: SITE_TAB.id,
+        group: SITE_GROUPS.boundary.id,
+        groupLabel: SITE_GROUPS.boundary.label,
+        title: () => '生成退界线',
+        hint: '按默认退距或逐边退距把红线向内偏移，生成退界控制线（自交/尖角有校验）',
+        order: 30,
+        size: 'small',
+        run: () => openSection(SITE_SECTIONS.setback),
+      },
+      {
+        id: SITE_COMMAND_IDS.envelope,
+        tab: SITE_TAB.id,
+        group: SITE_GROUPS.envelope.id,
+        groupLabel: SITE_GROUPS.envelope.label,
+        title: () => {
+          const on = state.get().envelopeVisible === true
+          return `控高包络：${on ? '开' : '关'}`
+        },
+        hint: '显示/隐藏控高包络半透明参考体（需要红线与规划控高）',
+        order: 40,
+        size: 'small',
+        checked: () => state.get().envelopeVisible === true,
+        run: () => {
+          const next = state.get().envelopeVisible !== true
+          state.set({ envelopeVisible: next })
+          if (next) {
+            const context = state.get().context
+            if (!Number.isFinite(context?.constraints?.maxHeight)) {
+              notify('包络需要规划控高：在「控高与包络」里填写控高（mm）并回车。', 'warn')
+            }
+            openPanel()
+          }
+          refreshRibbon()
+        },
+      },
+      {
+        id: SITE_COMMAND_IDS.report,
+        tab: SITE_TAB.id,
+        group: SITE_GROUPS.location.id,
+        groupLabel: SITE_GROUPS.location.label,
+        title: () => '场地摘要',
+        hint: '只读：城市/经纬度/真北/用地面积/控高/超界体块',
+        order: 50,
+        size: 'small',
+        run: () => {
+          const summary = describeSiteState(state.get())
+          if (summary.ok !== true) {
+            notify(summary.reason ?? '还没有场地上下文', 'warn')
+            return
+          }
+          if (typeof api.setStatus === 'function') api.setStatus(summary.lines[0] ?? '')
+          notify(summary.text, 'info')
+        },
+      },
+    ]
+
+    if (typeof api.registerRibbonCommand === 'function') {
+      for (const command of commands) disposers.push(api.registerRibbonCommand(command))
+    } else {
+      notify(
+        '宿主没有 api.registerRibbonCommand（旧宿主）：五条场地命令未注册；面板仍可用。',
+        'warn',
+      )
+    }
+
+    /* ── 只读服务 `site.context.v1` ───────────────────────────── */
     const service = Object.freeze({
       get() {
         return session.get()
@@ -107,42 +329,65 @@ const plugin = {
       },
     })
 
-    let disposeService
-    try {
-      disposeService = services.provide(SITE_CONTEXT_SERVICE_ID, service)
-    } catch (error) {
-      // 同 id 被别的插件占用 / 服务注册表坏了：如实告警，不假装已发布。
-      notify(
-        `场地插件发布 ${SITE_CONTEXT_SERVICE_ID} 失败：${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        'error',
-      )
-      session.dispose()
-      return () => {}
+    let disposeService = null
+    if (canProvideService) {
+      try {
+        disposeService = services.provide(SITE_CONTEXT_SERVICE_ID, service)
+      } catch (error) {
+        // 同 id 被别的插件占用 / 服务注册表坏了：如实告警，不假装已发布。
+        notify(
+          `场地插件发布 ${SITE_CONTEXT_SERVICE_ID} 失败：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          'error',
+        )
+      }
     }
 
-    // 首次读：M0 没有 UI，消费者可能在任意时刻 `get()`；先预热快照。
-    // 失败不弹出提示——文档还没配置场地是正常初始状态（不是错误）。
-    void session.readContext()
+    // 勾选态/标题是读状态的函数：状态变了要让功能区重算。
+    const offState = state.subscribe(refreshRibbon)
 
     const win = typeof window !== 'undefined' ? window : null
     if (win !== null) {
       win[DEBUG_KEY] = {
         pluginId: PLUGIN_ID,
+        panelId: SITE_PANEL_ID,
+        providerId: SITE_SCENE_PROVIDER_ID,
         serviceId: SITE_CONTEXT_SERVICE_ID,
+        styleId: SITE_STYLE_ID,
+        commandIds: Object.values(SITE_COMMAND_IDS),
         session,
+        state,
+        provider,
         service,
       }
     }
 
     return () => {
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose()
+        } catch (error) {
+          console.error('[bio-plugin-site] 卸载贡献失败', error)
+        }
+      }
+      offState()
+      if (typeof disposeService === 'function') {
+        try {
+          disposeService()
+        } catch (error) {
+          console.error('[bio-plugin-site] 撤销 SiteContext 服务失败', error)
+        }
+      }
+      // 宿主 remove 会 dispose provider；未 attach 时没人替它释放，这里兜底。
+      // dispose 是幂等的：宿主已释放过再调一次是 no-op。
       try {
-        disposeService()
+        provider.dispose()
       } catch (error) {
-        console.error('[bio-plugin-site] 撤销 SiteContext 服务失败', error)
+        console.error('[bio-plugin-site] 释放场地场景 provider 失败', error)
       }
       session.dispose()
+      state.dispose()
       if (win !== null && win[DEBUG_KEY] !== undefined) delete win[DEBUG_KEY]
     }
   },

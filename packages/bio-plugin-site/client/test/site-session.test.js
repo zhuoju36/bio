@@ -294,3 +294,198 @@ test('subscribe：退订后不再回调；dispose 清空监听与快照', async 
   session.dispose()
   assert.equal(session.get(), null)
 })
+
+/* ───────────────────── M1：退界线生成（generateSetback） ───────────────────── */
+
+/**
+ * 带已绑定红线的文档（10 m × 10 m，mm）。
+ *
+ * `counters.curve` 置为 1（文档里已经有 `cv-1`）：真实 store 的新对象 id 是
+ * `cv-{counters.curve+1}`，夹具若不跟着走会让新对象撞上红线 id。
+ */
+function documentWithBoundary() {
+  const document = documentOf({
+    userStrings: {
+      [SITE_STRING_KEYS.context]: serializeSiteContext({
+        ...CONTEXT,
+        siteBoundary: { objectId: 'cv-1', netArea: 100, polygon2d: [[0, 0], [10, 0], [10, 10], [0, 10]] },
+      }),
+      '项目编号': 'P-2026-001',
+    },
+    objects: [RED_LINE],
+  })
+  document.counters = { ...document.counters, curve: 1 }
+  return document
+}
+
+test('generateSetback：脚本一次事务（create + role）+ 文档 setbackRules，共 2 条 undo', async () => {
+  const http = createHttp((call) => {
+    if (call.method === 'GET') {
+      return jsonResponse({ ok: true, document: documentWithBoundary() })
+    }
+    if (call.url === '/api/geo/script') return jsonResponse({ ok: true, ids: ['cv-2'] })
+    return jsonResponse({ ok: true })
+  })
+  const session = createSiteSession({ fetch: http.fetch })
+  const seen = []
+  session.subscribe((context) => seen.push(context))
+
+  const result = await session.generateSetback({ objectId: 'cv-1', rules: { default: 1 } })
+  assert.equal(result.ok, true)
+  assert.equal(result.undoCount, 2)
+  assert.equal(result.objectId, 'cv-2', '新对象 id 由 counters 推算')
+  assert.deepEqual(
+    http.calls.map((call) => `${call.method} ${call.url}`),
+    ['GET /api/geo/state', 'POST /api/geo/script', 'POST /api/geo/document'],
+  )
+
+  const script = http.calls[1].body
+  assert.deepEqual(script.actions[0].op, 'create')
+  assert.equal(script.actions[0].objects[0].kind, 'polyline')
+  assert.equal(script.actions[0].objects[0].closed, true)
+  // 10×10 退 1 → 8×8 = 64 mm²，且顶点带红线所在 Z。
+  assert.deepEqual(script.actions[0].objects[0].vertices, [
+    [1, 1, 0],
+    [9, 1, 0],
+    [9, 9, 0],
+    [1, 9, 0],
+  ])
+  assert.deepEqual(script.actions[1].patches, [
+    { id: 'cv-2', patch: { userStrings: { [SITE_STRING_KEYS.role]: 'setback' } } },
+  ])
+
+  const documentWrite = http.calls[2]
+  assert.equal(documentWrite.body.userStrings['项目编号'], 'P-2026-001', '文档其它键必须保留')
+  const parsed = parseSiteContext(documentWrite.body.userStrings[SITE_STRING_KEYS.context])
+  assert.equal(parsed.ok, true)
+  assert.deepEqual(parsed.value.constraints.setbackRules, { default: 1 })
+  assert.deepEqual(seen, [parsed.value], '生成成功后推送新快照')
+})
+
+test('generateSetback：逐边退距落盘为 bySide[edge-N]，并保留其它约束', async () => {
+  const http = createHttp((call) => {
+    if (call.method === 'GET') {
+      const document = documentWithBoundary()
+      const context = JSON.parse(document.userStrings[SITE_STRING_KEYS.context])
+      context.constraints = { maxHeight: 30 }
+      document.userStrings[SITE_STRING_KEYS.context] = JSON.stringify(context)
+      return jsonResponse({ ok: true, document })
+    }
+    if (call.url === '/api/geo/script') return jsonResponse({ ok: true, ids: ['cv-2'] })
+    return jsonResponse({ ok: true })
+  })
+  const session = createSiteSession({ fetch: http.fetch })
+  const result = await session.generateSetback({
+    objectId: 'cv-1',
+    rules: { default: 1, bySide: { east: 2 } },
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.rules, { default: 1, bySide: { 'edge-2': 2 } })
+  const written = parseSiteContext(
+    http.calls[2].body.userStrings[SITE_STRING_KEYS.context],
+  )
+  assert.deepEqual(written.value.constraints, {
+    maxHeight: 30,
+    setbackRules: { default: 1, bySide: { 'edge-2': 2 } },
+  })
+  assert.equal(result.warnings.length, 0)
+  assert.ok(Math.abs(result.area - 8 * 7) <= 1e-9, '东侧多退 1 → 面积 64 - 8 = 56')
+})
+
+test('generateSetback：退距过大时只返回 reason，不创建对象', async () => {
+  const http = createHttp(() =>
+    jsonResponse({ ok: true, document: documentWithBoundary() }),
+  )
+  const session = createSiteSession({ fetch: http.fetch })
+  const result = await session.generateSetback({ objectId: 'cv-1', rules: { default: 6 } })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /退距生成失败/)
+  assert.deepEqual(
+    http.calls.map((call) => `${call.method} ${call.url}`),
+    ['GET /api/geo/state'],
+    '偏移失败时不得发任何写请求',
+  )
+})
+
+test('generateSetback：脚本失败（id 落空）退回 create+update，undoCount 如实为 3', async () => {
+  const http = createHttp((call) => {
+    if (call.method === 'GET') {
+      return jsonResponse({ ok: true, document: documentWithBoundary() })
+    }
+    if (call.url === '/api/geo/script') {
+      return jsonResponse({ ok: false, error: { message: '未找到几何对象 cv-2' } }, 404)
+    }
+    if (call.url === '/api/geo/objects') return jsonResponse({ ok: true, id: 'cv-7' })
+    return jsonResponse({ ok: true })
+  })
+  const session = createSiteSession({ fetch: http.fetch })
+  const result = await session.generateSetback({ objectId: 'cv-1', rules: { default: 1 } })
+  assert.equal(result.ok, true)
+  assert.equal(result.objectId, 'cv-7')
+  assert.equal(result.undoCount, 3)
+  assert.deepEqual(
+    http.calls.map((call) => `${call.method} ${call.url}`),
+    [
+      'GET /api/geo/state',
+      'POST /api/geo/script',
+      'POST /api/geo/objects',
+      'POST /api/geo/update',
+      'POST /api/geo/document',
+    ],
+  )
+  assert.equal(http.calls[3].body.id, 'cv-7')
+  assert.equal(
+    http.calls[3].body.patch.userStrings[SITE_STRING_KEYS.role],
+    'setback',
+  )
+})
+
+test('generateSetback：未绑定红线 / 没有上下文 / 未闭合时在写之前失败', async () => {
+  const noContext = createSiteSession({
+    fetch: createHttp(() =>
+      jsonResponse({ ok: true, document: documentOf({ objects: [RED_LINE] }) }),
+    ).fetch,
+  })
+  const noContextResult = await noContext.generateSetback({ objectId: 'cv-1', rules: { default: 1 } })
+  assert.equal(noContextResult.ok, false)
+  assert.match(noContextResult.message, /场地上下文/)
+
+  const missing = createSiteSession({
+    fetch: createHttp(() =>
+      jsonResponse({ ok: true, document: documentWithBoundary() }),
+    ).fetch,
+  })
+  const missingResult = await missing.generateSetback({ objectId: '', rules: { default: 1 } })
+  assert.equal(missingResult.ok, false)
+  assert.match(missingResult.message, /objectId|红线/)
+
+  const openLine = createSiteSession({
+    fetch: createHttp(() =>
+      jsonResponse({
+        ok: true,
+        document: { ...documentWithBoundary(), objects: [{ ...RED_LINE, closed: false }] },
+      }),
+    ).fetch,
+  })
+  const openResult = await openLine.generateSetback({ objectId: 'cv-1', rules: { default: 1 } })
+  assert.equal(openResult.ok, false)
+  assert.match(openResult.message, /未闭合/)
+})
+
+test('generateSetback：脚本与文档写都失败时不通知订阅方', async () => {
+  const http = createHttp((call) => {
+    if (call.method === 'GET') {
+      return jsonResponse({ ok: true, document: documentWithBoundary() })
+    }
+    if (call.url === '/api/geo/script') return jsonResponse({ ok: false }, 500)
+    if (call.url === '/api/geo/objects') return jsonResponse({ ok: true, id: 'cv-7' })
+    return jsonResponse({ ok: false }, 500)
+  })
+  const session = createSiteSession({ fetch: http.fetch })
+  const seen = []
+  session.subscribe((context) => seen.push(context))
+  const result = await session.generateSetback({ objectId: 'cv-1', rules: { default: 1 } })
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 500)
+  assert.deepEqual(seen, [], '写失败不能假装成功并推送')
+})

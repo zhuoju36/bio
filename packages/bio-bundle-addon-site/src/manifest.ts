@@ -26,7 +26,7 @@ export const SITE_ADDON: BioBundleManifest = {
   id: 'arch-scheme-site',
   name: '场地规划',
   description:
-    '建筑方案 addon：SiteContext（经纬度/真北/规划控制）契约与 userStrings 持久化、红线角色绑定与只读服务（ADR-0065 M0）',
+    '建筑方案 addon：场地 Ribbon 页签、SiteContext（经纬度/真北/规划控制）契约与持久化、红线绑定/退距生成/控高包络与只读服务（ADR-0065 M1）',
   version: '0.1.0',
   publisher: {
     id: 'bio',
@@ -48,7 +48,7 @@ export const SITE_ADDON: BioBundleManifest = {
           name: '场地规划',
           trustLevel: 'official',
           // `site` 是能力标签；真正的只读服务在客户端模块里发布
-          // （`site.context.v1`）。M0 不注册 Ribbon 页签。
+          // （`site.context.v1`）。M1 起客户端模块注册「场地」Ribbon 页签（order 92）。
           provides: ['site'],
           capabilities: ['site'],
           client: './client/index.js',
