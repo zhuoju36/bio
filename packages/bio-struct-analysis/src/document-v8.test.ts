@@ -1203,4 +1203,11 @@ test('nodal-load-conflict：每条分量先按各自 joint 的 csys 旋转到全
   // 全局 fx=1；R45 基下的局部 fy=1 → 全局 (−√½, √½, 0)；合力 (0.292893, 0.707107, 0)。
   // 若忘了旋转，会得到 (1, 1, 0)——方向就错了。
   assert.match(conflict.message, /\(0\.292893, 0\.707107, 0\)/u)
+
+  // 原生 v8 打开校验不经 toV6View 也必须保留同一旋转口径
+  const openConflict = validateDocumentForOpen(doc, v8Registries()).find(
+    (issue) => issue.code === 'nodal-load-conflict',
+  )
+  assert.ok(openConflict)
+  assert.match(openConflict.message, /\(0\.292893, 0\.707107, 0\)/u)
 })

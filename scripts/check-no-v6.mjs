@@ -133,9 +133,9 @@ const ALLOWED = [
     file: 'packages/bio-struct-analysis/src/validate-document.ts',
     token: '*',
     reason:
-      'v6 内容层校验器：v7 校验器之外，荷载 / 工况 / 组合 / 定义级规则仍只有 v6 实现。' +
-      '`validateDocumentForOpen` / `validateForAnalysis` 在**校验边界**投影一次后调用它，' +
-      '不进入编辑 / 派生 / 显示路径。',
+      '保留 `validateProjectDocument` 等遗留 v6 夹具契约出口（供单测使用）；' +
+      '`validateDocumentForOpen` 与 `validateForAnalysis` 均已直接消费 v8 内容校验器，' +
+      '不再经 `toV6View` 投影或进入编辑 / 派生 / 显示路径。',
   },
 
   // ── 模型层的 v6 兼容入口 / 计数键 ──

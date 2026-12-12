@@ -128,6 +128,7 @@ import type {
   Joint,
   JointSupport,
   LoadPatternV7,
+  LocalAxes,
   ProjectDocumentV8,
   SectionPart,
   StructMaterial,
@@ -150,7 +151,6 @@ import { responseSpectrumDefinitionIssues } from './response-spectra.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
-import { toV6View } from './construct-document-v8.ts'
 import {
   SURFACE_MODELING_PLANARITY_TOLERANCE,
   SURFACE_SOLVER_PLANARITY_TOLERANCE,
@@ -267,7 +267,7 @@ const EQUIVALENT_ONLY_PATTERN_KINDS = ['seismic'] as const
 /** 同一工况里落在同一物理结点的结点荷载。 */
 interface NodalLoadGroup {
   readonly point: Point3
-  readonly entries: { readonly member: number; readonly end: MemberEnd }[]
+  readonly entries: string[]
   readonly total: {
     fx: number
     fy: number
@@ -1093,15 +1093,72 @@ function checkCompositeParts(
  * 必须在派生前列出。跨样式/跨工况在同一结点施荷是正常用法（恒载一条、风载一条），
  * 不在此列——但同一工况展开后若两个样式撞在同一结点，派生会显式失败。
  */
+interface LoadMaterialInfo {
+  readonly id: string | number
+  readonly name: unknown
+  readonly alphaT?: number
+  readonly density?: number
+}
+
+interface ContentLoadContext {
+  readonly memberIds: ReadonlySet<number>
+  readonly memberById: ReadonlyMap<number, DocumentMember>
+  readonly skipNonPositiveMemberMissing?: boolean
+  readonly resolveThermalMaterials: (memberId: number) => readonly LoadMaterialInfo[]
+  readonly solidVertexCountOf: (member: DocumentMember) => number | undefined
+  readonly resolveNodalAnchor?: (
+    load: Record<string, unknown>,
+    owner: string,
+    subject: number,
+    add: AddIssue,
+  ) =>
+    | {
+        readonly point: Point3
+        readonly entryLabel: string
+        readonly axes?: LocalAxes
+      }
+    | undefined
+  readonly resolveDisplacementLabel?: (
+    load: Record<string, unknown>,
+    owner: string,
+    subject: number,
+    add: AddIssue,
+  ) => string
+}
+
+function rotateComponentsToGlobal(
+  components: Record<string, unknown>,
+  axes: LocalAxes,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...components }
+  const rotateTriple = (keys: readonly [string, string, string]): void => {
+    const present = keys.map((key) => components[key]).filter((value) => value !== undefined)
+    if (present.length === 0 || !present.every(isFiniteNumber)) return
+    const values = keys.map((key) => {
+      const value = components[key]
+      return isFiniteNumber(value) ? value : 0
+    }) as [number, number, number]
+    const [cx, cy, cz] = values
+    const global: readonly [number, number, number] = [
+      cx * axes.x[0] + cy * axes.y[0] + cz * axes.z[0],
+      cx * axes.x[1] + cy * axes.y[1] + cz * axes.z[1],
+      cx * axes.x[2] + cy * axes.y[2] + cz * axes.z[2],
+    ]
+    for (const [index, key] of keys.entries()) next[key] = global[index]
+  }
+  rotateTriple(['fx', 'fy', 'fz'])
+  rotateTriple(['mx', 'my', 'mz'])
+  return next
+}
+
 function checkLoads(
   owner: string,
   loads: readonly Load[],
-  memberIds: ReadonlySet<number>,
-  memberById: ReadonlyMap<number, DocumentMember>,
-  materialById: ReadonlyMap<number, MaterialDef>,
+  context: ContentLoadContext,
   subject: number,
   add: AddIssue,
 ): void {
+  const { memberIds, memberById } = context
   const nodalGroups = new Map<string, NodalLoadGroup>()
   /** 本样式里是否出现温度 / 应变 / 外力荷载（用于"混用"warning）。 */
   let hasTemperature = false
@@ -1142,21 +1199,33 @@ function checkLoads(
     }
     if (load.kind === 'temperature') {
       hasTemperature = true
-      checkTemperatureLoad(load, owner, memberIds, memberById, materialById, subject, add)
+      checkTemperatureLoad(
+        load,
+        owner,
+        memberIds,
+        memberById,
+        context.resolveThermalMaterials,
+        subject,
+        add,
+        context.skipNonPositiveMemberMissing,
+      )
       continue
     }
     if (load.kind === 'strain') {
       hasStrain = true
-      checkStrainLoad(load, owner, memberIds, memberById, subject, add)
+      checkStrainLoad(load, owner, memberIds, memberById, subject, add, context.skipNonPositiveMemberMissing)
       continue
     }
     if (load.kind === 'displacement') {
-      checkDisplacementLoad(load, owner, memberIds, memberById, subject, add)
+      checkDisplacementLoad(load, owner, context, subject, add)
       continue
     }
     if (load.kind === 'line' || load.kind === 'surface') {
       hasExternal = true
-      if (!memberIds.has(load.member)) {
+      const checkMissingMember =
+        !context.skipNonPositiveMemberMissing ||
+        (typeof load.member === 'number' && Number.isInteger(load.member) && load.member > 0)
+      if (checkMissingMember && !memberIds.has(load.member)) {
         add(
           'load-member-missing',
           `${owner} 的荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
@@ -1201,7 +1270,16 @@ function checkLoads(
     }
     if (load.kind === 'face-pressure') {
       hasExternal = true
-      checkFacePressureLoad(load, owner, memberIds, memberById, subject, add)
+      checkFacePressureLoad(
+        load,
+        owner,
+        memberIds,
+        memberById,
+        context.solidVertexCountOf,
+        subject,
+        add,
+        context.skipNonPositiveMemberMissing,
+      )
       continue
     }
 
@@ -1218,6 +1296,11 @@ function checkLoads(
       continue
     }
     hasExternal = true
+
+    const nodalAnchorDesc =
+      context.resolveNodalAnchor === undefined
+        ? `在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端`
+        : `在结点 ${formatScalar(rawLoad['joint'])}`
 
     // 结点荷载有两种形式：分量（components）与重力方向（direction: 'gravity'
     // + q）。先判形式，再统一折成六个分量供下游的"全零 / 冲突"检查用。
@@ -1284,7 +1367,7 @@ function checkLoads(
       if (!isRecord(load.components)) {
         add(
           'document-malformed',
-          `${owner} 在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端声明了` +
+          `${owner} ${nodalAnchorDesc}声明了` +
             '结点荷载，但缺少 components（或不是对象）；已跳过该条荷载。' +
             '重力方向请写 { direction: "gravity", q }（q > 0 向下）。',
           'error',
@@ -1311,50 +1394,74 @@ function checkLoads(
     }
     if (componentsInvalid) continue
 
-    const member = memberById.get(load.member)
-    if (!member) {
-      add(
-        'load-member-missing',
-        `${owner} 的结点荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
-          '请修正引用，否则这组荷载会被静默丢掉。',
-        'error',
-        subject,
-      )
-      continue
-    }
+    let point: Point3
+    let entryLabel: string
+    let globalComponents = components
+    if (context.resolveNodalAnchor !== undefined) {
+      const resolved = context.resolveNodalAnchor(rawLoad, owner, subject, add)
+      if (!hasAnyComponent(components)) {
+        add(
+          'nodal-load-empty',
+          `${owner} ${nodalAnchorDesc}声明了结点荷载，` +
+            '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
+          'error',
+          subject,
+        )
+      }
+      if (resolved === undefined) continue
+      point = resolved.point
+      entryLabel = resolved.entryLabel
+      if (resolved.axes !== undefined && rawDirection === undefined) {
+        globalComponents = rotateComponentsToGlobal(components, resolved.axes)
+      }
+    } else {
+      const member = memberById.get(load.member)
+      if (!member) {
+        add(
+          'load-member-missing',
+          `${owner} 的结点荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
+            '请修正引用，否则这组荷载会被静默丢掉。',
+          'error',
+          subject,
+        )
+        continue
+      }
 
-    const endKnown = includesValue(MEMBER_ENDS, load.end)
-    if (!endKnown) {
-      add(
-        'load-end-invalid',
-        `${owner} 的结点荷载端部 ${describeValue(load.end)} 不被本程序识别；` +
-          `可用值：${MEMBER_ENDS.join(' / ')}。`,
-        'warning',
-        subject,
-      )
-      continue
-    }
+      const endKnown = includesValue(MEMBER_ENDS, load.end)
+      if (!endKnown) {
+        add(
+          'load-end-invalid',
+          `${owner} 的结点荷载端部 ${describeValue(load.end)} 不被本程序识别；` +
+            `可用值：${MEMBER_ENDS.join(' / ')}。`,
+          'warning',
+          subject,
+        )
+        continue
+      }
 
-    const point = endpointPoint(member, load.end)
-    if (!point) {
-      add(
-        'load-endpoint-missing',
-        `${owner} 的结点荷载锚定在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端，` +
-          '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
-        'error',
-        member.id,
-      )
-      continue
-    }
+      const resolvedPoint = endpointPoint(member, load.end)
+      if (!resolvedPoint) {
+        add(
+          'load-endpoint-missing',
+          `${owner} 的结点荷载锚定在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端，` +
+            '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
+          'error',
+          member.id,
+        )
+        continue
+      }
+      point = resolvedPoint
+      entryLabel = `(构件 ${formatScalar(load.member)}, ${formatScalar(load.end)} 端)`
 
-    if (!hasAnyComponent(components)) {
-      add(
-        'nodal-load-empty',
-        `${owner} 在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端声明了结点荷载，` +
-          '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
-        'error',
-        subject,
-      )
+      if (!hasAnyComponent(components)) {
+        add(
+          'nodal-load-empty',
+          `${owner} 在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端声明了结点荷载，` +
+            '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
+          'error',
+          subject,
+        )
+      }
     }
 
     // 同一样式里，端点坐标量化到同一结点键的多条声明合并为一组；
@@ -1362,24 +1469,24 @@ function checkLoads(
     const key = nodeKey(point)
     const existing = nodalGroups.get(key)
     if (existing) {
-      existing.entries.push({ member: load.member, end: load.end })
-      existing.total.fx += finiteOrZero(components.fx)
-      existing.total.fy += finiteOrZero(components.fy)
-      existing.total.fz += finiteOrZero(components.fz)
-      existing.total.mx += finiteOrZero(components.mx)
-      existing.total.my += finiteOrZero(components.my)
-      existing.total.mz += finiteOrZero(components.mz)
+      existing.entries.push(entryLabel)
+      existing.total.fx += finiteOrZero(globalComponents.fx)
+      existing.total.fy += finiteOrZero(globalComponents.fy)
+      existing.total.fz += finiteOrZero(globalComponents.fz)
+      existing.total.mx += finiteOrZero(globalComponents.mx)
+      existing.total.my += finiteOrZero(globalComponents.my)
+      existing.total.mz += finiteOrZero(globalComponents.mz)
     } else {
       nodalGroups.set(key, {
         point,
-        entries: [{ member: load.member, end: load.end }],
+        entries: [entryLabel],
         total: {
-          fx: finiteOrZero(components.fx),
-          fy: finiteOrZero(components.fy),
-          fz: finiteOrZero(components.fz),
-          mx: finiteOrZero(components.mx),
-          my: finiteOrZero(components.my),
-          mz: finiteOrZero(components.mz),
+          fx: finiteOrZero(globalComponents.fx),
+          fy: finiteOrZero(globalComponents.fy),
+          fz: finiteOrZero(globalComponents.fz),
+          mx: finiteOrZero(globalComponents.mx),
+          my: finiteOrZero(globalComponents.my),
+          mz: finiteOrZero(globalComponents.mz),
         },
       })
     }
@@ -1387,9 +1494,7 @@ function checkLoads(
 
   for (const group of nodalGroups.values()) {
     if (group.entries.length <= 1) continue
-    const endpoints = group.entries
-      .map((entry) => `(构件 ${formatScalar(entry.member)}, ${formatScalar(entry.end)} 端)`)
-      .join('、')
+    const endpoints = group.entries.join('、')
     add(
       'nodal-load-conflict',
       `${owner} 在结点 ${formatPoint(group.point)} 有多处结点荷载声明` +
@@ -1461,6 +1566,7 @@ function checkStrainLoad(
   memberById: ReadonlyMap<number, DocumentMember>,
   subject: number,
   add: AddIssue,
+  skipNonPositiveMemberMissing = false,
 ): void {
   // 运行时可能来自手改 JSON：用记录访问，缺字段 / null 也走"报问题并继续"，
   // 不靠类型断言（断言在坏数据上会读出 undefined 再当场抛 TypeError）。
@@ -1489,7 +1595,10 @@ function checkStrainLoad(
     )
   }
 
-  if (!memberIds.has(load.member)) {
+  const checkMissingMember =
+    !skipNonPositiveMemberMissing ||
+    (typeof load.member === 'number' && Number.isInteger(load.member) && load.member > 0)
+  if (checkMissingMember && !memberIds.has(load.member)) {
     add(
       'load-member-missing',
       `${owner} 的应变荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
@@ -1644,54 +1753,64 @@ function checkSurfaceStrainComponents(
 function checkDisplacementLoad(
   load: DisplacementLoad,
   owner: string,
-  memberIds: ReadonlySet<number>,
-  memberById: ReadonlyMap<number, DocumentMember>,
+  context: ContentLoadContext,
   subject: number,
   add: AddIssue,
 ): void {
-  const memberLabel = `构件 ${formatScalar(load.member)}`
-  if (!memberIds.has(load.member)) {
-    add(
-      'load-member-missing',
-      `${owner} 的强制节点位移引用了不存在的构件 ${formatScalar(load.member)}；` +
-        '请修正引用，否则这条位移会被静默丢掉。',
-      'error',
+  const { memberIds, memberById } = context
+  let memberLabel: string
+  if (context.resolveDisplacementLabel !== undefined) {
+    memberLabel = context.resolveDisplacementLabel(
+      load as unknown as Record<string, unknown>,
+      owner,
       subject,
+      add,
     )
   } else {
-    const member = memberById.get(load.member)
-    if (member !== undefined && member.kind !== 'frame') {
+    memberLabel = `构件 ${formatScalar(load.member)}`
+    if (!memberIds.has(load.member)) {
       add(
-        'displacement-load-not-frame',
-        `${owner} 的${memberLabel}强制节点位移只能施加在框架构件（frame）的端点上，` +
-          `该构件是 ${formatScalar(member.kind)}：壳 / 体块的角点自由度语义与 frame 的` +
-          '全局平动 / 转动不同，混用会得到"看着在约束、方向却错了"的结果。' +
-          '请改选一根梁 / 柱，或改用面 / 体块自己的边界条件（暂不支持）。',
+        'load-member-missing',
+        `${owner} 的强制节点位移引用了不存在的构件 ${formatScalar(load.member)}；` +
+          '请修正引用，否则这条位移会被静默丢掉。',
         'error',
         subject,
       )
+    } else {
+      const member = memberById.get(load.member)
+      if (member !== undefined && member.kind !== 'frame') {
+        add(
+          'displacement-load-not-frame',
+          `${owner} 的${memberLabel}强制节点位移只能施加在框架构件（frame）的端点上，` +
+            `该构件是 ${formatScalar(member.kind)}：壳 / 体块的角点自由度语义与 frame 的` +
+            '全局平动 / 转动不同，混用会得到"看着在约束、方向却错了"的结果。' +
+            '请改选一根梁 / 柱，或改用面 / 体块自己的边界条件（暂不支持）。',
+          'error',
+          subject,
+        )
+      }
     }
-  }
 
-  const endKnown = includesValue(MEMBER_ENDS, load.end)
-  if (!endKnown) {
-    add(
-      'load-end-invalid',
-      `${owner} 的强制节点位移端部 ${describeValue(load.end)} 不被本程序识别；` +
-        `可用值：${MEMBER_ENDS.join(' / ')}（i = 第一个控制点，j = 最后一个控制点）。`,
-      'warning',
-      subject,
-    )
-  } else {
-    const member = memberById.get(load.member)
-    if (member !== undefined && endpointPoint(member, load.end) === undefined) {
+    const endKnown = includesValue(MEMBER_ENDS, load.end)
+    if (!endKnown) {
       add(
-        'load-endpoint-missing',
-        `${owner} 的强制节点位移锚定在${memberLabel}的 ${formatScalar(load.end)} 端，` +
-          '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
-        'error',
+        'load-end-invalid',
+        `${owner} 的强制节点位移端部 ${describeValue(load.end)} 不被本程序识别；` +
+          `可用值：${MEMBER_ENDS.join(' / ')}（i = 第一个控制点，j = 最后一个控制点）。`,
+        'warning',
         subject,
       )
+    } else {
+      const member = memberById.get(load.member)
+      if (member !== undefined && endpointPoint(member, load.end) === undefined) {
+        add(
+          'load-endpoint-missing',
+          `${owner} 的强制节点位移锚定在${memberLabel}的 ${formatScalar(load.end)} 端，` +
+            '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
+          'error',
+          subject,
+        )
+      }
     }
   }
 
@@ -1761,13 +1880,18 @@ function checkFacePressureLoad(
   owner: string,
   memberIds: ReadonlySet<number>,
   memberById: ReadonlyMap<number, DocumentMember>,
+  solidVertexCountOf: (member: DocumentMember) => number | undefined,
   subject: number,
   add: AddIssue,
+  skipNonPositiveMemberMissing = false,
 ): void {
   const memberLabel = `构件 ${formatScalar(load.member)}`
 
   const face = load.face
-  if (!memberIds.has(load.member)) {
+  const checkMissingMember =
+    !skipNonPositiveMemberMissing ||
+    (typeof load.member === 'number' && Number.isInteger(load.member) && load.member > 0)
+  if (checkMissingMember && !memberIds.has(load.member)) {
     add(
       'load-member-missing',
       `${owner} 的实体面压力荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
@@ -1802,11 +1926,11 @@ function checkFacePressureLoad(
     return
   }
 
-  const vertices: unknown = member.vertices
-  if (!Array.isArray(vertices)) return // 顶点缺失由 member-vertices-required 报
-  const solidType = solidElementTypeForVertexCount(vertices.length)
+  const vertexCount = solidVertexCountOf(member)
+  if (vertexCount === undefined) return // 顶点缺失由 member-vertices-required / member-joints-missing 报
+  const solidType = solidElementTypeForVertexCount(vertexCount)
   const faceCount = solidType === undefined ? undefined : solidFaceCountOf(solidType)
-  if (faceCount === undefined) return // 顶点数非法由 member-vertices-count-invalid 报
+  if (faceCount === undefined) return // 顶点数非法由 member-vertices-count-invalid / member-joints-count-invalid 报
 
   if (!Number.isInteger(face)) {
     add(
@@ -1822,7 +1946,7 @@ function checkFacePressureLoad(
     add(
       'face-pressure-face-invalid',
       `${owner} 的${memberLabel}实体面压力面编号 face=${formatScalar(face)} 越界：` +
-        `该体块有 ${vertices.length} 个顶点 → 派生为 ${solidType}，合法面编号是 1–${faceCount}。` +
+        `该体块有 ${vertexCount} 个顶点 → 派生为 ${solidType}，合法面编号是 1–${faceCount}。` +
         '面编号从 1 开始、结点顺序满足右手定则指向外法向（见 ADR-0040）。',
       'error',
       member.id,
@@ -1847,12 +1971,16 @@ function checkTemperatureLoad(
   owner: string,
   memberIds: ReadonlySet<number>,
   memberById: ReadonlyMap<number, DocumentMember>,
-  materialById: ReadonlyMap<number, MaterialDef>,
+  resolveThermalMaterials: (memberId: number) => readonly LoadMaterialInfo[],
   subject: number,
   add: AddIssue,
+  skipNonPositiveMemberMissing = false,
 ): void {
   const memberLabel = `构件 ${formatScalar(load.member)}`
-  if (!memberIds.has(load.member)) {
+  const checkMissingMember =
+    !skipNonPositiveMemberMissing ||
+    (typeof load.member === 'number' && Number.isInteger(load.member) && load.member > 0)
+  if (checkMissingMember && !memberIds.has(load.member)) {
     add(
       'load-member-missing',
       `${owner} 的温度荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
@@ -1932,38 +2060,40 @@ function checkTemperatureLoad(
   // α 缺省链：荷载显式值 → 构件材料 alphaT → 显式失败（不猜）。
   // 材料/构件引用悬空由其它检查报告；这里只在**能解析到材料**时判断缺省链。
   if (!memberIds.has(load.member)) return
-  const member = memberById.get(load.member)
-  if (member === undefined || member.materialId === undefined) return
-  const material = materialById.get(member.materialId)
-  if (material === undefined) return
+  const resolvedMaterials = resolveThermalMaterials(load.member)
+  if (resolvedMaterials.length === 0) return
 
-  const materialAlpha = material.alphaT
-  const materialAlphaValid =
-    materialAlpha !== undefined && isFiniteNumber(materialAlpha) && materialAlpha > 0
   if (alpha === undefined) {
-    if (materialAlpha === undefined) {
+    for (const material of resolvedMaterials) {
+      if (material.alphaT === undefined) {
+        add(
+          'temperature-alpha-missing',
+          `${owner} 的${memberLabel}温度荷载没有给出 alpha，而构件材料 ` +
+            `${formatScalar(material.name)}（id ${formatScalar(material.id)}）也没有 alphaT：` +
+            '派生没有可用的线膨胀系数，**不猜一个值**。' +
+            '请在荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
+          'error',
+          subject,
+        )
+      }
+      // 材料 alphaT 非法时 material-alphaT-invalid 已经在材料段报告；这里不重复。
+    }
+    return
+  }
+  if (resolvedMaterials.length === 1) {
+    const materialAlpha = resolvedMaterials[0]?.alphaT
+    const materialAlphaValid =
+      materialAlpha !== undefined && isFiniteNumber(materialAlpha) && materialAlpha > 0
+    if (materialAlphaValid && Math.abs(alpha - materialAlpha) / materialAlpha > 1e-9) {
       add(
-        'temperature-alpha-missing',
-        `${owner} 的${memberLabel}温度荷载没有给出 alpha，而构件材料 ` +
-          `${formatScalar(material.name)}（id ${formatScalar(material.id)}）也没有 alphaT：` +
-          '派生没有可用的线膨胀系数，**不猜一个值**。' +
-          '请在荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
-        'error',
+        'temperature-alpha-overridden',
+        `${owner} 的${memberLabel}温度荷载显式 alpha=${formatScalar(alpha)} 与构件材料的 ` +
+          `alphaT=${formatScalar(materialAlpha)} 不同：派生**以荷载值为准**（荷载级覆盖材料级）。` +
+          '若不是有意覆盖，请删除荷载的 alpha 或改回材料值。',
+        'warning',
         subject,
       )
     }
-    // 材料 alphaT 非法时 material-alphaT-invalid 已经在材料段报告；这里不重复。
-    return
-  }
-  if (materialAlphaValid && Math.abs(alpha - materialAlpha) / materialAlpha > 1e-9) {
-    add(
-      'temperature-alpha-overridden',
-      `${owner} 的${memberLabel}温度荷载显式 alpha=${formatScalar(alpha)} 与构件材料的 ` +
-        `alphaT=${formatScalar(materialAlpha)} 不同：派生**以荷载值为准**（荷载级覆盖材料级）。` +
-        '若不是有意覆盖，请删除荷载的 alpha 或改回材料值。',
-      'warning',
-      subject,
-    )
   }
 }
 
@@ -2683,19 +2813,25 @@ function isLoadOnlyDocumentMember(member: DocumentMember): boolean {
  *
  * @returns 会被虚面导荷折点切段的 frame 构件 id
  */
-function doubleDirectionLoadOnlySplitMembers(
-  members: readonly DocumentMember[],
-  patterns: readonly LoadPattern[],
+function doubleDirectionLoadOnlySplitMembers<
+  TMember extends { readonly id: number; readonly kind: unknown },
+>(
+  members: readonly TMember[],
+  patterns: readonly { readonly name?: unknown; readonly loads?: unknown }[],
   loadCases: readonly DocumentLoadCase[],
+  memberPointsOf: (member: TMember) => unknown = (member) =>
+    (member as unknown as DocumentMember).points,
+  memberCornersOf: (member: TMember) => unknown = (member) =>
+    (member as unknown as DocumentMember).corners,
 ): ReadonlySet<number> {
   const tolerance = NODE_SNAP_TOLERANCE
-  const memberById = new Map<number, DocumentMember>()
+  const memberById = new Map<number, TMember>()
   for (const member of members) {
     if (Number.isInteger(member.id) && !memberById.has(member.id)) memberById.set(member.id, member)
   }
 
   // v4/v5 工况按**样式名**引用；重名时首个生效（与派生 indexPatterns 同口径）。
-  const patternByName = new Map<string, LoadPattern>()
+  const patternByName = new Map<string, { readonly name?: unknown; readonly loads?: unknown }>()
   for (const pattern of patterns) {
     if (!isRecord(pattern)) continue
     const name: unknown = pattern['name']
@@ -2726,22 +2862,27 @@ function doubleDirectionLoadOnlySplitMembers(
   }
 
   const split = new Set<number>()
-  const frameMembers: DocumentMember[] = []
+  const frameMembers: { readonly id: number; readonly points: readonly [Point3, Point3] }[] = []
   for (const member of members) {
     if (!isFrameKind(member.kind)) continue
-    const points: unknown = member.points
+    const points: unknown = memberPointsOf(member)
     if (!Array.isArray(points) || points.length !== 2) continue
     const first: unknown = points[0]
     const last: unknown = points[1]
     if (!isPoint3(first) || !isPoint3(last)) continue
-    frameMembers.push(member)
+    frameMembers.push({ id: member.id, points: [first, last] })
   }
   if (frameMembers.length === 0) return split
 
   for (const faceId of referencedFaces) {
     const face = memberById.get(faceId)
-    if (face === undefined || !isLoadOnlyDocumentMember(face)) continue
-    const corners: unknown = face.corners
+    if (
+      face === undefined ||
+      !isLoadOnlyDocumentMember(face as unknown as DocumentMember)
+    ) {
+      continue
+    }
+    const corners: unknown = memberCornersOf(face)
     if (!Array.isArray(corners) || corners.length !== 4) continue
     const c: unknown[] = corners
     if (!c.every(isPoint3)) continue
@@ -2853,6 +2994,1720 @@ function doubleDirectionLoadOnlySplitMembers(
  *        会被报告为 `warning`，项目仍可只读打开
  * @returns `{ ok, issues }`；`ok` 表示没有 error 级问题。**本函数不抛异常**
  */
+interface DocumentAnalysisHeader {
+  readonly analysisConfig: Record<string, unknown> | undefined
+  readonly discretization: Record<string, unknown> | undefined
+  readonly declaredCaseTypes: ReadonlySet<CaseType>
+  readonly releaseFailClosedPath: 'nonlinear' | 'staged' | undefined
+  readonly analysisType: string
+}
+
+function inspectDocumentAnalysisHeader(
+  doc: Readonly<Record<string, unknown>>,
+  loadCases: readonly DocumentLoadCase[],
+  add: AddIssue,
+): DocumentAnalysisHeader {
+  // v4 的 analysisConfig 只剩**与具体分析无关**的公共设置（离散化 / 假设）：
+  // 分析类型、阶数、谱、积分参数都随工况走（ADR-0024 §1）。
+  const analysisConfig = isRecord(doc['analysisConfig']) ? doc['analysisConfig'] : undefined
+  if (analysisConfig === undefined) {
+    add(
+      'document-malformed',
+      '文档缺少 analysisConfig（分析设置）；离散化与假定是输入哈希的一部分，' +
+        '缺失时结果不可复现。已跳过分析设置检查，其余问题仍会列出。',
+      'error',
+      'analysisConfig',
+    )
+  }
+  const discretization =
+    analysisConfig !== undefined && isRecord(analysisConfig['discretization'])
+      ? analysisConfig['discretization']
+      : undefined
+  if (analysisConfig !== undefined && discretization === undefined) {
+    add(
+      'document-malformed',
+      '文档的 analysisConfig.discretization 必须是对象；已跳过离散化检查，其余问题仍会列出。',
+      'error',
+      'analysisConfig.discretization',
+    )
+  }
+  if (analysisConfig !== undefined && !isRecord(analysisConfig['assumptions'])) {
+    add(
+      'document-malformed',
+      '文档的 analysisConfig.assumptions 必须是对象（刚性楼板 / 平截面 / 板面内刚度）；' +
+        '已跳过假定检查，其余问题仍会列出。',
+      'error',
+      'analysisConfig.assumptions',
+    )
+  }
+  // 构件级"非线性 / 共旋单元"检查需要模型级的代表类型：v4 里类型按工况，
+  // 只要**任一**工况是非线性静力，塑性铰 / beta / offsets 的兼容性就按非线性口径查。
+  const declaredCaseTypes = new Set<CaseType>()
+  /**
+   * 会把端部释放 fail-closed 的路径（按**实际求解路径**判，不按工况 type 一刀切）：
+   *  - 共旋单元：`solution: 'standard'` 的 nonlinear-static 与 arc-length；
+   *  - 施工阶段：staged 建模器没有铰参数。
+   *
+   * P-Δ（`solution: 'p-delta'`）与位移控制用的是**线性 frame3d**，释放入口存在；
+   * 混合释放由内核 fail-closed（IR 层也有对应说明），文档层不重复拒绝。
+   */
+  let releaseFailClosedPath: 'nonlinear' | 'staged' | undefined
+  for (const loadCase of loadCases) {
+    const type: unknown = loadCase['type']
+    if (!includesValue(CASE_TYPES, type)) continue
+    declaredCaseTypes.add(type)
+    if (type === 'staged-construction') {
+      releaseFailClosedPath = 'staged'
+      continue
+    }
+    try {
+      // 断言说明：上面已确认 type 是合法 CaseType；这里只读 type/solution，
+      // spec 的完整形状由本函数后面的工况参数检查负责。畸形 spec 会抛，
+      // 落到 catch——不猜"多半是 linear"，静默放行释放才是危险方向。
+      const path = caseAnalysisType(loadCase as unknown as AnalysisCase)
+      if (
+        (path === 'nonlinear-static' || path === 'arc-length') &&
+        releaseFailClosedPath === undefined
+      ) {
+        releaseFailClosedPath = 'nonlinear'
+      }
+    } catch {
+      // spec 畸形：工况参数检查会报 error；这里不抢先失败。
+    }
+  }
+  const analysisType: string =
+    declaredCaseTypes.has('nonlinear-static') ? 'nonlinear-static' : 'linear'
+
+  // ── 单位制 ──────────────────────────────────────────────────────
+  if (doc['units'] !== 'SI') {
+    add(
+      'units-unsupported',
+      `文档单位制为 ${formatScalar(doc['units'])}，文档层只接受 SI（米 / N / Pa）；` +
+        '混用单位不会报错，只会让刚度与荷载差若干个数量级，必须先换算或迁移。',
+      'error',
+      'units',
+    )
+  }
+
+  // ── 符号约定 ────────────────────────────────────────────────────
+  if (doc['conventions'] !== CONVENTIONS) {
+    add(
+      'conventions-mismatch',
+      `文档约定版本为 ${formatScalar(doc['conventions'])}，当前为 ${CONVENTIONS}；` +
+        '坐标系、局部轴与正负号定义可能不同，结果不能与当前版本混用或对比。' +
+        '请先按约定升级流程迁移文档，再参与计算。',
+      'warning',
+      'conventions',
+    )
+  }
+
+  return {
+    analysisConfig,
+    discretization,
+    declaredCaseTypes,
+    releaseFailClosedPath,
+    analysisType,
+  }
+}
+
+function checkNamedDefsAndCollectNames(
+  timeFunctions: readonly TimeFunction[],
+  massSources: readonly MassSourceDef[],
+  responseSpectra: readonly ResponseSpectrumDef[],
+  loadCases: readonly DocumentLoadCase[],
+  loadCombinations: readonly DocumentLoadCombination[],
+  add: AddIssue,
+): {
+  readonly timeFunctionByName: ReadonlyMap<string, TimeFunction>
+  readonly massSourceNames: ReadonlySet<string>
+  readonly responseSpectrumById: ReadonlyMap<number, ResponseSpectrumDef>
+} {
+  // ── 时程函数：id / 名字唯一 + 波形参数 ─────────────────────────────
+  collectIds<TimeFunction>(
+    timeFunctions,
+    'time-function-duplicate',
+    'time-function-id-invalid',
+    '时程函数',
+    add,
+  )
+  checkTimeFunctionDefinitions(timeFunctions, add)
+  // ── 质量源：id / 名字唯一 + 荷载样式 / 附加质量引用 ─────────────────
+  collectIds<MassSourceDef>(
+    massSources,
+    'mass-source-duplicate',
+    'mass-source-id-invalid',
+    '质量源',
+    add,
+  )
+  // ── 命名反应谱：id / 名字唯一 + 点列 / 阻尼 / 单位 ─────────────────
+  collectIds<ResponseSpectrumDef>(
+    responseSpectra,
+    'response-spectrum-duplicate',
+    'response-spectrum-id-invalid',
+    '反应谱',
+    add,
+  )
+  checkResponseSpectrumDefinitions(responseSpectra, add)
+  // ── 工况 / 组合的**名字**唯一（v4 没有实体 id，名字就是身份键） ────
+  const caseNames = new Set<string>()
+  for (const [index, loadCase] of loadCases.entries()) {
+    const name: unknown = loadCase['name']
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      add(
+        'case-name-invalid',
+        `loadCases[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）；` +
+          '工况名是依赖图、组合与结果的索引键，不能缺。',
+        'error',
+        `loadCases[${index}]`,
+      )
+      continue
+    }
+    if (caseNames.has(name)) {
+      add(
+        'case-name-duplicate',
+        `荷载工况名 ${JSON.stringify(name)} 重复；工况名是结果与依赖图的键，` +
+          '重名会让两条工况在求解与组合中静默合并成一条。请改名。',
+        'error',
+        name,
+      )
+    }
+    caseNames.add(name)
+  }
+  const combinationNames = new Set<string>()
+  for (const [index, combination] of loadCombinations.entries()) {
+    const name: unknown = combination['name']
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      add(
+        'combination-name-invalid',
+        `loadCombinations[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）。`,
+        'error',
+        `loadCombinations[${index}]`,
+      )
+      continue
+    }
+    if (combinationNames.has(name)) {
+      add(
+        'combination-name-duplicate',
+        `荷载组合名 ${JSON.stringify(name)} 重复；组合名是结果的索引键，重名会互相覆盖。`,
+        'error',
+        name,
+      )
+    }
+    combinationNames.add(name)
+    if (caseNames.has(name)) {
+      add(
+        'case-combination-name-clash',
+        `荷载组合名 ${JSON.stringify(name)} 与一条荷载工况重名；依赖图、状态表与结果都按名字索引，` +
+          '重名让"这条结果属于工况还是组合"无法判断。请改名，使两类名字不相交。',
+        'error',
+        name,
+      )
+    }
+  }
+
+  const timeFunctionByName = new Map<string, TimeFunction>()
+  for (const timeFunction of timeFunctions) {
+    const name: unknown = timeFunction['name']
+    if (typeof name !== 'string' || name.length === 0) continue
+    if (!timeFunctionByName.has(name)) timeFunctionByName.set(name, timeFunction)
+  }
+  const massSourceNames = new Set<string>()
+  for (const massSource of massSources) {
+    const name: unknown = massSource['name']
+    if (typeof name === 'string' && name.length > 0) massSourceNames.add(name)
+  }
+  const responseSpectrumById = new Map<number, ResponseSpectrumDef>()
+  for (const spectrum of responseSpectra) {
+    const id: unknown = spectrum['id']
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    if (!responseSpectrumById.has(id)) responseSpectrumById.set(id, spectrum)
+  }
+  return { timeFunctionByName, massSourceNames, responseSpectrumById }
+}
+
+function checkPatternsAndCollectReferences(
+  patterns: readonly LoadPattern[],
+  loadCases: readonly DocumentLoadCase[],
+  loadContext: ContentLoadContext,
+  add: AddIssue,
+  options?: { readonly skipLoadsMalformed?: boolean },
+): {
+  readonly patternIdByName: ReadonlyMap<string, number>
+  readonly patternByName: ReadonlyMap<string, LoadPattern>
+  readonly referencingCaseNames: ReadonlyMap<number, readonly string[]>
+  readonly selfWeightPatterns: readonly LoadPattern[]
+  readonly patternLoadKinds: ReadonlyMap<number, { temperature: boolean; strain: boolean; external: boolean }>
+} {
+  const patternIdByName = new Map<string, number>()
+  for (const pattern of patterns) {
+    const name: unknown = pattern['name']
+    const id: unknown = pattern['id']
+    if (typeof name !== 'string' || typeof id !== 'number') continue
+    if (!Number.isInteger(id) || id <= 0) continue
+    if (!patternIdByName.has(name)) patternIdByName.set(name, id)
+  }
+  const patternByName = new Map<string, LoadPattern>()
+  for (const pattern of patterns) {
+    const name: unknown = pattern['name']
+    if (typeof name !== 'string' || name.length === 0) continue
+    if (!patternByName.has(name)) patternByName.set(name, pattern)
+  }
+  const referencedPatternIds = new Set<number>()
+  const caseReferencedPatternIds = new Set<number>()
+  const referencingCaseNames = new Map<number, string[]>()
+  const noteCaseReference = (refs: unknown, caseName: string): void => {
+    if (!Array.isArray(refs)) return
+    for (const ref of refs) {
+      if (!isRecord(ref)) continue
+      const patternName: unknown = ref['pattern']
+      if (typeof patternName !== 'string') continue
+      const patternId = patternIdByName.get(patternName)
+      if (patternId === undefined) continue
+      referencedPatternIds.add(patternId)
+      caseReferencedPatternIds.add(patternId)
+      const names = referencingCaseNames.get(patternId)
+      if (names === undefined) referencingCaseNames.set(patternId, [caseName])
+      else names.push(caseName)
+    }
+  }
+  const noteStageReference = (refs: unknown): void => {
+    if (!Array.isArray(refs)) return
+    for (const ref of refs) {
+      if (!isRecord(ref)) continue
+      const patternName: unknown = ref['pattern']
+      if (typeof patternName !== 'string') continue
+      const patternId = patternIdByName.get(patternName)
+      if (patternId !== undefined) referencedPatternIds.add(patternId)
+    }
+  }
+  for (const loadCase of loadCases) {
+    const caseName = formatScalar(loadCase['name'])
+    noteCaseReference(loadCase['loads'], caseName)
+    const spec: unknown = loadCase['spec']
+    if (loadCase['type'] !== 'staged-construction' || !isRecord(spec)) continue
+    const stages: unknown = spec['stages']
+    if (!Array.isArray(stages)) continue
+    for (const stage of stages) {
+      if (isRecord(stage)) noteStageReference(stage['loads'])
+    }
+  }
+
+  const selfWeightPatterns: LoadPattern[] = []
+  const patternLoadKinds = new Map<
+    number,
+    { temperature: boolean; strain: boolean; external: boolean }
+  >()
+  for (const pattern of patterns) {
+    const label = `荷载样式 ${formatScalar(pattern.name)}（id ${formatScalar(pattern.id)}）`
+    if (!isString(pattern.name) || pattern.name.length === 0) {
+      add(
+        'pattern-name-invalid',
+        `${label} 缺少名字（name 必须是非空字符串）；名字用于在工况引用与报告里指认样式，` +
+          '请补一个可区分的名字。',
+        'error',
+        pattern.id,
+      )
+    }
+    if (!includesValue(LOAD_CASE_KINDS, pattern.kind)) {
+      add(
+        'pattern-kind-unknown',
+        `${label} 的种类 ${describeValue(pattern.kind)} 不被本程序识别；` +
+          `可用值：${LOAD_CASE_KINDS.join(' / ')}。请升级程序或修正该值。`,
+        'warning',
+        pattern.id,
+      )
+    } else if (referencedPatternIds.has(pattern.id)) {
+      const referencingCases = referencingCaseNames.get(pattern.id)
+      const refLabels: string[] = []
+      if (referencingCases !== undefined) refLabels.push(`工况 ${referencingCases.join('、')}`)
+      const caseLabel = refLabels.length === 0 ? '工况 / 施工阶段' : refLabels.join('、')
+      if (includesValue(NOT_IMPLEMENTED_PATTERN_KINDS, pattern.kind)) {
+        add(
+          'pattern-kind-not-implemented',
+          `${label} 的种类 ${pattern.kind} 被${caseLabel}引用，但` +
+            `${NOT_IMPLEMENTED_PATTERN_KIND_REASONS[pattern.kind]}。` +
+            '该文档仍可打开与编辑；但任何求解都会被派生层拒绝' +
+            '（这不是"能否算"的提示，而是"当前算不了"）。',
+          'warning',
+          pattern.id,
+        )
+      } else if (includesValue(EQUIVALENT_ONLY_PATTERN_KINDS, pattern.kind)) {
+        add(
+          'pattern-kind-seismic-manual-only',
+          `${label} 的种类 ${pattern.kind} 被${caseLabel}引用；` +
+            '地震作用没有反应谱 / 时程地面运动，当前只能手动施加等效地震力' +
+            '（例如按底部剪力法算出各层水平力后写成 NodalLoad）。' +
+            '若该样式的荷载就是等效地震力，可以继续计算，但请注明方法与依据；' +
+            '若期望程序自动生成地震作用，当前版本做不到。',
+          'warning',
+          pattern.id,
+        )
+      }
+    }
+
+    const multiplier = pattern.selfWeightMultiplier
+    if (multiplier !== undefined) {
+      if (!isFiniteNumber(multiplier) || multiplier < 0) {
+        add(
+          'pattern-self-weight-invalid',
+          `${label} 的自重系数 selfWeightMultiplier=${describeValue(multiplier)} ` +
+            '必须是有限且 ≥ 0 的数值；负值会让自重反向，NaN / Infinity 会让整条工况失去意义。' +
+            '不施加自重请删除该字段或置 0。',
+          'error',
+          pattern.id,
+        )
+      } else if (multiplier !== 0 && caseReferencedPatternIds.has(pattern.id)) {
+        selfWeightPatterns.push(pattern)
+      }
+    }
+
+    let loads: readonly Load[]
+    if (options?.skipLoadsMalformed && !Array.isArray(pattern.loads)) {
+      loads = []
+    } else {
+      loads = arrayOf<Load>(pattern.loads, `patterns[${formatScalar(pattern.id)}].loads`, add)
+      checkLoads(label, loads, loadContext, pattern.id, add)
+    }
+
+    const loadKinds = { temperature: false, strain: false, external: false }
+    for (const load of loads) {
+      if (!isRecord(load)) continue
+      if (load.kind === 'temperature') loadKinds.temperature = true
+      else if (load.kind === 'strain') loadKinds.strain = true
+      else if (load.kind === 'nodal' || load.kind === 'line' || load.kind === 'surface') {
+        loadKinds.external = true
+      }
+    }
+    if (Number.isInteger(pattern.id)) patternLoadKinds.set(pattern.id, loadKinds)
+  }
+
+  return {
+    patternIdByName,
+    patternByName,
+    referencingCaseNames,
+    selfWeightPatterns,
+    patternLoadKinds,
+  }
+}
+
+function checkMemberSurfaceBehaviorFields(
+  member: Readonly<Record<string, unknown>>,
+  memberId: number,
+  kind: unknown,
+  cornerCount: number | undefined,
+  add: AddIssue,
+): { readonly surfaceBehavior: typeof DEFAULT_SURFACE_BEHAVIOR | 'plate' | 'membrane' | 'none'; readonly loadOnly: boolean } {
+  const rawSurface: unknown = member['surface']
+  let surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+  if (rawSurface !== undefined) {
+    if (!isSurfaceKind(kind)) {
+      add(
+        'member-surface-behavior-not-applicable',
+        `构件 ${formatScalar(memberId)} 的种类是 ${formatScalar(kind)}，却给出了 surface（面的刚度行为）；` +
+          'surface 只对 kind=surface 有意义。框架 / 体块没有"壳/板/膜/只导荷"这种刚度行为，' +
+          '静默忽略会让用户以为行为已经生效。请删除 surface，或把 kind 改成 surface。',
+        'error',
+        memberId,
+      )
+    } else if (!isRecord(rawSurface)) {
+      add(
+        'member-surface-behavior-invalid',
+        `构件 ${formatScalar(memberId)}（surface）的 surface 必须是对象 ` +
+          '`{ behavior?: \'shell\' | \'plate\' | \'membrane\' | \'none\' }`；' +
+          `实际 ${describeValue(rawSurface)}。省略 = behavior: shell。`,
+        'error',
+        memberId,
+      )
+    } else {
+      const behavior: unknown = rawSurface['behavior']
+      if (behavior === undefined) {
+        surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+      } else if (!isSurfaceBehavior(behavior)) {
+        add(
+          'member-surface-behavior-unknown',
+          `构件 ${formatScalar(memberId)}（surface）的 surface.behavior=` +
+            `${describeValue(behavior)} 不被本程序识别；可用值：${SURFACE_BEHAVIORS.join(' / ')}` +
+            '（省略 = shell）。behavior 决定面派生什么单元（或只导荷），未知值不能被静默当成默认值。',
+          'error',
+          memberId,
+        )
+        surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+      } else {
+        surfaceBehavior = behavior
+      }
+    }
+  }
+  if (Object.hasOwn(member, 'behavior')) {
+    const legacyBehavior = member['behavior']
+    add(
+      'member-behavior-removed',
+      `构件 ${formatScalar(memberId)}（${formatScalar(kind)}）仍带 v4 的 behavior=` +
+        `${describeValue(legacyBehavior)}；` +
+        "v5 删除了该字段（load-only 并入 surface.behavior = 'none'）。" +
+        '请把它改成 surface（surface.behavior = none）；v4 文档不再支持打开，静默丢弃会丢掉"只导荷"的意图。',
+      'warning',
+      memberId,
+    )
+  }
+  const loadOnly = isSurfaceKind(kind) && surfaceBehavior === 'none'
+  if (isSurfaceKind(kind) && cornerCount === 3 && surfaceBehavior === 'none') {
+    add(
+      'member-corners-triangle-behavior-unsupported',
+      `构件 ${formatScalar(memberId)}（${formatScalar(kind)}）的 corners 只有 3 个（三角面），` +
+        '但 surface.behavior=none（只导荷）；只导荷面的 45° 屈服线分配按矩形四边推导，' +
+        '三角面没有对应规则。' +
+        '三角面允许 shell / plate / membrane（分别派生 shell3 / plate3 / membrane3）。' +
+        '请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
+      'error',
+      memberId,
+    )
+  }
+  return { surfaceBehavior, loadOnly }
+}
+
+function checkSurfaceGeometryQuality(
+  memberId: number,
+  kind: unknown,
+  corners: readonly Point3[],
+  surfaceBehavior: string,
+  add: AddIssue,
+  includePlanarity = true,
+): void {
+  const quality = inspectSurface(corners, { nodeTolerance: NODE_SNAP_TOLERANCE })
+  for (const pathology of quality.pathologies) {
+    const code =
+      pathology.code === 'duplicate-corners'
+        ? 'member-corners-duplicate'
+        : pathology.code === 'degenerate-area'
+          ? 'member-corners-degenerate'
+          : pathology.code === 'self-intersecting'
+            ? 'member-corners-self-intersecting'
+            : pathology.code === 'extreme-corner-angle'
+              ? 'member-corners-extreme-angle'
+              : 'member-corners-extreme-edge-ratio'
+    add(
+      code,
+      `构件 ${formatScalar(memberId)}（${formatScalar(kind)}）的 ${pathology.message}`,
+      pathology.severity,
+      memberId,
+    )
+  }
+  // 已经报了重复 / 零面积 / 自交时，平面度在退化几何上没有意义，不再叠加。
+  if (includePlanarity && !quality.fatal && corners.length === 4) {
+    const planarity = quality.planarity
+    if (planarity !== undefined) {
+      const purePlate = surfaceBehavior === 'plate' || surfaceBehavior === 'membrane'
+      const projector = !purePlate
+      if (surfacePlanarityExceedsSolverTolerance(planarity)) {
+        add(
+          'member-corners-non-planar',
+          `构件 ${formatScalar(memberId)}（${formatScalar(kind)}）的四个 corners 不共面：` +
+            `${describeSurfacePlanarity(planarity)} > ` +
+            `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)}` +
+            (projector
+              ? '（壳 warning 阈值，与派生 / femrs 纯板膜同口径）。' +
+                (surfaceBehavior === 'none'
+                  ? '只导荷面不派生单元，但导荷的四条边与 45° 屈服线按角点投影到同一平面，' +
+                    '翘曲会让分配只是近似。请把四个角点放到同一工作平面。'
+                  : 'femrs 的平壳按对角线叉积定法向、把结点投影到自己的局部平面，翘曲会被抹平；' +
+                    '这是近似，不是曲面壳。若有意为之请确认建模假定，否则修正角点。')
+              : '（纯板 / 纯膜上限，femrs 报 [INCLINED_SURFACE_NOT_SUPPORTED]）。' +
+                '纯板 / 纯膜的方向约束按面法向定义，翘曲面没有单一法向，派生会报 ' +
+                'surface-warped-unsupported；它们也不会像完整壳那样投影。' +
+                '请改用 shell 或细分网格。'),
+          projector ? 'warning' : 'error',
+          memberId,
+        )
+      } else if (purePlate && surfacePlanarityExceedsModelingTolerance(planarity)) {
+        add(
+          'member-corners-non-planar',
+          `构件 ${formatScalar(memberId)}（${formatScalar(kind)}）的四个 corners 不共面：` +
+            `${describeSurfacePlanarity(planarity)} 超过建模容差 ` +
+            `${SURFACE_MODELING_PLANARITY_TOLERANCE.toExponential(0)}，但在派生 / 内核容差 ` +
+            `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)} 之内：既有模型仍可打开、可求解；` +
+            '新建或改角点会被编辑入口拒绝。请把四个角点放到同一工作平面上。',
+          'warning',
+          memberId,
+        )
+      }
+    }
+  }
+}
+
+function checkMemberBehavioralAttributes(
+  member: DocumentMember,
+  analysisType: string,
+  releaseFailClosedPath: 'nonlinear' | 'staged' | undefined,
+  loadOnlySplitMemberIds: ReadonlySet<number>,
+  add: AddIssue,
+  checkTaperStationSectionId?: (stationSectionId: unknown, label: string, memberId: number) => void,
+): void {
+  // ── 端部释放（releases）──────────────────────────────────────
+  const memberReleaseSubject = {
+    codePrefix: 'member-release',
+    subject: `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）`,
+  }
+  const rawReleases: unknown = member.releases
+  if (rawReleases !== undefined && rawReleases !== null) {
+    if (!isRecord(rawReleases)) {
+      add(
+        'member-release-invalid',
+        `${memberReleaseSubject.subject} 的 releases 必须是对象 ` +
+          '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
+          `实际 ${describeValue(rawReleases)}。请修正该字段，或删除它（缺省 = 两端刚接）。`,
+        'error',
+        member.id,
+      )
+    } else {
+      const releasedByEnd = new Map<'i' | 'j', readonly ReleaseDof[]>()
+      let hasAnyRelease = false
+      for (const end of ['i', 'j'] as const) {
+        const parsed = parseReleaseEnd(rawReleases[end], end, memberReleaseSubject)
+        for (const issue of parsed.issues) add(issue.code, issue.message, 'error', member.id)
+        releasedByEnd.set(end, parsed.dofs)
+        hasAnyRelease = hasAnyRelease || parsed.present
+      }
+      if (hasAnyRelease && !isFrameKind(member.kind)) {
+        add(
+          'member-release-type-unsupported',
+          `${memberReleaseSubject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
+            '端部释放只支持框架（kind=frame）——面派生 shell4 或只导荷，体块派生 hex8 / tet4，' +
+            '都没有"构件端部"这种语义。' +
+            '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
+            '请删除 releases，或把 kind 改为 frame。',
+          'error',
+          member.id,
+        )
+      }
+      if (hasAnyRelease && isFrameKind(member.kind)) {
+        for (const issue of releaseMechanismIssues(
+          releasedByEnd.get('i') ?? [],
+          releasedByEnd.get('j') ?? [],
+          memberReleaseSubject,
+        )) {
+          add(issue.code, issue.message, 'error', member.id)
+        }
+      }
+      if (hasAnyRelease && releaseFailClosedPath !== undefined) {
+        const path =
+          releaseFailClosedPath === 'staged'
+            ? '施工阶段分析（staged-construction）'
+            : '几何非线性分析（nonlinear-static / arc-length）'
+        add(
+          'member-release-in-nonlinear',
+          `${memberReleaseSubject.subject} 带端部释放，但本次是${path}：` +
+            '共旋 / 塑性铰 / 阶段化单元都没有端部释放参数，释放会改变单元的刚体模式与' +
+            '安装构形采样，内核没有表达它的地方。' +
+            '请改用 linear 分析（释放可用），或把铰接处拆开——在铰的位置新增两个结点、' +
+            '坐标**错开大于结点容差**（默认 1e-6 m），两结点间用 Link 单元连接。' +
+            '注意：**同坐标的两个结点会被派生合并**，不能表达铰。' +
+            '不会静默按刚接计算——那会多出本不存在的弯矩。',
+          'error',
+          member.id,
+        )
+      }
+    }
+  }
+
+  // ── 变截面（taper）──────────────────────────────────────────
+  if (member.taper !== undefined) {
+    if (!isFrameKind(member.kind)) {
+      add(
+        'member-taper-not-applicable',
+        `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 taper（变截面）；` +
+          '变截面只对框架（kind=frame）有意义——面派生 shell4，没有"沿杆长变截面"，' +
+          '体块按顶点给出的常刚度单元、没有变截面语义。' +
+          '静默忽略这个字段会让用户以为变截面已经生效，实际整根构件仍按常截面算。' +
+          '请把 kind 改成 frame，或删除 taper。',
+        'error',
+        member.id,
+      )
+    }
+    if (member.sectionId !== undefined) {
+      add(
+        'member-taper-section-conflict',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）同时给出了 taper 与 sectionId=${formatScalar(member.sectionId)}；` +
+          '派生以 taper 为准，sectionId 被**忽略**。若那是有意保留的默认截面，请确认；' +
+          '否则请删除 sectionId——留着一个不生效的引用，会让"改这个截面为什么没变化"变成一个隐形问题。',
+        'warning',
+        member.id,
+      )
+    }
+
+    const taper: unknown = member.taper
+    if (!isRecord(taper)) {
+      add(
+        'document-malformed',
+        `构件 ${formatScalar(member.id)} 的 taper 必须是对象（实际 ${describeValue(taper)}）；` +
+          '已跳过变截面检查，请按 `{ kind, stations }` 补上。',
+        'error',
+        member.id,
+      )
+    } else {
+      const taperKind: unknown = taper['kind']
+      if (!includesValue(TAPER_KINDS, taperKind)) {
+        add(
+          'member-taper-kind-unknown',
+          `构件 ${formatScalar(member.id)} 的 taper.kind=${describeValue(taperKind)} 不被本程序识别；` +
+            `可用值：${TAPER_KINDS.join(' / ')}（linear：桩号间线性插值；stepped：取下侧桩号的截面）。` +
+            '未知插值方式不能被静默当成 linear——那会把阶梯截面算成渐变截面。',
+          'error',
+          member.id,
+        )
+      }
+
+      const stations: unknown = taper['stations']
+      if (!Array.isArray(stations)) {
+        add(
+          'member-taper-stations-invalid',
+          `构件 ${formatScalar(member.id)} 的 taper.stations 必须是数组（实际 ${describeValue(stations)}）；` +
+            '变截面至少需要 2 个桩号（含 at=0 与 at=1）。',
+          'error',
+          member.id,
+        )
+      } else {
+        if (stations.length < 2) {
+          add(
+            'member-taper-stations-invalid',
+            `构件 ${formatScalar(member.id)} 的 taper.stations 只有 ${formatScalar(stations.length)} 个桩号，` +
+              '少于 2 个；变截面至少要给出两端（at=0 与 at=1）的截面。',
+            'error',
+            member.id,
+          )
+        } else if (stations.length > TAPER_STATION_MAX) {
+          add(
+            'member-taper-stations-too-many',
+            `构件 ${formatScalar(member.id)} 的 taper.stations 有 ${formatScalar(stations.length)} 个桩号，` +
+              `超过上限 ${formatScalar(TAPER_STATION_MAX)} 个；总段数 =（桩号数 − 1）× 每两桩号份数，` +
+              '桩号过多会让单元数与自由度失去工程意义。' +
+              '变截面只需要在截面变化处给桩号，桩号之间本来就是线性插值 / 阶梯化。',
+            'error',
+            member.id,
+          )
+        }
+
+        let previousAt: number | undefined
+        for (const [index, station] of stations.entries()) {
+          const label = `构件 ${formatScalar(member.id)} 的 taper.stations[${formatScalar(index)}]`
+          if (!isRecord(station)) {
+            add(
+              'document-malformed',
+              `${label} 必须是桩号对象（实际 ${describeValue(station)}）；` +
+                '已跳过该桩号，请按 `{ at, sectionId }` 补上。',
+              'error',
+              member.id,
+            )
+            previousAt = undefined
+            continue
+          }
+          const at: unknown = station['at']
+          if (!isFiniteNumber(at) || at < 0 || at > 1) {
+            add(
+              'member-taper-station-at-invalid',
+              `${label} 的 at=${describeValue(at)} 非法：必须是 [0, 1] 内的有限数` +
+                '（0 = i 端，1 = j 端）。NaN / Infinity 会让整根构件的截面失去意义，' +
+                '越界值则只能靠外推取截面，端部没有这种依据。',
+              'error',
+              member.id,
+            )
+            previousAt = undefined
+          } else {
+            if (previousAt !== undefined) {
+              if (at === previousAt) {
+                add(
+                  'member-taper-station-at-duplicate',
+                  `${label} 的 at=${formatScalar(at)} 与前一个桩号重复；同一位置有两个截面时` +
+                    '"用哪一个"不确定，派生不做"取后一个"这类隐式规则。请合并成一个桩号。',
+                  'error',
+                  member.id,
+                )
+              } else if (at < previousAt) {
+                add(
+                  'member-taper-stations-order',
+                  `${label} 的 at=${formatScalar(at)} 小于前一个桩号 at=${formatScalar(previousAt)}；` +
+                    'stations 必须按 at 严格升序（沿 i→j 方向），否则分段会重叠或倒序。',
+                  'error',
+                  member.id,
+                )
+              }
+            }
+            previousAt = at
+          }
+          if (checkTaperStationSectionId !== undefined) {
+            checkTaperStationSectionId(station['sectionId'], label, member.id)
+          }
+        }
+
+        const firstStation = stations[0]
+        const lastStation = stations[stations.length - 1]
+        const firstAt = isRecord(firstStation) ? firstStation['at'] : undefined
+        const lastAt = isRecord(lastStation) ? lastStation['at'] : undefined
+        if (isFiniteNumber(firstAt) && firstAt !== 0) {
+          add(
+            'member-taper-stations-endpoints',
+            `构件 ${formatScalar(member.id)} 的 taper.stations 未包含 at=0（i 端）的桩号：` +
+              `首个桩号 at=${formatScalar(firstAt)}。缺端部桩号时 i 端截面只能靠外推猜测，` +
+              '派生不替用户选一种外推规则；请补上 at=0 的桩号。',
+            'error',
+            member.id,
+          )
+        }
+        if (isFiniteNumber(lastAt) && lastAt !== 1) {
+          add(
+            'member-taper-stations-endpoints',
+            `构件 ${formatScalar(member.id)} 的 taper.stations 未包含 at=1（j 端）的桩号：` +
+              `末个桩号 at=${formatScalar(lastAt)}。缺端部桩号时 j 端截面只能靠外推猜测，` +
+              '派生不替用户选一种外推规则；请补上 at=1 的桩号。',
+            'error',
+            member.id,
+          )
+        }
+      }
+    }
+  }
+
+  if (member.taperSegments !== undefined) {
+    if (
+      typeof member.taperSegments !== 'number' ||
+      !Number.isInteger(member.taperSegments) ||
+      member.taperSegments < TAPER_MIN_SEGMENTS ||
+      member.taperSegments > TAPER_MAX_SEGMENTS
+    ) {
+      add(
+        'member-taper-segments-invalid',
+        `构件 ${formatScalar(member.id)} 的 taperSegments=${describeValue(member.taperSegments)} 非法：` +
+          `必须是 ${TAPER_MIN_SEGMENTS}–${TAPER_MAX_SEGMENTS} 的整数（每两个桩号之间的细分份数）。` +
+          '0 / 负数 / 小数会让段数失去意义；它是**每两桩号之间**的份数，' +
+          '总段数还受桩号数与总段数上限（' +
+          `${formatScalar(TAPER_STATION_MAX)} 桩号 / ${formatScalar(TAPER_TOTAL_SEGMENTS_MAX)} 段）约束。`,
+        'error',
+        member.id,
+      )
+    } else if (member.taper === undefined) {
+      add(
+        'member-taper-segments-without-taper',
+        `构件 ${formatScalar(member.id)} 给出了 taperSegments=${formatScalar(member.taperSegments)}，` +
+          '但没有 taper（变截面定义）：该字段只在变截面构件的细分上生效，当前不参与任何计算。' +
+          '请补上 taper，或删除这个不生效的字段。',
+        'warning',
+        member.id,
+      )
+    }
+  }
+
+  if (member.taper !== undefined && isRecord(member.taper)) {
+    const stations: unknown = member.taper['stations']
+    if (Array.isArray(stations) && stations.length >= 2) {
+      const rawSegments: unknown = member.taperSegments
+      const segmentsPerInterval =
+        rawSegments === undefined
+          ? TAPER_DEFAULT_SEGMENTS
+          : typeof rawSegments === 'number' &&
+              Number.isInteger(rawSegments) &&
+              rawSegments >= TAPER_MIN_SEGMENTS &&
+              rawSegments <= TAPER_MAX_SEGMENTS
+            ? rawSegments
+            : undefined
+      const totalSegments =
+        segmentsPerInterval === undefined ? undefined : (stations.length - 1) * segmentsPerInterval
+      if (totalSegments !== undefined && totalSegments > TAPER_TOTAL_SEGMENTS_MAX) {
+        add(
+          'member-taper-total-segments-exceeded',
+          `构件 ${formatScalar(member.id)} 的变截面细分总段数 ${formatScalar(totalSegments)}` +
+            `（（${formatScalar(stations.length)} 桩号 − 1）× ${formatScalar(segmentsPerInterval)} 份）` +
+            `超过上限 ${formatScalar(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与结点，` +
+            '总段数失控会把"能不能算"退化成内存问题。' +
+            '请在截面变化处给桩号并降低 taperSegments，而不是靠堆桩号 / 份数提高精度。',
+          'error',
+          member.id,
+        )
+      }
+    }
+  }
+
+  // ── 构件级细分段数（segments）───────────────────────────────────
+  if (member.segments !== undefined) {
+    const rawSegments: unknown = member.segments
+    if (
+      typeof rawSegments !== 'number' ||
+      !Number.isInteger(rawSegments) ||
+      rawSegments < MEMBER_SEGMENTS_MIN ||
+      rawSegments > MEMBER_SEGMENTS_MAX
+    ) {
+      add(
+        'member-segments-invalid',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 segments=${describeValue(rawSegments)} 非法：` +
+          `必须是 ${formatScalar(MEMBER_SEGMENTS_MIN)}–${formatScalar(MEMBER_SEGMENTS_MAX)} 的整数` +
+          '（沿杆长等分的段数）。0 / 负数 / 小数 / NaN 会让派生出的结点与单元数失去意义；' +
+          '不需要细分时请删除该字段（缺省 = 1）。',
+        'error',
+        member.id,
+      )
+    } else {
+      if (!isFrameKind(member.kind)) {
+        add(
+          'member-segments-not-applicable',
+          `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 segments（构件级细分段数）；` +
+            '沿杆长等分只对框架（kind=frame）有意义——面派生 shell4 或只导荷、体块是常刚度单元（几何由 vertices 决定）。' +
+            '静默忽略这个字段会让用户以为细分已经生效。请把 kind 改成 frame，或删除 segments。',
+          'error',
+          member.id,
+        )
+      } else if (rawSegments > 1) {
+        if (member.taper !== undefined) {
+          add(
+            'member-segments-taper-conflict',
+            `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)} 与 taper（变截面）：` +
+              '变截面已按桩号 + taperSegments 自动细分，本期不支持再叠加构件级细分' +
+              '（叠加会把段数相乘、让截面阶梯与端部释放/偏心落点错位）。' +
+              '请先只保留一种：删除 segments，或删除 taper 后再用 segments 做常截面细分。',
+            'error',
+            member.id,
+          )
+        }
+        if (loadOnlySplitMemberIds.has(member.id)) {
+          add(
+            'member-segments-load-only-split-conflict',
+            `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)}，` +
+              '却参与双向板虚面导荷切分（45° 屈服线折点会把它切成 2–3 段）：' +
+              '虚面导荷已自带分段，本期不支持再叠加构件级细分' +
+              '（叠加会让段数相乘、荷载折点与单元边界错位）。' +
+              '请先只保留一种：删除 segments（让虚面按折点切分），' +
+              '或让这块虚面改由其它构件承担导荷后再细分这根梁。',
+            'error',
+            member.id,
+          )
+        }
+      }
+    }
+  }
+
+  // ── 截面朝向（beta）、塑性铰与端部刚臂偏移（offsets）────────────
+  const nonlinearAnalysis =
+    analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+  const nonlinearLabel =
+    analysisType === 'arc-length'
+      ? '弧长法分析（arc-length）'
+      : '几何非线性分析（nonlinear-static）'
+  const plasticHingeActive = checkMemberPlasticHinge(member, analysisType, add)
+  if (member.beta !== undefined) {
+    if (!isFrameKind(member.kind)) {
+      add(
+        'member-beta-not-applicable',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 beta（绕自身轴转角），` +
+          '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定，体块的朝向由 vertices 的结点顺序决定。' +
+          '静默忽略会让用户以为截面已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
+        'error',
+        member.id,
+      )
+    } else if (!isFiniteNumber(member.beta)) {
+      add(
+        'member-beta-invalid',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 beta=${describeValue(member.beta)} 非法：` +
+          '必须是有限数（弧度，右手定则、正方向 i→j）；NaN / Infinity 会让截面刚度变成 NaN。' +
+          '常见错法是把角度当弧度填（90° 应写 1.5707963267948966）。',
+        'error',
+        member.id,
+      )
+    } else if (member.beta !== 0 && nonlinearAnalysis && !plasticHingeActive) {
+      add(
+        'member-beta-nonlinear',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了 beta=${formatScalar(member.beta)}；` +
+          '共旋单元不支持惯性积耦合：beta ≠ 0 会派生出台 Iyz ≠ 0，内核会报 NOT_IMPLEMENTED。' +
+          '请改用 linear 分析，或把 beta 取 0（不要指望它被静默忽略——那会改变强轴方向）。',
+        'error',
+        member.id,
+      )
+    }
+  }
+  if (member.offsets !== undefined) {
+    const offsets: unknown = member.offsets
+    if (!isFrameKind(member.kind)) {
+      add(
+        'member-offsets-not-applicable',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 offsets（端部刚臂偏移），` +
+          '但只有框架有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
+          '请删除 offsets（面的几何与偏心由 corners 表达）。',
+        'error',
+        member.id,
+      )
+    } else if (!isRecord(offsets)) {
+      add(
+        'member-offsets-invalid',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 offsets 必须是对象 ` +
+          '`{ i?: [x,y,z], j?: [x,y,z] }`（米，全局坐标）；' +
+          `实际 ${describeValue(offsets)}。请修正该字段，或删除它（缺省 = 控制点即端面）。`,
+        'error',
+        member.id,
+      )
+    } else {
+      let invalidEnd: 'i' | 'j' | undefined
+      let invalidValue: unknown
+      for (const end of ['i', 'j'] as const) {
+        const value: unknown = offsets[end]
+        if (value === undefined) continue
+        if (!isPoint3(value)) {
+          invalidEnd = end
+          invalidValue = value
+          break
+        }
+      }
+      if (invalidEnd !== undefined) {
+        add(
+          'member-offsets-invalid',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 offsets.${invalidEnd}=` +
+            `${describeValue(invalidValue)} 非法：必须是 3 个有限数值（米，全局坐标）；` +
+            '缺分量 / NaN / Infinity 会让刚臂变换矩阵变成 NaN。' +
+            '请补齐该端偏移，或删除该端（缺省 = 该端控制点即端面）。',
+          'error',
+          member.id,
+        )
+      } else {
+        const nonzero = (['i', 'j'] as const).some((end) => {
+          const point: unknown = offsets[end]
+          return isPoint3(point) && point.some((component) => component !== 0)
+        })
+        if (nonzero && nonlinearAnalysis && !plasticHingeActive) {
+          add(
+            'member-offsets-nonlinear',
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了非零 offsets；` +
+              '共旋单元不支持端部刚臂偏移（内核报 NOT_IMPLEMENTED），且刚臂运动学与共旋构形叠加没有定义。' +
+              '请在偏移点建节点（此时 offsets 为 0，模型完全精确），或改用 linear 分析。',
+            'error',
+            member.id,
+          )
+        }
+      }
+    }
+  }
+}
+
+function checkEntityGroupIds(
+  entityId: number,
+  rawGroupIds: unknown,
+  label: string,
+  codePrefix: 'member' | 'link',
+  duplicateSubjectNoun: string,
+  groupById: ReadonlyMap<number, Group>,
+  add: AddIssue,
+): void {
+  if (rawGroupIds === undefined) return
+  if (!Array.isArray(rawGroupIds)) {
+    add(
+      `${codePrefix}-group-ids-invalid`,
+      `${label} 的 groupIds=${describeValue(rawGroupIds)} 非法：必须是通用编组 id 的正整数数组；` +
+        '省略 = 不属于任何通用编组。',
+      'error',
+      entityId,
+    )
+    return
+  }
+  const ids: number[] = []
+  let broken = false
+  for (const [index, candidate] of rawGroupIds.entries()) {
+    if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
+      add(
+        `${codePrefix}-group-ids-invalid`,
+        `${label} 的 groupIds[${index}]=${describeValue(candidate)} 不是正整数：` +
+          '编组 id 是文档内唯一的正整数，0 / 负数 / 小数 / 字符串都无法定位到组。',
+        'error',
+        entityId,
+      )
+      broken = true
+      continue
+    }
+    if (ids.includes(candidate)) {
+      add(
+        `${codePrefix}-group-ids-duplicate`,
+        `${label} 的 groupIds 里编组 ${candidate} 出现了不止一次：` +
+          `成员关系是集合，重复项会让"组里有几${duplicateSubjectNoun}"被数两次。`,
+        'error',
+        entityId,
+      )
+      broken = true
+      continue
+    }
+    ids.push(candidate)
+  }
+  if (broken) return
+  const sorted = [...ids].sort((a, b) => a - b)
+  if (sorted.some((id, index) => id !== ids[index])) {
+    add(
+      `${codePrefix}-group-ids-unsorted`,
+      `${label} 的 groupIds 未按升序排列（${ids.join(', ')}）：` +
+        '写入路径会归一成升序，手改 / 外部工具写出的非规范顺序会让等价模型出现两种 JSON。' +
+        `请写成 ${sorted.join(', ')}。`,
+      'error',
+      entityId,
+    )
+  }
+  for (const groupId of ids) {
+    const group = groupById.get(groupId)
+    if (group === undefined) {
+      add(
+        `${codePrefix}-group-missing`,
+        `${label} 引用了不存在的通用编组 ${groupId}：` +
+          `可能在删组时没有清掉${codePrefix === 'link' ? '连接' : '成员'}的 groupIds（store.removeGroup 会自动清理），` +
+          '或文档被手工改过。请把该 id 从 groupIds 移除，或重建这个组。',
+        'error',
+        entityId,
+      )
+      continue
+    }
+    if (group.membership !== 'explicit') {
+      add(
+        `${codePrefix}-group-not-explicit`,
+        `${label} 引用了分组 ${groupId}（${formatScalar(group.name)}），但该组的 ` +
+          `membership=${describeValue(group.membership)}（缺省 = resolved，成员由特化规则派生）；` +
+          '显式成员只能挂到 membership: explicit 的通用编组。请改用通用编组，' +
+          '或删除这个引用。',
+        'error',
+        entityId,
+      )
+    }
+  }
+}
+
+function checkGroupsAndEntityGroupIds(
+  groups: readonly Group[],
+  groupIds: ReadonlySet<number>,
+  specializations: readonly string[],
+  registries: DocumentRegistries,
+  derivedNodeKeys: ReadonlySet<string>,
+  members: readonly { readonly id: number; readonly kind: unknown; readonly groupIds?: unknown }[],
+  links: readonly DocumentLink[],
+  add: AddIssue,
+): void {
+  const missingSpecializations = specializations.filter(
+    (id) => !registries.specializations.has(id),
+  )
+  const groupById = new Map<number, Group>()
+  for (const group of groups) {
+    groupById.set(group.id, group)
+    if (group.parentId !== undefined && !groupIds.has(group.parentId)) {
+      add(
+        'group-parent-missing',
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的父分组 ${formatScalar(group.parentId)} 不存在；` +
+          '模型树的层级无法建立，请修正 parentId。',
+        'error',
+        group.id,
+      )
+    }
+    if (group.order !== undefined && !isFiniteNumber(group.order)) {
+      add(
+        'group-order-invalid',
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的排序值 order=${describeValue(group.order)} 必须是有限数值；` +
+          'NaN 会让模型树排序不可预测。',
+        'error',
+        group.id,
+      )
+    }
+
+    const spec = registries.specializations.findGroupKind(group.kind)
+    const membership: unknown = group.membership
+    if (membership !== undefined && !isGroupMembership(membership)) {
+      add(
+        'group-membership-invalid',
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 membership=${describeValue(membership)} 非法：` +
+          '只接受 explicit（用户显式选择集）或 resolved（成员由特化规则派生）；' +
+          '省略 = resolved（旧文档行为）。' +
+          '非法值会让"成员到底存在哪里"产生两种解释。',
+        'error',
+        group.id,
+      )
+    }
+    if (group.nodeRefs !== undefined) {
+      checkGroupNodeRefs(group, membership, derivedNodeKeys, add)
+    }
+    if (membership === 'explicit') {
+      if (!isRecord(group.attributes)) {
+        add(
+          'group-attributes-invalid',
+          `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes ` +
+            `必须是对象（可空），实际 ${describeValue(group.attributes)}；` +
+            '通用层不解释它的字段，但必须能原样存取。',
+          'error',
+          group.id,
+        )
+      } else if (group.attributes['color'] !== undefined) {
+        const color: unknown = group.attributes['color']
+        if (!isGroupColor(color)) {
+          add(
+            'group-color-invalid',
+            `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes.color=` +
+              `${describeValue(color)} 非法：必须是 6 位十六进制的 \`#rrggbb\`（大小写均可，例如 ` +
+              '`#rrggbb` 形式）。3 位缩写 / 带 alpha 的 8 位 / 颜色名都不接受——它们会让同一份文档里的' +
+              '颜色有两种序列化。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果；' +
+              '请修正颜色或删除该键（删除 = 该组不参与按组着色）。',
+            'error',
+            group.id,
+          )
+        }
+      }
+    } else if (!spec) {
+      const known = registries.specializations.groupKinds().map((kind) => kind.kind)
+      add(
+        'group-kind-unknown',
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的分组种类 \`${formatScalar(group.kind)}\` 未在当前 profile 注册；` +
+          '无法解析它的成员，也无法解释 attributes。' +
+          '需要装配提供该种类分组的特化插件' +
+          `${
+            missingSpecializations.length > 0
+              ? `（项目声明但未装配：${missingSpecializations.join('、')}）`
+              : '（项目未声明提供该种类的特化，请检查装配或项目声明）'
+          }；` +
+          (known.length > 0 ? `当前已装配的分组种类：${known.join('、')}。` : '当前未装配任何分组种类。') +
+          '数据本身仍可只读查看，不会丢失。',
+        'warning',
+        group.id,
+      )
+    } else {
+      const attributeSpec: ValueSpec = { type: 'object', properties: spec.attributes }
+      const result = validateValue(attributeSpec, group.attributes)
+      if (!result.ok) {
+        const details = result.issues.map((issue) => issue.replace(/^参数/, 'attributes'))
+        add(
+          'group-attributes-invalid',
+          `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes 不符合分组种类` +
+            ` \`${formatScalar(group.kind)}\`（${formatScalar(spec.label)}）的声明：${details.join('；')}。` +
+            '请修正属性值，或让特化插件补上字段说明。',
+          'error',
+          group.id,
+        )
+      }
+    }
+  }
+
+  const reportedCycles = new Set<number>()
+  for (const group of groups) {
+    const path: number[] = []
+    const onPath = new Set<number>()
+    let current: Group | undefined = group
+    while (current) {
+      if (onPath.has(current.id)) {
+        const cycle = path.slice(path.indexOf(current.id))
+        for (const id of cycle) {
+          if (reportedCycles.has(id)) continue
+          reportedCycles.add(id)
+          add(
+            'group-parent-cycle',
+            `分组 ${formatScalar(id)} 的 parentId 父链成环（${[...cycle, current.id].map(formatScalar).join(' → ')}）；` +
+              '模型树无法展开，请修正 parentId。',
+            'error',
+            id,
+          )
+        }
+        break
+      }
+      onPath.add(current.id)
+      path.push(current.id)
+      current = current.parentId === undefined ? undefined : groupById.get(current.parentId)
+    }
+  }
+
+  for (const member of members) {
+    if (member.kind === 'link') {
+      checkEntityGroupIds(member.id, member.groupIds, `连接 ${formatScalar(member.id)}`, 'link', '条连接', groupById, add)
+    } else {
+      checkEntityGroupIds(member.id, member.groupIds, `构件 ${formatScalar(member.id)}`, 'member', '根', groupById, add)
+    }
+  }
+  for (const link of links) {
+    checkEntityGroupIds(link.id, link.groupIds, `连接 ${formatScalar(link.id)}`, 'link', '条连接', groupById, add)
+  }
+}
+
+function checkLoadCasesCombinationsAndGravity<
+  TMember extends { readonly id: number; readonly kind: unknown },
+>(
+  loadCases: readonly DocumentLoadCase[],
+  loadCombinations: readonly DocumentLoadCombination[],
+  declaredCaseTypes: ReadonlySet<CaseType>,
+  patternIdByName: ReadonlyMap<string, number>,
+  patternByName: ReadonlyMap<string, LoadPattern>,
+  patternLoadKinds: ReadonlyMap<number, { temperature: boolean; strain: boolean; external: boolean }>,
+  timeFunctionByName: ReadonlyMap<string, TimeFunction>,
+  massSourceNames: ReadonlySet<string>,
+  responseSpectrumById: ReadonlyMap<number, ResponseSpectrumDef>,
+  memberByIdForTimeSeries: ReadonlyMap<number, DocumentMember>,
+  stagedMemberById: ReadonlyMap<number, DocumentMember>,
+  groupByIdForStages: ReadonlyMap<number, Group>,
+  memberIdsByGroup: ReadonlyMap<number, readonly number[]>,
+  linkIdsByGroup: ReadonlyMap<number, readonly number[]>,
+  selfWeightPatterns: readonly LoadPattern[],
+  referencingCaseNames: ReadonlyMap<number, readonly string[]>,
+  allMembers: readonly TMember[],
+  gravityMaterialsOfMember: (member: TMember) => readonly LoadMaterialInfo[],
+  add: AddIssue,
+): void {
+  const caseByName = new Map<string, DocumentLoadCase>()
+  for (const loadCase of loadCases) {
+    const name: unknown = loadCase['name']
+    if (typeof name !== 'string' || name.length === 0 || caseByName.has(name)) continue
+    caseByName.set(name, loadCase)
+  }
+
+  for (const loadCase of loadCases) {
+    const rawName: unknown = loadCase['name']
+    const name = typeof rawName === 'string' && rawName.length > 0 ? rawName : '(未命名工况)'
+    const caseLabel = `荷载工况 ${JSON.stringify(name)}`
+    const subject: string = name
+
+    const type: unknown = loadCase['type']
+    if (!includesValue(CASE_TYPES, type)) {
+      add(
+        'case-type-unknown',
+        `${caseLabel} 的类型 ${describeValue(type)} 不被本程序识别；` +
+          `可用类型：${CASE_TYPES.join(' / ')}。请升级程序或修正该值。`,
+        'error',
+        subject,
+      )
+      continue
+    }
+    if (isNotImplementedCaseType(type)) {
+      add(
+        'case-type-not-implemented',
+        `${caseLabel} 的类型 ${type}（${CASE_TYPE_LABELS[type]}）已声明但**尚未实现**：` +
+          '文档可以保存与打开，但运行分析时会被 `validateForAnalysis` 拒绝。' +
+          '请不要用它出正式结果——把"没实现"静默当成静力算，是最危险的一类错误。',
+        'warning',
+        subject,
+      )
+    }
+
+    const rawSpec: unknown = loadCase['spec']
+    if (!isRecord(rawSpec)) {
+      add(
+        'case-spec-missing',
+        `${caseLabel} 缺少 spec（${type} 的专属参数）；每种工况类型都有必填参数，` +
+          '请按该类型的 spec 补齐（例如 modal 需要 numModes / method，质量源 massSourceName 可选）。',
+        'error',
+        subject,
+      )
+    } else if (rawSpec['type'] !== type) {
+      add(
+        'case-spec-type-mismatch',
+        `${caseLabel} 的类型是 ${type}，但 spec.type 是 ${describeValue(rawSpec['type'])}；` +
+          '两处必须一致——工况类型决定求解路径，spec.type 决定读哪些参数，不一致时无法判断该信哪个。',
+        'error',
+        subject,
+      )
+    } else {
+      checkCaseSpec(
+        loadCase,
+        rawSpec,
+        caseLabel,
+        subject,
+        caseByName,
+        massSourceNames,
+        responseSpectrumById,
+        add,
+      )
+    }
+
+    let refCount = 0
+    const rawLoads: unknown = loadCase['loads']
+    if (rawLoads !== undefined) {
+      if (!Array.isArray(rawLoads)) {
+        add(
+          'document-malformed',
+          `${caseLabel} 的 loads 必须是数组（实际 ${describeValue(rawLoads)}）：` +
+            '每项是 { pattern: 样式名, factor?: 系数 }；已跳过引用检查。',
+          'error',
+          subject,
+        )
+      } else {
+        refCount = rawLoads.length
+        const seenPatterns = new Set<string>()
+        for (const [index, ref] of rawLoads.entries()) {
+          checkCaseLoadRef(ref, `${caseLabel} 的 loads[${index}]`, subject, patternIdByName, add)
+          if (isRecord(ref) && typeof ref['pattern'] === 'string') {
+            if (seenPatterns.has(ref['pattern'])) {
+              add(
+                'case-pattern-duplicate',
+                `${caseLabel} 重复引用样式 ${JSON.stringify(ref['pattern'])}；` +
+                  '同一工况里同一批荷载会被**静默相加**，请合并成一条引用（系数相加）或删掉多余的一条。',
+                'error',
+                subject,
+              )
+            }
+            seenPatterns.add(ref['pattern'])
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(rawLoads) && rawLoads.length > 0) {
+      const temperaturePatterns: string[] = []
+      const strainPatterns: string[] = []
+      const externalPatterns: string[] = []
+      for (const ref of rawLoads) {
+        if (!isRecord(ref) || typeof ref['pattern'] !== 'string') continue
+        const patternName = ref['pattern']
+        const patternId = patternIdByName.get(patternName)
+        if (patternId === undefined) continue
+        const kinds = patternLoadKinds.get(patternId)
+        if (kinds === undefined) continue
+        if (kinds.temperature) temperaturePatterns.push(patternName)
+        else if (kinds.strain) strainPatterns.push(patternName)
+        else if (kinds.external) externalPatterns.push(patternName)
+      }
+      if (temperaturePatterns.length > 0 && externalPatterns.length > 0) {
+        add(
+          'case-temperature-mixed-with-forces',
+          `${caseLabel} 同时引用了含温度荷载的样式（${temperaturePatterns.join('、')}）与` +
+            `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
+            '结果会同时包含温度效应与外力（线性叠加）。这通常是合法的组合，' +
+            '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
+          'warning',
+          subject,
+        )
+      }
+      if (strainPatterns.length > 0 && externalPatterns.length > 0) {
+        add(
+          'case-strain-mixed-with-forces',
+          `${caseLabel} 同时引用了含应变荷载的样式（${strainPatterns.join('、')}）与` +
+            `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
+            '结果会同时包含初始应变（预应力）与外力（线性叠加）。这通常是合法的组合，' +
+            '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
+          'warning',
+          subject,
+        )
+      }
+    }
+
+    const legacyFields = ['patterns', 'kind', 'gravity'].filter((field) => field in loadCase)
+    if (legacyFields.length > 0) {
+      add(
+        'loadcase-legacy-field',
+        `${caseLabel} 仍带有 v3 的 ${legacyFields.join(' / ')} 字段；v4 的工况只引用样式名（loads），` +
+          '荷载、种类与自重系数都在荷载样式上。这些旧字段**不会**参与派生；' +
+          '请把 patterns 改写成 loads: [{ pattern: 样式名, factor }]，并删除 kind / gravity。',
+        'warning',
+        subject,
+      )
+    }
+
+    const rawTimeSeries: unknown = isRecord(rawSpec) ? rawSpec['loads'] : undefined
+    const timeSeriesCount =
+      type === 'time-history'
+        ? checkDocumentTimeSeries(rawTimeSeries, caseLabel, subject, memberByIdForTimeSeries, add)
+        : 0
+    const declaredGroundMotion =
+      type === 'time-history' && isRecord(rawSpec) && rawSpec['groundMotion'] !== undefined
+    const functionInputs =
+      type === 'time-history' && isRecord(rawSpec)
+        ? checkTimeHistoryFunctionInputs(
+            rawSpec,
+            caseLabel,
+            subject,
+            patternByName,
+            timeFunctionByName,
+            add,
+          )
+        : undefined
+    const declaredFunctionLoads = (functionInputs?.loadCount ?? 0) > 0
+    const declaredFunctionGroundMotion = functionInputs?.groundMotionDeclared === true
+    if (
+      type === 'time-history' &&
+      refCount === 0 &&
+      timeSeriesCount === 0 &&
+      !declaredGroundMotion &&
+      !declaredFunctionLoads &&
+      !declaredFunctionGroundMotion
+    ) {
+      add(
+        'case-loads-empty',
+        `${caseLabel} 是时程工况，但没有任何激励：既没有「样式 + 时程函数」的时程荷载` +
+          '（spec.timeHistoryLoads）、也没有地面加速度函数（spec.groundMotionFunction）；' +
+          'legacy 的 spec.loads / spec.groundMotion 也没有给。' +
+          '没有外载就解不出时程响应（自由振动或全零）。请至少给一条激励。',
+        'error',
+        subject,
+      )
+    }
+    if (
+      type === 'time-history' &&
+      refCount > 0 &&
+      (timeSeriesCount > 0 ||
+        declaredGroundMotion ||
+        declaredFunctionLoads ||
+        declaredFunctionGroundMotion)
+    ) {
+      add(
+        'case-patterns-in-time-history',
+        `${caseLabel} 同时给了静态样式引用（loads）与时程输入` +
+          '（spec.loads / spec.groundMotion / spec.timeHistoryLoads / spec.groundMotionFunction）：' +
+          '时程分析只按时间序列激励施加，静态样式展开出的荷载会被**忽略**' +
+          '（不叠加、也不报错）。请删除 loads——新式时程荷载通过 spec.timeHistoryLoads 引用样式。',
+        'warning',
+        subject,
+      )
+    }
+    if ((type === 'linear-static' || type === 'nonlinear-static') && refCount === 0) {
+      add(
+        'case-loads-empty',
+        `${caseLabel} 没有引用任何荷载样式（loads 为空）；空工况算出来是零，` +
+          '却会以"已求解"的身份出现在结果里。要么删除该工况，要么补上参与计算的样式。',
+        'error',
+        subject,
+      )
+    }
+
+    if (type === 'staged-construction') {
+      for (const otherType of [
+        'nonlinear-static',
+        'modal',
+        'buckling',
+        'time-history',
+        'response-spectrum',
+      ] as const) {
+        if (declaredCaseTypes.has(otherType)) {
+          add(
+            'stage-analysis-type-unsupported',
+            `${caseLabel} 是施工阶段工况，但文档里还有 ${otherType} 工况；` +
+              '施工阶段是"整份文档只做阶段分析"的分析主体（非线性阶段由内核 staged 入口推进），' +
+              '与其它分析主体混在同一个模型里，结果归属无法解释。' +
+              '请把分析分开做，或删除其中一类工况。',
+            'error',
+            subject,
+          )
+          break
+        }
+      }
+    }
+
+    checkCaseContinuation(loadCase, caseLabel, subject, caseByName, add)
+
+    if (type === 'staged-construction') {
+      checkStagedConstructionCase(
+        loadCase,
+        caseLabel,
+        subject,
+        stagedMemberById,
+        groupByIdForStages,
+        memberIdsByGroup,
+        linkIdsByGroup,
+        add,
+      )
+    }
+  }
+
+  reportContinuationCycles(loadCases, caseByName, add)
+
+  if (selfWeightPatterns.length > 0) {
+    const gravityLabels = selfWeightPatterns
+      .map((pattern) => {
+        const cases = referencingCaseNames.get(pattern.id) ?? []
+        return (
+          `${formatScalar(pattern.name)}（selfWeightMultiplier=${formatScalar(pattern.selfWeightMultiplier)}` +
+          `${cases.length > 0 ? `，被工况 ${cases.join('、')} 引用` : ''}）`
+        )
+      })
+      .join('、')
+    const checkedMaterials = new Set<string | number>()
+    for (const member of allMembers) {
+      for (const material of gravityMaterialsOfMember(member)) {
+        if (checkedMaterials.has(material.id)) continue
+        checkedMaterials.add(material.id)
+        if (material.density !== undefined) continue
+        add(
+          'gravity-without-density',
+          `荷载样式 ${gravityLabels} 启用了自重（selfWeightMultiplier ≠ 0），` +
+            `但被构件引用的材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）缺少 density；` +
+            '派生后自重将为 0，而结果看起来正常。' +
+            '请补上质量密度（kg/m³），或把不施加自重的样式 selfWeightMultiplier 置 0。',
+          'error',
+          material.id,
+        )
+      }
+    }
+  }
+
+  for (const [index, combination] of loadCombinations.entries()) {
+    const combinationName =
+      typeof combination.name === 'string' && combination.name.length > 0
+        ? combination.name
+        : `loadCombinations[${index}]`
+    const label = `荷载组合 ${JSON.stringify(combinationName)}`
+    const subject: string = combinationName
+
+    if (!includesValue(COMBINATION_KINDS, combination.kind)) {
+      add(
+        'combination-kind-unknown',
+        `${label} 的种类 ${describeValue(combination.kind)} 不被本程序识别；` +
+          `可用值：${COMBINATION_KINDS.join(' / ')}。` +
+          'v4 的组合种类是**数学**种类（怎么叠加），不是规范的"基本 / 标准"分类。',
+        'error',
+        subject,
+      )
+    }
+
+    const category: unknown = combination.category
+    if (category !== undefined && !isCombinationCategory(category)) {
+      add(
+        'combination-category-unknown',
+        `${label} 的规范类别 ${describeValue(category)} 不被本程序识别；` +
+          `可用值：${COMBINATION_CATEGORIES.join(' / ')}（或省略表示未分类）。` +
+          '规范类别与叠加方式是两件事：前者是"基本/标准/准永久"，后者是"怎么相加"。',
+        'error',
+        subject,
+      )
+    }
+
+    const factors: unknown = combination.factors
+    if (!isRecord(factors)) {
+      add(
+        'combination-factors-malformed',
+        `${label} 的 factors 必须是"工况名 → 系数"的对象（实际 ${describeValue(factors)}）；` +
+          '至少一项，否则组合算出来是零。',
+        'error',
+        subject,
+      )
+      continue
+    }
+    const entries = Object.entries(factors)
+    if (entries.length === 0) {
+      add(
+        'combination-factors-empty',
+        `${label} 的 factors 是空对象；空组合会在结果里静默消失（或以全零出现）。` +
+          '请至少给一条工况，或删除该组合。',
+        'error',
+        subject,
+      )
+    }
+    for (const [caseName, factor] of entries) {
+      const referenced = caseByName.get(caseName)
+      if (referenced === undefined) {
+        add(
+          'combination-case-missing',
+          `${label} 引用了不存在的荷载工况 ${JSON.stringify(caseName)}；` +
+            `组合按工况名绑定，现有可能的工况：${
+              [...caseByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'
+            }。请修正或删除该项。`,
+          'error',
+          subject,
+        )
+        continue
+      }
+      if (!isFiniteNumber(factor)) {
+        add(
+          'combination-factor-invalid',
+          `${label} 对工况 ${JSON.stringify(caseName)} 的系数 ${describeValue(factor)} 不是有限数值；` +
+            'NaN / Infinity 会让整条组合结果失效。',
+          'error',
+          subject,
+        )
+      }
+
+      const referencedType = referenced.type
+      if (
+        combination.kind === 'linear-add' &&
+        (referencedType === 'nonlinear-static' || referencedType === 'time-history')
+      ) {
+        add(
+          'combination-linear-add-nonlinear',
+          `${label} 是 linear-add（线性叠加），但引用了${CASE_TYPE_LABELS[referencedType]}工况 ` +
+            `${JSON.stringify(caseName)}；非线性 / 时程结果不能按系数叠加——叠加在物理上无效。` +
+            '请改用 envelope / absolute-add 取包络，或把两个工况改写成串联（continuesFrom）。',
+          'error',
+          subject,
+        )
+      }
+      if (
+        combination.kind === 'srss' &&
+        referencedType !== 'modal' &&
+        referencedType !== 'response-spectrum'
+      ) {
+        add(
+          'combination-srss-non-conservative',
+          `${label} 是 srss（平方和开方），但引用了${CASE_TYPE_LABELS[referencedType]}工况 ` +
+            `${JSON.stringify(caseName)}；srss 只对模态 / 反应谱结果有意义，` +
+            '对静力工况取平方和会得到没有物理意义的数。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。',
+          'error',
+          subject,
+        )
+      }
+    }
+  }
+}
+
+function checkDocumentConfigAndSpecializations(
+  analysisConfig: Record<string, unknown> | undefined,
+  discretization: Record<string, unknown> | undefined,
+  loadCases: readonly DocumentLoadCase[],
+  specializations: readonly string[],
+  registries: DocumentRegistries,
+  add: AddIssue,
+): void {
+  for (const id of specializations) {
+    if (registries.specializations.has(id)) continue
+    add(
+      'specialization-missing',
+      `项目声明需要特化 \`${formatScalar(id)}\`，当前 profile 未装配；` +
+        '该特化提供的分组种类、荷载生成与指标将不可用。' +
+        '项目可按只读方式打开（数据不会丢失）；请装配对应特化插件后重新打开以完整解析。',
+      'warning',
+      id,
+    )
+  }
+
+  if (discretization !== undefined) {
+    if (Object.hasOwn(discretization, 'segmentsPerMember')) {
+      add(
+        'analysis-segments-per-member-removed',
+        `离散化设置 segmentsPerMember=${describeValue(discretization['segmentsPerMember'])} ` +
+          '已从 v5 删除：构件细分将是**构件级**设置（后续任务实现），模型级字段既不生效、' +
+          '也不参与派生或 inputHash。请删除该键。',
+        'warning',
+        'analysisConfig.discretization.segmentsPerMember',
+      )
+    }
+    const shellTargetSize = discretization['shellTargetSize']
+    if (
+      shellTargetSize !== undefined &&
+      (!isFiniteNumber(shellTargetSize) || shellTargetSize <= 0)
+    ) {
+      add(
+        'analysis-shell-size-invalid',
+        `离散化设置 shellTargetSize=${describeValue(shellTargetSize)} 必须是正数（米）；` +
+          '网格尺寸直接影响壳的内力，非法值会让结果不可复现。',
+        'error',
+        'analysisConfig.discretization.shellTargetSize',
+      )
+    }
+  }
+  if (analysisConfig !== undefined) {
+    const assumptions = analysisConfig['assumptions']
+    if (isRecord(assumptions) && assumptions['rigidDiaphragm'] === true) {
+      const hasStaged = loadCases.some((loadCase) => loadCase.type === 'staged-construction')
+      if (hasStaged) {
+        add(
+          'stage-with-rigid-diaphragm',
+          '文档既有施工阶段、又开了 analysisConfig.assumptions.rigidDiaphragm；' +
+            '刚性隔板（MPC）只能在楼板浇筑之后生效，活动集必须随阶段变化，' +
+            '而内核当前没有实现它。请关闭 rigidDiaphragm，或删除施工阶段。',
+          'error',
+          'analysisConfig.assumptions.rigidDiaphragm',
+        )
+      }
+    }
+    if (isRecord(assumptions)) {
+      for (const key of ['rigidDiaphragm', 'planeSection', 'slabInplaneStiffness'] as const) {
+        if (typeof assumptions[key] !== 'boolean') {
+          add(
+            'analysis-assumptions-invalid',
+            `分析假定 assumptions.${key}=${describeValue(assumptions[key])} 必须是布尔值；` +
+              '假定是结论的一部分，缺失时无法写进计算书。',
+            'error',
+            `analysisConfig.assumptions.${key}`,
+          )
+        }
+      }
+    }
+  }
+}
+
 export function validateProjectDocument(
   doc: ProjectDocument,
   registries: DocumentRegistries,
@@ -2953,99 +4808,13 @@ export function validateProjectDocument(
     add,
   )
   const specializations = stringArray(doc.specializations, 'specializations', add)
-  // v4 的 analysisConfig 只剩**与具体分析无关**的公共设置（离散化 / 假设）：
-  // 分析类型、阶数、谱、积分参数都随工况走（ADR-0024 §1）。
-  const analysisConfig = isRecord(doc.analysisConfig) ? doc.analysisConfig : undefined
-  if (analysisConfig === undefined) {
-    add(
-      'document-malformed',
-      '文档缺少 analysisConfig（分析设置）；离散化与假定是输入哈希的一部分，' +
-        '缺失时结果不可复现。已跳过分析设置检查，其余问题仍会列出。',
-      'error',
-      'analysisConfig',
-    )
-  }
-  const discretization =
-    analysisConfig !== undefined && isRecord(analysisConfig['discretization'])
-      ? analysisConfig['discretization']
-      : undefined
-  if (analysisConfig !== undefined && discretization === undefined) {
-    add(
-      'document-malformed',
-      '文档的 analysisConfig.discretization 必须是对象；已跳过离散化检查，其余问题仍会列出。',
-      'error',
-      'analysisConfig.discretization',
-    )
-  }
-  if (analysisConfig !== undefined && !isRecord(analysisConfig['assumptions'])) {
-    add(
-      'document-malformed',
-      '文档的 analysisConfig.assumptions 必须是对象（刚性楼板 / 平截面 / 板面内刚度）；' +
-        '已跳过假定检查，其余问题仍会列出。',
-      'error',
-      'analysisConfig.assumptions',
-    )
-  }
-  // 构件级"非线性 / 共旋单元"检查需要模型级的代表类型：v4 里类型按工况，
-  // 只要**任一**工况是非线性静力，塑性铰 / beta / offsets 的兼容性就按非线性口径查。
-  const declaredCaseTypes = new Set<CaseType>()
-  /**
-   * 会把端部释放 fail-closed 的路径（按**实际求解路径**判，不按工况 type 一刀切）：
-   *  - 共旋单元：`solution: 'standard'` 的 nonlinear-static 与 arc-length；
-   *  - 施工阶段：staged 建模器没有铰参数。
-   *
-   * P-Δ（`solution: 'p-delta'`）与位移控制用的是**线性 frame3d**，释放入口存在；
-   * 混合释放由内核 fail-closed（IR 层也有对应说明），文档层不重复拒绝。
-   */
-  let releaseFailClosedPath: 'nonlinear' | 'staged' | undefined
-  for (const loadCase of loadCases) {
-    const type: unknown = loadCase['type']
-    if (!includesValue(CASE_TYPES, type)) continue
-    declaredCaseTypes.add(type)
-    if (type === 'staged-construction') {
-      releaseFailClosedPath = 'staged'
-      continue
-    }
-    try {
-      // 断言说明：上面已确认 type 是合法 CaseType；这里只读 type/solution，
-      // spec 的完整形状由本函数后面的工况参数检查负责。畸形 spec 会抛，
-      // 落到 catch——不猜"多半是 linear"，静默放行释放才是危险方向。
-      const path = caseAnalysisType(loadCase as unknown as AnalysisCase)
-      if (
-        (path === 'nonlinear-static' || path === 'arc-length') &&
-        releaseFailClosedPath === undefined
-      ) {
-        releaseFailClosedPath = 'nonlinear'
-      }
-    } catch {
-      // spec 畸形：工况参数检查会报 error；这里不抢先失败。
-    }
-  }
-  const analysisType: string =
-    declaredCaseTypes.has('nonlinear-static') ? 'nonlinear-static' : 'linear'
-
-  // ── 单位制 ──────────────────────────────────────────────────────
-  if (doc.units !== 'SI') {
-    add(
-      'units-unsupported',
-      `文档单位制为 ${formatScalar(doc.units)}，文档层只接受 SI（米 / N / Pa）；` +
-        '混用单位不会报错，只会让刚度与荷载差若干个数量级，必须先换算或迁移。',
-      'error',
-      'units',
-    )
-  }
-
-  // ── 符号约定 ────────────────────────────────────────────────────
-  if (doc.conventions !== CONVENTIONS) {
-    add(
-      'conventions-mismatch',
-      `文档约定版本为 ${formatScalar(doc.conventions)}，当前为 ${CONVENTIONS}；` +
-        '坐标系、局部轴与正负号定义可能不同，结果不能与当前版本混用或对比。' +
-        '请先按约定升级流程迁移文档，再参与计算。',
-      'warning',
-      'conventions',
-    )
-  }
+  const {
+    analysisConfig,
+    discretization,
+    declaredCaseTypes,
+    releaseFailClosedPath,
+    analysisType,
+  } = inspectDocumentAnalysisHeader(doc as unknown as Record<string, unknown>, loadCases, add)
 
   // ── id 高水位线 ─────────────────────────────────────────────────
   const maxId = maxEntityId([
@@ -3141,94 +4910,15 @@ export function validateProjectDocument(
     '荷载样式',
     add,
   )
-  // ── 时程函数：id / 名字唯一 + 波形参数 ─────────────────────────────
-  // 名字是工况引用的身份键（与荷载样式同一约定），重名会让"引用的是哪条波形"
-  // 变成不确定；id 与其它实体共用 nextId，按集合分别查重。
-  collectIds<TimeFunction>(
-    timeFunctions,
-    'time-function-duplicate',
-    'time-function-id-invalid',
-    '时程函数',
-    add,
-  )
-  checkTimeFunctionDefinitions(timeFunctions, add)
-  // ── 质量源：id / 名字唯一 + 荷载样式 / 附加质量引用 ─────────────────
-  collectIds<MassSourceDef>(
-    massSources,
-    'mass-source-duplicate',
-    'mass-source-id-invalid',
-    '质量源',
-    add,
-  )
-  // ── 命名反应谱：id / 名字唯一 + 点列 / 阻尼 / 单位 ─────────────────
-  // id 与其它实体共用 nextId（工况按 id 引用）；名字只用于列表与报告，
-  // 但重名会让"用户说的是哪条谱"变成不确定，同样按 error 报。
-  collectIds<ResponseSpectrumDef>(
-    responseSpectra,
-    'response-spectrum-duplicate',
-    'response-spectrum-id-invalid',
-    '反应谱',
-    add,
-  )
-  checkResponseSpectrumDefinitions(responseSpectra, add)
-  // ── 工况 / 组合的**名字**唯一（v4 没有实体 id，名字就是身份键） ────
-  // 重名会让"组合引用哪条工况""改哪条工况的结果要失效谁"变成不确定；
-  // 两种情况都必须是 error，不能靠"后写覆盖"。
-  const caseNames = new Set<string>()
-  for (const [index, loadCase] of loadCases.entries()) {
-    const name: unknown = loadCase['name']
-    if (typeof name !== 'string' || name.trim().length === 0) {
-      add(
-        'case-name-invalid',
-        `loadCases[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）；` +
-          '工况名是依赖图、组合与结果的索引键，不能缺。',
-        'error',
-        `loadCases[${index}]`,
-      )
-      continue
-    }
-    if (caseNames.has(name)) {
-      add(
-        'case-name-duplicate',
-        `荷载工况名 ${JSON.stringify(name)} 重复；工况名是结果与依赖图的键，` +
-          '重名会让两条工况在求解与组合中静默合并成一条。请改名。',
-        'error',
-        name,
-      )
-    }
-    caseNames.add(name)
-  }
-  const combinationNames = new Set<string>()
-  for (const [index, combination] of loadCombinations.entries()) {
-    const name: unknown = combination['name']
-    if (typeof name !== 'string' || name.trim().length === 0) {
-      add(
-        'combination-name-invalid',
-        `loadCombinations[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）。`,
-        'error',
-        `loadCombinations[${index}]`,
-      )
-      continue
-    }
-    if (combinationNames.has(name)) {
-      add(
-        'combination-name-duplicate',
-        `荷载组合名 ${JSON.stringify(name)} 重复；组合名是结果的索引键，重名会互相覆盖。`,
-        'error',
-        name,
-      )
-    }
-    combinationNames.add(name)
-    if (caseNames.has(name)) {
-      add(
-        'case-combination-name-clash',
-        `荷载组合名 ${JSON.stringify(name)} 与一条荷载工况重名；依赖图、状态表与结果都按名字索引，` +
-          '重名让"这条结果属于工况还是组合"无法判断。请改名，使两类名字不相交。',
-        'error',
-        name,
-      )
-    }
-  }
+  const { timeFunctionByName, massSourceNames, responseSpectrumById } =
+    checkNamedDefsAndCollectNames(
+      timeFunctions,
+      massSources,
+      responseSpectra,
+      loadCases,
+      loadCombinations,
+      add,
+    )
   // Link 与其它实体共用文档级 `nextId`，但**按集合分别查重**——与构件/截面/材料
   // 的既有 id 空间约定一致：引用字段本身带类型（`member` / `sectionId` / Link id
   // 不会出现在同一个字段里），跨类同号不造成引用歧义。
@@ -3323,205 +5013,33 @@ export function validateProjectDocument(
   }
   for (const point of rawIsolatedNodes) collectDerivedKeys(point)
 
-  // ── 被工况 / 施工阶段引用的样式（自重判定口径） ───────────────────
-  // v4 的引用是**样式名**（`case.loads[].pattern` / `spec.stages[].loads[].pattern`）。
-  // 派生展开与"是否启用自重"必须同口径：没被任何工况 / 阶段引用的自重样式
-  // 不会施加自重，若按它的系数去要求 density，就会拒绝打开一份派生完全正常的文档。
-  const patternIdByName = new Map<string, number>()
+  const loadContext: ContentLoadContext = {
+    memberIds,
+    memberById,
+    resolveThermalMaterials: (memberId) => {
+      const member = memberById.get(memberId)
+      if (member === undefined || member.materialId === undefined) return []
+      const material = materialById.get(member.materialId)
+      return material === undefined ? [] : [material]
+    },
+    solidVertexCountOf: (member) =>
+      Array.isArray(member.vertices) ? member.vertices.length : undefined,
+  }
+  const patternByNamePreliminary = new Map<string, LoadPattern>()
   for (const pattern of patterns) {
     const name: unknown = pattern['name']
-    const id: unknown = pattern['id']
-    if (typeof name !== 'string' || typeof id !== 'number') continue
-    if (!Number.isInteger(id) || id <= 0) continue
-    // 重名由 pattern-name-duplicate 单独报；这里取第一条，收集口径不制造第二个问题。
-    if (!patternIdByName.has(name)) patternIdByName.set(name, id)
-  }
-  // 按名字引用样式（`timeHistoryLoads[].pattern`）需要完整对象：只按名字查 id
-  // 不够——还要检查"这个样式里到底有没有节点荷载"。
-  const patternByName = new Map<string, LoadPattern>()
-  for (const pattern of patterns) {
-    const name: unknown = pattern['name']
-    if (typeof name !== 'string' || name.length === 0) continue
-    if (!patternByName.has(name)) patternByName.set(name, pattern)
-  }
-  // 时程函数的名字索引：波形非法不影响"这个引用是否悬空"（另由 time-function-*
-  // 问题码报告），所以这里只按名字收集。
-  const timeFunctionByName = new Map<string, TimeFunction>()
-  for (const timeFunction of timeFunctions) {
-    const name: unknown = timeFunction['name']
-    if (typeof name !== 'string' || name.length === 0) continue
-    if (!timeFunctionByName.has(name)) timeFunctionByName.set(name, timeFunction)
-  }
-  // ── 质量源：定义本身的引用（样式 / 构件 / 6 分量） ──────────────────
-  // 必须在 patternByName 之后：判断"样式里是不是只有节点荷载"要读样式内容。
-  checkMassSourceDefinitions(massSources, patternByName, memberIds, add)
-  /** 合法的质量源名集合（工况引用检查用；非法定义已在上面报过）。 */
-  const massSourceNames = new Set<string>()
-  for (const massSource of massSources) {
-    const name: unknown = massSource['name']
-    if (typeof name === 'string' && name.length > 0) massSourceNames.add(name)
-  }
-  // 命名反应谱的 id → 定义（工况引用检查用；非法 id 已在 collectIds 报过）。
-  const responseSpectrumById = new Map<number, ResponseSpectrumDef>()
-  for (const spectrum of responseSpectra) {
-    const id: unknown = spectrum['id']
-    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
-    if (!responseSpectrumById.has(id)) responseSpectrumById.set(id, spectrum)
-  }
-  const referencedPatternIds = new Set<number>()
-  /** 只被使用阶段工况引用的样式 id（全模型自重口径）。 */
-  const caseReferencedPatternIds = new Set<number>()
-  /** patternId → 引用它的工况名（错误消息里点名，便于用户定位）。 */
-  const referencingCaseNames = new Map<number, string[]>()
-  const noteCaseReference = (refs: unknown, caseName: string): void => {
-    if (!Array.isArray(refs)) return
-    for (const ref of refs) {
-      if (!isRecord(ref)) continue
-      const patternName: unknown = ref['pattern']
-      if (typeof patternName !== 'string') continue
-      const patternId = patternIdByName.get(patternName)
-      // 悬空引用由工况检查（case-pattern-missing）报告；这里只收集能解析的。
-      if (patternId === undefined) continue
-      referencedPatternIds.add(patternId)
-      caseReferencedPatternIds.add(patternId)
-      const names = referencingCaseNames.get(patternId)
-      if (names === undefined) referencingCaseNames.set(patternId, [caseName])
-      else names.push(caseName)
+    if (typeof name === 'string' && name.length > 0 && !patternByNamePreliminary.has(name)) {
+      patternByNamePreliminary.set(name, pattern)
     }
   }
-  const noteStageReference = (refs: unknown): void => {
-    if (!Array.isArray(refs)) return
-    for (const ref of refs) {
-      if (!isRecord(ref)) continue
-      const patternName: unknown = ref['pattern']
-      if (typeof patternName !== 'string') continue
-      const patternId = patternIdByName.get(patternName)
-      if (patternId !== undefined) referencedPatternIds.add(patternId)
-    }
-  }
-  for (const loadCase of loadCases) {
-    const caseName = formatScalar(loadCase['name'])
-    noteCaseReference(loadCase['loads'], caseName)
-    // 施工阶段工况的阶段荷载也进"被引用"集合（未实现种类 / 自重判定同口径）。
-    const spec: unknown = loadCase['spec']
-    if (loadCase['type'] !== 'staged-construction' || !isRecord(spec)) continue
-    const stages: unknown = spec['stages']
-    if (!Array.isArray(stages)) continue
-    for (const stage of stages) {
-      if (isRecord(stage)) noteStageReference(stage['loads'])
-    }
-  }
-
-  // ── 荷载样式：种类、自重系数、荷载 ───────────────────────────────
-  // 样式的 `loads` 是**唯一**存放荷载的地方（v1 的工况荷载已迁到这里）；
-  // 工况只存引用。自重相关的材料检查也以样式为准。
-  const selfWeightPatterns: LoadPattern[] = []
-  /**
-   * 样式 id → 该样式的荷载构成（温度 / 外力）。
-   *
-   * 工况级"温度与外力混用"warning 需要它：温度与外力分别在两个样式里、
-   * 被同一工况引用时，结果同样会线性叠加，用户有权被告知。
-   */
-  const patternLoadKinds = new Map<
-    number,
-    { temperature: boolean; strain: boolean; external: boolean }
-  >()
-  for (const pattern of patterns) {
-    const label = `荷载样式 ${formatScalar(pattern.name)}（id ${formatScalar(pattern.id)}）`
-    if (!isString(pattern.name) || pattern.name.length === 0) {
-      add(
-        'pattern-name-invalid',
-        `${label} 缺少名字（name 必须是非空字符串）；名字用于在工况引用与报告里指认样式，` +
-          '请补一个可区分的名字。',
-        'error',
-        pattern.id,
-      )
-    }
-    if (!includesValue(LOAD_CASE_KINDS, pattern.kind)) {
-      add(
-        'pattern-kind-unknown',
-        `${label} 的种类 ${describeValue(pattern.kind)} 不被本程序识别；` +
-          `可用值：${LOAD_CASE_KINDS.join(' / ')}。请升级程序或修正该值。`,
-        'warning',
-        pattern.id,
-      )
-    } else if (referencedPatternIds.has(pattern.id)) {
-      // 只有**被工况 / 施工阶段引用**的样式才检查：未被引用的样式不进入派生，
-      // 先建样式、后接工况是正常编辑流程，拦下来只会让正在编辑的文档打不开。
-      // 阶段引用（ADR-0022 §五）与工况引用走同一套拦截口径——只在阶段里被引用
-      // 的未实现种类同样必须被看见，否则"施工阶段引用了预应力样式"会被静默放过。
-      const referencingCases = referencingCaseNames.get(pattern.id)
-      const refLabels: string[] = []
-      if (referencingCases !== undefined) refLabels.push(`工况 ${referencingCases.join('、')}`)
-      const caseLabel = refLabels.length === 0 ? '工况 / 施工阶段' : refLabels.join('、')
-      if (includesValue(NOT_IMPLEMENTED_PATTERN_KINDS, pattern.kind)) {
-        // **warning 而不是 error**：这条问题的修复方式是把 kind 改成 `dead`，
-        // 而修复必须先打开文档。校验层报 error 会被 `StructModelStore.from()` 的
-        // `assertConsistent` 汇总抛掉，用户永远进不了界面去改——"要修文档必须先打开"。
-        // 真正的"算不了"落在派生层（`derive.ts` 的 `pattern-kind-not-derivable`），
-        // 那里与文档能否打开无关。
-        add(
-          'pattern-kind-not-implemented',
-          `${label} 的种类 ${pattern.kind} 被${caseLabel}引用，但` +
-            `${NOT_IMPLEMENTED_PATTERN_KIND_REASONS[pattern.kind]}。` +
-            '该文档仍可打开与编辑；但任何求解都会被派生层拒绝' +
-            '（这不是"能否算"的提示，而是"当前算不了"）。',
-          'warning',
-          pattern.id,
-        )
-      } else if (includesValue(EQUIVALENT_ONLY_PATTERN_KINDS, pattern.kind)) {
-        add(
-          'pattern-kind-seismic-manual-only',
-          `${label} 的种类 ${pattern.kind} 被${caseLabel}引用；` +
-            '地震作用没有反应谱 / 时程地面运动，当前只能手动施加等效地震力' +
-            '（例如按底部剪力法算出各层水平力后写成 NodalLoad）。' +
-            '若该样式的荷载就是等效地震力，可以继续计算，但请注明方法与依据；' +
-            '若期望程序自动生成地震作用，当前版本做不到。',
-          'warning',
-          pattern.id,
-        )
-      }
-    }
-
-    const multiplier = pattern.selfWeightMultiplier
-    if (multiplier !== undefined) {
-      if (!isFiniteNumber(multiplier) || multiplier < 0) {
-        add(
-          'pattern-self-weight-invalid',
-          `${label} 的自重系数 selfWeightMultiplier=${describeValue(multiplier)} ` +
-            '必须是有限且 ≥ 0 的数值；负值会让自重反向，NaN / Infinity 会让整条工况失去意义。' +
-            '不施加自重请删除该字段或置 0。',
-          'error',
-          pattern.id,
-        )
-      } else if (multiplier !== 0 && caseReferencedPatternIds.has(pattern.id)) {
-        // 只有被**使用阶段工况**引用的样式才进入全模型自重口径（与派生同口径）。
-        // 只被施工阶段引用的自重样式走 `stage-selfweight-no-density`：它的作用
-        // 范围是本阶段新增构件，要求全模型材料都有 density 会误伤合法文档。
-        selfWeightPatterns.push(pattern)
-      }
-    }
-
-    // loads 是数组的形状检查放在这里：它不是"可选集合"，缺了就是文档坏了。
-    const loads = arrayOf<Load>(
-      pattern.loads,
-      `patterns[${formatScalar(pattern.id)}].loads`,
-      add,
-    )
-    checkLoads(label, loads, memberIds, memberById, materialById, pattern.id, add)
-
-    // 记录本样式的荷载构成（与 checkLoads 同口径：畸形条目不参与判断）。
-    const loadKinds = { temperature: false, strain: false, external: false }
-    for (const load of loads) {
-      if (!isRecord(load)) continue
-      if (load.kind === 'temperature') loadKinds.temperature = true
-      else if (load.kind === 'strain') loadKinds.strain = true
-      else if (load.kind === 'nodal' || load.kind === 'line' || load.kind === 'surface') {
-        loadKinds.external = true
-      }
-    }
-    if (Number.isInteger(pattern.id)) patternLoadKinds.set(pattern.id, loadKinds)
-  }
+  checkMassSourceDefinitions(massSources, patternByNamePreliminary, memberIds, add)
+  const {
+    patternIdByName,
+    patternByName,
+    referencingCaseNames,
+    selfWeightPatterns,
+    patternLoadKinds,
+  } = checkPatternsAndCollectReferences(patterns, loadCases, loadContext, add)
 
   // ── 材料物理参数 ───────────────────────────────────────────────
   // 材料只存自身物理属性；强度归规范验算插件（见 MaterialDef 的注释）。
@@ -4075,604 +5593,51 @@ export function validateProjectDocument(
       )
     }
 
-    // ── 面的刚度行为（surface.behavior）─────────────────────────────
-    // 只有 surface 允许出现 surface 对象；缺省 = shell。未知值必须是 error：
-    // 派生会把未知值显式拒绝，而"只读打开"时用户需要先看到是哪条字段坏了。
-    // 注意用 undefined 判定而不是 `??`：运行时可能来自新版本文档。
-    const rawSurface: unknown = member.surface
-    let surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
-    if (rawSurface !== undefined) {
-      if (!isSurfaceKind(member.kind)) {
-        add(
-          'member-surface-behavior-not-applicable',
-          `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却给出了 surface（面的刚度行为）；` +
-            'surface 只对 kind=surface 有意义。框架 / 体块没有"壳/板/膜/只导荷"这种刚度行为，' +
-            '静默忽略会让用户以为行为已经生效。请删除 surface，或把 kind 改成 surface。',
-          'error',
-          member.id,
-        )
-      } else if (!isRecord(rawSurface)) {
-        add(
-          'member-surface-behavior-invalid',
-          `构件 ${formatScalar(member.id)}（surface）的 surface 必须是对象 ` +
-            '`{ behavior?: \'shell\' | \'plate\' | \'membrane\' | \'none\' }`；' +
-            `实际 ${describeValue(rawSurface)}。省略 = behavior: shell。`,
-          'error',
-          member.id,
-        )
-      } else {
-        const behavior: unknown = rawSurface['behavior']
-        if (behavior === undefined) {
-          surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
-        } else if (!isSurfaceBehavior(behavior)) {
+    const cornerCount = isSurfaceKind(member.kind)
+      ? surfaceCornerCount(member.corners)
+      : undefined
+    const { surfaceBehavior, loadOnly } = checkMemberSurfaceBehaviorFields(
+      member as unknown as Readonly<Record<string, unknown>>,
+      member.id,
+      member.kind,
+      cornerCount,
+      add,
+    )
+
+    checkMemberBehavioralAttributes(
+      member,
+      analysisType,
+      releaseFailClosedPath,
+      loadOnlySplitMemberIds,
+      add,
+      (stationSectionId, label, memberId) => {
+        if (
+          typeof stationSectionId !== 'number' ||
+          !Number.isInteger(stationSectionId) ||
+          stationSectionId <= 0
+        ) {
           add(
-            'member-surface-behavior-unknown',
-            `构件 ${formatScalar(member.id)}（surface）的 surface.behavior=` +
-              `${describeValue(behavior)} 不被本程序识别；可用值：${SURFACE_BEHAVIORS.join(' / ')}` +
-              '（省略 = shell）。behavior 决定面派生什么单元（或只导荷），未知值不能被静默当成默认值。',
+            'member-taper-station-section-invalid',
+            `${label} 的 sectionId=${describeValue(stationSectionId)} 不是正整数；` +
+              '桩号必须引用文档里已有的截面定义编号。',
             'error',
-            member.id,
+            memberId,
           )
-          // 未知值仍按缺省往下走：后面的 corners / 厚度检查不该因为一条枚举错误而静默跳过。
-          surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
-        } else {
-          surfaceBehavior = behavior
-        }
-      }
-    }
-    // v4 的 `DocumentMember.behavior` 已删除：v5 文档里残留说明没迁移。
-    // 派生会显式失败（`member-behavior-removed`）；打开时也要能看到，不能静默。
-    if (Object.hasOwn(member, 'behavior')) {
-      // 断言说明：`behavior` 已从 `DocumentMember` 删除，类型上不存在；这里读的是
-      // 磁盘 / 手改数据里的运行时字段，只为把它写进可操作的消息。
-      const legacyBehavior = (member as unknown as Readonly<Record<string, unknown>>)['behavior']
-      add(
-        'member-behavior-removed',
-        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）仍带 v4 的 behavior=` +
-          `${describeValue(legacyBehavior)}；` +
-          "v5 删除了该字段（load-only 并入 surface.behavior = 'none'）。" +
-          '请把它改成 surface（surface.behavior = none）；v4 文档不再支持打开，静默丢弃会丢掉"只导荷"的意图。',
-        'warning',
-        member.id,
-      )
-    }
-    // 只导荷的面（surface.behavior = 'none'）不派生单元：不需要 E / 材料密度 / 厚度。
-    // 后面的材料与自重检查要按它区分，否则"只做导荷的面"会被要求补一个参与不了
-    // 任何计算的 materialId。
-    const loadOnly = isSurfaceKind(member.kind) && surfaceBehavior === 'none'
-
-    // ── 三角面只允许 shell / plate / membrane（P4.2b）────────────────
-    // 三角面派生 3 结点单元：shell → shell3、plate → plate3、membrane →
-    // membrane3（非线性 / 弧长时板 / 膜派共旋三角版）。`none`（只导荷）仍然拒绝：
-    // 45° 屈服线导荷规则按矩形四边推导，三角面没有对应规则。这里显式 fail-closed
-    // 而不是"把三角面补成四角面"（那会改变面积与刚度，且没有任何地方会报错）。
-    if (
-      isSurfaceKind(member.kind) &&
-      surfaceCornerCount(member.corners) === 3 &&
-      surfaceBehavior === 'none'
-    ) {
-      add(
-        'member-corners-triangle-behavior-unsupported',
-        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 corners 只有 3 个（三角面），` +
-          '但 surface.behavior=none（只导荷）；只导荷面的 45° 屈服线分配按矩形四边推导，' +
-          '三角面没有对应规则。' +
-          '三角面允许 shell / plate / membrane（分别派生 shell3 / plate3 / membrane3）。' +
-          '请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
-        'error',
-        member.id,
-      )
-    }
-
-    // ── 端部释放（releases）──────────────────────────────────────
-    // 字段是 v4 的可选字段：缺省 = 两端刚接（老文档不需要任何迁移，见
-    // DocumentMemberReleases 的格式兼容说明）。一旦给出就必须能被完整解释：
-    //  - 写法（数组 / 分量 / 去重）与 IR 校验共用 `releases.ts` 的同一份规则；
-    //  - 只有 frame 允许（面 / 体块没有端部释放入口）；
-    //  - 两端同名平动 / 扭转 → 机构；
-    //  - 非线性 / 施工阶段对释放 fail-closed（IR 与适配层也会拦，但用户
-    //    点"运行分析"之前就该在文档报告里看到）。
-    const memberReleaseSubject = {
-      codePrefix: 'member-release',
-      subject: `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）`,
-    }
-    const rawReleases: unknown = member.releases
-    if (rawReleases !== undefined && rawReleases !== null) {
-      if (!isRecord(rawReleases)) {
-        add(
-          'member-release-invalid',
-          `${memberReleaseSubject.subject} 的 releases 必须是对象 ` +
-            '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
-            `实际 ${describeValue(rawReleases)}。请修正该字段，或删除它（缺省 = 两端刚接）。`,
-          'error',
-          member.id,
-        )
-      } else {
-        const releasedByEnd = new Map<'i' | 'j', readonly ReleaseDof[]>()
-        let hasAnyRelease = false
-        for (const end of ['i', 'j'] as const) {
-          const parsed = parseReleaseEnd(rawReleases[end], end, memberReleaseSubject)
-          for (const issue of parsed.issues) add(issue.code, issue.message, 'error', member.id)
-          releasedByEnd.set(end, parsed.dofs)
-          hasAnyRelease = hasAnyRelease || parsed.present
-        }
-        if (hasAnyRelease && !isFrameKind(member.kind)) {
+        } else if (!frameSectionIds.has(stationSectionId)) {
+          // 变截面只对一维构件有意义，桩号只能引用**框架截面**。
+          // 若这个 id 其实是一条面截面，文案要点明——用户看不出两个集合的差别。
           add(
-            'member-release-type-unsupported',
-            `${memberReleaseSubject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
-              '端部释放只支持框架（kind=frame）——面派生 shell4 或只导荷，体块派生 hex8 / tet4，' +
-              '都没有"构件端部"这种语义。' +
-              '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
-              '请删除 releases，或把 kind 改为 frame。',
+            'frame-section-missing',
+            `${label} 引用了不存在的框架截面 ${formatScalar(stationSectionId)}；` +
+              (surfaceSectionIds.has(stationSectionId)
+                ? '该 id 是面截面（surfaceSections），变截面桩号只能引用框架截面（frameSections）。'
+                : '请先在框架截面定义中补上它，或把该桩号改引用到已有截面。'),
             'error',
-            member.id,
+            memberId,
           )
         }
-        // 机构只对 frame 判：非 frame 已经报过"类型不支持"，再报一条
-        // 机构只会把用户引到错误的方向（与 IR 校验同一取舍）。
-        if (hasAnyRelease && isFrameKind(member.kind)) {
-          for (const issue of releaseMechanismIssues(
-            releasedByEnd.get('i') ?? [],
-            releasedByEnd.get('j') ?? [],
-            memberReleaseSubject,
-          )) {
-            add(issue.code, issue.message, 'error', member.id)
-          }
-        }
-        // 非线性 / 施工阶段：内核的共旋 / 塑性铰 / staged 单元都没有释放参数。
-        // 文档层先拦（错误码与 IR 的 `element-release-in-nonlinear` 同义），
-        // 派生与适配层再各挡一次——三道闸都保留，任何一道被绕过都不会静默按刚接算。
-        if (hasAnyRelease && releaseFailClosedPath !== undefined) {
-          const path =
-            releaseFailClosedPath === 'staged'
-              ? '施工阶段分析（staged-construction）'
-              : '几何非线性分析（nonlinear-static / arc-length）'
-          add(
-            'member-release-in-nonlinear',
-            `${memberReleaseSubject.subject} 带端部释放，但本次是${path}：` +
-              '共旋 / 塑性铰 / 阶段化单元都没有端部释放参数，释放会改变单元的刚体模式与' +
-              '安装构形采样，内核没有表达它的地方。' +
-              '请改用 linear 分析（释放可用），或把铰接处拆开——在铰的位置新增两个结点、' +
-              '坐标**错开大于结点容差**（默认 1e-6 m），两结点间用 Link 单元连接。' +
-              '注意：**同坐标的两个结点会被派生合并**，不能表达铰。' +
-              '不会静默按刚接计算——那会多出本不存在的弯矩。',
-            'error',
-            member.id,
-          )
-        }
-      }
-    }
-
-    // ── 变截面（taper）──────────────────────────────────────────
-    // 与 behavior 同一口径：字段一旦给出就必须能被完整解释。未知 kind、坏桩号
-    // 一律报出来——"变截面没生效、实际按常截面算"是最危险的一类静默降级：
-    // 结果看起来正常，却整根构件刚度都不对。
-    if (member.taper !== undefined) {
-      // 只有框架（frame）有"沿杆长变截面"的语义：面派生 shell4 或只导荷
-      // （面没有杆长），体块没有"沿顶点方向的变截面"。
-      if (!isFrameKind(member.kind)) {
-        add(
-          'member-taper-not-applicable',
-          `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 taper（变截面）；` +
-            '变截面只对框架（kind=frame）有意义——面派生 shell4，没有"沿杆长变截面"，' +
-            '体块按顶点给出的常刚度单元、没有变截面语义。' +
-            '静默忽略这个字段会让用户以为变截面已经生效，实际整根构件仍按常截面算。' +
-            '请把 kind 改成 frame，或删除 taper。',
-          'error',
-          member.id,
-        )
-      }
-      // taper 优先：sectionId 在派生时被完全忽略。这是 warning 而不是 error，
-      // 因为"变截面 + 一个默认截面"是过渡期（刚从常截面改过来）的常见写法，
-      // 结果并不错；但必须让用户知道那个引用没有生效。
-      if (member.sectionId !== undefined) {
-        add(
-          'member-taper-section-conflict',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）同时给出了 taper 与 sectionId=${formatScalar(member.sectionId)}；` +
-            '派生以 taper 为准，sectionId 被**忽略**。若那是有意保留的默认截面，请确认；' +
-            '否则请删除 sectionId——留着一个不生效的引用，会让"改这个截面为什么没变化"变成一个隐形问题。',
-          'warning',
-          member.id,
-        )
-      }
-
-      const taper: unknown = member.taper
-      if (!isRecord(taper)) {
-        add(
-          'document-malformed',
-          `构件 ${formatScalar(member.id)} 的 taper 必须是对象（实际 ${describeValue(taper)}）；` +
-            '已跳过变截面检查，请按 `{ kind, stations }` 补上。',
-          'error',
-          member.id,
-        )
-      } else {
-        const taperKind: unknown = taper['kind']
-        if (!includesValue(TAPER_KINDS, taperKind)) {
-          add(
-            'member-taper-kind-unknown',
-            `构件 ${formatScalar(member.id)} 的 taper.kind=${describeValue(taperKind)} 不被本程序识别；` +
-              `可用值：${TAPER_KINDS.join(' / ')}（linear：桩号间线性插值；stepped：取下侧桩号的截面）。` +
-              '未知插值方式不能被静默当成 linear——那会把阶梯截面算成渐变截面。',
-            'error',
-            member.id,
-          )
-        }
-
-        const stations: unknown = taper['stations']
-        if (!Array.isArray(stations)) {
-          add(
-            'member-taper-stations-invalid',
-            `构件 ${formatScalar(member.id)} 的 taper.stations 必须是数组（实际 ${describeValue(stations)}）；` +
-              '变截面至少需要 2 个桩号（含 at=0 与 at=1）。',
-            'error',
-            member.id,
-          )
-        } else {
-          if (stations.length < 2) {
-            add(
-              'member-taper-stations-invalid',
-              `构件 ${formatScalar(member.id)} 的 taper.stations 只有 ${formatScalar(stations.length)} 个桩号，` +
-                '少于 2 个；变截面至少要给出两端（at=0 与 at=1）的截面。',
-              'error',
-              member.id,
-            )
-          } else if (stations.length > TAPER_STATION_MAX) {
-            // 只限"每两桩号之间的份数"挡不住总段数：桩号数本身无上限时，
-            // 64 × 64 份的组合照样能把一根构件推到上千个单元。桩号数单独设一道上限。
-            add(
-              'member-taper-stations-too-many',
-              `构件 ${formatScalar(member.id)} 的 taper.stations 有 ${formatScalar(stations.length)} 个桩号，` +
-                `超过上限 ${formatScalar(TAPER_STATION_MAX)} 个；总段数 =（桩号数 − 1）× 每两桩号份数，` +
-                '桩号过多会让单元数与自由度失去工程意义。' +
-                '变截面只需要在截面变化处给桩号，桩号之间本来就是线性插值 / 阶梯化。',
-              'error',
-              member.id,
-            )
-          }
-
-          // 逐桩号检查。任一桩号坏掉时把 `previousAt` 清空：拿一个非法值与
-          // 后一个合法值比大小只会产生一串派生的噪音错误。
-          let previousAt: number | undefined
-          for (const [index, station] of stations.entries()) {
-            const label =
-              `构件 ${formatScalar(member.id)} 的 taper.stations[${formatScalar(index)}]`
-            if (!isRecord(station)) {
-              add(
-                'document-malformed',
-                `${label} 必须是桩号对象（实际 ${describeValue(station)}）；` +
-                  '已跳过该桩号，请按 `{ at, sectionId }` 补上。',
-                'error',
-                member.id,
-              )
-              previousAt = undefined
-              continue
-            }
-            const at: unknown = station['at']
-            // at 必须是 [0,1] 内的有限归一化位置：非有限值会污染后续插值，
-            // 越界值只能靠外推得到截面——外推在端部没有物理依据。
-            if (!isFiniteNumber(at) || at < 0 || at > 1) {
-              add(
-                'member-taper-station-at-invalid',
-                `${label} 的 at=${describeValue(at)} 非法：必须是 [0, 1] 内的有限数` +
-                  '（0 = i 端，1 = j 端）。NaN / Infinity 会让整根构件的截面失去意义，' +
-                  '越界值则只能靠外推取截面，端部没有这种依据。',
-                'error',
-                member.id,
-              )
-              previousAt = undefined
-            } else {
-              if (previousAt !== undefined) {
-                if (at === previousAt) {
-                  add(
-                    'member-taper-station-at-duplicate',
-                    `${label} 的 at=${formatScalar(at)} 与前一个桩号重复；同一位置有两个截面时` +
-                      '"用哪一个"不确定，派生不做"取后一个"这类隐式规则。请合并成一个桩号。',
-                    'error',
-                    member.id,
-                  )
-                } else if (at < previousAt) {
-                  add(
-                    'member-taper-stations-order',
-                    `${label} 的 at=${formatScalar(at)} 小于前一个桩号 at=${formatScalar(previousAt)}；` +
-                      'stations 必须按 at 严格升序（沿 i→j 方向），否则分段会重叠或倒序。',
-                    'error',
-                    member.id,
-                  )
-                }
-              }
-              previousAt = at
-            }
-
-            const stationSectionId: unknown = station['sectionId']
-            if (
-              typeof stationSectionId !== 'number' ||
-              !Number.isInteger(stationSectionId) ||
-              stationSectionId <= 0
-            ) {
-              add(
-                'member-taper-station-section-invalid',
-                `${label} 的 sectionId=${describeValue(stationSectionId)} 不是正整数；` +
-                  '桩号必须引用文档里已有的截面定义编号。',
-                'error',
-                member.id,
-              )
-            } else if (!frameSectionIds.has(stationSectionId)) {
-              // 变截面只对一维构件有意义，桩号只能引用**框架截面**。
-              // 若这个 id 其实是一条面截面，文案要点明——用户看不出两个集合的差别。
-              add(
-                'frame-section-missing',
-                `${label} 引用了不存在的框架截面 ${formatScalar(stationSectionId)}；` +
-                  (surfaceSectionIds.has(stationSectionId)
-                    ? '该 id 是面截面（surfaceSections），变截面桩号只能引用框架截面（frameSections）。'
-                    : '请先在框架截面定义中补上它，或把该桩号改引用到已有截面。'),
-                'error',
-                member.id,
-              )
-            }
-          }
-
-          // 两端桩号必须**精确**是 0 / 1。不允许近似：at=1e-9 会派生出一段
-          // 长度 ~1e-9·L 的退化单元，刚度矩阵病态而结果"看起来正常"。
-          const firstStation = stations[0]
-          const lastStation = stations[stations.length - 1]
-          const firstAt = isRecord(firstStation) ? firstStation['at'] : undefined
-          const lastAt = isRecord(lastStation) ? lastStation['at'] : undefined
-          if (isFiniteNumber(firstAt) && firstAt !== 0) {
-            add(
-              'member-taper-stations-endpoints',
-              `构件 ${formatScalar(member.id)} 的 taper.stations 未包含 at=0（i 端）的桩号：` +
-                `首个桩号 at=${formatScalar(firstAt)}。缺端部桩号时 i 端截面只能靠外推猜测，` +
-                '派生不替用户选一种外推规则；请补上 at=0 的桩号。',
-              'error',
-              member.id,
-            )
-          }
-          if (isFiniteNumber(lastAt) && lastAt !== 1) {
-            add(
-              'member-taper-stations-endpoints',
-              `构件 ${formatScalar(member.id)} 的 taper.stations 未包含 at=1（j 端）的桩号：` +
-                `末个桩号 at=${formatScalar(lastAt)}。缺端部桩号时 j 端截面只能靠外推猜测，` +
-                '派生不替用户选一种外推规则；请补上 at=1 的桩号。',
-              'error',
-              member.id,
-            )
-          }
-        }
-      }
-    }
-
-    if (member.taperSegments !== undefined) {
-      if (
-        typeof member.taperSegments !== 'number' ||
-        !Number.isInteger(member.taperSegments) ||
-        member.taperSegments < TAPER_MIN_SEGMENTS ||
-        member.taperSegments > TAPER_MAX_SEGMENTS
-      ) {
-        add(
-          'member-taper-segments-invalid',
-          `构件 ${formatScalar(member.id)} 的 taperSegments=${describeValue(member.taperSegments)} 非法：` +
-            `必须是 ${TAPER_MIN_SEGMENTS}–${TAPER_MAX_SEGMENTS} 的整数（每两个桩号之间的细分份数）。` +
-            '0 / 负数 / 小数会让段数失去意义；它是**每两桩号之间**的份数，' +
-            '总段数还受桩号数与总段数上限（' +
-            `${formatScalar(TAPER_STATION_MAX)} 桩号 / ${formatScalar(TAPER_TOTAL_SEGMENTS_MAX)} 段）约束。`,
-          'error',
-          member.id,
-        )
-      } else if (member.taper === undefined) {
-        // 没有 taper 时它不参与任何计算：报 warning 而不是静默忽略，
-        // 否则"我明明设了 16 份，结果却没变"会无从排查。
-        add(
-          'member-taper-segments-without-taper',
-          `构件 ${formatScalar(member.id)} 给出了 taperSegments=${formatScalar(member.taperSegments)}，` +
-            '但没有 taper（变截面定义）：该字段只在变截面构件的细分上生效，当前不参与任何计算。' +
-            '请补上 taper，或删除这个不生效的字段。',
-          'warning',
-          member.id,
-        )
-      }
-    }
-
-    // 总段数上限：总段数 =（桩号数 − 1）× 每两桩号份数。两条分项上限的乘积
-    // （64 桩号 × 64 份 = 4096 段）仍可把一根构件推到数千单元，所以总段数单独
-    // 再挡一道。桩号 / 份数自身非法时上面的用例已报错，这里不重复级联。
-    if (member.taper !== undefined && isRecord(member.taper)) {
-      const stations: unknown = member.taper['stations']
-      if (Array.isArray(stations) && stations.length >= 2) {
-        const rawSegments: unknown = member.taperSegments
-        const segmentsPerInterval =
-          rawSegments === undefined
-            ? TAPER_DEFAULT_SEGMENTS
-            : typeof rawSegments === 'number' &&
-                Number.isInteger(rawSegments) &&
-                rawSegments >= TAPER_MIN_SEGMENTS &&
-                rawSegments <= TAPER_MAX_SEGMENTS
-              ? rawSegments
-              : undefined
-        // 份数非法 → undefined：上面已报 member-taper-segments-invalid，不再派生一条噪音。
-        const totalSegments =
-          segmentsPerInterval === undefined ? undefined : (stations.length - 1) * segmentsPerInterval
-        if (totalSegments !== undefined && totalSegments > TAPER_TOTAL_SEGMENTS_MAX) {
-          add(
-            'member-taper-total-segments-exceeded',
-            `构件 ${formatScalar(member.id)} 的变截面细分总段数 ${formatScalar(totalSegments)}` +
-              `（（${formatScalar(stations.length)} 桩号 − 1）× ${formatScalar(segmentsPerInterval)} 份）` +
-              `超过上限 ${formatScalar(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与结点，` +
-              '总段数失控会把"能不能算"退化成内存问题。' +
-              '请在截面变化处给桩号并降低 taperSegments，而不是靠堆桩号 / 份数提高精度。',
-            'error',
-            member.id,
-          )
-        }
-      }
-    }
-
-    // ── 构件级细分段数（segments）───────────────────────────────────
-    // 缺省 / 1 = 不细分（与省略等价；写出时 store 会规范化删除）。它影响
-    // 派生出的结点与单元数，所以一旦给出就必须能被完整解释。
-    if (member.segments !== undefined) {
-      const rawSegments: unknown = member.segments
-      if (
-        typeof rawSegments !== 'number' ||
-        !Number.isInteger(rawSegments) ||
-        rawSegments < MEMBER_SEGMENTS_MIN ||
-        rawSegments > MEMBER_SEGMENTS_MAX
-      ) {
-        add(
-          'member-segments-invalid',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 segments=${describeValue(rawSegments)} 非法：` +
-            `必须是 ${formatScalar(MEMBER_SEGMENTS_MIN)}–${formatScalar(MEMBER_SEGMENTS_MAX)} 的整数` +
-            '（沿杆长等分的段数）。0 / 负数 / 小数 / NaN 会让派生出的结点与单元数失去意义；' +
-            '不需要细分时请删除该字段（缺省 = 1）。',
-          'error',
-          member.id,
-        )
-      } else {
-        if (!isFrameKind(member.kind)) {
-          add(
-            'member-segments-not-applicable',
-            `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 segments（构件级细分段数）；` +
-              '沿杆长等分只对框架（kind=frame）有意义——面派生 shell4 或只导荷、体块是常刚度单元（几何由 vertices 决定）。' +
-              '静默忽略这个字段会让用户以为细分已经生效。请把 kind 改成 frame，或删除 segments。',
-            'error',
-            member.id,
-          )
-        } else if (rawSegments > 1) {
-          // 变截面与双向板虚面导荷**已经自带分段**。再叠加 segments 有两种坏实现：
-          // 段数相乘（单元爆炸、荷载图式错位）或把 segments 静默丢掉（用户以为
-          // 细分生效、实际没有）。本期明确只支持一种，拆成两个独立用例以便定位。
-          if (member.taper !== undefined) {
-            add(
-              'member-segments-taper-conflict',
-              `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)} 与 taper（变截面）：` +
-                '变截面已按桩号 + taperSegments 自动细分，本期不支持再叠加构件级细分' +
-                '（叠加会把段数相乘、让截面阶梯与端部释放/偏心落点错位）。' +
-                '请先只保留一种：删除 segments，或删除 taper 后再用 segments 做常截面细分。',
-              'error',
-              member.id,
-            )
-          }
-          if (loadOnlySplitMemberIds.has(member.id)) {
-            add(
-              'member-segments-load-only-split-conflict',
-              `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)}，` +
-                '却参与双向板虚面导荷切分（45° 屈服线折点会把它切成 2–3 段）：' +
-                '虚面导荷已自带分段，本期不支持再叠加构件级细分' +
-                '（叠加会让段数相乘、荷载折点与单元边界错位）。' +
-                '请先只保留一种：删除 segments（让虚面按折点切分），' +
-                '或让这块虚面改由其它构件承担导荷后再细分这根梁。',
-              'error',
-              member.id,
-            )
-          }
-        }
-      }
-    }
-
-    // ── 截面朝向（beta）与端部刚臂偏移（offsets）────────────────────
-    // 两者都**影响求解结果**（beta 改变强轴方向、offsets 改变传力位置），
-    // 所以运行时值一旦给出就必须能被完整解释；坏值与"用在非 frame 构件上"都是 error。
-    // 与几何非线性不兼容的原因见字段 JSDoc：共旋单元没有 Iyz 耦合、也没有刚臂。
-    // 弧长法同样派生共旋单元，因此边界相同；文案要写清是哪条路径（见 nonlinearLabel）。
-    const nonlinearAnalysis =
-      analysisType === 'nonlinear-static' || analysisType === 'arc-length'
-    const nonlinearLabel =
-      analysisType === 'arc-length'
-        ? '弧长法分析（arc-length）'
-        : '几何非线性分析（nonlinear-static）'
-    // 塑性铰：形状 / 取值 / 适用构件 / 分析类型 / 与 beta·offsets·taper 的冲突。
-    // 它同时告诉下面两段"本次派生的是 frame3d-plastic 还是共旋单元"：
-    // 塑性铰生效时 beta/offsets 的通用共旋文案会指错对象（不是共旋单元的问题），
-    // 所以由塑性铰检查给出针对性错误，这里跳过通用错误。
-    const plasticHingeActive = checkMemberPlasticHinge(member, analysisType, add)
-    if (member.beta !== undefined) {
-      if (!isFrameKind(member.kind)) {
-        add(
-          'member-beta-not-applicable',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 beta（绕自身轴转角），` +
-            '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定，体块的朝向由 vertices 的结点顺序决定。' +
-            '静默忽略会让用户以为截面已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
-          'error',
-          member.id,
-        )
-      } else if (!isFiniteNumber(member.beta)) {
-        add(
-          'member-beta-invalid',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 beta=${describeValue(member.beta)} 非法：` +
-            '必须是有限数（弧度，右手定则、正方向 i→j）；NaN / Infinity 会让截面刚度变成 NaN。' +
-            '常见错法是把角度当弧度填（90° 应写 1.5707963267948966）。',
-          'error',
-          member.id,
-        )
-      } else if (member.beta !== 0 && nonlinearAnalysis && !plasticHingeActive) {
-        add(
-          'member-beta-nonlinear',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了 beta=${formatScalar(member.beta)}；` +
-            '共旋单元不支持惯性积耦合：beta ≠ 0 会派生出台 Iyz ≠ 0，内核会报 NOT_IMPLEMENTED。' +
-            '请改用 linear 分析，或把 beta 取 0（不要指望它被静默忽略——那会改变强轴方向）。',
-          'error',
-          member.id,
-        )
-      }
-    }
-    if (member.offsets !== undefined) {
-      const offsets: unknown = member.offsets
-      if (!isFrameKind(member.kind)) {
-        add(
-          'member-offsets-not-applicable',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 offsets（端部刚臂偏移），` +
-            '但只有框架有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
-            '请删除 offsets（面的几何与偏心由 corners 表达）。',
-          'error',
-          member.id,
-        )
-      } else if (!isRecord(offsets)) {
-        add(
-          'member-offsets-invalid',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 offsets 必须是对象 ` +
-            '`{ i?: [x,y,z], j?: [x,y,z] }`（米，全局坐标）；' +
-            `实际 ${describeValue(offsets)}。请修正该字段，或删除它（缺省 = 控制点即端面）。`,
-          'error',
-          member.id,
-        )
-      } else {
-        let invalidEnd: 'i' | 'j' | undefined
-        let invalidValue: unknown
-        for (const end of ['i', 'j'] as const) {
-          const value: unknown = offsets[end]
-          if (value === undefined) continue
-          if (!isPoint3(value)) {
-            invalidEnd = end
-            invalidValue = value
-            break
-          }
-        }
-        if (invalidEnd !== undefined) {
-          add(
-            'member-offsets-invalid',
-            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 offsets.${invalidEnd}=` +
-              `${describeValue(invalidValue)} 非法：必须是 3 个有限数值（米，全局坐标）；` +
-              '缺分量 / NaN / Infinity 会让刚臂变换矩阵变成 NaN。' +
-              '请补齐该端偏移，或删除该端（缺省 = 该端控制点即端面）。',
-            'error',
-            member.id,
-          )
-        } else {
-          const nonzero = (['i', 'j'] as const).some((end) => {
-            const point: unknown = offsets[end]
-            return isPoint3(point) && point.some((component) => component !== 0)
-          })
-          if (nonzero && nonlinearAnalysis && !plasticHingeActive) {
-            add(
-              'member-offsets-nonlinear',
-              `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了非零 offsets；` +
-                '共旋单元不支持端部刚臂偏移（内核报 NOT_IMPLEMENTED），且刚臂运动学与共旋构形叠加没有定义。' +
-                '请在偏移点建节点（此时 offsets 为 0，模型完全精确），或改用 linear 分析。',
-              'error',
-              member.id,
-            )
-          }
-        }
-      }
-    }
+      },
+    )
 
     // 几何：至少两个控制点、每点 3 个有限分量、端点不重合。
     // 这些条件派生层会直接抛错，文档层不该放行——否则用户点了"运行分析"才炸。
@@ -4790,79 +5755,7 @@ export function validateProjectDocument(
           )
         }
 
-        // 病态几何（重复点 / 零面积 / 自交 / 极端内角与边长比）与平面度全部来自
-        // `surface-quality.ts` 的同一份判定：编辑入口、文档、派生、IR 校验、内核
-        // 看到的是同一个标准。这里只决定"哪一级别人命"。
-        const quality = inspectSurface(corners, { nodeTolerance: NODE_SNAP_TOLERANCE })
-        for (const pathology of quality.pathologies) {
-          const code =
-            pathology.code === 'duplicate-corners'
-              ? 'member-corners-duplicate'
-              : pathology.code === 'degenerate-area'
-                ? 'member-corners-degenerate'
-                : pathology.code === 'self-intersecting'
-                  ? 'member-corners-self-intersecting'
-                  : pathology.code === 'extreme-corner-angle'
-                    ? 'member-corners-extreme-angle'
-                    : 'member-corners-extreme-edge-ratio'
-          add(
-            code,
-            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 ${pathology.message}`,
-            pathology.severity,
-            member.id,
-          )
-        }
-        // 已经报了重复 / 零面积 / 自交时，平面度在退化几何上没有意义，不再叠加。
-        if (!quality.fatal && corners.length === 4) {
-          // 共面性只对四角面有意义：三点自然共面（三角壳的 DKT 弯曲按三结点平面
-          // 建立局部系，不存在"翘曲被抹平"这件事）。
-          //
-          // 判据是**方向余弦** `|e1·e3|`（与 femrs `shell4.rs`、派生同一公式），
-          // 不再用离面距离：距离与余弦量纲不同，且会随板尺寸缩放（旧口径
-          // `max(1e-6, 1e-6·√(2A))` 在 1 m 板上比 1e-9 余弦宽三四个数量级）。
-          const planarity = quality.planarity
-          if (planarity !== undefined) {
-            const purePlate = surfaceBehavior === 'plate' || surfaceBehavior === 'membrane'
-            const projector = !purePlate
-            if (surfacePlanarityExceedsSolverTolerance(planarity)) {
-              add(
-                'member-corners-non-planar',
-                `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 不共面：` +
-                  `${describeSurfacePlanarity(planarity)} > ` +
-                  `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)}` +
-                  (projector
-                    ? '（壳 warning 阈值，与派生 / femrs 纯板膜同口径）。' +
-                      (surfaceBehavior === 'none'
-                        ? '只导荷面不派生单元，但导荷的四条边与 45° 屈服线按角点投影到同一平面，' +
-                          '翘曲会让分配只是近似。请把四个角点放到同一工作平面。'
-                        : 'femrs 的平壳按对角线叉积定法向、把结点投影到自己的局部平面，翘曲会被抹平；' +
-                          '这是近似，不是曲面壳。若有意为之请确认建模假定，否则修正角点。')
-                    : '（纯板 / 纯膜上限，femrs 报 [INCLINED_SURFACE_NOT_SUPPORTED]）。' +
-                      '纯板 / 纯膜的方向约束按面法向定义，翘曲面没有单一法向，派生会报 ' +
-                      'surface-warped-unsupported；它们也不会像完整壳那样投影。' +
-                      '请改用 shell 或细分网格。'),
-                projector ? 'warning' : 'error',
-                member.id,
-              )
-            } else if (
-              purePlate &&
-              surfacePlanarityExceedsModelingTolerance(planarity)
-            ) {
-              // 建模标准（5e-10）更严：既有模型在 (5e-10, 1e-9] 内仍可求解，
-              // 但新建 / 改角点会在编辑入口被拒；这里提示同一标准，不阻断打开。
-              add(
-                'member-corners-non-planar',
-                `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 不共面：` +
-                  `${describeSurfacePlanarity(planarity)} 超过建模容差 ` +
-                  `${SURFACE_MODELING_PLANARITY_TOLERANCE.toExponential(0)}，但在派生 / 内核容差 ` +
-                  `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)} 之内：既有模型仍可打开、可求解；` +
-                  '新建或改角点会被编辑入口拒绝。请把四个角点放到同一工作平面上。',
-                'warning',
-                member.id,
-              )
-            }
-          }
-        }
+        checkSurfaceGeometryQuality(member.id, member.kind, corners, surfaceBehavior, add)
       }
     } else if (member.corners !== undefined) {
       add(
@@ -5167,839 +6060,51 @@ export function validateProjectDocument(
   // ── 孤立结点：点画锚点的形状与重复/被端点取代提示 ─────────────────
   checkIsolatedNodes(rawIsolatedNodes, members, add)
 
-  // ── 工况：类型 / 专属参数 / 荷载引用 / 续算合法性 ─────────────────
-  // 规则编号对应 ADR-0024 §1 与 §3（任务书里的 R1–R5）。
-  /** 工况名 → 工况；重名已由 case-name-duplicate 报过，这里取第一条。 */
-  const caseByName = new Map<string, DocumentLoadCase>()
-  for (const loadCase of loadCases) {
-    const name: unknown = loadCase['name']
-    if (typeof name !== 'string' || name.length === 0 || caseByName.has(name)) continue
-    caseByName.set(name, loadCase)
-  }
-
-  for (const loadCase of loadCases) {
-    const rawName: unknown = loadCase['name']
-    const name = typeof rawName === 'string' && rawName.length > 0 ? rawName : '(未命名工况)'
-    const caseLabel = `荷载工况 ${JSON.stringify(name)}`
-    const subject: string = name
-
-    // ── R1：类型白名单；NOT_IMPLEMENTED 类型保存允许、分析拒绝 ──────
-    const type: unknown = loadCase['type']
-    if (!includesValue(CASE_TYPES, type)) {
-      add(
-        'case-type-unknown',
-        `${caseLabel} 的类型 ${describeValue(type)} 不被本程序识别；` +
-          `可用类型：${CASE_TYPES.join(' / ')}。请升级程序或修正该值。`,
-        'error',
-        subject,
-      )
-      continue
-    }
-    if (isNotImplementedCaseType(type)) {
-      add(
-        'case-type-not-implemented',
-        `${caseLabel} 的类型 ${type}（${CASE_TYPE_LABELS[type]}）已声明但**尚未实现**：` +
-          '文档可以保存与打开，但运行分析时会被 `validateForAnalysis` 拒绝。' +
-          '请不要用它出正式结果——把"没实现"静默当成静力算，是最危险的一类错误。',
-        'warning',
-        subject,
-      )
-    }
-
-    // ── spec：存在、判别式一致，然后按类型逐项检查（R4 / R5） ───────
-    const rawSpec: unknown = loadCase['spec']
-    if (!isRecord(rawSpec)) {
-      add(
-        'case-spec-missing',
-        `${caseLabel} 缺少 spec（${type} 的专属参数）；每种工况类型都有必填参数，` +
-          '请按该类型的 spec 补齐（例如 modal 需要 numModes / method，质量源 massSourceName 可选）。',
-        'error',
-        subject,
-      )
-    } else if (rawSpec['type'] !== type) {
-      add(
-        'case-spec-type-mismatch',
-        `${caseLabel} 的类型是 ${type}，但 spec.type 是 ${describeValue(rawSpec['type'])}；` +
-          '两处必须一致——工况类型决定求解路径，spec.type 决定读哪些参数，不一致时无法判断该信哪个。',
-        'error',
-        subject,
-      )
-    } else {
-      checkCaseSpec(
-        loadCase,
-        rawSpec,
-        caseLabel,
-        subject,
-        caseByName,
-        massSourceNames,
-        responseSpectrumById,
-        add,
-      )
-    }
-
-    // ── 荷载样式引用（名字） ───────────────────────────────────────
-    let refCount = 0
-    const rawLoads: unknown = loadCase['loads']
-    if (rawLoads !== undefined) {
-      if (!Array.isArray(rawLoads)) {
-        add(
-          'document-malformed',
-          `${caseLabel} 的 loads 必须是数组（实际 ${describeValue(rawLoads)}）：` +
-            '每项是 { pattern: 样式名, factor?: 系数 }；已跳过引用检查。',
-          'error',
-          subject,
-        )
-      } else {
-        refCount = rawLoads.length
-        const seenPatterns = new Set<string>()
-        for (const [index, ref] of rawLoads.entries()) {
-          checkCaseLoadRef(ref, `${caseLabel} 的 loads[${index}]`, subject, patternIdByName, add)
-          if (isRecord(ref) && typeof ref['pattern'] === 'string') {
-            if (seenPatterns.has(ref['pattern'])) {
-              add(
-                'case-pattern-duplicate',
-                `${caseLabel} 重复引用样式 ${JSON.stringify(ref['pattern'])}；` +
-                  '同一工况里同一批荷载会被**静默相加**，请合并成一条引用（系数相加）或删掉多余的一条。',
-                'error',
-                subject,
-              )
-            }
-            seenPatterns.add(ref['pattern'])
-          }
-        }
-      }
-    }
-
-    // 约束应变（温度 / 应变）与外力**跨样式**混在同一工况：结果会线性叠加，
-    // 允许，但必须明说。同一样式内的混用由 checkLoads 的
-    // pattern-temperature-mixed-with-forces / pattern-strain-mixed-with-forces 报告。
-    if (Array.isArray(rawLoads) && rawLoads.length > 0) {
-      const temperaturePatterns: string[] = []
-      const strainPatterns: string[] = []
-      const externalPatterns: string[] = []
-      for (const ref of rawLoads) {
-        if (!isRecord(ref) || typeof ref['pattern'] !== 'string') continue
-        const patternName = ref['pattern']
-        const patternId = patternIdByName.get(patternName)
-        if (patternId === undefined) continue
-        const kinds = patternLoadKinds.get(patternId)
-        if (kinds === undefined) continue
-        if (kinds.temperature) temperaturePatterns.push(patternName)
-        else if (kinds.strain) strainPatterns.push(patternName)
-        else if (kinds.external) externalPatterns.push(patternName)
-      }
-      if (temperaturePatterns.length > 0 && externalPatterns.length > 0) {
-        add(
-          'case-temperature-mixed-with-forces',
-          `${caseLabel} 同时引用了含温度荷载的样式（${temperaturePatterns.join('、')}）与` +
-            `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
-            '结果会同时包含温度效应与外力（线性叠加）。这通常是合法的组合，' +
-            '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
-          'warning',
-          subject,
-        )
-      }
-      if (strainPatterns.length > 0 && externalPatterns.length > 0) {
-        add(
-          'case-strain-mixed-with-forces',
-          `${caseLabel} 同时引用了含应变荷载的样式（${strainPatterns.join('、')}）与` +
-            `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
-            '结果会同时包含初始应变（预应力）与外力（线性叠加）。这通常是合法的组合，' +
-            '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
-          'warning',
-          subject,
-        )
-      }
-    }
-
-    // v3 的工况字段（timeSeries 除外）出现在 v4 文档里：旧字段不会参与派生。
-    const legacyFields = ['patterns', 'kind', 'gravity'].filter((field) => field in loadCase)
-    if (legacyFields.length > 0) {
-      add(
-        'loadcase-legacy-field',
-        `${caseLabel} 仍带有 v3 的 ${legacyFields.join(' / ')} 字段；v4 的工况只引用样式名（loads），` +
-          '荷载、种类与自重系数都在荷载样式上。这些旧字段**不会**参与派生；' +
-          '请把 patterns 改写成 loads: [{ pattern: 样式名, factor }]，并删除 kind / gravity。',
-        'warning',
-        subject,
-      )
-    }
-
-    // ── 时程输入（legacy 内联 vs 新「样式 + 函数」） ─────────────────
-    const rawTimeSeries: unknown = isRecord(rawSpec) ? rawSpec['loads'] : undefined
-    const timeSeriesCount =
-      type === 'time-history'
-        ? checkDocumentTimeSeries(rawTimeSeries, caseLabel, subject, memberById, add)
-        : 0
-    // 地面运动也是激励（ADR-0026 §②）：只有它、没有结点力时程是合法的地震工况。
-    // 这里只判"声明了没有"；合法性由 checkDocumentGroundMotion 报自己的码。
-    const declaredGroundMotion =
-      type === 'time-history' && isRecord(rawSpec) && rawSpec['groundMotion'] !== undefined
-    // 新式输入：`timeHistoryLoads` + `groundMotionFunction`（SAP2000 风格）。
-    // 与 legacy 字段**互斥**：同时给会被双倍施加，结果直接错——必须显式拒绝。
-    const functionInputs =
-      type === 'time-history' && isRecord(rawSpec)
-        ? checkTimeHistoryFunctionInputs(
-            rawSpec,
-            caseLabel,
-            subject,
-            patternByName,
-            timeFunctionByName,
-            add,
-          )
-        : undefined
-    const declaredFunctionLoads = (functionInputs?.loadCount ?? 0) > 0
-    const declaredFunctionGroundMotion = functionInputs?.groundMotionDeclared === true
-    if (
-      type === 'time-history' &&
-      refCount === 0 &&
-      timeSeriesCount === 0 &&
-      !declaredGroundMotion &&
-      !declaredFunctionLoads &&
-      !declaredFunctionGroundMotion
-    ) {
-      add(
-        'case-loads-empty',
-        `${caseLabel} 是时程工况，但没有任何激励：既没有「样式 + 时程函数」的时程荷载` +
-          '（spec.timeHistoryLoads）、也没有地面加速度函数（spec.groundMotionFunction）；' +
-          'legacy 的 spec.loads / spec.groundMotion 也没有给。' +
-          '没有外载就解不出时程响应（自由振动或全零）。请至少给一条激励。',
-        'error',
-        subject,
-      )
-    }
-    if (
-      type === 'time-history' &&
-      refCount > 0 &&
-      (timeSeriesCount > 0 ||
-        declaredGroundMotion ||
-        declaredFunctionLoads ||
-        declaredFunctionGroundMotion)
-    ) {
-      add(
-        'case-patterns-in-time-history',
-        `${caseLabel} 同时给了静态样式引用（loads）与时程输入` +
-          '（spec.loads / spec.groundMotion / spec.timeHistoryLoads / spec.groundMotionFunction）：' +
-          '时程分析只按时间序列激励施加，静态样式展开出的荷载会被**忽略**' +
-          '（不叠加、也不报错）。请删除 loads——新式时程荷载通过 spec.timeHistoryLoads 引用样式。',
-        'warning',
-        subject,
-      )
-    }
-    if (
-      (type === 'linear-static' || type === 'nonlinear-static') &&
-      refCount === 0
-    ) {
-      add(
-        'case-loads-empty',
-        `${caseLabel} 没有引用任何荷载样式（loads 为空）；空工况算出来是零，` +
-          '却会以"已求解"的身份出现在结果里。要么删除该工况，要么补上参与计算的样式。',
-        'error',
-        subject,
-      )
-    }
-
-      // ── 施工阶段与其它分析主体共存 / 刚性隔板：v4 仍显式拒绝 ─────────
-    // 阶段语义只对线性逐阶段求解成立；把 staged-construction 与非线性 / 特征值
-    // 工况混在同一模型里，没有"先施工再模态"这种可解释的结果。
-    if (type === 'staged-construction') {
-      for (const otherType of [
-        'nonlinear-static',
-        'modal',
-        'buckling',
-        'time-history',
-        'response-spectrum',
-      ] as const) {
-        if (declaredCaseTypes.has(otherType)) {
-          add(
-            'stage-analysis-type-unsupported',
-            `${caseLabel} 是施工阶段工况，但文档里还有 ${otherType} 工况；` +
-              '施工阶段是"整份文档只做阶段分析"的分析主体（非线性阶段由内核 staged 入口推进），' +
-              '与其它分析主体混在同一个模型里，结果归属无法解释。' +
-              '请把分析分开做，或删除其中一类工况。',
-            'error',
-            subject,
-          )
-          break
-        }
-      }
-    }
-
-  // ── R2 / R3：初始条件与续算合法性 ──────────────────────────────
-    checkCaseContinuation(loadCase, caseLabel, subject, caseByName, add)
-
-    // ── 施工阶段工况的阶段序列 ─────────────────────────────────────
-    if (type === 'staged-construction') {
-      checkStagedConstructionCase(
-        loadCase,
-        caseLabel,
-        subject,
-        memberById,
-        groupByIdForStages,
-        memberIdsByGroup,
-        linkIdsByGroup,
-        add,
-      )
-    }
-  }
-
-  // ── R2：续算成环（环上每条工况各报一次，便于逐个修） ───────────────
-  reportContinuationCycles(loadCases, caseByName, add)
-
-  // ── 自重 → 材料密度 ─────────────────────────────────────────────
-  // 内核在 density 缺失时把自重当 0（`Frame3D` 的默认密度就是 0），
-  // 结果会"看起来正常"却整体偏小。文档层能查出来，就必须在这里拦下。
-  if (selfWeightPatterns.length > 0) {
-    // 消息里同时点名"哪个工况引用了它"：v2 的自重系数在样式上，只说样式名，
-    // 用户还得自己翻工况才能确认它到底参不参与计算。
-    const gravityLabels = selfWeightPatterns
-      .map((pattern) => {
-        const cases = referencingCaseNames.get(pattern.id) ?? []
-        return (
-          `${formatScalar(pattern.name)}（selfWeightMultiplier=${formatScalar(pattern.selfWeightMultiplier)}` +
-          `${cases.length > 0 ? `，被工况 ${cases.join('、')} 引用` : ''}）`
-        )
-      })
-      .join('、')
-    const checkedMaterials = new Set<number>()
-    for (const member of members) {
-      // 只导荷的面不派生单元、不产生自重，不需要 density（它的自重若需要请显式写面荷载）。
-      if (isLoadOnlyDocumentMember(member)) continue
-      if (member.materialId === undefined || checkedMaterials.has(member.materialId)) continue
-      checkedMaterials.add(member.materialId)
+  checkLoadCasesCombinationsAndGravity(
+    loadCases,
+    loadCombinations,
+    declaredCaseTypes,
+    patternIdByName,
+    patternByName,
+    patternLoadKinds,
+    timeFunctionByName,
+    massSourceNames,
+    responseSpectrumById,
+    memberById,
+    memberById,
+    groupByIdForStages,
+    memberIdsByGroup,
+    linkIdsByGroup,
+    selfWeightPatterns,
+    referencingCaseNames,
+    members,
+    (member) => {
+      if (isLoadOnlyDocumentMember(member) || member.materialId === undefined) return []
       const material = materialById.get(member.materialId)
-      // 悬空材料引用已由 material-missing 报告；非法 density 已由
-      // material-density-invalid 报告，这里只查"缺失"这一种。
-      if (!material || material.density !== undefined) continue
-      add(
-        'gravity-without-density',
-        `荷载样式 ${gravityLabels} 启用了自重（selfWeightMultiplier ≠ 0），` +
-          `但被构件引用的材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）缺少 density；` +
-          '派生后自重将为 0，而结果看起来正常。' +
-          '请补上质量密度（kg/m³），或把不施加自重的样式 selfWeightMultiplier 置 0。',
-        'error',
-        material.id,
-      )
-    }
-  }
-
-  // ── 组合：种类、系数、跨类型规则（ADR-0024 §4，R6） ──────────────
-  for (const [index, combination] of loadCombinations.entries()) {
-    const combinationName =
-      typeof combination.name === 'string' && combination.name.length > 0
-        ? combination.name
-        : `loadCombinations[${index}]`
-    const label = `荷载组合 ${JSON.stringify(combinationName)}`
-    const subject: string = combinationName
-
-    if (!includesValue(COMBINATION_KINDS, combination.kind)) {
-      add(
-        'combination-kind-unknown',
-        `${label} 的种类 ${describeValue(combination.kind)} 不被本程序识别；` +
-          `可用值：${COMBINATION_KINDS.join(' / ')}。` +
-          'v4 的组合种类是**数学**种类（怎么叠加），不是规范的"基本 / 标准"分类。',
-        'error',
-        subject,
-      )
-    }
-
-    // 规范类别（`category`）：可选（缺省 = 未分类），但**给了就必须是白名单值**。
-    // 之前只在编辑入口拒绝未知值，手改的坏文档能直接打开——文档层必须自己兜住。
-    const category: unknown = combination.category
-    if (category !== undefined) {
-      if (!isCombinationCategory(category)) {
-        add(
-          'combination-category-unknown',
-          `${label} 的规范类别 ${describeValue(category)} 不被本程序识别；` +
-            `可用值：${COMBINATION_CATEGORIES.join(' / ')}（或省略表示未分类）。` +
-            '规范类别与叠加方式是两件事：前者是"基本/标准/准永久"，后者是"怎么相加"。',
-          'error',
-          subject,
-        )
-      }
-    }
-    // 缺省**不报问题**：未分类是合法状态（用户自定义的组合未必对应任何规范组合）。
-    // 只要求"给了就必须合法"——这样坏文档被拦住，而正常文档不产生噪声。
-
-    const factors: unknown = combination.factors
-    if (!isRecord(factors)) {
-      add(
-        'combination-factors-malformed',
-        `${label} 的 factors 必须是"工况名 → 系数"的对象（实际 ${describeValue(factors)}）；` +
-          '至少一项，否则组合算出来是零。',
-        'error',
-        subject,
-      )
-      continue
-    }
-    const entries = Object.entries(factors)
-    if (entries.length === 0) {
-      add(
-        'combination-factors-empty',
-        `${label} 的 factors 是空对象；空组合会在结果里静默消失（或以全零出现）。` +
-          '请至少给一条工况，或删除该组合。',
-        'error',
-        subject,
-      )
-    }
-    for (const [caseName, factor] of entries) {
-      const referenced = caseByName.get(caseName)
-      if (referenced === undefined) {
-        add(
-          'combination-case-missing',
-          `${label} 引用了不存在的荷载工况 ${JSON.stringify(caseName)}；` +
-            `组合按工况名绑定，现有可能的工况：${
-              [...caseByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'
-            }。请修正或删除该项。`,
-          'error',
-          subject,
-        )
-        continue
-      }
-      if (!isFiniteNumber(factor)) {
-        add(
-          'combination-factor-invalid',
-          `${label} 对工况 ${JSON.stringify(caseName)} 的系数 ${describeValue(factor)} 不是有限数值；` +
-            'NaN / Infinity 会让整条组合结果失效。',
-          'error',
-          subject,
-        )
-      }
-
-      // R6：组合种类与工况类型的兼容性。
-      //  - linear-add 引用非线性 / 时程 → **error**（叠加在物理上无效，必须串联）；
-      //  - srss 只能引用模态 / 反应谱结果。
-      const referencedType = referenced.type
-      if (
-        combination.kind === 'linear-add' &&
-        (referencedType === 'nonlinear-static' || referencedType === 'time-history')
-      ) {
-        add(
-          'combination-linear-add-nonlinear',
-          `${label} 是 linear-add（线性叠加），但引用了${CASE_TYPE_LABELS[referencedType]}工况 ` +
-            `${JSON.stringify(caseName)}；非线性 / 时程结果不能按系数叠加——叠加在物理上无效。` +
-            '请改用 envelope / absolute-add 取包络，或把两个工况改写成串联（continuesFrom）。',
-          'error',
-          subject,
-        )
-      }
-      if (
-        combination.kind === 'srss' &&
-        referencedType !== 'modal' &&
-        referencedType !== 'response-spectrum'
-      ) {
-        add(
-          'combination-srss-non-conservative',
-          `${label} 是 srss（平方和开方），但引用了${CASE_TYPE_LABELS[referencedType]}工况 ` +
-            `${JSON.stringify(caseName)}；srss 只对模态 / 反应谱结果有意义，` +
-            '对静力工况取平方和会得到没有物理意义的数。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。',
-          'error',
-          subject,
-        )
-      }
-    }
-  }
-
-  // ── 分组：父引用、成环、种类与 attributes ───────────────────────
-  // 项目声明了但当前 profile 没装的插件：用于把"该装配谁"写进分组种类的降级提示。
-  const missingSpecializations = specializations.filter(
-    (id) => !registries.specializations.has(id),
+      return material === undefined ? [] : [material]
+    },
+    add,
   )
-  const groupById = new Map<number, Group>()
-  for (const group of groups) {
-    groupById.set(group.id, group)
-    if (group.parentId !== undefined && !groupIds.has(group.parentId)) {
-      add(
-        'group-parent-missing',
-        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的父分组 ${formatScalar(group.parentId)} 不存在；` +
-          '模型树的层级无法建立，请修正 parentId。',
-        'error',
-        group.id,
-      )
-    }
-    if (group.order !== undefined && !isFiniteNumber(group.order)) {
-      add(
-        'group-order-invalid',
-        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的排序值 order=${describeValue(group.order)} 必须是有限数值；` +
-          'NaN 会让模型树排序不可预测。',
-        'error',
-        group.id,
-      )
-    }
 
-    const spec = registries.specializations.findGroupKind(group.kind)
-    // `membership` 是 ADR-0035 引入的可选字段：缺省 = resolved（旧文档行为），
-    // 非法值必须是 error——按 `kind` 猜一套语义会把显式编组当成特化分组。
-    const membership: unknown = group.membership
-    if (membership !== undefined && !isGroupMembership(membership)) {
-      add(
-        'group-membership-invalid',
-        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 membership=${describeValue(membership)} 非法：` +
-          '只接受 explicit（用户显式选择集）或 resolved（成员由特化规则派生）；' +
-          '省略 = resolved（旧文档行为）。' +
-          '非法值会让"成员到底存在哪里"产生两种解释。',
-        'error',
-        group.id,
-      )
-    }
-    // 节点成员（P7.4）：按坐标引用，只允许 explicit 组；悬空只报 warning。
-    if (group.nodeRefs !== undefined) {
-      checkGroupNodeRefs(group, membership, derivedNodeKeys, add)
-    }
-    if (membership === 'explicit') {
-      // 显式编组是**用户定义的构件集合**：`kind` 只是自由标签，不要求任何特化
-      // 注册，也没有 attributes 的字段语义可校验（ADR-0035 D1/D3）。若在这里
-      // 继续要求 group-kind-unknown / attributes schema，通用编组就必须先装一个
-      // 只有标签意义的特化，等于把通用层重新绑回特化轴。
-      //
-      // 但 `attributes` 的**形状**仍必须在文档契约内（对象）：它是必填字段，
-      // null / 数组 / 标量会让客户端"原样显示 attributes"时读到不是键值对的东西。
-      if (!isRecord(group.attributes)) {
-        add(
-          'group-attributes-invalid',
-          `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes ` +
-            `必须是对象（可空），实际 ${describeValue(group.attributes)}；` +
-            '通用层不解释它的字段，但必须能原样存取。',
-          'error',
-          group.id,
-        )
-      } else if (group.attributes['color'] !== undefined) {
-        // 显示颜色（P7.3）：`attributes.color` 是通用层**唯一**解释的键，契约只有
-        // 一条——`#rrggbb`。非法值不能静默忽略：界面会拿它去画组色块 / 按组着色，
-        // 一个坏字符串（`red`、`#abc`、`#40ff`）会让"这个组的颜色"变成两类解释
-        // （读函数按缺失处理、肉眼以为是颜色）。所以 here 报 error，而不是 warning。
-        const color: unknown = group.attributes['color']
-        if (!isGroupColor(color)) {
-          add(
-            'group-color-invalid',
-            `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes.color=` +
-              `${describeValue(color)} 非法：必须是 6 位十六进制的 \`#rrggbb\`（大小写均可，例如 ` +
-              '`#rrggbb` 形式）。3 位缩写 / 带 alpha 的 8 位 / 颜色名都不接受——它们会让同一份文档里的' +
-              '颜色有两种序列化。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果；' +
-              '请修正颜色或删除该键（删除 = 该组不参与按组着色）。',
-            'error',
-            group.id,
-          )
-        }
-      }
-    } else if (!spec) {
-      const known = registries.specializations.groupKinds().map((kind) => kind.kind)
-      add(
-        'group-kind-unknown',
-        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的分组种类 \`${formatScalar(group.kind)}\` 未在当前 profile 注册；` +
-          '无法解析它的成员，也无法解释 attributes。' +
-          '需要装配提供该种类分组的特化插件' +
-          `${
-            missingSpecializations.length > 0
-              ? `（项目声明但未装配：${missingSpecializations.join('、')}）`
-              : '（项目未声明提供该种类的特化，请检查装配或项目声明）'
-          }；` +
-          (known.length > 0 ? `当前已装配的分组种类：${known.join('、')}。` : '当前未装配任何分组种类。') +
-          '数据本身仍可只读查看，不会丢失。',
-        'warning',
-        group.id,
-      )
-    } else {
-      // 只校验已注册的种类：未注册时连字段含义都不知道，报降级就够（上一分支）。
-      // 不设 `additionalProperties: false`：旧插件读新文档时应保留未声明字段并报告，
-      // 而不是因为多了一个字段就拒绝打开（ADR-0017 §五 的降级语义）。
-      const attributeSpec: ValueSpec = { type: 'object', properties: spec.attributes }
-      const result = validateValue(attributeSpec, group.attributes)
-      if (!result.ok) {
-        // validateValue 的根路径固定叫“参数”；这里根是 attributes，换掉更可读。
-        const details = result.issues.map((issue) => issue.replace(/^参数/, 'attributes'))
-        add(
-          'group-attributes-invalid',
-          `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes 不符合分组种类` +
-            ` \`${formatScalar(group.kind)}\`（${formatScalar(spec.label)}）的声明：${details.join('；')}。` +
-            '请修正属性值，或让特化插件补上字段说明。',
-          'error',
-          group.id,
-        )
-      }
-    }
-  }
+  checkGroupsAndEntityGroupIds(
+    groups,
+    groupIds,
+    specializations,
+    registries,
+    derivedNodeKeys,
+    members,
+    links,
+    add,
+  )
 
-  // 父链成环：模型树无法展开，且遍历会死循环；每个环只报一次。
-  const reportedCycles = new Set<number>()
-  for (const group of groups) {
-    const path: number[] = []
-    const onPath = new Set<number>()
-    let current: Group | undefined = group
-    while (current) {
-      if (onPath.has(current.id)) {
-        const cycle = path.slice(path.indexOf(current.id))
-        for (const id of cycle) {
-          if (reportedCycles.has(id)) continue
-          reportedCycles.add(id)
-          add(
-            'group-parent-cycle',
-            `分组 ${formatScalar(id)} 的 parentId 父链成环（${[...cycle, current.id].map(formatScalar).join(' → ')}）；` +
-              '模型树无法展开，请修正 parentId。',
-            'error',
-            id,
-          )
-        }
-        break
-      }
-      onPath.add(current.id)
-      path.push(current.id)
-      current = current.parentId === undefined ? undefined : groupById.get(current.parentId)
-    }
-  }
-
-  // ── 构件的通用编组成员引用（ADR-0035）────────────────────────────
-  //
-  // 成员关系**只存构件这一侧**（`DocumentMember.groupIds`）：组里没有 memberIds
-  // 镜像，所以这里的悬空检查是唯一的兜底——删组、手改文档、跨版本合并都可能
-  // 留下指向不存在 / 特化分组的引用。
-  //
-  // 为什么要求"去重 + 升序"：与 store 写入路径同一口径。同一个成员集合若允许
-  // 两种顺序，`JSON.stringify` 会得到两份不同的文档，逐位比较 / 撤销记账 /
-  // diff 会把"等价的组"看成改动过。
-  for (const member of members) {
-    const raw: unknown = member.groupIds
-    if (raw === undefined) continue
-    const label = `构件 ${formatScalar(member.id)}`
-    if (!Array.isArray(raw)) {
-      add(
-        'member-group-ids-invalid',
-        `${label} 的 groupIds=${describeValue(raw)} 非法：必须是通用编组 id 的正整数数组；` +
-          '省略 = 不属于任何通用编组。',
-        'error',
-        member.id,
-      )
-      continue
-    }
-    const ids: number[] = []
-    let broken = false
-    for (const [index, candidate] of raw.entries()) {
-      if (
-        typeof candidate !== 'number' ||
-        !Number.isInteger(candidate) ||
-        candidate <= 0
-      ) {
-        add(
-          'member-group-ids-invalid',
-          `${label} 的 groupIds[${index}]=${describeValue(candidate)} 不是正整数：` +
-            '编组 id 是文档内唯一的正整数，0 / 负数 / 小数 / 字符串都无法定位到组。',
-          'error',
-          member.id,
-        )
-        broken = true
-        continue
-      }
-      if (ids.includes(candidate)) {
-        add(
-          'member-group-ids-duplicate',
-          `${label} 的 groupIds 里编组 ${candidate} 出现了不止一次：` +
-            '成员关系是集合，重复项会让"组里有几根"被数两次。',
-          'error',
-          member.id,
-        )
-        broken = true
-        continue
-      }
-      ids.push(candidate)
-    }
-    if (broken) continue
-    const sorted = [...ids].sort((a, b) => a - b)
-    if (sorted.some((id, index) => id !== ids[index])) {
-      add(
-        'member-group-ids-unsorted',
-        `${label} 的 groupIds 未按升序排列（${ids.join(', ')}）：` +
-          '写入路径会归一成升序，手改 / 外部工具写出的非规范顺序会让等价模型出现两种 JSON。' +
-          `请写成 ${sorted.join(', ')}。`,
-        'error',
-        member.id,
-      )
-      // 顺序不影响引用检查：继续报悬空比只报顺序更有用。
-    }
-    for (const groupId of ids) {
-      const group = groupById.get(groupId)
-      if (group === undefined) {
-        add(
-          'member-group-missing',
-          `${label} 引用了不存在的通用编组 ${groupId}：` +
-            '可能在删组时没有清掉成员的 groupIds（store.removeGroup 会自动清理），' +
-            '或文档被手工改过。请把该 id 从 groupIds 移除，或重建这个组。',
-          'error',
-          member.id,
-        )
-        continue
-      }
-      if (group.membership !== 'explicit') {
-        add(
-          'member-group-not-explicit',
-          `${label} 引用了分组 ${groupId}（${formatScalar(group.name)}），但该组的 ` +
-            `membership=${describeValue(group.membership)}（缺省 = resolved，成员由特化规则派生）；` +
-            '显式成员只能挂到 membership: explicit 的通用编组。请改用通用编组，' +
-            '或删除这个引用。',
-          'error',
-          member.id,
-        )
-      }
-    }
-  }
-
-  // ── 连接的通用编组成员引用（P7.4）──────────────────────────────
-  //
-  // 与构件完全同构（挂对象侧、去重升序、指向 explicit 组）。独立一节而不是把
-  // 构件的循环泛化：两边的标签、空数组口径与错误码不同，合在一起会让"报的是
-  // 构件还是连接"只能靠字符串判断。
-  for (const link of links) {
-    const raw: unknown = link.groupIds
-    if (raw === undefined) continue
-    const label = `连接 ${formatScalar(link.id)}`
-    if (!Array.isArray(raw)) {
-      add(
-        'link-group-ids-invalid',
-        `${label} 的 groupIds=${describeValue(raw)} 非法：必须是通用编组 id 的正整数数组；` +
-          '省略 = 不属于任何通用编组。',
-        'error',
-        link.id,
-      )
-      continue
-    }
-    const ids: number[] = []
-    let broken = false
-    for (const [index, candidate] of raw.entries()) {
-      if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
-        add(
-          'link-group-ids-invalid',
-          `${label} 的 groupIds[${index}]=${describeValue(candidate)} 不是正整数：` +
-            '编组 id 是文档内唯一的正整数，0 / 负数 / 小数 / 字符串都无法定位到组。',
-          'error',
-          link.id,
-        )
-        broken = true
-        continue
-      }
-      if (ids.includes(candidate)) {
-        add(
-          'link-group-ids-duplicate',
-          `${label} 的 groupIds 里编组 ${candidate} 出现了不止一次：` +
-            '成员关系是集合，重复项会让"组里有几条连接"被数两次。',
-          'error',
-          link.id,
-        )
-        broken = true
-        continue
-      }
-      ids.push(candidate)
-    }
-    if (broken) continue
-    const sorted = [...ids].sort((a, b) => a - b)
-    if (sorted.some((id, index) => id !== ids[index])) {
-      add(
-        'link-group-ids-unsorted',
-        `${label} 的 groupIds 未按升序排列（${ids.join(', ')}）：` +
-          '写入路径会归一成升序，手改 / 外部工具写出的非规范顺序会让等价模型出现两种 JSON。' +
-          `请写成 ${sorted.join(', ')}。`,
-        'error',
-        link.id,
-      )
-    }
-    for (const groupId of ids) {
-      const group = groupById.get(groupId)
-      if (group === undefined) {
-        add(
-          'link-group-missing',
-          `${label} 引用了不存在的通用编组 ${groupId}：` +
-            '可能在删组时没有清掉连接的 groupIds（store.removeGroup 会自动清理），' +
-            '或文档被手工改过。请把该 id 从 groupIds 移除，或重建这个组。',
-          'error',
-          link.id,
-        )
-        continue
-      }
-      if (group.membership !== 'explicit') {
-        add(
-          'link-group-not-explicit',
-          `${label} 引用了分组 ${groupId}（${formatScalar(group.name)}），但该组的 ` +
-            `membership=${describeValue(group.membership)}（缺省 = resolved，成员由特化规则派生）；` +
-            '显式成员只能挂到 membership: explicit 的通用编组。请改用通用编组，' +
-            '或删除这个引用。',
-          'error',
-          link.id,
-        )
-      }
-    }
-  }
-
-  // ── 项目声明的特化是否已装配 ────────────────────────────────────
-  for (const id of specializations) {
-    if (registries.specializations.has(id)) continue
-    add(
-      'specialization-missing',
-      `项目声明需要特化 \`${formatScalar(id)}\`，当前 profile 未装配；` +
-        '该特化提供的分组种类、荷载生成与指标将不可用。' +
-        '项目可按只读方式打开（数据不会丢失）；请装配对应特化插件后重新打开以完整解析。',
-      'warning',
-      id,
-    )
-  }
-
-  // ── 分析设置：只剩**与具体分析无关**的公共设置（ADR-0024 §1） ──────
-  // 分析类型、阶数、谱、积分参数都随工况走（见上面的 checkCaseSpec）；
-  // 这里只剩离散化与分析假定。
-  if (discretization !== undefined) {
-    // v5 已删除模型级 `segmentsPerMember`（构件细分将来是构件级设置）。残留该键
-    // 说明文档由旧版本写出 / 手改：它**不生效**，必须显式说明，不能让它看起来
-    // 在起作用——"有字段但不生效"是比不支持更危险的状态。
-    if (Object.hasOwn(discretization, 'segmentsPerMember')) {
-      add(
-        'analysis-segments-per-member-removed',
-        `离散化设置 segmentsPerMember=${describeValue(discretization['segmentsPerMember'])} ` +
-          '已从 v5 删除：构件细分将是**构件级**设置（后续任务实现），模型级字段既不生效、' +
-          '也不参与派生或 inputHash。请删除该键。',
-        'warning',
-        'analysisConfig.discretization.segmentsPerMember',
-      )
-    }
-    const shellTargetSize = discretization['shellTargetSize']
-    if (
-      shellTargetSize !== undefined &&
-      (!isFiniteNumber(shellTargetSize) || shellTargetSize <= 0)
-    ) {
-      add(
-        'analysis-shell-size-invalid',
-        `离散化设置 shellTargetSize=${describeValue(shellTargetSize)} 必须是正数（米）；` +
-          '网格尺寸直接影响壳的内力，非法值会让结果不可复现。',
-        'error',
-        'analysisConfig.discretization.shellTargetSize',
-      )
-    }
-  }
-  if (analysisConfig !== undefined) {
-    const assumptions = analysisConfig['assumptions']
-    if (isRecord(assumptions) && assumptions['rigidDiaphragm'] === true) {
-      const hasStaged = loadCases.some((loadCase) => loadCase.type === 'staged-construction')
-      if (hasStaged) {
-        add(
-          'stage-with-rigid-diaphragm',
-          '文档既有施工阶段、又开了 analysisConfig.assumptions.rigidDiaphragm；' +
-            '刚性隔板（MPC）只能在楼板浇筑之后生效，活动集必须随阶段变化，' +
-            '而内核当前没有实现它。请关闭 rigidDiaphragm，或删除施工阶段。',
-          'error',
-          'analysisConfig.assumptions.rigidDiaphragm',
-        )
-      }
-    }
-    if (isRecord(assumptions)) {
-      for (const key of ['rigidDiaphragm', 'planeSection', 'slabInplaneStiffness'] as const) {
-        if (typeof assumptions[key] !== 'boolean') {
-          add(
-            'analysis-assumptions-invalid',
-            `分析假定 assumptions.${key}=${describeValue(assumptions[key])} 必须是布尔值；` +
-              '假定是结论的一部分，缺失时无法写进计算书。',
-            'error',
-            `analysisConfig.assumptions.${key}`,
-          )
-        }
-      }
-    }
-  }
+  checkDocumentConfigAndSpecializations(
+    analysisConfig,
+    discretization,
+    loadCases,
+    specializations,
+    registries,
+    add,
+  )
 
   return report()
 }
@@ -7236,7 +7341,12 @@ function checkStagedConstructionCase(
         // 静默忽略它们会让"这一阶段装了这个组"与用户看到的成员数脱节——
         // 所以显式拒绝，并点名组与成员类型计数（用户据此拆组）。
         const linkCount = linkIdsByGroup.get(value)?.length ?? 0
-        const nodeCount = Array.isArray(group.nodeRefs) ? group.nodeRefs.length : 0
+        const rawJointIds = (group as unknown as Readonly<Record<string, unknown>>)['jointIds']
+        const nodeCount = Array.isArray(rawJointIds)
+          ? rawJointIds.length
+          : Array.isArray(group.nodeRefs)
+            ? group.nodeRefs.length
+            : 0
         if (linkCount > 0 || nodeCount > 0) {
           const action = field === 'activateGroups' ? '激活' : '拆除'
           add(
@@ -10035,8 +10145,79 @@ function checkCableSection(
  *
  * @returns `{ ok, issues }`；`ok` 表示没有 error 级问题。
  */
+function memberMaterialInfosV8(
+  member: DocumentMemberV8,
+  materialById: ReadonlyMap<string, StructMaterial>,
+  frameSectionById: ReadonlyMap<string, FrameSection>,
+  surfaceSectionById: ReadonlyMap<string, SurfaceSection>,
+  solidSectionById: ReadonlyMap<string, SolidSection>,
+  cableSectionById: ReadonlyMap<string, CableSection>,
+): readonly LoadMaterialInfo[] {
+  const kind: unknown = member['kind']
+  if (kind === 'link') return []
+  const rawSurface: unknown = member['surface']
+  if (kind === 'surface' && isRecord(rawSurface) && rawSurface['behavior'] === 'none') {
+    return []
+  }
+  const sectionId: unknown = member['sectionId']
+  if (typeof sectionId !== 'string' || sectionId.length === 0) return []
+  const toInfo = (materialId: unknown): LoadMaterialInfo | undefined => {
+    if (typeof materialId !== 'string' || materialId.length === 0) return undefined
+    const mat = materialById.get(materialId)
+    if (mat === undefined) return undefined
+    const elastic: unknown = mat['elastic']
+    return {
+      id: mat.id,
+      name: mat.name,
+      ...(isRecord(elastic) && typeof elastic['alpha'] === 'number'
+        ? { alphaT: elastic['alpha'] }
+        : {}),
+      ...(isRecord(elastic) && typeof elastic['density'] === 'number'
+        ? { density: elastic['density'] }
+        : {}),
+    }
+  }
+  const collectParts = (parts: unknown): readonly LoadMaterialInfo[] => {
+    if (!Array.isArray(parts)) return []
+    const result: LoadMaterialInfo[] = []
+    const seen = new Set<string>()
+    for (const part of parts) {
+      if (!isRecord(part)) continue
+      const matId: unknown = part['materialId']
+      if (typeof matId !== 'string' || seen.has(matId)) continue
+      seen.add(matId)
+      const info = toInfo(matId)
+      if (info !== undefined) result.push(info)
+    }
+    return result
+  }
+  if (kind === 'frame') return collectParts(frameSectionById.get(sectionId)?.parts)
+  if (kind === 'surface') return collectParts(surfaceSectionById.get(sectionId)?.parts)
+  if (kind === 'solid') {
+    const info = toInfo(solidSectionById.get(sectionId)?.materialId)
+    return info === undefined ? [] : [info]
+  }
+  if (isCableKind(kind)) {
+    const info = toInfo(cableSectionById.get(sectionId)?.materialId)
+    return info === undefined ? [] : [info]
+  }
+  return []
+}
+
 export function validateProjectDocumentV8(
   doc: ProjectDocumentV8,
+): DocumentValidationReport {
+  return validateProjectDocumentV8Core(
+    doc,
+    { specializations: new StructSpecializationRegistry() },
+    false,
+  )
+}
+
+function validateProjectDocumentV8Core(
+  doc: ProjectDocumentV8,
+  registries: DocumentRegistries,
+  includeContent: boolean,
 ): DocumentValidationReport {
   const issues: DocumentIssue[] = []
   const add: AddIssue = (code, message, severity, subject) => {
@@ -10094,6 +10275,31 @@ export function validateProjectDocumentV8(
     doc.responseSpectra === undefined
       ? []
       : arrayOf<ResponseSpectrumDef>(doc.responseSpectra, 'responseSpectra', add)
+  const loadCases = includeContent
+    ? arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
+    : []
+  const loadCombinations = includeContent
+    ? arrayOf<DocumentLoadCombination>(doc.loadCombinations, 'loadCombinations', add)
+    : []
+  const specializations = includeContent
+    ? stringArray(doc.specializations, 'specializations', add)
+    : []
+  const header: DocumentAnalysisHeader = includeContent
+    ? inspectDocumentAnalysisHeader(doc as unknown as Record<string, unknown>, loadCases, add)
+    : {
+        analysisConfig: undefined,
+        discretization: undefined,
+        declaredCaseTypes: new Set<CaseType>(),
+        releaseFailClosedPath: undefined,
+        analysisType: 'linear',
+      }
+  const {
+    analysisConfig,
+    discretization,
+    declaredCaseTypes,
+    releaseFailClosedPath,
+    analysisType,
+  } = header
   // `rigidLinks` 是可选字段；显式 `null` / 标量仍是坏数据。保留未过滤条目，
   // 让下面的逐条检查对 `null` 报问题而不是抛 TypeError。
   const rawRigidLinks =
@@ -10141,6 +10347,7 @@ export function validateProjectDocumentV8(
 
   // ── joints：id 唯一、坐标有限、支座属性 / 局部坐标系 ────────────
   const jointById = new Map<number, Point3>()
+  const jointAxesById = new Map<number, LocalAxes>()
   for (const [index, joint] of joints.entries()) {
     const id: unknown = joint['id']
     if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
@@ -10209,6 +10416,7 @@ export function validateProjectDocumentV8(
           id,
         )
       } else {
+        jointAxesById.set(id, rawCsys)
         const residuals = localAxesResiduals(rawCsys)
         const axisNames = ['x', 'y', 'z'] as const
         const nonUnit = axisNames
@@ -10432,7 +10640,14 @@ export function validateProjectDocumentV8(
     checkCableSection(section, index, materialById, add)
   }
 
-  // 面截面按 id 索引：构件侧要读 `prestrainX/Y`（张拉膜预张力）做行为交叉校验。
+  // 截面按 id 索引：供温度 / 自重查材料属性与张拉膜交叉校验。
+  const frameSectionById = new Map<string, FrameSection>()
+  for (const section of frameSections) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId === 'string' && sectionId.length > 0 && !frameSectionById.has(sectionId)) {
+      frameSectionById.set(sectionId, section)
+    }
+  }
   const surfaceSectionById = new Map<string, SurfaceSection>()
   for (const section of surfaceSections) {
     const sectionId: unknown = section['id']
@@ -10440,6 +10655,30 @@ export function validateProjectDocumentV8(
       surfaceSectionById.set(sectionId, section)
     }
   }
+  const solidSectionById = new Map<string, SolidSection>()
+  for (const section of solidSections) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId === 'string' && sectionId.length > 0 && !solidSectionById.has(sectionId)) {
+      solidSectionById.set(sectionId, section)
+    }
+  }
+  const cableSectionById = new Map<string, CableSection>()
+  for (const section of cableSections) {
+    const sectionId: unknown = section['id']
+    if (typeof sectionId === 'string' && sectionId.length > 0 && !cableSectionById.has(sectionId)) {
+      cableSectionById.set(sectionId, section)
+    }
+  }
+
+  const loadOnlySplitMemberIds = includeContent
+    ? doubleDirectionLoadOnlySplitMembers(
+        members,
+        patterns,
+        loadCases,
+        (member) => memberJointCoords(member, jointById),
+        (member) => memberJointCoords(member, jointById),
+      )
+    : new Set<number>()
 
   for (const member of members) {
     const id: unknown = member['id']
@@ -10555,19 +10794,13 @@ export function validateProjectDocumentV8(
         }
       }
       if (kind === 'surface' && (coords.length === 3 || coords.length === 4)) {
-        const quality = inspectSurface(coords, { nodeTolerance: NODE_SNAP_TOLERANCE })
-        for (const pathology of quality.pathologies) {
-          const code =
-            pathology.code === 'duplicate-corners'
-              ? 'member-corners-duplicate'
-              : pathology.code === 'degenerate-area'
-                ? 'member-corners-degenerate'
-                : pathology.code === 'self-intersecting'
-                  ? 'member-corners-self-intersecting'
-                  : pathology.code === 'extreme-corner-angle'
-                    ? 'member-corners-extreme-angle'
-                    : 'member-corners-extreme-edge-ratio'
-          add(code, `${label}的 ${pathology.message}`, pathology.severity, typeof id === 'number' ? id : undefined)
+        const rawSurface: unknown = member['surface']
+        const surfaceBehavior =
+          isRecord(rawSurface) && isSurfaceBehavior(rawSurface['behavior'])
+            ? rawSurface['behavior']
+            : DEFAULT_SURFACE_BEHAVIOR
+        if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+          checkSurfaceGeometryQuality(id, kind, coords, surfaceBehavior, add, includeContent)
         }
       }
       if (kind === 'solid' && coords.length !== 6) {
@@ -10613,10 +10846,22 @@ export function validateProjectDocumentV8(
     // 截面内部的材料引用由定义级 `part-material-missing` / `section-material-missing`
     // 报。缺 sectionId 时派生拿不到 E（只导荷面除外），不能静默放行。
     const sectionId: unknown = member['sectionId']
-    const loadOnly =
-      kind === 'surface' &&
-      isRecord(member['surface']) &&
-      member['surface']['behavior'] === 'none'
+    const memberIdNum = typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : undefined
+    const { loadOnly } =
+      includeContent && memberIdNum !== undefined
+        ? checkMemberSurfaceBehaviorFields(
+            member as unknown as Readonly<Record<string, unknown>>,
+            memberIdNum,
+            kind,
+            isSurfaceKind(kind) ? rawJoints.length : undefined,
+            add,
+          )
+        : {
+            loadOnly:
+              kind === 'surface' &&
+              isRecord(member['surface']) &&
+              member['surface']['behavior'] === 'none',
+          }
     /** 该构件种类读取哪一族截面；link 不读。 */
     const sectionFamilyOfKind =
       kind === 'frame'
@@ -10788,9 +11033,7 @@ export function validateProjectDocumentV8(
               typeof id === 'number' ? id : undefined,
             )
           }
-          const rawCorners: unknown = (member as unknown as Record<string, unknown>)['corners']
-          const count = Array.isArray(rawCorners) ? rawCorners.length : 0
-          if (count === 3) {
+          if (rawJoints.length === 3) {
             add(
               'surface-tension-membrane-triangle-unsupported',
               `${label} 是三角面（3 个角点），但张拉膜只实现了**四边形** TL 膜` +
@@ -10916,6 +11159,16 @@ export function validateProjectDocumentV8(
       }
     }
 
+    if (includeContent && !isCableKind(kind) && memberIdNum !== undefined) {
+      checkMemberBehavioralAttributes(
+        member as unknown as DocumentMember,
+        analysisType,
+        releaseFailClosedPath,
+        loadOnlySplitMemberIds,
+        add,
+      )
+    }
+
     // ── interiorJoints：T 形 / 中段交点 ─────────────────────────
     const rawInterior: unknown = member['interiorJoints']
     if (rawInterior === undefined) continue
@@ -11020,8 +11273,8 @@ export function validateProjectDocumentV8(
   // 循环里逐结点报出（subject = joint id）。旧 `supports[]` 的读取与 id 唯一性
   // 检查随之删除——字段本身由函数开头的硬门禁拒绝。
 
-  // ── groups：jointIds 引用与规范化 ─────────────────────────────
-  collectIds<GroupV7>(groups, 'group-duplicate', 'group-id-invalid', '分组', add)
+  // ── groups：jointIds 引用与规范化 + 层级/种类/成员 groupIds ──────
+  const groupIds = collectIds<GroupV7>(groups, 'group-duplicate', 'group-id-invalid', '分组', add)
   for (const group of groups) {
     const id: unknown = group['id']
     const label = `编组 ${formatScalar(id)}（${formatScalar(group['name'])}）`
@@ -11162,7 +11415,7 @@ export function validateProjectDocumentV8(
             'error',
             typeof pattern['id'] === 'number' ? pattern['id'] : undefined,
           )
-        } else if (!memberById.has(member)) {
+        } else if (!includeContent && !memberById.has(member)) {
           add(
             'load-member-missing',
             `${loadLabel}（${formatScalar(kind)}）引用的构件 ${member} 不存在；` +
@@ -11180,6 +11433,163 @@ export function validateProjectDocumentV8(
         )
       }
     }
+  }
+
+  if (includeContent) {
+    // ── 命名定义 / 工况与组合名唯一 ─────────────────────────────────
+    const { timeFunctionByName, massSourceNames, responseSpectrumById } =
+      checkNamedDefsAndCollectNames(
+        timeFunctions,
+        massSources,
+        responseSpectra,
+        loadCases,
+        loadCombinations,
+        add,
+      )
+
+    // ── 样式、质量源、荷载内容、工况、组合、编组与分析设置 ─────────────
+    const v8MemberIds = new Set(memberById.keys())
+    const v8MemberViewById = memberById as unknown as ReadonlyMap<number, DocumentMember>
+    const patternByNamePreliminary = new Map<string, LoadPattern>()
+    for (const pattern of patterns) {
+      const name: unknown = pattern['name']
+      if (typeof name === 'string' && name.length > 0 && !patternByNamePreliminary.has(name)) {
+        patternByNamePreliminary.set(name, pattern as unknown as LoadPattern)
+      }
+    }
+    checkMassSourceDefinitions(massSources, patternByNamePreliminary, v8MemberIds, add)
+
+    const loadContextV8: ContentLoadContext = {
+      memberIds: v8MemberIds,
+      memberById: v8MemberViewById,
+      skipNonPositiveMemberMissing: true,
+      resolveThermalMaterials: (memberId) => {
+        const member = memberById.get(memberId)
+        return member === undefined
+          ? []
+          : memberMaterialInfosV8(
+              member,
+              materialById,
+              frameSectionById,
+              surfaceSectionById,
+              solidSectionById,
+              cableSectionById,
+            )
+      },
+      solidVertexCountOf: (member) => {
+        const rawJoints: unknown = (member as unknown as Readonly<Record<string, unknown>>)['joints']
+        return Array.isArray(rawJoints) ? rawJoints.length : undefined
+      },
+      resolveNodalAnchor: (rawLoad) => {
+        const jointId: unknown = rawLoad['joint']
+        if (typeof jointId !== 'number' || !Number.isInteger(jointId) || jointId <= 0) {
+          return undefined
+        }
+        const point = jointById.get(jointId)
+        if (point === undefined) return undefined
+        const axes = jointAxesById.get(jointId)
+        return {
+          point,
+          entryLabel: `结点 ${jointId}`,
+          ...(axes === undefined ? {} : { axes }),
+        }
+      },
+      resolveDisplacementLabel: (rawLoad) => `结点 ${formatScalar(rawLoad['joint'])}`,
+    }
+    const {
+      patternIdByName,
+      patternByName,
+      referencingCaseNames,
+      selfWeightPatterns,
+      patternLoadKinds,
+    } = checkPatternsAndCollectReferences(
+      patterns as unknown as readonly LoadPattern[],
+      loadCases,
+      loadContextV8,
+      add,
+      { skipLoadsMalformed: true },
+    )
+
+    const structuralMemberById = new Map<number, DocumentMember>()
+    const groupByIdForStages = new Map<number, Group>()
+    for (const group of groups) {
+      const gid: unknown = group['id']
+      if (typeof gid === 'number' && Number.isInteger(gid)) {
+        groupByIdForStages.set(gid, group as unknown as Group)
+      }
+    }
+    const memberIdsByGroup = new Map<number, number[]>()
+    const linkIdsByGroup = new Map<number, number[]>()
+    for (const member of members) {
+      const mid: unknown = member['id']
+      if (typeof mid !== 'number' || !Number.isInteger(mid) || mid <= 0) continue
+      if (member['kind'] !== 'link') {
+        structuralMemberById.set(mid, member as unknown as DocumentMember)
+      }
+      const rawGroupIds: unknown = member['groupIds']
+      if (!Array.isArray(rawGroupIds)) continue
+      const targetMap = member['kind'] === 'link' ? linkIdsByGroup : memberIdsByGroup
+      for (const gid of rawGroupIds) {
+        if (typeof gid !== 'number' || !Number.isInteger(gid)) continue
+        const list = targetMap.get(gid)
+        if (list === undefined) targetMap.set(gid, [mid])
+        else list.push(mid)
+      }
+    }
+    const derivedNodeKeys = new Set<string>()
+    for (const point of jointById.values()) {
+      derivedNodeKeys.add(nodeKey(point))
+    }
+
+    checkLoadCasesCombinationsAndGravity(
+      loadCases,
+      loadCombinations,
+      declaredCaseTypes,
+      patternIdByName,
+      patternByName,
+      patternLoadKinds,
+      timeFunctionByName,
+      massSourceNames,
+      responseSpectrumById,
+      v8MemberViewById,
+      structuralMemberById,
+      groupByIdForStages,
+      memberIdsByGroup,
+      linkIdsByGroup,
+      selfWeightPatterns,
+      referencingCaseNames,
+      members,
+      (member) =>
+        memberMaterialInfosV8(
+          member,
+          materialById,
+          frameSectionById,
+          surfaceSectionById,
+          solidSectionById,
+          cableSectionById,
+        ),
+      add,
+    )
+
+    checkGroupsAndEntityGroupIds(
+      groups as unknown as readonly Group[],
+      groupIds,
+      specializations,
+      registries,
+      derivedNodeKeys,
+      members,
+      [],
+      add,
+    )
+
+    checkDocumentConfigAndSpecializations(
+      analysisConfig,
+      discretization,
+      loadCases,
+      specializations,
+      registries,
+      add,
+    )
   }
 
   // ── rigidLinks：两端 joint 存在、落在构件上且不同 ───────────────
@@ -11378,58 +11788,5 @@ export function validateDocumentForOpen(
       },
     ]
   }
-  const v8 = document as ProjectDocumentV8
-  const issues: DocumentIssue[] = [...validateProjectDocumentV8(v8).issues]
-  const seen = new Set(issues.map(issueSignature))
-  const viewIssues: DocumentIssue[] = []
-  let view: ProjectDocument
-  try {
-    view = toV6View(v8, { onIssue: (issue) => viewIssues.push(issue) })
-  } catch {
-    // 投影失败（畸形 v8）：v8 校验器已经给出了问题，不再二次爆炸。
-    return issues
-  }
-  for (const issue of [
-    ...viewIssues,
-    ...validateProjectDocument(view, registries).issues,
-  ]) {
-    // v8 校验器已经接管截面 / 材料引用：v6 投影里的旧错误码只会把同一处问题
-    // 报两遍（错误码不同，下面的 signature 去重接不住）。
-    if (V6_CONTENT_RULES_OWNED_BY_V8.has(issue.code)) continue
-    const key = issueSignature(issue)
-    if (seen.has(key)) continue
-    seen.add(key)
-    issues.push(issue)
-  }
-  return issues
-}
-
-/**
- * 已由 v8 校验器接管的 v6 内容错误码（打开时从投影结果里丢弃）。
- *
- * 只列**已经逐条搬进 v8**的规则：v8 的 `member-section-missing` /
- * `section-kind-mismatch` 覆盖构件与变截面桩号的截面引用，`part-material-missing` /
- * `material-*` 覆盖材料引用与材料物理量，`member-section-ignored` 覆盖 solid / link
- * 上不生效的截面字段。其余 v6 内容规则（荷载、工况、定义级检查…）仍保留，
- * 这正是打开路径还需要双校验的原因。
- */
-const V6_CONTENT_RULES_OWNED_BY_V8: ReadonlySet<string> = new Set([
-  'frame-section-missing',
-  'surface-section-missing',
-  'member-section-missing',
-  'section-kind-mismatch',
-  'member-section-ignored',
-  'member-material-missing',
-  'material-missing',
-  'material-id-invalid',
-  'material-duplicate',
-  'material-kind-invalid',
-  'material-elastic-invalid',
-  'section-id-invalid',
-  'section-duplicate',
-])
-
-/** 校验问题的稳定签名（去重：v8 与 v6 两个校验器会报同一处内容错误）。 */
-function issueSignature(issue: DocumentIssue): string {
-  return `${issue.code}\u0000${String(issue.subject ?? '')}\u0000${issue.message}`
+  return validateProjectDocumentV8Core(document, registries, true).issues
 }
