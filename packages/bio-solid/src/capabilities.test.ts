@@ -192,15 +192,17 @@ describe('能力闸门（表驱动）', () => {
 })
 
 describe('geom 后端能力表（P316）', () => {
-  test('backend=geom、brep 与曲线自交可用、curve/surface 与高级能力 false', () => {
+  test('backend=geom、curve/surface/brep/曲线自交可用、高级能力 false', () => {
     const capabilities = geomKernelCapabilities('geom-sidecar@0.1.0')
     assert.equal(capabilities.backend, 'geom')
     assert.equal(capabilities.occtVersion, 'geom-sidecar@0.1.0')
     assert.equal(capabilities.brep, true)
-    // P5：自交检测已绑定，但曲线构造能力位仍是 false（两个独立能力位）。
+    // 协议 §3–§8 接线后 GeomRustKernel 实现 GeoCurveKernel / GeoSurfaceKernel，
+    // 能力表此前报 false 是接线前的旧口径（事实错误），已翻正。
+    assert.equal(capabilities.curve, true)
+    assert.equal(capabilities.surface, true)
+    // P5：曲线自交是独立能力位，与 curve 互不替代。
     assert.equal(capabilities.curveSelfIntersect, true)
-    assert.equal(capabilities.curve, false)
-    assert.equal(capabilities.surface, false)
     for (const feature of NATIVE_ONLY_FEATURES) {
       assert.equal(capabilities[feature], false, `geom 不得谎报 ${feature}`)
     }
@@ -212,13 +214,20 @@ describe('geom 后端能力表（P316）', () => {
     )
   })
 
-  test('能力闸门：brep 放行；curve/surface 报 solid-kernel-unavailable；native-only 报换后端', () => {
+  test('能力闸门：curve/surface/brep 放行；未绑定的高级能力报 503；native-only 报换后端', () => {
     const capabilities = geomKernelCapabilities('geom-sidecar@0.1.0')
-    assert.equal(requireKernelFeature(capabilities, 'brep'), null)
-    for (const feature of ['curve', 'surface'] as const) {
+    for (const feature of ['curve', 'surface', 'brep', 'curveSelfIntersect'] as const) {
+      assert.equal(requireKernelFeature(capabilities, feature), null, feature)
+    }
+    // 高级能力仍如实拦下（geom 没有对应 op）：native-only 项提示换后端，
+    // 其余报 503；两类都不能放行。
+    for (const feature of ['surfaceControlNet', 'trimHistory', 'untrim', 'surfaceBlend',
+      'surfaceFillet', 'surfaceMatch', 'surfaceNetwork', 'brepFillet', 'brepBlend', 'brepUntrim'] as const) {
       const error = requireKernelFeature(capabilities, feature)
-      assert.equal(error?.code, 'solid-kernel-unavailable')
-      assert.ok(error?.message.includes('geom'), error?.message)
+      assert.notEqual(error, null, feature)
+      assert.equal(httpStatusOf(error!.code), 503, feature)
+      const expected = isNativeOnlyFeature(feature) ? 'geometry-native-required' : 'solid-kernel-unavailable'
+      assert.equal(error?.code, expected, feature)
     }
     for (const feature of NATIVE_ONLY_FEATURES) {
       const error = requireKernelFeature(capabilities, feature)

@@ -31,7 +31,7 @@ const FAKE_SIDECAR = fileURLToPath(
 )
 
 describe('geom 子内核接入 /api/geo/* 服务层（协议替身）', () => {
-  test('能力位 curve/surface 仍 false，但 shape/surface/curve 路由已可用（不再 503）', async () => {
+  test('能力位 curve/surface 已翻 true，shape/surface/curve 路由可用（不再 503）', async () => {
     const kernel = new GeomRustKernel({
       binPath: process.execPath,
       args: [FAKE_SIDECAR, 'normal'],
@@ -39,10 +39,10 @@ describe('geom 子内核接入 /api/geo/* 服务层（协议替身）', () => {
       startupTimeoutMs: 5_000,
     })
     try {
-      // 用户决定本轮不翻能力位：这是实际观察到的能力表，不是断言它应该可用。
+      // §3–§8 接线后 15 个曲线 / 3 个曲面方法全部可用，能力位已翻 true。
       assert.equal(kernel.capabilities.backend, 'geom')
-      assert.equal(kernel.capabilities.curve, false)
-      assert.equal(kernel.capabilities.surface, false)
+      assert.equal(kernel.capabilities.curve, true)
+      assert.equal(kernel.capabilities.surface, true)
 
       const shapeService = createGeoShapeService(kernel)
       const shapeCreated = await shapeService.create({

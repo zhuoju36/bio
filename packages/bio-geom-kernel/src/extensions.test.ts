@@ -67,9 +67,9 @@ describe('geom 曲线子内核（geom-sidecar --model 协议替身）', () => {
     await kernel.close()
   })
 
-  test('create：id → curveId，kind/length/bounds 原样；capabilities.curve 仍为 false', async () => {
-    // 能力位本轮不翻（用户决定）；方法已绑定但能力表仍报 false。
-    assert.equal(kernel.capabilities.curve, false)
+  test('create：id → curveId，kind/length/bounds 原样；capabilities.curve 已翻 true', async () => {
+    // §3–§8 接线后 15 个曲线方法全部可用，能力表如实报 true（旧值 false 是旧口径）。
+    assert.equal(kernel.capabilities.curve, true)
     const info = await kernel.createGeoCurve({
       kind: 'circle',
       center: [0, 0, 0],
@@ -468,7 +468,7 @@ describe('geom 曲面子内核（geom-sidecar --model 协议替身）', () => {
   })
 
   test('create / tessellate：id → surfaceId，MeshData + seamCount 与契约对齐', async () => {
-    assert.equal(kernel.capabilities.surface, false)
+    assert.equal(kernel.capabilities.surface, true)
     const surface = await kernel.createGeoSurface({
       kind: 'planar',
       points: [

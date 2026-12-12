@@ -65,15 +65,17 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
  * OCCT 版本——geom-rs 是净室实现，进程里没有 OCCT。
  *
  * 口径（按当前 `geom-sidecar --model` 实际绑定的协议面推）：
- * - `brep: true`：实体建体（box/cylinder/cone/torus）与精确布尔（union /
- *   intersection / difference）已绑定，`/api/solid/*` 的实体路径可用；
- * - `curve` / `surface`: false：`--model` 没有曲线/曲面 op，`GeomRustKernel`
- *   也不实现 `GeoCurveKernel` / `GeoSurfaceKernel`，能力闸门必须拦下；
+ * - `brep: true`：实体建体（box/cylinder/cone/torus）、精确布尔（union /
+ *   intersection / difference）、B-rep 编辑（fillet/chamfer/shell/offset/
+ *   thicken/trim/sew/chain/tessellate/两实体交线）均已绑定，§10/§11/§12；
+ * - `curve: true` / `surface: true`（协议 §3–§8 接线的结果）：
+ *   `GeomRustKernel` 实现 `GeoCurveKernel`（15 方法）与 `GeoSurfaceKernel`
+ *   （3 方法），全部转发 sidecar `curve.*` / `surface.*`，没有 503 桩；
  * - `curveSelfIntersect: true`（P5）：协议 §12 的 `curve.self_intersect` 已
  *   绑定，`GeomCurveKernel` 实现可选接口 `GeoCurveSelfIntersectKernel`；
- *   注意它与 `curve` 是两个能力位——曲线构造仍未绑定；
- * - 高级能力全部 false；`brep` 的细分编辑（圆角/倒角/抽壳…）同样未绑定，
- *   由 `brepFillet` / `brepBlend` / `brepUntrim` 等独立能力位如实报 false。
+ * - 高级能力全部 false（geom 没有对应 op，能力闸门如实拦下）；
+ *   `brepFillet` / `brepBlend` / `brepUntrim` 是 P266 的**面级**编辑接口，
+ *   geom 未实现，与 `applyGeoBrep(fillet)` 不是同一能力位。
  *
  * native-only 清单与其他后端同一份分类：这些项在 geom 上不可用，能力闸门
  * 会回 `geometry-native-required`（要它们就换 native OCCT 后端）。
@@ -82,10 +84,12 @@ export function geomKernelCapabilities(occtVersion: string): KernelCapabilities 
   return {
     backend: 'geom',
     occtVersion,
-    curve: false,
+    // §3–§8 接线后 `GeomCurveKernel`（15 方法）/ `GeoSurfaceKernel`（3 方法）
+    // 全部可用，能力表如实报 true——旧值 false 是接线前的口径。
+    curve: true,
     // P5：geom 后端已绑定 `curve.self_intersect`（协议 §12）。
     curveSelfIntersect: true,
-    surface: false,
+    surface: true,
     brep: true,
     surfaceControlNet: false,
     trimHistory: false,
