@@ -42,6 +42,16 @@ const RESERVED_ROOT_IDS = new Set(['fs'])
 /** 控制字符（含空字节）。 */
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u
 
+/**
+ * 绝对路径的客户端判定（只挡明显不是绝对路径的输入）：
+ *  - POSIX：`/…`；
+ *  - Windows：盘符 `C:\…` / `C:/…`、UNC `\\server\share`。
+ *
+ * Windows 用户的路径以盘符开头，旧的 `startsWith('/')` 会把合法输入全部拒掉。
+ * 权威校验在服务器（realpath、是否根目录、是否存在），这里不重复实现。
+ */
+const ABSOLUTE_FS_PATH = /^(?:[\\/]|[A-Za-z]:[\\/])/u
+
 /** 设置分区的稳定 id。 */
 export const WORKSPACE_ROOTS_SECTION_ID = 'bio.workspace-roots'
 
@@ -91,7 +101,7 @@ export const WORKSPACE_ROOTS_MESSAGES = {
     'roots.id-invalid':
       'id 只能是小写字母开头的字母 / 数字 / -（最多 32 个字符），且不能是保留字 fs。',
     'roots.path-required': '路径不能为空。',
-    'roots.path-absolute': '路径必须是绝对路径（以 / 开头）。',
+    'roots.path-absolute': '路径必须是绝对路径（以 / 或 C:\\ 开头）。',
     'roots.path-control': '路径不能包含控制字符。',
     'roots.error.bad-action': '未知操作：action 只能是 add / update / remove。',
     'roots.error.bad-response': '服务端返回的根目录列表不完整。',
@@ -141,7 +151,7 @@ export const WORKSPACE_ROOTS_MESSAGES = {
     'roots.id-invalid':
       'id must start with a lowercase letter and contain only letters, digits and - (max 32 characters); fs is reserved.',
     'roots.path-required': 'Path is required.',
-    'roots.path-absolute': 'Path must be absolute (start with /).',
+    'roots.path-absolute': 'Path must be absolute (start with / or C:\\).',
     'roots.path-control': 'Path must not contain control characters.',
     'roots.error.bad-action': 'Unknown action: use add / update / remove.',
     'roots.error.bad-response': 'The workspace-roots response is incomplete.',
@@ -312,7 +322,7 @@ export function validateRootPath(raw) {
   const path = raw.trim()
   if (path === '') return { ok: false, message: t('roots.path-required') }
   if (CONTROL_CHARS.test(path)) return { ok: false, message: t('roots.path-control') }
-  if (!path.startsWith('/')) return { ok: false, message: t('roots.path-absolute') }
+  if (!ABSOLUTE_FS_PATH.test(path)) return { ok: false, message: t('roots.path-absolute') }
   return { ok: true, path }
 }
 
