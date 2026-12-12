@@ -246,7 +246,7 @@ test('日期变化：太阳轨迹重建（采样点仍 145，方向变了），�
   assert.ok(fixture.provider.stats().lastSun.declination > 20, '夏至赤纬应 ≈ +23.44°')
 })
 
-test('阴影/轨迹开关：castShadow 与 pathGroup.visible 跟随状态', () => {
+test('阴影/轨迹开关：castShadow 跟随状态；轨迹只在有模型时可见', () => {
   const fixture = buildProvider({ snapshot: null })
   const light = fixture.light()
   assert.equal(light.castShadow, true)
@@ -256,11 +256,20 @@ test('阴影/轨迹开关：castShadow 与 pathGroup.visible 跟随状态', () =
   fixture.state.set({ shadowEnabled: true })
   assert.equal(light.castShadow, true)
 
-  assert.equal(fixture.pathGroup().visible, true)
-  fixture.state.set({ pathVisible: false })
+  // 无模型：fallback 半径的轨迹落在默认相机视野外，画出来也看不见——按设计
+  // 不显示，并给出原因（真机验收截图里确认过：只有默认网格时看不到轨迹）。
   assert.equal(fixture.pathGroup().visible, false)
+  assert.match(String(fixture.provider.stats().pathHiddenReason ?? ''), /还没有模型/)
   fixture.state.set({ pathVisible: true })
-  assert.equal(fixture.pathGroup().visible, true)
+  assert.equal(fixture.pathGroup().visible, false, '没有模型时不因开关而显示')
+
+  // 有模型（有包围盒）后，轨迹跟随开关。
+  const withModel = buildProvider({ snapshot: boxSnapshot([0, 0, 0], [2000, 4000, 3000]) })
+  assert.equal(withModel.pathGroup().visible, true)
+  withModel.state.set({ pathVisible: false })
+  assert.equal(withModel.pathGroup().visible, false)
+  withModel.state.set({ pathVisible: true })
+  assert.equal(withModel.pathGroup().visible, true)
 })
 
 test('dispose()：摘组、退订状态与快照、释放几何/材质，重复调用安全', () => {

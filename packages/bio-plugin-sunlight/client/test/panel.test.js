@@ -247,3 +247,21 @@ test('formatClock：0/720/1440 → 00:00 / 12:00 / 24:00', () => {
   assert.equal(formatClock(-5), '00:00')
   assert.equal(formatClock(1500), '24:00')
 })
+
+test('空场景提示：有 viewport 但没有模型时说明轨迹为何不显示', () => {
+  const empty = mountPanel({
+    viewport: { attached: true, sceneMesh: () => ({ meshes: [] }) },
+  })
+  assert.equal(empty.byRole('sunlight-empty-scene').hidden, false, '空场景要给出原因')
+  assert.match(empty.byRole('sunlight-empty-scene').textContent, /还没有模型/)
+  empty.unmount()
+
+  const withModel = mountPanel({
+    viewport: {
+      attached: true,
+      sceneMesh: () => ({ meshes: [{ bodyId: 'body-1', positions: new Float32Array(9), indices: new Uint32Array([0, 1, 2]) }] }),
+    },
+  })
+  assert.equal(withModel.byRole('sunlight-empty-scene').hidden, true, '有模型时不提示')
+  withModel.unmount()
+})

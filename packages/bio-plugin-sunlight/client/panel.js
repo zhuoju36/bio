@@ -100,8 +100,28 @@ export function createSunlightSettingsPanel(options) {
       warning.dataset.role = 'viewport-warning'
       root.append(warning)
 
+      // 空场景提示：太阳轨迹按模型包围盒定尺度，没有模型时不会画（真机验收
+      // 截图确认过：只有默认网格时看不到轨迹）。面板解释原因，别让用户以为坏了。
+      const emptySceneHint = createElement(doc, 'p', 'bio-sunlight-warning')
+      emptySceneHint.dataset.role = 'sunlight-empty-scene'
+      emptySceneHint.hidden = true
+      emptySceneHint.textContent = t('sunlight.empty-scene')
+      root.append(emptySceneHint)
+
+      /** 场景里有没有模型（拿不到 viewport/sceneMesh 时不提示，不猜）。 */
+      function sceneHasModel() {
+        if (viewport === null || typeof viewport.sceneMesh !== 'function') return true
+        try {
+          const snapshot = viewport.sceneMesh()
+          return snapshot !== null && Array.isArray(snapshot.meshes) && snapshot.meshes.length > 0
+        } catch {
+          return true
+        }
+      }
+
       function updateViewportWarning(stateSnapshot) {
         void stateSnapshot
+        emptySceneHint.hidden = !(viewport !== null && viewport.attached !== false && !sceneHasModel())
         if (viewport === null) {
           warning.textContent = t('sunlight.viewport-missing')
           warning.hidden = false

@@ -341,7 +341,11 @@ export function createSunlightSceneProvider(options) {
   function refresh() {
     if (!built || disposed) return
     const stateSnapshot = state.get()
-    if (pathGroup !== null) pathGroup.visible = stateSnapshot.pathVisible
+    if (pathGroup !== null) {
+      // 无模型时场景里只有默认网格：按 fallback 半径画的轨迹落在默认相机视野外，
+      // 画出来也看不见，还会让用户以为"轨迹坏了"。有模型后按模型包围盒定尺度。
+      pathGroup.visible = stateSnapshot.pathVisible && bounds !== null
+    }
     if (light !== null) light.castShadow = stateSnapshot.shadowEnabled
     const key = currentPathKey(stateSnapshot)
     if (pathKey !== key) buildPathLine(stateSnapshot)
@@ -535,6 +539,10 @@ export function createSunlightSceneProvider(options) {
                 position: [sunMesh.position.x, sunMesh.position.y, sunMesh.position.z],
               },
         pathVisible: pathGroup === null ? null : pathGroup.visible !== false,
+        pathHiddenReason:
+          bounds !== null
+            ? null
+            : '场景里还没有模型：太阳轨迹按 fallback 尺度会落在默认相机视野外，加载模型后恢复显示',
       }
     },
   }
