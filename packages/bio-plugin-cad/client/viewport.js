@@ -25,7 +25,12 @@ import {
   buildText,
 } from './annotate.js'
 import { expandInsert, entitiesRelativeTo, findBlock } from './blocks.js'
-import { resolveCommandInput } from './command-line.js'
+import { pointFromDistanceDirection, resolveCommandInput } from './command-line.js'
+import {
+  GUIDED_MODIFY_TOOLS,
+  buildPromptChips,
+  createModifySession,
+} from './command-session.js'
 import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { draftFileFormat, draftLoadNotice, formatCount } from './draft-file.js'
 import { DraftEditor } from './editor.js'
@@ -150,7 +155,7 @@ export const draftViewportPanel = {
     // ── 状态 ──────────────────────────────────────────────────
     const editor = new DraftEditor()
     const view = { scale: 1, offsetX: 0, offsetY: 0 }
-    const hover = { x: 0, y: 0 }
+    const hover = { x: 0, y: 0, worldX: 0, worldY: 0 }
     const snapOptions = { ...DEFAULT_SNAP_OPTIONS }
     /** 对象捕捉总开关（AutoCAD F3）。 */
     let snapEnabled = true
@@ -164,6 +169,8 @@ export const draftViewportPanel = {
     let lastMiddleDown = 0
     let tool = 'select'
     let session = null
+    let modifySession = null
+    let offsetDistance = 200
     /** 圆角/倒角需要先点一条、再点另一条；这里放第一条的 id。 */
     const pending = { id: null }
     /**
@@ -346,7 +353,12 @@ export const draftViewportPanel = {
      */
     function computePrompt() {
       if (pendingText !== null) {
-        return { text: '输入文字内容，回车确认（Esc 取消）', active: true, step: 'text' }
+        return {
+          text: '输入文字内容，回车确认（Esc 取消）',
+          active: true,
+          step: 'text',
+          chips: buildPromptChips('text', [], { active: true }),
+        }
       }
       if (space === 'layout') {
         return {
@@ -358,13 +370,16 @@ export const draftViewportPanel = {
         }
       }
       // AutoCAD 点击-点击框选：第一点落下后提示"指定对角点"。
-      if (tool === 'select' && boxAnchor !== null) {
+      if ((tool === 'select' || modifySession?.awaitingSelection) && boxAnchor !== null) {
         return {
           text: '指定对角点（Esc/右键取消，Enter 完成）',
           active: true,
-          tool: 'select',
+          tool,
           step: 'box',
         }
+      }
+      if (modifySession !== null && !modifySession.done) {
+        return modifySession.prompt()
       }
       const info = TOOLS[tool]
       if (info === undefined) return { text: '', active: false }
@@ -373,16 +388,30 @@ export const draftViewportPanel = {
       }
       const steps = info.steps
       const placed = session.started ? session.pending.length : 0
-      const stepText =
+      let stepText =
         Array.isArray(steps) && steps.length > 0
           ? steps[Math.min(placed, steps.length - 1)]
           : info.hint ?? ''
+      if (tool === 'circle' && session.started && session.mode === 'diameter') {
+        stepText = '指定圆的直径或 [半径(R)]'
+      } else if (tool === 'rectangle' && session.started && session.mode === 'dimensions') {
+        stepText = session.rectLength === null
+          ? '指定矩形的长度或输入 长度,宽度'
+          : `指定矩形的宽度（已定长度 ${session.rectLength}）`
+      }
+      const toolOptions = typeof session.toolOptions === 'function' ? session.toolOptions() : []
+      const canFinish =
+        (tool === 'polyline' && session.started && session.pending.length >= 2) ||
+        (tool === 'break' && session.started)
       return {
         text: `${info.label}：${stepText}`,
         active: true,
         tool,
         step: placed,
         placed,
+        toolOptions,
+        acceptsNumber: session.started,
+        chips: buildPromptChips(tool, toolOptions, { active: true, canFinish }),
       }
     }
 
@@ -408,8 +437,19 @@ export const draftViewportPanel = {
         TOOLS[next]?.annotation === true && layerNames.includes('标注')
           ? '标注'
           : editor.inkLayer
-      // 只有 session / points 型命令需要点序会话；pointer 型点一次立即执行
-      session = needsPointSession(commandId)
+      // 只有引导式修改命令走 modifySession；其余 session / points 走 createToolSession
+      modifySession = GUIDED_MODIFY_TOOLS.has(next)
+        ? createModifySession(next, {
+            editor,
+            params,
+            offsetDistance,
+            onOffsetDistance: (value) => {
+              offsetDistance = value
+            },
+            hitTolerance: () => 8 / view.scale,
+          })
+        : null
+      session = modifySession === null && needsPointSession(commandId)
         ? createToolSession(next, sessionLayer, {
             dimStyle: dimStyleCurrent,
             textStyle: textStyleCurrent,
@@ -621,6 +661,10 @@ export const draftViewportPanel = {
     /** 右键菜单的动作（与命令注册表同一套执行入口）。 */
     function runContextAction(item) {
       if (item.id === 'finish') {
+        if (modifySession !== null) {
+          applyModifyResult(modifySession.finish())
+          return
+        }
         if (session !== null && session.started) {
           commit(session.finish())
           refresh()
@@ -629,6 +673,7 @@ export const draftViewportPanel = {
       }
       if (item.id === 'cancel') {
         session?.cancel()
+        modifySession = null
         pending.id = null
         setTool('select')
         return
@@ -647,6 +692,26 @@ export const draftViewportPanel = {
       flashStatus(resultText(result))
       refresh()
       return result
+    }
+
+    function applyModifyResult(result) {
+      if (result === null || result === undefined) {
+        refreshPrompt()
+        refresh()
+        return
+      }
+      if (typeof result.message === 'string' && result.message !== '') {
+        if (result.done) flashStatus(result.message)
+        else if (result.changed) flashStatus(result.message)
+        else emitMessage('hint', result.message)
+      }
+      if (result.done) {
+        modifySession = null
+        setTool('select')
+        return
+      }
+      refreshPrompt()
+      refresh()
     }
 
     /** 统一处理工具会话的产出：绘制落图元，点序命令交给注册表。 */
@@ -716,7 +781,8 @@ export const draftViewportPanel = {
     /** 把当前状态交给绘制模块（模块只读，不持有状态）。 */
     const draw = () =>
       drawScene({
-        context, width, height, scale: view.scale, error, drawing, editor, session,
+        context, width, height, scale: view.scale, error, drawing, editor,
+        session: modifySession ?? session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
         // 点击-点击框选：橡皮筋方向（交叉绿 / 窗口蓝）与"指定对角点"状态
@@ -834,6 +900,17 @@ export const draftViewportPanel = {
       // 从左往右 = 窗口（全包），从右往左 = 交叉（碰到）
       const mode = selectionMode(anchor.startWorldX, worldX)
       const ids = selectInRect(editor.visibleEntities(), rect, mode)
+      if (modifySession?.awaitingSelection === true) {
+        if (!samePoint && ids.length > 0) {
+          const merged = new Set(editor.selection)
+          for (const id of ids) merged.add(id)
+          editor.setSelection([...merged])
+          flashStatus(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 已选 ${merged.size} 个图元`)
+        }
+        refreshPrompt()
+        refresh()
+        return
+      }
       if (anchor.additive) {
         // Shift + 框选：从选择集里移除（AutoCAD 习惯）
         const removed = editor.removeSelection(ids)
@@ -999,7 +1076,8 @@ export const draftViewportPanel = {
         ? snapOptions
         : { endpoint: false, midpoint: false, intersection: false }
       // 垂足/切点需要"从哪个点出发"：有已放置点时取最后一个
-      const pendingPoints = session !== null && session.started ? session.pending : []
+      const activeSession = modifySession ?? session
+      const pendingPoints = activeSession !== null && activeSession.started ? activeSession.pending : []
       const from =
         pendingPoints.length > 0
           ? { x: pendingPoints[pendingPoints.length - 1][0], y: pendingPoints[pendingPoints.length - 1][1] }
@@ -1011,8 +1089,7 @@ export const draftViewportPanel = {
       let x = resolved.x
       let y = resolved.y
       // 正交：从一个已有点出发时只走水平/垂直（捕捉命中时让捕捉优先）
-      if (orthoEnabled && resolved.snap === null && session !== null && session.started) {
-        const pendingPoints = session.pending
+      if (orthoEnabled && resolved.snap === null && pendingPoints.length > 0) {
         const [lastX, lastY] = pendingPoints[pendingPoints.length - 1]
         if (Math.abs(x - lastX) >= Math.abs(y - lastY)) y = lastY
         else x = lastX
@@ -1121,12 +1198,37 @@ export const draftViewportPanel = {
       }
 
       // 点击-点击框选：第二次左键完成（即使落点在图元上，也按对角点解释）
-      if (tool === 'select' && boxAnchor !== null) {
+      if ((tool === 'select' || modifySession?.awaitingSelection) && boxAnchor !== null) {
         finishBoxSelection(screenX, screenY)
         return
       }
 
-      // 指针型命令（修剪/延伸/圆角/倒角/等分）：点一次执行一次
+      if (modifySession !== null) {
+        if (modifySession.awaitingSelection) {
+          const hitId = editor.hitTest(worldX, worldY, 8 / view.scale)
+          if (hitId !== null) {
+            applyModifyResult(modifySession.clickPoint(worldX, worldY))
+            return
+          }
+          const [anchorWorldX, anchorWorldY] = toWorld(screenX, screenY)
+          boxAnchor = {
+            startX: screenX,
+            startY: screenY,
+            startWorldX: anchorWorldX,
+            startWorldY: anchorWorldY,
+            additive: event.shiftKey,
+          }
+          selectionBox = rectFromPoints(anchorWorldX, anchorWorldY, anchorWorldX, anchorWorldY)
+          selectionCrossing = false
+          refreshPrompt()
+          draw()
+          return
+        }
+        applyModifyResult(modifySession.clickPoint(worldX, worldY))
+        return
+      }
+
+      // 指针型命令（修剪/延伸）：点一次执行一次
       const pointerEntry = COMMANDS[`tool:${tool}`]
       if (pointerEntry !== undefined && pointerEntry.kind === 'pointer') {
         runRegistered(`tool:${tool}`, { x: worldX, y: worldY })
@@ -1389,6 +1491,10 @@ export const draftViewportPanel = {
     }
 
     const onDoubleClick = () => {
+      if (modifySession !== null) {
+        applyModifyResult(modifySession.finish())
+        return
+      }
       if (session !== null && session.started) {
         commit(session.finish())
         refresh()
@@ -1475,7 +1581,7 @@ export const draftViewportPanel = {
           return
         }
         // 第一次 Esc 取消当前命令，再按一次清空选择（AutoCAD 习惯）
-        if (pendingText !== null || tool !== 'select' || session !== null) {
+        if (pendingText !== null || tool !== 'select' || session !== null || modifySession !== null) {
           cancelCommand()
         } else if (space !== 'model' && selectedViewportId !== null) {
           cancelCommand()
@@ -1496,6 +1602,11 @@ export const draftViewportPanel = {
         if (boxAnchor !== null) {
           event.preventDefault()
           finishBoxSelection(hover.x, hover.y)
+          return
+        }
+        if (space === 'model' && modifySession !== null) {
+          event.preventDefault()
+          applyModifyResult(modifySession.finish())
           return
         }
         if (space === 'model' && session !== null && session.started) {
@@ -1561,6 +1672,11 @@ export const draftViewportPanel = {
           if (selectedViewportId === null) return
           event.preventDefault()
           deleteViewportById(selectedViewportId)
+          return
+        }
+        if (event.key === 'Backspace' && session !== null && session.started) {
+          event.preventDefault()
+          backspaceCommand()
           return
         }
         if (editor.selection.size === 0) return
@@ -3549,11 +3665,25 @@ export const draftViewportPanel = {
         const anchor = pendingText.anchor
         return anchor.length > 0 ? anchor[anchor.length - 1] : null
       }
-      if (session !== null && session.started) {
-        const points = session.pending
+      const activeSession = modifySession ?? session
+      if (activeSession !== null && activeSession.started) {
+        const points = activeSession.pending
         return points.length > 0 ? points[points.length - 1] : null
       }
       return null
+    }
+
+    function backspaceCommand() {
+      if (session !== null && session.started) {
+        const res = session.undoVertex()
+        if (res.undone) {
+          emitMessage('hint', '已放弃上一个点')
+          refreshPrompt()
+          refresh()
+          return true
+        }
+      }
+      return false
     }
 
     /**
@@ -3564,15 +3694,28 @@ export const draftViewportPanel = {
      */
     function runCommandLine(text) {
       const raw = typeof text === 'string' ? text : ''
+      const activeSession = modifySession ?? session
+      const toolOptions = activeSession !== null && typeof activeSession.toolOptions === 'function'
+        ? activeSession.toolOptions()
+        : []
+      const acceptsNumber = modifySession !== null
+        ? modifySession.acceptsNumber()
+        : (session !== null && session.started)
       const resolved = resolveCommandInput(raw, {
         awaitingText: pendingText !== null,
         lastPoint: lastPendingPoint(),
-        sessionActive: session !== null,
+        sessionActive: activeSession !== null,
+        toolOptions,
+        acceptsNumber,
       })
       if (resolved.kind === 'empty') {
         if (pendingText !== null) {
           emitMessage('error', '请先输入文字内容（Esc 取消）')
           return { ok: false }
+        }
+        if (modifySession !== null) {
+          applyModifyResult(modifySession.finish())
+          return { ok: true }
         }
         if (session !== null && session.started) {
           commit(session.finish())
@@ -3590,14 +3733,93 @@ export const draftViewportPanel = {
         if (result.ok !== true) emitMessage('error', result.message)
         return result
       }
+      if (resolved.kind === 'option') {
+        if (modifySession !== null) {
+          applyModifyResult(modifySession.setOption(resolved.option))
+          return { ok: true }
+        }
+        if (session !== null) {
+          const opt = session.setOption(resolved.option)
+          if (opt.result !== undefined) {
+            commit(opt.result)
+          } else if (typeof opt.message === 'string' && opt.message !== '') {
+            emitMessage('hint', opt.message)
+          }
+          refreshPrompt()
+          refresh()
+          return { ok: true }
+        }
+      }
+      if (resolved.kind === 'number') {
+        if (space !== 'model') {
+          emitMessage('error', '布局空间不能输入模型尺寸；请先切到模型空间')
+          return { ok: false }
+        }
+        if (modifySession !== null) {
+          if (modifySession.acceptsNumber()) {
+            applyModifyResult(modifySession.commitScalar(resolved.value))
+            return { ok: true }
+          }
+          const origin = lastPendingPoint()
+          const nextPt = pointFromDistanceDirection(
+            origin,
+            [hover.worldX, hover.worldY],
+            resolved.value,
+            orthoEnabled,
+          )
+          if (nextPt === null) {
+            emitMessage('error', '当前步骤需要有效距离或正数')
+            return { ok: false }
+          }
+          applyModifyResult(modifySession.clickPoint(nextPt[0], nextPt[1]))
+          return { ok: true }
+        }
+        if (session !== null) {
+          if (tool === 'circle' || (tool === 'rectangle' && session.mode === 'dimensions')) {
+            const scalarRes = session.commitScalar(resolved.value, {
+              cursor: [hover.worldX, hover.worldY],
+            })
+            if (scalarRes !== null) {
+              commit(scalarRes)
+              refreshPrompt()
+              refresh()
+              return { ok: true }
+            }
+          }
+          const origin = lastPendingPoint()
+          const nextPt = pointFromDistanceDirection(
+            origin,
+            [hover.worldX, hover.worldY],
+            resolved.value,
+            orthoEnabled,
+          )
+          if (nextPt === null) {
+            emitMessage('error', '直接距离输入需要先确定基点并输入正数')
+            return { ok: false }
+          }
+          commit(session.click(nextPt[0], nextPt[1]))
+          return { ok: true }
+        }
+      }
       if (resolved.kind === 'point') {
         if (space !== 'model') {
           emitMessage('error', '布局空间不能输入模型坐标；请先切到模型空间')
           return { ok: false }
         }
+        if (modifySession !== null) {
+          applyModifyResult(modifySession.clickPoint(resolved.point[0], resolved.point[1]))
+          return { ok: true }
+        }
         if (session === null) {
           emitMessage('error', '当前没有等待点的命令；先输入 line / circle 等命令')
           return { ok: false }
+        }
+        if (tool === 'rectangle' && session.mode === 'dimensions' && !raw.trim().startsWith('@')) {
+          const pairRes = session.commitPair(resolved.point[0], resolved.point[1])
+          if (pairRes !== null) {
+            commit(pairRes)
+            return { ok: true }
+          }
         }
         commit(session.click(resolved.point[0], resolved.point[1]))
         return { ok: true }
@@ -3626,8 +3848,9 @@ export const draftViewportPanel = {
         setTool('select')
         return { ok: true, message: '已取消' }
       }
-      if (session !== null || tool !== 'select') {
+      if (session !== null || modifySession !== null || tool !== 'select') {
         session?.cancel()
+        modifySession = null
         pending.id = null
         setTool('select')
         return { ok: true, message: '已取消当前命令' }
@@ -4264,10 +4487,17 @@ export const draftViewportPanel = {
       setTool,
       /** 供测试与外部脚本：按工具点几个世界坐标点。 */
       clickWorld(points) {
-        for (const [x, y] of points) commit(session.click(x, y))
+        for (const [x, y] of points) {
+          if (modifySession !== null) applyModifyResult(modifySession.clickPoint(x, y))
+          else commit(session.click(x, y))
+        }
         refresh()
       },
       finishDrawing() {
+        if (modifySession !== null) {
+          applyModifyResult(modifySession.finish())
+          return
+        }
         if (session === null) return
         commit(session.finish())
         refresh()
@@ -4565,6 +4795,7 @@ export const draftViewportPanel = {
       commandPrompt,
       runCommandLine,
       cancelCommand,
+      backspaceCommand,
       /** 捕捉/正交/栅格的状态栏写入（显式设值，避免"再切一次"的歧义）。 */
       setSnapEnabled(value) {
         snapEnabled = value === true

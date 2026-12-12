@@ -37,26 +37,26 @@ export const TOOLS = {
   circle: {
     id: 'circle',
     label: '圆',
-    hint: '指定圆心与半径',
-    steps: ['指定圆心', '指定半径点'],
+    hint: '指定圆心与半径（支持 [D] 直径）',
+    steps: ['指定圆心', '指定圆的半径或 [直径(D)]'],
   },
   arc: {
     id: 'arc',
     label: '圆弧',
     hint: '起点 → 弧上一点 → 终点',
-    steps: ['指定起点', '指定弧上一点', '指定终点'],
+    steps: ['指定起点', '指定弧上一点 [放弃(U)]', '指定终点 [放弃(U)]'],
   },
   rectangle: {
     id: 'rectangle',
     label: '矩形',
-    hint: '指定对角两点',
-    steps: ['指定第一个角点', '指定对角点'],
+    hint: '指定对角两点（支持 [D] 尺寸）',
+    steps: ['指定第一个角点', '指定对角点或 [尺寸(D)]'],
   },
   polyline: {
     id: 'polyline',
     label: '多段线',
-    hint: '连续点击，回车结束',
-    steps: ['指定起点', '指定下一点（回车结束）'],
+    hint: '连续点击，[C] 闭合 / [U] 放弃 / 回车结束',
+    steps: ['指定起点', '指定下一点或 [闭合(C)/放弃(U)]'],
   },
   blockInsert: {
     id: 'blockInsert',
@@ -156,6 +156,13 @@ export const TOOLS = {
     label: '定距等分',
     hint: '点图元，按设置距离放置等分点',
     steps: ['点击要等分的图元'],
+    pointer: true,
+  },
+  offset: {
+    id: 'offset',
+    label: '偏移',
+    hint: '指定偏移距离或 [通过(T)]，再选图元并点偏移方向',
+    steps: ['指定偏移距离或 [通过(T)]', '选择要偏移的对象', '指定偏移一侧的点'],
     pointer: true,
   },
 
@@ -329,11 +336,23 @@ function buildEntities(toolId, points, options = {}) {
 export function createToolSession(toolId, layer, options = {}) {
   /** 已收集的点。 */
   let points = []
+  /** 圆工具当前输入模式：`'radius'` 或 `'diameter'`。 */
+  let circleMode = 'radius'
+  /** 矩形工具当前输入模式：`'corner'` 或 `'dimensions'`。 */
+  let rectMode = 'corner'
+  /** 矩形 `[D]` 尺寸模式下分两步输入时的暂存长度。 */
+  let rectLength = null
   /** 新建标注/文字要落的样式（当前样式；视口在 setTool 时给定）。 */
   const styles = {
     dimStyle: typeof options.dimStyle === 'string' ? options.dimStyle : undefined,
     textStyle: typeof options.textStyle === 'string' ? options.textStyle : undefined,
     textHeight: Number.isFinite(options.textHeight) ? options.textHeight : undefined,
+  }
+
+  function resetModes() {
+    circleMode = 'radius'
+    rectMode = 'corner'
+    rectLength = null
   }
 
   return {
@@ -349,12 +368,173 @@ export function createToolSession(toolId, layer, options = {}) {
       return points.length > 0
     },
 
+    /** 子选项/模式状态（circle: radius/diameter；rectangle: corner/dimensions）。 */
+    get mode() {
+      if (toolId === 'circle') return circleMode
+      if (toolId === 'rectangle') return rectMode
+      return null
+    },
+
+    get rectLength() {
+      return rectLength
+    },
+
+    /** 当前步骤允许的 AutoCAD 子选项标准键。 */
+    toolOptions() {
+      if (toolId === 'polyline') {
+        if (points.length >= 2) return ['c', 'u']
+        if (points.length === 1) return ['u']
+        return []
+      }
+      if (toolId === 'circle' && points.length === 1) {
+        return circleMode === 'diameter' ? ['r'] : ['d']
+      }
+      if (toolId === 'rectangle' && points.length === 1 && rectMode === 'corner') {
+        return ['d']
+      }
+      if (['arc', 'dimLinear', 'dimAligned', 'dimAngular', 'leader'].includes(toolId) && points.length >= 1) {
+        return ['u']
+      }
+      return []
+    },
+
+    /** 切换/执行子选项（C 闭合、U 放弃上一点、D 直径/尺寸、R 半径）。 */
+    setOption(option) {
+      if (option === 'u') {
+        const undone = this.undoVertex()
+        return {
+          handled: undone.undone,
+          message: undone.undone ? '已放弃上一点' : '没有可放弃的点',
+        }
+      }
+      if (option === 'c' && toolId === 'polyline') {
+        const result = this.close()
+        return { handled: true, result, message: result.reason }
+      }
+      if (toolId === 'circle' && points.length === 1) {
+        if (option === 'd') {
+          circleMode = 'diameter'
+          return { handled: true, message: '已切换为直径输入' }
+        }
+        if (option === 'r') {
+          circleMode = 'radius'
+          return { handled: true, message: '已切换为半径输入' }
+        }
+      }
+      if (toolId === 'rectangle' && points.length === 1 && option === 'd') {
+        rectMode = 'dimensions'
+        rectLength = null
+        return { handled: true, message: '矩形尺寸模式：输入 长度,宽度 或分步输入长度与宽度' }
+      }
+      return { handled: false }
+    },
+
+    /** 放弃最后一个待定点（[U]）。 */
+    undoVertex() {
+      if (points.length === 0) return { undone: false }
+      points.pop()
+      rectMode = 'corner'
+      rectLength = null
+      if (points.length === 0) circleMode = 'radius'
+      return { undone: true }
+    },
+
+    /** 闭合多段线（[C]）：至少需要 2 个点。 */
+    close() {
+      if (toolId !== 'polyline') return { done: false, entities: [], reason: '当前工具不支持闭合' }
+      if (points.length < 2) {
+        return { done: false, entities: [], reason: '闭合多段线至少需要 2 个点' }
+      }
+      const first = points[0]
+      const last = points[points.length - 1]
+      if (Math.hypot(last[0] - first[0], last[1] - first[1]) > 1e-9) {
+        points.push([first[0], first[1]])
+      }
+      const entities = buildEntities(toolId, points, styles)
+      points = []
+      resetModes()
+      return {
+        done: true,
+        entities: entities.map((entity) => ({ ...entity, layer })),
+      }
+    },
+
+    /** 矩形尺寸模式下一次输入 `长,宽` 成图。 */
+    commitPair(width, height) {
+      if (toolId !== 'rectangle' || rectMode !== 'dimensions' || points.length !== 1) {
+        return null
+      }
+      if (!Number.isFinite(width) || !Number.isFinite(height) || Math.abs(width) < 1e-9 || Math.abs(height) < 1e-9) {
+        return { done: false, entities: [], discardedReason: '矩形尺寸的长宽必须是非 0 数字' }
+      }
+      const [x1, y1] = points[0]
+      const entities = buildEntities('rectangle', [[x1, y1], [x1 + width, y1 + height]], styles)
+      points = []
+      resetModes()
+      return {
+        done: true,
+        entities: entities.map((entity) => ({ ...entity, layer })),
+      }
+    },
+
+    /** 数值标量完成圆半径/直径或矩形尺寸（长/宽）。 */
+    commitScalar(value, scalarOptions = {}) {
+      if (!Number.isFinite(value) || value <= 0) {
+        return { done: false, entities: [], discardedReason: '请输入大于 0 的数值' }
+      }
+      if (toolId === 'circle' && points.length === 1) {
+        const [cx, cy] = points[0]
+        const radius = circleMode === 'diameter' ? value / 2 : value
+        points = []
+        resetModes()
+        return {
+          done: true,
+          entities: [{ kind: 'circle', layer, points: [cx, cy, radius] }],
+        }
+      }
+      if (toolId === 'rectangle' && rectMode === 'dimensions' && points.length === 1) {
+        if (rectLength === null) {
+          rectLength = value
+          return { done: false, entities: [] }
+        }
+        const [x1, y1] = points[0]
+        const cursor = scalarOptions.cursor
+        const sx = Array.isArray(cursor) && cursor.length >= 2 && cursor[0] < x1 ? -1 : 1
+        const sy = Array.isArray(cursor) && cursor.length >= 2 && cursor[1] < y1 ? -1 : 1
+        const len = rectLength
+        points = []
+        resetModes()
+        const entities = buildEntities('rectangle', [[x1, y1], [x1 + sx * len, y1 + sy * value]], styles)
+        return {
+          done: true,
+          entities: entities.map((entity) => ({ ...entity, layer })),
+        }
+      }
+      return null
+    },
+
     /**
      * 喂一个点（已做过捕捉解析）。
      *
      * @returns `{ done, entities, discardedReason? }`
      */
     click(x, y) {
+      if (toolId === 'circle' && points.length === 1 && circleMode === 'diameter') {
+        const [cx, cy] = points[0]
+        const r = distance(cx, cy, x, y) / 2
+        points = []
+        resetModes()
+        if (r < 1e-9) {
+          return { done: true, entities: [], discardedReason: '这些点构不成有效图形' }
+        }
+        return { done: true, entities: [{ kind: 'circle', layer, points: [cx, cy, r] }] }
+      }
+      if (toolId === 'rectangle' && rectMode === 'dimensions' && points.length === 1) {
+        // 回退点击对角点时按常规矩形对角落图
+        rectMode = 'corner'
+        rectLength = null
+      }
+
       points.push([x, y])
 
       if (toolId === 'polyline') {
@@ -368,6 +548,7 @@ export function createToolSession(toolId, layer, options = {}) {
         if (points.length < need) return { done: false, entities: [] }
         const collected = points
         points = []
+        resetModes()
         return {
           done: true,
           entities: [],
@@ -382,6 +563,7 @@ export function createToolSession(toolId, layer, options = {}) {
         if (points.length < need) return { done: false, entities: [] }
         const collected = points
         points = []
+        resetModes()
         return { done: true, entities: [], points: collected }
       }
 
@@ -391,6 +573,7 @@ export function createToolSession(toolId, layer, options = {}) {
       const entities = buildEntities(toolId, points, styles)
       const discarded = entities.length === 0
       points = []
+      resetModes()
       return {
         done: true,
         entities: entities.map((entity) => ({ ...entity, layer })),
@@ -404,17 +587,23 @@ export function createToolSession(toolId, layer, options = {}) {
         // 只点了一个断点就回车：单点打断，不删材料
         const collected = points
         points = []
+        resetModes()
         if (collected.length === 0) return { done: true, entities: [] }
         return { done: true, entities: [], points: [collected[0]] }
       }
       if (TOOLS[toolId]?.command) {
         points = []
+        resetModes()
         return { done: true, entities: [] }
       }
-      if (toolId !== 'polyline') return { done: true, entities: [] }
+      if (toolId !== 'polyline') {
+        resetModes()
+        return { done: true, entities: [] }
+      }
       const entities = buildEntities(toolId, points, styles)
       const count = points.length
       points = []
+      resetModes()
       return {
         done: true,
         entities: entities.map((entity) => ({ ...entity, layer })),
@@ -425,6 +614,7 @@ export function createToolSession(toolId, layer, options = {}) {
     /** 取消当前绘制，回到"未开始"。 */
     cancel() {
       points = []
+      resetModes()
     },
 
     /**
@@ -480,7 +670,7 @@ export function createToolSession(toolId, layer, options = {}) {
       }
       if (toolId === 'circle') {
         const [[cx, cy], [px, py]] = withCursor
-        const r = distance(cx, cy, px, py)
+        const r = distance(cx, cy, px, py) / (circleMode === 'diameter' ? 2 : 1)
         return r < 1e-9 ? [] : [{ kind: 'circle', points: [cx, cy, r] }]
       }
       if (toolId === 'rectangle') {

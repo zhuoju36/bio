@@ -24,6 +24,7 @@ import {
   scaleEntity,
 } from './geometry.js'
 import { entityIntersections, rayIntersections } from './intersect.js'
+import { offsetEntityGeometry } from './geometry/offset.js'
 
 /** 角度/参数判定的统一容差。 */
 const BREAK_EPS = 1e-9
@@ -1506,6 +1507,20 @@ export class DraftEditor {
     if (positions.length === 0) return []
     const inputs = positions.map(([x, y]) => ({ kind: 'point', layer: target.layer, points: [x, y] }))
     return this.addEntities(inputs, `定距等分 ${positions.length} 点`)
+  }
+
+  /**
+   * 偏移图元：沿参考点 `sidePoint` 所在一侧生成距离为 `distance` 的平行/同心副本。
+   *
+   * @returns 新图元 id 或 `null`
+   */
+  offsetEntity(id, distance, sidePoint) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return null
+    const next = offsetEntityGeometry(target, distance, sidePoint)
+    if (next === null) return null
+    const ids = this.addEntities([next], '偏移')
+    return ids[0] ?? null
   }
 
   /** 选中的图元（批量变换的执行对象）。 */

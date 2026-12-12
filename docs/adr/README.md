@@ -73,3 +73,7 @@
 | [0062](0062-r5-3dm-blocks-groups-userdata.md) | 3dm 数据级兼容：块/实例、组、用户字符串、未知类不透明用户数据（v6 加法字段）；选择集/已知类用户数据明确 N/A；`--write-doc` 写回 | 已接受（R5） | 2026-12-06 |
 | [0063](0063-geom-format-and-protocol-two-stage-evolution.md) | `geom-rs` 数据格式与 sidecar 协议两阶段演进：阶段一轻量整理（schema 内聚、统一快照/句柄、`geom-mesh` 原生 `faceOfTriangle`），阶段二二进制 IPC / N-API | 已接受 | 2026-12-11 |
 | [0064](0064-arch-scheme-sunlight-analysis.md) | 建筑方案日照分析插件与路线图：`arch-scheme` Addon 专属装配、「日照」Ribbon 页签、主视口共享叠加、WebWorker BVH 两阶段演进（暂未实施） | 已接受 | 2026-12-12 |
+| [0065](0065-arch-scheme-site-planning.md) | 建筑方案场地规划与基准插件（`bio-plugin-site`）：`arch-scheme` Addon 专属、真北/经纬度/红线退距/控高/周边遮挡体单一事实来源（暂未实施） | 已接受 | 2026-12-12 |
+| [0066](0066-arch-scheme-massing-and-levels.md) | 建筑方案标高、轴网与体块语义插件（`bio-plugin-arch-mass`）：`arch-scheme` Addon 专属、自由体块 + 非破坏性楼层切分/业态/WWR（暂未实施） | 已接受 | 2026-12-12 |
+| [0067](0067-arch-scheme-metrics.md) | 建筑方案经济技术指标实时核算插件（`bio-plugin-metrics`）：`arch-scheme` Addon 专属、精确切片/估算两级口径、FAR/密度实时校核与快照对比（暂未实施） | 已接受 | 2026-12-12 |
+| [0068](0068-cad2d-autocad-command-prompt.md) | 二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）：直接距离/极坐标、`[选项]` chips、先命令后选对象及修改类命令子步骤 | 实施中（M1） | 2026-12-12 |

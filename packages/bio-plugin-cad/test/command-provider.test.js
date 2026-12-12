@@ -228,3 +228,26 @@ test('2D provider：dock 订阅桥转发历史/提示/键入', () => {
 
   assert.deepEqual(provider.dock.initialPrompt(), { text: '直线：指定起点', active: true })
 })
+
+test('2D provider：携带 chips 时转发可点击子选项与 onBackspace', () => {
+  let backspaced = 0
+  const vp = fakeViewport({
+    backspaceCommand() {
+      backspaced += 1
+      return true
+    },
+  })
+  vp.state.prompt = {
+    text: '多段线：指定下一点或 [闭合(C)/放弃(U)]',
+    active: true,
+    chips: [{ label: '闭合(C)', value: 'c' }],
+  }
+  const provider = createCadCommandProvider({ viewportOf: () => vp })
+  const init = provider.dock.initialPrompt()
+  assert.equal(init.chips.length, 1)
+  assert.equal(init.chips[0].label, '闭合(C)')
+  init.chips[0].onClick()
+  assert.deepEqual(vp.state.run, ['c'])
+  assert.equal(provider.dock.onBackspace(), true)
+  assert.equal(backspaced, 1)
+})

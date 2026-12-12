@@ -174,12 +174,27 @@ export function createGeoBrepCommands({
     ...(options.hint === undefined ? {} : { hint: options.hint }),
   })
 
-  /** 六种编辑共用的启用/禁用规则（选择来自 index.js 注入的同一份快照）。 */
+  /** 六种编辑共用的启用/禁用规则：内核就绪且存在足够实体即允许启动（未预选时由命令行进入拾取）。 */
   const editCommand = (id, title, order, icon, action, options = {}) => {
     const required = options.required ?? 1
-    const reasonFor = options.required === 'thicken'
-      ? () => thickenSelectionReason(getState(), selection())
-      : () => brepSelectionReason(getState(), selection(), required)
+    const reasonFor = () => {
+      const kernelReason = brepKernelReason(getState())
+      if (kernelReason !== null) return kernelReason
+      const bodies = Array.isArray(getState()?.bodies) ? getState().bodies : []
+      if (required === 'thicken') {
+        if (bodies.length === 0 && selection()?.thickenTarget == null) {
+          return '还没有可加厚的对象：先创建三维实体，或选中一个已建内核曲面。'
+        }
+        return null
+      }
+      if (bodies.length === 0) {
+        return '还没有三维实体：先用「立方体 1m」创建或导入 STEP。'
+      }
+      if (required === 2 && bodies.length < 2) {
+        return '截面需要至少 2 个三维实体。'
+      }
+      return null
+    }
     return command(id, title, order, icon, action, {
       hint: options.hint,
       extraEnabled: () => reasonFor() === null,

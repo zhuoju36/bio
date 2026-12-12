@@ -19,11 +19,7 @@
  */
 
 import { createCad3dCommands } from './commands.js'
-import {
-  brepSelectionReason,
-  createGeoBrepCommands,
-  thickenSelectionReason,
-} from './geo-brep-commands.js'
+import { createGeoBrepCommands } from './geo-brep-commands.js'
 import {
   BLOCK_COMMAND_IDS,
   blockCancelEditReason,
@@ -206,7 +202,6 @@ import {
   openAnnotationLeaderDialog,
   openAnnotationLevelDialog,
   openAnnotationTextDialog,
-  openArrayDialog,
   openAssignLayerDialog,
   openBlockCreateDialog,
   openBlockDefinitionEditDialog,
@@ -214,12 +209,9 @@ import {
   openBlockEditDialog,
   openBlockInsertDialog,
   openBlockRenameDialog,
-  openBrepParamDialog,
-  openBrepSectionDialog,
   openCircleDialog,
   openCPlaneManageDialog,
   openCPlaneSaveDialog,
-  openCurveOffsetDialog,
   openCurveSplitDialog,
   openCurveTrimDialog,
   openTypedCurveEditDialog,
@@ -237,7 +229,6 @@ import {
   openMeshQuadRemeshDialog,
   openMeshRemeshDialog,
   openMeshSimplifyDialog,
-  openMirrorDialog,
   openNamedViewManageDialog,
   openNamedViewSaveDialog,
   openNurbsDialog,
@@ -261,11 +252,8 @@ import {
   openSurfaceFilletEdgeDialog,
   openSurfaceJoinDialog,
   openSurfaceMatchDialog,
-  openSurfaceScalarDialog,
   openSurfaceTrimCurveDialog,
   openSurfaceTrimDialog,
-  openTransformDialog,
-  parseCoordinate,
 } from './geo-dialogs.js'
 import {
   createSelectionFilters,
@@ -363,13 +351,7 @@ import {
   normalizeMeshExportName,
 } from './geo-mesh-prompt.js'
 import { createGeoSdfCommands } from './geo-sdf-commands.js'
-import {
-  openSdfCombineDialog,
-  openSdfPrimitiveDialog,
-  openSdfResolutionDialog,
-  openSdfSelectDialog,
-  openSdfTransformDialog,
-} from './geo-sdf-dialogs.js'
+import { openSdfSelectDialog } from './geo-sdf-dialogs.js'
 import { formatSdfPreviewInfo } from './geo-sdf-model.js'
 import { createGeoSdfSession } from './geo-sdf-session.js'
 import {
@@ -428,6 +410,10 @@ import {
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { createGeoSurfacePromptSession } from './geo-surface-prompt.js'
+import { createGeoTransformPromptSession } from './geo-transform-prompt.js'
+import { createGeoBrepPromptSession } from './geo-brep-prompt.js'
+import { createGeoAnnotationPromptSession } from './geo-annotation-prompt.js'
+import { createGeoExtraPromptSession } from './geo-extra-prompt.js'
 import {
   SURFACE_ANALYSIS_LABELS,
   SURFACE_DRAFT_DIRECTION_LABELS,
@@ -3108,6 +3094,16 @@ export default {
      *  - Alt+单击：在主选中体上拾取一个 B-Rep 面（再点同一个面取消）。
      */
     function handleBodyPick(hit, modifiers = {}) {
+      if (hit !== null && brepPromptSession?.isActive?.() === true) {
+        if (
+          brepPromptSession.pickBody({
+            bodyId: hit.bodyId,
+            faceId: hit.faceId ?? null,
+          }) === true
+        ) {
+          return
+        }
+      }
       if (hit === null) {
         session.selectBody(null)
         return
@@ -3691,6 +3687,9 @@ export default {
       // `geoSession.select`（那会把命中 id 当成文档对象过滤掉），这里直接
       // 选中 SDF 会话对象；面板/状态栏由 sdf 订阅刷新。
       if (hit !== null && hit.kind === 'sdf') {
+        if (extraPromptSession?.isActive?.() === true && extraPromptSession.pickSdf(hit.id) === true) {
+          return
+        }
         const selected = sdfSession.select(hit.id)
         if (selected.ok !== true) {
           notify(selected.message, 'error')
@@ -3986,6 +3985,23 @@ export default {
     let meshPromptSession = null
     /** P298：曲线编辑命令行提示会话（定数/定距等分、相交、打断、修剪、延伸）。 */
     let curvePromptSession = null
+    /** P360–P363：变换 / B-rep / 注释测量 / SDF 与扩展曲线曲面命令行提示会话。 */
+    let transformPromptSession = null
+    let brepPromptSession = null
+    let annotationPromptSession = null
+    let extraPromptSession = null
+
+    function promptSessions() {
+      return [
+        surfacePromptSession,
+        meshPromptSession,
+        curvePromptSession,
+        transformPromptSession,
+        brepPromptSession,
+        annotationPromptSession,
+        extraPromptSession,
+      ]
+    }
     /** P297：最近一次网格导出的结果（验收/调试确认字节真的来自内核）。 */
     let lastMeshExport = null
     /**
@@ -4028,39 +4044,28 @@ export default {
         if (selected !== null && selected !== undefined) return selected
         const drawn = drawController?.submitInput?.(text)
         if (drawn !== null && drawn !== undefined) return drawn
-        // P289：曲面命令的参数/选项提示（Enter 接受默认、Esc 取消）。
-        const prompted = surfacePromptSession?.submitInput?.(text)
-        if (prompted !== null && prompted !== undefined) return prompted
-        // P297：网格命令的参数/选项提示（与曲面会话同一套 Enter/Esc）。
-        const meshPrompted = meshPromptSession?.submitInput?.(text)
-        if (meshPrompted !== null && meshPrompted !== undefined) return meshPrompted
-        // P298：曲线编辑命令的参数/选项提示（同上）。
-        const curvePrompted = curvePromptSession?.submitInput?.(text)
-        if (curvePrompted !== null && curvePrompted !== undefined) return curvePrompted
+        for (const promptSession of promptSessions()) {
+          const prompted = promptSession?.submitInput?.(text)
+          if (prompted !== null && prompted !== undefined) return prompted
+        }
         // P292：控制点「移动」命令的坐标输入（dx,dy,dz / @dx,dy / w x,y,z）。
         return submitControlPointMoveInput(text)
       },
       beforeEscape: () =>
         selectionController?.cancel?.({ silent: true }) === true ||
         drawController?.cancel?.({ silent: true }) === true ||
-        surfacePromptSession?.cancel?.({ silent: true }) === true ||
-        meshPromptSession?.cancel?.({ silent: true }) === true ||
-        curvePromptSession?.cancel?.({ silent: true }) === true ||
+        promptSessions().some((sessionItem) => sessionItem?.cancel?.({ silent: true }) === true) ||
         cancelControlPointMovePrompt(),
       // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
       // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
-      // P289 曲面提示会话则回退一个参数步骤。
+      // 提示会话则回退一个参数步骤。
       onBackspace: () =>
         selectionController?.backspace?.() === true ||
         drawController?.backspace?.() === true ||
-        surfacePromptSession?.backspace?.() === true ||
-        meshPromptSession?.backspace?.() === true ||
-        curvePromptSession?.backspace?.() === true,
-      // P289/P297/P298：输入框逐字符预览（键入数值时实时刷新内核预览）。
+        promptSessions().some((sessionItem) => sessionItem?.backspace?.() === true),
+      // P289/P297/P298/P360+：输入框逐字符预览。
       onInput: (text) =>
-        surfacePromptSession?.inputPreview?.(text) === true ||
-        meshPromptSession?.inputPreview?.(text) === true ||
-        curvePromptSession?.inputPreview?.(text) === true,
+        promptSessions().some((sessionItem) => sessionItem?.inputPreview?.(text) === true),
     })
     /**
      * provider 的注册推迟到 apply() 末尾：`commands()` 要读本文件后段才建立的
@@ -4158,12 +4163,32 @@ export default {
           onDoubleClick: () => pickController.handleDoubleClick(),
           // P236 交互式绘制：视口只负责把“光标点/取点”交上来，预览与状态机
           // 在命令层（绘制不改变文档选择，也不要求命中已有点对象）。
-          onDrawMove: (move) => drawController?.handleMove?.(move),
-          onDrawPick: (pick) =>
-            drawController?.handlePick?.(pick?.point ?? null, {
+          onDrawMove: (move) => {
+            if (drawController?.isActive?.() === true) return drawController.handleMove?.(move)
+            if (transformPromptSession?.isActive?.() === true) {
+              return transformPromptSession.pickMove(move?.point ?? null)
+            }
+            if (annotationPromptSession?.isActive?.() === true) {
+              return annotationPromptSession.pickMove(move?.point ?? null)
+            }
+            return undefined
+          },
+          onDrawPick: (pick) => {
+            if (transformPromptSession?.isActive?.() === true) {
+              return transformPromptSession.pickPoint(pick?.point ?? null)
+            }
+            if (annotationPromptSession?.isActive?.() === true) {
+              const pointId =
+                pick?.snap?.kind === 'endpoint' && typeof pick?.snap?.objectId === 'string'
+                  ? pick.snap.objectId
+                  : null
+              return annotationPromptSession.pickPoint(pick?.point ?? null, { pointId })
+            }
+            return drawController?.handlePick?.(pick?.point ?? null, {
               shiftKey: pick?.shiftKey === true,
               snap: pick?.snap ?? null,
-            }),
+            })
+          },
           // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
           onBoxSelect: (ids, modifiers, mode, external) =>
             handleBoxSelect(ids, modifiers, mode, external),
@@ -4212,10 +4237,21 @@ export default {
               return
             }
             // P236：绘制中的 Esc 只取消绘制（零写入），不顺手清空选择。
-            if (event.key === 'Escape' && drawController?.isActive?.() === true) {
+            if (drawController?.isActive?.() === true) {
               event.preventDefault?.()
               drawController.cancel()
               return
+            }
+            // P360+：其它命令行逐步提示会话（变换/B-rep/注释测量/SDF/曲线曲面）同样 Esc 零写入取消。
+            if (event.key === 'Escape') {
+              for (const promptSession of promptSessions()) {
+                if (promptSession?.isActive?.() === true) {
+                  event.preventDefault?.()
+                  event.stopPropagation?.()
+                  promptSession.cancel()
+                  return
+                }
+              }
             }
             // P246：网格编辑预览也是“等待确认”的会话；Esc 先丢弃预览（零写入）。
             if (event.key === 'Escape' && meshSession.pendingEdit() !== null) {
@@ -4767,15 +4803,8 @@ export default {
         startLoftSurface: () => pickController.startLoftSurface(),
         startSweepSurface: () => pickController.startSweepSurface(),
         startPatchSurface: () => pickController.startPatchSurface(),
-        // 曲线编辑（P174/M2b）：偏移保留参数对话框。
-        curveOffset: () => {
-          const target = curveEditTargets(1, 'offset')
-          if (target.error !== undefined) return { ok: false, message: target.error }
-          return openCurveOffsetDialog(api, {
-            session: geoSession,
-            sourceId: target.objects[0].id,
-          })
-        },
+        // P363：曲线偏移改为 Rhino 式命令行逐步提示（支持输入距离/R4 保型偏移）。
+        curveOffset: () => extraPromptSession.start('curve-offset'),
         // P298：修剪/分割/求交改为 Rhino 式命令行逐步提示；旧对话框入口保留在
         // `legacyCurveDialog(kind)`（验收/调试用），语义与 P298 之前一致。
         curveDivide: () => curvePromptSession.start('divide'),
@@ -5745,22 +5774,21 @@ export default {
      * 「近似网格、非 B-rep」的说法在提示与通知里都保留，避免用户误解产物。
      */
     const sdfActions = {
-      sphere: () => openSdfPrimitiveDialog(api, { kind: 'sphere', session: sdfSession }),
-      box: () => openSdfPrimitiveDialog(api, { kind: 'box', session: sdfSession }),
-      cylinder: () => openSdfPrimitiveDialog(api, { kind: 'cylinder', session: sdfSession }),
-      cone: () => openSdfPrimitiveDialog(api, { kind: 'cone', session: sdfSession }),
-      torus: () => openSdfPrimitiveDialog(api, { kind: 'torus', session: sdfSession }),
-      plane: () => openSdfPrimitiveDialog(api, { kind: 'plane', session: sdfSession }),
-      union: () => openSdfCombineDialog(api, { op: 'union', session: sdfSession }),
-      smoothUnion: () =>
-        openSdfCombineDialog(api, { op: 'smoothUnion', session: sdfSession }),
-      subtract: () => openSdfCombineDialog(api, { op: 'subtract', session: sdfSession }),
-      intersect: () => openSdfCombineDialog(api, { op: 'intersect', session: sdfSession }),
-      translate: () => openSdfTransformDialog(api, { op: 'translate', session: sdfSession }),
-      rotate: () => openSdfTransformDialog(api, { op: 'rotate', session: sdfSession }),
-      scale: () => openSdfTransformDialog(api, { op: 'scale', session: sdfSession }),
-      offset: () => openSdfTransformDialog(api, { op: 'offset', session: sdfSession }),
-      resolution: () => openSdfResolutionDialog(api, { session: sdfSession }),
+      sphere: () => extraPromptSession.start('sdf:sphere'),
+      box: () => extraPromptSession.start('sdf:box'),
+      cylinder: () => extraPromptSession.start('sdf:cylinder'),
+      cone: () => extraPromptSession.start('sdf:cone'),
+      torus: () => extraPromptSession.start('sdf:torus'),
+      plane: () => extraPromptSession.start('sdf:plane'),
+      union: () => extraPromptSession.start('sdf:union'),
+      smoothUnion: () => extraPromptSession.start('sdf:smoothUnion'),
+      subtract: () => extraPromptSession.start('sdf:subtract'),
+      intersect: () => extraPromptSession.start('sdf:intersect'),
+      translate: () => extraPromptSession.start('sdf:translate'),
+      rotate: () => extraPromptSession.start('sdf:rotate'),
+      scale: () => extraPromptSession.start('sdf:scale'),
+      offset: () => extraPromptSession.start('sdf:offset'),
+      resolution: () => extraPromptSession.start('sdf:resolution'),
       selectObject: () => openSdfSelectDialog(api, { session: sdfSession }),
       preview: async () => {
         const result = await sdfSession.preview()
@@ -5880,130 +5908,31 @@ export default {
       return { ok: true, brepId: applied.brepId, result, mesh: tessellated.mesh }
     }
 
-    /** 动作前再查一次选择：对话框打开期间用户可能已改选/清空。 */
-    function requireBrepBodies(required) {
-      const selection = brepSelection()
-      const reason = brepSelectionReason(session.getState(), selection, required)
-      if (reason !== null) return { error: reason }
-      return { bodyIds: selection.bodyIds.map(String) }
-    }
+    brepPromptSession = createGeoBrepPromptSession({
+      getState: () => session.getState(),
+      getSelection: () => brepSelection(),
+      runBrepOperation: (request) => runBrepOperation(request),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+    })
 
     const brepActions = {
-      fillet: async () => {
-        const target = requireBrepBodies(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const bodyId = target.bodyIds[0]
-        return openBrepParamDialog(api, {
-          kind: 'fillet',
-          title: '圆角',
-          description: `实体 ${bodyId}：对全部边倒圆角。`,
-          hintText:
-            `实体：${bodyId}。内核 v1 对全部边倒圆角（不支持单边选择）；` +
-            '半径必须大于 0；源实体保留，结果作为新的 B-rep 结果。',
-          param: 'radius',
-          paramLabel: '圆角半径（m）',
-          defaultValue: '0.1',
-          perform: (radius) => runBrepOperation({ kind: 'fillet', bodyId, radius }),
-        })
-      },
-      chamfer: async () => {
-        const target = requireBrepBodies(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const bodyId = target.bodyIds[0]
-        return openBrepParamDialog(api, {
-          kind: 'chamfer',
-          title: '倒角',
-          description: `实体 ${bodyId}：对全部边倒角。`,
-          hintText:
-            `实体：${bodyId}。内核 v1 对全部边倒角（不支持单边选择）；` +
-            '距离必须大于 0；源实体保留。',
-          param: 'distance',
-          paramLabel: '倒角距离（m）',
-          defaultValue: '0.1',
-          perform: (distance) => runBrepOperation({ kind: 'chamfer', bodyId, distance }),
-        })
-      },
-      shell: async () => {
-        const target = requireBrepBodies(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const bodyId = target.bodyIds[0]
-        const faceIds = brepSelection().faceIds
-        const faceText =
-          faceIds.length > 0
-            ? `已拾取 ${faceIds.length} 个开口面：${faceIds.join(', ')}。`
-            : '尚未拾取面：执行封闭空腔抽壳；Alt+点击实体可拾取开口面。'
-        return openBrepParamDialog(api, {
-          kind: 'shell',
-          title: '抽壳',
-          description: `实体 ${bodyId}：按壁厚抽壳。`,
-          hintText: `实体：${bodyId}。${faceText}壁厚必须大于 0；源实体保留。`,
-          param: 'thickness',
-          paramLabel: '壁厚（m）',
-          defaultValue: '0.05',
-          perform: (thickness) => {
-            // 提交时重新读面选择：对话框是非模态的，用户可能刚在视口里拾了面。
-            const currentFaces = brepSelection().faceIds
-            return runBrepOperation({
-              kind: 'shell',
-              bodyId,
-              thickness,
-              ...(currentFaces.length > 0 ? { faceIds: currentFaces } : {}),
-            })
-          },
-        })
-      },
-      offset: async () => {
-        const target = requireBrepBodies(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const bodyId = target.bodyIds[0]
-        return openBrepParamDialog(api, {
-          kind: 'offset',
-          title: '偏移体',
-          description: `实体 ${bodyId}：按距离偏移表面。`,
-          hintText:
-            `实体：${bodyId}。正距离向外、负距离向内；距离不能为 0；源实体保留。`,
-          param: 'distance',
-          paramLabel: '偏移距离（m）',
-          defaultValue: '0.1',
-          allowNegative: true,
-          perform: (distance) => runBrepOperation({ kind: 'offset', bodyId, distance }),
-        })
-      },
-      thicken: async () => {
-        const selection = brepSelection()
-        const reason = thickenSelectionReason(session.getState(), selection)
-        if (reason !== null) return { ok: false, message: reason }
-        const target = selection.thickenTarget
-        if (target === null || target === undefined) {
-          return { ok: false, message: '加厚目标已失效，请重新选择实体或曲面。' }
-        }
-        return openBrepParamDialog(api, {
-          kind: 'thicken',
-          title: '加厚',
-          description: `目标 ${target.label}：按厚度加厚为实体。`,
-          hintText:
-            `目标：${target.label}。内核 v1 的加厚面向面/壳；对实体可能返回明确的` +
-            ' 422 错误（不伪造结果）；厚度必须大于 0。',
-          param: 'thickness',
-          paramLabel: '加厚厚度（m）',
-          defaultValue: '0.1',
-          perform: (thickness) =>
-            runBrepOperation({ kind: 'thicken', bodyId: target.id, thickness }),
-        })
-      },
-      section: async () => {
-        const target = requireBrepBodies(2)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const [first, second] = target.bodyIds
-        return openBrepSectionDialog(api, {
-          bodies: [
-            { id: first, label: '实体 a' },
-            { id: second, label: '实体 b' },
-          ],
-          perform: ({ bodyId, otherBodyId }) =>
-            runBrepOperation({ kind: 'section', bodyId, otherBodyId }),
-        })
-      },
+      fillet: () => brepPromptSession.start('fillet'),
+      chamfer: () => brepPromptSession.start('chamfer'),
+      shell: () => brepPromptSession.start('shell'),
+      offset: () => brepPromptSession.start('offset'),
+      thicken: () => brepPromptSession.start('thicken'),
+      section: () => brepPromptSession.start('section'),
       toggleDisplay: () => {
         const mode = brepSession.cycleDisplayMode()
         notify(`B-rep 显示模式：${BREP_DISPLAY_LABELS[mode]}。`, 'info')
@@ -6441,103 +6370,83 @@ export default {
         return { ok: true, id: trimmed.id, source }
       },
 
-      /** OffsetSrf：预览链 → 写 offset-surface 文档对象；失败零写入。 */
-      offsetSrf: async () => {
-        // P266：scalar 模式接受 1 个曲面或 1 个多重曲面（多面 B-Rep 直接作链底）。
-        const target = requiredSurfaceObjects('scalar')
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const object = target.objects[0]
-        if (object === undefined) return { ok: false, message: '偏移目标已失效，请重新选择曲面。' }
-        return openSurfaceScalarDialog(api, {
-          kind: 'offset-srf',
-          title: '偏移曲面',
-          description: `曲面 ${object.id}（${String(object.kind)}）：沿法向偏移。`,
-          hintText:
-            `来源：${object.id}。正距离沿源曲面法向、负距离反向；距离不能为 0。` +
-            '结果写成 offset-surface 文档对象（保留 source 历史，一条 undo）；预览失败不写文档。',
-          param: 'distance',
-          paramLabel: '偏移距离（m）',
-          defaultValue: '0.5',
-          allowNegative: true,
-          perform: async (distance) => {
-            const current = geoSession.getState()
-            const reason = surfaceEditReason(current, session.getState(), 'scalar')
-            if (reason !== null) return { ok: false, message: reason }
-            const currentObject = selectedSurfaceObjects(current).objects[0]
-            if (currentObject === undefined || currentObject.id !== object.id) {
-              return { ok: false, message: '偏移目标已变化；请关闭对话框后重新选择曲面。' }
-            }
-            const chain = await surfaceSession.chainSteps(currentObject.id)
-            if (chain.ok !== true) return chain
-            const steps = [...chain.steps, { type: 'offset', distance }]
-            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS['offset-srf'])
-            if (preview.ok !== true) return preview
-            const payload = buildOffsetSurfacePayload(currentObject.id, distance)
-            if (payload.ok !== true) return payload
-            const created = await geoSession.create(payload.payload)
-            if (created.ok !== true) return created
-            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
-            const result = preview.result ?? {}
-            const detail = Number.isFinite(result.area)
-              ? `，面积 ${formatArea(result.area)}`
-              : ''
-            notify(
-              `已偏移 ${currentObject.id} → offset-surface ${String(created.id)}${detail}；` +
-                '来源保留，一条 undo。',
-              'info',
-            )
-            return { ok: true, id: created.id, payload: payload.payload }
-          },
-        })
-      },
+      /** OffsetSrf / Shell 共享标量执行入口（P363 命令行提示使用）。 */
+      async function applySurfaceScalarEdit(scalarKind, objectId, value) {
+        const current = geoSession.getState()
+        const reason = surfaceEditReason(current, session.getState(), 'scalar')
+        if (reason !== null) return { ok: false, message: reason }
+        const currentObject = findObject(current.document, objectId)
+        if (currentObject === undefined) {
+          return { ok: false, message: '目标曲面已失效，请重新选择曲面。' }
+        }
+        const chain = await surfaceSession.chainSteps(currentObject.id)
+        if (chain.ok !== true) return chain
+        const isOffset = scalarKind === 'surface-offset'
+        const steps = isOffset
+          ? [...chain.steps, { type: 'offset', distance: value }]
+          : [...chain.steps, { type: 'shell', thickness: value }]
+        const labelKey = isOffset ? 'offset-srf' : 'shell'
+        const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS[labelKey])
+        if (preview.ok !== true) return preview
+        const payload = isOffset
+          ? buildOffsetSurfacePayload(currentObject.id, value)
+          : buildShellSurfacePayload(currentObject.id, value)
+        if (payload.ok !== true) return payload
+        const created = await geoSession.create(payload.payload)
+        if (created.ok !== true) return created
+        if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+        const result = preview.result ?? {}
+        const detail = isOffset
+          ? Number.isFinite(result.area)
+            ? `，面积 ${formatArea(result.area)}`
+            : ''
+          : Number.isFinite(result.volume)
+            ? `，体积 ${formatVolume(result.volume)}`
+            : ''
+        notify(
+          `已${isOffset ? '偏移' : '加厚'} ${currentObject.id} → ${isOffset ? 'offset-surface' : 'shell-surface'} ${String(created.id)}${detail}；来源保留，一条 undo。`,
+          'info',
+        )
+        return { ok: true, id: created.id, payload: payload.payload }
+      }
 
-      /** Shell：面/壳按壁厚加厚成实体；预览失败零写入。 */
-      shell: async () => {
-        const target = requiredSurfaceObjects('scalar')
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const object = target.objects[0]
-        if (object === undefined) return { ok: false, message: '壳目标已失效，请重新选择曲面。' }
-        return openSurfaceScalarDialog(api, {
-          kind: 'shell',
-          title: '壳曲面',
-          description: `曲面 ${object.id}（${String(object.kind)}）：按壁厚加厚为实体。`,
-          hintText:
-            `来源：${object.id}。壁厚必须大于 0；结果写成 shell-surface 文档对象` +
-            '（保留 source 历史，一条 undo）；对实体请用「抽壳」。预览失败不写文档。',
-          param: 'thickness',
-          paramLabel: '壁厚（m）',
-          defaultValue: '0.1',
-          perform: async (thickness) => {
-            const current = geoSession.getState()
-            const reason = surfaceEditReason(current, session.getState(), 'scalar')
-            if (reason !== null) return { ok: false, message: reason }
-            const currentObject = selectedSurfaceObjects(current).objects[0]
-            if (currentObject === undefined || currentObject.id !== object.id) {
-              return { ok: false, message: '壳目标已变化；请关闭对话框后重新选择曲面。' }
-            }
-            const chain = await surfaceSession.chainSteps(currentObject.id)
-            if (chain.ok !== true) return chain
-            const steps = [...chain.steps, { type: 'shell', thickness }]
-            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS.shell)
-            if (preview.ok !== true) return preview
-            const payload = buildShellSurfacePayload(currentObject.id, thickness)
-            if (payload.ok !== true) return payload
-            const created = await geoSession.create(payload.payload)
-            if (created.ok !== true) return created
-            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
-            const result = preview.result ?? {}
-            const volumeText = Number.isFinite(result.volume)
-              ? `，体积 ${formatVolume(result.volume)}`
-              : ''
-            notify(
-              `已加厚 ${currentObject.id} → shell-surface ${String(created.id)}` +
-                `${volumeText}；来源保留，一条 undo。`,
-              'info',
-            )
-            return { ok: true, id: created.id, payload: payload.payload }
-          },
-        })
-      },
+      extraPromptSession = createGeoExtraPromptSession({
+        getGeoState: () => geoSession.getState(),
+        getSdfState: () => sdfSession.getState(),
+        getCPlane: () => activeCPlane,
+        resolveCurveTarget: () => {
+          const target = curveEditTargets(1, 'offset')
+          if (target.error !== undefined) return { ok: false, message: target.error }
+          return { ok: true, object: target.objects[0] }
+        },
+        createGeoObject: (spec) => geoSession.create(spec),
+        resolveSurfaceTarget: () => {
+          const target = requiredSurfaceObjects('scalar')
+          if (target.error !== undefined) return { error: target.error }
+          const object = target.objects[0]
+          if (object === undefined) return { error: '曲面目标已失效，请重新选择曲面。' }
+          return { object }
+        },
+        applySurfaceScalar: (scalarKind, objectId, value) =>
+          applySurfaceScalarEdit(scalarKind, objectId, value),
+        sdfSession,
+        setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+        clearPrompt: () => commandDock?.clearPrompt?.(),
+        notify,
+        record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
+        refreshRibbon: () => api.refreshRibbon?.(),
+        isCommandToken: (text) => {
+          try {
+            return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+          } catch {
+            return false
+          }
+        },
+      })
+
+      offsetSrf: () => extraPromptSession.start('surface-offset'),
+
+      shell: () => extraPromptSession.start('surface-shell'),
 
       /** EdgeSrf：2–4 条开放边 → patch-surface（2 直纹 / 3–4 填充）。 */
       edgeSrf: async () => {
@@ -8138,11 +8047,16 @@ export default {
      */
     async function applyMirror(ids, planeKey, mode) {
       const state = geoSession.getState()
-      const plane = resolveMirrorPlane(planeKey, activeCPlane)
+      const customPlane =
+        planeKey !== null &&
+        typeof planeKey === 'object' &&
+        Array.isArray(planeKey.origin) &&
+        Array.isArray(planeKey.normal)
+      const plane = customPlane ? planeKey : resolveMirrorPlane(planeKey, activeCPlane)
       if (plane === null) {
         return { ok: false, message: '镜像平面无效（需要 origin 与非零 normal）。' }
       }
-      const label = mirrorPlaneLabel(planeKey)
+      const label = customPlane ? (planeKey.label ?? '自定义平面') : mirrorPlaneLabel(planeKey)
       if (mode === 'move') {
         const built = buildMirrorPatches(state.document, ids, plane)
         if (!built.ok) return built
@@ -8266,47 +8180,56 @@ export default {
       }
     }
 
-    /** 打开镜像对话框：目标在选择时刻固定，提交时由 applyMirror 重新校验。 */
-    function openMirrorDialogFor() {
-      const target = transformTargets()
-      if (target.error !== undefined) return { ok: false, message: target.error }
-      const ids = [...target.ids]
-      return openMirrorDialog(api, {
-        session: geoSession,
-        cplaneLabel: cplaneLabel(activeCPlane, activeCPlaneName),
-        selectionText: selectionText(ids),
-        perform: (values) => applyMirror(ids, values.plane, values.mode),
-      })
-    }
+    const TRANSFORM_COMMAND_IDS = Object.freeze({
+      move: 'cad3d.edit.move',
+      copy: 'cad3d.edit.copy',
+      rotate: 'cad3d.edit.rotate',
+      scale: 'cad3d.edit.scale',
+      mirror: 'cad3d.edit.mirror',
+      array: 'cad3d.edit.array',
+    })
 
-    /** 打开阵列对话框：同样固定选择；矩形/环形参数在提交时才翻译成变换。 */
-    function openArrayDialogFor() {
-      const target = transformTargets()
-      if (target.error !== undefined) return { ok: false, message: target.error }
-      const ids = [...target.ids]
-      return openArrayDialog(api, {
-        session: geoSession,
-        selectionText: selectionText(ids),
-        perform: (values) => applyArray(ids, values),
-      })
-    }
+    transformPromptSession = createGeoTransformPromptSession({
+      getGeoState: () => geoSession.getState(),
+      getCPlane: () => activeCPlane,
+      resolveTargets: () => {
+        const target = transformTargets()
+        if (target.error !== undefined) return { error: target.error }
+        const doc = geoSession.getState().document
+        const center = selectionCenter(doc, target.ids) ?? [0, 0, 0]
+        return { ids: [...target.ids], center }
+      },
+      applyTransformOp: (ids, op) => applyTransformOp(ids, op),
+      applyCopy: (ids, delta) => applyCopy(ids, delta),
+      applyMirror: (ids, plane, mode) => applyMirror(ids, plane, mode),
+      applyArray: (ids, values) => applyArray(ids, values),
+      setDrawActive: (on) => geoOverlay?.setDrawActive?.(on),
+      setPreview: (preview) => geoOverlay?.setDrawPreview?.(preview),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+      reselect: (promptKind) => {
+        geoSession.select(null)
+        const commandId = TRANSFORM_COMMAND_IDS[promptKind]
+        const command = commandId === undefined ? undefined : commandRegistry.get(commandId)
+        return command === undefined
+          ? { ok: false, message: '重新选择失败：命令未注册。' }
+          : command.run()
+      },
+    })
 
     const mirrorArrayActions = {
-      mirror: () => openMirrorDialogFor(),
-      array: () => openArrayDialogFor(),
-    }
-
-    /** 移动/复制的偏移字段（米）。 */
-    const DELTA_FIELDS = Object.freeze([
-      { key: 'dx', label: 'dx（m）', param: 'dx', value: '0' },
-      { key: 'dy', label: 'dy（m）', param: 'dy', value: '0' },
-      { key: 'dz', label: 'dz（m）', param: 'dz', value: '0' },
-    ])
-
-    /** 缩放系数：解析成 > 0 的有限数，否则由表单内联报错（零请求）。 */
-    function parsePositiveFactor(text) {
-      const value = parseCoordinate(text)
-      return value !== undefined && value > 0 ? value : undefined
+      mirror: () => transformPromptSession.start('mirror'),
+      array: () => transformPromptSession.start('array'),
     }
 
     /** 对话框描述里的选择摘要（数量 + 类型）。 */
@@ -8321,111 +8244,6 @@ export default {
       const reason = transformSelectionReason(state)
       if (reason !== null) return { error: reason }
       return { ids: selectedObjectIds(state) }
-    }
-
-    /**
-     * 打开移动/旋转/缩放/复制对话框：目标在选择时刻固定，避免对话框打开期间
-     * 改选导致“提示 A、实际变换 B”。提交时仍会重新校验对象是否还在。
-     */
-    function openTransformDialogFor(kind) {
-      const target = transformTargets()
-      if (target.error !== undefined) return { ok: false, message: target.error }
-      const ids = [...target.ids]
-      const text = selectionText(ids)
-      if (kind === 'move') {
-        return openTransformDialog(api, {
-          session: geoSession,
-          kind,
-          title: '移动',
-          description: `${text}：选取要移动的对象后，输入基点→目标点的偏移 dx/dy/dz（米）。`,
-          hintText:
-            `${text}。移动的是被引用的点对象（曲线/面自动跟随）；` +
-            '提交一次批量更新 = 一条撤销。',
-          fields: DELTA_FIELDS,
-          perform: (values) =>
-            applyTransformOp(ids, { kind: 'move', delta: [values.dx, values.dy, values.dz] }),
-          submitText: '移动',
-          busyText: '移动中…',
-          actionText: '移动',
-        })
-      }
-      if (kind === 'rotate') {
-        return openTransformDialog(api, {
-          session: geoSession,
-          kind,
-          title: '旋转',
-          description: `${text}：选取要旋转的对象后，绕世界 Z 轴、选择范围中心旋转。`,
-          hintText:
-            `${text}。旋转轴固定为世界 Z（Z 向上），中心是选中包围盒中心；` +
-            '角度单位度，提交一次批量更新 = 一条撤销。',
-          fields: [{ key: 'angle', label: '角度（°）', param: 'angle', value: '90' }],
-          perform: (values) => {
-            const state = geoSession.getState()
-            const center = selectionCenter(state.document, ids)
-            if (center === null) {
-              return { ok: false, message: '选中的对象已不存在，无法计算旋转中心。' }
-            }
-            return applyTransformOp(ids, {
-              kind: 'rotate',
-              angle: (values.angle * Math.PI) / 180,
-              axis: [0, 0, 1],
-              center,
-            })
-          },
-          submitText: '旋转',
-          busyText: '旋转中…',
-          actionText: '旋转',
-        })
-      }
-      if (kind === 'scale') {
-        return openTransformDialog(api, {
-          session: geoSession,
-          kind,
-          title: '缩放',
-          description: `${text}：选取要缩放的对象后，以选择范围中心等比缩放。`,
-          hintText:
-            `${text}。以选中包围盒中心等比缩放；系数必须大于 0；` +
-            '提交一次批量更新 = 一条撤销（圆半径/椭圆半轴/网格顶点都会缩放）。',
-          fields: [
-            {
-              key: 'factor',
-              label: '缩放系数',
-              param: 'scale',
-              value: '2',
-              parse: parsePositiveFactor,
-              hint: '大于 0 的小数',
-            },
-          ],
-          perform: (values) => {
-            const state = geoSession.getState()
-            const center = selectionCenter(state.document, ids)
-            if (center === null) {
-              return { ok: false, message: '选中的对象已不存在，无法计算缩放中心。' }
-            }
-            return applyTransformOp(ids, { kind: 'scale', factor: values.factor, center })
-          },
-          submitText: '缩放',
-          busyText: '缩放中…',
-          actionText: '缩放',
-        })
-      }
-      // 复制：默认偏移 1 m，副本与原对象错开，用户能立刻看到结果。
-      return openTransformDialog(api, {
-        session: geoSession,
-        kind: 'copy',
-        title: '复制',
-        description: `${text}：选取要复制的对象后，复制并偏移 dx/dy/dz（米）。`,
-        hintText:
-          `${text}。会为副本新建点对象（线/圆的坐标来自点引用），` +
-          '一次批量创建 = 一条撤销；副本进入当前图层并被选中。',
-        fields: DELTA_FIELDS.map((field, index) =>
-          index === 0 ? { ...field, value: '1' } : field,
-        ),
-        perform: (values) => applyCopy(ids, [values.dx, values.dy, values.dz]),
-        submitText: '复制',
-        busyText: '复制中…',
-        actionText: '复制',
-      })
     }
 
     const editActions = {
@@ -8471,10 +8289,10 @@ export default {
         notify('已清空选择。', 'info')
         return { ok: true }
       },
-      move: () => openTransformDialogFor('move'),
-      rotate: () => openTransformDialogFor('rotate'),
-      scale: () => openTransformDialogFor('scale'),
-      copy: () => openTransformDialogFor('copy'),
+      move: () => transformPromptSession.start('move'),
+      rotate: () => transformPromptSession.start('rotate'),
+      scale: () => transformPromptSession.start('scale'),
+      copy: () => transformPromptSession.start('copy'),
       toggleSnap: () => {
         const state = snapSettings.toggle()
         notify(
@@ -11153,18 +10971,42 @@ export default {
     })
 
     /** 注释页 7 条命令（P217）：动作全部复用同一个点选控制器。 */
+    annotationPromptSession = createGeoAnnotationPromptSession({
+      getGeoState: () => geoSession.getState(),
+      getCPlane: () => activeCPlane,
+      createBatch: (payloads) => geoSession.createBatch(payloads),
+      undo: () => geoSession.undo(),
+      selectObject: (id) => geoSession.select(id),
+      recordMeasurement: (result) => annotationMeasurements.set(result),
+      setDrawActive: (on) => geoOverlay?.setDrawActive?.(on),
+      setPreview: (preview) => geoOverlay?.setDrawPreview?.(preview),
+      setHint: (text) => geoOverlay?.setHint?.(text),
+      setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
+      clearPrompt: () => commandDock?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDock?.appendMessage?.(kind, text) === true,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+    })
+
     const annotationCommands = createGeoAnnotationCommands({
       getState: () => geoSession.getState(),
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: {
-        startDimension: () => pickController.startAnnotationDimension(),
-        startText: () => pickController.startAnnotationText(),
-        startLeader: () => pickController.startAnnotationLeader(),
-        startLevel: () => pickController.startAnnotationLevel(),
-        measureDistance: () => pickController.startMeasureDistance(),
-        measureAngle: () => pickController.startMeasureAngle(),
-        measureArea: () => pickController.startMeasureArea(),
+        startDimension: () => annotationPromptSession.start('dimension'),
+        startText: () => annotationPromptSession.start('text'),
+        startLeader: () => annotationPromptSession.start('leader'),
+        startLevel: () => annotationPromptSession.start('level'),
+        measureDistance: () => annotationPromptSession.start('measure-distance'),
+        measureAngle: () => annotationPromptSession.start('measure-angle'),
+        measureArea: () => annotationPromptSession.start('measure-area'),
       },
     })
 
@@ -11835,32 +11677,15 @@ export default {
       } catch {
         // 绘制器已释放：Esc 仍要能清空输入
       }
-      try {
-        // P289：曲面命令行提示会话取消 = 丢弃预览 + 清提示行，零写入。
-        if (surfacePromptSession?.isActive?.() === true) {
-          surfacePromptSession.cancel()
-          cancelled = true
+      for (const promptSession of promptSessions()) {
+        try {
+          if (promptSession?.isActive?.() === true) {
+            promptSession.cancel()
+            cancelled = true
+          }
+        } catch {
+          // 会话已释放：Esc 仍要能清空输入
         }
-      } catch {
-        // 会话已释放：Esc 仍要能清空输入
-      }
-      try {
-        // P297：网格命令行提示会话取消 = 丢弃预览 + 清提示行，零写入。
-        if (meshPromptSession?.isActive?.() === true) {
-          meshPromptSession.cancel()
-          cancelled = true
-        }
-      } catch {
-        // 会话已释放：Esc 仍要能清空输入
-      }
-      try {
-        // P298：曲线编辑提示会话取消 = 丢弃预览 + 清提示行，零写入。
-        if (curvePromptSession?.isActive?.() === true) {
-          curvePromptSession.cancel()
-          cancelled = true
-        }
-      } catch {
-        // 会话已释放：Esc 仍要能清空输入
       }
       try {
         // P292：控制点移动输入取消 = 清提示、零写入。
@@ -11921,18 +11746,16 @@ export default {
           return { ...intercepted, close: false }
         }
       }
-      // P289：曲面命令的参数/选项提示会话。
-      if (surfacePromptSession?.isActive?.() === true) {
-        const intercepted = surfacePromptSession.submitInput(raw)
-        if (intercepted !== null && intercepted !== undefined) {
-          return { ...intercepted, close: false }
-        }
-      }
-      // P297：网格命令的参数/选项提示会话。
-      if (meshPromptSession?.isActive?.() === true) {
-        const intercepted = meshPromptSession.submitInput(raw)
-        if (intercepted !== null && intercepted !== undefined) {
-          return { ...intercepted, close: false }
+      // 命令行提示会话统一接管输入（enter 默认/选项/取消/新命令穿透）。
+      for (const promptSession of promptSessions()) {
+        if (promptSession?.isActive?.() === true) {
+          const intercepted = promptSession.submitInput(raw)
+          if (intercepted !== null && intercepted !== undefined) {
+            if (typeof intercepted.then === 'function') {
+              return { ok: true, output: '', close: false, executed: true, pending: intercepted }
+            }
+            return { ...intercepted, close: false }
+          }
         }
       }
       // P292：控制点「移动」命令正在等坐标输入。

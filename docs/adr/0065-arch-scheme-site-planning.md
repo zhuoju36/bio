@@ -1,0 +1,88 @@
+# ADR-0065：建筑方案场地规划与基准插件（`bio-plugin-site`）
+
+- **状态**：已接受（规划路线图，暂未实施）
+- **日期**：2026-12-12
+- **影响**：新增插件 `@building-in-one/bio-plugin-site`、新增官方 addon、`examples/bio-demo-web/src/profiles.ts`（仅 `arch-scheme`）、`bio-geo` / `cad3d` 只读几何与角色标记联动、`bio-plugin-sunlight`（ADR-0064）与 `bio-plugin-metrics`（ADR-0067）的上游真源
+
+---
+
+## 背景
+
+建筑方案不是悬浮在无穷空地上的孤立几何。目前 `arch-scheme` 的三维视口仅提供通用世界坐标系（Z 向上）与 CPlane 网格，缺少建筑项目必备的**场地上下文**：
+- 用地红线（Site Boundary）、建筑控制线 / 退距线（Setback）、规划控高上限与建筑密度/容积率控制目标；
+- 场地真北偏角（True North Angle）、项目所在地经纬度与海拔；
+- 场地地形高程网格（等高线 / TIN）与周边现状建筑遮挡白模。
+
+若没有统一的场地基准插件，刚刚规划的 [ADR-0064 日照分析](0064-arch-scheme-sunlight-analysis.md) 只能把经纬度、真北角、周边遮挡体全部自留一份；后续的指标核算（需要净用地面积）与退界校核也会各自重复造轮子。
+
+---
+
+## 决策
+
+### 1. 包与装配定位：仅作为 `arch-scheme` Addon
+
+- 新增独立插件包 `packages/bio-plugin-site`，通过 `@building-in-one/bio-bundle` 的 addon 层仅叠加到 `arch-scheme`；
+- 纯三维建模套件 `modeling` 及 `cad-only` / `struct` / `bim` **均不装配**。
+
+### 2. 数据契约：几何归 `ArchDocument`，场地语义归角色绑定
+
+- **不复制几何数据**：用地红线（闭合多段线/曲线）、退界控制线、地形网格与周边遮挡白模仍作为标准三维对象存储在 `cad3d` 的 `ArchDocument` 中，正常参与保存（`.3dm` / 文档快照）、选择、捕捉与撤销；
+- **角色标记与项目场地配置**：
+  - 场地元数据（项目城市、经纬度、真北偏角、规划限高、规划退界参数、对象角色映射 `siteBoundaryId` / `setbackId` / `terrainId` / `contextBodyIds`）通过 `bio-geo` 既有的文档/对象级 `userStrings` / `userData` 或独立场地配置片段持久保存；
+  - 对外暴露只读的 `SiteContext` 服务契约（经宿主 facade 或共享服务发布），向 `bio-plugin-sunlight` 与 `bio-plugin-metrics` 实时推送场地变更事件：
+    - `location: { cityName, lat, lng, altitude, trueNorthDeg }`
+    - `siteBoundary: { objectId, netArea, polygon2d }`
+    - `constraints: { maxHeight, setbackRules, maxFar, maxDensity }`
+    - `contextOccluders: readonly ObjectId[]`
+
+### 3. Ribbon 页签与主视口交互
+
+- 通过 `ClientPluginApi` 注册独立 Ribbon 页签「**场地**」（`id: 'site'`，`order: 92`，位于「体块(91)」与「指标(93)」之间）：
+  1. **定位与朝向**：城市库选择 / 经纬度编辑、真北罗盘设置（支持视口点击指定北向）；
+  2. **红线与退距**：将选中闭合曲线设为用地红线、按方向（东/南/西/北或逐边）输入退距生成建筑控制线、切换三维控高包络半透明参考体；
+  3. **地形与周边**：快速导入周边现状白模（简化块体 / 复用仓内 `bio-geo` / GeoJSON 高程拉伸）、创建/平滑场地地形网格、一键切换周边遮挡体显隐或半透明线框。
+- 主视口通过 `bio-viewport` `OverlayProvider` / `SceneProvider` 叠加：右上或地面指北针罗盘、半透明规划控高盒体、越界体块实时红色高亮警告。
+
+### 4. AI 工具面
+
+通过 `api.tools` 向 `arch-scheme` 注册受控工具：
+- `site.get_context`（只读：返回真北、经纬度、用地面积与规划控制限值）
+- `site.set_location`（设置城市、经纬度与真北偏角）
+- `site.bind_boundary` / `site.generate_setback`（绑定红线并按规则偏置生成退界控制线）
+- `site.check_envelope`（只读：检查当前建筑体块是否超出退界线或规划控高）
+
+---
+
+## 理由
+
+1. **单一事实来源（Single Source of Truth）**：经纬度、真北角、用地面积与周边遮挡白模集中在 `bio-plugin-site`，同时服务于日照（ADR-0064）、指标核算（ADR-0067）和体块合规预检，消除跨插件参数漂移。
+2. **复用 `cad3d` 原生编辑与撤销**：红线和白模本身就是 `ArchDocument` 曲线/网格，建筑师可以直接用现有的 Gumball、捕捉、移动命令修调红线或周边体块，不制造两套平行几何编辑系统。
+3. **无耦合供消费**：下游插件只订阅只读 `SiteContext` 快照与变更事件，不直接 import `bio-plugin-site` 内部实现。
+
+---
+
+## 被否方案
+
+- **把红线/真北参数写进 `bio-plugin-sunlight` 自身设置里**：会导致指标核算插件（`metrics`）还要另建一套红线和用地面积录入，造成用户重复录入，否。
+- **在 `bio-plugin-site` 里自建第二份几何存储与渲染**：会导致 `cad3d` 无法捕捉和修改场地红线/周边白模，破坏统一画布体验，否。
+
+---
+
+## 路线图与里程碑
+
+| 阶段 | 目标 | 主要交付 | 验收要点 |
+|---|---|---|---|
+| **M0（契约与角色模型）** | 定义 `SiteContext` 契约与持久字段 | 场地数据结构与校验纯逻辑；`userStrings`/文档配置读写与无损失往返测试 | 变更真北、经纬度与对象映射可正确持久化并向订阅方推送事件 |
+| **M1（Ribbon + 定位 + 红线退距）** | 打通基础场地工作流 | 「场地」Ribbon 页签（`order: 92`）；城市经纬度/真北罗盘；红线绑定、逐边退界线生成与控高包络预览 | 用户指定闭合曲线为红线并输入退距与控高后，视口显示退界线、控高盒及超界体块高亮 |
+| **M2（周边白模 + 地形 + AI 工具）** | 补全环境遮挡与 AI 能力 | 周边遮挡体标记/导入、简易等高线地形挂载；接通 `site.*` AI 工具与日照/指标联动验证 | 日照插件可直接读取真实真北与周边遮挡体；AI 可执行退界/控高核查并如实报告 |
+
+---
+
+## 关联
+
+- [ADR-0008：UI 独立成 L5 层，与渲染分离](0008-ui-layer.md)
+- [ADR-0012：专业 profile —— 装配层的命名组合](0012-discipline-profiles.md)
+- [ADR-0015：客户端插件——界面也归插件](0015-client-side-plugins.md)
+- [ADR-0062：3dm 数据级兼容：块/实例、组、用户字符串与用户数据](0062-r5-3dm-blocks-groups-userdata.md)
+- [ADR-0064：建筑方案日照分析插件与路线图（`arch-scheme` 专属）](0064-arch-scheme-sunlight-analysis.md)
+- [ADR-0067：建筑方案经济技术指标实时核算插件与路线图](0067-arch-scheme-metrics.md)

@@ -77,18 +77,14 @@ export function annotationBaseReason(state) {
 /**
  * 某条注释/测量命令为什么不可用；可用时返回 null。
  *
- * 返回文案里带当前点数，用户不用先点一次才知道差多少。
+ * P362 起注释与测量支持在视口直接拾取任意空间点/捕捉点或命令行输入坐标，
+ * 不再要求文档中提前存在独立 `point` 对象；仅校验会话 loaded/busy 与合法 id。
  */
 export function annotationCommandReason(state, commandId) {
   const base = annotationBaseReason(state)
   if (base !== '') return base
-  const needed = ANNOTATION_POINT_REQUIREMENTS[commandId]
-  if (needed === undefined) return `未知的标注命令：${String(commandId)}。`
-  const available = geoAnnotationPointCount(state)
-  if (available < needed) {
-    const label = ANNOTATION_COMMAND_LABELS[commandId] ?? '标注'
-    const verb = commandId.includes('.measure-') ? '测量' : '创建'
-    return `${verb}${label}至少需要 ${needed} 个点对象，当前只有 ${available} 个；先用「点…」创建点。`
+  if (ANNOTATION_POINT_REQUIREMENTS[commandId] === undefined) {
+    return `未知的标注命令：${String(commandId)}。`
   }
   return null
 }
