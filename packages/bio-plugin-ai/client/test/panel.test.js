@@ -1887,3 +1887,48 @@ test('M3：python.run_batch_ops 走可撤销写链路并复用可复核源码卡
   assert.match(pyCards[1].textContent, /查看被拒绝操作（1）/)
   assert.match(pyCards[1].textContent, /struct\.run/)
 })
+
+test('内核能力表：geom 后端的不可用能力进入动态上下文（一次做对，不白试 503）', async () => {
+  const tools = fakeTools([{ name: 'cad.fillet_polysurface_edges', impact: 'read' }])
+  const scripted = scriptedChat([textReply('当前后端不支持边圆角。')])
+  const { container } = mountPanel({
+    chat: scripted.chat,
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    // 宿主从 GET /api/solid/status 读到的能力表；geom 后端缺 native-only 十项。
+    readKernelStatus: async () => ({
+      ok: true,
+      backend: 'geom',
+      features: [
+        { feature: 'brep', available: true, nativeOnly: false },
+        { feature: 'brepFillet', available: false, nativeOnly: true },
+      ],
+    }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '给这条边倒圆角')
+
+  const messages = scripted.requests[0].messages
+  const joined = messages.map((message) => String(message.content ?? '')).join('\n')
+  assert.match(joined, /几何后端：geom/, '能力表必须进入动态上下文')
+  assert.match(joined, /边圆角（cad\.fillet_polysurface_edges）/, '要指出具体工具')
+  assert.match(joined, /503 solid-kernel-unavailable/, '要说明失败方式与不要重试')
+})
+
+test('内核能力表：没有 readKernelStatus 的旧宿主不注入、不报错', async () => {
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const scripted = scriptedChat([textReply('读到文档了。')])
+  const { container } = mountPanel({
+    chat: scripted.chat,
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '读一下文档')
+  const joined = scripted.requests[0].messages.map((m) => String(m.content ?? '')).join('\n')
+  assert.doesNotMatch(joined, /几何后端：/)
+})

@@ -53,11 +53,25 @@ export default {
      * `ai` 槽位的 38px 输入条，行为不变。
      */
     const dockSupported = typeof api?.registerDockTab === 'function'
+    const readKernelStatus = async () => {
+      // 与 UI 同一份能力表：读不到时返回 null（能力段整段省略，不编造）。
+      if (typeof globalThis.fetch !== 'function') return null
+      try {
+        const response = await globalThis.fetch('/api/solid/status', {
+          headers: { accept: 'application/json' },
+        })
+        if (response?.ok !== true) return null
+        return await response.json()
+      } catch {
+        return null
+      }
+    }
     const panel = createAssistantPanel({
       dock: dockSupported,
       resolveSource: () => resolveContextSource(api),
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
       getTools: () => mergedTools,
+      readKernelStatus,
       // P273：只读文档快照（三维几何调试钩子 / 二维图纸 / 宿主门面）。
       // 轮末“已创建/已修改/已删除”的计数与动态上下文里的文档摘要都从它来。
       getDocument: () => resolveDocumentSource(api),
