@@ -303,6 +303,17 @@ export const structMessages = {
       '当前宿主没有对话框能力（api.openDialogShell / api.openDialog），无法编辑轴网。',
     'struct.axesEdit.openFailed': '编辑轴网窗口打不开：{message}',
     'struct.axesEdit.noFetch': '当前环境没有 fetch',
+    // ADR-0070 M3：struct.axis_* 客户端 AI 工具
+    'struct.axisAi.noDocument': '结构工作台尚未打开文档：请先打开一个工作区，再调用轴线工具。',
+    'struct.axisAi.noFetch': '当前环境没有 fetch，无法读写轴线。',
+    'struct.axisAi.badArgs': '参数有误：{issues}',
+    'struct.axisAi.listFailed': '读取轴线失败，但服务端没有给出原因。',
+    'struct.axisAi.createFailed': '创建轴线失败，但服务端没有给出原因。',
+    'struct.axisAi.updateFailed': '修改轴线失败，但服务端没有给出原因。',
+    'struct.axisAi.deleteFailed': '删除轴线失败，但服务端没有给出原因。',
+    'struct.axisAi.axesRequired': '至少需要 1 条轴线（axes 不能是空数组）。',
+    'struct.axisAi.patchEmpty': 'patch 不能为空：至少给 name / curve / visible 之一。',
+    'struct.axisAi.idInvalid': '轴线 id 必须是正整数。',
     'struct.axesEdit.noAxis': '没有可编辑的轴线。',
     'struct.axesEdit.numberLabel': '数值',
     'struct.axesEdit.pointLabel': '坐标',
@@ -1357,6 +1368,17 @@ export const structMessages = {
       'This host provides no dialog entry (api.openDialogShell / api.openDialog), so axes cannot be edited.', // needs-review
     'struct.axesEdit.openFailed': 'Cannot open the axes edit dialog: {message}', // needs-review
     'struct.axesEdit.noFetch': 'This environment has no fetch', // needs-review
+    // ADR-0070 M3: struct.axis_* client AI tools
+    'struct.axisAi.noDocument': 'The struct workbench has no open document: open a workspace before calling axis tools.', // needs-review
+    'struct.axisAi.noFetch': 'This environment has no fetch; axis read/write is unavailable.', // needs-review
+    'struct.axisAi.badArgs': 'Invalid arguments: {issues}', // needs-review
+    'struct.axisAi.listFailed': 'Reading axes failed without a server-side reason.', // needs-review
+    'struct.axisAi.createFailed': 'Creating axes failed without a server-side reason.', // needs-review
+    'struct.axisAi.updateFailed': 'Updating the axis failed without a server-side reason.', // needs-review
+    'struct.axisAi.deleteFailed': 'Deleting the axis failed without a server-side reason.', // needs-review
+    'struct.axisAi.axesRequired': 'At least one axis is required (axes must not be an empty array).', // needs-review
+    'struct.axisAi.patchEmpty': 'patch must not be empty: provide at least one of name / curve / visible.', // needs-review
+    'struct.axisAi.idInvalid': 'The axis id must be a positive integer.', // needs-review
     'struct.axesEdit.noAxis': 'No axis to edit.', // needs-review
     'struct.axesEdit.numberLabel': 'Value', // needs-review
     'struct.axesEdit.pointLabel': 'Coordinate', // needs-review

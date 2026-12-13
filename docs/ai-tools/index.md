@@ -9,7 +9,7 @@
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
 | [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 51 |
-| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 41 |
+| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 45 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 16 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料（mat）与四族截面（frame / surface / solid / cable），也能建 frame 构件、面构件、体块（solid）与索（cable）构件；体块与索的几何也按 `joints` 表达。 | 22 |
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 27 |
@@ -29,7 +29,7 @@
 | [经济技术指标：实时核算、快照比选与 metrics.* 工具](metrics-analysis.md) | 指标面向"建筑方案"（`arch-scheme`）：`metrics.*` 工具只读当前三维场景与场地上下文，算出总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度，并与规划限值比对。**面积优先用 arch-mass 的逐层切片**（`arch-mass.context.v1.getFloorAreas()`），没有服务/缓存时回退 AABB 包围盒估算（`caliber.floorAreaSource` 标明来源）、净用地来自场地、超限判定为"当前值 > 限值才超限"；快照只存数字、不写文档。 | 13 |
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 
-## 工具 → 主题（301 个）
+## 工具 → 主题（305 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -334,5 +334,9 @@
 | `arch_mass.compute_floor_areas` | read | 用 M0 水平剖切内核计算逐层面积（只读，不改文档）：对每层在**层中**（层底 + 层高 × 0.5）水平剖切三角网格，闭合成环后求精确平面面积 | [metrics-analysis](metrics-analysis.md)、[arch-mass](arch-mass.md) |
 | `arch_mass.shape_coefficient` | read | 计算体块的**体形系数 = 外表面积 / 体积**（单位 **1/m**），只读 | [arch-mass](arch-mass.md) |
 | `arch_mass.set_wwr` | reversible | 设置体块窗墙比并写回文档（一条 undo） | [arch-mass](arch-mass.md) |
+| `struct.axis_list` | read | 读取当前结构文档的轴线对象：返回 `{ count, nextAxisId, axes:[{ id, name, kind, visible, curve? }] }` | [modeling-workflow](modeling-workflow.md) |
+| `struct.axis_create` | reversible | 向当前文档批量追加 1..N 条轴线（`POST /api/struct/axes`，**一条请求 = 一条 undo**） | [modeling-workflow](modeling-workflow.md) |
+| `struct.axis_update` | reversible | 按 id 修改一条轴线的 `name` / `curve` / `visible`（`PATCH /api/struct/axes/:id`，一条 undo） | [modeling-workflow](modeling-workflow.md) |
+| `struct.axis_delete` | reversible | 按 id 删除一条轴线（`DELETE /api/struct/axes/:id`，一条 undo，**不级联**构件 / 节点） | [modeling-workflow](modeling-workflow.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。

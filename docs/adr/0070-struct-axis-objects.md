@@ -150,6 +150,17 @@ interface ProjectDocumentV8 {
 
 ---
 
+## 实施记录（M2 / M3）
+
+- **M2（命令 + 捕捉 + Ribbon）**：`AX` / `AXP` / `AXA` / `AXD` 命令、捕捉候选（端点 / 中点 / 圆心 / 象限 / 交点，交点标 `approximate`）、Ribbon「轴网」组与 DXF/DWG 导入均已完成（`c03745bd` 及之前的提交）。真机验收：捕捉 `22/22`、导入 `28/28`、Ribbon「轴网」组 `61/61`，均 `ALL_OK`、0 pageerror。
+- **M3（生成参照 + AI 工具）**：生成对话框打开时并发读 `GET /api/struct/axes` 与 `GET /api/struct/state.axesGeometry`，用与网格**同一对** `mapX` / `mapY` 把采样折线叠成虚线路径（`data-role="axis-reference"`，闭合曲线用 `Z` 收口，`visible=false` 不画）；图例 `参照：N 条轴线` 只在 N>0 时出现。预览请求、节点/构件计数与文档均未改变——参照层是只读叠加。
+- `struct.axis_list` / `axis_create` / `axis_update` / `axis_delete` 四条**客户端** AI 工具经 `api.tools.register` 注册，直接调用既有 HTTP 端点；写成功后 `store.refreshDocument()`。AI 工具手册由 `301 → 305` 个工具（主题仍 20 篇）。
+- 单测：生成对话框 `13/13`（含新增 3 条轴线参照用例：坐标映射 + 闭合 + 隐藏 + 0 条 + 端点失败）；轴线工具 `12/12`（URL/method/body、成功/失败、issues 透传、刷新、未打开文档、无 fetch、网络失败）。
+- 真机（`BIO_PROFILE=struct`，27/27 `ALL_OK`）：2 可见 + 1 隐藏时 SVG 轴线路径 `2`、图例 `参照：2 条轴线`；隐藏后路径 `1`、图例 `参照：1 条轴线`；删除全部后路径 `0`、不显示图例。`struct.axis_create` 建 1 条 line（`createdIds=[4]`）→ `GET /api/struct/axes` 4 条；`axis_list`（`includeCurve:false`）不带控制点；`axis_update` 改名落库；`axis_delete` 返回 `removedId=4 / remaining=3`；0 pageerror、0 非预期 console error。
+- **已知限制**：① 参照层不参与生成（不驱动节点/构件，生成算法仍只看跨度/层高）；② AI 工具仅客户端注册，服务端 `/api/tools` 看不到，且要求文档已打开；③ 写操作各为一条 undo（批量创建也是一条）；④ 曲线坏的轴线会被 `axesGeometry` 跳过（该条不画，不影响其余）；⑤ 预览不可用时参照层也不画；⑥ 轴线端点在预览跨度外时按平面区域裁剪；⑦ `includeCurve:false` 只有摘要，改曲线前仍需默认读一次完整曲线。
+
+---
+
 ## 关联
 
 - [ADR-0056：结构文档 v7 joints 一等实体](0056-struct-document-v7-joints-first.md)（几何唯一真相）

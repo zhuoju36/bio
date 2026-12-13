@@ -54,6 +54,31 @@ const MAX_STORIES = 50
 const DEFAULT_DEBOUNCE_MS = 300
 const DIALOG_ID = 'struct-workbench.generate-frame'
 
+/**
+ * 轴线参照的只读数据（ADR-0070 M3）。
+ *
+ * 生成预览仍然只回答"这组参数会生成什么"，轴线只作为用户确认参数时的
+ * **参照底图**：不参与生成、不改请求、不写文档。数据来自两条只读端点：
+ *
+ *  - `GET /api/struct/axes`：文档里的轴线对象（用来确认逐轴可见性）；
+ *  - `GET /api/struct/state.axesGeometry`：服务端已采样好的折线（客户端
+ *    不重复实现曲线采样）。
+ *
+ * 任一条读不到（旧宿主 / 未打开文档 / 网络失败）时没有参照层，对话框
+ * 其余行为不变——参照是增强，不是生成的前置条件。
+ */
+const AXES_ENDPOINT = '/api/struct/axes'
+const STATE_ENDPOINT = '/api/struct/state'
+
+/** 预览里的平面区域（与世界坐标的映射边界，见 `renderPreviewSvg`）。 */
+const PLAN_LEFT = 16
+const PLAN_RIGHT = 264
+const PLAN_TOP = 12
+const PLAN_BOTTOM = 112
+
+/** SVG `clipPath` 的 id 序号：同一文档反复打开对话框也不会撞 id。 */
+let axisClipSequence = 0
+
 /** 材料 / 截面选项（与生成器缺省定义一致；自定义名字通过 API 仍可用）。 */
 const MATERIAL_OPTIONS = ['C30']
 const COLUMN_SECTION_OPTIONS = ['竖向框架 400×400']
@@ -177,17 +202,110 @@ function validate(state, refs) {
   return { errors, element: errors[0]?.element }
 }
 
+/** 一个 SVG 数值：保留两位小数，避免 `98.66666666666666` 这种长尾。 */
+function svgNumber(value) {
+  return Number(value.toFixed(2))
+}
+
 /**
- * 画预览小图：轴网平面 + 各层楼面轮廓（示意）。
+ * 轴线采样点 → SVG path 的 `d`（只取平面的 x/y；z 不参与平面图）。
+ *
+ * 坐标映射由调用方传入，必须与网格线**同一份** `mapX` / `mapY`：世界 y
+ * 在 SVG 里向下增长（网格的既有口径），所以轴线和网格不会错位。
+ * 少于两个有限点时返回空串（这条轴线不画）。
+ */
+function axisPathData(points, mapX, mapY) {
+  if (!Array.isArray(points)) return ''
+  const parts = []
+  for (const point of points) {
+    if (!Array.isArray(point) || point.length < 2) continue
+    const x = Number(point[0])
+    const y = Number(point[1])
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    parts.push(`${parts.length === 0 ? 'M' : 'L'} ${svgNumber(mapX(x))} ${svgNumber(mapY(y))}`)
+  }
+  return parts.length >= 2 ? parts.join(' ') : ''
+}
+
+/**
+ * 把 `axesGeometry` + `axes` 合成"要画的参照轴线"。
+ *
+ * 只保留**文档里可见**且采样点足够画一条线的轴线；隐藏（`visible=false`，
+ * 文档字段）的轴线不画、也不计入图例。列表读不到时退回采样自带的
+ * `visible`（同一份文档字段的另一种投影），不因为一个端点失败就整层消失。
+ *
+ * @param {{ body: any } | null} axesResult
+ * @param {{ body: any } | null} stateResult
+ * @returns {{ count: number, axes: { id: number, closed: boolean, points: any[] }[] }}
+ */
+function collectAxisReference(axesResult, stateResult) {
+  const geometries = stateResult?.body?.axesGeometry
+  if (!Array.isArray(geometries)) return { count: 0, axes: [] }
+  const visibleById = new Map()
+  const axisList = axesResult?.body?.axes
+  if (Array.isArray(axisList)) {
+    for (const axis of axisList) {
+      if (Number.isInteger(axis?.id)) visibleById.set(axis.id, axis.visible !== false)
+    }
+  }
+  const axes = []
+  for (const geometry of geometries) {
+    if (geometry === null || typeof geometry !== 'object') continue
+    if (geometry.visible === false) continue
+    if (visibleById.get(geometry.id) === false) continue
+    if (!Array.isArray(geometry.points) || geometry.points.length < 2) continue
+    axes.push({
+      id: geometry.id,
+      closed: geometry.closed === true,
+      points: geometry.points,
+    })
+  }
+  return { count: axes.length, axes }
+}
+
+/** 读一个 JSON 端点：坏 JSON / 非 2xx 都不抛，由调用方决定降级。 */
+async function requestJson(fetchImpl, url) {
+  let response
+  try {
+    response = await fetchImpl(url, { headers: { accept: 'application/json' } })
+  } catch {
+    return null
+  }
+  let body = null
+  try {
+    body = await response.json()
+  } catch {
+    body = null
+  }
+  return { ok: response.ok === true, body }
+}
+
+/**
+ * 解析可用的 fetch：浏览器默认用全局 fetch；Node 单测没有 `location`，
+ * 不拿相对 URL 去打真实网络（测试要显式注入 `fetchImpl`）。
+ */
+function resolveFetch(fetchImpl) {
+  if (typeof fetchImpl === 'function') return fetchImpl
+  if (typeof globalThis.fetch !== 'function') return null
+  if (typeof globalThis.location === 'undefined') return null
+  return globalThis.fetch.bind(globalThis)
+}
+
+/**
+ * 画预览小图：轴网平面 + 各层楼面轮廓（示意）+ 可选的轴线参照。
  *
  * 只画"轴网是什么样、有几层"，不画真实截面尺寸——这是给用户确认参数的
  * 缩略图，精确几何在生成后的 3D 画布里看。坐标全部来自服务端预演
  * （`axisX` / `axisY` / `elevations`），不在这里按跨度再推一遍。
  *
+ * 轴线参照是**只读叠加层**：只多画几条虚线路径，不改任何由预演决定的
+ * 节点 / 构件 / 支座 / 面计数。
+ *
  * @param {Element} svg
  * @param {{ axisX: readonly number[], axisY: readonly number[], elevations: readonly number[], stories: number } | null} preview
+ * @param {{ count: number, axes: { id: number, closed: boolean, points: readonly (readonly number[])[] }[] } | null} [axisReference]
  */
-function renderPreviewSvg(svg, preview) {
+function renderPreviewSvg(svg, preview, axisReference = null) {
   const doc = svg.ownerDocument
   svg.replaceChildren()
   svg.setAttribute('viewBox', '0 0 280 200')
@@ -213,11 +331,13 @@ function renderPreviewSvg(svg, preview) {
   const spanX = maxX - minX || 1
   const spanY = maxY - minY || 1
 
-  // ── 平面：左 16..264，上 12..112 ──
-  const left = 16
-  const right = 264
-  const top = 12
-  const bottom = 112
+  // ── 平面：左 16..264，上 12..112（与 `PLAN_*` 同一份边界）──
+  const left = PLAN_LEFT
+  const right = PLAN_RIGHT
+  const top = PLAN_TOP
+  const bottom = PLAN_BOTTOM
+  // 网格与轴线参照共用这一对映射：世界 x 向右、世界 y 在 SVG 里向下
+  // （网格既有口径），轴线只按同一映射采样，不做第二套平面变换。
   const mapX = (value) => left + ((value - minX) / spanX) * (right - left)
   const mapY = (value) => top + ((value - minY) / spanY) * (bottom - top)
 
@@ -257,6 +377,45 @@ function renderPreviewSvg(svg, preview) {
       setNumber(dot, 'cy', mapY(y))
       setNumber(dot, 'r', 1.8)
       svg.append(dot)
+    }
+  }
+
+  // ── 轴线参照（只读叠加）：虚线、低饱和；闭合曲线用 `Z` 收口 ──
+  //
+  // 路径只落在平面区域内：导入轴线可能超出生成轴网的跨度，不裁剪就会画到
+  // 下面的立面示意图上。SVG 的 `clipPath` 是纯几何裁剪，不属于设计 token
+  // 管控的"内联样式"；颜色走 `var(--bio-muted)`，不新增裸色值。
+  if (axisReference !== null && Array.isArray(axisReference.axes) && axisReference.axes.length > 0) {
+    axisClipSequence += 1
+    const clipId = `${DIALOG_ID}-axis-clip-${axisClipSequence}`
+    const defs = svgEl(doc, 'defs')
+    const clip = svgEl(doc, 'clipPath')
+    clip.setAttribute('id', clipId)
+    const clipRect = svgEl(doc, 'rect')
+    setNumber(clipRect, 'x', left)
+    setNumber(clipRect, 'y', top)
+    setNumber(clipRect, 'width', right - left)
+    setNumber(clipRect, 'height', bottom - top)
+    clip.append(clipRect)
+    defs.append(clip)
+    svg.append(defs)
+    for (const axis of axisReference.axes) {
+      const data = axisPathData(axis.points, mapX, mapY)
+      if (data === '') continue
+      const path = svgEl(doc, 'path')
+      path.setAttribute('class', 'gen-svg-axis-reference')
+      path.setAttribute('data-role', 'axis-reference')
+      path.setAttribute('data-axis-id', String(axis.id))
+      path.setAttribute('d', axis.closed ? `${data} Z` : data)
+      path.setAttribute('fill', 'none')
+      path.setAttribute('stroke', 'var(--bio-muted)')
+      path.setAttribute('stroke-width', '0.9')
+      path.setAttribute('stroke-dasharray', '4 3')
+      path.setAttribute('stroke-linecap', 'round')
+      path.setAttribute('stroke-linejoin', 'round')
+      path.setAttribute('opacity', '0.55')
+      path.setAttribute('clip-path', `url(#${clipId})`)
+      svg.append(path)
     }
   }
 
@@ -310,7 +469,9 @@ function renderPreviewSvg(svg, preview) {
  *   confirm?: (message: string) => boolean,
  *   debounceMs?: number,
  *   onGenerated?: (result: object) => void,
- * }} [options]
+ *   fetchImpl?: typeof fetch,
+ * }} [options] `fetchImpl` 供单测 / 嵌入式宿主注入；缺省用浏览器全局
+ *   fetch（Node 测试没有 `location` 时不打相对 URL）。
  */
 export function openGenerateDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
@@ -368,6 +529,10 @@ export function openGenerateDialog(api, options = {}) {
   let previewing = false
   let previewToken = 0
   let timer = null
+  /** 轴线参照数据；`null` = 还没读到，`{count:0}` = 读了但没有可画的轴线。 */
+  let axisReference = null
+  /** 每次读轴线自增：关窗 / 重开时旧响应不能碰已经移除的 DOM。 */
+  let axisReferenceToken = 0
 
   const handle = openWorkbenchDialog(api, {
     id: DIALOG_ID,
@@ -383,8 +548,9 @@ export function openGenerateDialog(api, options = {}) {
     onClose: () => {
       if (timer !== null) clearTimeout(timer)
       timer = null
-      // 让迟到的预演响应被丢弃：窗口已经关了，不该再碰已移除的 DOM。
+      // 让迟到的预演 / 轴线响应被丢弃：窗口已经关了，不该再碰已移除的 DOM。
       previewToken += 1
+      axisReferenceToken += 1
     },
   })
 
@@ -795,6 +961,14 @@ export function openGenerateDialog(api, options = {}) {
     )
   }
 
+  /** 预览注脚：在有预演结果时追加只读参照图例（0 条轴线不显示）。 */
+  function noteWithAxisReference(text) {
+    if (preview === null) return text
+    const count = axisReference?.count ?? 0
+    if (count <= 0) return text
+    return `${text} · ${t('workbench.generate.axis-reference', { count })}`
+  }
+
   function renderPreview() {
     if (previewError !== null) {
       summaryCounts.textContent = t('workbench.generate.preview-rejected')
@@ -829,12 +1003,14 @@ export function openGenerateDialog(api, options = {}) {
         : t('workbench.generate.summary-creates-none')
     const axisXCount = Array.isArray(preview.axisX) ? preview.axisX.length - 1 : 0
     const axisYCount = Array.isArray(preview.axisY) ? preview.axisY.length - 1 : 0
-    previewNote.textContent = t('workbench.generate.summary-note', {
-      x: axisXCount,
-      y: axisYCount,
-      stories: preview.stories,
-    })
-    renderPreviewSvg(svg, preview)
+    previewNote.textContent = noteWithAxisReference(
+      t('workbench.generate.summary-note', {
+        x: axisXCount,
+        y: axisYCount,
+        stories: preview.stories,
+      }),
+    )
+    renderPreviewSvg(svg, preview, axisReference)
   }
 
   /** 构造请求参数（与服务端 `FrameGenerationOptions` 同形）。 */
@@ -927,6 +1103,26 @@ export function openGenerateDialog(api, options = {}) {
     renderPreview()
   }
 
+  /**
+   * 读轴线参照（只读）。
+   *
+   * 与预演并发：参数预览不必等轴线；轴线晚到时只触发一次重画。读不到就
+   * 保持"没有参照层"，不弹错误——用户打开生成对话框的目的不是调轴线。
+   */
+  async function loadAxisReference() {
+    const fetchImpl = resolveFetch(options.fetchImpl)
+    if (fetchImpl === null) return
+    const token = ++axisReferenceToken
+    const [axesResult, stateResult] = await Promise.all([
+      requestJson(fetchImpl, AXES_ENDPOINT),
+      requestJson(fetchImpl, STATE_ENDPOINT),
+    ])
+    if (token !== axisReferenceToken) return
+    axisReference = collectAxisReference(axesResult, stateResult)
+    // 只重画预览：不重跑预演、不改生成参数，参照层不进入生成路径。
+    renderPreview()
+  }
+
   async function submit() {
     const { errors } = currentValidation()
     paintValidation(errors)
@@ -975,6 +1171,8 @@ export function openGenerateDialog(api, options = {}) {
   const initial = currentValidation()
   paintValidation(initial.errors)
   refreshGenerateButton(initial.errors)
+  // 轴线参照与预演并发：只读、失败静默；成功时在预演结果上补一层虚线。
+  void loadAxisReference()
   // 打开即预演一次：用户看到的第一帧就该是"这组参数会生成什么"，
   // 而不是一块"尚未预演"的空白。
   timer = setTimeout(() => {
