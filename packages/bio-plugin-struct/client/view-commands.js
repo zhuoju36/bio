@@ -3,7 +3,7 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×27 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
+ * | 视图 | `struct.view.*` ×28 | 4 个图层开关（标签 / 支座 / 网格 / 轴线）/ 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**（用户 2026-12-05 二次裁决）：勾选态覆盖 `deformation` 与 `mode`，点击切回变形视图；恒可用 |
  * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：选项同时含变形族与振型族，选中即切视图并设步 / 阶次 |
  * | 结果 | `struct.result.moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
@@ -126,6 +126,8 @@ const ICONS = {
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
+  // ADR-0070 M1：轴线（斜向参照线 + 两端定位点）。
+  axes: svg('<path d="M3 21L21 3"/><circle cx="7" cy="17" r="1"/><circle cx="17" cy="7" r="1"/>'),
   // 「面显示」五条：线框 = 空心四边形，半透 = 半填充四边形，填充 = 实心四边形，
   // 实体 = 有厚度的棱柱，隐藏 = 划线四边形。
   surfaceWire: svg('<path d="M4 5h16v14H4zM9 10h6v4H9z"/>'),
@@ -355,6 +357,24 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     write: (value) => store.setShowGrid(value),
   })
 
+  /**
+   * 全局「显示轴线」开关（ADR-0070 M1）。
+   *
+   * 与网格同一组、同一套 toggle 语义：标题纯名称「轴线」，勾选态现读
+   * `store.showAxes`（本地显示偏好，进 localStorage，不进文档 / undo）。
+   * 逐轴 `visible` 是文档字段（PATCH /api/struct/axes/:id 写），全局开关只
+   * 决定画不画；隐藏的轴线不画也不可拾取。
+   */
+  const axes = toggle({
+    id: 'struct.view.axes',
+    labelKey: 'struct.view.axes',
+    nounKey: 'struct.view.noun.axes',
+    icon: ICONS.axes,
+    order: 9,
+    read: () => store.showAxes,
+    write: (value) => store.setShowAxes?.(value),
+  })
+
   /* ── 显示/隐藏选中构件（视图状态，不是图层开关）────────────────────
    *
    * 与上面 4 个 `toggle` 的区别：
@@ -380,6 +400,22 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const hidden = () => normalizeMemberIds(store.hiddenMemberIds)
 
   /**
+   * 轴线选择 / 隐藏集合（ADR-0070 M1）。
+   *
+   * 三条「隐藏/显示选中」命令**沿用构件同一套视图状态口径**：轴线写
+   * `store.hiddenAxisIds`（瞬态、不进文档 / undo / localStorage），**不**去
+   * PATCH 文档的逐轴 `visible`。理由：现有三条命令本来就是视图状态命令
+   * （构件写 `hiddenMemberIds`），把轴线那条分支改成文档变更会让同一个按钮
+   * 对两类对象产生两种撤销语义——"不要混"。
+   */
+  const selectedAxes = () =>
+    Array.isArray(store.selectedAxisIds) ? store.selectedAxisIds : []
+  const hiddenAxes = () => normalizeMemberIds(store.hiddenAxisIds)
+  const axisSelection = () => selectedAxes().length > 0
+  const pendingHideAxes = () => selectedAxes().filter((id) => !hiddenAxes().has(id))
+  const pendingShowAxes = () => selectedAxes().filter((id) => hiddenAxes().has(id))
+
+  /**
    * 「隐藏选中 / 显示选中」的公共壳子。
    *
    * `candidates` = 当前选中里还没隐藏 / 已被隐藏的 id（纯函数算）；
@@ -394,6 +430,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     candidates,
     whyKey,
     doneKey,
+    axisCandidates,
+    axisWhyKey,
+    axisDoneKey,
     apply,
   }) => ({
     id,
@@ -405,14 +444,23 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     size: 'small',
     icon,
     shortcut,
-    enabled: () => candidates().length > 0,
+    enabled: () =>
+      axisSelection() ? axisCandidates().length > 0 : candidates().length > 0,
     disabledReason: () => {
       // 没有选中与"选中了但都已在目标状态"要分开说：前者告诉用户先选，
       // 后者告诉用户"已经这样了"，不然用户会以为按钮坏了。
+      if (axisSelection()) return t(axisWhyKey)
       if (selected().length === 0) return t('struct.view.hideShow.no-selection')
       return t(whyKey)
     },
     run() {
+      if (axisSelection()) {
+        const ids = axisCandidates()
+        if (ids.length === 0) return say(t(axisWhyKey), 'warn')
+        // 轴线走视图状态（hiddenAxisIds），与构件同一套；不写文档 visible。
+        store.setHiddenAxes?.(apply(hiddenAxes(), ids))
+        return say(t(axisDoneKey, { count: ids.length }))
+      }
       const ids = candidates()
       if (ids.length === 0) {
         return say(
@@ -435,6 +483,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     candidates: () => pendingHide(selected(), hidden()),
     whyKey: 'struct.view.hideSelected.why',
     doneKey: 'struct.view.hideSelected.done',
+    axisCandidates: () => pendingHideAxes(),
+    axisWhyKey: 'struct.view.hideAxes.why',
+    axisDoneKey: 'struct.view.hideAxes.done',
     apply: hideMembers,
   })
 
@@ -447,6 +498,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     candidates: () => pendingShow(selected(), hidden()),
     whyKey: 'struct.view.showSelected.why',
     doneKey: 'struct.view.showSelected.done',
+    axisCandidates: () => pendingShowAxes(),
+    axisWhyKey: 'struct.view.showAxes.why',
+    axisDoneKey: 'struct.view.showAxes.done',
     apply: showMembers,
   })
 
@@ -461,14 +515,26 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     icon: ICONS.showAll,
     shortcut: 'Shift+A',
     // 没有隐藏项时"显示全部"确实没事可做：禁用 + 原因，而不是点了一下
-    // 什么都不发生（那会被当成功能坏了）。
-    enabled: () => hidden().size > 0,
+    // 什么都不发生（那会被当成功能坏了）。轴线与构件一起算"隐藏项"：
+    // 这条命令的语义是"显示全部（所有对象）"，只清构件会把轴线留成隐藏。
+    enabled: () => hidden().size > 0 || hiddenAxes().size > 0,
     disabledReason: () => t('struct.view.showAll.why'),
     run() {
       const count = hidden().size
-      if (count === 0) return say(t('struct.view.showAll.why'), 'warn')
-      store.setHiddenMembers?.(new Set())
-      return say(t('struct.view.showAll.done', { count }))
+      const axisCount = hiddenAxes().size
+      if (count === 0 && axisCount === 0) {
+        return say(t('struct.view.showAll.why'), 'warn')
+      }
+      const messages = []
+      if (count > 0) {
+        store.setHiddenMembers?.(new Set())
+        messages.push(t('struct.view.showAll.done', { count }))
+      }
+      if (axisCount > 0) {
+        store.setHiddenAxes?.(new Set())
+        messages.push(t('struct.view.showAll.axesDone', { count: axisCount }))
+      }
+      return say(messages.join('；'))
     },
   }
 
@@ -850,7 +916,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     labels,
     supports,
     grid,
-    // 「显示」分组最后三条：显示/隐藏选中构件、显示全部（瞬态视图状态）。
+    axes,
+    // 「显示」分组最后三条：显示/隐藏选中构件/轴线、显示全部（瞬态视图状态）。
     hideSelected,
     showSelected,
     showAll,

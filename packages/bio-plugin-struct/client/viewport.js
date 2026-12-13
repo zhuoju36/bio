@@ -178,6 +178,14 @@ import {
   mergeFatLineSegments,
   selectedFatLineSegments,
 } from './fat-line.js'
+import {
+  buildAxesGeometry,
+  buildAxisPickSegments,
+  buildAxisScreenSegments,
+  chooseAxisOrMember,
+  chooseBoxSelection,
+  summarizeAxesGeometry,
+} from './axes-overlay.js'
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import {
@@ -1168,6 +1176,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'localAxes',
       // 框架端部释放标记（绿色箭头；需求 8）。单独一组，开关只重建它。
       'releases',
+      // ADR-0070 M1：轴线叠加层（一个 LineSegments 批次画全部轴线）。
+      'axes',
     ]) {
       groups[name] = new THREE.Group()
     }
@@ -1199,6 +1209,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'draw',
       'localAxes',
       'releases',
+      // ADR-0070 M1：轴线是模型参照（不是结果叠加），归 `struct-model`。
+      'axes',
     ]
     /** 模型方案 provider 拥有的组（诊断 + 销毁时清理）。 */
     const MODEL_SCENE_GROUPS = [
@@ -1322,6 +1334,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let gridTween = null
 
     const palette = createPalette()
+    /**
+     * 轴线叠加层（ADR-0070 M1）：**整场一个** `LineSegments` 批次。
+     *
+     * 顶点色区分"选中 / 未选中"，所以选择变化只重写 attribute，不重建对象、
+     * 不按轴线数增长 draw call。`frustumCulled = false`：采样点是世界坐标，
+     * 包围球在每次重建后可能过期；轴线数量很少（通常几十条），不值得维护包围球。
+     */
+    const axesObject = new THREE.LineSegments(new THREE.BufferGeometry(), palette.axisBase)
+    axesObject.frustumCulled = false
+    axesObject.visible = false
+    groups.axes.add(axesObject)
     /** 实体截面几何缓存：同一份截面参数只建一次单位棱柱（P290）。 */
     const sectionGeometries = createSectionGeometryCache()
     const gizmo = createGizmo()
@@ -2277,6 +2300,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 当前多选的构件 id 集合（`selectMany` 保证是正整数数组）。 */
     const selectedMemberIds = () => (Array.isArray(store.selectedMembers) ? store.selectedMembers : [])
+    /** 当前选中的轴线 id（ADR-0070 M1；与构件/结点互斥）。 */
+    const selectedAxisIdList = () =>
+      Array.isArray(store.selectedAxisIds) ? store.selectedAxisIds : []
+    const selectedAxisSet = () => new Set(selectedAxisIdList())
     /** 当前多选的结点 id 集合。 */
     const selectedNodeIdList = () => (Array.isArray(store.selectedNodes) ? store.selectedNodes : [])
     const selectedMemberSet = () => new Set(selectedMemberIds())
@@ -2296,6 +2323,38 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (ids instanceof Set) return ids
       }
       return normalizeMemberIds(store.hiddenMemberIds)
+    }
+
+    /**
+     * 轴线叠加层重建（ADR-0070 M1）。
+     *
+     * 数据全部来自 `store.axesGeometry`（服务端采样）与 store 的三层显隐 /
+     * 选择状态；视口不重复实现曲线采样。一个批次装全部可见轴线，顶点色写
+     * 选中高亮。全局关闭 / 逐轴隐藏 / 视图隐藏时对应线段根本不进批次。
+     */
+    function rebuildAxes() {
+      const built = buildAxesGeometry(store.axesGeometry, {
+        showAxes: store.showAxes !== false,
+        hiddenAxisIds: store.hiddenAxisIds,
+        selectedAxisIds: selectedAxisSet(),
+      })
+      const geometry = axesObject.geometry
+      geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+      geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+      geometry.setDrawRange(0, built.segmentCount * 2)
+      // 包围球按新顶点重算：视口只按批次做视锥剔除（本对象已关掉剔除，保险）。
+      geometry.computeBoundingSphere()
+      axesObject.visible = built.segmentCount > 0
+      axesStats.segmentCount = built.segmentCount
+      axesStats.drawnIds = built.drawnIds
+      axesStats.sampleCount = built.sampleCount
+    }
+
+    /** 轴线批次的只读统计（诊断钩子用）。 */
+    const axesStats = {
+      segmentCount: 0,
+      drawnIds: [],
+      sampleCount: 0,
     }
 
     /** 未激活构件（施工阶段幽灵）：不可拾取，但不是"隐藏"。 */
@@ -6043,10 +6102,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * "选上面连着的构件"的入口；结点显示隐藏时这个入口仍然存在（旧行为）。
      * 隐藏/未激活的构件在 `memberAtNode` 里被过滤。
      */
-    const pickWire = (gate) => {
-      const index = ensureWirePickIndex()
-      if (index === null) return null
-      const cursor = cursorOnCanvas()
+    /**
+     * 当前拾取阈值（世界长度）。构件 / 轴线 / 板轮廓共用这一份口径，
+     * 避免"构件 6 px、轴线 10 px"这种两处漂移。
+     */
+    const currentPickThresholds = () => {
       // 拾取容差的世界长度口径：屏幕像素 × 视口高度处的世界尺寸。
       // 透视用 `2*d*tan(fov/2)/H`；轴测与距离无关，可见高度就是
       // `(top-bottom)/zoom`，这里把它折算成"在相机距离处等效的 fov"，
@@ -6063,11 +6123,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               ) *
               180) /
             Math.PI
-      const thresholds = wirePickThresholds({
+      return wirePickThresholds({
         distance: pickDistance,
         fovDeg: pickFovDeg,
         viewportHeightPixels: canvas.clientHeight,
       })
+    }
+
+    /**
+     * 线框拾取：返回 `{ id, rayDistance }`（不是裸 id）。
+     *
+     * `rayDistance` 是沿射线到命中点的距离，用于和轴线命中做"最近者胜"的
+     * 判定（`axes-overlay.js` 的 `chooseAxisOrMember`）；不传距离的调用方
+     * 仍可只取 `.id`。
+     */
+    const pickWire = (gate) => {
+      const index = ensureWirePickIndex()
+      if (index === null) return null
+      const cursor = cursorOnCanvas()
+      const thresholds = currentPickThresholds()
 
       // 粗筛只负责"可能命中"，最终判定是**射线与世界距离 + 沿射线距离排序**：
       // 容差是世界长度（UI 层的 6/9 px 在目标距离处折算），所以远处/近处
@@ -6079,7 +6153,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })
       if (nodeHit !== null) {
         const memberId = memberAtNode(nodeHit.id, gate)
-        if (memberId !== null) return memberId
+        if (memberId !== null) return { id: memberId, rayDistance: nodeHit.rayDistance }
       }
 
       // 隐藏/未激活构件在重建时已从批次里排除，正常情况下索引里根本没有它们；
@@ -6097,7 +6171,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         memberHit.id > 0 &&
         gate.isSelectableId('member', memberHit.id)
       ) {
-        return memberHit.id
+        return { id: memberHit.id, rayDistance: memberHit.rayDistance }
       }
 
       const plateHit = nearestScreenSegment(index.plates, cursor, {
@@ -6111,7 +6185,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         plateHit.id > 0 &&
         gate.isSelectableId('member', plateHit.id)
       ) {
-        return plateHit.id
+        return { id: plateHit.id, rayDistance: plateHit.rayDistance }
       }
       return null
     }
@@ -6144,35 +6218,176 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * "线框框架 + 面填充"时点板面什么都选不中。隐藏模式没有面对象，自然
      * 返回 null——与"隐藏的面不可拾取"一致（这里再经统一闸门确认一次）。
      */
-    const pickFilledSurface = () => {
+    const pickFilledSurfaceHit = () => {
       // Phase 5：provider 的 `pickables()` 在非实体模式返回 `surfacePickables`，
       // `resolve()` 负责 userData.memberId → 结构选中项与闸门。
       const hit = picker.pickProviders([pickProvider])
-      return hit === null ? null : hit.selection.id
+      if (hit === null) return null
+      return {
+        id: hit.selection.id,
+        // three 的 `distance` 是沿射线距离；缺省时按"最靠前"处理（面命中优先于
+        // 轴线），与"构件优先"的取舍一致，绝不因为缺字段把命中丢掉。
+        distance: Number.isFinite(hit.hit.distance) ? hit.hit.distance : 0,
+      }
     }
 
-    const pickAt = (event) => {
+    /** 把指针事件写进 NDC 并生成射线；画布尺寸非法时返回 false。 */
+    const setPointerFromEvent = (event) => {
       const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return null
+      if (rect.width <= 0 || rect.height <= 0) return false
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+      picker.setFromNdc(pointer.x, pointer.y)
+      return true
+    }
+
+    /**
+     * 构件拾取（含结点→构件、填充面兜底），返回 `{ id, distance }`。
+     *
+     * `distance` 统一折算成**沿射线距离**，供轴线 / 构件"最近者胜"比较。
+     */
+    const pickMemberHitAt = (event) => {
+      if (!setPointerFromEvent(event)) return null
       const pickStarted = pickTimingEnabled ? performance.now() : 0
       const gate = refreshSelectionGate()
-      picker.setFromNdc(pointer.x, pointer.y)
       if (displayPath(store.displayMode) !== 'solid') {
         lastPickKind = 'screen'
         const picked = pickWire(gate)
         // 轮廓/构件都没命中时再试填充面：板内部没有线，只能靠面本身。
-        const result = picked !== null ? picked : pickFilledSurface()
+        const result = picked !== null ? picked : pickFilledSurfaceHit()
         if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
-        return result
+        return result === null ? null : { id: result.id, distance: result.rayDistance ?? result.distance }
       }
       lastPickKind = 'object'
       // Phase 5：实体模式也走 provider 路径（pickables → resolve → 结构对象级）。
       // 可见性/闸门在 provider 的 `filterPickableObjects` 里，与旧实现同口径。
       const hit = picker.pickProviders([pickProvider])
       if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
-      return hit === null ? null : hit.selection.id
+      if (hit === null) return null
+      return {
+        id: hit.selection.id,
+        distance: Number.isFinite(hit.hit.distance) ? hit.hit.distance : 0,
+      }
+    }
+
+    /** 构件拾取（兼容入口）：只要 id。 */
+    const pickAt = (event) => pickMemberHitAt(event)?.id ?? null
+
+    /* ── 轴线拾取（ADR-0070 M1）──────────────────────────────
+     *
+     * 轴线是线段批次，不在 provider 的 pickables 里（那是实体网格 / 填充面）。
+     * 屏幕空间索引与构件拾取同一套内核函数（`buildScreenSegmentIndex` +
+     * `nearestScreenSegment`），阈值也取 `currentPickThresholds().line`——
+     * 因此"点轴线"与"点构件"用的是同一个 6 px 口径。
+     * 索引按（快照引用、相机投影、显隐签名）缓存；相机转动才会重建。
+     */
+    const axisPickIndexCache = {
+      index: null,
+      coarseRadius: 120,
+      geometry: undefined,
+      cameraKey: null,
+      hiddenKey: '',
+      showAxes: null,
+      builds: 0,
+      reuses: 0,
+    }
+
+    const ensureAxisPickIndex = () => {
+      const geometry = store.axesGeometry
+      if (!Array.isArray(geometry)) return null
+      const cameraKey = cameraProjectionKey()
+      const hiddenSignature = hiddenKey(store.hiddenAxisIds)
+      const showAxes = store.showAxes !== false
+      const cache = axisPickIndexCache
+      if (
+        cache.index !== null &&
+        cache.geometry === geometry &&
+        cache.cameraKey === cameraKey &&
+        cache.hiddenKey === hiddenSignature &&
+        cache.showAxes === showAxes
+      ) {
+        cache.reuses += 1
+        return cache
+      }
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return null
+      const inverse = camera.matrixWorldInverse
+      let minDepth = Infinity
+      const project = (point) => {
+        const projected = vec3(point).project(camera)
+        if (
+          !Number.isFinite(projected.x) ||
+          !Number.isFinite(projected.y) ||
+          !Number.isFinite(projected.z)
+        ) {
+          return undefined
+        }
+        return [
+          ((projected.x + 1) / 2) * rect.width,
+          ((1 - projected.y) / 2) * rect.height,
+          projected.z,
+        ]
+      }
+      const segments = buildAxisPickSegments(geometry, {
+        showAxes,
+        hiddenAxisIds: store.hiddenAxisIds,
+      })
+      for (const segment of segments) {
+        for (const point of [segment.from, segment.to]) {
+          const depth = -vec3(point).applyMatrix4(inverse).z
+          if (Number.isFinite(depth) && depth > 1e-3 && depth < minDepth) minDepth = depth
+        }
+      }
+      cache.index = buildScreenSegmentIndex(segments, project)
+      // 与构件同一套粗筛余量：世界阈值在最近深度折算成像素后 ×2，上限 600 px。
+      cache.coarseRadius = Number.isFinite(minDepth)
+        ? Math.min(
+            600,
+            Math.max(
+              12,
+              (2 * WIRE_NODE_PICK_PIXELS * camera.position.distanceTo(controls.target)) / minDepth,
+            ),
+          )
+        : 120
+      cache.geometry = geometry
+      cache.cameraKey = cameraKey
+      cache.hiddenKey = hiddenSignature
+      cache.showAxes = showAxes
+      cache.builds += 1
+      return cache
+    }
+
+    /** 轴线拾取（当前射线）：最近命中 `{ id, distance }`；阈值与构件同口径。 */
+    const pickAxisCurrent = () => {
+      const cache = ensureAxisPickIndex()
+      if (cache === null || cache.index === null) return null
+      const thresholds = currentPickThresholds()
+      const hit = nearestScreenSegment(cache.index, cursorOnCanvas(), {
+        radiusPx: cache.coarseRadius,
+        ray: picker.ray,
+        threshold: thresholds.line,
+      })
+      return hit === null ? null : { id: hit.id, distance: hit.rayDistance }
+    }
+
+    /** 轴线拾取（按事件重新设射线）。 */
+    const pickAxisAt = (event) => {
+      if (!setPointerFromEvent(event)) return null
+      return pickAxisCurrent()
+    }
+
+    /**
+     * 点选综合判定（轴线 vs 构件）：**最近者胜，同距时构件优先**。
+     *
+     * 规则本体是纯函数 `chooseAxisOrMember`（单测覆盖）。这里只负责把两条
+     * 拾取管线的 `{id, distance}` 摆到同一张桌上；`pickMemberHitAt` 已设置好
+     * 射线，`pickAxisCurrent` 直接复用，不会因为两次设射线产生偏差。
+     */
+    const pickSelectionAt = (event) => {
+      const member = pickMemberHitAt(event)
+      // `pickMemberHitAt` 无论命中与否都设好了射线；轴线直接复用同一根射线。
+      const axis = pickAxisCurrent()
+      return chooseAxisOrMember(axis, member)
     }
 
     /**
@@ -8362,7 +8577,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const id of order) {
         for (const edge of byMember.get(id)) segments.push({ id, a: edge.a, b: edge.b })
       }
-      return { nodes, segments }
+      // 轴线（ADR-0070 M1）：只投影当前可见的轴线（三层显隐已在纯函数里过滤），
+      // 与点选共用同一份采样；框选时再按"构件优先"决定选哪一类。
+      const axes = buildAxisScreenSegments(
+        store.axesGeometry,
+        { showAxes: store.showAxes !== false, hiddenAxisIds: store.hiddenAxisIds },
+        project,
+      )
+      return { nodes, segments, axes }
     }
 
     /** 画布局部坐标（与 `boxOverlay` 的定位基准一致）。 */
@@ -8422,10 +8644,45 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const started = performance.now()
       const mode = boxMode(box.startX, box.x)
       const gate = refreshSelectionGate()
-      const picked = pickScreenBox(screenActors(rect), normalized, mode, (id, role) =>
+      const actors = screenActors(rect)
+      const picked = pickScreenBox(actors, normalized, mode, (id, role) =>
         gate.isSelectable({ kind: role === 'point' ? 'node' : 'member', id }),
       )
+      // 轴线用同一个框、同一个窗口/交叉模式再判一次。轴线与构件 / 结点互斥，
+      // 规则是**构件优先**（`chooseBoxSelection`）：框同时压过两者时选构件，
+      // 轴线是参照线，不该把构件选择挤掉。
+      const axisPicked = pickScreenBox(
+        { points: [], segments: Array.isArray(actors.axes) ? actors.axes : [] },
+        normalized,
+        mode,
+      )
       const selectionMode = selectionModeFor(event)
+      const chosen = chooseBoxSelection({
+        memberIds: picked.segments,
+        axisIds: axisPicked.segments,
+      })
+      if (chosen.kind === 'axis') {
+        store.selectAxes(chosen.ids, { mode: selectionMode })
+        lastBoxSelection = {
+          mode,
+          selectionMode,
+          members: 0,
+          nodes: 0,
+          axes: chosen.ids.length,
+          filtered: 0,
+          ms: Math.round((performance.now() - started) * 100) / 100,
+        }
+        flashSelection(
+          t('struct.viewport.box.selectedAxes', {
+            mode:
+              mode === 'window'
+                ? t('struct.viewport.box.window')
+                : t('struct.viewport.box.crossing'),
+            count: chosen.ids.length,
+          }),
+        )
+        return
+      }
       const candidates = [
         ...picked.segments.map((id) => ({ kind: 'member', id })),
         ...picked.points.map((id) => ({ kind: 'node', id })),
@@ -8440,6 +8697,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         selectionMode,
         members: picked.segments.length,
         nodes: picked.points.length,
+        axes: 0,
         filtered: change.filtered,
         ms: Math.round((performance.now() - started) * 100) / 100,
       }
@@ -8543,7 +8801,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 左键框选只在非绘制态、**按在空白处**时开始：
       // 按在构件上仍然是点击拾取（Rhino 里从图元上起拖不会框选）。
       if (event.button === 0 && drawState.mode === null) {
-        if (pickAt(event) === null) {
+        // 按在轴线 / 构件 / 填充面上都算"点到图元"，从那里起拖不该弹出框选。
+        if (pickSelectionAt(event) === null) {
           const point = canvasPointOf(event)
           boxSelection = {
             startX: point.x,
@@ -8610,9 +8869,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           return
         }
       }
-      const id = pickAt(event)
+      // 轴线与构件 / 结点**互斥**：两条拾取管线都跑一次，最近者胜；同距时
+      // 构件优先（规则在 `axes-overlay.js`，纯函数单测覆盖）。
+      const chosen = pickSelectionAt(event)
       clearSelectionFlash()
-      if (id === null) {
+      if (chosen === null) {
         // 点空白 = 清空；带修饰键时保留选择（Rhino 里 Shift 点空白不清选择）。
         if (selectionModeFor(event) === 'replace') {
           refreshSelectionGate()
@@ -8622,8 +8883,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       refreshSelectionGate()
+      if (chosen.kind === 'axis') {
+        store.selectAxes([chosen.id], { mode: selectionModeFor(event) })
+        return
+      }
       const change = viewportSelection.apply(
-        [{ kind: 'member', id }],
+        [{ kind: 'member', id: chosen.id }],
         { mode: selectionModeFor(event), source: 'pointer' },
       )
       writeSelectionToStore(change.selected)
@@ -8968,7 +9233,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const selectionKeyOf = () =>
       `${store.selection ?? ''}|${selectedMemberIds().join(',')}|${selectedNodeIdList().join(',')}` +
-      `|link:${Number.isFinite(store.selectedLink) ? store.selectedLink : ''}`
+      `|link:${Number.isFinite(store.selectedLink) ? store.selectedLink : ''}` +
+      `|axes:${selectedAxisIdList().join(',')}`
 
     // 新路径由宿主重算尺寸并广播 resize（结构侧在事件里更新胖线/色标/吸附索引）；
     // 旧路径仍走本地 `resize()`。
@@ -9019,6 +9285,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       hidden: '',
       // 云图签名是字符串（`''` = 没有云图）；不是布尔。
       cloud: '',
+      axesGeometry: undefined,
+      showAxes: undefined,
+      hiddenAxes: '',
+      axesSelection: '',
     }
 
     /**
@@ -9201,6 +9471,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         cloudValues = cloudData
       }
 
+      // 轴线（ADR-0070 M1）：快照 / 全局开关 / 视图隐藏 / 选择任一变化都只重建
+      // 轴线批次，不触发模型重建（轴线不参与派生 / 求解）。
+      const axesGeometryChanged = store.axesGeometry !== last.axesGeometry
+      const showAxesChanged = (store.showAxes !== false) !== last.showAxes
+      const hiddenAxesSignature = hiddenKey(store.hiddenAxisIds)
+      const hiddenAxesChanged = hiddenAxesSignature !== last.hiddenAxes
+      const axesSelectionSignature = selectedAxisIdList().join(',')
+      const axesSelectionChanged = axesSelectionSignature !== last.axesSelection
+      const axesNeedRebuild =
+        axesGeometryChanged ||
+        showAxesChanged ||
+        hiddenAxesChanged ||
+        axesSelectionChanged ||
+        documentChanged
+
       last = {
         geometry: store.geometry,
         document: store.document,
@@ -9247,6 +9532,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 云图签名（不是布尔）：provider 重跑后数据变了也要触发重画。
         cloud: cloudKeyNow,
         unitSystemRevision,
+        axesGeometry: store.axesGeometry,
+        showAxes: store.showAxes !== false,
+        hiddenAxes: hiddenAxesSignature,
+        axesSelection: axesSelectionSignature,
       }
 
       // 云图颜色是**烘焙进几何**的：换了工况/结果而仍处于应力视图时，
@@ -9354,6 +9643,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const message = error instanceof Error ? error.message : String(error)
         warnOnce(t('struct.viewport.rebuild-warning', { message }))
       }
+      // 轴线批次：独立于派生模型（轴线不参与分析），只按自己的显隐/选择重建。
+      if (axesNeedRebuild) rebuildAxes()
       // 局部轴先按新场景重建，再 fit：fit 用的是刚更新的包围盒。解锁后
       // 画布只剩原始结构，相机因此不会停在旧变形图/缩放态。
       if (localAxesRebuild) rebuildLocalAxes()
@@ -9875,6 +10166,57 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return { changed, fitted }
     }
 
+    /**
+     * 轴线叠加层的只读诊断快照（ADR-0070 M1 真机验收用）。
+     *
+     * 字段语义见 `axes-overlay.js` 的 `summarizeAxesGeometry`：
+     *  - `count` / `ids`：文档里的轴线（全局关闭 / 逐轴隐藏也照数）；
+     *  - `visible`：全局开关；逐轴显隐看 `visibleIds`；
+     *  - `selected`：当前选中轴线；
+     *  - `sampleCount`：逐轴可见的采样点总数（全局关闭时**不变**，证明
+     *    "数据还在、只是没画"）；
+     *  - `drawn` / `drawnIds` / `segmentCount`：真的进了 three 批次的数据；
+     *  - `screenPoints`：每条已画轴线若干采样点的画布 CSS 坐标（验收据此
+     *    "点一下轴线"而不靠猜像素），只读、不改选择/相机。
+     */
+    const axesDiagnosticsSnapshot = () => {
+      const summary = summarizeAxesGeometry(store.axesGeometry, {
+        showAxes: store.showAxes !== false,
+        hiddenAxisIds: store.hiddenAxisIds,
+        selectedAxisIds: selectedAxisSet(),
+      })
+      const drawn = new Set(summary.drawnIds)
+      const screenPoints = []
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        camera.updateMatrixWorld()
+        for (const geometry of Array.isArray(store.axesGeometry) ? store.axesGeometry : []) {
+          if (geometry === null || typeof geometry !== 'object' || !drawn.has(geometry.id)) continue
+          const samples = Array.isArray(geometry.points) ? geometry.points : []
+          if (samples.length < 2) continue
+          const step = Math.max(1, Math.floor((samples.length - 1) / 5))
+          for (let index = 0; index < samples.length && screenPoints.length < 64; index += step) {
+            const projected = vec3(samples[index]).project(camera)
+            if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) continue
+            screenPoints.push({
+              id: geometry.id,
+              x: ((projected.x + 1) / 2) * rect.width,
+              y: ((1 - projected.y) / 2) * rect.height,
+            })
+          }
+        }
+      }
+      return {
+        ...summary,
+        screenPoints,
+        pickIndex: {
+          builds: axisPickIndexCache.builds,
+          reuses: axisPickIndexCache.reuses,
+          segmentCount: axesStats.segmentCount,
+        },
+      }
+    }
+
     // 把当前实例的命令入口交给功能区（见文件顶部的 `viewportCommands`）。
     // 必须在 `sync()` 之前填好：首帧之后就可能有人点功能区命令。
     const detachViewportCommands = setViewportCommands({
@@ -9902,6 +10244,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       linkDiagnostics: linkDiagnosticsSnapshot,
       localAxisDiagnostics: localAxisDiagnosticsSnapshot,
       resultColorDiagnostics: resultColorDiagnosticsSnapshot,
+      axesDiagnostics: axesDiagnosticsSnapshot,
       memberScreenPoint: (id) => memberScreenPointOf(id),
       nodeScreenPoint: (point) => nodeScreenPointOf(point),
       controlsDiagnostics: controlsDiagnosticsSnapshot,
@@ -9923,6 +10266,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const viewportCameraHook = () => viewportCameraSnapshot()
     window.__structViewportCamera = viewportCameraHook
+    /**
+     * 轴线诊断钩子：`window.__structAxes()`（ADR-0070 M1 真机验收）。
+     *
+     * 只读快照；卸载时与相机钩子同口径删除（旧闭包不能继续引用已销毁的场景）。
+     */
+    const axesHook = () => axesDiagnosticsSnapshot()
+    window.__structAxes = axesHook
 
     const unsubscribe = store.subscribe(sync)
     /**
@@ -9956,6 +10306,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 只删自己挂的钩子：外壳重挂时新旧实例交替，旧实例不能把新实例的钩子抹掉。
       if (window.__structViewportCamera === viewportCameraHook) {
         delete window.__structViewportCamera
+      }
+      if (window.__structAxes === axesHook) {
+        delete window.__structAxes
       }
       picker?.dispose?.()
       picker = null

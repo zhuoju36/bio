@@ -67,6 +67,11 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showReleases: false,
   showGrid: true,
   /**
+   * 全局「显示轴线」开关（ADR-0070 M1）：默认开。本地显示偏好，不进文档、
+   * 不进 undo；逐轴 `visible` 才是文档字段。隐藏的轴线不画也不可拾取。
+   */
+  showAxes: true,
+  /**
    * 局部坐标轴显示（P361）：节点 / 框架 / 面 / 体块四个**独立**开关，
    * 默认全关。与显示模式 / 面/体块显示同一层（本地偏好，不进文档、不参与
    * 求解）；刷新后保持。
@@ -115,6 +120,8 @@ const BOOLEAN_KEYS = [
   'showSupports',
   'showReleases',
   'showGrid',
+  // ADR-0070 M1：全局「显示轴线」开关。
+  'showAxes',
   // P361：四类对象的局部轴开关（各自独立；旧偏好没有这些字段时默认关）。
   'showNodeLocalAxes',
   'showFrameLocalAxes',
@@ -196,7 +203,7 @@ export function normalizeSnapGridSpacing(value) {
  *            loadDirectionFilter:'all'|'gravity'|'global'|'local',
  *            showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showReleases:boolean,
- *            showGrid:boolean,
+ *            showGrid:boolean, showAxes:boolean,
  *            showNodeLocalAxes:boolean, showFrameLocalAxes:boolean,
  *            showSurfaceLocalAxes:boolean, showSolidLocalAxes:boolean,
  *            snapEnabled:boolean, snapGrid:boolean, snapRadius:number,

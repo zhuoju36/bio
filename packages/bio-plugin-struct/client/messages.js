@@ -169,6 +169,10 @@ export const structMessages = {
     'struct.view.noun.supports': '支座',
     'struct.view.noun.releases': '端部释放标记',
     'struct.view.noun.grid': '网格',
+    // ADR-0070 M1：轴线全局显示开关（本地偏好，不进文档 / 撤销）。
+    'struct.view.axes': '轴线',
+    'struct.view.axes.hint': '显示文档轴线；全局开关与逐轴显隐、隐藏选中叠加，不进文档 / 撤销',
+    'struct.view.noun.axes': '轴线',
     'struct.view.noun.gravity': '自重',
     'struct.view.noun.undeformed': '原始',
     // 对象捕捉（2026-12-05）：捕捉开关 / 类型开关的回执名词。用户能选中、
@@ -225,13 +229,19 @@ export const structMessages = {
     'struct.view.hideSelected': '隐藏选中',
     'struct.view.showSelected': '显示选中',
     'struct.view.showAll': '显示全部',
-    'struct.view.hideShow.no-selection': '请先在画布或模型树里选中构件',
+    'struct.view.hideShow.no-selection': '请先在画布或模型树里选中构件或轴线',
     'struct.view.hideSelected.why': '选中的构件已全部隐藏',
     'struct.view.hideSelected.done': '已隐藏 {count} 个构件',
     'struct.view.showSelected.why': '选中的构件没有被隐藏',
     'struct.view.showSelected.done': '已显示 {count} 个构件',
-    'struct.view.showAll.why': '没有已隐藏的构件',
+    'struct.view.showAll.why': '没有已隐藏的构件或轴线',
     'struct.view.showAll.done': '已显示全部构件（{count} 个）',
+    // 轴线走**视图状态**口径（与构件同一套 hiddenAxisIds）：
+    'struct.view.hideAxes.why': '选中的轴线已全部隐藏',
+    'struct.view.hideAxes.done': '已隐藏 {count} 条轴线',
+    'struct.view.showAxes.why': '选中的轴线没有被隐藏',
+    'struct.view.showAxes.done': '已显示 {count} 条轴线',
+    'struct.view.showAll.axesDone': '已显示全部轴线（{count} 条）',
 
     // ── 建模页 ────────────────────────────────────────────────────────
     'struct.model.member': '框架',
@@ -495,6 +505,7 @@ export const structMessages = {
     'struct.viewport.box.window': "窗口选择",
     'struct.viewport.box.crossing': "交叉选择",
     'struct.viewport.box.selected': "{mode} · 选中 {parts}",
+    'struct.viewport.box.selectedAxes': '{mode} · 选中 {count} 条轴线',
     'struct.viewport.selection.members': "{count} 个构件",
     'struct.viewport.selection.nodes': "{count} 个节点",
     'struct.viewport.selection.summary': "已选 {parts}",
@@ -710,6 +721,9 @@ export const structMessages = {
     'struct.view.noun.supports': 'supports', // needs-review
     'struct.view.noun.releases': 'end releases', // needs-review
     'struct.view.noun.grid': 'grid', // needs-review
+    'struct.view.axes': 'Axes', // needs-review
+    'struct.view.axes.hint': 'Show document axis lines; combines with per-axis visibility and hide-selected, not saved in the document or undo', // needs-review
+    'struct.view.noun.axes': 'axes', // needs-review
     'struct.view.noun.gravity': 'self-weight', // needs-review
     'struct.view.noun.undeformed': 'original', // needs-review
     'struct.view.noun.snap': 'object snap', // needs-review
@@ -758,9 +772,14 @@ export const structMessages = {
     'struct.view.hideSelected': 'Hide selected', // needs-review
     'struct.view.showSelected': 'Show selected', // needs-review
     'struct.view.showAll': 'Show all', // needs-review
-    'struct.view.hideShow.no-selection': 'Select members on the canvas or in the model tree first', // needs-review
+    'struct.view.hideShow.no-selection': 'Select members or axis lines on the canvas or in the model tree first', // needs-review
     'struct.view.hideSelected.why': 'All selected members are already hidden', // needs-review
     'struct.view.hideSelected.done': 'Hidden {count} member(s)', // needs-review
+    'struct.view.hideAxes.why': 'All selected axis lines are already hidden', // needs-review
+    'struct.view.hideAxes.done': 'Hidden {count} axis line(s)', // needs-review
+    'struct.view.showAxes.why': 'None of the selected axis lines are hidden', // needs-review
+    'struct.view.showAxes.done': 'Shown {count} axis line(s)', // needs-review
+    'struct.view.showAll.axesDone': 'Shown all axis lines ({count})', // needs-review
     'struct.view.showSelected.why': 'None of the selected members are hidden', // needs-review
     'struct.view.showSelected.done': 'Showing {count} member(s)', // needs-review
     'struct.view.showAll.why': 'There are no hidden members', // needs-review
@@ -1007,6 +1026,7 @@ export const structMessages = {
     'struct.viewport.box.window': "Window selection", // needs-review
     'struct.viewport.box.crossing': "Crossing selection", // needs-review
     'struct.viewport.box.selected': "{mode} · selected {parts}", // needs-review
+    'struct.viewport.box.selectedAxes': '{mode} · selected {count} axis line(s)', // needs-review
     'struct.viewport.selection.members': "{count} members", // needs-review
     'struct.viewport.selection.nodes': "{count} nodes", // needs-review
     'struct.viewport.selection.summary': "{parts} selected", // needs-review

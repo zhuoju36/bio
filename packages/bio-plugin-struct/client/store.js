@@ -219,7 +219,8 @@ export function resultViewNeedsSolution(view) {
  */
 function clearViewExtrasState(target) {
   const hadHidden =
-    target.hiddenMemberIds instanceof Set ? target.hiddenMemberIds.size > 0 : false
+    (target.hiddenMemberIds instanceof Set ? target.hiddenMemberIds.size : 0) > 0 ||
+    (target.hiddenAxisIds instanceof Set ? target.hiddenAxisIds.size : 0) > 0
   const changed =
     target.resultView !== 'none' ||
     target.resultColorProviderId !== null ||
@@ -246,7 +247,10 @@ function clearViewExtrasState(target) {
   target.frameStressComponent = DEFAULT_FRAME_STRESS_COMPONENT
   target.modeOrder = 1
   target.resultStep = 1
-  if (hadHidden) target.hiddenMemberIds = new Set()
+  if (hadHidden) {
+    target.hiddenMemberIds = new Set()
+    target.hiddenAxisIds = new Set()
+  }
   return changed
 }
 
@@ -294,6 +298,23 @@ export const store = {
    * `bio:struct-selection-changed` 的 `links` 字段知道"当前选的是哪条连接"。
    */
   selectedLink: null,
+  /**
+   * 选中的轴线 id（ADR-0070 M1）：单/多选，与构件 / 结点 / 连接**互斥**。
+   *
+   * 轴线不是构件：它不参与派生 / 求解 / 结果，所以不塞进 `selectedMembers`。
+   * 选轴线时清空构件 / 结点 / 连接选择；选它们时清空这里（两个方向都由
+   * `selectAxes` / `selectMany` / `selectLink` 的同一套入口维护）。
+   */
+  selectedAxisIds: [],
+  /**
+   * **视图隐藏**的轴线 id（瞬态视图状态：不进文档、不进 undo、不持久化）。
+   *
+   * 与文档字段 `axes[].visible` 分开：逐轴 visible 是文档状态（PATCH 写，
+   * 占一条 undo），这里是「隐藏选中 / 显示选中 / 显示全部」三个视图命令的
+   * 目标集合——与构件的 `hiddenMemberIds` 同一层、同一口径。两者取并集决定
+   * 一条轴线画不画。
+   */
+  hiddenAxisIds: new Set(),
   // 支座没有独立选择（ADR-0057）：支座是结点属性，选中支座 = 选中结点。
   /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
@@ -425,6 +446,14 @@ export const store = {
   /** 工作平面网格开关；默认开（属于交互反馈，不是模型信息）。 */
   showGrid: storedDisplay.showGrid,
   /**
+   * 全局「显示轴线」开关（ADR-0070 M1；默认开）。
+   *
+   * 与网格 / 标签同一层：**本地显示偏好**，不进文档、不进 undo，进
+   * `localStorage`，刷新后保持。逐轴显隐是文档字段 `axes[].visible`（PATCH），
+   * 两者取与：全局关掉时所有轴线都不画，但文档字段不变。
+   */
+  showAxes: storedDisplay.showAxes,
+  /**
    * 对象捕捉（2026-12-05 用户需求）：总开关 / 网格吸附 / 半径 / 网格间距 /
    * 逐类型开关。与显示模式同属**本地界面偏好**：不进文档、不参与求解，
    * 由 `persist.js` 落到 `localStorage`，刷新后保持。
@@ -555,6 +584,14 @@ export const store = {
    * 读取是只读 GET，不改变工作台状态。
    */
   document: null,
+  /**
+   * 轴线渲染采样（`/api/struct/state` 的 `axesGeometry`，ADR-0070 M1）。
+   *
+   * `null` = 没读到快照（不是"没有轴线"）；`[]` = 读了、文档里没有轴线。
+   * 采样由服务端 `sampleCurveShape` 一次算好（每条 ≤256 点，按 id 升序），
+   * 客户端只连线段，**不重复实现曲线采样**。
+   */
+  axesGeometry: null,
   documentError: null,
   /**
    * `/api/state` 与 `/api/solve` 告诉我们的**文档来源**：`'workbench'` = 工作台
@@ -688,6 +725,11 @@ export const store = {
     this.selectedMembers = []
     this.selectedNodes = []
     this.selectedLink = null
+    // 轴线 id 只在文档内唯一：换工作区必须清空轴线选择 / 视图隐藏 / 采样
+    // （沿用 A 的 id 到 B 会选中另一条线；与 hiddenMemberIds 同一口径）。
+    this.selectedAxisIds = []
+    this.hiddenAxisIds = new Set()
+    this.axesGeometry = null
     this.solution = null
     this.timeHistories = null
     this.modal = null
@@ -765,6 +807,7 @@ export const store = {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
       if (!response.ok) {
         this.document = null
+        this.axesGeometry = null
         this.documentError =
           typeof snapshot?.error === 'string' ? snapshot.error : `读取结构工作台快照失败：HTTP ${response.status}`
         // 快照读失败 = 派生 warning 也读不到；清掉旧清单，避免下次保存连接时
@@ -772,6 +815,9 @@ export const store = {
         installDerivedWarnings(undefined)
       } else {
         this.document = snapshot?.document ?? null
+        this.axesGeometry = Array.isArray(snapshot?.axesGeometry)
+          ? snapshot.axesGeometry
+          : null
         this.documentError =
           this.document === null
             ? (typeof snapshot?.documentError === 'string' && snapshot.documentError.length > 0
@@ -811,10 +857,15 @@ export const store = {
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
       this.document = null
+      this.axesGeometry = null
       this.documentError = `读取结构工作台快照失败：${error instanceof Error ? error.message : String(error)}`
       installDerivedWarnings(undefined)
     }
+    // 逐轴 visible=false（文档字段）的轴线不能再留在选择里：隐藏对象不可选中
+    // （与构件「隐藏后取消已选」同一口径）。全局开关不裁剪选择。
+    const axesPruned = this.pruneAxesSelectionForVisibility()
     this.emit()
+    if (axesPruned) broadcastSelectionChanged()
     // 文档换了，构件分类（框架 / 面 / 体块）可能变；隐藏集合与工作台镜像
     // 必须在同一拍更新，否则树/命令会按旧分类放行。
     broadcastVisibilityChanged(this.visibilitySnapshot())
@@ -979,6 +1030,10 @@ export const store = {
         this.selectLink(target.id)
         return
       }
+      if (kind === 'axis') {
+        this.selectAxes([target.id], { mode: 'replace' })
+        return
+      }
       this.selectMany(
         kind === 'node'
           ? { members: [], nodes: [target.id] }
@@ -1004,13 +1059,17 @@ export const store = {
     const previousMembers = Array.isArray(this.selectedMembers) ? this.selectedMembers : []
     const previousNodes = Array.isArray(this.selectedNodes) ? this.selectedNodes : []
     const previousLink = this.selectedLink
+    const previousAxes = Array.isArray(this.selectedAxisIds) ? this.selectedAxisIds : []
     const nextMembers = mergeSelectionIds(previousMembers, source.members, mode)
     const nextNodes = mergeSelectionIds(previousNodes, source.nodes, mode)
     // 选择集合没变（例如同一构件被连点、点空白时本来就没有选中）就**不发事件**。
     // 树/表/属性面板会在每次 emit 后重绘；2250 构件时一次重绘的代价远大于
     // 拾取本身，反复广播"选中没变"会把性能优化直接抵消掉。
+    // 轴线也算在内：轴线选中时点空白，即使构件/结点集合为空也必须走到
+    // 下面清掉轴线选择，不能在这里提前返回。
     if (
       previousLink === null &&
+      previousAxes.length === 0 &&
       sameIdList(previousMembers, nextMembers) &&
       sameIdList(previousNodes, nextNodes)
     ) {
@@ -1018,8 +1077,9 @@ export const store = {
     }
     this.selectedMembers = nextMembers
     this.selectedNodes = nextNodes
-    // 选构件/结点会清掉连接选中：同一时刻只有一个"主选中"。
+    // 选构件/结点会清掉连接 / 轴线选中：同一时刻只有一个"主选中"。
     this.selectedLink = null
+    this.selectedAxisIds = []
 
     const primaryMember = this.selectedMembers.at(-1)
     const primaryNode = this.selectedNodes.at(-1)
@@ -1049,6 +1109,7 @@ export const store = {
     if (!Number.isInteger(wanted) || wanted <= 0) return false
     this.selectedMembers = []
     this.selectedNodes = []
+    this.selectedAxisIds = []
     this.selection = null
     this.selectedLink = wanted
     this.selectionRef = { kind: 'link', id: wanted }
@@ -1057,9 +1118,83 @@ export const store = {
     return true
   },
 
-  /** 当前多选规模：右栏摘要、模型树/表格计数都读它。 */
+  /**
+   * 选中轴线（点选 / 框选 / 反向事件的唯一入口，ADR-0070 M1）。
+   *
+   * 与构件 / 结点 / 连接**互斥**：这里先清空那三份选择，再把轴线集合写成本次
+   * 结果。`mode` 与 `selectMany` 同一套（replace / add / toggle），框选多选用
+   * replace；主选中 `selectionRef` 记 `{kind:'axis'}`，`selection`（数字主选中）
+   * 置 null——属性面板 / 模型树只认构件 / 结点，不会把轴线 id 当构件 id 用。
+   *
+   * @param {Iterable<number>} ids 轴线 id（正整数；坏值忽略）
+   * @param {{ mode?: 'replace'|'add'|'toggle' }} [options]
+   * @returns {boolean}
+   */
+  selectAxes(ids, options = {}) {
+    const mode = options !== null && typeof options === 'object' ? options.mode : undefined
+    const previous = Array.isArray(this.selectedAxisIds) ? this.selectedAxisIds : []
+    const previousMembers = Array.isArray(this.selectedMembers) ? this.selectedMembers : []
+    const previousNodes = Array.isArray(this.selectedNodes) ? this.selectedNodes : []
+    const previousLink = this.selectedLink
+    const next = mergeSelectionIds(previous, ids, mode)
+    if (
+      previousLink === null &&
+      previousMembers.length === 0 &&
+      previousNodes.length === 0 &&
+      sameIdList(previous, next)
+    ) {
+      return true
+    }
+    this.selectedMembers = []
+    this.selectedNodes = []
+    this.selectedLink = null
+    this.selectedAxisIds = next
+    this.selection = null
+    this.selectionRef = next.length > 0 ? { kind: 'axis', id: next.at(-1) } : null
+    this.emit()
+    broadcastSelectionChanged()
+    return true
+  },
+
+  /**
+   * 逐轴 visible=false 的轴线移出选择（隐藏对象不可选中，与构件同一口径）。
+   *
+   * **不 emit / 不广播**：调用方（`refreshDocument` / `afterVisibilityChange`）
+   * 统一做一次，避免一次快照触发两条选择事件。全局「显示轴线」开关不裁剪
+   * 选择——它只是不画，文档字段没变，重新打开后选择还在。
+   *
+   * @returns {boolean} 选择是否真的被裁剪
+   */
+  pruneAxesSelectionForVisibility() {
+    const selected = Array.isArray(this.selectedAxisIds) ? this.selectedAxisIds : []
+    if (selected.length === 0) return false
+    // 快照还没到 / 读不到时**不裁剪**：`null` 是"不知道"，不是"都不可见"。
+    if (!Array.isArray(this.axesGeometry)) return false
+    const visible = new Set()
+    for (const geometry of this.axesGeometry) {
+      if (geometry !== null && typeof geometry === 'object' && geometry.visible !== false) {
+        visible.add(geometry.id)
+      }
+    }
+    const hidden = normalizeMemberIds(this.hiddenAxisIds)
+    const next = selected.filter((id) => visible.has(id) && !hidden.has(id))
+    if (sameIdList(selected, next)) return false
+    this.selectedAxisIds = next
+    if (this.selectionRef?.kind === 'axis' && !next.includes(this.selectionRef.id)) {
+      this.selection = null
+      this.selectionRef = next.length > 0 ? { kind: 'axis', id: next.at(-1) } : null
+    }
+    return true
+  },
+
+  /** 当前多选规模（构件 / 结点）：右栏摘要、模型树/表格计数都读它。 */
   selectionCount() {
     return { members: this.selectedMembers.length, nodes: this.selectedNodes.length }
+  },
+
+  /** 当前选中的轴线 id（ADR-0070 M1；与构件/结点互斥）。 */
+  axisSelectionCount() {
+    return Array.isArray(this.selectedAxisIds) ? this.selectedAxisIds.length : 0
   },
 
   setCase(name) {
@@ -1514,6 +1649,24 @@ export const store = {
   },
 
   /**
+   * 全局「显示轴线」开关（ADR-0070 M1）。
+   *
+   * 纯视图偏好：默认开、进 localStorage、同值不 emit。逐轴 `visible` 是文档
+   * 字段，这里**不碰文档**——关掉全局开关只是不画，重新打开后逐轴状态原样。
+   *
+   * @param {unknown} value
+   * @returns {boolean} 状态是否真的变了
+   */
+  setShowAxes(value) {
+    const next = Boolean(value)
+    if (this.showAxes === next) return false
+    this.showAxes = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /**
    * 对象捕捉总开关（2026-12-05）：关闭后视口回到原来的射线拾取、不画标记。
    *
    * 与显示开关一样是纯视图状态：默认开、进 `localStorage`、同值不 emit。
@@ -1643,6 +1796,7 @@ export const store = {
       showSupports: this.showSupports,
       showReleases: this.showReleases,
       showGrid: this.showGrid,
+      showAxes: this.showAxes,
       showNodeLocalAxes: this.showNodeLocalAxes,
       showFrameLocalAxes: this.showFrameLocalAxes,
       showSurfaceLocalAxes: this.showSurfaceLocalAxes,
@@ -1942,6 +2096,24 @@ export const store = {
   },
 
   /**
+   * 视图隐藏轴线集合（「隐藏选中 / 显示选中 / 显示全部」的写入口）。
+   *
+   * 与 `setHiddenMembers` 同一层、同一口径：瞬态视图状态，不进文档 / undo /
+   * localStorage。视图隐藏的轴线不画、也不可拾取；逐轴 `visible` 仍由 PATCH
+   * 写文档（那是另一条语义：跨刷新 / 跨设备保留的文档状态）。
+   *
+   * @param {unknown} ids 轴线 id 集合（坏值由 `normalizeMemberIds` 丢弃）
+   * @returns {boolean} 集合是否真的变了
+   */
+  setHiddenAxes(ids) {
+    const next = normalizeMemberIds(ids)
+    if (sameMemberIds(this.hiddenAxisIds, next)) return false
+    this.hiddenAxisIds = next
+    this.afterVisibilityChange()
+    return true
+  },
+
+  /**
    * 当前**不可见**的构件 id（显式隐藏 ∪ 整类显示模式隐藏）。
    *
    * 点选 / 框选 / 模型树 / 命令选择都读这一份；不要各自按模式再算一遍。
@@ -1960,6 +2132,9 @@ export const store = {
   visibilitySnapshot() {
     return {
       hiddenMembers: [...this.hiddenMembersForView()],
+      // 视图隐藏的轴线（不含逐轴 `visible=false`：那是文档字段，工作台可读文档）。
+      hiddenAxes: [...normalizeMemberIds(this.hiddenAxisIds)],
+      showAxes: this.showAxes !== false,
       showNodes: this.showNodes !== false,
       displayMode: this.displayMode,
       surfaceDisplayMode: this.surfaceDisplayMode,
@@ -1980,22 +2155,46 @@ export const store = {
     const hidden = this.hiddenMembersForView()
     const members = this.selectedMembers.filter((id) => !hidden.has(id))
     const nodes = this.showNodes === false ? [] : this.selectedNodes
-    if (sameIdList(this.selectedMembers, members) && sameIdList(this.selectedNodes, nodes)) {
+    // 轴线：视图隐藏集合 ∪ 文档逐轴 visible=false 都不可选；快照没到时不裁。
+    const hiddenAxes = normalizeMemberIds(this.hiddenAxisIds)
+    const visibleAxes = new Set()
+    if (Array.isArray(this.axesGeometry)) {
+      for (const geometry of this.axesGeometry) {
+        if (geometry !== null && typeof geometry === 'object' && geometry.visible !== false) {
+          visibleAxes.add(geometry.id)
+        }
+      }
+    }
+    const previousAxes = Array.isArray(this.selectedAxisIds) ? this.selectedAxisIds : []
+    const axes = Array.isArray(this.axesGeometry)
+      ? previousAxes.filter((id) => visibleAxes.has(id) && !hiddenAxes.has(id))
+      : previousAxes
+    if (
+      sameIdList(this.selectedMembers, members) &&
+      sameIdList(this.selectedNodes, nodes) &&
+      sameIdList(previousAxes, axes)
+    ) {
       return false
     }
     this.selectedMembers = members
     this.selectedNodes = nodes
+    this.selectedAxisIds = axes
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
+    const primaryAxis = axes.at(-1)
     if (primaryMember !== undefined) {
       this.selection = primaryMember
       this.selectionRef = { kind: 'member', id: primaryMember }
     } else if (primaryNode !== undefined) {
       this.selection = primaryNode
       this.selectionRef = { kind: 'node', id: primaryNode }
+    } else if (primaryAxis !== undefined) {
+      this.selection = null
+      this.selectionRef = { kind: 'axis', id: primaryAxis }
     } else if (
       this.selectionRef?.kind === 'member' ||
-      this.selectionRef?.kind === 'node'
+      this.selectionRef?.kind === 'node' ||
+      this.selectionRef?.kind === 'axis'
     ) {
       this.selection = null
       this.selectionRef = null
@@ -2207,6 +2406,10 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
           // 构件与结点（含孤立结点，其 id 就是 joint id）仍是主集合；
           // 支座没有独立选择（ADR-0057），不再广播 supports。
           links: store.selectedLink === null ? [] : [store.selectedLink],
+          // 轴线选择（ADR-0070 M1）：与构件/结点互斥；接收方不认识的字段忽略。
+          // 广播轴线时 members / nodes / links 都是空数组，工作台据此清掉自己的
+          // 构件选择——"同一时刻只有一个主选中"在跨包边界同样成立。
+          axes: Array.isArray(store.selectedAxisIds) ? [...store.selectedAxisIds] : [],
           primary: store.selectionRef === null ? null : { ...store.selectionRef },
         },
       }),
