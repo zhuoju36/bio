@@ -372,12 +372,30 @@ function extractCssTexts(file, source) {
 }
 
 /**
+ * JS 代码片段里的关键字：模板字面量装的是文档/示例代码时（AI 工具说明、
+ * 帮助文本），`const { … } = …` / `return { … }` 会被误当成"无前缀全局选择器"。
+ *
+ * 判据只收**头部第一个词**：CSS 元素选择器里不存在这些词（`input`/`div` 等
+ * 都合法），所以按词排除不会漏掉真实违规（`input[type=text] {` 的首词是
+ * `input[type=text]`，不在表里）。
+ */
+const JS_HEADER_WORDS = new Set([
+  'const', 'let', 'var', 'return', 'if', 'else', 'for', 'while', 'switch',
+  'do', 'try', 'catch', 'finally', 'function', 'class', 'new', 'typeof',
+  'await', 'yield', 'true', 'false', 'null', 'undefined', 'this', 'import',
+  'export', 'super', 'async',
+])
+
+/**
  * 从一个选择器里取"裸元素名"：`div` / `button` / `*`；带 `.bio-` 前缀、
  * 类/ID/属性/伪类开头的选择器返回 null（不算全局裸选择器）。
  */
 function selectorBase(selector) {
   let value = selector.trim()
   if (value === '' || value.startsWith('@')) return null
+  // 模板字面量里的 JS 代码（`const { … }` / `return { … }`）不是选择器。
+  const firstWord = value.split(/[\s>+~{]/, 1)[0]?.toLowerCase() ?? ''
+  if (JS_HEADER_WORDS.has(firstWord)) return null
   // 带 bio- 的约定前缀一律放行：`.bio-root *`、`.bio-settings input` 都算
   // 已被外壳命名空间圈住，不是"无前缀全局选择器"。
   if (value.includes('bio-')) return null
@@ -655,6 +673,17 @@ function runSelfTest() {
     "const style = doc.createElement('style')",
     "node.style.display = 'block'",
   ].join('\n')
+  // 模板字面量里的 JS 代码不能被当成选择器（`const { … }` / `return { … }`）：
+  // AI 工具说明里常有代码示例，误报会把基线越抬越高。
+  const jsSample = ['const doc = `', 'const { a } = b', 'return { ok: true }', '`'].join('\n')
+  const jsGlobal = scanText('sample-js.ts', jsSample).filter((item) => item.rule === 'globalSelector')
+  if (jsGlobal.length > 0) {
+    console.error(
+      `[design-tokens] 自检失败：JS 代码被误判为全局选择器 ${jsGlobal.map((item) => item.selector).join(', ')}`,
+    )
+    return false
+  }
+
   const rules = new Set(scanText('sample.ts', sample).map((item) => item.rule))
   const expected = ['color', 'globalSelector', 'inlineStyle', 'styleTag']
   const missing = expected.filter((rule) => !rules.has(rule))

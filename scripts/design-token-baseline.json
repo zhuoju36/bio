@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-13T14:29:04.924Z",
+  "generatedAt": "2026-12-13T14:46:49.176Z",
   "scannedFiles": 877,
   "totals": {
     "color": 311,
     "inlineStyle": 182,
-    "globalSelector": 27,
+    "globalSelector": 19,
     "styleTag": 2
   },
   "files": {
@@ -234,10 +234,8 @@
     },
     "packages/bio-plugin-metrics/client/tools.js": {
       "globalSelector": {
-        "total": 10,
+        "total": 2,
         "fingerprints": {
-          "const": 5,
-          "return": 3,
           "true": 2
         }
       }
