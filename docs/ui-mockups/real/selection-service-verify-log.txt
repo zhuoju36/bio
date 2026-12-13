@@ -1,0 +1,19 @@
+PASS 2D 服务已发布  {"domain":"2d","count":0,"ids":[],"items":[],"faces":[],"summary":"未选中任何对象","rev
+PASS 2D 初始为空选择
+2D 快照：{"domain":"2d","count":1,"ids":[1],"items":[{"id":1,"label":"直线#1","kind":"line"}],"faces":[],"summary":"已选中 1 个图元：直线#1","revision":1}
+PASS 2D 选中后快照 count=1
+PASS 2D 快照含可读 label  直线#1
+PASS 2D revision 递增  0 → 1
+PASS 2D 无 pageerror  
+PASS 3D 服务已发布  {"domain":"3d","count":0,"ids":[],"items":[],"faces":[],"summary":"未选中任何对象","rev
+3D 快照：{"domain":"3d","count":1,"ids":["cv-1"],"items":[{"id":"cv-1","label":"多段线#cv-1","kind":"polyline"}],"faces":[],"summary":"已选中 1 个对象：多段线#cv-1","revision":1}
+PASS 3D 选中对象后 count≥1  id=cv-1
+PASS 3D domain=3d 且 ids 含对象 id
+PASS 3D 无 pageerror  
+PASS 结构服务已发布  {"domain":"struct","count":0,"ids":[],"items":[],"faces":[],"summary":"未选中任何对象",
+结构快照：{"domain":"struct","count":1,"ids":["member:1"],"items":[{"id":"member:1","kind":"member","label":"构件#1"}],"faces":[],"summary":"已选中 1 个构件","revision":1}
+PASS 结构选择事件已派发
+PASS 结构选中构件后 count=1 且 id 带 member: 前缀  ["member:1"]
+PASS 结构 summary 含"1 个构件"  已选中 1 个构件
+PASS 结构无 pageerror  
+ALL_OK
