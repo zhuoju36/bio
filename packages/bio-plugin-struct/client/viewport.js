@@ -149,6 +149,21 @@ import {
   toggleDrawMode,
 } from './draw.js'
 import {
+  AXIS_DRAW_MODES,
+  addAxisPoint,
+  axisDrawPreview,
+  axisDrawStep,
+  beginAxisDraw,
+  cancelAxisDraw,
+  closeAxisPolyline,
+  createAxisDrawState,
+  failAxisDraw,
+  finishAxisDraw,
+  moveAxisCursor,
+  resolveAxisCommandId,
+  undoAxisPoint,
+} from './axis-draw.js'
+import {
   buildSnapCandidates,
   collectSnapNodes,
   gridSnapCandidate,
@@ -452,6 +467,19 @@ function concatFloat32(parts) {
   return output
 }
 
+/**
+ * 轴线绘制态的画布光标（ADR-0070 M2）。
+ *
+ * 用 CSS 类而不是 `canvas.style.cursor = ...`：设计 token 门禁把内联样式当
+ * 错误（`check-design-tokens`），而光标不是颜色/尺寸 token，没有内联的必要。
+ * 由 `client/index.js` 通过 `api.injectStylesOnce` 注入一次。
+ */
+export const STRUCT_AXIS_VIEWPORT_STYLES = `
+.bio-struct-viewport-canvas.bio-struct-axis-drawing {
+  cursor: crosshair;
+}
+`
+
 export const viewportCommands = {
   /** @param {number} preset 1 透视 / 2 立面 / 3 平面 */
   preset(preset) {
@@ -543,6 +571,69 @@ export const viewportCommands = {
   /** 当前绘制模式（`null` = 空闲）。 */
   drawMode() {
     return activeViewportCommands?.drawState()?.mode ?? null
+  },
+  /**
+   * 进入轴线绘制命令（ADR-0070 M2）：`AX` / `AXP` / `AXA`。
+   *
+   * @param {string} commandId
+   * @param {{onCommit?: Function, onCancel?: Function, onClose?: Function}} [callbacks]
+   * @returns {{started: boolean, message: string, mode?: string, commandId?: string}}
+   *   未挂载视口 / 没有文档时 `started:false` 且 message 是可操作原因。
+   */
+  beginAxisCommand(commandId, callbacks) {
+    return (
+      activeViewportCommands?.beginAxisCommand?.(commandId, callbacks) ?? {
+        started: false,
+        message: t('struct.viewport.not-mounted'),
+      }
+    )
+  },
+  /** 轴线绘制态的只读快照（命令 provider / 真机验收共用）。 */
+  axisDrawState() {
+    return (
+      activeViewportCommands?.axisDrawState?.() ?? {
+        active: false,
+        commandId: null,
+        mode: null,
+        stage: 'idle',
+        points: [],
+        cursor: null,
+        closed: false,
+        error: null,
+        saving: false,
+        direction: null,
+      }
+    )
+  },
+  /** 收一个世界点（键盘坐标输入走这里；鼠标走 `axisDrawHandleClick`）。 */
+  axisDrawAddPoint(point) {
+    return activeViewportCommands?.axisDrawAddPoint?.(point) ?? {
+      ok: false,
+      message: t('struct.viewport.not-mounted'),
+    }
+  },
+  /** 画布内 CSS 像素落点（验收/测试钩子；真实鼠标走 pointerup 内部同一入口）。 */
+  axisDrawHandleClick(x, y) {
+    return activeViewportCommands?.axisDrawHandleClick?.(x, y) ?? {
+      ok: false,
+      message: t('struct.viewport.not-mounted'),
+    }
+  },
+  /** Enter / 完成：多段线收尾或失败重试。 */
+  axisDrawFinish() {
+    return activeViewportCommands?.axisDrawFinish?.() ?? { ok: false }
+  },
+  /** Esc / 取消：结束轴线命令（零写入）。 */
+  axisDrawCancel() {
+    return activeViewportCommands?.axisDrawCancel?.() ?? { ok: false }
+  },
+  /** 放弃上一点（Backspace / 提示条「放弃」）。 */
+  axisDrawUndoPoint() {
+    return activeViewportCommands?.axisDrawUndoPoint?.() ?? { ok: false }
+  },
+  /** 闭合多段线（`闭合` 选项）。 */
+  axisDrawClose() {
+    return activeViewportCommands?.axisDrawClose?.() ?? { ok: false }
   },
   /**
    * 面显示 / 变形填充面的只读诊断快照（P157 真机验收用）。
@@ -1101,7 +1192,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     /** 按绘制态刷新 `controls.mouseButtons`（修饰键语义由 OrbitControls 处理）。 */
     const applyMouseButtons = () => {
-      const mapping = orbitMouseButtons({ drawing: drawState.mode !== null })
+      // 绘制态（点画 / 轴线）都接管左键：左键只落点，不旋转视角。
+      const mapping = orbitMouseButtons({
+        drawing: drawState.mode !== null || axisDrawState.mode !== null,
+      })
       for (const key of ['LEFT', 'MIDDLE', 'RIGHT']) {
         const action = mapping[key]
         mouseButtons[key] = action === null ? null : (ORBIT_ACTION[action] ?? null)
@@ -1633,6 +1727,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 绘制状态机（`draw.js`）。视口只持有它、把 `effect` 变成 HTTP/DOM。
      */
     let drawState = createDrawState()
+    /**
+     * 轴线绘制状态机（`axis-draw.js`，ADR-0070 M2）。
+     *
+     * 与点画**互斥**：同一时刻只允许一个会话。轴线绘制由命令 provider 发起
+     * （`beginAxisCommand`），状态机只收点/结束/取消；POST 在 provider 里，
+     * 视口只负责鼠标落点、橡皮筋与提示。
+     */
+    let axisDrawState = createAxisDrawState()
+    /** 当前轴线命令 id（`AX` / `AXP` / `AXA`；只用于提示/诊断）。 */
+    let axisCommandId = null
+    /** 绘制期间的交由 provider 的回调（onCommit/onCancel/onClose）。 */
+    let axisDrawCallbacks = null
+    /** 正在等 POST 返回：期间不再收点，避免一条命令发两次请求。 */
+    let axisDrawSaving = false
+    /** 轴线绘制光标类是加/删而不是内联样式（design-token 门禁）。 */
+    let axisCursorActive = false
     /**
      * 点画吸附候选缓存：几何/文档引用不变时复用（2250 构件 ≈ 3000+ 节点与
      * 端点候选 + 每根构件一个中点）。缓存键由 `snap-cache.js` 比较
@@ -5935,6 +6045,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 视口只保留"结构语义"——结点 → 构件、线框批次下标的反查、框选后写回
     // `store`。这里不再 `new THREE.Raycaster()`（p347 验收与边界测试都钉这一点）。
     const canvas = renderer.domElement
+    // 轴线绘制用的光标规则（CSS 类，不写内联 style）：见模块级
+    // `STRUCT_AXIS_VIEWPORT_STYLES`，由 `index.js` 用 `injectStylesOnce` 注入。
+    canvas.classList.add('bio-struct-viewport-canvas')
     // `picker` 在相机区块已声明（投影切换要 `setCamera` 跟随新相机）。
     picker = new Picker({ camera, domElement: canvas })
     const pointer = new THREE.Vector2()
@@ -6693,6 +6806,68 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const drawStartMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
     drawStartMarker.visible = false
     groups.draw.add(drawLine, drawSurfaceLine, drawStartMarker, snapMarker)
+
+    // ── 轴线绘制预览（ADR-0070 M2）─────────────────────────────
+    //
+    // 三个对象与点画的橡皮筋同一约定："只建一次、靠 visible/drawRange 开关、
+    // 取消不清几何"（取消只隐藏，下次绘制复用同一份 buffer）：
+    //  - strip：直线 / 多段线的已收点 + 光标；
+    //  - circle：圆弧的整圆采样（半径已知后画）；
+    //  - rays：圆心 → 已输入角度点 / 光标，提示角度的方向。
+    // 轴线颜色用暖黄，与点画青蓝区分；不新增 CSS/材质 token。
+    const AXIS_PREVIEW_COLOR = 0xffc857
+    const AXIS_PREVIEW_POINT_LIMIT = 256
+    const axisStripGeometry = new THREE.BufferGeometry()
+    axisStripGeometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(AXIS_PREVIEW_POINT_LIMIT * 3), 3),
+    )
+    axisStripGeometry.userData.shared = true
+    const axisStripMaterial = new THREE.LineBasicMaterial({
+      color: AXIS_PREVIEW_COLOR,
+      transparent: true,
+      opacity: 0.95,
+    })
+    axisStripMaterial.userData.shared = true
+    const axisStripLine = new THREE.Line(axisStripGeometry, axisStripMaterial)
+    axisStripLine.frustumCulled = false
+    axisStripLine.visible = false
+
+    const axisCircleGeometry = new THREE.BufferGeometry()
+    axisCircleGeometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(65 * 3), 3),
+    )
+    axisCircleGeometry.userData.shared = true
+    const axisCircleMaterial = new THREE.LineBasicMaterial({
+      color: AXIS_PREVIEW_COLOR,
+      transparent: true,
+      opacity: 0.7,
+    })
+    axisCircleMaterial.userData.shared = true
+    const axisCircleLine = new THREE.LineLoop(axisCircleGeometry, axisCircleMaterial)
+    axisCircleLine.frustumCulled = false
+    axisCircleLine.visible = false
+
+    const axisRayGeometry = new THREE.BufferGeometry()
+    axisRayGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(8 * 3), 3))
+    axisRayGeometry.userData.shared = true
+    const axisRayMaterial = new THREE.LineBasicMaterial({
+      color: AXIS_PREVIEW_COLOR,
+      transparent: true,
+      opacity: 0.55,
+    })
+    axisRayMaterial.userData.shared = true
+    const axisRayLine = new THREE.LineSegments(axisRayGeometry, axisRayMaterial)
+    axisRayLine.frustumCulled = false
+    axisRayLine.visible = false
+
+    // 只有 1 个已收点时 strip 画不出线（没有第二点）：用点画共享的起点标记
+    // 给出"落点成功"的反馈。几何/材质是共享的，卸载时由 `disposeDraw()` 释放。
+    const axisStartMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
+    axisStartMarker.visible = false
+
+    groups.draw.add(axisStripLine, axisCircleLine, axisRayLine, axisStartMarker)
 
     /** 世界点 → 画布局部像素（与 `lastClientPointer` 同一坐标系）。 */
     const projectToCanvas = (point) => {
@@ -8349,6 +8524,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           message: t('struct.viewport.unknown-draw-mode', { mode: String(mode) }),
         }
       }
+      // 轴线绘制与点画互斥：进入点画先静默结束轴线会话（provider 收到 onClose）。
+      if (axisDrawState.mode !== null) axisDrawCancel({ silent: true })
       // 锁定期间不允许**进入**绘制态。已经处于绘制态时由锁状态订阅退出
       // （见 sync 顶部）；两处都挡，避免"锁之前进入、锁之后还能落点"。
       const drawAction = mode === DRAW_MODES.link ? 'link' : 'draw'
@@ -8376,6 +8553,482 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         changed: true,
         active: true,
         message: spec?.message ?? t('struct.viewport.draw-entered'),
+      }
+    }
+
+    /* ────────────────────── 轴线绘制控制器（ADR-0070 M2） ────────────────────── */
+
+    /**
+     * 轴线绘制提示的公共尾巴：键盘坐标与取消键位（Rhino 式）。
+     *
+     * 不复用点画的 `drawPrompt`：轴线命令的步骤词是"圆心/半径/角度"，
+     * 与构件/面/连接的词条不同；硬塞进去会让两套命令的状态文案互相漂移。
+     */
+    const AXIS_PROMPT_HINT = '左键落点 · 坐标 x,y / @dx,dy / 距离<角度 · Enter 完成 · Esc 取消'
+
+    /** 下一步的提示文案（纯状态 → 文案，渲染在 `updateAxisPrompt`）。 */
+    const axisPromptSpec = (state) => {
+      if (state === null || typeof state !== 'object' || state.mode === null) return null
+      if (state.stage === 'committing') {
+        return { message: '正在创建轴线…', hint: '等待服务端返回', options: [], busy: true }
+      }
+      const step = axisDrawStep(state)
+      const points = Array.isArray(state.points) ? state.points : []
+      const cursor = Array.isArray(state.cursor) ? state.cursor : null
+      if (state.mode === AXIS_DRAW_MODES.line) {
+        if (points.length === 0) {
+          return { message: 'AX 轴线：指定起点', hint: AXIS_PROMPT_HINT, options: [] }
+        }
+        const length =
+          cursor === null ? Number.NaN : distance3(points[0], cursor)
+        return {
+          message: 'AX 轴线：指定终点',
+          hint:
+            Number.isFinite(length) && length > DRAW_NODE_TOLERANCE
+              ? `${formatLength(length)} · ${AXIS_PROMPT_HINT}`
+              : AXIS_PROMPT_HINT,
+          options: [
+            {
+              label: '放弃',
+              onSelect: () => {
+                axisDrawUndoPoint()
+              },
+            },
+          ],
+        }
+      }
+      if (state.mode === AXIS_DRAW_MODES.polyline) {
+        if (points.length === 0) {
+          return { message: 'AXP 多段轴线：指定起点', hint: AXIS_PROMPT_HINT, options: [] }
+        }
+        return {
+          message: `AXP 多段轴线：已收 ${points.length} 点，继续指定下一点（Enter 完成）`,
+          hint: AXIS_PROMPT_HINT,
+          options: [
+            {
+              label: '闭合',
+              onSelect: () => {
+                axisDrawClose()
+              },
+            },
+            {
+              label: '放弃上一点',
+              onSelect: () => {
+                axisDrawUndoPoint()
+              },
+            },
+          ],
+        }
+      }
+      const label = {
+        center: '指定圆心',
+        radius: '指定半径（点圆周上一点）',
+        'start-angle': '指定起始角（点方向位置）',
+        'end-angle': '指定终止角（点方向位置）',
+      }[step?.key] ?? '指定下一点'
+      return {
+        message: `AXA 圆弧轴线：${label}`,
+        hint: AXIS_PROMPT_HINT,
+        options: [
+          {
+            label: '放弃',
+            onSelect: () => {
+              axisDrawUndoPoint()
+            },
+          },
+        ],
+      }
+    }
+
+    /** 提示条是轴线绘制态的**唯一**文案出口（错误态用红色 error 带子）。 */
+    const updateAxisPrompt = () => {
+      if (axisDrawState.mode === null) return
+      if (typeof axisDrawState.error === 'string' && axisDrawState.error !== '') {
+        // 约定（prompt.test）：一次性错误回执走 toast，提示条只留"还要下一步"的
+        // command/busy 状态。错误原因同时留在 hint 里，用户不用回头找 toast。
+        showToast(axisDrawState.error, 'error')
+        const spec = axisPromptSpec(axisDrawState)
+        if (spec !== null && spec.busy !== true) {
+          prompt.command(spec.message, {
+            hint: `错误：${axisDrawState.error}`,
+            options: spec.options,
+            cancel: () => axisDrawCancel(),
+          })
+        }
+        return
+      }
+      const spec = axisPromptSpec(axisDrawState)
+      if (spec === null) {
+        prompt.idle()
+        return
+      }
+      if (spec.busy === true) {
+        prompt.busy(spec.message, { cancel: () => axisDrawCancel() })
+        return
+      }
+      prompt.command(spec.message, {
+        hint: spec.hint,
+        options: spec.options,
+        cancel: () => axisDrawCancel(),
+      })
+    }
+
+    /** 橡皮筋 / 整圆 / 方向射线：轴线绘制态的唯一渲染入口。 */
+    const renderAxisDraw = () => {
+      const preview = axisDrawPreview(axisDrawState)
+      const collected = Array.isArray(axisDrawState.points) ? axisDrawState.points : []
+      if (collected.length > 0) {
+        const first = collected[0]
+        axisStartMarker.position.set(first[0], first[1], first[2])
+        axisStartMarker.visible = true
+      } else {
+        axisStartMarker.visible = false
+      }
+      if (preview === undefined) {
+        axisStripLine.visible = false
+        axisCircleLine.visible = false
+        axisRayLine.visible = false
+        requestRender()
+        return
+      }
+      if (preview.kind === 'arc') {
+        axisStripLine.visible = false
+        const circle = Array.isArray(preview.circle) ? preview.circle : []
+        const circlePosition = axisCircleGeometry.getAttribute('position')
+        const circleCount = Math.min(circle.length, 65)
+        for (let index = 0; index < circleCount; index += 1) {
+          const point = circle[index]
+          circlePosition.setXYZ(index, point[0], point[1], point[2])
+        }
+        circlePosition.needsUpdate = true
+        axisCircleGeometry.setDrawRange(0, circleCount)
+        axisCircleGeometry.computeBoundingSphere()
+        axisCircleLine.visible = circleCount >= 2
+
+        const rays = Array.isArray(preview.rays) ? preview.rays : []
+        const rayPosition = axisRayGeometry.getAttribute('position')
+        let pairs = 0
+        for (const ray of rays) {
+          if (pairs >= 4) break
+          if (!Array.isArray(ray) || ray.length < 2) continue
+          rayPosition.setXYZ(pairs * 2, ray[0][0], ray[0][1], ray[0][2])
+          rayPosition.setXYZ(pairs * 2 + 1, ray[1][0], ray[1][1], ray[1][2])
+          pairs += 1
+        }
+        rayPosition.needsUpdate = true
+        axisRayGeometry.setDrawRange(0, pairs * 2)
+        axisRayGeometry.computeBoundingSphere()
+        axisRayLine.visible = pairs > 0
+      } else {
+        axisCircleLine.visible = false
+        axisRayLine.visible = false
+        const strip = Array.isArray(preview.strip) ? preview.strip : []
+        const stripPosition = axisStripGeometry.getAttribute('position')
+        const stripCount = Math.min(strip.length, AXIS_PREVIEW_POINT_LIMIT)
+        for (let index = 0; index < stripCount; index += 1) {
+          const point = strip[index]
+          stripPosition.setXYZ(index, point[0], point[1], point[2])
+        }
+        stripPosition.needsUpdate = true
+        axisStripGeometry.setDrawRange(0, stripCount)
+        axisStripGeometry.computeBoundingSphere()
+        axisStripLine.visible = stripCount >= 2
+      }
+      requestRender()
+    }
+
+    /**
+     * 应用一个轴线状态快照（状态不可变；这里只做副作用）。
+     *
+     * `quiet` 用于鼠标移动：只更新预览与光标，不重建提示条 DOM（pointermove
+     * 每帧重写 `replaceChildren` 会让长提示条闪烁）。
+     */
+    const applyAxisState = (next, options = {}) => {
+      const before = axisDrawState.mode
+      axisDrawState = next
+      if (next.mode !== before) {
+        applyMouseButtons()
+        hoverSnap = null
+        hideSnapMarker()
+      }
+      renderAxisDraw()
+      if (options.quiet !== true) {
+        updateAxisPrompt()
+      }
+    }
+
+    const restoreAxisCursor = () => {
+      if (!axisCursorActive) return
+      canvas.classList.remove('bio-struct-axis-drawing')
+      axisCursorActive = false
+    }
+
+    /**
+     * 结束会话：清状态/恢复光标/通知 provider。**不**动提示条——
+     * 成功/取消的文案由 provider 的 `onCommit` / `onCancel` 写（否则这里
+     * `idle()` 会把"已创建轴线 #3"立刻抹掉）。
+     */
+    const endAxisSession = (reason) => {
+      const callbacks = axisDrawCallbacks
+      axisDrawCallbacks = null
+      axisCommandId = null
+      axisDrawSaving = false
+      axisDrawState = createAxisDrawState()
+      restoreAxisCursor()
+      applyMouseButtons()
+      renderAxisDraw()
+      try {
+        if (callbacks !== null && typeof callbacks.onClose === 'function') {
+          callbacks.onClose(reason)
+        } else {
+          prompt.idle()
+        }
+      } catch (error) {
+        console.warn('[bio-plugin-struct] 轴线命令收尾失败', error)
+      }
+    }
+
+    /** 鼠标像素（画布 CSS 坐标）→ 活动工作平面上的世界点。 */
+    const axisPointAtClient = (clientX, clientY) => {
+      const rect = canvas.getBoundingClientRect()
+      if (!(rect.width > 0) || !(rect.height > 0)) return undefined
+      const ndc = {
+        x: ((clientX - rect.left) / rect.width) * 2 - 1,
+        y: -((clientY - rect.top) / rect.height) * 2 + 1,
+      }
+      return rayHitOnPlane(ndc, scenePlaneOf(activeWorkplane()))
+    }
+
+    /** 客户端坐标（画布内 CSS px）→ 活动工作平面上的世界点。 */
+    const axisPointAtCanvas = (x, y) => {
+      const rect = canvas.getBoundingClientRect()
+      if (!(rect.width > 0) || !(rect.height > 0)) return undefined
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined
+      return axisPointAtClient(rect.left + x, rect.top + y)
+    }
+
+    /**
+     * 命令 provider 的入口：进入轴线绘制。
+     *
+     * @param {string} commandId `AX` / `AXP` / `AXA`
+     * @param {{onCommit?: Function, onCancel?: Function, onClose?: Function}} callbacks
+     * @returns {{started: boolean, message: string, mode?: string, commandId?: string}}
+     */
+    const beginAxisCommand = (commandId, callbacks) => {
+      if (store.document === null) {
+        return { started: false, message: t('struct.viewport.no-document') }
+      }
+      // 轴线绘制与点画互斥：进入一个先退出另一个（用户不需要先按 Esc）。
+      if (drawState.mode !== null) {
+        closeDrawDialogs()
+        pendingMember = null
+        pendingLink = null
+        pendingSurface = null
+        applyDrawState(exitDrawMode())
+      }
+      if (axisDrawState.mode !== null) {
+        endAxisSession('replaced')
+      }
+      const resolved = resolveAxisCommandId(commandId) ?? commandId
+      const state = beginAxisDraw({ kind: resolved })
+      if (state.mode === null) {
+        return { started: false, message: state.error ?? '未知的轴线绘制类型' }
+      }
+      axisDrawCallbacks =
+        callbacks !== null && typeof callbacks === 'object' ? callbacks : null
+      axisCommandId = resolved
+      axisDrawSaving = false
+      if (!axisCursorActive) {
+        canvas.classList.add('bio-struct-axis-drawing')
+        axisCursorActive = true
+      }
+      applyMouseButtons()
+      applyAxisState(state)
+      const spec = axisPromptSpec(state)
+      return {
+        started: true,
+        message: spec !== null ? spec.message : '轴线命令已开始',
+        mode: state.mode,
+        commandId: resolved,
+      }
+    }
+
+    /** 一次命令只发一次 POST：点齐后由 provider 的 `onCommit` 写。 */
+    const commitAxisCurve = async (curve) => {
+      if (axisDrawSaving) return
+      axisDrawSaving = true
+      prompt.busy('正在创建轴线…', { cancel: () => axisDrawCancel() })
+      let result = null
+      try {
+        result =
+          axisDrawCallbacks !== null && typeof axisDrawCallbacks.onCommit === 'function'
+            ? await axisDrawCallbacks.onCommit(curve)
+            : { ok: false, message: '没有写入入口（命令 provider 未接线）' }
+      } catch (error) {
+        result = {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        }
+      }
+      axisDrawSaving = false
+      if (result !== null && typeof result === 'object' && result.ok === true) {
+        endAxisSession('committed')
+        return true
+      }
+      // 失败：保留已输入点（`failAxisDraw` 只退回阶段），用户可以 Enter 重试
+      // 或继续放弃上一点——绝不写半条、也不清掉用户已经点的点。
+      applyAxisState(
+        failAxisDraw(
+          axisDrawState,
+          result !== null && typeof result.message === 'string'
+            ? result.message
+            : '创建轴线失败',
+        ),
+      )
+      return false
+    }
+
+    /**
+     * 收一个世界点（鼠标/文本共用）。
+     *
+     * @returns {{ok: boolean, message?: string, effect?: string}}
+     */
+    const axisDrawAddPoint = (point) => {
+      if (axisDrawState.mode === null) {
+        return { ok: false, message: '当前不在轴线绘制命令中' }
+      }
+      if (axisDrawState.stage === 'committing' || axisDrawSaving) {
+        return { ok: false, message: '正在创建轴线，请稍候' }
+      }
+      const result = addAxisPoint(axisDrawState, point)
+      applyAxisState(result.state)
+      if (result.effect.type === 'reject') {
+        return { ok: false, message: result.effect.message }
+      }
+      if (result.effect.type === 'commit') {
+        void commitAxisCurve(result.effect.curve)
+      }
+      return { ok: true, effect: result.effect.type }
+    }
+
+    /** Enter / `完成`：按当前点数结束（多段线 / 失败重试）。 */
+    const axisDrawFinish = () => {
+      if (axisDrawState.mode === null) return { ok: false, message: '当前不在轴线绘制命令中' }
+      if (axisDrawSaving) return { ok: false, message: '正在创建轴线，请稍候' }
+      const result = finishAxisDraw(axisDrawState)
+      applyAxisState(result.state)
+      if (result.effect.type === 'reject') return { ok: false, message: result.effect.message }
+      if (result.effect.type === 'commit') {
+        void commitAxisCurve(result.effect.curve)
+      }
+      return { ok: true }
+    }
+
+    /** `闭合`：多段线收尾（不足三点拒绝）。 */
+    const axisDrawClose = () => {
+      if (axisDrawState.mode === null) return { ok: false, message: '当前不在轴线绘制命令中' }
+      if (axisDrawSaving) return { ok: false, message: '正在创建轴线，请稍候' }
+      const result = closeAxisPolyline(axisDrawState)
+      applyAxisState(result.state)
+      if (result.effect.type === 'reject') return { ok: false, message: result.effect.message }
+      if (result.effect.type === 'commit') {
+        void commitAxisCurve(result.effect.curve)
+      }
+      return { ok: true }
+    }
+
+    /** `放弃` / Backspace：撤回上一个点（失败时保留点序）。 */
+    const axisDrawUndoPoint = () => {
+      if (axisDrawState.mode === null) return { ok: false, message: '当前不在轴线绘制命令中' }
+      if (axisDrawSaving) return { ok: false, message: '正在创建轴线，请稍候' }
+      const result = undoAxisPoint(axisDrawState)
+      applyAxisState(result.state)
+      if (result.effect.type === 'reject') return { ok: false, message: result.effect.message }
+      return { ok: true }
+    }
+
+    /**
+     * Esc / 右键 / 取消按钮：结束整条命令，**零写入**。
+     *
+     * `options.silent === true` 用于"切换到另一个工具"：仍通知 provider 收尾
+     * （否则它的 `activeDraw` 会一直挂着），但不弹"已取消"回执。
+     */
+    const axisDrawCancel = (options = {}) => {
+      if (axisDrawState.mode === null) return { ok: false }
+      const silent = options !== null && typeof options === 'object' && options.silent === true
+      const callbacks = axisDrawCallbacks
+      const previous = axisDrawState
+      axisDrawCallbacks = null
+      axisCommandId = null
+      axisDrawSaving = false
+      axisDrawState = cancelAxisDraw(previous).state
+      restoreAxisCursor()
+      applyMouseButtons()
+      renderAxisDraw()
+      try {
+        if (!silent && callbacks !== null && typeof callbacks.onCancel === 'function') {
+          callbacks.onCancel()
+        }
+        if (callbacks !== null && typeof callbacks.onClose === 'function') {
+          callbacks.onClose('cancelled')
+        } else if (!silent) {
+          prompt.idle()
+        }
+      } catch (error) {
+        console.warn('[bio-plugin-struct] 取消轴线命令失败', error)
+      }
+      return { ok: true }
+    }
+
+    /** 鼠标移动：只更新预览（不改提示条）。 */
+    const axisDrawMove = (point) => {
+      if (axisDrawState.mode === null || axisDrawSaving) return
+      if (axisDrawState.stage === 'committing') return
+      const next = moveAxisCursor(axisDrawState, point)
+      if (next === axisDrawState) return
+      applyAxisState(next, { quiet: true })
+    }
+
+    /** 鼠标左键落点（画布内 CSS 坐标；验收钩子也走这里）。 */
+    const axisDrawHandleClick = (x, y) => {
+      if (axisDrawState.mode === null) {
+        return { ok: false, message: '当前不在轴线绘制命令中' }
+      }
+      const point = axisPointAtCanvas(x, y)
+      if (point === undefined) {
+        return { ok: false, message: '视线与工作平面平行，无法落点' }
+      }
+      return axisDrawAddPoint(point)
+    }
+
+    /**
+     * 只读诊断快照（`window.__structAxisDraw`，M2 真机验收用）。
+     *
+     * 与 `__structAxes()` 一样只读：验收要证明"点在状态机里真的累积了、
+     * 命令结束后归零"，而不是回读一个 store 开关。
+     */
+    const axisDrawStateSnapshot = () => {
+      const state = axisDrawState
+      const points = Array.isArray(state.points)
+        ? state.points.map((point) => [point[0], point[1], point[2]])
+        : []
+      const from = points[points.length - 1]
+      const cursor = Array.isArray(state.cursor) ? [...state.cursor] : null
+      let direction = null
+      if (from !== undefined && cursor !== null) {
+        direction = [cursor[0] - from[0], cursor[1] - from[1], cursor[2] - from[2]]
+      }
+      return {
+        active: state.mode !== null,
+        commandId: axisCommandId,
+        mode: state.mode,
+        stage: state.stage,
+        points,
+        cursor,
+        closed: state.closed === true,
+        error: state.error ?? null,
+        saving: axisDrawSaving,
+        direction,
       }
     }
 
@@ -8443,6 +9096,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const result = clickDraw(drawState, snap)
       applyDrawState(result.state)
       handleDrawEffect(result.effect)
+    }
+
+    /** 轴线绘制态下的左键单击（pointerup、位移 ≤ 4px 时调用）。 */
+    const axisDrawPointerClick = (event) => {
+      if (axisDrawState.mode === null || axisDrawSaving) return
+      const point = axisPointAtClient(event.clientX, event.clientY)
+      if (point === undefined) {
+        applyAxisState({
+          ...axisDrawState,
+          error: '视线与工作平面平行，无法落点（请换一个视角或工作平面）',
+        })
+        return
+      }
+      axisDrawAddPoint(point)
     }
 
     /** 卸载时释放点画专属的资源（共享材质/几何在此统一 dispose）。 */
@@ -8747,7 +9414,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 通用结果云图的悬停读数：射线求交有成本，按 80ms 节流；只在这个视图
       // 里做（其它视图不需要逐事件拾取，不能让鼠标移动变卡）。
-      if (drawState.mode === null && store.resultView === 'resultColor') {
+      if (drawState.mode === null && axisDrawState.mode === null && store.resultView === 'resultColor') {
         const now = globalThis.performance?.now?.() ?? Date.now()
         if (now - hoverPickAt >= 80) {
           hoverPickAt = now
@@ -8756,12 +9423,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else {
         hoverMemberId = null
       }
-      // 捕捉：空闲时更新悬停标记（绘制态由 `drawPointerMove` 的状态机负责）。
+      // 捕捉：空闲时更新悬停标记（绘制态由各自的状态机负责）。
       // 必须在 `updateCursorReadout` 之前——状态栏第二行要显示刚命中的类型。
-      if (drawState.mode === null) syncHoverSnap()
+      if (drawState.mode === null && axisDrawState.mode === null) syncHoverSnap()
       updateCursorReadout()
       // 绘制态：每个 pointermove 都重算吸附并更新橡皮筋（状态机在 draw.js）。
       if (drawState.mode !== null) drawPointerMove()
+      // 轴线绘制：只更新光标预览，不吸附（轴线间捕捉是 ADR-0070 后续 M2）。
+      if (axisDrawState.mode !== null && lastPointer !== null) {
+        axisDrawMove(rayHitOnPlane(lastPointer, scenePlaneOf(activeWorkplane())))
+      }
     }
     const onPointerLeave = () => {
       lastPointer = null
@@ -8775,6 +9446,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         hideDrawReadout()
         // 不把 cursor 清空：用户把鼠标移出画布再移回来时，预览不该闪一下。
         if (snap !== null) requestRender()
+      }
+      if (axisDrawState.mode !== null) {
+        // 轴线同理：保留已收点，只把预览光标收到最后一个已收点上。
+        const points = Array.isArray(axisDrawState.points) ? axisDrawState.points : []
+        applyAxisState(
+          { ...axisDrawState, cursor: points[points.length - 1] ?? null },
+          { quiet: true },
+        )
       }
     }
 
@@ -8800,7 +9479,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 左键框选只在非绘制态、**按在空白处**时开始：
       // 按在构件上仍然是点击拾取（Rhino 里从图元上起拖不会框选）。
-      if (event.button === 0 && drawState.mode === null) {
+      if (event.button === 0 && drawState.mode === null && axisDrawState.mode === null) {
         // 按在轴线 / 构件 / 填充面上都算"点到图元"，从那里起拖不该弹出框选。
         if (pickSelectionAt(event) === null) {
           const point = canvasPointOf(event)
@@ -8838,15 +9517,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const dragged =
           rightDragActive || isDrag(start, { x: event.clientX, y: event.clientY }, 4)
         rightDragActive = false
-        if (drawState.mode !== null || dragged) return
+        if (axisDrawState.mode !== null || drawState.mode !== null || dragged) return
         showContextMenu(event)
         return
       }
 
       if (start.button !== 0) return
       if (isDrag(start, { x: event.clientX, y: event.clientY }, 4)) return
-      // **绘制态与选择态互斥**：绘制时左键只点画、不改选中，也不触发旋转
+      // **绘制态与选择态互斥**：绘制时左键只落点、不改选中，也不触发旋转
       // （OrbitControls 左键由 `orbitMouseButtons` 在绘制态置空）。
+      if (axisDrawState.mode !== null) {
+        axisDrawPointerClick(event)
+        return
+      }
       if (drawState.mode !== null) {
         drawPointerClick()
         return
@@ -8895,7 +9578,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onDoubleClick = (event) => {
       // 绘制态双击不改变选中 / 不缩放到选中：两次点击应该是"起点 + 终点"。
-      if (drawState.mode !== null) return
+      if (drawState.mode !== null || axisDrawState.mode !== null) return
       const id = pickAt(event)
       if (id !== null) store.select({ kind: 'member', id })
       clearSelectionFlash()
@@ -8957,6 +9640,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 菜单由 pointerup 决定（区分点击与拖拽）；这里只抑制浏览器原生菜单。
       event.preventDefault()
       // 右键 = 取消绘制（与 Esc 同义）；绘制态不弹上下文菜单。
+      if (axisDrawState.mode !== null) {
+        axisDrawCancel()
+        return
+      }
       if (drawState.mode !== null) cancelDraw()
     }
     const onWindowPointerDownHide = (event) => {
@@ -9036,6 +9723,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      // 轴线绘制（Rhino 式）：Esc 取消整条命令、Enter 完成、Backspace/Delete
+      // 放弃上一点。必须在点画/选择/Delete 之前分流——否则 Delete 会先删掉
+      // 选中构件，而用户以为在撤回轴线点。
+      if (axisDrawState.mode !== null) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          axisDrawCancel()
+          return
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          axisDrawFinish()
+          return
+        }
+        if (event.key === 'Backspace' || event.key === 'Delete') {
+          event.preventDefault()
+          axisDrawUndoPoint()
+          return
+        }
+      }
       // Delete / Backspace：删除当前选中对象（构件 / 板墙 / 连接 / 支座 /
       // 孤立节点），由纯函数路由。绘制态不接管——Delete 可能是用户想撤销
       // 上一个落点，删除语义会让人意外。
@@ -9349,6 +10056,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingLink = null
         pendingSurface = null
         applyDrawState(exitDrawMode())
+      }
+      // 锁定后同样立刻退出轴线绘制：落点的保存也有守卫，这里是让界面先回到
+      // "看得懂"的状态；静默取消不覆盖随后到来的锁定回执。
+      if (store.locked === true && axisDrawState.mode !== null) {
+        axisDrawCancel({ silent: true })
+        showToast(blockedViewportNotice('draw'), 'warn')
       }
       // 通用结果云图：provider 的数据变化**不改 store**（注册表通知会直接调
       // `sync`，见 mount 末尾的订阅），所以必须在这里先解析一次，下游所有
@@ -10235,6 +10948,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       toast: (message, tone) => toastView.show(message, tone),
       toggleDraw: (mode) => toggleDraw(mode),
       drawState: () => drawState,
+      // ADR-0070 M2：轴线命令栈的视口入口（命令 provider 唯一依赖的窄接口）。
+      beginAxisCommand: (commandId, callbacks) => beginAxisCommand(commandId, callbacks),
+      axisDrawState: () => axisDrawStateSnapshot(),
+      axisDrawAddPoint: (point) => axisDrawAddPoint(point),
+      axisDrawHandleClick: (x, y) => axisDrawHandleClick(x, y),
+      axisDrawFinish: () => axisDrawFinish(),
+      axisDrawCancel: () => axisDrawCancel(),
+      axisDrawUndoPoint: () => axisDrawUndoPoint(),
+      axisDrawClose: () => axisDrawClose(),
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
       viewportDiagnostics: viewportDiagnosticsSnapshot,
       selectionDiagnostics: selectionDiagnosticsSnapshot,
@@ -10273,6 +10995,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const axesHook = () => axesDiagnosticsSnapshot()
     window.__structAxes = axesHook
+    /**
+     * 轴线绘制态诊断钩子：`window.__structAxisDraw()`（ADR-0070 M2 真机验收）。
+     *
+     * 只读快照；卸载时与相机/轴线钩子同口径删除，避免旧闭包继续引用已销毁的
+     * 画布/相机。
+     */
+    const axisDrawHook = () => axisDrawStateSnapshot()
+    window.__structAxisDraw = axisDrawHook
 
     const unsubscribe = store.subscribe(sync)
     /**
@@ -10300,6 +11030,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     return () => {
       disposed = true
+      // 轴线绘制会话必须先收尾：provider 的 `activeDraw` 依赖 onClose，
+      // 否则面板重挂后它的命令输入会永远认为"还在绘制"。
+      if (axisDrawState.mode !== null) axisDrawCancel({ silent: true })
       // 先摘命令入口：之后功能区命令拿到的 prompt / toast 为 null/false，
       // 会退回平台通知，而不是继续操作一个正在销毁的相机/提示条/toast。
       detachViewportCommands()
@@ -10309,6 +11042,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (window.__structAxes === axesHook) {
         delete window.__structAxes
+      }
+      if (window.__structAxisDraw === axisDrawHook) {
+        delete window.__structAxisDraw
       }
       picker?.dispose?.()
       picker = null
@@ -10329,6 +11065,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
       disposeColorMaterials()
       disposeDraw()
+      // 轴线绘制预览（M2）：三份几何 + 三份材质与点画资源同一生命周期。
+      axisStripGeometry.dispose()
+      axisStripMaterial.dispose()
+      axisCircleGeometry.dispose()
+      axisCircleMaterial.dispose()
+      axisRayGeometry.dispose()
+      axisRayMaterial.dispose()
       if (viewportHost === null) {
         if (rafId !== 0) cancelAnimationFrame(rafId)
         if (observer !== null) observer.disconnect()

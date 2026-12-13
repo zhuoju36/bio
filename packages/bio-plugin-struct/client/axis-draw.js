@@ -1,0 +1,720 @@
+/**
+ * 轴线绘制的**纯状态机 + 文本坐标解析**（ADR-0070 M2，不 import three / DOM）。
+ *
+ * 分层与 `draw.js` 一致：视口（`viewport.js`）只负责"鼠标像素 → 工作平面世界点"、
+ * 把状态机返回的 `effect` 变成一次 HTTP 写入，以及提示条/橡皮筋；本模块只保留
+ * 与渲染无关的决策点：
+ *
+ *  - 三种 Rhino 式点序：直线（2 点）、多段线（连续点 + 闭合）、圆弧
+ *    （圆心 → 半径 → 起始角 → 终止角）；
+ *  - 合法性：相邻点重合、圆弧半径为 0、角度点与圆心重合一律**在落点当时**拒绝
+ *    并给出可操作原因（等服务端 422 会把用户已经点的三步白费）；
+ *  - 点 → `GeoCurveShape`（`line` / `polyline` / `arc`），圆弧角度用弧度、
+ *    法向固定 `[0,0,1]`（与 M0/M1 的文档/采样口径一致）；
+ *  - 文本坐标解析：绝对 `x,y` / `x,y,z`、相对 `@dx,dy`、极坐标 `距离<角度`、
+ *    有方向时的直接距离。
+ *
+ * ## 为什么圆弧只有 4 点
+ *
+ * 任务书要求 M2 先做"圆心/半径/起止角"这种确定性点序；Rhino 的**三点弧**
+ * （起点/终点/弧上一点）留 TODO。三种点序都归同一个状态机，视口不需要按命令
+ * 各写一份鼠标逻辑。
+ *
+ * ## 为什么不在这里发请求
+ *
+ * `addPoint` / `finish` / `close` 只产出 `effect.type === 'commit'` 与曲线对象；
+ * POST 由命令 provider 做（**一次命令只发一次 POST**），失败时调用
+ * `failAxisDraw` 保留已输入点，重试不会写半条。这使状态机可以在 Node 里逐条
+ * 钉住，也让"失败保留点"是结构性的而不是靠记得清状态。
+ */
+
+/** 三种绘制形态（也是命令 `AX` / `AXP` / `AXA` 的映射目标）。 */
+export const AXIS_DRAW_MODES = Object.freeze({
+  line: 'axis-line',
+  polyline: 'axis-polyline',
+  arc: 'axis-arc',
+})
+
+/** 状态机阶段。`committing` = 点已齐、正在等 write 结果（不接收新点）。 */
+export const AXIS_DRAW_STAGES = Object.freeze({
+  idle: 'idle',
+  point: 'point',
+  radius: 'radius',
+  startAngle: 'start-angle',
+  endAngle: 'end-angle',
+  committing: 'committing',
+})
+
+/** 两条轴线点的合并容差（米），与文档 `NODE_SNAP_TOLERANCE` 同一量级。 */
+export const AXIS_DRAW_TOLERANCE = 1e-6
+
+/** 命令 id ↔ 绘制形态；兼容别名（大小写不敏感）。 */
+const KIND_BY_COMMAND = Object.freeze({
+  AX: AXIS_DRAW_MODES.line,
+  AXIS: AXIS_DRAW_MODES.line,
+  AXP: AXIS_DRAW_MODES.polyline,
+  AXPOLYLINE: AXIS_DRAW_MODES.polyline,
+  AXA: AXIS_DRAW_MODES.arc,
+  AXARC: AXIS_DRAW_MODES.arc,
+  AXD: null,
+  AXLIST: null,
+})
+
+/** 轴网命令的稳定 id（`commands()` 与执行器都只认这张表）。 */
+export const AXIS_COMMAND_IDS = Object.freeze({
+  line: 'AX',
+  polyline: 'AXP',
+  arc: 'AXA',
+  delete: 'AXD',
+  list: 'AXLS',
+})
+
+/** 命令别名（注册表补全/帮助/解析共用；大小写不敏感）。 */
+export const AXIS_COMMAND_ALIASES = Object.freeze({
+  AX: Object.freeze(['axis']),
+  AXP: Object.freeze(['axpolyline']),
+  AXA: Object.freeze(['axarc']),
+  AXD: Object.freeze(['axdelete']),
+  AXLS: Object.freeze(['axlist']),
+})
+
+/** 把命令 id / 别名 / 绘制形态归一到 `AXIS_DRAW_MODES`；不认识的返回 null。 */
+export function axisDrawModeOf(commandId) {
+  if (typeof commandId !== 'string') return null
+  const key = commandId.trim().toUpperCase()
+  if (key === '') return null
+  if (key === AXIS_DRAW_MODES.line || key === AXIS_DRAW_MODES.polyline || key === AXIS_DRAW_MODES.arc) {
+    return key
+  }
+  const mode = KIND_BY_COMMAND[key]
+  return mode === undefined ? null : mode
+}
+
+/** 把命令 id / 别名归一到稳定命令 id（`AX` / `AXP` / ...）；不认识的返回 null。 */
+export function resolveAxisCommandId(token) {
+  if (typeof token !== 'string') return null
+  const key = token.trim().toUpperCase()
+  if (key === '') return null
+  for (const [id, aliases] of Object.entries(AXIS_COMMAND_ALIASES)) {
+    if (id === key) return id
+    if (aliases.includes(key.toLowerCase())) return id
+  }
+  return null
+}
+
+/** 三维有限坐标；畸形输入返回 undefined（鼠标/文本边界不能抛）。 */
+export function normalizeAxisPoint(value) {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    !value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  ) {
+    return undefined
+  }
+  return [value[0], value[1], value[2]]
+}
+
+/** 三维距离；畸形输入返回 NaN。 */
+export function axisDistance(a, b) {
+  const left = normalizeAxisPoint(a)
+  const right = normalizeAxisPoint(b)
+  if (left === undefined || right === undefined) return Number.NaN
+  return Math.hypot(right[0] - left[0], right[1] - left[1], right[2] - left[2])
+}
+
+/** 世界 XY 平面上的方位角（弧度，[0,2π)），与 `bio-geo` 的 normal=[0,0,1] 口径一致。 */
+export function axisAzimuth(center, point) {
+  const c = normalizeAxisPoint(center)
+  const p = normalizeAxisPoint(point)
+  if (c === undefined || p === undefined) return Number.NaN
+  // 与圆心重合没有方位角：返回 NaN，让调用方按"非法角度点"拒绝，而不是
+  // 静默把它当成 0°（那会画出一条用户没有指定的圆弧）。
+  if (axisDistance(c, p) <= AXIS_DRAW_TOLERANCE) return Number.NaN
+  const angle = Math.atan2(p[1] - c[1], p[0] - c[0])
+  const twoPi = Math.PI * 2
+  const wrapped = angle % twoPi
+  const positive = wrapped < 0 ? wrapped + twoPi : wrapped
+  // 屏幕像素反算会给出 -1e-9 这类"贴着 0/2π"的角度：归一到 0，避免同一个
+  // 方向在文档里写成 2π-ε（显示/诊断/round-trip 都更难读）。
+  if (twoPi - positive <= 1e-6) return 0
+  return positive
+}
+
+/** 空闲态（模块级模板；每次返回新对象）。 */
+export function createAxisDrawState() {
+  return {
+    mode: null,
+    stage: AXIS_DRAW_STAGES.idle,
+    /** 已接受的点（世界坐标，米），按输入顺序。 */
+    points: [],
+    /** 最近一次鼠标/文本预览点（不参与 commit）；没有时为 null。 */
+    cursor: null,
+    /** 多段线是否闭合（`close()` / `闭合` 选项）。 */
+    closed: false,
+    /** 最近一次失败的可操作消息（下一次合法输入时清空）。 */
+    error: null,
+  }
+}
+
+function withCallbacks(state, callbacks) {
+  return callbacks === undefined ? state : { ...state, callbacks }
+}
+
+/**
+ * 进入轴线绘制。
+ *
+ * @param {{
+ *   kind?: string,                 // 命令 id / 别名 / 绘制形态
+ *   onCommit?: (curve: object) => Promise<{ok:boolean, message?:string}> | {ok:boolean, message?:string},
+ *   onCancel?: () => void,
+ *   onPrompt?: (text: string) => void,
+ * }} [options]
+ * @returns {object} 状态机快照（未知 kind 返回 `mode:null` + `error`，不抛异常）
+ */
+export function beginAxisDraw(options = {}) {
+  const source = options !== null && typeof options === 'object' ? options : {}
+  const mode = axisDrawModeOf(source.kind)
+  if (mode === null) {
+    return {
+      ...createAxisDrawState(),
+      error: `未知的轴线绘制类型：${String(source.kind ?? '')}`.trim(),
+    }
+  }
+  const callbacks =
+    typeof source.onCommit === 'function' ||
+    typeof source.onCancel === 'function' ||
+    typeof source.onPrompt === 'function'
+      ? {
+          ...(typeof source.onCommit === 'function' ? { onCommit: source.onCommit } : {}),
+          ...(typeof source.onCancel === 'function' ? { onCancel: source.onCancel } : {}),
+          ...(typeof source.onPrompt === 'function' ? { onPrompt: source.onPrompt } : {}),
+        }
+      : undefined
+  return withCallbacks(
+    {
+      ...createAxisDrawState(),
+      mode,
+      stage: AXIS_DRAW_STAGES.point,
+    },
+    callbacks,
+  )
+}
+
+/** 是否处于绘制态。 */
+export function isAxisDrawActive(state) {
+  return state !== null && typeof state === 'object' && state.mode !== null
+}
+
+/** 状态机阶段的"下一步"提示（视口据此写提示条；不在这里拼长文案）。 */
+export function axisDrawStep(state) {
+  if (!isAxisDrawActive(state)) return null
+  if (state.stage === AXIS_DRAW_STAGES.committing) return { key: 'committing', step: 0 }
+  if (state.mode === AXIS_DRAW_MODES.arc) {
+    const count = Array.isArray(state.points) ? state.points.length : 0
+    if (count === 0) return { key: 'center', step: 1 }
+    if (count === 1) return { key: 'radius', step: 2 }
+    if (count === 2) return { key: 'start-angle', step: 3 }
+    return { key: 'end-angle', step: 4 }
+  }
+  const count = Array.isArray(state.points) ? state.points.length : 0
+  if (state.mode === AXIS_DRAW_MODES.line) {
+    return count === 0 ? { key: 'start', step: 1 } : { key: 'end', step: 2 }
+  }
+  return count === 0 ? { key: 'start', step: 1 } : { key: 'next', step: count + 1 }
+}
+
+/** 圆弧半径（由第二点与圆心的距离得到）；未到第二步时 undefined。 */
+export function axisArcRadius(state) {
+  if (state === null || typeof state !== 'object' || state.mode !== AXIS_DRAW_MODES.arc) {
+    return undefined
+  }
+  const points = Array.isArray(state.points) ? state.points : []
+  if (points.length < 2) return undefined
+  const radius = axisDistance(points[0], points[1])
+  return Number.isFinite(radius) && radius > 0 ? radius : undefined
+}
+
+/**
+ * 点 → `GeoCurveShape`。
+ *
+ * - line → `{kind:'line', start, end}`
+ * - polyline → `{kind:'polyline', vertices, closed}`（`bio-geo` 的字段名是
+ *   `vertices`；`points` 不是契约字段，服务端会按 `axis-curve-invalid` 拒绝）
+ * - arc → `{kind:'arc', center, radius, startAngle, endAngle, normal:[0,0,1]}`
+ *
+ * @returns {object|undefined} 点数不足/畸形时 undefined
+ */
+export function axisCurveFromPoints(mode, points, closed = false) {
+  const list = Array.isArray(points) ? points.map((point) => normalizeAxisPoint(point)) : []
+  if (list.some((point) => point === undefined)) return undefined
+  if (mode === AXIS_DRAW_MODES.line) {
+    if (list.length < 2) return undefined
+    return { kind: 'line', start: list[0], end: list[1] }
+  }
+  if (mode === AXIS_DRAW_MODES.polyline) {
+    if (list.length < 2) return undefined
+    return { kind: 'polyline', vertices: list, closed: closed === true }
+  }
+  if (mode === AXIS_DRAW_MODES.arc) {
+    if (list.length < 4) return undefined
+    const center = list[0]
+    const radius = axisDistance(center, list[1])
+    if (!(radius > AXIS_DRAW_TOLERANCE)) return undefined
+    return {
+      kind: 'arc',
+      center,
+      normal: [0, 0, 1],
+      radius,
+      startAngle: axisAzimuth(center, list[2]),
+      endAngle: axisAzimuth(center, list[3]),
+    }
+  }
+  return undefined
+}
+
+function stageForPointCount(mode, count) {
+  if (mode !== AXIS_DRAW_MODES.arc) return AXIS_DRAW_STAGES.point
+  if (count <= 0) return AXIS_DRAW_STAGES.point
+  if (count === 1) return AXIS_DRAW_STAGES.radius
+  if (count === 2) return AXIS_DRAW_STAGES.startAngle
+  return AXIS_DRAW_STAGES.endAngle
+}
+
+function reject(state, message) {
+  return {
+    state: { ...state, error: message },
+    effect: { type: 'reject', message },
+  }
+}
+
+function commitEffect(state, curve) {
+  return {
+    state: { ...state, stage: AXIS_DRAW_STAGES.committing, error: null, closed: curve.closed === true },
+    effect: { type: 'commit', curve },
+  }
+}
+
+/**
+ * 收一个点。
+ *
+ * @returns {{state: object, effect: {type: string, [key:string]: unknown}}}
+ *   `effect.type`：`add-point`（继续收点）/ `commit`（点已齐，曲线在 `effect.curve`）
+ *   / `reject`（`effect.message` 是给提示条的原话）。
+ */
+export function addAxisPoint(state, point) {
+  if (!isAxisDrawActive(state)) return { state, effect: { type: 'none' } }
+  if (state.stage === AXIS_DRAW_STAGES.committing) {
+    return { state, effect: { type: 'none' } }
+  }
+  const normalized = normalizeAxisPoint(point)
+  if (normalized === undefined) return reject(state, '点坐标不合法（需要 3 个有限数）')
+  const points = Array.isArray(state.points) ? [...state.points] : []
+  const mode = state.mode
+
+  if (mode === AXIS_DRAW_MODES.line) {
+    if (points.length === 0) {
+      return {
+        state: { ...state, points: [normalized], cursor: normalized, error: null },
+        effect: { type: 'add-point', point: normalized, next: 'end' },
+      }
+    }
+    if (axisDistance(points[0], normalized) <= AXIS_DRAW_TOLERANCE) {
+      return reject(state, '终点与起点重合；请点另一个位置（或按 Esc 取消）')
+    }
+    const next = [points[0], normalized]
+    return commitEffect(
+      { ...state, points: next, cursor: normalized },
+      { kind: 'line', start: next[0], end: next[1] },
+    )
+  }
+
+  if (mode === AXIS_DRAW_MODES.polyline) {
+    const last = points[points.length - 1]
+    if (last !== undefined && axisDistance(last, normalized) <= AXIS_DRAW_TOLERANCE) {
+      return reject(state, '与上一点重合；放弃上一点或点另一个位置')
+    }
+    const next = [...points, normalized]
+    return {
+      state: { ...state, points: next, cursor: normalized, error: null },
+      effect: { type: 'add-point', point: normalized, next: 'continue' },
+    }
+  }
+
+  // 圆弧：center → radius → start-angle → end-angle。
+  const center = points[0]
+  if (center === undefined) {
+    return {
+      state: {
+        ...state,
+        points: [normalized],
+        cursor: normalized,
+        stage: AXIS_DRAW_STAGES.radius,
+        error: null,
+      },
+      effect: { type: 'add-point', point: normalized, next: 'radius' },
+    }
+  }
+  if (points.length === 1) {
+    const radius = axisDistance(center, normalized)
+    if (!(radius > AXIS_DRAW_TOLERANCE)) {
+      return reject(state, '半径不能为 0；请在圆心之外点第二个点')
+    }
+    return {
+      state: {
+        ...state,
+        points: [center, normalized],
+        cursor: normalized,
+        stage: AXIS_DRAW_STAGES.startAngle,
+        error: null,
+      },
+      effect: { type: 'add-point', point: normalized, next: 'start-angle' },
+    }
+  }
+  if (points.length === 2) {
+    if (axisDistance(center, normalized) <= AXIS_DRAW_TOLERANCE) {
+      return reject(state, '起始角点不能与圆心重合；请点方向位置')
+    }
+    return {
+      state: {
+        ...state,
+        points: [...points, normalized],
+        cursor: normalized,
+        stage: AXIS_DRAW_STAGES.endAngle,
+        error: null,
+      },
+      effect: { type: 'add-point', point: normalized, next: 'end-angle' },
+    }
+  }
+  if (axisDistance(center, normalized) <= AXIS_DRAW_TOLERANCE) {
+    return reject(state, '终止角点不能与圆心重合；请点方向位置')
+  }
+  const next = [...points, normalized]
+  const curve = axisCurveFromPoints(mode, next, false)
+  if (curve === undefined) return reject(state, '圆弧参数不成立；请重新点')
+  return commitEffect({ ...state, points: next, cursor: normalized }, curve)
+}
+
+/** 预览点（鼠标移动）；不改变点序，只更新 cursor。 */
+export function moveAxisCursor(state, point) {
+  if (!isAxisDrawActive(state) || state.stage === AXIS_DRAW_STAGES.committing) return state
+  const normalized = normalizeAxisPoint(point)
+  if (normalized === undefined) return state
+  return { ...state, cursor: normalized }
+}
+
+/**
+ * 撤回上一个点。
+ *
+ * @returns {{state: object, effect: {type: string, [key:string]: unknown}}}
+ */
+export function undoAxisPoint(state) {
+  if (!isAxisDrawActive(state)) return { state, effect: { type: 'none' } }
+  if (state.stage === AXIS_DRAW_STAGES.committing) {
+    return reject(state, '正在创建轴线，不能撤回点')
+  }
+  const points = Array.isArray(state.points) ? [...state.points] : []
+  if (points.length === 0) return reject(state, '没有可放弃的点')
+  points.pop()
+  return {
+    state: {
+      ...state,
+      points,
+      closed: false,
+      error: null,
+      stage: stageForPointCount(state.mode, points.length),
+      cursor: points[points.length - 1] ?? null,
+    },
+    effect: { type: 'undo-point', remaining: points.length },
+  }
+}
+
+/**
+ * 结束命令（Enter / `完成`）。
+ *
+ * 直线在第二点已经自动 commit，走到这里说明是"提交失败后的重试"；多段线在
+ * 收到 ≥2 点时提交；圆弧在四点齐时提交（不齐则给出还缺什么）。
+ */
+export function finishAxisDraw(state) {
+  if (!isAxisDrawActive(state)) return { state, effect: { type: 'none' } }
+  if (state.stage === AXIS_DRAW_STAGES.committing) {
+    return { state, effect: { type: 'none' } }
+  }
+  const points = Array.isArray(state.points) ? state.points : []
+  if (state.mode === AXIS_DRAW_MODES.line) {
+    if (points.length < 2) return reject(state, '直线需要起点和终点')
+    const curve = axisCurveFromPoints(state.mode, points, false)
+    if (curve === undefined) return reject(state, '直线参数不成立')
+    return commitEffect(state, curve)
+  }
+  if (state.mode === AXIS_DRAW_MODES.polyline) {
+    if (points.length < 2) return reject(state, '多段线至少需要两个点')
+    const curve = axisCurveFromPoints(state.mode, points, state.closed === true)
+    if (curve === undefined) return reject(state, '多段线参数不成立')
+    return commitEffect(state, curve)
+  }
+  if (points.length < 4) {
+    return reject(state, '圆弧需要圆心、半径、起始角、终止角四个点')
+  }
+  const curve = axisCurveFromPoints(state.mode, points, false)
+  if (curve === undefined) return reject(state, '圆弧参数不成立')
+  return commitEffect(state, curve)
+}
+
+/** 闭合多段线（`闭合` 选项）；不足三点拒绝。 */
+export function closeAxisPolyline(state) {
+  if (!isAxisDrawActive(state) || state.mode !== AXIS_DRAW_MODES.polyline) {
+    return { state, effect: { type: 'none' } }
+  }
+  if (state.stage === AXIS_DRAW_STAGES.committing) return { state, effect: { type: 'none' } }
+  const points = Array.isArray(state.points) ? state.points : []
+  if (points.length < 3) {
+    return reject(state, '闭合多段线至少需要三个点')
+  }
+  const curve = axisCurveFromPoints(state.mode, points, true)
+  if (curve === undefined) return reject(state, '多段线参数不成立')
+  return commitEffect({ ...state, closed: true }, curve)
+}
+
+/** 取消整个绘制会话（Esc / 右键 / `取消`）。 */
+export function cancelAxisDraw(state) {
+  const callbacks = state !== null && typeof state === 'object' ? state.callbacks : undefined
+  const effect = { type: 'cancel' }
+  const next = withCallbacks(createAxisDrawState(), callbacks)
+  return { state: next, effect }
+}
+
+/**
+ * 写入失败：**保留已输入点**，只记错误并退回可继续/可重试的阶段。
+ *
+ * 直线/多段线/圆弧都退回 `point`（`finishAxisDraw` 会按点数重新提交）；
+ * `commit` 失败后同一个曲线不会再被重复提交，除非用户按 Enter 或再点一次。
+ */
+export function failAxisDraw(state, message) {
+  if (!isAxisDrawActive(state)) return state
+  const text =
+    typeof message === 'string' && message.trim() !== '' ? message.trim() : '轴线写入失败'
+  return {
+    ...state,
+    stage: AXIS_DRAW_STAGES.point,
+    error: text,
+  }
+}
+
+/** 清掉错误（用户继续操作时）。 */
+export function clearAxisError(state) {
+  if (!isAxisDrawActive(state) || state.error === null) return state
+  return { ...state, error: null }
+}
+
+/**
+ * 橡皮筋预览几何（不含 DOM / three）。
+ *
+ * - 直线/多段线：已收点 + 当前光标点，一条折线；
+ * - 圆弧：圆心/半径已知时给出整圆采样（视口画成 LineLoop），另给圆心→光标
+ *   的射线（角度输入时提示方向）。三点弧未做，预览只是"整圆 + 方向"。
+ *
+ * @returns {{
+ *   kind: string,
+ *   strip: number[][],
+ *   circle?: number[][],
+ *   rays?: number[][][],
+ * }|undefined}
+ */
+export function axisDrawPreview(state) {
+  if (!isAxisDrawActive(state) || state.stage === AXIS_DRAW_STAGES.committing) return undefined
+  const points = Array.isArray(state.points) ? state.points.map((point) => [...point]) : []
+  const cursor = normalizeAxisPoint(state.cursor)
+  if (state.mode === AXIS_DRAW_MODES.arc) {
+    const center = points[0]
+    const radius = axisArcRadius(state)
+    const circle = []
+    if (center !== undefined && radius !== undefined) {
+      const segments = 64
+      for (let index = 0; index <= segments; index += 1) {
+        const angle = (index / segments) * Math.PI * 2
+        circle.push([
+          center[0] + radius * Math.cos(angle),
+          center[1] + radius * Math.sin(angle),
+          center[2],
+        ])
+      }
+    }
+    const rays = []
+    if (center !== undefined) {
+      for (const point of points.slice(1)) rays.push([[...center], [...point]])
+      if (cursor !== undefined && circle.length > 0) rays.push([[...center], [...cursor]])
+    }
+    if (circle.length === 0 && rays.length === 0) return undefined
+    return { kind: 'arc', strip: [], circle, rays }
+  }
+  const strip = [...points]
+  if (cursor !== undefined) {
+    const last = strip[strip.length - 1]
+    if (last === undefined || axisDistance(last, cursor) > AXIS_DRAW_TOLERANCE) strip.push(cursor)
+  }
+  if (strip.length === 0) return undefined
+  return { kind: state.mode, strip, points: strip }
+}
+
+/* ─────────────────────────── 文本坐标解析 ─────────────────────────── */
+
+const NUMBER = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`
+
+function finiteNumber(text) {
+  const value = Number(text)
+  return Number.isFinite(value) ? value : undefined
+}
+
+/** 原点/起点上下文：`from` 是上一点，`direction` 是单位方向（直接距离用）。 */
+function contextOf(context) {
+  const source = context !== null && typeof context === 'object' ? context : {}
+  const from = normalizeAxisPoint(source.from) ?? normalizeAxisPoint(source.lastPoint)
+  const direction = normalizeAxisPoint(source.direction)
+  let unitDirection
+  if (direction !== undefined) {
+    const length = Math.hypot(direction[0], direction[1], direction[2])
+    if (length > AXIS_DRAW_TOLERANCE) {
+      unitDirection = [direction[0] / length, direction[1] / length, direction[2] / length]
+    }
+  }
+  const z =
+    typeof source.z === 'number' && Number.isFinite(source.z)
+      ? source.z
+      : from === undefined
+        ? 0
+        : from[2]
+  return { from, direction: unitDirection, z }
+}
+
+function parseFailure(reason) {
+  return { ok: false, reason }
+}
+
+/**
+ * 解析一行坐标文本。
+ *
+ * 支持（空白会被去掉；逗号兼容全角 `，`）：
+ *  - 绝对：`x,y` / `x,y,z`（米；2 分量用上下文 z）
+ *  - 相对：`@dx,dy` / `@dx,dy,dz`（相对上一点）
+ *  - 极坐标：`距离<角度`（角度为**度**，从 +X 逆时针，在上一点的 XY 平面内）
+ *  - 直接距离：纯数字（需要 `context.direction`；没有方向时给出可操作原因）
+ *
+ * @param {string} token
+ * @param {{from?: number[], direction?: number[], z?: number}} [context]
+ * @returns {{ok: true, point: number[], kind: string} | {ok: false, reason: string}}
+ */
+export function parseAxisAlignment(token, context = {}) {
+  const raw = typeof token === 'string' ? token.trim() : ''
+  if (raw === '') return parseFailure('请输入坐标：x,y / @dx,dy / 距离<角度 / 直接距离')
+  const text = raw.replace(/\s+/gu, '').replace(/，/gu, ',')
+  const { from, direction, z } = contextOf(context)
+
+  // 相对坐标
+  if (text.startsWith('@')) {
+    const body = text.slice(1)
+    const parts = body.split(',')
+    if (parts.length !== 2 && parts.length !== 3) {
+      return parseFailure('相对坐标格式是 @dx,dy 或 @dx,dy,dz')
+    }
+    if (from === undefined) return parseFailure('相对坐标需要先有一个起点')
+    const deltas = parts.map((part) => finiteNumber(part))
+    if (deltas.some((value) => value === undefined)) {
+      return parseFailure('相对坐标里有无法识别的数字')
+    }
+    const delta = deltas
+    return {
+      ok: true,
+      kind: 'relative',
+      point: [from[0] + delta[0], from[1] + delta[1], from[2] + (delta[2] ?? 0)],
+    }
+  }
+
+  // 极坐标：距离<角度（也接受全角＜）
+  const polar = /^(.+?)[<＜](.+)$/u.exec(text)
+  if (polar === null && /[<＜]/u.test(text)) {
+    return parseFailure('极坐标格式是 距离<角度（例：3<45）')
+  }
+  if (polar !== null) {
+    const distance = finiteNumber(polar[1])
+    const angleDegrees = finiteNumber(polar[2])
+    if (distance === undefined || angleDegrees === undefined) {
+      return parseFailure('极坐标格式是 距离<角度（例：3<45）')
+    }
+    if (!(distance > 0)) return parseFailure('极坐标距离必须大于 0')
+    if (from === undefined) return parseFailure('极坐标需要先有一个起点')
+    const radians = (angleDegrees * Math.PI) / 180
+    return {
+      ok: true,
+      kind: 'polar',
+      point: [
+        from[0] + distance * Math.cos(radians),
+        from[1] + distance * Math.sin(radians),
+        from[2],
+      ],
+    }
+  }
+
+  // 直接距离
+  if (!text.includes(',')) {
+    const distance = finiteNumber(text)
+    if (distance === undefined) {
+      return parseFailure(`无法识别的坐标：${raw}`)
+    }
+    if (distance === 0) return parseFailure('距离必须大于 0')
+    if (from === undefined) return parseFailure('直接距离需要先有一个起点')
+    if (direction === undefined) {
+      return parseFailure('直接距离需要先移动鼠标确定方向（或改用 @dx,dy / 距离<角度）')
+    }
+    return {
+      ok: true,
+      kind: 'distance',
+      point: [
+        from[0] + direction[0] * distance,
+        from[1] + direction[1] * distance,
+        from[2] + direction[2] * distance,
+      ],
+    }
+  }
+
+  // 绝对坐标
+  const parts = text.split(',')
+  if (parts.length !== 2 && parts.length !== 3) {
+    return parseFailure('绝对坐标格式是 x,y 或 x,y,z')
+  }
+  const values = parts.map((part) => finiteNumber(part))
+  if (values.some((value) => value === undefined)) {
+    return parseFailure('绝对坐标里有无法识别的数字')
+  }
+  return {
+    ok: true,
+    kind: 'absolute',
+    point: [values[0], values[1], values[2] ?? z],
+  }
+}
+
+/* ─────────────────────────── 命令关键字 ─────────────────────────── */
+
+const KEYWORDS = Object.freeze({
+  闭合: 'close',
+  close: 'close',
+  c: 'close',
+  放弃上一点: 'undo',
+  放弃: 'undo',
+  undo: 'undo',
+  u: 'undo',
+  完成: 'finish',
+  finish: 'finish',
+  done: 'finish',
+  全部: 'all',
+  all: 'all',
+  取消: 'cancel',
+  cancel: 'cancel',
+})
+
+/** 命令输入里的选项关键字；不是关键字返回 null。 */
+export function parseAxisKeyword(token) {
+  if (typeof token !== 'string') return null
+  const key = token.trim().toLowerCase()
+  if (key === '') return null
+  return KEYWORDS[key] ?? null
+}

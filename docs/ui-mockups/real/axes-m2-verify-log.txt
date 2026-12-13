@@ -1,0 +1,234 @@
+演示服务 PID=1595045（端口 5935，数据 /tmp/axes-m2-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5935
+演示服务已启动：http://127.0.0.1:5935/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 夹具初始没有轴线：{"ok":true,"axes":[],"nextAxisId":1,"issues":[]}
+PASS A3 struct profile 出现「命令」dock 标签 + 命令输入框
+PASS B1 AX 第一次点击后已收 1 点：[[4.093234000634993e-7,3.194951281315639e-7,0]]
+PASS B2 GET /api/struct/axes 新增 1 条：1
+PASS B3 新增曲线是 line：{"kind":"line","start":[4.093234000634993e-7,3.194951281315639e-7,0],"end":[2.9999997545696377,2.454303960064408e-7,0]}
+PASS B4 提示条含「已创建轴线」：已创建轴线 #1
+PASS B5 window.__structAxes().count +1（=1）：1
+PASS B6 空 Enter 重复上一命令（AX 再次进入绘制态）
+PASS B7 Esc 取消重复命令后仍只有 1 条轴线
+PASS C1 AXP 已收 3 点：[[1.0000004440304853,1.0000003542021236,0],[3.9999995532104675,1.0000000440713377,0],[3.99999971521188,3.9999996253836256,0]]
+PASS C2 新增曲线是 polyline：{"kind":"polyline","vertices":[[1.0000004440304853,1.0000003542021236,0],[3.9999995532104675,1.0000000440713377,0],[3.99999971521188,3.9999996253836256,0]],"closed":true}
+PASS C3 polyline closed=true：true
+PASS C4 polyline 有 3 个顶点：3
+PASS C5 AXP 提示含「已创建轴线」（点序完成时打印）
+PASS D1 新增曲线是 arc：{"kind":"arc","center":[2.9999997545696555,2.454304279808639e-7,0],"normal":[0,0,1],"radius":0.999999734706412,"startAngle":0,"endAngle":1.570796497036529}
+PASS D2 arc 半径 ≈1 m（由第二点距离得到）：0.999999734706412
+PASS D3 arc 法向 [0,0,1]：[0,0,1]
+PASS D4 arc 起始角 ≈0 rad：0
+PASS D5 arc 终止角 ≈π/2 rad：1.570796497036529
+PASS E1 AXLS 输出「轴线 3 条」：> AX
+✦ 命令 AX：AX 轴线：指定起点
+已创建轴线 #1
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> AXP
+✦ 命令 AXP：AXP 多段轴线：指定起点
+> 闭合
+已创建轴线 #2
+> AXA
+✦ 命令 AXA：AXA 圆弧轴线：指定圆心
+已创建轴线 #3
+> AXLS
+轴线 3 条（nextAxisId=4）
+#1 （未命名） line 可见
+#2 （未命名） polyline 可见
+#3 （未命名） arc 可见
+共 3 条轴线（详见命令历史）
+PASS E2 AXLS 列出 #1 / line：> AX
+✦ 命令 AX：AX 轴线：指定起点
+已创建轴线 #1
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> AXP
+✦ 命令 AXP：AXP 多段轴线：指定起点
+> 闭合
+已创建轴线 #2
+> AXA
+✦ 命令 AXA：AXA 圆弧轴线：指定圆心
+已创建轴线 #3
+> AXLS
+轴线 3 条（nextAxisId=4）
+#1 （未命名） line 可见
+#2 （未命名） polyline 可见
+#3 （未命名） arc 可见
+共 3 条轴线（详见命令历史）
+PASS E2 AXLS 列出 #2 / polyline：> AX
+✦ 命令 AX：AX 轴线：指定起点
+已创建轴线 #1
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> AXP
+✦ 命令 AXP：AXP 多段轴线：指定起点
+> 闭合
+已创建轴线 #2
+> AXA
+✦ 命令 AXA：AXA 圆弧轴线：指定圆心
+已创建轴线 #3
+> AXLS
+轴线 3 条（nextAxisId=4）
+#1 （未命名） line 可见
+#2 （未命名） polyline 可见
+#3 （未命名） arc 可见
+共 3 条轴线（详见命令历史）
+PASS E2 AXLS 列出 #3 / arc：> AX
+✦ 命令 AX：AX 轴线：指定起点
+已创建轴线 #1
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> AXP
+✦ 命令 AXP：AXP 多段轴线：指定起点
+> 闭合
+已创建轴线 #2
+> AXA
+✦ 命令 AXA：AXA 圆弧轴线：指定圆心
+已创建轴线 #3
+> AXLS
+轴线 3 条（nextAxisId=4）
+#1 （未命名） line 可见
+#2 （未命名） polyline 可见
+#3 （未命名） arc 可见
+共 3 条轴线（详见命令历史）
+PASS E3 AXLS 列出可见状态
+PASS F1 AXD 提示「将删除 1 条轴线」
+PASS F2 AXD 后轴线 2 条：2
+PASS F3 目标轴线已删除：[2,3]
+PASS F4 AXD 提示「已删除轴线」：已删除轴线 #1
+PASS G1 Esc 取消后未写入新轴线
+PASS G2 提示条含「已取消」：已取消轴线命令
+PASS H1 ? 帮助列出 AX 与别名 axis：条轴线（详见命令历史）
+> AXD
+✦ 将删除 1 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消
+已删除轴线 #1
+> AX
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> ?
+✦ 命令（共 5 条，输入别名后回车）：
+[struct.axis]
+axis        直线轴线  AX
+axpolyline  多段轴线  AXP
+axarc       圆弧轴线  AXA
+axdelete    删除轴线  AXD
+axlist      列出轴线  AXLS
+
+键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消
+帮助已输出到命令历史（?命令 查看单条）
+PASS H2 ? 帮助列出 AXP：条轴线（详见命令历史）
+> AXD
+✦ 将删除 1 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消
+已删除轴线 #1
+> AX
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> ?
+✦ 命令（共 5 条，输入别名后回车）：
+[struct.axis]
+axis        直线轴线  AX
+axpolyline  多段轴线  AXP
+axarc       圆弧轴线  AXA
+axdelete    删除轴线  AXD
+axlist      列出轴线  AXLS
+
+键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消
+帮助已输出到命令历史（?命令 查看单条）
+PASS H2 ? 帮助列出 AXA：条轴线（详见命令历史）
+> AXD
+✦ 将删除 1 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消
+已删除轴线 #1
+> AX
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> ?
+✦ 命令（共 5 条，输入别名后回车）：
+[struct.axis]
+axis        直线轴线  AX
+axpolyline  多段轴线  AXP
+axarc       圆弧轴线  AXA
+axdelete    删除轴线  AXD
+axlist      列出轴线  AXLS
+
+键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消
+帮助已输出到命令历史（?命令 查看单条）
+PASS H2 ? 帮助列出 axdelete：条轴线（详见命令历史）
+> AXD
+✦ 将删除 1 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消
+已删除轴线 #1
+> AX
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> ?
+✦ 命令（共 5 条，输入别名后回车）：
+[struct.axis]
+axis        直线轴线  AX
+axpolyline  多段轴线  AXP
+axarc       圆弧轴线  AXA
+axdelete    删除轴线  AXD
+axlist      列出轴线  AXLS
+
+键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消
+帮助已输出到命令历史（?命令 查看单条）
+PASS H2 ? 帮助列出 AXLS：条轴线（详见命令历史）
+> AXD
+✦ 将删除 1 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消
+已删除轴线 #1
+> AX
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> ?
+✦ 命令（共 5 条，输入别名后回车）：
+[struct.axis]
+axis        直线轴线  AX
+axpolyline  多段轴线  AXP
+axarc       圆弧轴线  AXA
+axdelete    删除轴线  AXD
+axlist      列出轴线  AXLS
+
+键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消
+帮助已输出到命令历史（?命令 查看单条）
+HELP_BEGIN
+轴线 #1
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> AXP
+✦ 命令 AXP：AXP 多段轴线：指定起点
+> 闭合
+已创建轴线 #2
+> AXA
+✦ 命令 AXA：AXA 圆弧轴线：指定圆心
+已创建轴线 #3
+> AXLS
+轴线 3 条（nextAxisId=4）
+#1 （未命名） line 可见
+#2 （未命名） polyline 可见
+#3 （未命名） arc 可见
+共 3 条轴线（详见命令历史）
+> AXD
+✦ 将删除 1 条轴线；Enter 确认，输入 全部 删除全部，Esc 取消
+已删除轴线 #1
+> AX
+✦ 命令 AX：AX 轴线：指定起点
+已取消轴线命令
+> ?
+✦ 命令（共 5 条，输入别名后回车）：
+[struct.axis]
+axis        直线轴线  AX
+axpolyline  多段轴线  AXP
+axarc       圆弧轴线  AXA
+axdelete    删除轴线  AXD
+axlist      列出轴线  AXLS
+
+键位：Enter 执行 · Esc 取消 · Tab 补全 · ↑/↓ 历史 · Ctrl/⌘+L 清屏 · ? 帮助 · 空输入 Space/Enter 重复上一命令 · 坐标为 x,y / @dx,dy / 距离<角度；命令中 Enter 完成、Esc 取消
+帮助已输出到命令历史（?命令 查看单条）
+HELP_END
+PASS I1 0 pageerror
+PASS I2 0 非预期 console error
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-m2.png
+
+汇总：39/39 通过；退出码 0
+ALL_OK

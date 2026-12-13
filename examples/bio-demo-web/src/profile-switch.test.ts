@@ -69,6 +69,7 @@ function report(
 /** struct profile 的完整装配（与真实环境一致的能力集合；**不含 CAD**）。 */
 const STRUCT_REPORT = report([
   'bio-plugin-ai',
+  'bio-plugin-command',
   'bio-plugin-viewport',
   'bio-plugin-struct-workbench',
   'bio-plugin-struct-solver-femrs',
@@ -604,6 +605,7 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
   assert.equal(structIds.includes('bio-plugin-cad'), false, 'struct 的清单里不能出现 bio-plugin-cad')
   assert.deepEqual(structIds, [
     'bio-plugin-ai',
+    'bio-plugin-command',
     'bio-plugin-viewport',
     'bio-plugin-struct-workbench',
     'bio-plugin-struct-solver-femrs',
@@ -1056,6 +1058,7 @@ test('切换专业按目标 profile 的插件开关过滤：切回被禁用插�
   assert.deepEqual(
     result.body.clientModules.map((module) => module.id),
     [
+      'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-struct-workbench',
       'bio-plugin-struct',
