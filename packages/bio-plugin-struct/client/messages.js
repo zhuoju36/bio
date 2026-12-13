@@ -179,7 +179,10 @@ export const structMessages = {
     // 能画的点是「节点」，不是有限元侧的「结点」。
     'struct.view.noun.snap': '对象捕捉',
     'struct.view.noun.snapEndpoint': '端点捕捉',
+    'struct.view.noun.snapIntersection': '交点捕捉',
     'struct.view.noun.snapNode': '节点捕捉',
+    'struct.view.noun.snapQuadrant': '象限捕捉',
+    'struct.view.noun.snapCenter': '圆心捕捉',
     'struct.view.noun.snapMidpoint': '中点捕捉',
     'struct.view.noun.snapGrid': '网格捕捉',
     // 建模页「捕捉」组：总开关 + 网格 + 三类几何 + 半径下拉。
@@ -188,7 +191,10 @@ export const structMessages = {
     'struct.model.snap.disabled': '已关闭对象捕捉：恢复直接拾取',
     'struct.model.snap.grid': '网格',
     'struct.model.snap.endpoint': '端点',
+    'struct.model.snap.intersection': '交点',
     'struct.model.snap.node': '节点',
+    'struct.model.snap.quadrant': '象限点',
+    'struct.model.snap.center': '圆心',
     'struct.model.snap.midpoint': '中点',
     'struct.model.snap.radius': '半径：{radius} px',
     'struct.model.snap.kinds': '捕捉类型',
@@ -371,7 +377,7 @@ export const structMessages = {
     // 设置「显示」分区：对象捕捉（2026-12-05）。默认开、网格关、半径 10 px。
     'struct.settings.snap': '对象捕捉',
     'struct.settings.snapHelp':
-      '鼠标靠近节点 / 构件端点 / 构件中点时显示标记；点选时优先选中节点，绘制时用捕捉点作为输入点。',
+      '鼠标靠近节点 / 构件端点 / 构件中点 / 轴线端点 / 轴线中点 / 圆心 / 象限点 / 轴线交点时显示标记；点选时优先选中节点，绘制时用捕捉点作为输入点。',
     'struct.settings.snapEnabled': '开启对象捕捉',
     'struct.settings.snapEnabledHelp': '关闭后恢复原来的射线拾取，也不显示捕捉标记。',
     'struct.settings.snapGrid': '吸附到网格',
@@ -384,7 +390,7 @@ export const structMessages = {
     'struct.settings.snapRadiusHelp': '屏幕像素半径（5–30）：缩放后手感不变。',
     'struct.settings.snapRadiusToast': '捕捉半径：{radius} px',
     'struct.settings.snapKindsHelp':
-      '关掉的类型不再生成标记与吸附点；构件交点捕捉尚未实现（内核已支持，结构候选源后续补）。',
+      '关掉的类型不再生成标记与吸附点；轴线交点按采样折线近似（标记带「≈」），构件交点尚未实现。',
 
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
@@ -728,7 +734,10 @@ export const structMessages = {
     'struct.view.noun.undeformed': 'original', // needs-review
     'struct.view.noun.snap': 'object snap', // needs-review
     'struct.view.noun.snapEndpoint': 'endpoint snap', // needs-review
+    'struct.view.noun.snapIntersection': 'intersection snap', // needs-review
     'struct.view.noun.snapNode': 'node snap', // needs-review
+    'struct.view.noun.snapQuadrant': 'quadrant snap', // needs-review
+    'struct.view.noun.snapCenter': 'center snap', // needs-review
     'struct.view.noun.snapMidpoint': 'midpoint snap', // needs-review
     'struct.view.noun.snapGrid': 'grid snap', // needs-review
     'struct.model.snap': 'Snap', // needs-review
@@ -736,7 +745,10 @@ export const structMessages = {
     'struct.model.snap.disabled': 'Object snap off: direct picking restored', // needs-review
     'struct.model.snap.grid': 'Grid', // needs-review
     'struct.model.snap.endpoint': 'Endpoint', // needs-review
+    'struct.model.snap.intersection': 'Intersection', // needs-review
     'struct.model.snap.node': 'Node', // needs-review
+    'struct.model.snap.quadrant': 'Quadrant', // needs-review
+    'struct.model.snap.center': 'Center', // needs-review
     'struct.model.snap.midpoint': 'Midpoint', // needs-review
     'struct.model.snap.radius': 'Radius: {radius} px', // needs-review
     'struct.model.snap.kinds': 'Snap kinds', // needs-review
@@ -897,7 +909,7 @@ export const structMessages = {
     'struct.settings.resultViewHelp': 'Changes the view only; it does not re-solve.', // needs-review
     'struct.settings.snap': 'Object snap', // needs-review
     'struct.settings.snapHelp':
-      'Shows a marker near nodes / member endpoints / member midpoints; clicking selects the node, drawing uses the snapped point.', // needs-review
+      'Shows a marker near nodes / member endpoints / member midpoints / axis endpoints / axis midpoints / centers / quadrants / axis intersections; clicking selects the node, drawing uses the snapped point.', // needs-review
     'struct.settings.snapEnabled': 'Enable object snap', // needs-review
     'struct.settings.snapEnabledHelp':
       'When off, direct ray picking is restored and no snap marker is shown.', // needs-review
@@ -912,7 +924,7 @@ export const structMessages = {
     'struct.settings.snapRadiusHelp': 'Screen-space radius in pixels (5–30), so the feel does not change with zoom.', // needs-review
     'struct.settings.snapRadiusToast': 'Snap radius: {radius} px', // needs-review
     'struct.settings.snapKindsHelp':
-      'Disabled types produce no marker or snap point. Member intersection snap is not implemented yet (the kernel supports it; the struct candidate source will follow).', // needs-review
+      'Disabled types produce no marker or snap point. Axis intersections are sampled-polyline approximations (marker shows ≈); member intersection snap is not implemented yet.', // needs-review
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
     'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review

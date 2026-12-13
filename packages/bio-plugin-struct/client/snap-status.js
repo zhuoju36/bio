@@ -116,7 +116,10 @@ function element(doc, tag, className, text) {
 
 const LABEL_KEYS = Object.freeze({
   endpoint: 'struct.model.snap.endpoint',
+  intersection: 'struct.model.snap.intersection',
   node: 'struct.model.snap.node',
+  quadrant: 'struct.model.snap.quadrant',
+  center: 'struct.model.snap.center',
   midpoint: 'struct.model.snap.midpoint',
 })
 
