@@ -75,6 +75,7 @@ import {
   nearestScreenSegment,
   normalizeBox,
   normalizeCameraPreset,
+  orthographicFrustum,
   pickScreenBox,
   snapKindLabel,
 } from '@building-in-one/bio-viewport'
@@ -241,6 +242,14 @@ import {
   releaseVisibilityFromEvent,
 } from './releases.js'
 import { boxMode, isDrag, orbitMouseButtons, selectionModeFor } from './pointer-profile.js'
+import {
+  applyProjection,
+  isProjectionMode,
+  nextProjection,
+  normalizeProjection,
+  orthographicCameraParameters,
+  projectionLabelKey,
+} from './projection.js'
 import {
   LOAD_DISPLAY_PATTERN_EVENT,
   expandPatternLoads,
@@ -442,6 +451,18 @@ export const viewportCommands = {
   },
   fit() {
     return activeViewportCommands?.fit() ?? false
+  },
+  /**
+   * 切换三维视图投影（`perspective` 透视 / `orthographic` 轴测）。
+   *
+   * 语义与功能区 `struct.view.projection` / 键盘 `P` 完全一致：先切相机（保持
+   * 方向 / target / 取景），再写 store 偏好（localStorage），最后请求一帧。
+   *
+   * @param {'perspective'|'orthographic'} mode
+   * @returns {boolean} 是否是合法模式；视口未挂载或非法值为 false
+   */
+  setProjection(mode) {
+    return activeViewportCommands?.setProjection?.(mode) ?? false
   },
   /** @returns {string|null} 新工作平面名；没有视口时 null */
   cycleWorkplane() {
@@ -1035,9 +1056,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     if (background !== null) scene.background = background
 
     // 平台约定 Z 轴向上；three.js / OrbitControls 默认 Y 向上，必须显式指定。
-    const camera = viewportHost?.camera ?? new THREE.PerspectiveCamera(45, 1, 0.1, 500)
-    camera.up.set(0, 0, 1)
-    camera.position.set(13, -10, 9)
+    //
+    // 投影（透视 / 轴测）：透视相机始终存在；轴测相机在 legacy 路径下惰性创建，
+    // host 路径由宿主内部管理。`camera` 是**当前生效**相机，切换后必须更新
+    // （所有闭包里的 `camera` 都读它，不能缓存成 const 快照）。
+    const initialProjection = normalizeProjection(store.projection)
+    const perspectiveCamera =
+      viewportHost?.camera ?? new THREE.PerspectiveCamera(45, 1, 0.1, 500)
+    perspectiveCamera.up.set(0, 0, 1)
+    perspectiveCamera.position.set(13, -10, 9)
+    /** legacy 路径的轴测相机（host 路径为 null，宿主自管）。 */
+    let orthographicCamera = null
+    let camera = perspectiveCamera
+    /** 拾取器在相机切换后通过 `setCamera()` 跟随；初始化前为 null。 */
+    let picker = null
 
     // ── 鼠标映射：与 CAD3D 同款（左键选择/框选、中键平移、右键旋转）──
     //
@@ -1856,7 +1888,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * （与旧 `applyFit` 同一组系数）。
      */
     const cameraRig = {
-      camera,
+      // getter：投影切换会换相机对象，预设 / fit 必须读当前这一台。
+      get camera() {
+        return camera
+      },
+      // 轴测相机没有 fov/aspect 字段；距离仍按透视口径算（内核 `fitDistance`
+      // 的唯一实现），所以显式给视场参数。
+      get view() {
+        return { fov: perspectiveCamera.fov, aspect: perspectiveCamera.aspect }
+      },
       target: controls.target,
       flyTo: (position, target, duration) =>
         animateCamera(
@@ -1868,6 +1908,98 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       requestRender,
       controls,
     }
+
+    /** 当前画布宽高比；布局尚未量出时用透视相机的 aspect 兜底。 */
+    const currentAspect = () => {
+      const width = wrapper.clientWidth || 0
+      const height = wrapper.clientHeight || 0
+      if (width > 0 && height > 0) return width / height
+      return perspectiveCamera.aspect > 0 ? perspectiveCamera.aspect : 1
+    }
+
+    /**
+     * 把**投影模式**落到相机（不写 store：初始化 / store 订阅路径都走这里）。
+     *
+     * - host 路径：宿主持有两台相机与切换逻辑（`host.setProjection`），这里只
+     *   把本地 `camera` 指针换成 `host.camera` 的新结果；
+     * - legacy 路径：本文件惰性建轴测相机，再用 `applyProjection()` 做保持视图
+     *   的换算（公式来自 `bio-viewport` 的 `camera-projection.ts`）；
+     * - 两条路径都要让 `controls.object` / 拾取器跟随新相机，并请求一帧。
+     *
+     * 幂等：同一模式重复应用不会改变相机（宿主 / `applyProjection` 都提前返回）。
+     */
+    const applyProjectionMode = (mode) => {
+      const next = normalizeProjection(mode)
+      if (viewportHost !== null) {
+        viewportHost.setProjection(next)
+        camera = viewportHost.camera
+        controls.object = camera
+      } else {
+        if (next === 'orthographic' && orthographicCamera === null) {
+          const params = orthographicCameraParameters({
+            perspectiveCamera,
+            target: controls.target,
+            aspect: currentAspect(),
+          })
+          orthographicCamera = new THREE.OrthographicCamera(
+            params.left,
+            params.right,
+            params.top,
+            params.bottom,
+            params.near,
+            params.far,
+          )
+          orthographicCamera.position.set(
+            params.position.x,
+            params.position.y,
+            params.position.z,
+          )
+          orthographicCamera.up.set(params.up.x, params.up.y, params.up.z)
+          orthographicCamera.zoom = 1
+          orthographicCamera.updateProjectionMatrix()
+        }
+        const result = applyProjection({
+          mode: next,
+          camera,
+          perspectiveCamera,
+          orthographicCamera,
+          target: controls.target,
+          aspect: currentAspect(),
+          requestRender,
+        })
+        camera = result.camera
+        controls.object = camera
+        controls.update()
+      }
+      // 拾取 / 捕捉 / overlay / 局部轴都读闭包里的 `camera`；拾取器内部还持
+      // 有一份引用，必须显式换掉（否则点选仍用旧相机的投影矩阵）。
+      picker?.setCamera?.(camera)
+      requestRender()
+      return camera
+    }
+
+    /**
+     * 切换投影并写偏好（命令 / 快捷键的入口）。
+     *
+     * 先落相机再写 store：`store.setProjection` 会 emit，订阅里的 `sync()` 会
+     * 看到 `projection` 变化再调一次 `applyProjectionMode`——第二次是幂等的，
+     * 不会把刚切好的视图再改回去。
+     *
+     * @param {'perspective'|'orthographic'} mode
+     * @returns {boolean} 是否是合法模式（非法值不写偏好、不切相机）
+     */
+    const setProjection = (mode) => {
+      if (!isProjectionMode(mode)) return false
+      applyProjectionMode(mode)
+      if (typeof store.setProjection === 'function') store.setProjection(mode)
+      else store.projection = mode
+      requestRender()
+      return true
+    }
+
+    // 初始化按偏好应用一次（刷新后保持透视 / 轴测）。此时 `picker` 还是 null，
+    // 拾取器在本文件稍后按当前 `camera` 创建，自然拿到正确的相机。
+    applyProjectionMode(initialProjection)
 
     // ── 数据索引 ───────────────────────────────────────────
     /**
@@ -5744,7 +5876,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 视口只保留"结构语义"——结点 → 构件、线框批次下标的反查、框选后写回
     // `store`。这里不再 `new THREE.Raycaster()`（p347 验收与边界测试都钉这一点）。
     const canvas = renderer.domElement
-    const picker = new Picker({ camera, domElement: canvas })
+    // `picker` 在相机区块已声明（投影切换要 `setCamera` 跟随新相机）。
+    picker = new Picker({ camera, domElement: canvas })
     const pointer = new THREE.Vector2()
 
     /**
@@ -5914,9 +6047,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const index = ensureWirePickIndex()
       if (index === null) return null
       const cursor = cursorOnCanvas()
+      // 拾取容差的世界长度口径：屏幕像素 × 视口高度处的世界尺寸。
+      // 透视用 `2*d*tan(fov/2)/H`；轴测与距离无关，可见高度就是
+      // `(top-bottom)/zoom`，这里把它折算成"在相机距离处等效的 fov"，
+      // 复用同一份 `worldPerPixel`（不改 `wire.js` 的公式）。
+      const pickDistance = camera.position.distanceTo(controls.target)
+      const pickFovDeg =
+        camera.isPerspectiveCamera === true
+          ? camera.fov
+          : (2 *
+              Math.atan(
+                Math.abs((camera.top ?? 1) - (camera.bottom ?? -1)) /
+                  (Number.isFinite(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1) /
+                  (2 * Math.max(pickDistance, 1e-6)),
+              ) *
+              180) /
+            Math.PI
       const thresholds = wirePickThresholds({
-        distance: camera.position.distanceTo(controls.target),
-        fovDeg: camera.fov,
+        distance: pickDistance,
+        fovDeg: pickFovDeg,
         viewportHeightPixels: canvas.clientHeight,
       })
 
@@ -8645,6 +8794,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showAllMembers()
         return
       }
+      // P：投影 透视 ⇄ 轴测。与功能区 `struct.view.projection` 同一份实现，
+      // 回执走顶部短 toast（不需要下一步操作）。
+      if (event.key === 'p' || event.key === 'P') {
+        event.preventDefault()
+        const next = nextProjection(store.projection)
+        if (setProjection(next)) {
+          toastView.show(
+            t('struct.view.projection.toast', { mode: t(projectionLabelKey(next)) }),
+          )
+        }
+        return
+      }
       // M：点线 ⇄ 实体。放在 W/F/1/2/3 之前，且不占用它们的键位。
       if (event.key === 'm' || event.key === 'M') {
         event.preventDefault()
@@ -8740,8 +8901,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const width = wrapper.clientWidth || 1
       const height = wrapper.clientHeight || 1
       renderer.setSize(width, height, false)
-      camera.aspect = width / height
-      camera.updateProjectionMatrix()
+      // 透视相机始终维护 aspect（切回透视时要用）；当前若是轴测，只按新
+      // aspect 改左右边界、垂直高度不变（与宿主 resize 同一口径）。
+      perspectiveCamera.aspect = width / height
+      perspectiveCamera.updateProjectionMatrix()
+      if (orthographicCamera !== null) {
+        const visibleHeight = Math.abs(orthographicCamera.top - orthographicCamera.bottom)
+        const frustum = orthographicFrustum(visibleHeight, width / height)
+        orthographicCamera.left = frustum.left
+        orthographicCamera.right = frustum.right
+        orthographicCamera.top = frustum.top
+        orthographicCamera.bottom = frustum.bottom
+        orthographicCamera.updateProjectionMatrix()
+      }
       applyViewportSize(width, height)
       requestRender()
     }
@@ -8819,6 +8991,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       selectionKey: undefined,
       showUndeformed: undefined,
       displayMode: undefined,
+      projection: initialProjection,
       showNodeLocalAxes: undefined,
       showFrameLocalAxes: undefined,
       showSurfaceLocalAxes: undefined,
@@ -8959,6 +9132,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         : 0
       const cameraReset = resetRevision !== last.viewResetRevision
       const unitsChanged = unitSystemRevision !== last.unitSystemRevision
+      // 投影（透视 / 轴测）：store 是偏好真相源（功能区标题/勾选态从它现读），
+      // 视口负责把变化落到相机。命令路径也会先切相机再写 store，这里的
+      // `applyProjectionMode` 是幂等的，不会把视图再改一次。
+      const projectionChanged = normalizeProjection(store.projection) !== last.projection
+      if (projectionChanged) applyProjectionMode(store.projection)
       // 着色方式是**显示层**状态：变了只重建模型/图例，不重算结果、不求解。
       const colorModeChanged = store.colorMode !== last.colorMode
       // 进入/离开原始模型视图要重建模型换色——P334 起「默认色」在原始结构
@@ -9035,6 +9213,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
         displayMode: store.displayMode,
+        projection: normalizeProjection(store.projection),
         solidDisplayMode: store.solidDisplayMode,
         showNodes: store.showNodes !== false,
         showNodeLocalAxes: store.showNodeLocalAxes,
@@ -9444,6 +9623,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 相机只读快照（投影验收用；也是 `window.__structViewportCamera` 的实现）。
+     *
+     * 读的是**当前生效相机**，不是 store 偏好：验收要证明"画面真的换了一台
+     * 相机"，而不只是某个字段被写成 orthographic。
+     */
+    const viewportCameraSnapshot = () => {
+      const isPerspective = camera.isPerspectiveCamera === true
+      const zoom = Number.isFinite(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1
+      return {
+        type: isPerspective ? 'perspective' : 'orthographic',
+        projection: isPerspective ? 'perspective' : 'orthographic',
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+        up: [camera.up.x, camera.up.y, camera.up.z],
+        distance: camera.position.distanceTo(controls.target),
+        zoom,
+        fov: isPerspective ? camera.fov : null,
+        // 轴测：可见垂直高度 `(top - bottom) / zoom`（与 local-axes 口径一致）。
+        frustumHeight: isPerspective
+          ? null
+          : Math.abs((camera.top ?? 1) - (camera.bottom ?? -1)) / zoom,
+      }
+    }
+
+    /**
      * 视口布局只读快照（P160 真机验收用）。
      *
      * 坐标轴 gizmo 是 WebGL 的小视口，DOM 里没有对应元素；验收要断言它在
@@ -9457,12 +9661,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         width,
         height,
         // 相机（P304「还原视图」验收用）：fit all 之后 target 应落在包围盒中心。
-        camera: {
-          position: [camera.position.x, camera.position.y, camera.position.z],
-          target: [controls.target.x, controls.target.y, controls.target.z],
-          up: [camera.up.x, camera.up.y, camera.up.z],
-          distance: camera.position.distanceTo(controls.target),
-        },
+        camera: viewportCameraSnapshot(),
         // 隐藏过滤的只读证据：与 `rebuildModel` 用的是同一个
         // `hiddenMemberSet()`（显式隐藏 ∪ 整类显示模式隐藏），
         // 验收据此证明"隐藏真的进了建模路径"，不依赖 headless 截图时序。
@@ -9681,6 +9880,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const detachViewportCommands = setViewportCommands({
       preset: (preset) => applyPreset(preset),
       fit: () => fitToView('all', true),
+      setProjection: (mode) => setProjection(mode),
       cycleWorkplane: () => cycleWorkplane(),
       setWorkplane: (axis) => {
         if (axis !== 'xy' && axis !== 'xz' && axis !== 'yz') return null
@@ -9714,6 +9914,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       resetView,
     })
 
+    /**
+     * 投影验收用的只读调试钩子：`window.__structViewportCamera()`。
+     *
+     * 只返回快照，不改相机 / 不改 store；真机验收（Playwright）用它断言
+     * "切换后真的是另一台相机、方向与 target 保持"。卸载时删掉，避免旧闭包
+     * 继续引用已销毁的相机。
+     */
+    const viewportCameraHook = () => viewportCameraSnapshot()
+    window.__structViewportCamera = viewportCameraHook
+
     const unsubscribe = store.subscribe(sync)
     /**
      * 跨包结果云图注册表（P326）：provider 注册/注销/数据变化都**不改 store**，
@@ -9743,6 +9953,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 先摘命令入口：之后功能区命令拿到的 prompt / toast 为 null/false，
       // 会退回平台通知，而不是继续操作一个正在销毁的相机/提示条/toast。
       detachViewportCommands()
+      // 只删自己挂的钩子：外壳重挂时新旧实例交替，旧实例不能把新实例的钩子抹掉。
+      if (window.__structViewportCamera === viewportCameraHook) {
+        delete window.__structViewportCamera
+      }
+      picker?.dispose?.()
+      picker = null
       prompt.destroy()
       drawPromptBar.destroy()
       // Phase 4：toast 时序/菜单槽 DOM 归内核，卸载时一并释放。

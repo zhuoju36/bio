@@ -3,7 +3,7 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×26 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
+ * | 视图 | `struct.view.*` ×27 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**（用户 2026-12-05 二次裁决）：勾选态覆盖 `deformation` 与 `mode`，点击切回变形视图；恒可用 |
  * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：选项同时含变形族与振型族，选中即切视图并设步 / 阶次 |
  * | 结果 | `struct.result.moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
@@ -74,6 +74,7 @@ import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import { normalizeProjection } from './projection.js'
 import { solidDisplayPath } from './solid-display.js'
 import { surfaceDisplayPath } from './surface-display.js'
 import {
@@ -170,6 +171,10 @@ const ICONS = {
   perspective: svg('<path d="M4 20h16L15 4H9zM8 20l2-16M16 20l-2-16"/>'),
   elevation: svg('<path d="M4 20V6h16v14M4 12h16"/>'),
   plan: svg('<path d="M4 4h16v16H4zM9 9h6v6H9z"/>'),
+  // 「投影」：一个立方体的透视轮廓 + 平行投影的斜线，表示透视 ⇄ 轴测。
+  projection: svg(
+    '<path d="M12 3l8 4v10l-8 4-8-4V7z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
+  ),
   zoom: svg('<circle cx="10" cy="10" r="5"/><path d="M14 14l6 6M8 10h4M10 8v4"/>'),
   // 「还原视图」：一个"回到原始盒子"的箭头 + 复位点，与「缩放到全部」区分。
   reset: svg(
@@ -224,6 +229,22 @@ export function surfaceDisplayModeTitle(mode) {
 }
 
 /**
+ * 投影模式的界面名：`perspective` 透视 / `orthographic` 轴测。
+ *
+ * 未知值按透视处理（与持久化层的坏值回落同一口径）。
+ */
+export function projectionLabel(mode) {
+  return normalizeProjection(mode) === 'orthographic'
+    ? t('struct.view.projection.orthographic')
+    : t('struct.view.projection.perspective')
+}
+
+/** 投影按钮标题：直接写当前模式，例 `投影：透视` / `投影：轴测`。 */
+export function projectionTitle(mode) {
+  return t('struct.view.projection.title', { mode: projectionLabel(mode) })
+}
+
+/**
  * 工作平面的按钮标题：**直接写当前平面**，例 `工作平面：世界 XY（Z = 3.000）`。
  *
  * 平面名由视口给（它掌握会话态与 mm→m 换算），这里只负责加前缀/挡坏值。
@@ -239,13 +260,15 @@ export function workplaneTitle(label) {
 
 /**
  * 生成视图命令（3 个图层开关 / 显示·隐藏 3 条 / 着色 4 条 / 点显示 2 条 /
- * 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 5 条）。
+ * 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** /
+ * **还原视图** / 面显示 5 条）。
  *
  * @param {{
  *   store: object,
  *   viewport: {
  *     preset: (n: number) => boolean,
  *     fit: () => boolean,
+ *     setProjection?: (mode: 'perspective'|'orthographic') => boolean,
  *     resetView?: () => {changed: boolean, fitted: boolean},
  *     cycleWorkplane: () => string|null,
  *     workplaneLabel: () => string|null,
@@ -504,6 +527,41 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     run() {
       const done = viewport.fit() === true
       return say(done ? t('struct.view.zoomFit.done') : t('struct.view.no-zoom'), done ? 'info' : 'warn')
+    },
+  }
+
+  /**
+   * 「投影」（透视 ⇄ 轴测）：一个按钮循环切换，标题直接写当前模式。
+   *
+   * 状态读 `store.projection`（本地显示偏好，进 localStorage）：标题
+   * `投影：透视` / `投影：轴测` 随模式变化；勾选态表达"当前是轴测"
+   * （与其它互斥开关同一套恒定 1em 勾选槽，不把 ✓ 写进标题）。
+   *
+   * 真正切相机的是视口（`viewport.setProjection`）：它先落 store 偏好再切
+   * `camera` / `controls.object`，最后 `requestRender()`。视口未挂载时不假装
+   * 切换成功，给一句可操作的警告。
+   */
+  const projection = {
+    id: 'struct.view.projection',
+    title: () => projectionTitle(store.projection),
+    checked: () => normalizeProjection(store.projection) === 'orthographic',
+    tab: VIEW_TAB,
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
+    order: 34,
+    size: 'small',
+    icon: ICONS.projection,
+    shortcut: 'P',
+    hint: t('struct.view.projection.hint'),
+    run() {
+      const next =
+        normalizeProjection(store.projection) === 'perspective'
+          ? 'orthographic'
+          : 'perspective'
+      const applied = viewport.setProjection?.(next) === true
+      return applied
+        ? say(t('struct.view.projection.toast', { mode: projectionLabel(next) }))
+        : say(t('struct.view.projection.not-mounted'), 'warn')
     },
   }
 
@@ -813,6 +871,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     elevation,
     plan,
     zoomFit,
+    // 投影（透视 ⇄ 轴测）：与相机预设同一组，紧跟「缩放到全部」。
+    projection,
     resetView,
     workplaneXy,
     workplaneYz,

@@ -285,10 +285,13 @@ test('创建：renderer/scene/camera/controls 各一份，画布挂进容器，�
   assert.equal(view.host.state.height, 600)
   assert.equal(view.host.state.pixelRatio, 2)
   assert.equal(view.host.state.disposed, false)
-  assert.equal(view.host.camera.aspect, 800 / 600)
-  assert.equal(view.host.camera.fov, 45)
-  assert.deepEqual(view.host.camera.position.toArray(), [13, -10, 9])
-  assert.deepEqual(view.host.camera.up.toArray(), [0, 0, 1])
+  // 默认投影是透视；`camera` 的类型是"透视 | 正交"，这里断言初始态是透视。
+  const camera = view.host.camera as THREE.PerspectiveCamera
+  assert.ok(camera.isPerspectiveCamera === true)
+  assert.equal(camera.aspect, 800 / 600)
+  assert.equal(camera.fov, 45)
+  assert.deepEqual(camera.position.toArray(), [13, -10, 9])
+  assert.deepEqual(camera.up.toArray(), [0, 0, 1])
   assert.deepEqual(view.host.controls.target.toArray(), [3, 0, 2])
   assert.equal(view.host.controls.enableDamping, false)
   assert.equal(view.host.controls.screenSpacePanning, true)
@@ -348,7 +351,7 @@ test('resize：更新 size / aspect / DPR 并广播 resize 事件', () => {
   assert.deepEqual(view.renderer.calls.setSize.at(-1), [1000, 500, false])
   assert.equal(view.host.state.width, 1000)
   assert.equal(view.host.state.height, 500)
-  assert.equal(view.host.camera.aspect, 2)
+  assert.equal((view.host.camera as THREE.PerspectiveCamera).aspect, 2)
   assert.deepEqual(resizes, [{ width: 1000, height: 500, pixelRatio: 2 }])
   // resize 会请求一帧。
   assert.equal(view.pendingFrames(), 1)
@@ -562,10 +565,11 @@ test('fit(box)：相机放到包围球外、target=球心、裁剪面与距离�
   assert.equal(view.host.controls.minDistance, radius * 0.15)
   assert.equal(view.host.controls.maxDistance, radius * 40)
   assert.deepEqual(view.host.controls.target.toArray(), sphere.center.toArray())
+  const perspectiveCamera = view.host.camera as THREE.PerspectiveCamera
   const expectedDistance = fitDistance(
     radius,
-    view.host.camera.fov,
-    view.host.camera.aspect,
+    perspectiveCamera.fov,
+    perspectiveCamera.aspect,
     1.2,
   )
   assert.ok(

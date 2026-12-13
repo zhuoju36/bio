@@ -9,7 +9,8 @@
  *    `OverlayProvider` / `SelectionChange`）；
  *  - Phase 2 拾取内核（`Picker` / 屏幕空间索引 / 框选几何）；
  *  - Phase 2 选择集与可见/锁定过滤（`SelectionStore` / `SelectionGate`）；
- *  - Phase 3 相机预设/方向/fit（`camera-presets.ts`）、网格/坐标轴
+ *  - Phase 3 相机预设/方向/fit（`camera-presets.ts`）、投影换算
+ *    （`camera-projection.ts`：透视 ⇄ 轴测）、网格/坐标轴
  *    （`grid.ts`）、剖切/裁剪（`section.ts`）、变换手柄（`gizmo.ts`）；
  *  - Phase 4 色条布局/刻度/渐变（`legend.ts`）、色条 DOM 渲染
  *    （`colorbar.ts`）、HUD/toast/右键菜单浮层宿主（`overlay.ts`）；
@@ -219,6 +220,24 @@ export {
   normalizeCameraPreset,
   resolveCameraPreset,
 } from './camera-presets.ts'
+
+/* ── 投影换算：透视 ⇄ 轴测（正交）────────────────────────────────────── */
+
+export type {
+  OrthographicFrustum,
+  ProjectionMode,
+} from './camera-projection.ts'
+
+export {
+  DEFAULT_PROJECTION,
+  PROJECTION_MODES,
+  distanceForFrustumHeight,
+  isProjectionMode,
+  normalizeProjectionMode,
+  orthographicFrustum,
+  projectionFrustumHeight,
+  toggleProjectionMode,
+} from './camera-projection.ts'
 
 export type {
   AxesBuildOptions,

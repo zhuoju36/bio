@@ -20,6 +20,11 @@
 
 import * as THREE from 'three'
 
+import {
+  orthographicFrustum,
+  projectionFrustumHeight,
+} from './camera-projection.ts'
+
 /** 三元组（与调用方同单位）。 */
 export type CameraVector3 = readonly [number, number, number]
 
@@ -362,7 +367,17 @@ export function fitCameraPose(
  * 两者的预设/fit 数学因此完全一致。
  */
 export interface CameraRig {
-  readonly camera: THREE.PerspectiveCamera
+  /**
+   * 当前生效的相机。投影切换（透视 ⇄ 轴测）会换相机对象，所以真实调用方
+   * 应该传 getter（`get camera() { return activeCamera }`），不要传注册时快照。
+   */
+  readonly camera: THREE.PerspectiveCamera | THREE.OrthographicCamera
+  /**
+   * 相机视场参数（`fov` 度 / `aspect`）。轴测相机没有 `fov` / `aspect` 字段，
+   * 传了它内核才能按同一套透视口径算距离；缺省时透视相机直接读自身、
+   * 轴测相机按 45° / 1 兜底（保持旧行为）。
+   */
+  readonly view?: CameraView
   /** 轨道中心（`controls.target`）；内核直接写它。 */
   readonly target: THREE.Vector3
   /** 可选的过渡入口；缺省时相机瞬移并调用 `updateControls`。 */
@@ -403,16 +418,13 @@ export function applyCameraPreset(
   options: CameraPresetPoseOptions & ApplyCameraOptions = {},
 ): boolean {
   const camera = rig.camera
-  const pose = cameraPresetPose(
-    bounds,
-    preset,
-    { fov: camera.fov, aspect: camera.aspect },
-    options,
-  )
+  const view = resolveRigView(rig)
+  const pose = cameraPresetPose(bounds, preset, view, options)
   if (pose === null) return false
   camera.up.set(pose.up[0], pose.up[1], pose.up[2])
   camera.near = pose.near
   camera.far = pose.far
+  syncOrthographicView(camera, pose.distance, view)
   camera.updateProjectionMatrix()
   return applyPose(rig, pose, options)
 }
@@ -428,10 +440,12 @@ export function applyCameraFit(
   options: CameraFitOptions & ApplyCameraOptions = {},
 ): boolean {
   const camera = rig.camera
-  const pose = fitCameraPose(bounds, { fov: camera.fov, aspect: camera.aspect }, options)
+  const view = resolveRigView(rig)
+  const pose = fitCameraPose(bounds, view, options)
   if (pose === null) return false
   camera.near = pose.near
   camera.far = pose.far
+  syncOrthographicView(camera, pose.distance, view)
   camera.updateProjectionMatrix()
   if (rig.controls !== null && rig.controls !== undefined) {
     rig.controls.minDistance = pose.minDistance
@@ -454,6 +468,44 @@ function applyPose(rig: CameraRig, pose: CameraPose, options: ApplyCameraOptions
   }
   rig.flyTo(pose.position, pose.target, duration)
   return true
+}
+
+/**
+ * 取相机视场参数：优先用 `rig.view`（轴测相机没有 fov / aspect），缺省时
+ * 透视相机读自身；轴测相机按 45° / 1 兜底（与 `fitDistance` 的坏值口径一致，
+ * 不在这里猜用户意图）。
+ */
+function resolveRigView(rig: CameraRig): CameraView {
+  if (rig.view !== undefined) return rig.view
+  const camera = rig.camera
+  if (camera instanceof THREE.PerspectiveCamera) {
+    return { fov: camera.fov, aspect: camera.aspect }
+  }
+  return { fov: 45, aspect: 1 }
+}
+
+/**
+ * 轴测相机：把视锥的**垂直高度**设成"透视口径下同一距离的视锥高度"。
+ *
+ * `pose.distance` 由 `fitDistance` / 预设系数算出；轴测相机不随距离缩放，
+ * 所以必须把取景写进 left/right/top/bottom，否则 `fit` / 预设只换方向、
+ * 不换缩放。透视相机不受影响（保持既有算法与结果）。
+ */
+function syncOrthographicView(
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
+  distance: number,
+  view: CameraView,
+): void {
+  if (camera instanceof THREE.PerspectiveCamera) return
+  const frustum = orthographicFrustum(
+    projectionFrustumHeight(distance, view.fov),
+    view.aspect,
+  )
+  camera.left = frustum.left
+  camera.right = frustum.right
+  camera.top = frustum.top
+  camera.bottom = frustum.bottom
+  camera.zoom = 1
 }
 
 /* ───────────────────────── 内部工具 ───────────────────────── */

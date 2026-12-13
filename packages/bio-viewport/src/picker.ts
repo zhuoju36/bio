@@ -278,12 +278,13 @@ export function createScreenSegmentIndex<Id extends number = number>(
 /**
  * 射线拾取器：`THREE.Raycaster` 的唯一封装。
  *
- * 生命周期：与宿主/视口同寿；相机由外部持有，这里的引用在视口里从不更换
- * （`fit` / `flyTo` / OrbitControls 都是原地改相机）。
+ * 生命周期：与宿主/视口同寿；相机由外部持有。`fit` / `flyTo` /
+ * OrbitControls 都是原地改相机，不需要重新绑定；只有**投影切换**
+ * （透视 ⇄ 轴测）会换相机对象，调用方通过 {@link Picker.setCamera} 同步。
  */
 export class Picker {
   private readonly raycaster = new THREE.Raycaster()
-  private readonly camera: THREE.Camera
+  private camera: THREE.Camera
   private readonly pointer = new THREE.Vector2()
   private domElement: HTMLElement | null
   /** AABB 粗筛的复用对象（每次 `pickProviders` 复用，避免逐候选分配）。 */
@@ -303,6 +304,16 @@ export class Picker {
   /** 替换画布元素（视口重建 DOM 时用；相机不变）。 */
   setCanvas(domElement: HTMLElement | null): void {
     this.domElement = domElement
+  }
+
+  /**
+   * 替换相机（投影切换：透视 ⇄ 轴测会换相机对象）。
+   *
+   * 屏幕空间索引靠 `cameraProjectionKey()` 的投影矩阵失效，所以这里不需要
+   * 通知索引；下一次拾取自然会读到新相机的矩阵。
+   */
+  setCamera(camera: THREE.Camera): void {
+    this.camera = camera
   }
 
   /** 当前射线（只读；每次 `setFrom*` 后更新）。 */

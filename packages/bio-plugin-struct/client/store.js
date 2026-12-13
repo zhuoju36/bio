@@ -25,6 +25,7 @@ import { combinedHiddenMemberIds } from './hidden-members.js'
 // （`selection.ts` / `hidden-filter.ts`）。store 继续导出同名函数，
 // 调用方（树/表/命令/反向事件）不受影响，但语义只有一份。
 import {
+  isProjectionMode,
   isSelectionHidden,
   mergeSelectionIds,
   normalizeSelectionIds,
@@ -325,6 +326,15 @@ export const store = {
    * 不参与视口绘制——真正生效的倍数由 `effectiveDeformationScale()` 统一给。
    */
   scale: storedDisplay.scale,
+  /**
+   * 三维视图投影：`perspective` 透视（默认）/ `orthographic` 轴测
+   * （正交 / 平行投影）。
+   *
+   * 与显示模式同一层：本地显示偏好，不进文档、不参与求解；视口负责把
+   * 偏好落到相机（`viewportHost.setProjection` / legacy 双相机切换）。
+   * 切换保持观察方向、`controls.target` 与屏幕取景，不改变选择。
+   */
+  projection: storedDisplay.projection,
   /**
    * 「显示原始构形」开关。默认**关**（用户 2026-11-27 裁决）：变形视图只画
    * 变形后的形状，要看原构架由「结果 · 原始构形」命令打开。振型视图同一开关。
@@ -1293,6 +1303,24 @@ export const store = {
     this.emit()
   },
 
+  /**
+   * 切换三维视图投影（透视 / 轴测）。非法值直接忽略，同一值不 emit。
+   *
+   * 纯显示偏好：只改看模型的方式，不重建几何、不重新求解。视口订阅 store
+   * 变化后把模式落到相机；功能区命令的标题/勾选态也从这里现读。
+   *
+   * @param {'perspective'|'orthographic'} mode
+   * @returns {boolean} 状态是否真的变了（命令据此决定要不要回执）
+   */
+  setProjection(mode) {
+    if (!isProjectionMode(mode)) return false
+    if (this.projection === mode) return false
+    this.projection = mode
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
   setShowUndeformed(value) {
     this.showUndeformed = Boolean(value)
     this.emit()
@@ -1627,6 +1655,7 @@ export const store = {
       colorMode: this.colorMode,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
+      projection: this.projection,
     })
   },
 

@@ -34,6 +34,8 @@ import {
   createViewCommands,
   displayModeLabel,
   displayModeTitle,
+  projectionLabel,
+  projectionTitle,
   surfaceDisplayModeLabel,
   surfaceDisplayModeTitle,
   workplaneTitle,
@@ -67,6 +69,7 @@ function createStore(initial = {}) {
     showSolidLocalAxes: false,
     colorMode: 'default',
     colorByGroup: false,
+    projection: 'perspective',
     // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
     selectedMembers: [],
     hiddenMemberIds: new Set(),
@@ -117,6 +120,13 @@ function createStore(initial = {}) {
     },
     get colorByGroup() {
       return values.colorByGroup
+    },
+    get projection() {
+      return values.projection
+    },
+    setProjection(mode) {
+      calls.push(`setProjection:${String(mode)}`)
+      if (mode === 'perspective' || mode === 'orthographic') values.projection = mode
     },
     get selectedMembers() {
       return values.selectedMembers
@@ -205,6 +215,7 @@ function createViewport({
   preset = true,
   fit = true,
   reset = true,
+  projection = true,
   workplane = '世界 XZ（立面）',
   label = workplane,
   axis = 'xy',
@@ -239,6 +250,10 @@ function createViewport({
     fit() {
       calls.push('fit')
       return fit
+    },
+    setProjection(mode) {
+      calls.push(`setProjection:${String(mode)}`)
+      return projection
     },
     resetView() {
       calls.push('resetView')
@@ -331,6 +346,8 @@ const EXPECTED = [
   ['struct.view.elevation', 'view', 31],
   ['struct.view.plan', 'view', 32],
   ['struct.view.zoom-fit', 'view', 33],
+  // 投影（透视 ⇄ 轴测）：与相机预设同组，紧跟「缩放到全部」。
+  ['struct.view.projection', 'view', 34],
   // P304：「还原视图」大按钮（F4），排在视图组最后。
   ['struct.view.reset', 'display', 16],
 ]
@@ -348,7 +365,7 @@ const ACTION_COMMAND_IDS = new Set([
 test('视图页命令 + 对象页视图组 + 工作平面：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 15)
+  assert.equal(viewCommands.length, 16)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -435,6 +452,7 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
     'struct.view.elevation': '2',
     'struct.view.plan': '3',
     'struct.view.zoom-fit': 'F',
+    'struct.view.projection': 'P',
     'struct.view.reset': 'F4',
   })
 })
@@ -456,6 +474,13 @@ test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () =>
   assert.equal(surfaceDisplayModeTitle('translucent'), '面显示：半透')
   assert.equal(surfaceDisplayModeTitle('filled'), '面显示：填充')
   assert.equal(surfaceDisplayModeTitle(null), '面显示：线框')
+  // 投影：中文界面名是「透视 / 轴测」，坏值回落透视。
+  assert.equal(projectionLabel('perspective'), '透视')
+  assert.equal(projectionLabel('orthographic'), '轴测')
+  assert.equal(projectionLabel('bogus'), '透视')
+  assert.equal(projectionTitle('perspective'), '投影：透视')
+  assert.equal(projectionTitle('orthographic'), '投影：轴测')
+  assert.equal(projectionTitle(null), '投影：透视')
   // 工作平面标题直接写当前平面 + 标高（画布上方的下拉已删除）。
   assert.equal(workplaneTitle('世界 XY（Z = 3.000）'), '工作平面：世界 XY（Z = 3.000）')
   assert.equal(workplaneTitle('世界 XZ（立面）'), '工作平面：世界 XZ（立面）')
@@ -767,6 +792,43 @@ test('zoom-fit：等价按 F（调用视口 fit），成功后提示"已缩放�
   assert.deepEqual(empty.reports, ['没有可缩放的模型'])
 })
 
+test('投影：标题/勾选态随模式，点击切换调用视口 setProjection 并写回执', () => {
+  const { store, viewport, reports, commands } = build()
+  const command = byId(commands, 'struct.view.projection')
+  assert.equal(command.tab, 'view')
+  assert.equal(command.group, 'view')
+  assert.equal(command.order, 34)
+  assert.equal(command.size, 'small')
+  assert.equal(command.shortcut, 'P')
+  assert.equal(titleOf(command), '投影：透视', '标题直接写当前模式')
+  assert.equal(checkedOf(command), false, '透视时未勾选')
+
+  // 点击：切到轴测，命令把模式交给视口（视口负责落相机 + 写 store）。
+  assert.equal(command.run(), zh('struct.view.projection.toast', { mode: '轴测' }))
+  assert.deepEqual(viewport.calls, ['setProjection:orthographic'])
+  assert.deepEqual(reports, [zh('struct.view.projection.toast', { mode: '轴测' })])
+
+  // 视口写回偏好后，标题 / 勾选态都跟着变（现读 store，不是注册快照）。
+  store.setProjection('orthographic')
+  assert.equal(titleOf(command), '投影：轴测')
+  assert.equal(checkedOf(command), true, '轴测时勾选')
+  assert.equal(command.run(), zh('struct.view.projection.toast', { mode: '透视' }))
+  assert.deepEqual(viewport.calls, ['setProjection:orthographic', 'setProjection:perspective'])
+
+  // 视口未挂载：不假装切换成功，给可操作警告；文案走同一词条。
+  const empty = build({}, { projection: false })
+  assert.equal(
+    byId(empty.commands, 'struct.view.projection').run(),
+    zh('struct.view.projection.not-mounted'),
+  )
+  assert.deepEqual(empty.reports, [zh('struct.view.projection.not-mounted')])
+
+  // 坏偏好（外部脚本写坏 store）按透视显示，不抛。
+  const broken = build({ projection: 'axonometric' })
+  assert.equal(titleOf(byId(broken.commands, 'struct.view.projection')), '投影：透视')
+  assert.equal(checkedOf(byId(broken.commands, 'struct.view.projection')), false)
+})
+
 test('还原视图：大按钮调视口 resetView（清附加显示 + fit all），F4 只进 tooltip', () => {
   const { viewport, reports, commands } = build()
   const command = byId(commands, 'struct.view.reset')
@@ -854,7 +916,7 @@ test('局部轴（P361）：四个开关独立、勾选态现读 store、回执�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 34 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 35 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -864,11 +926,11 @@ test('注册器：首次 sync 注册 34 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 34)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 34)
+  assert.equal(api.registered.size, 35)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 35)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 34, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 35, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -906,11 +968,11 @@ test('注册器：勾选态变化只 refresh（不重注册），按钮集合不
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(34), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(35), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 34)
+  assert.equal(api.registered.size, 35)
 
   registrar.dispose()
 })
@@ -926,7 +988,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(34), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(35), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -951,7 +1013,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(34), [])
+  assert.deepEqual(api.calls.slice(35), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -970,17 +1032,17 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '15 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /15 条/)
+  assert.equal(warnings.length, 1, '16 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /16 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 34, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 35, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 15, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 16, 'dispose 不能误删骨架占位的命令')
 })
 
 test('注册器：只冲突一部分时，其余命令照常注册（失败不拖垮整体）', () => {
@@ -995,7 +1057,7 @@ test('注册器：只冲突一部分时，其余命令照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 34)
+  assert.equal(api.registered.size, 35)
   assert.equal(api.registered.get('struct.view.labels').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()

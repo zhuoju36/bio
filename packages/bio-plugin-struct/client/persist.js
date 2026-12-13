@@ -15,7 +15,7 @@
  * 标签、不显示支座；网格保留），所以集中写在这里而不是各调用点。
  */
 /** 结构化模型着色方式的白名单来自纯函数模块，避免设置 / store 各写一份。 */
-import { snapRadius } from '@building-in-one/bio-viewport'
+import { isProjectionMode, snapRadius } from '@building-in-one/bio-viewport'
 
 import { isLoadDirectionFilter } from './loads.js'
 import { isColorMode } from './model-color.js'
@@ -101,6 +101,11 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   deformationScaleMode: 'auto',
   /** 用户指定倍数。默认 1 = 真实位移（自适应模式下不参与计算）。 */
   scale: 1,
+  /**
+   * 三维视图投影：`perspective` 透视（默认）/ `orthographic` 轴测
+   * （正交 / 平行投影）。本地显示偏好，不进文档、不参与求解。
+   */
+  projection: 'perspective',
 })
 
 const BOOLEAN_KEYS = [
@@ -197,7 +202,8 @@ export function normalizeSnapGridSpacing(value) {
  *            snapEnabled:boolean, snapGrid:boolean, snapRadius:number,
  *            snapGridSpacing:number, snapKinds:string[],
  *            colorMode:'default'|'material'|'section'|'type'|'group',
- *            deformationScaleMode:'auto'|'custom', scale:number}}
+ *            deformationScaleMode:'auto'|'custom', scale:number,
+ *            projection:'perspective'|'orthographic'}}
  */
 export function normalizeDisplaySettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}
@@ -244,6 +250,11 @@ export function normalizeDisplaySettings(raw) {
   }
   if (typeof source.scale === 'number' && Number.isFinite(source.scale) && source.scale > 0) {
     settings.scale = source.scale
+  }
+  // 投影（透视 / 轴测）：只认两个稳定 id；未知值（旧偏好 / 手改坏值）回落
+  // 默认透视，绝不因为一条坏偏好让视口用上不存在的相机。
+  if (isProjectionMode(source.projection)) {
+    settings.projection = source.projection
   }
   // 对象捕捉（2026-12-05）：布尔项已由 BOOLEAN_KEYS 处理；半径 / 间距 / 类型
   // 各自归一化，坏偏好不会让 pointermove 里出现 NaN 半径或未知类型。
