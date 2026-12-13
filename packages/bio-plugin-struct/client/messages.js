@@ -200,6 +200,37 @@ export const structMessages = {
     'struct.model.snap.kinds': '捕捉类型',
     'struct.model.snap.radiusLabel': '半径',
     'struct.model.snap.radiusChanged': '捕捉半径：{radius} px',
+
+    // ── 轴线导入（DXF / DWG）──────────────────────────────────────────
+    'struct.group.axes': '轴网',
+    'struct.axesImport.command': '导入轴网',
+    'struct.axesImport.title': '导入轴网',
+    'struct.axesImport.description': '从 DXF / DWG 图纸导入轴线：按图层与类型过滤，确认前先预览。',
+    'struct.axesImport.file': '图纸文件',
+    'struct.axesImport.choose': '选择 .dxf / .dwg 文件…',
+    'struct.axesImport.parsing': '正在解析图纸…',
+    'struct.axesImport.parseFailed': '解析失败：{message}',
+    'struct.axesImport.fileInfo': '{format} · {count} 个图元 · 图层 {layers}',
+    'struct.axesImport.unitScale': '单位（1 个图纸单位 = ? 米）',
+    'struct.axesImport.unitSuggestion': '图纸 $INSUNITS={insunits}，建议 unitScale={scale}',
+    'struct.axesImport.unitMissing': '图纸未声明单位：缺省按 1（米）处理，请确认。',
+    'struct.axesImport.layers': '图层',
+    'struct.axesImport.kinds': '类型',
+    'struct.axesImport.skipOther': '将跳过 {count} 个其它类型：{detail}',
+    'struct.axesImport.preview': '将创建 {created} 条轴线 / 跳过 {skipped} 个图元',
+    'struct.axesImport.previewDetail': '跳过明细：{detail}',
+    'struct.axesImport.otherKind': '其它（含 ellipse / spline，契约未支持）',
+    'struct.axesImport.confirm': '导入',
+    'struct.axesImport.importing': '正在导入…',
+    'struct.axesImport.done': '已导入 {created} 条轴线（跳过 {skipped} 个图元）',
+    'struct.axesImport.failed': '导入失败：{message}',
+    'struct.axesImport.unitInvalid': 'unitScale 必须是大于 0 的有限数。',
+    'struct.axesImport.noFacade': '当前宿主没有对话框能力（api.openDialogShell / api.openDialog），无法导入轴网。',
+    'struct.axesImport.noFile': '请先选择一个 .dxf / .dwg 文件。',
+    'struct.axesImport.noImport': '请先解析图纸并确认选项。',
+    'struct.axesImport.noStore': '轴线已导入，但当前宿主没有状态刷新入口：请重新打开工作区查看。',
+    'struct.axesImport.opened': '已打开导入轴网窗口',
+    'struct.axesImport.openFailed': '导入轴网窗口打不开：{message}',
     // 状态栏按钮（捕捉入口）：只显示开关，细节在上拉菜单里。
     'struct.status.snap.on': '捕捉 开',
     'struct.status.snap.off': '捕捉 关',
@@ -1134,6 +1165,37 @@ export const structMessages = {
     'struct.viewport.legend.frequency': " · f = {hz} Hz", // needs-review
     'struct.viewport.length-readout': "Length {length}", // needs-review
     'struct.viewport.rebuild-warning': "Viewport rebuild error: {message}", // needs-review
+
+    // ── Axis import (DXF / DWG) ──────────────────────────────────────
+    'struct.group.axes': 'Axes', // needs-review
+    'struct.axesImport.command': 'Import axes', // needs-review
+    'struct.axesImport.title': 'Import axes', // needs-review
+    'struct.axesImport.description': 'Import axes from a DXF / DWG drawing: filter by layer and type, preview before applying.', // needs-review
+    'struct.axesImport.file': 'Drawing file', // needs-review
+    'struct.axesImport.choose': 'Choose a .dxf / .dwg file…', // needs-review
+    'struct.axesImport.parsing': 'Parsing drawing…', // needs-review
+    'struct.axesImport.parseFailed': 'Parse failed: {message}', // needs-review
+    'struct.axesImport.fileInfo': '{format} · {count} entities · layers {layers}', // needs-review
+    'struct.axesImport.unitScale': 'Units (1 drawing unit = ? m)', // needs-review
+    'struct.axesImport.unitSuggestion': 'Drawing $INSUNITS={insunits}, suggested unitScale={scale}', // needs-review
+    'struct.axesImport.unitMissing': 'The drawing declares no units: defaulting to 1 (metre). Please confirm.', // needs-review
+    'struct.axesImport.layers': 'Layers', // needs-review
+    'struct.axesImport.kinds': 'Types', // needs-review
+    'struct.axesImport.skipOther': '{count} other types will be skipped: {detail}', // needs-review
+    'struct.axesImport.preview': 'Will create {created} axes / skip {skipped} entities', // needs-review
+    'struct.axesImport.previewDetail': 'Skipped: {detail}', // needs-review
+    'struct.axesImport.otherKind': 'Other (incl. ellipse / spline, unsupported by the contract)', // needs-review
+    'struct.axesImport.confirm': 'Import', // needs-review
+    'struct.axesImport.importing': 'Importing…', // needs-review
+    'struct.axesImport.done': 'Imported {created} axes ({skipped} entities skipped)', // needs-review
+    'struct.axesImport.failed': 'Import failed: {message}', // needs-review
+    'struct.axesImport.unitInvalid': 'unitScale must be a finite number greater than 0.', // needs-review
+    'struct.axesImport.noFacade': 'This host provides no dialog entry (api.openDialogShell / api.openDialog), so axes cannot be imported.', // needs-review
+    'struct.axesImport.noFile': 'Choose a .dxf / .dwg file first.', // needs-review
+    'struct.axesImport.noImport': 'Parse the drawing and confirm the options first.', // needs-review
+    'struct.axesImport.noStore': 'Axes were imported, but this host has no state refresh entry: reopen the workspace to see them.', // needs-review
+    'struct.axesImport.opened': 'Axes import dialog opened', // needs-review
+    'struct.axesImport.openFailed': 'Cannot open the axes import dialog: {message}', // needs-review
   },
 }
 

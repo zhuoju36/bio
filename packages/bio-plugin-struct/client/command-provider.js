@@ -4,7 +4,7 @@
  * 与 `bio-plugin-cad` / `bio-plugin-cad3d` 的 provider **同一契约**，但不复用
  * 它们的执行器：
  *
- *  - `commands()`：5 条轴网命令（`AX` / `AXP` / `AXA` / `AXD` / `AXLS`）的
+ *  - `commands()`：6 条轴网命令（`AX` / `AXP` / `AXA` / `AXD` / `AXLS` / `AXIMP`）的
  *    唯一声明；步骤/选项放在 `meta`（`bio-command` 只透传，不解释）；
  *  - `parse()`：坐标/关键字解析委托给纯函数 `axis-draw.js`，输出
  *    `extensions.struct`；**不执行、不写文档**；
@@ -53,6 +53,24 @@ export const STRUCT_COMMAND_PROVIDER_ID = 'struct'
 
 /** 命令文本历史的 context（与 2D 的 `cad2d`、3D 的 `cad3d` 隔离）。 */
 export const STRUCT_COMMAND_HISTORY_CONTEXT = 'struct'
+
+/**
+ * 「导入轴网」命令 id：`AXIMP`（别名 `aximport`）。
+ *
+ * 它**不是**轴线绘制命令：执行只打开对话框，不进入绘制态（`axis-draw.js`
+ * 的状态机不认识它，也不该认识——导入是"上传+写文档"，没有逐点输入）。
+ */
+export const AXES_IMPORT_COMMAND_ID = 'AXIMP'
+
+/** `AXIMP` 的别名（大小写不敏感；命令解析里统一转小写）。 */
+export const AXES_IMPORT_ALIASES = Object.freeze(['aximport'])
+
+/** 解析 `AXIMP` / `aximport`；其它输入返回 `null`（交给轴线命令表）。 */
+function resolveAxesImportCommandId(raw) {
+  if (typeof raw !== 'string') return null
+  const value = raw.trim().toLowerCase()
+  return value === 'aximp' || value === 'aximport' ? AXES_IMPORT_COMMAND_ID : null
+}
 
 /** 命令标签的稳定 id/key（注册权在 `bio-plugin-command`）。 */
 export const STRUCT_COMMAND_DOCK_TAB_ID = 'bio-plugin-command.command'
@@ -136,6 +154,22 @@ const COMMANDS = Object.freeze([
       options: [],
     },
   },
+  {
+    id: AXES_IMPORT_COMMAND_ID,
+    title: '导入轴网',
+    aliases: AXES_IMPORT_ALIASES,
+    group: 'struct.axis',
+    order: 60,
+    description: '从 DXF / DWG 图纸导入轴线（图层/类型过滤 + 预览）',
+    keywords: ['import', 'dxf', 'dwg', '轴线', '导入', '轴网'],
+    meta: {
+      // 不是绘制命令：`kind` 与轴线的 `curve` 区分开，帮助里能看出"打开窗口"。
+      kind: 'axes-import',
+      curve: null,
+      steps: ['选择 DXF / DWG 文件', '勾选图层与类型', '确认导入（一条 undo）'],
+      options: [],
+    },
+  },
 ])
 
 /**
@@ -168,6 +202,16 @@ export function createStructCommandProvider(options = {}) {
       : typeof globalThis.fetch === 'function'
         ? globalThis.fetch.bind(globalThis)
         : null
+
+  /**
+   * 打开「导入轴网」对话框（由 `client/index.js` 注入）。
+   *
+   * provider 不 import 对话框文件：这样 Node 单测可以只测命令语义，不需要
+   * DOM；对话框本身也只依赖 `api.openDialog*` 与注入的 fetch/store。
+   * 返回对话框句柄（或 null = 宿主没有对话框能力）。
+   */
+  const openImportDialog =
+    typeof source.openImportDialog === 'function' ? source.openImportDialog : null
 
   const commitAxis =
     typeof source.commitAxis === 'function'
@@ -521,6 +565,41 @@ export function createStructCommandProvider(options = {}) {
     return { ok: true, executed: true }
   }
 
+  /* ─────────────────────── AXIMP ─────────────────────── */
+
+  /**
+   * `AXIMP`：打开导入对话框，**不进入绘制态**。
+   *
+   * 返回 `executed: true` 但窗口是后续交互的入口，不需要 `pending`——
+   * 命令服务不应阻塞在模态/非模态窗口上（与变形放大倍数对话框同一语义）。
+   */
+  function startAxesImport() {
+    if (openImportDialog === null) {
+      return fail(
+        '导入轴网不可用：当前宿主没有注入对话框能力（需要 api.openDialogShell / api.openDialog）',
+      )
+    }
+    let dialog = null
+    try {
+      dialog = openImportDialog()
+    } catch (error) {
+      return fail(
+        `导入轴网窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    if (dialog === null || dialog === undefined) {
+      return fail('导入轴网窗口打不开：当前宿主没有对话框能力')
+    }
+    lastCommandId = AXES_IMPORT_COMMAND_ID
+    append('info', '已打开导入轴网窗口')
+    return {
+      ok: true,
+      executed: true,
+      output: '已打开导入轴网窗口',
+      data: { commandId: AXES_IMPORT_COMMAND_ID },
+    }
+  }
+
   /* ─────────────────────── AXD ─────────────────────── */
 
   function showAxdPrompt() {
@@ -718,6 +797,9 @@ export function createStructCommandProvider(options = {}) {
     const raw = typeof request?.text === 'string' ? request.text.trim() : ''
     const first = raw === '' ? '' : raw.split(/\s+/u)[0]
     return (
+      resolveAxesImportCommandId(first) ??
+      resolveAxesImportCommandId(request?.commandId) ??
+      resolveAxesImportCommandId(request?.parse?.command?.value) ??
       resolveAxisCommandId(first) ??
       resolveAxisCommandId(request?.commandId) ??
       resolveAxisCommandId(request?.parse?.command?.value)
@@ -725,6 +807,7 @@ export function createStructCommandProvider(options = {}) {
   }
 
   function startCommand(commandId) {
+    if (commandId === AXES_IMPORT_COMMAND_ID) return startAxesImport()
     if (commandId === 'AXD') return startAxd()
     if (commandId === 'AXLS') return listAxisCommand()
     if (axisDrawModeOf(commandId) === null) {
@@ -743,7 +826,7 @@ export function createStructCommandProvider(options = {}) {
     if (pendingAxd !== null) return feedAxd(text)
     if (text === '') {
       if (lastCommandId === null) {
-        return fail('输入命令：AX / AXP / AXA / AXD / AXLS，或输入 ? 查看帮助')
+        return fail('输入命令：AX / AXP / AXA / AXD / AXLS / AXIMP，或输入 ? 查看帮助')
       }
       return startCommand(lastCommandId)
     }
@@ -846,7 +929,7 @@ export function createStructCommandProvider(options = {}) {
         keymapText !== ''
           ? `${keymapText} · 坐标 x,y / @dx,dy / 距离<角度`
           : '坐标 x,y / @dx,dy / 距离<角度 · Enter 完成 · Esc 取消',
-      placeholder: 'AX / AXP / AXA / AXD / AXLS',
+      placeholder: 'AX / AXP / AXA / AXD / AXLS / AXIMP',
       chips: [
         { label: '完成', action: 'finish' },
         { label: '取消', action: 'cancel' },

@@ -1,0 +1,35 @@
+演示服务 PID=1657419（端口 5936，数据 /tmp/axes-import-data，DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5936
+演示服务已启动：http://127.0.0.1:5936/
+PASS A0 演示服务启动（BIO_PROFILE=struct + DRAFT_MODULE）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 导入前轴线为 0 条：{"ok":true,"axes":[],"nextAxisId":1,"issues":[]}
+PASS B1 页面外壳 + 功能区装配完成（含导入轴网按钮）
+PASS B2 Ribbon 按钮文字是「导入轴网」：导入轴网
+PASS B3 点击命令打开「导入轴网」对话框
+PASS C1 文件信息：DXF · 5 个图元：DXF · 5 个图元 · 图层 3
+PASS C2 单位建议来自 $INSUNITS=4（mm→0.001）：图纸 $INSUNITS=4，建议 unitScale=0.001
+PASS C3 默认全选：预览将创建 4 条轴线：将创建 4 条轴线 / 跳过 1 个图元
+PASS C4 只勾 AXIS：将创建 4 条：将创建 4 条轴线 / 跳过 1 个图元
+PASS C5 只勾 AXIS：跳过 1 个（TEXT）：跳过明细：文字 1
+PASS D1 POST /api/struct/axes/import 返回 200：{"ok":true,"created":4,"ids":[1,2,3,4],"skipped":{"total":1,"byKind":{"text":1},"byReason":{"layer-not-selected":1},"reasons":[{"code":"layer-not-selected","count":1,"layers":["TEXT"],"rawTypes":["TEXT"],"message":"1 个图元因图层未选中被跳过。"}]},"warnings":["1 个图元因图层未选中被跳过。"],"nextAxisId":5}
+PASS D2 响应 created=4：4
+PASS D3 响应 ids 有 4 个：[1,2,3,4]
+PASS D4 跳过报告含 text×1：{"total":1,"byKind":{"text":1},"byReason":{"layer-not-selected":1},"reasons":[{"code":"layer-not-selected","count":1,"layers":["TEXT"],"rawTypes":["TEXT"],"message":"1 个图元因图层未选中被跳过。"}]}
+PASS D5 跳过原因写明 TEXT（图层未选中）：[{"code":"layer-not-selected","count":1,"layers":["TEXT"],"rawTypes":["TEXT"],"message":"1 个图元因图层未选中被跳过。"}]
+PASS D6 导入成功后对话框关闭
+PASS E1 GET /api/struct/axes 新增 4 条：4
+PASS E2 轴线里 line×2：{"line":2,"arc":2}
+PASS E3 轴线里 arc×2（ARC + CIRCLE 整圆弧表示）：{"line":2,"arc":2}
+PASS E4 CIRCLE → 整圆弧：500 mm → radius=0.5 m、endAngle=2π：{"kind":"arc","center":[3,3,0],"normal":[0,0,1],"radius":0.5,"startAngle":0,"endAngle":6.283185307179586}
+PASS E5 window.__structAxes().count=4：4
+PASS E6 导入后轴线真的进了 three 批次：segments=512
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-import.png
+PASS F1 POST /api/struct/undo 成功：{"ok":true,"direction":"undo","label":"导入轴网（axes-import-fixture.dxf）","origin":"workbench","document":{"guid":"35YNNNghrDjvX8Q0q$C98O","name":"门式刚架"},"members":4,"scope":"edit","canUndo":false,"canRed
+PASS F2 一次 undo 后轴线回到 0（整批一条撤销步）：0
+PASS F3 window.__structAxes().count=0（叠加层随状态刷新）
+PASS G1 0 pageerror
+PASS G2 0 非预期 console error
+
+结果：28/28 PASS
+ALL_OK
