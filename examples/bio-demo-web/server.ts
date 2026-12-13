@@ -378,6 +378,12 @@ import {
   transformRequest,
 } from './src/struct-edit.ts'
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
+import {
+  axesAppendRequest,
+  axesListRequest,
+  axesRemoveRequest,
+  axesUpdateRequest,
+} from './src/struct-axes-api.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
@@ -7810,6 +7816,132 @@ async function handleRequest(
             ? jointResult.status
             : 400
         json(response, status, jointResult)
+        return
+      }
+    }
+
+    // ── 一等轴线对象（ADR-0070 M1）──────────────────────────────────
+    //
+    //   GET    /api/struct/axes        → { ok:true, axes, nextAxisId, issues }
+    //   POST   /api/struct/axes        { axes:[{ name?, curve, visible? }, …] } 批量追加
+    //   PATCH  /api/struct/axes/:id    { name?, curve?, visible? }               改一条
+    //   DELETE /api/struct/axes/:id                                              删一条
+    //
+    // 与构件 / 结点端点同一套约定：写操作走工作台 `edit()`（可撤销 / 发
+    // `struct/document-changed` / 与求解互斥），锁定态 409，求解中拒绝，
+    // 成功后 `recordEditRequest` 压一步撤销；判定与响应体在
+    // `src/struct-axes-api.ts`（纯函数，可直接测）。批量追加在 store 事务里
+    // 合成**一条**撤销步；PATCH / DELETE 各一条。内容级失败用 422 + 稳定码
+    // （`axis-curve-invalid` / `axis-id-mismatch` / `axis-patch-empty` …）。
+    {
+      const axisIdMatch = /^\/api\/struct\/axes(?:\/([^/]+))?$/.exec(url.pathname)
+      if (axisIdMatch !== null) {
+        if (!capabilities.structAnalysis) {
+          json(response, 503, {
+            error: {
+              code: 'capability-missing',
+              message:
+                `当前 profile（${profileId}）没有装配结构工作台` +
+                '（bio-plugin-struct-workbench），无法读写轴线。',
+              field: 'document',
+            },
+          })
+          return
+        }
+        const method = request.method ?? 'GET'
+        const collection = axisIdMatch[1] === undefined
+        const readOnly = method === 'GET' && collection
+        if (!readOnly && method !== 'POST' && method !== 'PATCH' && method !== 'DELETE') {
+          json(response, 405, {
+            error: {
+              code: 'method-not-allowed',
+              message: `${url.pathname} 不接受 ${method}；可用 GET / POST / PATCH / DELETE。`,
+              field: 'method',
+            },
+          })
+          return
+        }
+        if (collection && method !== 'GET' && method !== 'POST') {
+          json(response, 405, {
+            error: {
+              code: 'method-not-allowed',
+              message: `${method} /api/struct/axes 不受支持：清单用 GET、批量追加用 POST；` +
+                '改 / 删单条走 /api/struct/axes/:id。',
+              field: 'method',
+            },
+          })
+          return
+        }
+        if (!collection && method === 'POST') {
+          json(response, 405, {
+            error: {
+              code: 'method-not-allowed',
+              message: '/api/struct/axes/:id 只接受 PATCH / DELETE（批量追加用 POST /api/struct/axes）。',
+              field: 'method',
+            },
+          })
+          return
+        }
+        if (!collection && method === 'GET') {
+          json(response, 405, {
+            error: {
+              code: 'method-not-allowed',
+              message: '/api/struct/axes/:id 只接受 PATCH / DELETE（清单用 GET /api/struct/axes）。',
+              field: 'method',
+            },
+          })
+          return
+        }
+        if (!readOnly && respondModelLocked(response, documentSession, '编辑轴线', 409)) return
+        if (!readOnly && respondSolveInProgress(response, '编辑轴线')) return
+        let payload: unknown = {}
+        if (method === 'POST' || method === 'PATCH') {
+          const body = await readBody(request)
+          try {
+            payload = body ? JSON.parse(body) : {}
+          } catch {
+            json(response, 400, {
+              error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+            })
+            return
+          }
+        }
+        const service = host.ctx.structAnalysis
+        // 撤销点要记**操作前**的文档：必须在端点写入之前读。
+        const previous = readOnly ? undefined : readWorkbenchDocument(host.ctx)
+        const axisResult = readOnly
+          ? axesListRequest(service)
+          : collection
+            ? axesAppendRequest(service, payload)
+            : (() => {
+                const rawId = axisIdMatch[1] ?? ''
+                const id = Number(rawId)
+                if (!Number.isInteger(id) || id <= 0) {
+                  return {
+                    ok: false as const,
+                    issues: [
+                      {
+                        code: 'axis-id-invalid',
+                        message: `路径里的轴线 id ${JSON.stringify(rawId)} 不是正整数。`,
+                        field: 'id',
+                        severity: 'error' as const,
+                      },
+                    ],
+                  }
+                }
+                return method === 'PATCH'
+                  ? axesUpdateRequest(service, id, payload)
+                  : axesRemoveRequest(service, id)
+              })()
+        if (!readOnly) {
+          recordEditRequest(documentSession, url.pathname, payload, previous, axisResult.ok)
+        }
+        const status = axisResult.ok
+          ? 200
+          : 'status' in axisResult && axisResult.status !== undefined
+            ? axisResult.status
+            : 400
+        json(response, status, axisResult)
         return
       }
     }

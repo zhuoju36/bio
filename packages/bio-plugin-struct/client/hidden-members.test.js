@@ -138,6 +138,8 @@ test('store：整类隐藏后把该类已选对象移出选择，并广播可见
     assert.ok(events.length >= 1)
     assert.deepEqual(store.visibilitySnapshot(), {
       hiddenMembers: [1, 2],
+      hiddenAxes: [],
+      showAxes: true,
       showNodes: true,
       displayMode: 'hidden',
       surfaceDisplayMode: 'wire',

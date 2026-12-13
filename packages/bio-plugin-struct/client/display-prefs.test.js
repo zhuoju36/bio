@@ -88,6 +88,42 @@ test('显示偏好：端部释放开关 showReleases 默认关、可持久化（
   assert.ok(written.includes('"showReleases":true'), written)
 })
 
+test('显示偏好：轴线全局开关 showAxes 默认开、可持久化、坏值回落（ADR-0070 M1）', () => {
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.showAxes, true)
+  assert.equal(normalizeDisplaySettings({ showAxes: false }).showAxes, false)
+  for (const bad of ['false', 0, null, {}, undefined]) {
+    // undefined 在 JSON 里等于没写：默认开。
+    assert.equal(normalizeDisplaySettings({ showAxes: bad }).showAxes, true)
+  }
+
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, showAxes: false })
+  assert.equal(persistence.load().showAxes, false, '刷新后保持关闭')
+  const written = String(storage.raw.get('bio-plugin-struct.display.v1'))
+  assert.ok(written.includes('"showAxes":false'), written)
+})
+
+test('store.setShowAxes：默认开、同值不 emit、写 localStorage 偏好', () => {
+  const original = store.showAxes
+  let events = 0
+  const unsubscribe = store.subscribe(() => {
+    events += 1
+  })
+  try {
+    if (original !== true) store.setShowAxes(true)
+    events = 0
+    assert.equal(store.setShowAxes(true), false, '同值不 emit')
+    assert.equal(events, 0)
+    assert.equal(store.setShowAxes(false), true)
+    assert.equal(store.showAxes, false)
+    assert.equal(events, 1)
+  } finally {
+    store.setShowAxes(original)
+    unsubscribe()
+  }
+})
+
 test('store.setColorMode：白名单、同值 / 非法值不 emit、旧开关等价委托', () => {
   const original = store.colorMode
   let events = 0

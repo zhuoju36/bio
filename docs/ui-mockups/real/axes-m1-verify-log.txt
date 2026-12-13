@@ -1,0 +1,43 @@
+演示服务 PID=1555726（端口 5931，数据 /tmp/axes-m1-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5931
+演示服务已启动：http://127.0.0.1:5931/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 POST /api/struct/axes 批量追加 3 条：{"ok":true,"createdIds":[1,2,3],"axes":[{"id":1,"name":"A1","curve":{"kind":"line","start":[0,0,3.5],"end":[6,0,3.5]}},{"id":2,"name":"A2","curve":{"kind":"arc","center":[3,0,1.5],"normal":[0,1,0],"radius":1.5,"startAngle":0,"endAngle":3.141592653589793}},{"id":3,"name":"A3","curve":{"kind":"nurbs-c
+PASS A3 服务端按水位线分配 id [1,2,3]：[1,2,3]
+PASS A4 nextAxisId 推进到 4：4
+PASS A5 GET /api/struct/axes 返回 3 条：{"ok":true,"axes":[{"id":1,"name":"A1","curve":{"kind":"line","start":[0,0,3.5],"end":[6,0,3.5]}},{"id":2,"name":"A2","curve":{"kind":"arc","center":[3,0,1.5],"normal":[0,1,0],"radius":1.5,"startAngle
+PASS A6 axesGeometry 按 id 升序：1,2,3
+PASS A7 每条轴线采样点 ≤256：1:2 2:256 3:256
+PASS A8 圆弧 / NURBS 采样到上限 256：256 / 256
+PASS A9 页面外壳 + 功能区 + 视口加载完成
+PASS B1 诊断钩子 count=3：3
+PASS B2 sampleCount>0：514
+PASS B3 轴线真的进了 three 批次：segments=511
+PASS B4 ids=[1,2,3]：[1,2,3]
+PASS B5 全局开关默认开：true
+PASS C1 命令标题是纯名称「轴线」
+PASS C2 默认勾选
+PASS C3 全局关闭后 count 仍 3（只是不画）：3
+PASS C4 全局关闭后 sampleCount 不变：514
+PASS C5 全局关闭后 drawn=false
+PASS C6 关闭后未勾选
+PASS C7 再点恢复绘制（drawn=true）
+PASS D0 隐藏框架/结点（只留轴线，避免遮挡误选）
+PASS D1 轴线 1 有屏幕采样点：2
+PASS D2 selected=[1] 且构件/结点选择为空：{"axes":[1],"members":[],"nodes":[]}
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-m1.png
+PASS E1 PATCH visible=false 成功：{"ok":true,"axis":{"id":1,"name":"A1","curve":{"kind":"line","start":[0,0,3.5],"end":[6,0,3.5]},"visible":false},"issues":[]}
+PASS E2 响应里的轴线 visible=false
+PASS E3 逐轴隐藏后 count 仍 3：3
+PASS E4 已隐藏的轴线不在绘制集合里：[2,3]
+PASS E5 隐藏的轴线不可拾取（再点同一位置不选中）：{"axes":[],"members":[],"nodes":[]}
+PASS F1 轴线 2/3 有屏幕采样点：12
+PASS F2 selected=[2,3]：[2,3]
+PASS F3 框选轴线不混入构件/结点：{"axes":[2,3],"members":[],"nodes":[]}
+截图（框选后）：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-m1.png
+PASS G1 0 pageerror
+PASS G2 0 非预期 console error
+
+汇总：35/35 通过；退出码 0
+ALL_OK

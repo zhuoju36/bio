@@ -62,6 +62,7 @@ function createStore(initial = {}) {
     showLabels: false,
     showSupports: false,
     showGrid: true,
+    showAxes: true,
     showNodes: true,
     showNodeLocalAxes: false,
     showFrameLocalAxes: false,
@@ -73,6 +74,9 @@ function createStore(initial = {}) {
     // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
     selectedMembers: [],
     hiddenMemberIds: new Set(),
+    // ADR-0070 M1：轴线选择 / 视图隐藏 / 全局开关。
+    selectedAxisIds: [],
+    hiddenAxisIds: new Set(),
     ...initial,
   }
   const calls = []
@@ -133,6 +137,30 @@ function createStore(initial = {}) {
     },
     get hiddenMemberIds() {
       return values.hiddenMemberIds
+    },
+    get showAxes() {
+      return values.showAxes
+    },
+    get selectedAxisIds() {
+      return values.selectedAxisIds
+    },
+    get hiddenAxisIds() {
+      return values.hiddenAxisIds
+    },
+    setShowAxes(value) {
+      calls.push(`setShowAxes:${String(value)}`)
+      values.showAxes = Boolean(value)
+    },
+    /** 轴线视图隐藏集合：与真实 store 一样收敛成 `Set<number>`。 */
+    setHiddenAxes(ids) {
+      const next = new Set(ids)
+      calls.push(`setHiddenAxes:${[...next].sort((a, b) => a - b).join(',')}`)
+      values.hiddenAxisIds = next
+    },
+    /** 选中轴线（与 store 一样先清掉构件选择）。 */
+    selectAxes(ids) {
+      values.selectedAxisIds = [...ids]
+      values.selectedMembers = []
     },
     /** 选中构件（命令的 enable/run 都现读它）。 */
     selectMembers(ids) {
@@ -334,6 +362,9 @@ const EXPECTED = [
   ['struct.view.labels', 'display', 10],
   ['struct.view.supports', 'display', 11],
   ['struct.view.grid', 'display', 12],
+  // ADR-0070 M1：轴线全局开关，排在网格之后（order 9 只用于视觉前置，
+  // 这里按注册顺序列；组序仍由组内最小 order 决定）。
+  ['struct.view.axes', 'display', 9],
   ['struct.view.hide-selected', 'display', 13],
   ['struct.view.show-selected', 'display', 14],
   ['struct.view.show-all', 'display', 15],
@@ -365,7 +396,7 @@ const ACTION_COMMAND_IDS = new Set([
 test('视图页命令 + 对象页视图组 + 工作平面：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 16)
+  assert.equal(viewCommands.length, 17)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -619,6 +650,8 @@ const TOGGLES = [
   ['struct.view.labels', 'showLabels', 'setShowLabels', 'struct.view.showLabels', '标签', false],
   ['struct.view.supports', 'showSupports', 'setShowSupports', 'struct.view.showSupports', '支座', false],
   ['struct.view.grid', 'showGrid', 'setShowGrid', 'struct.view.grid', '网格', true],
+  // ADR-0070 M1：轴线全局开关（本地偏好；逐轴 visible 是文档字段）。
+  ['struct.view.axes', 'showAxes', 'setShowAxes', 'struct.view.axes', '轴线', true],
 ]
 
 for (const [id, key, method, labelKey, noun, initial] of TOGGLES) {
@@ -736,8 +769,62 @@ test('show-all：清空隐藏集合；没有隐藏项时禁用并说明原因', 
   const noHidden = byId(none.commands, 'struct.view.show-all')
   assert.equal(noHidden.enabled(), false)
   assert.equal(noHidden.disabledReason(), zh('struct.view.showAll.why'))
-  assert.equal(noHidden.run(), '没有已隐藏的构件')
+  assert.equal(noHidden.run(), zh('struct.view.showAll.why'))
   assert.deepEqual(none.store.calls, [])
+})
+
+test('轴线：hide/show-selected 走**视图状态**（hiddenAxisIds），不写文档 visible', () => {
+  const hidden = build({ selectedAxisIds: [2, 5] })
+  const hide = byId(hidden.commands, 'struct.view.hide-selected')
+  assert.equal(hide.enabled(), true)
+  assert.equal(hide.run(), zh('struct.view.hideAxes.done', { count: 2 }))
+  assert.deepEqual(hidden.store.calls, ['setHiddenAxes:2,5'], '不调 setHiddenMembers')
+  assert.deepEqual([...hidden.store.hiddenAxisIds].sort((a, b) => a - b), [2, 5])
+
+  const shown = build({ selectedAxisIds: [1, 3], hiddenAxisIds: new Set([1]) })
+  const show = byId(shown.commands, 'struct.view.show-selected')
+  assert.equal(show.enabled(), true)
+  assert.equal(show.run(), zh('struct.view.showAxes.done', { count: 1 }))
+  assert.deepEqual(shown.store.calls, ['setHiddenAxes:'])
+  assert.equal(shown.store.hiddenAxisIds.size, 0)
+
+  const already = build({ selectedAxisIds: [4], hiddenAxisIds: new Set([4]) })
+  const alreadyHide = byId(already.commands, 'struct.view.hide-selected')
+  assert.equal(alreadyHide.enabled(), false)
+  assert.equal(alreadyHide.disabledReason(), zh('struct.view.hideAxes.why'))
+  assert.equal(alreadyHide.run(), zh('struct.view.hideAxes.why'))
+
+  const none = build({ selectedAxisIds: [4] })
+  const noneShow = byId(none.commands, 'struct.view.show-selected')
+  assert.equal(noneShow.enabled(), false)
+  assert.equal(noneShow.disabledReason(), zh('struct.view.showAxes.why'))
+  assert.equal(noneShow.run(), zh('struct.view.showAxes.why'))
+})
+
+test('show-all：同时清构件与轴线的视图隐藏集合', () => {
+  const { store, reports, commands } = build({
+    hiddenMemberIds: new Set([2]),
+    hiddenAxisIds: new Set([1, 3]),
+  })
+  const command = byId(commands, 'struct.view.show-all')
+  assert.equal(command.enabled(), true)
+  assert.equal(
+    command.run(),
+    [zh('struct.view.showAll.done', { count: 1 }), zh('struct.view.showAll.axesDone', { count: 2 })].join(
+      '；',
+    ),
+  )
+  assert.deepEqual(store.calls, ['setHiddenMembers:', 'setHiddenAxes:'])
+  assert.equal(store.hiddenMemberIds.size, 0)
+  assert.equal(store.hiddenAxisIds.size, 0)
+  assert.equal(reports.length, 1)
+
+  // 只隐藏了轴线：enable 也要为真（旧实现只看 hiddenMemberIds 会禁用）。
+  const axisOnly = build({ hiddenAxisIds: new Set([7]) })
+  const only = byId(axisOnly.commands, 'struct.view.show-all')
+  assert.equal(only.enabled(), true)
+  assert.equal(only.run(), zh('struct.view.showAll.axesDone', { count: 1 }))
+  assert.deepEqual(axisOnly.store.calls, ['setHiddenAxes:'])
 })
 
 test('显示/隐藏命令：enabled 现读 store（重新生成后状态跟着变）', () => {
@@ -916,7 +1003,7 @@ test('局部轴（P361）：四个开关独立、勾选态现读 store、回执�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 35 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 36 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -926,11 +1013,11 @@ test('注册器：首次 sync 注册 35 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 35)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 35)
+  assert.equal(api.registered.size, 36)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 36)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 35, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 36, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -968,11 +1055,11 @@ test('注册器：勾选态变化只 refresh（不重注册），按钮集合不
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(35), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(36), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 35)
+  assert.equal(api.registered.size, 36)
 
   registrar.dispose()
 })
@@ -988,7 +1075,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(35), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(36), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -1013,7 +1100,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(35), [])
+  assert.deepEqual(api.calls.slice(36), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -1032,17 +1119,17 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '16 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /16 条/)
+  assert.equal(warnings.length, 1, '17 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /17 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 35, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 36, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 16, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 17, 'dispose 不能误删骨架占位的命令')
 })
 
 test('注册器：只冲突一部分时，其余命令照常注册（失败不拖垮整体）', () => {
@@ -1057,7 +1144,7 @@ test('注册器：只冲突一部分时，其余命令照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 35)
+  assert.equal(api.registered.size, 36)
   assert.equal(api.registered.get('struct.view.labels').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()

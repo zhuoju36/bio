@@ -64,6 +64,10 @@ import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
 import { serializeTimeHistories } from './time-history.ts'
 import type { SerializedTimeHistories } from './time-history.ts'
+import {
+  axesGeometryOf,
+} from './struct-axes-api.ts'
+import type { StructAxisGeometry } from './struct-axes-api.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
 import {
   readWorkbenchDerivationOf,
@@ -289,6 +293,16 @@ export interface StructSnapshot {
    * 不必在浏览器里再算一遍。`undefined` = 没有文档（不是"没有截面"）。
    */
   readonly sectionSummaries?: readonly SectionSummary[]
+  /**
+   * 当前文档的**轴线渲染采样**（ADR-0070 M1）。
+   *
+   * 视口不重复实现曲线采样：这里由 `bio-geo` 的 `sampleCurveShape` 统一产出
+   * `{ id, visible, closed, points }`，按 id 升序、每条最多 256 点。客户端只
+   * 把相邻点连成线段（`closed` 时补最后一段）。
+   *
+   * `undefined` = 没有文档（不是"没有轴线"）；`[]` = 读了、文档里没有轴线。
+   */
+  readonly axesGeometry?: readonly StructAxisGeometry[]
 }
 
 /** 把任意异常折成可显示的一行文本。 */
@@ -507,6 +521,19 @@ export function buildStructSnapshot(
   const derive =
     options.derive ?? (derivationKey === undefined ? undefined : readWorkbenchDerivationOf(service))
 
+  /**
+   * 轴线采样：只在**有文档**时产出。坏轴线由 `axesGeometryOf` 跳过（一条坏
+   * 曲线不能让整份快照 500）；采样实现见 `struct-axes-api.ts`。
+   */
+  let axesGeometry: readonly StructAxisGeometry[] | undefined
+  if (document !== null) {
+    try {
+      axesGeometry = axesGeometryOf(document)
+    } catch {
+      axesGeometry = undefined
+    }
+  }
+
   let documentIssues: readonly DocumentIssue[] | undefined
   try {
     documentIssues = serializeDocumentIssues(service.documentIssues())
@@ -622,6 +649,7 @@ export function buildStructSnapshot(
     documentError,
     documentIssues,
     ...(document === null ? {} : { sectionSummaries: definitionSummariesOf(document).sectionSummaries }),
+    ...(axesGeometry === undefined ? {} : { axesGeometry }),
     warnings,
     analysisBlocked,
     ...(memberToElements === undefined ? {} : { memberToElements }),

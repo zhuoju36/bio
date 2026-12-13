@@ -27,6 +27,9 @@ function reset() {
   store.selectedNodes = []
   store.selectedLink = null
   store.selectedSupport = null
+  store.selectedAxisIds = []
+  store.hiddenAxisIds = new Set()
+  store.axesGeometry = null
   store.selection = null
   store.selectionRef = null
 }
@@ -155,9 +158,89 @@ test('selectLink：连接占据主选中、清空构件/结点集合，并随广
       members: [],
       nodes: [],
       links: [12],
+      axes: [],
       primary: { kind: 'link', id: 12 },
     },
   ])
+})
+
+test('selectAxes：单/多选轴线，与构件/结点/连接互斥，坏 id 过滤', () => {
+  reset()
+  store.selectMany({ members: [2], nodes: [7] }, { mode: 'replace' })
+  store.selectLink(12)
+  assert.equal(store.selectedLink, 12)
+
+  assert.equal(store.selectAxes([3, 0, Number.NaN, 3.5], { mode: 'replace' }), true)
+  assert.deepEqual(store.selectedAxisIds, [3], '坏 id 被丢弃、重复只留一次')
+  assert.deepEqual(store.selectedMembers, [])
+  assert.deepEqual(store.selectedNodes, [])
+  assert.equal(store.selectedLink, null)
+  assert.equal(store.selection, null)
+  assert.deepEqual(store.selectionRef, { kind: 'axis', id: 3 })
+
+  // 追加 / 切换两种模式走同一份 mergeSelectionIds。
+  store.selectAxes([5], { mode: 'add' })
+  assert.deepEqual(store.selectedAxisIds, [3, 5])
+  assert.deepEqual(store.selectionRef, { kind: 'axis', id: 5 })
+  store.selectAxes([3], { mode: 'toggle' })
+  assert.deepEqual(store.selectedAxisIds, [5])
+
+  // 再选构件：轴线选择被清空（另一个方向）。
+  store.select({ kind: 'member', id: 8 })
+  assert.deepEqual(store.selectedAxisIds, [])
+  assert.deepEqual(store.selectedMembers, [8])
+})
+
+test('pruneAxesSelectionForVisibility：逐轴 visible=false / 视图隐藏移出选择', () => {
+  reset()
+  store.axesGeometry = [
+    { id: 1, visible: true, closed: false, points: [[0, 0, 0], [1, 0, 0]] },
+    { id: 2, visible: false, closed: false, points: [[0, 0, 0], [2, 0, 0]] },
+    { id: 3, visible: true, closed: false, points: [[0, 0, 0], [3, 0, 0]] },
+  ]
+  store.selectAxes([1, 2, 3], { mode: 'replace' })
+  store.hiddenAxisIds = new Set([3])
+  assert.equal(store.pruneAxesSelectionForVisibility(), true)
+  assert.deepEqual(store.selectedAxisIds, [1], '2 文档不可见、3 视图隐藏')
+  assert.deepEqual(store.selectionRef, { kind: 'axis', id: 1 })
+
+  store.hiddenAxisIds = new Set([1])
+  assert.equal(store.pruneAxesSelectionForVisibility(), true)
+  assert.deepEqual(store.selectedAxisIds, [])
+  assert.equal(store.selectionRef, null)
+
+  // 快照没到（null）= 不知道，不能把选择裁光。
+  store.axesGeometry = null
+  store.selectAxes([1], { mode: 'replace' })
+  assert.equal(store.pruneAxesSelectionForVisibility(), false)
+  assert.deepEqual(store.selectedAxisIds, [1])
+  store.axesGeometry = null
+  store.hiddenAxisIds = new Set()
+})
+
+test('setHiddenAxes / setShowAxes：视图状态写入与同值不 emit', () => {
+  reset()
+  let events = 0
+  const off = store.subscribe(() => {
+    events += 1
+  })
+  try {
+    assert.equal(store.setHiddenAxes([2, 2, 0]), true)
+    assert.deepEqual([...store.hiddenAxisIds], [2])
+    assert.equal(events >= 1, true)
+    const after = events
+    assert.equal(store.setHiddenAxes([2]), false, '同集合不 emit')
+    assert.equal(events, after)
+
+    const original = store.showAxes
+    if (original !== false) assert.equal(store.setShowAxes(false), true)
+    assert.equal(store.showAxes, false)
+    assert.equal(store.setShowAxes(false), false)
+    store.setShowAxes(original)
+  } finally {
+    store.setHiddenAxes([])
+    off()
+  }
 })
 
 test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包事件', () => {
@@ -172,6 +255,7 @@ test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包�
       members: [2, 4],
       nodes: [9],
       links: [],
+      axes: [],
       primary: { kind: 'member', id: 4 },
     },
   ])
@@ -235,6 +319,7 @@ test('广播结点：工作台据此更新主选中（支座没有独立广播�
       members: [],
       nodes: [7],
       links: [],
+      axes: [],
       primary: { kind: 'node', id: 7 },
     },
   ])
