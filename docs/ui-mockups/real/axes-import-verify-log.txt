@@ -1,4 +1,4 @@
-演示服务 PID=1657419（端口 5936，数据 /tmp/axes-import-data，DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
+演示服务 PID=1668002（端口 5936，数据 /tmp/axes-import-data，DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5936
 演示服务已启动：http://127.0.0.1:5936/
 PASS A0 演示服务启动（BIO_PROFILE=struct + DRAFT_MODULE）
@@ -25,7 +25,7 @@ PASS E4 CIRCLE → 整圆弧：500 mm → radius=0.5 m、endAngle=2π：{"kind":
 PASS E5 window.__structAxes().count=4：4
 PASS E6 导入后轴线真的进了 three 批次：segments=512
 截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-import.png
-PASS F1 POST /api/struct/undo 成功：{"ok":true,"direction":"undo","label":"导入轴网（axes-import-fixture.dxf）","origin":"workbench","document":{"guid":"35YNNNghrDjvX8Q0q$C98O","name":"门式刚架"},"members":4,"scope":"edit","canUndo":false,"canRed
+PASS F1 POST /api/struct/undo 成功：{"ok":true,"direction":"undo","label":"导入轴网（axes-import-fixture.dxf）","origin":"workbench","document":{"guid":"3zBhB4Ibz1khl4zie8o17Y","name":"门式刚架"},"members":4,"scope":"edit","canUndo":false,"canRed
 PASS F2 一次 undo 后轴线回到 0（整批一条撤销步）：0
 PASS F3 window.__structAxes().count=0（叠加层随状态刷新）
 PASS G1 0 pageerror
