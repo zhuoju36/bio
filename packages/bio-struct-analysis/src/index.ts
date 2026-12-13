@@ -43,6 +43,7 @@ export * from './element-forces.ts'
 export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
+export * from './axis.ts'
 export { documentV8FromCoordinates } from './construct-document-v8.ts'
 export type {
   CoordinateMemberV8,
