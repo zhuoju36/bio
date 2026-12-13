@@ -1,0 +1,48 @@
+# 统一选择服务（`selection.v1`）
+
+> 状态：**实施中**（2026-12-13）。跨插件只读契约：二维制图 / 三维建模 / 结构设计
+> 各自发布自己的"用户当前选择"，AI 助手统一消费。**不 import 对方插件**，只经
+> `PluginServices`（`api.services`，见 `packages/bio-ui/src/plugin-services.ts`）。
+
+## 服务 id 与形状
+
+```
+id: 'selection.v1'
+value: {
+  get(): SelectionSnapshot | null
+  subscribe(listener: (snapshot: SelectionSnapshot | null) => void): () => void
+}
+```
+
+`SelectionSnapshot`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `domain` | `'2d' \| '3d' \| 'struct'` | 来源专业 |
+| `revision` | `number` | 每次快照变化 +1（单调递增） |
+| `count` | `number` | 选中数量（与 `ids.length` 一致） |
+| `ids` | `(string \| number)[]` | 选中 id（≤ 500，超出截断并置 `truncated: true`） |
+| `items` | `{ id, kind?, label? }[]` | 前 50 条可读摘要（`label` 是"梁#2""矩形#3"这类一句话） |
+| `faces` | `{ bodyId, faceIds: number[] }[]` | 仅 3D：B-rep 面级选择；没有则 `[]` |
+| `summary` | `string` | 一行中文，AI 可直接引用；无选择时 `'未选中任何对象'` |
+| `truncated` | `boolean?` | id 列表被截断时为 true |
+
+## 生产者义务（2D / 3D / 结构）
+
+1. `apply(api)` 里 `api.services?.provide('selection.v1', service)`；旧宿主没有 `services` 时 `api.notify` 一次可读降级，**不发布空壳**
+2. 订阅自己领域的选择变化（2D：`bio:draft-state-change`；3D：`geoSession.subscribe` + `solidSession.subscribe`；结构：`store.subscribe`），变化时向订阅方 `emit` 新快照（同值不重复通知）
+3. `get()` 永不抛错；没有选择返回 `{count:0, ids:[], items:[], faces:[], summary:'未选中任何对象'}`，**不返回 null**（null 只表示"服务未就绪"）
+4. 插件卸载时退订并 `dispose` 服务
+5. 不轮询；`items.label` 只做简短可读，不塞完整几何
+
+## 消费者义务（AI 助手）
+
+1. `getSelection()` 优先读 `api.services?.get('selection.v1')?.get()`；没有服务时退回旧全局 `__structSelection`
+2. 动态上下文用 `summary` 与 `items[].label`（数量 > 0 才显示）；不编造选择
+3. 工具（`*.get_selection`）与上下文读同一份快照语义
+
+## 验收
+
+- 三个专业各自发布、`get()`/`subscribe` 语义、卸载清理（单测）
+- AI 上下文在有选择时出现"当前选择：… "行；无服务时行为与基线一致（单测）
+- 真机：2D 选图元 / 3D 选体 / 结构选构件后，AI 上下文能读出对应摘要
