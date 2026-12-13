@@ -1,0 +1,18 @@
+PASS A0 打开 portal-frame  200
+PASS A1 造 2 条轴线（1 条隐藏）  [1,2]
+生成对话框：{"paths":1,"legend":"X 3 跨 × Y 2 跨 · 3 层 · 参照：1 条轴线","counts":"将生成：48 节点 / 87 构件 / 12 支座 / 0 面"}
+PASS B1 轴线参照只画可见的 1 条  1
+PASS B2 图例「参照：1 条轴线」  X 3 跨 × Y 2 跨 · 3 层 · 参照：1 条轴线
+PASS B3 节点/构件计数不含轴线字样  将生成：48 节点 / 87 构件 / 12 支座 / 0 面
+PASS C1 编辑轴网列出 A1/A2  {"hasA1":true,"hasA2":true}
+PASS C2 直线轴线进入 AX 命令态  "AX"
+PASS D1 axis_list count=2  2
+PASS D2 axis_create 创建 1 条  [3]
+PASS D3 创建后 count=3  3
+PASS D4 axis_update 改名落库  "AI-L2"
+PASS D5 空 patch 被拒绝  patch 不能为空：至少给 name / curve / visible 之一。
+PASS D6 axis_delete 删除后剩 2  {"ok":true,"removedId":3,"remaining":2,"remainingIds":[1,2]}
+PASS E1 GET 轴线回到 2 条  2
+PASS F1 0 pageerror  
+PASS F2 0 非预期 console error  
+ALL_OK
