@@ -120,18 +120,19 @@ function createFakeFetch(handler) {
   return { fetchImpl, requests }
 }
 
-test('commands()：5 条命令的 id/别名/步骤/选项来自同一张表', () => {
+test('commands()：6 条命令（含 AXIMP）的 id/别名/步骤/选项来自同一张表', () => {
   const provider = createStructCommandProvider({ viewportOf: () => null })
   const commands = provider.commands()
   assert.equal(provider.id, STRUCT_COMMAND_PROVIDER_ID)
   assert.equal(provider.label, '结构')
   assert.deepEqual(
     commands.map((command) => command.id),
-    ['AX', 'AXP', 'AXA', 'AXD', 'AXLS'],
+    ['AX', 'AXP', 'AXA', 'AXD', 'AXLS', 'AXIMP'],
   )
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.deepEqual(byId.get('AX').aliases, ['axis'])
   assert.deepEqual(byId.get('AXD').aliases, ['axdelete'])
+  assert.deepEqual(byId.get('AXIMP').aliases, ['aximport'])
   assert.deepEqual(byId.get('AX').meta.steps, ['指定起点', '指定终点'])
   assert.deepEqual(byId.get('AXP').meta.options, ['闭合', '放弃上一点'])
   assert.deepEqual(byId.get('AXA').meta.options, ['放弃'])

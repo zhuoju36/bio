@@ -384,6 +384,14 @@ import {
   axesRemoveRequest,
   axesUpdateRequest,
 } from './src/struct-axes-api.ts'
+import {
+  AXES_IMPORT_ENDPOINT,
+  AXES_IMPORT_OPTIONS_HEADER,
+  AXES_IMPORT_SCAN_ENDPOINT,
+  MAX_AXES_IMPORT_BYTES,
+  axesImportApplyRequest,
+  axesImportScanRequest,
+} from './src/struct-axes-import.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
@@ -7818,6 +7826,143 @@ async function handleRequest(
         json(response, status, jointResult)
         return
       }
+    }
+
+    // ── 轴线导入（DXF / DWG 原始字节，ADR-0070 之后的用户需求）────────
+    //
+    //   POST /api/struct/axes/import/scan?name=x.dxf   解析 + 按图层/类型统计
+    //   POST /api/struct/axes/import?name=x.dxf        过滤 + 一次批量写轴线
+    //
+    // struct profile **不装** bio-plugin-cad，`/api/draft/*` 在这里 503，
+    // 所以这两条路由直接调 `@building-in-one/bio-draft` 的后端解析器（wasm /
+    // DXF，原生 sidecar / DWG）。文件用**原始字节**上传（body），文件名放
+    // query；导入选项是 JSON，放请求头 `x-struct-axes-import-options` 或
+    // query `options`（请求头优先）。这样不需要 multipart 解析依赖。
+    //
+    // 判定与响应体在 `src/struct-axes-import.ts`（纯函数，可直接测）；这里
+    // 只做 HTTP 帧：读字节、选选项、模型锁 / 求解互斥、撤销点记账。解析器
+    // 缺失 → 503 `import-parser-unavailable` + 构建 / 配置步骤；解析失败
+    // → 400 `import-parse-failed` + 解析器原文；文件/图元超限 → 400。
+    if (
+      url.pathname === AXES_IMPORT_SCAN_ENDPOINT ||
+      url.pathname === AXES_IMPORT_ENDPOINT
+    ) {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: `${url.pathname} 只接受 POST（body 是图纸原始字节）。`,
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法导入轴线。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const name = url.searchParams.get('name') ?? ''
+      // 先按 Content-Length 挡掉明显超限的请求体：不为一个 200MB+ 的上传
+      // 先读进内存再拒绝。
+      const declaredLength = Number(request.headers['content-length'] ?? 0)
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_AXES_IMPORT_BYTES) {
+        json(response, 400, {
+          error: {
+            code: 'import-file-too-large',
+            message:
+              `上传文件 ${(declaredLength / 1024 / 1024).toFixed(1)} MB，超过上限 ` +
+              `${MAX_AXES_IMPORT_BYTES / 1024 / 1024} MB。请拆分图纸或先清理无关图元。`,
+            field: 'file',
+          },
+        })
+        return
+      }
+      let bytes: Uint8Array
+      try {
+        bytes = await readBodyBytes(request, MAX_AXES_IMPORT_BYTES)
+      } catch (error) {
+        // `readBodyBytes` 的超限错误是全局 413 约定；本端点契约是 400
+        // （与 dxf-import 的 413 不同：这里是原始字节，不是 base64 包装）。
+        if (error instanceof RequestBodyTooLargeError) {
+          json(response, 400, {
+            error: {
+              code: 'import-file-too-large',
+              message: error.message,
+              field: 'file',
+            },
+          })
+          return
+        }
+        throw error
+      }
+
+      if (url.pathname === AXES_IMPORT_SCAN_ENDPOINT) {
+        const scan = await axesImportScanRequest({ name, bytes })
+        json(response, scan.status, scan.body)
+        return
+      }
+
+      // 导入选项：请求头优先，其次 query `options`（都只能是 JSON 字符串）。
+      const headerOptions = request.headers[AXES_IMPORT_OPTIONS_HEADER]
+      const queryOptions = url.searchParams.get('options')
+      const rawOptions =
+        typeof headerOptions === 'string'
+          ? headerOptions
+          : queryOptions === null
+            ? undefined
+            : queryOptions
+      let options: unknown = undefined
+      if (typeof rawOptions === 'string' && rawOptions.trim() !== '') {
+        try {
+          options = JSON.parse(rawOptions)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'import-options-invalid',
+              message:
+                '导入选项不是合法 JSON：请放在请求头 ' +
+                `\`${AXES_IMPORT_OPTIONS_HEADER}\` 或 query \`options\` 里。`,
+              field: 'options',
+            },
+          })
+          return
+        }
+      }
+      if (respondModelLocked(response, documentSession, '导入轴线', 409)) return
+      if (respondSolveInProgress(response, '导入轴线')) return
+      const service = host.ctx.structAnalysis
+      // 撤销点用**写入前一刻**的文档快照：解析是 await，提前读会与并发编辑
+      // 不一致。`onWillWrite` 由导入函数在真正写之前同步调用。
+      let previous: ProjectDocumentV8 | undefined
+      const imported = await axesImportApplyRequest({
+        service,
+        name,
+        bytes,
+        ...(options === undefined ? {} : { options }),
+        onWillWrite: (document) => {
+          previous = document
+        },
+      })
+      if (imported.body.ok) {
+        recordEditRequest(
+          documentSession,
+          AXES_IMPORT_ENDPOINT,
+          { name, historyLabel: `导入轴网（${name}）` },
+          previous,
+          true,
+        )
+      }
+      json(response, imported.status, imported.body)
+      return
     }
 
     // ── 一等轴线对象（ADR-0070 M1）──────────────────────────────────

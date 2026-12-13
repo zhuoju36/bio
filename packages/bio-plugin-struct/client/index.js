@@ -81,7 +81,9 @@
  * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
 import { balanceContribution } from './balance-section.js'
+import { AXES_IMPORT_STYLES, openAxesImportDialog } from './axes-import-dialog.js'
 import { createStructCommandProvider } from './command-provider.js'
+import { t } from './i18n.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
@@ -96,6 +98,15 @@ import { installResultNotice, store } from './store.js'
 import { createResultToast } from '@building-in-one/bio-viewport'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { STRUCT_AXIS_VIEWPORT_STYLES, viewportCommands, viewportPanel } from './viewport.js'
+
+/**
+ * 「导入轴网」的 24×24 图标（与轴网生成同一族线条风格；按钮文字始终是
+ * 纯名称「导入轴网」）。
+ */
+const AXES_IMPORT_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM17.5 14v7M14 17.5h7"/></svg>'
 
 export default {
   id: 'bio-plugin-struct',
@@ -133,6 +144,16 @@ export default {
     if (typeof api.injectStylesOnce === 'function') {
       const offStyles = api.injectStylesOnce('bio-plugin-struct.axis-draw', STRUCT_AXIS_VIEWPORT_STYLES)
       if (typeof offStyles === 'function') disposers.push(offStyles)
+    }
+
+    // 「导入轴网」对话框的样式（与 axis-draw 一样走 token 注入；插件不能新增
+    // .css 文件，也不能 import bio-ui）。注入是幂等的：重挂插件不会叠加两套。
+    if (typeof api.injectStylesOnce === 'function') {
+      const offAxesImportStyles = api.injectStylesOnce(
+        'bio-plugin-struct.axes-import',
+        AXES_IMPORT_STYLES,
+      )
+      if (typeof offAxesImportStyles === 'function') disposers.push(offAxesImportStyles)
     }
 
     // ── 画布顶部提示条：只留给**需要下一步/取消**的点画命令 ───────
@@ -180,6 +201,36 @@ export default {
     // 本插件自己的显示开关（settings.js）与工作台的锁回执共用这个出口。
     installInfoNotice(toastResult)
 
+    /**
+     * 「导入轴网」的唯一实现：命令 `AXIMP` 与功能区按钮都调它。
+     *
+     * 对话框自己拿不到 store / fetch，所以由这里注入；成功后
+     * `store.refreshDocument()` 重读 `/api/struct/state`（`axesGeometry` 一起
+     * 换掉），视口叠加层下一帧就出现，不另造一条刷新通道。
+     */
+    const openAxesImport = () => {
+      try {
+        const handle = openAxesImportDialog(api, {
+          store,
+          ...(typeof globalThis.fetch === 'function'
+            ? { fetchImpl: globalThis.fetch.bind(globalThis) }
+            : {}),
+          notify: (message, tone) => toastResult(message, tone ?? 'info'),
+          refresh: () => store.refreshDocument(),
+        })
+        if (handle === null) api.notify?.(t('struct.axesImport.noFacade'), 'error')
+        return handle
+      } catch (error) {
+        api.notify?.(
+          t('struct.axesImport.openFailed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        )
+        return null
+      }
+    }
+
     // ── 命令运行时（ADR-0070 M2）────────────────────────────────
     //
     // 结构 profile 现在装 `bio-plugin-command`：provider 与 CAD / CAD3D 同一
@@ -200,6 +251,7 @@ export default {
           typeof commandService.keymap === 'function' ? commandService.keymap() : '',
         notify: (message, tone) => toastResult(message, tone ?? 'info'),
         refresh: () => store.refreshDocument(),
+        openImportDialog: () => openAxesImport(),
         selectionOf: () =>
           Array.isArray(store.selectedAxisIds) ? [...store.selectedAxisIds] : [],
       })
@@ -258,6 +310,37 @@ export default {
       viewport: viewportCommands,
       report: flash,
     })
+
+    /**
+     * 功能区「轴网」组：「导入轴网」。
+     *
+     * 放在「编辑」页（`tab: 'define'`），`group: 'axes'`、`order: 21` 紧邻
+     * 工作台已有的「轴网生成」（`struct.model.grid`，group generate、
+     * order 20）。它不是新命令实现：`run` 与 `AXIMP` 调同一个
+     * `openAxesImport`，不存在两条导入路径。
+     */
+    const axesImportCommands =
+      typeof api.registerRibbonCommand === 'function'
+        ? createRibbonCommandRegistrar({
+            api,
+            commands: () => [
+              {
+                id: 'struct.axes.import',
+                title: () => t('struct.axesImport.command'),
+                tab: 'define',
+                group: 'axes',
+                groupLabel: () => t('struct.group.axes'),
+                order: 21,
+                size: 'large',
+                icon: AXES_IMPORT_ICON,
+                run: () => {
+                  openAxesImport()
+                },
+              },
+            ],
+            label: '「轴网」',
+          })
+        : null
     // 对象捕捉（2026-12-05 用户裁决）：不再占「建模」ribbon 页，改状态栏按钮 +
     // 上拉菜单。原「建模」页只有这一组命令，撤掉后页签自动隐藏（ribbon 只显示
     // 有命令的页签）；绘制命令仍在各自的专业页签里。
@@ -277,6 +360,7 @@ export default {
     resultCommands.sync()
     modeCommandRegistrar.sync()
     modelCommands.sync()
+    axesImportCommands?.sync()
     // 移除「建模」页后让功能区重算页签可见性（没有命令的页签自动隐藏）。
     try {
       api.shell?.ribbon?.refresh?.()
@@ -357,6 +441,7 @@ export default {
       resultCommands.dispose()
       modeCommandRegistrar.dispose()
       modelCommands.dispose()
+      axesImportCommands?.dispose()
       modeCommands.dispose()
       snapStatus.dispose()
     })
