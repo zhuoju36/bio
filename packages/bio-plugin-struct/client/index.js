@@ -80,6 +80,7 @@
  * 在平面真的变了时通知这里，这里重跑 `viewCommands.sync()`——注册器只在
  * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
+import { createAxesAiTools } from './axes-ai-tools.js'
 import { balanceContribution } from './balance-section.js'
 import { AXES_IMPORT_STYLES, openAxesImportDialog } from './axes-import-dialog.js'
 import {
@@ -303,6 +304,49 @@ export default {
       console.warn(
         '[bio-plugin-struct] 宿主没有 api.commands（bio-plugin-command 未装配）：' +
           '轴线命令坞不可用；AX/AXP/AXA 的视口接口仍可由功能区/脚本调用。',
+      )
+    }
+
+    /**
+     * ADR-0070 M3：`struct.axis_*` 客户端 AI 工具。
+     *
+     * 四条工具直接调工作台 HTTP 端点（客户端没有服务端轴写工具），写成功后
+     * 由工具自己 `store.refreshDocument()` 让视口叠加层同拍更新。这里只做
+     * **注册接线**：宿主没有 `api.tools`（旧宿主）时如实告警，轴线绘制 /
+     * 编辑 / 导入全都不受影响。
+     *
+     * `window.__structAxisAiTools` 是验收钩子（与 `__bioSite` / `__cad3dGeo`
+     * 同一约定）：真机验收要经**注册表**调用工具，而不是绕开确认 / 结果包装。
+     * 它只在插件存活期间存在，卸载时摘掉。
+     */
+    if (
+      api.tools !== undefined &&
+      api.tools !== null &&
+      typeof api.tools.register === 'function'
+    ) {
+      try {
+        const axisAiTools = createAxesAiTools({ store })
+        for (const tool of axisAiTools) disposers.push(api.tools.register(tool))
+        const win = typeof window !== 'undefined' ? window : null
+        if (win !== null) {
+          const hook = {
+            toolNames: axisAiTools.map((tool) => tool.name),
+            list: () =>
+              api.tools.list().filter((tool) => tool.namespace === 'struct' && tool.name.startsWith('struct.axis_')),
+            call: (name, args) => api.tools.call(name, args, { confirmed: true }),
+          }
+          win.__structAxisAiTools = hook
+          disposers.push(() => {
+            if (win.__structAxisAiTools === hook) delete win.__structAxisAiTools
+          })
+        }
+      } catch (error) {
+        console.warn('[bio-plugin-struct] struct.axis_* AI 工具注册失败', error)
+      }
+    } else {
+      console.warn(
+        '[bio-plugin-struct] 宿主没有 api.tools（旧宿主）：struct.axis_* AI 工具未注册；' +
+          '轴线绘制 / 编辑 / 导入不受影响。',
       )
     }
 

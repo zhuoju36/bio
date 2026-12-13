@@ -37,6 +37,14 @@
 - 同一坐标上的柱顶/梁端会复用同一个 joint；移动 / 删除一个 joint 会带走所有引用。构件引用了哪些 joint 用 `struct.get_member` 的 `joints` 查，节点清单用 `struct.list_joints` 看 **joint id**、坐标与引用摘要。
 - 新建一根构件 = 一步撤销；批量新建请一次一条命令，不要留下半成品。
 
+## 4b. 轴线对象（AI 可写，ADR-0070）
+
+- 轴线是一等文档对象（`line` / `polyline` / `arc` / `ellipse` / `nurbs-curve` / `polycurve`），id 由服务端水位线分配；**不要自己编 id**。先用 `struct.axis_list` 读 `{ count, nextAxisId, axes }`，默认带完整曲线；只要看规模时传 `includeCurve:false`，返回 `kind` 与 `curveSummary`（点数量 / 是否闭合），不塞控制点。
+- `struct.axis_create` 一次追加 1..N 条（`axes:[{ name?, curve, visible? }]`），**一条请求 = 一条 undo**，返回 `createdIds / nextAxisId / summary`；服务端校验失败时 `issues` 原文返回。
+- `struct.axis_update` 按正整数 id 改 `patch`（`name` / `curve` / `visible`，非空对象）；`struct.axis_delete` 按 id 删一条（**不级联**构件 / 节点，一条 undo）。
+- 写成功后工具自己重读文档快照，视口轴线叠加层立即更新；生成对话框里的「参照：N 条轴线」只画 `visible=true` 的轴线，**不参与生成**、不改预演参数。
+- 隐藏某条轴线用 `struct.axis_update` 的 `{ visible:false }`（文档字段），不是删掉；要恢复显示再写 `{ visible:true }`。
+
 ## 5. 支座与结点局部系（AI 可写）
 
 - 支座是**结点属性**（ADR-0057）：`struct.set_joint_support` 设 / 换 / 移除（`remove:true`），没有独立支座 id、也没有 `add_support` / `update_support` / `delete_support`。joint id 用 `struct.list_joints` / `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取；`struct.list_joints` 的每个结点直接带 `support` / `csys`。
@@ -78,4 +86,4 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`

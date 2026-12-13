@@ -2435,6 +2435,7 @@ export const workbenchMessages = {
     'workbench.generate.summary-creates': "将新建：{list}",
     'workbench.generate.summary-creates-none': "将新建：无（全部复用已有定义）",
     'workbench.generate.summary-note': "X {x} 跨 × Y {y} 跨 · {stories} 层",
+    'workbench.generate.axis-reference': "参照：{count} 条轴线",
     'workbench.generate.generating': "生成中…",
     'workbench.generate.preview-failed': "生成预演失败，但服务端没有给出原因。",
     'workbench.generate.failed': "生成失败，但服务端没有给出原因。",
@@ -5425,6 +5426,7 @@ export const workbenchMessages = {
     'workbench.generate.summary-creates': "Will create: {list}", // needs-review
     'workbench.generate.summary-creates-none': "Will create: none (all reuse existing definitions)", // needs-review
     'workbench.generate.summary-note': "X {x} spans × Y {y} spans · {stories} storeys", // needs-review
+    'workbench.generate.axis-reference': "Reference: {count} axis line(s)", // needs-review
     'workbench.generate.generating': "Generating…", // needs-review
     'workbench.generate.preview-failed': "Preview failed, but the server gave no reason.", // needs-review
     'workbench.generate.failed': "Generation failed, but the server gave no reason.", // needs-review

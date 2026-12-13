@@ -18,7 +18,7 @@ import { test } from 'node:test'
 import { openGenerateDialog } from '../generate-dialog.js'
 import { translate } from '../i18n.js'
 import plugin from '../index.js'
-import { createStubDocument, findByClass } from './dom-stub.js'
+import { collectElements, createStubDocument, findByClass, findByTag } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
@@ -461,4 +461,138 @@ test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式�
   assert.equal(notifications.at(-1)?.kind, 'error')
   assert.match(notifications.at(-1)?.message ?? '', /骨架占位/)
   disposeDuplicate()
+})
+
+
+/* ─────────────────────────── 轴线参照（ADR-0070 M3） ─────────────────────────── */
+
+/** 一个 JSON 响应替身（`response.ok` / `json` / `text` 三个字段就够）。 */
+function jsonResponse(body, ok = true, status = ok ? 200 : 500) {
+  return {
+    ok,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  }
+}
+
+/** 假 fetch：只认两条只读端点，记录每次请求的 URL 与 init。 */
+function createAxisFetch({ axes = [], geometry = [] } = {}) {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), init })
+    if (String(url) === '/api/struct/axes') {
+      return jsonResponse({ ok: true, axes, nextAxisId: axes.length + 1 })
+    }
+    if (String(url) === '/api/struct/state') {
+      return jsonResponse({ axesGeometry: geometry })
+    }
+    return jsonResponse({ ok: false }, false, 404)
+  }
+  return { fetchImpl, calls }
+}
+
+/** 预览用 0..10 × 0..10 的轴网：映射后的坐标是整数，断言不必吃浮点尾巴。 */
+function squarePreview() {
+  return {
+    ...samplePreview(),
+    axisX: [0, 10],
+    axisY: [0, 10],
+  }
+}
+
+/** SVG 里的轴线参照路径（SVG 的 class 走 setAttribute，替身不映射到 className）。 */
+function axisPaths(root) {
+  const svg = findByTag(root, 'svg')[0]
+  return collectElements(
+    svg,
+    (element) =>
+      element.tagName === 'PATH' && element.getAttribute('data-role') === 'axis-reference',
+  )
+}
+
+test('轴线参照：与网格同一映射（世界 y → SVG y 向下）、闭合曲线收口、隐藏不画', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createGenerationSource({
+    preview: () => ({ ok: true, preview: squarePreview() }),
+  })
+  const { fetchImpl, calls: fetchCalls } = createAxisFetch({
+    axes: [
+      { id: 1, name: 'A1', visible: true, curve: { kind: 'line' } },
+      // 文档 visible=false：即使采样点还在，也不画。
+      { id: 2, name: 'A2', visible: false, curve: { kind: 'line' } },
+      { id: 3, name: 'A3', visible: true, curve: { kind: 'polyline' } },
+    ],
+    geometry: [
+      { id: 1, visible: true, closed: false, points: [[0, 0, 0], [5, 10, 0]] },
+      { id: 2, visible: true, closed: false, points: [[1, 1, 0], [2, 2, 0]] },
+      { id: 3, visible: true, closed: true, points: [[2, 2, 0], [8, 2, 0], [8, 8, 0]] },
+    ],
+  })
+  const { api, host } = makeApi(doc, source)
+  const handle = openGenerateDialog(api, { source, debounceMs: 1, fetchImpl })
+  await flush(20)
+
+  const paths = axisPaths(host.last().body)
+  assert.equal(paths.length, 2, '只画文档里可见的 2 条轴线')
+  assert.equal(paths[0].getAttribute('data-axis-id'), '1')
+  // 预览平面是 16..264 / 12..112；世界 (0,0) → (16,12)，(5,10) → (140,112)。
+  // 世界 y 增大 = SVG y 向下（与网格线的 mapY 同一份），不是“y 向上”。
+  assert.equal(paths[0].getAttribute('d'), 'M 16 12 L 140 112')
+  assert.equal(paths[1].getAttribute('data-axis-id'), '3')
+  assert.match(paths[1].getAttribute('d'), /Z$/, 'closed=true 的曲线必须收口')
+
+  const note = byClass(host.last().body, 'gen-preview-note')
+  assert.match(note.textContent, /参照：2 条轴线/)
+  // 只读：预演请求没有多出轴线字段，统计仍是服务端给的那份。
+  assert.equal('axes' in calls.preview[0], false)
+  assert.equal(calls.preview.length, 1)
+  assert.match(byClass(host.last().body, 'gen-summary-counts').textContent, /48 节点/)
+
+  // 两条端点各读一次（GET，带 accept 头）。
+  assert.deepEqual(
+    fetchCalls.map((call) => call.url).sort(),
+    ['/api/struct/axes', '/api/struct/state'],
+  )
+  for (const call of fetchCalls) {
+    assert.equal(call.init?.headers?.accept, 'application/json')
+  }
+  handle.close()
+})
+
+test('轴线参照：0 条可画轴线时不画路径、不显示图例', async () => {
+  const doc = createStubDocument()
+  const { source } = createGenerationSource({
+    preview: () => ({ ok: true, preview: squarePreview() }),
+  })
+  const { fetchImpl } = createAxisFetch({ axes: [], geometry: [] })
+  const { api, host } = makeApi(doc, source)
+  const handle = openGenerateDialog(api, { source, debounceMs: 1, fetchImpl })
+  await flush(20)
+
+  assert.equal(axisPaths(host.last().body).length, 0)
+  assert.doesNotMatch(byClass(host.last().body, 'gen-preview-note').textContent, /参照/)
+  // 预览本身照常显示。
+  assert.match(byClass(host.last().body, 'gen-summary-counts').textContent, /48 节点/)
+  handle.close()
+})
+
+test('轴线参照：端点失败静默降级，生成预览不受影响', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createGenerationSource({
+    preview: () => ({ ok: true, preview: squarePreview() }),
+  })
+  const fetchImpl = async () => {
+    throw new Error('network down')
+  }
+  const { api, host } = makeApi(doc, source)
+  const handle = openGenerateDialog(api, { source, debounceMs: 1, fetchImpl })
+  await flush(20)
+
+  assert.equal(axisPaths(host.last().body).length, 0)
+  assert.doesNotMatch(byClass(host.last().body, 'gen-preview-note').textContent, /参照/)
+  assert.equal(calls.preview.length, 1)
+  // 生成按钮仍然可用：参照层不是生成的前置条件。
+  assert.equal(byClass(host.last().footer, 'gen-generate').disabled, false)
+  handle.close()
 })

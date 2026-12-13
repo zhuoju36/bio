@@ -136,6 +136,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-metrics/client/tools.js'),
       // 建筑体块（ADR-0066 M2）：客户端工具表（同上；store/viewport 只满足工厂前置）。
       import('../packages/bio-plugin-arch-mass/client/tools.js'),
+      // 结构轴线（ADR-0070 M3）：客户端工具表（handler 不执行，只读 name/impact/description）。
+      import('../packages/bio-plugin-struct/client/axes-ai-tools.js'),
     ])
   } catch (error) {
     throw new Error(
@@ -160,6 +162,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     siteModule,
     metricsModule,
     archMassModule,
+    structAxesModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -212,6 +215,10 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     ...archMassModule.createArchMassClientTools({
       store: { get: () => null, readDocStore: async () => ({ ok: false }) },
       viewport: null,
+    }),
+    // 轴线（ADR-0070 M3）：handler 不执行；假 store 只满足工厂前置。
+    ...structAxesModule.createAxesAiTools({
+      store: { workspaceId: 'manual', document: {}, refreshDocument: async () => {} },
     }),
   ].map((tool) => ({
     name: tool.name,
