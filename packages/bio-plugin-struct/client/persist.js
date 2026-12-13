@@ -21,6 +21,7 @@ import { isLoadDirectionFilter } from './loads.js'
 import { isColorMode } from './model-color.js'
 import {
   SNAP_DEFAULT_GRID_SPACING,
+  SNAP_DEFAULT_KINDS,
   SNAP_GEOMETRY_KINDS,
   SNAP_GRID_SPACINGS,
 } from './snap-source.js'
@@ -92,13 +93,14 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
    *  - `snapGrid`：网格吸附，默认关（与 CAD3D 一致：网格会把自由取点吸到格点）；
    *  - `snapRadius`：屏幕像素半径，默认 10（内核 clamp 5–30）；
    *  - `snapGridSpacing`：网格间距（米），0.1 / 1 两档，默认 1；
-   *  - `snapKinds`：逐类型开关，默认端点 / 节点 / 中点；交点候选尚未实现。
+   *  - `snapKinds`：逐类型开关，默认全部几何类型（端点 / 交点 / 节点 / 象限 /
+   *    圆心 / 中点，ADR-0070 M2）；旧偏好里没有的新类型不会自动打开。
    */
   snapEnabled: true,
   snapGrid: false,
   snapRadius: 10,
   snapGridSpacing: SNAP_DEFAULT_GRID_SPACING,
-  snapKinds: Object.freeze([...SNAP_GEOMETRY_KINDS]),
+  snapKinds: Object.freeze([...SNAP_DEFAULT_KINDS]),
   /**
    * 变形放大模式：`auto` 自适应（默认，按包围盒与最大位移算）/
    * `custom` 用户指定倍数。旧 localStorage 没有这个字段时按 auto 处理。

@@ -17,7 +17,7 @@ import {
   normalizeSnapKinds,
   normalizeSnapRadius,
 } from './persist.js'
-import { snapSettingsFromPrefs } from './snap-source.js'
+import { SNAP_DEFAULT_KINDS, snapSettingsFromPrefs } from './snap-source.js'
 import { store } from './store.js'
 
 function memoryStorage(initial = {}) {
@@ -29,18 +29,18 @@ function memoryStorage(initial = {}) {
   }
 }
 
-test('捕捉偏好默认值：开启、网格关、半径 10、间距 1 m、端点/节点/中点全开', () => {
+test('捕捉偏好默认值：开启、网格关、半径 10、间距 1 m、六类几何捕捉全开', () => {
   assert.equal(DEFAULT_DISPLAY_SETTINGS.snapEnabled, true)
   assert.equal(DEFAULT_DISPLAY_SETTINGS.snapGrid, false)
   assert.equal(DEFAULT_DISPLAY_SETTINGS.snapRadius, 10)
   assert.equal(DEFAULT_DISPLAY_SETTINGS.snapGridSpacing, 1)
-  assert.deepEqual(DEFAULT_DISPLAY_SETTINGS.snapKinds, ['endpoint', 'node', 'midpoint'])
+  assert.deepEqual(DEFAULT_DISPLAY_SETTINGS.snapKinds, [...SNAP_DEFAULT_KINDS])
 
   const loaded = normalizeDisplaySettings({})
   assert.equal(loaded.snapEnabled, true)
   assert.equal(loaded.snapGrid, false)
   assert.equal(loaded.snapRadius, 10)
-  assert.deepEqual(loaded.snapKinds, ['endpoint', 'node', 'midpoint'])
+  assert.deepEqual(loaded.snapKinds, [...SNAP_DEFAULT_KINDS])
 })
 
 test('捕捉偏好：半径 clamp 5–30、间距只认 0.1/1、类型去重且过滤未知值', () => {
@@ -59,7 +59,7 @@ test('捕捉偏好：半径 clamp 5–30、间距只认 0.1/1、类型去重且�
     'node',
   ])
   assert.deepEqual(normalizeSnapKinds([]), [], '空集合是合法配置（几何全关）')
-  assert.deepEqual(normalizeSnapKinds('nope'), ['endpoint', 'node', 'midpoint'])
+  assert.deepEqual(normalizeSnapKinds('nope'), [...SNAP_DEFAULT_KINDS])
 })
 
 test('捕捉偏好持久化：localStorage 往返，坏字段各自回落', () => {
@@ -126,13 +126,16 @@ test('store.setSnap*：同值不 emit、非法值不写坏、逐类型开关独�
     assert.equal(store.setSnapGridSpacing(0.5), true, '非法值回落默认 1 m 也是一次变化')
     assert.equal(store.snapGridSpacing, 1)
 
-    // 逐类型：关闭中点不影响端点/节点，顺序保持稳定。
+    // 逐类型：关闭中点不影响其他类型，顺序保持稳定（ADR-0070 M2 六类）。
     assert.equal(store.setSnapKind('midpoint', false), true)
-    assert.deepEqual(store.snapKinds, ['endpoint', 'node'])
+    assert.deepEqual(
+      store.snapKinds,
+      SNAP_DEFAULT_KINDS.filter((kind) => kind !== 'midpoint'),
+    )
     assert.equal(store.setSnapKind('midpoint', false), false, '同值不 emit')
     assert.equal(store.setSnapKind('tangent', true), false, '未知类型忽略')
     assert.equal(store.toggleSnapKind('midpoint'), true)
-    assert.deepEqual(store.snapKinds, ['endpoint', 'node', 'midpoint'])
+    assert.deepEqual(store.snapKinds, [...SNAP_DEFAULT_KINDS])
   } finally {
     unsubscribe()
     store.snapEnabled = original.enabled

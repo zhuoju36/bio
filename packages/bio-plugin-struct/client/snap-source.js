@@ -3,9 +3,10 @@
  *
  * 为什么单独一层：`bio-viewport/src/snap.ts` 已经提供跨专业的捕捉内核
  * （候选契约、屏幕最近命中、类型优先级、半径 clamp、网格取整），但内核
- * 不知道"结构文档里的节点 / 构件是哪来的"。本模块只做两件专业层的事：
+ * 不知道"结构文档里的节点 / 构件 / 轴线是哪来的"。本模块只做专业层的两件事：
  *
- *  1. 把 `document.joints` / `document.members` / 派生 `geometry.nodes` 翻译成
+ *  1. 把 `document.joints` / `document.members` / 派生 `geometry.nodes`，以及
+ *     ADR-0070 M2 的轴线（`document.axes` + `axesGeometry` 采样折线）翻译成
  *     内核认识的 `SnapCandidate`（世界坐标 + 类型 + 稳定 id）；
  *  2. 复核命中的**来源**（`ref`）给视口用：点选要落到节点、连接对话框要显示
  *     "端点 1：节点 #12"，内核只回传 kind / point / label，反查来源属于专业层。
@@ -18,10 +19,12 @@
  *  - `midpoint`：框架构件中点（面构件的"中点"没有工程含义，不生成）；
  *  - `grid`：工作平面网格点，由 {@link gridSnapCandidate} 用内核
  *    `snapPointToGrid` 取整（XZ / YZ 平面在平面局部坐标里取整，见下）。
- *
- * `intersection`（构件交点）**暂未实现**：内核已经支持该类型，但结构候选源
- * 只拿到构件端点，没有通用的"世界线段求交 → 世界点"契约；先留 TODO，不生成
- * 假候选（用户裁决：不要伪造）。
+ * - `intersection`：**轴线交点**由 ADR-0070 M2 的 `axisSnapCandidates` 用采样
+ *   折线逐段求交生成，标 `approximate`（label 带 ≈）；构件之间的交点仍**未实现**
+ *   ——构件只拿到端点，没有通用的"世界线段求交 → 世界点"契约，先留 TODO，
+ *   不生成假候选（用户裁决：不要伪造）。
+ * - `center` / `quadrant`：轴线圆弧/椭圆的圆心与椭圆四分之一点（从文档曲线
+ *   参数读，不靠采样猜）。
  *
  * ## 为什么端点优先于节点
  *
@@ -46,11 +49,61 @@ import {
   snapPointToGrid,
 } from '@building-in-one/bio-viewport'
 
-/** 结构专业**会生成候选**的几何捕捉类型；顺序即设置页展示顺序。 */
-export const SNAP_GEOMETRY_KINDS = Object.freeze(['endpoint', 'node', 'midpoint'])
+import { isAxisVisible } from './axes-overlay.js'
 
-/** 默认开启的几何类型（网格由独立开关控制，见 `snapSettingsFromPrefs`）。 */
-export const SNAP_DEFAULT_KINDS = SNAP_GEOMETRY_KINDS
+/**
+ * 结构专业**会生成候选**的几何捕捉类型；顺序即内核 `SNAP_KIND_PRIORITY`
+ * （端点 > 交点 > 节点 > 象限 > 中心 > 中点），设置页/状态栏按同一顺序展示。
+ *
+ * ADR-0070 M2：轴线开始提供 `center` / `quadrant` / `intersection`，因此这三个
+ * 类型从"内核认识但结构源不生成"变为一等类型。`nearest` 仍不生成（它需要
+ * "光标到曲线的最近点"契约，与轴线端点/中点/交点的语义不同，另开阶段）。
+ */
+export const SNAP_GEOMETRY_KINDS = Object.freeze([
+  'endpoint',
+  'intersection',
+  'node',
+  'quadrant',
+  'center',
+  'midpoint',
+])
+
+/**
+ * 默认开启的几何类型（网格由独立开关控制，见 `snapSettingsFromPrefs`）。
+ *
+ * 全开：轴线捕捉的价值在"端点/中点/圆心/象限/交点都能吸"，默认少开一类
+ * 就会出现"画到轴线上却吸不中"的困惑。交点虽然按采样折线近似（label 带
+ * `≈`、候选带 `approximate`），但有 500 个候选的硬上限，噪声可控；用户随时
+ * 可在设置页/状态栏单独关掉。
+ */
+export const SNAP_DEFAULT_KINDS = Object.freeze([...SNAP_GEOMETRY_KINDS])
+
+/** 轴线**会生成候选**的捕捉类型（顺序同内核优先级；`SNAP_AXIS_KINDS`）。 */
+export const SNAP_AXIS_KINDS = Object.freeze([
+  'endpoint',
+  'intersection',
+  'quadrant',
+  'center',
+  'midpoint',
+])
+
+/**
+ * 轴线候选的硬上限（ADR-0070 §5：超限截断并在诊断里报告，不静默丢）。
+ *
+ * `total` 是轴线候选总数；`intersections` 是交点候选上限；`pairs` / `segments`
+ * 是求交计算量的安全闸（两条 256 点曲线逐段求交最多 6.5 万次线段检查，
+ * 几百条轴线时不设闸会让 pointermove 卡住）。任一上限触发都在
+ * `diagnostics.truncated` 里留下标志。
+ */
+export const SNAP_AXIS_LIMITS = Object.freeze({
+  total: 2000,
+  intersections: 500,
+  pairs: 100000,
+  segments: 2000000,
+})
+
+/** 轴线求交容差（米）：采样折线逐段最近距离 ≤ 该值才算相交。 */
+export const SNAP_AXIS_INTERSECTION_TOLERANCE = 1e-6
 
 /** 网格间距候选（米）：建筑几何 0.1 m / 1 m 两档够用（与 CAD3D 同值）。 */
 export const SNAP_GRID_SPACINGS = Object.freeze([0.1, 1])
@@ -98,12 +151,46 @@ function subtract(a, b) {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+function add(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+function scale(vector, factor) {
+  return [vector[0] * factor, vector[1] * factor, vector[2] * factor]
+}
+
+function cross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
 function dot(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 function lengthOf(vector) {
   return Math.hypot(vector[0], vector[1], vector[2])
+}
+
+function distanceSquared(a, b) {
+  const dx = a[0] - b[0]
+  const dy = a[1] - b[1]
+  const dz = a[2] - b[2]
+  return dx * dx + dy * dy + dz * dz
+}
+
+function midpointOf(a, b) {
+  return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+}
+
+/** 单位化；零长度返回 null（调用方据此放弃该几何分支）。 */
+function normalizeVector(vector) {
+  const length = lengthOf(vector)
+  if (!(length > EPSILON)) return null
+  return scale(vector, 1 / length)
 }
 
 /**
@@ -171,24 +258,551 @@ function memberEndsOf(member, byId) {
   }
 }
 
+/* ───────────────────── ADR-0070 M2：轴线候选 ───────────────────── */
+
 /**
- * 生成结构专业的几何捕捉候选（节点 / 构件端点 / 框架中点）。
+ * 一条轴线在当前三层显隐下是否参与捕捉（与 M1 拾取**同一份**判定）。
+ *
+ * 复用 `axes-overlay.js` 的 `isAxisVisible` 而不是在本模块重写：三层显隐
+ * （文档逐轴 `visible`、全局 `showAxes`、视图 `hiddenAxisIds`）的口径只能
+ * 有一份，否则会出现"画出来了但吸不到"或"没画却能吸"。
+ *
+ * @param {{id:number, visible?:boolean}|null|undefined} axis
+ * @param {{showAxes?:boolean, hiddenAxisIds?:Iterable<number>}} [options]
+ * @returns {boolean}
+ */
+export function isAxisSnapVisible(axis, options = {}) {
+  return isAxisVisible(axis, options)
+}
+
+/** 轴线候选的显示文字：`轴线 <名称或 #id> · <类型>`。 */
+function axisCandidateLabel(name, kindText) {
+  return `轴线 ${name} · ${kindText}`
+}
+
+/** 文档轴线 id → 轴线对象（同名 id 以第一条为准；坏 id 跳过）。 */
+function axisByIdMap(axes) {
+  const map = new Map()
+  if (!Array.isArray(axes)) return map
+  for (const axis of axes) {
+    if (axis === null || typeof axis !== 'object') continue
+    const id = positiveId(axis.id)
+    if (id === null || map.has(id)) continue
+    map.set(id, axis)
+  }
+  return map
+}
+
+/** 显示名：文档 `name` 去空白后非空则用名称，否则 `#<id>`（稳定、可截图断言）。 */
+function axisDisplayName(axis, id) {
+  const name = typeof axis?.name === 'string' ? axis.name.trim() : ''
+  return name === '' ? `#${id}` : name
+}
+
+/** 捕捉采样点归一化（逐点过滤非法值，保留顺序）。 */
+function normalizeAxisPoints(value) {
+  if (!Array.isArray(value)) return []
+  const points = []
+  for (const point of value) {
+    const normalized = normalizePoint(point)
+    if (normalized !== null) points.push(normalized)
+  }
+  return points
+}
+
+/** 遍历轴线折线的线段（闭合曲线补"最后 → 首"一段；≤2 点时不补反转段）。 */
+function forEachAxisSegment(points, closed, visit) {
+  for (let index = 0; index + 1 < points.length; index += 1) {
+    if (visit(points[index], points[index + 1], index) === false) return
+  }
+  if (closed === true && points.length > 2) {
+    visit(points[points.length - 1], points[0], points.length - 1)
+  }
+}
+
+/** 折线总长（闭合曲线含接缝段）；按 `axesGeometry` 给定采样点累计，不重采样。 */
+function axisArcLength(points, closed) {
+  let total = 0
+  forEachAxisSegment(points, closed, (from, to) => {
+    total += lengthOf(subtract(to, from))
+  })
+  return total
+}
+
+/** 按**弧长**取点：`target` 米处；目标超出总长时返回末点。 */
+function pointAtArcLength(points, closed, target) {
+  if (points.length === 0) return null
+  if (points.length === 1) return points[0]
+  let traveled = 0
+  let result = null
+  forEachAxisSegment(points, closed, (from, to) => {
+    const delta = subtract(to, from)
+    const segmentLength = lengthOf(delta)
+    if (!(segmentLength > EPSILON)) return
+    if (target <= traveled + segmentLength + EPSILON) {
+      const ratio = Math.min(1, Math.max(0, (target - traveled) / segmentLength))
+      result = add(from, scale(delta, ratio))
+      return false
+    }
+    traveled += segmentLength
+  })
+  return result ?? points[points.length - 1]
+}
+
+/** 折线 AABB：`[minX,minY,minZ,maxX,maxY,maxZ]`，空点返回 null。 */
+function axisBounds(points) {
+  if (points.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (const point of points) {
+    if (point[0] < minX) minX = point[0]
+    if (point[1] < minY) minY = point[1]
+    if (point[2] < minZ) minZ = point[2]
+    if (point[0] > maxX) maxX = point[0]
+    if (point[1] > maxY) maxY = point[1]
+    if (point[2] > maxZ) maxZ = point[2]
+  }
+  return [minX, minY, minZ, maxX, maxY, maxZ]
+}
+
+/** 两个 AABB 在容差内是否重叠（任一维分离即可剪枝）。 */
+function boundsOverlap(left, right, tolerance) {
+  if (left === null || right === null) return false
+  return (
+    left[0] <= right[3] + tolerance &&
+    right[0] <= left[3] + tolerance &&
+    left[1] <= right[4] + tolerance &&
+    right[1] <= left[4] + tolerance &&
+    left[2] <= right[5] + tolerance &&
+    right[2] <= left[5] + tolerance
+  )
+}
+
+/** 两条线段的 AABB 在容差内是否重叠（比逐段求交便宜，先剪枝）。 */
+function segmentBoundsOverlap(p1, p2, q1, q2, tolerance) {
+  return (
+    Math.min(p1[0], p2[0]) <= Math.max(q1[0], q2[0]) + tolerance &&
+    Math.max(p1[0], p2[0]) >= Math.min(q1[0], q2[0]) - tolerance &&
+    Math.min(p1[1], p2[1]) <= Math.max(q1[1], q2[1]) + tolerance &&
+    Math.max(p1[1], p2[1]) >= Math.min(q1[1], q2[1]) - tolerance &&
+    Math.min(p1[2], p2[2]) <= Math.max(q1[2], q2[2]) + tolerance &&
+    Math.max(p1[2], p2[2]) >= Math.min(q1[2], q2[2]) - tolerance
+  )
+}
+
+/**
+ * 三维线段求交：最近点距离 ≤ `tolerance` 才算命中。
+ *
+ * **平行 / 同轴 / 重合一律返回 null**（含"共线但错开"）：这些情况没有唯一
+ * 交点，生成一个候选会把"看起来相交"变成假精度。调用方据此保证同轴轴线
+ * 不产生交点候选。
+ */
+function segmentIntersectionPoint(p1, p2, q1, q2, tolerance) {
+  const d1 = subtract(p2, p1)
+  const d2 = subtract(q2, q1)
+  const a = dot(d1, d1)
+  const c = dot(d2, d2)
+  if (!(a > EPSILON) || !(c > EPSILON)) return null
+  const b = dot(d1, d2)
+  const denominator = a * c - b * b
+  // 相对判据：两方向夹角的正弦足够小即视为平行（含共线/重合）。
+  if (!(denominator > 1e-12 * a * c)) return null
+  const r = subtract(p1, q1)
+  const d = dot(d1, r)
+  const e = dot(d2, r)
+  const s = (b * e - c * d) / denominator
+  const t = (a * e - b * d) / denominator
+  const sSlack = tolerance / Math.sqrt(a)
+  const tSlack = tolerance / Math.sqrt(c)
+  if (s < -sSlack || s > 1 + sSlack || t < -tSlack || t > 1 + tSlack) return null
+  const sClamped = Math.min(1, Math.max(0, s))
+  const tClamped = Math.min(1, Math.max(0, t))
+  const closestOnFirst = add(p1, scale(d1, sClamped))
+  const closestOnSecond = add(q1, scale(d2, tClamped))
+  if (distanceSquared(closestOnFirst, closestOnSecond) > tolerance * tolerance) return null
+  return midpointOf(closestOnFirst, closestOnSecond)
+}
+
+/** 设置里开启的捕捉类型集合；`null` = 未提供（生成全部轴线类型）。 */
+function enabledAxisKinds(settings) {
+  const raw = settings?.kinds
+  if (raw === undefined || raw === null) return null
+  if (typeof raw?.has === 'function' && typeof raw[Symbol.iterator] === 'function') return raw
+  if (typeof raw?.[Symbol.iterator] === 'function') {
+    try {
+      return new Set(raw)
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/**
+ * 从**文档曲线参数**读圆心 / 椭圆象限（不靠采样点猜）。
+ *
+ * - `arc`：圆心；
+ * - `ellipse`：圆心 + 四个四分之一点（按 `normal` / `xAxis` 的 rotation 口径，
+ *   长轴端点 `center ± majorRadius·xAxis`、短轴端点 `center ± minorRadius·v`，
+ *   `v = normalize(normal × xAxis)`）；
+ * - `polycurve`：递归各段（复合曲线里的圆弧/椭圆也提供圆心/象限）。
+ *
+ * 返回 `false` 表示候选总数已到上限、调用方应停止继续生成。
+ */
+function collectCurveCandidates(curve, context, depth = 0) {
+  if (curve === null || typeof curve !== 'object' || depth > 8) return true
+  const { pushCandidate, counts, wants, id, name } = context
+  const center =
+    curve.kind === 'arc' || curve.kind === 'ellipse' ? normalizePoint(curve.center) : null
+  if (center !== null && wants('center')) {
+    const label = axisCandidateLabel(name, '圆心')
+    const index = counts.center
+    const accepted = pushCandidate(
+      {
+        kind: 'center',
+        point: center,
+        id: `axis:${id}:center:${index}`,
+        label,
+        fullLabel: true,
+        ref: { kind: 'axis', axisId: id, part: 'center' },
+      },
+      'center',
+    )
+    if (!accepted) return false
+  }
+  if (curve.kind === 'ellipse' && wants('quadrant')) {
+    const normal = normalizeVector(normalizePoint(curve.normal) ?? [0, 0, 0])
+    const xAxis = normalizeVector(normalizePoint(curve.xAxis) ?? [0, 0, 0])
+    const major = Number(curve.majorRadius)
+    const minor = Number(curve.minorRadius)
+    if (
+      center !== null &&
+      normal !== null &&
+      xAxis !== null &&
+      Number.isFinite(major) &&
+      major > 0 &&
+      Number.isFinite(minor) &&
+      minor > 0
+    ) {
+      const yAxis = normalizeVector(cross(normal, xAxis))
+      if (yAxis !== null) {
+        const quadrants = [
+          add(center, scale(xAxis, major)),
+          add(center, scale(yAxis, minor)),
+          add(center, scale(xAxis, -major)),
+          add(center, scale(yAxis, -minor)),
+        ]
+        for (let index = 0; index < quadrants.length; index += 1) {
+          const label = axisCandidateLabel(name, '象限')
+          const accepted = pushCandidate(
+            {
+              kind: 'quadrant',
+              point: quadrants[index],
+              id: `axis:${id}:quadrant:${counts.quadrant}`,
+              label,
+              fullLabel: true,
+              ref: { kind: 'axis', axisId: id, quadrant: index },
+            },
+            'quadrant',
+          )
+          if (!accepted) return false
+        }
+      }
+    }
+  }
+  if (curve.kind === 'polycurve' && Array.isArray(curve.segments)) {
+    for (const segment of curve.segments) {
+      if (!collectCurveCandidates(segment, context, depth + 1)) return false
+    }
+  }
+  return true
+}
+
+/**
+ * 生成轴线捕捉候选（ADR-0070 M2；纯逻辑，不 import three / DOM）。
+ *
+ * @param {{
+ *   axes?: readonly object[]|null,          // 文档 `document.axes`（名称 + 曲线参数）
+ *   axesGeometry?: readonly object[]|null,  // `/api/struct/state.axesGeometry`（采样点）
+ *   settings?: object|null,                 // 内核 SnapSettings；关掉的类型不生成
+ *   hiddenAxisIds?: Iterable<number>|null,
+ *   showAxes?: boolean,
+ * }} [input]
+ * @returns {{candidates: object[], diagnostics: object}}
+ *
+ * 生成口径：
+ *  - `endpoint`：开放曲线首/末点；闭合曲线只给接缝点（`points[0]`，去重）；
+ *  - `midpoint`：按**弧长**中点（采样折线累计长度取半；闭合含接缝段）；
+ *  - `center` / `quadrant`：从文档 `curve` 参数读（采样点只用于端点/中点/求交）；
+ *  - `intersection`：两轴采样折线逐段求交（容差 1e-6 m），**标注 approximate**，
+ *    同轴/平行/重合不产生候选；
+ *  - 候选 `id` = `axis:<axisId>:<kind>:<index>`，`label` = `轴线 <名称或 #id> · <类型>`；
+ *  - 三层显隐与 M1 拾取同一口径（`isAxisSnapVisible`）。
+ */
+export function axisSnapCandidates({
+  axes,
+  axesGeometry,
+  settings,
+  hiddenAxisIds,
+  showAxes,
+} = {}) {
+  const counts = { endpoint: 0, midpoint: 0, center: 0, quadrant: 0, intersection: 0 }
+  const truncated = { total: false, intersections: false, pairs: false, segments: false }
+  const candidates = []
+  const visible = []
+  const axisDocuments = axisByIdMap(axes)
+  const geometryList = Array.isArray(axesGeometry) ? axesGeometry : []
+  const enabledKinds = enabledAxisKinds(settings)
+  const wants = (kind) => enabledKinds === null || enabledKinds.has(kind)
+  let hiddenAxisCount = 0
+
+  for (const geometry of geometryList) {
+    if (geometry === null || typeof geometry !== 'object') continue
+    const id = positiveId(geometry.id)
+    if (id === null) continue
+    if (!isAxisSnapVisible(geometry, { showAxes, hiddenAxisIds })) {
+      hiddenAxisCount += 1
+      continue
+    }
+    const points = normalizeAxisPoints(geometry.points)
+    if (points.length < 2) continue
+    const documentAxis = axisDocuments.get(id) ?? null
+    visible.push({
+      id,
+      name: axisDisplayName(documentAxis, id),
+      curve: documentAxis?.curve ?? null,
+      closed: geometry.closed === true,
+      points,
+      bounds: axisBounds(points),
+    })
+  }
+
+  const pushCandidate = (candidate, kind) => {
+    if (candidates.length >= SNAP_AXIS_LIMITS.total) {
+      truncated.total = true
+      return false
+    }
+    candidates.push(candidate)
+    counts[kind] += 1
+    return true
+  }
+
+  /** 单条轴线的端点 / 弧长中点 / 圆心 / 象限；返回 false = 容量已满。 */
+  const pushAxisFeatureCandidates = (axis) => {
+    const { id, name, points, closed } = axis
+    if (wants('endpoint')) {
+      const label = axisCandidateLabel(name, '端点')
+      const pushEndpoint = (point, index, part) =>
+        pushCandidate(
+          {
+            kind: 'endpoint',
+            point,
+            id: `axis:${id}:endpoint:${index}`,
+            label,
+            fullLabel: true,
+            ref: { kind: 'axis', axisId: id, part },
+          },
+          'endpoint',
+        )
+      if (closed) {
+        // 闭合曲线只有一个接缝点：首尾是同一个点，生成两个会在标记上重影。
+        if (!pushEndpoint(points[0], 0, 'seam')) return false
+      } else {
+        if (!pushEndpoint(points[0], 0, 'start')) return false
+        const last = points[points.length - 1]
+        // 退化/"视觉闭合但未标 closed"的曲线也去重，避免同一点两个端点候选。
+        if (distanceSquared(points[0], last) > EPSILON * EPSILON) {
+          if (!pushEndpoint(last, 1, 'end')) return false
+        }
+      }
+    }
+    if (wants('midpoint')) {
+      const totalLength = axisArcLength(points, closed)
+      if (totalLength > EPSILON) {
+        const midpoint = pointAtArcLength(points, closed, totalLength / 2)
+        if (midpoint !== null) {
+          const accepted = pushCandidate(
+            {
+              kind: 'midpoint',
+              point: midpoint,
+              id: `axis:${id}:midpoint:0`,
+              label: axisCandidateLabel(name, '中点'),
+              fullLabel: true,
+              ref: { kind: 'axis', axisId: id, part: 'midpoint' },
+            },
+            'midpoint',
+          )
+          if (!accepted) return false
+        }
+      }
+    }
+    if ((wants('center') || wants('quadrant')) && axis.curve !== null) {
+      return collectCurveCandidates(axis.curve, {
+        id,
+        name,
+        counts,
+        wants,
+        pushCandidate,
+      })
+    }
+    return true
+  }
+
+  for (const axis of visible) {
+    if (!pushAxisFeatureCandidates(axis)) break
+    if (truncated.total) break
+  }
+
+  // 交点：只在容量还有、类型开启时做两两求交。先按 AABB 剪枝，再逐段求交；
+  // 求交是采样折线的**近似**，每个候选都带 `approximate: true`、label 带 ≈。
+  let pairChecks = 0
+  let segmentChecks = 0
+  if (!truncated.total && wants('intersection') && visible.length > 1) {
+    const intersectionIndexByAxis = new Map()
+    outer: for (let left = 0; left < visible.length; left += 1) {
+      const first = visible[left]
+      for (let right = left + 1; right < visible.length; right += 1) {
+        const second = visible[right]
+        if (!boundsOverlap(first.bounds, second.bounds, SNAP_AXIS_INTERSECTION_TOLERANCE)) {
+          continue
+        }
+        pairChecks += 1
+        if (pairChecks > SNAP_AXIS_LIMITS.pairs) {
+          truncated.pairs = true
+          break outer
+        }
+        const found = []
+        let stopped = false
+        forEachAxisSegment(first.points, first.closed, (p1, p2) => {
+          forEachAxisSegment(second.points, second.closed, (q1, q2) => {
+            if (
+              !segmentBoundsOverlap(
+                p1,
+                p2,
+                q1,
+                q2,
+                SNAP_AXIS_INTERSECTION_TOLERANCE,
+              )
+            ) {
+              return
+            }
+            segmentChecks += 1
+            if (segmentChecks > SNAP_AXIS_LIMITS.segments) {
+              truncated.segments = true
+              stopped = true
+              return false
+            }
+            const point = segmentIntersectionPoint(
+              p1,
+              p2,
+              q1,
+              q2,
+              SNAP_AXIS_INTERSECTION_TOLERANCE,
+            )
+            if (point === null) return
+            // 相邻采样段会在公共顶点处重复报同一个交点：同一条轴对去重。
+            if (
+              found.some(
+                (existing) =>
+                  distanceSquared(existing, point) <=
+                  SNAP_AXIS_INTERSECTION_TOLERANCE ** 2,
+              )
+            ) {
+              return
+            }
+            if (counts.intersection >= SNAP_AXIS_LIMITS.intersections) {
+              truncated.intersections = true
+              stopped = true
+              return false
+            }
+            found.push(point)
+            const index = intersectionIndexByAxis.get(first.id) ?? 0
+            const accepted = pushCandidate(
+              {
+                kind: 'intersection',
+                point,
+                id: `axis:${first.id}:intersection:${index}`,
+                label: axisCandidateLabel(first.name, '交点(≈)'),
+                fullLabel: true,
+                approximate: true,
+                ref: {
+                  kind: 'axis',
+                  axisId: first.id,
+                  otherAxisId: second.id,
+                },
+              },
+              'intersection',
+            )
+            if (!accepted) {
+              stopped = true
+              return false
+            }
+            intersectionIndexByAxis.set(first.id, index + 1)
+            return
+          })
+          if (stopped) return false
+        })
+        if (stopped) break outer
+      }
+    }
+  }
+
+  return {
+    candidates,
+    diagnostics: {
+      axisCount: geometryList.length,
+      visibleAxisCount: visible.length,
+      hiddenAxisCount,
+      candidateCount: candidates.length,
+      counts: { ...counts },
+      visibleAxisIds: visible.map((axis) => axis.id),
+      limits: { ...SNAP_AXIS_LIMITS },
+      truncated: { ...truncated },
+      pairChecks,
+      segmentChecks,
+    },
+  }
+}
+
+/**
+ * 生成结构专业的几何捕捉候选（节点 / 构件端点 / 框架中点 + 轴线候选）。
  *
  * 入参就是需求给出的最小契约：`nodes: [{id, coords}]`（节点的坐标来源，
  * 通常由 {@link collectSnapNodes} 从文档 + 派生几何合并而来）、
  * `members: [{id, joints:[i,j]}]`（构件端点引用 joint id）。
  *
+ * ADR-0070 M2：可选 `axes` / `axesGeometry` / `showAxes` / `hiddenAxisIds` /
+ * `settings`；给齐时把 {@link axisSnapCandidates} 的候选追加在构件候选之后
+ * （类型优先级仍由内核统一裁决，专业层不另写一套）。
+ *
  * 输出元素是内核的 `SnapCandidate`，额外带 `ref`（来源描述）：
  *  - `{kind:'node', jointId}`；
  *  - `{kind:'endpoint', memberId, end, jointId}`；
- *  - `{kind:'midpoint', memberId}`。
+ *  - `{kind:'midpoint', memberId}`；
+ *  - `{kind:'axis', axisId, …}`（轴线候选，见 `axisSnapCandidates`）。
  *
  * 非法数据逐条跳过、不抛异常：pointermove 热路径上一条坏文档不应让视口崩。
  *
- * @param {{nodes?: readonly unknown[]|null, members?: readonly unknown[]|null}} [input]
+ * @param {{nodes?: readonly unknown[]|null, members?: readonly unknown[]|null,
+ *          axes?: readonly object[]|null, axesGeometry?: readonly object[]|null,
+ *          settings?: object|null, hiddenAxisIds?: Iterable<number>|null,
+ *          showAxes?: boolean}} [input]
  * @returns {object[]} `SnapCandidate & {ref: object}` 列表
  */
-export function buildSnapCandidates({ nodes, members } = {}) {
+export function buildSnapCandidates({
+  nodes,
+  members,
+  axes,
+  axesGeometry,
+  settings,
+  hiddenAxisIds,
+  showAxes,
+} = {}) {
+
   const candidates = []
   const byId = new Map()
   const nodeList = Array.isArray(nodes) ? nodes : EMPTY_LIST
@@ -253,9 +867,18 @@ export function buildSnapCandidates({ nodes, members } = {}) {
         })
       }
     }
-    // TODO(交点)：拿到"世界线段求交 → 世界点"的通用契约后，在这里追加
-    // `kind:'intersection'` 候选；内核已支持该类型。当前不生成假候选。
+    // TODO(构件交点)：构件之间还没有"世界线段求交 → 世界点"的通用契约；
+    // 轴线交点由 `axisSnapCandidates` 生成（见 ADR-0070 M2），不伪造构件交点。
   }
+
+  const axisResult = axisSnapCandidates({
+    axes,
+    axesGeometry,
+    settings,
+    hiddenAxisIds,
+    showAxes,
+  })
+  for (const candidate of axisResult.candidates) candidates.push(candidate)
 
   return candidates
 }
@@ -401,13 +1024,34 @@ function findHitCandidate(candidates, hit) {
  * @param {{
  *   nodes?: readonly unknown[]|null,
  *   members?: readonly unknown[]|null,
+ *   axes?: readonly object[]|null,
+ *   axesGeometry?: readonly object[]|null,
+ *   hiddenAxisIds?: Iterable<number>|null,
+ *   showAxes?: boolean,
  *   settings?: object|null,
  *   grid?: {plane?: object|null, point?: readonly number[]|null, spacing?: number}|null,
  * }} [input]
  * @returns {object[]}
  */
-export function snapCandidatesAt({ nodes, members, settings, grid } = {}) {
-  const candidates = buildSnapCandidates({ nodes, members })
+export function snapCandidatesAt({
+  nodes,
+  members,
+  axes,
+  axesGeometry,
+  hiddenAxisIds,
+  showAxes,
+  settings,
+  grid,
+} = {}) {
+  const candidates = buildSnapCandidates({
+    nodes,
+    members,
+    axes,
+    axesGeometry,
+    hiddenAxisIds,
+    showAxes,
+    settings,
+  })
   const activeSettings = settings ?? createSnapSettings()
   if (activeSettings.enabled === false || grid === null || grid === undefined) return candidates
   const candidate = gridSnapCandidate(grid)
@@ -421,9 +1065,13 @@ export function snapCandidatesAt({ nodes, members, settings, grid } = {}) {
  * 内核最近命中 + 专业层来源反查。
  *
  * @param {{
- *   candidates?: readonly object[]|null,   // 已缓存的候选；省略时用 nodes/members 现建
+ *   candidates?: readonly object[]|null,   // 已缓存的候选；省略时用 nodes/members/axes 现建
  *   nodes?: readonly unknown[]|null,
  *   members?: readonly unknown[]|null,
+ *   axes?: readonly object[]|null,
+ *   axesGeometry?: readonly object[]|null,
+ *   hiddenAxisIds?: Iterable<number>|null,
+ *   showAxes?: boolean,
  *   view?: Function|object|null,           // 投影函数或 world→clip 矩阵
  *   pointer?: {x:number, y:number, width?:number, height?:number}|null,
  *   size?: {width:number, height:number}|null,
@@ -435,6 +1083,10 @@ export function pickStructSnap({
   candidates,
   nodes,
   members,
+  axes,
+  axesGeometry,
+  hiddenAxisIds,
+  showAxes,
   view,
   pointer,
   size,
@@ -446,7 +1098,15 @@ export function pickStructSnap({
   if (normalizedPointer === null) return null
   const list = Array.isArray(candidates)
     ? candidates
-    : buildSnapCandidates({ nodes, members })
+    : buildSnapCandidates({
+        nodes,
+        members,
+        axes,
+        axesGeometry,
+        hiddenAxisIds,
+        showAxes,
+        settings,
+      })
   if (list.length === 0) return null
   const hit = pickSnapCandidate(list, project, normalizedPointer, settings)
   if (hit === null) return null
@@ -458,19 +1118,28 @@ export function pickStructSnap({
       candidate !== null && candidate.ref !== undefined && candidate.ref !== null
         ? candidate.ref
         : null,
+    // 轴线候选的扩展字段：`fullLabel` 让标记文字不再二次拼类型（label 已是
+    // 「轴线 A1 · 端点」）；`approximate` 让状态栏/验收能显示「≈」并不宣称解析精确。
+    ...(candidate?.fullLabel === true ? { fullLabel: true } : {}),
+    ...(candidate?.approximate === true ? { approximate: true } : {}),
   }
 }
 
 /**
  * 标记文字：「类型 构件 id」。候选没带 label 时只显示类型（如「节点」「中点」）。
  *
- * @param {{kind:string, label?:string}|null|undefined} hit
+ * 轴线候选的 label 已经是完整文字（`轴线 A1 · 交点(≈)`），由
+ * {@link pickStructSnap} 透传 `fullLabel:true`；此时**原样返回**，不再拼成
+ * 「交点 轴线 A1 · 交点(≈)」。
+ *
+ * @param {{kind:string, label?:string, fullLabel?:boolean}|null|undefined} hit
  * @returns {string}
  */
 export function snapLabelText(hit) {
   if (hit === null || hit === undefined || typeof hit !== 'object') return ''
-  const kindLabel = snapKindLabel(hit.kind)
   const label = typeof hit.label === 'string' ? hit.label.trim() : ''
+  if (hit.fullLabel === true && label !== '') return label
+  const kindLabel = snapKindLabel(hit.kind)
   return label === '' || label === kindLabel ? kindLabel : `${kindLabel} ${label}`
 }
 

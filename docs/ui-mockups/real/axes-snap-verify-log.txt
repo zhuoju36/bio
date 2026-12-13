@@ -1,0 +1,28 @@
+演示服务 PID=1626105（端口 5937，数据 /tmp/axes-snap-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5937
+演示服务已启动：http://127.0.0.1:5937/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 POST /api/struct/axes 追加 2 条直线：{"ok":true,"createdIds":[1,2],"axes":[{"id":1,"name":"A1","curve":{"kind":"line","start":[1,0,3.5],"end":[5,0,3.5]}},{"id":2,"name":"A2","curve":{"kind":"line","start":[2.5,0,1],"end":[2.5,0,6]}}],"nextAxisId":3,"issues":[]}
+PASS A3 服务端按水位线分配 id [1,2]：[1,2]
+PASS A4 axesGeometry 有两条采样折线：1:2 2:2
+PASS B1 页面外壳 + 轴线叠加层 + __structSnap 钩子加载完成
+PASS B2 两条轴线都可见：2
+PASS B3 端点候选 = 4（两条线各 2）：{"endpoint":4,"midpoint":2,"center":0,"quadrant":0,"intersection":1}
+PASS B4 中点候选 = 2：{"endpoint":4,"midpoint":2,"center":0,"quadrant":0,"intersection":1}
+PASS B5 交点候选 = 1：{"endpoint":4,"midpoint":2,"center":0,"quadrant":0,"intersection":1}
+PASS B6 无候选截断：{"total":false,"intersections":false,"pairs":false,"segments":false}
+PASS B7 默认开启中心 / 象限 / 交点类型：["endpoint","intersection","node","quadrant","center","midpoint"]
+PASS C1 端点命中且 label 含轴线名「A1」：{"kind":"endpoint","snapped":true,"label":"轴线 A1 · 端点","fullLabel":true,"approximate":false,"point":[1,0,3.5],"screen":[454.2695130355554,181.58093173183542],"ref":{"kind":"axis","axisId":1,"part":"start"}}
+PASS C2 命中点就是轴线端点世界坐标：[1,0,3.5]
+PASS D1 交点命中且 label 含轴线名「A1」：{"kind":"intersection","snapped":true,"label":"轴线 A1 · 交点(≈)","fullLabel":true,"approximate":true,"point":[2.5,0,3.5],"screen":[517.436375645805,202.44997077053276],"ref":{"kind":"axis","axisId":1,"otherAxisId":2}}
+PASS D2 交点 label 带「≈」：轴线 A1 · 交点(≈)
+PASS D3 交点候选带 approximate=true：{"kind":"intersection","snapped":true,"label":"轴线 A1 · 交点(≈)","fullLabel":true,"approximate":true,"point":[2.5,0,3.5],"screen":[517.436375645805,202.44997077053276],"ref":{"kind":"axis","axisId":1,"otherAxisId":2}}
+PASS D4 交点世界坐标与解析交点一致（1e-6 m）：[2.5,0,3.5]
+PASS E1 关闭后不再生成交点候选（计数 0）：{"endpoint":4,"midpoint":2,"center":0,"quadrant":0,"intersection":0}
+PASS E2 同位置落回 A2 弧长中点（不再命中交点）：{"kind":"midpoint","snapped":true,"label":"轴线 A2 · 中点","fullLabel":true,"approximate":false,"point":[2.5,0,3.5],"screen":[517.4363756458049,202.44997077053262],"ref":{"kind":"axis","axisId":2,"part":"midpoint"}}
+PASS F1 0 pageerror
+PASS F2 0 非预期 console error
+
+汇总：22/22 通过；退出码 0
+ALL_OK

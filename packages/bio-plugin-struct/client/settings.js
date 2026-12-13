@@ -69,14 +69,20 @@ const DISPLAY_MODE_OPTIONS = [
 /** 捕捉类型 → 设置页复选框标题（与「建模 → 捕捉」组的按钮同词条）。 */
 const SNAP_KIND_LABEL_KEYS = Object.freeze({
   endpoint: 'struct.model.snap.endpoint',
+  intersection: 'struct.model.snap.intersection',
   node: 'struct.model.snap.node',
+  quadrant: 'struct.model.snap.quadrant',
+  center: 'struct.model.snap.center',
   midpoint: 'struct.model.snap.midpoint',
 })
 
 /** 捕捉类型 → 开关回执里的名词（「已显示端点捕捉」）。 */
 const SNAP_KIND_NOUN_KEYS = Object.freeze({
   endpoint: 'struct.view.noun.snapEndpoint',
+  intersection: 'struct.view.noun.snapIntersection',
   node: 'struct.view.noun.snapNode',
+  quadrant: 'struct.view.noun.snapQuadrant',
+  center: 'struct.view.noun.snapCenter',
   midpoint: 'struct.view.noun.snapMidpoint',
 })
 
@@ -372,8 +378,8 @@ export const displaySettings = {
       control: snapRadiusSelect.element,
     })
 
-    // 逐类型开关：只列结构候选源真正会生成的类型（交点尚未实现，见
-    // `snap-source.js` 的 TODO；不提供一个"打开也永远没有候选"的开关）。
+    // 逐类型开关：只列结构候选源真正会生成的类型（ADR-0070 M2 起含轴线
+    // 端点 / 交点 / 象限 / 圆心；不提供"打开也永远没有候选"的开关）。
     const snapKindEnabled = (kind) =>
       Array.isArray(store.snapKinds)
         ? store.snapKinds.includes(kind)
@@ -397,8 +403,8 @@ export const displaySettings = {
         checkbox,
         row: FormRow({
           label: t(SNAP_KIND_LABEL_KEYS[kind]),
-          // 三个类型不各写一段说明：通用解释只放第一行（交点 TODO 也在那里），
-          // 后续两行只给名称，设置页才不会变成三倍长的文字墙。
+          // 各类型不各写一段说明：通用解释只放第一行，后续行只给名称，
+          // 设置页才不会变成六倍长的文字墙。
           hint: kind === 'endpoint' ? t('struct.settings.snapKindsHelp') : '',
           control: checkbox.element,
         }),

@@ -164,6 +164,7 @@ import {
   undoAxisPoint,
 } from './axis-draw.js'
 import {
+  axisSnapCandidates,
   buildSnapCandidates,
   collectSnapNodes,
   gridSnapCandidate,
@@ -1750,15 +1751,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const snapCandidateCache = createSnapCandidateCache({
       // 输出 `bio-viewport/snap.ts` 的候选契约（带 kind 优先级与 ref）。
-      collect: (source) => buildSnapCandidates({ nodes: source.nodes, members: source.members }),
+      // ADR-0070 M2：轴线候选与构件候选进同一份列表，类型优先级由内核统一
+      // 裁决；`settings` 只用于"关掉的轴线类型不生成"的性能剪枝。
+      collect: (source) =>
+        buildSnapCandidates({
+          nodes: source.nodes,
+          members: source.members,
+          axes: source.axes,
+          axesGeometry: source.axesGeometry,
+          hiddenAxisIds: source.hiddenAxisIds,
+          showAxes: source.showAxes,
+          settings: snapSettings(),
+        }),
     })
     /**
-     * 当前文档 → 候选源的三元组 `{nodes, members}`（按 document / geometry
-     * 引用缓存）。节点用「文档 joints + 派生 nodes」合并，保证构件端点与
-     * 节点候选共用同一份坐标。
+     * 当前文档 → 候选源（按 document / geometry / 轴线显隐引用缓存）。节点用
+     * 「文档 joints + 派生 nodes」合并，保证构件端点与节点候选共用同一份坐标。
      */
     let snapSourceCacheDocument
     let snapSourceCacheGeometry
+    let snapSourceCacheAxesGeometry
+    let snapSourceCacheShowAxes
+    let snapSourceCacheHiddenAxes
     let snapSourceCacheValue = null
     /**
      * 复用几何候选数组 + 动态网格候选：`pickSnapCandidate` 只读列表，热路径上
@@ -6913,7 +6927,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 候选源：`{nodes, members}` 按 document / geometry 引用缓存。
+     * 候选源：`{nodes, members}` 按 document / geometry 引用缓存；ADR-0070 M2
+     * 追加 `{axes, axesGeometry, showAxes, hiddenAxisIds}`（轴线候选源）。
      *
      * 节点 = 文档 joints + 派生 nodes（`collectSnapNodes` 去重、文档优先）；
      * 构件端点按 `member.joints` 去解析，所以构件与节点共用同一份坐标，
@@ -6922,18 +6937,39 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const snapSourceModel = () => {
       const document = store.document ?? null
       const geometry = store.geometry ?? null
+      // ADR-0070 M2：轴线捕捉源。`axesGeometry` 是服务端采样折线，`document.axes`
+      // 提供名称与曲线参数（圆心/象限）；三层显隐与 M1 拾取同一份口径，
+      // 所以 showAxes / hiddenAxisIds 也参与缓存键——只切显隐不改文档时也必须重建。
+      const axesGeometry = store.axesGeometry ?? null
+      const showAxes = store.showAxes !== false
+      const hiddenAxes = store.hiddenAxisIds ?? null
       if (
         snapSourceCacheValue !== null &&
         snapSourceCacheDocument === document &&
-        snapSourceCacheGeometry === geometry
+        snapSourceCacheGeometry === geometry &&
+        snapSourceCacheAxesGeometry === axesGeometry &&
+        snapSourceCacheShowAxes === showAxes &&
+        snapSourceCacheHiddenAxes === hiddenAxes
       ) {
         return snapSourceCacheValue
       }
       const nodes = collectSnapNodes({ document, nodes: geometry?.nodes })
       const members = Array.isArray(document?.members) ? document.members : []
+      const axes = Array.isArray(document?.axes) ? document.axes : []
       snapSourceCacheDocument = document
       snapSourceCacheGeometry = geometry
-      snapSourceCacheValue = { nodes, members, document }
+      snapSourceCacheAxesGeometry = axesGeometry
+      snapSourceCacheShowAxes = showAxes
+      snapSourceCacheHiddenAxes = hiddenAxes
+      snapSourceCacheValue = {
+        nodes,
+        members,
+        document,
+        axes,
+        axesGeometry,
+        showAxes,
+        hiddenAxisIds: hiddenAxes,
+      }
       return snapSourceCacheValue
     }
 
@@ -6958,6 +6994,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           kinds: store.snapKinds,
         })
         snapSettingsCacheKey = key
+        // 轴线候选按开启类型生成（关掉交点的文档不必为求交付采样成本）；
+        // 类型开关变了要作废候选缓存，否则会一直用旧类型集合生成的列表。
+        snapCandidateCache.invalidate()
       }
       return snapSettingsCache
     }
@@ -10336,8 +10375,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       try {
         // 候选缓存按引用失效；主动清一次是为了覆盖"同一数组引用被就地改写"
         // 的防御路径（正常编辑会整份替换数组，引用比较即可）。
-        if (geometryChanged || documentChanged || fullModelRebuild || cameraReset) {
-          if (geometryChanged || documentChanged) snapCandidateCache.invalidate()
+        if (
+          geometryChanged ||
+          documentChanged ||
+          axesGeometryChanged ||
+          showAxesChanged ||
+          hiddenAxesChanged ||
+          fullModelRebuild ||
+          cameraReset
+        ) {
+          // 轴线几何/显隐也影响捕捉候选（ADR-0070 M2）：只切「显示轴线」或
+          // 隐藏选中时文档不变，引用键不会失效，必须显式作废候选缓存。
+          if (
+            geometryChanged ||
+            documentChanged ||
+            axesGeometryChanged ||
+            showAxesChanged ||
+            hiddenAxesChanged
+          ) {
+            snapCandidateCache.invalidate()
+          }
           // 几何/相机变了：旧的悬停捕捉点与屏幕位置都作废，等下一次移动重算。
           hoverSnap = null
           hideSnapMarker()
@@ -10582,11 +10639,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 轴线捕捉候选的只读统计（ADR-0070 M2 真机验收用）。
+     *
+     * 与 `snapCandidates()` 用同一份显隐/类型开关；只多算一次候选列表，
+     * 供诊断报告计数与截断标志（诊断不在 pointermove 热路径上）。
+     */
+    const axisSnapStatistics = () => {
+      const document = store.document ?? null
+      return axisSnapCandidates({
+        axes: Array.isArray(document?.axes) ? document.axes : [],
+        axesGeometry: store.axesGeometry,
+        settings: snapSettings(),
+        hiddenAxisIds: store.hiddenAxisIds,
+        showAxes: store.showAxes !== false,
+      }).diagnostics
+    }
+
+    /**
      * 对象捕捉的只读诊断快照（真机验收用）。
      *
      * 只读：不改选择、不动相机、不重建场景。返回的是**画面里真实生效**的
      * 状态（标记可见性 / 类型文字 / 悬停命中的世界点），不是 store 字段；
      * 验收据此证明"鼠标移到节点附近真的出现了标记"，而不是只写了偏好。
+     *
+     * ADR-0070 M2：`axis` 字段是轴线候选的按类型计数 / 上限截断标志；
+     * `hover.approximate` 让近似交点不必只靠 label 里的「≈」判断。
      */
     const snapDiagnosticsSnapshot = () => {
       const settings = snapSettings()
@@ -10597,8 +10674,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               kind: hoverSnap.kind,
               snapped: hoverSnap.snapped === true,
               label: hoverSnap.label ?? snapKindLabel(hoverSnap.kind),
+              fullLabel: hoverSnap.fullLabel === true,
+              approximate: hoverSnap.approximate === true,
               point: Array.isArray(hoverSnap.point) ? [...hoverSnap.point] : null,
               screen: Array.isArray(hoverSnap.screen) ? [...hoverSnap.screen] : null,
+              ref: hoverSnap.ref ?? null,
             }
       const drawCursor = drawState.cursor
       return {
@@ -10609,6 +10689,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           gridSpacing: store.snapGridSpacing,
         },
         candidateCount: snapCandidates().length,
+        // ADR-0070 M2：轴线候选计数 / 按类型计数 / 上限截断标志。
+        axis: axisSnapStatistics(),
         hover,
         markerVisible: snapMarker.visible,
         label:
@@ -11003,6 +11085,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const axisDrawHook = () => axisDrawStateSnapshot()
     window.__structAxisDraw = axisDrawHook
+    /**
+     * 对象捕捉诊断钩子：`window.__structSnap()`（ADR-0070 M2 真机验收用）。
+     *
+     * 返回 `snapDiagnosticsSnapshot()`：悬停命中、候选总数、轴线候选计数 /
+     * 上限截断标志。只读，不改选择/相机。
+     */
+    const snapHook = () => snapDiagnosticsSnapshot()
+    window.__structSnap = snapHook
 
     const unsubscribe = store.subscribe(sync)
     /**
@@ -11045,6 +11135,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (window.__structAxisDraw === axisDrawHook) {
         delete window.__structAxisDraw
+      }
+      if (window.__structSnap === snapHook) {
+        delete window.__structSnap
       }
       picker?.dispose?.()
       picker = null
