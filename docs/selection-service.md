@@ -1,4 +1,4 @@
-# 统一选择服务（`selection.v1`）
+# 统一选择服务（`bio.selection.v1`）
 
 > 状态：**实施中**（2026-12-13）。跨插件只读契约：二维制图 / 三维建模 / 结构设计
 > 各自发布自己的"用户当前选择"，AI 助手统一消费。**不 import 对方插件**，只经
@@ -6,8 +6,10 @@
 
 ## 服务 id 与形状
 
+`bio.selection.v1`（符合 `PluginServices` 的 `<plugin>.<name>.v<major>`：`bio` = 平台命名空间，`selection` = 服务名；不能用两段 `selection.v1`，注册表会抛）。
+
 ```
-id: 'selection.v1'
+id: 'bio.selection.v1'
 value: {
   get(): SelectionSnapshot | null
   subscribe(listener: (snapshot: SelectionSnapshot | null) => void): () => void
@@ -29,7 +31,7 @@ value: {
 
 ## 生产者义务（2D / 3D / 结构）
 
-1. `apply(api)` 里 `api.services?.provide('selection.v1', service)`；旧宿主没有 `services` 时 `api.notify` 一次可读降级，**不发布空壳**
+1. `apply(api)` 里 `api.services?.provide(BIO_SELECTION_SERVICE_ID, service)`；旧宿主没有 `services` 时 `api.notify` 一次可读降级，**不发布空壳**
 2. 订阅自己领域的选择变化（2D：`bio:draft-state-change`；3D：`geoSession.subscribe` + `solidSession.subscribe`；结构：`store.subscribe`），变化时向订阅方 `emit` 新快照（同值不重复通知）
 3. `get()` 永不抛错；没有选择返回 `{count:0, ids:[], items:[], faces:[], summary:'未选中任何对象'}`，**不返回 null**（null 只表示"服务未就绪"）
 4. 插件卸载时退订并 `dispose` 服务
@@ -37,7 +39,7 @@ value: {
 
 ## 消费者义务（AI 助手）
 
-1. `getSelection()` 优先读 `api.services?.get('selection.v1')?.get()`；没有服务时退回旧全局 `__structSelection`
+1. `getSelection()` 优先读 `api.services?.get('bio.selection.v1')?.get()`；没有服务时退回旧全局 `__structSelection`
 2. 动态上下文用 `summary` 与 `items[].label`（数量 > 0 才显示）；不编造选择
 3. 工具（`*.get_selection`）与上下文读同一份快照语义
 
