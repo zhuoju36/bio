@@ -1,0 +1,69 @@
+演示服务 PID=1685009（端口 5938，数据 /tmp/axes-ribbon-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5938
+演示服务已启动：http://127.0.0.1:5938/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 POST /api/struct/axes 造 2 条（line / arc）：{"ok":true,"createdIds":[1,2],"axes":[{"id":1,"name":"A1","curve":{"kind":"line","start":[0,0,3.5],"end":[6,0,3.5]}},{"id":2,"name":"A2","curve":{"kind":"arc","center":[3,0,1.5],"normal":[0,1,0],"radius":1.5,"startAngle":0,"endAngle":3.141592653589793}}],"nextAxisId":3,"issues":[]}
+PASS A3 服务端分配 id [1,2]：1,2
+PASS B0 页面外壳 + 功能区 + 视口加载完成
+PASS B1 struct profile 出现「命令」dock 标签 + 命令输入框
+PASS B2 struct.axes.import 已注册到功能区：1
+PASS B3 struct.axes.import 标题「导入轴网」：导入轴网
+PASS B4 struct.axes.import 有 aria-disabled（工具提示/禁用态契约）：false
+PASS B4b struct.axes.import 有 title 工具提示（按钮可读名 = 文字 + title）：导入轴网（从 DXF / DWG 图纸导入轴线（按图层与类型过滤））
+PASS B2 struct.axes.line 已注册到功能区：1
+PASS B3 struct.axes.line 标题「直线轴线」：直线轴线
+PASS B4 struct.axes.line 有 aria-disabled（工具提示/禁用态契约）：false
+PASS B4b struct.axes.line 有 title 工具提示（按钮可读名 = 文字 + title）：直线轴线（输入 AX：在画布上点起点、终点）
+PASS B2 struct.axes.polyline 已注册到功能区：1
+PASS B3 struct.axes.polyline 标题「折线轴线」：折线轴线
+PASS B4 struct.axes.polyline 有 aria-disabled（工具提示/禁用态契约）：false
+PASS B4b struct.axes.polyline 有 title 工具提示（按钮可读名 = 文字 + title）：折线轴线（输入 AXP：连续点顶点，Enter 完成或点「闭合」）
+PASS B2 struct.axes.arc 已注册到功能区：1
+PASS B3 struct.axes.arc 标题「圆弧轴线」：圆弧轴线
+PASS B4 struct.axes.arc 有 aria-disabled（工具提示/禁用态契约）：false
+PASS B4b struct.axes.arc 有 title 工具提示（按钮可读名 = 文字 + title）：圆弧轴线（输入 AXA：点圆心、起点、终点（或输入半径与角度））
+PASS B2 struct.axes.edit 已注册到功能区：1
+PASS B3 struct.axes.edit 标题「编辑轴网」：编辑轴网
+PASS B4 struct.axes.edit 有 aria-disabled（工具提示/禁用态契约）：false
+PASS B4b struct.axes.edit 有 title 工具提示（按钮可读名 = 文字 + title）：编辑轴网（修改轴线的名称、可见性或曲线参数（一条撤销步））
+PASS B2 struct.axes.delete 已注册到功能区：1
+PASS B3 struct.axes.delete 标题「删除轴网」：删除轴网
+PASS B4 struct.axes.delete 有 aria-disabled（工具提示/禁用态契约）：false
+PASS B4b struct.axes.delete 有 title 工具提示（按钮可读名 = 文字 + title）：删除轴网（输入 AXD：确认后删除选中轴线；没有选中时可输入「全部」）
+PASS B5 struct.axes.line 可用（文档已打开、未绘制）
+PASS B5 struct.axes.polyline 可用（文档已打开、未绘制）
+PASS B5 struct.axes.arc 可用（文档已打开、未绘制）
+PASS B5 struct.axes.edit 可用（文档已打开、未绘制）
+PASS B5 struct.axes.delete 可用（文档已打开、未绘制）
+PASS C0 点「编辑轴网」打开对话框并读到 2 条轴线
+PASS C1 选中 #1 回填名称 A1
+PASS C2 选中 #1 回填可见 = 是
+截图（编辑对话框）：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-ribbon-dialog.png
+PASS C3 GET /api/struct/axes 的 name 已变：A1-改
+PASS C4 GET /api/struct/axes 的 visible=false：false
+PASS C5 window.__structAxes() 的 visibleIds 不再含 #1（count 仍 2）：{"count":2,"visibleIds":[2]}
+PASS C6 保存成功有回执：已保存轴线 #1
+PASS D0 回填终点 6, 0, 3.5
+PASS D1 起点未被改写：[0,0,3.5]
+PASS D2 GET /api/struct/axes 的终点已变：[7,0,4.5]
+PASS D3 Esc 关闭对话框
+PASS E0 轴线 #2 有屏幕采样点：6
+PASS E1 点选轴线 #2（selected=[2]）
+PASS E2 点「删除轴网」进入 AXD 确认（提示「将删除 1 条轴线」）
+PASS E3 删除 #2 后只剩 #1：[1]
+PASS E4 提示「已删除轴线」：已删除轴线 #2
+PASS E5 POST /api/struct/undo 成功：{"ok":true,"direction":"undo","label":"修改或删除轴线 #2","origin":"workbench","document":{"guid":"0lW_JzZavB_gDvcngawc3k","name":"门式刚架"},"members":4,"scope":"edit","canUndo":true,"canRedo":true}
+PASS E6 undo 恢复 #2（一条删除 = 一条 undo）：[1,2]
+PASS E7 刷新后 window.__structAxes().count 恢复 2
+PASS F0 绘制态 commandId=AX：AX
+PASS F1 命令提示含 AX：AX 轴线：指定起点
+PASS F2 命令历史里有 AX（走命令服务执行入口）：["AXD","AX"]
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-ribbon.png
+PASS F3 Esc 取消绘制（零写入）
+PASS F4 取消后轴线仍 2 条：2
+PASS G1 0 pageerror
+PASS G2 0 非预期 console error
+
+汇总：61/61 通过；退出码 0
+ALL_OK

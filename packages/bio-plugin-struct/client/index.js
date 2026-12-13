@@ -82,7 +82,12 @@
  */
 import { balanceContribution } from './balance-section.js'
 import { AXES_IMPORT_STYLES, openAxesImportDialog } from './axes-import-dialog.js'
-import { createStructCommandProvider } from './command-provider.js'
+import {
+  AXES_EDIT_STYLES,
+  createAxesRibbonCommands,
+  openAxesEditDialog,
+} from './axes-edit-dialog.js'
+import { STRUCT_COMMAND_PROVIDER_ID, createStructCommandProvider } from './command-provider.js'
 import { t } from './i18n.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
@@ -98,15 +103,6 @@ import { installResultNotice, store } from './store.js'
 import { createResultToast } from '@building-in-one/bio-viewport'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { STRUCT_AXIS_VIEWPORT_STYLES, viewportCommands, viewportPanel } from './viewport.js'
-
-/**
- * 「导入轴网」的 24×24 图标（与轴网生成同一族线条风格；按钮文字始终是
- * 纯名称「导入轴网」）。
- */
-const AXES_IMPORT_ICON =
-  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
-  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM17.5 14v7M14 17.5h7"/></svg>'
 
 export default {
   id: 'bio-plugin-struct',
@@ -154,6 +150,14 @@ export default {
         AXES_IMPORT_STYLES,
       )
       if (typeof offAxesImportStyles === 'function') disposers.push(offAxesImportStyles)
+    }
+    // 「编辑轴网」对话框的样式：与导入同一套 token 注入机制（幂等，重挂不叠加）。
+    if (typeof api.injectStylesOnce === 'function') {
+      const offAxesEditStyles = api.injectStylesOnce(
+        'bio-plugin-struct.axes-edit',
+        AXES_EDIT_STYLES,
+      )
+      if (typeof offAxesEditStyles === 'function') disposers.push(offAxesEditStyles)
     }
 
     // ── 画布顶部提示条：只留给**需要下一步/取消**的点画命令 ───────
@@ -231,6 +235,37 @@ export default {
       }
     }
 
+    /**
+     * 「编辑轴网」的唯一实现：功能区按钮与将来的命令入口都调它。
+     *
+     * 与导入同一套注入：对话框拿不到 store / fetch / confirm，由这里给；保存
+     * 或删除成功后 `store.refreshDocument()` 重读 `/api/struct/state`，视口
+     * 叠加层下一帧就跟着变。它**不依赖** `api.commands`：命令层没装配时编辑
+     * 按钮仍可用。
+     */
+    const openAxesEdit = () => {
+      try {
+        const handle = openAxesEditDialog(api, {
+          store,
+          ...(typeof globalThis.fetch === 'function'
+            ? { fetchImpl: globalThis.fetch.bind(globalThis) }
+            : {}),
+          notify: (message, tone) => toastResult(message, tone ?? 'info'),
+          refresh: () => store.refreshDocument(),
+        })
+        if (handle === null) api.notify?.(t('struct.axesEdit.noFacade'), 'error')
+        return handle
+      } catch (error) {
+        api.notify?.(
+          t('struct.axesEdit.openFailed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        )
+        return null
+      }
+    }
+
     // ── 命令运行时（ADR-0070 M2）────────────────────────────────
     //
     // 结构 profile 现在装 `bio-plugin-command`：provider 与 CAD / CAD3D 同一
@@ -269,6 +304,63 @@ export default {
         '[bio-plugin-struct] 宿主没有 api.commands（bio-plugin-command 未装配）：' +
           '轴线命令坞不可用；AX/AXP/AXA 的视口接口仍可由功能区/脚本调用。',
       )
+    }
+
+    /**
+     * 把一条轴线命令送进命令坞：等价于在命令坞输入文本并按 Enter。
+     *
+     * 能力探测（如实降级，不伪造命令）：
+     *
+     *  1. 宿主若有 `submit(text)`（dock 输出口契约，也是测试替身会提供的形状）
+     *     就直接用——它就是"回车"；
+     *  2. 否则走 `execute(providerId, text)`：与命令坞按 Enter 是同一条执行
+     *     入口（历史、会话、`provider.execute` 全都一致），只是不往输入框里
+     *     写字符；
+     *  3. 两样都没有时返回失败，功能区按钮保持禁用并给出原因。
+     *
+     * 注意：`CommandService`（`api.commands`）本身没有 `submit`——`submit`
+     * 属于 `bio-plugin-command` 的 dock sink。本函数因此以 `execute` 为主
+     * 路径，不能假设宿主一定有 `submit`。
+     */
+    const commandAvailable = () =>
+      commandService !== null &&
+      typeof commandService === 'object' &&
+      (typeof commandService.submit === 'function' || typeof commandService.execute === 'function')
+
+    const submitStructCommand = (text) => {
+      if (commandService === null || typeof commandService !== 'object') {
+        return { ok: false, message: t('struct.axes.disabled.noCommandService') }
+      }
+      if (typeof commandService.submit === 'function') {
+        try {
+          commandService.submit(text)
+          return { ok: true }
+        } catch (error) {
+          return { ok: false, message: error instanceof Error ? error.message : String(error) }
+        }
+      }
+      if (typeof commandService.execute === 'function') {
+        const providers =
+          typeof commandService.providers === 'function' ? commandService.providers() : []
+        const provider = Array.isArray(providers)
+          ? providers.find((item) => item?.id === STRUCT_COMMAND_PROVIDER_ID) ?? null
+          : null
+        if (provider === null) {
+          return { ok: false, message: t('struct.axes.disabled.noProvider') }
+        }
+        try {
+          return Promise.resolve(commandService.execute(provider.id, text)).then(
+            (result) => result ?? { ok: true },
+            (error) => ({
+              ok: false,
+              message: error instanceof Error ? error.message : String(error),
+            }),
+          )
+        } catch (error) {
+          return { ok: false, message: error instanceof Error ? error.message : String(error) }
+        }
+      }
+      return { ok: false, message: t('struct.axes.disabled.noCommandService') }
     }
 
     // 视图页命令都是"不需要下一步"的回执：report 走顶部 toast（不再是提示条）。
@@ -312,32 +404,35 @@ export default {
     })
 
     /**
-     * 功能区「轴网」组：「导入轴网」。
+     * 功能区「轴网」组：「导入轴网 / 直线轴线 / 折线轴线 / 圆弧轴线 / 编辑轴网 /
+     * 删除轴网」。
      *
-     * 放在「编辑」页（`tab: 'define'`），`group: 'axes'`、`order: 21` 紧邻
-     * 工作台已有的「轴网生成」（`struct.model.grid`，group generate、
-     * order 20）。它不是新命令实现：`run` 与 `AXIMP` 调同一个
-     * `openAxesImport`，不存在两条导入路径。
+     * 放在「编辑」页（`tab: 'define'`），`group: 'axes'` 紧邻工作台已有的
+     * 「轴网生成」（`struct.model.grid`，group generate、order 20）。order 21
+     * 是上一个任务已占用的「导入轴网」，本次五个按钮依次 22–26。
+     *
+     * 三条绘制 / 删除按钮不自己执行几何：`run` 把 `AX` / `AXP` / `AXA` /
+     * `AXD` 送进命令坞（`submitStructCommand`），与用户手输命令走同一条
+     * provider 执行入口——不存在第二套绘制实现。编辑按钮打开对话框，不依赖
+     * 命令层。
+     *
+     * 描述符工厂放在 `axes-edit-dialog.js`（`index.js` 的 import 图含 three，
+     * Node 单测无法 import 本文件，见 `ribbon-axes.test.js`）。
      */
-    const axesImportCommands =
+    const axesCommands =
       typeof api.registerRibbonCommand === 'function'
         ? createRibbonCommandRegistrar({
             api,
-            commands: () => [
-              {
-                id: 'struct.axes.import',
-                title: () => t('struct.axesImport.command'),
-                tab: 'define',
-                group: 'axes',
-                groupLabel: () => t('struct.group.axes'),
-                order: 21,
-                size: 'large',
-                icon: AXES_IMPORT_ICON,
-                run: () => {
-                  openAxesImport()
-                },
-              },
-            ],
+            commands: () =>
+              createAxesRibbonCommands({
+                store,
+                viewport: viewportCommands,
+                submitCommand: submitStructCommand,
+                openImport: openAxesImport,
+                openEdit: openAxesEdit,
+                commandAvailable,
+                report: toastResult,
+              }),
             label: '「轴网」',
           })
         : null
@@ -360,7 +455,7 @@ export default {
     resultCommands.sync()
     modeCommandRegistrar.sync()
     modelCommands.sync()
-    axesImportCommands?.sync()
+    axesCommands?.sync()
     // 移除「建模」页后让功能区重算页签可见性（没有命令的页签自动隐藏）。
     try {
       api.shell?.ribbon?.refresh?.()
@@ -441,7 +536,7 @@ export default {
       resultCommands.dispose()
       modeCommandRegistrar.dispose()
       modelCommands.dispose()
-      axesImportCommands?.dispose()
+      axesCommands?.dispose()
       modeCommands.dispose()
       snapStatus.dispose()
     })
@@ -462,7 +557,13 @@ export default {
     // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。
     disposers.push(viewportCommands.onWorkplaneChange(() => viewCommands.sync()))
     // 绘制态同理：✓ 来自勾选槽，是视口会话态，store 变化时不会触发重注册。
-    disposers.push(viewportCommands.onDrawModeChange(() => modelCommands.sync()))
+    disposers.push(
+      viewportCommands.onDrawModeChange(() => {
+        modelCommands.sync()
+        // 「轴网」的绘制 / 编辑 / 删除按钮在绘制态下禁用（原因：先按 Esc）。
+        axesCommands?.sync()
+      }),
+    )
 
     // 标题是**注册时快照**的（字符串标题），所以显示偏好/结果视图一变就重注册
     // 改过标题的那几条。函数标题也能在这里受益：解析后的文本没变就不重建。
@@ -474,6 +575,9 @@ export default {
         loadDisplayCommands.sync()
         resultCommands.sync()
         modeCommandRegistrar.sync()
+        // 文档打开 / 关闭、轴线条数或选择变化 → 「轴网」按钮的 enabled /
+        // disabledReason 就地更新（注册器只在签名变化时 refresh，不重建按钮）。
+        axesCommands?.sync()
         snapStatusHandle?.update()
       }),
     )

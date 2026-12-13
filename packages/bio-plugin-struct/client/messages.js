@@ -231,6 +231,95 @@ export const structMessages = {
     'struct.axesImport.noStore': '轴线已导入，但当前宿主没有状态刷新入口：请重新打开工作区查看。',
     'struct.axesImport.opened': '已打开导入轴网窗口',
     'struct.axesImport.openFailed': '导入轴网窗口打不开：{message}',
+    // ── Ribbon「轴网」组：绘制 / 编辑 / 删除（本任务新增）─────────────
+    'struct.axes.line': '直线轴线',
+    'struct.axes.polyline': '折线轴线',
+    'struct.axes.arc': '圆弧轴线',
+    'struct.axes.edit': '编辑轴网',
+    'struct.axes.delete': '删除轴网',
+    'struct.axes.hint.import': '从 DXF / DWG 图纸导入轴线（按图层与类型过滤）',
+    'struct.axes.hint.line': '输入 AX：在画布上点起点、终点',
+    'struct.axes.hint.polyline': '输入 AXP：连续点顶点，Enter 完成或点「闭合」',
+    'struct.axes.hint.arc': '输入 AXA：点圆心、起点、终点（或输入半径与角度）',
+    'struct.axes.hint.edit': '修改轴线的名称、可见性或曲线参数（一条撤销步）',
+    'struct.axes.hint.delete': '输入 AXD：确认后删除选中轴线；没有选中时可输入「全部」',
+    'struct.axes.disabled.noDocument': '请先打开一个工作区',
+    'struct.axes.disabled.drawing': '正在绘制中：先按 Esc 结束当前命令',
+    'struct.axes.disabled.noCommandService':
+      '当前宿主未装配命令层（bio-plugin-command）：无法发送 AX / AXP / AXA / AXD',
+    'struct.axes.disabled.noProvider': '结构命令 provider 尚未注册：无法发送命令',
+    'struct.axes.runFailed': '命令执行失败',
+    // 编辑轴网对话框
+    'struct.axesEdit.title': '编辑轴网',
+    'struct.axesEdit.description':
+      '选择一条轴线，修改名称、可见性或曲线参数；保存 / 删除各写入一条撤销步。',
+    'struct.axesEdit.listTitle': '轴线（{count}）',
+    'struct.axesEdit.item': '#{id} · {name} · {kind} · {visibility}',
+    'struct.axesEdit.unnamed': '未命名',
+    'struct.axesEdit.shown': '可见',
+    'struct.axesEdit.hidden': '隐藏',
+    'struct.axesEdit.loading': '正在读取轴线…',
+    'struct.axesEdit.loaded': '共 {count} 条轴线',
+    'struct.axesEdit.loadFailed': '读取轴线失败：{message}',
+    'struct.axesEdit.empty': '当前文档没有轴线。可先「轴网生成」「绘制轴网」或「导入轴网」。',
+    'struct.axesEdit.selectPrompt': '在左侧选择一条轴线。',
+    'struct.axesEdit.name': '名称',
+    'struct.axesEdit.nameHint': '可空；只用于显示与溯源',
+    'struct.axesEdit.visible': '可见',
+    'struct.axesEdit.start': '起点 (x, y, z)',
+    'struct.axesEdit.end': '终点 (x, y, z)',
+    'struct.axesEdit.center': '圆心 (x, y, z)',
+    'struct.axesEdit.radius': '半径 (m)',
+    'struct.axesEdit.startAngle': '起始角（度）',
+    'struct.axesEdit.endAngle': '终止角（度）',
+    'struct.axesEdit.angleHint': '界面用度，文档存弧度（保存时换算）。',
+    'struct.axesEdit.normalFixed': '法向固定 [0, 0, 1]（只读）',
+    'struct.axesEdit.normalPreserved': '法向 [{x}, {y}, {z}]（只读，保存时原样保留）',
+    'struct.axesEdit.vertices': '顶点（每行 x, y, z）',
+    'struct.axesEdit.verticesHint': '至少 2 个顶点；首点不需要重复写闭合点',
+    'struct.axesEdit.closed': '闭合',
+    'struct.axesEdit.majorRadius': '长半轴 (m)',
+    'struct.axesEdit.minorRadius': '短半轴 (m)',
+    'struct.axesEdit.rotation': '绕法向旋转（度）',
+    'struct.axesEdit.readonlyHint':
+      'NURBS / 复合曲线请在命令行创建或导入，界面上暂不支持参数编辑。',
+    'struct.axesEdit.readonlyJson': '曲线 JSON（只读）',
+    'struct.axesEdit.save': '保存',
+    'struct.axesEdit.saving': '正在保存…',
+    'struct.axesEdit.saved': '已保存轴线 #{id}',
+    'struct.axesEdit.noChanges': '没有需要保存的改动',
+    'struct.axesEdit.saveFailed': '保存失败：{message}',
+    'struct.axesEdit.delete': '删除此轴线',
+    'struct.axesEdit.deleting': '正在删除…',
+    'struct.axesEdit.deleteTitle': '删除轴线',
+    'struct.axesEdit.deleteMessage': '确定删除轴线 #{id}？',
+    'struct.axesEdit.deleteDetail':
+      '可撤销（一条撤销步）；轴线不级联构件 / 节点，已删除的编号不会复用。',
+    'struct.axesEdit.deleted': '已删除轴线 #{id}',
+    'struct.axesEdit.deleteFailed': '删除失败：{message}',
+    'struct.axesEdit.deleteUnavailable': '当前宿主没有确认对话框（api.ui.confirm），无法删除轴线。',
+    'struct.axesEdit.refreshFailed': '状态刷新失败：{message}',
+    'struct.axesEdit.noFacade':
+      '当前宿主没有对话框能力（api.openDialogShell / api.openDialog），无法编辑轴网。',
+    'struct.axesEdit.openFailed': '编辑轴网窗口打不开：{message}',
+    'struct.axesEdit.noFetch': '当前环境没有 fetch',
+    'struct.axesEdit.noAxis': '没有可编辑的轴线。',
+    'struct.axesEdit.numberLabel': '数值',
+    'struct.axesEdit.pointLabel': '坐标',
+    'struct.axesEdit.vertexLabel': '第 {line} 行',
+    'struct.axesEdit.invalidNumber': '{label}必须是有限数字。',
+    'struct.axesEdit.invalidPoint': '{label}必须是 3 个用逗号分隔的有限数字（x, y, z）。',
+    'struct.axesEdit.invalidVertex': '第 {line} 行顶点不合法：必须是 3 个用逗号分隔的有限数字（x, y, z）。',
+    'struct.axesEdit.polylineMinPoints': '折线至少需要 2 个顶点。',
+    'struct.axesEdit.radiusPositive': '半径必须是大于 0 的有限数。',
+    'struct.axesEdit.ellipseRadiusPositive': '长半轴 / 短半轴必须是大于 0 的有限数。',
+    'struct.axesEdit.ellipseRadii': '长半轴不能小于短半轴。',
+    'struct.axesEdit.kind.line': '直线',
+    'struct.axesEdit.kind.arc': '圆弧',
+    'struct.axesEdit.kind.polyline': '折线',
+    'struct.axesEdit.kind.ellipse': '椭圆',
+    'struct.axesEdit.kind.nurbs-curve': 'NURBS 曲线',
+    'struct.axesEdit.kind.polycurve': '复合曲线',
     // 状态栏按钮（捕捉入口）：只显示开关，细节在上拉菜单里。
     'struct.status.snap.on': '捕捉 开',
     'struct.status.snap.off': '捕捉 关',
@@ -1196,6 +1285,95 @@ export const structMessages = {
     'struct.axesImport.noStore': 'Axes were imported, but this host has no state refresh entry: reopen the workspace to see them.', // needs-review
     'struct.axesImport.opened': 'Axes import dialog opened', // needs-review
     'struct.axesImport.openFailed': 'Cannot open the axes import dialog: {message}', // needs-review
+    // Ribbon "Axes" group: draw / edit / delete (this task).
+    'struct.axes.line': 'Line axis', // needs-review
+    'struct.axes.polyline': 'Polyline axis', // needs-review
+    'struct.axes.arc': 'Arc axis', // needs-review
+    'struct.axes.edit': 'Edit axes', // needs-review
+    'struct.axes.delete': 'Delete axes', // needs-review
+    'struct.axes.hint.import': 'Import axes from a DXF / DWG drawing (filter by layer and type)', // needs-review
+    'struct.axes.hint.line': 'Type AX, then pick the start and end points on the canvas', // needs-review
+    'struct.axes.hint.polyline': 'Type AXP: pick vertices, press Enter to finish or choose Close', // needs-review
+    'struct.axes.hint.arc': 'Type AXA: pick the centre, start and end (or type radius and angles)', // needs-review
+    'struct.axes.hint.edit': 'Edit the axis name, visibility or curve parameters (one undo step)', // needs-review
+    'struct.axes.hint.delete': 'Type AXD: confirm to delete the selected axes; type All when nothing is selected', // needs-review
+    'struct.axes.disabled.noDocument': 'Open a workspace first', // needs-review
+    'struct.axes.disabled.drawing': 'Drawing in progress: press Esc to end the current command', // needs-review
+    'struct.axes.disabled.noCommandService':
+      'This host has no command layer (bio-plugin-command): cannot send AX / AXP / AXA / AXD', // needs-review
+    'struct.axes.disabled.noProvider': 'The struct command provider is not registered yet: cannot send commands', // needs-review
+    'struct.axes.runFailed': 'Command failed', // needs-review
+    // Axes edit dialog
+    'struct.axesEdit.title': 'Edit axes', // needs-review
+    'struct.axesEdit.description':
+      'Select an axis and edit its name, visibility or curve parameters; save / delete each records one undo step.', // needs-review
+    'struct.axesEdit.listTitle': 'Axes ({count})', // needs-review
+    'struct.axesEdit.item': '#{id} · {name} · {kind} · {visibility}', // needs-review
+    'struct.axesEdit.unnamed': 'unnamed', // needs-review
+    'struct.axesEdit.shown': 'shown', // needs-review
+    'struct.axesEdit.hidden': 'hidden', // needs-review
+    'struct.axesEdit.loading': 'Loading axes…', // needs-review
+    'struct.axesEdit.loaded': '{count} axes', // needs-review
+    'struct.axesEdit.loadFailed': 'Cannot load axes: {message}', // needs-review
+    'struct.axesEdit.empty': 'This document has no axes yet. Use Generate axes, Draw axes or Import axes first.', // needs-review
+    'struct.axesEdit.selectPrompt': 'Select an axis on the left.', // needs-review
+    'struct.axesEdit.name': 'Name', // needs-review
+    'struct.axesEdit.nameHint': 'Optional; used for display and traceability only', // needs-review
+    'struct.axesEdit.visible': 'Visible', // needs-review
+    'struct.axesEdit.start': 'Start (x, y, z)', // needs-review
+    'struct.axesEdit.end': 'End (x, y, z)', // needs-review
+    'struct.axesEdit.center': 'Centre (x, y, z)', // needs-review
+    'struct.axesEdit.radius': 'Radius (m)', // needs-review
+    'struct.axesEdit.startAngle': 'Start angle (deg)', // needs-review
+    'struct.axesEdit.endAngle': 'End angle (deg)', // needs-review
+    'struct.axesEdit.angleHint': 'The UI uses degrees; the document stores radians (converted on save).', // needs-review
+    'struct.axesEdit.normalFixed': 'Normal fixed at [0, 0, 1] (read-only)', // needs-review
+    'struct.axesEdit.normalPreserved': 'Normal [{x}, {y}, {z}] (read-only, preserved on save)', // needs-review
+    'struct.axesEdit.vertices': 'Vertices (one x, y, z per line)', // needs-review
+    'struct.axesEdit.verticesHint': 'At least 2 vertices; do not repeat the first point to close', // needs-review
+    'struct.axesEdit.closed': 'Closed', // needs-review
+    'struct.axesEdit.majorRadius': 'Major radius (m)', // needs-review
+    'struct.axesEdit.minorRadius': 'Minor radius (m)', // needs-review
+    'struct.axesEdit.rotation': 'Rotation about the normal (deg)', // needs-review
+    'struct.axesEdit.readonlyHint':
+      'Create or import NURBS / polycurves from the command line; parameter editing is not supported here yet.', // needs-review
+    'struct.axesEdit.readonlyJson': 'Curve JSON (read-only)', // needs-review
+    'struct.axesEdit.save': 'Save', // needs-review
+    'struct.axesEdit.saving': 'Saving…', // needs-review
+    'struct.axesEdit.saved': 'Saved axis #{id}', // needs-review
+    'struct.axesEdit.noChanges': 'No changes to save', // needs-review
+    'struct.axesEdit.saveFailed': 'Save failed: {message}', // needs-review
+    'struct.axesEdit.delete': 'Delete this axis', // needs-review
+    'struct.axesEdit.deleting': 'Deleting…', // needs-review
+    'struct.axesEdit.deleteTitle': 'Delete axis', // needs-review
+    'struct.axesEdit.deleteMessage': 'Delete axis #{id}?', // needs-review
+    'struct.axesEdit.deleteDetail':
+      'Undoable (one undo step); axes do not cascade to members / joints, and deleted ids are not reused.', // needs-review
+    'struct.axesEdit.deleted': 'Deleted axis #{id}', // needs-review
+    'struct.axesEdit.deleteFailed': 'Delete failed: {message}', // needs-review
+    'struct.axesEdit.deleteUnavailable': 'This host has no confirmation dialog (api.ui.confirm), so axes cannot be deleted.', // needs-review
+    'struct.axesEdit.refreshFailed': 'State refresh failed: {message}', // needs-review
+    'struct.axesEdit.noFacade':
+      'This host provides no dialog entry (api.openDialogShell / api.openDialog), so axes cannot be edited.', // needs-review
+    'struct.axesEdit.openFailed': 'Cannot open the axes edit dialog: {message}', // needs-review
+    'struct.axesEdit.noFetch': 'This environment has no fetch', // needs-review
+    'struct.axesEdit.noAxis': 'No axis to edit.', // needs-review
+    'struct.axesEdit.numberLabel': 'Value', // needs-review
+    'struct.axesEdit.pointLabel': 'Coordinate', // needs-review
+    'struct.axesEdit.vertexLabel': 'line {line}', // needs-review
+    'struct.axesEdit.invalidNumber': '{label} must be a finite number.', // needs-review
+    'struct.axesEdit.invalidPoint': '{label} must be three comma-separated finite numbers (x, y, z).', // needs-review
+    'struct.axesEdit.invalidVertex': 'Vertex on line {line} is invalid: expected three comma-separated finite numbers (x, y, z).', // needs-review
+    'struct.axesEdit.polylineMinPoints': 'A polyline needs at least 2 vertices.', // needs-review
+    'struct.axesEdit.radiusPositive': 'Radius must be a finite number greater than 0.', // needs-review
+    'struct.axesEdit.ellipseRadiusPositive': 'Major / minor radius must be finite numbers greater than 0.', // needs-review
+    'struct.axesEdit.ellipseRadii': 'The major radius cannot be smaller than the minor radius.', // needs-review
+    'struct.axesEdit.kind.line': 'line', // needs-review
+    'struct.axesEdit.kind.arc': 'arc', // needs-review
+    'struct.axesEdit.kind.polyline': 'polyline', // needs-review
+    'struct.axesEdit.kind.ellipse': 'ellipse', // needs-review
+    'struct.axesEdit.kind.nurbs-curve': 'NURBS curve', // needs-review
+    'struct.axesEdit.kind.polycurve': 'polycurve', // needs-review
   },
 }
 
