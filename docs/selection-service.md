@@ -61,7 +61,7 @@ value: {
   `faces` 取主选中体）、`bio-plugin-struct-workbench`（`store.subscribe`；id 前缀
   `member:` / `node:`）
 - 消费侧：`bio-plugin-ai` 的 `createSelectionReader` 先读服务、再退回
-  `__structSelection`；`readContext` 输出 `selectedSummary`；动态上下文写
+  `__structSelection`；`readContext` 输出 `selectionSummary` / `selectedLabels`；动态上下文写
   `当前选择：<summary>`
 - 真机验收（`docs/ui-mockups/real/selection-service-acceptance.mjs`，ALL_OK）：
   - 2D：选第 1 个图元 → `{count:1, ids:[1], label:'直线#1', revision:1}`
