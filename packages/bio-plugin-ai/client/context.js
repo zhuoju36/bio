@@ -18,6 +18,8 @@
  * `selection` 选项）。
  */
 
+import { selectionLabels, summarizeSelection } from './selection-source.js'
+
 /**
  * 工具影响面 → 界面标签（P273 起从已删除的 `proposal.js` 移到这里）。
  *
@@ -132,10 +134,14 @@ function workspaceNameOf(workspace, source, snapshot) {
  *
  * 接受这些形状（都来自"当前选择"这个语义）：
  *
+ *  - `{ count: 2, ids: [...], items: [...] }` —— `bio.selection.v1` 快照
+ *    （`services.get('bio.selection.v1').get()` 的返回值，见 `selection-source.js`）；
  *  - `{ kind: 'member', id: 2 }` —— 结构工作台 store 的选中形状；
  *  - `[2, 3]` / `[{ kind: 'member', id: 2 }]` —— 多选；
  *  - `{ ids: [...] }` / `{ members: [...] }`。
  *
+ * 快照的 `count` 是**权威计数**：契约允许 `ids` 被截断（≤500），所以不能用
+ * `ids.length` 反推数量。`count` 不是有限非负数时（畸形/旧对象）才退回旧逻辑。
  * 非 `member` 的实体（材料、分组）不计入"选中 N 构件"。
  */
 export function countSelection(selection) {
@@ -147,6 +153,13 @@ export function countSelection(selection) {
     }).length
   }
   if (!isRecord(selection)) return 0
+  if (
+    typeof selection.count === 'number' &&
+    Number.isFinite(selection.count) &&
+    selection.count >= 0
+  ) {
+    return selection.count
+  }
   if (typeof selection.kind === 'string' && selection.kind !== 'member') return 0
   if (Array.isArray(selection.members)) return selection.members.length
   if (Array.isArray(selection.ids)) return selection.ids.length
@@ -211,9 +224,16 @@ function lockedOf(source, snapshot) {
  */
 export function readContext(source, options = {}) {
   const snapshot = isRecord(options.snapshot) ? options.snapshot : undefined
+  const selection = selectionOf(source, options.selection)
+  const summarized = summarizeSelection(selection)
+  const labels = selectionLabels(selection)
   return {
     workspaceName: workspaceNameOf(options.workspace, source, snapshot),
-    selectedCount: countSelection(selectionOf(source, options.selection)),
+    selectedCount: countSelection(selection),
+    // 摘要与标签只在快照真的给了选择时出现：无选择/旧对象时字段整个缺省，
+    // 面板与提示词按"没有"处理（不拿空串占位，避免渲染出空行）。
+    ...(summarized.summary === '' ? {} : { selectionSummary: summarized.summary }),
+    ...(labels.length === 0 ? {} : { selectedLabels: labels }),
     unit: 'm·kN',
     derivation: derivationOf(source, snapshot),
     resultHash: resultHashOf(source, snapshot),

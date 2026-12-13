@@ -1932,3 +1932,87 @@ test('内核能力表：没有 readKernelStatus 的旧宿主不注入、不报�
   const joined = scripted.requests[0].messages.map((m) => String(m.content ?? '')).join('\n')
   assert.doesNotMatch(joined, /几何后端：/)
 })
+
+/* ────────────────────── 统一选择服务（bio.selection.v1） ────────────────────── */
+
+test('选择服务：快照 summary 进入动态上下文（有选择时优先于“N 个构件”）', async () => {
+  const scripted = scriptedChat([textReply('收到，你选的是矩形#3 与直线#5。')])
+  const { container } = mountPanel({
+    chat: scripted.chat,
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+    // 宿主把 api.services.get('bio.selection.v1').get() 的结果交给面板。
+    getSelection: () => ({
+      count: 2,
+      summary: '已选中 2 个图元：矩形#3、直线#5',
+    }),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '看看我选了什么')
+
+  assert.equal(scripted.requests.length, 1)
+  const requestText = scripted.requests[0].messages
+    .map((message) => String(message.content ?? ''))
+    .join('\n')
+  assert.match(requestText, /当前选择：已选中 2 个图元：矩形#3、直线#5/)
+  assert.doesNotMatch(requestText, /当前选择：2 个构件/, '有摘要时不再退化成数量行')
+})
+
+test('旧宿主回退：没有 getSelection / 没有选择时动态上下文不出现选择行（回归）', async () => {
+  const previous = globalThis.__structSelection
+  delete globalThis.__structSelection
+  try {
+    const scripted = scriptedChat([textReply('收到')])
+    const { container } = mountPanel({
+      chat: scripted.chat,
+      getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+      getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+      readStatus: async () => ({ configured: true }),
+      storage: createMemoryStorage(),
+    })
+    const form = findByTag(container, 'form')[0]
+    const input = findByClass(container, 'bio-ai-input')[0]
+    await sendCommand(form, input, '读一下文档')
+
+    const tail =
+      scripted.requests[0].messages.find(
+        (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+      )?.content ?? ''
+    assert.match(tail, /工作区：门式刚架/, '动态上下文本身要存在，才能证明“没有选择行”')
+    assert.doesNotMatch(tail, /当前选择/, '无选择不能编造“选中 0 个”或空摘要行')
+  } finally {
+    if (previous === undefined) delete globalThis.__structSelection
+    else globalThis.__structSelection = previous
+  }
+})
+
+test('旧宿主回退：面板默认 getSelection 仍读 __structSelection（只有数量，无摘要）', async () => {
+  const previous = globalThis.__structSelection
+  globalThis.__structSelection = { kind: 'member', id: 2 }
+  try {
+    const scripted = scriptedChat([textReply('收到')])
+    const { container } = mountPanel({
+      chat: scripted.chat,
+      getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+      getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+      readStatus: async () => ({ configured: true }),
+      storage: createMemoryStorage(),
+    })
+    const form = findByTag(container, 'form')[0]
+    const input = findByClass(container, 'bio-ai-input')[0]
+    await sendCommand(form, input, '读一下文档')
+
+    const tail =
+      scripted.requests[0].messages.find(
+        (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
+      )?.content ?? ''
+    assert.match(tail, /当前选择：1 个构件/, '旧口径仍然只报数量')
+    assert.doesNotMatch(tail, /当前选择：.*已选中/, '旧对象没有摘要，不能编造对象名')
+  } finally {
+    if (previous === undefined) delete globalThis.__structSelection
+    else globalThis.__structSelection = previous
+  }
+})

@@ -140,6 +140,8 @@ export const STRUCT_DOMAIN_PROMPT = [
  * @param {string} [input.workspaceName]
  * @param {string|{name?:string,members?:number,guid?:string}} [input.documentSummary]
  * @param {number} [input.selectedCount]
+ * @param {string} [input.selectionSummary] `selection.v1` 快照的一行摘要（有则替代数量行）
+ * @param {readonly string[]} [input.selectedLabels] 选中对象标签（≤5；当前提示词只用摘要）
  * @param {string} [input.derivation] 派生指纹
  * @param {string} [input.resultHash] 最近结果 inputHash
  * @param {boolean} [input.resultStale] 结果是否过期
@@ -189,7 +191,13 @@ export function buildDynamicContext(input = {}) {
         : undefined
   if (summaryText !== undefined && summaryText !== '') lines.push(`当前文档：${summaryText}`)
 
-  if (Number.isInteger(source.selectedCount) && source.selectedCount > 0) {
+  // 选择行：快照摘要（生产者给的"已选中 2 个图元：矩形#3、直线#5"）优先；
+  // 旧宿主/旧对象没有摘要时退回数量，保持改造前的行为。摘要同样是运行时
+  // 文本（对象名可能被用户/文件污染），过一遍 300 字上限的清洗再进数据区。
+  const selectionSummary = text(source.selectionSummary, 300)
+  if (selectionSummary !== undefined) {
+    lines.push(`当前选择：${selectionSummary}`)
+  } else if (Number.isInteger(source.selectedCount) && source.selectedCount > 0) {
     lines.push(`当前选择：${source.selectedCount} 个构件`)
   }
   if (text(source.derivation, 80) !== undefined) lines.push(`派生指纹：${text(source.derivation, 80)}`)

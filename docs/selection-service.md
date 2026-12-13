@@ -1,8 +1,13 @@
 # 统一选择服务（`bio.selection.v1`）
 
-> 状态：**实施中**（2026-12-13）。跨插件只读契约：二维制图 / 三维建模 / 结构设计
-> 各自发布自己的"用户当前选择"，AI 助手统一消费。**不 import 对方插件**，只经
-> `PluginServices`（`api.services`，见 `packages/bio-ui/src/plugin-services.ts`）。
+> 状态：**消费侧已接入**（2026-12-13）。跨插件只读契约：二维制图 / 三维建模 /
+> 结构设计各自发布自己的"用户当前选择"，AI 助手统一消费。**不 import 对方插件**，
+> 只经 `PluginServices`（`api.services`，见 `packages/bio-ui/src/plugin-services.ts`）。
+>
+> 生产侧：2D 已提交；3D / 结构并行实施中。消费侧：`bio-plugin-ai` 的
+> `client/selection-source.js` + 动态上下文摘要已接入，旧宿主退回
+> `__structSelection`；契约一致性见
+> `examples/bio-demo-web/src/selection-service-contract.test.ts`。
 
 ## 服务 id 与形状
 
