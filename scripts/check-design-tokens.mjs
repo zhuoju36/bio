@@ -408,6 +408,8 @@ function selectorBase(selector) {
 
   const last = value.split(/[\s>+~]+/).filter(Boolean).pop()
   if (last === undefined) return null
+  // 头部可能不是从关键字开头（`= b\nreturn {`），基名照样可能是 JS 词。
+  if (JS_HEADER_WORDS.has(last.toLowerCase())) return null
   if (last === '*') return '*'
   if (/^[A-Za-z][A-Za-z0-9-]*$/.test(last)) return last.toLowerCase()
   return null
