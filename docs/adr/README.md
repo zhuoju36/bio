@@ -78,3 +78,4 @@
 | [0067](0067-arch-scheme-metrics.md) | 建筑方案经济技术指标实时核算插件（`bio-plugin-metrics`）：`arch-scheme` Addon 专属、精确切片/估算两级口径、FAR/密度实时校核与快照对比（暂未实施） | 已接受 | 2026-12-12 |
 | [0068](0068-cad2d-autocad-command-prompt.md) | 二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）：直接距离/极坐标、`[选项]` chips、先命令后选对象及修改类命令子步骤 | 实施中（M1） | 2026-12-12 |
 | [0069](0069-polygon-mesh-kernel.md) | 多边形网格内核（`geom-poly`）：三角/四边/n-gon 一等公民、网格子对象编辑、3dm/OBJ 保真往返与 schema v2 | 已接受（规划，暂未实施） | 2026-12-13 |
+| [0070](0070-struct-axis-objects.md) | 结构文档一等轴线对象：复用三维建模曲线（直线/圆弧/椭圆/NURBS/复合）、3D 视口可开关参照、端点/中点/圆心/象限/交点捕捉 | 已接受（规划，暂未实施） | 2026-12-13 |
