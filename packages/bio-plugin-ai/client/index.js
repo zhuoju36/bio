@@ -22,6 +22,7 @@
 import { resolveContextSource } from './context.js'
 import { resolveDocumentSource } from './document.js'
 import { createAssistantPanel } from './panel.js'
+import { createSelectionReader } from './selection-source.js'
 import { createLegacyToolsView, createMergedTools } from './tools.js'
 
 /** 应用是否提供了新的客户端工具注册表。 */
@@ -72,7 +73,14 @@ export default {
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
       getTools: () => mergedTools,
       readKernelStatus,
-      // P273：只读文档快照（三维几何调试钩子 / 二维图纸 / 宿主门面）。
+      // 当前选择：优先统一选择服务 `bio.selection.v1`（2D/3D/结构各自发布），
+      // 旧宿主没有 `api.services` 时 reader 自动退回全局 `__structSelection`，
+      // 与改造前的口径一致。注册表在 apply 时取一次（宿主生命周期内稳定）。
+      getSelection: createSelectionReader({
+        services: api?.services ?? null,
+        globalObject: globalThis,
+      }),
+      // 只读文档快照（三维几何调试钩子 / 二维图纸 / 宿主门面）。
       // 轮末“已创建/已修改/已删除”的计数与动态上下文里的文档摘要都从它来。
       getDocument: () => resolveDocumentSource(api),
       // 当前专业 profile（宿主在 `/api/profile` 之后挂到 facade）。提示词按它
