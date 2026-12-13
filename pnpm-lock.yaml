@@ -722,6 +722,9 @@ importers:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+      '@building-in-one/bio-geo':
+        specifier: workspace:*
+        version: link:../bio-geo
 
   packages/bio-struct-from-draft:
     dependencies:

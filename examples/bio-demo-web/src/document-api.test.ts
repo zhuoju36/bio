@@ -205,6 +205,94 @@ test('document/open：版本门拒绝 → 400，错误码与 issues 都保留', 
   )
 })
 
+/* ───────────────────── 轴线 round-trip（ADR-0070 M0） ───────────────────── */
+
+/**
+ * 轴线文档：`document.json` 的序列化 → `document/validate` → `document/open`
+ * 必须走同一条路径，并逐字段带回 `axes` / `nextAxisId`（含一条 NURBS）。
+ */
+function documentWithAxes(): ProjectDocumentV8 {
+  return {
+    ...portalFrame(),
+    axes: [
+      {
+        id: 1,
+        name: 'A1',
+        curve: { kind: 'line', start: [0, 0, 0], end: [6, 0, 0] },
+        visible: true,
+      },
+      {
+        id: 2,
+        name: 'A2',
+        curve: {
+          kind: 'nurbs-curve',
+          degree: 2,
+          controlPoints: [
+            [0, 0, 0],
+            [3, 3, 0],
+            [6, 0, 0],
+          ],
+          knots: [0, 1],
+          multiplicities: [3, 3],
+          periodic: false,
+        },
+      },
+    ],
+    nextAxisId: 3,
+  }
+}
+
+test('轴线 round-trip：document.json → validate → open 逐字段一致（含 NURBS）', () => {
+  const document = documentWithAxes()
+
+  // 保存：GET /api/struct/document.json 的响应体就是完整文档 JSON。
+  const saved = documentJsonResponse(document)
+  assert.equal(saved.status, 200)
+  const reopened = JSON.parse(saved.body) as ProjectDocumentV8
+  assert.deepEqual(reopened, document, '保存后逐字段一致')
+  assert.deepEqual(reopened.axes, document.axes)
+  assert.equal(reopened.nextAxisId, 3)
+  const nurbs = reopened.axes?.find((axis) => axis.curve.kind === 'nurbs-curve')
+  assert.deepEqual(nurbs?.curve, document.axes?.[1]?.curve, 'NURBS 曲线逐字段往返')
+
+  // 校验：POST /api/struct/document/validate 接受同一份 JSON 文本。
+  const validation = documentValidateResponse(JSON.stringify({ document: saved.body }))
+  assert.equal(validation.status, 200)
+  assert.equal(bodyOf(validation)['ok'], true, '轴线文档校验通过')
+  assert.deepEqual(bodyOf(validation)['issues'], [])
+
+  // 打开：POST /api/struct/document/open 走既有 open 路径，工作台文档含轴线。
+  const workbench = createWorkbench()
+  const opened = documentOpenResponse(workbench, JSON.stringify({ document: saved.body }))
+  assert.equal(opened.status, 200)
+  assert.equal(bodyOf(opened)['ok'], true)
+  const openedDocument = workbench.document()
+  assert.deepEqual(openedDocument.axes, document.axes, '打开后 axes 逐字段一致')
+  assert.equal(openedDocument.nextAxisId, 3, '打开后水位线一致')
+})
+
+test('轴线：坏曲线在 validate / open 上按稳定错误码报告（不静默丢弃）', () => {
+  const document: ProjectDocumentV8 = {
+    ...portalFrame(),
+    axes: [{ id: 1, curve: { kind: 'spline' } as never }],
+    nextAxisId: 2,
+  }
+  const validation = documentValidateResponse(JSON.stringify({ document }))
+  assert.equal(validation.status, 200)
+  const validationBody = bodyOf(validation)
+  assert.equal(validationBody['ok'], false)
+  const issues = validationBody['issues'] as { code: string; severity: string }[]
+  assert.ok(issues.some((issue) => issue.code === 'axis-curve-unsupported'))
+
+  // 打开是**宽松**入口（内容层 error 允许进编辑器修）：200 + analysisBlocked，
+  // 与 joints / members 的坏数据同一取舍；严格打开由 StructModelStore.from 拒绝。
+  const opened = documentOpenResponse(createWorkbench(), JSON.stringify({ document }))
+  assert.equal(opened.status, 200)
+  const openedBody = bodyOf(opened)
+  assert.equal(openedBody['analysisBlocked'], true)
+  assert.ok((openedBody['issues'] as { code: string }[]).some((issue) => issue.code === 'axis-curve-unsupported'))
+})
+
 /* ─────────────────────────── document/validate ─────────────────────────── */
 
 test('document/validate：合法文档 → { ok: true, issues: [] }，且不打开文档', () => {

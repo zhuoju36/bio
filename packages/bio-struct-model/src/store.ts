@@ -28,11 +28,15 @@ import {
   rigidLinkDofList,
   surfaceBehaviorOf,
   timeFunctionWaveformIssues,
+  axesOf,
+  nextAxisIdOf,
+  validateAxes,
   validateDocumentForOpen,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
+  AxisIssue,
   DocumentIssue,
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -55,6 +59,7 @@ import type {
   CableSection,
   SixDof,
   SolidSection,
+  StructAxis,
   StructMaterial,
   SupportPreset,
   JointSupport,
@@ -107,6 +112,33 @@ export interface GroupReferenceSelection {
   readonly linkIds?: readonly number[]
   /** 节点引用坐标（米；写入时按 `nodeKey` 容差量化去重）。 */
   readonly nodeRefs?: readonly Point3[]
+}
+
+/**
+ * `addAxis` 的输入（ADR-0070 M0）：id 由仓库从水位线分配，调用方只给内容。
+ *
+ * `curve` 直接复用 `StructAxis['curve']`（即 `@building-in-one/bio-geo` 的
+ * `GeoCurveShape`）——结构侧不另立曲线类型，写入前用同一份 `validateAxes`
+ * 校验（与打开文档同一判据）。
+ */
+export interface AxisDefinition {
+  /** 仅显示与溯源；缺省不写该字段。 */
+  readonly name?: string
+  readonly curve: StructAxis['curve']
+  /** 缺省 `true`；只影响显示。 */
+  readonly visible?: boolean
+}
+
+/**
+ * `updateAxis` 的补丁：只改给出的字段。
+ *
+ * 三个字段都可缺省；全缺省不是"什么都不做"而是输入错误——那种调用不该占用
+ * 一个撤销步。
+ */
+export interface AxisPatch {
+  readonly name?: string
+  readonly curve?: StructAxis['curve']
+  readonly visible?: boolean
 }
 
 /**
@@ -1574,6 +1606,16 @@ function geometryMoveRejected(action: string, errors: readonly DocumentIssue[]):
       (errors.length > 6 ? `\n…另有 ${errors.length - 6} 项。` : '') +
       '\n请换一个平移量 / 移动其它节点，或先修好相关几何再试。',
   )
+}
+
+/**
+ * 轴线问题签名：与 {@link issueSignature} 同一口径（code + subject + message）。
+ *
+ * 写入口只拒绝**本次新引入**的轴线 error：editable 打开允许文档带着旧的坏轴线
+ * 进入编辑器（否则"文档坏了 → 打不开 → 永远修不了"），编辑别处时不能被它挡住。
+ */
+function axisIssueSignature(candidate: AxisIssue): string {
+  return `${candidate.code}\u0000${candidate.subject}\u0000${candidate.message}`
 }
 
 /** 按 id 查找实体。 */
@@ -6863,6 +6905,206 @@ export class StructModelStore {
     )
   }
 
+  /* ═══════════ 一等轴线对象（ADR-0070 M0） ═══════════
+   *
+   * 轴线只是定位参照：不进派生 / 求解 / 规范验算，也不进输入哈希。因此这一节
+   * 的写入**不重派生、不标脏结果**（IR 一个字节都不会变），只换文档对象与撤销步。
+   *
+   * 每个方法 = 一条命令 = 一步撤销；撤销恢复的是**原文档对象本身**，轴线集合与
+   * `nextAxisId` 水位线随同一份文档一起回退（ADR-0070 §3）。
+   * ═══════════════════════════════════════════════════════════════════════ */
+
+  /** 全部轴线（缺省 = 空数组；旧文档零迁移）。 */
+  axes(): readonly StructAxis[] {
+    return axesOf(this.#doc)
+  }
+
+  /** 按 id 取轴线。 */
+  getAxis(id: number): StructAxis | undefined {
+    return this.axes().find((axis) => axis.id === id)
+  }
+
+  /**
+   * 新建一条轴线：id 从 `nextAxisId` 分配（缺省按 max+1 推导），水位线 +1。
+   *
+   * 写入前用与打开文档**同一份** `validateAxes` 校验（非法曲线不落盘、不占撤销步）；
+   * `nextAxisId` 不大于现有最大轴线 id 时显式拒绝，而不是静默改用更大的号——
+   * 静默改号会让文档里的水位线与用户看到的不一致，撤销后更难解释。
+   */
+  addAxis(definition: AxisDefinition): StructAxis {
+    if (!isRecord(definition)) {
+      throw new Error(
+        `新建轴线的定义必须是对象（实际 ${describeValue(definition)}）；` +
+          '请传入 { name?, curve, visible? }。',
+      )
+    }
+    const existing = this.axes()
+    let maxId = 0
+    for (const axis of existing) {
+      if (typeof axis.id === 'number' && Number.isInteger(axis.id) && axis.id > maxId) {
+        maxId = axis.id
+      }
+    }
+    const id = nextAxisIdOf(this.#doc)
+    if (!Number.isInteger(id) || id < 1) {
+      throw new Error(
+        `文档的轴线 id 计数器 nextAxisId=${describeValue(id)} 不是正整数；` +
+          '据此分配会发出不可用的编号。请把 nextAxisId 修成当前最大轴线编号 + 1。',
+      )
+    }
+    if (id <= maxId) {
+      throw new Error(
+        `文档的轴线 id 计数器 nextAxisId=${String(id)} 不大于现有最大轴线 id ${maxId}；` +
+          `据此分配会发出已占用的编号，新轴线不可达。请把 nextAxisId 提到 ${maxId + 1} 以上` +
+          '（删除轴线时不要回退这个计数器）。',
+      )
+    }
+    const name = definition.name
+    if (name !== undefined && typeof name !== 'string') {
+      throw new Error(
+        `新建轴线 ${id} 的 name 存在但不是字符串（实际 ${describeValue(name)}）；` +
+          'name 只用于显示与溯源，留空请删除该字段。',
+      )
+    }
+    const visible = definition.visible
+    if (visible !== undefined && typeof visible !== 'boolean') {
+      throw new Error(
+        `新建轴线 ${id} 的 visible 存在但不是布尔值（实际 ${describeValue(visible)}）；` +
+          'visible 只影响显示，缺省为 true。',
+      )
+    }
+    const axis: StructAxis = {
+      id,
+      ...(name === undefined ? {} : { name }),
+      curve: definition.curve,
+      ...(visible === undefined ? {} : { visible }),
+    }
+    const next: ProjectDocumentV8 = {
+      ...this.#doc,
+      axes: [...existing, axis],
+      nextAxisId: id + 1,
+    }
+    this.#assertNoNewAxisIssues(next, `新建轴线 ${id}`)
+    this.#applyAxisCommand(`新建轴线 ${id}`, next)
+    return axis
+  }
+
+  /**
+   * 修改一条轴线（`name` / `curve` / `visible` 的任意非空子集）。
+   *
+   * 只是改文档字段：轴线不参与派生，改曲线不触发重算（ADR-0070 §7）。
+   */
+  updateAxis(id: number, patch: AxisPatch): StructAxis {
+    if (!isRecord(patch)) {
+      throw new Error(
+        `修改轴线 ${describeValue(id)} 的补丁必须是对象（实际 ${describeValue(patch)}）；` +
+          '请传入 { name?, curve?, visible? } 的任意子集。',
+      )
+    }
+    const axes = this.axes()
+    const index = axes.findIndex((axis) => axis.id === id)
+    const current = index < 0 ? undefined : axes[index]
+    if (current === undefined) {
+      throw new Error(
+        `轴线 ${describeValue(id)} 不存在；请先按当前文档的 axes 取出合法 id 再修改。`,
+      )
+    }
+    const hasName = patch.name !== undefined
+    const hasCurve = patch.curve !== undefined
+    const hasVisible = patch.visible !== undefined
+    if (!hasName && !hasCurve && !hasVisible) {
+      throw new Error(
+        `修改轴线 ${id} 至少需要给出 name / curve / visible 之一；` +
+          '没有要改的字段不该占用一个撤销步。',
+      )
+    }
+    if (hasVisible && typeof patch.visible !== 'boolean') {
+      throw new Error(
+        `修改轴线 ${id} 的 visible 存在但不是布尔值（实际 ${describeValue(patch.visible)}）；` +
+          'visible 只影响显示。',
+      )
+    }
+    const updated: StructAxis = {
+      ...current,
+      ...(hasName ? { name: patch.name as string } : {}),
+      ...(hasCurve ? { curve: patch.curve as StructAxis['curve'] } : {}),
+      ...(hasVisible ? { visible: patch.visible as boolean } : {}),
+    }
+    const nextAxes = axes.slice()
+    nextAxes[index] = updated
+    const next: ProjectDocumentV8 = { ...this.#doc, axes: nextAxes }
+    this.#assertNoNewAxisIssues(next, `修改轴线 ${id}`)
+    this.#applyAxisCommand(`修改轴线 ${id}`, next)
+    return updated
+  }
+
+  /**
+   * 删除一条轴线：一条撤销步，**不级联**任何构件 / 结点（轴线不是它们的几何来源）。
+   *
+   * `nextAxisId` 不回退——已删除的编号不再复用，外部引用与撤销才能稳定指认。
+   */
+  removeAxis(id: number): StructAxis {
+    const axes = this.axes()
+    const index = axes.findIndex((axis) => axis.id === id)
+    const removed = index < 0 ? undefined : axes[index]
+    if (removed === undefined) {
+      throw new Error(
+        `轴线 ${describeValue(id)} 不存在；请先按当前文档的 axes 取出合法 id 再删除。`,
+      )
+    }
+    const next: ProjectDocumentV8 = {
+      ...this.#doc,
+      axes: axes.filter((axis) => axis.id !== id),
+    }
+    this.#assertNoNewAxisIssues(next, `删除轴线 ${id}`)
+    this.#applyAxisCommand(`删除轴线 ${id}`, next)
+    return removed
+  }
+
+  /**
+   * 写入口的轴线守卫：只拒绝**本次新引入**的轴线 error。
+   *
+   * 与 joints 的 `#assertNoNewJointErrors` 同一取舍：editable 打开允许文档带着旧
+   * 的坏轴线进编辑器，改别处时不能被它挡住；新写入的坏曲线必须零写入失败。
+   */
+  #assertNoNewAxisIssues(next: ProjectDocumentV8, action: string): void {
+    const existing = new Set(
+      validateAxes(axesOf(this.#doc), this.#doc.nextAxisId).map(axisIssueSignature),
+    )
+    const introduced = validateAxes(axesOf(next), next.nextAxisId).filter(
+      (issue) => !existing.has(axisIssueSignature(issue)),
+    )
+    if (introduced.length === 0) return
+    throw new Error(
+      `${action}被拒绝：会产生 ${introduced.length} 个新的轴线 error，已整条回滚，` +
+        '文档与撤销栈都没有变化：\n' +
+        introduced
+          .slice(0, 8)
+          .map((issue) => `- ${issue.code}: ${issue.message}`)
+          .join('\n') +
+        (introduced.length > 8 ? `\n…另有 ${introduced.length - 8} 项。` : '') +
+        '\n请修正曲线 / 名称 / 编号后重试。',
+    )
+  }
+
+  /**
+   * 轴线写入 = 一条命令 = 一步撤销。
+   *
+   * **不重派生、不标脏结果**：轴线不参与分析；撤销恢复原文档对象，`axes` 与
+   * `nextAxisId` 因此逐字段回退。命令栈之外的派生缓存由 `revision` 换号通知
+   * （`#runCommand` 负责），但 IR 内容不变。
+   */
+  #applyAxisCommand(label: string, next: ProjectDocumentV8): void {
+    const before = this.#doc
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#setV7(next)
+        return () => {
+          this.#setV7(before)
+        }
+      }),
+    )
+  }
 
   /* ═══════════ v7 编辑面（joints 硬切，Phase 7） ═══════════
    *

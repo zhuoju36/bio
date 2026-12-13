@@ -24,6 +24,7 @@
  */
 
 import type { Guid } from '@building-in-one/bio-core'
+import type { GeoCurveShape } from '@building-in-one/bio-geo'
 
 import type { Vector3 } from './geometry.ts'
 import type { ReleaseDof } from './model.ts'
@@ -5590,6 +5591,28 @@ export interface DocumentRigidLinkV7 {
 }
 
 /**
+ * **v8 一等轴线对象**（ADR-0070 M0）。
+ *
+ * 轴线是**定位参照**，不是构件：它不参与派生 / 求解 / 规范验算，也不进输入哈希。
+ * 曲线几何**直接复用**三维建模的 {@link GeoCurveShape}（`@building-in-one/bio-geo`
+ * 的公开类型）——不允许结构侧另建一套曲线类型，否则"与建模完全一致"只能靠
+ * 两份代码各自维护。坐标是世界坐标（米、Z 向上），与 {@link Joint.coords} 同一空间。
+ *
+ * 支持形式与三维建模逐项一致：`line` / `polyline`（含闭合）/ `arc` / `ellipse` /
+ * `nurbs-curve` / `polycurve`。
+ */
+export interface StructAxis {
+  /** 文档内唯一、删除不复用（独立水位线 {@link ProjectDocumentV8.nextAxisId}）。 */
+  readonly id: number
+  /** 仅显示与溯源，不参与计算。 */
+  readonly name?: string
+  /** 世界坐标曲线；与三维建模同一套 `GeoCurveShape`。 */
+  readonly curve: GeoCurveShape
+  /** 缺省 `true`；只影响显示，不影响捕捉配置（ADR-0070 §4）。 */
+  readonly visible?: boolean
+}
+
+/**
  * **v8 结构项目文档**：joints 一等实体 + 材料对象 / 截面 parts 组合。
  *
  * 与 v6 {@link ProjectDocument} 的差异（见计划 §3 / ADR-0059）：
@@ -5662,4 +5685,23 @@ export interface ProjectDocumentV8 {
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
   readonly analysisConfig: AnalysisConfig
+  /**
+   * **一等轴线对象**（ADR-0070 M0）。
+   *
+   * **可选**：本字段引入之前的文档没有它，缺省等价于"没有任何轴线"——旧 v8
+   * 文档零迁移即可打开，派生 / 求解 / 输入哈希逐位不变（轴线不参与分析）。
+   *
+   * 打开时逐条校验（`axis-id-invalid` / `axis-curve-unsupported` /
+   * `axis-curve-invalid` / `axis-name-invalid`），任何 error 都拒绝整份文档，
+   * 不静默丢弃条目（见 `axis.ts`）。
+   */
+  readonly axes?: readonly StructAxis[]
+  /**
+   * 下一个可用 **axis id**（独立水位线，ADR-0070 §1）。
+   *
+   * 与 `nextId` / `nextJointId` 分开：删除轴线不回退水位线，否则撤销 / 外部
+   * 引用里的 `axis:12` 会指向另一条线。缺省时按现有 `axes` 的最大 id + 1 推导
+   * （旧文档没有该字段也合法）；存在时必须是 ≥ 1 的整数，且**大于**全部 axis id。
+   */
+  readonly nextAxisId?: number
 }

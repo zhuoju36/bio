@@ -131,11 +131,15 @@ import type {
   LocalAxes,
   ProjectDocumentV8,
   SectionPart,
+  StructAxis,
   StructMaterial,
   SolidSection,
   SurfaceSection,
   TimeFunction,
 } from './document.ts'
+// 轴线的 id / 曲线判据必须与 store 写入口**同一份实现**：两处各写一遍会漂移成
+// "打开说合法、编辑又说坏"，而轴线错误码是 ADR-0070 的稳定契约。
+import { validateAxes } from './axis.ts'
 // 面压力的"面编号合法范围"必须与**派生 / IR 校验 / 适配层**同一份实现：
 // 三处各写一份 `count === 8 ? 6 : 4` 迟早漂移成"文档接受面 5、内核报越界"。
 import { solidFaceCountOf } from './element-types.ts'
@@ -10267,6 +10271,10 @@ function validateProjectDocumentV8Core(
   const solidSections = arrayOf<SolidSection>(doc.solidSections, 'solidSections', add)
   const cableSections = arrayOf<CableSection>(doc.cableSections, 'cableSections', add)
   const materials = arrayOf<StructMaterial>(doc.materials, 'materials', add)
+  // 轴线是可选字段：缺省 = 没有轴线（旧文档零迁移）。条目形状在这里与其它
+  // 顶层集合同口径（非对象 / 非数组 → `document-malformed`），身份与曲线判据
+  // 交给 `axis.ts`（与 store 写入口共用同一份实现）。
+  const axes = doc.axes === undefined ? [] : arrayOf<StructAxis>(doc.axes, 'axes', add)
   const timeFunctions =
     doc.timeFunctions === undefined ? [] : arrayOf<TimeFunction>(doc.timeFunctions, 'timeFunctions', add)
   const massSources =
@@ -11693,6 +11701,14 @@ function validateProjectDocumentV8Core(
         id,
       )
     }
+  }
+
+  // ── 一等轴线对象（ADR-0070 M0）────────────────────────────────
+  // 轴线不参与派生 / 求解，但打开时必须校验：坏几何会让视口 / 捕捉拿到不可用
+  // 的曲线，静默丢弃又会让用户以为文件里还有这条线。因此与 joints / members
+  // 走同一条错误路径——任何 error 都拒绝整份文档（`ok = false`）。
+  for (const issue of validateAxes(axes, doc.nextAxisId)) {
+    add(issue.code, issue.message, 'error', issue.subject)
   }
 
   // ── 双水位线 ──────────────────────────────────────────────────
