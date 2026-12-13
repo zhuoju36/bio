@@ -1,4 +1,4 @@
-演示服务 PID=1555726（端口 5931，数据 /tmp/axes-m1-data）
+演示服务 PID=1564936（端口 5931，数据 /tmp/axes-m1-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5931
 演示服务已启动：http://127.0.0.1:5931/
 PASS A0 演示服务启动（BIO_PROFILE=struct）
