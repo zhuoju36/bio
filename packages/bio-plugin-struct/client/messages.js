@@ -115,6 +115,14 @@ export const structMessages = {
     'struct.view.perspective': '透视',
     'struct.view.elevation': '立面',
     'struct.view.plan': '平面',
+    // 投影（透视 / 轴测）：一个按钮循环切换，标题直接写当前模式。
+    'struct.view.projection': '投影',
+    'struct.view.projection.perspective': '透视',
+    'struct.view.projection.orthographic': '轴测',
+    'struct.view.projection.title': '投影：{mode}',
+    'struct.view.projection.toast': '投影：{mode}',
+    'struct.view.projection.hint': '在透视与轴测（正交 / 平行投影）之间切换，保持观察方向与目标点',
+    'struct.view.projection.not-mounted': '投影未切换（视口尚未挂载）',
     'struct.view.zoomFit': '缩放到全部',
     'struct.view.workplane': '工作平面：{label}',
     'struct.view.workplane.not-mounted': '工作平面未切换（视口尚未挂载）',
@@ -654,6 +662,13 @@ export const structMessages = {
     'struct.view.perspective': 'Perspective', // needs-review
     'struct.view.elevation': 'Elevation', // needs-review
     'struct.view.plan': 'Plan', // needs-review
+    'struct.view.projection': 'Projection', // needs-review
+    'struct.view.projection.perspective': 'Perspective', // needs-review
+    'struct.view.projection.orthographic': 'Orthographic', // needs-review
+    'struct.view.projection.title': 'Projection: {mode}', // needs-review
+    'struct.view.projection.toast': 'Projection: {mode}', // needs-review
+    'struct.view.projection.hint': 'Switch between perspective and orthographic (parallel) projection while keeping the view direction and target', // needs-review
+    'struct.view.projection.not-mounted': 'Projection unchanged (viewport is not mounted)', // needs-review
     'struct.view.zoomFit': 'Zoom to fit', // needs-review
     'struct.view.workplane': 'Work plane: {label}', // needs-review
     'struct.view.workplane.not-mounted': 'Work plane unchanged (viewport is not mounted)', // needs-review

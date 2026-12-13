@@ -1,0 +1,37 @@
+演示服务 PID=1490132（端口 5930，数据 /tmp/projection-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5930
+演示服务已启动：http://127.0.0.1:5930/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A0 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A1 页面外壳 + 功能区 + 视口加载完成
+PASS A2 初始相机是透视：perspective
+PASS A2 store 偏好是透视
+PASS A2 localStorage 初始是透视 / 未写入：null
+PASS A2 标题写当前模式「投影：透视」
+PASS A2 透视时未勾选
+PASS B1 相机切到轴测：orthographic
+PASS B2 观察方向保持（点积 > 0.9999）：1.00000000
+PASS B3 controls.target 不变：0.00e+0
+PASS B4 persp→ortho 相机距离不变：11.30611143476164 / 11.306111434761648
+PASS B5 正交视锥高度 = 2 * distance * tan(fov/2)：9.366289387959613 / 9.366289387959615
+PASS B6 store 偏好已写成轴测
+PASS B7 localStorage 已持久化轴测
+PASS B8 标题变成「投影：轴测」
+PASS B9 轴测时勾选
+PASS C1 相机切回透视：perspective
+PASS C2 方向保持（点积 > 0.9999）：1.00000000
+PASS C3 controls.target 不变
+PASS C4 ortho→persp 距离按 (frustumHeight/2)/tan(fov/2) 回算：11.30611143476164 / 11.306111434761647
+PASS C5 store 偏好回到透视
+PASS C6 标题回到「投影：透视」
+PASS C7 透视时未勾选
+PASS D1 刷新前切到轴测
+PASS D2 刷新后相机仍按偏好是轴测：orthographic
+PASS D3 刷新后 store 偏好仍是轴测
+PASS D4 刷新后标题仍是「投影：轴测」
+PASS D5 刷新后勾选态仍是轴测
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/projection-verify.png
+PASS E1 0 pageerror
+PASS E2 0 非预期 console error
+
+汇总：31/31 通过；退出码 0

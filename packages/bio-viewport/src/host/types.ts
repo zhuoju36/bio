@@ -13,6 +13,7 @@
 
 import type * as THREE from 'three'
 
+import type { ProjectionMode } from '../camera-projection.ts'
 import type { ViewportHostOptionBase } from '../contracts.ts'
 import type { ViewportHost, ViewportUnits } from '../contracts.ts'
 
@@ -163,16 +164,37 @@ export interface RealViewportHost extends ViewportHost {
   readonly renderer: THREE.WebGLRenderer
   readonly domElement: HTMLCanvasElement
   readonly scene: THREE.Scene
-  readonly camera: THREE.PerspectiveCamera
+  /**
+   * **当前生效**的相机（透视或轴测）。每次投影切换后返回新的 activeCamera；
+   * 调用方不要缓存这个引用，需要时重新读 `host.camera`。
+   */
+  readonly camera: THREE.PerspectiveCamera | THREE.OrthographicCamera
   readonly controls: import('three/examples/jsm/controls/OrbitControls.js').OrbitControls
   readonly units: ViewportUnits
   readonly state: ViewportHostState
+  /**
+   * 当前投影模式（`perspective` 透视 / `orthographic` 轴测）。
+   *
+   * 切换是**保持视图**的：观察方向、`controls.target` 与屏幕取景不变
+   * （换算公式见 `camera-projection.ts`）。
+   */
+  readonly projection: ProjectionMode
   /** 是否已销毁。 */
   readonly disposed: boolean
   /** 声明下一帧需要绘制（幂等；销毁后 no-op）。 */
   requestRender(): void
   /** 立即按容器尺寸重算 renderer / camera.aspect / DPR，并广播 `resize`。 */
   resize(): void
+  /**
+   * 切换投影：`perspective` 透视 / `orthographic` 轴测（正交 / 平行投影）。
+   *
+   * - 保持视图：观察方向、`controls.target`、屏幕取景不变；
+   * - 幂等：重复设置当前模式不改变相机；
+   * - 非法 mode 抛 `TypeError`。
+   */
+  setProjection(mode: ProjectionMode): void
+  /** 在两种投影之间切换；返回切换后的模式。 */
+  toggleProjection(): ProjectionMode
   /** 把相机放进包围盒；`bounds` 省略时取整个 scene 的包围盒。 */
   fit(bounds?: THREE.Box3 | null, options?: ViewportFitOptions): boolean
   /** `fit()` 的别名：缩放到全部可见对象。 */

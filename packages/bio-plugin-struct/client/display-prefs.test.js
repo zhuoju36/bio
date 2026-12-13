@@ -203,3 +203,47 @@ test('显示偏好（P361）：四类局部轴开关默认关、持久化往返�
     }
   }
 })
+
+test('显示偏好：投影默认透视、往返持久化、坏值回落，store 同值不 emit', () => {
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.projection, 'perspective')
+  assert.equal(normalizeDisplaySettings({}).projection, 'perspective', '旧偏好缺字段按默认透视')
+  // 默认与显式值
+  assert.equal(normalizeDisplaySettings({ projection: 'perspective' }).projection, 'perspective')
+  assert.equal(normalizeDisplaySettings({ projection: 'orthographic' }).projection, 'orthographic')
+  // 旧偏好缺字段 / 手改坏值：回落默认透视。
+  for (const bad of ['axonometric', 'Orthographic', '', null, 1, {}, true]) {
+    assert.equal(
+      normalizeDisplaySettings({ projection: bad }).projection,
+      'perspective',
+      `坏投影 ${JSON.stringify(bad)} 应回落透视`,
+    )
+  }
+
+  // localStorage 往返：save 后 load 仍是轴测。
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, projection: 'orthographic' })
+  assert.equal(persistence.load().projection, 'orthographic', '刷新后保持轴测')
+  const written = String(storage.raw.get('bio-plugin-struct.display.v1'))
+  assert.ok(written.includes('"projection":"orthographic"'), written)
+
+  // store：合法值写入并 emit 一次；同值 / 非法值不 emit、不写坏偏好。
+  const original = store.projection
+  let events = 0
+  const unsubscribe = store.subscribe(() => {
+    events += 1
+  })
+  try {
+    assert.equal(store.setProjection('orthographic'), true)
+    assert.equal(store.projection, 'orthographic')
+    assert.equal(events, 1)
+    assert.equal(store.setProjection('orthographic'), false, '同值不 emit')
+    assert.equal(events, 1)
+    assert.equal(store.setProjection('axonometric'), false, '非法值忽略')
+    assert.equal(store.projection, 'orthographic')
+    assert.equal(events, 1)
+  } finally {
+    unsubscribe()
+    store.setProjection(original)
+  }
+})

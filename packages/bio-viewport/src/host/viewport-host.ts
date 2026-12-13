@@ -1,9 +1,11 @@
 /**
  * 真实 three 视口宿主（Phase 1）。
  *
- * 拥有 **renderer / scene / perspective camera / OrbitControls / 渲染循环 /
- * resize / DPR / dispose** 的唯一所有权，并向领域层暴露：
- *  - `scene` / `camera` / `controls` / `renderer` / `domElement`；
+ * 拥有 **renderer / scene / perspective + orthographic camera / OrbitControls /
+ * 渲染循环 / resize / DPR / dispose** 的唯一所有权，并向领域层暴露：
+ *  - `scene` / `camera`（**当前生效**相机）/ `controls` / `renderer` / `domElement`；
+ *  - `projection` / `setProjection()` / `toggleProjection()`：透视 ⇄ 轴测
+ *    （正交）切换，保持观察方向 / target / 屏幕取景；
  *  - `requestRender()`：按需渲染（空闲不占帧，与结构视口旧行为一致）；
  *  - `fit()` / `zoomExtents()`：包围盒 → 相机；
  *  - `on('resize' | 'frame' | 'dispose')` 事件；
@@ -42,6 +44,14 @@ import {
   type ProviderOwnership,
 } from '../provider-ownership.ts'
 import { fitDistance } from '../camera-presets.ts'
+import {
+  distanceForFrustumHeight,
+  isProjectionMode,
+  orthographicFrustum,
+  projectionFrustumHeight,
+  toggleProjectionMode,
+} from '../camera-projection.ts'
+import type { ProjectionMode } from '../camera-projection.ts'
 import type {
   CreateViewportHostOptions,
   RealViewportHost,
@@ -236,20 +246,49 @@ export function createViewportHost(
 
   const scene = new THREE.Scene()
   const cameraOptions = options.cameraOptions ?? {}
-  const camera = new THREE.PerspectiveCamera(
+  const initialNear = cameraOptions.near ?? 0.1
+  const initialFar = cameraOptions.far ?? 500
+  /**
+   * 透视相机：**始终存在**（初始化参数来自 `cameraOptions`）。
+   *
+   * 投影切换不重建它：切回来时只改 position / zoom，方向与 target 由
+   * `setProjection()` 按 `camera-projection.ts` 的公式保持一致。
+   */
+  const perspectiveCamera = new THREE.PerspectiveCamera(
     cameraOptions.fov ?? 45,
     1,
-    cameraOptions.near ?? 0.1,
-    cameraOptions.far ?? 500,
+    initialNear,
+    initialFar,
   )
-  if (cameraOptions.position !== undefined) camera.position.set(...cameraOptions.position)
-  if (cameraOptions.up !== undefined) camera.up.set(...cameraOptions.up)
+  if (cameraOptions.position !== undefined) {
+    perspectiveCamera.position.set(...cameraOptions.position)
+  }
+  if (cameraOptions.up !== undefined) perspectiveCamera.up.set(...cameraOptions.up)
+
+  /**
+   * 轴测相机：**惰性创建**（第一次切到 orthographic 时）。
+   *
+   * 参数从透视相机推导：垂直视锥高度 = `2 * distance * tan(fov/2)`，
+   * `left/right/top/bottom` 按 aspect，`near/far` 沿用 `cameraOptions`，
+   * `up` 与透视一致，`zoom = 1`。之后每次切换都会按当前视图重新写这些值。
+   */
+  let orthographicCamera: THREE.OrthographicCamera | null = null
+
+  /** 当前投影模式。 */
+  let projection: ProjectionMode = 'perspective'
+
+  /** 当前生效的相机（所有 resize / fit / render / provider 上下文都读它）。 */
+  function activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera {
+    return projection === 'orthographic' && orthographicCamera !== null
+      ? orthographicCamera
+      : perspectiveCamera
+  }
 
   const createControls =
     internals.createControls ??
     ((view: THREE.PerspectiveCamera, element: HTMLElement) =>
       new OrbitControls(view, element))
-  const controls = createControls(camera, domElement) as AnyControls
+  const controls = createControls(perspectiveCamera, domElement) as AnyControls
 
   const controlsOptions = options.controlsOptions ?? {}
   if (controlsOptions.target !== undefined) controls.target.set(...controlsOptions.target)
@@ -351,14 +390,148 @@ export function createViewportHost(
       pixelRatio = nextPixelRatio
     }
     renderer.setSize(nextWidth, nextHeight, false)
-    camera.aspect = nextWidth / nextHeight
-    camera.updateProjectionMatrix()
+    const aspect = nextWidth / nextHeight
+    // 透视相机始终维护 aspect：即使当前显示的是轴测，切回透视时也要有正确的
+    // 投影矩阵（否则会用到上一次的宽度比）。
+    perspectiveCamera.aspect = aspect
+    perspectiveCamera.updateProjectionMatrix()
+    if (orthographicCamera !== null) {
+      // 正交：垂直高度保持不变（用户滚轮缩放走 zoom），只按新 aspect 改左右。
+      const visibleHeight = Math.abs(orthographicCamera.top - orthographicCamera.bottom)
+      applyOrthographicFrustum(orthographicCamera, visibleHeight, aspect)
+      orthographicCamera.updateProjectionMatrix()
+    }
     width = nextWidth
     height = nextHeight
     dirty = true
     schedule()
     const event: ViewportResizeEvent = { width, height, pixelRatio }
     emit('resize', event)
+  }
+
+  /** 当前画布宽高比；resize 之前用透视相机的 aspect 兜底。 */
+  function currentAspect(): number {
+    if (width > 0 && height > 0) return width / height
+    return perspectiveCamera.aspect > 0 ? perspectiveCamera.aspect : 1
+  }
+
+  /** 把**垂直高度** + aspect 写进正交相机的视锥（不改 near/far / zoom）。 */
+  function applyOrthographicFrustum(
+    camera: THREE.OrthographicCamera,
+    visibleHeight: number,
+    aspect: number,
+  ): void {
+    const frustum = orthographicFrustum(visibleHeight, aspect)
+    camera.left = frustum.left
+    camera.right = frustum.right
+    camera.top = frustum.top
+    camera.bottom = frustum.bottom
+  }
+
+  /**
+   * 惰性创建轴测相机（第一次切到 orthographic 时）。
+   *
+   * 参数从**当前透视相机**推导，保证切换前那一帧的取景可以直接对应：
+   * `height = 2 * distance * tan(fov/2)`、`left/right/top/bottom` 按 aspect、
+   * `near/far` 沿用 `cameraOptions`、`up` 一致、`zoom = 1`。
+   */
+  function ensureOrthographicCamera(): THREE.OrthographicCamera {
+    if (orthographicCamera !== null) return orthographicCamera
+    const distance = Math.max(
+      perspectiveCamera.position.distanceTo(controls.target),
+      1e-9,
+    )
+    const visibleHeight = projectionFrustumHeight(distance, perspectiveCamera.fov)
+    const frustum = orthographicFrustum(visibleHeight, currentAspect())
+    const camera = new THREE.OrthographicCamera(
+      frustum.left,
+      frustum.right,
+      frustum.top,
+      frustum.bottom,
+      initialNear,
+      initialFar,
+    )
+    camera.position.copy(perspectiveCamera.position)
+    camera.up.copy(perspectiveCamera.up)
+    camera.zoom = 1
+    camera.updateProjectionMatrix()
+    orthographicCamera = camera
+    return camera
+  }
+
+  /**
+   * 切换投影并**保持视图**。
+   *
+   * - 方向：`(position - controls.target)` 单位向量在切换前后不变；
+   * - target：不改 `controls.target`；
+   * - 取景：persp → ortho 用 `2 * distance * tan(fov/2)` 作为正交垂直高度；
+   *   ortho → persp 用 `distance = (frustumHeight/2) / tan(fov/2)` 回算距离；
+   * - 同步 `controls.object`、调用 `controls.update()` 与
+   *   `activeCamera.updateProjectionMatrix()`。
+   */
+  function setProjection(mode: ProjectionMode): void {
+    assertAlive()
+    if (!isProjectionMode(mode)) {
+      throw new TypeError(
+        `未知投影模式：${JSON.stringify(mode)}；可用：perspective / orthographic`,
+      )
+    }
+    if (mode === projection) return
+    const from = activeCamera()
+    const target = controls.target
+    const direction = new THREE.Vector3().subVectors(from.position, target)
+    // 相机与 target 重合（理论上不该发生）：沿用宿主 fit 的兜底方向。
+    if (direction.lengthSq() < 1e-12) direction.set(0.75, -0.85, 0.6)
+    direction.normalize()
+    const distance = from.position.distanceTo(target)
+    // 切换瞬间取消在飞的过渡：否则旧 tween 会把新相机的 position 拉回旧轨迹。
+    tween = null
+    tweenActive = false
+
+    if (mode === 'orthographic') {
+      const ortho = ensureOrthographicCamera()
+      const visibleHeight = projectionFrustumHeight(distance, perspectiveCamera.fov)
+      applyOrthographicFrustum(ortho, visibleHeight, currentAspect())
+      ortho.position.copy(target).addScaledVector(direction, distance)
+      ortho.up.copy(from.up)
+      ortho.near = from.near
+      ortho.far = from.far
+      ortho.zoom = 1
+      ortho.updateProjectionMatrix()
+      projection = 'orthographic'
+    } else {
+      const ortho = orthographicCamera
+      if (ortho === null) return
+      const zoom = Number.isFinite(ortho.zoom) && ortho.zoom > 0 ? ortho.zoom : 1
+      const visibleHeight = Math.abs(ortho.top - ortho.bottom) / zoom
+      const perspectiveDistance = distanceForFrustumHeight(
+        visibleHeight,
+        perspectiveCamera.fov,
+      )
+      perspectiveCamera.position
+        .copy(target)
+        .addScaledVector(direction, perspectiveDistance)
+      perspectiveCamera.up.copy(from.up)
+      perspectiveCamera.near = from.near
+      perspectiveCamera.far = from.far
+      perspectiveCamera.zoom = 1
+      perspectiveCamera.updateProjectionMatrix()
+      projection = 'perspective'
+    }
+
+    // OrbitControls 的旋转/缩放都作用在 `controls.object` 上：必须换到新相机，
+    // 并让它重算内部的球坐标（否则 rotate/pan 会按旧相机的距离跳一下）。
+    controls.object = activeCamera()
+    controls.update()
+    dirty = true
+    schedule()
+  }
+
+  function toggleProjection(): ProjectionMode {
+    assertAlive()
+    const next = toggleProjectionMode(projection)
+    setProjection(next)
+    return projection
   }
 
   function stepTween(time: number): boolean {
@@ -369,7 +542,7 @@ export function createViewportHost(
     // ease-in-out：200ms 的过渡要能看出"到了"，但不能拖。
     const eased =
       progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2
-    camera.position.lerpVectors(tween.fromPosition, tween.toPosition, eased)
+    activeCamera().position.lerpVectors(tween.fromPosition, tween.toPosition, eased)
     controls.target.lerpVectors(tween.fromTarget, tween.toTarget, eased)
     if (progress >= 1) tween = null
     return true
@@ -385,7 +558,7 @@ export function createViewportHost(
     const toTarget = toVector3(target)
     const safeDuration = Number.isFinite(duration) ? Math.max(0, duration) : 0
     if (safeDuration === 0) {
-      camera.position.copy(toPosition)
+      activeCamera().position.copy(toPosition)
       controls.target.copy(toTarget)
       controls.update()
       dirty = true
@@ -395,7 +568,7 @@ export function createViewportHost(
     tween = {
       start: now(),
       duration: safeDuration,
-      fromPosition: camera.position.clone(),
+      fromPosition: activeCamera().position.clone(),
       toPosition,
       fromTarget: controls.target.clone(),
       toTarget,
@@ -406,12 +579,15 @@ export function createViewportHost(
   }
 
   function applyFit(box: THREE.Box3, fitOptions: ViewportFitOptions): void {
+    const camera = activeCamera()
     const sphere = box.getBoundingSphere(new THREE.Sphere())
     const radius = Math.max(sphere.radius, 0.5)
+    // 距离公式的口径不变：始终用**透视** fov / aspect 算距离（轴测的可见高度
+    // 由同一距离换算出来，见下），这样两种投影的取景一致。
     const distance = fitDistance(
       radius,
-      camera.fov,
-      camera.aspect,
+      perspectiveCamera.fov,
+      perspectiveCamera.aspect,
       fitOptions.margin ?? DEFAULT_FIT_MARGIN,
     )
     const direction =
@@ -424,6 +600,17 @@ export function createViewportHost(
     camera.near = Math.max(0.02, radius * (fitOptions.nearFactor ?? 0.01))
     camera.far = Math.max(400, radius * 200)
     camera.updateProjectionMatrix()
+    if (camera instanceof THREE.OrthographicCamera) {
+      // 轴测：把正交视锥的垂直高度设成"透视相机在 fit 距离处的视锥高度"，
+      // 两者取景一致；相机本身的 position 仍然放在 fit 距离上（旋转中心不变）。
+      applyOrthographicFrustum(
+        camera,
+        projectionFrustumHeight(distance, perspectiveCamera.fov),
+        currentAspect(),
+      )
+      camera.zoom = 1
+      camera.updateProjectionMatrix()
+    }
     controls.minDistance = radius * (fitOptions.minDistanceFactor ?? 0.15)
     controls.maxDistance = radius * (fitOptions.maxDistanceFactor ?? 40)
     if (fitOptions.animate === false) {
@@ -481,12 +668,13 @@ export function createViewportHost(
     }
     if (disposed) return
     if (render) {
-      renderer.render(scene, camera)
+      const renderCamera = activeCamera()
+      renderer.render(scene, renderCamera)
       dirty = false
       frameCount += 1
       for (const provider of [...overlayProviders]) {
         provider.render({
-          camera,
+          camera: renderCamera,
           width,
           height,
           pixelRatio,
@@ -660,10 +848,19 @@ export function createViewportHost(
     renderer,
     domElement,
     scene,
-    camera,
+    // getter：投影切换后同一 `host.camera` 读到新的 activeCamera，调用方无需
+    // 重新订阅或替换宿主对象。
+    get camera() {
+      return activeCamera()
+    },
     controls,
     units,
     state,
+    get projection() {
+      return projection
+    },
+    setProjection,
+    toggleProjection,
     get interactionMode() {
       return interactionMode
     },
@@ -712,7 +909,13 @@ export function createViewportHost(
       assertNoDuplicate('overlay', provider, overlayProviders)
       const ownership = createProviderOwnership()
       try {
-        provider.attach?.({ scene, camera, units, ownership, requestRender })
+        provider.attach?.({
+          scene,
+          camera: activeCamera(),
+          units,
+          ownership,
+          requestRender,
+        })
       } catch (error) {
         ownership.dispose()
         throw error
