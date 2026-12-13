@@ -53,3 +53,19 @@ value: {
 - 三个专业各自发布、`get()`/`subscribe` 语义、卸载清理（单测）
 - AI 上下文在有选择时出现"当前选择：… "行；无服务时行为与基线一致（单测）
 - 真机：2D 选图元 / 3D 选体 / 结构选构件后，AI 上下文能读出对应摘要
+
+## 实施记录（2026-12-13）
+
+- 生产者：`bio-plugin-cad`（`bio:draft-state-change` 驱动）、`bio-plugin-cad3d`
+  （`geoSession.subscribe` + `solidSession.subscribe`，microtask 合并；B-rep 面级
+  `faces` 取主选中体）、`bio-plugin-struct-workbench`（`store.subscribe`；id 前缀
+  `member:` / `node:`）
+- 消费侧：`bio-plugin-ai` 的 `createSelectionReader` 先读服务、再退回
+  `__structSelection`；`readContext` 输出 `selectedSummary`；动态上下文写
+  `当前选择：<summary>`
+- 真机验收（`docs/ui-mockups/real/selection-service-acceptance.mjs`，ALL_OK）：
+  - 2D：选第 1 个图元 → `{count:1, ids:[1], label:'直线#1', revision:1}`
+  - 3D：选 `cv-1` → `{count:1, ids:['cv-1'], label:'多段线#cv-1'}`
+  - 结构：广播选择 `member:1` → `{count:1, summary:'已选中 1 个构件'}`
+- 限制：3D 面级只覆盖主选中体；结构只统计构件/节点；同值不重复通知；旧宿主
+  `notify` 一次降级；`count` 为截断后长度（>500 时 500 + `truncated:true`）
