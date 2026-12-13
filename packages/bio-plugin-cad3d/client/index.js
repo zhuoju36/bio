@@ -479,6 +479,10 @@ import {
 } from './geo-brep-tessellation.js'
 import { formatZebraState } from './geo-zebra.js'
 import { CAD_RIBBON_TABS, applyCadRibbonLayout } from './ribbon-layout.js'
+import {
+  BIO_SELECTION_SERVICE_ID,
+  createSelectionService,
+} from './selection-service.js'
 import { createSolidSession } from './session.js'
 import {
   buildCopyPayload,
@@ -1103,6 +1107,59 @@ export default {
     const session = createSolidSession({ notify })
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
+
+    /* ── 选择服务 `bio.selection.v1`（生产者侧）───────────────────
+     *
+     * 三维有两条选择通道：几何对象（geoSession.selectedIds）与实体/B-Rep 面
+     * （solidSession.selectedBodyIds / selectedFaceIds）。服务只读两份会话，
+     * 由两个 subscribe 驱动；服务内部把通知合并到一次微任务，避免"先清几何
+     * 选择、再写实体选择"时向 AI 推一帧中间状态。
+     *
+     * 旧宿主没有 `api.services`：notify 一次可读降级，不发布空壳，也不订阅
+     * 两个会话（没有消费者，订阅只是白跑）。
+     */
+    const selectionService = createSelectionService({
+      getGeoState: () => geoSession.getState(),
+      getSolidState: () => session.getState(),
+    })
+    let revokeSelectionService = null
+    let unsubscribeSelectionGeo = () => {}
+    let unsubscribeSelectionSolid = () => {}
+    const selectionServices = api.services
+    const canProvideSelection =
+      selectionServices !== undefined &&
+      selectionServices !== null &&
+      typeof selectionServices.provide === 'function'
+    if (canProvideSelection) {
+      try {
+        revokeSelectionService = selectionServices.provide(
+          BIO_SELECTION_SERVICE_ID,
+          selectionService,
+        )
+      } catch (error) {
+        // 同 id 被别的插件占用 / 注册表坏了：如实告警，不假装已发布。
+        notify(
+          `三维选择服务 ${BIO_SELECTION_SERVICE_ID} 发布失败：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          'error',
+        )
+      }
+      if (typeof revokeSelectionService === 'function') {
+        unsubscribeSelectionGeo = geoSession.subscribe(() => selectionService.notifyChanged())
+        unsubscribeSelectionSolid = session.subscribe(() => selectionService.notifyChanged())
+      } else {
+        selectionService.dispose()
+      }
+    } else {
+      notify(
+        '宿主没有 api.services（旧宿主）：三维选择服务 bio.selection.v1 未发布；' +
+          '建模/选择仍可用，AI 助手读不到三维当前选择。',
+        'warn',
+      )
+      selectionService.dispose()
+    }
+
     /**
      * 中性 Brep 显示三角化调度（M2-B 起步，M3 两档 LOD + 磁盘缓存）：内存缓存 +
      * 并发 2–8 的请求队列 + 预算；粗档先出形，选中/近处再补细档。
@@ -13728,6 +13785,15 @@ export default {
     }
 
     return () => {
+      // 选择服务：先退订两个会话，再撤销发布并释放监听（顺序反了会让
+      // 撤销后的服务还收到一帧会话状态，虽然 dispose 后也不会再派发）。
+      unsubscribeSelectionGeo()
+      unsubscribeSelectionSolid()
+      unsubscribeSelectionGeo = () => {}
+      unsubscribeSelectionSolid = () => {}
+      if (typeof revokeSelectionService === 'function') revokeSelectionService()
+      revokeSelectionService = null
+      selectionService.dispose()
       unsubscribe()
       unsubscribeGeo()
       unsubscribeBrep()

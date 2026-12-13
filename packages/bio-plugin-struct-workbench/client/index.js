@@ -69,6 +69,10 @@ import { createTransformCommands } from './transform-commands.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
 import { resultsPanel } from './results.js'
+import {
+  BIO_SELECTION_SERVICE_ID,
+  createSelectionService,
+} from './selection-service.js'
 import { store } from './store.js'
 import {
   RESULT_TABLE_TAB,
@@ -958,6 +962,44 @@ export const workbenchClient = {
     // 界面语言切换后重画面板：面板文案在渲染时读 `t()`，但没有别的触发点。
     // 平台切 tab/功能区时不会通知插件；这条订阅让模型树/属性/结果面板一起换语言。
     disposers.push(subscribeLocale(() => store.repaint()))
+
+    // ── 选择服务 `bio.selection.v1`（生产者侧）─────────────────
+    //
+    // 结构的选择是 store 级状态（主选中 `selection` + 视口集合 `selectionSet`），
+    // 与数据源是否已连上无关：即使面板在等数据源，用户仍可在模型树里选中行。
+    // 因此这条发布放在 `resolveSource` 之前；订阅由服务内部转成"选择真变了才
+    // 通知"（store 的求解进度/消息也会 emit）。
+    const selectionServices = api.services
+    const canProvideSelection =
+      selectionServices !== undefined &&
+      selectionServices !== null &&
+      typeof selectionServices.provide === 'function'
+    if (canProvideSelection) {
+      const selectionService = createSelectionService({
+        getState: () => store.state,
+        subscribe: (listener) => store.subscribe(listener),
+      })
+      disposers.push(() => selectionService.dispose())
+      try {
+        disposers.push(selectionServices.provide(BIO_SELECTION_SERVICE_ID, selectionService))
+      } catch (error) {
+        // 同 id 被别的插件占用 / 注册表坏了：如实告警，不假装已发布。
+        selectionService.dispose()
+        api.notify?.(
+          `结构选择服务 ${BIO_SELECTION_SERVICE_ID} 发布失败：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          'error',
+        )
+      }
+    } else {
+      // 旧宿主：面板/命令/选择照旧，只是 AI 助手拿不到结构当前选择。
+      api.notify?.(
+        '宿主没有 api.services（旧宿主）：结构选择服务 bio.selection.v1 未发布；' +
+          '面板与选择仍可使用，AI 助手读不到结构当前选择。',
+        'warn',
+      )
+    }
 
     const resolvedSource = resolveSource(api)
     if (resolvedSource === undefined) {

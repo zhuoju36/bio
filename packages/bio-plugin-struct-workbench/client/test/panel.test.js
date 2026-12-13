@@ -17,12 +17,31 @@ import {
 } from './fixtures.js'
 
 /** 客户端插件加载器会传进来的 facade 的替身。 */
+/** 最小服务注册表：apply 会发布 `bio.selection.v1`；装配测试不关心其值。 */
+function createFakeServices() {
+  return {
+    provide() {
+      return () => {}
+    },
+    get() {
+      return undefined
+    },
+    subscribe() {
+      return () => {}
+    },
+    ids() {
+      return []
+    },
+  }
+}
+
 function makeApi(extra = {}) {
   const panels = []
   const notifications = []
   const statuses = []
   const api = {
     shell: {},
+    services: createFakeServices(),
     registerPanel(panel) {
       panels.push(panel)
       return () => {}

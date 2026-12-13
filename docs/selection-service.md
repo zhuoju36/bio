@@ -4,7 +4,7 @@
 > 结构设计各自发布自己的"用户当前选择"，AI 助手统一消费。**不 import 对方插件**，
 > 只经 `PluginServices`（`api.services`，见 `packages/bio-ui/src/plugin-services.ts`）。
 >
-> 生产侧：2D 已提交；3D / 结构并行实施中。消费侧：`bio-plugin-ai` 的
+> 生产侧：2D / 3D / 结构三处并行实施中（本提交只含消费侧）。消费侧：`bio-plugin-ai` 的
 > `client/selection-source.js` + 动态上下文摘要已接入，旧宿主退回
 > `__structSelection`；契约一致性见
 > `examples/bio-demo-web/src/selection-service-contract.test.ts`。

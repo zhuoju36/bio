@@ -303,6 +303,13 @@ function createWholeRibbonApi() {
     notifications,
     api: {
       registerPanel: () => () => {},
+      // apply 会发布 bio.selection.v1；装配期不应因缺 services 告警。
+      services: {
+        provide: () => () => {},
+        get: () => undefined,
+        subscribe: () => () => {},
+        ids: () => [],
+      },
       registerRibbonCommand(command) {
         if (commands.has(command.id)) {
           throw new Error(`功能区命令 id ${command.id} 重复注册`)
