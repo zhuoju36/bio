@@ -81,6 +81,7 @@
  * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
 import { balanceContribution } from './balance-section.js'
+import { createStructCommandProvider } from './command-provider.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
@@ -94,7 +95,7 @@ import { createStructSelectionApi, installStructSelectionApi } from './selection
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from '@building-in-one/bio-viewport'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
-import { viewportCommands, viewportPanel } from './viewport.js'
+import { STRUCT_AXIS_VIEWPORT_STYLES, viewportCommands, viewportPanel } from './viewport.js'
 
 export default {
   id: 'bio-plugin-struct',
@@ -127,6 +128,12 @@ export default {
 
     // 本插件自己的界面偏好（变形放大、原始构架显隐）
     disposers.push(api.registerSettingsSection(displaySettings))
+
+    // ADR-0070 M2：轴线绘制态的画布光标（CSS 类，不写内联样式）。
+    if (typeof api.injectStylesOnce === 'function') {
+      const offStyles = api.injectStylesOnce('bio-plugin-struct.axis-draw', STRUCT_AXIS_VIEWPORT_STYLES)
+      if (typeof offStyles === 'function') disposers.push(offStyles)
+    }
 
     // ── 画布顶部提示条：只留给**需要下一步/取消**的点画命令 ───────
     //
@@ -172,6 +179,45 @@ export default {
     installResultNotice((message) => toastResult(message, 'warn'))
     // 本插件自己的显示开关（settings.js）与工作台的锁回执共用这个出口。
     installInfoNotice(toastResult)
+
+    // ── 命令运行时（ADR-0070 M2）────────────────────────────────
+    //
+    // 结构 profile 现在装 `bio-plugin-command`：provider 与 CAD / CAD3D 同一
+    // 契约，执行仍由本插件的**视口**负责（轴线绘制状态机在 `axis-draw.js`）。
+    // 没有宿主命令服务时不偷偷自注册 dock 标签：注册权归薄插件，避免重复
+    // `command` key；轴线命令仍可通过将来的 Ribbon 入口复用同一视口接口。
+    const commandService = api.commands ?? null
+    if (
+      commandService !== null &&
+      typeof commandService === 'object' &&
+      typeof commandService.registerProvider === 'function'
+    ) {
+      const commandProvider = createStructCommandProvider({
+        viewportOf: () => viewportCommands,
+        help: (query) =>
+          typeof commandService.help === 'function' ? commandService.help('struct', query) : null,
+        keymapText:
+          typeof commandService.keymap === 'function' ? commandService.keymap() : '',
+        notify: (message, tone) => toastResult(message, tone ?? 'info'),
+        refresh: () => store.refreshDocument(),
+        selectionOf: () =>
+          Array.isArray(store.selectedAxisIds) ? [...store.selectedAxisIds] : [],
+      })
+      const disposeCommandProvider = commandService.registerProvider(commandProvider)
+      disposers.push(() => {
+        try {
+          commandProvider.dispose?.()
+        } catch {
+          // 卸载阶段不能阻止其余清理。
+        }
+        disposeCommandProvider()
+      })
+    } else {
+      console.warn(
+        '[bio-plugin-struct] 宿主没有 api.commands（bio-plugin-command 未装配）：' +
+          '轴线命令坞不可用；AX/AXP/AXA 的视口接口仍可由功能区/脚本调用。',
+      )
+    }
 
     // 视图页命令都是"不需要下一步"的回执：report 走顶部 toast（不再是提示条）。
     const viewCommands = createViewCommandRegistrar({

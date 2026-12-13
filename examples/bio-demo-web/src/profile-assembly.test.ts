@@ -107,6 +107,21 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     const report = await runtime.apply(withTestKernels(STRUCT_PROFILE, draftStub.modulePath))
     assert.deepEqual(report.failed, [], 'profile 的清单应全部装配成功（失败要写明原因）')
     const applied = report.applied.map((entry) => entry.pluginId)
+    // 按 layers 顺序钉住完整清单（不是"包含即可"）：ADR-0070 M2 起 struct
+    // 装配命令运行时，位置与 `modeling` 一致（AI → 命令 → 视口 → 专业层）。
+    assert.deepEqual(applied, [
+      'bio-plugin-ai',
+      'bio-plugin-command',
+      'bio-plugin-viewport',
+      'bio-plugin-struct-workbench',
+      'bio-plugin-struct-solver-femrs',
+      'bio-plugin-struct-multistory',
+      'bio-plugin-struct',
+      'bio-plugin-struct-tools',
+      'bio-plugin-steel-design',
+      'bio-plugin-concrete-design',
+      'bio-plugin-files',
+    ])
     for (const id of [
       'bio-plugin-viewport',
       'bio-plugin-struct',

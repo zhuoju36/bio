@@ -35,17 +35,20 @@ const CAD_BASELINE = {
 }
 
 /**
- * 命令运行时（P342）：**只有 cad-only 装配**。
+ * 命令运行时（P342 / ADR-0070 M2）：**cad-only / modeling / struct 显式装配**。
  *
  * 薄插件只负责 capability + 「命令」dock 标签的生命周期；命令语义在
- * `@building-in-one/bio-command`，执行在 CAD 的 `CommandProvider`。放在
- * CAD 之前，客户端模块先装出 `api.commands` 的消费方，CAD 后装时注册
+ * `@building-in-one/bio-command`，执行在各专业的 `CommandProvider`。放在
+ * 专业层之前，客户端模块先装出 `api.commands` 的消费方，专业插件后装时注册
  * provider 即出现标签——顺序反过来也能工作（服务在 app.js 建立），但先装
  * 命令插件让「没有 provider 就没有空 tab」在首屏最直观。
  *
- * 不放进 struct / arch-scheme：这两个 profile 没有二维命令 provider，
- * 装上也只会得到一个空命令坞（arch-scheme 的 3D 命令栏仍在 Phase 3 之前
- * 由 `bio-plugin-cad3d` 自己持有）。
+ * **不放进 arch-scheme / bim**：arch-scheme 的 3D 命令栏仍由
+ * `bio-plugin-cad3d` 自己的 provider 提供（base bundle 里已含 command 层，
+ * 由 `bio-bundle-arch-scheme` 管，不在本文件重复）；bim 没有命令 provider。
+ *
+ * struct 从 ADR-0070 M2 起装配：`bio-plugin-struct` 注册 `id:'struct'` 的
+ * provider（AX/AXP/AXA/AXD/AXLS），因此不会再得到空命令坞。
  */
 const COMMAND_LAYER = {
   bundle: '@building-in-one/bio-bundle-command',
@@ -253,9 +256,11 @@ export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
   name: '结构设计',
   description: '结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件',
-  // 视口薄插件在结构层之前：装配报告先看到 viewport3d 能力，再看到消费视口的
-  // 结构插件。顺序不是硬依赖（结构插件直接依赖内核库），只是让能力声明可审计。
-  layers: [AI_LAYER, VIEWPORT_LAYER, STRUCT_LAYER],
+  // 层顺序与 `modeling` 一致：AI → 命令运行时 → 三维视口 → 专业层。
+  // 命令薄插件先装，`bio-plugin-struct` 后装时 `registerProvider` 触发
+  // 「命令」标签出现（没有 provider 就不留空 tab）；视口薄插件在结构层之前
+  // 让能力声明可审计，顺序本身不是硬依赖。
+  layers: [AI_LAYER, COMMAND_LAYER, VIEWPORT_LAYER, STRUCT_LAYER],
 }
 
 /**
