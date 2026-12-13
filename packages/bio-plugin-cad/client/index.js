@@ -72,6 +72,10 @@ import {
   createCadRibbonCommands,
 } from './ribbon-commands.js'
 import {
+  BIO_SELECTION_SERVICE_ID,
+  createSelectionService,
+} from './selection-service.js'
+import {
   CAD_STATUS_STYLES,
   createCadStatusItems,
 } from './status.js'
@@ -135,6 +139,66 @@ export default {
       api.registerPanel(createDraftLayersPanel(api)),
       api.registerPanel(createDraftPropertiesPanel()),
     ]
+
+    // ── 选择服务 `bio.selection.v1`（生产者侧）──────────────────
+    //
+    // 三维/结构插件各发布自己的选择，AI 助手经 `PluginServices` 统一消费
+    // （见 docs/selection-service.md）。这里只发布"当前用户选择"，不发布空壳：
+    // 换工作区时视口会重挂，`getEditor` 每次现取 `window.__draftViewportApi`。
+    //
+    // 驱动：视口每次状态变化（选择/撤销栈/当前工具/图纸装载）都会派发
+    // `bio:draft-state-change`（client/viewport.js 的 notifyStateChanged），
+    // 监听后交给服务做"同值不重复"的通知。
+    const selectionService = createSelectionService({
+      getEditor: () =>
+        typeof window === 'undefined' ? null : (window.__draftViewportApi?.editor ?? null),
+    })
+    const selectionServices = api.services
+    const canProvideSelection =
+      selectionServices !== undefined &&
+      selectionServices !== null &&
+      typeof selectionServices.provide === 'function'
+    if (canProvideSelection) {
+      let disposeSelectionService = null
+      try {
+        disposeSelectionService = selectionServices.provide(
+          BIO_SELECTION_SERVICE_ID,
+          selectionService,
+        )
+      } catch (error) {
+        // 同 id 被别的插件占用 / 注册表坏了：如实告警，不假装已发布。
+        api.notify?.(
+          `二维选择服务 ${BIO_SELECTION_SERVICE_ID} 发布失败：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          'error',
+        )
+      }
+      if (disposeSelectionService === null) {
+        selectionService.dispose()
+      } else {
+        disposers.push(disposeSelectionService)
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          const onSelectionChanged = () => selectionService.notifyChanged()
+          window.addEventListener('bio:draft-state-change', onSelectionChanged)
+          disposers.push(() => {
+            window.removeEventListener('bio:draft-state-change', onSelectionChanged)
+            selectionService.dispose()
+          })
+        } else {
+          // 没有 window（SSR/测试替身）：服务仍可被 `get()`，但收不到事件。
+          disposers.push(() => selectionService.dispose())
+        }
+      }
+    } else {
+      // 旧宿主：面板/命令/绘图照旧，只是别的插件拿不到二维选择。
+      api.notify?.(
+        '宿主没有 api.services（旧宿主）：二维选择服务 bio.selection.v1 未发布；' +
+          '绘图与选择仍可使用，AI 助手读不到二维当前选择。',
+        'warn',
+      )
+      selectionService.dispose()
+    }
 
     // ── 功能区：CAD 命令注册进平台外壳（唯一一条 ribbon）──────
     if (

@@ -117,6 +117,13 @@ function createStatusApi({ withStatus = true } = {}) {
   const api = {
     registerPanel: () => () => {},
     registerRibbonCommand: () => () => {},
+    // apply 会发布 bio.selection.v1；给最小注册表，装配期不应因缺 services 告警。
+    services: {
+      provide: () => () => {},
+      get: () => undefined,
+      subscribe: () => () => {},
+      ids: () => [],
+    },
     notify(message, kind) {
       notifications.push({ message, kind })
     },

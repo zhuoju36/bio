@@ -124,9 +124,16 @@ test('装配：cad-only 注册 CAD 页签 + 全部命令，状态事件驱动 re
     const line = state.commands.find((command) => command.id === 'cad.tool.line')
     assert.ok(line !== undefined)
     line.run()
-    assert.equal(state.notices.length, 1)
-    assert.match(state.notices[0].message, /图纸视口尚未就绪/)
-    assert.equal(state.notices[0].kind, 'error')
+    // 这个 api 没有 services：apply 时还会有一条"选择服务未发布"的降级提示。
+    const viewportNotice = state.notices.find((notice) =>
+      /图纸视口尚未就绪/.test(notice.message),
+    )
+    assert.ok(viewportNotice !== undefined)
+    assert.equal(viewportNotice.kind, 'error')
+    assert.ok(
+      state.notices.some((notice) => /api\.services/.test(notice.message)),
+      '旧宿主应有一条选择服务降级提示',
+    )
   } finally {
     dispose()
   }
