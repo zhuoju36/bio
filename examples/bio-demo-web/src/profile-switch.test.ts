@@ -46,6 +46,7 @@ import type {
 import {
   ARCH_SCHEME_PROFILE,
   CAD_ONLY_PROFILE,
+  MODELING_PROFILE,
   PROFILES,
   STRUCT_PROFILE,
   findProfile,
@@ -1072,4 +1073,14 @@ test('切换专业按目标 profile 的插件开关过滤：切回被禁用插�
   assert.deepEqual(manifestIds(active.active.profile), manifestIds(resolveProfile(STRUCT_PROFILE)))
   assert.equal(active.active.capabilities.ai, false)
   assert.equal(store.read(), 'struct', '切换仍持久化专业选择')
+})
+
+test('resolveStartupProfile: 精简安装仅有 modeling 时，无显式环境/持久化也优雅默认启动 modeling', () => {
+  const store = memoryStore()
+  const chosen = resolveStartupProfile({
+    store,
+    profiles: [MODELING_PROFILE],
+  })
+  assert.equal(chosen.source, 'default')
+  assert.equal(chosen.profile.id, 'modeling')
 })

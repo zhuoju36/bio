@@ -1,0 +1,152 @@
+name: Nightly Desktop Builds
+
+# 每天北京时间凌晨 02:00（UTC 18:00）自动打包 Windows / macOS / Linux 桌面端
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '是否将构建产物同步发布到 nightly-desktop Pre-release'
+        required: false
+        default: 'true'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-desktop:
+    name: Build Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm run build
+
+      - name: Stage desktop shell & server bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_VER="$(node -p "require('./package.json').version")"
+          NIGHTLY_VER="${BASE_VER}-nightly.$(date -u +%Y%m%d)"
+          echo "NIGHTLY_VER=${NIGHTLY_VER}" >> "$GITHUB_ENV"
+          node packages/bio-desktop/scripts/stage-desktop.mjs --version "$NIGHTLY_VER"
+
+      - name: Install Electron packager tools (isolated)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p packages/bio-desktop/packager-tmp
+          printf '{"name":"bio-desktop-packager","private":true}\n' > packages/bio-desktop/packager-tmp/package.json
+          npm install --no-save --prefix packages/bio-desktop/packager-tmp electron electron-builder
+          ELECTRON_VER="$(node -p "require('./packages/bio-desktop/packager-tmp/node_modules/electron/package.json').version")"
+          echo "ELECTRON_VER=${ELECTRON_VER}" >> "$GITHUB_ENV"
+
+      - name: Package Electron desktop app
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          npm --prefix packages/bio-desktop/packager-tmp exec -- electron-builder \
+            --config packages/bio-desktop/electron-builder.yml \
+            --publish never \
+            -c.electronVersion="${ELECTRON_VER}" 2>&1 | tee nightly-desktop-build.log
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bio-desktop-build-log-${{ matrix.os }}
+          path: nightly-desktop-build.log
+          if-no-files-found: ignore
+
+      - name: Upload desktop installers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bio-desktop-dist-${{ matrix.os }}
+          path: |
+            packages/bio-desktop/release/*.AppImage
+            packages/bio-desktop/release/*.tar.gz
+            packages/bio-desktop/release/*.exe
+            packages/bio-desktop/release/*.dmg
+            packages/bio-desktop/release/*.zip
+            packages/bio-desktop/release/latest*.yml
+          if-no-files-found: ignore
+
+  publish-nightly:
+    name: Publish Nightly Pre-release
+    needs: [build-desktop]
+    if: >-
+      always() &&
+      needs.build-desktop.result == 'success' &&
+      (github.event_name == 'schedule' || github.event.inputs.publish_release != 'false')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: bio-desktop-dist-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -la
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Update rolling nightly-desktop Pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="nightly-desktop"
+          TITLE="BiO Nightly Desktop ($(TZ=Asia/Shanghai date +%Y-%m-%d))"
+          NOTES=$(cat <<EOF
+          自动构建时间：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')
+          对应提交：${{ github.sha }}
+
+          > 注意：Nightly 预览包当前未附加商业代码签名证书：
+          > - macOS 首次打开若遇拦截可执行 \`xattr -cr /Applications/BiO.app\`；
+          > - Windows 若遇 SmartScreen 提示请点击「仍要运行」；
+          > - 桌面端默认内置三维建模套件，可在「设置 → 专业套件」按需下载其余专业。
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}"
+          else
+            gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}"
+          fi
+          gh release upload "$TAG" release-assets/* --clobber

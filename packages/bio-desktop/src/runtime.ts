@@ -1,0 +1,338 @@
+/**
+ * BiO Electron 桌面应用主进程运行时管理。
+ *
+ * 保持零 Electron 类型硬耦合，以便 Node 下独立单测：
+ * - 端口冲突自适应（首选 5199，占用时回退系统随机本地环回端口）；
+ * - 数据目录与外部套件目录跨平台解析（与 `bio-cli` 一致）；
+ * - 首次离线冷启动时若用户套件目录为空，自动播种预置的 `modeling` 套件；
+ * - 通过 `ELECTRON_RUN_AS_NODE=1` 以独立子进程拉起 `server.js` 并接管 `exit 75` 平滑重启。
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+
+export const DEFAULT_DESKTOP_PORT = 5199
+export const RESTART_EXIT_CODE = 75
+export const DEFAULT_HEALTH_TIMEOUT_MS = 20_000
+
+const MODELING_SUITE_PKG = '@building-in-one/bio-suite-modeling'
+const MODELING_PROBE_PLUGIN = join('@building-in-one', 'bio-plugin-cad3d')
+
+export function readDesktopVersion(packageJsonPath: string): string {
+  try {
+    const parsed = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { version?: unknown }
+    return typeof parsed.version === 'string' && parsed.version.trim() !== ''
+      ? parsed.version.trim()
+      : '0.1.1'
+  } catch {
+    return '0.1.1'
+  }
+}
+
+export function resolveDesktopDataDir(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = homedir(),
+): string {
+  const override = env['BIO_DATA_DIR']?.trim() || env['DATA_DIR']?.trim()
+  if (override) return resolve(override)
+  if (platform === 'win32') {
+    const appData = env['APPDATA']?.trim()
+    if (appData) return join(appData, 'BiO', 'data')
+    return join(home, 'AppData', 'Roaming', 'BiO', 'data')
+  }
+  return join(home, '.bio', 'data')
+}
+
+export function resolveDesktopSuitesDir(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = homedir(),
+): string {
+  const override = env['BIO_SUITES_DIR']?.trim()
+  if (override) return resolve(override)
+  if (platform === 'win32') {
+    const appData = env['APPDATA']?.trim()
+    if (appData) return join(appData, 'BiO', 'suites')
+    return join(home, 'AppData', 'Roaming', 'BiO', 'suites')
+  }
+  return join(home, '.bio', 'suites')
+}
+
+export function resolveDesktopServerEntry(options: {
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly resourcesPath?: string
+  readonly moduleDir: string
+}): string | undefined {
+  const env = options.env ?? process.env
+  const explicit = env['BIO_DESKTOP_SERVER_ENTRY']?.trim() || env['BIO_SERVER_ENTRY']?.trim()
+  if (explicit) {
+    const abs = resolve(explicit)
+    if (existsSync(abs)) return abs
+  }
+
+  const candidates: string[] = []
+  if (options.resourcesPath) {
+    candidates.push(join(options.resourcesPath, 'server', 'dist', 'server.js'))
+  }
+  candidates.push(resolve(options.moduleDir, '..', '..', '..', 'examples', 'bio-demo-web', 'dist', 'server.js'))
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
+function directoryHasAnySuite(suitesDir: string): boolean {
+  if (!existsSync(suitesDir)) return false
+  try {
+    const entries = readdirSync(suitesDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      if (entry.name === 'node_modules') {
+        const scopedDir = join(suitesDir, 'node_modules', '@building-in-one')
+        if (existsSync(scopedDir)) {
+          const scoped = readdirSync(scopedDir, { withFileTypes: true })
+          if (scoped.some((d) => d.isDirectory() && d.name.startsWith('bio-suite-'))) {
+            return true
+          }
+        }
+        continue
+      }
+      if (!entry.name.startsWith('.')) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+/**
+ * 桌面端首次启动防空缺：当打包服务端已裁掉专业插件、且用户套件目录尚未安装任何工作台时，
+ * 从应用安装包内置的 `resources/bundled-suites` 复制一份 `bio-suite-modeling` 到用户目录，
+ * 保证无网双开也立即进入三维建模工作台，且用户后续仍可自由更新/卸载/扩展。
+ */
+export function seedBundledDefaultSuite(options: {
+  readonly serverRoot: string
+  readonly suitesDir: string
+  readonly resourcesPath?: string
+}): boolean {
+  const hasBuiltInModeling = existsSync(join(options.serverRoot, 'node_modules', MODELING_PROBE_PLUGIN))
+  if (hasBuiltInModeling || directoryHasAnySuite(options.suitesDir)) {
+    return false
+  }
+  if (!options.resourcesPath) return false
+  const sourceSuiteDir = join(
+    options.resourcesPath,
+    'bundled-suites',
+    'node_modules',
+    ...MODELING_SUITE_PKG.split('/'),
+  )
+  if (!existsSync(join(sourceSuiteDir, 'bundle.json'))) {
+    return false
+  }
+  const destSuiteDir = join(
+    options.suitesDir,
+    'node_modules',
+    ...MODELING_SUITE_PKG.split('/'),
+  )
+  mkdirSync(dirname(destSuiteDir), { recursive: true })
+  cpSync(sourceSuiteDir, destSuiteDir, { recursive: true, dereference: true })
+  return true
+}
+
+async function tryBindLoopbackPort(port: number): Promise<number | undefined> {
+  return new Promise((resolvePort) => {
+    const server = createServer()
+    server.unref()
+    server.once('error', () => {
+      resolvePort(undefined)
+    })
+    server.listen(port, '127.0.0.1', () => {
+      const address = server.address()
+      const boundPort = typeof address === 'object' && address !== null ? address.port : undefined
+      server.close(() => {
+        resolvePort(boundPort)
+      })
+    })
+  })
+}
+
+/** 首选指定本地环回端口（默认 5199）；若被占用则向系统申请空闲环回端口。 */
+export async function pickAvailableLoopbackPort(preferredPort: number = DEFAULT_DESKTOP_PORT): Promise<number> {
+  if (Number.isInteger(preferredPort) && preferredPort >= 1 && preferredPort <= 65535) {
+    const bound = await tryBindLoopbackPort(preferredPort)
+    if (bound !== undefined) return bound
+  }
+  const fallback = await tryBindLoopbackPort(0)
+  if (fallback === undefined) {
+    throw new Error('无法分配可用的本地环回监听端口。')
+  }
+  return fallback
+}
+
+export function buildDesktopServerEnv(options: {
+  readonly baseEnv: Readonly<Record<string, string | undefined>>
+  readonly port: number
+  readonly dataDir: string
+  readonly suitesDir: string
+  readonly desktopVersion: string
+  readonly profile?: string
+  readonly isElectronRuntime: boolean
+}): NodeJS.ProcessEnv {
+  return {
+    ...options.baseEnv,
+    PORT: String(options.port),
+    BIO_DATA_DIR: options.dataDir,
+    DATA_DIR: options.dataDir,
+    BIO_SUITES_DIR: options.suitesDir,
+    BIO_DESKTOP: '1',
+    BIO_DESKTOP_VERSION: options.desktopVersion,
+    ...(options.profile ? { BIO_PROFILE: options.profile } : {}),
+    ...(options.isElectronRuntime ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+  }
+}
+
+export async function waitForServerHealth(
+  healthUrl: string,
+  timeoutMs: number = DEFAULT_HEALTH_TIMEOUT_MS,
+  options: {
+    readonly isAborted?: () => boolean
+    readonly pollIntervalMs?: number
+    readonly fetchImpl?: typeof fetch
+  } = {},
+): Promise<boolean> {
+  const fetchFn = options.fetchImpl ?? fetch
+  const interval = options.pollIntervalMs ?? 200
+  const deadline = Date.now() + timeoutMs
+
+  while (Date.now() < deadline) {
+    if (options.isAborted?.()) return false
+    try {
+      const res = await fetchFn(healthUrl)
+      if (res.ok) return true
+    } catch {
+      // 服务端仍在启动中
+    }
+    await new Promise((r) => setTimeout(r, interval))
+  }
+  return false
+}
+
+export interface DesktopServerController {
+  readonly baseUrl: string
+  readonly port: number
+  waitReady(): Promise<boolean>
+  stop(): Promise<void>
+}
+
+export function startDesktopServerController(options: {
+  readonly serverEntry: string
+  readonly port: number
+  readonly dataDir: string
+  readonly suitesDir: string
+  readonly desktopVersion: string
+  readonly profile?: string
+  readonly execPath?: string
+  readonly isElectronRuntime?: boolean
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>
+  readonly healthTimeoutMs?: number
+  readonly onFatalExit?: (code: number, tailLogs: string) => void
+}): DesktopServerController {
+  const isElectron = options.isElectronRuntime ?? Boolean(process.versions['electron'])
+  const execPath = options.execPath ?? process.execPath
+  const baseUrl = `http://127.0.0.1:${options.port}`
+  const logRing: string[] = []
+  let currentChild: ChildProcess | undefined
+  let stopping = false
+
+  const pushLogs = (chunk: Buffer | string) => {
+    const text = String(chunk)
+    for (const line of text.split(/\r?\n/)) {
+      if (line.trim() === '') continue
+      logRing.push(line)
+      if (logRing.length > 40) logRing.shift()
+    }
+  }
+
+  const spawnChild = () => {
+    if (stopping) return
+    const childEnv = buildDesktopServerEnv({
+      baseEnv: options.baseEnv ?? process.env,
+      port: options.port,
+      dataDir: options.dataDir,
+      suitesDir: options.suitesDir,
+      desktopVersion: options.desktopVersion,
+      ...(options.profile !== undefined ? { profile: options.profile } : {}),
+      isElectronRuntime: isElectron,
+    })
+
+    const child = spawn(execPath, [options.serverEntry], {
+      cwd: dirname(options.serverEntry),
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    currentChild = child
+    child.stdout?.on('data', pushLogs)
+    child.stderr?.on('data', pushLogs)
+
+    child.on('exit', (code, signal) => {
+      if (currentChild === child) currentChild = undefined
+      if (stopping || signal) return
+      if (code === RESTART_EXIT_CODE) {
+        spawnChild()
+        return
+      }
+      if ((code ?? 0) !== 0) {
+        options.onFatalExit?.(code ?? 1, logRing.slice(-20).join('\n'))
+      }
+    })
+
+    child.on('error', (error) => {
+      pushLogs(error.message)
+      if (currentChild === child) currentChild = undefined
+      if (!stopping) {
+        options.onFatalExit?.(1, logRing.slice(-20).join('\n'))
+      }
+    })
+  }
+
+  spawnChild()
+
+  return {
+    baseUrl,
+    port: options.port,
+    waitReady: () =>
+      waitForServerHealth(`${baseUrl}/api/health`, options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS, {
+        isAborted: () => stopping,
+      }),
+    stop: async () => {
+      stopping = true
+      const child = currentChild
+      if (!child || child.exitCode !== null) return
+      await new Promise<void>((resolveStop) => {
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // 已退出
+          }
+          resolveStop()
+        }, 4_000)
+        child.once('exit', () => {
+          clearTimeout(timer)
+          resolveStop()
+        })
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          clearTimeout(timer)
+          resolveStop()
+        }
+      })
+    },
+  }
+}

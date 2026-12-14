@@ -47,6 +47,9 @@ importers:
       '@building-in-one/bio-bundle-arch-scheme':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-arch-scheme
+      '@building-in-one/bio-command':
+        specifier: workspace:*
+        version: link:../../packages/bio-command
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../../packages/bio-core
@@ -314,6 +317,8 @@ importers:
   packages/bio-command: {}
 
   packages/bio-core: {}
+
+  packages/bio-desktop: {}
 
   packages/bio-draft: {}
 

@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import {
+  buildDesktopServerEnv,
+  pickAvailableLoopbackPort,
+  resolveDesktopDataDir,
+  resolveDesktopServerEntry,
+  resolveDesktopSuitesDir,
+  seedBundledDefaultSuite,
+  startDesktopServerController,
+} from './runtime.ts'
+
+test('resolveDesktopDataDir 与 resolveDesktopSuitesDir 遵循平台约定与环境变量覆盖', () => {
+  assert.equal(
+    resolveDesktopDataDir('win32', { APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming' }, 'C:\\Users\\Alice'),
+    join('C:\\Users\\Alice\\AppData\\Roaming', 'BiO', 'data'),
+  )
+  assert.equal(
+    resolveDesktopSuitesDir('linux', {}, '/home/alice'),
+    join('/home/alice', '.bio', 'suites'),
+  )
+  assert.equal(
+    resolveDesktopSuitesDir('linux', { BIO_SUITES_DIR: '/opt/bio/suites' }, '/home/alice'),
+    resolve('/opt/bio/suites'),
+  )
+})
+
+function resolve(p: string): string {
+  return p
+}
+
+test('buildDesktopServerEnv 在 Electron 运行时注入 ELECTRON_RUN_AS_NODE=1 与 BIO_DESKTOP=1', () => {
+  const env = buildDesktopServerEnv({
+    baseEnv: { PATH: '/usr/bin' },
+    port: 5199,
+    dataDir: '/tmp/bio-data',
+    suitesDir: '/tmp/bio-suites',
+    desktopVersion: '0.1.1',
+    isElectronRuntime: true,
+  })
+  assert.equal(env['ELECTRON_RUN_AS_NODE'], '1')
+  assert.equal(env['BIO_DESKTOP'], '1')
+  assert.equal(env['PORT'], '5199')
+  assert.equal(env['BIO_DATA_DIR'], '/tmp/bio-data')
+  assert.equal(env['BIO_SUITES_DIR'], '/tmp/bio-suites')
+})
+
+test('resolveDesktopServerEntry 优先读取 resources/server/dist/server.js', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-desktop-entry-'))
+  try {
+    const resEntry = join(root, 'resources', 'server', 'dist', 'server.js')
+    mkdirSync(join(root, 'resources', 'server', 'dist'), { recursive: true })
+    writeFileSync(resEntry, '// stub\n', 'utf8')
+
+    const found = resolveDesktopServerEntry({
+      env: {},
+      resourcesPath: join(root, 'resources'),
+      moduleDir: join(root, 'dist'),
+    })
+    assert.equal(found, resEntry)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('seedBundledDefaultSuite 仅在缺省且用户套件目录为空时复制内置 modeling 套件', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-desktop-seed-'))
+  try {
+    const resourcesPath = join(root, 'resources')
+    const bundledModeling = join(resourcesPath, 'bundled-suites', 'node_modules', '@building-in-one', 'bio-suite-modeling')
+    mkdirSync(bundledModeling, { recursive: true })
+    writeFileSync(join(bundledModeling, 'bundle.json'), '{"id":"modeling"}\n', 'utf8')
+
+    const serverRoot = join(root, 'server')
+    const suitesDir = join(root, 'user-suites')
+    mkdirSync(serverRoot, { recursive: true })
+
+    // 首次空目录 -> 复制成功
+    assert.equal(seedBundledDefaultSuite({ serverRoot, suitesDir, resourcesPath }), true)
+    assert.equal(
+      existsSync(join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'bundle.json')),
+      true,
+    )
+
+    // 已有任意套件后 -> 不再重复覆盖
+    writeFileSync(
+      join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'marker.txt'),
+      'user-modified',
+      'utf8',
+    )
+    assert.equal(seedBundledDefaultSuite({ serverRoot, suitesDir, resourcesPath }), false)
+    assert.equal(
+      readFileSync(
+        join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'marker.txt'),
+        'utf8',
+      ),
+      'user-modified',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('pickAvailableLoopbackPort 首选端口被占用时自动回退到空闲环回端口', async () => {
+  const blocker = createServer()
+  await new Promise<void>((resolveListen) => {
+    blocker.listen(0, '127.0.0.1', () => resolveListen())
+  })
+  const occupiedPort = (blocker.address() as { port: number }).port
+  try {
+    const picked = await pickAvailableLoopbackPort(occupiedPort)
+    assert.notEqual(picked, occupiedPort)
+    assert.ok(picked > 0)
+  } finally {
+    await new Promise<void>((resolveClose) => blocker.close(() => resolveClose()))
+  }
+})
+
+test('startDesktopServerController 支持 /api/health 就绪探测、exit 75 平滑重启与 stop() 清理', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-desktop-proc-'))
+  const markerPath = join(root, 'boot-count.txt')
+  const serverEntry = join(root, 'fake-server.mjs')
+  try {
+    writeFileSync(
+      serverEntry,
+      [
+        "import { createServer } from 'node:http'",
+        "import { existsSync, readFileSync, writeFileSync } from 'node:fs'",
+        `const marker = ${JSON.stringify(markerPath)}`,
+        "const count = (existsSync(marker) ? Number(readFileSync(marker, 'utf8')) : 0) + 1",
+        "writeFileSync(marker, String(count), 'utf8')",
+        'if (count === 1) { process.exit(75) }',
+        'const srv = createServer((req, res) => {',
+        "  if (req.url === '/api/health') { res.writeHead(200); res.end('{\"ok\":true}'); return }",
+        '  res.writeHead(404); res.end()',
+        '})',
+        "srv.listen(Number(process.env.PORT), '127.0.0.1')",
+      ].join('\n'),
+      'utf8',
+    )
+
+    const port = await pickAvailableLoopbackPort(0)
+    const controller = startDesktopServerController({
+      serverEntry,
+      port,
+      dataDir: root,
+      suitesDir: join(root, 'suites'),
+      desktopVersion: '0.1.1',
+      isElectronRuntime: false,
+      healthTimeoutMs: 5_000,
+    })
+
+    try {
+      const ready = await controller.waitReady()
+      assert.equal(ready, true)
+      assert.equal(readFileSync(markerPath, 'utf8'), '2')
+    } finally {
+      await controller.stop()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

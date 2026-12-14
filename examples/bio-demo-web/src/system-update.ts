@@ -23,6 +23,7 @@ export interface SystemUpdateControllerOptions {
   readonly dataDir: string
   readonly targetDir: string
   readonly defaultAutoCheck: boolean
+  readonly desktopManaged?: boolean
   readonly registry?: string
   readonly isBusy: () => boolean
   readonly hasUnsavedChanges: () => boolean
@@ -35,6 +36,7 @@ export interface SystemUpdateView extends UpdateStatus {
   readonly autoCheckEnabled: boolean
   readonly applying: boolean
   readonly hasRollbackSnapshot: boolean
+  readonly desktopManaged: boolean
 }
 
 export interface ApplyRequestOptions {
@@ -63,6 +65,7 @@ export class SystemUpdateController {
   readonly #currentVersion: string
   readonly #dataDir: string
   readonly #targetDir: string
+  readonly #desktopManaged: boolean
   readonly #registry: string | undefined
   readonly #isBusy: () => boolean
   readonly #hasUnsavedChanges: () => boolean
@@ -78,6 +81,7 @@ export class SystemUpdateController {
     this.#currentVersion = options.currentVersion
     this.#dataDir = options.dataDir
     this.#targetDir = options.targetDir
+    this.#desktopManaged = options.desktopManaged === true
     this.#registry = options.registry
     this.#isBusy = options.isBusy
     this.#hasUnsavedChanges = options.hasUnsavedChanges
@@ -118,6 +122,7 @@ export class SystemUpdateController {
       autoCheckEnabled: this.#autoCheckEnabled,
       applying: this.#applying,
       hasRollbackSnapshot: this.hasRollbackSnapshot(),
+      desktopManaged: this.#desktopManaged,
     }
   }
 
@@ -154,6 +159,14 @@ export class SystemUpdateController {
   }
 
   validateApply(options: ApplyRequestOptions): SystemUpdateAttempt<{ readonly packages: readonly PackageUpdateSpec[] }> {
+    if (this.#desktopManaged) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'desktop-managed-update',
+        message: '桌面应用本体由安装包 / Nightly Releases 管理，不支持在应用内通过 npm 覆盖核心文件；专业套件与插件仍可按需安装。',
+      }
+    }
     if (this.#applying) {
       return {
         ok: false,
@@ -215,6 +228,14 @@ export class SystemUpdateController {
   }
 
   rollback(): SystemUpdateAttempt<{ readonly rolledBack: boolean; readonly message: string }> {
+    if (this.#desktopManaged) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'desktop-managed-update',
+        message: '桌面应用本体不支持应用内 npm 回滚，请重新运行对应版本的桌面安装包。',
+      }
+    }
     if (this.#applying) {
       return {
         ok: false,
