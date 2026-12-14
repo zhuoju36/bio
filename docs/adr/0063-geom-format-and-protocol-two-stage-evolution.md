@@ -1,6 +1,6 @@
 # ADR-0063：geom-rs 数据格式与 sidecar 协议两阶段演进
 
-状态：已接受（2026-12-11）  
+状态：已实施（阶段一 + 阶段二路线 A BIOF 二进制帧；2026-12-15 回写）
 日期：2026-12-11  
 影响：`geom-rs`（`geom-core`、`geom-mesh`、`geom-ops`、`geom-sidecar`、`docs/schema.md`）、`bio`（`bio-geom`、`bio-geom-kernel`、`bio-solid`）
 

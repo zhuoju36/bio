@@ -37,13 +37,13 @@
 | [0019](0019-material-and-section-libraries.md) | 材料与截面库是可插拔插件——导入即快照 | 已接受 | 2026-11-20 |
 | [0020](0020-load-patterns.md) | 荷载样式 → 工况 → 组合三层，组合不嵌套 | 已接受 | 2026-11-22 |
 | [0021](0021-sign-conventions.md) | 符号与内力约定——一个概念一个名字、每条约配一个能失败的测试 | 提议 | 2026-11-22 |
-| [0022](0022-construction-stages.md) | 施工阶段——逐阶段增量重解，新构件出生无应力 | 提议 | 2026-11-23 |
+| [0022](0022-construction-stages.md) | 施工阶段——逐阶段增量重解，新构件出生无应力 | 已接受（T1–T3 已实施；壳阶段化 / 龄期 / 徐变 / 拆除后置） | 2026-11-23 |
 | [0023](0023-single-mit-license.md) | 项目许可统一为 MIT 单一许可 | 已接受 | 2026-11-23 |
 | [0024](0024-load-cases-as-analysis.md) | 工况即分析——每工况类型、显式续算与依赖图执行 | 已接受 | 2026-11-23 |
 | [0025](0025-triangular-shell-element.md) | 三角形壳单元 Shell3（DKT + CST + 钻孔） | 已接受 | 2026-11-24 |
 | [0026](0026-table-waveform-and-ground-motion.md) | 表格波形与地面运动输入（`-M·a_g` 一致激励） | 已接受 | 2026-11-25 |
 | [0027](0027-node-local-axes.md) | 结点局部坐标轴（斜向支座约束方向；v1 只支持线性静力） | 已接受 | 2026-11-25 |
-| [0028](0028-member-dimension-terminology.md) | 构件按维度统一命名——框架 / 面 / 体块（实施延后） | 提议（暂缓实施） | 2026-11-25 |
+| [0028](0028-member-dimension-terminology.md) | 构件按维度统一命名——框架 / 面 / 体块 | 实施中（P1 已完成；P2/P3/P6 待做） | 2026-11-25 |
 | [0029](0029-plate-membrane-elements.md) | 纯板（plate）与纯膜（membrane）单元——行为子集 + 轴对齐面零刚度自动约束 | 提议（P4 审计结论，待 CTO 裁决） | 2026-11-26 |
 | [0030](0030-solid-elements.md) | 实体单元（solid）——hex8 / tet4 的文档契约、派生、适配与 P5.1 能力边界 | 已接受（P5.1） | 2026-11-27 |
 | [0031](0031-dxf-import.md) | DXF 导入（P6.1）——按 SAP2000 范式：单位 + 图层映射、线 → 框架 / 连接、确定性吸附、一步撤销 | 已接受（P6.1） | 2026-11-27 |
@@ -65,18 +65,18 @@
 | [0054](0054-occt-wasm-first-3d-cad-kernel.md) | 三维 CAD 内核采用 OCCT wasm 优先、原生按需；2 GB/9.5KB 每简单体的实测预算 | 已接受（P8） | 2026-11-27 |
 | [0055](0055-s2k-export.md) | SAP2000 `.s2k` 导出——以导入器为契约的表名 / 列名、单位反算、五个原生形状 + SD 回退、荷载反解、round-trip 验收 | 已接受（P7.18） | 2026-11-27 |
 | [0056](0056-struct-document-v7-joints-first.md) | 结构文档模型 v7：joint 一等实体与 joints-first 硬切——删除 v6 编辑视图 / 字段，只在打开时迁移，不做兼容层 | 已接受（P25） | 2026-12-04 |
-| [0057](0057-joint-support-and-node-local-axes.md) | 支座改为结点属性（删结点即删支座）+ 结点局部坐标系（支座 / 节点荷载 / 强制位移共用）+ 节点荷载去位置；IR 用模型级 `nodeAxes` 对齐内核口径 | 实施中 | 2026-12-04 |
-| [0058](0058-bim-viewer-suite.md) | 新增 BIM/IFC 查看套件（独立专业，三栏工作台；IFC 只读交换层） | 实施中 | 2026-12-04 |
+| [0057](0057-joint-support-and-node-local-axes.md) | 支座改为结点属性（删结点即删支座）+ 结点局部坐标系（支座 / 节点荷载 / 强制位移共用）+ 节点荷载去位置；IR 用模型级 `nodeAxes` 对齐内核口径 | 已实施（2026-12-15 回写） | 2026-12-04 |
+| [0058](0058-bim-viewer-suite.md) | 新增 BIM/IFC 查看套件（独立专业，三栏工作台；IFC 只读交换层） | 实施中（M0–M2 主体及项目/碰撞已落地；M2 剖切、M3 AI/IDS 待做） | 2026-12-04 |
 | [0059](0059-section-material-composition-v8.md) | 结构文档 v8：材料独立对象 + 截面 parts 组合（SRC/CFST/纤维预留），删除 `member.materialId`；不向后兼容 | 已接受 | 2026-12-05 |
 | [0060](0060-brep-kernel-openNURBS-storage.md) | 几何内核：NURBS/B-Rep/网格存储用 OpenNURBS 兼容中性结构；高级编辑先借 OCCT、逐步净室自研 `geom-rs`；主仓保持 MIT/Apache | 已接受 | 2026-12-05 |
 | [0061](0061-typed-curve-storage.md) | 文档曲线改为类型化存储（line/arc/ellipse/polyline/polycurve/nurbs-curve），删除 `primitive` 提示；B-Rep trim 保持 2D pcurve + 3D 类型化曲线；v5→v6 迁移、识别失败保留 NURBS | 已接受（R1） | 2026-12-06 |
 | [0062](0062-r5-3dm-blocks-groups-userdata.md) | 3dm 数据级兼容：块/实例、组、用户字符串、未知类不透明用户数据（v6 加法字段）；选择集/已知类用户数据明确 N/A；`--write-doc` 写回 | 已接受（R5） | 2026-12-06 |
-| [0063](0063-geom-format-and-protocol-two-stage-evolution.md) | `geom-rs` 数据格式与 sidecar 协议两阶段演进：阶段一轻量整理（schema 内聚、统一快照/句柄、`geom-mesh` 原生 `faceOfTriangle`），阶段二二进制 IPC / N-API | 已接受 | 2026-12-11 |
-| [0064](0064-arch-scheme-sunlight-analysis.md) | 建筑方案日照分析插件与路线图：`arch-scheme` Addon 专属装配、「日照」Ribbon 页签、主视口共享叠加、WebWorker BVH 两阶段演进（暂未实施） | 已接受 | 2026-12-12 |
-| [0065](0065-arch-scheme-site-planning.md) | 建筑方案场地规划与基准插件（`bio-plugin-site`）：`arch-scheme` Addon 专属、真北/经纬度/红线退距/控高/周边遮挡体单一事实来源（暂未实施） | 已接受 | 2026-12-12 |
-| [0066](0066-arch-scheme-massing-and-levels.md) | 建筑方案标高、轴网与体块语义插件（`bio-plugin-arch-mass`）：`arch-scheme` Addon 专属、自由体块 + 非破坏性楼层切分/业态/WWR（暂未实施） | 已接受 | 2026-12-12 |
-| [0067](0067-arch-scheme-metrics.md) | 建筑方案经济技术指标实时核算插件（`bio-plugin-metrics`）：`arch-scheme` Addon 专属、精确切片/估算两级口径、FAR/密度实时校核与快照对比（暂未实施） | 已接受 | 2026-12-12 |
-| [0068](0068-cad2d-autocad-command-prompt.md) | 二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）：直接距离/极坐标、`[选项]` chips、先命令后选对象及修改类命令子步骤 | 实施中（M1） | 2026-12-12 |
-| [0069](0069-polygon-mesh-kernel.md) | 多边形网格内核（`geom-poly`）：三角/四边/n-gon 一等公民、网格子对象编辑、3dm/OBJ 保真往返与 schema v2 | 已接受（规划，暂未实施） | 2026-12-13 |
-| [0070](0070-struct-axis-objects.md) | 结构文档一等轴线对象：复用三维建模曲线（直线/圆弧/椭圆/NURBS/复合）、3D 视口可开关参照、端点/中点/圆心/象限/交点捕捉 | 已接受（规划，暂未实施） | 2026-12-13 |
+| [0063](0063-geom-format-and-protocol-two-stage-evolution.md) | `geom-rs` 数据格式与 sidecar 协议两阶段演进：阶段一轻量整理（schema 内聚、统一快照/句柄、`geom-mesh` 原生 `faceOfTriangle`），阶段二二进制 IPC / N-API | 已实施（阶段一 + 路线 A BIOF） | 2026-12-11 |
+| [0064](0064-arch-scheme-sunlight-analysis.md) | 建筑方案日照分析插件与路线图：`arch-scheme` Addon 专属装配、「日照」Ribbon 页签、主视口共享叠加、WebWorker BVH 两阶段演进 | 已实施（M0–M3） | 2026-12-12 |
+| [0065](0065-arch-scheme-site-planning.md) | 建筑方案场地规划与基准插件（`bio-plugin-site`）：`arch-scheme` Addon 专属、真北/经纬度/红线退距/控高/周边遮挡体单一事实来源 | 已实施（M0–M2） | 2026-12-12 |
+| [0066](0066-arch-scheme-massing-and-levels.md) | 建筑方案标高、轴网与体块语义插件（`bio-plugin-arch-mass`）：`arch-scheme` Addon 专属、自由体块 + 非破坏性楼层切分/业态/WWR | 已实施（M0–M2） | 2026-12-12 |
+| [0067](0067-arch-scheme-metrics.md) | 建筑方案经济技术指标实时核算插件（`bio-plugin-metrics`）：`arch-scheme` Addon 专属、精确切片/估算两级口径、FAR/密度实时校核与快照对比 | 已实施（M0–M2） | 2026-12-12 |
+| [0068](0068-cad2d-autocad-command-prompt.md) | 二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）：直接距离/极坐标、`[选项]` chips、先命令后选对象及修改类命令子步骤 | 实施中（M1 已完成；M2/M3 未做） | 2026-12-12 |
+| [0069](0069-polygon-mesh-kernel.md) | 多边形网格内核（`geom-poly`）：三角/四边/n-gon 一等公民、网格子对象编辑、3dm/OBJ 保真往返与 schema v2 | 实施中（M0a + M1 + M2 已落地；M0b、M3–M4 待做） | 2026-12-13 |
+| [0070](0070-struct-axis-objects.md) | 结构文档一等轴线对象：复用三维建模曲线（直线/圆弧/椭圆/NURBS/复合）、3D 视口可开关参照、端点/中点/圆心/象限/交点捕捉 | 已实施（M0–M3） | 2026-12-13 |
 | [0071](0071-modular-suite-installation-and-dynamic-profiles.md) | 底座与专业套件按需拆分安装及动态 Profile 注册（`BIO_SUITES_DIR`、官方 scope 信任边界、M1–M4 分期） | 已接受（M1–M4 已落地） | 2026-12-14 |

@@ -1,6 +1,6 @@
 # ADR-0070：结构文档一等轴线对象（复用三维建模曲线）
 
-- **状态**：已接受（规划路线图，**暂未实施**）
+- **状态**：已实施（M0–M3 完成；2026-12-15 回写）
 - **日期**：2026-12-13
 - **影响**：`bio-struct-analysis`（`ProjectDocumentV8` 增加 `axes` 与 `nextAxisId`、校验、store 变更与 undo）、`bio-struct-model`（保存/打开往返）、`bio-plugin-struct`（3D 视口轴线叠加与显隐、捕捉候选源）、`bio-struct-workbench`（轴网生成对话框以轴线为参照）、AI 工具面
 

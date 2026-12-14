@@ -1,6 +1,6 @@
 # ADR-0068：二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）
 
-- **状态**：实施中（M1 开工）
+- **状态**：实施中（M1 已完成；M2/M3 未做；2026-12-15 回写）
 - **日期**：2026-12-12
 - **影响**：`packages/bio-plugin-cad`（`command-line.js`、`command-provider.js`、`tools.js`、`viewport.js`、新增 `command-session.js` 状态机）、`bio-plugin-command` 选项 chips 契约复用
 
