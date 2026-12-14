@@ -26,6 +26,7 @@ import {
 } from './annotate.js'
 import { expandInsert, entitiesRelativeTo, findBlock } from './blocks.js'
 import { pointFromDistanceDirection, resolveCommandInput } from './command-line.js'
+import { CAD_COMMAND_PROVIDER_ID } from './command-provider.js'
 import {
   GUIDED_MODIFY_TOOLS,
   buildPromptChips,
@@ -33,6 +34,15 @@ import {
 } from './command-session.js'
 import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { draftFileFormat, draftLoadNotice, formatCount } from './draft-file.js'
+import {
+  COMMAND_INPUT_EVENT,
+  DYNAMIC_INPUT_ROLE,
+  buildDynamicInputText,
+  placeDynamicInput,
+  readDynamicInputPreference,
+  shouldShowDynamicInput,
+  writeDynamicInputPreference,
+} from './dynamic-input.js'
 import { DraftEditor } from './editor.js'
 import { distanceToSegment, entityBounds, translateEntity } from './geometry.js'
 import {
@@ -115,6 +125,21 @@ export const draftViewportPanel = {
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
     area.append(status)
 
+    // ADR-0068 M3：光标旁的动态输入气泡。
+    //
+    // 只读 DOM 叠层（不画进主画布像素，导出/截图不会带上它），
+    // `pointer-events:none` 不拦截任何点击；内容与位置由 refreshDynamicInput
+    // 在指针移动/命令刷新时更新，不触发整张图纸重画。
+    const dynamicInput = document.createElement('div')
+    dynamicInput.dataset.role = DYNAMIC_INPUT_ROLE
+    dynamicInput.style.cssText =
+      'position:absolute;left:0;top:0;display:none;pointer-events:none;user-select:none;' +
+      'max-width:320px;padding:4px 8px;border-radius:var(--bio-radius-md);white-space:pre;' +
+      'overflow:hidden;text-overflow:ellipsis;background:rgba(13,18,24,.88);' +
+      'border:1px solid #26313d;color:#e6edf3;font-size:11px;line-height:1.5;z-index:3'
+    dynamicInput.style.display = 'none'
+    area.append(dynamicInput)
+
     // 2D-B：画布中央的"块未加载"提示（可点击进块管理器）。
     //
     // top-level 打开的图纸，可见几何几乎都在 INSERT 里——块定义没加载时画布
@@ -163,6 +188,18 @@ export const draftViewportPanel = {
     let orthoEnabled = false
     /** 栅格显示（AutoCAD F7）。 */
     let gridEnabled = false
+    /**
+     * 动态输入 HUD（ADR-0068 M3）：默认开启。
+     * 普通浏览器用 localStorage 记住偏好；无环境/读写失败时静默退化。
+     */
+    const dynamicInputStorage = (() => {
+      try {
+        return globalThis.localStorage ?? null
+      } catch {
+        return null
+      }
+    })()
+    let dynamicInputEnabled = readDynamicInputPreference(dynamicInputStorage)
     /** 上一个命令：空闲时 Enter / 空格重复（AutoCAD 习惯）。 */
     let lastCommand = null
     /** 中键双击（AutoCAD 的"缩放到全图"）。 */
@@ -291,6 +328,13 @@ export const draftViewportPanel = {
     let savedStackSize = 0
     /** 命令栏最近一次提示（供 dock 首屏补齐）。 */
     let promptState = { text: '', active: false }
+    /** 命令坞正在输入的文本（只用于动态输入回显，不参与命令解析）。 */
+    let draftCommandInput = ''
+    /** 上帧气泡文本缓存：指针移动时只在内容变化时写 DOM。 */
+    let dynamicInputText = ''
+    /** 气泡尺寸缓存：文本没变就不量 offsetWidth（避免每次鼠标移动强制同步布局）。 */
+    let dynamicInputWidth = 0
+    let dynamicInputHeight = 0
     const width = () => area.clientWidth || 1
     const height = () => area.clientHeight || 1
 
@@ -467,7 +511,11 @@ export const draftViewportPanel = {
 
     /** prompt 事件与状态事件一起刷新：dock 的提示行跟着工具/点序走。 */
     function refreshPrompt() {
-      emitPrompt(computePrompt())
+      const prompt = computePrompt()
+      emitPrompt(prompt)
+      // 提示失活（命令结束/取消）时，上一次输入的回显不能留在下一轮。
+      if (prompt.active !== true && draftCommandInput !== '') draftCommandInput = ''
+      refreshDynamicInput()
     }
 
     function setTool(next) {
@@ -510,6 +558,7 @@ export const draftViewportPanel = {
       // 换工具就丢掉"已选第一条线"、未提交的文字输入与未完成的框选起点。
       pending.id = null
       pendingText = null
+      draftCommandInput = ''
       boxAnchor = null
       selectionBox = null
       selectionCrossing = false
@@ -978,6 +1027,7 @@ export const draftViewportPanel = {
         crosshairLayer.style.display = 'block'
       }
       drawCrosshairLayer()
+      refreshDynamicInput()
     }
 
     /** 指针离开画布：隐藏覆盖层（系统指针在画布内本来就是隐藏的）。 */
@@ -987,6 +1037,70 @@ export const draftViewportPanel = {
       crosshairLayer.style.display = 'none'
       // 清掉上一帧，避免覆盖层再次显示时残留一条旧十字线。
       crosshairContext.clearRect(0, 0, width(), height())
+      refreshDynamicInput()
+    }
+
+    /** 动态输入气泡：隐藏并丢掉缓存文本（下次显示重新计算）。 */
+    function hideDynamicInput() {
+      if (dynamicInput.style.display !== 'none') dynamicInput.style.display = 'none'
+      if (dynamicInputText !== '') {
+        dynamicInput.textContent = ''
+        dynamicInputText = ''
+      }
+    }
+
+    /**
+     * 刷新光标旁动态输入气泡（ADR-0068 M3）。
+     *
+     * 只读写这一块 DOM，不调用 draw()/refresh()：指针每移动一次都走这里，
+     * 不能借此触发整图重绘。可见性条件由 dynamic-input.js 判定。
+     */
+    function refreshDynamicInput() {
+      const visible = shouldShowDynamicInput({
+        enabled: dynamicInputEnabled,
+        inside: cursorInside,
+        space,
+        promptActive: promptState.active === true,
+      })
+      if (!visible) {
+        hideDynamicInput()
+        return
+      }
+      // 参考点口径与命令栏直接距离/极坐标一致（会话上一点 / 待确认文字定位点）。
+      const reference = lastPendingPoint()
+      const text = buildDynamicInputText({
+        reference,
+        cursor: [hover.worldX, hover.worldY],
+        draft: draftCommandInput,
+      })
+      if (text === '') {
+        hideDynamicInput()
+        return
+      }
+      const textChanged = dynamicInputText !== text
+      if (textChanged) {
+        dynamicInput.textContent = text
+        dynamicInputText = text
+      }
+      // 先显示再量尺寸：隐藏元素量到的宽高都是 0，首次定位会算错 clamp。
+      if (dynamicInput.style.display !== 'block') dynamicInput.style.display = 'block'
+      if (textChanged) {
+        // 只有文本变化才可能改变气泡尺寸；指针移动复用缓存，不触发额外布局。
+        dynamicInputWidth = Number(dynamicInput.offsetWidth) || 0
+        dynamicInputHeight = Number(dynamicInput.offsetHeight) || 0
+      }
+      const position = placeDynamicInput({
+        pointerX: cursorPoint.x,
+        pointerY: cursorPoint.y,
+        bubbleWidth: dynamicInputWidth,
+        bubbleHeight: dynamicInputHeight,
+        viewportWidth: width(),
+        viewportHeight: height(),
+      })
+      const left = `${position.left}px`
+      const top = `${position.top}px`
+      if (dynamicInput.style.left !== left) dynamicInput.style.left = left
+      if (dynamicInput.style.top !== top) dynamicInput.style.top = top
     }
 
     /**
@@ -1004,6 +1118,8 @@ export const draftViewportPanel = {
       crosshairLayer.height = Math.round(height() * dpr)
       crosshairContext.setTransform(dpr, 0, 0, dpr, 0, 0)
       drawCrosshairLayer()
+      // 尺寸变化后把气泡重新夹回新的可视区域（不触发主画布重绘）。
+      refreshDynamicInput()
     }
 
     /* ── 点击-点击框选（AutoCAD） ─────────────────────────────── */
@@ -1095,6 +1211,7 @@ export const draftViewportPanel = {
         snapEnabled,
         orthoEnabled,
         gridEnabled,
+        dynamicInputEnabled,
         snapOptions: { ...snapOptions },
         selected: editor.selection.size,
         selectedPolylines: editor.selectedPolylines(),
@@ -1211,8 +1328,6 @@ export const draftViewportPanel = {
 
     const syncHover = (event) => {
       const { screenX, screenY } = localPoint(event)
-      // 十字光标跟手：位置每帧更新，但只重绘覆盖层，不触发整张图纸重画。
-      updateCursor(screenX, screenY)
       // 布局空间用纸面坐标：同一个 hover 字段既可以是模型点，也可以是纸面点，
       // 指针处理按 space 分支解释（不在纸面上做捕捉/夹点）。
       const [worldX, worldY] = screenToSpace(screenX, screenY)
@@ -1223,6 +1338,8 @@ export const draftViewportPanel = {
         hover.y = screenY
         hover.worldX = worldX
         hover.worldY = worldY
+        // 十字光标跟手：位置每帧更新，但只重绘覆盖层，不触发整张图纸重画。
+        updateCursor(screenX, screenY)
         return { screenX, screenY, worldX, worldY }
       }
       // 捕捉容差按屏幕像素给，换算到世界坐标
@@ -1256,6 +1373,8 @@ export const draftViewportPanel = {
       hover.y = screenY
       hover.worldX = x
       hover.worldY = y
+      // 先更新 hover 再刷新光标/HUD：气泡的长度/角度用的是这一帧的点，不是上一帧。
+      updateCursor(screenX, screenY)
       return { screenX, screenY, worldX: x, worldY: y }
     }
 
@@ -1887,12 +2006,22 @@ export const draftViewportPanel = {
     }
     // 十字光标：进入/离开画布时显示/隐藏覆盖层（点击仍落在 canvas 上）。
     const onPointerEnter = (event) => {
-      const { screenX, screenY } = localPoint(event)
-      updateCursor(screenX, screenY)
+      // 与移动同一口径：同时更新 hover，动态输入气泡进入画布就能显示当前长度/角度。
+      syncHover(event)
     }
     const onPointerLeave = () => hideCursor()
 
+    /** 命令坞输入变化：只更新动态输入回显，不参与命令解析/提交。 */
+    const onCommandInput = (event) => {
+      const detail = event?.detail
+      if (detail === null || typeof detail !== 'object') return
+      if (detail.providerId !== CAD_COMMAND_PROVIDER_ID) return
+      draftCommandInput = typeof detail.text === 'string' ? detail.text : ''
+      refreshDynamicInput()
+    }
+
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener(COMMAND_INPUT_EVENT, onCommandInput)
 
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointermove', onPointerMove)
@@ -3946,6 +4075,11 @@ export const draftViewportPanel = {
      */
     function runCommandLine(text) {
       const raw = typeof text === 'string' ? text : ''
+      // 提交即清掉上一帧的输入回显（命令坞通常也会派发空串，这里兜住脚本入口）。
+      if (draftCommandInput !== '') {
+        draftCommandInput = ''
+        refreshDynamicInput()
+      }
       const activeSession = modifySession ?? session
       const toolOptions = activeSession !== null && typeof activeSession.toolOptions === 'function'
         ? activeSession.toolOptions()
@@ -4122,6 +4256,11 @@ export const draftViewportPanel = {
     }
 
     function cancelCommand() {
+      // 取消命令时输入回显一并清掉（提示失活后气泡不再显示旧文本）。
+      if (draftCommandInput !== '') {
+        draftCommandInput = ''
+        refreshDynamicInput()
+      }
       if (boxAnchor !== null) {
         cancelBoxSelection()
         return { ok: true, message: '已取消框选' }
@@ -5206,6 +5345,10 @@ export const draftViewportPanel = {
       crosshairElement() {
         return crosshairLayer
       },
+      /** 供验收脚本/测试：动态输入 HUD 气泡（只读叠层，不参与主画布像素）。 */
+      dynamicInputElement() {
+        return dynamicInput
+      },
       /** 供验收脚本/测试：框选待定 / 橡皮筋 / 十字光标状态快照。 */
       selectionState() {
         return {
@@ -5257,6 +5400,17 @@ export const draftViewportPanel = {
         refresh()
         return { ok: true, message: `栅格已${gridEnabled ? '打开' : '关闭'}` }
       },
+      /** 动态输入 HUD 开关（状态栏/验收脚本共用）；关闭只影响气泡，不影响命令输入。 */
+      setDynamicInput(value) {
+        dynamicInputEnabled = value === true
+        writeDynamicInputPreference(dynamicInputStorage, dynamicInputEnabled)
+        emitMessage('info', `动态输入：${dynamicInputEnabled ? '开' : '关'}`)
+        refresh()
+        return {
+          ok: true,
+          message: `动态输入已${dynamicInputEnabled ? '打开' : '关闭'}`,
+        }
+      },
       /** 标注/测量构造器（AI 工具与命令共用同一份几何）。 */
       annotate: {
         buildLinearDimension,
@@ -5276,6 +5430,7 @@ export const draftViewportPanel = {
           snapEnabled,
           orthoEnabled,
           gridEnabled,
+          dynamicInputEnabled,
           selected: editor.selection.size,
         }
       },
@@ -5409,6 +5564,7 @@ export const draftViewportPanel = {
       unsubscribe()
       clearTimeout(statusTimer)
       window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener(COMMAND_INPUT_EVENT, onCommandInput)
       window.removeEventListener('resize', onWindowResize)
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointermove', onPointerMove)
