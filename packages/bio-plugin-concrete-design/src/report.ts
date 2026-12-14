@@ -6,14 +6,45 @@
  * （规范依据、限制、绑定 inputHash）。这样别人拿到报告能复核，而不是只看到
  * 一个「通过」。
  *
- * 单位：结果数据 SI；报告按工程习惯换算（力 kN、弯矩 kN·m、面积 mm²、
- * Asv/s mm²/m、配筋率 %）。单位只在导出这一层换算，结果数据本身仍是 SI。
+ * 单位：结果数据 SI；报告按调用方给的显示单位系统换算（缺省 kN-m，力 kN / 弯矩 kN·m /
+ * 长度 m / 面积 mm² / Asv/s mm²/m / 配筋率 %）。单位只在导出这一层换算，结果数据本身仍是 SI。
  */
 
 import type { ConcreteDesignResult, ConcreteMemberResult } from './types.ts'
 
 /** 报告格式。 */
 export type ReportFormat = 'csv' | 'markdown' | 'html'
+
+/** 报告显示单位（力 + 长度；缺省 kN-m）。 */
+export interface ReportUnits {
+  readonly force: 'kN' | 'N'
+  readonly length: 'm' | 'mm'
+}
+
+/** 缺省报告单位（kN-m）。 */
+export const DEFAULT_REPORT_UNITS: ReportUnits = Object.freeze({ force: 'kN', length: 'm' })
+
+function unitFactors(units: ReportUnits): {
+  readonly force: number
+  readonly length: number
+  readonly moment: number
+} {
+  const force = units.force === 'N' ? 1 : 1 / 1000
+  const length = units.length === 'mm' ? 1000 : 1
+  return { force, length, moment: force * length }
+}
+
+function unitLabels(units: ReportUnits): {
+  readonly force: string
+  readonly length: string
+  readonly moment: string
+} {
+  return {
+    force: units.force,
+    length: units.length,
+    moment: `${units.force}·${units.length}`,
+  }
+}
 
 /** 导出结果。 */
 export interface ReportFile {
@@ -107,7 +138,9 @@ function csvCell(value: string | number | null): string {
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
-function csvOf(result: ConcreteDesignResult): string {
+function csvOf(result: ConcreteDesignResult, units: ReportUnits): string {
+  const factors = unitFactors(units)
+  const labels = unitLabels(units)
   const header = [
     '构件编号',
     '构件名',
@@ -116,13 +149,13 @@ function csvOf(result: ConcreteDesignResult): string {
     '混凝土',
     '纵筋',
     '箍筋',
-    '站(m)',
+    `站(${labels.length})`,
     '相对位置',
     '组合',
-    'N(kN)',
-    'Mx(kN·m)',
-    'My(kN·m)',
-    'Vz(kN)',
+    `N(${labels.force})`,
+    `Mx(${labels.moment})`,
+    `My(${labels.moment})`,
+    `Vz(${labels.force})`,
     'As(mm²)',
     'As总(mm²)',
     'Asv/s(mm²/m)',
@@ -145,13 +178,13 @@ function csvOf(result: ConcreteDesignResult): string {
         row.member.concreteGrade,
         row.member.longitudinalGrade,
         row.member.stirrupGrade,
-        number(row.station, 3),
+        number(row.station * factors.length, 3),
         number(row.ratio, 3),
         row.combination,
-        number(row.N / 1000, 2),
-        number(row.Mx / 1000, 3),
-        number(row.My / 1000, 3),
-        number(row.Vz / 1000, 2),
+        number(row.N * factors.force, 2),
+        number(row.Mx * factors.moment, 3),
+        number(row.My * factors.moment, 3),
+        number(row.Vz * factors.force, 2),
         mm2(row.asRequired === null ? null : row.asRequired * 1e6),
         mm2(row.asRequiredTotal === null ? null : row.asRequiredTotal * 1e6),
         mm2PerM(row.asvRequired),
@@ -197,7 +230,9 @@ function csvOf(result: ConcreteDesignResult): string {
   return lines.join('\n')
 }
 
-function markdownOf(result: ConcreteDesignResult): string {
+function markdownOf(result: ConcreteDesignResult, units: ReportUnits): string {
+  const factors = unitFactors(units)
+  const labels = unitLabels(units)
   const lines: string[] = []
   lines.push('# 混凝土结构设计验算报告')
   lines.push('')
@@ -219,13 +254,13 @@ function markdownOf(result: ConcreteDesignResult): string {
   lines.push('')
   lines.push('## 2 构件控制项')
   lines.push('')
-  lines.push('| 构件 | 类型 | 截面 | 混凝土/钢筋 | 控制站 | 组合 | 控制判据 | 条文 | D/C | 推荐纵筋 | 推荐箍筋 |')
+  lines.push(`| 构件 | 类型 | 截面 | 混凝土/钢筋 | 控制站(${labels.length}) | 组合 | 控制判据 | 条文 | D/C | 推荐纵筋 | 推荐箍筋 |`)
   lines.push('|---|---|---|---|---|---|---|---|---|---|---|')
   for (const member of result.members) {
     const g = member.governing
     lines.push(
       `| #${member.memberId} ${member.name} | ${member.role === 'beam' ? '梁' : '柱'} | ${member.sectionLabel} | ` +
-        `${member.concreteGrade}/${member.longitudinalGrade} | ${g === null ? '—' : number(g.station, 2)} | ` +
+        `${member.concreteGrade}/${member.longitudinalGrade} | ${g === null ? '—' : number(g.station * factors.length, 2)} | ` +
         `${g?.combination ?? '—'} | ${g?.checkLabel ?? '—'} | ${g?.provision ?? '—'} | ` +
         `${g === null ? '—' : number(g.dc, 4)} | ${member.longitudinalBars?.note ?? '—'} | ` +
         `${member.stirrups?.note ?? '—'} |`,
@@ -234,12 +269,15 @@ function markdownOf(result: ConcreteDesignResult): string {
   lines.push('')
   lines.push('## 3 逐站/组合结果')
   lines.push('')
-  lines.push('| 构件 | 站(m) | 组合 | N(kN) | Mx(kN·m) | Vz(kN) | As(mm²) | As总(mm²) | Asv/s(mm²/m) | ρ(%) | D/C | 控制判据 | 条文 | 状态 | γRE |')
+  lines.push(
+    `| 构件 | 站(${labels.length}) | 组合 | N(${labels.force}) | Mx(${labels.moment}) | Vz(${labels.force}) | ` +
+      'As(mm²) | As总(mm²) | Asv/s(mm²/m) | ρ(%) | D/C | 控制判据 | 条文 | 状态 | γRE |',
+  )
   lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
   for (const row of rowsOf(result)) {
     lines.push(
-      `| #${row.member.memberId} ${row.member.name} | ${number(row.station, 2)} | ${row.combination} | ` +
-        `${number(row.N / 1000, 1)} | ${number(row.Mx / 1000, 1)} | ${number(row.Vz / 1000, 1)} | ` +
+      `| #${row.member.memberId} ${row.member.name} | ${number(row.station * factors.length, 2)} | ${row.combination} | ` +
+        `${number(row.N * factors.force, 1)} | ${number(row.Mx * factors.moment, 1)} | ${number(row.Vz * factors.force, 1)} | ` +
         `${mm2(row.asRequired === null ? null : row.asRequired * 1e6)} | ` +
         `${mm2(row.asRequiredTotal === null ? null : row.asRequiredTotal * 1e6)} | ` +
         `${mm2PerM(row.asvRequired)} | ${percent(row.rho)} | ${row.dc === null ? '—' : number(row.dc, 4)} | ` +
@@ -274,14 +312,16 @@ function escapeHtml(text: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function htmlOf(result: ConcreteDesignResult): string {
+function htmlOf(result: ConcreteDesignResult, units: ReportUnits): string {
+  const factors = unitFactors(units)
+  const labels = unitLabels(units)
   const rows = rowsOf(result)
   const memberRows = result.members
     .map((member) => {
       const g = member.governing
       return `<tr><td>#${member.memberId} ${escapeHtml(member.name)}</td><td>${member.role === 'beam' ? '梁' : '柱'}</td>
 <td>${escapeHtml(member.sectionLabel)}</td><td>${escapeHtml(member.concreteGrade)} / ${escapeHtml(member.longitudinalGrade)}</td>
-<td>${g === null ? '—' : number(g.station, 2)}</td><td>${escapeHtml(g?.combination ?? '—')}</td>
+<td>${g === null ? '—' : number(g.station * factors.length, 2)}</td><td>${escapeHtml(g?.combination ?? '—')}</td>
 <td>${escapeHtml(g?.checkLabel ?? '—')}</td><td>${escapeHtml(g?.provision ?? '—')}</td>
 <td>${g === null ? '—' : number(g.dc, 4)}</td><td>${escapeHtml(member.longitudinalBars?.note ?? '—')}</td>
 <td>${escapeHtml(member.stirrups?.note ?? '—')}</td></tr>`
@@ -290,9 +330,9 @@ function htmlOf(result: ConcreteDesignResult): string {
   const detailRows = rows
     .map(
       (row) =>
-        `<tr><td>#${row.member.memberId} ${escapeHtml(row.member.name)}</td><td>${number(row.station, 2)}</td>
-<td>${escapeHtml(row.combination)}</td><td>${number(row.N / 1000, 1)}</td><td>${number(row.Mx / 1000, 1)}</td>
-<td>${number(row.Vz / 1000, 1)}</td><td>${mm2(row.asRequired === null ? null : row.asRequired * 1e6)}</td>
+        `<tr><td>#${row.member.memberId} ${escapeHtml(row.member.name)}</td><td>${number(row.station * factors.length, 2)}</td>
+<td>${escapeHtml(row.combination)}</td><td>${number(row.N * factors.force, 1)}</td><td>${number(row.Mx * factors.moment, 1)}</td>
+<td>${number(row.Vz * factors.force, 1)}</td><td>${mm2(row.asRequired === null ? null : row.asRequired * 1e6)}</td>
 <td>${mm2(row.asRequiredTotal === null ? null : row.asRequiredTotal * 1e6)}</td><td>${mm2PerM(row.asvRequired)}</td>
 <td>${percent(row.rho)}</td><td>${row.dc === null ? '—' : number(row.dc, 4)}</td>
 <td>${escapeHtml(row.checkId ?? '—')}</td><td>${escapeHtml(row.provision ?? '—')}</td>
@@ -319,10 +359,10 @@ function htmlOf(result: ConcreteDesignResult): string {
 <td>${result.summary.checkCount}</td><td>${result.summary.passCount}</td><td>${result.summary.failCount}</td>
 <td>${result.summary.skipCount}</td><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}</td></tr></table>
 <h2>2 构件控制项</h2>
-<table><tr><th>构件</th><th>类型</th><th>截面</th><th>混凝土/钢筋</th><th>控制站</th><th>组合</th><th>控制判据</th><th>条文</th><th>D/C</th><th>推荐纵筋</th><th>推荐箍筋</th></tr>
+<table><tr><th>构件</th><th>类型</th><th>截面</th><th>混凝土/钢筋</th><th>控制站(${labels.length})</th><th>组合</th><th>控制判据</th><th>条文</th><th>D/C</th><th>推荐纵筋</th><th>推荐箍筋</th></tr>
 ${memberRows}</table>
 <h2>3 逐站/组合结果</h2>
-<table><tr><th>构件</th><th>站(m)</th><th>组合</th><th>N(kN)</th><th>Mx(kN·m)</th><th>Vz(kN)</th><th>As(mm²)</th><th>As总(mm²)</th><th>Asv/s(mm²/m)</th><th>ρ(%)</th><th>D/C</th><th>控制判据</th><th>条文</th><th>状态</th><th>γRE</th></tr>
+<table><tr><th>构件</th><th>站(${labels.length})</th><th>组合</th><th>N(${labels.force})</th><th>Mx(${labels.moment})</th><th>Vz(${labels.force})</th><th>As(mm²)</th><th>As总(mm²)</th><th>Asv/s(mm²/m)</th><th>ρ(%)</th><th>D/C</th><th>控制判据</th><th>条文</th><th>状态</th><th>γRE</th></tr>
 ${detailRows}</table>
 <h2>4 依据与限制</h2>
 <ul>${result.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join('')}</ul>
@@ -333,12 +373,16 @@ ${detailRows}</table>
 }
 
 /** 生成报告文件。 */
-export function buildReport(result: ConcreteDesignResult, format: ReportFormat): ReportFile {
+export function buildReport(
+  result: ConcreteDesignResult,
+  format: ReportFormat,
+  units: ReportUnits = DEFAULT_REPORT_UNITS,
+): ReportFile {
   if (format === 'csv') {
     return {
       format,
       filename: `concrete-design-${result.documentGuid.slice(0, 8)}.csv`,
-      content: csvOf(result),
+      content: csvOf(result, units),
       mime: 'text/csv;charset=utf-8',
     }
   }
@@ -346,14 +390,14 @@ export function buildReport(result: ConcreteDesignResult, format: ReportFormat):
     return {
       format,
       filename: `concrete-design-${result.documentGuid.slice(0, 8)}.html`,
-      content: htmlOf(result),
+      content: htmlOf(result, units),
       mime: 'text/html;charset=utf-8',
     }
   }
   return {
     format: 'markdown',
     filename: `concrete-design-${result.documentGuid.slice(0, 8)}.md`,
-    content: markdownOf(result),
+    content: markdownOf(result, units),
     mime: 'text/markdown;charset=utf-8',
   }
 }

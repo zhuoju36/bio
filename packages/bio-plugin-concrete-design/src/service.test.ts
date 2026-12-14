@@ -159,6 +159,18 @@ test('HTTP：state / preferences / member / run / report 路由', () => {
     assert.equal(call({ method: 'GET', pathname: '/api/concrete/member', search: new URLSearchParams('memberId=1') }).status, 200)
     assert.equal(call({ method: 'POST', pathname: '/api/concrete/run', body: {} }).status, 200)
     assert.equal(call({ method: 'GET', pathname: '/api/concrete/report', search: new URLSearchParams('format=csv') }).status, 200)
+    const nmReport = call({
+      method: 'GET',
+      pathname: '/api/concrete/report',
+      search: new URLSearchParams('format=csv&force=N&length=mm'),
+    })
+    assert.equal(nmReport.status, 200)
+    assert.ok(String((nmReport.json as { content?: string })?.content ?? '').includes('站(mm)'))
+    assert.ok(String((nmReport.json as { content?: string })?.content ?? '').includes('N(N)'))
+    assert.equal(
+      call({ method: 'GET', pathname: '/api/concrete/report', search: new URLSearchParams('format=csv&force=kips') }).status,
+      400,
+    )
     assert.equal(call({ method: 'GET', pathname: '/api/concrete/nope' }).status, 404)
     assert.equal(call({ method: 'GET', pathname: '/api/concrete/run' }).status, 405)
   } finally {

@@ -37,8 +37,8 @@ import type {
   ConcreteQueryOptions,
   ConcreteQueryResult,
 } from './query.ts'
-import { buildReport } from './report.ts'
-import type { ReportFormat, ReportFile } from './report.ts'
+import { buildReport, DEFAULT_REPORT_UNITS } from './report.ts'
+import type { ReportFormat, ReportFile, ReportUnits } from './report.ts'
 import { readSidecar, writeSidecar } from './sidecar.ts'
 import {
   defaultPreferences,
@@ -467,14 +467,14 @@ export class ConcreteDesignService {
   }
 
   /** 导出报告（csv / markdown / html）。 */
-  report(format: ReportFormat): ReportFile {
+  report(format: ReportFormat, units: ReportUnits = DEFAULT_REPORT_UNITS): ReportFile {
     const result = this.result()
     if (result === null) {
       throw new ConcreteDesignError(
         '没有可导出的验算结果（未运行或已过期）；请先点「运行验算」，模型/结果变化后需重新运行。',
       )
     }
-    return buildReport(result, format)
+    return buildReport(result, format, units)
   }
 
   /** 设计组列表（只读）。 */

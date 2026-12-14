@@ -11,3 +11,10 @@ export const REBAR_GRADES = ['HPB300', 'HRB400', 'HRB500']
 
 export const RESULT_TABS = Object.freeze(['governing', 'table', 'cloud', 'system'])
 export const CONCRETE_CHANGED_EVENT = 'bio:concrete-changed'
+
+/** 三层继承字段来源的中文标签。 */
+export function designSourceLabel(source) {
+  if (source === 'override') return '构件覆盖'
+  if (source === 'group') return '设计组'
+  return '首选项'
+}

@@ -306,14 +306,14 @@ export function createTransformCommands({ api, source, store }) {
     const primary = selection === null || selection === undefined ? '' : `${selection.kind}:${selection.id}`
     const members = (store.state.selectionSet?.members ?? []).join(',')
     const nodes = (store.state.selectionSet?.nodes ?? []).join(',')
-    return `${primary}|${members}|${nodes}`
+    return `${primary}|${members}|${nodes}|${store.state.locked === true}|${store.state.solving === true}|${String(store.state.analysisStatus?.phase ?? '')}`
   }
   let lastSignature = selectionSignature()
   const unsubscribe = store.subscribe?.(() => {
     const next = selectionSignature()
     if (next === lastSignature) return
     lastSignature = next
-    api.refreshRibbon?.()
+    ;(api?.shell?.ribbon?.refresh ?? api?.refreshRibbon)?.()
   })
 
   return {

@@ -319,6 +319,10 @@ function dispatchRunCase(view, name) {
 
 /** 删除一条工况结果（服务端级联失效下游）。 */
 async function removeCaseResult(view, name) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   const source = view?.source
   if (source === null || source === undefined || typeof source.deleteCaseResult !== 'function') {
     notifyError(

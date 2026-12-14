@@ -82,11 +82,13 @@ export function applyResultTabAvailability(ribbon, state) {
   if (ribbon === null || ribbon === undefined || typeof ribbon.setTabEnabled !== 'function') {
     return null
   }
-  const { enabled } = resultTabsAvailability(state)
+  const { enabled, hasDocument } = resultTabsAvailability(state)
   const hits = {}
-  for (const id of RESULT_TAB_IDS) {
-    hits[id] = ribbon.setTabEnabled(id, enabled) === true
-  }
+  hits[RESULT_TAB_ID] = ribbon.setTabEnabled(RESULT_TAB_ID, enabled) === true
+  // 钢结构与混凝土页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，
+  // 只要有文档即保持可点；页签内的「运行验算 / D/C 云图」已有逐按钮门控。
+  hits[STEEL_TAB_ID] = ribbon.setTabEnabled(STEEL_TAB_ID, hasDocument) === true
+  hits[CONCRETE_TAB_ID] = ribbon.setTabEnabled(CONCRETE_TAB_ID, hasDocument) === true
   return { enabled, hits }
 }
 

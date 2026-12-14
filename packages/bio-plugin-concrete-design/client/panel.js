@@ -23,6 +23,7 @@ import {
   formatNumber,
   statusLabel,
 } from './logic.js'
+import { designSourceLabel } from './messages.js'
 import { createRunProgressDialog } from './progress-dialog.js'
 import {
   CHART_LABELS,
@@ -93,6 +94,8 @@ export async function runConcreteDesign(api, options = {}) {
     window.dispatchEvent(new CustomEvent(CONCRETE_CHANGED_EVENT, { detail: { source: 'run' } }))
     if (progress !== null) progress.success(message)
     else api.notify?.(message, response.result.summary.failCount > 0 ? 'warn' : 'info')
+    // 先等 provider 把新结果刷进缓存，否则切过去会闪一条"暂无结果"。
+    await waitForCloudReady(api, CONCRETE_DC_PROVIDER_ID)
     const switched = switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)
     if (!switched) {
       api.notify?.(
@@ -404,8 +407,8 @@ export function createConcreteResultsView(api) {
       { key: 'group', label: '编组', value: (row) => row.group, sortable: false, width: '8%' },
       {
         key: 'station',
-        label: '控制站(m)',
-        value: (row) => formatNumber(row.station, 2),
+        label: `控制站(${lengthUnit()})`,
+        value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => (typeof row.station === 'number' ? row.station : null),
         width: '7%',
@@ -464,8 +467,8 @@ export function createConcreteResultsView(api) {
       { key: 'member', label: '构件', value: (row) => `#${row.memberId} ${row.name}`, sortable: false, width: '10%' },
       {
         key: 'station',
-        label: '站(m)',
-        value: (row) => formatNumber(row.station, 2),
+        label: `站(${lengthUnit()})`,
+        value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => row.station,
         width: '6%',
@@ -473,24 +476,24 @@ export function createConcreteResultsView(api) {
       { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '8%' },
       {
         key: 'N',
-        label: 'N(kN)',
-        value: (row) => formatNumber(row.N / 1000, 1),
+        label: `N(${forceUnit()})`,
+        value: (row) => formatNumber(forceValue(row.N), 1),
         numeric: true,
         sortValue: (row) => row.N,
         width: '8%',
       },
       {
         key: 'Mx',
-        label: 'Mx(kN·m)',
-        value: (row) => formatNumber(row.Mx / 1000, 1),
+        label: `Mx(${momentUnit()})`,
+        value: (row) => formatNumber(momentValue(row.Mx), 1),
         numeric: true,
         sortValue: (row) => row.Mx,
         width: '8%',
       },
       {
         key: 'Vz',
-        label: 'Vz(kN)',
-        value: (row) => formatNumber(row.Vz / 1000, 1),
+        label: `Vz(${forceUnit()})`,
+        value: (row) => formatNumber(forceValue(row.Vz), 1),
         numeric: true,
         sortValue: (row) => row.Vz,
         width: '7%',
@@ -663,8 +666,12 @@ export function createConcreteResultsView(api) {
       if (tab === 'system' && systemQuery !== null) void runQuery(0)
     })
   }
+  const offUnits = subscribeUnitSystem(() => {
+    if (meta !== null) render()
+  })
   window.addEventListener(CONCRETE_CHANGED_EVENT, onChanged)
   window.addEventListener('bio:struct-solved', onChanged)
+  window.addEventListener('bio:struct-results-cleared', onChanged)
   render()
   void loadMeta()
 
@@ -690,9 +697,11 @@ export function createConcreteResultsView(api) {
     dispose() {
       if (disposed) return
       disposed = true
+      offUnits()
       destroyActiveTable()
       window.removeEventListener(CONCRETE_CHANGED_EVENT, onChanged)
       window.removeEventListener('bio:struct-solved', onChanged)
+      window.removeEventListener('bio:struct-results-cleared', onChanged)
       root.remove()
     },
   }
@@ -741,7 +750,7 @@ export async function openMemberDetailDialog(api, memberId) {
     } else {
       content.append(
         el('div', { class: 'bio-concrete-detail-grid' }, [
-          kv('控制站', `${formatNumber(governing.station, 2)} m（ratio ${formatNumber(governing.ratio, 3)}）`),
+          kv('控制站', `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}（ratio ${formatNumber(governing.ratio, 3)}）`),
           kv('控制组合', governing.combination),
           kv('控制判据', governing.checkLabel),
           kv('条文', governing.provision),
@@ -794,7 +803,7 @@ export async function openMemberDetailDialog(api, memberId) {
       body.append(
         el('tr', {}, [
           el('td', { text: field.label }),
-          el('td', { text: sourceLabel(field.source) }),
+          el('td', { text: designSourceLabel(field.source) }),
           el('td', { text: displayValue(field.defaultValue) }),
           el('td', { text: field.groupValue === undefined ? '—' : displayValue(field.groupValue) }),
           el('td', { text: field.overrideValue === undefined ? '—' : displayValue(field.overrideValue) }),
@@ -1163,12 +1172,6 @@ function kv(label, value) {
     el('span', { text: label }),
     el('span', { text: String(value) }),
   ])
-}
-
-function sourceLabel(source) {
-  if (source === 'override') return '构件覆盖'
-  if (source === 'group') return '设计组'
-  return '首选项'
 }
 
 function displayValue(value) {

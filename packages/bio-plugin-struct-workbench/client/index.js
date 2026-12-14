@@ -863,6 +863,21 @@ function registerApplyLoadCommands(api, source, disposers) {
     label: '施加荷载',
     disposers,
   })
+  const signatureOf = () => {
+    const state = store.state ?? {}
+    const members = Array.isArray(state.selectionSet?.members) ? state.selectionSet.members.join(',') : ''
+    const nodes = Array.isArray(state.selectionSet?.nodes) ? state.selectionSet.nodes.join(',') : ''
+    const docMembers = Array.isArray(state.document?.members) ? state.document.members.length : 0
+    return `${members}|${nodes}|${docMembers}|${state.locked === true}|${state.solving === true}`
+  }
+  let lastSignature = signatureOf()
+  const unsubscribe = store.subscribe(() => {
+    const next = signatureOf()
+    if (next === lastSignature) return
+    lastSignature = next
+    ;(api?.shell?.ribbon?.refresh ?? api?.refreshRibbon)?.()
+  })
+  if (typeof unsubscribe === 'function') disposers.push(unsubscribe)
 }
 
 /**
