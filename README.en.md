@@ -2,7 +2,7 @@
 
 > **Break down closed silos — let AI truly plug into engineering design** — built on Cordis, composing **3D NURBS/B-Rep modeling, 2D CAD drafting, Rust/WASM structural FEA, and a 266-tool native AI assistant** into one hot-pluggable workbench. Building in One gives every engineering professional their own dedicated AI partner.
 
-[中文](README.md) | **English**
+[中文](README.md) | **English** · [Official Website](https://building-in-one.com/en/) · [User Guide](https://building-in-one.com/en/guide/getting-started) · [Plugin Marketplace](https://building-in-one.com/en/plugins)
 
 [![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
@@ -199,7 +199,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/ui-mockups/real/`]
 
 - [`fem-rs`](https://github.com/zhuoju36/fem-rs) ([`@building-in-one/fem-wasm`](https://www.npmjs.com/package/@building-in-one/fem-wasm)) — Rust structural finite element solver compiled to WASM / Native
 - [`draft-rs`](https://github.com/zhuoju36/draft-rs) ([`@building-in-one/draft-wasm`](https://www.npmjs.com/package/@building-in-one/draft-wasm)) — Rust 2D DXF/DWG I/O and geometry kernel compiled to WASM
-- [`bio-site`](https://github.com/zhuoju36/bio-site) — Official website, bilingual documentation & static plugin catalog
+- [`bio-site`](https://github.com/zhuoju36/bio-site) ([building-in-one.com](https://building-in-one.com/en/)) — Official website, bilingual documentation & static plugin catalog
 
 ---
 
