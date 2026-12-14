@@ -301,6 +301,7 @@ import {
   collectBounds,
   currentLayer,
   describeObject,
+  decodeMeshGeometry,
   findBlockDefinition,
   findObject,
   formatArea,
@@ -318,6 +319,7 @@ import {
   selectionSummary,
 } from './geo-model.js'
 import { curvePrimitive } from './geo-curve-primitive.js'
+import { polyTopologyFromMesh } from './geo-mesh-poly.js'
 import { GEO_BROWSER_STYLES, createGeoBrowserPanel } from './geo-browser.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
@@ -3511,7 +3513,15 @@ export default {
           vertexB: pick.vertexB,
         }
       }
-      const mapped = meshFaceFromTriangle(object?.faceOfTriangle, pick.triangleIndex)
+      const geometry = decodeMeshGeometry(object)
+      const polyFaceOfTriangle =
+        geometry === null
+          ? null
+          : polyTopologyFromMesh(object, geometry.positions, geometry.indices)?.faceOfTriangle
+      const faceMap = polyFaceOfTriangle ?? object?.faceOfTriangle
+      const mapped = Number.isInteger(pick.faceIndex)
+        ? { faceIndex: pick.faceIndex, mapped: true }
+        : meshFaceFromTriangle(faceMap, pick.triangleIndex)
       return {
         objectId: hit.id,
         kind: 'mesh-face',
@@ -3638,11 +3648,18 @@ export default {
       if (applied.toggledOff) {
         notify(`已取消 ${objectId} 的${label}选择（剩余 ${applied.count} 个）。`, 'info')
       } else {
-        const suffix =
+        const geometry = decodeMeshGeometry(object)
+        const polyFaceOfTriangle =
+          geometry === null
+            ? null
+            : polyTopologyFromMesh(object, geometry.positions, geometry.indices)?.faceOfTriangle
+        const isMappedPoly =
           selection.kind === 'mesh-face' &&
-          meshFaceFromTriangle(object.faceOfTriangle, selection.triangleIndex)?.mapped !== true
-            ? '（三角形序号）'
-            : ''
+          (polyFaceOfTriangle !== undefined && polyFaceOfTriangle !== null
+            ? true
+            : meshFaceFromTriangle(object.faceOfTriangle, selection.triangleIndex)?.mapped === true)
+        const suffix =
+          selection.kind === 'mesh-face' && !isMappedPoly ? '（三角形序号）' : ''
         notify(
           `子对象：${objectId} ${label}${suffix}；当前 ${applied.count} 个` +
             '（Ctrl/⌘ 切换、Shift 追加，Esc 清空）。',

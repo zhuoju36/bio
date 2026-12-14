@@ -105,9 +105,14 @@ import {
   meshSubKindLabel,
   meshVertexPosition,
   topologyEdgeIndex,
-  nearestMeshEdge,
   nearestMeshVertex,
 } from './geo-mesh-topology.js'
+import {
+  polyEdgeByVertices,
+  polyEdgePositionsArray,
+  polyFaceHighlightBuffers,
+  polyTopologyFromMesh,
+} from './geo-mesh-poly.js'
 import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
 import { worldPerPixelAt } from './gizmo-layout.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
@@ -1765,14 +1770,30 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /** 同步面材质的线框状态：多边形网格隐去内部三角对角线，仅保留 polyEdges 线框。 */
+  function applyMeshWireframeState(material) {
+    if (material?.userData === undefined) return
+    const isMesh = material.userData.bioIsMesh === true
+    const wireframeOn =
+      displayMode === 'wireframe' || (isMesh && meshDisplayOptions.wireframe === true)
+    if (material.userData.bioHasPolyEdges === true) {
+      material.wireframe = false
+      material.visible = !wireframeOn
+      material.userData.bioPolyWireframe = wireframeOn
+    } else {
+      material.visible = true
+      material.wireframe = wireframeOn
+      material.userData.bioPolyWireframe = false
+    }
+  }
+
   /** 网格面材质继承显示选项：背面（双面/剔除）、线框、平滑/平面着色。 */
   function applyMeshDisplayOptionsToMaterial(material) {
     const base = material?.userData?.bioBase
     if (base === undefined) return
     material.side = meshDisplayOptions.backface === true ? THREE.DoubleSide : THREE.FrontSide
-    // 线框与全局显示模式（wireframe）是两条独立通道：显示模式关掉后，
-    // 网格自身的线框开关仍要保留。
-    material.wireframe = meshDisplayOptions.wireframe === true
+    // 线框与全局显示模式（wireframe）共用同一解析函数，避免状态互盖。
+    applyMeshWireframeState(material)
     material.flatShading = meshDisplayOptions.smooth !== true
     material.needsUpdate = true
   }
@@ -1837,7 +1858,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       wireframe: {
         enabled: meshDisplayOptions.wireframe === true,
         wireframeMaterialCount: meshMaterials.filter(
-          (material) => material.wireframe === true,
+          (material) =>
+            material.wireframe === true || material.userData?.bioPolyWireframe === true,
         ).length,
       },
       smooth: {
@@ -2540,15 +2562,39 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         continue
       }
       if (selection.kind !== 'mesh-face') continue
-      const vertices = meshTriangleVertices(
-        record.positions,
-        record.indices,
-        selection.triangleIndex,
-      )
-      if (vertices === null) continue
-      const positions = [...vertices[0], ...vertices[1], ...vertices[2]]
+      const polyHighlight =
+        record.polyData !== null && record.polyData !== undefined
+          ? polyFaceHighlightBuffers(
+              record.positions,
+              record.indices,
+              record.polyData,
+              selection.faceIndex,
+            )
+          : null
+      let fillPositions = null
+      let outlinePositions = null
+      if (polyHighlight !== null) {
+        fillPositions = polyHighlight.positions
+        outlinePositions = polyHighlight.boundary
+      } else {
+        const vertices = meshTriangleVertices(
+          record.positions,
+          record.indices,
+          selection.triangleIndex,
+        )
+        if (vertices === null) continue
+        fillPositions = [...vertices[0], ...vertices[1], ...vertices[2]]
+        outlinePositions = [
+          ...vertices[0],
+          ...vertices[1],
+          ...vertices[1],
+          ...vertices[2],
+          ...vertices[2],
+          ...vertices[0],
+        ]
+      }
       const geometry = new THREE.BufferGeometry()
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(fillPositions, 3))
       geometry.computeVertexNormals()
       const material = new THREE.MeshBasicMaterial({
         color: colors.selected,
@@ -2564,17 +2610,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       const edgeGeometry = new THREE.BufferGeometry()
       edgeGeometry.setAttribute(
         'position',
-        new THREE.Float32BufferAttribute(
-          [
-            ...vertices[0],
-            ...vertices[1],
-            ...vertices[1],
-            ...vertices[2],
-            ...vertices[2],
-            ...vertices[0],
-          ],
-          3,
-        ),
+        new THREE.Float32BufferAttribute(outlinePositions, 3),
       )
       const outline = new THREE.LineSegments(edgeGeometry, subObjectLineMaterial())
       outline.renderOrder = 6
@@ -3510,7 +3546,23 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
-  /** 三角网格定义 → 合批条目（`MeshStandardMaterial` 通道）。 */
+  /** 统一缓存网格拾取/子对象高亮几何与多边形拓扑映射（避免四处重复）。 */
+  function cacheMeshGeometry(id, positions, indices, normals, definition) {
+    const polyInfo = polyTopologyFromMesh(definition, positions, indices)
+    const faceOfTriangle =
+      polyInfo?.faceOfTriangle ??
+      (Array.isArray(definition?.faceOfTriangle) ? definition.faceOfTriangle : undefined)
+    meshGeometryById.set(id, {
+      positions,
+      indices,
+      normals: normals ?? undefined,
+      topology: buildMeshTopology(positions, indices),
+      polyData: polyInfo?.polyData ?? null,
+      faceOfTriangle,
+    })
+  }
+
+  /** 三角/多边形网格定义 → 合批条目（`MeshStandardMaterial` 通道）。 */
   function meshEntryFromDefinition(definition, selectedSet) {
     const positions = toFloat32Array(definition.positions)
     const indices = toIndexArray(definition.indices)
@@ -3523,6 +3575,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       definition.normals.length === positions.length
         ? toFloat32Array(definition.normals)
         : null
+    const polyInfo = polyTopologyFromMesh(definition, positions, indices)
+    const edgePositions =
+      polyInfo !== null ? polyEdgePositionsArray(positions, polyInfo.polyData.polyEdges) : null
     return {
       entry: makeSurfaceEntry({
         definition,
@@ -3530,6 +3585,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         positions,
         indices,
         normals,
+        edgePositions,
         selected: selectedSet.has(definition.id),
       }),
       reason: null,
@@ -3979,21 +4035,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const base = material?.userData?.bioBase
     if (base === undefined) return
     if (displayMode === 'wireframe') {
-      material.wireframe = true
       material.transparent = base.transparent
       material.opacity = base.opacity
       material.depthWrite = base.depthWrite
     } else if (displayMode === 'ghost') {
-      material.wireframe = false
       material.transparent = true
       material.opacity = Math.min(base.opacity, DISPLAY_GHOST_OPACITY)
       material.depthWrite = false
     } else {
-      material.wireframe = false
       material.transparent = base.transparent
       material.opacity = base.opacity
       material.depthWrite = base.depthWrite
     }
+    applyMeshWireframeState(material)
     material.needsUpdate = true
   }
 
@@ -4054,7 +4108,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return {
       mode: displayMode,
       faceMaterialCount: faceMaterials.length,
-      wireframeCount: faceMaterials.filter((material) => material.wireframe === true).length,
+      wireframeCount: faceMaterials.filter(
+        (material) =>
+          material.wireframe === true || material.userData?.bioPolyWireframe === true,
+      ).length,
       ghostedCount: faceMaterials.filter(
         (material) => material.transparent === true && material.opacity <= DISPLAY_GHOST_OPACITY,
       ).length,
@@ -4347,6 +4404,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     } else {
       geometry.computeVertexNormals()
     }
+    const polyInfo =
+      definition.block !== true ? polyTopologyFromMesh(definition, positions, indices) : null
+    const polyData = polyInfo?.polyData ?? null
     const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
     const material = new THREE.MeshStandardMaterial({
@@ -4358,6 +4418,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       opacity: locked ? 0.4 : 1,
       depthWrite: locked !== true,
     })
+    material.userData.bioIsMesh = true
+    material.userData.bioHasPolyEdges = polyData !== null
     registerFaceMaterial(material)
     // M5/P253：网格面材质单独登记——法向/背面/线框/平滑开关只刷新它们，
     // 不碰点/线/曲面材质（与全局显示模式/斑马线的边界一致）。
@@ -4369,9 +4431,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // 块内的网格图元仍归属整个实例：子对象模式不能把它当成可编辑网格。
     object.userData.geoKind =
       definition.block === true ? 'block-instance' : definition.kind === 'brep' ? 'brep' : 'mesh'
-    // 子对象拾取/高亮要按索引取顶点、按去重边取中点：保存解码后的数组与拓扑
-    // （不复制 positions/indices；拓扑只建一次，见 P240）。法向覆盖层也读这份
-    // 记录，避免再建一次几何。
+    // 子对象拾取/高亮要按索引取顶点、按去重边取中点：保存解码后的数组、拓扑与多边形面映射。
     if (definition.block !== true) {
       const normals =
         definition.normals !== undefined &&
@@ -4379,18 +4439,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         definition.normals.length === positions.length
           ? definition.normals
           : geometry.attributes?.normal?.array
-      meshGeometryById.set(definition.id, {
-        positions,
-        indices,
-        normals,
-        topology: buildMeshTopology(positions, indices),
-      })
+      cacheMeshGeometry(definition.id, positions, indices, normals, definition)
     }
     track(geometry, material)
     root.add(object)
     pickables.push(object)
     registerObject(definition.id, object)
-    registerLegacyStyle(definition, [
+    const legacyTargets = [
       {
         material,
         base,
@@ -4398,7 +4453,36 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         selectedOpacity: 1,
         lockedOpacity: 0.4,
       },
-    ])
+    ]
+    // ADR-0069 M1：四边/N-gon 多边形网格绘制无内部对角线的多边形轮廓线。
+    if (polyData !== null) {
+      const edgePositions = polyEdgePositionsArray(positions, polyData.polyEdges)
+      if (edgePositions.length > 0) {
+        const edgeGeometry = new THREE.BufferGeometry()
+        edgeGeometry.setAttribute('position', new THREE.BufferAttribute(edgePositions, 3))
+        const edgeMaterial = new THREE.LineBasicMaterial({
+          color: locked ? colors.locked : selected ? colors.selected : base,
+          transparent: true,
+          opacity: locked ? 0.4 : selected ? 0.95 : 0.65,
+        })
+        registerLineMaterial(edgeMaterial)
+        const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
+        outline.renderOrder = 1
+        outline.userData.geoId = definition.id
+        outline.userData.bioPolyOutline = true
+        track(edgeGeometry, edgeMaterial)
+        root.add(outline)
+        registerObject(definition.id, outline)
+        legacyTargets.push({
+          material: edgeMaterial,
+          base,
+          baseOpacity: 0.65,
+          selectedOpacity: 0.95,
+          lockedOpacity: 0.4,
+        })
+      }
+    }
+    registerLegacyStyle(definition, legacyTargets)
     if (locked) lockedIds.add(definition.id)
   }
 
@@ -5566,12 +5650,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         surfaceWrites += built.entry.positions.length
         // 子对象缓存跟随新几何（面号/三角形区间仍来自文档拓扑，同一口径）。
         if (object.kind === 'mesh') {
-          meshGeometryById.set(id, {
-            positions: built.entry.positions,
-            indices: built.entry.indices,
-            normals: built.entry.normals ?? undefined,
-            topology: buildMeshTopology(built.entry.positions, built.entry.indices),
-          })
+          cacheMeshGeometry(
+            id,
+            built.entry.positions,
+            built.entry.indices,
+            built.entry.normals,
+            definition,
+          )
         } else if (definition.kind === 'polysurface') {
           polySurfaceGeometryById.set(id, {
             positions: built.entry.positions,
@@ -5873,12 +5958,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         if (entry === null) continue
         if (entry.locked === true) lockedIds.add(candidate.id)
         if (candidate.kind === 'mesh') {
-          meshGeometryById.set(candidate.id, {
-            positions: entry.positions,
-            indices: entry.indices,
-            normals: entry.normals ?? undefined,
-            topology: buildMeshTopology(entry.positions, entry.indices),
-          })
+          cacheMeshGeometry(
+            candidate.id,
+            entry.positions,
+            entry.indices,
+            entry.normals,
+            candidate.definition,
+          )
           continue
         }
         if (candidate.definition.kind === 'polysurface') {
@@ -7696,15 +7782,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const pointerY = clientY - hit.rect.top
     const start = hit.triangleIndex * 3
     const triangleEdges = []
-    // 命中三角形的三条边优先：它们必然在鼠标附近，且不会被背面边抢走。
+    const polyData = record.polyData ?? null
+    // 命中三角形的三条边优先：若有多边形拓扑则过滤掉内部三角化对角线。
     for (let offset = 0; offset < 3; offset += 1) {
       const a = record.indices[start + offset]
       const b = record.indices[start + ((offset + 1) % 3)]
       if (!Number.isInteger(a) || !Number.isInteger(b)) continue
+      let edgeIndex = undefined
+      if (polyData !== null) {
+        const polyEdge = polyEdgeByVertices(polyData, a, b)
+        if (polyEdge === null) continue
+        edgeIndex = polyEdge.index
+      }
       const pa = meshVertexPosition(record.positions, a)
       const pb = meshVertexPosition(record.positions, b)
       if (pa === null || pb === null) continue
-      triangleEdges.push({ edgeIndex: undefined, vertexA: a, vertexB: b, pa, pb })
+      triangleEdges.push({ edgeIndex, vertexA: a, vertexB: b, pa, pb })
     }
     let best = null
     const consider = (edge) => {
@@ -7720,25 +7813,42 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     for (const edge of triangleEdges) consider(edge)
     if (best === null) {
-      // 三角形三条边都不在阈值内（例如点在面中心附近但网格很粗）：退回全局
-      // 最近边，仍然用屏幕距离收口。
-      const nearest = nearestMeshEdge(record.positions, record.topology, hit.point)
+      // 邻近边都不在阈值内：多边形网格只在真实 polyEdges 里找最近边，绝不选到对角线。
+      const fallbackEdges =
+        polyData !== null
+          ? polyData.polyEdges
+          : record.topology?.edges ?? []
+      let nearest = null
+      let bestDistSq = Infinity
+      for (const edge of fallbackEdges) {
+        const ends = meshEdgePositions(record.positions, edge)
+        if (ends === null) continue
+        const closest = closestPointOnSegment(hit.point, ends.a, ends.b)
+        if (closest === null) continue
+        const dx = closest[0] - hit.point[0]
+        const dy = closest[1] - hit.point[1]
+        const dz = closest[2] - hit.point[2]
+        const dSq = dx * dx + dy * dy + dz * dz
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq
+          nearest = { edge, ends }
+        }
+      }
       if (nearest === null) return null
-      const ends = meshEdgePositions(record.positions, nearest.edge)
-      if (ends === null) return null
       consider({
-        edgeIndex: nearest.edgeIndex,
+        edgeIndex: nearest.edge.index,
         vertexA: nearest.edge.a,
         vertexB: nearest.edge.b,
-        pa: ends.a,
-        pb: ends.b,
+        pa: nearest.ends.a,
+        pb: nearest.ends.b,
       })
     }
     if (best === null) return null
-    // 三角形自带的边没有 edgeIndex：到拓扑里按端点对查稳定索引，M1 清理要它。
     const edgeIndex =
       best.edge.edgeIndex ??
-      topologyEdgeIndex(record.topology, best.edge.vertexA, best.edge.vertexB)
+      (polyData !== null
+        ? polyEdgeByVertices(polyData, best.edge.vertexA, best.edge.vertexB)?.index
+        : topologyEdgeIndex(record.topology, best.edge.vertexA, best.edge.vertexB))
     return {
       id: hit.id,
       kind: 'mesh',
@@ -7759,10 +7869,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (kind === 'face') {
       const hit = intersectMeshAt(clientX, clientY, objectId)
       if (hit === null) return null
+      const record = meshGeometryById.get(hit.id)
+      const mapped = record?.faceOfTriangle?.[hit.triangleIndex]
+      const faceIndex = Number.isInteger(mapped) ? mapped : hit.triangleIndex
       return {
         id: hit.id,
         kind: 'mesh',
         subMode: 'face',
+        faceIndex,
         triangleIndex: hit.triangleIndex,
         point: [...hit.point],
         distance: hit.distance,
@@ -9843,12 +9957,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         // 同一批（50–100 ms）内的多个网格只重建一次脏分块（见 scheduleSurfaceBatchFlush）。
         scheduleSurfaceBatchFlush()
         // 子对象拾取/高亮缓存与逐对象路径同口径（brep 网格同样可读三角形）。
-        meshGeometryById.set(id, {
-          positions: positionArray,
-          indices: indexArray,
-          normals: normals ?? undefined,
-          topology: buildMeshTopology(positionArray, indexArray),
-        })
+        cacheMeshGeometry(id, positionArray, indexArray, normals, definition)
         lockedIds.delete(id)
         if (style.locked === true) lockedIds.add(id)
         surfaceIncrementalUpdates += 1
