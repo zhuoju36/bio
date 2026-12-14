@@ -239,6 +239,8 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.updates.availableBreaking':
       '发现跨主版本更新 v{latest}（当前 v{current}），建议先备份工程再升级。',
     'demo.settings.updates.disabled': '自动检查已关闭；可随时点击「检查更新」手动查询。',
+    'demo.settings.updates.desktopManaged':
+      '桌面端本体由安装包 / Nightly Releases 分发；专业套件与外部插件可直接在设置页按需安装。',
     'demo.settings.updates.checkError': '检查失败：{message}',
     'demo.settings.updates.confirmApplyTitle': '安装版本更新',
     'demo.settings.updates.confirmApply':
@@ -501,6 +503,8 @@ registerCatalog('demo-settings-sections', {
       'Major update available: v{latest} (current v{current}). Back up projects before upgrading.',
     'demo.settings.updates.disabled':
       'Automatic update check is disabled. Click "Check for updates" anytime.',
+    'demo.settings.updates.desktopManaged':
+      'Desktop core binaries are distributed via desktop installers / Nightly Releases; suites and plugins remain installable on demand here.',
     'demo.settings.updates.checkError': 'Update check failed: {message}',
     'demo.settings.updates.confirmApplyTitle': 'Install update',
     'demo.settings.updates.confirmApply':
@@ -3560,12 +3564,20 @@ export function createUpdatesSection(options = {}) {
         if (typeof data?.autoCheckEnabled === 'boolean') {
           autoSwitch.update({ checked: data.autoCheckEnabled })
         }
-        applyBtn.element.hidden = !(data?.hasUpdate === true && typeof data?.latestVersion === 'string')
-        rollbackBtn.element.hidden = data?.hasRollbackSnapshot !== true
+        applyBtn.element.hidden =
+          data?.desktopManaged === true ||
+          !(data?.hasUpdate === true && typeof data?.latestVersion === 'string')
+        rollbackBtn.element.hidden =
+          data?.desktopManaged === true || data?.hasRollbackSnapshot !== true
         restartBtn.element.hidden = !needsRestart
 
         if (needsRestart) return
-        if (data?.error) {
+        if (data?.desktopManaged === true && data?.hasUpdate === true && data?.latestVersion) {
+          setStatus(
+            `${t('demo.settings.updates.available', { latest: data.latestVersion, current: data.currentVersion })} ${t('demo.settings.updates.desktopManaged')}`,
+            'ok',
+          )
+        } else if (data?.error) {
           setStatus(t('demo.settings.updates.checkError', { message: data.error }), 'error')
         } else if (data?.hasUpdate === true && data?.latestVersion) {
           setStatus(
@@ -3577,6 +3589,8 @@ export function createUpdatesSection(options = {}) {
             ),
             data.isBreaking ? 'warn' : 'ok',
           )
+        } else if (data?.desktopManaged === true) {
+          setStatus(t('demo.settings.updates.desktopManaged'), 'muted')
         } else if (data?.enabled === false) {
           setStatus(t('demo.settings.updates.disabled'), 'muted')
         } else if (data?.currentVersion) {

@@ -2755,6 +2755,7 @@ const systemUpdater = new SystemUpdateController({
   dataDir: DATA_DIR,
   targetDir: UPDATE_TARGET_DIR,
   defaultAutoCheck: AUTO_UPDATE_CHECK_ENABLED,
+  desktopManaged: process.env['BIO_DESKTOP'] === '1',
   ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
   isBusy: () => solveBackend.isRunning() || host.ctx.structAnalysis?.solving === true,
   hasUnsavedChanges: () =>

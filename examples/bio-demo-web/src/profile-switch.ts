@@ -301,10 +301,17 @@ export function resolveStartupProfile(options: {
     warn(
       `持久化的 profile「${persisted}」不在当前清单（` +
         `${profiles.map((item) => item.id).join(' / ')}）中；` +
-        `改用默认 profile ${DEFAULT_PROFILE_ID}。`,
+        `将回退到默认可用工作台。`,
     )
   }
-  return { profile: findOrThrow(DEFAULT_PROFILE_ID), source: 'default' }
+  const defaultProfile =
+    profiles.find((candidate) => candidate.id === DEFAULT_PROFILE_ID) ??
+    profiles.find((candidate) => candidate.id === 'modeling') ??
+    profiles[0]
+  if (defaultProfile === undefined) {
+    return { profile: findOrThrow(DEFAULT_PROFILE_ID), source: 'default' }
+  }
+  return { profile: defaultProfile, source: 'default' }
 }
 
 /** 服务端不可用（切换中 / 切换彻底失败）的原因。 */

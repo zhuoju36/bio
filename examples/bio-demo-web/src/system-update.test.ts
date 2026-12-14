@@ -152,3 +152,37 @@ test('SystemUpdateController：apply 推送进度并在存在快照时支持 rol
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('SystemUpdateController desktopManaged=true 时标记桌面托管并拒绝 npm 覆盖/回滚', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-sys-update-desktop-'))
+  try {
+    const ctrl = new SystemUpdateController({
+      currentVersion: '0.1.1',
+      dataDir: dir,
+      targetDir: dir,
+      defaultAutoCheck: false,
+      desktopManaged: true,
+      isBusy: () => false,
+      hasUnsavedChanges: () => false,
+      checkFn: async () => makeStatus({ currentVersion: '0.1.1' }),
+    })
+    const status = await ctrl.getStatus(true)
+    assert.equal(status.desktopManaged, true)
+
+    const applied = await ctrl.apply({ confirm: true })
+    assert.equal(applied.ok, false)
+    if (!applied.ok) {
+      assert.equal(applied.status, 400)
+      assert.equal(applied.code, 'desktop-managed-update')
+    }
+
+    const rb = ctrl.rollback()
+    assert.equal(rb.ok, false)
+    if (!rb.ok) {
+      assert.equal(rb.status, 400)
+      assert.equal(rb.code, 'desktop-managed-update')
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

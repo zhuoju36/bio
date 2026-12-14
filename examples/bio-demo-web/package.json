@@ -38,6 +38,7 @@
     "@building-in-one/bio-bundle-addon-site": "workspace:*",
     "@building-in-one/bio-bundle-addon-sunlight": "workspace:*",
     "@building-in-one/bio-bundle-arch-scheme": "workspace:*",
+    "@building-in-one/bio-command": "workspace:*",
     "@building-in-one/bio-core": "workspace:*",
     "@building-in-one/bio-draft": "workspace:*",
     "@building-in-one/bio-geo": "workspace:*",

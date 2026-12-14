@@ -189,6 +189,9 @@
     },
     {
       "path": "packages/bio-suite-bim"
+    },
+    {
+      "path": "packages/bio-desktop"
     }
   ]
 }
