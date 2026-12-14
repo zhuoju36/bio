@@ -931,8 +931,11 @@ export function openSectionAnalysisDialog(api, options = {}) {
       handle.close()
     },
   })
+  handle.setOnSubmit?.(() => {
+    void compute()
+  })
   if (handle.footer !== undefined && handle.footer !== null) {
-    handle.footer.append(computeButton.element, closeButton.element)
+    handle.footer.append(closeButton.element, computeButton.element)
   }
 
   // 先画参数（不依赖引擎），再后台加载引擎；加载失败把原因写进状态行，

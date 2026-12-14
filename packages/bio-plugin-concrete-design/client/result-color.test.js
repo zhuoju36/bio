@@ -247,9 +247,12 @@ test('事件：混凝土验算 / 求解 / 换文档都会触发重拉，注销�
   })
   assert.deepEqual(target.names.sort(), [
     'bio:concrete-changed',
+    'bio:document-opened',
     'bio:document-replaced',
     'bio:struct-results-cleared',
+    'bio:struct-set-case',
     'bio:struct-solved',
+    'bio:struct-workbench-opened',
   ])
   await handle.refresh()
   assert.equal(calls, 1)

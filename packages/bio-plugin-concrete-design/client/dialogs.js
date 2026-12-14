@@ -305,6 +305,7 @@ export async function openGroupsDialog(api) {
         try {
           await concreteApi.deleteGroup(group.id)
           groups = groups.filter((candidate) => candidate.id !== group.id)
+          api.notify?.(`设计组「${group.name}」已删除`, 'info')
           window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
           await loadMeta()
         } catch (failure) {
@@ -579,7 +580,6 @@ export async function openGroupsDialog(api) {
       window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
       await loadMeta()
       if (queried) await runQuery(offset)
-      dialog.close()
     },
     { primary: true, onError: (message) => error.show(message) },
   )
@@ -663,6 +663,7 @@ export async function openMemberDesignDialog(api, options) {
         el('th', { text: '默认' }),
         el('th', { text: '设计组' }),
         el('th', { text: '构件覆盖' }),
+        ...(isGroupMode ? [el('th', { text: '组覆盖值' })] : []),
         el('th', { text: '生效' }),
         el('th', { text: '来源' }),
         el('th', { text: '' }),
@@ -705,7 +706,12 @@ export async function openMemberDesignDialog(api, options) {
         el('td', { text: fieldRow.label }),
         el('td', { text: formatValue(fieldRow.field, fieldRow.defaultValue) }),
         el('td', { text: formatValue(fieldRow.field, fieldRow.groupValue) }),
-        el('td', {}, [editor.element]),
+        ...(isGroupMode
+          ? [
+              el('td', { text: formatValue(fieldRow.field, fieldRow.overrideValue) }),
+              el('td', {}, [editor.element]),
+            ]
+          : [el('td', {}, [editor.element])]),
         el('td', { text: formatValue(fieldRow.field, fieldRow.effectiveValue) }),
         el('td', {}, [el('span', { class: 'bio-concrete-chip', text: designSourceLabel(fieldRow.source) })]),
         el('td', {}, [clear]),
@@ -785,6 +791,30 @@ export async function openMemberDesignDialog(api, options) {
     },
     { primary: true, onError: (message) => error.show(message) },
   )
+  addButton(
+    api,
+    dialog.footer,
+    isGroupMode ? '清除该构件组覆盖' : '清除全部覆盖',
+    async () => {
+      error.clear()
+      if (isGroupMode) {
+        const nextOverrides = { ...(group.overrides ?? {}) }
+        delete nextOverrides[String(options.memberId)]
+        await concreteApi.saveGroup({
+          id: group.id,
+          name: group.name,
+          memberIds: group.memberIds,
+          overrides: nextOverrides,
+        })
+      } else {
+        await concreteApi.clearMemberOverride(options.memberId)
+      }
+      dialog.close()
+      api.notify?.('覆盖项已清除', 'info')
+      window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
+    },
+    { danger: true, onError: (message) => error.show(message) },
+  )
   return dialog
 }
 
@@ -852,13 +882,17 @@ function download(filename, content, mime) {
 export async function openExportDialog(api) {
   const state = await concreteApi.state()
   const error = errorBox()
+  const exportDisabled = state.result === null
+  const noteText =
+    state.result === null
+      ? state.resultStale === true
+        ? '上一次验算结果已过期：请重新点「运行验算」后再导出最新报告。报告含依据/限制/逐站表。'
+        : '当前没有可用结果：请先点「运行验算」。报告含依据/限制/逐站表，可直接进计算书附录。'
+      : '导出当前用户已运行的验算结果。CSV 给 Excel，Markdown 给文档，HTML 可直接打印。'
   const content = el('div', {}, [
     el('p', {
       class: 'bio-concrete-note',
-      text:
-        state.result === null
-          ? '当前没有可用结果：请先点「运行验算」。报告含依据/限制/逐站表，可直接进计算书附录。'
-          : '导出当前用户已运行的验算结果。CSV 给 Excel，Markdown 给文档，HTML 可直接打印。',
+      text: noteText,
     }),
     error.node,
   ])
@@ -888,7 +922,7 @@ export async function openExportDialog(api) {
           error.show(failure instanceof Error ? failure.message : String(failure))
         }
       },
-      { primary: format === 'markdown', onError: (message) => error.show(message) },
+      { primary: format === 'markdown', disabled: exportDisabled, onError: (message) => error.show(message) },
     )
   }
   return dialog

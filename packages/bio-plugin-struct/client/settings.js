@@ -29,7 +29,7 @@ import {
 } from './snap-source.js'
 import { SURFACE_DISPLAY_MODES, surfaceDisplayPath } from './surface-display.js'
 import { store } from './store.js'
-import { UNIT_SYSTEMS, setUnitSystem, unitSystem } from './units.js'
+import { UNIT_SYSTEMS, setUnitSystem, subscribeUnitSystem, unitSystem } from './units.js'
 import { displayModeLabel, surfaceDisplayModeLabel } from './view-commands.js'
 
 /**
@@ -453,8 +453,13 @@ export const displaySettings = {
         viewSelect.update({ value: store.resultView })
       }
     })
+    const unsubscribeUnits = subscribeUnitSystem(() => {
+      const current = unitSystem().id
+      if (unitSelect.element.value !== current) unitSelect.update({ value: current })
+    })
     return () => {
       unsubscribe()
+      unsubscribeUnits()
       for (const handle of handles) handle.destroy()
       for (const row of rows) row.destroy()
       card.destroy()

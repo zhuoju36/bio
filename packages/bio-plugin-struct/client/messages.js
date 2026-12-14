@@ -578,7 +578,7 @@ export const structMessages = {
     'struct.viewport.member.no-document': "结构文档尚未载入，无法创建构件",
     'struct.viewport.member.length-positive': "长度必须是正数（米）",
     'struct.viewport.member.zero-length': "起点与终点重合，无法确定方向",
-    'struct.viewport.member.select-defs': "请选择截面与材料（当前文档缺定义时需先到「定义」页新建）",
+    'struct.viewport.member.select-defs': "请选择截面与材料（当前文档缺定义时需先到「编辑」页新建）",
     'struct.viewport.member.create-failed': "创建框架失败：{message}",
     'struct.viewport.member.created-id': "已创建框架 #{id}（Esc 已退出绘制态）",
     'struct.viewport.member.created': "已创建框架",
@@ -595,8 +595,8 @@ export const structMessages = {
     'struct.viewport.surface.behavior-tension-membrane': "张拉膜（只拉，tension-membrane）",
     'struct.viewport.surface.behavior-none': "只导荷（none，仅四角面）",
     'struct.viewport.surface.no-document': "结构文档尚未载入，无法创建面构件",
-    'struct.viewport.surface.no-defs': "当前文档缺少面截面或材料定义：请先到「定义」页新建，再回来确定。",
-    'struct.viewport.surface.select-defs': "请选择面截面与材料（当前文档缺定义时需先到「定义」页新建）",
+    'struct.viewport.surface.no-defs': "当前文档缺少面截面或材料定义：请先到「编辑」页新建，再回来确定。",
+    'struct.viewport.surface.select-defs': "请选择面截面与材料（当前文档缺定义时需先到「编辑」页新建）",
     'struct.viewport.surface.create-failed': "创建面构件失败：{message}",
     'struct.viewport.surface.created-id': "已创建面构件 #{id}",
     'struct.viewport.surface.created': "已创建面构件",
@@ -622,6 +622,7 @@ export const structMessages = {
     'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
     'struct.viewport.delete-surface-none': "没有选中面可删除：先在画布上点选或框选",
     'struct.viewport.delete-surface-done': "已删除 {count} 块面",
+    'struct.viewport.delete-axes-done': "已删除 {count} 条轴线",
     'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 #{id}（Ctrl+Z 撤销）",
@@ -661,6 +662,7 @@ export const structMessages = {
     'struct.viewport.menu.delete-surface': "删除面",
     'struct.viewport.menu.delete-link': "删除连接",
     'struct.viewport.menu.delete-isolated': "删除孤立节点",
+    'struct.viewport.menu.delete-axis': "删除轴线",
     'struct.viewport.menu.none': "未选中对象：先在画布上点选或框选",
     'struct.viewport.menu.derived-node': "该节点由构件或面派生，不能单独删除；删除相邻的构件或面即可",
     // ── 变形着色（色标 + 数据异常提示） ──────────────────────────────
@@ -1153,6 +1155,7 @@ export const structMessages = {
     'struct.viewport.delete-nothing': "Nothing selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-none': "No surface selected to delete: click or box-select on the canvas first", // needs-review
     'struct.viewport.delete-surface-done': "Deleted {count} surfaces", // needs-review
+    'struct.viewport.delete-axes-done': "Deleted {count} axis lines", // needs-review
     'struct.viewport.delete-surface-dangling': "After deleting the surface, {count} link endpoints are no longer referenced by any member / surface (deletion was applied, not blocked):\n{list}", // needs-review
     'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
     'struct.viewport.delete-isolated-done': "Deleted isolated node #{id} (Ctrl+Z to undo)", // needs-review
@@ -1188,6 +1191,7 @@ export const structMessages = {
     'struct.viewport.menu.delete-surface': "Delete surface", // needs-review
     'struct.viewport.menu.delete-link': "Delete link", // needs-review
     'struct.viewport.menu.delete-isolated': "Delete isolated node", // needs-review
+    'struct.viewport.menu.delete-axis': "Delete axis", // needs-review
     'struct.viewport.menu.none': "Nothing selected: click or box-select on the canvas first", // needs-review
     'struct.viewport.menu.derived-node': "This node is derived from members or surfaces and cannot be deleted alone; delete an adjacent member or surface instead", // needs-review
     // ── Deformation contour (colour bar + viewport HUD description) ──

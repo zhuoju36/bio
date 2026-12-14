@@ -384,3 +384,22 @@ test('摘面构件：joints 与 surfaceBehavior 一起返回，AI 不用再猜�
   assert.equal('points' in (summary.members.items[0] ?? {}), false)
   assert.equal('corners' in (summary.members.items[0] ?? {}), false)
 })
+
+test('documentCounts：统计包含 cable 类型构件', () => {
+  const base = document()
+  const doc: ProjectDocumentV8 = {
+    ...base,
+    members: [
+      ...base.members,
+      {
+        id: 10,
+        kind: 'cable',
+        name: '拉索 C1',
+        sectionId: 'sec-cable',
+        joints: [1, 2],
+      },
+    ],
+  }
+  const summary = summarizeDocument(doc, {})
+  assert.equal(summary.counts.membersByKind.cable, 1)
+})

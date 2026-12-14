@@ -113,7 +113,7 @@ export function documentCounts(document: ProjectDocumentV8): DocumentCounts {
   for (const member of members) {
     if (member !== null && typeof member === 'object') {
       const kind = member.kind
-      if (kind === 'frame' || kind === 'surface' || kind === 'solid' || kind === 'link') {
+      if (kind === 'frame' || kind === 'surface' || kind === 'solid' || kind === 'link' || kind === 'cable') {
         membersByKind[kind] += 1
       }
     }

@@ -543,7 +543,7 @@ export function openGenerateDialog(api, options = {}) {
     onBeforeClose: () => {
       if (applied || !dirty) return true
       if (confirmFn === undefined) return true
-      return confirmFn(t('workbench.generate.confirm-close')) === true
+      return confirmFn(t('workbench.generate.confirm-close'))
     },
     onClose: () => {
       if (timer !== null) clearTimeout(timer)

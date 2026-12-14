@@ -1307,6 +1307,8 @@ export function openSectionDialog(api, options = {}) {
     },
   })
   const importArea = kit.element('div', 'defs-import-area')
+  const topError = kit.note('defs-section-error', '', 'error')
+  topError.hidden = true
   const usageText = kit.note('defs-usage', '')
 
   const nameField = kit.field({
@@ -1369,11 +1371,9 @@ export function openSectionDialog(api, options = {}) {
 
   const partsCard = kit.card({ title: 'parts（几何 + 材料）', className: 'defs-group defs-params-card' })
   // 尺寸按米输入、预览里的标注按毫米：口径必须写清楚。
-  partsCard.body.append(
-    kit.note('defs-params-unit', '输入单位：m；预览中的尺寸标注为 mm。', 'muted'),
-    partsHost,
-    partsError,
-  )
+  const partsUnitNote = kit.note('defs-params-unit', '输入单位：m；预览中的尺寸标注为 mm。', 'muted')
+  partsUnitNote.hidden = solidMode || cableMode
+  partsCard.body.append(partsUnitNote, partsHost, partsError)
   const previewCard = kit.card({ title: '特性', className: 'defs-group' })
   previewCard.body.append(outlineBox, previewBox)
 
@@ -1393,6 +1393,7 @@ export function openSectionDialog(api, options = {}) {
     cableMode ? cableAreaField.element : null,
     importButton.element,
     importArea,
+    topError,
     usageText,
   )
   formColumns.append(formMain, formAside)
@@ -1525,6 +1526,12 @@ export function openSectionDialog(api, options = {}) {
     paintFieldErrors(elements, validation.errors)
     partsError.textContent =
       validation.errors.find((error) => String(error.field).startsWith('parts'))?.message ?? ''
+    const topSectionError = validation.errors.find((error) => {
+      const field = String(error.field ?? '')
+      return !field.startsWith('parts') && !field.startsWith('section-composite')
+    })
+    topError.hidden = topSectionError === undefined
+    topError.textContent = topSectionError?.message ?? ''
 
     const template = templateOf(draft.template, 'frame')
     const compositeMode = !solidMode && !surfaceMode && !cableMode && template?.kind === 'composite'

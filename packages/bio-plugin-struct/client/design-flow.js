@@ -284,7 +284,10 @@ export function renderDesignFlow(container, flow, options = {}) {
       badge.setAttribute('x', String(entry.x + entry.width - 12))
       badge.setAttribute('y', String(entry.y + entry.height - 8))
       badge.setAttribute('text-anchor', 'end')
-      badge.textContent = node.status === 'pass' && typeof node.dc === 'number' ? `${statusText} D/C ${node.dc.toFixed(3)}` : statusText
+      badge.textContent =
+        (node.status === 'pass' || node.status === 'fail') && typeof node.dc === 'number'
+          ? `${statusText} D/C ${node.dc.toFixed(3)}`
+          : statusText
       group.append(badge)
     }
 

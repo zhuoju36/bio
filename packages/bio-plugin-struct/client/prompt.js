@@ -235,6 +235,7 @@ export function createPromptBar(host) {
       if (dialogs.some((dialog) => dialog?.style?.display !== 'none')) return
     }
     if (typeof currentCancel !== 'function') return
+    event.stopPropagation?.()
     try {
       currentCancel()
     } catch (error) {

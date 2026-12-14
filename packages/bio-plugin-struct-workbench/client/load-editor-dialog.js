@@ -495,7 +495,7 @@ export function unitOf(type) {
   if (type === 'line') return 'kN/m'
   if (type === 'surface') return 'kN/m²'
   if (type === 'face-pressure') return 'kN/m²'
-  if (type === 'temperature') return 'K'
+  if (type === 'temperature') return '°C'
   if (type === 'strain') return '—'
   if (type === 'displacement') return 'm'
   return 'kN'
@@ -3343,19 +3343,19 @@ export function openLoadEditorDialog(api, options = {}) {
   const dtUniformRow = kit.field({
     label: t('workbench.loads.field.dt-uniform'),
     control: dtUniformInput,
-    unit: 'K',
+    unit: '°C',
     className: 'load-dt-uniform-row',
   })
   const dtGradientRow = kit.field({
     label: t('workbench.loads.field.dt-gradient'),
     control: dtGradientInput,
-    unit: 'K',
+    unit: '°C',
     className: 'load-dt-gradient-row',
   })
   const alphaRow = kit.field({
     label: t('workbench.loads.field.alpha'),
     control: alphaInput,
-    unit: '1/K',
+    unit: '1/℃',
     className: 'load-alpha-row',
   })
   const temperatureNote = kit.note(
@@ -4363,7 +4363,6 @@ export function openPatternDialog(api, options = {}) {
   const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll load-pattern-root')
   layout.append(listPane, root)
   handle.body.append(layout)
-  handle.focusInitial?.()
 
   const nameInput = textInput(doc, 'load-pattern-name', draft.name)
   const kindSelect = select(doc, 'load-pattern-kind', LOAD_CASE_KIND_OPTIONS, draft.kind)
@@ -4384,6 +4383,7 @@ export function openPatternDialog(api, options = {}) {
     note,
     errorLine,
   )
+  handle.focusInitial?.()
   const footerError = el(doc, 'span', 'load-footer-error load-pattern-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
   const deleteButton = el(doc, 'button', 'load-pattern-delete', t('workbench.loads.delete-pattern'))
@@ -4481,7 +4481,9 @@ export function openPatternDialog(api, options = {}) {
       className: 'load-pattern-new',
       size: 'sm',
       variant: 'secondary',
-      onClick: () => startNew(),
+      onClick: () => {
+        void startNew()
+      },
     })
     header.append(newButton.element)
     listHost.append(header)
@@ -4512,7 +4514,14 @@ export function openPatternDialog(api, options = {}) {
     }
   }
 
-  function startNew() {
+  async function startNew() {
+    if (
+      dirty &&
+      confirm !== undefined &&
+      (await confirm('当前样式的修改还没保存，新建会丢失。继续？')) !== true
+    ) {
+      return
+    }
     editingId = null
     draft = blankPatternDraft()
     dirty = false
@@ -4523,7 +4532,13 @@ export function openPatternDialog(api, options = {}) {
   }
 
   async function selectPattern(id) {
-    if (dirty && !(await confirm('当前样式的修改还没保存，切换会丢失。继续？'))) return
+    if (
+      dirty &&
+      confirm !== undefined &&
+      !(await confirm('当前样式的修改还没保存，切换会丢失。继续？'))
+    ) {
+      return
+    }
     const pattern = patterns.find((item) => item.id === id)
     if (pattern === undefined) return
     editingId = pattern.id
@@ -4886,7 +4901,7 @@ function openReferenceDialog(api, options) {
   deleteButton.style.color = '#ff9d9d'
   const cancelButton = el(doc, 'button', 'load-ref-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
-  const saveButton = el(doc, 'button', 'load-ref-save is-primary', t('workbench.file.save'))
+  const saveButton = el(doc, 'button', 'load-ref-save is-primary', t('dialog.ok'))
   saveButton.type = 'button'
   handle.footer.append(footerError, deleteButton, cancelButton, saveButton)
 
@@ -4917,7 +4932,7 @@ function openReferenceDialog(api, options) {
     errorLine.textContent = errors[0]?.message ?? ''
     saveButton.disabled = saving || errors.length > 0
     deleteButton.disabled = saving || editingId === null
-    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('workbench.file.save')
+    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
   }
   nameInput.addEventListener('input', () => refresh())
   kindSelect?.addEventListener('change', () => refresh())

@@ -16,7 +16,7 @@
  */
 
 import { t } from './i18n.js'
-import { SNAP_GEOMETRY_KINDS, SNAP_RADIUS_PRESETS } from './snap-source.js'
+import { SNAP_GEOMETRY_KINDS, SNAP_GRID_SPACINGS, SNAP_RADIUS_PRESETS } from './snap-source.js'
 
 /** 状态项 id（稳定，注册表用）。 */
 export const SNAP_STATUS_ID = 'struct.snap.status'
@@ -102,6 +102,7 @@ export function snapMenuSnapshot(store) {
   return {
     enabled: store?.snapEnabled === true,
     grid: store?.snapGrid === true,
+    gridSpacing: typeof store?.snapGridSpacing === 'number' ? store.snapGridSpacing : 1,
     radius: typeof store?.snapRadius === 'number' ? store.snapRadius : 10,
     kinds: SNAP_GEOMETRY_KINDS.filter((kind) => kinds.includes(kind)),
   }
@@ -158,6 +159,8 @@ export function createSnapStatusItem({ store, api = null } = {}) {
     }
     const select = menu.querySelector('[data-snap-radius]')
     if (select !== null) select.value = String(state.radius)
+    const spacingSelect = menu.querySelector('[data-snap-grid-spacing]')
+    if (spacingSelect !== null) spacingSelect.value = String(state.gridSpacing)
   }
 
   const buildMenu = (doc) => {
@@ -193,7 +196,24 @@ export function createSnapStatusItem({ store, api = null } = {}) {
     })
     row(t('struct.model.snap.grid'), grid)
 
-    box.append(element(doc, 'div', '', ''))
+    const spacingRow = element(doc, 'label', `${MENU_ROW_CLASS} bio-snap-menu-radius`)
+    const spacingLabel = element(doc, 'span', '', t('struct.settings.snapGridSpacing'))
+    const spacingSelect = doc.createElement('select')
+    spacingSelect.setAttribute('data-snap-grid-spacing', '')
+    spacingSelect.className = 'bio-snap-menu-select'
+    for (const value of SNAP_GRID_SPACINGS) {
+      const option = doc.createElement('option')
+      option.value = String(value)
+      option.textContent = `${String(value)} m`
+      spacingSelect.append(option)
+    }
+    spacingSelect.addEventListener('change', () => {
+      store.setSnapGridSpacing?.(Number(spacingSelect.value))
+      applyStore()
+    })
+    spacingRow.append(spacingLabel, spacingSelect)
+    box.append(spacingRow)
+
     box.append(element(doc, 'div', 'bio-snap-menu-kinds-title', t('struct.model.snap.kinds')))
     for (const kind of SNAP_GEOMETRY_KINDS) {
       const input = doc.createElement('input')
@@ -214,7 +234,7 @@ export function createSnapStatusItem({ store, api = null } = {}) {
     select.className = 'bio-snap-menu-select'
     const presets = SNAP_RADIUS_PRESETS.includes(store.snapRadius)
       ? [...SNAP_RADIUS_PRESETS]
-      : [...SNAP_RADIUS_PRESETS, store.snapRadius]
+      : [...SNAP_RADIUS_PRESETS, store.snapRadius].sort((left, right) => left - right)
     for (const value of presets) {
       const option = doc.createElement('option')
       option.value = String(value)
@@ -258,10 +278,12 @@ export function createSnapStatusItem({ store, api = null } = {}) {
       close()
     }
     const onResize = () => close()
+    const unsubscribeStore = typeof store.subscribe === 'function' ? store.subscribe(() => applyStore()) : null
     doc.addEventListener('pointerdown', onPointerDown, true)
     doc.addEventListener('keydown', onKeyDown, true)
     doc.defaultView?.addEventListener?.('resize', onResize)
     cleanup = () => {
+      unsubscribeStore?.()
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('keydown', onKeyDown, true)
       doc.defaultView?.removeEventListener?.('resize', onResize)

@@ -132,7 +132,10 @@ export function createConcreteResultsView(api) {
   let draft = emptyFilters()
   let applied = emptyFilters()
   let queried = false
+  let systemAttempted = false
   let loading = false
+  let pendingQuery = null
+  let lastView = null
   let lastQuery = null
   let systemQuery = null
   let error = ''
@@ -187,13 +190,23 @@ export function createConcreteResultsView(api) {
   }
 
   const runQuery = async (offset = 0) => {
-    if (disposed || loading) return
+    if (disposed) return
+    if (loading) {
+      pendingQuery = { offset }
+      return
+    }
+    const targetView = currentView()
+    if (targetView !== 'system' && lastView !== targetView) {
+      lastQuery = null
+      lastView = targetView
+    }
     loading = true
     error = ''
+    if (targetView === 'system') systemAttempted = true
     render()
     try {
       const requested = requestOf(applied)
-      if (currentView() === 'system') {
+      if (targetView === 'system') {
         const response = await concreteApi.query({ ...requested, offset: 0, limit: PAGE_SIZE })
         systemQuery = response.query ?? null
       } else {
@@ -201,11 +214,18 @@ export function createConcreteResultsView(api) {
         lastQuery = response.query ?? null
       }
     } catch (failure) {
-      lastQuery = null
+      if (targetView === 'system') systemQuery = null
+      else lastQuery = null
       error = failure instanceof Error ? failure.message : String(failure)
     } finally {
       loading = false
-      render()
+      const next = pendingQuery
+      pendingQuery = null
+      if (next !== null && !disposed) {
+        void runQuery(next.offset)
+      } else {
+        render()
+      }
     }
   }
 
@@ -235,9 +255,8 @@ export function createConcreteResultsView(api) {
         if (tab === id) return
         tab = id
         if (tab === 'system') {
-          if (systemQuery === null) {
+          if (systemQuery === null && !systemAttempted) {
             applied = { ...draft }
-            queried = true
             void runQuery(0)
             return
           }
@@ -259,7 +278,6 @@ export function createConcreteResultsView(api) {
       ['selected', `当前选中构件（${selectionMembers().length}）`],
     ], draft.memberScope, (value) => {
       draft = { ...draft, memberScope: value }
-      render()
     })
     const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
       draft = { ...draft, material: value }
@@ -305,10 +323,10 @@ export function createConcreteResultsView(api) {
     clear.addEventListener('click', () => {
       draft = emptyFilters()
       applied = emptyFilters()
-      queried = false
-      lastQuery = null
       systemQuery = null
-      render()
+      systemAttempted = false
+      if (queried) void runQuery(0)
+      else render()
     })
     toolbar.append(
       labeled('构件范围', scope),
@@ -524,6 +542,7 @@ export function createConcreteResultsView(api) {
       virtualize: true,
       rowHeight: 26,
       fallbackViewportHeight: 360,
+      onRowClick: (row) => openMemberDetailDialog(api, row.memberId),
       doc: root.ownerDocument,
     })
     activeTable.element.classList.add('bio-concrete-fill-table')
@@ -597,9 +616,15 @@ export function createConcreteResultsView(api) {
 
   const renderSystem = () => {
     if (systemQuery === null) {
+      const retry = el('button', { class: 'bio-concrete-btn', type: 'button', text: '重试' })
+      retry.addEventListener('click', () => {
+        applied = { ...draft }
+        void runQuery(0)
+      })
       body.append(
         el('div', { class: 'bio-concrete-empty' }, [
-          el('div', { text: loading ? '读取中…' : '切换页签后载入体系/限制信息。' }),
+          el('div', { text: loading ? '读取中…' : error !== '' ? '体系/限制信息读取失败，请重试。' : '切换页签后载入体系/限制信息。' }),
+          ...(loading ? [] : [retry]),
         ]),
       )
       return
@@ -646,8 +671,7 @@ export function createConcreteResultsView(api) {
     body.replaceChildren()
     if (error !== '') body.append(el('div', { class: 'bio-concrete-error', text: error }))
     if (tab === 'system') {
-      if (systemQuery === null && !loading && !queried) {
-        queried = true
+      if (systemQuery === null && !loading && !systemAttempted) {
         applied = { ...draft }
         void runQuery(0)
       }
@@ -671,7 +695,11 @@ export function createConcreteResultsView(api) {
   })
   window.addEventListener(CONCRETE_CHANGED_EVENT, onChanged)
   window.addEventListener('bio:struct-solved', onChanged)
+  window.addEventListener('bio:struct-set-case', onChanged)
   window.addEventListener('bio:struct-results-cleared', onChanged)
+  window.addEventListener('bio:document-replaced', onChanged)
+  window.addEventListener('bio:document-opened', onChanged)
+  window.addEventListener('bio:struct-workbench-opened', onChanged)
   render()
   void loadMeta()
 
@@ -683,13 +711,12 @@ export function createConcreteResultsView(api) {
     setTab(next) {
       if (!CONCRETE_RESULT_TABS.includes(next) || next === tab) return false
       tab = next
-      if (tab === 'system' && systemQuery === null) {
-        queried = true
+      if (tab === 'system' && systemQuery === null && !systemAttempted) {
         applied = { ...draft }
         void runQuery(0)
         return true
       }
-      if (queried) void runQuery(0)
+      if (tab !== 'system' && queried) void runQuery(0)
       else render()
       return true
     },
@@ -701,7 +728,11 @@ export function createConcreteResultsView(api) {
       destroyActiveTable()
       window.removeEventListener(CONCRETE_CHANGED_EVENT, onChanged)
       window.removeEventListener('bio:struct-solved', onChanged)
+      window.removeEventListener('bio:struct-set-case', onChanged)
       window.removeEventListener('bio:struct-results-cleared', onChanged)
+      window.removeEventListener('bio:document-replaced', onChanged)
+      window.removeEventListener('bio:document-opened', onChanged)
+      window.removeEventListener('bio:struct-workbench-opened', onChanged)
       root.remove()
     },
   }
@@ -734,6 +765,23 @@ export async function openMemberDetailDialog(api, memberId) {
 
   content.append(el('div', { class: 'bio-concrete-note', text: `#${memberId} · ${detail.documentName}` }))
 
+  const governingHost = el('div')
+  const renderGoverningSummary = () => {
+    governingHost.replaceChildren()
+    if (governing === null) return
+    governingHost.append(
+      el('div', { class: 'bio-concrete-detail-grid' }, [
+        kv('控制站', `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}（ratio ${formatNumber(governing.ratio, 3)}）`),
+        kv('控制组合', governing.combination),
+        kv('控制判据', governing.checkLabel),
+        kv('条文', governing.provision),
+        kv('D/C', formatDc(governing.dc)),
+        kv('地震 / γRE', `${governing.seismic === true ? '是' : '否'} / ${formatNumber(governing.gammaRE, 2)}`),
+        kv('需求 demand', displayValue(governing.demand)),
+        kv('能力 capacity', displayValue(governing.capacity)),
+      ]),
+    )
+  }
   const governing = member === null ? null : member.governing
   if (detail.resultReady !== true) {
     content.append(
@@ -748,18 +796,8 @@ export async function openMemberDetailDialog(api, memberId) {
     if (governing === null) {
       content.append(el('div', { class: 'bio-concrete-note', text: '该构件没有可用判据（数据不足），无法给出 D/C 与计算步骤。' }))
     } else {
-      content.append(
-        el('div', { class: 'bio-concrete-detail-grid' }, [
-          kv('控制站', `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}（ratio ${formatNumber(governing.ratio, 3)}）`),
-          kv('控制组合', governing.combination),
-          kv('控制判据', governing.checkLabel),
-          kv('条文', governing.provision),
-          kv('D/C', formatDc(governing.dc)),
-          kv('地震 / γRE', `${governing.seismic === true ? '是' : '否'} / ${formatNumber(governing.gammaRE, 2)}`),
-          kv('需求 demand', displayValue(governing.demand)),
-          kv('能力 capacity', displayValue(governing.capacity)),
-        ]),
-      )
+      renderGoverningSummary()
+      content.append(governingHost)
     }
   }
 
@@ -832,14 +870,14 @@ export async function openMemberDetailDialog(api, memberId) {
         ['h0', `${formatNumber(member.h0, 3)} m`],
         ['as / 保护层', `${formatNumber(member.asMm * 1000, 0)} mm / ${formatNumber(member.coverMm, 0)} mm`],
         ['混凝土', member.concreteGrade],
-        ['fc / ft', `${formatNumber(member.fc / 1e6, 2)} / ${formatNumber(member.ft / 1e6, 2)} MPa`],
-        ['纵筋', `${member.longitudinalGrade}（fy ${formatNumber(member.fy / 1e6, 0)} MPa）`],
-        ['箍筋', `${member.stirrupGrade}（fyv ${formatNumber(member.fyv / 1e6, 0)} MPa）`],
+        ['fc / ft', `${formatNumber(member.fc * stressFactor(), 2)} / ${formatNumber(member.ft * stressFactor(), 2)} ${stressUnit()}`],
+        ['纵筋', `${member.longitudinalGrade}（fy ${formatNumber(member.fy * stressFactor(), 0)} ${stressUnit()}）`],
+        ['箍筋', `${member.stirrupGrade}（fyv ${formatNumber(member.fyv * stressFactor(), 0)} ${stressUnit()}）`],
         ['抗震等级', member.seismicGrade],
         ['ρmin / ρmax', `${formatNumber(member.rhoMin, 3)} / ${formatNumber(member.rhoMax, 3)} %`],
         ['推荐纵筋', member.longitudinalBars?.note ?? '—'],
         ['推荐箍筋', member.stirrups?.note ?? '—'],
-        ['长度', `${formatNumber(detail.memberSummary?.length, 3)} m`],
+        ['长度', `${formatNumber(lengthValue(detail.memberSummary?.length), 3)} ${lengthUnit()}`],
       ]
       for (const [label, value] of pairs) {
         info.append(el('div', { class: 'bio-concrete-detail-kv' }, [el('span', { text: label }), el('span', { text: String(value) })]))
@@ -865,7 +903,7 @@ export async function openMemberDetailDialog(api, memberId) {
         kv('类型', summary.kind),
         kv('文档截面', summary.sectionName ?? '—'),
         kv('材料', summary.materialName ?? '—'),
-        kv('长度', `${formatNumber(summary.length, 3)} m`),
+        kv('长度', `${formatNumber(lengthValue(summary.length), 3)} ${lengthUnit()}`),
         kv('b / h', `${formatNumber(design?.b, 3)} / ${formatNumber(design?.h, 3)} m`),
         kv('as / 保护层', `${formatNumber(design?.asMm, 0)} mm / ${formatNumber(design?.coverMm, 0)} mm`),
         kv('设计组', design?.groupName ?? '—'),
@@ -951,7 +989,8 @@ export async function openMemberDetailDialog(api, memberId) {
   const checkUnitText = (unit) => {
     if (unit === 'N') return forceUnit()
     if (unit === 'Pa') return stressUnit()
-    if (unit === 'mm²' || unit === 'm²/m' || unit === '%') return unit
+    if (unit === 'm²/m') return 'mm²/m'
+    if (unit === 'mm²' || unit === '%') return unit
     if (unit === '1' || unit === '-' || unit === '' || unit === null || unit === undefined) return '—'
     return unit
   }
@@ -960,6 +999,7 @@ export async function openMemberDetailDialog(api, memberId) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return displayValue(value)
     if (unit === 'N') return formatNumber(value * forceFactor(), 3)
     if (unit === 'Pa') return formatNumber(value * stressFactor(), 4)
+    if (unit === 'm²/m') return formatNumber(value * 1e6, 1)
     return formatNumber(value, 4)
   }
 
@@ -1045,15 +1085,16 @@ export async function openMemberDetailDialog(api, memberId) {
   const showFlowNode = (node) => {
     const status = node.status === 'pass' ? '通过' : node.status === 'fail' ? '失败' : node.status === 'skipped' ? '跳过' : node.status === 'not-run' ? '未走' : node.status === 'not-applicable' ? '不适用' : '—'
     const lines = [`${node.label}（${status}）`]
-    if (node.condition !== null) lines.push(`条件：${node.condition}`)
-    if (node.provision !== null) lines.push(`条文：${node.provision}`)
+    if (typeof node.condition === 'string' && node.condition !== '') lines.push(`条件：${node.condition}`)
+    if (typeof node.provision === 'string' && node.provision !== '') lines.push(`条文：${node.provision}`)
     if (typeof node.dc === 'number') lines.push(`D/C：${formatDc(node.dc)}`)
-    if (node.reason !== null) lines.push(`原因：${node.reason}`)
-    if (node.summary !== null) lines.push(node.summary)
+    if (typeof node.reason === 'string' && node.reason !== '') lines.push(`原因：${node.reason}`)
+    if (typeof node.summary === 'string' && node.summary !== '') lines.push(node.summary)
     flowSummary.textContent = lines.join(' · ')
   }
 
   const renderDetailTab = () => {
+    renderGoverningSummary()
     if (flowHandle !== null) {
       flowHandle.destroy?.()
       flowHandle = null
