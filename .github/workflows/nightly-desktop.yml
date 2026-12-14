@@ -72,10 +72,12 @@ jobs:
         run: |
           set -euo pipefail
           set -o pipefail
-          npm --prefix packages/bio-desktop/packager-tmp exec -- electron-builder \
-            --config packages/bio-desktop/electron-builder.yml \
+          cd packages/bio-desktop
+          node ./packager-tmp/node_modules/electron-builder/cli.js \
+            --projectDir "$(pwd)" \
+            --config "$(pwd)/electron-builder.yml" \
             --publish never \
-            -c.electronVersion="${ELECTRON_VER}" 2>&1 | tee nightly-desktop-build.log
+            -c.electronVersion="${ELECTRON_VER}" 2>&1 | tee ../../nightly-desktop-build.log
 
       - name: Upload build log on failure
         if: failure()
