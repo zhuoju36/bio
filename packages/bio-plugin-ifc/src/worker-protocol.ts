@@ -110,6 +110,48 @@ export interface WorkerPropertiesResult {
   readonly indexReady: boolean
 }
 
+/** 属性目录条目：某属性集/属性名在当前模型里的覆盖构件数。 */
+export interface WorkerPropertyCatalogEntry {
+  readonly propertySet: string
+  readonly propertyName: string
+  /** 至少含该属性名的构件数（含空值；用于告诉用户这条属性覆盖多广）。 */
+  readonly elementCount: number
+}
+
+/**
+ * 属性目录结果（按属性着色选属性用）。
+ *
+ * 只返回**不同的**属性集/属性名及覆盖计数，不回传每个构件的完整属性集；
+ * 这样打开对话框时不会把整模型属性塞进浏览器。
+ */
+export interface WorkerPropertyCatalogResult {
+  readonly entries: readonly WorkerPropertyCatalogEntry[]
+  readonly totalElements: number
+  readonly elapsedMs: number
+  readonly indexReady: boolean
+}
+
+/**
+ * 一页属性值：每个构件带该 `(属性集, 属性名)` 的所有原始值。
+ *
+ * 值是 worker 已按既有属性面板口径格式化过的字符串（可选带单位）；一个
+ * 构件出现多个值时原样返回数组，客户端据此应用"值不唯一"策略。缺失属性也
+ * 会有条目（`values: []`），客户端不需要再猜哪些构件没返回。
+ */
+export interface WorkerPropertyValueEntry {
+  readonly elementId: string
+  readonly values: readonly string[]
+}
+
+export interface WorkerPropertyValuesResult {
+  readonly total: number
+  readonly offset: number
+  readonly limit: number
+  readonly entries: readonly WorkerPropertyValueEntry[]
+  readonly elapsedMs: number
+  readonly indexReady: boolean
+}
+
 export interface WorkerStatusResult {
   readonly status: IfcGeometryStatus
   /** 后台流是否已结束（= `status.complete`，单独给出便于日志/网关判断）。 */
@@ -159,6 +201,15 @@ export type WorkerRequest =
     }
   | { readonly id: number; readonly type: 'close' }
   | { readonly id: number; readonly type: 'properties'; readonly elementId: string }
+  | { readonly id: number; readonly type: 'property-catalog' }
+  | {
+      readonly id: number
+      readonly type: 'property-values'
+      readonly propertySet: string
+      readonly propertyName: string
+      readonly offset: number
+      readonly limit: number
+    }
   | {
       readonly id: number
       readonly type: 'geometry'
@@ -238,12 +289,31 @@ export type WorkerResponse =
       readonly ok: true
       readonly result: WorkerPropertiesResult
     }
+  | {
+      readonly id: number
+      readonly type: 'property-catalog'
+      readonly ok: true
+      readonly result: WorkerPropertyCatalogResult
+    }
+  | {
+      readonly id: number
+      readonly type: 'property-values'
+      readonly ok: true
+      readonly result: WorkerPropertyValuesResult
+    }
   | { readonly id: number; readonly type: 'geometry'; readonly ok: true; readonly result: WorkerGeometryPage }
   | { readonly id: number; readonly type: 'status'; readonly ok: true; readonly result: WorkerStatusResult }
   | { readonly id: number; readonly type: 'close'; readonly ok: true; readonly result: WorkerCloseResult }
   | {
       readonly id: number
-      readonly type: 'open' | 'properties' | 'geometry' | 'status' | 'close'
+      readonly type:
+        | 'open'
+        | 'properties'
+        | 'property-catalog'
+        | 'property-values'
+        | 'geometry'
+        | 'status'
+        | 'close'
       readonly ok: false
       readonly error: WorkerErrorPayload
     }

@@ -31,6 +31,8 @@
 import {
   buildSpatialIndex,
   defaultCollapsedIds,
+  normalizePropertyColorRule,
+  propertyColorForValues,
   visibleElementIds,
 } from './logic.js'
 
@@ -42,6 +44,23 @@ import {
  * （`bio-plugin-ifc/src/http.ts` 的 `limit` 上限），所以两条路径共用一个值。
  */
 export const GEOMETRY_PAGE_LIMIT = 512
+
+/**
+ * 按属性着色每次请求的属性值页大小。
+ *
+ * 宿主 `/api/ifc/property-values` 的上限是 1000；取 500 让单次响应更小，
+ * 24k 构件约 48 次顺序请求，既不会把整模型属性塞进内存，也不会退化成上万次
+ * 逐构件请求。
+ */
+export const PROPERTY_VALUES_PAGE_LIMIT = 500
+
+/**
+ * 按属性着色的构件数上限（硬边界）。
+ *
+ * 着色必须给每个构件保留一份颜色映射；超过上限时明确报错并保持原来的着色，
+ * 而不是无限拉取后把浏览器内存拖垮。24k 构件的 148 MB 模型远低于这个值。
+ */
+export const MAX_PROPERTY_COLOR_ELEMENTS = 100_000
 
 /** v2 空页但 pending 时的重试次数上限：服务端还在三角化时不要空转请求。 */
 const PENDING_EMPTY_RETRIES = 3
@@ -92,6 +111,18 @@ export function createInitialState() {
     propertySets: [],
     propertiesLoading: false,
     propertiesError: null,
+    /** 按属性着色可选属性目录（distinct 属性集/属性名 + 覆盖数）。 */
+    propertyCatalog: null,
+    propertyCatalogLoading: false,
+    propertyCatalogError: null,
+    /**
+     * 当前按属性着色状态；null = 默认按 IFC 类型着色。
+     * 形状 `{propertySet, propertyName, colors: Map<elementId, [r,g,b]>, counts}`。
+     * `colors` 只在客户端保存每个构件的最终颜色，不保留原始属性值。
+     */
+    colorByProperty: null,
+    colorByPropertyLoading: false,
+    colorByPropertyError: null,
     hiddenStoreys: new Set(),
     /**
      * 逐构件隐藏（「隐藏选中」）。楼层过滤/隔离是"范围"状态，这个是
@@ -132,6 +163,12 @@ export function createBimStore(options = {}) {
   let state = createInitialState()
   /** attach/detach 的序号：迟到的旧响应不得覆盖新状态。 */
   let openSeq = 0
+  /** 属性目录请求序号：attach/detach 或重试后，迟到的旧目录不再写入。 */
+  let catalogSeq = 0
+  /** 属性着色请求序号：新的应用/清除会取消在途的属性值分页。 */
+  let colorSeq = 0
+  /** 同一条链接的目录请求去重（对话框链接切换/重复打开不重复请求）。 */
+  let catalogPromise = null
   function getState() {
     return state
   }
@@ -195,6 +232,9 @@ export function createBimStore(options = {}) {
       return null
     }
     const seq = ++openSeq
+    catalogSeq += 1
+    colorSeq += 1
+    catalogPromise = null
     set({
       status: 'opening',
       error: null,
@@ -236,6 +276,12 @@ export function createBimStore(options = {}) {
       propertySets: [],
       propertiesLoading: false,
       propertiesError: null,
+      propertyCatalog: null,
+      propertyCatalogLoading: false,
+      propertyCatalogError: null,
+      colorByProperty: null,
+      colorByPropertyLoading: false,
+      colorByPropertyError: null,
       hiddenStoreys: new Set(),
       hiddenElements: new Set(),
       soloStoreyId: null,
@@ -267,6 +313,9 @@ export function createBimStore(options = {}) {
   /** 丢弃本地状态（宿主会话已由项目 store 的 DELETE 关闭）。 */
   function detach() {
     openSeq += 1
+    catalogSeq += 1
+    colorSeq += 1
+    catalogPromise = null
     const next = createInitialState()
     next.revision = state.revision + 1
     state = next
@@ -486,6 +535,278 @@ export function createBimStore(options = {}) {
       set({ propertiesLoading: false, propertiesError: info })
       notify(`读取构件属性失败：${info.message}`, 'error')
     }
+  }
+
+  /**
+   * 读取并缓存属性目录（按属性着色的属性集/属性名选择器数据源）。
+   *
+   * 目录只包含 distinct 的 `(属性集, 属性名)` + 覆盖构件数，不含逐构件属性；
+   * 同一链接会话内只请求一次。并发调用复用同一个在途请求，attach/detach
+   * 会递增序号使迟到响应作废。
+   *
+   * @returns {Promise<{entries: Array<{propertySet:string,propertyName:string,elementCount:number}>,
+   *   totalElements:number, indexReady:boolean, elapsedMs:number|null}>}
+   */
+  async function loadPropertyCatalog() {
+    if (state.propertyCatalog !== null) return state.propertyCatalog
+    if (typeof client.propertyCatalog !== 'function') {
+      const message = '当前宿主不支持按属性着色（缺少属性目录接口）。'
+      const error = { code: 'property-catalog-unavailable', message }
+      set({ propertyCatalogLoading: false, propertyCatalogError: error })
+      throw Object.assign(new Error(message), { code: error.code })
+    }
+    if (catalogPromise !== null) return catalogPromise
+    const seq = catalogSeq
+    set({ propertyCatalogLoading: true, propertyCatalogError: null })
+    const request = (async () => {
+      try {
+        const payload = await client.propertyCatalog()
+        if (seq !== catalogSeq) {
+          throw Object.assign(new Error('IFC 链接会话已经切换。'), {
+            code: 'property-catalog-superseded',
+          })
+        }
+        if (!Array.isArray(payload?.entries)) {
+          throw Object.assign(new Error('服务端返回的属性目录格式不正确。'), {
+            code: 'property-catalog-invalid',
+          })
+        }
+        const entries = []
+        for (const item of payload.entries) {
+          if (item === null || typeof item !== 'object') continue
+          if (typeof item.propertySet !== 'string' || item.propertySet === '') continue
+          if (typeof item.propertyName !== 'string' || item.propertyName === '') continue
+          const count = Number.isFinite(item.elementCount)
+            ? Math.max(0, Math.trunc(item.elementCount))
+            : 0
+          entries.push({
+            propertySet: item.propertySet,
+            propertyName: item.propertyName,
+            elementCount: count,
+          })
+        }
+        const catalog = {
+          entries,
+          totalElements: Number.isFinite(payload.totalElements)
+            ? Math.max(0, Math.trunc(payload.totalElements))
+            : 0,
+          indexReady: payload.indexReady === true,
+          elapsedMs: Number.isFinite(payload.elapsedMs) ? payload.elapsedMs : null,
+        }
+        set({ propertyCatalog: catalog, propertyCatalogLoading: false, propertyCatalogError: null })
+        return catalog
+      } catch (error) {
+        const info = errorOf(error)
+        if (seq === catalogSeq) {
+          set({ propertyCatalogLoading: false, propertyCatalogError: info })
+        }
+        throw error instanceof Error ? error : Object.assign(new Error(info.message), { code: info.code })
+      }
+    })()
+    catalogPromise = request
+    try {
+      return await request
+    } finally {
+      if (catalogPromise === request) catalogPromise = null
+    }
+  }
+
+  /**
+   * 按属性着色（`(属性集, 属性名)`）并拉取全模型该属性的值。
+   *
+   * 读取策略：
+   *  - 先按 `PROPERTY_VALUES_PAGE_LIMIT` 顺序翻页（服务端单页上限 1000）；
+   *  - 每个构件立即用纯逻辑 `propertyColorForValues()` 归并成**一个颜色**，
+   *    原始属性字符串用完即丢；状态只保留颜色映射与计数，内存与构件数同阶；
+   *  - 超过 `MAX_PROPERTY_COLOR_ELEMENTS` 直接拒绝，不开始无界拉取；
+   *  - 失败/取消时保留上一次成功着色，只有完整成功才替换。
+   *
+   * 缺失/空值用中性色，值不唯一用警示色并计数——规则在 `logic.js` 里，M3
+   * 的 `bim.color_by_property` 工具与 UI 共用同一份实现。
+   *
+   * @param {{propertySet:string, propertyName:string}} rule
+   * @returns {Promise<{ok:true, rule:{propertySet:string,propertyName:string},
+   *   counts:object, linkId:string|null}|{ok:false, error:{code:string,message:string}}>}
+   */
+  async function applyPropertyColor(rule) {
+    const normalized = normalizePropertyColorRule(rule)
+    if (normalized === null) {
+      const error = {
+        code: 'property-color-rule-invalid',
+        message: '按属性着色需要同时选择属性集与属性名。',
+      }
+      set({ colorByPropertyError: error })
+      return { ok: false, error }
+    }
+    if (typeof client.propertyValues !== 'function') {
+      const error = {
+        code: 'property-values-unavailable',
+        message: '当前宿主不支持按属性着色（缺少批量属性值接口）。',
+      }
+      set({ colorByPropertyError: error })
+      return { ok: false, error }
+    }
+    // 目录若已知道模型构件数，先做上限判断，连第一页属性值都不用发。
+    if (
+      state.propertyCatalog !== null &&
+      state.propertyCatalog.totalElements > MAX_PROPERTY_COLOR_ELEMENTS
+    ) {
+      const error = {
+        code: 'property-colors-too-many-elements',
+        message:
+          `模型有 ${state.propertyCatalog.totalElements} 个构件，超过按属性着色上限 ` +
+          `${MAX_PROPERTY_COLOR_ELEMENTS} 个；请先过滤/裁剪模型，或改用按类型着色。`,
+      }
+      set({ colorByPropertyError: error })
+      return { ok: false, error }
+    }
+    const seq = ++colorSeq
+    set({ colorByPropertyLoading: true, colorByPropertyError: null })
+    try {
+      const colors = new Map()
+      const counts = { total: 0, value: 0, missing: 0, empty: 0, conflict: 0 }
+      let offset = 0
+      let total = null
+      let seen = 0
+      let firstPage = null
+      let guard = 0
+      for (;;) {
+        guard += 1
+        if (guard > 10_000) {
+          throw Object.assign(new Error('属性值分页次数超过 10000，已中止。'), {
+            code: 'property-values-pagination-limit',
+          })
+        }
+        const page = await client.propertyValues({
+          propertySet: normalized.propertySet,
+          propertyName: normalized.propertyName,
+          offset,
+          limit: PROPERTY_VALUES_PAGE_LIMIT,
+        })
+        if (seq !== colorSeq) {
+          return {
+            ok: false,
+            error: { code: 'cancelled', message: '按属性着色请求已被新的操作取代。' },
+          }
+        }
+        if (page === null || typeof page !== 'object') {
+          throw Object.assign(new Error('服务端返回的属性值响应格式不正确。'), {
+            code: 'property-values-invalid',
+          })
+        }
+        const pageTotal = Number.isFinite(page.total) ? Math.max(0, Math.trunc(page.total)) : null
+        if (pageTotal === null) {
+          throw Object.assign(new Error('服务端返回的属性值响应缺少 total。'), {
+            code: 'property-values-invalid',
+          })
+        }
+        if (total === null) {
+          total = pageTotal
+          firstPage = page
+          if (total > MAX_PROPERTY_COLOR_ELEMENTS) {
+            throw Object.assign(
+              new Error(
+                `模型有 ${total} 个构件，超过按属性着色上限 ` +
+                  `${MAX_PROPERTY_COLOR_ELEMENTS} 个；请先过滤/裁剪模型，或改用按类型着色。`,
+              ),
+              { code: 'property-colors-too-many-elements' },
+            )
+          }
+          counts.total = total
+        } else if (pageTotal !== total) {
+          throw Object.assign(
+            new Error(`属性值分页的构件总数在读取期间变化（${total} → ${pageTotal}）。`),
+            { code: 'property-values-total-changed' },
+          )
+        }
+        const entries = Array.isArray(page.entries) ? page.entries : []
+        for (const entry of entries) {
+          if (entry === null || typeof entry !== 'object') continue
+          const elementId = typeof entry.elementId === 'string' ? entry.elementId : ''
+          if (elementId === '' || colors.has(elementId)) continue
+          const result = propertyColorForValues(
+            Array.isArray(entry.values) ? entry.values : [],
+          )
+          colors.set(elementId, result.color)
+          counts[result.status] += 1
+          seen += 1
+        }
+        if (total === 0) break
+        const pageOffset =
+          Number.isFinite(page.offset) && page.offset >= 0 ? Math.trunc(page.offset) : offset
+        const pageLimit = Number.isFinite(page.limit) && page.limit > 0
+          ? Math.trunc(page.limit)
+          : 0
+        const step = pageLimit > 0 ? pageLimit : entries.length
+        const nextOffset = pageOffset + step
+        if (step <= 0 || nextOffset <= offset) {
+          throw Object.assign(new Error('属性值分页没有前进，已中止。'), {
+            code: 'property-values-stalled',
+          })
+        }
+        offset = nextOffset
+        if (offset >= total) break
+      }
+      if (total === null) total = 0
+      if (seq !== colorSeq) {
+        return {
+          ok: false,
+          error: { code: 'cancelled', message: '按属性着色请求已被新的操作取代。' },
+        }
+      }
+      const finalCounts = {
+        total,
+        value: counts.value,
+        // 服务端每页都返回缺失条目；若某种原因少返回，未返回的构件按缺失处理
+        //（provider 对颜色映射里没有的构件也用未着色），计数与覆盖保持一致。
+        missing: counts.missing + Math.max(0, total - seen),
+        empty: counts.empty,
+        conflict: counts.conflict,
+      }
+      const mode = {
+        propertySet: normalized.propertySet,
+        propertyName: normalized.propertyName,
+        colors,
+        counts: finalCounts,
+        indexReady: firstPage?.indexReady === true,
+      }
+      set({
+        colorByProperty: mode,
+        colorByPropertyLoading: false,
+        colorByPropertyError: null,
+      })
+      return {
+        ok: true,
+        rule: { propertySet: normalized.propertySet, propertyName: normalized.propertyName },
+        counts: finalCounts,
+        linkId: state.linkId,
+      }
+    } catch (error) {
+      if (seq !== colorSeq) {
+        return {
+          ok: false,
+          error: { code: 'cancelled', message: '按属性着色请求已被新的操作取代。' },
+        }
+      }
+      const info = errorOf(error)
+      set({ colorByPropertyLoading: false, colorByPropertyError: info })
+      return { ok: false, error: info }
+    }
+  }
+
+  /**
+   * 清除按属性着色（恢复默认按 IFC 类型着色），并取消在途的属性值读取。
+   *
+   * @returns {boolean} 之前是否有按属性着色规则/在途请求
+   */
+  function clearPropertyColor() {
+    const changed =
+      state.colorByProperty !== null ||
+      state.colorByPropertyLoading ||
+      state.colorByPropertyError !== null
+    colorSeq += 1
+    set({ colorByProperty: null, colorByPropertyLoading: false, colorByPropertyError: null })
+    return changed
   }
 
   /** 单选（替换整组）：树里单击、点选视口构件都走这里。 */
@@ -747,6 +1068,10 @@ export function createBimStore(options = {}) {
     selectElement,
     selectElements,
     clearSelection,
+    loadPropertyCatalog,
+    applyPropertyColor,
+    clearPropertyColor,
+    getPropertyColor: () => state.colorByProperty,
     getVisibleIds,
     selectAllVisible,
     invertVisibleSelection,

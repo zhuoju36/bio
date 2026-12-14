@@ -127,6 +127,21 @@ test('Worker 打开（路径）→ 查询 → 关闭 → 重开：全链路', as
     )
     assert.equal(typeof properties.elapsedMs, 'number')
 
+    // 按属性着色（M2）：属性目录与单属性分页值由 Worker 只读提供。
+    const catalog = await service.propertyCatalog()
+    assert.ok(
+      catalog.entries.some(
+        (entry) => entry.propertySet === 'Pset_WallCommon' && entry.propertyName === 'IsExternal',
+      ),
+    )
+    const propertyValues = await service.propertyValues({
+      propertySet: 'Pset_WallCommon',
+      propertyName: 'IsExternal',
+      offset: 0,
+      limit: 10,
+    })
+    assert.deepEqual(propertyValues.entries, [{ elementId: '40', values: ['true'] }])
+
     // 几何：等后台完成，再确认 v1/v2 都能读到同一个缓存。
     const status = await waitForComplete(service)
     assert.equal(status.complete, true)

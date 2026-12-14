@@ -25,6 +25,8 @@ export const IFC_ENDPOINTS = Object.freeze({
   link: (id) => `/api/ifc/links/${encodeURIComponent(id)}`,
   tree: '/api/ifc/tree',
   properties: (id) => `/api/ifc/properties/${encodeURIComponent(id)}`,
+  propertyCatalog: '/api/ifc/property-catalog',
+  propertyValues: '/api/ifc/property-values',
   geometry: '/api/ifc/geometry',
 })
 
@@ -198,6 +200,35 @@ export function createIfcClient(options = {}) {
     },
     properties(id) {
       return requester.requestJson(withLink(IFC_ENDPOINTS.properties(id)))
+    },
+    /**
+     * 属性目录：全模型不同的 `(属性集, 属性名)` 及覆盖构件数。
+     *
+     * 按属性着色的选择器用它填充选项；不返回逐构件属性集。
+     */
+    propertyCatalog() {
+      return requester.requestJson(withLink(IFC_ENDPOINTS.propertyCatalog))
+    },
+    /**
+     * 一页属性值：每个构件在该 `(属性集, 属性名)` 下的原始值列表。
+     *
+     * `offset`/`limit` 是页面边界（服务端 limit 上限 1000）；缺失属性也有条目
+     * （`values: []`），调用方无需猜。
+     */
+    propertyValues(options = {}) {
+      const propertySet = typeof options.propertySet === 'string' ? options.propertySet : ''
+      const propertyName = typeof options.propertyName === 'string' ? options.propertyName : ''
+      const offset = Number.isFinite(options.offset) ? options.offset : 0
+      const limit = Number.isFinite(options.limit) ? options.limit : 500
+      return requester.requestJson(
+        `${IFC_ENDPOINTS.propertyValues}${queryString([
+          ['propertySet', propertySet],
+          ['propertyName', propertyName],
+          ['offset', offset],
+          ['limit', limit],
+          ...linkParam,
+        ])}`,
+      )
     },
     geometry,
   }

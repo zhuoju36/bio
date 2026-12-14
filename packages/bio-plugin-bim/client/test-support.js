@@ -102,6 +102,73 @@ export function sampleProperties(id) {
   return []
 }
 
+/** 从属性集里取某 `(属性集, 属性名)` 的所有显示值（与宿主 worker 同口径）。 */
+export function propertyValuesOf(propertySets, propertySet, propertyName) {
+  const values = []
+  for (const set of Array.isArray(propertySets) ? propertySets : []) {
+    if (set?.name !== propertySet) continue
+    for (const property of Array.isArray(set.properties) ? set.properties : []) {
+      if (property?.name !== propertyName) continue
+      const value = property.value === undefined || property.value === null
+        ? ''
+        : String(property.value)
+      if (value.trim() === '') {
+        values.push('')
+        continue
+      }
+      const unit = typeof property.unit === 'string' && property.unit !== ''
+        ? ` ${property.unit}`
+        : ''
+      values.push(`${value}${unit}`)
+    }
+  }
+  return values
+}
+
+/** 从属性集里汇总 distinct 属性目录（与宿主 worker 同口径）。 */
+export function propertyCatalogOf(elementIds, propertiesOf) {
+  const counts = new Map()
+  const names = new Map()
+  for (const elementId of elementIds) {
+    const seen = new Set()
+    for (const set of propertiesOf(elementId) ?? []) {
+      for (const property of Array.isArray(set.properties) ? set.properties : []) {
+        const key = `${set.name}\u0000${property.name}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+        names.set(key, { propertySet: set.name, propertyName: property.name })
+      }
+    }
+  }
+  return [...counts.entries()]
+    .map(([key, elementCount]) => ({
+      ...names.get(key),
+      elementCount,
+    }))
+    .sort((left, right) => {
+      if (left.propertySet !== right.propertySet) {
+        return left.propertySet < right.propertySet ? -1 : 1
+      }
+      if (left.propertyName !== right.propertyName) {
+        return left.propertyName < right.propertyName ? -1 : 1
+      }
+      return 0
+    })
+}
+
+/** 树里的构件 id（按树顺序），测试模拟宿主元素分页用。 */
+export function elementIdsOfTree(tree) {
+  const ids = []
+  const visit = (node) => {
+    if (node === null || typeof node !== 'object') return
+    if (node.kind === 'element' && typeof node.id === 'string') ids.push(node.id)
+    for (const child of Array.isArray(node.children) ? node.children : []) visit(child)
+  }
+  visit(tree)
+  return ids
+}
+
 /** 一个 chunk 的最小三角形（3 顶点 / 1 三角形）。 */
 export function sampleChunk(elementId) {
   return {
@@ -118,8 +185,12 @@ export function sampleChunk(elementId) {
  * 关闭确实发生了。
  */
 export function createFakeClient(overrides = {}) {
-  const calls = { geometry: [], properties: [] }
+  const calls = { geometry: [], properties: [], propertyCatalog: [], propertyValues: [] }
   const chunks = [sampleChunk(WALL_ID), sampleChunk(COLUMN_ID)]
+  const allElements = [
+    { id: WALL_ID, type: 'IFCWALL', name: 'Wall 01', guid: WALL_GUID, storeyId: LEVEL1_ID },
+    { id: COLUMN_ID, type: 'IFCCOLUMN', name: 'Column 01', storeyId: LEVEL2_ID },
+  ]
 
   const client = {
     calls,
@@ -127,11 +198,12 @@ export function createFakeClient(overrides = {}) {
       return { tree: sampleTree() }
     },
     async elements(offset = 0, limit = 200) {
-      const all = [
-        { id: WALL_ID, type: 'IFCWALL', name: 'Wall 01', guid: WALL_GUID, storeyId: LEVEL1_ID },
-        { id: COLUMN_ID, type: 'IFCCOLUMN', name: 'Column 01', storeyId: LEVEL2_ID },
-      ]
-      return { total: all.length, offset, limit, elements: all.slice(offset, offset + limit) }
+      return {
+        total: allElements.length,
+        offset,
+        limit,
+        elements: allElements.slice(offset, offset + limit),
+      }
     },
     async geometry(offset = 0, limit = 64) {
       calls.geometry.push({ offset, limit })
@@ -168,6 +240,34 @@ export function createFakeClient(overrides = {}) {
       return {
         element: { id, type: id === WALL_ID ? 'IFCWALL' : 'IFCCOLUMN' },
         propertySets: sampleProperties(id),
+      }
+    },
+    async propertyCatalog() {
+      calls.propertyCatalog.push(true)
+      return {
+        entries: propertyCatalogOf(allElements.map((element) => element.id), sampleProperties),
+        totalElements: allElements.length,
+        elapsedMs: 1,
+        indexReady: true,
+      }
+    },
+    async propertyValues(options = {}) {
+      const offset = Number.isFinite(options.offset) ? options.offset : 0
+      const limit = Number.isFinite(options.limit) ? options.limit : 500
+      const propertySet = String(options.propertySet ?? '')
+      const propertyName = String(options.propertyName ?? '')
+      calls.propertyValues.push({ offset, limit, propertySet, propertyName })
+      const page = allElements.slice(offset, offset + limit)
+      return {
+        total: allElements.length,
+        offset,
+        limit,
+        entries: page.map((element) => ({
+          elementId: element.id,
+          values: propertyValuesOf(sampleProperties(element.id), propertySet, propertyName),
+        })),
+        elapsedMs: 1,
+        indexReady: true,
       }
     },
   }
@@ -361,6 +461,8 @@ export function createFakeBimHost(options = {}) {
       properties: (id) => sampleProperties(id),
       chunks: [sampleChunk(WALL_ID), sampleChunk(COLUMN_ID)],
     }
+    const propertiesOf = (id) => (sample.properties ? sample.properties(id) : sampleProperties(id))
+    const elementIds = elementIdsOfTree(sample.tree)
     return {
       link: record.id,
       calls: { geometry: [], properties: [] },
@@ -370,7 +472,33 @@ export function createFakeBimHost(options = {}) {
       async properties(id) {
         return {
           element: { id, type: id === WALL_ID ? 'IFCWALL' : 'IFCCOLUMN' },
-          propertySets: sample.properties ? sample.properties(id) : sampleProperties(id),
+          propertySets: propertiesOf(id),
+        }
+      },
+      async propertyCatalog() {
+        return {
+          entries: propertyCatalogOf(elementIds, propertiesOf),
+          totalElements: elementIds.length,
+          elapsedMs: 1,
+          indexReady: true,
+        }
+      },
+      async propertyValues(options = {}) {
+        const offset = Number.isFinite(options.offset) ? options.offset : 0
+        const limit = Number.isFinite(options.limit) ? options.limit : 500
+        const propertySet = String(options.propertySet ?? '')
+        const propertyName = String(options.propertyName ?? '')
+        const page = elementIds.slice(offset, offset + limit)
+        return {
+          total: elementIds.length,
+          offset,
+          limit,
+          entries: page.map((elementId) => ({
+            elementId,
+            values: propertyValuesOf(propertiesOf(elementId), propertySet, propertyName),
+          })),
+          elapsedMs: 1,
+          indexReady: true,
         }
       },
       async geometry(offset = 0, limit = 64) {

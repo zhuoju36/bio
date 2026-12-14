@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { collectElements, createStubDocument } from './dom-stub.js'
+import { colorForPropertyValue } from './logic.js'
 import { createProjectStore } from './project-store.js'
 import {
   BIM_FILE_GROUP,
@@ -125,7 +126,7 @@ function textOf(node) {
   return String(node.textContent ?? '')
 }
 
-test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 8 个，没有建模/荷载/分析命令', async () => {
+test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 12 个，没有建模/荷载/分析命令', async () => {
   const { store } = await openOne()
   const commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(BIM_RIBBON_TAB.id, 'bim')
@@ -145,6 +146,7 @@ test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 8 �
       'bim.storey-filter',
       'bim.section-cut',
       'bim.section-off',
+      'bim.color-by-property',
       'bim.isolate',
       'bim.select-all',
       'bim.invert-selection',
@@ -702,7 +704,78 @@ test('「选择」组：全选/反选跨链接，可用性读可见/选中状态
   store.dispose()
 })
 
-test('registerBimRibbon：注册一个页签 + 二十个命令，注销时全部释放', async () => {
+test('按属性着色：对话框读属性目录、显示当前规则，应用后写入 store；可恢复按类型着色', async () => {
+  const { store, notifications } = await openOne()
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+
+  const firstRun = commandById(commands, 'bim.color-by-property').run()
+  const dialog = opened.at(-1)
+  assert.ok(
+    await waitFor(
+      () =>
+        collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT' && !element.disabled)
+          .length >= 3,
+    ),
+    '属性目录加载完成后三个下拉都可用',
+  )
+  const selects = collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT')
+  const [linkSelect, setSelect, nameSelect] = selects
+  assert.equal(linkSelect.value, ARCH_ID)
+  assert.deepEqual(setSelect.children.map((option) => option.value), ['Pset_WallCommon'])
+  assert.deepEqual(
+    nameSelect.children.map((option) => option.value),
+    ['IsExternal', 'Reference'],
+  )
+  const ruleEl = collectElements(
+    dialog.handle.body,
+    (element) => element.dataset?.bimColorRule !== undefined,
+  )[0]
+  assert.match(textOf(ruleEl), /按 IFC 类型着色/)
+  const infoEl = collectElements(
+    dialog.handle.body,
+    (element) => element.dataset?.bimColorCoverage !== undefined,
+  )[0]
+  assert.match(textOf(infoEl), /覆盖 1 个构件/)
+
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await firstRun
+  const link = store.getState().links.find((item) => item.id === ARCH_ID)
+  assert.equal(link.colorByProperty.propertySet, 'Pset_WallCommon')
+  assert.equal(link.colorByProperty.propertyName, 'IsExternal')
+  assert.deepEqual(link.colorByProperty.colors.get(WALL_ID), colorForPropertyValue('true'))
+  assert.match(notifications.at(-1).message, /已按 Pset_WallCommon \/ IsExternal 着色/)
+
+  // 再次打开：当前规则显示为正在使用的属性；恢复按钮清掉规则。
+  const secondRun = commandById(commands, 'bim.color-by-property').run()
+  const dialog2 = opened.at(-1)
+  assert.ok(
+    await waitFor(
+      () =>
+        collectElements(dialog2.handle.body, (element) => element.tagName === 'SELECT' && !element.disabled)
+          .length >= 3,
+    ),
+  )
+  const ruleEl2 = collectElements(
+    dialog2.handle.body,
+    (element) => element.dataset?.bimColorRule !== undefined,
+  )[0]
+  assert.match(textOf(ruleEl2), /Pset_WallCommon \/ IsExternal/)
+  const restoreButton = buttonsOf(dialog2.handle).find((button) =>
+    textOf(button).includes('恢复按类型着色'),
+  )
+  assert.equal(restoreButton.disabled, false)
+  restoreButton.dispatch('click')
+  await secondRun
+  assert.equal(
+    store.getState().links.find((item) => item.id === ARCH_ID).colorByProperty,
+    null,
+  )
+  assert.match(notifications.at(-1).message, /已恢复/)
+  store.dispose()
+})
+
+test('registerBimRibbon：注册一个页签 + 二十一个命令，注销时全部释放', async () => {
   const { store } = await openOne()
   const registered = { tabs: [], commands: [], disposed: 0 }
   const api = {
@@ -720,9 +793,9 @@ test('registerBimRibbon：注册一个页签 + 二十个命令，注销时全部
   const off = registerBimRibbon(api, store)
   assert.equal(registered.tabs.length, 1)
   assert.equal(registered.tabs[0].id, 'bim')
-  assert.equal(registered.commands.length, 20)
+  assert.equal(registered.commands.length, 21)
   off()
-  assert.equal(registered.disposed, 21)
+  assert.equal(registered.disposed, 22)
   store.dispose()
 })
 

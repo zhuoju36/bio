@@ -14,7 +14,7 @@ import { test } from 'node:test'
 
 import * as THREE from 'three'
 
-import { colorForType } from './logic.js'
+import { PROPERTY_UNSET_COLOR, colorForPropertyValue, colorForType } from './logic.js'
 import { createBimSceneProvider } from './scene-provider.js'
 
 function makeOwnership() {
@@ -461,6 +461,142 @@ test('v1：每个 chunk 的顶点色也支持高亮/恢复', () => {
   assertColor(colorAt(second, 0), colorForType('IFCCOLUMN'))
   provider.applyHighlight(null)
   assertColor(colorAt(first, 0), colorForType('IFCWALL'))
+})
+
+test('v2：按属性着色改写顶点基础色；高亮/隐藏/隔离后恢复；切回类型完全还原', () => {
+  const view = { hiddenElements: new Set(), isolatedId: null }
+  const { provider, modelMeshes, renderCount } = createProvider({ getView: () => view })
+  const propertyMode = {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+    colors: new Map([
+      ['40', colorForPropertyValue('true')],
+      ['41', colorForPropertyValue('false')],
+    ]),
+  }
+  provider.setPages([samplePage()], sampleIndex())
+  const [mesh] = modelMeshes()
+
+  // 先选中 41 再切模式：选中高亮保持；未选中构件立即换成属性色。
+  provider.applyHighlight('41')
+  assertColor(colorAt(mesh, 3), HIGHLIGHT_RED)
+  assert.equal(provider.setPropertyColorMode(propertyMode), true)
+  assertColor(colorAt(mesh, 0), colorForPropertyValue('true'))
+  assertColor(colorAt(mesh, 3), HIGHLIGHT_RED, '切模式不能把选中高亮冲掉')
+  assert.equal(provider.highlightStats().colorMode, 'property')
+  assert.deepEqual(provider.highlightStats().colorRule, {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+
+  // 清除选中恢复属性基础色。
+  provider.applyHighlight(null)
+  assertColor(colorAt(mesh, 3), colorForPropertyValue('false'))
+
+  // 高亮 40 后隐藏：隐藏的选中构件必须回属性基础色；恢复显示后高亮回来。
+  provider.applyHighlight('40')
+  view.hiddenElements = new Set(['40'])
+  provider.applyView(view, sampleIndex())
+  assertColor(colorAt(mesh, 0), colorForPropertyValue('true'), '隐藏的选中构件不能留高亮')
+  assert.equal(mesh.visible, true)
+
+  // 隔离到未选中的 41：两者都显示各自属性基础色。
+  view.hiddenElements = new Set()
+  view.isolatedId = '41'
+  provider.applyView(view, sampleIndex())
+  assertColor(colorAt(mesh, 0), colorForPropertyValue('true'))
+  assertColor(colorAt(mesh, 3), colorForPropertyValue('false'))
+  view.isolatedId = null
+  provider.applyView(view, sampleIndex())
+  assertColor(colorAt(mesh, 0), HIGHLIGHT_RED, '取消隔离后选中的 40 重新高亮')
+  provider.applyHighlight(null)
+  assertColor(colorAt(mesh, 0), colorForPropertyValue('true'))
+
+  // 切回类型着色：基础色完全还原，并触发重绘。
+  const renders = renderCount()
+  provider.setPropertyColorMode(null)
+  assertColor(colorAt(mesh, 0), colorForType('IFCWALL'))
+  assertColor(colorAt(mesh, 3), colorForType('IFCCOLUMN'))
+  assert.ok(renderCount() > renders)
+  assert.equal(provider.highlightStats().colorMode, 'type')
+})
+
+test('v2：属性模式下新到页直接按当前模式上色；映射缺失的构件用未着色中性色', () => {
+  const { provider, modelMeshes } = createProvider()
+  const colors = new Map([['40', colorForPropertyValue('true')]])
+  provider.setPropertyColorMode({
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+    colors,
+  })
+  provider.setPages([samplePage()], sampleIndex())
+  const [mesh] = modelMeshes()
+  assertColor(colorAt(mesh, 0), colorForPropertyValue('true'))
+  assertColor(colorAt(mesh, 3), PROPERTY_UNSET_COLOR, '颜色映射里没有 41 → 属性缺失中性色')
+
+  // 第二页在模式已生效后入场景：buildPage 必须直接使用属性模式。
+  provider.setPages([samplePage(), samplePage()], sampleIndex())
+  const meshes = modelMeshes()
+  assert.equal(meshes.length, 2)
+  assertColor(colorAt(meshes[1], 0), colorForPropertyValue('true'))
+  assertColor(colorAt(meshes[1], 3), PROPERTY_UNSET_COLOR)
+})
+
+test('v2：按属性模式覆盖 IFC 显式色，切回类型后恢复显式色', () => {
+  const page = samplePage()
+  page.chunks[0].color = [0.1, 0.2, 0.3]
+  const { provider, modelMeshes } = createProvider()
+  provider.setPages([page], sampleIndex())
+  const [mesh] = modelMeshes()
+  assertColor(colorAt(mesh, 0), [0.1, 0.2, 0.3], '类型模式保留 IFC 显式色')
+
+  provider.setPropertyColorMode({
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+    colors: new Map([['40', colorForPropertyValue('true')]]),
+  })
+  assertColor(colorAt(mesh, 0), colorForPropertyValue('true'), '属性模式不被 IFC 原色混掉')
+  assertColor(colorAt(mesh, 3), PROPERTY_UNSET_COLOR)
+
+  provider.setPropertyColorMode(null)
+  assertColor(colorAt(mesh, 0), [0.1, 0.2, 0.3], '切回类型恢复显式色')
+  assertColor(colorAt(mesh, 3), colorForType('IFCCOLUMN'))
+})
+
+test('v1：按属性着色覆盖显式 IFC 色，切回类型后显式色与类型色都恢复', () => {
+  const { provider, modelMeshes } = createProvider()
+  const explicit = [0.1, 0.2, 0.3]
+  const makeChunk = (elementId, color) => ({
+    elementId,
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    normals: null,
+    indices: new Uint32Array([0, 1, 2]),
+    color,
+  })
+  provider.setModel([makeChunk('40', explicit), makeChunk('41', null)], sampleIndex())
+  const [first, second] = modelMeshes()
+  assertColor(colorAt(first, 0), explicit)
+  assertColor(colorAt(second, 0), colorForType('IFCCOLUMN'))
+
+  provider.setPropertyColorMode({
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+    colors: new Map([
+      ['40', colorForPropertyValue('true')],
+      ['41', colorForPropertyValue('false')],
+    ]),
+  })
+  assertColor(colorAt(first, 0), colorForPropertyValue('true'))
+  assertColor(colorAt(second, 0), colorForPropertyValue('false'))
+
+  provider.applyHighlight('40')
+  assertColor(colorAt(first, 0), HIGHLIGHT_RED)
+  provider.applyHighlight(null)
+  assertColor(colorAt(first, 0), colorForPropertyValue('true'))
+
+  provider.setPropertyColorMode(null)
+  assertColor(colorAt(first, 0), explicit, '显式 IFC 色在类型模式下要恢复')
+  assertColor(colorAt(second, 0), colorForType('IFCCOLUMN'))
 })
 
 test('v1：旧服务端 chunk 仍每 chunk 一个 mesh，faceIndex 缺省也能拾取', () => {

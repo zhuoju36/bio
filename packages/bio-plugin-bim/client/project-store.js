@@ -706,6 +706,13 @@ export function createProjectStore(options = {}) {
       propertySets: session.propertySets,
       propertiesLoading: session.propertiesLoading,
       propertiesError: session.propertiesError,
+      /** 按属性着色：目录 + 当前规则/颜色映射（会话状态，不落盘）。 */
+      propertyCatalog: session.propertyCatalog,
+      propertyCatalogLoading: session.propertyCatalogLoading,
+      propertyCatalogError: session.propertyCatalogError,
+      colorByProperty: session.colorByProperty,
+      colorByPropertyLoading: session.colorByPropertyLoading,
+      colorByPropertyError: session.colorByPropertyError,
       /** 链接坐标对齐（完整变换；视口 provider 直接消费）。 */
       transform: cloneLinkTransform(entry.transform),
     }
@@ -1304,6 +1311,82 @@ export function createProjectStore(options = {}) {
     setLinkVisible(linkId, entry.visible === false)
   }
 
+  // ── 按属性着色（M2） ─────────────────────────────────────────
+  //
+  // 视图状态按 ADR-0058 §4 属于**会话状态**，不写进项目文档、不置脏；每条链接
+  // 各自持有规则与颜色映射。同一份纯逻辑/状态接口也供后续 M3 的
+  // `bim.color_by_property` AI 工具调用（本任务不实现 AI 工具）。
+  //
+  // 颜色映射只保存每个构件的最终颜色，不保留原始属性集/属性值；属性目录与
+  // 属性值分页的请求边界由子 store（`bim-store.js`）统一控制。
+
+  /**
+   * 读取（并缓存）某链接的属性目录。
+   *
+   * @returns {Promise<object>} 目录（entries/totalElements）
+   */
+  async function loadPropertyCatalog(linkId) {
+    const entry = entryOf(linkId)
+    if (entry === null) {
+      throw Object.assign(new Error(`找不到 IFC 链接「${String(linkId)}」，无法读取属性目录。`), {
+        code: 'ifc-link-not-found',
+      })
+    }
+    return entry.store.loadPropertyCatalog()
+  }
+
+  /** 已缓存的属性目录（不触发请求）；没有缓存返回 null。 */
+  function getPropertyCatalog(linkId) {
+    const entry = entryOf(linkId)
+    return entry === null ? null : entry.store.getState().propertyCatalog
+  }
+
+  /**
+   * 按属性着色：选择链接与 `(属性集, 属性名)`。
+   *
+   * 失败时保留该链接上一次成功的着色；成功不置脏（会话状态）。
+   *
+   * @returns {Promise<{ok:boolean, rule?:object, counts?:object, linkId?:string,
+   *   error?:{code:string,message:string}}>}
+   */
+  async function applyPropertyColor(linkId, rule) {
+    const entry = entryOf(linkId)
+    if (entry === null) {
+      const error = {
+        code: 'ifc-link-not-found',
+        message: `找不到 IFC 链接「${String(linkId)}」，无法按属性着色。`,
+      }
+      notify(`按属性着色失败：${error.message}`, 'error')
+      return { ok: false, error }
+    }
+    const result = await entry.store.applyPropertyColor(rule)
+    if (result.ok === false && result.error?.code !== 'cancelled') {
+      notify(`按属性着色失败：${result.error?.message ?? '未知原因'}`, 'error')
+    }
+    return result
+  }
+
+  /** 恢复某链接的按 IFC 类型着色；返回是否清掉了规则/在途请求。 */
+  function clearPropertyColor(linkId) {
+    const entry = entryOf(linkId)
+    if (entry === null) return false
+    return entry.store.clearPropertyColor()
+  }
+
+  /** 某链接当前按属性着色状态；没有规则返回 null。 */
+  function getPropertyColor(linkId) {
+    const entry = entryOf(linkId)
+    return entry === null ? null : entry.store.getPropertyColor() ?? null
+  }
+
+  /** 某链接当前按属性着色规则（只含属性集/属性名）；没有规则返回 null。 */
+  function getPropertyColorRule(linkId) {
+    const mode = getPropertyColor(linkId)
+    return mode === null
+      ? null
+      : { propertySet: mode.propertySet, propertyName: mode.propertyName }
+  }
+
   // ── 链接坐标对齐（M2） ───────────────────────────────────────
   //
   // 文档字段见文件头。变换只写项目状态并置脏，视口 provider 由快照里的
@@ -1777,6 +1860,13 @@ export function createProjectStore(options = {}) {
     setLinkVisible,
     toggleLinkVisible,
     linkVisible: (linkId) => entryOf(linkId)?.visible !== false,
+    // 按属性着色（M2；会话状态）
+    loadPropertyCatalog,
+    getPropertyCatalog,
+    applyPropertyColor,
+    clearPropertyColor,
+    getPropertyColor,
+    getPropertyColorRule,
     // 坐标对齐（M2）
     setLinkTransform,
     resetLinkTransform,
