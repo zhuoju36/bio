@@ -1109,8 +1109,9 @@ export function createGeoBrowserPanel(session, options = {}) {
     order: 10,
     icon: '▤',
     /** 验收/调试只读快照：页签、筛选与历史缓存（不暴露 DOM）。 */
-    /** 命令/管理器跳到指定页签（`groups` 即组/选择集页签）。 */
+    /** 命令/管理器跳到指定页签；页签移除后（组/选择集、块、注释）返回 false，不伪造 UI。 */
     showTab(key) {
+      if (!BROWSER_TABS.some((tab) => tab.key === key)) return false
       if (typeof showTabImpl === 'function') return showTabImpl(key)
       return false
     },
