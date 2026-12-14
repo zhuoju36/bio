@@ -544,13 +544,13 @@ export function openCombinationDialog(api, options = {}) {
   }
 
   /** 点列表：载入该组合（有未保存草稿先确认）。 */
-  function selectCombination(name) {
+  async function selectCombination(name) {
     if (name === editingName) return
     const combination = combinationsOfDocument().find((item) => item.name === name)
     if (combination === undefined) return
     if (dirty) {
       const confirm = resolveConfirm(api, options.confirm)
-      if (!confirm(t('workbench.combination.dialog.discard'))) return
+      if ((await confirm(t('workbench.combination.dialog.discard'))) !== true) return
     }
     editingName = name
     draft = draftFromCombination(combination)

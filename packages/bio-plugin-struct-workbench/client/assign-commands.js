@@ -526,7 +526,7 @@ export function createAssignCommands({ api, source, store }) {
           const next = selectionSignature()
           if (next === lastSignature) return
           lastSignature = next
-          api?.refreshRibbon?.()
+          ;(api?.shell?.ribbon?.refresh ?? api?.refreshRibbon)?.()
         })
       : undefined
 

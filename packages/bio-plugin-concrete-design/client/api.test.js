@@ -72,6 +72,20 @@ test('query：六维筛选 + 搜索 + 分页全部进入查询串', async () => 
   }
 })
 
+test('report：携带可选显示单位查询参数 force 与 length', async () => {
+  const stub = stubFetch()
+  try {
+    await concreteApi.report('markdown', { force: 'N', length: 'mm' })
+    const url = new URL(stub.calls[0].url, 'http://x')
+    assert.equal(url.pathname, '/api/concrete/report')
+    assert.equal(url.searchParams.get('format'), 'markdown')
+    assert.equal(url.searchParams.get('force'), 'N')
+    assert.equal(url.searchParams.get('length'), 'mm')
+  } finally {
+    stub.restore()
+  }
+})
+
 test('query：空筛选不发空参数；detail 带 memberId', async () => {
   const stub = stubFetch()
   try {
@@ -104,6 +118,20 @@ test('P340 members：filters 不带行，rows 带筛选/分页/ids', async () =>
     assert.equal(url.searchParams.get('ids'), '2,1')
     assert.equal(url.searchParams.get('offset'), '200')
     assert.equal(url.searchParams.get('limit'), '200')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('report：携带可选显示单位查询参数 force 与 length', async () => {
+  const stub = stubFetch()
+  try {
+    await concreteApi.report('markdown', { force: 'N', length: 'mm' })
+    const url = new URL(stub.calls[0].url, 'http://x')
+    assert.equal(url.pathname, '/api/concrete/report')
+    assert.equal(url.searchParams.get('format'), 'markdown')
+    assert.equal(url.searchParams.get('force'), 'N')
+    assert.equal(url.searchParams.get('length'), 'mm')
   } finally {
     stub.restore()
   }

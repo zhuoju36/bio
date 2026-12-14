@@ -476,7 +476,7 @@ export function isBlockedShortcut(event) {
   if (event === null || typeof event !== 'object') return false
   const key = event.key
   if (key === 'F5' || key === 'Delete' || key === 'Backspace' || key === 'Escape') return true
-  if ((event.ctrlKey === true || event.metaKey === true) && (key === 'z' || key === 'Z' || key === 'y' || key === 'Y')) {
+  if ((event.ctrlKey === true || event.metaKey === true) && (key === 'z' || key === 'Z' || key === 'y' || key === 'Y' || key === 's' || key === 'S' || key === 'o' || key === 'O')) {
     return true
   }
   // 绘图命令的键盘入口（单字符）：模态里没有输入框，直接吞掉更安全。

@@ -7275,6 +7275,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /** 打开构件参数对话框（两点已确定，长度可在确认前修改）。 */
+    const syncMemberKindFields = () => {
+      const kind = memberKind.value === 'cable' ? 'cable' : 'frame'
+      const document = store.document
+      // v8：sectionId 是字符串；索只列 cableSections，框架只列 frameSections。
+      const sections =
+        document === null
+          ? []
+          : kind === 'cable'
+            ? document.cableSections
+            : document.frameSections
+      fillSelect(memberSection, sections ?? [], (item) => `${item.id} ${item.name}`)
+      const cableMode = kind === 'cable'
+      if (memberPrestrainField !== null) memberPrestrainField.style.display = cableMode ? '' : 'none'
+      memberHint.textContent =
+        (sections ?? []).length === 0 ? t('struct.viewport.member.no-defs') : ''
+    }
+    memberKind.addEventListener('change', syncMemberKindFields)
+
     const openMemberDialog = (start, end, mode = 'frame') => {
       const kind = mode === 'cable' ? 'cable' : 'frame'
       pendingMember = { start: [...start], end: [...end], kind }
@@ -7288,14 +7306,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberLength.value = Number.isFinite(length) ? length.toFixed(3) : ''
       // 两点绘制只能造一维构件：框架或索；不按几何猜"柱/梁"。
       memberKind.value = kind
-      // v8：sectionId 是字符串；索只列 cableSections，框架只列 frameSections。
-      const sections = kind === 'cable' ? document.cableSections : document.frameSections
-      fillSelect(memberSection, sections ?? [], (item) => `${item.id} ${item.name}`)
-      const cableMode = kind === 'cable'
-      if (memberPrestrainField !== null) memberPrestrainField.style.display = cableMode ? '' : 'none'
       memberPrestrain.value = ''
-      memberHint.textContent =
-        (sections ?? []).length === 0 ? t('struct.viewport.member.no-defs') : ''
+      syncMemberKindFields()
       memberError.style.display = 'none'
       memberError.textContent = ''
       showDrawDialog(memberDialog)
@@ -7327,7 +7339,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       const sectionId = String(memberSection.value ?? '')
-      const kind = pendingMember.kind === 'cable' ? 'cable' : 'frame'
+      const kind = memberKind.value === 'cable' ? 'cable' : 'frame'
       if (sectionId === '') {
         memberError.textContent = t('struct.viewport.member.select-defs')
         memberError.style.display = 'block'
@@ -8008,6 +8020,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const footer = makeDialogFooter(cancelSurfaceDialog, () => {
         void submitSurface()
       })
+      dialog.bioConfirmButton = footer.confirm
       dialog.append(
         title,
         shape,
@@ -8028,9 +8041,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const submitSurface = async () => {
       if (reportLocked('draw')) return
       if (drawSaving || pendingSurface === null || surfaceDialog === null) return
-      const sectionId = Number(surfaceDialog.querySelector('select')?.value)
       const selects = surfaceDialog.querySelectorAll('select')
-      const materialId = Number(selects[1]?.value)
+      const sectionId = String(selects[0]?.value ?? '').trim()
+      const materialId = String(selects[1]?.value ?? '').trim()
       const behavior = String(selects[2]?.value ?? 'shell')
       const nameInput = surfaceDialog.querySelector('input[type="text"]')
       const name = typeof nameInput?.value === 'string' ? nameInput.value.trim() : ''
@@ -8040,16 +8053,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         errorBox.textContent = message
         errorBox.style.display = 'block'
       }
-      if (
-        !Number.isInteger(sectionId) ||
-        sectionId <= 0 ||
-        !Number.isInteger(materialId) ||
-        materialId <= 0
-      ) {
+      if (sectionId === '' || materialId === '') {
         showError(t('struct.viewport.surface.select-defs'))
         return
       }
+      const confirmButton = surfaceDialog.bioConfirmButton ?? null
       drawSaving = true
+      if (confirmButton !== null) confirmButton.disabled = true
       try {
         const result = await postDraw('/api/struct/members', {
           action: 'create',
@@ -8086,6 +8096,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             : t('struct.viewport.surface.created'),
         )
       } finally {
+        if (confirmButton !== null) confirmButton.disabled = false
         drawSaving = false
       }
     }
@@ -10051,6 +10062,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 调 dispose）。画布已摘出文档就说明是旧实例，直接忽略，避免它去改
       // 一个已经不在屏幕上的相机。
       if (!canvas.isConnected) return
+      if (drawDialogOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          const editingLink = pendingLink !== null && pendingLink.mode === 'edit'
+          closeDrawDialogs()
+          pendingMember = null
+          pendingSurface = null
+          pendingLink = null
+          if (!editingLink) applyDrawState(dismissDrawDialog(drawState))
+          return
+        }
+        if (
+          event.key === 'Enter' &&
+          !(event.target instanceof HTMLTextAreaElement) &&
+          !(event.target instanceof HTMLButtonElement)
+        ) {
+          event.preventDefault()
+          if (memberDialog.style.display !== 'none') void submitMember()
+          else if (surfaceDialog !== null && surfaceDialog.style.display !== 'none') void submitSurface()
+          else if (linkDialog !== null && linkDialog.style.display !== 'none') void submitLink()
+          return
+        }
+      }
       const target = event.target
       if (target instanceof HTMLElement) {
         const tag = target.tagName

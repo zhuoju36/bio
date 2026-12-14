@@ -404,11 +404,23 @@ export function createGroupCommands({ api, source, store }) {
     const members = Array.isArray(state.selectionSet?.members)
       ? state.selectionSet.members.join(',')
       : ''
+    const nodes = Array.isArray(state.selectionSet?.nodes)
+      ? state.selectionSet.nodes.join(',')
+      : ''
     const filter =
       state.groupFilter === null || typeof state.groupFilter !== 'object'
         ? ''
         : String(state.groupFilter.id)
-    return JSON.stringify([groups, selected, members, filter, state.locked === true])
+    return JSON.stringify([
+      groups,
+      selected,
+      members,
+      nodes,
+      filter,
+      state.locked === true,
+      state.solving === true,
+      String(state.analysisStatus?.phase ?? ''),
+    ])
   }
   let lastSignature = signatureOf()
   const detach =

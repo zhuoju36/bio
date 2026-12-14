@@ -14,10 +14,11 @@ import {
   SEISMIC_CATEGORIES,
   SEISMIC_GRADES,
   STRUCTURAL_SYSTEMS,
+  designSourceLabel,
 } from './messages.js'
 import { formRow, numberInput, selectInput, suggestLabelWidth } from './form-kit.js'
 import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
-import { formatNumber } from '../bio-plugin-struct/units.js'
+import { forceUnit, formatNumber, lengthUnit } from '../bio-plugin-struct/units.js'
 
 /** 数值控件两种形态：原语句柄（`value` 是 number|null）与旧宿主的原生 input。 */
 function numberOrNull(control) {
@@ -270,7 +271,13 @@ export async function openGroupsDialog(api) {
     }
     const table = el('table', { class: 'bio-concrete-table' }, [
       el('thead', {}, [
-        el('tr', {}, [el('th', { text: 'id' }), el('th', { text: '组名' }), el('th', { text: '构件' }), el('th', { text: '操作' })]),
+        el('tr', {}, [
+          el('th', { text: 'id' }),
+          el('th', { text: '组名' }),
+          el('th', { text: '构件' }),
+          el('th', { text: '组覆盖项' }),
+          el('th', { text: '操作' }),
+        ]),
       ]),
     ])
     const body = el('tbody', {})
@@ -280,6 +287,17 @@ export async function openGroupsDialog(api) {
         idInput.value = group.id
         nameInput.value = group.name
         void loadSelected(group.memberIds)
+      })
+      const overridesButton = el('button', { class: 'bio-concrete-btn', type: 'button', text: '组覆盖…' })
+      overridesButton.addEventListener('click', () => {
+        const memberId = group.memberIds[0]
+        if (memberId === undefined) {
+          error.show('该组没有构件，无法设置组覆盖项。')
+          return
+        }
+        openMemberDesignDialog(api, { memberId, mode: 'group', groupId: group.id }).catch((failure) => {
+          error.show(failure instanceof Error ? failure.message : String(failure))
+        })
       })
       const remove = el('button', { class: 'bio-concrete-btn danger', type: 'button', text: '删除' })
       remove.addEventListener('click', async () => {
@@ -293,12 +311,14 @@ export async function openGroupsDialog(api) {
           error.show(failure instanceof Error ? failure.message : String(failure))
         }
       })
+      const overrideCount = Object.keys(group.overrides ?? {}).length
       body.append(
         el('tr', {}, [
           el('td', { text: group.id }),
           el('td', { text: group.name }),
           el('td', { text: group.memberIds.join('、') || '—' }),
-          el('td', {}, [edit, remove]),
+          el('td', { text: overrideCount === 0 ? '—' : `${overrideCount} 根构件` }),
+          el('td', {}, [edit, overridesButton, remove]),
         ]),
       )
     }
@@ -527,7 +547,16 @@ export async function openGroupsDialog(api) {
     memberList,
     error.node,
   ])
-  const dialog = openDialog(api, { title: '混凝土设计组', content, wide: true })
+  const onConcreteChanged = () => {
+    void loadMeta()
+  }
+  window.addEventListener('bio:concrete-changed', onConcreteChanged)
+  const dialog = openDialog(api, {
+    title: '混凝土设计组',
+    content,
+    wide: true,
+    onClose: () => window.removeEventListener('bio:concrete-changed', onConcreteChanged),
+  })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
@@ -540,7 +569,12 @@ export async function openGroupsDialog(api) {
       const name = nameInput.value.trim()
       if (id === '' || name === '') throw new Error('设计组 id 与组名都不能为空')
       if (selected.size === 0) throw new Error('请至少勾选一个构件')
-      await concreteApi.saveGroup({ id, name, memberIds: [...selected.keys()], overrides: {} })
+      const existing = groups.find((candidate) => candidate.id === id)
+      const overrides = { ...(existing?.overrides ?? {}) }
+      for (const key of Object.keys(overrides)) {
+        if (!selected.has(Number(key))) delete overrides[key]
+      }
+      await concreteApi.saveGroup({ id, name, memberIds: [...selected.keys()], overrides })
       api.notify?.(`设计组「${name}」已保存`, 'info')
       window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
       await loadMeta()
@@ -562,7 +596,9 @@ function formatValue(fieldName, value) {
   return String(value)
 }
 
-function editorFor(api, fieldName, effective, onChange) {
+function editorFor(fieldRow, initial) {
+  const fieldName = fieldRow.field
+  const effective = fieldRow.effectiveValue
   const enumValues =
     fieldName === 'concreteGrade'
       ? CONCRETE_GRADES
@@ -572,39 +608,54 @@ function editorFor(api, fieldName, effective, onChange) {
           ? SEISMIC_GRADES
           : null
   if (enumValues !== null) {
-    const select = selectInput('', [{ value: '', label: '继承' }, ...enumValues.map((value) => ({ value, label: value }))], {
-      width: 140,
-    })
-    select.addEventListener('change', () => onChange(select.value === '' ? undefined : select.value))
-    return select
+    const initialValue = typeof initial === 'string' ? initial : ''
+    const select = selectInput(
+      initialValue,
+      [{ value: '', label: '继承' }, ...enumValues.map((value) => ({ value, label: value }))],
+      { width: 140 },
+    )
+    return {
+      element: select,
+      readValue: () => (select.value === '' ? undefined : select.value),
+    }
   }
   // 覆盖表单元格里的数值输入：80px 只放 3–4 位数字，不再让整个 8 列表格
   // 被输入框的最小内容宽度顶出 720px。
+  const initialValue = typeof initial === 'number' && Number.isFinite(initial) ? String(initial) : ''
   const input = el('input', {
     class: 'bio-concrete-input',
     type: 'number',
     step: fieldName === 'as' || fieldName === 'coverMm' ? '1' : '0.01',
+    value: initialValue,
     placeholder: formatValue(fieldName, effective),
     style: 'width:80px',
   })
-  input.addEventListener('input', () => {
-    const text = input.value.trim()
-    if (text === '') {
-      onChange(undefined)
-      return
-    }
-    const parsed = Number(text)
-    onChange(Number.isFinite(parsed) ? parsed : undefined)
-  })
-  return input
+  return {
+    element: input,
+    readValue: () => {
+      const text = input.value.trim()
+      if (text === '') return undefined
+      const parsed = Number(text)
+      if (!Number.isFinite(parsed)) throw new Error(`${fieldRow.label} 不是有效数值：${text}`)
+      return parsed
+    },
+  }
 }
 
-/** 打开一个构件的覆盖项编辑对话框。 */
+/** 打开一个构件的覆盖项编辑对话框（支持 member 与 group 两种模式）。 */
 export async function openMemberDesignDialog(api, options) {
-  const response = await concreteApi.member(options.memberId)
+  const isGroupMode = options.mode === 'group'
+  const [response, state] = await Promise.all([
+    concreteApi.member(options.memberId),
+    isGroupMode ? concreteApi.state() : Promise.resolve(null),
+  ])
   const resolved = response.member
+  const group = isGroupMode
+    ? state.groups.find((candidate) => candidate.id === options.groupId)
+    : undefined
+  if (isGroupMode && group === undefined) throw new Error(`设计组 ${options.groupId} 不存在`)
   const error = errorBox()
-  const pending = new Map()
+  const rows = []
   const table = el('table', { class: 'bio-concrete-table' }, [
     el('thead', {}, [
       el('tr', {}, [
@@ -620,15 +671,29 @@ export async function openMemberDesignDialog(api, options) {
   ])
   const body = el('tbody')
   for (const fieldRow of resolved.fields) {
-    const editor = editorFor(api, fieldRow.field, fieldRow.effectiveValue, (value) => {
-      if (value === undefined) pending.delete(fieldRow.field)
-      else pending.set(fieldRow.field, value)
-    })
+    const initial = isGroupMode ? fieldRow.groupValue : fieldRow.overrideValue
+    const editor = editorFor(fieldRow, initial)
+    rows.push({ fieldRow, initial, readValue: editor.readValue })
     const clear = el('button', { class: 'bio-concrete-btn', type: 'button', text: '恢复继承' })
     clear.addEventListener('click', async () => {
       error.clear()
       try {
-        await concreteApi.clearMemberOverride(options.memberId, fieldRow.field)
+        if (isGroupMode) {
+          const nextOverrides = { ...(group.overrides ?? {}) }
+          const fields = { ...(nextOverrides[String(options.memberId)] ?? {}) }
+          delete fields[fieldRow.field]
+          if (Object.keys(fields).length === 0) delete nextOverrides[String(options.memberId)]
+          else nextOverrides[String(options.memberId)] = fields
+          await concreteApi.saveGroup({
+            id: group.id,
+            name: group.name,
+            memberIds: group.memberIds,
+            overrides: nextOverrides,
+          })
+        } else {
+          await concreteApi.clearMemberOverride(options.memberId, fieldRow.field)
+        }
+        window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
         dialog.close()
         await openMemberDesignDialog(api, options)
       } catch (failure) {
@@ -640,9 +705,9 @@ export async function openMemberDesignDialog(api, options) {
         el('td', { text: fieldRow.label }),
         el('td', { text: formatValue(fieldRow.field, fieldRow.defaultValue) }),
         el('td', { text: formatValue(fieldRow.field, fieldRow.groupValue) }),
-        el('td', {}, [editor]),
+        el('td', {}, [editor.element]),
         el('td', { text: formatValue(fieldRow.field, fieldRow.effectiveValue) }),
-        el('td', {}, [el('span', { class: 'bio-concrete-chip', text: fieldRow.source })]),
+        el('td', {}, [el('span', { class: 'bio-concrete-chip', text: designSourceLabel(fieldRow.source) })]),
         el('td', {}, [clear]),
       ]),
     )
@@ -651,14 +716,22 @@ export async function openMemberDesignDialog(api, options) {
   const content = el('div', {}, [
     el('p', {
       class: 'bio-concrete-note',
-      text:
-        `构件 #${options.memberId}：构件覆盖 > 设计组 > 首选项。表格里的输入留空 = 继承；` +
-        '「恢复继承」只清当前字段。写盘会更新插件 sidecar，不改基础文档。',
+      text: isGroupMode
+        ? `设计组「${group.name}」构件 #${options.memberId} 组级覆盖：构件覆盖 > 设计组 > 首选项。` +
+          '表格里的输入留空 = 继承；「恢复继承」只清当前字段。写盘会更新插件 sidecar，不改基础文档。'
+        : `构件 #${options.memberId}：构件覆盖 > 设计组 > 首选项。表格里的输入留空 = 继承；` +
+          '「恢复继承」只清当前字段。写盘会更新插件 sidecar，不改基础文档。',
     }),
     table,
     error.node,
   ])
-  const dialog = openDialog(api, { title: `构件 #${options.memberId} 混凝土设计覆盖项`, content, wide: true })
+  const dialog = openDialog(api, {
+    title: isGroupMode
+      ? `设计组「${group.name}」覆盖项（构件 #${options.memberId}）`
+      : `构件 #${options.memberId} 混凝土设计覆盖项`,
+    content,
+    wide: true,
+  })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, '取消', () => dialog.close())
   addButton(
@@ -667,8 +740,45 @@ export async function openMemberDesignDialog(api, options) {
     '保存',
     async () => {
       error.clear()
-      if (pending.size === 0) throw new Error('没有要保存的覆盖项（输入留空 = 继承）')
-      await concreteApi.setMemberOverride(options.memberId, Object.fromEntries(pending))
+      if (isGroupMode) {
+        const nextFields = {}
+        for (const row of rows) {
+          const value = row.readValue()
+          if (value !== undefined) nextFields[row.fieldRow.field] = value
+        }
+        const nextOverrides = { ...(group.overrides ?? {}) }
+        if (Object.keys(nextFields).length === 0) delete nextOverrides[String(options.memberId)]
+        else nextOverrides[String(options.memberId)] = nextFields
+        await concreteApi.saveGroup({
+          id: group.id,
+          name: group.name,
+          memberIds: group.memberIds,
+          overrides: nextOverrides,
+        })
+        api.notify?.(`设计组「${group.name}」构件 #${options.memberId} 覆盖项已保存`, 'info')
+        window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
+        dialog.close()
+        return
+      }
+      const toSet = {}
+      const toClear = []
+      for (const row of rows) {
+        const value = row.readValue()
+        if (value === undefined) {
+          if (row.initial !== undefined && row.initial !== null) toClear.push(row.fieldRow.field)
+        } else if (value !== row.initial) {
+          toSet[row.fieldRow.field] = value
+        }
+      }
+      if (Object.keys(toSet).length === 0 && toClear.length === 0) {
+        throw new Error('没有要保存的覆盖项（输入留空 = 继承）')
+      }
+      for (const field of toClear) {
+        await concreteApi.clearMemberOverride(options.memberId, field)
+      }
+      if (Object.keys(toSet).length > 0) {
+        await concreteApi.setMemberOverride(options.memberId, toSet)
+      }
       api.notify?.(`构件 #${options.memberId} 覆盖项已保存`, 'info')
       window.dispatchEvent(new CustomEvent('bio:concrete-changed'))
       dialog.close()
@@ -767,7 +877,11 @@ export async function openExportDialog(api) {
       async () => {
         error.clear()
         try {
-          const report = await concreteApi.report(format)
+          // 报告按当前显示单位系统导出（力 + 长度；弯矩派生）。
+          const report = await concreteApi.report(format, {
+            force: forceUnit(),
+            length: lengthUnit(),
+          })
           download(report.filename, report.content, report.mime)
           api.notify?.(`已导出 ${report.filename}`, 'info')
         } catch (failure) {

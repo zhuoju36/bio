@@ -807,7 +807,7 @@ export function buildModelTree(view) {
         label,
         detail: definitionUsageText(count),
         title: definitionTitle(label, count, references.get(id) ?? []),
-        selected: isFilteredDefinition('section', id),
+        selected: isFilteredDefinition(section ? 'section' : 'material', id),
         selectable: true,
       }
     })
@@ -903,7 +903,7 @@ export function buildModelTree(view) {
       selectable: true,
     }
   })
-  const canOpenDefinitions = typeof view?.api?.openDialog === 'function'
+  const canOpenDefinitions = canOpenDialog(view?.api)
   const frameSectionEmpty = emptyDefinitionGroup(
     'workbench.tree.empty-frame-sections',
     'workbench.tree.empty-frame-sections-hint',
@@ -2142,7 +2142,20 @@ function selectionGroupKey(document, selection) {
   if (kind === 'link') return 'constraints'
   if (kind === 'rigid-link') return 'rigid-links'
   if (kind === 'group') return 'groups'
-  if (kind === 'section') return 'sections'
+  if (kind === 'section') {
+    const numId = finiteNumber(selection?.id)
+    const strId = typeof selection?.id === 'string' ? selection.id : undefined
+    const hasId = (list) =>
+      asArray(list).some(
+        (entry) =>
+          (numId !== undefined && finiteNumber(entry?.id) === numId) ||
+          (strId !== undefined && entry?.id === strId),
+      )
+    if (hasId(document?.surfaceSections)) return 'surface-sections'
+    if (hasId(document?.solidSections)) return 'solid-sections'
+    if (hasId(document?.cableSections)) return 'cable-sections'
+    return 'frame-sections'
+  }
   if (kind === 'material') return 'materials'
   if (kind !== 'member') return undefined
   const id = finiteNumber(selection?.id)
@@ -2151,6 +2164,7 @@ function selectionGroupKey(document, selection) {
   if (member === undefined) return undefined
   if (isSurfaceKind(member?.kind)) return 'slabs'
   if (member?.kind === 'solid') return 'solids'
+  if (member?.kind === 'cable') return 'cables'
   return 'members'
 }
 

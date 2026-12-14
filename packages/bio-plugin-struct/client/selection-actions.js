@@ -161,6 +161,9 @@ export function contextMenuFor(summary) {
     if (summary.shellIds.length > 0) {
       items.push({ action: SELECTION_ACTIONS.deleteShells, labelKey: 'struct.viewport.menu.delete-surface', enabled: true })
     }
+    if (summary.isolatedNodeIds.length > 0) {
+      items.push({ action: SELECTION_ACTIONS.deleteIsolated, labelKey: 'struct.viewport.menu.delete-isolated', enabled: true })
+    }
     return items
   }
   if (summary.kind === 'nodes') {
@@ -192,6 +195,9 @@ export function deleteOperationsFor(summary) {
     }
     if (summary.shellIds.length > 0) {
       operations.push({ action: SELECTION_ACTIONS.deleteShells, ids: [...summary.shellIds] })
+    }
+    if (summary.isolatedNodeIds.length > 0) {
+      operations.push({ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedNodeIds] })
     }
     return operations
   }

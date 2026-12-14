@@ -791,7 +791,7 @@ export function openMassSourceDialog(api, options = {}) {
     const name = draft.name || `#${currentId}`
     if (
       frame.confirm !== undefined &&
-      frame.confirm(t('workbench.mass-source.delete-confirm', { name })) !== true
+      (await frame.confirm(t('workbench.mass-source.delete-confirm', { name }))) !== true
     ) {
       return
     }

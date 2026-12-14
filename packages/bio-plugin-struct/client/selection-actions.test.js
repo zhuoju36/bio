@@ -131,6 +131,14 @@ test('deleteOperationsFor：Delete 键只删当前对象，不顺手释放支座
   assert.deepEqual(deleteOperationsFor(summarize({ nodeIds: [99] })), [
     { action: SELECTION_ACTIONS.deleteIsolated, ids: [99] },
   ])
+  assert.deepEqual(deleteOperationsFor(summarize({ memberIds: [1], nodeIds: [99] })), [
+    { action: SELECTION_ACTIONS.deleteMembers, ids: [1] },
+    { action: SELECTION_ACTIONS.deleteIsolated, ids: [99] },
+  ])
+  assert.deepEqual(
+    contextMenuFor(summarize({ memberIds: [1], nodeIds: [99] })).map((item) => item.action),
+    [SELECTION_ACTIONS.deleteMembers, SELECTION_ACTIONS.deleteIsolated],
+  )
   assert.deepEqual(deleteOperationsFor(summarize({})), [])
   assert.deepEqual(deleteOperationsFor(summarize({ nodeIds: [3] })), [])
 })

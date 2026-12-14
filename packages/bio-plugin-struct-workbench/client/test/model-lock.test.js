@@ -1211,3 +1211,40 @@ test('解锁（有结果）：宿主没有清结果接口 → 保持锁定并指
   assert.equal(store.state.locked, true)
   assert.ok(api.notifications.at(-1).message.includes('/api/struct/results/clear'))
 })
+
+test('withModelLock：新增写接口（实体截面/时程/质量源/反应谱/刚性连接/变换/删单工况）锁定时均被拦截', async () => {
+  const methods = [
+    'saveSolidSection',
+    'saveTimeFunction',
+    'saveMassSource',
+    'saveResponseSpectrum',
+    'saveRigidLink',
+    'clone',
+    'array',
+    'mirror',
+    'deleteCaseResult',
+  ]
+  let calls = 0
+  const raw = Object.fromEntries(
+    methods.map((method) => [
+      method,
+      async () => {
+        calls += 1
+        return { ok: true }
+      },
+    ]),
+  )
+  let locked = true
+  const guarded = withModelLock(raw, { isLocked: () => locked })
+  for (const method of methods) {
+    const blocked = await guarded[method]({})
+    assert.equal(blocked.ok, false, `${method} 锁定时必须被拦`)
+  }
+  assert.equal(calls, 0, '锁定期间底层写接口不应被调用')
+  locked = false
+  for (const method of methods) {
+    const allowed = await guarded[method]({})
+    assert.equal(allowed.ok, true, `${method} 解锁后应放行`)
+  }
+  assert.equal(calls, methods.length)
+})

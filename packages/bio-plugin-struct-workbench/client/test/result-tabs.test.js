@@ -76,7 +76,15 @@ test('晚注册的页签：ribbon.onTabsChanged 一到就同步（重试窗口�
   for (const listener of [...listeners]) listener()
   const lastHits = calls.slice(-RESULT_TAB_IDS.length)
   assert.deepEqual(lastHits.map(([id]) => id), [...RESULT_TAB_IDS], '重新同步覆盖三个页签')
-  assert.equal(lastHits.every(([, enabled]) => enabled === false), true, '仍无结果 → 保持禁用（现在都能命中）')
+  assert.deepEqual(
+    lastHits,
+    [
+      ['result', false],
+      ['steel', false],
+      ['concrete', false],
+    ],
+    '无文档且无结果时三个页签保持禁用',
+  )
   gate.dispose()
   assert.equal(listeners.length, 0, 'dispose 必须退订，避免泄漏')
 })
@@ -159,6 +167,14 @@ test('apply：一次同步三个页签，命中情况原样返回；旧宿主返
   applyResultTabAvailability(disabled, { document: {}, stale: false, run: undefined })
   assert.deepEqual(disabled.calls, [
     ['result', false],
+    ['steel', true],
+    ['concrete', true],
+  ])
+
+  const noDoc = fakeRibbon()
+  applyResultTabAvailability(noDoc, { document: null, stale: false, run: undefined })
+  assert.deepEqual(noDoc.calls, [
+    ['result', false],
     ['steel', false],
     ['concrete', false],
   ])
@@ -184,10 +200,14 @@ test('gate：store 变化时自动禁用 / 恢复（求解前 → 求解后 → 
   const api = { shell: { ribbon } }
   const gate = createResultTabGate({ api, store })
 
-  // 首屏立即同步：未求解 → 禁用
+  // 首屏立即同步：有文档未求解 → 仅结果页禁用，设计页保持可用以配置前置参数
   assert.equal(gate.enabled, false)
   assert.equal(ribbon.calls.length, 3)
-  assert.ok(ribbon.calls.every(([, enabled]) => enabled === false))
+  assert.deepEqual(ribbon.calls, [
+    ['result', false],
+    ['steel', true],
+    ['concrete', true],
+  ])
 
   // 求解完成（store 通知）→ 自动恢复
   store.state = solvedState()
@@ -199,11 +219,15 @@ test('gate：store 变化时自动禁用 / 恢复（求解前 → 求解后 → 
     ['concrete', true],
   ])
 
-  // 编辑文档 → 服务端置 stale → 重新禁用
+  // 编辑文档 → 服务端置 stale → 结果页重新禁用，设计页仍可调整参数
   store.state = { ...solvedState(), stale: true }
   for (const listener of [...listeners]) listener(store.state)
   assert.equal(gate.enabled, false)
-  assert.ok(ribbon.calls.slice(-3).every(([, enabled]) => enabled === false))
+  assert.deepEqual(ribbon.calls.slice(-3), [
+    ['result', false],
+    ['steel', true],
+    ['concrete', true],
+  ])
 
   // dispose 后不再响应
   gate.dispose()

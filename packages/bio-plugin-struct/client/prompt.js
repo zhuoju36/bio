@@ -230,6 +230,10 @@ export function createPromptBar(host) {
   function onKeyDown(event) {
     if (destroyed) return
     if (event === null || typeof event !== 'object' || event.key !== 'Escape') return
+    if (typeof doc.querySelectorAll === 'function') {
+      const dialogs = [...doc.querySelectorAll('.bio-vdraw-dialog')]
+      if (dialogs.some((dialog) => dialog?.style?.display !== 'none')) return
+    }
     if (typeof currentCancel !== 'function') return
     try {
       currentCancel()
