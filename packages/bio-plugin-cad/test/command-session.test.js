@@ -368,3 +368,130 @@ test('buildPromptChips：array 类型选项的激活态', () => {
   assert.equal(chips.find((chip) => chip.value === 'p').active, true)
   assert.equal(chips.find((chip) => chip.value === 'r').active, false)
 })
+
+test('SCALE 参照长度：factor 阶段选项为 [C]/[R]，按 新长度/参照长度 缩放', () => {
+  const { editor, params, l1 } = setupEditor()
+  editor.select(l1)
+  const session = createModifySession('scale', { editor, params })
+  session.clickPoint(0, 0)
+  assert.equal(session.stage, 'factor')
+  assert.deepEqual(session.toolOptions(), ['c', 'r'])
+  assert.match(session.prompt().text, /参照\(R\)/)
+
+  const chips = session.prompt().chips.map((chip) => chip.label)
+  assert.ok(chips.includes('复制(C)'))
+  assert.ok(chips.includes('参照(R)'))
+  assert.equal(chips.includes('半径(R)'), false, 'scale 的 R 是参照，不是圆角半径')
+
+  const enterReference = session.setOption('r')
+  assert.equal(enterReference.done, false)
+  assert.equal(session.stage, 'referenceLength')
+  assert.match(enterReference.message, /参照长度/)
+  assert.match(session.prompt().text, /参照长度/)
+  assert.deepEqual(session.toolOptions(), [])
+
+  const reference = session.commitScalar(50)
+  assert.equal(reference.done, false)
+  assert.equal(session.stage, 'newLength')
+  assert.match(session.prompt().text, /新长度/)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 100, 0])
+
+  const done = session.commitScalar(150)
+  assert.equal(done.done, true)
+  assert.equal(done.changed, true)
+  assert.equal(params.scaleFactor, 3)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 300, 0])
+  assert.match(done.message, /×3/)
+})
+
+test('SCALE 参照长度 + 复制(C)：保留原对象并缩放副本，copyMode 不丢失', () => {
+  const { editor, params, l1 } = setupEditor()
+  editor.select(l1)
+  const beforeCount = editor.entities.length
+  const session = createModifySession('scale', { editor, params })
+  session.clickPoint(0, 0)
+  session.setOption('c')
+  assert.equal(session.copyMode, true)
+  session.setOption('r')
+  session.commitScalar(25)
+  const done = session.commitScalar(100)
+  assert.equal(done.done, true)
+  assert.equal(done.changed, true)
+  assert.equal(editor.entities.length, beforeCount + 1, '应生成一个副本并保留原对象')
+  assert.equal(params.scaleFactor, 4)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 100, 0])
+  assert.ok(
+    editor.entities.some(
+      (entity) =>
+        entity.id !== l1 &&
+        entity.kind === 'line' &&
+        entity.points[0] === 0 &&
+        entity.points[1] === 0 &&
+        entity.points[2] === 400 &&
+        entity.points[3] === 0,
+    ),
+    '副本应按 ×4 从基点缩放',
+  )
+})
+
+test('SCALE 参照长度：非法值/Enter 停留当前步骤，不缩放；factor Enter 保持原语义', () => {
+  const { editor, params, l1 } = setupEditor()
+  editor.select(l1)
+  const session = createModifySession('scale', { editor, params })
+  session.clickPoint(0, 0)
+  session.setOption('r')
+
+  for (const bad of [0, -10, Number.NaN, 'abc']) {
+    const res = session.commitScalar(bad)
+    assert.equal(res.done, false)
+    assert.equal(session.stage, 'referenceLength')
+    assert.match(res.message, /参照长度/)
+  }
+  const referenceEnter = session.finish()
+  assert.equal(referenceEnter.done, false)
+  assert.equal(session.stage, 'referenceLength')
+  assert.match(referenceEnter.message, /参照长度/)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 100, 0])
+
+  session.commitScalar(50)
+  assert.equal(session.stage, 'newLength')
+  for (const bad of [0, -5, Number.NaN, 'xyz']) {
+    const res = session.commitScalar(bad)
+    assert.equal(res.done, false)
+    assert.equal(session.stage, 'newLength')
+    assert.match(res.message, /新长度/)
+  }
+  const newEnter = session.finish()
+  assert.equal(newEnter.done, false)
+  assert.equal(session.stage, 'newLength')
+  assert.match(newEnter.message, /新长度/)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 100, 0])
+  assert.equal(params.scaleFactor, PARAM_DEFAULTS.scaleFactor, '非法输入不应改写比例参数')
+
+  // 原有 factor 阶段：直接比例因子与 Enter 接受当前比例因子都保持可用。
+  editor.select(l1, false)
+  const direct = createModifySession('scale', { editor, params })
+  direct.clickPoint(0, 0)
+  const directDone = direct.commitScalar(2)
+  assert.equal(directDone.done, true)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 200, 0])
+
+  editor.select(l1, false)
+  params.scaleFactor = 3
+  const enter = createModifySession('scale', { editor, params })
+  enter.clickPoint(0, 0)
+  const enterDone = enter.finish()
+  assert.equal(enterDone.done, true)
+  assert.deepEqual(editor.entities.find((e) => e.id === l1)?.points, [0, 0, 600, 0])
+})
+
+test('buildPromptChips：scale 的 r 显示 参照(R)，rotate 仍只显示 复制(C)', () => {
+  assert.deepEqual(
+    buildPromptChips('scale', ['c', 'r'], { active: true }).map((chip) => chip.label),
+    ['复制(C)', '参照(R)', '取消'],
+  )
+  assert.deepEqual(
+    buildPromptChips('rotate', ['c'], { active: true }).map((chip) => chip.label),
+    ['复制(C)', '取消'],
+  )
+})
