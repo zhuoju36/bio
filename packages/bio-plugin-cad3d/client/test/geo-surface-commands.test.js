@@ -13,9 +13,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  SURFACE_EDGE_SELECTION,
   SURFACE_JOIN_SELECTION,
+  SURFACE_MATCH_SELECTION,
+  SURFACE_NETWORK_SELECTION,
+  SURFACE_OFFSET_SELECTION,
   SURFACE_POLY_FILLET_SELECTION,
   SURFACE_POLY_UNTRI_M_SELECTION,
+  SURFACE_REBUILD_SELECTION,
+  SURFACE_SHELL_SELECTION,
+  SURFACE_SINGLE_SELECTION,
   SURFACE_TRIM_CURVE_KEEPS,
   SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
@@ -1320,4 +1327,48 @@ test('P306 matchSurfaceReport：只报实测偏差，按连续级别给不同文
     matchSnapshot({ continuity: 'G1', orientation: 'reversed' }),
   )
   assert.match(reversed, /反向对齐/)
+})
+
+test('Phase 2 命令优先交互：偏移/壳/边缘曲面/翻转/重建/接缝/网格/匹配接入 selection 计划且无预选也可启动', () => {
+  const empty = makeHarness({
+    nativeSurface: {
+      nativeStatus: { available: true, surfaceNetwork: true, surfaceMatch: true },
+    },
+  })
+  for (const id of [
+    'cad3d.surface.offset-srf',
+    'cad3d.surface.shell',
+    'cad3d.surface.edge-srf',
+    'cad3d.surface.flip',
+    'cad3d.surface.rebuild',
+    'cad3d.surface.seam',
+    'cad3d.surface.network',
+    'cad3d.surface.match',
+  ]) {
+    const command = empty.byId.get(id)
+    assert.ok(command !== undefined, id)
+    assert.equal(command.enabled(), true, `${id} 无预选时仍可点击进入 awaitSelection`)
+    assert.ok(command.selection !== undefined, `${id} 必须挂载 selection 计划`)
+  }
+  assert.equal(empty.byId.get('cad3d.surface.offset-srf').selection, SURFACE_OFFSET_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.shell').selection, SURFACE_SHELL_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.edge-srf').selection, SURFACE_EDGE_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.flip').selection, SURFACE_SINGLE_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.rebuild').selection, SURFACE_REBUILD_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.seam').selection, SURFACE_SINGLE_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.network').selection, SURFACE_NETWORK_SELECTION)
+  assert.equal(empty.byId.get('cad3d.surface.match').selection, SURFACE_MATCH_SELECTION)
+
+  // EdgeSrf / NetworkSrf 选择阶段直接拒绝闭合曲线。
+  const state = geoState({ document: makeDocument([CLOSED_CIRCLE, OPEN_POLYLINE]) })
+  assert.match(SURFACE_EDGE_SELECTION.check(state, CLOSED_CIRCLE), /闭合曲线/)
+  assert.equal(SURFACE_EDGE_SELECTION.check(state, OPEN_POLYLINE), null)
+  assert.match(SURFACE_NETWORK_SELECTION.check(state, CLOSED_CIRCLE), /闭合曲线/)
+  assert.equal(SURFACE_NETWORK_SELECTION.check(state, OPEN_POLYLINE), null)
+
+  // MatchSrf 两步有序选择计划：源 NURBS 面 → 目标 NURBS 面。
+  assert.equal(Array.isArray(SURFACE_MATCH_SELECTION), true)
+  assert.equal(SURFACE_MATCH_SELECTION.length, 2)
+  assert.deepEqual(SURFACE_MATCH_SELECTION[0].kinds, ['nurbs-surface'])
+  assert.deepEqual(SURFACE_MATCH_SELECTION[1].kinds, ['nurbs-surface'])
 })

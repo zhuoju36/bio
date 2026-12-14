@@ -550,3 +550,22 @@ test('其它命令：静默结束会话并交回 dock（返回 null）', () => {
   assert.equal(harness.createPayloads.length, 0)
   assert.equal(harness.toasts.length, before, '静默取消不额外播报')
 })
+
+test('Phase 2 loft：支持「反转顺序」chip 与输入 reverse 刷新预览并按新顺序创建', async () => {
+  const harness = makeSession({ state: makeState(['cv-square-0', 'cv-square-3']) })
+  harness.session.start('loft')
+  await harness.session.flushPreview()
+  const stateBefore = harness.session.state()
+  assert.match(stateBefore.selection.summary, /cv-square-0 → cv-square-3/)
+  assert.ok(stateBefore.chips.some((chip) => chip.label === '反转顺序'))
+  assert.ok(stateBefore.chips.some((chip) => chip.label === '创建 Enter'))
+
+  const reversed = harness.session.submitInput('reverse')
+  assert.equal(reversed.ok, true)
+  assert.match(harness.session.state().selection.summary, /cv-square-3 → cv-square-0/)
+  await harness.session.flushPreview()
+
+  harness.session.submitInput('')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.createPayloads[0].sections, ['cv-square-3', 'cv-square-0'])
+})

@@ -103,3 +103,94 @@ test('sdf:rotate 欧拉角转弧度 & sdf:resolution 范围校验', async () => 
   await h.session.submitInput('128')
   assert.deepEqual(h.events[1], { type: 'setResolution', res: 128 })
 })
+
+test('Phase 2 surface-trim-curve：支持 inside/outside/flip 切换实时预览，flip 不被命令名误劫持', async () => {
+  const previews = []
+  let keepApplied = null
+  const h = makeHarness({
+    resolveTrimCurveTarget: () => ({
+      ok: true,
+      surfaceId: 'sf-1',
+      surfaceLabel: 'sf-1（planar-surface）',
+      cutterIds: ['cv-1'],
+      cutterLabels: ['cv-1（nurbs-curve）'],
+      cutterPolygons: [[[0, 0, 0], [1, 0, 0], [1, 1, 0]]],
+    }),
+    setSurfacePreview: (p) => previews.push(p),
+    previewSurfacePrompt: async (kind, _meta, vals) => ({
+      ok: true,
+      kind,
+      mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
+      keep: vals.keep,
+    }),
+    applySurfaceTrimCurve: async ({ keep }) => {
+      keepApplied = keep
+      return { ok: true, id: 'sf-trim' }
+    },
+    isCommandToken: (text) => text === 'flip',
+  })
+
+  const started = h.session.start('surface-trim-curve')
+  assert.equal(started.ok, true)
+  assert.equal(started.awaitSelection, true)
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(previews.length >= 1, true)
+
+  const toggled = await h.session.submitInput('flip')
+  assert.equal(toggled.ok, true)
+  assert.equal(h.session.isActive(), true)
+  assert.equal(h.session.state().values.keep, 'outside')
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(previews.some((p) => p !== null), true)
+
+  await h.session.submitInput('')
+  assert.equal(keepApplied, 'outside')
+  assert.equal(h.session.isActive(), false)
+  assert.equal(previews.at(-1), null, '提交完成后清理视口预览')
+})
+
+test('Phase 2 surface-edge & surface-offset inputPreview：启动即预览、Esc 清理、键入实时刷新', async () => {
+  const previews = []
+  const previewArgs = []
+  let edgeCommitted = 0
+  const h = makeHarness({
+    resolveEdgeSurfaceTarget: () => ({
+      ok: true,
+      curveIds: ['cv-a', 'cv-b'],
+      labels: ['cv-a（nurbs-curve）', 'cv-b（nurbs-curve）'],
+      spec: { kind: 'patch', boundaries: [[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]] },
+    }),
+    applyEdgeSurface: async () => {
+      edgeCommitted += 1
+      return { ok: true, id: 'sf-edge' }
+    },
+    setSurfacePreview: (p) => previews.push(p),
+    previewSurfacePrompt: async (kind, _meta, vals) => {
+      previewArgs.push({ kind, vals })
+      return {
+        ok: true,
+        kind,
+        mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
+      }
+    },
+  })
+
+  h.session.start('surface-edge')
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(previewArgs.at(-1)?.kind, 'surface-edge')
+  h.session.cancel()
+  assert.equal(edgeCommitted, 0)
+  assert.equal(previews.at(-1), null)
+
+  h.session.start('surface-edge')
+  await h.session.submitInput('')
+  assert.equal(edgeCommitted, 1)
+
+  h.session.start('surface-offset')
+  assert.equal(h.session.inputPreview('2.5'), true)
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(previewArgs.at(-1)?.vals?.distance, 2.5)
+  assert.equal(h.session.inputPreview('0'), false)
+  h.session.cancel()
+  assert.equal(previews.at(-1), null)
+})

@@ -341,6 +341,7 @@ export function createGeoSurfacePromptSession(options = {}) {
   let active = false
   let kind = null
   let selection = null
+  let loftReversed = false
   let selectionError = ''
   let steps = []
   let stepIndex = 0
@@ -432,6 +433,22 @@ export function createGeoSurfacePromptSession(options = {}) {
       })
     }
     const step = currentStep()
+    if (kind === 'loft' && selection !== null && Array.isArray(selection.sections) && selection.sections.length >= 2) {
+      rows.push({
+        label: '反转顺序',
+        value: 'reverse',
+        title: '反转放样截面顺序并刷新预览（不改文档选择）',
+        run: () => reverseLoftSections(),
+      })
+    }
+    if (step === null) {
+      rows.push({
+        label: '创建 Enter',
+        value: '',
+        title: '按当前参数创建曲面（一条 undo）',
+        run: () => commitFromEnter(),
+      })
+    }
     if (step !== null && step.kind === 'number') {
       const candidates = step.id === 'angle' ? [90, 180, 270, 360] : [1, 2, 5]
       for (const value of candidates) {
@@ -740,12 +757,52 @@ export function createGeoSurfacePromptSession(options = {}) {
     }
   }
 
+  function applyLoftDirection(resolvedSelection) {
+    if (
+      kind !== 'loft' ||
+      loftReversed !== true ||
+      resolvedSelection === null ||
+      !Array.isArray(resolvedSelection.sections)
+    ) {
+      return resolvedSelection
+    }
+    return {
+      ...resolvedSelection,
+      sections: [...resolvedSelection.sections].reverse(),
+      polygons: Array.isArray(resolvedSelection.polygons)
+        ? [...resolvedSelection.polygons].reverse()
+        : resolvedSelection.polygons,
+    }
+  }
+
+  function reverseLoftSections() {
+    if (!active || committing || selectionError !== '' || kind !== 'loft' || selection === null) {
+      return { ok: false }
+    }
+    loftReversed = !loftReversed
+    selection = {
+      ...selection,
+      sections: [...selection.sections].reverse(),
+      polygons: [...selection.polygons].reverse(),
+    }
+    clearInlineError()
+    render()
+    requestPreview()
+    return {
+      ok: true,
+      output: `已反转放样截面顺序：${selection.sections.join(' → ')}`,
+      close: false,
+      executed: false,
+    }
+  }
+
   /* ─────────────────────── 取消 / 重选 ─────────────────────── */
 
   function reset() {
     active = false
     kind = null
     selection = null
+    loftReversed = false
     selectionError = ''
     steps = []
     stepIndex = 0
@@ -924,6 +981,12 @@ export function createGeoSurfacePromptSession(options = {}) {
     }
     if (selectionError !== '') return inlineError(selectionError)
     if (step === null) {
+      if (
+        kind === 'loft' &&
+        (lower === 'reverse' || lower === 'rev' || raw === '反转' || raw === '反转顺序')
+      ) {
+        return reverseLoftSections()
+      }
       // 确认态：除选项/取消/帮助外都当非法输入，不能静默创建（避免误触）。
       return inlineError(
         `当前已可创建；Enter 创建 / Esc 取消，或输入选项名（${optionsText(kind, values) || '无'}）。`,
@@ -1012,7 +1075,7 @@ export function createGeoSurfacePromptSession(options = {}) {
       render()
       return { ok: false, message: review.message }
     }
-    selection = review.selection
+    selection = applyLoftDirection(review.selection)
     const built = buildSurfaceCreatePayload(kind, selection, payloadValues())
     if (built.ok !== true) {
       inlineError(built.message)
@@ -1084,9 +1147,10 @@ export function createGeoSurfacePromptSession(options = {}) {
     previewPending = null
     previewError = ''
     lastSelectionSignature = selectionSignature(state)
+    loftReversed = false
     const review = resolveSurfaceCreateSelection(state, nextKind)
     if (review.ok === true) {
-      selection = review.selection
+      selection = applyLoftDirection(review.selection)
       selectionError = ''
     } else {
       // 预选不合法（例如开放曲线当拉伸轮廓）：会话照开，原地报错并给「重新选择」，
@@ -1101,9 +1165,10 @@ export function createGeoSurfacePromptSession(options = {}) {
         const signature = selectionSignature(snapshot)
         if (signature === lastSelectionSignature) return
         lastSelectionSignature = signature
+        loftReversed = false
         const nextReview = resolveSurfaceCreateSelection(snapshot, kind)
         if (nextReview.ok === true) {
-          selection = nextReview.selection
+          selection = applyLoftDirection(nextReview.selection)
           selectionError = ''
           if (error !== '') error = ''
           render()
