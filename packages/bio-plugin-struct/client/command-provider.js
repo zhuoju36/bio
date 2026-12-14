@@ -67,6 +67,19 @@ import {
 /** provider 的稳定 id（命令服务的 provider 键）。 */
 export const STRUCT_COMMAND_PROVIDER_ID = 'struct'
 
+const STRUCT_COMMAND_DOCK_DEFAULT_OPTIONS = Object.freeze([
+  { label: '? 帮助', value: '?', run: 'help', title: '列出结构命令与快捷键' },
+  { label: 'AX', value: 'AX', title: '直线轴线（AX / axis）' },
+  { label: 'AXP', value: 'AXP', title: '多段轴线（AXP）' },
+  { label: 'AXA', value: 'AXA', title: '圆弧轴线 / 三点弧（AXA）' },
+  { label: 'AXD', value: 'AXD', title: '删除轴线（AXD）' },
+  { label: 'AXLS', value: 'AXLS', title: '列出轴线（AXLS）' },
+  { label: 'AXIMP', value: 'AXIMP', title: '导入轴网（AXIMP）' },
+  { label: 'AXMOVE', value: 'AXMOVE', title: '平移选中轴线（AXMOVE）' },
+  { label: 'AXROTATE', value: 'AXROTATE', title: '旋转选中轴线（AXROTATE）' },
+  { label: 'AXMIRROR', value: 'AXMIRROR', title: '镜像选中轴线（AXMIRROR）' },
+])
+
 /** 命令文本历史的 context（与 2D 的 `cad2d`、3D 的 `cad3d` 隔离）。 */
 export const STRUCT_COMMAND_HISTORY_CONTEXT = 'struct'
 
@@ -394,6 +407,54 @@ export function createStructCommandProvider(options = {}) {
     }
   }
 
+  const buildIdleDockPrompt = () => ({
+    text:
+      keymapText !== ''
+        ? `${keymapText} · 坐标 x,y / @dx,dy / 距离<角度`
+        : '输入命令，或点击右侧选项 · Enter 完成 · Esc 取消',
+    active: true,
+    chips: STRUCT_COMMAND_DOCK_DEFAULT_OPTIONS.map((opt) => ({
+      label: opt.label,
+      title: opt.title,
+      className: 'bio-cmd-dock-chip',
+      onClick: () => {
+        if (opt.run === 'help') {
+          if (sink !== null && typeof sink.submit === 'function') sink.submit('?')
+          else void execute({ text: '?' })
+          return
+        }
+        if (sink !== null && typeof sink.insertText === 'function') {
+          sink.insertText(opt.value)
+        } else {
+          void execute({ text: opt.value })
+        }
+      },
+    })),
+  })
+
+  const buildActiveDockPrompt = (text) => ({
+    text,
+    active: true,
+    chips: [
+      {
+        label: '完成',
+        action: 'finish',
+        className: 'bio-cmd-dock-chip',
+        onClick: () => {
+          void execute({ text: '' })
+        },
+      },
+      {
+        label: '取消',
+        action: 'cancel',
+        className: 'bio-cmd-dock-chip',
+        onClick: () => {
+          void cancel()
+        },
+      },
+    ],
+  })
+
   const idlePrompt = () => {
     clearPromptTimer()
     lastPromptText = ''
@@ -401,6 +462,11 @@ export function createStructCommandProvider(options = {}) {
       promptOf()?.idle?.()
     } catch {
       // 视口已销毁：没有可收起的提示条。
+    }
+    try {
+      sink?.setPrompt?.(buildIdleDockPrompt())
+    } catch {
+      // dock 未挂载时静默跳过。
     }
   }
 
@@ -1400,31 +1466,70 @@ export function createStructCommandProvider(options = {}) {
         id: STRUCT_COMMAND_DOCK_TAB_ID,
         key: STRUCT_COMMAND_DOCK_TAB_KEY,
         title: '命令',
-        order: 90,
+        icon: '>',
+        // AI 助手为 order 5，结果/问题/消息为 30/40/50；10 让「命令」排在 AI 之后第 2 位。
+        order: 10,
+        focusOnTyping: true,
       },
       layout: 'split',
-      ariaLabel: '命令输入',
-      label: '命令:',
-      hint:
-        keymapText !== ''
-          ? `${keymapText} · 坐标 x,y / @dx,dy / 距离<角度`
-          : '坐标 x,y / @dx,dy / 距离<角度 · Enter 完成 · Esc 取消',
-      placeholder: 'AX / AXP / AXA / AXD / AXLS / AXIMP / AXMOVE / AXROTATE / AXMIRROR',
+      ariaLabel: '命令行',
+      label: '>',
+      hint: '',
+      placeholder: '输入结构命令，如 AX / AXP / AXA / AXMOVE（? 帮助）',
+      completionOnInput: true,
+      pick: 'execute',
+      chipDataRole: 'command-chip',
+      showBadge: true,
+      rootClassName: 'bio-cmd-dock',
+      entryClassName: 'bio-cmd-dock-entry',
+      classNames: {
+        shell: 'bio-cmd-dock-shell',
+        history: 'bio-cmd-dock-history',
+        input: 'bio-cmd-dock-input',
+        inputRow: 'bio-cmd-dock-input-row',
+        completion: 'bio-cmd-dock-completion',
+        side: 'bio-cmd-dock-side',
+        sideTitle: 'bio-cmd-dock-side-title',
+        chips: 'bio-cmd-dock-chips',
+        split: 'bio-cmd-dock-vsplit',
+        hint: 'bio-cmd-dock-hint',
+        badge: 'bio-cmd-dock-badge',
+      },
+      roles: {
+        dock: 'command-dock',
+        history: 'command-history',
+        input: 'struct-commandline',
+        inputRow: 'command-input-row',
+        completion: 'struct-commandline-completion',
+        side: 'command-proposals',
+        split: 'command-vsplit',
+        hint: 'command-input-hint',
+        badge: 'command-badge',
+      },
+      sidePanel: { title: '提示 / 选项' },
       chips: [
-        { label: '完成', action: 'finish' },
-        { label: '取消', action: 'cancel' },
+        { label: '完成', action: 'finish', className: 'bio-cmd-dock-chip' },
+        { label: '取消', action: 'cancel', className: 'bio-cmd-dock-chip' },
       ],
       subscribe(nextSink) {
         sink = nextSink
+        try {
+          nextSink?.append?.(
+            'hint',
+            '结构命令栏已就绪：输入 ? 查看命令，或点击右侧快捷命令；Enter 执行，Esc 取消。',
+          )
+        } catch {
+          // 忽略挂载前测试替身缺失
+        }
         return () => {
           if (sink === nextSink) sink = null
         }
       },
       initialPrompt() {
         if (lastPromptText !== '') {
-          return { text: lastPromptText, active: true }
+          return buildActiveDockPrompt(lastPromptText)
         }
-        return null
+        return buildIdleDockPrompt()
       },
     },
 

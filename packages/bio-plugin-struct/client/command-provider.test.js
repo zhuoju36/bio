@@ -157,6 +157,11 @@ test('commands()：9 条命令（含 AXIMP 与三条变换）的 id/别名/步�
   assert.equal(byId.get('AXMIRROR').meta.transform, 'mirror')
   assert.equal(provider.dock.layout, 'split')
   assert.equal(provider.dock.tab.title, '命令')
+  assert.equal(provider.dock.tab.order, 10)
+  assert.equal(provider.dock.tab.icon, '>')
+  assert.equal(provider.dock.rootClassName, 'bio-cmd-dock')
+  assert.equal(provider.dock.classNames.side, 'bio-cmd-dock-side')
+  assert.equal(provider.dock.initialPrompt().chips.length > 0, true)
   assert.match(provider.dock.placeholder, /AXMOVE/)
 })
 

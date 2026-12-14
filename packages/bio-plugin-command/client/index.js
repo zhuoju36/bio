@@ -36,6 +36,188 @@ export const COMMAND_DOCK_TAB_ID = 'bio-plugin-command.command'
 /** dock tab 的短期稳定 key（持久化/状态栏用）。 */
 export const COMMAND_DOCK_TAB_KEY = 'command'
 
+/** 命令坞的统一 split/inline 样式（只使用 `--bio-*` token，由薄插件幂等注入一次）。 */
+export const COMMAND_DOCK_STYLES = `
+.bio-cmd-dock {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+.bio-cmd-dock-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+}
+.bio-cmd-dock-main > .bio-ui-command-dock {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bio-cmd-dock-history[hidden] {
+  display: none;
+}
+.bio-cmd-dock .bio-cmd-dock-history {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  background: var(--bio-field);
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cmd-dock-entry {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--bio-text);
+}
+.bio-cmd-dock-entry.is-echo {
+  color: var(--bio-muted);
+}
+.bio-cmd-dock-entry.is-result {
+  color: var(--bio-text-dim);
+}
+.bio-cmd-dock-entry.is-hint {
+  color: var(--bio-muted);
+}
+.bio-cmd-dock-entry.is-info {
+  color: var(--bio-accent-text);
+}
+.bio-cmd-dock-entry.is-error {
+  color: var(--bio-error-text);
+}
+.bio-cmd-dock-vsplit {
+  flex: 0 0 3px;
+  cursor: ew-resize;
+  background: var(--bio-line);
+}
+.bio-cmd-dock-vsplit:hover {
+  background: var(--bio-accent-border);
+}
+.bio-cmd-dock-side {
+  flex: none;
+  min-width: 0;
+  overflow: auto;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-left: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+  font: var(--bio-font-ui) / 1.5 ui-sans-serif, system-ui, sans-serif;
+  color: var(--bio-muted);
+}
+.bio-cmd-dock-side-title {
+  margin: 0 0 var(--bio-space-1);
+  color: var(--bio-text-dim);
+  font-weight: 600;
+}
+.bio-cmd-dock-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--bio-space-0);
+}
+/* 胶囊例外：命令坞标签是胶囊形，保留 999px。 */
+.bio-cmd-dock-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: 999px;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text-dim);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bio-cmd-dock-chip:hover {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
+}
+.bio-cmd-dock-chip[aria-pressed="true"] {
+  border-color: var(--bio-accent);
+  color: var(--bio-accent-text);
+}
+.bio-cmd-dock .bio-cmd-dock-input-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+}
+.bio-cmd-dock .bio-cmd-dock-input {
+  flex: 1 1 auto;
+  width: 100%;
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  outline: none;
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cmd-dock .bio-cmd-dock-input:focus {
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
+}
+.bio-cmd-dock .bio-ui-command-label {
+  color: var(--bio-accent-text);
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cmd-dock-hint {
+  flex: 0 0 auto;
+  padding: 0 var(--bio-space-2) var(--bio-space-1);
+  color: var(--bio-muted);
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 胶囊例外：命令坞徽标是胶囊形，保留 999px。 */
+.bio-cmd-dock-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  color: var(--bio-muted);
+}
+.bio-cmd-dock-badge.is-running {
+  color: var(--bio-accent-text);
+  border-color: var(--bio-accent-border);
+}
+.bio-cmd-dock-badge.is-error {
+  color: var(--bio-error-text);
+  border-color: var(--bio-error-text);
+}
+.bio-cmd-dock-badge[hidden] {
+  display: none;
+}
+.bio-cmd-dock .bio-cmd-dock-completion {
+  position: absolute;
+  z-index: 8;
+  overflow: auto;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  box-shadow: 0 4px 18px var(--bio-shadow);
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cmd-dock-main .bio-ui-command-dock {
+  position: relative;
+}
+.bio-cmd-dock-main .bio-ui-command-dock .bio-cmd-dock-completion {
+  left: var(--bio-space-2);
+  right: var(--bio-space-2);
+  bottom: 41px;
+  max-height: calc(100% - 49px);
+}
+.bio-cmd-dock-completion[hidden] {
+  display: none;
+}
+`
+
 const DEFAULT_CHIPS = Object.freeze([
   { label: '完成', action: 'finish' },
   { label: '取消', action: 'cancel' },
@@ -582,6 +764,10 @@ const plugin = {
 
     const disposers = []
     disposers.push(service.declareCapability?.(COMMAND_DOCK_CAPABILITY) ?? (() => {}))
+    if (typeof api.injectStylesOnce === 'function') {
+      const offDockStyles = api.injectStylesOnce('bio-plugin-command.dock', COMMAND_DOCK_STYLES)
+      if (typeof offDockStyles === 'function') disposers.push(offDockStyles)
+    }
 
     let tabDisposer = null
     let activeProviderId = null
