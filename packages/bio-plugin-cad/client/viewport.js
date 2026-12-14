@@ -4282,7 +4282,13 @@ export const draftViewportPanel = {
      */
     async function openFile(name, options = {}) {
       try {
-        const body = { name }
+        const source =
+          options.source !== null &&
+          typeof options.source === 'object' &&
+          (options.source.kind === 'path' || options.source.kind === 'upload')
+            ? options.source
+            : null
+        const body = source === null ? { name } : { name, source }
         if (Array.isArray(options.layers) && options.layers.length > 0) {
           body.layers = options.layers
         }
@@ -4306,7 +4312,11 @@ export const draftViewportPanel = {
         if (!response.ok) {
           return { ok: false, message: payload.error ?? `打开失败（HTTP ${response.status}）` }
         }
-        await applyLoadedDrawing(payload, { name: payload.name ?? name, path: payload.path ?? null })
+        await applyLoadedDrawing(payload, {
+          name: payload.name ?? name,
+          path: payload.path ?? null,
+          ...(source === null ? {} : { local: source.kind === 'path' }),
+        })
         const truncation = draftLoadNotice(loadInfo)
         const details = [truncation, loadInfo?.notice].filter(
           (text) => typeof text === 'string' && text !== '',
@@ -5136,4 +5146,3 @@ export const draftViewportPanel = {
     }
   },
 }
-

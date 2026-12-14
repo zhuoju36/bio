@@ -588,7 +588,7 @@ function createFileIOApi() {
    * @returns {Promise<{kind:'upload',name:string,bytes:Uint8Array}|{kind:'path',path:string,name?:string}|null>}
    *   取消返回 `null`。
    */
-  const pick = async (options = {}) => {
+  const pickSource = async (options = {}) => {
     const opts = options !== null && typeof options === 'object' ? options : {}
     const title = typeof opts.title === 'string' && opts.title !== '' ? opts.title : '选择文件'
     let caps = normalizeCapabilities(undefined)
@@ -615,6 +615,19 @@ function createFileIOApi() {
       return pickPath({ capabilities: caps, accept: opts.accept, title })
     }
     return pickUpload({ accept: opts.accept, title })
+  }
+
+  /**
+   * M3：`BIO_SERVER_FILES=1` 时，把选中的本机文件所在目录自动登记为工作区根。
+   * 服务端会把已登记的工作区根并入文件 IO 允许根，因此随后的路径来源校验能通过；
+   * 登记失败（例如目录是主目录 / 文件系统根）不伪造成功，交给原来的读取校验报错。
+   */
+  const pick = async (options = {}) => {
+    const picked = await pickSource(options)
+    if (picked !== null && picked.kind === 'path') {
+      await promoteWorkspaceRootForPath(picked.path)
+    }
+    return picked
   }
 
   /* ── M1：保存目标（下载 / 本机路径） ── */
@@ -910,7 +923,13 @@ function createFileIOApi() {
     capabilities,
     pick,
     // M1：保存目标。路径分支只回 path（客户端不写盘），下载分支由宿主写 Blob。
-    save: (request) => fileSaver.save(request),
+    save: async (request) => {
+      const target = await fileSaver.save(request)
+      if (target !== null && target !== undefined && target.kind === 'path') {
+        await promoteWorkspaceRootForPath(target.path)
+      }
+      return target
+    },
     readSourceAsBase64,
     toSourcePayload,
     formatCapabilitiesHint,
@@ -955,6 +974,65 @@ const FILE_DROP_STYLES = `
   font-size: 14px;
 }
 `
+
+/**
+ * M3：把本机文件所在目录自动提升为工作区根（仅 `BIO_SERVER_FILES=1` 的演示模式）。
+ *
+ * 工作区根登记成功后，服务端会把根并入文件 IO 允许根（见
+ * `syncFileIoRoots`）；因此「打开 / 保存到任意路径」在演示模式里可以直接用，
+ * 目录还会出现在文件面板 / 工作区列表里。生产 Web 默认关闭该模式，路径仍只
+ * 认 `BIO_LOCAL_FILE_ROOTS`。
+ */
+async function promoteWorkspaceRootForPath(path) {
+  if (typeof path !== 'string' || path.trim() === '') return
+  const clean = path.trim().replace(/[\\/]+$/u, '')
+  if (!(clean.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(clean))) return
+  let caps
+  try {
+    caps = await fileIO.capabilities()
+  } catch {
+    return
+  }
+  if (caps.serverFiles !== true) return
+  const index = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+  if (index <= 0) return
+  const parent = clean.slice(0, index)
+  const normalizedPath = clean.replace(/\\/gu, '/').replace(/\/+$/u, '')
+  const normalizedParent = parent.replace(/\\/gu, '/').replace(/\/+$/u, '')
+  const name =
+    normalizedParent.split('/').filter((part) => part !== '').pop() ?? 'workspace'
+  try {
+    const listing = await fetch('/api/workspace/roots', {
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    })
+    const payload = await listing.json().catch(() => null)
+    if (!listing.ok || payload === null || payload.ok !== true) return
+    const roots = Array.isArray(payload.roots) ? payload.roots : []
+    const already = roots.some((root) => {
+      if (typeof root?.path !== 'string') return false
+      const rootPath = root.path.replace(/\\/gu, '/').replace(/\/+$/u, '')
+      return (
+        normalizedPath === rootPath || normalizedPath.startsWith(`${rootPath}/`)
+      )
+    })
+    if (already) return
+    const response = await fetch('/api/workspace/roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'add', name, path: parent }),
+    })
+    if (!response.ok) return
+    // 根集合变了：刷新能力缓存，后续的根提示与 localFiles 判断与服务器一致。
+    try {
+      await fileIO.capabilities({ refresh: true })
+    } catch {
+      // 刷新失败不否定已经成功的根登记；服务端下一次读文件仍按新根校验。
+    }
+  } catch {
+    // 自动提升是演示模式的便利能力；失败时仍由打开 / 保存的原始错误说明原因。
+  }
+}
 
 function installFileDropOpen() {
   const doc = globalThis.document
@@ -1032,6 +1110,9 @@ function installFileDropOpen() {
           'error',
         )
         return
+      }
+      if (source.kind === 'path') {
+        await promoteWorkspaceRootForPath(source.path)
       }
       const detail = {
         source,

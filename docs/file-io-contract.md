@@ -8,9 +8,11 @@
   客户端 `api.fileIO.save`；
 - **M2（已完成）**：保存 / 另存为双模 + **文档身份**（`sourcePath` /
   `workspaceId`）+ dirty 口径 + 2D 图纸保存目标。见 §4.2 / §4.3。
-- **M3（已完成，本批）**：最近打开（`localStorage` + 失效校验）、窗口拖放、
-  工作区目录入口、桌面壳原生文件对话框（`window.__BIO_HOST__.fileDialog`）。
-  见 §4.4 / §6.3。
+- **M3（已完成）**：最近打开（`localStorage` + 失效校验）、窗口拖放（结构
+  `.json` / 二维 `.dxf/.dwg` / 三维 `.3dm/.dxf`）、工作区目录入口与
+  `BIO_SERVER_FILES` 演示模式自动提升、二维按本机路径打开、桌面壳原生文件
+  对话框（`window.__BIO_HOST__.fileDialog`，Electron 45 真机验收）。
+  见 §4.4 / §6.3 / §6.4。
 
 M1 的 `sink` 与 M0 的 `source` 是**对称的两半**：读与写共用同一份
 `BIO_LOCAL_FILE_ROOTS`、同一套路径安全规则与同一组错误码。
@@ -281,8 +283,12 @@ documentIdentity:
 - 否则读 `File.arrayBuffer()` → `{kind:'upload'}`（与 `<input type=file>` 同源）。
 
 宿主广播 `bio:file-dropped`（`detail.source`），当前工作台认领并置
-`detail.handled = true`。**本批只有结构工作台认领 `.json` 项目文件**：
-DXF / 3DM / S2K 的拖放导入与 2D 按路径打开仍未接入，仍走各自的菜单入口。
+`detail.handled = true`：
+
+- 结构工作台：`.json` 项目文件 → 统一打开端点；
+- 二维 CAD：`.dxf` / `.dwg` → `/api/draft/open` 的 `{source}`（路径或上传）；
+- 三维建模：`.3dm` → 整份替换导入，`.dxf` → 追加曲线（一条 undo）；
+- S2K 等其它格式仍走各自菜单入口（本批未接）。
 
 #### 4.4.4 工作区目录
 
@@ -293,10 +299,17 @@ DXF / 3DM / S2K 的拖放导入与 2D 按路径打开仍未接入，仍走各自
 - 按路径打开**磁盘项目目录内**的文件时，服务端用
   `workspaceIdForLocalFilePath` 找到所属项目，文档身份同时带
   `{kind:'file', path, workspaceId}`：保存仍写回该文件本身，不改成写
-  `project.json`；`workspaceId` 只表达归属。
-- 本批没有实现「把任意本机路径自动提升为独立工作区」；需要先在文件面板 /
-  设置里登记目录（`BIO_SERVER_FILES` 仍只是能力回显，没有新增服务端文件浏览
-  端点）。
+  `project.json`；`workspaceId` 只表达归属。保存 / 另存为落到项目目录内时
+  同样合并（`documentSaveResponse` / `documentSaveAsResponse` 的
+  `workspaceIdForPath`）。
+- `BIO_SERVER_FILES=1` 的演示模式把**已登记的工作区根**并入文件 IO 允许根
+  （`syncFileIoRoots`；新增 / 改路径 / 移除后即时同步），因此得到：
+  - 客户端 `api.fileIO.pick` / `save` 选中一个不在根内的本机路径时，自动把
+    **文件所在目录**登记为工作区根；后续打开 / 保存即可通过 roots 校验，目录
+    也出现在文件面板与工作区列表里。登记失败（例如父目录是主目录 / 文件系统
+    根）不伪造成功，仍由原始 FileSource 校验报错。
+  - 这就是"把本机路径提升为工作区（根目录 + 相对路径）"的实际落点；没有为
+    任意服务器目录新建独立的"文件浏览器"端点，目录浏览沿用工作区文件面板。
 
 #### 4.4.5 桌面壳原生对话框
 
@@ -315,6 +328,20 @@ DXF / 3DM / S2K 的拖放导入与 2D 按路径打开仍未接入，仍走各自
   配置为准），否则原生对话框选出的路径会被服务端 roots 校验拒绝；
 - 预加载额外暴露 `fileDialog.pathForFile(file)`（`webUtils.getPathForFile`）
   供拖放取回本机路径。
+- 真机验收见 `docs/ui-mockups/real/file-io-m3-electron-acceptance.mjs`
+  （Electron 45 + Xvfb + XTEST）：open 选中返回 path、save 返回本机路径、
+  openDirectory 取消均通过，见 §6.4。
+
+#### 4.4.6 二维按本机路径打开（`/api/draft/open`）
+
+- `/api/draft/open` 现在接受 `{source: FileSource, ...选项}`：DXF 走 wasm，
+  DWG 走原生 sidecar；没有 `source` 时保持按 `DRAFT_DIR` 文件名打开的原行为。
+- 路径来源使用 `resolved.path`；上传的 DWG 没有可交给 sidecar 的路径时，落到
+  `DRAFT_DIR` 的 `.bio-upload-*.dwg` 临时文件，打开完成即删除，且该来源不接受
+  后台全量索引（临时路径会先消失）。
+- 二维「打开图纸」对话框新增「从本机选择…」（`api.fileIO.pick` 双模）；打开后
+  身份切到本机路径，Ctrl+S / 保存写回原路径；拖放 `.dxf` / `.dwg` 走同一个
+  端点与同一套 FileSource 校验。
 
 ## 5. 客户端宿主 `api.fileIO`
 
@@ -439,19 +466,31 @@ window.__BIO_HOST__.fileDialog.save({
 | 文件 | 变更 |
 | --- | --- |
 | `examples/bio-demo-web/src/file-source.ts` | `checkLocalFilePath` / `LocalPathCheckResult`（路径校验抽出，读 / 校验共用） |
-| `examples/bio-demo-web/server.ts` | `POST /api/file-io/check-paths`；打开磁盘项目内文件时合并 `workspaceId` |
+| `examples/bio-demo-web/server.ts` | `POST /api/file-io/check-paths`；打开 / 保存磁盘项目内文件时合并 `workspaceId`；`/api/draft/open` 接受 `source`；serverFiles 动态根 |
 | `examples/bio-demo-web/src/workspace-roots.ts` | `workspaceIdForLocalFilePath`（文件路径 → 项目工作区 id） |
 | `examples/bio-demo-web/public/recent-files.js` | 最近文件纯逻辑（新；`localStorage` + 失效判定） |
 | `examples/bio-demo-web/public/file-drop.js` | 拖放来源纯逻辑（新；路径 / 上传） |
 | `examples/bio-demo-web/public/app.js` | `api.fileIO.recent` / `openDirectory`；窗口拖放事件；目录选择对话框 |
 | `packages/bio-plugin-struct-workbench/client/recent-dialog.js` | 「最近打开」对话框（新） |
 | `packages/bio-plugin-struct-workbench/client/file-commands.js` | `struct.file.recent`；打开 / 保存 / 另存为记录最近；`openDropped` |
-| `packages/bio-plugin-struct-workbench/client/index.js` | 监听 `bio:file-dropped`，只认领 `.json` |
+| `packages/bio-plugin-struct-workbench/client/index.js` | 监听 `bio:file-dropped`，认领结构 `.json` |
+| `packages/bio-plugin-cad/client/viewport.js` / `dialogs.js` / `index.js` | 2D `{source}` 打开、本机文件入口、`.dxf/.dwg` 拖放 |
+| `packages/bio-plugin-cad3d/client/index.js` | `.3dm` / `.dxf` 拖放导入 |
 | `packages/bio-plugin-files/client/file-panel.js` / `index.js` | 工作区面板「打开目录…」按钮 + 注册根 |
 | `packages/bio-desktop/src/main.ts` / `preload.cjs` / `file-dialog.ts` | 原生 open / save / openDirectory IPC 与 `pathForFile`；参数构造单测 |
 | `packages/bio-desktop/src/runtime.ts` | 桌面壳默认 `BIO_LOCAL_FILE_ROOTS=用户主目录`（可被外部配置覆盖） |
 | `packages/bio-ui/src/client-plugin.ts` | `FileIOApi.recent` / `openDirectory` 可选契约 |
-| `docs/ui-mockups/real/file-io-m3-acceptance.mjs` | 真机验收（自起 5949；Web 宿主，不含 Electron 原生菜单） |
+| `docs/ui-mockups/real/file-io-m3-acceptance.mjs` | M3 主验收（自起 5949；Web 宿主） |
+| `docs/ui-mockups/real/file-io-m3b-acceptance.mjs` | 2D 路径打开 / 保存 / 拖放、3D 拖放、serverFiles 自动提升根（18 项） |
+| `docs/ui-mockups/real/file-io-m3-electron-acceptance.mjs` | Electron 45 + Xvfb + XTEST 原生 open / save / openDirectory（10 项） |
+
+### 6.4 M3 验收记录
+
+| 脚本 | 结果 |
+| --- | --- |
+| `file-io-m3-acceptance.mjs` | 26/26（最近文件、拖放结构 JSON、工作区根注册、身份合并） |
+| `file-io-m3b-acceptance.mjs` | 18/18（2D 本机 DXF 打开 / 保存回写 / 拖放；3D `.3dm` / `.dxf` 拖放；serverFiles 动态根与自动提升） |
+| `file-io-m3-electron-acceptance.mjs` | 10/10（真实 Electron 45 + GTK：open 取消 / 选中返回路径、save 取消 / 返回建议名路径、openDirectory 取消；preload/IPC 与服务端 roots 校验） |
 
 ## 7. 待办
 
@@ -459,20 +498,23 @@ window.__BIO_HOST__.fileDialog.save({
 
 - 最近文件（`localStorage` + `/api/file-io/check-paths` 失效校验 + 文件页
   「最近打开」）已落地，见 §4.4.2。
-- 拖放打开已接入结构 `.json` 项目（路径 / 上传双来源），见 §4.4.3；其它格式
-  仍是后续项。
+- 拖放打开已接入结构 `.json`、二维 `.dxf/.dwg`、三维 `.3dm/.dxf`（路径 /
+  上传双来源），见 §4.4.3；S2K 等其它格式仍是后续项。
 - 工作区目录入口已接入（注册根 + 项目 id `<根 id>:<相对路径>` + 文件身份合并
-  `workspaceId`），见 §4.4.4；**未**实现任意路径自动提升为工作区、
-  `BIO_SERVER_FILES` 的目录浏览端点。
+  `workspaceId`），`BIO_SERVER_FILES=1` 时自动把所选本机文件目录提升为根并
+  并入文件 IO 允许根，见 §4.4.4；没有另建独立服务器文件浏览器端点，目录浏览
+  沿用既有工作区文件面板。
 - 桌面壳原生 `fileDialog.open/save/openDirectory` 已实现，客户端自动优先使用，
-  见 §4.4.5。
+ 见 §4.4.5。
+- 二维按本机路径打开 DXF/DWG（含上传 DWG 临时文件、保存回原路径）已接入，
+  见 §4.4.6；3DM/DXF 拖放见 §4.4.3。
 - 保存侧后续仍待做：流式写盘 / 进度（当前整包进内存）、`GET /api/struct/document.json`
   接 `sink`。
 
 ### 其它已知限制
 
-- 拖放打开本批只认领结构项目 `.json`；2D DXF 按路径打开、CAD3D 的拖放导入
-  与其它格式仍走各自菜单入口。
+- 拖放打开本批只认领结构 `.json`、二维 `.dxf/.dwg`、三维 `.3dm/.dxf`；S2K
+  等其它格式仍走各自菜单入口。
 - 3DM 的 `path` 真机覆盖依赖 `bio-3dm-native` / `rhino3dm`；M0 验收覆盖
   DXF path（轴网 / 3D）与项目 JSON path，3DM path 由单测（导出夹具 → 写盘 →
   `{source:path}`）覆盖；M1 导出 3DM 到路径的真机覆盖见
@@ -496,5 +538,6 @@ window.__BIO_HOST__.fileDialog.save({
 - **绝对路径展示口径**：`/api/struct/state.documentIdentity.path` 与保存响应
   `savedPath` 都是服务端解析后的绝对路径，仅面向本机单用户 demo；多用户部署
   应在会话层裁剪这个字段（本批不做鉴权）。
-- 2D 图纸仍只支持「按图纸目录名打开」；本批的路径双模只覆盖保存 / 另存为，
-  M3 也没有新增"按本机路径打开 DXF"入口。
+- 2D 的 DWG 仍是只读（保存只写 DXF）；上传来源的 DWG 用图纸目录里的临时
+  文件交给 sidecar，打开完成即删除，因此该来源不支持后台全量索引——需要
+  后台索引时请用本机路径打开。
