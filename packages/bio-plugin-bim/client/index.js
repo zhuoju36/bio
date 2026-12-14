@@ -102,6 +102,9 @@ const plugin = {
       setLinkTransform: (linkId, transform) => store.setLinkTransform(linkId, transform),
       getLinkTransform: (linkId) => store.getLinkTransform(linkId),
       resetLinkTransform: (linkId) => store.resetLinkTransform(linkId),
+      // 剖切（M2）：真机验收/控制台可以直接设置，不必点对话框。
+      getSection: () => store.getSection(),
+      setSection: (patch) => store.setSection(patch),
       // 碰撞检查（M3）：真机验收/控制台可直接驱动，不必点对话框。
       runClashCheck: (input) => store.runClashCheck(input),
       clearClashes: () => store.clearClashes(),

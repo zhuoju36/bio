@@ -143,6 +143,8 @@ test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 8 �
       'bim.clash-check',
       'bim.clash-clear',
       'bim.storey-filter',
+      'bim.section-cut',
+      'bim.section-off',
       'bim.isolate',
       'bim.select-all',
       'bim.invert-selection',
@@ -402,6 +404,104 @@ test('坐标对齐：对话框回填/校验，应用写入项目 store 并置脏
   store.dispose()
 })
 
+test('剖切：对话框开启/方向/偏移/翻转/关闭，命令勾选态跟随 store', async () => {
+  const { store } = await openOne()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const section = commandById(commands, 'bim.section-cut')
+  const off = commandById(commands, 'bim.section-off')
+
+  assert.equal(section.title, '剖切…')
+  assert.equal(section.group, 'view')
+  assert.equal(section.enabled(), true)
+  assert.equal(section.checked(), false)
+  assert.equal(off.enabled(), false)
+  assert.match(off.disabledReason(), /没有开启剖切/)
+
+  const running = section.run()
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '剖切')
+  const inputs = inputsOf(dialog.handle)
+  assert.equal(inputs.length, 3, '启用 / 偏移 / 翻转三个 input')
+  const selects = collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT')
+  assert.equal(selects.length, 1)
+  assert.equal(selects[0].value, 'y', '默认水平 = Y（BIM 是 Y-up）')
+  const options = collectElements(selects[0], (element) => element.tagName === 'OPTION')
+  assert.match(textOf(options[0]), /水平（Y 轴，模型向上）/)
+  assert.match(textOf(dialog.handle.body), /当前：剖切：关/)
+
+  inputs[0].checked = true
+  selects[0].value = 'z'
+  inputs[1].value = '12.5'
+  inputs[2].checked = true
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await running
+  assert.equal(dialog.handle.closed, true)
+  assert.deepEqual(store.getSection(), { enabled: true, axis: 'z', offset: 12.5, flipped: true })
+  assert.equal(store.getState().dirty, true)
+  assert.ok(
+    notifications.some((item) =>
+      /剖切：开 · Z 向（Z 轴） · 12.50 m · 已翻转/.test(item.message),
+    ),
+  )
+  assert.equal(section.checked(), true)
+  assert.equal(off.enabled(), true)
+
+  // 再开：字段回填；「关闭剖切」保留方向/偏移/翻转。
+  const closing = section.run()
+  const dialog2 = opened.at(-1)
+  const inputs2 = inputsOf(dialog2.handle)
+  const selects2 = collectElements(dialog2.handle.body, (element) => element.tagName === 'SELECT')
+  assert.equal(inputs2[0].checked, true, '启用回填')
+  assert.equal(selects2[0].value, 'z', '方向回填')
+  assert.equal(inputs2[1].value, '12.5', '偏移回填')
+  assert.equal(inputs2[2].checked, true, '翻转回填')
+  assert.match(
+    textOf(dialog2.handle.body),
+    /当前：剖切：开 · Z 向（Z 轴） · 12.50 m · 已翻转/,
+  )
+  buttonsOf(dialog2.handle).at(-2).dispatch('click') // 关闭剖切
+  await closing
+  assert.deepEqual(store.getSection(), { enabled: false, axis: 'z', offset: 12.5, flipped: true })
+  assert.ok(notifications.some((item) => /已关闭剖切（偏移\/方向\/翻转参数保留/.test(item.message)))
+  assert.equal(section.checked(), false)
+  assert.equal(off.enabled(), false)
+
+  // 功能区「关闭剖切」直接命令：重新开启后一键关闭。
+  assert.equal(store.setSection({ enabled: true }), true)
+  assert.equal(off.enabled(), true)
+  off.run()
+  assert.equal(store.getSection().enabled, false)
+  assert.ok(notifications.some((item) => /已关闭剖切/.test(item.message)))
+  store.dispose()
+})
+
+test('剖切对话框：非法偏移留在窗内报错；取消不改状态', async () => {
+  const { store } = await openOne()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const commands = createBimRibbonCommands({ store, api })
+  const section = commandById(commands, 'bim.section-cut')
+  const before = store.getSection()
+
+  const running = section.run()
+  const dialog = opened.at(-1)
+  const inputs = inputsOf(dialog.handle)
+  inputs[0].checked = true
+  inputs[1].value = 'abc'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  assert.equal(dialog.handle.closed, false, '非法输入不能关窗')
+  assert.match(String(dialog.handle.error), /偏移必须是有限数/)
+  assert.deepEqual(store.getSection(), before)
+
+  buttonsOf(dialog.handle)[0].dispatch('click') // 取消
+  await running
+  assert.equal(dialog.handle.closed, true)
+  assert.deepEqual(store.getSection(), before)
+  store.dispose()
+})
+
 test('保存/另存为：有路径直接保存，没有路径走「另存为」对话框并记住路径', async () => {
   const { host, store, notifications } = await openOne()
   const { api, opened } = createDialogApi(notifications)
@@ -602,7 +702,7 @@ test('「选择」组：全选/反选跨链接，可用性读可见/选中状态
   store.dispose()
 })
 
-test('registerBimRibbon：注册一个页签 + 十八个命令，注销时全部释放', async () => {
+test('registerBimRibbon：注册一个页签 + 二十个命令，注销时全部释放', async () => {
   const { store } = await openOne()
   const registered = { tabs: [], commands: [], disposed: 0 }
   const api = {
@@ -620,9 +720,9 @@ test('registerBimRibbon：注册一个页签 + 十八个命令，注销时全部
   const off = registerBimRibbon(api, store)
   assert.equal(registered.tabs.length, 1)
   assert.equal(registered.tabs[0].id, 'bim')
-  assert.equal(registered.commands.length, 18)
+  assert.equal(registered.commands.length, 20)
   off()
-  assert.equal(registered.disposed, 19)
+  assert.equal(registered.disposed, 21)
   store.dispose()
 })
 

@@ -126,19 +126,22 @@ export function normalizeHighlightColor(value) {
  *   highlightColor?: number | readonly number[],
  *   id?: string,
  *   onUpdate?: () => void,
+ *   onMaterial?: (material: THREE.Material) => void,
  * }} options
  *   `getView` 返回当前过滤/隔离状态；`scheduleFrame` / `now` 是测试注入点；
  *   `highlightColor` 是 0xRRGGBB 或 `[r,g,b]`（0..1），缺省用 `#ffb454`；
  *   `id` 是注册 id（多链接时每链接一个，缺省 {@link BIM_SCENE_PROVIDER_ID}）；
  *   `onUpdate` 在分帧建页结束后回调一次——视口用它刷新状态条/统计，否则
  *   "几何已入场景"要等下一次 store commit 才可见（打开项目后停在空态就是
- *   这个症状）。
+ *   这个症状）；`onMaterial` 在共享材质**首次创建**时回调一次——剖切用它
+ *   把当前裁剪平面挂到新链接的材质上（之后新页共用该材质，自动继承）。
  */
 export function createBimSceneProvider(options = {}) {
   const getView = options.getView ?? (() => ({}))
   const scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame
   const now = options.now ?? defaultNow
   const onUpdate = typeof options.onUpdate === 'function' ? options.onUpdate : null
+  const onMaterial = typeof options.onMaterial === 'function' ? options.onMaterial : null
   /** 高亮色分量（原始 sRGB，0..1）；由 `options.highlightColor` 注入。 */
   let highlightColor = normalizeHighlightColor(options.highlightColor)
 
@@ -310,7 +313,25 @@ export function createBimSceneProvider(options = {}) {
       side: THREE.DoubleSide,
     })
     ownership?.add(material, 'bim:model:material')
+    if (onMaterial !== null) {
+      try {
+        onMaterial(material)
+      } catch (error) {
+        // 剖切等视图钩子失败不能拖垮几何建页：材质已创建，继续走原流程。
+        console.warn('[bio-plugin-bim] 模型材质创建钩子失败', error)
+      }
+    }
     return material
+  }
+
+  /**
+   * 当前模型材质（给剖切等逐材质裁剪用）。
+   *
+   * 所有 v1 chunk / v2 page 共用一个材质；材质尚未建页时返回空数组。
+   * 返回新数组，调用方不要改内部引用。
+   */
+  function materials() {
+    return material === null ? [] : [material]
   }
 
   // ── v1：每 chunk 一个 mesh（兼容路径） ───────────────────────
@@ -1019,6 +1040,7 @@ export function createBimSceneProvider(options = {}) {
     // 诊断
     visibleBounds,
     elementBounds,
+    materials,
     highlightStats,
     stats,
   }

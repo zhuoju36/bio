@@ -23,7 +23,11 @@
  */
 
 import * as THREE from 'three'
-import { createPicker, createViewportHost } from '@building-in-one/bio-viewport'
+import {
+  DEFAULT_SECTION_COLORS,
+  createPicker,
+  createViewportHost,
+} from '@building-in-one/bio-viewport'
 
 import {
   boxCorners,
@@ -36,7 +40,13 @@ import { linkTransformKey } from './link-transform.js'
 import { elementLabel, formatElapsed, selectionKey, splitSelectionKey } from './logic.js'
 import { applyRhinoMouseControls } from './mouse-controls.js'
 import { createBimSceneProvider, BIM_SCENE_PROVIDER_ID } from './scene-provider.js'
+import {
+  formatSectionCut,
+  normalizeSectionCut,
+  sectionCutDebug,
+} from './section-cut.js'
 import { selectionBoxModeLabel, selectionText } from './selection-messages.js'
+import { createViewportSection } from './viewport-section.js'
 
 export const VIEWPORT_PANEL_ID = 'bio-plugin-bim.viewport'
 
@@ -143,6 +153,10 @@ export function createViewportPanel(store, api) {
       container.append(root)
 
       let host = null
+      /** 剖切句柄（M2）：状态 → 模型材质 clippingPlanes + 剖切面示意。 */
+      let viewportSection = null
+      /** 上次应用的剖切签名（避免选择/高亮 tick 重复写材质）。 */
+      let lastSectionKey = null
       /**
        * 建页完成后的状态条刷新入口（见 createProvider 的 onUpdate）。
        *
@@ -191,6 +205,11 @@ export function createViewportPanel(store, api) {
           // 分帧建页完成后刷新状态条/空态：几何入场景不再是 store 事件，
           // 没有这个回调时"打开项目"会停在"没有可显示的三角网格"。
           onUpdate: () => refreshOverlay(),
+          // 新链接的共享材质首次建页时立即继承当前剖切；之后新页共用该材质，
+          // 自动继承（见 scene-provider 的 ensureMaterial/materials）。
+          onMaterial: (material) => {
+            viewportSection?.attach(material)
+          },
         })
         try {
           host.addSceneProvider(provider)
@@ -615,6 +634,7 @@ export function createViewportPanel(store, api) {
       /** Playwright/现场排查用：相机、选择、每链接高亮与几何状态。 */
       const debugViewport = () => {
         const state = store.getState()
+        const cut = normalizeSectionCut(state.section)
         const primaryLinkId = state.selection?.primaryLinkId ?? null
         const primaryElementId = state.selection?.primaryElementId ?? null
         const provider = primaryLinkId === null ? null : providers.get(primaryLinkId) ?? null
@@ -665,6 +685,13 @@ export function createViewportPanel(store, api) {
             linkId,
             ...(typeof item.highlightStats === 'function' ? item.highlightStats() : {}),
           })),
+          // 剖切（M2）：领域状态 + 内核诊断（裁剪面数量/挂载材质数/示意面）。
+          section: viewportSection === null
+            ? null
+            : {
+                ...sectionCutDebug(cut, viewportSection.info()),
+                localClippingEnabled: host?.renderer?.localClippingEnabled === true,
+              },
         }
       }
 
@@ -688,6 +715,12 @@ export function createViewportPanel(store, api) {
           autoStart: true,
         })
         host.scene.background = new THREE.Color(tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK))
+        // 逐材质 clippingPlanes 只有打开 renderer.localClippingEnabled 才生效；
+        // 刻意不用 renderer.clippingPlanes：网格/灯光/剖切面示意等辅助对象
+        // 不应被一起裁掉（与 CAD3D 的视口约定一致）。
+        if (host.renderer !== undefined && host.renderer !== null) {
+          host.renderer.localClippingEnabled = true
+        }
 
         // Rhino 式鼠标：左键留给选择，右键旋转、中键平移、滚轮缩放；同时
         // 拦住画布右键菜单（OrbitControls 自己不会阻止 contextmenu）。
@@ -708,6 +741,17 @@ export function createViewportPanel(store, api) {
         )
         grid.position.y = 0
         host.scene.add(ambient, key, fill, grid)
+
+        viewportSection = createViewportSection({
+          scene: host.scene,
+          providers,
+          helper: true,
+          // 示意面颜色跟随主题 token；token 缺失时用内核既有缺省色。
+          colors: {
+            surface: readTokenColor(root, '--bio-accent', DEFAULT_SECTION_COLORS.surface),
+            border: readTokenColor(root, '--bio-warn', DEFAULT_SECTION_COLORS.border),
+          },
+        })
 
         try {
           picker = createPicker({
@@ -782,6 +826,7 @@ export function createViewportPanel(store, api) {
           const primaryLink = links.find((link) => link.id === state.selection?.primaryLinkId) ?? null
 
           const clashCount = Array.isArray(state.clashes) ? state.clashes.length : 0
+          const cut = normalizeSectionCut(state.section)
 
           let text = ''
           if (state.status === 'opening') text = '正在打开项目…'
@@ -802,6 +847,8 @@ export function createViewportPanel(store, api) {
           // 状态条上带碰撞计数（M3）：结果面板在底部，状态条是抬头就能看到的
           // 那一个数；空结果不占位。
           if (clashCount > 0) text += `${text === '' ? '' : ' · '}碰撞 ${clashCount} 条`
+          // 剖切开启时在状态条报当前状态（方向/偏移/翻转），关闭不占位。
+          if (cut.enabled) text += `${text === '' ? '' : ' · '}${formatSectionCut(cut)}`
           status.textContent = text
           status.style.setProperty('display', text === '' ? 'none' : '')
           root.dataset.bimChunks = String(loadedChunks)
@@ -812,6 +859,11 @@ export function createViewportPanel(store, api) {
           root.dataset.bimSelected = String(state.selection?.entries?.length ?? 0)
           root.dataset.bimClashes = String(clashCount)
           root.dataset.bimSelectionLink = primaryLink?.id ?? ''
+          root.dataset.bimSection = cut.enabled ? 'on' : 'off'
+          root.dataset.bimSectionAxis = cut.axis
+          root.dataset.bimSectionOffset = String(cut.offset)
+          root.dataset.bimSectionFlipped = cut.flipped ? '1' : '0'
+          root.dataset.bimSectionText = formatSectionCut(cut)
 
           let showEmpty = false
           if (links.length === 0) {
@@ -833,9 +885,31 @@ export function createViewportPanel(store, api) {
         // provider 的分帧建页不经过 store commit，靠这个回调刷新状态条/空态。
         refreshOverlay = () => renderOverlay(store.getState())
 
+        /**
+         * 把项目 store 的剖切状态应用到视口。
+         *
+         * 状态签名没变就跳过：选择/高亮/加载进度 tick 不应该反复重写材质。
+         * 新链接材质由 createProvider 的 onMaterial 继承；这里负责已有材质的
+         * 开关/换向/偏移/翻转与清理。
+         */
+        const applySectionState = (raw) => {
+          if (viewportSection === null) return
+          const cut = normalizeSectionCut(raw)
+          const key = `${cut.enabled ? 1 : 0}|${cut.axis}|${cut.offset}|${cut.flipped ? 1 : 0}`
+          if (key === lastSectionKey) return
+          lastSectionKey = key
+          try {
+            viewportSection.apply(cut)
+            host.requestRender?.()
+          } catch (error) {
+            console.warn('[bio-plugin-bim] 应用剖切失败', error)
+          }
+        }
+
         const onState = (state) => {
           if (syncProviders(state)) scheduleFirstFit()
           renderOverlay(state)
+          applySectionState(state.section)
         }
 
         unsubscribe = store.subscribe(onState)
@@ -953,6 +1027,14 @@ export function createViewportPanel(store, api) {
         disposeMouseControls()
         unsubscribe()
         unregisterViewport()
+        // 先摘剖切（清材质 clippingPlanes、摘示意面），再释放 provider 材质。
+        try {
+          viewportSection?.dispose?.()
+        } catch (error) {
+          console.warn('[bio-plugin-bim] 释放剖切失败', error)
+        }
+        viewportSection = null
+        lastSectionKey = null
         if (host !== null) {
           for (const linkId of [...providers.keys()]) disposeProvider(linkId)
           try {
