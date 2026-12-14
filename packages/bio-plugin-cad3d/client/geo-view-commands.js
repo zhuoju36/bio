@@ -127,6 +127,22 @@ export function createGeoViewCommands({
         hint: '在面/曲面/网格上按世界法向画黑白条纹，检查曲面光顺性；点/线不受影响',
       },
     ),
+    {
+      ...command(
+        'cad3d.surface.zebra',
+        '斑马线',
+        475,
+        'zebra',
+        () => actions.toggleZebra(),
+        {
+          checked: () => isZebraEnabled() === true,
+          hint: '实时斑马纹分析：在视口曲面/多重曲面上按世界法向绘制明暗条纹，检查连续性（G0/G1/G2）',
+        },
+      ),
+      tab: 'surface',
+      group: 'cad3d-surface-analysis',
+      groupLabel: '分析',
+    },
     command(
       'cad3d.view.display',
       () => `显示：${displayModeLabel(getDisplayMode())}`,

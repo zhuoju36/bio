@@ -138,6 +138,8 @@ const ICONS = {
   explode: svg('<path d="M12 12l-6-7M12 12l6-7M12 12l-7 5M12 12l7 5M12 12v8"/><circle cx="12" cy="12" r="1.6"/>'),
   'face-color': svg('<path d="M4 5h16v14H4z"/><path d="M12 5v14"/><path d="M4 12h8" opacity="0.55"/><path d="M15 9h3v3h-3z" opacity="0.55"/>'),
   split: svg('<path d="M4 5h16v14H4z"/><path d="M12 3v18"/><path d="M4 5l8 14M20 5l-8 14" opacity="0.55"/>'),
+  sweep2: svg('<path d="M4 18C6 10 10 6 18 5"/><path d="M6 20C10 14 14 10 20 9"/><path d="M4 18l2 2M10 12l3 3M18 5l2 4" opacity="0.6"/>'),
+  extend: svg('<path d="M4 6h10v12H4z"/><path d="M14 6h6v12h-6" stroke-dasharray="2 2"/><path d="M11 12h7M15 9l3 3-3 3"/>'),
   'fillet-edge': svg('<path d="M4 20V9a5 5 0 0 1 5-5h11"/><path d="M8 20v-7a1 1 0 0 1 1-1h9" opacity="0.55"/><path d="M3 21h18" opacity="0.35"/>'),
   'blend-edge': svg('<path d="M4 20V9a5 5 0 0 1 5-5h11"/><path d="M4 20c0-6 4-10 12-11" opacity="0.55"/><path d="M3 21h18" opacity="0.35"/>'),
   'untrim-face': svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" opacity="0.55"/><path d="M2 12h3M19 12h3M12 2v3M12 19v3" opacity="0.55"/>'),
@@ -821,6 +823,353 @@ export const SURFACE_MATCH_SELECTION = Object.freeze([
     action: '匹配曲面',
   }),
 ])
+
+/* ─────────────────────── Phase 3：Sweep2 / ExtendSrf ─────────────────────── */
+
+export const SURFACE_SWEEP2_COMMAND_ID = 'cad3d.surface.sweep2'
+export const SURFACE_EXTEND_COMMAND_ID = 'cad3d.surface.extend'
+export const SURFACE_EXTEND_SIDES = Object.freeze(['u0', 'u1', 'v0', 'v1'])
+export const SURFACE_EXTEND_KINDS = Object.freeze(['extrude-surface', 'nurbs-surface'])
+
+/** 双轨扫掠选择计划：第 1 步 2 条开放轨道，第 2 步 1–2 条横截面曲线（开放/闭合均可）。 */
+export const SURFACE_SWEEP2_SELECTION = Object.freeze([
+  Object.freeze({
+    label: '两条轨道曲线（开放曲线）',
+    kinds: GEO_CURVE_KINDS,
+    min: 2,
+    max: 2,
+    action: '双轨扫掠',
+    check: (_state, object) =>
+      isClosedCurveObject(object)
+        ? `轨道 ${object.id} 是闭合曲线；双轨扫掠的两条轨道必须是开放曲线。`
+        : null,
+  }),
+  Object.freeze({
+    label: '横截面曲线（1–2 条）',
+    kinds: GEO_CURVE_KINDS,
+    min: 1,
+    max: 2,
+    action: '双轨扫掠',
+  }),
+])
+
+/** 延伸曲面选择计划：恰好 1 个拉伸面或 NURBS 控制网面。 */
+export const SURFACE_EXTEND_SELECTION = Object.freeze({
+  label: '拉伸面或 NURBS 曲面',
+  kinds: SURFACE_EXTEND_KINDS,
+  min: 1,
+  max: 1,
+  action: '延伸曲面',
+})
+
+function dist3(a, b) {
+  return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+}
+
+function sub3(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+function add3(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+function scale3(v, s) {
+  return [v[0] * s, v[1] * s, v[2] * s]
+}
+
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+function cross3(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+function normalize3(v) {
+  const len = Math.hypot(v[0], v[1], v[2])
+  return len > 1e-12 ? [v[0] / len, v[1] / len, v[2] / len] : null
+}
+
+/** 按弧长均匀重采样开放折线到指定顶点数（至少 2 点）。 */
+export function sampleOpenCurveByArcLength(points, count = 17) {
+  if (!Array.isArray(points) || points.length < 2 || count < 2) return null
+  const cum = [0]
+  for (let i = 1; i < points.length; i += 1) {
+    cum.push(cum[i - 1] + dist3(points[i - 1], points[i]))
+  }
+  const total = cum[cum.length - 1]
+  if (!(total > 1e-12)) return null
+  const out = []
+  let seg = 0
+  for (let k = 0; k < count; k += 1) {
+    const target = (total * k) / (count - 1)
+    while (seg + 1 < cum.length - 1 && cum[seg + 1] < target) seg += 1
+    const len = cum[seg + 1] - cum[seg]
+    const alpha = len > 1e-12 ? Math.min(1, Math.max(0, (target - cum[seg]) / len)) : 0
+    const p0 = points[seg]
+    const p1 = points[seg + 1]
+    out.push([
+      p0[0] + (p1[0] - p0[0]) * alpha,
+      p0[1] + (p1[1] - p0[1]) * alpha,
+      p0[2] + (p1[2] - p0[2]) * alpha,
+    ])
+  }
+  return out
+}
+
+function rotateVectorAlign(v, uFrom, uTo) {
+  const dot = Math.max(-1, Math.min(1, dot3(uFrom, uTo)))
+  if (dot > 1 - 1e-12) return v
+  if (dot < -1 + 1e-12) {
+    let ortho = normalize3(cross3(uFrom, [0, 0, 1]))
+    if (ortho === null) ortho = normalize3(cross3(uFrom, [1, 0, 0]))
+    if (ortho === null) return scale3(v, -1)
+    // 180 deg rotation around ortho: 2*(v·ortho)*ortho - v
+    return sub3(scale3(ortho, 2 * dot3(v, ortho)), v)
+  }
+  const k = normalize3(cross3(uFrom, uTo))
+  if (k === null) return v
+  const angle = Math.acos(dot)
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const kCrossV = cross3(k, v)
+  const kDotV = dot3(k, v)
+  return add3(
+    add3(scale3(v, cos), scale3(kCrossV, sin)),
+    scale3(k, kDotV * (1 - cos)),
+  )
+}
+
+function mapCurveBetweenPoints(points, srcA, srcB, dstA, dstB) {
+  const srcSpan = sub3(srcB, srcA)
+  const dstSpan = sub3(dstB, dstA)
+  const srcLen = Math.hypot(srcSpan[0], srcSpan[1], srcSpan[2])
+  const dstLen = Math.hypot(dstSpan[0], dstSpan[1], dstSpan[2])
+  const uFrom = normalize3(srcSpan)
+  const uTo = normalize3(dstSpan)
+  const ratio = srcLen > 1e-9 && dstLen > 1e-9 ? dstLen / srcLen : 1
+  return points.map((pt) => {
+    const rel = sub3(pt, srcA)
+    const rotated = uFrom && uTo ? rotateVectorAlign(rel, uFrom, uTo) : rel
+    return add3(dstA, scale3(rotated, ratio))
+  })
+}
+
+/**
+ * 双轨扫掠纯几何构造器（Sweep2）：2 条开放轨道 + 1–2 条横截面 → 内核 GeoSurfaceSpec。
+ *
+ * - 闭合轮廓（1 条）：沿两条轨道弧长等距采样 17 个截面站，生成 `{kind:'loft', sections}`；
+ * - 开放截面（1 条或 2 条）：首尾衔接生成 4 边闭环，构造 `{kind:'patch', boundaries}`。
+ */
+export function buildSweep2KernelSpec(rail1Points, rail2Points, sectionEntries, options = {}) {
+  if (!Array.isArray(rail1Points) || rail1Points.length < 2) {
+    return createFail('双轨扫掠第 1 条轨道至少需要 2 个顶点。')
+  }
+  if (!Array.isArray(rail2Points) || rail2Points.length < 2) {
+    return createFail('双轨扫掠第 2 条轨道至少需要 2 个顶点。')
+  }
+  if (!Array.isArray(sectionEntries) || sectionEntries.length < 1 || sectionEntries.length > 2) {
+    return createFail('双轨扫掠需要 1–2 条横截面曲线。')
+  }
+  const stationCount = 17
+  const r1 = sampleOpenCurveByArcLength(rail1Points, stationCount)
+  const rawR2 = options.reverseRail2 === true ? [...rail2Points].reverse() : rail2Points
+  const r2 = sampleOpenCurveByArcLength(rawR2, stationCount)
+  if (r1 === null || r2 === null) {
+    return createFail('双轨扫掠轨道长度为零，无法重采样截面站。')
+  }
+
+  if (sectionEntries.length === 2) {
+    const s0 = sectionEntries[0]
+    const s1 = sectionEntries[1]
+    if (s0?.closed === true || s1?.closed === true) {
+      return createFail('双截面双轨扫掠当前仅支持开放截面桥接；闭合轮廓请只选 1 条截面。')
+    }
+    if (!Array.isArray(s0?.points) || s0.points.length < 2 || !Array.isArray(s1?.points) || s1.points.length < 2) {
+      return createFail('双轨扫掠的截面至少需要 2 个顶点。')
+    }
+    const orientTo = (pts, pStart, pEnd) => {
+      const fwd = dist3(pts[0], pStart) + dist3(pts[pts.length - 1], pEnd)
+      const rev = dist3(pts[pts.length - 1], pStart) + dist3(pts[0], pEnd)
+      return rev < fwd ? [...pts].reverse() : [...pts]
+    }
+    const startSec = orientTo(s0.points, r1[0], r2[0])
+    const endSec = orientTo(s1.points, r1[r1.length - 1], r2[r2.length - 1])
+    return {
+      ok: true,
+      spec: {
+        kind: 'patch',
+        boundaries: [r1, endSec, [...r2].reverse(), [...startSec].reverse()],
+      },
+      closedProfile: false,
+      stationCount,
+    }
+  }
+
+  const sec = sectionEntries[0]
+  if (!sec || !Array.isArray(sec.points) || sec.points.length < 2) {
+    return createFail('双轨扫掠截面至少需要 2 个顶点。')
+  }
+  if (sec.closed === true) {
+    if (sec.points.length < 3) return createFail('闭合扫掠截面至少需要 3 个顶点。')
+    // 找截面上最接近两条轨道起点的锚点，建局部相似变换沿双轨放样。
+    let idxA = 0
+    let idxB = 0
+    let bestA = Infinity
+    let bestB = Infinity
+    for (let i = 0; i < sec.points.length; i += 1) {
+      const dA = dist3(sec.points[i], r1[0])
+      const dB = dist3(sec.points[i], r2[0])
+      if (dA < bestA) { bestA = dA; idxA = i }
+      if (dB < bestB) { bestB = dB; idxB = i }
+    }
+    if (idxA === idxB) {
+      idxB = (idxA + Math.floor(sec.points.length / 2)) % sec.points.length
+    }
+    const srcA = sec.points[idxA]
+    const srcB = sec.points[idxB]
+    const sections = []
+    for (let k = 0; k < stationCount; k += 1) {
+      sections.push(mapCurveBetweenPoints(sec.points, srcA, srcB, r1[k], r2[k]))
+    }
+    return {
+      ok: true,
+      spec: { kind: 'loft', sections },
+      closedProfile: true,
+      stationCount,
+    }
+  }
+
+  // 1 条开放截面：首尾映射成起止边界并用 4 边 patch 生成光顺桥接面。
+  const fwd = dist3(sec.points[0], r1[0]) + dist3(sec.points[sec.points.length - 1], r2[0])
+  const rev = dist3(sec.points[sec.points.length - 1], r1[0]) + dist3(sec.points[0], r2[0])
+  const oriented = rev < fwd ? [...sec.points].reverse() : [...sec.points]
+  const srcA = oriented[0]
+  const srcB = oriented[oriented.length - 1]
+  const startSec = mapCurveBetweenPoints(oriented, srcA, srcB, r1[0], r2[0])
+  const endSec = mapCurveBetweenPoints(oriented, srcA, srcB, r1[r1.length - 1], r2[r2.length - 1])
+  return {
+    ok: true,
+    spec: {
+      kind: 'patch',
+      boundaries: [r1, endSec, [...r2].reverse(), [...startSec].reverse()],
+    },
+    closedProfile: false,
+    stationCount,
+  }
+}
+
+/** 从当前 geoState 解析双轨扫掠的输入（2 开放轨道 + 1–2 横截面）。 */
+export function resolveSweep2Spec(geoState, options = {}) {
+  const { ids, objects, missing } = selectedCurveObjects(geoState)
+  if (missing.length > 0) return createFail('选中的曲线已不存在，请重新选择。')
+  if (ids.length < 3 || ids.length > 4) {
+    return createFail(`双轨扫掠需要 2 条开放轨道 + 1–2 条横截面曲线（当前 ${ids.length} 条）。`)
+  }
+  const document = geoState?.document
+  for (const object of objects) {
+    if (!GEO_CURVE_KINDS.includes(object.kind)) {
+      return createFail(`双轨扫掠只接受曲线；选中的 ${String(object.id)} 是 ${String(object.kind)}。`)
+    }
+  }
+  // 先挑出 2 条轨道（优先取开放曲线的前两条；若同时有闭合曲线，闭合曲线自然归截面）。
+  const openCurves = []
+  const closedCurves = []
+  for (const object of objects) {
+    const poly = closedPolygonOf(document, object)
+    if (poly !== null) closedCurves.push({ object, closed: true, points: poly })
+    else {
+      const pts = openWirePointsOf(document, object)
+      if (pts === null) return createFail(`曲线 ${String(object.id)} 解析不出至少 2 个顶点。`)
+      openCurves.push({ object, closed: false, points: pts })
+    }
+  }
+  if (openCurves.length < 2) {
+    return createFail(`双轨扫掠需要至少 2 条开放轨道曲线（当前仅 ${openCurves.length} 条开放曲线）。`)
+  }
+  const rails = openCurves.slice(0, 2)
+  const sections = [...openCurves.slice(2), ...closedCurves]
+  const built = buildSweep2KernelSpec(rails[0].points, rails[1].points, sections, options)
+  if (!built.ok) return built
+  return {
+    ok: true,
+    spec: built.spec,
+    closedProfile: built.closedProfile,
+    rails: rails.map((entry) => entry.object),
+    sections: sections.map((entry) => entry.object),
+  }
+}
+
+/**
+ * 延伸拉伸曲面（extrude-surface）：沿当前拉伸方向把长度增加 distance > 0（1 次 update / undo）。
+ */
+export function extendExtrudeSurfacePatch(object, distance) {
+  if (!isRecord(object) || object.kind !== 'extrude-surface') {
+    return fail('延伸拉伸面需要 extrude-surface 对象。', 'surface-edit-invalid')
+  }
+  if (typeof distance !== 'number' || !Number.isFinite(distance) || !(distance > 0)) {
+    return fail('延伸距离必须是大于 0 的有限数（米）。', 'surface-edit-invalid')
+  }
+  const vec = object.vector
+  if (!Array.isArray(vec) || vec.length !== 3 || !vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return fail('拉伸面缺少有效向量 vector，无法延伸。', 'surface-edit-invalid')
+  }
+  const len = Math.hypot(vec[0], vec[1], vec[2])
+  if (!(len > 1e-12)) {
+    return fail('拉伸面向量长度为零，无法确定延伸方向。', 'surface-edit-invalid')
+  }
+  const nextLen = len + distance
+  const scale = nextLen / len
+  return {
+    ok: true,
+    patch: { vector: [vec[0] * scale, vec[1] * scale, vec[2] * scale] },
+    previousLength: len,
+    nextLength: nextLen,
+  }
+}
+
+/**
+ * 延伸 NURBS 控制网边界（u0/u1/v0/v1）：沿边界外切方向平滑外推边界控制点行/列（1 次 update / undo）。
+ */
+export function extendNurbsSurfacePatch(object, side, distance) {
+  if (!isNurbsSurfaceObject(object)) {
+    return fail('延伸控制网边界需要 nurbs-surface 对象。', 'surface-edit-invalid')
+  }
+  if (!SURFACE_EXTEND_SIDES.includes(side)) {
+    return fail(`边界必须为 ${SURFACE_EXTEND_SIDES.join(' / ')}（当前 ${String(side)}）。`, 'surface-edit-invalid')
+  }
+  if (typeof distance !== 'number' || !Number.isFinite(distance) || !(distance > 0)) {
+    return fail('延伸距离必须是大于 0 的有限数（米）。', 'surface-edit-invalid')
+  }
+  const shape = poleGridShape(object.poles)
+  if (shape === null || shape.rows < 2 || shape.columns < 2) {
+    return fail('NURBS 曲面极点网至少需要 2×2 才能外推边界。', 'surface-edit-invalid')
+  }
+  const poles = object.poles.map((row) => row.map((pt) => [pt[0], pt[1], pt[2]]))
+  if (side === 'u0' || side === 'u1') {
+    const bIdx = side === 'u0' ? 0 : shape.rows - 1
+    const iIdx = side === 'u0' ? 1 : shape.rows - 2
+    for (let v = 0; v < shape.columns; v += 1) {
+      const dir = normalize3(sub3(poles[bIdx][v], poles[iIdx][v]))
+      if (dir === null) return fail(`边界 ${side} 存在重合控制点，无法外推切向。`, 'surface-edit-invalid')
+      poles[bIdx][v] = add3(poles[bIdx][v], scale3(dir, distance))
+    }
+  } else {
+    const bIdx = side === 'v0' ? 0 : shape.columns - 1
+    const iIdx = side === 'v0' ? 1 : shape.columns - 2
+    for (let u = 0; u < shape.rows; u += 1) {
+      const dir = normalize3(sub3(poles[u][bIdx], poles[u][iIdx]))
+      if (dir === null) return fail(`边界 ${side} 存在重合控制点，无法外推切向。`, 'surface-edit-invalid')
+      poles[u][bIdx] = add3(poles[u][bIdx], scale3(dir, distance))
+    }
+  }
+  return { ok: true, patch: { poles }, side, distance }
+}
 
 /**
  * 当前选择拆成"曲面 / 闭合边界 / 其它"三类（按选择顺序；缺失对象单列）。
@@ -2240,6 +2589,30 @@ export function createGeoSurfaceCommands({
           '其它显式拒绝；失败零写入，成功改源面极点（一条 undo）',
       ),
       selection: SURFACE_MATCH_SELECTION,
+    },
+    {
+      ...command(
+        SURFACE_SWEEP2_COMMAND_ID,
+        '双轨扫掠…',
+        458.7,
+        'sweep2',
+        () => surfaceHistoryBaseReason(getGeoState(), getKernelState()),
+        () => actions.sweep2(),
+        'Sweep2：按顺序选 2 条开放轨道 + 1–2 条横截面曲线（支持先点命令后选、反转第二轨、实时预览），生成 polysurface；一条 undo',
+      ),
+      selection: SURFACE_SWEEP2_SELECTION,
+    },
+    {
+      ...command(
+        SURFACE_EXTEND_COMMAND_ID,
+        '延伸曲面…',
+        458.8,
+        'extend',
+        () => surfaceHistoryBaseReason(getGeoState(), getKernelState()),
+        () => actions.extendSrf(),
+        'ExtendSrf：选中 1 张拉伸面（extrude-surface）或 NURBS 曲面（nurbs-surface），指定延伸距离/边界外推延伸；一条 undo',
+      ),
+      selection: SURFACE_EXTEND_SELECTION,
     },
     blockedCommand(
       SURFACE_NETWORK_SRF_COMMAND_ID,

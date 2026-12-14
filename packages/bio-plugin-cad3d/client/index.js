@@ -373,6 +373,11 @@ import {
   SURFACE_EDIT_LABELS,
   SURFACE_EDGE_MAX,
   SURFACE_EDGE_MIN,
+  SURFACE_EDGE_SRF_COMMAND_ID,
+  SURFACE_EXTEND_COMMAND_ID,
+  SURFACE_OFFSET_SRF_COMMAND_ID,
+  SURFACE_SHELL_COMMAND_ID,
+  SURFACE_SWEEP2_COMMAND_ID,
   buildEdgeSurfacePayload,
   buildFlipPatch,
   buildJoinPayload,
@@ -385,10 +390,13 @@ import {
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
+  extendExtrudeSurfacePatch,
+  extendNurbsSurfacePatch,
   matchSurfaceReport,
   resolveEdgeSurfaceSpec,
   resolveNetworkSurfaceSpec,
   resolveSurfaceMatchSpec,
+  resolveSweep2Spec,
   suggestMatchSides,
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
@@ -6520,7 +6528,114 @@ export default {
           if (!meta?.spec) return { ok: false, message: '缺少边缘曲面 spec。' }
           return surfaceSession.preview(meta.spec)
         }
+        if (promptKind === 'surface-sweep2') {
+          const resolved = resolveSweep2Spec(geoSession.getState(), {
+            reverseRail2: promptValues?.reverseRail2 === true,
+          })
+          if (resolved.ok !== true) return resolved
+          return surfaceSession.preview(resolved.spec)
+        }
+        if (promptKind === 'surface-extend') {
+          const obj = meta?.object
+          if (!obj) return { ok: false, message: '缺少延伸曲面目标。' }
+          if (obj.kind === 'extrude-surface') {
+            const patched = extendExtrudeSurfacePatch(obj, promptValues?.distance)
+            if (patched.ok !== true) return patched
+            const currentState = geoSession.getState()
+            const profile = findObject(currentState.document, obj.profile)
+            if (profile === undefined) return { ok: true, mesh: null }
+            const sampled = sampleCurveObject(currentState.document, profile)
+            if (!Array.isArray(sampled?.points) || sampled.points.length < 3) {
+              return { ok: true, mesh: null }
+            }
+            return surfaceSession.preview({
+              kind: 'extrude',
+              profile: sampled.points,
+              vector: patched.patch.vector,
+            })
+          }
+          return { ok: true, mesh: null }
+        }
         return { ok: false, message: '不支持预览该命令。' }
+      },
+      resolveSweep2Target: () => {
+        const current = geoSession.getState()
+        const resolved = resolveSweep2Spec(current)
+        if (resolved.ok !== true) return resolved
+        return {
+          ok: true,
+          railLabels: resolved.rails.map((curve) => String(curve.id)),
+          sectionLabels: resolved.sections.map((curve) => String(curve.id)),
+        }
+      },
+      applySurfaceSweep2: async ({ reverseRail2 }) => {
+        const current = geoSession.getState()
+        const resolved = resolveSweep2Spec(current, { reverseRail2: reverseRail2 === true })
+        if (resolved.ok !== true) return resolved
+        const steps = [{ type: 'surface', spec: resolved.spec }, { type: 'flip' }, { type: 'flip' }]
+        let builtBrepId = null
+        try {
+          const built = await brepSession.buildChain(steps)
+          if (built.ok !== true) return built
+          builtBrepId = built.brepId
+          const snapshot = await brepSession.snapshot({ brepId: built.brepId })
+          if (snapshot.ok !== true) return snapshot
+          const payload = buildPolySurfacePayload([], snapshot)
+          if (payload.ok !== true) return payload
+          const created = await geoSession.create(payload.payload)
+          if (created.ok !== true) return created
+          if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+          notify(
+            `已双轨扫掠生成 polysurface ${String(created.id)}，面积 ${formatArea(snapshot.area)}；来源曲线保留，一条 undo。`,
+            'info',
+          )
+          return { ok: true, id: created.id }
+        } finally {
+          if (builtBrepId !== null) await brepSession.dispose(builtBrepId)
+        }
+      },
+      resolveExtendSurfaceTarget: () => {
+        const current = geoSession.getState()
+        const ids = selectedObjectIds(current)
+        if (ids.length !== 1) {
+          return { ok: false, message: `延伸曲面需要恰好 1 个曲面（当前选中 ${ids.length} 个）。` }
+        }
+        const obj = findObject(current.document, ids[0])
+        if (obj === undefined) return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+        if (obj.kind !== 'extrude-surface' && obj.kind !== 'nurbs-surface') {
+          return {
+            ok: false,
+            message: `延伸曲面支持拉伸面（extrude-surface）与 NURBS 曲面（nurbs-surface）；当前 ${obj.id} 是 ${String(obj.kind)}。`,
+          }
+        }
+        return {
+          ok: true,
+          object: obj,
+          objectKind: obj.kind,
+          surfaceLabel: `${obj.id}（${String(obj.kind)}）`,
+        }
+      },
+      applySurfaceExtend: async ({ side, distance }) => {
+        const current = geoSession.getState()
+        const ids = selectedObjectIds(current)
+        const obj = ids.length === 1 ? findObject(current.document, ids[0]) : undefined
+        if (obj === undefined) {
+          return { ok: false, message: '延伸目标已失效，请重新选择曲面。' }
+        }
+        const built =
+          obj.kind === 'extrude-surface'
+            ? extendExtrudeSurfacePatch(obj, distance)
+            : extendNurbsSurfacePatch(obj, side, distance)
+        if (built.ok !== true) return built
+        const updated = await geoSession.update(obj.id, built.patch)
+        if (updated.ok !== true) return updated
+        notify(
+          obj.kind === 'extrude-surface'
+            ? `已延伸拉伸面 ${obj.id}（+${formatNumber(distance, 4)} m，总长 ${formatNumber(built.nextLength, 4)} m，一条 undo）。`
+            : `已延伸 NURBS 曲面 ${obj.id} 边界 ${String(side).toUpperCase()}（+${formatNumber(distance, 4)} m，一条 undo）。`,
+          'info',
+        )
+        return { ok: true, id: obj.id }
       },
       sdfSession,
       setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
@@ -6716,6 +6831,12 @@ export default {
 
       /** EdgeSrf：2–4 条开放边 → patch-surface（2 直纹 / 3–4 填充）。 */
       edgeSrf: () => extraPromptSession.start('surface-edge'),
+
+      /** Sweep2：2 条开放轨道 + 1–2 条截面 → 实时预览 + polysurface。 */
+      sweep2: () => extraPromptSession.start('surface-sweep2'),
+
+      /** ExtendSrf：拉伸面向量延伸 / NURBS 控制网边界外推（1 次 update / undo）。 */
+      extendSrf: () => extraPromptSession.start('surface-extend'),
 
       /**
        * NetworkSrf（P274）：2–4 条开放曲线 → 原生 B 样条面 → polysurface。
@@ -11289,6 +11410,8 @@ export default {
               SURFACE_OFFSET_SRF_COMMAND_ID,
               SURFACE_SHELL_COMMAND_ID,
               SURFACE_EDGE_SRF_COMMAND_ID,
+              SURFACE_SWEEP2_COMMAND_ID,
+              SURFACE_EXTEND_COMMAND_ID,
               'cad3d.surface.trim-curve',
             ].includes(command.id)
           ) {
