@@ -112,6 +112,17 @@ export const AXES_IMPORT_STYLES = `
   gap: var(--bio-space-3);
   flex-wrap: wrap;
 }
+.bio-axes-import-fallback-file {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.bio-axes-import-pick {
+  font: inherit;
+}
 .bio-axes-import-file-label {
   display: inline-flex;
   align-items: center;
@@ -347,58 +358,146 @@ async function readJsonResponse(response) {
 }
 
 /**
- * 上传原始字节到 scan。`fetchImpl` 可注入（Node 单测 / 嵌入式宿主）。
+ * 统一文件 IO 稳定错误码 → 可操作提示（M0）。
+ *
+ * 服务端 `error.message` 已经是中文解释；这里补的是"下一步怎么做"，避免用户
+ * 只看到一句路径错误。未知码返回空串（不添油加醋）。
+ */
+export function sourceErrorHint(code) {
+  switch (code) {
+    case 'local-files-unavailable':
+      return '提示：当前服务端没有开放本机路径，请改用「上传文件」。'
+    case 'file-path-outside-roots':
+      return '提示：路径必须落在服务端允许根之内（见服务端返回的允许根）。'
+    case 'file-not-found':
+      return '提示：请检查路径是否存在、是否有读权限。'
+    case 'file-not-regular':
+      return '提示：只能选择普通文件，不能选目录。'
+    case 'file-too-large':
+      return '提示：文件超过服务端上限，请拆分图纸。'
+    case 'file-source-invalid':
+      return '提示：来源形状不对，请重新选择文件。'
+    default:
+      return ''
+  }
+}
+
+/** 失败消息 = 服务端原文 + 稳定码对应的下一步提示。 */
+function failureMessageOf(body, text, status) {
+  const message = serverMessageOf(body, text, status)
+  const hint = sourceErrorHint(body?.error?.code)
+  return hint === '' ? message : `${message}\n${hint}`
+}
+
+/** 路径最后一段（`/a/b.dxf` → `b.dxf`；`C:\\a\\b.dwg` → `b.dwg`）。 */
+function baseNameOfPath(path) {
+  const parts = String(path).split(/[\\/]+/u).filter((part) => part !== '')
+  return parts.length === 0 ? '' : parts[parts.length - 1]
+}
+
+/**
+ * 把 `api.fileIO.pick()` 的内存来源折成请求形态（纯函数，可单测）。
+ *
+ * - `path` → `{ mode:'path', name, source:{kind:'path',path,name?} }`；
+ * - `upload` → `{ mode:'upload', name, bytes }`（上传仍走原始字节，保持旧契约）。
+ *
+ * @returns {{mode:'upload',name:string,bytes:Uint8Array} | {mode:'path',name:string,source:object} | null}
+ */
+export function axesImportSourceOf(source) {
+  if (source === null || typeof source !== 'object') return null
+  if (source.kind === 'path') {
+    if (typeof source.path !== 'string' || source.path.trim() === '') return null
+    const path = source.path.trim()
+    const name =
+      typeof source.name === 'string' && source.name.trim() !== ''
+        ? source.name.trim()
+        : baseNameOfPath(path)
+    const payload = { kind: 'path', path }
+    if (name !== '') payload.name = name
+    return { mode: 'path', name, source: payload }
+  }
+  const bytes = source.bytes
+  if (source.kind === 'upload' && bytes instanceof Uint8Array) {
+    const name =
+      typeof source.name === 'string' && source.name.trim() !== ''
+        ? source.name.trim()
+        : 'upload.dxf'
+    return { mode: 'upload', name, bytes }
+  }
+  return null
+}
+
+/**
+ * 扫描：上传走旧「原始字节 + query name」，路径走 `{source}` JSON（M0）。
+ *
+ * `fetchImpl` 可注入（Node 单测 / 嵌入式宿主）。
  *
  * @returns {Promise<{ok:true, body:object} | {ok:false, message:string}>}
  */
-export async function requestAxesImportScan({ name, bytes, fetchImpl }) {
+export async function requestAxesImportScan({ name, bytes, source, fetchImpl }) {
   const impl = fetchImpl ?? globalThis.fetch
   if (typeof impl !== 'function') return { ok: false, message: '当前环境没有 fetch' }
   let response
   try {
-    response = await impl(
-      `/api/struct/axes/import/scan?name=${encodeURIComponent(name)}`,
-      {
+    if (source !== undefined && source !== null) {
+      response = await impl('/api/struct/axes/import/scan', {
         method: 'POST',
-        headers: { 'content-type': 'application/octet-stream', accept: 'application/json' },
-        body: bytes,
-      },
-    )
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ source }),
+      })
+    } else {
+      response = await impl(
+        `/api/struct/axes/import/scan?name=${encodeURIComponent(name)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream', accept: 'application/json' },
+          body: bytes,
+        },
+      )
+    }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
   const { body, text } = await readJsonResponse(response)
   if (response.ok !== true || body?.ok !== true) {
-    return { ok: false, message: serverMessageOf(body, text, response.status) }
+    return { ok: false, message: failureMessageOf(body, text, response.status) }
   }
   return { ok: true, body }
 }
 
 /**
- * 提交导入（原始字节 + 选项头）。
+ * 提交导入：上传走「原始字节 + 选项头」，路径走 `{source, options}` JSON。
  *
  * @returns {Promise<{ok:true, body:object} | {ok:false, message:string}>}
  */
-export async function requestAxesImportApply({ name, bytes, options, fetchImpl }) {
+export async function requestAxesImportApply({ name, bytes, source, options, fetchImpl }) {
   const impl = fetchImpl ?? globalThis.fetch
   if (typeof impl !== 'function') return { ok: false, message: '当前环境没有 fetch' }
   let response
   try {
-    response = await impl(`/api/struct/axes/import?name=${encodeURIComponent(name)}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/octet-stream',
-        accept: 'application/json',
-        'x-struct-axes-import-options': JSON.stringify(options ?? {}),
-      },
-      body: bytes,
-    })
+    if (source !== undefined && source !== null) {
+      response = await impl('/api/struct/axes/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ source, options: options ?? {} }),
+      })
+    } else {
+      response = await impl(`/api/struct/axes/import?name=${encodeURIComponent(name)}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          accept: 'application/json',
+          'x-struct-axes-import-options': JSON.stringify(options ?? {}),
+        },
+        body: bytes,
+      })
+    }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
   const { body, text } = await readJsonResponse(response)
   if (response.ok !== true || body?.ok !== true) {
-    return { ok: false, message: serverMessageOf(body, text, response.status) }
+    return { ok: false, message: failureMessageOf(body, text, response.status) }
   }
   return { ok: true, body }
 }
@@ -487,8 +586,9 @@ export function openAxesImportDialog(api, options = {}) {
 
   const state = {
     scan: null,
-    file: null,
-    bytes: null,
+    // 统一文件 IO（M0）的来源：`{mode:'upload',name,bytes}` 或
+    // `{mode:'path',name,source}`。`source` 只在路径模式存在（上传走原始字节）。
+    source: null,
     busy: false,
     applied: false,
   }
@@ -498,12 +598,14 @@ export function openAxesImportDialog(api, options = {}) {
 
   const root = element(doc, 'div', 'bio-axes-import')
   const fileRow = element(doc, 'div', 'bio-axes-import-file')
-  const fileLabel = element(doc, 'label', 'bio-axes-import-file-label', t('struct.axesImport.file'))
-  const fileInput = doc.createElement('input')
-  fileInput.type = 'file'
-  fileInput.accept = '.dxf,.dwg'
-  fileInput.dataset.role = 'file'
-  fileLabel.append(fileInput)
+  // 不再是 `<label>`：里面放的是按钮（label 内嵌按钮会引发双重激活）。
+  const fileLabel = element(doc, 'span', 'bio-axes-import-file-label', t('struct.axesImport.file'))
+  // 文件选择走宿主 `api.fileIO.pick()`（上传 / 本机路径双模）；旧宿主没有
+  // fileIO 时按钮会回落成自己的隐藏 `<input type=file>`。
+  const pickButton = element(doc, 'button', 'bio-axes-import-pick', t('struct.axesImport.choose'))
+  pickButton.type = 'button'
+  pickButton.dataset.role = 'pick'
+  fileLabel.append(pickButton)
   const info = element(doc, 'p', 'bio-axes-import-info')
   info.dataset.role = 'file-info'
   fileRow.append(fileLabel, info)
@@ -644,33 +746,93 @@ export function openAxesImportDialog(api, options = {}) {
     updatePreview()
   }
 
-  /** 选文件 → 上传 scan。 */
-  const loadFile = async (file) => {
-    if (file === null || typeof file !== 'object') {
+  /**
+   * 旧宿主回落：自己的隐藏 `<input type=file>`（没有 `api.fileIO` 时）。
+   * 返回值形状与 `api.fileIO.pick` 的上传来源一致。
+   */
+  const pickLegacyFile = () =>
+    new Promise((resolve) => {
+      const input = doc.createElement('input')
+      input.type = 'file'
+      input.accept = '.dxf,.dwg'
+      input.dataset.role = 'file'
+      input.className = 'bio-axes-import-fallback-file'
+      let settled = false
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        try {
+          input.remove?.()
+        } catch {
+          // 摘不下来不影响结果。
+        }
+        resolve(value)
+      }
+      input.addEventListener('change', () => {
+        const file = input.files?.[0] ?? null
+        if (file === null) {
+          finish(null)
+          return
+        }
+        void (async () => {
+          try {
+            finish({
+              kind: 'upload',
+              name: file.name,
+              bytes: new Uint8Array(await file.arrayBuffer()),
+            })
+          } catch {
+            finish(null)
+          }
+        })()
+      })
+      input.addEventListener('cancel', () => finish(null))
+      doc.body.append(input)
+      input.click?.()
+    })
+
+  /** 选来源：新宿主走 `api.fileIO.pick`（上传 / 本机路径双模），旧宿主回落。 */
+  const pickSource = async () => {
+    const fileIO = api?.fileIO
+    if (fileIO !== null && typeof fileIO === 'object' && typeof fileIO.pick === 'function') {
+      try {
+        return await fileIO.pick({
+          accept: '.dxf,.dwg',
+          title: t('struct.axesImport.title'),
+          allowPath: true,
+        })
+      } catch (error) {
+        setStatus(
+          t('struct.axesImport.parseFailed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        )
+        return undefined
+      }
+    }
+    return pickLegacyFile()
+  }
+
+  /** 选好来源 → scan（上传走原始字节，本机路径走 `{source}` JSON）。 */
+  const loadSource = async (picked) => {
+    if (picked === null || picked === undefined) return
+    const source = axesImportSourceOf(picked)
+    if (source === null) {
       setStatus(t('struct.axesImport.noFile'), 'error')
       return
     }
-    state.file = file
+    state.source = source
     state.scan = null
-    state.bytes = null
     details.hidden = true
     setError(null)
+    info.textContent = source.name
     setStatus(t('struct.axesImport.parsing'))
     if (importButton !== null) importButton.disabled = true
-    let bytes
-    try {
-      bytes = new Uint8Array(await file.arrayBuffer())
-    } catch (error) {
-      setStatus(
-        t('struct.axesImport.parseFailed', {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-        'error',
-      )
-      return
-    }
-    state.bytes = bytes
-    const result = await requestAxesImportScan({ name: file.name, bytes, fetchImpl })
+    const result =
+      source.mode === 'path'
+        ? await requestAxesImportScan({ source: source.source, fetchImpl })
+        : await requestAxesImportScan({ name: source.name, bytes: source.bytes, fetchImpl })
     if (!result.ok) {
       setStatus(t('struct.axesImport.parseFailed', { message: result.message }), 'error')
       setError(result.message)
@@ -679,9 +841,16 @@ export function openAxesImportDialog(api, options = {}) {
     renderScan(result.body)
   }
 
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files?.[0] ?? null
-    void loadFile(file)
+  pickButton.addEventListener('click', () => {
+    if (state.busy) return
+    pickButton.disabled = true
+    void (async () => {
+      try {
+        await loadSource(await pickSource())
+      } finally {
+        pickButton.disabled = false
+      }
+    })()
   })
   unitInput.addEventListener('input', () => {
     if (state.scan !== null) updatePreview()
@@ -703,10 +872,10 @@ export function openAxesImportDialog(api, options = {}) {
     handle.body.append(cancelButton, importButton)
   }
 
-  /** 确认导入：重新上传原始字节，服务端重新解析/过滤。 */
+  /** 确认导入：重新提交来源，服务端重新解析/过滤。 */
   const applyImport = async () => {
     if (state.busy) return
-    if (state.scan === null || state.file === null || state.bytes === null) {
+    if (state.scan === null || state.source === null) {
       setStatus(t('struct.axesImport.noImport'), 'error')
       return
     }
@@ -726,12 +895,19 @@ export function openAxesImportDialog(api, options = {}) {
     setStatus(t('struct.axesImport.importing'))
     if (typeof handle.setBusy === 'function') handle.setBusy(true, t('struct.axesImport.importing'))
     try {
-      const result = await requestAxesImportApply({
-        name: state.file.name,
-        bytes: state.bytes,
-        options: built.options,
-        fetchImpl,
-      })
+      const result =
+        state.source.mode === 'path'
+          ? await requestAxesImportApply({
+              source: state.source.source,
+              options: built.options,
+              fetchImpl,
+            })
+          : await requestAxesImportApply({
+              name: state.source.name,
+              bytes: state.source.bytes,
+              options: built.options,
+              fetchImpl,
+            })
       if (!result.ok) {
         setStatus(t('struct.axesImport.failed', { message: result.message }), 'error')
         setError(result.message)

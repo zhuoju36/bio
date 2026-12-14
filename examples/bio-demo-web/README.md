@@ -32,6 +32,21 @@ wasm-bindgen --target nodejs --out-dir pkg-geom --out-name draft_geom \
 服务端会自动探测 `../draft-rs/pkg-geom/draft_geom.js`；也可以用
 `DRAFT_GEOM_MODULE=/path/to/draft_geom.js` 指定。没有它，其余功能不受影响。
 
+## 统一文件 IO（打开 / 导入）
+
+「打开 / 导入」统一走文件来源契约（**上传 / 本机路径**双模）：能力检测在
+`GET /api/file-io`，客户端宿主入口是 `api.fileIO`。**Web 部署默认不开放本机
+路径**；需要时显式配置允许根（多根 `:` 分隔，只有这些目录内的普通文件可读）：
+
+```bash
+BIO_LOCAL_FILE_ROOTS=/data/drawings:/data/projects pnpm run demo:web
+```
+
+不配置时 `localFiles=false`，路径请求返回 403 `local-files-unavailable`，
+上传方式照常可用。契约、安全边界、稳定错误码与双模矩阵见
+[`docs/file-io-contract.md`](../../docs/file-io-contract.md)，真机验收见
+[`docs/ui-mockups/real/file-io-m0-acceptance.mjs`](../../docs/ui-mockups/real/file-io-m0-acceptance.mjs)。
+
 ## 图纸内核（`DRAFT_MODULE`）与 profile 预检
 
 `struct` profile **不装 CAD 插件**，启动不需要任何图纸内核。`cad-only`（以及任何

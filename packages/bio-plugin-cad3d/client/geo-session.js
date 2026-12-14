@@ -82,6 +82,70 @@ export const GEO_ENDPOINTS = Object.freeze({
 
 const EMPTY_HISTORY = Object.freeze({ canUndo: false, canRedo: false, depth: 0 })
 
+const BASE64_CHUNK_BYTES = 0x8000
+
+/** 字节 → 标准 base64（分块编码；大 3dm 不走 `String.fromCharCode(...all)`）。 */
+function bytesToBase64(bytes) {
+  if (bytes.length === 0) return ''
+  const parts = []
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
+    const chunk = bytes.subarray(offset, Math.min(offset + BASE64_CHUNK_BYTES, bytes.length))
+    parts.push(String.fromCharCode(...chunk))
+  }
+  return btoa(parts.join(''))
+}
+
+/**
+ * 导入入参 → `POST /api/geo/import-*` 的请求载荷（M0 统一文件 IO）。
+ *
+ * 接受四种形态（向后兼容）：
+ *  - 旧：base64 字符串；
+ *  - 旧：`{ bytesBase64 }`；
+ *  - 新：`{ kind:'path', path, name? }` → `{source:{kind:'path',…}}`；
+ *  - 新：`{ kind:'upload', name, bytes | bytesBase64 }` → `{source:{kind:'upload',…}}`。
+ *
+ * @returns {{ok:true,payload:object} | {ok:false,message:string}}
+ */
+export function fileSourcePayloadOf(input) {
+  if (typeof input === 'string') {
+    if (input === '') {
+      return { ok: false, message: '导入需要文件字节（base64）。' }
+    }
+    return { ok: true, payload: { bytesBase64: input } }
+  }
+  if (!isRecord(input)) {
+    return { ok: false, message: '导入需要文件来源（base64 或 {kind:"path"|"upload"}）。' }
+  }
+  if (input.kind === 'path') {
+    if (typeof input.path !== 'string' || input.path.trim() === '') {
+      return { ok: false, message: '路径来源缺少 path（需要绝对路径）。' }
+    }
+    const source = { kind: 'path', path: input.path.trim() }
+    if (typeof input.name === 'string' && input.name.trim() !== '') {
+      source.name = input.name.trim()
+    }
+    return { ok: true, payload: { source } }
+  }
+  if (input.kind === 'upload') {
+    let bytesBase64 = typeof input.bytesBase64 === 'string' ? input.bytesBase64 : ''
+    if (bytesBase64 === '' && input.bytes instanceof Uint8Array) {
+      bytesBase64 = bytesToBase64(input.bytes)
+    }
+    if (bytesBase64 === '') {
+      return { ok: false, message: '上传来源缺少文件字节（bytes / bytesBase64）。' }
+    }
+    const name =
+      typeof input.name === 'string' && input.name.trim() !== ''
+        ? input.name.trim()
+        : 'upload.bin'
+    return { ok: true, payload: { source: { kind: 'upload', name, bytesBase64 } } }
+  }
+  if (typeof input.bytesBase64 === 'string' && input.bytesBase64 !== '') {
+    return { ok: true, payload: { bytesBase64: input.bytesBase64 } }
+  }
+  return { ok: false, message: '导入需要文件字节（base64）。' }
+}
+
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -1429,16 +1493,18 @@ export function createGeoSession(options = {}) {
    * document/history 整体替换，并清空选择——旧 id 在新文档里没有意义。
    * `warnings` 原样带回（部分对象不支持导入时仍算成功），由命令层决定提示哪条。
    *
-   * @param {string} bytesBase64 3dm 文件字节的 base64
+   * @param {string | {bytesBase64?: string, kind?: 'path'|'upload', path?: string, name?: string, bytes?: Uint8Array}} input
+   *   旧调用传 base64 字符串；M0 起可传统一来源（路径交给服务端读）。
    */
-  async function import3dm(bytesBase64) {
+  async function import3dm(input) {
     if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
-    if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
-      return fail('导入 3dm 需要文件字节（base64）。', 'geo-invalid-parameter')
+    const body = fileSourcePayloadOf(input)
+    if (body.ok !== true) {
+      return fail(`导入 3dm ${body.message}`, 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.import3dm, {
-        payload: { bytesBase64 },
+        payload: body.payload,
       })
       if (!result.ok) return result
       const applied = applyDocument(result.payload, { keepSelection: false })
@@ -1492,16 +1558,18 @@ export function createGeoSession(options = {}) {
    * `createObjects` 一次提交 = 一条 undo，旧对象保留。成功后选中新对象
    * （`ids`），命令层再 fit；失败（坏文件/单位不支持/无可导入曲线）零写入。
    *
-   * @param {string} bytesBase64 DXF 文件字节的 base64
+   * @param {string | {bytesBase64?: string, kind?: 'path'|'upload', path?: string, name?: string, bytes?: Uint8Array}} input
+   *   旧调用传 base64 字符串；M0 起可传统一来源（路径交给服务端读）。
    */
-  async function importDxf(bytesBase64) {
+  async function importDxf(input) {
     if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
-    if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
-      return fail('导入 DXF 需要文件字节（base64）。', 'geo-invalid-parameter')
+    const body = fileSourcePayloadOf(input)
+    if (body.ok !== true) {
+      return fail(`导入 DXF ${body.message}`, 'geo-invalid-parameter')
     }
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.importDxf, {
-        payload: { bytesBase64 },
+        payload: body.payload,
         delta: true,
       })
       if (!result.ok) return result

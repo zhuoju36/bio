@@ -373,12 +373,18 @@ try {
   await button.click({ force: true })
   await wait(300)
 
-  const fileInput = page.locator('.bio-axes-import input[type="file"][data-role="file"]').first()
-  await fileInput.waitFor({ state: 'visible', timeout: 15000 })
+  // M0：文件选择走宿主 api.fileIO.pick（upload / 本机路径双模）。默认部署
+  // localFiles=false → 直接弹 `<input type=file>`；Playwright 必须接管 chooser。
+  const pickButton = page.locator('.bio-axes-import [data-role="pick"]').first()
+  await pickButton.waitFor({ state: 'visible', timeout: 15000 })
   expect(true, 'B3 点击命令打开「导入轴网」对话框')
 
   /* ─────────── C. 上传扫描 ─────────── */
-  await fileInput.setInputFiles(FIXTURE_PATH)
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 15000 }),
+    pickButton.click(),
+  ])
+  await fileChooser.setFiles(FIXTURE_PATH)
   await waitUntil(
     async () => (await page.locator('input[data-layer="AXIS"]').count()) === 1,
     '扫描结果返回并渲染图层列表',

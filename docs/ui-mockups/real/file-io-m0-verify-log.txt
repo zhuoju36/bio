@@ -1,0 +1,45 @@
+夹具：/tmp/file-io-m0-fixtures/axis-ellipse.dxf（LINE + ELLIPSE + SPLINE，mm）
+夹具：/tmp/file-io-m0-fixtures/portal-frame.bio.json（门式刚架）
+[A] 演示服务 PID=1930622（端口 5946，roots=/tmp/file-io-m0-fixtures）
+[A] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=1 个，serverFiles=false，单文件上限 200 MB
+[A] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5946
+[A] 演示服务已启动：http://127.0.0.1:5946/
+PASS A1 GET /api/file-io 返回 200 + ok：{"ok":true,"capabilities":{"upload":true,"localFiles":true,"serverFiles":false,"maxUploadBytes":209715200,"roots":["/tmp/file-io-m0-fixtures"]}}
+PASS A2 capabilities.upload=true
+PASS A3 capabilities.localFiles=true（配了 BIO_LOCAL_FILE_ROOTS）
+PASS A4 capabilities.serverFiles=false（默认关）
+PASS A5 capabilities.roots 含夹具目录（realpath 后）：["/tmp/file-io-m0-fixtures"]
+PASS A6 maxUploadBytes 默认 200 MB：209715200
+PASS A7 门式刚架夹具打开（轴网导入前）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A8 导入前轴线 0 条：0
+PASS A9 页面外壳 + 功能区装配
+PASS A10 window.__bioFileIO.capabilities() 可读且与 HTTP 一致：{"upload":true,"localFiles":true,"serverFiles":false,"maxUploadBytes":209715200,"roots":["/tmp/file-io-m0-fixtures"]}
+PASS A11 点击「导入轴网」打开对话框（选择来源按钮）
+PASS A12 路径对话框同时提供「上传文件」退路
+PASS A13 路径对话框提示允许根：允许的本机目录：/tmp/file-io-m0-fixtures。单个文件上限 200 MB；越界路径会被服务端拒绝。
+PASS A14 路径方式扫描成功（AXIS 图层出现）
+PASS A15 夹具含 ELLIPSE / SPLINE（类型复选框出现）
+PASS A16 默认全选预览 3 条：将创建 3 条轴线 / 跳过 0 个图元
+PASS A17 路径来源导入 200 + created=3：{"ok":true,"created":3,"ids":[1,2,3],"skipped":{"total":0,"byKind":{},"byReason":{},"reasons":[]},"warnings":[],"nextAxisId":4}
+PASS A18 GET /api/struct/axes = line×1 / ellipse×1 / nurbs-curve×1：{"line":1,"ellipse":1,"nurbs-curve":1}
+PASS A19 window.__structAxes() 叠加层 count=3 / drawn=true
+PASS A20 越界路径 /etc/passwd → 403 file-path-outside-roots：{"ok":false,"error":{"code":"file-path-outside-roots","message":"路径 /etc/passwd 解析后是 /etc/passwd，不在允许根内（/tmp/file-io-m0-fixtures）。","field":"source"}}
+PASS A21 结构项目 {source:path} 打开 200：{"ok":true,"issues":[],"analysisBlocked":false}
+PASS A22 打开的文档就是夹具项目（name 一致）：门式刚架 vs 门式刚架
+PASS A23 上传来源仍是 <input type=file>（data-role=file-io）：input:file:file-io
+PASS A24 上传方式（<input type=file> setFiles）仍工作
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/file-io-m0.png
+PASS A25 0 pageerror
+PASS A26 0 非预期 console error
+[B] 演示服务 PID=1930767（端口 5946，无 roots）
+[B] SERVER [bio-demo] 文件 IO：upload=on，localFiles=false，roots=0 个，serverFiles=false，单文件上限 200 MB
+[B] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5946
+[B] 演示服务已启动（无 roots）：http://127.0.0.1:5946/
+PASS B1 无 roots 部署 localFiles=false：{"ok":true,"capabilities":{"upload":true,"localFiles":false,"serverFiles":false,"maxUploadBytes":209715200,"roots":[]}}
+PASS B2 无 roots 部署 roots=[]
+PASS B3 轴网路径请求 → 403 local-files-unavailable：{"ok":false,"error":{"code":"local-files-unavailable","message":"当前部署没有开放本机路径读取（Web 部署默认关闭）；请改用上传方式，或由部署方设置 BIO_LOCAL_FILE_ROOTS。","field":"source"}}
+PASS B4 结构项目路径打开 → 403 local-files-unavailable：{"ok":false,"error":{"code":"local-files-unavailable","message":"当前部署没有开放本机路径读取（Web 部署默认关闭）；请改用上传方式，或由部署方设置 BIO_LOCAL_FILE_ROOTS。","field":"source"}}
+PASS B5 同一部署下 upload 来源仍可用（200）：{"ok":true,"file":{"name":"axis-ellipse.dxf","format":"dxf","insunits":4,"unitScaleSuggestion":0.001,"entityCount":3},"layers":[{"name":"0","counts":{"line":0,"circle":0,"arc":0,"polyline":0,"polyline3d":0,"ellipse":0,"spline":0,"other":0},
+
+结果：31/31 PASS
+ALL_OK

@@ -88,7 +88,7 @@ function tick() {
 
 /* ────────────────────────────── api / store 替身 ────────────────────────────── */
 
-function createApi({ openDialog } = {}) {
+function createApi({ openDialog, fileIO } = {}) {
   const notifications = []
   const statuses = []
   return {
@@ -102,6 +102,7 @@ function createApi({ openDialog } = {}) {
         statuses.push(text)
       },
       ...(openDialog === undefined ? {} : { openDialog }),
+      ...(fileIO === undefined ? {} : { fileIO }),
     },
   }
 }
@@ -139,7 +140,16 @@ const DEFAULT_DOCUMENT_TEXT = JSON.stringify(
 )
 
 function createClient(overrides = {}) {
-  const calls = { open: [], validate: [], results: [], exportDxf: [], cases: 0, model: 0, workspaceSave: 0 }
+  const calls = {
+    open: [],
+    openSource: [],
+    validate: [],
+    results: [],
+    exportDxf: [],
+    cases: 0,
+    model: 0,
+    workspaceSave: 0,
+  }
   const client = {
     // 缺省：当前不是磁盘项目 → 命令走既有的 picker/下载回落（既有用例的前提）。
     async saveWorkspaceProject() {
@@ -151,6 +161,10 @@ function createClient(overrides = {}) {
     },
     async openDocument(text) {
       calls.open.push(text)
+      return { ok: true, issues: [], analysisBlocked: false }
+    },
+    async openDocumentSource(source) {
+      calls.openSource.push(source)
       return { ok: true, issues: [], analysisBlocked: false }
     },
     async validateDocument(text) {
@@ -423,6 +437,50 @@ test('打开：选择文件抛错时原样显示异常消息', async () => {
   assert.deepEqual(apiHarness.notifications, [
     { message: '读取文件内容失败：NotReadableError', kind: 'error' },
   ])
+})
+
+test('打开（M0）：api.fileIO 上传来源解码成文本，仍走 {document} 旧形态', async () => {
+  const fileIO = {
+    async pick(options) {
+      assert.deepEqual(options.accept, '.json,application/json')
+      assert.equal(options.allowPath, true)
+      return {
+        kind: 'upload',
+        name: '门式刚架.bio.json',
+        bytes: new TextEncoder().encode(DEFAULT_DOCUMENT_TEXT),
+      }
+    },
+  }
+  const apiHarness = createApi({ fileIO })
+  const { controller, clientHarness, picker } = buildHarness({ apiHarness })
+  assert.equal(await controller.open(), true)
+  assert.deepEqual(clientHarness.calls.open, [DEFAULT_DOCUMENT_TEXT])
+  assert.deepEqual(clientHarness.calls.openSource, [])
+  assert.deepEqual(picker.picks, [], '有 fileIO 时不再调用旧 picker')
+})
+
+test('打开（M0）：api.fileIO 路径来源走 {source}，客户端不读文件', async () => {
+  const fileIO = {
+    async pick() {
+      return { kind: 'path', name: '项目.bio.json', path: '/allowed/project.bio.json' }
+    },
+  }
+  const apiHarness = createApi({ fileIO })
+  const { controller, clientHarness } = buildHarness({ apiHarness })
+  assert.equal(await controller.open(), true)
+  assert.deepEqual(clientHarness.calls.open, [])
+  assert.deepEqual(clientHarness.calls.openSource, [
+    { kind: 'path', path: '/allowed/project.bio.json', name: '项目.bio.json' },
+  ])
+})
+
+test('打开（M0）：api.fileIO.pick 返回 null = 用户取消，不发请求', async () => {
+  const apiHarness = createApi({ fileIO: { async pick() { return null } } })
+  const { controller, clientHarness, apiHarness: harness } = buildHarness({ apiHarness })
+  assert.equal(await controller.open(), false)
+  assert.deepEqual(clientHarness.calls.open, [])
+  assert.deepEqual(clientHarness.calls.openSource, [])
+  assert.deepEqual(harness.notifications, [{ message: '已取消打开', kind: 'info' }])
 })
 
 /* ────────────────────────────── 保存 ────────────────────────────── */

@@ -9,10 +9,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  axesImportSourceOf,
   buildImportOptions,
   formatSkippedDetail,
   parseUnitScaleInput,
+  requestAxesImportApply,
+  requestAxesImportScan,
   serverMessageOf,
+  sourceErrorHint,
   summarizeSelection,
 } from './axes-import-dialog.js'
 
@@ -117,4 +121,126 @@ test('summarizeSelection：全不选 → created=0 / 全部跳过', () => {
 test('formatSkippedDetail：按「七类几何 → other → 契约外 kind」稳定排序', () => {
   const detail = formatSkippedDetail({ text: 1, point: 2, polyline: 1, other: 3 })
   assert.equal(detail, '多段线 1、其它 3、点 2、文字 1')
+})
+
+/* ─────────────── 统一文件 IO（M0）：来源转换与双模请求 ─────────────── */
+
+test('axesImportSourceOf：upload → 原始字节；path → {source} 载荷', () => {
+  const bytes = new TextEncoder().encode('DXF')
+  assert.deepEqual(axesImportSourceOf({ kind: 'upload', name: 'plan.dxf', bytes }), {
+    mode: 'upload',
+    name: 'plan.dxf',
+    bytes,
+  })
+  assert.deepEqual(
+    axesImportSourceOf({ kind: 'path', path: '/allowed/plan.dxf' }),
+    {
+      mode: 'path',
+      name: 'plan.dxf',
+      source: { kind: 'path', path: '/allowed/plan.dxf', name: 'plan.dxf' },
+    },
+  )
+  assert.deepEqual(
+    axesImportSourceOf({ kind: 'path', path: 'C:\\allowed\\plan.dwg', name: '保持.dwg' }),
+    {
+      mode: 'path',
+      name: '保持.dwg',
+      source: { kind: 'path', path: 'C:\\allowed\\plan.dwg', name: '保持.dwg' },
+    },
+  )
+  assert.equal(axesImportSourceOf(null), null)
+  assert.equal(axesImportSourceOf({ kind: 'path', path: '  ' }), null)
+  assert.equal(axesImportSourceOf({ kind: 'upload', name: 'x' }), null)
+})
+
+test('sourceErrorHint：稳定错误码给出下一步提示，未知码不添油加醋', () => {
+  for (const [code, pattern] of [
+    ['local-files-unavailable', /上传文件/u],
+    ['file-path-outside-roots', /允许根/u],
+    ['file-not-found', /路径是否存在/u],
+    ['file-not-regular', /普通文件/u],
+    ['file-too-large', /上限/u],
+    ['file-source-invalid', /重新选择/u],
+  ]) {
+    assert.match(sourceErrorHint(code), pattern, code)
+  }
+  assert.equal(sourceErrorHint('import-parse-failed'), '')
+  assert.equal(sourceErrorHint(undefined), '')
+})
+
+function mockResponse(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async text() {
+      return JSON.stringify(body)
+    },
+  }
+}
+
+/** 记录一次 fetch：path / headers / 解析后的 body。 */
+function recordingFetch(handler) {
+  const calls = []
+  const fetchImpl = async (path, init = {}) => {
+    const body = typeof init.body === 'string' ? init.body : init.body
+    calls.push({ path, headers: init.headers ?? {}, body, raw: init.body })
+    return handler({ path, init })
+  }
+  return { fetchImpl, calls }
+}
+
+test('requestAxesImportScan：上传仍是原始字节 + query name（旧契约不变）', async () => {
+  const bytes = new Uint8Array([1, 2, 3])
+  const { fetchImpl, calls } = recordingFetch(() => mockResponse(200, { ok: true, layers: [] }))
+  const result = await requestAxesImportScan({ name: 'plan.dxf', bytes, fetchImpl })
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].path, '/api/struct/axes/import/scan?name=plan.dxf')
+  assert.equal(calls[0].headers['content-type'], 'application/octet-stream')
+  assert.equal(calls[0].raw, bytes)
+})
+
+test('requestAxesImportScan：路径来源发 JSON {source}（不带字节）', async () => {
+  const { fetchImpl, calls } = recordingFetch(() => mockResponse(200, { ok: true }))
+  const source = { kind: 'path', path: '/allowed/plan.dxf' }
+  const result = await requestAxesImportScan({ source, fetchImpl })
+  assert.equal(result.ok, true)
+  assert.equal(calls[0].path, '/api/struct/axes/import/scan')
+  assert.equal(calls[0].headers['content-type'], 'application/json')
+  assert.deepEqual(JSON.parse(calls[0].body), { source })
+})
+
+test('requestAxesImportApply：上传带头选项；路径把选项放进 JSON 体', async () => {
+  const bytes = new Uint8Array([1])
+  const options = { layers: ['AXIS'], kinds: ['line'], unitScale: 0.001 }
+  const upload = recordingFetch(() => mockResponse(200, { ok: true, created: 1 }))
+  await requestAxesImportApply({ name: 'plan.dxf', bytes, options, fetchImpl: upload.fetchImpl })
+  assert.equal(upload.calls[0].path, '/api/struct/axes/import?name=plan.dxf')
+  assert.equal(
+    upload.calls[0].headers['x-struct-axes-import-options'],
+    JSON.stringify(options),
+  )
+
+  const source = { kind: 'path', path: '/allowed/plan.dxf' }
+  const pathMode = recordingFetch(() => mockResponse(200, { ok: true, created: 1 }))
+  await requestAxesImportApply({ source, options, fetchImpl: pathMode.fetchImpl })
+  assert.equal(pathMode.calls[0].path, '/api/struct/axes/import')
+  assert.equal(pathMode.calls[0].headers['content-type'], 'application/json')
+  assert.deepEqual(JSON.parse(pathMode.calls[0].body), { source, options })
+})
+
+test('requestAxesImportScan：路径被拒时错误消息带稳定码提示', async () => {
+  const { fetchImpl } = recordingFetch(() =>
+    mockResponse(403, {
+      ok: false,
+      error: { code: 'file-path-outside-roots', message: '路径越界', field: 'source' },
+    }),
+  )
+  const result = await requestAxesImportScan({
+    source: { kind: 'path', path: '/etc/passwd' },
+    fetchImpl,
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /路径越界/u)
+  assert.match(result.message, /允许根/u)
 })
