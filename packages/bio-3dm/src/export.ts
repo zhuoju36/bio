@@ -24,6 +24,7 @@ import {
   curveShapeToNurbs,
   decodeMeshBase64,
   decodeMeshDef,
+  decodeMeshPoly,
   hasGeoErrors,
   validateArchDocument,
 } from '@building-in-one/bio-geo'
@@ -569,19 +570,75 @@ function geometryFor(
         )
       }
       const faces = disposer.track(mesh.faces())
-      for (let index = 0; index < triangleCount; index += 1) {
-        const a = decoded.indices[index * 3]
-        const b = decoded.indices[index * 3 + 1]
-        const c = decoded.indices[index * 3 + 2]
-        if (a === undefined || b === undefined || c === undefined) {
-          warnings.push(`${description} 的三角形索引不完整，已跳过该三角形`)
-          continue
+      const poly = decodeMeshPoly(object)
+      if (poly !== undefined && poly.faceOffsets.length >= 2) {
+        const polyFaceCount = poly.faceOffsets.length - 1
+        let ngonFallbackCount = 0
+        for (let f = 0; f < polyFaceCount; f += 1) {
+          const start = poly.faceOffsets[f] ?? 0
+          const end = poly.faceOffsets[f + 1] ?? start
+          const arity = end - start
+          if (arity < 3) continue
+          const a = poly.faceVertices[start]
+          const b = poly.faceVertices[start + 1]
+          const c = poly.faceVertices[start + 2]
+          if (a === undefined || b === undefined || c === undefined) continue
+          if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
+            warnings.push(`${description} 的多边形面引用了越界顶点，已跳过该面`)
+            continue
+          }
+          if (arity === 3) {
+            faces.addTriFace(a, b, c)
+          } else if (arity === 4) {
+            const d = poly.faceVertices[start + 3]
+            if (d === undefined || d >= vertexCount) {
+              warnings.push(`${description} 的四边形面引用了越界顶点，已跳过该面`)
+              continue
+            }
+            faces.addQuadFace(a, b, c, d)
+          } else {
+            let outOfBounds = false
+            for (let k = 3; k < arity; k += 1) {
+              const v = poly.faceVertices[start + k]
+              if (v === undefined || v >= vertexCount) {
+                outOfBounds = true
+                break
+              }
+            }
+            if (outOfBounds) {
+              warnings.push(`${description} 的 N-gon 面引用了越界顶点，已跳过该面`)
+              continue
+            }
+            ngonFallbackCount += 1
+            for (let k = 1; k + 1 < arity; k += 1) {
+              const v1 = poly.faceVertices[start + k]
+              const v2 = poly.faceVertices[start + k + 1]
+              if (v1 !== undefined && v2 !== undefined) {
+                faces.addTriFace(a, v1, v2)
+              }
+            }
+          }
         }
-        if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
-          warnings.push(`${description} 的三角形引用了越界顶点，已跳过该三角形`)
-          continue
+        if (ngonFallbackCount > 0) {
+          warnings.push(
+            `${description} 有 ${ngonFallbackCount} 个 N-gon 面因当前 rhino3dm 绑定未暴露 ON_MeshNgonList 已扇形三角化写入（M0b 原生绑定后还原）`,
+          )
         }
-        faces.addTriFace(a, b, c)
+      } else {
+        for (let index = 0; index < triangleCount; index += 1) {
+          const a = decoded.indices[index * 3]
+          const b = decoded.indices[index * 3 + 1]
+          const c = decoded.indices[index * 3 + 2]
+          if (a === undefined || b === undefined || c === undefined) {
+            warnings.push(`${description} 的三角形索引不完整，已跳过该三角形`)
+            continue
+          }
+          if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
+            warnings.push(`${description} 的三角形引用了越界顶点，已跳过该三角形`)
+            continue
+          }
+          faces.addTriFace(a, b, c)
+        }
       }
       const normals = decoded.normals
       if (normals !== undefined && normals.length === vertexCount * 3) {

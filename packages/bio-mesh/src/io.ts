@@ -18,7 +18,7 @@ import { errorFromUnknown, meshError } from './errors.ts'
 import {
   computeVertexNormals,
 } from './geometry.ts'
-import type { MeshData } from './types.ts'
+import type { MeshData, MeshPolyTopology } from './types.ts'
 import { validateMeshData } from './validate.ts'
 
 /** ASCII 解码器（UTF-8；OBJ/PLY 头是 ASCII，非 ASCII 注释按替换字符处理）。 */
@@ -45,6 +45,7 @@ export function buildMeshData(
   positions: ArrayLike<number>,
   indices: ArrayLike<number>,
   faceOfTriangle?: ArrayLike<number>,
+  poly?: MeshPolyTopology,
 ): MeshData {
   if (positions.length % 3 !== 0) {
     throw meshError('mesh-invalid-parameter', `positions 长度 ${positions.length} 不是 3 的倍数`, 'positions')
@@ -78,12 +79,44 @@ export function buildMeshData(
       faces[triangle] = faceOfTriangle[triangle] ?? 0
     }
   }
-  return {
+  const base: MeshData = {
     positions: positionArray,
     normals: computeVertexNormals(positionArray, indexArray),
     indices: indexArray,
     faceOfTriangle: faces,
     edges: [],
+  }
+  return poly === undefined ? base : { ...base, poly }
+}
+
+/** 共享多边形列表 → CSR `poly` 面表 + 派生三角缓存 + `faceOfTriangle` 映射。 */
+function buildPolyAndTriangles(
+  faces: readonly (readonly number[])[],
+): { poly: MeshPolyTopology; indices: number[]; faceOfTriangle: number[] } {
+  const offsets = new Uint32Array(faces.length + 1)
+  const flatVertices: number[] = []
+  const indices: number[] = []
+  const faceOfTriangle: number[] = []
+  offsets[0] = 0
+  for (let f = 0; f < faces.length; f += 1) {
+    const face = faces[f] ?? []
+    for (let i = 0; i < face.length; i += 1) {
+      flatVertices.push(face[i] ?? 0)
+    }
+    offsets[f + 1] = flatVertices.length
+    for (let v = 1; v + 1 < face.length; v += 1) {
+      const a = face[0]
+      const b = face[v]
+      const c = face[v + 1]
+      if (a === undefined || b === undefined || c === undefined) continue
+      indices.push(a, b, c)
+      faceOfTriangle.push(f)
+    }
+  }
+  return {
+    poly: { faceOffsets: offsets, faceVertices: Uint32Array.from(flatVertices) },
+    indices,
+    faceOfTriangle,
   }
 }
 
@@ -98,7 +131,7 @@ export function buildMeshData(
 export function parseObj(source: string | Uint8Array): MeshData {
   const text = typeof source === 'string' ? source : decodeText(source)
   const positions: number[] = []
-  const indices: number[] = []
+  const faces: number[][] = []
   const lines = text.split(/\r?\n/)
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
@@ -147,34 +180,44 @@ export function parseObj(source: string | Uint8Array): MeshData {
       if (face.length < 3) {
         throw meshError('mesh-invalid-parameter', `第 ${lineIndex + 1} 行面少于 3 个顶点`, `obj.line[${lineIndex + 1}]`)
       }
-      for (let vertex = 1; vertex + 1 < face.length; vertex += 1) {
-        const a = face[0]
-        const b = face[vertex]
-        const c = face[vertex + 1]
-        if (a === undefined || b === undefined || c === undefined) continue
-        indices.push(a, b, c)
-      }
+      faces.push(face)
     }
   }
 
-  return buildMeshData(positions, indices)
+  const { poly, indices, faceOfTriangle } = buildPolyAndTriangles(faces)
+  return buildMeshData(positions, indices, faceOfTriangle, faces.length > 0 ? poly : undefined)
 }
 
-/** 三角网格 → OBJ 文本（只写 `v` / `f`；法线由读取方重算）。 */
+/** 网格 → OBJ 文本（带 `poly` 面表时保留三/四/N-gon 原始多边形面；否则按三角面写出）。 */
 export function writeObj(mesh: MeshData): string {
   assertWritable(mesh)
-  const lines: string[] = ['# bio-mesh OBJ（三角网格）']
+  const poly = mesh.poly
+  const hasPoly = poly !== undefined && poly.faceOffsets.length >= 2
+  const lines: string[] = [hasPoly ? '# bio-mesh OBJ (tri/quad/n-gon preserved)' : '# bio-mesh OBJ（三角网格）']
   for (let index = 0; index < mesh.positions.length; index += 3) {
     lines.push(
       `v ${formatNumber(mesh.positions[index] ?? 0)} ${formatNumber(mesh.positions[index + 1] ?? 0)} ${formatNumber(mesh.positions[index + 2] ?? 0)}`,
     )
   }
-  const triangleCount = Math.floor(mesh.indices.length / 3)
-  for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-    const ia = (mesh.indices[triangle * 3] ?? 0) + 1
-    const ib = (mesh.indices[triangle * 3 + 1] ?? 0) + 1
-    const ic = (mesh.indices[triangle * 3 + 2] ?? 0) + 1
-    lines.push(`f ${ia} ${ib} ${ic}`)
+  if (hasPoly) {
+    const faceCount = poly.faceOffsets.length - 1
+    for (let f = 0; f < faceCount; f += 1) {
+      const start = poly.faceOffsets[f] ?? 0
+      const end = poly.faceOffsets[f + 1] ?? start
+      const corners: number[] = []
+      for (let c = start; c < end; c += 1) {
+        corners.push((poly.faceVertices[c] ?? 0) + 1)
+      }
+      lines.push(`f ${corners.join(' ')}`)
+    }
+  } else {
+    const triangleCount = Math.floor(mesh.indices.length / 3)
+    for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+      const ia = (mesh.indices[triangle * 3] ?? 0) + 1
+      const ib = (mesh.indices[triangle * 3 + 1] ?? 0) + 1
+      const ic = (mesh.indices[triangle * 3 + 2] ?? 0) + 1
+      lines.push(`f ${ia} ${ib} ${ic}`)
+    }
   }
   return `${lines.join('\n')}\n`
 }
@@ -482,17 +525,8 @@ export function parsePly(bytes: Uint8Array): MeshData {
       'bytes',
     )
   }
-  const indices: number[] = []
-  for (const face of faceIndices) {
-    for (let vertex = 1; vertex + 1 < face.length; vertex += 1) {
-      const a = face[0]
-      const b = face[vertex]
-      const c = face[vertex + 1]
-      if (a === undefined || b === undefined || c === undefined) continue
-      indices.push(a, b, c)
-    }
-  }
-  return buildMeshData(positions, indices)
+  const { poly, indices, faceOfTriangle } = buildPolyAndTriangles(faceIndices)
+  return buildMeshData(positions, indices, faceOfTriangle, faceIndices.length > 0 ? poly : undefined)
 }
 
 function parsePlyHeader(bytes: Uint8Array): PlyHeader {
@@ -708,19 +742,21 @@ class PlyDataReader {
   }
 }
 
-/** 三角网格 → ASCII PLY。 */
+/** 网格 → ASCII PLY（带 `poly` 面表时保留三/四/N-gon 原始多边形面；否则按三角面写出）。 */
 export function writePly(mesh: MeshData): string {
   assertWritable(mesh)
-  const triangleCount = Math.floor(mesh.indices.length / 3)
+  const poly = mesh.poly
+  const hasPoly = poly !== undefined && poly.faceOffsets.length >= 2
+  const faceCount = hasPoly ? poly.faceOffsets.length - 1 : Math.floor(mesh.indices.length / 3)
   const lines: string[] = [
     'ply',
     'format ascii 1.0',
-    'comment bio-mesh triangle mesh',
+    hasPoly ? 'comment bio-mesh poly mesh (tri/quad/n-gon preserved)' : 'comment bio-mesh triangle mesh',
     `element vertex ${mesh.positions.length / 3}`,
     'property float x',
     'property float y',
     'property float z',
-    `element face ${triangleCount}`,
+    `element face ${faceCount}`,
     'property list uchar int vertex_indices',
     'end_header',
   ]
@@ -729,11 +765,23 @@ export function writePly(mesh: MeshData): string {
       `${formatNumber(mesh.positions[index] ?? 0)} ${formatNumber(mesh.positions[index + 1] ?? 0)} ${formatNumber(mesh.positions[index + 2] ?? 0)}`,
     )
   }
-  for (let triangle = 0; triangle < triangleCount; triangle += 1) {
-    const ia = mesh.indices[triangle * 3] ?? 0
-    const ib = mesh.indices[triangle * 3 + 1] ?? 0
-    const ic = mesh.indices[triangle * 3 + 2] ?? 0
-    lines.push(`3 ${ia} ${ib} ${ic}`)
+  if (hasPoly) {
+    for (let f = 0; f < faceCount; f += 1) {
+      const start = poly.faceOffsets[f] ?? 0
+      const end = poly.faceOffsets[f + 1] ?? start
+      const corners: number[] = []
+      for (let c = start; c < end; c += 1) {
+        corners.push(poly.faceVertices[c] ?? 0)
+      }
+      lines.push(`${corners.length} ${corners.join(' ')}`)
+    }
+  } else {
+    for (let triangle = 0; triangle < faceCount; triangle += 1) {
+      const ia = mesh.indices[triangle * 3] ?? 0
+      const ib = mesh.indices[triangle * 3 + 1] ?? 0
+      const ic = mesh.indices[triangle * 3 + 2] ?? 0
+      lines.push(`3 ${ia} ${ib} ${ic}`)
+    }
   }
   return `${lines.join('\n')}\n`
 }

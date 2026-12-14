@@ -22,6 +22,7 @@ import {
   curveShapeToNurbs,
   ellipseCurveShape,
   encodeMesh,
+  encodeMeshPoly,
   evaluateNurbsCurve,
   hasGeoErrors,
   lineCurveShape,
@@ -1144,7 +1145,8 @@ function importMesh(
     positions[index * 3 + 2] = point[2]
   }
   const indices: number[] = []
-  let quadCount = 0
+  const polyOffsets: number[] = [0]
+  const polyVertices: number[] = []
   let skippedFaces = 0
   for (let faceIndex = 0; faceIndex < faces.count; faceIndex += 1) {
     const face = faces.get(faceIndex)
@@ -1163,10 +1165,13 @@ function importMesh(
         skippedFaces += 1
         continue
       }
-      // 四边形面 → 两个三角形：GeoMeshDef 只存三角网格。
+      // 四边形面保留进 schema v2 `poly` 面表（tri_cache 仍派生两三角以供渲染/射线）。
+      polyVertices.push(a, b, c, d)
+      polyOffsets.push(polyVertices.length)
       indices.push(a, b, c, a, c, d)
-      quadCount += 1
     } else {
+      polyVertices.push(a, b, c)
+      polyOffsets.push(polyVertices.length)
       indices.push(a, b, c)
     }
   }
@@ -1177,17 +1182,22 @@ function importMesh(
   if (skippedFaces > 0) {
     context.warnings.push(`${description} 有 ${skippedFaces} 个面引用了越界顶点，已跳过这些面`)
   }
-  if (quadCount > 0) {
-    context.warnings.push(`${description} 有 ${quadCount} 个四边形面，已按 (a,b,c)+(a,c,d) 三角化`)
-  }
   const normals = readMeshNormals(mesh, vertexCount, disposer)
-  const encoded = encodeMesh(positions, Uint32Array.from(indices), normals)
+  const indexArray = Uint32Array.from(indices)
+  const encoded = encodeMesh(positions, indexArray, normals)
+  const poly =
+    polyOffsets.length >= 2
+      ? encodeMeshPoly(Uint32Array.from(polyOffsets), Uint32Array.from(polyVertices), indexArray)
+      : undefined
   const id = nextObjectId(context, 'mesh')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'mesh', id, layerId, ...encoded }
-      : { kind: 'mesh', id, layerId, ...encoded, style },
-  )
+  context.objects.push({
+    kind: 'mesh',
+    id,
+    layerId,
+    ...encoded,
+    ...(poly === undefined ? {} : { poly }),
+    ...(style === undefined ? {} : { style }),
+  })
 }
 
 /** ArcCurve 的弧参数 → 文档 arc shape（中心/法向/半径/起止角）。 */

@@ -18,11 +18,14 @@ import {
   documentStats,
   emptyArchDocument,
   encodeMesh,
+  encodeMeshPoly,
   encodeMeshQuad,
+  decodeMeshPoly,
   decodeMeshQuad,
   meshBounds,
   meshStats,
   meshVolume,
+  migrateMeshQuadToPoly,
   parseArchDocument,
   serializeArchDocument,
   validateArchDocument,
@@ -300,4 +303,59 @@ test('四边拓扑元数据（P288）：编码/解码往返、clone 保留、坏
   )
   const tooSmallIssues = validateArchDocument(documentWith(cubeDef({ quad: tooSmall })))
   assert.ok(tooSmallIssues.some((issue) => issue.code === 'geo-mesh-invalid'))
+})
+
+test('ADR-0069 schema v2 poly：任意 3..=N 边面表、triCacheHash 校验与旧 quad 自动迁移', () => {
+  const cube = cubeMesh()
+  const faceOffsets = Uint32Array.from([0, 4, 8, 12, 16, 20, 24])
+  const faceVertices = Uint32Array.from([
+    0, 3, 2, 1,
+    4, 5, 6, 7,
+    0, 1, 5, 4,
+    1, 2, 6, 5,
+    2, 3, 7, 6,
+    3, 0, 4, 7,
+  ])
+  const poly = encodeMeshPoly(faceOffsets, faceVertices, cube.indices)
+  assert.equal(poly.faceCount, 6)
+  assert.equal(poly.quadCount, 6)
+  assert.equal(poly.nGonCount, 0)
+  assert.match(poly.triCacheHash ?? '', /^[0-9a-f]{16}$/)
+
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(documentWith(cubeDef({ poly })))))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const decoded = parsed.document.objects[0]
+  assert.ok(decoded?.kind === 'mesh')
+  assert.deepEqual(decoded.poly, poly)
+
+  // triCacheHash 与三角缓存不一致时必须拒绝加载并提示重建。
+  const mismatch = { ...poly, triCacheHash: '0000000000000000' }
+  const mismatchIssues = validateArchDocument(documentWith(cubeDef({ poly: mismatch })))
+  assert.ok(mismatchIssues.some((i) => i.code === 'geo-mesh-invalid' && /不一致/.test(i.message)))
+
+  // 8 边形面（N > 6）同样允许并准确计数 nGonCount=1。
+  const octPos = new Float32Array(8 * 3)
+  for (let k = 0; k < 8; k += 1) {
+    const a = (Math.PI * 2 * k) / 8
+    octPos[k * 3] = Math.cos(a)
+    octPos[k * 3 + 1] = Math.sin(a)
+  }
+  const octIdx = Uint32Array.from([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7])
+  const octEncoded = encodeMesh(octPos, octIdx)
+  const octPoly = encodeMeshPoly(
+    Uint32Array.from([0, 8]),
+    Uint32Array.from([0, 1, 2, 3, 4, 5, 6, 7]),
+    octIdx,
+  )
+  assert.equal(octPoly.nGonCount, 1)
+  const octDef: GeoMeshDef = { kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...octEncoded, poly: octPoly }
+  assert.deepEqual(validateArchDocument(documentWith(octDef)), [])
+
+  // 旧 quad 元数据自动迁移为 poly。
+  const legacyQuad = encodeMeshQuad(faceOffsets, faceVertices)
+  const legacyDef = cubeDef({ quad: legacyQuad })
+  const migrated = migrateMeshQuadToPoly(legacyDef)
+  assert.deepEqual(migrated, poly)
+  assert.deepEqual([...(decodeMeshPoly(legacyDef)?.faceOffsets ?? [])], [...faceOffsets])
 })

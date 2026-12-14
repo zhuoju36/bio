@@ -99,6 +99,32 @@ describe('OBJ', () => {
     assert.equal(parsed.indices.length, 0)
     assert.equal(computeBounds(parsed), null)
   })
+
+  test('ADR-0069 OBJ 多边形保真往返：保留四边与 8-gon（不强制降为纯三角写出）', () => {
+    const polyObj = [
+      'v 0 0 0',
+      'v 1 0 0',
+      'v 1 1 0',
+      'v 0 1 0',
+      'v 2 0 0',
+      'v 2 1 0',
+      'v 3 0.5 0',
+      'v 2.5 1.5 0',
+      'f 1 2 3 4',
+      'f 2 5 6 3',
+      'f 1 2 5 7 8 6 3 4',
+    ].join('\n')
+    const parsed = parseObj(polyObj)
+    assert.ok(parsed.poly !== undefined)
+    assert.deepEqual([...parsed.poly.faceOffsets], [0, 4, 8, 16])
+    assert.equal(parsed.faceOfTriangle.length, parsed.indices.length / 3)
+    const written = writeObj(parsed)
+    assert.match(written, /^f 1 2 3 4$/m)
+    assert.match(written, /^f 1 2 5 7 8 6 3 4$/m)
+    const roundtrip = parseObj(written)
+    assert.deepEqual([...roundtrip.poly!.faceOffsets], [0, 4, 8, 16])
+    assert.deepEqual([...roundtrip.poly!.faceVertices], [...parsed.poly.faceVertices])
+  })
 })
 
 describe('STL', () => {
@@ -231,6 +257,36 @@ describe('PLY', () => {
         ),
       ),
     )
+  })
+
+  test('ADR-0069 PLY 多边形保真往返：保留四边与 5-gon 面表', () => {
+    const polyPly = [
+      'ply',
+      'format ascii 1.0',
+      'element vertex 5',
+      'property float x',
+      'property float y',
+      'property float z',
+      'element face 2',
+      'property list uchar int vertex_indices',
+      'end_header',
+      '0 0 0',
+      '1 0 0',
+      '1 1 0',
+      '0 1 0',
+      '0.5 1.5 0',
+      '4 0 1 2 3',
+      '5 0 1 2 4 3',
+      '',
+    ].join('\n')
+    const parsed = parsePly(encodeText(polyPly))
+    assert.ok(parsed.poly !== undefined)
+    assert.deepEqual([...parsed.poly.faceOffsets], [0, 4, 9])
+    const written = writePly(parsed)
+    assert.match(written, /^4 0 1 2 3$/m)
+    assert.match(written, /^5 0 1 2 4 3$/m)
+    const roundtrip = parsePly(encodeText(written))
+    assert.deepEqual([...roundtrip.poly!.faceOffsets], [0, 4, 9])
   })
 })
 

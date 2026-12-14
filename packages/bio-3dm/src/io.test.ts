@@ -19,6 +19,7 @@ import {
   emptyArchDocument,
   ellipseCurveShape,
   encodeMesh,
+  encodeMeshPoly,
   evaluateCurveShape,
   evaluateNurbsCurve,
   polylineCurveShape,
@@ -444,6 +445,65 @@ test('mesh：单位立方体（12 三角）往返后仍是 8 顶点/12 面、体
   assert.equal(corners.size, 8)
   assert.ok(corners.has('0,0,0'))
   assert.ok(corners.has('1,1,1'))
+})
+
+test('ADR-0069 M0a 3dm 四边形无损往返：6 四边面立方体导出再导入保持 6 面/6 四边/8 顶点/体积 1', () => {
+  const positions = new Float32Array([
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+    0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+  ])
+  const triIndices = new Uint32Array([
+    0, 3, 2, 0, 2, 1,
+    4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4,
+    1, 2, 6, 1, 6, 5,
+    2, 3, 7, 2, 7, 6,
+    3, 0, 4, 3, 4, 7,
+  ])
+  const faceOffsets = Uint32Array.from([0, 4, 8, 12, 16, 20, 24])
+  const faceVertices = Uint32Array.from([
+    0, 3, 2, 1,
+    4, 5, 6, 7,
+    0, 1, 5, 4,
+    1, 2, 6, 5,
+    2, 3, 7, 6,
+    3, 0, 4, 7,
+  ])
+  const encoded = encodeMesh(positions, triIndices)
+  const poly = encodeMeshPoly(faceOffsets, faceVertices, triIndices)
+  const document = documentWith(
+    [{ kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...encoded, poly }],
+    { mesh: 1 },
+  )
+
+  const exported = export3dm(document)
+  assert.deepEqual(exported.warnings, [])
+  const imported = import3dm(exported.bytes)
+  assert.deepEqual(imported.warnings, [])
+  assertValidDocument(imported.document)
+  const mesh = requireKind(imported.document, 'mesh')
+  assert.equal(mesh.vertexCount, 8)
+  assert.equal(mesh.triangleCount, 12)
+  assert.ok(mesh.poly !== undefined)
+  assert.equal(mesh.poly.faceCount, 6)
+  assert.equal(mesh.poly.quadCount, 6)
+  assert.equal(mesh.poly.nGonCount, 0)
+  assert.ok(Math.abs(meshVolume(mesh) - 1) < 1e-6)
+
+  // N-gon 导出在 rhino3dm 未暴露 MeshNgonList 前必须扇形三角化并给出显式告警（不静默丢面）。
+  const pentPos = new Float32Array([
+    0, 0, 0, 1, 0, 0, 1.5, 0.8, 0, 0.5, 1.4, 0, -0.2, 0.7, 0,
+  ])
+  const pentIdx = Uint32Array.from([0, 1, 2, 0, 2, 3, 0, 3, 4])
+  const pentPoly = encodeMeshPoly(Uint32Array.from([0, 5]), Uint32Array.from([0, 1, 2, 3, 4]), pentIdx)
+  const pentDoc = documentWith(
+    [{ kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...encodeMesh(pentPos, pentIdx), poly: pentPoly }],
+    { mesh: 1 },
+  )
+  const pentExport = export3dm(pentDoc)
+  assert.ok(pentExport.warnings.some((w) => w.includes('ON_MeshNgonList')))
+  const pentImport = import3dm(pentExport.bytes)
+  assert.equal(requireKind(pentImport.document, 'mesh').triangleCount, 3)
 })
 
 test('单位换算：mm 的 3dm 导入为米并告警；导出再导入不重复换算', () => {

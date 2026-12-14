@@ -26,6 +26,8 @@ import type {
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
+  GeoMeshPolyDef,
+  GeoMeshPolyInput,
   GeoMeshQuadDef,
   GeoMeshQuadInput,
   GeoNurbsCurveDef,
@@ -2586,7 +2588,17 @@ function transformBlockObjectGeometry(
         vertexCount: encoded.vertexCount,
       }
       if (encoded.normalsBase64 !== undefined) base.normalsBase64 = encoded.normalsBase64
-      // 块展开只变换顶点坐标、不重排顶点，四边拓扑（面顶点下标）仍然有效。
+      // 块展开只变换顶点坐标、不重排顶点，多边形/四边拓扑（面顶点下标）仍然有效。
+      if (object.poly !== undefined) {
+        base.poly = {
+          faceOffsetsBase64: object.poly.faceOffsetsBase64,
+          faceVerticesBase64: object.poly.faceVerticesBase64,
+          faceCount: object.poly.faceCount,
+          quadCount: object.poly.quadCount,
+          nGonCount: object.poly.nGonCount,
+          ...(object.poly.triCacheHash === undefined ? {} : { triCacheHash: object.poly.triCacheHash }),
+        }
+      }
       if (object.quad !== undefined) {
         base.quad = {
           faceOffsetsBase64: object.quad.faceOffsetsBase64,
@@ -2995,6 +3007,70 @@ export function decodeMeshQuad(def: GeoMeshDef): GeoMeshQuadInput | undefined {
   const quad = def.quad
   if (quad === undefined) return undefined
   return decodeMeshQuadBase64(quad.faceOffsetsBase64, quad.faceVerticesBase64)
+}
+
+/** 确定性 64 位 FNV-1a 哈希（与 geom-poly `tri_cache_hash_u64` 按小端 u32 字节逐字节一致）。 */
+export function computeTriCacheHash(indices: Uint32Array | Uint8Array): string {
+  const bytes =
+    indices instanceof Uint8Array
+      ? indices
+      : new Uint8Array(indices.buffer, indices.byteOffset, indices.byteLength)
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x0100000001b3n
+  const mask = 0xffffffffffffffffn
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= BigInt(bytes[i] ?? 0)
+    hash = (hash * prime) & mask
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
+/** 多边形面表（3..=N 边）→ ADR-0069 schema v2 `poly` 字段；可选附带 `triCacheHash`。 */
+export function encodeMeshPoly(
+  faceOffsets: Uint32Array,
+  faceVertices: Uint32Array,
+  indices?: Uint32Array,
+): GeoMeshPolyDef {
+  let quadCount = 0
+  let nGonCount = 0
+  const faceCount = Math.max(0, faceOffsets.length - 1)
+  for (let face = 0; face < faceCount; face += 1) {
+    const start = faceOffsets[face] ?? 0
+    const end = faceOffsets[face + 1] ?? start
+    const arity = end - start
+    if (arity === 4) quadCount += 1
+    else if (arity >= 5) nGonCount += 1
+  }
+  const poly: GeoMeshPolyDef = {
+    faceOffsetsBase64: encodeBase64(encodeUint32LE(faceOffsets)),
+    faceVerticesBase64: encodeBase64(encodeUint32LE(faceVertices)),
+    faceCount,
+    quadCount,
+    nGonCount,
+  }
+  return indices === undefined ? poly : { ...poly, triCacheHash: computeTriCacheHash(indices) }
+}
+
+/** 读取 `poly` 面表；若只有旧版 `quad` 元数据则返回兼容解码结果。 */
+export function decodeMeshPoly(def: GeoMeshDef): GeoMeshPolyInput | undefined {
+  const source = def.poly ?? def.quad
+  if (source === undefined) return undefined
+  return decodeMeshQuadBase64(source.faceOffsetsBase64, source.faceVerticesBase64)
+}
+
+/** 将旧版 `quad` 自动迁移为 schema v2 `poly`（保留相同字节布局并补 `nGonCount` 与 `triCacheHash`）。 */
+export function migrateMeshQuadToPoly(def: GeoMeshDef): GeoMeshPolyDef | undefined {
+  if (def.poly !== undefined) return { ...def.poly }
+  const quad = def.quad
+  if (quad === undefined) return undefined
+  const decoded = decodeMeshQuadBase64(quad.faceOffsetsBase64, quad.faceVerticesBase64)
+  if (decoded === undefined) return undefined
+  const indexBytes = decodeBase64(def.indicesBase64)
+  const indices =
+    indexBytes !== undefined && indexBytes.byteLength % 4 === 0
+      ? decodeUint32LE(indexBytes)
+      : undefined
+  return encodeMeshPoly(decoded.faceOffsets, decoded.faceVertices, indices)
 }
 
 /**
