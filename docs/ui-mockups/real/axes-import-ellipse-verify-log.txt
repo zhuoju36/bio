@@ -1,4 +1,4 @@
-演示服务 PID=1817742（端口 5941，数据 /tmp/axes-import-ellipse-data，DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
+演示服务 PID=1914041（端口 5941，数据 /tmp/axes-import-ellipse-data，DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5941
 演示服务已启动：http://127.0.0.1:5941/
 PASS A0 演示服务启动（BIO_PROFILE=struct + 新 DRAFT_MODULE）
