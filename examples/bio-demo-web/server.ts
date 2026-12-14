@@ -380,6 +380,8 @@ import {
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import {
   axesAppendRequest,
+  axesBatchRemoveRequest,
+  axesBatchUpdateRequest,
   axesListRequest,
   axesRemoveRequest,
   axesUpdateRequest,
@@ -7969,15 +7971,18 @@ async function handleRequest(
     //
     //   GET    /api/struct/axes        → { ok:true, axes, nextAxisId, issues }
     //   POST   /api/struct/axes        { axes:[{ name?, curve, visible? }, …] } 批量追加
+    //   PATCH  /api/struct/axes        { updates:[{ id, patch:{…} }, …] }       批量修改
+    //   DELETE /api/struct/axes        { ids:[1, 2, …] }                        批量删除
     //   PATCH  /api/struct/axes/:id    { name?, curve?, visible? }               改一条
     //   DELETE /api/struct/axes/:id                                              删一条
     //
     // 与构件 / 结点端点同一套约定：写操作走工作台 `edit()`（可撤销 / 发
     // `struct/document-changed` / 与求解互斥），锁定态 409，求解中拒绝，
     // 成功后 `recordEditRequest` 压一步撤销；判定与响应体在
-    // `src/struct-axes-api.ts`（纯函数，可直接测）。批量追加在 store 事务里
-    // 合成**一条**撤销步；PATCH / DELETE 各一条。内容级失败用 422 + 稳定码
-    // （`axis-curve-invalid` / `axis-id-mismatch` / `axis-patch-empty` …）。
+    // `src/struct-axes-api.ts`（纯函数，可直接测）。批量追加 / 修改 / 删除都在
+    // store 事务里合成**一条**撤销步；单条 PATCH / DELETE 各一条。内容级失败
+    // 用 422 + 稳定码（`axis-curve-invalid` / `axis-id-mismatch` /
+    // `axis-patch-empty` …），批量端点全有或全无。
     {
       const axisIdMatch = /^\/api\/struct\/axes(?:\/([^/]+))?$/.exec(url.pathname)
       if (axisIdMatch !== null) {
@@ -8006,17 +8011,6 @@ async function handleRequest(
           })
           return
         }
-        if (collection && method !== 'GET' && method !== 'POST') {
-          json(response, 405, {
-            error: {
-              code: 'method-not-allowed',
-              message: `${method} /api/struct/axes 不受支持：清单用 GET、批量追加用 POST；` +
-                '改 / 删单条走 /api/struct/axes/:id。',
-              field: 'method',
-            },
-          })
-          return
-        }
         if (!collection && method === 'POST') {
           json(response, 405, {
             error: {
@@ -8040,7 +8034,8 @@ async function handleRequest(
         if (!readOnly && respondModelLocked(response, documentSession, '编辑轴线', 409)) return
         if (!readOnly && respondSolveInProgress(response, '编辑轴线')) return
         let payload: unknown = {}
-        if (method === 'POST' || method === 'PATCH') {
+        // 集合级 DELETE 也带 body（`{ids:[…]}`）；单条 DELETE 没有 body。
+        if (method === 'POST' || method === 'PATCH' || (collection && method === 'DELETE')) {
           const body = await readBody(request)
           try {
             payload = body ? JSON.parse(body) : {}
@@ -8057,7 +8052,11 @@ async function handleRequest(
         const axisResult = readOnly
           ? axesListRequest(service)
           : collection
-            ? axesAppendRequest(service, payload)
+            ? method === 'POST'
+              ? axesAppendRequest(service, payload)
+              : method === 'PATCH'
+                ? axesBatchUpdateRequest(service, payload)
+                : axesBatchRemoveRequest(service, payload)
             : (() => {
                 const rawId = axisIdMatch[1] ?? ''
                 const id = Number(rawId)

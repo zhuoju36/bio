@@ -201,6 +201,10 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
     ['/api/struct/groups', { action: 'remove', id: 3 }, '删除编组 #3'],
     ['/api/struct/import-dxf', { action: 'apply' }, '导入 DXF'],
     ['/api/struct/import-dxf', { action: 'preview' }, '预览 DXF 导入'],
+    // ADR-0070 批次增强：轴线集合端点（批量删除 / 批量修改 / 批量追加）。
+    ['/api/struct/axes', { ids: [1, 2, 3] }, '删除 3 条轴线'],
+    ['/api/struct/axes', { updates: [{ id: 1, patch: {} }, { id: 2, patch: {} }] }, '修改 2 条轴线'],
+    ['/api/struct/axes', { axes: [{ curve: { kind: 'line' } }] }, '新建 1 条轴线'],
     ['/api/struct/unknown-endpoint', {}, '编辑模型'],
   ]
   for (const [endpoint, payload, expected] of cases) {

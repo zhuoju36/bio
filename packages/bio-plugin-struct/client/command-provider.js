@@ -4,8 +4,9 @@
  * 与 `bio-plugin-cad` / `bio-plugin-cad3d` 的 provider **同一契约**，但不复用
  * 它们的执行器：
  *
- *  - `commands()`：6 条轴网命令（`AX` / `AXP` / `AXA` / `AXD` / `AXLS` / `AXIMP`）的
- *    唯一声明；步骤/选项放在 `meta`（`bio-command` 只透传，不解释）；
+ *  - `commands()`：9 条轴网命令（`AX` / `AXP` / `AXA` / `AXD` / `AXLS` /
+ *    `AXIMP` / `AXMOVE` / `AXROTATE` / `AXMIRROR`）的唯一声明；步骤/选项放在
+ *    `meta`（`bio-command` 只透传，不解释）；
  *  - `parse()`：坐标/关键字解析委托给纯函数 `axis-draw.js`，输出
  *    `extensions.struct`；**不执行、不写文档**；
  *  - `execute()`：长命令交给视口的轴线绘制控制器
@@ -18,19 +19,28 @@
  *  - 补全/↑↓ 历史/空输入重复由共享命令服务与 `bio-command` 提供，本文件只
  *    记住"上一条命令"用于空 Enter 重复。
  *
- * ## 写入：一次命令 = 一次 POST
+ * ## 写入：一次命令 = 一条 undo
  *
- * 直线/多段线/圆弧在点序完成后由 `commitAxis` 发**一次**
+ * 直线/多段线/圆弧（含三点弧）在点序完成后由 `commitAxis` 发**一次**
  * `POST /api/struct/axes`（服务端一条请求 = 一条 undo）。失败时视口保留已输入
- * 点并显示服务端原文，重试不会写半条。`AXD` 的 `DELETE /api/struct/axes/:id`
- * 是服务端唯一提供的删除入口，多条选中就是多条 DELETE（每条一条 undo）——
- * 这是 M0 端点的既有契约，不在 M2 里另造批量接口。
+ * 点并显示服务端原文，重试不会写半条。
+ *
+ * 批量删除 / 批量修改走 M1 之后的集合端点：`DELETE /api/struct/axes {ids}` 与
+ * `PATCH /api/struct/axes {updates}`。多选删除、`AXMOVE/AXROTATE/AXMIRROR` 都是
+ * **一次请求 = 一条 undo**，不再逐条 DELETE / PATCH。
+ *
+ * ## 变换命令（AXMOVE / AXROTATE / AXMIRROR）
+ *
+ * 先读选中集合，在落点阶段收文本坐标（绝对 / 相对 / 极坐标 / 直接距离），再
+ * 用纯函数 `axes-transform.js` 逐条算新曲线，最后**一次**批量 PATCH 写回。
+ * 鼠标落点不进入变换会话（当前只收坐标文本）——这样命令决策全在 provider 里，
+ * 不依赖视口的轴绘状态机，Node 单测能逐条钉住。
  *
  * ## 为什么不 import 视口 / store
  *
- * `viewportOf` / `commitAxis` / `listAxes` / `deleteAxis` / `selectionOf` /
- * `refresh` 全部由 `client/index.js` 注入。这样 provider 可以在 Node 里用
- * 假视口与假 fetch 单测，不需要 three / DOM，也不会形成
+ * `viewportOf` / `commitAxis` / `listAxes` / `deleteAxis` / `patchAxes` /
+ * `selectionOf` / `refresh` 全部由 `client/index.js` 注入。这样 provider 可以在
+ * Node 里用假视口与假 fetch 单测，不需要 three / DOM，也不会形成
  * viewport → command-provider → viewport 的环。
  */
 
@@ -38,6 +48,7 @@ import {
   AXIS_COMMAND_ALIASES,
   AXIS_COMMAND_IDS,
   addAxisPoint,
+  axisDistance,
   axisDrawModeOf,
   cancelAxisDraw,
   closeAxisPolyline,
@@ -47,6 +58,11 @@ import {
   resolveAxisCommandId,
   undoAxisPoint,
 } from './axis-draw.js'
+import {
+  mirrorCurve,
+  rotateCurve,
+  translateCurve,
+} from './axes-transform.js'
 
 /** provider 的稳定 id（命令服务的 provider 键）。 */
 export const STRUCT_COMMAND_PROVIDER_ID = 'struct'
@@ -70,6 +86,35 @@ function resolveAxesImportCommandId(raw) {
   if (typeof raw !== 'string') return null
   const value = raw.trim().toLowerCase()
   return value === 'aximp' || value === 'aximport' ? AXES_IMPORT_COMMAND_ID : null
+}
+
+/**
+ * 三条**选择集**变换命令的稳定 id（`axis-draw.js` 不认识它们：不进入绘制态）。
+ *
+ * 与 `AXA` 的三点弧变体一样，命令 id 是稳定契约，别名只服务于补全/帮助。
+ */
+export const AXIS_TRANSFORM_COMMAND_IDS = Object.freeze({
+  move: 'AXMOVE',
+  rotate: 'AXROTATE',
+  mirror: 'AXMIRROR',
+})
+
+/** 变换命令别名（大小写不敏感）。 */
+export const AXIS_TRANSFORM_ALIASES = Object.freeze({
+  AXMOVE: Object.freeze(['axmove', 'move']),
+  AXROTATE: Object.freeze(['axrotate', 'rotate', 'rot']),
+  AXMIRROR: Object.freeze(['axmirror', 'mirror', 'mir']),
+})
+
+/** 解析变换命令 id / 别名；不是变换命令返回 `null`。 */
+export function resolveTransformCommandId(raw) {
+  if (typeof raw !== 'string') return null
+  const key = raw.trim().toUpperCase()
+  if (key === '') return null
+  for (const [id, aliases] of Object.entries(AXIS_TRANSFORM_ALIASES)) {
+    if (id === key || aliases.includes(key.toLowerCase())) return id
+  }
+  return null
 }
 
 /** 命令标签的稳定 id/key（注册权在 `bio-plugin-command`）。 */
@@ -114,14 +159,17 @@ const COMMANDS = Object.freeze([
     aliases: AXIS_COMMAND_ALIASES.AXA,
     group: 'struct.axis',
     order: 30,
-    description: '圆心/半径/起止角四步圆弧（三点弧为后续）',
-    keywords: ['arc', '轴线', '圆弧'],
+    description: '圆心/半径/起止角四步圆弧，或输入 3P 用三点弧',
+    keywords: ['arc', '3p', '三点弧', '轴线', '圆弧'],
     meta: {
       kind: 'axis',
       curve: 'arc',
       steps: ['指定圆心', '指定半径', '指定起始角', '指定终止角'],
-      options: ['放弃'],
-      todo: '三点弧（起点/终点/弧上一点）未实现',
+      options: ['三点弧（3P）', '放弃'],
+      variants: [
+        { id: 'center-radius', label: '圆心/半径/起止角', steps: ['指定圆心', '指定半径', '指定起始角', '指定终止角'] },
+        { id: 'three-point', label: '三点弧', keys: ['3p', '三点弧'], steps: ['指定起点', '指定弧上一点', '指定终点'] },
+      ],
     },
   },
   {
@@ -170,6 +218,57 @@ const COMMANDS = Object.freeze([
       options: [],
     },
   },
+  {
+    id: AXIS_TRANSFORM_COMMAND_IDS.move,
+    title: '移动轴线',
+    aliases: AXIS_TRANSFORM_ALIASES.AXMOVE,
+    group: 'struct.axis',
+    order: 70,
+    description: '平移选中的轴线：基点 → 第二点（一次批量写入 = 一条 undo）',
+    keywords: ['move', 'translate', '轴线', '移动', '平移'],
+    meta: {
+      kind: 'axes-transform',
+      transform: 'move',
+      curve: null,
+      steps: ['先选择轴线', '指定基点', '指定第二点'],
+      options: ['放弃上一点'],
+      requiresSelection: true,
+    },
+  },
+  {
+    id: AXIS_TRANSFORM_COMMAND_IDS.rotate,
+    title: '旋转轴线',
+    aliases: AXIS_TRANSFORM_ALIASES.AXROTATE,
+    group: 'struct.axis',
+    order: 80,
+    description: '绕基点的世界 Z 轴逆时针旋转选中轴线：基点 → 角度（度）',
+    keywords: ['rotate', '轴线', '旋转'],
+    meta: {
+      kind: 'axes-transform',
+      transform: 'rotate',
+      curve: null,
+      steps: ['先选择轴线', '指定基点', '指定角度（度，逆时针）'],
+      options: ['放弃上一点'],
+      requiresSelection: true,
+    },
+  },
+  {
+    id: AXIS_TRANSFORM_COMMAND_IDS.mirror,
+    title: '镜像轴线',
+    aliases: AXIS_TRANSFORM_ALIASES.AXMIRROR,
+    group: 'struct.axis',
+    order: 90,
+    description: '沿世界 XY 平面内的一条直线镜像选中轴线：第一点 → 第二点',
+    keywords: ['mirror', '轴线', '镜像'],
+    meta: {
+      kind: 'axes-transform',
+      transform: 'mirror',
+      curve: null,
+      steps: ['先选择轴线', '指定镜像线第一点', '指定镜像线第二点'],
+      options: ['放弃上一点'],
+      requiresSelection: true,
+    },
+  },
 ])
 
 /**
@@ -185,6 +284,8 @@ const COMMANDS = Object.freeze([
  *   deleteAxis?: (id:number) => Promise<{ok:boolean, message?:string}>,
  *   refresh?: () => Promise<unknown> | unknown,
  *   selectionOf?: () => number[],
+ *   deleteAxes?: (ids: number[]) => Promise<{ok:boolean, removedIds?:number[], message?:string}>,
+ *   patchAxes?: (updates: {id:number, patch:object}[]) => Promise<{ok:boolean, message?:string}>,
  *   fetchImpl?: typeof fetch,
  * }} [options]
  */
@@ -221,6 +322,14 @@ export function createStructCommandProvider(options = {}) {
     typeof source.listAxes === 'function' ? source.listAxes : () => getAxes(fetchImpl)
   const deleteAxis =
     typeof source.deleteAxis === 'function' ? source.deleteAxis : (id) => removeAxis(id, fetchImpl)
+  const deleteAxes =
+    typeof source.deleteAxes === 'function'
+      ? source.deleteAxes
+      : (ids) => removeAxes(ids, fetchImpl)
+  const patchAxes =
+    typeof source.patchAxes === 'function'
+      ? source.patchAxes
+      : (updates) => patchAxesRequest(updates, fetchImpl)
 
   /** 视口的只读命令入口（未挂载时为 null）。 */
   const viewport = () => {
@@ -253,6 +362,14 @@ export function createStructCommandProvider(options = {}) {
   let activeDraw = null
   /** 当前等待确认的 AXD：`{ids:number[]}`。 */
   let pendingAxd = null
+  /**
+   * 当前的变换会话：`{commandId, kind, ids, axes, points}`。
+   *
+   * `axes` 是开始时读到的完整轴线（id → axis），写回时按 id 对应；`points` 是
+   * 已收的点：第 1 个是基点 / 镜像线第一点，第 2 个（收到即写回）是第二点 /
+   * 方向点。`points.length === 0` 就是"还在等基点"的阶段。
+   */
+  let pendingTransform = null
   let lastCommandId = null
   let promptTimer = 0
   let lastPromptText = ''
@@ -411,6 +528,56 @@ export function createStructCommandProvider(options = {}) {
     return { ok: true, removedId: id }
   }
 
+  /**
+   * 批量删除：`DELETE /api/struct/axes {ids}`（一条请求 = 一条 undo）。
+   *
+   * 服务端全有或全无：任一 id 不存在 → 404 且一条都不删。客户端不做
+   * "先删前几条再报错"的部分成功，错误原文直接回给用户。
+   */
+  async function removeAxes(ids, fetchImplOverride = null) {
+    const impl = fetchImplOverride ?? fetchImpl
+    const list = Array.isArray(ids) ? ids.filter((id) => Number.isInteger(id) && id > 0) : []
+    if (list.length === 0) return { ok: false, message: '没有可删除的轴线 id' }
+    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    const result = await requestJson(
+      '/api/struct/axes',
+      { method: 'DELETE', body: JSON.stringify({ ids: list }) },
+      impl,
+    )
+    if (!result.ok || result.json?.ok !== true) {
+      return { ok: false, message: errorTextOf(result, `批量删除 ${list.length} 条轴线失败`) }
+    }
+    return {
+      ok: true,
+      removedIds: Array.isArray(result.json.removedIds) ? result.json.removedIds : list,
+      remaining: Number.isInteger(result.json.remaining) ? result.json.remaining : undefined,
+    }
+  }
+
+  /**
+   * 批量修改：`PATCH /api/struct/axes {updates}`（一条请求 = 一条 undo）。
+   *
+   * 变换命令把每条选中轴线的新曲线放进一次请求；服务端全有或全无。
+   */
+  async function patchAxesRequest(updates, fetchImplOverride = null) {
+    const impl = fetchImplOverride ?? fetchImpl
+    const list = Array.isArray(updates) ? updates : []
+    if (list.length === 0) return { ok: false, message: '没有要修改的轴线' }
+    if (impl === null) return { ok: false, message: '当前环境没有 fetch' }
+    const result = await requestJson(
+      '/api/struct/axes',
+      { method: 'PATCH', body: JSON.stringify({ updates: list }) },
+      impl,
+    )
+    if (!result.ok || result.json?.ok !== true) {
+      return { ok: false, message: errorTextOf(result, `批量修改 ${list.length} 条轴线失败`) }
+    }
+    return {
+      ok: true,
+      axes: Array.isArray(result.json.axes) ? result.json.axes : [],
+    }
+  }
+
   async function refreshAfterWrite() {
     if (refresh === null) return
     try {
@@ -546,6 +713,20 @@ export function createStructCommandProvider(options = {}) {
     if (keyword === 'all') {
       return fail('「全部」只用于 AXD；当前正在绘制轴线')
     }
+    if (keyword === 'three-point') {
+      if (state.mode !== 'axis-arc') {
+        return fail('「三点弧」只用于 AXA 圆弧命令；当前是其它轴线命令')
+      }
+      if (typeof target.axisDrawSetVariant !== 'function') {
+        return fail('视口没有三点弧切换入口（版本不匹配）')
+      }
+      const switched = target.axisDrawSetVariant('three-point')
+      if (switched !== null && typeof switched === 'object' && switched.ok === false) {
+        return fail(switched.message ?? '切换三点弧失败')
+      }
+      announce('已切换为三点弧：依次指定起点、弧上一点、终点')
+      return { ok: true, executed: true, data: { variant: 'three-point' } }
+    }
 
     const parsed = parseAxisAlignment(trimmed, inputContext())
     if (parsed.ok !== true) return fail(parsed.reason)
@@ -660,37 +841,48 @@ export function createStructCommandProvider(options = {}) {
     return { ok: true, message: '已取消删除轴线' }
   }
 
-  async function deleteAxes(ids) {
+  /**
+   * 删除选中的轴线。
+   *
+   * **一条请求 = 一条 undo**：单选走既有单条端点（保持原回执与 URL），多选与
+   * 「全部」走集合端点 `DELETE /api/struct/axes {ids}`——不再发 N 次单条
+   * DELETE（那会产生 N 条撤销步，用户按一次 Ctrl+Z 只回退一条）。
+   * 失败零写入：批量端点全有或全无，错误原文直接回给用户。
+   */
+  async function deleteSelectedAxes(ids) {
     const list = Array.isArray(ids) ? ids.filter((id) => Number.isInteger(id) && id > 0) : []
     if (list.length === 0) return fail('没有可删除的轴线（先点选/框选，或输入 全部）')
-    const removed = []
-    for (const id of list) {
-      const result = await deleteAxis(id)
-      if (result === null || result.ok !== true) {
-        const message =
-          result !== null && typeof result.message === 'string' && result.message !== ''
-            ? result.message
-            : `删除轴线 #${id} 失败`
-        return fail(
-          removed.length > 0
-            ? `${message}（已删除 ${removed.map((item) => `#${item}`).join('、')}；每条 DELETE 是一条 undo）`
-            : message,
-        )
-      }
-      removed.push(id)
+    const unique = [...new Set(list)]
+    const result =
+      unique.length === 1
+        ? await deleteAxis(unique[0])
+        : await deleteAxes(unique)
+    if (result === null || result.ok !== true) {
+      const message =
+        result !== null && typeof result.message === 'string' && result.message !== ''
+          ? result.message
+          : unique.length === 1
+            ? `删除轴线 #${unique[0]} 失败`
+            : `删除 ${unique.length} 条轴线失败`
+      return fail(message)
     }
     pendingAxd = null
     await refreshAfterWrite()
     idlePrompt()
     const message =
-      removed.length === 1 ? `已删除轴线 #${removed[0]}` : `已删除 ${removed.length} 条轴线`
+      unique.length === 1 ? `已删除轴线 #${unique[0]}` : `已删除 ${unique.length} 条轴线`
     announce(message)
-    return { ok: true, executed: true, output: message, data: { removed } }
+    return {
+      ok: true,
+      executed: true,
+      output: message,
+      data: { removed: unique, batch: unique.length > 1 },
+    }
   }
 
   async function confirmAxd() {
     const ids = pendingAxd?.ids ?? []
-    return deleteAxes(ids)
+    return deleteSelectedAxes(ids)
   }
 
   async function deleteAllAxes() {
@@ -705,7 +897,7 @@ export function createStructCommandProvider(options = {}) {
     const ids = (Array.isArray(listed.axes) ? listed.axes : [])
       .map((axis) => (axis !== null && typeof axis === 'object' ? axis.id : undefined))
       .filter((id) => Number.isInteger(id) && id > 0)
-    return deleteAxes(ids)
+    return deleteSelectedAxes(ids)
   }
 
   function feedAxd(text) {
@@ -720,6 +912,279 @@ export function createStructCommandProvider(options = {}) {
       return confirmAxd()
     }
     return fail('AXD 只接受 Enter 确认 / 全部 / 取消')
+  }
+
+  /* ─────────────────────── 变换（AXMOVE / AXROTATE / AXMIRROR） ─────────────────────── */
+
+  const PLAIN_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u
+
+  /** 0° / 360° 的整数倍不产生几何变化，不该占一条撤销步。 */
+  function isZeroRotation(angleRad) {
+    const twoPi = Math.PI * 2
+    const normalized = ((angleRad % twoPi) + twoPi) % twoPi
+    return normalized < 1e-12 || twoPi - normalized < 1e-12
+  }
+
+  function selectedAxisIds() {
+    let selected = []
+    try {
+      selected = selectionOf()
+    } catch {
+      selected = []
+    }
+    return Array.isArray(selected)
+      ? [...new Set(selected.filter((id) => Number.isInteger(id) && id > 0))]
+      : []
+  }
+
+  /** 变换会话的提示条（步骤文本随命令与已收点数变化）。 */
+  function showTransformPrompt() {
+    if (pendingTransform === null) return
+    const { commandId, ids, points } = pendingTransform
+    const count = ids.length
+    let message
+    if (commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate) {
+      message =
+        points.length === 0
+          ? `AXROTATE 旋转轴线：指定基点（${count} 条轴线）`
+          : 'AXROTATE 旋转轴线：指定角度（度，绕基点逆时针；也可点方向输入 x,y）'
+    } else if (commandId === AXIS_TRANSFORM_COMMAND_IDS.mirror) {
+      message =
+        points.length === 0
+          ? `AXMIRROR 镜像轴线：指定镜像线第一点（${count} 条轴线）`
+          : 'AXMIRROR 镜像轴线：指定镜像线第二点（世界 XY 平面，Z 保持）'
+    } else {
+      message =
+        points.length === 0
+          ? `AXMOVE 移动轴线：指定基点（${count} 条轴线）`
+          : 'AXMOVE 移动轴线：指定第二点（位移 = 第二点 - 基点）'
+    }
+    const prompt = promptOf()
+    lastPromptText = message
+    const options = []
+    if (points.length > 0) {
+      options.push({
+        label: '放弃上一点',
+        onSelect: () => {
+          undoTransformPoint()
+        },
+      })
+    }
+    options.push({ label: '取消', onSelect: cancelTransform })
+    try {
+      prompt?.command?.(message, {
+        hint: '坐标 x,y / @dx,dy / 距离<角度 · 移动鼠标后再输入纯数字 = 沿光标方向的距离 · Esc 取消',
+        options,
+        cancel: cancelTransform,
+      })
+    } catch {
+      // 视口未挂载：输入框仍可继续。
+    }
+    append('info', message)
+  }
+
+  function cancelTransform() {
+    if (pendingTransform === null) return { ok: true }
+    pendingTransform = null
+    idlePrompt()
+    append('result', '已取消轴线变换')
+    return { ok: true, message: '已取消轴线变换' }
+  }
+
+  function undoTransformPoint() {
+    if (pendingTransform === null) return { ok: false, message: '当前不在轴线变换命令中' }
+    pendingTransform.points = pendingTransform.points.slice(0, -1)
+    showTransformPrompt()
+    return { ok: true, executed: true, data: { remaining: pendingTransform.points.length } }
+  }
+
+  /** 变换会话的坐标上下文：上一点 + 鼠标方向（直接距离用）。 */
+  function transformInputContext() {
+    const points = Array.isArray(pendingTransform?.points) ? pendingTransform.points : []
+    const from = points[points.length - 1]
+    const target = viewport()
+    let cursor = null
+    if (target !== null && typeof target.pointerPoint === 'function') {
+      try {
+        cursor = target.pointerPoint() ?? null
+      } catch {
+        cursor = null
+      }
+    }
+    const direction =
+      from !== undefined && Array.isArray(cursor)
+        ? [cursor[0] - from[0], cursor[1] - from[1], cursor[2] - from[2]]
+        : undefined
+    return { from, ...(direction === undefined ? {} : { direction }), z: from !== undefined ? from[2] : 0 }
+  }
+
+  /**
+   * 开始一条变换命令：必须先有选中轴线。
+   *
+   * 轴线曲线在开始时读一次（之后用户可能继续画别的命令，但变换是一个连续的
+   * 短会话）；写回时按 id 组织一次批量 PATCH。开始前校验 id 仍存在，避免用户
+   * 点完两个点才收到 404。
+   */
+  async function startTransform(commandId) {
+    const ids = selectedAxisIds()
+    const label =
+      commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate
+        ? 'AXROTATE'
+        : commandId === AXIS_TRANSFORM_COMMAND_IDS.mirror
+          ? 'AXMIRROR'
+          : 'AXMOVE'
+    if (ids.length === 0) {
+      return fail(`先选择轴线：点选或框选至少一条轴线，再输入 ${label}`)
+    }
+    const listed = await listAxes()
+    if (listed === null || listed.ok !== true) {
+      return fail(
+        listed !== null && typeof listed.message === 'string' && listed.message !== ''
+          ? listed.message
+          : '读取轴线列表失败',
+      )
+    }
+    const axes = new Map()
+    for (const axis of Array.isArray(listed.axes) ? listed.axes : []) {
+      if (axis !== null && typeof axis === 'object' && Number.isInteger(axis.id)) {
+        axes.set(axis.id, axis)
+      }
+    }
+    const missing = ids.filter((id) => !axes.has(id))
+    if (missing.length > 0) {
+      return fail(
+        `选中的轴线 ${missing.map((id) => `#${id}`).join('、')} 已不存在；请重新选择后再输入 ${label}`,
+      )
+    }
+    pendingTransform = {
+      commandId,
+      kind:
+        commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate
+          ? 'rotate'
+          : commandId === AXIS_TRANSFORM_COMMAND_IDS.mirror
+            ? 'mirror'
+            : 'move',
+      ids,
+      axes,
+      points: [],
+    }
+    lastCommandId = commandId
+    showTransformPrompt()
+    return { ok: true, executed: true, data: { commandId, ids } }
+  }
+
+  /** 应用一次变换：逐条算新曲线 → **一次**批量 PATCH → 刷新快照。 */
+  async function applyTransform(resultOf, options = {}) {
+    const session = pendingTransform
+    if (session === null) return fail('当前不在轴线变换命令中')
+    const updates = []
+    const names = []
+    for (const id of session.ids) {
+      const axis = session.axes.get(id)
+      if (axis === undefined) {
+        return fail(`选中轴线 #${id} 已不存在；请重新选择`)
+      }
+      const transformed = resultOf(axis.curve)
+      if (transformed.error !== undefined) {
+        return fail(`轴线 #${id} 变换失败：${transformed.error}（未写入任何轴线）`)
+      }
+      updates.push({ id, patch: { curve: transformed.curve } })
+      names.push(id)
+    }
+    const written = await patchAxes(updates)
+    if (written === null || written.ok !== true) {
+      return fail(
+        written !== null && typeof written.message === 'string' && written.message !== ''
+          ? written.message
+          : '批量修改轴线失败',
+      )
+    }
+    pendingTransform = null
+    await refreshAfterWrite()
+    idlePrompt()
+    const verb =
+      session.kind === 'rotate' ? '已旋转' : session.kind === 'mirror' ? '已镜像' : '已移动'
+    const message = `${verb} ${names.length} 条轴线`
+    announce(message)
+    return {
+      ok: true,
+      executed: true,
+      output: message,
+      data: {
+        ids: names,
+        count: names.length,
+        ...(options.angleRad === undefined ? {} : { angleRad: options.angleRad }),
+      },
+    }
+  }
+
+  /** 变换会话的文本输入（坐标 / 角度 / 关键字）。 */
+  function feedTransform(text) {
+    const session = pendingTransform
+    if (session === null) return fail('当前不在轴线变换命令中')
+    const trimmed = typeof text === 'string' ? text.trim() : ''
+    if (trimmed === '') {
+      return fail(
+        session.points.length === 0
+          ? '请先指定基点（坐标 x,y / @dx,dy / 距离<角度）'
+          : session.commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate
+            ? '请输入旋转角度（度），例如 90'
+            : '请指定下一点（坐标 x,y / @dx,dy / 距离<角度）',
+      )
+    }
+    const keyword = parseAxisKeyword(trimmed)
+    if (keyword === 'cancel') return cancelTransform()
+    if (keyword === 'undo') return undoTransformPoint()
+
+    // AXROTATE 的第二阶段：纯数字 = 角度（度），其它按"方向点"解析。
+    if (
+      session.commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate &&
+      session.points.length > 0 &&
+      PLAIN_NUMBER.test(trimmed)
+    ) {
+      const degrees = Number(trimmed)
+      if (!Number.isFinite(degrees)) return fail('旋转角度必须是有限数（度）')
+      const pivot = session.points[0]
+      const angleRad = (degrees * Math.PI) / 180
+      if (isZeroRotation(angleRad)) {
+        return fail('旋转角度不能为 0° 或 360° 的整数倍；几何没有变化，请换一个角度')
+      }
+      return applyTransform((curve) => rotateCurve(curve, pivot, angleRad), { angleRad })
+    }
+
+    const parsed = parseAxisAlignment(trimmed, transformInputContext())
+    if (parsed.ok !== true) return fail(parsed.reason)
+
+    if (session.points.length === 0) {
+      session.points = [parsed.point]
+      showTransformPrompt()
+      return { ok: true, executed: true, data: { point: parsed.point } }
+    }
+
+    const base = session.points[0]
+    const second = parsed.point
+    if (session.commandId === AXIS_TRANSFORM_COMMAND_IDS.move) {
+      const delta = [second[0] - base[0], second[1] - base[1], second[2] - base[2]]
+      if (!(Math.hypot(delta[0], delta[1], delta[2]) > 1e-9)) {
+        return fail('第二点与基点重合：位移为 0，请点另一个位置')
+      }
+      return applyTransform((curve) => translateCurve(curve, delta))
+    }
+    if (session.commandId === AXIS_TRANSFORM_COMMAND_IDS.rotate) {
+      if (axisDistance(base, second) <= 1e-9) {
+        return fail('方向点不能与基点重合；请输入角度（度）或另一个方向位置')
+      }
+      const angleRad = Math.atan2(second[1] - base[1], second[0] - base[0])
+      if (isZeroRotation(angleRad)) {
+        return fail('方向点与基点在同一 +X 方向（0°）；几何没有变化，请换一个方向')
+      }
+      return applyTransform((curve) => rotateCurve(curve, base, angleRad), { angleRad })
+    }
+    // AXMIRROR
+    if (axisDistance(base, second) <= 1e-9) {
+      return fail('镜像线第一点与第二点重合；请点两个不同的点')
+    }
+    return applyTransform((curve) => mirrorCurve(curve, base, second))
   }
 
   /* ─────────────────────── AXLS / 帮助 ─────────────────────── */
@@ -800,6 +1265,9 @@ export function createStructCommandProvider(options = {}) {
       resolveAxesImportCommandId(first) ??
       resolveAxesImportCommandId(request?.commandId) ??
       resolveAxesImportCommandId(request?.parse?.command?.value) ??
+      resolveTransformCommandId(first) ??
+      resolveTransformCommandId(request?.commandId) ??
+      resolveTransformCommandId(request?.parse?.command?.value) ??
       resolveAxisCommandId(first) ??
       resolveAxisCommandId(request?.commandId) ??
       resolveAxisCommandId(request?.parse?.command?.value)
@@ -810,6 +1278,7 @@ export function createStructCommandProvider(options = {}) {
     if (commandId === AXES_IMPORT_COMMAND_ID) return startAxesImport()
     if (commandId === 'AXD') return startAxd()
     if (commandId === 'AXLS') return listAxisCommand()
+    if (resolveTransformCommandId(commandId) !== null) return startTransform(commandId)
     if (axisDrawModeOf(commandId) === null) {
       return fail(`未知命令：${commandId}。输入 ? 查看帮助`)
     }
@@ -824,9 +1293,12 @@ export function createStructCommandProvider(options = {}) {
     if (text.startsWith('?')) return showHelp(text.slice(1).trim())
     if (activeDraw !== null) return feedAxisDraw(text)
     if (pendingAxd !== null) return feedAxd(text)
+    if (pendingTransform !== null) return feedTransform(text)
     if (text === '') {
       if (lastCommandId === null) {
-        return fail('输入命令：AX / AXP / AXA / AXD / AXLS / AXIMP，或输入 ? 查看帮助')
+        return fail(
+          '输入命令：AX / AXP / AXA / AXD / AXLS / AXIMP / AXMOVE / AXROTATE / AXMIRROR，或输入 ? 查看帮助',
+        )
       }
       return startCommand(lastCommandId)
     }
@@ -838,6 +1310,7 @@ export function createStructCommandProvider(options = {}) {
   }
 
   function cancel() {
+    if (pendingTransform !== null) return cancelTransform()
     if (pendingAxd !== null) return cancelAxd()
     if (activeDraw !== null) {
       const target = viewport()
@@ -870,22 +1343,29 @@ export function createStructCommandProvider(options = {}) {
         direction = [from[0] - previous[0], from[1] - previous[1], from[2] - previous[2]]
       }
       const keyword = parseAxisKeyword(trimmed)
+      const pointContext =
+        pendingTransform !== null
+          ? transformInputContext()
+          : { from, direction, z: from !== undefined ? from[2] : 0 }
       const point =
-        trimmed === '' || trimmed.startsWith('?') || keyword !== null || activeDraw === null
+        trimmed === '' ||
+        trimmed.startsWith('?') ||
+        keyword !== null ||
+        (activeDraw === null && pendingTransform === null)
           ? null
-          : parseAxisAlignment(trimmed, {
-              from,
-              direction,
-              z: from !== undefined ? from[2] : 0,
-            })
+          : parseAxisAlignment(trimmed, pointContext)
       return {
         struct: {
           text: trimmed,
           keyword,
           point,
-          commandId: resolveAxisCommandId(trimmed) ?? null,
+          commandId:
+            resolveTransformCommandId(trimmed) ??
+            resolveAxisCommandId(trimmed) ??
+            null,
           drawing: activeDraw !== null,
           pendingAxd: pendingAxd !== null,
+          pendingTransform: pendingTransform !== null,
         },
       }
     },
@@ -929,7 +1409,7 @@ export function createStructCommandProvider(options = {}) {
         keymapText !== ''
           ? `${keymapText} · 坐标 x,y / @dx,dy / 距离<角度`
           : '坐标 x,y / @dx,dy / 距离<角度 · Enter 完成 · Esc 取消',
-      placeholder: 'AX / AXP / AXA / AXD / AXLS / AXIMP',
+      placeholder: 'AX / AXP / AXA / AXD / AXLS / AXIMP / AXMOVE / AXROTATE / AXMIRROR',
       chips: [
         { label: '完成', action: 'finish' },
         { label: '取消', action: 'cancel' },
@@ -954,6 +1434,7 @@ export function createStructCommandProvider(options = {}) {
       clearPromptTimer()
       sink = null
       pendingAxd = null
+      pendingTransform = null
       if (activeDraw !== null) {
         const target = viewport()
         if (target !== null && typeof target.axisDrawCancel === 'function') target.axisDrawCancel()
@@ -967,6 +1448,8 @@ export function createStructCommandProvider(options = {}) {
     postAxis: (curve) => postAxis(curve),
     getAxes: () => getAxes(),
     removeAxis: (id) => removeAxis(id),
+    removeAxes: (ids) => removeAxes(ids),
+    patchAxes: (updates) => patchAxesRequest(updates),
     formatAxisLine,
   }
 

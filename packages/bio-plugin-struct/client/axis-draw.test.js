@@ -13,11 +13,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  AXIS_ARC_VARIANTS,
   AXIS_DRAW_MODES,
   AXIS_DRAW_STAGES,
   addAxisPoint,
   axisAzimuth,
   axisCurveFromPoints,
+  axisDistance,
   axisDrawModeOf,
   axisDrawPreview,
   axisDrawStep,
@@ -28,10 +30,12 @@ import {
   failAxisDraw,
   finishAxisDraw,
   isAxisDrawActive,
+  isThreePointArc,
   normalizeAxisPoint,
   parseAxisAlignment,
   parseAxisKeyword,
   resolveAxisCommandId,
+  threePointArcCurve,
   undoAxisPoint,
 } from './axis-draw.js'
 
@@ -358,7 +362,142 @@ test('parseAxisKeyword：中英文关键字，其它 null', () => {
   assert.equal(parseAxisKeyword('全部'), 'all')
   assert.equal(parseAxisKeyword('取消'), 'cancel')
   assert.equal(parseAxisKeyword('完成'), 'finish')
+  assert.equal(parseAxisKeyword('3P'), 'three-point')
+  assert.equal(parseAxisKeyword('三点弧'), 'three-point')
   assert.equal(parseAxisKeyword('x'), null)
+})
+
+/* ─────────────────────────── 三点弧 ─────────────────────────── */
+
+test('threePointArcCurve：手算样例 (0,0),(1,1),(2,0) → 圆心 (1,0) r=1，且弧经过中间点', () => {
+  const result = threePointArcCurve([
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+  ])
+  assert.equal(result.ok, true, JSON.stringify(result))
+  if (!result.ok) return
+  const { curve } = result
+  close(curve.center[0], 1)
+  close(curve.center[1], 0)
+  close(curve.center[2], 0)
+  close(curve.radius, 1)
+  assert.deepEqual(curve.normal, [0, 0, 1])
+  // 起止角是 {0, π}（180° / 0°）。顺/逆序取决于哪条互补弧能经过第二点：
+  // bio-geo 的圆弧口径是"绕 +Z 逆时针"，所以这里断言角度集合而不是输入顺序。
+  const angles = [curve.startAngle, curve.endAngle].sort((a, b) => a - b)
+  close(angles[0], 0)
+  close(angles[1], Math.PI)
+  // 第二点确实在弧上：到圆的距离 0，且角度落在逆时针扫角内。
+  const toCenter = [1 - curve.center[0], 1 - curve.center[1]]
+  close(Math.hypot(toCenter[0], toCenter[1]), curve.radius)
+  const middleAngle = axisAzimuth(curve.center, [1, 1, 0])
+  const twoPi = Math.PI * 2
+  const sweep = curve.endAngle - curve.startAngle <= 0
+    ? (curve.endAngle - curve.startAngle) % twoPi + twoPi
+    : (curve.endAngle - curve.startAngle) % twoPi
+  const offset = (middleAngle - curve.startAngle) % twoPi
+  const positiveOffset = offset < 0 ? offset + twoPi : offset
+  assert.ok(positiveOffset > 0 && positiveOffset < sweep, `中间角 ${middleAngle} 应在扫角 (0,${sweep}) 内`)
+})
+
+test('threePointArcCurve：三点共线 / 重合 / Z 不同都拒绝，且给出中文原因', () => {
+  const collinear = threePointArcCurve([
+    [0, 0, 0],
+    [1, 0, 0],
+    [2, 0, 0],
+  ])
+  assert.equal(collinear.ok, false)
+  if (!collinear.ok) assert.match(collinear.reason, /三点共线/)
+
+  const repeated = threePointArcCurve([
+    [0, 0, 0],
+    [0, 0, 0],
+    [2, 0, 0],
+  ])
+  assert.equal(repeated.ok, false)
+  if (!repeated.ok) assert.match(repeated.reason, /不能重合/)
+
+  const notCoplanar = threePointArcCurve([
+    [0, 0, 0],
+    [1, 1, 1],
+    [2, 0, 0],
+  ])
+  assert.equal(notCoplanar.ok, false)
+  if (!notCoplanar.ok) assert.match(notCoplanar.reason, /同一水平面/)
+})
+
+test('AXA 三点弧：起点 / 弧上一点 / 终点 → commit；共线当场拒绝且保留已收点', () => {
+  let state = beginAxisDraw({ kind: 'AXA', variant: AXIS_ARC_VARIANTS.threePoint })
+  assert.equal(isThreePointArc(state), true)
+  assert.deepEqual(axisDrawStep(state), { key: 'start', step: 1 })
+
+  let step = addAxisPoint(state, [0, 0, 0])
+  assert.equal(step.effect.type, 'add-point')
+  state = step.state
+  assert.deepEqual(axisDrawStep(state), { key: 'second', step: 2 })
+
+  step = addAxisPoint(state, [1, 1, 0])
+  assert.equal(step.effect.type, 'add-point')
+  state = step.state
+  assert.deepEqual(axisDrawStep(state), { key: 'end', step: 3 })
+
+  step = addAxisPoint(state, [2, 0, 0])
+  assert.equal(step.effect.type, 'commit')
+  assert.equal(step.effect.curve.kind, 'arc')
+  close(step.effect.curve.center[0], 1)
+  close(step.effect.curve.radius, 1)
+
+  // 共线拒绝：第三点不写进点序，提示中文原因。
+  let bad = beginAxisDraw({ kind: 'AXA', variant: AXIS_ARC_VARIANTS.threePoint })
+  bad = addAxisPoint(bad, [0, 0, 0]).state
+  bad = addAxisPoint(bad, [1, 0, 0]).state
+  const rejected = addAxisPoint(bad, [2, 0, 0])
+  assert.equal(rejected.effect.type, 'reject')
+  assert.match(rejected.effect.message, /三点共线/)
+  assert.deepEqual(rejected.state.points, [[0, 0, 0], [1, 0, 0]], '拒绝时保留已收点')
+})
+
+test('AXA 三点弧：撤回一点 / 取消 / finish 未满三点都可用', () => {
+  let state = beginAxisDraw({ kind: 'AXA', variant: AXIS_ARC_VARIANTS.threePoint })
+  state = addAxisPoint(state, [0, 0, 0]).state
+  state = addAxisPoint(state, [1, 1, 0]).state
+  const undone = undoAxisPoint(state)
+  assert.equal(undone.effect.type, 'undo-point')
+  assert.equal(undone.state.points.length, 1)
+  assert.deepEqual(axisDrawStep(undone.state), { key: 'second', step: 2 })
+
+  const finished = finishAxisDraw(undone.state)
+  assert.equal(finished.effect.type, 'reject')
+  assert.match(finished.effect.message, /三个点/)
+
+  const cancelled = cancelAxisDraw(state)
+  assert.equal(cancelled.effect.type, 'cancel')
+  assert.deepEqual(cancelled.state.points, [])
+})
+
+test('AXA 三点弧：预览走折线（kind=axis-arc-three-point），不是整圆', () => {
+  let state = beginAxisDraw({ kind: 'AXA', variant: AXIS_ARC_VARIANTS.threePoint })
+  state = addAxisPoint(state, [0, 0, 0]).state
+  state = { ...state, cursor: [1, 1, 0] }
+  const preview = axisDrawPreview(state)
+  assert.equal(preview.kind, 'axis-arc-three-point')
+  assert.deepEqual(preview.strip, [[0, 0, 0], [1, 1, 0]])
+})
+
+test('axisCurveFromPoints：三点弧变体少于三点返回 undefined，三点齐给出 arc', () => {
+  assert.equal(
+    axisCurveFromPoints(AXIS_DRAW_MODES.arc, [[0, 0, 0], [1, 1, 0]], false, AXIS_ARC_VARIANTS.threePoint),
+    undefined,
+  )
+  const curve = axisCurveFromPoints(
+    AXIS_DRAW_MODES.arc,
+    [[0, 0, 0], [1, 1, 0], [2, 0, 0]],
+    false,
+    AXIS_ARC_VARIANTS.threePoint,
+  )
+  assert.equal(curve.kind, 'arc')
+  close(axisDistance(curve.center, [1, 0, 0]), 0)
 })
 
 test('createAxisDrawState：空闲态每次返回新对象，互不共享', () => {

@@ -7,6 +7,8 @@
  * ```
  * GET    /api/struct/axes        → { ok:true, axes, nextAxisId, issues }
  * POST   /api/struct/axes        { axes:[{ name?, curve, visible? }, …] } 批量追加
+ * PATCH  /api/struct/axes        { updates:[{ id, patch:{ name?, curve?, visible? } }] } 批量改
+ * DELETE /api/struct/axes        { ids:[1, 2, …] }                       批量删
  * PATCH  /api/struct/axes/:id    { name?, curve?, visible? }               改一条
  * DELETE /api/struct/axes/:id                                              删一条
  * ```
@@ -22,21 +24,29 @@
  *
  * ## 一条请求 = 一条 undo
  *
- * 批量追加在 `store.transaction` 里完成（N 次 `addAxis` 合成一条撤销步）；
- * PATCH / DELETE 各调一次 store 方法。HTTP 层在写入前读一份操作前文档交给
- * `recordEditRequest` 记撤销点（`server.ts` 的既有约定）。
+ * 批量追加 / 批量修改 / 批量删除都在 `store.transaction` 里完成（N 次
+ * `addAxis` / `updateAxis` / `removeAxis` 合成一条撤销步）；单条 PATCH /
+ * DELETE 各调一次 store 方法。HTTP 层在写入前读一份操作前文档交给
+ * `recordEditRequest` 记撤销点（`server.ts` 的既有约定），所以**一次批量请求
+ * 在 HTTP 撤销栈里也只占一步**。
+ *
+ * ## 全有或全无
+ *
+ * 批量端点先做**全部**校验（id 形状、目标存在、曲线 / 名称 / visible 合法）
+ * 再进事务：任一目标不存在 → 404 且零写入；任一曲线坏 → 422 且零写入。
+ * 不做"删掉前两条再报第三条不存在"的部分成功。
  *
  * ## 错误码（稳定）
  *
  * | 码 | 状态 | 条件 |
  * |---|---|---|
- * | `axes-invalid` / `axis-entry-invalid` | 400 | 请求体形状坏（不是对象 / `axes` 不是非空数组 / 条目不是对象） |
- * | `axis-id-invalid` | 422 | 请求里带的 id 非正整数或重复 |
- * | `axis-id-mismatch` | 422 | 请求里的 id 不等于本次分配到的号 |
+ * | `axes-invalid` / `axis-entry-invalid` / `axes-updates-invalid` | 400 | 请求体形状坏（不是对象 / `axes`/`updates`/`ids` 不是非空数组 / 条目不是对象） |
+ * | `axis-id-invalid` | 400 / 422 | 批量端点里 id 非正整数或重复（400）；追加请求里带 id 时（422） |
+ * | `axis-id-mismatch` | 422 | 追加请求里的 id 不等于本次分配到的号 |
  * | `axis-curve-unsupported` / `axis-curve-invalid` / `axis-name-invalid` | 422 | 与打开文档同一份 `validateAxes` 判据 |
  * | `axis-visible-invalid` | 422 | `visible` 存在但不是布尔 |
- * | `axis-patch-empty` / `axis-patch-unknown-field` | 422 | PATCH 没有可改字段 / 带了不认识的字段 |
- * | `axis-not-found` | 404 | PATCH / DELETE 的 id 不在文档里 |
+ * | `axis-patch-empty` / `axis-patch-unknown-field` | 400 / 422 | 批量 PATCH 条目没有可改字段（400）/ 单条或批量 PATCH 带了不认识的字段（422） |
+ * | `axis-not-found` | 404 | 单条或批量 PATCH / DELETE 的目标 id 不在文档里 |
  * | `document-missing` | 400 | 还没有打开文档 |
  * | `axis-write-failed` | 422 | store 在写入边界拒绝（兜底：预校验漏掉的判据） |
  *
@@ -245,6 +255,23 @@ export interface StructAxesRemoveResult {
   readonly removedId: number
   readonly axes: readonly StructAxis[]
   readonly nextAxisId: number
+  readonly issues: readonly StructAxesIssue[]
+}
+
+/** 批量删除的成功响应：`remaining` 是**剩余条数**，不是剩余 id 列表。 */
+export interface StructAxesBatchRemoveResult {
+  readonly ok: true
+  readonly removedIds: readonly number[]
+  /** 删除后文档里剩余的轴线条数（与单条删除工具返回的 `remaining` 同口径）。 */
+  readonly remaining: number
+  readonly nextAxisId: number
+  readonly issues: readonly StructAxesIssue[]
+}
+
+/** 批量修改的成功响应：`axes` 按请求顺序给出改后的轴线对象。 */
+export interface StructAxesBatchUpdateResult {
+  readonly ok: true
+  readonly axes: readonly StructAxis[]
   readonly issues: readonly StructAxesIssue[]
 }
 
@@ -725,5 +752,330 @@ export function axesRemoveRequest(
     axes: [...axesOf(after.document)],
     nextAxisId: nextAxisIdOf(after.document),
     issues: axisIssuesOf(after.document),
+  }
+}
+
+/* ─────────────────────── 批量删除 / 批量修改 ─────────────────────── */
+
+/**
+ * 读批量请求里的 id 列表：非空数组、每项正整数、不重复。
+ *
+ * 形状问题 400（请求写坏了），不是 422；`axis-id-invalid` 与单条路径参数
+ * 同一错误码，脚本按码判断"这是 id 问题"不用区分单条 / 批量。
+ */
+function readBatchIds(
+  raw: unknown,
+  field: string,
+): { readonly ok: true; readonly ids: number[] } | { readonly ok: false; readonly result: StructAxesFailure } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return {
+      ok: false,
+      result: fail([
+        issue(
+          'axes-invalid',
+          `${field} 必须是非空数组（正整数轴线 id），实际 ${describeValue(raw)}；` +
+            '例如 {"ids":[1,2]}。',
+          field,
+        ),
+      ]),
+    }
+  }
+  const ids: number[] = []
+  const seen = new Set<number>()
+  for (const [index, value] of raw.entries()) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      return {
+        ok: false,
+        result: fail([
+          issue(
+            'axis-id-invalid',
+            `${field}[${index}]=${describeValue(value)} 不是正整数；轴线 id 是正整数。`,
+            `${field}[${index}]`,
+          ),
+        ]),
+      }
+    }
+    if (seen.has(value)) {
+      return {
+        ok: false,
+        result: fail([
+          issue(
+            'axis-id-invalid',
+            `${field}[${index}]=${value} 在本批请求里重复；同一 id 会作用到同一条轴线两次。`,
+            `${field}[${index}]`,
+          ),
+        ]),
+      }
+    }
+    seen.add(value)
+    ids.push(value)
+  }
+  return { ok: true, ids }
+}
+
+/**
+ * `DELETE /api/struct/axes`：批量删除（**一条 undo**，全有或全无）。
+ *
+ * 任一 id 不在文档里 → 404 `axis-not-found` 且**零写入**；所有目标都存在时在
+ * 一个事务里删掉全部，`nextAxisId` 不回退（与单条删除同口径）。
+ * `remaining` 是删除后的剩余条数，供客户端确认回执使用。
+ */
+export function axesBatchRemoveRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructAxesBatchRemoveResult | StructAxesFailure {
+  if (!isRecord(payload)) {
+    return fail([issue('axes-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const parsed = readBatchIds(payload['ids'], 'ids')
+  if (!parsed.ok) return parsed.result
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const existing = new Map(axesOf(current.document).map((axis) => [axis.id, axis]))
+  const missing = parsed.ids.filter((id) => !existing.has(id))
+  if (missing.length > 0) {
+    return fail(
+      missing.map((id) =>
+        issue(
+          'axis-not-found',
+          `轴线 id ${id} 不在当前文档中，可能已被删除；批量删除要求所有 id 都存在` +
+            '（全有或全无，本次一条都没有删）。请先 GET /api/struct/axes 取最新 id。',
+          'ids',
+        ),
+      ),
+      404,
+    )
+  }
+
+  const removedIds: number[] = []
+  try {
+    service.edit((store) => {
+      store.transaction('批量删除轴线', (transaction) => {
+        for (const id of parsed.ids) {
+          transaction.removeAxis(id)
+          removedIds.push(id)
+        }
+      })
+    })
+  } catch (error) {
+    return fail([issue('axis-write-failed', messageOf(error), 'ids')], 422)
+  }
+
+  const after = currentDocument(service)
+  if (!after.ok) {
+    return {
+      ok: true,
+      removedIds,
+      remaining: axesOf(current.document).length - removedIds.length,
+      nextAxisId: nextAxisIdOf(current.document),
+      issues: [
+        issue(
+          'document-readback-failed',
+          `轴线已删除，但读回文档失败：${after.result.issues.map((item) => item.message).join('；')}`,
+          'document',
+          'warning',
+        ),
+      ],
+    }
+  }
+  return {
+    ok: true,
+    removedIds,
+    remaining: axesOf(after.document).length,
+    nextAxisId: nextAxisIdOf(after.document),
+    issues: axisIssuesOf(after.document),
+  }
+}
+
+/**
+ * `PATCH /api/struct/axes`：批量修改曲线 / 名称 / 可见性（**一条 undo**）。
+ *
+ * 请求形状：`{ updates:[{ id, patch:{ name?, curve?, visible? } }] }`。
+ *
+ * - 形状坏（空 `updates`、id 非正整数 / 重复、patch 空 / 带未知字段）→ 400；
+ * - 目标不存在 → 404 `axis-not-found`，零写入；
+ * - 任一曲线 / 名称 / visible 不合法 → 422，零写入；
+ * - 全部合法时在一个事务里改完，一条 undo。
+ *
+ * 返回的 `axes` 按请求顺序给出改后的轴线对象，客户端不用再 GET 一次。
+ */
+export function axesBatchUpdateRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructAxesBatchUpdateResult | StructAxesFailure {
+  if (!isRecord(payload)) {
+    return fail([issue('axes-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const rawUpdates = payload['updates']
+  if (!Array.isArray(rawUpdates) || rawUpdates.length === 0) {
+    return fail([
+      issue(
+        'axes-updates-invalid',
+        `updates 必须是非空数组（每项 { id, patch }），实际 ${describeValue(rawUpdates)}；` +
+          '例如 {"updates":[{"id":1,"patch":{"curve":{…}}}]}。',
+        'updates',
+      ),
+    ])
+  }
+
+  /** 形状校验通过后的修改项（内容校验在存在性检查之后）。 */
+  const entries: { readonly id: number; readonly patch: Record<string, unknown>; readonly field: string }[] = []
+  const shapeIssues: StructAxesIssue[] = []
+  const seenIds = new Set<number>()
+  for (const [index, rawUpdate] of rawUpdates.entries()) {
+    const prefix = `updates[${index}]`
+    if (!isRecord(rawUpdate)) {
+      shapeIssues.push(
+        issue(
+          'axes-updates-invalid',
+          `${prefix} 必须是对象（实际 ${describeValue(rawUpdate)}）；每项要有 id 与 patch。`,
+          prefix,
+        ),
+      )
+      continue
+    }
+    const id = rawUpdate['id']
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      shapeIssues.push(
+        issue(
+          'axis-id-invalid',
+          `${prefix}.id=${describeValue(id)} 不是正整数；轴线 id 是正整数。`,
+          `${prefix}.id`,
+        ),
+      )
+      continue
+    }
+    if (seenIds.has(id)) {
+      shapeIssues.push(
+        issue(
+          'axis-id-invalid',
+          `${prefix}.id=${id} 在本批请求里重复；同一 id 改两次无法定义先后。`,
+          `${prefix}.id`,
+        ),
+      )
+      continue
+    }
+    seenIds.add(id)
+    const patch = rawUpdate['patch']
+    if (!isRecord(patch)) {
+      shapeIssues.push(
+        issue(
+          'axis-patch-invalid',
+          `${prefix}.patch 必须是对象（实际 ${describeValue(patch)}）。`,
+          `${prefix}.patch`,
+        ),
+      )
+      continue
+    }
+    if (Object.keys(patch).length === 0) {
+      shapeIssues.push(
+        issue(
+          'axis-patch-empty',
+          `${prefix}.patch 不能为空；批量修改的每一项至少要有 name / curve / visible 之一。`,
+          `${prefix}.patch`,
+        ),
+      )
+      continue
+    }
+    entries.push({ id, patch, field: prefix })
+  }
+  if (shapeIssues.length > 0) return fail(shapeIssues)
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const existing = new Set(axesOf(current.document).map((axis) => axis.id))
+  const missing = entries.filter((entry) => !existing.has(entry.id))
+  if (missing.length > 0) {
+    return fail(
+      missing.map((entry) =>
+        issue(
+          'axis-not-found',
+          `轴线 id ${entry.id} 不在当前文档中，可能已被删除；批量修改要求所有 id 都存在` +
+            '（全有或全无，本次一条都没有改）。请先 GET /api/struct/axes 取最新 id。',
+          `${entry.field}.id`,
+        ),
+      ),
+      404,
+    )
+  }
+
+  const contentIssues: StructAxesIssue[] = []
+  for (const entry of entries) {
+    const { patch, field } = entry
+    const unknownFields = Object.keys(patch).filter(
+      (key) => key !== 'name' && key !== 'curve' && key !== 'visible',
+    )
+    if (unknownFields.length > 0) {
+      contentIssues.push(
+        issue(
+          'axis-patch-unknown-field',
+          `${field}.patch 含不认识的字段 ${unknownFields.map((key) => JSON.stringify(key)).join('、')}；` +
+            '修改轴线只接受 name / curve / visible。',
+          `${field}.patch.${unknownFields[0] ?? ''}`,
+        ),
+      )
+      continue
+    }
+    if (patch['name'] !== undefined && typeof patch['name'] !== 'string') {
+      contentIssues.push(
+        issue(
+          'axis-name-invalid',
+          `${field}.patch.name 存在但不是字符串（实际 ${describeValue(patch['name'])}）；` +
+            'name 只用于显示与溯源。',
+          `${field}.patch.name`,
+        ),
+      )
+    }
+    if (patch['visible'] !== undefined && typeof patch['visible'] !== 'boolean') {
+      contentIssues.push(
+        issue(
+          'axis-visible-invalid',
+          `${field}.patch.visible 存在但不是布尔值（实际 ${describeValue(patch['visible'])}）；` +
+            'visible 只影响显示。',
+          `${field}.patch.visible`,
+        ),
+      )
+    }
+    if (patch['curve'] !== undefined) {
+      for (const problem of validateAxes(
+        [{ id: entry.id, curve: patch['curve'] as GeoCurveShape }],
+        undefined,
+      )) {
+        if (problem.code !== 'axis-curve-unsupported' && problem.code !== 'axis-curve-invalid') {
+          continue
+        }
+        contentIssues.push(
+          issue(problem.code, `${field}.patch.curve 不合法：${problem.message}`, `${field}.patch.curve`),
+        )
+      }
+    }
+  }
+  if (contentIssues.length > 0) return fail(contentIssues, 422)
+
+  const updated: StructAxis[] = []
+  try {
+    service.edit((store) => {
+      store.transaction('批量修改轴线', (transaction) => {
+        for (const entry of entries) {
+          const { patch } = entry
+          updated.push(
+            transaction.updateAxis(entry.id, {
+              ...(patch['name'] !== undefined ? { name: patch['name'] as string } : {}),
+              ...(patch['curve'] !== undefined ? { curve: patch['curve'] as GeoCurveShape } : {}),
+              ...(patch['visible'] !== undefined ? { visible: patch['visible'] as boolean } : {}),
+            }),
+          )
+        }
+      })
+    })
+  } catch (error) {
+    return fail([issue('axis-write-failed', messageOf(error), 'updates')], 422)
+  }
+
+  const after = currentDocument(service)
+  return {
+    ok: true,
+    axes: updated,
+    issues: after.ok ? axisIssuesOf(after.document) : [],
   }
 }

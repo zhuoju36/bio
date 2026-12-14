@@ -237,12 +237,19 @@ export const structMessages = {
     'struct.axes.arc': '圆弧轴线',
     'struct.axes.edit': '编辑轴网',
     'struct.axes.delete': '删除轴网',
+    // 批次增强：变换命令（点选 / 框选轴线后使用；一次批量 PATCH = 一条 undo）。
+    'struct.axes.move': '移动轴线',
+    'struct.axes.rotate': '旋转轴线',
+    'struct.axes.mirror': '镜像轴线',
     'struct.axes.hint.import': '从 DXF / DWG 图纸导入轴线（按图层与类型过滤）',
     'struct.axes.hint.line': '输入 AX：在画布上点起点、终点',
     'struct.axes.hint.polyline': '输入 AXP：连续点顶点，Enter 完成或点「闭合」',
     'struct.axes.hint.arc': '输入 AXA：点圆心、起点、终点（或输入半径与角度）',
     'struct.axes.hint.edit': '修改轴线的名称、可见性或曲线参数（一条撤销步）',
     'struct.axes.hint.delete': '输入 AXD：确认后删除选中轴线；没有选中时可输入「全部」',
+    'struct.axes.hint.move': '先选择轴线，再输入 AXMOVE：指定基点与第二点（一条撤销步）',
+    'struct.axes.hint.rotate': '先选择轴线，再输入 AXROTATE：指定基点与角度（度，绕 Z 逆时针）',
+    'struct.axes.hint.mirror': '先选择轴线，再输入 AXMIRROR：指定世界 XY 平面内的镜像线两点',
     'struct.axes.disabled.noDocument': '请先打开一个工作区',
     'struct.axes.disabled.drawing': '正在绘制中：先按 Esc 结束当前命令',
     'struct.axes.disabled.noCommandService':
@@ -1302,6 +1309,12 @@ export const structMessages = {
     'struct.axes.arc': 'Arc axis', // needs-review
     'struct.axes.edit': 'Edit axes', // needs-review
     'struct.axes.delete': 'Delete axes', // needs-review
+    'struct.axes.move': 'Move axes', // needs-review
+    'struct.axes.rotate': 'Rotate axes', // needs-review
+    'struct.axes.mirror': 'Mirror axes', // needs-review
+    'struct.axes.hint.move': 'Select axes, type AXMOVE: pick a base point and a second point (one undo step)', // needs-review
+    'struct.axes.hint.rotate': 'Select axes, type AXROTATE: pick a base point and an angle in degrees (counter-clockwise about Z)', // needs-review
+    'struct.axes.hint.mirror': 'Select axes, type AXMIRROR: pick two points on the mirror line in the world XY plane', // needs-review
     'struct.axes.hint.import': 'Import axes from a DXF / DWG drawing (filter by layer and type)', // needs-review
     'struct.axes.hint.line': 'Type AX, then pick the start and end points on the canvas', // needs-review
     'struct.axes.hint.polyline': 'Type AXP: pick vertices, press Enter to finish or choose Close', // needs-review

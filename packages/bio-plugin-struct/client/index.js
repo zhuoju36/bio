@@ -81,6 +81,7 @@
  * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
 import { createAxesAiTools } from './axes-ai-tools.js'
+import { createAxesTransformRibbonCommands } from './axes-transform-commands.js'
 import { balanceContribution } from './balance-section.js'
 import { AXES_IMPORT_STYLES, openAxesImportDialog } from './axes-import-dialog.js'
 import {
@@ -480,6 +481,28 @@ export default {
             label: '「轴网」',
           })
         : null
+    /**
+     * 「轴网」组的三条变换按钮（order 27–29，紧接「删除轴网」26）。
+     *
+     * 只提交 `AXMOVE` / `AXROTATE` / `AXMIRROR`：选择集读取、批量 PATCH 与
+     * 一条 undo 全在命令 provider 里，按钮不重复实现几何。描述符放在
+     * `axes-transform-commands.js`（Node 单测可直接 import）。
+     */
+    const axesTransformCommands =
+      typeof api.registerRibbonCommand === 'function'
+        ? createRibbonCommandRegistrar({
+            api,
+            commands: () =>
+              createAxesTransformRibbonCommands({
+                store,
+                viewport: viewportCommands,
+                submitCommand: submitStructCommand,
+                commandAvailable,
+                report: toastResult,
+              }),
+            label: '「轴网 · 变换」',
+          })
+        : null
     // 对象捕捉（2026-12-05 用户裁决）：不再占「建模」ribbon 页，改状态栏按钮 +
     // 上拉菜单。原「建模」页只有这一组命令，撤掉后页签自动隐藏（ribbon 只显示
     // 有命令的页签）；绘制命令仍在各自的专业页签里。
@@ -500,6 +523,7 @@ export default {
     modeCommandRegistrar.sync()
     modelCommands.sync()
     axesCommands?.sync()
+    axesTransformCommands?.sync()
     // 移除「建模」页后让功能区重算页签可见性（没有命令的页签自动隐藏）。
     try {
       api.shell?.ribbon?.refresh?.()
@@ -581,6 +605,7 @@ export default {
       modeCommandRegistrar.dispose()
       modelCommands.dispose()
       axesCommands?.dispose()
+      axesTransformCommands?.dispose()
       modeCommands.dispose()
       snapStatus.dispose()
     })
@@ -604,8 +629,9 @@ export default {
     disposers.push(
       viewportCommands.onDrawModeChange(() => {
         modelCommands.sync()
-        // 「轴网」的绘制 / 编辑 / 删除按钮在绘制态下禁用（原因：先按 Esc）。
+        // 「轴网」的绘制 / 编辑 / 删除 / 变换按钮在绘制态下禁用（原因：先按 Esc）。
         axesCommands?.sync()
+        axesTransformCommands?.sync()
       }),
     )
 
@@ -622,6 +648,7 @@ export default {
         // 文档打开 / 关闭、轴线条数或选择变化 → 「轴网」按钮的 enabled /
         // disabledReason 就地更新（注册器只在签名变化时 refresh，不重建按钮）。
         axesCommands?.sync()
+        axesTransformCommands?.sync()
         snapStatusHandle?.update()
       }),
     )

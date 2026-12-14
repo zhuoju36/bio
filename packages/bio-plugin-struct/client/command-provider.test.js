@@ -24,12 +24,14 @@ function createFakeViewport() {
     cancel: 0,
     undo: 0,
     close: 0,
+    variant: [],
   }
   let state = {
     active: false,
     commandId: null,
     mode: null,
     stage: 'idle',
+    variant: null,
     points: [],
     cursor: null,
     closed: false,
@@ -38,6 +40,7 @@ function createFakeViewport() {
     direction: null,
   }
   let callbacks = null
+  let pointer = null
   const prompt = {
     command: (message, extra) => promptCalls.push({ kind: 'command', message, extra }),
     error: (message, extra) => promptCalls.push({ kind: 'error', message, extra }),
@@ -53,6 +56,10 @@ function createFakeViewport() {
     setState: (next) => {
       state = { ...state, ...next }
     },
+    setPointer: (point) => {
+      pointer = point
+    },
+    pointerPoint: () => pointer,
     beginAxisCommand(commandId, nextCallbacks) {
       calls.begin.push(commandId)
       callbacks = nextCallbacks
@@ -93,6 +100,11 @@ function createFakeViewport() {
       calls.close += 1
       return { ok: true }
     },
+    axisDrawSetVariant(variant) {
+      calls.variant.push(variant)
+      state = { ...state, variant }
+      return { ok: true, message: `已切换为${variant}` }
+    },
   }
 }
 
@@ -120,25 +132,32 @@ function createFakeFetch(handler) {
   return { fetchImpl, requests }
 }
 
-test('commands()：6 条命令（含 AXIMP）的 id/别名/步骤/选项来自同一张表', () => {
+test('commands()：9 条命令（含 AXIMP 与三条变换）的 id/别名/步骤/选项来自同一张表', () => {
   const provider = createStructCommandProvider({ viewportOf: () => null })
   const commands = provider.commands()
   assert.equal(provider.id, STRUCT_COMMAND_PROVIDER_ID)
   assert.equal(provider.label, '结构')
   assert.deepEqual(
     commands.map((command) => command.id),
-    ['AX', 'AXP', 'AXA', 'AXD', 'AXLS', 'AXIMP'],
+    ['AX', 'AXP', 'AXA', 'AXD', 'AXLS', 'AXIMP', 'AXMOVE', 'AXROTATE', 'AXMIRROR'],
   )
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.deepEqual(byId.get('AX').aliases, ['axis'])
   assert.deepEqual(byId.get('AXD').aliases, ['axdelete'])
   assert.deepEqual(byId.get('AXIMP').aliases, ['aximport'])
+  assert.deepEqual(byId.get('AXMOVE').aliases, ['axmove', 'move'])
+  assert.deepEqual(byId.get('AXROTATE').aliases, ['axrotate', 'rotate', 'rot'])
+  assert.deepEqual(byId.get('AXMIRROR').aliases, ['axmirror', 'mirror', 'mir'])
   assert.deepEqual(byId.get('AX').meta.steps, ['指定起点', '指定终点'])
   assert.deepEqual(byId.get('AXP').meta.options, ['闭合', '放弃上一点'])
-  assert.deepEqual(byId.get('AXA').meta.options, ['放弃'])
+  assert.deepEqual(byId.get('AXA').meta.options, ['三点弧（3P）', '放弃'])
   assert.deepEqual(byId.get('AXD').meta.options, ['全部'])
+  assert.equal(byId.get('AXMOVE').meta.kind, 'axes-transform')
+  assert.equal(byId.get('AXROTATE').meta.transform, 'rotate')
+  assert.equal(byId.get('AXMIRROR').meta.transform, 'mirror')
   assert.equal(provider.dock.layout, 'split')
   assert.equal(provider.dock.tab.title, '命令')
+  assert.match(provider.dock.placeholder, /AXMOVE/)
 })
 
 test('AX：交给视口 beginAxisCommand，返回 pending；提交成功只 POST 一次并提示 id', async () => {
@@ -258,16 +277,19 @@ test('AXLS：列出 id/名称/曲线种类/可见', async () => {
   assert.equal(sink.entries.some((entry) => entry.text.includes('#1 A1 line 可见')), true)
 })
 
-test('AXD：有选择时 Enter 确认逐条 DELETE；每条一次 undo', async () => {
+test('AXD：多选确认只发 1 次批量 DELETE，body 含全部 id（一条 undo）', async () => {
   const viewport = createFakeViewport()
-  const deleted = []
+  const { fetchImpl, requests } = createFakeFetch((url, init) => {
+    assert.equal(url, '/api/struct/axes')
+    assert.equal(init.method, 'DELETE')
+    const body = JSON.parse(init.body)
+    assert.deepEqual(body.ids, [3, 4])
+    return { json: { ok: true, removedIds: [3, 4], remaining: 0, nextAxisId: 5, issues: [] } }
+  })
   const provider = createStructCommandProvider({
     viewportOf: () => viewport,
     selectionOf: () => [3, 4],
-    deleteAxis: async (id) => {
-      deleted.push(id)
-      return { ok: true }
-    },
+    fetchImpl,
     refresh: async () => {},
   })
   const started = await provider.execute({ text: 'AXD', commandId: 'AXD' })
@@ -276,27 +298,83 @@ test('AXD：有选择时 Enter 确认逐条 DELETE；每条一次 undo', async (
 
   const confirmed = await provider.execute({ text: '', commandId: 'repeat' })
   assert.equal(confirmed.ok, true)
-  assert.deepEqual(deleted, [3, 4])
+  assert.equal(requests.length, 1, '多选只发一次请求，不是 N 次单条 DELETE')
+  assert.equal(requests[0].method, 'DELETE')
+  assert.deepEqual(JSON.parse(requests[0].body).ids, [3, 4])
   assert.match(confirmed.output, /已删除 2 条轴线/)
 })
 
-test('AXD：没有选择时「全部」先列后删', async () => {
+test('AXD：单选仍走单条 DELETE /api/struct/axes/:id', async () => {
   const viewport = createFakeViewport()
-  const deleted = []
+  const { fetchImpl, requests } = createFakeFetch((url, init) => {
+    assert.equal(url, '/api/struct/axes/3')
+    assert.equal(init.method, 'DELETE')
+    return { json: { ok: true, removedId: 3, axes: [], nextAxisId: 4, issues: [] } }
+  })
+  const provider = createStructCommandProvider({
+    viewportOf: () => viewport,
+    selectionOf: () => [3],
+    fetchImpl,
+    refresh: async () => {},
+  })
+  await provider.execute({ text: 'AXD', commandId: 'AXD' })
+  const confirmed = await provider.execute({ text: '', commandId: 'repeat' })
+  assert.equal(confirmed.ok, true)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/axes/3')
+  assert.match(confirmed.output, /已删除轴线 #3/)
+})
+
+test('AXD：批量失败零写入，提示服务端原文（不做部分成功）', async () => {
+  const viewport = createFakeViewport()
+  let calls = 0
+  const { fetchImpl, requests } = createFakeFetch(() => {
+    calls += 1
+    return {
+      ok: false,
+      status: 404,
+      json: {
+        ok: false,
+        issues: [{ code: 'axis-not-found', message: '轴线 id 99 不在当前文档中', field: 'ids', severity: 'error' }],
+      },
+    }
+  })
+  const provider = createStructCommandProvider({
+    viewportOf: () => viewport,
+    selectionOf: () => [3, 99],
+    fetchImpl,
+  })
+  await provider.execute({ text: 'AXD', commandId: 'AXD' })
+  const failed = await provider.execute({ text: '', commandId: 'repeat' })
+  assert.equal(failed.ok, false)
+  assert.equal(calls, 1, '只发一次请求（全有或全无）')
+  assert.deepEqual(JSON.parse(requests[0].body).ids, [3, 99])
+  assert.match(failed.message, /轴线 id 99 不在当前文档中/)
+  const error = viewport.promptCalls.filter((call) => call.kind === 'error').at(-1)
+  assert.match(error.message, /axis-not-found|99/)
+})
+
+test('AXD：没有选择时「全部」先列后一次批量删', async () => {
+  const viewport = createFakeViewport()
+  const { fetchImpl, requests } = createFakeFetch((url) => {
+    if (url === '/api/struct/axes') {
+      return { json: { ok: true, axes: [{ id: 1 }, { id: 2 }], nextAxisId: 3, issues: [] } }
+    }
+    assert.equal(url, '/api/struct/axes')
+    return { json: { ok: true, removedIds: [1, 2], remaining: 0, nextAxisId: 3, issues: [] } }
+  })
   const provider = createStructCommandProvider({
     viewportOf: () => viewport,
     selectionOf: () => [],
-    listAxes: async () => ({ ok: true, axes: [{ id: 1 }, { id: 2 }], nextAxisId: 3 }),
-    deleteAxis: async (id) => {
-      deleted.push(id)
-      return { ok: true }
-    },
+    fetchImpl,
   })
   await provider.execute({ text: 'AXD', commandId: 'AXD' })
   assert.match(viewport.promptCalls.at(-1).message, /没有选中轴线/)
   const result = await provider.execute({ text: '全部', commandId: '全部' })
   assert.equal(result.ok, true)
-  assert.deepEqual(deleted, [1, 2])
+  // 先 GET 列轴线，再 1 次批量 DELETE。
+  assert.equal(requests.length, 2)
+  assert.deepEqual(JSON.parse(requests[1].body).ids, [1, 2])
 })
 
 test('空 Enter 重复上一命令；Esc 取消绘制会话', async () => {
@@ -364,4 +442,183 @@ test('未知命令 / 未就绪视口给出可操作错误', async () => {
   const notReady = await provider.execute({ text: 'AX', commandId: 'AX' })
   assert.equal(notReady.ok, false)
   assert.match(notReady.message, /视口尚未就绪/)
+})
+
+/* ─────────────────────── AXA 三点弧选项 ─────────────────────── */
+
+test('AXA：绘制态输入 3P / 三点弧 → 切换三点弧变体（chips 同一条入口）', async () => {
+  const viewport = createFakeViewport()
+  const provider = createStructCommandProvider({ viewportOf: () => viewport })
+  const started = await provider.execute({ text: 'AXA', commandId: 'AXA' })
+  assert.equal(started.ok, true)
+  assert.deepEqual(viewport.calls.begin, ['AXA'])
+
+  const switched = await provider.execute({ text: '3P', commandId: '3P' })
+  assert.equal(switched.ok, true)
+  assert.deepEqual(viewport.calls.variant, ['three-point'])
+
+  await provider.execute({ text: '三点弧', commandId: '三点弧' })
+  assert.deepEqual(viewport.calls.variant, ['three-point', 'three-point'])
+
+  // 三点弧只属于 AXA：其它轴线命令给出可操作原因。
+  viewport.callbacks().onClose('cancelled')
+  await provider.execute({ text: 'AXP', commandId: 'AXP' })
+  const wrong = await provider.execute({ text: '3P', commandId: '3P' })
+  assert.equal(wrong.ok, false)
+  assert.match(wrong.message, /三点弧.*AXA/)
+})
+
+/* ─────────────────────── 变换命令 ─────────────────────── */
+
+const TRANSFORM_AXES = [
+  { id: 1, name: 'A1', curve: { kind: 'line', start: [0, 0, 0], end: [3, 0, 0] } },
+  {
+    id: 2,
+    name: 'A2',
+    curve: {
+      kind: 'arc',
+      center: [1, 1, 0],
+      normal: [0, 0, 1],
+      xAxis: [1, 0, 0],
+      radius: 2,
+      startAngle: 0,
+      endAngle: Math.PI / 2,
+    },
+  },
+]
+
+function createTransformHarness(selection, axes = TRANSFORM_AXES) {
+  const patches = []
+  const { fetchImpl, requests } = createFakeFetch((url, init) => {
+    if (init.method === 'GET') {
+      return { json: { ok: true, axes: structuredClone(axes), nextAxisId: 3, issues: [] } }
+    }
+    assert.equal(url, '/api/struct/axes')
+    const body = JSON.parse(init.body)
+    patches.push(body)
+    return { json: { ok: true, axes: body.updates.map((update) => ({ id: update.id, curve: update.patch.curve })), issues: [] } }
+  })
+  const viewport = createFakeViewport()
+  const provider = createStructCommandProvider({
+    viewportOf: () => viewport,
+    selectionOf: () => selection,
+    fetchImpl,
+    refresh: async () => {},
+  })
+  return { provider, viewport, patches, requests }
+}
+
+test('AXMOVE：基点 → 第二点，一次批量 PATCH = 一条 undo，结束提示「已移动 N 条轴线」', async () => {
+  const { provider, patches, requests } = createTransformHarness([1, 2])
+  const started = await provider.execute({ text: 'AXMOVE', commandId: 'AXMOVE' })
+  assert.equal(started.ok, true, JSON.stringify(started))
+  assert.deepEqual(started.data.ids, [1, 2])
+  await provider.execute({ text: '0,0', commandId: '0,0' })
+  const moved = await provider.execute({ text: '3,4', commandId: '3,4' })
+  assert.equal(moved.ok, true, JSON.stringify(moved))
+  assert.match(moved.output, /已移动 2 条轴线/)
+  // GET 一次 + PATCH 一次（不是每根轴线各一次 PATCH）。
+  assert.equal(requests.filter((request) => request.method === 'PATCH').length, 1)
+  assert.equal(patches.length, 1)
+  assert.deepEqual(patches[0].updates.map((update) => update.id), [1, 2])
+  const line = patches[0].updates[0].patch.curve
+  assert.deepEqual(line.start, [3, 4, 0])
+  assert.deepEqual(line.end, [6, 4, 0])
+  const arc = patches[0].updates[1].patch.curve
+  assert.deepEqual(arc.center, [4, 5, 0])
+})
+
+test('AXROTATE：基点 → 90°（度），绕 Z 逆时针；一次批量 PATCH', async () => {
+  const { provider, patches } = createTransformHarness([1])
+  await provider.execute({ text: 'AXROTATE', commandId: 'AXROTATE' })
+  await provider.execute({ text: '0,0', commandId: '0,0' })
+  const rotated = await provider.execute({ text: '90', commandId: '90' })
+  assert.equal(rotated.ok, true, JSON.stringify(rotated))
+  assert.match(rotated.output, /已旋转 1 条轴线/)
+  assert.equal(patches.length, 1)
+  const curve = patches[0].updates[0].patch.curve
+  const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} ≠ ${expected}`)
+  close(curve.start[0], 0)
+  close(curve.start[1], 0)
+  close(curve.end[0], 0)
+  close(curve.end[1], 3)
+})
+
+test('AXROTATE：点方向输入（0,1）等价 90°；方向点与基点重合 / 0° 给出原因', async () => {
+  const { provider, patches } = createTransformHarness([1])
+  await provider.execute({ text: 'AXROTATE', commandId: 'AXROTATE' })
+  await provider.execute({ text: '0,0', commandId: '0,0' })
+
+  const zero = await provider.execute({ text: '0', commandId: '0' })
+  assert.equal(zero.ok, false, '0° 不占撤销步')
+  assert.match(zero.message, /0°|360°/)
+  const same = await provider.execute({ text: '0,0', commandId: '0,0' })
+  assert.equal(same.ok, false)
+  assert.match(same.message, /重合/)
+  assert.equal(patches.length, 0)
+
+  const rotated = await provider.execute({ text: '0,1', commandId: '0,1' })
+  assert.equal(rotated.ok, true, JSON.stringify(rotated))
+  assert.equal(patches.length, 1)
+  assert.ok(Math.abs(patches[0].updates[0].patch.curve.end[0]) < 1e-9)
+  assert.ok(Math.abs(patches[0].updates[0].patch.curve.end[1] - 3) < 1e-9)
+})
+
+test('AXMIRROR：镜像线 X 轴 → y 取反（Z 保持），一次批量 PATCH', async () => {
+  const { provider, patches } = createTransformHarness([1])
+  await provider.execute({ text: 'AXMIRROR', commandId: 'AXMIRROR' })
+  await provider.execute({ text: '0,0', commandId: '0,0' })
+  const mirrored = await provider.execute({ text: '1,0', commandId: '1,0' })
+  assert.equal(mirrored.ok, true, JSON.stringify(mirrored))
+  assert.match(mirrored.output, /已镜像 1 条轴线/)
+  const curve = patches[0].updates[0].patch.curve
+  assert.deepEqual(curve.start, [0, 0, 0])
+  assert.deepEqual(curve.end, [3, 0, 0])
+  // 沿 X 轴镜像：一条沿 X 轴的线不动；换一条斜线验证 y 取反。
+  const { provider: slopeProvider, patches: slopePatches } = createTransformHarness([1], [
+    { id: 1, curve: { kind: 'line', start: [1, 2, 0], end: [4, 2, 0] } },
+  ])
+  await slopeProvider.execute({ text: 'AXMIRROR', commandId: 'AXMIRROR' })
+  await slopeProvider.execute({ text: '0,0', commandId: '0,0' })
+  await slopeProvider.execute({ text: '1,0', commandId: '1,0' })
+  assert.deepEqual(slopePatches[0].updates[0].patch.curve.start, [1, -2, 0])
+  assert.deepEqual(slopePatches[0].updates[0].patch.curve.end, [4, -2, 0])
+})
+
+test('变换命令：无选择 → 「先选择轴线」并结束；选中 id 已不存在也拒绝', async () => {
+  const blank = createTransformHarness([])
+  const noSelection = await blank.provider.execute({ text: 'AXMOVE', commandId: 'AXMOVE' })
+  assert.equal(noSelection.ok, false)
+  assert.match(noSelection.message, /先选择轴线/)
+  assert.equal(blank.requests.length, 0, '没有选择时不读也不写')
+
+  const stale = createTransformHarness([1, 99])
+  const missing = await stale.provider.execute({ text: 'AXMOVE', commandId: 'AXMOVE' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.message, /#99/)
+})
+
+test('AXMOVE：直接距离用鼠标方向解析（先 move 指针再输入纯数字）', async () => {
+  const { provider, viewport, patches } = createTransformHarness([1])
+  await provider.execute({ text: 'AXMOVE', commandId: 'AXMOVE' })
+  await provider.execute({ text: '0,0', commandId: '0,0' })
+  viewport.setPointer([1, 0, 0])
+  const moved = await provider.execute({ text: '5', commandId: '5' })
+  assert.equal(moved.ok, true, JSON.stringify(moved))
+  assert.deepEqual(patches[0].updates[0].patch.curve.start, [5, 0, 0])
+})
+
+test('变换命令：Esc 取消、空输入不写入', async () => {
+  const { provider, patches, viewport } = createTransformHarness([1])
+  await provider.execute({ text: 'AXMOVE', commandId: 'AXMOVE' })
+  const empty = await provider.execute({ text: '', commandId: '' })
+  assert.equal(empty.ok, false)
+  assert.match(empty.message, /基点/)
+  const cancelled = provider.cancel()
+  assert.equal(cancelled.ok, true)
+  assert.match(cancelled.message, /已取消轴线变换/)
+  const after = await provider.execute({ text: '1,1', commandId: '1,1' })
+  assert.equal(after.ok, false, '取消后不再处于变换会话')
+  assert.equal(patches.length, 0)
+  assert.equal(viewport.calls.begin.length, 0)
 })
