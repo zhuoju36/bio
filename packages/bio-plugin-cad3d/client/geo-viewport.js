@@ -142,8 +142,21 @@ import {
 } from './geo-brep-batch.js'
 import { BREP_FINE_MIN_PIXELS } from './geo-brep-tessellation.js'
 
-/** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
+/**
+ * 走连续折线（`THREE.Line`）绘制的曲线种类。
+ *
+ * 曲线统一（ADR-0061 / R4）后，直线/圆弧/椭圆/多段线/复合曲线与 NURBS 一样
+ * 都放在 `data.curves` 里（`segments` 是采样折线、`closed` 表示闭合），不再进
+ * 旧 `data.lines` / `data.polylines`。这份清单漏掉 typed kind 时，新建的
+ * 直线/圆/弧/椭圆/多段线会被构建出来却**不进绘制层**（属性面板能看到、视口
+ * 看不到）。因此这里必须覆盖 `GEO_CURVE_KINDS` 的全部可显示种类。
+ */
 const SAMPLED_CURVE_KINDS = Object.freeze([
+  'line',
+  'arc',
+  'ellipse',
+  'polyline',
+  'polycurve',
   'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
