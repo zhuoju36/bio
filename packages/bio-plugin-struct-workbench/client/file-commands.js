@@ -65,6 +65,7 @@ import { openDxfExportDialog, exportSummaryOf } from './dxf-export-dialog.js'
 import { openS2kExportDialog, s2kExportSummaryOf } from './s2k-export-dialog.js'
 import { openDxfImportDialog } from './dxf-import-dialog.js'
 import { openS2kImportDialog } from './s2k-import-dialog.js'
+import { openRecentDialog } from './recent-dialog.js'
 import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
 import { DOCUMENT_REPLACED_EVENT, guardModelEdit } from './model-lock.js'
@@ -1763,6 +1764,27 @@ export function createFileCommands({
     }
   }
 
+  /**
+   * 记一条最近打开（M3）。
+   *
+   * 最近列表是宿主可选能力：旧宿主没有 `api.fileIO.recent` 时静默跳过，
+   * 不能让“记不住最近文件”挡住已经成功的打开 / 保存。
+   */
+  function rememberPath(path, name) {
+    if (typeof path !== 'string' || path.trim() === '') return
+    const recent = api?.fileIO?.recent
+    if (recent === null || typeof recent !== 'object' || typeof recent.add !== 'function') return
+    try {
+      recent.add({
+        kind: 'path',
+        path: path.trim(),
+        ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
+      })
+    } catch (error) {
+      console.warn('[bio-workbench-client] 记录最近文件失败', error)
+    }
+  }
+
   /** 失败：notify 用服务端原文（需要时追加工况/问题清单），状态栏加动作前缀。 */
   /**
    * 动作名 → 词条 key。
@@ -1878,14 +1900,19 @@ export function createFileCommands({
     }
   }
 
-  async function openFlow({ label, replaceNotice }) {
+  async function openFlow({ label, replaceNotice, pickedSource }) {
     // 先说明"导入会替换当前文档"：用户点下去之前就该知道后果，而不是选完文件才说。
     if (replaceNotice !== undefined) notify(replaceNotice, 'info')
     let picked
-    try {
-      picked = await pickOpenSource()
-    } catch (error) {
-      return fail(label, messageOf(error))
+    if (pickedSource !== undefined && pickedSource !== null) {
+      // 拖放 / 最近打开已经拿到来源：跳过选择器，直接走同一套打开流程。
+      picked = pickedSource
+    } else {
+      try {
+        picked = await pickOpenSource()
+      } catch (error) {
+        return fail(label, messageOf(error))
+      }
     }
     if (picked === null) {
       notify(t('workbench.file.cancelled', { action: actionLabel(label) }), 'info')
@@ -1906,6 +1933,7 @@ export function createFileCommands({
           })
         : await fileClient.openDocument(picked.text)
     if (!opened.ok) return fail(label, opened.message, opened.issues)
+    if (picked.kind === 'path') rememberPath(picked.path, picked.name)
     await refreshAfterOpen()
     broadcast(DOCUMENT_OPENED_EVENT, {
       fileName,
@@ -1984,6 +2012,86 @@ export function createFileCommands({
   }
 
   /**
+   * 拖放打开（M3）：宿主已把 File 转成统一 `FileSource`。
+   *
+   * 只把来源转换成打开流程认得的形状；不在这里重复服务端的路径校验。
+   * 非项目 JSON 不消费（返回 false，宿主提示"当前工作台不支持"）。
+   */
+  async function openDropped(source) {
+    let picked = null
+    if (
+      source !== null &&
+      typeof source === 'object' &&
+      source.kind === 'path' &&
+      typeof source.path === 'string' &&
+      source.path.trim() !== ''
+    ) {
+      picked = {
+        kind: 'path',
+        path: source.path.trim(),
+        name: typeof source.name === 'string' ? source.name : '',
+      }
+    } else if (
+      source !== null &&
+      typeof source === 'object' &&
+      source.kind === 'upload' &&
+      source.bytes instanceof Uint8Array
+    ) {
+      picked = {
+        kind: 'upload',
+        name:
+          typeof source.name === 'string' && source.name.trim() !== ''
+            ? source.name.trim()
+            : 'drop.json',
+        text: new TextDecoder('utf-8').decode(source.bytes),
+      }
+    }
+    if (picked === null) {
+      notify(t('workbench.file.drop-unsupported'), 'info')
+      return false
+    }
+    try {
+      return await openFlow({ label: '打开', pickedSource: picked })
+    } catch (error) {
+      return fail('打开', messageOf(error))
+    }
+  }
+
+  /**
+   * 最近打开（`struct.file.recent`，M3）。
+   *
+   * 宿主没有 `api.fileIO.recent`（旧宿主 / 非浏览器）时明确提示能力不支持，
+   * 不弹一个永远空着的窗口。
+   */
+  async function openRecent() {
+    const recent = api?.fileIO?.recent
+    if (
+      recent === null ||
+      typeof recent !== 'object' ||
+      typeof recent.list !== 'function' ||
+      typeof recent.remove !== 'function' ||
+      typeof recent.clear !== 'function'
+    ) {
+      notify(t('workbench.recent.unsupported'), 'info')
+      return false
+    }
+    try {
+      openRecentDialog({
+        api,
+        recent,
+        openEntry: (entry) =>
+          openFlow({
+            label: '打开',
+            pickedSource: { kind: 'path', path: entry.path, name: entry.name ?? '' },
+          }),
+      })
+      return true
+    } catch (error) {
+      return fail('打开', messageOf(error))
+    }
+  }
+
+  /**
    * 保存（`struct.file.save`）：按**文档身份**决定写回哪里（M2）。
    *
    * 顺序与理由：
@@ -2017,6 +2125,7 @@ export function createFileCommands({
           const saved = await fileClient.saveDocument()
           if (saved.ok !== true) return fail('保存', saved.message, saved.issues ?? [])
           const target = saved.savedPath !== '' ? saved.savedPath : identity.path
+          rememberPath(target, identity.name)
           notify(t('workbench.file.saved-to-file-notify', { path: target }), 'info')
           setStatus(t('workbench.file.saved-to-file', { path: target }))
           broadcast(DOCUMENT_SAVED_EVENT, { fileName: target })
@@ -2111,6 +2220,9 @@ export function createFileCommands({
       notify(t('workbench.file.saved-copy-unopened', { message: reopened.message }), 'error')
       setStatus(t('workbench.file.saved-as-not-switched', { name: displayName }))
       return true
+    }
+    if (typeof savedPath === 'string' && savedPath !== '') {
+      rememberPath(savedPath, displayName)
     }
     await refreshAfterOpen()
     broadcast(DOCUMENT_OPENED_EVENT, {
@@ -2634,6 +2746,18 @@ export function createFileCommands({
       run: run(saveAs),
     },
     {
+      id: 'struct.file.recent',
+      title: () => t('workbench.file.recent'),
+      tab: FILE_TAB,
+      group: FILE_GROUP,
+      groupLabel: () => t('workbench.group.file'),
+      // 35：紧跟「另存为」(30)，都属于本机文件入口。
+      order: 35,
+      size: 'small',
+      icon: ICONS.open,
+      run: run(openRecent),
+    },
+    {
       id: 'struct.file.import',
       title: () => t('workbench.file.import'),
       tab: FILE_TAB,
@@ -2747,6 +2871,8 @@ export function createFileCommands({
   return {
     commands,
     open,
+    openDropped,
+    openRecent,
     save,
     saveAs,
     importDocument,

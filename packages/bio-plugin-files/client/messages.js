@@ -20,6 +20,10 @@ export const filesMessages = {
     // ── 面板与操作 ─────────────────────────────────────────────
     'files.panel.title': '工作区',
     'files.refresh': '刷新',
+    'files.open-directory': '打开目录…',
+    'files.open-directory-title': '选择工作区目录',
+    'files.open-directory-added': '已添加工作区根目录：{path}',
+    'files.open-directory-failed': '添加工作区目录失败：{message}',
     'files.loading': '加载中…',
     'files.empty': '空目录',
     'files.empty-folder': '（空文件夹）',
@@ -52,6 +56,10 @@ export const filesMessages = {
     // needs-review: 机翻，等译者复核
     'files.panel.title': 'Workspace',
     'files.refresh': 'Refresh',
+    'files.open-directory': 'Open folder…',
+    'files.open-directory-title': 'Choose a workspace folder',
+    'files.open-directory-added': 'Workspace root added: {path}',
+    'files.open-directory-failed': 'Could not add the workspace folder: {message}',
     'files.loading': 'Loading…',
     'files.empty': 'Empty folder',
     'files.empty-folder': '(empty folder)',

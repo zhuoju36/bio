@@ -33,6 +33,7 @@ import { test } from 'node:test'
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
   base64JsonBodyLimit,
+  checkLocalFilePath,
   readFileSource,
   resolveFileCapabilities,
   resolveFileSink,
@@ -649,4 +650,51 @@ test('resolveFileSinkQuery：GET 目标（sink=path&path= / savePath 别名 / do
     errorOf(resolveFileSinkQuery(new URLSearchParams('sink=zip&path=%2Ftmp%2Fa'))).code,
     'file-sink-invalid',
   )
+})
+
+test('checkLocalFilePath：与读取同一套规则，只 stat 不读字节', async (t) => {
+  const base = tempDir(t, 'bio-file-check-')
+  const root = join(base, 'root')
+  mkdirSync(root)
+  const file = writeFile(root, 'a.json', '{"x":1}')
+  const dir = join(root, 'sub')
+  mkdirSync(dir)
+  const caps = capabilities([root])
+
+  const valid = await checkLocalFilePath(file, { capabilities: caps })
+  assert.equal(valid.valid, true)
+  if (valid.valid) {
+    assert.equal(valid.realPath, file)
+    assert.equal(valid.name, 'a.json')
+    assert.equal(valid.path, file)
+  }
+
+  const missing = await checkLocalFilePath(join(root, 'missing.json'), { capabilities: caps })
+  assert.equal(missing.valid, false)
+  if (!missing.valid) {
+    assert.equal(missing.code, 'file-not-found')
+    assert.equal(missing.status, 404)
+  }
+
+  const notFile = await checkLocalFilePath(dir, { capabilities: caps })
+  assert.equal(notFile.valid, false)
+  if (!notFile.valid) assert.equal(notFile.code, 'file-not-regular')
+
+  const outside = await checkLocalFilePath(join(base, 'outside.json'), {
+    capabilities: caps,
+  })
+  assert.equal(outside.valid, false)
+  if (!outside.valid) assert.equal(outside.code, 'file-not-found')
+
+  const dotdot = await checkLocalFilePath(`${root}/../a.json`, { capabilities: caps })
+  assert.equal(dotdot.valid, false)
+  if (!dotdot.valid) assert.equal(dotdot.code, 'file-path-outside-roots')
+
+  const relative = await checkLocalFilePath('root/a.json', { capabilities: caps })
+  assert.equal(relative.valid, false)
+  if (!relative.valid) assert.equal(relative.code, 'file-path-outside-roots')
+
+  const unavailable = await checkLocalFilePath(file, { capabilities: capabilities([]) })
+  assert.equal(unavailable.valid, false)
+  if (!unavailable.valid) assert.equal(unavailable.code, 'local-files-unavailable')
 })

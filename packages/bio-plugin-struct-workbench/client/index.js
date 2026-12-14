@@ -1207,6 +1207,23 @@ export const workbenchClient = {
       disposers.push(() =>
         window.removeEventListener(STRUCT_SELECTION_EVENT, onViewportSelection),
       )
+
+      // M3：窗口拖放 → 项目 JSON 打开。只消费 `.json`，其它文件交回宿主
+      // 显示“当前工作台不支持”，避免把 DXF/3DM 当成项目文档误报解析错误。
+      const onFileDropped = (event) => {
+        const detail = event?.detail
+        if (detail === null || typeof detail !== 'object') return
+        if (detail.handled === true) return
+        const source = detail.source
+        const fileName =
+          (typeof source?.name === 'string' && source.name) ||
+          (typeof detail.name === 'string' ? detail.name : '')
+        if (!/\.json$/iu.test(fileName)) return
+        detail.handled = true
+        void fileCommands.openDropped(source)
+      }
+      window.addEventListener('bio:file-dropped', onFileDropped)
+      disposers.push(() => window.removeEventListener('bio:file-dropped', onFileDropped))
     }
 
     return () => {

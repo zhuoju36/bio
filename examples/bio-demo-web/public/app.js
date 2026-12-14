@@ -93,6 +93,18 @@ import {
   sourceDisplayName,
   toSourcePayload,
 } from './file-io-client.js'
+import {
+  addRecentFile,
+  clearRecentFiles,
+  readRecentFiles,
+  removeRecentFile,
+} from './recent-files.js'
+import {
+  FILE_DROPPED_EVENT,
+  dropSourceForFile,
+  firstDroppedFile,
+  hasFileDrag,
+} from './file-drop.js'
 
 const params = new URLSearchParams(location.search)
 
@@ -758,6 +770,142 @@ function createFileIOApi() {
     pathPrompt: pickSaveTarget,
   })
 
+  /**
+   * 最近打开（M3）：localStorage 持久化 + 服务端失效校验。
+   *
+   * 存储不可用（隐私模式 / 配额）时读回空表、写入静默失败；这是可选能力，
+   * 不能让一个记不住的列表挡住打开文件。
+   */
+  const recentFiles = {
+    list: () => readRecentFiles(),
+    add: (entry) => addRecentFile(undefined, entry),
+    remove: (key) => removeRecentFile(undefined, key),
+    clear: () => clearRecentFiles(undefined),
+    check: async (paths) => {
+      const list = Array.isArray(paths)
+        ? paths.filter((item) => typeof item === 'string' && item.trim() !== '')
+        : []
+      if (list.length === 0) return { ok: true, results: [] }
+      const response = await fetch('/api/file-io/check-paths', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ paths: list }),
+      })
+      let payload
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok || payload?.ok !== true) {
+        throw new Error(
+          payload?.error?.message ?? `路径校验失败（HTTP ${response.status}）。`,
+        )
+      }
+      return payload
+    },
+  }
+
+  /**
+   * 选择本机目录（M3「工作区目录」入口）。
+   *
+   * 桌面壳原生目录框优先；无壳时退回一个只填路径的宿主对话框（与设置页
+   * 的工作区根目录输入同口径，服务端仍然会校验目录存在 / 可写 / 不重复）。
+   *
+   * @returns {Promise<{path:string} | null>} 取消返回 `null`
+   */
+  const pickDirectoryPath = ({ title, capabilities: caps }) =>
+    new Promise((resolve) => {
+      const doc = globalThis.document
+      const handle = openDialog({
+        id: 'bio.file-io.pick-directory',
+        title: title === '' ? '选择工作区目录' : title,
+        size: 'compact',
+        modal: true,
+        initialFocus: 'first-field',
+      })
+      let settled = false
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        handle.close()
+        resolve(value)
+      }
+      const root = doc.createElement('div')
+      root.className = 'bio-file-io-path'
+      const hint = doc.createElement('p')
+      hint.className = 'bio-file-io-path-hint'
+      hint.dataset.role = 'file-io-dir-hint'
+      hint.textContent = formatCapabilitiesHint(caps)
+      const label = doc.createElement('label')
+      label.className = 'bio-file-io-path-label'
+      const labelText = doc.createElement('span')
+      labelText.textContent = '工作区目录（绝对路径）'
+      const input = doc.createElement('input')
+      input.type = 'text'
+      input.className = 'bio-file-io-path-input'
+      input.dataset.role = 'file-io-directory-path'
+      input.placeholder = caps.roots.length > 0 ? `${caps.roots[0]}/projects` : '/workspace/projects'
+      label.append(labelText, input)
+      root.append(hint, label)
+      handle.body.append(root)
+
+      const cancelButton = doc.createElement('button')
+      cancelButton.type = 'button'
+      cancelButton.textContent = '取消'
+      cancelButton.dataset.action = 'cancel'
+      const confirmButton = doc.createElement('button')
+      confirmButton.type = 'button'
+      confirmButton.className = 'is-primary'
+      confirmButton.textContent = '选择'
+      confirmButton.dataset.action = 'confirm'
+      handle.footer.append(cancelButton, confirmButton)
+      const submit = () => {
+        const value = input.value.trim()
+        if (value === '') {
+          handle.setError('请输入目录的绝对路径。')
+          input.focus()
+          return
+        }
+        finish({ path: value })
+      }
+      cancelButton.addEventListener('click', () => finish(null))
+      confirmButton.addEventListener('click', submit)
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          submit()
+        }
+      })
+      handle.setOnSubmit(submit)
+      handle.focusInitial()
+      input.focus()
+    })
+
+  const openDirectory = async (options = {}) => {
+    const title =
+      typeof options.title === 'string' && options.title !== '' ? options.title : '选择工作区目录'
+    let caps = normalizeCapabilities(undefined)
+    try {
+      caps = await capabilities()
+    } catch {
+      // 能力读不到不阻止目录入口：最终写回 / 注册仍由服务端校验。
+    }
+    const hostOpen = globalThis.__BIO_HOST__?.fileDialog?.openDirectory
+    if (typeof hostOpen === 'function') {
+      const result = await hostOpen({ title })
+      if (result === null || result === undefined) return null
+      const path =
+        typeof result === 'string'
+          ? result
+          : typeof result.path === 'string'
+            ? result.path
+            : ''
+      return path.trim() === '' ? null : { path: path.trim() }
+    }
+    return pickDirectoryPath({ title, capabilities: caps })
+  }
+
   return {
     capabilities,
     pick,
@@ -767,12 +915,149 @@ function createFileIOApi() {
     toSourcePayload,
     formatCapabilitiesHint,
     sourceDisplayName,
+    // M3：最近打开（路径列表 + 失效校验）。
+    recent: recentFiles,
+    // M3：工作区目录（原生目录框 / 宿主路径输入）。
+    openDirectory,
   }
 }
 
 const fileIO = createFileIOApi()
 // 验收钩子：与 `window.__bioServices` 同一约定（真机验收直接读能力/选来源）。
 window.__bioFileIO = fileIO
+
+/**
+ * 拖放打开（M3）：整个窗口是拖放目标。
+ *
+ * 来源转换（路径 / 上传字节）在 `file-drop.js`，这里只做 DOM 与事件分发：
+ * 宿主不 import 任何插件，拖放后广播 `bio:file-dropped`，由当前工作台
+ * 决定自己能不能打开（`detail.handled = true`）。没人处理时明确提示，
+ * 不假装文件已经打开。
+ */
+const FILE_DROP_STYLES = `
+.bio-file-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--bio-bg) 76%, transparent);
+}
+.bio-file-drop-overlay.is-visible { display: flex; }
+.bio-file-drop-card {
+  padding: 18px 26px;
+  border: 1px dashed var(--bio-accent);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-surface);
+  color: var(--bio-text);
+  font-size: 14px;
+}
+`
+
+function installFileDropOpen() {
+  const doc = globalThis.document
+  if (doc === null || doc === undefined || typeof doc.createElement !== 'function') return
+  try {
+    injectStylesOnce('bio-file-drop', FILE_DROP_STYLES)
+  } catch {
+    // 样式注入失败不影响拖放本身。
+  }
+  let overlay = null
+  let depth = 0
+  const overlayElement = () => {
+    if (overlay !== null && overlay.isConnected === true) return overlay
+    overlay = doc.createElement('div')
+    overlay.className = 'bio-file-drop-overlay'
+    overlay.dataset.role = 'file-drop-overlay'
+    const card = doc.createElement('div')
+    card.className = 'bio-file-drop-card'
+    card.textContent = '松开以打开文件'
+    overlay.append(card)
+    doc.body.append(overlay)
+    return overlay
+  }
+  const show = () => {
+    overlayElement().classList.add('is-visible')
+  }
+  const hide = () => {
+    depth = 0
+    overlay?.classList.remove('is-visible')
+  }
+
+  window.addEventListener('dragenter', (event) => {
+    if (!hasFileDrag(event)) return
+    event.preventDefault()
+    depth += 1
+    show()
+  })
+  window.addEventListener('dragover', (event) => {
+    if (!hasFileDrag(event)) return
+    event.preventDefault()
+    try {
+      if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+        event.dataTransfer.dropEffect = 'copy'
+      }
+    } catch {
+      // 某些沙箱环境 dropEffect 只读。
+    }
+  })
+  window.addEventListener('dragleave', (event) => {
+    if (!hasFileDrag(event)) return
+    depth = Math.max(0, depth - 1)
+    if (depth === 0) hide()
+  })
+  window.addEventListener('drop', (event) => {
+    const file = firstDroppedFile(event)
+    if (file === null) return
+    event.preventDefault()
+    hide()
+    void (async () => {
+      let capabilities = { localFiles: false }
+      try {
+        capabilities = await fileIO.capabilities()
+      } catch {
+        // 能力读不到就按 Web 部署处理：只走上传递。
+      }
+      let source
+      try {
+        source = await dropSourceForFile(file, {
+          localFiles: capabilities.localFiles === true,
+          pathForFile: globalThis.__BIO_HOST__?.fileDialog?.pathForFile,
+        })
+      } catch (error) {
+        shell.notify(
+          `读取拖放文件失败：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+        return
+      }
+      const detail = {
+        source,
+        name: typeof file.name === 'string' ? file.name : '',
+        handled: false,
+      }
+      try {
+        window.dispatchEvent(new CustomEvent(FILE_DROPPED_EVENT, { detail }))
+      } catch (error) {
+        shell.notify(
+          `分发拖放文件失败：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+        return
+      }
+      if (detail.handled !== true) {
+        shell.notify(
+          `拖放的文件「${detail.name || '未命名'}」当前工作台不支持打开；请使用「文件 → 打开」。`,
+          'info',
+        )
+      }
+    })()
+  })
+}
+
+installFileDropOpen()
 
 const api = {
   shell,

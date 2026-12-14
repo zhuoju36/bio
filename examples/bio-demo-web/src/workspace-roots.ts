@@ -61,6 +61,7 @@ import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import {
   WorkspaceProjectError,
+  PROJECT_FILE_NAME,
   discoverProjectWorkspaces,
   isProjectWorkspaceId,
   normalizeProjectRelativePath,
@@ -245,6 +246,44 @@ export function splitWorkspaceProjectId(
 /** 根 id + 相对路径 → 规范工作区 id。 */
 export function workspaceProjectIdOf(rootId: string, relPath: string): string {
   return `${rootId}:${relPath}`
+}
+
+/** 相对路径是否在根外（空串表示根本身；`..` 开头表示逃出根）。 */
+function pathEscapesRoot(relPath: string): boolean {
+  return (
+    relPath === '' ||
+    relPath === '..' ||
+    relPath.startsWith('../') ||
+    relPath.startsWith('..\\') ||
+    isAbsolute(relPath)
+  )
+}
+
+/**
+ * M3：本机文件路径 → 它所属的磁盘项目工作区 id。
+ *
+ * 只在文件位于某个已注册根下、且与它同目录有 `project.json`（即它属于一个
+ * 真实磁盘项目）时返回 `<rootId>:<项目相对路径>`；其它情况返回 `undefined`。
+ * 这样"按本机路径打开项目里的文件"得到的文档身份可以同时带上文件路径与
+ * `workspaceId`（保存仍写回原文件路径，不会悄悄改成写 project.json）。
+ *
+ * 根本身不作为项目（与 `discoverProjectWorkspaces` 的发现口径一致）。
+ */
+export function workspaceIdForLocalFilePath(
+  roots: readonly WorkspaceRoot[],
+  filePath: string,
+): string | undefined {
+  for (const root of roots) {
+    const relFile = relative(root.path, filePath)
+    if (relFile === '' || pathEscapesRoot(relFile)) continue
+    const dir = dirname(filePath)
+    const relDir = relative(root.path, dir)
+    if (relDir === '' || pathEscapesRoot(relDir)) continue
+    if (!existsSync(join(dir, PROJECT_FILE_NAME))) continue
+    const projectRel = relDir.replace(/\\/gu, '/')
+    return workspaceProjectIdOf(root.id, projectRel)
+  }
+  return undefined
 }
 
 /** 校验根显示名并返回去空白后的名字。 */

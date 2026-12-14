@@ -1,0 +1,33 @@
+夹具：允许根 /tmp/file-io-m3-fixtures + /tmp/file-io-m3-directory；项目 /tmp/file-io-m3-fixtures/portal-frame.bio.json
+[M3] 演示服务 PID=2130133（端口 5949，profile=struct）
+[M3] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=2 个，serverFiles=false，单文件上限 200 MB
+[M3] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5949
+[M3] 演示服务已启动：http://127.0.0.1:5949/
+PASS M3-1 GET /api/file-io 200 + localFiles=true + 两个允许根：["/tmp/file-io-m3-fixtures","/tmp/file-io-m3-directory"]
+PASS M3-2 check-paths：有效路径 valid=true + realPath：{"path":"/tmp/file-io-m3-fixtures/portal-frame.bio.json","valid":true,"realPath":"/tmp/file-io-m3-fixtures/portal-frame.bio.json","name":"portal-frame.bio.json"}
+PASS M3-3 check-paths：缺失路径 → file-not-found：{"path":"/tmp/file-io-m3-fixtures/missing.bio.json","valid":false,"code":"file-not-found","status":404,"message":"文件不存在：/tmp/file-io-m3-fixtures/missing.bio.json。"}
+PASS M3-4 check-paths：相对路径 → file-path-outside-roots：{"path":"relative/a.json","valid":false,"code":"file-path-outside-roots","status":403,"message":"路径 relative/a.json 不是绝对路径；只接受允许根内的规范化绝对路径。"}
+PASS M3-5 check-paths：含 .. → file-path-outside-roots：{"path":"/tmp/file-io-m3-fixtures/../a.json","valid":false,"code":"file-path-outside-roots","status":403,"message":"路径 /tmp/file-io-m3-fixtures/../a.json 含 \"..\" 段；只接受允许根内的规范化绝对路径。"}
+PASS M3-6 check-paths：非法请求体 → 400 file-source-invalid：{"error":{"code":"file-source-invalid","message":"paths 必须是字符串数组（最多 200 条、单条最多 4096 字符）。","field":"paths"}}
+PASS M3-7 check-paths：非 POST → 405：405
+PASS M3-8 页面外壳 + 功能区装配（struct）
+PASS M3-9 浏览器按路径打开项目 → 200：200
+PASS M3-10 最近列表记录打开过的路径与显示名：[{"kind":"path","path":"/tmp/file-io-m3-fixtures/portal-frame.bio.json","name":"portal-frame.bio.json","at":1797259435842}]
+PASS M3-11 浏览器「另存为」写盘 200 + savedPath：{"ok":true,"savedPath":"/tmp/file-io-m3-fixtures/out/portal-frame-copy.bio.json","bytes":3697,"filename":"门式刚架.bio.json","newGuid":"3N1ixde856afkb4vVqC4dO","identity":{"kind":"file","path":"/tmp/file-io-m3-fixtures/out/p
+PASS M3-12 另存为路径排在最前，原路径保留：["/tmp/file-io-m3-fixtures/out/portal-frame-copy.bio.json","/tmp/file-io-m3-fixtures/portal-frame.bio.json"]
+PASS M3-13 最近对话框列出 2 条有效 + 1 条失效路径：3
+PASS M3-14 清除失效后 localStorage 不再含失效路径：["/tmp/file-io-m3-fixtures/out/portal-frame-copy.bio.json","/tmp/file-io-m3-fixtures/portal-frame.bio.json"]
+PASS M3-15 点击最近项重新打开 → 200：200
+PASS M3-16 拖放 .json 文件 → 走打开端点 200：200
+PASS M3-17 拖放后工作台文档名 = M3 拖放验收项目
+PASS M3-18 上传来源拖放不伪造文件路径身份：{"kind":"workspace","workspaceId":"portal-frame"}
+PASS M3-19 工作区面板「打开目录…」→ 注册为新根：["/tmp/file-io-m3-workspace","/tmp/file-io-m3-directory"]
+PASS M3-20 new root persisted in /api/workspace/roots
+PASS M3-21 磁盘项目 id = <rootId>:<相对路径>：file-io-m3-directory:my-project
+PASS M3-22 按路径打开工作区目录内的项目文件 200：{"ok":true,"issues":[],"analysisBlocked":false}
+PASS M3-23 文件身份与 workspaceId 合并（保存仍写回文件）：{"kind":"file","path":"/tmp/file-io-m3-directory/my-project/project.json","name":"project.json","workspaceId":"file-io-m3-directory:my-project"}
+PASS M3-24 「清空全部」清空 localStorage 最近记录
+PASS M3-25 无 pageerror
+PASS M3-26 无异常 console error
+
+结果：26/26 通过（exit=0）

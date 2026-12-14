@@ -18,6 +18,16 @@ import {
   startDesktopServerController,
   type DesktopServerController,
 } from './runtime.ts'
+import {
+  FILE_DIALOG_CHANNELS,
+  baseNameOf,
+  buildOpenDialogOptions,
+  buildOpenDirectoryDialogOptions,
+  buildSaveDialogOptions,
+  type OpenDialogOptions,
+  type OpenDirectoryDialogOptions,
+  type SaveDialogOptions,
+} from './file-dialog.ts'
 
 interface ElectronAppLike {
   requestSingleInstanceLock(): boolean
@@ -34,17 +44,37 @@ interface ElectronBrowserWindowLike {
   focus(): void
   on(event: string, listener: () => void): void
   webContents: {
+    id: number
     setWindowOpenHandler(
       handler: (details: { url: string }) => { action: 'allow' | 'deny' },
     ): void
   }
 }
 
+interface ElectronDialogResult {
+  readonly canceled: boolean
+  readonly filePaths?: readonly string[]
+  readonly filePath?: string
+}
+
 interface ElectronModuleLike {
   app: ElectronAppLike
   BrowserWindow: new (options: Record<string, unknown>) => ElectronBrowserWindowLike
+  ipcMain: {
+    handle(channel: string, listener: (event: { sender: { id: number } }, ...args: unknown[]) => unknown): void
+  }
   dialog: {
     showErrorBox(title: string, content: string): void
+    showOpenDialog(options: OpenDialogOptions): Promise<ElectronDialogResult>
+    showOpenDialog(
+      window: ElectronBrowserWindowLike,
+      options: OpenDialogOptions | OpenDirectoryDialogOptions,
+    ): Promise<ElectronDialogResult>
+    showSaveDialog(
+      window: ElectronBrowserWindowLike,
+      options: SaveDialogOptions,
+    ): Promise<ElectronDialogResult>
+    showSaveDialog(options: SaveDialogOptions): Promise<ElectronDialogResult>
   }
   shell: {
     openExternal(url: string): Promise<void>
@@ -63,6 +93,49 @@ const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).r
 let mainWindow: ElectronBrowserWindowLike | null = null
 let serverController: DesktopServerController | null = null
 let shuttingDown = false
+
+/** 只接受主窗口发来的 IPC；iframe / 其它 webContents 不能唤起原生对话框。 */
+function isTrustedSender(event: { sender: { id: number } }): boolean {
+  return mainWindow !== null && event.sender.id === mainWindow.webContents.id
+}
+
+/**
+ * M3：把 `window.__BIO_HOST__.fileDialog` 的三个方法接到 Electron 原生对话框。
+ *
+ * 只在主进程注册一次；窗口不存在 / 不是主窗口发来的请求一律回 `null`
+ * （客户端按"用户取消"处理），不做任何路径推断。
+ */
+function registerFileDialogHandlers(): void {
+  electron.ipcMain.handle(FILE_DIALOG_CHANNELS.open, async (event, raw) => {
+    if (!isTrustedSender(event) || mainWindow === null) return null
+    const options = buildOpenDialogOptions(raw)
+    const result = await electron.dialog.showOpenDialog(mainWindow, options)
+    if (result.canceled) return null
+    const selected = result.filePaths?.[0]
+    if (typeof selected !== 'string' || selected === '') return null
+    return { kind: 'path', path: selected, name: baseNameOf(selected) }
+  })
+
+  electron.ipcMain.handle(FILE_DIALOG_CHANNELS.save, async (event, raw) => {
+    if (!isTrustedSender(event) || mainWindow === null) return null
+    const options = buildSaveDialogOptions(raw)
+    const result = await electron.dialog.showSaveDialog(mainWindow, options)
+    if (result.canceled) return null
+    const selected = result.filePath
+    if (typeof selected !== 'string' || selected === '') return null
+    return { path: selected }
+  })
+
+  electron.ipcMain.handle(FILE_DIALOG_CHANNELS.openDirectory, async (event, raw) => {
+    if (!isTrustedSender(event) || mainWindow === null) return null
+    const options = buildOpenDirectoryDialogOptions(raw)
+    const result = await electron.dialog.showOpenDialog(mainWindow, options)
+    if (result.canceled) return null
+    const selected = result.filePaths?.[0]
+    if (typeof selected !== 'string' || selected === '') return null
+    return { path: selected }
+  })
+}
 
 function isAllowedExternalUrl(rawUrl: string): boolean {
   try {
@@ -137,6 +210,7 @@ if (!gotLock) {
   })
 
   void electron.app.whenReady().then(async () => {
+    registerFileDialogHandlers()
     const serverEntry = resolveDesktopServerEntry({
       env: process.env,
       ...(resourcesPath !== undefined ? { resourcesPath } : {}),
