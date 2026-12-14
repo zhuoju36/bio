@@ -1,6 +1,6 @@
 # ADR-0068：二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）
 
-- **状态**：实施中（M1 已完成；M2 大部分已落地；M3 未做；2026-12-15 核对回写）
+- **状态**：已实施（M1–M3 全部落地；M2 余项 `d977809f`、SCALE 参考长度 `16ee9b27`、M3 标注 `0f25d583`、动态输入 `f54082b9`；2026-12-15 核对回写）
 - **日期**：2026-12-12
 - **影响**：`packages/bio-plugin-cad`（`command-line.js`、`command-provider.js`、`tools.js`、`viewport.js`、新增 `command-session.js` 状态机）、`bio-plugin-command` 选项 chips 契约复用
 
@@ -65,8 +65,9 @@
 ## 实施记录（2026-12-15 核对）
 
 - **M1（已完成）**：`command-line.js` 的直接距离 / 极坐标 / 选项词根解析，`command-session.js` 的 `buildPromptChips`，以及 line / polyline / circle / rectangle 的闭合、直径、尺寸等绘图内选项均已接入；`command-input-m1.test.js` 覆盖。
-- **M2（大部分已完成）**：`command-session.js` 已实现 `move` / `copy` / `mirror` / `rotate` / `scale` / `arrayPolar` 的 Verb-Noun 先命令后选对象、`rotate` / `scale` 的 `[C]` 复制与数值直输、`fillet` / `chamfer` 行内 `[R]` / `[D]`、`divide` / `measure` / `offset` 的引导步序；`command-session.test.js` 与 `viewport.js` 接线均有。**未完成**：`explode` / `erase` 未进入 Verb-Noun 选择阶段；矩形阵列 `AR` 仍是按设置执行（`cmd:array`），没有命令行矩形/环形分支选择。
-- **M3（未做）**：`dimLinear` / `dimAligned` 回车改点选单条线段的快捷交互、`text` / `leader` 的高度/角度确认、光标旁动态输入 HUD 均未接入。
+- **M2（已完成）**：`move` / `copy` / `mirror` / `rotate` / `scale` 的 Verb-Noun、`[C]` 复制与数值直输、`scale` 的 `[R]` 参考长度（参照长度 → 新长度）、`fillet` / `chamfer` 行内 `[R]` / `[D]`、`divide` / `measure` / `offset` 的引导步序均已落地。`explode` / `erase` 无预选时先进入选择对象阶段（支持点选/框选，Enter 确认，Esc 不误改），已有预选时跳过选集；`explode` 覆盖多段线与块插入（块展开沿用 viewport 回调），旧 `cmd:delete` / `cmd:explode` 即时入口保留。`AR` / `array` / `阵列` 提供矩形（行列数、列/行间距）与环形（中心、数量、总张角）命令行分支，旧 `cmd:array` 设置入口与 `tool:arrayPolar` 保留；两处参数写回同一 `params`。
+- **M3（已完成）**：`dimLinear` / `dimAligned` 初始提示空回车可切换点选单条线段（`line` 及多段线单段），自动取两端点后继续指定尺寸线位置；`text` / `leader` 定位后依次确认字高与旋转角（Enter 默认、非法值停留、Esc 取消），再输入文字内容，结果写入既有 `textHeight` / `rotation` 字段。动态输入 HUD 在活动命令且存在参考点时显示光标相对参考点的长度/角度，并回显命令栏正在输入的数值；状态栏提供「动态输入」开关（默认开启、localStorage 记忆），布局空间/空闲时隐藏。
+- **验证**：`pnpm --filter @building-in-one/bio-plugin-cad test` 480/480 通过，`typecheck` 通过；真实浏览器 cad-only 验收覆盖 HUD 显示/回显/开关、ERASE Verb-Noun、ARRAY、SCALE 参考长度、DIMLINEAR 点选线段、TEXT 字高/角度，证据见 [m2-m3-cad-command-verify-log.txt](../ui-mockups/real/m2-m3-cad-command-verify-log.txt)。
 
 ## 关联
 
