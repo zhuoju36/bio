@@ -1,6 +1,6 @@
 # ADR-0068：二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）
 
-- **状态**：实施中（M1 已完成；M2/M3 未做；2026-12-15 回写）
+- **状态**：实施中（M1 已完成；M2 大部分已落地；M3 未做；2026-12-15 核对回写）
 - **日期**：2026-12-12
 - **影响**：`packages/bio-plugin-cad`（`command-line.js`、`command-provider.js`、`tools.js`、`viewport.js`、新增 `command-session.js` 状态机）、`bio-plugin-command` 选项 chips 契约复用
 
@@ -61,6 +61,12 @@
 - **直接弹出模态表单收集每条工具的参数**：与 AutoCAD 键鼠并行的连续节奏背道而驰，否。
 
 ---
+
+## 实施记录（2026-12-15 核对）
+
+- **M1（已完成）**：`command-line.js` 的直接距离 / 极坐标 / 选项词根解析，`command-session.js` 的 `buildPromptChips`，以及 line / polyline / circle / rectangle 的闭合、直径、尺寸等绘图内选项均已接入；`command-input-m1.test.js` 覆盖。
+- **M2（大部分已完成）**：`command-session.js` 已实现 `move` / `copy` / `mirror` / `rotate` / `scale` / `arrayPolar` 的 Verb-Noun 先命令后选对象、`rotate` / `scale` 的 `[C]` 复制与数值直输、`fillet` / `chamfer` 行内 `[R]` / `[D]`、`divide` / `measure` / `offset` 的引导步序；`command-session.test.js` 与 `viewport.js` 接线均有。**未完成**：`explode` / `erase` 未进入 Verb-Noun 选择阶段；矩形阵列 `AR` 仍是按设置执行（`cmd:array`），没有命令行矩形/环形分支选择。
+- **M3（未做）**：`dimLinear` / `dimAligned` 回车改点选单条线段的快捷交互、`text` / `leader` 的高度/角度确认、光标旁动态输入 HUD 均未接入。
 
 ## 关联
 
