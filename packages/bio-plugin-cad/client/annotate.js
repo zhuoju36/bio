@@ -35,7 +35,7 @@ export const ANNOTATION_LAYER = '标注'
  * 标注组合（半径/直径/角度/引线）里的文字也要跟当前文字样式走，否则"改了
  * 文字样式却没生效"——它们不是真实 DIMENSION，样式名只能挂在各自的 TEXT 上。
  */
-function textPiece({ point, text, layer, style, textHeight }) {
+function textPiece({ point, text, layer, style, textHeight, rotation }) {
   return {
     kind: 'text',
     layer,
@@ -43,6 +43,8 @@ function textPiece({ point, text, layer, style, textHeight }) {
     text,
     ...(typeof style === 'string' && style !== '' ? { style } : {}),
     ...(Number.isFinite(textHeight) && textHeight > 0 ? { textHeight } : {}),
+    // 与 TEXT 图元既有的排版字段一致（弧度；0 不写，渲染按缺省 0 处理）。
+    ...(Number.isFinite(rotation) && rotation !== 0 ? { rotation } : {}),
   }
 }
 
@@ -244,6 +246,7 @@ export function buildLeader({
   layer = ANNOTATION_LAYER,
   textStyle,
   textHeight,
+  rotation,
 }) {
   if (!Array.isArray(points) || points.length < 2) return []
   const flat = points.flat()
@@ -267,6 +270,7 @@ export function buildLeader({
       layer,
       style: textStyle,
       textHeight,
+      rotation,
     }),
   ]
 }
@@ -284,10 +288,11 @@ export function buildText({
   layer = ANNOTATION_LAYER,
   style,
   textHeight,
+  rotation,
 }) {
   const value = typeof text === 'string' ? text : ''
   if (value.trim() === '') return []
-  return [textPiece({ point: [point[0], point[1]], text: value, layer, style, textHeight })]
+  return [textPiece({ point: [point[0], point[1]], text: value, layer, style, textHeight, rotation })]
 }
 
 /**

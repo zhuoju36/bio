@@ -104,3 +104,44 @@ test('单行文字：空内容拒绝；正常落在标注层', () => {
   assert.equal(entity.text, '标高 3.000')
   assert.equal(entity.layer, ANNOTATION_LAYER)
 })
+
+test('单行文字：字高与 rotation（弧度）落到既有 TEXT 字段；0 不写 rotation', () => {
+  const [slanted] = buildText({
+    point: [10, 10],
+    text: '旋转文字',
+    style: '宋体',
+    textHeight: 150,
+    rotation: Math.PI / 4,
+  })
+  assert.equal(slanted.kind, 'text')
+  assert.equal(slanted.textHeight, 150)
+  assert.equal(slanted.style, '宋体')
+  assert.ok(Math.abs(slanted.rotation - Math.PI / 4) < 1e-12)
+
+  const [horizontal] = buildText({ point: [10, 10], text: '水平', textHeight: 80, rotation: 0 })
+  assert.equal(horizontal.textHeight, 80)
+  assert.equal(horizontal.rotation, undefined, '0° 不写字段，渲染按缺省 0 处理')
+})
+
+test('引线：字高/rotation 只作用于文字部分，引线几何与默认一致', () => {
+  const geometry = { points: [[0, 0], [20, 20], [60, 20]], label: '详见结施-01' }
+  const base = buildLeader(geometry)
+  const styled = buildLeader({
+    ...geometry,
+    textStyle: '宋体',
+    textHeight: 120,
+    rotation: Math.PI / 2,
+  })
+  assert.deepEqual(
+    styled.filter((entity) => entity.kind !== 'text'),
+    base.filter((entity) => entity.kind !== 'text'),
+    '引线/横线/箭头几何不随字高与角度变化',
+  )
+  const baseText = base.find((entity) => entity.kind === 'text')
+  const styledText = styled.find((entity) => entity.kind === 'text')
+  assert.deepEqual(styledText.points, baseText.points, '文字位置不随字高与角度变化')
+  assert.equal(styledText.text, '详见结施-01')
+  assert.equal(styledText.style, '宋体')
+  assert.equal(styledText.textHeight, 120)
+  assert.ok(Math.abs(styledText.rotation - Math.PI / 2) < 1e-12)
+})

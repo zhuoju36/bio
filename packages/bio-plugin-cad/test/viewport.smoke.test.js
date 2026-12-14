@@ -448,9 +448,13 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
     assert.equal(api.editor.entities.length, before + 1, '两点输入后应落一条线')
     assert.equal(api.runCommandLine('').ok, true, '空回车 = 重复上一个命令/结束')
 
-    /* 文字：点插入点后在命令栏输入内容 */
+    /* 文字：点插入点 → 确认字高（Enter 默认）→ 确认角度（Enter 默认）→ 输入内容 */
     api.setTool('text')
     api.clickWorld([[0, 50]])
+    assert.match(api.commandPrompt().text, /文字高度/)
+    assert.equal(api.runCommandLine('').ok, true, '字高空回车使用默认值')
+    assert.match(api.commandPrompt().text, /旋转角度/)
+    assert.equal(api.runCommandLine('').ok, true, '角度空回车使用默认 0')
     assert.equal(api.runCommandLine('标高 3.000').ok, true)
     const textEntity = api.editor.entities.find((entity) => entity.kind === 'text')
     assert.equal(textEntity?.text, '标高 3.000')
@@ -1047,6 +1051,310 @@ test('视口 ADR-0068 M2 余项：ERASE / EXPLODE Verb-Noun 与 ARRAY 命令行�
     api.editor.select(oldTarget)
     api.runCommand('cmd:delete')
     assert.equal(api.editor.entities.length, beforeOldDelete - 1)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：dimLinear 空回车点选线段（空点/非线段留在选择模式），落成线性标注', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    const before = api.editor.entities.length
+
+    assert.equal(api.runCommandLine('dimLinear').ok, true)
+    assert.match(api.commandPrompt().text, /指定第一条尺寸界线原点/)
+    assert.equal(api.commandPrompt().step, 0)
+
+    // 初始提示的空回车走「点选线段」而不是"重复上一命令"。
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.commandPrompt().step, 'segment')
+    assert.match(api.commandPrompt().text, /点击一条线段/)
+    assert.equal(api.editor.entities.length, before, '切换模式不落图元')
+
+    // 点空处：留在选择模式并提示。
+    clickAt(api, api.worldToScreen(5, 80))
+    assert.equal(api.commandPrompt().step, 'segment')
+    assert.ok(
+      stateEvents.some(
+        (event) =>
+          event.type === 'bio:draft-command-message' &&
+          event.detail.kind === 'hint' &&
+          /未点中线段/.test(event.detail.text),
+      ),
+    )
+
+    // 点到圆（非线段）：同样留在选择模式并提示。
+    clickAt(api, api.worldToScreen(60, 50))
+    assert.equal(api.commandPrompt().step, 'segment')
+    assert.ok(
+      stateEvents.some(
+        (event) =>
+          event.type === 'bio:draft-command-message' &&
+          event.detail.kind === 'hint' &&
+          /只能选择直线段/.test(event.detail.text),
+      ),
+    )
+
+    // 点中底部线段：两个端点直接成为尺寸界线原点，下一步是尺寸线位置。
+    clickAt(api, api.worldToScreen(50, 0))
+    assert.equal(api.commandPrompt().step, 2)
+    assert.match(api.commandPrompt().text, /指定尺寸线位置/)
+
+    // 尺寸线位置用命令栏坐标输入。
+    assert.equal(api.runCommandLine('50,40').ok, true)
+    assert.equal(api.editor.entities.length, before + 1)
+    const dimension = api.editor.entities.at(-1)
+    assert.equal(dimension.kind, 'dimension')
+    assert.equal(dimension.dimType, 'linear')
+    assert.equal(dimension.measurement, 100)
+    assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：dimAligned 画布 Enter 点选线段、按 Enter 退回手动三点、Esc 取消', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    const before = api.editor.entities.length
+
+    assert.equal(api.runCommandLine('dimAligned').ok, true)
+    globalThis.__dispatchWindowKey('Enter')
+    assert.equal(api.commandPrompt().step, 'segment', '画布 Enter 也要进入线段点选模式')
+    assert.match(api.commandPrompt().text, /点击一条线段/)
+
+    // 点中竖直线段 [100,0]-[100,100]，再点尺寸线位置。
+    clickAt(api, api.worldToScreen(100, 50))
+    assert.equal(api.commandPrompt().step, 2)
+    clickAt(api, api.worldToScreen(80, 50))
+    assert.equal(api.editor.entities.length, before + 1)
+    const aligned = api.editor.entities.at(-1)
+    assert.equal(aligned.kind, 'dimension')
+    assert.equal(aligned.dimType, 'aligned')
+    assert.equal(aligned.measurement, 100)
+    assert.deepEqual(aligned.points3d, [100, 0, 0, 100, 100, 0, 80, 50, 0])
+
+    // 再按一次 Enter：退回手动指定两点（原有三点流程仍可用）。
+    assert.equal(api.runCommandLine('dimLinear').ok, true)
+    api.runCommandLine('')
+    assert.equal(api.commandPrompt().step, 'segment')
+    api.runCommandLine('')
+    assert.equal(api.commandPrompt().step, 0)
+    assert.match(api.commandPrompt().text, /指定第一条尺寸界线原点/)
+    api.runCommandLine('0,0')
+    api.runCommandLine('100,0')
+    api.runCommandLine('50,80')
+    assert.equal(api.editor.entities.length, before + 2)
+    assert.equal(api.editor.entities.at(-1).dimType, 'linear')
+
+    // 线段点选模式下 Esc 取消命令，不落图元。
+    api.runCommandLine('dimLinear')
+    api.runCommandLine('')
+    assert.equal(api.commandPrompt().step, 'segment')
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.commandPrompt().active, false)
+    assert.equal(api.state().tool, 'select')
+    assert.equal(api.editor.entities.length, before + 2)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：线段点选也支持多段线的单击段', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    const before = api.editor.entities.length
+    api.runCommandLine('dimAligned')
+    api.runCommandLine('')
+    assert.equal(api.commandPrompt().step, 'segment')
+
+    // 多段线 [0,10]-[30,10]-[30,40] 的第一段中点。
+    clickAt(api, api.worldToScreen(15, 10))
+    assert.equal(api.commandPrompt().step, 2)
+    api.runCommandLine('15,30')
+    assert.equal(api.editor.entities.length, before + 1)
+    const dimension = api.editor.entities.at(-1)
+    assert.equal(dimension.kind, 'dimension')
+    assert.equal(dimension.dimType, 'aligned')
+    assert.equal(dimension.measurement, 30)
+    assert.deepEqual(dimension.points3d, [0, 10, 0, 30, 10, 0, 15, 30, 0])
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：文字高度/角度逐步确认——默认值、非法输入、内容边界与只作用本次图元', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    const textCount = () => api.editor.entities.filter((entity) => entity.kind === 'text').length
+    const styleHeightBefore = api.currentStyles().textHeight
+    const countBefore = textCount()
+
+    // 命令栏启动 + 画布点插入点。
+    assert.equal(api.runCommandLine('text').ok, true)
+    clickAt(api, api.worldToScreen(20, 20))
+    let prompt = api.commandPrompt()
+    assert.equal(prompt.step, 'height')
+    assert.match(prompt.text, /文字高度/)
+    assert.match(prompt.text, /Enter 使用默认/)
+    assert.equal(prompt.acceptsNumber, true)
+    assert.equal(prompt.awaitingText, false)
+    assert.ok(prompt.chips.some((chip) => chip.action === 'cancel'))
+    assert.equal(textCount(), countBefore, '确认高度/角度前不落文字图元')
+
+    // 非法高度（0 / 负数 / 非数字）留在高度步骤并提示。
+    for (const invalid of ['0', '-12', 'abc']) {
+      assert.equal(api.runCommandLine(invalid).ok, false)
+      assert.equal(api.commandPrompt().step, 'height', `非法高度 ${invalid} 不应前进`)
+      assert.equal(textCount(), countBefore)
+    }
+
+    // 输入正高度 → 角度步骤。
+    assert.equal(api.runCommandLine('120').ok, true)
+    prompt = api.commandPrompt()
+    assert.equal(prompt.step, 'angle')
+    assert.match(prompt.text, /旋转角度/)
+    assert.match(prompt.text, /Enter 使用 0/)
+    assert.equal(prompt.acceptsNumber, true)
+    assert.equal(prompt.awaitingText, false)
+
+    // 非法角度留在角度步骤。
+    assert.equal(api.runCommandLine('xyz').ok, false)
+    assert.equal(api.commandPrompt().step, 'angle')
+
+    // 画布 Enter 接受角度默认 0 → 进入文字内容步骤。
+    globalThis.__dispatchWindowKey('Enter')
+    prompt = api.commandPrompt()
+    assert.equal(prompt.step, 'text')
+    assert.match(prompt.text, /输入文字内容/)
+    assert.equal(prompt.awaitingText, true)
+    assert.equal(prompt.acceptsNumber, false)
+
+    // 空内容（含纯空格）拒绝并留在内容步骤。
+    assert.equal(api.runCommandLine('   ').ok, false)
+    assert.equal(api.commandPrompt().step, 'text')
+    assert.equal(textCount(), countBefore)
+
+    // 内容整行作为文字（保留内部空格），落成图元。
+    assert.equal(api.runCommandLine('  标高 3.000  ').ok, true)
+    assert.equal(textCount(), countBefore + 1)
+    const styled = api.editor.entities.at(-1)
+    assert.equal(styled.kind, 'text')
+    assert.equal(styled.text, '标高 3.000')
+    assert.equal(styled.textHeight, 120, '本次输入的高度只落在这个图元')
+    assert.equal(styled.rotation, undefined, '默认角度 0 不写 rotation 字段')
+    assert.equal(api.currentStyles().textHeight, styleHeightBefore, '不改全局文字样式字高')
+
+    // 空回车取当前文字样式默认字高；角度输入为度数，落图为弧度。
+    assert.equal(api.runCommandLine('text').ok, true)
+    clickAt(api, api.worldToScreen(30, 30))
+    assert.equal(api.commandPrompt().step, 'height')
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.commandPrompt().step, 'angle')
+    assert.equal(api.runCommandLine('45').ok, true)
+    assert.equal(api.commandPrompt().step, 'text')
+    assert.equal(api.runCommandLine('斜向文字').ok, true)
+    const slanted = api.editor.entities.at(-1)
+    assert.equal(slanted.kind, 'text')
+    assert.equal(slanted.text, '斜向文字')
+    assert.equal(slanted.textHeight, styleHeightBefore, 'Enter 取当前文字样式字高')
+    assert.ok(Math.abs(slanted.rotation - Math.PI / 4) < 1e-12, '45° → π/4 弧度')
+    assert.equal(api.currentStyles().textHeight, styleHeightBefore)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：文字/引线高度、角度、内容任一阶段 Esc 都可取消且不落图元', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    const countAll = () => api.editor.entities.length
+    const before = countAll()
+
+    // 高度阶段 Esc。
+    api.runCommandLine('text')
+    clickAt(api, api.worldToScreen(20, 20))
+    assert.equal(api.commandPrompt().step, 'height')
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.commandPrompt().active, false)
+    assert.equal(api.state().tool, 'select')
+    assert.equal(countAll(), before)
+
+    // 角度阶段 Esc。
+    api.runCommandLine('text')
+    clickAt(api, api.worldToScreen(20, 20))
+    api.runCommandLine('')
+    assert.equal(api.commandPrompt().step, 'angle')
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.commandPrompt().active, false)
+    assert.equal(countAll(), before)
+
+    // 文字内容阶段 Esc。
+    api.runCommandLine('text')
+    clickAt(api, api.worldToScreen(20, 20))
+    api.runCommandLine('')
+    api.runCommandLine('')
+    assert.equal(api.commandPrompt().step, 'text')
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.commandPrompt().active, false)
+    assert.equal(countAll(), before)
+
+    // 取消后可以重新启动并正常完成（没有残留 pending 状态）。
+    api.runCommandLine('text')
+    clickAt(api, api.worldToScreen(20, 20))
+    api.runCommandLine('')
+    api.runCommandLine('')
+    assert.equal(api.runCommandLine('恢复正常').ok, true)
+    assert.equal(countAll(), before + 1)
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：leader 三步定位后确认高度/角度，文字部分带字高与 rotation', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    const before = api.editor.entities.length
+    api.runCommandLine('leader')
+    api.runCommandLine('0,0')
+    api.runCommandLine('20,20')
+    api.runCommandLine('60,20')
+    assert.equal(api.commandPrompt().step, 'height')
+
+    // 画布 Enter 取默认高度 → 角度阶段；输入 45° → 内容阶段。
+    globalThis.__dispatchWindowKey('Enter')
+    assert.equal(api.commandPrompt().step, 'angle')
+    assert.equal(api.runCommandLine('45').ok, true)
+    assert.equal(api.commandPrompt().step, 'text')
+    assert.equal(api.runCommandLine('详见结施-01').ok, true)
+
+    const created = api.editor.entities.slice(before)
+    const label = created.find((entity) => entity.kind === 'text')
+    assert.ok(label, '引线应落文字图元')
+    assert.equal(label.text, '详见结施-01')
+    assert.equal(label.textHeight, api.currentStyles().textHeight)
+    assert.ok(Math.abs(label.rotation - Math.PI / 4) < 1e-12)
+
+    // 引线几何不变：折线仍是三个定位点。
+    const leaderLine = created.find((entity) => entity.kind === 'polyline')
+    assert.ok(leaderLine, '引线折线仍应存在')
+    assert.deepEqual(leaderLine.points, [0, 0, 20, 20, 60, 20])
+
+    // 与不带高度/角度时的引线几何逐项一致（文字位置也不变）。
+    const baseline = api.annotate.buildLeader({
+      points: [[0, 0], [20, 20], [60, 20]],
+      label: '详见结施-01',
+    })
+    assert.deepEqual(
+      created.filter((entity) => entity.kind !== 'text').map((entity) => entity.points),
+      baseline.filter((entity) => entity.kind !== 'text').map((entity) => entity.points),
+    )
   } finally {
     dispose()
   }
