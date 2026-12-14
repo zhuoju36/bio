@@ -2,7 +2,7 @@
 
 > **打破封闭壁垒，让AI真正接入工程设计** — 基于Cordis，将 **3D NURBS/B-Rep 建模、2D CAD 制图、Rust/WASM 结构有限元与 266 工具原生 AI 助手** 装配为一套热插拔工作台。Building in One，让工程设计中的任何专业人士都可以拥有自己的专属AI助理。
 
-**中文** | [English](README.en.md)
+**中文** | [English](README.en.md) · [官方网站](https://building-in-one.com/zh/) · [使用手册](https://building-in-one.com/zh/guide/getting-started) · [插件市场](https://building-in-one.com/zh/plugins)
 
 [![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
@@ -201,7 +201,7 @@ bio/
 
 - [`fem-rs`](https://github.com/zhuoju36/fem-rs)（[`@building-in-one/fem-wasm`](https://www.npmjs.com/package/@building-in-one/fem-wasm)）—— Rust 结构有限元求解内核 → WASM / Native
 - [`draft-rs`](https://github.com/zhuoju36/draft-rs)（[`@building-in-one/draft-wasm`](https://www.npmjs.com/package/@building-in-one/draft-wasm)）—— Rust 二维 DXF/DWG I/O 与几何内核 → WASM
-- [`bio-site`](https://github.com/zhuoju36/bio-site) —— BiO 官方网站、双语手册与静态插件目录
+- [`bio-site`](https://github.com/zhuoju36/bio-site)（[building-in-one.com](https://building-in-one.com/zh/)）—— BiO 官方网站、双语手册与静态插件目录
 
 ---
 
