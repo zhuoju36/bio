@@ -249,13 +249,15 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
     /** 只解析，不执行：坐标/文字/别名的既有语义全部复用。 */
     parse(context) {
       const prompt = promptOf()
+      const awaitingText = prompt?.step === 'text' || prompt?.awaitingText === true
+      const scalarStep = prompt?.step === 'height' || prompt?.step === 'angle'
       const resolved = resolveCommandInput(context.raw, {
-        awaitingText: prompt?.step === 'text',
+        awaitingText,
         sessionActive: prompt?.active === true,
         ...(Array.isArray(prompt?.toolOptions) ? { toolOptions: prompt.toolOptions } : {}),
-        ...(prompt?.acceptsNumber === true ? { acceptsNumber: true } : {}),
+        ...(prompt?.acceptsNumber === true || scalarStep ? { acceptsNumber: true } : {}),
       })
-      return { cad2d: resolved, awaitingText: prompt?.step === 'text' }
+      return { cad2d: resolved, awaitingText }
     },
 
     /** 执行仍走旧入口：视口是唯一状态源，provider 不解释几何。 */

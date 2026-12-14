@@ -95,6 +95,49 @@ test('2D provider：parse 复用坐标/文字/别名语法，只产出扩展数�
   })
 })
 
+test('2D provider：parse 在字高/角度阶段把数字交给会话，内容阶段整行当文字', () => {
+  const viewport = fakeViewport()
+  const provider = createCadCommandProvider({ viewportOf: () => viewport })
+
+  // 字高阶段：acceptsNumber 成立、awaitingText 不成立。
+  viewport.state.prompt = {
+    text: '文字高度（Enter 使用默认 300）（Esc 取消）',
+    active: true,
+    step: 'height',
+    acceptsNumber: true,
+    awaitingText: false,
+  }
+  const height = provider.parse({ raw: '150' })
+  assert.deepEqual(height.cad2d, { kind: 'number', value: 150 })
+  assert.equal(height.awaitingText, false)
+  assert.deepEqual(provider.parse({ raw: ' 150 ' }).cad2d, { kind: 'number', value: 150 })
+
+  // 角度阶段：数字同样交给会话（可为负数）。
+  viewport.state.prompt = {
+    text: '旋转角度（度，Enter 使用 0）（Esc 取消）',
+    active: true,
+    step: 'angle',
+    acceptsNumber: true,
+    awaitingText: false,
+  }
+  const angle = provider.parse({ raw: '-45' })
+  assert.deepEqual(angle.cad2d, { kind: 'number', value: -45 })
+  assert.equal(angle.awaitingText, false)
+
+  // 内容阶段：整行（含空格/逗号/数字）都是文字，而不是坐标或数字。
+  viewport.state.prompt = {
+    text: '输入文字内容，回车确认（Esc 取消）',
+    active: true,
+    step: 'text',
+    acceptsNumber: false,
+    awaitingText: true,
+  }
+  const content = provider.parse({ raw: '标高 3.000, 30' })
+  assert.deepEqual(content.cad2d, { kind: 'text', text: '标高 3.000, 30' })
+  assert.equal(content.awaitingText, true)
+  assert.deepEqual(provider.parse({ raw: '30' }).cad2d, { kind: 'text', text: '30' })
+})
+
 test('2D provider：execute/cancel 原样转发视口入口', () => {
   const viewport = fakeViewport()
   const provider = createCadCommandProvider({ viewportOf: () => viewport })

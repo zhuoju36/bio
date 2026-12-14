@@ -188,7 +188,7 @@ export const TOOLS = {
   text: {
     id: 'text',
     label: '单行文字',
-    hint: '点插入点，然后在命令栏输入文字并回车',
+    hint: '点插入点 → 输入字高与旋转角（Enter 默认）→ 输入文字内容',
     annotation: true,
     /** 点在位后要等文字输入，不立即产出图元。 */
     awaitsText: true,
@@ -197,14 +197,14 @@ export const TOOLS = {
   dimLinear: {
     id: 'dimLinear',
     label: '线性标注',
-    hint: '两条尺寸界线原点 → 尺寸线位置',
+    hint: '两条尺寸界线原点 → 尺寸线位置（Enter 点选单条线段）',
     annotation: true,
     steps: ANNOTATION_STEPS.dimLinear,
   },
   dimAligned: {
     id: 'dimAligned',
     label: '对齐标注',
-    hint: '两条尺寸界线原点 → 尺寸线位置（平行于两点连线）',
+    hint: '两条尺寸界线原点 → 尺寸线位置（Enter 点选单条线段，尺寸线平行于两点连线）',
     annotation: true,
     steps: ANNOTATION_STEPS.dimAligned,
   },
@@ -232,7 +232,7 @@ export const TOOLS = {
   leader: {
     id: 'leader',
     label: '引线标注',
-    hint: '起点 → 转折点 → 文字位置，然后输入文字',
+    hint: '起点 → 转折点 → 文字位置 → 字高/旋转角 → 文字内容',
     annotation: true,
     awaitsText: true,
     steps: ANNOTATION_STEPS.leader,
@@ -360,6 +360,8 @@ export function createToolSession(toolId, layer, options = {}) {
   let rectMode = 'corner'
   /** 矩形 `[D]` 尺寸模式下分两步输入时的暂存长度。 */
   let rectLength = null
+  /** 标注工具「点选单条线段」模式（初始无点时 Enter 切换）。 */
+  let segmentPick = false
   /** 新建标注/文字要落的样式（当前样式；视口在 setTool 时给定）。 */
   const styles = {
     dimStyle: typeof options.dimStyle === 'string' ? options.dimStyle : undefined,
@@ -371,6 +373,7 @@ export function createToolSession(toolId, layer, options = {}) {
     circleMode = 'radius'
     rectMode = 'corner'
     rectLength = null
+    segmentPick = false
   }
 
   return {
@@ -393,8 +396,59 @@ export function createToolSession(toolId, layer, options = {}) {
       return null
     },
 
+    /** 是否处于「点选单条线段」模式（仅 dimLinear / dimAligned 初始无点时）。 */
+    get segmentPick() {
+      return segmentPick
+    },
+
     get rectLength() {
       return rectLength
+    },
+
+    /**
+     * 进入「点选单条线段」模式（初始提示处按 Enter）。
+     * 只有尚未落点时可用；返回是否切换成功。
+     */
+    beginSegmentPick() {
+      if (toolId !== 'dimLinear' && toolId !== 'dimAligned') return false
+      if (points.length !== 0 || segmentPick) return false
+      segmentPick = true
+      return true
+    },
+
+    /** 切回「手动指定两点」模式。 */
+    endSegmentPick() {
+      const wasPicking = segmentPick
+      segmentPick = false
+      return wasPicking
+    },
+
+    /** Enter 切换：线段点选 ↔ 手动指定两点；返回切换后的状态，不适用时 null。 */
+    toggleSegmentPick() {
+      if (toolId !== 'dimLinear' && toolId !== 'dimAligned') return null
+      if (points.length !== 0) return null
+      segmentPick = !segmentPick
+      return segmentPick
+    },
+
+    /**
+     * 点选一条线段：把它的两个端点直接作为尺寸界线原点 p1/p2，
+     * 之后继续走既有的「指定尺寸线位置」一步。
+     */
+    pickSegment(segmentPoints) {
+      if (!segmentPick || points.length !== 0) return { handled: false }
+      if (!Array.isArray(segmentPoints) || segmentPoints.length !== 2) return { handled: false }
+      const [[x1, y1], [x2, y2]] = segmentPoints
+      if (![x1, y1, x2, y2].every(Number.isFinite)) return { handled: false }
+      if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) {
+        return { handled: false, message: '线段长度不足，无法作为尺寸界线' }
+      }
+      points = [
+        [x1, y1],
+        [x2, y2],
+      ]
+      segmentPick = false
+      return { handled: true }
     },
 
     /** 当前步骤允许的 AutoCAD 子选项标准键。 */
@@ -537,6 +591,8 @@ export function createToolSession(toolId, layer, options = {}) {
      * @returns `{ done, entities, discardedReason? }`
      */
     click(x, y) {
+      // 线段点选模式下不会用点坐标推进（视口会把命中的线段交给 pickSegment）。
+      if (segmentPick) return { done: false, entities: [] }
       if (toolId === 'circle' && points.length === 1 && circleMode === 'diameter') {
         const [cx, cy] = points[0]
         const r = distance(cx, cy, x, y) / 2

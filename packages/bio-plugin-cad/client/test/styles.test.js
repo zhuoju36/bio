@@ -229,6 +229,8 @@ test('新建标注/文字使用当前样式（并带字高）', async () => {
   api.setCurrentTextStyle('Standard')
   api.runCommand('tool:text')
   api.clickWorld([[200, 200]])
+  api.runCommandLine('') // 文字高度：接受当前样式默认值
+  api.runCommandLine('') // 旋转角度：接受默认 0
   api.runCommandLine('你好')
   const text = api.editor.entities.find((entity) => entity.kind === 'text')
   assert.ok(text, '应创建一个文字图元')

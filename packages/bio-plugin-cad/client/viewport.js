@@ -34,7 +34,7 @@ import {
 import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { draftFileFormat, draftLoadNotice, formatCount } from './draft-file.js'
 import { DraftEditor } from './editor.js'
-import { entityBounds, translateEntity } from './geometry.js'
+import { distanceToSegment, entityBounds, translateEntity } from './geometry.js'
 import {
   createLayout,
   createViewport as createLayoutViewport,
@@ -361,11 +361,37 @@ export const draftViewportPanel = {
      */
     function computePrompt() {
       if (pendingText !== null) {
+        const annotationTool = pendingText.tool
+        if (pendingText.step === 'height') {
+          return {
+            text: '文字高度（Enter 使用默认）（Esc 取消）',
+            active: true,
+            tool: annotationTool,
+            step: 'height',
+            awaitingText: false,
+            acceptsNumber: true,
+            chips: buildPromptChips(annotationTool, [], { active: true }),
+          }
+        }
+        if (pendingText.step === 'angle') {
+          return {
+            text: '旋转角度（度，Enter 使用 0）（Esc 取消）',
+            active: true,
+            tool: annotationTool,
+            step: 'angle',
+            awaitingText: false,
+            acceptsNumber: true,
+            chips: buildPromptChips(annotationTool, [], { active: true }),
+          }
+        }
         return {
           text: '输入文字内容，回车确认（Esc 取消）',
           active: true,
+          tool: annotationTool,
           step: 'text',
-          chips: buildPromptChips('text', [], { active: true }),
+          awaitingText: true,
+          acceptsNumber: false,
+          chips: buildPromptChips(annotationTool, [], { active: true }),
         }
       }
       if (space === 'layout') {
@@ -394,12 +420,28 @@ export const draftViewportPanel = {
       if (session === null || (tool === 'select' && pendingText === null)) {
         return { text: '', active: false }
       }
+      // dimLinear / dimAligned：初始无点按 Enter 进入「点选单条线段」模式。
+      if (session.segmentPick === true) {
+        return {
+          text: `${info.label}：点击一条线段（Enter 返回手动指定两点，Esc 取消）`,
+          active: true,
+          tool,
+          step: 'segment',
+          awaitingText: false,
+          acceptsNumber: false,
+          toolOptions: [],
+          chips: buildPromptChips(tool, [], { active: true }),
+        }
+      }
       const steps = info.steps
       const placed = session.started ? session.pending.length : 0
       let stepText =
         Array.isArray(steps) && steps.length > 0
           ? steps[Math.min(placed, steps.length - 1)]
           : info.hint ?? ''
+      if ((tool === 'dimLinear' || tool === 'dimAligned') && placed === 0) {
+        stepText = `${stepText}（Enter 点选单条线段）`
+      }
       if (tool === 'circle' && session.started && session.mode === 'diameter') {
         stepText = '指定圆的直径或 [半径(R)]'
       } else if (tool === 'rectangle' && session.started && session.mode === 'dimensions') {
@@ -734,10 +776,21 @@ export const draftViewportPanel = {
     function commit(result) {
       if (result.discardedReason) flashStatus(result.discardedReason)
       if (result.awaitingText === true) {
-        // 文字/引线：点已收齐，停在"等输入"，由命令栏的文字提交落图元。
-        pendingText = { anchor: result.anchor, tool }
+        // 文字/引线：点已收齐，先按 AutoCAD 顺序确认字高/旋转角（Enter 默认），
+        // 最后才进入文字内容输入；内容提交后才落图元。
+        pendingText = {
+          anchor: result.anchor,
+          tool,
+          step: 'height',
+          defaultHeight: currentTextHeight(),
+          textHeight: null,
+          rotation: null,
+        }
         refreshPrompt()
-        emitMessage('hint', pendingText.tool === 'leader' ? '请输入引线文字，回车确认' : '请输入文字内容，回车确认')
+        emitMessage(
+          'hint',
+          `请输入${pendingText.tool === 'leader' ? '引线文字' : '文字'}高度（Enter 使用默认 ${pendingText.defaultHeight}）`,
+        )
         refresh()
         return
       }
@@ -750,6 +803,81 @@ export const draftViewportPanel = {
         if (COMMANDS[commandId]?.run !== undefined) runRegistered(commandId, result.points)
       }
       refreshPrompt()
+    }
+
+    /**
+     * 初始提示处 Enter：在「手动指定两点」与「点选单条线段」间切换
+     * （仅 dimLinear / dimAligned）。返回是否消费了这次空回车。
+     */
+    function toggleSegmentPickMode() {
+      if (session === null || typeof session.toggleSegmentPick !== 'function') return false
+      if (session.started) return false
+      const next = session.toggleSegmentPick()
+      if (next === null) return false
+      emitMessage('hint', next ? '点选单条线段模式：请点击一条线段（Esc 取消）' : '已返回手动指定尺寸界线原点')
+      refresh()
+      return true
+    }
+
+    /** 从点击位置的图元取出被点中的线段端点（支持 line 与 polyline 的单段）。 */
+    function segmentOfEntityAt(entity, worldX, worldY, tolerance) {
+      if (entity === null || entity === undefined) return null
+      const points = Array.isArray(entity.points) ? entity.points : []
+      if (entity.kind === 'line') {
+        if (!(points.length >= 4)) return null
+        const values = [points[0], points[1], points[2], points[3]]
+        if (!values.every(Number.isFinite)) return null
+        return [
+          [points[0], points[1]],
+          [points[2], points[3]],
+        ]
+      }
+      if (entity.kind === 'polyline') {
+        let best = null
+        let bestDistance = Infinity
+        for (let index = 0; index + 3 < points.length; index += 2) {
+          const [x1, y1, x2, y2] = [points[index], points[index + 1], points[index + 2], points[index + 3]]
+          if (![x1, y1, x2, y2].every(Number.isFinite)) continue
+          const distance = distanceToSegment(worldX, worldY, x1, y1, x2, y2)
+          if (distance <= tolerance && distance < bestDistance) {
+            bestDistance = distance
+            best = [
+              [x1, y1],
+              [x2, y2],
+            ]
+          }
+        }
+        return best
+      }
+      return null
+    }
+
+    /** 线段点选模式下的一次点击：必须点中一条直线段，否则留在选择模式并提示。 */
+    function pickDimensionSegment(worldX, worldY) {
+      if (session === null || typeof session.pickSegment !== 'function') return
+      const tolerance = 8 / view.scale
+      const hitId = editor.hitTest(worldX, worldY, tolerance)
+      const entity =
+        hitId === null ? null : editor.entities.find((item) => item.id === hitId) ?? null
+      const segment = segmentOfEntityAt(entity, worldX, worldY, tolerance)
+      if (segment === null) {
+        emitMessage(
+          'hint',
+          entity === null
+            ? '未点中线段：请点击一条直线（Esc 取消）'
+            : '只能选择直线段（当前图元不是线段）：请重新点击（Esc 取消）',
+        )
+        refresh()
+        return
+      }
+      const result = session.pickSegment(segment)
+      if (result?.handled !== true) {
+        emitMessage('hint', result?.message ?? '无法使用该线段：请重新点击（Esc 取消）')
+        refresh()
+        return
+      }
+      emitMessage('hint', '已选择线段：请指定尺寸线位置')
+      refresh()
     }
 
     // ── 视图 ──────────────────────────────────────────────────
@@ -1255,6 +1383,21 @@ export const draftViewportPanel = {
         return
       }
 
+      // 字高/旋转角/文字内容阶段只在命令栏完成，画布点击不能把点塞回会话。
+      if (pendingText !== null) {
+        const step = pendingText.step
+        emitMessage(
+          'hint',
+          step === 'height'
+            ? '请在命令栏输入文字高度（Enter 使用默认，Esc 取消）'
+            : step === 'angle'
+              ? '请在命令栏输入旋转角度（Enter 使用 0，Esc 取消）'
+              : '请在命令栏输入文字内容（Esc 取消）',
+        )
+        refresh()
+        return
+      }
+
       // 指针型命令（修剪/延伸）：点一次执行一次
       const pointerEntry = COMMANDS[`tool:${tool}`]
       if (pointerEntry !== undefined && pointerEntry.kind === 'pointer') {
@@ -1263,6 +1406,10 @@ export const draftViewportPanel = {
       }
 
       if (tool !== 'select' && session !== null) {
+        if (session.segmentPick === true) {
+          pickDimensionSegment(worldX, worldY)
+          return
+        }
         commit(session.click(worldX, worldY))
         refresh()
         return
@@ -1620,9 +1767,13 @@ export const draftViewportPanel = {
       }
 
       if (event.key === 'Enter' || event.key === ' ') {
-        // 等文字时 Enter 不结束命令：文字由命令栏输入并回车提交。
+        // 等文字内容时 Enter 不结束命令：内容由命令栏输入并回车提交；
+        // 字高/旋转角阶段 Enter 接受默认值（与命令栏空回车一致）。
         if (pendingText !== null) {
           event.preventDefault()
+          if (pendingText.step === 'height' || pendingText.step === 'angle') {
+            acceptAnnotationDefault()
+          }
           return
         }
         // 框选待定：Enter 用当前指针位置完成框选（可选快捷键，不必再点一次）。
@@ -1640,6 +1791,11 @@ export const draftViewportPanel = {
           event.preventDefault()
           commit(session.finish())
           refresh()
+          return
+        }
+        // 标注初始提示：Enter 切换「点选单条线段」模式。
+        if (space === 'model' && session !== null && !session.started && toggleSegmentPickMode()) {
+          event.preventDefault()
           return
         }
         // 空闲时 Enter / 空格重复上一个命令（AutoCAD 习惯）
@@ -3654,11 +3810,78 @@ export const draftViewportPanel = {
 
     const annotationLayerName = () => (layerNames.includes('标注') ? '标注' : currentLayer)
 
+    /** 高度/角度阶段按 Enter：接受当前文字样式的字高 / 旋转角 0。 */
+    function acceptAnnotationDefault() {
+      if (pendingText === null) return { ok: true }
+      if (pendingText.step === 'height') {
+        pendingText.textHeight = Number.isFinite(pendingText.defaultHeight)
+          ? pendingText.defaultHeight
+          : currentTextHeight()
+        pendingText.step = 'angle'
+        emitMessage('hint', `文字高度：${pendingText.textHeight}；请输入旋转角度（度，Enter 使用 0）`)
+        refresh()
+        return { ok: true }
+      }
+      if (pendingText.step === 'angle') {
+        pendingText.rotation = 0
+        pendingText.step = 'text'
+        emitMessage('hint', '请输入文字内容，回车确认')
+        refresh()
+        return { ok: true }
+      }
+      return { ok: true }
+    }
+
+    /**
+     * 命令行受 `pendingText` 标注的字高/旋转角数值。
+     *
+     * 高度必须是大于 0 的数，非法值留在高度步骤；角度为度数（可为负），
+     * 写入图元时按现有 schema 转成 `rotation` 弧度。
+     */
+    function applyAnnotationScalar(step, value) {
+      if (pendingText === null) return { ok: false, message: '当前没有等待确认的标注文字' }
+      if (step === 'height') {
+        if (!Number.isFinite(value) || !(value > 0)) {
+          emitMessage('error', '文字高度必须是大于 0 的数（Enter 使用默认）')
+          refreshPrompt()
+          return { ok: false }
+        }
+        pendingText.textHeight = value
+        pendingText.step = 'angle'
+        emitMessage('hint', `文字高度：${value}；请输入旋转角度（度，Enter 使用 0）`)
+        refresh()
+        return { ok: true }
+      }
+      if (step === 'angle') {
+        if (!Number.isFinite(value)) {
+          emitMessage('error', '旋转角度必须是数字（Enter 使用 0）')
+          refreshPrompt()
+          return { ok: false }
+        }
+        pendingText.rotation = (value * Math.PI) / 180
+        pendingText.step = 'text'
+        emitMessage('hint', '请输入文字内容，回车确认')
+        refresh()
+        return { ok: true }
+      }
+      return { ok: false, message: '当前没有等待确认的标注文字' }
+    }
+
     function commitPendingText(text) {
       if (pendingText === null) return { ok: false, message: '当前没有等待输入的文字' }
+      if (pendingText.step !== 'text') {
+        return { ok: false, message: '请先确认文字高度和旋转角度（Esc 取消）' }
+      }
       const value = typeof text === 'string' ? text.trim() : ''
       if (value === '') return { ok: false, message: '文字内容不能为空（Esc 取消）' }
       const { anchor, tool: sourceTool } = pendingText
+      const textHeight =
+        Number.isFinite(pendingText.textHeight)
+          ? pendingText.textHeight
+          : Number.isFinite(pendingText.defaultHeight)
+            ? pendingText.defaultHeight
+            : currentTextHeight()
+      const rotation = Number.isFinite(pendingText.rotation) ? pendingText.rotation : 0
       const layer = annotationLayerName()
       const entities =
         sourceTool === 'leader'
@@ -3667,14 +3890,16 @@ export const draftViewportPanel = {
               label: value,
               layer,
               textStyle: textStyleCurrent,
-              textHeight: currentTextHeight(),
+              textHeight,
+              rotation,
             })
           : buildText({
               point: anchor[0],
               text: value,
               layer,
               style: textStyleCurrent,
-              textHeight: currentTextHeight(),
+              textHeight,
+              rotation,
             })
       pendingText = null
       if (entities.length === 0) return { ok: false, message: '无法创建文字图元（点无效）' }
@@ -3725,11 +3950,15 @@ export const draftViewportPanel = {
       const toolOptions = activeSession !== null && typeof activeSession.toolOptions === 'function'
         ? activeSession.toolOptions()
         : []
-      const acceptsNumber = modifySession !== null
-        ? modifySession.acceptsNumber()
-        : (session !== null && session.started)
+      const awaitingText = pendingText !== null && pendingText.step === 'text'
+      const acceptsNumber =
+        pendingText !== null
+          ? pendingText.step === 'height' || pendingText.step === 'angle'
+          : modifySession !== null
+            ? modifySession.acceptsNumber()
+            : (session !== null && session.started)
       const resolved = resolveCommandInput(raw, {
-        awaitingText: pendingText !== null,
+        awaitingText,
         lastPoint: lastPendingPoint(),
         sessionActive: activeSession !== null,
         toolOptions,
@@ -3737,6 +3966,10 @@ export const draftViewportPanel = {
       })
       if (resolved.kind === 'empty') {
         if (pendingText !== null) {
+          // 字高/旋转角阶段：空回车接受默认值；文字内容阶段空内容不允许提交。
+          if (pendingText.step === 'height' || pendingText.step === 'angle') {
+            return acceptAnnotationDefault()
+          }
           emitMessage('error', '请先输入文字内容（Esc 取消）')
           return { ok: false }
         }
@@ -3746,6 +3979,9 @@ export const draftViewportPanel = {
         }
         if (session !== null && session.started) {
           commit(session.finish())
+          return { ok: true }
+        }
+        if (session !== null && !session.started && toggleSegmentPickMode()) {
           return { ok: true }
         }
         if (lastCommand !== null) {
@@ -3759,6 +3995,24 @@ export const draftViewportPanel = {
         const result = commitPendingText(resolved.text)
         if (result.ok !== true) emitMessage('error', result.message)
         return result
+      }
+      // 字高/旋转角阶段只接受数值：坐标、命令或未知输入都留在当前步骤。
+      if (pendingText !== null && resolved.kind !== 'number') {
+        const step = pendingText.step
+        emitMessage(
+          'error',
+          step === 'height'
+            ? '请输入文字高度（大于 0 的数，Enter 使用默认）'
+            : step === 'angle'
+              ? '请输入旋转角度（度数，Enter 使用 0）'
+              : '请先在命令栏输入文字内容（Esc 取消）',
+        )
+        return { ok: false }
+      }
+      // 点选线段模式：只用鼠标点击线段，暂不把命令/坐标喂给会话。
+      if (session !== null && session.segmentPick === true) {
+        emitMessage('hint', '请点击一条线段（Enter 返回手动指定两点，Esc 取消）')
+        return { ok: true }
       }
       if (resolved.kind === 'option') {
         if (modifySession !== null) {
@@ -3778,6 +4032,9 @@ export const draftViewportPanel = {
         }
       }
       if (resolved.kind === 'number') {
+        if (pendingText !== null) {
+          return applyAnnotationScalar(pendingText.step, resolved.value)
+        }
         if (space !== 'model') {
           emitMessage('error', '布局空间不能输入模型尺寸；请先切到模型空间')
           return { ok: false }
@@ -4667,6 +4924,7 @@ export const draftViewportPanel = {
       clickWorld(points) {
         for (const [x, y] of points) {
           if (modifySession !== null) applyModifyResult(modifySession.clickPoint(x, y))
+          else if (session !== null && session.segmentPick === true) pickDimensionSegment(x, y)
           else commit(session.click(x, y))
         }
         refresh()
