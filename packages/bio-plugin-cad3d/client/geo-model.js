@@ -57,6 +57,7 @@ import {
   faceColorOf,
   polySurfaceFaceRanges,
 } from './geo-polysurface-subobject.js'
+import { decodeMeshPolyTopology } from './geo-mesh-poly.js'
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
@@ -2593,6 +2594,13 @@ export function decodeMeshQuadGeometry(def) {
 }
 
 /**
+ * 文档网格 → 多边形拓扑 TypedArray（优先 `poly`，兼容历史 `quad`）；没有/坏数据返回 `null`。
+ */
+export function decodeMeshPolyGeometry(def) {
+  return decodeMeshPolyTopology(def)
+}
+
+/**
  * 网格定义签名：几何（base64）变则签名变，改颜色/改名/换图层不变。
  *
  * `geo-mesh-session` 用它判断内核缓存是否仍代表当前文档。带长度与两份 base64
@@ -2602,7 +2610,7 @@ export function meshDefinitionSignature(def) {
   if (!isRecord(def)) return null
   if (typeof def.positionsBase64 !== 'string' || typeof def.indicesBase64 !== 'string') return null
   const normals = typeof def.normalsBase64 === 'string' ? def.normalsBase64 : ''
-  return [
+  const parts = [
     'mesh',
     def.positionsBase64.length,
     hashText(def.positionsBase64),
@@ -2610,7 +2618,21 @@ export function meshDefinitionSignature(def) {
     hashText(def.indicesBase64),
     normals.length,
     hashText(normals),
-  ].join('|')
+  ]
+  const rawPoly = isRecord(def.poly) ? def.poly : isRecord(def.quad) ? def.quad : null
+  if (
+    rawPoly !== null &&
+    typeof rawPoly.faceOffsetsBase64 === 'string' &&
+    typeof rawPoly.faceVerticesBase64 === 'string'
+  ) {
+    parts.push(
+      rawPoly.faceOffsetsBase64.length,
+      hashText(rawPoly.faceOffsetsBase64),
+      rawPoly.faceVerticesBase64.length,
+      hashText(rawPoly.faceVerticesBase64),
+    )
+  }
+  return parts.join('|')
 }
 
 /** 网格包围盒；空/坏网格返回 `undefined`。 */
@@ -3123,6 +3145,8 @@ export function buildDrawData(document, options = {}) {
     if (object.kind === 'mesh') {
       const geometry = decodeMeshGeometry(object)
       if (geometry === null) continue
+      const poly = decodeMeshPolyGeometry(object)
+      const faceOfTriangle = Array.isArray(object.faceOfTriangle) ? object.faceOfTriangle : undefined
       const stats = meshStatsOf(object)
       data.meshes.push({
         id: object.id,
@@ -3130,6 +3154,8 @@ export function buildDrawData(document, options = {}) {
         positions: geometry.positions,
         indices: geometry.indices,
         ...(geometry.normals === undefined ? {} : { normals: geometry.normals }),
+        ...(poly === null ? {} : { poly }),
+        ...(faceOfTriangle === undefined ? {} : { faceOfTriangle }),
         vertexCount: stats?.vertexCount ?? 0,
         triangleCount: stats?.triangleCount ?? 0,
         ...(stats?.bounds === undefined ? {} : { bounds: stats.bounds }),

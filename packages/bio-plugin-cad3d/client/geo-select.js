@@ -32,6 +32,7 @@ import {
   meshVertexPosition,
 } from './geo-mesh-topology.js'
 import { meshFaceFromTriangle } from './geo-subobject.js'
+import { polyTopologyFromMesh } from './geo-mesh-poly.js'
 import {
   POLY_EDGE_KIND,
   POLY_FACE_KIND,
@@ -450,6 +451,9 @@ export function selectMeshSubObjectsInRect(
     const { positions, indices } = geometry
     const topology = buildMeshTopology(positions, indices)
     if (topology === null) continue
+    const polyTopology = polyTopologyFromMesh(object, positions, indices)
+    const polyData = polyTopology?.polyData ?? null
+    const faceOfTriangle = polyTopology?.faceOfTriangle ?? object.faceOfTriangle
     const objectId = object.id
     let hit = false
 
@@ -463,7 +467,8 @@ export function selectMeshSubObjectsInRect(
         hit = true
       }
     } else if (mode === 'edge') {
-      for (const edge of topology.edges) {
+      const candidateEdges = polyData !== null ? polyData.polyEdges : topology.edges
+      for (const edge of candidateEdges) {
         const midpoint = meshEdgeMidpoint(positions, edge)
         if (midpoint === null) continue
         const center = project(midpoint)
@@ -501,10 +506,10 @@ export function selectMeshSubObjectsInRect(
             (anyPointHit(screens) || anySegmentHit([...screens, screens[0]]))
         }
         if (!selected) continue
-        const mapped = meshFaceFromTriangle(object.faceOfTriangle, triangleIndex)
+        const mapped = meshFaceFromTriangle(faceOfTriangle, triangleIndex)
         const faceIndex = mapped === null ? triangleIndex : mapped.faceIndex
-        // 有真 B-Rep 面映射时按面号去重：一个面只选一次，高亮用首个三角形。
-        if (mapped?.mapped === true) {
+        // 有真多边形/B-Rep 面映射时按面号去重：一个四边/多边形面只选一次，高亮用整张多边形面。
+        if (polyData !== null || mapped?.mapped === true) {
           if (seenFaces.has(faceIndex)) continue
           seenFaces.add(faceIndex)
         }

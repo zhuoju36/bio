@@ -303,7 +303,7 @@ export function subSelectionKey(selection) {
   if (normalized.kind === POLY_EDGE_SUB_SELECTION) {
     return `${normalized.objectId}|polyedge|${normalized.edgeIndex}`
   }
-  return `${normalized.objectId}|face|${normalized.faceIndex}|${normalized.triangleIndex}`
+  return `${normalized.objectId}|face|${normalized.faceIndex}`
 }
 
 /** 两个子选择是否指向同一子对象。 */
