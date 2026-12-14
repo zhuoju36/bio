@@ -54,3 +54,11 @@ test('表单对话框：统一本地 form-kit 行内结构，没有纵向字段�
   assert.doesNotMatch(ui, /bio-steel-hint|bio-steel-label-row/, '旧自绘 hint popover 已删除')
   assert.doesNotMatch(dialogs, /paramHint|bio-steel-hint/, '旧 ? 实现已删除')
 })
+
+test('构件选型对话框可筛选且 Lx/Ly/Lz 带单位标签', () => {
+  assert.match(dialogs, /label: 'Lx \(m\)'/)
+  assert.match(dialogs, /label: 'Ly \(m\)'/)
+  assert.match(dialogs, /label: 'Lz \(m\)'/)
+  assert.match(dialogs, /type: 'search'/)
+  assert.match(dialogs, /已匹配 \$\{filtered\.length\} \/ \$\{members\.length\}/)
+})

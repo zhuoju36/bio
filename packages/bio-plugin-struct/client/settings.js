@@ -60,10 +60,10 @@ const VIEW_OPTIONS = [
  * 显示模式选项。`wire` 在前：默认值与用户裁决一致，打开设置第一眼看到
  * 的就是"点线（默认）"。
  */
-const DISPLAY_MODE_OPTIONS = [
-  ['wire', '点线（默认，适合大模型）'],
-  ['solid', '实体（按真实截面尺寸）'],
-  ['hidden', '隐藏（不画框架，只留节点/面）'],
+const DISPLAY_MODE_OPTION_KEYS = [
+  ['wire', 'struct.settings.mode.wire'],
+  ['solid', 'struct.settings.mode.solid'],
+  ['hidden', 'struct.settings.mode.hidden'],
 ]
 
 /** 捕捉类型 → 设置页复选框标题（与「建模 → 捕捉」组的按钮同词条）。 */
@@ -89,8 +89,12 @@ const SNAP_KIND_NOUN_KEYS = Object.freeze({
 /** 显示相关的设置。 */
 export const displaySettings = {
   id: 'bio.display',
-  title: '显示',
-  description: '只影响本地视图，不改变模型。',
+  get title() {
+    return t('struct.settings.title')
+  },
+  get description() {
+    return t('struct.settings.description')
+  },
   order: 10,
   group: 'interface',
   icon: '◐',
@@ -101,7 +105,7 @@ export const displaySettings = {
 
     // ── 显示模式 ─────────────────────────────────────────
     const modeSelect = Select({
-      options: DISPLAY_MODE_OPTIONS.map(([value, label]) => ({ value, label })),
+      options: DISPLAY_MODE_OPTION_KEYS.map(([value, key]) => ({ value, label: t(key) })),
       value: store.displayMode,
       onChange: (value) => {
         store.setDisplayMode(value)
@@ -109,10 +113,10 @@ export const displaySettings = {
         notifyInfo(t('struct.view.displayMode.toast', { mode: displayModeLabel(value) }))
       },
     })
-    modeSelect.element.title = 'M 在点线 / 实体之间切换；隐藏需在功能区「框架显示」里显式选择。切显示不改变荷载/标签/支座开关。'
+    modeSelect.element.title = t('struct.settings.modeTitle')
     handles.push(modeSelect)
     const mode = FormRow({
-      label: '显示模式（快捷键 M）',
+      label: t('struct.settings.mode'),
       hint: t('struct.settings.modeHelp'),
       control: modeSelect.element,
     })
@@ -135,8 +139,7 @@ export const displaySettings = {
         }
       },
     })
-    surfaceSelect.element.title =
-      '线框只画板/墙轮廓；半透画半透明平面；填充画不透明平面（不显示厚度）；实体按板厚挤出；隐藏不画面，数据仍在。'
+    surfaceSelect.element.title = t('struct.settings.surfaceModeTitle')
     handles.push(surfaceSelect)
     const surface = FormRow({
       label: t('struct.settings.surfaceMode'),
@@ -151,25 +154,33 @@ export const displaySettings = {
       id: 'bio-struct-unit-system',
       options: UNIT_SYSTEMS.map((system) => ({
         value: system.id,
-        label: `${system.label}（力 ${system.force}，长度 ${system.length}，应力 ${system.stress}）`,
+        label: t('struct.settings.unitSystemOption', {
+          label: system.label,
+          force: system.force,
+          length: system.length,
+          stress: system.stress,
+        }),
       })),
       value: unitSystem().id,
       onChange: (value) => {
         if (!setUnitSystem(value)) return
         const system = unitSystem()
         notifyInfo(
-          `结果显示单位：${system.label}（力 ${system.force}，长度 ${system.length}，` +
-            `应力 ${system.stress}，弯矩 ${system.force}·${system.length}）`,
+          t('struct.settings.unitSystemToast', {
+            label: system.label,
+            force: system.force,
+            length: system.length,
+            stress: system.stress,
+            moment: `${system.force}·${system.length}`,
+          }),
         )
       },
     })
-    unitSelect.element.title =
-      'SAP2000 式单位系统组合：力 / 长度 / 温度一起切换；应力、弯矩、线荷载、面荷载自动派生。' +
-      '只改显示，不改文档（文档固定 SI），也不需要重新求解。'
+    unitSelect.element.title = t('struct.settings.unitSystemTitle')
     handles.push(unitSelect)
     const unitSystemRow = FormRow({
-      label: '结果显示单位',
-      hint: '所有结果表 / 内力图与变形 / 云图色标 / 荷载数值 / 钢结构结果都按这个组合换算。',
+      label: t('struct.settings.unitSystem'),
+      hint: t('struct.settings.unitSystemHelp'),
       control: unitSelect.element,
     })
 
@@ -180,35 +191,35 @@ export const displaySettings = {
       {
         get: () => store.showGrid,
         set: (checked) => store.setShowGrid(checked),
-        label: '显示工作平面网格',
+        label: t('struct.settings.grid'),
         hint: t('struct.settings.gridHelp'),
         nounKey: 'struct.view.noun.grid',
       },
       {
         get: () => store.showUndeformed,
         set: (checked) => store.setShowUndeformed(checked),
-        label: '显示原始（与变形图叠加）',
+        label: t('struct.settings.undeformed'),
         hint: t('struct.settings.undeformedHelp'),
         nounKey: 'struct.view.noun.undeformed',
       },
       {
         get: () => store.showLoads,
         set: (checked) => store.setShowLoads(checked),
-        label: '显示荷载箭头（集中力 / 均布 / 面荷载）',
+        label: t('struct.settings.loads'),
         hint: t('struct.settings.loadsHelp'),
         nounKey: 'struct.view.noun.loads',
       },
       {
         get: () => store.showLabels,
         set: (checked) => store.setShowLabels(checked),
-        label: '显示信息标签（集中力数值等）',
+        label: t('struct.settings.labels'),
         hint: t('struct.settings.labelsHelp'),
         nounKey: 'struct.view.noun.labels',
       },
       {
         get: () => store.showSupports,
         set: (checked) => store.setShowSupports(checked),
-        label: '显示支座符号',
+        label: t('struct.settings.supports'),
         hint: t('struct.settings.supportsHelp'),
         nounKey: 'struct.view.noun.supports',
       },
@@ -217,14 +228,14 @@ export const displaySettings = {
         // 两处入口写同一个 store 字段，所以勾选态在这里也保持同步。
         get: () => store.showReleases,
         set: (checked) => store.setShowReleases(checked),
-        label: '显示端部释放标记',
+        label: t('struct.settings.releases'),
         hint: t('struct.settings.releasesHelp'),
         nounKey: 'struct.view.noun.releases',
       },
       {
         get: () => store.showGravity,
         set: (checked) => store.setShowGravity(checked),
-        label: '显示自重箭头（体积力，按相对重量）',
+        label: t('struct.settings.gravity'),
         hint: t('struct.settings.gravityHelp'),
         nounKey: 'struct.view.noun.gravity',
       },
@@ -284,7 +295,7 @@ export const displaySettings = {
     })
     handles.push(viewSelect)
     const view = FormRow({
-      label: '结果视图',
+      label: t('struct.settings.resultView'),
       hint: t('struct.settings.resultViewHelp'),
       control: viewSelect.element,
     })

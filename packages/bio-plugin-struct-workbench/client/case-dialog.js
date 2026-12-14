@@ -2186,8 +2186,17 @@ export function openCaseDialog(api, options = {}) {
       : draftFromCase(existing)
   let editingName = typeof existing?.name === 'string' ? existing.name : undefined
   let saving = false
+  let dirty = false
+  let cleanSnapshot = null
   let closed = false
   let disposeDocumentChanged = () => {}
+
+  const confirmDiscard = () => {
+    if (!dirty || closed) return true
+    const confirm = resolveConfirm(api, options.confirm)
+    if (confirm === undefined) return true
+    return Promise.resolve(confirm(t('workbench.case.dialog.discard'))).then((ok) => ok === true)
+  }
 
   // P325：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）；
   // 单测替身只实现 openDialog 时退回它，两者句柄成员同形。
@@ -2202,6 +2211,7 @@ export function openCaseDialog(api, options = {}) {
     // 荷载行 / 预览；wide 档的 600 只够看一个阶段，用户会以为"只有一个阶段"。
     // 给足高度，仍然可滚动（长阶段序列不受影响）。
     height: 720,
+    onBeforeClose: () => confirmDiscard(),
     onClose: () => {
       closed = true
       disposeDocumentChanged()
@@ -2437,6 +2447,7 @@ export function openCaseDialog(api, options = {}) {
 
   /** 把一条既有工况载入表单（点列表项）。 */
   function loadCaseIntoForm(loadCase) {
+    cleanSnapshot = null
     draft = draftFromCase(loadCase)
     editingName = typeof loadCase?.name === 'string' ? loadCase.name : undefined
     selectedName = editingName ?? null
@@ -2448,10 +2459,13 @@ export function openCaseDialog(api, options = {}) {
     renderLoads()
     renderParams()
     refresh()
+    cleanSnapshot = JSON.stringify(draft)
+    dirty = false
   }
 
   /** 清空成"新建"状态（列表标题旁的「+ 新建」）。 */
   function startNewCase() {
+    cleanSnapshot = null
     draft = blankCaseDraft({
       ...(typeof options.defaultName === 'string' ? { name: options.defaultName } : {}),
       ...(typeof options.defaultType === 'string' ? { type: options.defaultType } : {}),
@@ -2466,6 +2480,8 @@ export function openCaseDialog(api, options = {}) {
     renderLoads()
     renderParams()
     refresh()
+    cleanSnapshot = JSON.stringify(draft)
+    dirty = false
   }
 
   /**
@@ -2486,7 +2502,16 @@ export function openCaseDialog(api, options = {}) {
     const newButton = kit.button({
       label: t('workbench.case.dialog.new'),
       className: 'case-list-new',
-      onClick: () => startNewCase(),
+      onClick: () => {
+        const decision = confirmDiscard()
+        if (decision === true) {
+          startNewCase()
+          return
+        }
+        void decision.then((ok) => {
+          if (ok) startNewCase()
+        })
+      },
     })
     header.append(title, newButton.element)
     listHost.append(header)
@@ -2505,7 +2530,16 @@ export function openCaseDialog(api, options = {}) {
         label: name,
         className: 'case-list-item bio-dialog-list-item',
         variant: 'ghost',
-        onClick: () => loadCaseIntoForm(loadCase),
+        onClick: () => {
+          const decision = confirmDiscard()
+          if (decision === true) {
+            loadCaseIntoForm(loadCase)
+            return
+          }
+          void decision.then((ok) => {
+            if (ok) loadCaseIntoForm(loadCase)
+          })
+        },
       })
       row.element.dataset.caseName = name
       if (name === selectedName) addClass(row.element, 'is-active')
@@ -3919,6 +3953,9 @@ export function openCaseDialog(api, options = {}) {
     deleteButton.element.hidden = editingName === undefined
     applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
+    if (cleanSnapshot !== null) {
+      dirty = JSON.stringify(draft) !== cleanSnapshot
+    }
     return errors
   }
 
@@ -4061,11 +4098,15 @@ export function openCaseDialog(api, options = {}) {
     } catch (error) {
       console.warn('[bio-workbench-client] 工况窗口标题标记失败', error)
     }
+    dirty = false
+    cleanSnapshot = null
     if (closeAfter) {
       handle.close()
       return
     }
     refresh()
+    cleanSnapshot = JSON.stringify(draft)
+    dirty = false
   }
 
   // 首屏：渲染控件 → 参数 → 校验。`readDraft` 先跑一遍把草稿值写进控件。
@@ -4074,6 +4115,12 @@ export function openCaseDialog(api, options = {}) {
   renderLoads()
   renderParams()
   refresh()
+  cleanSnapshot = JSON.stringify(draft)
+  dirty = false
+  handle.setOnSubmit?.(() => {
+    void save(true)
+  })
+  handle.focusInitial?.()
 
   // 外部写入（AI 新建样式 / 工况）后刷新列表与样式下拉；保留当前草稿与类型参数，
   // 否则用户填到一半的表单会被一次 AI 写入整份覆盖。

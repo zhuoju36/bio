@@ -5944,15 +5944,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
       } else if (store.resultView === 'stress' && cloudValues !== null && anyResultCategoryVisible()) {
+        const sFactor = stressFactor()
+        const scaledRange = { min: cloudValues.min * sFactor, max: cloudValues.max * sFactor }
         paintColorbar({
-          title: t('struct.viewport.stress.title'),
+          title: t('struct.viewport.stress.title-unit', { unit: stressUnit() }),
           // 面应力的既有数值口径（3 位有效数字）不变，只把档数交给
           // `legendTicks` 的默认 5 档（需求 7：再增加 2 个刻度标签）。
           ticks: legendTicks(
-            { min: cloudValues.min, max: cloudValues.max },
+            scaledRange,
             { format: (value) => formatDisplayNumber(value, { significantDigits: 3 }) },
           ),
-          gradient: legendGradientFor({ min: cloudValues.min, max: cloudValues.max }),
+          gradient: legendGradientFor(scaledRange),
         })
       } else if (store.resultView === 'frameStress' && frameStressLegend !== null) {
         // 色标标题写明**当前分量**与单位（按当前单位系统；payload 是 Pa）。
@@ -7267,7 +7269,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberTitle,
       makeField(t('struct.viewport.field.type'), memberKind),
       makeField(t('struct.viewport.field.section'), memberSection),
-      (memberPrestrainField = makeField('预应变 ε0', memberPrestrain)),
+      (memberPrestrainField = makeField(t('struct.viewport.field.prestrain'), memberPrestrain)),
       makeField(t('struct.viewport.field.length'), memberLength),
       memberHint,
       memberError,
@@ -7299,6 +7301,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             : document.frameSections
       fillSelect(memberSection, sections ?? [], (item) => `${item.id} ${item.name}`)
       const cableMode = kind === 'cable'
+      memberTitle.textContent = t(
+        cableMode ? 'struct.viewport.cable.dialog-title' : 'struct.viewport.member.dialog-title',
+      )
       if (memberPrestrainField !== null) memberPrestrainField.style.display = cableMode ? '' : 'none'
       memberHint.textContent =
         (sections ?? []).length === 0 ? t('struct.viewport.member.no-defs') : ''
@@ -7362,7 +7367,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (kind === 'cable' && memberPrestrain.value.trim() !== '') {
         const parsed = Number(memberPrestrain.value)
         if (!Number.isFinite(parsed) || !(parsed > -1)) {
-          memberError.textContent = '预应变 ε0 必须是有限数且 > −1（负值 = 预张）。'
+          memberError.textContent = t('struct.viewport.member.prestrain-invalid')
           memberError.style.display = 'block'
           return
         }
@@ -7387,7 +7392,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           applyDrawState(
             failDraw(
               drawState,
-              t('struct.viewport.member.create-failed', { message: issueTextOf(result.payload) }),
+              t(
+                kind === 'cable'
+                  ? 'struct.viewport.cable.create-failed'
+                  : 'struct.viewport.member.create-failed',
+                { message: issueTextOf(result.payload) },
+              ),
             ),
           )
           return
@@ -7400,8 +7410,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         applyDrawState(exitDrawMode())
         notifyDraw(
           Number.isInteger(id) && id > 0
-            ? t('struct.viewport.member.created-id', { id })
-            : t('struct.viewport.member.created'),
+            ? t(
+                kind === 'cable'
+                  ? 'struct.viewport.cable.created-id'
+                  : 'struct.viewport.member.created-id',
+                { id },
+              )
+            : t(
+                kind === 'cable'
+                  ? 'struct.viewport.cable.created'
+                  : 'struct.viewport.member.created',
+              ),
         )
       } finally {
         drawSaving = false

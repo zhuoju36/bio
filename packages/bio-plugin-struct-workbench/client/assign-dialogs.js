@@ -756,7 +756,7 @@ async function openAssignDialog(api, spec) {
     },
   })
   confirm.element.dataset.action = 'assign-confirm'
-  handle.footer.append(leadLine, cancel.element, confirm.element, statusLine)
+  handle.footer.append(leadLine, statusLine, cancel.element, confirm.element)
 
   async function submit() {
     if (submitting || settled) return
