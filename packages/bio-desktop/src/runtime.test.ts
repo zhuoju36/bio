@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -48,6 +48,17 @@ test('buildDesktopServerEnv 在 Electron 运行时注入 ELECTRON_RUN_AS_NODE=1 
   assert.equal(env['PORT'], '5199')
   assert.equal(env['BIO_DATA_DIR'], '/tmp/bio-data')
   assert.equal(env['BIO_SUITES_DIR'], '/tmp/bio-suites')
+  // M3：原生文件对话框返回的路径要能被服务端读取；缺省放开用户主目录。
+  assert.equal(env['BIO_LOCAL_FILE_ROOTS'], homedir())
+  const overridden = buildDesktopServerEnv({
+    baseEnv: { BIO_LOCAL_FILE_ROOTS: '/srv/files' },
+    port: 5199,
+    dataDir: '/tmp/bio-data',
+    suitesDir: '/tmp/bio-suites',
+    desktopVersion: '0.1.1',
+    isElectronRuntime: true,
+  })
+  assert.equal(overridden['BIO_LOCAL_FILE_ROOTS'], '/srv/files')
 })
 
 test('resolveDesktopServerEntry 优先读取 resources/server/dist/server.js', () => {

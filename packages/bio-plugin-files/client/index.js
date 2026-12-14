@@ -38,6 +38,14 @@ export default {
         // P339：项目（工作区）选择器移到本面板顶部；外壳仍持有唯一一份
         // `<select>`，面板只提供挂载容器（见 Shell.mountWorkspaceSelect）。
         shell: api.shell,
+        // M3：工作区目录入口（宿主没有该能力时面板不显示按钮）。
+        openDirectory:
+          api.fileIO !== null &&
+          typeof api.fileIO === 'object' &&
+          typeof api.fileIO.openDirectory === 'function'
+            ? (options) => api.fileIO.openDirectory(options)
+            : null,
+        notify: typeof api.notify === 'function' ? (message, kind) => api.notify(message, kind) : null,
         slot: cadWorkspace ? 'left' : 'right',
         icon: cadWorkspace ? '▤' : 'F',
         order: 40,

@@ -125,6 +125,27 @@ export interface FileSourceError {
 /** 写盘 / 解析 `FileSink` 失败（形状与读取侧一致）。 */
 export type FileSinkError = FileSourceError
 
+/**
+ * 本机路径校验结果（M3：最近文件失效判定）。
+ *
+ * 与读取共用同一条安全规则，但**不读文件字节**；`valid:true` 只说明
+ * 「按当前能力和 roots，这个路径能被成功打开」，不保证随后读取不会失败。
+ */
+export type LocalPathCheckResult =
+  | {
+      readonly path: string
+      readonly valid: true
+      readonly realPath: string
+      readonly name: string
+    }
+  | {
+      readonly path: string
+      readonly valid: false
+      readonly code: FileIoErrorCode
+      readonly status: number
+      readonly message: string
+    }
+
 /** `writeFileSink` 的成功结果。 */
 export interface WriteFileSinkSuccess {
   readonly ok: true
@@ -383,42 +404,69 @@ function isInsideRoot(candidate: string, root: string): boolean {
   return candidate.startsWith(prefix)
 }
 
+interface ResolvedLocalPath {
+  readonly requested: string
+  readonly real: string
+  readonly name: string
+  readonly size: number
+}
+
 /**
- * 本机路径来源：能力检查 → `..` / 绝对路径 → `realpath` → 根包含 → 普通文件
- * → 大小上限。
+ * 本机路径的公共校验：能力 → `..` / 绝对路径 → `realpath` → 根包含 →
+ * 普通文件 → 大小上限。读取与 M3 的最近文件校验共用。
  */
-async function readPathSource(
-  source: Record<string, unknown>,
+async function resolveLocalPath(
+  rawPath: unknown,
   capabilities: FileCapabilities,
   maxBytes: number,
-): Promise<ReadFileSourceResult> {
+): Promise<
+  | { readonly ok: true; readonly value: ResolvedLocalPath }
+  | { readonly ok: false; readonly error: FileSourceError }
+> {
   if (capabilities.localFiles !== true) {
-    return fileSourceError(
-      'local-files-unavailable',
-      403,
-      '当前部署没有开放本机路径读取（Web 部署默认关闭）；请改用上传方式，' +
-        '或由部署方设置 BIO_LOCAL_FILE_ROOTS。',
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'local-files-unavailable',
+        403,
+        '当前部署没有开放本机路径读取（Web 部署默认关闭）；请改用上传方式，' +
+          '或由部署方设置 BIO_LOCAL_FILE_ROOTS。',
+      ).error,
+    }
   }
-  const rawPath = source['path']
   if (typeof rawPath !== 'string' || rawPath.trim() === '') {
-    return invalid('缺少 path：路径来源需要 {kind:"path",path}。')
+    return {
+      ok: false,
+      error: fileSourceError('file-source-invalid', 400, '缺少 path：路径来源需要 {kind:"path",path}。')
+        .error,
+    }
   }
   const requested = rawPath.trim()
-  if (requested.includes('\u0000')) return invalid('path 含 NUL 字符，不是合法路径。')
+  if (requested.includes('\u0000')) {
+    return {
+      ok: false,
+      error: fileSourceError('file-source-invalid', 400, 'path 含 NUL 字符，不是合法路径。').error,
+    }
+  }
   if (hasDotDotSegment(requested)) {
-    return fileSourceError(
-      'file-path-outside-roots',
-      403,
-      `路径 ${requested} 含 ".." 段；只接受允许根内的规范化绝对路径。`,
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'file-path-outside-roots',
+        403,
+        `路径 ${requested} 含 ".." 段；只接受允许根内的规范化绝对路径。`,
+      ).error,
+    }
   }
   if (!isAbsolute(requested)) {
-    return fileSourceError(
-      'file-path-outside-roots',
-      403,
-      `路径 ${requested} 不是绝对路径；只接受允许根内的规范化绝对路径。`,
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'file-path-outside-roots',
+        403,
+        `路径 ${requested} 不是绝对路径；只接受允许根内的规范化绝对路径。`,
+      ).error,
+    }
   }
   let real: string
   try {
@@ -426,41 +474,113 @@ async function readPathSource(
   } catch (error) {
     const code = (error as { code?: unknown }).code
     if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return fileSourceError('file-not-found', 404, `文件不存在：${requested}。`)
+      return {
+        ok: false,
+        error: fileSourceError('file-not-found', 404, `文件不存在：${requested}。`).error,
+      }
     }
-    return fileSourceError(
-      'file-not-found',
-      404,
-      `无法解析路径 ${requested}：${messageOf(error)}。`,
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'file-not-found',
+        404,
+        `无法解析路径 ${requested}：${messageOf(error)}。`,
+      ).error,
+    }
   }
   if (!capabilities.roots.some((root) => isInsideRoot(real, root))) {
-    return fileSourceError(
-      'file-path-outside-roots',
-      403,
-      `路径 ${requested} 解析后是 ${real}，不在允许根内（${capabilities.roots.join('、') || '未配置'}）。`,
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'file-path-outside-roots',
+        403,
+        `路径 ${requested} 解析后是 ${real}，不在允许根内（${capabilities.roots.join('、') || '未配置'}）。`,
+      ).error,
+    }
   }
   let stats
   try {
     stats = await stat(real)
   } catch (error) {
-    return fileSourceError('file-not-found', 404, `无法读取文件状态：${messageOf(error)}。`)
+    return {
+      ok: false,
+      error: fileSourceError('file-not-found', 404, `无法读取文件状态：${messageOf(error)}。`)
+        .error,
+    }
   }
   if (!stats.isFile()) {
-    return fileSourceError(
-      'file-not-regular',
-      400,
-      `${requested} 不是普通文件（目录 / 设备等不允许作为导入来源）。`,
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'file-not-regular',
+        400,
+        `${requested} 不是普通文件（目录 / 设备等不允许作为导入来源）。`,
+      ).error,
+    }
   }
   if (stats.size > maxBytes) {
-    return fileSourceError(
-      'file-too-large',
-      413,
-      `文件 ${humanBytes(stats.size)}，超过上限 ${humanBytes(maxBytes)}。`,
-    )
+    return {
+      ok: false,
+      error: fileSourceError(
+        'file-too-large',
+        413,
+        `文件 ${humanBytes(stats.size)}，超过上限 ${humanBytes(maxBytes)}。`,
+      ).error,
+    }
   }
+  return {
+    ok: true,
+    value: { requested, real, name: basename(real), size: stats.size },
+  }
+}
+
+/**
+ * 校验一个本机路径是否仍可作为文件来源（M3 最近文件）。
+ *
+ * **只读 stat / realpath，不读文件内容**。任何一步失败都按读取侧同一组
+ * 错误码返回；`valid:true` 时给 `realPath`，客户端据此把显示路径换成
+ * 规范化路径（如果需要）。
+ */
+export async function checkLocalFilePath(
+  rawPath: unknown,
+  options: { readonly capabilities: FileCapabilities },
+): Promise<LocalPathCheckResult> {
+  const shown = typeof rawPath === 'string' ? rawPath.trim() : ''
+  const resolved = await resolveLocalPath(
+    rawPath,
+    options.capabilities,
+    options.capabilities.maxUploadBytes,
+  )
+  if (resolved.ok) {
+    return {
+      path: shown,
+      valid: true,
+      realPath: resolved.value.real,
+      name: resolved.value.name,
+    }
+  }
+  return {
+    path: shown,
+    valid: false,
+    code: resolved.error.code,
+    status: resolved.error.status,
+    message: resolved.error.message,
+  }
+}
+
+/**
+ * 本机路径来源：公共校验 → 读取字节 → 读后复核上限。
+ */
+async function readPathSource(
+  source: Record<string, unknown>,
+  capabilities: FileCapabilities,
+  maxBytes: number,
+): Promise<ReadFileSourceResult> {
+  const resolved = await resolveLocalPath(source['path'], capabilities, maxBytes)
+  if (!resolved.ok) {
+    return { ok: false, error: resolved.error }
+  }
+  const { real } = resolved.value
   let bytes: Uint8Array
   try {
     const buffer = await readFile(real)

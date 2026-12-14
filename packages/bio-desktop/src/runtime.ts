@@ -183,6 +183,10 @@ export function buildDesktopServerEnv(options: {
   readonly profile?: string
   readonly isElectronRuntime: boolean
 }): NodeJS.ProcessEnv {
+  // M3：桌面壳的原生文件对话框返回绝对路径，服务端必须认可这些路径。
+  // 默认允许用户主目录（单用户桌面应用的常规范围）；部署方显式设置了
+  // BIO_LOCAL_FILE_ROOTS 时以外部配置为准（可扩大或收窄）。
+  const configuredRoots = options.baseEnv['BIO_LOCAL_FILE_ROOTS']?.trim() ?? ''
   return {
     ...options.baseEnv,
     PORT: String(options.port),
@@ -191,6 +195,7 @@ export function buildDesktopServerEnv(options: {
     BIO_SUITES_DIR: options.suitesDir,
     BIO_DESKTOP: '1',
     BIO_DESKTOP_VERSION: options.desktopVersion,
+    ...(configuredRoots === '' ? { BIO_LOCAL_FILE_ROOTS: homedir() } : {}),
     ...(options.profile ? { BIO_PROFILE: options.profile } : {}),
     ...(options.isElectronRuntime ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
   }

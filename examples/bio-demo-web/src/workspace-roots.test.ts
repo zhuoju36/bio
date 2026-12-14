@@ -37,6 +37,7 @@ import {
   openWorkspaceRoots,
   resolveRequestedRoot,
   splitWorkspaceProjectId,
+  workspaceIdForLocalFilePath,
   workspaceProjectIdOf,
 } from './workspace-roots.ts'
 import {
@@ -133,6 +134,45 @@ test('初始化：无配置文件用 seedPath 播种 default 根，目录自动�
     assert.equal(snapshot.configPath, configFile(fixture))
   } finally {
     await cleanup(fixture)
+  }
+})
+
+test('workspaceIdForLocalFilePath：文件在磁盘项目目录内才合并 workspaceId', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'bio-workspace-file-id-'))
+  try {
+    const rootPath = join(base, 'root')
+    const projectDir = join(rootPath, 'proj')
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(join(projectDir, 'project.json'), '{}\n', 'utf8')
+    const looseFile = join(rootPath, 'loose.json')
+    await writeFile(looseFile, '{}\n', 'utf8')
+    const roots = [{ id: 'a', name: 'A', path: rootPath }]
+
+    assert.equal(
+      workspaceIdForLocalFilePath(roots, join(projectDir, 'project.json')),
+      'a:proj',
+    )
+    assert.equal(
+      workspaceIdForLocalFilePath(roots, join(projectDir, 'data.json')),
+      'a:proj',
+    )
+    // 根目录本身不是项目（与 discoverProjectWorkspaces 一致）。
+    assert.equal(workspaceIdForLocalFilePath(roots, looseFile), undefined)
+    // 不在根内的文件不归属任何工作区。
+    assert.equal(
+      workspaceIdForLocalFilePath(roots, join(base, 'outside', 'project.json')),
+      undefined,
+    )
+    // 没有 project.json 的子目录不是项目。
+    const plainDir = join(rootPath, 'plain')
+    await mkdir(plainDir)
+    await writeFile(join(plainDir, 'data.json'), '{}\n', 'utf8')
+    assert.equal(
+      workspaceIdForLocalFilePath(roots, join(plainDir, 'data.json')),
+      undefined,
+    )
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })
 

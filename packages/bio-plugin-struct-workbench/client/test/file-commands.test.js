@@ -280,12 +280,13 @@ function buildHarness({
 
 /* ────────────────────────────── 注册 ────────────────────────────── */
 
-test('文件命令：11 条的 id / tab / 分组 / order 与任务表一致', () => {
+test('文件命令：12 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
     ['struct.file.open', 'file', 10, 'workbench.file.open', 'small', 'workbench.group.file'],
     ['struct.file.save', 'file', 20, 'workbench.file.save', 'small', 'workbench.group.file'],
     ['struct.file.save-as', 'file', 30, 'workbench.file.saveAs', 'small', 'workbench.group.file'],
+    ['struct.file.recent', 'file', 35, 'workbench.file.recent', 'small', 'workbench.group.file'],
     ['struct.file.import', 'import', 40, 'workbench.file.import', 'small', 'workbench.group.import'],
     ['struct.file.import-dxf', 'import', 45, 'workbench.file.importDxf', 'small', 'workbench.group.import'],
     ['struct.file.import-s2k', 'import', 47, 'workbench.file.importS2k', 'small', 'workbench.group.import'],
@@ -314,7 +315,7 @@ test('文件命令：11 条的 id / tab / 分组 / order 与任务表一致', ()
   }
 })
 
-test('插件装配：apply 把文件页 11 条命令注册进功能区（tab=file）', () => {
+test('插件装配：apply 把文件页 12 条命令注册进功能区（tab=file）', () => {
   const commands = new Map()
   const notifications = []
   const api = {
@@ -344,6 +345,7 @@ test('插件装配：apply 把文件页 11 条命令注册进功能区（tab=fil
     'struct.file.open',
     'struct.file.save',
     'struct.file.save-as',
+    'struct.file.recent',
     'struct.file.import',
     'struct.file.import-dxf',
     'struct.file.import-s2k',

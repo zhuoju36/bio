@@ -286,6 +286,7 @@ import {
   discoverWorkspaceProjectIndex,
   openWorkspaceRoots,
   resolveRequestedRoot,
+  workspaceIdForLocalFilePath,
   workspaceProjectIdOf,
 } from './src/workspace-roots.ts'
 import { saveWorkspaceDocument } from './src/workspace-save.ts'
@@ -387,6 +388,7 @@ import {
 } from './src/struct-axes-import.ts'
 import {
   base64JsonBodyLimit,
+  checkLocalFilePath,
   resolveFileCapabilities,
   resolveFileSink,
   resolveFileSinkQuery,
@@ -3217,6 +3219,68 @@ async function handleRequest(
         return
       }
       json(response, 200, { ok: true, capabilities: fileIoCapabilities })
+      return
+    }
+
+    /**
+     * M3：最近文件失效校验。
+     *
+     * 客户端把 localStorage 里的路径批量发来，这里按与打开相同的安全规则
+     * （能力 / `..` / 绝对路径 / `realpath` / roots / 普通文件 / 上限）逐条
+     * stat，**不读文件内容**。单条失效不影响其它路径；客户端据此显示
+     * “失效”并一键清除。没有本机文件能力时也会逐条给出
+     * `local-files-unavailable`，而不是让整张最近列表空掉。
+     */
+    if (url.pathname === '/api/file-io/check-paths') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/file-io/check-paths 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body.trim() === '' ? undefined : JSON.parse(body)
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'file-source-invalid',
+            message: '请求体不是合法 JSON；需要 {"paths":["绝对路径", ...]}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const paths =
+        payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as { readonly paths?: unknown }).paths
+          : undefined
+      if (
+        !Array.isArray(paths) ||
+        paths.length > 200 ||
+        paths.some((item) => typeof item !== 'string') ||
+        paths.some((item) => (item as string).length > 4096)
+      ) {
+        json(response, 400, {
+          error: {
+            code: 'file-source-invalid',
+            message: 'paths 必须是字符串数组（最多 200 条、单条最多 4096 字符）。',
+            field: 'paths',
+          },
+        })
+        return
+      }
+      const results = await Promise.all(
+        (paths as readonly string[]).map((item) =>
+          checkLocalFilePath(item, { capabilities: fileIoCapabilities }),
+        ),
+      )
+      json(response, 200, { ok: true, results })
       return
     }
 
@@ -7254,7 +7318,13 @@ async function handleRequest(
         // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
         // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
         opened: (document: ProjectDocumentV8) => {
-          documentSession.recordOpen(previous, document, undefined, {
+          // M3：路径若位于某个已注册根的项目目录内，同时带上 workspaceId
+          // （文件路径身份 + 工作区身份合并）；保存仍写回该文件本身。
+          const sourceWorkspaceId =
+            sourcePath === undefined
+              ? undefined
+              : workspaceIdForLocalFilePath(workspaceRoots.roots(), sourcePath)
+          documentSession.recordOpen(previous, document, sourceWorkspaceId, {
             clear: true,
             ...(sourcePath === undefined ? {} : { sourcePath }),
             ...(sourceName === undefined ? {} : { sourceName }),

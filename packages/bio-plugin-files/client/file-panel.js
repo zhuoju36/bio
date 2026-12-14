@@ -43,6 +43,12 @@ export const WORKSPACE_FILES_ENDPOINT = '/api/workspace/files'
 /** 工作区根目录列表端点（面板顶部的根选择器从这里来）。 */
 export const WORKSPACE_ROOTS_ENDPOINT = '/api/workspace/roots'
 
+/** 目录路径的最后一段，作为新根的默认名称（两端分隔符都认）。 */
+function baseNameOfPath(path) {
+  const parts = String(path).split(/[\\/]+/u).filter((part) => part !== '')
+  return parts.length === 0 ? 'workspace' : parts[parts.length - 1]
+}
+
 const STYLES = `
 .bio-files {
   display: flex;
@@ -272,12 +278,22 @@ export function createWorkspaceFilesPanel(options = {}) {
       const spacer = el(doc, 'span', 'bio-files-spacer')
       const refreshButton = el(doc, 'button', 'bio-files-refresh')
       refreshButton.type = 'button'
+      // M3：目录入口是可选能力（旧宿主 / 测试替身没有 api.fileIO.openDirectory）。
+      const openDirectory = typeof options.openDirectory === 'function' ? options.openDirectory : null
+      const openDirectoryButton =
+        openDirectory === null ? null : el(doc, 'button', 'bio-files-refresh')
+      if (openDirectoryButton !== null) {
+        openDirectoryButton.type = 'button'
+        openDirectoryButton.dataset.role = 'files-open-directory'
+      }
       const rootPathEl = el(doc, 'div', 'bio-files-root')
       const listEl = el(doc, 'div', 'bio-files-list')
       listEl.setAttribute('role', 'tree')
       const footer = el(doc, 'div', 'bio-files-footer')
 
-      titleRow.append(titleEl, rootSelect, spacer, refreshButton)
+      titleRow.append(titleEl, rootSelect, spacer)
+      if (openDirectoryButton !== null) titleRow.append(openDirectoryButton)
+      titleRow.append(refreshButton)
       head.append(projectRow, titleRow, rootPathEl)
       rootEl.append(head, listEl, footer)
       container.append(rootEl)
@@ -596,6 +612,10 @@ export function createWorkspaceFilesPanel(options = {}) {
         titleEl.textContent = t('files.panel.title')
         refreshButton.textContent = t('files.refresh')
         refreshButton.title = t('files.refresh')
+        if (openDirectoryButton !== null) {
+          openDirectoryButton.textContent = t('files.open-directory')
+          openDirectoryButton.title = t('files.open-directory-title')
+        }
         footer.textContent = t('files.readonly')
         listEl.setAttribute('aria-label', t('files.list-label'))
         renderRootSelect()
@@ -689,6 +709,54 @@ export function createWorkspaceFilesPanel(options = {}) {
       })
 
       refreshButton.addEventListener('click', refresh)
+      if (openDirectoryButton !== null && openDirectory !== null) {
+        openDirectoryButton.addEventListener('click', () => {
+          openDirectoryButton.disabled = true
+          void (async () => {
+            try {
+              const picked = await openDirectory({ title: t('files.open-directory-title') })
+              if (picked === null || picked === undefined) return
+              const path = typeof picked.path === 'string' ? picked.path.trim() : ''
+              if (path === '') return
+              const name = baseNameOfPath(path)
+              const response = await fetch(WORKSPACE_ROOTS_ENDPOINT, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', accept: 'application/json' },
+                body: JSON.stringify({ action: 'add', name, path }),
+              })
+              let payload = null
+              try {
+                payload = await response.json()
+              } catch {
+                payload = null
+              }
+              if (!response.ok || payload === null || payload.ok !== true) {
+                const message =
+                  typeof payload?.error?.message === 'string'
+                    ? payload.error.message
+                    : `HTTP ${response.status}`
+                throw new Error(message)
+              }
+              options.notify?.(t('files.open-directory-added', { path }), 'info')
+              const roots = rootsFromPayload(payload)
+              const addedRoot = roots.find(
+                (root) => root.path === path || root.path === path.replace(/[\\/]+$/u, ''),
+              )
+              if (addedRoot !== undefined) state.rootId = addedRoot.id
+              await loadRoots({ reload: true })
+            } catch (error) {
+              options.notify?.(
+                t('files.open-directory-failed', {
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+                'error',
+              )
+            } finally {
+              openDirectoryButton.disabled = false
+            }
+          })()
+        })
+      }
       const unsubscribeLocale = subscribeLocale(() => render())
       render()
       void loadRoots()

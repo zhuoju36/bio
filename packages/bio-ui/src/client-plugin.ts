@@ -67,6 +67,34 @@ export type SaveTarget =
       readonly reason?: string
     }
 
+/** M3：最近打开的一条本机文件记录。 */
+export interface RecentFileEntry {
+  readonly kind: 'path'
+  readonly path: string
+  readonly name: string
+  readonly at: number
+}
+
+/** M3：宿主最近文件能力（可选；旧宿主没有它时插件静默降级）。 */
+export interface RecentFilesApi {
+  list(): RecentFileEntry[]
+  add(entry: { readonly kind: 'path'; readonly path: string; readonly name?: string }): RecentFileEntry[]
+  remove(pathOrKey: string): RecentFileEntry[]
+  clear(): RecentFileEntry[]
+  check(
+    paths: readonly string[],
+  ): Promise<{
+    readonly ok: true
+    readonly results: readonly {
+      readonly path: string
+      readonly valid: boolean
+      readonly realPath?: string
+      readonly code?: string
+      readonly message?: string
+    }[]
+  }>
+}
+
 /**
  * 宿主文件 IO facade（M0 读 / M1 写）。
  *
@@ -103,6 +131,10 @@ export interface FileIOApi {
   toSourcePayload(source: unknown): FileSourcePayload | null
   formatCapabilitiesHint(capabilities: unknown): string
   sourceDisplayName(source: unknown): string
+  /** M3：最近打开（localStorage + 失效校验）。 */
+  readonly recent?: RecentFilesApi
+  /** M3：选择本机目录（原生目录框 / 宿主路径输入）。 */
+  openDirectory?(options?: { readonly title?: string }): Promise<{ readonly path: string } | null>
 }
 
 /**

@@ -379,10 +379,27 @@ export const workbenchMessages = {
     'workbench.file.open': '打开',
     'workbench.file.save': '保存',
     'workbench.file.saveAs': '另存为',
+    'workbench.file.recent': '最近打开',
     'workbench.file.import': '导入',
     'workbench.file.importLibrary': '库导入',
     'workbench.file.exportResults': '结果 CSV',
     'workbench.file.exportModel': '模型 CSV',
+    'workbench.file.drop-unsupported': '拖放的文件不是可打开的结构项目 JSON；请使用「文件 → 打开」。',
+
+    // ── 最近打开（M3） ────────────────────────────────────────────────
+    'workbench.recent.title': '最近打开',
+    'workbench.recent.hint': '共 {count} 条；点击打开，或移除单条 / 清除失效。',
+    'workbench.recent.empty': '还没有最近打开的文件。打开或保存本机文件后会出现在这里。',
+    'workbench.recent.invalid': '已失效',
+    'workbench.recent.remove': '移除',
+    'workbench.recent.clear-invalid': '清除失效',
+    'workbench.recent.clear-invalid-count': '清除失效（{count}）',
+    'workbench.recent.clear-all': '清空全部',
+    'workbench.recent.close': '关闭',
+    'workbench.recent.check-failed': '暂时无法校验路径是否失效：{message}',
+    'workbench.recent.unsupported': '当前宿主不支持最近打开（缺少 api.fileIO.recent）。',
+    'workbench.recent.no-dialog': '当前宿主没有对话框能力，无法显示最近打开。',
+    'workbench.recent.open-failed': '打开最近文件失败：{message}',
 
     // ── 分析页（6 条命令） ────────────────────────────────────────────
     'workbench.analysis.solve': '求解',
@@ -3430,10 +3447,26 @@ export const workbenchMessages = {
     'workbench.file.open': 'Open', // needs-review
     'workbench.file.save': 'Save', // needs-review
     'workbench.file.saveAs': 'Save as', // needs-review
+    'workbench.file.recent': 'Recent', // needs-review
     'workbench.file.import': 'Import', // needs-review
     'workbench.file.importLibrary': 'Import from library', // needs-review
     'workbench.file.exportResults': 'Results CSV', // needs-review
     'workbench.file.exportModel': 'Model CSV', // needs-review
+    'workbench.file.drop-unsupported': 'The dropped file is not a structural project JSON that can be opened; use File → Open.', // needs-review
+
+    'workbench.recent.title': 'Recent files', // needs-review
+    'workbench.recent.hint': '{count} entries; click to open, or remove one / clear missing entries.', // needs-review
+    'workbench.recent.empty': 'No recent files yet. Files opened or saved on this machine will appear here.', // needs-review
+    'workbench.recent.invalid': 'Missing', // needs-review
+    'workbench.recent.remove': 'Remove', // needs-review
+    'workbench.recent.clear-invalid': 'Clear missing', // needs-review
+    'workbench.recent.clear-invalid-count': 'Clear missing ({count})', // needs-review
+    'workbench.recent.clear-all': 'Clear all', // needs-review
+    'workbench.recent.close': 'Close', // needs-review
+    'workbench.recent.check-failed': 'Could not check which paths are missing: {message}', // needs-review
+    'workbench.recent.unsupported': 'This host does not support recent files (missing api.fileIO.recent).', // needs-review
+    'workbench.recent.no-dialog': 'This host has no dialog capability; recent files cannot be shown.', // needs-review
+    'workbench.recent.open-failed': 'Could not open the recent file: {message}', // needs-review
 
     'workbench.analysis.solve': 'Solve', // needs-review
     'workbench.analysis.solveCase': 'Run selected case', // needs-review

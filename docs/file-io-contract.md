@@ -1,4 +1,4 @@
-# 统一文件 IO 边界（M0 / M1 / M2）
+# 统一文件 IO 边界（M0 / M1 / M2 / M3）
 
 面向「打开 / 导入 / 导出 / 保存」的**统一文件来源与目标契约**：能力检测、本机
 路径安全层、双模端点、文档身份与客户端宿主 `api.fileIO`。
@@ -6,8 +6,11 @@
 - **M0（已完成）**：打开 / 导入双模（`FileSource` = 上传 / 本机路径）；
 - **M1（已完成）**：导出双模（`FileSink` = 下载 / 本机路径），服务端原子写盘，
   客户端 `api.fileIO.save`；
-- **M2（已完成，本批）**：保存 / 另存为双模 + **文档身份**（`sourcePath` /
+- **M2（已完成）**：保存 / 另存为双模 + **文档身份**（`sourcePath` /
   `workspaceId`）+ dirty 口径 + 2D 图纸保存目标。见 §4.2 / §4.3。
+- **M3（已完成，本批）**：最近打开（`localStorage` + 失效校验）、窗口拖放、
+  工作区目录入口、桌面壳原生文件对话框（`window.__BIO_HOST__.fileDialog`）。
+  见 §4.4 / §6.3。
 
 M1 的 `sink` 与 M0 的 `source` 是**对称的两半**：读与写共用同一份
 `BIO_LOCAL_FILE_ROOTS`、同一套路径安全规则与同一组错误码。
@@ -234,6 +237,85 @@ documentIdentity:
     「保存」直接写回该路径，否则仍写图纸目录。
   - 成功后 toast 显示目标（路径 / 项目相对路径），失败显示服务端原文。
 
+### 4.4 最近文件 / 拖放 / 工作区目录（M3）
+
+#### 4.4.1 失效校验端点
+
+`POST /api/file-io/check-paths`，请求体 `{ paths: string[] }`（最多 200 条、
+单条 4096 字符）。逐条按与 `readFileSource({kind:'path'})` **相同的安全规则**
+检查（能力 / `..` / 绝对路径 / `realpath` / roots / 普通文件 / 上限），但只
+`stat`、**不读文件字节**。响应：
+
+```json
+{
+  "ok": true,
+  "results": [
+    { "path": "/abs/a.json", "valid": true, "realPath": "/abs/a.json", "name": "a.json" },
+    { "path": "/abs/missing.json", "valid": false, "code": "file-not-found",
+      "status": 404, "message": "文件不存在：/abs/missing.json。" }
+  ]
+}
+```
+
+请求体形状不对 → 400 `file-source-invalid`。没有本机文件能力时逐条返回
+`local-files-unavailable`（不是把整张最近列表清空）。
+
+#### 4.4.2 客户端最近文件
+
+`public/recent-files.js`（纯逻辑）用 `localStorage` 键 `bio.recentFiles.v1`
+保存 `{kind:'path', path, name, at}`，按路径去重、最多 20 条；存储不可用 / JSON
+损坏时读回空表、写入静默失败，不抛异常。
+
+- 记录时机：结构项目按路径打开成功、保存回文件成功、另存为到路径成功；
+- 失效判定：打开「最近打开」对话框时调用 `check-paths`；校验请求本身失败时
+  只提示「校验未完成」，**不把全部路径误判成失效**；
+- 清除：单条「移除」、`清除失效（N）` 一键移除全部失效条目、`清空全部`。
+
+#### 4.4.3 拖放打开
+
+宿主在窗口级监听 `dragenter/dragover/drop`，把第一个文件转成统一 `FileSource`：
+
+- `localFiles === true` 且桌面壳提供 `fileDialog.pathForFile`（Electron 的
+  `webUtils.getPathForFile`）→ `{kind:'path'}`；路径仍由服务端 `readFileSource`
+  校验，客户端不做放行决定；
+- 否则读 `File.arrayBuffer()` → `{kind:'upload'}`（与 `<input type=file>` 同源）。
+
+宿主广播 `bio:file-dropped`（`detail.source`），当前工作台认领并置
+`detail.handled = true`。**本批只有结构工作台认领 `.json` 项目文件**：
+DXF / 3DM / S2K 的拖放导入与 2D 按路径打开仍未接入，仍走各自的菜单入口。
+
+#### 4.4.4 工作区目录
+
+- 文件面板新增「打开目录…」（`api.fileIO.openDirectory`）：桌面壳原生目录框
+  优先，Web 回落为宿主路径输入框；选中后调既有 `POST /api/workspace/roots
+  {action:'add'}` 注册为工作区根。项目 id 仍是 `<根 id>:<相对路径>`，与已有
+  `workspaceId` 身份一致。
+- 按路径打开**磁盘项目目录内**的文件时，服务端用
+  `workspaceIdForLocalFilePath` 找到所属项目，文档身份同时带
+  `{kind:'file', path, workspaceId}`：保存仍写回该文件本身，不改成写
+  `project.json`；`workspaceId` 只表达归属。
+- 本批没有实现「把任意本机路径自动提升为独立工作区」；需要先在文件面板 /
+  设置里登记目录（`BIO_SERVER_FILES` 仍只是能力回显，没有新增服务端文件浏览
+  端点）。
+
+#### 4.4.5 桌面壳原生对话框
+
+`packages/bio-desktop` 主进程注册三个 IPC：
+
+| 通道 | preload API | 返回 |
+| --- | --- | --- |
+| `bio:file-dialog:open` | `window.__BIO_HOST__.fileDialog.open({accept,title})` | `{kind:'path', path, name}` / `null` |
+| `bio:file-dialog:save` | `window.__BIO_HOST__.fileDialog.save({suggestedName, mime})` | `{path}` / `null` |
+| `bio:file-dialog:open-directory` | `window.__BIO_HOST__.fileDialog.openDirectory({title})` | `{path}` / `null` |
+
+- 只接受主窗口发来的 IPC；其它 webContents 回 `null`；
+- 打开框按 `accept` 生成过滤器；保存框只保留 `suggestedName` 的最后一段并补
+  扩展名，renderer 不能借此指定目录；
+- 桌面壳默认把 `BIO_LOCAL_FILE_ROOTS` 设为用户主目录（外部显式设置时以外部
+  配置为准），否则原生对话框选出的路径会被服务端 roots 校验拒绝；
+- 预加载额外暴露 `fileDialog.pathForFile(file)`（`webUtils.getPathForFile`）
+  供拖放取回本机路径。
+
 ## 5. 客户端宿主 `api.fileIO`
 
 `examples/bio-demo-web/public/file-io-client.js`（纯逻辑，可 `node --test`）：
@@ -266,6 +348,13 @@ api.fileIO.save({ name, bytes?, mime?, allowPath? })
 //   - 选下载 → 传了 bytes 就立即 Blob 下载；没传则回 { kind:'download' }
 // 否则直接下载 / 回 { kind:'download' }
 // 取消 → null
+
+// M3：最近打开（localStorage + 失效校验）
+api.fileIO.recent.list() / add(entry) / remove(pathOrKey) / clear()
+api.fileIO.recent.check(paths) // POST /api/file-io/check-paths → { ok, results }
+
+// M3：选择本机目录（工作区目录入口）
+api.fileIO.openDirectory({ title? }) // → { path } | null
 ```
 
 `save` 的 `bytes` 是**可选**的：导出端点的 `sink` 必须在请求前决定，所以插件
@@ -274,7 +363,7 @@ api.fileIO.save({ name, bytes?, mime?, allowPath? })
 
 `api.fileIO` 是**可选加法契约**：旧宿主没有它时插件必须退回自己的
 `<input type=file>`（上传仍可用，只是没有本机路径入口）。桌面壳的原生对话框
-接口（待壳实现）：
+接口（M3 已由 `packages/bio-desktop` 实现）：
 
 ```ts
 window.__BIO_HOST__.fileDialog.open({
@@ -286,7 +375,7 @@ window.__BIO_HOST__.fileDialog.open({
 >
 ```
 
-保存对话框（M1，待壳实现）：
+保存对话框（M1，M3 已由桌面壳实现）：
 
 ```ts
 window.__BIO_HOST__.fileDialog.save({
@@ -345,25 +434,45 @@ window.__BIO_HOST__.fileDialog.save({
 | `packages/bio-plugin-struct-workbench/client/messages.js` | 保存目标 / 下载态身份文案 |
 | `docs/ui-mockups/real/file-io-m2-acceptance.mjs` | 真机验收（自起 5948，roots 指向临时目录） |
 
+### 6.3 M3 接入点
+
+| 文件 | 变更 |
+| --- | --- |
+| `examples/bio-demo-web/src/file-source.ts` | `checkLocalFilePath` / `LocalPathCheckResult`（路径校验抽出，读 / 校验共用） |
+| `examples/bio-demo-web/server.ts` | `POST /api/file-io/check-paths`；打开磁盘项目内文件时合并 `workspaceId` |
+| `examples/bio-demo-web/src/workspace-roots.ts` | `workspaceIdForLocalFilePath`（文件路径 → 项目工作区 id） |
+| `examples/bio-demo-web/public/recent-files.js` | 最近文件纯逻辑（新；`localStorage` + 失效判定） |
+| `examples/bio-demo-web/public/file-drop.js` | 拖放来源纯逻辑（新；路径 / 上传） |
+| `examples/bio-demo-web/public/app.js` | `api.fileIO.recent` / `openDirectory`；窗口拖放事件；目录选择对话框 |
+| `packages/bio-plugin-struct-workbench/client/recent-dialog.js` | 「最近打开」对话框（新） |
+| `packages/bio-plugin-struct-workbench/client/file-commands.js` | `struct.file.recent`；打开 / 保存 / 另存为记录最近；`openDropped` |
+| `packages/bio-plugin-struct-workbench/client/index.js` | 监听 `bio:file-dropped`，只认领 `.json` |
+| `packages/bio-plugin-files/client/file-panel.js` / `index.js` | 工作区面板「打开目录…」按钮 + 注册根 |
+| `packages/bio-desktop/src/main.ts` / `preload.cjs` / `file-dialog.ts` | 原生 open / save / openDirectory IPC 与 `pathForFile`；参数构造单测 |
+| `packages/bio-desktop/src/runtime.ts` | 桌面壳默认 `BIO_LOCAL_FILE_ROOTS=用户主目录`（可被外部配置覆盖） |
+| `packages/bio-ui/src/client-plugin.ts` | `FileIOApi.recent` / `openDirectory` 可选契约 |
+| `docs/ui-mockups/real/file-io-m3-acceptance.mjs` | 真机验收（自起 5949；Web 宿主，不含 Electron 原生菜单） |
+
 ## 7. 待办
 
-### M3：最近文件 / 拖放 / 工作区目录 / 壳原生对话框
+### M3（已完成）
 
-- **最近文件**：记录打开/保存过的路径（`localStorage` 或宿主 settings），
-  文件页给"最近打开"；失效路径要能一键清除。
-- **拖放打开**：把文件拖进窗口 → `api.fileIO.pick` 的等价入口；路径拖放只在
-  `localFiles` 下接受，仍走同一份 `FileSource` 校验。
-- **工作区目录**：把本机路径保存提升为"工作区"（根目录 + 相对路径），与
-  `workspaceId` 身份合并；`BIO_SERVER_FILES` 的演示模式才有意义。
-- **壳原生对话框**：`window.__BIO_HOST__.fileDialog.open/save` 由桌面壳实现后，
-  客户端自动优先使用；本批仍只有 Web 宿主的路径输入框。
-- 保存侧后续：流式写盘 / 进度（当前整包进内存）、`GET /api/struct/document.json`
+- 最近文件（`localStorage` + `/api/file-io/check-paths` 失效校验 + 文件页
+  「最近打开」）已落地，见 §4.4.2。
+- 拖放打开已接入结构 `.json` 项目（路径 / 上传双来源），见 §4.4.3；其它格式
+  仍是后续项。
+- 工作区目录入口已接入（注册根 + 项目 id `<根 id>:<相对路径>` + 文件身份合并
+  `workspaceId`），见 §4.4.4；**未**实现任意路径自动提升为工作区、
+  `BIO_SERVER_FILES` 的目录浏览端点。
+- 桌面壳原生 `fileDialog.open/save/openDirectory` 已实现，客户端自动优先使用，
+  见 §4.4.5。
+- 保存侧后续仍待做：流式写盘 / 进度（当前整包进内存）、`GET /api/struct/document.json`
   接 `sink`。
 
 ### 其它已知限制
 
-- 桌面壳原生文件对话框（`window.__BIO_HOST__.fileDialog.open`）接口已约定，
-  等待壳实现；当前无壳时走宿主路径输入框。
+- 拖放打开本批只认领结构项目 `.json`；2D DXF 按路径打开、CAD3D 的拖放导入
+  与其它格式仍走各自菜单入口。
 - 3DM 的 `path` 真机覆盖依赖 `bio-3dm-native` / `rhino3dm`；M0 验收覆盖
   DXF path（轴网 / 3D）与项目 JSON path，3DM path 由单测（导出夹具 → 写盘 →
   `{source:path}`）覆盖；M1 导出 3DM 到路径的真机覆盖见
@@ -382,9 +491,10 @@ window.__BIO_HOST__.fileDialog.save({
   这是"浏览器下载无法回读路径"的边界，不是遗漏。
 - **页面刷新与身份**：刷新后宿主按工作区重新 `POST /api/struct/open`（工作区
   打开按契约清空 `sourcePath`），文件身份会丢失，需要重新「打开」文件；后续
-  若要跨刷新保留，得把身份持久化到宿主 settings（M3 最近文件一起做）。
+  若要跨刷新保留，得把身份持久化到宿主 settings（M3 的最近列表只提供重新
+  打开入口，不保留文档身份）。
 - **绝对路径展示口径**：`/api/struct/state.documentIdentity.path` 与保存响应
   `savedPath` 都是服务端解析后的绝对路径，仅面向本机单用户 demo；多用户部署
   应在会话层裁剪这个字段（本批不做鉴权）。
 - 2D 图纸仍只支持「按图纸目录名打开」；本批的路径双模只覆盖保存 / 另存为，
-  没有新增"按本机路径打开 DXF"入口（M3 拖放 / 最近文件一起做）。
+  M3 也没有新增"按本机路径打开 DXF"入口。
