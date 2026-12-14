@@ -1,6 +1,6 @@
 # ADR-0069：多边形网格内核——三角/四边/n-gon 一等公民（自底层支持四边形网格）
 
-- **状态**：实施中（M0a `a23a6d37` + M1 `f5f5d24e` + M2 `1e4ed4e6` 已落地；M0b、M3–M4 待做；2026-12-15 回写）
+- **状态**：实施中（M0a `a23a6d37` + M1 `f5f5d24e` + M2 `1e4ed4e6` + M3 `df1772e8` 已落地；M0b、M4 待做；2026-12-15 回写）
 - **日期**：2026-12-13（2026-12-14 对齐 Rhino 细化修订）
 - **影响**：`geom-rs` 新增 `geom-poly` crate 与 `geom-sidecar` 的 `mesh.*` 协议；`bio-geo` 文档网格 schema v2（`poly` 面表）；`bio-3dm` 的 3dm 三/四边及 n-gon 读写口径；`bio-mesh` / `bio-mesh-manifold` 的定位（三角代理）；`bio-plugin-cad3d` 视口/子对象选择/网格命令；AI 工具面；`docs/p288-quadremesh-product.md` 的口径升级
 
