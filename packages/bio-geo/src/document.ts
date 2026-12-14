@@ -881,6 +881,16 @@ function cloneGeoObjectCoreInner(object: GeoObjectDef): GeoObjectDef {
         vertexCount: object.vertexCount,
       }
       if (object.normalsBase64 !== undefined) base.normalsBase64 = object.normalsBase64
+      if (object.poly !== undefined) {
+        base.poly = {
+          faceOffsetsBase64: object.poly.faceOffsetsBase64,
+          faceVerticesBase64: object.poly.faceVerticesBase64,
+          faceCount: object.poly.faceCount,
+          quadCount: object.poly.quadCount,
+          nGonCount: object.poly.nGonCount,
+          ...(object.poly.triCacheHash === undefined ? {} : { triCacheHash: object.poly.triCacheHash }),
+        }
+      }
       if (object.quad !== undefined) {
         // 四边拓扑是标量 + 不可变字符串，浅拷贝即独立（不需要复制字节）。
         base.quad = {

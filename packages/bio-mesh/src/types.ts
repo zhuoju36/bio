@@ -47,12 +47,19 @@ export interface MeshEdge {
  * `isManifold` / `computeVolume` 有明确含义；`bio-solid` 的按面展开网格则不能
  * 直接做拓扑判断，必须先 `weldVertices`。
  */
+export interface MeshPolyTopology {
+  readonly faceOffsets: Uint32Array
+  readonly faceVertices: Uint32Array
+}
+
 export interface MeshData {
   readonly positions: Float32Array
   readonly normals: Float32Array
   readonly indices: Uint32Array
   readonly faceOfTriangle: Uint32Array
   readonly edges: readonly MeshEdge[]
+  /** 可选多边形面表拓扑（ADR-0069 M0a：OBJ/PLY 导入保留三边/四边/N-gon 原始面）。 */
+  readonly poly?: MeshPolyTopology
 }
 
 /** 网格错误码。HTTP 层按它决定 400/404/422（见 `errors.ts`）。 */

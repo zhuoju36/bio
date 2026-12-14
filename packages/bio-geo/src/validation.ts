@@ -3477,12 +3477,100 @@ function validateMeshObject(
     }
   }
 
+  let polyFaceCount: number | undefined
+  let polyQuadCount: number | undefined
+  let polyNGonCount: number | undefined
+  let polyTriCacheHash: string | undefined
+  let polyOffsetsBytes: Uint8Array | undefined
+  let polyVerticesBytes: Uint8Array | undefined
+  if (raw['poly'] !== undefined) {
+    if (!isRecord(raw['poly'])) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        'mesh.poly 必须是 {faceOffsetsBase64, faceVerticesBase64, faceCount, quadCount, nGonCount} 对象',
+        `${path}.poly`,
+        objectId,
+      )
+    } else {
+      const poly = raw['poly']
+      polyFaceCount = readMeshCount(
+        poly['faceCount'],
+        'mesh.poly.faceCount',
+        `${path}.poly.faceCount`,
+        issues,
+        objectId,
+      )
+      polyQuadCount = readMeshCount(
+        poly['quadCount'],
+        'mesh.poly.quadCount',
+        `${path}.poly.quadCount`,
+        issues,
+        objectId,
+      )
+      polyNGonCount = readMeshCount(
+        poly['nGonCount'],
+        'mesh.poly.nGonCount',
+        `${path}.poly.nGonCount`,
+        issues,
+        objectId,
+      )
+      if (poly['triCacheHash'] !== undefined) {
+        if (typeof poly['triCacheHash'] !== 'string' || !/^[0-9a-f]{16}$/i.test(poly['triCacheHash'])) {
+          pushIssue(
+            issues,
+            'geo-mesh-invalid',
+            'mesh.poly.triCacheHash 必须是 16 位十六进制 FNV-1a 哈希字符串',
+            `${path}.poly.triCacheHash`,
+            objectId,
+          )
+        } else {
+          polyTriCacheHash = poly['triCacheHash'].toLowerCase()
+        }
+      }
+      const offsetsText = readMeshBase64Field(
+        poly['faceOffsetsBase64'],
+        'mesh.poly.faceOffsetsBase64',
+        `${path}.poly.faceOffsetsBase64`,
+        issues,
+        objectId,
+      )
+      const verticesText = readMeshBase64Field(
+        poly['faceVerticesBase64'],
+        'mesh.poly.faceVerticesBase64',
+        `${path}.poly.faceVerticesBase64`,
+        issues,
+        objectId,
+      )
+      if (offsetsText !== undefined) {
+        polyOffsetsBytes = decodeMeshBytes(
+          offsetsText,
+          'mesh.poly.faceOffsetsBase64',
+          `${path}.poly.faceOffsetsBase64`,
+          issues,
+          objectId,
+        )
+      }
+      if (verticesText !== undefined) {
+        polyVerticesBytes = decodeMeshBytes(
+          verticesText,
+          'mesh.poly.faceVerticesBase64',
+          `${path}.poly.faceVerticesBase64`,
+          issues,
+          objectId,
+        )
+      }
+    }
+  }
+
   const totalBytes =
     (positionsBytes?.byteLength ?? 0) +
     (indicesBytes?.byteLength ?? 0) +
     (normalsBytes?.byteLength ?? 0) +
     (quadOffsetsBytes?.byteLength ?? 0) +
-    (quadVerticesBytes?.byteLength ?? 0)
+    (quadVerticesBytes?.byteLength ?? 0) +
+    (polyOffsetsBytes?.byteLength ?? 0) +
+    (polyVerticesBytes?.byteLength ?? 0)
   if (totalBytes > GEO_MESH_MAX_BYTES) {
     pushIssue(
       issues,
@@ -3591,11 +3679,29 @@ function validateMeshObject(
     }
   }
 
-  validateMeshQuadObject(
+  validateMeshFaceTable(
+    'quad',
     quadOffsetsBytes,
     quadVerticesBytes,
     quadFaceCount,
     quadQuadCount,
+    undefined,
+    undefined,
+    indicesBytes,
+    vertexCount,
+    path,
+    objectId,
+    issues,
+  )
+  validateMeshFaceTable(
+    'poly',
+    polyOffsetsBytes,
+    polyVerticesBytes,
+    polyFaceCount,
+    polyQuadCount,
+    polyNGonCount,
+    polyTriCacheHash,
+    indicesBytes,
     vertexCount,
     path,
     objectId,
@@ -3603,24 +3709,50 @@ function validateMeshObject(
   )
 }
 
+function fnv1a64Hex(bytes: Uint8Array): string {
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x0100000001b3n
+  const mask = 0xffffffffffffffffn
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= BigInt(bytes[i] ?? 0)
+    hash = (hash * prime) & mask
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
 /**
- * 四边拓扑元数据校验（P288）：布局必须与 `QuadMeshData` 同构。
- *
- * 只检查“能不能安全地按面画画/算统计”：偏移单调且首 0 末 = 顶点数组长度、
- * 每面 3–6 个角、索引 < 顶点数、`faceCount`/`quadCount` 与实际一致。
- * 不查几何质量（自交/非平面/奇异点），那些是质量报告的事。
+ * 多边形/四边拓扑面表校验（ADR-0069 schema v2 与 P288 共用）：
+ * 偏移单调且首 0 末 = 顶点数组长度、每面至少 3 个角（poly 支持任意 3..=N 边）、
+ * 索引 < 顶点数、`faceCount`/`quadCount`/`nGonCount` 与实际一致，且 `triCacheHash`
+ * 与当前三角缓存一致（不一致拒绝加载并要求重建）。
  */
-function validateMeshQuadObject(
+function validateMeshFaceTable(
+  field: 'quad' | 'poly',
   offsetsBytes: Uint8Array | undefined,
   verticesBytes: Uint8Array | undefined,
   faceCount: number | undefined,
   quadCount: number | undefined,
+  nGonCount: number | undefined,
+  triCacheHash: string | undefined,
+  indicesBytes: Uint8Array | undefined,
   vertexCount: number | undefined,
   path: string,
   objectId: GeoObjectId | undefined,
   issues: GeoIssue[],
 ): void {
   if (offsetsBytes === undefined || verticesBytes === undefined) return
+  if (field === 'poly' && triCacheHash !== undefined && indicesBytes !== undefined) {
+    const actualHash = fnv1a64Hex(indicesBytes)
+    if (actualHash !== triCacheHash) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.poly.triCacheHash (${triCacheHash}) 与当前三角缓存不一致 (${actualHash})；请重建网格缓存`,
+        `${path}.poly.triCacheHash`,
+        objectId,
+      )
+    }
+  }
   const offsetCount = Math.floor(offsetsBytes.byteLength / 4)
   const vertexEntryCount = Math.floor(verticesBytes.byteLength / 4)
   const offsetsView = new DataView(
@@ -3640,8 +3772,8 @@ function validateMeshQuadObject(
     pushIssue(
       issues,
       'geo-mesh-invalid',
-      'mesh.quad.faceOffsetsBase64 至少要有 1 项（0 个面时为 [0]）',
-      `${path}.quad.faceOffsetsBase64`,
+      `mesh.${field}.faceOffsetsBase64 至少要有 1 项（0 个面时为 [0]）`,
+      `${path}.${field}.faceOffsetsBase64`,
       objectId,
     )
     return
@@ -3651,8 +3783,8 @@ function validateMeshQuadObject(
     pushIssue(
       issues,
       'geo-mesh-invalid',
-      `mesh.quad.faceCount 声称 ${faceCount}，但 faceOffsets 有 ${derivedFaceCount} 项（应为 faceCount+1）`,
-      `${path}.quad.faceCount`,
+      `mesh.${field}.faceCount 声称 ${faceCount}，但 faceOffsets 有 ${derivedFaceCount} 项（应为 faceCount+1）`,
+      `${path}.${field}.faceCount`,
       objectId,
     )
   }
@@ -3660,8 +3792,8 @@ function validateMeshQuadObject(
     pushIssue(
       issues,
       'geo-mesh-invalid',
-      `mesh.quad.faceOffsetsBase64[0] 必须是 0，实际 ${String(readOffset(0))}`,
-      `${path}.quad.faceOffsetsBase64`,
+      `mesh.${field}.faceOffsetsBase64[0] 必须是 0，实际 ${String(readOffset(0))}`,
+      `${path}.${field}.faceOffsetsBase64`,
       objectId,
     )
   }
@@ -3670,14 +3802,15 @@ function validateMeshQuadObject(
     pushIssue(
       issues,
       'geo-mesh-invalid',
-      `mesh.quad.faceOffsetsBase64 末项 ${last} ≠ faceVertices 长度 ${vertexEntryCount}`,
-      `${path}.quad.faceOffsetsBase64`,
+      `mesh.${field}.faceOffsetsBase64 末项 ${last} ≠ faceVertices 长度 ${vertexEntryCount}`,
+      `${path}.${field}.faceOffsetsBase64`,
       objectId,
     )
     return
   }
 
   let quads = 0
+  let ngons = 0
   for (let face = 0; face < derivedFaceCount; face += 1) {
     const start = readOffset(face)
     const end = readOffset(face + 1)
@@ -3685,24 +3818,27 @@ function validateMeshQuadObject(
       pushIssue(
         issues,
         'geo-mesh-invalid',
-        `mesh.quad.faceOffsetsBase64 第 ${face + 1} 项 ${end} 小于前一项 ${start}（必须单调不减）`,
-        `${path}.quad.faceOffsetsBase64`,
+        `mesh.${field}.faceOffsetsBase64 第 ${face + 1} 项 ${end} 小于前一项 ${start}（必须单调不减）`,
+        `${path}.${field}.faceOffsetsBase64`,
         objectId,
       )
       return
     }
     const size = end - start
-    if (size < 3 || size > 6) {
+    if (size < 3 || (field === 'quad' && size > 6)) {
       pushIssue(
         issues,
         'geo-mesh-invalid',
-        `mesh.quad 第 ${face} 个面有 ${size} 个顶点，允许 3–6（四边主导网格）`,
-        `${path}.quad.faceOffsetsBase64`,
+        field === 'quad'
+          ? `mesh.quad 第 ${face} 个面有 ${size} 个顶点，允许 3–6（四边主导网格）`
+          : `mesh.poly 第 ${face} 个面只有 ${size} 个顶点，至少需要 3 个顶点`,
+        `${path}.${field}.faceOffsetsBase64`,
         objectId,
       )
       return
     }
     if (size === 4) quads += 1
+    else if (size >= 5) ngons += 1
     if (vertexCount !== undefined) {
       for (let corner = start; corner < end; corner += 1) {
         const index = readVertex(corner)
@@ -3710,8 +3846,8 @@ function validateMeshQuadObject(
           pushIssue(
             issues,
             'geo-mesh-invalid',
-            `mesh.quad.faceVerticesBase64 第 ${corner} 个顶点下标 ${index} 不小于 vertexCount ${vertexCount}`,
-            `${path}.quad.faceVerticesBase64`,
+            `mesh.${field}.faceVerticesBase64 第 ${corner} 个顶点下标 ${index} 不小于 vertexCount ${vertexCount}`,
+            `${path}.${field}.faceVerticesBase64`,
             objectId,
           )
           return
@@ -3723,8 +3859,17 @@ function validateMeshQuadObject(
     pushIssue(
       issues,
       'geo-mesh-invalid',
-      `mesh.quad.quadCount 声称 ${quadCount}，实际有 ${quads} 个四边形面`,
-      `${path}.quad.quadCount`,
+      `mesh.${field}.quadCount 声称 ${quadCount}，实际有 ${quads} 个四边形面`,
+      `${path}.${field}.quadCount`,
+      objectId,
+    )
+  }
+  if (field === 'poly' && nGonCount !== undefined && nGonCount !== ngons) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `mesh.poly.nGonCount 声称 ${nGonCount}，实际有 ${ngons} 个 N-gon 面`,
+      `${path}.poly.nGonCount`,
       objectId,
     )
   }

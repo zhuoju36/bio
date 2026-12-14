@@ -858,9 +858,30 @@ export interface GeoMeshDef {
   normalsBase64?: string
   triangleCount: number
   vertexCount: number
-  /** 四边拓扑元数据（可选，P288）；不参与三角渲染。 */
+  /** 多边形面表拓扑（ADR-0069 schema v2，支持三角/四边/任意 N-gon）。 */
+  poly?: GeoMeshPolyDef
+  /** 四边拓扑元数据（可选，P288 旧版兼容，由 poly 接替）。 */
   quad?: GeoMeshQuadDef
   style?: GeoStyle
+}
+
+/**
+ * 多边形网格面表拓扑（ADR-0069 schema v2）：支持 3..=N 边面与三角缓存一致性校验。
+ */
+export interface GeoMeshPolyDef {
+  readonly faceOffsetsBase64: string
+  readonly faceVerticesBase64: string
+  readonly faceCount: number
+  readonly quadCount: number
+  readonly nGonCount: number
+  /** 可选：基于三角缓存 indicesBytes 的 FNV-1a 64 位 16 进制校验和（与 geom-poly 同口径）。 */
+  readonly triCacheHash?: string
+}
+
+/** 解码后的多边形面表拓扑（写闸门/存储层传值用）。 */
+export interface GeoMeshPolyInput {
+  readonly faceOffsets: Uint32Array
+  readonly faceVertices: Uint32Array
 }
 
 /**
