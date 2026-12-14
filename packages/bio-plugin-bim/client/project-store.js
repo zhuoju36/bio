@@ -75,6 +75,7 @@
 
 import { createBimClashClient, createBimProjectClient, createIfcClient } from './bim-api.js'
 import { createBimStore } from './bim-store.js'
+import { normalizeTriangleBudget } from './performance-policy.js'
 import {
   IDENTITY_LINK_TRANSFORM,
   cloneLinkTransform,
@@ -646,6 +647,23 @@ export function createProjectStore(options = {}) {
   const createSessionStore = options.createSessionStore ?? createBimStore
   const clashClient = options.clashClient ?? createBimClashClient({ fetchImpl: options.fetchImpl })
   const geometryGate = createSerialGate(options.maxConcurrentGeometry ?? MAX_CONCURRENT_GEOMETRY)
+  /** 传给每个链接会话的大模型性能配置（三角预算 / 不可见楼层缓存上限 / 重试节奏）。 */
+  const sessionGeometryOptions = {
+    ...(options.geometryTriangleBudget === undefined
+      ? {}
+      : { triangleBudget: normalizeTriangleBudget(options.geometryTriangleBudget) }),
+    ...(options.geometryStoreyCacheLimit === undefined
+      ? {}
+      : { maxCachedStoreys: options.geometryStoreyCacheLimit }),
+    ...(options.geometryRetryDelayMs === undefined
+      ? {}
+      : { geometryRetryDelayMs: options.geometryRetryDelayMs }),
+    ...(options.geometryRetryMaxDelayMs === undefined
+      ? {}
+      : { geometryRetryMaxDelayMs: options.geometryRetryMaxDelayMs }),
+  }
+  /** 项目级三角预算（供视口同步给 provider；缺省用客户端默认值）。 */
+  const triangleBudget = normalizeTriangleBudget(options.geometryTriangleBudget)
 
   const listeners = new Set()
   /** linkId → { meta, visible, store, unsubscribe, lastSelection } } */
@@ -863,6 +881,7 @@ export function createProjectStore(options = {}) {
       client: createLinkClient(linkId),
       notify,
       geometryGate,
+      ...sessionGeometryOptions,
     })
     const entry = {
       meta,
@@ -1910,6 +1929,8 @@ export function createProjectStore(options = {}) {
     getCamera,
     getViewportDebug,
     getElementScreenPoint,
+    /** 大模型性能：项目级三角预算（视口把它传给每个链接 provider）。 */
+    getGeometryTriangleBudget: () => triangleBudget,
     dispose,
   }
 }

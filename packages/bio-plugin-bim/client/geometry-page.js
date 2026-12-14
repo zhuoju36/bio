@@ -198,3 +198,89 @@ export function buildVisibleFaceMap(faceElement, visibleRanges) {
   }
   return result
 }
+
+/** 一个包围盒 8 顶点 / 12 三角形（每三角形 3 索引）。 */
+export const BOX_VERTEX_COUNT = 8
+export const BOX_INDEX_COUNT = 36
+export const BOX_TRIANGLES_PER_CHUNK = 12
+
+/**
+ * 三角预算超限时的降级表示：把每个 chunk 换成它的世界 AABB（12 个三角形）。
+ *
+ * 返回与 {@link buildMergedPage} 完全相同的形状，provider 可以把包围盒页
+ * 当作普通合并页来建 mesh——拾取仍走 `faceIndex → elementId`，楼层过滤、
+ * 选中高亮、包围盒统计都不需要第二套逻辑。代价是一个 chunk 从原三角形数
+ * 变成 12 个三角形，显存有明确上界；真实性由 `geometry.degraded` 报告，
+ * 不会把"只画了包围盒"伪装成完整几何。
+ *
+ * @param {{ positions: Float32Array, indices: Uint32Array, ranges: Array<object>, elementIds: string[], elementIndex: Map<string, number> }} mergedPage
+ * @param {Array<{min:number[],max:number[]}|null>} [chunkBoxes] 建页时已缓存的逐 chunk 包围盒
+ */
+export function buildBoxMergedPage(mergedPage, chunkBoxes) {
+  const ranges = mergedPage.ranges
+  const boxes = Array.isArray(chunkBoxes)
+    ? chunkBoxes
+    : ranges.map((range) => chunkBounds(mergedPage.positions, range.vertexStart, range.vertexCount))
+  const positions = new Float32Array(ranges.length * BOX_VERTEX_COUNT * 3)
+  const indices = new Uint32Array(ranges.length * BOX_INDEX_COUNT)
+  const nextRanges = []
+  const faceElement = new Uint32Array(ranges.length * BOX_TRIANGLES_PER_CHUNK)
+  let vertexCursor = 0
+  let indexCursor = 0
+  let faceCursor = 0
+  for (let item = 0; item < ranges.length; item += 1) {
+    const box = boxes[item]
+    if (box === null || box === undefined) continue
+    const range = ranges[item]
+    const element = mergedPage.elementIndex.get(range.elementId)
+    if (element === undefined) continue
+    const min = box.min
+    const max = box.max
+    // 8 个角：bit0=x, bit1=y, bit2=z。
+    for (let corner = 0; corner < 8; corner += 1) {
+      const offset = (vertexCursor + corner) * 3
+      positions[offset] = (corner & 1) === 1 ? max[0] : min[0]
+      positions[offset + 1] = (corner & 2) === 2 ? max[1] : min[1]
+      positions[offset + 2] = (corner & 4) === 4 ? max[2] : min[2]
+    }
+    // 12 个三角形 = 6 个面 × 2；每面按逆时针/顺时针各一，DoubleSide 材质下
+    // 朝向不影响可见性，但保持统一便于调试。
+    const faces = [
+      [0, 2, 1], [1, 2, 3], // z = min
+      [4, 5, 6], [5, 7, 6], // z = max
+      [0, 1, 4], [1, 5, 4], // y = min
+      [2, 6, 3], [3, 6, 7], // y = max
+      [0, 4, 2], [2, 4, 6], // x = min
+      [1, 3, 5], [3, 7, 5], // x = max
+    ]
+    for (const face of faces) {
+      for (const corner of face) {
+        indices[indexCursor] = vertexCursor + corner
+        indexCursor += 1
+      }
+      faceElement[faceCursor] = element
+      faceCursor += 1
+    }
+    nextRanges.push({
+      elementId: range.elementId,
+      vertexStart: vertexCursor,
+      vertexCount: BOX_VERTEX_COUNT,
+      indexStart: indexCursor - BOX_INDEX_COUNT,
+      indexCount: BOX_INDEX_COUNT,
+      faceStart: faceCursor - BOX_TRIANGLES_PER_CHUNK,
+      faceEnd: faceCursor,
+      ...(range.storeyId === undefined ? {} : { storeyId: range.storeyId }),
+      color: range.color ?? null,
+    })
+    vertexCursor += BOX_VERTEX_COUNT
+  }
+  return {
+    positions,
+    indices,
+    ranges: nextRanges,
+    faceElement,
+    elementIds: mergedPage.elementIds,
+    elementIndex: mergedPage.elementIndex,
+    degraded: true,
+  }
+}

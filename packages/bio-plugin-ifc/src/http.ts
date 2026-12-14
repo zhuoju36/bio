@@ -20,6 +20,14 @@
  *  - `geometry` 的单位是 **chunk**（placed geometry；一个构件可能多 chunk），
  *    `offset` 默认 0，`limit` 默认 64、最大 512。
  *
+ * ## 按楼层过滤（M2 大模型惰性拉取）
+ *
+ * `GET /api/ifc/geometry` 额外接受 `storey=<楼层 expressID>`（别名
+ * `storeyId`）或 `storey=none`（无楼层构件）。过滤后 `offset/limit`、
+ * `total` 与响应头 `x-bio-ifc-total` 都按**命中楼层的 chunk 序列**计算；
+ * `pending` 仍表示整个后台几何流是否结束。响应头 `x-bio-ifc-storey` 与
+ * BIFC2 的 `meta.storey` 回显过滤值。不传该参数时行为与旧协议完全一致。
+ *
  * ## BIFC1 / BIFC2 的协商（M2）
  *
  * M2 起宿主在后台流式三角化，几何页是"当前缓存了多少给多少"。为了不破坏
@@ -233,18 +241,28 @@ export async function handleIfcApi(
       }
       const wantsV2 =
         format === 'bifc2' || (format === '' && (search.has('merge') || search.has('normals')))
+      const storey = readStoreyFilter(search)
       const session = await resolveIfcSession(host, search)
       if (wantsV2) {
         const normals = readFlag(search, 'normals', 0)
         const merge = readFlag(search, 'merge', 1)
         const page = await session.geometryPageV2(paging.offset, paging.limit, {
           normals: normals === 1,
+          ...(storey === undefined ? {} : { storey }),
         })
-        const encoded = encodeGeometryPageV2(page, { normals: normals === 1, merge: merge === 1 })
+        const encoded = encodeGeometryPageV2(page, {
+          normals: normals === 1,
+          merge: merge === 1,
+          ...(storey === undefined ? {} : { storey }),
+        })
         return { status: 200, binary: encoded.body, headers: encoded.headers }
       }
-      const page = await session.geometryPage(paging.offset, paging.limit)
-      const encoded = encodeGeometryPage(page)
+      const page = await session.geometryPage(
+        paging.offset,
+        paging.limit,
+        storey === undefined ? {} : { storey },
+      )
+      const encoded = encodeGeometryPage(page, storey === undefined ? {} : { storey })
       return { status: 200, binary: encoded.body, headers: encoded.headers }
     }
 
@@ -841,6 +859,42 @@ function readFlag(search: URLSearchParams, name: string, fallback: 0 | 1): 0 | 1
     'ifc-query-invalid',
     400,
   )
+}
+
+/**
+ * 读按楼层过滤参数（M2 惰性拉取）。
+ *
+ * - 省略：不做过滤（兼容所有旧请求）；
+ * - `storey=<id>`（或别名 `storeyId=<id>`）：精确匹配 `IfcElement.storeyId`；
+ * - `storey=none`：只返回没有楼层归属的构件；
+ * - 两个别名同时出现且值不同 → 400，避免"到底按哪个过滤"的歧义。
+ *
+ * 返回空字符串表示 `none`；不把空字符串当作"省略"，因为省略与"无楼层"
+ * 是两种不同的查询。
+ */
+function readStoreyFilter(search: URLSearchParams): string | undefined {
+  const hasStorey = search.has('storey')
+  const hasStoreyId = search.has('storeyId')
+  if (!hasStorey && !hasStoreyId) return undefined
+  const rawStorey = hasStorey ? (search.get('storey') ?? '') : undefined
+  const rawStoreyId = hasStoreyId ? (search.get('storeyId') ?? '') : undefined
+  if (rawStorey !== undefined && rawStoreyId !== undefined && rawStorey.trim() !== rawStoreyId.trim()) {
+    throw new IfcApiError(
+      `storey 与 storeyId 不能同时给出不同的值（${JSON.stringify(rawStorey)} / ${JSON.stringify(rawStoreyId)}）。`,
+      'ifc-query-invalid',
+      400,
+    )
+  }
+  const raw = rawStorey ?? rawStoreyId ?? ''
+  const value = raw.trim()
+  if (value === '') {
+    throw new IfcApiError(
+      'storey 不能为空：用 storey=<楼层 expressID> 或 storey=none（无楼层构件）。',
+      'ifc-query-invalid',
+      400,
+    )
+  }
+  return value.toLowerCase() === 'none' ? '' : value
 }
 
 function readInt(

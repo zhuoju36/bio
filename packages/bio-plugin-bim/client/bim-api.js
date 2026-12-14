@@ -28,6 +28,7 @@ export const IFC_ENDPOINTS = Object.freeze({
   propertyCatalog: '/api/ifc/property-catalog',
   propertyValues: '/api/ifc/property-values',
   geometry: '/api/ifc/geometry',
+  geometryStatus: '/api/ifc/geometry/status',
 })
 
 /** 项目文档端点（与 `bio-plugin-ifc/src/project.ts` 的路由一一对应）。 */
@@ -155,11 +156,16 @@ export function createIfcClient(options = {}) {
   async function geometry(offset = 0, limit = 512, geometryOptions = {}) {
     const merge = geometryOptions.merge !== false
     const normals = geometryOptions.normals === true
+    const storey =
+      typeof geometryOptions.storey === 'string' && geometryOptions.storey !== ''
+        ? geometryOptions.storey
+        : null
     const url = `${IFC_ENDPOINTS.geometry}${queryString([
       ['offset', offset],
       ['limit', limit],
       ['merge', merge ? 1 : ''],
       ['normals', normals ? '' : 0],
+      ...(storey === null ? [] : [['storey', storey]]),
       ...linkParam,
     ])}`
     const response = await requester.fetchOrThrow(url)
@@ -197,6 +203,10 @@ export function createIfcClient(options = {}) {
     },
     tree() {
       return requester.requestJson(withLink(IFC_ENDPOINTS.tree))
+    },
+    /** 几何流进度（只读；不会触发三角化）。 */
+    geometryStatus() {
+      return requester.requestJson(withLink(IFC_ENDPOINTS.geometryStatus))
     },
     properties(id) {
       return requester.requestJson(withLink(IFC_ENDPOINTS.properties(id)))

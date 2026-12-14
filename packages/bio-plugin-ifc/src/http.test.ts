@@ -519,6 +519,85 @@ test('GET /api/ifc/geometry?normals=1：BIFC2 带法线段，长度与顶点一�
   }
 })
 
+test('GET /api/ifc/geometry?storey=：按楼层过滤分页，默认协议不受影响', async () => {
+  const service = createService()
+  try {
+    await openFixture(service)
+
+    // 夹具只有 Level 1（#22）里的一堵墙 #40。
+    const all = await binary(service, '/api/ifc/geometry', 'format=bifc1&offset=0&limit=64')
+    const allTotal = Number(all.headers['x-bio-ifc-total'])
+    assert.ok(allTotal >= 1)
+    assert.equal(all.headers['x-bio-ifc-storey'], undefined, '不传 storey 时响应头保持原样')
+
+    const matching = await binary(
+      service,
+      '/api/ifc/geometry',
+      'format=bifc1&storey=22&offset=0&limit=64',
+    )
+    assert.equal(matching.headers['x-bio-ifc-storey'], '22')
+    assert.equal(Number(matching.headers['x-bio-ifc-total']), allTotal)
+    const matchingDecoded = decodeContainer(matching.binary)
+    assert.equal(matchingDecoded.meta['storey'], '22')
+    assert.equal(matchingDecoded.chunks.length, allTotal)
+    assert.equal(matchingDecoded.chunks[0]?.meta['elementId'], '40')
+
+    // 其它楼层返回 0 个 chunk（分页窗口按过滤后的数量算，不是稀疏页）。
+    const other = await binary(
+      service,
+      '/api/ifc/geometry',
+      'format=bifc1&storey=23&offset=0&limit=64',
+    )
+    assert.equal(other.headers['x-bio-ifc-storey'], '23')
+    assert.equal(Number(other.headers['x-bio-ifc-total']), 0)
+    assert.equal(decodeContainer(other.binary).chunks.length, 0)
+
+    // storeyId 是别名；storey=none 只匹配无楼层构件（夹具里没有）。
+    const alias = await binary(
+      service,
+      '/api/ifc/geometry',
+      'format=bifc1&storeyId=22&offset=0&limit=64',
+    )
+    assert.equal(alias.headers['x-bio-ifc-storey'], '22')
+    assert.equal(Number(alias.headers['x-bio-ifc-total']), allTotal)
+    const none = await binary(
+      service,
+      '/api/ifc/geometry',
+      'format=bifc1&storey=none&offset=0&limit=64',
+    )
+    assert.equal(none.headers['x-bio-ifc-storey'], 'none')
+    assert.equal(decodeContainer(none.binary).chunks.length, 0)
+
+    // BIFC2 同样透传过滤值（元数据 + 响应头），客户端按楼层懒加载可直接用。
+    const v2 = await binary(
+      service,
+      '/api/ifc/geometry',
+      'merge=1&normals=0&storey=22&offset=0&limit=64',
+    )
+    const v2Decoded = decodeV2(v2.binary)
+    assert.equal(v2.headers['x-bio-ifc-storey'], '22')
+    assert.equal(v2Decoded.meta['storey'], '22')
+    assert.equal(Number(v2Decoded.meta['total']), allTotal)
+    assert.equal(v2Decoded.meta['storey'], '22')
+
+    // 参数校验：空值/冲突回 400，而不是静默当成全量。
+    assert.equal(
+      (await json(service, 'GET', '/api/ifc/geometry', { search: 'merge=1&storey=' })).status,
+      400,
+    )
+    assert.equal(
+      (
+        await json(service, 'GET', '/api/ifc/geometry', {
+          search: 'merge=1&storey=22&storeyId=23',
+        })
+      ).status,
+      400,
+    )
+  } finally {
+    service.close()
+  }
+})
+
 test('GET /api/ifc/geometry?merge=0：逐块布局也能解码，索引是块内局部索引', async () => {
   const service = createService()
   try {

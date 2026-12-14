@@ -10,7 +10,11 @@ import { test } from 'node:test'
 
 import { GeometryDecodeError } from './geometry-codec.js'
 import {
+  BOX_INDEX_COUNT,
+  BOX_TRIANGLES_PER_CHUNK,
+  BOX_VERTEX_COUNT,
   UNKNOWN_ELEMENT_INDEX,
+  buildBoxMergedPage,
   buildMergedPage,
   buildVisibleFaceMap,
   buildVisibleIndex,
@@ -108,4 +112,29 @@ test('楼层过滤：可见 chunk 选择 + 索引/面号同步收缩', () => {
   const none = selectVisibleChunks(merged.ranges, () => false)
   assert.equal(none.none, true)
   assert.equal(none.any, false)
+})
+
+test('三角预算降级：每个 chunk 的包围盒是 8 顶点 / 12 三角形，面号仍映射到构件', () => {
+  const merged = buildMergedPage(page())
+  const boxes = buildBoxMergedPage(merged)
+  assert.equal(boxes.ranges.length, 3)
+  assert.equal(boxes.positions.length, 3 * BOX_VERTEX_COUNT * 3)
+  assert.equal(boxes.indices.length, 3 * BOX_INDEX_COUNT)
+  assert.equal(boxes.faceElement.length, 3 * BOX_TRIANGLES_PER_CHUNK)
+  assert.equal(boxes.degraded, true)
+  // 每个源 chunk 一个盒：面号区间长度恒为 12，且仍按 elementId 回查。
+  for (const [index, range] of boxes.ranges.entries()) {
+    assert.equal(range.vertexCount, BOX_VERTEX_COUNT)
+    assert.equal(range.indexCount, BOX_INDEX_COUNT)
+    assert.equal(range.faceEnd - range.faceStart, BOX_TRIANGLES_PER_CHUNK)
+    assert.equal(elementIdAtFace(boxes, range.faceStart), range.elementId)
+    assert.equal(elementIdAtFace(boxes, range.faceEnd - 1), range.elementId)
+    assert.equal(index, boxes.ranges.indexOf(range))
+  }
+  // 盒子 8 个角仍落在原 chunk 的 AABB 内（第一个 chunk: [0,0,0]-[1,1,0]）。
+  const xs = []
+  for (let vertex = 0; vertex < BOX_VERTEX_COUNT; vertex += 1) {
+    xs.push(boxes.positions[vertex * 3])
+  }
+  assert.deepEqual([...new Set(xs)].sort(), [0, 1])
 })

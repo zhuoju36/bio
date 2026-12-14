@@ -66,6 +66,8 @@ export interface GeometryPageMeta {
   readonly chunks: readonly GeometryChunkMeta[]
   readonly stats?: IfcGeometryPage['stats']
   readonly diagnostics: IfcGeometryPage['diagnostics']
+  /** 按楼层过滤时的规范化值（`'none'` = 无楼层）；省略 = 全量。 */
+  readonly storey?: string
 }
 
 /** 编码结果：body + 少量放得进响应头的分页元数据。 */
@@ -109,7 +111,10 @@ export function partitionHeaders(
  * 复用/释放，直接引用会让"写响应"与"下一次三角化"竞争。M1 的一页最多几百
  * chunk，复制成本远小于一次 WASM 三角化。
  */
-export function encodeGeometryPage(page: IfcGeometryPage): EncodedGeometryPage {
+export function encodeGeometryPage(
+  page: IfcGeometryPage,
+  options: { readonly storey?: string } = {},
+): EncodedGeometryPage {
   const parts: Buffer[] = []
   const chunkMetas: GeometryChunkMeta[] = []
 
@@ -138,6 +143,7 @@ export function encodeGeometryPage(page: IfcGeometryPage): EncodedGeometryPage {
     chunks: chunkMetas,
     ...(page.stats === undefined ? {} : { stats: page.stats }),
     diagnostics: page.diagnostics,
+    ...(options.storey === undefined ? {} : { storey: storeyLabel(options.storey) }),
   }
   const metaBytes = Buffer.from(JSON.stringify(meta), 'utf8')
   const header = Buffer.alloc(IFC_GEOMETRY_HEADER_BYTES)
@@ -173,6 +179,7 @@ export function encodeGeometryPage(page: IfcGeometryPage): EncodedGeometryPage {
       'x-bio-ifc-elapsed-ms': String(page.elapsedMs),
       'x-bio-ifc-generated': page.generated ? 'true' : 'false',
       'x-bio-ifc-geometry-format': 'BIFC1',
+      ...(options.storey === undefined ? {} : { 'x-bio-ifc-storey': storeyLabel(options.storey) }),
       ...partitionHeaders(page.partitions),
     },
   }
@@ -253,6 +260,8 @@ export interface GeometryV2Meta {
   readonly merged: boolean
   readonly chunks: readonly GeometryV2ChunkMeta[]
   readonly stats?: IfcGeometryStats
+  /** 按楼层过滤时的规范化值（`'none'` = 无楼层）；省略 = 全量。 */
+  readonly storey?: string
 }
 
 /** 编码输入：一页 chunk + 是否完成 + 统计。 */
@@ -266,6 +275,8 @@ export interface GeometryV2Page {
   readonly elapsedMs?: number
   /** 分区进度/耗时快照（M3-L；单 Worker 时省略）。 */
   readonly partitions?: PartitionReport
+  /** 按楼层过滤时的规范化值：省略 = 全量，`''` = 无楼层，其它 = storeyId。 */
+  readonly storey?: string
 }
 
 export interface EncodedGeometryV2Page {
@@ -283,7 +294,7 @@ export interface EncodedGeometryV2Page {
  */
 export function encodeGeometryPageV2(
   page: GeometryV2Page,
-  options: { readonly normals: boolean; readonly merge: boolean },
+  options: { readonly normals: boolean; readonly merge: boolean; readonly storey?: string },
 ): EncodedGeometryV2Page {
   const hasNormals = options.normals
   const merged = options.merge
@@ -377,6 +388,7 @@ export function encodeGeometryPageV2(
     merged,
     chunks: chunkMetas,
     ...(page.stats === undefined ? {} : { stats: page.stats }),
+    ...(options.storey === undefined ? {} : { storey: storeyLabel(options.storey) }),
   }
   const metaBytes = Buffer.from(JSON.stringify(meta), 'utf8')
   const header = Buffer.alloc(IFC_GEOMETRY_HEADER_BYTES)
@@ -406,9 +418,15 @@ export function encodeGeometryPageV2(
       'x-bio-ifc-geometry-format': 'BIFC2',
       'x-bio-ifc-normals': hasNormals ? '1' : '0',
       'x-bio-ifc-merged': merged ? '1' : '0',
+      ...(options.storey === undefined ? {} : { 'x-bio-ifc-storey': storeyLabel(options.storey) }),
       ...partitionHeaders(page.partitions),
     },
   }
+}
+
+/** 过滤值 → 线上的稳定标签：`''`（无楼层）写成 `'none'`，其余原样。 */
+function storeyLabel(storey: string): string {
+  return storey === '' ? 'none' : storey
 }
 
 /** 只覆盖视图窗口的字节副本（用于写进合并 payload）。 */

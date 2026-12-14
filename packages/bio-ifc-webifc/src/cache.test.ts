@@ -193,6 +193,18 @@ test('缓存会话：summary/tree/elements/properties 由 manifest 供数，geom
         assert.deepEqual(right.color, left.color)
       }
 
+      // 按楼层过滤：只用 manifest 的 storeyId 元数据，命中楼层与全量逐块一致。
+      const byStorey = cached.geometryByStorey?.('22')
+      assert.ok(byStorey !== undefined)
+      assert.equal(byStorey.cached, original.length)
+      assert.equal(byStorey.chunks.length, original.length)
+      assert.deepEqual(
+        byStorey.chunks.map((chunk) => chunk.elementId),
+        original.map((chunk) => chunk.elementId),
+      )
+      assert.equal(cached.geometryByStorey?.('23')?.cached, 0)
+      assert.equal(cached.geometryByStorey?.('')?.cached, 0)
+
       // 分页：offset/limit 与契约同语义（越界给空页，不抛）。
       if (original.length > 1) {
         assert.equal(cached.geometry(1, 1).length, 1)

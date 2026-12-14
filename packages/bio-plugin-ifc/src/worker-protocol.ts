@@ -219,6 +219,13 @@ export type WorkerRequest =
       readonly normals: boolean
       /** true = 等后台流全部完成再回页（BIFC1 的旧语义）。 */
       readonly waitComplete: boolean
+      /**
+       * 按楼层过滤（M2 惰性拉取）：省略 = 全量；`''` = 只返回没有
+       * `storeyId` 的构件（客户端用 `storey=none`）；其它字符串 = 精确匹配
+       * `IfcElement.storeyId`。分页窗口落在**过滤后**的 chunk 序列上，`cached`
+       * 也按过滤后的数量算；`complete` 仍表示整个后台几何流是否结束。
+       */
+      readonly storey?: string
     }
   | { readonly id: number; readonly type: 'status' }
   /** 辅助 Worker 交付的一批 chunk（主线程转发，buffer 已 transfer）。 */

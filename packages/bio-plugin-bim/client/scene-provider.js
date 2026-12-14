@@ -9,6 +9,20 @@
  *   一个** `BufferGeometry` + `Mesh`。构件类型色写进 vertex color；索引区间
  *   用来做"面 → 构件"映射与楼层过滤（见 `geometry-page.js`）。
  *
+ * ## 为什么没有用 InstancedMesh（ADR-0058 §6 的评估结论）
+ *
+ * 解析器在 `bio-ifc-webifc/src/parser.ts` 的 `buildChunk()` 里已经把每个
+ * placement 的变换**烘焙进世界坐标顶点**，并且 chunk 契约不带局部几何 id /
+ * 实例矩阵（`IfcMeshChunk.matrix` 省略）。同一份柱/墙几何放在不同位置时
+ * positions 完全不同，按顶点去重几乎不会命中；硬做实例化需要改解析契约
+ * （输出局部几何 + placement 矩阵 + 几何哈希），还会让合并页的 face→构件
+ * 拾取、按楼层过滤与顶点色高亮各拆成 instanceId 维度。
+ *
+ * 当前替代方案已把 32k chunk 从 32k draw call 压到"**每 512 chunk 一页一个
+ * mesh**"（实测量级：63 页 = 63 draw call），再用三角预算把超限页降级为
+ * 包围盒；本文件的 `stats().drawCalls` 就是可断言的观测入口。实例化留待
+ * 解析层提供局部几何与 placement 后再评估，不在客户端强行重写。
+ *
  * ## 分帧入场景
  *
  * fetch 到达一页就 `setPages` 入队；真正建几何在下一帧的 pump 里做，
@@ -61,6 +75,7 @@ import {
   transformAabbByMatrix,
 } from './link-transform.js'
 import {
+  buildBoxMergedPage,
   buildMergedPage,
   buildVisibleFaceMap,
   buildVisibleIndex,
@@ -68,6 +83,10 @@ import {
   elementIdAtFace,
   selectVisibleChunks,
 } from './geometry-page.js'
+import {
+  DEFAULT_TRIANGLE_BUDGET,
+  normalizeTriangleBudget,
+} from './performance-policy.js'
 
 /** provider id：视口诊断/验收据此确认 BIM 内容确实注册进来了。 */
 export const BIM_SCENE_PROVIDER_ID = 'bio-plugin-bim.model'
@@ -86,6 +105,9 @@ const HIGHLIGHT_RGB = Object.freeze([1, 180 / 255, 84 / 255])
 
 /** 单帧建页预算（ms）；至少建 1 页，保证 8 ms 的页也不会永远排队。 */
 export const PAGE_BUILD_FRAME_BUDGET_MS = 8
+
+/** 默认三角预算（M2 大模型保护）；见 performance-policy.js。 */
+export { DEFAULT_TRIANGLE_BUDGET }
 
 function defaultScheduleFrame(callback) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -160,6 +182,10 @@ export function createBimSceneProvider(options = {}) {
 
   /** 共享材质：所有页共用一个，避免每页一份 material/一个 shader program。 */
   let material = null
+  /** 当前三角预算（可运行时调整）。 */
+  let triangleBudget = normalizeTriangleBudget(options.triangleBudget)
+  /** true = 当前页几何已降级为包围盒。 */
+  let degraded = false
   /** 当前空间索引（elementId → element，含 storeyId）。 */
   let indexRef = null
   /** v2 页记录。 */
@@ -169,9 +195,6 @@ export function createBimSceneProvider(options = {}) {
   /** mesh → { kind:'page'|'chunk', ... }，拾取时 O(1) 找到归属。 */
   let recordByMesh = new Map()
 
-  /** 已 enqueue 的 pages 数量（store 每次给的是同一个前缀 + 新页）。 */
-  let enqueuedPages = 0
-  let enqueuedFirst = null
   /** 待建页队列：fetch 已完成、几何尚未入场景。 */
   let pendingPages = []
   let pumpScheduled = false
@@ -218,12 +241,18 @@ export function createBimSceneProvider(options = {}) {
     chunkRecords = []
     recordByMesh = new Map()
     pendingPages = []
-    enqueuedPages = 0
-    enqueuedFirst = null
+    degraded = false
   }
 
   function resetModel() {
     disposeModelResources()
+    // 旧页几何与共享材质一起释放；下一次建页时 ensureMaterial 会重建。
+    // 材质只有一份，但重建模型/切换格式时释放它能保证显存/GPU program
+    // 引用不随历史模型累积。
+    if (material !== null) {
+      ownership?.release(material)
+      material = null
+    }
   }
 
   // ── 坐标对齐（M2） ───────────────────────────────────────────
@@ -533,25 +562,50 @@ export function createBimSceneProvider(options = {}) {
   /**
    * 用 store 的页数组增量更新模型。
    *
-   * `pages` 每次都是「旧页前缀 + 新页」的新数组（store 不变式）；前缀身份
-   * 或 index 变了才整体重建，否则只把新页入队，让 pump 分帧建几何。
+   * 页按**对象身份**对账（M2 惰性加载/LRU 需要从中间移除某一层的页）：
+   *  - 数组里不再出现的页：释放 geometry、从 group 移除（商店/链接切换）；
+   *  - 新出现的页：入队，由 pump 分帧建几何；
+   *  - 没变化的页：保留原有 mesh，不重建。
+   *
+   * 旧实现假设 pages 永远是「旧前缀 + 新页」，LRU 释放整层页时会误判为
+   * "前缀变了"而整体重建所有剩余页。按身份做集合对账对增量与删除都正确。
    */
   function setPages(pages, index) {
     if (group === null || disposed) return
     const list = Array.isArray(pages) ? pages : []
-    let reset = index !== indexRef
-    if (!reset && enqueuedPages > 0) {
-      reset = list.length < enqueuedPages || list[0] !== enqueuedFirst
-    }
-    if (reset) {
+    if (index !== indexRef) {
       resetModel()
       indexRef = index ?? null
     }
-    for (let offset = enqueuedPages; offset < list.length; offset += 1) {
-      pendingPages.push(list[offset])
+    const incoming = new Set(list)
+    // 1) 移除不再存在的页（释放 GPU 资源）。
+    for (let position = pageRecords.length - 1; position >= 0; position -= 1) {
+      const record = pageRecords[position]
+      if (incoming.has(record.sourcePage)) continue
+      if (ownership !== null) ownership.release(record.geometry)
+      if (group !== null) group.remove(record.mesh)
+      recordByMesh.delete(record.mesh)
+      pageRecords.splice(position, 1)
     }
-    enqueuedPages = list.length
-    enqueuedFirst = list[0] ?? null
+    // 2) 待建队列同样只保留仍在 incoming 里的页。
+    pendingPages = pendingPages.filter((page) => incoming.has(page))
+    // 3) 新页入队（已在场景或队列里的对象不重复建）。
+    const represented = new Set()
+    for (const record of pageRecords) represented.add(record.sourcePage)
+    for (const page of pendingPages) represented.add(page)
+    for (const page of list) {
+      if (represented.has(page)) continue
+      represented.add(page)
+      pendingPages.push(page)
+    }
+    // 删除页后预算可能重新满足，恢复完整三角形几何（若之前降级过）。
+    reconcileBudget()
+    // 所有几何都被释放（例如隐藏全部楼层）时连共享材质一起还回去；下次
+    // 建页会重建，避免"画面空了但材质还占着 GPU 资源"。
+    if (pageRecords.length === 0 && chunkRecords.length === 0 && material !== null) {
+      ownership?.release(material)
+      material = null
+    }
     applyView(getView(), indexRef)
     requestPump()
   }
@@ -592,9 +646,9 @@ export function createBimSceneProvider(options = {}) {
     if (pendingPages.length > 0) requestPump()
   }
 
-  function buildPage(page) {
-    if (page === null || page === undefined) return
-    const merged = buildMergedPage(page)
+  /** 页几何的共享构建：顶点色、面号映射、chunk 包围盒、ownership 登记。 */
+  let geometrySerial = 0
+  function makePageGeometry(merged) {
     const vertexCount = merged.positions.length / 3
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.BufferAttribute(merged.positions, 3))
@@ -621,7 +675,68 @@ export function createBimSceneProvider(options = {}) {
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
     geometry.computeBoundingBox()
     geometry.computeBoundingSphere()
-    ownership?.add(geometry, `bim:page:${pageRecords.length}:geometry`)
+    ownership?.add(geometry, `bim:page:${geometrySerial}:geometry`)
+    geometrySerial += 1
+    return {
+      geometry,
+      baseColors,
+      colorAttribute: geometry.getAttribute('color'),
+      elementRanges,
+      chunkBoxes: merged.ranges.map((range) =>
+        chunkBounds(merged.positions, range.vertexStart, range.vertexCount),
+      ),
+    }
+  }
+
+  /** 把一个页记录切换到完整三角形或包围盒表示（不换 mesh，换 geometry）。 */
+  function rebuildRecord(record, boxes) {
+    const merged = boxes ? buildBoxMergedPage(record.sourceMerged, record.sourceChunkBoxes) : record.sourceMerged
+    const built = makePageGeometry(merged)
+    if (ownership !== null) ownership.release(record.geometry)
+    record.mesh.geometry = built.geometry
+    record.merged = merged
+    record.geometry = built.geometry
+    record.fullIndexAttribute = built.geometry.getIndex()
+    record.chunkBoxes = merged === record.sourceMerged ? record.sourceChunkBoxes : built.chunkBoxes
+    record.viewKey = null
+    record.indexMode = 'full'
+    record.pickTarget = merged
+    record.baseColors = built.baseColors
+    record.colorAttribute = built.colorAttribute
+    record.elementRanges = built.elementRanges
+    record.highlightedIds = new Set()
+    record.renderDegraded = boxes
+  }
+
+  /**
+   * 三角预算对账：当前驻留页的**源三角形**总数超过预算时，全部页降级为
+   * 包围盒；页被 LRU 移除后低于预算则恢复完整几何。`degraded` 始终反映
+   * 当前页记录的真实表示，不会把包围盒伪装成完整三角形。
+   */
+  function reconcileBudget() {
+    let totalSource = 0
+    for (const record of pageRecords) totalSource += record.sourceTriangles
+    const wanted = totalSource > triangleBudget
+    degraded = wanted
+    for (const record of pageRecords) {
+      if (record.renderDegraded === wanted) continue
+      rebuildRecord(record, wanted)
+    }
+  }
+
+  function buildPage(page) {
+    if (page === null || page === undefined) return
+    const sourceMerged = buildMergedPage(page)
+    const sourceTriangles = sourceMerged.indices.length / 3
+    const sourceChunkBoxes = sourceMerged.ranges.map((range) =>
+      chunkBounds(sourceMerged.positions, range.vertexStart, range.vertexCount),
+    )
+    let currentSource = 0
+    for (const existing of pageRecords) currentSource += existing.sourceTriangles
+    const boxes = degraded || currentSource + sourceTriangles > triangleBudget
+    const merged = boxes ? buildBoxMergedPage(sourceMerged, sourceChunkBoxes) : sourceMerged
+    const built = makePageGeometry(merged)
+    const geometry = built.geometry
 
     const mesh = new THREE.Mesh(geometry, ensureMaterial())
     mesh.name = `BIM 页 #${pageRecords.length}`
@@ -630,25 +745,32 @@ export function createBimSceneProvider(options = {}) {
 
     const record = {
       kind: 'page',
+      /** store 的页对象身份：用于 setPages 增量对账 / LRU 移除。 */
+      sourcePage: page,
+      /** 完整三角形页（预算恢复时重建用）。 */
+      sourceMerged,
+      sourceChunkBoxes,
+      sourceTriangles,
+      renderDegraded: boxes,
       mesh,
       geometry,
       merged,
-      fullIndexAttribute: geometry.getIndex(),
-      chunkBoxes: merged.ranges.map((range) =>
-        chunkBounds(merged.positions, range.vertexStart, range.vertexCount),
-      ),
+      fullIndexAttribute: built.geometry.getIndex(),
+      chunkBoxes: built.chunkBoxes,
       viewKey: null,
       indexMode: 'full',
       // 拾取用面号映射：整页模式直接引用 merged，过滤后替换为收缩版。
       pickTarget: merged,
-      baseColors,
-      colorAttribute: geometry.getAttribute('color'),
-      elementRanges,
+      baseColors: built.baseColors,
+      colorAttribute: built.colorAttribute,
+      elementRanges: built.elementRanges,
       /** 当前已涂高亮的构件 id；用集合差量避免整页重写。 */
       highlightedIds: new Set(),
     }
     pageRecords.push(record)
     recordByMesh.set(mesh, record)
+    // 这页可能把总三角形推过预算；也可能之前已降级而本页源数据很小。
+    reconcileBudget()
   }
 
   // ── 可见性 / 高亮 / 拾取 ────────────────────────────────────
@@ -1087,18 +1209,55 @@ export function createBimSceneProvider(options = {}) {
     const elements = new Set()
     let meshes = 0
     let triangles = 0
+    let sourceTriangles = 0
     for (const record of pageRecords) {
       meshes += 1
       triangles += record.merged.indices.length / 3
+      sourceTriangles += record.sourceTriangles
       for (const range of record.merged.ranges) elements.add(range.elementId)
     }
     for (const record of chunkRecords) {
       meshes += 1
       const index = record.geometry?.getIndex?.()
-      triangles += index === undefined || index === null ? 0 : index.count / 3
+      const count = index === undefined || index === null ? 0 : index.count / 3
+      triangles += count
+      sourceTriangles += count
       elements.add(record.elementId)
     }
-    return { meshes, triangles, elements: elements.size }
+    return {
+      meshes,
+      // 实际渲染的三角形数（降级后是包围盒的 12 三角形/chunk）。
+      triangles,
+      elements: elements.size,
+      pages: pageRecords.length,
+      chunks: chunkRecords.length,
+      // 每个 mesh 一次 draw call（合并页架构下的近似值，测试/状态条用）。
+      drawCalls: meshes,
+      // 源几何三角形总数（降级前）；超出 budget 时页面会展示为包围盒。
+      sourceTriangles,
+      degraded,
+      budget: triangleBudget,
+    }
+  }
+
+  /**
+   * 运行时调整三角预算（M2 可配置项）。非法值返回 false 并保持原预算。
+   * 预算变化会立即对账：超限降级为包围盒，回到预算内恢复完整三角形。
+   */
+  function setTriangleBudget(value) {
+    const number = Number(value)
+    if (!Number.isFinite(number) || number < 1) return false
+    const next = Math.floor(number)
+    if (next === triangleBudget) return true
+    triangleBudget = next
+    if (group === null || disposed) return true
+    reconcileBudget()
+    applyView(getView(), indexRef)
+    applyHighlight(selectedIds)
+    group.updateMatrixWorld(true)
+    requestRender?.()
+    onUpdate?.()
+    return true
   }
 
   function build(context) {
@@ -1132,6 +1291,7 @@ export function createBimSceneProvider(options = {}) {
     requestRender = null
     indexRef = null
     material = null
+    degraded = false
     transformMatrix.identity()
     transformKey = transformMatrix.elements.join(',')
   }
@@ -1152,6 +1312,9 @@ export function createBimSceneProvider(options = {}) {
     // 链接坐标对齐（M2）：作用在 group 上，不烘焙顶点
     setTransform,
     getTransform: () => [...transformMatrix.elements],
+    // 三角预算（M2）：超限降级为包围盒，并在 stats() 里如实报告
+    setTriangleBudget,
+    getTriangleBudget: () => triangleBudget,
     // PickProvider（与 scene provider 同 id，宿主分开登记）
     pickables,
     resolve,

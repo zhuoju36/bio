@@ -445,6 +445,28 @@ export class CachedIfcSession implements IfcSession {
     return this.#readChunks(start, end)
   }
 
+  /**
+   * 按楼层过滤分页：只在 manifest 里查 `storeyId` 元数据，再只读命中楼层的
+   * `.bin` 区间。这样按楼层惰性拉取不会因为过滤扫描把整份缓存读进内存。
+   */
+  geometryByStorey(
+    storey: string,
+    offset?: number,
+    limit?: number,
+  ): { readonly chunks: readonly IfcMeshChunk[]; readonly cached: number } {
+    this.#assertOpen()
+    const chunks = this.#manifest.geometry.chunks
+    const matched: number[] = []
+    for (let index = 0; index < chunks.length; index += 1) {
+      if ((chunks[index]?.storeyId ?? '') === storey) matched.push(index)
+    }
+    const { start, end } = pageRange(matched.length, offset, limit)
+    return {
+      chunks: this.#readChunkIndexes(matched.slice(start, end)),
+      cached: matched.length,
+    }
+  }
+
   async *streamGeometry(): AsyncIterable<IfcMeshChunk> {
     this.#assertOpen()
     if (this.#streamStarted) {
@@ -552,6 +574,27 @@ export class CachedIfcSession implements IfcSession {
       built.push(chunk)
     }
     return built
+  }
+
+  /**
+   * 按一组全局 chunk 序号读数据，把连续序号合并成一次 `readSync`。
+   * `#readChunks` 只能读连续区间，因此先分组再按组合并结果；不会把命中
+   * 楼层之间的其它楼层 chunk 读进内存。
+   */
+  #readChunkIndexes(indexes: readonly number[]): readonly IfcMeshChunk[] {
+    const result: IfcMeshChunk[] = []
+    let cursor = 0
+    while (cursor < indexes.length) {
+      const start = indexes[cursor] ?? 0
+      let end = start + 1
+      while (cursor + 1 < indexes.length && indexes[cursor + 1] === end) {
+        end += 1
+        cursor += 1
+      }
+      result.push(...this.#readChunks(start, end))
+      cursor += 1
+    }
+    return result
   }
 
   #file(): number {
