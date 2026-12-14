@@ -1575,3 +1575,74 @@ test('importDxf：upload 来源发 {source:{kind:upload}} 且保留 delta 头', 
   })
   assert.equal(calls[0].headers['x-geo-delta'], undefined)
 })
+
+/* ─────────────────────────── M1：导出目标（sink） ─────────────────────────── */
+
+test('export3dm(sink)：请求体带 {sink}，服务端写盘后回 savedPath（没有可下载字节）', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.export3dm]: () =>
+      response(200, {
+        ok: true,
+        filename: 'model.3dm',
+        savedPath: '/tmp/roots/out/model.3dm',
+        bytes: 128,
+        warnings: [],
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.export3dm({ kind: 'path', path: '/tmp/roots/out/model.3dm' })
+  assert.equal(result.ok, true)
+  assert.equal(result.saved, true)
+  assert.equal(result.savedPath, '/tmp/roots/out/model.3dm')
+  assert.equal(result.filename, 'model.3dm')
+  assert.equal(result.bytesBase64, undefined, '路径态没有可下载字节')
+  assert.deepEqual(calls[1].body, { sink: { kind: 'path', path: '/tmp/roots/out/model.3dm' } })
+  assert.equal(session.getState().objectCount, 1, '导出不改文档')
+})
+
+test('exportDxf(sink)：请求体带 {sink}，服务端写盘后回 savedPath；下载态仍是空体 {}', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: twoLayerDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.exportDxf]: ({ body }) =>
+      body?.sink?.kind === 'path'
+        ? response(200, {
+            ok: true,
+            format: 'dxf',
+            filename: 'model.dxf',
+            savedPath: '/tmp/roots/out/model.dxf',
+            bytes: 64,
+            stats: { entities: 2 },
+            skipped: [],
+            notes: [],
+            layers: [],
+          })
+        : response(200, {
+            ok: true,
+            format: 'dxf',
+            filename: 'model.dxf',
+            bytesBase64: 'RFhG',
+            bytes: 64,
+            stats: { entities: 2 },
+            skipped: [],
+            notes: [],
+            layers: [],
+          }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.exportDxf({ kind: 'path', path: '/tmp/roots/out/model.dxf' })
+  assert.equal(result.ok, true)
+  assert.equal(result.saved, true)
+  assert.equal(result.savedPath, '/tmp/roots/out/model.dxf')
+  assert.deepEqual(calls[1].body, { sink: { kind: 'path', path: '/tmp/roots/out/model.dxf' } })
+
+  // 下载态：没有 sink 时保持既有空请求体（服务端两个版本都认识）。
+  const plain = await session.exportDxf()
+  assert.equal(plain.ok, true)
+  assert.equal(plain.saved, undefined)
+  assert.deepEqual(calls[2].body, {})
+})

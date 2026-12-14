@@ -13,12 +13,15 @@ import {
   DEFAULT_MAX_UPLOAD_BYTES,
   FILE_IO_ENDPOINT,
   createCapabilitiesCache,
+  createFileSaver,
   formatBytes,
   formatCapabilitiesHint,
   normalizeCapabilities,
   readSourceAsBase64,
   requiresPathPrompt,
+  saveTargetOf,
   sourceDisplayName,
+  toSinkPayload,
   toSourcePayload,
 } from '../public/file-io-client.js'
 
@@ -210,4 +213,171 @@ test('createCapabilitiesCache：fetch 抛错包装成可读错误；无 fetch �
   } finally {
     globalThis.fetch = original
   }
+})
+
+/* ─────────────────────────── M1：保存目标 ─────────────────────────── */
+
+const LOCAL_CAPS = {
+  upload: true,
+  localFiles: true,
+  serverFiles: false,
+  maxUploadBytes: 1024,
+  roots: ['/tmp/roots'],
+}
+
+interface DownloadOptions {
+  name: string
+  bytes: Uint8Array
+  mime?: string
+}
+
+function downloadRecorder() {
+  const calls: DownloadOptions[] = []
+  return {
+    calls,
+    download(options: DownloadOptions) {
+      calls.push(options)
+    },
+  }
+}
+
+test('createFileSaver：localFiles + 原生壳 → 返回 {kind:path}，客户端不写盘', async () => {
+  const downloader = downloadRecorder()
+  const saved: unknown[] = []
+  const saver = createFileSaver({
+    capabilities: LOCAL_CAPS,
+    download: downloader.download,
+    hostDialog: async (options) => {
+      saved.push(options)
+      return { path: ' /tmp/roots/out/model.csv ' }
+    },
+    pathPrompt: async () => {
+      throw new Error('有原生壳时不应走宿主路径输入框')
+    },
+  })
+  const result = await saver.save({
+    name: 'model.csv',
+    bytes: new Uint8Array([1, 2, 3]),
+    mime: 'text/csv',
+    allowPath: true,
+  })
+  assert.deepEqual(result, { kind: 'path', path: '/tmp/roots/out/model.csv', name: 'model.csv' })
+  assert.deepEqual(saved, [{ suggestedName: 'model.csv', mime: 'text/csv', capabilities: LOCAL_CAPS }])
+  assert.equal(downloader.calls.length, 0, '路径分支不写盘、不下载')
+})
+
+test('createFileSaver：原生壳返回 {kind:download} → 有 bytes 就下载', async () => {
+  const downloader = downloadRecorder()
+  const saver = createFileSaver({
+    capabilities: LOCAL_CAPS,
+    download: downloader.download,
+    hostDialog: async () => ({ kind: 'download' }),
+  })
+  const result = await saver.save({
+    name: 'model.csv',
+    bytes: new Uint8Array([9, 9]),
+    mime: 'text/csv',
+    allowPath: true,
+  })
+  assert.deepEqual(result, { kind: 'download', name: 'model.csv', wrote: true })
+  assert.equal(downloader.calls.length, 1)
+  const first = downloader.calls[0]
+  if (first === undefined) assert.fail('应当触发一次下载')
+  assert.equal(first.name, 'model.csv')
+  assert.deepEqual([...first.bytes], [9, 9])
+})
+
+test('createFileSaver：取消（对话框 null）→ null，既不下载也不写盘', async () => {
+  const downloader = downloadRecorder()
+  const saver = createFileSaver({
+    capabilities: LOCAL_CAPS,
+    download: downloader.download,
+    hostDialog: async () => null,
+  })
+  const result = await saver.save({ name: 'a.csv', bytes: new Uint8Array([1]), allowPath: true })
+  assert.equal(result, null)
+  assert.equal(downloader.calls.length, 0)
+})
+
+test('createFileSaver：没有原生壳 → 宿主路径输入框（pathPrompt）；没有对话框 → 退回下载', async () => {
+  const prompted: Array<Record<string, unknown>> = []
+  const saver = createFileSaver({
+    capabilities: LOCAL_CAPS,
+    download: () => {},
+    pathPrompt: async (options) => {
+      prompted.push(options)
+      return { kind: 'path', path: '/tmp/roots/x.dxf' }
+    },
+  })
+  const picked = await saver.save({ name: 'x.dxf', allowPath: true })
+  assert.deepEqual(picked, { kind: 'path', path: '/tmp/roots/x.dxf', name: 'x.dxf' })
+  assert.equal(prompted.length, 1)
+  const promptedFirst = prompted[0]
+  if (promptedFirst === undefined) assert.fail('应当弹一次路径输入框')
+  assert.equal(promptedFirst.suggestedName, 'x.dxf')
+
+  // 连路径输入框都没有（旧宿主）：明确退回下载，不假装写过盘。
+  const legacy = createFileSaver({ capabilities: LOCAL_CAPS })
+  const outcome = await legacy.save({ name: 'm.csv', allowPath: true })
+  assert.deepEqual(outcome, {
+    kind: 'download',
+    name: 'm.csv',
+    wrote: false,
+    reason: 'no-path-dialog',
+  })
+})
+
+test('createFileSaver：allowPath=false 或 localFiles=false → 直接下载', async () => {
+  const calls: DownloadOptions[] = []
+  const downloader = { download: (options: DownloadOptions) => calls.push(options) }
+  const saver = createFileSaver({ capabilities: LOCAL_CAPS, download: downloader.download })
+  const noPath = await saver.save({ name: 'm.csv', bytes: new Uint8Array([7]) })
+  assert.deepEqual(noPath, { kind: 'download', name: 'm.csv', wrote: true })
+
+  const webCaps = { ...LOCAL_CAPS, localFiles: false }
+  const web = createFileSaver({
+    capabilities: webCaps,
+    download: downloader.download,
+    hostDialog: async () => {
+      throw new Error('localFiles=false 时不应弹保存对话框')
+    },
+  })
+  const downloaded = await web.save({ name: 'm.csv', bytes: new Uint8Array([8]), allowPath: true })
+  assert.deepEqual(downloaded, { kind: 'download', name: 'm.csv', wrote: true })
+  assert.equal(calls.length, 2)
+})
+
+test('createFileSaver：capabilities 可以是异步函数（宿主每次现读缓存）', async () => {
+  let calls = 0
+  const saver = createFileSaver({
+    capabilities: async () => {
+      calls += 1
+      return LOCAL_CAPS
+    },
+    hostDialog: async () => ({ kind: 'path', path: '/tmp/roots/a.csv' }),
+  })
+  const result = await saver.save({ name: 'a.csv', allowPath: true })
+  if (result === null) assert.fail('应当返回路径目标')
+  assert.equal(result.kind, 'path')
+  assert.equal(calls, 1)
+})
+
+test('saveTargetOf：兼容原生壳 {path} 与统一 {kind:path}/{kind:download}', () => {
+  assert.deepEqual(saveTargetOf({ path: ' /tmp/a ' }), { kind: 'path', path: '/tmp/a' })
+  assert.deepEqual(saveTargetOf({ kind: 'path', path: '/tmp/b' }), { kind: 'path', path: '/tmp/b' })
+  assert.deepEqual(saveTargetOf({ kind: 'download' }), { kind: 'download' })
+  assert.equal(saveTargetOf(null), null)
+  assert.equal(saveTargetOf({ path: '' }), null)
+  assert.equal(saveTargetOf({ kind: 'other' }), null)
+})
+
+test('toSinkPayload：路径 / 下载 / 取消 → 线上 sink 载荷', () => {
+  assert.deepEqual(toSinkPayload({ kind: 'path', path: ' /tmp/a.csv ' }), {
+    kind: 'path',
+    path: '/tmp/a.csv',
+  })
+  assert.deepEqual(toSinkPayload({ kind: 'download' }), { kind: 'download' })
+  assert.equal(toSinkPayload(null), null)
+  assert.equal(toSinkPayload({ kind: 'path', path: ' ' }), null)
+  assert.equal(toSinkPayload({ kind: 'other' }), null)
 })

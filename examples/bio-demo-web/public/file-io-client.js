@@ -245,3 +245,130 @@ export function createCapabilitiesCache(options = {}) {
     },
   }
 }
+
+/**
+ * 保存目标（M1）：`download` 由客户端触发 Blob 下载；`path` 只把路径交回
+ * 调用方（由调用方把 `{sink:{kind:'path',path}}` 传给服务端，**客户端不写盘**）。
+ *
+ * @typedef {{ kind: 'path', path: string, name?: string } | { kind: 'download', name: string, wrote: boolean, reason?: string }} SaveOutcome
+ */
+
+/**
+ * 原生壳 / 宿主保存对话框的返回值 → 保存目标（`null` = 取消 / 形状不认识）。
+ *
+ * 兼容两种契约：原生壳的 `{ path }`（无 `kind`）与统一形状
+ * `{ kind:'path', path }`；`{ kind:'download' }` 表示用户选择下载。
+ */
+export function saveTargetOf(value) {
+  if (value === null || typeof value !== 'object') return null
+  if (value.kind === 'download') return { kind: 'download' }
+  if (value.kind === 'path' || typeof value.path === 'string') {
+    if (typeof value.path !== 'string' || value.path.trim() === '') return null
+    return { kind: 'path', path: value.path.trim() }
+  }
+  return null
+}
+
+/**
+ * 保存目标的线上 `<sink>` 载荷；`download` / 取消返回 `null`。
+ *
+ * 服务端 `writeFileSink` 只接受 `{kind:'path',path}` / `{kind:'download'}`；
+ * 这个函数是客户端唯一构造 `sink` 的地方，避免各插件拼出不同形状。
+ */
+export function toSinkPayload(target) {
+  if (target === null || typeof target !== 'object') return null
+  if (target.kind === 'path') {
+    if (typeof target.path !== 'string' || target.path.trim() === '') return null
+    return { kind: 'path', path: target.path.trim() }
+  }
+  if (target.kind === 'download') return { kind: 'download' }
+  return null
+}
+
+function bytesOf(value) {
+  if (value instanceof Uint8Array) return value
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  return undefined
+}
+
+/**
+ * 保存目标选择器（M1）：`api.fileIO.save` 的纯逻辑部分。
+ *
+ * 顺序（与 `pick` 的回落策略对称）：
+ *
+ *  1. `allowPath !== true` 或服务端 `localFiles !== true` → 直接下载；
+ *  2. `hostDialog`（桌面壳 `window.__BIO_HOST__.fileDialog.save`）存在 → 原生
+ *     对话框优先，取消即取消；
+ *  3. 没有原生壳 → `pathPrompt`（宿主路径输入框 + 下载退路）；
+ *  4. 连路径输入框都没有（旧宿主）→ 退回下载，`reason:'no-path-dialog'`。
+ *
+ * `bytes` 给了就在下载分支**立即写**（Blob + `<a download>`）；没给则只返回
+ * `{kind:'download'}`，由调用方取到服务端导出的字节后再下载（导出端点的
+ * `sink` 必须在请求前决定，所以这一步不能依赖字节）。
+ *
+ * @param {{
+ *   capabilities?: object | (() => object | Promise<object>),
+ *   download?: (options: { name: string, bytes: Uint8Array, mime?: string }) => void,
+ *   hostDialog?: (options: { suggestedName: string, mime: string }) => Promise<unknown>,
+ *   pathPrompt?: (options: { suggestedName: string, mime: string, capabilities: object }) => Promise<unknown>,
+ * }} [options]
+ */
+export function createFileSaver(options = {}) {
+  const opts = options !== null && typeof options === 'object' ? options : {}
+
+  async function readCapabilities() {
+    const value = typeof opts.capabilities === 'function' ? await opts.capabilities() : opts.capabilities
+    return normalizeCapabilities(value)
+  }
+
+  function downloadNow(name, bytes, mime) {
+    const resolved = bytesOf(bytes)
+    if (resolved === undefined) throw new Error('下载需要字节：请传入 Uint8Array / ArrayBuffer。')
+    if (typeof opts.download !== 'function') throw new Error('当前环境没有下载实现。')
+    opts.download({ name, bytes: resolved, mime: typeof mime === 'string' ? mime : '' })
+  }
+
+  return {
+    /**
+     * @param {{
+     *   name?: string,
+     *   bytes?: Uint8Array | ArrayBuffer,
+     *   mime?: string,
+     *   allowPath?: boolean,
+     * }} [request]
+     * @returns {Promise<SaveOutcome | null>} `null` = 用户取消
+     */
+    async save(request = {}) {
+      const input = request !== null && typeof request === 'object' ? request : {}
+      const name =
+        typeof input.name === 'string' && input.name.trim() !== '' ? input.name.trim() : 'export.bin'
+      const mime = typeof input.mime === 'string' ? input.mime : ''
+      const bytes = bytesOf(input.bytes)
+      const capabilities = await readCapabilities()
+      const wantsPath = input.allowPath === true && capabilities.localFiles === true
+
+      if (!wantsPath) {
+        if (bytes !== undefined) downloadNow(name, bytes, mime)
+        return { kind: 'download', name, wrote: bytes !== undefined }
+      }
+
+      for (const dialog of [opts.hostDialog, opts.pathPrompt]) {
+        if (typeof dialog !== 'function') continue
+        const picked = await dialog({ suggestedName: name, mime, capabilities })
+        // `undefined` = 这个对话框在当前宿主里不存在（例如没有原生壳），继续下一层。
+        if (picked === undefined) continue
+        // `null` = 用户取消：不下载、不写盘。
+        if (picked === null) return null
+        const target = saveTargetOf(picked)
+        if (target === null) return null
+        if (target.kind === 'path') return { kind: 'path', path: target.path, name }
+        if (bytes !== undefined) downloadNow(name, bytes, mime)
+        return { kind: 'download', name, wrote: bytes !== undefined }
+      }
+
+      // 旧宿主没有保存对话框：明确退回下载（不假装写过盘）。
+      if (bytes !== undefined) downloadNow(name, bytes, mime)
+      return { kind: 'download', name, wrote: bytes !== undefined, reason: 'no-path-dialog' }
+    },
+  }
+}

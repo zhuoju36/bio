@@ -16,7 +16,16 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -26,7 +35,10 @@ import {
   base64JsonBodyLimit,
   readFileSource,
   resolveFileCapabilities,
+  resolveFileSink,
+  resolveFileSinkQuery,
   resolveFileSourceRequest,
+  writeFileSink,
 } from './file-source.ts'
 import type { FileCapabilities } from './file-source.ts'
 
@@ -361,4 +373,280 @@ test('resolveFileSourceRequest：上传来源同样折叠（options 原样保留
   if (resolved.ok !== true) return
   assert.equal(resolved.payload['bytesBase64'], base64)
   assert.deepEqual(resolved.payload['options'], { unitScale: 0.001 })
+})
+
+/* ─────────────────────────── 统一写入（M1） ─────────────────────────── */
+
+const UTF8 = new TextEncoder()
+
+/** 写目标：`<root>/out/name`；`out` 目录由调用方按需建。 */
+function sinkPathFor(root: string, name = 'model.csv'): string {
+  return join(root, 'out', name)
+}
+
+function makeOutDir(root: string): string {
+  const out = join(root, 'out')
+  mkdirSync(out, { recursive: true })
+  return out
+}
+
+test('writeFileSink：download 不写盘，只回字节数', async (t) => {
+  const root = tempDir(t)
+  const bytes = UTF8.encode('0\nSECTION\n')
+  const written = await writeFileSink({ kind: 'download' }, bytes, {
+    capabilities: capabilities([root]),
+  })
+  assert.deepEqual(written, { ok: true, kind: 'download', bytes: bytes.byteLength })
+  assert.deepEqual(readdirSync(root), [], 'download 分支不落任何文件')
+})
+
+test('writeFileSink：path 写盘内容与传入字节逐字节一致，savedPath 是真实父目录 + 文件名', async (t) => {
+  const root = tempDir(t)
+  makeOutDir(root)
+  const target = sinkPathFor(root)
+  const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62, 0x0a])
+  const written = await writeFileSink({ kind: 'path', path: target }, bytes, {
+    capabilities: capabilities([root]),
+  })
+  assert.equal(written.ok, true)
+  if (written.ok !== true) return
+  assert.equal(written.kind, 'path')
+  assert.equal(written.savedPath, target)
+  assert.equal(written.bytes, bytes.byteLength)
+  assert.equal(written.overwrote, undefined)
+  assert.deepEqual([...readFileSync(target)], [...bytes])
+})
+
+test('writeFileSink：覆盖口径 = 允许覆盖 + overwrote/warning；overwrite:false 拒绝且原文不动', async (t) => {
+  const root = tempDir(t)
+  const out = makeOutDir(root)
+  const target = join(out, 'model.csv')
+  writeFileSync(target, 'old')
+
+  const replaced = await writeFileSink({ kind: 'path', path: target }, UTF8.encode('new'), {
+    capabilities: capabilities([root]),
+  })
+  assert.equal(replaced.ok, true)
+  if (replaced.ok !== true) return
+  assert.equal(replaced.overwrote, true)
+  assert.match(replaced.warning ?? '', /已存在/u)
+  assert.equal(readFileSync(target, 'utf8'), 'new')
+
+  const refused = await writeFileSink(
+    { kind: 'path', path: target, overwrite: false },
+    UTF8.encode('nope'),
+    { capabilities: capabilities([root]) },
+  )
+  assert.equal(refused.ok, false)
+  assert.equal(errorOf(refused).code, 'file-sink-invalid')
+  assert.equal(errorOf(refused).status, 400)
+  assert.equal(readFileSync(target, 'utf8'), 'new', 'overwrite:false 不覆盖原文')
+})
+
+test('writeFileSink：localFiles=false → 403 local-files-unavailable；越界 → 403 file-path-outside-roots', async (t) => {
+  const root = tempDir(t)
+  makeOutDir(root)
+  const target = sinkPathFor(root)
+
+  const disabled = await writeFileSink({ kind: 'path', path: target }, UTF8.encode('x'), {
+    capabilities: capabilities([]),
+  })
+  assert.equal(errorOf(disabled).code, 'local-files-unavailable')
+  assert.equal(errorOf(disabled).status, 403)
+
+  const outside = await writeFileSink(
+    { kind: 'path', path: join(tempDir(t, 'bio-file-sink-other-'), 'x.csv') },
+    UTF8.encode('x'),
+    { capabilities: capabilities([root]) },
+  )
+  assert.equal(errorOf(outside).code, 'file-path-outside-roots')
+  assert.equal(errorOf(outside).status, 403)
+
+  // 同前缀兄弟目录不能被根命中。
+  const siblingRoot = `${root}-evil`
+  mkdirSync(siblingRoot, { recursive: true })
+  t.after(() => rmSync(siblingRoot, { recursive: true, force: true }))
+  const sibling = await writeFileSink(
+    { kind: 'path', path: join(siblingRoot, 'x.csv') },
+    UTF8.encode('x'),
+    { capabilities: capabilities([root]) },
+  )
+  assert.equal(errorOf(sibling).code, 'file-path-outside-roots')
+})
+
+test('writeFileSink：`..` / 相对路径 / NUL / 目录 / 父目录不存在 的稳定错误码', async (t) => {
+  const root = tempDir(t)
+  makeOutDir(root)
+  const caps = capabilities([root])
+
+  const dotdot = await writeFileSink(
+    // 手拼而不是 `path.join`：join 会把 `..` 规范化掉，测不到"拒绝 .. 写法"。
+    { kind: 'path', path: `${root}/out/../x.csv` },
+    UTF8.encode('x'),
+    { capabilities: caps },
+  )
+  assert.equal(errorOf(dotdot).code, 'file-path-outside-roots')
+  assert.equal(errorOf(dotdot).status, 403)
+
+  const relative = await writeFileSink({ kind: 'path', path: 'out/x.csv' }, UTF8.encode('x'), {
+    capabilities: caps,
+  })
+  assert.equal(errorOf(relative).code, 'file-path-outside-roots')
+  assert.equal(errorOf(relative).status, 403)
+
+  const nul = await writeFileSink(
+    { kind: 'path', path: join(root, 'out', 'x\u0000.csv') },
+    UTF8.encode('x'),
+    { capabilities: caps },
+  )
+  assert.equal(errorOf(nul).code, 'file-sink-invalid')
+  assert.equal(errorOf(nul).status, 400)
+
+  const dir = await writeFileSink({ kind: 'path', path: join(root, 'out') }, UTF8.encode('x'), {
+    capabilities: caps,
+  })
+  assert.equal(errorOf(dir).code, 'file-not-regular')
+  assert.equal(errorOf(dir).status, 400)
+
+  const missingParent = await writeFileSink(
+    { kind: 'path', path: join(root, 'missing', 'x.csv') },
+    UTF8.encode('x'),
+    { capabilities: caps },
+  )
+  assert.equal(errorOf(missingParent).code, 'file-not-found')
+  assert.equal(errorOf(missingParent).status, 404)
+})
+
+test('writeFileSink：已存在目录 / 符号链接目标拒绝；父目录符号链接逃不出根', async (t) => {
+  const root = tempDir(t)
+  const out = makeOutDir(root)
+  const caps = capabilities([root])
+
+  const existingDir = join(out, 'adir')
+  mkdirSync(existingDir)
+  const dirTarget = await writeFileSink(
+    { kind: 'path', path: existingDir },
+    UTF8.encode('x'),
+    { capabilities: caps },
+  )
+  assert.equal(errorOf(dirTarget).code, 'file-not-regular')
+
+  const outside = tempDir(t, 'bio-file-sink-outside-')
+  const outsideFile = join(outside, 'secret.txt')
+  writeFileSync(outsideFile, 'secret')
+  const linkTarget = join(out, 'link.csv')
+  symlinkSync(outsideFile, linkTarget)
+  const linked = await writeFileSink({ kind: 'path', path: linkTarget }, UTF8.encode('x'), {
+    capabilities: caps,
+  })
+  assert.equal(errorOf(linked).code, 'file-path-outside-roots')
+  assert.equal(errorOf(linked).status, 403)
+  assert.equal(readFileSync(outsideFile, 'utf8'), 'secret', '符号链接目标未被写入')
+
+  // 父目录是根内符号链接、真实目录在根外 → realpath 后越界，403。
+  const outsideDir = join(outside, 'dir')
+  mkdirSync(outsideDir)
+  const linkedParent = join(out, 'linked-dir')
+  symlinkSync(outsideDir, linkedParent, 'dir')
+  const escapedParent = await writeFileSink(
+    { kind: 'path', path: join(linkedParent, 'x.csv') },
+    UTF8.encode('x'),
+    { capabilities: caps },
+  )
+  assert.equal(errorOf(escapedParent).code, 'file-path-outside-roots')
+  assert.equal(errorOf(escapedParent).status, 403)
+  assert.deepEqual(readdirSync(outsideDir), [], '根外目录里没有文件')
+})
+
+test('writeFileSink：超过上限 413 file-too-large（与上传同口径）；恰好到限放行', async (t) => {
+  const root = tempDir(t)
+  makeOutDir(root)
+  const caps = { ...capabilities([root]), maxUploadBytes: 4 }
+  const tooLarge = await writeFileSink(
+    { kind: 'path', path: sinkPathFor(root, 'big.bin') },
+    new Uint8Array(5),
+    { capabilities: caps },
+  )
+  assert.equal(errorOf(tooLarge).code, 'file-too-large')
+  assert.equal(errorOf(tooLarge).status, 413)
+
+  const exact = await writeFileSink(
+    { kind: 'path', path: sinkPathFor(root, 'ok.bin') },
+    new Uint8Array(4),
+    { capabilities: caps },
+  )
+  assert.equal(exact.ok, true)
+})
+
+test('writeFileSink：写盘失败 → 500 file-write-failed 且不留临时文件 / 半文件', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('Windows 的目录只读位不阻止写入，无法用 chmod 造失败')
+    return
+  }
+  // 不用 tempDir 的 after：它先于下面的 chmod 恢复执行，删不掉 0555 目录。
+  const root = mkdtempSync(join(tmpdir(), 'bio-file-sink-readonly-'))
+  const out = makeOutDir(root)
+  const target = join(out, 'model.csv')
+  writeFileSync(target, 'old')
+  // 目录去掉写位：临时文件创建失败（rename 也不能发生）。
+  chmodSync(out, 0o555)
+  t.after(() => {
+    try {
+      chmodSync(out, 0o755)
+    } catch {
+      // 目录可能已经被删除。
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  const failed = await writeFileSink({ kind: 'path', path: target }, UTF8.encode('new'), {
+    capabilities: capabilities([root]),
+  })
+  assert.equal(failed.ok, false)
+  assert.equal(errorOf(failed).code, 'file-write-failed')
+  assert.equal(errorOf(failed).status, 500)
+  assert.equal(readFileSync(target, 'utf8'), 'old', '失败不覆盖原文件')
+  const names = readdirSync(out)
+  assert.deepEqual(names, ['model.csv'], `失败后目录里只能有原文件，实际：${names.join('、')}`)
+})
+
+test('resolveFileSink：缺省 / download / path / 形状错误', () => {
+  assert.deepEqual(resolveFileSink(undefined), { ok: true, sink: undefined })
+  assert.deepEqual(resolveFileSink(null), { ok: true, sink: undefined })
+  assert.deepEqual(resolveFileSink({ kind: 'download' }), {
+    ok: true,
+    sink: { kind: 'download' },
+  })
+  assert.deepEqual(resolveFileSink({ kind: 'path', path: ' /tmp/x ' }), {
+    ok: true,
+    sink: { kind: 'path', path: '/tmp/x' },
+  })
+  const badKind = resolveFileSink({ kind: 'nope' })
+  assert.equal(errorOf(badKind).code, 'file-sink-invalid')
+  assert.equal(errorOf(resolveFileSink('path')).code, 'file-sink-invalid')
+  assert.equal(errorOf(resolveFileSink({ kind: 'path' })).code, 'file-sink-invalid')
+  assert.equal(
+    errorOf(resolveFileSink({ kind: 'path', path: '/tmp/x', overwrite: 'yes' })).code,
+    'file-sink-invalid',
+  )
+})
+
+test('resolveFileSinkQuery：GET 目标（sink=path&path= / savePath 别名 / download）', () => {
+  const empty = resolveFileSinkQuery(new URLSearchParams(''))
+  assert.deepEqual(empty, { ok: true, sink: undefined })
+  const path = resolveFileSinkQuery(
+    new URLSearchParams('sink=path&path=%2Ftmp%2Fout%2Fmodel.csv'),
+  )
+  assert.deepEqual(path, { ok: true, sink: { kind: 'path', path: '/tmp/out/model.csv' } })
+  const alias = resolveFileSinkQuery(new URLSearchParams('savePath=%2Ftmp%2Fa.csv'))
+  assert.deepEqual(alias, { ok: true, sink: { kind: 'path', path: '/tmp/a.csv' } })
+  const download = resolveFileSinkQuery(new URLSearchParams('sink=download'))
+  assert.deepEqual(download, { ok: true, sink: { kind: 'download' } })
+  assert.equal(
+    errorOf(resolveFileSinkQuery(new URLSearchParams('sink=path'))).code,
+    'file-sink-invalid',
+  )
+  assert.equal(
+    errorOf(resolveFileSinkQuery(new URLSearchParams('sink=zip&path=%2Ftmp%2Fa'))).code,
+    'file-sink-invalid',
+  )
 })

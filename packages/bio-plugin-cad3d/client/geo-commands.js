@@ -2426,16 +2426,19 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     // 3dm 交换（M6/P183）：与保存/打开/新建同一组（cad3d-geo）。
     // 导入会**整体替换**当前文档并清空历史（整份文档交换的语义，不是一次
     // 可撤销编辑）；导出只读当前文档，文件名固定 model.3dm。
+    // M1：导出的「下载 / 本机路径」目标由 action 先问 `api.fileIO.save`，选
+    // 路径时把 `sink` 交给服务端写盘；命令表本身不需要知道目标。
     command('cad3d.geo.import-3dm', '导入 3dm…', 160, 'import-3dm', () =>
       actions.import3dm(), {
       hint: '选择 .3dm 文件（Rhino/OpenNURBS），替换当前几何文档并清空撤销历史',
     }),
     command('cad3d.geo.export-3dm', '导出 3dm…', 170, 'export-3dm', () =>
       actions.export3dm(), {
-      hint: '把当前几何文档导出为 3dm 文件（model.3dm）',
+      hint: '把当前几何文档导出为 3dm 文件（model.3dm；可选本机路径 / 下载）',
     }),
     // DXF 曲线交换（P294）：导入是**追加曲线**（一条 undo），与 3dm 的整份
     // 替换不同；导出只读当前文档，服务端无 draft wasm 时 503、不伪造 DXF。
+    // M1：导出目标（本机路径 / 下载）同样在 action 里先选。
     command('cad3d.geo.import-dxf', '导入 DXF…', 172, 'import-dxf', () =>
       actions.importDxf(), {
       hint:
@@ -2444,7 +2447,9 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     }),
     command('cad3d.geo.export-dxf', '导出 DXF…', 174, 'export-dxf', () =>
       actions.exportDxf(), {
-      hint: '把当前文档的曲线导出为 model.dxf（保留 Z 与单位；无 draft wasm 时明确报 503）',
+      hint:
+        '把当前文档的曲线导出为 model.dxf（保留 Z 与单位；无 draft wasm 时明确报 503；' +
+        '可选本机路径 / 下载）',
     }),
     // 脚本事务 + AI 工具（M8/P185）：与“新建/保存/3dm”同组，但打开的是 JSON
     // 对话框；命令的 enable 只看会话是否 loaded/忙闲（与其它几何命令一致）。

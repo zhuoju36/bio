@@ -84,6 +84,7 @@ import {
 import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
 import {
   createCapabilitiesCache,
+  createFileSaver,
   formatCapabilitiesHint,
   normalizeCapabilities,
   readSourceAsBase64,
@@ -341,6 +342,15 @@ const FILE_IO_STYLES = `
   color: var(--bio-text);
   font: inherit;
 }
+.bio-file-io-save-name {
+  margin: 0;
+  color: var(--bio-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.bio-file-io-download {
+  display: none;
+}
 `
 
 /**
@@ -594,9 +604,164 @@ function createFileIOApi() {
     return pickUpload({ accept: opts.accept, title })
   }
 
+  /* ── M1：保存目标（下载 / 本机路径） ── */
+
+  /**
+   * 触发一次浏览器下载（Blob + `<a download>`）。
+   *
+   * 与服务端 `sink=download` 对称：下载分支由客户端写，路径分支由服务端写。
+   */
+  const downloadBytes = ({ name, bytes, mime } = {}) => {
+    const doc = globalThis.document
+    if (doc === null || doc === undefined || typeof doc.createElement !== 'function') {
+      throw new Error('当前环境没有 document，无法下载文件。')
+    }
+    const BlobCtor = globalThis.Blob
+    if (typeof BlobCtor !== 'function') throw new Error('当前环境没有 Blob，无法下载文件。')
+    const urlApi = globalThis.URL
+    if (
+      urlApi === null ||
+      urlApi === undefined ||
+      (typeof urlApi !== 'object' && typeof urlApi !== 'function') ||
+      typeof urlApi.createObjectURL !== 'function'
+    ) {
+      throw new Error('当前环境没有 URL.createObjectURL，无法下载文件。')
+    }
+    const blob = new BlobCtor([bytes], {
+      type: typeof mime === 'string' && mime !== '' ? mime : 'application/octet-stream',
+    })
+    const href = urlApi.createObjectURL(blob)
+    const anchor = doc.createElement('a')
+    anchor.href = href
+    anchor.download = typeof name === 'string' && name !== '' ? name : 'export.bin'
+    anchor.className = 'bio-file-io-download'
+    doc.body.append(anchor)
+    anchor.click()
+    try {
+      anchor.remove?.()
+    } catch {
+      // 摘不掉不影响已触发的下载。
+    }
+    const revoke = () => {
+      try {
+        urlApi.revokeObjectURL?.(href)
+      } catch {
+        // 泄漏一个 blob URL 不影响已触发的下载。
+      }
+    }
+    if (typeof globalThis.setTimeout === 'function') globalThis.setTimeout(revoke, 1000)
+    else revoke()
+  }
+
+  /**
+   * 「保存到本机路径 / 下载」二选一对话框（M1，无原生壳时的回落）。
+   *
+   * 服务端导出端点的 `sink` 必须在**请求前**决定，所以这里只选目标、不写盘：
+   * 选路径返回 `{kind:'path',path}`，选下载返回 `{kind:'download'}`，取消 `null`。
+   */
+  const pickSaveTarget = ({ suggestedName, mime, capabilities: caps }) =>
+    new Promise((resolve) => {
+      const doc = globalThis.document
+      const handle = openDialog({
+        id: 'bio.file-io.save-path',
+        title: '保存导出文件',
+        size: 'compact',
+        modal: true,
+        initialFocus: 'first-field',
+      })
+      let settled = false
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        handle.close()
+        resolve(value)
+      }
+      const root = doc.createElement('div')
+      root.className = 'bio-file-io-path'
+      const nameLine = doc.createElement('p')
+      nameLine.className = 'bio-file-io-save-name'
+      nameLine.textContent =
+        `文件名：${suggestedName}` + (typeof mime === 'string' && mime !== '' ? `（${mime}）` : '')
+      const hint = doc.createElement('p')
+      hint.className = 'bio-file-io-path-hint'
+      hint.dataset.role = 'file-io-save-hint'
+      hint.textContent = formatCapabilitiesHint(caps)
+      const label = doc.createElement('label')
+      label.className = 'bio-file-io-path-label'
+      const labelText = doc.createElement('span')
+      labelText.textContent = '保存到本机路径（绝对路径）'
+      const input = doc.createElement('input')
+      input.type = 'text'
+      input.className = 'bio-file-io-path-input'
+      input.dataset.role = 'file-io-save-path'
+      input.placeholder =
+        caps.roots.length > 0 ? `${caps.roots[0]}/${suggestedName}` : `/允许根/子目录/${suggestedName}`
+      label.append(labelText, input)
+      root.append(nameLine, hint, label)
+      handle.body.append(root)
+
+      const cancelButton = doc.createElement('button')
+      cancelButton.type = 'button'
+      cancelButton.textContent = '取消'
+      cancelButton.dataset.action = 'cancel'
+      const downloadButton = doc.createElement('button')
+      downloadButton.type = 'button'
+      downloadButton.textContent = '下载'
+      downloadButton.dataset.action = 'download'
+      const confirmButton = doc.createElement('button')
+      confirmButton.type = 'button'
+      confirmButton.className = 'is-primary'
+      confirmButton.textContent = '保存到本机路径'
+      confirmButton.dataset.action = 'confirm'
+      handle.footer.append(cancelButton, downloadButton, confirmButton)
+
+      const submit = () => {
+        const value = input.value.trim()
+        if (value === '') {
+          handle.setError('请输入保存到本机路径的绝对路径，或点「下载」。')
+          input.focus()
+          return
+        }
+        finish({ kind: 'path', path: value })
+      }
+      cancelButton.addEventListener('click', () => finish(null))
+      downloadButton.addEventListener('click', () => finish({ kind: 'download' }))
+      confirmButton.addEventListener('click', submit)
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          submit()
+        }
+      })
+      handle.setOnSubmit(submit)
+      handle.focusInitial()
+      input.focus()
+    })
+
+  /**
+   * 原生壳的保存对话框（`window.__BIO_HOST__.fileDialog.save`）。
+   *
+   * 壳不存在时返回 `undefined`，由 `createFileSaver` 继续走宿主路径输入框。
+   * 壳的实现契约：`save({suggestedName, mime}) → {path} | null`（null = 取消）。
+   */
+  const saveWithHostDialog = async ({ suggestedName, mime }) => {
+    const saveFn = globalThis.__BIO_HOST__?.fileDialog?.save
+    if (typeof saveFn !== 'function') return undefined
+    return saveFn({ suggestedName, mime })
+  }
+
+  const fileSaver = createFileSaver({
+    capabilities: () => capabilities(),
+    download: downloadBytes,
+    hostDialog: saveWithHostDialog,
+    pathPrompt: pickSaveTarget,
+  })
+
   return {
     capabilities,
     pick,
+    // M1：保存目标。路径分支只回 path（客户端不写盘），下载分支由宿主写 Blob。
+    save: (request) => fileSaver.save(request),
     readSourceAsBase64,
     toSourcePayload,
     formatCapabilitiesHint,
@@ -613,6 +778,7 @@ const api = {
   tools: clientTools,
   commands: commandService,
   // M0：统一文件 IO 边界（`GET /api/file-io` + 上传 / 本机路径双模）。
+  // M1：`save({name,bytes,mime,allowPath})` 选保存目标（下载 / 本机路径）。
   // 旧宿主没有这个字段：插件必须按 `typeof api.fileIO?.pick === 'function'`
   // 判断并退回自己的 `<input type=file>`，不能假设它一定存在。
   fileIO,

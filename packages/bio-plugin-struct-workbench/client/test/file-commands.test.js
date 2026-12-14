@@ -253,6 +253,7 @@ function buildHarness({
   source,
   store,
   dialogs,
+  saveTarget,
 } = {}) {
   const apiHarness = providedApiHarness ?? createApi()
   const clientHarness = client ?? createClient()
@@ -272,6 +273,7 @@ function buildHarness({
     ).bind(downloader),
     ...(makeGuid === undefined ? {} : { makeGuid }),
     ...(dialogs === undefined ? {} : { dialogs }),
+    ...(saveTarget === undefined ? {} : { saveTarget }),
   })
   return { controller, apiHarness, clientHarness, saver, downloader, picker }
 }
@@ -1546,4 +1548,159 @@ test('导出 DXF：没有对话框能力 → 明确提示，不假装导出', as
   const ok = await controller.exportDxf()
   assert.equal(ok, false)
   assert.match(apiHarness.notifications.at(-1).message, /没有对话框能力/)
+})
+
+/* ─────────────────────────── M1：导出目标（sink） ─────────────────────────── */
+
+test('createFileClient.exportResults：sink=path 走 query，解析 {ok:true,savedPath}', async () => {
+  const url =
+    '/api/struct/export/results.csv?case=%E6%81%92%E8%BD%BD&sink=path&path=%2Ftmp%2Fout%2Fm-results-%E6%81%92%E8%BD%BD.csv'
+  const routed = createFetch({
+    [url]: makeResponse(
+      { ok: true, savedPath: '/tmp/out/m-results-恒载.csv', bytes: 42, filename: 'm-results-恒载.csv' },
+      { headers: { 'content-type': 'application/json; charset=utf-8' } },
+    ),
+  })
+  const client = createFileClient({ fetch: routed.fetch })
+  const exported = await client.exportResults('恒载', {
+    kind: 'path',
+    path: '/tmp/out/m-results-恒载.csv',
+  })
+  assert.deepEqual(exported, {
+    ok: true,
+    saved: true,
+    savedPath: '/tmp/out/m-results-恒载.csv',
+    bytes: 42,
+    fileName: 'm-results-恒载.csv',
+  })
+  assert.equal(routed.calls[0].options.headers.accept, 'application/json')
+})
+
+test('createFileClient.exportModel：sink=path 走 query；JSON 缺 savedPath 按失败', async () => {
+  const routed = createFetch({
+    '/api/struct/export/model.csv?sink=path&path=%2Ftmp%2Fout%2Fm.csv': makeResponse(
+      { ok: true, bytes: 3 },
+      { headers: { 'content-type': 'application/json' } },
+    ),
+  })
+  const client = createFileClient({ fetch: routed.fetch })
+  const exported = await client.exportModel({ kind: 'path', path: '/tmp/out/m.csv' })
+  assert.equal(exported.ok, false)
+  assert.equal(exported.status, 200)
+  assert.match(exported.message, /savedPath/u)
+})
+
+test('文件命令 exportModel：先问保存目标，选路径把 sink 交给端点并提示已保存到 <path>', async () => {
+  const sinks = []
+  const clientHarness = {
+    client: {
+      ...createClient().client,
+      async exportModel(sink) {
+        sinks.push(sink)
+        return {
+          ok: true,
+          saved: true,
+          savedPath: '/tmp/roots/out/model.csv',
+          bytes: 3,
+          fileName: 'model.csv',
+        }
+      },
+    },
+  }
+  const targets = []
+  const harness = buildHarness({
+    client: clientHarness,
+    saveTarget: async (options) => {
+      targets.push(options)
+      return { kind: 'path', path: '/tmp/roots/out/model.csv' }
+    },
+  })
+  assert.equal(await harness.controller.exportModel(), true)
+  assert.deepEqual(targets, [{ name: 'model.csv', mime: 'text/csv;charset=utf-8' }])
+  assert.deepEqual(sinks, [{ kind: 'path', path: '/tmp/roots/out/model.csv' }])
+  assert.equal(harness.downloader.calls.length, 0, '路径模式不下载')
+  assert.deepEqual(harness.apiHarness.notifications.at(-1), {
+    message: '已保存到 /tmp/roots/out/model.csv',
+    kind: 'info',
+  })
+})
+
+test('文件命令 exportModel：取消保存目标 → 不导出、不下载', async () => {
+  const client = createClient()
+  const harness = buildHarness({
+    client: { client: client.client },
+    saveTarget: async () => null,
+  })
+  assert.equal(await harness.controller.exportModel(), false)
+  assert.equal(client.calls.model, 0, '取消后零请求')
+  assert.equal(harness.downloader.calls.length, 0)
+  assert.equal(harness.apiHarness.notifications.at(-1).kind, 'info')
+})
+
+test('文件命令 exportResults：选路径后 case 与 sink 一起交给端点，成功提示已保存', async () => {
+  const received = []
+  const client = {
+    ...createClient().client,
+    async exportResults(caseName, sink) {
+      received.push({ caseName, sink })
+      return {
+        ok: true,
+        saved: true,
+        savedPath: '/tmp/roots/out/results.csv',
+        bytes: 1,
+        fileName: 'results.csv',
+      }
+    },
+  }
+  const harness = buildHarness({
+    client: { client },
+    saveTarget: async () => ({ kind: 'path', path: '/tmp/roots/out/results.csv' }),
+  })
+  assert.equal(await harness.controller.exportResults(), true)
+  assert.deepEqual(received, [
+    { caseName: '恒载', sink: { kind: 'path', path: '/tmp/roots/out/results.csv' } },
+  ])
+  assert.equal(harness.downloader.calls.length, 0)
+  assert.match(harness.apiHarness.notifications.at(-1).message, /已保存到 \/tmp\/roots\/out\/results\.csv/u)
+})
+
+test('文件命令 exportModel：旧宿主（没有 api.fileIO）→ 默认下载，不传 sink', async () => {
+  const sinks = []
+  const client = {
+    ...createClient().client,
+    async exportModel(sink) {
+      sinks.push(sink)
+      return { ok: true, bytes: new TextEncoder().encode('\uFEFFa'), fileName: 'm.csv' }
+    },
+  }
+  const harness = buildHarness({ client: { client } })
+  assert.equal(await harness.controller.exportModel(), true)
+  assert.deepEqual(sinks, [undefined])
+  assert.equal(harness.downloader.calls.length, 1, '旧宿主保持下载行为')
+})
+
+test('文件命令 exportModel：新宿主 api.fileIO.save 走 path/download 两态', async () => {
+  const fileIO = {
+    calls: [],
+    async save(options) {
+      this.calls.push(options)
+      return { kind: 'download', name: options.name, wrote: false }
+    },
+  }
+  const sinks = []
+  const client = {
+    ...createClient().client,
+    async exportModel(sink) {
+      sinks.push(sink)
+      return { ok: true, bytes: new TextEncoder().encode('\uFEFFa'), fileName: 'm.csv' }
+    },
+  }
+  const apiHarness = createApi({ fileIO })
+  const harness = buildHarness({ apiHarness, client: { client } })
+  assert.equal(await harness.controller.exportModel(), true)
+  assert.deepEqual(fileIO.calls, [
+    { name: 'model.csv', mime: 'text/csv;charset=utf-8', allowPath: true },
+  ])
+  assert.deepEqual(sinks, [undefined], 'download 目标不传 sink')
+  assert.equal(harness.downloader.calls.length, 1)
 })
