@@ -295,12 +295,11 @@ const LAYOUT = [
     ],
   },
 
-  /* ── 曲面 ─────────────────────────────────────────────────── */
+  /* ── 曲面（P238/Rhino 对齐：4 个可见分组 + 隐藏兼容/内部命令）── */
   {
     tab: 'surface',
     group: 'cad3d-surface-create',
     groupLabel: '创建',
-    // P238：按曲线创建是主入口（选择 1..N 条曲线后从对话框给参数）。
     commands: [
       'cad3d.surface.planar',
       'cad3d.surface.extrude',
@@ -308,13 +307,19 @@ const LAYOUT = [
       'cad3d.surface.loft',
       'cad3d.surface.sweep',
       'cad3d.surface.patch',
+      'cad3d.surface.edge-srf',
+      'cad3d.surface.nurbs',
+      'cad3d.surface.network',
+      'cad3d.surface.network-srf',
     ],
+    hiddenCommands: ['cad3d.surface.network-srf'],
   },
   {
     tab: 'surface',
     group: 'cad3d-surface-legacy',
     groupLabel: '按点选创建',
-    // 旧的点选建面命令保留兼容（命令行/旧工作流仍可用），但排在主入口之后。
+    // 旧的点选建面命令仅保留命令行/兼容注册，不再占 Ribbon 空间。
+    hidden: true,
     commands: [
       'cad3d.geo.surface',
       'cad3d.geo.extrude-surface',
@@ -328,43 +333,51 @@ const LAYOUT = [
     tab: 'surface',
     group: 'cad3d-surface-edit',
     groupLabel: '编辑',
-    // 前两条只产生内核 B-rep 临时结果；后三条写文档历史（S3：Join / 按曲线修剪 / 恢复）。
     commands: [
-      'cad3d.surface.sew',
-      'cad3d.surface.trim',
       'cad3d.surface.join',
-      'cad3d.surface.polysurface',
-      // P261：多重曲面面级命令（ExtractSrf / Explode / 清除面颜色）。
+      'cad3d.surface.trim-curve',
+      'cad3d.surface.split',
+      'cad3d.surface.untrim',
       'cad3d.surface.extract-face',
       'cad3d.surface.explode',
-      'cad3d.surface.face-color-clear',
-      // P266：面级分割 + 面级编辑后重建（一条 undo）。
-      'cad3d.surface.split',
+      'cad3d.surface.offset-srf',
+      'cad3d.surface.shell',
+      'cad3d.surface.flip',
+      'cad3d.surface.seam',
+      'cad3d.surface.rebuild',
+      // 内部临时内核态 / 缓存刷新 / 颜色清理命令保留注册但不在 Ribbon 干扰主流程。
+      'cad3d.surface.sew',
+      'cad3d.surface.trim',
+      'cad3d.surface.polysurface',
       'cad3d.surface.polysurface-rebuild',
-      'cad3d.surface.trim-curve',
-      'cad3d.surface.untrim',
+      'cad3d.surface.face-color-clear',
+    ],
+    hiddenCommands: [
+      'cad3d.surface.sew',
+      'cad3d.surface.trim',
+      'cad3d.surface.polysurface',
+      'cad3d.surface.polysurface-rebuild',
+      'cad3d.surface.face-color-clear',
     ],
   },
   {
     tab: 'surface',
     group: 'cad3d-surface-advanced',
-    groupLabel: '高级编辑',
-    // S4：前六条能落地（偏移/壳/边缘/翻转/重建/接缝检查）；后四条只登记能力表，
-    // 在 wasm 后端始终禁用（native-only），不伪造结果。
+    groupLabel: '过渡与控制',
     commands: [
-      'cad3d.surface.offset-srf',
-      'cad3d.surface.shell',
-      'cad3d.surface.edge-srf',
-      'cad3d.surface.flip',
-      'cad3d.surface.rebuild',
-      'cad3d.surface.seam',
       'cad3d.surface.blend',
+      'cad3d.surface.match',
+      'cad3d.surface.control-pole-edit',
+      // 尚未在内核绑定或已被新入口替代的占位命令隐藏，避免功能区铺满灰显。
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
-      'cad3d.surface.match',
-      'cad3d.surface.network',
-      'cad3d.surface.network-srf',
-      // P266：面级 B-rep 三项只登记能力表，始终禁用（native 未绑定）。
+      'cad3d.surface.fillet-edge',
+      'cad3d.surface.blend-edge',
+      'cad3d.surface.untrim-face',
+    ],
+    hiddenCommands: [
+      'cad3d.surface.fillet-srf',
+      'cad3d.surface.match-srf',
       'cad3d.surface.fillet-edge',
       'cad3d.surface.blend-edge',
       'cad3d.surface.untrim-face',
@@ -372,22 +385,10 @@ const LAYOUT = [
   },
   {
     tab: 'surface',
-    group: 'cad3d-surface-nurbs',
-    groupLabel: 'NURBS',
-    // P293：文档级 NURBS 曲面（可保存/撤销），与 S5 原生临时控制网分开成组：
-    // 前者写文档、后者只在 sidecar 会话里。控制点编辑在 native 不可用时禁用。
-    commands: [
-      'cad3d.surface.nurbs',
-      'cad3d.surface.control-pole-edit',
-    ],
-  },
-  {
-    tab: 'surface',
     group: 'cad3d-surface-net',
     groupLabel: '控制网',
-    // S5：原生 sidecar 的 B 样条控制网（读/显示/拖极点/SetPole/重建未修剪面）。
-    // 能力不可用（无 BIO_OCCT_NATIVE_BIN / 握手失败 / 构建未声明）时四条始终禁用，
-    // disabledReason 显示可读原因，不发请求、不伪造控制网。
+    // 原生临时控制网会话保留给命令行/兼容测试，避免与「控制点编辑」双套分组冲突。
+    hidden: true,
     commands: [
       'cad3d.surface.control-net',
       'cad3d.surface.control-pole',
@@ -633,16 +634,18 @@ export const RIBBON_LAYOUT = (() => {
   // 与宿主共用组/与宿主 order 相邻的页（文件页）用 `base` 显式给出基址。
   LAYOUT.forEach((group, groupIndex) => {
     const base = group.base ?? (groupIndex + 1) * 100
+    const hiddenSet = Array.isArray(group.hiddenCommands) ? new Set(group.hiddenCommands) : null
     group.commands.forEach((id, index) => {
       if (layout.has(id)) {
         throw new Error(`Ribbon 布局重复声明命令：${id}`)
       }
+      const isHidden = group.hidden === true || (hiddenSet !== null && hiddenSet.has(id))
       layout.set(id, {
         tab: group.tab,
         group: group.group,
         groupLabel: group.groupLabel,
         order: base + (index + 1) * 10,
-        ...(group.hidden === true ? { hidden: true } : {}),
+        ...(isHidden ? { hidden: true } : {}),
       })
     })
   })
