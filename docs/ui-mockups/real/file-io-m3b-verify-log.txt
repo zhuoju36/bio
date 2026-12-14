@@ -1,0 +1,34 @@
+夹具：2D DXF /tmp/file-io-m3b/files-2d/plan.dxf（616 B）；3D 3dm /tmp/file-io-m3b/fixture.3dm
+[2D] 演示服务 PID=2186947（端口 5955，profile=cad-only）
+[2D] SERVER [bio-demo] 文件 IO：upload=on，localFiles=false，roots=0 个，serverFiles=true，单文件上限 200 MB
+[2D] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5955
+PASS M3b-1 serverFiles=1：默认工作区根并入文件 IO 允许根：{"upload":true,"localFiles":true,"serverFiles":true,"maxUploadBytes":209715200,"roots":["/tmp/file-io-m3b/workspace-2d"]}
+PASS M3b-2 初始工作区根已登记
+[2D] 视口就绪，打开「文件 → 打开」
+[2D] 打开对话框出现，点「从本机选择…」
+[2D] 路径输入完成，确认选择本机路径
+[2D] 工作区根 POST 已返回
+PASS M3b-3 选择本机 DXF 时自动把所在目录登记为工作区根：["/tmp/file-io-m3b/workspace-2d","/tmp/file-io-m3b/files-2d"]
+[2D] 文件名回填完成，点击打开
+[2D] /api/draft/open 已返回
+PASS M3b-4 按本机路径打开 DXF（/api/draft/open source=path）200：{"name":"plan.dxf","path":"/tmp/file-io-m3b/files-2d/plan.dxf"}
+[2D] open 后状态：{"fileName":"plan.dxf","filePath":"/tmp/file-io-m3b/files-2d/plan.dxf","dirty":false,"drawingLoaded":true}
+PASS M3b-5 2D 身份切到本机路径（fileName/path/dirty）
+PASS M3b-6 新工作区根立即进入 /api/file-io 允许根：["/tmp/file-io-m3b/workspace-2d","/tmp/file-io-m3b/files-2d"]
+PASS M3b-7 本机 DXF 打开后「保存」写回原路径：{"savedPath":"/tmp/file-io-m3b/files-2d/plan.dxf","bytes":50252}
+PASS M3b-8 保存后仍保持本机路径身份
+PASS M3b-9 拖放 DXF 到二维窗口 → /api/draft/open 200：200
+PASS M3b-10 2D 拖放上传来源打开成功（fileName=minimal.dxf）
+PASS M3b-11 2D 无 pageerror
+PASS M3b-12 2D 无异常 console error
+[3D] 演示服务 PID=2187082（端口 5965，profile=modeling）
+[3D] SERVER [bio-demo] 文件 IO：upload=on，localFiles=false，roots=0 个，serverFiles=false，单文件上限 200 MB
+[3D] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5965
+PASS M3b-13 拖放 .3dm 到三维窗口 → /api/geo/import-3dm 200：{"ok":true,"document":{"format":"bio-arch","version":6,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"结构","visible":true,"locked":false,"order":0,"color":"#FF8000"},{"id":"ly-2","name":"梁","visible":true,"locked":false,"order":1,"color":"#000000","parentId":"ly-1"}],"currentLayerId":"ly-1","objects":[{"kind":"point","id":"pt-1","layerId":"ly-1","point":[0,0,0]},{"kind":"point","id":"pt-2","layerId":"ly-2","point":[2,0,0]},{"kind":"arc","center":[0,0,0],"normal":[0,0,1],"radius":1,"startAngle":0,"endAngle":6.283185307179586,"id":"cv-1","layerId":"ly-1"},{"kind":"ellipse","center":[2,0,0],"normal":[0,0,1],"xAxis":[1,0,0],"majorRadius":1,"minorRadius":0.4,"startAngle":0,"endAngle":6.283185307179586,"id":"cv-2","layerId":"ly-2"}],"counters":{"point":2,"curve":2,"surface":0,"mesh":0,"annotation":0,"block":0,"layer":2}},"history":{"canUndo":false,"canRedo":false,"depth":0},"blockEdit":null,"revision":1,"warnings":[]}
+PASS M3b-14 3dm 导入后文档 4 个对象：4
+PASS M3b-15 拖放 .dxf 到三维窗口 → /api/geo/import-dxf 200 + count>0：{"count":4}
+PASS M3b-16 DXF 追加导入后对象数增加：4 → 8
+PASS M3b-17 3D 无 pageerror
+PASS M3b-18 3D 无异常 console error
+
+结果：18/18 通过（exit=0）

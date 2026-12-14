@@ -1,0 +1,15 @@
+Xvfb display=:90
+Electron PID=2187150，CDP 端口 9450
+Electron 页面：http://127.0.0.1:41251/
+PASS E1 preload 暴露 __BIO_HOST__.fileDialog.open/save/openDirectory/pathForFile：{"hostType":"object","open":"function","save":"function","openDirectory":"function","pathForFile":"function","desktop":true}
+PASS E2 桌面壳服务端能力 localFiles=true + 显式 roots：{"upload":true,"localFiles":true,"serverFiles":false,"maxUploadBytes":209715200,"roots":["/tmp/file-io-m3-electron/files"]}
+PASS E3 原生打开框 Escape 取消 → null
+PASS E4 原生打开框选中文件 → {kind:path,path,name}：{"kind":"path","path":"/tmp/file-io-m3-electron/files/native-pick.json","name":"native-pick.json"}
+PASS E5 原生对话框返回的路径能被服务端 FileSource 校验接受：{"path":"/tmp/file-io-m3-electron/files/native-pick.json","valid":true,"realPath":"/tmp/file-io-m3-electron/files/native-pick.json","name":"native-pick.json"}
+PASS E6 原生保存框 Escape 取消 → null
+PASS E7 原生保存框返回本机路径（默认建议名）：{"path":"/home/zhuoju36/native-save-m3.json"}
+PASS E8 原生目录框 Escape 取消 → null
+PASS E9 Electron 主进程在测试期间保持存活：exit=null
+PASS E10 Electron 日志无未捕获异常
+
+结果：10/10 通过（exit=0）

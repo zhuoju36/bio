@@ -500,10 +500,58 @@ export async function openFileOpenDialog(api, viewport) {
   list.className = 'bio-cad-dialog-list'
   list.dataset.role = 'cad-file-open-list'
   form.append(fileHint, list, shell.error)
+  const fileIO = api?.fileIO
+  let localSource = null
+  let localDisplayName = ''
+  const localButton =
+    fileIO !== null &&
+    typeof fileIO === 'object' &&
+    typeof fileIO.pick === 'function'
+      ? doc.createElement('button')
+      : null
+  if (localButton !== null) {
+    localButton.type = 'button'
+    localButton.className = 'bio-cad-dialog-btn'
+    localButton.dataset.role = 'cad-file-open-local'
+    localButton.textContent = '从本机选择…'
+    localButton.addEventListener('click', () => {
+      void (async () => {
+        let picked
+        try {
+          picked = await fileIO.pick({
+            accept: ['.dxf', '.dwg'],
+            title: '从本机打开图纸',
+            allowPath: true,
+          })
+        } catch (error) {
+          showError(error instanceof Error ? error.message : String(error))
+          return
+        }
+        if (picked === null || picked === undefined) return
+        const wire =
+          typeof fileIO.toSourcePayload === 'function' ? fileIO.toSourcePayload(picked) : null
+        if (wire === null || wire === undefined) {
+          showError('当前宿主无法把选择的图纸转换成文件来源。')
+          return
+        }
+        localSource = wire
+        localDisplayName =
+          typeof picked.name === 'string' && picked.name.trim() !== ''
+            ? picked.name.trim()
+            : typeof picked.path === 'string' && picked.path.trim() !== ''
+              ? (picked.path.trim().split(/[\\/]+/u).pop() ?? 'drawing.dxf')
+              : 'drawing.dxf'
+        input.value = localDisplayName
+        fileHint.textContent = `本机文件：${picked.path ?? picked.name ?? localDisplayName}`
+      })()
+    })
+    form.append(localButton)
+  }
   const listState = await fetchDraftFiles()
   const fileOf = (name) =>
     listState.ok === true ? (listState.files.find((file) => file.name === name) ?? null) : null
   const updateHint = () => {
+    if (localSource !== null) return
     fileHint.textContent = openDialogHint(fileOf(input.value.trim()))
   }
   if (listState.ok) renderFileRows(doc, listState.files, list, input, updateHint)
@@ -514,13 +562,19 @@ export async function openFileOpenDialog(api, viewport) {
     list.append(empty)
   }
   appendSidecarHint(doc, form, listState)
-  input.addEventListener('input', updateHint)
+  input.addEventListener('input', () => {
+    if (localSource !== null) {
+      localSource = null
+      localDisplayName = ''
+    }
+    updateHint()
+  })
 
   let busy = false
   const submit = async () => {
     if (busy) return
     const name = input.value.trim()
-    if (name === '') {
+    if (name === '' && localSource === null) {
       showError('请选择或输入要打开的文件名')
       return
     }
@@ -535,7 +589,11 @@ export async function openFileOpenDialog(api, viewport) {
     try {
       // maxEntities/backgroundFullIndex 仍用服务端默认策略；需要全量索引时由
       // 脚本/后续入口传（协议已支持，见 /api/draft/open）。
-      const result = await viewport?.openFile?.(name, options)
+      const openName = localSource === null ? name : localDisplayName || name
+      const result = await viewport?.openFile?.(
+        openName,
+        localSource === null ? options : { ...options, source: localSource },
+      )
       if (result?.ok !== true) {
         showError(result?.message ?? '打开失败')
         return

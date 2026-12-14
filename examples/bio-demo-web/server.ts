@@ -458,9 +458,10 @@ const DATA_DIR =
  * 启动时 `realpath` 并去重，之后不再变化——请求路径的安全层见
  * `src/file-source.ts`。
  */
-const fileIoCapabilities = resolveFileCapabilities(process.env, {
+const fileIoBaseCapabilities = resolveFileCapabilities(process.env, {
   warn: (message) => console.warn(`[bio-demo] 文件 IO：${message}`),
 })
+let fileIoCapabilities = fileIoBaseCapabilities
 console.log(
   `[bio-demo] 文件 IO：upload=on，localFiles=${fileIoCapabilities.localFiles}` +
     `，roots=${fileIoCapabilities.roots.length} 个` +
@@ -539,6 +540,32 @@ const workspaceRoots = openWorkspaceRoots({
 })
 /** 磁盘项目访问面：`default:项目` / 旧 `fs:项目` / `work:子/项目` 都由它解析。 */
 const workspaceProjects = createWorkspaceProjectResolver(workspaceRoots)
+
+/**
+ * M3：`BIO_SERVER_FILES=1` 的演示模式把已登记的工作区根并入文件 IO 允许根。
+ *
+ * 这样「打开目录…」/自动提升登记的工作区目录立刻能当本机文件来源读写，
+ * 而不必再重启服务把路径写进 `BIO_LOCAL_FILE_ROOTS`。Web 默认关闭该模式，
+ * 根集合仍只认启动时的环境变量；根被移除 / 改路径时重新计算，旧根不残留。
+ */
+function syncFileIoRoots(): void {
+  if (fileIoBaseCapabilities.serverFiles !== true) {
+    fileIoCapabilities = fileIoBaseCapabilities
+    return
+  }
+  const roots = [
+    ...new Set([
+      ...fileIoBaseCapabilities.roots,
+      ...workspaceRoots.roots().map((root) => root.path),
+    ]),
+  ]
+  fileIoCapabilities = {
+    ...fileIoBaseCapabilities,
+    roots,
+    localFiles: fileIoBaseCapabilities.localFiles || roots.length > 0,
+  }
+}
+syncFileIoRoots()
 
 for (const warning of workspaceRoots.warnings()) {
   console.warn(`[bio-demo] 工作区根：${warning}`)
@@ -4257,6 +4284,7 @@ async function handleRequest(
       try {
         if (fields.action === 'add') {
           workspaceRoots.add({ id: fields.id, name: fields.name, path: fields.path })
+          syncFileIoRoots()
         } else if (fields.action === 'update') {
           // 改**路径**会改变该根内所有项目的保存目标：当前打开的项目属于该根时
           // 阻止，避免"根变了，保存悄悄写到另一处"。改名不影响路径，放行。
@@ -4280,6 +4308,7 @@ async function handleRequest(
             )
           }
           workspaceRoots.update({ id: fields.id, name: fields.name, path: fields.path })
+          syncFileIoRoots()
         } else if (fields.action === 'remove') {
           if (typeof fields.id !== 'string' || fields.id === '') {
             throw new WorkspaceRootError('workspace-root-invalid', '移除根需要 id。', 400, 'id')
@@ -4300,6 +4329,7 @@ async function handleRequest(
             )
           }
           workspaceRoots.remove(fields.id)
+          syncFileIoRoots()
         } else {
           throw new WorkspaceRootError(
             'workspace-root-invalid',
@@ -4922,6 +4952,7 @@ async function handleRequest(
         backgroundFullIndex?: unknown
         blocksMode?: unknown
         groups?: unknown
+        source?: unknown
       } = {}
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -4933,17 +4964,81 @@ async function handleRequest(
         })
         return
       }
-      const name = resolveDraftFileName(payload.name)
-      if (name.ok !== true) {
-        json(response, 400, { error: name.message })
-        return
+      // M3：统一文件 IO。`{source}` 允许从本机路径 / 上传打开，而不再要求
+      // 文件先放进图纸目录；没有 source 时保持按 DRAFT_DIR 文件名打开的原行为。
+      let name: { readonly ok: true; readonly name: string; readonly format: 'dxf' | 'dwg' }
+      let filePath: string
+      let fileStats: { readonly size: number; readonly mtime: Date }
+      let preloadedBytes: Buffer | undefined
+      let responsePath: string | null
+      let mtimeIso: string | null
+      let tempUploadPath: string | undefined
+      let backgroundFullIndex = payload.backgroundFullIndex
+      if (payload.source !== undefined) {
+        const resolved = await resolveFileSourceRequest(payload, {
+          capabilities: fileIoCapabilities,
+          maxBytes: fileIoCapabilities.maxUploadBytes,
+        })
+        if (resolved.ok !== true) {
+          const frame = fileSourceFailure(resolved.error)
+          json(response, frame.status, frame.body)
+          return
+        }
+        const label = resolved.path === undefined ? resolved.name : basename(resolved.path)
+        const resolvedName = resolveDraftFileName(label)
+        if (resolvedName.ok !== true) {
+          json(response, 400, { error: resolvedName.message })
+          return
+        }
+        name = resolvedName
+        preloadedBytes = Buffer.from(resolved.bytes)
+        responsePath = resolved.path ?? null
+        mtimeIso = resolved.path === undefined ? null : statSync(resolved.path).mtime.toISOString()
+        fileStats = {
+          size: preloadedBytes.byteLength,
+          mtime: resolved.path === undefined ? new Date(0) : statSync(resolved.path).mtime,
+        }
+        if (name.format === 'dwg' && resolved.path === undefined) {
+          // 上传的 DWG 没有可交给 sidecar 的路径：落到图纸目录的临时文件，
+          // 打开完成后立即删除；这种来源不支持后台全量索引（临时路径会先消失）。
+          tempUploadPath = join(
+            DRAFT_DIR,
+            `.bio-upload-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.dwg`,
+          )
+          // `/api/draft/files` 尚未被访问时 DRAFT_DIR 可能还不存在；临时上传
+          // 文件必须自己保证目录存在，不能依赖列表接口先被调用。
+          mkdirSync(DRAFT_DIR, { recursive: true })
+          writeFileSync(tempUploadPath, preloadedBytes)
+          filePath = tempUploadPath
+          backgroundFullIndex = false
+        } else {
+          filePath = resolved.path ?? ''
+        }
+      } else {
+        const resolvedName = resolveDraftFileName(payload.name)
+        if (resolvedName.ok !== true) {
+          json(response, 400, { error: resolvedName.message })
+          return
+        }
+        name = resolvedName
+        filePath = draftFilePath(name.name)
+        if (!existsSync(filePath)) {
+          json(response, 404, { error: draftMissingMessage('open', filePath) })
+          return
+        }
+        const stats = statSync(filePath)
+        fileStats = { size: stats.size, mtime: stats.mtime }
+        responsePath = filePath
+        mtimeIso = stats.mtime.toISOString()
       }
-      const filePath = draftFilePath(name.name)
-      if (!existsSync(filePath)) {
-        json(response, 404, { error: draftMissingMessage('open', filePath) })
-        return
+      const cleanupTempUpload = () => {
+        if (tempUploadPath === undefined) return
+        try {
+          unlinkSync(tempUploadPath)
+        } catch {
+          // 临时文件清理失败不覆盖原始结果；它不参与任何图纸索引。
+        }
       }
-      const fileStats = statSync(filePath)
       const plan = planDraftOpen({
         endpoint: 'open',
         name: name.name,
@@ -4952,11 +5047,12 @@ async function handleRequest(
         sidecarAvailable: host.ctx.cad.dwgSidecarAvailable,
         maxEntities: payload.maxEntities,
         layers: payload.layers,
-        backgroundFullIndex: payload.backgroundFullIndex,
+        backgroundFullIndex,
         blocksMode: payload.blocksMode,
         groups: payload.groups,
       })
       if (plan.ok !== true) {
+        cleanupTempUpload()
         // 缺 sidecar 是"环境未配置"，不是文件错误：503 + 安装步骤；
         // 参数错误是 400。两者都保留原文，前端直接显示。
         json(response, plan.code === 'draft-sidecar-unavailable' ? 503 : 400, {
@@ -4970,16 +5066,15 @@ async function handleRequest(
       if (plan.route === 'wasm') {
         // DXF：保持既有 wasm 路径（读字节 → draft_io）。
         try {
-          const bytes = await readFile(filePath)
+          const bytes = preloadedBytes ?? (await readFile(filePath))
           const started = Date.now()
           const document = await host.ctx.cad.open(bytes)
-          const stats = statSync(filePath)
           json(response, 200, {
             name: name.name,
             title: name.name,
-            path: filePath,
-            mtime: stats.mtime.toISOString(),
-            bytes: stats.size,
+            path: responsePath,
+            mtime: mtimeIso,
+            bytes: fileStats.size,
             backend: host.ctx.cad.backend,
             version: host.ctx.cad.version,
             source: 'wasm',
@@ -5058,8 +5153,8 @@ async function handleRequest(
         json(response, 200, {
           name: name.name,
           title: name.name,
-          path: filePath,
-          mtime: fileStats.mtime.toISOString(),
+          path: responsePath,
+          mtime: mtimeIso,
           bytes: fileStats.size,
           backend: 'native-sidecar',
           version: host.ctx.cad.version,
@@ -5106,10 +5201,12 @@ async function handleRequest(
       } catch (error) {
         json(response, 422, {
           error:
-            `打开 DWG 失败：${filePath}；原始错误：` +
+            `打开 DWG 失败：${responsePath ?? name.name}；原始错误：` +
             `${error instanceof Error ? error.message : String(error)}`,
           hint: DWG_SIDECAR_HINT,
         })
+      } finally {
+        cleanupTempUpload()
       }
       return
     }
@@ -7403,14 +7500,18 @@ async function handleRequest(
             document,
             session: documentSession,
             sink,
-            capabilities: fileIoCapabilities,
-            allowIssues: isRecord(payload) && payload['allowIssues'] === true,
+          capabilities: fileIoCapabilities,
+          allowIssues: isRecord(payload) && payload['allowIssues'] === true,
+          workspaceIdForPath: (path) =>
+            workspaceIdForLocalFilePath(workspaceRoots.roots(), path),
           })
         : await documentSaveResponse({
             document,
             session: documentSession,
             sink,
             capabilities: fileIoCapabilities,
+            workspaceIdForPath: (path) =>
+              workspaceIdForLocalFilePath(workspaceRoots.roots(), path),
             // 工作区身份的保存沿用既有实现：是磁盘项目才写 `project.json`。
             saveWorkspace: () =>
               saveWorkspaceDocument({

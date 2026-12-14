@@ -493,11 +493,12 @@ export class DocumentSession {
    * 文档当作当前工作区的当前内容。还没打开过文档时（`#active === undefined`）
    * 没有可保存的文档，调用方本就不该走到这里；为防御起见直接忽略。
    */
-  noteSavedFile(path: string, name?: string): void {
+  noteSavedFile(path: string, name?: string, workspaceId?: string): void {
     if (typeof path !== 'string' || path === '') return
     const active = this.#active ?? { workspaceId: undefined, origin: 'workbench' as const }
     this.#active = {
       ...active,
+      ...(workspaceId === undefined ? {} : { workspaceId }),
       sourcePath: path,
       sourceName: typeof name === 'string' && name.trim() !== '' ? name.trim() : basename(path),
     }

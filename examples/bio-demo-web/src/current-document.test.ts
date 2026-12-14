@@ -316,3 +316,19 @@ test('身份：显式路径来源优先于夹具 guid 反查（下载的夹具 J
   assert.equal(identity?.kind, 'file', '用户明确打开的是文件，不能按夹具归属吞掉路径')
   assert.equal(identity?.path, '/tmp/file-io/downloaded-fixture.bio.json')
 })
+
+test('身份：保存到磁盘项目目录内时显式合并 workspaceId（文件路径身份保留）', () => {
+  const session = new DocumentSession()
+  const document = buildWorkspace('portal-frame').document
+  session.recordOpen(undefined, document, undefined, {
+    clear: true,
+    sourcePath: '/tmp/file-io/root/proj/a.bio.json',
+  })
+  session.noteSavedFile('/tmp/file-io/root/proj/b.bio.json', 'b.bio.json', 'root:proj')
+  assert.deepEqual(session.documentIdentity(), {
+    kind: 'file',
+    path: '/tmp/file-io/root/proj/b.bio.json',
+    name: 'b.bio.json',
+    workspaceId: 'root:proj',
+  })
+})

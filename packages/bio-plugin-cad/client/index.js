@@ -311,6 +311,52 @@ export default {
       if (window.__draftCadUi === window.__draftCadUi) delete window.__draftCadUi
     })
 
+    // M3：窗口拖放 → 按统一 FileSource 打开 DXF / DWG。
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onFileDropped = (event) => {
+        const detail = event?.detail
+        if (detail === null || typeof detail !== 'object') return
+        if (detail.handled === true) return
+        const source = detail.source
+        const fileName =
+          (typeof source?.name === 'string' && source.name) ||
+          (typeof detail.name === 'string' ? detail.name : '')
+        if (!/\.(dxf|dwg)$/iu.test(fileName)) return
+        detail.handled = true
+        void (async () => {
+          const viewport = currentViewport()
+          if (viewport === null || typeof viewport.openFile !== 'function') {
+            notify('二维视口尚未就绪，无法打开拖放的图纸。')
+            return
+          }
+          const fileIO = api?.fileIO
+          const wire =
+            source?.kind === 'upload' &&
+            fileIO !== null &&
+            typeof fileIO === 'object' &&
+            typeof fileIO.toSourcePayload === 'function'
+              ? fileIO.toSourcePayload(source)
+              : source
+          if (wire === null || wire === undefined) {
+            notify('拖放的图纸无法转换成文件来源。')
+            return
+          }
+          const result = await viewport.openFile(fileName, { source: wire })
+          if (result?.ok !== true) {
+            notify(result?.message ?? '打开失败')
+            return
+          }
+          notify(result.message ?? `已打开：${fileName}`)
+        })()
+      }
+      window.addEventListener('bio:file-dropped', onFileDropped)
+      disposers.push(() => {
+        if (typeof window.removeEventListener === 'function') {
+          window.removeEventListener('bio:file-dropped', onFileDropped)
+        }
+      })
+    }
+
     // 工具桥：模型 / 脚本改"用户眼前这张图"的入口（ADR-0016）。
     const bridge = createToolBridge(lazyViewportApi())
     const toolDisposers = bridge.list().map((tool) =>

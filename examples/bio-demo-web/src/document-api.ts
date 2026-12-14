@@ -398,6 +398,8 @@ export async function documentSaveResponse(options: {
   readonly sink: unknown
   readonly capabilities: FileCapabilities
   readonly maxBytes?: number
+  /** M3：保存路径落在已登记的磁盘项目目录内时，同时合并 workspaceId。 */
+  readonly workspaceIdForPath?: (path: string) => string | undefined
   /** 磁盘项目的保存实现（`server.ts` 注入 `saveWorkspaceDocument`）。 */
   readonly saveWorkspace?: () => WorkspaceSaveResult
 }): Promise<ApiResponse> {
@@ -424,7 +426,8 @@ export async function documentSaveResponse(options: {
   if (sink !== undefined && sink.kind === 'path') {
     const written = await writeTo(sink)
     if (written.ok !== true) return sinkFailure(written.error)
-    options.session.noteSavedFile(written.savedPath ?? sink.path)
+    const savedPath = written.savedPath ?? sink.path
+    options.session.noteSavedFile(savedPath, undefined, options.workspaceIdForPath?.(savedPath))
     return savedFrame(written, options.session)
   }
 
@@ -433,7 +436,12 @@ export async function documentSaveResponse(options: {
   if (identity !== null && identity.kind === 'file' && typeof identity.path === 'string') {
     const written = await writeTo({ kind: 'path', path: identity.path })
     if (written.ok !== true) return sinkFailure(written.error)
-    options.session.noteSavedFile(written.savedPath ?? identity.path, identity.name)
+    const savedPath = written.savedPath ?? identity.path
+    options.session.noteSavedFile(
+      savedPath,
+      identity.name,
+      options.workspaceIdForPath?.(savedPath),
+    )
     return savedFrame(written, options.session)
   }
   if (identity !== null && identity.kind === 'workspace' && options.saveWorkspace !== undefined) {
@@ -490,6 +498,8 @@ export async function documentSaveAsResponse(options: {
   readonly maxBytes?: number
   /** 用户确认过"有问题也保存"时为 `true`（默认严格拒绝）。 */
   readonly allowIssues?: boolean
+  /** M3：另存为路径落在已登记的磁盘项目目录内时，同时合并 workspaceId。 */
+  readonly workspaceIdForPath?: (path: string) => string | undefined
   /** 新 guid 生成器（测试注入；缺省 bio-core `newGuid`）。 */
   readonly makeGuid?: () => string
 }): Promise<ApiResponse> {
@@ -567,7 +577,8 @@ export async function documentSaveAsResponse(options: {
     ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
   })
   if (written.ok !== true) return sinkFailure(written.error)
-  options.session.noteSavedFile(written.savedPath ?? sink.path)
+  const savedPath = written.savedPath ?? sink.path
+  options.session.noteSavedFile(savedPath, undefined, options.workspaceIdForPath?.(savedPath))
   const identity: DocumentIdentity | null = options.session.documentIdentity()
   return jsonResponse(200, {
     ok: true,

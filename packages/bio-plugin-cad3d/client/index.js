@@ -14076,7 +14076,56 @@ export default {
       }
     }
 
+    // M3：窗口拖放 → 统一 FileSource。`.dxf` 追加曲线，`.3dm` 整份替换；
+    // 同样只消费对应扩展名，其它文件交回宿主提示。
+    const onCad3dFileDropped = (event) => {
+      const detail = event?.detail
+      if (detail === null || typeof detail !== 'object') return
+      if (detail.handled === true) return
+      const source = detail.source
+      const fileName =
+        (typeof source?.name === 'string' && source.name) ||
+        (typeof detail.name === 'string' ? detail.name : '')
+      const lower = fileName.toLowerCase()
+      const isDxf = lower.endsWith('.dxf')
+      const is3dm = lower.endsWith('.3dm')
+      if (!isDxf && !is3dm) return
+      detail.handled = true
+      void (async () => {
+        const editing = blockEditActiveMessage()
+        if (editing !== null) {
+          notify(editing, 'error')
+          return
+        }
+        if (isDxf) {
+          const result = await geoSession.importDxf(source)
+          if (result.ok !== true) {
+            notify(result.message ?? '导入 DXF 失败')
+            return
+          }
+          view?.fit?.()
+          notify(`已导入 DXF 曲线 ${result.count} 条（一条 undo）。`, 'info')
+          notifyDxfNotes(result.notes)
+          notifyDxfSkipped(result.skipped)
+          return
+        }
+        const result = await geoSession.import3dm(source)
+        if (result.ok !== true) {
+          notify(result.message ?? '导入 3dm 失败')
+          return
+        }
+        notify(threeDmImportSummary(result.document), 'info')
+        notifyThreeDmWarnings(result.warnings)
+      })()
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('bio:file-dropped', onCad3dFileDropped)
+    }
+
     return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('bio:file-dropped', onCad3dFileDropped)
+      }
       // 选择服务：先退订两个会话，再撤销发布并释放监听（顺序反了会让
       // 撤销后的服务还收到一帧会话状态，虽然 dispose 后也不会再派发）。
       unsubscribeSelectionGeo()
