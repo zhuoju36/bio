@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-desktop:
@@ -29,13 +29,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
 
       - name: Setup Node.js 24 LTS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: 'pnpm'
@@ -79,14 +79,14 @@ jobs:
 
       - name: Upload build log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bio-desktop-build-log-${{ matrix.os }}
           path: nightly-desktop-build.log
           if-no-files-found: ignore
 
       - name: Upload desktop installers artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bio-desktop-dist-${{ matrix.os }}
           path: |
@@ -102,16 +102,15 @@ jobs:
     name: Publish Nightly Pre-release
     needs: [build-desktop]
     if: >-
-      always() &&
       needs.build-desktop.result == 'success' &&
       (github.event_name == 'schedule' || github.event.inputs.publish_release != 'false')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download all platform installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           pattern: bio-desktop-dist-*
@@ -144,9 +143,11 @@ jobs:
           EOF
           )
 
+          git tag -f "$TAG" "${{ github.sha }}"
+          git push -f origin "refs/tags/$TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}"
+            gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
           else
-            gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}"
+            gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
           fi
           gh release upload "$TAG" release-assets/* --clobber
