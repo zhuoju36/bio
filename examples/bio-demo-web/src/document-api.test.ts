@@ -8,7 +8,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -23,18 +23,26 @@ import {
 import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
+import { DocumentSession } from './current-document.ts'
 import {
   documentJsonResponse,
   documentOpenFromSourceResponse,
   documentOpenResponse,
+  documentSaveAsResponse,
+  documentSaveResponse,
   documentValidateResponse,
+  serializeDocumentText,
   modelCsvResponse,
   resultsCsvResponse,
   validateDocumentRequest,
 } from './document-api.ts'
 import { resolveFileSourceRequest } from './file-source.ts'
+import type { FileCapabilities } from './file-source.ts'
+import { DEFAULT_MAX_UPLOAD_BYTES } from './file-source.ts'
 import type { StructSnapshotLike } from './export-csv.ts'
 import { buildWorkspace } from './model.ts'
+import { createProjectWorkspace, readProjectWorkspace } from './workspace-projects.ts'
+import { saveWorkspaceDocument } from './workspace-save.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -477,4 +485,295 @@ test('document/open（M0）：文件内容不是 JSON → 与上传坏文件同�
   )
   assert.equal(response.status, 400)
   assert.equal(errorOf(response).code, 'invalid-json')
+})
+
+/* ─────────────────── M2：保存 / 另存为（身份 + 原子写） ─────────────────── */
+
+function fileCapabilities(roots: readonly string[]): FileCapabilities {
+  return {
+    upload: true,
+    localFiles: roots.length > 0,
+    serverFiles: false,
+    maxUploadBytes: DEFAULT_MAX_UPLOAD_BYTES,
+    roots,
+  }
+}
+
+function tempRoot(t: { after: (fn: () => void) => void }, prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+test('document/save：file 身份无 sink → 写回 sourcePath，字节 = document.json 序列化', async (t) => {
+  const root = tempRoot(t, 'bio-doc-save-file-')
+  const document = portalFrame()
+  const originalPath = join(root, 'project.bio.json')
+  writeFileSync(originalPath, '{"old":true}', 'utf8')
+  const session = new DocumentSession()
+  session.recordOpen(undefined, document, 'portal-frame', {
+    clear: true,
+    sourcePath: originalPath,
+    sourceName: 'project.bio.json',
+  })
+
+  const response = await documentSaveResponse({
+    document,
+    session,
+    sink: undefined,
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(response.status, 200)
+  const payload = bodyOf(response)
+  assert.equal(payload['savedPath'], originalPath)
+  assert.equal(payload['bytes'], Buffer.byteLength(serializeDocumentText(document)))
+  assert.equal(readFileSync(originalPath, 'utf8'), serializeDocumentText(document))
+  const identity = payload['identity'] as { kind: string; path: string }
+  assert.equal(identity.kind, 'file')
+  assert.equal(identity.path, originalPath)
+  assert.equal(session.documentIdentity()?.path, originalPath)
+})
+
+test('document/save：sink.path 直接写目标并切换身份；overwrite:false 400 且原文不动', async (t) => {
+  const root = tempRoot(t, 'bio-doc-save-sink-')
+  const document = portalFrame()
+  const originalPath = join(root, 'original.bio.json')
+  const originalText = serializeDocumentText(document)
+  writeFileSync(originalPath, originalText, 'utf8')
+  const session = new DocumentSession()
+  session.recordOpen(undefined, document, 'portal-frame', {
+    clear: true,
+    sourcePath: originalPath,
+  })
+
+  const target = join(root, 'explicit.bio.json')
+  const response = await documentSaveResponse({
+    document,
+    session,
+    sink: { kind: 'path', path: target },
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(response.status, 200)
+  assert.equal(bodyOf(response)['savedPath'], target)
+  assert.equal(readFileSync(target, 'utf8'), serializeDocumentText(document))
+  assert.equal(session.documentIdentity()?.kind, 'file')
+  assert.equal(session.documentIdentity()?.path, target)
+  assert.equal(readFileSync(originalPath, 'utf8'), originalText, '原文件不该被动')
+
+  const before = readFileSync(target, 'utf8')
+  const rejected = await documentSaveResponse({
+    document,
+    session,
+    sink: { kind: 'path', path: target, overwrite: false },
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(rejected.status, 400)
+  assert.equal(errorOf(rejected).code, 'file-sink-invalid')
+  assert.equal(readFileSync(target, 'utf8'), before, '拒绝覆盖时目标文件一个字节都不变')
+})
+
+test('document/save：workspace 身份 → 走 saveWorkspaceDocument（写 project.json）', async (t) => {
+  const root = tempRoot(t, 'bio-doc-save-workspace-')
+  const created = createProjectWorkspace(root, { parent: '', name: '保存分支' })
+  const loaded = readProjectWorkspace(root, created.id)
+  const edited = { ...(loaded.raw as Record<string, unknown>), name: '工作台版本' }
+  const document = edited as unknown as ProjectDocumentV8
+  const session = new DocumentSession()
+  session.recordOpen(undefined, document, created.id)
+
+  const response = await documentSaveResponse({
+    document,
+    session,
+    sink: undefined,
+    capabilities: fileCapabilities([root]),
+    saveWorkspace: () =>
+      saveWorkspaceDocument({
+        root,
+        session,
+        workbench: { structAnalysis: { document: () => document } },
+      }),
+  })
+  assert.equal(response.status, 200)
+  const payload = bodyOf(response)
+  assert.ok(
+    typeof payload['savedPath'] === 'string' &&
+      (payload['savedPath'] as string).endsWith('保存分支/project.json'),
+    'saveWorkspaceDocument 的 path 是项目相对路径（既有行为）',
+  )
+  assert.equal(payload['saved'], true)
+  const saved = JSON.parse(readFileSync(join(root, '保存分支', 'project.json'), 'utf8')) as {
+    readonly name: string
+  }
+  assert.equal(saved.name, '工作台版本')
+  const identity = payload['identity'] as { kind: string; workspaceId: string }
+  assert.equal(identity.kind, 'workspace')
+  assert.equal(identity.workspaceId, created.id)
+})
+
+test('document/save：没有文件身份 / 不是磁盘项目 → 400 save-target-unknown；没有文档 → 409', async (t) => {
+  const root = tempRoot(t, 'bio-doc-save-none-')
+  const noTarget = await documentSaveResponse({
+    document: portalFrame(),
+    session: new DocumentSession(),
+    sink: undefined,
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(noTarget.status, 400)
+  assert.equal(errorOf(noTarget).code, 'save-target-unknown')
+
+  const missing = await documentSaveResponse({
+    document: undefined,
+    session: new DocumentSession(),
+    sink: undefined,
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(missing.status, 409)
+  assert.equal(errorOf(missing).code, 'document-missing')
+})
+
+test('document/save：写盘失败 → 500 file-write-failed，不留半文件也不覆盖原文件', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('Windows 的目录只读位不阻止写入，无法用 chmod 造失败')
+    return
+  }
+  const root = mkdtempSync(join(tmpdir(), 'bio-doc-save-readonly-'))
+  const out = join(root, 'out')
+  mkdirSync(out)
+  const target = join(out, 'project.bio.json')
+  writeFileSync(target, 'old', 'utf8')
+  t.after(() => {
+    try {
+      chmodSync(out, 0o755)
+    } catch {
+      // 目录可能已被删除。
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  const session = new DocumentSession()
+  session.recordOpen(undefined, portalFrame(), 'portal-frame', { clear: true, sourcePath: target })
+  chmodSync(out, 0o555)
+
+  const response = await documentSaveResponse({
+    document: portalFrame(),
+    session,
+    sink: undefined,
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(response.status, 500)
+  assert.equal(errorOf(response).code, 'file-write-failed')
+  assert.equal(readFileSync(target, 'utf8'), 'old', '失败不覆盖原文件')
+  assert.deepEqual(readdirSync(out), ['project.bio.json'], '失败后不留临时文件 / 半文件')
+})
+
+test('document/save-as（path）：新 guid 写入新文件；原文件完全不变；身份切到新路径', async (t) => {
+  const root = tempRoot(t, 'bio-doc-saveas-path-')
+  const document = portalFrame()
+  const originalPath = join(root, 'original.bio.json')
+  const originalText = serializeDocumentText(document)
+  writeFileSync(originalPath, originalText, 'utf8')
+  const session = new DocumentSession()
+  session.recordOpen(undefined, document, 'portal-frame', {
+    clear: true,
+    sourcePath: originalPath,
+  })
+
+  const target = join(root, 'copy.bio.json')
+  const response = await documentSaveAsResponse({
+    document,
+    session,
+    sink: { kind: 'path', path: target },
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(response.status, 200)
+  const payload = bodyOf(response)
+  const newGuidValue = payload['newGuid']
+  assert.equal(typeof newGuidValue, 'string')
+  assert.notEqual(newGuidValue, document.guid, '另存为必须是新文档')
+  assert.equal(payload['savedPath'], target)
+  assert.equal(payload['filename'], '门式刚架.bio.json')
+
+  const copy = JSON.parse(readFileSync(target, 'utf8')) as { readonly guid: string }
+  assert.equal(copy.guid, newGuidValue)
+  assert.equal(readFileSync(originalPath, 'utf8'), originalText, '原文件不该被另存为改写')
+  const identity = payload['identity'] as { kind: string; path: string }
+  assert.equal(identity.kind, 'file')
+  assert.equal(identity.path, target)
+  assert.equal(session.documentIdentity()?.path, target)
+})
+
+test('document/save-as（download）：回 bytesBase64 + 新 guid，不写盘、身份不变', async (t) => {
+  const root = tempRoot(t, 'bio-doc-saveas-download-')
+  const document = portalFrame()
+  const originalPath = join(root, 'original.bio.json')
+  writeFileSync(originalPath, serializeDocumentText(document), 'utf8')
+  const session = new DocumentSession()
+  session.recordOpen(undefined, document, 'portal-frame', {
+    clear: true,
+    sourcePath: originalPath,
+  })
+  const before = readdirSync(root).sort()
+
+  const response = await documentSaveAsResponse({
+    document,
+    session,
+    sink: { kind: 'download' },
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(response.status, 200)
+  const payload = bodyOf(response)
+  assert.equal(typeof payload['bytesBase64'], 'string')
+  assert.equal(payload['newGuid'] === document.guid, false)
+  const downloaded = Buffer.from(payload['bytesBase64'] as string, 'base64').toString('utf8')
+  const parsed = JSON.parse(downloaded) as { readonly guid: string }
+  assert.equal(parsed.guid, payload['newGuid'])
+  assert.equal(serializeDocumentText(document) === downloaded, false, '下载的是换了 guid 的副本')
+  assert.deepEqual(readdirSync(root).sort(), before, '下载态不写盘')
+  assert.equal(session.documentIdentity()?.path, originalPath, '下载态身份不变（拿不到本机路径）')
+})
+
+test('document/save-as：校验失败 → 400 document-invalid 且不写盘；allowIssues 才落盘；越界 403', async (t) => {
+  const root = tempRoot(t, 'bio-doc-saveas-invalid-')
+  const invalid = documentWithInvalidMaterial()
+  const target = join(root, 'invalid.bio.json')
+  const session = new DocumentSession()
+  session.recordOpen(undefined, invalid, 'portal-frame', { clear: true })
+
+  const rejected = await documentSaveAsResponse({
+    document: invalid,
+    session,
+    sink: { kind: 'path', path: target },
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(rejected.status, 400)
+  assert.equal(errorOf(rejected).code, 'document-invalid')
+  assert.equal(readdirSync(root).length, 0, '校验失败不写盘')
+
+  const allowed = await documentSaveAsResponse({
+    document: invalid,
+    session,
+    sink: { kind: 'path', path: target },
+    capabilities: fileCapabilities([root]),
+    allowIssues: true,
+  })
+  assert.equal(allowed.status, 200)
+  assert.ok(readFileSync(target, 'utf8').length > 0)
+  assert.ok(Array.isArray(bodyOf(allowed)['issues']))
+
+  const outside = await documentSaveAsResponse({
+    document: portalFrame(),
+    session,
+    sink: { kind: 'path', path: '/etc/passwd' },
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(outside.status, 403)
+  assert.equal(errorOf(outside).code, 'file-path-outside-roots')
+
+  const noSink = await documentSaveAsResponse({
+    document: portalFrame(),
+    session,
+    sink: undefined,
+    capabilities: fileCapabilities([root]),
+  })
+  assert.equal(noSink.status, 400)
+  assert.equal(errorOf(noSink).code, 'file-sink-invalid')
 })

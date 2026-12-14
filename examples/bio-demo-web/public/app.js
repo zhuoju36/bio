@@ -2012,6 +2012,9 @@ async function assemble() {
           count(document.loadCases),
           count(document.loadCombinations),
           count(document.documentStages),
+          // M2：轴线是一等文档集合（ADR-0070），但既不改派生、也不进其它计数——
+          // 不数它的话「加一条轴线」这类编辑不会点亮「● 未保存」。
+          count(document.axes),
         ].join('|')
       } catch {
         return undefined

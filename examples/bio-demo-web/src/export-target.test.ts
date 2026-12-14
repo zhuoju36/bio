@@ -255,3 +255,44 @@ test('exportArtifactOf：bytesBase64 优先、其次 text；都没有返回 unde
   assert.equal(exportArtifactOf({ ok: true }), undefined)
   assert.equal(exportArtifactOf(null), undefined)
 })
+
+/**
+ * M2：2D 图纸（`/api/draft/save` / `save-as`）的 path 目标。
+ *
+ * 路由把 `host.ctx.cad.save()` 的同一份 DXF 字节交给本函数：下载态响应是
+ * `{bytes, data:<base64>}`，路径态写出的必须就是这份 `data` 解码后的字节。
+ */
+test('2D 图纸 save-as：path 写盘字节与 download 字节逐字节一致，且文件头是 0\\nSECTION', async (t) => {
+  const root = tempDir(t, 'bio-draft-save-target-')
+  const dxf = encoder.encode('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n')
+  const downloadBody = {
+    name: 'drawing.dxf',
+    bytes: dxf.byteLength,
+    elapsedMs: 3,
+    data: base64(dxf),
+  }
+  const downloadFrame = await respondExportWithSink({
+    sink: { kind: 'download' },
+    status: 200,
+    body: downloadBody,
+    bytes: dxf,
+    filename: 'drawing.dxf',
+    capabilities: capabilities([root]),
+  })
+  assert.equal(downloadFrame.body, downloadBody, '下载态原响应不变（data 仍是 base64）')
+
+  const target = savePath(root, 'drawing.dxf')
+  const pathFrame = await respondExportWithSink({
+    sink: { kind: 'path', path: target },
+    status: 200,
+    body: { name: 'drawing.dxf', bytes: dxf.byteLength, elapsedMs: 3 },
+    bytes: dxf,
+    filename: 'drawing.dxf',
+    capabilities: capabilities([root]),
+  })
+  assert.equal(pathFrame.status, 200)
+  assert.equal((pathFrame.body as { savedPath: string }).savedPath, target)
+  const written = readFileSync(target)
+  assert.equal(Buffer.compare(written, Buffer.from(dxf)), 0, '写盘 = 下载字节')
+  assert.equal(written.toString('utf8').startsWith('0\nSECTION'), true, 'DXF 文件头')
+})

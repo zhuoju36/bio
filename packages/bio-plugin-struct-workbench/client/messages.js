@@ -2464,6 +2464,15 @@ export const workbenchMessages = {
     'workbench.file.saved-as-not-switched': "已另存为 {name}（工作台未切换）",
     'workbench.file.saved-as-new': "已另存为新文档：{name}",
     'workbench.file.saved-as-new-blocked': "已另存为新文档：{name}（副本存在会阻止分析的问题，求解已禁用）",
+    // M2：保存 / 另存为的身份与目标文案（toast 必须说出写到了哪里）。
+    'workbench.file.saved-to-file-notify': "已保存到文件：{path}",
+    'workbench.file.saved-to-file': "已保存：{path}",
+    'workbench.file.save-no-target': "当前文档还没有保存目标：请先打开磁盘项目 / 文件，或用「另存为」选择本机路径或下载。",
+    'workbench.file.save-no-target-status': "保存：没有可写回的目标",
+    'workbench.file.saved-as-download': "已下载副本：{name}（下载态没有本机路径，下次「保存」仍会走项目流程或提示另存为）",
+    'workbench.file.save-missing-ok': "保存接口返回了无法解释的响应（缺少 ok）",
+    'workbench.file.save-as-sink-missing': "另存为需要目标：{kind:'path'} 或 {kind:'download'}",
+    'workbench.file.save-as-download-bad': "另存为响应里的副本字节不是合法 base64；未下载",
     'workbench.file.saved-copy-unopened': "文件已保存，但工作台未能打开副本：{message}",
     'workbench.file.reading-document': "正在读取当前文档…",
     'workbench.file.reading-results': "正在读取求解结果工况…",
@@ -5455,6 +5464,14 @@ export const workbenchMessages = {
     'workbench.file.saved-as-not-switched': "Saved as {name} (the workbench did not switch)", // needs-review
     'workbench.file.saved-as-new': "Saved as a new document: {name}", // needs-review
     'workbench.file.saved-as-new-blocked': "Saved as a new document: {name} (the copy has issues that block analysis; solving disabled)", // needs-review
+    'workbench.file.saved-to-file-notify': "Saved to file: {path}", // needs-review
+    'workbench.file.saved-to-file': "Saved: {path}", // needs-review
+    'workbench.file.save-no-target': "This document has no save target yet: open a disk project / file first, or use Save As to choose a local path or download.", // needs-review
+    'workbench.file.save-no-target-status': "Save: no writable target", // needs-review
+    'workbench.file.saved-as-download': "Downloaded a copy: {name} (a download has no local path; the next Save still uses the project flow or asks for Save As)", // needs-review
+    'workbench.file.save-missing-ok': "The save endpoint returned an unreadable response (missing ok)", // needs-review
+    'workbench.file.save-as-sink-missing': "Save As needs a target: {kind:'path'} or {kind:'download'}", // needs-review
+    'workbench.file.save-as-download-bad': "The copy bytes in the Save As response are not valid base64; nothing was downloaded", // needs-review
     'workbench.file.saved-copy-unopened': "File saved, but the workbench could not open the copy: {message}", // needs-review
     'workbench.file.reading-document': "Reading the current document…", // needs-review
     'workbench.file.reading-results': "Reading result cases…", // needs-review

@@ -231,3 +231,88 @@ test('isSameWorkspaceOpen：同一工作区重开为 true（刷新保留锁）�
   assert.equal(session.isSameWorkspaceOpen('plate'), true)
   assert.equal(session.isSameWorkspaceOpen('portal-frame'), false)
 })
+
+/* ───────────────────── 文档身份：路径 / 工作区 / 保存 ───────────────────── */
+
+test('身份：还没打开文档 → null（不是空身份）', () => {
+  const session = new DocumentSession()
+  assert.equal(session.documentIdentity(), null)
+})
+
+test('身份：按路径打开 → file + realpath 后的路径；工作区打开清空 sourcePath', () => {
+  const session = new DocumentSession()
+  const opened = buildWorkspace('portal-frame').document
+  session.recordOpen(undefined, opened, 'portal-frame', {
+    clear: true,
+    sourcePath: '/tmp/file-io/project.bio.json',
+    sourceName: '项目.bio.json',
+  })
+  assert.deepEqual(session.documentIdentity(), {
+    kind: 'file',
+    path: '/tmp/file-io/project.bio.json',
+    name: '项目.bio.json',
+    workspaceId: 'portal-frame',
+  })
+  // 没有显式名字时用 basename，不把绝对路径当名字。
+  session.recordOpen(undefined, opened, 'portal-frame', {
+    clear: true,
+    sourcePath: '/tmp/file-io/another.bio.json',
+  })
+  assert.deepEqual(session.documentIdentity(), {
+    kind: 'file',
+    path: '/tmp/file-io/another.bio.json',
+    name: 'another.bio.json',
+    workspaceId: 'portal-frame',
+  })
+
+  // 换工作区 / 替换文档：sourcePath 必须清掉，否则保存会写回上一份文件。
+  const other = { ...opened, guid: newGuid() }
+  session.recordOpen(opened, other, 'portal-frame')
+  assert.deepEqual(session.documentIdentity(), { kind: 'workspace', workspaceId: 'portal-frame' })
+
+  // 夹具文档按 guid 认回工作区，同样是 workspace 身份。
+  const plate = resolveCurrentDocument(undefined, 'plate', {}, session)
+  session.recordOpen(other, plate.document)
+  assert.deepEqual(session.documentIdentity(), { kind: 'workspace', workspaceId: 'plate' })
+})
+
+test('身份：保存成功后切到新路径；撤销恢复内容不丢文件身份', () => {
+  const session = new DocumentSession()
+  const first = buildWorkspace('portal-frame').document
+  session.recordOpen(undefined, first, 'portal-frame', {
+    clear: true,
+    sourcePath: '/tmp/file-io/a.bio.json',
+  })
+  session.noteSavedFile('/tmp/file-io/b.bio.json')
+  assert.deepEqual(session.documentIdentity(), {
+    kind: 'file',
+    path: '/tmp/file-io/b.bio.json',
+    name: 'b.bio.json',
+    workspaceId: 'portal-frame',
+  })
+
+  // 一次编辑 → 撤销恢复的是同一份文档的旧内容，文件身份跟着文档走。
+  session.recordStep('编辑模型', first)
+  const entry = session.takeUndo()
+  assert.ok(entry !== undefined)
+  session.restore(entry)
+  assert.deepEqual(session.documentIdentity(), {
+    kind: 'file',
+    path: '/tmp/file-io/b.bio.json',
+    name: 'b.bio.json',
+    workspaceId: 'portal-frame',
+  })
+})
+
+test('身份：显式路径来源优先于夹具 guid 反查（下载的夹具 JSON 再打开仍是 file）', () => {
+  const session = new DocumentSession()
+  // 先让会话记住这个夹具 guid（模拟 /api/state 发出过这份文档）。
+  const fixture = resolveCurrentDocument(undefined, 'portal-frame', {}, session)
+  session.recordOpen(undefined, fixture.document, undefined, {
+    clear: true,
+    sourcePath: '/tmp/file-io/downloaded-fixture.bio.json',
+  })
+  const identity = session.documentIdentity()
+  assert.equal(identity?.kind, 'file', '用户明确打开的是文件，不能按夹具归属吞掉路径')
+  assert.equal(identity?.path, '/tmp/file-io/downloaded-fixture.bio.json')
+})

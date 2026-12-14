@@ -1,12 +1,13 @@
-# 统一文件 IO 边界（M0 / M1）
+# 统一文件 IO 边界（M0 / M1 / M2）
 
-面向「打开 / 导入 / 导出」的**统一文件来源与目标契约**：能力检测、本机路径
-安全层、双模端点与客户端宿主 `api.fileIO`。
+面向「打开 / 导入 / 导出 / 保存」的**统一文件来源与目标契约**：能力检测、本机
+路径安全层、双模端点、文档身份与客户端宿主 `api.fileIO`。
 
 - **M0（已完成）**：打开 / 导入双模（`FileSource` = 上传 / 本机路径）；
 - **M1（已完成）**：导出双模（`FileSink` = 下载 / 本机路径），服务端原子写盘，
   客户端 `api.fileIO.save`；
-- **M2（未做）**：保存 / 另存为接受 `{ target }`，本批不动。
+- **M2（已完成，本批）**：保存 / 另存为双模 + **文档身份**（`sourcePath` /
+  `workspaceId`）+ dirty 口径 + 2D 图纸保存目标。见 §4.2 / §4.3。
 
 M1 的 `sink` 与 M0 的 `source` 是**对称的两半**：读与写共用同一份
 `BIO_LOCAL_FILE_ROOTS`、同一套路径安全规则与同一组错误码。
@@ -143,6 +144,96 @@ type FileCapabilities = {
 - 导出的字节 = 下载态客户端会拿到的同一份字节（CSV 的 BOM 也原样写）；
 - 导出成功后**不改文档、不产生 undo**（六个端点本来就是只读命令）。
 
+## 4.2 保存 / 另存为（M2）
+
+端点（`examples/bio-demo-web/src/document-api.ts`，HTTP 帧在 `server.ts`）：
+
+| 端点 | 请求 | 行为 |
+| --- | --- | --- |
+| `POST /api/struct/document/save` | `{}` / `{sink?}` | 有 `sink.path` → 序列化当前文档 → 原子写盘 → 身份切到该路径；无 sink → 按身份写回（见下） |
+| `POST /api/struct/document/save-as` | `{sink, allowIssues?}`（`sink` 必填） | 校验 → 复制换新 guid → `path` 写盘（身份切过去）/ `download` 回字节 |
+
+**save 的三分支**（无 sink 时）：
+
+1. `documentIdentity.kind === 'file'` → 写回 `sourcePath`；
+2. `kind === 'workspace'` → 调既有 `saveWorkspaceDocument`：是磁盘项目就写
+   `project.json`（`savedPath` 是项目相对路径，与既有 `/api/workspace/save`
+   一致）；不是磁盘项目（夹具工作区）→ 400 `save-target-unknown`；
+3. 没有身份（还没打开文档 / 外部 POST 的文档）→ 400 `save-target-unknown`，
+   客户端提示「先打开 / 另存为」。
+
+`save` 带 `{sink:{kind:'path',path}}` 是「保存到本机路径」：字节与
+`/api/struct/document.json` **同一序列化**（`serializeDocumentText`，缩进 2 空格），
+成功后身份变成该路径；`overwrite:false` 撞已存在文件按 M1 口径 400
+`file-sink-invalid`。写盘失败不降级（原样 403 / 404 / 413 / 500）。
+
+`save-as` 的两态：
+
+- `path`：原文件**一个字节都不改**；新文件 guid = 响应里的 `newGuid`；
+  成功后身份切到新路径（客户端随后从该路径 `document/open` 副本）；
+- `download`：回 `{ok:true, bytesBase64, filename, newGuid}`，服务端不写盘；
+  **下载态不产生文件身份**（见 §7 已知限制）。
+
+校验沿用 `validateProjectDocumentV8`：有 error 级问题 → 400 `document-invalid`
++ `issues`，**不写盘**。`allowIssues:true` 是客户端在用户确认「仍然保存」后的
+显式覆盖（与既有另存为二次确认一致），响应会带回 `issues`。
+
+错误码沿用 M1：越界 403 `file-path-outside-roots`、无本机能力 403
+`local-files-unavailable`、写失败 500 `file-write-failed`（临时文件 + rename，
+**不留半文件**）。求解中按既有约定 409（`respondSolveInProgress`）；锁定态不拦
+保存（保存不修改模型，与 `/api/workspace/save` 同口径）。
+
+### 4.2.1 文档身份
+
+`DocumentSession` 的 `DocumentSource` 增加 `sourcePath?` / `sourceName?`：
+
+- `POST /api/struct/document/open {source:{kind:'path'}}` 成功后记录
+  `realpath` 后的路径与显示名；
+- 工作区 / 夹具 / 生成替换 / 换工作区打开 → 清空 `sourcePath`（不能把 A 写进
+  B 的文件）；撤销恢复内容时保留文件身份（恢复的是同一份文档的旧内容）；
+- `POST /api/struct/state` 的 `documentIdentity` 是**只读投影**：
+
+```ts
+documentIdentity:
+  | { kind: 'file'; path: string; name: string; workspaceId?: string }
+  | { kind: 'workspace'; workspaceId: string }
+  | null
+```
+
+口径：**本机单用户 demo 如实给出绝对路径**（客户端 toast / 验收脚本要显示
+保存目标）；多用户部署若要把 `state` 暴露给非本机会话，需按会话裁剪
+`path`（本批不做鉴权，写在这里作为边界说明）。
+
+### 4.2.2 2D 图纸（DXF）
+
+`POST /api/draft/save` 与 `/api/draft/save-as` 增加可选 `{sink}`：
+
+- `sink.path`：生成 DXF 字节 → `writeFileSink` 原子写到 roots 内（越界 403）；
+- `sink.download` / 不给 sink：**保持原行为**——`/api/draft/save` 回
+  `{data:<base64>}` 由客户端下载；`/api/draft/save-as` 不给 sink 仍写服务器
+  图纸目录（`DRAFT_DIR`）并回 `path`；
+- 写盘字节 = 下载态客户端会拿到的同一份字节（单测 + 真机逐字节比对）。
+
+### 4.3 客户端 dirty 与命令（M2）
+
+- **结构**：沿用 Wave3 的状态栏「● 未保存」与 `bio:document-saved` /
+  `bio:document-opened` / `bio:document-replaced` 事件，不新增第二套关闭提示
+  （仓库里没有 `beforeunload` 守卫，本批也不加——浏览器不允许自定义关窗文案）。
+  签名基线补充了 `axes` 计数：轴线不参与派生，不加它「加一条轴线」不会点亮标记。
+- **2D**：`commandState().dirty` = `editor.stack.size !== savedStackSize`；
+  打开 / 保存 / 另存为成功后重置基线，画布底部状态栏显示「● 未保存」。
+- **命令**：
+  - `struct.file.save`：`file` 身份 → `POST …/document/save`（无 sink）；
+    `workspace` → 现有流程（`/api/workspace/save` + 下载回落）；没有身份 →
+    提示先打开 / 另存为；旧服务端（`state` 无 `documentIdentity` 字段）回落
+    现有流程。
+  - `struct.file.save-as`：新宿主先问「保存到本机路径 / 下载」（复用 M1
+    对话框）→ `save-as {sink}` → 路径态从新路径打开副本、下载态下载后打开
+    副本；没有 `api.fileIO.save` 的旧宿主维持 M2 前的客户端复制流程。
+  - 2D 保存 / 另存为：`api.fileIO.save` 存在时同样双模；从本机路径另存为后
+    「保存」直接写回该路径，否则仍写图纸目录。
+  - 成功后 toast 显示目标（路径 / 项目相对路径），失败显示服务端原文。
+
 ## 5. 客户端宿主 `api.fileIO`
 
 `examples/bio-demo-web/public/file-io-client.js`（纯逻辑，可 `node --test`）：
@@ -239,20 +330,35 @@ window.__BIO_HOST__.fileDialog.save({
 其余插件里的“下载”入口（例如文档 JSON 下载、其它插件的导出按钮）本批**未接**
 本机路径，统一列 TODO：接入时调用 `api.fileIO.save` 并给端点加 `sink`。
 
+### 6.2 M2 接入点
+
+| 文件 | 变更 |
+| --- | --- |
+| `examples/bio-demo-web/src/current-document.ts` | `DocumentSource.sourcePath/sourceName`、`DocumentIdentity`、`documentIdentity()`、`noteSavedFile` |
+| `examples/bio-demo-web/src/file-source.ts` | 路径来源回传 `realpath`（`path`），供文档记身份 |
+| `examples/bio-demo-web/src/document-api.ts` | `documentSaveResponse` / `documentSaveAsResponse` / `serializeDocumentText`（新） |
+| `examples/bio-demo-web/server.ts` | 两个保存端点；`/api/struct/state.documentIdentity`；`document/open` 记路径；2D save / save-as 接受 `sink` |
+| `packages/bio-plugin-struct-workbench/client/file-commands.js` | `readDocumentIdentity` / `saveDocument` / `saveDocumentAs`；save / save-as 双模 |
+| `packages/bio-plugin-cad/client/viewport.js` | 2D 保存 / 另存为双模、`savedStackSize` dirty、`saveFileAsToTarget` |
+| `packages/bio-plugin-cad/client/dialogs.js` | 新宿主「另存为」先选保存目标 |
+| `examples/bio-demo-web/public/app.js` | dirty 签名补 `axes` 计数 |
+| `packages/bio-plugin-struct-workbench/client/messages.js` | 保存目标 / 下载态身份文案 |
+| `docs/ui-mockups/real/file-io-m2-acceptance.mjs` | 真机验收（自起 5948，roots 指向临时目录） |
+
 ## 7. 待办
 
-### M2：保存 / 另存为
+### M3：最近文件 / 拖放 / 工作区目录 / 壳原生对话框
 
-- `POST /api/struct/document/save`、`/save-as` 接受 `{ target }`；
-- 原子写（临时文件 + rename）、覆盖确认、越界 403 复用同一套错误码；
-- 保存后刷新文档 guid / 撤销点语义与现有 `recordOpen` 对齐。
-
-### M1 后续（本批未做）
-
-- 流式 / 分块写盘与进度（当前整包进内存，与上传同口径）；
-- `GET /api/struct/document.json` 等“下载”端点接 `sink`（本批只接六个导出）；
-- 3DM path 真机覆盖依赖 `rhino3dm` / `bio-3dm-native`；本批真机覆盖
-  DXF path 与 3DM（无 brep 时的 wasm 写盘），含 brep 的原生 sidecar 不在验收内。
+- **最近文件**：记录打开/保存过的路径（`localStorage` 或宿主 settings），
+  文件页给"最近打开"；失效路径要能一键清除。
+- **拖放打开**：把文件拖进窗口 → `api.fileIO.pick` 的等价入口；路径拖放只在
+  `localFiles` 下接受，仍走同一份 `FileSource` 校验。
+- **工作区目录**：把本机路径保存提升为"工作区"（根目录 + 相对路径），与
+  `workspaceId` 身份合并；`BIO_SERVER_FILES` 的演示模式才有意义。
+- **壳原生对话框**：`window.__BIO_HOST__.fileDialog.open/save` 由桌面壳实现后，
+  客户端自动优先使用；本批仍只有 Web 宿主的路径输入框。
+- 保存侧后续：流式写盘 / 进度（当前整包进内存）、`GET /api/struct/document.json`
+  接 `sink`。
 
 ### 其它已知限制
 
@@ -264,3 +370,21 @@ window.__BIO_HOST__.fileDialog.save({
   `docs/ui-mockups/real/file-io-m1-acceptance.mjs`（无 brep 的 wasm 路径）。
 - 上传仍是「整包进内存」（base64 / 原始字节）；超大文件的**流式**处理、
   分块上传与进度、`BIO_MAX_UPLOAD_BYTES` 与全局 body 上限的关系留在后续批次。
+- **dirty 的边界**：结构以"派生失效面 + 轻量签名（guid/名称/nextId/集合条数/
+  支座数/轴线数）"判定，不比较内容哈希；只改个别数值、且该值既不参与派生也
+  不改集合条数的编辑（例如未被引用的材料参数、组合系数）仍不会点亮标记。
+  2D 以撤销栈深度判定：视图状态（隐藏/选择）不计入，撤销回到保存点后视为干净。
+- **未保存关闭提示**：仓库里没有 `beforeunload` 守卫，本批**不新增**（浏览器
+  不允许自定义关窗文案）；切工作区/切专业的确认沿用 Wave3 已有的同一份 dirty
+  标记。
+- **下载态身份**：`save-as {sink:'download'}` 只把字节交给浏览器，服务端拿不到
+  本机落盘位置，因此**不建立文件身份**；下一次「保存」仍走项目流程或提示另存为。
+  这是"浏览器下载无法回读路径"的边界，不是遗漏。
+- **页面刷新与身份**：刷新后宿主按工作区重新 `POST /api/struct/open`（工作区
+  打开按契约清空 `sourcePath`），文件身份会丢失，需要重新「打开」文件；后续
+  若要跨刷新保留，得把身份持久化到宿主 settings（M3 最近文件一起做）。
+- **绝对路径展示口径**：`/api/struct/state.documentIdentity.path` 与保存响应
+  `savedPath` 都是服务端解析后的绝对路径，仅面向本机单用户 demo；多用户部署
+  应在会话层裁剪这个字段（本批不做鉴权）。
+- 2D 图纸仍只支持「按图纸目录名打开」；本批的路径双模只覆盖保存 / 另存为，
+  没有新增"按本机路径打开 DXF"入口（M3 拖放 / 最近文件一起做）。

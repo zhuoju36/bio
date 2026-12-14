@@ -1,25 +1,27 @@
 /**
- * 文件页（Ribbon「文件」）四个**服务端响应**的纯逻辑。
+ * 文件页（Ribbon「文件」）的**服务端响应**纯逻辑。
  *
  * `server.ts` 是带顶层副作用的可执行入口（装配插件、探测 wasm、监听端口），
  * 测试不能 import 它——现有的 `struct-open.test.ts` 也是这么分工的：HTTP 帧留在
  * `server.ts`，真正决定状态码/响应头/响应体的函数放在这里，`node --test` 直接跑。
  *
- * 这里只做三件事，**不引入新的写路径**：
- *
- *  1. `GET  /api/struct/document.json`        读当前文档，拍成可下载 JSON；
- *  2. `POST /api/struct/document/open`        走既有 `open({ mode: 'editable' })`；
- *  3. `POST /api/struct/document/validate`    只校验，不改变工作台状态；
- *  4. `GET  /api/struct/export/{results,model}.csv` 读快照/文档 → CSV。
+ * 1. `GET  /api/struct/document.json`        读当前文档，拍成可下载 JSON；
+ * 2. `POST /api/struct/document/open`        走既有 `open({ mode: 'editable' })`；
+ * 3. `POST /api/struct/document/validate`    只校验，不改变工作台状态；
+ * 4. `POST /api/struct/document/save`        M2：写回文件 / 磁盘项目（可选 `sink`）；
+ * 5. `POST /api/struct/document/save-as`     M2：复制换新 guid 后写盘 / 下载；
+ * 6. `GET  /api/struct/export/{results,model}.csv` 读快照/文档 → CSV。
  *
  * 所有失败统一成 `{ error: { code, message, field } }`，message 是中文可操作文本。
  */
 
+import { newGuid } from '@building-in-one/bio-core'
 import type { DocumentIssue, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { validateDocumentForOpen, validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 // 编排服务的类型住在 workbench；`import type` 运行时擦除，与 solve.ts 同一约定。
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
+import type { DocumentIdentity, DocumentSession } from './current-document.ts'
 import { normalizeOpenDocument } from './document.ts'
 import {
   contentDisposition,
@@ -28,9 +30,12 @@ import {
   safeFileName,
 } from './export-csv.ts'
 import type { StructSnapshotLike } from './export-csv.ts'
+import type { FileCapabilities, FileSink, FileSourceError } from './file-source.ts'
+import { resolveFileSink, writeFileSink } from './file-source.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
 import { openRequest } from './struct-open.ts'
 import type { OpenObserver } from './struct-open.ts'
+import type { WorkspaceSaveResult } from './workspace-save.ts'
 
 /** 一个 HTTP 响应：`server.ts` 只负责 `writeHead(status, headers).end(body)`。 */
 export interface ApiResponse {
@@ -87,6 +92,21 @@ function csvResponse(fileName: string, csv: string): ApiResponse {
 /** 下载 JSON 时文件名后缀：`.bio.json` 标明这是 BiO 的工程文档，不是任意 JSON。 */
 const DOCUMENT_SUFFIX = '.bio.json'
 
+/**
+ * 文档的唯一序列化：缩进 2 空格。
+ *
+ * 下载、保存回原文件、另存为写盘**共用这一份**——"保存出来的字节 = 下载到的
+ * 字节"由它保证。缩进是为了让人打开文件就能核对，不是机读缓存。
+ */
+export function serializeDocumentText(document: ProjectDocumentV8): string {
+  return JSON.stringify(document, null, 2)
+}
+
+/** 文档下载 / 另存为的文件名（清洗后 + `.bio.json`）。 */
+function documentFileName(document: ProjectDocumentV8): string {
+  return `${safeFileName(document.name, 'model')}${DOCUMENT_SUFFIX}`
+}
+
 /* ─────────────────────────── 当前文档下载 ─────────────────────────── */
 
 /**
@@ -109,8 +129,7 @@ export function documentJsonResponse(
   }
   let body: string
   try {
-    // 缩进 2 空格：下载下来的文件首先是要被人打开核对的，不是机读缓存。
-    body = JSON.stringify(document, null, 2)
+    body = serializeDocumentText(document)
   } catch (error) {
     return errorResponse(
       422,
@@ -119,7 +138,7 @@ export function documentJsonResponse(
       'document',
     )
   }
-  const fileName = `${safeFileName(document.name, 'model')}${DOCUMENT_SUFFIX}`
+  const fileName = documentFileName(document)
   return {
     status: 200,
     headers: {
@@ -304,6 +323,262 @@ export function documentValidateResponse(bodyText: string): ApiResponse {
   return jsonResponse(200, {
     ok: result.ok,
     issues: result.issues,
+  })
+}
+
+/* ─────────────────────── 保存 / 另存为（M2） ─────────────────────── */
+
+/** `sink` 解析 / 写盘失败 → 统一错误帧（`field:'sink'`）。 */
+function sinkFailure(error: FileSourceError): ApiResponse {
+  return errorResponse(error.status, error.code, error.message, 'sink')
+}
+
+/** 文档缺失时保存端点的 409（与 `document.json` 同一句可操作文案）。 */
+function documentMissingForSave(action: string): ApiResponse {
+  return errorResponse(
+    409,
+    'document-missing',
+    `还没有打开文档，无法${action}：请先打开一个工作区或文件，或调用 POST /api/struct/document/open。`,
+    'document',
+  )
+}
+
+/** 序列化失败（循环引用 / 畸形值）→ 422，不写盘。 */
+function documentNotSerializable(error: unknown): ApiResponse {
+  return errorResponse(
+    422,
+    'document-not-serializable',
+    `当前文档无法序列化成 JSON：${messageOf(error)}。文档内容可能损坏，请按问题清单修正后再保存。`,
+    'document',
+  )
+}
+
+/** 写盘成功后的成功帧：`identity` 是**写完之后**的身份（file 已切到新路径）。 */
+function savedFrame(
+  written: { readonly savedPath?: string; readonly bytes: number; readonly overwrote?: boolean; readonly warning?: string },
+  session: DocumentSession,
+): ApiResponse {
+  const identity = session.documentIdentity()
+  return jsonResponse(200, {
+    ok: true,
+    saved: true,
+    savedPath: written.savedPath,
+    bytes: written.bytes,
+    ...(identity === null ? {} : { identity }),
+    ...(written.overwrote === true ? { overwrote: true } : {}),
+    ...(written.warning === undefined ? {} : { warning: written.warning }),
+  })
+}
+
+/** 没有文件身份、也不是磁盘项目 → 400 `save-target-unknown`（客户端据此提示先另存为）。 */
+function saveTargetUnknown(message: string): ApiResponse {
+  return errorResponse(400, 'save-target-unknown', message, 'document')
+}
+
+/**
+ * `POST /api/struct/document/save`（M2）：把当前文档写回它**自己的**目标。
+ *
+ * 判定顺序（与产品语义一致）：
+ *
+ *  1. **有 `{sink:{kind:'path'}}`**：序列化当前文档 → `writeFileSink` 原子写 →
+ *     成功后把身份切到该路径（「保存到本机路径」= 这份文档从此有了文件目标）；
+ *     `overwrite:false` 撞已存在文件按 M1 口径 400 `file-sink-invalid`。
+ *  2. **没有 sink（或 `{kind:'download'}`）**：
+ *     - `identity.kind === 'file'` → 写回 `sourcePath`（同一套原子写）；
+ *     - `identity.kind === 'workspace'` → 调 `saveWorkspaceDocument`（行为不变：
+ *       是磁盘项目就写 `project.json`，不是就 `not-workspace-project`）；
+ *     - 都不是 → 400 `save-target-unknown`（客户端提示先打开 / 另存为）。
+ *
+ * 失败**不降级**：写盘失败原样回错误码（权限 / 越界 / 磁盘满），不偷偷改成下载。
+ * 求解中 / 锁定态的拦截在路由层（与 `/api/workspace/save` 同一约定）。
+ */
+export async function documentSaveResponse(options: {
+  readonly document: ProjectDocumentV8 | null | undefined
+  readonly session: DocumentSession
+  readonly sink: unknown
+  readonly capabilities: FileCapabilities
+  readonly maxBytes?: number
+  /** 磁盘项目的保存实现（`server.ts` 注入 `saveWorkspaceDocument`）。 */
+  readonly saveWorkspace?: () => WorkspaceSaveResult
+}): Promise<ApiResponse> {
+  if (options.document === null || options.document === undefined) {
+    return documentMissingForSave('保存')
+  }
+  let text: string
+  try {
+    text = serializeDocumentText(options.document)
+  } catch (error) {
+    return documentNotSerializable(error)
+  }
+  const parsedSink = resolveFileSink(options.sink)
+  if (parsedSink.ok !== true) return sinkFailure(parsedSink.error)
+  const sink = parsedSink.sink
+  const bytes = new Uint8Array(Buffer.from(text, 'utf8'))
+  const writeTo = (target: FileSink) =>
+    writeFileSink(target, bytes, {
+      capabilities: options.capabilities,
+      ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+    })
+
+  // 1. 显式路径目标：写到哪，身份就在哪。
+  if (sink !== undefined && sink.kind === 'path') {
+    const written = await writeTo(sink)
+    if (written.ok !== true) return sinkFailure(written.error)
+    options.session.noteSavedFile(written.savedPath ?? sink.path)
+    return savedFrame(written, options.session)
+  }
+
+  // 2. 无目标：按身份决定写回哪里。
+  const identity = options.session.documentIdentity()
+  if (identity !== null && identity.kind === 'file' && typeof identity.path === 'string') {
+    const written = await writeTo({ kind: 'path', path: identity.path })
+    if (written.ok !== true) return sinkFailure(written.error)
+    options.session.noteSavedFile(written.savedPath ?? identity.path, identity.name)
+    return savedFrame(written, options.session)
+  }
+  if (identity !== null && identity.kind === 'workspace' && options.saveWorkspace !== undefined) {
+    const outcome = options.saveWorkspace()
+    if (!outcome.ok) {
+      return errorResponse(
+        outcome.status,
+        outcome.code,
+        outcome.message,
+        outcome.field ?? 'document',
+      )
+    }
+    if (!outcome.saved) {
+      return saveTargetUnknown(
+        `当前文档属于工作区 ${identity.workspaceId ?? ''}，但它不是磁盘项目，没有可写回的文件；` +
+          '请用「另存为」保存到本机路径或下载。',
+      )
+    }
+    const savedIdentity = options.session.documentIdentity() ?? identity
+    return jsonResponse(200, {
+      ok: true,
+      saved: true,
+      savedPath: outcome.path,
+      path: outcome.path,
+      bytes: bytes.byteLength,
+      identity: savedIdentity,
+    })
+  }
+  return saveTargetUnknown(
+    identity === null
+      ? '当前文档没有保存目标：请先打开一个磁盘项目或文件，或用「另存为」选择本机路径 / 下载。'
+      : `当前文档属于工作区 ${identity.workspaceId ?? ''}，但它不是磁盘项目，没有可写回的文件；` +
+          '请用「另存为」保存到本机路径或下载。',
+  )
+}
+
+/**
+ * `POST /api/struct/document/save-as`（M2）：复制当前文档 → 新 guid → 写盘 / 下载。
+ *
+ * - `sink.path`：写盘（原子）→ 成功后身份切到新路径；原文件一个字节不动；
+ * - `sink.download`：回 `{ok:true,bytesBase64,filename,newGuid}`，由客户端下载；
+ *   服务端不写盘，身份也不变（下载态客户端拿不到本机路径，见契约文档"已知限制"）；
+ * - `sink` 缺失 → 400 `file-sink-invalid`（另存为必须说明目标）。
+ *
+ * 校验沿用 `validateProjectDocumentV8`：有 error 级问题 → 400 `document-invalid`，
+ * **不写盘**。`allowIssues:true` 是客户端在用户确认「仍然保存」后的显式覆盖
+ * （与既有另存为对话框的二次确认一致），响应会带回 `issues`。
+ */
+export async function documentSaveAsResponse(options: {
+  readonly document: ProjectDocumentV8 | null | undefined
+  readonly session: DocumentSession
+  readonly sink: unknown
+  readonly capabilities: FileCapabilities
+  readonly maxBytes?: number
+  /** 用户确认过"有问题也保存"时为 `true`（默认严格拒绝）。 */
+  readonly allowIssues?: boolean
+  /** 新 guid 生成器（测试注入；缺省 bio-core `newGuid`）。 */
+  readonly makeGuid?: () => string
+}): Promise<ApiResponse> {
+  if (options.document === null || options.document === undefined) {
+    return documentMissingForSave('另存为')
+  }
+  const parsedSink = resolveFileSink(options.sink)
+  if (parsedSink.ok !== true) return sinkFailure(parsedSink.error)
+  const sink = parsedSink.sink
+  if (sink === undefined) {
+    return errorResponse(
+      400,
+      'file-sink-invalid',
+      '另存为需要 sink：{kind:"path",path:"<绝对路径>"} 或 {kind:"download"}。',
+      'sink',
+    )
+  }
+
+  let validationIssues: readonly DocumentIssue[] = []
+  try {
+    const report = validateProjectDocumentV8(options.document)
+    validationIssues = report.issues
+  } catch (error) {
+    return errorResponse(
+      422,
+      'document-invalid',
+      `文档校验无法执行：${messageOf(error)}；未写盘。`,
+      'document',
+    )
+  }
+  const hasErrors = validationIssues.some((issue) => issue.severity === 'error')
+  if (hasErrors && options.allowIssues !== true) {
+    return jsonResponse(400, {
+      error: {
+        code: 'document-invalid',
+        message:
+          '文档校验未通过（有 error 级问题），未写盘；请先按问题清单修正，' +
+          '或确认「仍然保存」后再试。',
+        field: 'document',
+      },
+      issues: serializeDocumentIssues(validationIssues),
+    })
+  }
+
+  let copy: ProjectDocumentV8
+  let text: string
+  try {
+    const clone = JSON.parse(JSON.stringify(options.document)) as ProjectDocumentV8
+    // `guid` 在类型上是 IfcGuid 品牌；`makeGuid` 可注入测试值，运行时只要求字符串。
+    const guid = (options.makeGuid ?? newGuid)() as ProjectDocumentV8['guid']
+    copy = { ...clone, guid }
+    text = serializeDocumentText(copy)
+  } catch (error) {
+    return documentNotSerializable(error)
+  }
+  const newGuidValue = copy.guid
+  const filename = documentFileName(options.document)
+  const bytes = new Uint8Array(Buffer.from(text, 'utf8'))
+  const issuesField =
+    validationIssues.length === 0 ? {} : { issues: serializeDocumentIssues(validationIssues) }
+
+  if (sink.kind === 'download') {
+    return jsonResponse(200, {
+      ok: true,
+      bytesBase64: Buffer.from(bytes).toString('base64'),
+      bytes: bytes.byteLength,
+      filename,
+      newGuid: newGuidValue,
+      ...issuesField,
+    })
+  }
+
+  const written = await writeFileSink(sink, bytes, {
+    capabilities: options.capabilities,
+    ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+  })
+  if (written.ok !== true) return sinkFailure(written.error)
+  options.session.noteSavedFile(written.savedPath ?? sink.path)
+  const identity: DocumentIdentity | null = options.session.documentIdentity()
+  return jsonResponse(200, {
+    ok: true,
+    savedPath: written.savedPath,
+    bytes: written.bytes,
+    filename,
+    newGuid: newGuidValue,
+    ...(identity === null ? {} : { identity }),
+    ...(written.overwrote === true ? { overwrote: true } : {}),
+    ...(written.warning === undefined ? {} : { warning: written.warning }),
+    ...issuesField,
   })
 }
 
