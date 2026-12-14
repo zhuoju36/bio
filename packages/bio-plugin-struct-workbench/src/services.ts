@@ -1434,6 +1434,22 @@ export interface StructAnalysisService {
    * 判定口径迟早会分叉（例如特化插件在打开之后才装载）。
    */
   edit(mutate: (store: StructModelStore) => void): void
+
+  /**
+   * 荷载 / 样式 / 工况 / 组合 / 施工阶段请求端点适配器（ADR-0071 M2）：
+   * 让服务端与工具层经 `ctx.structAnalysis` 即可调用，无需顶部静态 import 本包。
+   */
+  readonly loadsApi?: StructLoadsRequestApi
+}
+
+export interface StructLoadsRequestApi {
+  loadsSnapshot(): unknown
+  loadsRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
+  patternRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
+  caseRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
+  combinationRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
+  stageRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
+  stageLockedError(): unknown
 }
 
 /** `struct/document-changed` 的载荷。 */

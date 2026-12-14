@@ -489,6 +489,7 @@ export interface ProfileSwitchControllerOptions {
    */
   readonly resolveProfile?: (profile: BioProfile) => BioProfile
   readonly profiles?: readonly BioProfile[]
+  readonly getProfiles?: () => readonly BioProfile[]
   readonly warn?: (message: string) => void
 }
 
@@ -518,6 +519,10 @@ export class ProfileSwitchController {
     this.#profiles = options.profiles ?? PROFILES
   }
 
+  #resolveProfiles(): readonly BioProfile[] {
+    return this.#options.getProfiles?.() ?? this.#profiles
+  }
+
   /** 当前装配环境；切换中 / 彻底失败时为 null。 */
   get active(): ProfileEnvironment | null {
     return this.#active
@@ -532,7 +537,7 @@ export class ProfileSwitchController {
 
   /** 全部可用 profile（`/api/profile.availableProfiles` 的唯一来源）。 */
   availableProfiles(): readonly { readonly id: string; readonly name: string }[] {
-    return this.#profiles.map((profile) => ({ id: profile.id, name: profile.name }))
+    return this.#resolveProfiles().map((profile) => ({ id: profile.id, name: profile.name }))
   }
 
   /** 启动装配完成后登记初始环境（只调用一次）。 */
@@ -565,12 +570,13 @@ export class ProfileSwitchController {
         '已有一个 profile 切换正在进行；请等待它完成（页面会自动重载）。',
       )
     }
-    const baseTarget = this.#profiles.find((profile) => profile.id === profileId)
+    const available = this.#resolveProfiles()
+    const baseTarget = available.find((profile) => profile.id === profileId)
     if (baseTarget === undefined) {
       return failure(
         400,
         'profile-unknown',
-        `未知 profile：${profileId}；可用：${this.#profiles.map((profile) => profile.id).join(' / ')}。`,
+        `未知 profile：${profileId}；可用：${available.map((profile) => profile.id).join(' / ')}。`,
         'profileId',
       )
     }

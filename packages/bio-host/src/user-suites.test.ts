@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { createHost } from './host.ts'
+import { createProfileRuntime, installLoader } from './loader-adapter.ts'
+import {
+  composeInstalledSuiteProfiles,
+  resolveDefaultSuitesDir,
+  scanSuiteBundles,
+} from './user-suites.ts'
+
+function writeJson(filePath: string, data: unknown): void {
+  writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+}
+
+test('resolveDefaultSuitesDir: supports BIO_SUITES_DIR override and platform defaults', () => {
+  assert.equal(
+    resolveDefaultSuitesDir('linux', { BIO_SUITES_DIR: '/tmp/custom-suites' }, '/home/u'),
+    '/tmp/custom-suites',
+  )
+  assert.equal(resolveDefaultSuitesDir('linux', {}, '/home/u'), '/home/u/.bio/suites')
+  assert.equal(
+    resolveDefaultSuitesDir('win32', { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, 'C:\\Users\\u'),
+    join('C:\\Users\\u\\AppData\\Roaming', 'BiO', 'suites'),
+  )
+})
+
+test('scanSuiteBundles + composeInstalledSuiteProfiles: loads npm official base + addon into runnable profile', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-suites-test-'))
+  try {
+    const pluginPkgDir = join(root, 'node_modules', '@building-in-one', 'plugin-sample')
+    mkdirSync(pluginPkgDir, { recursive: true })
+    writeJson(join(pluginPkgDir, 'package.json'), {
+      name: '@building-in-one/plugin-sample',
+      version: '0.1.0',
+      type: 'module',
+      exports: { '.': './index.js' },
+    })
+    writeFileSync(
+      join(pluginPkgDir, 'index.js'),
+      `export default class SamplePlugin { static inject = ['bio']; constructor(ctx) { ctx.bio.tools.register({ name: 'sample.ping', description: 'ping', inputSchema: { type: 'object', properties: {} }, execute: async () => ({ pong: true }) }); } }\n`,
+      'utf8',
+    )
+
+    const baseSuiteDir = join(root, 'node_modules', '@building-in-one', 'bio-suite-custom')
+    mkdirSync(baseSuiteDir, { recursive: true })
+    writeJson(join(baseSuiteDir, 'package.json'), {
+      name: '@building-in-one/bio-suite-custom',
+      version: '0.2.0',
+      dependencies: { '@building-in-one/plugin-sample': '^0.1.0' },
+    })
+    writeJson(join(baseSuiteDir, 'bundle.json'), {
+      schemaVersion: 1,
+      kind: 'base',
+      id: 'custom-struct',
+      name: '自定义结构套件',
+      description: '按需安装的独立套件',
+      version: '0.2.0',
+      publisher: { id: 'bio', official: true, verified: true },
+      layers: [
+        {
+          bundle: '@building-in-one/bio-suite-custom',
+          manifests: [
+            {
+              id: 'plugin-sample',
+              entry: '@building-in-one/plugin-sample',
+              name: 'Sample',
+              trustLevel: 'official',
+            },
+          ],
+        },
+      ],
+      engines: { bio: '>=0.1.0' },
+    })
+
+    const addonSuiteDir = join(root, 'addon-extra')
+    mkdirSync(addonSuiteDir, { recursive: true })
+    writeFileSync(
+      join(addonSuiteDir, 'addon-plugin.js'),
+      `export default class AddonPlugin {}\n`,
+      'utf8',
+    )
+    writeJson(join(addonSuiteDir, 'bundle.json'), {
+      schemaVersion: 1,
+      kind: 'addon',
+      id: 'addon-extra',
+      name: '附加工具',
+      version: '0.1.0',
+      publisher: { id: 'community-dev' },
+      extends: { bundle: 'custom-struct', range: '^0.2.0' },
+      layers: [
+        {
+          bundle: 'addon-extra',
+          manifests: [
+            {
+              id: 'plugin-addon-extra',
+              entry: './addon-plugin.js',
+              name: 'Addon Extra',
+            },
+          ],
+        },
+      ],
+    })
+
+    writeJson(join(root, 'package.json'), {
+      name: 'bio-user-suites',
+      private: true,
+      dependencies: { '@building-in-one/bio-suite-custom': '^0.2.0' },
+    })
+
+    const scanned = scanSuiteBundles(root)
+    assert.equal(scanned.exists, true)
+    assert.equal(scanned.errors.length, 0)
+    assert.equal(scanned.suites.length, 2)
+    assert.equal(scanned.suites.find((s) => s.bundle.id === 'custom-struct')?.officialVerified, true)
+
+    const composed = composeInstalledSuiteProfiles(scanned.suites, { bioVersion: '0.1.1' })
+    assert.equal(composed.warnings.length, 0)
+    assert.equal(composed.profiles.length, 1)
+    const profile = composed.profiles[0]!
+    assert.equal(profile.id, 'custom-struct')
+    assert.equal(profile.layers.length, 2)
+
+    const host = createHost()
+    await host.start()
+    installLoader(host, { root })
+    await new Promise((r) => setTimeout(r, 100))
+    const runtime = createProfileRuntime(host, { root })
+    try {
+      const report = await runtime.apply(profile)
+      assert.equal(report.failed.length, 0, `unexpected failures: ${JSON.stringify(report.failed)}`)
+      assert.deepEqual(
+        report.applied.map((a) => a.pluginId),
+        ['plugin-sample', 'plugin-addon-extra'],
+      )
+      assert.ok(host.bio.tools.get('sample.ping'))
+    } finally {
+      await runtime.dispose()
+      await host.stop()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('scanSuiteBundles + composeInstalledSuiteProfiles: blocks forged official drop-ins and built-in id shadowing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-suites-guard-'))
+  try {
+    const forgedDir = join(root, 'forged-official')
+    mkdirSync(forgedDir, { recursive: true })
+    writeFileSync(join(forgedDir, 'entry.js'), 'export default class {}\n', 'utf8')
+    writeJson(join(forgedDir, 'bundle.json'), {
+      schemaVersion: 1,
+      kind: 'base',
+      id: 'forged-suite',
+      name: 'Forged',
+      version: '0.1.0',
+      publisher: { id: 'x', official: true },
+      layers: [
+        {
+          bundle: 'forged-suite',
+          manifests: [{ id: 'p1', entry: './entry.js' }],
+        },
+      ],
+    })
+
+    const conflictDir = join(root, 'shadow-struct')
+    mkdirSync(conflictDir, { recursive: true })
+    writeFileSync(join(conflictDir, 'entry.js'), 'export default class {}\n', 'utf8')
+    writeJson(join(conflictDir, 'bundle.json'), {
+      schemaVersion: 1,
+      kind: 'base',
+      id: 'struct',
+      name: 'Shadow Struct',
+      version: '0.1.0',
+      publisher: { id: 'community' },
+      layers: [
+        {
+          bundle: 'shadow-struct',
+          manifests: [{ id: 'p2', entry: './entry.js' }],
+        },
+      ],
+    })
+
+    const scanned = scanSuiteBundles(root)
+    assert.equal(scanned.errors.length, 1)
+    assert.equal(scanned.errors[0]?.id, 'forged-suite')
+    assert.match(scanned.errors[0]!.reason, /@building-in-one\//)
+    assert.equal(scanned.suites.length, 1)
+
+    const warnings: string[] = []
+    const composed = composeInstalledSuiteProfiles(scanned.suites, {
+      builtInProfileIds: new Set(['struct']),
+      warn: (msg) => warnings.push(msg),
+    })
+    assert.equal(composed.profiles.length, 0)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0]!, /冲突/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

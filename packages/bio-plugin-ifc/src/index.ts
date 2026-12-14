@@ -27,8 +27,9 @@
  * `src/http-links.test.ts`、`src/project.test.ts`）。
  */
 
-import type { Context } from '@building-in-one/bio-sdk'
+import type { Context, Disposable, HttpRouteRegistry } from '@building-in-one/bio-sdk'
 
+import { IFC_OPEN_BODY_LIMIT_BYTES, handleBimApi } from './http.ts'
 import { IfcLinkRegistry } from './links.ts'
 import { IfcViewerService } from './service.ts'
 import type { IfcViewerServiceOptions } from './service.ts'
@@ -131,8 +132,28 @@ const plugin: IfcPluginComponent = {
     })
     ctx.provide(IFC_SERVICE_NAME, service)
     ctx.provide(IFC_LINKS_SERVICE_NAME, links)
-    // 切换 profile / 热重载时释放全部 WASM 模型（默认会话 + 每个活跃链接）。
+    const disposables: Disposable[] = []
+    const bio = ctx.get('bio') as { readonly http?: HttpRouteRegistry } | undefined
+    if (bio?.http !== undefined) {
+      const resolveBimHost = (workspaceRoot: string | undefined) =>
+        workspaceRoot === undefined ? { service, links } : { service, links, workspaceRoot }
+      disposables.push(
+        bio.http.register({
+          prefixes: ['/api/bim/project', '/api/bim/clash'],
+          invalidJsonError: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
+          handle: (req) => handleBimApi(resolveBimHost(req.workspaceRoot), req),
+        }),
+        bio.http.register({
+          prefixes: ['/api/ifc'],
+          maxBodyBytes: IFC_OPEN_BODY_LIMIT_BYTES,
+          invalidJsonError: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
+          handle: (req) => handleBimApi(resolveBimHost(req.workspaceRoot), req),
+        }),
+      )
+    }
+    // 切换 profile / 热重载时释放全部 WASM 模型（默认会话 + 每个活跃链接）与 HTTP 路由。
     ctx.effect(() => () => {
+      for (const handle of disposables) handle.dispose()
       links.closeAll()
       service.dispose()
     })

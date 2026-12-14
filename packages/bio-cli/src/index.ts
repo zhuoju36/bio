@@ -29,3 +29,5 @@ export type {
   PluginCommandDeps,
   PluginOperationResult,
 } from './plugin-commands.ts'
+export { formatSuiteHelpText, parseSuiteArgs, runSuiteCommand } from './suite-commands.ts'
+export type { SuiteOperationResult } from './suite-commands.ts'

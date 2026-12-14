@@ -25,8 +25,9 @@
  */
 
 import { Service, defineConfig } from '@building-in-one/bio-sdk'
-import type { Context, Disposable, ToolDescriptor } from '@building-in-one/bio-sdk'
+import type { Context, Disposable, HttpRouteRegistry, ToolDescriptor } from '@building-in-one/bio-sdk'
 
+import { handleSteelApi } from './http.ts'
 import { SteelDesignService } from './service.ts'
 import type { SteelAnalysisPort } from './design.ts'
 import { steelTools } from './tools.ts'
@@ -53,11 +54,12 @@ export interface SteelDesignPluginConfig {
   readonly dataDir?: string
 }
 
-/** `ctx.bio` 的最小结构（只需要工具表注册）。 */
+/** `ctx.bio` 的最小结构（工具表与可选 HTTP 路由注册）。 */
 interface ToolHost {
   readonly tools: {
     register(tool: ToolDescriptor): Disposable
   }
+  readonly http?: HttpRouteRegistry
 }
 
 declare module 'cordis' {
@@ -97,6 +99,12 @@ export default class SteelDesignPlugin extends Service {
     })
     ctx.provide('steelDesign', this.service)
     const handles = steelTools({ service: this.service }).map((tool) => bio.tools.register(tool))
+    const httpHandle = bio.http?.register({
+      prefixes: ['/api/steel'],
+      invalidJsonError: { code: 'steel-invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+      handle: (req) => handleSteelApi(this.service, req),
+    })
+    if (httpHandle !== undefined) handles.push(httpHandle)
     ctx.effect(() => () => {
       for (const handle of handles) handle()
     })

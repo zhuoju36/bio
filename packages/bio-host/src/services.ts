@@ -3,6 +3,7 @@ import type { Context } from 'cordis'
 
 import {
   CoordinationServiceImpl,
+  HttpRouteRegistryImpl,
   PluginRegistryImpl,
   IfcIfcProfileRegistryImpl,
   SpatialIndexImpl,
@@ -10,6 +11,7 @@ import {
 } from '@building-in-one/bio-core'
 import type {
   CoordinationService,
+  HttpRouteRegistry,
   MutableSpatialIndex,
   PluginRegistry,
   IfcProfileRegistry,
@@ -72,6 +74,8 @@ export class BioService extends Service {
    * 见 [ADR-0016](../../../docs/adr/0016-llm-as-caller.md)。
    */
   readonly tools: ToolRegistry
+  /** 插件 HTTP 路由注册表：供专业插件注册框架无关的 `/api/*` 处理器。 */
+  readonly http: HttpRouteRegistry
 
   constructor(ctx: Context, options: BioOptions = {}) {
     super(ctx, 'bio')
@@ -82,6 +86,7 @@ export class BioService extends Service {
     this.profiles = new IfcIfcProfileRegistryImpl()
     this.plugins = new PluginRegistryImpl()
     this.tools = new ToolRegistryImpl()
+    this.http = new HttpRouteRegistryImpl()
   }
 }
 

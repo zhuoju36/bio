@@ -60,8 +60,10 @@ import type {
   MemberV8Patch,
 } from '@building-in-one/bio-struct-model'
 
+import { createLoadsRequestApi } from './loads.ts'
 import type {
   AnalysisRun,
+  StructLoadsRequestApi,
   CombinationGenerationResult,
   CombinationSkip,
   FillPlasticHingesOptions,
@@ -321,6 +323,7 @@ interface AnalysisValidationEntry {
 }
 
 export class StructWorkbench implements StructAnalysisService {
+  readonly loadsApi: StructLoadsRequestApi = createLoadsRequestApi(this)
   readonly #deps: WorkbenchDeps
   /**
    * 文档校验用的特化注册表（装配根提供的活表）。
