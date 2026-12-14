@@ -82,6 +82,13 @@
     "opencascade.js": "1.1.1",
     "three": "^0.187.0"
   },
+  "devDependencies": {
+    "@building-in-one/bio-suite-arch-scheme": "workspace:*",
+    "@building-in-one/bio-suite-bim": "workspace:*",
+    "@building-in-one/bio-suite-cad": "workspace:*",
+    "@building-in-one/bio-suite-modeling": "workspace:*",
+    "@building-in-one/bio-suite-struct": "workspace:*"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/prepare-assets.mjs",
     "start": "node server.ts",

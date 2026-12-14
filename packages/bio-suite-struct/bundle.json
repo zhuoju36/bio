@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "kind": "base",
+  "id": "struct",
+  "name": "结构设计",
+  "description": "结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件",
+  "version": "0.1.0",
+  "publisher": {
+    "id": "bio",
+    "official": true,
+    "verified": true
+  },
+  "layers": [
+    {
+      "bundle": "@building-in-one/bio-bundle-ai",
+      "manifests": [
+        {
+          "id": "bio-plugin-ai",
+          "entry": "@building-in-one/bio-plugin-ai",
+          "name": "AI 助手",
+          "trustLevel": "official",
+          "provides": [
+            "ai"
+          ],
+          "capabilities": [
+            "ai.chat"
+          ],
+          "client": "./client/index.js"
+        }
+      ]
+    },
+    {
+      "bundle": "@building-in-one/bio-bundle-command",
+      "manifests": [
+        {
+          "id": "bio-plugin-command",
+          "entry": "@building-in-one/bio-plugin-command",
+          "name": "命令运行时",
+          "trustLevel": "official",
+          "capabilities": [
+            "bio.command.dock"
+          ],
+          "client": "./client/index.js"
+        }
+      ]
+    },
+    {
+      "bundle": "@building-in-one/bio-bundle-viewport",
+      "manifests": [
+        {
+          "id": "bio-plugin-viewport",
+          "entry": "@building-in-one/bio-plugin-viewport",
+          "name": "三维视口",
+          "trustLevel": "official",
+          "provides": [
+            "viewport3d"
+          ],
+          "capabilities": [
+            "viewport3d"
+          ],
+          "client": "./client/index.js"
+        }
+      ]
+    },
+    {
+      "bundle": "@building-in-one/bio-bundle-struct",
+      "manifests": [
+        {
+          "id": "bio-plugin-struct-workbench",
+          "entry": "@building-in-one/bio-plugin-struct-workbench",
+          "name": "结构工作台",
+          "trustLevel": "official",
+          "provides": [
+            "structSolvers",
+            "structSpecializations",
+            "structMetrics",
+            "structAnalysis"
+          ],
+          "capabilities": [
+            "struct.analysis"
+          ],
+          "client": "./client/index.js"
+        },
+        {
+          "id": "bio-plugin-struct-solver-femrs",
+          "entry": "@building-in-one/bio-struct-solver-femrs",
+          "name": "femrs 求解器",
+          "trustLevel": "official",
+          "provides": [
+            "structSolvers"
+          ],
+          "capabilities": [
+            "struct.solve"
+          ],
+          "requires": [
+            "bio-plugin-struct-workbench"
+          ],
+          "config": {
+            "standards": "GB50009-2012, GB50010-2010"
+          }
+        },
+        {
+          "id": "bio-plugin-struct-multistory",
+          "entry": "@building-in-one/bio-plugin-struct-multistory",
+          "name": "多高层特化",
+          "trustLevel": "official",
+          "provides": [
+            "structSpecializations",
+            "structMetrics"
+          ],
+          "capabilities": [
+            "struct.specialization.multistory"
+          ],
+          "requires": [
+            "bio-plugin-struct-workbench"
+          ]
+        },
+        {
+          "id": "bio-plugin-struct",
+          "entry": "@building-in-one/bio-plugin-struct",
+          "name": "结构（提取）",
+          "trustLevel": "official",
+          "provides": [
+            "struct"
+          ],
+          "capabilities": [
+            "struct.extract"
+          ],
+          "client": "./client/index.js"
+        },
+        {
+          "id": "bio-plugin-struct-tools",
+          "entry": "@building-in-one/bio-plugin-struct-tools",
+          "name": "结构工具表",
+          "trustLevel": "official",
+          "requires": [
+            "bio-plugin-struct-workbench"
+          ],
+          "capabilities": [
+            "struct.tools"
+          ]
+        },
+        {
+          "id": "bio-plugin-steel-design",
+          "entry": "@building-in-one/bio-plugin-steel-design",
+          "name": "钢结构设计",
+          "trustLevel": "official",
+          "provides": [
+            "steelDesign"
+          ],
+          "capabilities": [
+            "struct.steel-design"
+          ],
+          "requires": [
+            "bio-plugin-struct-workbench"
+          ],
+          "client": "./client/index.js"
+        },
+        {
+          "id": "bio-plugin-concrete-design",
+          "entry": "@building-in-one/bio-plugin-concrete-design",
+          "name": "混凝土设计",
+          "trustLevel": "official",
+          "provides": [
+            "concreteDesign"
+          ],
+          "capabilities": [
+            "struct.concrete-design"
+          ],
+          "requires": [
+            "bio-plugin-struct-workbench"
+          ],
+          "client": "./client/index.js"
+        },
+        {
+          "id": "bio-plugin-files",
+          "entry": "@building-in-one/bio-plugin-files",
+          "name": "文件管理器",
+          "trustLevel": "official",
+          "client": "./client/index.js"
+        }
+      ]
+    }
+  ],
+  "capabilities": [
+    "ai.chat",
+    "bio.command.dock",
+    "viewport3d",
+    "struct.analysis",
+    "struct.solve",
+    "struct.specialization.multistory",
+    "struct.extract",
+    "struct.tools",
+    "struct.steel-design",
+    "struct.concrete-design"
+  ],
+  "permissions": [
+    "ui.ribbon",
+    "ai.tools"
+  ],
+  "engines": {
+    "bio": ">=0.1.0"
+  }
+}
