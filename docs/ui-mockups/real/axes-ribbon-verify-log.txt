@@ -1,4 +1,4 @@
-演示服务 PID=1685009（端口 5938，数据 /tmp/axes-ribbon-data）
+演示服务 PID=1913720（端口 5938，数据 /tmp/axes-ribbon-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5938
 演示服务已启动：http://127.0.0.1:5938/
 PASS A0 演示服务启动（BIO_PROFILE=struct）
@@ -53,7 +53,7 @@ PASS E1 点选轴线 #2（selected=[2]）
 PASS E2 点「删除轴网」进入 AXD 确认（提示「将删除 1 条轴线」）
 PASS E3 删除 #2 后只剩 #1：[1]
 PASS E4 提示「已删除轴线」：已删除轴线 #2
-PASS E5 POST /api/struct/undo 成功：{"ok":true,"direction":"undo","label":"修改或删除轴线 #2","origin":"workbench","document":{"guid":"0lW_JzZavB_gDvcngawc3k","name":"门式刚架"},"members":4,"scope":"edit","canUndo":true,"canRedo":true}
+PASS E5 POST /api/struct/undo 成功：{"ok":true,"direction":"undo","label":"修改或删除轴线 #2","origin":"workbench","document":{"guid":"1jGj$42s91V8Dm_1FmsuSx","name":"门式刚架"},"members":4,"scope":"edit","canUndo":true,"canRedo":true}
 PASS E6 undo 恢复 #2（一条删除 = 一条 undo）：[1,2]
 PASS E7 刷新后 window.__structAxes().count 恢复 2
 PASS F0 绘制态 commandId=AX：AX
