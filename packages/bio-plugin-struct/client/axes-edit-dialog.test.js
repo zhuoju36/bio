@@ -3,9 +3,10 @@
  *
  * 覆盖两层：
  *  - **纯函数**：曲线 ↔ 表单回填、度/弧度换算、字段 diff（只发改动字段）、
- *    本地校验（非法输入不发请求）；
+ *    本地校验（非法输入不发请求）、`describeCurve` 只读摘要 / 截断口径；
  *  - **DOM 交互**：用 stub document 打开对话框，切列表项 → 改输入 → 保存 /
- *    删除，断言真正发出去的 PATCH / DELETE 请求体。
+ *    删除，断言真正发出去的 PATCH / DELETE 请求体；NURBS / polycurve 的只读
+ *    参数表（表头、行数、无 input）与单段展开。
  *
  * 真机路径（真实 Chromium + 服务端 + `store.refreshDocument`）由
  * `docs/ui-mockups/real/axes-ribbon-acceptance.mjs` 覆盖。
@@ -25,6 +26,12 @@ import {
   radToDeg,
   rotationXAxis,
 } from './axes-edit-dialog.js'
+import {
+  AXES_CURVE_VIEW_LABELS,
+  AXES_CURVE_VIEW_LIMIT,
+  describeCurve,
+  describeCurveSegment,
+} from './axes-curve-view.js'
 import { t } from './i18n.js'
 
 /* ─────────────────────────── DOM stub ─────────────────────────── */
@@ -201,6 +208,51 @@ const AXES = [
 ]
 
 const AXIS_BY_ID = Object.fromEntries(AXES.map((axis) => [axis.id, axis]))
+
+/** 只读参数视图夹具：5 个 3D 控制点 + 权重 + clamped 节点。 */
+const VIEW_NURBS = {
+  kind: 'nurbs-curve',
+  degree: 2,
+  controlPoints: [
+    [0, 0, 3],
+    [1.5, 2, 3],
+    [3, 0, 4.5],
+    [4.5, 2, 3],
+    [6, 0, 3],
+  ],
+  weights: [1, 0.75, 1.25, 0.75, 1],
+  knots: [0, 0.5, 1],
+  multiplicities: [3, 2, 3],
+  periodic: false,
+}
+
+const VIEW_POLYCURVE = {
+  kind: 'polycurve',
+  segments: [
+    {
+      kind: 'nurbs-curve',
+      degree: 2,
+      controlPoints: [
+        [0, 0, 0],
+        [1, 1, 0],
+        [2, 0, 0],
+      ],
+      knots: [0, 1],
+      multiplicities: [3, 3],
+      periodic: false,
+    },
+    { kind: 'line', start: [2, 0, 0], end: [4, 0, 0] },
+  ],
+  segmentDomains: [
+    [0, 1],
+    [1, 3],
+  ],
+  continuity: 'g0',
+  closed: false,
+}
+
+const NURBS_VIEW_AXIS = { id: 1, name: 'N1', visible: true, curve: VIEW_NURBS }
+const POLYCURVE_VIEW_AXIS = { id: 2, name: 'PC1', visible: true, curve: VIEW_POLYCURVE }
 
 /**
  * 打开对话框。
@@ -511,6 +563,309 @@ test('formToPatch：NURBS 只允许改名称 / 可见性，不伪造曲线字段
   assert.deepEqual(built.patch, { name: '拱-改', visible: false })
 })
 
+/* ─────────────────────── 纯函数：describeCurve 只读视图 ─────────────────────── */
+
+test('describeCurve：nurbs 3D 无权重 → degree / 点数 / 节点数 / periodic / closed', () => {
+  const described = describeCurve({ ...VIEW_NURBS, weights: undefined })
+  assert.equal(described.error, undefined)
+  assert.equal(described.kind, 'nurbs-curve')
+  assert.equal(described.degree, 2)
+  assert.equal(described.controlPointCount, 5)
+  assert.equal(described.knotCount, 3)
+  assert.equal(described.hasWeights, false)
+  assert.equal(described.weights, undefined)
+  assert.equal(described.periodic, false)
+  assert.equal(described.closed, false)
+  assert.deepEqual(described.controlPoints[1], { x: 1.5, y: 2, z: 3 })
+  assert.deepEqual(described.knots, [0, 0.5, 1])
+  assert.equal(
+    described.controlPoints.every((point) => point.w === undefined),
+    true,
+    '无权重时控制点不带 w',
+  )
+})
+
+test('describeCurve：nurbs 有权重 → hasWeights + 每个控制点带 w', () => {
+  const described = describeCurve(VIEW_NURBS)
+  assert.equal(described.hasWeights, true)
+  assert.equal(described.weightCount, 5)
+  assert.deepEqual(described.weights, [1, 0.75, 1.25, 0.75, 1])
+  assert.equal(described.controlPoints[1].w, 0.75)
+  assert.equal(described.controlPoints[3].w, 0.75)
+  assert.equal(described.weightsTruncated, false)
+})
+
+test('describeCurve：2D 控制点按 z=0 展示（老数据不炸）', () => {
+  const described = describeCurve({
+    kind: 'nurbs-curve',
+    degree: 1,
+    controlPoints: [
+      [0, 0],
+      [3, 4],
+    ],
+    knots: [0, 1],
+    multiplicities: [2, 2],
+    periodic: false,
+  })
+  assert.equal(described.error, undefined)
+  assert.deepEqual(described.controlPoints, [
+    { x: 0, y: 0, z: 0 },
+    { x: 3, y: 4, z: 0 },
+  ])
+})
+
+test('describeCurve：periodic 或首尾点重合都算 closed', () => {
+  const periodic = describeCurve({
+    kind: 'nurbs-curve',
+    degree: 2,
+    controlPoints: [
+      [0, 0, 0],
+      [1, 1, 0],
+      [2, 0, 0],
+    ],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: true,
+  })
+  assert.equal(periodic.periodic, true)
+  assert.equal(periodic.closed, true)
+
+  const coincident = describeCurve({
+    kind: 'nurbs-curve',
+    degree: 2,
+    controlPoints: [
+      [0, 0, 0],
+      [1, 1, 0],
+      [0, 0, 0],
+    ],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  })
+  assert.equal(coincident.periodic, false)
+  assert.equal(coincident.closed, true, '首尾控制点在容差内重合 → closed')
+})
+
+test('describeCurve：polycurve 各段只给数字摘要，单段可展开', () => {
+  const described = describeCurve(VIEW_POLYCURVE)
+  assert.equal(described.error, undefined)
+  assert.equal(described.kind, 'polycurve')
+  assert.equal(described.segmentCount, 2)
+  assert.equal(described.continuity, 'g0')
+  assert.equal(described.closed, false)
+  assert.deepEqual(described.segments, [
+    { index: 0, kind: 'nurbs-curve', degree: 2, controlPointCount: 3, domain: [0, 1] },
+    { index: 1, kind: 'line', degree: null, controlPointCount: 2, domain: [1, 3] },
+  ])
+  assert.equal(
+    Object.hasOwn(described.segments[0], 'controlPoints'),
+    false,
+    '段摘要不展开全部点，只给数字',
+  )
+
+  const first = describeCurveSegment(VIEW_POLYCURVE, 0)
+  assert.equal(first.kind, 'nurbs-curve')
+  assert.equal(first.controlPoints.length, 3)
+  assert.deepEqual(first.knots, [0, 1])
+  const outOfRange = describeCurveSegment(VIEW_POLYCURVE, 9)
+  assert.match(outOfRange.error, /越界/u)
+})
+
+test('describeCurve：line / arc / ellipse / polyline 给简短摘要', () => {
+  const line = describeCurve({ kind: 'line', start: [0, 1, 2], end: [3, 4, 5] })
+  assert.equal(line.kind, 'line')
+  assert.equal(line.controlPointCount, 2)
+  assert.deepEqual(line.start, { x: 0, y: 1, z: 2 })
+  assert.deepEqual(line.end, { x: 3, y: 4, z: 5 })
+  assert.deepEqual(line.domain, [0, 1])
+
+  const arc = describeCurve({
+    kind: 'arc',
+    center: [3, 0, 1.5],
+    normal: [0, 0, 1],
+    radius: 1.5,
+    startAngle: 0,
+    endAngle: Math.PI,
+  })
+  assert.equal(arc.kind, 'arc')
+  assert.equal(arc.radius, 1.5)
+  assert.equal(arc.controlPointCount, null)
+  assert.deepEqual(arc.domain, [0, Math.PI])
+
+  const ellipse = describeCurve({
+    kind: 'ellipse',
+    center: [0, 0, 0],
+    normal: [0, 0, 1],
+    xAxis: [1, 0, 0],
+    majorRadius: 2,
+    minorRadius: 1,
+    startAngle: 0,
+    endAngle: Math.PI * 2,
+  })
+  assert.equal(ellipse.kind, 'ellipse')
+  assert.equal(ellipse.majorRadius, 2)
+  assert.equal(ellipse.minorRadius, 1)
+
+  const polyline = describeCurve({
+    kind: 'polyline',
+    vertices: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    closed: true,
+  })
+  assert.equal(polyline.kind, 'polyline')
+  assert.equal(polyline.vertexCount, 3)
+  assert.equal(polyline.controlPointCount, 3)
+  assert.equal(polyline.closed, true)
+})
+
+test('describeCurve：坏数据返回 { error }，不抛', () => {
+  const cases = [
+    ['null', null],
+    ['undefined', undefined],
+    ['数组', []],
+    ['kind 缺失', { degree: 2 }],
+    ['未知 kind', { kind: 'bezier' }],
+    ['nurbs 缺 degree', { kind: 'nurbs-curve', controlPoints: [[0, 0, 0]], knots: [0, 1] }],
+    [
+      'nurbs 控制点非有限',
+      {
+        kind: 'nurbs-curve',
+        degree: 1,
+        controlPoints: [
+          [0, 0, 0],
+          [Number.NaN, 0, 0],
+        ],
+        knots: [0, 1],
+      },
+    ],
+    [
+      'nurbs 控制点缺分量',
+      {
+        kind: 'nurbs-curve',
+        degree: 1,
+        controlPoints: [[0, 0, 0], [1]],
+        knots: [0, 1],
+      },
+    ],
+    [
+      'nurbs knots 非有限',
+      {
+        kind: 'nurbs-curve',
+        degree: 1,
+        controlPoints: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        knots: [0, Number.POSITIVE_INFINITY],
+      },
+    ],
+    [
+      'nurbs weights 与点数不等长',
+      {
+        kind: 'nurbs-curve',
+        degree: 1,
+        controlPoints: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        knots: [0, 1],
+        weights: [1],
+      },
+    ],
+    [
+      'nurbs periodic 非布尔',
+      {
+        kind: 'nurbs-curve',
+        degree: 1,
+        controlPoints: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        knots: [0, 1],
+        periodic: 'yes',
+      },
+    ],
+    ['polycurve 空 segments', { kind: 'polycurve', segments: [], continuity: 'g0', closed: false }],
+    [
+      'polycurve 嵌套 polycurve',
+      {
+        kind: 'polycurve',
+        segments: [{ kind: 'polycurve', segments: [], continuity: 'g0', closed: false }],
+        continuity: 'g0',
+        closed: false,
+      },
+    ],
+    [
+      'polycurve segmentDomains 长度不匹配',
+      {
+        kind: 'polycurve',
+        segments: [{ kind: 'line', start: [0, 0, 0], end: [1, 0, 0] }],
+        segmentDomains: [[0, 1], [1, 2]],
+        continuity: 'g0',
+        closed: false,
+      },
+    ],
+    ['line 缺 end', { kind: 'line', start: [0, 0, 0] }],
+    ['polyline 顶点非有限', { kind: 'polyline', vertices: [[0, 0, Number.NaN]] }],
+  ]
+  for (const [name, curve] of cases) {
+    const described = describeCurve(curve)
+    assert.equal(typeof described.error, 'string', `${name} 应返回 error`)
+    assert.notEqual(described.error, '')
+  }
+})
+
+test('describeCurve：控制点 / 节点 / 权重各自只显示前 200，并保留总数', () => {
+  const total = AXES_CURVE_VIEW_LIMIT + 37
+  const curve = {
+    kind: 'nurbs-curve',
+    degree: 1,
+    controlPoints: Array.from({ length: total }, (_, index) => [index, 0, 0]),
+    weights: Array.from({ length: total }, () => 1),
+    knots: Array.from({ length: total }, (_, index) => index),
+    periodic: false,
+  }
+  const described = describeCurve(curve)
+  assert.equal(described.controlPointCount, total)
+  assert.equal(described.shownControlPointCount, AXES_CURVE_VIEW_LIMIT)
+  assert.equal(described.controlPoints.length, AXES_CURVE_VIEW_LIMIT)
+  assert.equal(described.controlPointsTruncated, true)
+  assert.equal(described.controlPoints.at(-1).x, AXES_CURVE_VIEW_LIMIT - 1, '保留前 N 个（按文档顺序）')
+  assert.equal(described.controlPoints[0].w, 1)
+
+  assert.equal(described.knotCount, total)
+  assert.equal(described.knots.length, AXES_CURVE_VIEW_LIMIT)
+  assert.equal(described.knotsTruncated, true)
+
+  assert.equal(described.weightCount, total)
+  assert.equal(described.weights.length, AXES_CURVE_VIEW_LIMIT)
+  assert.equal(described.weightsTruncated, true)
+
+  const shrunk = describeCurve(curve, { limit: 10 })
+  assert.equal(shrunk.controlPoints.length, 10)
+  assert.equal(shrunk.knots.length, 10)
+  assert.equal(shrunk.weights.length, 10)
+
+  const clamped = describeCurve(curve, { limit: 10_000 })
+  assert.equal(clamped.controlPoints.length, AXES_CURVE_VIEW_LIMIT, '调用点不能放大模块上限')
+
+  assert.equal(
+    AXES_CURVE_VIEW_LABELS.pointsTruncated(200, 237),
+    '仅显示前 200 点（共 237 点）',
+  )
+  assert.equal(
+    AXES_CURVE_VIEW_LABELS.knotsTruncated(200, 237),
+    '仅显示前 200 个节点（共 237 个）',
+  )
+  assert.equal(
+    AXES_CURVE_VIEW_LABELS.weightsTruncated(200, 237),
+    '仅显示前 200 个权重（共 237 个）',
+  )
+})
+
 /* ─────────────────────────── DOM 交互 ─────────────────────────── */
 
 test('DOM：打开对话框读取列表并回填四种可编辑曲线', async () => {
@@ -592,22 +947,154 @@ test('DOM：非法半径阻止提交，显示原因且不发 PATCH', async () =>
   assert.match(env.handle.errors.at(-1), /半径/u)
 })
 
-test('DOM：NURBS 只读（无参数字段、JSON 只读）；保存只发 name', async () => {
-  const env = await openDialog()
-  const list = oneByRole(env.root, 'axis-list')
-  itemOf(list, 5).dispatch('click')
+test('DOM：选中 NURBS → 只读摘要 + 控制点表 / 节点 / 权重', async () => {
+  const env = await openDialog({ axes: [NURBS_VIEW_AXIS] })
   const form = oneByRole(env.root, 'form')
+  assert.equal(oneByRole(form, 'axis-name').value, 'N1')
+  assert.equal(oneByRole(form, 'axis-start'), undefined, 'NURBS 不伪造几何输入框')
   assert.equal(oneByRole(form, 'axis-radius'), undefined)
-  assert.equal(oneByRole(form, 'axis-start'), undefined)
-  const readonly = oneByRole(form, 'axis-readonly-json')
-  assert.match(readonly.textContent, /nurbs-curve/u)
-  assert.match(oneByRole(form, 'axis-name').value, /A5/u)
+  assert.equal(oneByRole(form, 'axis-readonly-json'), undefined, '合法 NURBS 不再显示整段 JSON')
 
-  oneByRole(form, 'axis-name').value = '拱'
+  assert.equal(oneByRole(form, 'curve-summary-degree').textContent, 'degree 2')
+  assert.equal(oneByRole(form, 'curve-summary-points').textContent, '控制点 5')
+  assert.equal(oneByRole(form, 'curve-summary-knots').textContent, '节点 3')
+  assert.equal(oneByRole(form, 'curve-summary-weights').textContent, '权重 5')
+  assert.equal(oneByRole(form, 'curve-summary-periodic').textContent, 'periodic 否')
+  assert.equal(oneByRole(form, 'curve-summary-closed').textContent, 'closed 否')
+
+  const table = oneByRole(form, 'curve-control-point-table')
+  assert.deepEqual(
+    findAll(table, (node) => node.tagName === 'TH').map((node) => node.textContent),
+    ['序号', 'x', 'y', 'z', 'w'],
+  )
+  const rows = byRole(form, 'curve-control-point-row')
+  assert.equal(rows.length, 5)
+  const cellsOf = (row) =>
+    findAll(row, (node) => node.tagName === 'TD').map((node) => node.textContent)
+  assert.deepEqual(cellsOf(rows[0]), ['1', '0', '0', '3', '1'])
+  assert.deepEqual(cellsOf(rows[1]), ['2', '1.5', '2', '3', '0.75'])
+  assert.equal(
+    findAll(table, (node) => node.tagName === 'INPUT').length,
+    0,
+    '控制点表里没有可编辑控件',
+  )
+
+  assert.equal(oneByRole(form, 'curve-knots').textContent, '0, 0.5, 1')
+  assert.equal(oneByRole(form, 'curve-weights').textContent, '1, 0.75, 1.25, 0.75, 1')
+  assert.match(
+    oneByRole(form, 'curve-readonly-hint').textContent,
+    /只读：参数编辑请在命令行\/导入侧完成/u,
+  )
+  assert.equal(oneByRole(form, 'curve-points-truncated'), undefined)
+})
+
+test('DOM：NURBS 名称 / 可见仍可编辑保存（PATCH 只发 name/visible）', async () => {
+  const env = await openDialog({ axes: [NURBS_VIEW_AXIS] })
+  const form = oneByRole(env.root, 'form')
+  oneByRole(form, 'axis-name').value = 'N1-改'
+  oneByRole(form, 'axis-visible').checked = false
   oneByAction(env.handle.footer, 'save').dispatch('click')
   await settle()
+
   const patch = JSON.parse(env.calls.find((call) => call.method === 'PATCH').body)
-  assert.deepEqual(patch, { name: '拱' })
+  assert.deepEqual(patch, { name: 'N1-改', visible: false })
+  assert.equal(Object.hasOwn(patch, 'curve'), false, '只读曲线不会被回写')
+  assert.equal(env.calls.filter((call) => call.method === 'GET').length, 2, '保存后重读列表')
+
+  const reloaded = oneByRole(env.root, 'form')
+  assert.equal(oneByRole(reloaded, 'axis-name').value, 'N1-改')
+  assert.equal(oneByRole(reloaded, 'axis-visible').checked, false)
+  assert.equal(byRole(reloaded, 'curve-control-point-row').length, 5, '重读后参数表仍在')
+})
+
+test('DOM：polycurve 按段列出，展开看该段控制点', async () => {
+  const env = await openDialog({ axes: [POLYCURVE_VIEW_AXIS] })
+  const form = oneByRole(env.root, 'form')
+  assert.equal(oneByRole(form, 'curve-summary-segments').textContent, '段数 2')
+  assert.equal(oneByRole(form, 'curve-summary-continuity').textContent, '连续性 g0')
+  assert.equal(oneByRole(form, 'curve-summary-closed').textContent, 'closed 否')
+
+  const segmentCards = byRole(form, 'polycurve-segment')
+  assert.equal(segmentCards.length, 2)
+  const labels = byRole(form, 'polycurve-segment-summary').map((node) => node.textContent)
+  assert.match(labels[0], /第 1 段/u)
+  assert.match(labels[0], /degree 2/u)
+  assert.match(labels[0], /控制点 3/u)
+  assert.match(labels[0], /域 \[0, 1\]/u)
+  assert.match(labels[1], /第 2 段/u)
+  assert.match(labels[1], /控制点 2/u)
+  assert.match(labels[1], /域 \[1, 3\]/u)
+
+  const collapsedDetails = byRole(form, 'polycurve-segment-detail')
+  assert.equal(collapsedDetails.length, 2)
+  assert.equal(collapsedDetails.every((node) => node.hidden === true), true, '默认全部收起')
+  assert.equal(byRole(form, 'curve-control-point-row').length, 0, '收起时不渲染段控制点')
+
+  const expandButtons = byRole(form, 'polycurve-segment-expand')
+  assert.equal(expandButtons[0].textContent, AXES_CURVE_VIEW_LABELS.expand)
+  expandButtons[0].dispatch('click')
+
+  const expandedDetails = byRole(form, 'polycurve-segment-detail')
+  assert.equal(expandedDetails[0].hidden, false)
+  assert.equal(expandedDetails[1].hidden, true, '一次只展开被点的那一段')
+  const detailTable = oneByRole(expandedDetails[0], 'curve-control-point-table')
+  assert.ok(detailTable, '展开后出现该段控制点表')
+  assert.equal(
+    findAll(detailTable, (node) => node.tagName === 'TH').length,
+    5,
+    '段内表头同样 序号 / x / y / z / w',
+  )
+  assert.equal(byRole(form, 'curve-control-point-row').length, 3)
+  assert.equal(
+    byRole(form, 'polycurve-segment-expand')[0].textContent,
+    AXES_CURVE_VIEW_LABELS.collapse,
+  )
+
+  byRole(form, 'polycurve-segment-expand')[0].dispatch('click')
+  assert.equal(byRole(form, 'polycurve-segment-detail')[0].hidden, true, '再点一次收起')
+})
+
+test('DOM：>200 控制点 → 只渲染前 200 行并注明截断', async () => {
+  const total = AXES_CURVE_VIEW_LIMIT + 5
+  const env = await openDialog({
+    axes: [
+      {
+        id: 7,
+        name: 'N7',
+        visible: true,
+        curve: {
+          kind: 'nurbs-curve',
+          degree: 1,
+          controlPoints: Array.from({ length: total }, (_, index) => [index, 0, 0]),
+          knots: [0, 1],
+          multiplicities: [2, 2],
+          periodic: false,
+        },
+      },
+    ],
+  })
+  const form = oneByRole(env.root, 'form')
+  assert.equal(oneByRole(form, 'curve-summary-points').textContent, `控制点 ${total}`)
+  assert.equal(byRole(form, 'curve-control-point-row').length, AXES_CURVE_VIEW_LIMIT)
+  assert.equal(
+    oneByRole(form, 'curve-points-truncated').textContent,
+    '仅显示前 200 点（共 205 点）',
+  )
+})
+
+test('DOM：坏 NURBS 数据退回只读 JSON + 原因，不炸窗口', async () => {
+  const env = await openDialog({
+    axes: [
+      { id: 8, name: 'BAD', visible: true, curve: { kind: 'nurbs-curve', degree: 2 } },
+    ],
+  })
+  const form = oneByRole(env.root, 'form')
+  const readonly = oneByRole(form, 'axis-readonly-json')
+  assert.ok(readonly, '仍能显示只读 JSON')
+  assert.match(readonly.textContent, /nurbs-curve/u)
+  assert.match(oneByRole(form, 'curve-describe-error').textContent, /controlPoints/u)
+  assert.equal(oneByRole(form, 'curve-control-point-table'), undefined)
+  assert.equal(oneByRole(form, 'axis-name').value, 'BAD', '名称仍可编辑')
 })
 
 test('DOM：删除先二次确认；取消不发请求，确认后 DELETE 并刷新列表', async () => {

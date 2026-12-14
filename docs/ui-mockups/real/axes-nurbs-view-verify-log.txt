@@ -1,0 +1,44 @@
+演示服务 PID=1772758（端口 5942，数据 /tmp/axes-nurbs-view-data）
+演示服务已启动：http://127.0.0.1:5942/
+PASS A0 演示服务启动（BIO_PROFILE=struct）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 POST /api/struct/axes 造 NURBS + polycurve：{"ok":true,"createdIds":[1,2],"axes":[{"id":1,"name":"N1","curve":{"kind":"nurbs-curve","degree":2,"controlPoints":[[0,0,3],[1.5,2,3],[3,0,4.5],[4.5,2,3],[6,0,3]],"weights":[1,0.75,1.25,0.75,1],"knots":[0,0.5,1],"multiplicities":[3,2,3],"periodic":false}},{"id":2,"name":"PC1","curve":{"kind":"polycu
+PASS A3 服务端分配 id [1,2]：1,2
+PASS A4 GET 回读 NURBS 曲线（5 控制点 + 5 权重）：{"kind":"nurbs-curve","points":5,"weights":5}
+PASS B0 页面外壳 + 功能区 + 编辑轴网可用
+NURBS 摘要：{"degree":"degree 2","points":"控制点 5","knots":"节点 3","weights":"权重 5","periodic":"periodic 否","closed":"closed 否","hint":"只读：参数编辑请在命令行/导入侧完成"}
+PASS B1 摘要 degree 2：degree 2
+PASS B2 摘要 控制点 5：控制点 5
+PASS B3 摘要 节点 3：节点 3
+PASS B4 摘要 权重 5：权重 5
+PASS B5 摘要 periodic 否：periodic 否
+PASS B6 摘要 closed 否：closed 否
+PASS B7 只读提示原文：只读：参数编辑请在命令行/导入侧完成
+控制点表：{"headers":["序号","x","y","z","w"],"rowCount":5,"firstRow":["1","0","0","3","1"],"secondRow":["2","1.5","2","3","0.75"],"inputs":0,"knots":"0, 0.5, 1","weights":"1, 0.75, 1.25, 0.75, 1"}
+PASS B8 表头 序号 | x | y | z | w：["序号","x","y","z","w"]
+PASS B9 控制点 5 行：5
+PASS B10 第 1 行数值：["1","0","0","3","1"]
+PASS B11 第 2 行数值（含权重 w）：["2","1.5","2","3","0.75"]
+PASS B12 表内无 input/textarea/select（只读）：0
+PASS B13 节点文本块：0, 0.5, 1
+PASS B14 权重文本块：1, 0.75, 1.25, 0.75, 1
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-nurbs-view.png
+PASS C0 GET 的 name 已变：N1-改
+PASS C1 GET 的 visible=false：false
+PASS C2 只读曲线未被回写（GET 的 curve 与服务端原文一致）：{"kind":"nurbs-curve","degree":2,"controlPoints":[[0,0,3],[1.5,2,3],[3,0,4.5],[4.5,2,3],[6,0,3]],"weights":[1,0.75,1.25,0.75,1],"knots":[0,0.5,1],"multiplicitie
+PASS C3 保存成功有回执：已保存轴线 #1
+PASS C4 重读后名称回填 N1-改
+polycurve 段摘要：["第 1 段 · NURBS 曲线 · degree 2 · 控制点 3 · 域 [0, 1]","第 2 段 · 直线 · 控制点 2 · 域 [1, 2]"]
+PASS D0 第 1 段摘要（NURBS / degree 2 / 控制点 3 / 域）：第 1 段 · NURBS 曲线 · degree 2 · 控制点 3 · 域 [0, 1]
+PASS D1 第 2 段摘要（直线 / 控制点 2）：第 2 段 · 直线 · 控制点 2 · 域 [1, 2]
+PASS D2 收起时不渲染段控制点
+PASS D3 展开按钮文字
+PASS D4 展开第 1 段显示该段 3 行控制点
+PASS D5 展开后按钮变「收起」
+PASS D6 只展开被点的那一段：[false,true]
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-nurbs-view-polycurve.png
+PASS E0 0 pageerror
+PASS E1 0 非预期 console error
+
+汇总：34/34 通过；退出码 0
+ALL_OK
