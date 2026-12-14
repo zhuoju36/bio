@@ -6204,6 +6204,35 @@ export default {
     }
 
     /**
+     * Phase 2：曲面交互命令的实时视口网格预览（buildChain → tessellate → finally dispose）。
+     * 只用于提示会话的半透明预览；任何步骤失败都会如实返回原因并清理临时 B-rep。
+     */
+    async function previewSurfaceChainMesh(steps, kind) {
+      const built = await brepSession.buildChain(steps)
+      if (built.ok !== true) {
+        return {
+          ok: false,
+          message:
+            typeof built.message === 'string' && built.message !== ''
+              ? built.message
+              : `${kind} 预览失败。`,
+        }
+      }
+      try {
+        const meshRes = await brepSession.tessellate(built.brepId)
+        return {
+          ok: true,
+          kind,
+          area: built.result?.area ?? null,
+          faceCount: built.result?.faceCount ?? null,
+          mesh: meshRes?.ok === true ? (meshRes.mesh ?? null) : null,
+        }
+      } finally {
+        await brepSession.dispose(built.brepId)
+      }
+    }
+
+    /**
      * 当前子选择里的多重曲面**面**目标（P261 ExtractSrf/逐面颜色共用）。
      *
      * 只看 poly-face；poly-edge 不参与面命令（命令的 selection.kinds 也只允许
@@ -6363,6 +6392,136 @@ export default {
       },
       applySurfaceScalar: (scalarKind, objectId, value) =>
         applySurfaceScalarEdit(scalarKind, objectId, value),
+      resolveTrimCurveTarget: () => {
+        const current = geoSession.getState()
+        const reason = surfaceHistoryReason(current, session.getState(), 'trim-curve')
+        if (reason !== null) return { ok: false, message: reason }
+        const sel = surfaceHistorySelection(current)
+        const target = sel.surfaces[0]
+        if (target === undefined) {
+          return { ok: false, message: '修剪目标已失效，请重新选择曲面与边界。' }
+        }
+        const polygons = resolveTrimCutterPolygons(current)
+        if (polygons.ok !== true) return polygons
+        return {
+          ok: true,
+          surfaceId: target.id,
+          surfaceLabel: `${target.id}（${String(target.kind)}）`,
+          cutterIds: polygons.cutterIds,
+          cutterLabels: sel.cutters.map((obj) => `${obj.id}（${String(obj.kind)}）`),
+          cutterPolygons: polygons.polygons,
+        }
+      },
+      applySurfaceTrimCurve: async ({ keep }) => {
+        const current = geoSession.getState()
+        const reason = surfaceHistoryReason(current, session.getState(), 'trim-curve')
+        if (reason !== null) return { ok: false, message: reason }
+        const selection = surfaceHistorySelection(current)
+        const target = selection.surfaces[0]
+        if (target === undefined) {
+          return { ok: false, message: '修剪目标已失效，请重新选择曲面与边界。' }
+        }
+        const cutterPolygons = resolveTrimCutterPolygons(current)
+        if (cutterPolygons.ok !== true) return cutterPolygons
+        const chain = await surfaceSession.chainSteps(target.id)
+        if (chain.ok !== true) return chain
+        const steps = [
+          ...chain.steps,
+          {
+            type: 'trim',
+            keep,
+            cutters: cutterPolygons.polygons.map((points) => ({ points })),
+          },
+        ]
+        const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS['trim-curve'])
+        if (preview.ok !== true) return preview
+        const payload = buildTrimCurvePayload(target.id, cutterPolygons.cutterIds, keep)
+        if (payload.ok !== true) return payload
+        const created = await geoSession.create(payload.payload)
+        if (created.ok !== true) return created
+        if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+        const result = preview.result ?? {}
+        const detail = Number.isFinite(result.area) ? `，面积 ${formatArea(result.area)}` : ''
+        notify(
+          `已按曲线修剪 ${target.id} → trimmed-surface ${String(created.id)}${detail}；` +
+            '来源保留，一条 undo（可用「恢复修剪…」回退）。',
+          'info',
+        )
+        return { ok: true, id: created.id, payload: payload.payload }
+      },
+      resolveEdgeSurfaceTarget: () => {
+        const current = geoSession.getState()
+        const reason = surfaceEdgeReason(current, session.getState())
+        if (reason !== null) return { ok: false, message: reason }
+        const specResult = resolveEdgeSurfaceSpec(current)
+        if (specResult.ok !== true) return specResult
+        return {
+          ok: true,
+          curveIds: specResult.curves.map((curve) => curve.id),
+          labels: specResult.curves.map((curve) => `${curve.id}（${String(curve.kind)}）`),
+          spec: specResult.spec,
+        }
+      },
+      applyEdgeSurface: async () => {
+        const current = geoSession.getState()
+        const currentReason = surfaceEdgeReason(current, session.getState())
+        if (currentReason !== null) return { ok: false, message: currentReason }
+        const currentSpec = resolveEdgeSurfaceSpec(current)
+        if (currentSpec.ok !== true) return currentSpec
+        const payload = buildEdgeSurfacePayload(
+          currentSpec.curves.map((curve) => curve.id),
+        )
+        if (payload.ok !== true) return payload
+        const preview = await previewSurfaceChain(
+          [{ type: 'surface', spec: currentSpec.spec }, { type: 'flip' }],
+          SURFACE_EDIT_LABELS['edge-srf'],
+        )
+        if (preview.ok !== true) return preview
+        const created = await geoSession.create(payload.payload)
+        if (created.ok !== true) return created
+        if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+        const result = preview.result ?? {}
+        const detail = Number.isFinite(result.area) ? `，面积 ${formatArea(result.area)}` : ''
+        notify(
+          `已用 ${currentSpec.curves.length} 条边界建面 → patch-surface ${String(created.id)}` +
+            `${detail}；来源曲线保留，一条 undo。`,
+          'info',
+        )
+        return { ok: true, id: created.id, payload: payload.payload }
+      },
+      setSurfacePreview: (preview) => geoOverlay?.setSurfacePreview?.(preview) ?? null,
+      previewSurfacePrompt: async (promptKind, meta, promptValues) => {
+        if (promptKind === 'surface-offset' || promptKind === 'surface-shell') {
+          const id = meta?.objectId
+          if (typeof id !== 'string' || id === '') return { ok: false, message: '缺少目标曲面。' }
+          const chain = await surfaceSession.chainSteps(id)
+          if (chain.ok !== true) return chain
+          const step =
+            promptKind === 'surface-offset'
+              ? { type: 'offset', distance: promptValues.distance }
+              : { type: 'shell', thickness: promptValues.thickness }
+          return previewSurfaceChainMesh([...chain.steps, step], promptKind)
+        }
+        if (promptKind === 'surface-trim-curve') {
+          const id = meta?.surfaceId
+          const polygons = Array.isArray(meta?.cutterPolygons) ? meta.cutterPolygons : []
+          if (typeof id !== 'string' || id === '' || polygons.length === 0) {
+            return { ok: false, message: '缺少修剪曲面或闭合边界。' }
+          }
+          const chain = await surfaceSession.chainSteps(id)
+          if (chain.ok !== true) return chain
+          const keep = promptValues?.keep === 'outside' ? 'outside' : 'inside'
+          return previewSurfaceChainMesh(
+            [...chain.steps, { type: 'trim', keep, cutters: polygons.map((points) => ({ points })) }],
+            promptKind,
+          )
+        }
+        if (promptKind === 'surface-edge') {
+          if (!meta?.spec) return { ok: false, message: '缺少边缘曲面 spec。' }
+          return surfaceSession.preview(meta.spec)
+        }
+        return { ok: false, message: '不支持预览该命令。' }
+      },
       sdfSession,
       setPrompt: (prompt) => commandDock?.setPrompt?.(prompt),
       clearPrompt: () => commandDock?.clearPrompt?.(),
@@ -6525,59 +6684,7 @@ export default {
           if (chainedBrepId !== null) await brepSession.dispose(chainedBrepId)
         }
       },
-      trimCurve: async () => {
-        const before = surfaceHistorySelection(geoSession.getState())
-        const surface = before.surfaces[0]
-        const polygons = resolveTrimCutterPolygons(geoSession.getState())
-        return openSurfaceTrimCurveDialog(api, {
-          surfaceLabel:
-            surface === undefined ? '选中曲面' : `${surface.id}（${String(surface.kind)}）`,
-          cutterLabels: before.cutters.map((object) => `${object.id}（${String(object.kind)}）`),
-          capabilityText: kernelCapabilitySummary(session.getState().kernel),
-          ...(polygons.ok !== true ? { hintText: polygons.message } : {}),
-          perform: async ({ keep }) => {
-            const current = geoSession.getState()
-            const reason = surfaceHistoryReason(current, session.getState(), 'trim-curve')
-            if (reason !== null) return { ok: false, message: reason }
-            const selection = surfaceHistorySelection(current)
-            const target = selection.surfaces[0]
-            if (target === undefined) {
-              return { ok: false, message: '修剪目标已失效，请重新选择曲面与边界。' }
-            }
-            const cutterPolygons = resolveTrimCutterPolygons(current)
-            if (cutterPolygons.ok !== true) return cutterPolygons
-
-            const chain = await surfaceSession.chainSteps(target.id)
-            if (chain.ok !== true) return chain
-            const steps = [
-              ...chain.steps,
-              {
-                type: 'trim',
-                keep,
-                cutters: cutterPolygons.polygons.map((points) => ({ points })),
-              },
-            ]
-            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS['trim-curve'])
-            if (preview.ok !== true) return preview
-
-            const payload = buildTrimCurvePayload(target.id, cutterPolygons.cutterIds, keep)
-            if (payload.ok !== true) return payload
-            const created = await geoSession.create(payload.payload)
-            if (created.ok !== true) return created
-            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
-            const result = preview.result ?? {}
-            const detail = Number.isFinite(result.area)
-              ? `，面积 ${formatArea(result.area)}`
-              : ''
-            notify(
-              `已按曲线修剪 ${target.id} → trimmed-surface ${String(created.id)}${detail}；` +
-                '来源保留，一条 undo（可用「恢复修剪…」回退）。',
-              'info',
-            )
-            return { ok: true, id: created.id, payload: payload.payload }
-          },
-        })
-      },
+      trimCurve: () => extraPromptSession.start('surface-trim-curve'),
       untrim: async () => {
         const current = geoSession.getState()
         const reason = surfaceHistoryReason(current, session.getState(), 'untrim')
@@ -6608,48 +6715,7 @@ export default {
       shell: () => extraPromptSession.start('surface-shell'),
 
       /** EdgeSrf：2–4 条开放边 → patch-surface（2 直纹 / 3–4 填充）。 */
-      edgeSrf: async () => {
-        const state = geoSession.getState()
-        const reason = surfaceEdgeReason(state, session.getState())
-        if (reason !== null) return { ok: false, message: reason }
-        const before = surfaceEdgeSelection(state)
-        const specResult = resolveEdgeSurfaceSpec(state)
-        return openSurfaceEdgeDialog(api, {
-          boundaries: before.curves.map((curve) => `${curve.id}（${String(curve.kind)}）`),
-          ...(specResult.ok !== true ? { hintText: specResult.message } : {}),
-          perform: async () => {
-            const current = geoSession.getState()
-            const currentReason = surfaceEdgeReason(current, session.getState())
-            if (currentReason !== null) return { ok: false, message: currentReason }
-            const currentSpec = resolveEdgeSurfaceSpec(current)
-            if (currentSpec.ok !== true) return currentSpec
-            const payload = buildEdgeSurfacePayload(
-              currentSpec.curves.map((curve) => curve.id),
-            )
-            if (payload.ok !== true) return payload
-            // 用“surface + flip”链预览：flip 只为满足链尾必须产生新结果，
-            // 预览结果立即释放，不写文档；建面可行性由同一内核 spec 验证。
-            const preview = await previewSurfaceChain(
-              [{ type: 'surface', spec: currentSpec.spec }, { type: 'flip' }],
-              SURFACE_EDIT_LABELS['edge-srf'],
-            )
-            if (preview.ok !== true) return preview
-            const created = await geoSession.create(payload.payload)
-            if (created.ok !== true) return created
-            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
-            const result = preview.result ?? {}
-            const detail = Number.isFinite(result.area)
-              ? `，面积 ${formatArea(result.area)}`
-              : ''
-            notify(
-              `已用 ${currentSpec.curves.length} 条边界建面 → patch-surface ${String(created.id)}` +
-                `${detail}；来源曲线保留，一条 undo。`,
-              'info',
-            )
-            return { ok: true, id: created.id, payload: payload.payload }
-          },
-        })
-      },
+      edgeSrf: () => extraPromptSession.start('surface-edge'),
 
       /**
        * NetworkSrf（P274）：2–4 条开放曲线 → 原生 B 样条面 → polysurface。
@@ -11211,10 +11277,21 @@ export default {
           if (curvePromptSession?.isActive?.() === true) {
             curvePromptSession.cancel({ silent: true })
           }
+          if (extraPromptSession?.isActive?.() === true) {
+            extraPromptSession.cancel({ silent: true })
+          }
           // P289：曲面命令的提示/选择都写在命令栏里。底部 dock 可能停在 AI
           // 标签（AI 面板会 activate 自己），先把「命令」标签打开再启动，否则
-          // 用户点了按钮却看不到提示。只对六条曲面创建命令生效，不改其它命令。
-          if (Object.values(SURFACE_CREATE_COMMAND_IDS).includes(command.id)) {
+          // 用户点了按钮却看不到提示。
+          if (
+            Object.values(SURFACE_CREATE_COMMAND_IDS).includes(command.id) ||
+            [
+              SURFACE_OFFSET_SRF_COMMAND_ID,
+              SURFACE_SHELL_COMMAND_ID,
+              SURFACE_EDGE_SRF_COMMAND_ID,
+              'cad3d.surface.trim-curve',
+            ].includes(command.id)
+          ) {
             commandDock?.open?.()
           }
           // P297：网格命令的提示/选择也写在命令栏里，先切到「命令」标签。

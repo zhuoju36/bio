@@ -743,6 +743,85 @@ export const SURFACE_TRIM_CURVE_SELECTION = Object.freeze([
   }),
 ])
 
+/** 偏移曲面选择计划：恰好 1 个曲面或多重曲面。 */
+export const SURFACE_OFFSET_SELECTION = Object.freeze({
+  label: '曲面或多重曲面',
+  kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS, 'polysurface']),
+  min: 1,
+  max: 1,
+  action: '偏移曲面',
+})
+
+/** 壳曲面选择计划：恰好 1 个曲面或多重曲面。 */
+export const SURFACE_SHELL_SELECTION = Object.freeze({
+  label: '曲面或多重曲面',
+  kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS, 'polysurface']),
+  min: 1,
+  max: 1,
+  action: '壳曲面',
+})
+
+/** 单张曲面编辑选择计划（翻转方向 / 接缝检查）：恰好 1 个基础/历史曲面。 */
+export const SURFACE_SINGLE_SELECTION = Object.freeze({
+  label: '曲面',
+  kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS]),
+  min: 1,
+  max: 1,
+  action: '编辑曲面',
+})
+
+/** 重建曲面选择计划：≥1 个基础/历史曲面。 */
+export const SURFACE_REBUILD_SELECTION = Object.freeze({
+  label: '曲面',
+  kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS]),
+  min: 1,
+  action: '重建曲面',
+})
+
+/** EdgeSrf 选择计划：2–4 条开放边界曲线。 */
+export const SURFACE_EDGE_SELECTION = Object.freeze({
+  label: '边界曲线（2–4 条开放曲线）',
+  kinds: GEO_CURVE_KINDS,
+  min: 2,
+  max: 4,
+  action: '边缘建面',
+  check: (state, object) =>
+    isClosedCurveObject(object)
+      ? `边界 ${object.id} 是闭合曲线；EdgeSrf 只接受开放边（圆/闭合折线请改用「平面面」）。`
+      : null,
+})
+
+/** NetworkSrf 选择计划：2–4 条开放曲线。 */
+export const SURFACE_NETWORK_SELECTION = Object.freeze({
+  label: '曲线网边界（2–4 条开放曲线）',
+  kinds: GEO_CURVE_KINDS,
+  min: 2,
+  max: 4,
+  action: '网格曲面',
+  check: (state, object) =>
+    isClosedCurveObject(object)
+      ? `曲线 ${object.id} 是闭合曲线；曲线网只接受开放曲线（闭合边界请用「平面面」或「按曲线修剪」）。`
+      : null,
+})
+
+/** MatchSrf 选择计划：两步有序（第 1 步源 NURBS 控制网面，第 2 步目标 NURBS 控制网面）。 */
+export const SURFACE_MATCH_SELECTION = Object.freeze([
+  Object.freeze({
+    label: '被修改的源 NURBS 曲面',
+    kinds: Object.freeze(['nurbs-surface']),
+    min: 1,
+    max: 1,
+    action: '匹配曲面',
+  }),
+  Object.freeze({
+    label: '目标 NURBS 曲面',
+    kinds: Object.freeze(['nurbs-surface']),
+    min: 1,
+    max: 1,
+    action: '匹配曲面',
+  }),
+])
+
 /**
  * 当前选择拆成"曲面 / 闭合边界 / 其它"三类（按选择顺序；缺失对象单列）。
  *
@@ -1819,69 +1898,99 @@ export function createGeoSurfaceCommands({
       () => actions.untrim(),
       '选中 1 个 trimmed-surface：删除修剪历史并恢复来源曲面；一条 undo',
     ),
-    command(
-      SURFACE_OFFSET_SRF_COMMAND_ID,
-      '偏移曲面…',
-      450,
-      'offset-srf',
-      reasonFor('scalar'),
-      () => actions.offsetSrf(),
-      'OffsetSrf：选中 1 个曲面或多重曲面，沿法向偏移成新的 offset-surface 文档对象（多面 B-Rep 直接作链底）；预览失败零写入，一条 undo',
-    ),
-    command(
-      SURFACE_SHELL_COMMAND_ID,
-      '壳曲面…',
-      451,
-      'shell',
-      reasonFor('scalar'),
-      () => actions.shell(),
-      'Shell：选中 1 张面/壳（或 1 个多重曲面），按壁厚加厚成实体（shell-surface 文档对象）；一条 undo，失败保留来源',
-    ),
-    command(
-      SURFACE_EDGE_SRF_COMMAND_ID,
-      '边缘曲面…',
-      452,
-      'edge-srf',
-      () => surfaceEdgeReason(getGeoState(), getKernelState()),
-      () => actions.edgeSrf(),
-      'EdgeSrf：按顺序选 2–4 条边界曲线建 patch-surface（2 条直纹、3–4 条填充）；一条 undo',
-    ),
-    command(
-      SURFACE_FLIP_COMMAND_ID,
-      '翻转方向…',
-      453,
-      'flip',
-      reasonFor('trim'),
-      () => actions.flip(),
-      '把选中曲面的法向取反（options.flipped，面积/坐标不变）；一条 undo，可再次翻转恢复',
-    ),
-    command(
-      SURFACE_REBUILD_COMMAND_ID,
-      '重建曲面…',
-      454,
-      'rebuild',
-      () => {
-        const state = getGeoState()
-        if (state?.busy === true) return '正在执行几何操作，请稍候。'
-        if (getKernelState()?.kernel?.ready !== true) return '三维内核未就绪。'
-        if (state?.selectedIds?.length > 0 || state?.selectedId) {
-          const { objects } = selectedSurfaceObjects(state)
-          if (objects.length > 0) return null
-        }
-        return '先选中至少 1 个曲面，再重建它的内核结果。'
-      },
-      () => actions.rebuild(),
-      '按当前文档定义重放选中曲面的内核 B-Rep/网格（不清空文档、不写历史）；失败只进面板错误',
-    ),
-    command(
-      SURFACE_SEAM_COMMAND_ID,
-      '接缝检查…',
-      455,
-      'seam',
-      reasonFor('trim'),
-      () => actions.seam(),
-      '检查选中曲面的接缝边数量（闭合/旋转面）；只报告事实，不改几何',
-    ),
+    {
+      ...command(
+        SURFACE_OFFSET_SRF_COMMAND_ID,
+        '偏移曲面…',
+        450,
+        'offset-srf',
+        reasonFor('scalar'),
+        () => actions.offsetSrf(),
+        'OffsetSrf：先选曲面/多重曲面（或预选），输入偏移距离并实时预览后生成 offset-surface；一条 undo',
+      ),
+      selection: SURFACE_OFFSET_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_SHELL_COMMAND_ID,
+        '壳曲面…',
+        451,
+        'shell',
+        reasonFor('scalar'),
+        () => actions.shell(),
+        'Shell：先选曲面/多重曲面（或预选），输入壁厚并实时预览后生成实体（shell-surface）；一条 undo',
+      ),
+      selection: SURFACE_SHELL_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_EDGE_SRF_COMMAND_ID,
+        '边缘曲面…',
+        452,
+        'edge-srf',
+        () => surfaceEdgeReason(getGeoState(), getKernelState()),
+        () => actions.edgeSrf(),
+        'EdgeSrf：按顺序选 2–4 条开放边界曲线建 patch-surface（2 条直纹、3–4 条填充），预览确认后创建；一条 undo',
+      ),
+      selection: SURFACE_EDGE_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_FLIP_COMMAND_ID,
+        '翻转方向…',
+        453,
+        'flip',
+        reasonFor('trim'),
+        () => actions.flip(),
+        '把选中曲面的法向取反（options.flipped，面积/坐标不变）；支持先点命令后选曲面，一条 undo',
+      ),
+      selection: SURFACE_SINGLE_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_REBUILD_COMMAND_ID,
+        '重建曲面…',
+        454,
+        'rebuild',
+        () => {
+          const state = getGeoState()
+          if (state?.busy === true) return '正在执行几何操作，请稍候。'
+          if (getKernelState()?.kernel?.ready !== true) return '三维内核未就绪。'
+          if (state?.selectedIds?.length > 0 || state?.selectedId) {
+            const { objects } = selectedSurfaceObjects(state)
+            if (objects.length > 0) return null
+          }
+          return '先选中至少 1 个曲面，再重建它的内核结果。'
+        },
+        () => actions.rebuild(),
+        '按当前文档定义重放选中曲面的内核 B-Rep/网格（支持先点命令后选曲面）；失败只进面板错误',
+      ),
+      selection: SURFACE_REBUILD_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_SEAM_COMMAND_ID,
+        '接缝检查…',
+        455,
+        'seam',
+        reasonFor('trim'),
+        () => actions.seam(),
+        '检查选中曲面的接缝边数量（闭合/旋转面；支持先点命令后选曲面）；只报告事实，不改几何',
+      ),
+      selection: SURFACE_SINGLE_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
     {
       ...command(
         SURFACE_POLYSURFACE_COMMAND_ID,
@@ -2105,27 +2214,33 @@ export function createGeoSurfaceCommands({
       surfaceNativeBlockedReason('surfaceMatch', '匹配曲面（MatchSrf）'),
       'MatchSrf：能力表 surfaceMatch 为 native-only；wasm 未实现，本版本不伪造',
     ),
-    command(
-      SURFACE_NETWORK_COMMAND_ID,
-      '网格曲面…',
-      458.5,
-      'network-srf',
-      networkReasonFor,
-      () => actions.networkSrf(),
-      'NetworkSrf：选中 2–4 条开放曲线，原生 sidecar 用 GeomFill（2 条截面放样 / 3–4 条 Coons 填充）建 B 样条面；' +
-        '结果写成 polysurface 文档对象（一条 undo，端点不接/面无效 422，不伪造）',
-    ),
-    command(
-      SURFACE_MATCH_COMMAND_ID,
-      '匹配曲面…',
-      458.6,
-      'match-srf',
-      matchReasonFor,
-      () => actions.matchSrf(),
-      'MatchSrf：选中 2 个非有理 NURBS 控制网面（第一个 = 被修改的源面，第二个 = 目标面），' +
-        '把源面边界按 G0/G1/G2 精确匹配到目标边界；只支持沿边同规格（G1/G2 还需跨边界同规格），' +
-        '其它显式拒绝；失败零写入，成功改源面极点（一条 undo）',
-    ),
+    {
+      ...command(
+        SURFACE_NETWORK_COMMAND_ID,
+        '网格曲面…',
+        458.5,
+        'network-srf',
+        networkReasonFor,
+        () => actions.networkSrf(),
+        'NetworkSrf：按组或依次选 2–4 条开放曲线（支持先点命令后选），原生 sidecar 用 GeomFill 建 B 样条面；' +
+          '结果写成 polysurface 文档对象（一条 undo，端点不接/面无效 422，不伪造）',
+      ),
+      selection: SURFACE_NETWORK_SELECTION,
+    },
+    {
+      ...command(
+        SURFACE_MATCH_COMMAND_ID,
+        '匹配曲面…',
+        458.6,
+        'match-srf',
+        matchReasonFor,
+        () => actions.matchSrf(),
+        'MatchSrf：先选被修改的源 NURBS 控制网面、再选目标 NURBS 控制网面（支持先点命令后逐个拾取），' +
+          '把源面边界按 G0/G1/G2 精确匹配到目标边界；只支持沿边同规格（G1/G2 还需跨边界同规格），' +
+          '其它显式拒绝；失败零写入，成功改源面极点（一条 undo）',
+      ),
+      selection: SURFACE_MATCH_SELECTION,
+    },
     blockedCommand(
       SURFACE_NETWORK_SRF_COMMAND_ID,
       '网格曲面（旧入口）…',

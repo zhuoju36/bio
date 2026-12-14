@@ -33,6 +33,8 @@ export const EXTRA_PROMPT_KINDS = Object.freeze([
   'curve-offset',
   'surface-offset',
   'surface-shell',
+  'surface-trim-curve',
+  'surface-edge',
   'sdf:sphere',
   'sdf:box',
   'sdf:cylinder',
@@ -54,6 +56,8 @@ function titleOf(kind) {
   if (kind === 'curve-offset') return '偏移曲线'
   if (kind === 'surface-offset') return '偏移曲面'
   if (kind === 'surface-shell') return '壳曲面'
+  if (kind === 'surface-trim-curve') return '按曲线修剪'
+  if (kind === 'surface-edge') return '边缘曲面'
   if (kind === 'sdf:resolution') return 'SDF 分辨率'
   if (kind?.startsWith('sdf:')) {
     const op = kind.slice(4)
@@ -83,6 +87,12 @@ function parseVector3(raw) {
  * @param {(sourceId:string, distance:number) => Promise<object>} [options.applyCurveOffset]
  * @param {(kind:'surface-offset'|'surface-shell') => {error?:string, object?:object}} [options.resolveSurfaceTarget]
  * @param {(kind:'surface-offset'|'surface-shell', objectId:string, value:number) => Promise<object>} [options.applySurfaceScalar]
+ * @param {() => {ok:boolean, surfaceId?:string, surfaceLabel?:string, cutterLabels?:string[], message?:string}} [options.resolveTrimCurveTarget]
+ * @param {(values:{keep:'inside'|'outside'}) => Promise<object>} [options.applySurfaceTrimCurve]
+ * @param {() => {ok:boolean, curveIds?:string[], labels?:string[], spec?:object, message?:string}} [options.resolveEdgeSurfaceTarget]
+ * @param {() => Promise<object>} [options.applyEdgeSurface]
+ * @param {(preview:object|null) => void} [options.setSurfacePreview]
+ * @param {(kind:string, targetMeta:object, values:object) => Promise<object>} [options.previewSurfacePrompt]
  * @param {object} [options.sdfSession]
  * @param {(prompt:object|null) => void} [options.setPrompt]
  * @param {() => void} [options.clearPrompt]
@@ -111,6 +121,26 @@ export function createGeoExtraPromptSession(options = {}) {
     typeof options.applySurfaceScalar === 'function'
       ? options.applySurfaceScalar
       : async () => ({ ok: false, message: '未配置曲面标量执行入口。' })
+  const resolveTrimCurveTarget =
+    typeof options.resolveTrimCurveTarget === 'function'
+      ? options.resolveTrimCurveTarget
+      : () => ({ ok: false, message: '未配置按曲线修剪目标解析入口。' })
+  const applySurfaceTrimCurve =
+    typeof options.applySurfaceTrimCurve === 'function'
+      ? options.applySurfaceTrimCurve
+      : async () => ({ ok: false, message: '未配置按曲线修剪执行入口。' })
+  const resolveEdgeSurfaceTarget =
+    typeof options.resolveEdgeSurfaceTarget === 'function'
+      ? options.resolveEdgeSurfaceTarget
+      : () => ({ ok: false, message: '未配置边缘曲面目标解析入口。' })
+  const applyEdgeSurface =
+    typeof options.applyEdgeSurface === 'function'
+      ? options.applyEdgeSurface
+      : async () => ({ ok: false, message: '未配置边缘曲面执行入口。' })
+  const setSurfacePreview =
+    typeof options.setSurfacePreview === 'function' ? options.setSurfacePreview : () => {}
+  const previewSurfacePrompt =
+    typeof options.previewSurfacePrompt === 'function' ? options.previewSurfacePrompt : null
   const sdfSession = options.sdfSession ?? null
   const setDockPrompt = typeof options.setPrompt === 'function' ? options.setPrompt : () => {}
   const clearDockPrompt = typeof options.clearPrompt === 'function' ? options.clearPrompt : () => {}
@@ -129,6 +159,11 @@ export function createGeoExtraPromptSession(options = {}) {
   let error = ''
   let committing = false
   let promptText = ''
+  let generation = 0
+  let previewPending = null
+  let previewRunning = false
+  let previewError = ''
+  let provisionalValues = null
 
   async function defaultCurveOffset(geoState, sourceId, distance, opts) {
     const createFn = opts.createGeoObject
@@ -199,6 +234,19 @@ export function createGeoExtraPromptSession(options = {}) {
           positive: true,
         },
       ]
+    }
+    if (nextKind === 'surface-trim-curve') {
+      return [
+        {
+          id: 'keep',
+          kind: 'trimKeep',
+          label: '保留侧',
+          defaultValue: 'inside',
+        },
+      ]
+    }
+    if (nextKind === 'surface-edge') {
+      return []
     }
     if (nextKind === 'sdf:sphere') {
       return [{ id: 'r', kind: 'number', label: '半径 r（m，> 0）', defaultValue: values.r, positive: true, chips: [0.5, 1, 2] }]
@@ -295,6 +343,9 @@ export function createGeoExtraPromptSession(options = {}) {
   }
 
   function stepDefaultLabel(step) {
+    if (step.kind === 'trimKeep') {
+      return values.keep === 'outside' ? '保留边界外部 outside' : '保留边界内部 inside'
+    }
     if (step.kind === 'direction') {
       return `${formatPromptScalar(values.nx)},${formatPromptScalar(values.ny)},${formatPromptScalar(values.nz)}`
     }
@@ -307,7 +358,41 @@ export function createGeoExtraPromptSession(options = {}) {
   function promptOptions() {
     const opts = []
     const step = currentStep()
-    if (step?.kind === 'sdfObject') {
+    if (kind === 'surface-trim-curve') {
+      opts.push({
+        label: '保留内部',
+        value: 'inside',
+        active: values.keep !== 'outside',
+        title: '保留闭合边界圈出的内部区域（并更新预览）',
+        run: () => void submitInput('inside'),
+      })
+      opts.push({
+        label: '保留外部',
+        value: 'outside',
+        active: values.keep === 'outside',
+        title: '保留闭合边界外部区域（并更新预览）',
+        run: () => void submitInput('outside'),
+      })
+      opts.push({
+        label: '切换保留侧',
+        value: 'flip',
+        title: '在保留内部与保留外部之间切换',
+        run: () => void submitInput('flip'),
+      })
+      opts.push({
+        label: '确认修剪 Enter',
+        value: '',
+        title: '按当前保留侧生成 trimmed-surface（一条 undo）',
+        run: () => void submitInput(''),
+      })
+    } else if (kind === 'surface-edge') {
+      opts.push({
+        label: '创建 Enter',
+        value: '',
+        title: '生成 patch-surface（一条 undo）',
+        run: () => void submitInput(''),
+      })
+    } else if (step?.kind === 'sdfObject') {
       const objs = sdfObjects()
       for (const obj of objs.slice(0, 6)) {
         opts.push({
@@ -351,19 +436,40 @@ export function createGeoExtraPromptSession(options = {}) {
     return opts
   }
 
+  function surfaceSummarySuffix() {
+    if (kind === 'surface-trim-curve') {
+      const sLabel = targetMeta.surfaceLabel ?? '选中曲面'
+      const cLabels = Array.isArray(targetMeta.cutterLabels) ? targetMeta.cutterLabels.join('、') : ''
+      return cLabels ? `${sLabel}；边界 ${cLabels}` : sLabel
+    }
+    if (kind === 'surface-edge') {
+      const labels = Array.isArray(targetMeta.labels) ? targetMeta.labels.join(' → ') : ''
+      return labels ? `边界 ${labels}` : ''
+    }
+    return ''
+  }
+
   function render() {
     if (!active) {
       promptText = ''
       return
     }
     const step = currentStep()
+    const summary = surfaceSummarySuffix()
+    const previewNote = previewError !== '' ? `；预览异常：${previewError}` : ''
     if (error !== '') {
       promptText = `${titleOf(kind)}：${error}（原地重试，Esc 取消）`
     } else if (committing) {
       promptText = `${titleOf(kind)}：正在应用…`
+    } else if (kind === 'surface-trim-curve' && step !== null) {
+      promptText =
+        `${titleOf(kind)}（${summary}）：${step.label} <${stepDefaultLabel(step)}>（输入 inside/outside 或 flip 切换并预览，Enter 创建，Esc 取消${previewNote}）`
+    } else if (step === null) {
+      const tail = summary !== '' ? `${summary}；` : ''
+      promptText = `${titleOf(kind)}：确认创建（${tail}Enter 创建，Esc 取消${previewNote}）`
     } else if (step !== null) {
       const tail = stepIndex + 1 >= steps.length ? 'Enter 执行' : 'Enter 下一步'
-      promptText = `${titleOf(kind)}（第 ${stepIndex + 1}/${steps.length} 步）${step.label} <${stepDefaultLabel(step)}>（${tail}，Esc 取消）`
+      promptText = `${titleOf(kind)}（第 ${stepIndex + 1}/${steps.length} 步）${step.label} <${stepDefaultLabel(step)}>（${tail}，Esc 取消${previewNote}）`
     }
     try {
       setDockPrompt({ text: promptText, options: promptOptions() })
@@ -372,10 +478,82 @@ export function createGeoExtraPromptSession(options = {}) {
     }
   }
 
+  function clearSurfacePreviewSafe() {
+    previewPending = null
+    previewError = ''
+    try {
+      setSurfacePreview(null)
+    } catch {
+      // ignore
+    }
+  }
+
+  function isSurfacePreviewKind(k) {
+    return (
+      k === 'surface-offset' ||
+      k === 'surface-shell' ||
+      k === 'surface-trim-curve' ||
+      k === 'surface-edge'
+    )
+  }
+
+  function triggerSurfacePreview() {
+    if (!active || committing || previewSurfacePrompt === null || !isSurfacePreviewKind(kind)) {
+      previewPending = null
+      return
+    }
+    const effective = provisionalValues === null ? { ...values } : { ...values, ...provisionalValues }
+    previewPending = { kind, targetMeta, values: effective, generation }
+    if (!previewRunning) void runSurfacePreviewLoop()
+  }
+
+  async function runSurfacePreviewLoop() {
+    previewRunning = true
+    try {
+      while (previewPending !== null) {
+        const job = previewPending
+        previewPending = null
+        let res
+        try {
+          res = await previewSurfacePrompt(job.kind, job.targetMeta, job.values)
+        } catch (err) {
+          res = { ok: false, message: err instanceof Error ? err.message : String(err) }
+        }
+        if (!active || job.generation !== generation) continue
+        if (res?.ok === true && res.mesh !== null && typeof res.mesh === 'object') {
+          previewError = ''
+          try {
+            setSurfacePreview({
+              kind: job.kind,
+              mesh: res.mesh,
+              area: Number.isFinite(res.area) ? res.area : null,
+              faceCount: Number.isFinite(res.faceCount) ? res.faceCount : null,
+            })
+          } catch {
+            // ignore
+          }
+        } else if (res?.ok === false) {
+          previewError =
+            typeof res.message === 'string' && res.message !== '' ? res.message : '预览失败。'
+          try {
+            setSurfacePreview(null)
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } finally {
+      previewRunning = false
+      if (active && previewError !== '' && error === '') render()
+    }
+  }
+
   function finish() {
     active = false
     committing = false
     error = ''
+    provisionalValues = null
+    clearSurfacePreviewSafe()
     try {
       clearDockPrompt()
     } catch {
@@ -421,6 +599,26 @@ export function createGeoExtraPromptSession(options = {}) {
       if (result?.ok !== true) {
         committing = false
         return inlineError(result?.message ?? `${titleOf(kind)}失败。`)
+      }
+      finish()
+      return { ok: true, id: result.id, executed: true, close: false }
+    }
+
+    if (kind === 'surface-trim-curve') {
+      const result = await applySurfaceTrimCurve({ keep: values.keep === 'outside' ? 'outside' : 'inside' })
+      if (result?.ok !== true) {
+        committing = false
+        return inlineError(result?.message ?? '按曲线修剪失败。')
+      }
+      finish()
+      return { ok: true, id: result.id, executed: true, close: false }
+    }
+
+    if (kind === 'surface-edge') {
+      const result = await applyEdgeSurface()
+      if (result?.ok !== true) {
+        committing = false
+        return inlineError(result?.message ?? '边缘曲面创建失败。')
       }
       finish()
       return { ok: true, id: result.id, executed: true, close: false }
@@ -512,6 +710,9 @@ export function createGeoExtraPromptSession(options = {}) {
 
     targetMeta = {}
     values = {}
+    provisionalValues = null
+    previewError = ''
+    previewPending = null
 
     if (nextKind === 'curve-offset') {
       const target = resolveCurveTarget()
@@ -523,6 +724,26 @@ export function createGeoExtraPromptSession(options = {}) {
       if (target?.error !== undefined) return { ok: false, message: target.error }
       targetMeta = { objectId: target.object?.id }
       values = nextKind === 'surface-offset' ? { distance: 0.5 } : { thickness: 0.1 }
+    } else if (nextKind === 'surface-trim-curve') {
+      const target = resolveTrimCurveTarget()
+      if (target?.ok !== true) return { ok: false, message: target?.message ?? '请选择 1 个曲面与 ≥1 条闭合边界曲线。' }
+      targetMeta = {
+        surfaceId: target.surfaceId,
+        surfaceLabel: target.surfaceLabel,
+        cutterIds: target.cutterIds ?? [],
+        cutterLabels: target.cutterLabels ?? [],
+        cutterPolygons: target.cutterPolygons ?? [],
+      }
+      values = { keep: 'inside' }
+    } else if (nextKind === 'surface-edge') {
+      const target = resolveEdgeSurfaceTarget()
+      if (target?.ok !== true) return { ok: false, message: target?.message ?? '请选择 2–4 条开放边界曲线。' }
+      targetMeta = {
+        curveIds: target.curveIds ?? [],
+        labels: target.labels ?? [],
+        spec: target.spec ?? null,
+      }
+      values = {}
     } else if (nextKind.startsWith('sdf:')) {
       const sub = nextKind.slice(4)
       const objs = sdfObjects()
@@ -555,6 +776,7 @@ export function createGeoExtraPromptSession(options = {}) {
       }
     }
 
+    generation += 1
     kind = nextKind
     active = true
     committing = false
@@ -563,7 +785,15 @@ export function createGeoExtraPromptSession(options = {}) {
     stepIndex = 0
     // 如果单变换 SDF 已经有当前选中且用户是直接敲命令，可让第 1 步支持 Enter 直接默认选中并前进
     render()
-    return { ok: true, active: true, kind, stepCount: steps.length }
+    triggerSurfacePreview()
+    return {
+      ok: true,
+      active: true,
+      kind,
+      stepCount: steps.length,
+      awaitSelection: true,
+      prompt: promptText,
+    }
   }
 
   function cancel(opts = {}) {
@@ -618,8 +848,14 @@ export function createGeoExtraPromptSession(options = {}) {
     }
     if (raw !== '' && !/^[-+]?\d/.test(raw) && !raw.includes(',') && isCommandToken?.(raw)) {
       const dirs = ['x', 'y', 'z', 'cplane', 'cp']
+      const trimTokens = [
+        'inside', 'in', 'outside', 'out', 'flip', 'f', 'invert',
+        'confirm', 'ok', '确定', '创建', '内部', '外部', '反转', '切换', '切换保留侧', '保留内部', '保留外部',
+      ]
       const isObj = sdfObjects().some((o) => o.id === raw || o.name === raw)
-      if (!dirs.includes(raw.toLowerCase()) && !isObj) {
+      const isTrimToken =
+        currentStep()?.kind === 'trimKeep' && trimTokens.includes(raw.toLowerCase())
+      if (!dirs.includes(raw.toLowerCase()) && !isTrimToken && !isObj) {
         cancel({ silent: true })
         return null
       }
@@ -627,7 +863,41 @@ export function createGeoExtraPromptSession(options = {}) {
 
     error = ''
     const step = currentStep()
-    if (step === null) return null
+    if (step === null) {
+      if (kind === 'surface-edge' && raw === '') return commit()
+      return null
+    }
+
+    if (step.kind === 'trimKeep') {
+      const lower = raw.toLowerCase()
+      if (raw === '' || lower === 'confirm' || raw === 'ok' || raw === '确定' || raw === '创建') {
+        return commit()
+      }
+      if (lower === 'flip' || lower === 'f' || lower === 'invert' || raw === '反转' || raw === '切换' || raw === '切换保留侧') {
+        values.keep = values.keep === 'outside' ? 'inside' : 'outside'
+        render()
+        triggerSurfacePreview()
+        return {
+          ok: true,
+          output: `保留侧已切换为：${values.keep === 'outside' ? '保留边界外部' : '保留边界内部'}。`,
+          close: false,
+          executed: false,
+        }
+      }
+      if (lower === 'inside' || lower === 'in' || raw === '内部' || raw === '保留内部') {
+        values.keep = 'inside'
+        render()
+        triggerSurfacePreview()
+        return { ok: true, output: '保留侧已设为：保留边界内部（Enter 创建）。', close: false, executed: false }
+      }
+      if (lower === 'outside' || lower === 'out' || raw === '外部' || raw === '保留外部') {
+        values.keep = 'outside'
+        render()
+        triggerSurfacePreview()
+        return { ok: true, output: '保留侧已设为：保留边界外部（Enter 创建）。', close: false, executed: false }
+      }
+      return inlineError('请输入 inside/内部、outside/外部 或 flip/切换；Enter 创建。')
+    }
 
     if (step.kind === 'sdfObject') {
       const id = raw === '' ? String(values[step.id] ?? '') : raw
@@ -701,12 +971,32 @@ export function createGeoExtraPromptSession(options = {}) {
     return { ok: true, output: '', close: false, executed: true }
   }
 
+  function inputPreview(rawText) {
+    if (!active || committing || !isSurfacePreviewKind(kind)) return false
+    const step = currentStep()
+    if (step === null || step.kind !== 'number') return false
+    const raw = String(rawText ?? '').trim()
+    if (raw === '') {
+      provisionalValues = null
+      triggerSurfacePreview()
+      return true
+    }
+    const parsed = parsePromptNumber(raw)
+    if (!parsed.ok) return false
+    if (step.positive === true && !(parsed.value > 0)) return false
+    if (step.nonZero === true && Math.abs(parsed.value) <= 1e-12) return false
+    provisionalValues = { [step.id]: parsed.value }
+    triggerSurfacePreview()
+    return true
+  }
+
   return {
     start,
     cancel,
     backspace,
     pickSdf,
     submitInput,
+    inputPreview,
     isActive: () => active,
     state: () => ({
       active,
