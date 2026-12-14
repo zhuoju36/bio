@@ -627,9 +627,9 @@ const FIELD_DEFS = [
   { key: 'Kx', label: 'Kx', description: '强轴计算长度系数', kind: 'number', min: 0.1, max: 10 },
   { key: 'Ky', label: 'Ky', description: '弱轴计算长度系数', kind: 'number', min: 0.1, max: 10 },
   { key: 'Kz', label: 'Kz', description: '扭转计算长度系数（首版仅记录）', kind: 'number', min: 0.1, max: 10 },
-  { key: 'Lx', label: 'Lx', description: '强轴计算长度（m）', kind: 'number', min: 0 },
-  { key: 'Ly', label: 'Ly', description: '弱轴计算长度（m）', kind: 'number', min: 0 },
-  { key: 'Lz', label: 'Lz', description: '扭转计算长度（m）', kind: 'number', min: 0 },
+  { key: 'Lx', label: 'Lx (m)', description: '强轴计算长度（m）', kind: 'number', min: 0 },
+  { key: 'Ly', label: 'Ly (m)', description: '弱轴计算长度（m）', kind: 'number', min: 0 },
+  { key: 'Lz', label: 'Lz (m)', description: '扭转计算长度（m）', kind: 'number', min: 0 },
   { key: 'Cb', label: 'Cb', description: 'φb 等效弯矩系数', kind: 'number', min: 0.1, max: 10 },
   { key: 'Cm', label: 'Cm', description: 'βm 备用值', kind: 'number', min: 0.1, max: 10 },
   { key: 'betaMx', label: 'βmx', kind: 'number', min: 0.1 },
@@ -920,29 +920,68 @@ export async function openExportDialog(api) {
 /** 选一个构件，然后打开它的构件覆盖项对话框。 */
 export async function openMemberPickerDialog(api) {
   const state = await steelApi.state()
+  const members = Array.isArray(state.members) ? state.members : []
   const error = errorBox()
-  const select = el(
-    'select',
-    { class: 'bio-steel-select' },
-    state.members.map((member) =>
-      el('option', {
-        value: String(member.id),
-        text: `#${member.id} ${member.name}（${member.sectionName ?? '无截面'}${member.groupName === undefined ? '' : ` · ${member.groupName}`}）`,
-      }),
-    ),
-  )
+  const searchInput = el('input', {
+    class: 'bio-steel-input',
+    type: 'search',
+    placeholder: '输入构件号 / 名称 / 截面 / 设计组筛选…',
+    'aria-label': '筛选构件',
+  })
+  const select = el('select', { class: 'bio-steel-select' })
+  const matchNote = el('p', { class: 'bio-steel-note', text: '' })
+  const labelWidth = suggestLabelWidth(['筛选', '构件'])
+
+  const syncFilteredMembers = () => {
+    const keyword = searchInput.value.trim().toLowerCase()
+    const previousValue = select.value
+    const filtered =
+      keyword === ''
+        ? members
+        : members.filter((member) => {
+            const haystack = `#${member.id} ${member.name ?? ''} ${member.sectionName ?? ''} ${member.groupName ?? ''}`.toLowerCase()
+            return haystack.includes(keyword)
+          })
+    select.replaceChildren(
+      ...filtered.map((member) =>
+        el('option', {
+          value: String(member.id),
+          text: `#${member.id} ${member.name}（${member.sectionName ?? '无截面'}${member.groupName === undefined ? '' : ` · ${member.groupName}`}）`,
+        }),
+      ),
+    )
+    if (previousValue !== '' && filtered.some((member) => String(member.id) === previousValue)) {
+      select.value = previousValue
+    } else if (filtered.length > 0) {
+      select.value = String(filtered[0].id)
+    } else {
+      select.value = ''
+    }
+    matchNote.textContent =
+      members.length === 0
+        ? '当前文档没有框架构件（0 / 0）。'
+        : filtered.length === 0
+          ? `没有匹配的构件（0 / ${members.length}），请调整筛选条件。`
+          : `已匹配 ${filtered.length} / ${members.length} 个构件`
+  }
+
+  searchInput.addEventListener('input', syncFilteredMembers)
+  syncFilteredMembers()
+
   const content = el('div', {}, [
     el('p', {
       class: 'bio-steel-note',
       text: '构件覆盖项优先于设计组与首选项；留空 = 继承，每行可单独恢复。',
     }),
     el('div', { class: 'bio-form-grid' }, [
+      formRow(api, '筛选', searchInput, { labelWidth, width: 420 }),
       formRow(api, '构件', select, {
-        labelWidth: suggestLabelWidth(['构件']),
+        labelWidth,
         width: 420,
         help: '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
       }),
     ]),
+    matchNote,
     error.node,
   ])
   const dialog = openDialog(api, { title: '构件设计覆盖项', content })
@@ -954,7 +993,8 @@ export async function openMemberPickerDialog(api) {
     '编辑覆盖…',
     async () => {
       error.clear()
-      if (state.members.length === 0) throw new Error('当前文档没有框架构件。')
+      if (members.length === 0) throw new Error('当前文档没有框架构件。')
+      if (select.value === '') throw new Error('没有匹配的构件，请调整筛选条件。')
       const memberId = Number(select.value)
       dialog.close()
       await openMemberDesignDialog(api, { memberId, mode: 'member' })

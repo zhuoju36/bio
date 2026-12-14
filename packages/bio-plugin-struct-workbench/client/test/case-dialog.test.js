@@ -878,3 +878,59 @@ test('i18n：英文下对话框底部按钮是 Cancel / Apply / OK，切回中�
   assert.equal(byClass(record.footer, 'case-cancel').textContent, '取消')
   assert.equal(byClass(record.footer, 'case-ok').textContent, '确定')
 })
+
+test('对话框：未保存修改保护关闭与列表切换，且接入 focusInitial / setOnSubmit', async () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const base = makeApi(doc, source)
+  let focused = 0
+  let submitHandler = null
+  const confirms = []
+  const api = {
+    ...base.api,
+    openDialog(options) {
+      const handle = base.host.openDialog(options)
+      handle.focusInitial = () => {
+        focused += 1
+      }
+      handle.setOnSubmit = (handler) => {
+        submitHandler = handler
+      }
+      return handle
+    },
+  }
+  openCaseDialog(api, {
+    source,
+    confirm: (message) => {
+      confirms.push(message)
+      return false
+    },
+  })
+  const record = base.host.last()
+  assert.equal(focused, 1)
+  assert.equal(typeof submitHandler, 'function')
+  // 未修改时 onBeforeClose 直接放行
+  assert.equal(record.options.onBeforeClose(), true)
+  assert.equal(confirms.length, 0)
+
+  // 载入一条合法已有工况，修改名称使表单 dirty 且校验仍通过
+  findByClass(record.root, 'case-list-item')[0].dispatch('click')
+  assert.equal(await record.options.onBeforeClose(), true)
+  const name = byClass(record.root, 'case-name')
+  name.value = '恒载_已修改'
+  name.dispatch('input')
+  assert.equal(await record.options.onBeforeClose(), false)
+  assert.equal(confirms.length, 1)
+
+  // 点「+ 新建」被取消时保留已输入内容
+  byClass(record.root, 'case-list-new').dispatch('click')
+  await Promise.resolve()
+  assert.equal(confirms.length, 2)
+  assert.equal(byClass(record.root, 'case-name').value, '恒载_已修改')
+
+  // 通过 setOnSubmit 保存（closeAfter=true）后关闭，不弹确认
+  submitHandler()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(record.isClosed(), true)
+  assert.equal(confirms.length, 2)
+})

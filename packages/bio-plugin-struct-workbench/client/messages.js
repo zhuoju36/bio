@@ -1894,12 +1894,10 @@ export const workbenchMessages = {
     // 谱点列 / 模态组合写在**反应谱工况**里，所以按钮打开工况对话框并把
     // 类型预设为反应谱——真实入口，不伪造一个空的定义表。
     'workbench.define.response-spectrum': '反应谱工况',
-    'workbench.group.response-spectrum': '反应谱',
     'workbench.define.response-spectrum.hint':
       '反应谱的谱点列 / 模态工况 / 组合方式在「反应谱工况」里定义（平台没有独立命名谱库）',
     'workbench.define.mass-source': '质量源',
-    'workbench.group.time-function': '时程函数',
-    'workbench.group.mass-source': '质量源',
+    'workbench.group.functions-mass': '函数与质量源',
     'workbench.tree.time-functions': '时程函数',
     'workbench.tree.mass-sources': '质量源',
     'workbench.tree.empty-time-functions': '还没有时程函数',
@@ -2346,6 +2344,7 @@ export const workbenchMessages = {
     'workbench.case.dialog.delete-title': "删除荷载工况",
     'workbench.case.dialog.delete-detail': "可以用撤销恢复；仍被组合或续算链引用时服务端会拒绝并说明位置。",
     'workbench.case.dialog.deleted': "已删除荷载工况「{name}」（Ctrl+Z 撤销）",
+    'workbench.case.dialog.discard': "荷载工况有未保存的修改，确定放弃修改？",
     'workbench.case.dialog.no-facade': "openCaseDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。",
     'workbench.case.dialog.no-source': "工况：数据源没有工况编辑接口（缺 saveCase），请确认宿主已升级 /api/struct/load-cases。",
 
@@ -4883,11 +4882,9 @@ export const workbenchMessages = {
     'workbench.define.time-function': 'Time functions',
     'workbench.define.mass-source': 'Mass sources',
     'workbench.define.response-spectrum': 'Response-spectrum case', // needs-review
-    'workbench.group.response-spectrum': 'Response spectrum', // needs-review
     'workbench.define.response-spectrum.hint':
       'Spectrum points / modal case / combination are defined in a response-spectrum load case (the platform has no separate named spectrum library).', // needs-review
-    'workbench.group.time-function': 'Time functions',
-    'workbench.group.mass-source': 'Mass sources',
+    'workbench.group.functions-mass': 'Functions & mass',
     'workbench.tree.time-functions': 'Time functions',
     'workbench.tree.mass-sources': 'Mass sources',
     'workbench.tree.empty-time-functions': 'No time functions yet',
@@ -5339,6 +5336,7 @@ export const workbenchMessages = {
     'workbench.case.dialog.delete-title': "Delete load case", // needs-review
     'workbench.case.dialog.delete-detail': "Undo can restore it; the server rejects deletion while combinations or continuation chains reference it.", // needs-review
     'workbench.case.dialog.deleted': "Deleted load case \"{name}\" (Ctrl+Z to undo)", // needs-review
+    'workbench.case.dialog.discard': "Discard unsaved changes to this load case?",
     'workbench.case.dialog.no-facade': "openCaseDialog needs api.openDialog: forward the platform dialog capability on the client plugin facade.", // needs-review
     'workbench.case.dialog.no-source': "Case: the data source has no case-edit interface (saveCase missing); make sure the host upgraded /api/struct/load-cases.", // needs-review
 

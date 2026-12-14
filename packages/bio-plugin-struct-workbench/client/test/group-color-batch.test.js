@@ -390,3 +390,17 @@ test('选中编组：视口回播成员集合时属性面板仍显示编组（�
   assert.equal(store.state.selection?.kind, 'member')
   assert.equal(store.state.selection?.id, 1)
 })
+
+test('批指定对话框页脚：状态提示位于取消与确认按钮左侧', async () => {
+  const harness = createHarness()
+  void openGroupBatchAssignDialog(harness.api, {
+    source: harness.source,
+    document: coloredDocument(),
+    group: { id: 50, name: '南组' },
+  })
+  const children = harness.host.last().footer.children
+  const statusIndex = children.findIndex((node) => node.className?.includes('group-dialog-status'))
+  const cancelIndex = children.findIndex((node) => node.className?.includes('group-batch-cancel'))
+  const confirmIndex = children.findIndex((node) => node.className?.includes('group-batch-confirm'))
+  assert.ok(statusIndex >= 0 && cancelIndex > statusIndex && confirmIndex > cancelIndex)
+})

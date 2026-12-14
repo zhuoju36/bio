@@ -901,3 +901,17 @@ test('变截面对话框：服务端拒绝原文显示（批量原子性由解�
   )
   assert.equal(changed, 0)
 })
+
+test('页脚布局：状态提示在取消/确定按钮左侧（不挂在主按钮右侧）', () => {
+  const document = sampleDocument()
+  const members = [document.members[2]]
+  const { fetch } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openFrameTaperAssignDialog(api, { view, document, members })
+  const footerChildren = host.last().handle.footer.children
+  const statusIndex = footerChildren.findIndex((node) => node.className?.includes('assign-dialog-status'))
+  const cancelIndex = footerChildren.findIndex((node) => node.className?.includes('assign-cancel'))
+  const confirmIndex = footerChildren.findIndex((node) => node.className?.includes('assign-confirm'))
+  assert.ok(statusIndex >= 0 && cancelIndex > statusIndex && confirmIndex > cancelIndex)
+})

@@ -1811,17 +1811,40 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         }
         handleTreeRowClick(row, view)
       })
-      // P336：组头的展开/折叠也走键盘（Enter / Space）。监听器只在行创建时
-      // 绑一次，行复用时按 data-index 现查当前行——不用旧行的闭包。
+      // P336：组头的展开/折叠也走键盘（Enter / Space）。
+      // 交互项 / 说明动作 / 展开更多行同样支持 Enter / Space 激活，并对可删条目支持 Delete。
+      // 监听器只在行创建时绑一次，行复用时按 data-index 现查当前行——不用旧行的闭包。
       element.addEventListener('keydown', (event) => {
-        if (element.dataset.treeKind !== 'group-header') return
         const key = event?.key
-        if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return
-        event.preventDefault?.()
         const at = Number(element.dataset.index)
         const row = rows[at]
-        if (row?.kind !== 'group-header') return
-        view?.ui?.toggleGroup?.(row.group, { focus: true })
+        if (row === undefined) return
+        if (element.dataset.treeKind === 'group-header') {
+          if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return
+          event.preventDefault?.()
+          if (row?.kind !== 'group-header') return
+          view?.ui?.toggleGroup?.(row.group, { focus: true })
+          return
+        }
+        if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+          if (row.kind === 'more' || (row.kind === 'note' && row.action !== undefined) || row.kind === 'item') {
+            event.preventDefault?.()
+            handleTreeRowClick(row, view)
+          }
+          return
+        }
+        if ((key === 'Delete' || key === 'Backspace') && row.kind === 'item' && row.item !== null && row.item !== undefined) {
+          if (row.item.kind === 'link') {
+            event.preventDefault?.()
+            requestLinkDelete(view, row.item.link ?? { id: row.item.id })
+          } else if (row.item.kind === 'rigid-link') {
+            event.preventDefault?.()
+            requestRigidLinkDelete(view, row.item.rigidLink ?? { id: row.item.id })
+          } else if (row.item.kind === 'node' && row.item.isolated === true) {
+            event.preventDefault?.()
+            requestIsolatedNodeDelete(view, row.item)
+          }
+        }
       })
     }
 
@@ -1889,6 +1912,9 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       if (model.action !== undefined) {
         element.className = 'bio-tree-row bio-tree-note is-actionable'
         element.dataset.action = String(model.action.kind ?? '')
+        element.setAttribute('role', 'button')
+        element.setAttribute('tabindex', '0')
+        element.setAttribute('aria-label', model.text)
       }
       return element
     }
@@ -1899,6 +1925,9 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       element.dataset.group = model.groupKey
       arrow.hidden = true
       label.textContent = t('workbench.tree.more', { count: formatCount(model.remaining) })
+      element.setAttribute('role', 'button')
+      element.setAttribute('tabindex', '0')
+      element.setAttribute('aria-label', label.textContent)
       return element
     }
 
@@ -1926,6 +1955,11 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (item.kind === 'section' || item.kind === 'material') {
       className += ' bio-tree-definition'
     }
+    const interactive =
+      selectable ||
+      item.kind === 'time-function' ||
+      item.kind === 'mass-source' ||
+      item.kind === 'group'
     if (item.kind === 'link' || item.kind === 'rigid-link') className += ' bio-tree-link'
     if (item.selected === true) {
       className += isStage ? ' is-active' : ' is-selected'
@@ -1939,6 +1973,11 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     }
     arrow.hidden = true
     label.textContent = typeof item.label === 'string' ? item.label : ''
+    if (interactive) {
+      element.setAttribute('role', 'button')
+      element.setAttribute('tabindex', '0')
+      if (label.textContent !== '') element.setAttribute('aria-label', label.textContent)
+    }
     // 维度分类色：只加一条左边线，字号 / 行高 / 缩进都不变。tone 是
     // labels.js 给的数据色，经行级变量传入 CSS（不在这里写裸色值）。
     if (typeof item.tone === 'string' && item.tone !== '') {
@@ -2139,6 +2178,7 @@ function selectionGroupKey(document, selection) {
   const kind = typeof selection?.kind === 'string' ? selection.kind : undefined
   if (kind === undefined) return undefined
   if (kind === 'node') return 'nodes'
+  if (kind === 'support') return 'supports'
   if (kind === 'link') return 'constraints'
   if (kind === 'rigid-link') return 'rigid-links'
   if (kind === 'group') return 'groups'

@@ -480,16 +480,42 @@ export const structMessages = {
     // P326 跨包结果云图：可用的提供者由其它插件注册（例如钢结构 D/C）。
     'struct.settings.resultView.resultColor': '结果云图（按插件提供的构件结果着色）',
     // 设置行说明：只解释这一项影响什么，不重复标题
+    'struct.settings.title': '显示',
+    'struct.settings.description': '只影响本地视图，不改变模型。',
+    'struct.settings.mode': '显示模式（快捷键 M）',
+    'struct.settings.modeTitle':
+      'M 在点线 / 实体之间切换；隐藏需在功能区「框架显示」里显式选择。切显示不改变荷载/标签/支座开关。',
+    'struct.settings.mode.wire': '点线（默认，适合大模型）',
+    'struct.settings.mode.solid': '实体（按真实截面尺寸）',
+    'struct.settings.mode.hidden': '隐藏（不画框架，只留节点/面）',
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
     'struct.settings.surfaceMode': '面显示',
+    'struct.settings.surfaceModeTitle':
+      '线框只画轮廓；半透画半透明平面；填充画不透明平面（不显示厚度）；实体按面厚度挤出；隐藏不画面，数据仍在。',
     'struct.settings.surfaceModeHelp': '线框只画轮廓；半透画半透明平面（能看见背后的框架）；填充画不透明平面（不显示厚度，变形图按位移着色）；实体按板厚挤出；隐藏不画面，数据与模型树保留。',
+    'struct.settings.unitSystem': '结果显示单位',
+    'struct.settings.unitSystemHelp':
+      '所有结果表 / 内力图与变形 / 云图色标 / 荷载数值 / 钢结构结果都按这个组合换算。',
+    'struct.settings.unitSystemOption': '{label}（力 {force}，长度 {length}，应力 {stress}）',
+    'struct.settings.unitSystemToast':
+      '结果显示单位：{label}（力 {force}，长度 {length}，应力 {stress}，弯矩 {moment}）',
+    'struct.settings.unitSystemTitle':
+      'SAP2000 式单位系统组合：力 / 长度 / 温度一起切换；应力、弯矩、线荷载、面荷载自动派生。只改显示，不改文档（文档固定 SI），也不需要重新求解。',
+    'struct.settings.grid': '显示工作平面网格',
     'struct.settings.gridHelp': '在工作平面上显示网格，便于点画时捕捉。',
+    'struct.settings.undeformed': '显示原始（与变形图叠加）',
     'struct.settings.undeformedHelp': '把原始叠在变形图上，便于比较。',
+    'struct.settings.loads': '显示荷载箭头（集中力 / 均布 / 面荷载）',
     'struct.settings.loadsHelp': '显示集中力 / 均布 / 面荷载的方向箭头。',
+    'struct.settings.labels': '显示信息标签（集中力数值等）',
     'struct.settings.labelsHelp': '在箭头旁显示集中力数值等信息。',
+    'struct.settings.supports': '显示支座符号',
     'struct.settings.supportsHelp': '在支座节点显示约束符号。',
+    'struct.settings.releases': '显示端部释放标记',
     'struct.settings.releasesHelp': '在框架有释放的端部显示绿色箭头（不区分释放了哪个自由度）。',
+    'struct.settings.gravity': '显示自重箭头（体积力，按相对重量）',
     'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
+    'struct.settings.resultView': '结果视图',
     'struct.settings.colorByGroupHelp':
       '用显式编组的显示颜色给构件着色（未分组用默认色）。只在原始视图生效；结果视图保留自己的色阶。',
     // P153：着色方式下拉。材料 / 截面没有持久颜色字段，按 id 生成；分组优先用
@@ -568,12 +594,15 @@ export const structMessages = {
     'struct.viewport.workplane.xy': "世界 XY（Z = {z}）",
     'struct.viewport.cursor.parallel': "视线与工作平面平行，旋转视角",
     'struct.viewport.member.dialog-title': "新建框架",
+    'struct.viewport.cable.dialog-title': "新建索",
     'struct.viewport.member.kind-frame': "框架",
     'struct.viewport.member.kind-cable': "索",
     'struct.viewport.field.type': "类型",
     'struct.viewport.field.section': "截面",
     'struct.viewport.field.material': "材料",
+    'struct.viewport.field.prestrain': "预应变 ε0",
     'struct.viewport.field.length': "长度（m）",
+    'struct.viewport.member.prestrain-invalid': "预应变 ε0 必须是有限数且 > −1（负值 = 预张）。",
     'struct.viewport.member.no-defs': "当前文档缺少截面定义：请先在「框架与索 → 截面」新建，再回来确定。",
     'struct.viewport.member.no-document': "结构文档尚未载入，无法创建构件",
     'struct.viewport.member.length-positive': "长度必须是正数（米）",
@@ -582,6 +611,9 @@ export const structMessages = {
     'struct.viewport.member.create-failed': "创建框架失败：{message}",
     'struct.viewport.member.created-id': "已创建框架 #{id}（Esc 已退出绘制态）",
     'struct.viewport.member.created': "已创建框架",
+    'struct.viewport.cable.create-failed': "创建索失败：{message}",
+    'struct.viewport.cable.created-id': "已创建索 #{id}（Esc 已退出绘制态）",
+    'struct.viewport.cable.created': "已创建索",
     'struct.viewport.surface.dialog-title': "新建面构件",
     'struct.viewport.surface.shape': "{count} 个角点",
     'struct.viewport.surface.area': "面积 {area} m²",
@@ -692,6 +724,7 @@ export const structMessages = {
     'struct.viewport.loadLegend.surface': '面 {value}',
     'struct.viewport.loadLegend.gravity': '自重按相对重量',
     'struct.viewport.stress.title': '利用率 / 应力',
+    'struct.viewport.stress.title-unit': '利用率 / 应力 ({unit})',
     // 框架应力云图：标题/脚注写清口径；空态/错误不画假云图。
     'struct.viewport.frameStress.title': '框架应力 · {component} ({unit})',
     'struct.viewport.frameStress.note':
@@ -1020,16 +1053,42 @@ export const structMessages = {
     'struct.result.color.toast': 'Result contour: {label}', // needs-review
     'struct.settings.resultView.resultColor':
       'Result contour (coloured by a plugin-provided member result)', // needs-review
+    'struct.settings.title': 'Display',
+    'struct.settings.description': 'Affects local display only; does not modify the model.',
+    'struct.settings.mode': 'Display mode (shortcut M)',
+    'struct.settings.modeTitle':
+      'Press M to toggle between wireframe and solid; select Hidden explicitly from the Frame Display ribbon menu. Does not change load, label, or support toggles.',
+    'struct.settings.mode.wire': 'Wireframe (default, fast for large models)',
+    'struct.settings.mode.solid': 'Solid (actual section dimensions)',
+    'struct.settings.mode.hidden': 'Hidden (hide frames; keep nodes and surfaces)',
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
     'struct.settings.surfaceMode': 'Surface display', // needs-review
+    'struct.settings.surfaceModeTitle':
+      'Wireframe draws outlines only; translucent draws semi-transparent faces; filled draws opaque faces without thickness; solid extrudes thickness; hidden hides surfaces while keeping data.',
     'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; translucent draws semi-transparent flat faces (the frame behind stays visible); filled draws opaque flat faces (no thickness, displacement-coloured in deformation views); solid extrudes the slab thickness; hidden draws nothing while keeping the data and model tree.', // needs-review
+    'struct.settings.unitSystem': 'Result display units',
+    'struct.settings.unitSystemHelp':
+      'All result tables, force and deformation plots, contours, load values, and steel design results convert to this unit system.',
+    'struct.settings.unitSystemOption': '{label} (force {force}, length {length}, stress {stress})',
+    'struct.settings.unitSystemToast':
+      'Display units: {label} (force {force}, length {length}, stress {stress}, moment {moment})',
+    'struct.settings.unitSystemTitle':
+      'SAP2000-style unit preset: switches force, length, and temperature together while deriving stress, moment, and line/surface loads. Display only; document stays in SI without re-solving.',
+    'struct.settings.grid': 'Show work-plane grid',
     'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
+    'struct.settings.undeformed': 'Show undeformed overlay',
     'struct.settings.undeformedHelp': 'Overlay the original on the deformation plot.', // needs-review
+    'struct.settings.loads': 'Show load arrows (point / line / surface)',
     'struct.settings.loadsHelp': 'Show arrows for point, distributed and surface loads.', // needs-review
+    'struct.settings.labels': 'Show value labels (load magnitudes, etc.)',
     'struct.settings.labelsHelp': 'Show load magnitudes beside the arrows.', // needs-review
+    'struct.settings.supports': 'Show support symbols',
     'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
+    'struct.settings.releases': 'Show frame release indicators',
     'struct.settings.releasesHelp': 'Show a green arrow at each frame end that has a release (the released degree of freedom is not distinguished).', // needs-review
+    'struct.settings.gravity': 'Show self-weight arrows (relative body force)',
     'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
+    'struct.settings.resultView': 'Result view',
     'struct.settings.colorByGroupHelp': 'Color members by the display color of their explicit group (ungrouped members keep the default color). Only applies to the original view; result views keep their own color scales.', // needs-review
     'struct.settings.colorMode': 'Colouring', // needs-review
     'struct.settings.colorModeHelp': 'Applies to the original view only and never re-solves. Materials and sections get deterministic colours from their ids (a future valid colour field on the definition wins); groups prefer their display colour. Result views keep their own colour scales.', // needs-review
@@ -1103,12 +1162,15 @@ export const structMessages = {
     'struct.viewport.workplane.xy': "World XY (Z = {z})", // needs-review
     'struct.viewport.cursor.parallel': "The view direction is parallel to the work plane; rotate the view", // needs-review
     'struct.viewport.member.dialog-title': "New frame", // needs-review
+    'struct.viewport.cable.dialog-title': "New cable",
     'struct.viewport.member.kind-frame': "Frame", // needs-review
     'struct.viewport.member.kind-cable': "Cable", // needs-review
     'struct.viewport.field.type': "Type", // needs-review
     'struct.viewport.field.section': "Section", // needs-review
     'struct.viewport.field.material': "Material", // needs-review
+    'struct.viewport.field.prestrain': "Prestrain ε0",
     'struct.viewport.field.length': "Length (m)", // needs-review
+    'struct.viewport.member.prestrain-invalid': "Prestrain ε0 must be a finite number > −1 (negative = pretension).",
     'struct.viewport.member.no-defs': "The current document lacks section or material definitions: create them on the Definitions tab first, then come back to confirm.", // needs-review
     'struct.viewport.member.no-document': "The structural document is not loaded; cannot create a member", // needs-review
     'struct.viewport.member.length-positive': "The length must be positive (m)", // needs-review
@@ -1117,6 +1179,9 @@ export const structMessages = {
     'struct.viewport.member.create-failed': "Failed to create the frame: {message}", // needs-review
     'struct.viewport.member.created-id': "Created frame #{id} (Esc exited drawing mode)", // needs-review
     'struct.viewport.member.created': "Frame created", // needs-review
+    'struct.viewport.cable.create-failed': "Failed to create the cable: {message}",
+    'struct.viewport.cable.created-id': "Created cable #{id} (Esc exited drawing mode)",
+    'struct.viewport.cable.created': "Cable created",
     'struct.viewport.surface.dialog-title': "New surface member", // needs-review
     'struct.viewport.surface.shape': "{count} corners", // needs-review
     'struct.viewport.surface.area': "Area {area} m²", // needs-review
@@ -1215,6 +1280,7 @@ export const structMessages = {
     'struct.viewport.loadLegend.surface': 'Surface {value}', // needs-review
     'struct.viewport.loadLegend.gravity': 'Self-weight by relative weight', // needs-review
     'struct.viewport.stress.title': 'Utilization / stress', // needs-review
+    'struct.viewport.stress.title-unit': 'Utilization / stress ({unit})',
     'struct.viewport.frameStress.title': 'Frame stress · {component} ({unit})', // needs-review
     'struct.viewport.frameStress.note': 'Frame-section average shear |V|/A_s; torsion and local flange shear excluded; stored in Pa, shown in {unit}', // needs-review
     'struct.viewport.frameStress.degenerate': 'The current component is all zero', // needs-review

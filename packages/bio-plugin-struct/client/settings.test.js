@@ -299,3 +299,24 @@ test('卸载后不再订阅 store：之后改显示偏好不会再触发控件�
   assert.deepEqual(shown, [], '回执只由用户操作触发，store 变化本身不弹提示')
   installInfoNotice(null)
 })
+
+test('i18n：displaySettings 标题、选项与开关在 en-US 下切到英文', () => {
+  prepare()
+  const previous = getLocale()
+  setLocale('en-US')
+  try {
+    assert.equal(displaySettings.title, 'Display')
+    const view = mount()
+    try {
+      const modeSelect = view.selects[SELECT_INDEX.displayMode]
+      assert.match(modeSelect.element.options[0].label, /Wireframe/)
+      const unitSelect = view.selects[SELECT_INDEX.unitSystem]
+      assert.match(unitSelect.element.options[0].label, /force/)
+    } finally {
+      view.dispose()
+    }
+  } finally {
+    setLocale(previous)
+    installInfoNotice(null)
+  }
+})

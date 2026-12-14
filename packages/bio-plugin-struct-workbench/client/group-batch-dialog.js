@@ -417,7 +417,7 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
     },
   })
   confirm.element.dataset.action = 'group-batch-assign-confirm'
-  handle.footer.append(cancel.element, confirm.element, status)
+  handle.footer.append(status, cancel.element, confirm.element)
 
   async function submit() {
     if (submitting || settled) return

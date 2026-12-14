@@ -821,29 +821,68 @@ export async function openMemberDesignDialog(api, options) {
 /** 选一个构件，然后打开它的构件覆盖项对话框。 */
 export async function openMemberPickerDialog(api) {
   const state = await concreteApi.state()
+  const members = Array.isArray(state.members) ? state.members : []
   const error = errorBox()
-  const select = el(
-    'select',
-    { class: 'bio-concrete-select' },
-    state.members.map((member) =>
-      el('option', {
-        value: String(member.id),
-        text: `#${member.id} ${member.name}（${member.sectionName ?? '无截面'}${member.groupName === undefined ? '' : ` · ${member.groupName}`}）`,
-      }),
-    ),
-  )
+  const searchInput = el('input', {
+    class: 'bio-concrete-input',
+    type: 'search',
+    placeholder: '输入构件号 / 名称 / 截面 / 设计组筛选…',
+    'aria-label': '筛选构件',
+  })
+  const select = el('select', { class: 'bio-concrete-select' })
+  const matchNote = el('p', { class: 'bio-concrete-note', text: '' })
+  const labelWidth = suggestLabelWidth(['筛选', '构件'])
+
+  const syncFilteredMembers = () => {
+    const keyword = searchInput.value.trim().toLowerCase()
+    const previousValue = select.value
+    const filtered =
+      keyword === ''
+        ? members
+        : members.filter((member) => {
+            const haystack = `#${member.id} ${member.name ?? ''} ${member.sectionName ?? ''} ${member.groupName ?? ''}`.toLowerCase()
+            return haystack.includes(keyword)
+          })
+    select.replaceChildren(
+      ...filtered.map((member) =>
+        el('option', {
+          value: String(member.id),
+          text: `#${member.id} ${member.name}（${member.sectionName ?? '无截面'}${member.groupName === undefined ? '' : ` · ${member.groupName}`}）`,
+        }),
+      ),
+    )
+    if (previousValue !== '' && filtered.some((member) => String(member.id) === previousValue)) {
+      select.value = previousValue
+    } else if (filtered.length > 0) {
+      select.value = String(filtered[0].id)
+    } else {
+      select.value = ''
+    }
+    matchNote.textContent =
+      members.length === 0
+        ? '当前文档没有框架构件（0 / 0）。'
+        : filtered.length === 0
+          ? `没有匹配的构件（0 / ${members.length}），请调整筛选条件。`
+          : `已匹配 ${filtered.length} / ${members.length} 个构件`
+  }
+
+  searchInput.addEventListener('input', syncFilteredMembers)
+  syncFilteredMembers()
+
   const content = el('div', {}, [
     el('p', {
       class: 'bio-concrete-note',
       text: '构件覆盖项优先于设计组与首选项；留空 = 继承，每行可单独恢复。',
     }),
     el('div', { class: 'bio-form-grid' }, [
+      formRow(api, '筛选', searchInput, { labelWidth, width: 420 }),
       formRow(api, '构件', select, {
-        labelWidth: suggestLabelWidth(['构件']),
+        labelWidth,
         width: 420,
         help: '需要编辑设计组覆盖项时，请先从「设计组」对话框进入组覆盖。',
       }),
     ]),
+    matchNote,
     error.node,
   ])
   const dialog = openDialog(api, { title: '构件设计覆盖项', content })
@@ -855,7 +894,8 @@ export async function openMemberPickerDialog(api) {
     '编辑覆盖…',
     async () => {
       error.clear()
-      if (state.members.length === 0) throw new Error('当前文档没有框架构件。')
+      if (members.length === 0) throw new Error('当前文档没有框架构件。')
+      if (select.value === '') throw new Error('没有匹配的构件，请调整筛选条件。')
       const memberId = Number(select.value)
       dialog.close()
       await openMemberDesignDialog(api, { memberId, mode: 'member' })

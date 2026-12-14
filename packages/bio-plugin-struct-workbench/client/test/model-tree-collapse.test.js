@@ -342,3 +342,23 @@ test('P336：组头只用 +/− 符号（无“展开/折叠”文字），带 r
   assert.equal(itemRows(container).length, 0, '折叠后没有条目行')
   unmount()
 })
+
+test('模型树：展开后的构件行带 role/tabindex，支持 Enter 选中；选择 support 时展开支座组', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  headerOf(container, 'members').dispatch('keydown', { key: 'Enter' })
+  const rows = itemRows(container)
+  assert.ok(rows.length > 0)
+  const firstMember = rows[0]
+  assert.equal(firstMember.getAttribute('role'), 'button')
+  assert.equal(firstMember.getAttribute('tabindex'), '0')
+  firstMember.dispatch('keydown', { key: 'Enter' })
+  assert.equal(store.state.selection?.kind, 'member')
+  assert.equal(store.state.selection?.id, Number(firstMember.dataset.itemId))
+
+  store.select({ kind: 'support', id: 21 })
+  assert.equal(arrowOf(headerOf(container, 'supports')), '−')
+  unmount()
+})

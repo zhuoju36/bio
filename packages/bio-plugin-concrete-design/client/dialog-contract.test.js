@@ -54,3 +54,8 @@ test('表单对话框：统一本地 form-kit 行内结构，没有纵向字段�
   assert.doesNotMatch(ui, /bio-concrete-hint|bio-concrete-label-row/, '旧自绘 hint popover 已删除')
   assert.doesNotMatch(dialogs, /paramHint|bio-concrete-hint/, '旧 ? 实现已删除')
 })
+
+test('构件选型对话框支持关键词实时筛选并显示匹配计数', () => {
+  assert.match(dialogs, /type: 'search'/)
+  assert.match(dialogs, /已匹配 \$\{filtered\.length\} \/ \$\{members\.length\}/)
+})
