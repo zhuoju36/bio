@@ -213,6 +213,8 @@ import {
   blockDefinitionInstanceCount,
   blockDefinitionsIn,
   blockInstancesIn,
+  decodeMeshGeometry,
+  decodeMeshPolyGeometry,
   effectiveGeoStyle,
   findBlockDefinition,
   findObject as findGeoObject,
@@ -221,8 +223,22 @@ import {
   isMeshObject,
   isSurfaceObject,
   layerRows,
+  meshStatsOf,
   surfaceArea,
 } from './geo-model.js'
+import {
+  extractPolyMeshState,
+  polyMeshCapabilitySummary,
+  polyMeshExplodePlan,
+  polyMeshExtrudePatch,
+  polyMeshMergeFacesPatch,
+} from './geo-mesh-poly-edit.js'
+import { buildPolyMeshData } from './geo-mesh-poly.js'
+import {
+  polyMeshCollapseEdgePatch,
+  polyMeshLoopCutPatch,
+  polyMeshSplitFacePatch,
+} from './geo-mesh-poly-m3.js'
 import {
   curveCreateSpec,
   curvePrimitive,
@@ -4940,7 +4956,10 @@ async function meshBoolean(session, meshSession, args) {
   if (second.error !== undefined) return fail(second.error)
   const missing = meshSessionMissingReason(meshSession, 'booleanToDocument')
   if (missing !== null) return fail(missing)
-  const result = await meshSession.booleanToDocument(args.idA, args.idB, args.op)
+  const result =
+    args.quadRemesh === true
+      ? await meshSession.booleanToDocument(args.idA, args.idB, args.op, { quadRemesh: true })
+      : await meshSession.booleanToDocument(args.idA, args.idB, args.op)
   if (result?.ok !== true) return passthrough(result ?? {})
   if (typeof result.id !== 'string' || result.id === '') {
     return fail('网格布尔完成，但没有返回新建网格的 id（布尔结果未写入文档）。')
@@ -5585,6 +5604,224 @@ async function meshExtractEdges(session, meshSession, args) {
   }
   if (Array.isArray(result.ids)) value.ids = [...result.ids]
   return ok(value)
+}
+
+function meshPolyInfo(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const stats = meshStatsOf(target.object)
+  const state = extractPolyMeshState(target.object)
+  const value = {
+    objectId: args.objectId,
+    hasPoly: stats?.poly !== undefined,
+    vertexCount: stats?.vertexCount ?? 0,
+    triangleCount: stats?.triangleCount ?? 0,
+    ...(stats?.poly !== undefined ? { poly: stats.poly } : {}),
+    ...(stats?.edgeCount !== undefined ? { edgeCount: stats.edgeCount } : {}),
+    ...(stats?.boundaryEdgeCount !== undefined
+      ? { boundaryEdgeCount: stats.boundaryEdgeCount }
+      : {}),
+    ...(stats?.nonManifoldEdgeCount !== undefined
+      ? { nonManifoldEdgeCount: stats.nonManifoldEdgeCount }
+      : {}),
+    ...(typeof stats?.manifold === 'boolean' ? { manifold: stats.manifold } : {}),
+    ...(typeof stats?.watertight === 'boolean' ? { watertight: stats.watertight } : {}),
+    ...(stats?.bounds !== undefined ? { bounds: stats.bounds } : {}),
+    ...(Number.isFinite(stats?.volume) ? { volume: stats.volume } : {}),
+    ...(Number.isFinite(stats?.area) ? { area: stats.area } : {}),
+    capabilitySummary: polyMeshCapabilitySummary(),
+  }
+  if (args.includeFaces === true && state !== null) {
+    value.faces = state.faces.slice(0, 64).map((face, index) => ({ index, vertices: [...face] }))
+    if (state.faces.length > 64) value.facesTruncated = true
+  }
+  return ok(value)
+}
+
+function readIndexList(value, field, label, minLen) {
+  if (!Array.isArray(value) || value.length < minLen) {
+    return { error: `${label} 至少需要 ${minLen} 个非负整数索引。`, issues: [`${field}：至少 ${minLen} 项`] }
+  }
+  const indices = []
+  for (let i = 0; i < value.length; i += 1) {
+    const n = value[i]
+    if (!Number.isInteger(n) || n < 0) {
+      return {
+        error: `${label} 第 ${i} 项必须是非负整数（收到 ${JSON.stringify(n)}）。`,
+        issues: [`${field}[${i}]：应为非负整数`],
+      }
+    }
+    indices.push(n)
+  }
+  return { value: indices }
+}
+
+function readEdgePair(value, field, label) {
+  const parsed = readIndexList(value, field, label, 2)
+  if (parsed.error !== undefined) return parsed
+  if (parsed.value.length !== 2) {
+    return { error: `${label} 必须恰好包含 2 个顶点下标 [u, v]。`, issues: [`${field}：需恰好 2 项`] }
+  }
+  return parsed
+}
+
+async function applyPolyPatchBatch(session, objectId, built, extra = {}) {
+  if (built?.ok !== true) return fail(built?.message ?? '多边形网格编辑失败。')
+  if (typeof session?.updateBatch !== 'function') {
+    return fail('当前会话不支持批量写入几何对象（updateBatch）。')
+  }
+  const res = await session.updateBatch([{ id: objectId, patch: built.patch }])
+  if (res?.ok !== true) return passthrough(res ?? {})
+  return ok({ objectId, ...(built.stats ?? {}), ...extra })
+}
+
+function buildPolyFaceSelections(object, faceIndices) {
+  const geo = decodeMeshGeometry(object)
+  const poly = decodeMeshPolyGeometry(object)
+  const polyData =
+    geo !== null && poly !== null
+      ? buildPolyMeshData(geo.positions, geo.indices, poly, object.faceOfTriangle)
+      : null
+  const firstTriByFace = new Map()
+  if (polyData !== null) {
+    for (let tri = 0; tri < polyData.faceOfTriangle.length; tri += 1) {
+      const f = polyData.faceOfTriangle[tri]
+      if (!firstTriByFace.has(f)) firstTriByFace.set(f, tri)
+    }
+  }
+  const faceCount = poly?.faceCount ?? (geo !== null ? Math.floor(geo.indices.length / 3) : 0)
+  const selections = []
+  for (const faceIndex of faceIndices) {
+    if (faceIndex >= faceCount) {
+      return { error: `面索引 ${faceIndex} 越界（共 ${faceCount} 个面）。` }
+    }
+    selections.push({
+      kind: 'mesh-face',
+      objectId: object.id,
+      faceIndex,
+      triangleIndex: firstTriByFace.get(faceIndex) ?? faceIndex,
+    })
+  }
+  return { selections }
+}
+
+async function meshExtrudeFace(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const faces = readIndexList(args.faceIndices, 'faceIndices', '面索引列表', 1)
+  if (faces.error !== undefined) return fail(faces.error, faces.issues)
+  const options = {}
+  if (args.vector !== undefined) {
+    const vec = readVec3(args.vector, 'vector', '挤出向量')
+    if (vec.error !== undefined) return fail(vec.error, vec.issues)
+    options.vector = vec.value
+  } else {
+    if (typeof args.distance !== 'number' || !Number.isFinite(args.distance)) {
+      return fail('挤出需要有限数值 distance（或 vector: [dx,dy,dz]）。', ['distance：需为有限数值'])
+    }
+    options.distance = args.distance
+  }
+  const resolved = buildPolyFaceSelections(target.object, faces.value)
+  if (resolved.error !== undefined) return fail(resolved.error)
+  const built = polyMeshExtrudePatch(target.object, resolved.selections, options)
+  return applyPolyPatchBatch(session, args.objectId, built, { op: 'extrude_face' })
+}
+
+async function meshMergeFaces(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const faces = readIndexList(args.faceIndices, 'faceIndices', '面索引列表', 2)
+  if (faces.error !== undefined) return fail(faces.error, faces.issues)
+  const resolved = buildPolyFaceSelections(target.object, faces.value)
+  if (resolved.error !== undefined) return fail(resolved.error)
+  const built = polyMeshMergeFacesPatch(target.object, resolved.selections)
+  return applyPolyPatchBatch(session, args.objectId, built, { op: 'merge_faces' })
+}
+
+async function meshExplode(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  if (typeof session?.script !== 'function') {
+    return fail('当前会话不支持事务脚本（script），无法炸开网格。')
+  }
+  const plan = polyMeshExplodePlan(target.object, { byFaces: args.byFaces === true })
+  if (plan?.ok !== true) return fail(plan?.message ?? '网格炸开失败。')
+  const res = await session.script([
+    ...plan.createPayloads.map((object) => ({ op: 'create', object })),
+    { op: 'delete', ids: [plan.deleteId] },
+  ])
+  if (res?.ok !== true) return passthrough(res ?? {})
+  return ok({
+    objectId: args.objectId,
+    op: 'explode',
+    count: plan.count,
+    ids: Array.isArray(res.ids) ? [...res.ids] : [],
+  })
+}
+
+async function meshSplitFace(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  if (!Number.isInteger(args.faceIndex) || args.faceIndex < 0) {
+    return fail('faceIndex 必须是非负整数。', ['faceIndex：应为非负整数'])
+  }
+  const options = { faceIndex: args.faceIndex }
+  if (args.vertices !== undefined) {
+    const pair = readEdgePair(args.vertices, 'vertices', '劈面顶点对')
+    if (pair.error !== undefined) return fail(pair.error, pair.issues)
+    options.vertices = pair.value
+  } else if (args.plane !== undefined) {
+    const plane = meshPlaneOf(args)
+    if (plane.error !== undefined) return fail(plane.error, plane.issues)
+    options.planeOrigin = plane.value.origin
+    options.planeNormal = plane.value.normal
+  } else {
+    return fail('split_face 需要 vertices: [u, v] 或 plane: { origin, normal }。', [
+      'vertices/plane：至少提供一组',
+    ])
+  }
+  const built = polyMeshSplitFacePatch(target.object, options)
+  return applyPolyPatchBatch(session, args.objectId, built, { op: 'split_face' })
+}
+
+async function meshLoopCut(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const edge = readEdgePair(args.edge, 'edge', '起始边')
+  if (edge.error !== undefined) return fail(edge.error, edge.issues)
+  const options = {
+    edge: edge.value,
+    ...(args.factor === undefined ? {} : { factor: args.factor }),
+  }
+  const built = polyMeshLoopCutPatch(target.object, options)
+  return applyPolyPatchBatch(session, args.objectId, built, { op: 'loop_cut' })
+}
+
+async function meshCollapseEdge(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const edge = readEdgePair(args.edge, 'edge', '目标边')
+  if (edge.error !== undefined) return fail(edge.error, edge.issues)
+  const options = {
+    edge: edge.value,
+    ...(args.keepFactor === undefined ? {} : { keepFactor: args.keepFactor }),
+  }
+  const built = polyMeshCollapseEdgePatch(target.object, options)
+  return applyPolyPatchBatch(session, args.objectId, built, { op: 'collapse_edge' })
 }
 
 /** 分析结果的模型侧摘要：去掉 `values` / `segments` 这类大数组，只留数字与元数据。 */
@@ -7285,6 +7522,10 @@ export function createCadClientTools(options = {}) {
           enum: ['union', 'difference', 'intersection'],
           description: '布尔运算：union 并集 / difference 差集（a − b） / intersection 交集',
         },
+        quadRemesh: {
+          type: 'boolean',
+          description: '布尔后是否显式执行四边重网格升级为 schema v2 poly（缺省 false）',
+        },
       },
       impact: 'reversible',
       execute: (args) => meshBoolean(session, meshSession, args),
@@ -7668,6 +7909,157 @@ export function createCadClientTools(options = {}) {
       impact: 'read',
       execute: (args) =>
         meshAnalyze(session, meshSession, args, { kind: 'edges' }, '边分析'),
+    }),
+    /* ── ADR-0069 M4：原生多边形网格读取与拓扑编辑 ── */
+    define({
+      name: 'cad.mesh_poly_info',
+      title: '读取多边形面表摘要',
+      description:
+        '只读：返回文档网格的多边形面数、四边/n-gon/三角面统计、多边形真边数、折痕法向标志、triCacheHash 及多边形能力摘要（AI 可读面表摘要）。includeFaces=true 时附带前 64 个面的顶点序列。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        includeFaces: {
+          type: 'boolean',
+          description: '是否附带前 64 个多边形面的顶点下标列表（缺省 false）',
+        },
+      },
+      impact: 'read',
+      execute: (args) => meshPolyInfo(session, args),
+    }),
+    define({
+      name: 'cad.mesh_extrude_face',
+      title: '挤出多边形面',
+      description:
+        '对多边形网格的指定面列表沿平均法向（distance）或给定向量（vector）挤出并生成四边侧壁，保留选区内部共享边，一条 undo。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        faceIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '要挤出的多边形面下标列表（非负整数，至少 1 个）',
+        },
+        distance: {
+          type: 'number',
+          description: '沿选区平均法向的挤出距离（米，非零；与 vector 二选一）',
+        },
+        vector: vec3('直接指定挤出位移向量 [dx,dy,dz]（米；与 distance 二选一）'),
+      },
+      impact: 'reversible',
+      execute: (args) => meshExtrudeFace(session, args),
+    }),
+    define({
+      name: 'cad.mesh_merge_faces',
+      title: '合并多边形面',
+      description:
+        '在同一多边形网格上将至少 2 个连通流形面合并为一个单一多边形面（自动拒绝非连通或产生内洞的合并），一条 undo。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        faceIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '要合并的相连多边形面下标列表（非负整数，至少 2 个）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshMergeFaces(session, args),
+    }),
+    define({
+      name: 'cad.mesh_explode',
+      title: '炸开多边形网格',
+      description:
+        '将一个多边形网格按连通壳/未焊合折痕（byFaces=false，缺省）或逐个多边形面（byFaces=true）拆分为多个独立网格对象并替换原对象，一条 undo。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        byFaces: {
+          type: 'boolean',
+          description: 'true 按逐个多边形面炸开；false（缺省）按连通壳/拆痕缝炸开',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshExplode(session, args),
+    }),
+    define({
+      name: 'cad.mesh_split_face',
+      title: '劈分多边形面',
+      description:
+        '沿给定两顶点（vertices: [u,v]）或平面（plane: {origin, normal}）劈分单个多边形面，并在必要时升边剖分相邻面以保证零 T-junction，一条 undo。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        faceIndex: {
+          type: 'number',
+          required: true,
+          description: '要劈分的多边形面下标（非负整数）',
+        },
+        vertices: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '面上的两顶点下标 [u, v]（与 plane 二选一）',
+        },
+        plane: {
+          type: 'object',
+          properties: {
+            origin: {
+              type: 'array',
+              items: { type: 'number' },
+              required: true,
+              description: '平面原点 [x,y,z]（米）',
+            },
+            normal: {
+              type: 'array',
+              items: { type: 'number' },
+              required: true,
+              description: '平面法向 [nx,ny,nz]（非零）',
+            },
+          },
+          description: '切割平面 {origin, normal}（与 vertices 二选一）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshSplitFace(session, args),
+    }),
+    define({
+      name: 'cad.mesh_loop_cut',
+      title: '环切多边形网格边',
+      description:
+        '从给定四边面邻接边 edge=[u,v] 出发沿对边追踪整条四边环并按 factor∈(0,1)（缺省 0.5）插入环切边，相邻非四边面自动退化收口，一条 undo。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        edge: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '起始四边环边的两个顶点下标 [u, v]',
+        },
+        factor: {
+          type: 'number',
+          description: '插点比例 (0, 1)（缺省 0.5）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshLoopCut(session, args),
+    }),
+    define({
+      name: 'cad.mesh_collapse_edge',
+      title: '坍缩多边形边',
+      description:
+        '坍缩网格上指定顶点对 edge=[u,v]，先验 Link Condition 与重面保护防止非流形，一条 undo。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        edge: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '要坍缩的边顶点下标 [u, v]',
+        },
+        keepFactor: {
+          type: 'number',
+          description: '新顶点在 u→v 上的插值比例 [0, 1]（缺省 0.5）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshCollapseEdge(session, args),
     }),
     /* ── 阶段 3：3dm 交换（P203） ── */
     define({

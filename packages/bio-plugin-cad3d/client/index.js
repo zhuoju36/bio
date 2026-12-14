@@ -321,6 +321,7 @@ import {
 import { curvePrimitive } from './geo-curve-primitive.js'
 import { polyTopologyFromMesh } from './geo-mesh-poly.js'
 import {
+  extractPolyMeshState,
   polyMeshExplodePlan,
   polyMeshExtrudePatch,
   polyMeshJoinPlan,
@@ -5434,6 +5435,12 @@ export default {
       splitMesh: () => runMeshSplitPreview({}),
       trimMesh: () => runMeshTrimPreview({}),
       joinMeshes: () => runMeshJoinPreview({}),
+      extrudePolyMeshFaces: () => extrudePolyMeshFacesAction({ distance: 1 }),
+      mergePolyMeshFaces: () => mergePolyMeshFacesAction(),
+      explodePolyMesh: () => explodePolyMeshCommandAction(),
+      splitPolyMeshFace: () => splitPolyMeshFaceCommandAction(),
+      loopCutPolyMesh: () => loopCutPolyMeshCommandAction(),
+      collapseEdgePolyMesh: () => collapseEdgePolyMeshCommandAction(),
       extractMeshEdges: () => runMeshExtractEdges({}),
       simplifyMesh: () => meshPromptSession.start('simplify'),
       remeshMesh: () => meshPromptSession.start('remesh'),
@@ -11102,6 +11109,74 @@ export default {
       subSelection.clearSelection()
       notify(`已完成多边形网格 ${kind} 编辑（一条 undo）。`, 'info')
       return { ok: true, stats: built.stats }
+    }
+
+    function explodePolyMeshCommandAction() {
+      const target = meshEditTargets(1)
+      if (target.error !== undefined) return { ok: false, message: target.error }
+      return explodePolyMeshAction(target.objects[0].id)
+    }
+
+    function splitPolyMeshFaceCommandAction(options = {}) {
+      const target = collectMeshEditTarget(subSelection.snapshot().selections)
+      if (target.faces.length !== 1) {
+        return { ok: false, message: '劈面需恰选中 1 个四边/多边形面。' }
+      }
+      const faceSel = target.faces[0]
+      const object = findObject(geoSession.getState().document, faceSel.objectId)
+      let vertices = Array.isArray(options.vertices) ? options.vertices : null
+      if (vertices === null) {
+        const pickedVerts = target.vertices
+          .filter((v) => v.objectId === faceSel.objectId)
+          .map((v) => v.vertexIndex)
+        if (pickedVerts.length === 2) {
+          vertices = pickedVerts
+        } else {
+          const state = extractPolyMeshState(object)
+          const face = state?.faces?.[faceSel.faceIndex]
+          if (!Array.isArray(face) || face.length < 4) {
+            return { ok: false, message: '三角形面无法自动取对角劈面；请选 4 边及以上面或指定两顶点。' }
+          }
+          vertices = [face[0], face[Math.floor(face.length / 2)]]
+        }
+      }
+      return runPolyM3PatchAction('splitFace', faceSel.objectId, {
+        ...options,
+        faceIndex: faceSel.faceIndex,
+        vertices,
+      })
+    }
+
+    function selectedSingleMeshEdge(actionLabel) {
+      const target = collectMeshEditTarget(subSelection.snapshot().selections)
+      if (target.edges.length !== 1) {
+        return { error: `${actionLabel}需恰选中 1 条网格边。` }
+      }
+      const edgeSel = target.edges[0]
+      if (!Number.isInteger(edgeSel.vertexA) || !Number.isInteger(edgeSel.vertexB)) {
+        return { error: `${actionLabel}选中的边缺少顶点下标信息。` }
+      }
+      return { objectId: edgeSel.objectId, edge: [edgeSel.vertexA, edgeSel.vertexB] }
+    }
+
+    function loopCutPolyMeshCommandAction(options = {}) {
+      const edgeTarget = selectedSingleMeshEdge('环切边')
+      if (edgeTarget.error !== undefined) return { ok: false, message: edgeTarget.error }
+      return runPolyM3PatchAction('loopCut', edgeTarget.objectId, {
+        factor: 0.5,
+        ...options,
+        edge: edgeTarget.edge,
+      })
+    }
+
+    function collapseEdgePolyMeshCommandAction(options = {}) {
+      const edgeTarget = selectedSingleMeshEdge('坍缩边')
+      if (edgeTarget.error !== undefined) return { ok: false, message: edgeTarget.error }
+      return runPolyM3PatchAction('collapseEdge', edgeTarget.objectId, {
+        keepFactor: 0.5,
+        ...options,
+        edge: edgeTarget.edge,
+      })
     }
 
     /** Gumball 在控制点集合上的提交（视口松手回调）。 */

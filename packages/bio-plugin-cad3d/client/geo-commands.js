@@ -198,6 +198,18 @@ const ICONS = {
     svg('<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/><path d="M3 21L21 3" stroke-dasharray="3 2"/>'),
   'mesh-extract-edges':
     svg('<path d="M5 7h14v10H5z" stroke-dasharray="2 2"/><circle cx="5" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="17" r="1.4" fill="currentColor" stroke="none"/><circle cx="5" cy="17" r="1.4" fill="currentColor" stroke="none"/>'),
+  'mesh-extrude-face':
+    svg('<path d="M5 14h10v6H5zM9 4h10v6H9z"/><path d="M5 14l4-4M15 14l4-4M15 20l4-4M19 4v6"/>'),
+  'mesh-merge-faces':
+    svg('<path d="M4 6h16v12H4z"/><path d="M12 6v12" stroke-dasharray="2 2"/><path d="M9 12h6"/>'),
+  'mesh-explode':
+    svg('<path d="M4 5h6v6H4zM14 13h6v6h-6z"/><path d="M11 11l3-3M14 8h-2.5M14 8v2.5"/>'),
+  'mesh-split-face':
+    svg('<path d="M4 5h16v14H4z"/><path d="M4 5l16 14"/><circle cx="4" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="20" cy="19" r="1.4" fill="currentColor" stroke="none"/>'),
+  'mesh-loop-cut':
+    svg('<path d="M4 5h16v14H4z"/><path d="M4 12h16" stroke-dasharray="3 2"/><circle cx="4" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="20" cy="12" r="1.4" fill="currentColor" stroke="none"/>'),
+  'mesh-collapse-edge':
+    svg('<path d="M4 6l8 6 8-6M4 18l8-6 8 6"/><circle cx="12" cy="12" r="2"/>'),
 }
 
 const POINT_COUNT_NEEDED = Object.freeze({
@@ -958,6 +970,90 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       selection: meshSpec('合并', 2, 0),
       hint: '选中 ≥2 个网格（无选择时进入选择），焊接重合顶点后合成 1 个网格（一条 undo，输入被替换）',
+    }),
+    command('cad3d.geo.mesh-extrude-face', '挤出面', 314, 'mesh-extrude-face', () =>
+      actions.extrudePolyMeshFaces(),
+    {
+      selection: {
+        ...meshSpec('挤出面', 1, 1),
+        subObjects: {
+          kinds: ['mesh-face'],
+          min: 1,
+          required: true,
+          label: '多边形面',
+          action: '挤出',
+        },
+      },
+      hint: '在网格上选中 1 个或多个多边形面并沿平均法向挤出四边侧壁（一条 undo）',
+    }),
+    command('cad3d.geo.mesh-merge-faces', '合并面', 315, 'mesh-merge-faces', () =>
+      actions.mergePolyMeshFaces(),
+    {
+      selection: {
+        ...meshSpec('合并面', 1, 1),
+        subObjects: {
+          kinds: ['mesh-face'],
+          min: 2,
+          required: true,
+          label: '多边形面',
+          action: '合并',
+        },
+      },
+      hint: '在同一网格上选中至少 2 个相连多边形面合并为单一多边形（一条 undo）',
+    }),
+    command('cad3d.geo.mesh-explode', '炸开网格', 316, 'mesh-explode', () =>
+      actions.explodePolyMesh(),
+    {
+      selection: meshSpec('炸开', 1, 1),
+      hint: '恰选 1 个网格，按连通壳或拆痕边界拆分为独立网格对象（一条 undo）',
+    }),
+    command('cad3d.geo.mesh-split-face', '劈面', 317, 'mesh-split-face', () =>
+      actions.splitPolyMeshFace(),
+    {
+      selection: {
+        ...meshSpec('劈面', 1, 1),
+        subObjects: {
+          kinds: ['mesh-face'],
+          min: 1,
+          max: 1,
+          required: true,
+          label: '多边形面',
+          action: '劈面',
+        },
+      },
+      hint: '选中 1 个四边/多边形面，沿对角或选定两顶点连线将其劈开并自动维护邻边不产生 T-junction（一条 undo）',
+    }),
+    command('cad3d.geo.mesh-loop-cut', '环切边', 318, 'mesh-loop-cut', () =>
+      actions.loopCutPolyMesh(),
+    {
+      selection: {
+        ...meshSpec('环切边', 1, 1),
+        subObjects: {
+          kinds: ['mesh-edge'],
+          min: 1,
+          max: 1,
+          required: true,
+          label: '网格边',
+          action: '环切',
+        },
+      },
+      hint: '选中 1 条四边环上的网格边，沿对边插入一圈环切边并在端面自动连边（一条 undo）',
+    }),
+    command('cad3d.geo.mesh-collapse-edge', '坍缩边', 319, 'mesh-collapse-edge', () =>
+      actions.collapseEdgePolyMesh(),
+    {
+      selection: {
+        ...meshSpec('坍缩边', 1, 1),
+        subObjects: {
+          kinds: ['mesh-edge'],
+          min: 1,
+          max: 1,
+          required: true,
+          label: '网格边',
+          action: '坍缩',
+        },
+      },
+      hint: '选中 1 条网格边执行 Link Condition 安全的边坍缩（一条 undo）',
     }),
     command('cad3d.geo.mesh-simplify', '减面…', 320, 'mesh-simplify', () =>
       actions.simplifyMesh(),

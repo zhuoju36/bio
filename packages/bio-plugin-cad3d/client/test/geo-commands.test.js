@@ -1685,6 +1685,12 @@ function meshHarness(selectedIds = []) {
       splitMesh: action('splitMesh'),
       trimMesh: action('trimMesh'),
       joinMeshes: action('joinMeshes'),
+      extrudePolyMeshFaces: action('extrudePolyMeshFaces'),
+      mergePolyMeshFaces: action('mergePolyMeshFaces'),
+      explodePolyMesh: action('explodePolyMesh'),
+      splitPolyMeshFace: action('splitPolyMeshFace'),
+      loopCutPolyMesh: action('loopCutPolyMesh'),
+      collapseEdgePolyMesh: action('collapseEdgePolyMesh'),
       extractMeshEdges: action('extractMeshEdges'),
       simplifyMesh: action('simplifyMesh'),
       remeshMesh: action('remeshMesh'),
@@ -1732,6 +1738,12 @@ test('网格命令表：二十二个固定 id/标题/组/顺序，未加载/忙�
       ['cad3d.geo.mesh-split', '分割网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-trim', '修剪网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-join', '合并网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-extrude-face', '挤出面', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-merge-faces', '合并面', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-explode', '炸开网格', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-split-face', '劈面', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-loop-cut', '环切边', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-collapse-edge', '坍缩边', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-simplify', '减面…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-remesh', '重网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-quadremesh', '四边重网格…', 'model', 'cad3d-geo-mesh', '网格'],
@@ -1754,7 +1766,7 @@ test('网格命令表：二十二个固定 id/标题/组/顺序，未加载/忙�
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [300, 310, 311, 312, 313, 320, 325, 326, 330, 331, 332, 333, 334, 335, 336, 337, 340, 341, 342, 343, 344, 345, 350],
+    [300, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 325, 326, 330, 331, 332, 333, 334, 335, 336, 337, 340, 341, 342, 343, 344, 345, 350],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),

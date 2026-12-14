@@ -756,6 +756,26 @@ function appendProps(doc, root, summary, options = {}) {
     add('顶点', `${summary.vertexCount ?? 0} 个`)
     add('边', `${summary.edgeCount ?? 0} 条`)
     add('三角', `${summary.triangleCount ?? 0} 个`)
+    if (summary.poly !== undefined) {
+      add(
+        '多边形面',
+        `${summary.poly.faceCount ?? 0} 个（四边 ${summary.poly.quadCount ?? 0} / N边 ${summary.poly.nGonCount ?? 0} / 三角 ${summary.poly.triangleFaceCount ?? 0}）`,
+        {
+          role: 'mesh-poly-faces',
+          title: 'ADR-0069 原生多边形面表统计（3..=N 边一等公民）',
+        },
+      )
+      add('多边形边', `${summary.poly.polyEdgeCount ?? 0} 条`, {
+        role: 'mesh-poly-edges',
+        title: '真实多边形轮廓边数（不包含内部三角剖分对角线）',
+      })
+      if (summary.poly.hasCornerNormals === true) {
+        add('折痕法向', '有（面角法向保留）', {
+          role: 'mesh-poly-corner-normals',
+          title: '折痕存储于 poly.cornerNormalsBase64，不撕裂拓扑顶点索引',
+        })
+      }
+    }
     const boundaryCount = Number.isFinite(summary.boundaryEdgeCount)
       ? summary.boundaryEdgeCount
       : 0
