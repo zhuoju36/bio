@@ -246,8 +246,7 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['创建', 'cad3d-surface-create'],
       ['按点选创建', 'cad3d-surface-legacy'],
       ['编辑', 'cad3d-surface-edit'],
-      ['高级编辑', 'cad3d-surface-advanced'],
-      ['NURBS', 'cad3d-surface-nurbs'],
+      ['过渡与控制', 'cad3d-surface-advanced'],
       ['控制网', 'cad3d-surface-net'],
       ['分析', 'cad3d-surface-analysis'],
     ],
@@ -442,6 +441,10 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.surface.loft',
       'cad3d.surface.sweep',
       'cad3d.surface.patch',
+      'cad3d.surface.edge-srf',
+      'cad3d.surface.nurbs',
+      'cad3d.surface.network',
+      'cad3d.surface.network-srf',
     ],
     'surface/cad3d-surface-legacy': [
       'cad3d.geo.surface',
@@ -452,38 +455,32 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.geo.patch-surface',
     ],
     'surface/cad3d-surface-edit': [
-      'cad3d.surface.sew',
-      'cad3d.surface.trim',
       'cad3d.surface.join',
-      'cad3d.surface.polysurface',
+      'cad3d.surface.trim-curve',
+      'cad3d.surface.split',
+      'cad3d.surface.untrim',
       'cad3d.surface.extract-face',
       'cad3d.surface.explode',
-      'cad3d.surface.face-color-clear',
-      'cad3d.surface.split',
-      'cad3d.surface.polysurface-rebuild',
-      'cad3d.surface.trim-curve',
-      'cad3d.surface.untrim',
-    ],
-    'surface/cad3d-surface-advanced': [
       'cad3d.surface.offset-srf',
       'cad3d.surface.shell',
-      'cad3d.surface.edge-srf',
       'cad3d.surface.flip',
-      'cad3d.surface.rebuild',
       'cad3d.surface.seam',
+      'cad3d.surface.rebuild',
+      'cad3d.surface.sew',
+      'cad3d.surface.trim',
+      'cad3d.surface.polysurface',
+      'cad3d.surface.polysurface-rebuild',
+      'cad3d.surface.face-color-clear',
+    ],
+    'surface/cad3d-surface-advanced': [
       'cad3d.surface.blend',
+      'cad3d.surface.match',
+      'cad3d.surface.control-pole-edit',
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
-      'cad3d.surface.match',
-      'cad3d.surface.network',
-      'cad3d.surface.network-srf',
       'cad3d.surface.fillet-edge',
       'cad3d.surface.blend-edge',
       'cad3d.surface.untrim-face',
-    ],
-    'surface/cad3d-surface-nurbs': [
-      'cad3d.surface.nurbs',
-      'cad3d.surface.control-pole-edit',
     ],
     'surface/cad3d-surface-net': [
       'cad3d.surface.control-net',
@@ -679,4 +676,31 @@ test('布局覆盖：漏命令 / 多命令 / 宿主命令 / 重复 id 都抛错'
     () => applyCadRibbonLayout([...commands, { id: 'bio.file.settings', title: '设置' }]),
     /宿主命令不能由 CAD 插件注册：bio.file.settings/,
   )
+})
+
+test('曲面页 Ribbon 收口：冗余旧入口与未绑定占位默认 hidden，仅保留 4 个可见 Rhino 对齐分组', () => {
+  const laidOut = applyCadRibbonLayout(cadCommands())
+  const visibleSurface = laidOut.filter((c) => c.tab === 'surface' && c.hidden !== true)
+  const visibleGroups = [...new Set(visibleSurface.map((c) => c.groupLabel))]
+  assert.deepEqual(visibleGroups, ['创建', '编辑', '过渡与控制', '分析'])
+
+  const visibleIds = new Set(visibleSurface.map((c) => c.id))
+  for (const hiddenId of [
+    'cad3d.geo.surface',
+    'cad3d.surface.network-srf',
+    'cad3d.surface.match-srf',
+    'cad3d.surface.sew',
+    'cad3d.surface.trim',
+    'cad3d.surface.polysurface',
+    'cad3d.surface.polysurface-rebuild',
+    'cad3d.surface.face-color-clear',
+    'cad3d.surface.fillet-srf',
+    'cad3d.surface.fillet-edge',
+    'cad3d.surface.blend-edge',
+    'cad3d.surface.untrim-face',
+    'cad3d.surface.control-net',
+  ]) {
+    assert.equal(visibleIds.has(hiddenId), false, `${hiddenId} 应在 Ribbon 上隐藏`)
+    assert.equal(laidOut.some((c) => c.id === hiddenId), true, `${hiddenId} 仍在命令注册表保留`)
+  }
 })
