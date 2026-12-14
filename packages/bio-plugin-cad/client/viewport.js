@@ -135,8 +135,8 @@ export const draftViewportPanel = {
     dynamicInput.style.cssText =
       'position:absolute;left:0;top:0;display:none;pointer-events:none;user-select:none;' +
       'max-width:320px;padding:4px 8px;border-radius:var(--bio-radius-md);white-space:pre;' +
-      'overflow:hidden;text-overflow:ellipsis;background:rgba(13,18,24,.88);' +
-      'border:1px solid #26313d;color:#e6edf3;font-size:11px;line-height:1.5;z-index:3'
+      'overflow:hidden;text-overflow:ellipsis;background:var(--bio-panel);' +
+      'border:1px solid var(--bio-line);color:var(--bio-text);font-size:11px;line-height:1.5;z-index:3'
     dynamicInput.style.display = 'none'
     area.append(dynamicInput)
 
