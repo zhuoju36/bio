@@ -110,6 +110,33 @@ test('geometry：显式关掉 merge / 打开 normals 时参数同步变化', asy
   assert.doesNotMatch(calls[0], /normals=0/)
 })
 
+test('geometry：storey 参数透传（含 none）；geometryStatus 只读查询带 link', async () => {
+  const calls = []
+  const client = createIfcClient({ fetchImpl: fakeFetch(v2Body(), calls) }).withLink('lnk-7')
+  await client.geometry(0, 512, { storey: '22' })
+  assert.match(calls[0], /storey=22/)
+  assert.match(calls[0], /link=lnk-7$/)
+  await client.geometry(0, 512, { storey: 'none' })
+  assert.match(calls[1], /storey=none/)
+  await client.geometry(0, 512)
+  assert.doesNotMatch(calls[2], /storey=/)
+
+  const statusCalls = []
+  const statusClient = createIfcClient({
+    fetchImpl: async (url) => {
+      statusCalls.push(url)
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, cached: 3, complete: false }),
+      }
+    },
+  }).withLink('lnk-7')
+  const status = await statusClient.geometryStatus()
+  assert.equal(status.cached, 3)
+  assert.equal(statusCalls[0], '/api/ifc/geometry/status?link=lnk-7')
+})
+
 test('多链接：绑定 link 后读接口带 ?link=，几何 URL 也带', async () => {
   const calls = []
   const client = createIfcClient({ fetchImpl: fakeFetch(v2Body(), calls) }).withLink('lnk-7')

@@ -197,6 +197,11 @@ let propertyCatalogEntries: readonly WorkerPropertyCatalogEntry[] | undefined
 /** 几何流状态（与会话的 stream 分开记，用于日志/首包判断）。 */
 let streaming = false
 let streamComplete = false
+/**
+ * elementId → storeyId（`''` = 无楼层）。按楼层过滤（M2 惰性拉取）首次用到时
+ * 从会话的只读元素表懒加载；open/close 时清空，避免跨会话串台。
+ */
+let storeyByElement: Map<string, string> | undefined
 /** 开流时刻（Date.now）；0 表示还没开始。 */
 let streamStartedAt = 0
 let firstChunkAt = 0
@@ -281,6 +286,42 @@ async function waitUntilCached(offset: number, forGeneration: number, timeoutMs:
   }
 }
 
+/**
+ * 一个会话里某楼层的分页（过滤后保持原有稳定顺序）。
+ *
+ * 优先用会话自带的可选实现（磁盘缓存会话按 manifest 里的 storeyId 只读命中
+ * 楼层的数据）；内存会话则用元素表过滤已缓存 chunk，不额外复制几何。
+ */
+interface StoreyGeometryReader {
+  geometryByStorey?(
+    storey: string,
+    offset?: number,
+    limit?: number,
+  ): { readonly chunks: readonly IfcMeshChunk[]; readonly cached: number }
+}
+
+function readStoreyPage(
+  active: IfcSession,
+  storey: string,
+  offset: number,
+  limit: number,
+): { readonly chunks: readonly IfcMeshChunk[]; readonly cached: number } {
+  const reader = active as IfcSession & StoreyGeometryReader
+  if (typeof reader.geometryByStorey === 'function') {
+    return reader.geometryByStorey(storey, offset, limit)
+  }
+  if (storeyByElement === undefined) {
+    const map = new Map<string, string>()
+    for (const element of active.elements()) {
+      map.set(element.id, element.storeyId ?? '')
+    }
+    storeyByElement = map
+  }
+  const map = storeyByElement
+  const all = active.geometry().filter((chunk) => (map.get(chunk.elementId) ?? '') === storey)
+  return { chunks: all.slice(offset, offset + limit), cached: all.length }
+}
+
 /** 等到后台流结束（BIFC1 旧语义）；会话换代/关闭/超时都提前返回。 */
 async function waitUntilComplete(forGeneration: number, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -320,9 +361,13 @@ function readGeometryPage(
   startedAt: number,
   waited: boolean,
   waitedForComplete: boolean,
+  storey?: string,
 ): WorkerGeometryPage {
   const status = active.geometryStatus()
-  const chunks = active.geometry(offset, limit)
+  const filtered = storey === undefined
+    ? undefined
+    : readStoreyPage(active, storey, offset, limit)
+  const chunks = filtered === undefined ? active.geometry(offset, limit) : filtered.chunks
   if (chunks.length > 0 && firstPageAt === 0) {
     firstPageAt = Date.now()
     log(
@@ -335,7 +380,9 @@ function readGeometryPage(
   const report = partitionReport()
   return {
     chunks: chunks.map((chunk) => serializeChunk(chunk, withNormals)),
-    cached: status.cached,
+    // 过滤时分页与 `total` 都按这一层的 chunk 数算；全局状态仍由 `complete`
+    // 与 stats 表达，客户端据此继续/停止刷新。
+    cached: filtered === undefined ? status.cached : filtered.cached,
     complete: status.complete,
     elapsedMs: Date.now() - startedAt,
     waited,
@@ -506,6 +553,7 @@ async function handleOpen(
   session = next
   view = next
   merged = undefined
+  storeyByElement = undefined
   ordinals = undefined
   ownPartitionDone = false
   pendingFallbacks.length = 0
@@ -601,6 +649,7 @@ function installCachedSession(
   session = cached
   view = cached
   merged = undefined
+  storeyByElement = undefined
   ordinals = undefined
   ownPartitionDone = false
   pendingFallbacks.length = 0
@@ -1019,10 +1068,15 @@ async function handleGeometry(
     await waitUntilComplete(forGeneration, GEOMETRY_COMPLETE_WAIT_MS)
   } else {
     const status = active.geometryStatus()
-    if (message.offset >= status.cached && !status.complete) {
-      waited = true
-      await waitUntilCached(message.offset, forGeneration, GEOMETRY_PAGE_WAIT_MS)
+    if (message.storey === undefined) {
+      if (message.offset >= status.cached && !status.complete) {
+        waited = true
+        await waitUntilCached(message.offset, forGeneration, GEOMETRY_PAGE_WAIT_MS)
+      }
     }
+    // 按楼层过滤的请求**不等待**新 chunk：一层可能先于全局流结束而没有新
+    // 数据，在这里等 2.5 s 会把客户端的多层轮询串行化。客户端按自己的节奏
+    // 重试（拿到 `pending:true` 的空页后稍后再问），服务端立即返回当前结果。
   }
   // 等待期间可能换了会话：以回复时刻的会话为准。
   const current = requireView()
@@ -1034,6 +1088,7 @@ async function handleGeometry(
     started,
     waited,
     message.waitComplete,
+    message.storey,
   )
 }
 
@@ -1228,6 +1283,7 @@ function handleClose(): { closed: boolean } {
   session = undefined
   view = undefined
   merged = undefined
+  storeyByElement = undefined
   ordinals = undefined
   ownPartitionDone = false
   pendingFallbacks.length = 0

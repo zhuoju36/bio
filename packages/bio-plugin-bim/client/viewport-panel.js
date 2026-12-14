@@ -210,6 +210,11 @@ export function createViewportPanel(store, api) {
           onMaterial: (material) => {
             viewportSection?.attach(material)
           },
+          // 三角预算与 store 共用同一口径：超限时 provider 把页面降级为
+          // 包围盒，状态条据 provider.stats() 如实显示。
+          ...(typeof store.getGeometryTriangleBudget === 'function'
+            ? { triangleBudget: store.getGeometryTriangleBudget() }
+            : {}),
         })
         try {
           host.addSceneProvider(provider)
@@ -268,7 +273,10 @@ export function createViewportPanel(store, api) {
           }
 
           const pages = Array.isArray(link.pages) ? link.pages : []
-          const isV2 = link.geometry?.format === 'BIFC2' && pages.length > 0
+          // 格式一旦判定为 BIFC2 就走 setPages，即使当前 pages 为空（例如
+          // 所有楼层被隐藏后 LRU 释放）：否则会误走 setModel 把 provider
+          // 重置成 v1 路径，重新显示时多一次整模型重建。
+          const isV2 = link.geometry?.format === 'BIFC2'
           const previous = lastGeometry.get(link.id) ?? { pages: null, chunks: null, index: null }
           if (isV2) {
             if (pages !== previous.pages || link.index !== previous.index) {
@@ -665,6 +673,16 @@ export function createViewportPanel(store, api) {
             pages: Array.isArray(link.pages) ? link.pages.length : 0,
             chunks: Array.isArray(link.chunks) ? link.chunks.length : 0,
             geometryLoading: link.geometry?.loading === true,
+            // 大模型策略（M2）：惰性模式/预算/降级与已释放楼层，验收脚本可直接读。
+            geometryMode: link.geometry?.mode ?? null,
+            geometryDegraded: link.geometry?.degraded === true,
+            geometryBudget: link.geometry?.budget ?? null,
+            loadedStoreys: Array.isArray(link.geometry?.loadedStoreys)
+              ? [...link.geometry.loadedStoreys]
+              : [],
+            evictedStoreys: Array.isArray(link.geometry?.evictedStoreys)
+              ? [...link.geometry.evictedStoreys]
+              : [],
             selected: Array.isArray(link.selectedIds) ? link.selectedIds.length : 0,
             colorRule: link.colorByProperty === null || link.colorByProperty === undefined
               ? null
@@ -814,6 +832,8 @@ export function createViewportPanel(store, api) {
           let pages = 0
           let triangles = 0
           let meshes = 0
+          let sourceTriangles = 0
+          let anyDegraded = false
           for (const link of links) {
             pages += Array.isArray(link.pages) ? link.pages.length : 0
           }
@@ -821,6 +841,8 @@ export function createViewportPanel(store, api) {
             const stats = provider.stats()
             triangles += stats.triangles
             meshes += stats.meshes
+            sourceTriangles += stats.sourceTriangles ?? stats.triangles ?? 0
+            if (stats.degraded === true) anyDegraded = true
           }
           // v2 的 chunk 计数在 meta 里（store 已累计），不是 pages.length。
           let loadedChunks = 0
@@ -854,6 +876,9 @@ export function createViewportPanel(store, api) {
             if (primary !== null && primaryLink !== null) {
               text += ` · 选中 ${primaryLink.displayName} / ${elementLabel(primary)}`
             }
+            if (anyDegraded) {
+              text += ` · 三角预算超限，已降级为包围盒（源 ${sourceTriangles} 三角形）`
+            }
             if (loadingLinks > 0) text += `（还在加载 ${loadingLinks} 个链接）`
           } else if (links.length > 0 && state.status !== 'loading') {
             text = '这些链接还没有可显示的三角网格'
@@ -877,6 +902,9 @@ export function createViewportPanel(store, api) {
           root.dataset.bimChunks = String(loadedChunks)
           root.dataset.bimPages = String(pages)
           root.dataset.bimTriangles = String(triangles)
+          root.dataset.bimSourceTriangles = String(sourceTriangles)
+          root.dataset.bimDegraded = anyDegraded ? 'true' : 'false'
+          root.dataset.bimMeshes = String(meshes)
           root.dataset.bimStatus = text
           root.dataset.bimLinks = String(links.length)
           root.dataset.bimSelected = String(state.selection?.entries?.length ?? 0)

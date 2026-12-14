@@ -35,6 +35,13 @@ import {
   propertyColorForValues,
   visibleElementIds,
 } from './logic.js'
+import {
+  DEFAULT_TRIANGLE_BUDGET,
+  UNASSIGNED_STOREY_KEY,
+  normalizeMaxCachedStoreys,
+  normalizeTriangleBudget,
+  storeyQueryValue,
+} from './performance-policy.js'
 
 /**
  * 几何分页大小。
@@ -61,6 +68,10 @@ export const PROPERTY_VALUES_PAGE_LIMIT = 500
  * 而不是无限拉取后把浏览器内存拖垮。24k 构件的 148 MB 模型远低于这个值。
  */
 export const MAX_PROPERTY_COLOR_ELEMENTS = 100_000
+
+/** 按楼层惰性拉取的重试节奏（毫秒）：有进展时用基值，连续空页时退避到上限。 */
+const DEFAULT_GEOMETRY_RETRY_MS = 120
+const MAX_GEOMETRY_RETRY_MS = 1200
 
 /** v2 空页但 pending 时的重试次数上限：服务端还在三角化时不要空转请求。 */
 const PENDING_EMPTY_RETRIES = 3
@@ -97,6 +108,23 @@ export function createInitialState() {
       elapsedMs: null,
       stats: null,
       error: null,
+      /**
+       * 几何加载模式（M2 大模型策略）：
+       *  - `'lazy'`：按楼层（`?storey=`）惰性拉取，页面按层驻留/LRU 释放；
+       *  - `'legacy'`：旧服务端 BIFC1，整模型一次拉完（兼容路径）；
+       *  - `null`：尚未拿到第一个几何页。
+       */
+      mode: null,
+      /** 当前有驻留页且已完整拉完的楼层桶（空楼层不占名额）。 */
+      loadedStoreys: [],
+      /** 有部分 data、仍在等后台三角化/重试的楼层桶。 */
+      pendingStoreys: [],
+      /** 因 LRU 被释放、重新显示时需要再次拉取的楼层桶。 */
+      evictedStoreys: [],
+      /** 三角预算与当前驻留页的源三角形总数（超限 → degraded）。 */
+      budget: DEFAULT_TRIANGLE_BUDGET,
+      sourceTriangles: 0,
+      degraded: false,
     },
     /**
      * 多选：去重、顺序稳定（先选在前）。`selectedId` 是**主选中**（最后加入
@@ -158,6 +186,21 @@ export function createBimStore(options = {}) {
   }
   const notify = options.notify ?? defaultNotify
   const geometryGate = options.geometryGate ?? null
+  /** 不可见楼层的缓存上限（层）；超过后按 LRU 释放。 */
+  const maxCachedStoreys = normalizeMaxCachedStoreys(
+    options.maxCachedStoreys ?? options.geometryStoreyCacheLimit,
+  )
+  /** 三角预算（源三角形）；超限时 provider 降级为包围盒，这里如实报告。 */
+  const triangleBudget = normalizeTriangleBudget(options.triangleBudget)
+  const retryBaseMs = Number.isFinite(options.geometryRetryDelayMs)
+    ? Math.max(0, Number(options.geometryRetryDelayMs))
+    : DEFAULT_GEOMETRY_RETRY_MS
+  const retryMaxMs = Math.max(
+    retryBaseMs,
+    Number.isFinite(options.geometryRetryMaxDelayMs)
+      ? Math.max(0, Number(options.geometryRetryMaxDelayMs))
+      : MAX_GEOMETRY_RETRY_MS,
+  )
   const listeners = new Set()
 
   let state = createInitialState()
@@ -169,6 +212,26 @@ export function createBimStore(options = {}) {
   let colorSeq = 0
   /** 同一条链接的目录请求去重（对话框链接切换/重复打开不重复请求）。 */
   let catalogPromise = null
+  /** 当前空间树下的楼层桶（含 `''` 无楼层桶），保持 summary 顺序。 */
+  let storeyKeys = []
+  /** 每个楼层桶的拉取进度：`{ status, offset, total }`。 */
+  let storeyRuntime = new Map()
+  /** 每个楼层桶的取消 token；LRU/隐藏时递增，使迟到的页失效。 */
+  let storeyTokens = new Map()
+  /** 被 LRU 释放过的楼层桶（用于诊断/测试观察）。 */
+  let evictedKeys = new Set()
+  /** 楼层桶 LRU 时钟。 */
+  let lruClock = 0
+  let storeyLastUsed = new Map()
+  /** 惰性拉取泵：同一时间只跑一个，跨链接由 geometryGate 串行。 */
+  let pumpRunning = false
+  let pumpQueued = false
+  let pumpRetryDelay = retryBaseMs
+  /** 首次响应探测到的格式；`'legacy'` 后不再走按层拉取。 */
+  let geometryMode = null
+  /** 旧服务端第一次按层请求返回的 BIFC1 页，转交兼容路径避免重复请求。 */
+  let legacyFirstPage = null
+  let disposed = false
   function getState() {
     return state
   }
@@ -268,6 +331,13 @@ export function createBimStore(options = {}) {
         elapsedMs: null,
         stats: null,
         error: null,
+        mode: null,
+        loadedStoreys: [],
+        pendingStoreys: [],
+        evictedStoreys: [],
+        budget: triangleBudget,
+        sourceTriangles: 0,
+        degraded: false,
       },
       selectedIds: [],
       selectedId: null,
@@ -316,6 +386,15 @@ export function createBimStore(options = {}) {
     catalogSeq += 1
     colorSeq += 1
     catalogPromise = null
+    storeyKeys = []
+    storeyRuntime = new Map()
+    storeyTokens = new Map()
+    evictedKeys = new Set()
+    storeyLastUsed = new Map()
+    pumpQueued = false
+    pumpRetryDelay = retryBaseMs
+    geometryMode = null
+    legacyFirstPage = null
     const next = createInitialState()
     next.revision = state.revision + 1
     state = next
@@ -323,24 +402,432 @@ export function createBimStore(options = {}) {
   }
 
   /**
-   * 拉几何分页（v2 合并页优先，v1 兼容）。
+   * 拉几何（M2 大模型策略：按楼层惰性拉取 + LRU；旧服务端 BIFC1 仍整模型
+   * 拉一次）。
    *
-   * ## 为什么 v2 每页都 set 一次
+   * ## 为什么按楼层拆请求
    *
-   * 旧实现把全部 chunk 收进数组，最后一次性 set → 视口要等所有页到齐才
-   * 开始建几何（148 MB 模型 200 s 才完成 4480 chunk 的观感）。v2 契约的
-   * 合并页本身就能独立渲染，所以每页到达就推进状态：视口分帧入场景、进度条
-   * 实时走动，用户先看到已到达的部分。
+   * 50 MB 模型整份几何常驻显存会顶到上限；ADR-0058 §6 要求按楼层懒加载、
+   * 释放不可见楼层。服务端 `/api/ifc/geometry?storey=<id>`（`none` = 无楼层）
+   * 把分页窗口落在过滤后的 chunk 序列上，所以每个楼层桶都可以独立
+   * `offset/limit` 翻页；尚未显示的楼层不会把数据传输/解码/显存都拉满。
    *
-   * ## 串行闸门
+   * ## 页面生命周期
    *
-   * 多链接项目里 3 个 148 MB 文件同时三角化会把内存打爆（每个会话峰值约
-   * 2.4 GB）。`geometryGate` 让每个链接的**拉取循环**排队执行；排队期间
-   * 状态保持 `loading`，视口显示"等待几何"。
+   *  - 当前可见楼层始终驻留；不可见楼层只保留最近 `maxCachedStoreys` 层
+   *    （LRU），超过就释放其页对象，provider 随 pages 对账释放 GPU 几何；
+   *  - 重新显示被释放的楼层会从 offset=0 重新拉取；
+   *  - 三角预算只做**报告**（`geometry.degraded`）；实际降级由 provider 把
+   *    页换成包围盒，二者用同一份源三角形计数，不会出现"状态说降级了、
+   *    画面还是全量三角形"。
    *
-   * 分页循环：`offset >= total && pending === false` 才停；`limit=512`。
+   * ## 兼容
+   *
+   * 首次按层请求若收到 BIFC1（旧服务端忽略 storey 参数），自动退回旧的
+   * 整模型分页循环，不破坏 M1 行为；BIFC2 服务端则全程按层。
    */
   async function loadGeometry(seq) {
+    storeyKeys = collectStoreyKeys(state.summary, state.index, state.tree)
+    storeyRuntime = new Map()
+    storeyTokens = new Map()
+    evictedKeys = new Set()
+    storeyLastUsed = new Map()
+    lruClock = 0
+    pumpRetryDelay = retryBaseMs
+    geometryMode = null
+    legacyFirstPage = null
+    set({
+      pages: [],
+      chunks: [],
+      geometry: {
+        loading: true,
+        loadedChunks: 0,
+        totalChunks: 0,
+        format: null,
+        pending: false,
+        loadedPages: 0,
+        generated: false,
+        elapsedMs: null,
+        stats: null,
+        error: null,
+        mode: null,
+        loadedStoreys: [],
+        pendingStoreys: [],
+        evictedStoreys: [],
+        budget: triangleBudget,
+        sourceTriangles: 0,
+        degraded: false,
+      },
+    })
+    ensureGeometryPump(seq)
+  }
+
+  // ── 按楼层惰性拉取（M2） ──────────────────────────────────
+
+  function collectStoreyKeys(summary, index, tree) {
+    const keys = []
+    const seen = new Set()
+    const add = (value) => {
+      if (typeof value !== 'string' || value === '' || seen.has(value)) return
+      seen.add(value)
+      keys.push(value)
+    }
+    const storeys = summary?.storeys
+    if (Array.isArray(storeys)) {
+      for (const storey of storeys) add(storey?.id)
+    }
+    const elements = index?.elements
+    if (elements instanceof Map) {
+      for (const element of elements.values()) add(element?.storeyId)
+    }
+    const visit = (node) => {
+      if (node === null || typeof node !== 'object') return
+      if (node.kind === 'storey') add(typeof node.id === 'string' ? node.id : String(node.id ?? ''))
+      if (Array.isArray(node.children)) for (const child of node.children) visit(child)
+    }
+    visit(tree)
+    // 无楼层桶永远存在：空间树之外的构件在既有语义里也是"可见"的，
+    // 不能因为按层拉取就把它们丢掉。
+    keys.push(UNASSIGNED_STOREY_KEY)
+    return keys
+  }
+
+  function storeyIsVisible(key, view) {
+    if (key === UNASSIGNED_STOREY_KEY) return true
+    if (view?.hiddenStoreys instanceof Set && view.hiddenStoreys.has(key)) return false
+    if (typeof view?.soloStoreyId === 'string' && view.soloStoreyId !== '' && view.soloStoreyId !== key) {
+      return false
+    }
+    if (typeof view?.isolatedId === 'string' && view.isolatedId !== '') {
+      const element = elementOf(view.isolatedId)
+      const storey = element?.storeyId
+      if (typeof storey === 'string' && storey !== '') return storey === key
+      // 隔离无楼层构件时只保留无楼层桶（上面已处理），其余楼层不可见。
+      return false
+    }
+    return true
+  }
+
+  function pageChunkCount(pages) {
+    let count = 0
+    for (const page of pages) count += Array.isArray(page?.chunks) ? page.chunks.length : 0
+    return count
+  }
+
+  function pageSourceTriangles(pages) {
+    let count = 0
+    for (const page of pages) {
+      const indices = page?.indices
+      if (indices !== undefined && indices !== null) count += indices.length / 3
+    }
+    return count
+  }
+
+  function touchStorey(key) {
+    lruClock += 1
+    storeyLastUsed.set(key, lruClock)
+  }
+
+  function runtimeLists() {
+    const loaded = []
+    const pending = []
+    for (const [key, runtime] of storeyRuntime) {
+      if (runtime.status === 'loaded' && runtime.offset > 0) loaded.push(key)
+      else if (runtime.status === 'partial' || runtime.status === 'loading') pending.push(key)
+    }
+    return { loaded, pending }
+  }
+
+  /**
+   * 几何状态提交：pages 与 geometry 一起更新，并由同一份 page 数据推导
+   * 源三角形计数/降级标记，避免状态条和 provider 各算各的。
+   */
+  function commitGeometry(nextPages, patch = {}) {
+    const pages = nextPages === undefined ? state.pages : nextPages
+    const lists = runtimeLists()
+    const sourceTriangles = pageSourceTriangles(pages)
+    const loadedChunks = pageChunkCount(pages)
+    set({
+      ...(nextPages === undefined ? {} : { pages }),
+      geometry: {
+        ...state.geometry,
+        ...patch,
+        mode: geometryMode,
+        loadedStoreys: lists.loaded,
+        pendingStoreys: lists.pending,
+        evictedStoreys: [...evictedKeys],
+        budget: triangleBudget,
+        loadedChunks,
+        loadedPages: pages.length,
+        sourceTriangles,
+        degraded: sourceTriangles > triangleBudget,
+      },
+    })
+  }
+
+  /** 当前可见楼层桶（顺序沿用 summary/树顺序）。 */
+  function wantedStoreyKeys() {
+    const view = getView()
+    return storeyKeys.filter((key) => storeyIsVisible(key, view))
+  }
+
+  /**
+   * 选中构件所在的楼层桶：LRU 永不释放这些层的几何。
+   *
+   * 可见性过滤已经让可见的选中构件天然驻留；这里额外保护"被楼层隐藏但
+   * 仍处于选中态"的层，避免取消选择/重新显示后高亮与缩放到选择找不到几何。
+   */
+  function selectedStoreyKeys() {
+    const keys = new Set()
+    for (const id of state.selectedIds) {
+      const element = state.index?.elements?.get(id)
+      const storeyId = element?.storeyId
+      if (typeof storeyId === 'string' && storeyId !== '') keys.add(storeyId)
+    }
+    return keys
+  }
+
+  /**
+   * 取消不可见楼层的在途请求，并按 LRU 释放多余楼层。
+   *
+   * 可见楼层的几何永不释放（否则画面立刻缺块）；上限只约束**不可见**楼层。
+   */
+  function evictInactiveStoreys(wantedKeys) {
+    const wanted = new Set(wantedKeys)
+    const protectedKeys = selectedStoreyKeys()
+    let changed = false
+    for (const key of storeyKeys) {
+      if (wanted.has(key)) {
+        touchStorey(key)
+        continue
+      }
+      const runtime = storeyRuntime.get(key)
+      if (runtime === undefined) continue
+      if (runtime.status === 'loading') {
+        storeyTokens.set(key, (storeyTokens.get(key) ?? 0) + 1)
+        runtime.status = runtime.offset > 0 ? 'partial' : 'idle'
+        changed = true
+      }
+      if (runtime.offset === 0) {
+        storeyTokens.set(key, (storeyTokens.get(key) ?? 0) + 1)
+        storeyRuntime.delete(key)
+        changed = true
+      }
+    }
+    const inactive = [...storeyRuntime.entries()].filter(
+      ([key, runtime]) => !wanted.has(key) && !protectedKeys.has(key) && runtime.offset > 0,
+    )
+    let nextPages = state.pages
+    if (inactive.length > maxCachedStoreys) {
+      inactive.sort(
+        (left, right) =>
+          (storeyLastUsed.get(left[0]) ?? 0) - (storeyLastUsed.get(right[0]) ?? 0),
+      )
+      const drop = new Set(inactive.slice(0, inactive.length - maxCachedStoreys).map(([key]) => key))
+      for (const key of drop) {
+        storeyTokens.set(key, (storeyTokens.get(key) ?? 0) + 1)
+        storeyRuntime.delete(key)
+        evictedKeys.add(key)
+      }
+      nextPages = state.pages.filter((page) => !drop.has(page?.bimStoreyId))
+      changed = true
+    }
+    if (changed) commitGeometry(nextPages, {})
+  }
+
+  function ensureGeometryPump(seq) {
+    if (seq !== openSeq || disposed) return
+    if (geometryMode === 'legacy') return
+    if (pumpRunning) {
+      pumpQueued = true
+      return
+    }
+    void runGeometryPump(seq)
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+  }
+
+  async function runGeometryPump(seq) {
+    pumpRunning = true
+    try {
+      while (seq === openSeq) {
+        pumpQueued = false
+        const wanted = wantedStoreyKeys()
+        evictInactiveStoreys(wanted)
+        const work = wanted.filter((key) => {
+          const runtime = storeyRuntime.get(key)
+          return runtime === undefined || runtime.status !== 'loaded'
+        })
+        if (work.length === 0) {
+          commitGeometry(undefined, { loading: false, pending: false })
+          break
+        }
+        let legacy = false
+        let progressed = false
+        const release = geometryGate === null ? null : await geometryGate.acquire()
+        try {
+          if (seq !== openSeq) break
+          commitGeometry(undefined, { loading: true, error: null })
+          for (const key of work) {
+            if (seq !== openSeq) break
+            if (!storeyIsVisible(key, getView())) continue
+            const result = await loadStorey(key, seq)
+            if (result === 'legacy') {
+              legacy = true
+              break
+            }
+            if (result === 'progressed') progressed = true
+          }
+          if (seq !== openSeq) break
+          if (legacy) {
+            const firstPage = legacyFirstPage
+            legacyFirstPage = null
+            await loadLegacy(seq, firstPage)
+            break
+          }
+        } finally {
+          release?.()
+        }
+        if (seq !== openSeq) break
+        const wantedNow = wantedStoreyKeys()
+        const anyPartial = wantedNow.some((key) => storeyRuntime.get(key)?.status === 'partial')
+        const anyWork = wantedNow.some((key) => {
+          const runtime = storeyRuntime.get(key)
+          return runtime === undefined || runtime.status !== 'loaded'
+        })
+        if (anyPartial) {
+          pumpRetryDelay = progressed
+            ? retryBaseMs
+            : Math.min(retryMaxMs, Math.max(retryBaseMs, pumpRetryDelay * 2))
+          await sleep(pumpRetryDelay)
+          continue
+        }
+        if (!anyWork) {
+          commitGeometry(undefined, { loading: false, pending: false })
+          break
+        }
+        // 视图变化带来了新的可见楼层：下一轮继续（不睡）。
+      }
+    } catch (error) {
+      if (seq === openSeq) {
+        const info = errorOf(error)
+        setGeometry({ loading: false, error: info })
+        notify(`几何加载失败：${info.message}`, 'error')
+      }
+    } finally {
+      pumpRunning = false
+      if (pumpQueued) {
+        pumpQueued = false
+        ensureGeometryPump(openSeq)
+      }
+    }
+  }
+
+  /**
+   * 拉一个楼层桶直到"当前可得的都拿完"。
+   *
+   * 返回 `progressed`（这轮有 chunk 到达）/ `partial`（服务端还在三角化）/
+   * `cancelled`（楼层被隐藏/释放或会话换代）/ `legacy`（旧服务端，转兼容路径）。
+   */
+  async function loadStorey(key, seq) {
+    const token = (storeyTokens.get(key) ?? 0) + 1
+    storeyTokens.set(key, token)
+    let runtime = storeyRuntime.get(key)
+    if (runtime === undefined) {
+      runtime = { status: 'idle', offset: 0, total: 0 }
+      storeyRuntime.set(key, runtime)
+    }
+    runtime.status = 'loading'
+    evictedKeys.delete(key)
+    touchStorey(key)
+    commitGeometry(undefined, { loading: true })
+    const current = () =>
+      seq === openSeq && storeyTokens.get(key) === token && storeyIsVisible(key, getView())
+    const cancel = () => {
+      if (storeyRuntime.get(key) !== runtime) return 'cancelled'
+      if (storeyTokens.get(key) === token) {
+        storeyTokens.set(key, token + 1)
+      }
+      if (runtime.offset > 0) runtime.status = 'partial'
+      else storeyRuntime.delete(key)
+      commitGeometry(undefined, {})
+      return 'cancelled'
+    }
+    let progressed = false
+    let guard = 0
+    for (;;) {
+      if (!current()) return cancel()
+      guard += 1
+      if (guard > 10000) {
+        throw new Error(`楼层 ${key === UNASSIGNED_STOREY_KEY ? 'none' : key} 的几何分页超过 10000 页，已中止。`)
+      }
+      const page = await client.geometry(runtime.offset, GEOMETRY_PAGE_LIMIT, {
+        merge: true,
+        normals: false,
+        storey: storeyQueryValue(key),
+      })
+      if (!current()) return cancel()
+      if (page?.format !== 'BIFC2') {
+        if (geometryMode === null) {
+          geometryMode = 'legacy'
+          legacyFirstPage = page
+          return 'legacy'
+        }
+        throw new Error('几何页格式在会话中途从 BIFC2 变成 BIFC1。')
+      }
+      geometryMode = 'lazy'
+      const pageChunks = Array.isArray(page.chunks) ? page.chunks : []
+      const meta = page.meta ?? {}
+      const total = Number.isFinite(meta.total) ? Number(meta.total) : runtime.offset + pageChunks.length
+      const pending = meta.pending === true
+      const nextOffset = runtime.offset + pageChunks.length
+      runtime.offset = nextOffset
+      runtime.total = Math.max(total, nextOffset)
+      const tagged = {
+        ...page,
+        bimStoreyId: key,
+        ...(key === UNASSIGNED_STOREY_KEY
+          ? {}
+          : { meta: { ...meta, storeyId: key } }),
+      }
+      const nextPages = pageChunks.length > 0 ? [...state.pages, tagged] : state.pages
+      if (pageChunks.length > 0) progressed = true
+      const patch = {
+        loading: true,
+        format: 'BIFC2',
+        pending,
+        totalChunks: Math.max(state.geometry.totalChunks, nextOffset),
+        generated: Boolean(meta.generated ?? state.geometry.generated),
+        elapsedMs: meta.elapsedMs ?? state.geometry.elapsedMs ?? null,
+        stats: meta.stats ?? state.geometry.stats,
+        error: null,
+      }
+      if (pageChunks.length === 0) {
+        runtime.status = pending ? 'partial' : 'loaded'
+        commitGeometry(nextPages, patch)
+        break
+      }
+      if (!pending && nextOffset >= runtime.total) {
+        runtime.status = 'loaded'
+        commitGeometry(nextPages, patch)
+        break
+      }
+      commitGeometry(nextPages, patch)
+    }
+    return progressed ? 'progressed' : 'partial'
+  }
+
+  /**
+   * 旧服务端 BIFC1 兼容路径：等后台三角化完成 + 整模型分页，行为与 M1 一致。
+   * 由泵持有 `geometryGate` 时调用，调用方负责释放。
+   */
+  async function loadLegacy(seq, firstPage = null) {
+    storeyRuntime = new Map()
+    storeyKeys = []
+    evictedKeys = new Set()
+    set({ pages: [], chunks: [] })
     setGeometry({
       loading: true,
       loadedChunks: 0,
@@ -352,9 +839,14 @@ export function createBimStore(options = {}) {
       elapsedMs: null,
       stats: null,
       error: null,
+      mode: null,
+      loadedStoreys: [],
+      pendingStoreys: [],
+      evictedStoreys: [],
+      budget: triangleBudget,
+      sourceTriangles: 0,
+      degraded: false,
     })
-    set({ pages: [], chunks: [] })
-
     const pages = []
     const collectedChunks = []
     let offset = 0
@@ -362,101 +854,103 @@ export function createBimStore(options = {}) {
     let format = null
     let guard = 0
     let pendingEmptyRetries = 0
-    const release = geometryGate === null ? null : await geometryGate.acquire()
-    try {
+    let provided = firstPage
+    for (;;) {
+      guard += 1
+      if (guard > 10000) {
+        throw new Error('几何分页次数超过 10000，已中止（服务端 total 可能不稳定）。')
+      }
+      const page = provided ?? await client.geometry(offset, GEOMETRY_PAGE_LIMIT, { merge: true, normals: false })
+      provided = null
       if (seq !== openSeq) return
-      for (;;) {
-        guard += 1
-        if (guard > 10000) {
-          throw new Error('几何分页次数超过 10000，已中止（服务端 total 可能不稳定）。')
-        }
-        const page = await client.geometry(offset, GEOMETRY_PAGE_LIMIT, { merge: true, normals: false })
-        if (seq !== openSeq) return
-        if (format === null) {
-          format = page.format === 'BIFC2' ? 'BIFC2' : 'BIFC1'
-          firstMeta = page.meta ?? null
-        }
-        const pageChunks = Array.isArray(page.chunks) ? page.chunks : []
-        const meta = page.meta ?? {}
-        const total = Number.isFinite(meta.total) ? Number(meta.total) : offset + pageChunks.length
-        const elapsedMs = meta.elapsedMs ?? firstMeta?.elapsedMs ?? null
-        const generated = Boolean(meta.generated ?? firstMeta?.generated)
+      if (format === null) {
+        format = page.format === 'BIFC2' ? 'BIFC2' : 'BIFC1'
+        firstMeta = page.meta ?? null
+      }
+      const pageChunks = Array.isArray(page.chunks) ? page.chunks : []
+      const meta = page.meta ?? {}
+      const total = Number.isFinite(meta.total) ? Number(meta.total) : offset + pageChunks.length
+      const elapsedMs = meta.elapsedMs ?? firstMeta?.elapsedMs ?? null
+      const generated = Boolean(meta.generated ?? firstMeta?.generated)
 
-        if (format === 'BIFC2') {
-          // 合并页保留完整解码结果（positions/indices/区间），视口增量建 mesh。
-          pages.push(page)
-          offset += pageChunks.length
-          const pending = meta.pending === true
-          set({
-            pages: [...pages],
-            geometry: {
-              ...state.geometry,
-              loading: true,
-              loadedChunks: offset,
-              totalChunks: Math.max(total, offset),
-              format,
-              pending,
-              loadedPages: pages.length,
-              generated,
-              elapsedMs,
-              stats: meta.stats ?? state.geometry.stats,
-              error: null,
-            },
-          })
-          if (!pending && offset >= total) break
-          if (pageChunks.length === 0) {
-            // pending=true 但这一页没有新 chunk：给服务端几次机会，避免空转。
-            pendingEmptyRetries += 1
-            if (!pending || pendingEmptyRetries > PENDING_EMPTY_RETRIES) break
-            await new Promise((resolve) => setTimeout(resolve, 0))
-            continue
-          }
-          pendingEmptyRetries = 0
+      if (format === 'BIFC2') {
+        pages.push(page)
+        offset += pageChunks.length
+        const pending = meta.pending === true
+        set({
+          pages: [...pages],
+          geometry: {
+            ...state.geometry,
+            loading: true,
+            loadedChunks: offset,
+            totalChunks: Math.max(total, offset),
+            format,
+            pending,
+            loadedPages: pages.length,
+            generated,
+            elapsedMs,
+            stats: meta.stats ?? state.geometry.stats,
+            error: null,
+          },
+        })
+        if (!pending && offset >= total) break
+        if (pageChunks.length === 0) {
+          pendingEmptyRetries += 1
+          if (!pending || pendingEmptyRetries > PENDING_EMPTY_RETRIES) break
+          await new Promise((resolve) => setTimeout(resolve, 0))
           continue
         }
-
-        // v1：收集所有 chunk，最后一次性交给视口（旧路径，不改变 M1 行为）。
-        collectedChunks.push(...pageChunks)
-        offset += pageChunks.length
-        setGeometry({
-          loading: true,
-          loadedChunks: collectedChunks.length,
-          totalChunks: Math.max(total, offset),
-          format,
-          pending: false,
-          loadedPages: 0,
-          generated,
-          elapsedMs,
-          stats: meta.stats ?? state.geometry.stats,
-        })
-        if (pageChunks.length === 0 || offset >= total) break
+        pendingEmptyRetries = 0
+        continue
       }
-      if (seq !== openSeq) return
-      const stats = firstMeta?.stats ?? state.geometry.stats ?? null
-      set({
-        chunks: format === 'BIFC1' ? collectedChunks : [],
-        pages: format === 'BIFC2' ? pages : [],
-        geometry: {
-          loading: false,
-          loadedChunks: format === 'BIFC1' ? collectedChunks.length : offset,
-          totalChunks: format === 'BIFC1' ? collectedChunks.length : offset,
-          format,
-          pending: false,
-          loadedPages: format === 'BIFC2' ? pages.length : 0,
-          generated: Boolean(firstMeta?.generated ?? state.geometry.generated),
-          elapsedMs: firstMeta?.elapsedMs ?? state.geometry.elapsedMs ?? null,
-          stats,
-          error: null,
-        },
+
+      collectedChunks.push(...pageChunks)
+      offset += pageChunks.length
+      setGeometry({
+        loading: true,
+        loadedChunks: collectedChunks.length,
+        totalChunks: Math.max(total, offset),
+        format,
+        pending: false,
+        loadedPages: 0,
+        generated,
+        elapsedMs,
+        stats: meta.stats ?? state.geometry.stats,
       })
-    } catch (error) {
-      if (seq !== openSeq) return
-      const info = errorOf(error)
-      setGeometry({ loading: false, error: info })
-      notify(`几何加载失败：${info.message}`, 'error')
-    } finally {
-      release?.()
+      if (pageChunks.length === 0 || offset >= total) break
     }
+    if (seq !== openSeq) return
+    const stats = firstMeta?.stats ?? state.geometry.stats ?? null
+    set({
+      chunks: format === 'BIFC1' ? collectedChunks : [],
+      pages: format === 'BIFC2' ? pages : [],
+      geometry: {
+        ...state.geometry,
+        loading: false,
+        loadedChunks: format === 'BIFC1' ? collectedChunks.length : offset,
+        totalChunks: format === 'BIFC1' ? collectedChunks.length : offset,
+        format,
+        pending: false,
+        loadedPages: format === 'BIFC2' ? pages.length : 0,
+        generated: Boolean(firstMeta?.generated ?? state.geometry.generated),
+        elapsedMs: firstMeta?.elapsedMs ?? state.geometry.elapsedMs ?? null,
+        stats,
+        error: null,
+        mode: 'legacy',
+        loadedStoreys: [],
+        pendingStoreys: [],
+        evictedStoreys: [],
+        sourceTriangles: pageSourceTriangles(format === 'BIFC2' ? pages : []),
+      },
+    })
+  }
+
+  /** 视图（隐藏/隔离/楼层单选）变化后触发几何驻留对账。 */
+  function scheduleGeometrySync() {
+    if (state.status !== 'open' || state.index === null) return
+    if (geometryMode === 'legacy') return
+    if (storeyKeys.length === 0) return
+    ensureGeometryPump(openSeq)
   }
 
   /**
@@ -515,6 +1009,8 @@ export function createBimStore(options = {}) {
       propertiesLoading: single !== null,
       propertiesError: null,
     })
+    // 选中楼层受 LRU 保护：选择变化后重新对账（取消选中可释放不多余的缓存）。
+    scheduleGeometrySync()
     return single
   }
 
@@ -879,6 +1375,7 @@ export function createBimStore(options = {}) {
       propertiesLoading: false,
       propertiesError: null,
     })
+    scheduleGeometrySync()
   }
 
   /**
@@ -934,6 +1431,7 @@ export function createBimStore(options = {}) {
     if (next.has(id)) next.delete(id)
     else next.add(id)
     set({ hiddenStoreys: next })
+    scheduleGeometrySync()
   }
 
   function setStoreyHidden(id, hidden) {
@@ -942,6 +1440,7 @@ export function createBimStore(options = {}) {
     if (hidden) next.add(id)
     else next.delete(id)
     set({ hiddenStoreys: next })
+    scheduleGeometrySync()
   }
 
   /** 恢复项目文档里的楼层过滤（打开项目时用；未知楼层 id 直接忽略）。 */
@@ -955,18 +1454,21 @@ export function createBimStore(options = {}) {
       ? source.soloStoreyId
       : null
     set({ hiddenStoreys: hidden, soloStoreyId: solo })
+    scheduleGeometrySync()
   }
 
   function setSoloStorey(id) {
     // 'all' 是功能区下拉的"全部楼层"值；store 内部用 null 表示不过滤。
     const next = typeof id === 'string' && id !== '' && id !== 'all' ? id : null
     set({ soloStoreyId: next })
+    scheduleGeometrySync()
   }
 
   /** 恢复项目文档里的隔离构件；索引里没有这个构件就忽略（不显示空场景）。 */
   function setIsolatedElement(id) {
     const next = typeof id === 'string' && id !== '' && elementOf(id) !== null ? id : null
     set({ isolatedId: next })
+    scheduleGeometrySync()
   }
 
   function isolateSelected() {
@@ -975,6 +1477,7 @@ export function createBimStore(options = {}) {
       return false
     }
     set({ isolatedId: state.selectedId })
+    scheduleGeometrySync()
     return true
   }
 
@@ -1014,6 +1517,7 @@ export function createBimStore(options = {}) {
       hiddenStoreys: new Set(),
       hiddenElements: new Set(),
     })
+    scheduleGeometrySync()
   }
 
   /** 恢复项目文档里的逐构件隐藏（只保留索引里存在的构件）。 */
@@ -1056,6 +1560,11 @@ export function createBimStore(options = {}) {
   }
 
   function dispose() {
+    disposed = true
+    openSeq += 1
+    pumpQueued = false
+    storeyRuntime = new Map()
+    storeyTokens = new Map()
     listeners.clear()
   }
 
@@ -1086,6 +1595,8 @@ export function createBimStore(options = {}) {
     restoreHiddenElements,
     toggleCollapsed,
     setCollapsed,
+    /** 当前三角预算（项目视口把它传给 provider，保证两处口径一致）。 */
+    getTriangleBudget: () => triangleBudget,
     dispose,
   }
 }

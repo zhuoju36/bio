@@ -177,6 +177,8 @@ export interface IfcGeometryStats {
 export interface IfcGeometryPage {
   readonly offset: number
   readonly limit: number
+  /** 按楼层过滤时的规范化值：省略 = 全量，`''` = 无楼层，其它 = storeyId。 */
+  readonly storey?: string
   /** 最终 chunk 总数（v1 语义：请求会等后台三角化完成）。 */
   readonly total: number
   readonly elapsedMs: number
@@ -193,6 +195,8 @@ export interface IfcGeometryPage {
 export interface IfcGeometryV2Page {
   readonly offset: number
   readonly limit: number
+  /** 按楼层过滤时的规范化值：省略 = 全量，`''` = 无楼层，其它 = storeyId。 */
+  readonly storey?: string
   /** 回复时已缓存的 chunk 总数；`pending` 时这是下界。 */
   readonly total: number
   readonly pending: boolean
@@ -716,13 +720,23 @@ export class IfcViewerService {
    *
    * 注意：等待发生在 Worker 里（await 进度事件），HTTP 线程不阻塞。
    */
-  async geometryPage(offset: number, limit: number): Promise<IfcGeometryPage> {
+  async geometryPage(
+    offset: number,
+    limit: number,
+    options: { readonly storey?: string } = {},
+  ): Promise<IfcGeometryPage> {
     this.requireSessionId()
     // 旧客户端用这个耗时判断"这次是不是等了首次三角化"，必须是主线程视角。
     const started = this.#now()
     const page: WorkerGeometryPage = await this.#send(
       'geometry',
-      { offset, limit, normals: true, waitComplete: true },
+      {
+        offset,
+        limit,
+        normals: true,
+        waitComplete: true,
+        ...(options.storey === undefined ? {} : { storey: options.storey }),
+      },
       GEOMETRY_V1_TIMEOUT_MS,
     )
     if (!this.#geometryLogged && page.complete) {
@@ -739,6 +753,7 @@ export class IfcViewerService {
     return {
       offset,
       limit,
+      ...(options.storey === undefined ? {} : { storey: options.storey }),
       total: page.cached,
       elapsedMs: roundMs(this.#now() - started),
       generated: page.waited,
@@ -758,7 +773,7 @@ export class IfcViewerService {
   async geometryPageV2(
     offset: number,
     limit: number,
-    options: { readonly normals: boolean },
+    options: { readonly normals: boolean; readonly storey?: string },
   ): Promise<IfcGeometryV2Page> {
     this.requireSessionId()
     // 响应头 x-bio-ifc-elapsed-ms 用**主线程视角**：客户端关心的是一次 HTTP 请求
@@ -766,12 +781,19 @@ export class IfcViewerService {
     const started = this.#now()
     const page: WorkerGeometryPage = await this.#send(
       'geometry',
-      { offset, limit, normals: options.normals, waitComplete: false },
+      {
+        offset,
+        limit,
+        normals: options.normals,
+        waitComplete: false,
+        ...(options.storey === undefined ? {} : { storey: options.storey }),
+      },
       GEOMETRY_PAGE_TIMEOUT_MS,
     )
     return {
       offset,
       limit,
+      ...(options.storey === undefined ? {} : { storey: options.storey }),
       total: page.cached,
       pending: !page.complete,
       chunks: page.chunks,

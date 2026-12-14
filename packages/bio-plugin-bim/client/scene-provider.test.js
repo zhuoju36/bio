@@ -84,6 +84,7 @@ function createProvider(options = {}) {
     highlightColor: options.highlightColor ?? 0xff0000,
     ...(options.id === undefined ? {} : { id: options.id }),
     ...(options.onUpdate === undefined ? {} : { onUpdate: options.onUpdate }),
+    ...(options.triangleBudget === undefined ? {} : { triangleBudget: options.triangleBudget }),
   })
   provider.build({ scene, ownership, requestRender() { renders += 1 } })
   const modelGroup = () => scene.children.find((child) => child.name === 'BIM 模型')
@@ -108,6 +109,18 @@ function assertColor(actual, expected, message) {
 }
 
 const HIGHLIGHT_RED = [1, 0, 0]
+
+/** 单三角形 / 单 chunk 的页（测预算降级/恢复与页移除）。 */
+function singlePage(elementId, x) {
+  return {
+    format: 'BIFC2',
+    positions: new Float32Array([x, 0, 0, x + 1, 0, 0, x, 1, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+    chunks: [
+      { elementId, vertexStart: 0, vertexCount: 3, indexStart: 0, indexCount: 3, color: null },
+    ],
+  }
+}
 
 test('v2：一页两个 chunk 只建一个 mesh；faceIndex → elementId', () => {
   const { provider, modelMeshes, ownership } = createProvider()
@@ -686,4 +699,69 @@ test('多链接：provider id 可指定，setVisible 控制 group/拾取/包围�
   assert.equal(modelGroup().children.filter((child) => child.isMesh).length, 1)
   provider.dispose()
   assert.ok(scene !== null)
+})
+
+test('LRU/资源释放：setPages 身份对账删页，释放 geometry 并减少 mesh/draw call', () => {
+  const { provider, ownership, modelGroup } = createProvider()
+  const index = sampleIndex()
+  const first = singlePage('40', 0)
+  const second = singlePage('41', 2)
+  provider.setPages([first, second], index)
+  assert.equal(provider.stats().meshes, 2)
+  assert.equal(provider.stats().drawCalls, 2, '合并页架构一页一个 draw call')
+  const before = ownership.size
+
+  // 模拟 store 的 LRU：移除第二页，只保留第一页。
+  provider.setPages([first], index)
+  assert.equal(provider.stats().meshes, 1)
+  assert.equal(provider.stats().pages, 1)
+  assert.equal(provider.stats().drawCalls, 1)
+  assert.equal(modelGroup().children.filter((child) => child.isMesh).length, 1)
+  assert.ok(ownership.size < before, '被移除页的 geometry 已从 ownership 释放')
+  assert.deepEqual(provider.boxCandidates().map((item) => item.elementId), ['40'])
+})
+
+test('三角预算：超限降级为包围盒并如实报告；调高预算或删页后恢复完整几何', () => {
+  const { provider } = createProvider({ triangleBudget: 100 })
+  const index = sampleIndex()
+  provider.setPages([samplePage()], index)
+  assert.equal(provider.stats().sourceTriangles, 2)
+  assert.equal(provider.stats().degraded, false, '预算内不降级')
+
+  // 用更小预算验证降级：一页两个 chunk，每个 chunk 一个包围盒。
+  assert.equal(provider.setTriangleBudget(1), true)
+  const budgeted = provider.stats()
+  assert.equal(budgeted.degraded, true)
+  assert.equal(budgeted.budget, 1)
+  assert.equal(budgeted.sourceTriangles, 2)
+  assert.equal(budgeted.triangles, 24, '2 个 chunk × 12 三角形包围盒')
+  assert.equal(budgeted.meshes, 1, '降级不拆 mesh，仍是一页一个 draw call')
+  // 拾取仍按面号映射回构件；每个盒子 12 个面。
+  const [firstMesh] = provider.pickables()
+  assert.deepEqual(provider.resolve({ object: firstMesh, faceIndex: 0 }), { kind: 'element', id: '40' })
+  assert.deepEqual(provider.resolve({ object: firstMesh, faceIndex: 12 }), { kind: 'element', id: '41' })
+  // 包围盒 AABB 与源 chunk 一致（缩放到选择仍正确）。
+  assert.deepEqual(provider.elementBounds('41').min.toArray(), [2, 0, 0])
+  assert.deepEqual(provider.elementBounds('41').max.toArray(), [3, 1, 0])
+
+  // 调高预算：恢复完整三角形，且不伪造"仍然降级"。
+  assert.equal(provider.setTriangleBudget(100), true)
+  const recovered = provider.stats()
+  assert.equal(recovered.degraded, false)
+  assert.equal(recovered.triangles, 2)
+  assert.equal(recovered.sourceTriangles, 2)
+
+  // 两页合计 4 个三角形、预算 3 → 降级；删除一页后回到预算内自动恢复。
+  provider.setTriangleBudget(3)
+  const first = samplePage()
+  const second = samplePage()
+  provider.setPages([first, second], index)
+  assert.equal(provider.stats().degraded, true)
+  assert.equal(provider.stats().sourceTriangles, 4)
+  provider.setPages([first], index)
+  const afterRemoval = provider.stats()
+  assert.equal(afterRemoval.degraded, false, '删页后预算重新满足应恢复完整几何')
+  assert.equal(afterRemoval.triangles, 2)
+  assert.equal(afterRemoval.sourceTriangles, 2)
+  assert.equal(afterRemoval.meshes, 1)
 })

@@ -253,6 +253,19 @@ export interface IfcSession {
    */
   geometry(offset?: number, limit?: number): readonly IfcMeshChunk[]
   /**
+   * 按楼层过滤的**只读**几何分页（M2 大模型按楼层惰性拉取）。
+   *
+   * `storey` 是 `IfcElement.storeyId`；空字符串表示没有楼层归属的构件。
+   * `offset/limit` 落在过滤后的序列上，`cached` 是过滤后的已缓存 chunk 数。
+   * 可选实现：内存会话可以忽略（调用方扫描 `geometry()` 即可）；磁盘缓存
+   * 会话应只读取命中楼层的数据，避免为了过滤把整个 `.bin` 载入内存。
+   */
+  geometryByStorey?(
+    storey: string,
+    offset?: number,
+    limit?: number,
+  ): { readonly chunks: readonly IfcMeshChunk[]; readonly cached: number }
+  /**
    * 逐块流式三角化。
    *
    * 契约：
