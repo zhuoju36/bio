@@ -40,7 +40,7 @@ function isNonNegativeInteger(value) {
   return Number.isInteger(value) && value >= 0
 }
 
-function dot3(a, b) {
+export function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -52,15 +52,15 @@ function cross3(a, b) {
   ]
 }
 
-function sub3(a, b) {
+export function sub3(a, b) {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-function add3(a, b) {
+export function add3(a, b) {
   return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-function normalize3(v) {
+export function normalize3(v) {
   const len = Math.hypot(v[0], v[1], v[2])
   return len > 1e-12 && Number.isFinite(len) ? [v[0] / len, v[1] / len, v[2] / len] : null
 }
@@ -131,7 +131,7 @@ function faceNewellAreaVector(positions, face) {
   return [ax * 0.5, ay * 0.5, az * 0.5]
 }
 
-function faceNewellNormal(positions, face) {
+export function faceNewellNormal(positions, face) {
   return normalize3(faceNewellAreaVector(positions, face)) ?? [0, 0, 1]
 }
 
@@ -263,7 +263,7 @@ export function extractPolyMeshState(object) {
   return { positions, faces, faceCornerNormals: null }
 }
 
-function buildHalfEdgeMap(faces) {
+export function buildHalfEdgeMap(faces) {
   const edgeMap = new Map()
   const edgeKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`)
   const vertexFaces = new Map()
