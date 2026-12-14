@@ -35,7 +35,11 @@
  * | `arc` | 圆心 / 半径 / 起止角 | 法向只读（保存时原样保留） |
  * | `polyline` | 顶点 / 闭合 | ≥ 2 点，每行 `x, y, z` |
  * | `ellipse` | 中心 / 长半轴 / 短半轴 / 绕法向旋转 | 法向只读；起止角保留 |
- * | `nurbs-curve` / `polycurve` | **只读** | 显示 JSON + 提示去命令行创建/导入 |
+ * | `nurbs-curve` / `polycurve` | **只读参数表** | 由 `axes-curve-view.js` 折成摘要；不拖点、不改参数 |
+ *
+ * 只读视图的字段判据与截断口径在 `axes-curve-view.js`（纯函数、可单测）；本
+ * 文件只负责把描述对象渲染成 DOM。`describeCurve` 报错时退回只读 JSON +
+ * 解析原因，窗口不会因此打不开。
  *
  * 重建曲线时一律 `{ ...原曲线, 改动字段 }`：`parameterization` / `xAxis` /
  * `weights` 等本轮没有表单的字段不会被悄悄丢掉；没有改动的几何字段也**不会**
@@ -51,6 +55,11 @@
 
 import { t } from './i18n.js'
 import { serverMessageOf } from './axes-import-dialog.js'
+import {
+  AXES_CURVE_VIEW_LABELS,
+  describeCurve,
+  describeCurveSegment,
+} from './axes-curve-view.js'
 
 /** 平台对话框 id（同一时刻只开一个）。 */
 export const AXES_EDIT_DIALOG_ID = 'struct.axes.edit'
@@ -70,7 +79,7 @@ export const AXES_EDIT_KIND_LABELS = Object.freeze({
   polycurve: 'struct.axesEdit.kind.polycurve',
 })
 
-/** 本轮**不支持参数编辑**的曲线种类：只读 JSON，不伪造输入框。 */
+/** 本轮**不支持参数编辑**的曲线种类：只读参数表（坏数据退回 JSON），不伪造输入框。 */
 export const AXES_EDIT_READONLY_KINDS = Object.freeze(['nurbs-curve', 'polycurve'])
 
 /** 本轮支持参数编辑的曲线种类。 */
@@ -609,6 +618,91 @@ export const AXES_EDIT_STYLES = `
   white-space: pre-wrap;
   word-break: break-all;
 }
+.bio-axes-edit-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 0;
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.45 system-ui, sans-serif;
+}
+.bio-axes-edit-summary span { white-space: nowrap; }
+.bio-axes-edit-truncated {
+  margin: 0;
+  color: var(--bio-warn);
+  font: var(--bio-font-xs) / 1.45 system-ui, sans-serif;
+}
+.bio-axes-edit-table-wrap {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.bio-axes-edit-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.4 ui-monospace, monospace;
+}
+.bio-axes-edit-table th,
+.bio-axes-edit-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--bio-line);
+  text-align: right;
+  white-space: nowrap;
+}
+.bio-axes-edit-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bio-control-bg);
+  color: var(--bio-text-dim);
+  font-weight: 500;
+}
+.bio-axes-edit-table th:first-child,
+.bio-axes-edit-table td:first-child {
+  color: var(--bio-text-dim);
+  text-align: left;
+}
+.bio-axes-edit-table tr:last-child td { border-bottom: none; }
+.bio-axes-edit-segments {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bio-axes-edit-segment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.bio-axes-edit-segment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bio-space-2);
+  min-width: 0;
+}
+.bio-axes-edit-segment-label {
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.bio-axes-edit-segment-button {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+.bio-axes-edit-segment-button:hover { background: var(--bio-hover); }
 .bio-axes-edit [hidden] { display: none !important; }
 `
 
@@ -719,6 +813,8 @@ export function openAxesEditDialog(api, options = {}) {
     selectedId: null,
     controls: null,
     busy: false,
+    /** polycurve 已展开的段序号（切换轴线时清空）。 */
+    expandedSegments: new Set(),
   }
 
   const root = element(doc, 'div', 'bio-axes-edit')
@@ -804,6 +900,278 @@ export function openAxesEditDialog(api, options = {}) {
     return check
   }
 
+  /* ── 只读参数视图（NURBS / polycurve） ──────────────────────── */
+
+  /** 一行 `序号 | x | y | z | w` 的只读表；w 列始终存在（无权重显示 —）。 */
+  const appendControlPointTable = (host, described) => {
+    const wrap = element(doc, 'div', 'bio-axes-edit-table-wrap')
+    const table = doc.createElement('table')
+    table.className = 'bio-axes-edit-table'
+    table.dataset.role = 'curve-control-point-table'
+    const headRow = doc.createElement('tr')
+    for (const label of [
+      AXES_CURVE_VIEW_LABELS.tableIndex,
+      AXES_CURVE_VIEW_LABELS.tableX,
+      AXES_CURVE_VIEW_LABELS.tableY,
+      AXES_CURVE_VIEW_LABELS.tableZ,
+      AXES_CURVE_VIEW_LABELS.tableW,
+    ]) {
+      headRow.append(element(doc, 'th', undefined, label))
+    }
+    const thead = doc.createElement('thead')
+    thead.append(headRow)
+    const tbody = doc.createElement('tbody')
+    for (const [index, point] of described.controlPoints.entries()) {
+      const row = doc.createElement('tr')
+      row.dataset.role = 'curve-control-point-row'
+      row.dataset.pointIndex = String(index)
+      const cells = [
+        String(index + 1),
+        formatNumber(point.x),
+        formatNumber(point.y),
+        formatNumber(point.z),
+        point.w === undefined ? '—' : formatNumber(point.w),
+      ]
+      for (const text of cells) row.append(element(doc, 'td', undefined, text))
+      tbody.append(row)
+    }
+    table.append(thead, tbody)
+    wrap.append(table)
+    host.append(wrap)
+    return table
+  }
+
+  /** 截断说明（没有截断就不渲染）；role 供测试 / 真机验收定位。 */
+  const appendTruncationNote = (host, text, role) => {
+    if (typeof text !== 'string' || text === '') return
+    const note = element(doc, 'p', 'bio-axes-edit-truncated', text)
+    if (typeof role === 'string' && role !== '') note.dataset.role = role
+    host.append(note)
+  }
+
+  /** 只读文本块（节点 / 权重）：`pre` + 可选截断说明。 */
+  const appendReadonlyList = (host, labelText, role, text, truncatedText, truncatedRole) => {
+    const pre = element(doc, 'pre', 'bio-axes-edit-readonly', text)
+    pre.dataset.role = role
+    host.append(rowOf(doc, labelText, pre))
+    appendTruncationNote(host, truncatedText, truncatedRole)
+  }
+
+  /** 头部摘要：每项一个 span（`data-role` 供真机验收定位）。 */
+  const appendSummary = (host, entries) => {
+    const line = element(doc, 'p', 'bio-axes-edit-summary')
+    line.dataset.role = 'curve-summary'
+    for (const [role, text] of entries) {
+      const span = element(doc, 'span', undefined, text)
+      span.dataset.role = role
+      line.append(span)
+    }
+    host.append(line)
+  }
+
+  const renderNurbsView = (host, described) => {
+    appendSummary(host, [
+      ['curve-summary-degree', `${AXES_CURVE_VIEW_LABELS.degree} ${described.degree}`],
+      [
+        'curve-summary-points',
+        `${AXES_CURVE_VIEW_LABELS.controlPoint} ${described.controlPointCount}`,
+      ],
+      ['curve-summary-knots', `${AXES_CURVE_VIEW_LABELS.knot} ${described.knotCount}`],
+      [
+        'curve-summary-weights',
+        `${AXES_CURVE_VIEW_LABELS.weight} ${
+          described.hasWeights ? described.weightCount : AXES_CURVE_VIEW_LABELS.none
+        }`,
+      ],
+      [
+        'curve-summary-periodic',
+        `${AXES_CURVE_VIEW_LABELS.periodic} ${
+          described.periodic ? AXES_CURVE_VIEW_LABELS.yes : AXES_CURVE_VIEW_LABELS.no
+        }`,
+      ],
+      [
+        'curve-summary-closed',
+        `${AXES_CURVE_VIEW_LABELS.closed} ${
+          described.closed ? AXES_CURVE_VIEW_LABELS.yes : AXES_CURVE_VIEW_LABELS.no
+        }`,
+      ],
+    ])
+    appendControlPointTable(host, described)
+    appendTruncationNote(
+      host,
+      described.controlPointsTruncated
+        ? AXES_CURVE_VIEW_LABELS.pointsTruncated(
+            described.shownControlPointCount,
+            described.controlPointCount,
+          )
+        : '',
+      'curve-points-truncated',
+    )
+    appendReadonlyList(
+      host,
+      AXES_CURVE_VIEW_LABELS.knotsBlock,
+      'curve-knots',
+      described.knots.map((knot) => formatNumber(knot)).join(', '),
+      described.knotsTruncated
+        ? AXES_CURVE_VIEW_LABELS.knotsTruncated(described.shownKnotCount, described.knotCount)
+        : '',
+      'curve-knots-truncated',
+    )
+    appendReadonlyList(
+      host,
+      AXES_CURVE_VIEW_LABELS.weightsBlock,
+      'curve-weights',
+      described.hasWeights
+        ? described.weights.map((weight) => formatNumber(weight)).join(', ')
+        : AXES_CURVE_VIEW_LABELS.noWeights,
+      described.weightsTruncated === true
+        ? AXES_CURVE_VIEW_LABELS.weightsTruncated(
+            described.shownWeightCount,
+            described.weightCount,
+          )
+        : '',
+      'curve-weights-truncated',
+    )
+  }
+
+  /** 复合曲线：段列表；展开时现算该段详情（不缓存、不写文档）。 */
+  const renderPolycurveSegments = (host, curve, described) => {
+    host.replaceChildren()
+    for (const segment of described.segments) {
+      const card = element(doc, 'div', 'bio-axes-edit-segment')
+      card.dataset.role = 'polycurve-segment'
+      card.dataset.segmentIndex = String(segment.index)
+      const head = element(doc, 'div', 'bio-axes-edit-segment-head')
+      const parts = [
+        AXES_CURVE_VIEW_LABELS.segment(segment.index),
+        axisKindLabel(segment.kind),
+      ]
+      if (segment.degree !== null) {
+        parts.push(`${AXES_CURVE_VIEW_LABELS.degree} ${segment.degree}`)
+      }
+      if (segment.controlPointCount !== null) {
+        parts.push(`${AXES_CURVE_VIEW_LABELS.controlPoint} ${segment.controlPointCount}`)
+      }
+      if (Array.isArray(segment.domain)) {
+        parts.push(
+          `域 [${formatNumber(segment.domain[0])}, ${formatNumber(segment.domain[1])}]`,
+        )
+      }
+      const summary = element(doc, 'span', 'bio-axes-edit-segment-label', parts.join(' · '))
+      summary.dataset.role = 'polycurve-segment-summary'
+
+      const expanded = state.expandedSegments.has(segment.index)
+      const button = element(
+        doc,
+        'button',
+        'bio-axes-edit-segment-button',
+        expanded ? AXES_CURVE_VIEW_LABELS.collapse : AXES_CURVE_VIEW_LABELS.expand,
+      )
+      button.type = 'button'
+      button.dataset.role = 'polycurve-segment-expand'
+      button.dataset.segmentIndex = String(segment.index)
+      button.addEventListener('click', () => {
+        if (state.expandedSegments.has(segment.index)) {
+          state.expandedSegments.delete(segment.index)
+        } else {
+          state.expandedSegments.add(segment.index)
+        }
+        renderPolycurveSegments(host, curve, described)
+      })
+      head.append(summary, button)
+
+      const detail = element(doc, 'div', 'bio-axes-edit-segment-detail')
+      detail.dataset.role = 'polycurve-segment-detail'
+      detail.hidden = !expanded
+      if (expanded) {
+        const segmentView = describeCurveSegment(curve, segment.index)
+        if (segmentView.error !== undefined) {
+          detail.append(
+            element(
+              doc,
+              'p',
+              'bio-axes-edit-hint',
+              AXES_CURVE_VIEW_LABELS.segmentError(segmentView.error),
+            ),
+          )
+        } else if (segmentView.kind === 'nurbs-curve') {
+          appendControlPointTable(detail, segmentView)
+          appendTruncationNote(
+            detail,
+            segmentView.controlPointsTruncated
+              ? AXES_CURVE_VIEW_LABELS.pointsTruncated(
+                  segmentView.shownControlPointCount,
+                  segmentView.controlPointCount,
+                )
+              : '',
+            'curve-segment-points-truncated',
+          )
+        } else {
+          detail.append(
+            element(doc, 'p', 'bio-axes-edit-hint', AXES_CURVE_VIEW_LABELS.segmentNoTable),
+          )
+        }
+      }
+      card.append(head, detail)
+      host.append(card)
+    }
+  }
+
+  const renderPolycurveView = (host, curve, described) => {
+    appendSummary(host, [
+      [
+        'curve-summary-segments',
+        `${AXES_CURVE_VIEW_LABELS.segmentCount} ${described.segmentCount}`,
+      ],
+      [
+        'curve-summary-continuity',
+        `${AXES_CURVE_VIEW_LABELS.continuity} ${described.continuity ?? '—'}`,
+      ],
+      [
+        'curve-summary-closed',
+        `${AXES_CURVE_VIEW_LABELS.closed} ${
+          described.closed ? AXES_CURVE_VIEW_LABELS.yes : AXES_CURVE_VIEW_LABELS.no
+        }`,
+      ],
+    ])
+    const segmentsHost = element(doc, 'div', 'bio-axes-edit-segments')
+    segmentsHost.dataset.role = 'polycurve-segments'
+    host.append(segmentsHost)
+    renderPolycurveSegments(segmentsHost, curve, described)
+  }
+
+  /** 描述失败 / 未知 kind：退回旧的只读 JSON（窗口仍可用）。 */
+  const renderReadonlyFallback = (initial, error) => {
+    form.append(element(doc, 'p', 'bio-axes-edit-hint', t('struct.axesEdit.readonlyHint')))
+    if (typeof error === 'string' && error !== '') {
+      const reason = element(
+        doc,
+        'p',
+        'bio-axes-edit-hint',
+        AXES_CURVE_VIEW_LABELS.describeFailed(error),
+      )
+      reason.dataset.role = 'curve-describe-error'
+      form.append(reason)
+    }
+    const pre = element(doc, 'pre', 'bio-axes-edit-readonly', initial.json ?? '')
+    pre.dataset.role = 'axis-readonly-json'
+    form.append(rowOf(doc, t('struct.axesEdit.readonlyJson'), pre))
+  }
+
+  /** NURBS / polycurve：只读参数表；名称 / 可见性仍是上面的可编辑控件。 */
+  const renderReadonlyCurve = (axis, initial) => {
+    const described = describeCurve(axis.curve)
+    if (described.error !== undefined) {
+      renderReadonlyFallback(initial, described.error)
+      return
+    }
+    const hint = element(doc, 'p', 'bio-axes-edit-hint', AXES_CURVE_VIEW_LABELS.readonlyHint)
+    hint.dataset.role = 'curve-readonly-hint'
+    form.append(hint)
+    if (described.kind === 'nurbs-curve') renderNurbsView(form, described)
+    else renderPolycurveView(form, axis.curve, described)
+  }
+
   const renderForm = () => {
     form.replaceChildren()
     state.controls = null
@@ -828,13 +1196,10 @@ export function openAxesEditDialog(api, options = {}) {
     form.append(visibleLabel)
 
     const kind = initial.kind
-    if (isReadonlyKind(kind) || !AXES_EDIT_EDITABLE_KINDS.includes(kind)) {
-      form.append(
-        element(doc, 'p', 'bio-axes-edit-hint', t('struct.axesEdit.readonlyHint')),
-      )
-      const pre = element(doc, 'pre', 'bio-axes-edit-readonly', initial.json ?? '')
-      pre.dataset.role = 'axis-readonly-json'
-      form.append(rowOf(doc, t('struct.axesEdit.readonlyJson'), pre))
+    if (isReadonlyKind(kind)) {
+      renderReadonlyCurve(axis, initial)
+    } else if (!AXES_EDIT_EDITABLE_KINDS.includes(kind)) {
+      renderReadonlyFallback(initial, undefined)
     } else if (kind === 'line') {
       controls.start = addInput(t('struct.axesEdit.start'), 'axis-start', initial.start)
       controls.end = addInput(t('struct.axesEdit.end'), 'axis-end', initial.end)
@@ -933,6 +1298,7 @@ export function openAxesEditDialog(api, options = {}) {
 
   const selectAxis = (id) => {
     state.selectedId = id
+    state.expandedSegments.clear()
     renderList()
     renderForm()
   }
