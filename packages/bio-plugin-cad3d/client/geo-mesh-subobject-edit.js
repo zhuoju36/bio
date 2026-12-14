@@ -18,6 +18,7 @@ import {
   isArchDocument,
 } from './geo-model.js'
 import { buildMeshTopology } from './geo-mesh-topology.js'
+import { polyMeshDeletePatch } from './geo-mesh-poly-edit.js'
 import {
   MESH_EDGE_SUB_SELECTION,
   MESH_FACE_SUB_SELECTION,
@@ -67,6 +68,10 @@ function triangleUsesEdge(indices, triangleIndex, vertexA, vertexB) {
 export function meshDeletionPatchForObject(object, selections) {
   if (object === null || typeof object !== 'object' || object.kind !== 'mesh') {
     return fail('子对象删除只支持网格对象。')
+  }
+  // ADR-0069 M2：含 poly/quad 面表的网格按整张多边形面删除并重建 poly + triCacheHash。
+  if (object.poly !== undefined || object.quad !== undefined) {
+    return polyMeshDeletePatch(object, selections)
   }
   const geometry = decodeMeshGeometry(object)
   if (geometry === null) {

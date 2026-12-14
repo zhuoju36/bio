@@ -54,6 +54,17 @@ function decodeUint32LELocal(bytes) {
   return out
 }
 
+function decodeFloat32LELocal(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength % 4 !== 0) return null
+  const count = bytes.byteLength / 4
+  const out = new Float32Array(count)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let index = 0; index < count; index += 1) {
+    out[index] = view.getFloat32(index * 4, true)
+  }
+  return out
+}
+
 function toUint32Array(value) {
   if (value instanceof Uint32Array) return value
   if (Array.isArray(value) || ArrayBuffer.isView(value)) {
@@ -113,6 +124,17 @@ export function decodeMeshPolyTopology(def) {
     else nGonCount += 1
   }
 
+  let cornerNormals = null
+  if (raw.cornerNormals instanceof Float32Array) {
+    if (raw.cornerNormals.length !== faceVertices.length * 3) return null
+    cornerNormals = raw.cornerNormals
+  } else if (typeof raw.cornerNormalsBase64 === 'string') {
+    const cnBytes = decodeBase64BytesLocal(raw.cornerNormalsBase64)
+    const decoded = cnBytes === undefined ? null : decodeFloat32LELocal(cnBytes)
+    if (decoded === null || decoded.length !== faceVertices.length * 3) return null
+    cornerNormals = decoded
+  }
+
   return {
     faceOffsets,
     faceVertices,
@@ -120,10 +142,45 @@ export function decodeMeshPolyTopology(def) {
     triangleFaceCount,
     quadCount,
     nGonCount,
+    ...(cornerNormals === null ? {} : { cornerNormals }),
   }
 }
 
-/** 无向顶点对稳定字符串键。 */
+/** 存在 `cornerNormals` 时按面角展开渲染顶点/法向缓冲以显示折痕硬边（保持拓扑索引不撕裂）。 */
+export function expandPolyRenderBuffers(positions, indices, poly, polyData) {
+  const cornerNormals = poly?.cornerNormals
+  if (!(cornerNormals instanceof Float32Array) || !isRecord(polyData)) return null
+  const triCount = Math.floor(indices.length / 3)
+  const outPos = new Float32Array(triCount * 9)
+  const outNorm = new Float32Array(triCount * 9)
+  const outIdx = new Uint32Array(triCount * 3)
+
+  for (let tri = 0; tri < triCount; tri += 1) {
+    const fIdx = polyData.faceOfTriangle[tri]
+    const start = poly.faceOffsets[fIdx]
+    const end = poly.faceOffsets[fIdx + 1]
+    const faceVerts = poly.faceVertices
+    for (let cornerIdx = 0; cornerIdx < 3; cornerIdx += 1) {
+      const v = indices[tri * 3 + cornerIdx]
+      let cnOffset = start
+      for (let k = start; k < end; k += 1) {
+        if (faceVerts[k] === v) {
+          cnOffset = k
+          break
+        }
+      }
+      const outVert = tri * 3 + cornerIdx
+      outIdx[outVert] = outVert
+      outPos[outVert * 3] = positions[v * 3]
+      outPos[outVert * 3 + 1] = positions[v * 3 + 1]
+      outPos[outVert * 3 + 2] = positions[v * 3 + 2]
+      outNorm[outVert * 3] = cornerNormals[cnOffset * 3]
+      outNorm[outVert * 3 + 1] = cornerNormals[cnOffset * 3 + 1]
+      outNorm[outVert * 3 + 2] = cornerNormals[cnOffset * 3 + 2]
+    }
+  }
+  return { positions: outPos, normals: outNorm, indices: outIdx }
+}
 export function undirectedEdgeKey(a, b) {
   return a < b ? `${a}:${b}` : `${b}:${a}`
 }

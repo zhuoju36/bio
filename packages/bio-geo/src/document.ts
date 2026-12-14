@@ -889,6 +889,9 @@ function cloneGeoObjectCoreInner(object: GeoObjectDef): GeoObjectDef {
           quadCount: object.poly.quadCount,
           nGonCount: object.poly.nGonCount,
           ...(object.poly.triCacheHash === undefined ? {} : { triCacheHash: object.poly.triCacheHash }),
+          ...(object.poly.cornerNormalsBase64 === undefined
+            ? {}
+            : { cornerNormalsBase64: object.poly.cornerNormalsBase64 }),
         }
       }
       if (object.quad !== undefined) {

@@ -2597,6 +2597,9 @@ function transformBlockObjectGeometry(
           quadCount: object.poly.quadCount,
           nGonCount: object.poly.nGonCount,
           ...(object.poly.triCacheHash === undefined ? {} : { triCacheHash: object.poly.triCacheHash }),
+          ...(object.poly.cornerNormalsBase64 === undefined
+            ? {}
+            : { cornerNormalsBase64: object.poly.cornerNormalsBase64 }),
         }
       }
       if (object.quad !== undefined) {
@@ -3030,6 +3033,7 @@ export function encodeMeshPoly(
   faceOffsets: Uint32Array,
   faceVertices: Uint32Array,
   indices?: Uint32Array,
+  cornerNormals?: Float32Array,
 ): GeoMeshPolyDef {
   let quadCount = 0
   let nGonCount = 0
@@ -3047,15 +3051,28 @@ export function encodeMeshPoly(
     faceCount,
     quadCount,
     nGonCount,
+    ...(indices === undefined ? {} : { triCacheHash: computeTriCacheHash(indices) }),
+    ...(cornerNormals === undefined
+      ? {}
+      : { cornerNormalsBase64: encodeBase64(encodeFloat32LE(cornerNormals)) }),
   }
-  return indices === undefined ? poly : { ...poly, triCacheHash: computeTriCacheHash(indices) }
+  return poly
 }
 
 /** 读取 `poly` 面表；若只有旧版 `quad` 元数据则返回兼容解码结果。 */
 export function decodeMeshPoly(def: GeoMeshDef): GeoMeshPolyInput | undefined {
   const source = def.poly ?? def.quad
   if (source === undefined) return undefined
-  return decodeMeshQuadBase64(source.faceOffsetsBase64, source.faceVerticesBase64)
+  const base = decodeMeshQuadBase64(source.faceOffsetsBase64, source.faceVerticesBase64)
+  if (base === undefined) return undefined
+  if (def.poly?.cornerNormalsBase64 !== undefined) {
+    const cnBytes = decodeBase64(def.poly.cornerNormalsBase64)
+    if (cnBytes === undefined || cnBytes.byteLength % 12 !== 0) return undefined
+    const cornerNormals = decodeFloat32LE(cnBytes)
+    if (cornerNormals.length !== base.faceVertices.length * 3) return undefined
+    return { ...base, cornerNormals }
+  }
+  return base
 }
 
 /** 将旧版 `quad` 自动迁移为 schema v2 `poly`（保留相同字节布局并补 `nGonCount` 与 `triCacheHash`）。 */
