@@ -639,10 +639,14 @@ export function describeOperation(
     case '/api/struct/import-dxf':
       // 预览不写文档、也不会记账；这里主要是让"应用"这一步在撤销栈里可读。
       return action === 'apply' ? '导入 DXF' : '预览 DXF 导入'
-    // ADR-0070 M1：轴线。批量追加在 store 事务里合成一条撤销步，标签写清条数；
-    // PATCH / DELETE 走路径 id（default 分支）。
+    // ADR-0070 M1：轴线。批量追加 / 批量修改 / 批量删除都在 store 事务里合成
+    // 一条撤销步，标签写清条数；PATCH / DELETE 单条走路径 id（default 分支）。
     case '/api/struct/axes': {
       const axes = Array.isArray(record?.['axes']) ? record['axes'] : []
+      const ids = Array.isArray(record?.['ids']) ? record['ids'] : []
+      const updates = Array.isArray(record?.['updates']) ? record['updates'] : []
+      if (ids.length > 0) return `删除 ${ids.length} 条轴线`
+      if (updates.length > 0) return `修改 ${updates.length} 条轴线`
       return axes.length === 0 ? '新建轴线' : `新建 ${axes.length} 条轴线`
     }
     default: {

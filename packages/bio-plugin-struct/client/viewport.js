@@ -149,6 +149,7 @@ import {
   toggleDrawMode,
 } from './draw.js'
 import {
+  AXIS_ARC_VARIANTS,
   AXIS_DRAW_MODES,
   addAxisPoint,
   axisDrawPreview,
@@ -159,6 +160,7 @@ import {
   createAxisDrawState,
   failAxisDraw,
   finishAxisDraw,
+  isThreePointArc,
   moveAxisCursor,
   resolveAxisCommandId,
   undoAxisPoint,
@@ -578,12 +580,13 @@ export const viewportCommands = {
    *
    * @param {string} commandId
    * @param {{onCommit?: Function, onCancel?: Function, onClose?: Function}} [callbacks]
+   * @param {{variant?: 'center-radius'|'three-point'}} [options]
    * @returns {{started: boolean, message: string, mode?: string, commandId?: string}}
    *   未挂载视口 / 没有文档时 `started:false` 且 message 是可操作原因。
    */
-  beginAxisCommand(commandId, callbacks) {
+  beginAxisCommand(commandId, callbacks, options) {
     return (
-      activeViewportCommands?.beginAxisCommand?.(commandId, callbacks) ?? {
+      activeViewportCommands?.beginAxisCommand?.(commandId, callbacks, options) ?? {
         started: false,
         message: t('struct.viewport.not-mounted'),
       }
@@ -597,6 +600,7 @@ export const viewportCommands = {
         commandId: null,
         mode: null,
         stage: 'idle',
+        variant: null,
         points: [],
         cursor: null,
         closed: false,
@@ -635,6 +639,20 @@ export const viewportCommands = {
   /** 闭合多段线（`闭合` 选项）。 */
   axisDrawClose() {
     return activeViewportCommands?.axisDrawClose?.() ?? { ok: false }
+  },
+  /** 在圆弧命令里切换三点弧 / 四步变体（只在落第一个点之前有效）。 */
+  axisDrawSetVariant(variant) {
+    return activeViewportCommands?.axisDrawSetVariant?.(variant) ?? {
+      ok: false,
+      message: t('struct.viewport.not-mounted'),
+    }
+  },
+  /**
+   * 当前指针在活动工作平面上的世界点（只读）；变换命令的「直接距离」用它
+   * 确定方向。指针不在画布上 / 视线与平面平行时返回 `null`。
+   */
+  pointerPoint() {
+    return activeViewportCommands?.pointerPoint?.() ?? null
   },
   /**
    * 面显示 / 变形填充面的只读诊断快照（P157 真机验收用）。
@@ -8659,23 +8677,42 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ],
         }
       }
-      const label = {
-        center: '指定圆心',
-        radius: '指定半径（点圆周上一点）',
-        'start-angle': '指定起始角（点方向位置）',
-        'end-angle': '指定终止角（点方向位置）',
-      }[step?.key] ?? '指定下一点'
-      return {
-        message: `AXA 圆弧轴线：${label}`,
-        hint: AXIS_PROMPT_HINT,
-        options: [
-          {
-            label: '放弃',
-            onSelect: () => {
-              axisDrawUndoPoint()
-            },
+      const threePoint = isThreePointArc(state)
+      const label = (
+        threePoint
+          ? {
+              start: '指定起点',
+              second: '指定弧上一点',
+              end: '指定终点（三点确定外接圆）',
+            }
+          : {
+              center: '指定圆心',
+              radius: '指定半径（点圆周上一点）',
+              'start-angle': '指定起始角（点方向位置）',
+              'end-angle': '指定终止角（点方向位置）',
+            }
+      )[step?.key] ?? '指定下一点'
+      const options = []
+      // 三点弧是四步圆弧之外的另一种**输入方式**：只在落第一个点之前提供，
+      // 已收点后切换会悄悄丢掉用户已经点的位置。
+      if (!threePoint && points.length === 0) {
+        options.push({
+          label: '三点弧',
+          onSelect: () => {
+            axisDrawSetVariant('three-point')
           },
-        ],
+        })
+      }
+      options.push({
+        label: '放弃',
+        onSelect: () => {
+          axisDrawUndoPoint()
+        },
+      })
+      return {
+        message: `AXA ${threePoint ? '三点弧' : '圆弧'}轴线：${label}`,
+        hint: AXIS_PROMPT_HINT,
+        options,
       }
     }
 
@@ -8838,6 +8875,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return rayHitOnPlane(ndc, scenePlaneOf(activeWorkplane()))
     }
 
+    /**
+     * 当前指针在活动工作平面上的世界点（只读）。
+     *
+     * 给变换命令的**直接距离**输入用：用户先把鼠标指向方向，再输入纯数字，
+     * 与轴线绘制的 `inputContext` 同一口径。指针不在画布上时返回 `null`。
+     */
+    const pointerWorldPoint = () => {
+      if (lastPointer === null) return null
+      const point = rayHitOnPlane(lastPointer, scenePlaneOf(activeWorkplane()))
+      return point === undefined ? null : point
+    }
+
     /** 客户端坐标（画布内 CSS px）→ 活动工作平面上的世界点。 */
     const axisPointAtCanvas = (x, y) => {
       const rect = canvas.getBoundingClientRect()
@@ -8853,7 +8902,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @param {{onCommit?: Function, onCancel?: Function, onClose?: Function}} callbacks
      * @returns {{started: boolean, message: string, mode?: string, commandId?: string}}
      */
-    const beginAxisCommand = (commandId, callbacks) => {
+    const beginAxisCommand = (commandId, callbacks, options = {}) => {
       if (store.document === null) {
         return { started: false, message: t('struct.viewport.no-document') }
       }
@@ -8869,7 +8918,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         endAxisSession('replaced')
       }
       const resolved = resolveAxisCommandId(commandId) ?? commandId
-      const state = beginAxisDraw({ kind: resolved })
+      const variant =
+        options !== null && typeof options === 'object' ? options.variant : undefined
+      const state = beginAxisDraw({
+        kind: resolved,
+        ...(variant === undefined ? {} : { variant }),
+      })
       if (state.mode === null) {
         return { started: false, message: state.error ?? '未知的轴线绘制类型' }
       }
@@ -9041,6 +9095,44 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 在圆弧命令里切换输入方式（`圆心/半径/起止角` ↔ `三点弧`）。
+     *
+     * 只允许在**落第一个点之前**切换：已经点了圆心/起点再换方式，要么丢点、
+     * 要么把点当成另一种语义（同一个像素变成半径点），两种都会让用户困惑。
+     * 切换用 `beginAxisDraw` 重建空闲态，命令 id 与 callbacks 都保留。
+     */
+    const axisDrawSetVariant = (variant) => {
+      if (axisDrawState.mode !== AXIS_DRAW_MODES.arc) {
+        return { ok: false, message: '当前不是圆弧轴线命令' }
+      }
+      if (
+        variant !== AXIS_ARC_VARIANTS.threePoint &&
+        variant !== AXIS_ARC_VARIANTS.centerRadius
+      ) {
+        return { ok: false, message: `未知的圆弧输入方式：${String(variant ?? '')}` }
+      }
+      if (axisDrawState.variant === variant) {
+        return { ok: true, message: '输入方式未变' }
+      }
+      const points = Array.isArray(axisDrawState.points) ? axisDrawState.points : []
+      if (points.length > 0) {
+        return {
+          ok: false,
+          message: '已经落点，不能再切换圆弧输入方式；请按 Esc 取消后重新输入 AXA',
+        }
+      }
+      const next = beginAxisDraw({ kind: axisCommandId ?? 'AXA', variant })
+      applyAxisState(next)
+      return {
+        ok: true,
+        message:
+          variant === AXIS_ARC_VARIANTS.threePoint
+            ? '已切换为三点弧：依次指定起点、弧上一点、终点'
+            : '已切换为圆心/半径/起止角四步',
+      }
+    }
+
+    /**
      * 只读诊断快照（`window.__structAxisDraw`，M2 真机验收用）。
      *
      * 与 `__structAxes()` 一样只读：验收要证明"点在状态机里真的累积了、
@@ -9062,6 +9154,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         commandId: axisCommandId,
         mode: state.mode,
         stage: state.stage,
+        variant: state.variant ?? null,
         points,
         cursor,
         closed: state.closed === true,
@@ -11039,6 +11132,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       axisDrawCancel: () => axisDrawCancel(),
       axisDrawUndoPoint: () => axisDrawUndoPoint(),
       axisDrawClose: () => axisDrawClose(),
+      axisDrawSetVariant: (variant) => axisDrawSetVariant(variant),
+      pointerPoint: () => pointerWorldPoint(),
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
       viewportDiagnostics: viewportDiagnosticsSnapshot,
       selectionDiagnostics: selectionDiagnosticsSnapshot,

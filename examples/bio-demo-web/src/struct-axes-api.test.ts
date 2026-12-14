@@ -29,6 +29,8 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   AXIS_SAMPLE_POINT_LIMIT,
   axesAppendRequest,
+  axesBatchRemoveRequest,
+  axesBatchUpdateRequest,
   axesGeometryOf,
   axesListRequest,
   axesRemoveRequest,
@@ -395,4 +397,178 @@ test('axesGeometry：闭合折线首尾去重 + closed=true；visible=false 原�
   const circle = sampleAxisGeometry({ id: 9, curve: fullCircle })
   assert.equal(circle?.closed, true)
   assert.equal(circle?.points.length, AXIS_SAMPLE_POINT_LIMIT - 1, '首尾重合时去掉重复末点')
+})
+
+/* ─────────────────── 批量删除（一条 undo，全有或全无） ─────────────────── */
+
+test('DELETE axes：批量删 2 条 = 一条 undo；一次撤销全部恢复', () => {
+  const { service, store } = createHarness({ axes: [], nextAxisId: 1 })
+  axesAppendRequest(service, {
+    axes: [
+      { name: 'A1', curve: LINE },
+      { name: 'A2', curve: ARC },
+      { name: 'A3', curve: NURBS },
+    ],
+  })
+  assert.equal(store.commands.size, 1, '追加一条撤销步')
+
+  const removed = axesBatchRemoveRequest(service, { ids: [1, 3] })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  if (!removed.ok) return
+  assert.deepEqual(removed.removedIds, [1, 3])
+  assert.equal(removed.remaining, 1)
+  assert.equal(removed.nextAxisId, 4, '删除不回退水位线')
+  assert.deepEqual(store.axes().map((axis) => axis.id), [2])
+  assert.equal(store.commands.size, 2, '批量删除 = 一条撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(
+    store.axes().map((axis) => axis.id),
+    [1, 2, 3],
+    '一次 undo 恢复整批',
+  )
+  assert.equal(store.documentV8().nextAxisId, 4, '水位线随同一条命令恢复')
+  assert.equal(store.commands.size, 1)
+})
+
+test('DELETE axes：任一 id 缺失 → 404 axis-not-found，且一条都没删', () => {
+  const { service, store } = createHarness({ axes: [], nextAxisId: 1 })
+  axesAppendRequest(service, { axes: [{ curve: LINE }, { curve: ARC }] })
+  const before = JSON.stringify(store.axes())
+
+  const missing = axesBatchRemoveRequest(service, { ids: [1, 99] })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.status, 404)
+    assert.equal(missing.issues[0]?.code, 'axis-not-found')
+  }
+  assert.equal(JSON.stringify(store.axes()), before, '零写入')
+  assert.equal(store.commands.size, 1, '失败不占撤销步')
+})
+
+test('DELETE axes：空 / 非正整数 / 重复 id → 400', () => {
+  const { service, store } = createHarness({ axes: [], nextAxisId: 1 })
+  axesAppendRequest(service, { axes: [{ curve: LINE }, { curve: ARC }] })
+  for (const ids of [[], [1, 0], [1, 1.5], [1, 1]]) {
+    const result = axesBatchRemoveRequest(service, { ids })
+    assert.equal(result.ok, false, JSON.stringify(ids))
+    if (!result.ok) {
+      assert.equal(result.status, undefined, '形状问题走 400')
+      assert.ok(['axes-invalid', 'axis-id-invalid'].includes(result.issues[0]?.code ?? ''))
+    }
+  }
+  assert.equal(store.axes().length, 2)
+  assert.equal(store.commands.size, 1)
+})
+
+/* ─────────────────── 批量修改（一条 undo，全有或全无） ─────────────────── */
+
+test('PATCH axes：批量改 2 条曲线 = 一条 undo；一次撤销全部恢复', () => {
+  const { service, store } = createHarness({ axes: [], nextAxisId: 1 })
+  axesAppendRequest(service, { axes: [{ curve: LINE }, { curve: ARC }] })
+
+  const rotated: StructAxis['curve'] = {
+    kind: 'line',
+    start: [0, 0, 0],
+    end: [0, 6, 0],
+  }
+  const patched = axesBatchUpdateRequest(service, {
+    updates: [
+      { id: 1, patch: { curve: rotated, name: 'A1-改' } },
+      { id: 2, patch: { curve: NURBS, visible: false } },
+    ],
+  })
+  assert.equal(patched.ok, true, JSON.stringify(patched))
+  if (!patched.ok) return
+  assert.deepEqual(patched.axes.map((axis) => axis.id), [1, 2], '按请求顺序返回')
+  assert.equal(patched.axes[0]?.name, 'A1-改')
+  assert.equal(patched.axes[0]?.curve.kind, 'line')
+  assert.equal(patched.axes[1]?.curve.kind, 'nurbs-curve')
+  assert.equal(patched.axes[1]?.visible, false)
+  assert.equal(store.commands.size, 2, '批量修改 = 一条撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.getAxis(1)?.curve.kind, 'line')
+  assert.deepEqual(store.getAxis(1)?.curve, LINE, '曲线逐字段回退')
+  assert.equal(store.getAxis(1)?.name, undefined)
+  assert.equal(store.getAxis(2)?.curve.kind, 'arc')
+  assert.equal(store.getAxis(2)?.visible, undefined)
+})
+
+test('PATCH axes：坏曲线 → 422 且零写入、不占撤销步', () => {
+  const { service, store } = createHarness({ axes: [], nextAxisId: 1 })
+  axesAppendRequest(service, { axes: [{ curve: LINE }, { curve: ARC }] })
+  const before = JSON.stringify(store.axes())
+
+  const bad = axesBatchUpdateRequest(service, {
+    updates: [
+      { id: 1, patch: { curve: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] } } },
+      {
+        id: 2,
+        patch: {
+          curve: { kind: 'arc', center: [0, 0, 0], normal: [0, 0, 0], radius: 3, startAngle: 0, endAngle: 1 },
+        },
+      },
+    ],
+  })
+  assert.equal(bad.ok, false)
+  if (!bad.ok) {
+    assert.equal(bad.status, 422)
+    assert.equal(bad.issues[0]?.code, 'axis-curve-invalid')
+  }
+  assert.equal(JSON.stringify(store.axes()), before, '零写入（第一条合法也不写）')
+  assert.equal(store.commands.size, 1, '失败不占撤销步')
+})
+
+test('PATCH axes：空 updates / 重复 id / 空 patch → 400；未知字段 → 422；缺 id → 404', () => {
+  const { service } = createHarness({ axes: [], nextAxisId: 1 })
+  axesAppendRequest(service, { axes: [{ curve: LINE }, { curve: ARC }] })
+
+  for (const payload of [{}, { updates: [] }, { updates: 'x' }]) {
+    const result = axesBatchUpdateRequest(service, payload)
+    assert.equal(result.ok, false, JSON.stringify(payload))
+    if (!result.ok) {
+      assert.equal(result.status, undefined)
+      assert.equal(result.issues[0]?.code, 'axes-updates-invalid')
+    }
+  }
+
+  const duplicate = axesBatchUpdateRequest(service, {
+    updates: [
+      { id: 1, patch: { visible: true } },
+      { id: 1, patch: { visible: false } },
+    ],
+  })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) {
+    assert.equal(duplicate.status, undefined)
+    assert.equal(duplicate.issues[0]?.code, 'axis-id-invalid')
+  }
+
+  const emptyPatch = axesBatchUpdateRequest(service, {
+    updates: [{ id: 1, patch: {} }],
+  })
+  assert.equal(emptyPatch.ok, false)
+  if (!emptyPatch.ok) {
+    assert.equal(emptyPatch.status, undefined)
+    assert.equal(emptyPatch.issues[0]?.code, 'axis-patch-empty')
+  }
+
+  const unknownField = axesBatchUpdateRequest(service, {
+    updates: [{ id: 1, patch: { colour: 'red' } }],
+  })
+  assert.equal(unknownField.ok, false)
+  if (!unknownField.ok) {
+    assert.equal(unknownField.status, 422)
+    assert.equal(unknownField.issues[0]?.code, 'axis-patch-unknown-field')
+  }
+
+  const missing = axesBatchUpdateRequest(service, {
+    updates: [{ id: 99, patch: { visible: true } }],
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.status, 404)
+    assert.equal(missing.issues[0]?.code, 'axis-not-found')
+  }
 })

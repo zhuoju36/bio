@@ -161,6 +161,16 @@ interface ProjectDocumentV8 {
 
 ---
 
+## 实施记录（轴网命令增强批次）
+
+- **批量写入（一条 undo，全有或全无）**：新增集合端点 `DELETE /api/struct/axes {ids}` 与 `PATCH /api/struct/axes {updates}`；形状坏（空数组 / 重复 id / 空 patch）400，任一目标缺失 404 `axis-not-found` 且零写入，任一曲线坏 422 且零写入；成功在一个 `store.transaction` 里完成，HTTP 撤销栈也只占一步。单条 `PATCH/DELETE /api/struct/axes/:id` 行为不变。`AXD` 多选与「全部」改走一次批量 DELETE。
+- **`AXA` 三点弧**：`axis-draw.js` 增加 `variant: 'three-point'`（起点 → 弧上一点 → 终点）；`threePointArcCurve` 求外接圆并选择能经过第二点的起止角方向；三点共线 / 重合 / Z 不同当场拒绝且不写坏轴。命令默认仍是四步，绘制态输入 `3P` / `三点弧` 或点提示条「三点弧」在落第一个点之前切换。
+- **变换命令**：新增纯函数 `axes-transform.js`（`translateCurve` / `rotateCurve` / `mirrorCurve`，支持 line / polyline / arc / ellipse / nurbs-curve / polycurve；NURBS 只动控制点，polycurve 保留 `segmentDomains`）。`AXMOVE` / `AXROTATE` / `AXMIRROR` 先读选中轴线，再**一次**批量 PATCH 写回（一条 undo）；Ribbon「轴网」组新增 order 27–29 三个小按钮。镜像口径：世界 XY 平面内过两点的直线、**Z 保持**；conic 取 `normal' = -reflect(normal)`、`xAxis' = reflect(xAxis)`、角度区间不变，从而保持右手帧且镜像两次逐字段回到原值。
+- **真机**：`docs/ui-mockups/real/axes-transform-acceptance.mjs`（自起 5943）35/35 `ALL_OK`、0 pageerror；覆盖 M1 点选/Shift 选中两条、移动/旋转/镜像各一次批量 PATCH + 一次 undo 全回退、`AXA 3P` 三点弧过第二点（距离 0）、`AXD` 多选一次批量 DELETE + 一次 undo 恢复。
+- **已知限制**：① 变换命令的选择集来自 M1 的选中轴线，没有选择时不猜目标；② 变换会话只收坐标文本（绝对 / 相对 / 极坐标 / 鼠标方向 + 直接距离），不接受画布点选落点；③ 镜像线取世界 XY 平面内的两点、Z 保持（不是任意三维平面）；④ 圆弧 / 椭圆的镜像通过翻转 `normal/xAxis` 表达，起止角不变；⑤ 超出曲线白名单的 kind 返回 `{error}`，不静默透传。
+
+---
+
 ## 关联
 
 - [ADR-0056：结构文档 v7 joints 一等实体](0056-struct-document-v7-joints-first.md)（几何唯一真相）

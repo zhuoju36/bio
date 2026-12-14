@@ -6,19 +6,21 @@
  * 与渲染无关的决策点：
  *
  *  - 三种 Rhino 式点序：直线（2 点）、多段线（连续点 + 闭合）、圆弧
- *    （圆心 → 半径 → 起始角 → 终止角）；
- *  - 合法性：相邻点重合、圆弧半径为 0、角度点与圆心重合一律**在落点当时**拒绝
- *    并给出可操作原因（等服务端 422 会把用户已经点的三步白费）；
+ *    （圆心 → 半径 → 起始角 → 终止角，或**三点弧**：起点 → 弧上一点 → 终点）；
+ *  - 合法性：相邻点重合、圆弧半径为 0、角度点与圆心重合、三点共线一律
+ *    **在落点当时**拒绝并给出可操作原因（等服务端 422 会把用户已经点的步骤白费）；
  *  - 点 → `GeoCurveShape`（`line` / `polyline` / `arc`），圆弧角度用弧度、
  *    法向固定 `[0,0,1]`（与 M0/M1 的文档/采样口径一致）；
  *  - 文本坐标解析：绝对 `x,y` / `x,y,z`、相对 `@dx,dy`、极坐标 `距离<角度`、
  *    有方向时的直接距离。
  *
- * ## 为什么圆弧只有 4 点
+ * ## 圆弧的两种变体
  *
- * 任务书要求 M2 先做"圆心/半径/起止角"这种确定性点序；Rhino 的**三点弧**
- * （起点/终点/弧上一点）留 TODO。三种点序都归同一个状态机，视口不需要按命令
- * 各写一份鼠标逻辑。
+ * 默认仍是 M2 的确定性四步（圆心 / 半径 / 起止角）；`variant === 'three-point'`
+ * 时改为三点弧（起点 / 弧上一点 / 终点），由 {@link threePointArcCurve} 求外接圆
+ * 并选择**能经过第二点**的起止角方向。两种点序共用同一个状态机，视口不需要按
+ * 变体各写一份鼠标逻辑。命令 `AXA` 默认四步，输入 `3P` / `三点弧`（或点提示条
+ * 的「三点弧」）在**落第一个点之前**切换。
  *
  * ## 为什么不在这里发请求
  *
@@ -34,6 +36,20 @@ export const AXIS_DRAW_MODES = Object.freeze({
   polyline: 'axis-polyline',
   arc: 'axis-arc',
 })
+
+/**
+ * 圆弧的两种输入变体。
+ *
+ * - `center-radius`：圆心 → 半径 → 起始角 → 终止角（M2 默认，四个点）；
+ * - `three-point`：起点 → 弧上一点 → 终点（三个点，外接圆）。
+ */
+export const AXIS_ARC_VARIANTS = Object.freeze({
+  centerRadius: 'center-radius',
+  threePoint: 'three-point',
+})
+
+/** 三点共线的相对容差（叉积 / 两邻边长度乘积，无量纲）。 */
+const AXIS_THREE_POINT_COLLINEAR_EPSILON = 1e-9
 
 /** 状态机阶段。`committing` = 点已齐、正在等 write 结果（不接收新点）。 */
 export const AXIS_DRAW_STAGES = Object.freeze({
@@ -140,6 +156,115 @@ export function axisAzimuth(center, point) {
   return positive
 }
 
+/** 逆时针扫角 (0, 2π]，与 `bio-geo` 的 `positiveSweep` 同口径。 */
+function positiveSweep(startAngle, endAngle) {
+  const twoPi = Math.PI * 2
+  const raw = endAngle - startAngle
+  if (raw >= twoPi - 1e-9) return twoPi
+  const sweep = raw % twoPi
+  return sweep <= 0 ? sweep + twoPi : sweep
+}
+
+/**
+ * 三点弧：由起点 / 弧上一点 / 终点求外接圆与**经过第二点**的起止角。
+ *
+ * - 三点重合、三点共线、三点 Z 不同（轴线圆弧只支持世界 XY 平面）→
+ *   `{ok:false, reason}`，不写坏轴；
+ * - 圆心是外接圆圆心（在 XY 平面内用平移后的坐标求，数值上比绝对坐标稳）；
+ * - `bio-geo` 的圆弧方向口径是"绕 normal=[0,0,1] **逆时针**从 startAngle 到
+ *   endAngle"，所以起止角不能简单取"起点角 → 终点角"：若第二点不在该逆时针
+ *   扫角内，就把起止角**对调**（弧的几何点集不变，仍经过三点）。样例
+ *   `(0,0),(1,1),(2,0)` 得到圆心 `(1,0)`、半径 1，起止角 `{0, π}`，中间点
+ *   落在 π/2。
+ *
+ * @param {readonly (readonly number[])[]} points 三个世界点（米）
+ * @returns {{ok:true, curve:object} | {ok:false, reason:string}}
+ */
+export function threePointArcCurve(points) {
+  const list = Array.isArray(points) ? points.map((point) => normalizeAxisPoint(point)) : []
+  if (list.length !== 3 || list.some((point) => point === undefined)) {
+    return { ok: false, reason: '三点弧需要起点、弧上一点、终点三个合法点（各 3 个有限数）' }
+  }
+  const [p1, p2, p3] = list
+  if (
+    axisDistance(p1, p2) <= AXIS_DRAW_TOLERANCE ||
+    axisDistance(p2, p3) <= AXIS_DRAW_TOLERANCE ||
+    axisDistance(p1, p3) <= AXIS_DRAW_TOLERANCE
+  ) {
+    return {
+      ok: false,
+      reason: '三点弧的起点、弧上一点、终点不能重合；请点三个不同的点',
+    }
+  }
+  const zSpread = Math.max(p1[2], p2[2], p3[2]) - Math.min(p1[2], p2[2], p3[2])
+  if (zSpread > AXIS_DRAW_TOLERANCE) {
+    return {
+      ok: false,
+      reason: '三点不在同一水平面（Z 不同）；轴线圆弧只支持世界 XY 平面，请保持三点 Z 相同',
+    }
+  }
+
+  // 以 p1 为原点求外接圆：|q|² = 2·(q·u)（u = 圆心相对 p1 的偏移）。
+  const ax = p2[0] - p1[0]
+  const ay = p2[1] - p1[1]
+  const bx = p3[0] - p1[0]
+  const by = p3[1] - p1[1]
+  const cross = ax * by - ay * bx
+  const scale = Math.hypot(ax, ay) * Math.hypot(bx, by)
+  if (
+    !(scale > 0) ||
+    Math.abs(cross) <= AXIS_THREE_POINT_COLLINEAR_EPSILON * scale
+  ) {
+    return {
+      ok: false,
+      reason: '三点共线，无法定义圆弧；请点不在同一直线上的三个点',
+    }
+  }
+  const d = 2 * cross
+  const a2 = ax * ax + ay * ay
+  const b2 = bx * bx + by * by
+  const ux = (by * a2 - ay * b2) / d
+  const uy = (ax * b2 - bx * a2) / d
+  const center = [p1[0] + ux, p1[1] + uy, p1[2]]
+  const radius = Math.hypot(p1[0] - center[0], p1[1] - center[1])
+  if (!(radius > AXIS_DRAW_TOLERANCE) || !Number.isFinite(radius)) {
+    return { ok: false, reason: '三点确定的圆半径不成立；请重新点三个点' }
+  }
+
+  const start = axisAzimuth(center, p1)
+  const middle = axisAzimuth(center, p2)
+  const end = axisAzimuth(center, p3)
+  if (![start, middle, end].every(Number.isFinite)) {
+    return { ok: false, reason: '三点弧的角度不成立；请重新点三个点' }
+  }
+  const forwardSweep = positiveSweep(start, end)
+  const middleSweep = positiveSweep(start, middle)
+  // 第二点落在"起点 → 终点"的逆时针扫角内时保持输入顺序；否则对调起止角，
+  // 让弧经过第二点（两条互补弧合起来是整圆，必有一条经过它）。
+  const forward = middleSweep > 1e-12 && middleSweep < forwardSweep - 1e-12
+  return {
+    ok: true,
+    curve: {
+      kind: 'arc',
+      center,
+      normal: [0, 0, 1],
+      radius,
+      startAngle: forward ? start : end,
+      endAngle: forward ? end : start,
+    },
+  }
+}
+
+/** 圆弧是否三点弧变体。 */
+export function isThreePointArc(state) {
+  return (
+    state !== null &&
+    typeof state === 'object' &&
+    state.mode === AXIS_DRAW_MODES.arc &&
+    state.variant === AXIS_ARC_VARIANTS.threePoint
+  )
+}
+
 /** 空闲态（模块级模板；每次返回新对象）。 */
 export function createAxisDrawState() {
   return {
@@ -151,6 +276,11 @@ export function createAxisDrawState() {
     cursor: null,
     /** 多段线是否闭合（`close()` / `闭合` 选项）。 */
     closed: false,
+    /**
+     * 圆弧输入变体（`center-radius` / `three-point`）；非圆弧命令为 null。
+     * 只在**落第一个点之前**允许切换，切了之后已收点序不清空（本来也没有）。
+     */
+    variant: null,
     /** 最近一次失败的可操作消息（下一次合法输入时清空）。 */
     error: null,
   }
@@ -165,6 +295,7 @@ function withCallbacks(state, callbacks) {
  *
  * @param {{
  *   kind?: string,                 // 命令 id / 别名 / 绘制形态
+ *   variant?: string,              // 圆弧变体：center-radius（默认）/ three-point
  *   onCommit?: (curve: object) => Promise<{ok:boolean, message?:string}> | {ok:boolean, message?:string},
  *   onCancel?: () => void,
  *   onPrompt?: (text: string) => void,
@@ -190,10 +321,17 @@ export function beginAxisDraw(options = {}) {
           ...(typeof source.onPrompt === 'function' ? { onPrompt: source.onPrompt } : {}),
         }
       : undefined
+  const variant =
+    mode !== AXIS_DRAW_MODES.arc
+      ? null
+      : source.variant === AXIS_ARC_VARIANTS.threePoint
+        ? AXIS_ARC_VARIANTS.threePoint
+        : AXIS_ARC_VARIANTS.centerRadius
   return withCallbacks(
     {
       ...createAxisDrawState(),
       mode,
+      variant,
       stage: AXIS_DRAW_STAGES.point,
     },
     callbacks,
@@ -211,6 +349,11 @@ export function axisDrawStep(state) {
   if (state.stage === AXIS_DRAW_STAGES.committing) return { key: 'committing', step: 0 }
   if (state.mode === AXIS_DRAW_MODES.arc) {
     const count = Array.isArray(state.points) ? state.points.length : 0
+    if (isThreePointArc(state)) {
+      if (count === 0) return { key: 'start', step: 1 }
+      if (count === 1) return { key: 'second', step: 2 }
+      return { key: 'end', step: 3 }
+    }
     if (count === 0) return { key: 'center', step: 1 }
     if (count === 1) return { key: 'radius', step: 2 }
     if (count === 2) return { key: 'start-angle', step: 3 }
@@ -223,9 +366,19 @@ export function axisDrawStep(state) {
   return count === 0 ? { key: 'start', step: 1 } : { key: 'next', step: count + 1 }
 }
 
-/** 圆弧半径（由第二点与圆心的距离得到）；未到第二步时 undefined。 */
+/**
+ * 圆弧半径（由第二点与圆心的距离得到）；未到第二步时 undefined。
+ *
+ * 三点弧没有"圆心"这一步，半径要等三个点齐了才有；落点过程中返回
+ * undefined，预览走折线而不是整圆。
+ */
 export function axisArcRadius(state) {
-  if (state === null || typeof state !== 'object' || state.mode !== AXIS_DRAW_MODES.arc) {
+  if (
+    state === null ||
+    typeof state !== 'object' ||
+    state.mode !== AXIS_DRAW_MODES.arc ||
+    isThreePointArc(state)
+  ) {
     return undefined
   }
   const points = Array.isArray(state.points) ? state.points : []
@@ -240,11 +393,17 @@ export function axisArcRadius(state) {
  * - line → `{kind:'line', start, end}`
  * - polyline → `{kind:'polyline', vertices, closed}`（`bio-geo` 的字段名是
  *   `vertices`；`points` 不是契约字段，服务端会按 `axis-curve-invalid` 拒绝）
- * - arc → `{kind:'arc', center, radius, startAngle, endAngle, normal:[0,0,1]}`
+ * - arc（`center-radius`）→ `{kind:'arc', center, radius, startAngle, endAngle, normal:[0,0,1]}`
+ * - arc（`three-point`）→ 同形状，圆心 / 半径 / 起止角由 {@link threePointArcCurve}
+ *   从三个点求外接圆得到
  *
- * @returns {object|undefined} 点数不足/畸形时 undefined
+ * @param {string} mode
+ * @param {readonly (readonly number[])[]} points
+ * @param {boolean} [closed]
+ * @param {string} [variant] 圆弧变体（缺省 center-radius，兼容旧调用）
+ * @returns {object|undefined} 点数不足/畸形/三点共线时 undefined
  */
-export function axisCurveFromPoints(mode, points, closed = false) {
+export function axisCurveFromPoints(mode, points, closed = false, variant = AXIS_ARC_VARIANTS.centerRadius) {
   const list = Array.isArray(points) ? points.map((point) => normalizeAxisPoint(point)) : []
   if (list.some((point) => point === undefined)) return undefined
   if (mode === AXIS_DRAW_MODES.line) {
@@ -256,6 +415,11 @@ export function axisCurveFromPoints(mode, points, closed = false) {
     return { kind: 'polyline', vertices: list, closed: closed === true }
   }
   if (mode === AXIS_DRAW_MODES.arc) {
+    if (variant === AXIS_ARC_VARIANTS.threePoint) {
+      if (list.length < 3) return undefined
+      const result = threePointArcCurve(list.slice(0, 3))
+      return result.ok ? result.curve : undefined
+    }
     if (list.length < 4) return undefined
     const center = list[0]
     const radius = axisDistance(center, list[1])
@@ -272,8 +436,10 @@ export function axisCurveFromPoints(mode, points, closed = false) {
   return undefined
 }
 
-function stageForPointCount(mode, count) {
+function stageForPointCount(mode, count, variant) {
   if (mode !== AXIS_DRAW_MODES.arc) return AXIS_DRAW_STAGES.point
+  // 三点弧的每一步都是"再点一个点"，没有半径/角度这类独立阶段。
+  if (variant === AXIS_ARC_VARIANTS.threePoint) return AXIS_DRAW_STAGES.point
   if (count <= 0) return AXIS_DRAW_STAGES.point
   if (count === 1) return AXIS_DRAW_STAGES.radius
   if (count === 2) return AXIS_DRAW_STAGES.startAngle
@@ -338,6 +504,33 @@ export function addAxisPoint(state, point) {
       state: { ...state, points: next, cursor: normalized, error: null },
       effect: { type: 'add-point', point: normalized, next: 'continue' },
     }
+  }
+
+  // 三点弧：起点 → 弧上一点 → 终点（三点齐时求外接圆并提交）。
+  if (isThreePointArc(state)) {
+    if (points.some((existing) => axisDistance(existing, normalized) <= AXIS_DRAW_TOLERANCE)) {
+      return reject(state, '三点弧的起点、弧上一点、终点不能重合；请点另一个位置')
+    }
+    const next = [...points, normalized]
+    if (next.length < 3) {
+      return {
+        state: {
+          ...state,
+          points: next,
+          cursor: normalized,
+          stage: AXIS_DRAW_STAGES.point,
+          error: null,
+        },
+        effect: {
+          type: 'add-point',
+          point: normalized,
+          next: next.length === 1 ? 'second' : 'end',
+        },
+      }
+    }
+    const result = threePointArcCurve(next)
+    if (!result.ok) return reject(state, result.reason)
+    return commitEffect({ ...state, points: next, cursor: normalized }, result.curve)
   }
 
   // 圆弧：center → radius → start-angle → end-angle。
@@ -421,7 +614,7 @@ export function undoAxisPoint(state) {
       points,
       closed: false,
       error: null,
-      stage: stageForPointCount(state.mode, points.length),
+      stage: stageForPointCount(state.mode, points.length, state.variant),
       cursor: points[points.length - 1] ?? null,
     },
     effect: { type: 'undo-point', remaining: points.length },
@@ -432,7 +625,8 @@ export function undoAxisPoint(state) {
  * 结束命令（Enter / `完成`）。
  *
  * 直线在第二点已经自动 commit，走到这里说明是"提交失败后的重试"；多段线在
- * 收到 ≥2 点时提交；圆弧在四点齐时提交（不齐则给出还缺什么）。
+ * 收到 ≥2 点时提交；圆弧（center-radius）在四点齐时提交、三点弧在三点齐时
+ * 提交（不齐则给出还缺什么）。
  */
 export function finishAxisDraw(state) {
   if (!isAxisDrawActive(state)) return { state, effect: { type: 'none' } }
@@ -451,6 +645,14 @@ export function finishAxisDraw(state) {
     const curve = axisCurveFromPoints(state.mode, points, state.closed === true)
     if (curve === undefined) return reject(state, '多段线参数不成立')
     return commitEffect(state, curve)
+  }
+  if (isThreePointArc(state)) {
+    if (points.length < 3) {
+      return reject(state, '三点弧需要起点、弧上一点、终点三个点')
+    }
+    const result = threePointArcCurve(points.slice(0, 3))
+    if (!result.ok) return reject(state, result.reason)
+    return commitEffect(state, result.curve)
   }
   if (points.length < 4) {
     return reject(state, '圆弧需要圆心、半径、起始角、终止角四个点')
@@ -510,8 +712,10 @@ export function clearAxisError(state) {
  * 橡皮筋预览几何（不含 DOM / three）。
  *
  * - 直线/多段线：已收点 + 当前光标点，一条折线；
- * - 圆弧：圆心/半径已知时给出整圆采样（视口画成 LineLoop），另给圆心→光标
- *   的射线（角度输入时提示方向）。三点弧未做，预览只是"整圆 + 方向"。
+ * - 圆弧（center-radius）：圆心/半径已知时给出整圆采样（视口画成 LineLoop），
+ *   另给圆心→光标的射线（角度输入时提示方向）；
+ * - 圆弧（three-point）：三个点齐之前圆心未知，预览与直线一样是已收点 + 光标的
+ *   折线（`kind` 是 `axis-arc-three-point`，视口据此走折线分支）。
  *
  * @returns {{
  *   kind: string,
@@ -524,6 +728,15 @@ export function axisDrawPreview(state) {
   if (!isAxisDrawActive(state) || state.stage === AXIS_DRAW_STAGES.committing) return undefined
   const points = Array.isArray(state.points) ? state.points.map((point) => [...point]) : []
   const cursor = normalizeAxisPoint(state.cursor)
+  if (isThreePointArc(state)) {
+    const strip = [...points]
+    if (cursor !== undefined) {
+      const last = strip[strip.length - 1]
+      if (last === undefined || axisDistance(last, cursor) > AXIS_DRAW_TOLERANCE) strip.push(cursor)
+    }
+    if (strip.length === 0) return undefined
+    return { kind: 'axis-arc-three-point', strip, points: strip }
+  }
   if (state.mode === AXIS_DRAW_MODES.arc) {
     const center = points[0]
     const radius = axisArcRadius(state)
@@ -709,6 +922,11 @@ const KEYWORDS = Object.freeze({
   all: 'all',
   取消: 'cancel',
   cancel: 'cancel',
+  // 圆弧变体（只在 AXA 绘制态、落第一个点之前有效；`3` 不单列，避免和直接
+  // 距离输入抢同一行文本）。
+  '3p': 'three-point',
+  '三点弧': 'three-point',
+  '三点': 'three-point',
 })
 
 /** 命令输入里的选项关键字；不是关键字返回 null。 */
