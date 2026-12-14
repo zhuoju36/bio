@@ -1,4 +1,4 @@
-演示服务 PID=1884779（端口 5944，数据 /tmp/auto-open-workspace-data）
+演示服务 PID=1885414（端口 5944，数据 /tmp/auto-open-workspace-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5944
 演示服务已启动：http://127.0.0.1:5944/
 PASS A0 /api/profile 200
@@ -7,7 +7,7 @@ PASS A2 手动打开 space-truss 后 localStorage 记录更新：space-truss
 PASS A3 手动打开默认项 portal-frame 也覆盖记录
 PASS A4 再次打开 space-truss，记录指向重启要恢复的目标
 浏览器上下文已关闭（storageState 已保存，模拟同一浏览器下次启动）
-演示服务 PID=1884926（端口 5944，数据 /tmp/auto-open-workspace-data）
+演示服务 PID=1885634（端口 5944，数据 /tmp/auto-open-workspace-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5944
 PASS B0 重启后服务端 document=null（会话不持久化，问题存在）：null
 PASS B1 加载页面后 /api/struct/state 的 document 非空且是上次工作区：大跨度网架

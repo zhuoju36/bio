@@ -1,5 +1,5 @@
 PASS A0 start-demo.sh 可执行：mode=755
-start-demo.sh PID=1873551（端口 5945，数据 /tmp/start-demo-data）
+start-demo.sh PID=1885941（端口 5945，数据 /tmp/start-demo-data）
 SERVER [start-demo] DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
 SERVER [start-demo] BIO_DWG_SIDECAR=/home/zhuoju36/software-automation/draft-rs/target/release/draft-sidecar
 SERVER [start-demo] profile=struct 端口=5945（前台运行；常驻请由调用者 setsid/nohup）
