@@ -61,7 +61,11 @@ import type {
   WorkerGeometryPage,
   WorkerOpenResult,
   WorkerOpenSource,
+  WorkerPropertyCatalogEntry,
+  WorkerPropertyCatalogResult,
   WorkerPropertiesResult,
+  WorkerPropertyValueEntry,
+  WorkerPropertyValuesResult,
   WorkerRequest,
   WorkerResponse,
   WorkerStatusResult,
@@ -123,6 +127,33 @@ export interface IfcElementsPage {
   readonly limit: number
   readonly elements: readonly IfcElement[]
 }
+
+/** `GET /api/ifc/property-catalog` 的属性目录条目（不含逐构件属性）。 */
+export interface IfcPropertyCatalogPayload {
+  readonly entries: readonly WorkerPropertyCatalogEntry[]
+  readonly totalElements: number
+  readonly elapsedMs: number
+  readonly indexReady: boolean
+}
+
+/** `GET /api/ifc/property-values` 的一页（单属性逐构件原始值）。 */
+export interface IfcPropertyValuesPayload {
+  readonly total: number
+  readonly offset: number
+  readonly limit: number
+  readonly entries: readonly WorkerPropertyValueEntry[]
+  readonly elapsedMs: number
+  readonly indexReady: boolean
+}
+
+/**
+ * 按属性着色读取属性值的分页默认/上限。
+ *
+ * 上限同时是 Worker 的硬钳制；客户端每次只取一页，按属性扫描大模型时不会
+ * 把整模型属性一次性拉进浏览器，也不会产生上万次逐构件请求。
+ */
+export const IFC_PROPERTY_VALUES_DEFAULT_LIMIT = 500
+export const IFC_PROPERTY_VALUES_MAX_LIMIT = 1_000
 
 /**
  * 三角化统计（后台流式：`elapsedMs` 是开流到"现在/完成"的墙钟时间）。
@@ -598,6 +629,82 @@ export class IfcViewerService {
     return {
       element,
       propertySets: result.propertySets,
+      elapsedMs: roundMs(this.#now() - started),
+      indexReady: result.indexReady,
+    }
+  }
+
+  /**
+   * 属性目录：全模型不同的 `(属性集, 属性名)` 及覆盖构件数。
+   *
+   * 只返回聚合目录（不含逐构件属性值），供"按属性着色"的属性选择器使用；
+   * 扫描与聚合都在 Worker 内完成，不占 HTTP/浏览器主线程。
+   */
+  async propertyCatalog(): Promise<IfcPropertyCatalogPayload> {
+    this.requireSessionId()
+    const started = this.#now()
+    const result: WorkerPropertyCatalogResult = await this.#send(
+      'property-catalog',
+      {},
+      PROPERTIES_TIMEOUT_MS,
+    )
+    return {
+      entries: result.entries,
+      totalElements: result.totalElements,
+      elapsedMs: roundMs(this.#now() - started),
+      indexReady: result.indexReady,
+    }
+  }
+
+  /**
+   * 属性值分页：每个构件在该 `(属性集, 属性名)` 下的所有原始值。
+   *
+   * 上限 `IFC_PROPERTY_VALUES_MAX_LIMIT` 是硬约束（Worker 也会再钳一次），
+   * 客户端按页顺序读取即可（见 `bio-plugin-bim` 的按属性着色）。
+   */
+  async propertyValues(options: {
+    readonly propertySet: string
+    readonly propertyName: string
+    readonly offset: number
+    readonly limit: number
+  }): Promise<IfcPropertyValuesPayload> {
+    this.requireSessionId()
+    const propertySet = typeof options?.propertySet === 'string' ? options.propertySet : ''
+    const propertyName = typeof options?.propertyName === 'string' ? options.propertyName : ''
+    if (propertySet.trim() === '' || propertyName.trim() === '') {
+      throw new IfcApiError(
+        '按属性读取需要非空的 propertySet 与 propertyName。',
+        'ifc-query-invalid',
+        400,
+      )
+    }
+    const offset = options.offset
+    const limit = options.limit
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new IfcApiError(
+        `property-values offset 必须是非负整数，实际 ${JSON.stringify(offset)}。`,
+        'ifc-query-invalid',
+        400,
+      )
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > IFC_PROPERTY_VALUES_MAX_LIMIT) {
+      throw new IfcApiError(
+        `property-values limit 必须是 1..${IFC_PROPERTY_VALUES_MAX_LIMIT} 的整数，实际 ${JSON.stringify(limit)}。`,
+        'ifc-query-invalid',
+        400,
+      )
+    }
+    const started = this.#now()
+    const result: WorkerPropertyValuesResult = await this.#send(
+      'property-values',
+      { propertySet, propertyName, offset, limit },
+      PROPERTIES_TIMEOUT_MS,
+    )
+    return {
+      total: result.total,
+      offset: result.offset,
+      limit: result.limit,
+      entries: result.entries,
       elapsedMs: roundMs(this.#now() - started),
       indexReady: result.indexReady,
     }

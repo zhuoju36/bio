@@ -7,7 +7,7 @@
  * |---|---|---|
  * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC、对齐… |
  * | BIM 查看 | 碰撞 | 碰撞检查…（选两个链接 + clearance）、清除结果 |
- * | BIM 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
+ * | BIM 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、按属性着色…、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
  * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
  * 「对齐…」是 M2 的每链接坐标对齐：同一个对话框里选链接 + 填平移/旋转/缩放，
@@ -48,6 +48,7 @@ import {
   clashCheckDialog,
   confirmAction,
   linkTransformDialog,
+  propertyColorDialog,
   promptFields,
   promptPath,
   sectionDialog,
@@ -158,6 +159,12 @@ const ICON_SECTION_OFF =
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 6l8-3 8 3v12l-8 3-8-3z"/><path d="M4 12l16-4"/>' +
   '<path d="M4 20L20 4"/></svg>'
+// 按属性着色：调色盘 + 三枚颜色点，强调"按取值映射颜色"。
+const ICON_COLOR =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 3a9 9 0 100 18h1.5a2 2 0 001.4-3.4 1.6 1.6 0 011.2-2.7H17a4 4 0 004-4c0-4.4-4-7.9-9-7.9z"/>' +
+  '<circle cx="7.5" cy="11" r="1"/><circle cx="11" cy="7.5" r="1"/><circle cx="15.5" cy="9" r="1"/></svg>'
 const ICON_ISOLATE =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
@@ -643,6 +650,51 @@ export function createBimRibbonCommands({ store, api }) {
       run: () => {
         if (!store.setSection({ enabled: false })) return
         api?.notify?.('已关闭剖切（偏移/方向/翻转参数保留，可再次开启）。', 'info')
+      },
+    },
+    {
+      id: 'bim.color-by-property',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'view',
+      groupLabel: '显示',
+      title: '按属性着色…',
+      order: 17,
+      size: 'small',
+      icon: ICON_COLOR,
+      hint: '选择属性集与属性名，按构建属性值确定性着色；可恢复按 IFC 类型着色',
+      enabled: () => hasLinks(),
+      disabledReason: disabledOpen,
+      run: async () => {
+        const links = store.getLinks()
+        const current = state()
+        const primaryLinkId = current.selection?.primaryLinkId ?? null
+        const result = await propertyColorDialog(api, {
+          links,
+          selectedId: primaryLinkId ?? links[0]?.id,
+          ruleOf: (linkId) => store.getPropertyColorRule(linkId),
+          catalogOf: (linkId) => store.loadPropertyCatalog(linkId),
+        })
+        if (result === null) return
+        const name = links.find((link) => link.id === result.linkId)?.displayName ?? result.linkId
+        if (result.action === 'clear') {
+          if (store.clearPropertyColor(result.linkId)) {
+            api?.notify?.(`已恢复「${name}」的按 IFC 类型着色。`, 'info')
+          }
+          return
+        }
+        const outcome = await store.applyPropertyColor(result.linkId, {
+          propertySet: result.propertySet,
+          propertyName: result.propertyName,
+        })
+        if (outcome?.ok === true) {
+          const counts = outcome.counts
+          api?.notify?.(
+            `「${name}」已按 ${result.propertySet} / ${result.propertyName} 着色：` +
+              `${counts.value} 个有值、${counts.missing} 个缺失、` +
+              `${counts.empty} 个空值、${counts.conflict} 个值不唯一。`,
+            'info',
+          )
+        }
       },
     },
     {

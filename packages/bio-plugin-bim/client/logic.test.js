@@ -6,7 +6,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  PROPERTY_CONFLICT_COLOR,
+  PROPERTY_UNSET_COLOR,
   buildSpatialIndex,
+  classifyPropertyValues,
+  colorForPropertyValue,
   colorForType,
   defaultCollapsedIds,
   disciplineLabel,
@@ -15,6 +19,8 @@ import {
   flattenTree,
   formatBytes,
   formatElapsed,
+  normalizePropertyColorRule,
+  propertyColorForValues,
   projectFilterText,
   projectSummaryText,
   selectionKey,
@@ -195,6 +201,67 @@ test('colorForType：同类型颜色稳定、范围 0..1；不同类型一般不
   const unknown = colorForType(undefined)
   assert.deepEqual(colorForType(''), unknown)
   assert.ok(unknown.every((component) => Number.isFinite(component)))
+})
+
+test('colorForPropertyValue：同值跨会话稳定、范围 0..1、与类型着色分命名空间', () => {
+  const external = colorForPropertyValue('true')
+  assert.deepEqual(colorForPropertyValue('true'), external, '同一取值再次计算必须同色')
+  assert.ok(external.every((component) => component >= 0 && component <= 1))
+  assert.notDeepEqual(colorForPropertyValue('false'), external)
+  assert.notDeepEqual(
+    colorForPropertyValue('WALL'),
+    colorForType('WALL'),
+    '属性值着色与按类型着色使用不同哈希前缀，不能混用色相',
+  )
+  const numeric = colorForPropertyValue(300)
+  assert.deepEqual(numeric, colorForPropertyValue('300'), '非字符串按字符串处理')
+})
+
+test('classifyPropertyValues：缺失/空值/同值/不唯一各有明确策略', () => {
+  assert.deepEqual(classifyPropertyValues([]), { status: 'missing' })
+  assert.deepEqual(classifyPropertyValues(undefined), { status: 'missing' })
+  assert.deepEqual(classifyPropertyValues(['']), { status: 'empty' })
+  assert.deepEqual(classifyPropertyValues(['  ', '\t']), { status: 'empty' })
+  assert.deepEqual(classifyPropertyValues(['true']), { status: 'value', value: 'true' })
+  assert.deepEqual(classifyPropertyValues(['true', 'true']), {
+    status: 'value',
+    value: 'true',
+  })
+  assert.deepEqual(classifyPropertyValues(['true', 'false']), { status: 'conflict' })
+  assert.deepEqual(classifyPropertyValues(['true', '']), {
+    status: 'conflict',
+  })
+  // 大小写是 IFC 属性值语义的一部分：不做归一，两个值视为不唯一。
+  assert.deepEqual(classifyPropertyValues(['True', 'true']), { status: 'conflict' })
+})
+
+test('propertyColorForValues：真实值走哈希色，缺失/空值走中性色，不唯一走警示色', () => {
+  const value = propertyColorForValues(['Wall-01'])
+  assert.equal(value.status, 'value')
+  assert.equal(value.value, 'Wall-01')
+  assert.deepEqual(value.color, colorForPropertyValue('Wall-01'))
+
+  const missing = propertyColorForValues([])
+  assert.equal(missing.status, 'missing')
+  assert.deepEqual(missing.color, PROPERTY_UNSET_COLOR)
+  const empty = propertyColorForValues([''])
+  assert.equal(empty.status, 'empty')
+  assert.deepEqual(empty.color, PROPERTY_UNSET_COLOR)
+  const conflict = propertyColorForValues(['A', 'B'])
+  assert.equal(conflict.status, 'conflict')
+  assert.deepEqual(conflict.color, PROPERTY_CONFLICT_COLOR)
+})
+
+test('normalizePropertyColorRule：属性集与属性名都必须非空，不能只给属性名', () => {
+  assert.deepEqual(
+    normalizePropertyColorRule({ propertySet: ' Pset_WallCommon ', propertyName: ' IsExternal ' }),
+    { propertySet: ' Pset_WallCommon ', propertyName: ' IsExternal ' },
+    '名字按服务端原文保留，避免修剪后匹配不到真实属性',
+  )
+  assert.equal(normalizePropertyColorRule(null), null)
+  assert.equal(normalizePropertyColorRule({ propertyName: 'IsExternal' }), null)
+  assert.equal(normalizePropertyColorRule({ propertySet: '', propertyName: 'IsExternal' }), null)
+  assert.equal(normalizePropertyColorRule({ propertySet: 'Pset', propertyName: '   ' }), null)
 })
 
 test('typeLabel / 格式化：用户可见文案用「构件/楼层」，不用「结点」', () => {

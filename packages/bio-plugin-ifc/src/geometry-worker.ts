@@ -54,9 +54,11 @@ import type { MessagePort } from 'node:worker_threads'
 
 import { IfcParseError } from '@building-in-one/bio-ifc'
 import type {
+  IfcElement,
   IfcGeometryStatus,
   IfcMeshChunk,
   IfcParser,
+  IfcProperty,
   IfcSession,
 } from '@building-in-one/bio-ifc'
 import { partitionWeights, productOrdinalMap } from '@building-in-one/bio-ifc-webifc'
@@ -76,7 +78,11 @@ import type {
   WorkerErrorPayload,
   WorkerGeometryPage,
   WorkerOpenResult,
+  WorkerPropertyCatalogEntry,
+  WorkerPropertyCatalogResult,
   WorkerPropertiesResult,
+  WorkerPropertyValueEntry,
+  WorkerPropertyValuesResult,
   WorkerRequest,
   WorkerResponse,
   WorkerStatusResult,
@@ -90,6 +96,15 @@ const GEOMETRY_COMPLETE_WAIT_MS = 240_000
 const YIELD_EVERY_CHUNKS = 64
 /** 后台属性索引的排队条件：首个几何页已发出，或开流后超过这么久。 */
 const PROPERTIES_AFTER_MS = 2_000
+/** 属性值单页硬上限（HTTP 层还有一层更严格的校验；这里是 Worker 的防线）。 */
+const PROPERTY_VALUES_MAX_LIMIT = 1_000
+/**
+ * 属性目录扫描的构件数硬上限。
+ *
+ * 目录要扫一遍全模型属性集；超过这个量级先拒绝（客户端 `bio-plugin-bim` 的
+ * 按属性着色上限也是 100k），避免为了填充选择器把整模型属性展开进内存。
+ */
+const PROPERTY_CATALOG_MAX_ELEMENTS = 100_000
 
 if (parentPort === null) {
   // 直接 `node geometry-worker.ts` 是误用；明确失败比静默挂住好。
@@ -165,6 +180,20 @@ let generation = 0
 let propertiesReady = false
 /** 是否已排过属性索引（避免每个 chunk 都排一次定时器）。 */
 let propertiesScheduled = false
+/**
+ * 当前会话的构件列表（顺序即 `/elements` 顺序）。
+ *
+ * 属性目录/属性值分页都按这张表切片；在 open 时缓存一次，避免每次请求都
+ * 重新从解析器枚举全模型。换会话时替换，close 时清空。
+ */
+let allElements: readonly IfcElement[] = []
+/**
+ * 属性目录缓存（属性集/属性名 → 覆盖构件数）。
+ *
+ * 目录要对全模型扫一遍属性集才能得到；同一次会话内重复打开着色对话框不该
+ * 重复扫。换会话/关闭时清空。`undefined` 表示尚未计算。
+ */
+let propertyCatalogEntries: readonly WorkerPropertyCatalogEntry[] | undefined
 /** 几何流状态（与会话的 stream 分开记，用于日志/首包判断）。 */
 let streaming = false
 let streamComplete = false
@@ -484,6 +513,8 @@ async function handleOpen(
   generation += 1
   propertiesReady = false
   propertiesScheduled = false
+  allElements = next.elements()
+  propertyCatalogEntries = undefined
   streaming = false
   streamComplete = false
   streamStartedAt = 0
@@ -519,7 +550,7 @@ async function handleOpen(
   const result: WorkerOpenResult = {
     summary: next.summary(),
     tree: next.tree(),
-    elements: next.elements(),
+    elements: allElements,
     diagnostics: next.diagnostics(),
     sourceBytes,
     parseMs,
@@ -577,6 +608,8 @@ function installCachedSession(
   generation += 1
   propertiesReady = true
   propertiesScheduled = false
+  allElements = cached.elements()
+  propertyCatalogEntries = undefined
   streaming = false
   streamComplete = true
   streamStartedAt = 0
@@ -590,7 +623,7 @@ function installCachedSession(
   const result: WorkerOpenResult = {
     summary: cached.summary(),
     tree: cached.tree(),
-    elements: cached.elements(),
+    elements: allElements,
     diagnostics: cached.diagnostics(),
     sourceBytes: key.size,
     parseMs,
@@ -1018,12 +1051,7 @@ async function handleProperties(
   }
   // 索引没建好时就地建（同步 1.4 s 级）：这条请求自然变成"等索引完成"，
   // 而 HTTP 线程仍在等 Worker 消息，不会被堵。
-  if (!propertiesReady) {
-    const indexStarted = Date.now()
-    active.primeProperties()
-    propertiesReady = true
-    log(`属性索引（首次点击触发）：耗时=${Date.now() - indexStarted}ms`)
-  }
+  ensurePropertiesReady(active)
   const propertySets = active.properties(element.id)
   return {
     element,
@@ -1031,6 +1059,150 @@ async function handleProperties(
     elapsedMs: Date.now() - started,
     indexReady: propertiesReady,
   }
+}
+
+/** 属性索引懒构建（幂等）；第一次按属性读取时触发，日志只打一次。 */
+function ensurePropertiesReady(active: IfcSession): void {
+  if (propertiesReady) return
+  const indexStarted = Date.now()
+  active.primeProperties()
+  propertiesReady = true
+  log(`属性索引（首次按属性读取触发）：耗时=${Date.now() - indexStarted}ms`)
+}
+
+/** 属性值与属性面板同一个显示口径：有单位时追加 ` 单位`。 */
+function propertyValueText(property: IfcProperty): string {
+  const value = typeof property.value === 'string' ? property.value : ''
+  // 空值连同单位一起视为空：不能把 `" m"`（空值 + 单位）当成一个真实取值参与着色。
+  if (value.trim() === '') return ''
+  const unit = typeof property.unit === 'string' && property.unit !== '' ? ` ${property.unit}` : ''
+  return `${value}${unit}`
+}
+
+/**
+ * 属性目录：全模型不同的 (属性集, 属性名) 及其覆盖构件数。
+ *
+ * 只把聚合后的键返回给客户端，不回传每个构件的属性集。扫描在 Worker 内
+ * 进行（不挡 HTTP / 浏览器主线程），每 1024 个构件让出一次事件循环，几何
+ * 分页/其它请求仍能穿插处理；结果按会话缓存，重复打开着色对话框不再重扫。
+ */
+async function handlePropertyCatalog(): Promise<WorkerPropertyCatalogResult> {
+  const started = Date.now()
+  const active = requireSession()
+  ensurePropertiesReady(active)
+  if (allElements.length > PROPERTY_CATALOG_MAX_ELEMENTS) {
+    throw new IfcParseError(
+      `模型有 ${allElements.length} 个构件，超过属性目录扫描上限 ${PROPERTY_CATALOG_MAX_ELEMENTS} 个；` +
+        '请先裁剪/过滤模型，或改用按类型着色。',
+      'property-catalog-too-many-elements',
+    )
+  }
+  if (propertyCatalogEntries !== undefined) {
+    return {
+      entries: propertyCatalogEntries,
+      totalElements: allElements.length,
+      elapsedMs: Date.now() - started,
+      indexReady: propertiesReady,
+    }
+  }
+  const counts = new Map<string, number>()
+  const names = new Map<string, { propertySet: string; propertyName: string }>()
+  for (let index = 0; index < allElements.length; index += 1) {
+    if (index > 0 && index % 1024 === 0) {
+      await yieldToEventLoop()
+      if (session !== active) {
+        throw new IfcParseError('按属性读取期间 IFC 会话已切换。', 'session-closed')
+      }
+    }
+    const element = allElements[index]
+    if (element === undefined) continue
+    const seen = new Set<string>()
+    for (const set of active.properties(element.id)) {
+      const propertySet = typeof set.name === 'string' ? set.name : ''
+      if (propertySet === '') continue
+      for (const property of set.properties) {
+        const propertyName = typeof property.name === 'string' ? property.name : ''
+        if (propertyName === '') continue
+        const key = `${propertySet}\u0000${propertyName}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+        if (!names.has(key)) names.set(key, { propertySet, propertyName })
+      }
+    }
+  }
+  if (session !== active) {
+    throw new IfcParseError('按属性读取期间 IFC 会话已切换。', 'session-closed')
+  }
+  const entries: WorkerPropertyCatalogEntry[] = []
+  for (const [key, elementCount] of counts) {
+    const name = names.get(key)
+    if (name === undefined) continue
+    entries.push({ propertySet: name.propertySet, propertyName: name.propertyName, elementCount })
+  }
+  entries.sort((left, right) => {
+    if (left.propertySet !== right.propertySet) {
+      return left.propertySet < right.propertySet ? -1 : 1
+    }
+    if (left.propertyName !== right.propertyName) {
+      return left.propertyName < right.propertyName ? -1 : 1
+    }
+    return 0
+  })
+  propertyCatalogEntries = entries
+  return {
+    entries,
+    totalElements: allElements.length,
+    elapsedMs: Date.now() - started,
+    indexReady: propertiesReady,
+  }
+}
+
+/**
+ * 一页属性值：把每个构件在该 (属性集, 属性名) 下的原始值列出来。
+ *
+ * 缺失属性的构件也返回条目（`values: []`），客户端不用猜"没返回的是缺失还是
+ * 没翻到页"。每页上限由 Worker 硬钳到 1000，响应大小只与页大小 × 该属性
+ * 重复次数相关，不随模型总属性量增长。
+ */
+function handlePropertyValues(
+  message: Extract<WorkerRequest, { type: 'property-values' }>,
+): WorkerPropertyValuesResult {
+  const started = Date.now()
+  const active = requireSession()
+  ensurePropertiesReady(active)
+  const total = allElements.length
+  const rawOffset = Number.isFinite(message.offset) ? Math.trunc(message.offset) : 0
+  const offset = Math.max(0, Math.min(total, rawOffset))
+  const rawLimit = Number.isFinite(message.limit) ? Math.trunc(message.limit) : 0
+  const limit = Math.max(0, Math.min(PROPERTY_VALUES_MAX_LIMIT, rawLimit))
+  const end = Math.min(total, offset + limit)
+  const entries: WorkerPropertyValueEntry[] = []
+  for (let index = offset; index < end; index += 1) {
+    const element = allElements[index]
+    if (element === undefined) continue
+    const values: string[] = []
+    for (const set of active.properties(element.id)) {
+      if (set.name !== message.propertySet) continue
+      for (const property of set.properties) {
+        if (property.name === message.propertyName) values.push(propertyValueText(property))
+      }
+    }
+    entries.push({ elementId: element.id, values })
+  }
+  return {
+    total,
+    offset,
+    limit,
+    entries,
+    elapsedMs: Date.now() - started,
+    indexReady: propertiesReady,
+  }
+}
+
+/** 让出 Worker 事件循环一轮（属性目录扫描期间允许几何分页等请求插入）。 */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
 }
 
 function handleStatus(): WorkerStatusResult {
@@ -1062,6 +1234,8 @@ function handleClose(): { closed: boolean } {
   fallbackRunning = false
   propertiesReady = false
   propertiesScheduled = false
+  allElements = []
+  propertyCatalogEntries = undefined
   streaming = false
   streamComplete = false
   previousView?.close()
@@ -1089,6 +1263,24 @@ async function dispatch(message: WorkerRequest): Promise<void> {
     }
     if (message.type === 'properties') {
       reply({ id: message.id, type: 'properties', ok: true, result: await handleProperties(message) })
+      return
+    }
+    if (message.type === 'property-catalog') {
+      reply({
+        id: message.id,
+        type: 'property-catalog',
+        ok: true,
+        result: await handlePropertyCatalog(),
+      })
+      return
+    }
+    if (message.type === 'property-values') {
+      reply({
+        id: message.id,
+        type: 'property-values',
+        ok: true,
+        result: handlePropertyValues(message),
+      })
       return
     }
     if (message.type === 'geometry') {

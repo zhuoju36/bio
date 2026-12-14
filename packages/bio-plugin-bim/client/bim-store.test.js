@@ -5,7 +5,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createBimStore } from './bim-store.js'
+import {
+  MAX_PROPERTY_COLOR_ELEMENTS,
+  PROPERTY_VALUES_PAGE_LIMIT,
+  createBimStore,
+} from './bim-store.js'
+import {
+  PROPERTY_CONFLICT_COLOR,
+  PROPERTY_UNSET_COLOR,
+  colorForPropertyValue,
+} from './logic.js'
 import {
   COLUMN_ID,
   LEVEL1_ID,
@@ -415,4 +424,189 @@ test('性能：3000 构件全选/反选 < 20 ms（只写 store，不碰几何）
     assert.ok(invertMs < 20, `反选 3000 构件应 <20 ms，实测中位数 ${invertMs.toFixed(2)} ms`)
     store.dispose()
   })()
+})
+
+test('按属性着色：目录只读一次并缓存；应用后颜色映射按值确定；清除恢复类型态', async () => {
+  const { client, store } = await openStore()
+  const catalog = await store.loadPropertyCatalog()
+  assert.equal(client.calls.propertyCatalog.length, 1, '目录只请求一次')
+  assert.equal(catalog.totalElements, 2)
+  assert.deepEqual(
+    catalog.entries.find(
+      (entry) => entry.propertySet === 'Pset_WallCommon' && entry.propertyName === 'IsExternal',
+    ),
+    { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal', elementCount: 1 },
+  )
+  assert.equal(await store.loadPropertyCatalog(), catalog, '再次读取走会话缓存')
+  assert.equal(client.calls.propertyCatalog.length, 1)
+
+  const result = await store.applyPropertyColor({
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.counts, { total: 2, value: 1, missing: 1, empty: 0, conflict: 0 })
+  const mode = store.getState().colorByProperty
+  assert.equal(mode.propertySet, 'Pset_WallCommon')
+  assert.equal(mode.propertyName, 'IsExternal')
+  assert.deepEqual(mode.colors.get(WALL_ID), colorForPropertyValue('true'))
+  assert.deepEqual(mode.colors.get(COLUMN_ID), PROPERTY_UNSET_COLOR, '缺属性的构件用中性色')
+  assert.equal(store.getState().colorByPropertyLoading, false)
+  assert.deepEqual(
+    client.calls.propertyValues,
+    [{ offset: 0, limit: PROPERTY_VALUES_PAGE_LIMIT, propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' }],
+    '只按一页读取，不逐构件请求 properties',
+  )
+  assert.deepEqual(client.calls.properties, [], '按属性着色不触发逐构件属性请求')
+
+  // 非法规则明确失败，且保留上一次成功着色。
+  const invalid = await store.applyPropertyColor({ propertySet: 'Pset_WallCommon', propertyName: '' })
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.error.code, 'property-color-rule-invalid')
+  assert.equal(store.getState().colorByProperty, mode)
+
+  assert.equal(store.clearPropertyColor(), true)
+  assert.equal(store.getState().colorByProperty, null)
+  assert.equal(store.getState().colorByPropertyError, null)
+  assert.equal(store.clearPropertyColor(), false, '没有规则时清除是空操作')
+  store.dispose()
+})
+
+test('按属性着色：同值合并、空值/缺失/值不唯一分别计数且颜色不同', async () => {
+  const entries = [
+    { elementId: '40', values: ['A', 'A'] },
+    { elementId: '41', values: [''] },
+    { elementId: '42', values: [] },
+    { elementId: '43', values: ['A', 'B'] },
+  ]
+  const { store } = await openStore({
+    async propertyValues(options) {
+      return {
+        total: entries.length,
+        offset: options.offset,
+        limit: options.limit,
+        entries: options.offset === 0 ? entries : [],
+        elapsedMs: 1,
+        indexReady: true,
+      }
+    },
+  })
+  const result = await store.applyPropertyColor({ propertySet: 'P', propertyName: 'N' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.counts, { total: 4, value: 1, missing: 1, empty: 1, conflict: 1 })
+  const mode = store.getState().colorByProperty
+  assert.deepEqual(mode.colors.get('40'), colorForPropertyValue('A'), '重复同值仍算一个确定值')
+  assert.deepEqual(mode.colors.get('41'), PROPERTY_UNSET_COLOR, '空值用未着色中性色')
+  assert.deepEqual(mode.colors.get('42'), PROPERTY_UNSET_COLOR, '缺失用未着色中性色')
+  assert.deepEqual(mode.colors.get('43'), PROPERTY_CONFLICT_COLOR, '值不唯一用警示色')
+  store.dispose()
+})
+
+test('按属性着色：属性值按页顺序读取，翻完 total 即停（请求边界明确）', async () => {
+  const total = 1_200
+  const calls = []
+  const { store } = await openStore({
+    async propertyValues(options) {
+      calls.push({ offset: options.offset, limit: options.limit })
+      const entries = []
+      for (let index = options.offset; index < Math.min(total, options.offset + options.limit); index += 1) {
+        entries.push({ elementId: `e-${index}`, values: ['A'] })
+      }
+      return {
+        total,
+        offset: options.offset,
+        limit: options.limit,
+        entries,
+        elapsedMs: 1,
+        indexReady: true,
+      }
+    },
+  })
+  const result = await store.applyPropertyColor({ propertySet: 'P', propertyName: 'N' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls, [
+    { offset: 0, limit: PROPERTY_VALUES_PAGE_LIMIT },
+    { offset: PROPERTY_VALUES_PAGE_LIMIT, limit: PROPERTY_VALUES_PAGE_LIMIT },
+    { offset: PROPERTY_VALUES_PAGE_LIMIT * 2, limit: PROPERTY_VALUES_PAGE_LIMIT },
+  ])
+  assert.equal(result.counts.total, total)
+  assert.equal(result.counts.value, total)
+  assert.equal(store.getState().colorByProperty.colors.size, total)
+  store.dispose()
+})
+
+test('按属性着色：超过构件上限直接拒绝（有目录时连第一页都不发）', async () => {
+  let valuesCalls = 0
+  const { store } = await openStore({
+    async propertyCatalog() {
+      return {
+        entries: [{ propertySet: 'P', propertyName: 'N', elementCount: 1 }],
+        totalElements: MAX_PROPERTY_COLOR_ELEMENTS + 1,
+        elapsedMs: 1,
+        indexReady: true,
+      }
+    },
+    async propertyValues() {
+      valuesCalls += 1
+      return { total: 0, offset: 0, limit: 1, entries: [], elapsedMs: 1, indexReady: true }
+    },
+  })
+  await store.loadPropertyCatalog()
+  const result = await store.applyPropertyColor({ propertySet: 'P', propertyName: 'N' })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'property-colors-too-many-elements')
+  assert.equal(valuesCalls, 0)
+  assert.equal(store.getState().colorByProperty, null)
+  assert.equal(store.getState().colorByPropertyError.code, 'property-colors-too-many-elements')
+  store.dispose()
+
+  // 没先读目录时，第一页拿到 total 后也必须停，不能继续翻页。
+  let deepCalls = 0
+  const second = await openStore({
+    async propertyValues() {
+      deepCalls += 1
+      return {
+        total: MAX_PROPERTY_COLOR_ELEMENTS + 1,
+        offset: 0,
+        limit: PROPERTY_VALUES_PAGE_LIMIT,
+        entries: [],
+        elapsedMs: 1,
+        indexReady: true,
+      }
+    },
+  })
+  const capped = await second.store.applyPropertyColor({ propertySet: 'P', propertyName: 'N' })
+  assert.equal(capped.ok, false)
+  assert.equal(capped.error.code, 'property-colors-too-many-elements')
+  assert.equal(deepCalls, 1, '超过上限后不再继续翻页')
+  second.store.dispose()
+})
+
+test('按属性着色：清除会取消在途属性值请求，迟到响应不得写回状态', async () => {
+  let resolvePage = null
+  const { store } = await openStore({
+    propertyValues() {
+      return new Promise((resolve) => {
+        resolvePage = resolve
+      })
+    },
+  })
+  const pending = store.applyPropertyColor({ propertySet: 'P', propertyName: 'N' })
+  assert.ok(await waitFor(() => typeof resolvePage === 'function'), '应发出第一页请求')
+  assert.equal(store.getState().colorByPropertyLoading, true)
+  assert.equal(store.clearPropertyColor(), true)
+  resolvePage({
+    total: 1,
+    offset: 0,
+    limit: PROPERTY_VALUES_PAGE_LIMIT,
+    entries: [{ elementId: WALL_ID, values: ['A'] }],
+    elapsedMs: 1,
+    indexReady: true,
+  })
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'cancelled')
+  assert.equal(store.getState().colorByProperty, null)
+  assert.equal(store.getState().colorByPropertyLoading, false)
+  store.dispose()
 })

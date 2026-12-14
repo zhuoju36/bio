@@ -110,6 +110,13 @@ const plugin = {
       clearClashes: () => store.clearClashes(),
       focusClash: (clashId) => store.focusClash(clashId),
       getClashes: () => store.getClashes(),
+      // 按属性着色（M2）：与 UI 同一套 store API，供验收脚本/后续 AI 工具复用。
+      loadPropertyCatalog: (linkId) => store.loadPropertyCatalog(linkId),
+      getPropertyCatalog: (linkId) => store.getPropertyCatalog(linkId),
+      applyPropertyColor: (linkId, rule) => store.applyPropertyColor(linkId, rule),
+      clearPropertyColor: (linkId) => store.clearPropertyColor(linkId),
+      getPropertyColor: (linkId) => store.getPropertyColor(linkId),
+      getPropertyColorRule: (linkId) => store.getPropertyColorRule(linkId),
       selectElement: (linkId, elementId) => store.selectElement(linkId, elementId),
       selectElements: (items, options) => store.selectElements(items, options),
       clearSelection: () => store.clearSelection(),

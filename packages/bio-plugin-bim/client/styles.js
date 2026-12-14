@@ -431,6 +431,13 @@ export const BIM_STYLES = `
   color: var(--bio-text);
   font-variant-numeric: tabular-nums;
 }
+/* 按属性着色对话框：当前规则一行用强调色，默认类型着色时退回次要色。 */
+.bio-bim-dialog-rule {
+  color: var(--bio-accent);
+}
+.bio-bim-dialog-rule[data-bim-color-rule="type"] {
+  color: var(--bio-muted);
+}
 .bio-bim-dialog-footer {
   display: flex;
   justify-content: flex-end;

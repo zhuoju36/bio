@@ -255,6 +255,9 @@ export function createViewportPanel(store, api) {
           let provider = providers.get(link.id)
           if (provider === undefined) provider = createProvider(link)
           provider.setVisible(link.visible !== false)
+          // 按属性着色（M2）：每链接一份规则/颜色映射；null = 默认类型着色。
+          // 先于几何喂入调用，新到页在 buildPage 时直接按当前模式上色。
+          provider.setPropertyColorMode(link.colorByProperty ?? null)
 
           // 坐标对齐：只写 provider 的 group 变换，不重建几何、不烘焙顶点。
           // 用稳定签名比较（项目 store 每次 commit 都新建 transform 对象）。
@@ -663,6 +666,13 @@ export function createViewportPanel(store, api) {
             chunks: Array.isArray(link.chunks) ? link.chunks.length : 0,
             geometryLoading: link.geometry?.loading === true,
             selected: Array.isArray(link.selectedIds) ? link.selectedIds.length : 0,
+            colorRule: link.colorByProperty === null || link.colorByProperty === undefined
+              ? null
+              : {
+                  propertySet: link.colorByProperty.propertySet,
+                  propertyName: link.colorByProperty.propertyName,
+                  counts: link.colorByProperty.counts,
+                },
             // 坐标对齐（M2）：验收脚本据此确认变换已进 provider。
             transform: link.transform ?? null,
             providerTransform: typeof providers.get(link.id)?.getTransform === 'function'
@@ -827,6 +837,10 @@ export function createViewportPanel(store, api) {
 
           const clashCount = Array.isArray(state.clashes) ? state.clashes.length : 0
           const cut = normalizeSectionCut(state.section)
+          const colorLinks = links.filter(
+            (link) => link.colorByProperty !== null && link.colorByProperty !== undefined,
+          )
+          const firstColorRule = colorLinks[0]?.colorByProperty ?? null
 
           let text = ''
           if (state.status === 'opening') text = '正在打开项目…'
@@ -849,6 +863,15 @@ export function createViewportPanel(store, api) {
           if (clashCount > 0) text += `${text === '' ? '' : ' · '}碰撞 ${clashCount} 条`
           // 剖切开启时在状态条报当前状态（方向/偏移/翻转），关闭不占位。
           if (cut.enabled) text += `${text === '' ? '' : ' · '}${formatSectionCut(cut)}`
+          // 当前着色规则常驻状态条（对话框关闭后仍能确认颜色规则）。
+          if (firstColorRule !== null) {
+            const rule = `${firstColorRule.propertySet} / ${firstColorRule.propertyName}`
+            const suffix = colorLinks.length > 1 ? `（${colorLinks.length} 个链接）` : ''
+            text += `${text === '' ? '' : ' · '}按属性着色 ${rule}${suffix}`
+          }
+          if (links.some((link) => link.colorByPropertyLoading === true)) {
+            text += `${text === '' ? '' : ' · '}正在读取属性值…`
+          }
           status.textContent = text
           status.style.setProperty('display', text === '' ? 'none' : '')
           root.dataset.bimChunks = String(loadedChunks)
@@ -858,6 +881,10 @@ export function createViewportPanel(store, api) {
           root.dataset.bimLinks = String(links.length)
           root.dataset.bimSelected = String(state.selection?.entries?.length ?? 0)
           root.dataset.bimClashes = String(clashCount)
+          root.dataset.bimColorRule = firstColorRule === null
+            ? ''
+            : `${firstColorRule.propertySet} / ${firstColorRule.propertyName}`
+          root.dataset.bimColoredLinks = String(colorLinks.length)
           root.dataset.bimSelectionLink = primaryLink?.id ?? ''
           root.dataset.bimSection = cut.enabled ? 'on' : 'off'
           root.dataset.bimSectionAxis = cut.axis

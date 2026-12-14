@@ -583,6 +583,62 @@ test('隐藏/隔离按链接独立；显示全部清所有链接', async () => {
   store.dispose()
 })
 
+test('按属性着色：按链接隔离、不置脏不落盘；清除只影响对应链接', async () => {
+  const { store } = createStore()
+  await importTwo(store)
+  const dirtyBefore = store.getState().dirty
+
+  const archCatalog = await store.loadPropertyCatalog('lnk-1')
+  assert.ok(
+    archCatalog.entries.some(
+      (entry) => entry.propertySet === 'Pset_WallCommon' && entry.propertyName === 'IsExternal',
+    ),
+  )
+  const structCatalog = await store.loadPropertyCatalog('lnk-2')
+  assert.ok(
+    structCatalog.entries.some(
+      (entry) => entry.propertySet === 'Pset_Structure' && entry.propertyName === 'Mark',
+    ),
+    '不同链接的属性目录互不串台',
+  )
+
+  const archResult = await store.applyPropertyColor('lnk-1', {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+  const structResult = await store.applyPropertyColor('lnk-2', {
+    propertySet: 'Pset_Structure',
+    propertyName: 'Mark',
+  })
+  assert.equal(archResult.ok, true)
+  assert.equal(structResult.ok, true)
+  let state = store.getState()
+  const arch = () => state.links.find((item) => item.id === 'lnk-1')
+  const struct = () => state.links.find((item) => item.id === 'lnk-2')
+  assert.equal(arch().colorByProperty.propertyName, 'IsExternal')
+  assert.equal(struct().colorByProperty.propertyName, 'Mark')
+  assert.deepEqual(
+    store.getPropertyColorRule('lnk-1'),
+    { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+  )
+  assert.deepEqual(
+    store.getPropertyColorRule('lnk-2'),
+    { propertySet: 'Pset_Structure', propertyName: 'Mark' },
+  )
+
+  // 会话状态：不置脏、不进项目文档（ADR-0058 §4）。
+  assert.equal(store.getState().dirty, dirtyBefore)
+  assert.equal(JSON.stringify(store.toDoc()).includes('colorByProperty'), false)
+
+  assert.equal(store.clearPropertyColor('lnk-1'), true)
+  state = store.getState()
+  assert.equal(arch().colorByProperty, null)
+  assert.equal(struct().colorByProperty.propertyName, 'Mark', '清除只影响对应链接')
+  assert.equal(store.clearPropertyColor('lnk-1'), false)
+  assert.equal(store.getPropertyColor('不存在'), null)
+  store.dispose()
+})
+
 test('链接显隐：隐藏的链接不计入可见数/全选候选', async () => {
   const { store } = createStore()
   await importTwo(store)

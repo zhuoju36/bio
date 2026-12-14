@@ -1,8 +1,8 @@
 /**
  * BIM 客户端**纯逻辑**（不碰 DOM、不 import three）。
  *
- * 这里的东西全部可单测：空间树索引、楼层/隔离可见性、按类型哈希色、
- * IFC 实体名到中文、base64 编码。面板与视口只负责把它们画出来；这样
+ * 这里的东西全部可单测：空间树索引、楼层/隔离可见性、按类型/属性确定性
+ * 着色、IFC 实体名到中文、base64 编码。面板与视口只负责把它们画出来；这样
  * "树里点一个构件、视口里只亮它"这类映射不依赖浏览器就能验证。
  *
  * 约束：用户可见文案统一用「构件 / 楼层」，不用「结点」。
@@ -118,7 +118,7 @@ export function elementLabel(element) {
 }
 
 /**
- * 按 IFC 类型做**确定性**哈希色（M1 先按类型着色，M2 再按属性）。
+ * 按 IFC 类型做**确定性**哈希色（默认着色；按属性着色见下方 property* 系列）。
  *
  * 用 FNV-1a 32 位哈希：同一类型在任何会话、任何机器上颜色一致，验收截图
  * 可复现。色相取整到 360 分之一，避免同类型在两次计算里差 1e-9 导致
@@ -126,6 +126,11 @@ export function elementLabel(element) {
  */
 export function colorForType(type) {
   const text = typeof type === 'string' && type.trim() !== '' ? type.trim().toUpperCase() : 'UNKNOWN'
+  return colorFromText(text)
+}
+
+/** FNV-1a 32 位哈希 → 与 `colorForType` 同一套饱和度/明度。 */
+function colorFromText(text) {
   let hash = 0x811c9dc5
   for (let index = 0; index < text.length; index += 1) {
     hash ^= text.charCodeAt(index)
@@ -133,6 +138,120 @@ export function colorForType(type) {
   }
   const hue = ((hash >>> 0) % 360) / 360
   return hslToRgb(hue, 0.55, 0.58)
+}
+
+/**
+ * 按属性值着色的**未着色**颜色（属性缺失 / 空值）。
+ *
+ * 缺失与空值都表示"没有可比较的值"，所以共用同一个中性灰蓝，而不是把它们
+ * 哈希进调色板——否则"没有值"会被伪装成一个真实取值，用户无法区分。
+ * 颜色是顶点色口径（原始 sRGB 分量 0..1），只读。
+ */
+export const PROPERTY_UNSET_COLOR = Object.freeze([0.42, 0.46, 0.52])
+
+/**
+ * 同一属性名在同一个属性集里出现多个**不同**值时的警示色（值不唯一）。
+ *
+ * 与未着色区分开，UI 同时会报告这类构件的数量；绝不悄悄挑其中一个值。
+ */
+export const PROPERTY_CONFLICT_COLOR = Object.freeze([0.78, 0.38, 0.30])
+
+/** 属性值分类状态 → 用户可读标签（属性着色统计/提示用）。 */
+export const PROPERTY_COLOR_STATUS_LABELS = Object.freeze({
+  value: '属性值',
+  missing: '属性缺失',
+  empty: '空值',
+  conflict: '值不唯一',
+})
+
+/**
+ * 按属性值做的确定性哈希色（跨会话/跨机器一致）。
+ *
+ * 与 `colorForType` 使用同一套 hue 参数，但哈希输入带 `PROPERTY\0` 前缀，
+ * 避免"属性值恰好等于某个 IFC 类型名"时把两种着色方案混成同一个色相。
+ * 值不做大小写/数字归一（IFC 属性值大小写有意义），仅把非字符串转成字符串。
+ */
+export function colorForPropertyValue(value) {
+  const text =
+    typeof value === 'string'
+      ? value
+      : value === null || value === undefined
+        ? ''
+        : String(value)
+  return colorFromText(`PROPERTY\u0000${text}`)
+}
+
+/**
+ * 把一个构件在属性集里匹配到的**原始值列表**分类。
+ *
+ * 策略（明确、不编造）：
+ *  - 没有匹配到该属性 → `missing`；
+ *  - 匹配到但值全为空/空白 → `empty`；
+ *  - 匹配到多个不同的非空值（或非空与空值混在一起）→ `conflict`；
+ *  - 恰好一个非空值（重复写同一个值也算）→ `value`。
+ *
+ * 值按 worker 给的显示串比较（含可选单位），不在客户端二次格式化。
+ */
+export function classifyPropertyValues(values) {
+  if (!Array.isArray(values) || values.length === 0) return { status: 'missing' }
+  const unique = new Set()
+  let sawEmpty = false
+  let onlyValue = ''
+  for (const raw of values) {
+    const text =
+      typeof raw === 'string'
+        ? raw
+        : raw === null || raw === undefined
+          ? ''
+          : String(raw)
+    if (text.trim() === '') {
+      sawEmpty = true
+      continue
+    }
+    unique.add(text)
+    onlyValue = text
+  }
+  if (unique.size === 0) return { status: 'empty' }
+  if (unique.size > 1) return { status: 'conflict' }
+  if (sawEmpty) return { status: 'conflict' }
+  return { status: 'value', value: onlyValue }
+}
+
+/**
+ * 原始值列表 → `{ status, value?, color }`。
+ *
+ * 颜色是原始 sRGB 分量 `[r,g,b]`（0..1）；缺失/空值用 `PROPERTY_UNSET_COLOR`，
+ * 值不唯一用 `PROPERTY_CONFLICT_COLOR`，真实值用确定性哈希色。
+ */
+export function propertyColorForValues(values) {
+  const classification = classifyPropertyValues(values)
+  if (classification.status === 'value') {
+    return {
+      status: 'value',
+      value: classification.value,
+      color: colorForPropertyValue(classification.value),
+    }
+  }
+  if (classification.status === 'conflict') {
+    return { status: 'conflict', color: PROPERTY_CONFLICT_COLOR }
+  }
+  return { status: classification.status, color: PROPERTY_UNSET_COLOR }
+}
+
+/**
+ * 规范化按属性着色规则；缺字段/空白返回 null（调用方据此拒绝，而不是猜）。
+ *
+ * 规则只锁定 `(属性集名, 属性名)` 这一对键：同一个属性名在不同属性集里
+ * 可能有不同含义，必须由用户明确选属性集。
+ */
+export function normalizePropertyColorRule(rule) {
+  if (rule === null || typeof rule !== 'object') return null
+  const propertySet = typeof rule.propertySet === 'string' ? rule.propertySet : ''
+  const propertyName = typeof rule.propertyName === 'string' ? rule.propertyName : ''
+  // 只校验非空白；名字按服务端给的原文保留（属性集/属性名要与目录精确匹配，
+  // 不能因为修掉空格反而匹配不到真实 IFC 名称）。
+  if (propertySet.trim() === '' || propertyName.trim() === '') return null
+  return { propertySet, propertyName }
 }
 
 /** HSL（0..1）→ 线性 sRGB 分量（0..1），three 的 Color 可直接用。 */

@@ -918,3 +918,300 @@ export async function sectionDialog(api, options = {}) {
     if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
   })
 }
+
+/** 重新填充下拉选项（保留元素，重建 option；假 DOM/真 DOM 都适用）。 */
+function replaceSelectOptions(doc, select, options) {
+  const nodes = []
+  for (const option of options) {
+    const element = createEl(doc, 'option', '', option.label)
+    element.value = option.value
+    nodes.push(element)
+  }
+  select.replaceChildren(...nodes)
+}
+
+/**
+ * 按属性着色对话框（M2）。
+ *
+ * 用户先选链接（多链接项目按链接隔离规则），再选属性集与属性名；目录由调用
+ * 方异步提供（宿主 `/api/ifc/property-catalog`，不拉逐构件属性）。对话框显示
+ * 当前链接正在使用的规则，并允许「恢复按类型着色」。
+ *
+ * 对话框只收集选择并返回纯数据；真正拉属性值/上色由调用方交给 store（同一份
+ * 规则也供后续 M3 的 `bim.color_by_property` 工具调用）。
+ *
+ * @returns {Promise<{linkId:string, action:'apply', propertySet:string, propertyName:string}
+ *   | {linkId:string, action:'clear'}|null>}
+ */
+export async function propertyColorDialog(api, options = {}) {
+  const links = Array.isArray(options.links) ? options.links : []
+  if (links.length === 0) {
+    api?.notify?.('当前项目没有 IFC 链接，无法按属性着色。', 'warn')
+    return null
+  }
+  const catalogOf = typeof options.catalogOf === 'function' ? options.catalogOf : null
+  const ruleOf = typeof options.ruleOf === 'function' ? options.ruleOf : () => null
+  const handle = openBimDialog(api, {
+    id: options.id ?? 'bio-bim-color-by-property',
+    title: options.title ?? '按属性着色',
+    description:
+      options.description ??
+      '按「属性集 / 属性名」的取值给构件着色；同一取值跨会话同色，属性缺失/空值与值不唯一各有明确颜色。',
+    size: 'compact',
+  })
+  if (handle === null) {
+    api?.notify?.('当前宿主没有对话框能力（openDialog），无法按属性着色。', 'error')
+    return null
+  }
+  const doc = docOf(handle)
+  const form = createEl(doc, 'form', 'bio-bim-dialog-form')
+  form.setAttribute('novalidate', '')
+  handle.body.append(form)
+  form.append(
+    createEl(
+      doc,
+      'p',
+      'bio-bim-dialog-hint',
+      '按该属性的取值确定性着色：同值同色；属性缺失或为空显示中性灰，值不唯一显示警示色并在结果中计数。' +
+        '着色只影响视口显示，不修改 IFC 文件。',
+    ),
+  )
+  const ruleEl = createEl(doc, 'p', 'bio-bim-dialog-hint bio-bim-dialog-rule')
+  ruleEl.dataset.bimColorRule = ''
+  form.append(ruleEl)
+
+  const initialId = links.some((link) => link.id === options.selectedId)
+    ? options.selectedId
+    : links[0].id
+  const linkSelect = selectInput(
+    doc,
+    initialId,
+    links.map((link) => ({
+      value: link.id,
+      label: `${link.displayName ?? link.id}（${disciplineLabel(link.discipline)}）`,
+    })),
+  )
+  form.append(fieldRow(doc, '链接', linkSelect))
+  const setSelect = selectInput(doc, '', [])
+  setSelect.disabled = true
+  form.append(fieldRow(doc, '属性集', setSelect))
+  const nameSelect = selectInput(doc, '', [])
+  nameSelect.disabled = true
+  form.append(fieldRow(doc, '属性名', nameSelect))
+  const infoEl = createEl(doc, 'p', 'bio-bim-dialog-hint bio-bim-dialog-coverage')
+  infoEl.dataset.bimColorCoverage = ''
+  form.append(infoEl)
+  const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
+  errorEl.hidden = true
+  form.append(errorEl)
+
+  const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
+  handle.footer.append(footer)
+  const cancel = button(doc, options.cancelLabel ?? '取消', false)
+  const restore = button(doc, options.restoreLabel ?? '恢复按类型着色', false)
+  const apply = button(doc, options.confirmLabel ?? '应用', true)
+  footer.append(cancel, restore, apply)
+
+  let catalog = null
+  let loadToken = 0
+  let settled = false
+
+  const linkName = (linkId) => links.find((link) => link.id === linkId)?.displayName ?? linkId
+
+  const renderCurrentRule = () => {
+    const linkId = linkSelect.value
+    const rule = ruleOf(linkId)
+    const valid =
+      rule !== null &&
+      typeof rule === 'object' &&
+      typeof rule.propertySet === 'string' &&
+      rule.propertySet !== '' &&
+      typeof rule.propertyName === 'string' &&
+      rule.propertyName !== ''
+    if (valid) {
+      ruleEl.textContent = `当前规则：${linkName(linkId)} · ${rule.propertySet} / ${rule.propertyName}`
+      ruleEl.dataset.bimColorRule = `${rule.propertySet} / ${rule.propertyName}`
+    } else {
+      ruleEl.textContent = `当前规则：${linkName(linkId)} · 按 IFC 类型着色`
+      ruleEl.dataset.bimColorRule = 'type'
+    }
+    restore.disabled = !valid
+  }
+
+  const updateCoverage = () => {
+    if (catalog === null) return
+    const entry = catalog.entries.find(
+      (item) =>
+        item.propertySet === setSelect.value && item.propertyName === nameSelect.value,
+    )
+    if (entry === undefined) {
+      infoEl.textContent = ''
+      return
+    }
+    const total = Number.isFinite(catalog.totalElements) ? catalog.totalElements : 0
+    const missing = Math.max(0, total - entry.elementCount)
+    infoEl.textContent =
+      `该属性覆盖 ${entry.elementCount} 个构件` +
+      (missing > 0 ? `，${missing} 个构件缺失该属性` : '') +
+      (total > 0 ? `（共 ${total} 个构件）` : '')
+  }
+
+  const populateNames = (preferredRule) => {
+    const propertySet = setSelect.value
+    const names = catalog.entries
+      .filter((entry) => entry.propertySet === propertySet)
+      .map((entry) => ({
+        value: entry.propertyName,
+        label: `${entry.propertyName}（${entry.elementCount} 个构件）`,
+      }))
+    replaceSelectOptions(doc, nameSelect, names)
+    nameSelect.disabled = names.length === 0
+    if (names.length === 0) {
+      nameSelect.value = ''
+    } else if (
+      preferredRule !== null &&
+      preferredRule.propertySet === propertySet &&
+      names.some((item) => item.value === preferredRule.propertyName)
+    ) {
+      nameSelect.value = preferredRule.propertyName
+    } else {
+      nameSelect.value = names[0].value
+    }
+    updateCoverage()
+  }
+
+  const populateCatalog = (loaded, preferredRule) => {
+    catalog = loaded
+    const sets = []
+    for (const entry of catalog.entries) {
+      if (!sets.includes(entry.propertySet)) sets.push(entry.propertySet)
+    }
+    replaceSelectOptions(
+      doc,
+      setSelect,
+      sets.map((propertySet) => ({ value: propertySet, label: propertySet })),
+    )
+    setSelect.disabled = sets.length === 0
+    if (sets.length === 0) {
+      setSelect.value = ''
+      nameSelect.disabled = true
+      replaceSelectOptions(doc, nameSelect, [])
+      nameSelect.value = ''
+      infoEl.textContent = '这个链接没有可供着色的属性集。'
+      apply.disabled = true
+      return
+    }
+    const preferredSet =
+      preferredRule !== null &&
+      typeof preferredRule.propertySet === 'string' &&
+      sets.includes(preferredRule.propertySet)
+        ? preferredRule.propertySet
+        : sets[0]
+    setSelect.value = preferredSet
+    populateNames(preferredRule)
+    apply.disabled = false
+    showError(handle, errorEl, '')
+  }
+
+  const loadFor = async (linkId, preferredRule) => {
+    const token = ++loadToken
+    catalog = null
+    setSelect.disabled = true
+    nameSelect.disabled = true
+    apply.disabled = true
+    infoEl.textContent = '正在读取属性目录…'
+    replaceSelectOptions(doc, setSelect, [])
+    setSelect.value = ''
+    replaceSelectOptions(doc, nameSelect, [])
+    nameSelect.value = ''
+    showError(handle, errorEl, '')
+    if (catalogOf === null) {
+      infoEl.textContent = ''
+      showError(handle, errorEl, '当前宿主不支持读取属性目录，无法按属性着色。')
+      return
+    }
+    try {
+      const loaded = await catalogOf(linkId)
+      if (settled || token !== loadToken) return
+      const entries = Array.isArray(loaded?.entries)
+        ? loaded.entries.filter(
+            (entry) =>
+              entry !== null &&
+              typeof entry === 'object' &&
+              typeof entry.propertySet === 'string' &&
+              entry.propertySet !== '' &&
+              typeof entry.propertyName === 'string' &&
+              entry.propertyName !== '',
+          )
+        : []
+      populateCatalog(
+        {
+          entries,
+          totalElements: Number.isFinite(loaded?.totalElements)
+            ? Math.max(0, Math.trunc(loaded.totalElements))
+            : 0,
+        },
+        preferredRule,
+      )
+    } catch (error) {
+      if (settled || token !== loadToken) return
+      catalog = null
+      infoEl.textContent = ''
+      showError(
+        handle,
+        errorEl,
+        `读取属性目录失败：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
+  linkSelect.addEventListener('change', () => {
+    renderCurrentRule()
+    void loadFor(linkSelect.value, ruleOf(linkSelect.value))
+  })
+  setSelect.addEventListener('change', () => {
+    if (catalog === null) return
+    populateNames(null)
+  })
+  nameSelect.addEventListener('change', () => updateCoverage())
+
+  renderCurrentRule()
+  void loadFor(initialId, ruleOf(initialId))
+
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      loadToken += 1
+      closeHandle(handle)
+      resolve(value)
+    }
+    const submit = () => {
+      if (catalog === null) {
+        showError(handle, errorEl, '属性目录尚未加载完成，请稍候。')
+        return
+      }
+      const linkId = linkSelect.value
+      const propertySet = setSelect.value
+      const propertyName = nameSelect.value
+      if (typeof linkId !== 'string' || linkId === '') {
+        showError(handle, errorEl, '请选择链接。')
+        return
+      }
+      if (typeof propertySet !== 'string' || propertySet === '' ||
+          typeof propertyName !== 'string' || propertyName === '') {
+        showError(handle, errorEl, '请选择属性集与属性名。')
+        return
+      }
+      finish({ action: 'apply', linkId, propertySet, propertyName })
+    }
+    cancel.addEventListener('click', () => finish(null))
+    restore.addEventListener('click', () => {
+      const linkId = linkSelect.value
+      if (typeof linkId !== 'string' || linkId === '') return
+      finish({ action: 'clear', linkId })
+    })
+    apply.addEventListener('click', submit)
+    if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
+  })
+}

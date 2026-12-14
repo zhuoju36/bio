@@ -86,6 +86,12 @@ test('第一次冷打开写缓存；第二次新服务打开完全由缓存供�
     // 记下冷路径的几何与属性，命中后逐字节比对。
     const coldPage: IfcGeometryV2Page = await first.geometryPageV2(0, 64, { normals: true })
     const coldProperties = await first.properties('40')
+    const coldCatalog = await first.propertyCatalog()
+    assert.ok(
+      coldCatalog.entries.some(
+        (entry) => entry.propertySet === 'Pset_WallCommon' && entry.propertyName === 'IsExternal',
+      ),
+    )
     first.close()
     first = undefined
 
@@ -109,6 +115,16 @@ test('第一次冷打开写缓存；第二次新服务打开完全由缓存供�
     const hitProperties = await second.properties('40')
     assert.deepEqual(hitProperties.propertySets, coldProperties.propertySets)
     assert.equal(hitProperties.indexReady, true)
+    // 属性目录/属性值同样由缓存供数（按属性着色不依赖 web-ifc 冷路径）。
+    const hitCatalog = await second.propertyCatalog()
+    assert.deepEqual(hitCatalog.entries, coldCatalog.entries)
+    const hitValues = await second.propertyValues({
+      propertySet: 'Pset_WallCommon',
+      propertyName: 'IsExternal',
+      offset: 0,
+      limit: 10,
+    })
+    assert.deepEqual(hitValues.entries, [{ elementId: '40', values: ['true'] }])
 
     const hitPage = await second.geometryPageV2(0, 64, { normals: true })
     assert.equal(hitPage.pending, false)

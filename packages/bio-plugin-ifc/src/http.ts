@@ -68,7 +68,11 @@ import { encodeGeometryPage, encodeGeometryPageV2 } from './geometry.ts'
 import { isIfcLinkDiscipline } from './links.ts'
 import type { IfcLinkDiscipline, IfcLinkRecord, IfcLinkRegistry } from './links.ts'
 import { BIM_PROJECT_ROUTE_PREFIX, handleBimProjectApi } from './project.ts'
-import { IfcApiError } from './service.ts'
+import {
+  IfcApiError,
+  IFC_PROPERTY_VALUES_DEFAULT_LIMIT,
+  IFC_PROPERTY_VALUES_MAX_LIMIT,
+} from './service.ts'
 import type { IfcViewerService } from './service.ts'
 
 /** 一次 `/api/ifc/*`（或 `/api/bim/project/*`）请求（body 已解析；GET 为 undefined）。 */
@@ -281,6 +285,44 @@ export async function handleIfcApi(
         elapsedMs: result.elapsedMs,
         indexReady: result.indexReady,
       })
+    }
+
+    if (pathname === '/api/ifc/property-catalog') {
+      if (method !== 'GET') {
+        return failure(405, 'method-not-allowed', '/api/ifc/property-catalog 只接受 GET。')
+      }
+      const session = await resolveIfcSession(host, search)
+      return ok(await session.propertyCatalog())
+    }
+
+    if (pathname === '/api/ifc/property-values') {
+      if (method !== 'GET') {
+        return failure(405, 'method-not-allowed', '/api/ifc/property-values 只接受 GET。')
+      }
+      const paging = readPaging(
+        search,
+        IFC_PROPERTY_VALUES_DEFAULT_LIMIT,
+        IFC_PROPERTY_VALUES_MAX_LIMIT,
+        'property values',
+      )
+      const propertySet = search.get('propertySet') ?? ''
+      const propertyName = search.get('propertyName') ?? ''
+      if (propertySet.trim() === '' || propertyName.trim() === '') {
+        throw new IfcApiError(
+          'property-values 需要非空查询参数 propertySet 与 propertyName。',
+          'ifc-query-invalid',
+          400,
+        )
+      }
+      const session = await resolveIfcSession(host, search)
+      return ok(
+        await session.propertyValues({
+          propertySet,
+          propertyName,
+          offset: paging.offset,
+          limit: paging.limit,
+        }),
+      )
     }
 
     return failure(404, 'ifc-route-not-found', `没有这个 IFC 路由：${pathname}`)

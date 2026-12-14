@@ -50,7 +50,11 @@
 
 import * as THREE from 'three'
 
-import { colorForType, elementIsVisible } from './logic.js'
+import {
+  PROPERTY_UNSET_COLOR,
+  colorForType,
+  elementIsVisible,
+} from './logic.js'
 import {
   composeLinkMatrix,
   normalizeLinkTransform,
@@ -189,6 +193,15 @@ export function createBimSceneProvider(options = {}) {
   /** 当前选中的构件（已规范化、去重；顺序不影响高亮，只影响诊断输出）。 */
   let selectedIds = []
   let selectedSet = new Set()
+
+  /**
+   * 按属性着色模式；null = 默认按 IFC 类型着色。
+   *
+   * 形状由 store 提供：`{ propertySet, propertyName, colors: Map<elementId,[r,g,b]>, counts }`。
+   * provider 只消费 `colors`（每构件最终颜色）；不持有原始属性值。切换模式时
+   * 只重写顶点色，不重建几何/索引；新到页在 `buildPage` 里直接按当前模式上色。
+   */
+  let propertyColorMode = null
 
   // ── 模型生命周期 ─────────────────────────────────────────────
 
@@ -334,6 +347,117 @@ export function createBimSceneProvider(options = {}) {
     return material === null ? [] : [material]
   }
 
+  // ── 基础顶点色（按类型 / 按属性） ────────────────────────────
+
+  /** 当前属性着色模式下某构件的颜色；映射里没有的按"属性缺失"未着色处理。 */
+  function propertyColorOf(elementId) {
+    const color = propertyColorMode?.colors?.get?.(elementId)
+    return color ?? PROPERTY_UNSET_COLOR
+  }
+
+  /**
+   * 单个构件的**基础色**（高亮清除后恢复成的颜色）。
+   *
+   * 按类型模式保留 IFC 显式样式（`range.color`/`chunk.color`）优先；
+   * 按属性模式一律以属性值颜色为准，不让 IFC 的原始材质色把属性着色混掉。
+   */
+  function baseColorFor(elementId, explicitColor, colorCache) {
+    if (propertyColorMode !== null) return propertyColorOf(elementId)
+    if (explicitColor !== null && explicitColor !== undefined) return explicitColor
+    const type = indexRef?.elements?.get(elementId)?.type ?? 'UNKNOWN'
+    let color = colorCache.get(type)
+    if (color === undefined) {
+      color = colorForType(type)
+      colorCache.set(type, color)
+    }
+    return color
+  }
+
+  /** 把合并页的每个 chunk 区间按当前模式写入 `baseColors`。 */
+  function fillBaseColors(baseColors, ranges, colorCache) {
+    for (const range of ranges) {
+      const color = baseColorFor(range.elementId, range.color, colorCache)
+      const start = Math.max(0, range.vertexStart * 3)
+      const end = Math.min(baseColors.length, (range.vertexStart + range.vertexCount) * 3)
+      for (let offset = start; offset < end; offset += 3) {
+        baseColors[offset] = color[0]
+        baseColors[offset + 1] = color[1]
+        baseColors[offset + 2] = color[2]
+      }
+    }
+  }
+
+  /**
+   * 属性着色切换后重写一个页的基础色。
+   *
+   * 已高亮的构件只更新 `baseColors`、不动当前顶点色（保持暖黄高亮）；清除
+   * 选中时 `paintRange(..., null)` 会从更新后的基础色恢复。这样切换着色不会
+   * 让选中构件"突然掉色"，也不会重建任何几何/索引。
+   */
+  function refreshPageBaseColors(record) {
+    const ranges = record.merged?.ranges
+    if (!Array.isArray(ranges) || ranges.length === 0) return false
+    fillBaseColors(record.baseColors, ranges, new Map())
+    const colors = record.colorAttribute?.array
+    if (colors === undefined || colors === null) return false
+    if (record.highlightedIds.size === 0) {
+      colors.set(record.baseColors)
+    } else {
+      let wrote = false
+      for (const [elementId, elementRanges] of record.elementRanges) {
+        if (record.highlightedIds.has(elementId)) continue
+        for (const range of elementRanges) {
+          const start = Math.max(0, range.vertexStart * 3)
+          const end = Math.min(colors.length, (range.vertexStart + range.vertexCount) * 3)
+          if (end <= start) continue
+          colors.set(record.baseColors.subarray(start, end), start)
+          wrote = true
+        }
+      }
+      if (!wrote) return false
+    }
+    record.colorAttribute.needsUpdate = true
+    return true
+  }
+
+  /** v1 单 chunk：同样只改基础色；高亮中的 chunk 只更新 `baseColors`。 */
+  function refreshChunkBaseColors(record) {
+    if (!(record.baseColors instanceof Float32Array) || record.baseColors.length === 0) return false
+    const color = baseColorFor(record.elementId, record.sourceColor, new Map())
+    for (let offset = 0; offset < record.baseColors.length; offset += 3) {
+      record.baseColors[offset] = color[0]
+      record.baseColors[offset + 1] = color[1]
+      record.baseColors[offset + 2] = color[2]
+    }
+    if (record.highlighted) return false
+    const colors = record.colorAttribute?.array
+    if (colors === undefined || colors === null) return false
+    colors.set(record.baseColors)
+    record.colorAttribute.needsUpdate = true
+    return true
+  }
+
+  /**
+   * 切换按属性着色模式（`null` = 恢复默认按 IFC 类型着色）。
+   *
+   * 只重写顶点基础色，不碰几何/索引/材质；同一次选择高亮保持。返回是否做了
+   * 顶点色更新（无几何时也可能返回 false，但模式仍会记住，供后续新页使用）。
+   */
+  function setPropertyColorMode(mode) {
+    const next = mode === null || mode === undefined ? null : mode
+    if (next === propertyColorMode) return false
+    propertyColorMode = next
+    let changed = false
+    for (const record of pageRecords) {
+      if (refreshPageBaseColors(record)) changed = true
+    }
+    for (const record of chunkRecords) {
+      if (refreshChunkBaseColors(record)) changed = true
+    }
+    if (changed) requestRender?.()
+    return true
+  }
+
   // ── v1：每 chunk 一个 mesh（兼容路径） ───────────────────────
 
   /**
@@ -346,12 +470,10 @@ export function createBimSceneProvider(options = {}) {
     resetModel()
     indexRef = index ?? null
     const view = getView()
-    const elements = indexRef?.elements
     const list = Array.isArray(chunks) ? chunks : []
     for (const chunk of list) {
       if (chunk === null || chunk === undefined) continue
       const elementId = String(chunk.elementId)
-      const element = elements?.get(elementId)
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(chunk.positions, 3))
       if (chunk.normals !== undefined && chunk.normals !== null) {
@@ -361,7 +483,8 @@ export function createBimSceneProvider(options = {}) {
       // 类型色写 vertex color：与 v2 共用同一个材质，切模型不重建 shader。
       const vertexCount = chunk.positions.length / 3
       const baseColors = new Float32Array(vertexCount * 3)
-      const color = chunk.color ?? colorForType(element?.type ?? 'UNKNOWN')
+      const sourceColor = chunk.color ?? null
+      const color = baseColorFor(elementId, sourceColor, new Map())
       for (let vertex = 0; vertex < vertexCount; vertex += 1) {
         const offset = vertex * 3
         baseColors[offset] = color[0]
@@ -388,6 +511,8 @@ export function createBimSceneProvider(options = {}) {
         elementId,
         box: chunkBounds(chunk.positions, 0, vertexCount),
         baseColors,
+        /** 原始 IFC 显式色；切回类型着色时优先恢复它（见 baseColorFor）。 */
+        sourceColor,
         colorAttribute: geometry.getAttribute('color'),
         highlighted: false,
       }
@@ -481,24 +606,7 @@ export function createBimSceneProvider(options = {}) {
     const baseColors = new Float32Array(vertexCount * 3)
     // elementId → 该构件在本页覆盖的 range 列表（同一构件可能有多个 chunk）。
     const elementRanges = new Map()
-    const colorCache = new Map()
     for (const range of merged.ranges) {
-      const type = indexRef?.elements?.get(range.elementId)?.type ?? 'UNKNOWN'
-      let color = range.color
-      if (color === null) {
-        color = colorCache.get(type)
-        if (color === undefined) {
-          color = colorForType(type)
-          colorCache.set(type, color)
-        }
-      }
-      const start = range.vertexStart * 3
-      const end = Math.min(baseColors.length, (range.vertexStart + range.vertexCount) * 3)
-      for (let offset = start; offset < end; offset += 3) {
-        baseColors[offset] = color[0]
-        baseColors[offset + 1] = color[1]
-        baseColors[offset + 2] = color[2]
-      }
       let ranges = elementRanges.get(range.elementId)
       if (ranges === undefined) {
         ranges = []
@@ -506,6 +614,9 @@ export function createBimSceneProvider(options = {}) {
       }
       ranges.push(range)
     }
+    // 新建页直接按当前模式（类型/属性）上色；属性模式的新页不需要等切换
+    // 回调，用户边加载边看到的颜色就是当前规则的颜色。
+    fillBaseColors(baseColors, merged.ranges, new Map())
     const colors = baseColors.slice()
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
     geometry.computeBoundingBox()
@@ -861,6 +972,14 @@ export function createBimSceneProvider(options = {}) {
       pages: pageRecords.length,
       chunks: chunkRecords.length,
       visible: groupVisible,
+      /** 基础着色模式；按属性时附带规则名（不含颜色映射本身，诊断用）。 */
+      colorMode: propertyColorMode === null ? 'type' : 'property',
+      colorRule: propertyColorMode === null
+        ? null
+        : {
+            propertySet: propertyColorMode.propertySet ?? null,
+            propertyName: propertyColorMode.propertyName ?? null,
+          },
     }
   }
 
@@ -1006,6 +1125,7 @@ export function createBimSceneProvider(options = {}) {
     recordByMesh = new Map()
     selectedIds = []
     selectedSet = new Set()
+    propertyColorMode = null
     group = null
     scene = null
     ownership = null
@@ -1026,6 +1146,8 @@ export function createBimSceneProvider(options = {}) {
     setPages,
     applyView,
     applyHighlight,
+    // 按属性着色（M2）：颜色映射由 store 预计算；null 恢复按 IFC 类型着色
+    setPropertyColorMode,
     setVisible,
     // 链接坐标对齐（M2）：作用在 group 上，不烘焙顶点
     setTransform,

@@ -129,6 +129,34 @@ test('多链接：绑定 link 后读接口带 ?link=，几何 URL 也带', async
   assert.equal(treeCalls[0], '/api/ifc/tree?link=lnk-7')
 })
 
+test('按属性着色读取：属性目录与属性值分页的 URL 带 link 与查询参数', async () => {
+  const calls = []
+  const client = createIfcClient({
+    link: 'lnk-7',
+    fetchImpl: async (url) => {
+      calls.push(url)
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+    },
+  })
+  await client.propertyCatalog()
+  await client.propertyValues({
+    propertySet: 'Pset_Wall Common',
+    propertyName: 'IsExternal',
+    offset: 500,
+    limit: 500,
+  })
+  await client.propertyValues({ propertySet: 'P', propertyName: 'N' })
+  assert.equal(calls[0], '/api/ifc/property-catalog?link=lnk-7')
+  assert.equal(
+    calls[1],
+    '/api/ifc/property-values?propertySet=Pset_Wall+Common&propertyName=IsExternal&offset=500&limit=500&link=lnk-7',
+  )
+  assert.equal(
+    calls[2],
+    '/api/ifc/property-values?propertySet=P&propertyName=N&offset=0&limit=500&link=lnk-7',
+  )
+})
+
 test('链接管理：列表 GET、导入 POST、移除 DELETE 的 URL/方法', async () => {
   const calls = []
   const client = createIfcClient({

@@ -333,6 +333,70 @@ test('GET summary / tree / elements / element / properties：树与属性可读'
   }
 })
 
+test('GET property-catalog / property-values：按属性着色的只读目录与值分页', async () => {
+  const service = createService()
+  try {
+    await openFixture(service)
+
+    const catalog = await json(service, 'GET', '/api/ifc/property-catalog')
+    assert.equal(catalog.status, 200)
+    assert.equal(catalog.body['totalElements'], 1)
+    assert.equal(typeof catalog.body['elapsedMs'], 'number')
+    assert.equal(catalog.body['indexReady'], true)
+    const entries = catalog.body['entries'] as Array<Record<string, any>>
+    const external = entries.find(
+      (entry) =>
+        entry['propertySet'] === 'Pset_WallCommon' && entry['propertyName'] === 'IsExternal',
+    )
+    assert.ok(external !== undefined, '目录里必须有 Pset_WallCommon / IsExternal')
+    assert.equal(external['elementCount'], 1)
+    assert.ok(
+      entries.some((entry) => entry['propertyName'] === 'Reference'),
+      '目录应列出同一属性集的其它属性',
+    )
+
+    const values = await json(service, 'GET', '/api/ifc/property-values', {
+      search: 'propertySet=Pset_WallCommon&propertyName=IsExternal&offset=0&limit=10',
+    })
+    assert.equal(values.status, 200)
+    assert.equal(values.body['total'], 1)
+    assert.equal(values.body['offset'], 0)
+    assert.equal(values.body['limit'], 10)
+    assert.deepEqual(values.body['entries'], [{ elementId: '40', values: ['true'] }])
+
+    // 缺失属性也给出条目（values: []），客户端不用猜"没返回的是缺失还是没翻到"。
+    const missing = await json(service, 'GET', '/api/ifc/property-values', {
+      search: 'propertySet=Pset_WallCommon&propertyName=NoSuch&offset=0&limit=10',
+    })
+    assert.equal(missing.status, 200)
+    assert.deepEqual(missing.body['entries'], [{ elementId: '40', values: [] }])
+
+    const beyond = await json(service, 'GET', '/api/ifc/property-values', {
+      search: 'propertySet=Pset_WallCommon&propertyName=IsExternal&offset=1&limit=10',
+    })
+    assert.equal(beyond.status, 200)
+    assert.equal(beyond.body['total'], 1)
+    assert.deepEqual(beyond.body['entries'], [])
+
+    const missingName = await json(service, 'GET', '/api/ifc/property-values', {
+      search: 'propertySet=Pset_WallCommon',
+    })
+    assert.equal(missingName.status, 400)
+    assert.equal(missingName.body['error'].code, 'ifc-query-invalid')
+
+    const tooLarge = await json(service, 'GET', '/api/ifc/property-values', {
+      search: 'propertySet=Pset_WallCommon&propertyName=IsExternal&limit=1001',
+    })
+    assert.equal(tooLarge.status, 400)
+    assert.equal(tooLarge.body['error'].code, 'ifc-query-invalid')
+
+    const method = await json(service, 'POST', '/api/ifc/property-catalog')
+    assert.equal(method.status, 405)
+  } finally {
+    service.close()
+  }
+})
+
 test('GET /api/ifc/geometry（无 format 参数）：仍是 BIFC1，旧客户端不受影响', async () => {
   const service = createService()
   try {
