@@ -1,0 +1,18 @@
+PASS A0 start-demo.sh 可执行：mode=755
+start-demo.sh PID=1873551（端口 5945，数据 /tmp/start-demo-data）
+SERVER [start-demo] DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
+SERVER [start-demo] BIO_DWG_SIDECAR=/home/zhuoju36/software-automation/draft-rs/target/release/draft-sidecar
+SERVER [start-demo] profile=struct 端口=5945（前台运行；常驻请由调用者 setsid/nohup）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5945
+演示服务已启动：http://127.0.0.1:5945/
+PASS B1 start-demo.sh 默认导出 SCRIPT_DIR/../../../draft-rs/pkg/draft_io.js：[start-demo] DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
+PASS B2 sidecar 存在 → 默认导出 BIO_DWG_SIDECAR：[start-demo] BIO_DWG_SIDECAR=/home/zhuoju36/software-automation/draft-rs/target/release/draft-sidecar
+PASS C1 /api/profile 200 且 profile=struct：HTTP 200 id=struct
+PASS C2 /api/draft/files 503（struct 无 CAD 插件，预期）：HTTP 503 {"error":"当前 profile（struct）没有装配 CAD 插件。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。"}
+PASS D1 DXF scan 200（默认 DRAFT_MODULE 生效）：HTTP 200 {"ok":true,"file":{"name":"plan.dxf","format":"dxf","insunits":null,"unitScaleSuggestion":null,"entityCount":5},"layers":[{"name":"0","counts":{"line":0,"circle":0,"arc":0,"polyline":0,"polyline3d":0,"ellipse":0,"spline":0,"other":0},"total":0},{"name":"梁","counts":{"line":3,"circle":0,"arc":0,"poly
+PASS D2 DXF scan 返回图层统计（非空结果）：[{"name":"0","counts":{"line":0,"circle":0,"arc":0,"polyline":0,"polyline3d":0,"ellipse":0,"spline":0,"other":0},"total":0},{"name":"梁","counts":{"line":3,"circle":0,"arc":0,"polyline":0,"polyline3d":0,"ellipse":0,"spline":0,"other":0},"tot
+PASS E1 坏 DWG → 不是 503 / import-parser-unavailable（sidecar 已生效）：HTTP 400 code=import-parse-failed {"ok":false,"error":{"code":"import-parse-failed","message":"图纸解析失败（draft-sidecar（/home/zhuoju36/software-automation/draft-rs/target/release/draft-sidecar））：draft-sidecar 退出码 1：draft-sidecar: 不是可识别的 CAD 文件：既没有 DWG 版本头（AC10xx），也不像 DXF 文本（找不到 SECTION）","field":"file"}}
+DWG 原文：HTTP 400 {"ok":false,"error":{"code":"import-parse-failed","message":"图纸解析失败（draft-sidecar（/home/zhuoju36/software-automation/draft-rs/target/release/draft-sidecar））：draft-sidecar 退出码 1：draft-sidecar: 不是可识别的 CAD 文件：既没有 DWG 版本头（AC10xx），也不像 DXF 文本（找不到 SECTION）","field":"file"}}（400 解析失败是允许的）
+
+结果：8/8 PASS
+ALL_OK
