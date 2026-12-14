@@ -77,6 +77,6 @@
 | [0066](0066-arch-scheme-massing-and-levels.md) | 建筑方案标高、轴网与体块语义插件（`bio-plugin-arch-mass`）：`arch-scheme` Addon 专属、自由体块 + 非破坏性楼层切分/业态/WWR | 已实施（M0–M2） | 2026-12-12 |
 | [0067](0067-arch-scheme-metrics.md) | 建筑方案经济技术指标实时核算插件（`bio-plugin-metrics`）：`arch-scheme` Addon 专属、精确切片/估算两级口径、FAR/密度实时校核与快照对比 | 已实施（M0–M2） | 2026-12-12 |
 | [0068](0068-cad2d-autocad-command-prompt.md) | 二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）：直接距离/极坐标、`[选项]` chips、先命令后选对象及修改类命令子步骤 | 实施中（M1 已完成；M2 大部分已落地；M3 未做） | 2026-12-12 |
-| [0069](0069-polygon-mesh-kernel.md) | 多边形网格内核（`geom-poly`）：三角/四边/n-gon 一等公民、网格子对象编辑、3dm/OBJ 保真往返与 schema v2 | 实施中（M0a + M1 + M2 已落地；M0b、M3–M4 待做） | 2026-12-13 |
+| [0069](0069-polygon-mesh-kernel.md) | 多边形网格内核（`geom-poly`）：三角/四边/n-gon 一等公民、网格子对象编辑、3dm/OBJ 保真往返与 schema v2 | 实施中（M0a + M1 + M2 + M3 已落地；M0b、M4 待做） | 2026-12-13 |
 | [0070](0070-struct-axis-objects.md) | 结构文档一等轴线对象：复用三维建模曲线（直线/圆弧/椭圆/NURBS/复合）、3D 视口可开关参照、端点/中点/圆心/象限/交点捕捉 | 已实施（M0–M3） | 2026-12-13 |
 | [0071](0071-modular-suite-installation-and-dynamic-profiles.md) | 底座与专业套件按需拆分安装及动态 Profile 注册（`BIO_SUITES_DIR`、官方 scope 信任边界、M1–M4 分期） | 已接受（M1–M4 已落地） | 2026-12-14 |
