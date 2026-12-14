@@ -1475,6 +1475,62 @@ export default {
       doc.body.append(dxfFileInput)
     }
 
+    /**
+     * 导入命令的来源选择（M0 统一文件 IO）。
+     *
+     * 顺序：
+     *  1. 常驻隐藏 input 里**预先选好**的文件（真机验收 `setInputFiles` 的路径，
+     *     保持 P183/P294/P301 验收脚本可用）；
+     *  2. 新宿主 `api.fileIO.pick({allowPath:true})`（上传 / 本机路径双模）；
+     *  3. 旧宿主：`pickFile()` 打开常驻 input（上传）。
+     *
+     * 返回 `{kind:'upload'|'path'}` 来源、`{error}` 或 `null`（取消）。
+     */
+    const pickImportFile = async (inputElement, options, label) => {
+      const preselected = await readSelectedFile(inputElement ?? undefined)
+      if (preselected !== null) {
+        if (preselected.error !== undefined) return preselected
+        return {
+          kind: 'upload',
+          name: preselected.name,
+          bytesBase64: preselected.dataBase64,
+        }
+      }
+      const fileIO = api?.fileIO
+      if (fileIO !== null && typeof fileIO === 'object' && typeof fileIO.pick === 'function') {
+        try {
+          const source = await fileIO.pick(options)
+          if (source === null) return null
+          if (source.kind === 'path') {
+            if (typeof source.path !== 'string' || source.path.trim() === '') {
+              return { error: new Error(`${label}失败：本机路径是空的。`) }
+            }
+            return source
+          }
+          if (source.kind === 'upload') {
+            if (
+              !(source.bytes instanceof Uint8Array) &&
+              !(typeof source.bytesBase64 === 'string' && source.bytesBase64 !== '')
+            ) {
+              return { error: new Error(`${label}失败：内容为空。`) }
+            }
+            return source
+          }
+          return { error: new Error(`${label}失败：不认识的来源形态。`) }
+        } catch (error) {
+          return { error: error instanceof Error ? error : new Error(String(error)) }
+        }
+      }
+      const legacy = await pickFile(doc, inputElement)
+      if (legacy === null) return null
+      if (legacy.error !== undefined) return legacy
+      return {
+        kind: 'upload',
+        name: legacy.name,
+        bytesBase64: legacy.dataBase64,
+      }
+    }
+
     /** 当前主屏视口（面板重挂时替换）；命令只拿这个惰性取值器。 */
     let view = null
     /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
@@ -5134,8 +5190,11 @@ export default {
         import3dm: async () => {
           const editing = blockEditActiveMessage()
           if (editing !== null) return { ok: false, message: editing }
-          const preselected = await readSelectedFile(threeDmFileInput ?? undefined)
-          const file = preselected ?? (await pickFile(doc, threeDmFileInput))
+          const file = await pickImportFile(
+            threeDmFileInput,
+            { accept: ['.3dm'], title: '导入 3dm', allowPath: true },
+            '读取 3dm 文件',
+          )
           if (file === null) return { ok: true, cancelled: true }
           if (file.error !== undefined) {
             return {
@@ -5144,13 +5203,7 @@ export default {
                 file.error instanceof Error ? file.error.message : String(file.error),
             }
           }
-          if (typeof file.dataBase64 !== 'string' || file.dataBase64 === '') {
-            return {
-              ok: false,
-              message: `读取 3dm 文件「${file.name}」失败：内容为空。`,
-            }
-          }
-          const result = await geoSession.import3dm(file.dataBase64)
+          const result = await geoSession.import3dm(file)
           if (!result.ok) return result
           notify(threeDmImportSummary(result.document), 'info')
           notifyThreeDmWarnings(result.warnings)
@@ -5185,8 +5238,11 @@ export default {
         importDxf: async () => {
           const editing = blockEditActiveMessage()
           if (editing !== null) return { ok: false, message: editing }
-          const preselected = await readSelectedFile(dxfFileInput ?? undefined)
-          const file = preselected ?? (await pickFile(doc, dxfFileInput))
+          const file = await pickImportFile(
+            dxfFileInput,
+            { accept: ['.dxf'], title: '导入 DXF', allowPath: true },
+            '读取 DXF 文件',
+          )
           if (file === null) return { ok: true, cancelled: true }
           if (file.error !== undefined) {
             return {
@@ -5195,13 +5251,7 @@ export default {
                 file.error instanceof Error ? file.error.message : String(file.error),
             }
           }
-          if (typeof file.dataBase64 !== 'string' || file.dataBase64 === '') {
-            return {
-              ok: false,
-              message: `读取 DXF 文件「${file.name}」失败：内容为空。`,
-            }
-          }
-          const result = await geoSession.importDxf(file.dataBase64)
+          const result = await geoSession.importDxf(file)
           if (!result.ok) return result
           view?.fit?.()
           notify(`已导入 DXF 曲线 ${result.count} 条（一条 undo）。`, 'info')

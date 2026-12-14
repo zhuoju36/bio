@@ -191,6 +191,8 @@ bio/
 
 完整架构与真机 Chromium 验收日志见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/ui-mockups/real/`](docs/ui-mockups/real/)。
 
+「打开 / 导入」的统一文件来源契约（上传 / 本机路径双模、能力检测与路径安全层）见 [`docs/file-io-contract.md`](docs/file-io-contract.md)。
+
 </details>
 
 ---

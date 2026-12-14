@@ -13,7 +13,7 @@ import { normalizeLegacyObjects } from './curve-fixtures.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createGeoSession, formatReferrers, GEO_ENDPOINTS } from '../geo-session.js'
+import { createGeoSession, fileSourcePayloadOf, formatReferrers, GEO_ENDPOINTS } from '../geo-session.js'
 
 const EMPTY_DOCUMENT = {
   format: 'bio-arch',
@@ -1488,4 +1488,90 @@ test('删除的 lastMutation 提示：remove 给 delete，后续其它写入/加
   // 再 load 一次（清空提示），证明其它路径不会让视口继续按删除增量更新。
   await session.load()
   assert.equal(session.getState().lastMutation, null)
+})
+
+
+/* ─────────────── M0：统一文件 IO 的导入来源 ─────────────── */
+
+test('fileSourcePayloadOf：旧 base64 字符串 / {bytesBase64} 原样保留', () => {
+  assert.deepEqual(fileSourcePayloadOf('QUJD'), { ok: true, payload: { bytesBase64: 'QUJD' } })
+  assert.deepEqual(fileSourcePayloadOf({ bytesBase64: 'QUJD' }), {
+    ok: true,
+    payload: { bytesBase64: 'QUJD' },
+  })
+  assert.equal(fileSourcePayloadOf('').ok, false)
+  assert.equal(fileSourcePayloadOf(null).ok, false)
+  assert.equal(fileSourcePayloadOf({}).ok, false)
+})
+
+test('fileSourcePayloadOf：path 来源 → {source:{kind:path}}（name 可选）', () => {
+  assert.deepEqual(fileSourcePayloadOf({ kind: 'path', path: ' /allowed/a.3dm ' }), {
+    ok: true,
+    payload: { source: { kind: 'path', path: '/allowed/a.3dm' } },
+  })
+  assert.deepEqual(fileSourcePayloadOf({ kind: 'path', path: '/allowed/a.3dm', name: ' a.3dm ' }), {
+    ok: true,
+    payload: { source: { kind: 'path', path: '/allowed/a.3dm', name: 'a.3dm' } },
+  })
+  assert.equal(fileSourcePayloadOf({ kind: 'path', path: '   ' }).ok, false)
+})
+
+test('fileSourcePayloadOf：upload 来源 → {source:{kind:upload}}（bytes 分块编码 / 预编码复用）', () => {
+  const bytes = new TextEncoder().encode('3dm-bytes')
+  const expected = Buffer.from(bytes).toString('base64')
+  assert.deepEqual(fileSourcePayloadOf({ kind: 'upload', name: 'a.3dm', bytes }), {
+    ok: true,
+    payload: { source: { kind: 'upload', name: 'a.3dm', bytesBase64: expected } },
+  })
+  assert.deepEqual(
+    fileSourcePayloadOf({ kind: 'upload', name: 'a.dxf', bytesBase64: expected }),
+    { ok: true, payload: { source: { kind: 'upload', name: 'a.dxf', bytesBase64: expected } } },
+  )
+  assert.equal(fileSourcePayloadOf({ kind: 'upload', name: 'x' }).ok, false)
+})
+
+test('import3dm：路径来源发 {source} 且整份替换文档', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.import3dm]: ({ body }) =>
+      response(200, {
+        ok: true,
+        document: pointDocument(),
+        history: HISTORY,
+        warnings: [],
+        echo: body,
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  const result = await session.import3dm({ kind: 'path', path: '/allowed/a.3dm' })
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].path, '/api/geo/import-3dm')
+  assert.equal(calls[0].method, 'POST')
+  assert.deepEqual(calls[0].body, { source: { kind: 'path', path: '/allowed/a.3dm' } })
+})
+
+test('importDxf：upload 来源发 {source:{kind:upload}} 且保留 delta 头', async () => {
+  const bytes = new TextEncoder().encode('dxf')
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.importDxf]: () =>
+      response(200, {
+        ok: true,
+        ids: ['c-1'],
+        count: 1,
+        document: pointDocument(),
+        history: HISTORY,
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  const result = await session.importDxf({ kind: 'upload', name: 'a.dxf', bytes })
+  assert.equal(result.ok, true)
+  assert.equal(calls[0].path, '/api/geo/import-dxf')
+  assert.deepEqual(calls[0].body, {
+    source: {
+      kind: 'upload',
+      name: 'a.dxf',
+      bytesBase64: Buffer.from(bytes).toString('base64'),
+    },
+  })
+  assert.equal(calls[0].headers['x-geo-delta'], undefined)
 })

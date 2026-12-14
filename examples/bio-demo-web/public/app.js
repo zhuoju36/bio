@@ -82,6 +82,15 @@ import {
   selectStatusText,
 } from './struct-workspace-open.js'
 import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
+import {
+  createCapabilitiesCache,
+  formatCapabilitiesHint,
+  normalizeCapabilities,
+  readSourceAsBase64,
+  requiresPathPrompt,
+  sourceDisplayName,
+  toSourcePayload,
+} from './file-io-client.js'
 
 const params = new URLSearchParams(location.search)
 
@@ -291,10 +300,322 @@ const pluginServices = createPluginServices()
 // 验收钩子：与 `window.__bioViewport` 同一约定，真机验收直接读服务表。
 window.__bioServices = pluginServices
 
+/**
+ * `api.fileIO` 的样式（经 `injectStylesOnce` 注入一次；全部走 `--bio-*` token）。
+ *
+ * 不写内联样式：设计 token 检查把 style 赋值视为违规；路径对话框
+ * 与隐藏文件框都用类名。
+ */
+const FILE_IO_STYLES = `
+.bio-file-io-input {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.bio-file-io-path {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 420px;
+}
+.bio-file-io-path-hint {
+  margin: 0;
+  color: var(--bio-text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.bio-file-io-path-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.bio-file-io-path-input {
+  padding: 6px 8px;
+  border: 1px solid var(--bio-border);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-input);
+  color: var(--bio-text);
+  font: inherit;
+}
+`
+
+/**
+ * 宿主文件 IO 服务（M0）：统一「打开 / 导入」的来源选择。
+ *
+ * 契约见 `docs/file-io-contract.md` 与 `public/file-io-client.js`。这里只补
+ * DOM / 宿主对话框两件事：
+ *
+ *  1. `<input type=file>` 上传（返回 `{kind:'upload', name, bytes}`）；
+ *  2. `allowPath` 且服务端 `localFiles===true` 时，路径来源：
+ *     - 桌面壳若注入 `window.__BIO_HOST__.fileDialog.open`，直接用原生对话框；
+ *     - 否则弹一个本机路径输入框（提示允许根），并保留「上传文件」退路。
+ *
+ * `capabilities()` 缓存 `GET /api/file-io`（`{refresh:true}` 强刷）；W 部署
+ * `localFiles=false` 时路径入口根本不出现。
+ */
+function createFileIOApi() {
+  // 样式注入是幂等的：多个操作同时打开也不会重复插入。
+  try {
+    injectStylesOnce('bio-file-io', FILE_IO_STYLES)
+  } catch {
+    // 没有 DOM（SSR / 单测）时忽略：pick 本来就会返回明确错误。
+  }
+  const capabilitiesCache = createCapabilitiesCache()
+  const capabilities = (options) => capabilitiesCache.load(options)
+
+  /** 接受 `.dxf,.dwg` / `['.3dm']` / undefined 三种写法。 */
+  const normalizeAccept = (accept) => {
+    if (typeof accept === 'string') return accept.trim()
+    if (Array.isArray(accept)) return accept.filter((item) => typeof item === 'string').join(',')
+    return ''
+  }
+
+  /** 隐藏 `<input type=file>` 选一个文件；取消返回 `null`。 */
+  const pickUpload = ({ accept, title }) =>
+    new Promise((resolve, reject) => {
+      const doc = globalThis.document
+      if (doc === null || doc === undefined || typeof doc.createElement !== 'function') {
+        reject(new Error('当前环境没有 document，无法选择文件。'))
+        return
+      }
+      const input = doc.createElement('input')
+      input.type = 'file'
+      input.className = 'bio-file-io-input'
+      input.dataset.role = 'file-io'
+      const acceptText = normalizeAccept(accept)
+      if (acceptText !== '') input.accept = acceptText
+      if (typeof title === 'string' && title !== '') input.title = title
+      // 隐藏而不是 display:none 的可见占位：验收脚本可以 setInputFiles，
+      // 用户看到的是系统文件选择框。
+      let settled = false
+      const cleanup = () => {
+        try {
+          input.remove?.()
+        } catch {
+          // 摘不下来不影响结果。
+        }
+      }
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      }
+      const fail = (error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+      input.addEventListener('change', () => {
+        const file = input.files?.[0] ?? null
+        if (file === null) {
+          finish(null)
+          return
+        }
+        const read = async () => {
+          try {
+            const bytes = new Uint8Array(await file.arrayBuffer())
+            finish({ kind: 'upload', name: file.name, bytes })
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
+        void read()
+      })
+      // Chrome 的 file input 有 `cancel` 事件；没有它的浏览器只能等 change。
+      input.addEventListener('cancel', () => finish(null))
+      doc.body.append(input)
+      if (typeof input.click !== 'function') {
+        fail(new Error('当前环境不支持文件选择框。'))
+        return
+      }
+      input.click()
+    })
+
+  /**
+   * 本机路径对话框（无原生壳时的回落）：路径输入 + 「上传文件」退路。
+   */
+  const pickPath = ({ capabilities: caps, accept, title }) =>
+    new Promise((resolve) => {
+      const doc = globalThis.document
+      const handle = openDialog({
+        id: 'bio.file-io.pick-path',
+        title: title === '' ? '选择本机文件' : title,
+        size: 'compact',
+        modal: true,
+        initialFocus: 'first-field',
+      })
+      let settled = false
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        handle.close()
+        resolve(value)
+      }
+      const root = doc.createElement('div')
+      root.className = 'bio-file-io-path'
+      const hint = doc.createElement('p')
+      hint.className = 'bio-file-io-path-hint'
+      hint.dataset.role = 'file-io-hint'
+      hint.textContent = formatCapabilitiesHint(caps)
+      const label = doc.createElement('label')
+      label.className = 'bio-file-io-path-label'
+      const labelText = doc.createElement('span')
+      labelText.textContent = '本机路径（绝对路径）'
+      const input = doc.createElement('input')
+      input.type = 'text'
+      input.className = 'bio-file-io-path-input'
+      input.dataset.role = 'file-io-path'
+      input.placeholder = caps.roots.length > 0 ? `${caps.roots[0]}/...` : '/允许根/子目录/图纸.dxf'
+      label.append(labelText, input)
+      root.append(hint, label)
+      handle.body.append(root)
+
+      const cancelButton = doc.createElement('button')
+      cancelButton.type = 'button'
+      cancelButton.textContent = '取消'
+      cancelButton.dataset.action = 'cancel'
+      const uploadButton = doc.createElement('button')
+      uploadButton.type = 'button'
+      uploadButton.textContent = '上传文件'
+      uploadButton.dataset.action = 'upload'
+      const confirmButton = doc.createElement('button')
+      confirmButton.type = 'button'
+      confirmButton.className = 'is-primary'
+      confirmButton.textContent = '打开'
+      confirmButton.dataset.action = 'confirm'
+      handle.footer.append(cancelButton, uploadButton, confirmButton)
+
+      const submit = () => {
+        const value = input.value.trim()
+        if (value === '') {
+          handle.setError('请输入本机文件的绝对路径。')
+          input.focus()
+          return
+        }
+        finish({ kind: 'path', path: value })
+      }
+      cancelButton.addEventListener('click', () => finish(null))
+      confirmButton.addEventListener('click', submit)
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          submit()
+        }
+      })
+      uploadButton.addEventListener('click', () => {
+        void pickUpload({ accept, title })
+          .then((picked) => {
+            // 取消上传 = 留在路径对话框，不把整次选择当成取消。
+            if (picked !== null) finish(picked)
+          })
+          .catch((error) => {
+            handle.setError(error instanceof Error ? error.message : String(error))
+          })
+      })
+      handle.setOnSubmit(submit)
+      handle.focusInitial()
+      input.focus()
+    })
+
+  /** 桌面壳可选的原生文件对话框（`window.__BIO_HOST__.fileDialog.open`）。 */
+  const pickWithHostDialog = async ({ accept, title, allowPath }) => {
+    const open = globalThis.__BIO_HOST__?.fileDialog?.open
+    if (typeof open !== 'function') return undefined
+    const result = await open({
+      accept: normalizeAccept(accept),
+      title: typeof title === 'string' ? title : '',
+      allowPath: allowPath === true,
+      allowUpload: true,
+    })
+    if (result === null || result === undefined) return null
+    if (result.kind === 'path' && typeof result.path === 'string' && result.path.trim() !== '') {
+      const source = { kind: 'path', path: result.path.trim() }
+      if (typeof result.name === 'string' && result.name.trim() !== '') source.name = result.name.trim()
+      return source
+    }
+    if (result.kind === 'upload') {
+      if (typeof result.bytesBase64 === 'string' && result.bytesBase64 !== '') {
+        return {
+          kind: 'upload',
+          name: typeof result.name === 'string' && result.name !== '' ? result.name : 'upload.bin',
+          bytesBase64: result.bytesBase64,
+        }
+      }
+      if (result.bytes instanceof Uint8Array) {
+        return {
+          kind: 'upload',
+          name: typeof result.name === 'string' && result.name !== '' ? result.name : 'upload.bin',
+          bytes: result.bytes,
+        }
+      }
+    }
+    return null
+  }
+
+  /**
+   * 选一个文件来源。
+   *
+   * @param {{ accept?: string | string[], title?: string, allowPath?: boolean }} [options]
+   * @returns {Promise<{kind:'upload',name:string,bytes:Uint8Array}|{kind:'path',path:string,name?:string}|null>}
+   *   取消返回 `null`。
+   */
+  const pick = async (options = {}) => {
+    const opts = options !== null && typeof options === 'object' ? options : {}
+    const title = typeof opts.title === 'string' && opts.title !== '' ? opts.title : '选择文件'
+    let caps = normalizeCapabilities(undefined)
+    try {
+      caps = await capabilities()
+    } catch {
+      // 读不到能力（旧服务端 / 网络抖动）：退回上传，不假装路径可用。
+      caps = normalizeCapabilities(undefined)
+    }
+    if (requiresPathPrompt(caps, opts.allowPath === true)) {
+      let hostPicked
+      try {
+        hostPicked = await pickWithHostDialog({
+          accept: opts.accept,
+          title,
+          allowPath: true,
+        })
+      } catch {
+        hostPicked = undefined
+      }
+      if (hostPicked !== undefined) {
+        return hostPicked
+      }
+      return pickPath({ capabilities: caps, accept: opts.accept, title })
+    }
+    return pickUpload({ accept: opts.accept, title })
+  }
+
+  return {
+    capabilities,
+    pick,
+    readSourceAsBase64,
+    toSourcePayload,
+    formatCapabilitiesHint,
+    sourceDisplayName,
+  }
+}
+
+const fileIO = createFileIOApi()
+// 验收钩子：与 `window.__bioServices` 同一约定（真机验收直接读能力/选来源）。
+window.__bioFileIO = fileIO
+
 const api = {
   shell,
   tools: clientTools,
   commands: commandService,
+  // M0：统一文件 IO 边界（`GET /api/file-io` + 上传 / 本机路径双模）。
+  // 旧宿主没有这个字段：插件必须按 `typeof api.fileIO?.pick === 'function'`
+  // 判断并退回自己的 `<input type=file>`，不能假设它一定存在。
+  fileIO,
   // M0：主三维视口服务（可选契约）。没有 CAD3D 的 profile 里它存在但没有
   // 宿主附着——插件应读 `api.viewport.attached`，而不是假设视口一定在。
   viewport: viewportService,

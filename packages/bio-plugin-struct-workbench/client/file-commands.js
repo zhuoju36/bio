@@ -529,6 +529,40 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
    * 自己 JSON.parse**：被截断的文件由服务端回答"document 字段是字符串，但不是
    * 合法 JSON"，这正是要原样显示给用户的那句话。
    */
+  /**
+   * `POST /api/struct/document/open` 的响应判定（两条载荷形态共用）。
+   *
+   * 200 但形状不认识 = 失败：不把"没读懂响应"当成"打开成功"（决策不能猜）。
+   */
+  function parseOpenResponse(response) {
+    return readJson(response).then((payload) => {
+      const issues = Array.isArray(payload?.issues) ? payload.issues : []
+      if (response.ok !== true) {
+        return {
+          ok: false,
+          status: response.status,
+          message: serverMessageOf(payload, response.status),
+          issues,
+        }
+      }
+      if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+        return {
+          ok: false,
+          status: response.status,
+          message: t('workbench.file.open-missing-ok'),
+          issues,
+        }
+      }
+      return {
+        ok: true,
+        // analysisBlocked 是决策字段：只有明确的 false 才允许分析（fail-closed，
+        // 与 store.js / struct-workbench-bridge.js 同一口径）。
+        analysisBlocked: payload.analysisBlocked !== false,
+        issues,
+      }
+    })
+  }
+
   async function openDocument(documentText) {
     let response
     try {
@@ -540,32 +574,28 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     } catch (error) {
       return { ok: false, message: messageOf(error), issues: [] }
     }
-    const payload = await readJson(response)
-    const issues = Array.isArray(payload?.issues) ? payload.issues : []
-    if (response.ok !== true) {
-      return {
-        ok: false,
-        status: response.status,
-        message: serverMessageOf(payload, response.status),
-        issues,
-      }
+    return parseOpenResponse(response)
+  }
+
+  /**
+   * `POST /api/struct/document/open` 的 `{ source }` 形态（M0）。
+   *
+   * 路径来源由**服务端**读文件，再走与 `{document}` 完全相同的
+   * parse → validate → open；客户端只传 `{kind:'path', path}`，不碰文件内容。
+   * 上传来源仍走 `{document}`（文本），保持旧契约不变。
+   */
+  async function openDocumentSource(source) {
+    let response
+    try {
+      response = await requireFetch()(url.open, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ source }),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
     }
-    if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
-      // 200 但形状不认识：不把"没读懂响应"当成"打开成功"（决策不能猜）。
-      return {
-        ok: false,
-        status: response.status,
-        message: t('workbench.file.open-missing-ok'),
-        issues,
-      }
-    }
-    return {
-      ok: true,
-      // analysisBlocked 是决策字段：只有明确的 false 才允许分析（fail-closed，
-      // 与 store.js / struct-workbench-bridge.js 同一口径）。
-      analysisBlocked: payload.analysisBlocked !== false,
-      issues,
-    }
+    return parseOpenResponse(response)
   }
 
   /** `POST /api/struct/document/validate`：只校验，不替换文档。 */
@@ -901,6 +931,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
   return {
     getDocument,
     openDocument,
+    openDocumentSource,
     validateDocument,
     readCaseNames,
     exportResults,
@@ -1541,16 +1572,58 @@ export function createFileCommands({
    *
    * @param {{ label: string, replaceNotice?: string }} options
    */
+  /**
+   * 打开/导入的来源选择（M0）。
+   *
+   * 新宿主用 `api.fileIO.pick({accept:'.json', allowPath:true})`：上传来源在
+   * 客户端解码成文本（旧 `{document}` 形态），路径来源原样交给服务端读
+   * （`{source}` 形态）。旧宿主 / 测试注入没有 `api.fileIO` 时回落到
+   * `pickFile()`（保持原行为）。
+   *
+   * @returns {Promise<{kind:'upload',name:string,text:string} | {kind:'path',name:string,path:string} | null>}
+   */
+  async function pickOpenSource() {
+    const fileIO = api?.fileIO
+    if (fileIO !== null && typeof fileIO === 'object' && typeof fileIO.pick === 'function') {
+      const picked = await fileIO.pick({
+        accept: '.json,application/json',
+        title: t('workbench.file.open'),
+        allowPath: true,
+      })
+      if (picked === null || picked === undefined) return null
+      const name = typeof picked.name === 'string' ? picked.name : ''
+      if (picked.kind === 'path') {
+        if (typeof picked.path !== 'string' || picked.path.trim() === '') return null
+        return { kind: 'path', name, path: picked.path.trim() }
+      }
+      if (picked.bytes instanceof Uint8Array) {
+        return {
+          kind: 'upload',
+          name,
+          text: new TextDecoder('utf-8').decode(picked.bytes),
+        }
+      }
+      return null
+    }
+    const legacy = await pickFile()
+    if (legacy === undefined || legacy === null) return null
+    return {
+      kind: 'upload',
+      name: typeof legacy.name === 'string' ? legacy.name : '',
+      text: typeof legacy.text === 'string' ? legacy.text : '',
+    }
+  }
+
   async function openFlow({ label, replaceNotice }) {
     // 先说明"导入会替换当前文档"：用户点下去之前就该知道后果，而不是选完文件才说。
     if (replaceNotice !== undefined) notify(replaceNotice, 'info')
     let picked
     try {
-      picked = await pickFile()
+      picked = await pickOpenSource()
     } catch (error) {
       return fail(label, messageOf(error))
     }
-    if (picked === undefined || picked === null) {
+    if (picked === null) {
       notify(t('workbench.file.cancelled', { action: actionLabel(label) }), 'info')
       setStatus(t('workbench.file.cancelled-status', { action: actionLabel(label) }))
       return false
@@ -1560,12 +1633,21 @@ export function createFileCommands({
         ? picked.name
         : t('workbench.file.selected-file')
     setStatus(t('workbench.file.opening', { name: fileName }))
-    const opened = await fileClient.openDocument(picked.text)
+    const opened =
+      picked.kind === 'path'
+        ? await fileClient.openDocumentSource({
+            kind: 'path',
+            path: picked.path,
+            ...(picked.name !== '' ? { name: picked.name } : {}),
+          })
+        : await fileClient.openDocument(picked.text)
     if (!opened.ok) return fail(label, opened.message, opened.issues)
     await refreshAfterOpen()
     broadcast(DOCUMENT_OPENED_EVENT, {
       fileName,
-      guid: readDocumentGuid(picked.text),
+      // 路径来源时客户端手里没有文件文本：guid 交给下一次 state 刷新，
+      // 事件只负责"换文档了"这个信号（消费方不读 guid）。
+      guid: picked.kind === 'path' ? undefined : readDocumentGuid(picked.text),
       analysisBlocked: opened.analysisBlocked,
     })
     const issueCount = countIssues(opened.issues)

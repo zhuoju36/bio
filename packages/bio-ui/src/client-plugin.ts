@@ -28,6 +28,46 @@ import type {
 
 import { t } from './i18n.ts'
 
+/** 统一文件 IO 的能力快照（`GET /api/file-io` 的 `capabilities`）。 */
+export interface FileCapabilities {
+  readonly upload: true
+  readonly localFiles: boolean
+  readonly serverFiles: boolean
+  readonly maxUploadBytes: number
+  readonly roots: readonly string[]
+}
+
+/** 浏览器里选好的来源（`bytes` 只存在于宿主内存，发请求前转 base64）。 */
+export type PickedFileSource =
+  | { readonly kind: 'upload'; readonly name: string; readonly bytes: Uint8Array }
+  | { readonly kind: 'path'; readonly path: string; readonly name?: string }
+
+/** 统一 IO 边界的线上载荷（`{source}` 请求体的值）。 */
+export type FileSourcePayload =
+  | { readonly kind: 'upload'; readonly name: string; readonly bytesBase64: string }
+  | { readonly kind: 'path'; readonly path: string; readonly name?: string }
+
+/**
+ * 宿主文件 IO facade（M0）。
+ *
+ * **可选契约**：旧宿主没有 `api.fileIO`，插件必须按
+ * `typeof api.fileIO?.pick === 'function'` 判断并退回自己的 `<input type=file>`。
+ * `pick` 在 `allowPath && capabilities.localFiles` 时走本机路径（原生壳对话框
+ * 或宿主路径输入框），否则走上传；取消返回 `null`。M0 不含保存（M2）。
+ */
+export interface FileIOApi {
+  capabilities(options?: { readonly refresh?: boolean }): Promise<FileCapabilities>
+  pick(options?: {
+    readonly accept?: string | readonly string[]
+    readonly title?: string
+    readonly allowPath?: boolean
+  }): Promise<PickedFileSource | null>
+  readSourceAsBase64(source: unknown): string | null
+  toSourcePayload(source: unknown): FileSourcePayload | null
+  formatCapabilitiesHint(capabilities: unknown): string
+  sourceDisplayName(source: unknown): string
+}
+
 /**
  * 应用提供给客户端插件的服务面。
  *
@@ -133,6 +173,16 @@ export interface ClientPluginApi {
    * `site.context.v1`）；同 id 重复发布默认抛错，撤销幂等。
    */
   readonly services?: PluginServices
+  /**
+   * 统一文件 IO 边界（M0）：能力检测 + 上传 / 本机路径双模来源选择。
+   *
+   * **旧宿主可以没有 `fileIO`**（加法契约）。插件必须按
+   * `typeof api.fileIO?.pick === 'function'` 判断；缺失时退回自己的
+   * `<input type=file>`（上传仍可用，只是没有本机路径入口）。
+   *
+   * M0 只覆盖「打开 / 导入」；导出与保存（M1 / M2）另行扩展，本字段不含保存。
+   */
+  readonly fileIO?: FileIOApi
 }
 
 /**

@@ -18,8 +18,9 @@
  * 证明夹具本身是合法 DXF、且后端把图元读成我们断言的那几类。
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -44,6 +45,7 @@ import {
 } from './struct-axes-import.ts'
 import type { AxesDrawingParser, AxesImportScanSuccessBody } from './struct-axes-import.ts'
 import type { StructEditService } from './struct-edit.ts'
+import { resolveFileSourceRequest } from './file-source.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -1306,3 +1308,91 @@ test(
     }
   },
 )
+
+
+/* ─────────────── M0：统一文件 IO 的 axes 来源两态 ─────────────── */
+
+test('path 来源（M0）：读盘后与上传走同一 scan/import；越界/未开放 403', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-axes-source-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'plan.dxf')
+  writeFileSync(file, FIXTURE_DXF)
+  const capabilities = {
+    upload: true as const,
+    localFiles: true,
+    serverFiles: false,
+    maxUploadBytes: MAX_AXES_IMPORT_BYTES,
+    roots: [dir],
+  }
+  const resolved = await resolveFileSourceRequest(
+    {
+      source: { kind: 'path', path: file },
+      options: { kinds: ['line', 'arc', 'circle', 'polyline'] },
+    },
+    { capabilities, maxBytes: MAX_AXES_IMPORT_BYTES },
+  )
+  assert.equal(resolved.ok, true)
+  if (resolved.ok !== true) return
+  assert.equal(resolved.name, 'plan.dxf')
+
+  const scan = await axesImportScanRequest({
+    name: resolved.name,
+    bytes: resolved.bytes,
+    parser: fixtureParser(),
+  })
+  assert.equal(scan.status, 200)
+
+  const { service } = createHarness()
+  const imported = await axesImportApplyRequest({
+    service,
+    name: resolved.name,
+    bytes: resolved.bytes,
+    options: resolved.payload['options'],
+    parser: fixtureParser(),
+  })
+  assert.equal(imported.status, 200)
+  assert.equal(imported.body.ok, true)
+  assert.equal(imported.body.ok === true ? imported.body.created : -1, 5)
+
+  // 上传来源（旧形态的 JSON 包装）走同一解析器，结果一致。
+  const uploaded = await resolveFileSourceRequest(
+    {
+      source: {
+        kind: 'upload',
+        name: 'plan.dxf',
+        bytesBase64: Buffer.from(FIXTURE_DXF).toString('base64'),
+      },
+      options: { kinds: ['line', 'arc', 'circle', 'polyline'] },
+    },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] } },
+  )
+  assert.equal(uploaded.ok, true)
+  if (uploaded.ok === true) {
+    const uploadScan = await axesImportScanRequest({
+      name: uploaded.name,
+      bytes: uploaded.bytes,
+      parser: fixtureParser(),
+    })
+    assert.equal(uploadScan.status, 200)
+  }
+
+  const outside = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: '/etc/passwd' } },
+    { capabilities },
+  )
+  assert.equal(outside.ok, false)
+  if (outside.ok === false) {
+    assert.equal(outside.error.code, 'file-path-outside-roots')
+    assert.equal(outside.error.status, 403)
+  }
+
+  const unavailable = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] } },
+  )
+  assert.equal(unavailable.ok, false)
+  if (unavailable.ok === false) {
+    assert.equal(unavailable.error.code, 'local-files-unavailable')
+    assert.equal(unavailable.error.status, 403)
+  }
+})

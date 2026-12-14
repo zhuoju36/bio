@@ -8,6 +8,9 @@
  */
 
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import {
@@ -22,12 +25,14 @@ import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   documentJsonResponse,
+  documentOpenFromSourceResponse,
   documentOpenResponse,
   documentValidateResponse,
   modelCsvResponse,
   resultsCsvResponse,
   validateDocumentRequest,
 } from './document-api.ts'
+import { resolveFileSourceRequest } from './file-source.ts'
 import type { StructSnapshotLike } from './export-csv.ts'
 import { buildWorkspace } from './model.ts'
 
@@ -371,4 +376,105 @@ test('export/model.csv：没有文档 → 409；有文档 → 200 + 三张表的
   assert.match(response.body, /# 节点\r\n/)
   assert.match(response.body, /# 构件\r\n/)
   assert.match(response.body, /# 荷载\r\n/)
+})
+
+
+/* ─────────────── M0：统一文件 IO 的 document/open 来源两态 ─────────────── */
+
+test('document/open（M0）：path 读盘后与 {document} 同一 parse→validate→open', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-doc-source-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const document = portalFrame()
+  const text = JSON.stringify(document)
+  const file = join(dir, 'project.bio.json')
+  writeFileSync(file, text)
+  const capabilities = {
+    upload: true as const,
+    localFiles: true,
+    serverFiles: false,
+    maxUploadBytes: 200 * 1024 * 1024,
+    roots: [dir],
+  }
+
+  const resolved = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities },
+  )
+  assert.equal(resolved.ok, true)
+  if (resolved.ok !== true) return
+  assert.equal(resolved.name, 'project.bio.json')
+  const opened = documentOpenFromSourceResponse(
+    createWorkbench(),
+    Buffer.from(resolved.bytes).toString('utf8'),
+  )
+  assert.equal(opened.status, 200)
+  assert.equal(bodyOf(opened)['ok'], true)
+
+  // 上传两态：同一份文本经 base64 来源，结果一致。
+  const uploaded = await resolveFileSourceRequest(
+    {
+      source: {
+        kind: 'upload',
+        name: 'project.bio.json',
+        bytesBase64: Buffer.from(text).toString('base64'),
+      },
+    },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] } },
+  )
+  assert.equal(uploaded.ok, true)
+  if (uploaded.ok === true) {
+    const uploadOpened = documentOpenFromSourceResponse(
+      createWorkbench(),
+      Buffer.from(uploaded.bytes).toString('utf8'),
+    )
+    assert.equal(uploadOpened.status, 200)
+    assert.equal(bodyOf(uploadOpened)['ok'], true)
+  }
+
+  // 越界 / 未开放：解析阶段就 403，不进入 open。
+  const outside = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: '/etc/passwd' } },
+    { capabilities },
+  )
+  assert.equal(outside.ok, false)
+  if (outside.ok === false) {
+    assert.equal(outside.error.code, 'file-path-outside-roots')
+    assert.equal(outside.error.status, 403)
+  }
+
+  const unavailable = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] } },
+  )
+  assert.equal(unavailable.ok, false)
+  if (unavailable.ok === false) {
+    assert.equal(unavailable.error.code, 'local-files-unavailable')
+    assert.equal(unavailable.error.status, 403)
+  }
+})
+
+test('document/open（M0）：文件内容不是 JSON → 与上传坏文件同一 invalid-json', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-doc-source-bad-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'broken.bio.json')
+  writeFileSync(file, '{"formatVersion": 3, "members": [')
+  const capabilities = {
+    upload: true as const,
+    localFiles: true,
+    serverFiles: false,
+    maxUploadBytes: 1024,
+    roots: [dir],
+  }
+  const resolved = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities },
+  )
+  assert.equal(resolved.ok, true)
+  if (resolved.ok !== true) return
+  const response = documentOpenFromSourceResponse(
+    createWorkbench(),
+    Buffer.from(resolved.bytes).toString('utf8'),
+  )
+  assert.equal(response.status, 400)
+  assert.equal(errorOf(response).code, 'invalid-json')
 })

@@ -20,8 +20,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -40,6 +41,7 @@ import type { ArchDocument, GeoNurbsCurveShape, GeoObjectDef } from '@building-i
 import {
   GEO_DXF_EXPORT_ENDPOINT,
   GEO_DXF_IMPORT_ENDPOINT,
+  GEO_DXF_MAX_BYTES,
   createGeoDxfGateway,
   geoDxfExportRequest,
   geoDxfImportRequest,
@@ -47,6 +49,7 @@ import {
 } from './geo-dxf-api.ts'
 import type { GeoDxfGateway, GeoDxfGatewayReady } from './geo-dxf-api.ts'
 import type { GeoApiResponse, GeoService } from './geo-api.ts'
+import { resolveFileSourceRequest } from './file-source.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MODULE_CANDIDATES = [
@@ -366,4 +369,80 @@ test('导入：所有实体都不支持 → 422 nothing-to-import，零写入', 
   assert.ok(imported.status === 422, `实际 ${imported.status}`)
   assert.equal(target.store.document.objects.length, 0)
   assert.ok(Array.isArray(imported.body['skipped']))
+})
+
+
+/* ─────────────── M0：统一文件 IO 的 import-dxf 来源两态 ─────────────── */
+
+test('import-dxf（M0）：path 来源经统一文件 IO 后与上传同一链路；越界/未开放 403', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const exported = await geoDxfExportRequest({
+    service: makeService(docWith([curveOf('cv-1', lineToNurbs([0, 0, 0], [2, 0, 0]))])).service,
+    gateway,
+  })
+  const bytesBase64 = String(exported.body['bytesBase64'] ?? '')
+  assert.notEqual(bytesBase64, '')
+
+  const dir = mkdtempSync(join(tmpdir(), 'bio-dxf-source-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'plan.dxf')
+  writeFileSync(file, Buffer.from(bytesBase64, 'base64'))
+  const capabilities = {
+    upload: true as const,
+    localFiles: true,
+    serverFiles: false,
+    maxUploadBytes: GEO_DXF_MAX_BYTES,
+    roots: [dir],
+  }
+  const resolved = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities, maxBytes: GEO_DXF_MAX_BYTES },
+  )
+  assert.equal(resolved.ok, true)
+  if (resolved.ok !== true) return
+  const imported = await geoDxfImportRequest({
+    service: makeService(docWith([])).service,
+    gateway,
+    payload: resolved.payload,
+  })
+  assert.equal(imported.status, 200)
+  assert.equal(imported.body['ok'], true)
+  assert.equal(imported.body['count'], 1)
+
+  // 上传两态：同一份字节走 base64 来源，结果一致。
+  const uploaded = await resolveFileSourceRequest(
+    { source: { kind: 'upload', name: 'plan.dxf', bytesBase64 } },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] } },
+  )
+  assert.equal(uploaded.ok, true)
+  if (uploaded.ok === true) {
+    const uploadImported = await geoDxfImportRequest({
+      service: makeService(docWith([])).service,
+      gateway,
+      payload: uploaded.payload,
+    })
+    assert.equal(uploadImported.status, 200)
+    assert.equal(uploadImported.body['count'], 1)
+  }
+
+  const outside = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: '/etc/passwd' } },
+    { capabilities, maxBytes: GEO_DXF_MAX_BYTES },
+  )
+  assert.equal(outside.ok, false)
+  if (outside.ok === false) {
+    assert.equal(outside.error.code, 'file-path-outside-roots')
+    assert.equal(outside.error.status, 403)
+  }
+
+  const unavailable = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] }, maxBytes: GEO_DXF_MAX_BYTES },
+  )
+  assert.equal(unavailable.ok, false)
+  if (unavailable.ok === false) {
+    assert.equal(unavailable.error.code, 'local-files-unavailable')
+    assert.equal(unavailable.error.status, 403)
+  }
 })

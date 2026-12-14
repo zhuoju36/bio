@@ -141,7 +141,12 @@ import {
   dispatchGeoSurfaceAction,
   resolveGeoSurfaceRoute,
 } from './src/geo-surface-api.ts'
-import { createGeoDxfGateway, geoDxfExportRequest, geoDxfImportRequest } from './src/geo-dxf-api.ts'
+import {
+  GEO_DXF_MAX_BYTES,
+  createGeoDxfGateway,
+  geoDxfExportRequest,
+  geoDxfImportRequest,
+} from './src/geo-dxf-api.ts'
 /**
  * Brep 显示三角化（M2-B）：`geom-sidecar --tessellate` 的服务端薄封装。
  * 只在请求时 spawn；sidecar 缺失是 503 能力缺失，不阻塞服务启动。
@@ -342,6 +347,7 @@ import { solidStatusBody } from './src/solid-capability-api.ts'
 import { selectGeometryKernel } from './src/solid-runtime.ts'
 import {
   documentJsonResponse,
+  documentOpenFromSourceResponse,
   documentOpenResponse,
   documentValidateResponse,
   modelCsvResponse,
@@ -394,6 +400,12 @@ import {
   axesImportApplyRequest,
   axesImportScanRequest,
 } from './src/struct-axes-import.ts'
+import {
+  base64JsonBodyLimit,
+  resolveFileCapabilities,
+  resolveFileSourceRequest,
+} from './src/file-source.ts'
+import type { FileSourceError } from './src/file-source.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
@@ -448,6 +460,23 @@ const DATA_DIR =
   process.env['BIO_DATA_DIR']?.trim() ||
   process.env['DATA_DIR']?.trim() ||
   join(homedir(), '.bio')
+
+/**
+ * 统一文件 IO 能力（M0）：启动时按环境变量解析一次。
+ *
+ * Web 部署默认 `localFiles=false`（`BIO_LOCAL_FILE_ROOTS` 为空时）；根目录在
+ * 启动时 `realpath` 并去重，之后不再变化——请求路径的安全层见
+ * `src/file-source.ts`。
+ */
+const fileIoCapabilities = resolveFileCapabilities(process.env, {
+  warn: (message) => console.warn(`[bio-demo] 文件 IO：${message}`),
+})
+console.log(
+  `[bio-demo] 文件 IO：upload=on，localFiles=${fileIoCapabilities.localFiles}` +
+    `，roots=${fileIoCapabilities.roots.length} 个` +
+    `，serverFiles=${fileIoCapabilities.serverFiles}` +
+    `，单文件上限 ${(fileIoCapabilities.maxUploadBytes / 1024 / 1024).toFixed(0)} MB`,
+)
 
 /**
  * 求解结果的**服务端权威**存储（P150）。
@@ -1537,6 +1566,67 @@ async function readBodyBytes(
   limit?: number,
 ): Promise<Buffer> {
   return readRequestBody(request, limit === undefined ? {} : { limit })
+}
+
+/**
+ * `FileSourceError` → HTTP 帧：统一 `{ ok:false, error:{ code, message, field } }`。
+ *
+ * 三个「打开 / 导入」端点共用同一份错误体，客户端只按 `error.code` 分支。
+ */
+function fileSourceFailure(error: FileSourceError): {
+  readonly status: number
+  readonly body: Record<string, unknown>
+} {
+  return {
+    status: error.status,
+    body: {
+      ok: false,
+      error: { code: error.code, message: error.message, field: 'source' },
+    },
+  }
+}
+
+/**
+ * 读可能含 `source` 的 JSON 请求体（base64 载荷比文件本身大约 4/3）。
+ *
+ * 请求体本身超限时也映射成 `file-too-large`（而不是全局的
+ * `request-body-too-large`）：对用户而言事实就是"这个文件太大"。
+ */
+async function readFileIoJsonBody(
+  request: import('node:http').IncomingMessage,
+  limit: number,
+): Promise<
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly status: number; readonly body: Record<string, unknown> }
+> {
+  let text: string
+  try {
+    text = await readBody(request, limit)
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return {
+        ok: false,
+        status: 413,
+        body: {
+          ok: false,
+          error: {
+            code: 'file-too-large',
+            message:
+              `请求体超过 ${(limit / 1024 / 1024).toFixed(1)} MB（base64 包装后的上限）；` +
+              '请缩小文件，或在允许的部署里用 {kind:"path"} 方式交给服务端读取。',
+            field: 'source',
+          },
+        },
+      }
+    }
+    throw error
+  }
+  return { ok: true, text }
+}
+
+/** 请求体里是否带 `source`（旧载荷形态不经过统一文件 IO）。 */
+function hasFileSource(payload: unknown): payload is Record<string, unknown> {
+  return isRecord(payload) && payload['source'] !== undefined
 }
 
 /**
@@ -2967,6 +3057,30 @@ async function handleRequest(
     }
 
     // ── API ──────────────────────────────────────────────────
+
+    /* ────────────────── 统一文件 IO 能力（M0） ────────────────── */
+
+    /*
+     * `GET /api/file-io`：客户端据此决定「本机路径」入口是否出现。
+     *
+     * 只回显**允许根**（启动时 realpath 过的目录），不回传任何其它服务端
+     * 信息；Web 部署默认 `localFiles=false`。能力是启动时的常量，不做缓存头
+     * 之外的优化——`cache-control: no-store` 由 `json()` 统一设置。
+     */
+    if (url.pathname === '/api/file-io') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/file-io 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      json(response, 200, { ok: true, capabilities: fileIoCapabilities })
+      return
+    }
 
     /* ────────────────── 插件管理（P154） ────────────────── */
 
@@ -6070,7 +6184,23 @@ async function handleRequest(
           })
           return
         }
-        const text = await readBody(request)
+        // import-dxf 的载荷可以是 `{bytesBase64}`（旧）或 `{source}`（M0）：
+        // 后者 base64 包装会到 ~43 MB，按统一上限读 body；export-dxf 无载荷。
+        const text =
+          url.pathname === '/api/geo/import-dxf'
+            ? await (async () => {
+                const bodyRead = await readFileIoJsonBody(
+                  request,
+                  base64JsonBodyLimit(GEO_DXF_MAX_BYTES),
+                )
+                if (!bodyRead.ok) {
+                  json(response, bodyRead.status, bodyRead.body)
+                  return null
+                }
+                return bodyRead.text
+              })()
+            : await readBody(request)
+        if (text === null) return
         let dxfBody: unknown
         try {
           dxfBody = text.trim() === '' ? {} : JSON.parse(text)
@@ -6084,6 +6214,20 @@ async function handleRequest(
             },
           })
           return
+        }
+        // 统一文件 IO：路径来源先经 `readFileSource` 读成字节，再折叠回
+        // `{bytesBase64}`（转换层完全不感知来源形态）。
+        if (hasFileSource(dxfBody)) {
+          const resolved = await resolveFileSourceRequest(dxfBody, {
+            capabilities: fileIoCapabilities,
+            maxBytes: GEO_DXF_MAX_BYTES,
+          })
+          if (resolved.ok !== true) {
+            const frame = fileSourceFailure(resolved.error)
+            json(response, frame.status, frame.body)
+            return
+          }
+          dxfBody = resolved.payload
         }
         const gateway = createGeoDxfGateway()
         const result =
@@ -6287,7 +6431,23 @@ async function handleRequest(
           : undefined
         // 一律先读完 body：undo/redo/save/open/new 没有载荷，但排空请求流才能让
         // keep-alive 连接干净复用（与 `/api/struct/undo` 的处理同口径）。
-        const text = await readBody(request)
+        // import-3dm 允许 `{source}`（base64 包装约 4/3），按统一上限读；
+        // 其它 action 保持默认 32 MiB。
+        const text =
+          action === 'import-3dm'
+            ? await (async () => {
+                const bodyRead = await readFileIoJsonBody(
+                  request,
+                  base64JsonBodyLimit(fileIoCapabilities.maxUploadBytes),
+                )
+                if (!bodyRead.ok) {
+                  json(response, bodyRead.status, bodyRead.body)
+                  return null
+                }
+                return bodyRead.text
+              })()
+            : await readBody(request)
+        if (text === null) return
         switch (action) {
           case 'undo':
             writeGeoApiResponse(response, geoService.undo(writeOptions))
@@ -6337,6 +6497,21 @@ async function handleRequest(
             },
           })
           return
+        }
+        // 统一文件 IO（M0）：`{ source }` → 字节 → `{bytesBase64}`，转换层
+        // （`geoService.import3dm`）完全不感知来源形态。旧 `{bytesBase64}`
+        // 与 `import-3dm-path`（原生按路径）保持兼容。
+        if (action === 'import-3dm' && hasFileSource(body)) {
+          const resolved = await resolveFileSourceRequest(body, {
+            capabilities: fileIoCapabilities,
+            maxBytes: fileIoCapabilities.maxUploadBytes,
+          })
+          if (resolved.ok !== true) {
+            const frame = fileSourceFailure(resolved.error)
+            json(response, frame.status, frame.body)
+            return
+          }
+          body = resolved.payload
         }
         const result = geoBodyResponse(action, body, writeOptions)
         if (result !== undefined) {
@@ -6798,20 +6973,56 @@ async function handleRequest(
         })
         return
       }
-      const body = await readBody(request)
+      const bodyRead = await readFileIoJsonBody(
+        request,
+        base64JsonBodyLimit(fileIoCapabilities.maxUploadBytes),
+      )
+      if (!bodyRead.ok) {
+        json(response, bodyRead.status, bodyRead.body)
+        return
+      }
+      const body = bodyRead.text
       if (respondSolveInProgress(response, '打开文档')) return
       // 打开会换掉工作台里的文档：与 `/api/struct/open` 一样先留旧文档，
       // 供"替换模型后 Ctrl+Z"恢复（见 `DocumentSession.recordOpen`）。
       const previous = readWorkbenchDocument(host.ctx)
-      const opened = documentOpenResponse(host.ctx.structAnalysis, body, {
+      // 统一文件 IO（M0）：`{ source: FileSource }` 时服务端读文件，再走完全
+      // 相同的 parse → validate → open（不新增第二条打开路径）。
+      let sourceText: string | null = null
+      if (body.trim() !== '') {
+        let parsedBody: unknown
+        try {
+          parsedBody = JSON.parse(body)
+        } catch {
+          // 坏 JSON 交给 `documentOpenResponse` 给出稳定 `invalid-json` 错误。
+          parsedBody = undefined
+        }
+        if (hasFileSource(parsedBody)) {
+          const resolved = await resolveFileSourceRequest(parsedBody, {
+            capabilities: fileIoCapabilities,
+            maxBytes: fileIoCapabilities.maxUploadBytes,
+          })
+          if (resolved.ok !== true) {
+            const frame = fileSourceFailure(resolved.error)
+            json(response, frame.status, frame.body)
+            return
+          }
+          sourceText = Buffer.from(resolved.bytes).toString('utf8')
+        }
+      }
+      const observer = {
         // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
         // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
-        opened: (document) => {
+        opened: (document: ProjectDocumentV8) => {
           documentSession.recordOpen(previous, document, undefined, { clear: true })
           // 文件页「打开」同样是换模型：释放服务端锁并推送。
           releaseLockAfterDocumentReplaced()
         },
-      })
+      }
+      const opened =
+        sourceText === null
+          ? documentOpenResponse(host.ctx.structAnalysis, body, observer)
+          : documentOpenFromSourceResponse(host.ctx.structAnalysis, sourceText, observer)
       // 文件页打开与 `/api/struct/open` 同一条恢复契约（P150）：响应前恢复，
       // 保证随后拉状态的面板能看到结果。
       if (opened.status === 200) {
@@ -7871,39 +8082,96 @@ async function handleRequest(
         })
         return
       }
-      const name = url.searchParams.get('name') ?? ''
-      // 先按 Content-Length 挡掉明显超限的请求体：不为一个 200MB+ 的上传
-      // 先读进内存再拒绝。
-      const declaredLength = Number(request.headers['content-length'] ?? 0)
-      if (Number.isFinite(declaredLength) && declaredLength > MAX_AXES_IMPORT_BYTES) {
-        json(response, 400, {
-          error: {
-            code: 'import-file-too-large',
-            message:
-              `上传文件 ${(declaredLength / 1024 / 1024).toFixed(1)} MB，超过上限 ` +
-              `${MAX_AXES_IMPORT_BYTES / 1024 / 1024} MB。请拆分图纸或先清理无关图元。`,
-            field: 'file',
-          },
-        })
-        return
-      }
+      // 两种载荷形态：
+      //  - 旧：body = 图纸原始字节，文件名在 `?name=`（保持不变）；
+      //  - 新（M0）：`content-type: application/json` + `{ source: FileSource, options? }`，
+      //    路径来源在同一处经 `readFileSource` 校验（不允许端点各写一套）。
+      const jsonBody = String(request.headers['content-type'] ?? '')
+        .toLowerCase()
+        .includes('application/json')
+      let name = url.searchParams.get('name') ?? ''
       let bytes: Uint8Array
-      try {
-        bytes = await readBodyBytes(request, MAX_AXES_IMPORT_BYTES)
-      } catch (error) {
-        // `readBodyBytes` 的超限错误是全局 413 约定；本端点契约是 400
-        // （与 dxf-import 的 413 不同：这里是原始字节，不是 base64 包装）。
-        if (error instanceof RequestBodyTooLargeError) {
+      let options: unknown = undefined
+      if (jsonBody) {
+        const bodyRead = await readFileIoJsonBody(
+          request,
+          base64JsonBodyLimit(MAX_AXES_IMPORT_BYTES),
+        )
+        if (!bodyRead.ok) {
+          json(response, bodyRead.status, bodyRead.body)
+          return
+        }
+        let payload: unknown
+        try {
+          payload = bodyRead.text.trim() === '' ? {} : JSON.parse(bodyRead.text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'invalid-json',
+              message: '请求体不是合法 JSON；需要 { source: FileSource, options? }。',
+              field: 'body',
+            },
+          })
+          return
+        }
+        if (!isRecord(payload)) {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'invalid-body',
+              message: '请求体必须是 JSON 对象：{ source: FileSource, options? }。',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const resolved = await resolveFileSourceRequest(payload, {
+          capabilities: fileIoCapabilities,
+          maxBytes: MAX_AXES_IMPORT_BYTES,
+        })
+        if (resolved.ok !== true) {
+          const frame = fileSourceFailure(resolved.error)
+          json(response, frame.status, frame.body)
+          return
+        }
+        bytes = resolved.bytes
+        name = resolved.name
+        // 选项随 source 一起放在 JSON 体里；旧的请求头 / query 形态仍可用。
+        if (payload['options'] !== undefined) options = payload['options']
+      } else {
+        // 先按 Content-Length 挡掉明显超限的请求体：不为一个 200MB+ 的上传
+        // 先读进内存再拒绝。
+        const declaredLength = Number(request.headers['content-length'] ?? 0)
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_AXES_IMPORT_BYTES) {
           json(response, 400, {
             error: {
               code: 'import-file-too-large',
-              message: error.message,
+              message:
+                `上传文件 ${(declaredLength / 1024 / 1024).toFixed(1)} MB，超过上限 ` +
+                `${MAX_AXES_IMPORT_BYTES / 1024 / 1024} MB。请拆分图纸或先清理无关图元。`,
               field: 'file',
             },
           })
           return
         }
-        throw error
+        try {
+          bytes = await readBodyBytes(request, MAX_AXES_IMPORT_BYTES)
+        } catch (error) {
+          // `readBodyBytes` 的超限错误是全局 413 约定；本端点契约是 400
+          // （与 dxf-import 的 413 不同：这里是原始字节，不是 base64 包装）。
+          if (error instanceof RequestBodyTooLargeError) {
+            json(response, 400, {
+              error: {
+                code: 'import-file-too-large',
+                message: error.message,
+                field: 'file',
+              },
+            })
+            return
+          }
+          throw error
+        }
       }
 
       if (url.pathname === AXES_IMPORT_SCAN_ENDPOINT) {
@@ -7912,7 +8180,7 @@ async function handleRequest(
         return
       }
 
-      // 导入选项：请求头优先，其次 query `options`（都只能是 JSON 字符串）。
+      // 导入选项（旧形态）：请求头优先，其次 query `options`（都只能是 JSON 字符串）。
       const headerOptions = request.headers[AXES_IMPORT_OPTIONS_HEADER]
       const queryOptions = url.searchParams.get('options')
       const rawOptions =
@@ -7921,8 +8189,7 @@ async function handleRequest(
           : queryOptions === null
             ? undefined
             : queryOptions
-      let options: unknown = undefined
-      if (typeof rawOptions === 'string' && rawOptions.trim() !== '') {
+      if (options === undefined && typeof rawOptions === 'string' && rawOptions.trim() !== '') {
         try {
           options = JSON.parse(rawOptions)
         } catch {

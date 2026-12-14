@@ -239,6 +239,24 @@ export function documentOpenResponse(
 }
 
 /**
+ * `POST /api/struct/document/open` 的 `{ source }` 形态（M0）。
+ *
+ * `text` 是服务端从文件读到的**项目 JSON 文本**（上传或本机路径都一样）。
+ * 折成 `{ document: "<JSON 文本>" }` 后调用同一个 {@link documentOpenResponse}：
+ * parse → validate → open 只有一条路径，不存在"路径来源绕开校验"。
+ *
+ * 文件内容不是 JSON 时，`documentOpenResponse` 会给出稳定 `invalid-json`
+ * （与客户端直接上传坏文件同一句可操作文案）。
+ */
+export function documentOpenFromSourceResponse(
+  service: StructAnalysisService,
+  text: string,
+  observer: OpenObserver = {},
+): ApiResponse {
+  return documentOpenResponse(service, JSON.stringify({ document: text }), observer)
+}
+
+/**
  * 只校验、不打开：给「另存为」一个"落盘前先看问题"的入口。
  *
  * 校验器用**空特化注册表**，与"打开那一刻凭什么判定能不能分析"同口径

@@ -57,6 +57,8 @@ import {
   resolveNative3dmBinary,
 } from '@building-in-one/bio-3dm-native'
 
+import { resolveFileSourceRequest } from './file-source.ts'
+
 import {
   geomKernelCapabilities,
   solidError,
@@ -3664,6 +3666,54 @@ test('3dm HTTP：导入替换文档并清历史；导出往返层数/对象数�
     roundtrip.document.layers.map((layer) => layer.name),
     ['结构', '梁'],
   )
+})
+
+test('3dm HTTP（M0）：{source:path} 读盘后与上传同一条导入链路；越界/未开放 403', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-3dm-source-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const exportedFixture = export3dm(threeDmFixtureDocument())
+  const file = join(dir, 'fixture.3dm')
+  writeFileSync(file, exportedFixture.bytes)
+
+  const capabilities = {
+    upload: true as const,
+    localFiles: true,
+    serverFiles: false,
+    maxUploadBytes: 200 * 1024 * 1024,
+    roots: [dir],
+  }
+  const resolved = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities },
+  )
+  assert.equal(resolved.ok, true)
+  if (resolved.ok !== true) return
+  // 服务端读到的字节与上传完全等价：`geoService.import3dm` 只认 bytesBase64。
+  const { service } = makeService()
+  const imported = service.import3dm(resolved.payload)
+  assert.equal(imported.status, 200)
+  assert.equal(documentOf(imported).objects.length, 6)
+
+  const outside = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: '/etc/passwd' } },
+    { capabilities },
+  )
+  assert.equal(outside.ok, false)
+  if (outside.ok === false) {
+    assert.equal(outside.error.code, 'file-path-outside-roots')
+    assert.equal(outside.error.status, 403)
+  }
+
+  // Web 部署缺省：没有根 → localFiles=false，路径一律 403。
+  const unavailable = await resolveFileSourceRequest(
+    { source: { kind: 'path', path: file } },
+    { capabilities: { ...capabilities, localFiles: false, roots: [] } },
+  )
+  assert.equal(unavailable.ok, false)
+  if (unavailable.ok === false) {
+    assert.equal(unavailable.error.code, 'local-files-unavailable')
+    assert.equal(unavailable.error.status, 403)
+  }
 })
 
 test('3dm HTTP：坏文件 400 geo-3dm-invalid、请求形状 400，均零写入', () => {
