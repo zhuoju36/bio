@@ -1,6 +1,6 @@
 夹具：/tmp/file-io-m0-fixtures/axis-ellipse.dxf（LINE + ELLIPSE + SPLINE，mm）
 夹具：/tmp/file-io-m0-fixtures/portal-frame.bio.json（门式刚架）
-[A] 演示服务 PID=1930622（端口 5946，roots=/tmp/file-io-m0-fixtures）
+[A] 演示服务 PID=1941069（端口 5946，roots=/tmp/file-io-m0-fixtures）
 [A] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=1 个，serverFiles=false，单文件上限 200 MB
 [A] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5946
 [A] 演示服务已启动：http://127.0.0.1:5946/
@@ -31,7 +31,7 @@ PASS A24 上传方式（<input type=file> setFiles）仍工作
 截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/file-io-m0.png
 PASS A25 0 pageerror
 PASS A26 0 非预期 console error
-[B] 演示服务 PID=1930767（端口 5946，无 roots）
+[B] 演示服务 PID=1941269（端口 5946，无 roots）
 [B] SERVER [bio-demo] 文件 IO：upload=on，localFiles=false，roots=0 个，serverFiles=false，单文件上限 200 MB
 [B] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5946
 [B] 演示服务已启动（无 roots）：http://127.0.0.1:5946/
