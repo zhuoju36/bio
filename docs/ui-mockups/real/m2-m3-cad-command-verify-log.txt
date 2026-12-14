@@ -1,0 +1,35 @@
+PASS cad-only profile 启动
+PASS 命令输入框可见
+PASS HUD 在活动线段命令中可见  {"display":"block","text":"长 848.5 · 角 45.0°"}
+PASS HUD 显示长度与角度  长 848.5 · 角 45.0°
+PASS HUD 回显正在输入的数值  长 848.5 · 角 45.0°
+输入 1000
+PASS 数字回显后 Enter 用直接距离建出 1000 长线  999.9999999999998
+PASS Esc 后 HUD 隐藏  {"display":"none","text":""}
+PASS 关闭动态输入后 HUD 隐藏
+PASS 动态输入关闭写入 localStorage
+PASS 重新开启后 HUD 恢复  长 1000.0 · 角 45.0°
+PASS 找到可用的 ERASE 线段目标
+PASS E 进入“选择对象”提示
+PASS ERASE 真实点选命中目标
+PASS Enter 确认后删除选中的线段
+PASS ARRAY 预选对象存在
+PASS AR 已有预选直接进入阵列类型选择
+PASS ARRAY 矩形 2×2 生成 3 个副本
+PASS SC 预选后进入基点步骤
+PASS SC 输入 R 进入参照长度步骤
+PASS SC 参考长度 100 → 新长度 250 缩放为 2.5 倍  {"kind":"line","length":250}
+PASS 找到可用的标注线段目标
+PASS DIMLINEAR 初始提示提示 Enter 点选
+PASS 空回车切换到线段点选模式
+PASS 点选线段后进入尺寸线位置步骤
+PASS 点选线段落成线性 DIMENSION
+PASS TEXT 选点后先进入高度步骤
+PASS Enter 接受默认字高后进入角度步骤
+PASS Enter 接受默认 0° 后进入文字内容步骤
+PASS 默认字高文字落成且不带 rotation  {"textHeight":300,"rotation":null}
+PASS 输入 500 后进入角度步骤
+PASS TEXT 自定义高度/角度写入图元  {"textHeight":500,"rotation":0.5235987755982988}
+PASS 无 pageerror  
+PASS 截图已保存  /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/m2-m3-cad-command.png
+ALL_OK
