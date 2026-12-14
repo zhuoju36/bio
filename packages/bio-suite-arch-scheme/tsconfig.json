@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "outDir": "dist",
+    "rootDir": "src"
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"],
+  "references": [
+    { "path": "../bio-bundle" },
+    { "path": "../bio-bundle-arch-scheme" },
+    { "path": "../bio-bundle-addon-sunlight" },
+    { "path": "../bio-bundle-addon-site" },
+    { "path": "../bio-bundle-addon-metrics" },
+    { "path": "../bio-bundle-addon-arch-mass" }
+  ]
+}

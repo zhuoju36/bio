@@ -1,0 +1,47 @@
+{
+  "name": "@building-in-one/bio-suite-modeling",
+  "version": "0.1.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 官方专业套件：三维建模（3D NURBS/B-Rep + 网格 + 命令运行时 + 三维视口 + AI 助手）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-suite-modeling"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-suite-modeling#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bundle.json": "./bundle.json"
+  },
+  "files": [
+    "dist",
+    "bundle.json",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "@building-in-one/bio-bundle": "workspace:*",
+    "@building-in-one/bio-plugin-ai": "workspace:*",
+    "@building-in-one/bio-plugin-cad3d": "workspace:*",
+    "@building-in-one/bio-plugin-command": "workspace:*",
+    "@building-in-one/bio-plugin-viewport": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}
