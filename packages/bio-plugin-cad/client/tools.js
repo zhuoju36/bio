@@ -109,6 +109,24 @@ export const TOOLS = {
     hint: '点圆心（数量与张角来自设置）',
     command: true,
   },
+  array: {
+    id: 'array',
+    label: '阵列',
+    hint: '选择对象 → 选择矩形/环形 → 逐项输入参数',
+    command: true,
+  },
+  erase: {
+    id: 'erase',
+    label: '删除',
+    hint: '选择要删除的对象（Enter 确认，Esc 取消）',
+    command: true,
+  },
+  explode: {
+    id: 'explode',
+    label: '炸开',
+    hint: '选择多段线/块插入并炸开（Enter 确认，Esc 取消）',
+    command: true,
+  },
   move: {
     id: 'move',
     label: '移动',
