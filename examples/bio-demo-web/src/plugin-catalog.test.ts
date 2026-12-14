@@ -3,7 +3,9 @@ import test from 'node:test'
 
 import {
   PluginCatalogClient,
+  SuiteCatalogClient,
   parsePluginCatalogPayload,
+  parseSuiteCatalogPayload,
 } from './plugin-catalog.ts'
 
 test('parsePluginCatalogPayload：校验 schemaVersion 并过滤非法包名与危险链接', () => {
@@ -120,4 +122,60 @@ test('PluginCatalogClient：命中 TTL 缓存、支持 forceRefresh、离线时�
   const badUrl = await client.fetchCatalog({ url: 'file:///etc/passwd' })
   assert.equal(badUrl.ok, false)
   assert.equal(badUrl.plugins.length, 0)
+})
+
+test('parseSuiteCatalogPayload 与 SuiteCatalogClient：校验 addon extends 并拉取套件目录', async () => {
+  const parsed = parseSuiteCatalogPayload({
+    schemaVersion: 1,
+    updatedAt: '2026-12-14T00:00:00Z',
+    suites: [
+      {
+        id: 'struct',
+        packageName: '@building-in-one/bio-suite-struct',
+        kind: 'base',
+        name: '结构设计',
+        description: '结构工作台套件',
+        category: 'structural',
+        official: true,
+        status: 'available',
+      },
+      {
+        id: 'broken-addon',
+        packageName: '@example/broken-addon',
+        kind: 'addon',
+        name: '缺少 extends 的 Addon',
+        description: '应被丢弃',
+      },
+    ],
+  })
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.equal(parsed.suites.length, 1)
+  assert.equal(parsed.suites[0]?.kind, 'base')
+
+  const client = new SuiteCatalogClient({
+    defaultUrl: 'https://example.test/suites.json',
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          suites: [
+            {
+              id: 'modeling',
+              packageName: '@building-in-one/bio-suite-modeling',
+              kind: 'base',
+              name: '三维建模',
+              description: '三维建模工作台',
+              official: true,
+              status: 'available',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+  })
+  const res = await client.fetchCatalog()
+  assert.equal(res.ok, true)
+  assert.equal(res.suites.length, 1)
+  assert.equal(res.suites[0]?.id, 'modeling')
 })

@@ -148,6 +148,78 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.plugins.catalog.installedUser': '已安装',
     'demo.settings.plugins.catalog.comingSoon': '即将推出',
     'demo.settings.plugins.catalog.installBtn': '安装',
+    // ── 专业套件管理（ADR-0071 M4） ──
+    'demo.settings.suites.title': '专业套件',
+    'demo.settings.suites.description':
+      '按需安装、更新、卸载或切换专业工作台套件（仅下载所需专业，互不干扰）。',
+    'demo.settings.suites.dirHint': '套件目录：{dir}',
+    'demo.settings.suites.installPlaceholder': '输入 npm 包名或本地目录，如 @building-in-one/bio-suite-struct',
+    'demo.settings.suites.installAria': '专业套件 npm 包名或本地目录',
+    'demo.settings.suites.installBtn': '安装',
+    'demo.settings.suites.checkUpdatesBtn': '检查更新',
+    'demo.settings.suites.updateAllBtn': '全部更新',
+    'demo.settings.suites.restartBtn': '重启应用生效',
+    'demo.settings.suites.switchBtn': '切换工作台',
+    'demo.settings.suites.updateRowBtn': '更新',
+    'demo.settings.suites.removeRowBtn': '卸载',
+    'demo.settings.suites.col.suite': '套件',
+    'demo.settings.suites.col.source': '来源 / 版本',
+    'demo.settings.suites.col.status': '状态',
+    'demo.settings.suites.col.actions': '操作',
+    'demo.settings.suites.emptyTarget': '请输入合法的套件 npm 包名或本地目录路径。',
+    'demo.settings.suites.loading': '正在读取专业套件状态…',
+    'demo.settings.suites.ready': '共 {total} 个可用工作台（外部已安装 {installed} 个）。',
+    'demo.settings.suites.readyWithErrors': '共 {total} 个可用工作台，{errors} 个异常套件已跳过。',
+    'demo.settings.suites.installing': '正在安装专业套件…',
+    'demo.settings.suites.installed': '专业套件安装完成。',
+    'demo.settings.suites.installedNeedsRestart': '专业套件安装完成，请点击「重启应用生效」。',
+    'demo.settings.suites.checkingUpdates': '正在检查专业套件更新…',
+    'demo.settings.suites.updatesFound': '发现 {count} 个专业套件可更新。',
+    'demo.settings.suites.noUpdates': '所有 npm 外部专业套件均已是最新版本。',
+    'demo.settings.suites.updating': '正在更新专业套件…',
+    'demo.settings.suites.updated': '专业套件更新完成。',
+    'demo.settings.suites.updatedNeedsRestart': '专业套件更新完成，请点击「重启应用生效」。',
+    'demo.settings.suites.removing': '正在卸载专业套件…',
+    'demo.settings.suites.removed': '专业套件已卸载。',
+    'demo.settings.suites.removedNeedsRestart': '专业套件已卸载，请点击「重启应用生效」。',
+    'demo.settings.suites.switching': '正在切换到「{name}」…',
+    'demo.settings.suites.confirmSwitchTitle': '切换专业工作台',
+    'demo.settings.suites.confirmSwitch':
+      '切换到「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，未保存的修改会丢失。确定继续吗？',
+    'demo.settings.suites.confirmSwitchOk': '切换并刷新',
+    'demo.settings.suites.confirmUpdateTitle': '更新专业套件',
+    'demo.settings.suites.confirmUpdateOne':
+      '即将更新专业套件「{name}」；完成后可能需要重启或刷新工作台。确定继续吗？',
+    'demo.settings.suites.confirmUpdateAllTitle': '更新全部外部套件',
+    'demo.settings.suites.confirmUpdateAll':
+      '即将检查并更新所有通过 npm 安装的外部专业套件；完成后可能需要重启应用。确定继续吗？',
+    'demo.settings.suites.confirmUpdateOk': '开始更新',
+    'demo.settings.suites.confirmRemoveTitle': '卸载专业套件',
+    'demo.settings.suites.confirmRemove':
+      '即将卸载专业套件「{name}」（{id}），卸载后若正在使用该工作台将自动回退到默认工作台。确定继续吗？',
+    'demo.settings.suites.confirmRemoveOk': '确认卸载',
+    'demo.settings.suites.sourceBuiltin': '内置',
+    'demo.settings.suites.sourceNpm': 'npm 套件',
+    'demo.settings.suites.sourceDropin': '本地目录',
+    'demo.settings.suites.statusActive': '当前使用中',
+    'demo.settings.suites.statusInstalled': '已安装',
+    'demo.settings.suites.statusNotInstalled': '按需安装',
+    'demo.settings.suites.statusAddon': '扩展包 → {target}',
+    'demo.settings.suites.statusError': '异常',
+    'demo.settings.suites.catalog.title': '官方套件商店',
+    'demo.settings.suites.catalog.description':
+      '按需拉取 BiO 官方专业套件目录，一键安装所需专业工作台与扩展套件。',
+    'demo.settings.suites.catalog.searchPlaceholder': '筛选套件名称、包名或标签…',
+    'demo.settings.suites.catalog.loadBtn': '加载商店',
+    'demo.settings.suites.catalog.refreshBtn': '刷新商店',
+    'demo.settings.suites.catalog.idle': '尚未加载套件商店目录（离线时不会自动发起网络请求）。',
+    'demo.settings.suites.catalog.loading': '正在拉取官方套件目录…',
+    'demo.settings.suites.catalog.loaded': '已加载 {count} 个目录套件。',
+    'demo.settings.suites.catalog.loadedStale': '网络不可达，已展示缓存套件目录（{count} 个套件）。',
+    'demo.settings.suites.catalog.emptyMatch': '没有匹配当前筛选条件的套件。',
+    'demo.settings.suites.catalog.col.suite': '套件',
+    'demo.settings.suites.catalog.col.description': '说明',
+    'demo.settings.suites.catalog.col.action': '状态 / 操作',
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
@@ -338,6 +410,77 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.plugins.catalog.installedUser': 'Installed',
     'demo.settings.plugins.catalog.comingSoon': 'Coming soon',
     'demo.settings.plugins.catalog.installBtn': 'Install',
+    'demo.settings.suites.title': 'Discipline Suites',
+    'demo.settings.suites.description':
+      'Install, update, remove, or switch discipline workbench suites on demand without bloated upfront installs.',
+    'demo.settings.suites.dirHint': 'Suites directory: {dir}',
+    'demo.settings.suites.installPlaceholder': 'npm package or local path, e.g. @building-in-one/bio-suite-struct',
+    'demo.settings.suites.installAria': 'Suite npm package or local directory',
+    'demo.settings.suites.installBtn': 'Install',
+    'demo.settings.suites.checkUpdatesBtn': 'Check updates',
+    'demo.settings.suites.updateAllBtn': 'Update all',
+    'demo.settings.suites.restartBtn': 'Restart to apply',
+    'demo.settings.suites.switchBtn': 'Switch',
+    'demo.settings.suites.updateRowBtn': 'Update',
+    'demo.settings.suites.removeRowBtn': 'Remove',
+    'demo.settings.suites.col.suite': 'Suite',
+    'demo.settings.suites.col.source': 'Source / Version',
+    'demo.settings.suites.col.status': 'Status',
+    'demo.settings.suites.col.actions': 'Actions',
+    'demo.settings.suites.emptyTarget': 'Please enter a valid npm suite package name or directory path.',
+    'demo.settings.suites.loading': 'Loading discipline suites…',
+    'demo.settings.suites.ready': '{total} available workbench(es) ({installed} installed externally).',
+    'demo.settings.suites.readyWithErrors': '{total} available workbench(es), {errors} invalid suite(s) skipped.',
+    'demo.settings.suites.installing': 'Installing discipline suite…',
+    'demo.settings.suites.installed': 'Discipline suite installed.',
+    'demo.settings.suites.installedNeedsRestart': 'Suite installed. Click "Restart to apply".',
+    'demo.settings.suites.checkingUpdates': 'Checking for suite updates…',
+    'demo.settings.suites.updatesFound': '{count} suite update(s) available.',
+    'demo.settings.suites.noUpdates': 'All npm suites are up to date.',
+    'demo.settings.suites.updating': 'Updating discipline suite(s)…',
+    'demo.settings.suites.updated': 'Discipline suite(s) updated.',
+    'demo.settings.suites.updatedNeedsRestart': 'Suite(s) updated. Click "Restart to apply".',
+    'demo.settings.suites.removing': 'Removing discipline suite…',
+    'demo.settings.suites.removed': 'Discipline suite removed.',
+    'demo.settings.suites.removedNeedsRestart': 'Suite removed. Click "Restart to apply".',
+    'demo.settings.suites.switching': 'Switching to "{name}"…',
+    'demo.settings.suites.confirmSwitchTitle': 'Switch workbench suite',
+    'demo.settings.suites.confirmSwitch':
+      'Switching to "{name}" ({id}) rebuilds the runtime and reloads the page; unsaved changes will be lost. Continue?',
+    'demo.settings.suites.confirmSwitchOk': 'Switch and reload',
+    'demo.settings.suites.confirmUpdateTitle': 'Update discipline suite',
+    'demo.settings.suites.confirmUpdateOne':
+      'Update suite "{name}"? A restart or reload may be required afterwards. Continue?',
+    'demo.settings.suites.confirmUpdateAllTitle': 'Update all external suites',
+    'demo.settings.suites.confirmUpdateAll':
+      'Check and update all npm-installed suites? A restart may be required afterwards. Continue?',
+    'demo.settings.suites.confirmUpdateOk': 'Update',
+    'demo.settings.suites.confirmRemoveTitle': 'Remove discipline suite',
+    'demo.settings.suites.confirmRemove':
+      'Remove suite "{name}" ({id})? If currently active, BiO will fall back to the default workbench. Continue?',
+    'demo.settings.suites.confirmRemoveOk': 'Remove',
+    'demo.settings.suites.sourceBuiltin': 'Built-in',
+    'demo.settings.suites.sourceNpm': 'npm suite',
+    'demo.settings.suites.sourceDropin': 'Local directory',
+    'demo.settings.suites.statusActive': 'Active',
+    'demo.settings.suites.statusInstalled': 'Installed',
+    'demo.settings.suites.statusNotInstalled': 'Available on demand',
+    'demo.settings.suites.statusAddon': 'Addon → {target}',
+    'demo.settings.suites.statusError': 'Error',
+    'demo.settings.suites.catalog.title': 'Official Suite Store',
+    'demo.settings.suites.catalog.description':
+      'Fetch the official BiO suite catalog on demand and install discipline workbenches with one click.',
+    'demo.settings.suites.catalog.searchPlaceholder': 'Filter by name, package, or tag…',
+    'demo.settings.suites.catalog.loadBtn': 'Load store',
+    'demo.settings.suites.catalog.refreshBtn': 'Refresh store',
+    'demo.settings.suites.catalog.idle': 'Suite catalog not loaded yet (no background requests are made offline).',
+    'demo.settings.suites.catalog.loading': 'Fetching official suite catalog…',
+    'demo.settings.suites.catalog.loaded': '{count} catalog suite(s) loaded.',
+    'demo.settings.suites.catalog.loadedStale': 'Offline; showing cached suite catalog ({count} suite(s)).',
+    'demo.settings.suites.catalog.emptyMatch': 'No catalog suites match the current filter.',
+    'demo.settings.suites.catalog.col.suite': 'Suite',
+    'demo.settings.suites.catalog.col.description': 'Description',
+    'demo.settings.suites.catalog.col.action': 'Status / Action',
     'demo.settings.updates.title': 'Version & Updates',
     'demo.settings.updates.description':
       'Inspect the installed BiO version, check npm releases, install updates safely, or roll back and restart.',
@@ -928,6 +1071,162 @@ async function restartServerAndReload({
     onTimeout?.()
   }
   return false
+}
+
+const OFFICIAL_SUITE_PACKAGE_BY_ID = Object.freeze({
+  'cad-only': '@building-in-one/bio-suite-cad',
+  modeling: '@building-in-one/bio-suite-modeling',
+  'arch-scheme': '@building-in-one/bio-suite-arch-scheme',
+  struct: '@building-in-one/bio-suite-struct',
+  bim: '@building-in-one/bio-suite-bim',
+})
+
+/** 统一执行外部插件/套件的 POST 操作（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
+async function postManagedPackageAction({
+  url,
+  body,
+  successText,
+  restartText,
+  isDisposed,
+  confirmFn,
+  setStatus,
+  onRestartRequired,
+}) {
+  const handleResultPayload = (payload) => {
+    if (payload?.ok === false) {
+      setStatus(
+        t('demo.settings.plugins.failed', {
+          message: extractErrorMessage(payload, 500),
+        }),
+        'error',
+      )
+      return { ok: false }
+    }
+    if (payload?.reload === true) {
+      setStatus(t('demo.settings.plugins.reloading'), 'ok')
+      globalThis.location?.replace?.('/')
+      return { ok: true, reload: true }
+    }
+    if (payload?.restartRequired === true) {
+      onRestartRequired?.()
+      setStatus(
+        typeof payload?.message === 'string' && payload.message !== ''
+          ? payload.message
+          : restartText,
+        'ok',
+      )
+      return { ok: true, restartRequired: true, payload }
+    }
+    setStatus(
+      typeof payload?.message === 'string' && payload.message !== ''
+        ? payload.message
+        : successText,
+      'ok',
+    )
+    return { ok: true, restartRequired: false, payload }
+  }
+
+  let currentBody = body
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(currentBody),
+    })
+    if (isDisposed()) return { ok: false }
+
+    if (response.status === 409) {
+      const payload = await response.json().catch(() => null)
+      if (isDisposed()) return { ok: false }
+      if (payload?.error?.code === 'unsaved-changes' && currentBody.confirm !== true) {
+        const confirmed =
+          typeof confirmFn === 'function'
+            ? await confirmFn({
+                title: t('demo.settings.plugins.ext.unsavedTitle'),
+                message: payload.error.message || t('demo.settings.plugins.ext.unsavedTitle'),
+                confirmLabel: t('demo.settings.plugins.ext.unsavedConfirm'),
+                cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+                tone: 'danger',
+              })
+            : false
+        if (isDisposed()) return { ok: false }
+        if (!confirmed) {
+          setStatus(t('demo.settings.plugins.cancelled'), 'muted')
+          return { ok: false, cancelled: true }
+        }
+        currentBody = { ...currentBody, confirm: true }
+        continue
+      }
+      setStatus(
+        t('demo.settings.plugins.failed', {
+          message: extractErrorMessage(payload, response.status),
+        }),
+        'error',
+      )
+      return { ok: false }
+    }
+
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null)
+      if (isDisposed()) return { ok: false }
+      setStatus(
+        t('demo.settings.plugins.failed', {
+          message: extractErrorMessage(payload, response.status),
+        }),
+        'error',
+      )
+      return { ok: false }
+    }
+
+    const ct = response.headers.get('content-type') ?? ''
+    if (ct.includes('text/event-stream')) {
+      let finalResult = null
+      let streamError = null
+      await readSseJsonStream(response, {
+        shouldStop: isDisposed,
+        onProgress: (payload) => {
+          const detail =
+            typeof payload?.detail === 'string' && payload.detail !== ''
+              ? payload.detail
+              : typeof payload?.message === 'string' && payload.message !== ''
+                ? payload.message
+                : null
+          if (detail !== null) setStatus(detail, 'muted')
+        },
+        onResult: (payload) => {
+          finalResult = payload
+        },
+        onError: (payload) => {
+          streamError = payload
+        },
+      })
+      if (isDisposed()) return { ok: false }
+      if (streamError !== null) {
+        setStatus(
+          t('demo.settings.plugins.failed', {
+            message: extractErrorMessage(streamError, response.status),
+          }),
+          'error',
+        )
+        return { ok: false }
+      }
+      if (finalResult !== null) {
+        return handleResultPayload(finalResult)
+      }
+      setStatus(
+        t('demo.settings.plugins.failed', {
+          message: t('demo.settings.plugins.ext.streamIncomplete'),
+        }),
+        'error',
+      )
+      return { ok: false, restartRequired: false }
+    }
+
+    const payload = await response.json().catch(() => null)
+    if (isDisposed()) return { ok: false }
+    return handleResultPayload(payload)
+  }
+  return { ok: false }
 }
 
 /**
@@ -1833,146 +2132,21 @@ export function createPluginManagerSection() {
         }
       }
 
-      /** 统一处理外部插件安装/更新/卸载（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
-      const postExternalPluginAction = async ({ url, body, successText, restartText }) => {
-        const handleResultPayload = (payload) => {
-          if (payload?.ok === false) {
-            setExtStatus(
-              t('demo.settings.plugins.failed', {
-                message: extractErrorMessage(payload, 500),
-              }),
-              'error',
-            )
-            return { ok: false }
-          }
-          if (payload?.reload === true) {
-            setExtStatus(t('demo.settings.plugins.reloading'), 'ok')
-            globalThis.location?.replace?.('/')
-            return { ok: true, reload: true }
-          }
-          if (payload?.restartRequired === true) {
+      /** 统一处理外部插件安装/更新/卸载（复用公共 helper）。 */
+      const postExternalPluginAction = ({ url, body, successText, restartText }) =>
+        postManagedPackageAction({
+          url,
+          body,
+          successText,
+          restartText,
+          isDisposed: () => disposed,
+          confirmFn: context.ui?.confirm,
+          setStatus: setExtStatus,
+          onRestartRequired: () => {
             restartRequired = true
             restartBtn.element.hidden = false
-            setExtStatus(
-              typeof payload?.message === 'string' && payload.message !== ''
-                ? payload.message
-                : restartText,
-              'ok',
-            )
-            return { ok: true, restartRequired: true, payload }
-          }
-          setExtStatus(
-            typeof payload?.message === 'string' && payload.message !== ''
-              ? payload.message
-              : successText,
-            'ok',
-          )
-          return { ok: true, restartRequired: false, payload }
-        }
-
-        let currentBody = body
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          const response = await fetch(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(currentBody),
-          })
-          if (disposed) return { ok: false }
-
-          if (response.status === 409) {
-            const payload = await response.json().catch(() => null)
-            if (disposed) return { ok: false }
-            if (payload?.error?.code === 'unsaved-changes' && currentBody.confirm !== true) {
-              const confirmFn = context.ui?.confirm
-              const confirmed =
-                typeof confirmFn === 'function'
-                  ? await confirmFn({
-                      title: t('demo.settings.plugins.ext.unsavedTitle'),
-                      message: payload.error.message || t('demo.settings.plugins.ext.unsavedTitle'),
-                      confirmLabel: t('demo.settings.plugins.ext.unsavedConfirm'),
-                      cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
-                      tone: 'danger',
-                    })
-                  : false
-              if (disposed) return { ok: false }
-              if (!confirmed) {
-                setExtStatus(t('demo.settings.plugins.cancelled'), 'muted')
-                return { ok: false, cancelled: true }
-              }
-              currentBody = { ...currentBody, confirm: true }
-              continue
-            }
-            setExtStatus(
-              t('demo.settings.plugins.failed', {
-                message: extractErrorMessage(payload, response.status),
-              }),
-              'error',
-            )
-            return { ok: false }
-          }
-
-          if (!response.ok) {
-            const payload = await response.json().catch(() => null)
-            if (disposed) return { ok: false }
-            setExtStatus(
-              t('demo.settings.plugins.failed', {
-                message: extractErrorMessage(payload, response.status),
-              }),
-              'error',
-            )
-            return { ok: false }
-          }
-
-          const ct = response.headers.get('content-type') ?? ''
-          if (ct.includes('text/event-stream')) {
-            let finalResult = null
-            let streamError = null
-            await readSseJsonStream(response, {
-              shouldStop: () => disposed,
-              onProgress: (payload) => {
-                const detail =
-                  typeof payload?.detail === 'string' && payload.detail !== ''
-                    ? payload.detail
-                    : typeof payload?.message === 'string' && payload.message !== ''
-                      ? payload.message
-                      : null
-                if (detail !== null) setExtStatus(detail, 'muted')
-              },
-              onResult: (payload) => {
-                finalResult = payload
-              },
-              onError: (payload) => {
-                streamError = payload
-              },
-            })
-            if (disposed) return { ok: false }
-            if (streamError !== null) {
-              setExtStatus(
-                t('demo.settings.plugins.failed', {
-                  message: extractErrorMessage(streamError, response.status),
-                }),
-                'error',
-              )
-              return { ok: false }
-            }
-            if (finalResult !== null) {
-              return handleResultPayload(finalResult)
-            }
-            setExtStatus(
-              t('demo.settings.plugins.failed', {
-                message: t('demo.settings.plugins.ext.streamIncomplete'),
-              }),
-              'error',
-            )
-            return { ok: false, restartRequired: false }
-          }
-
-          const payload = await response.json().catch(() => null)
-          if (disposed) return { ok: false }
-          return handleResultPayload(payload)
-        }
-        return { ok: false }
-      }
+          },
+        })
 
       const runInstall = async (overrideTarget) => {
         if (disposed || busy) return
@@ -2268,6 +2442,982 @@ export function createPluginManagerSection() {
         catalogStatusLine.remove()
         card.destroy()
         extCard.destroy()
+        catalogCard.destroy()
+      }
+    },
+  }
+}
+
+/**
+ * 专业套件管理分区（ADR-0071 M4）：
+ * 展示内置/已安装专业套件、工作台切换与官方套件商店（按需拉取，离线友好）。
+ */
+export function createSuiteManagerSection() {
+  return {
+    id: 'bio.suites.manage',
+    title: t('demo.settings.suites.title'),
+    description: t('demo.settings.suites.description'),
+    order: 85,
+    group: 'plugins',
+    icon: '⊞',
+    render(container, context) {
+      const { Button, Card, Spacer, StatusChip, TextInput, Toolbar } = context.ui
+      const doc = container.ownerDocument ?? globalThis.document
+
+      const suiteCard = Card({
+        title: t('demo.settings.suites.title'),
+        description: t('demo.settings.suites.description'),
+      })
+      suiteCard.element.dataset.role = 'suites-card'
+
+      const dirHint = doc.createElement('p')
+      dirHint.className = 'bio-muted'
+      dirHint.dataset.role = 'suites-dir-hint'
+      dirHint.hidden = true
+
+      let installTarget = ''
+      const installInput = TextInput({
+        value: '',
+        placeholder: t('demo.settings.suites.installPlaceholder'),
+        ariaLabel: t('demo.settings.suites.installAria'),
+        onInput: (value) => {
+          installTarget = value
+        },
+      })
+      installInput.input.dataset.role = 'suite-install-input'
+
+      const installBtn = Button({
+        label: t('demo.settings.suites.installBtn'),
+        variant: 'primary',
+        size: 'sm',
+        onClick: () => {
+          void runInstall()
+        },
+      })
+      installBtn.element.dataset.role = 'suite-install-btn'
+
+      const checkUpdatesBtn = Button({
+        label: t('demo.settings.suites.checkUpdatesBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void runCheckUpdates()
+        },
+      })
+      checkUpdatesBtn.element.dataset.role = 'suite-check-updates-btn'
+
+      const updateAllBtn = Button({
+        label: t('demo.settings.suites.updateAllBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void runUpdateAll()
+        },
+      })
+      updateAllBtn.element.dataset.role = 'suite-update-all-btn'
+
+      const restartBtn = Button({
+        label: t('demo.settings.suites.restartBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void runRestart()
+        },
+      })
+      restartBtn.element.dataset.role = 'suite-restart-btn'
+      restartBtn.element.hidden = true
+
+      const suiteSpacer = Spacer()
+      const suiteToolbar = Toolbar({
+        children: [
+          installInput.element,
+          installBtn.element,
+          suiteSpacer.element,
+          checkUpdatesBtn.element,
+          updateAllBtn.element,
+          restartBtn.element,
+        ],
+      })
+
+      const tableHost = doc.createElement('div')
+      tableHost.className = 'bio-scroll-x'
+      const table = doc.createElement('table')
+      table.className = 'bio-table'
+      table.dataset.role = 'suites-table'
+      const thead = doc.createElement('thead')
+      const headRow = doc.createElement('tr')
+      for (const col of ['suite', 'source', 'status', 'actions']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.suites.col.${col}`)
+        headRow.append(th)
+      }
+      thead.append(headRow)
+      const tbody = doc.createElement('tbody')
+      table.append(thead, tbody)
+      tableHost.append(table)
+
+      const status = StatusChip({ text: t('demo.settings.suites.loading'), tone: 'muted' })
+      status.element.dataset.role = 'suites-status'
+      const statusLine = doc.createElement('div')
+      statusLine.className = 'bio-settings-statusline'
+      statusLine.append(status.element)
+
+      suiteCard.body.append(dirHint, suiteToolbar.element, tableHost, statusLine)
+
+      const catalogCard = Card({
+        title: t('demo.settings.suites.catalog.title'),
+        description: t('demo.settings.suites.catalog.description'),
+      })
+      catalogCard.element.dataset.role = 'suite-catalog-card'
+
+      let catalogQuery = ''
+      const catalogSearchInput = TextInput({
+        value: '',
+        placeholder: t('demo.settings.suites.catalog.searchPlaceholder'),
+        ariaLabel: t('demo.settings.suites.catalog.searchPlaceholder'),
+        onInput: (value) => {
+          catalogQuery = value
+          if (catalogLoaded) renderCatalog()
+        },
+      })
+      catalogSearchInput.input.dataset.role = 'suite-catalog-search'
+
+      const catalogLoadBtn = Button({
+        label: t('demo.settings.suites.catalog.loadBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void loadCatalog(catalogLoaded)
+        },
+      })
+      catalogLoadBtn.element.dataset.role = 'suite-catalog-load-btn'
+
+      const catalogSpacer = Spacer()
+      const catalogToolbar = Toolbar({
+        children: [catalogSearchInput.element, catalogSpacer.element, catalogLoadBtn.element],
+      })
+
+      const catalogTableHost = doc.createElement('div')
+      catalogTableHost.className = 'bio-scroll-x'
+      catalogTableHost.hidden = true
+      const catalogTable = doc.createElement('table')
+      catalogTable.className = 'bio-table'
+      catalogTable.dataset.role = 'suite-catalog-table'
+      const catalogThead = doc.createElement('thead')
+      const catalogHeadRow = doc.createElement('tr')
+      for (const col of ['suite', 'description', 'action']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.suites.catalog.col.${col}`)
+        catalogHeadRow.append(th)
+      }
+      catalogThead.append(catalogHeadRow)
+      const catalogTbody = doc.createElement('tbody')
+      catalogTable.append(catalogThead, catalogTbody)
+      catalogTableHost.append(catalogTable)
+
+      const catalogStatus = StatusChip({
+        text: t('demo.settings.suites.catalog.idle'),
+        tone: 'muted',
+      })
+      catalogStatus.element.dataset.role = 'suite-catalog-status'
+      const catalogStatusLine = doc.createElement('div')
+      catalogStatusLine.className = 'bio-settings-statusline'
+      catalogStatusLine.append(catalogStatus.element)
+
+      catalogCard.body.append(catalogToolbar.element, catalogTableHost, catalogStatusLine)
+      container.append(suiteCard.element, catalogCard.element)
+
+      let builtInProfiles = []
+      let installedSuites = []
+      let availableProfiles = []
+      let suiteErrors = []
+      let checkedUpdates = []
+      let activeProfileId = null
+      let catalogEntries = []
+      let catalogLoaded = false
+      let catalogLoading = false
+      let rowHandles = []
+      let rowActionButtons = []
+      let catalogRowHandles = []
+      let catalogActionButtons = []
+      let busy = false
+      let disposed = false
+
+      const setStatus = (text, tone = 'muted') => status.update({ text, tone })
+      const setCatalogStatus = (text, tone = 'muted') => catalogStatus.update({ text, tone })
+
+      const setBusy = (next) => {
+        busy = next
+        installInput.update({ disabled: next })
+        installBtn.update({ disabled: next })
+        checkUpdatesBtn.update({ disabled: next })
+        updateAllBtn.update({ disabled: next })
+        restartBtn.update({ disabled: next })
+        catalogLoadBtn.update({ disabled: next || catalogLoading })
+        for (const handle of rowActionButtons) handle.update({ disabled: next })
+        for (const handle of catalogActionButtons) handle.update({ disabled: next })
+      }
+
+      const clearSuiteRows = () => {
+        for (const handle of rowHandles) handle.destroy()
+        rowHandles = []
+        rowActionButtons = []
+        tbody.textContent = ''
+      }
+
+      const clearCatalogRows = () => {
+        for (const handle of catalogRowHandles) handle.destroy()
+        catalogRowHandles = []
+        catalogActionButtons = []
+        catalogTbody.textContent = ''
+      }
+
+      const confirmSuiteAction = async (options) => {
+        const confirmFn = context.ui?.confirm
+        if (typeof confirmFn !== 'function') {
+          setStatus(t('demo.settings.plugins.no-confirm'), 'error')
+          return false
+        }
+        return confirmFn(options)
+      }
+
+      const findUpdateFor = (item) => {
+        for (const candidate of checkedUpdates) {
+          if (item.id && candidate.id && candidate.id === item.id) return candidate
+          if (item.packageName && candidate.packageName && candidate.packageName === item.packageName) {
+            return candidate
+          }
+        }
+        return null
+      }
+
+      const runSwitch = async (targetProfile) => {
+        if (disposed || busy) return
+        const confirmed = await confirmSuiteAction({
+          title: t('demo.settings.suites.confirmSwitchTitle'),
+          message: t('demo.settings.suites.confirmSwitch', {
+            name: targetProfile.name || targetProfile.id,
+            id: targetProfile.id,
+          }),
+          confirmLabel: t('demo.settings.suites.confirmSwitchOk'),
+          cancelLabel: t('demo.settings.plugins.confirm-cancel'),
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setStatus(
+          t('demo.settings.suites.switching', { name: targetProfile.name || targetProfile.id }),
+          'muted',
+        )
+        try {
+          const outcome = await postManagedPackageAction({
+            url: '/api/profile/switch',
+            body: { profileId: targetProfile.id, confirm: true },
+            successText: t('demo.settings.plugins.reloading'),
+            restartText: t('demo.settings.plugins.reloading'),
+            isDisposed: () => disposed,
+            confirmFn: context.ui?.confirm,
+            setStatus,
+          })
+          if (outcome.ok && outcome.reload !== true && !disposed) {
+            setStatus(t('demo.settings.plugins.reloading'), 'ok')
+            globalThis.location?.replace?.('/')
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const renderSuites = () => {
+        clearSuiteRows()
+        const installedById = new Map()
+        for (const suite of installedSuites) {
+          installedById.set(suite.id, suite)
+        }
+        const availableSet = new Set(availableProfiles.map((p) => p.id))
+        const rows = []
+        const seenIds = new Set()
+
+        for (const suite of installedSuites) {
+          seenIds.add(suite.id)
+          rows.push({
+            id: suite.id,
+            name: suite.name || suite.id,
+            description: suite.description ?? '',
+            kind: suite.kind || 'base',
+            extendsTarget: suite.extends ?? null,
+            source: suite.source || 'user-package',
+            packageName: suite.packageName ?? OFFICIAL_SUITE_PACKAGE_BY_ID[suite.id] ?? null,
+            version: suite.version ?? null,
+            installed: true,
+            active: activeProfileId === suite.id,
+            canSwitch: (suite.kind || 'base') === 'base' && availableSet.has(suite.id),
+            isError: false,
+            errorReason: null,
+            updateInfo: findUpdateFor(suite),
+          })
+        }
+
+        for (const builtIn of builtInProfiles) {
+          if (seenIds.has(builtIn.id)) continue
+          seenIds.add(builtIn.id)
+          const isInstalled = builtIn.installed !== false && availableSet.has(builtIn.id)
+          rows.push({
+            id: builtIn.id,
+            name: builtIn.name || builtIn.id,
+            description: builtIn.description ?? '',
+            kind: 'base',
+            extendsTarget: null,
+            source: 'built-in',
+            packageName: OFFICIAL_SUITE_PACKAGE_BY_ID[builtIn.id] ?? null,
+            version: null,
+            installed: isInstalled,
+            active: activeProfileId === builtIn.id,
+            canSwitch: isInstalled && activeProfileId !== builtIn.id,
+            isError: false,
+            errorReason: null,
+            updateInfo: null,
+          })
+        }
+
+        for (const err of suiteErrors) {
+          rows.push({
+            id: err.id || basenameOf(err.location),
+            name: err.id || basenameOf(err.location),
+            description: err.reason || '',
+            kind: 'base',
+            extendsTarget: null,
+            source: 'error',
+            packageName: null,
+            version: null,
+            installed: false,
+            active: false,
+            canSwitch: false,
+            isError: true,
+            errorReason: err.reason || '',
+            updateInfo: null,
+          })
+        }
+
+        for (const item of rows) {
+          const tr = doc.createElement('tr')
+          tr.dataset.suiteId = item.id
+
+          const nameCell = doc.createElement('td')
+          const title = doc.createElement('div')
+          title.textContent = item.name
+          const meta = doc.createElement('div')
+          meta.className = 'bio-muted'
+          meta.textContent = item.packageName ? `${item.id} · ${item.packageName}` : item.id
+          nameCell.append(title, meta)
+
+          const sourceCell = doc.createElement('td')
+          if (item.source === 'built-in') {
+            sourceCell.textContent = t('demo.settings.suites.sourceBuiltin')
+          } else if (item.source === 'user-dropin') {
+            sourceCell.textContent = item.version
+              ? `${t('demo.settings.suites.sourceDropin')} · v${item.version}`
+              : t('demo.settings.suites.sourceDropin')
+          } else if (item.isError) {
+            sourceCell.textContent = t('demo.settings.suites.statusError')
+          } else {
+            const parts = [t('demo.settings.suites.sourceNpm')]
+            if (item.version) parts.push(`v${item.version}`)
+            if (item.updateInfo?.hasUpdate && item.updateInfo?.latestVersion) {
+              parts.push(
+                t('demo.settings.plugins.ext.updateAvailable', {
+                  latest: item.updateInfo.latestVersion,
+                }),
+              )
+            }
+            sourceCell.textContent = parts.join(' · ')
+          }
+
+          const statusCell = doc.createElement('td')
+          let chipText = t('demo.settings.suites.statusNotInstalled')
+          let chipTone = 'muted'
+          if (item.isError) {
+            chipText = t('demo.settings.suites.statusError')
+            chipTone = 'error'
+          } else if (item.active) {
+            chipText = t('demo.settings.suites.statusActive')
+            chipTone = 'ok'
+          } else if (item.kind === 'addon') {
+            chipText = t('demo.settings.suites.statusAddon', { target: item.extendsTarget ?? '' })
+            chipTone = 'ok'
+          } else if (item.installed) {
+            chipText = t('demo.settings.suites.statusInstalled')
+            chipTone = 'ok'
+          }
+          const chip = StatusChip({ text: chipText, tone: chipTone })
+          rowHandles.push(chip)
+          statusCell.append(chip.element)
+
+          const actionsCell = doc.createElement('td')
+          const barChildren = []
+
+          if (!item.isError && !item.installed && item.packageName) {
+            const installRowBtn = Button({
+              label: t('demo.settings.suites.installBtn'),
+              variant: 'primary',
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void runInstall(item.packageName)
+              },
+            })
+            installRowBtn.element.dataset.action = 'install-suite'
+            installRowBtn.element.dataset.suiteId = item.id
+            rowHandles.push(installRowBtn)
+            rowActionButtons.push(installRowBtn)
+            barChildren.push(installRowBtn.element)
+          } else if (!item.isError && !item.active && item.canSwitch) {
+            const switchBtn = Button({
+              label: t('demo.settings.suites.switchBtn'),
+              variant: 'secondary',
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void runSwitch(item)
+              },
+            })
+            switchBtn.element.dataset.action = 'switch-suite'
+            switchBtn.element.dataset.suiteId = item.id
+            rowHandles.push(switchBtn)
+            rowActionButtons.push(switchBtn)
+            barChildren.push(switchBtn.element)
+          }
+
+          if (item.source === 'user-package') {
+            const updateBtn = Button({
+              label: t('demo.settings.suites.updateRowBtn'),
+              variant: 'secondary',
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void runUpdateOne(item)
+              },
+            })
+            updateBtn.element.dataset.action = 'update-suite'
+            updateBtn.element.dataset.suiteId = item.id
+            rowHandles.push(updateBtn)
+            rowActionButtons.push(updateBtn)
+            barChildren.push(updateBtn.element)
+          }
+
+          if (item.source === 'user-package' || item.source === 'user-dropin') {
+            const removeBtn = Button({
+              label: t('demo.settings.suites.removeRowBtn'),
+              variant: 'ghost',
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void runRemoveOne(item)
+              },
+            })
+            removeBtn.element.dataset.action = 'remove-suite'
+            removeBtn.element.dataset.suiteId = item.id
+            rowHandles.push(removeBtn)
+            rowActionButtons.push(removeBtn)
+            barChildren.push(removeBtn.element)
+          }
+
+          if (barChildren.length > 0) {
+            const bar = Toolbar({ children: barChildren })
+            rowHandles.push(bar)
+            actionsCell.append(bar.element)
+          } else {
+            actionsCell.textContent = t('demo.settings.plugins.none')
+          }
+
+          tr.append(nameCell, sourceCell, statusCell, actionsCell)
+          tbody.append(tr)
+        }
+      }
+
+      const renderCatalog = () => {
+        clearCatalogRows()
+        if (!catalogLoaded) {
+          catalogTableHost.hidden = true
+          return
+        }
+        const isEn = typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
+        const query = (catalogSearchInput.input?.value ?? catalogQuery ?? '').trim().toLowerCase()
+        const installedIds = new Set()
+        for (const s of installedSuites) installedIds.add(s.id)
+        for (const p of availableProfiles) installedIds.add(p.id)
+
+        const filtered = catalogEntries.filter((item) => {
+          if (query === '') return true
+          const haystack = [
+            item.id,
+            item.packageName,
+            item.name,
+            item.nameEn ?? '',
+            item.description,
+            item.descriptionEn ?? '',
+            item.category ?? '',
+            ...(Array.isArray(item.tags) ? item.tags : []),
+          ]
+            .join(' ')
+            .toLowerCase()
+          return haystack.includes(query)
+        })
+
+        catalogTableHost.hidden = false
+        if (filtered.length === 0) {
+          const row = doc.createElement('tr')
+          const cell = doc.createElement('td')
+          cell.colSpan = 3
+          cell.textContent = t('demo.settings.suites.catalog.emptyMatch')
+          row.append(cell)
+          catalogTbody.append(row)
+          return
+        }
+
+        for (const item of filtered) {
+          const row = doc.createElement('tr')
+          row.dataset.catalogSuiteId = item.id
+
+          const nameCell = doc.createElement('td')
+          const titleLine = doc.createElement('div')
+          titleLine.textContent = isEn && item.nameEn ? item.nameEn : item.name
+          const metaLine = doc.createElement('div')
+          metaLine.className = 'bio-muted'
+          metaLine.textContent = item.official
+            ? `${item.packageName} · ${t('demo.settings.plugins.catalog.official')}`
+            : item.packageName
+          nameCell.append(titleLine, metaLine)
+
+          const descCell = doc.createElement('td')
+          descCell.textContent = isEn && item.descriptionEn ? item.descriptionEn : item.description
+
+          const actionCell = doc.createElement('td')
+          const isInstalled = item.installed === true || installedIds.has(item.id)
+          const isActive = item.active === true || activeProfileId === item.id
+          if (isActive) {
+            const chip = StatusChip({ text: t('demo.settings.suites.statusActive'), tone: 'ok' })
+            catalogRowHandles.push(chip)
+            actionCell.append(chip.element)
+          } else if (isInstalled) {
+            if ((item.kind || 'base') === 'base') {
+              const btn = Button({
+                label: t('demo.settings.suites.switchBtn'),
+                variant: 'secondary',
+                size: 'sm',
+                disabled: busy,
+                onClick: () => {
+                  void runSwitch({
+                    id: item.id,
+                    name: isEn && item.nameEn ? item.nameEn : item.name,
+                  })
+                },
+              })
+              btn.element.dataset.action = 'switch-catalog-suite'
+              btn.element.dataset.suiteId = item.id
+              catalogRowHandles.push(btn)
+              catalogActionButtons.push(btn)
+              actionCell.append(btn.element)
+            } else {
+              const chip = StatusChip({
+                text: t('demo.settings.suites.statusInstalled'),
+                tone: 'ok',
+              })
+              catalogRowHandles.push(chip)
+              actionCell.append(chip.element)
+            }
+          } else if (item.status === 'coming-soon') {
+            const chip = StatusChip({
+              text: t('demo.settings.plugins.catalog.comingSoon'),
+              tone: 'muted',
+            })
+            catalogRowHandles.push(chip)
+            actionCell.append(chip.element)
+          } else {
+            const btn = Button({
+              label: t('demo.settings.suites.installBtn'),
+              variant: 'primary',
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void runInstall(item.packageName)
+              },
+            })
+            btn.element.dataset.action = 'install-catalog-suite'
+            btn.element.dataset.packageName = item.packageName
+            catalogRowHandles.push(btn)
+            catalogActionButtons.push(btn)
+            actionCell.append(btn.element)
+          }
+
+          row.append(nameCell, descCell, actionCell)
+          catalogTbody.append(row)
+        }
+      }
+
+      const postSuiteAction = ({ url, body, successText, restartText }) =>
+        postManagedPackageAction({
+          url,
+          body,
+          successText,
+          restartText,
+          isDisposed: () => disposed,
+          confirmFn: context.ui?.confirm,
+          setStatus,
+          onRestartRequired: () => {
+            restartBtn.element.hidden = false
+          },
+        })
+
+      const refresh = async ({ syncStatus = true } = {}) => {
+        if (disposed) return
+        if (syncStatus) setStatus(t('demo.settings.suites.loading'), 'muted')
+        try {
+          const [suitesRes, profileRes] = await Promise.all([
+            fetch('/api/suites'),
+            fetch('/api/profile').catch(() => null),
+          ])
+          if (disposed) return
+          const suitesData = await suitesRes.json().catch(() => null)
+          if (!suitesRes.ok || suitesData?.ok === false) {
+            setStatus(
+              t('demo.settings.plugins.failed', {
+                message: extractErrorMessage(suitesData, suitesRes.status),
+              }),
+              'error',
+            )
+            return
+          }
+          if (profileRes && profileRes.ok) {
+            const profileData = await profileRes.json().catch(() => null)
+            activeProfileId = profileData?.profile?.id ?? null
+          }
+          if (typeof suitesData.suitesDir === 'string' && suitesData.suitesDir !== '') {
+            dirHint.textContent = t('demo.settings.suites.dirHint', { dir: suitesData.suitesDir })
+            dirHint.hidden = false
+          }
+          builtInProfiles = Array.isArray(suitesData.builtInProfiles) ? suitesData.builtInProfiles : []
+          installedSuites = Array.isArray(suitesData.installedSuites) ? suitesData.installedSuites : []
+          availableProfiles = Array.isArray(suitesData.availableProfiles)
+            ? suitesData.availableProfiles
+            : []
+          suiteErrors = Array.isArray(suitesData.errors) ? suitesData.errors : []
+          renderSuites()
+          if (catalogLoaded) renderCatalog()
+          if (syncStatus) {
+            if (suiteErrors.length > 0) {
+              setStatus(
+                t('demo.settings.suites.readyWithErrors', {
+                  total: availableProfiles.length,
+                  errors: suiteErrors.length,
+                }),
+                'warn',
+              )
+            } else {
+              setStatus(
+                t('demo.settings.suites.ready', {
+                  total: availableProfiles.length,
+                  installed: installedSuites.length,
+                }),
+                'ok',
+              )
+            }
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        }
+      }
+
+      const loadCatalog = async (forceRefresh = false) => {
+        if (disposed || catalogLoading) return
+        catalogLoading = true
+        catalogLoadBtn.update({ disabled: true })
+        setCatalogStatus(t('demo.settings.suites.catalog.loading'), 'muted')
+        try {
+          const endpoint = forceRefresh ? '/api/suites/catalog?refresh=1' : '/api/suites/catalog'
+          const response = await fetch(endpoint)
+          const payload = await response.json().catch(() => null)
+          if (disposed) return
+          if (!response.ok || payload?.ok === false) {
+            setCatalogStatus(
+              payload?.message ??
+                t('demo.settings.plugins.failed', {
+                  message: extractErrorMessage(payload, response.status),
+                }),
+              payload?.offline === true ? 'warn' : 'error',
+            )
+            return
+          }
+          catalogEntries = Array.isArray(payload?.suites) ? payload.suites : []
+          catalogLoaded = true
+          catalogLoadBtn.update({ label: t('demo.settings.suites.catalog.refreshBtn') })
+          renderCatalog()
+          if (payload?.stale === true) {
+            setCatalogStatus(
+              t('demo.settings.suites.catalog.loadedStale', { count: catalogEntries.length }),
+              'warn',
+            )
+          } else {
+            setCatalogStatus(
+              t('demo.settings.suites.catalog.loaded', { count: catalogEntries.length }),
+              'ok',
+            )
+          }
+        } catch (error) {
+          if (!disposed) {
+            setCatalogStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          catalogLoading = false
+          if (!disposed) catalogLoadBtn.update({ disabled: busy })
+        }
+      }
+
+      const runInstall = async (overrideTarget) => {
+        if (disposed || busy) return
+        const target = (
+          typeof overrideTarget === 'string'
+            ? overrideTarget
+            : (installInput.input?.value ?? installTarget ?? '')
+        ).trim()
+        if (target === '') {
+          setStatus(t('demo.settings.suites.emptyTarget'), 'warn')
+          return
+        }
+        setBusy(true)
+        setStatus(t('demo.settings.suites.installing'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postSuiteAction({
+            url: '/api/suites/install',
+            body: { target },
+            successText: t('demo.settings.suites.installed'),
+            restartText: t('demo.settings.suites.installedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            if (typeof overrideTarget !== 'string') {
+              installTarget = ''
+              installInput.update({ value: '' })
+            }
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncStatus: false })
+        }
+      }
+
+      const runCheckUpdates = async () => {
+        if (disposed || busy) return
+        setBusy(true)
+        setStatus(t('demo.settings.suites.checkingUpdates'), 'muted')
+        try {
+          const response = await fetch('/api/suites/check-updates', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          })
+          const payload = await response.json().catch(() => null)
+          if (disposed) return
+          if (!response.ok || payload?.ok === false) {
+            setStatus(
+              t('demo.settings.plugins.failed', {
+                message: extractErrorMessage(payload, response.status),
+              }),
+              'error',
+            )
+            return
+          }
+          const list = Array.isArray(payload?.updates) ? payload.updates : []
+          checkedUpdates = list
+          if (Array.isArray(payload?.errors)) suiteErrors = payload.errors
+          renderSuites()
+          const updatableCount = list.filter((item) => item?.hasUpdate === true).length
+          if (updatableCount > 0) {
+            setStatus(t('demo.settings.suites.updatesFound', { count: updatableCount }), 'ok')
+          } else {
+            setStatus(t('demo.settings.suites.noUpdates'), 'ok')
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      const runUpdateAll = async () => {
+        if (disposed || busy) return
+        const confirmed = await confirmSuiteAction({
+          title: t('demo.settings.suites.confirmUpdateAllTitle'),
+          message: t('demo.settings.suites.confirmUpdateAll'),
+          confirmLabel: t('demo.settings.suites.confirmUpdateOk'),
+          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setStatus(t('demo.settings.suites.updating'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postSuiteAction({
+            url: '/api/suites/update',
+            body: { confirm: true },
+            successText: t('demo.settings.suites.updated'),
+            restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            checkedUpdates = []
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncStatus: false })
+        }
+      }
+
+      const runUpdateOne = async (item) => {
+        if (disposed || busy) return
+        const confirmed = await confirmSuiteAction({
+          title: t('demo.settings.suites.confirmUpdateTitle'),
+          message: t('demo.settings.suites.confirmUpdateOne', { name: item.name }),
+          confirmLabel: t('demo.settings.suites.confirmUpdateOk'),
+          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setStatus(t('demo.settings.suites.updating'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postSuiteAction({
+            url: '/api/suites/update',
+            body: { id: item.id, confirm: true },
+            successText: t('demo.settings.suites.updated'),
+            restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            checkedUpdates = checkedUpdates.filter(
+              (candidate) => candidate.id !== item.id && candidate.packageName !== item.packageName,
+            )
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncStatus: false })
+        }
+      }
+
+      const runRemoveOne = async (item) => {
+        if (disposed || busy) return
+        const confirmed = await confirmSuiteAction({
+          title: t('demo.settings.suites.confirmRemoveTitle'),
+          message: t('demo.settings.suites.confirmRemove', {
+            name: item.name,
+            id: item.id,
+          }),
+          confirmLabel: t('demo.settings.suites.confirmRemoveOk'),
+          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+          tone: 'danger',
+        })
+        if (!confirmed || disposed) return
+
+        setBusy(true)
+        setStatus(t('demo.settings.suites.removing'), 'muted')
+        let shouldRefresh = false
+        try {
+          const outcome = await postSuiteAction({
+            url: '/api/suites/remove',
+            body: { id: item.id, confirm: true },
+            successText: t('demo.settings.suites.removed'),
+            restartText: t('demo.settings.suites.removedNeedsRestart'),
+          })
+          if (disposed) return
+          if (outcome.ok) {
+            checkedUpdates = checkedUpdates.filter(
+              (candidate) => candidate.id !== item.id && candidate.packageName !== item.packageName,
+            )
+            shouldRefresh = outcome.reload !== true
+          }
+        } catch (error) {
+          if (!disposed) {
+            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
+          }
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+        if (shouldRefresh && !disposed) {
+          await refresh({ syncStatus: false })
+        }
+      }
+
+      const runRestart = async () => {
+        if (disposed || busy) return
+        setBusy(true)
+        await restartServerAndReload({
+          isDisposed: () => disposed,
+          onRestarting: () => setStatus(t('demo.settings.updates.restarting'), 'muted'),
+          onReconnected: () => setStatus(t('demo.settings.updates.reconnected'), 'ok'),
+          onTimeout: () => {
+            setBusy(false)
+            setStatus(t('demo.settings.updates.restartTimeout'), 'warn')
+          },
+        })
+      }
+
+      void refresh()
+
+      return () => {
+        disposed = true
+        clearSuiteRows()
+        clearCatalogRows()
+        installInput.destroy()
+        installBtn.destroy()
+        checkUpdatesBtn.destroy()
+        updateAllBtn.destroy()
+        restartBtn.destroy()
+        suiteSpacer.destroy()
+        suiteToolbar.destroy()
+        status.destroy()
+        catalogSearchInput.destroy()
+        catalogLoadBtn.destroy()
+        catalogSpacer.destroy()
+        catalogToolbar.destroy()
+        catalogStatus.destroy()
+        dirHint.remove()
+        tableHost.remove()
+        statusLine.remove()
+        catalogTableHost.remove()
+        catalogStatusLine.remove()
+        suiteCard.destroy()
         catalogCard.destroy()
       }
     },

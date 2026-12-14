@@ -64,6 +64,7 @@ import {
   createPluginManagerSection,
   createPluginSettingsSections,
   createPythonSandboxSection,
+  createSuiteManagerSection,
   createUpdatesSection,
 } from './settings-sections.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
@@ -999,6 +1000,7 @@ shell.registerSettingsSection(
 )
 // 插件管理：宿主级能力（看清单 + 启用/禁用），与下面按插件 schema 派生的
 // 「插件配置」分区是两件事——配置改参数，管理改**装不装**。
+shell.registerSettingsSection(createSuiteManagerSection())
 shell.registerSettingsSection(createPluginManagerSection())
 
 // 版本与更新（Phase 1）：只在检测到新版本时在状态栏显示轻量入口，无更新时不占状态栏。

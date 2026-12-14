@@ -26,7 +26,7 @@ import {
   resolveServerEntry,
 } from './paths.ts'
 import { runPluginCommand } from './plugin-commands.ts'
-import { runSuiteCommand } from './suite-commands.ts'
+import { ensureSuiteForProfile, runSuiteCommand } from './suite-commands.ts'
 
 function readCliVersion(): string {
   const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
@@ -100,6 +100,17 @@ async function main(): Promise<void> {
       '[bio] 未找到 BiO 服务端入口。若在源码仓库运行，请先执行 `pnpm run build`；' +
         '或通过 BIO_SERVER_ENTRY 指定服务端脚本路径。',
     )
+    process.exit(1)
+  }
+
+  const ensured = await ensureSuiteForProfile({
+    profile: args.profile,
+    serverRoot: dirname(serverEntry),
+    autoInstall: args.autoInstall,
+    ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
+  })
+  if (!ensured.ok) {
+    console.error(`[bio] ${ensured.message}`)
     process.exit(1)
   }
 
