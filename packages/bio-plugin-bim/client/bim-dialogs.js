@@ -22,6 +22,13 @@
 
 import { createEl } from './dom.js'
 import { disciplineIcon, disciplineLabel } from './logic.js'
+import {
+  SECTION_CUT_AXES,
+  createSectionCut,
+  formatSectionCut,
+  normalizeSectionCut,
+  sectionAxisLabel,
+} from './section-cut.js'
 
 /** 对话框尺寸档（平台只认这几档；默认 compact：文件路径不需要大窗）。 */
 const DIALOG_SIZES = new Set(['compact', 'standard', 'wide', 'xwide'])
@@ -98,6 +105,16 @@ function button(doc, label, primary = false) {
   const element = createEl(doc, 'button', `bio-bim-dialog-btn${primary ? ' is-primary' : ''}`, label)
   element.type = 'button'
   return element
+}
+
+/** 复选行（label + checkbox + 文案；label 包住控件，点击文字也能切换）。 */
+function checkboxRow(doc, label, checked = false) {
+  const row = createEl(doc, 'label', 'bio-bim-dialog-row bio-bim-dialog-check')
+  const input = createEl(doc, 'input')
+  input.type = 'checkbox'
+  input.checked = checked === true
+  row.append(input, createEl(doc, 'span', 'bio-bim-dialog-label', label))
+  return { row, input }
 }
 
 function showError(handle, errorEl, message) {
@@ -763,6 +780,140 @@ export async function clashCheckDialog(api, options = {}) {
         })
     }
     cancel.addEventListener('click', () => finish(null))
+    confirm.addEventListener('click', submit)
+    if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
+  })
+}
+
+/**
+ * 剖切对话框（M2）：开关 + 方向（水平 Y / X / Z）+ 偏移（米）+ 翻转保留侧。
+ *
+ * 只做输入与校验，返回纯数据；写 store 由调用方（功能区）执行。关闭剖切
+ * （「关闭剖切」按钮或取消勾选「启用」）时仍保留当前方向/偏移/翻转，避免
+ * 再次开启要重新填。偏移是项目坐标下沿剖切轴的位置（米），与「对齐」平移
+ * 同口径，不在对话框里做任何单位换算。
+ *
+ * @returns {Promise<{action:'apply'|'off', section:{enabled:boolean, axis:string,
+ *   offset:number, flipped:boolean}}|null>} 取消返回 null
+ */
+export async function sectionDialog(api, options = {}) {
+  const initial = normalizeSectionCut(options.state ?? createSectionCut())
+  const handle = openBimDialog(api, {
+    id: options.id ?? 'bio-bim-section',
+    title: options.title ?? '剖切',
+    description:
+      options.description ??
+      '用水平/轴向剖切面裁剪当前项目的全部 IFC 链接；对之后加载的链接与几何页同样生效。',
+    size: 'compact',
+  })
+  if (handle === null) {
+    api?.notify?.('当前宿主没有对话框能力（openDialog），无法打开剖切设置。', 'error')
+    return null
+  }
+  const doc = docOf(handle)
+  const form = createEl(doc, 'form', 'bio-bim-dialog-form')
+  form.setAttribute('novalidate', '')
+  handle.body.append(form)
+  form.append(
+    createEl(
+      doc,
+      'p',
+      'bio-bim-dialog-hint',
+      '偏移单位：米（项目坐标下沿剖切轴的位置，与「对齐」平移一致）。' +
+        'BIM 模型是 Y-up，默认「水平」即 Y 轴；关闭后偏移/方向/翻转仍保留。' +
+        '剖切只裁模型材质，网格/辅助对象不参与。',
+    ),
+  )
+  const current = createEl(
+    doc,
+    'p',
+    'bio-bim-dialog-hint bio-bim-section-current',
+    `当前：${formatSectionCut(initial)}`,
+  )
+  current.dataset.bimSectionCurrent = ''
+  form.append(current)
+
+  const enabled = checkboxRow(doc, '启用剖切', initial.enabled)
+  enabled.input.dataset.bimSectionEnabled = ''
+  form.append(enabled.row)
+
+  const axis = selectInput(
+    doc,
+    initial.axis,
+    SECTION_CUT_AXES.map((value) => ({ value, label: sectionAxisLabel(value) })),
+  )
+  axis.dataset.bimSectionAxis = ''
+  form.append(fieldRow(doc, '剖切方向', axis))
+
+  const offset = numberInput(doc, String(initial.offset), '0.1')
+  offset.dataset.bimSectionOffset = ''
+  form.append(fieldRow(doc, '偏移（m）', offset))
+
+  const flipped = checkboxRow(doc, '翻转保留侧（移除另一侧）', initial.flipped)
+  flipped.input.dataset.bimSectionFlipped = ''
+  form.append(flipped.row)
+
+  const errorEl = createEl(doc, 'p', 'bio-bim-dialog-error')
+  errorEl.hidden = true
+  form.append(errorEl)
+  const footer = createEl(doc, 'div', 'bio-bim-dialog-footer')
+  handle.footer.append(footer)
+  const cancel = button(doc, options.cancelLabel ?? '取消', false)
+  const off = button(doc, options.offLabel ?? '关闭剖切', false)
+  const confirm = button(doc, options.confirmLabel ?? '应用', true)
+  footer.append(cancel, off, confirm)
+
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      closeHandle(handle)
+      resolve(value)
+    }
+    const readOffset = () => {
+      const text = String(offset.value ?? '').trim()
+      if (text === '') return 0
+      const value = Number(text)
+      return Number.isFinite(value) ? value : null
+    }
+    const readFields = () => ({
+      axis: axis.value,
+      offset: readOffset(),
+      flipped: flipped.input.checked === true,
+    })
+    const submit = () => {
+      const fields = readFields()
+      if (fields.offset === null) {
+        showError(handle, errorEl, '偏移必须是有限数（单位：米；可以留空表示 0）。')
+        offset.focus?.()
+        return
+      }
+      showError(handle, errorEl, '')
+      finish({
+        action: 'apply',
+        section: {
+          enabled: enabled.input.checked === true,
+          axis: fields.axis,
+          offset: fields.offset,
+          flipped: fields.flipped,
+        },
+      })
+    }
+    const turnOff = () => {
+      const fields = readFields()
+      finish({
+        action: 'off',
+        section: {
+          enabled: false,
+          axis: fields.axis,
+          offset: fields.offset === null ? initial.offset : fields.offset,
+          flipped: fields.flipped,
+        },
+      })
+    }
+    cancel.addEventListener('click', () => finish(null))
+    off.addEventListener('click', turnOff)
     confirm.addEventListener('click', submit)
     if (typeof handle.setOnSubmit === 'function') handle.setOnSubmit(submit)
   })

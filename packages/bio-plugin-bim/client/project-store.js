@@ -26,7 +26,8 @@
  *                                     "scale": 1, "unitScale": 1 } },
  *     "clashes": [{ "id": "clash-1", "linkA": "lnk-1", "elementA": "40",
  *                   "linkB": "lnk-2", "elementB": "41", "kind": "hard",
- *                   "point": [x,y,z], "severity": "high" }]
+ *                   "point": [x,y,z], "severity": "high" }],
+ *     "section": { "enabled": false, "axis": "y", "offset": 0, "flipped": false }
  *   }
  * }
  * ```
@@ -59,6 +60,12 @@
  * 由调用方决定提示还是拒绝。`view` 里的未知链接 id / 未知构件 id 在恢复时
  * 静默忽略（文件可能被换过，视图只是提示，不该让项目打不开）。
  *
+ * **剖切（M2）**：`view.section` 按当前 view 状态惯例随项目文档保存/恢复
+ * （与 hidden/camera/clashes 一致；ADR-0058 §4 写“视图状态是会话状态”，
+ * 与现有实现不一致，以现有产品惯例为准）。字段损坏时回退“关闭 + 默认轴”，
+ * 不阻塞项目打开；`axis` 为 `y`（BIM/IFC 是 Y-up，水平剖切即 Y 向）/ `x` / `z`，
+ * `offset` 单位米。
+ *
  * ## 脏标记
  *
  * 导入/卸载链接、隐藏/隔离/楼层过滤/链接显隐都会 `dirty = true`；保存成功
@@ -76,6 +83,13 @@ import {
   normalizeLinkTransform,
 } from './link-transform.js'
 import { visibleElementCount } from './logic.js'
+import {
+  applySectionCutPatch,
+  cloneSectionCut,
+  createSectionCut,
+  normalizeSectionCut,
+  sameSectionCut,
+} from './section-cut.js'
 
 /** 项目文档的 kind 标识（写死在文件里，作为"这是 bim-project"的凭证）。 */
 export const BIM_PROJECT_KIND = 'bim-project'
@@ -120,6 +134,11 @@ export function emptyProjectView() {
      * `point`；链接/构件已经不存在时点击静默跳过。
      */
     clashes: [],
+    /**
+     * 剖切（M2）：随项目文档保存/恢复（`view.section`），关闭时保留
+     * offset/axis/flipped，再次开启接着用。
+     */
+    section: createSectionCut(),
   }
 }
 
@@ -491,6 +510,9 @@ function readView(raw, problems) {
     }
   }
 
+  // 剖切（M2）：显示状态，按现有 view 惯例持久化；损坏时回退默认（不阻塞打开）。
+  const section = normalizeSectionCut(raw.section)
+
   return {
     hiddenElements,
     hiddenLinks,
@@ -499,6 +521,7 @@ function readView(raw, problems) {
     camera,
     linkTransforms,
     clashes,
+    section,
   }
 }
 
@@ -592,6 +615,8 @@ function projectInitialState() {
     clashError: null,
     /** 最近一次碰撞统计（宿主 ClashStats 的稳定子集）。 */
     clashStats: null,
+    /** 剖切（M2；随项目文档 view.section 持久化）。 */
+    section: createSectionCut(),
     revision: 0,
   }
 }
@@ -1008,6 +1033,8 @@ export function createProjectStore(options = {}) {
       linkTransforms,
       // 碰撞结果是派生缓存：随项目文档走，打开时直接恢复（见文件头）。
       clashes: state.clashes.map(cloneClash),
+      // 剖切状态按现有 view 惯例持久化（见文件头“剖切”）。
+      section: cloneSectionCut(state.section),
     }
   }
 
@@ -1228,6 +1255,7 @@ export function createProjectStore(options = {}) {
       clashStats: null,
       clashError: null,
       clashStatus: 'idle',
+      section: normalizeSectionCut(view.section),
     }
   }
 
@@ -1362,6 +1390,36 @@ export function createProjectStore(options = {}) {
     const ok = entry.store.isolateSelected()
     if (ok) markDirty()
     return ok
+  }
+
+  // ── 剖切（M2） ───────────────────────────────────────────────
+
+  /**
+   * 设置剖切状态（部分更新：enabled / axis / offset / flipped）。
+   *
+   * `offset` 单位米（项目坐标下沿剖切轴的位置；`axis='y'` 即剖切高度）。
+   * 非法参数**整体拒绝**并给出可读原因，不改当前状态；合法但无变化时返回
+   * true 且不 commit。剖切属于持久化视图状态，改变时置脏。
+   *
+   * @param {{enabled?:boolean, axis?:'x'|'y'|'z', offset?:number, flipped?:boolean}} patch
+   * @returns {boolean}
+   */
+  function setSection(patch) {
+    const parsed = applySectionCutPatch(state.section, patch)
+    if (!parsed.ok) {
+      notify(`剖切参数不合法：${parsed.problems.join('；')}`, 'warn')
+      return false
+    }
+    if (sameSectionCut(state.section, parsed.state)) return true
+    state = { ...state, section: parsed.state }
+    markDirty()
+    commit()
+    return true
+  }
+
+  /** 当前剖切状态副本。 */
+  function getSection() {
+    return cloneSectionCut(state.section)
   }
 
   // ── 选择（按链接） ───────────────────────────────────────────
@@ -1752,6 +1810,9 @@ export function createProjectStore(options = {}) {
     setCollapsed,
     toggleLinkCollapsed,
     setQuery,
+    // 剖切（M2）
+    getSection,
+    setSection,
     // 视口
     registerViewport,
     fitAll,

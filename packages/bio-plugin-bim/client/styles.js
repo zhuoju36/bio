@@ -415,6 +415,22 @@ export const BIM_STYLES = `
   font-size: var(--bio-font-xs);
   line-height: 1.6;
 }
+/* 复选行（剖切开关/翻转）：点击文字也能切换，勾选色走 accent token。 */
+.bio-bim-dialog-check {
+  cursor: pointer;
+}
+.bio-bim-dialog-check input {
+  margin: 0;
+  accent-color: var(--bio-accent);
+}
+.bio-bim-dialog-check .bio-bim-dialog-label {
+  color: var(--bio-text);
+}
+/* 剖切对话框里的“当前：…”行，比普通说明更醒目、数字对齐。 */
+.bio-bim-section-current {
+  color: var(--bio-text);
+  font-variant-numeric: tabular-nums;
+}
 .bio-bim-dialog-footer {
   display: flex;
   justify-content: flex-end;

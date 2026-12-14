@@ -7,7 +7,7 @@
  * |---|---|---|
  * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC、对齐… |
  * | BIM 查看 | 碰撞 | 碰撞检查…（选两个链接 + clearance）、清除结果 |
- * | BIM 查看 | 显示 | 楼层过滤、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
+ * | BIM 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
  * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
  * 「对齐…」是 M2 的每链接坐标对齐：同一个对话框里选链接 + 填平移/旋转/缩放，
@@ -50,10 +50,12 @@ import {
   linkTransformDialog,
   promptFields,
   promptPath,
+  sectionDialog,
   unloadLinkDialog,
 } from './bim-dialogs.js'
 import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
 import { disciplineLabel, projectFilterText } from './logic.js'
+import { formatSectionCut } from './section-cut.js'
 import { selectionText } from './selection-messages.js'
 
 export const BIM_RIBBON_TAB_ID = 'bim'
@@ -144,6 +146,18 @@ const ICON_FLOOR =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/></svg>'
+// 剖切：一个体块被剖切面横切（切口线 + 保留侧），语义是"沿一个平面切开模型"。
+const ICON_SECTION =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 6l8-3 8 3v12l-8 3-8-3z"/><path d="M4 12l16-4"/>' +
+  '<path d="M9.5 9.5l5-1.2" stroke-dasharray="2 2"/></svg>'
+// 关闭剖切：同一体块 + 斜杠，表示撤掉剖切。
+const ICON_SECTION_OFF =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 6l8-3 8 3v12l-8 3-8-3z"/><path d="M4 12l16-4"/>' +
+  '<path d="M4 20L20 4"/></svg>'
 const ICON_ISOLATE =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
@@ -584,6 +598,51 @@ export function createBimRibbonCommands({ store, api }) {
         for (const link of state().links) {
           store.setSoloStorey(link.id, link.id === linkId ? storeyId : null)
         }
+      },
+    },
+    // ── 剖切（M2） ───────────────────────────────────────────
+    //
+    // 剖切是显示状态（按项目 store 现有 view 惯例随项目持久化）；同一时间只有
+    // 一个剖切面，作用于全部链接的所有模型材质。关闭保留方向/偏移/翻转。
+    {
+      id: 'bim.section-cut',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'view',
+      groupLabel: '显示',
+      title: '剖切…',
+      order: 15,
+      size: 'small',
+      icon: ICON_SECTION,
+      hint: '用水平（Y 轴，模型向上）/X/Z 向剖切面裁剪全部 IFC 链接；可设偏移（米）、方向与翻转',
+      checked: () => state().section?.enabled === true,
+      enabled: hasLinks,
+      disabledReason: disabledOpen,
+      run: async () => {
+        const result = await sectionDialog(api, { state: store.getSection() })
+        if (result === null) return
+        if (!store.setSection(result.section)) return
+        if (result.action === 'off') {
+          api?.notify?.('已关闭剖切（偏移/方向/翻转参数保留，可再次开启）。', 'info')
+          return
+        }
+        api?.notify?.(`${formatSectionCut(store.getSection())}。`, 'info')
+      },
+    },
+    {
+      id: 'bim.section-off',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'view',
+      groupLabel: '显示',
+      title: '关闭剖切',
+      order: 16,
+      size: 'small',
+      icon: ICON_SECTION_OFF,
+      hint: '关闭剖切并清理模型材质上的裁剪平面（偏移/方向/翻转参数保留）',
+      enabled: () => state().section?.enabled === true,
+      disabledReason: () => '当前没有开启剖切',
+      run: () => {
+        if (!store.setSection({ enabled: false })) return
+        api?.notify?.('已关闭剖切（偏移/方向/翻转参数保留，可再次开启）。', 'info')
       },
     },
     {

@@ -77,6 +77,7 @@ test('newProject / toDoc：只存链接与视图状态，不存 IFC 字节', () 
     camera: null,
     linkTransforms: {},
     clashes: [],
+    section: { enabled: false, axis: 'y', offset: 0, flipped: false },
   })
   assert.equal(JSON.stringify(empty).includes('positions'), false)
 })
@@ -658,6 +659,89 @@ test('视口动作：fitAll/fitSelected 交给注册的视口，未挂载时提�
   // 相机快照进入项目文档（保存时读当前视口姿态）。
   assert.deepEqual(store.toDoc().view.camera, { position: [1, 2, 3], target: [0, 0, 0] })
   store.dispose()
+})
+
+test('剖切状态：参数校验/置脏，随项目文档 view.section 保存与恢复', async () => {
+  const { store, notifications } = createStore()
+  await importTwo(store)
+  assert.deepEqual(store.getSection(), { enabled: false, axis: 'y', offset: 0, flipped: false })
+
+  // 先保存清掉导入产生的脏标记，再验证剖切修改会置脏。
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
+  assert.equal(store.setSection({ enabled: true, axis: 'y', offset: 3.25, flipped: true }), true)
+  assert.equal(store.getState().dirty, true)
+  assert.deepEqual(store.getSection(), { enabled: true, axis: 'y', offset: 3.25, flipped: true })
+
+  // 非法参数整体拒绝，不改当前状态，并给出可读原因。
+  assert.equal(store.setSection({ offset: Number.NaN, axis: 'z' }), false)
+  assert.match(notifications.at(-1).message, /剖切参数不合法/)
+  assert.deepEqual(store.getSection(), { enabled: true, axis: 'y', offset: 3.25, flipped: true })
+  assert.equal(store.setSection({ axis: 'q' }), false)
+  assert.equal(store.getSection().axis, 'y')
+
+  // 关闭保留方向/偏移/翻转；文档 view.section 写的是当前完整状态。
+  assert.equal(store.setSection({ enabled: false }), true)
+  assert.deepEqual(store.getSection(), { enabled: false, axis: 'y', offset: 3.25, flipped: true })
+  assert.deepEqual(store.toDoc().view.section, {
+    enabled: false,
+    axis: 'y',
+    offset: 3.25,
+    flipped: true,
+  })
+
+  // 保存 → 新建（重置为默认）→ 打开，剖切状态随项目恢复。
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  store.newProject()
+  assert.deepEqual(store.getSection(), { enabled: false, axis: 'y', offset: 0, flipped: false })
+  assert.equal(await store.openProject(PROJECT_PATH), true)
+  assert.deepEqual(store.getSection(), { enabled: false, axis: 'y', offset: 3.25, flipped: true })
+  assert.equal(store.getState().dirty, false)
+  store.dispose()
+})
+
+test('normalizeProjectDoc：view.section 规范化；损坏字段回退默认、不阻塞打开', () => {
+  const good = normalizeProjectDoc({
+    kind: 'bim-project',
+    version: 1,
+    links: [],
+    view: { section: { enabled: true, axis: 'Z', offset: 5, flipped: true, extra: 'ignored' } },
+  })
+  assert.equal(good.ok, true)
+  assert.deepEqual(good.doc.view.section, {
+    enabled: true,
+    axis: 'z',
+    offset: 5,
+    flipped: true,
+  })
+
+  const bad = normalizeProjectDoc({
+    kind: 'bim-project',
+    version: 1,
+    links: [],
+    view: { section: { enabled: 'yes', axis: 'q', offset: 'not-a-number', flipped: 1 } },
+  })
+  assert.equal(bad.ok, true, '损坏的剖切显示状态不该让整份项目打不开')
+  assert.deepEqual(bad.doc.view.section, {
+    enabled: false,
+    axis: 'y',
+    offset: 0,
+    flipped: false,
+  })
+  // 老文档没有 view.section：按默认（关闭、水平 Y）。
+  const legacy = normalizeProjectDoc({
+    kind: 'bim-project',
+    version: 1,
+    links: [],
+    view: {},
+  })
+  assert.equal(legacy.ok, true)
+  assert.deepEqual(legacy.doc.view.section, {
+    enabled: false,
+    axis: 'y',
+    offset: 0,
+    flipped: false,
+  })
 })
 
 test('createSerialGate：limit 内并发，释放后先进先出', async () => {
