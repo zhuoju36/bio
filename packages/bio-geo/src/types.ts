@@ -876,12 +876,15 @@ export interface GeoMeshPolyDef {
   readonly nGonCount: number
   /** 可选：基于三角缓存 indicesBytes 的 FNV-1a 64 位 16 进制校验和（与 geom-poly 同口径）。 */
   readonly triCacheHash?: string
+  /** 可选：逐角法向（Float32LE，长度 = faceVertices.length * 3），用于 Unweld 硬边而不撕裂拓扑。 */
+  readonly cornerNormalsBase64?: string
 }
 
 /** 解码后的多边形面表拓扑（写闸门/存储层传值用）。 */
 export interface GeoMeshPolyInput {
   readonly faceOffsets: Uint32Array
   readonly faceVertices: Uint32Array
+  readonly cornerNormals?: Float32Array
 }
 
 /**

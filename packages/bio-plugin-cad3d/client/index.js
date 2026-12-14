@@ -320,6 +320,15 @@ import {
 } from './geo-model.js'
 import { curvePrimitive } from './geo-curve-primitive.js'
 import { polyTopologyFromMesh } from './geo-mesh-poly.js'
+import {
+  polyMeshExplodePlan,
+  polyMeshExtrudePatch,
+  polyMeshJoinPlan,
+  polyMeshMergeFacesPatch,
+  polyMeshTransformPatch,
+  polyMeshUnweldPatch,
+  polyMeshWeldPatch,
+} from './geo-mesh-poly-edit.js'
 import { GEO_BROWSER_STYLES, createGeoBrowserPanel } from './geo-browser.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
@@ -4281,6 +4290,7 @@ export default {
           onDragControlPoint: (point, position) => commitControlPointDrag(point, position),
           onDragControlPoints: (moves) => commitControlPointsDrag(moves),
           onControlPointTransformCommit: (request) => commitControlPointTransform(request),
+          onSubObjectTransformCommit: (request) => commitSubObjectTransform(request),
           onControlPointNudge: (direction, nudgeOptions) =>
             nudgeControlPoints(direction, nudgeOptions),
           // S5：原生控制网极点拖动松手 → SetPole（一次请求 + 重建未修剪面）。
@@ -10959,6 +10969,117 @@ export default {
       return { ok: true, count: spec.count, patches: spec.patches, entries: spec.entries }
     }
 
+    /** Gumball 在网格子对象（顶点/边/面）上的推拉提交（一条 undo）。 */
+    async function commitSubObjectTransform(request) {
+      const state = geoSession.getState()
+      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      const selections = Array.isArray(request?.selections)
+        ? request.selections
+        : subSelection.snapshot().selections
+      if (selections.length === 0) return { ok: false, message: '没有选中的网格子对象。' }
+      const byObject = new Map()
+      for (const sel of selections) {
+        if (typeof sel?.objectId !== 'string') continue
+        const list = byObject.get(sel.objectId) ?? []
+        list.push(sel)
+        byObject.set(sel.objectId, list)
+      }
+      const updates = []
+      for (const [objectId, list] of byObject) {
+        const object = findObject(state.document, objectId)
+        if (object === undefined) return { ok: false, message: `网格 ${objectId} 已不存在。` }
+        const built = polyMeshTransformPatch(object, list, request?.op)
+        if (built.ok !== true) {
+          notify(built.message, 'error')
+          return built
+        }
+        updates.push({ id: objectId, patch: built.patch })
+      }
+      if (updates.length === 0) return { ok: false, message: '没有可变换的多边形子对象。' }
+      const res = await geoSession.updateBatch(updates)
+      if (!res.ok) return res
+      notify(`已变换 ${updates.length} 个网格的子对象（一条 undo，可用 u 撤销）。`, 'info')
+      return { ok: true, updated: updates.length }
+    }
+
+    /** M2：多边形面挤出（单条 updateBatch / undo）。 */
+    async function extrudePolyMeshFacesAction(options = {}) {
+      const state = geoSession.getState()
+      const target = collectMeshEditTarget(subSelection.snapshot().selections)
+      if (target.faces.length === 0) {
+        return { ok: false, message: '请先选中至少一个多边形面再挤出。' }
+      }
+      const updates = []
+      for (const objectId of target.objectIds) {
+        const object = findObject(state.document, objectId)
+        const list = subSelection.snapshot().selections.filter((s) => s.objectId === objectId)
+        const built = polyMeshExtrudePatch(object, list, options)
+        if (built.ok !== true) return built
+        updates.push({ id: objectId, patch: built.patch })
+      }
+      const res = await geoSession.updateBatch(updates)
+      if (!res.ok) return res
+      subSelection.clearSelection()
+      notify('已挤出选中多边形面（一条 undo）。', 'info')
+      return { ok: true, updated: updates.length }
+    }
+
+    /** M2：合并相邻多边形面（单条 undo）。 */
+    async function mergePolyMeshFacesAction() {
+      const state = geoSession.getState()
+      const target = collectMeshEditTarget(subSelection.snapshot().selections)
+      if (target.objectIds.length !== 1) {
+        return { ok: false, message: '合并面需在同一网格上选中至少 2 个相邻面。' }
+      }
+      const objectId = target.objectIds[0]
+      const object = findObject(state.document, objectId)
+      const built = polyMeshMergeFacesPatch(object, subSelection.snapshot().selections)
+      if (built.ok !== true) return built
+      const res = await geoSession.updateBatch([{ id: objectId, patch: built.patch }])
+      if (!res.ok) return res
+      subSelection.clearSelection()
+      notify('已合并多边形面（一条 undo）。', 'info')
+      return { ok: true, faceCount: built.stats.faceCount }
+    }
+
+    async function joinPolyMeshesAction(objectIds, options = {}) {
+      const plan = polyMeshJoinPlan(geoSession.getState().document, objectIds, options)
+      if (plan.ok !== true) return plan
+      const res = await geoSession.script([
+        { op: 'create', object: plan.createPayload },
+        { op: 'delete', ids: plan.deleteIds },
+      ])
+      if (!res.ok) return res
+      subSelection.clearSelection()
+      notify(`已合并 ${plan.deleteIds.length} 个多边形网格（一条 undo）。`, 'info')
+      return { ok: true, stats: plan.stats, ids: res.ids }
+    }
+
+    async function explodePolyMeshAction(objectId, options = {}) {
+      const object = findObject(geoSession.getState().document, objectId)
+      const plan = polyMeshExplodePlan(object, options)
+      if (plan.ok !== true) return plan
+      const res = await geoSession.script([
+        ...plan.createPayloads.map((obj) => ({ op: 'create', object: obj })),
+        { op: 'delete', ids: [plan.deleteId] },
+      ])
+      if (!res.ok) return res
+      subSelection.clearSelection()
+      notify(`已炸开为 ${plan.count} 个多边形壳（一条 undo）。`, 'info')
+      return { ok: true, count: plan.count, ids: res.ids }
+    }
+
+    async function weldOrUnweldPolyAction(kind, objectId, options = {}) {
+      const object = findObject(geoSession.getState().document, objectId)
+      const built =
+        kind === 'weld' ? polyMeshWeldPatch(object, options) : polyMeshUnweldPatch(object, options)
+      if (built.ok !== true) return built
+      const res = await geoSession.updateBatch([{ id: objectId, patch: built.patch }])
+      if (!res.ok) return res
+      notify(`已完成多边形网格 ${kind === 'weld' ? 'Weld' : 'Unweld'}（一条 undo）。`, 'info')
+      return { ok: true, stats: built.stats }
+    }
+
     /** Gumball 在控制点集合上的提交（视口松手回调）。 */
     function commitControlPointTransform(request) {
       const entries = Array.isArray(request?.entries) ? request.entries : null
@@ -13461,6 +13582,15 @@ export default {
       meshEdgeHighlight: () => geoOverlay?.meshEdgeHighlightInfo?.() ?? null,
       /** M1 Weld/清理预留：当前子选择 → 按对象分组的顶点/边/三角索引。 */
       meshEditSelection: () => collectMeshEditTarget(subSelection.snapshot().selections),
+      commitSubObjectTransform: (request) => commitSubObjectTransform(request),
+      extrudePolyMeshFaces: (options) => extrudePolyMeshFacesAction(options),
+      mergePolyMeshFaces: () => mergePolyMeshFacesAction(),
+      polyMeshEdit: {
+        join: (objectIds, options) => joinPolyMeshesAction(objectIds, options),
+        explode: (objectId, options) => explodePolyMeshAction(objectId, options),
+        weld: (objectId, options) => weldOrUnweldPolyAction('weld', objectId, options),
+        unweld: (objectId, options) => weldOrUnweldPolyAction('unweld', objectId, options),
+      },
       // P246/M1 网格编辑：预览/应用/取消/边界提取与视口预览状态（验收/调试）。
       meshEditState: () => ({
         pending: meshSession.pendingEdit(),

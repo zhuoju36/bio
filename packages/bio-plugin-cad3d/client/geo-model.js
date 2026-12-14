@@ -2600,6 +2600,55 @@ export function decodeMeshPolyGeometry(def) {
   return decodeMeshPolyTopology(def)
 }
 
+/** 64 位 FNV-1a 哈希（与 geom-poly / bio-geo 按小端 Uint32 字节逐字节一致）。 */
+export function computeTriCacheHashHex(indices) {
+  if (!(indices instanceof Uint32Array)) return undefined
+  const bytes = new Uint8Array(indices.buffer, indices.byteOffset, indices.byteLength)
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x0100000001b3n
+  const mask = 0xffffffffffffffffn
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= BigInt(bytes[i] ?? 0)
+    hash = (hash * prime) & mask
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
+/** 多边形 CSR 面表（3..=N 边）→ ADR-0069 schema v2 `poly` 字段；可选带 `triCacheHash` 与 `cornerNormalsBase64`。 */
+export function encodeMeshPolyGeometry(faceOffsets, faceVertices, indices, cornerNormals) {
+  if (!(faceOffsets instanceof Uint32Array) || !(faceVertices instanceof Uint32Array)) {
+    return null
+  }
+  let quadCount = 0
+  let nGonCount = 0
+  const faceCount = Math.max(0, faceOffsets.length - 1)
+  for (let face = 0; face < faceCount; face += 1) {
+    const start = faceOffsets[face] ?? 0
+    const end = faceOffsets[face + 1] ?? start
+    const arity = end - start
+    if (arity === 4) quadCount += 1
+    else if (arity >= 5) nGonCount += 1
+  }
+  const triCacheHash = indices instanceof Uint32Array ? computeTriCacheHashHex(indices) : undefined
+  if (
+    cornerNormals !== undefined &&
+    (!(cornerNormals instanceof Float32Array) || cornerNormals.length !== faceVertices.length * 3)
+  ) {
+    return null
+  }
+  return {
+    faceOffsetsBase64: encodeBase64Bytes(encodeUint32LE(faceOffsets)),
+    faceVerticesBase64: encodeBase64Bytes(encodeUint32LE(faceVertices)),
+    faceCount,
+    quadCount,
+    nGonCount,
+    ...(triCacheHash === undefined ? {} : { triCacheHash }),
+    ...(cornerNormals === undefined
+      ? {}
+      : { cornerNormalsBase64: encodeBase64Bytes(encodeFloat32LE(cornerNormals)) }),
+  }
+}
+
 /**
  * 网格定义签名：几何（base64）变则签名变，改颜色/改名/换图层不变。
  *

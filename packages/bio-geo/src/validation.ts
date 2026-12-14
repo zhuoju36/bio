@@ -3542,6 +3542,25 @@ function validateMeshObject(
         issues,
         objectId,
       )
+      let polyCornerNormalsBytes: Uint8Array | undefined
+      if (poly['cornerNormalsBase64'] !== undefined) {
+        const cnText = readMeshBase64Field(
+          poly['cornerNormalsBase64'],
+          'mesh.poly.cornerNormalsBase64',
+          `${path}.poly.cornerNormalsBase64`,
+          issues,
+          objectId,
+        )
+        if (cnText !== undefined) {
+          polyCornerNormalsBytes = decodeMeshBytes(
+            cnText,
+            'mesh.poly.cornerNormalsBase64',
+            `${path}.poly.cornerNormalsBase64`,
+            issues,
+            objectId,
+          )
+        }
+      }
       if (offsetsText !== undefined) {
         polyOffsetsBytes = decodeMeshBytes(
           offsetsText,
@@ -3557,6 +3576,19 @@ function validateMeshObject(
           'mesh.poly.faceVerticesBase64',
           `${path}.poly.faceVerticesBase64`,
           issues,
+          objectId,
+        )
+      }
+      if (
+        polyCornerNormalsBytes !== undefined &&
+        polyVerticesBytes !== undefined &&
+        polyCornerNormalsBytes.byteLength !== polyVerticesBytes.byteLength * 3
+      ) {
+        pushIssue(
+          issues,
+          'geo-mesh-invalid',
+          `mesh.poly.cornerNormalsBase64 字节长度 ${polyCornerNormalsBytes.byteLength} 与角数不匹配（应为 ${polyVerticesBytes.byteLength * 3}）`,
+          `${path}.poly.cornerNormalsBase64`,
           objectId,
         )
       }

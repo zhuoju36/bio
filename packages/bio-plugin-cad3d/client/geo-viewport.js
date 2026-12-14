@@ -108,11 +108,13 @@ import {
   nearestMeshVertex,
 } from './geo-mesh-topology.js'
 import {
+  expandPolyRenderBuffers,
   polyEdgeByVertices,
   polyEdgePositionsArray,
   polyFaceHighlightBuffers,
   polyTopologyFromMesh,
 } from './geo-mesh-poly.js'
+import { polyMeshSubObjectCentroid } from './geo-mesh-poly-edit.js'
 import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
 import { worldPerPixelAt } from './gizmo-layout.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
@@ -4390,23 +4392,33 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const positions = definition.positions
     const indices = definition.indices
     if (!positions || positions.length < 9 || !indices || indices.length === 0) return
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-    // 先 setIndex 再算法向：`computeVertexNormals` 在**非索引**几何上会把连续
-    // 顶点当成三角形，8 顶点的立方体只算对前 6 个（P253 法向覆盖层发现的历史
-    // 顺序问题）。文档网格本来共享顶点，索引化后再算才是面积加权顶点法向。
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1))
-    if (
-      definition.normals &&
-      definition.normals.length === positions.length
-    ) {
-      geometry.setAttribute('normal', new THREE.BufferAttribute(definition.normals, 3))
-    } else {
-      geometry.computeVertexNormals()
-    }
     const polyInfo =
       definition.block !== true ? polyTopologyFromMesh(definition, positions, indices) : null
     const polyData = polyInfo?.polyData ?? null
+    const expandedRender =
+      polyInfo !== null && polyInfo.poly.cornerNormals instanceof Float32Array
+        ? expandPolyRenderBuffers(positions, indices, polyInfo.poly, polyInfo.polyData)
+        : null
+    const geometry = new THREE.BufferGeometry()
+    if (expandedRender !== null) {
+      geometry.setAttribute('position', new THREE.BufferAttribute(expandedRender.positions, 3))
+      geometry.setAttribute('normal', new THREE.BufferAttribute(expandedRender.normals, 3))
+      geometry.setIndex(new THREE.BufferAttribute(expandedRender.indices, 1))
+    } else {
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      // 先 setIndex 再算法向：`computeVertexNormals` 在**非索引**几何上会把连续
+      // 顶点当成三角形，8 顶点的立方体只算对前 6 个（P253 法向覆盖层发现的历史
+      // 顺序问题）。文档网格本来共享顶点，索引化后再算才是面积加权顶点法向。
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+      if (
+        definition.normals &&
+        definition.normals.length === positions.length
+      ) {
+        geometry.setAttribute('normal', new THREE.BufferAttribute(definition.normals, 3))
+      } else {
+        geometry.computeVertexNormals()
+      }
+    }
     const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
     const material = new THREE.MeshStandardMaterial({
@@ -6331,6 +6343,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let gumballTarget = 'objects'
   /** 控制点 Gumball 的选中集合（变换预览/提交都用它）。 */
   let gumballControlPointEntries = []
+  let gumballSubObjectEntries = []
   /**
    * 外部目标（P312：实体 / SDF）：文档对象选择为空时，由命令层通过
    * `externalGumballProvider` 提供 `{kind, ids, center}`。视口只负责画手柄、
@@ -6508,14 +6521,36 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballCenter = null
     gumballTarget = 'objects'
     gumballControlPointEntries = []
+    gumballSubObjectEntries = []
     gumballExternal = null
     gumballExternalObjects = []
     gumballPreview.set(0, 0, 0)
     // 开关关闭：只销毁覆盖层，选择高亮/文档/命令状态都不动（P270）。
     if (disposed || gumballEnabled !== true) return
-    // 子对象模式（P240）：Gumball 会盖住网格表面、抢走顶点/边的点击，而且本批
-    // 子对象只选择/高亮、不提供子对象变换——先隐藏，退出模式后按选择重建。
-    if (subObjectState.enabled) return
+    // ADR-0069 M2：子对象模式有选中项时，在子对象质心显示 Gumball 支持推拉提交；
+    // 未选子对象时隐藏，避免遮挡顶点/边拾取。
+    if (subObjectState.enabled) {
+      if (subObjectState.selections.length === 0) return
+      const centroid = polyMeshSubObjectCentroid(
+        snapshot?.document ?? null,
+        subObjectState.selections,
+      )
+      if (centroid.ok === true) {
+        gumballTarget = 'subobjects'
+        gumballSubObjectEntries = subObjectState.selections.map((s) => ({ ...s }))
+        gumballCenter = new THREE.Vector3(
+          centroid.center[0],
+          centroid.center[1],
+          centroid.center[2],
+        )
+        const built = buildGumballGeometry()
+        gumballGroup = built.group
+        gumballHandles = built.handles
+        root.add(gumballGroup)
+        sizeGumball()
+      }
+      return
+    }
     // P292：控制点选择优先——Gumball 落在选中控制点集合的质心，作用于这组
     // 控制点；此时不再显示对象 Gumball（二者互斥）。
     const selectionSet = Array.isArray(snapshot?.controlPointSelectionSet)
@@ -6952,6 +6987,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       view.requestRender?.()
       return
     }
+    if (gumballTarget === 'subobjects') {
+      if (drag.kind === 'translate') {
+        subObjectGroup.position.copy(drag.delta)
+        gumballPreview.copy(drag.delta)
+      } else {
+        subObjectGroup.position.set(0, 0, 0)
+        gumballPreview.set(0, 0, 0)
+      }
+      sizeGumball()
+      view.requestRender?.()
+      return
+    }
     if (gumballTarget === 'control-points') {
       const document = session.getState()?.document ?? null
       const op = gumballCommitOp(drag)
@@ -7112,17 +7159,29 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     controlPointPreviews = []
     restoreControls(drag.controlsEnabled)
     setHint('')
+    subObjectGroup.position.set(0, 0, 0)
     const changed = gumballDragChanged(drag)
-    // 目标在拖拽开始时固定：控制点集合被其它操作改掉也不影响这一次提交的语义。
+    // 目标在拖拽开始时固定：控制点/子对象集合被其它操作改掉也不影响这一次提交的语义。
     const target = gumballTarget
     const entries = gumballControlPointEntries.map((entry) => ({ ...entry }))
+    const subEntries = gumballSubObjectEntries.map((entry) => ({ ...entry }))
     const external = gumballExternal === null ? null : { ...gumballExternal }
     gumballTarget = 'objects'
     gumballControlPointEntries = []
+    gumballSubObjectEntries = []
     gumballExternal = null
     if (!commit || !changed) {
       rebuild(session.getState())
       return false
+    }
+    if (target === 'subobjects') {
+      options.onSubObjectTransformCommit?.({
+        op: gumballCommitOp(drag),
+        selections: subEntries,
+        center: drag.startCenter.toArray(),
+      })
+      rebuild(session.getState())
+      return true
     }
     if (target === 'external') {
       clearExternalPreview()
