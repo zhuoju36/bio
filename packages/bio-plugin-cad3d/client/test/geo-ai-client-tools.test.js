@@ -23,6 +23,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createCadClientTools } from '../geo-ai-client-tools.js'
+import { encodeMeshGeometry, encodeMeshPolyGeometry } from '../geo-model.js'
 
 const HISTORY = { canUndo: true, canRedo: false, depth: 1, undoLabel: '创建几何对象' }
 
@@ -686,13 +687,12 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：113 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：120 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    113,
-    113,
-    `工具数应为 113（112 + P5 的 1 条曲线自交检测），实际 ${tools.length}`,
+    120,
+    `工具数应为 120（113 + ADR-0069 M4 的 7 条多边形网格工具），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -833,6 +833,14 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.mesh_draft',
       'cad.mesh_stats',
       'cad.mesh_analysis',
+      // ADR-0069 M4：原生多边形读取与编辑
+      'cad.mesh_poly_info',
+      'cad.mesh_extrude_face',
+      'cad.mesh_merge_faces',
+      'cad.mesh_explode',
+      'cad.mesh_split_face',
+      'cad.mesh_loop_cut',
+      'cad.mesh_collapse_edge',
       // 阶段 3：3dm 交换
       'cad.export_3dm',
       'cad.import_3dm',
@@ -864,6 +872,7 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.mesh_draft',
     'cad.mesh_stats',
     'cad.mesh_analysis',
+    'cad.mesh_poly_info',
     'cad.sdf_get_state',
     'cad.sdf_preview',
     // 阶段 5（P280）：多重曲面拓扑 / 块清单只读。
@@ -970,6 +979,12 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.mesh_trim',
     'cad.mesh_join',
     'cad.mesh_extract_edges',
+    'cad.mesh_extrude_face',
+    'cad.mesh_merge_faces',
+    'cad.mesh_explode',
+    'cad.mesh_split_face',
+    'cad.mesh_loop_cut',
+    'cad.mesh_collapse_edge',
     'cad.sdf_create_primitive',
     'cad.sdf_combine',
     'cad.sdf_transform',
@@ -1102,6 +1117,7 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
     'cad.mesh_draft',
     'cad.mesh_stats',
     'cad.mesh_analysis',
+    'cad.mesh_poly_info',
   ]) {
     assert.deepEqual(requiredOf(name), ['objectId'], `${name} 只强制 objectId`)
   }
@@ -1110,6 +1126,14 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.mesh_trim'), ['objectId'])
   assert.deepEqual(requiredOf('cad.mesh_join'), ['objectIds'])
   assert.deepEqual(requiredOf('cad.mesh_join').length, 1)
+  // ADR-0069 M4：原生多边形编辑必填项
+  assert.deepEqual(requiredOf('cad.mesh_poly_info'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_extrude_face'), ['faceIndices', 'objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_merge_faces'), ['faceIndices', 'objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_explode'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_split_face'), ['faceIndex', 'objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_loop_cut'), ['edge', 'objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_collapse_edge'), ['edge', 'objectId'])
   // 阶段 4：SDF 客户端树。
   assert.deepEqual(requiredOf('cad.sdf_get_state'), [])
   assert.deepEqual(requiredOf('cad.sdf_create_primitive'), ['kind'])
@@ -4144,7 +4168,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 113)
+  assert.equal(tools.length, 120)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
@@ -4301,4 +4325,121 @@ test('P293 cad.edit_surface_poles：整批写极点、一条 undo，越界/不�
   // 空 moves
   const empty = await call(byName, 'cad.edit_surface_poles', { objectId: 'sf-1', moves: [] })
   assert.equal(empty.ok, false)
+})
+
+function makeTwoQuadDoc() {
+  // 2 个共享边 [1,2] 的相邻四边面：[0,1,2,3] 与 [1,4,5,2]
+  const positions = Float32Array.from([
+    0, 0, 0,
+    1, 0, 0,
+    1, 1, 0,
+    0, 1, 0,
+    2, 0, 0,
+    2, 1, 0,
+  ])
+  const indices = Uint32Array.from([0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2])
+  const faceOffsets = Uint32Array.from([0, 4, 8])
+  const faceVertices = Uint32Array.from([0, 1, 2, 3, 1, 4, 5, 2])
+  const encoded = encodeMeshGeometry(positions, indices)
+  const poly = encodeMeshPolyGeometry(faceOffsets, faceVertices, indices)
+  return makeDocument(
+    [
+      {
+        kind: 'mesh',
+        id: 'ms-poly-1',
+        layerId: 'ly-1',
+        vertexCount: 6,
+        triangleCount: 4,
+        ...encoded,
+        poly,
+      },
+      {
+        kind: 'mesh',
+        id: 'ms-poly-2',
+        layerId: 'ly-1',
+        vertexCount: 6,
+        triangleCount: 4,
+        ...encoded,
+        poly,
+      },
+    ],
+    { mesh: 2 },
+  )
+}
+
+test('ADR-0069 M4 多边形网格 AI 工具：面表摘要、挤出/合并/劈面/环切/坍缩/炸开及布尔可选 quadRemesh', async () => {
+  const doc = makeTwoQuadDoc()
+  const session = createMockSession({ document: doc })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const info = await call(byName, 'cad.mesh_poly_info', {
+    objectId: 'ms-poly-1',
+    includeFaces: true,
+  })
+  assert.equal(info.ok, true)
+  assert.equal(info.value.hasPoly, true)
+  assert.equal(info.value.poly.faceCount, 2)
+  assert.equal(info.value.poly.quadCount, 2)
+  assert.equal(info.value.poly.polyEdgeCount, 7)
+  assert.equal(info.value.faces.length, 2)
+  assert.match(info.value.capabilitySummary, /多边形网格能力/)
+
+  const extrude = await call(byName, 'cad.mesh_extrude_face', {
+    objectId: 'ms-poly-1',
+    faceIndices: [0],
+    distance: 0.5,
+  })
+  assert.equal(extrude.ok, true, JSON.stringify(extrude))
+  assert.equal(extrude.value.op, 'extrude_face')
+  assert.equal(extrude.value.quadCount, 6)
+
+  const merge = await call(byName, 'cad.mesh_merge_faces', {
+    objectId: 'ms-poly-1',
+    faceIndices: [0, 1],
+  })
+  assert.equal(merge.ok, true, JSON.stringify(merge))
+  assert.equal(merge.value.op, 'merge_faces')
+  assert.equal(merge.value.faceCount, 1)
+  assert.equal(merge.value.nGonCount, 1)
+
+  const split = await call(byName, 'cad.mesh_split_face', {
+    objectId: 'ms-poly-1',
+    faceIndex: 0,
+    vertices: [0, 2],
+  })
+  assert.equal(split.ok, true, JSON.stringify(split))
+  assert.equal(split.value.faceCount, 3)
+
+  const loop = await call(byName, 'cad.mesh_loop_cut', {
+    objectId: 'ms-poly-1',
+    edge: [0, 3],
+    factor: 0.5,
+  })
+  assert.equal(loop.ok, true, JSON.stringify(loop))
+  assert.equal(loop.value.quadCount, 4)
+
+  const collapse = await call(byName, 'cad.mesh_collapse_edge', {
+    objectId: 'ms-poly-1',
+    edge: [0, 3],
+  })
+  assert.equal(collapse.ok, true, JSON.stringify(collapse))
+  assert.equal(collapse.value.op, 'collapse_edge')
+
+  const explode = await call(byName, 'cad.mesh_explode', {
+    objectId: 'ms-poly-1',
+    byFaces: true,
+  })
+  assert.equal(explode.ok, true, JSON.stringify(explode))
+  assert.equal(explode.value.count, 2)
+
+  // 布尔传 quadRemesh=true 时透传选项；不传保持 3 参数
+  await call(byName, 'cad.mesh_boolean', {
+    idA: 'ms-poly-1',
+    idB: 'ms-poly-2',
+    op: 'union',
+    quadRemesh: true,
+  })
+  const boolCall = meshSession.calls.find((c) => c.method === 'booleanToDocument')
+  assert.ok(boolCall !== undefined)
 })

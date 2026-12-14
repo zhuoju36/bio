@@ -418,6 +418,8 @@ export function buildPolyPatchFromState(positions, faces, faceCornerNormals = nu
   return {
     ok: true,
     patch: {
+      vertexCount: encodedGeo.vertexCount,
+      triangleCount: encodedGeo.triangleCount,
       positionsBase64: encodedGeo.positionsBase64,
       indicesBase64: encodedGeo.indicesBase64,
       normalsBase64: encodedGeo.normalsBase64,
@@ -1041,3 +1043,69 @@ export function polyMeshUnweldPatch(object, options = {}) {
   const cn = splitCornerNormalsByAngle(state.positions, state.faces, angleDeg, true, true)
   return buildPolyPatchFromState(state.positions, state.faces, cn)
 }
+
+/**
+ * ADR-0069 M4 多边形网格能力表：与 Rhino 对齐状态及已知边界（唯一数据源）。
+ */
+export const POLY_MESH_CAPABILITY_TABLE = Object.freeze([
+  Object.freeze({
+    id: 'poly-schema-v2',
+    label: '原生多边形面表（3..=N 边）',
+    status: 'ready',
+    rhinoEquivalent: 'ON_Mesh m_F + ON_MeshNgonList',
+    note: 'CSR faceOffsets/faceVertices + triCacheHash + cornerNormalsBase64',
+  }),
+  Object.freeze({
+    id: 'poly-io-obj-ply-3dm',
+    label: 'OBJ/PLY 全多边形与 3dm 三/四边往返',
+    status: 'ready',
+    rhinoEquivalent: 'Export/Import OBJ / PLY / 3DM',
+    note: 'rhino3dm@8.35.0 未暴露 ON_MeshNgonList，3dm n-gon 分组列为 M0b 原生绑定限制',
+  }),
+  Object.freeze({
+    id: 'poly-viewport-pick',
+    label: '多边形真边线框与面/边子对象拾取',
+    status: 'ready',
+    rhinoEquivalent: 'Ctrl+Shift 子对象拾取与高亮',
+    note: '跳过三角化对角线，支持面/边/顶点 Gumball 直接推拉',
+  }),
+  Object.freeze({
+    id: 'poly-face-ops',
+    label: '面挤出 / 删面 / 合并面',
+    status: 'ready',
+    rhinoEquivalent: 'ExtrudeMeshFace / Delete / MergeFaces',
+    note: '共享边保留、四边侧壁、不产生 T-junction，单条 undo',
+  }),
+  Object.freeze({
+    id: 'poly-edge-cut-ops',
+    label: '顶点劈面 / 刀切 / 环切 / 边坍缩',
+    status: 'ready',
+    rhinoEquivalent: 'SplitMeshEdge / MeshSplit / InsertEdge / CollapseMeshEdge',
+    note: '邻面自动升边分裂避免 T-junction；边坍缩检查 Link Condition',
+  }),
+  Object.freeze({
+    id: 'poly-mesh-weld-unweld',
+    label: '网格合并 / 炸开 / 按角焊接与拆痕',
+    status: 'ready',
+    rhinoEquivalent: 'Join / Explode / Weld / Unweld',
+    note: 'Unweld 仅写 cornerNormalsBase64，不撕裂拓扑索引',
+  }),
+  Object.freeze({
+    id: 'poly-quadremesh-boolean',
+    label: '四边重网格与布尔后置显式四边化',
+    status: 'ready',
+    rhinoEquivalent: 'QuadRemesh / MeshBoolean*',
+    note: '布尔默认输出真实混合网格不隐式重网格；可选显式升级 quadRemesh',
+  }),
+])
+
+/** 汇总多边形网格能力表为简洁中文说明。 */
+export function polyMeshCapabilitySummary() {
+  const ready = POLY_MESH_CAPABILITY_TABLE.filter((entry) => entry.status === 'ready').length
+  return (
+    `多边形网格能力（${ready}/${POLY_MESH_CAPABILITY_TABLE.length} 就绪）：` +
+    '支持 3..=N 面表、真边线框与子对象编辑（ExtrudeFace/MergeFaces/SplitFace/KnifeCut/LoopCut/CollapseEdge/Join/Explode/Weld/Unweld）；' +
+    '3dm 支持三角/四边往返（n-gon 分组受限于 rhino3dm ON_MeshNgonList，见 M0b）。'
+  )
+}
+

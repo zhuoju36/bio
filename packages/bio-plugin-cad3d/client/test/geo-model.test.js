@@ -34,6 +34,7 @@ import {
   effectiveGeoStyle,
   encodeBase64Bytes,
   encodeMeshGeometry,
+  encodeMeshPolyGeometry,
   findLayer,
   findObject,
   formatAngleDegrees,
@@ -2118,4 +2119,37 @@ test('中性 B-Rep：屏幕空间拾取命中 bbox 线框', () => {
   assert.notEqual(hit, null)
   assert.equal(hit.id, 'sf-1')
   assert.equal(hit.kind, 'brep')
+})
+
+test('ADR-0069 M4 多边形网格属性统计与描述摘要：区分四边/n-gon/三角面及折痕法向', () => {
+  const quadStrip = {
+    kind: 'mesh',
+    id: 'ms-poly-stats',
+    layerId: 'ly-1',
+    ...encodeMeshGeometry(
+      Float32Array.from([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0]),
+      Uint32Array.from([0, 1, 2, 0, 2, 3, 1, 4, 2]),
+    ),
+    poly: encodeMeshPolyGeometry(
+      Uint32Array.from([0, 4, 7]),
+      Uint32Array.from([0, 1, 2, 3, 1, 4, 2]),
+      Uint32Array.from([0, 1, 2, 0, 2, 3, 1, 4, 2]),
+      Float32Array.from(new Array(21).fill(0).map((_, i) => (i % 3 === 2 ? 1 : 0))),
+    ),
+  }
+  const stats = meshStatsOf(quadStrip)
+  assert.ok(stats.poly !== undefined)
+  assert.equal(stats.poly.faceCount, 2)
+  assert.equal(stats.poly.quadCount, 1)
+  assert.equal(stats.poly.triangleFaceCount, 1)
+  assert.equal(stats.poly.nGonCount, 0)
+  assert.equal(stats.poly.polyEdgeCount, 6)
+  assert.equal(stats.poly.hasCornerNormals, true)
+  assert.equal(typeof stats.poly.triCacheHash, 'string')
+
+  const summary = describeObject(makeMeshDocument([quadStrip]), 'ms-poly-stats')
+  assert.deepEqual(summary.poly, stats.poly)
+  // 纯三角旧文档不伪造 poly 字段
+  const triSummary = describeObject(makeMeshDocument([makeMeshDef()]), 'ms-1')
+  assert.equal(triSummary.poly, undefined)
 })
