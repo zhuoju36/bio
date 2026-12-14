@@ -802,7 +802,8 @@ function arcSweep(start: number, end: number): number {
  * 一个图元 → 若干"图纸单位"的直线段（含真实 Z）。
  *
  * 返回 `undefined` 表示"该图元不产生段"（已给出跳过原因）；`null` 表示这个
- * 图元种类不归本函数处理（`face3d` / `hatch` 归面分支）。
+ * 图元种类不归本函数处理（`face3d` / `hatch` 归面分支；`ellipse` / `spline`
+ * 是 P326 的曲线 kind，目前只在轴线导入支持，图纸→框架路径按不支持跳过）。
  */
 function entityToSegments(
   entity: DraftEntity,
@@ -1257,6 +1258,9 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
           index,
           entity,
           `图层「${entity.layer}」的目标是面，但 ${entity.rawType} 图元不产生面：` +
+            (entity.kind === 'ellipse' || entity.kind === 'spline'
+              ? 'ELLIPSE / SPLINE 是 P326 新增的**曲线** kind，目前只支持轴线导入，图纸→面仍不支持；'
+              : '') +
             'P6.2 只把**闭合多段线**（closed 或首尾重合）、3DFACE 与 HATCH（单环）转成面。' +
             'LINE / ARC / CIRCLE / POINT / TEXT 都不是面来源；要把它们变成梁 / 连接请改图层目标。',
         )
@@ -1298,6 +1302,9 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
         `图层「${entity.layer}」的目标是${rule.target === 'frame' ? '框架' : '连接'}，` +
           `但 ${entity.rawType} 图元不产生构件：只有 LINE / LWPOLYLINE / POLYLINE3D / ARC / CIRCLE ` +
           '能转成框架（或连接），POINT / TEXT / 3DFACE / HATCH 及其它图元不参与。' +
+          (entity.kind === 'ellipse' || entity.kind === 'spline'
+            ? 'ELLIPSE / SPLINE 是 P326 新增的**曲线** kind，目前只支持轴线导入，图纸→框架仍不支持；'
+            : '') +
           '要把 3DFACE / HATCH / 闭合多段线导成面，请把图层目标改成「面」。',
       )
       continue

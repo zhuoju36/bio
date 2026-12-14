@@ -372,9 +372,9 @@ test('query 的包围盒是粗筛：与矩形相交即命中', async () => {
 test('query 拒绝未知种类，问题清单可读', async () => {
   const { registry } = makeRegistry()
   const drawingId = await sampleDrawing(registry)
-  const failure = await callFail(registry, 'cad.query', { drawingId, kinds: ['spline'] })
+  const failure = await callFail(registry, 'cad.query', { drawingId, kinds: ['leader'] })
   assert.deepEqual(failure.issues, [
-    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "mtext" | "polyline3d" | "face3d" | "hatch" | "insert" | "dimension" | "viewport" | "other"，实际是 "spline"',
+    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "mtext" | "polyline3d" | "face3d" | "hatch" | "insert" | "dimension" | "viewport" | "ellipse" | "spline" | "other"，实际是 "leader"',
   ])
 })
 

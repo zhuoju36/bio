@@ -1,0 +1,34 @@
+演示服务 PID=1787989（端口 5941，数据 /tmp/axes-import-ellipse-data，DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5941
+演示服务已启动：http://127.0.0.1:5941/
+PASS A0 演示服务启动（BIO_PROFILE=struct + 新 DRAFT_MODULE）
+PASS A1 门式刚架夹具严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS A2 导入前轴线为 0 条：{"ok":true,"axes":[],"nextAxisId":1,"issues":[]}
+PASS B1 页面外壳 + 功能区装配完成（含导入轴网按钮）
+PASS B2 点击命令打开「导入轴网」对话框
+PASS C1 文件信息：DXF · 3 个图元：DXF · 3 个图元 · 图层 2
+PASS C2 单位建议来自 $INSUNITS=4（mm→0.001）：图纸 $INSUNITS=4，建议 unitScale=0.001
+PASS C3 类型复选框含「椭圆」「样条」（P326）
+PASS C4 椭圆 / 样条默认勾选
+PASS C5 默认全选：预览将创建 3 条轴线：将创建 3 条轴线 / 跳过 0 个图元
+PASS D1 POST /api/struct/axes/import 返回 200：{"ok":true,"created":3,"ids":[1,2,3],"skipped":{"total":0,"byKind":{},"byReason":{},"reasons":[]},"warnings":[],"nextAxisId":4}
+PASS D2 响应 created=3：3
+PASS D3 响应 ids 有 3 个：[1,2,3]
+PASS D4 无跳过（LINE / ELLIPSE / SPLINE 全部导入）：{"total":0,"byKind":{},"byReason":{},"reasons":[]}
+PASS D5 导入成功后对话框关闭
+PASS E1 GET /api/struct/axes 新增 3 条：3
+PASS E2 轴线 kinds = line×1 / ellipse×1 / nurbs-curve×1：{"line":1,"ellipse":1,"nurbs-curve":1}
+PASS E3 存在 ellipse 轴线：{"id":2,"name":"AXIS ELLIPSE","curve":{"kind":"ellipse","center":[3,3,0],"normal":[0,0,1],"xAxis":[0,1,0],"majorRadius":0.3,"minorRadius":0.15,"startAngle":0,"endAngle":3.141592653589793}}
+PASS E4 ellipse：center=[3,3,0]、majorRadius=0.3、minorRadius=0.15：{"kind":"ellipse","center":[3,3,0],"normal":[0,0,1],"xAxis":[0,1,0],"majorRadius":0.3,"minorRadius":0.15,"startAngle":0,"endAngle":3.141592653589793}
+PASS E5 ellipse：xAxis=(0,1,0)（长轴旋转 90°）：[0,1,0]
+PASS E6 存在 nurbs-curve 轴线：{"id":3,"name":"AXIS SPLINE","curve":{"kind":"nurbs-curve","degree":3,"controlPoints":[[0,0,0],[1,2,0],[2,-1,0],[3,0,0]],"knots":[0,1],"multiplicities":[4,4],"periodic":false}}
+PASS E7 nurbs：degree=3、控制点 4 个：{"kind":"nurbs-curve","degree":3,"controlPoints":[[0,0,0],[1,2,0],[2,-1,0],[3,0,0]],"knots":[0,1],"multiplicities":[4,4],"periodic":false}
+PASS E8 nurbs：knots=[0,1]、multiplicities=[4,4]：{"knots":[0,1],"multiplicities":[4,4]}
+PASS E9 window.__structAxes().count=3：3
+PASS E10 叠加层路径数 > 0（椭圆 / 样条真的进了 three 批次）：segments=511, samples=514
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/axes-import-ellipse.png
+PASS F1 0 pageerror
+PASS F2 0 非预期 console error
+
+结果：27/27 PASS
+ALL_OK

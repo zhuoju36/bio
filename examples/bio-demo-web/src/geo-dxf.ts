@@ -23,10 +23,12 @@
  *    并在 `notes` 里说明是折线近似（不静默当成精确曲线）；
  *  - 点 / 曲面 / 网格 / 注释 / 块**不导出**，逐条进 `skipped` 并带原因。
  *
- * 导入侧 draft-rs 把 SPLINE 归为 `other`（只给原始类型名、不给控制点），因此
- * 本模块额外扫描一次 DXF 的 ENTITIES 段补齐 SPLINE：有节点向量时落成
- * `nurbs-curve`（精确），只有拟合点时落成文档样条（过拟合点）。无法解析的
- * SPLINE、ELLIPSE、MTEXT、DIMENSION、HATCH、INSERT 等都进 `skipped`。
+ * 导入侧额外扫描一次 DXF 的 ENTITIES 段补齐 SPLINE / ELLIPSE：有节点向量时
+ * 落成 `nurbs-curve`（精确），只有拟合点时落成文档样条（过拟合点）。P326 起
+ * draft-rs 已把两者读成 `spline` / `ellipse`（并给出控制网 / 中心长轴），两条
+ * 路径都接受：新 kind 优先用队列里的原始扫描几何（与旧 wasm 输出行为一致），
+ * `other` + 原始类型名的旧输出继续兜底。无法解析的 SPLINE、ELLIPSE、MTEXT、
+ * DIMENSION、HATCH、INSERT 等都进 `skipped`。
  *
  * ## 单位
  *
@@ -782,7 +784,7 @@ export type GeoDxfCreateInput = {
   readonly primitive?: GeoCurvePrimitiveInput
 }
 
-/** 原始 DXF 扫描到的 SPLINE（draft-rs 只报 `other`，几何要自己补）。 */
+/** 原始 DXF 扫描到的 SPLINE（旧 wasm 只报 `other`；P326 起也用于新 kind 的统一转换）。 */
 interface RawSpline {
   readonly fitPoints: readonly Vec3[]
   readonly controlPoints: readonly Vec3[]
@@ -793,7 +795,7 @@ interface RawSpline {
   readonly closed: boolean
 }
 
-/** 原始 DXF 扫描到的 ELLIPSE（draft-rs 也归为 `other`，几何要自己补）。 */
+/** 原始 DXF 扫描到的 ELLIPSE（旧 wasm 只报 `other`；P326 起也用于新 kind 的统一转换）。 */
 interface RawEllipse {
   readonly center: Vec3
   readonly normal: Vec3
@@ -1441,10 +1443,10 @@ export function draftToImportInputs(
       continue
     }
 
-    if (entity.kind === 'other' && entity.rawType === 'SPLINE') {
+    if (entity.kind === 'spline' || (entity.kind === 'other' && entity.rawType === 'SPLINE')) {
       const rawSpline = splineQueue.shift()
       if (rawSpline === undefined) {
-        skip('SPLINE 几何不可得：draft-rs 只给出原始类型名，且原始扫描未找到对应实体')
+        skip('SPLINE 几何不可得：draft-rs 没有给出控制网，且原始扫描未找到对应实体')
         continue
       }
       const fit = fitSplineToNurbs(rawSpline, unitFactor)
@@ -1464,10 +1466,10 @@ export function draftToImportInputs(
       continue
     }
 
-    if (entity.kind === 'other' && entity.rawType === 'ELLIPSE') {
+    if (entity.kind === 'ellipse' || (entity.kind === 'other' && entity.rawType === 'ELLIPSE')) {
       const rawEllipse = ellipseQueue.shift()
       if (rawEllipse === undefined) {
-        skip('ELLIPSE 几何不可得：draft-rs 只给出原始类型名，且原始扫描未找到对应实体')
+        skip('ELLIPSE 几何不可得：draft-rs 没有给出中心/长轴，且原始扫描未找到对应实体')
         continue
       }
       const converted = rawEllipseToNurbs(rawEllipse, unitFactor)
@@ -1487,7 +1489,7 @@ export function draftToImportInputs(
       continue
     }
 
-    skip(`${entity.rawType} 不导入：当前只转换曲线（LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE）。`)
+    skip(`${entity.rawType} 不导入：当前只转换曲线（LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE/ELLIPSE）。`)
   }
 
   if (raw.inserts.length > 0) {

@@ -273,7 +273,7 @@ test('round-trip：line/polyline/circle/arc/spline、Z、单位、一条 undo', 
   assert.equal(target.store.document.objects.length, 0)
 })
 
-test('SPLINE：draft-rs 只报 other，补充扫描落成精确 NURBS（真实 wasm）', async (t) => {
+test('SPLINE：draft-rs 读成 spline，补充扫描落成精确 NURBS（真实 wasm）', async (t) => {
   if (SKIP !== false) return t.skip(SKIP)
   const gateway = gatewayOrSkip()
   const dxf = [
@@ -290,9 +290,12 @@ test('SPLINE：draft-rs 只报 other，补充扫描落成精确 NURBS（真实 w
     new TextEncoder().encode(dxf),
     'dxf',
   )
-  // draft-rs 本身只把它归为 other（这正是要补扫描的原因）。
-  assert.equal(draftDocument.entities()[0]?.kind, 'other')
+  // P326 起 draft-rs 直接给出 spline 控制网；旧 wasm 的 other + 原始扫描兜底
+  // 仍保留（`geo-dxf.ts` 两条路径都接受）。
+  assert.equal(draftDocument.entities()[0]?.kind, 'spline')
   assert.equal(draftDocument.entities()[0]?.rawType, 'SPLINE')
+  assert.equal(draftDocument.entities()[0]?.degree, 3)
+  assert.deepEqual(draftDocument.entities()[0]?.controlPoints, [0, 0, 0, 1, 2, 3, 2, 2, 6, 3, 0, 9])
 
   const target = makeService(emptyArchDocument())
   const imported = await importBytes(

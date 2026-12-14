@@ -10,8 +10,8 @@
  *  1. **选文件 + 上传原始字节**：`File.arrayBuffer()` 直接作为 body，
  *     文件名放 query。不引入 multipart 依赖，也不把文件转 base64。
  *  2. **展示扫描事实**：格式 / 图元数 / `$INSUNITS` 建议单位 / 按图层与类型的
- *     计数。图层默认全选；类型五个复选框（line/circle/arc/polyline/
- *     polyline3d），其它类型只显示"将跳过 N 个"。
+ *     计数。图层默认全选；类型七个复选框（line/circle/arc/polyline/
+ *     polyline3d/ellipse/spline），其它类型只显示"将跳过 N 个"。
  *  3. **预览与提交**：预览的 created/skipped 是**按服务端扫描计数**算的，提交时
  *     服务端会**重新解析、重新过滤**（不信客户端数字）；成功后刷新
  *     `/api/struct/state`（store.refreshDocument），轴线叠加层立即出现。
@@ -34,8 +34,16 @@ import { t } from './i18n.js'
 /** 平台对话框 id（同一时刻只开一个）。 */
 export const AXES_IMPORT_DIALOG_ID = 'struct.axes-import'
 
-/** 对话框里可勾选的五种几何类型（与服务端 `AXES_IMPORT_SELECTABLE_KINDS` 一致）。 */
-export const AXES_IMPORT_KIND_ORDER = ['line', 'circle', 'arc', 'polyline', 'polyline3d']
+/** 对话框里可勾选的七种几何类型（与服务端 `AXES_IMPORT_SELECTABLE_KINDS` 一致）。 */
+export const AXES_IMPORT_KIND_ORDER = [
+  'line',
+  'circle',
+  'arc',
+  'polyline',
+  'polyline3d',
+  'ellipse',
+  'spline',
+]
 
 /** 类型显示名（统计 / 预览用；键与服务端 kind 一致）。 */
 export const AXES_IMPORT_KIND_LABELS = Object.freeze({
@@ -44,6 +52,8 @@ export const AXES_IMPORT_KIND_LABELS = Object.freeze({
   arc: '圆弧',
   polyline: '多段线',
   polyline3d: '三维多段线',
+  ellipse: '椭圆',
+  spline: '样条',
   point: '点',
   text: '文字',
   mtext: '多行文字',
@@ -56,7 +66,16 @@ export const AXES_IMPORT_KIND_LABELS = Object.freeze({
 })
 
 /** 可以按类型统计的列（与服务端 `AXES_IMPORT_LAYER_KINDS` 一致）。 */
-export const AXES_IMPORT_LAYER_KINDS = ['line', 'circle', 'arc', 'polyline', 'polyline3d', 'other']
+export const AXES_IMPORT_LAYER_KINDS = [
+  'line',
+  'circle',
+  'arc',
+  'polyline',
+  'polyline3d',
+  'ellipse',
+  'spline',
+  'other',
+]
 
 /** 跳过明细里"契约外 kind"的稳定顺序（其余再按字典序补）。 */
 const AXES_IMPORT_OTHER_KIND_ORDER = [

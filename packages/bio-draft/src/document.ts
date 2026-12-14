@@ -123,6 +123,33 @@ interface RawEntity {
   readonly lineSpacing?: number
   /** `mtext` 的绘制方向（DXF 组码 72，1/3/5） */
   readonly direction?: number
+  // ── 椭圆 / 样条（P326；后端 JSON 用 snake_case） ──────────────
+  /** `ellipse` 中心 `[x,y,z]`（WCS） */
+  readonly center?: readonly number[]
+  /** `ellipse` 长轴端点相对中心的向量（WCS） */
+  readonly major_axis?: readonly number[]
+  /** `ellipse` 短轴 / 长轴比 */
+  readonly ratio?: number
+  /** `ellipse` 起始参数角（弧度） */
+  readonly start_param?: number
+  /** `ellipse` 终止参数角（弧度） */
+  readonly end_param?: number
+  /** `ellipse` / `spline` 的挤出方向 */
+  readonly extrusion?: readonly number[]
+  /** `spline` 次数 */
+  readonly degree?: number
+  /** `spline` 控制点（扁平 `[x,y,z,…]`） */
+  readonly control_points?: readonly number[]
+  /** `spline` 节点向量 */
+  readonly knots?: readonly number[]
+  /** `spline` 权值 */
+  readonly weights?: readonly number[]
+  /** `spline` 拟合点（扁平 `[x,y,z,…]`） */
+  readonly fit_points?: readonly number[]
+  /** `spline` 是否周期 */
+  readonly periodic?: boolean
+  /** `spline` 是否平面 */
+  readonly planar?: boolean
 }
 
 /** 后端返回的块定义。 */
@@ -192,6 +219,18 @@ function finiteNumbers(value: unknown): readonly number[] | undefined {
     if (typeof entry !== 'number' || !Number.isFinite(entry)) return undefined
     numbers.push(entry)
   }
+  return numbers
+}
+
+/**
+ * 扁平三维点序列：有限数、长度是 3 的倍数、至少一个点。
+ *
+ * 长度不是 3 的倍数说明文件 / 版本对不上——整段丢掉，而不是让下游按
+ * "最后一对半"读出错误的 z（与 `points3d` 的降级口径一致）。
+ */
+function finitePointList(value: unknown): readonly number[] | undefined {
+  const numbers = finiteNumbers(value)
+  if (numbers === undefined || numbers.length < 3 || numbers.length % 3 !== 0) return undefined
   return numbers
 }
 
@@ -290,6 +329,35 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
     raw.direction === 1 || raw.direction === 3 || raw.direction === 5
       ? raw.direction
       : undefined
+  // P326：椭圆 / 样条。字段名从后端 snake_case 转成契约 camelCase；畸形值
+  // 丢字段不丢图元（缺字段的曲线由消费方按自己的校验跳过）。
+  const center = isFiniteTriple(raw.center) ? raw.center : undefined
+  const majorAxis = isFiniteTriple(raw.major_axis) ? raw.major_axis : undefined
+  // ratio 只在 (0, 1] 内有意义；超出范围的坏值丢字段（消费方会按缺字段跳过）。
+  const rawRatio = finiteNumber(raw.ratio)
+  const ratio =
+    rawRatio !== undefined && rawRatio > 0 && rawRatio <= 1 ? rawRatio : undefined
+  const startParam = finiteNumber(raw.start_param)
+  const endParam = finiteNumber(raw.end_param)
+  const extrusion = isFiniteTriple(raw.extrusion) ? raw.extrusion : undefined
+  const degree = integerInRange(raw.degree, 1, 25)
+  const controlPoints = finitePointList(raw.control_points)
+  const rawKnots = finiteNumbers(raw.knots)
+  // DXF 节点向量允许重复（非降序）；下降 / 少于 2 个都是坏数据。
+  const knots =
+    rawKnots !== undefined &&
+    rawKnots.length >= 2 &&
+    rawKnots.every((value, index) => index === 0 || value >= (rawKnots[index - 1] as number))
+      ? rawKnots
+      : undefined
+  const rawWeights = finiteNumbers(raw.weights)
+  const weights =
+    rawWeights !== undefined && rawWeights.length > 0 && rawWeights.every((weight) => weight > 0)
+      ? rawWeights
+      : undefined
+  const fitPoints = finitePointList(raw.fit_points)
+  const periodic = typeof raw.periodic === 'boolean' ? raw.periodic : undefined
+  const planar = typeof raw.planar === 'boolean' ? raw.planar : undefined
   return {
     ...(points3d === undefined || points3d.length === 0 ? {} : { points3d }),
     ...(closed === undefined ? {} : { closed }),
@@ -298,6 +366,19 @@ function optionalFields(raw: RawEntity): Partial<DraftEntity> {
     ...(normal === undefined ? {} : { normal }),
     ...(loops === undefined ? {} : { loops }),
     ...(raw.arcApprox === true ? { arcApprox: true as const } : {}),
+    ...(center === undefined ? {} : { center }),
+    ...(majorAxis === undefined ? {} : { majorAxis }),
+    ...(ratio === undefined ? {} : { ratio }),
+    ...(startParam === undefined ? {} : { startParam }),
+    ...(endParam === undefined ? {} : { endParam }),
+    ...(extrusion === undefined ? {} : { extrusion }),
+    ...(degree === undefined ? {} : { degree }),
+    ...(controlPoints === undefined ? {} : { controlPoints }),
+    ...(knots === undefined ? {} : { knots }),
+    ...(weights === undefined ? {} : { weights }),
+    ...(fitPoints === undefined ? {} : { fitPoints }),
+    ...(periodic === undefined ? {} : { periodic }),
+    ...(planar === undefined ? {} : { planar }),
     ...(layout === undefined ? {} : { layout }),
     ...(blockName === undefined ? {} : { blockName }),
     ...(scale === undefined ? {} : { scale }),
@@ -434,6 +515,8 @@ function include(extent: Extent, x: number, y: number): void {
  * 旧六种 kind 仍只按 `points` 计算（**含 arc / circle 的既有口径**：只取圆心，
  * 半径不参与，改动它会让旧图纸的包围盒与 P6.1 不一致）；
  * P6.2 新增的三种 kind 没有 `points`，退到 `points3d` / `loops` 的 xy。
+ * P326 的 `ellipse` / `spline` 也没有 `points`：椭圆按"中心 ± 长轴长"给出
+ * **保守**包围盒（不做弦离散，包围盒只用于粗筛），样条取控制多边形的 xy。
  */
 function entityBBox(entity: DraftEntity): DraftBBox | null {
   const extent = emptyExtent()
@@ -455,6 +538,25 @@ function entityBBox(entity: DraftEntity): DraftBBox | null {
     }
     for (const loop of entity.loops ?? []) {
       for (const point of loop) include(extent, point[0], point[1])
+    }
+    if (entity.kind === 'spline') {
+      const controlPoints = entity.controlPoints ?? []
+      for (let i = 0; i + 2 < controlPoints.length; i += 3) {
+        include(extent, controlPoints[i]!, controlPoints[i + 1]!)
+      }
+    }
+    if (entity.kind === 'ellipse' && entity.center !== undefined) {
+      const center = entity.center
+      const majorAxis = entity.majorAxis
+      const majorLength = majorAxis === undefined
+        ? 0
+        : Math.hypot(majorAxis[0], majorAxis[1], majorAxis[2])
+      const ratio = entity.ratio
+      const reach = majorLength + majorLength * (ratio === undefined ? 1 : ratio)
+      if (Number.isFinite(reach)) {
+        include(extent, center[0] - reach, center[1] - reach)
+        include(extent, center[0] + reach, center[1] + reach)
+      }
     }
   }
   if (!extent.seen) return null
@@ -833,6 +935,21 @@ function entityToJson(entity: DraftEntity): Record<string, unknown> {
     ...(entity.alignmentPoint === undefined ? {} : { alignmentPoint: entity.alignmentPoint }),
     ...(entity.lineSpacing === undefined ? {} : { lineSpacing: entity.lineSpacing }),
     ...(entity.direction === undefined ? {} : { direction: entity.direction }),
+    // P326：椭圆 / 样条。后端 JSON 用 snake_case，契约对象用 camelCase——
+    // 这里做的正是那一次改名（与读取侧 `optionalFields` 互逆）。
+    ...(entity.center === undefined ? {} : { center: entity.center }),
+    ...(entity.majorAxis === undefined ? {} : { major_axis: entity.majorAxis }),
+    ...(entity.ratio === undefined ? {} : { ratio: entity.ratio }),
+    ...(entity.startParam === undefined ? {} : { start_param: entity.startParam }),
+    ...(entity.endParam === undefined ? {} : { end_param: entity.endParam }),
+    ...(entity.extrusion === undefined ? {} : { extrusion: entity.extrusion }),
+    ...(entity.degree === undefined ? {} : { degree: entity.degree }),
+    ...(entity.controlPoints === undefined ? {} : { control_points: entity.controlPoints }),
+    ...(entity.knots === undefined ? {} : { knots: entity.knots }),
+    ...(entity.weights === undefined ? {} : { weights: entity.weights }),
+    ...(entity.fitPoints === undefined ? {} : { fit_points: entity.fitPoints }),
+    ...(entity.periodic === undefined ? {} : { periodic: entity.periodic }),
+    ...(entity.planar === undefined ? {} : { planar: entity.planar }),
   }
 }
 
@@ -1074,6 +1191,10 @@ function computeBBox(
     points?: readonly number[]
     points3d?: readonly number[]
     loops?: readonly DraftLoop[]
+    control_points?: readonly number[]
+    center?: readonly number[]
+    major_axis?: readonly number[]
+    ratio?: number
   }[],
 ): [number, number, number, number] | null {
   const extent = emptyExtent()
@@ -1088,6 +1209,19 @@ function computeBBox(
     }
     for (const loop of entity.loops ?? []) {
       for (const point of loop) include(extent, point[0], point[1])
+    }
+    // P326：样条取控制多边形；椭圆按"中心 ± 长轴长"保守外扩。
+    const controlPoints = entity.control_points ?? []
+    for (let i = 0; i + 2 < controlPoints.length; i += 3) {
+      include(extent, controlPoints[i]!, controlPoints[i + 1]!)
+    }
+    const center = entity.center
+    const majorAxis = entity.major_axis
+    if (center !== undefined && center.length === 3 && majorAxis !== undefined && majorAxis.length === 3) {
+      const majorLength = Math.hypot(majorAxis[0]!, majorAxis[1]!, majorAxis[2]!)
+      const reach = majorLength + majorLength * (entity.ratio ?? 1)
+      include(extent, center[0]! - reach, center[1]! - reach)
+      include(extent, center[0]! + reach, center[1]! + reach)
     }
   }
   if (!extent.seen) return null

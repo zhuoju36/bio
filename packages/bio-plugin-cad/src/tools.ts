@@ -83,10 +83,11 @@ const CREATABLE_KINDS = ['line', 'circle', 'arc', 'polyline', 'point', 'text'] a
  * 可查询的图元种类。
  *
  * 含 `other`（读进来的图纸里会有它），也含 P6.2 的三种**面来源**
- * （`polyline3d` / `face3d` / `hatch`）与 P317 的块/标注/视口
- * （`insert` / `dimension` / `viewport`）：它们不能由 `create_entity` 造出来
- * （`CREATABLE_KINDS` 只有带二维 `points` 的六种），但打开真实图纸后**确实
- * 存在**——查询工具不能对一个契约里已登记的 kind 报"未知种类"。
+ * （`polyline3d` / `face3d` / `hatch`）、P317 的块/标注/视口
+ * （`insert` / `dimension` / `viewport`）与 P326 的曲线（`ellipse` / `spline`）：
+ * 它们不能由 `create_entity` 造出来（`CREATABLE_KINDS` 只有带二维 `points`
+ * 的六种），但打开真实图纸后**确实存在**——查询工具不能对一个契约里已登记的
+ * kind 报"未知种类"。
  */
 const ALL_KINDS = [
   ...CREATABLE_KINDS,
@@ -97,6 +98,8 @@ const ALL_KINDS = [
   'insert',
   'dimension',
   'viewport',
+  'ellipse',
+  'spline',
   'other',
 ] as const
 

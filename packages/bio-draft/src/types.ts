@@ -33,6 +33,8 @@ export const DRAFT_ENTITY_KINDS = [
   'insert',
   'dimension',
   'viewport',
+  'ellipse',
+  'spline',
   'other',
 ] as const
 
@@ -42,6 +44,10 @@ export const DRAFT_ENTITY_KINDS = [
  * P6.2 新增三种**面来源**（`polyline3d` / `face3d` / `hatch`，见
  * `docs/adr/0038-surface-triangulation.md`）：它们没有二维 `points`，
  * 几何在 {@link DraftEntity.points3d} / {@link DraftEntity.loops} 上。
+ *
+ * P326 新增两种**曲线来源**（`ellipse` / `spline`，见 draft-rs
+ * `docs/dxf-flat-contract.md`）：同样没有二维 `points`，几何在
+ * {@link DraftEntity.center}… / {@link DraftEntity.controlPoints}… 上。
  *
  * > 新值是**新增枚举**，不是"改旧值的含义"：按 `kind` 分支的旧代码必须给
  * > 未知（或本次不处理的）kind 一个兜底分支，旧六种 kind 的 `points` 布局不变。
@@ -71,6 +77,8 @@ export type DraftLoop = readonly (readonly [number, number, number])[]
  * | `polyline3d` | **空** | `points3d`、`closed` |
  * | `face3d` | **空** | `points3d`（3 或 4 个顶点） |
  * | `hatch` | **空** | `loops`、`arcApprox` |
+ * | `ellipse` | **空** | `center`、`majorAxis`、`ratio`、`startParam`、`endParam`、`extrusion` |
+ * | `spline` | **空** | `degree`、`controlPoints`、`knots`、`weights`、`fitPoints`、`closed`、`periodic`、`planar`、`extrusion` |
  * | `other` | 空 | — |
  *
  * 所有新增字段都是**可选**的：不认识它们的旧调用方直接忽略即可，行为与升级前
@@ -100,7 +108,7 @@ export interface DraftEntity {
    * 契约不判定外环 / 岛——P6.2 只取第一环，多环整图元跳过（带洞区域归 P6.3）。
    */
   readonly loops?: readonly DraftLoop[]
-  /** 多段线是否闭合（`polyline` / `polyline3d`；恒写，不靠调用方推断）。 */
+  /** 多段线 / 样条是否闭合（`polyline` / `polyline3d` / `spline`；恒写，不靠调用方推断）。 */
   readonly closed?: boolean
   /** OCS 平面的 Z（`circle` / `arc` 的圆心 z、`polyline` 的标高）。 */
   readonly elevation?: number
@@ -114,6 +122,39 @@ export interface DraftEntity {
    * 它只表示"这里的坐标是近似"，**不**表示离散精度可调：弦步长固定 10°。
    */
   readonly arcApprox?: true
+
+  // ── 椭圆 / 样条（P326） ──────────────────────────────────────
+  /*
+   * 两种新 kind 都没有 `points`：几何字段全部是新增的可选字段，旧调用方忽略
+   * 即可。单位都是**图纸单位**（不是米），坐标系是 DXF 的 WCS（与 draft-rs
+   * `docs/dxf-flat-contract.md` 的 P326 节逐字段对应）。
+   */
+  /** `ellipse` 中心 `[x,y,z]`（WCS，图纸单位）。 */
+  readonly center?: readonly [number, number, number]
+  /** `ellipse` 长轴端点**相对中心**的向量 `[x,y,z]`（WCS，DXF 语义）。 */
+  readonly majorAxis?: readonly [number, number, number]
+  /** `ellipse` 短轴 / 长轴比（`0 < ratio ≤ 1`）。 */
+  readonly ratio?: number
+  /** `ellipse` 起始参数角（弧度，DXF **参数角**，不是几何极角）。 */
+  readonly startParam?: number
+  /** `ellipse` 终止参数角（弧度；整椭圆是 `2π`）。 */
+  readonly endParam?: number
+  /** `ellipse` / `spline` 的挤出方向（OCS 法向）；缺省 `(0,0,1)` 时省略。 */
+  readonly extrusion?: readonly [number, number, number]
+  /** `spline` 的次数（DXF 组码 71，原样转达，不 clamp）。 */
+  readonly degree?: number
+  /** `spline` 控制点：扁平 `[x0,y0,z0,…]`（WCS，图纸单位）。 */
+  readonly controlPoints?: readonly number[]
+  /** `spline` 节点向量（DXF 原始扁平节点，**重复节点原样保留**）。 */
+  readonly knots?: readonly number[]
+  /** `spline` 权值（长度 = 控制点数；非有理样条由后端补全 `1`）。 */
+  readonly weights?: readonly number[]
+  /** `spline` 拟合点：扁平 `[x0,y0,z0,…]`（WCS）；没有时省略。 */
+  readonly fitPoints?: readonly number[]
+  /** `spline` 是否周期（DXF 组码 70 bit 1；不重新推断）。 */
+  readonly periodic?: boolean
+  /** `spline` 是否平面（DXF 组码 70 bit 3；DWG 来源可能为 `false`）。 */
+  readonly planar?: boolean
 
   // ── 块 / 布局 / 标注 / 视口（P317） ─────────────────────────
   /** 所属布局名（仅图纸空间图元）；缺省 = 模型空间。 */
