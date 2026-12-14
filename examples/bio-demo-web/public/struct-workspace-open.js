@@ -90,6 +90,305 @@ function errorTextOf(payload) {
   return typeof error === 'string' && error.length > 0 ? error : undefined
 }
 
+/* ─────────────────── 上次工作区（localStorage）与首屏恢复 ─────────────────── */
+
+/**
+ * 「上次成功打开的工作区 id」的 localStorage 键。
+ *
+ * 前缀与既有宿主偏好一致（`bio-ui.theme.v1` / `bio-ui.layout.v1`）：
+ * `bio.<用途>.v1`。带版本号是为了以后换形状时能**明确丢弃**旧值，而不是把
+ * 旧形状当新形状读。
+ */
+export const LAST_WORKSPACE_STORAGE_KEY = 'bio.lastWorkspace.v1'
+
+/** 浏览器 `localStorage`；隐私模式 / 沙箱 / 无 DOM 时返回 `null`（不抛）。 */
+function defaultStorage() {
+  try {
+    const storage = globalThis.localStorage
+    return storage === null || storage === undefined ? null : storage
+  } catch {
+    // 访问 localStorage 本身可能抛（隐私模式 / 沙箱）。
+    return null
+  }
+}
+
+/** 非空字符串（去掉首尾空白）；其它值一律 `null`。 */
+function nonEmptyString(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+/**
+ * 读上次成功打开的工作区 id。
+ *
+ * 存储不可用 / 值为空 / 抛异常一律返回 `null`：这是**偏好**，读不到就当没有，
+ * 不能让它阻断启动。
+ *
+ * @param {object|null} [storage] `localStorage` 形状（缺省全局；测试可注入）
+ * @returns {string | null}
+ */
+export function readLastWorkspace(storage = defaultStorage()) {
+  if (storage === null || storage === undefined) return null
+  try {
+    return nonEmptyString(storage.getItem(LAST_WORKSPACE_STORAGE_KEY))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 记住一个**成功打开**的工作区 id（覆盖旧值）。
+ *
+ * @param {string} workspaceId
+ * @param {object|null} [storage]
+ * @returns {boolean} 是否真的写进去了
+ */
+export function rememberLastWorkspace(workspaceId, storage = defaultStorage()) {
+  const id = nonEmptyString(workspaceId)
+  if (id === null || storage === null || storage === undefined) return false
+  try {
+    storage.setItem(LAST_WORKSPACE_STORAGE_KEY, id)
+    return true
+  } catch {
+    // 配额满 / 隐私模式：记不住不影响本次使用。
+    return false
+  }
+}
+
+/**
+ * 清掉上次工作区记录（工作区已不存在 / 打不开时用）。
+ *
+ * @param {object|null} [storage]
+ */
+export function clearLastWorkspace(storage = defaultStorage()) {
+  if (storage === null || storage === undefined) return
+  try {
+    storage.removeItem(LAST_WORKSPACE_STORAGE_KEY)
+  } catch {
+    // 删不掉也没有可做的补救；下次读取仍会再试一次。
+  }
+}
+
+/** 从 profile id 或 `/api/profile` 响应体里取专业 id。 */
+function profileIdOf(profile) {
+  if (typeof profile === 'string') return profile
+  if (profile === null || typeof profile !== 'object') return null
+  const nested = /** @type {Record<string, unknown>} */ (profile).profile
+  if (nested !== null && typeof nested === 'object' && !Array.isArray(nested)) {
+    const id = /** @type {Record<string, unknown>} */ (nested).id
+    if (typeof id === 'string') return id
+  }
+  const id = /** @type {Record<string, unknown>} */ (profile).id
+  return typeof id === 'string' ? id : null
+}
+
+/**
+ * 这个 profile 是否装配了结构工作台（决定要不要恢复上次工作区）。
+ *
+ * 能力字段优先（`structAnalysis: true`）：自定义 profile 只要装了结构工作台
+ * 就同样适用；只有拿到 id、拿不到能力时（测试 / 旧宿主）才按 `struct` 认。
+ */
+function hasStructWorkbench(profile) {
+  if (typeof profile === 'string') return profile === 'struct'
+  if (profile === null || typeof profile !== 'object') return false
+  const capabilities = /** @type {Record<string, unknown>} */ (profile).capabilities
+  if (
+    capabilities !== null &&
+    typeof capabilities === 'object' &&
+    !Array.isArray(capabilities) &&
+    /** @type {Record<string, unknown>} */ (capabilities).structAnalysis === true
+  ) {
+    return true
+  }
+  return profileIdOf(profile) === 'struct'
+}
+
+/**
+ * 首屏该打开哪个工作区（**纯判定**，不发请求）。
+ *
+ * 优先级：URL 的 `?workspace=` > 上次成功打开的工作区 > 不自动恢复（调用方
+ * 保持现有默认：列表第一项）。URL 优先保证分享链接 / 脚本验收不被本地记录
+ * 覆盖；非结构工作台页面不恢复（否则 CAD/BIM 页会尝试打开结构夹具）。
+ *
+ * @param {{
+ *   urlWorkspace?: string | null,
+ *   storedId?: string | null,
+ *   profile?: unknown,
+ * }} [input]
+ * @returns {{ source: 'url' | 'stored' | 'none', workspaceId: string | null }}
+ */
+export function shouldAutoOpen({ urlWorkspace = null, storedId = null, profile = null } = {}) {
+  const fromUrl = nonEmptyString(urlWorkspace)
+  if (fromUrl !== null) return { source: 'url', workspaceId: fromUrl }
+  if (!hasStructWorkbench(profile)) return { source: 'none', workspaceId: null }
+  const stored = nonEmptyString(storedId)
+  if (stored !== null) return { source: 'stored', workspaceId: stored }
+  return { source: 'none', workspaceId: null }
+}
+
+/**
+ * 从 `/api/state` 响应体取完整文档；形状不对返回 `{ error }`（不抛）。
+ *
+ * 为什么只认 `projectDocument`：`document` 是显示用摘要（version/name/guid），
+ * 摘要不能当文档打开（见文件头）。
+ *
+ * @param {unknown} payload
+ * @param {string} [stateUrl] 报错文案里的端点名
+ * @returns {{ document: unknown } | { error: string }}
+ */
+export function projectDocumentOfState(payload, stateUrl = WORKBENCH_OPEN.state) {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { error: `${stateUrl} 的响应不是 JSON 对象` }
+  }
+  const document = /** @type {Record<string, unknown>} */ (payload).projectDocument
+  if (document === undefined || document === null) {
+    return {
+      error:
+        `${stateUrl} 没有 projectDocument 字段：摘要（formatVersion/name/guid）不能当文档打开，` +
+        '宿主无法把完整 ProjectDocument 交给结构工作台。',
+    }
+  }
+  return { document }
+}
+
+/**
+ * 探测一个工作区现在还能不能读（**不发 POST /open**，只验证恢复是否可行）。
+ *
+ * 恢复上次工作区失败时必须能给出**可读原因**并清掉记录，所以这里把
+ * HTTP 非 2xx、非 JSON、缺 `projectDocument`、网络异常都折成 `{ ok:false, reason }`，
+ * 永远不抛。
+ *
+ * @param {{
+ *   workspaceId: string,
+ *   fetch?: typeof fetch,
+ *   stateUrl?: string,
+ * }} input
+ * @returns {Promise<{ ok: true, payload: unknown } | { ok: false, reason: string }>}
+ */
+export async function probeWorkspaceDocument({ workspaceId, fetch: fetchImpl, stateUrl } = {}) {
+  const id = nonEmptyString(workspaceId)
+  if (id === null) return { ok: false, reason: '工作区 id 为空' }
+  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
+  if (typeof doFetch !== 'function') {
+    return { ok: false, reason: '当前环境没有 fetch，无法读取工作区' }
+  }
+  const url = typeof stateUrl === 'string' ? stateUrl : WORKBENCH_OPEN.state
+  try {
+    const response = await doFetch(`${url}?workspace=${encodeURIComponent(id)}`, {
+      headers: { accept: 'application/json' },
+    })
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    if (!response.ok) {
+      return { ok: false, reason: errorTextOf(payload) ?? `HTTP ${response.status}` }
+    }
+    const extracted = projectDocumentOfState(payload, url)
+    if ('error' in extracted) return { ok: false, reason: extracted.error }
+    return { ok: true, payload }
+  } catch (error) {
+    return { ok: false, reason: messageOf(error) }
+  }
+}
+
+/**
+ * 首屏工作区决定（含"上次工作区"恢复、失败清记录）。
+ *
+ * 不负责打开文档，只决定**打开谁**，并把能复用给工作台/视口的那次
+ * `/api/state` 请求（`prefetched`）带出来。失败时清掉记录并回退到列表第一项：
+ * 客户端结构插件在没有有效 `?workspace=` 时**总会**打开列表第一项，宿主若停在
+ * "没有文档"会让画布与工作台面板不一致，而且第一项此时已在 shell 里处于选中态、
+ * 无法再通过下拉框触发打开。回退到第一项并给出持久提示，是"不卡死"的落点。
+ *
+ * @param {{
+ *   urlWorkspace?: string | null,
+ *   storedId?: string | null,
+ *   profile?: unknown,
+ *   workspaces?: readonly unknown[],
+ *   fetch?: typeof fetch,
+ *   stateUrl?: string,
+ *   storage?: object | null,
+ * }} [input]
+ * @returns {Promise<{
+ *   source: 'url' | 'stored' | 'first' | 'none',
+ *   workspaceId: string | null,
+ *   prefetched: Promise<unknown> | null,
+ *   fallbackId: string | null,
+ *   failure: { workspaceId: string, reason: string } | null,
+ * }>}
+ */
+export async function resolveStartupWorkspace({
+  urlWorkspace = null,
+  storedId = null,
+  profile = null,
+  workspaces = [],
+  fetch: fetchImpl,
+  stateUrl,
+  storage = defaultStorage(),
+} = {}) {
+  const list = Array.isArray(workspaces) ? workspaces : []
+  const firstId = nonEmptyString(/** @type {Record<string, unknown>} */ (list[0] ?? {})?.id)
+  const decision = shouldAutoOpen({ urlWorkspace, storedId, profile })
+
+  if (decision.source === 'url') {
+    // 与旧行为一致：URL 命中列表就用它，旧链接里的失效 id 回退第一项（不报错、
+    // 不清记录——URL 是用户本次的显式选择，不是"上次工作区"）。
+    const target = list.find(
+      (item) =>
+        item !== null &&
+        typeof item === 'object' &&
+        /** @type {Record<string, unknown>} */ (item).id === decision.workspaceId,
+    )
+    const id = nonEmptyString(
+      /** @type {Record<string, unknown>} */ (target ?? list[0] ?? {})?.id,
+    )
+    return {
+      source: 'url',
+      workspaceId: id,
+      prefetched: null,
+      fallbackId: firstId,
+      failure: null,
+    }
+  }
+
+  if (decision.source === 'stored') {
+    const probe = await probeWorkspaceDocument({
+      workspaceId: decision.workspaceId,
+      ...(typeof fetchImpl === 'function' ? { fetch: fetchImpl } : {}),
+      ...(typeof stateUrl === 'string' ? { stateUrl } : {}),
+    })
+    if (probe.ok) {
+      return {
+        source: 'stored',
+        workspaceId: decision.workspaceId,
+        prefetched: Promise.resolve(probe.payload),
+        fallbackId: firstId,
+        failure: null,
+      }
+    }
+    clearLastWorkspace(storage)
+    return {
+      source: firstId === null ? 'none' : 'first',
+      workspaceId: firstId,
+      prefetched: null,
+      fallbackId: firstId,
+      failure: { workspaceId: decision.workspaceId, reason: probe.reason },
+    }
+  }
+
+  return {
+    source: firstId === null ? 'none' : 'first',
+    workspaceId: firstId,
+    prefetched: null,
+    fallbackId: firstId,
+    failure: null,
+  }
+}
+
 /**
  * 把问题清单折成一行可读文本。
  *
@@ -297,27 +596,6 @@ export function createWorkspaceOpener(options) {
   }
 
   /**
-   * 从 `/api/state` 响应体取完整文档；形状不对返回 `{ error }`（不抛）。
-   *
-   * @param {unknown} payload
-   * @returns {{ document: unknown } | { error: string }}
-   */
-  function documentOfStatePayload(payload) {
-    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-      return { error: `${stateUrl} 的响应不是 JSON 对象` }
-    }
-    const document = /** @type {Record<string, unknown>} */ (payload).projectDocument
-    if (document === undefined || document === null) {
-      return {
-        error:
-          `${stateUrl} 没有 projectDocument 字段：摘要（formatVersion/name/guid）不能当文档打开，` +
-          '宿主无法把完整 ProjectDocument 交给结构工作台。',
-      }
-    }
-    return { document }
-  }
-
-  /**
    * 读完整文档；返回 `{ document }` 或 `{ error }`（不抛）。
    *
    * 首屏由 `app.js` **预取**同一个 `/api/state`（与视口几何共用一次请求）：
@@ -335,7 +613,7 @@ export function createWorkspaceOpener(options) {
     }
     if (prefetched !== null && prefetched !== undefined && typeof prefetched.then === 'function') {
       try {
-        const fromPrefetch = documentOfStatePayload(await prefetched)
+        const fromPrefetch = projectDocumentOfState(await prefetched, stateUrl)
         if (!('error' in fromPrefetch)) return fromPrefetch
       } catch {
         // 预取失败不是打开失败：回落到自己请求。
@@ -354,7 +632,7 @@ export function createWorkspaceOpener(options) {
       if (!response.ok) {
         return { error: errorTextOf(payload) ?? `HTTP ${response.status}` }
       }
-      return documentOfStatePayload(payload)
+      return projectDocumentOfState(payload, stateUrl)
     } catch (error) {
       return { error: messageOf(error) }
     }

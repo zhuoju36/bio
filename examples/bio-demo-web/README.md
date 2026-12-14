@@ -70,6 +70,84 @@ DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run dem
 契约、错误码与真机验收见
 [`docs/ui-mockups/real/p103-draft-preflight.md`](../../docs/ui-mockups/real/p103-draft-preflight.md)。
 
+## 演示服务启动（含 DXF/DWG 导入）
+
+`start-demo.sh` 把两组解析器配置固定下来，其余行为与 `node server.ts` 完全一致：
+
+```bash
+cd examples/bio-demo-web
+./start-demo.sh                                  # → http://127.0.0.1:5199
+PORT=5199 BIO_PROFILE=struct ./start-demo.sh     # 显式端口 / 专业
+```
+
+| 变量 | 默认值 | 作用 |
+|---|---|---|
+| `PORT` | `5199` | HTTP 端口 |
+| `BIO_PROFILE` | `struct` | 装配的 profile |
+| `DRAFT_MODULE` | `<仓库>/../draft-rs/pkg/draft_io.js` | DXF 解析（draft-rs 的 Node wasm 产物） |
+| `BIO_DWG_SIDECAR` | `<仓库>/../draft-rs/target/release/draft-sidecar` | DWG 解析（原生 sidecar 可执行文件） |
+
+- 默认路径按脚本自身位置推导：`examples/bio-demo-web/../../../draft-rs`（与本仓库
+  **同级**的 `draft-rs`）；也兼容把 draft-rs 放在仓库内（`bio/draft-rs`）的布局。
+- `DRAFT_MODULE` 显式设置时原样使用（由服务端给出更准确的报错）；否则只在默认
+  产物存在时才导出，缺失时打印一行提示。
+- `BIO_DWG_SIDECAR` **只有可执行文件存在才导出**；缺失时打印一行提示并继续启动
+  （DWG 导入随后返回 503 `import-parser-unavailable`），不阻断服务。
+- 脚本最后 `exec node server.ts`（前台运行，不自己 `setsid`/`nohup`）；常驻方式由
+  调用者决定：`setsid nohup ./start-demo.sh >/tmp/bio-demo.log 2>&1 &`。
+
+首次需要构建两个产物，命令见 [`draft-rs/README.md`](../../../draft-rs/README.md) 的「构建」：
+
+```bash
+cd ../draft-rs
+
+# DXF：Node 目标 wasm → pkg/draft_io.js
+cargo build -p draft-io --target wasm32-unknown-unknown --release
+wasm-bindgen --target nodejs --out-dir pkg --out-name draft_io \
+  target/wasm32-unknown-unknown/release/draft_io.wasm
+# 等价一步（在 crate 目录执行）：
+# (cd crates/draft-io && wasm-pack build --target nodejs --release --out-dir ../../pkg --out-name draft_io)
+
+# DWG：原生 sidecar → target/release/draft-sidecar
+PATH="$HOME/.cargo/bin:$PATH" cargo build --release -p draft-sidecar
+# 或：bash scripts/build-sidecar.sh
+```
+
+验证（`struct` profile 不装 CAD 插件，`/api/draft/*` 是 503；DXF/DWG 导入走结构侧
+的轴线端点）：
+
+```bash
+# 服务必须已用 start-demo.sh 启动（否则 DRAFT_MODULE / BIO_DWG_SIDECAR 可能缺失）
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5199/api/profile        # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5199/api/draft/files    # 503（struct 无 CAD，预期）
+
+# DXF：200 + { layers, kinds, warnings }（证明 DRAFT_MODULE 生效）
+curl -s -X POST --data-binary @plan.dxf \
+  'http://127.0.0.1:5199/api/struct/axes/import/scan?name=plan.dxf'
+
+# DWG：sidecar 可用时返回 200（坏文件 400 解析失败）；只有缺少 sidecar 才是 503
+curl -s -X POST --data-binary @plan.dwg \
+  'http://127.0.0.1:5199/api/struct/axes/import/scan?name=plan.dwg'
+```
+
+真机验收：`node docs/ui-mockups/real/start-demo-acceptance.mjs`（自起 5945 端口，
+隔离 `BIO_DATA_DIR`，不改 5199）。
+
+### 上次工作区自动恢复
+
+演示服务的文档会话在服务端内存里，重启后 `/api/struct/state` 的 `document` 为
+`null`。装配了结构工作台的页面会记住**上一次成功打开的工作区 id**（`localStorage`
+键 `bio.lastWorkspace.v1`，与 `bio-ui.*` 的偏好键同一风格）：
+
+- 带 `?workspace=<id>` 打开时以 URL 为准（最高优先级，不读本地记录）；
+- 否则尝试自动打开上次工作区（`GET /api/state?workspace=<id>` 探针 → 交给工作台）；
+- 记录失效（工作区已删 / 文档缺 / 打开失败）时**清掉记录**，回退到列表第一项，
+  并在持久横幅里给出可读原因——不会每次启动都失败；
+- 只有结构工作台生效；其它 profile 不恢复。
+
+已知限制：记录只存在当前浏览器，换浏览器 / 清缓存 / 隐私模式会丢；服务端不持久化
+文档会话。真机验收：`node docs/ui-mockups/real/auto-open-workspace-acceptance.mjs`。
+
 ## 布局
 
 ![门式刚架](docs/shell-portal-frame.png)

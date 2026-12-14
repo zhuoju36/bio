@@ -28,10 +28,16 @@ import { test } from 'node:test'
 
 import type { StructSnapshot } from './struct-snapshot.ts'
 import {
+  LAST_WORKSPACE_STORAGE_KEY,
+  clearLastWorkspace,
   createWorkspaceOpener,
   describeWorkbenchStatus,
+  readLastWorkspace,
   readWorkbenchState,
+  rememberLastWorkspace,
+  resolveStartupWorkspace,
   selectStatusText,
+  shouldAutoOpen,
   summarizeIssues,
 } from '../public/struct-workspace-open.js'
 
@@ -701,4 +707,217 @@ test('状态栏文案：切到英文后派生/耗时/提示数/只能编辑都�
     describeWorkbenchStatus(reading),
     '只能编辑 · 派生 default/v31 · 求解 70 ms · ⚠ 0 个提示',
   )
+})
+
+/* ───────────────────── 上次工作区恢复（重启后自动打开） ───────────────────── */
+
+/** 内存 storage：与 localStorage 同形状（测试不碰真实浏览器存储）。 */
+function memoryStorage(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial))
+  return {
+    map,
+    getItem(key: string) {
+      return map.has(key) ? (map.get(key) as string) : null
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value)
+    },
+    removeItem(key: string) {
+      map.delete(key)
+    },
+  }
+}
+
+/** `/api/profile` 响应体形状（能力字段是"装没装结构工作台"的权威）。 */
+const STRUCT_PROFILE = { profile: { id: 'struct' }, capabilities: { structAnalysis: true } }
+const CAD_PROFILE = { profile: { id: 'cad-only' }, capabilities: { structAnalysis: false } }
+
+test('上次工作区：URL 的 ?workspace= 优先于本地记录（其它 profile 也一样）', () => {
+  assert.deepEqual(
+    shouldAutoOpen({ urlWorkspace: 'plate', storedId: 'space-truss', profile: STRUCT_PROFILE }),
+    { source: 'url', workspaceId: 'plate' },
+  )
+  // URL 是本次显式选择：即使页面不是结构工作台，也按它（本地记录不恢复）。
+  assert.deepEqual(
+    shouldAutoOpen({ urlWorkspace: 'plate', storedId: 'space-truss', profile: CAD_PROFILE }),
+    { source: 'url', workspaceId: 'plate' },
+  )
+})
+
+test('上次工作区：只有装配结构工作台才恢复本地记录（id / 能力两种入参都认）', () => {
+  assert.deepEqual(shouldAutoOpen({ storedId: 'space-truss', profile: STRUCT_PROFILE }), {
+    source: 'stored',
+    workspaceId: 'space-truss',
+  })
+  assert.deepEqual(shouldAutoOpen({ storedId: 'space-truss', profile: 'struct' }), {
+    source: 'stored',
+    workspaceId: 'space-truss',
+  })
+  // 非结构 profile / 空记录：不恢复，交回调用方的默认（列表第一项）。
+  assert.deepEqual(shouldAutoOpen({ storedId: 'space-truss', profile: CAD_PROFILE }), {
+    source: 'none',
+    workspaceId: null,
+  })
+  assert.deepEqual(shouldAutoOpen({ storedId: '   ', profile: STRUCT_PROFILE }), {
+    source: 'none',
+    workspaceId: null,
+  })
+})
+
+test('上次工作区：record 走 localStorage 键，读/写/清都不因存储异常中断', () => {
+  const storage = memoryStorage()
+  assert.equal(readLastWorkspace(storage), null)
+  assert.equal(rememberLastWorkspace('space-truss', storage), true)
+  assert.equal(storage.map.get(LAST_WORKSPACE_STORAGE_KEY), 'space-truss')
+  assert.equal(readLastWorkspace(storage), 'space-truss')
+  // 覆盖旧值（"上次"永远是最新一次成功打开）。
+  assert.equal(rememberLastWorkspace('plate', storage), true)
+  assert.equal(readLastWorkspace(storage), 'plate')
+  clearLastWorkspace(storage)
+  assert.equal(readLastWorkspace(storage), null)
+
+  // 隐私模式 / 配额满：存储调用可能抛，三件事都必须吞掉。
+  const broken = {
+    getItem() {
+      throw new Error('storage denied')
+    },
+    setItem() {
+      throw new Error('storage denied')
+    },
+    removeItem() {
+      throw new Error('storage denied')
+    },
+  }
+  assert.equal(readLastWorkspace(broken), null)
+  assert.equal(rememberLastWorkspace('space-truss', broken), false)
+  assert.doesNotThrow(() => clearLastWorkspace(broken))
+})
+
+test('上次工作区：记录可用 → 返回记录，并复用同一次 /api/state（探针不白读）', async () => {
+  const storage = memoryStorage({ [LAST_WORKSPACE_STORAGE_KEY]: 'space-truss' })
+  const calls: string[] = []
+  const fetchImpl = async (input: Parameters<typeof fetch>[0]) => {
+    calls.push(String(input))
+    return jsonResponse({ projectDocument: { name: '大跨度网架' } })
+  }
+  const decision = await resolveStartupWorkspace({
+    storedId: readLastWorkspace(storage),
+    profile: STRUCT_PROFILE,
+    workspaces: [{ id: 'portal-frame' }, { id: 'space-truss' }],
+    fetch: fetchImpl as unknown as typeof fetch,
+    storage,
+  })
+  assert.equal(decision.source, 'stored')
+  assert.equal(decision.workspaceId, 'space-truss')
+  assert.equal(decision.failure, null)
+  assert.deepEqual(calls, ['/api/state?workspace=space-truss'])
+  // 探针响应直接成为宿主 / 视口共用的首屏预取（不会第二次请求）。
+  assert.deepEqual(await decision.prefetched, { projectDocument: { name: '大跨度网架' } })
+  assert.equal(readLastWorkspace(storage), 'space-truss', '成功恢复不清记录')
+})
+
+test('上次工作区：工作区已不存在（400）→ 清记录、回退第一项并给出可读原因', async () => {
+  const storage = memoryStorage({ [LAST_WORKSPACE_STORAGE_KEY]: 'gone-workspace' })
+  const fetchImpl = async () =>
+    jsonResponse({ error: '未知工作区：gone-workspace' }, 400)
+  const decision = await resolveStartupWorkspace({
+    storedId: readLastWorkspace(storage),
+    profile: STRUCT_PROFILE,
+    workspaces: [{ id: 'portal-frame' }, { id: 'space-truss' }],
+    fetch: fetchImpl as unknown as typeof fetch,
+    storage,
+  })
+  assert.equal(decision.source, 'first')
+  assert.equal(decision.workspaceId, 'portal-frame')
+  assert.equal(decision.prefetched, null)
+  assert.deepEqual(decision.failure, {
+    workspaceId: 'gone-workspace',
+    reason: '未知工作区：gone-workspace',
+  })
+  // 关键：坏 id 不能留在 localStorage 里，否则每次启动都失败一次。
+  assert.equal(readLastWorkspace(storage), null)
+})
+
+test('上次工作区：/api/state 缺 projectDocument（文档缺）→ 同样清记录并回退', async () => {
+  const storage = memoryStorage({ [LAST_WORKSPACE_STORAGE_KEY]: 'broken' })
+  const fetchImpl = async () => jsonResponse({ document: { name: '摘要' } })
+  const decision = await resolveStartupWorkspace({
+    storedId: readLastWorkspace(storage),
+    profile: STRUCT_PROFILE,
+    workspaces: [{ id: 'portal-frame' }],
+    fetch: fetchImpl as unknown as typeof fetch,
+    storage,
+  })
+  assert.equal(decision.source, 'first')
+  assert.equal(decision.workspaceId, 'portal-frame')
+  assert.equal(decision.failure?.workspaceId, 'broken')
+  assert.match(decision.failure?.reason ?? '', /projectDocument/)
+  assert.equal(readLastWorkspace(storage), null)
+})
+
+test('上次工作区：URL 来源不探测、不清记录（旧链接失效仍回退第一项）', async () => {
+  const storage = memoryStorage({ [LAST_WORKSPACE_STORAGE_KEY]: 'space-truss' })
+  let calls = 0
+  const decision = await resolveStartupWorkspace({
+    urlWorkspace: 'plate',
+    storedId: readLastWorkspace(storage),
+    profile: STRUCT_PROFILE,
+    workspaces: [{ id: 'portal-frame' }, { id: 'plate' }],
+    fetch: (async () => {
+      calls += 1
+      throw new Error('URL 来源不该发探针请求')
+    }) as unknown as typeof fetch,
+    storage,
+  })
+  assert.equal(calls, 0)
+  assert.equal(decision.source, 'url')
+  assert.equal(decision.workspaceId, 'plate')
+  assert.equal(decision.failure, null)
+  assert.equal(readLastWorkspace(storage), 'space-truss', 'URL 打开不影响本地记录')
+
+  // 旧链接里的失效 id：仍按现有行为回退列表第一项。
+  const stale = await resolveStartupWorkspace({
+    urlWorkspace: 'removed',
+    storedId: null,
+    profile: STRUCT_PROFILE,
+    workspaces: [{ id: 'portal-frame' }],
+    storage,
+  })
+  assert.equal(stale.source, 'url')
+  assert.equal(stale.workspaceId, 'portal-frame')
+})
+
+test('上次工作区：非结构 profile 不探测、不清记录', async () => {
+  const storage = memoryStorage({ [LAST_WORKSPACE_STORAGE_KEY]: 'space-truss' })
+  let calls = 0
+  const decision = await resolveStartupWorkspace({
+    storedId: readLastWorkspace(storage),
+    profile: CAD_PROFILE,
+    workspaces: [{ id: 'some-cad-project' }],
+    fetch: (async () => {
+      calls += 1
+      throw new Error('非结构 profile 不该发探针请求')
+    }) as unknown as typeof fetch,
+    storage,
+  })
+  assert.equal(calls, 0)
+  assert.equal(decision.source, 'first')
+  assert.equal(decision.workspaceId, 'some-cad-project')
+  assert.equal(decision.failure, null)
+  assert.equal(readLastWorkspace(storage), 'space-truss')
+})
+
+test('上次工作区：没有任何来源时保持现有默认（列表第一项），不写记录', async () => {
+  const storage = memoryStorage()
+  const decision = await resolveStartupWorkspace({
+    storedId: readLastWorkspace(storage),
+    profile: STRUCT_PROFILE,
+    workspaces: [{ id: 'portal-frame' }, { id: 'space-truss' }],
+    storage,
+  })
+  assert.equal(decision.source, 'first')
+  assert.equal(decision.workspaceId, 'portal-frame')
+  assert.equal(decision.prefetched, null)
+  assert.equal(decision.failure, null)
+  assert.equal(readLastWorkspace(storage), null)
 })

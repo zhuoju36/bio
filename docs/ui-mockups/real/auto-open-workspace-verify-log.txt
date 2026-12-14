@@ -1,0 +1,30 @@
+演示服务 PID=1884779（端口 5944，数据 /tmp/auto-open-workspace-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5944
+演示服务已启动：http://127.0.0.1:5944/
+PASS A0 /api/profile 200
+PASS A1 首屏默认打开列表第一项，并写入本地记录：portal-frame
+PASS A2 手动打开 space-truss 后 localStorage 记录更新：space-truss
+PASS A3 手动打开默认项 portal-frame 也覆盖记录
+PASS A4 再次打开 space-truss，记录指向重启要恢复的目标
+浏览器上下文已关闭（storageState 已保存，模拟同一浏览器下次启动）
+演示服务 PID=1884926（端口 5944，数据 /tmp/auto-open-workspace-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5944
+PASS B0 重启后服务端 document=null（会话不持久化，问题存在）：null
+PASS B1 加载页面后 /api/struct/state 的 document 非空且是上次工作区：大跨度网架
+PASS B2 window.__structAxes 可用（结构视口真的装配完成）
+PASS B3 恢复后记录保持不变：space-truss
+PASS B4 恢复成功不显示失败横幅：null
+PASS B5 重启恢复阶段 0 pageerror
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/auto-open-workspace.png
+PASS C1 不存在的工作区：本地记录被清除
+PASS C2 回退到默认工作区，页面不卡死、文档可打开
+PASS C3 持久横幅显示可读的失败原因 / 请重新打开工作区：上次打开的工作区 missing-workspace-for-acceptance 已无法打开（未知工作区：missing-workspace-for-acceptance）；记录已清除。已回退到默认工作区 portal-frame，请从右侧「工作区」重新选择。
+PASS C4 坏 id 阶段仍 0 pageerror
+PASS C5 失败后仍可从右侧「工作区」手动打开其它项目
+PASS D1 带 ?workspace= 时 URL 压过本地记录（打开 plate）
+PASS D2 URL 打开成功后记录跟随本次成功打开的工作区：plate
+PASS D3 URL 阶段 0 pageerror
+console error（非预期，仅供记录）：0
+
+结果：19/19 PASS
+ALL_OK

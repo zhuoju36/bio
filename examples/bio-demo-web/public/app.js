@@ -73,7 +73,14 @@ import {
   createHttpStructWorkbenchSource,
   runSolveStream,
 } from './struct-workbench-bridge.js'
-import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
+import {
+  createWorkspaceOpener,
+  readLastWorkspace,
+  rememberLastWorkspace,
+  clearLastWorkspace,
+  resolveStartupWorkspace,
+  selectStatusText,
+} from './struct-workspace-open.js'
 import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
 
 const params = new URLSearchParams(location.search)
@@ -549,30 +556,60 @@ createPluginSettingsSections()
   .catch((error) => shell.notify(`读取插件设置失败：${error.message}`, 'error'))
 
 /**
- * 首屏要打开的工作区 id。
+ * 首屏工作区的决定（含"上次成功打开的工作区"恢复）。
  *
- * 与结构插件自己的选择规则**必须一致**（`?workspace=` 命中则用之，否则列表
- * 第一项）：宿主先打开一份、插件随后又打开另一份，等于让工作台在启动时
- * 连换两次文档，结果也会被清掉。
+ * 决策本体在 `struct-workspace-open.js` 的 {@link resolveStartupWorkspace}
+ * （纯逻辑 + 注入 fetch，单测覆盖）。这里只做 host 的脏活：
+ *  - 读工作区列表（URL 失效 id 的兜底与无记录时的默认项）；
+ *  - 恢复成功时把 id 写进 `params`：**结构插件只从 `?workspace=` 选工作区**，
+ *    不同步它，插件会自己去打开列表第一项，画布与工作台就此错开；
+ *  - 失败时把可读原因告诉用户（记录已由决策本体清掉）。
  *
- * 读不到工作区列表时返回 `null`：视口 / 插件仍会自己尝试加载，只是工作台
- * 面板会显示"未打开文档"的原因——不在这里抛错阻塞整个应用装配。
+ * 读不到工作区列表时仍返回 `{ workspaceId: null }`：视口 / 插件会自己尝试
+ * 加载，工作台面板显示"未打开文档"的原因——不抛错阻塞整个应用装配。
  *
- * @returns {Promise<string | null>}
+ * @param {any} profile `/api/profile` 响应体（判定是否装配了结构工作台）
+ * @returns {Promise<{
+ *   source: 'url' | 'stored' | 'first' | 'none',
+ *   workspaceId: string | null,
+ *   prefetched: Promise<unknown> | null,
+ *   fallbackId: string | null,
+ *   failure: { workspaceId: string, reason: string } | null,
+ * }>}
  */
-async function resolveInitialWorkspace() {
+async function resolveInitialWorkspace(profile) {
   try {
     const response = await fetch('/api/workspaces')
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const payload = await response.json()
     const workspaces = Array.isArray(payload?.workspaces) ? payload.workspaces : []
-    if (workspaces.length === 0) return null
-    const requested = params.get('workspace')
-    const target = workspaces.find((item) => item?.id === requested) ?? workspaces[0]
-    return typeof target?.id === 'string' ? target.id : null
+    const decision = await resolveStartupWorkspace({
+      urlWorkspace: params.get('workspace'),
+      storedId: readLastWorkspace(),
+      profile,
+      workspaces,
+    })
+    if (decision.source === 'stored' && decision.workspaceId !== null) {
+      // 与插件同一份选择：它只读 URL 的 `?workspace=`。
+      params.set('workspace', decision.workspaceId)
+    }
+    if (decision.failure !== null) {
+      shell.notify(
+        `上次打开的工作区 ${decision.failure.workspaceId} 已无法打开：${decision.failure.reason}。` +
+          '记录已清除，回退到默认工作区。',
+        'error',
+      )
+    }
+    return decision
   } catch (error) {
     shell.notify(`读取工作区列表失败：${error.message}`, 'error')
-    return null
+    return {
+      source: 'none',
+      workspaceId: null,
+      prefetched: null,
+      fallbackId: null,
+      failure: null,
+    }
   }
 }
 
@@ -1189,6 +1226,11 @@ async function assemble() {
   // 首屏快照读完再装载面板：否则面板会先画一帧"尚未载入"再闪一下。
   let opener = null
   /**
+   * 结构工作台的持久横幅；首屏恢复失败也要用它（"上次工作区已失效"必须一直
+   * 留在用户眼前，toast 几秒就没了）。没有结构工作台时保持空函数。
+   */
+  let showWorkbenchBanner = () => {}
+  /**
    * 把服务端首屏/刷新后的锁态补发给跨包镜像（P104）。
    *
    * 工作台 store 从快照同步锁时**静默**（不发 `bio:struct-lock-changed`，避免
@@ -1475,6 +1517,7 @@ async function assemble() {
     window.addEventListener('bio:document-replaced', () => setUnsaved(true))
 
     // 打开工作区的顺序与时序全部在这个模块里（含失败/只读状态的处理）。
+    showWorkbenchBanner = createWorkbenchBanner()
     opener = createWorkspaceOpener({
       source: structWorkbench,
       notify: api.notify,
@@ -1483,7 +1526,7 @@ async function assemble() {
         workbenchStatusText = typeof text === 'string' ? text : ''
         publishStatus()
       },
-      showBanner: createWorkbenchBanner(),
+      showBanner: showWorkbenchBanner,
       // 文档已交给工作台（在树快照重读之前）：通知视口重读同一份文档的只读
       // 快照。宿主不直接 import 插件模块，走窗口事件（与 `bio:struct-solved`
       // 同一约定）。**只读**，不会触发求解。
@@ -1564,7 +1607,8 @@ async function assemble() {
     // 仍有一条硬约束不变：**工作区切换的插件处理器**必须落在宿主 open 之后
     // （见下面的 `onWorkspaceChange` 包装）——切换时工作台 `open()` 是换文档，
     // 处理器先跑会把新工作区读成旧文档。
-    const initialWorkspaceId = await resolveInitialWorkspace()
+    const initialDecision = await resolveInitialWorkspace(profile)
+    const initialWorkspaceId = initialDecision.workspaceId
     if (initialWorkspaceId !== null) currentWorkspace.id = initialWorkspaceId
 
     /**
@@ -1580,10 +1624,14 @@ async function assemble() {
      * `openWorkspace` 自己读（那时宿主 open 已先把文档换成新工作区）。
      */
     if (initialWorkspaceId !== null) {
-      const promise = fetch(`/api/state?workspace=${encodeURIComponent(initialWorkspaceId)}`)
-        .then((response) => (response.ok ? response.json() : null))
-        // 预取失败不是打开失败：两个消费者都会回落到自己 fetch。
-        .catch(() => null)
+      // 恢复上次工作区时，探针已经读过同一个 `/api/state`：直接复用它的响应，
+      // 不再发第二次请求。其它来源（URL / 默认第一项）照旧在这里预取。
+      const promise =
+        initialDecision.prefetched ??
+        fetch(`/api/state?workspace=${encodeURIComponent(initialWorkspaceId)}`)
+          .then((response) => (response.ok ? response.json() : null))
+          // 预取失败不是打开失败：两个消费者都会回落到自己 fetch。
+          .catch(() => null)
       initialGeometry = { workspaceId: initialWorkspaceId, promise }
       // facade 的契约是「插件只依赖这些」；这个键与 structWorkbench 同一性质：
       // 宿主对 api 的显式扩展，插件用 `typeof` 判断，没有就自己读。
@@ -1610,7 +1658,9 @@ async function assemble() {
             ? initialOpen
             : opener.open(workspace.id)
         opening.then(
-          () => {
+          (result) => {
+            // 成功打开才记录：记录的含义是"上次成功打开的工作区"，失败不写。
+            if (result?.opened === true) rememberLastWorkspace(workspace.id)
             // 切换工作区 = 换文档：旧文档的"未保存"不再适用（旧内容也回不去了）。
             markClean()
             try {
@@ -1642,7 +1692,7 @@ async function assemble() {
     pluginsLoaded = loadClientPlugins(api, profile.clientModules ?? [])
 
     if (initialOpen !== null) {
-      await initialOpen
+      const initialResult = await initialOpen
       // 打开一份文档不是"未保存修改"：首屏/切换期间产生的 document-changed
       // （SSE 的打开事件 + 宿主 reload）在这里统一清掉。
       markClean()
@@ -1651,6 +1701,36 @@ async function assemble() {
       // promise，宿主不再真正 open，文档停在上一个工作区。复用只对首屏并发
       // 那一次有意义（见上面 initialOpen 的注释）。
       initialOpen = null
+      if (initialResult?.opened === true) {
+        // 首屏成功打开（URL / 上次记录 / 默认第一项）同样计入"上次工作区"。
+        // 恢复失败后的回退不记（见下面 failure 分支）：否则刚清掉的记录又被
+        // 默认值写回去，用户会以为恢复"成功"了。
+        if (initialDecision.failure === null) rememberLastWorkspace(initialWorkspaceId)
+      } else if (initialDecision.source === 'stored') {
+        // 探针能读、但工作台打开失败（文档内容坏了等）：记录同样不可信，清掉。
+        clearLastWorkspace()
+        const reason = initialResult?.readError ?? initialResult?.openError ?? '未知原因'
+        shell.notify(
+          `上次打开的工作区 ${initialWorkspaceId} 打不开：${reason}。记录已清除，请重新打开工作区。`,
+          'error',
+        )
+        showWorkbenchBanner(
+          `上次打开的工作区 ${initialWorkspaceId} 打不开（${reason}）；记录已清除，` +
+            '请从右侧「工作区」重新打开一个项目。',
+        )
+      }
+    }
+    if (initialDecision.failure !== null) {
+      // 探针阶段就失败（工作区不存在 / 文档缺）：记录已清，界面回退到默认项。
+      // 持久横幅给出可读原因——这正是"请打开工作区"的落点。
+      const { workspaceId, reason } = initialDecision.failure
+      const fallback = initialDecision.workspaceId
+      showWorkbenchBanner(
+        `上次打开的工作区 ${workspaceId} 已无法打开（${reason}）；记录已清除。` +
+          (fallback === null
+            ? '当前没有可打开的工作区，请检查工作区配置。'
+            : `已回退到默认工作区 ${fallback}，请从右侧「工作区」重新选择。`),
+      )
     }
   }
 
