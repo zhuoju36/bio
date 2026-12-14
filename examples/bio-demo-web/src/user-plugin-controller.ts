@@ -11,16 +11,17 @@ import {
 } from '@building-in-one/bio-updater'
 import type {
   ScanUserPluginsFn,
+  UserPluginRecord,
   UserPluginScanErrorRecord,
   UserPluginUpdateInfo,
 } from '@building-in-one/bio-updater'
 
 import type { GuardFailure } from './system-update.ts'
 
-export interface UserPluginAppliedEvent {
+export interface UserPluginAppliedEvent<TPlugin extends UserPluginRecord = DiscoveredUserPlugin> {
   readonly action: 'install' | 'remove'
   readonly pluginsDir: string
-  readonly plugin?: DiscoveredUserPlugin
+  readonly plugin?: TPlugin
   readonly removedId?: string
 }
 
@@ -29,20 +30,22 @@ export interface UserPluginAppliedOutcome {
   readonly restartRequired: boolean
 }
 
-export interface UserPluginManagerControllerOptions {
+export interface UserPluginManagerControllerOptions<
+  TPlugin extends UserPluginRecord = DiscoveredUserPlugin,
+> {
   readonly pluginsDir: string
   readonly registry?: string
   readonly npmBin?: string
   readonly isBusy: () => boolean
   readonly hasUnsavedChanges: () => boolean
-  readonly scanFn?: ScanUserPluginsFn<DiscoveredUserPlugin>
-  readonly checkUpdatesFn?: typeof checkUserPluginUpdates<DiscoveredUserPlugin>
-  readonly installFn?: typeof installUserPlugin<DiscoveredUserPlugin>
-  readonly updateFn?: typeof updateUserPlugins<DiscoveredUserPlugin>
-  readonly removeFn?: typeof removeUserPlugin<DiscoveredUserPlugin>
+  readonly scanFn?: ScanUserPluginsFn<TPlugin>
+  readonly checkUpdatesFn?: typeof checkUserPluginUpdates<TPlugin>
+  readonly installFn?: typeof installUserPlugin<TPlugin>
+  readonly updateFn?: typeof updateUserPlugins<TPlugin>
+  readonly removeFn?: typeof removeUserPlugin<TPlugin>
   readonly fetchImpl?: typeof fetch
   readonly onApplied?: (
-    event: UserPluginAppliedEvent,
+    event: UserPluginAppliedEvent<TPlugin>,
   ) => Promise<UserPluginAppliedOutcome | void> | UserPluginAppliedOutcome | void
 }
 
@@ -65,9 +68,11 @@ export interface InstallNpmPluginRequest {
   readonly confirm?: boolean
 }
 
-export interface InstallNpmPluginOutcome {
+export interface InstallNpmPluginOutcome<
+  TPlugin extends UserPluginRecord = DiscoveredUserPlugin,
+> {
   readonly ok: boolean
-  readonly plugin?: DiscoveredUserPlugin
+  readonly plugin?: TPlugin
   readonly reload: boolean
   readonly restartRequired: boolean
   readonly rolledBack?: boolean
@@ -80,9 +85,11 @@ export interface UpdateUserPluginsRequest {
   readonly confirm?: boolean
 }
 
-export interface UpdateUserPluginsOutcome {
+export interface UpdateUserPluginsOutcome<
+  TPlugin extends UserPluginRecord = DiscoveredUserPlugin,
+> {
   readonly ok: boolean
-  readonly plugins?: readonly DiscoveredUserPlugin[]
+  readonly plugins?: readonly TPlugin[]
   readonly errors?: readonly UserPluginScanErrorRecord[]
   readonly restartRequired: boolean
   readonly rolledBack?: boolean
@@ -111,32 +118,34 @@ export type UserPluginAttempt<T> = ({ readonly ok: true } & T) | GuardFailure
  * 并通过串行锁 `#operating` 与 `isBusy` / `hasUnsavedChanges` 守卫防止并发破坏运行时；
  * HTTP 层严格禁止本地路径安装（`allowLocalPath: false`）。
  */
-export class UserPluginManagerController {
+export class UserPluginManagerController<
+  TPlugin extends UserPluginRecord = DiscoveredUserPlugin,
+> {
   readonly #pluginsDir: string
   readonly #registry: string | undefined
   readonly #npmBin: string | undefined
   readonly #isBusy: () => boolean
   readonly #hasUnsavedChanges: () => boolean
-  readonly #scanFn: ScanUserPluginsFn<DiscoveredUserPlugin>
-  readonly #checkUpdatesFn: typeof checkUserPluginUpdates<DiscoveredUserPlugin>
-  readonly #installFn: typeof installUserPlugin<DiscoveredUserPlugin>
-  readonly #updateFn: typeof updateUserPlugins<DiscoveredUserPlugin>
-  readonly #removeFn: typeof removeUserPlugin<DiscoveredUserPlugin>
+  readonly #scanFn: ScanUserPluginsFn<TPlugin>
+  readonly #checkUpdatesFn: typeof checkUserPluginUpdates<TPlugin>
+  readonly #installFn: typeof installUserPlugin<TPlugin>
+  readonly #updateFn: typeof updateUserPlugins<TPlugin>
+  readonly #removeFn: typeof removeUserPlugin<TPlugin>
   readonly #fetchImpl: typeof fetch | undefined
-  readonly #onApplied: UserPluginManagerControllerOptions['onApplied']
+  readonly #onApplied: UserPluginManagerControllerOptions<TPlugin>['onApplied']
   #operating = false
 
-  constructor(options: UserPluginManagerControllerOptions) {
+  constructor(options: UserPluginManagerControllerOptions<TPlugin>) {
     this.#pluginsDir = options.pluginsDir
     this.#registry = options.registry
     this.#npmBin = options.npmBin
     this.#isBusy = options.isBusy
     this.#hasUnsavedChanges = options.hasUnsavedChanges
-    this.#scanFn = options.scanFn ?? scanUserPlugins
-    this.#checkUpdatesFn = options.checkUpdatesFn ?? checkUserPluginUpdates
-    this.#installFn = options.installFn ?? installUserPlugin
-    this.#updateFn = options.updateFn ?? updateUserPlugins
-    this.#removeFn = options.removeFn ?? removeUserPlugin
+    this.#scanFn = options.scanFn ?? (scanUserPlugins as unknown as ScanUserPluginsFn<TPlugin>)
+    this.#checkUpdatesFn = options.checkUpdatesFn ?? checkUserPluginUpdates<TPlugin>
+    this.#installFn = options.installFn ?? installUserPlugin<TPlugin>
+    this.#updateFn = options.updateFn ?? updateUserPlugins<TPlugin>
+    this.#removeFn = options.removeFn ?? removeUserPlugin<TPlugin>
     this.#fetchImpl = options.fetchImpl
     this.#onApplied = options.onApplied
   }
@@ -243,7 +252,7 @@ export class UserPluginManagerController {
   async installNpmPlugin(
     options: InstallNpmPluginRequest,
     onProgress?: (stage: string, detail: string) => void,
-  ): Promise<UserPluginAttempt<{ readonly result: InstallNpmPluginOutcome }>> {
+  ): Promise<UserPluginAttempt<{ readonly result: InstallNpmPluginOutcome<TPlugin> }>> {
     const precheck = this.validateInstall(options)
     if (!precheck.ok) return precheck
 
@@ -328,7 +337,7 @@ export class UserPluginManagerController {
   async updatePlugins(
     options: UpdateUserPluginsRequest = {},
     onProgress?: (stage: string, detail: string) => void,
-  ): Promise<UserPluginAttempt<{ readonly result: UpdateUserPluginsOutcome }>> {
+  ): Promise<UserPluginAttempt<{ readonly result: UpdateUserPluginsOutcome<TPlugin> }>> {
     const precheck = this.validateUpdate(options)
     if (!precheck.ok) return precheck
 

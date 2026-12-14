@@ -26,6 +26,7 @@ import {
   resolveServerEntry,
 } from './paths.ts'
 import { runPluginCommand } from './plugin-commands.ts'
+import { runSuiteCommand } from './suite-commands.ts'
 
 function readCliVersion(): string {
   const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
@@ -68,6 +69,11 @@ async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2)
   if (rawArgs[0] === 'plugin') {
     const code = await runPluginCommand(rawArgs.slice(1), version)
+    if (code !== 0) process.exit(code)
+    return
+  }
+  if (rawArgs[0] === 'suite') {
+    const code = await runSuiteCommand(rawArgs.slice(1), version)
     if (code !== 0) process.exit(code)
     return
   }

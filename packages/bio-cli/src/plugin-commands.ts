@@ -13,15 +13,16 @@ import {
   resolveDefaultPluginsDir,
   scanUserPlugins,
   type DiscoveredUserPlugin,
-  type ScanUserPluginsResult,
 } from '@building-in-one/bio-host'
 import {
   installUserPlugin as installUserPluginCore,
   removeUserPlugin as removeUserPluginCore,
   updateUserPlugins as updateUserPluginsCore,
   validateRegistryUrl,
+  type ScanUserPluginsFn,
   type UserPluginAction,
   type UserPluginOperationResult,
+  type UserPluginRecord,
 } from '@building-in-one/bio-updater'
 
 export type PluginAction = UserPluginAction
@@ -76,22 +77,54 @@ function normalizeAction(raw: string): PluginAction | undefined {
   }
 }
 
-export function formatPluginHelpText(version: string): string {
+export interface ManagedPackageCommandSpec<TEntry extends UserPluginRecord> {
+  readonly commandName: string
+  readonly title: string
+  readonly itemLabel: string
+  readonly dirFlag: '--plugins-dir' | '--suites-dir'
+  readonly dirEnvName: string
+  readonly defaultDir: (env: Readonly<Record<string, string | undefined>>) => string
+  readonly scan: ScanUserPluginsFn<TEntry>
+}
+
+export function formatManagedHelpText(
+  version: string,
+  spec: Pick<
+    ManagedPackageCommandSpec<UserPluginRecord>,
+    'commandName' | 'title' | 'itemLabel' | 'dirFlag' | 'dirEnvName'
+  > & { readonly defaultDirHint: string },
+): string {
   return [
-    `BiO (Building in One) v${version} — 外部插件管理`,
+    `BiO (Building in One) v${version} — ${spec.title}`,
     '',
     '用法:',
-    '  bio plugin list [--plugins-dir <dir>] [--json]',
-    '  bio plugin install <npm包名或本地插件目录> [--plugins-dir <dir>] [--registry <url>] [--json]',
-    '  bio plugin update [<插件id或npm包名>] [--plugins-dir <dir>] [--registry <url>] [--json]',
-    '  bio plugin remove <插件id或npm包名> [--plugins-dir <dir>] [--json]',
+    `  bio ${spec.commandName} list [${spec.dirFlag} <dir>] [--json]`,
+    `  bio ${spec.commandName} install <npm包名或本地${spec.itemLabel}目录> [${spec.dirFlag} <dir>] [--registry <url>] [--json]`,
+    `  bio ${spec.commandName} update [<${spec.itemLabel}id或npm包名>] [${spec.dirFlag} <dir>] [--registry <url>] [--json]`,
+    `  bio ${spec.commandName} remove <${spec.itemLabel}id或npm包名> [${spec.dirFlag} <dir>] [--json]`,
     '',
     '环境变量:',
-    '  BIO_PLUGINS_DIR   覆盖外部用户插件目录（默认 ~/.bio/plugins）',
+    `  ${spec.dirEnvName}   覆盖外部${spec.itemLabel}目录（默认 ${spec.defaultDirHint}）`,
   ].join('\n')
 }
 
-export function parsePluginArgs(argv: readonly string[]): ParsePluginResult {
+export function formatPluginHelpText(version: string): string {
+  return formatManagedHelpText(version, {
+    commandName: 'plugin',
+    title: '外部插件管理',
+    itemLabel: '插件',
+    dirFlag: '--plugins-dir',
+    dirEnvName: 'BIO_PLUGINS_DIR',
+    defaultDirHint: '~/.bio/plugins',
+  })
+}
+
+export function parseManagedCommandArgs(
+  argv: readonly string[],
+  options: { readonly dirFlag?: '--plugins-dir' | '--suites-dir'; readonly itemLabel?: string } = {},
+): ParsePluginResult {
+  const dirFlag = options.dirFlag ?? '--plugins-dir'
+  const itemLabel = options.itemLabel ?? '插件'
   if (argv.length === 0) {
     return {
       ok: true,
@@ -116,16 +149,16 @@ export function parsePluginArgs(argv: readonly string[]): ParsePluginResult {
       json = true
       continue
     }
-    if (token === '--plugins-dir') {
+    if (token === dirFlag) {
       const value = readNextValue(argv, i)
-      if (value === undefined) return { ok: false, error: '参数 --plugins-dir 缺少目录路径' }
+      if (value === undefined) return { ok: false, error: `参数 ${dirFlag} 缺少目录路径` }
       pluginsDir = value
       i++
       continue
     }
-    if (token.startsWith('--plugins-dir=')) {
-      const value = token.slice('--plugins-dir='.length).trim()
-      if (!value) return { ok: false, error: '参数 --plugins-dir 不能为空' }
+    if (token.startsWith(`${dirFlag}=`)) {
+      const value = token.slice(`${dirFlag}=`.length).trim()
+      if (!value) return { ok: false, error: `参数 ${dirFlag} 不能为空` }
       pluginsDir = value
       continue
     }
@@ -143,7 +176,7 @@ export function parsePluginArgs(argv: readonly string[]): ParsePluginResult {
       continue
     }
     if (token.startsWith('-')) {
-      return { ok: false, error: `未知参数：${token}（使用 bio plugin --help 查看用法）` }
+      return { ok: false, error: `未知参数：${token}（使用 --help 查看用法）` }
     }
 
     if (action === undefined) {
@@ -188,7 +221,7 @@ export function parsePluginArgs(argv: readonly string[]): ParsePluginResult {
     return { ok: false, error: '请指定子命令（list / install / update / remove）' }
   }
   if ((action === 'install' || action === 'remove') && target === undefined) {
-    return { ok: false, error: `子命令 ${action} 需要指定插件目标` }
+    return { ok: false, error: `子命令 ${action} 需要指定${itemLabel}目标` }
   }
   if (action === 'list' && target !== undefined) {
     return { ok: false, error: `list 不接受位置参数：${target}` }
@@ -208,6 +241,10 @@ export function parsePluginArgs(argv: readonly string[]): ParsePluginResult {
       showHelp: false,
     },
   }
+}
+
+export function parsePluginArgs(argv: readonly string[]): ParsePluginResult {
+  return parseManagedCommandArgs(argv, { dirFlag: '--plugins-dir', itemLabel: '插件' })
 }
 
 export async function installUserPlugin(
@@ -247,15 +284,19 @@ export async function updateUserPlugins(options: {
   })
 }
 
-export async function runPluginCommand(
+export async function runManagedDirectoryCommand<TEntry extends UserPluginRecord>(
   argv: readonly string[],
   version: string,
+  spec: ManagedPackageCommandSpec<TEntry> & { readonly defaultDirHint: string },
   deps: PluginCommandDeps = {},
 ): Promise<number> {
   const out = deps.out ?? ((text: string) => console.log(text))
   const err = deps.err ?? ((text: string) => console.error(text))
 
-  const parsed = parsePluginArgs(argv)
+  const parsed = parseManagedCommandArgs(argv, {
+    dirFlag: spec.dirFlag,
+    itemLabel: spec.itemLabel,
+  })
   if (!parsed.ok) {
     err(`[bio] ${parsed.error}`)
     return 2
@@ -263,49 +304,51 @@ export async function runPluginCommand(
 
   const { args } = parsed
   if (args.showHelp) {
-    out(formatPluginHelpText(version))
+    out(formatManagedHelpText(version, spec))
     return 0
   }
 
-  const pluginsDir = resolve(
-    args.pluginsDir ??
-      deps.pluginsDir ??
-      resolveDefaultPluginsDir(process.platform, deps.env ?? process.env),
+  const targetDir = resolve(
+    args.pluginsDir ?? deps.pluginsDir ?? spec.defaultDir(deps.env ?? process.env),
   )
 
-  let result: PluginOperationResult
+  let result: UserPluginOperationResult<TEntry>
   switch (args.action) {
     case 'list': {
-      const scan: ScanUserPluginsResult = scanUserPlugins(pluginsDir)
+      const scan = spec.scan(targetDir)
       result = {
         ok: true,
         action: 'list',
         pluginsDir: scan.pluginsDir,
         message:
           scan.plugins.length === 0
-            ? `外部插件目录为空（${scan.pluginsDir}）`
-            : `已发现 ${scan.plugins.length} 个外部插件（${scan.pluginsDir}）`,
+            ? `外部${spec.itemLabel}目录为空（${scan.pluginsDir}）`
+            : `已发现 ${scan.plugins.length} 个外部${spec.itemLabel}（${scan.pluginsDir}）`,
         plugins: scan.plugins,
         errors: scan.errors,
       }
       break
     }
     case 'install':
-      result = await installUserPlugin(args.target!, {
-        pluginsDir,
+      result = await installUserPluginCore(args.target!, {
+        pluginsDir: targetDir,
+        scanUserPlugins: spec.scan,
+        allowLocalPath: true,
         ...(args.registry !== undefined ? { registry: args.registry } : {}),
         ...(deps.npmBin !== undefined ? { npmBin: deps.npmBin } : {}),
       })
       break
     case 'remove':
-      result = await removeUserPlugin(args.target!, {
-        pluginsDir,
+      result = await removeUserPluginCore(args.target!, {
+        pluginsDir: targetDir,
+        scanUserPlugins: spec.scan,
         ...(deps.npmBin !== undefined ? { npmBin: deps.npmBin } : {}),
       })
       break
     case 'update':
-      result = await updateUserPlugins({
-        pluginsDir,
+      result = await updateUserPluginsCore({
+        pluginsDir: targetDir,
+        scanUserPlugins: spec.scan,
         ...(args.target !== undefined ? { target: args.target } : {}),
         ...(args.registry !== undefined ? { registry: args.registry } : {}),
         ...(deps.npmBin !== undefined ? { npmBin: deps.npmBin } : {}),
@@ -321,7 +364,7 @@ export async function runPluginCommand(
   if (!result.ok) {
     err(`[bio] ${result.message}`)
     for (const scanErr of result.errors ?? []) {
-      err(`  ! 异常插件（${scanErr.location}）：${scanErr.reason}`)
+      err(`  ! 异常${spec.itemLabel}（${scanErr.location}）：${scanErr.reason}`)
     }
     return 1
   }
@@ -335,8 +378,30 @@ export async function runPluginCommand(
       out(`  - ${entry.manifest.id}: ${entry.manifest.name ?? entry.manifest.id}${pkg} [${kind}, ${entry.manifest.trustLevel ?? 'community'}]`)
     }
     for (const scanErr of result.errors ?? []) {
-      err(`  ! 异常插件（${scanErr.location}）：${scanErr.reason}`)
+      err(`  ! 异常${spec.itemLabel}（${scanErr.location}）：${scanErr.reason}`)
     }
   }
   return 0
+}
+
+export async function runPluginCommand(
+  argv: readonly string[],
+  version: string,
+  deps: PluginCommandDeps = {},
+): Promise<number> {
+  return runManagedDirectoryCommand<DiscoveredUserPlugin>(
+    argv,
+    version,
+    {
+      commandName: 'plugin',
+      title: '外部插件管理',
+      itemLabel: '插件',
+      dirFlag: '--plugins-dir',
+      dirEnvName: 'BIO_PLUGINS_DIR',
+      defaultDirHint: '~/.bio/plugins',
+      defaultDir: (env) => resolveDefaultPluginsDir(process.platform, env),
+      scan: scanUserPlugins,
+    },
+    deps,
+  )
 }

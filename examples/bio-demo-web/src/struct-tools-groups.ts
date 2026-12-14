@@ -44,7 +44,6 @@
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import type { ProjectDocumentV8, StagedConstructionStage } from '@building-in-one/bio-struct-analysis'
-import { stageRequest } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StageMutation, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
@@ -940,7 +939,19 @@ function runStageEdit(
   const { value, recorded, session } = runEdit(
     deps,
     label,
-    (analysis) => stageRequest(analysis, payload),
+    (analysis) => {
+      if (analysis.loadsApi === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'stage-api-unavailable',
+            message: '当前结构工作台未提供施工阶段请求适配器。',
+            field: 'stage',
+          },
+        } as unknown as StageMutation
+      }
+      return analysis.loadsApi.stageRequest(payload) as StageMutation
+    },
     (failure) => (failure.ok ? '' : stageFailureText(failure.error)),
   )
   if (!value.ok) throw new ToolDomainError('施工阶段编辑被拒绝。')

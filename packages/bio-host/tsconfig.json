@@ -14,6 +14,9 @@
   ],
   "references": [
     {
+      "path": "../bio-bundle"
+    },
+    {
       "path": "../bio-core"
     },
     {

@@ -48,6 +48,7 @@ import type {
   StructCombinationGeneratorsService,
   StructEvents,
   StructLibrariesService,
+  StructLoadsRequestApi,
   StructMetricsService,
   StructPlasticHingeCapacitiesService,
   StructSolversService,
@@ -55,6 +56,7 @@ import type {
   ValidationCacheStats,
 } from './services.ts'
 import { PlasticHingeCapacityRegistryImpl } from './services.ts'
+import { createLoadsRequestApi } from './loads.ts'
 import { StructWorkbench } from './workbench.ts'
 
 export * from './services.ts'
@@ -360,6 +362,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
   ]
 
   private readonly impl: StructWorkbench
+  readonly loadsApi: StructLoadsRequestApi
 
   constructor(ctx: Context) {
     super(ctx, 'structAnalysis')
@@ -389,6 +392,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
         ctx.emit(STRUCT_EVENTS.resultChanged, { run })
       },
     })
+    this.loadsApi = createLoadsRequestApi(this.impl)
   }
 
   open(document: ProjectDocument | ProjectDocumentV8, options?: OpenDocumentOptions): void {

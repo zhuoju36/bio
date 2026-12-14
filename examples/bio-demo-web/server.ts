@@ -27,39 +27,15 @@ import type { CoordinateMemberV8, ProjectDocumentV8 } from '@building-in-one/bio
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
 import type {} from '@building-in-one/bio-plugin-struct'
-// `ctx.structAnalysis` 的类型由 workbench 的 `declare module 'cordis'` 提供，
-// 运行时的荷载/定义编辑端点也从同一个包取（与 `src/definitions.ts` 同分层）；
-// 装配本身由 profile 清单负责。
+// `ctx.structAnalysis` 等插件槽位的仅类型增强（编译期擦除，零运行时静态包耦合）。
 import type {} from '@building-in-one/bio-plugin-struct-workbench'
-// 钢结构设计插件（P296）：独立包；这里只做 HTTP 适配与类型增强。
-import { handleSteelApi } from '@building-in-one/bio-plugin-steel-design'
-import type { SteelDesignService } from '@building-in-one/bio-plugin-steel-design'
 import type {} from '@building-in-one/bio-plugin-steel-design'
-import { handleConcreteApi } from '@building-in-one/bio-plugin-concrete-design'
-import type { ConcreteDesignService } from '@building-in-one/bio-plugin-concrete-design'
 import type {} from '@building-in-one/bio-plugin-concrete-design'
-import PythonSandboxPlugin, { installPyodideRuntime } from '@building-in-one/bio-plugin-python-sandbox'
 import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-femrs'
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
-import {
-  IFC_OPEN_BODY_LIMIT_BYTES,
-  handleBimApi,
-  handleIfcApi,
-} from '@building-in-one/bio-plugin-ifc'
-import type { IfcLinkRegistry } from '@building-in-one/bio-plugin-ifc'
-import type { IfcViewerService } from '@building-in-one/bio-plugin-ifc'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
-import {
-  caseRequest,
-  combinationRequest,
-  loadsRequest,
-  loadsSnapshot,
-  patternRequest,
-  stageLockedError,
-  stageRequest,
-} from '@building-in-one/bio-plugin-struct-workbench'
 import { runTool } from '@building-in-one/bio-core'
 import type { BioProfile } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
@@ -68,6 +44,7 @@ import { createSdfKernel } from '@building-in-one/bio-sdf'
 import { createHost } from '@building-in-one/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
+import type { DiscoveredSuiteBundle } from '@building-in-one/bio-host'
 import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
@@ -216,6 +193,7 @@ import {
   timeFunctionDefinitionRequest,
 } from './src/definitions.ts'
 import {
+  DEFAULT_PROFILE_ID,
   NO_CAPABILITIES,
   ProfileSwitchController,
   appendProfileSwitchHint,
@@ -250,6 +228,10 @@ import {
   resolveSafePluginStaticFile,
   userPluginIdsInProfile,
 } from './src/user-plugins.ts'
+import {
+  loadInstalledSuites,
+  mergeProfilesWithInstalledSuites,
+} from './src/user-suites.ts'
 import {
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
@@ -981,9 +963,43 @@ const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 const SOLID_MAX_BODY_BYTES = Math.ceil(SOLID_MAX_IMPORT_BYTES / 3) * 4 + 1024 * 1024
 
 
+const BIO_SERVER_VERSION = (() => {
+  try {
+    const pkg = createRequire(import.meta.url)('./package.json') as { version?: string }
+    return typeof pkg.version === 'string' && pkg.version.trim() !== '' ? pkg.version : '0.1.0'
+  } catch {
+    return '0.1.0'
+  }
+})()
+
+const BUILTIN_PROFILE_IDS = new Set(PROFILES.map((candidate) => candidate.id))
+let installedSuiteState = loadInstalledSuites({
+  extraPluginRoots: [HERE],
+  builtInProfileIds: BUILTIN_PROFILE_IDS,
+  bioVersion: BIO_SERVER_VERSION,
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
+function refreshInstalledSuiteState(): void {
+  installedSuiteState = loadInstalledSuites({
+    suitesDir: installedSuiteState.suitesDir,
+    extraPluginRoots: [HERE],
+    builtInProfileIds: BUILTIN_PROFILE_IDS,
+    bioVersion: BIO_SERVER_VERSION,
+    warn: (message) => console.warn(`[bio-demo] ${message}`),
+  })
+}
+const allProfiles = (): readonly BioProfile[] =>
+  mergeProfilesWithInstalledSuites(PROFILES, installedSuiteState.profiles)
+if (installedSuiteState.suites.length > 0 || installedSuiteState.errors.length > 0) {
+  console.log(
+    `[bio-demo] 外部套件扫描（${installedSuiteState.suitesDir}）：发现 ${installedSuiteState.suites.length} 个` +
+      `（已合成工作台 ${installedSuiteState.profiles.length} 个，跳过异常 ${installedSuiteState.errors.length} 个）`,
+  )
+}
+
 // ── 从 profile 装配 ───────────────────────────────────────────
 //
-// 这是 ADR-0012 落地的地方：**应用从 profile 装配，而不是硬编码插件**。
+// 这是 ADR-0012 / ADR-0071 落地的地方：**应用从 profile 装配，而不是硬编码插件**。
 // 换 profile 就是换一套能力；运行期还可以经 `POST /api/profile/switch`
 // 受控切换（方案 A：服务端 dispose/apply + 客户端整页重载，见
 // `src/profile-switch.ts` 文件头）。
@@ -999,6 +1015,7 @@ try {
   startup = resolveStartupProfile({
     envProfile: process.env['BIO_PROFILE'],
     store: activeProfileStore,
+    profiles: allProfiles(),
     warn: (message) => console.warn(`[bio-demo] ${message}`),
   })
 } catch (error) {
@@ -1052,7 +1069,7 @@ if (userPluginState.plugins.length > 0 || userPluginState.errors.length > 0) {
 let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
 {
   const loaded = readPluginOverrides(DATA_DIR, { warn: warnPluginOverride })
-  const normalized = normalizeOverrides(loaded, PROFILES.map(withUserPlugins))
+  const normalized = normalizeOverrides(loaded, allProfiles().map(withUserPlugins))
   for (const message of normalized.warnings) warnPluginOverride(message)
   pluginOverrides = normalized.overrides
   const disabled = disabledIdsForProfile(pluginOverrides, profile.id)
@@ -1281,7 +1298,10 @@ const workbenchPythonBatchExecutor = createWorkbenchPythonBatchExecutor({
 
 let pythonInstallInFlight = false
 const pythonSandboxCoordinator = createBuiltinPythonSandboxCoordinator({
-  mount: async () => await host.use(PythonSandboxPlugin),
+  mount: async () => {
+    const mod = await import('@building-in-one/bio-plugin-python-sandbox')
+    return await host.use(mod.default)
+  },
   getService: currentPythonSandbox,
   contextProvider: workbenchPythonContextProvider,
   batchExecutor: workbenchPythonBatchExecutor,
@@ -1411,6 +1431,7 @@ function applyEnvironment(environment: ProfileEnvironment | null): void {
 const switchController = new ProfileSwitchController({
   runtime: coordinatedRuntime,
   store: activeProfileStore,
+  getProfiles: allProfiles,
   resolveClientDir: (manifest) => {
     try {
       const path = resolvePluginClient(manifest, HERE)
@@ -1463,7 +1484,7 @@ await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile
 function activeBaseProfile(): BioProfile | undefined {
   const id = switchController.active?.active.profile.id
   if (id === undefined) return undefined
-  const base = PROFILES.find((candidate) => candidate.id === id)
+  const base = allProfiles().find((candidate) => candidate.id === id)
   return base === undefined ? undefined : withUserPlugins(base)
 }
 
@@ -2723,17 +2744,6 @@ function activeProjectRootId(): string | undefined {
  * 注意：**所有** `/api/*` 在进入具体路由前先过一次"服务是否可用"的兜底，
  * 否则切换期间（`active = null`）会有 handler 去访问已 dispose 的服务。
  */
-const BIO_SERVER_VERSION = (() => {
-  try {
-    const pkg = JSON.parse(
-      createRequire(import.meta.url)('./package.json') ? JSON.stringify(createRequire(import.meta.url)('./package.json')) : '{}',
-    ) as { version?: string }
-    return pkg.version ?? '0.1.0'
-  } catch {
-    return '0.1.0'
-  }
-})()
-
 const AUTO_UPDATE_CHECK_ENABLED = process.env['BIO_AUTO_UPDATE_CHECK'] !== '0'
 const UPDATE_TARGET_DIR = process.env['BIO_UPDATE_TARGET_DIR']?.trim() || process.cwd()
 
@@ -2800,6 +2810,38 @@ async function applyUserPluginChange(event: UserPluginAppliedEvent): Promise<Use
   return { reload: true, restartRequired: false }
 }
 
+async function applyInstalledSuiteChange(
+  event: UserPluginAppliedEvent<DiscoveredSuiteBundle>,
+): Promise<UserPluginAppliedOutcome> {
+  refreshInstalledSuiteState()
+  const activeProfile = switchController.active?.active.profile
+  if (activeProfile === undefined) {
+    return { reload: false, restartRequired: false }
+  }
+  const changedId = event.removedId ?? event.plugin?.manifest.id
+  if (event.action === 'remove' && changedId === activeProfile.id) {
+    const switched = await switchController.switchTo(DEFAULT_PROFILE_ID, { confirm: true })
+    if (!switched.ok) {
+      return { reload: false, restartRequired: true }
+    }
+    await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+    return { reload: true, restartRequired: false }
+  }
+  if (changedId !== undefined && changedId === activeProfile.id) {
+    const base = activeBaseProfile()
+    if (base === undefined) return { reload: false, restartRequired: true }
+    const filtered = applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id))
+    let reconfig
+    try {
+      reconfig = await switchController.reconfigure(filtered.profile, { confirm: true })
+    } finally {
+      await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+    }
+    return reconfig.ok ? { reload: true, restartRequired: false } : { reload: false, restartRequired: true }
+  }
+  return { reload: false, restartRequired: false }
+}
+
 const userPluginController = new UserPluginManagerController({
   pluginsDir: userPluginState.pluginsDir,
   ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
@@ -2810,6 +2852,32 @@ const userPluginController = new UserPluginManagerController({
   hasUnsavedChanges: () =>
     documentSession.active !== undefined && documentSession.historyState().canUndo,
   onApplied: (event) => applyUserPluginChange(event),
+})
+
+const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundle>({
+  pluginsDir: installedSuiteState.suitesDir,
+  ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
+  scanFn: (suitesDir) => {
+    const state = loadInstalledSuites({
+      suitesDir,
+      extraPluginRoots: [HERE],
+      builtInProfileIds: BUILTIN_PROFILE_IDS,
+      bioVersion: BIO_SERVER_VERSION,
+    })
+    return {
+      pluginsDir: state.suitesDir,
+      exists: state.exists,
+      plugins: state.suites,
+      errors: state.errors,
+    }
+  },
+  isBusy: () =>
+    solveBackend.isRunning() ||
+    currentStructAnalysis()?.solving === true ||
+    inFlightRequests > 0,
+  hasUnsavedChanges: () =>
+    documentSession.active !== undefined && documentSession.historyState().canUndo,
+  onApplied: (event) => applyInstalledSuiteChange(event),
 })
 
 const pluginCatalogClient = new PluginCatalogClient({
@@ -3477,12 +3545,61 @@ async function handleRequest(
       return
     }
 
+    if (url.pathname === '/api/suites') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/suites 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      refreshInstalledSuiteState()
+      json(response, 200, {
+        ok: true,
+        suitesDir: installedSuiteState.suitesDir,
+        builtInProfiles: PROFILES.map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          source: 'built-in' as const,
+        })),
+        installedSuites: installedSuiteState.suites.map((suite) => ({
+          id: suite.bundle.id,
+          kind: suite.bundle.kind,
+          name: suite.bundle.name,
+          version: suite.bundle.version,
+          description: suite.description,
+          officialVerified: suite.officialVerified,
+          source: suite.source,
+          ...(suite.packageName !== undefined ? { packageName: suite.packageName } : {}),
+          ...(suite.bundle.extends !== undefined ? { extends: suite.bundle.extends } : {}),
+        })),
+        availableProfiles: switchController.availableProfiles(),
+        errors: installedSuiteState.errors,
+        warnings: installedSuiteState.warnings,
+      })
+      return
+    }
+
     if (
       url.pathname === '/api/plugins/check-updates' ||
       url.pathname === '/api/plugins/install' ||
       url.pathname === '/api/plugins/update' ||
-      url.pathname === '/api/plugins/remove'
+      url.pathname === '/api/plugins/remove' ||
+      url.pathname === '/api/suites/check-updates' ||
+      url.pathname === '/api/suites/install' ||
+      url.pathname === '/api/suites/update' ||
+      url.pathname === '/api/suites/remove'
     ) {
+      const isSuiteRoute = url.pathname.startsWith('/api/suites/')
+      const action = url.pathname.slice(isSuiteRoute ? '/api/suites/'.length : '/api/plugins/'.length)
+      const controller = isSuiteRoute ? userSuiteController : userPluginController
+      const targetLabel = isSuiteRoute ? '外部套件' : '外部插件'
+      const errorTag = isSuiteRoute ? 'suite' : 'plugin'
+
       if (request.method !== 'POST') {
         json(response, 405, {
           error: {
@@ -3518,8 +3635,8 @@ async function handleRequest(
         return
       }
 
-      if (url.pathname === '/api/plugins/check-updates') {
-        const checked = await userPluginController.checkUpdates({
+      if (action === 'check-updates') {
+        const checked = await controller.checkUpdates({
           ...(rawRegistry !== undefined ? { registry: rawRegistry } : {}),
         })
         if (!checked.ok) {
@@ -3531,6 +3648,7 @@ async function handleRequest(
         json(response, 200, {
           ok: true,
           pluginsDir: checked.pluginsDir,
+          ...(isSuiteRoute ? { suitesDir: checked.pluginsDir } : {}),
           updates: checked.updates,
           errors: checked.errors,
         })
@@ -3539,15 +3657,19 @@ async function handleRequest(
 
       const confirm = payload['confirm'] === true
 
-      if (url.pathname === '/api/plugins/remove') {
+      if (action === 'remove') {
         const rawId = payload['id']
         if (typeof rawId !== 'string') {
           json(response, 400, {
-            error: { code: 'invalid-plugin-id', message: '缺少插件标识 id。', field: 'id' },
+            error: {
+              code: 'invalid-plugin-id',
+              message: `缺少${targetLabel}标识 id。`,
+              field: 'id',
+            },
           })
           return
         }
-        const removed = await userPluginController.removePlugin({ id: rawId, confirm })
+        const removed = await controller.removePlugin({ id: rawId, confirm })
         if (!removed.ok) {
           json(response, removed.status, {
             error: { code: removed.code, message: removed.message },
@@ -3564,7 +3686,7 @@ async function handleRequest(
         return
       }
 
-      const startPluginSse = (
+      const startLifecycleSse = (
         startDetail: string,
         errorCode: string,
         run: (onProgress: (stage: string, detail: string) => void) => Promise<
@@ -3601,7 +3723,7 @@ async function handleRequest(
           })
       }
 
-      if (url.pathname === '/api/plugins/install') {
+      if (action === 'install') {
         const rawTarget = payload['target']
         if (typeof rawTarget !== 'string') {
           json(response, 400, {
@@ -3618,20 +3740,21 @@ async function handleRequest(
           ...(rawRegistry !== undefined ? { registry: rawRegistry } : {}),
           confirm,
         }
-        const precheck = userPluginController.validateInstall(installReq)
+        const precheck = controller.validateInstall(installReq)
         if (!precheck.ok) {
           json(response, precheck.status, {
             error: { code: precheck.code, message: precheck.message },
           })
           return
         }
-        await startPluginSse('已通过前置检查，准备安装外部插件…', 'plugin-install-error', (onProgress) =>
-          userPluginController.installNpmPlugin(installReq, onProgress),
+        await startLifecycleSse(
+          `已通过前置检查，准备安装${targetLabel}…`,
+          `${errorTag}-install-error`,
+          (onProgress) => controller.installNpmPlugin(installReq, onProgress),
         )
         return
       }
 
-      // /api/plugins/update
       const rawId = payload['id']
       if (rawId !== undefined && typeof rawId !== 'string') {
         json(response, 400, {
@@ -3644,15 +3767,17 @@ async function handleRequest(
         ...(rawRegistry !== undefined ? { registry: rawRegistry } : {}),
         confirm,
       }
-      const precheck = userPluginController.validateUpdate(updateReq)
+      const precheck = controller.validateUpdate(updateReq)
       if (!precheck.ok) {
         json(response, precheck.status, {
           error: { code: precheck.code, message: precheck.message },
         })
         return
       }
-      await startPluginSse('已通过前置检查，准备更新外部插件…', 'plugin-update-error', (onProgress) =>
-        userPluginController.updatePlugins(updateReq, onProgress),
+      await startLifecycleSse(
+        `已通过前置检查，准备更新${targetLabel}…`,
+        `${errorTag}-update-error`,
+        (onProgress) => controller.updatePlugins(updateReq, onProgress),
       )
       return
     }
@@ -3859,6 +3984,7 @@ async function handleRequest(
       }
 
       try {
+        const { installPyodideRuntime } = await import('@building-in-one/bio-plugin-python-sandbox')
         const installed = await installPyodideRuntime({
           version: statusCheck.body.status.version,
           includeNumpy,
@@ -6703,228 +6829,100 @@ async function handleRequest(
       return
     }
 
-    // ── 钢结构设计（P296）：首选项/设计组/覆盖项/运行验算/报告 ──────
-    //
-    // 独立插件自有 sidecar（不写 ProjectDocument）。`POST /api/steel/run` 是
-    // **唯一**会做验算的入口，只由用户点 Ribbon「运行验算」触发；AI 工具表
-    // 没有对应工具。插件未装配时明确 503，而不是让界面读到一个空壳服务。
+    // ── 插件自注册 HTTP 路由统一分发（ADR-0071 M2）──────────────
+    // 钢结构（/api/steel/*）、混凝土（/api/concrete/*）、BIM/IFC（/api/bim/*、/api/ifc/*）
+    // 等均在各自插件 apply(ctx) 时注册到 host.bio.http，卸载时自动移除。
+    const pluginHttpRoute = host.bio.http.match(url.pathname)
+    if (pluginHttpRoute !== undefined) {
+      let body: unknown
+      if (request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') {
+        const text = await readBody(request, pluginHttpRoute.maxBodyBytes)
+        if (text.trim() !== '') {
+          try {
+            body = JSON.parse(text)
+          } catch {
+            const invalidJson = pluginHttpRoute.invalidJsonError ?? {
+              code: 'invalid-json',
+              message: '请求体不是合法 JSON。',
+              field: 'body',
+            }
+            json(response, 400, { ok: false, error: invalidJson })
+            return
+          }
+        } else {
+          body = {}
+        }
+      }
+      const workspaceRoot = workspaceRoots.defaultRoot()?.path
+      const routeResult = await pluginHttpRoute.handle({
+        method: request.method ?? 'GET',
+        pathname: url.pathname,
+        search: url.searchParams,
+        body,
+        ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+      })
+      if ('binary' in routeResult) {
+        binary(response, routeResult.status, routeResult.binary, routeResult.headers ?? {})
+      } else {
+        json(response, routeResult.status, routeResult.json)
+      }
+      return
+    }
+
+    // ── 未装配专业插件时的显式 503 提示（无编译期包依赖）──────────
     if (url.pathname === '/api/steel' || url.pathname.startsWith('/api/steel/')) {
-      const steel = (host.ctx as unknown as { readonly steelDesign?: SteelDesignService }).steelDesign
-      if (steel === undefined) {
-        json(response, 503, {
-          ok: false,
-          error: {
-            code: 'steel-design-unavailable',
-            message:
-              `当前 profile（${profileId}）没有装配钢结构设计插件` +
-              '（bio-plugin-steel-design）；请在 profile 清单里启用它，或切换到含钢结构的 profile。',
-          },
-        })
-        return
-      }
-      let body: unknown
-      if (request.method === 'POST') {
-        const text = await readBody(request)
-        try {
-          body = text.trim() === '' ? {} : JSON.parse(text)
-        } catch {
-          json(response, 400, {
-            ok: false,
-            error: { code: 'steel-invalid-json', message: '请求体不是合法 JSON', field: 'body' },
-          })
-          return
-        }
-      }
-      const result = handleSteelApi(steel, {
-        method: request.method ?? 'GET',
-        pathname: url.pathname,
-        search: url.searchParams,
-        body,
+      json(response, 503, {
+        ok: false,
+        error: {
+          code: 'steel-design-unavailable',
+          message:
+            `当前 profile（${profileId}）没有装配钢结构设计插件` +
+            '（bio-plugin-steel-design）；请在 profile 清单里启用它，或切换到含钢结构的 profile。',
+        },
       })
-      json(response, result.status, result.json)
       return
     }
 
-    // ── 混凝土设计（P327）：首选项/设计组/覆盖项/运行验算/报告 ──────
-    //
-    // 独立插件自有 sidecar（不写 ProjectDocument）。`POST /api/concrete/run` 是
-    // **唯一**会做验算的入口，只由用户点 Ribbon「运行验算」触发；AI 工具表
-    // 没有对应工具。插件未装配时明确 503，而不是让界面读到一个空壳服务。
     if (url.pathname === '/api/concrete' || url.pathname.startsWith('/api/concrete/')) {
-      const concrete = (host.ctx as unknown as { readonly concreteDesign?: ConcreteDesignService }).concreteDesign
-      if (concrete === undefined) {
-        json(response, 503, {
-          ok: false,
-          error: {
-            code: 'concrete-design-unavailable',
-            message:
-              `当前 profile（${profileId}）没有装配混凝土设计插件` +
-              '（bio-plugin-concrete-design）；请在 profile 清单里启用它，或切换到含混凝土设计的 profile。',
-          },
-        })
-        return
-      }
-      let body: unknown
-      if (request.method === 'POST') {
-        const text = await readBody(request)
-        try {
-          body = text.trim() === '' ? {} : JSON.parse(text)
-        } catch {
-          json(response, 400, {
-            ok: false,
-            error: { code: 'concrete-invalid-json', message: '请求体不是合法 JSON', field: 'body' },
-          })
-          return
-        }
-      }
-      const result = handleConcreteApi(concrete, {
-        method: request.method ?? 'GET',
-        pathname: url.pathname,
-        search: url.searchParams,
-        body,
+      json(response, 503, {
+        ok: false,
+        error: {
+          code: 'concrete-design-unavailable',
+          message:
+            `当前 profile（${profileId}）没有装配混凝土设计插件` +
+            '（bio-plugin-concrete-design）；请在 profile 清单里启用它，或切换到含混凝土设计的 profile。',
+        },
       })
-      json(response, result.status, result.json)
       return
     }
 
-    // ── IFC 查看（ADR-0058 M1）：只读会话与几何 chunk ─────────────
-    //
-    // 解析在宿主（bio-plugin-ifc 的 ctx.ifc），客户端 `bio-plugin-bim` 只
-    // 通过 `/api/ifc/*` 拿树/属性/几何。几何走二进制（见插件 geometry.ts），
-    // 这里只负责读 body 与写响应；状态码/错误码全在插件的纯函数路由里。
-    //
-    // 未装配 IFC 插件（非 bim profile）时明确 503：客户端插件只有在 bim
-    // profile 里才加载，但 curl / 旧标签页仍可能打到这些端点。
-    // ── BIM 项目文档（多 IFC）：/api/bim/project/* ───────────────
-    // 文档只存链接清单与视图状态，不存 IFC 字节；路由实现在 bio-plugin-ifc
-    // 的 `handleBimApi`（与 /api/ifc/* 共用同一套 host）。
-    // `POST /api/bim/clash`（M3 碰撞检查）也走这个入口：它读两条链接的几何，
-    // 不读写任何项目文档；复用同一份 POST body 解析。
     if (
       url.pathname === '/api/bim/project' ||
       url.pathname.startsWith('/api/bim/project/') ||
       url.pathname === '/api/bim/clash'
     ) {
-      const ctx = host.ctx as unknown as {
-        readonly ifc?: IfcViewerService
-        readonly ifcLinks?: IfcLinkRegistry
-      }
-      if (ctx.ifc === undefined || ctx.ifcLinks === undefined) {
-        json(response, 503, {
-          ok: false,
-          error: {
-            code: 'capability-missing',
-            message:
-              `当前 profile（${profileId}）没有装配 BIM 项目文档能力` +
-              '（bio-plugin-ifc 的 ifcLinks）；请切换到 bim profile。',
-          },
-        })
-        return
-      }
-      let body: unknown
-      if (request.method === 'POST') {
-        const text = await readBody(request)
-        if (text.trim() !== '') {
-          try {
-            body = JSON.parse(text)
-          } catch {
-            json(response, 400, {
-              ok: false,
-              error: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
-            })
-            return
-          }
-        } else {
-          body = {}
-        }
-      }
-      const bimRoot = workspaceRoots.defaultRoot()?.path
-      const bimHost =
-        bimRoot === undefined
-          ? { service: ctx.ifc, links: ctx.ifcLinks }
-          : { service: ctx.ifc, links: ctx.ifcLinks, workspaceRoot: bimRoot }
-      const result = await handleBimApi(
-        bimHost,
-        {
-          method: request.method ?? 'GET',
-          pathname: url.pathname,
-          search: url.searchParams,
-          body,
+      json(response, 503, {
+        ok: false,
+        error: {
+          code: 'capability-missing',
+          message:
+            `当前 profile（${profileId}）没有装配 BIM 项目文档能力` +
+            '（bio-plugin-ifc 的 ifcLinks）；请切换到 bim profile。',
         },
-      )
-      if ('binary' in result) {
-        binary(response, result.status, result.binary, result.headers)
-      } else {
-        json(response, result.status, result.json)
-      }
+      })
       return
     }
 
     if (url.pathname === '/api/ifc' || url.pathname.startsWith('/api/ifc/')) {
-      const ctx = host.ctx as unknown as {
-        readonly ifc?: IfcViewerService
-        readonly ifcLinks?: IfcLinkRegistry
-      }
-      const ifc = ctx.ifc
-      if (ifc === undefined) {
-        json(response, 503, {
-          ok: false,
-          error: {
-            code: 'capability-missing',
-            message:
-              `当前 profile（${profileId}）没有装配 IFC 查看插件` +
-              '（bio-plugin-ifc）；请切换到 bim profile 再打开 IFC。',
-          },
-        })
-        return
-      }
-      let body: unknown
-      if (request.method === 'POST') {
-        // 打开 base64 时请求体可能远大于默认 32 MiB；插件的单文件上限（默认
-        // 512 MiB）在解码后再判，这里给 base64 文本留出 256 MiB 的读入上限。
-        const text = await readBody(request, IFC_OPEN_BODY_LIMIT_BYTES)
-        if (text.trim() !== '') {
-          try {
-            body = JSON.parse(text)
-          } catch {
-            json(response, 400, {
-              ok: false,
-              error: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
-            })
-            return
-          }
-        } else {
-          body = {}
-        }
-      }
-      // 有 ifcLinks 走多链接入口（/links 与 ?link=）；否则保持旧单会话语义。
-      const result =
-        ctx.ifcLinks === undefined
-          ? await handleIfcApi(ifc, {
-              method: request.method ?? 'GET',
-              pathname: url.pathname,
-              search: url.searchParams,
-              body,
-            })
-          : await handleBimApi(
-              (() => {
-                const root = workspaceRoots.defaultRoot()?.path
-                return root === undefined
-                  ? { service: ifc, links: ctx.ifcLinks }
-                  : { service: ifc, links: ctx.ifcLinks, workspaceRoot: root }
-              })(),
-              {
-                method: request.method ?? 'GET',
-                pathname: url.pathname,
-                search: url.searchParams,
-                body,
-              },
-            )
-      if ('binary' in result) {
-        binary(response, result.status, result.binary, result.headers)
-      } else {
-        json(response, result.status, result.json)
-      }
+      json(response, 503, {
+        ok: false,
+        error: {
+          code: 'capability-missing',
+          message:
+            `当前 profile（${profileId}）没有装配 IFC 查看插件` +
+            '（bio-plugin-ifc）；请切换到 bim profile 再打开 IFC。',
+        },
+      })
       return
     }
 
@@ -8925,7 +8923,12 @@ async function handleRequest(
         return
       }
       if (documentSession.locked) {
-        json(response, 422, { error: stageLockedError() })
+        const lockedErr = host.ctx.structAnalysis.loadsApi?.stageLockedError() ?? {
+          code: 'model-locked',
+          message: '模型已锁定：解锁后才能编辑施工阶段。',
+          field: 'stage',
+        }
+        json(response, 422, { error: lockedErr })
         return
       }
       const body = await readBody(request)
@@ -8941,7 +8944,7 @@ async function handleRequest(
       const service = host.ctx.structAnalysis
       if (respondSolveInProgress(response, '编辑施工阶段')) return
       const previous = readWorkbenchDocument(host.ctx)
-      const result = stageRequest(service, payload)
+      const result = service.loadsApi!.stageRequest(payload)
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       json(response, result.ok ? 200 : 400, result)
       return
@@ -9063,7 +9066,7 @@ async function handleRequest(
       }
       if (url.pathname === '/api/struct/loads' && request.method === 'GET') {
         try {
-          json(response, 200, loadsSnapshot(host.ctx.structAnalysis))
+          json(response, 200, host.ctx.structAnalysis.loadsApi!.loadsSnapshot())
         } catch (error) {
           json(response, 400, {
             error: {
@@ -9130,14 +9133,15 @@ async function handleRequest(
       // 编辑前快照：历史步记的是"操作前的文档"。读失败（未打开文档）时
       // `previous` 为 undefined，编辑函数随后会给出可操作错误，不压撤销点。
       const previous = readWorkbenchDocument(host.ctx)
+      const loadsApi = host.ctx.structAnalysis.loadsApi!
       const result =
         url.pathname === '/api/struct/loads'
-          ? loadsRequest(host.ctx.structAnalysis, payload)
+          ? loadsApi.loadsRequest(payload)
           : url.pathname === '/api/struct/patterns'
-            ? patternRequest(host.ctx.structAnalysis, payload)
+            ? loadsApi.patternRequest(payload)
             : url.pathname === '/api/struct/load-cases'
-              ? caseRequest(host.ctx.structAnalysis, payload)
-              : combinationRequest(host.ctx.structAnalysis, payload)
+              ? loadsApi.caseRequest(payload)
+              : loadsApi.combinationRequest(payload)
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       if (result.ok) json(response, 200, result)
       else json(response, 400, { error: result.error })
@@ -9760,6 +9764,10 @@ const server = createServer(async (request, response) => {
     pathname !== '/api/plugins/install' &&
     pathname !== '/api/plugins/update' &&
     pathname !== '/api/plugins/remove' &&
+    pathname !== '/api/suites/check-updates' &&
+    pathname !== '/api/suites/install' &&
+    pathname !== '/api/suites/update' &&
+    pathname !== '/api/suites/remove' &&
     pathname !== '/api/struct/events'
   if (tracked) inFlightRequests += 1
   try {

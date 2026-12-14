@@ -2494,3 +2494,15 @@ export function combinationRequest(service: LoadService, payload: unknown): Comb
   }
   return { ok: true, action: 'remove', combinationName }
 }
+
+export function createLoadsRequestApi(service: LoadService) {
+  return {
+    loadsSnapshot: () => loadsSnapshot(service),
+    loadsRequest: (payload: unknown) => loadsRequest(service, payload),
+    patternRequest: (payload: unknown) => patternRequest(service, payload),
+    caseRequest: (payload: unknown) => caseRequest(service, payload),
+    combinationRequest: (payload: unknown) => combinationRequest(service, payload),
+    stageRequest: (payload: unknown) => stageRequest(service, payload),
+    stageLockedError: () => stageLockedError(),
+  }
+}

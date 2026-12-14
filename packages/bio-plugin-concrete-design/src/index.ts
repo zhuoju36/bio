@@ -25,8 +25,9 @@
  */
 
 import { Service, defineConfig } from '@building-in-one/bio-sdk'
-import type { Context, Disposable, ToolDescriptor } from '@building-in-one/bio-sdk'
+import type { Context, Disposable, HttpRouteRegistry, ToolDescriptor } from '@building-in-one/bio-sdk'
 
+import { handleConcreteApi } from './http.ts'
 import { ConcreteDesignService } from './service.ts'
 import type { ConcreteAnalysisPort } from './design.ts'
 import { concreteTools } from './tools.ts'
@@ -54,11 +55,12 @@ export interface ConcreteDesignPluginConfig {
   readonly dataDir?: string
 }
 
-/** `ctx.bio` 的最小结构（只需要工具表注册）。 */
+/** `ctx.bio` 的最小结构（工具表与可选 HTTP 路由注册）。 */
 interface ToolHost {
   readonly tools: {
     register(tool: ToolDescriptor): Disposable
   }
+  readonly http?: HttpRouteRegistry
 }
 
 declare module 'cordis' {
@@ -98,6 +100,12 @@ export default class ConcreteDesignPlugin extends Service {
     })
     ctx.provide('concreteDesign', this.service)
     const handles = concreteTools({ service: this.service }).map((tool) => bio.tools.register(tool))
+    const httpHandle = bio.http?.register({
+      prefixes: ['/api/concrete'],
+      invalidJsonError: { code: 'concrete-invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+      handle: (req) => handleConcreteApi(this.service, req),
+    })
+    if (httpHandle !== undefined) handles.push(httpHandle)
     ctx.effect(() => () => {
       for (const handle of handles) handle()
     })
