@@ -14,6 +14,7 @@ import { test } from 'node:test'
 
 import {
   SURFACE_EDGE_SELECTION,
+  SURFACE_EXTEND_SELECTION,
   SURFACE_JOIN_SELECTION,
   SURFACE_MATCH_SELECTION,
   SURFACE_NETWORK_SELECTION,
@@ -23,6 +24,7 @@ import {
   SURFACE_REBUILD_SELECTION,
   SURFACE_SHELL_SELECTION,
   SURFACE_SINGLE_SELECTION,
+  SURFACE_SWEEP2_SELECTION,
   SURFACE_TRIM_CURVE_KEEPS,
   SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
@@ -36,14 +38,18 @@ import {
   buildPolySurfacePayload,
   buildSewPayload,
   buildShellSurfacePayload,
+  buildSweep2KernelSpec,
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
+  extendExtrudeSurfacePatch,
+  extendNurbsSurfacePatch,
   isClosedCurveObject,
   isGeneratedSurfaceObject,
   matchSurfaceReport,
   resolveEdgeSurfaceSpec,
   resolveNetworkSurfaceSpec,
   resolveSurfaceMatchSpec,
+  resolveSweep2Spec,
   resolveTrimCutterPolygons,
   surfaceEdgeReason,
   surfaceEdgeSelection,
@@ -247,6 +253,8 @@ test('命令表：S3+S4 固定 id + 建模页「曲面编辑」组', () => {
       'cad3d.surface.match-srf',
       'cad3d.surface.network',
       'cad3d.surface.match',
+      'cad3d.surface.sweep2',
+      'cad3d.surface.extend',
       'cad3d.surface.network-srf',
     ],
   )
@@ -1371,4 +1379,68 @@ test('Phase 2 命令优先交互：偏移/壳/边缘曲面/翻转/重建/接缝/
   assert.equal(SURFACE_MATCH_SELECTION.length, 2)
   assert.deepEqual(SURFACE_MATCH_SELECTION[0].kinds, ['nurbs-surface'])
   assert.deepEqual(SURFACE_MATCH_SELECTION[1].kinds, ['nurbs-surface'])
+})
+
+test('Phase 3 Sweep2：双轨扫掠几何构造（闭合轮廓→loft 17站；开放截面→4边patch；反转第二轨）', () => {
+  const rail1 = [[0, 0, 0], [5, 0, 0], [10, 0, 0]]
+  const rail2 = [[0, 4, 0], [5, 6, 0], [10, 4, 0]]
+  const closedProfile = [[0, 0, 0], [0, 4, 0], [0, 4, 1], [0, 0, 1]]
+
+  const loftSpec = buildSweep2KernelSpec(rail1, rail2, [{ closed: true, points: closedProfile }])
+  assert.equal(loftSpec.ok, true)
+  assert.equal(loftSpec.spec.kind, 'loft')
+  assert.equal(loftSpec.spec.sections.length, 17)
+  assert.equal(loftSpec.spec.sections[0].length, 4)
+
+  const openProfile = [[0, 0, 0], [0, 2, 1.5], [0, 4, 0]]
+  const patchSpec = buildSweep2KernelSpec(rail1, rail2, [{ closed: false, points: openProfile }])
+  assert.equal(patchSpec.ok, true)
+  assert.equal(patchSpec.spec.kind, 'patch')
+  assert.equal(patchSpec.spec.boundaries.length, 4)
+
+  const reversedSpec = buildSweep2KernelSpec(
+    rail1,
+    [...rail2].reverse(),
+    [{ closed: false, points: openProfile }],
+    { reverseRail2: true },
+  )
+  assert.equal(reversedSpec.ok, true)
+  assert.deepEqual(reversedSpec.spec.boundaries[2][0], [10, 4, 0])
+
+  const r1Curve = { kind: 'polyline', id: 'cv-r1', points: rail1, closed: false }
+  const r2Curve = { kind: 'polyline', id: 'cv-r2', points: rail2, closed: false }
+  const pCurve = { kind: 'polyline', id: 'cv-prof', points: closedProfile, closed: true }
+  const doc = makeDocument([pCurve, r1Curve, r2Curve])
+  const resolved = resolveSweep2Spec(
+    geoState({ document: doc, selectedIds: ['cv-prof', 'cv-r1', 'cv-r2'] }),
+  )
+  assert.equal(resolved.ok, true)
+  assert.equal(resolved.spec.kind, 'loft')
+  assert.deepEqual(resolved.rails.map((r) => r.id), ['cv-r1', 'cv-r2'])
+  assert.deepEqual(resolved.sections.map((s) => s.id), ['cv-prof'])
+
+  const emptySweep2 = makeHarness().byId.get('cad3d.surface.sweep2')
+  assert.equal(emptySweep2.enabled(), true)
+  assert.equal(emptySweep2.selection, SURFACE_SWEEP2_SELECTION)
+})
+
+test('Phase 3 ExtendSrf：拉伸面向量延伸与 NURBS 边界外推（零/负距离与非法边界拒绝）', () => {
+  const extrudeObj = { id: 'sf-ext', kind: 'extrude-surface', profile: 'cv-1', vector: [0, 0, 3] }
+  const ext = extendExtrudeSurfacePatch(extrudeObj, 2)
+  assert.equal(ext.ok, true)
+  assert.ok(Math.abs(ext.patch.vector[2] - 5) < 1e-9)
+  assert.equal(extendExtrudeSurfacePatch(extrudeObj, 0).ok, false)
+  assert.equal(extendExtrudeSurfacePatch(extrudeObj, -1).ok, false)
+
+  const nurbsExt = extendNurbsSurfacePatch(NURBS_A, 'u1', 1.5)
+  assert.equal(nurbsExt.ok, true)
+  assert.equal(nurbsExt.patch.poles.length, 3)
+  const expectedRow2X = NURBS_A.poles[2][0][0] + 1.5
+  assert.ok(Math.abs(nurbsExt.patch.poles[2][0][0] - expectedRow2X) < 1e-9)
+  assert.equal(extendNurbsSurfacePatch(NURBS_A, 'bad', 1).ok, false)
+  assert.equal(extendNurbsSurfacePatch(NURBS_A, 'u0', 0).ok, false)
+
+  const extendCmd = makeHarness().byId.get('cad3d.surface.extend')
+  assert.equal(extendCmd.enabled(), true)
+  assert.equal(extendCmd.selection, SURFACE_EXTEND_SELECTION)
 })

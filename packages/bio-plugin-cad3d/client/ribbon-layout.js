@@ -306,6 +306,7 @@ const LAYOUT = [
       'cad3d.surface.revolve',
       'cad3d.surface.loft',
       'cad3d.surface.sweep',
+      'cad3d.surface.sweep2',
       'cad3d.surface.patch',
       'cad3d.surface.edge-srf',
       'cad3d.surface.nurbs',
@@ -337,6 +338,7 @@ const LAYOUT = [
       'cad3d.surface.join',
       'cad3d.surface.trim-curve',
       'cad3d.surface.split',
+      'cad3d.surface.extend',
       'cad3d.surface.untrim',
       'cad3d.surface.extract-face',
       'cad3d.surface.explode',
@@ -402,6 +404,7 @@ const LAYOUT = [
     groupLabel: '分析',
     // S5：只读分析（曲率/拔模角/断面/面积体积）+ 关闭覆盖层；不写文档、不占 undo。
     commands: [
+      'cad3d.surface.zebra',
       'cad3d.surface.analysis-curvature',
       'cad3d.surface.analysis-draft',
       'cad3d.surface.analysis-section',

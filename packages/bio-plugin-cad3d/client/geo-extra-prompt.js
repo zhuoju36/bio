@@ -35,6 +35,8 @@ export const EXTRA_PROMPT_KINDS = Object.freeze([
   'surface-shell',
   'surface-trim-curve',
   'surface-edge',
+  'surface-sweep2',
+  'surface-extend',
   'sdf:sphere',
   'sdf:box',
   'sdf:cylinder',
@@ -58,6 +60,8 @@ function titleOf(kind) {
   if (kind === 'surface-shell') return '壳曲面'
   if (kind === 'surface-trim-curve') return '按曲线修剪'
   if (kind === 'surface-edge') return '边缘曲面'
+  if (kind === 'surface-sweep2') return '双轨扫掠'
+  if (kind === 'surface-extend') return '延伸曲面'
   if (kind === 'sdf:resolution') return 'SDF 分辨率'
   if (kind?.startsWith('sdf:')) {
     const op = kind.slice(4)
@@ -91,6 +95,10 @@ function parseVector3(raw) {
  * @param {(values:{keep:'inside'|'outside'}) => Promise<object>} [options.applySurfaceTrimCurve]
  * @param {() => {ok:boolean, curveIds?:string[], labels?:string[], spec?:object, message?:string}} [options.resolveEdgeSurfaceTarget]
  * @param {() => Promise<object>} [options.applyEdgeSurface]
+ * @param {() => {ok:boolean, railLabels?:string[], sectionLabels?:string[], message?:string}} [options.resolveSweep2Target]
+ * @param {(values:{reverseRail2:boolean}) => Promise<object>} [options.applySurfaceSweep2]
+ * @param {() => {ok:boolean, object?:object, objectKind?:string, surfaceLabel?:string, message?:string}} [options.resolveExtendSurfaceTarget]
+ * @param {(values:{side:string, distance:number}) => Promise<object>} [options.applySurfaceExtend]
  * @param {(preview:object|null) => void} [options.setSurfacePreview]
  * @param {(kind:string, targetMeta:object, values:object) => Promise<object>} [options.previewSurfacePrompt]
  * @param {object} [options.sdfSession]
@@ -137,6 +145,22 @@ export function createGeoExtraPromptSession(options = {}) {
     typeof options.applyEdgeSurface === 'function'
       ? options.applyEdgeSurface
       : async () => ({ ok: false, message: '未配置边缘曲面执行入口。' })
+  const resolveSweep2Target =
+    typeof options.resolveSweep2Target === 'function'
+      ? options.resolveSweep2Target
+      : () => ({ ok: false, message: '未配置双轨扫掠目标解析入口。' })
+  const applySurfaceSweep2 =
+    typeof options.applySurfaceSweep2 === 'function'
+      ? options.applySurfaceSweep2
+      : async () => ({ ok: false, message: '未配置双轨扫掠执行入口。' })
+  const resolveExtendSurfaceTarget =
+    typeof options.resolveExtendSurfaceTarget === 'function'
+      ? options.resolveExtendSurfaceTarget
+      : () => ({ ok: false, message: '未配置延伸曲面目标解析入口。' })
+  const applySurfaceExtend =
+    typeof options.applySurfaceExtend === 'function'
+      ? options.applySurfaceExtend
+      : async () => ({ ok: false, message: '未配置延伸曲面执行入口。' })
   const setSurfacePreview =
     typeof options.setSurfacePreview === 'function' ? options.setSurfacePreview : () => {}
   const previewSurfacePrompt =
@@ -245,8 +269,20 @@ export function createGeoExtraPromptSession(options = {}) {
         },
       ]
     }
-    if (nextKind === 'surface-edge') {
+    if (nextKind === 'surface-edge' || nextKind === 'surface-sweep2') {
       return []
+    }
+    if (nextKind === 'surface-extend') {
+      return [
+        {
+          id: 'distance',
+          kind: 'number',
+          label: '延伸距离（m，> 0）',
+          defaultValue: 1,
+          chips: [0.5, 1, 2, 5],
+          positive: true,
+        },
+      ]
     }
     if (nextKind === 'sdf:sphere') {
       return [{ id: 'r', kind: 'number', label: '半径 r（m，> 0）', defaultValue: values.r, positive: true, chips: [0.5, 1, 2] }]
@@ -392,6 +428,40 @@ export function createGeoExtraPromptSession(options = {}) {
         title: '生成 patch-surface（一条 undo）',
         run: () => void submitInput(''),
       })
+    } else if (kind === 'surface-sweep2') {
+      opts.push({
+        label: `反转第二轨${values.reverseRail2 === true ? '（已反转）' : ''}`,
+        value: 'reverse-rail2',
+        active: values.reverseRail2 === true,
+        title: '调换第 2 条轨道方向并刷新预览（避免斜扭）',
+        run: () => void submitInput('reverse-rail2'),
+      })
+      opts.push({
+        label: '创建 Enter',
+        value: '',
+        title: '生成双轨扫掠 polysurface（一条 undo）',
+        run: () => void submitInput(''),
+      })
+    } else if (kind === 'surface-extend' && targetMeta.objectKind === 'nurbs-surface') {
+      for (const side of ['u0', 'u1', 'v0', 'v1']) {
+        opts.push({
+          label: side.toUpperCase(),
+          value: side,
+          active: values.side === side,
+          title: `选择延伸控制网边界 ${side}`,
+          run: () => void submitInput(side),
+        })
+      }
+    }
+    if (kind === 'surface-extend' && Array.isArray(step?.chips)) {
+      for (const n of step.chips) {
+        opts.push({
+          label: `${n} m`,
+          value: String(n),
+          title: `延伸 ${n} m`,
+          run: () => void submitInput(String(n)),
+        })
+      }
     } else if (step?.kind === 'sdfObject') {
       const objs = sdfObjects()
       for (const obj of objs.slice(0, 6)) {
@@ -446,6 +516,17 @@ export function createGeoExtraPromptSession(options = {}) {
       const labels = Array.isArray(targetMeta.labels) ? targetMeta.labels.join(' → ') : ''
       return labels ? `边界 ${labels}` : ''
     }
+    if (kind === 'surface-sweep2') {
+      const rLabels = Array.isArray(targetMeta.railLabels) ? targetMeta.railLabels.join('、') : ''
+      const sLabels = Array.isArray(targetMeta.sectionLabels) ? targetMeta.sectionLabels.join('、') : ''
+      const rev = values.reverseRail2 === true ? '（第 2 轨已反转）' : ''
+      return `轨道 ${rLabels}；截面 ${sLabels}${rev}`
+    }
+    if (kind === 'surface-extend') {
+      const sideText =
+        targetMeta.objectKind === 'nurbs-surface' ? `；边界 ${String(values.side ?? 'u1').toUpperCase()}` : ''
+      return `${targetMeta.surfaceLabel ?? '选中曲面'}${sideText}`
+    }
     return ''
   }
 
@@ -493,7 +574,9 @@ export function createGeoExtraPromptSession(options = {}) {
       k === 'surface-offset' ||
       k === 'surface-shell' ||
       k === 'surface-trim-curve' ||
-      k === 'surface-edge'
+      k === 'surface-edge' ||
+      k === 'surface-sweep2' ||
+      k === 'surface-extend'
     )
   }
 
@@ -624,6 +707,29 @@ export function createGeoExtraPromptSession(options = {}) {
       return { ok: true, id: result.id, executed: true, close: false }
     }
 
+    if (kind === 'surface-sweep2') {
+      const result = await applySurfaceSweep2({ reverseRail2: values.reverseRail2 === true })
+      if (result?.ok !== true) {
+        committing = false
+        return inlineError(result?.message ?? '双轨扫掠失败。')
+      }
+      finish()
+      return { ok: true, id: result.id, executed: true, close: false }
+    }
+
+    if (kind === 'surface-extend') {
+      const result = await applySurfaceExtend({
+        side: values.side ?? 'u1',
+        distance: values.distance,
+      })
+      if (result?.ok !== true) {
+        committing = false
+        return inlineError(result?.message ?? '延伸曲面失败。')
+      }
+      finish()
+      return { ok: true, id: result.id, executed: true, close: false }
+    }
+
     if (kind === 'sdf:resolution') {
       const res = sdfSession?.setResolution?.(values.resolution)
       if (res?.ok !== true) {
@@ -744,6 +850,24 @@ export function createGeoExtraPromptSession(options = {}) {
         spec: target.spec ?? null,
       }
       values = {}
+    } else if (nextKind === 'surface-sweep2') {
+      const target = resolveSweep2Target()
+      if (target?.ok !== true) return { ok: false, message: target?.message ?? '请选择 2 条开放轨道与 1–2 条截面曲线。' }
+      targetMeta = {
+        railLabels: target.railLabels ?? [],
+        sectionLabels: target.sectionLabels ?? [],
+      }
+      values = { reverseRail2: false }
+    } else if (nextKind === 'surface-extend') {
+      const target = resolveExtendSurfaceTarget()
+      if (target?.ok !== true) return { ok: false, message: target?.message ?? '请选择 1 张拉伸面或 NURBS 曲面。' }
+      targetMeta = {
+        object: target.object ?? null,
+        objectId: target.object?.id,
+        objectKind: target.objectKind ?? target.object?.kind,
+        surfaceLabel: target.surfaceLabel ?? target.object?.id,
+      }
+      values = { side: 'u1', distance: 1 }
     } else if (nextKind.startsWith('sdf:')) {
       const sub = nextKind.slice(4)
       const objs = sdfObjects()
@@ -852,10 +976,17 @@ export function createGeoExtraPromptSession(options = {}) {
         'inside', 'in', 'outside', 'out', 'flip', 'f', 'invert',
         'confirm', 'ok', '确定', '创建', '内部', '外部', '反转', '切换', '切换保留侧', '保留内部', '保留外部',
       ]
+      const sweep2Tokens = ['reverse-rail2', 'reverse', 'rev', 'confirm', 'ok', '确定', '创建', '反转', '反转第二轨']
+      const extendTokens = ['u0', 'u1', 'v0', 'v1']
+      const lower = raw.toLowerCase()
       const isObj = sdfObjects().some((o) => o.id === raw || o.name === raw)
       const isTrimToken =
-        currentStep()?.kind === 'trimKeep' && trimTokens.includes(raw.toLowerCase())
-      if (!dirs.includes(raw.toLowerCase()) && !isTrimToken && !isObj) {
+        currentStep()?.kind === 'trimKeep' && trimTokens.includes(lower)
+      const isSweep2Token =
+        kind === 'surface-sweep2' && sweep2Tokens.includes(lower)
+      const isExtendToken =
+        kind === 'surface-extend' && extendTokens.includes(lower)
+      if (!dirs.includes(lower) && !isTrimToken && !isSweep2Token && !isExtendToken && !isObj) {
         cancel({ silent: true })
         return null
       }
@@ -865,7 +996,46 @@ export function createGeoExtraPromptSession(options = {}) {
     const step = currentStep()
     if (step === null) {
       if (kind === 'surface-edge' && raw === '') return commit()
+      if (kind === 'surface-sweep2') {
+        const lower = raw.toLowerCase()
+        if (raw === '' || lower === 'confirm' || lower === 'ok' || lower === '确定' || lower === '创建') {
+          return commit()
+        }
+        if (
+          lower === 'reverse-rail2' ||
+          lower === 'reverse' ||
+          lower === 'rev' ||
+          raw === '反转' ||
+          raw === '反转第二轨'
+        ) {
+          values.reverseRail2 = values.reverseRail2 !== true
+          render()
+          triggerSurfacePreview()
+          return {
+            ok: true,
+            output: `第 2 条轨道方向已${values.reverseRail2 ? '反转' : '恢复'}。`,
+            close: false,
+            executed: false,
+          }
+        }
+        return inlineError('双轨扫掠已就绪：按 Enter 创建，或输入 reverse-rail2 反转第 2 条轨道。')
+      }
       return null
+    }
+
+    if (kind === 'surface-extend' && targetMeta.objectKind === 'nurbs-surface') {
+      const lower = raw.toLowerCase()
+      if (['u0', 'u1', 'v0', 'v1'].includes(lower)) {
+        values.side = lower
+        render()
+        triggerSurfacePreview()
+        return {
+          ok: true,
+          output: `已选择延伸边界 ${lower.toUpperCase()}；请输入距离或 Enter 延伸 ${formatPromptScalar(values.distance)} m。`,
+          close: false,
+          executed: false,
+        }
+      }
     }
 
     if (step.kind === 'trimKeep') {

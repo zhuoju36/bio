@@ -197,23 +197,23 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
 })
 
 test('布局：全部命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 218)
+  assert.equal(RIBBON_COMMAND_COUNT, 221)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 218)
+  assert.equal(new Set(ids).size, 221)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 215 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 218 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 215)
+  assert.equal(ids.length - host.length, 218)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -440,6 +440,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.surface.revolve',
       'cad3d.surface.loft',
       'cad3d.surface.sweep',
+      'cad3d.surface.sweep2',
       'cad3d.surface.patch',
       'cad3d.surface.edge-srf',
       'cad3d.surface.nurbs',
@@ -458,6 +459,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.surface.join',
       'cad3d.surface.trim-curve',
       'cad3d.surface.split',
+      'cad3d.surface.extend',
       'cad3d.surface.untrim',
       'cad3d.surface.extract-face',
       'cad3d.surface.explode',
@@ -489,6 +491,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.surface.control-net-off',
     ],
     'surface/cad3d-surface-analysis': [
+      'cad3d.surface.zebra',
       'cad3d.surface.analysis-curvature',
       'cad3d.surface.analysis-draft',
       'cad3d.surface.analysis-section',
@@ -595,17 +598,17 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
 
   // 所有命令恰好一次：按组值求和 = 全部 CAD 命令。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 218)
-  assert.equal(new Set(all).size, 218)
+  assert.equal(all.length, 221)
+  assert.equal(new Set(all).size, 221)
 })
 
 test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 215)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 215)
+  assert.equal(commands.length, 218)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 218)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 215)
+  assert.equal(laidOut.length, 218)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),
@@ -680,7 +683,9 @@ test('布局覆盖：漏命令 / 多命令 / 宿主命令 / 重复 id 都抛错'
 
 test('曲面页 Ribbon 收口：冗余旧入口与未绑定占位默认 hidden，仅保留 4 个可见 Rhino 对齐分组', () => {
   const laidOut = applyCadRibbonLayout(cadCommands())
-  const visibleSurface = laidOut.filter((c) => c.tab === 'surface' && c.hidden !== true)
+  const visibleSurface = laidOut
+    .filter((c) => c.tab === 'surface' && c.hidden !== true)
+    .sort((a, b) => a.order - b.order)
   const visibleGroups = [...new Set(visibleSurface.map((c) => c.groupLabel))]
   assert.deepEqual(visibleGroups, ['创建', '编辑', '过渡与控制', '分析'])
 
@@ -702,5 +707,12 @@ test('曲面页 Ribbon 收口：冗余旧入口与未绑定占位默认 hidden�
   ]) {
     assert.equal(visibleIds.has(hiddenId), false, `${hiddenId} 应在 Ribbon 上隐藏`)
     assert.equal(laidOut.some((c) => c.id === hiddenId), true, `${hiddenId} 仍在命令注册表保留`)
+  }
+  for (const visibleId of [
+    'cad3d.surface.sweep2',
+    'cad3d.surface.extend',
+    'cad3d.surface.zebra',
+  ]) {
+    assert.equal(visibleIds.has(visibleId), true, `${visibleId} 应在曲面 Ribbon 可见`)
   }
 })

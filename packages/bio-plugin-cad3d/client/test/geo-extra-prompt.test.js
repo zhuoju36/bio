@@ -194,3 +194,54 @@ test('Phase 2 surface-edge & surface-offset inputPreview：启动即预览、Esc
   h.session.cancel()
   assert.equal(previews.at(-1), null)
 })
+
+test('Phase 3 surface-sweep2 & surface-extend：双轨反转预览与 NURBS 边界选择+距离提交', async () => {
+  const previews = []
+  let sweep2Arg = null
+  let extendArg = null
+  const h = makeHarness({
+    resolveSweep2Target: () => ({
+      ok: true,
+      railLabels: ['cv-r1', 'cv-r2'],
+      sectionLabels: ['cv-sec'],
+    }),
+    applySurfaceSweep2: async ({ reverseRail2 }) => {
+      sweep2Arg = reverseRail2
+      return { ok: true, id: 'sf-sw2' }
+    },
+    resolveExtendSurfaceTarget: () => ({
+      ok: true,
+      object: { id: 'sf-nurbs', kind: 'nurbs-surface' },
+      objectKind: 'nurbs-surface',
+      surfaceLabel: 'sf-nurbs（nurbs-surface）',
+    }),
+    applySurfaceExtend: async ({ side, distance }) => {
+      extendArg = { side, distance }
+      return { ok: true, id: 'sf-nurbs' }
+    },
+    setSurfacePreview: (p) => previews.push(p),
+    previewSurfacePrompt: async (kind, _meta, vals) => ({
+      ok: true,
+      kind,
+      mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
+      vals,
+    }),
+    isCommandToken: (text) => text === 'reverse-rail2' || text === 'v0',
+  })
+
+  h.session.start('surface-sweep2')
+  const rev = await h.session.submitInput('reverse-rail2')
+  assert.equal(rev.ok, true)
+  assert.equal(h.session.state().values.reverseRail2, true)
+  await h.session.submitInput('')
+  assert.equal(sweep2Arg, true)
+  assert.equal(previews.at(-1), null)
+
+  h.session.start('surface-extend')
+  const pickEdge = await h.session.submitInput('v0')
+  assert.equal(pickEdge.ok, true)
+  assert.equal(h.session.isActive(), true)
+  assert.equal(h.session.state().values.side, 'v0')
+  await h.session.submitInput('2.5')
+  assert.deepEqual(extendArg, { side: 'v0', distance: 2.5 })
+})
