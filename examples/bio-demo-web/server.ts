@@ -403,9 +403,12 @@ import {
 import {
   base64JsonBodyLimit,
   resolveFileCapabilities,
+  resolveFileSink,
+  resolveFileSinkQuery,
   resolveFileSourceRequest,
 } from './src/file-source.ts'
-import type { FileSourceError } from './src/file-source.ts'
+import type { FileSink, FileSourceError } from './src/file-source.ts'
+import { respondExportWithSink } from './src/export-target.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
@@ -1584,6 +1587,62 @@ function fileSourceFailure(error: FileSourceError): {
       error: { code: error.code, message: error.message, field: 'source' },
     },
   }
+}
+
+/**
+ * 导出目标（M1）解析失败 → HTTP 帧：与 `fileSourceFailure` 同一形状，
+ * `field` 换成 `sink`（客户端据它区分是"读的来源"还是"写的目标"错了）。
+ */
+function fileSinkFailure(error: FileSourceError): {
+  readonly status: number
+  readonly body: Record<string, unknown>
+} {
+  return {
+    status: error.status,
+    body: {
+      ok: false,
+      error: { code: error.code, message: error.message, field: 'sink' },
+    },
+  }
+}
+
+/**
+ * 请求体里的可选 `sink`：缺省 = 下载；形状不对直接给错误帧。
+ *
+ * `{ sink }` 是 POST 导出的统一位置；GET 导出用 query（`resolveFileSinkQuery`）。
+ */
+function sinkFromBody(payload: unknown):
+  | { readonly ok: true; readonly sink: FileSink | undefined }
+  | { readonly ok: false; readonly status: number; readonly body: Record<string, unknown> } {
+  if (!isRecord(payload)) return { ok: true, sink: undefined }
+  const parsed = resolveFileSink(payload['sink'])
+  if (parsed.ok !== true) {
+    const frame = fileSinkFailure(parsed.error)
+    return { ok: false, status: frame.status, body: frame.body }
+  }
+  return { ok: true, sink: parsed.sink }
+}
+
+/**
+ * 导出响应 + 可选目标 → 最终帧：路径写盘 / 下载两态的唯一分叉点。
+ *
+ * `bytes` 显式给 CSV（它的响应体是文本而不是 JSON）；其余端点从响应体的
+ * `bytesBase64` / `text` 里取同一份字节。失败不写盘、错误帧原样返回。
+ */
+async function exportFrameWithSink(
+  result: { readonly status: number; readonly body: unknown },
+  sink: FileSink | undefined,
+  extras: { readonly bytes?: Uint8Array; readonly filename?: string; readonly maxBytes?: number } = {},
+): Promise<{ readonly status: number; readonly body: unknown }> {
+  return respondExportWithSink({
+    sink,
+    status: result.status,
+    body: result.body,
+    capabilities: fileIoCapabilities,
+    ...(extras.bytes === undefined ? {} : { bytes: extras.bytes }),
+    ...(extras.filename === undefined ? {} : { filename: extras.filename }),
+    ...(extras.maxBytes === undefined ? {} : { maxBytes: extras.maxBytes }),
+  })
 }
 
 /**
@@ -6229,6 +6288,13 @@ async function handleRequest(
           }
           dxfBody = resolved.payload
         }
+        // M1：导出目标（下载 / 本机路径）；导入请求没有 `sink`，解析结果是
+        // `undefined`，不影响任何行为。
+        const sinkBody = sinkFromBody(dxfBody)
+        if (sinkBody.ok !== true) {
+          json(response, sinkBody.status, sinkBody.body)
+          return
+        }
         const gateway = createGeoDxfGateway()
         const result =
           url.pathname === '/api/geo/export-dxf'
@@ -6239,7 +6305,8 @@ async function handleRequest(
                 payload: dxfBody,
                 delta: wantsGeoDelta(request),
               })
-        json(response, result.status, result.body)
+        const frame = await exportFrameWithSink(result, sinkBody.sink)
+        json(response, frame.status, frame.body)
         return
       }
       // 原生 3dm 按路径导入（B 原型）：绕开 base64 接口的 64 MiB 上限与
@@ -6413,11 +6480,36 @@ async function handleRequest(
         return
       }
       // 3dm 导出（M1-B2）：含 brep 的文档需要原生 writer，先于通用分发处理；
-      // 无 brep 时仍走原来的同步 wasm 导出。
+      // 无 brep 时仍走原来的同步 wasm 导出。M1 起请求体可带 `{sink}`。
       if (url.pathname === '/api/geo/export-3dm' && request.method === 'POST') {
-        // 排空请求流（导出没有载荷），保持 keep-alive 连接干净复用。
-        await readBody(request)
+        const text = await readBody(request)
+        let sinkPayload: unknown = {}
+        if (text.trim() !== '') {
+          try {
+            sinkPayload = JSON.parse(text)
+          } catch {
+            json(response, 400, {
+              ok: false,
+              error: {
+                code: 'geo-invalid-parameter',
+                message: '请求体不是合法 JSON',
+                field: 'body',
+              },
+            })
+            return
+          }
+        }
+        const sinkBody = sinkFromBody(sinkPayload)
+        if (sinkBody.ok !== true) {
+          json(response, sinkBody.status, sinkBody.body)
+          return
+        }
         const result = await geoExport3dmResponse()
+        const frame = await exportFrameWithSink(result, sinkBody.sink)
+        if (sinkBody.sink?.kind === 'path') {
+          json(response, frame.status, frame.body)
+          return
+        }
         writeGeoApiResponse(response, result)
         return
       }
@@ -7051,14 +7143,28 @@ async function handleRequest(
         })
         return
       }
+      // M1：`?sink=path&path=` / `?savePath=` 时服务端写盘；否则维持 CSV 字节。
+      const sinkQuery = resolveFileSinkQuery(url.searchParams)
+      if (sinkQuery.ok !== true) {
+        const frame = fileSinkFailure(sinkQuery.error)
+        json(response, frame.status, frame.body)
+        return
+      }
       // 与 `/api/struct/state` 同一份快照：导出的数字必须就是界面正在显示的那一份。
-      respond(
-        response,
-        resultsCsvResponse(
-          buildCurrentStructSnapshot(),
-          url.searchParams.get('case') ?? '',
-        ),
+      const result = resultsCsvResponse(
+        buildCurrentStructSnapshot(),
+        url.searchParams.get('case') ?? '',
       )
+      if (sinkQuery.sink?.kind === 'path' && result.status === 200) {
+        const frame = await exportFrameWithSink(result, sinkQuery.sink, {
+          // CSV 的响应体是文本；BOM 在字符串里，按 UTF-8 原样编码。
+          bytes: Buffer.from(result.body, 'utf8'),
+          filename: 'results.csv',
+        })
+        json(response, frame.status, frame.body)
+        return
+      }
+      respond(response, result)
       return
     }
 
@@ -7075,7 +7181,22 @@ async function handleRequest(
         })
         return
       }
-      respond(response, modelCsvResponse(readWorkbenchDocument(host.ctx)))
+      const sinkQuery = resolveFileSinkQuery(url.searchParams)
+      if (sinkQuery.ok !== true) {
+        const frame = fileSinkFailure(sinkQuery.error)
+        json(response, frame.status, frame.body)
+        return
+      }
+      const result = modelCsvResponse(readWorkbenchDocument(host.ctx))
+      if (sinkQuery.sink?.kind === 'path' && result.status === 200) {
+        const frame = await exportFrameWithSink(result, sinkQuery.sink, {
+          bytes: Buffer.from(result.body, 'utf8'),
+          filename: 'model.csv',
+        })
+        json(response, frame.status, frame.body)
+        return
+      }
+      respond(response, result)
       return
     }
 
@@ -7560,6 +7681,12 @@ async function handleRequest(
         })
         return
       }
+      // M1：请求体里的 `{sink}` 决定"写本机路径"还是"回字节给客户端下载"。
+      const sinkBody = sinkFromBody(payload)
+      if (sinkBody.ok !== true) {
+        json(response, sinkBody.status, sinkBody.body)
+        return
+      }
       // 导出只消费 v7：`document()` 就是唯一出口，不再经 v6 只读投影。
       const service = host.ctx.structAnalysis
       // bind 保住方法里的 `this`（工作台实现依赖 `#store`）。
@@ -7571,7 +7698,8 @@ async function handleRequest(
         writer: createDxfWriter(),
         locked: documentSession.locked,
       })
-      json(response, result.status, result.body)
+      const frame = await exportFrameWithSink(result, sinkBody.sink)
+      json(response, frame.status, frame.body)
       return
     }
 
@@ -7631,6 +7759,12 @@ async function handleRequest(
         })
         return
       }
+      // M1：`{sink}` 与 DXF 导出同一口径（下载 / 本机路径）。
+      const sinkBody = sinkFromBody(payload)
+      if (sinkBody.ok !== true) {
+        json(response, sinkBody.status, sinkBody.body)
+        return
+      }
       // 导出只消费 v7：`document()` 就是唯一出口，不再经 v6 只读投影。
       // bind 保住方法里的 `this`（工作台实现依赖 `this.#store`）。
       const service = host.ctx.structAnalysis
@@ -7641,7 +7775,8 @@ async function handleRequest(
         ...(exportService === undefined ? {} : { service: exportService }),
         locked: documentSession.locked,
       })
-      json(response, result.status, result.body)
+      const frame = await exportFrameWithSink(result, sinkBody.sink)
+      json(response, frame.status, frame.body)
       return
     }
 

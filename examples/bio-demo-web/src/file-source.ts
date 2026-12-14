@@ -1,5 +1,6 @@
 /**
- * **统一文件 IO 边界**（M0）：能力检测 + 本机路径安全层 + `FileSource` 解析。
+ * **统一文件 IO 边界**（M0 读 + M1 写）：能力检测 + 本机路径安全层 +
+ * `FileSource` / `FileSink` 双模。
  *
  * 现状里三种载荷形状并存：轴网 DXF/DWG 是原始字节上传，3D 的 `import-3dm`
  * 是 base64、`import-3dm-path` 是服务器路径，结构项目打开是客户端组 JSON。
@@ -11,6 +12,10 @@
  *   | { kind: 'upload'; name: string; bytesBase64: string } // 服务端收到的字节
  *   | { kind: 'path'; name?: string; path: string }        // 仅 localFiles 能力下接受
  * ```
+ *
+ * M1 给「导出」加上对称的目标 `FileSink`（下载 / 本机路径），安全规则与
+ * 读取共用同一套根与错误码；写盘是**同目录临时文件 + rename**，允许覆盖但
+ * 如实回 `overwrote` / `warning`（见 {@link writeFileSink}）。
  *
  * ## 安全边界（写死，单测逐条钉住）
  *
@@ -24,8 +29,11 @@
  *  4. 必须是**普通文件**；目录 / 设备 / 管道一律 400 `file-not-regular`；
  *  5. 超过大小上限 413 `file-too-large`；不存在 404 `file-not-found`；
  *  6. **缺省不放宽**：只认环境变量。`BIO_LOCAL_FILES=1` 只是"允许本机路径"
- *     的显式开关；没有配置根时仍然什么都读不到（不自动回落到 `~/Documents`
- *     之类的目录）。
+ *     的显式开关；没有配置根时仍然什么都读不到 / 写不进（不自动回落到
+ *     `~/Documents` 之类的目录）。
+ *
+ * 写入侧额外规则：目标**父目录** `realpath` 后必须在根内（父目录上的符号链接
+ * 逃不出去）；目标本身是符号链接一律 403；目录 / 设备 400；普通文件允许覆盖。
  *
  * 错误码是客户端可判定的稳定契约：
  *
@@ -33,18 +41,21 @@
  * | --- | --- | --- |
  * | `local-files-unavailable` | 403 | 部署没有开放本机路径（Web 默认） |
  * | `file-path-outside-roots` | 403 | 路径越界（含 `..` / 相对路径 / 符号链接逃逸） |
- * | `file-not-found` | 404 | 路径不存在（或不可读） |
+ * | `file-not-found` | 404 | 路径不存在（或不可读；写入时指父目录不存在） |
  * | `file-not-regular` | 400 | 不是普通文件（目录等） |
  * | `file-too-large` | 413 | 超过上限 |
  * | `file-source-invalid` | 400 | 请求体里的 `source` 形状不对 / base64 非法 |
+ * | `file-sink-invalid` | 400 | `sink` 形状不对 / 显式 overwrite:false 撞已存在文件 |
+ * | `file-write-failed` | 500 | 写盘失败（权限 / rename 失败；不留半文件） |
  *
  * 本模块是**纯服务端逻辑**（`server.ts` 有顶层副作用，测试不能 import 它），
  * HTTP 帧留在 `server.ts`，判定全部在这里，`node --test` 可直接跑。
  */
 
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { lstat, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { realpathSync, statSync } from 'node:fs'
-import { basename, isAbsolute, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 /* ─────────────────────────── 类型 ─────────────────────────── */
 
@@ -52,6 +63,28 @@ import { basename, isAbsolute, resolve, sep } from 'node:path'
 export type FileSource =
   | { readonly kind: 'upload'; readonly name: string; readonly bytesBase64: string }
   | { readonly kind: 'path'; readonly name?: string; readonly path: string }
+
+/**
+ * 导出的**目标**（M1）：与 {@link FileSource} 对称。
+ *
+ * - `download`：响应照旧回给调用方（CSV 文本 / base64 / 字节），由客户端触发
+ *   浏览器下载；服务端不写盘；
+ * - `path`：服务端写本机路径（仅 `localFiles` 能力下），**不**回文件字节，
+ *   而是回 `{ok:true,savedPath,bytes}`。
+ *
+ * 覆盖口径：**允许覆盖已存在文件**（同目录临时文件 + `rename` 原子替换），
+ * 响应里带 `overwrote:true` + `warning`；不提供"默认拒绝"模式——导出的语义
+ * 就是"生成一份新文件"，拦一道覆盖确认只会让客户端多一次无意义往返。
+ * `overwrite:false` 是显式保险：已存在时返回 400 `file-sink-invalid`。
+ */
+export type FileSink =
+  | { readonly kind: 'download' }
+  | {
+      readonly kind: 'path'
+      readonly path: string
+      /** 缺省 `true`（允许覆盖）；显式 `false` 时已存在即 400。 */
+      readonly overwrite?: boolean
+    }
 
 /** 客户端可读的能力快照（`GET /api/file-io` 的 `capabilities`）。 */
 export interface FileCapabilities {
@@ -76,12 +109,45 @@ export type FileSourceErrorCode =
   | 'file-too-large'
   | 'file-source-invalid'
 
+/** 写盘（M1）新增的错误码；读取侧不会出现。 */
+export type FileSinkErrorCode = 'file-write-failed' | 'file-sink-invalid'
+
+/** 文件 IO 边界的完整错误码集合（读 + 写）。 */
+export type FileIoErrorCode = FileSourceErrorCode | FileSinkErrorCode
+
 /** 读取 / 解析 `FileSource` 失败：HTTP 层按 `status` 写状态码，body 原样。 */
 export interface FileSourceError {
-  readonly code: FileSourceErrorCode
+  readonly code: FileIoErrorCode
   readonly message: string
   readonly status: number
 }
+
+/** 写盘 / 解析 `FileSink` 失败（形状与读取侧一致）。 */
+export type FileSinkError = FileSourceError
+
+/** `writeFileSink` 的成功结果。 */
+export interface WriteFileSinkSuccess {
+  readonly ok: true
+  readonly kind: 'download' | 'path'
+  /** 实际写入的规范化绝对路径（仅 `path`）。 */
+  readonly savedPath?: string
+  /** 写入字节数（`download` 是交给调用方的字节数）。 */
+  readonly bytes: number
+  /** 是否替换了已存在文件（仅 `path`；允许覆盖口径下如实记录）。 */
+  readonly overwrote?: boolean
+  /** 覆盖时给客户端的一行说明（仅 `path`）。 */
+  readonly warning?: string
+}
+
+/** `writeFileSink` 的结果。 */
+export type WriteFileSinkResult =
+  | WriteFileSinkSuccess
+  | { readonly ok: false; readonly error: FileSourceError }
+
+/** 解析 `sink` 的结果：`undefined` 表示"没有指定"（等价 download）。 */
+export type ResolvedFileSink =
+  | { readonly ok: true; readonly sink: FileSink | undefined }
+  | { readonly ok: false; readonly error: FileSourceError }
 
 /** `readFileSource` 的成功结果：`bytes` 是**服务端实际收到的字节**。 */
 export interface ReadFileSourceSuccess {
@@ -196,10 +262,10 @@ export function resolveFileCapabilities(
 /* ─────────────────────────── 错误构造 ─────────────────────────── */
 
 function fileSourceError(
-  code: FileSourceErrorCode,
+  code: FileIoErrorCode,
   status: number,
   message: string,
-): ReadFileSourceResult {
+): { readonly ok: false; readonly error: FileSourceError } {
   return { ok: false, error: { code, status, message } }
 }
 
@@ -458,4 +524,306 @@ export async function resolveFileSourceRequest(
     bytesBase64,
     payload: next,
   }
+}
+
+/* ─────────────────────────── 统一写入（M1） ─────────────────────────── */
+
+/**
+ * 解析 `sink`（请求体 / query 都已归一成这个形状）。
+ *
+ * 只做**形状**校验：`path` 的安全边界在 {@link writeFileSink} 里（与读取侧的
+ * 分工一致——形状错误 400，安全错误 403）。
+ */
+export function resolveFileSink(value: unknown): ResolvedFileSink {
+  if (value === undefined || value === null) return { ok: true, sink: undefined }
+  if (!isRecord(value)) {
+    return fileSourceError(
+      'file-sink-invalid',
+      400,
+      'sink 必须是对象：{kind:"download"} 或 {kind:"path",path}。',
+    )
+  }
+  const kind = value['kind']
+  if (kind === 'download') return { ok: true, sink: { kind: 'download' } }
+  if (kind !== 'path') {
+    return fileSourceError(
+      'file-sink-invalid',
+      400,
+      `sink.kind=${JSON.stringify(kind)} 不支持；只接受 "download" 或 "path"。`,
+    )
+  }
+  const rawPath = value['path']
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') {
+    return fileSourceError(
+      'file-sink-invalid',
+      400,
+      'sink.path 必须是非空绝对路径（路径目标需要 {kind:"path",path}）。',
+    )
+  }
+  const overwrite = value['overwrite']
+  if (overwrite !== undefined && typeof overwrite !== 'boolean') {
+    return fileSourceError('file-sink-invalid', 400, 'sink.overwrite 只能是布尔值。')
+  }
+  return {
+    ok: true,
+    sink: {
+      kind: 'path',
+      path: rawPath.trim(),
+      ...(overwrite === undefined ? {} : { overwrite }),
+    },
+  }
+}
+
+/**
+ * `GET /api/...export...` 的目标：query `sink=path&path=<绝对路径>`（也接受
+ * `savePath=` 作为 `path` 的别名；`sink=download` 与缺省等价）。
+ *
+ * GET 没有请求体，路径只能走 query；`path` 里出现 `&` / `#` 时客户端必须
+ * `encodeURIComponent`（验收脚本就是这么做的）。
+ */
+export function resolveFileSinkQuery(
+  searchParams: URLSearchParams,
+): ResolvedFileSink {
+  const sinkValue = searchParams.get('sink')
+  const pathValue = searchParams.get('path') ?? searchParams.get('savePath')
+  if (sinkValue === null && pathValue === null) return { ok: true, sink: undefined }
+  if (sinkValue === 'download') return { ok: true, sink: { kind: 'download' } }
+  if (sinkValue === null || sinkValue === 'path') {
+    if (pathValue === null || pathValue.trim() === '') {
+      return fileSourceError(
+        'file-sink-invalid',
+        400,
+        'sink=path 需要 path=<绝对路径>（GET 只能用 query 传目标）。',
+      )
+    }
+    return resolveFileSink({ kind: 'path', path: pathValue })
+  }
+  return fileSourceError(
+    'file-sink-invalid',
+    400,
+    `sink=${JSON.stringify(sinkValue)} 不支持；只接受 "download" 或 "path"。`,
+  )
+}
+
+/** 路径目标的中间判定结果：真实父目录（已 realpath）+ 文件名。 */
+interface ResolvedWriteTarget {
+  readonly parent: string
+  readonly target: string
+}
+
+/** 拒绝把"目录写法"当成文件名：结尾分隔符 / `.` / `..`。 */
+function writeTargetOf(path: string): ResolvedWriteTarget | FileSourceError {
+  if (path.includes('\u0000')) {
+    return { code: 'file-sink-invalid', status: 400, message: 'path 含 NUL 字符，不是合法路径。' }
+  }
+  if (hasDotDotSegment(path)) {
+    return {
+      code: 'file-path-outside-roots',
+      status: 403,
+      message: `路径 ${path} 含 ".." 段；只接受允许根内的规范化绝对路径。`,
+    }
+  }
+  if (!isAbsolute(path)) {
+    return {
+      code: 'file-path-outside-roots',
+      status: 403,
+      message: `路径 ${path} 不是绝对路径；只接受允许根内的规范化绝对路径。`,
+    }
+  }
+  if (path.endsWith(sep) || path.endsWith('/') || path.endsWith('\\')) {
+    return {
+      code: 'file-not-regular',
+      status: 400,
+      message: `写入目标 ${path} 是目录写法（结尾有分隔符）；请给出具体文件名。`,
+    }
+  }
+  const base = basename(path)
+  if (base === '' || base === '.' || base === '..') {
+    return { code: 'file-sink-invalid', status: 400, message: `写入目标 ${path} 不是具体文件名。` }
+  }
+  return { parent: dirname(path), target: base }
+}
+
+/** 写同目录临时文件再 `rename`：失败时删掉临时文件，绝不留下半个目标文件。 */
+async function writeAtomically(target: string, bytes: Uint8Array): Promise<void> {
+  const temp = join(
+    dirname(target),
+    `.${basename(target)}.bio-tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
+  )
+  try {
+    // `wx`：临时名撞车时失败而不是覆盖别人；随机名让撞车实际不可能。
+    await writeFile(temp, bytes, { flag: 'wx', mode: 0o644 })
+    await rename(temp, target)
+  } catch (error) {
+    try {
+      await unlink(temp)
+    } catch {
+      // 临时文件可能根本没创建（EACCES / 撞名）：不需要清理。
+    }
+    throw error
+  }
+}
+
+/**
+ * 统一写一个 {@link FileSink}（M1）。
+ *
+ * `download` 不写盘，把字节数交回调用方（响应照旧）；`path` 的规则：
+ *
+ *  1. 仅 `capabilities.localFiles === true`，否则 403 `local-files-unavailable`；
+ *  2. 拒绝 NUL / `..` / 相对路径；结尾分隔符视为目录 → 400 `file-not-regular`；
+ *  3. **父目录** `realpath` 后必须落在允许根内（403 `file-path-outside-roots`）——
+ *     用真实父目录 + `basename` 拼出目标，父目录上的符号链接逃不出根；
+ *  4. 目标已存在：目录 / 设备一律 400 `file-not-regular`；**符号链接目标拒绝**
+ *     （403，语义是"可能写到根外的文件"）；普通文件允许覆盖（`overwrite:false`
+ *     时 400 `file-sink-invalid`），响应带 `overwrote:true` + `warning`；
+ *  5. 字节数超过上限 → 413 `file-too-large`（与上传同口径）；
+ *  6. 同目录临时文件 + `rename` 原子替换；写失败 500 `file-write-failed`，
+ *     不留下半文件。
+ *
+ * @param sink 未信任输入（与请求体同形）
+ * @param bytes 要写入的字节（导出端点从自己的响应体里取）
+ * @param options.capabilities 服务端能力（`path` 的准入门槛）
+ * @param options.maxBytes 本次端点允许的最大字节（缺省能力上限）
+ */
+export async function writeFileSink(
+  sink: unknown,
+  bytes: Uint8Array,
+  options: {
+    readonly capabilities: FileCapabilities
+    readonly maxBytes?: number
+  },
+): Promise<WriteFileSinkResult> {
+  const parsed = resolveFileSink(sink)
+  if (parsed.ok !== true) return parsed
+  const resolved = parsed.sink
+  if (resolved === undefined || resolved.kind === 'download') {
+    return { ok: true, kind: 'download', bytes: bytes.byteLength }
+  }
+  const maxBytes =
+    options.maxBytes !== undefined && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+      ? options.maxBytes
+      : options.capabilities.maxUploadBytes
+  if (bytes.byteLength > maxBytes) {
+    return fileSourceError(
+      'file-too-large',
+      413,
+      `导出文件 ${humanBytes(bytes.byteLength)}，超过上限 ${humanBytes(maxBytes)}。`,
+    )
+  }
+  if (options.capabilities.localFiles !== true) {
+    return fileSourceError(
+      'local-files-unavailable',
+      403,
+      '当前部署没有开放本机路径写入（Web 部署默认关闭）；请改用下载方式，' +
+        '或由部署方设置 BIO_LOCAL_FILE_ROOTS。',
+    )
+  }
+  const shape = writeTargetOf(resolved.path)
+  if ('code' in shape) return { ok: false, error: shape }
+
+  let parentReal: string
+  try {
+    parentReal = await realpath(shape.parent)
+  } catch (error) {
+    const code = (error as { code?: unknown }).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return fileSourceError(
+        'file-not-found',
+        404,
+        `写入目标的目录不存在：${shape.parent}（导出不会自动创建目录）。`,
+      )
+    }
+    return fileSourceError(
+      'file-write-failed',
+      500,
+      `无法解析写入目录 ${shape.parent}：${messageOf(error)}。`,
+    )
+  }
+  if (!options.capabilities.roots.some((root) => isInsideRoot(parentReal, root))) {
+    return fileSourceError(
+      'file-path-outside-roots',
+      403,
+      `写入目标的目录 ${parentReal} 不在允许根内（${options.capabilities.roots.join('、') || '未配置'}）。`,
+    )
+  }
+  let parentStats
+  try {
+    parentStats = await stat(parentReal)
+  } catch (error) {
+    return fileSourceError(
+      'file-not-found',
+      404,
+      `无法读取写入目录状态：${messageOf(error)}。`,
+    )
+  }
+  if (!parentStats.isDirectory()) {
+    return fileSourceError(
+      'file-not-regular',
+      400,
+      `写入目标的父路径 ${parentReal} 不是目录。`,
+    )
+  }
+
+  const target = join(parentReal, shape.target)
+  let existingStats
+  try {
+    existingStats = await lstat(target)
+  } catch (error) {
+    const code = (error as { code?: unknown }).code
+    if (code !== 'ENOENT') {
+      return fileSourceError(
+        'file-write-failed',
+        500,
+        `无法读取写入目标 ${target}：${messageOf(error)}。`,
+      )
+    }
+    existingStats = undefined
+  }
+  let overwrote = false
+  if (existingStats !== undefined) {
+    if (existingStats.isSymbolicLink()) {
+      return fileSourceError(
+        'file-path-outside-roots',
+        403,
+        `写入目标 ${target} 是符号链接；不接受链接作为导出目标（可能写到根外）。`,
+      )
+    }
+    if (!existingStats.isFile()) {
+      return fileSourceError(
+        'file-not-regular',
+        400,
+        `写入目标 ${target} 已存在且不是普通文件（目录 / 设备等不允许覆盖）。`,
+      )
+    }
+    if (resolved.overwrite === false) {
+      return fileSourceError(
+        'file-sink-invalid',
+        400,
+        `写入目标 ${target} 已存在；显式 overwrite:false 时拒绝覆盖。`,
+      )
+    }
+    overwrote = true
+  }
+
+  try {
+    await writeAtomically(target, bytes)
+  } catch (error) {
+    return fileSourceError(
+      'file-write-failed',
+      500,
+      `写入 ${target} 失败：${messageOf(error)}；未留下临时文件。`,
+    )
+  }
+
+  if (overwrote) {
+    return {
+      ok: true,
+      kind: 'path',
+      savedPath: target,
+      bytes: bytes.byteLength,
+      overwrote: true,
+      warning: `目标文件已存在，已覆盖：${target}。`,
+    }
+  }
+  return { ok: true, kind: 'path', savedPath: target, bytes: bytes.byteLength }
 }

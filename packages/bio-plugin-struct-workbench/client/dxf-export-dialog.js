@@ -382,11 +382,20 @@ function makeButton(api, doc, label, { primary = false, role, onClick }) {
  * @param {object} [options.store] 工作台 store（读当前选中构件）
  * @param {(options: object) => void} [options.downloadFile] 下载函数（缺省不行——命令层必须注入）
  * @param {(issues: unknown) => string} [options.formatIssues] 问题清单格式化（由命令层注入）
+ * @param {{kind:'path', path:string}} [options.sink] 导出目标（M1；缺省 = 下载）
  * @returns {Promise<{ exported: boolean, available: boolean, response?: object, cancelled?: boolean }>}
  */
 export function openDxfExportDialog(options = {}) {
   const { api, client, store } = options
   const downloadFile = options.downloadFile
+  const sink =
+    options.sink !== null &&
+    typeof options.sink === 'object' &&
+    options.sink.kind === 'path' &&
+    typeof options.sink.path === 'string' &&
+    options.sink.path.trim() !== ''
+      ? { kind: 'path', path: options.sink.path.trim() }
+      : undefined
   const formatIssues =
     typeof options.formatIssues === 'function' ? options.formatIssues : () => ''
   if (!canOpenDialog(api)) {
@@ -589,7 +598,9 @@ export function openDxfExportDialog(options = {}) {
     showError('')
     setBusy(true)
     try {
-      const response = await client.exportDxf(built.payload)
+      // M1：`sink` 是"写本机路径"，服务端写盘后回 savedPath、不再回可下载字节。
+      const payload = sink === undefined ? built.payload : { ...built.payload, sink }
+      const response = await client.exportDxf(payload)
       if (response === null || typeof response !== 'object' || response.ok !== true) {
         const message =
           response !== null && typeof response === 'object' && typeof response.message === 'string'
@@ -611,23 +622,29 @@ export function openDxfExportDialog(options = {}) {
         showError([message, issues, reasons.join('；')].filter((part) => part !== '').join('；'))
         return
       }
-      const bytes = decodeBase64Bytes(response.bytesBase64)
-      if (bytes === undefined || bytes.length === 0) {
-        showError(t('workbench.dxfExport.bad-response'))
-        return
-      }
-      const fileName =
-        typeof response.filename === 'string' && response.filename.trim() !== ''
-          ? response.filename.trim()
-          : 'model.dxf'
-      try {
-        if (typeof downloadFile !== 'function') {
-          throw new Error(t('workbench.dxfExport.no-download'))
+      const savedPath =
+        typeof response.savedPath === 'string' && response.savedPath.trim() !== ''
+          ? response.savedPath.trim()
+          : ''
+      if (savedPath === '') {
+        const bytes = decodeBase64Bytes(response.bytesBase64)
+        if (bytes === undefined || bytes.length === 0) {
+          showError(t('workbench.dxfExport.bad-response'))
+          return
         }
-        downloadFile({ fileName, bytes, mime: 'application/dxf' })
-      } catch (error) {
-        showError(t('workbench.dxfExport.download-failed', { message: messageOf(error) }))
-        return
+        const fileName =
+          typeof response.filename === 'string' && response.filename.trim() !== ''
+            ? response.filename.trim()
+            : 'model.dxf'
+        try {
+          if (typeof downloadFile !== 'function') {
+            throw new Error(t('workbench.dxfExport.no-download'))
+          }
+          downloadFile({ fileName, bytes, mime: 'application/dxf' })
+        } catch (error) {
+          showError(t('workbench.dxfExport.download-failed', { message: messageOf(error) }))
+          return
+        }
       }
       // 先解除 busy 再关窗：宿主对话框的 `onBeforeClose` 是 `() => !busy`，
       // busy 仍为 true 时 close() 会被拒绝，用户会看到"下载了但窗口没关"。

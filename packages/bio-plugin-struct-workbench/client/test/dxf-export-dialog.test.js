@@ -128,7 +128,7 @@ test('exportSummaryOf：用 stats / layers 给出提示数字，畸形字段按 
 
 /* ───────────────────────────── DOM ───────────────────────────── */
 
-function createHarness({ selected = [], exportResult, locked = false } = {}) {
+function createHarness({ selected = [], exportResult, locked = false, sink } = {}) {
   const doc = createStubDocument()
   let handle = null
   const openOptions = []
@@ -184,6 +184,7 @@ function createHarness({ selected = [], exportResult, locked = false } = {}) {
     store,
     downloadFile,
     formatIssues: (issues) => (Array.isArray(issues) ? issues.map((issue) => issue.message).join('；') : ''),
+    ...(sink === undefined ? {} : { sink }),
   })
   return { doc, handle: () => handle, openOptions, calls, downloads, done }
 }
@@ -359,4 +360,26 @@ test('对话框：下载函数缺失 / 抛错时不把导出说成成功', async
   // 第一个 harness 的取消，避免悬挂的 Promise。
   byAction(harness.handle().root, 'dxf-export-cancel')[0].dispatch('click')
   await harness.done
+})
+
+
+test('对话框（M1）：带 sink=path 时把 sink 原样放进请求体，成功后不下载', async () => {
+  const saved = {
+    ok: true,
+    filename: '门式刚架.dxf',
+    savedPath: '/tmp/roots/out/门式刚架.dxf',
+    bytes: 9,
+    stats: { entities: 5, skipped: 0, byLayer: { FRAME: 5 } },
+    layers: [],
+    skipped: [],
+  }
+  const harness = createHarness({ exportResult: saved, sink: { kind: 'path', path: '/tmp/roots/out/门式刚架.dxf' } })
+  await flush(1)
+  byAction(harness.handle().root, 'dxf-export-confirm')[0].dispatch('click')
+  const result = await harness.done
+  assert.equal(result.exported, true)
+  assert.equal(result.response.savedPath, saved.savedPath)
+  assert.deepEqual(harness.calls[0].sink, { kind: 'path', path: '/tmp/roots/out/门式刚架.dxf' })
+  // 写盘由服务端完成：客户端不能再触发一次下载。
+  assert.equal(harness.downloads.length, 0)
 })

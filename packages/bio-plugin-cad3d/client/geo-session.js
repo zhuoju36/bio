@@ -1523,23 +1523,52 @@ export function createGeoSession(options = {}) {
    *
    * 只读文档、不动历史；`filename` 缺省时回退 `model.3dm`（与服务端契约一致），
    * 但空字节按非法响应处理——下载一个 0 字节文件比报错更难排查。
+   *
+   * M1：传 `sink={kind:'path',path}` 时由**服务端**写本机路径，响应改为
+   * `{ok:true,savedPath,bytes}`（没有可下载字节）。
+   *
+   * @param {{kind:'path', path:string}} [sink]
    */
-  async function export3dm() {
+  async function export3dm(sink) {
     const missing = requireDocument()
     if (missing !== null) return missing
     if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    const target =
+      sink !== null &&
+      typeof sink === 'object' &&
+      sink.kind === 'path' &&
+      typeof sink.path === 'string' &&
+      sink.path.trim() !== ''
+        ? { kind: 'path', path: sink.path.trim() }
+        : undefined
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.export3dm)
+      const result = await requestJson(
+        GEO_ENDPOINTS.export3dm,
+        target === undefined ? {} : { payload: { sink: target } },
+      )
       if (!result.ok) return result
+      const filename =
+        typeof result.payload.filename === 'string' && result.payload.filename !== ''
+          ? result.payload.filename
+          : 'model.3dm'
+      const savedPath =
+        typeof result.payload.savedPath === 'string' ? result.payload.savedPath.trim() : ''
+      if (savedPath !== '') {
+        return {
+          ok: true,
+          saved: true,
+          savedPath,
+          filename,
+          warnings: normalizeWarnings(result.payload.warnings),
+          document: state.document,
+          history: state.history,
+        }
+      }
       const bytesBase64 =
         typeof result.payload.bytesBase64 === 'string' ? result.payload.bytesBase64 : ''
       if (bytesBase64 === '') {
         return fail('3dm 导出响应缺少文件字节。', 'geo-invalid-response')
       }
-      const filename =
-        typeof result.payload.filename === 'string' && result.payload.filename !== ''
-          ? result.payload.filename
-          : 'model.3dm'
       return {
         ok: true,
         filename,
@@ -1604,23 +1633,54 @@ export function createGeoSession(options = {}) {
    *
    * 只读文档、不动历史；无 draft wasm 时服务端回 503，这里把原文透传。
    * 空字节按非法响应处理（下载 0 字节文件比报错更难排查）。
+   *
+   * M1：传 `sink={kind:'path',path}` 时由**服务端**写本机路径。
+   *
+   * @param {{kind:'path', path:string}} [sink]
    */
-  async function exportDxf() {
+  async function exportDxf(sink) {
     const missing = requireDocument()
     if (missing !== null) return missing
     if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    const target =
+      sink !== null &&
+      typeof sink === 'object' &&
+      sink.kind === 'path' &&
+      typeof sink.path === 'string' &&
+      sink.path.trim() !== ''
+        ? { kind: 'path', path: sink.path.trim() }
+        : undefined
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.exportDxf, { payload: {} })
+      const result = await requestJson(GEO_ENDPOINTS.exportDxf, {
+        payload: target === undefined ? {} : { sink: target },
+      })
       if (!result.ok) return result
+      const filename =
+        typeof result.payload.filename === 'string' && result.payload.filename !== ''
+          ? result.payload.filename
+          : 'model.dxf'
+      const savedPath =
+        typeof result.payload.savedPath === 'string' ? result.payload.savedPath.trim() : ''
+      if (savedPath !== '') {
+        return {
+          ok: true,
+          saved: true,
+          savedPath,
+          filename,
+          bytes: typeof result.payload.bytes === 'number' ? result.payload.bytes : 0,
+          skipped: Array.isArray(result.payload.skipped) ? result.payload.skipped : [],
+          notes: normalizeWarnings(result.payload.notes),
+          stats: result.payload.stats ?? null,
+          layers: Array.isArray(result.payload.layers) ? result.payload.layers : [],
+          document: state.document,
+          history: state.history,
+        }
+      }
       const bytesBase64 =
         typeof result.payload.bytesBase64 === 'string' ? result.payload.bytesBase64 : ''
       if (bytesBase64 === '') {
         return fail('DXF 导出响应缺少文件字节。', 'geo-invalid-response')
       }
-      const filename =
-        typeof result.payload.filename === 'string' && result.payload.filename !== ''
-          ? result.payload.filename
-          : 'model.dxf'
       return {
         ok: true,
         filename,

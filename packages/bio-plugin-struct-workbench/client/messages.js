@@ -2470,6 +2470,8 @@ export const workbenchMessages = {
     'workbench.file.saving-as': "正在另存为 {name}…",
     'workbench.file.exported-results': "已导出结果：{name}",
     'workbench.file.exported-model': "已导出模型：{name}",
+    'workbench.file.saved-to': "已保存到 {path}",
+    'workbench.file.saved-path-missing': "服务端没有返回保存路径（savedPath）；这次导出可能没有写盘。",
     'workbench.file.cancelled-export': "已取消导出结果",
     'workbench.file.cancelled-library': "已取消库导入",
     'workbench.file.opened-library.material': "已打开材料库导入",
@@ -5459,6 +5461,8 @@ export const workbenchMessages = {
     'workbench.file.saving-as': "Saving as {name}…", // needs-review
     'workbench.file.exported-results': "Exported results: {name}", // needs-review
     'workbench.file.exported-model': "Exported model: {name}", // needs-review
+    'workbench.file.saved-to': "Saved to {path}", // needs-review
+    'workbench.file.saved-path-missing': "The server returned no saved path (savedPath); this export may not have been written.", // needs-review
     'workbench.file.cancelled-export': "Export cancelled", // needs-review
     'workbench.file.cancelled-library': "Library import cancelled", // needs-review
     'workbench.file.opened-library.material': "Material library import opened", // needs-review

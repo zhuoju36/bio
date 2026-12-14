@@ -256,6 +256,7 @@ function makeButton(api, doc, label, { primary = false, role, onClick }) {
  * @param {(message: string, kind?: string) => void} [options.notify] 宿主提示（成功时播报）
  * @param {(options: { fileName: string, bytes: Uint8Array, mime: string, blob?: Blob }) => void} [options.download]
  * @param {(issues: unknown) => string} [options.formatIssues] 问题清单格式化（由命令层注入）
+ * @param {{kind:'path', path:string}} [options.sink] 导出目标（M1；缺省 = 下载）
  * @returns {Promise<{ exported: boolean, available: boolean, response?: object, cancelled?: boolean }>}
  */
 export function openS2kExportDialog(options = {}) {
@@ -263,6 +264,14 @@ export function openS2kExportDialog(options = {}) {
   const t = typeof options.t === 'function' ? options.t : defaultT
   const notify = typeof options.notify === 'function' ? options.notify : undefined
   const download = options.download
+  const sink =
+    options.sink !== null &&
+    typeof options.sink === 'object' &&
+    options.sink.kind === 'path' &&
+    typeof options.sink.path === 'string' &&
+    options.sink.path.trim() !== ''
+      ? { kind: 'path', path: options.sink.path.trim() }
+      : undefined
   const formatIssues =
     typeof options.formatIssues === 'function' ? options.formatIssues : () => ''
   if (!canOpenDialog(api)) {
@@ -394,7 +403,9 @@ export function openS2kExportDialog(options = {}) {
     showError('')
     setBusy(true)
     try {
-      const response = await client.exportS2k(built.payload)
+      // M1：`sink` 是"写本机路径"，服务端写盘后回 savedPath、不再由客户端下载。
+      const payload = sink === undefined ? built.payload : { ...built.payload, sink }
+      const response = await client.exportS2k(payload)
       if (response === null || typeof response !== 'object' || response.ok !== true) {
         const message =
           response !== null && typeof response === 'object' && typeof response.message === 'string'
@@ -421,22 +432,28 @@ export function openS2kExportDialog(options = {}) {
         showError(t('workbench.s2kExport.bad-response'))
         return
       }
-      const bytes = new TextEncoder().encode(text)
-      const fileName =
-        typeof response.filename === 'string' && response.filename.trim() !== ''
-          ? response.filename.trim()
-          : 'model.s2k'
-      const mime = 'text/plain;charset=utf-8'
-      try {
-        if (typeof download !== 'function') {
-          throw new Error(t('workbench.s2kExport.no-download'))
+      const savedPath =
+        typeof response.savedPath === 'string' && response.savedPath.trim() !== ''
+          ? response.savedPath.trim()
+          : ''
+      if (savedPath === '') {
+        const bytes = new TextEncoder().encode(text)
+        const fileName =
+          typeof response.filename === 'string' && response.filename.trim() !== ''
+            ? response.filename.trim()
+            : 'model.s2k'
+        const mime = 'text/plain;charset=utf-8'
+        try {
+          if (typeof download !== 'function') {
+            throw new Error(t('workbench.s2kExport.no-download'))
+          }
+          const blob =
+            typeof globalThis.Blob === 'function' ? new globalThis.Blob([bytes], { type: mime }) : undefined
+          download({ fileName, bytes, mime, ...(blob === undefined ? {} : { blob }) })
+        } catch (error) {
+          showError(t('workbench.s2kExport.download-failed', { message: messageOf(error) }))
+          return
         }
-        const blob =
-          typeof globalThis.Blob === 'function' ? new globalThis.Blob([bytes], { type: mime }) : undefined
-        download({ fileName, bytes, mime, ...(blob === undefined ? {} : { blob }) })
-      } catch (error) {
-        showError(t('workbench.s2kExport.download-failed', { message: messageOf(error) }))
-        return
       }
       const summary = s2kExportSummaryOf(response)
       const skipped =
@@ -445,13 +462,16 @@ export function openS2kExportDialog(options = {}) {
           : ''
       const warnings =
         summary.warnings > 0 ? t('workbench.s2kExport.warnings', { count: summary.warnings }) : ''
+      // M1：写本机路径成功时，toast 明确报"已保存到 <path>"（与下载区分开）。
       notify?.(
-        t('workbench.s2kExport.success', {
-          name: summary.name,
-          members: summary.members,
-          bytes: summary.bytes,
-          skipped,
-        }) + warnings,
+        savedPath === ''
+          ? t('workbench.s2kExport.success', {
+              name: summary.name,
+              members: summary.members,
+              bytes: summary.bytes,
+              skipped,
+            }) + warnings
+          : t('workbench.file.saved-to', { path: savedPath }),
         'info',
       )
       // 先解除 busy 再关窗：宿主对话框的 `onBeforeClose` 是 `() => !busy`，

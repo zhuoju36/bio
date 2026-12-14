@@ -48,12 +48,37 @@ export type FileSourcePayload =
   | { readonly kind: 'path'; readonly path: string; readonly name?: string }
 
 /**
- * 宿主文件 IO facade（M0）。
+ * 导出目标（M1）：`download` 由客户端下载，`path` 由服务端写盘。
+ *
+ * 线上载荷直接放进导出请求：GET 用 `?sink=path&path=`，POST 用 `{ sink }`。
+ */
+export type FileSinkPayload =
+  | { readonly kind: 'download' }
+  | { readonly kind: 'path'; readonly path: string; readonly overwrite?: boolean }
+
+/** `api.fileIO.save` 的结果；`null` = 用户取消。 */
+export type SaveTarget =
+  | { readonly kind: 'path'; readonly path: string; readonly name: string }
+  | {
+      readonly kind: 'download'
+      readonly name: string
+      /** 是否已由宿主按传入的 `bytes` 触发下载（未传 `bytes` 时为 false）。 */
+      readonly wrote: boolean
+      readonly reason?: string
+    }
+
+/**
+ * 宿主文件 IO facade（M0 读 / M1 写）。
  *
  * **可选契约**：旧宿主没有 `api.fileIO`，插件必须按
  * `typeof api.fileIO?.pick === 'function'` 判断并退回自己的 `<input type=file>`。
  * `pick` 在 `allowPath && capabilities.localFiles` 时走本机路径（原生壳对话框
- * 或宿主路径输入框），否则走上传；取消返回 `null`。M0 不含保存（M2）。
+ * 或宿主路径输入框），否则走上传；取消返回 `null`。
+ *
+ * `save`（M1）选导出目标：`allowPath && localFiles` 时先问"本机路径 / 下载"
+ * （原生壳 `window.__BIO_HOST__.fileDialog.save` 优先，否则宿主对话框）；
+ * `path` 只回路径、**客户端不写盘**，由调用方把 `sink` 传给服务端导出端点。
+ * 没有 `save` 的旧宿主按"下载"处理。
  */
 export interface FileIOApi {
   capabilities(options?: { readonly refresh?: boolean }): Promise<FileCapabilities>
@@ -62,6 +87,18 @@ export interface FileIOApi {
     readonly title?: string
     readonly allowPath?: boolean
   }): Promise<PickedFileSource | null>
+  /**
+   * 选保存目标（M1）。
+   *
+   * `bytes` 给了就在下载分支立即写盘（Blob + `<a download>`）；导出端点建议
+   * 不传 `bytes`，先拿 `{kind:'path'|'download'}` 再决定 `sink` / 取字节下载。
+   */
+  save(options?: {
+    readonly name?: string
+    readonly bytes?: Uint8Array | ArrayBuffer
+    readonly mime?: string
+    readonly allowPath?: boolean
+  }): Promise<SaveTarget | null>
   readSourceAsBase64(source: unknown): string | null
   toSourcePayload(source: unknown): FileSourcePayload | null
   formatCapabilitiesHint(capabilities: unknown): string

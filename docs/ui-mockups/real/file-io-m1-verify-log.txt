@@ -1,0 +1,73 @@
+夹具：允许根 /tmp/file-io-m1-fixtures（输出子目录 /tmp/file-io-m1-fixtures/out）
+夹具：工作区 portal-frame（门式刚架，4 根构件）
+[A] 演示服务 PID=1977071（端口 5947，profile=struct，roots=/tmp/file-io-m1-fixtures）
+[A] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=1 个，serverFiles=false，单文件上限 200 MB
+[A] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5947
+[A] 演示服务已启动：http://127.0.0.1:5947/
+PASS A1 GET /api/file-io 200 + ok
+PASS A2 localFiles=true（配了 roots）
+PASS A3 roots 含夹具目录：["/tmp/file-io-m1-fixtures"]
+PASS A4 门式刚架工作区打开 200
+PASS A5 页面外壳 + 功能区装配（浏览器）
+PASS A6 目标对话框同时提供「下载」与「保存到本机路径」
+PASS A7 目标对话框提示允许根：允许的本机目录：/tmp/file-io-m1-fixtures。单个文件上限 200 MB；越界路径会被服务端拒绝。
+PASS A8 浏览器导出模型 → 服务端写盘 200 + savedPath：{"ok":true,"filename":"model.csv","savedPath":"/tmp/file-io-m1-fixtures/out/ui-model.csv","bytes":541}
+PASS A9 浏览器导出的 CSV 保留 UTF-8 BOM：efbbbf2320e88a82
+PASS A10 model.csv 下载 200 + 非空：541 B
+PASS A10b 浏览器导出不产生 undo（打开后 undoSteps 不变）：0 → 0
+PASS A11 model.csv 写盘 200 + savedPath：{"ok":true,"filename":"model.csv","savedPath":"/tmp/file-io-m1-fixtures/out/http-model.csv","bytes":541}
+PASS A12 model.csv：写盘字节与下载字节逐字节一致：541 B
+PASS A12 model.csv：开头是 BOM +「# 节点」："ï»¿# èç¹\r\nç¼å·,X(m),Y(m),Z("
+PASS A13 model.csv 表头是「# 节点」："﻿# 节点\r"
+PASS A14 门式刚架求解成功（M1 results.csv 前提）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":8,"guid":"0DUDlVsBL7EuYfl__ULpG7","name":"门式刚架"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[0,0,4]},{"id":3,"coords":[3,0,4]},{"id":4,"coords"
+PASS A15 求解结果含工况：["恒载","风载","基本组合"]
+PASS A16 results.csv 下载 200 + 非空：1164 B
+PASS A17 results.csv 写盘 200 + savedPath：{"ok":true,"filename":"results.csv","savedPath":"/tmp/file-io-m1-fixtures/out/http-results.csv","bytes":1164}
+PASS A18 results.csv：写盘字节与下载字节逐字节一致：1164 B
+PASS A18 results.csv：开头是 UTF-8 BOM +「# 」CSV 表头："ï»¿# ç»ç¹ä½ç§»\r\nç»ç¹,X(m),Y"
+PASS A19 results.csv 表头含「工况」
+PASS A20 结构 DXF 下载 200 + 非空：49739 B
+PASS A21 结构 DXF 写盘 200 + savedPath：{"ok":true,"format":"dxf","filename":"门式刚架.dxf","bytesBase64":"ICAwDQpTRUNUSU9ODQogIDINCkhFQURFUg0KICA5DQokQUNBRFZFUg0KICAxDQpBQzEwMzINCiAgOQ0KJEFDQURNQUlOVFZFUg0KIDkwDQogICAzNzcNCiAgOQ0KJERXR0NPREVQQ
+PASS A22 结构 DXF：写盘字节与下载字节逐字节一致：49739 B
+PASS A22 结构 DXF：规范化（去缩进 / CRLF→LF）后开头是 0\nSECTION："  0\r\nSECTION\r\n  2\r\nHEADER\r\n  9\r\n"
+PASS A23 结构 S2K 下载 200 + 非空：3222 B
+PASS A24 结构 S2K 写盘 200 + savedPath：{"ok":true,"format":"s2k","filename":"门式刚架.s2k","text":"File 门式刚架.s2k was saved on export by BiO (P7.18 s2k export)\n\nTABLE:  \"PROGRAM CONTROL\"\n   ProgramName=SAP2000   Version=23.0.0   CurrUnits=
+PASS A25 结构 S2K：写盘字节与下载字节逐字节一致：3222 B
+PASS A25 结构 S2K：开头是 S2K 文件头（File … saved on export by BiO）："File é¨å¼åæ¶.s2k was saved "
+PASS A26 S2K 文件头正确：File 门式刚架.s2k was saved on export by BiO (P7.18 s2k export)
+
+TABLE:  "PROGRAM CO
+PASS A27 允许覆盖：第二次写同一路径 → overwrote:true + warning：{"ok":true,"filename":"model.csv","savedPath":"/tmp/file-io-m1-fixtures/out/http-model.csv","bytes":541,"overwrote":true,"warning":"目标文件已存在，已覆盖：/tmp/file-io-m1-fixtures/out/http-model.csv。"}
+PASS A28 覆盖后内容仍是同一份 CSV
+PASS A29 越界路径 /etc/passwd → 403 file-path-outside-roots：{"ok":false,"error":{"code":"file-path-outside-roots","message":"写入目标的目录 /etc 不在允许根内（/tmp/file-io-m1-fixtures）。","field":"sink"}}
+PASS A30 导出后 undoSteps 不变（导出不产生 undo）：0 → 0
+截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/file-io-m1.png
+PASS A31 0 pageerror（struct）
+PASS A32 0 非预期 console error（struct）
+[B] 演示服务 PID=1977214（端口 5947，profile=modeling，roots=/tmp/file-io-m1-fixtures）
+[B] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=1 个，serverFiles=false，单文件上限 200 MB
+[B] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5947
+[B] 演示服务已启动（modeling）：http://127.0.0.1:5947/
+PASS B1 3D 文档创建两条直线 200
+PASS B2 3D DXF 下载 200 + 非空：49494 B
+PASS B3 3D DXF 写盘 200 + savedPath：{"ok":true,"format":"dxf","filename":"model.dxf","bytesBase64":"ICAwDQpTRUNUSU9ODQogIDINCkhFQURFUg0KICA5DQokQUNBRFZFUg0KICAxDQpBQzEwMzINCiAgOQ0KJEFDQURNQUlOVFZFUg0KIDkwDQogICAzNzcNCiAgOQ0KJERXR0NPREVQ
+PASS B4 3D DXF：写盘字节与下载字节逐字节一致：49494 B
+PASS B4 3D DXF：规范化（去缩进 / CRLF→LF）后开头是 0\nSECTION："  0\r\nSECTION\r\n  2\r\nHEADER\r\n  9\r\n"
+PASS B5 3D 3DM 下载 200 + 非空：7555 B
+PASS B6 3D 3DM 写盘 200 + savedPath：{"ok":true,"filename":"model.3dm","bytesBase64":"M0QgR2VvbWV0cnkgRmlsZSBGb3JtYXQgICAgICAgODABAAAAggAAAAAAAAAgUnVudGltZTogT046OlJ1bnRpbWVFbnZpcm9ubWVudDo6V2ViQXNzZW1ibHkgM0RNIEkvTyBwcm9jZXNzb3I6IE9wZW5OVVJCUyB0b29sa2l0IHZlcnNpb24gMjQyNTEzMzM
+PASS B7 3D 3DM：写盘字节与同一次响应的 bytesBase64 逐字节一致：7555 B
+PASS B8 3DM 文件非空且头是 openNURBS：7555 B
+PASS B9 0 pageerror（modeling）
+PASS B10 0 非预期 console error（modeling）
+[C] 演示服务 PID=1977256（端口 5947，profile=struct，无 roots）
+[C] SERVER [bio-demo] 文件 IO：upload=on，localFiles=false，roots=0 个，serverFiles=false，单文件上限 200 MB
+[C] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5947
+[C] 演示服务已启动（无 roots）：http://127.0.0.1:5947/
+PASS C1 无 roots 部署 localFiles=false
+PASS C2 无 roots 部署也能打开工作区
+PASS C3 无 roots 部署写盘 → 403 local-files-unavailable：{"ok":false,"error":{"code":"local-files-unavailable","message":"当前部署没有开放本机路径写入（Web 部署默认关闭）；请改用下载方式，或由部署方设置 BIO_LOCAL_FILE_ROOTS。","field":"sink"}}
+PASS C4 被拒后没有落盘
+PASS C5 无 roots 部署下载仍然可用（200 + CSV）：541 B
+
+结果：53/53 PASS
+ALL_OK

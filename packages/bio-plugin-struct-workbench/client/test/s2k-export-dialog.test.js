@@ -77,7 +77,7 @@ const DEFAULT_TEXT = [
   '',
 ].join('\n')
 
-function createHarness({ exportResult, locked = false } = {}) {
+function createHarness({ exportResult, locked = false, sink } = {}) {
   const doc = createStubDocument()
   let handle = null
   const openOptions = []
@@ -130,6 +130,7 @@ function createHarness({ exportResult, locked = false } = {}) {
     notify: (message, kind) => notifications.push({ message, kind }),
     download,
     formatIssues: (issues) => (Array.isArray(issues) ? issues.map((issue) => issue.message).join('；') : ''),
+    ...(sink === undefined ? {} : { sink }),
   })
   return { doc, handle: () => handle, openOptions, calls, downloads, notifications, done }
 }
@@ -315,4 +316,33 @@ test('对话框：成功响应缺少 text 时报可读错误，不下载', async
   assert.equal(harness.downloads.length, 0)
   byAction(body, 's2k-export-cancel')[0].dispatch('click')
   await harness.done
+})
+
+
+test('对话框（M1）：带 sink=path 时把 sink 原样放进请求体，成功后 toast 报已保存到 <path>', async () => {
+  const saved = {
+    ok: true,
+    filename: '门式刚架.s2k',
+    text: DEFAULT_TEXT,
+    bytes: Buffer.byteLength(DEFAULT_TEXT, 'utf8'),
+    savedPath: '/tmp/roots/out/门式刚架.s2k',
+    stats: { members: 10, frames: 9, areas: 1, tables: 19, rows: 60 },
+    warnings: [],
+    skipped: [],
+  }
+  const harness = createHarness({
+    exportResult: saved,
+    sink: { kind: 'path', path: '/tmp/roots/out/门式刚架.s2k' },
+  })
+  await flush(1)
+  const body = harness.handle().root
+  collectElements(body, (element) => element.dataset?.s2kExportAction === 's2k-export-confirm')[0].dispatch('click')
+  const result = await harness.done
+  assert.equal(result.exported, true)
+  assert.deepEqual(harness.calls[0].sink, { kind: 'path', path: '/tmp/roots/out/门式刚架.s2k' })
+  assert.equal(harness.downloads.length, 0, '服务端已写盘，客户端不下载')
+  assert.ok(
+    harness.notifications.some((entry) => entry.message.includes('已保存到 /tmp/roots/out/门式刚架.s2k')),
+    JSON.stringify(harness.notifications),
+  )
 })

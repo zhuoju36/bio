@@ -4909,6 +4909,26 @@ export default {
       },
     })
 
+    /**
+     * 导出目标（M1）：`api.fileIO.save` 存在时先问"本机路径 / 下载"。
+     *
+     * - 旧宿主没有 `api.fileIO.save` → 直接下载（与 M0 前一致）；
+     * - `localFiles=false` 时宿主 `save` 也直接回 download；
+     * - 返回 `null` = 取消（不导出、不下载）。
+     */
+    const chooseExportTarget = async ({ name, mime }) => {
+      const fileIO = api?.fileIO
+      if (fileIO === null || typeof fileIO !== 'object' || typeof fileIO.save !== 'function') {
+        return { kind: 'download' }
+      }
+      const target = await fileIO.save({ name, mime, allowPath: true })
+      if (target === null || target === undefined) return null
+      if (target.kind === 'path' && typeof target.path === 'string' && target.path.trim() !== '') {
+        return { kind: 'path', path: target.path.trim() }
+      }
+      return { kind: 'download' }
+    }
+
     const geoCommands = createGeoCommands({
       getState: () => geoSession.getState(),
       notify,
@@ -5213,8 +5233,20 @@ export default {
         export3dm: async () => {
           const editing = blockEditActiveMessage()
           if (editing !== null) return { ok: false, message: editing }
-          const result = await geoSession.export3dm()
+          const target = await chooseExportTarget({
+            name: 'model.3dm',
+            mime: 'application/octet-stream',
+          })
+          if (target === null) return { ok: true, cancelled: true }
+          const result = await geoSession.export3dm(
+            target.kind === 'path' ? target : undefined,
+          )
           if (!result.ok) return result
+          if (result.saved === true && typeof result.savedPath === 'string') {
+            notify(`已导出 3dm：已保存到 ${result.savedPath}。${EXPORT_LEGAL_NOTICE}`, 'info')
+            notifyThreeDmWarnings(result.warnings)
+            return result
+          }
           try {
             downloadFile(doc, result.filename, {
               dataBase64: result.bytesBase64,
@@ -5263,8 +5295,18 @@ export default {
         exportDxf: async () => {
           const editing = blockEditActiveMessage()
           if (editing !== null) return { ok: false, message: editing }
-          const result = await geoSession.exportDxf()
+          const target = await chooseExportTarget({ name: 'model.dxf', mime: 'application/dxf' })
+          if (target === null) return { ok: true, cancelled: true }
+          const result = await geoSession.exportDxf(
+            target.kind === 'path' ? target : undefined,
+          )
           if (!result.ok) return result
+          if (result.saved === true && typeof result.savedPath === 'string') {
+            notify(`已导出 DXF：已保存到 ${result.savedPath}。${EXPORT_LEGAL_NOTICE}`, 'info')
+            notifyDxfNotes(result.notes)
+            notifyDxfSkipped(result.skipped)
+            return result
+          }
           try {
             downloadFile(doc, result.filename, {
               dataBase64: result.bytesBase64,

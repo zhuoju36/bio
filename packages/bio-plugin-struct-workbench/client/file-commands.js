@@ -504,6 +504,43 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
+  /**
+   * 路径目标（M1）的服务端响应 → `{ok:true, saved:true, savedPath, bytes}`。
+   *
+   * 返回 `undefined` = 响应不是 JSON（旧服务端不认识 `sink`，仍回了文件字节），
+   * 由调用方按下载处理——**不把旧服务端的 CSV 当成保存成功**。
+   */
+  async function readSavedExport(response, fallbackFileName) {
+    const type = (headerOf(response, 'content-type') ?? '').toLowerCase()
+    if (!type.includes('application/json')) return undefined
+    const payload = await readJson(response)
+    if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(payload, response.status),
+      }
+    }
+    const savedPath = typeof payload.savedPath === 'string' ? payload.savedPath.trim() : ''
+    if (savedPath === '') {
+      return {
+        ok: false,
+        status: response.status,
+        message: t('workbench.file.saved-path-missing'),
+      }
+    }
+    return {
+      ok: true,
+      saved: true,
+      savedPath,
+      bytes: typeof payload.bytes === 'number' ? payload.bytes : 0,
+      fileName:
+        typeof payload.filename === 'string' && payload.filename !== ''
+          ? payload.filename
+          : fallbackFileName,
+    }
+  }
+
   /** `GET /api/struct/document.json`：当前文档的 JSON 文本 + 下载文件名。 */
   async function getDocument() {
     let response
@@ -652,16 +689,23 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     return { ok: true, names: caseNamesOf(payload) }
   }
 
-  /** `GET /api/struct/export/results.csv?case=`。 */
-  async function exportResults(caseName) {
+  /** `GET /api/struct/export/results.csv?case=`（M1：可带 `sink=path&path=`）。 */
+  async function exportResults(caseName, sink) {
     const base = url.resultsCsv
-    const target =
-      typeof caseName === 'string' && caseName !== ''
-        ? `${base}?case=${encodeURIComponent(caseName)}`
-        : base
+    const search = new URLSearchParams()
+    if (typeof caseName === 'string' && caseName !== '') search.set('case', caseName)
+    if (sink !== null && typeof sink === 'object' && sink.kind === 'path') {
+      // GET 没有请求体：目标只能走 query（服务端 `resolveFileSinkQuery`）。
+      search.set('sink', 'path')
+      search.set('path', String(sink.path))
+    }
+    const query = search.toString()
+    const target = query === '' ? base : `${base}?${query}`
     let response
     try {
-      response = await requireFetch()(target, { headers: { accept: 'text/csv' } })
+      response = await requireFetch()(target, {
+        headers: { accept: sink?.kind === 'path' ? 'application/json' : 'text/csv' },
+      })
     } catch (error) {
       return { ok: false, message: messageOf(error) }
     }
@@ -669,14 +713,19 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
       const text = await readText(response)
       return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
     }
-    // 必须拿**原始字节**：`Response.text()` 会按 UTF-8 解码并去掉前导 BOM，
-    // 而 BOM 是 Excel 在中文 Windows 上按 UTF-8 打开 CSV 的唯一标记
-    // （见 export-csv.ts 文件头）。文本通道会把 BOM 吃掉，下载下来的表就乱码。
-    const bytes = await readBytes(response)
     const fallback =
       typeof caseName === 'string' && caseName !== ''
         ? `results-${safeFileName(caseName, 'case')}.csv`
         : 'results.csv'
+    // 路径目标：服务端回 `{ok:true,savedPath,bytes}`，不写字节；否则仍是 CSV 字节。
+    if (sink !== null && typeof sink === 'object' && sink.kind === 'path') {
+      const saved = await readSavedExport(response, fallback)
+      if (saved !== undefined) return saved
+    }
+    // 必须拿**原始字节**：`Response.text()` 会按 UTF-8 解码并去掉前导 BOM，
+    // 而 BOM 是 Excel 在中文 Windows 上按 UTF-8 打开 CSV 的唯一标记
+    // （见 export-csv.ts 文件头）。文本通道会把 BOM 吃掉，下载下来的表就乱码。
+    const bytes = await readBytes(response)
     return {
       ok: true,
       bytes,
@@ -684,17 +733,28 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
-  /** `GET /api/struct/export/model.csv`。 */
-  async function exportModel() {
+  /** `GET /api/struct/export/model.csv`（M1：可带 `sink=path&path=`）。 */
+  async function exportModel(sink) {
+    const base = url.modelCsv
+    let target = base
+    if (sink !== null && typeof sink === 'object' && sink.kind === 'path') {
+      target = `${base}?sink=path&path=${encodeURIComponent(String(sink.path))}`
+    }
     let response
     try {
-      response = await requireFetch()(url.modelCsv, { headers: { accept: 'text/csv' } })
+      response = await requireFetch()(target, {
+        headers: { accept: sink?.kind === 'path' ? 'application/json' : 'text/csv' },
+      })
     } catch (error) {
       return { ok: false, message: messageOf(error) }
     }
     if (response.ok !== true) {
       const text = await readText(response)
       return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
+    }
+    if (sink !== null && typeof sink === 'object' && sink.kind === 'path') {
+      const saved = await readSavedExport(response, 'model.csv')
+      if (saved !== undefined) return saved
     }
     const bytes = await readBytes(response)
     return {
@@ -1463,6 +1523,9 @@ const ICONS = {
  *   writeFile?: typeof writeTextFile,
  *   downloadFile?: typeof downloadFile,
  *   makeGuid?: () => string,
+ *   saveTarget?: (options: { name: string, mime?: string }) => Promise<
+ *     { kind: 'path', path: string } | { kind: 'download' } | null
+ *   >,
  *   dialogs?: { openMaterialDialog?: Function, openSectionDialog?: Function },
  * }} options
  */
@@ -1475,6 +1538,7 @@ export function createFileCommands({
   writeFile = writeTextFile,
   downloadFile: downloadImpl = downloadFile,
   makeGuid = newDocumentGuid,
+  saveTarget: saveTargetImpl,
   dialogs,
 } = {}) {
   const fileClient = client ?? createFileClient({})
@@ -1482,6 +1546,44 @@ export function createFileCommands({
   const downloadFileFn = downloadImpl
   const openMaterial = dialogs?.openMaterialDialog ?? openMaterialDialog
   const openSection = dialogs?.openSectionDialog ?? openSectionDialog
+
+  /**
+   * 选择导出目标（M1）：`api.fileIO.save` 存在时问"本机路径 / 下载"。
+   *
+   * - 旧宿主没有 `api.fileIO.save`（M0 及更早）→ 直接下载，行为与之前一致；
+   * - 新宿主在 `localFiles=false` 时 `save` 也直接返回 download；
+   * - 返回 `null` = 用户取消（不导出、不下载）。
+   */
+  /** 宿主是否有"选保存目标"的能力（旧宿主没有 → 保持同步下载路径）。 */
+  function hasSaveTarget() {
+    if (typeof saveTargetImpl === 'function') return true
+    const fileIO = api?.fileIO
+    return fileIO !== null && typeof fileIO === 'object' && typeof fileIO.save === 'function'
+  }
+
+  const chooseSaveTarget =
+    typeof saveTargetImpl === 'function'
+      ? saveTargetImpl
+      : async ({ name, mime }) => {
+          const fileIO = api?.fileIO
+          if (
+            fileIO === null ||
+            typeof fileIO !== 'object' ||
+            typeof fileIO.save !== 'function'
+          ) {
+            return { kind: 'download' }
+          }
+          const target = await fileIO.save({ name, mime, allowPath: true })
+          if (target === null || target === undefined) return null
+          if (
+            target.kind === 'path' &&
+            typeof target.path === 'string' &&
+            target.path.trim() !== ''
+          ) {
+            return { kind: 'path', path: target.path.trim() }
+          }
+          return { kind: 'download' }
+        }
 
   function notify(message, kind = 'info') {
     try {
@@ -1920,8 +2022,26 @@ export function createFileCommands({
       }
       // names 为空（或读快照失败）时不带 case：让服务端用自己的口径回答
       // "还没有结果 / 结果已过期 / 有多个工况"，而不是客户端编一句。
-      const exported = await fileClient.exportResults(caseName)
+      // M1：先选保存目标（本机路径 / 下载），再把 sink 交给端点。
+      const suggestedName =
+        caseName === '' ? 'results.csv' : `results-${safeFileName(caseName, 'case')}.csv`
+      const target = await chooseSaveTarget({ name: suggestedName, mime: CSV_MIME })
+      if (target === null) {
+        notify(t('workbench.file.cancelled-export'), 'info')
+        setStatus(t('workbench.file.cancelled-export'))
+        return false
+      }
+      const exported = await fileClient.exportResults(
+        caseName,
+        target.kind === 'path' ? target : undefined,
+      )
       if (!exported.ok) return fail('导出结果', exported.message)
+      if (exported.saved === true && typeof exported.savedPath === 'string') {
+        const message = t('workbench.file.saved-to', { path: exported.savedPath })
+        notify(message, 'info')
+        setStatus(message)
+        return true
+      }
       try {
         downloadFileFn({ fileName: exported.fileName, bytes: exported.bytes, mime: CSV_MIME })
       } catch (error) {
@@ -1939,8 +2059,24 @@ export function createFileCommands({
   async function exportModel() {
     try {
       setStatus(t('workbench.file.reading-document'))
-      const exported = await fileClient.exportModel()
+      // M1：先选保存目标（本机路径 / 下载）。
+      const target = await chooseSaveTarget({ name: 'model.csv', mime: CSV_MIME })
+      if (target === null) {
+        const message = t('workbench.file.cancelled', { action: actionLabel('导出模型') })
+        notify(message, 'info')
+        setStatus(message)
+        return false
+      }
+      const exported = await fileClient.exportModel(
+        target.kind === 'path' ? target : undefined,
+      )
       if (!exported.ok) return fail('导出模型', exported.message)
+      if (exported.saved === true && typeof exported.savedPath === 'string') {
+        const message = t('workbench.file.saved-to', { path: exported.savedPath })
+        notify(message, 'info')
+        setStatus(message)
+        return true
+      }
       try {
         downloadFileFn({ fileName: exported.fileName, bytes: exported.bytes, mime: CSV_MIME })
       } catch (error) {
@@ -2065,12 +2201,23 @@ export function createFileCommands({
    */
   async function exportDxf() {
     try {
+      // 旧宿主没有 `api.fileIO.save`，不要为了一个必然的 download 目标多让出
+      // 一个微任务：对话框保持同步打开（既有测试与"点了就有反应"的体感）。
+      let target = { kind: 'download' }
+      if (hasSaveTarget()) {
+        target = await chooseSaveTarget({ name: 'model.dxf', mime: 'application/dxf' })
+        if (target === null) {
+          notify(t('workbench.file.cancelled', { action: actionLabel('导出 DXF') }), 'info')
+          return false
+        }
+      }
       const result = await openDxfExportDialog({
         api,
         client: fileClient,
         store,
         downloadFile: downloadFileFn,
         formatIssues,
+        ...(target.kind === 'path' ? { sink: target } : {}),
       })
       if (result?.exported !== true) {
         if (result?.available === false) {
@@ -2079,6 +2226,14 @@ export function createFileCommands({
         }
         notify(t('workbench.file.cancelled', { action: actionLabel('导出 DXF') }), 'info')
         return false
+      }
+      const savedPath =
+        typeof result.response?.savedPath === 'string' ? result.response.savedPath : ''
+      if (savedPath !== '') {
+        const message = t('workbench.file.saved-to', { path: savedPath })
+        notify(message, 'info')
+        setStatus(message)
+        return true
       }
       const summary = exportSummaryOf(result.response)
       const skipped =
@@ -2108,6 +2263,17 @@ export function createFileCommands({
    */
   async function exportS2k() {
     try {
+      let target = { kind: 'download' }
+      if (hasSaveTarget()) {
+        target = await chooseSaveTarget({
+          name: 'model.s2k',
+          mime: 'text/plain;charset=utf-8',
+        })
+        if (target === null) {
+          notify(t('workbench.file.cancelled', { action: actionLabel('导出 SAP2000') }), 'info')
+          return false
+        }
+      }
       const result = await openS2kExportDialog({
         api,
         client: fileClient,
@@ -2116,6 +2282,7 @@ export function createFileCommands({
         notify,
         download: downloadFileFn,
         formatIssues,
+        ...(target.kind === 'path' ? { sink: target } : {}),
       })
       if (result?.exported !== true) {
         if (result?.available === false) {
@@ -2124,6 +2291,12 @@ export function createFileCommands({
         }
         notify(t('workbench.file.cancelled', { action: actionLabel('导出 SAP2000') }), 'info')
         return false
+      }
+      const savedPath =
+        typeof result.response?.savedPath === 'string' ? result.response.savedPath : ''
+      if (savedPath !== '') {
+        setStatus(t('workbench.file.saved-to', { path: savedPath }))
+        return true
       }
       const summary = s2kExportSummaryOf(result.response)
       setStatus(
