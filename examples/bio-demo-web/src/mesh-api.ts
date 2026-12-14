@@ -1104,6 +1104,43 @@ function quadToJson(mesh: QuadMeshData): {
   }
 }
 
+function triCacheHashHex(indices: Uint32Array): string {
+  const bytes = new Uint8Array(indices.buffer, indices.byteOffset, indices.byteLength)
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x0100000001b3n
+  const mask = 0xffffffffffffffffn
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= BigInt(bytes[i] ?? 0)
+    hash = (hash * prime) & mask
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
+function polyToJson(
+  mesh: QuadMeshData,
+  indices: Uint32Array,
+): {
+  faceOffsetsBase64: string
+  faceVerticesBase64: string
+  faceCount: number
+  quadCount: number
+  nGonCount: number
+  triCacheHash: string
+} {
+  const base = quadToJson(mesh)
+  let nGonCount = 0
+  for (let face = 0; face < base.faceCount; face += 1) {
+    const start = mesh.faceOffsets[face] ?? 0
+    const end = mesh.faceOffsets[face + 1] ?? start
+    if (end - start >= 5) nGonCount += 1
+  }
+  return {
+    ...base,
+    nGonCount,
+    triCacheHash: triCacheHashHex(indices),
+  }
+}
+
 /** 四边重网格能力不可用（503）：缺 wasm/装载失败，明确禁用而不是伪造结果。 */
 function quadRemeshUnavailable(message: string): MeshApiResponse {
   return {
@@ -1654,9 +1691,12 @@ export function createMeshService(
         stats.hintTargetQuadCount = hint
         stats.hintDeviation = Math.abs(result.stats.quadCount - hint) / hint
       }
+      const quad = quadToJson(result.quadMesh)
+      const poly = polyToJson(result.quadMesh, display.indices)
       return success({
         info,
-        quad: quadToJson(result.quadMesh),
+        quad,
+        poly,
         quality: result.quality,
         stats,
       })

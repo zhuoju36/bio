@@ -329,6 +329,12 @@ import {
   polyMeshUnweldPatch,
   polyMeshWeldPatch,
 } from './geo-mesh-poly-edit.js'
+import {
+  polyMeshCollapseEdgePatch,
+  polyMeshKnifeCutPatch,
+  polyMeshLoopCutPatch,
+  polyMeshSplitFacePatch,
+} from './geo-mesh-poly-m3.js'
 import { GEO_BROWSER_STYLES, createGeoBrowserPanel } from './geo-browser.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
@@ -11080,6 +11086,24 @@ export default {
       return { ok: true, stats: built.stats }
     }
 
+    async function runPolyM3PatchAction(kind, objectId, options = {}) {
+      const object = findObject(geoSession.getState().document, objectId)
+      const built =
+        kind === 'splitFace'
+          ? polyMeshSplitFacePatch(object, options)
+          : kind === 'knifeCut'
+            ? polyMeshKnifeCutPatch(object, options)
+            : kind === 'loopCut'
+              ? polyMeshLoopCutPatch(object, options)
+              : polyMeshCollapseEdgePatch(object, options)
+      if (built.ok !== true) return built
+      const res = await geoSession.updateBatch([{ id: objectId, patch: built.patch }])
+      if (!res.ok) return res
+      subSelection.clearSelection()
+      notify(`已完成多边形网格 ${kind} 编辑（一条 undo）。`, 'info')
+      return { ok: true, stats: built.stats }
+    }
+
     /** Gumball 在控制点集合上的提交（视口松手回调）。 */
     function commitControlPointTransform(request) {
       const entries = Array.isArray(request?.entries) ? request.entries : null
@@ -13590,6 +13614,10 @@ export default {
         explode: (objectId, options) => explodePolyMeshAction(objectId, options),
         weld: (objectId, options) => weldOrUnweldPolyAction('weld', objectId, options),
         unweld: (objectId, options) => weldOrUnweldPolyAction('unweld', objectId, options),
+        splitFace: (objectId, options) => runPolyM3PatchAction('splitFace', objectId, options),
+        knifeCut: (objectId, options) => runPolyM3PatchAction('knifeCut', objectId, options),
+        loopCut: (objectId, options) => runPolyM3PatchAction('loopCut', objectId, options),
+        collapseEdge: (objectId, options) => runPolyM3PatchAction('collapseEdge', objectId, options),
       },
       // P246/M1 网格编辑：预览/应用/取消/边界提取与视口预览状态（验收/调试）。
       meshEditState: () => ({

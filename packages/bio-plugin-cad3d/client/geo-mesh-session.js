@@ -32,12 +32,14 @@
  */
 
 import {
+  computeTriCacheHashHex,
   decodeMeshGeometry,
   encodeMeshGeometry,
   findObject,
   isArchDocument,
   meshDefinitionSignature,
 } from './geo-model.js'
+import { decodeMeshPolyTopology } from './geo-mesh-poly.js'
 import { curveCreateSpec } from './geo-curve-primitive.js'
 
 /** 网格内核端点（与 `examples/bio-demo-web` 的 M5a/M5b 路由一致）。 */
@@ -1684,16 +1686,78 @@ export function createGeoMeshSession(options = {}) {
     })
   }
 
+  /** 布尔结果不偷偷重网格；仅当显式传 `options.quadRemesh` 时才接续四边重网格。 */
+  function upgradeQuadToSchemaPoly(quad, meshData) {
+    if (quad === undefined || quad === null) return null
+    const decoded = decodeMeshPolyTopology(quad)
+    const triCacheHash =
+      meshData?.indices instanceof Uint32Array ? computeTriCacheHashHex(meshData.indices) : undefined
+    return {
+      faceOffsetsBase64: quad.faceOffsetsBase64,
+      faceVerticesBase64: quad.faceVerticesBase64,
+      faceCount: quad.faceCount,
+      quadCount: quad.quadCount,
+      nGonCount: decoded?.nGonCount ?? 0,
+      ...(triCacheHash === undefined ? {} : { triCacheHash }),
+    }
+  }
+
   /**
    * 布尔并写入文档：结果为新网格对象（输入对象保留），成功后选中新对象。
    * a/b 的顺序由调用方按“对象列表顺序”给，会话不重排。
+   * 默认不重网格（保留精确布尔三角网）；仅当显式传入 `options.quadRemesh` 对象时才
+   * 在布尔完成后可选触发 QuadRemesh 并升级为 schema v2 `poly`。
    */
-  function booleanToDocument(aId, bId, op) {
+  function booleanToDocument(aId, bId, op, options = {}) {
     return queue(async () => {
       const required = requireDocument()
       if (required.error !== undefined) return required.error
       const core = await booleanCore(required.document, aId, bId, op)
       if (!core.ok) return core
+
+      const quadOpt = options?.quadRemesh
+      if (quadOpt !== undefined && quadOpt !== null && quadOpt !== false) {
+        const targetEdgeLength = Number(quadOpt.targetEdgeLength)
+        if (!Number.isFinite(targetEdgeLength) || targetEdgeLength <= 0) {
+          return fail('布尔后 QuadRemesh 的 targetEdgeLength 必须大于 0。', 'mesh-invalid-parameter')
+        }
+        // 用布尔结果创建临时内核网格执行显式 QuadRemesh（源网格不被修改）。
+        const payload = encodedPayload(core.encoded)
+        const created = await requestJson(GEO_MESH_ENDPOINTS.create, { payload })
+        if (!created.ok) return created
+        const tempMeshId = normalizeMeshInfo(created.payload?.info)?.meshId
+        if (typeof tempMeshId !== 'string' || tempMeshId === '') {
+          return fail('布尔后重建临时网格缺少 meshId。', 'mesh-invalid-response')
+        }
+        const remeshBody = { meshId: tempMeshId, targetEdgeLength }
+        if (quadOpt.targetQuadCount !== undefined) {
+          remeshBody.targetQuadCount = quadOpt.targetQuadCount
+        }
+        const remeshed = await requestJson(GEO_MESH_ENDPOINTS.quadremesh, { payload: remeshBody })
+        await disposeKernelMesh(tempMeshId)
+        if (!remeshed.ok) return remeshed
+        const remeshInfo = normalizeMeshInfo(remeshed.payload?.info)
+        const quad = normalizeMeshQuad(remeshed.payload?.quad)
+        const quality = normalizeQuadQuality(remeshed.payload?.quality)
+        if (remeshInfo === null || quad === null) {
+          if (remeshInfo !== null) await disposeKernelMesh(remeshInfo.meshId)
+          return fail('布尔后 QuadRemesh 缺少 info 或 quad 拓扑。', 'mesh-invalid-response')
+        }
+        const readRemesh = await readAndDispose(remeshInfo.meshId)
+        if (!readRemesh.ok) return readRemesh
+        const poly = upgradeQuadToSchemaPoly(quad, readRemesh.mesh)
+        const writeMesh = encodedPayload(readRemesh.encoded)
+        writeMesh.quad = quad
+        if (poly !== null) writeMesh.poly = poly
+        const written = await writeDocumentMesh(writeMesh, remeshInfo, {
+          measure: measureFromInfo(remeshInfo),
+          op,
+          sources: [aId, bId],
+        })
+        if (!written.ok) return written
+        return { ...written, remeshed: true, quad, poly, quality }
+      }
+
       return writeDocumentMesh(encodedPayload(core.encoded), core.info, {
         measure: core.measure,
         op,
@@ -2811,8 +2875,11 @@ export function createGeoMeshSession(options = {}) {
       }
 
       const writePayload = encodedPayload(firstPart.encoded)
+      let poly = null
       if (firstPart.quad !== undefined && firstPart.quad !== null) {
         writePayload.quad = firstPart.quad
+        poly = upgradeQuadToSchemaPoly(firstPart.quad, firstPart.mesh)
+        if (poly !== null) writePayload.poly = poly
       }
       const updated = await bound.session.update(objectId, writePayload)
       if (!updated.ok) return updated
@@ -2828,6 +2895,7 @@ export function createGeoMeshSession(options = {}) {
         info: firstPart.info,
         stats: applied.stats,
         quad: firstPart.quad ?? null,
+        poly,
         quality,
         measure: measureFromInfo(firstPart.info),
         beforeVertexCount,
