@@ -24,6 +24,7 @@
  */
 
 import { COMMAND_ALIASES, resolveCommandInput } from './command-line.js'
+import { COMMAND_INPUT_EVENT } from './dynamic-input.js'
 
 /** provider 的稳定 id（也是历史 context 的来源之一）。 */
 export const CAD_COMMAND_PROVIDER_ID = 'bio-plugin-cad'
@@ -364,6 +365,29 @@ export function createCadCommandProvider({ viewportOf, notify = () => {}, help =
       ],
       onBackspace() {
         return viewport()?.backspaceCommand?.() === true
+      },
+      /**
+       * 命令坞输入变化：只派发 `bio:draft-command-input` 给视口的动态输入
+       * HUD 做回显，不改变命令解析/提交链路（不要复用 `bio:draft-typing`，
+       * 那条链路是"视口按键唤起命令栏"，双向接上会形成循环）。
+       */
+      onInput(text) {
+        if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
+          return
+        }
+        const detail = {
+          providerId: CAD_COMMAND_PROVIDER_ID,
+          text: typeof text === 'string' ? text : '',
+        }
+        try {
+          const event =
+            typeof CustomEvent === 'function'
+              ? new CustomEvent(COMMAND_INPUT_EVENT, { detail })
+              : { type: COMMAND_INPUT_EVENT, detail }
+          window.dispatchEvent(event)
+        } catch {
+          // 老宿主/测试桩没有 CustomEvent：HUD 只是少一次回显，不影响输入。
+        }
       },
       /** 视口事件桥：与旧 dock 完全相同的事件名与去抖语义。 */
       subscribe(sink) {

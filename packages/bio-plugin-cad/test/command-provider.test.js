@@ -294,3 +294,48 @@ test('2D provider：携带 chips 时转发可点击子选项与 onBackspace', ()
   assert.equal(provider.dock.onBackspace(), true)
   assert.equal(backspaced, 1)
 })
+
+test('2D provider：dock.onInput 派发动态输入回显事件（带 provider id 与原文）', () => {
+  const dispatched = []
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent(event) {
+      dispatched.push(event)
+      return true
+    },
+  }
+  globalThis.CustomEvent = class CustomEvent {
+    constructor(type, init) {
+      this.type = type
+      this.detail = init?.detail
+    }
+  }
+  try {
+    const provider = createCadCommandProvider({ viewportOf: () => fakeViewport() })
+    provider.dock.onInput('5000')
+    provider.dock.onInput('')
+    provider.dock.onInput(123)
+    assert.equal(dispatched.length, 3)
+    assert.equal(dispatched[0].type, 'bio:draft-command-input')
+    assert.deepEqual(dispatched[0].detail, {
+      providerId: CAD_COMMAND_PROVIDER_ID,
+      text: '5000',
+    })
+    assert.deepEqual(dispatched[1].detail, {
+      providerId: CAD_COMMAND_PROVIDER_ID,
+      text: '',
+    })
+    assert.deepEqual(dispatched[2].detail, {
+      providerId: CAD_COMMAND_PROVIDER_ID,
+      text: '',
+    })
+  } finally {
+    delete globalThis.window
+    delete globalThis.CustomEvent
+  }
+
+  // 没有 window 的宿主（SSR/单测）：onInput 静默返回，不抛错。
+  const provider = createCadCommandProvider({ viewportOf: () => fakeViewport() })
+  assert.doesNotThrow(() => provider.dock.onInput('5000'))
+})

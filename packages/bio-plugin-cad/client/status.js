@@ -1,5 +1,5 @@
 /**
- * CAD 状态栏状态项：**捕捉 / 正交 / 栅格 / 空间**（P314）。
+ * CAD 状态栏状态项：**捕捉 / 正交 / 栅格 / 动态输入 / 空间**（P314）。
  *
  * 为什么捕捉改到状态栏：AutoCAD 的 F3 与"对象捕捉"开关在状态栏上，用户
  * 一眼看到当前开着哪些捕捉。原来把 8 个捕捉按钮塞进功能区「开始」页，
@@ -9,6 +9,7 @@
  *  - 点「捕捉」弹出捕捉项清单（总开关 + 端点/中点/交点/圆心/象限/垂足/切点/最近点），
  *    勾选即生效；
  *  - 点「正交」「栅格」直接切换（AutoCAD 的 F8/F7 同一语义）；
+ *  - 点「动态输入」切换光标旁的长度/角度/输入回显 HUD（ADR-0068 M3）；
  *  - 点「模型/布局」在模型空间与当前布局之间切换（P314 的布局功能入口之一）。
  *
  * 状态项只读视口的 `commandState()`，所有写入都走 `viewport.set*`，不维护
@@ -326,6 +327,24 @@ export function createCadStatusItems({ viewportOf, notify = () => {}, doc = unde
           return
         }
         viewport.setGrid?.(stateOf(viewportOf)?.gridEnabled !== true)
+      },
+    },
+    {
+      id: 'bio-plugin-cad.dynamic',
+      commandId: 'cad.status.dynamic',
+      order: 35,
+      text: () =>
+        stateOf(viewportOf)?.dynamicInputEnabled === false ? '动态输入 关' : '动态输入 开',
+      title: () => '动态输入：光标旁显示相对参考点的长度/角度与正在输入的数值',
+      tone: () => (stateOf(viewportOf)?.dynamicInputEnabled === false ? 'muted' : 'ok'),
+      onClick: () => {
+        const viewport = viewportOf()
+        if (viewport === null || typeof viewport.setDynamicInput !== 'function') {
+          notify('图纸视口尚未就绪：请先打开一张图纸再切换动态输入', 'error')
+          return
+        }
+        const enabled = stateOf(viewportOf)?.dynamicInputEnabled !== false
+        viewport.setDynamicInput(!enabled)
       },
     },
     {

@@ -110,6 +110,8 @@ function installDom() {
   savedBodies.length = 0
   openBodies.length = 0
   xrefBodies.length = 0
+  // 动态输入偏好默认开启：清掉可能从其他用例漏进来的浏览器存储桩。
+  delete globalThis.localStorage
   globalThis.document = {
     createElement: (tag) => new Element(tag),
     getElementById: () => null,
@@ -141,6 +143,12 @@ function installDom() {
   globalThis.__dispatchWindowKey = (key, init = {}) => {
     for (const handler of [...(windowListeners.get('keydown') ?? [])]) {
       handler({ key, target: null, preventDefault: noop, ...init })
+    }
+  }
+  /** 测试桩：向 window 派发普通事件（命令坞输入回显等）。 */
+  globalThis.__dispatchWindowEvent = (type, detail) => {
+    for (const handler of [...(windowListeners.get(type) ?? [])]) {
+      handler({ type, target: null, detail })
     }
   }
   globalThis.ResizeObserver = class { observe() {} disconnect() {} }
@@ -1355,6 +1363,135 @@ test('视口 M3：leader 三步定位后确认高度/角度，文字部分带字
       created.filter((entity) => entity.kind !== 'text').map((entity) => entity.points),
       baseline.filter((entity) => entity.kind !== 'text').map((entity) => entity.points),
     )
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：动态输入 HUD 显示长度/角度与输入回显，关闭后隐藏，提交/Esc/离开清理', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    const bubble = api.dynamicInputElement()
+    assert.equal(bubble.dataset.role, 'cad-dynamic-input')
+    assert.match(bubble.style.cssText, /pointer-events:none/u, '气泡不能拦截点击')
+    assert.equal(bubble.style.display, 'none', '空闲/未进入画布时隐藏')
+    assert.equal(api.commandState().dynamicInputEnabled, true)
+    assert.equal(api.state().dynamicInputEnabled, true)
+
+    api.fit()
+    const at = api.worldToScreen(75, 75)
+    // 空闲时指针在画布内也不显示。
+    pointer(api, 'pointermove', at)
+    assert.equal(bubble.style.display, 'none')
+
+    // polyline 会话（点不完，方便验证提交后仍显示）：参考点是会话上一点 (0,0)，
+    // 光标 (75,75) → 长 106.1 · 角 45.0°。
+    assert.equal(api.runCommandLine('polyline').ok, true)
+    assert.equal(api.runCommandLine('0,0').ok, true)
+    pointer(api, 'pointermove', at)
+    assert.equal(bubble.style.display, 'block')
+    assert.match(bubble.textContent, /长 106\.1 · 角 45\.0°/u)
+    const left = Number.parseFloat(bubble.style.left)
+    const top = Number.parseFloat(bubble.style.top)
+    assert.ok(left > 0 && left < 800, `气泡 left 应夹在画布内：${bubble.style.left}`)
+    assert.ok(top > 0 && top < 600, `气泡 top 应夹在画布内：${bubble.style.top}`)
+
+    // 命令坞（provider）输入变化 → 气泡回显当前输入。
+    globalThis.__dispatchWindowEvent('bio:draft-command-input', {
+      providerId: 'bio-plugin-cad',
+      text: '5000',
+    })
+    assert.match(bubble.textContent, /输入 5000/u)
+
+    // 提交：回显立即清掉，但会话未结束，长度/角度继续显示。
+    assert.equal(api.runCommandLine('5000').ok, true)
+    assert.doesNotMatch(bubble.textContent, /输入/u)
+    assert.match(bubble.textContent, /长 /u)
+
+    // 关闭开关：气泡隐藏，但命令输入不受影响。
+    assert.equal(api.setDynamicInput(false).ok, true)
+    assert.equal(api.commandState().dynamicInputEnabled, false)
+    assert.equal(api.state().dynamicInputEnabled, false)
+    assert.equal(bubble.style.display, 'none')
+    globalThis.__dispatchWindowEvent('bio:draft-command-input', {
+      providerId: 'bio-plugin-cad',
+      text: '6000',
+    })
+    pointer(api, 'pointermove', api.worldToScreen(60, 60))
+    assert.equal(bubble.style.display, 'none', '关闭后即使有输入也不显示气泡')
+    assert.equal(api.runCommandLine('6000').ok, true, '关闭 HUD 不影响命令输入')
+    assert.equal(bubble.style.display, 'none')
+
+    // 重新打开：当前会话立即恢复气泡。
+    assert.equal(api.setDynamicInput(true).ok, true)
+    assert.equal(api.commandState().dynamicInputEnabled, true)
+    assert.equal(bubble.style.display, 'block')
+    assert.match(bubble.textContent, /长 /u)
+
+    // Esc 取消：气泡隐藏，旧回显不残留到下一轮命令。
+    globalThis.__dispatchWindowEvent('bio:draft-command-input', {
+      providerId: 'bio-plugin-cad',
+      text: 'oops',
+    })
+    assert.match(bubble.textContent, /输入 oops/u)
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(bubble.style.display, 'none')
+    assert.equal(bubble.textContent, '')
+    assert.equal(api.runCommandLine('line').ok, true)
+    assert.equal(api.runCommandLine('0,0').ok, true)
+    pointer(api, 'pointermove', at)
+    assert.match(bubble.textContent, /长 /u)
+    assert.doesNotMatch(bubble.textContent, /输入/u)
+
+    // 指针离开画布：隐藏；空闲/无活动提示：保持隐藏。
+    pointer(api, 'pointerleave', at)
+    assert.equal(bubble.style.display, 'none')
+    api.cancelCommand()
+    assert.equal(api.commandPrompt().active, false)
+    pointer(api, 'pointermove', at)
+    assert.equal(bubble.style.display, 'none')
+  } finally {
+    dispose()
+  }
+})
+
+test('视口 M3：动态输入 HUD 在文字步骤复用待确认定位点，并回显数值/文本', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    api.fit()
+    api.setTool('text')
+    api.clickWorld([[10, 10]])
+    assert.equal(api.commandPrompt().step, 'height')
+
+    const bubble = api.dynamicInputElement()
+    const at = api.worldToScreen(10, 30)
+    // 参考点是待确认文字的定位点 (10,10)，而不是任何已落的图元。
+    pointer(api, 'pointermove', at)
+    assert.equal(bubble.style.display, 'block')
+    assert.match(bubble.textContent, /长 20\.0 · 角 90\.0°/u)
+
+    globalThis.__dispatchWindowEvent('bio:draft-command-input', {
+      providerId: 'bio-plugin-cad',
+      text: '300',
+    })
+    assert.match(bubble.textContent, /输入 300/u)
+    assert.equal(api.runCommandLine('300').ok, true)
+    assert.equal(api.commandPrompt().step, 'angle')
+    assert.doesNotMatch(bubble.textContent, /输入/u, '提交后回显清空，提示仍在')
+
+    assert.equal(api.runCommandLine('0').ok, true)
+    assert.equal(api.commandPrompt().step, 'text')
+    globalThis.__dispatchWindowEvent('bio:draft-command-input', {
+      providerId: 'bio-plugin-cad',
+      text: '屋面 层',
+    })
+    assert.match(bubble.textContent, /输入 屋面 层/u)
+
+    const before = api.editor.entities.length
+    assert.equal(api.runCommandLine('屋面 层').ok, true)
+    assert.ok(api.editor.entities.length > before, '文字输入仍正常落图元')
+    assert.equal(bubble.style.display, 'none', '内容提交后命令结束，气泡隐藏')
+    assert.equal(bubble.textContent, '')
   } finally {
     dispose()
   }
