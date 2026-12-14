@@ -281,6 +281,14 @@ export const draftViewportPanel = {
     let pendingText = null
     /** 当前文件（真实路径，由打开/另存为给出；没有路径时「保存」会提示先另存为）。 */
     let currentFile = null
+    /**
+     * 上次保存 / 打开时的撤销栈深度（2D 的「● 未保存」基线）。
+     *
+     * 为什么用栈深度而不是图元哈希：`editor.version` 也会因隐藏/选择等**视图
+     * 状态**递增，拿它当 dirty 会误报；命令栈只在真正可撤销的编辑后增长，
+     * 撤销回保存点后深度又回到基线，正好表示"内容与保存时一致"。
+     */
+    let savedStackSize = 0
     /** 命令栏最近一次提示（供 dock 首屏补齐）。 */
     let promptState = { text: '', active: false }
     const width = () => area.clientWidth || 1
@@ -785,6 +793,8 @@ export const draftViewportPanel = {
         session: modifySession ?? session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
+        // M2：画布状态栏的「● 未保存」标记（与 commandState().dirty 同源）。
+        dirty: isDirty(),
         // 点击-点击框选：橡皮筋方向（交叉绿 / 窗口蓝）与"指定对角点"状态
         selectionCrossing,
         boxSelectPending: boxAnchor !== null,
@@ -962,6 +972,9 @@ export const draftViewportPanel = {
         spaceId: space === 'model' ? null : space,
         spaceName: layout?.name ?? '模型空间',
         fileName: currentFile?.name ?? null,
+        filePath: currentFile?.path ?? null,
+        /** 2D 的「● 未保存」：命令栈深度与上次保存/打开的基线不同。 */
+        dirty: isDirty(),
         selectedViewport: selectedViewport?.id ?? null,
         xrefCount: xrefs.length,
         groupCount: groups.length,
@@ -4108,6 +4121,8 @@ export const draftViewportPanel = {
       // 打开另一张图 = 结束任何块编辑会话（旧文档的临时栈随会话一起丢弃）。
       blockEdit = null
       editor.load({ ...payload, entities: model })
+      // 刚载入的图纸不是"未保存修改"：以当前栈深为基线（load 会清空命令栈）。
+      savedStackSize = editor.stack.size
       editor.hiddenLayers.clear()
       layerColors.clear()
       // P325：颜色随文件来。旧文件没有 `layerColors` → 空表，用默认色板。
@@ -4326,9 +4341,54 @@ export const draftViewportPanel = {
       }
     }
 
+    /** 当前图纸自上次打开/保存以来是否有编辑（画布状态栏的「● 未保存」）。 */
+    function isDirty() {
+      return savedStackSize !== editor.stack.size
+    }
+
+    /** 把服务端给的 DXF 字节写成浏览器下载（导出 / 下载态保存共用）。 */
+    function downloadDxfBytes(bytes, fileName) {
+      const blob = new Blob([bytes], { type: 'application/dxf' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = fileName
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    }
+
+    /** base64 → 字节（`/api/draft/save` 的 `data`）；非法输入返回 `undefined`。 */
+    function bytesOfBase64(text) {
+      if (typeof text !== 'string' || text === '') return undefined
+      try {
+        const binary = atob(text)
+        const bytes = new Uint8Array(binary.length)
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+        return bytes
+      } catch {
+        return undefined
+      }
+    }
+
+    /** 路径最后一段（服务端返回的 savedPath → 文件显示名）。 */
+    function baseNameOf(path) {
+      const parts = String(path).split(/[\\/]+/u).filter((part) => part !== '')
+      return parts.length === 0 ? String(path) : parts[parts.length - 1]
+    }
+
     async function saveFile() {
       if (currentFile === null || typeof currentFile.name !== 'string') {
         return { ok: false, message: '当前图纸没有文件路径：请先用「另存为」保存到图纸目录' }
+      }
+      // M2：从本机路径打开/另存为的图纸 → 直接写回该路径（不再复制一份到图纸目录）。
+      if (
+        currentFile.local === true &&
+        typeof currentFile.path === 'string' &&
+        currentFile.path !== ''
+      ) {
+        return saveTo(currentFile.name, 'save', '已保存', {
+          kind: 'path',
+          path: currentFile.path,
+        })
       }
       return saveTo(currentFile.name, 'save-to', '已保存')
     }
@@ -4339,36 +4399,121 @@ export const draftViewportPanel = {
       return saveTo(fileName, 'save-as', '已另存为')
     }
 
-    async function saveTo(name, endpoint, action) {
+    /**
+     * M2：平台「保存到本机路径 / 下载」对话框选好目标之后的另存为。
+     *
+     * - `path`：服务端把 DXF 原子写到该路径（roots 校验），图纸身份切过去；
+     * - `download`：服务端回 `data`（base64），客户端立即下载；图纸保持
+     *   "没有本机路径"的状态（下载态拿不到落盘位置）。
+     *
+     * @param {{kind:'path',path:string}|{kind:'download'}|null} target
+     */
+    async function saveFileAsToTarget(target) {
+      if (target === null || typeof target !== 'object') {
+        return { ok: false, message: '已取消' }
+      }
+      const suggested =
+        currentFile !== null && typeof currentFile.name === 'string'
+          ? currentFile.name
+          : 'drawing.dxf'
+      if (target.kind === 'path' && typeof target.path === 'string' && target.path.trim() !== '') {
+        const path = target.path.trim()
+        return saveTo(baseNameOf(path), 'save-as', '已另存为', { kind: 'path', path })
+      }
+      if (target.kind === 'download') {
+        return saveTo(suggested, 'save-as', '已下载副本', { kind: 'download' })
+      }
+      return { ok: false, message: '保存目标的形状不认识：需要 {kind:"path"} 或 {kind:"download"}' }
+    }
+
+    /**
+     * 保存 / 另存为的 HTTP 层（M2：可选 `sink`）。
+     *
+     * 三种响应形状对应三个落点：
+     *
+     *  - `savedPath`（path sink / save-to）：图纸写在本机路径上，`currentFile`
+     *    记成 `local:true`，后续 Ctrl+S 直接写回；
+     *  - `data`（download sink / `/api/draft/save`）：客户端下载，**不改**
+     *    `currentFile`（下载态没有本机路径）；
+     *  - `path`（save-as 缺省，服务器图纸目录）：保持 M2 前的行为。
+     *
+     * 保存成功后 `savedStackSize` 对齐当前撤销栈深度 → 「● 未保存」清除。
+     */
+    async function saveTo(name, endpoint, action, sink) {
       try {
         const response = await fetch(`/api/draft/${endpoint}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name, ...drawingPayload() }),
+          body: JSON.stringify({
+            name,
+            ...drawingPayload(),
+            ...(sink === undefined ? {} : { sink }),
+          }),
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) {
           return { ok: false, message: payload.error ?? `${action}失败（HTTP ${response.status}）` }
         }
-        currentFile = { name: payload.name ?? name, path: payload.path ?? null }
         // 保存时被回退的样式引用必须让用户看见（不能静默改成 Standard）。
         const warnings = Array.isArray(payload.warnings) ? payload.warnings : []
         for (const warning of warnings) {
           const text = typeof warning?.message === 'string' ? warning.message : String(warning)
           emitMessage('warn', text)
         }
-        // 保存后「保存」按钮从"先另存为"变成可用：派发状态事件让功能区重算。
-        refresh()
-        emitMessage('info', `${action}：${payload.path}`)
         const warningText =
           warnings.length === 0 ? '' : `（${warnings.length} 条样式引用已回退，见命令栏）`
-        return {
-          ok: true,
-          message: `${action}：${payload.path}${warningText}`,
-          path: payload.path ?? null,
-          name: payload.name ?? name,
-          warnings: warnings.length,
+
+        if (typeof payload.savedPath === 'string' && payload.savedPath !== '') {
+          const savedName = baseNameOf(payload.savedPath)
+          currentFile = { name: savedName, path: payload.savedPath, local: true }
+          savedStackSize = editor.stack.size
+          // 保存后「保存」按钮从"先另存为"变成可用：派发状态事件让功能区重算。
+          refresh()
+          emitMessage('info', `${action}：${payload.savedPath}`)
+          return {
+            ok: true,
+            message: `${action}：${payload.savedPath}${warningText}`,
+            path: payload.savedPath,
+            name: savedName,
+            warnings: warnings.length,
+          }
         }
+
+        if (typeof payload.data === 'string' && payload.data !== '') {
+          const bytes = bytesOfBase64(payload.data)
+          if (bytes === undefined) {
+            return { ok: false, message: `${action}失败：服务端返回的字节不是合法 base64` }
+          }
+          downloadDxfBytes(bytes, name)
+          savedStackSize = editor.stack.size
+          refresh()
+          const message = `${action}（下载）：${name}`
+          emitMessage('info', message)
+          return {
+            ok: true,
+            message: `${message}${warningText}`,
+            path: null,
+            name,
+            warnings: warnings.length,
+            downloaded: true,
+          }
+        }
+
+        if (typeof payload.path === 'string' && payload.path !== '') {
+          currentFile = { name: payload.name ?? name, path: payload.path, local: false }
+          savedStackSize = editor.stack.size
+          refresh()
+          emitMessage('info', `${action}：${payload.path}`)
+          return {
+            ok: true,
+            message: `${action}：${payload.path}${warningText}`,
+            path: payload.path,
+            name: payload.name ?? name,
+            warnings: warnings.length,
+          }
+        }
+
+        return { ok: false, message: `${action}失败：服务端响应缺少文件路径 / 字节` }
       } catch (failure) {
         return { ok: false, message: `${action}失败：${failure.message}` }
       }
@@ -4737,6 +4882,8 @@ export const draftViewportPanel = {
       openFile,
       saveFile,
       saveFileAs,
+      /** M2：平台保存目标（本机路径 / 下载）选好之后的另存为。 */
+      saveFileAsToTarget,
       /** 视图与模型范围快照（验收/调试用于选可见点；业务不用）。 */
       viewInfo() {
         return {

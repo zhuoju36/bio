@@ -107,6 +107,16 @@ export const FILE_ENDPOINTS = {
    * 写回项目目录，而不是让用户每次都在浏览器里选一次位置。
    */
   workspaceSave: '/api/workspace/save',
+
+  /**
+   * M2：保存 / 另存为（统一文件 IO 的"写"入口）。
+   *
+   * - `save`：body 可选 `{sink}`；无 sink 时服务端按文档身份写回（文件路径 /
+   *   磁盘项目），都没有就 400 `save-target-unknown`；
+   * - `save-as`：body 必带 `{sink}`（`path` 写盘 / `download` 回字节）。
+   */
+  saveDocument: '/api/struct/document/save',
+  saveDocumentAs: '/api/struct/document/save-as',
 }
 
 /** 文件页的选项卡 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
@@ -209,6 +219,26 @@ export function serverMessageOf(payload, status) {
 /** 从**文本**响应体里取服务端错误文案（导出端点失败时响应体是 JSON）。 */
 export function serverMessageFromBody(text, status) {
   return serverMessageOf(parseJsonSafe(text), status)
+}
+
+/**
+ * 标准 base64 → 字节（另存为的「下载」分支：服务端回的是换了新 guid 的副本）。
+ *
+ * 浏览器 `atob`；非法输入返回 `undefined`（调用方报"响应形状不认识"，
+ * 不拿空字节去触发一次 0 字节下载）。
+ */
+export function bytesFromBase64(text) {
+  if (typeof text !== 'string' || text === '') return undefined
+  try {
+    const binary = atob(text)
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index)
+    }
+    return bytes
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -813,6 +843,134 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
   }
 
   /**
+   * `GET /api/struct/state` 的 `documentIdentity`（M2）。
+   *
+   * 保存命令据此选分支：`file` 写回原路径、`workspace` 走既有项目保存流程、
+   * `null` 提示先打开 / 另存为。旧服务端没有这个字段时同样返回 `null`——
+   * 把"不知道"当成"有目标"会把外部文档误写进某个项目。
+   */
+  async function readDocumentIdentity() {
+    let response
+    try {
+      response = await requireFetch()(url.state, { headers: { accept: 'application/json' } })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    const payload = await readJson(response)
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(payload, response.status),
+      }
+    }
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, message: t('workbench.file.not-json', { url: url.state }) }
+    }
+    // 字段**缺失**（旧服务端）与字段为 null（新服务端、确实没有身份）必须区分：
+    // 前者要回落到既有项目保存流程，后者才提示"先打开/另存为"。
+    const hasIdentityField = Object.prototype.hasOwnProperty.call(payload, 'documentIdentity')
+    if (!hasIdentityField) return { ok: true, identity: null, legacy: true }
+    const raw = payload.documentIdentity
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: true, identity: null }
+    }
+    if (raw.kind === 'file') {
+      const path = typeof raw.path === 'string' ? raw.path.trim() : ''
+      if (path === '') return { ok: true, identity: null }
+      return {
+        ok: true,
+        identity: {
+          kind: 'file',
+          path,
+          name: typeof raw.name === 'string' && raw.name !== '' ? raw.name : path,
+        },
+      }
+    }
+    if (raw.kind === 'workspace') {
+      const workspaceId = typeof raw.workspaceId === 'string' ? raw.workspaceId : ''
+      if (workspaceId === '') return { ok: true, identity: null }
+      return { ok: true, identity: { kind: 'workspace', workspaceId } }
+    }
+    return { ok: true, identity: null }
+  }
+
+  /** 保存端点响应 → 统一结果（`ok:false` 时 message 是服务端原文）。 */
+  function parseSaveResponse(response, payload) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(payload, response.status),
+        issues,
+      }
+    }
+    if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+      return { ok: false, status: response.status, message: t('workbench.file.save-missing-ok'), issues }
+    }
+    return {
+      ok: true,
+      savedPath: typeof payload.savedPath === 'string' ? payload.savedPath : '',
+      bytes: typeof payload.bytes === 'number' ? payload.bytes : 0,
+      identity:
+        payload.identity !== null && typeof payload.identity === 'object' ? payload.identity : null,
+      ...(typeof payload.bytesBase64 === 'string' ? { bytesBase64: payload.bytesBase64 } : {}),
+      ...(typeof payload.filename === 'string' ? { filename: payload.filename } : {}),
+      ...(typeof payload.newGuid === 'string' ? { newGuid: payload.newGuid } : {}),
+      ...(typeof payload.warning === 'string' ? { warning: payload.warning } : {}),
+      ...(payload.overwrote === true ? { overwrote: true } : {}),
+      ...(issues.length === 0 ? {} : { issues }),
+    }
+  }
+
+  /**
+   * `POST /api/struct/document/save`（M2）：写回原路径 / 磁盘项目。
+   *
+   * 不传 `sink` = 让服务端按文档身份决定目标；带 `{kind:'path'}` 时写到指定
+   * 路径并把身份切过去（保存目标由用户在保存对话框里选）。
+   */
+  async function saveDocument(sink) {
+    let response
+    try {
+      response = await requireFetch()(url.saveDocument, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(sink === undefined ? {} : { sink }),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    return parseSaveResponse(response, await readJson(response))
+  }
+
+  /**
+   * `POST /api/struct/document/save-as`（M2）：复制换新 guid，写盘或回字节下载。
+   *
+   * @param {{ sink: { kind: 'path', path: string } | { kind: 'download' }, allowIssues?: boolean }} options
+   */
+  async function saveDocumentAs(options = {}) {
+    const sink = options !== null && typeof options === 'object' ? options.sink : undefined
+    if (sink === null || typeof sink !== 'object') {
+      return { ok: false, message: t('workbench.file.save-as-sink-missing'), issues: [] }
+    }
+    let response
+    try {
+      response = await requireFetch()(url.saveDocumentAs, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          sink,
+          ...(options.allowIssues === true ? { allowIssues: true } : {}),
+        }),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    return parseSaveResponse(response, await readJson(response))
+  }
+
+  /**
    * `POST /api/struct/import-dxf`：DXF 导入的预览 / 应用。
    *
    * 服务端在 `apply` 时**重新计算**计划（不信任客户端预览的计数），所以这里
@@ -999,6 +1157,10 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     exportDxf,
     exportS2k,
     saveWorkspaceProject,
+    // M2：文档身份 + 保存 / 另存为（文件路径 / 磁盘项目 / 下载三态）。
+    readDocumentIdentity,
+    saveDocument,
+    saveDocumentAs,
     importDxf,
     importS2k,
   }
@@ -1822,18 +1984,47 @@ export function createFileCommands({
   }
 
   /**
-   * 保存（`struct.file.save`）：**先写回磁盘项目**，不是项目才走原有的
-   * picker/下载回落。
+   * 保存（`struct.file.save`）：按**文档身份**决定写回哪里（M2）。
    *
-   * 顺序不能反：先取 `document.json` 再问 workspace/save 也能保存，但用户会
-   * 多等一次大文档下载；更重要的是，磁盘项目必须写回**工作台当前文档**（服务端
-   * 直接读内存里的那份），而不是再取一遍可能已经过期的镜头。
+   * 顺序与理由：
+   *
+   *  1. `identity.kind === 'file'` → `POST /api/struct/document/save`（无 sink）：
+   *     服务端直接写回它打开时的 `sourcePath`，**不再让用户选一次位置**；
+   *  2. `identity.kind === 'workspace'` → 现有流程（先 `/api/workspace/save`
+   *     写回磁盘项目；不是项目时沿用既有 picker/下载回落）；
+   *  3. 没有身份（还没打开文档 / 旧服务端不认 `documentIdentity`）→ 提示先
+   *     打开或另存为，**不猜**一个目标。
+   *
+   * 旧服务端（没有 `readDocumentIdentity`）走第 2 条的老顺序：行为与本任务前一致。
    *
    * 失败不降级成"另存一份下载"：写盘失败时用户需要看到原因（权限/磁盘满/
-   * 项目目录被删），静默下载会让"保存成功"变成一个错觉。
+   * 文件被删），静默下载会让"保存成功"变成一个错觉。
    */
   async function save() {
     try {
+      const supportsIdentity = typeof fileClient.readDocumentIdentity === 'function'
+      let identity = null
+      if (supportsIdentity) {
+        const current = await fileClient.readDocumentIdentity()
+        if (current.ok !== true) return fail('保存', current.message)
+        identity = current.identity
+        if (identity === null && current.legacy !== true) {
+          notify(t('workbench.file.save-no-target'), 'info')
+          setStatus(t('workbench.file.save-no-target-status'))
+          return false
+        }
+        if (identity.kind === 'file') {
+          const saved = await fileClient.saveDocument()
+          if (saved.ok !== true) return fail('保存', saved.message, saved.issues ?? [])
+          const target = saved.savedPath !== '' ? saved.savedPath : identity.path
+          notify(t('workbench.file.saved-to-file-notify', { path: target }), 'info')
+          setStatus(t('workbench.file.saved-to-file', { path: target }))
+          broadcast(DOCUMENT_SAVED_EVENT, { fileName: target })
+          return true
+        }
+      }
+
+      // workspace（或旧服务端）：先写回磁盘项目，不是项目再走下载回落。
       const project = await fileClient.saveWorkspaceProject()
       if (project.ok !== true) return fail('保存', project.message)
       if (project.saved === true) {
@@ -1863,10 +2054,93 @@ export function createFileCommands({
   }
 
   /**
-   * 另存为（`struct.file.save-as`）：校验 → 复制换 guid → 写盘 → 工作台打开副本。
+   * 旧宿主（没有 `api.fileIO.save`）的另存为：客户端复制换 guid → picker/下载 →
+   * 打开副本。这是 M2 之前的行为，逐行保留，避免旧宿主回归。
+   */
+  async function saveAsWithPicker(document) {
+    let copy
+    try {
+      copy = copyDocumentWithNewGuid(document.text, makeGuid())
+    } catch (error) {
+      return fail('另存为', messageOf(error))
+    }
+    const text = JSON.stringify(copy, null, 2)
+    setStatus(t('workbench.file.saving-as', { name: document.fileName }))
+    const written = await writeAndReport({
+      fileName: document.fileName,
+      text,
+      mime: DOCUMENT_MIME,
+      label: '另存为',
+    })
+    if (!written.ok) {
+      if (written.cancelled === true) return false
+      return fail('另存为', written.message)
+    }
+
+    // 文件已经写出去了。再让工作台换成副本：后续 Ctrl+S 保存的必须是新文档，
+    // 否则会出现"文件叫新名字、保存的却是旧文档"的错位。
+    const reopened = await fileClient.openDocument(text)
+    if (!reopened.ok) {
+      notify(t('workbench.file.saved-copy-unopened', { message: reopened.message }), 'error')
+      setStatus(t('workbench.file.saved-as-not-switched', { name: document.fileName }))
+      return true
+    }
+    await refreshAfterOpen()
+    broadcast(DOCUMENT_OPENED_EVENT, {
+      fileName: document.fileName,
+      guid: copy.guid,
+      analysisBlocked: reopened.analysisBlocked,
+    })
+    notify(
+      reopened.analysisBlocked
+        ? t('workbench.file.saved-as-new-blocked', { name: document.fileName })
+        : t('workbench.file.saved-as-new', { name: document.fileName }),
+      'info',
+    )
+    setStatus(t('workbench.file.saved-as', { name: document.fileName }))
+    return true
+  }
+
+  /** 打开"另存为"产生的副本（服务端已写盘 / 已下载），并广播换文档事件。 */
+  async function openSavedCopy({ text, savedPath, newGuid, displayName, okNotice }) {
+    const reopened =
+      typeof text === 'string' && text !== ''
+        ? await fileClient.openDocument(text)
+        : await fileClient.openDocumentSource({ kind: 'path', path: savedPath })
+    if (!reopened.ok) {
+      notify(t('workbench.file.saved-copy-unopened', { message: reopened.message }), 'error')
+      setStatus(t('workbench.file.saved-as-not-switched', { name: displayName }))
+      return true
+    }
+    await refreshAfterOpen()
+    broadcast(DOCUMENT_OPENED_EVENT, {
+      fileName: displayName,
+      guid: newGuid,
+      analysisBlocked: reopened.analysisBlocked,
+    })
+    notify(
+      reopened.analysisBlocked
+        ? t('workbench.file.saved-as-new-blocked', { name: displayName })
+        : okNotice,
+      'info',
+    )
+    setStatus(t('workbench.file.saved-as', { name: displayName }))
+    return true
+  }
+
+  /**
+   * 另存为（`struct.file.save-as`）：校验 → 选目标 → 服务端复制换新 guid →
+   * 写盘 / 下载 → 打开副本（M2）。
    *
-   * 校验放在复制前：它回答的是"当前这份内容落盘会不会是一份坏文档"。
-   * 新 guid 放在写盘前，落盘的就是**新文档**，随后的 open 让后续保存对得上。
+   * 目标两态都交给服务端 `POST /api/struct/document/save-as`：
+   *
+   *  - `path`：服务端原子写盘，并把文档身份切到新路径；随后工作台从该路径
+   *    重新打开副本（Ctrl+S 之后写回新文件）；
+   *  - `download`：服务端回换了新 guid 的字节，客户端下载后再打开副本。
+   *    **下载态不产生文件路径身份**（客户端拿不到本机落盘位置），下一次
+   *    「保存」仍会走项目流程/提示——这是契约文档里写明的已知限制。
+   *
+   * 旧宿主没有 `api.fileIO.save` 时退回 M2 前的客户端流程（`saveAsWithPicker`）。
    */
   async function saveAs() {
     try {
@@ -1877,12 +2151,12 @@ export function createFileCommands({
       setStatus(t('workbench.file.reading-document'))
       const validation = await fileClient.validateDocument(document.text)
       if (!validation.ok) return fail('另存为', validation.message, validation.issues)
+      let allowIssues = false
       if (validation.valid === false) {
         const issueCount = countIssues(validation.issues)
         const proceed = await confirmSaveAsInDialog(api, {
           issues: validation.issues,
-          note:
-            t('workbench.file.validate-blocked', { count: issueCount }),
+          note: t('workbench.file.validate-blocked', { count: issueCount }),
           confirmLabel: t('workbench.file.save-anyway'),
         })
         if (!proceed) {
@@ -1890,60 +2164,62 @@ export function createFileCommands({
           setStatus(t('workbench.file.cancelled-status', { action: actionLabel('另存为') }))
           return false
         }
+        allowIssues = true
       } else {
         const warning = formatIssues(validation.issues)
         if (warning !== '') {
-      notify(
-        t('workbench.file.validate-ok', {
-          count: countIssues(validation.issues),
-          warning,
-        }),
-        'info',
-      )
-    }
+          notify(
+            t('workbench.file.validate-ok', {
+              count: countIssues(validation.issues),
+              warning,
+            }),
+            'info',
+          )
+        }
       }
 
-      let copy
+      if (!hasSaveTarget() || typeof fileClient.saveDocumentAs !== 'function') {
+        return await saveAsWithPicker(document)
+      }
+
+      const target = await chooseSaveTarget({ name: document.fileName, mime: DOCUMENT_MIME })
+      if (target === null) {
+        notify(t('workbench.file.cancelled', { action: actionLabel('另存为') }), 'info')
+        setStatus(t('workbench.file.cancelled-status', { action: actionLabel('另存为') }))
+        return false
+      }
+      const sink = target.kind === 'path' ? { kind: 'path', path: target.path } : { kind: 'download' }
+      setStatus(t('workbench.file.saving-as', { name: document.fileName }))
+      const saved = await fileClient.saveDocumentAs({ sink, allowIssues })
+      if (saved.ok !== true) return fail('另存为', saved.message, saved.issues ?? [])
+
+      if (sink.kind === 'path') {
+        const savedPath = saved.savedPath !== '' ? saved.savedPath : target.path
+        const displayName = savedPath.split(/[\\/]+/u).pop() ?? savedPath
+        return await openSavedCopy({
+          savedPath,
+          newGuid: saved.newGuid,
+          displayName,
+          okNotice: t('workbench.file.saved-as-new', { name: displayName }),
+        })
+      }
+
+      const bytes = bytesFromBase64(saved.bytesBase64)
+      if (bytes === undefined) {
+        return fail('另存为', t('workbench.file.save-as-download-bad'))
+      }
+      const downloadName = saved.filename !== undefined && saved.filename !== '' ? saved.filename : document.fileName
       try {
-        copy = copyDocumentWithNewGuid(document.text, makeGuid())
+        downloadFileFn({ fileName: downloadName, bytes, mime: DOCUMENT_MIME })
       } catch (error) {
         return fail('另存为', messageOf(error))
       }
-      const text = JSON.stringify(copy, null, 2)
-      setStatus(t('workbench.file.saving-as', { name: document.fileName }))
-      const written = await writeAndReport({
-        fileName: document.fileName,
-        text,
-        mime: DOCUMENT_MIME,
-        label: '另存为',
+      return await openSavedCopy({
+        text: new TextDecoder('utf-8').decode(bytes),
+        newGuid: saved.newGuid,
+        displayName: downloadName,
+        okNotice: t('workbench.file.saved-as-download', { name: downloadName }),
       })
-      if (!written.ok) {
-        if (written.cancelled === true) return false
-        return fail('另存为', written.message)
-      }
-
-      // 文件已经写出去了。再让工作台换成副本：后续 Ctrl+S 保存的必须是新文档，
-      // 否则会出现"文件叫新名字、保存的却是旧文档"的错位。
-      const reopened = await fileClient.openDocument(text)
-      if (!reopened.ok) {
-        notify(t('workbench.file.saved-copy-unopened', { message: reopened.message }), 'error')
-        setStatus(t('workbench.file.saved-as-not-switched', { name: document.fileName }))
-        return true
-      }
-      await refreshAfterOpen()
-      broadcast(DOCUMENT_OPENED_EVENT, {
-        fileName: document.fileName,
-        guid: copy.guid,
-        analysisBlocked: reopened.analysisBlocked,
-      })
-      notify(
-        reopened.analysisBlocked
-          ? t('workbench.file.saved-as-new-blocked', { name: document.fileName })
-          : t('workbench.file.saved-as-new', { name: document.fileName }),
-        'info',
-      )
-      setStatus(t('workbench.file.saved-as', { name: document.fileName }))
-      return true
     } catch (error) {
       return fail('另存为', messageOf(error))
     }

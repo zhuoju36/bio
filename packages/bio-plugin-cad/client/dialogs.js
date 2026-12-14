@@ -559,8 +559,42 @@ export async function openFileOpenDialog(api, viewport) {
   return undefined
 }
 
+/**
+ * M2：新宿主（有 `api.fileIO.save`）的「另存为」。
+ *
+ * 先让宿主问「保存到本机路径 / 下载」（与 M1 导出共用同一个对话框），再按
+ * 目标写盘或下载；旧宿主没有这个能力 → 走图纸目录文件名对话框（原行为）。
+ */
+async function saveAsThroughTarget(api, viewport, fileIO) {
+  const current = viewport?.commandState?.()?.fileName
+  const suggested = `${String(current ?? 'drawing').replace(/\.dxf$/i, '')}-copy.dxf`
+  let target
+  try {
+    target = await fileIO.save({ name: suggested, mime: 'application/dxf', allowPath: true })
+  } catch (error) {
+    api?.notify?.(
+      `选择保存目标失败：${error instanceof Error ? error.message : String(error)}`,
+      'error',
+    )
+    return
+  }
+  if (target === null || target === undefined) return
+  const result = await viewport?.saveFileAsToTarget?.(target)
+  if (result?.ok !== true) {
+    api?.notify?.(result?.message ?? '另存失败', 'error')
+    return
+  }
+  api?.notify?.(result.message ?? '已另存为')
+}
+
 /** 「另存为」对话框。 */
 export function openSaveAsDialog(api, viewport) {
+  const fileIO = api?.fileIO
+  if (fileIO !== null && typeof fileIO === 'object' && typeof fileIO.save === 'function') {
+    // 目标选择是异步的；命令入口不等它（与 M1 导出对话框同一交互）。
+    void saveAsThroughTarget(api, viewport, fileIO)
+    return
+  }
   const shell = scaffold(api, {
     id: 'bio-plugin-cad.file-save-as',
     title: '另存为',

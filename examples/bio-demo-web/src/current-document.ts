@@ -44,6 +44,8 @@
  * `open()` 恢复。撤销点的作用域、限制与理由见 `struct-undo.ts`。
  */
 
+import { basename } from 'node:path'
+
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
@@ -148,11 +150,36 @@ function readWorkbenchDerivation(
 
 /* ─────────────────────────── 工作区归属 ─────────────────────────── */
 
-/** 一次文档归属：这份文档属于哪个工作区、从哪来。 */
+/** 一次文档归属：这份文档属于哪个工作区、从哪来、写回哪个文件。 */
 export interface DocumentSource {
   /** 未知时为 `undefined`（例如外部直接 POST 打开了一份文档）。 */
   readonly workspaceId: string | undefined
   readonly origin: DocumentOrigin
+  /**
+   * 按**本机路径**打开时记录的真实路径（`realpath` 后）；工作区 / 夹具打开为
+   * `undefined`。这是"保存回原文件"的唯一目标来源（M2）。
+   */
+  readonly sourcePath?: string
+  /** 路径来源的显示名（缺省取 `basename(sourcePath)`）。 */
+  readonly sourceName?: string
+}
+
+/**
+ * `/api/struct/state.documentIdentity`：当前文档身份的**只读投影**（M2）。
+ *
+ * - `file`：文档来自 / 已保存到某个本机路径，后续「保存」写回 `path`；
+ * - `workspace`：文档属于某个工作区（磁盘项目走既有 `saveWorkspaceDocument`）；
+ * - 两者都拿不到（还没打开文档 / 外部 POST 的文档）→ 会话返回 `null`。
+ *
+ * `path` 是服务端解析后的绝对路径。**本机单用户 demo 如实给出**，便于客户端
+ * 显示保存目标、验收脚本核对；多用户部署要按会话裁剪这个字段（见
+ * `docs/file-io-contract.md` 的"M2 身份口径"）。
+ */
+export interface DocumentIdentity {
+  readonly kind: 'workspace' | 'file'
+  readonly workspaceId?: string
+  readonly path?: string
+  readonly name?: string
 }
 
 /**
@@ -346,9 +373,21 @@ export class DocumentSession {
    *
    * @param workspaceId 调用方**知道**的工作区（求解路径能给出）；缺省时：
    *   夹具文档按 guid 反查，否则沿用上一次归属（生成替换走这条）。
+   * @param source 来源文件（M2）：`{path}` 表示这份文档是从该本机路径打开的
+   *   （已 `realpath`）；缺省 = 工作区 / 生成 / 替换，**清空**上一份文件的
+   *   `sourcePath`——否则换了文档还按旧路径写回，会把 A 写进 B 的文件。
    */
-  noteOpened(document: HistoryDocument, workspaceId?: string): void {
-    const fixtureWorkspace = this.fixtureWorkspaceOf(document)
+  noteOpened(
+    document: HistoryDocument,
+    workspaceId?: string,
+    source?: { readonly path?: string; readonly name?: string },
+  ): void {
+    const sourcePath =
+      typeof source?.path === 'string' && source.path !== '' ? source.path : undefined
+    // **显式路径来源优先于夹具 guid 反查**：用户可能把下载下来的夹具 JSON 再
+    // 打开一次（guid 命中夹具表），那仍是一份有文件路径的文档。
+    const fixtureWorkspace =
+      sourcePath === undefined ? this.fixtureWorkspaceOf(document) : undefined
     if (fixtureWorkspace !== undefined) {
       this.#active = { workspaceId: fixtureWorkspace, origin: 'fixture' }
       return
@@ -359,6 +398,15 @@ export class DocumentSession {
       // 磁盘项目是新的来源值：它既不是演示夹具，也不是"不知道属于哪个工作区的
       // 工作台文档"。会话里记对，撤销恢复后才能继续被 /api/state 认成同一项目。
       origin: isWorkspaceProjectId(resolvedWorkspaceId) ? 'workspace' : 'workbench',
+      ...(sourcePath === undefined
+        ? {}
+        : {
+            sourcePath,
+            sourceName:
+              typeof source?.name === 'string' && source.name.trim() !== ''
+                ? source.name.trim()
+                : basename(sourcePath),
+          }),
     }
   }
 
@@ -397,9 +445,17 @@ export class DocumentSession {
     previous: HistoryDocument | undefined,
     opened: HistoryDocument,
     workspaceId?: string,
-    options: { readonly clear?: boolean; readonly label?: string } = {},
+    options: {
+      readonly clear?: boolean
+      readonly label?: string
+      /** 来源文件（M2）：从本机路径打开时传 `realpath`，用于保存回原文件。 */
+      readonly sourcePath?: string
+      readonly sourceName?: string
+    } = {},
   ): void {
-    if (this.isFixtureDocument(opened)) {
+    const fromFile =
+      typeof options.sourcePath === 'string' && options.sourcePath !== ''
+    if (!fromFile && this.isFixtureDocument(opened)) {
       this.clearHistory()
     } else if (options.clear === true) {
       this.clearHistory()
@@ -423,7 +479,50 @@ export class DocumentSession {
     // 标记只对紧随其后的 open 有效：open 失败时也该丢弃，否则以后某次打开
     // 一份同 guid 的文档会被误标成"轴网生成"。
     this.#lastGeneratedGuid = undefined
-    this.noteOpened(opened, workspaceId)
+    this.noteOpened(opened, workspaceId, {
+      ...(options.sourcePath === undefined ? {} : { path: options.sourcePath }),
+      ...(options.sourceName === undefined ? {} : { name: options.sourceName }),
+    })
+  }
+
+  /**
+   * 保存成功后把身份切到写入的路径（M2）。
+   *
+   * 「保存到本机路径」= 这份文档从此有了文件身份；后续「保存」直接写回它。
+   * 工作区归属（`workspaceId` / `origin`）保持不变：`/api/state` 仍要把这份
+   * 文档当作当前工作区的当前内容。还没打开过文档时（`#active === undefined`）
+   * 没有可保存的文档，调用方本就不该走到这里；为防御起见直接忽略。
+   */
+  noteSavedFile(path: string, name?: string): void {
+    if (typeof path !== 'string' || path === '') return
+    const active = this.#active ?? { workspaceId: undefined, origin: 'workbench' as const }
+    this.#active = {
+      ...active,
+      sourcePath: path,
+      sourceName: typeof name === 'string' && name.trim() !== '' ? name.trim() : basename(path),
+    }
+  }
+
+  /**
+   * 当前文档身份（`/api/struct/state.documentIdentity` 的唯一来源）。
+   *
+   * 优先 file（有 `sourcePath`），其次 workspace；两者都没有 → `null`。
+   * 身份**不缓存**在别处：换工作区 / 替换文档时 `noteOpened` 会同时清掉
+   * `sourcePath`，不存在"旧文件身份残留"。
+   */
+  documentIdentity(): DocumentIdentity | null {
+    const active = this.#active
+    if (active === undefined) return null
+    if (active.sourcePath !== undefined) {
+      return {
+        kind: 'file',
+        path: active.sourcePath,
+        name: active.sourceName ?? basename(active.sourcePath),
+        ...(active.workspaceId === undefined ? {} : { workspaceId: active.workspaceId }),
+      }
+    }
+    if (active.workspaceId !== undefined) return { kind: 'workspace', workspaceId: active.workspaceId }
+    return null
   }
 
   /** 把 `previous` 记为一步替换历史（生成替换前调用）。 */
@@ -714,7 +813,15 @@ export class DocumentSession {
    */
   restore(entry: HistoryEntry): void {
     if (entry.workspaceId === undefined) return
-    this.#active = { workspaceId: entry.workspaceId, origin: entry.origin }
+    // 撤销 / 重做恢复的是**同一份文档的旧内容**：文件身份（sourcePath）属于
+    // 这份文档，不能被归属恢复顺手清掉，否则撤销一次后「保存」就找不到原文件。
+    const current = this.#active
+    this.#active = {
+      workspaceId: entry.workspaceId,
+      origin: entry.origin,
+      ...(current?.sourcePath === undefined ? {} : { sourcePath: current.sourcePath }),
+      ...(current?.sourceName === undefined ? {} : { sourceName: current.sourceName }),
+    }
   }
 }
 

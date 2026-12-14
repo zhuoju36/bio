@@ -461,6 +461,7 @@ export function drawScene(deps) {
     context, width, height, scale, error, drawing, editor, session, hover, lastSnap,
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
     hoverGrip, toScreen, hud, status, statusOverride,
+    dirty,
     selectionCrossing, boxSelectPending,
     space, layout, layoutView, selectedViewportId, xrefs, paperToScreen, paperEntities,
     layerColors, styles,
@@ -630,11 +631,12 @@ export function drawScene(deps) {
     inLayout && layout !== null && layout !== undefined
       ? `布局 ${layout.name}${selectedViewportId === null || selectedViewportId === undefined ? '' : ` · 视口 #${selectedViewportId}`}`
       : '模型空间'
-  status.textContent =
-    statusOverride ??
+  const unsavedMark = dirty === true ? '● 未保存 · ' : ''
+  const baseStatus =
     `工具 ${toolLabel} · ${layoutLabel} · 捕捉 ${snapLabel}` +
-      ` · 图元 ${editor.visibleEntities().length}/${editor.entities.length}` +
-      ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}` +
-      // 点击-点击框选的第二步：在画布状态栏也给出提示（命令坞另有 prompt）
-      (boxSelectPending === true ? ' · 指定对角点' : '')
+    ` · 图元 ${editor.visibleEntities().length}/${editor.entities.length}` +
+    ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}` +
+    // 点击-点击框选的第二步：在画布状态栏也给出提示（命令坞另有 prompt）
+    (boxSelectPending === true ? ' · 指定对角点' : '')
+  status.textContent = unsavedMark + (statusOverride ?? baseStatus)
 }

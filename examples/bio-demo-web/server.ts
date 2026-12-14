@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, w
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import {
@@ -349,6 +349,8 @@ import {
   documentJsonResponse,
   documentOpenFromSourceResponse,
   documentOpenResponse,
+  documentSaveAsResponse,
+  documentSaveResponse,
   documentValidateResponse,
   modelCsvResponse,
   resultsCsvResponse,
@@ -5001,6 +5003,8 @@ async function handleRequest(
         textStyles?: unknown
         dimStyleCurrent?: unknown
         textStyleCurrent?: unknown
+        /** M2：可选保存目标（本机路径 / 下载）；缺省保持图纸目录行为。 */
+        sink?: unknown
       } = {}
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -5008,8 +5012,26 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON；保存需要 {"name":"<文件名>","layers":[…],"entities":[…]}。' })
         return
       }
+      // M2：`sink` 只在 save-as 上生效（save-to 是内部图纸目录写回，不接目标）。
+      const sinkParsed =
+        url.pathname === '/api/draft/save-as'
+          ? resolveFileSink(payload.sink)
+          : { ok: true as const, sink: undefined }
+      if (sinkParsed.ok !== true) {
+        const frame = fileSinkFailure(sinkParsed.error)
+        json(response, frame.status, frame.body)
+        return
+      }
+      const sink = sinkParsed.sink
       // 写回只支持 DXF（DWG 只读）：白名单收窄在这里，错误原文给用户。
-      const name = resolveDraftFileName(payload.name, { formats: ['dxf'] })
+      // 路径目标时文件名以目标路径为准（用户可能选了不同的名字）。
+      const requestedName =
+        typeof payload.name === 'string' && payload.name.trim() !== ''
+          ? payload.name
+          : sink?.kind === 'path'
+            ? basename(sink.path)
+            : payload.name
+      const name = resolveDraftFileName(requestedName, { formats: ['dxf'] })
       if (name.ok !== true) {
         json(response, 400, { error: name.message })
         return
@@ -5066,6 +5088,37 @@ async function handleRequest(
         })
         return
       }
+      // M2：带目标时不再写服务器图纸目录（路径 = roots 内原子写；下载 = 回字节）。
+      const draftPayload = {
+        name: name.name,
+        bytes: bytes.length,
+        elapsedMs: Date.now() - started,
+        ...(styleReport.warnings.length === 0 ? {} : { warnings: styleReport.warnings }),
+        dimStyleCurrent: styleReport.input.dimStyleCurrent,
+        textStyleCurrent: styleReport.input.textStyleCurrent,
+        dimStyleCount: styleReport.input.dimStyles?.length ?? 0,
+        textStyleCount: styleReport.input.textStyles?.length ?? 0,
+      }
+      if (sink !== undefined && sink.kind === 'path') {
+        const frame = await respondExportWithSink({
+          sink,
+          status: 200,
+          body: draftPayload,
+          bytes,
+          filename: name.name,
+          capabilities: fileIoCapabilities,
+        })
+        json(response, frame.status, frame.body)
+        return
+      }
+      if (sink !== undefined && sink.kind === 'download') {
+        // 用户明确选下载：与 `/api/draft/save` 同一形状（base64 字节，客户端落盘）。
+        json(response, 200, {
+          ...draftPayload,
+          data: Buffer.from(bytes).toString('base64'),
+        })
+        return
+      }
       const targetPath = join(DRAFT_DIR, name.name)
       try {
         mkdirSync(DRAFT_DIR, { recursive: true })
@@ -5083,15 +5136,8 @@ async function handleRequest(
           throw error
         }
         json(response, 200, {
-          name: name.name,
+          ...draftPayload,
           path: targetPath,
-          bytes: bytes.length,
-          elapsedMs: Date.now() - started,
-          ...(styleReport.warnings.length === 0 ? {} : { warnings: styleReport.warnings }),
-          dimStyleCurrent: styleReport.input.dimStyleCurrent,
-          textStyleCurrent: styleReport.input.textStyleCurrent,
-          dimStyleCount: styleReport.input.dimStyles?.length ?? 0,
-          textStyleCount: styleReport.input.textStyles?.length ?? 0,
         })
       } catch (error) {
         json(response, 422, {
@@ -5329,7 +5375,17 @@ async function handleRequest(
         textStyles?: unknown[]
         dimStyleCurrent?: unknown
         textStyleCurrent?: unknown
+        /** M2：可选保存目标（本机路径 / 下载）；缺省仍是"回字节给客户端下载"。 */
+        sink?: unknown
       }
+      // M2：sink 形状错误在生成 DXF 之前就拒绝（不白算一遍字节）。
+      const sinkParsed = resolveFileSink(payload.sink)
+      if (sinkParsed.ok !== true) {
+        const frame = fileSinkFailure(sinkParsed.error)
+        json(response, frame.status, frame.body)
+        return
+      }
+      const sink = sinkParsed.sink
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可写出的图元' })
         return
@@ -5373,16 +5429,32 @@ async function handleRequest(
           dimStyleCurrent: styleReport.input.dimStyleCurrent,
           textStyleCurrent: styleReport.input.textStyleCurrent,
         })
-        json(response, 200, {
+        // M2：路径目标是写盘（原子、roots 内），其余仍是"回字节给客户端下载"。
+        const draftBody = {
           bytes: bytes.length,
           elapsedMs: Date.now() - started,
-          /** base64：避免在 JSON 里塞二进制数组 */
-          data: Buffer.from(bytes).toString('base64'),
           ...(styleReport.warnings.length === 0 ? {} : { warnings: styleReport.warnings }),
           dimStyleCurrent: styleReport.input.dimStyleCurrent,
           textStyleCurrent: styleReport.input.textStyleCurrent,
           dimStyleCount: styleReport.input.dimStyles?.length ?? 0,
           textStyleCount: styleReport.input.textStyles?.length ?? 0,
+        }
+        if (sink !== undefined && sink.kind === 'path') {
+          const frame = await respondExportWithSink({
+            sink,
+            status: 200,
+            body: draftBody,
+            bytes,
+            filename: 'drawing.dxf',
+            capabilities: fileIoCapabilities,
+          })
+          json(response, frame.status, frame.body)
+          return
+        }
+        json(response, 200, {
+          ...draftBody,
+          /** base64：避免在 JSON 里塞二进制数组 */
+          data: Buffer.from(bytes).toString('base64'),
         })
       } catch (error) {
         // 未支持的图元类型必须把错误透出去，不能假装成功
@@ -6871,7 +6943,11 @@ async function handleRequest(
       }
       // 历史属于**会话**而不是文档，所以拼在快照上（`stateWithHistory`）：
       // 每次请求都读当前栈顶，不会被快照的并发去重缓存拖成旧值。
-      json(response, 200, stateWithHistory(await structSnapshots('struct/state'), documentSession))
+      // M2 的 `documentIdentity` 同理：它是会话里"这份文档写回哪"的唯一答案。
+      json(response, 200, {
+        ...stateWithHistory(await structSnapshots('struct/state'), documentSession),
+        documentIdentity: documentSession.documentIdentity(),
+      })
       return
     }
 
@@ -7081,6 +7157,9 @@ async function handleRequest(
       // 统一文件 IO（M0）：`{ source: FileSource }` 时服务端读文件，再走完全
       // 相同的 parse → validate → open（不新增第二条打开路径）。
       let sourceText: string | null = null
+      // M2：路径来源要记住真实路径，之后「保存」直接写回它（工作区来源清空）。
+      let sourcePath: string | undefined
+      let sourceName: string | undefined
       if (body.trim() !== '') {
         let parsedBody: unknown
         try {
@@ -7100,13 +7179,19 @@ async function handleRequest(
             return
           }
           sourceText = Buffer.from(resolved.bytes).toString('utf8')
+          sourcePath = resolved.path
+          sourceName = resolved.name
         }
       }
       const observer = {
         // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
         // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
         opened: (document: ProjectDocumentV8) => {
-          documentSession.recordOpen(previous, document, undefined, { clear: true })
+          documentSession.recordOpen(previous, document, undefined, {
+            clear: true,
+            ...(sourcePath === undefined ? {} : { sourcePath }),
+            ...(sourceName === undefined ? {} : { sourceName }),
+          })
           // 文件页「打开」同样是换模型：释放服务端锁并推送。
           releaseLockAfterDocumentReplaced()
         },
@@ -7127,6 +7212,77 @@ async function handleRequest(
     // 只校验不打开：不需要能力检查（纯校验器 + 空特化注册表），也不改任何状态。
     if (url.pathname === '/api/struct/document/validate' && request.method === 'POST') {
       respond(response, documentValidateResponse(await readBody(request)))
+      return
+    }
+
+    // ── M2：保存 / 另存为（统一文件 IO 的"写"入口）──────────────────
+    //
+    // 与导出（M1）对称：目标既有下载态也有本机路径态，写盘复用同一个
+    // `writeFileSink`（同目录临时文件 + rename、roots 校验、覆盖口径）。
+    // 判定/错误码全部在 `src/document-api.ts`（可单测）；这里只做能力检查、
+    // 求解互斥与 HTTP 帧。
+    if (
+      (url.pathname === '/api/struct/document/save' ||
+        url.pathname === '/api/struct/document/save-as') &&
+      request.method === 'POST'
+    ) {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              '没有可保存的文档。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const savingAs = url.pathname === '/api/struct/document/save-as'
+      if (respondSolveInProgress(response, savingAs ? '另存为' : '保存文档')) return
+      const bodyText = await readBody(request)
+      let payload: unknown = {}
+      if (bodyText.trim() !== '') {
+        try {
+          payload = JSON.parse(bodyText)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'invalid-json',
+              message: savingAs
+                ? '请求体不是合法 JSON；另存为需要 { "sink": <FileSink> }。'
+                : '请求体不是合法 JSON；保存的请求体形如 { "sink"?: <FileSink> }。',
+              field: 'body',
+            },
+          })
+          return
+        }
+      }
+      const sink = isRecord(payload) ? payload['sink'] : undefined
+      const document = readWorkbenchDocument(host.ctx)
+      const frame = savingAs
+        ? await documentSaveAsResponse({
+            document,
+            session: documentSession,
+            sink,
+            capabilities: fileIoCapabilities,
+            allowIssues: isRecord(payload) && payload['allowIssues'] === true,
+          })
+        : await documentSaveResponse({
+            document,
+            session: documentSession,
+            sink,
+            capabilities: fileIoCapabilities,
+            // 工作区身份的保存沿用既有实现：是磁盘项目才写 `project.json`。
+            saveWorkspace: () =>
+              saveWorkspaceDocument({
+                root: workspaceProjects,
+                session: documentSession,
+                workbench: host.ctx,
+              }),
+          })
+      respond(response, frame)
       return
     }
 

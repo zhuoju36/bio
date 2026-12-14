@@ -1628,7 +1628,7 @@ test('文件命令 exportModel：先问保存目标，选路径把 sink 交给�
 test('文件命令 exportModel：取消保存目标 → 不导出、不下载', async () => {
   const client = createClient()
   const harness = buildHarness({
-    client: { client: client.client },
+    client,
     saveTarget: async () => null,
   })
   assert.equal(await harness.controller.exportModel(), false)
@@ -1703,4 +1703,108 @@ test('文件命令 exportModel：新宿主 api.fileIO.save 走 path/download 两
   ])
   assert.deepEqual(sinks, [undefined], 'download 目标不传 sink')
   assert.equal(harness.downloader.calls.length, 1)
+})
+
+/* ─────────────────── M2：按文档身份保存 / 另存为目标两态 ─────────────────── */
+
+test('保存（M2）：file 身份 → 直接 POST document/save（无 sink），提示写入的路径', async () => {
+  const saveCalls = []
+  const client = createClient({
+    async readDocumentIdentity() {
+      return { ok: true, identity: { kind: 'file', path: '/tmp/file-io/a.bio.json', name: 'a.bio.json' } }
+    },
+    async saveDocument(sink) {
+      saveCalls.push(sink)
+      return {
+        ok: true,
+        savedPath: '/tmp/file-io/a.bio.json',
+        bytes: 12,
+        identity: { kind: 'file', path: '/tmp/file-io/a.bio.json' },
+      }
+    },
+  })
+  const { controller, apiHarness, clientHarness } = buildHarness({ client })
+  assert.equal(await controller.save(), true)
+  assert.deepEqual(saveCalls, [undefined], '无 sink = 写回原路径，不再让用户选位置')
+  assert.equal(clientHarness.calls.workspaceSave, 0, 'file 身份不走项目保存')
+  assert.equal(
+    apiHarness.notifications.some((row) => row.message.includes('/tmp/file-io/a.bio.json')),
+    true,
+    'toast 必须说出写到了哪个文件',
+  )
+  assert.match(apiHarness.statuses.at(-1), /已保存/u)
+})
+
+test('保存（M2）：没有身份 → 提示先打开 / 另存为，不请求任何写端点', async () => {
+  const client = createClient({
+    async readDocumentIdentity() {
+      return { ok: true, identity: null }
+    },
+  })
+  const { controller, apiHarness, clientHarness } = buildHarness({ client })
+  assert.equal(await controller.save(), false)
+  assert.equal(clientHarness.calls.workspaceSave, 0)
+  assert.equal(clientHarness.calls.cases, 0)
+  assert.match(apiHarness.notifications.at(-1).message, /保存目标|另存为/u)
+})
+
+test('另存为（M2）：选本机路径 → 服务端 save-as（换新 guid）后从该路径打开副本', async () => {
+  const saveAsCalls = []
+  const client = createClient({
+    async saveDocumentAs(options) {
+      saveAsCalls.push(options)
+      return {
+        ok: true,
+        savedPath: '/tmp/file-io/copy.bio.json',
+        bytes: 12,
+        newGuid: 'NEW_GUID_1234567890abc',
+        filename: 'copy.bio.json',
+      }
+    },
+  })
+  const { controller, apiHarness, clientHarness } = buildHarness({
+    client,
+    saveTarget: async () => ({ kind: 'path', path: '/tmp/file-io/copy.bio.json' }),
+  })
+  const savedOk = await controller.saveAs()
+  assert.equal(savedOk, true, JSON.stringify(apiHarness.notifications))
+  assert.deepEqual(saveAsCalls, [
+    { sink: { kind: 'path', path: '/tmp/file-io/copy.bio.json' }, allowIssues: false },
+  ])
+  assert.deepEqual(clientHarness.calls.openSource, [{ kind: 'path', path: '/tmp/file-io/copy.bio.json' }])
+  assert.equal(clientHarness.calls.open.length, 0, '路径态由服务端写盘，不再客户端复制文本')
+  assert.equal(
+    apiHarness.notifications.some((row) => row.message.includes('copy.bio.json')),
+    true,
+  )
+})
+
+test('另存为（M2）：选下载 → save-as(download) + 下载副本，再打开副本', async () => {
+  const downloader = createDownloader()
+  const copyBytes = new TextEncoder().encode(
+    JSON.stringify({ formatVersion: 8, guid: 'NEW_GUID', name: '门式刚架' }),
+  )
+  const client = createClient({
+    async saveDocumentAs(options) {
+      assert.deepEqual(options, { sink: { kind: 'download' }, allowIssues: false })
+      return {
+        ok: true,
+        bytes: copyBytes.length,
+        bytesBase64: globalThis.btoa(String.fromCharCode(...copyBytes)),
+        filename: '门式刚架.bio.json',
+        newGuid: 'NEW_GUID',
+      }
+    },
+  })
+  const { controller, apiHarness, clientHarness } = buildHarness({
+    client,
+    downloadFile: downloader.downloadFile.bind(downloader),
+    saveTarget: async () => ({ kind: 'download' }),
+  })
+  const downloadOk = await controller.saveAs()
+  assert.equal(downloadOk, true, JSON.stringify(apiHarness.notifications))
+  assert.equal(downloader.calls.length, 1, '下载态必须真的触发下载')
+  assert.equal(clientHarness.calls.open.length, 1, '下载后打开副本，后续编辑对得上')
+  assert.equal(clientHarness.calls.openSource.length, 0)
+  assert.ok(apiHarness.notifications.some((row) => row.message.includes('已下载副本')))
 })

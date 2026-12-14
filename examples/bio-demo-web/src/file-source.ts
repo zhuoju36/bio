@@ -154,6 +154,13 @@ export interface ReadFileSourceSuccess {
   readonly ok: true
   readonly name: string
   readonly bytes: Uint8Array
+  /**
+   * 路径来源的真实路径（`realpath` 后）；上传来源为 `undefined`。
+   *
+   * M2 用它给文档记身份：`/api/struct/document/open` 的 `{source:path}` 打开后，
+   * 「保存」要写回的就是这个路径。
+   */
+  readonly path?: string
 }
 
 /** `readFileSource` 的结果（成功给字节，失败给稳定错误码）。 */
@@ -167,6 +174,8 @@ export interface ResolvedFileSourceRequest {
   readonly name: string
   readonly bytes: Uint8Array
   readonly bytesBase64: string
+  /** 路径来源的真实路径（`realpath` 后）；上传来源为 `undefined`。 */
+  readonly path?: string
   /** 去掉 `source`、补上 `bytesBase64` 的请求体（兼容只认 base64 的端点）。 */
   readonly payload: Record<string, unknown>
 }
@@ -470,7 +479,7 @@ async function readPathSource(
   const rawName = source['name']
   const name =
     typeof rawName === 'string' && rawName.trim() !== '' ? rawName.trim() : basename(real)
-  return { ok: true, name, bytes }
+  return { ok: true, name, bytes, path: real }
 }
 
 /* ─────────────────────────── 请求体适配 ─────────────────────────── */
@@ -522,6 +531,7 @@ export async function resolveFileSourceRequest(
     name: read.name,
     bytes: read.bytes,
     bytesBase64,
+    ...(read.path === undefined ? {} : { path: read.path }),
     payload: next,
   }
 }
