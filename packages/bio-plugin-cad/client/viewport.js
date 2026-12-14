@@ -454,6 +454,7 @@ export const draftViewportPanel = {
             onOffsetDistance: (value) => {
               offsetDistance = value
             },
+            explodeBlocks: explodeBlockSelection,
             hitTolerance: () => 8 / view.scale,
           })
         : null
@@ -472,6 +473,13 @@ export const draftViewportPanel = {
       selectionCrossing = false
       if (next !== 'select') {
         emitMessage('echo', `命令: ${TOOLS[next]?.label ?? next}`)
+      }
+      // 已有预选时 ERASE/EXPLODE 跳过"选择对象"并立即执行（AutoCAD Verb-Noun）。
+      if (modifySession !== null && modifySession.stage === 'apply') {
+        refreshPrompt()
+        refresh()
+        applyModifyResult(modifySession.finish())
+        return
       }
       refreshPrompt()
       refresh()
@@ -912,10 +920,16 @@ export const draftViewportPanel = {
       const ids = selectInRect(editor.visibleEntities(), rect, mode)
       if (modifySession?.awaitingSelection === true) {
         if (!samePoint && ids.length > 0) {
-          const merged = new Set(editor.selection)
-          for (const id of ids) merged.add(id)
-          editor.setSelection([...merged])
-          flashStatus(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 已选 ${merged.size} 个图元`)
+          if (anchor.additive) {
+            // Shift + 框选：从当前选择集移除（AutoCAD 习惯）。
+            const removed = editor.removeSelection(ids)
+            flashStatus(`${mode === 'window' ? '窗口' : '交叉'}移除 · ${removed} 个图元`)
+          } else {
+            const merged = new Set(editor.selection)
+            for (const id of ids) merged.add(id)
+            editor.setSelection([...merged])
+            flashStatus(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 已选 ${merged.size} 个图元`)
+          }
         }
         refreshPrompt()
         refresh()
@@ -3862,10 +3876,19 @@ export const draftViewportPanel = {
         return { ok: true, message: '已取消' }
       }
       if (session !== null || modifySession !== null || tool !== 'select') {
+        const guidedTool = modifySession?.toolId ?? null
         session?.cancel()
         modifySession = null
         pending.id = null
         setTool('select')
+        if (guidedTool === 'erase') {
+          emitMessage('hint', '已取消删除，未改动任何对象')
+          return { ok: true, message: '已取消删除，未改动对象' }
+        }
+        if (guidedTool === 'explode') {
+          emitMessage('hint', '已取消炸开，未改动任何对象')
+          return { ok: true, message: '已取消炸开，未改动对象' }
+        }
         return { ok: true, message: '已取消当前命令' }
       }
       if (space !== 'model' && selectedViewportId !== null) {

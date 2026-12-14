@@ -17,6 +17,9 @@ export const VERB_NOUN_TOOLS = new Set([
   'rotate',
   'scale',
   'arrayPolar',
+  'array',
+  'erase',
+  'explode',
 ])
 
 export const GUIDED_MODIFY_TOOLS = new Set([
@@ -64,6 +67,15 @@ export function buildPromptChips(toolId, toolOptions = [], context = {}) {
       chips.push({ label: '距离(D)', value: 'd', title: '修改倒角距离 [D]' })
       continue
     }
+    if (toolId === 'array' && (key === 'r' || key === 'p')) {
+      chips.push({
+        label: key === 'r' ? '矩形(R)' : '环形(P)',
+        value: key,
+        title: key === 'r' ? '矩形阵列（行列数与间距）' : '环形阵列（中心/数量/总张角）',
+        active: context.arrayType === (key === 'r' ? 'rectangular' : 'polar'),
+      })
+      continue
+    }
     const meta = OPTION_CHIP_META[key]
     if (meta !== undefined) {
       chips.push({
@@ -109,6 +121,7 @@ export function createModifySession(toolId, context) {
     : 200
   let throughMode = false
   let copyMode = false
+  let arrayType = null
   let stage = initialStage()
   const collectedPoints = []
   let firstLineId = null
@@ -120,6 +133,9 @@ export function createModifySession(toolId, context) {
   }
 
   function initialStage() {
+    if (toolId === 'erase' || toolId === 'explode') {
+      return selectedCount() > 0 ? 'apply' : 'select'
+    }
     if (VERB_NOUN_TOOLS.has(toolId)) {
       return selectedCount() > 0 ? firstActiveStage() : 'select'
     }
@@ -135,7 +151,70 @@ export function createModifySession(toolId, context) {
     }
     if (toolId === 'mirror') return 'axis1'
     if (toolId === 'arrayPolar') return 'center'
+    if (toolId === 'array') return 'arrayType'
     return 'done'
+  }
+
+  function validPositiveInteger(value) {
+    return Number.isInteger(value) && value >= 1
+  }
+
+  function validPositiveNumber(value) {
+    return Number.isFinite(value) && value > 0
+  }
+
+  function validPolarAngle(value) {
+    return Number.isFinite(value) && value !== 0 && Math.abs(value) <= 360
+  }
+
+  function applyErase() {
+    if (selectedCount() === 0) {
+      return finishMessage('尚未选中任何对象：请点选或框选后按 Enter', false)
+    }
+    const removed = editor.deleteSelected()
+    return removed > 0
+      ? finishMessage(`已删除 ${removed} 个图元`)
+      : finishMessage('没有可删除的图元', false)
+  }
+
+  function applyExplode() {
+    if (selectedCount() === 0) {
+      return finishMessage('尚未选中任何对象：请点选或框选后按 Enter', false)
+    }
+    const targets = editor.entities.filter(
+      (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',
+    )
+    let total = 0
+    for (const entity of targets) total += editor.explode(entity.id)
+    // 块插入展开由 viewport 注入（纯状态机不碰块定义/DOM）。
+    const blockResult =
+      typeof context.explodeBlocks === 'function' ? context.explodeBlocks() : null
+    if (blockResult?.ok === true) {
+      return finishMessage(
+        `${total > 0 ? `已炸开 ${total} 段；` : ''}${blockResult.message}`,
+      )
+    }
+    if (total > 0) return finishMessage(`已炸开 ${total} 段`)
+    return finishMessage(blockResult?.message ?? '没有可炸开的多段线或块插入', false)
+  }
+
+  function applyArrayRect() {
+    if (selectedCount() === 0) return finishMessage('没有选中的对象', false)
+    const rows = params.arrayRows
+    const cols = params.arrayCols
+    if (!validPositiveInteger(rows) || !validPositiveInteger(cols)) {
+      return continueMessage('行数和列数必须是大于等于 1 的整数')
+    }
+    if (rows === 1 && cols === 1) {
+      return continueMessage('行数和列数不能同时为 1')
+    }
+    if (!validPositiveNumber(params.arrayStepX) || !validPositiveNumber(params.arrayStepY)) {
+      return continueMessage('列间距和行间距必须大于 0')
+    }
+    const ids = editor.arraySelected(rows, cols, params.arrayStepX, params.arrayStepY)
+    return ids.length > 0
+      ? finishMessage(`已矩形阵列 ${rows}×${cols}，生成 ${ids.length} 个副本`)
+      : finishMessage('阵列参数没有产生副本', false)
   }
 
   function finishMessage(message, changed = true, extra = {}) {
@@ -269,6 +348,7 @@ export function createModifySession(toolId, context) {
 
     toolOptions() {
       if (stage === 'select') return []
+      if (toolId === 'array' && stage === 'arrayType') return ['r', 'p']
       if ((toolId === 'rotate' && stage === 'angle') || (toolId === 'scale' && stage === 'factor')) {
         return ['c']
       }
@@ -283,6 +363,13 @@ export function createModifySession(toolId, context) {
         (toolId === 'rotate' && stage === 'angle') ||
         (toolId === 'scale' && stage === 'factor') ||
         (toolId === 'arrayPolar' && stage === 'count') ||
+        (toolId === 'array' &&
+          (stage === 'arrayRows' ||
+            stage === 'arrayCols' ||
+            stage === 'arrayColStep' ||
+            stage === 'arrayRowStep' ||
+            stage === 'arrayCount' ||
+            stage === 'arrayAngle')) ||
         (toolId === 'fillet' && stage === 'awaitRadius') ||
         (toolId === 'chamfer' && stage === 'awaitDistance') ||
         (toolId === 'divide' && (stage === 'pickEntity' || stage === 'awaitSegments')) ||
@@ -298,13 +385,40 @@ export function createModifySession(toolId, context) {
         stage === 'select' ||
         stage === 'factor' ||
         stage === 'count' ||
+        stage === 'arrayType' ||
+        stage === 'arrayRows' ||
+        stage === 'arrayCols' ||
+        stage === 'arrayColStep' ||
+        stage === 'arrayRowStep' ||
+        stage === 'arrayCount' ||
+        stage === 'arrayAngle' ||
         stage === 'awaitSegments' ||
         stage === 'awaitDistance' ||
         stage === 'awaitRadius' ||
         (toolId === 'offset' && (stage === 'pickEntity' || stage === 'pickSide'))
       let text = `${label}`
       if (stage === 'select') {
-        text = `${label}：选择对象（已选 ${selectedCount()} 个，点击添加/切换，Enter 确认）`
+        text = `${label}：选择对象（已选 ${selectedCount()} 个，点击添加/Shift 切换，框选，Enter 确认，Esc 取消）`
+      } else if (stage === 'apply') {
+        text = toolId === 'erase'
+          ? `删除：将删除选中 ${selectedCount()} 个对象`
+          : `炸开：将炸开选中的多段线/块插入（${selectedCount()} 个）`
+      } else if (stage === 'arrayType') {
+        text = `阵列：选择阵列类型 [矩形(R)/环形(P)] <${arrayType === 'polar' ? '环形' : '矩形'}>`
+      } else if (stage === 'arrayRows') {
+        text = `矩形阵列：输入行数 <当前 ${params.arrayRows}>`
+      } else if (stage === 'arrayCols') {
+        text = `矩形阵列：输入列数 <当前 ${params.arrayCols}>`
+      } else if (stage === 'arrayColStep') {
+        text = `矩形阵列：输入列间距 <当前 ${params.arrayStepX}>`
+      } else if (stage === 'arrayRowStep') {
+        text = `矩形阵列：输入行间距 <当前 ${params.arrayStepY}>`
+      } else if (stage === 'arrayCenter') {
+        text = '环形阵列：指定中心点'
+      } else if (stage === 'arrayCount') {
+        text = `环形阵列：输入项目数 <当前 ${params.polarCount}>`
+      } else if (stage === 'arrayAngle') {
+        text = `环形阵列：输入总张角（°）<当前 ${params.polarAngle}>`
       } else if (stage === 'basePoint') {
         text = `${label}：指定基点`
       } else if (stage === 'secondPoint') {
@@ -353,16 +467,31 @@ export function createModifySession(toolId, context) {
         active: !done,
         tool: toolId,
         step: stage,
+        toolOptions: options,
+        acceptsNumber: this.acceptsNumber(),
         chips: buildPromptChips(toolId, options, {
           active: !done,
           canFinish,
           copyMode,
           throughMode,
+          arrayType,
         }),
       }
     },
 
     setOption(option) {
+      if (toolId === 'array' && stage === 'arrayType') {
+        if (option === 'r') {
+          arrayType = 'rectangular'
+          stage = 'arrayRows'
+          return continueMessage(`矩形阵列：请输入行数 <当前 ${params.arrayRows}>`)
+        }
+        if (option === 'p') {
+          arrayType = 'polar'
+          stage = 'arrayCenter'
+          return continueMessage('环形阵列：请指定中心点')
+        }
+      }
       if ((toolId === 'rotate' && stage === 'angle') || (toolId === 'scale' && stage === 'factor')) {
         if (option === 'c') {
           copyMode = !copyMode
@@ -399,6 +528,62 @@ export function createModifySession(toolId, context) {
         const res = applyArrayPolar(collectedPoints[0][0], collectedPoints[0][1], value)
         if (res.done) done = true
         return res
+      }
+      if (toolId === 'array') {
+        if (stage === 'arrayRows') {
+          if (!validPositiveInteger(value)) {
+            return continueMessage('行数必须是大于等于 1 的整数')
+          }
+          params.arrayRows = value
+          stage = 'arrayCols'
+          return continueMessage(`行数已设为 ${value}，请输入列数 <当前 ${params.arrayCols}>`)
+        }
+        if (stage === 'arrayCols') {
+          if (!validPositiveInteger(value)) {
+            return continueMessage('列数必须是大于等于 1 的整数')
+          }
+          if (params.arrayRows === 1 && value === 1) {
+            return continueMessage('行数和列数不能同时为 1')
+          }
+          params.arrayCols = value
+          stage = 'arrayColStep'
+          return continueMessage(`列数已设为 ${value}，请输入列间距 <当前 ${params.arrayStepX}>`)
+        }
+        if (stage === 'arrayColStep') {
+          if (!validPositiveNumber(value)) {
+            return continueMessage('列间距必须大于 0')
+          }
+          params.arrayStepX = value
+          stage = 'arrayRowStep'
+          return continueMessage(`列间距已设为 ${value}，请输入行间距 <当前 ${params.arrayStepY}>`)
+        }
+        if (stage === 'arrayRowStep') {
+          if (!validPositiveNumber(value)) {
+            return continueMessage('行间距必须大于 0')
+          }
+          params.arrayStepY = value
+          const res = applyArrayRect()
+          if (res.done) done = true
+          return res
+        }
+        if (stage === 'arrayCount') {
+          if (!Number.isInteger(value) || value < 2) {
+            return continueMessage('项目数必须是大于等于 2 的整数')
+          }
+          params.polarCount = value
+          stage = 'arrayAngle'
+          return continueMessage(`项目数已设为 ${value}，请输入总张角 <当前 ${params.polarAngle}>`)
+        }
+        if (stage === 'arrayAngle') {
+          if (!validPolarAngle(value)) {
+            return continueMessage('总张角必须是 -360 ~ 360 之间的非零数值')
+          }
+          params.polarAngle = value
+          const center = collectedPoints[0]
+          const res = applyArrayPolar(center[0], center[1], params.polarCount)
+          if (res.done) done = true
+          return res
+        }
       }
       if (toolId === 'fillet' && stage === 'awaitRadius') {
         if (!Number.isFinite(value) || value < 0) {
@@ -499,6 +684,11 @@ export function createModifySession(toolId, context) {
         stage = 'count'
         return continueMessage()
       }
+      if (stage === 'arrayCenter') {
+        collectedPoints.push([x, y])
+        stage = 'arrayCount'
+        return continueMessage(`已指定中心，请输入项目数 <当前 ${params.polarCount}>`)
+      }
       if (stage === 'count') {
         done = true
         return applyArrayPolar(collectedPoints[0][0], collectedPoints[0][1], params.polarCount)
@@ -594,8 +784,76 @@ export function createModifySession(toolId, context) {
         if (selectedCount() === 0) {
           return continueMessage('尚未选中任何对象：请点选或框选后按 Enter')
         }
+        if (toolId === 'erase' || toolId === 'explode') {
+          const res = toolId === 'erase' ? applyErase() : applyExplode()
+          if (res.done) done = true
+          return res
+        }
         stage = firstActiveStage()
         return continueMessage(`已选中 ${selectedCount()} 个对象`)
+      }
+      if (stage === 'apply' && (toolId === 'erase' || toolId === 'explode')) {
+        const res = toolId === 'erase' ? applyErase() : applyExplode()
+        if (res.done) done = true
+        return res
+      }
+      if (toolId === 'array') {
+        if (stage === 'arrayType') {
+          arrayType = 'rectangular'
+          stage = 'arrayRows'
+          return continueMessage(`使用矩形阵列，请输入行数 <当前 ${params.arrayRows}>`)
+        }
+        if (stage === 'arrayRows') {
+          if (!validPositiveInteger(params.arrayRows)) {
+            return continueMessage('行数必须是大于等于 1 的整数')
+          }
+          stage = 'arrayCols'
+          return continueMessage(`行数保持 ${params.arrayRows}，请输入列数 <当前 ${params.arrayCols}>`)
+        }
+        if (stage === 'arrayCols') {
+          if (!validPositiveInteger(params.arrayCols)) {
+            return continueMessage('列数必须是大于等于 1 的整数')
+          }
+          if (params.arrayRows === 1 && params.arrayCols === 1) {
+            return continueMessage('行数和列数不能同时为 1')
+          }
+          stage = 'arrayColStep'
+          return continueMessage(`列数保持 ${params.arrayCols}，请输入列间距 <当前 ${params.arrayStepX}>`)
+        }
+        if (stage === 'arrayColStep') {
+          if (!validPositiveNumber(params.arrayStepX)) {
+            return continueMessage('列间距必须大于 0')
+          }
+          stage = 'arrayRowStep'
+          return continueMessage(`列间距保持 ${params.arrayStepX}，请输入行间距 <当前 ${params.arrayStepY}>`)
+        }
+        if (stage === 'arrayRowStep') {
+          if (!validPositiveNumber(params.arrayStepY)) {
+            return continueMessage('行间距必须大于 0')
+          }
+          const res = applyArrayRect()
+          if (res.done) done = true
+          return res
+        }
+        if (stage === 'arrayCenter') {
+          return continueMessage('请指定环形阵列中心点（点击或输入 x,y）')
+        }
+        if (stage === 'arrayCount') {
+          if (!Number.isInteger(params.polarCount) || params.polarCount < 2) {
+            return continueMessage('项目数必须是大于等于 2 的整数')
+          }
+          stage = 'arrayAngle'
+          return continueMessage(`项目数保持 ${params.polarCount}，请输入总张角 <当前 ${params.polarAngle}>`)
+        }
+        if (stage === 'arrayAngle') {
+          if (!validPolarAngle(params.polarAngle)) {
+            return continueMessage('总张角必须是 -360 ~ 360 之间的非零数值')
+          }
+          const center = collectedPoints[0]
+          const res = applyArrayPolar(center[0], center[1], params.polarCount)
+          if (res.done) done = true
+          return res
+        }
       }
       if (toolId === 'scale' && stage === 'factor') {
         done = true

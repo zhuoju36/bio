@@ -107,6 +107,45 @@ export function resultText(result) {
   return result.reason ?? result.hint ?? '未执行'
 }
 
+/** 删除选中图元（`cmd:delete` 与 Verb-Noun `tool:erase` 共用）。 */
+function deleteSelection(ctx) {
+  const count = ctx.editor.deleteSelected()
+  return count > 0 ? ok(`已删除 ${count} 个图元`) : noChange('没有选中图元')
+}
+
+/**
+ * 炸开选中多段线 / 块插入（`cmd:explode` 与 Verb-Noun `tool:explode` 共用）。
+ *
+ * 块插入展开由视口注入的 `explodeBlockSelection` 完成。
+ */
+function explodeSelection(ctx) {
+  const targets = ctx.editor.entities.filter(
+    (entity) => ctx.editor.selection.has(entity.id) && entity.kind === 'polyline',
+  )
+  let total = 0
+  for (const entity of targets) total += ctx.editor.explode(entity.id)
+  const blockResult = ctx.api?.explodeBlockSelection?.()
+  if (blockResult?.ok === true) {
+    return ok(`${total > 0 ? `已炸开 ${total} 段；` : ''}${blockResult.message}`)
+  }
+  if (total > 0) return ok(`已炸开 ${total} 段`)
+  return noChange(blockResult?.message ?? '请先选中多段线或块插入')
+}
+
+/** 按当前参数阵列选中图元（旧 `cmd:array` 与 `tool:array` 回退共用）。 */
+function arraySelectionByParams(ctx) {
+  if (ctx.editor.selection.size === 0) return noChange('请先选中要阵列的对象')
+  const ids = ctx.editor.arraySelected(
+    ctx.params.arrayRows,
+    ctx.params.arrayCols,
+    ctx.params.arrayStepX,
+    ctx.params.arrayStepY,
+  )
+  return ids.length > 0
+    ? ok(`已阵列 ${ctx.params.arrayRows}×${ctx.params.arrayCols}，生成 ${ids.length} 个副本`)
+    : noChange('阵列参数没有产生副本（行列都是 1）')
+}
+
 /** 命中测试的屏幕容差（8 像素换算到世界坐标）。 */
 const hitTolerance = (ctx) => 8 / ctx.scale
 
@@ -268,33 +307,16 @@ export const COMMANDS = {
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
-    run(ctx) {
-      const count = ctx.editor.deleteSelected()
-      return count > 0 ? ok(`已删除 ${count} 个图元`) : noChange('没有选中图元')
-    },
+    run: deleteSelection,
   },
   'cmd:explode': {
     label: '炸开',
-    hint: '把选中多段线炸成线段',
     icon: 'explode',
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
     hint: '把选中多段线炸成线段 / 把块插入炸成普通图元',
-    run(ctx) {
-      const targets = ctx.editor.entities.filter(
-        (entity) => ctx.editor.selection.has(entity.id) && entity.kind === 'polyline',
-      )
-      let total = 0
-      for (const entity of targets) total += ctx.editor.explode(entity.id)
-      // 块插入：展开成块定义里的普通图元（真实 INSERT → 几何）。
-      const blockResult = ctx.api?.explodeBlockSelection?.()
-      if (blockResult?.ok === true) {
-        return ok(`${total > 0 ? `已炸开 ${total} 段；` : ''}${blockResult.message}`)
-      }
-      if (total > 0) return ok(`已炸开 ${total} 段`)
-      return noChange(blockResult?.message ?? '请先选中多段线或块插入')
-    },
+    run: explodeSelection,
   },
   'cmd:undo': {
     label: '撤销',
@@ -429,18 +451,38 @@ export const COMMANDS = {
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
-    run(ctx) {
-      if (ctx.editor.selection.size === 0) return noChange('请先选中要阵列的对象')
-      const ids = ctx.editor.arraySelected(
-        ctx.params.arrayRows,
-        ctx.params.arrayCols,
-        ctx.params.arrayStepX,
-        ctx.params.arrayStepY,
-      )
-      return ids.length > 0
-        ? ok(`已阵列 ${ctx.params.arrayRows}×${ctx.params.arrayCols}，生成 ${ids.length} 个副本`)
-        : noChange('阵列参数没有产生副本（行列都是 1）')
-    },
+    run: arraySelectionByParams,
+  },
+  // 命令行 Verb-Noun 入口走引导会话；功能区/右键/Delete 仍用上面的 cmd:*。
+  'tool:erase': {
+    label: '删除',
+    hint: '选择要删除的对象（Enter 确认，Esc 取消）',
+    icon: 'delete',
+    tab: 'home',
+    group: 'modify',
+    kind: 'immediate',
+    hidden: true,
+    run: deleteSelection,
+  },
+  'tool:explode': {
+    label: '炸开',
+    hint: '选择多段线/块插入并炸开（Enter 确认，Esc 取消）',
+    icon: 'explode',
+    tab: 'home',
+    group: 'modify',
+    kind: 'immediate',
+    hidden: true,
+    run: explodeSelection,
+  },
+  'tool:array': {
+    label: '阵列',
+    hint: '选择对象 → 选择矩形/环形 → 逐项输入参数',
+    icon: 'array',
+    tab: 'home',
+    group: 'modify',
+    kind: 'immediate',
+    hidden: true,
+    run: arraySelectionByParams,
   },
   'tool:divide': {
     label: '定数等分',

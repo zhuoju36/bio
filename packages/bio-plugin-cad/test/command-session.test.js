@@ -137,3 +137,234 @@ test('DIVIDE / MEASURE / OFFSET 引导步序与连续偏移', () => {
     ['闭合(C)', '放弃(U)', '完成', '取消'],
   )
 })
+
+test('ERASE Verb-Noun：无预选先选集，Enter 无选中给提示，确认后删除；预选直接执行', () => {
+  const { editor, params, l1 } = setupEditor()
+  const session = createModifySession('erase', { editor, params, hitTolerance: 5 })
+  assert.equal(session.stage, 'select')
+  assert.equal(session.awaitingSelection, true)
+  assert.match(session.prompt().text, /选择对象/)
+
+  const empty = session.finish()
+  assert.equal(empty.done, false)
+  assert.match(empty.message, /尚未选中任何对象/)
+  assert.equal(editor.entities.length, 4, '无选中按 Enter 不能删除任何图元')
+
+  const pick = session.clickPoint(50, 0)
+  assert.equal(pick.done, false)
+  assert.equal(editor.selection.has(l1), true)
+  session.clickPoint(50, 0)
+  assert.equal(editor.selection.has(l1), false, '再点一次切换取消选择')
+  session.clickPoint(50, 0)
+
+  const done = session.finish()
+  assert.equal(done.done, true)
+  assert.equal(done.changed, true)
+  assert.equal(editor.entities.some((entity) => entity.id === l1), false)
+
+  const preselected = setupEditor()
+  preselected.editor.select(preselected.l1)
+  const immediate = createModifySession('erase', {
+    editor: preselected.editor,
+    params: preselected.params,
+  })
+  assert.equal(immediate.stage, 'apply', '已有预选跳过选集直接执行')
+  const removed = immediate.finish()
+  assert.equal(removed.done, true)
+  assert.equal(removed.changed, true)
+  assert.equal(preselected.editor.entities.some((entity) => entity.id === preselected.l1), false)
+})
+
+test('EXPLODE Verb-Noun：无预选不炸，Enter 确认炸开多段线；块展开走注入回调', () => {
+  const { editor, params, p1, c1 } = setupEditor()
+  let blockCalls = 0
+  const session = createModifySession('explode', {
+    editor,
+    params,
+    hitTolerance: 5,
+    explodeBlocks: () => {
+      blockCalls += 1
+      return { ok: true, message: '已炸开块插入' }
+    },
+  })
+  assert.equal(session.stage, 'select')
+  const empty = session.finish()
+  assert.equal(empty.done, false)
+  assert.match(empty.message, /尚未选中任何对象/)
+  assert.equal(blockCalls, 0, '无选中时不能调用块展开回调')
+  assert.equal(editor.entities.length, 4)
+
+  session.clickPoint(50, 200) // p1 第二段中点附近
+  assert.equal(editor.selection.has(p1), true)
+  const before = editor.entities.length
+  const done = session.finish()
+  assert.equal(done.done, true)
+  assert.equal(done.changed, true)
+  assert.equal(editor.entities.some((entity) => entity.id === p1 && entity.kind === 'polyline'), false)
+  assert.equal(editor.entities.length, before + 1, '两段多段线替换成两条线段')
+
+  // 只有非多段线被选中时：注入的块展开结果决定最终提示。
+  const withCallback = setupEditor()
+  withCallback.editor.select(withCallback.c1)
+  let calls = 0
+  const callbackSession = createModifySession('explode', {
+    editor: withCallback.editor,
+    params: withCallback.params,
+    explodeBlocks: () => {
+      calls += 1
+      return { ok: true, message: '已炸开 1 个块插入' }
+    },
+  })
+  const callbackDone = callbackSession.finish()
+  assert.equal(calls, 1)
+  assert.equal(callbackDone.done, true)
+  assert.match(callbackDone.message, /已炸开 1 个块插入/)
+
+  const blocked = setupEditor()
+  blocked.editor.select(blocked.c1)
+  const blockedSession = createModifySession('explode', {
+    editor: blocked.editor,
+    params: blocked.params,
+    explodeBlocks: () => ({ ok: false, message: '选中的块插入没有可炸开的几何' }),
+  })
+  const blockedRes = blockedSession.finish()
+  assert.equal(blockedRes.done, true)
+  assert.equal(blockedRes.changed, false)
+  assert.match(blockedRes.message, /没有可炸开的几何/)
+})
+
+test('ARRAY 矩形分支：无预选先选集 → 类型选择 → 行列/间距逐步输入；非法输入停留原步骤', () => {
+  const { editor, params, l1 } = setupEditor()
+  const session = createModifySession('array', { editor, params, hitTolerance: 5 })
+  assert.equal(session.stage, 'select')
+  session.clickPoint(50, 0)
+  assert.equal(editor.selection.has(l1), true)
+
+  assert.equal(session.finish().done, false)
+  assert.equal(session.stage, 'arrayType')
+  assert.deepEqual(session.toolOptions(), ['r', 'p'])
+  assert.match(session.prompt().text, /矩形\(R\)\/环形\(P\)/)
+  const chips = session.prompt().chips
+  assert.deepEqual(chips.map((chip) => chip.label), ['矩形(R)', '环形(P)', '完成', '取消'])
+
+  // Enter 接受默认类型（矩形）→ 行数步
+  assert.equal(session.finish().done, false)
+  assert.equal(session.stage, 'arrayRows')
+
+  const badRows = session.commitScalar(0)
+  assert.equal(badRows.done, false)
+  assert.equal(session.stage, 'arrayRows', '非法行数留在当前步骤')
+  assert.match(badRows.message, /行数/)
+
+  // Enter 接受默认行数 2
+  session.finish()
+  assert.equal(session.stage, 'arrayCols')
+  assert.equal(session.commitScalar(3).done, false)
+  assert.equal(session.stage, 'arrayColStep')
+
+  const badStep = session.commitScalar(0)
+  assert.equal(badStep.done, false)
+  assert.equal(session.stage, 'arrayColStep')
+  assert.match(badStep.message, /列间距/)
+
+  assert.equal(session.commitScalar(100).done, false)
+  assert.equal(session.stage, 'arrayRowStep')
+  const before = editor.entities.length
+  const done = session.commitScalar(50)
+  assert.equal(done.done, true)
+  assert.equal(done.changed, true)
+  assert.match(done.message, /2×3/)
+  assert.equal(editor.entities.length, before + 5)
+  assert.equal(params.arrayRows, 2)
+  assert.equal(params.arrayCols, 3)
+  assert.equal(params.arrayStepX, 100)
+  assert.equal(params.arrayStepY, 50)
+
+  // 行数/列数同为 1 时拒绝并停留在列数步骤。
+  const one = setupEditor()
+  one.editor.select(one.l1)
+  const single = createModifySession('array', { editor: one.editor, params: one.params })
+  single.setOption('r')
+  single.commitScalar(1)
+  const bothOne = single.commitScalar(1)
+  assert.equal(bothOne.done, false)
+  assert.equal(single.stage, 'arrayCols')
+  assert.match(bothOne.message, /不能同时为 1/)
+})
+
+test('ARRAY 环形分支：中心→数量→总张角逐步输入，Enter 接受默认参数', () => {
+  const { editor, params, l1 } = setupEditor()
+  editor.select(l1)
+  const session = createModifySession('array', { editor, params, hitTolerance: 5 })
+  assert.equal(session.stage, 'arrayType')
+  session.setOption('p')
+  assert.equal(session.stage, 'arrayCenter')
+  const centerEnter = session.finish()
+  assert.equal(centerEnter.done, false)
+  assert.equal(session.stage, 'arrayCenter')
+  assert.match(centerEnter.message, /中心/)
+
+  session.clickPoint(0, 0)
+  assert.equal(session.stage, 'arrayCount')
+  const badCount = session.commitScalar(1)
+  assert.equal(badCount.done, false)
+  assert.equal(session.stage, 'arrayCount')
+  assert.match(badCount.message, /项目数/)
+  session.commitScalar(4)
+  assert.equal(session.stage, 'arrayAngle')
+  const badAngle = session.commitScalar(0)
+  assert.equal(badAngle.done, false)
+  assert.equal(session.stage, 'arrayAngle')
+  assert.match(badAngle.message, /张角/)
+
+  const before = editor.entities.length
+  const done = session.finish() // Enter 接受默认总张角 360
+  assert.equal(done.done, true)
+  assert.match(done.message, /已环形阵列 4 个（360°）/)
+  assert.equal(params.polarCount, 4)
+  assert.equal(params.polarAngle, 360)
+  assert.equal(editor.entities.length, before + 3)
+
+  // 显式输入总张角 180：count-1 份副本。
+  const second = setupEditor()
+  second.editor.select(second.l1)
+  const explicit = createModifySession('array', {
+    editor: second.editor,
+    params: second.params,
+  })
+  explicit.setOption('p')
+  explicit.clickPoint(0, 0)
+  explicit.commitScalar(3)
+  const beforeExplicit = second.editor.entities.length
+  const explicitDone = explicit.commitScalar(180)
+  assert.equal(explicitDone.done, true)
+  assert.match(explicitDone.message, /已环形阵列 3 个（180°）/)
+  assert.equal(second.editor.entities.length, beforeExplicit + 2)
+  assert.equal(second.params.polarAngle, 180)
+})
+
+test('ARRAY：连续 Enter 接受全部默认矩形参数（2×2 → 3 个副本）', () => {
+  const { editor, params, l1 } = setupEditor()
+  editor.select(l1)
+  const session = createModifySession('array', { editor, params })
+  session.finish() // 类型默认矩形
+  session.finish() // 行数默认 2
+  session.finish() // 列数默认 2
+  session.finish() // 列间距默认 3000
+  const before = editor.entities.length
+  const done = session.finish() // 行间距默认 3000 → 执行
+  assert.equal(done.done, true)
+  assert.match(done.message, /已矩形阵列 2×2，生成 3 个副本/)
+  assert.equal(editor.entities.length, before + 3)
+})
+
+test('buildPromptChips：array 类型选项的激活态', () => {
+  const chips = buildPromptChips('array', ['r', 'p'], {
+    active: true,
+    canFinish: true,
+    arrayType: 'polar',
+  })
+  assert.deepEqual(chips.map((chip) => chip.label), ['矩形(R)', '环形(P)', '完成', '取消'])
+  assert.equal(chips.find((chip) => chip.value === 'p').active, true)
+  assert.equal(chips.find((chip) => chip.value === 'r').active, false)
+})

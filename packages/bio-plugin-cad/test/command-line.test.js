@@ -61,6 +61,15 @@ test('命令别名：英文/中文都映射到注册表命令 id', () => {
   assert.equal(COMMAND_ALIASES.pl, 'tool:polyline')
   assert.equal(COMMAND_ALIASES.qsave, 'cmd:fileSave')
   assert.equal(COMMAND_ALIASES.xref, 'cmd:xrefManage')
+  // ADR-0068 M2 余项：E/X/AR 走 Verb-Noun 引导工具；旧 cmd:* id 仍可直接输入。
+  assert.equal(COMMAND_ALIASES.e, 'tool:erase')
+  assert.equal(COMMAND_ALIASES.erase, 'tool:erase')
+  assert.equal(COMMAND_ALIASES['删除'], 'tool:erase')
+  assert.equal(COMMAND_ALIASES.x, 'tool:explode')
+  assert.equal(COMMAND_ALIASES.explode, 'tool:explode')
+  assert.equal(COMMAND_ALIASES.ar, 'tool:array')
+  assert.equal(COMMAND_ALIASES.array, 'tool:array')
+  assert.equal(COMMAND_ALIASES['阵列'], 'tool:array')
 })
 
 test('一行输入：空/文字/坐标/子选项/数字/命令/未知', () => {
@@ -68,6 +77,18 @@ test('一行输入：空/文字/坐标/子选项/数字/命令/未知', () => {
   assert.deepEqual(resolveCommandInput('L', {}), { kind: 'command', commandId: 'tool:line' })
   assert.deepEqual(resolveCommandInput('直线'), { kind: 'command', commandId: 'tool:line' })
   assert.deepEqual(resolveCommandInput('tool:circle'), { kind: 'command', commandId: 'tool:circle' })
+  assert.deepEqual(resolveCommandInput('cmd:delete'), {
+    kind: 'command',
+    commandId: 'cmd:delete',
+  })
+  assert.deepEqual(resolveCommandInput('cmd:explode'), {
+    kind: 'command',
+    commandId: 'cmd:explode',
+  })
+  assert.deepEqual(resolveCommandInput('cmd:array'), {
+    kind: 'command',
+    commandId: 'cmd:array',
+  })
   assert.deepEqual(resolveCommandInput('10,20'), { kind: 'point', point: [10, 20] })
   assert.deepEqual(resolveCommandInput('@10,20', { lastPoint: [1, 2] }), {
     kind: 'point',
@@ -80,6 +101,11 @@ test('一行输入：空/文字/坐标/子选项/数字/命令/未知', () => {
   // 会话激活且当前步骤允许对应子选项/数字
   assert.equal(normalizeOptionInput('Close'), 'c')
   assert.equal(normalizeOptionInput('半径'), 'r')
+  assert.equal(normalizeOptionInput('矩形'), 'r')
+  assert.equal(normalizeOptionInput('rect'), 'r')
+  assert.equal(normalizeOptionInput('p'), 'p')
+  assert.equal(normalizeOptionInput('polar'), 'p')
+  assert.equal(normalizeOptionInput('环形'), 'p')
   assert.deepEqual(
     resolveCommandInput('c', { sessionActive: true, toolOptions: ['c', 'u'], lastPoint: [0, 0] }),
     { kind: 'option', option: 'c' },

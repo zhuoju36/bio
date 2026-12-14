@@ -945,3 +945,109 @@ test('视口 M1/M2 命令行端到端：极坐标/直接距离/子选项/Verb-No
     dispose()
   }
 })
+
+test('视口 ADR-0068 M2 余项：ERASE / EXPLODE Verb-Noun 与 ARRAY 命令行分支', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    // ERASE：无预选进入"选择对象"；空 Enter 与 Esc 都不能删除。
+    api.editor.clearSelection()
+    api.refresh()
+    const totalBefore = api.editor.entities.length
+    assert.equal(api.runCommandLine('e').ok, true)
+    assert.match(api.commandPrompt().text, /选择对象/)
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.editor.entities.length, totalBefore, '无选中 Enter 不能删除')
+    assert.match(api.commandPrompt().text, /选择对象/)
+    api.editor.select(api.editor.entities[0].id)
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.editor.entities.length, totalBefore, 'Esc 取消不误删')
+    assert.equal(api.commandPrompt().active, false)
+
+    // ERASE：选中后 Enter 确认删除。
+    api.editor.clearSelection()
+    api.refresh()
+    const eraseTarget = api.editor.entities[0].id
+    const beforeErase = api.editor.entities.length
+    api.runCommandLine('e')
+    api.editor.select(eraseTarget)
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.editor.entities.length, beforeErase - 1)
+    assert.equal(api.editor.entities.some((entity) => entity.id === eraseTarget), false)
+
+    // EXPLODE：无预选进入选集；空 Enter 不炸。
+    api.editor.clearSelection()
+    api.refresh()
+    api.runCommandLine('x')
+    assert.match(api.commandPrompt().text, /选择对象/)
+    api.runCommandLine('')
+    assert.match(api.commandPrompt().text, /选择对象/)
+    const countBeforeEmptyExplode = api.editor.entities.length
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.editor.entities.length, countBeforeEmptyExplode, 'Esc 取消不误炸')
+
+    // EXPLODE：已有预选直接炸开多段线（跳选集）。
+    api.editor.clearSelection()
+    const polyline = api.editor.entities.find((entity) => entity.kind === 'polyline')
+    assert.ok(polyline !== undefined)
+    api.editor.select(polyline.id)
+    const beforeExplode = api.editor.entities.length
+    assert.equal(api.runCommandLine('x').ok, true)
+    assert.equal(api.editor.entities.length, beforeExplode + 1)
+    assert.equal(
+      api.editor.entities.some((entity) => entity.id === polyline.id && entity.kind === 'polyline'),
+      false,
+    )
+    assert.equal(api.commandPrompt().active, false)
+
+    // ARRAY（矩形）：无预选选集 → Enter → 选择类型 R → 行列/间距逐步输入。
+    api.editor.clearSelection()
+    api.refresh()
+    const arrayTarget = api.editor.entities.find((entity) => entity.kind === 'line')
+    api.runCommandLine('ar')
+    assert.match(api.commandPrompt().text, /选择对象/)
+    api.editor.select(arrayTarget.id)
+    api.runCommandLine('')
+    assert.match(api.commandPrompt().text, /选择阵列类型/)
+    assert.deepEqual(api.commandPrompt().toolOptions, ['r', 'p'])
+    api.runCommandLine('r')
+    assert.match(api.commandPrompt().text, /行数/)
+    assert.equal(api.runCommandLine('0').ok, true)
+    assert.match(api.commandPrompt().text, /行数/, '非法行数留在当前步骤')
+    api.runCommandLine('2')
+    api.runCommandLine('3')
+    api.runCommandLine('100')
+    const beforeArray = api.editor.entities.length
+    api.runCommandLine('50')
+    assert.equal(api.editor.entities.length, beforeArray + 5)
+    assert.equal(api.commandPrompt().active, false)
+
+    // ARRAY（环形）：类型 P → 中心 → 数量 → 总张角。
+    api.editor.clearSelection()
+    api.refresh()
+    const polarTarget = api.editor.entities.find((entity) => entity.kind === 'line')
+    api.runCommandLine('ar')
+    api.editor.select(polarTarget.id)
+    api.runCommandLine('')
+    api.runCommandLine('p')
+    assert.match(api.commandPrompt().text, /中心点/)
+    api.runCommandLine('50,50')
+    assert.match(api.commandPrompt().text, /项目数/)
+    api.runCommandLine('3')
+    assert.match(api.commandPrompt().text, /总张角/)
+    const beforePolar = api.editor.entities.length
+    api.runCommandLine('180')
+    assert.equal(api.editor.entities.length, beforePolar + 2)
+    assert.equal(api.commandPrompt().active, false)
+
+    // 旧入口仍按即时命令工作（功能区/右键/Delete 走 cmd:*）。
+    api.editor.clearSelection()
+    api.refresh()
+    const oldTarget = api.editor.entities[0].id
+    const beforeOldDelete = api.editor.entities.length
+    api.editor.select(oldTarget)
+    api.runCommand('cmd:delete')
+    assert.equal(api.editor.entities.length, beforeOldDelete - 1)
+  } finally {
+    dispose()
+  }
+})
