@@ -958,6 +958,89 @@ test('视口 M1/M2 命令行端到端：极坐标/直接距离/子选项/Verb-No
   }
 })
 
+test('视口 ADR-0068 M2：SC 参照长度命令栏端到端（预选 → 基点 → r → 两长度）', async () => {
+  const { api, dispose } = await mountViewport()
+  try {
+    const line = api.editor.entities.find((entity) => entity.kind === 'line')
+    assert.ok(line !== undefined)
+    const base = `${line.points[0]},${line.points[1]}`
+
+    // 预选对象后 SC 直接进入基点；factor 阶段同时给出 复制(C)/参照(R)。
+    api.editor.clearSelection()
+    api.editor.select(line.id)
+    api.refresh()
+    assert.equal(api.runCommandLine('sc').ok, true)
+    assert.match(api.commandPrompt().text, /指定基点/)
+    assert.equal(api.runCommandLine(base).ok, true)
+    assert.equal(api.commandPrompt().step, 'factor')
+    assert.deepEqual(api.commandPrompt().toolOptions, ['c', 'r'])
+    const labels = api.commandPrompt().chips.map((chip) => chip.label)
+    assert.ok(labels.includes('复制(C)'))
+    assert.ok(labels.includes('参照(R)'))
+
+    // R → 参照长度 → 新长度；非法值和 Enter 都停留在当前步骤。
+    assert.equal(api.runCommandLine('r').ok, true)
+    assert.equal(api.commandPrompt().step, 'referenceLength')
+    assert.match(api.commandPrompt().text, /参照长度/)
+    assert.equal(api.runCommandLine('0').ok, true)
+    assert.equal(api.commandPrompt().step, 'referenceLength', '0 不是有效参照长度')
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.commandPrompt().active, true, 'Enter 不应取消整个会话')
+    assert.equal(api.commandPrompt().step, 'referenceLength')
+    assert.deepEqual(api.editor.entities.find((e) => e.id === line.id)?.points, line.points)
+
+    assert.equal(api.runCommandLine('50').ok, true)
+    assert.equal(api.commandPrompt().step, 'newLength')
+    assert.match(api.commandPrompt().text, /新长度/)
+    assert.equal(api.runCommandLine('').ok, true)
+    assert.equal(api.commandPrompt().step, 'newLength')
+    assert.equal(api.runCommandLine('150').ok, true)
+    assert.equal(api.commandPrompt().active, false)
+    assert.equal(api.state().selected, 1)
+    assert.deepEqual(
+      api.editor.entities.find((e) => e.id === line.id)?.points,
+      [0, 0, 300, 0],
+      '150 / 50 = ×3',
+    )
+
+    // 先按 C 再按 R，复制模式应保留到最终缩放。
+    api.editor.select(line.id)
+    api.refresh()
+    const beforeCopy = api.editor.entities.length
+    assert.equal(api.runCommandLine('sc').ok, true)
+    api.runCommandLine(base)
+    assert.equal(api.runCommandLine('c').ok, true)
+    assert.equal(api.commandPrompt().chips.find((chip) => chip.value === 'c')?.active, true)
+    assert.equal(api.runCommandLine('r').ok, true)
+    api.runCommandLine('10')
+    assert.equal(api.runCommandLine('20').ok, true)
+    assert.equal(api.editor.entities.length, beforeCopy + 1, 'C 复制后应保留原对象并新增副本')
+    assert.equal(api.editor.entities.find((e) => e.id === line.id)?.points[2], 300)
+    assert.ok(
+      api.editor.entities.some(
+        (entity) => entity.id !== line.id && entity.kind === 'line' && entity.points[2] === 600,
+      ),
+      '副本按 ×2 缩放',
+    )
+
+    // 参考流程中 Esc：取消命令，不缩放也不删除原对象。
+    api.editor.select(line.id)
+    api.refresh()
+    const beforeEsc = api.editor.entities.length
+    const beforeEscPoints = [...line.points]
+    assert.equal(api.runCommandLine('sc').ok, true)
+    api.runCommandLine(base)
+    assert.equal(api.runCommandLine('r').ok, true)
+    assert.equal(api.runCommandLine('100').ok, true)
+    globalThis.__dispatchWindowKey('Escape')
+    assert.equal(api.commandPrompt().active, false)
+    assert.equal(api.editor.entities.length, beforeEsc)
+    assert.deepEqual(api.editor.entities.find((e) => e.id === line.id)?.points, beforeEscPoints)
+  } finally {
+    dispose()
+  }
+})
+
 test('视口 ADR-0068 M2 余项：ERASE / EXPLODE Verb-Noun 与 ARRAY 命令行分支', async () => {
   const { api, dispose } = await mountViewport()
   try {

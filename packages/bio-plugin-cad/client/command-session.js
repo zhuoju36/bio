@@ -4,7 +4,8 @@
  * 纯状态机（不碰 DOM / Canvas）：
  *  - Verb-Noun 先命令后选集（MOVE/COPY/MIRROR/ROTATE/SCALE/ARRAY_POLAR）；
  *  - 行内直接数值与子选项：[R] 圆角半径、[D] 倒角距离、[C] 复制旋转/缩放、
- *    角度直输、比例因子直输、等分分段/间距、OFFSET 距离与 [T] 通过点连续偏移；
+ *    角度直输、比例因子直输、SCALE 参考长度、等分分段/间距、OFFSET 距离与
+ *    [T] 通过点连续偏移；
  *  - 生成当前步骤提示词、允许子选项（toolOptions）与可点击 chips 描述。
  */
 import { offsetDistanceToPoint } from './geometry/offset.js'
@@ -60,6 +61,14 @@ export function buildPromptChips(toolId, toolOptions = [], context = {}) {
         value: 'c',
         title: '保留原对象并生成副本 [C]',
         active: context.copyMode === true,
+      })
+      continue
+    }
+    if (toolId === 'scale' && key === 'r') {
+      chips.push({
+        label: '参照(R)',
+        value: 'r',
+        title: '按参照长度与新长度计算比例 [R]',
       })
       continue
     }
@@ -121,6 +130,7 @@ export function createModifySession(toolId, context) {
     : 200
   let throughMode = false
   let copyMode = false
+  let referenceLength = null
   let arrayType = null
   let stage = initialStage()
   const collectedPoints = []
@@ -349,9 +359,10 @@ export function createModifySession(toolId, context) {
     toolOptions() {
       if (stage === 'select') return []
       if (toolId === 'array' && stage === 'arrayType') return ['r', 'p']
-      if ((toolId === 'rotate' && stage === 'angle') || (toolId === 'scale' && stage === 'factor')) {
+      if (toolId === 'rotate' && stage === 'angle') {
         return ['c']
       }
+      if (toolId === 'scale' && stage === 'factor') return ['c', 'r']
       if (toolId === 'fillet' && (stage === 'pickFirst' || stage === 'pickSecond')) return ['r']
       if (toolId === 'chamfer' && (stage === 'pickFirst' || stage === 'pickSecond')) return ['d']
       if (toolId === 'offset' && stage === 'awaitDistance') return ['t']
@@ -362,6 +373,7 @@ export function createModifySession(toolId, context) {
       return (
         (toolId === 'rotate' && stage === 'angle') ||
         (toolId === 'scale' && stage === 'factor') ||
+        (toolId === 'scale' && (stage === 'referenceLength' || stage === 'newLength')) ||
         (toolId === 'arrayPolar' && stage === 'count') ||
         (toolId === 'array' &&
           (stage === 'arrayRows' ||
@@ -430,7 +442,11 @@ export function createModifySession(toolId, context) {
       } else if (stage === 'angle') {
         text = `旋转：指定旋转角度（度数）或 [复制(C)] / 点方向${copyMode ? ' [已开启复制]' : ''}`
       } else if (stage === 'factor') {
-        text = `缩放：指定比例因子或 [复制(C)] <当前 ${params.scaleFactor}>${copyMode ? ' [已开启复制]' : ''}`
+        text = `缩放：指定比例因子或 [复制(C)/参照(R)] <当前 ${params.scaleFactor}>${copyMode ? ' [已开启复制]' : ''}`
+      } else if (stage === 'referenceLength') {
+        text = '缩放：指定参照长度（大于 0）'
+      } else if (stage === 'newLength') {
+        text = `缩放：指定新长度（参照长度 ${referenceLength}，大于 0）`
       } else if (stage === 'center') {
         text = '环形阵列：指定中心点'
       } else if (stage === 'count') {
@@ -498,6 +514,10 @@ export function createModifySession(toolId, context) {
           return continueMessage(copyMode ? '已开启复制模式' : '已关闭复制模式')
         }
       }
+      if (toolId === 'scale' && stage === 'factor' && option === 'r') {
+        stage = 'referenceLength'
+        return continueMessage('缩放：请输入参照长度（大于 0）')
+      }
       if (toolId === 'fillet' && option === 'r' && (stage === 'pickFirst' || stage === 'pickSecond')) {
         stage = 'awaitRadius'
         return continueMessage(`请输入圆角半径 <${params.filletRadius}>`)
@@ -521,6 +541,27 @@ export function createModifySession(toolId, context) {
       }
       if (toolId === 'scale' && stage === 'factor') {
         const res = applyScaleFactor(collectedPoints[0][0], collectedPoints[0][1], value)
+        if (res.done) done = true
+        return res
+      }
+      if (toolId === 'scale' && stage === 'referenceLength') {
+        if (!validPositiveNumber(value)) {
+          return continueMessage('参照长度必须大于 0')
+        }
+        referenceLength = value
+        stage = 'newLength'
+        return continueMessage(`参照长度已设为 ${value}，请输入新长度（大于 0）`)
+      }
+      if (toolId === 'scale' && stage === 'newLength') {
+        if (!validPositiveNumber(value)) {
+          return continueMessage('新长度必须大于 0')
+        }
+        if (!validPositiveNumber(referenceLength)) {
+          stage = 'referenceLength'
+          return continueMessage('参照长度无效，请重新输入参照长度（大于 0）')
+        }
+        const factor = value / referenceLength
+        const res = applyScaleFactor(collectedPoints[0][0], collectedPoints[0][1], factor)
         if (res.done) done = true
         return res
       }
@@ -858,6 +899,12 @@ export function createModifySession(toolId, context) {
       if (toolId === 'scale' && stage === 'factor') {
         done = true
         return applyScaleFactor(collectedPoints[0][0], collectedPoints[0][1], params.scaleFactor)
+      }
+      if (toolId === 'scale' && stage === 'referenceLength') {
+        return continueMessage('请输入参照长度（大于 0）')
+      }
+      if (toolId === 'scale' && stage === 'newLength') {
+        return continueMessage('请输入新长度（大于 0）')
       }
       if (toolId === 'arrayPolar' && stage === 'count') {
         done = true
