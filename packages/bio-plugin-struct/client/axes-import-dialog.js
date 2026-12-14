@@ -580,7 +580,9 @@ export function openAxesImportDialog(api, options = {}) {
     })
     const detail = formatSkippedDetail(summary.skippedByKind)
     skip.textContent = detail === '' ? '' : t('struct.axesImport.previewDetail', { detail })
-    if (importButton !== null) importButton.disabled = state.busy || state.scan === null
+    if (importButton !== null) {
+      importButton.disabled = state.busy || state.scan === null || summary.created === 0
+    }
   }
 
   /** 扫描成功后渲染图层 / 类型 / 单位建议。 */

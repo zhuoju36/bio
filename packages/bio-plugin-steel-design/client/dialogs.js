@@ -572,7 +572,16 @@ export async function openGroupsDialog(api) {
     memberList,
     error.node,
   ])
-  const dialog = openDialog(api, { title: '钢结构设计组', content, wide: true })
+  const onSteelChanged = () => {
+    void loadMeta()
+  }
+  window.addEventListener('bio:steel-changed', onSteelChanged)
+  const dialog = openDialog(api, {
+    title: '钢结构设计组',
+    content,
+    wide: true,
+    onClose: () => window.removeEventListener('bio:steel-changed', onSteelChanged),
+  })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, '关闭', () => dialog.close())
   addButton(
@@ -683,7 +692,6 @@ export async function openMemberDesignDialog(api, options) {
   const state = await steelApi.state()
   const memberSummary = state.members.find((member) => member.id === options.memberId)
   if (memberSummary === undefined) throw new Error(`构件 ${options.memberId} 不存在`)
-  const member = await steelApi.member(options.memberId)
   const group = options.mode === 'group'
     ? state.groups.find((candidate) => candidate.id === options.groupId)
     : state.groups.find((candidate) => candidate.memberIds.includes(options.memberId))
@@ -752,9 +760,10 @@ export async function openMemberDesignDialog(api, options) {
         } else {
           await steelApi.clearMemberOverride(options.memberId, def.key)
         }
-        dialog.close()
         api.notify?.(`${fieldDescription(def)} 已恢复继承`, 'info')
         window.dispatchEvent(new CustomEvent('bio:steel-changed'))
+        dialog.close()
+        await openMemberDesignDialog(api, options)
       } catch (failure) {
         error.show(failure instanceof Error ? failure.message : String(failure))
       }
@@ -795,9 +804,11 @@ export async function openMemberDesignDialog(api, options) {
     async () => {
       error.clear()
       const parsed = {}
+      const toClear = []
       for (const { def, input } of rows) {
         const result = parseInput(def, String(input.value ?? '').trim())
         if (result.present) parsed[def.key] = result.value
+        else if (options.mode !== 'group' && Object.hasOwn(memberFields, def.key)) toClear.push(def.key)
       }
       if (options.mode === 'group') {
         const nextOverrides = { ...(group.overrides ?? {}) }
@@ -810,7 +821,11 @@ export async function openMemberDesignDialog(api, options) {
         else nextOverrides[String(options.memberId)] = current
         await steelApi.saveGroup({ id: group.id, name: group.name, memberIds: group.memberIds, overrides: nextOverrides })
       } else {
-        await steelApi.setMemberOverride(options.memberId, parsed)
+        if (Object.keys(parsed).length === 0 && toClear.length === 0) {
+          throw new Error('没有要保存的覆盖项（输入留空 = 继承）')
+        }
+        for (const key of toClear) await steelApi.clearMemberOverride(options.memberId, key)
+        if (Object.keys(parsed).length > 0) await steelApi.setMemberOverride(options.memberId, parsed)
       }
       dialog.close()
       api.notify?.('设计覆盖项已保存', 'info')
@@ -857,13 +872,17 @@ function download(filename, content, mime) {
 export async function openExportDialog(api) {
   const state = await steelApi.state()
   const error = errorBox()
+  const exportDisabled = state.result === null
+  const noteText =
+    state.result === null
+      ? state.resultStale === true
+        ? '上一次验算结果已过期：请重新点「运行验算」后再导出最新报告。报告含依据/限制/逐站表。'
+        : '当前没有可用结果：请先点「运行验算」。报告不是截图，含依据/限制/逐站表，可直接进计算书附录。'
+      : '导出当前用户已运行的验算结果。CSV 给 Excel，Markdown 给文档，HTML 可直接打印。'
   const content = el('div', {}, [
     el('p', {
       class: 'bio-steel-note',
-      text:
-        state.result === null
-          ? '当前没有可用结果：请先点「运行验算」。报告不是截图，含依据/限制/逐站表，可直接进计算书附录。'
-          : '导出当前用户已运行的验算结果。CSV 给 Excel，Markdown 给文档，HTML 可直接打印。',
+      text: noteText,
     }),
     error.node,
   ])
@@ -889,7 +908,7 @@ export async function openExportDialog(api) {
           error.show(failure instanceof Error ? failure.message : String(failure))
         }
       },
-      { primary: format === 'markdown', onError: (message) => error.show(message) },
+      { primary: format === 'markdown', disabled: exportDisabled, onError: (message) => error.show(message) },
     )
   }
   return dialog

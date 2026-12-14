@@ -119,6 +119,8 @@ export default {
         // P360：解锁删结果后验算结果同时失效，D/C 云图入口必须立刻回到禁用态。
         'bio:struct-results-cleared',
         'bio:document-replaced',
+        'bio:document-opened',
+        'bio:struct-workbench-opened',
       ],
       onChange: () => api.shell?.ribbon?.refresh?.(),
     })

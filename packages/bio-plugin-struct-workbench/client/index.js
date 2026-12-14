@@ -378,7 +378,7 @@ function registerDefinitionCommands(api, source, disposers) {
       tab: 'frames',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
-      order: SECTION_GROUP_ORDER + 1,
+      order: SECTION_GROUP_ORDER + 2,
       icon: SECTION_ICON,
       enabled: canEditSection,
       disabledReason: () => missingReason,

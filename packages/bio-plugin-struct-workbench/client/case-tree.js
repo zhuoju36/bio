@@ -50,6 +50,7 @@
  */
 
 import { canOpenDialog } from './dialog-open.js'
+import { resolveConfirm } from './dialog-confirm.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
@@ -331,6 +332,13 @@ async function removeCaseResult(view, name) {
     )
     return
   }
+  const confirmFn = resolveConfirm(view?.api, view?.confirm)
+  if (
+    confirmFn !== undefined &&
+    (await confirmFn(t('workbench.case-tree.delete-result-hint') || `确定删除工况「${name}」的结果？`)) !== true
+  ) {
+    return
+  }
   let result
   try {
     result = await source.deleteCaseResult(name)
@@ -550,6 +558,7 @@ function renderNode(view, node, ui) {
           class: 'bio-case-toggle',
           dataset: { action: 'toggle', caseName: node.name, kind: node.kind },
           role: 'button',
+          tabIndex: 0,
           title: t(
             expanded ? 'workbench.case-tree.collapse-node' : 'workbench.case-tree.expand-node',
             { name: node.name },
@@ -559,6 +568,12 @@ function renderNode(view, node, ui) {
             'cursor:pointer;text-align:center',
           onClick: (event) => {
             // 只切折叠，不触发行的"打开对话框"。
+            event?.stopPropagation?.()
+            ui.toggleNode?.(node)
+          },
+          onKeyDown: (event) => {
+            if (event?.key !== 'Enter' && event?.key !== ' ') return
+            event?.preventDefault?.()
             event?.stopPropagation?.()
             ui.toggleNode?.(node)
           },
@@ -575,9 +590,15 @@ function renderNode(view, node, ui) {
     {
       class: `bio-case-node bio-case-node-${node.kind}`,
       dataset: { caseName: node.name, kind: node.kind },
+      tabIndex: 0,
       style: rowStyle,
       title: node.badge.title,
       onClick: () => openNodeDialog(view, node),
+      onKeyDown: (event) => {
+        if (event?.key !== 'Enter') return
+        event?.preventDefault?.()
+        openNodeDialog(view, node)
+      },
     },
     toggle,
     h(
@@ -766,11 +787,27 @@ export function createCaseTreePanel(store) {
     const nodes = tree.nodes.length === 0
       ? [h('div', { class: 'bio-case-tree-empty', style: NOTE_STYLE }, t('workbench.case-tree.empty'))]
       : tree.nodes.map((node) => renderNode(view, node, ui))
+    const staleNotice =
+      view?.stale === true
+        ? [
+            h(
+              'div',
+              {
+                class: 'bio-case-tree-stale',
+                style:
+                  'padding:2px 6px;margin-bottom:4px;border-left:2px solid var(--bio-warn);' +
+                  'color:var(--bio-warn);font:11px system-ui,sans-serif',
+              },
+              '结果已过期：请重新求解以更新状态',
+            ),
+          ]
+        : []
     // P313：不再渲染面板标题 / 统计说明 / 右键操作说明——右栏标签已经是
     // 「分析」，这些文字只是重复；动作按钮已经常显在行内，操作说明也过期。
     return h(
       'div',
       { class: 'bio-case-tree', style: LIST_STYLE },
+      ...staleNotice,
       ...nodes,
     )
   },

@@ -190,7 +190,7 @@ import {
   isNegligible,
   zeroText,
 } from './display-number.js'
-import { stressUnit, subscribeUnitSystem } from './units.js'
+import { forceFactor, lineLoadFactor, stressFactor, stressUnit, subscribeUnitSystem } from './units.js'
 import {
   createFatLineLayer,
   mergeFatLineSegments,
@@ -4151,8 +4151,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       const span = Math.max(maxA - minA, maxB - minB, 1)
-      // `floorWorkplane` 的 gridSpacing 是界面口径 mm（默认 1000 = 1 m）。
-      const spacing = (activeWorkplane().gridSpacing ?? 1000) / MM_PER_METRE
+      // `store.snapGridSpacing` 缺省按工作平面默认格距（mm → m）。
+      const spacing =
+        typeof store.snapGridSpacing === 'number' &&
+        Number.isFinite(store.snapGridSpacing) &&
+        store.snapGridSpacing > 0
+          ? store.snapGridSpacing
+          : (activeWorkplane().gridSpacing ?? 1000) / MM_PER_METRE
       const layout = gridLayout(span, spacing)
 
       // 内核网格句柄只建一次；换布局只重建几何（位置/朝向由结构写）。
@@ -5998,6 +6003,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 逐类写最大值与单位——N / N/m / N/m² 的量纲信息不能丢。
         const maxima = loadArrowLegend.maxima
         const loadMax = Number.isFinite(loadArrowLegend.max) ? loadArrowLegend.max : 0
+        const loadTickFactor =
+          maxima.nodal >= maxima.line && maxima.nodal >= maxima.surface
+            ? forceFactor()
+            : maxima.line >= maxima.surface
+              ? lineLoadFactor()
+              : stressFactor()
+        const scaledLoadMax = loadMax * loadTickFactor
         const parts = []
         if (maxima.nodal > 0) {
           parts.push(t('struct.viewport.loadLegend.point', {
@@ -6020,7 +6032,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         paintColorbar({
           title: t('struct.viewport.loadLegend.title'),
           // 默认 5 档（3 + 2）且右对齐，见 `legend.ts` / `colorbar.ts`。
-          ticks: legendTicks({ min: 0, max: loadMax }),
+          ticks: legendTicks({ min: 0, max: scaledLoadMax }),
           gradient: legendGradientFor({ min: 0, max: loadMax }),
           note: parts.join(' · '),
         })
@@ -8407,6 +8419,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    const deleteAxesByIds = async (ids) => {
+      if (deletingObjects) return false
+      const normalized = Array.isArray(ids)
+        ? ids.filter((id) => Number.isInteger(Number(id)) && Number(id) > 0).map(Number)
+        : []
+      if (normalized.length === 0) {
+        showToast(t('struct.viewport.delete-nothing'), 'warn')
+        return false
+      }
+      if (reportLocked('delete')) return false
+      deletingObjects = true
+      try {
+        const result =
+          normalized.length === 1
+            ? await requestDraw(`/api/struct/axes/${encodeURIComponent(String(normalized[0]))}`, 'DELETE')
+            : await requestDraw('/api/struct/axes', 'DELETE', { ids: normalized })
+        if (!result.ok) {
+          showToast(issueTextOf(result.payload), 'error')
+          return false
+        }
+        if (store.selectionRef?.kind === 'axis') store.select(null)
+        await store.refreshDocument()
+        showToast(t('struct.viewport.delete-axes-done', { count: normalized.length }))
+        return true
+      } finally {
+        deletingObjects = false
+      }
+    }
+
     /**
      * Delete / Backspace：删除**当前选中对象**。
      *
@@ -8451,6 +8492,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           await deleteLinkById(operation.ids[0])
         } else if (operation.action === SELECTION_ACTIONS.deleteIsolated) {
           for (const id of operation.ids) await deleteJointById(id)
+        } else if (operation.action === SELECTION_ACTIONS.deleteAxes) {
+          if (!(await deleteAxesByIds(operation.ids))) return
         }
       }
     }
@@ -8467,6 +8510,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         await deleteLinkById(summary.linkId)
       } else if (action === SELECTION_ACTIONS.deleteIsolated) {
         for (const id of summary.isolatedNodeIds) await deleteJointById(id)
+      } else if (action === SELECTION_ACTIONS.deleteAxes) {
+        await deleteAxesByIds(summary.axisIds)
       }
     }
 
@@ -8612,6 +8657,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (!result.changed) {
         return { changed: false, active: false, message: t('struct.viewport.draw-not-changed') }
       }
+      window.clearTimeout(drawNoticeTimer)
+      drawNoticeTimer = 0
+      prompt.idle()
       applyDrawState(result.state)
       if (result.state.mode === null) {
         return { changed: true, active: false, message: t('struct.viewport.draw-exited') }
@@ -8914,6 +8962,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @returns {{started: boolean, message: string, mode?: string, commandId?: string}}
      */
     const beginAxisCommand = (commandId, callbacks, options = {}) => {
+      if (!canEditViewport(store, 'draw')) {
+        const message = blockedViewportNotice('draw')
+        lockNotice(message)
+        return { started: false, message }
+      }
       if (store.document === null) {
         return { started: false, message: t('struct.viewport.no-document') }
       }
@@ -8959,6 +9012,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 一次命令只发一次 POST：点齐后由 provider 的 `onCommit` 写。 */
     const commitAxisCurve = async (curve) => {
+      if (reportLocked('draw')) return false
       if (axisDrawSaving) return
       axisDrawSaving = true
       prompt.busy('正在创建轴线…', { cancel: () => axisDrawCancel() })
@@ -10091,6 +10145,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
           return
         }
+        if (target.closest?.('[role="dialog"], .bio-dialog')) return
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector?.('[role="dialog"][aria-modal="true"], .bio-dialog-backdrop, .bio-concrete-mask, .bio-steel-mask') !== null
+      ) {
+        return
       }
       onKeyDown(event)
     }
@@ -10340,7 +10401,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const labelsToggle = store.showLabels !== last.showLabels
       const supportsToggle = store.showSupports !== last.showSupports
       const releasesToggle = store.showReleases !== last.showReleases
-      const gridToggle = store.showGrid !== last.showGrid
+      const gridToggle =
+        store.showGrid !== last.showGrid || store.snapGridSpacing !== last.snapGridSpacing
       // 云图签名（值 + 来源 + 结果/提供者版本）：provider 重跑后数据变了但
       // "有没有云图"仍为真，只比布尔会拿旧值着色。静态数据下签名稳定。
       const cloudKeyNow = cloudSignatureOf(cloudData)
@@ -10393,6 +10455,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showLabels: store.showLabels,
         showSupports: store.showSupports,
         showGrid: store.showGrid,
+        snapGridSpacing: store.snapGridSpacing,
         colorMode: store.colorMode,
         resultView: store.resultView,
         deformationContour: store.deformationContour,

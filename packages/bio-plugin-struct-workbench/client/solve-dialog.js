@@ -770,9 +770,11 @@ export function openSolveDialog(api, options = {}) {
   const onCopy = () => copyLogs(record, notify, doc)
   const onResults = () => {
     if (typeof options.onViewResults === 'function') options.onViewResults()
+    if (record.phase !== 'solving') onClose()
   }
   const onIssues = () => {
     if (typeof options.onViewIssues === 'function') options.onViewIssues()
+    if (record.phase !== 'solving') onClose()
   }
   const onClose = () => {
     if (record.phase === 'solving') {
@@ -854,9 +856,9 @@ export function openSolveDialog(api, options = {}) {
   footer.append(
     cancelAction.element,
     copyAction.element,
+    closeAction.element,
     issuesAction.element,
     resultsAction.element,
-    closeAction.element,
   )
 
   const resetStall = () => {

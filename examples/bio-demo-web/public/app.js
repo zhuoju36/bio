@@ -815,16 +815,33 @@ function createWorkbenchBanner() {
       return
     }
     if (node === null) {
+      injectStylesOnce(
+        'bio-demo-web.workbench-banner',
+        '#bio-workbench-banner{position:fixed;left:50%;bottom:52px;transform:translateX(-50%);z-index:40;' +
+          'display:flex;align-items:center;gap:var(--bio-space-2);padding:var(--bio-space-2) var(--bio-space-3);' +
+          'border-radius:var(--bio-radius-md);background:var(--bio-panel);border:1px solid var(--bio-warn);' +
+          'color:var(--bio-warn);box-shadow:var(--bio-shadow-strong);font:12px system-ui,sans-serif;max-width:70vw}' +
+          '#bio-workbench-banner .bio-banner-dismiss{border:0;background:transparent;color:inherit;' +
+          'cursor:pointer;font-size:14px;line-height:1;padding:0 var(--bio-space-1)}',
+      )
       node = document.createElement('div')
       node.id = 'bio-workbench-banner'
-      // 与"客户端插件加载失败"横幅错开：那条在顶部，这条在状态栏上方。
-      node.style.cssText =
-        'position:fixed;left:50%;bottom:48px;transform:translateX(-50%);z-index:40;' +
-        'padding:8px 14px;border-radius:var(--bio-radius-md);background:#2e2415;border:1px solid #e0a23c;' +
-        'color:#ffe6b8;font:12px system-ui,sans-serif;max-width:70vw'
+      node.setAttribute('role', 'status')
+      const textNode = document.createElement('span')
+      const dismiss = document.createElement('button')
+      dismiss.type = 'button'
+      dismiss.className = 'bio-banner-dismiss'
+      dismiss.textContent = '×'
+      dismiss.setAttribute('aria-label', '关闭提示')
+      dismiss.addEventListener('click', () => {
+        node?.remove()
+        node = null
+      })
+      node.append(textNode, dismiss)
+      node._textNode = textNode
       document.body.append(node)
     }
-    node.textContent = text
+    node._textNode.textContent = text
   }
 }
 
@@ -976,7 +993,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       'div',
       '切换专业会重新装配服务端插件，并整页重载界面。当前打开的项目会关闭；' +
         '未保存的修改会丢失。',
-      'font:12px/1.6 system-ui,sans-serif;color:#9fb3c6',
+      'font:12px/1.6 system-ui,sans-serif;color:var(--bio-muted)',
     ),
   )
 
@@ -991,7 +1008,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
   const status = el(
     'div',
     undefined,
-    'min-height:18px;font:12px/1.5 system-ui,sans-serif;color:#9fb3c6',
+    'min-height:18px;font:12px/1.5 system-ui,sans-serif;color:var(--bio-muted)',
   )
   status.className = 'bio-profile-switch-status'
   status.setAttribute('role', 'status')
@@ -1425,6 +1442,8 @@ async function assemble() {
     let workbenchStatusText = ''
     let pluginStatusText = ''
     let pluginStatusAt = 0
+    let pluginStatusTimer = null
+    let lastPublishedStatus = ''
     /**
      * 视口/命令写的"求解 N ms"摘要不是**命令反馈**，而是与工作台状态重复的
      * 一份子集：工作台状态同样带耗时，还多出提示数与派生指纹。若让它占用
@@ -1433,23 +1452,38 @@ async function assemble() {
      * 不存在（没装工作台）时才显示它。
      */
     const SOLVE_SUMMARY = /^(?:逐阶段)?求解 .* ms$/
+    const isEditOnlyStatus = (status) =>
+      status.startsWith('只能编辑') || status.startsWith('Edit only')
     const publishStatus = () => {
       const solveSummary = SOLVE_SUMMARY.test(pluginStatusText)
       const commandFresh =
         pluginStatusText !== '' && !solveSummary && Date.now() - pluginStatusAt < 6000
       const text =
-        commandFresh && !workbenchStatusText.startsWith('只能编辑')
+        commandFresh && !isEditOnlyStatus(workbenchStatusText)
           ? pluginStatusText
           : selectStatusText(pluginStatusText, workbenchStatusText)
       const marked = unsaved ? `${UNSAVED_TEXT}${text === '' ? '' : ` · ${text}`}` : text
       // 锁定**不写**状态栏文字：锁状态由状态栏最左侧的按钮本身表达（文案在
       // 「锁定/解锁」之间切换、锁定时变红）。用户裁决：有这个按钮就不需要
       // 对应的文字状态说明；这里只保留「● 未保存」与求解/操作回执。
-      if (marked !== '') shell.setStatus(marked)
+      if (marked !== '' || lastPublishedStatus !== '') {
+        shell.setStatus(marked)
+        lastPublishedStatus = marked
+      }
     }
     api.setStatus = (text) => {
       pluginStatusText = typeof text === 'string' ? text : ''
       pluginStatusAt = Date.now()
+      if (pluginStatusTimer !== null) {
+        clearTimeout(pluginStatusTimer)
+        pluginStatusTimer = null
+      }
+      if (pluginStatusText !== '' && !SOLVE_SUMMARY.test(pluginStatusText)) {
+        pluginStatusTimer = setTimeout(() => {
+          pluginStatusTimer = null
+          publishStatus()
+        }, 6050)
+      }
       publishStatus()
     }
     /** 只在值变化时重写状态栏：每条 document-changed 都重写会闪。 */
@@ -1763,8 +1797,8 @@ async function assemble() {
     const banner = document.createElement('div')
     banner.style.cssText =
       'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:50;' +
-      'padding:8px 14px;border-radius:var(--bio-radius-md);background:#3a1d1d;border:1px solid #ff6b6b;' +
-      'color:#ffd7d7;font:12px system-ui,sans-serif;max-width:70vw'
+      'padding:var(--bio-space-2) var(--bio-space-3);border-radius:var(--bio-radius-md);background:var(--bio-panel);border:1px solid var(--bio-error);' +
+      'color:var(--bio-error-text);box-shadow:var(--bio-shadow-strong);font:12px system-ui,sans-serif;max-width:70vw'
     banner.textContent =
       `${result.failed.length} 个客户端插件加载失败：` +
       result.failed.map((item) => `${item.id}（${item.reason}）`).join('；')
@@ -1788,6 +1822,7 @@ function applyUrlParams() {
     results: 'struct-workbench.results',
     viewport: 'bio-plugin-struct.viewport',
     tree: 'struct-workbench.model-tree',
+    'case-tree': 'struct-workbench.case-tree',
     properties: 'struct-workbench.properties',
     tables: 'struct-workbench.tables',
     ai: 'bio-plugin-ai.assistant',

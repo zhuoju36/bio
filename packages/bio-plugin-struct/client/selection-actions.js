@@ -39,6 +39,7 @@ export const SELECTION_ACTIONS = Object.freeze({
   deleteShells: 'delete-shells',
   deleteLink: 'delete-link',
   deleteIsolated: 'delete-isolated',
+  deleteAxes: 'delete-axes',
   none: 'none',
 })
 
@@ -65,6 +66,7 @@ export function readSelection(store) {
     refId: Number(ref?.id),
     memberIds: positiveIds(store?.selectedMembers),
     nodeIds: positiveIds(store?.selectedNodes),
+    axisIds: positiveIds(store?.selectedAxisIds),
     linkId: positiveId(store?.selectedLink),
   }
 }
@@ -127,11 +129,13 @@ export function summarizeSelection(selection, document) {
     else frameIds.push(id)
   }
   const nodeIds = selection.nodeIds
+  const axisIds = Array.isArray(selection.axisIds) ? selection.axisIds : []
   const isolatedNodeIds = nodeIds.filter((id) => !jointIsReferenced(document, id))
   let kind = 'none'
   if (selection.linkId !== null) kind = 'link'
   else if (memberIds.length > 0) kind = 'members'
   else if (nodeIds.length > 0) kind = 'nodes'
+  else if (axisIds.length > 0) kind = 'axes'
   return {
     kind,
     memberIds,
@@ -139,6 +143,7 @@ export function summarizeSelection(selection, document) {
     shellIds,
     nodeIds,
     isolatedNodeIds,
+    axisIds,
     linkId: selection.linkId,
   }
 }
@@ -174,6 +179,9 @@ export function contextMenuFor(summary) {
     }
     return [{ action: SELECTION_ACTIONS.none, labelKey: 'struct.viewport.menu.derived-node', enabled: false }]
   }
+  if (summary.kind === 'axes' && summary.axisIds.length > 0) {
+    return [{ action: SELECTION_ACTIONS.deleteAxes, labelKey: 'struct.viewport.menu.delete-axis', enabled: true }]
+  }
   return [{ action: SELECTION_ACTIONS.none, labelKey: 'struct.viewport.menu.none', enabled: false }]
 }
 
@@ -203,6 +211,9 @@ export function deleteOperationsFor(summary) {
   }
   if (summary.kind === 'nodes' && summary.isolatedNodeIds.length > 0) {
     return [{ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedNodeIds] }]
+  }
+  if (summary.kind === 'axes' && summary.axisIds.length > 0) {
+    return [{ action: SELECTION_ACTIONS.deleteAxes, ids: [...summary.axisIds] }]
   }
   return []
 }

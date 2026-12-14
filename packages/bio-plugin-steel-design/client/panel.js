@@ -170,7 +170,10 @@ export function createSteelResultsView(api) {
   let draft = emptyFilters()
   let applied = emptyFilters()
   let queried = false
+  let systemAttempted = false
   let loading = false
+  let pendingQuery = null
+  let lastView = null
   let lastQuery = null
   let systemQuery = null
   let error = ''
@@ -225,13 +228,23 @@ export function createSteelResultsView(api) {
   }
 
   const runQuery = async (offset = 0) => {
-    if (disposed || loading) return
+    if (disposed) return
+    if (loading) {
+      pendingQuery = { offset }
+      return
+    }
+    const targetView = currentView()
+    if (targetView !== 'system' && lastView !== targetView) {
+      lastQuery = null
+      lastView = targetView
+    }
     loading = true
     error = ''
+    if (targetView === 'system') systemAttempted = true
     render()
     try {
       const requested = requestOf(applied)
-      if (currentView() === 'system') {
+      if (targetView === 'system') {
         const response = await steelApi.query({ ...requested, offset: 0, limit: PAGE_SIZE })
         systemQuery = response.query ?? null
       } else {
@@ -239,11 +252,18 @@ export function createSteelResultsView(api) {
         lastQuery = response.query ?? null
       }
     } catch (failure) {
-      lastQuery = null
+      if (targetView === 'system') systemQuery = null
+      else lastQuery = null
       error = failure instanceof Error ? failure.message : String(failure)
     } finally {
       loading = false
-      render()
+      const next = pendingQuery
+      pendingQuery = null
+      if (next !== null && !disposed) {
+        void runQuery(next.offset)
+      } else {
+        render()
+      }
     }
   }
 
@@ -273,9 +293,8 @@ export function createSteelResultsView(api) {
         if (tab === id) return
         tab = id
         if (tab === 'system') {
-          if (systemQuery === null) {
+          if (systemQuery === null && !systemAttempted) {
             applied = { ...draft }
-            queried = true
             void runQuery(0)
             return
           }
@@ -299,7 +318,6 @@ export function createSteelResultsView(api) {
       ['selected', `当前选中构件（${selectionMembers().length}）`],
     ], draft.memberScope, (value) => {
       draft = { ...draft, memberScope: value }
-      render()
     })
     const material = selectField('材料', optionsOf(facets.materials, '全部材料'), draft.material, (value) => {
       draft = { ...draft, material: value }
@@ -350,10 +368,10 @@ export function createSteelResultsView(api) {
     clear.addEventListener('click', () => {
       draft = emptyFilters()
       applied = emptyFilters()
-      queried = false
-      lastQuery = null
       systemQuery = null
-      render()
+      systemAttempted = false
+      if (queried) void runQuery(0)
+      else render()
     })
     toolbar.append(
       labeled('构件范围', scope),
@@ -583,6 +601,7 @@ export function createSteelResultsView(api) {
       virtualize: true,
       rowHeight: 26,
       fallbackViewportHeight: 360,
+      onRowClick: (row) => openMemberDetailDialog(api, row.memberId),
       doc: root.ownerDocument,
     })
     activeTable.element.classList.add('bio-steel-fill-table')
@@ -657,9 +676,15 @@ export function createSteelResultsView(api) {
 
   const renderSystem = () => {
     if (systemQuery === null) {
+      const retry = el('button', { class: 'bio-steel-btn', type: 'button', text: '重试' })
+      retry.addEventListener('click', () => {
+        applied = { ...draft }
+        void runQuery(0)
+      })
       body.append(
         el('div', { class: 'bio-steel-empty' }, [
-          el('div', { text: loading ? '读取中…' : '点「查询」载入体系/限制信息。' }),
+          el('div', { text: loading ? '读取中…' : error !== '' ? '体系/限制信息读取失败，请重试。' : '点「查询」载入体系/限制信息。' }),
+          ...(loading ? [] : [retry]),
         ]),
       )
       return
@@ -712,9 +737,8 @@ export function createSteelResultsView(api) {
     body.replaceChildren()
     if (error !== '') body.append(el('div', { class: 'bio-steel-error', text: error }))
     if (tab === 'system') {
-      if (systemQuery === null && !loading && !queried) {
-        // 体系/限制是小的只读摘要：切页签时自动取一次，不涉及构件/结果表行。
-        queried = true
+      if (systemQuery === null && !loading && !systemAttempted) {
+        // 体系/限制是小的只读摘要：首次切页签时自动取一次，不改 queried。
         applied = { ...draft }
         void runQuery(0)
       }
@@ -740,6 +764,10 @@ export function createSteelResultsView(api) {
   window.addEventListener(STEEL_CHANGED_EVENT, onChanged)
   window.addEventListener('bio:struct-solved', onChanged)
   window.addEventListener('bio:struct-set-case', onChanged)
+  window.addEventListener('bio:struct-results-cleared', onChanged)
+  window.addEventListener('bio:document-replaced', onChanged)
+  window.addEventListener('bio:document-opened', onChanged)
+  window.addEventListener('bio:struct-workbench-opened', onChanged)
   render()
   void loadMeta()
 
@@ -751,13 +779,12 @@ export function createSteelResultsView(api) {
     setTab(next) {
       if (!STEEL_RESULT_TABS.includes(next) || next === tab) return false
       tab = next
-      if (tab === 'system' && systemQuery === null) {
-        queried = true
+      if (tab === 'system' && systemQuery === null && !systemAttempted) {
         applied = { ...draft }
         void runQuery(0)
         return true
       }
-      if (queried) void runQuery(0)
+      if (tab !== 'system' && queried) void runQuery(0)
       else render()
       return true
     },
@@ -770,6 +797,10 @@ export function createSteelResultsView(api) {
       window.removeEventListener(STEEL_CHANGED_EVENT, onChanged)
       window.removeEventListener('bio:struct-solved', onChanged)
       window.removeEventListener('bio:struct-set-case', onChanged)
+      window.removeEventListener('bio:struct-results-cleared', onChanged)
+      window.removeEventListener('bio:document-replaced', onChanged)
+      window.removeEventListener('bio:document-opened', onChanged)
+      window.removeEventListener('bio:struct-workbench-opened', onChanged)
       root.remove()
     },
   }
@@ -808,6 +839,23 @@ export async function openMemberDetailDialog(api, memberId) {
 
   content.append(el('div', { class: 'bio-steel-note', text: `#${memberId} · ${detail.documentName}` }))
 
+  const governingHost = el('div')
+  const renderGoverningSummary = () => {
+    governingHost.replaceChildren()
+    if (governing === null) return
+    governingHost.append(
+      el('div', { class: 'bio-steel-detail-grid' }, [
+        kv('控制站', `${formatNumber(lengthValue(governing.station), 2)} ${lengthUnit()}（ratio ${formatNumber(governing.ratio, 3)}）`),
+        kv('控制组合', governing.combination),
+        kv('控制判据', governing.checkLabel),
+        kv('条文', governing.provision),
+        kv('D/C', formatDc(governing.dc)),
+        kv('地震 / γRE', `${governing.seismic === true ? '是' : '否'} / ${formatNumber(governing.gammaRE, 2)}`),
+        kv('需求 demand', displayValue(governing.demand)),
+        kv('能力 capacity', displayValue(governing.capacity)),
+      ]),
+    )
+  }
   const governing = member === null ? null : member.governing
   if (detail.resultReady !== true) {
     content.append(
@@ -822,18 +870,8 @@ export async function openMemberDetailDialog(api, memberId) {
     if (governing === null) {
       content.append(el('div', { class: 'bio-steel-note', text: '该构件没有可用判据（数据不足），无法给出 D/C 与计算步骤。' }))
     } else {
-      content.append(
-        el('div', { class: 'bio-steel-detail-grid' }, [
-          kv('控制站', `${formatNumber(governing.station, 2)} m（ratio ${formatNumber(governing.ratio, 3)}）`),
-          kv('控制组合', governing.combination),
-          kv('控制判据', governing.checkLabel),
-          kv('条文', governing.provision),
-          kv('D/C', formatDc(governing.dc)),
-          kv('地震 / γRE', `${governing.seismic === true ? '是' : '否'} / ${formatNumber(governing.gammaRE, 2)}`),
-          kv('需求 demand', displayValue(governing.demand)),
-          kv('能力 capacity', displayValue(governing.capacity)),
-        ]),
-      )
+      renderGoverningSummary()
+      content.append(governingHost)
     }
   }
 
@@ -903,12 +941,12 @@ export async function openMemberDetailDialog(api, memberId) {
         ['截面', member.sectionLabel],
         ['牌号', member.grade],
         ['截面分类', member.sectionClass],
-        ['fy / f', `${formatNumber(member.fy / 1e6, 1)} / ${formatNumber(member.f / 1e6, 1)} MPa`],
+        ['fy / f', `${formatNumber(member.fy * stressFactor(), 1)} / ${formatNumber(member.f * stressFactor(), 1)} ${stressUnit()}`],
         ['A', `${formatNumber(member.A * 1e4, 2)} cm²`],
         ['Wx / Wy', `${formatNumber(member.Wx * 1e6, 1)} / ${formatNumber(member.Wy * 1e6, 1)} cm³`],
         ['ix / iy', `${formatNumber(member.ix * 100, 1)} / ${formatNumber(member.iy * 100, 1)} cm`],
-        ['长度', `${formatNumber(member.length, 3)} m`],
-        ['l0x / l0y', `${formatNumber(member.l0x, 3)} / ${formatNumber(member.l0y, 3)} m`],
+        ['长度', `${formatNumber(lengthValue(member.length), 3)} ${lengthUnit()}`],
+        ['l0x / l0y', `${formatNumber(lengthValue(member.l0x), 3)} / ${formatNumber(lengthValue(member.l0y), 3)} ${lengthUnit()}`],
         ['λx / λy', `${formatNumber(member.lambdaX, 1)} / ${formatNumber(member.lambdaY, 1)}`],
         ['稳定曲线', `${member.curveX} / ${member.curveY}`],
         ['厚度', `${formatNumber(member.thicknessMm, 2)} mm`],
@@ -938,10 +976,10 @@ export async function openMemberDetailDialog(api, memberId) {
         kv('类型', summary.kind),
         kv('文档截面', summary.sectionName ?? '—'),
         kv('材料', summary.materialName ?? '—'),
-        kv('长度', `${formatNumber(summary.length, 3)} m`),
+        kv('长度', `${formatNumber(lengthValue(summary.length), 3)} ${lengthUnit()}`),
         kv('设计截面', design?.designSection === null || design?.designSection === undefined ? '—' : JSON.stringify(design.designSection)),
         kv('设计组', design?.groupName ?? '—'),
-        kv('计算长度 Lx / Ly', `${formatNumber(design?.Lx, 3)} / ${formatNumber(design?.Ly, 3)} m`),
+        kv('计算长度 Lx / Ly', `${formatNumber(lengthValue(design?.Lx), 3)} / ${formatNumber(lengthValue(design?.Ly), 3)} ${lengthUnit()}`),
       ]),
     )
   }
@@ -1127,15 +1165,16 @@ export async function openMemberDetailDialog(api, memberId) {
     const showFlowNode = (node) => {
       const status = node.status === 'pass' ? '通过' : node.status === 'fail' ? '失败' : node.status === 'skipped' ? '跳过' : node.status === 'not-run' ? '未走' : node.status === 'not-applicable' ? '不适用' : '—'
       const lines = [`${node.label}（${status}）`]
-      if (node.condition !== null) lines.push(`条件：${node.condition}`)
-      if (node.provision !== null) lines.push(`条文：${node.provision}`)
+      if (typeof node.condition === 'string' && node.condition !== '') lines.push(`条件：${node.condition}`)
+      if (typeof node.provision === 'string' && node.provision !== '') lines.push(`条文：${node.provision}`)
       if (typeof node.dc === 'number') lines.push(`D/C：${formatDc(node.dc)}`)
-      if (node.reason !== null) lines.push(`原因：${node.reason}`)
-      if (node.summary !== null) lines.push(node.summary)
+      if (typeof node.reason === 'string' && node.reason !== '') lines.push(`原因：${node.reason}`)
+      if (typeof node.summary === 'string' && node.summary !== '') lines.push(node.summary)
       flowSummary.textContent = lines.join(' · ')
     }
 
     const renderDetailTab = () => {
+      renderGoverningSummary()
       if (flowHandle !== null) {
         flowHandle.destroy?.()
         flowHandle = null
@@ -1173,7 +1212,7 @@ export async function openMemberDetailDialog(api, memberId) {
     }
     renderDetailTab()
     offDetailUnits = subscribeUnitSystem(() => renderDetailTab())
-    if ((member?.stations ?? []).length === 0) {
+    if (member !== null && (member.stations ?? []).length === 0) {
       content.append(el('div', { class: 'bio-steel-note', text: '该构件有控制项但没有站级明细（结果不完整）。' }))
     }
   // 计算过程是「宽表 + 长内容」：宽度用 wide(720)，表格在 body 内横向滚动；

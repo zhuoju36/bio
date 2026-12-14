@@ -245,6 +245,8 @@ export function createSteelUtilizationProvider({ api = steelApi, targetWindow = 
     'bio:struct-set-case',
     'bio:struct-results-cleared',
     'bio:document-replaced',
+    'bio:document-opened',
+    'bio:struct-workbench-opened',
   ]
   const onEvent = () => {
     void refresh()

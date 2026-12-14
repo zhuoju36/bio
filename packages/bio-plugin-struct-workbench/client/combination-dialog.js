@@ -314,6 +314,7 @@ export function openCombinationDialog(api, options = {}) {
     onBeforeClose: () => {
       if (!dirty || closed) return true
       const confirm = resolveConfirm(api, options.confirm)
+      if (confirm === undefined) return true
       return confirm('荷载组合有未保存的修改，确定关闭？')
     },
     onClose: () => {
@@ -334,7 +335,6 @@ export function openCombinationDialog(api, options = {}) {
   listPane.append(listHost)
   layout.append(listPane, root)
   handle.body.append(layout)
-  handle.focusInitial?.()
 
   const nameInput = kit.text({ className: 'combination-name', value: draft.name })
   const kindSelect = kit.select({
@@ -393,6 +393,7 @@ export function openCombinationDialog(api, options = {}) {
 
   const errorLine = kit.note('combination-error', '')
   root.append(errorLine)
+  handle.focusInitial?.()
 
   const footerError = kit.element('span', 'combination-footer-error')
   const deleteButton = kit.button({
@@ -413,7 +414,7 @@ export function openCombinationDialog(api, options = {}) {
   })
   const applyButton = kit.button({
     label: t('dialog.apply'),
-    className: 'combination-apply is-primary',
+    className: 'combination-apply',
     size: 'sm',
     variant: 'secondary',
     onClick: () => {
@@ -496,7 +497,9 @@ export function openCombinationDialog(api, options = {}) {
       className: 'combination-list-new',
       size: 'sm',
       variant: 'secondary',
-      onClick: () => startNewCombination(),
+      onClick: () => {
+        void startNewCombination()
+      },
     })
     header.append(newButton.element)
     listHost.append(header)
@@ -529,8 +532,14 @@ export function openCombinationDialog(api, options = {}) {
     }
   }
 
-  /** 新建：清空草稿，但不关窗。 */
-  function startNewCombination() {
+  /** 新建：清空草稿，但不关窗（有未保存修改先确认）。 */
+  async function startNewCombination() {
+    if (dirty) {
+      const confirm = resolveConfirm(api, options.confirm)
+      if (confirm !== undefined && (await confirm(t('workbench.combination.dialog.discard'))) !== true) {
+        return
+      }
+    }
     editingName = undefined
     draft = blankCombinationDraft()
     dirty = false
@@ -550,7 +559,9 @@ export function openCombinationDialog(api, options = {}) {
     if (combination === undefined) return
     if (dirty) {
       const confirm = resolveConfirm(api, options.confirm)
-      if ((await confirm(t('workbench.combination.dialog.discard'))) !== true) return
+      if (confirm !== undefined && (await confirm(t('workbench.combination.dialog.discard'))) !== true) {
+        return
+      }
     }
     editingName = name
     draft = draftFromCombination(combination)
@@ -588,10 +599,13 @@ export function openCombinationDialog(api, options = {}) {
     for (let index = 0; index < draft.factors.length; index += 1) {
       const row = draft.factors[index] ?? { caseName: '', factor: '1' }
       const rowNode = kit.element('div', `combination-factor-row combination-factor-row-${index}`)
-      const choices = known.map((loadCase) => ({
-        value: loadCase.name,
-        label: `${loadCase.name}（${CASE_TYPE_LABELS[loadCase.type] ?? loadCase.type}）`,
-      }))
+      const choices = [
+        { value: '', label: '请选择…' },
+        ...known.map((loadCase) => ({
+          value: loadCase.name,
+          label: `${loadCase.name}（${CASE_TYPE_LABELS[loadCase.type] ?? loadCase.type}）`,
+        })),
+      ]
       if (row.caseName !== '' && !choices.some((choice) => choice.value === row.caseName)) {
         choices.unshift({
           value: row.caseName,
@@ -687,6 +701,7 @@ export function openCombinationDialog(api, options = {}) {
     if (editingName === undefined || saving) return
     const confirm = resolveConfirm(api, options.confirm)
     if (
+      confirm !== undefined &&
       (await confirm(
         t('workbench.combination.dialog.delete-confirm', { name: editingName }),
         {

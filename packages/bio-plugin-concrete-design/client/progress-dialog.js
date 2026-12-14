@@ -52,20 +52,20 @@ export function createRunProgressDialog(api, options = {}) {
     elapsed.textContent = `已用时间 ${((Date.now() - started) / 1000).toFixed(1)} s`
   }, 200)
   if (typeof timer.unref === 'function') timer.unref()
-  const dialog = openDialog(api, {
-    id: `bio-concrete.run-progress.${started}`,
-    title: '运行验算',
-    content,
-    size: 'standard',
-    modal: true,
-  })
-
   const clear = () => {
     if (closed) return false
     closed = true
     clearInterval(timer)
     return true
   }
+  const dialog = openDialog(api, {
+    id: `bio-concrete.run-progress.${started}`,
+    title: '运行验算',
+    content,
+    size: 'standard',
+    modal: true,
+    onClose: clear,
+  })
   const close = () => {
     clear()
     try {

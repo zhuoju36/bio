@@ -234,11 +234,13 @@ test('事件：钢验算 / 求解 / 换工况 / 换文档都会触发重拉，�
     targetWindow: target,
   })
   assert.deepEqual(target.names.sort(), [
+    'bio:document-opened',
     'bio:document-replaced',
     'bio:steel-changed',
     'bio:struct-results-cleared',
     'bio:struct-set-case',
     'bio:struct-solved',
+    'bio:struct-workbench-opened',
   ])
   await handle.refresh()
   assert.equal(calls, 1)

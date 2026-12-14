@@ -111,8 +111,11 @@ export default {
       events: [
         'bio:concrete-changed',
         'bio:struct-solved',
+        'bio:struct-set-case',
         'bio:struct-results-cleared',
         'bio:document-replaced',
+        'bio:document-opened',
+        'bio:struct-workbench-opened',
       ],
       onChange: () => api.shell?.ribbon?.refresh?.(),
     })

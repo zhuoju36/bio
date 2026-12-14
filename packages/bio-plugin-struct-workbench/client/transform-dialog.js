@@ -590,9 +590,9 @@ export function openTransformDialog(api, options = {}) {
   root.append(impact, warningsLine, errorLine)
   handle.body.append(root)
 
-  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
+  // P155：焦点给第一个数值输入框（不是切换 Tab 或标题栏 ✕）。几何/生成类多字段表单
   // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
-  handle.focusInitial?.()
+  deltaInputs[0].focus?.()
 
   /* ── footer ─────────────────────────────────────────────────── */
   const footer = doc.createElement('div')

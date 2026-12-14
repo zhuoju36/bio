@@ -2522,10 +2522,13 @@ export function openCaseDialog(api, options = {}) {
     for (let index = 0; index < draft.loads.length; index += 1) {
       const row = draft.loads[index] ?? { pattern: '', factor: '1' }
       const rowNode = kit.element('div', `bio-form-row case-load-row case-load-row-${index}`)
-      const choices = patternNames.map((patternName) => ({
-        value: patternName,
-        label: patternName,
-      }))
+      const choices = [
+        { value: '', label: '请选择…' },
+        ...patternNames.map((patternName) => ({
+          value: patternName,
+          label: patternName,
+        })),
+      ]
       // 悬空引用（文档里已没有该样式）必须仍然显示，否则用户会以为它是空白行。
       if (row.pattern !== '' && !patternNames.includes(row.pattern)) {
         choices.unshift({
@@ -3556,7 +3559,10 @@ export function openCaseDialog(api, options = {}) {
       const loadRow = kit.element('div', `case-stage-load case-stage-load-${index}-${loadIndex}`)
       const patternSelect = doc.createElement('select')
       patternSelect.className = `case-stage-load-pattern case-stage-load-pattern-${index}-${loadIndex}`
-      const choices = patternNames.map((patternName) => ({ value: patternName, label: patternName }))
+      const choices = [
+        { value: '', label: '请选择…' },
+        ...patternNames.map((patternName) => ({ value: patternName, label: patternName })),
+      ]
       if (load.pattern !== '' && !patternNames.includes(load.pattern)) {
         choices.unshift({ value: load.pattern, label: `${load.pattern}${t('workbench.not-in-document')}` })
       }
@@ -3910,6 +3916,7 @@ export function openCaseDialog(api, options = {}) {
     applyButton.setDisabled(!enabled)
     okButton.setDisabled(!enabled)
     deleteButton.setDisabled(saving || editingName === undefined)
+    deleteButton.element.hidden = editingName === undefined
     applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     return errors
@@ -3947,6 +3954,7 @@ export function openCaseDialog(api, options = {}) {
     if (editingName === undefined || saving) return
     const confirm = resolveConfirm(api, options.confirm)
     if (
+      confirm !== undefined &&
       (await confirm(
         t('workbench.case.dialog.delete-confirm', { name: editingName }),
         {

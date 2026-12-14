@@ -223,8 +223,11 @@ export function createConcreteDcProvider({ api = concreteApi, targetWindow = glo
   const events = [
     'bio:concrete-changed',
     'bio:struct-solved',
+    'bio:struct-set-case',
     'bio:struct-results-cleared',
     'bio:document-replaced',
+    'bio:document-opened',
+    'bio:struct-workbench-opened',
   ]
   const onEvent = () => {
     void refresh()

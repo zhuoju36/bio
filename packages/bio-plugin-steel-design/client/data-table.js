@@ -66,7 +66,9 @@ export function createDataTable(api, options) {
               fallbackViewportHeight: options.fallbackViewportHeight ?? 320,
             }
           : {}),
-        ...(options.onRowClick === undefined ? {} : { onRowClick: options.onRowClick }),
+        ...(options.onRowClick === undefined
+          ? {}
+          : { onRowClick: options.onRowClick, onRowActivate: options.onRowClick }),
       },
       options.doc === undefined ? undefined : { doc: options.doc },
     )
@@ -114,7 +116,13 @@ export function createDataTable(api, options) {
       )
       if (options.onRowClick !== undefined) {
         tr.classList.add('is-clickable')
+        tr.tabIndex = 0
         tr.addEventListener('click', () => options.onRowClick(row, index))
+        tr.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          options.onRowClick(row, index)
+        })
       }
       if (options.rowKey !== undefined) tr.dataset.rowKey = options.rowKey(row, index)
       tbody.append(tr)

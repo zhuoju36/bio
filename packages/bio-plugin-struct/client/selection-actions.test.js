@@ -41,6 +41,7 @@ const empty = {
   refId: Number.NaN,
   memberIds: [],
   nodeIds: [],
+  axisIds: [],
   linkId: null,
 }
 
@@ -61,6 +62,7 @@ test('readSelection：从视口 store 形状读取（结点 id 就是 joint id�
       refId: 4,
       memberIds: [1],
       nodeIds: [4, 99],
+      axisIds: [],
       linkId: null,
     },
   )
@@ -166,4 +168,19 @@ test('shellCornersOf：只返选中面的合法角点（支座不是构件引用
     ),
     [[1, 2, 3]],
   )
+})
+
+test('axisIds：选中轴线给「删除轴线」菜单与删除操作', () => {
+  const summary = summarizeSelection(
+    readSelection({ selectedAxisIds: [10, 12, 10] }),
+    DOCUMENT,
+  )
+  assert.equal(summary.kind, 'axes')
+  assert.deepEqual(summary.axisIds, [10, 12])
+  assert.deepEqual(contextMenuFor(summary), [
+    { action: SELECTION_ACTIONS.deleteAxes, labelKey: 'struct.viewport.menu.delete-axis', enabled: true },
+  ])
+  assert.deepEqual(deleteOperationsFor(summary), [
+    { action: SELECTION_ACTIONS.deleteAxes, ids: [10, 12] },
+  ])
 })

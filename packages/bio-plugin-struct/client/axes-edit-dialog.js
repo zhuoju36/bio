@@ -1344,8 +1344,17 @@ export function openAxesEditDialog(api, options = {}) {
 
   /* ── 保存 ─────────────────────────────────────────────────── */
 
+  const isLocked = () =>
+    source.store !== null && typeof source.store === 'object' && source.store.locked === true
+
   const save = async () => {
     if (state.busy) return
+    if (isLocked()) {
+      const message = t('struct.viewport.locked') ?? '模型已锁定：请先解锁后再修改。'
+      setStatus(message, 'warn')
+      setError(message)
+      return
+    }
     const axis = currentAxis()
     if (axis === null) return
     const built = formToPatch(axis, readForm(axis))
@@ -1418,6 +1427,12 @@ export function openAxesEditDialog(api, options = {}) {
 
   const remove = async () => {
     if (state.busy) return
+    if (isLocked()) {
+      const message = t('struct.viewport.locked') ?? '模型已锁定：请先解锁后再修改。'
+      setStatus(message, 'warn')
+      setError(message)
+      return
+    }
     const axis = currentAxis()
     if (axis === null) return
     if (!(await confirmDelete(axis))) return
@@ -1565,7 +1580,10 @@ export function createAxesRibbonCommands(options = {}) {
   const drawing = () => {
     try {
       const state = typeof viewport?.drawState === 'function' ? viewport.drawState() : null
-      return state !== null && typeof state === 'object' && state.mode !== null
+      if (state !== null && typeof state === 'object' && state.mode !== null) return true
+      const axisState =
+        typeof viewport?.axisDrawState === 'function' ? viewport.axisDrawState() : null
+      return axisState !== null && typeof axisState === 'object' && axisState.active === true
     } catch {
       return false
     }

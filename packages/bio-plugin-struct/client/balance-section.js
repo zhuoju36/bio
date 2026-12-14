@@ -24,6 +24,13 @@
 import { balanceCheck } from './balance.js'
 import { isNegligible, zeroText } from './display-number.js'
 import { store } from './store.js'
+import {
+  forceUnit,
+  forceValue,
+  momentUnit,
+  momentValue,
+  subscribeUnitSystem,
+} from './units.js'
 
 const HEADING_STYLE =
   'margin:14px 0 6px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#7d8b9a'
@@ -63,12 +70,14 @@ function heading(doc) {
 // 残差显示成 0.000 N，而不是让用户以为结构有水平反力。阈值以 SI（N/N·m）计。
 function formatForce(value) {
   if (!Number.isFinite(value)) return '—'
-  return `${isNegligible(value) ? zeroText() : value.toFixed(3)} N`
+  const converted = forceValue(value)
+  return `${isNegligible(value) ? zeroText() : (converted ?? value).toFixed(3)} ${forceUnit()}`
 }
 
 function formatMoment(value) {
   if (!Number.isFinite(value)) return '—'
-  return `${isNegligible(value) ? zeroText() : value.toFixed(3)} N·m`
+  const converted = momentValue(value)
+  return `${isNegligible(value) ? zeroText() : (converted ?? value).toFixed(3)} ${momentUnit()}`
 }
 
 /** 渲染一次判定；`container` 里只留本次内容（重挂/重画都是整体替换）。 */
@@ -143,9 +152,11 @@ export const balanceContribution = {
     }
 
     const unsubscribe = store.subscribe(paint)
+    const unsubscribeUnits = subscribeUnitSystem(paint)
     paint()
     return () => {
       unsubscribe()
+      unsubscribeUnits()
       pad.remove()
     }
   },
