@@ -1,6 +1,6 @@
 夹具：允许根 /tmp/file-io-m2-fixtures（输出子目录 /tmp/file-io-m2-fixtures/out / /tmp/file-io-m2-fixtures/dxf-out）
-夹具：项目文件 /tmp/file-io-m2-fixtures/portal-frame.bio.json（门式刚架，guid=3c1hkrqGLCgQdtZDm3rCYR）
-[A] 演示服务 PID=2017677（端口 5948，profile=struct，roots=/tmp/file-io-m2-fixtures）
+夹具：项目文件 /tmp/file-io-m2-fixtures/portal-frame.bio.json（门式刚架，guid=04pezmufD1Uu6oGfN7BFGm）
+[A] 演示服务 PID=2028139（端口 5948，profile=struct，roots=/tmp/file-io-m2-fixtures）
 [A] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=1 个，serverFiles=false，单文件上限 200 MB
 [A] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5948
 [A] 演示服务已启动：http://127.0.0.1:5948/
@@ -8,17 +8,17 @@ PASS A1 GET /api/file-io 200 + localFiles=true（配了 roots）：["/tmp/file-i
 PASS A2 页面外壳 + 功能区装配（struct）
 PASS A3 按本机路径打开项目 200：{"ok":true,"issues":[],"analysisBlocked":false}
 PASS A4 /api/struct/state.documentIdentity = {kind:file, path=realpath, name}：{"kind":"file","path":"/tmp/file-io-m2-fixtures/portal-frame.bio.json","name":"portal-frame.bio.json","workspaceId":"portal-frame"}
-PASS A5 打开后文档 guid 仍是文件里的 guid：3c1hkrqGLCgQdtZDm3rCYR
+PASS A5 打开后文档 guid 仍是文件里的 guid：04pezmufD1Uu6oGfN7BFGm
 PASS A6 追加一条轴线 200：{"ok":true,"createdIds":[1],"axes":[{"id":1,"name":"M2-A1","curve":{"kind":"line","start":[0,0,0],"end":[9,0,0]}}],"nextAxisId":2,"issues":[]}
 PASS A7 轴线清单含 1 条：1
 PASS A8 编辑后页脚显示「● 未保存」
 PASS A9 浏览器保存 → 200 + savedPath = 原文件：{"ok":true,"saved":true,"savedPath":"/tmp/file-io-m2-fixtures/portal-frame.bio.json","bytes":3965,"identity":{"kind":"file","path":"/tmp/file-io-m2-fixtures/portal-frame.bio.json","name":"portal-frame.bio.json","workspaceId":"portal-frame"}
 PASS A10 原文件被更新（重新读取含该轴线）：[{"id":1,"name":"M2-A1","curve":{"kind":"line","start":[0,0,0],"end":[9,0,0]}}]
-PASS A11 保存写回不换 guid：3c1hkrqGLCgQdtZDm3rCYR
+PASS A11 保存写回不换 guid：04pezmufD1Uu6oGfN7BFGm
 PASS A12 保存成功后页脚「● 未保存」清除
 PASS A13 保存后身份仍是 file（原路径）：{"kind":"file","path":"/tmp/file-io-m2-fixtures/portal-frame.bio.json","name":"portal-frame.bio.json","workspaceId":"portal-frame"}
-PASS A14 save-as 到新路径 200 + savedPath + 新 guid：{"ok":true,"savedPath":"/tmp/file-io-m2-fixtures/out/portal-frame-copy.bio.json","bytes":3965,"filename":"门式刚架.bio.json","newGuid":"1lxBGRJA54EuI2lgtbMVNn","identity":{"kind":"file","path":"/tmp/file-io-m2-fixtures/out/portal-frame-copy.bio
-PASS A15 新文件存在且 guid = 响应里的 newGuid：1lxBGRJA54EuI2lgtbMVNn
+PASS A14 save-as 到新路径 200 + savedPath + 新 guid：{"ok":true,"savedPath":"/tmp/file-io-m2-fixtures/out/portal-frame-copy.bio.json","bytes":3965,"filename":"门式刚架.bio.json","newGuid":"0CL$XOp1n4M9pXTfsRDiOl","identity":{"kind":"file","path":"/tmp/file-io-m2-fixtures/out/portal-frame-copy.bio
+PASS A15 新文件存在且 guid = 响应里的 newGuid：0CL$XOp1n4M9pXTfsRDiOl
 PASS A16 另存为不改原文件（逐字节一致）：3965 B
 PASS A17 另存为成功后身份切到新路径：{"kind":"file","path":"/tmp/file-io-m2-fixtures/out/portal-frame-copy.bio.json","name":"portal-frame-copy.bio.json","workspaceId":"portal-frame"}
 PASS A18 overwrite:false 撞已存在 → 400 file-sink-invalid 且文件不动：{"error":{"code":"file-sink-invalid","message":"写入目标 /tmp/file-io-m2-fixtures/out/portal-frame-copy.bio.json 已存在；显式 overwrite:false 时拒绝覆盖。","field":"sink"}}
@@ -30,27 +30,27 @@ PASS A23 workspace 身份无 sink 保存 → 走 saveWorkspaceDocument（project
 截图：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/file-io-m2.png
 PASS A24 0 pageerror（struct）
 PASS A25 0 非预期 console error（struct）
-[B] 演示服务 PID=2017821（端口 5948，profile=cad-only，roots=/tmp/file-io-m2-fixtures）
+[B] 演示服务 PID=2028317（端口 5948，profile=cad-only，roots=/tmp/file-io-m2-fixtures）
 [B] SERVER [bio-demo] 文件 IO：upload=on，localFiles=true，roots=1 个，serverFiles=false，单文件上限 200 MB
 [B] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5948
 [B] 演示服务已启动（cad-only）：http://127.0.0.1:5948/
 PASS B1 2D /api/draft/save 下载 200 + 非空字节：49297 B
 PASS B2 下载态 DXF 文件头 0\nSECTION（规范化 CRLF / 行首缩进后）："  0\r\nSECTION\r\n  2\r\nHEADE"
-PASS B3 2D save-as {sink:path} 200 + savedPath：{"name":"draft-save-as.dxf","bytes":49297,"elapsedMs":4,"dimStyleCurrent":"Standard","textStyleCurrent":"Standard","dimStyleCount":1,"textStyleCount":1,"ok":true,"filename":"draft-save-as.dxf","savedPath":"/tmp/file-io-m2-fixtures/dxf-out/d
+PASS B3 2D save-as {sink:path} 200 + savedPath：{"name":"draft-save-as.dxf","bytes":49297,"elapsedMs":6,"dimStyleCurrent":"Standard","textStyleCurrent":"Standard","dimStyleCount":1,"textStyleCount":1,"ok":true,"filename":"draft-save-as.dxf","savedPath":"/tmp/file-io-m2-fixtures/dxf-out/d
 PASS B4 2D 写盘字节与下载字节逐字节一致：49297 B
 PASS B5 写盘 DXF 文件头 0\nSECTION（规范化后）
 PASS B6 2D 越界路径 → 403 file-path-outside-roots：{"ok":false,"error":{"code":"file-path-outside-roots","message":"写入目标的目录 /etc 不在允许根内（/tmp/file-io-m2-fixtures）。","field":"sink"}}
 PASS B7 2D 视口就绪（浏览器）
-PASS B8 浏览器「另存为」→ 保存到本机路径 200 + savedPath：{"name":"draft-ui-save-as.dxf","bytes":58739,"elapsedMs":4,"dimStyleCurrent":"Standard","textStyleCurrent":"Standard","dimStyleCount":1,"textStyleCount":1,"ok":true,"filename":"draft-ui-save-as.dxf","savedPath":"/tmp/file-io-m2-fixtures/dxf
+PASS B8 浏览器「另存为」→ 保存到本机路径 200 + savedPath：{"name":"draft-ui-save-as.dxf","bytes":58739,"elapsedMs":5,"dimStyleCurrent":"Standard","textStyleCurrent":"Standard","dimStyleCount":1,"textStyleCount":1,"ok":true,"filename":"draft-ui-save-as.dxf","savedPath":"/tmp/file-io-m2-fixtures/dxf
 PASS B9 浏览器写出的 DXF 文件头 0\nSECTION（规范化后）：58739 B
 PASS B10 另存为后当前文件 = 目标文件名、dirty=false：{"fileName":"draft-ui-save-as.dxf","dirty":false}
 PASS B11 编辑一条线后 dirty=true（画布「● 未保存」）
-PASS B12 2D 保存写回原路径（/api/draft/save + sink）200：{"bytes":58872,"elapsedMs":8,"dimStyleCurrent":"Standard","textStyleCurrent":"Standard","dimStyleCount":1,"textStyleCount":1,"ok":true,"filename":"drawing.dxf","savedPath":"/tmp/file-io-m2-fixtures/dxf-out/draft-ui-save-as.dxf","overwrote":
+PASS B12 2D 保存写回原路径（/api/draft/save + sink）200：{"bytes":58872,"elapsedMs":3,"dimStyleCurrent":"Standard","textStyleCurrent":"Standard","dimStyleCount":1,"textStyleCount":1,"ok":true,"filename":"drawing.dxf","savedPath":"/tmp/file-io-m2-fixtures/dxf-out/draft-ui-save-as.dxf","overwrote":
 PASS B13 保存后文件被更新（含新图元）：58739 B → 58872 B
 PASS B14 2D 保存成功后 dirty 清除
 PASS B15 0 pageerror（cad-only）
 PASS B16 0 非预期 console error（cad-only）
-[C] 演示服务 PID=2017959（端口 5948，profile=struct，无 roots）
+[C] 演示服务 PID=2028456（端口 5948，profile=struct，无 roots）
 [C] SERVER [bio-demo] 文件 IO：upload=on，localFiles=false，roots=0 个，serverFiles=false，单文件上限 200 MB
 [C] SERVER BiO 最小 UI 已启动: http://127.0.0.1:5948
 [C] 演示服务已启动（无 roots）：http://127.0.0.1:5948/
