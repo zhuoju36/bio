@@ -16,7 +16,22 @@ test('默认参数启动三维建模套件 modeling 与端口 5199', () => {
   assert.equal(res.args.profile, 'modeling')
   assert.equal(res.args.port, DEFAULT_CLI_PORT)
   assert.equal(res.args.openBrowser, true)
+  assert.equal(res.args.autoInstall, true)
   assert.equal(res.args.dataDir, undefined)
+})
+
+test('--no-auto-install 与 BIO_NO_AUTO_INSTALL 禁用首次自动安装', () => {
+  const fromFlag = parseCliArgs(['--no-auto-install'], {})
+  assert.equal(fromFlag.ok, true)
+  if (fromFlag.ok) assert.equal(fromFlag.args.autoInstall, false)
+
+  const fromEnv = parseCliArgs([], { BIO_NO_AUTO_INSTALL: '1' })
+  assert.equal(fromEnv.ok, true)
+  if (fromEnv.ok) assert.equal(fromEnv.args.autoInstall, false)
+
+  const override = parseCliArgs(['--auto-install'], { BIO_NO_AUTO_INSTALL: '1' })
+  assert.equal(override.ok, true)
+  if (override.ok) assert.equal(override.args.autoInstall, true)
 })
 
 test('支持环境变量与 CLI 参数覆盖，且 CLI 参数优先级高于环境变量', () => {
@@ -47,4 +62,5 @@ test('帮助文本包含默认套件 modeling', () => {
   const help = formatHelpText('0.1.0')
   assert.match(help, /modeling/)
   assert.match(help, /--no-open/)
+  assert.match(help, /--no-auto-install/)
 })

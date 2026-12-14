@@ -49,7 +49,7 @@ import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
 import { UserPluginManagerController } from './src/user-plugin-controller.ts'
-import { PluginCatalogClient } from './src/plugin-catalog.ts'
+import { PluginCatalogClient, SuiteCatalogClient } from './src/plugin-catalog.ts'
 import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
@@ -229,6 +229,7 @@ import {
   userPluginIdsInProfile,
 } from './src/user-plugins.ts'
 import {
+  filterRunnableBuiltInProfiles,
   loadInstalledSuites,
   mergeProfilesWithInstalledSuites,
 } from './src/user-suites.ts'
@@ -972,7 +973,8 @@ const BIO_SERVER_VERSION = (() => {
   }
 })()
 
-const BUILTIN_PROFILE_IDS = new Set(PROFILES.map((candidate) => candidate.id))
+const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(PROFILES, [HERE])
+const BUILTIN_PROFILE_IDS = new Set(runnableBuiltInProfiles.map((candidate) => candidate.id))
 let installedSuiteState = loadInstalledSuites({
   extraPluginRoots: [HERE],
   builtInProfileIds: BUILTIN_PROFILE_IDS,
@@ -989,7 +991,7 @@ function refreshInstalledSuiteState(): void {
   })
 }
 const allProfiles = (): readonly BioProfile[] =>
-  mergeProfilesWithInstalledSuites(PROFILES, installedSuiteState.profiles)
+  mergeProfilesWithInstalledSuites(runnableBuiltInProfiles, installedSuiteState.profiles)
 if (installedSuiteState.suites.length > 0 || installedSuiteState.errors.length > 0) {
   console.log(
     `[bio-demo] 外部套件扫描（${installedSuiteState.suitesDir}）：发现 ${installedSuiteState.suites.length} 个` +
@@ -2886,6 +2888,12 @@ const pluginCatalogClient = new PluginCatalogClient({
     : {}),
 })
 
+const suiteCatalogClient = new SuiteCatalogClient({
+  ...(process.env['BIO_SUITE_CATALOG_URL']?.trim()
+    ? { defaultUrl: process.env['BIO_SUITE_CATALOG_URL'].trim() }
+    : {}),
+})
+
 async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
@@ -3565,6 +3573,7 @@ async function handleRequest(
           name: p.name,
           description: p.description,
           source: 'built-in' as const,
+          installed: BUILTIN_PROFILE_IDS.has(p.id),
         })),
         installedSuites: installedSuiteState.suites.map((suite) => ({
           id: suite.bundle.id,
@@ -3580,6 +3589,65 @@ async function handleRequest(
         availableProfiles: switchController.availableProfiles(),
         errors: installedSuiteState.errors,
         warnings: installedSuiteState.warnings,
+      })
+      return
+    }
+
+    if (url.pathname === '/api/suites/catalog') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/suites/catalog 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const catalogUrl = url.searchParams.get('url') ?? undefined
+      const forceRefresh = url.searchParams.get('refresh') === '1'
+      const catalog = await suiteCatalogClient.fetchCatalog({
+        ...(catalogUrl !== undefined && catalogUrl.trim() !== '' ? { url: catalogUrl } : {}),
+        forceRefresh,
+      })
+      refreshInstalledSuiteState()
+      const activeProfileId = switchController.active?.active.profile.id
+      const installedById = new Map<
+        string,
+        {
+          readonly source: 'builtin' | 'user-package' | 'user-dropin'
+          readonly version?: string
+          readonly packageName?: string
+        }
+      >()
+      for (const builtIn of runnableBuiltInProfiles) {
+        installedById.set(builtIn.id, { source: 'builtin' })
+      }
+      for (const suite of installedSuiteState.suites) {
+        installedById.set(suite.bundle.id, {
+          source: suite.source,
+          ...(suite.version !== undefined ? { version: suite.version } : {}),
+          ...(suite.packageName !== undefined ? { packageName: suite.packageName } : {}),
+        })
+      }
+
+      json(response, 200, {
+        ...catalog,
+        suites: catalog.suites.map((entry) => {
+          const match = installedById.get(entry.id)
+          return {
+            ...entry,
+            installed: match !== undefined,
+            active: activeProfileId === entry.id,
+            ...(match !== undefined
+              ? {
+                  installedSource: match.source,
+                  ...(match.version !== undefined ? { installedVersion: match.version } : {}),
+                  ...(match.packageName !== undefined ? { installedPackageName: match.packageName } : {}),
+                }
+              : {}),
+          }
+        }),
       })
       return
     }
@@ -9764,6 +9832,7 @@ const server = createServer(async (request, response) => {
     pathname !== '/api/plugins/install' &&
     pathname !== '/api/plugins/update' &&
     pathname !== '/api/plugins/remove' &&
+    pathname !== '/api/suites/catalog' &&
     pathname !== '/api/suites/check-updates' &&
     pathname !== '/api/suites/install' &&
     pathname !== '/api/suites/update' &&

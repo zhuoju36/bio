@@ -18,6 +18,7 @@ export interface ParsedCliArgs {
   readonly port: number
   readonly dataDir: string | undefined
   readonly openBrowser: boolean
+  readonly autoInstall: boolean
   readonly showHelp: boolean
   readonly showVersion: boolean
 }
@@ -45,6 +46,9 @@ export function parseCliArgs(
   let port = env['PORT']?.trim() ? Number(env['PORT']) : DEFAULT_CLI_PORT
   let dataDir = env['DATA_DIR']?.trim() || undefined
   let openBrowser = true
+  let autoInstall =
+    env['BIO_NO_AUTO_INSTALL'] !== '1' &&
+    env['BIO_NO_AUTO_INSTALL']?.toLowerCase() !== 'true'
   let showHelp = false
   let showVersion = false
 
@@ -66,6 +70,14 @@ export function parseCliArgs(
     }
     if (token === '--open') {
       openBrowser = true
+      continue
+    }
+    if (token === '--no-auto-install') {
+      autoInstall = false
+      continue
+    }
+    if (token === '--auto-install') {
+      autoInstall = true
       continue
     }
     if (token === '--profile' || token === '-p') {
@@ -130,6 +142,7 @@ export function parseCliArgs(
       port,
       dataDir,
       openBrowser,
+      autoInstall,
       showHelp,
       showVersion,
     },
@@ -150,6 +163,7 @@ export function formatHelpText(version: string): string {
     `      --port <number>  本地监听端口（默认：${DEFAULT_CLI_PORT}）`,
     '      --data-dir <dir> 数据与设置存储目录（默认：用户配置目录）',
     '      --no-open        启动后不自动打开浏览器',
+    '      --no-auto-install  本地缺少对应专业套件时不自动安装（可用 BIO_NO_AUTO_INSTALL=1）',
     '  -v, --version        显示版本号',
     '  -h, --help           显示帮助信息',
     '',

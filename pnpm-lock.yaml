@@ -83,60 +83,15 @@ importers:
       '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai
-      '@building-in-one/bio-plugin-arch-mass':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-arch-mass
-      '@building-in-one/bio-plugin-bim':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-bim
-      '@building-in-one/bio-plugin-cad':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-cad
-      '@building-in-one/bio-plugin-cad3d':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-cad3d
-      '@building-in-one/bio-plugin-command':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-command
-      '@building-in-one/bio-plugin-concrete-design':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-concrete-design
-      '@building-in-one/bio-plugin-files':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-files
-      '@building-in-one/bio-plugin-ifc':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-ifc
-      '@building-in-one/bio-plugin-metrics':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-metrics
       '@building-in-one/bio-plugin-python-sandbox':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-python-sandbox
-      '@building-in-one/bio-plugin-site':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-site
-      '@building-in-one/bio-plugin-steel-design':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-steel-design
-      '@building-in-one/bio-plugin-struct':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-struct
       '@building-in-one/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-multistory
-      '@building-in-one/bio-plugin-struct-tools':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-struct-tools
       '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench
-      '@building-in-one/bio-plugin-sunlight':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-sunlight
-      '@building-in-one/bio-plugin-viewport':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-viewport
       '@building-in-one/bio-sdf':
         specifier: workspace:*
         version: link:../../packages/bio-sdf
@@ -177,6 +132,51 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
     devDependencies:
+      '@building-in-one/bio-plugin-arch-mass':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-arch-mass
+      '@building-in-one/bio-plugin-bim':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-bim
+      '@building-in-one/bio-plugin-cad':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-cad
+      '@building-in-one/bio-plugin-cad3d':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-cad3d
+      '@building-in-one/bio-plugin-command':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-command
+      '@building-in-one/bio-plugin-concrete-design':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-concrete-design
+      '@building-in-one/bio-plugin-files':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-files
+      '@building-in-one/bio-plugin-ifc':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-ifc
+      '@building-in-one/bio-plugin-metrics':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-metrics
+      '@building-in-one/bio-plugin-site':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-site
+      '@building-in-one/bio-plugin-steel-design':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-steel-design
+      '@building-in-one/bio-plugin-struct':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct
+      '@building-in-one/bio-plugin-struct-tools':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct-tools
+      '@building-in-one/bio-plugin-sunlight':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-sunlight
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-viewport
       '@building-in-one/bio-suite-arch-scheme':
         specifier: workspace:*
         version: link:../../packages/bio-suite-arch-scheme

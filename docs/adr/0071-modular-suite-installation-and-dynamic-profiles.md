@@ -1,6 +1,6 @@
 # ADR-0071：底座与专业套件按需拆分安装及动态 Profile 注册
 
-- **状态**：实施中（M1 动态套件发现与注册落地，M2–M4 分期推进）
+- **状态**：已接受（M1–M4 已落地）
 - **日期**：2026-12-14
 - **影响**：`@building-in-one/bio-host`、`@building-in-one/bio-bundle`、`@building-in-one/bio-updater`、`@building-in-one/bio-cli`、`@building-in-one/bio-server`、`docs/legal/publish-intent.json`
 

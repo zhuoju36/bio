@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { parseSuiteArgs, runSuiteCommand } from './suite-commands.ts'
+import { ensureSuiteForProfile, parseSuiteArgs, runSuiteCommand } from './suite-commands.ts'
 
 test('parseSuiteArgs: parses --suites-dir and suite subcommands', () => {
   const help = parseSuiteArgs([])
@@ -85,4 +85,72 @@ test('runSuiteCommand: install local drop-in suite, list, and remove', async () 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('ensureSuiteForProfile: skips download when built-in available or suite already installed, auto-installs missing official suite', async () => {
+  let installCalls = 0
+  const builtin = await ensureSuiteForProfile({
+    profile: 'modeling',
+    serverRoot: '/tmp/server',
+    suitesDir: '/tmp/suites',
+    canResolveFromServer: () => true,
+    scanSuites: () => ({ pluginsDir: '/tmp/suites', exists: false, plugins: [], errors: [] }),
+    installPackage: async () => {
+      installCalls += 1
+      throw new Error('should not install')
+    },
+  })
+  assert.equal(builtin.ok, true)
+  if (builtin.ok) assert.equal(builtin.status, 'builtin-available')
+  assert.equal(installCalls, 0)
+
+  const disabled = await ensureSuiteForProfile({
+    profile: 'struct',
+    serverRoot: '/tmp/server',
+    suitesDir: '/tmp/suites',
+    autoInstall: false,
+    canResolveFromServer: () => false,
+    scanSuites: () => ({ pluginsDir: '/tmp/suites', exists: false, plugins: [], errors: [] }),
+  })
+  assert.equal(disabled.ok, false)
+  if (!disabled.ok) assert.equal(disabled.status, 'install-disabled')
+
+  let capturedTarget = ''
+  const logs: string[] = []
+  const installed = await ensureSuiteForProfile({
+    profile: 'struct',
+    serverRoot: '/tmp/server',
+    suitesDir: '/tmp/suites',
+    canResolveFromServer: () => false,
+    scanSuites: () => ({ pluginsDir: '/tmp/suites', exists: false, plugins: [], errors: [] }),
+    installPackage: async (target, opts) => {
+      capturedTarget = target
+      opts.onProgress?.('install', `Installing ${target}`)
+      return {
+        ok: true,
+        action: 'install',
+        pluginsDir: opts.pluginsDir,
+        message: '安装成功',
+        warnings: [],
+      }
+    },
+    out: (line) => logs.push(line),
+  })
+  assert.equal(installed.ok, true)
+  if (installed.ok) {
+    assert.equal(installed.status, 'auto-installed')
+    assert.equal(installed.packageName, '@building-in-one/bio-suite-struct')
+  }
+  assert.equal(capturedTarget, '@building-in-one/bio-suite-struct')
+  assert.ok(logs.some((line) => line.includes('@building-in-one/bio-suite-struct')))
+
+  const unknown = await ensureSuiteForProfile({
+    profile: 'nonexistent-suite',
+    serverRoot: '/tmp/server',
+    suitesDir: '/tmp/suites',
+    canResolveFromServer: () => false,
+    scanSuites: () => ({ pluginsDir: '/tmp/suites', exists: false, plugins: [], errors: [] }),
+  })
+  assert.equal(unknown.ok, false)
+  if (!unknown.ok) assert.equal(unknown.status, 'unknown-profile')
 })

@@ -6,6 +6,7 @@ import type { BioProfile } from '@building-in-one/bio-core'
 import {
   composeInstalledSuiteProfiles,
   resolveDefaultSuitesDir,
+  resolvePluginEntry,
   scanSuiteBundles,
   type ComposedSuiteEntry,
   type DiscoveredSuiteBundle,
@@ -61,6 +62,25 @@ export function loadInstalledSuites(options: {
     errors: scan.errors,
     warnings,
   }
+}
+
+export function filterRunnableBuiltInProfiles(
+  builtInProfiles: readonly BioProfile[],
+  pluginRoots: readonly string[],
+): readonly BioProfile[] {
+  if (pluginRoots.length === 0) return []
+  return builtInProfiles.filter((profile) => {
+    for (const layer of profile.layers) {
+      for (const manifest of layer.manifests) {
+        try {
+          resolvePluginEntry(manifest.entry, pluginRoots)
+        } catch {
+          return false
+        }
+      }
+    }
+    return true
+  })
 }
 
 export function mergeProfilesWithInstalledSuites(
