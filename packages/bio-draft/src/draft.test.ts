@@ -148,6 +148,82 @@ test('契约：没有坐标的新 kind 按 points3d / loops 的 xy 参与包围�
   assert.equal(near[0]!.kind, 'hatch')
 })
 
+test('契约：ellipse / spline 进入契约（P326），字段 snake→camel 且畸形值降级', () => {
+  const json = JSON.stringify({
+    format: 'dxf',
+    layers: ['曲线'],
+    entities: [
+      {
+        kind: 'ellipse',
+        raw_type: 'ELLIPSE',
+        layer: '曲线',
+        points: [],
+        center: [10, 5, 2],
+        major_axis: [3, 0, 0],
+        ratio: 0.5,
+        start_param: 0,
+        end_param: Math.PI,
+        extrusion: [0, 0, 1],
+      },
+      {
+        kind: 'spline',
+        raw_type: 'SPLINE',
+        layer: '曲线',
+        points: [],
+        degree: 3,
+        control_points: [0, 0, 0, 1, 2, 0, 2, -1, 0, 3, 0, 0],
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        weights: [1, 1, 1, 1],
+        closed: false,
+        periodic: false,
+        planar: true,
+      },
+      {
+        kind: 'spline',
+        raw_type: 'SPLINE',
+        layer: '曲线',
+        points: [],
+        degree: 99,
+        control_points: [0, 0, 0, 1, 1],
+        knots: [1, 0],
+        weights: [0],
+        periodic: 'yes',
+      },
+    ],
+    bbox: null,
+    skipped: 0,
+  })
+  const document = createDocumentFromJson(json)
+  const [ellipse, spline, broken] = document.entities()
+
+  assert.equal(ellipse!.kind, 'ellipse')
+  assert.deepEqual(ellipse!.center, [10, 5, 2])
+  assert.deepEqual(ellipse!.majorAxis, [3, 0, 0])
+  assert.equal(ellipse!.ratio, 0.5)
+  assert.equal(ellipse!.startParam, 0)
+  assert.equal(ellipse!.endParam, Math.PI)
+  assert.deepEqual(ellipse!.extrusion, [0, 0, 1])
+
+  assert.equal(spline!.kind, 'spline')
+  assert.equal(spline!.degree, 3)
+  assert.deepEqual(spline!.controlPoints, [0, 0, 0, 1, 2, 0, 2, -1, 0, 3, 0, 0])
+  assert.deepEqual(spline!.knots, [0, 0, 0, 0, 1, 1, 1, 1])
+  assert.deepEqual(spline!.weights, [1, 1, 1, 1])
+  assert.equal(spline!.closed, false)
+  assert.equal(spline!.periodic, false)
+  assert.equal(spline!.planar, true)
+  assert.equal('extrusion' in spline!, false)
+
+  // 畸形第二样条：degree 越界、控制点不是 3 的倍数、节点下降、权重 0、
+  // periodic 不是布尔——丢字段不丢图元（消费方按缺字段跳过）。
+  assert.equal(broken!.kind, 'spline')
+  assert.equal('degree' in broken!, false)
+  assert.equal('controlPoints' in broken!, false)
+  assert.equal('knots' in broken!, false)
+  assert.equal('weights' in broken!, false)
+  assert.equal('periodic' in broken!, false)
+})
+
 test('契约：畸形图元降级而不是抛异常（缺字段 / null / NaN / 未知 kind）', () => {
   const json = JSON.stringify({
     format: 'dxf',

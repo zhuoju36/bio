@@ -37,14 +37,30 @@
  *
  * ## 契约边界（如实报告，不伪造）
  *
- * `DRAFT_ENTITY_KINDS` 没有 `ellipse` / `spline`：这类图元会被后端归到
- * `other`，本模块**跳过并写进 warnings / skipped**，不假装能转。可导入的
- * 只有五类几何：`line` / `circle` / `arc` / `polyline` / `polyline3d`；
- * `point` / `text` / `mtext` / `face3d` / `hatch` / `insert` / `dimension` /
- * `viewport` / `other` 一律跳过（原因稳定分类）。
+ * P326 起 `DRAFT_ENTITY_KINDS` 含 `ellipse` / `spline`，本模块把
+ * **DXF ELLIPSE → `{kind:'ellipse'}`、SPLINE → `{kind:'nurbs-curve'}`**；
+ * 可导入七类几何：`line` / `circle` / `arc` / `polyline` / `polyline3d` /
+ * `ellipse` / `spline`。`point` / `text` / `mtext` / `face3d` / `hatch` /
+ * `insert` / `dimension` / `viewport` / `other` 一律跳过（原因稳定分类）。
+ * 旧版 DRAFT 内核仍把 ELLIPSE / SPLINE 归 `other` 时，按
+ * `ellipse-spline-unsupported` 跳过并提示升级（不假装能转）。
  *
  * 多段线的 bulge（弧段）也不支持：`polyline` 契约是折线，含非零 bulge 的
  * 多段线整条跳过（离散成折线会**伪造**几何）。
+ *
+ * ## 椭圆 / 样条的映射口径
+ *
+ * - **ELLIPSE**：DXF 的中心 / 长轴向量 / ratio / 参数角是 WCS 语义，
+ *   直接映射到 bio-geo 的 `ellipse`（`xAxis` = 单位长轴、`majorRadius` =
+ *   长轴长、`minorRadius` = 长轴长 × ratio、起止角 = DXF 参数角——
+ *   两者是同一个参数方程 `center + a·cos(t)·u + b·sin(t)·v`）。
+ *   `extrusion` 非 +Z 时沿用 `ocs-unsupported` 跳过（第一版不做换基）。
+ * - **SPLINE**：控制点 / 节点 / 权值直接映射到 `nurbs-curve`；DXF 的扁平
+ *   节点向量在这里**合并成 `(knots, multiplicities)`**（bio-geo 的口径）。
+ *   周期样条若文件给的是 clamped 具象表示（AutoCAD / acadrust 写 DWG 周期
+ *   三次样条的口径），按 clamped 曲线导入并记一条 warning；真周期节点
+ *   按 `periodic:true` 导入。只有拟合点、没有控制点的样条无法直接表示成
+ *   NURBS，跳过并报告 `spline-fit-only-unsupported`（不拿拟合点猜控制网）。
  *
  * ## 整圆用「整圆弧」表示
  *
@@ -110,24 +126,28 @@ export const MAX_AXES_IMPORT_BYTES = 200 * 1024 * 1024
 /** 顶层图元数上限：200 万（超限 400；先挡在解析后、转换前）。 */
 export const MAX_AXES_IMPORT_ENTITIES = 2_000_000
 
-/** 可选择的图元类型（顺序即界面复选框顺序）。 */
+/** 可选择的图元类型（顺序即界面复选框顺序；P326 起七类）。 */
 export const AXES_IMPORT_SELECTABLE_KINDS = [
   'line',
   'circle',
   'arc',
   'polyline',
   'polyline3d',
+  'ellipse',
+  'spline',
 ] as const
 
 export type AxesImportSelectableKind = (typeof AXES_IMPORT_SELECTABLE_KINDS)[number]
 
-/** 按图层统计的图元类别：五类几何 + 其它。 */
+/** 按图层统计的图元类别：七类几何 + 其它。 */
 export const AXES_IMPORT_LAYER_KINDS = [
   'line',
   'circle',
   'arc',
   'polyline',
   'polyline3d',
+  'ellipse',
+  'spline',
   'other',
 ] as const
 
@@ -193,6 +213,7 @@ export type AxesImportSkipCode =
   | 'ellipse-spline-unsupported'
   | 'polyline-bulge-unsupported'
   | 'ocs-unsupported'
+  | 'spline-fit-only-unsupported'
   | 'curve-invalid'
 
 /** 一类跳过原因的分组（与 `dxf-import.ts` 的 skipped 同思路）。 */
@@ -561,7 +582,7 @@ async function parseDrawing(
 }
 
 function emptyLayerCounts(): Record<AxesImportLayerKind, number> {
-  return { line: 0, circle: 0, arc: 0, polyline: 0, polyline3d: 0, other: 0 }
+  return { line: 0, circle: 0, arc: 0, polyline: 0, polyline3d: 0, ellipse: 0, spline: 0, other: 0 }
 }
 
 function layerKindOf(entity: DraftEntity): AxesImportLayerKind {
@@ -588,8 +609,9 @@ function scanWarnings(document: DraftDocument, entities: readonly DraftEntity[])
     )
     if (ellipseOrSpline.length > 0) {
       warnings.push(
-        `${ellipseOrSpline.length} 个 ELLIPSE / SPLINE 图元：DRAFT_ENTITY_KINDS 没有 ` +
-          '`ellipse` / `spline`（契约未支持），导入时会跳过，不会伪造几何。',
+        `${ellipseOrSpline.length} 个 ELLIPSE / SPLINE 图元被当前解析器归为 other：` +
+          '可能用的是旧版 DRAFT 内核（P326 之前这两类不进契约）。升级 draft-rs wasm 后' +
+          '可导入；本次会跳过，不会伪造几何。',
       )
     }
     if (ellipseOrSpline.length !== other.length) {
@@ -609,7 +631,7 @@ function scanWarnings(document: DraftDocument, entities: readonly DraftEntity[])
     const kinds = [...new Set(notImportable.map((entity) => entity.kind))].sort()
     warnings.push(
       `${notImportable.length} 个 ${kinds.join('/')} 图元不会导入：轴线只收 ` +
-        `${AXES_IMPORT_SELECTABLE_KINDS.join('/')} 五种几何类型。`,
+        `${AXES_IMPORT_SELECTABLE_KINDS.join('/')} 七种几何类型。`,
     )
   }
 
@@ -767,7 +789,7 @@ export async function axesImportScanRequest(input: {
 interface NormalizedImportOptions {
   /** `null` = 全选（文档里的全部图层）。 */
   readonly layers: readonly string[] | null
-  /** `null` = 全选（五种可导入类型）。 */
+  /** `null` = 全选（七种可导入类型）。 */
   readonly kinds: readonly AxesImportSelectableKind[] | null
   /** `null` = 采用 `$INSUNITS` 建议（没有建议时 1）。 */
   readonly unitScale: number | null
@@ -951,14 +973,28 @@ interface CurveConversionFailure {
 }
 
 type CurveConversion =
-  | { readonly ok: true; readonly curve: GeoCurveShape }
+  | {
+      readonly ok: true
+      readonly curve: GeoCurveShape
+      /**
+       * 周期样条以 clamped 表示导入（文件节点是 clamped、标志却是 periodic）：
+       * 几何忠实，但没有保留"周期曲线"这个建模属性。调用方汇总成 warning。
+       */
+      readonly periodicClamped?: true
+    }
   | CurveConversionFailure
 
 const TWO_PI = Math.PI * 2
 
-/** OCS 法向只接受 +Z：其它平面要换基，超出本导入第一版的范围（如实跳过）。 */
+/**
+ * OCS 法向只接受 +Z：其它平面要换基，超出本导入第一版的范围（如实跳过）。
+ *
+ * `circle` / `arc` 的法向是 `normal`；`ellipse` 的 OCS 法向在 `extrusion`
+ * （P326 契约字段）。`spline` 的控制点是 WCS，倾斜平面也能直接表示，
+ * 因此不受这条限制。
+ */
 function ocsSupported(entity: DraftEntity): boolean {
-  const normal = entity.normal
+  const normal = entity.kind === 'ellipse' ? entity.extrusion : entity.normal
   if (normal === undefined) return true
   if (!Array.isArray(normal) || normal.length < 3) return false
   return (
@@ -993,6 +1029,57 @@ function zFrom3d(entity: DraftEntity, vertex: number, fallback: number): number 
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
+/** 运行时三向量：恰好 3 个有限数；否则 `undefined`。 */
+function vec3Of(value: readonly number[] | undefined): readonly [number, number, number] | undefined {
+  if (value === undefined || value.length !== 3) return undefined
+  const [x, y, z] = value
+  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) return undefined
+  return [x, y, z]
+}
+
+/**
+ * DXF 扁平节点向量 → bio-geo 的 `(knots, multiplicities)`。
+ *
+ * `knots` 是**去重后严格升序**的唯一节点；`multiplicities` 与它等长。节点必须
+ * 非降序（DXF 就是这么写的）；出现下降说明文件坏了，退回 `curve-invalid`
+ * 而不是替它排序（排序会改变曲线形状）。
+ */
+function compressKnots(
+  flat: readonly number[] | undefined,
+): { readonly ok: true; readonly knots: readonly number[]; readonly multiplicities: readonly number[] } | { readonly ok: false; readonly message: string } {
+  if (flat === undefined || flat.length < 2) {
+    return { ok: false, message: `SPLINE 的节点数 ${flat?.length ?? 0} 少于 2 个。` }
+  }
+  const knots: number[] = []
+  const multiplicities: number[] = []
+  for (let index = 0; index < flat.length; index += 1) {
+    const value = flat[index]
+    if (!isFiniteNumber(value)) {
+      return { ok: false, message: `SPLINE 的 knots[${index}] 不是有限数。` }
+    }
+    if (knots.length === 0) {
+      knots.push(value)
+      multiplicities.push(1)
+      continue
+    }
+    const lastIndex = knots.length - 1
+    const last = knots[lastIndex]!
+    if (value < last) {
+      return {
+        ok: false,
+        message: `SPLINE 的节点必须非降序：knots[${index}]=${value} 小于前一个 ${last}。`,
+      }
+    }
+    if (value === last) {
+      multiplicities[lastIndex] = (multiplicities[lastIndex] ?? 0) + 1
+    } else {
+      knots.push(value)
+      multiplicities.push(1)
+    }
+  }
+  return { ok: true, knots, multiplicities }
+}
+
 /**
  * 把一条图元转成 `GeoCurveShape`（**不校验**；校验在调用方统一走
  * `validateAxes`，与打开文档同一份判据）。
@@ -1003,8 +1090,8 @@ function convertEntity(entity: DraftEntity, transform: Transform): CurveConversi
       ok: false,
       code: 'ocs-unsupported',
       message:
-        `图元法向 ${JSON.stringify(entity.normal)} 不是 +Z：轴线导入第一版只支持 XY 平面内的` +
-        '圆 / 圆弧，倾斜平面会被跳过（不猜换基后的坐标）。',
+        `图元法向 ${JSON.stringify(entity.kind === 'ellipse' ? entity.extrusion : entity.normal)} 不是 +Z：` +
+        '轴线导入第一版只支持 XY 平面内的圆 / 圆弧 / 椭圆，倾斜平面会被跳过（不猜换基后的坐标）。',
     }
   }
   const elevation = typeof entity.elevation === 'number' && Number.isFinite(entity.elevation)
@@ -1138,6 +1225,211 @@ function convertEntity(entity: DraftEntity, transform: Transform): CurveConversi
         curve: { kind: 'polyline', vertices, closed: entity.closed === true },
       }
     }
+    case 'ellipse': {
+      const center = vec3Of(entity.center)
+      const majorAxis = vec3Of(entity.majorAxis)
+      const ratio = entity.ratio
+      const startParam = entity.startParam
+      const endParam = entity.endParam
+      if (center === undefined || majorAxis === undefined) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message: 'ELLIPSE 缺少合法的 center / majorAxis（各需 3 个有限数，WCS）。',
+        }
+      }
+      const majorLength = Math.hypot(majorAxis[0], majorAxis[1], majorAxis[2])
+      if (!(majorLength > 0) || !Number.isFinite(majorLength)) {
+        return { ok: false, code: 'curve-invalid', message: 'ELLIPSE 的长轴长度为 0（退化椭圆）。' }
+      }
+      if (!isFiniteNumber(ratio) || !(ratio > 0) || ratio > 1) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message: `ELLIPSE 的 ratio=${describeValue(ratio)} 不合法（要求 0 < ratio ≤ 1）。`,
+        }
+      }
+      if (!isFiniteNumber(startParam) || !isFiniteNumber(endParam)) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message: `ELLIPSE 的起止参数不合法（${describeValue(startParam)} / ${describeValue(endParam)}）。`,
+        }
+      }
+      // +Z OCS 平面里长轴必须落在 XY 平面内；有 z 分量说明 extrusion 与
+      // majorAxis 自相矛盾，按坏图元跳过（不投影、不猜）。
+      if (Math.abs(majorAxis[2]) > majorLength * 1e-9) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message:
+            `ELLIPSE 的长轴 ${JSON.stringify(majorAxis)} 不在 XY 平面内（extrusion=+Z）；` +
+            'P326 契约里两者必须一致，跳过而不是投影。',
+        }
+      }
+      const planarLength = Math.hypot(majorAxis[0], majorAxis[1])
+      if (!(planarLength > 0)) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message: 'ELLIPSE 的长轴在 XY 平面内没有分量（无法确定 xAxis）。',
+        }
+      }
+      const cos = Math.cos(transform.rotation)
+      const sin = Math.sin(transform.rotation)
+      // 绕 Z 旋转的单位长轴方向（bio-geo 的 ellipse.xAxis 是平面内单位向量）。
+      const xAxis: readonly [number, number, number] = [
+        (cos * majorAxis[0] - sin * majorAxis[1]) / planarLength,
+        (sin * majorAxis[0] + cos * majorAxis[1]) / planarLength,
+        0,
+      ]
+      const majorRadius = planarLength * transform.unitScale
+      const minorRadius = majorRadius * ratio
+      return {
+        ok: true,
+        curve: {
+          kind: 'ellipse',
+          center: pointOf(transform, center[0], center[1], center[2]),
+          normal: [0, 0, 1],
+          xAxis,
+          majorRadius,
+          minorRadius,
+          // DXF 的 start/end parameter 与 bio-geo 的参数角是同一个参数方程
+          // （center + a·cos(t)·u + b·sin(t)·v），直接转达。
+          startAngle: startParam,
+          endAngle: endParam,
+        },
+      }
+    }
+    case 'spline': {
+      const controlPoints = entity.controlPoints
+      if (
+        controlPoints === undefined ||
+        controlPoints.length < 6 ||
+        controlPoints.length % 3 !== 0
+      ) {
+        const hasFitPoints =
+          entity.fitPoints !== undefined &&
+          entity.fitPoints.length >= 6 &&
+          entity.fitPoints.length % 3 === 0
+        return hasFitPoints
+          ? {
+              ok: false,
+              code: 'spline-fit-only-unsupported',
+              message:
+                'SPLINE 只有拟合点（fit points），没有控制点：NURBS 需要控制网，' +
+                '本导入不拿拟合点猜控制点（不伪造几何），整条跳过。',
+            }
+          : {
+              ok: false,
+              code: 'curve-invalid',
+              message: `SPLINE 的 controlPoints 长度 ${controlPoints?.length ?? 0} 不能构成至少 2 个三维点。`,
+            }
+      }
+      const degree = entity.degree
+      if (
+        typeof degree !== 'number' ||
+        !Number.isInteger(degree) ||
+        degree < 1 ||
+        degree > 25
+      ) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message: `SPLINE 的 degree=${describeValue(degree)} 不合法（要求 1–25 的整数）。`,
+        }
+      }
+      const poles: (readonly [number, number, number])[] = []
+      for (let index = 0; index + 2 < controlPoints.length; index += 3) {
+        const x = controlPoints[index]
+        const y = controlPoints[index + 1]
+        const z = controlPoints[index + 2]
+        if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) {
+          return { ok: false, code: 'curve-invalid', message: 'SPLINE 的控制点含非有限坐标。' }
+        }
+        poles.push(pointOf(transform, x, y, z))
+      }
+      if (poles.length < degree + 1) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message: `SPLINE 只有 ${poles.length} 个控制点，少于 degree+1=${degree + 1}。`,
+        }
+      }
+      const compressed = compressKnots(entity.knots)
+      if (!compressed.ok) {
+        return { ok: false, code: 'curve-invalid', message: compressed.message }
+      }
+      const totalKnots = entity.knots?.length ?? 0
+      let periodic = false
+      let periodicClamped = false
+      if (entity.periodic === true) {
+        const first = compressed.multiplicities[0] as number
+        const last = compressed.multiplicities[compressed.multiplicities.length - 1] as number
+        if (first === last && first <= degree && totalKnots - first === poles.length) {
+          // 真周期节点：sum(mult) − mult[0] = poles。
+          periodic = true
+        } else if (totalKnots === poles.length + degree + 1) {
+          // clamped 具象表示 + periodic 标志（AutoCAD / acadrust 写 DWG 周期
+          // 三次样条的口径）：几何是完整的 clamped NURBS，只是没保留周期属性。
+          periodicClamped = true
+        } else {
+          return {
+            ok: false,
+            code: 'curve-invalid',
+            message:
+              `SPLINE 的周期节点口径不成立：knots=${totalKnots}、controlPoints=${poles.length}、` +
+              `degree=${degree}（周期要求 sum(mult)-mult[0]=poles，clamped 要求 knots=poles+degree+1）。`,
+          }
+        }
+      } else if (totalKnots !== poles.length + degree + 1) {
+        return {
+          ok: false,
+          code: 'curve-invalid',
+          message:
+            `SPLINE 的节点数 ${totalKnots} 与控制点数 / 次数不匹配：` +
+            `非周期 NURBS 要求 knots = controlPoints + degree + 1 = ${poles.length + degree + 1}。`,
+        }
+      }
+
+      let weights: readonly number[] | undefined
+      const rawWeights = entity.weights
+      if (rawWeights !== undefined) {
+        if (rawWeights.length !== poles.length) {
+          return {
+            ok: false,
+            code: 'curve-invalid',
+            message: `SPLINE 的 weights 长度 ${rawWeights.length} 与控制点数 ${poles.length} 不匹配。`,
+          }
+        }
+        if (!rawWeights.every((weight) => isFiniteNumber(weight) && weight > 0)) {
+          return {
+            ok: false,
+            code: 'curve-invalid',
+            message: 'SPLINE 的 weights 必须全部是 > 0 的有限数。',
+          }
+        }
+        // 全 1 = 非有理：契约里 weights 缺省即非有理，不把"全 1 的权"
+        // 当成有理曲线落盘（几何相同，语义更干净）。
+        if (!rawWeights.every((weight) => Math.abs(weight - 1) <= 1e-12)) {
+          weights = [...rawWeights]
+        }
+      }
+
+      return {
+        ok: true,
+        curve: {
+          kind: 'nurbs-curve',
+          degree,
+          controlPoints: poles,
+          knots: compressed.knots,
+          multiplicities: compressed.multiplicities,
+          periodic,
+          ...(weights === undefined ? {} : { weights }),
+        },
+        ...(periodicClamped ? { periodicClamped: true as const } : {}),
+      }
+    }
     case 'point':
     case 'text':
     case 'mtext':
@@ -1153,15 +1445,17 @@ function convertEntity(entity: DraftEntity, transform: Transform): CurveConversi
           ok: false,
           code: 'ellipse-spline-unsupported',
           message:
-            `原始类型 ${rawType}：DRAFT_ENTITY_KINDS 没有 ellipse / spline（契约未支持），` +
-            '不能转成轴线曲线，跳过（不伪造）。',
+            `原始类型 ${rawType} 被当前解析器归为 other：可能用的是旧版 DRAFT 内核` +
+            '（P326 之前 ELLIPSE / SPLINE 不进契约）。升级 draft-rs wasm 后即可导入；' +
+            '本次跳过，不伪造几何。',
         }
       }
       return {
         ok: false,
         code: 'kind-not-importable',
         message:
-          `${entity.kind} 不是可导入的几何类型（轴线只收 line/circle/arc/polyline/polyline3d）。`,
+          `${entity.kind} 不是可导入的几何类型（轴线只收 ` +
+          'line/circle/arc/polyline/polyline3d/ellipse/spline）。',
       }
     }
   }
@@ -1176,6 +1470,7 @@ const SKIP_CODE_ORDER: readonly AxesImportSkipCode[] = [
   'ellipse-spline-unsupported',
   'polyline-bulge-unsupported',
   'ocs-unsupported',
+  'spline-fit-only-unsupported',
   'curve-invalid',
 ]
 
@@ -1194,13 +1489,15 @@ function messageOfSkip(code: AxesImportSkipCode, bucket: SkipBucket): string {
     case 'kind-not-selected':
       return `${count} 个图元因类型未选中被跳过。`
     case 'kind-not-importable':
-      return `${count} 个 point/text/mtext/face3d/hatch/insert/dimension/viewport 图元：轴线契约只收五种几何类型，已跳过。`
+      return `${count} 个 point/text/mtext/face3d/hatch/insert/dimension/viewport 图元：轴线契约只收七类几何类型，已跳过。`
     case 'ellipse-spline-unsupported':
-      return `${count} 个 ELLIPSE / SPLINE 图元：DRAFT_ENTITY_KINDS 没有 ellipse / spline（契约未支持），已跳过。`
+      return `${count} 个 ELLIPSE / SPLINE 被当前解析器归为 other（旧版 DRAFT 内核）：升级后可导入，本次跳过。`
     case 'polyline-bulge-unsupported':
       return `${count} 个多段线含非零 bulge（圆弧段）：polyline 契约不支持弧段，已跳过（不伪造折线）。`
     case 'ocs-unsupported':
       return `${count} 个图元的法向不是 +Z（倾斜平面）：第一版只支持 XY 平面，已跳过。`
+    case 'spline-fit-only-unsupported':
+      return `${count} 个 SPLINE 只有拟合点、没有控制点：NURBS 需要控制网，不拿拟合点猜控制点，已跳过。`
     case 'curve-invalid':
       return `${count} 个图元转换失败或未通过 validateAxes：已跳过，不会写入坏轴线。`
   }
@@ -1308,6 +1605,8 @@ export async function axesImportApplyRequest(input: {
   }[] = []
   const buckets = new Map<AxesImportSkipCode, SkipBucket>()
   const skippedByKind: Record<string, number> = {}
+  /** 以 clamped 表示导入的周期样条数（几何忠实、周期属性未保留）。 */
+  let periodicClampedCount = 0
 
   const recordSkip = (code: AxesImportSkipCode, entity: DraftEntity): void => {
     let bucket = buckets.get(code)
@@ -1385,6 +1684,7 @@ export async function axesImportApplyRequest(input: {
       name: `${entity.layer} ${String(entity.rawType || entity.kind)}`.trim(),
       curve: conversion.curve,
     })
+    if (conversion.periodicClamped === true) periodicClampedCount += 1
   }
 
   const reasons: AxesImportSkipReason[] = []
@@ -1407,6 +1707,12 @@ export async function axesImportApplyRequest(input: {
 
   const warnings: string[] = []
   for (const reason of reasons) warnings.push(reason.message)
+  if (periodicClampedCount > 0) {
+    warnings.push(
+      `${periodicClampedCount} 条周期样条按 clamped NURBS 导入：文件给的是 clamped 节点表示` +
+        '（AutoCAD / acadrust 写 DWG 周期三次样条的口径），几何完整，但没有保留"周期曲线"的建模属性。',
+    )
+  }
   if (input.options === undefined || input.options === null) {
     warnings.push(
       suggestion === null

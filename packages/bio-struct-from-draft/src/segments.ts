@@ -22,7 +22,7 @@ import type { DraftEntity } from '@building-in-one/bio-draft'
  * | `line` | 1 段（`points` 需要 4 个数） |
  * | `polyline` | **逐段**：n 个顶点 → n−1 段（顶点不足 2 个 → 空数组） |
  * | `polyline3d` | **逐段**：顶点只有 `points3d`（真实 Z） |
- * | `arc` / `circle` / 其它 | `null`——不是直线，调用方自己决定怎么处理 |
+ * | `arc` / `circle` / `ellipse` / `spline` / 其它 | `null`——不是直线，调用方自己决定怎么处理 |
  *
  * **闭合多段线**在 DXF 里两种表达：重复首顶点（本函数天然产生闭合段，因为
  * 相邻顶点 (末,首) 就是最后一段）或 `closed` 标志。P6.2 起契约会透出

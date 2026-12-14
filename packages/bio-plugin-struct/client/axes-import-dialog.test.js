@@ -22,17 +22,17 @@ const SCAN = {
   layers: [
     {
       name: '0',
-      counts: { line: 0, circle: 0, arc: 0, polyline: 0, polyline3d: 0, other: 0 },
+      counts: { line: 0, circle: 0, arc: 0, polyline: 0, polyline3d: 0, ellipse: 0, spline: 0, other: 0 },
       total: 0,
     },
     {
       name: 'AXIS',
-      counts: { line: 2, circle: 1, arc: 1, polyline: 1, polyline3d: 0, other: 1 },
+      counts: { line: 2, circle: 1, arc: 1, polyline: 1, polyline3d: 0, ellipse: 0, spline: 0, other: 1 },
       total: 6,
     },
     {
       name: 'TEXT',
-      counts: { line: 0, circle: 0, arc: 0, polyline: 0, polyline3d: 0, other: 1 },
+      counts: { line: 0, circle: 0, arc: 0, polyline: 0, polyline3d: 0, ellipse: 0, spline: 0, other: 1 },
       total: 1,
     },
   ],
@@ -40,7 +40,7 @@ const SCAN = {
   warnings: [],
 }
 
-const ALL_KINDS = ['line', 'circle', 'arc', 'polyline', 'polyline3d']
+const ALL_KINDS = ['line', 'circle', 'arc', 'polyline', 'polyline3d', 'ellipse', 'spline']
 
 test('parseUnitScaleInput：空串 / 非数 / 非正 → null；正有限数 → 数值', () => {
   assert.equal(parseUnitScaleInput(''), null)
@@ -90,6 +90,8 @@ test('summarizeSelection：默认全选 → created=5 / skipped=2（point+text�
     arc: 1,
     polyline: 1,
     polyline3d: 0,
+    ellipse: 0,
+    spline: 0,
   })
   assert.deepEqual(summary.skippedByKind, { point: 1, text: 1 })
 })
@@ -112,7 +114,7 @@ test('summarizeSelection：全不选 → created=0 / 全部跳过', () => {
   assert.equal(summary.skipped, 7)
 })
 
-test('formatSkippedDetail：按「五类几何 → other → 契约外 kind」稳定排序', () => {
+test('formatSkippedDetail：按「七类几何 → other → 契约外 kind」稳定排序', () => {
   const detail = formatSkippedDetail({ text: 1, point: 2, polyline: 1, other: 3 })
   assert.equal(detail, '多段线 1、其它 3、点 2、文字 1')
 })
