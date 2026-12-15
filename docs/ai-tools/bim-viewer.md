@@ -1,12 +1,12 @@
 # BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）
 
-> BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改当前查看状态（会话视图状态），不调用保存、不产生 undo。
+> BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。
 
 ## 1. 边界先弄清
 
 - **只读，不改 IFC**：不写 IFC 文件、不修改 `bim-project` 里的链接记录、没有建模/求解/IDS 工具。IFC 是交换视图（ADR-0003），项目文档只存链接与视图状态。
 - **数据源唯一**：项目里的链接（`bim.list_elements` 返回的 `linkId`）→ 每个链接一个 `bim-store`（树/几何/属性/视图状态）。工具复用 `project-store`/`bim-store` 现有接口，不另读 IFC、不建第二套数据。
-- **视图状态是会话状态**：`isolate_storey` 只改该链接的楼层隔离（`soloStoreyId`）；`color_by_property` 只改当前着色规则/颜色映射。它们不改变选择集、不改变逐构件隐藏、不写 IFC；项目现有保存流程可能把视图状态随项目快照保存（M2 既有行为），但工具本身不调用保存、不产生 undo。
+- **视图配置随项目持久化，当前选择仍是会话状态**：`isolate_storey` 只改该链接的楼层隔离（`soloStoreyId`）；`color_by_property` 只改按属性着色规则（属性集/属性名；颜色映射由规则重算）。项目保存时它们随 `bim-project.view` 持久化（`view.storeyFilters`、`view.colorByProperty` 只存规则，不存颜色），但工具本身不写 IFC、不修改项目链接记录、不调用保存、不产生 undo；不改变选择集、不改变逐构件隐藏。
 - **不是建模工具**：不要用这些工具"生成墙/改尺寸/导 IFC"；没有此类命令。
 - **需要项目里已有 IFC 链接**：无项目/无链接/模型树未加载/链接不存在时工具返回 `{ ok:false, error }`，不抛异常。
 - **Y-up 与米**：BIM/IFC 场景是 Y-up；几何、链接对齐平移与 `measure` 的距离单位都是**米**。

@@ -17,6 +17,10 @@ import {
   newProject,
 } from './project-store.js'
 import {
+  PROPERTY_UNSET_COLOR,
+  colorForPropertyValue,
+} from './logic.js'
+import {
   COLUMN_ID,
   LEVEL1_ID,
   LEVEL2_ID,
@@ -74,6 +78,7 @@ test('newProject / toDoc：只存链接与视图状态，不存 IFC 字节', () 
     hiddenLinks: [],
     isolatedElement: null,
     storeyFilters: {},
+    colorByProperty: {},
     camera: null,
     linkTransforms: {},
     clashes: [],
@@ -115,6 +120,9 @@ test('normalizeProjectDoc：畸形文档给字段路径问题；合法文档逐�
       hiddenElements: [{ linkId: 'lnk-1', elementId: WALL_ID }],
       isolatedElement: null,
       storeyFilters: { 'lnk-1': { hiddenStoreys: [LEVEL1_ID], soloStoreyId: null } },
+      colorByProperty: {
+        'lnk-1': { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+      },
       camera: { position: [1, 2, 3], target: [0, 0, 0] },
     },
   })
@@ -123,6 +131,64 @@ test('normalizeProjectDoc：畸形文档给字段路径问题；合法文档逐�
   assert.equal(good.doc.links[0].sha256, 'a'.repeat(64))
   assert.deepEqual(good.doc.view.hiddenElements, [{ linkId: 'lnk-1', elementId: WALL_ID }])
   assert.deepEqual(good.doc.view.storeyFilters['lnk-1'].hiddenStoreys, [LEVEL1_ID])
+  assert.deepEqual(good.doc.view.colorByProperty, {
+    'lnk-1': { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+  })
+})
+
+test('normalizeProjectDoc：view.colorByProperty 只保留规则；缺失/畸形条目不阻塞打开', () => {
+  const base = { kind: 'bim-project', version: 1, links: [] }
+  const good = normalizeProjectDoc({
+    ...base,
+    view: {
+      colorByProperty: {
+        'lnk-1': {
+          propertySet: 'Pset_WallCommon',
+          propertyName: 'IsExternal',
+          // 运行时的颜色映射不是文档真相：即使旧/手改文档带上也丢弃。
+          colors: { [WALL_ID]: [1, 0, 0] },
+          counts: { total: 2 },
+        },
+        'lnk-2': { propertySet: 'Pset_Structure', propertyName: 'Mark' },
+      },
+    },
+  })
+  assert.equal(good.ok, true)
+  assert.deepEqual(good.doc.view.colorByProperty, {
+    'lnk-1': { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+    'lnk-2': { propertySet: 'Pset_Structure', propertyName: 'Mark' },
+  })
+
+  const malformed = normalizeProjectDoc({
+    ...base,
+    view: {
+      colorByProperty: {
+        'lnk-1': { propertySet: '   ', propertyName: 'IsExternal' },
+        'lnk-2': { propertySet: 'Pset_Structure' },
+        'lnk-3': null,
+        '': { propertySet: 'P', propertyName: 'N' },
+        'lnk-4': { propertySet: 'P', propertyName: 'N' },
+      },
+    },
+  })
+  assert.equal(malformed.ok, true, '损坏的着色显示状态不该让整份项目打不开')
+  assert.deepEqual(malformed.doc.view.colorByProperty, {
+    'lnk-4': { propertySet: 'P', propertyName: 'N' },
+  })
+
+  const notObject = normalizeProjectDoc({
+    ...base,
+    view: { colorByProperty: 'oops' },
+  })
+  assert.equal(notObject.ok, true)
+  assert.deepEqual(notObject.doc.view.colorByProperty, {})
+
+  // 老文档没有 view.colorByProperty：视为没有规则。
+  for (const view of [undefined, null, {}]) {
+    const legacy = normalizeProjectDoc({ ...base, ...(view === undefined ? {} : { view }) })
+    assert.equal(legacy.ok, true)
+    assert.deepEqual(legacy.doc.view.colorByProperty, {})
+  }
 })
 
 test('坐标对齐：v1 可选字段解析/缺省/校验；老文档无字段按单位变换', () => {
@@ -299,6 +365,7 @@ test('保存/新建/打开：链接恢复 + 视图（楼层过滤/隐藏/隔离�
   assert.deepEqual(doc.view.storeyFilters['lnk-1'].hiddenStoreys, [LEVEL1_ID])
   assert.deepEqual(doc.view.hiddenElements, [])
   assert.deepEqual(doc.view.isolatedElement, { linkId: 'lnk-1', elementId: WALL_ID })
+  assert.equal(JSON.stringify(doc).includes('selectedIds'), false, '当前选择是会话状态，不进文档')
 
   assert.equal(await store.saveProject(PROJECT_PATH), true)
   assert.equal(store.getState().dirty, false)
@@ -320,6 +387,7 @@ test('保存/新建/打开：链接恢复 + 视图（楼层过滤/隐藏/隔离�
   assert.equal(arch.isolatedId, WALL_ID, '隔离恢复')
   const struct = store.getState().links.find((link) => link.id === 'lnk-2')
   assert.equal(struct.visible, false, '链接显隐恢复')
+  assert.equal(store.getState().selection.entries.length, 0, '当前选择仍是会话状态，不随项目恢复')
   store.dispose()
 })
 
@@ -583,10 +651,11 @@ test('隐藏/隔离按链接独立；显示全部清所有链接', async () => {
   store.dispose()
 })
 
-test('按属性着色：按链接隔离、不置脏不落盘；清除只影响对应链接', async () => {
+test('按属性着色：按链接隔离，规则随项目文档持久化并置脏；清除只影响对应链接', async () => {
   const { store } = createStore()
   await importTwo(store)
-  const dirtyBefore = store.getState().dirty
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
 
   const archCatalog = await store.loadPropertyCatalog('lnk-1')
   assert.ok(
@@ -626,16 +695,116 @@ test('按属性着色：按链接隔离、不置脏不落盘；清除只影响�
     { propertySet: 'Pset_Structure', propertyName: 'Mark' },
   )
 
-  // 会话状态：不置脏、不进项目文档（ADR-0058 §4）。
-  assert.equal(store.getState().dirty, dirtyBefore)
-  assert.equal(JSON.stringify(store.toDoc()).includes('colorByProperty'), false)
+  // 视图配置（ADR-0058 §4）：规则置脏并进入项目文档；运行时的颜色映射不落盘。
+  assert.equal(store.getState().dirty, true)
+  const doc = store.toDoc()
+  assert.deepEqual(doc.view.colorByProperty, {
+    'lnk-1': { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+    'lnk-2': { propertySet: 'Pset_Structure', propertyName: 'Mark' },
+  })
+  assert.equal(JSON.stringify(doc.view.colorByProperty).includes('colors'), false)
+  assert.ok(arch().colorByProperty.colors.size > 0, '颜色映射只在运行时派生')
+
+  // 重复应用同一规则不改变文档内容，不重复置脏。
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
+  const repeated = await store.applyPropertyColor('lnk-1', {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+  assert.equal(repeated.ok, true)
+  assert.equal(store.getState().dirty, false)
 
   assert.equal(store.clearPropertyColor('lnk-1'), true)
+  assert.equal(store.getState().dirty, true, '清除规则也是视图配置变化')
   state = store.getState()
   assert.equal(arch().colorByProperty, null)
   assert.equal(struct().colorByProperty.propertyName, 'Mark', '清除只影响对应链接')
+  assert.deepEqual(store.toDoc().view.colorByProperty, {
+    'lnk-2': { propertySet: 'Pset_Structure', propertyName: 'Mark' },
+  })
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
   assert.equal(store.clearPropertyColor('lnk-1'), false)
+  assert.equal(store.getState().dirty, false, '没有规则时清除不置脏')
   assert.equal(store.getPropertyColor('不存在'), null)
+  store.dispose()
+})
+
+test('按属性着色：保存→新建→打开按规则重新计算颜色；旧文档无字段正常打开不着色', async () => {
+  const { host, store } = createStore()
+  await importTwo(store)
+
+  const applied = await store.applyPropertyColor('lnk-1', {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+  assert.equal(applied.ok, true)
+  assert.deepEqual(store.getPropertyColor('lnk-1').colors.get(WALL_ID), colorForPropertyValue('true'))
+  assert.deepEqual(
+    store.getPropertyColor('lnk-1').colors.get(COLUMN_ID),
+    PROPERTY_UNSET_COLOR,
+  )
+  assert.equal(await store.saveProject(PROJECT_PATH), true)
+
+  const stored = JSON.parse(host.projectFiles.get(PROJECT_PATH))
+  assert.deepEqual(stored.view.colorByProperty, {
+    'lnk-1': { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+  })
+  assert.equal(
+    JSON.stringify(stored.view.colorByProperty).includes('colors'),
+    false,
+    '文档只存规则，不存颜色映射',
+  )
+
+  store.newProject()
+  assert.equal(await store.openProject(PROJECT_PATH), true)
+  assert.equal(store.getState().dirty, false)
+  assert.deepEqual(store.getPropertyColorRule('lnk-1'), {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+  const restored = store.getPropertyColor('lnk-1')
+  assert.ok(restored !== null, '打开项目后应恢复按属性着色')
+  assert.deepEqual(restored.colors.get(WALL_ID), colorForPropertyValue('true'))
+  assert.deepEqual(restored.colors.get(COLUMN_ID), PROPERTY_UNSET_COLOR)
+  assert.equal(store.getPropertyColorRule('lnk-2'), null, '另一条链接不着色')
+  assert.equal(
+    JSON.stringify(store.toDoc().view.colorByProperty).includes('colors'),
+    false,
+  )
+
+  // 规则是真相：同一 IFC 的属性值变化后重新打开，颜色跟着重新计算。
+  const sample = host.samples.get(ARCH_PATH)
+  const originalProperties = sample.properties
+  sample.properties = (id) =>
+    id === WALL_ID
+      ? [{ name: 'Pset_WallCommon', properties: [{ name: 'IsExternal', value: 'false' }] }]
+      : []
+  store.newProject()
+  assert.equal(await store.openProject(PROJECT_PATH), true)
+  assert.deepEqual(
+    store.getPropertyColor('lnk-1').colors.get(WALL_ID),
+    colorForPropertyValue('false'),
+    '颜色不是持久化数据，按规则重新计算',
+  )
+  assert.deepEqual(store.getPropertyColorRule('lnk-1'), {
+    propertySet: 'Pset_WallCommon',
+    propertyName: 'IsExternal',
+  })
+  sample.properties = originalProperties
+
+  // 旧项目文档没有 view.colorByProperty：正常打开，保持按 IFC 类型着色。
+  const legacy = JSON.parse(host.projectFiles.get(PROJECT_PATH))
+  delete legacy.view.colorByProperty
+  host.projectFiles.set(PROJECT_PATH, JSON.stringify(legacy))
+  store.newProject()
+  assert.equal(await store.openProject(PROJECT_PATH), true)
+  assert.equal(store.getState().links.length, 2)
+  assert.equal(store.getPropertyColorRule('lnk-1'), null)
+  assert.equal(store.getPropertyColor('lnk-1'), null)
+  assert.equal(store.getPropertyColorRule('lnk-2'), null)
+  assert.equal(store.getState().dirty, false)
   store.dispose()
 })
 
