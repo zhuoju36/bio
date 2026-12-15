@@ -31,3 +31,13 @@ export type {
 } from './plugin-commands.ts'
 export { formatSuiteHelpText, parseSuiteArgs, runSuiteCommand } from './suite-commands.ts'
 export type { SuiteOperationResult } from './suite-commands.ts'
+export {
+  formatValidateHelpText,
+  parseValidateArgs,
+  runValidateCommand,
+} from './validate-command.ts'
+export type {
+  ParseValidateResult,
+  ParsedValidateArgs,
+  ValidateCommandDeps,
+} from './validate-command.ts'

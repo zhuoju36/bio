@@ -12,6 +12,7 @@
  */
 export * from './events.ts'
 export * from './host.ts'
+export * from './ifc-profiles.ts'
 export * from './ids-validator.ts'
 export * from './loader-adapter.ts'
 export * from './manifest.ts'
@@ -19,3 +20,9 @@ export * from './services.ts'
 export * from './settings-bridge.ts'
 export * from './user-plugins.ts'
 export * from './user-suites.ts'
+
+export type {
+  IfcProfile,
+  IfcProfileValidator,
+  ValidationReport,
+} from '@building-in-one/bio-core'

@@ -27,6 +27,7 @@ import {
 } from './paths.ts'
 import { runPluginCommand } from './plugin-commands.ts'
 import { ensureSuiteForProfile, runSuiteCommand } from './suite-commands.ts'
+import { runValidateCommand } from './validate-command.ts'
 
 function readCliVersion(): string {
   const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
@@ -74,6 +75,11 @@ async function main(): Promise<void> {
   }
   if (rawArgs[0] === 'suite') {
     const code = await runSuiteCommand(rawArgs.slice(1), version)
+    if (code !== 0) process.exit(code)
+    return
+  }
+  if (rawArgs[0] === 'validate') {
+    const code = await runValidateCommand(rawArgs.slice(1), version)
     if (code !== 0) process.exit(code)
     return
   }

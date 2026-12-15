@@ -102,6 +102,10 @@ PORT=5199 BIO_PROFILE=struct ./start-demo.sh     # 显式端口 / 专业
 | `DRAFT_MODULE` | `<仓库>/../draft-rs/pkg/draft_io.js` | DXF 解析（draft-rs 的 Node wasm 产物） |
 | `BIO_DWG_SIDECAR` | `<仓库>/../draft-rs/target/release/draft-sidecar` | DWG 解析（原生 sidecar 可执行文件） |
 
+- 服务端启动时注册内置的 `struct` / `arch` IFC profile（`schemas/ids/*.ids`）。
+  IDS 校验默认 fail-closed；部署方可用 `BIO_IDS_VALIDATOR_COMMAND`、
+  `BIO_IDS_VALIDATOR_ARGS`、`BIO_IDS_BASE_DIR` 等启用外部校验器（如 IfcTester），
+  详见 [`packages/bio-cli/README.md`](../../packages/bio-cli/README.md)。
 - 默认路径按脚本自身位置推导：`examples/bio-demo-web/../../../draft-rs`（与本仓库
   **同级**的 `draft-rs`）；也兼容把 draft-rs 放在仓库内（`bio/draft-rs`）的布局。
 - `DRAFT_MODULE` 显式设置时原样使用（由服务端给出更准确的报错）；否则只在默认

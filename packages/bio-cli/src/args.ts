@@ -157,6 +157,7 @@ export function formatHelpText(version: string): string {
     '  bio [选项]',
     '  bio plugin <list|install|update|remove> [选项]',
     '  bio suite <list|install|update|remove> [选项]',
+    '  bio validate --profile <id> <ifc> [--json]',
     '',
     '选项:',
     `  -p, --profile <id>   启动套件（默认：${DEFAULT_CLI_PROFILE}；内置：${SUPPORTED_PROFILES.join(' / ')}，亦支持已安装外部套件）`,
@@ -170,5 +171,8 @@ export function formatHelpText(version: string): string {
     '扩展与套件管理:',
     '  `bio plugin --help`  查看外部插件安装、更新、列表与卸载用法',
     '  `bio suite --help`   查看独立专业套件按需安装、更新、列表与卸载用法',
+    '',
+    'IFC 校验:',
+    '  `bio validate --help` 查看 IFC profile IDS 校验与外部校验器环境变量',
   ].join('\n')
 }

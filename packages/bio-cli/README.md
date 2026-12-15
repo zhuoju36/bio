@@ -25,3 +25,43 @@ bio --port 5200 --data-dir ~/.bio/work --no-open
 | `--no-open` | — | `false` | 启动后不自动打开系统浏览器 |
 | `-v, --version` | — | — | 输出版本号 |
 | `-h, --help` | — | — | 输出帮助信息 |
+
+## IFC profile 校验
+
+```bash
+bio validate --profile struct export/ifc/model.ifc
+bio validate --profile arch --json export/ifc/model.ifc
+```
+
+`bio validate` 用内置的 `struct` / `arch` IFC profile（对应 `schemas/ids/*.ids`）
+校验一个 IFC 文件。IDS 解析与校验由部署方提供的外部校验器执行（如 IfcOpenShell
+的 IfcTester）；平台不内置 IDS 解析器，也不硬编码 IfcOpenShell 路径。
+
+外部校验器必须由部署方显式启用：
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `BIO_IDS_VALIDATOR_COMMAND` | 未设置（fail-closed） | 外部校验器可执行文件，如 `python3` |
+| `BIO_IDS_VALIDATOR_ARGS` | IfcTester JSON 模板 | 参数模板的 JSON 字符串数组；占位符 `{ids}`、`{ifc}`、`{report}`、`{profileId}`、`{profileVersion}`、`{ifcSchema}`、`{discipline}` |
+| `BIO_IDS_BASE_DIR` | 当前目录 | 解析 `profile.ids` 相对路径的基准目录；部署时通常指向包含 `schemas/ids/` 的目录 |
+| `BIO_IDS_VALIDATOR_CWD` | 与 baseDir 相同 | 外部命令工作目录 |
+| `BIO_IDS_VALIDATOR_TIMEOUT_MS` | `60000` | 外部命令超时毫秒数 |
+
+默认 IfcTester 参数模板：
+
+```json
+["-m", "ifctester", "{ids}", "{ifc}", "-r", "Json", "-o", "{report}"]
+```
+
+示例：
+
+```bash
+BIO_IDS_VALIDATOR_COMMAND=python3 \
+BIO_IDS_BASE_DIR=/path/to/repo \
+bio validate --profile struct export/ifc/model.ifc
+```
+
+命令通过 `spawn` 的数组参数调用，不经过 shell 拼接。未配置命令、`.ids` 文件
+缺失、命令无法启动、非零退出或输出不可解析时均显式失败（`ok: false`）。
+`--json` 输出完整的 `ValidationReport`；仅当报告 `ok: true` 时退出码为 0，
+参数错误为 2，其余失败为 1。
