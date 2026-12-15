@@ -12,8 +12,12 @@ asar: true
 extraResources:
   - from: stage/resources/server
     to: server
+    filter:
+      - '**/*'
   - from: stage/resources/bundled-suites
     to: bundled-suites
+    filter:
+      - '**/*'
 
 artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
 
@@ -50,6 +54,7 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   perMachine: false
+  include: build/installer.nsh
 
 linux:
   icon: build/icon.png

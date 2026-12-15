@@ -9,7 +9,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -86,17 +86,73 @@ const runPnpm = (args) => {
   })
 }
 
+/**
+ * 清理 `.bin`/`.pnpm` 残留并校验阶段目录内不存在符号链接（Windows NSIS/extraResources
+ * 会丢失或损坏 pnpm 符号链接，必须保持全量扁平真实目录）。
+ */
+const sanitizeAndVerifyStageDir = (stageDir, requiredRelativeFiles) => {
+  const nodeModulesDir = join(stageDir, 'node_modules')
+  rmSync(join(nodeModulesDir, '.bin'), { recursive: true, force: true })
+  rmSync(join(nodeModulesDir, '.pnpm'), { recursive: true, force: true })
+
+  const findSymlinks = (dir) => {
+    if (!existsSync(dir)) return []
+    const hits = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name)
+      if (entry.isSymbolicLink()) {
+        hits.push(fullPath)
+      } else if (entry.isDirectory()) {
+        hits.push(...findSymlinks(fullPath))
+      }
+    }
+    return hits
+  }
+
+  const symlinks = findSymlinks(stageDir)
+  if (symlinks.length > 0) {
+    throw new Error(
+      `[bio-desktop] ${stageDir} 仍存在未展平的符号链接（Windows 打包会失效）：\n${symlinks.slice(0, 10).join('\n')}`,
+    )
+  }
+
+  for (const rel of requiredRelativeFiles) {
+    const abs = join(stageDir, rel)
+    if (!existsSync(abs)) {
+      throw new Error(`[bio-desktop] 阶段校验失败，缺少必要文件：${abs}`)
+    }
+  }
+}
+
 console.log('[bio-desktop] 部署展平 @building-in-one/bio-server → stage/resources/server')
-runPnpm(['--filter', '@building-in-one/bio-server', 'deploy', '--prod', '--legacy', serverStage])
+runPnpm([
+  '--config.node-linker=hoisted',
+  '--filter',
+  '@building-in-one/bio-server',
+  'deploy',
+  '--prod',
+  '--legacy',
+  serverStage,
+])
+sanitizeAndVerifyStageDir(serverStage, [
+  join('dist', 'server.js'),
+  join('node_modules', '@building-in-one', 'bio-draft', 'package.json'),
+  join('node_modules', '@building-in-one', 'bio-core', 'package.json'),
+])
 
 console.log('[bio-desktop] 预置默认套件 @building-in-one/bio-suite-modeling → stage/resources/bundled-suites')
 runPnpm([
+  '--config.node-linker=hoisted',
   '--filter',
   '@building-in-one/bio-suite-modeling',
   'deploy',
   '--prod',
   '--legacy',
   suiteStage,
+])
+sanitizeAndVerifyStageDir(suiteStage, [
+  'bundle.json',
+  join('node_modules', '@building-in-one', 'bio-plugin-cad3d', 'package.json'),
 ])
 
 console.log(`[bio-desktop] Staging 完成（version=${version}）：${stageRoot}`)
