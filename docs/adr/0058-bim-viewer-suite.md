@@ -88,8 +88,10 @@ IDS（ISO 21912-2）的解析与校验**采用外部校验器适配（A）**：
 
 `bio-host` 已落地外部命令式适配器（`createExternalIdsValidator`，默认解析
 IfcTester JSON，覆盖超时、非零退出、缺报告等 fail-closed 路径）与
-`BioOptions.ifcProfiles` 注入点。仍缺：真实 `.ids` 文件、`struct`/`arch` profile
-注册、`bio validate` CLI/部署接线，以及真实 IfcTester 集成验证。
+`BioOptions.ifcProfiles` 注入点。本地已用 IfcTester 0.9.0 + buildingSMART 官方
+最小 pass/fail 样例验证通过（样例与本地测试不入库，CI 只跑 fake CLI 测试）。
+仍缺：平台提供的真实 `.ids` 文件、`struct`/`arch` profile 注册、`bio validate`
+CLI/部署接线，以及 CI 可复现的真实 IfcTester 集成验证。
 
 ---
 
@@ -112,8 +114,8 @@ IfcTester JSON，覆盖超时、非零退出、缺报告等 fail-closed 路径�
 - 与计划的差异：`InstancedMesh` 未实现，当前将 placement 烘焙到世界坐标后按
   chunk 合并 mesh；`IfcMapConversion` 原点重定未做；独立 `bio-bim-view` 包未建，
   纯逻辑暂在 `bio-plugin-bim/client/logic.js`。
-- 待实现：IDS 完整闭环（§7：真实 `.ids`、profile 注册、`bio validate`/部署接线、
-  真实 IfcTester 验证）。
+- 待实现：IDS 完整闭环（§7：平台提供的 `.ids`、profile 注册、`bio validate`/部署接线、
+  CI 可复现的真实 IfcTester 验证）。
 - 待确认：上述 `InstancedMesh`/原点重定/独立包的验收或补做；AI 视图工具的
   `impact` 归类。
 
