@@ -18,6 +18,8 @@ export const aiMessages = {
     'ai.slash-hint': '/ 指令',
     'ai.stop': '停止',
     'ai.stop-aria': '停止当前 turn（也可按 Esc）',
+    'ai.send': '发送',
+    'ai.send-aria': '发送当前输入（也可按 Enter）',
     'ai.no-tools': '没有可调用的工具',
     'ai.selected-members': '选中 {count} 构件',
     // 面板状态（设置保存后由 bio:settings-changed 即时重读）
@@ -94,6 +96,10 @@ export const aiMessages = {
     'ai.input-placeholder': 'Describe it in natural language…', // needs-review
     'ai.input-aria': 'Operate the model in natural language', // needs-review
     'ai.slash-hint': '/ commands', // needs-review
+    'ai.stop': 'Stop', // needs-review
+    'ai.stop-aria': 'Stop the current turn (or press Esc)', // needs-review
+    'ai.send': 'Send', // needs-review
+    'ai.send-aria': 'Send the current input (or press Enter)', // needs-review
     'ai.no-tools': 'No tools available', // needs-review
     'ai.selected-members': '{count} members selected', // needs-review
     'ai.status.unconfigured': 'API key not configured (Settings → AI assistant)', // needs-review

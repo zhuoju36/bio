@@ -15,7 +15,7 @@
  *
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
- * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0`；不再有按钮/chip/模型 |
+ * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 发送/停止按钮；不再有模式/状态控件/chip/模型 |
  * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%`，最右当前模型 |
  * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区滚动 |
  *
@@ -93,22 +93,34 @@ export const ASSISTANT_STYLES = `
   cursor: progress;
 }
 
-/* 运行中的「停止」：只在忙碌时出现，空闲隐藏（P311 不放常驻按钮）。 */
-.bio-ai-form .bio-ai-stop {
+/*
+ * 输入行最右的发送/停止切换按钮（2026-12-15 用户裁决）：
+ * 空闲「发送」用主色，运行中「停止」用错误色；高度与 28px 输入框一致，
+ * box-sizing 让边框计入高度，不会把 dock 输入行撑高。
+ */
+.bio-ai-form .bio-ai-send-btn {
   flex: none;
-  margin-left: 8px;
-  padding: 2px 10px;
-  border: 1px solid var(--bio-border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--bio-muted);
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
+  padding: 0 10px;
+  border: 1px solid var(--bio-accent-border);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text);
   cursor: pointer;
-  font: var(--bio-font-ui) / 1.4 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
+  white-space: nowrap;
 }
 
-.bio-ai-form .bio-ai-stop:hover {
-  border-color: var(--bio-danger, var(--bio-warn));
-  color: var(--bio-danger, var(--bio-warn));
+.bio-ai-form .bio-ai-send-btn.is-stop {
+  border-color: var(--bio-error);
+  background: var(--bio-row);
+  color: var(--bio-error-text);
+}
+
+.bio-ai-form .bio-ai-send-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* ── 斜杠命令下拉（P265） ───────────────────────────────────────
