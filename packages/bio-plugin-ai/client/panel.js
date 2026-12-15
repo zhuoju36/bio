@@ -360,9 +360,10 @@ export function createAssistantPanel(options = {}) {
 
       /*
        * P265：输入条不放发送/停止/计划模式/队列模式按钮；P311 起在输入框
-       * 左侧加与命令输入框 `>` 同款的 `✦` 前缀，右侧显示当前模型
-       * （`DeepSeek · deepseek-flash`）。下拉本身也是输入框的一部分
-       * （选择后即执行），不是右侧常驻控件。
+       * 左侧加与命令输入框 `>` 同款的 `✦` 前缀。当前模型
+       * （`DeepSeek · deepseek-flash`）移到输入框下方脚注行、位于上下文
+       * 占用右侧。下拉本身也是输入框的一部分（选择后即执行），不是右侧
+       * 常驻控件。
        */
       const form = el('form', 'bio-ai-form')
       const inputSign = el('span', 'bio-ai-sign', '✦')
@@ -376,9 +377,6 @@ export function createAssistantPanel(options = {}) {
       input.dataset['role'] = 'ai-input'
       input.dataset['planMode'] = 'off'
       input.dataset['queueMode'] = 'followup'
-      /** 当前模型（P311 从抽屉标题栏移到输入框同一行右侧）。 */
-      const modelLabel = el('span', 'bio-ai-model', '')
-      modelLabel.dataset['role'] = 'ai-model'
 
       const slashMenu = el('div', 'bio-ai-slash-menu is-hidden')
       slashMenu.id = `bio-ai-slash-menu-${(slashMenuSerial += 1)}`
@@ -405,7 +403,7 @@ export function createAssistantPanel(options = {}) {
       stopChip.addEventListener('click', () => {
         void stopRun()
       })
-      form.append(inputSign, input, modelLabel, slashMenu)
+      form.append(inputSign, input, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -415,8 +413,8 @@ export function createAssistantPanel(options = {}) {
        * 状态、模型、清空/收起按钮都不再占一条独立行）。
        *
        * 仍需要的运行状态保留为 body 顶部的一行 `.bio-ai-status`（p265/p273
-       * 的「思考中… / 处理中 / 已清空会话」仍要能读到）；模型信息在输入行
-       * 右侧；清空走 `/clear`，收起走 Esc / 外壳的 dock 收起。
+       * 的「思考中… / 处理中 / 已清空会话」仍要能读到）；模型信息在输入框
+       * 下方脚注行；清空走 `/clear`，收起走 Esc / 外壳的 dock 收起。
        */
       const statusLabel = el('span', 'bio-ai-status', '')
       // 队列条：running 中输入不阻塞，但用户必须能看到"排了几条、怎么发"。
@@ -436,7 +434,8 @@ export function createAssistantPanel(options = {}) {
       drawerBody.append(chatColumn)
       /*
        * 输入框下方提示行（P311）：左端是斜杠命令 + 合规说明，右端是上下文
-       * 占用（`12.3k / 24k · 51%`）。它紧贴输入框，是输入的脚注而不是抽屉头。
+       * 占用（`12.3k / 24k · 51%`），最右是当前模型。它紧贴输入框，是输入的
+       * 脚注而不是抽屉头。
        */
       const foot = el('div', 'bio-ai-input-foot')
       const legalNote = el(
@@ -450,7 +449,10 @@ export function createAssistantPanel(options = {}) {
       const contextMeter = el('span', 'bio-ai-context-meter', '—')
       contextMeter.dataset['role'] = 'ai-context-meter'
       contextMeter.title = '上下文占用估算（字符口径：system + 保存中的历史；不是 tokenizer）'
-      foot.append(legalNote, contextMeter)
+      /** 当前模型（P311 从抽屉标题栏移到输入框下方脚注，位于上下文占用右侧）。 */
+      const modelLabel = el('span', 'bio-ai-model', '')
+      modelLabel.dataset['role'] = 'ai-model'
+      foot.append(legalNote, contextMeter, modelLabel)
       if (options.dock !== true) drawer.append(queueBar, drawerBody, foot)
 
       /* ────────────────────── 2.5 计划面板 ────────────────────── */
@@ -2668,7 +2670,7 @@ export function createAssistantPanel(options = {}) {
       }
 
       /**
-       * 把 `/api/ai/status` 结果画到抽屉标题栏。
+       * 把 `/api/ai/status` 结果画到输入框下方脚注行的模型标签。
        *
        * 同时缓存成 `statusSnapshot`：发送前的 `probeStatus` 在探测失败/超时时
        * 沿用它，不会因为一次状态接口失败就把"未配置"误判掉。
