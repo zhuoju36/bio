@@ -295,6 +295,28 @@ export const structMessages = {
     'struct.references.geometryError': '无法解析',
     'struct.references.warnings': '告警',
     'struct.references.busy': '参照操作正在进行，请稍候。',
+    'struct.references.scanning': '正在解析图纸并生成预览…',
+    'struct.references.scanFailed': '预览失败：{message}',
+    'struct.references.noScan': '请先选择文件并等待预览成功。',
+    'struct.references.layers': '图层',
+    'struct.references.layersRequired': '至少要选择一个图层。',
+    'struct.references.layerColorMode': '按图层颜色',
+    'struct.references.invalidColorMode': '颜色模式只能是「按图层颜色」或「自定义颜色」。',
+    'struct.references.transformEmpty': '没有可应用的变换。',
+    'struct.references.unitScaleShort': '单位',
+    'struct.references.originShort': '原点',
+    'struct.references.rotationShort': '旋转（度）',
+    'struct.references.applyTransform': '应用变换',
+    'struct.references.reloadItem': '重新解析',
+    'struct.references.reloading': '正在重新读取 / 解析参照…',
+    'struct.references.reloaded': '已重新解析参照「{name}」（{segments} 条线段）',
+    'struct.references.reloadFailed': '重新解析失败：{message}',
+    'struct.references.scanInfo': '{format} · 顶层图元 {entities} 个 · 线段 {segments} 条 · 文字 {texts} 条',
+    'struct.references.scanUnit': '图纸 $INSUNITS={insunits}，建议 unitScale={scale}',
+    'struct.references.scanUnitMissing': '图纸未声明单位：缺省按 1（米）处理，请确认。',
+    'struct.references.scanKinds': '图元类型：{detail}',
+    'struct.references.layerSummary': '图元 {entities} · 线段 {segments} · 文字 {texts}',
+    'struct.references.scanSummary': '已选 {layers} 个图层：线段 {segments} 条 · 文字 {texts} 条',
     // ── Ribbon「轴网」组：绘制 / 编辑 / 删除（本任务新增）─────────────
     'struct.axes.line': '直线轴线',
     'struct.axes.polyline': '折线轴线',
@@ -1503,6 +1525,28 @@ export const structMessages = {
     'struct.references.geometryError': 'Cannot parse', // needs-review
     'struct.references.warnings': 'Warnings', // needs-review
     'struct.references.busy': 'A reference operation is in progress; please wait.', // needs-review
+    'struct.references.scanning': 'Parsing the drawing and building the preview…', // needs-review
+    'struct.references.scanFailed': 'Preview failed: {message}', // needs-review
+    'struct.references.noScan': 'Choose a file and wait for the preview to succeed first.', // needs-review
+    'struct.references.layers': 'Layers', // needs-review
+    'struct.references.layersRequired': 'Select at least one layer.', // needs-review
+    'struct.references.layerColorMode': 'Use layer colours', // needs-review
+    'struct.references.invalidColorMode': 'Colour mode must be layer colours or a custom colour.', // needs-review
+    'struct.references.transformEmpty': 'There is no transform to apply.', // needs-review
+    'struct.references.unitScaleShort': 'Units', // needs-review
+    'struct.references.originShort': 'Origin', // needs-review
+    'struct.references.rotationShort': 'Rotation (deg)', // needs-review
+    'struct.references.applyTransform': 'Apply transform', // needs-review
+    'struct.references.reloadItem': 'Reparse', // needs-review
+    'struct.references.reloading': 'Re-reading / parsing the reference…', // needs-review
+    'struct.references.reloaded': 'Reparsed reference "{name}" ({segments} segments)', // needs-review
+    'struct.references.reloadFailed': 'Reparse failed: {message}', // needs-review
+    'struct.references.scanInfo': '{format} · {entities} top-level entities · {segments} segments · {texts} texts', // needs-review
+    'struct.references.scanUnit': 'Drawing $INSUNITS={insunits}, suggested unitScale={scale}', // needs-review
+    'struct.references.scanUnitMissing': 'The drawing declares no units: defaulting to 1 (metre). Please confirm.', // needs-review
+    'struct.references.scanKinds': 'Entity types: {detail}', // needs-review
+    'struct.references.layerSummary': '{entities} entities · {segments} segments · {texts} texts', // needs-review
+    'struct.references.scanSummary': '{layers} layer(s) selected: {segments} segments · {texts} texts', // needs-review
     // Ribbon "Axes" group: draw / edit / delete (this task).
     'struct.axes.line': 'Line axis', // needs-review
     'struct.axes.polyline': 'Polyline axis', // needs-review

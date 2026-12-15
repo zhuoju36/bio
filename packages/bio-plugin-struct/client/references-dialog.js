@@ -19,6 +19,8 @@ import {
   referenceSourcePayload,
   requestReferenceDelete,
   requestReferenceImport,
+  requestReferenceReload,
+  requestReferenceScan,
   requestReferencesList,
   requestReferenceUpdate,
 } from './references-api.js'
@@ -108,15 +110,35 @@ export const REFERENCE_STYLES = `
   min-height: 0;
   overflow: auto;
 }
+.bio-references-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  min-height: 0;
+}
 .bio-references-item {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
   gap: var(--bio-space-2);
   padding: var(--bio-space-2) var(--bio-space-3);
   border: 1px solid var(--bio-border);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-control-bg);
+}
+.bio-references-item-head {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  flex-wrap: wrap;
+}
+.bio-references-item-head .bio-references-item-meta {
+  flex: 1 1 220px;
+}
+.bio-references-fields {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  flex-wrap: wrap;
 }
 .bio-references-item-name {
   min-width: 0;
@@ -186,7 +208,8 @@ export function parseReferenceOriginInput(text) {
  * 这里发生一次。空字段不发送（服务端按缺省 / `$INSUNITS` 处理）。
  *
  * @param {{ name?: string, unitScaleText?: string, originText?: string,
- *   rotationText?: string, color?: string, visible?: boolean }} state
+ *   rotationText?: string, color?: string, colorMode?: 'layer'|'custom',
+ *   visible?: boolean, layers?: string[] }} state
  * @returns {{ok:true, options:object} | {ok:false, message:string}}
  */
 export function buildReferenceImportOptions(state) {
@@ -196,6 +219,21 @@ export function buildReferenceImportOptions(state) {
     options.name = source.name.trim()
   }
   if (source.visible === false) options.visible = false
+  if (Array.isArray(source.layers)) {
+    const layers = []
+    const seen = new Set()
+    for (const item of source.layers) {
+      if (typeof item !== 'string' || item.trim() === '') continue
+      const name = item.trim()
+      if (seen.has(name)) continue
+      seen.add(name)
+      layers.push(name)
+    }
+    if (layers.length === 0) {
+      return { ok: false, message: t('struct.references.layersRequired') }
+    }
+    options.layers = layers
+  }
   if (typeof source.unitScaleText === 'string' && source.unitScaleText.trim() !== '') {
     const unitScale = parseReferenceNumberInput(source.unitScaleText)
     if (unitScale === null || !(unitScale > 0)) {
@@ -221,7 +259,68 @@ export function buildReferenceImportOptions(state) {
     }
     options.color = source.color.trim()
   }
+  if (typeof source.colorMode === 'string') {
+    if (source.colorMode !== 'layer' && source.colorMode !== 'custom') {
+      return { ok: false, message: t('struct.references.invalidColorMode') }
+    }
+    options.colorMode = source.colorMode
+  }
   return { ok: true, options }
+}
+
+/**
+ * 扫描预览 + 当前勾选 → 将导入的统计（与进度提示 / 禁用逻辑一致）。
+ *
+ * @param {object|null} scan 服务端 scan body
+ * @param {Iterable<string>} [selectedLayers] 缺省 = 全部图层
+ */
+export function summarizeReferenceScan(scan, selectedLayers) {
+  const layers = Array.isArray(scan?.layers) ? scan.layers : []
+  const selected =
+    selectedLayers === undefined || selectedLayers === null ? null : new Set(selectedLayers)
+  let layerCount = 0
+  let segmentCount = 0
+  let textCount = 0
+  let entityCount = 0
+  for (const layer of layers) {
+    if (selected !== null && !selected.has(layer?.name)) continue
+    layerCount += 1
+    if (Number.isFinite(layer.segmentCount)) segmentCount += layer.segmentCount
+    if (Number.isFinite(layer.textCount)) textCount += layer.textCount
+    if (Number.isFinite(layer.entityCount)) entityCount += layer.entityCount
+  }
+  return { layerCount, segmentCount, textCount, entityCount }
+}
+
+/**
+ * 管理器「变换」表单 → PATCH 的 unitScale / origin / rotation（度→弧度）。
+ */
+export function buildReferenceTransformPatch(state) {
+  const source = state !== null && typeof state === 'object' ? state : {}
+  const patch = {}
+  if (typeof source.unitScaleText === 'string' && source.unitScaleText.trim() !== '') {
+    const unitScale = parseReferenceNumberInput(source.unitScaleText)
+    if (unitScale === null || !(unitScale > 0)) {
+      return { ok: false, message: t('struct.references.invalidUnit') }
+    }
+    patch.unitScale = unitScale
+  }
+  const origin = parseReferenceOriginInput(source.originText ?? '')
+  if (origin.ok !== true) {
+    return { ok: false, message: t('struct.references.invalidOrigin') }
+  }
+  if (origin.value !== null) patch.origin = origin.value
+  if (typeof source.rotationText === 'string' && source.rotationText.trim() !== '') {
+    const degrees = parseReferenceNumberInput(source.rotationText)
+    if (degrees === null) {
+      return { ok: false, message: t('struct.references.invalidRotation') }
+    }
+    patch.rotation = (degrees * Math.PI) / 180
+  }
+  if (Object.keys(patch).length === 0) {
+    return { ok: false, message: t('struct.references.transformEmpty') }
+  }
+  return { ok: true, patch }
 }
 
 /** 告警摘要：最多列前 3 条，其余用数量收尾（用于导入成功后的通知）。 */
@@ -351,7 +450,15 @@ export function openReferenceImportDialog(api, options = {}) {
   const doc = handle?.body?.ownerDocument ?? handle?.root?.ownerDocument
   if (doc === null || doc === undefined || typeof doc.createElement !== 'function') return handle
 
-  const state = { mode: 'link', source: null, busy: false, applied: false }
+  const state = {
+    mode: 'link',
+    source: null,
+    scan: null,
+    selectedLayers: new Set(),
+    busy: false,
+    scanning: false,
+    applied: false,
+  }
   let importButton = null
   let cancelButton = null
   let pickButton = null
@@ -432,6 +539,19 @@ export function openReferenceImportDialog(api, options = {}) {
   colorInput.value = REFERENCE_DEFAULT_COLOR
   colorInput.dataset.role = 'color'
   colorLabel.append(colorInput)
+  const colorModeLabel = element(doc, 'label', 'bio-references-label')
+  const colorModeInput = doc.createElement('input')
+  colorModeInput.type = 'checkbox'
+  colorModeInput.checked = true
+  colorModeInput.dataset.role = 'color-mode'
+  colorModeLabel.append(
+    colorModeInput,
+    element(doc, 'span', undefined, t('struct.references.layerColorMode')),
+  )
+  // 用户主动选颜色时自动切到自定义色；否则「按图层颜色」会让选色看起来无效。
+  colorInput.addEventListener('change', () => {
+    colorModeInput.checked = false
+  })
   const visibleLabel = element(doc, 'label', 'bio-references-label')
   const visibleInput = doc.createElement('input')
   visibleInput.type = 'checkbox'
@@ -444,9 +564,32 @@ export function openReferenceImportDialog(api, options = {}) {
     originLabel,
     rotationLabel,
     colorLabel,
+    colorModeLabel,
     visibleLabel,
   )
-  root.append(modeRow, fileRow, grid, status)
+
+  /* 扫描预览（选择文件后先解析；确认导入前必须成功） */
+  const preview = element(doc, 'div', 'bio-references-preview')
+  preview.dataset.role = 'preview'
+  preview.hidden = true
+  const scanInfo = element(doc, 'p', 'bio-references-label')
+  scanInfo.dataset.role = 'scan-info'
+  const scanUnit = element(doc, 'p', 'bio-references-label')
+  scanUnit.dataset.role = 'scan-unit'
+  const scanKinds = element(doc, 'p', 'bio-references-label')
+  scanKinds.dataset.role = 'scan-kinds'
+  const layerSet = element(doc, 'fieldset')
+  const layerLegend = element(doc, 'legend', undefined, t('struct.references.layers'))
+  const layerList = element(doc, 'div', 'bio-references-list')
+  layerList.dataset.role = 'layer-list'
+  layerSet.append(layerLegend, layerList)
+  const scanWarnings = element(doc, 'p', 'bio-references-item-warning')
+  scanWarnings.dataset.role = 'scan-warnings'
+  const scanSummary = element(doc, 'p', 'bio-references-status')
+  scanSummary.dataset.role = 'scan-summary'
+  preview.append(scanInfo, scanUnit, scanKinds, layerSet, scanWarnings, scanSummary)
+
+  root.append(modeRow, fileRow, grid, preview, status)
   if (typeof handle.body?.append === 'function') handle.body.append(root)
 
   const setStatus = (message, tone) => {
@@ -459,16 +602,32 @@ export function openReferenceImportDialog(api, options = {}) {
 
   const updateButtons = () => {
     if (importButton !== null) {
-      importButton.disabled = state.busy || state.source === null
+      const selectedSummary =
+        state.scan === null ? null : summarizeReferenceScan(state.scan, state.selectedLayers)
+      const hasGeometry =
+        selectedSummary !== null &&
+        selectedSummary.segmentCount + selectedSummary.textCount > 0
+      importButton.disabled =
+        state.busy ||
+        state.scanning ||
+        state.source === null ||
+        state.scan === null ||
+        state.selectedLayers.size === 0 ||
+        !hasGeometry
     }
     if (cancelButton !== null) cancelButton.disabled = state.busy
-    if (pickButton !== null) pickButton.disabled = state.busy
+    if (pickButton !== null) pickButton.disabled = state.busy || state.scanning
   }
 
   const applyMode = () => {
     state.mode = modeBindInput !== null && modeBindInput.checked === true ? 'bind' : 'link'
     state.source = null
+    state.scan = null
+    state.selectedLayers = new Set()
     if (fileInfo !== null) fileInfo.textContent = ''
+    if (preview !== null) preview.hidden = true
+    if (layerList !== null) layerList.replaceChildren()
+    setError(null)
     setStatus(
       state.mode === 'link' ? t('struct.references.modeLinkHint') : t('struct.references.modeBindHint'),
       'info',
@@ -478,7 +637,83 @@ export function openReferenceImportDialog(api, options = {}) {
   modeLinkInput.addEventListener('change', applyMode)
   modeBindInput.addEventListener('change', applyMode)
 
-  const loadPickedSource = (picked) => {
+  const refreshScanSummary = () => {
+    if (state.scan === null) {
+      scanSummary.textContent = ''
+      return
+    }
+    const summary = summarizeReferenceScan(state.scan, state.selectedLayers)
+    scanSummary.textContent = t('struct.references.scanSummary', {
+      layers: summary.layerCount,
+      segments: summary.segmentCount,
+      texts: summary.textCount,
+    })
+    updateButtons()
+  }
+
+  const renderScan = (body) => {
+    state.scan = body
+    const layers = Array.isArray(body?.layers) ? body.layers : []
+    state.selectedLayers = new Set(layers.map((layer) => String(layer.name)))
+    const file = body?.file ?? {}
+    scanInfo.textContent = t('struct.references.scanInfo', {
+      format: String(file.format ?? '').toUpperCase(),
+      entities: Number.isFinite(file.entityCount) ? file.entityCount : 0,
+      segments: Number.isFinite(body?.segmentCount) ? body.segmentCount : 0,
+      texts: Number.isFinite(body?.textCount) ? body.textCount : 0,
+    })
+    const suggestion = file.unitScaleSuggestion
+    scanUnit.textContent =
+      typeof suggestion === 'number' && Number.isFinite(suggestion) && suggestion > 0
+        ? t('struct.references.scanUnit', {
+            insunits: file.insunits ?? '—',
+            scale: suggestion,
+          })
+        : t('struct.references.scanUnitMissing')
+    const kinds = body?.kinds ?? {}
+    const kindDetail = Object.entries(kinds)
+      .filter(([, count]) => Number.isFinite(count) && count > 0)
+      .map(([kind, count]) => `${kind} ${count}`)
+      .join('、')
+    scanKinds.textContent =
+      kindDetail === '' ? '' : t('struct.references.scanKinds', { detail: kindDetail })
+    scanKinds.hidden = kindDetail === ''
+
+    layerList.replaceChildren()
+    for (const layer of layers) {
+      const label = element(doc, 'label', 'bio-references-label')
+      const check = doc.createElement('input')
+      check.type = 'checkbox'
+      check.checked = true
+      check.dataset.layer = String(layer.name)
+      check.dataset.role = 'layer-toggle'
+      const name = element(doc, 'span', undefined, String(layer.name))
+      const detail = element(
+        doc,
+        'small',
+        undefined,
+        t('struct.references.layerSummary', {
+          entities: Number.isFinite(layer.entityCount) ? layer.entityCount : 0,
+          segments: Number.isFinite(layer.segmentCount) ? layer.segmentCount : 0,
+          texts: Number.isFinite(layer.textCount) ? layer.textCount : 0,
+        }),
+      )
+      label.append(check, name, detail)
+      check.addEventListener('change', () => {
+        if (check.checked) state.selectedLayers.add(String(layer.name))
+        else state.selectedLayers.delete(String(layer.name))
+        refreshScanSummary()
+      })
+      layerList.append(label)
+    }
+    const warnings = Array.isArray(body?.warnings) ? body.warnings : []
+    scanWarnings.textContent = warnings.join('\n')
+    scanWarnings.hidden = warnings.length === 0
+    preview.hidden = false
+    refreshScanSummary()
+  }
+
+  const loadPickedSource = async (picked) => {
     if (picked === null || picked === undefined) return
     const payload = referenceSourcePayload(picked)
     if (payload === null) {
@@ -494,10 +729,31 @@ export function openReferenceImportDialog(api, options = {}) {
       return
     }
     state.source = payload
+    state.scan = null
+    state.selectedLayers = new Set()
     fileInfo.textContent = referenceSourceName(picked)
-    setStatus('')
+    preview.hidden = true
+    layerList.replaceChildren()
     setError(null)
+    setStatus(t('struct.references.scanning'))
+    state.scanning = true
     updateButtons()
+    try {
+      const result = await requestReferenceScan({ source: payload, fetchImpl })
+      // 扫描期间切了模式 / 重新选了文件：旧结果不能覆盖新状态。
+      if (state.source !== payload) return
+      if (!result.ok) {
+        state.scan = null
+        setStatus(t('struct.references.scanFailed', { message: result.message }), 'error')
+        setError(result.message)
+        return
+      }
+      renderScan(result.body)
+      setStatus('')
+    } finally {
+      state.scanning = false
+      updateButtons()
+    }
   }
 
   pickButton.addEventListener('click', () => {
@@ -508,7 +764,7 @@ export function openReferenceImportDialog(api, options = {}) {
         const picked = await pickReferenceSource(api, doc, {
           title: t('struct.references.importTitle'),
         })
-        loadPickedSource(picked)
+        await loadPickedSource(picked)
       } catch (error) {
         setStatus(
           t('struct.references.pickFailed', {
@@ -517,7 +773,7 @@ export function openReferenceImportDialog(api, options = {}) {
           'error',
         )
       } finally {
-        if (pickButton !== null) pickButton.disabled = state.busy
+        if (pickButton !== null) pickButton.disabled = state.busy || state.scanning
       }
     })()
   })
@@ -544,6 +800,10 @@ export function openReferenceImportDialog(api, options = {}) {
       setStatus(t('struct.references.noSource'), 'error')
       return
     }
+    if (state.scan === null) {
+      setStatus(t('struct.references.noScan'), 'error')
+      return
+    }
     const workspace = workspaceOf()
     if (workspace === '') {
       setStatus(t('struct.references.disabled.noWorkspace'), 'error')
@@ -556,6 +816,8 @@ export function openReferenceImportDialog(api, options = {}) {
       originText: typeof originInput.value === 'string' ? originInput.value : '',
       rotationText: typeof rotationInput.value === 'string' ? rotationInput.value : '',
       color: typeof colorInput.value === 'string' ? colorInput.value : '',
+      colorMode: colorModeInput.checked !== false ? 'layer' : 'custom',
+      layers: [...state.selectedLayers],
       visible: visibleInput.checked !== false,
     })
     if (!built.ok) {
@@ -753,6 +1015,44 @@ export function openReferenceManagerDialog(api, options = {}) {
     }
   }
 
+  const colorModeOf = (item) => {
+    if (item.colorMode === 'custom') return 'custom'
+    if (item.colorMode === 'layer') return 'layer'
+    return String(item.color ?? '').toLowerCase() === REFERENCE_DEFAULT_COLOR.toLowerCase()
+      ? 'layer'
+      : 'custom'
+  }
+
+  /**
+   * 图层候选项：sidecar 的 availableLayers 优先；旧记录没存时用几何结果里
+   * 的最新可用图层；再退到已选图层 / 已渲染图层。
+   */
+  const availableLayersOf = (item, geometry) => {
+    const candidates = []
+    if (Array.isArray(item.availableLayers) && item.availableLayers.length > 0) {
+      candidates.push(...item.availableLayers)
+    } else if (
+      geometry !== null &&
+      geometry !== undefined &&
+      Array.isArray(geometry.availableLayers) &&
+      geometry.availableLayers.length > 0
+    ) {
+      candidates.push(...geometry.availableLayers)
+    } else if (Array.isArray(item.layers)) {
+      candidates.push(...item.layers)
+    } else if (geometry !== null && geometry !== undefined && Array.isArray(geometry.layers)) {
+      candidates.push(...geometry.layers.map((layer) => layer?.name))
+    }
+    const names = []
+    const seen = new Set()
+    for (const name of candidates) {
+      if (typeof name !== 'string' || name === '' || seen.has(name)) continue
+      seen.add(name)
+      names.push(name)
+    }
+    return names
+  }
+
   const render = () => {
     list.replaceChildren()
     banner.hidden = state.persistent !== false
@@ -765,6 +1065,8 @@ export function openReferenceManagerDialog(api, options = {}) {
     for (const item of state.references) {
       const row = element(doc, 'div', 'bio-references-item')
       row.dataset.referenceId = String(item.id)
+      const head = element(doc, 'div', 'bio-references-item-head')
+
       const visibleLabel = element(doc, 'label', 'bio-references-label')
       const visibleInput = doc.createElement('input')
       visibleInput.type = 'checkbox'
@@ -830,6 +1132,18 @@ export function openReferenceManagerDialog(api, options = {}) {
         }
       }
 
+      const colorMode = colorModeOf(item)
+      const colorModeLabel = element(doc, 'label', 'bio-references-label')
+      const colorModeInput = doc.createElement('input')
+      colorModeInput.type = 'checkbox'
+      colorModeInput.checked = colorMode !== 'custom'
+      colorModeInput.dataset.role = 'color-mode'
+      colorModeInput.title = t('struct.references.layerColorMode')
+      colorModeLabel.append(
+        colorModeInput,
+        element(doc, 'span', undefined, t('struct.references.layerColorMode')),
+      )
+
       const colorInput = doc.createElement('input')
       colorInput.type = 'color'
       colorInput.value = /^#[0-9a-fA-F]{6}$/u.test(String(item.color ?? ''))
@@ -838,11 +1152,26 @@ export function openReferenceManagerDialog(api, options = {}) {
       colorInput.dataset.role = 'color'
       colorInput.title = t('struct.references.color')
       colorInput.addEventListener('change', () => {
-        void mutate(item, { color: String(colorInput.value) }, () => {
-          colorInput.value = colorInput.value
-        }).catch(() => {
+        void mutate(item, { color: String(colorInput.value), colorMode: 'custom' }).catch(() => {
           render()
         })
+      })
+      colorModeInput.addEventListener('change', () => {
+        const nextMode = colorModeInput.checked === true ? 'layer' : 'custom'
+        const patch =
+          nextMode === 'custom'
+            ? { colorMode: 'custom', color: String(item.color ?? colorInput.value) }
+            : { colorMode: 'layer' }
+        void mutate(item, patch).catch(() => {
+          colorModeInput.checked = colorMode !== 'custom'
+        })
+      })
+
+      const reloadItemButton = element(doc, 'button', undefined, t('struct.references.reloadItem'))
+      reloadItemButton.type = 'button'
+      reloadItemButton.dataset.action = 'reload-item'
+      reloadItemButton.addEventListener('click', () => {
+        void reloadItem(item)
       })
 
       const deleteButton = element(doc, 'button', undefined, t('struct.references.delete'))
@@ -852,13 +1181,125 @@ export function openReferenceManagerDialog(api, options = {}) {
         void remove(item)
       })
 
-      row.append(visibleLabel, meta, colorInput, deleteButton)
+      head.append(
+        visibleLabel,
+        meta,
+        colorModeLabel,
+        colorInput,
+        reloadItemButton,
+        deleteButton,
+      )
+      row.append(head)
+
       visibleInput.addEventListener('change', () => {
         const next = visibleInput.checked === true
         void mutate(item, { visible: next }).catch(() => {
           visibleInput.checked = item.visible !== false
         })
       })
+
+      /* 图层开关（M1）：选中图层持久化到 sidecar；几何只包含所选图层。 */
+      const availableLayers = availableLayersOf(item, geometry)
+      if (availableLayers.length > 0) {
+        const layerFields = element(doc, 'div', 'bio-references-fields')
+        layerFields.append(element(doc, 'span', 'bio-references-label', t('struct.references.layers')))
+        const selected =
+          item.layers === undefined ? new Set(availableLayers) : new Set(item.layers)
+        const checks = []
+        for (const layerName of availableLayers) {
+          const label = element(doc, 'label', 'bio-references-label')
+          const check = doc.createElement('input')
+          check.type = 'checkbox'
+          check.checked = selected.has(layerName)
+          check.dataset.role = 'layer-toggle'
+          check.dataset.layer = layerName
+          label.append(check, element(doc, 'span', undefined, layerName))
+          check.addEventListener('change', () => {
+            const next = checks
+              .filter((entry) => entry.check.checked === true)
+              .map((entry) => entry.name)
+            if (next.length === 0) {
+              check.checked = true
+              const message = t('struct.references.layersRequired')
+              setStatus(message, 'error')
+              setError(message)
+              return
+            }
+            void mutate(item, { layers: next }).catch(() => {
+              check.checked = !check.checked
+            })
+          })
+          checks.push({ name: layerName, check })
+          layerFields.append(label)
+        }
+        row.append(layerFields)
+      }
+
+      /* 变换编辑（M1）：单位 / 原点 / 旋转；PATCH 后刷新几何即时生效。 */
+      const transform = item.transform ?? {}
+      const unitScale =
+        Number.isFinite(transform.unitScale) && transform.unitScale > 0
+          ? transform.unitScale
+          : 1
+      const origin =
+        Array.isArray(transform.origin) && transform.origin.length >= 3
+          ? transform.origin.slice(0, 3).join(',')
+          : '0,0,0'
+      const rotationDeg = Number(
+        (((Number.isFinite(transform.rotation) ? transform.rotation : 0) * 180) / Math.PI).toFixed(6),
+      )
+      const transformFields = element(doc, 'div', 'bio-references-fields')
+      const unitLabel = element(doc, 'label', 'bio-references-label', t('struct.references.unitScaleShort'))
+      const unitInput = doc.createElement('input')
+      unitInput.type = 'number'
+      unitInput.step = 'any'
+      unitInput.min = '0'
+      unitInput.value = String(unitScale)
+      unitInput.dataset.role = 'unit-scale'
+      unitLabel.append(unitInput)
+      const originLabel = element(doc, 'label', 'bio-references-label', t('struct.references.originShort'))
+      const originInput = doc.createElement('input')
+      originInput.type = 'text'
+      originInput.value = origin
+      originInput.dataset.role = 'origin'
+      originLabel.append(originInput)
+      const rotationLabel = element(doc, 'label', 'bio-references-label', t('struct.references.rotationShort'))
+      const rotationInput = doc.createElement('input')
+      rotationInput.type = 'number'
+      rotationInput.step = 'any'
+      rotationInput.value = String(rotationDeg)
+      rotationInput.dataset.role = 'rotation'
+      rotationLabel.append(rotationInput)
+      const applyTransformButton = element(
+        doc,
+        'button',
+        undefined,
+        t('struct.references.applyTransform'),
+      )
+      applyTransformButton.type = 'button'
+      applyTransformButton.dataset.action = 'apply-transform'
+      applyTransformButton.addEventListener('click', () => {
+        const built = buildReferenceTransformPatch({
+          unitScaleText: unitInput.value,
+          originText: originInput.value,
+          rotationText: rotationInput.value,
+        })
+        if (!built.ok) {
+          setStatus(built.message, 'error')
+          setError(built.message)
+          return
+        }
+        void mutate(item, built.patch).catch(() => {
+          render()
+        })
+      })
+      transformFields.append(
+        unitLabel,
+        originLabel,
+        rotationLabel,
+        applyTransformButton,
+      )
+      row.append(transformFields)
       list.append(row)
     }
   }
@@ -918,6 +1359,57 @@ export function openReferenceManagerDialog(api, options = {}) {
         setStatus(t('struct.references.updated'))
       }
       return result.body
+    } finally {
+      state.busy = false
+      updateButtons()
+    }
+  }
+
+  /**
+   * 重新解析单个参照（M1：外部文件更新 / 缺失后恢复）。
+   *
+   * 文件缺失或解析失败时服务端在 `geometry.status:'error'` 里明确返回；
+   * 这里把原因显示到状态栏并通知，不伪装成加载成功。
+   */
+  const reloadItem = async (item) => {
+    if (state.busy) return
+    const workspace = workspaceOf()
+    if (workspace === '') {
+      setStatus(t('struct.references.disabled.noWorkspace'), 'error')
+      return
+    }
+    state.busy = true
+    updateButtons()
+    setError(null)
+    setStatus(t('struct.references.reloading'))
+    try {
+      const result = await requestReferenceReload({
+        workspace,
+        id: item.id,
+        fetchImpl,
+      })
+      if (!result.ok) {
+        setStatus(t('struct.references.reloadFailed', { message: result.message }), 'error')
+        setError(result.message)
+        return
+      }
+      const geometry = result.body?.geometry
+      const refreshError = await callRefresh()
+      await load()
+      const ok = geometry?.status === 'ok'
+      const message = ok
+        ? t('struct.references.reloaded', {
+            name: String(item.name ?? item.id),
+            segments: Number.isFinite(geometry?.segmentCount) ? geometry.segmentCount : 0,
+          })
+        : t('struct.references.reloadFailed', {
+            message: String(geometry?.message ?? geometry?.code ?? ''),
+          })
+      setStatus(message, ok ? undefined : 'warn')
+      notify(message, ok ? 'info' : 'warn')
+      if (refreshError !== null) {
+        setStatus(t('struct.references.refreshFailed', { message: refreshError }), 'warn')
+      }
     } finally {
       state.busy = false
       updateButtons()

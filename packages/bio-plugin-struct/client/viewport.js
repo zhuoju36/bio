@@ -204,7 +204,11 @@ import {
   chooseBoxSelection,
   summarizeAxesGeometry,
 } from './axes-overlay.js'
-import { buildReferencesGeometry } from './references-overlay.js'
+import {
+  REFERENCE_RENDER_Z_OFFSET,
+  buildReferencesGeometry,
+  visibleReferenceTexts,
+} from './references-overlay.js'
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import {
@@ -303,6 +307,7 @@ import {
   buildMemberMesh,
   buildNodalArrowLine,
   buildPlateMesh,
+  buildReferenceText,
   buildReleaseMarker,
   buildSupportAxesTriad,
   buildSupportGroup,
@@ -1476,6 +1481,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     referencesObject.frustumCulled = false
     referencesObject.visible = false
     groups.references.add(referencesObject)
+    /**
+     * 参照文字（text / mtext / 块属性 / 标注文字）：每个文字项一个贴 XY 平面的
+     * CanvasTexture 面片，随参照一起显隐；**不参与拾取**。重建时整体清空释放。
+     */
+    const referencesTextGroup = new THREE.Group()
+    groups.references.add(referencesTextGroup)
     /** 实体截面几何缓存：同一份截面参数只建一次单位棱柱（P290）。 */
     const sectionGeometries = createSectionGeometryCache()
     const gizmo = createGizmo()
@@ -1795,6 +1806,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           members: source.members,
           axes: source.axes,
           axesGeometry: source.axesGeometry,
+          referencesGeometry: source.referencesGeometry,
+          showReferences: source.showReferences,
           hiddenAxisIds: source.hiddenAxisIds,
           showAxes: source.showAxes,
           settings: snapSettings(),
@@ -1809,6 +1822,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let snapSourceCacheAxesGeometry
     let snapSourceCacheShowAxes
     let snapSourceCacheHiddenAxes
+    let snapSourceCacheReferencesGeometry
+    let snapSourceCacheShowReferences
     let snapSourceCacheValue = null
     /**
      * 复用几何候选数组 + 动态网格候选：`pickSnapCandidate` 只读列表，热路径上
@@ -2537,6 +2552,30 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       referencesStats.segmentCount = built.segmentCount
       referencesStats.drawnIds = built.drawnIds
       referencesStats.layerCount = built.layerCount
+
+      // 文字 / 标注文字：每个文字项一个 XY 平面文字面片；只读显示。
+      clearGroup(referencesTextGroup)
+      let textCount = 0
+      const texts = visibleReferenceTexts(store.referencesGeometry, {
+        showReferences: store.showReferences !== false,
+      })
+      for (const item of texts) {
+        const mesh = buildReferenceText(item.text, item.height, {
+          color: item.color,
+          baseline: item.baseline,
+          widthFactor: item.widthFactor,
+        })
+        if (mesh === null) continue
+        mesh.position.set(
+          item.position[0],
+          item.position[1],
+          item.position[2] + REFERENCE_RENDER_Z_OFFSET,
+        )
+        mesh.rotation.z = item.rotation
+        referencesTextGroup.add(mesh)
+        textCount += 1
+      }
+      referencesStats.textCount = textCount
     }
 
     /** 参照批次的只读统计（诊断钩子用）。 */
@@ -2544,6 +2583,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       segmentCount: 0,
       drawnIds: [],
       layerCount: 0,
+      textCount: 0,
     }
 
     /** 未激活构件（施工阶段幽灵）：不可拾取，但不是"隐藏"。 */
@@ -7022,13 +7062,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const axesGeometry = store.axesGeometry ?? null
       const showAxes = store.showAxes !== false
       const hiddenAxes = store.hiddenAxisIds ?? null
+      // M2：参照捕捉源（只读显示层）。显隐与显示层同一口径；参照几何 /
+      // 全局开关变化时也必须重建捕捉源（不依赖文档引用变化）。
+      const referencesGeometry = store.referencesGeometry ?? null
+      const showReferences = store.showReferences !== false
       if (
         snapSourceCacheValue !== null &&
         snapSourceCacheDocument === document &&
         snapSourceCacheGeometry === geometry &&
         snapSourceCacheAxesGeometry === axesGeometry &&
         snapSourceCacheShowAxes === showAxes &&
-        snapSourceCacheHiddenAxes === hiddenAxes
+        snapSourceCacheHiddenAxes === hiddenAxes &&
+        snapSourceCacheReferencesGeometry === referencesGeometry &&
+        snapSourceCacheShowReferences === showReferences
       ) {
         return snapSourceCacheValue
       }
@@ -7040,12 +7086,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       snapSourceCacheAxesGeometry = axesGeometry
       snapSourceCacheShowAxes = showAxes
       snapSourceCacheHiddenAxes = hiddenAxes
+      snapSourceCacheReferencesGeometry = referencesGeometry
+      snapSourceCacheShowReferences = showReferences
       snapSourceCacheValue = {
         nodes,
         members,
         document,
         axes,
         axesGeometry,
+        referencesGeometry,
+        showReferences,
         showAxes,
         hiddenAxisIds: hiddenAxes,
       }
@@ -10648,6 +10698,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           axesGeometryChanged ||
           showAxesChanged ||
           hiddenAxesChanged ||
+          referencesGeometryChanged ||
+          showReferencesChanged ||
           fullModelRebuild ||
           cameraReset
         ) {
@@ -10658,7 +10710,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             documentChanged ||
             axesGeometryChanged ||
             showAxesChanged ||
-            hiddenAxesChanged
+            hiddenAxesChanged ||
+            referencesGeometryChanged ||
+            showReferencesChanged
           ) {
             snapCandidateCache.invalidate()
           }

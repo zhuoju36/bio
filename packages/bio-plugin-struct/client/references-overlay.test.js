@@ -14,6 +14,7 @@ import {
   referenceColorOf,
   referenceColorToLinear,
   visibleReferences,
+  visibleReferenceTexts,
 } from './references-overlay.js'
 
 const GEOMETRY = [
@@ -126,4 +127,90 @@ test('参照不提供拾取 / 框选函数（只读显示层，不参与选择�
   for (const name of Object.keys(overlay)) {
     assert.doesNotMatch(name, /pick|choose|select|screenSegment/u, `不应导出 ${name}`)
   }
+})
+
+test('M1：图层颜色优先于参照颜色；文字项按显隐 / 状态过滤', () => {
+  const geometry = [
+    {
+      id: 'ref-layer-colors',
+      name: '平面',
+      status: 'ok',
+      visible: true,
+      color: '#112233',
+      layers: [
+        { name: 'A', color: '#ff0000', positions: [0, 0, 0, 1, 0, 0] },
+        { name: 'B', color: 'bad', positions: [0, 0, 0, 0, 1, 0] },
+      ],
+      texts: [
+        {
+          layer: 'A',
+          color: '#ff0000',
+          text: 'TEXT',
+          position: [1, 2, 3],
+          height: 0.5,
+          rotation: 0.25,
+          baseline: 'alphabetic',
+          source: 'text',
+        },
+        {
+          layer: 'B',
+          // 缺省颜色：回落参照色
+          text: 'MTEXT',
+          position: [4, 5, 6],
+          height: 0.25,
+          rotation: 0,
+          baseline: 'top',
+          source: 'mtext',
+        },
+        { layer: 'A', text: '', position: [0, 0, 0], height: 1 },
+      ],
+    },
+    {
+      id: 'ref-hidden-text',
+      name: '隐藏',
+      status: 'ok',
+      visible: false,
+      color: '#ffffff',
+      layers: [],
+      texts: [{ text: 'NOPE', position: [0, 0, 0], height: 1 }],
+    },
+    {
+      id: 'ref-error-text',
+      name: '错误',
+      status: 'error',
+      visible: true,
+      layers: [],
+      texts: [{ text: 'NOPE', position: [0, 0, 0], height: 1 }],
+    },
+  ]
+  const built = buildReferencesGeometry(geometry)
+  assert.equal(built.segmentCount, 2)
+  // 第一段 A 用 DXF 图层色（红）；第二段 B 的颜色非法 → 回落参照色 #112233。
+  assert.deepEqual(Array.from(built.colors.slice(0, 3)), [1, 0, 0])
+  const secondSegmentColor = Array.from(built.colors.slice(6, 9))
+  assert.ok(secondSegmentColor.some((value) => value !== 1 && value !== 0), '不是纯红/纯黑')
+
+  const texts = visibleReferenceTexts(geometry)
+  assert.equal(texts.length, 2)
+  assert.equal(texts[0].text, 'TEXT')
+  assert.equal(texts[0].color, '#ff0000')
+  assert.equal(texts[0].baseline, 'alphabetic')
+  assert.equal(texts[0].rotation, 0.25)
+  assert.equal(texts[1].text, 'MTEXT')
+  assert.equal(texts[1].color, '#112233')
+  assert.equal(texts[1].baseline, 'top')
+  assert.deepEqual(visibleReferenceTexts(geometry, { showReferences: false }), [])
+  // 只有文字、没有线框的参照也应显示（M2）。
+  const textOnly = visibleReferenceTexts([
+    {
+      id: 'ref-text-only',
+      status: 'ok',
+      visible: true,
+      color: '#112233',
+      layers: [],
+      texts: [{ text: 'ONLY', position: [0, 0, 0], height: 1, source: 'text' }],
+    },
+  ])
+  assert.equal(textOnly.length, 1)
+  assert.equal(textOnly[0].color, '#112233')
 })

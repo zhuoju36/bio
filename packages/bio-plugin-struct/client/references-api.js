@@ -7,9 +7,11 @@
  * 端点（workspace 作用域，`?workspace=`）：
  *
  *  - `GET    /api/struct/references`           参照清单
- *  - `GET    /api/struct/references/geometry`  按图层线段
+ *  - `POST   /api/struct/references/scan`      扫描预览 `{ source: FileSource }`
+ *  - `GET    /api/struct/references/geometry`  按图层线段 + 文字
  *  - `POST   /api/struct/references/import`    `{ source: FileSource, mode, options? }`
- *  - `PATCH  /api/struct/references/:id`       `{ visible?, name?, color? }`
+ *  - `PATCH  /api/struct/references/:id`       `{ visible?, name?, color?, layers?, unitScale?, origin?, rotation? }`
+ *  - `POST   /api/struct/references/:id/reload` 重新读取 / 解析文件
  *  - `DELETE /api/struct/references/:id`
  */
 
@@ -18,6 +20,7 @@ import { serverMessageOf, sourceErrorHint } from './axes-import-dialog.js'
 export const REFERENCES_ENDPOINT = '/api/struct/references'
 export const REFERENCES_GEOMETRY_ENDPOINT = '/api/struct/references/geometry'
 export const REFERENCES_IMPORT_ENDPOINT = '/api/struct/references/import'
+export const REFERENCES_SCAN_ENDPOINT = '/api/struct/references/scan'
 
 /** base64 分块大小（避免 `String.fromCharCode(...chunk)` 参数过多）。 */
 const BASE64_CHUNK_BYTES = 0x8000
@@ -150,6 +153,23 @@ export async function requestReferenceGeometry({ workspace, fetchImpl }) {
 }
 
 /**
+ * `POST /api/struct/references/scan`：选择文件后先解析预览（不持久化）。
+ *
+ * @param {{ source: object, fetchImpl?: typeof fetch }} input
+ */
+export async function requestReferenceScan({ source, fetchImpl }) {
+  return requestJson(
+    REFERENCES_SCAN_ENDPOINT,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ source }),
+    },
+    fetchImpl,
+  )
+}
+
+/**
  * `POST /api/struct/references/import`。
  *
  * @param {{ workspace: string, mode: 'link'|'bind', source: object, options?: object, fetchImpl?: typeof fetch }} input
@@ -184,6 +204,19 @@ export async function requestReferenceDelete({ workspace, id, fetchImpl }) {
   return requestJson(
     `${REFERENCES_ENDPOINT}/${encodeURIComponent(String(id))}?${workspaceQuery(workspace)}`,
     { method: 'DELETE', headers: { accept: 'application/json' } },
+    fetchImpl,
+  )
+}
+
+/**
+ * `POST /api/struct/references/:id/reload`：重新读取 / 解析文件（缺失恢复
+ * 或外部文件更新后用）。返回 `{ reference, geometry }`；几何的 `status`
+ * 仍可能是 `error`（文件缺失 / 解析失败），调用方要如实显示。
+ */
+export async function requestReferenceReload({ workspace, id, fetchImpl }) {
+  return requestJson(
+    `${REFERENCES_ENDPOINT}/${encodeURIComponent(String(id))}/reload?${workspaceQuery(workspace)}`,
+    { method: 'POST', headers: { accept: 'application/json' } },
     fetchImpl,
   )
 }

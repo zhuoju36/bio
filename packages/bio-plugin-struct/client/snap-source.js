@@ -50,6 +50,7 @@ import {
 } from '@building-in-one/bio-viewport'
 
 import { isAxisVisible } from './axes-overlay.js'
+import { visibleReferences } from './references-overlay.js'
 
 /**
  * 结构专业**会生成候选**的几何捕捉类型；顺序即内核 `SNAP_KIND_PRIORITY`
@@ -100,6 +101,20 @@ export const SNAP_AXIS_LIMITS = Object.freeze({
   intersections: 500,
   pairs: 100000,
   segments: 2000000,
+})
+
+/**
+ * 参照（DXF / DWG 只读显示层）候选的硬上限。
+ *
+ * 参照线框可能来自上千条线段；端点/中点候选保留更多，交点是两两求交的
+ * 安全闸。任一上限触发都在 diagnostics.truncated 留标志，不静默丢。
+ */
+export const SNAP_REFERENCE_LIMITS = Object.freeze({
+  total: 8000,
+  intersections: 500,
+  pairs: 100000,
+  segmentChecks: 2000000,
+  inputSegments: 20000,
 })
 
 /** 轴线求交容差（米）：采样折线逐段最近距离 ≤ 该值才算相交。 */
@@ -768,6 +783,255 @@ export function axisSnapCandidates({
   }
 }
 
+/* ───────────────────── M2：参照（只读底图）捕捉候选 ───────────────────── */
+
+function referenceSnapLabel(name, part) {
+  return `参照 ${name} · ${part}`
+}
+
+/** 参照几何的线段清单（只读显示数据；不参与拾取，只用于捕捉候选）。 */
+function referenceSnapSegments(references) {
+  const segments = []
+  let truncated = false
+  outer: for (const reference of references) {
+    const id = typeof reference?.id === 'string' ? reference.id : String(reference?.id ?? '')
+    const rawName = typeof reference?.name === 'string' ? reference.name.trim() : ''
+    const name = rawName === '' ? id : rawName
+    const layers = Array.isArray(reference?.layers) ? reference.layers : EMPTY_LIST
+    for (const layer of layers) {
+      const positions = layer?.positions
+      if (!Array.isArray(positions)) continue
+      for (let offset = 0; offset + 5 < positions.length; offset += 6) {
+        if (segments.length >= SNAP_REFERENCE_LIMITS.inputSegments) {
+          truncated = true
+          break outer
+        }
+        const from = normalizePoint([
+          positions[offset],
+          positions[offset + 1],
+          positions[offset + 2],
+        ])
+        const to = normalizePoint([
+          positions[offset + 3],
+          positions[offset + 4],
+          positions[offset + 5],
+        ])
+        if (from === null || to === null) continue
+        segments.push({
+          referenceId: id,
+          referenceName: name,
+          layer: typeof layer?.name === 'string' ? layer.name : '',
+          from,
+          to,
+        })
+      }
+    }
+  }
+  return { segments, truncated }
+}
+
+function snapPointKey(referenceId, point) {
+  const scale = 1e6
+  return `${referenceId}:${Math.round(point[0] * scale)}:${Math.round(point[1] * scale)}:${Math.round(
+    point[2] * scale,
+  )}`
+}
+
+/**
+ * 生成参照的端点 / 中点 / 交点捕捉候选（M2）。
+ *
+ * 参照仍是只读显示层：候选只用于吸附定位，点选命中参照端点不会落到节点
+ * （`snapPointerAction` 只认 numerical joint id；参照候选的 id 带 `reference:`
+ * 前缀）。显隐与显示层同一口径（`visibleReferences`：隐藏 / 解析失败的不生成）。
+ *
+ * @param {{
+ *   referencesGeometry?: readonly object[]|null,
+ *   showReferences?: boolean,
+ *   settings?: object|null,
+ * }} [input]
+ * @returns {{candidates: object[], diagnostics: object}}
+ */
+export function referenceSnapCandidates({
+  referencesGeometry,
+  showReferences,
+  settings,
+} = {}) {
+  const counts = { endpoint: 0, midpoint: 0, intersection: 0 }
+  const truncated = {
+    total: false,
+    intersections: false,
+    pairs: false,
+    segmentChecks: false,
+    inputSegments: false,
+  }
+  const candidates = []
+  const references = visibleReferences(referencesGeometry, { showReferences })
+  const { segments, truncated: inputTruncated } = referenceSnapSegments(references)
+  if (inputTruncated) truncated.inputSegments = true
+  const enabledKinds = enabledAxisKinds(settings)
+  const wants = (kind) => enabledKinds === null || enabledKinds.has(kind)
+  const limits = SNAP_REFERENCE_LIMITS
+
+  const pushCandidate = (candidate, kind) => {
+    if (candidates.length >= limits.total) {
+      truncated.total = true
+      return false
+    }
+    candidates.push(candidate)
+    counts[kind] += 1
+    return true
+  }
+
+  // 端点：同一参照内去重（相邻线段共享端点只出一个候选）。
+  let endpointIndex = 0
+  if (wants('endpoint')) {
+    const seen = new Set()
+    let stopped = false
+    for (const segment of segments) {
+      for (const point of [segment.from, segment.to]) {
+        const key = snapPointKey(segment.referenceId, point)
+        if (seen.has(key)) continue
+        seen.add(key)
+        const accepted = pushCandidate(
+          {
+            kind: 'endpoint',
+            point,
+            id: `reference:${segment.referenceId}:endpoint:${endpointIndex}`,
+            label: referenceSnapLabel(segment.referenceName, '端点'),
+            fullLabel: true,
+            ref: {
+              kind: 'reference',
+              referenceId: segment.referenceId,
+              layer: segment.layer,
+              part: 'endpoint',
+            },
+          },
+          'endpoint',
+        )
+        endpointIndex += 1
+        if (!accepted) {
+          stopped = true
+          break
+        }
+      }
+      if (stopped) break
+    }
+  }
+
+  // 中点：每条线段一个（零长度跳过）。
+  let midpointIndex = 0
+  if (wants('midpoint') && !truncated.total) {
+    for (const segment of segments) {
+      if (distanceSquared(segment.from, segment.to) <= EPSILON * EPSILON) continue
+      const accepted = pushCandidate(
+        {
+          kind: 'midpoint',
+          point: midpointOf(segment.from, segment.to),
+          id: `reference:${segment.referenceId}:midpoint:${midpointIndex}`,
+          label: referenceSnapLabel(segment.referenceName, '中点'),
+          fullLabel: true,
+          ref: {
+            kind: 'reference',
+            referenceId: segment.referenceId,
+            layer: segment.layer,
+            part: 'midpoint',
+          },
+        },
+        'midpoint',
+      )
+      midpointIndex += 1
+      if (!accepted) break
+    }
+  }
+
+  // 交点：可见参照线段两两求交（AABB 剪枝）。交点是采样折线近似，带 ≈。
+  let pairChecks = 0
+  let segmentChecks = 0
+  if (wants('intersection') && !truncated.total && segments.length > 1) {
+    const seen = new Set()
+    let intersectionIndex = 0
+    outer: for (let left = 0; left < segments.length; left += 1) {
+      const first = segments[left]
+      for (let right = left + 1; right < segments.length; right += 1) {
+        const second = segments[right]
+        if (!segmentBoundsOverlap(first.from, first.to, second.from, second.to, SNAP_AXIS_INTERSECTION_TOLERANCE)) {
+          continue
+        }
+        pairChecks += 1
+        if (pairChecks > limits.pairs) {
+          truncated.pairs = true
+          break outer
+        }
+        segmentChecks += 1
+        if (segmentChecks > limits.segmentChecks) {
+          truncated.segmentChecks = true
+          break outer
+        }
+        const point = segmentIntersectionPoint(
+          first.from,
+          first.to,
+          second.from,
+          second.to,
+          SNAP_AXIS_INTERSECTION_TOLERANCE,
+        )
+        if (point === null) continue
+        // 相邻线段共享的顶点 / 端点落点由 endpoint 候选负责；交点只报真交叉，
+        // 避免每个折线拐点都多出一个「交点(≈)」候选。
+        const toleranceSquared = SNAP_AXIS_INTERSECTION_TOLERANCE ** 2
+        if (
+          distanceSquared(point, first.from) <= toleranceSquared ||
+          distanceSquared(point, first.to) <= toleranceSquared ||
+          distanceSquared(point, second.from) <= toleranceSquared ||
+          distanceSquared(point, second.to) <= toleranceSquared
+        ) {
+          continue
+        }
+        const key = snapPointKey('intersection', point)
+        if (seen.has(key)) continue
+        if (counts.intersection >= limits.intersections) {
+          truncated.intersections = true
+          break outer
+        }
+        seen.add(key)
+        const accepted = pushCandidate(
+          {
+            kind: 'intersection',
+            point,
+            id: `reference:${first.referenceId}:intersection:${intersectionIndex}`,
+            label: referenceSnapLabel(first.referenceName, '交点(≈)'),
+            fullLabel: true,
+            approximate: true,
+            ref: {
+              kind: 'reference',
+              referenceId: first.referenceId,
+              otherReferenceId: second.referenceId,
+              layers: [first.layer, second.layer],
+              part: 'intersection',
+            },
+          },
+          'intersection',
+        )
+        intersectionIndex += 1
+        if (!accepted) break outer
+      }
+    }
+  }
+
+  return {
+    candidates,
+    diagnostics: {
+      referenceCount: references.length,
+      segmentCount: segments.length,
+      candidateCount: candidates.length,
+      counts: { ...counts },
+      limits: { ...limits },
+      truncated: { ...truncated },
+      pairChecks,
+      segmentChecks,
+    },
+  }
+}
+
 /**
  * 生成结构专业的几何捕捉候选（节点 / 构件端点 / 框架中点 + 轴线候选）。
  *
@@ -798,6 +1062,8 @@ export function buildSnapCandidates({
   members,
   axes,
   axesGeometry,
+  referencesGeometry,
+  showReferences,
   settings,
   hiddenAxisIds,
   showAxes,
@@ -879,6 +1145,16 @@ export function buildSnapCandidates({
     showAxes,
   })
   for (const candidate of axisResult.candidates) candidates.push(candidate)
+
+  // M2：参照（只读显示层）的端点 / 中点 / 交点进入同一份候选表；
+  // 类型优先级仍由内核统一裁决。参照候选的 ref.kind = 'reference'，不能被
+  // 当作节点或构件选中（snapPointerAction 只认节点 / 构件的数值 id）。
+  const referenceResult = referenceSnapCandidates({
+    referencesGeometry,
+    showReferences,
+    settings,
+  })
+  for (const candidate of referenceResult.candidates) candidates.push(candidate)
 
   return candidates
 }
@@ -1038,6 +1314,8 @@ export function snapCandidatesAt({
   members,
   axes,
   axesGeometry,
+  referencesGeometry,
+  showReferences,
   hiddenAxisIds,
   showAxes,
   settings,
@@ -1048,6 +1326,8 @@ export function snapCandidatesAt({
     members,
     axes,
     axesGeometry,
+    referencesGeometry,
+    showReferences,
     hiddenAxisIds,
     showAxes,
     settings,
@@ -1085,6 +1365,8 @@ export function pickStructSnap({
   members,
   axes,
   axesGeometry,
+  referencesGeometry,
+  showReferences,
   hiddenAxisIds,
   showAxes,
   view,
@@ -1103,6 +1385,8 @@ export function pickStructSnap({
         members,
         axes,
         axesGeometry,
+        referencesGeometry,
+        showReferences,
         hiddenAxisIds,
         showAxes,
         settings,

@@ -13,10 +13,12 @@ import {
   REFERENCE_IMPORT_DIALOG_ID,
   REFERENCE_MANAGE_DIALOG_ID,
   buildReferenceImportOptions,
+  buildReferenceTransformPatch,
   openReferenceImportDialog,
   openReferenceManagerDialog,
   parseReferenceNumberInput,
   parseReferenceOriginInput,
+  summarizeReferenceScan,
   summarizeReferenceWarnings,
 } from './references-dialog.js'
 
@@ -168,6 +170,27 @@ function mockResponse(status, body) {
   }
 }
 
+const SCAN_PREVIEW = {
+  ok: true,
+  file: {
+    name: 'plan.dxf',
+    format: 'dxf',
+    insunits: 4,
+    unitScaleSuggestion: 0.001,
+    entityCount: 2,
+  },
+  unitScaleUsed: 0.001,
+  layers: [
+    { name: 'REF', color: '#ff0000', entityCount: 1, segmentCount: 1, textCount: 1 },
+    { name: 'OTHER', color: '#00ff00', entityCount: 1, segmentCount: 0, textCount: 0 },
+  ],
+  kinds: { line: 1, text: 1 },
+  segmentCount: 1,
+  textCount: 1,
+  skipped: { total: 0, byKind: {}, byReason: {} },
+  warnings: ['图纸有一个 HATCH 边界'],
+}
+
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
 
 test('parseReferenceNumberInput / parseReferenceOriginInput：空串与非数不伪造', () => {
@@ -219,9 +242,65 @@ test('summarizeReferenceWarnings：最多列 3 条，其余给数量', () => {
   assert.equal(summarizeReferenceWarnings(['a', 'b', 'c', 'd'], 2), 'a；b；… 等 4 条')
 })
 
+test('buildReferenceImportOptions：layers / colorMode 进选项；空图层报错', () => {
+  const built = buildReferenceImportOptions({
+    layers: ['REF', 'REF', 'OTHER'],
+    colorMode: 'custom',
+    color: '#123456',
+  })
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.options, {
+    layers: ['REF', 'OTHER'],
+    color: '#123456',
+    colorMode: 'custom',
+  })
+  const emptyLayers = buildReferenceImportOptions({ layers: [] })
+  assert.equal(emptyLayers.ok, false)
+  assert.match(emptyLayers.message, /至少要选择一个图层/u)
+  const badMode = buildReferenceImportOptions({ colorMode: 'rainbow' })
+  assert.equal(badMode.ok, false)
+  assert.match(badMode.message, /颜色模式/u)
+})
+
+test('summarizeReferenceScan：按所选图层汇总线段 / 文字；缺省全部', () => {
+  const all = summarizeReferenceScan(SCAN_PREVIEW)
+  assert.deepEqual(all, { layerCount: 2, segmentCount: 1, textCount: 1, entityCount: 2 })
+  const onlyRef = summarizeReferenceScan(SCAN_PREVIEW, ['REF'])
+  assert.deepEqual(onlyRef, { layerCount: 1, segmentCount: 1, textCount: 1, entityCount: 1 })
+  assert.deepEqual(summarizeReferenceScan(SCAN_PREVIEW, []), {
+    layerCount: 0,
+    segmentCount: 0,
+    textCount: 0,
+    entityCount: 0,
+  })
+  assert.deepEqual(summarizeReferenceScan(null), {
+    layerCount: 0,
+    segmentCount: 0,
+    textCount: 0,
+    entityCount: 0,
+  })
+})
+
+test('buildReferenceTransformPatch：单位 / 原点 / 旋转（度→弧度）；非法输入不发请求', () => {
+  const built = buildReferenceTransformPatch({
+    unitScaleText: '0.001',
+    originText: '1,2,3',
+    rotationText: '90',
+  })
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.patch, {
+    unitScale: 0.001,
+    origin: [1, 2, 3],
+    rotation: Math.PI / 2,
+  })
+  assert.equal(buildReferenceTransformPatch({ unitScaleText: '0', originText: '0,0,0', rotationText: '0' }).ok, false)
+  assert.equal(buildReferenceTransformPatch({ originText: '1,2', rotationText: '0' }).ok, false)
+  assert.equal(buildReferenceTransformPatch({ originText: '', rotationText: '' }).ok, false)
+})
+
 /* ─────────────────────────── 导入对话框 ─────────────────────────── */
 
-test('导入参照（绑定 + 上传）：请求体带 source/mode/options，成功后刷新并通知', async () => {
+test('导入参照（绑定 + 上传）：先扫描预览，再带 source/mode/layers/options 导入', async () => {
   const handle = createHandle()
   const api = createApi(handle, {
     kind: 'upload',
@@ -237,11 +316,15 @@ test('导入参照（绑定 + 上传）：请求体带 source/mode/options，成
       method: init.method,
       body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
     })
+    if (url.startsWith('/api/struct/references/scan')) {
+      return mockResponse(200, SCAN_PREVIEW)
+    }
     return mockResponse(200, {
       ok: true,
       reference: { id: 'ref-1', name: '平面参照' },
       segmentCount: 2,
-      warnings: ['跳过 1 个文字图元'],
+      textCount: 1,
+      warnings: ['跳过 1 个点图元'],
     })
   }
   const store = {
@@ -265,13 +348,34 @@ test('导入参照（绑定 + 上传）：请求体带 source/mode/options，成
   bindMode.checked = true
   bindMode.dispatch('change')
 
-  // 选择文件。
+  // 选择文件 → 先扫描预览。
   const pickButton = oneByRole(root, 'pick')
   pickButton.dispatch('click')
   await settle()
   const fileInfo = oneByRole(root, 'file-info')
   assert.equal(fileInfo.textContent, 'plan.dxf')
   assert.equal(pickButton.disabled, false)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/api/struct/references/scan')
+  assert.deepEqual(calls[0].body, {
+    source: { kind: 'upload', name: 'plan.dxf', bytesBase64: 'AQID' },
+  })
+  assert.equal(oneByRole(root, 'preview').hidden, false)
+  assert.match(oneByRole(root, 'scan-info').textContent, /DXF/u)
+  assert.match(oneByRole(root, 'scan-unit').textContent, /0\.001/u)
+  assert.match(oneByRole(root, 'scan-warnings').textContent, /HATCH/u)
+  const layerToggles = byRole(root, 'layer-toggle')
+  assert.equal(layerToggles.length, 2)
+  assert.equal(byRole(root, 'scan-info').length, 1)
+
+  // 取消勾选 OTHER 图层 → 预览统计与导入选项都只含 REF。
+  const otherLayer = layerToggles.find((node) => node.dataset.layer === 'OTHER')
+  assert.ok(otherLayer !== undefined)
+  otherLayer.checked = false
+  otherLayer.dispatch('change')
+  assert.match(oneByRole(root, 'scan-summary').textContent, /1 个图层/u)
+  const importButton = oneByAction(handle.footer, 'import')
+  assert.equal(importButton.disabled, false)
 
   // 填选项。
   oneByRole(root, 'name').value = '平面参照'
@@ -280,16 +384,13 @@ test('导入参照（绑定 + 上传）：请求体带 source/mode/options，成
   oneByRole(root, 'rotation').value = '90'
   oneByRole(root, 'color').value = '#ff8800'
   oneByRole(root, 'visible').checked = true
-
-  const importButton = oneByAction(handle.footer, 'import')
-  assert.equal(importButton.disabled, false)
   importButton.dispatch('click')
   await settle()
 
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, '/api/struct/references/import?workspace=test%3Aproj')
-  assert.equal(calls[0].method, 'POST')
-  assert.deepEqual(calls[0].body, {
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url, '/api/struct/references/import?workspace=test%3Aproj')
+  assert.equal(calls[1].method, 'POST')
+  assert.deepEqual(calls[1].body, {
     source: { kind: 'upload', name: 'plan.dxf', bytesBase64: 'AQID' },
     mode: 'bind',
     options: {
@@ -298,6 +399,8 @@ test('导入参照（绑定 + 上传）：请求体带 source/mode/options，成
       origin: [1, 2, 3],
       rotation: Math.PI / 2,
       color: '#ff8800',
+      colorMode: 'layer',
+      layers: ['REF'],
     },
   })
   assert.equal(refreshCalls, 1)
@@ -306,12 +409,15 @@ test('导入参照（绑定 + 上传）：请求体带 source/mode/options，成
   assert.ok(notifications.some((item) => item.tone === 'warn' && /告警/u.test(item.message)))
 })
 
-test('导入参照（链接 + 路径）：接受 path 来源，请求体 mode=link', async () => {
+test('导入参照（链接 + 路径）：接受 path 来源，scan 后请求体 mode=link', async () => {
   const handle = createHandle()
   const api = createApi(handle, { kind: 'path', path: '/allowed/plan.dxf' })
   const calls = []
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+    if (url.startsWith('/api/struct/references/scan')) {
+      return mockResponse(200, SCAN_PREVIEW)
+    }
     return mockResponse(200, {
       ok: true,
       reference: { id: 'ref-1', name: 'plan.dxf' },
@@ -329,12 +435,13 @@ test('导入参照（链接 + 路径）：接受 path 来源，请求体 mode=li
   oneByRole(root, 'pick').dispatch('click')
   await settle()
   assert.equal(oneByRole(root, 'file-info').textContent, 'plan.dxf')
+  assert.equal(calls[0].url, '/api/struct/references/scan')
   const importButton = oneByAction(handle.footer, 'import')
   assert.equal(importButton.disabled, false)
   importButton.dispatch('click')
   await settle()
-  assert.equal(calls[0].body.mode, 'link')
-  assert.deepEqual(calls[0].body.source, { kind: 'path', path: '/allowed/plan.dxf' })
+  assert.equal(calls[1].body.mode, 'link')
+  assert.deepEqual(calls[1].body.source, { kind: 'path', path: '/allowed/plan.dxf' })
   assert.equal(handle.closed, true)
 })
 
@@ -371,13 +478,18 @@ test('导入失败不关窗：服务端原文显示在状态 / setError', async 
     name: 'plan.dxf',
     bytes: new Uint8Array([1]),
   })
+  const fetchImpl = async (url) => {
+    if (url.startsWith('/api/struct/references/scan')) {
+      return mockResponse(200, SCAN_PREVIEW)
+    }
+    return mockResponse(422, {
+      ok: false,
+      error: { code: 'reference-empty-geometry', message: '没有可显示的线框几何' },
+    })
+  }
   openReferenceImportDialog(api, {
     store: { workspaceId: 'test:proj' },
-    fetchImpl: async () =>
-      mockResponse(422, {
-        ok: false,
-        error: { code: 'reference-empty-geometry', message: '没有可显示的线框几何' },
-      }),
+    fetchImpl,
     notify: () => {},
   })
   const root = handle.body.children[0]
@@ -392,6 +504,40 @@ test('导入失败不关窗：服务端原文显示在状态 / setError', async 
   const status = oneByRole(root, 'status')
   assert.match(status.textContent, /没有可显示的线框几何/u)
   assert.ok(handle.errors.some((message) => /没有可显示的线框几何/u.test(String(message))))
+})
+
+test('扫描预览失败：明确错误、导入按钮保持禁用、不发 import 请求', async () => {
+  const handle = createHandle()
+  const api = createApi(handle, {
+    kind: 'upload',
+    name: 'plan.dxf',
+    bytes: new Uint8Array([1]),
+  })
+  const calls = []
+  const fetchImpl = async (url) => {
+    calls.push(url)
+    return mockResponse(400, {
+      ok: false,
+      error: { code: 'reference-parse-failed', message: '图纸解析失败：Unexpected EOF' },
+    })
+  }
+  openReferenceImportDialog(api, {
+    store: { workspaceId: 'test:proj' },
+    fetchImpl,
+    notify: () => {},
+  })
+  const root = handle.body.children[0]
+  const bindMode = oneByRole(root, 'mode-bind')
+  bindMode.checked = true
+  bindMode.dispatch('change')
+  oneByRole(root, 'pick').dispatch('click')
+  await settle()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0], '/api/struct/references/scan')
+  assert.match(oneByRole(root, 'status').textContent, /图纸解析失败/u)
+  assert.equal(oneByRole(root, 'preview').hidden, true)
+  assert.equal(oneByAction(handle.footer, 'import').disabled, true)
+  assert.equal(handle.closed, false)
 })
 
 /* ─────────────────────────── 参照管理 ─────────────────────────── */
@@ -535,4 +681,116 @@ test('参照管理：缺失文件 / 会话级不持久化都有可见标注', as
   assert.equal(missing.length, 1)
   assert.match(missing[0].textContent, /文件缺失/u)
   assert.match(root.textContent, /仅本会话/u)
+})
+
+test('参照管理：图层开关 / 变换编辑 / 自定义色 / 重新解析都发对应请求', async () => {
+  const handle = createHandle()
+  const api = createApi(handle, null)
+  const calls = []
+  const notifications = []
+  let refreshCalls = 0
+  let references = [
+    {
+      id: 'ref-1',
+      name: '平面',
+      format: 'dxf',
+      source: { mode: 'bind', path: 'references-files/ref-1.dxf' },
+      visible: true,
+      color: '#8fb8d8',
+      colorMode: 'layer',
+      layers: ['A'],
+      availableLayers: ['A', 'B'],
+      transform: { unitScale: 0.001, origin: [0, 0, 0], rotation: 0 },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      persisted: true,
+      exists: true,
+    },
+  ]
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method ?? 'GET'
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    calls.push({ url, method, body })
+    if (method === 'PATCH') {
+      references = references.map((item) =>
+        item.id === 'ref-1' ? { ...item, ...body } : item,
+      )
+      return mockResponse(200, { ok: true, reference: references[0] })
+    }
+    if (method === 'POST' && url.includes('/reload')) {
+      return mockResponse(200, {
+        ok: true,
+        reference: references[0],
+        geometry: { status: 'ok', segmentCount: 3 },
+      })
+    }
+    if (url.startsWith('/api/struct/references/geometry')) {
+      return mockResponse(200, { ok: true, persistent: true, references: [] })
+    }
+    return mockResponse(200, { ok: true, persistent: true, references })
+  }
+  const store = {
+    workspaceId: 'test:proj',
+    referencesGeometry: [
+      { id: 'ref-1', status: 'ok', availableLayers: ['A', 'B'], warnings: [] },
+    ],
+    refreshReferences: async () => {
+      refreshCalls += 1
+    },
+  }
+  openReferenceManagerDialog(api, {
+    store,
+    fetchImpl,
+    notify: (message, tone) => notifications.push({ message, tone }),
+    refresh: () => store.refreshReferences(),
+  })
+  await settle()
+  const root = handle.body.children[0]
+  const layerToggles = () => byRole(root, 'layer-toggle')
+  assert.equal(layerToggles().length, 2)
+
+  // 勾上 B 图层 → PATCH {layers:['A','B']}。
+  const toggleB = layerToggles().find((node) => node.dataset.layer === 'B')
+  assert.ok(toggleB !== undefined)
+  toggleB.checked = true
+  toggleB.dispatch('change')
+  await settle(20)
+  let patch = calls.filter((call) => call.method === 'PATCH').at(-1)
+  assert.ok(patch !== undefined)
+  assert.equal(patch.url, '/api/struct/references/ref-1?workspace=test%3Aproj')
+  assert.deepEqual(patch.body, { layers: ['A', 'B'] })
+
+  // 变换编辑 → PATCH unitScale/origin/rotation（度→弧度）。
+  oneByRole(root, 'unit-scale').value = '1'
+  oneByRole(root, 'origin').value = '4,5,6'
+  oneByRole(root, 'rotation').value = '45'
+  oneByAction(root, 'apply-transform').dispatch('click')
+  await settle(20)
+  patch = calls.filter((call) => call.method === 'PATCH').at(-1)
+  assert.equal(patch.body.unitScale, 1)
+  assert.deepEqual(patch.body.origin, [4, 5, 6])
+  assert.ok(Math.abs(patch.body.rotation - Math.PI / 4) < 1e-12)
+
+  // 取消「按图层颜色」→ 切自定义色（带当前颜色）。
+  const colorMode = oneByRole(root, 'color-mode')
+  colorMode.checked = false
+  colorMode.dispatch('change')
+  await settle(20)
+  patch = calls.filter((call) => call.method === 'PATCH').at(-1)
+  assert.equal(patch.body.colorMode, 'custom')
+  assert.equal(patch.body.color, '#8fb8d8')
+
+  // 重新解析 → POST /reload，随后刷新 store / 列表。
+  const before = calls.length
+  oneByAction(root, 'reload-item').dispatch('click')
+  await settle(20)
+  const reloadCall = calls.find(
+    (call, index) => index >= before && call.method === 'POST' && call.url.includes('/reload'),
+  )
+  assert.ok(reloadCall !== undefined)
+  assert.equal(
+    reloadCall.url,
+    '/api/struct/references/ref-1/reload?workspace=test%3Aproj',
+  )
+  assert.ok(refreshCalls >= 4)
+  assert.ok(notifications.some((item) => /已重新解析参照/u.test(item.message)))
 })

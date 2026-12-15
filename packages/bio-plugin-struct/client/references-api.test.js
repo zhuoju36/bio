@@ -10,7 +10,9 @@ import {
   requestReferenceDelete,
   requestReferenceGeometry,
   requestReferenceImport,
+  requestReferenceReload,
   requestReferencesList,
+  requestReferenceScan,
   requestReferenceUpdate,
 } from './references-api.js'
 
@@ -182,4 +184,31 @@ test('失败响应：带服务端原文 + 文件来源稳定码提示', async ()
   })
   assert.equal(network.ok, false)
   assert.match(network.message, /connection refused/u)
+})
+
+test('requestReferenceScan / Reload：POST JSON source、POST /:id/reload', async () => {
+  const scan = recordingFetch(() =>
+    mockResponse(200, { ok: true, file: { name: 'plan.dxf' }, layers: [] }),
+  )
+  const source = { kind: 'path', path: '/allowed/plan.dxf' }
+  const scanResult = await requestReferenceScan({ source, fetchImpl: scan.fetchImpl })
+  assert.equal(scanResult.ok, true)
+  assert.equal(scan.calls[0].url, '/api/struct/references/scan')
+  assert.equal(scan.calls[0].method, 'POST')
+  assert.deepEqual(JSON.parse(scan.calls[0].body), { source })
+
+  const reload = recordingFetch(() =>
+    mockResponse(200, { ok: true, geometry: { status: 'ok' } }),
+  )
+  const reloadResult = await requestReferenceReload({
+    workspace: 'test:proj',
+    id: 'ref-1',
+    fetchImpl: reload.fetchImpl,
+  })
+  assert.equal(reloadResult.ok, true)
+  assert.equal(
+    reload.calls[0].url,
+    '/api/struct/references/ref-1/reload?workspace=test%3Aproj',
+  )
+  assert.equal(reload.calls[0].method, 'POST')
 })
