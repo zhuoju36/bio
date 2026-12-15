@@ -33,6 +33,9 @@ examples/bio-demo-web/assets/
 # SAP2000 样例模型（用户提供，勿入库）
 samples/
 
+# 外部 IDS/IFC 真机样例：只做本地校验，不随仓库分发（来源见本地 ids-samples/README.md）
+ids-samples/
+
 # Electron 桌面构建暂存与产物
 packages/bio-desktop/stage/
 packages/bio-desktop/release/
