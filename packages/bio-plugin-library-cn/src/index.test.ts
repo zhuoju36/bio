@@ -6,7 +6,7 @@ import { Context } from 'cordis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   createBuiltinSectionShapeRegistry,
   materialFromLibrary,
   sectionFromLibrary,
@@ -43,7 +43,7 @@ import {
 
 function blankDocument(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '内置库导入测试',
     units: 'SI',
@@ -209,7 +209,7 @@ test('截面库：九条型号齐全、尺寸用米、parts 是单 part 且材�
       assert.ok(value < 1, `${entry.entryId}.${key}=${value} 看着像毫米：文档层一律米`)
     }
     const computed = computeEntry(entry)
-    for (const key of ['A', 'Iu', 'Iv', 'J'] as const) {
+    for (const key of ['A', 'Iv', 'Iw', 'J'] as const) {
       const value = computed[key]
       assert.ok(
         Number.isFinite(value) && value > 0,
@@ -224,7 +224,7 @@ function legacyHSection(h: number, b: number, tw: number, tf: number) {
   const hw = h - 2 * tf
   return {
     A: 2 * b * tf + hw * tw,
-    Iu: (b * h ** 3 - (b - tw) * hw ** 3) / 12,
+    Iw: (b * h ** 3 - (b - tw) * hw ** 3) / 12,
     Iv: (2 * tf * b ** 3 + hw * tw ** 3) / 12,
     J: (2 * b * tf ** 3 + hw * tw ** 3) / 3,
   }
@@ -237,7 +237,7 @@ test('截面库：HW/HM 三型号与改造前 hSectionProperties 的旧值逐位
     if (part.shape !== 'I') throw new Error(`夹具错误：${entryId} 不是 I part`)
     const expected = legacyHSection(part.height, part.flangeWidth, part.webThickness, part.flangeThickness)
     const computed = computeEntry(entry)
-    for (const key of ['A', 'Iu', 'Iv', 'J'] as const) {
+    for (const key of ['A', 'Iv', 'Iw', 'J'] as const) {
       const relative = Math.abs(computed[key] - expected[key]) / Math.max(Math.abs(expected[key]), 1)
       assert.ok(relative < 1e-12, `${entryId}.${key} 应与旧公式逐位一致（相对 ${relative}）`)
     }
@@ -245,37 +245,37 @@ test('截面库：HW/HM 三型号与改造前 hSectionProperties 的旧值逐位
 
   const hw300 = computeEntry(sectionEntry('HW300x300'))
   assert.ok(Math.abs(hw300.A - 0.0117) < 1e-12, `A=${hw300.A}`)
-  assert.ok(Math.abs(hw300.Iu - 1.9932749999999996e-4) < 1e-12, `Iu=${hw300.Iu}`)
+  assert.ok(Math.abs(hw300.Iw - 1.9932749999999996e-4) < 1e-12, `Iw=${hw300.Iw}`)
   assert.ok(Math.abs(hw300.Iv - 6.752249999999999e-5) < 1e-12, `Iv=${hw300.Iv}`)
-  assert.ok(hw300.Iu > hw300.Iv, 'H 型钢的强轴必须是 Iu')
+  assert.ok(hw300.Iw > hw300.Iv, 'H 型钢的强轴必须是 Iw')
 })
 
-test('截面库：与 GB/T 11263 规格表（含圆角）的偏差来自圆角，A/Iu 偏小 5% 以内', () => {
+test('截面库：与 GB/T 11263 规格表（含圆角）的偏差来自圆角，A/Iw 偏小 5% 以内', () => {
   const specTable = {
-    HW200x200: { A: 6.353e-3, Iu: 4.72e-5, Iv: 1.6e-5 },
-    HW300x300: { A: 1.198e-2, Iu: 2.04e-4, Iv: 6.75e-5 },
-    HM294x200: { A: 7.303e-3, Iu: 1.14e-4, Iv: 1.6e-5 },
+    HW200x200: { A: 6.353e-3, Iw: 4.72e-5, Iv: 1.6e-5 },
+    HW300x300: { A: 1.198e-2, Iw: 2.04e-4, Iv: 6.75e-5 },
+    HM294x200: { A: 7.303e-3, Iw: 1.14e-4, Iv: 1.6e-5 },
   } as const
   for (const [entryId, expected] of Object.entries(specTable)) {
     const computed = computeEntry(sectionEntry(entryId))
     const deviation = (actual: number, reference: number) => (actual - reference) / reference
     const aDev = deviation(computed.A, expected.A)
-    const iuDev = deviation(computed.Iu, expected.Iu)
+    const iwDev = deviation(computed.Iw, expected.Iw)
     const ivDev = deviation(computed.Iv, expected.Iv)
     assert.ok(aDev > -0.05 && aDev < 0.02, `${entryId} A 偏差 ${(aDev * 100).toFixed(2)}% 超限`)
-    assert.ok(iuDev > -0.05 && iuDev < 0.02, `${entryId} Iu 偏差 ${(iuDev * 100).toFixed(2)}% 超限`)
+    assert.ok(iwDev > -0.05 && iwDev < 0.02, `${entryId} Iw 偏差 ${(iwDev * 100).toFixed(2)}% 超限`)
     assert.ok(Math.abs(ivDev) < 0.02, `${entryId} Iv 偏差 ${(ivDev * 100).toFixed(2)}% 应小于 2%`)
   }
 })
 
 test('截面库：方箱 / 圆管 / 槽钢 / 角钢 / T / Z 形的量级正确', () => {
   const box = computeEntry(sectionEntry('BOX200x200x12'))
-  assert.ok(Math.abs(box.Iu - box.Iv) < 1e-12, '正方形箱形的两个主轴惯性矩必须相等')
+  assert.ok(Math.abs(box.Iw - box.Iv) < 1e-12, '正方形箱形的两个主轴惯性矩必须相等')
   assert.ok(Math.abs(box.A - 0.009024) < 1e-12, `A=${box.A}`)
 
   const pipe = computeEntry(sectionEntry('CHS400x12'))
   assert.ok(Math.abs(pipe.A - 0.0146272553951141) < 1e-12, `A=${pipe.A}`)
-  assert.ok(Math.abs(pipe.J - 2 * pipe.Iu) < 1e-15, '圆管 J = 2I')
+  assert.ok(Math.abs(pipe.J - 2 * pipe.Iw) < 1e-15, '圆管 J = 2I')
 
   const channel = computeEntry(sectionEntry('C20a'))
   assert.ok(Math.abs(channel.A - 0.002852) < 1e-12, `A=${channel.A}`)
@@ -284,7 +284,7 @@ test('截面库：方箱 / 圆管 / 槽钢 / 角钢 / T / Z 形的量级正确',
 
   const angle = computeEntry(sectionEntry('L100x10'))
   assert.ok(Math.abs(angle.A - 0.0019) < 1e-12, `A=${angle.A}`)
-  assert.ok(Math.abs((angle.principalAngle ?? 0) - Math.PI / 4) < 1e-12, '等边角钢主轴 45°')
+  assert.ok(Math.abs(Math.abs(angle.principalAngle ?? 0) - Math.PI / 4) < 1e-12, '等边角钢主轴 |角度|=45°')
 
   const tee = computeEntry(sectionEntry('T200x200'))
   assert.ok(Math.abs(tee.A - (0.2 * 0.012 + (0.2 - 0.012) * 0.008)) < 1e-12, `A=${tee.A}`)

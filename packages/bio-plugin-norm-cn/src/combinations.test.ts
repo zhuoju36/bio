@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -38,7 +38,7 @@ interface FixtureOptions {
 function document(options: FixtureOptions = {}): ProjectDocumentV8 {
   // 夹具仍用 v6 坐标 / 荷载写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '自动组合测试',
     units: 'SI',

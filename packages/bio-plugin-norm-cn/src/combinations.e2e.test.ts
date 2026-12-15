@@ -9,7 +9,7 @@ import { Context } from 'cordis'
 import { caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type { SolveResult } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -96,7 +96,7 @@ function portalFrameDocument(): ProjectDocumentV8 {
       id: 10,
       name: '恒载',
       kind: 'dead',
-      loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+      loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }],
     },
     {
       id: 11,
@@ -118,7 +118,7 @@ function portalFrameDocument(): ProjectDocumentV8 {
   ]
 
   return v8Fixture({
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '门式刚架（自动组合真机端到端）',
     units: 'SI',

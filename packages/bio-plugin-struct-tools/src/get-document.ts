@@ -30,7 +30,7 @@
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import { FORMAT_VERSION_V8, MEMBER_KINDS_V7 } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION, MEMBER_KINDS_V7 } from '@building-in-one/bio-struct-analysis'
 import type {
   Joint,
   MemberKindV7,
@@ -189,7 +189,7 @@ export interface DocumentSummaryOptions {
 export interface DocumentSummary {
   readonly guid: string
   readonly name: string
-  readonly formatVersion: typeof FORMAT_VERSION_V8
+  readonly formatVersion: typeof FORMAT_VERSION
   readonly units: string
   readonly conventions: string
   readonly counts: DocumentCounts
@@ -334,7 +334,7 @@ export function summarizeDocument(
   const summary: DocumentSummary = {
     guid: document.guid,
     name: document.name,
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     units: document.units,
     conventions: document.conventions,
     counts: documentCounts(document),

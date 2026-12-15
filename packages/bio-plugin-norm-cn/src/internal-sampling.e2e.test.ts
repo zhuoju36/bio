@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf, runChecks } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, caseResultOf, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -104,7 +104,7 @@ function baseDocument(
   frameSections: readonly FrameSectionDef[] = [BEAM_SECTION],
 ): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '跨内弯矩极值测试',
     units: 'SI',
@@ -138,7 +138,7 @@ function beamMember(segments = 1): ProjectDocument['members'][number] {
     points: [[0, 0, 0], [SPAN, 0, 0]],
     ...(segments > 1 ? { segments } : {}),
     // 简支：两端固接支座 + 两端释放弯曲，端弯矩恒为 0；跨中弯矩必须由跨内重建抓到。
-    releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+    releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] },
   }
 }
 
@@ -146,7 +146,7 @@ const FIXED_LEFT: Support = { id: 7, target: { kind: 'member-end', member: 1, en
 const FIXED_RIGHT: Support = { id: 8, target: { kind: 'member-end', member: 1, end: 'j' }, preset: 'fixed' }
 
 function linePattern(id: number, name: string, q: number): LoadPattern {
-  return { id, name, kind: 'live', loads: [{ kind: 'line', member: 1, direction: 'local-z', q }] }
+  return { id, name, kind: 'live', loads: [{ kind: 'line', member: 1, direction: 'local-v', q }] }
 }
 
 function staticCase(name: string, pattern: string, factor = 1): DocumentLoadCase {
@@ -300,7 +300,7 @@ function portalFrameDocument(segments: number): ProjectDocumentV8 {
       { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
       { id: 8, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'fixed' },
     ],
-    [{ id: 10, name: '恒载', kind: 'dead', loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }] }],
+    [{ id: 10, name: '恒载', kind: 'dead', loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }] }],
     [staticCase('恒载', '恒载')],
     [],
     [BEAM_SECTION, COLUMN_SECTION],
@@ -512,7 +512,7 @@ function spanCase(name: string, overrides: Partial<AnalysisCase> = {}): Analysis
     name,
     type: 'linear-static' as const,
     spec: { type: 'linear-static' as const },
-    elementLoads: [{ element: 1, components: [0, 0, -UDL, 0, 0, 0] }],
+    elementLoads: [{ element: 1, components: [0, -UDL, 0, 0, 0, 0] }],
     ...overrides,
   }
   return base as AnalysisCase
@@ -524,7 +524,7 @@ test('判据：模型没有工况表 → skipped（不假设荷载为零）', ()
   assert.ok(sourceMember !== undefined)
   const { releases: _releases, ...withoutReleases } = sourceMember
   const document: ProjectDocumentV8 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
-  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0 }) } })
+  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], {
     document,
     model: UNIT_MODEL,
@@ -538,7 +538,7 @@ test('判据：模型没有工况表 → skipped（不假设荷载为零）', ()
 test('判据：端力与重建的分布荷载不平衡 → skipped（不自带过时/错误荷载）', () => {
   // 模型说施加了 50 kN/m 均布，但端力剪力是 0：M(L)=0 与另一端 0 的平衡对不上。
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [spanCase('恒载')] }
-  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: 0 }) } })
+  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.equal(first?.verdict, 'skipped')
   assert.match(first?.skipReason ?? '', /不平衡/)
@@ -548,10 +548,10 @@ test('判据：单元荷载含分布弯矩 my → skipped（重建公式没有�
   const model: AnalysisModel = {
     ...UNIT_MODEL,
     cases: [spanCase('恒载', {
-      elementLoads: [{ element: 1, components: [0, 0, -UDL, 0, 1_000, 0] }],
+      elementLoads: [{ element: 1, components: [0, -UDL, 0, 0, 1_000, 0] }],
     } as Partial<AnalysisCase>)],
   }
-  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ vzI: (UDL * SPAN) / 2 }) } })
+  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ vyI: (UDL * SPAN) / 2 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.equal(first?.verdict, 'skipped')
   assert.match(first?.skipReason ?? '', /不重建的分量/)
@@ -562,7 +562,7 @@ test('判据：连续加载链（continuesFrom）→ skipped（端力含累计�
     ...UNIT_MODEL,
     cases: [spanCase('非线性', { continuesFrom: '前序工况' } as Partial<AnalysisCase>)],
   }
-  const result = unitResult({ 非线性: { localEndForces: unitEndForces({ myI: 0, myJ: 0 }) } })
+  const result = unitResult({ 非线性: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.equal(first?.verdict, 'skipped')
   assert.match(first?.skipReason ?? '', /连续加载链/)
@@ -570,7 +570,7 @@ test('判据：连续加载链（continuesFrom）→ skipped（端力含累计�
 
 test('判据：结果里有工况、模型工况表里没有它 → skipped（不猜荷载）', () => {
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [spanCase('另一个工况')] }
-  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0 }) } })
+  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.equal(first?.verdict, 'skipped')
   assert.match(first?.skipReason ?? '', /没有名为「恒载」的工况/)
@@ -579,7 +579,7 @@ test('判据：结果里有工况、模型工况表里没有它 → skipped（�
 test('判据：跨内极值与端力一致（简支均布手算 qL²/8），不依赖求解器', () => {
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [spanCase('恒载')] }
   const result = unitResult({
-    恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (UDL * SPAN) / 2 }) },
+    恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (UDL * SPAN) / 2 }) },
   })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.ok(first)
@@ -593,12 +593,12 @@ test('判据：梯形荷载（ramp）的跨内极值 x=L/√3、|M|=q₀L²/(9�
   const model: AnalysisModel = {
     ...UNIT_MODEL,
     cases: [spanCase('三角荷载', {
-      elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [0, 0, -q0, 0, 0, 0] }],
+      elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [0, -q0, 0, 0, 0, 0] }],
     } as Partial<AnalysisCase>)],
   }
   // 三角度荷载（i 端 0 → j 端 q₀）的简支反力：i 端 R=q₀L/6（向上）。
   const result = unitResult({
-    三角荷载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (q0 * SPAN) / 6 }) },
+    三角荷载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (q0 * SPAN) / 6 }) },
   })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.ok(first)
@@ -607,21 +607,21 @@ test('判据：梯形荷载（ramp）的跨内极值 x=L/√3、|M|=q₀L²/(9�
   relative(first.inputs['controllingAt'] as number | undefined, 1 / Math.sqrt(3), 1e-12, '三角度荷载控制位置 x=L/√3')
 })
 
-test('判据：弱轴弯曲（局部 y 荷载、Mz 控制）同样取跨内极值', () => {
+test('判据：弱轴弯曲（局部 w 荷载、My/Mv 控制）同样取跨内极值', () => {
   const q = 20_000
   const model: AnalysisModel = {
     ...UNIT_MODEL,
     cases: [spanCase('弱轴均布', {
-      elementLoads: [{ element: 1, components: [0, -q, 0, 0, 0, 0] }],
+      elementLoads: [{ element: 1, components: [0, 0, -q, 0, 0, 0] }],
     } as Partial<AnalysisCase>)],
   }
   const result = unitResult({
-    弱轴均布: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (q * SPAN) / 2 }) },
+    弱轴均布: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (q * SPAN) / 2 }) },
   })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.ok(first)
   assert.notEqual(first.verdict, 'skipped')
-  assert.equal(first.inputs['controllingAxis'], 'mz', '弱轴截面模量更小，Mz 控制')
+  assert.equal(first.inputs['controllingAxis'], 'my', '弱轴截面模量更小，My 控制')
   relative(first.demand, (q * SPAN * SPAN) / 8, 1e-12, '弱轴跨中 |M|=qL²/8')
   relative(first.inputs['controllingAt'] as number | undefined, 0.5, 1e-12, '弱轴控制位置 at=0.5')
 })
@@ -648,7 +648,7 @@ test('判据：二阶（p-delta）结果没有跨内荷载也不能按端弯矩�
   const { releases: _releases, ...withoutReleases } = sourceMember
   const document: ProjectDocumentV8 = { ...UNIT_DOCUMENT, members: [withoutReleases] }
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [pDeltaCase as AnalysisCase] }
-  const result = unitResult({ 二阶: { localEndForces: unitEndForces({ myI: 1_000, myJ: 2_000, vzI: 0 }) } })
+  const result = unitResult({ 二阶: { localEndForces: unitEndForces({ mzI: 1_000, mzJ: 2_000, vyI: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], { document, model, result, metric: () => [] })
   assert.equal(first?.verdict, 'skipped')
   assert.match(first?.skipReason ?? '', /不平衡/)
@@ -669,7 +669,7 @@ test('判据：跨内有分布荷载 + 端部刚臂 → skipped（按结点距�
     cases: [spanCase('恒载')],
   }
   const result = unitResult({
-    恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (UDL * SPAN) / 2 }) },
+    恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (UDL * SPAN) / 2 }) },
   })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.equal(first?.verdict, 'skipped')
@@ -687,7 +687,7 @@ test('runChecks 不重新求解：solve() 只被 run() 调用一次（跨内重�
     async solve(model: AnalysisModel): Promise<SolveResult> {
       state.solveCalls += 1
       const result: CaseResult = {
-        localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (UDL * SPAN) / 2 }),
+        localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (UDL * SPAN) / 2 }),
       }
       const cases: Record<string, CaseOutcome> = {}
       for (const loadCase of model.cases ?? []) cases[loadCase.name] = { kind: 'static', result }
@@ -731,9 +731,9 @@ test('runChecks 不重新求解：solve() 只被 run() 调用一次（跨内重�
 
 /* ─────────────────── 两端释放但跨内无荷载：仍跳过 ─────────────────── */
 
-test('判据：两端释放 ry+rz 且跨内无横向荷载 → 仍按只受轴力 skipped（不是 0 弯矩通过）', () => {
+test('判据：两端释放 rv+rw 且跨内无横向荷载 → 仍按只受轴力 skipped（不是 0 弯矩通过）', () => {
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [spanCase('恒载', { elementLoads: [] } as Partial<AnalysisCase>)] }
-  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0 }) } })
+  const result = unitResult({ 恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0 }) } })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.equal(first?.verdict, 'skipped')
   assert.match(first?.skipReason ?? '', /只受轴力/)
@@ -742,7 +742,7 @@ test('判据：两端释放 ry+rz 且跨内无横向荷载 → 仍按只受轴�
 test('判据：两端释放但跨内有横向荷载 → 按简支梁验算（不再当成只受轴力）', () => {
   const model: AnalysisModel = { ...UNIT_MODEL, cases: [spanCase('恒载')] }
   const result = unitResult({
-    恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (UDL * SPAN) / 2 }) },
+    恒载: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (UDL * SPAN) / 2 }) },
   })
   const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
   assert.ok(first)
