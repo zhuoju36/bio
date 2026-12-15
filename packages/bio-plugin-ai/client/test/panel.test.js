@@ -148,7 +148,7 @@ test('描述符：id 带命名空间、占 ai 槽位（不再占右栏第 5 个�
 
 /* ────────────────────────────── 三段布局 ────────────────────────────── */
 
-test('布局（P265）：输入条只有输入框，按钮/chip/状态/斜杠提示全部移除', async () => {
+test('布局（P265/2026-12-15）：输入条保留输入框与发送按钮，其它 chip/状态/斜杠提示移除', async () => {
   const { container } = mountPanel({
     getTools: () => null,
     resolveSource: () => ({
@@ -171,8 +171,19 @@ test('布局（P265）：输入条只有输入框，按钮/chip/状态/斜杠提
   assert.equal(input.getAttribute('role'), 'combobox')
   assert.equal(input.getAttribute('aria-expanded'), 'false')
 
-  // P265 的核心：输入条里不再有任何右侧按钮/chip/状态/斜杠提示。
-  assert.equal(findByTag(form, 'button').length, 0, '输入条不得再有发送/停止/模式/状态按钮')
+  // 2026-12-15 用户裁决：输入行右侧恢复常驻发送/停止切换按钮；
+  // P265 移除的模式/状态按钮与 chip 仍不得恢复。
+  const formButtons = findByTag(form, 'button')
+  assert.equal(formButtons.length, 1, '输入条只应有发送/停止按钮')
+  assert.equal(formButtons[0].dataset['role'], 'ai-send')
+  assert.equal(formButtons[0].textContent, translate('zh-CN', 'ai.send'), '空闲态显示发送')
+  assert.match(formButtons[0].className, /bio-ai-send-btn/)
+  assert.doesNotMatch(formButtons[0].className, /is-stop/, '空闲态不应是停止样式')
+  assert.equal(
+    formButtons[0].getAttribute('aria-label'),
+    translate('zh-CN', 'ai.send-aria'),
+    '空闲态 aria 说明发送',
+  )
   assert.equal(findByClass(form, 'bio-ai-chips').length, 0, '上下文 chip 已移除')
   assert.equal(findByClass(form, 'bio-ai-chip').length, 0, '上下文 chip 已移除')
   assert.equal(findByClass(form, 'bio-ai-state').length, 0, '状态按钮已移除')
@@ -708,7 +719,7 @@ test('无工具：不调用模型，也不假装能算（no-tools 走同一条�
 
 /* ────────────────────────────── 发送反馈（P94） ────────────────────────────── */
 
-test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按队列语义 followup', async () => {
+test('发送：发送按钮空闲显示发送、运行中变停止；Enter 发送，运行中再 Enter 仍按队列语义 followup', async () => {
   const pending = deferredReply()
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({
@@ -721,6 +732,14 @@ test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按
   const input = findByClass(container, 'bio-ai-input')[0]
   const drawer = findByClass(container, 'bio-ai-drawer')[0]
   assert.match(drawer.className, /is-hidden/, '初始抽屉是收起的')
+  const sendButton = findByTag(form, 'button').find(
+    (node) => node.dataset?.['role'] === 'ai-send',
+  )
+  assert.ok(sendButton, '输入行应有常驻发送/停止按钮')
+  assert.equal(sendButton.textContent, translate('zh-CN', 'ai.send'), '空闲显示发送')
+  assert.equal(sendButton.dataset['state'], 'send')
+  assert.doesNotMatch(sendButton.className, /is-stop/, '空闲不是停止样式')
+  assert.equal(sendButton.getAttribute('aria-label'), translate('zh-CN', 'ai.send-aria'))
 
   input.value = '读取当前结构文档'
   form.dispatch('submit')
@@ -728,14 +747,17 @@ test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按
 
   assert.doesNotMatch(drawer.className, /is-hidden/, '发送后抽屉必须自动展开')
   assert.ok(container.textContent.includes('读取当前结构文档'), '用户气泡必须先于回复出现')
-  // 运行中输入框保持可用；比 P265 多一个**只在运行中出现**的停止出口
-  // （2026-12-12 裁决：/stop 与 Esc 都不可发现，但输入条仍不得有常驻控件）。
+  // 2026-12-15 裁决：输入行右侧是常驻发送/停止切换按钮；空闲显示「发送」，
+  // 运行中变为「停止」，输入框始终保持可用。
   assert.equal(input.disabled, false, '运行中不能禁用输入框（提交走队列）')
-  const runningStops = findByTag(form, 'button').filter(
-    (node) => node.dataset?.['role'] === 'ai-stop',
+  assert.equal(sendButton.textContent, translate('zh-CN', 'ai.stop'), '运行中按钮显示停止')
+  assert.match(sendButton.className, /bio-ai-send-btn is-stop/)
+  assert.equal(sendButton.dataset['state'], 'stop')
+  assert.equal(
+    sendButton.getAttribute('aria-label'),
+    translate('zh-CN', 'ai.stop-aria'),
+    '运行中 aria 说明停止',
   )
-  assert.equal(runningStops.length, 1, '运行中应恰有一个停止按钮')
-  assert.equal(runningStops[0].textContent, translate('zh-CN', 'ai.stop'))
   assert.equal(input.getAttribute('aria-busy'), 'true', '运行中 aria-busy 应可被读屏感知')
 
   // 运行中再提交：进入队列（默认 followup），而不是被丢弃或并发发送。
@@ -753,6 +775,28 @@ test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按
   assert.ok(container.textContent.includes('已读取：4 个构件。'), '助手最终回复必须显示')
   assert.equal(input.getAttribute('aria-busy'), 'false')
   assert.equal(findByClass(container, 'bio-ai-queue-item').length, 0, 'followup 必须被取走并自动发送')
+  assert.equal(sendButton.textContent, translate('zh-CN', 'ai.send'), '本轮结束后按钮恢复发送')
+  assert.doesNotMatch(sendButton.className, /is-stop/)
+})
+
+test('发送按钮：空闲点击输入行右侧按钮走现有发送路径', async () => {
+  const scripted = scriptedChat([textReply('收到')])
+  const { container } = mountPanel({
+    chat: scripted.chat,
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const sendButton = findByClass(container, 'bio-ai-send-btn')[0]
+  assert.ok(sendButton, '空闲时发送按钮必须存在')
+
+  input.value = '点击发送'
+  sendButton.dispatch('click', {})
+  await flush()
+
+  assert.equal(scripted.requests.length, 1, '点击发送按钮必须发起一次模型请求')
+  assert.ok(container.textContent.includes('点击发送'), '用户输入进入对话')
 })
 
 test('工具成功：不画工具行，只保留助手回复（P273）', async () => {
@@ -1181,9 +1225,11 @@ test('停止：运行中点停止按钮中断 turn，Esc / `/stop` 是同一入�
   form.dispatch('submit')
   await flushUntil(() => started, '模型调用开始')
   const stopButton = findByTag(form, 'button').find(
-    (node) => node.dataset?.['role'] === 'ai-stop',
+    (node) => node.dataset?.['role'] === 'ai-send',
   )
-  assert.ok(stopButton, '运行中应出现「停止」按钮（2026-12-12 裁决）')
+  assert.ok(stopButton, '输入行应常驻发送/停止按钮')
+  assert.equal(stopButton.textContent, translate('zh-CN', 'ai.stop'))
+  assert.match(stopButton.className, /is-stop/)
 
   // 点击停止按钮与 /stop 走同一条 stopRun：这里走点击路径。
   stopButton.dispatch('click', {})
@@ -1420,7 +1466,7 @@ test('刷新恢复：会话快照回放消息 + 计划，并标注上次 turn �
 
 /* ─────────────── P311：输入行重排 + 上下文占用 + /compact ─────────────── */
 
-test('布局（P311）：无 drawer head；输入行只有前缀/输入框；占用与模型在脚注行', async () => {
+test('布局（P311）：无 drawer head；输入行为前缀/输入框/发送按钮；占用与模型在脚注行', async () => {
   const { container } = mountPanel({
     getTools: () => null,
     readStatus: async () => ({
@@ -1440,13 +1486,13 @@ test('布局（P311）：无 drawer head；输入行只有前缀/输入框；占
   assert.ok(!container.textContent.includes('● 写操作自动应用'), '旧说明文案不残留')
   assert.ok(!container.textContent.includes('收起 ▾'), '收起按钮文案不残留')
 
-  // 2) 输入行：✦ 前缀 → 输入框 → 斜杠下拉；模型不在输入行。
+  // 2) 输入行：✦ 前缀 → 输入框 → 发送/停止按钮 → 斜杠下拉；模型不在输入行。
   const form = findByTag(container, 'form')[0]
   const children = form.childNodes.filter((node) => node.nodeType === 1)
   assert.deepEqual(
     children.map((node) => node.className),
-    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-slash-menu is-hidden'],
-    '输入行的可见顺序：前缀 → 输入框 → 下拉',
+    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-send-btn', 'bio-ai-slash-menu is-hidden'],
+    '输入行的可见顺序：前缀 → 输入框 → 发送按钮 → 下拉',
   )
   assert.equal(children[0].textContent, '✦', 'AI 四角星前缀')
   assert.deepEqual(findByClass(form, 'bio-ai-model'), [], '输入行不再包含模型')

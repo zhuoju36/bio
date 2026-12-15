@@ -3,7 +3,7 @@
  *
  * 三段（都在自己的容器里）：
  *
- * 1. **输入条**（38px，外壳给高度）：**只有输入框**；`/` 打开命令下拉（P265）；
+ * 1. **输入条**（38px，外壳给高度）：输入框 + 发送/停止按钮；`/` 打开命令下拉（P265）；
  * 2. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话；
  * 3. **计划面板**（仅计划模式）：只读计划、审批、退回、恢复。
  *
@@ -359,8 +359,9 @@ export function createAssistantPanel(options = {}) {
       /* ────────────────────── 1. 输入条 ────────────────────── */
 
       /*
-       * P265：输入条不放发送/停止/计划模式/队列模式按钮；P311 起在输入框
-       * 左侧加与命令输入框 `>` 同款的 `✦` 前缀。当前模型
+       * P265 移除了计划模式/队列模式/状态等常驻控件；2026-12-15 用户裁决
+       * 在输入行右侧恢复发送/停止切换按钮（空闲发送、运行中停止）。P311 起
+       * 输入框左侧加与命令输入框 `>` 同款的 `✦` 前缀。当前模型
        * （`DeepSeek · deepseek-flash`）移到输入框下方脚注行、位于上下文
        * 占用右侧。下拉本身也是输入框的一部分（选择后即执行），不是右侧
        * 常驻控件。
@@ -390,20 +391,25 @@ export function createAssistantPanel(options = {}) {
       input.setAttribute('aria-activedescendant', '')
 
       /**
-       * 运行中的「停止」入口：只在 turn 在跑时出现。
+       * 输入行最右的发送/停止切换按钮（2026-12-15 用户裁决）。
        *
-       * P311 决定不放**常驻**按钮（输入条已经很满），但"停止"是用户按得最急的
-       * 动作，藏进 /stop 命令不可发现；Esc 也只在知道的人手里有用。折中是
-       * 只在不忙时隐藏、忙时显示，且不占常驻宽度。
+       * 空闲点击走现有发送路径（等价 Enter），运行中点击走现有停止路径
+       * （等价 Esc / `/stop`）。按钮常驻，不再按运行状态追加/摘除 DOM；
+       * P265 移除的计划模式/队列模式/状态等其他控件仍不恢复。
        */
-      const stopChip = el('button', 'bio-ai-stop is-hidden', t('ai.stop'))
-      stopChip.type = 'button'
-      stopChip.dataset['role'] = 'ai-stop'
-      stopChip.setAttribute('aria-label', t('ai.stop-aria'))
-      stopChip.addEventListener('click', () => {
-        void stopRun()
+      const sendButton = el('button', 'bio-ai-send-btn', t('ai.send'))
+      sendButton.type = 'button'
+      sendButton.dataset['role'] = 'ai-send'
+      sendButton.dataset['state'] = 'send'
+      sendButton.setAttribute('aria-label', t('ai.send-aria'))
+      sendButton.addEventListener('click', () => {
+        if (busy) {
+          void stopRun()
+          return
+        }
+        void send()
       })
-      form.append(inputSign, input, slashMenu)
+      form.append(inputSign, input, sendButton, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -943,8 +949,8 @@ export function createAssistantPanel(options = {}) {
       /**
        * 切换运行状态（只更新可访问性与 dock 徽标）。
        *
-       * 输入框始终可用；运行中提交由 `send()` 走队列。停止不再是常驻按钮，
-       * 由 `/stop` 命令触发。
+       * 输入框始终可用；运行中提交由 `send()` 走队列。停止入口是输入行
+       * 常驻的发送/停止切换按钮（运行中也可用 Esc / `/stop`）。
        */
       const setBar = (kind, text, options = {}) => {
         barKind = kind
@@ -983,28 +989,17 @@ export function createAssistantPanel(options = {}) {
         notifyBadge()
       }
 
-      /**
-       * 运行中才把「停止」挂进输入条。
-       *
-       * 为什么不是常驻按钮：P265/P311 明确输入条不放发送/停止/模式控件；
-       * 为什么又要有：`/stop` 与 Esc 都不可发现，而"停止"是用户最急的动作。
-       * 折中是**只在运行时存在**的控件——空闲 DOM 里它根本不在，布局断言不变。
-       */
-      const syncStopChip = (visible) => {
-        const attached = stopChip.parentNode !== null && stopChip.parentNode !== undefined
-        if (visible && !attached) form.append(stopChip)
-        if (!visible && attached) stopChip.remove()
-      }
-
       const setInputBusy = (value) => {
         busy = value
         if (dockMode) dockContext.activity.setRunning('ai', value === true)
         notifyBadge()
         input.disabled = false
         input.setAttribute('aria-busy', value ? 'true' : 'false')
-        // 停止只在运行中出现：空闲时**从 DOM 摘掉**，而不是留一个隐藏按钮——
-        // P265 的"输入条不得有常驻按钮"仍然成立，运行中才多这一个出口。
-        syncStopChip(value === true)
+        // 常驻按钮只切换文案/视觉/状态/aria，不再增删 DOM。
+        sendButton.textContent = value ? t('ai.stop') : t('ai.send')
+        sendButton.className = value ? 'bio-ai-send-btn is-stop' : 'bio-ai-send-btn'
+        sendButton.dataset['state'] = value ? 'stop' : 'send'
+        sendButton.setAttribute('aria-label', value ? t('ai.stop-aria') : t('ai.send-aria'))
       }
 
       /* ────────────────────── 排队 / 模式提示 ────────────────────── */
