@@ -15,11 +15,11 @@
  *
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
- * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 右侧模型信息；不再有按钮/chip |
- * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%` |
+ * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0`；不再有按钮/chip/模型 |
+ * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%`，最右当前模型 |
  * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区滚动 |
  *
- * P311：模型信息在输入行右侧、`✦` 前缀与命令输入框的 `>` 同款；
+ * P311：模型信息在输入框下方脚注行最右、`✦` 前缀与命令输入框的 `>` 同款；
  * 抽屉 head（会话 / 自动应用说明 / 清空 / 收起）已整体移除。
  *
  * 两块浮层都贴在输入条上沿（`bottom: 38px + 26px`：AI 条 + 状态栏），
@@ -39,7 +39,7 @@ export const ASSISTANT_STYLES = `
   min-width: 0;
   display: flex;
   align-items: center;
-  /* 与命令输入行一致：前缀 / 输入框 / 模型信息之间留同一档间距（P311）。 */
+  /* 与命令输入行一致：前缀 / 输入框之间留同一档间距（P311）。 */
   gap: var(--bio-space-1);
   margin: 0;
   /* 斜杠下拉以输入条为锚点（absolute）；非 dock 宿主改用 fixed，见下。 */
@@ -93,11 +93,6 @@ export const ASSISTANT_STYLES = `
   cursor: progress;
 }
 
-/*
- * P311：模型信息从抽屉标题栏移到输入框同一行右侧
- * （DeepSeek · deepseek-flash）。flex:none + ellipsis，长模型名不会
- * 把输入框挤到不可用；配色与原来的标题栏一致（muted）。
- */
 /* 运行中的「停止」：只在忙碌时出现，空闲隐藏（P311 不放常驻按钮）。 */
 .bio-ai-form .bio-ai-stop {
   flex: none;
@@ -114,17 +109,6 @@ export const ASSISTANT_STYLES = `
 .bio-ai-form .bio-ai-stop:hover {
   border-color: var(--bio-danger, var(--bio-warn));
   color: var(--bio-danger, var(--bio-warn));
-}
-
-.bio-ai-form .bio-ai-model {
-  flex: none;
-  max-width: 36%;
-  margin-left: auto;
-  overflow: hidden;
-  color: var(--bio-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 /* ── 斜杠命令下拉（P265） ───────────────────────────────────────
@@ -300,7 +284,7 @@ export const ASSISTANT_STYLES = `
   display: flex;
 }
 
-/* 输入框下方脚注（P311）：左端斜杠命令 + 合规说明，右端上下文占用。 */
+/* 输入框下方脚注（P311）：左端斜杠命令 + 合规说明，右端上下文占用 + 当前模型。 */
 .bio-ai-input-foot {
   flex: none;
   display: flex;
@@ -343,6 +327,23 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-context-meter.is-danger {
   color: var(--bio-error);
+}
+
+/*
+ * 当前模型（输入框下方脚注最右）：与上下文占用同排队，行高/基线一致。
+ * 可收缩 + ellipsis，长模型名省略而不是把上下文占用挤掉（占用本身是
+ * flex:none）；不参与输入行的任何尺寸计算。
+ */
+.bio-ai-input-foot .bio-ai-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 36%;
+  padding: 0 var(--bio-space-2) var(--bio-space-1) 0;
+  overflow: hidden;
+  color: var(--bio-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .bio-ai-chat {

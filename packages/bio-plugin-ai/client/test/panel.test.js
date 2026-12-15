@@ -1420,7 +1420,7 @@ test('刷新恢复：会话快照回放消息 + 计划，并标注上次 turn �
 
 /* ─────────────── P311：输入行重排 + 上下文占用 + /compact ─────────────── */
 
-test('布局（P311）：无 drawer head；✦ 前缀与模型同输入行；占用在脚注右端', async () => {
+test('布局（P311）：无 drawer head；输入行只有前缀/输入框；占用与模型在脚注行', async () => {
   const { container } = mountPanel({
     getTools: () => null,
     readStatus: async () => ({
@@ -1440,16 +1440,16 @@ test('布局（P311）：无 drawer head；✦ 前缀与模型同输入行；占
   assert.ok(!container.textContent.includes('● 写操作自动应用'), '旧说明文案不残留')
   assert.ok(!container.textContent.includes('收起 ▾'), '收起按钮文案不残留')
 
-  // 2) 输入行：✦ 前缀 → 输入框 → 模型信息（右侧），顺序与命令输入框一致。
+  // 2) 输入行：✦ 前缀 → 输入框 → 斜杠下拉；模型不在输入行。
   const form = findByTag(container, 'form')[0]
   const children = form.childNodes.filter((node) => node.nodeType === 1)
   assert.deepEqual(
     children.map((node) => node.className),
-    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-model', 'bio-ai-slash-menu is-hidden'],
-    '输入行的可见顺序：前缀 → 输入框 → 模型 → 下拉',
+    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-slash-menu is-hidden'],
+    '输入行的可见顺序：前缀 → 输入框 → 下拉',
   )
   assert.equal(children[0].textContent, '✦', 'AI 四角星前缀')
-  assert.equal(children[2].textContent, 'DeepSeek · deepseek-flash', '模型信息右置')
+  assert.deepEqual(findByClass(form, 'bio-ai-model'), [], '输入行不再包含模型')
 
   // 3) 法律说明改成“/ 前缀 + 复核 + 提供方”的整句。
   const legal = findByClass(container, 'bio-ai-legal-note')[0]
@@ -1458,12 +1458,23 @@ test('布局（P311）：无 drawer head；✦ 前缀与模型同输入行；占
     '/显示斜杠命令，AI输出可能错误，需人工复核；对话会发送给模型提供方',
   )
 
-  // 4) 输入框下方右端：上下文占用（字符口径 / P273 24k 预算）。
+  // 4) 输入框下方脚注行：合规说明 → 上下文占用 → 当前模型（最右）。
+  const foot = findByClass(container, 'bio-ai-input-foot')[0]
+  assert.ok(foot, '输入框下方脚注行必须存在')
+  const footChildren = foot.childNodes.filter((node) => node.nodeType === 1)
+  assert.deepEqual(
+    footChildren.map((node) => node.className),
+    ['bio-ai-legal-note', 'bio-ai-context-meter', 'bio-ai-model'],
+    '脚注行顺序：合规说明 → 上下文占用 → 当前模型',
+  )
   const meter = findByClass(container, 'bio-ai-context-meter')[0]
   assert.ok(meter, '上下文占用必须存在')
   assert.match(meter.textContent, /^[\d.]+k? \/ 24k · \d+%$/, `格式 12.3k / 24k · 51%：${meter.textContent}`)
   assert.match(meter.title, /上下文占用 \d+ 字符（system \d+ \+ 历史 \d+）/, '标题说明字符口径的构成')
   assert.match(meter.title, /不是 tokenizer/, '不把字符估算冒充 tokenizer')
+  const model = findByClass(foot, 'bio-ai-model')[0]
+  assert.ok(model, '模型必须位于脚注行')
+  assert.equal(model.textContent, 'DeepSeek · deepseek-flash', '模型信息在上下文占用右侧')
 })
 
 test('P311 /compact：空历史明确提示；超预算后压缩并刷新占用百分比', async () => {
