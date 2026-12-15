@@ -175,6 +175,17 @@ export function createPalette() {
         opacity: 0.92,
       }),
     ),
+    /**
+     * DXF / DWG 参照叠加层（只读显示层）：顶点色按每条参照的配置写，
+     * 比轴线更淡（opacity 0.72），让结构模型仍是视觉主体；不参与拾取。
+     */
+    referenceBase: make(
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.72,
+      }),
+    ),
     // P361：局部坐标轴短线（一个类别一个批次，顶点色 u 红 / v 绿 / w 蓝）。
     // 不写深（深度测试关闭）是为了让短轴不被截面挡住；不参与拾取。
     localAxes: make(

@@ -203,6 +203,7 @@ export const structMessages = {
 
     // ── 轴线导入（DXF / DWG）──────────────────────────────────────────
     'struct.group.axes': '轴网',
+    'struct.group.references': '参照',
     'struct.axesImport.command': '导入轴网',
     'struct.axesImport.title': '导入轴网',
     'struct.axesImport.description': '从 DXF / DWG 图纸导入轴线：按图层与类型过滤，确认前先预览。',
@@ -231,6 +232,69 @@ export const structMessages = {
     'struct.axesImport.noStore': '轴线已导入，但当前宿主没有状态刷新入口：请重新打开工作区查看。',
     'struct.axesImport.opened': '已打开导入轴网窗口',
     'struct.axesImport.openFailed': '导入轴网窗口打不开：{message}',
+    // ── 参照（DXF / DWG 只读显示层）────────────────────────────────
+    'struct.references.import': '导入参照',
+    'struct.references.manage': '参照管理',
+    'struct.references.toggle': '显示参照',
+    'struct.references.hint.import': '导入 DXF / DWG 作为只读参照（链接外部文件，或复制到项目）',
+    'struct.references.hint.manage': '列出参照：显示 / 隐藏、改颜色、删除、查看缺失文件',
+    'struct.references.hint.toggle': '显示 / 隐藏全部参照（只是显示层，不影响结构模型）',
+    'struct.references.disabled.noWorkspace': '请先打开一个工作区再管理参照。',
+    'struct.references.shown': '已显示参照',
+    'struct.references.hidden': '已隐藏参照',
+    'struct.references.importTitle': '导入参照',
+    'struct.references.importDescription': '把 DXF / DWG 作为只读参照叠加在结构三维视口的 XY 平面：不写入结构模型，不参与派生与求解。',
+    'struct.references.importWarnings': '参照已导入，但有 {count} 条告警：{detail}',
+    'struct.references.mode': '文件来源',
+    'struct.references.modeLink': '链接（保留外部路径）',
+    'struct.references.modeBind': '绑定（复制到项目）',
+    'struct.references.modeLinkHint': '链接模式保存外部文件的绝对路径，只接受允许根内的本机路径；文件移走后参照会显示缺失。',
+    'struct.references.modeBindHint': '绑定模式把文件复制到项目的 references-files/ 目录，保存相对路径；项目可以整体搬走。',
+    'struct.references.file': '参照文件',
+    'struct.references.choose': '选择 .dxf / .dwg 文件…',
+    'struct.references.noFile': '没有选中可用的 .dxf / .dwg 文件。',
+    'struct.references.linkNeedsPath': '链接模式需要本机路径：当前没有开放本机文件选择，请改用「绑定（复制到项目）」或上传文件。',
+    'struct.references.name': '显示名（可选）',
+    'struct.references.unitScale': '单位（1 图纸单位 = ? 米，留空按 $INSUNITS）',
+    'struct.references.unitScalePlaceholder': '自动（按图纸单位）',
+    'struct.references.origin': '原点 x,y,z（米）',
+    'struct.references.rotation': '旋转（度，绕世界 Z 轴）',
+    'struct.references.color': '显示颜色',
+    'struct.references.visible': '导入后显示',
+    'struct.references.confirm': '导入参照',
+    'struct.references.importing': '正在导入参照…',
+    'struct.references.imported': '已导入参照「{name}」（{segments} 条线段）',
+    'struct.references.failed': '导入参照失败：{message}',
+    'struct.references.invalidUnit': '单位比例必须大于 0 且是有限数。',
+    'struct.references.invalidOrigin': '原点必须是 3 个逗号分隔的有限数（x,y,z）。',
+    'struct.references.invalidRotation': '旋转角度必须是有限数（度）。',
+    'struct.references.invalidColor': '颜色必须是 #rrggbb。',
+    'struct.references.noSource': '请先选择参照文件。',
+    'struct.references.pickFailed': '选择文件失败：{message}',
+    'struct.references.noFacade': '当前宿主没有对话框能力（api.openDialogShell / api.openDialog），无法管理参照。',
+    'struct.references.openFailed': '参照窗口打不开：{message}',
+    'struct.references.manageTitle': '参照管理',
+    'struct.references.manageDescription': '参照是只读显示层：显示 / 隐藏、改颜色或删除只改参照清单，不改结构模型。',
+    'struct.references.loading': '正在读取参照清单…',
+    'struct.references.loadFailed': '读取参照清单失败：{message}',
+    'struct.references.empty': '当前工作区还没有参照。可用「导入参照」添加 DXF / DWG。',
+    'struct.references.reload': '重新加载',
+    'struct.references.delete': '删除',
+    'struct.references.deleteTitle': '删除参照',
+    'struct.references.deleteMessage': '确定删除参照「{name}」？',
+    'struct.references.deleteDetail': '只删除参照清单（绑定模式会同时删除项目里的副本文件）；不影响结构模型。',
+    'struct.references.deleteUnavailable': '当前宿主没有确认对话框能力，无法删除参照。',
+    'struct.references.deleteFailed': '删除参照失败：{message}',
+    'struct.references.deleted': '已删除参照「{name}」',
+    'struct.references.updateFailed': '修改参照失败：{message}',
+    'struct.references.updated': '参照已更新',
+    'struct.references.refreshFailed': '刷新参照失败：{message}',
+    'struct.references.missing': '文件缺失',
+    'struct.references.sessionOnly': '仅本会话（不持久化）',
+    'struct.references.sessionOnlyBanner': '当前是内存工作台：参照只保留在本会话，刷新或重启后不会保留。',
+    'struct.references.geometryError': '无法解析',
+    'struct.references.warnings': '告警',
+    'struct.references.busy': '参照操作正在进行，请稍候。',
     // ── Ribbon「轴网」组：绘制 / 编辑 / 删除（本任务新增）─────────────
     'struct.axes.line': '直线轴线',
     'struct.axes.polyline': '折线轴线',
@@ -1347,6 +1411,7 @@ export const structMessages = {
 
     // ── Axis import (DXF / DWG) ──────────────────────────────────────
     'struct.group.axes': 'Axes', // needs-review
+    'struct.group.references': 'References', // needs-review
     'struct.axesImport.command': 'Import axes', // needs-review
     'struct.axesImport.title': 'Import axes', // needs-review
     'struct.axesImport.description': 'Import axes from a DXF / DWG drawing: filter by layer and type, preview before applying.', // needs-review
@@ -1375,6 +1440,69 @@ export const structMessages = {
     'struct.axesImport.noStore': 'Axes were imported, but this host has no state refresh entry: reopen the workspace to see them.', // needs-review
     'struct.axesImport.opened': 'Axes import dialog opened', // needs-review
     'struct.axesImport.openFailed': 'Cannot open the axes import dialog: {message}', // needs-review
+    // References (DXF / DWG read-only display layer).
+    'struct.references.import': 'Import reference', // needs-review
+    'struct.references.manage': 'Manage references', // needs-review
+    'struct.references.toggle': 'Show references', // needs-review
+    'struct.references.hint.import': 'Import DXF / DWG as a read-only reference (link a file or copy it into the project)', // needs-review
+    'struct.references.hint.manage': 'List references: show / hide, change colour, delete, inspect missing files', // needs-review
+    'struct.references.hint.toggle': 'Show / hide every reference (display layer only, never changes the structural model)', // needs-review
+    'struct.references.disabled.noWorkspace': 'Open a workspace before managing references.', // needs-review
+    'struct.references.shown': 'References shown', // needs-review
+    'struct.references.hidden': 'References hidden', // needs-review
+    'struct.references.importTitle': 'Import reference', // needs-review
+    'struct.references.importDescription': 'Overlay a DXF / DWG as a read-only reference on the structural viewport XY plane: it is not written into the structural model and takes no part in derivation or solving.', // needs-review
+    'struct.references.importWarnings': 'Reference imported with {count} warning(s): {detail}', // needs-review
+    'struct.references.mode': 'File source', // needs-review
+    'struct.references.modeLink': 'Link (keep external path)', // needs-review
+    'struct.references.modeBind': 'Bind (copy into project)', // needs-review
+    'struct.references.modeLinkHint': 'Link mode stores the absolute path of an external file and only accepts local paths inside the allowed roots; the reference turns missing if the file moves.', // needs-review
+    'struct.references.modeBindHint': 'Bind mode copies the file into the project references-files/ directory and stores a relative path, so the project can be moved as a whole.', // needs-review
+    'struct.references.file': 'Reference file', // needs-review
+    'struct.references.choose': 'Choose a .dxf / .dwg file…', // needs-review
+    'struct.references.noFile': 'No usable .dxf / .dwg file selected.', // needs-review
+    'struct.references.linkNeedsPath': 'Link mode needs a local path: local file selection is unavailable here, so use "Bind (copy into project)" or upload the file.', // needs-review
+    'struct.references.name': 'Display name (optional)', // needs-review
+    'struct.references.unitScale': 'Units (1 drawing unit = ? m; blank uses $INSUNITS)', // needs-review
+    'struct.references.unitScalePlaceholder': 'Automatic (drawing units)', // needs-review
+    'struct.references.origin': 'Origin x,y,z (m)', // needs-review
+    'struct.references.rotation': 'Rotation (degrees about world Z)', // needs-review
+    'struct.references.color': 'Display colour', // needs-review
+    'struct.references.visible': 'Show after import', // needs-review
+    'struct.references.confirm': 'Import reference', // needs-review
+    'struct.references.importing': 'Importing reference…', // needs-review
+    'struct.references.imported': 'Imported reference "{name}" ({segments} segments)', // needs-review
+    'struct.references.failed': 'Reference import failed: {message}', // needs-review
+    'struct.references.invalidUnit': 'Unit scale must be a finite number greater than 0.', // needs-review
+    'struct.references.invalidOrigin': 'Origin must be three comma-separated finite numbers (x,y,z).', // needs-review
+    'struct.references.invalidRotation': 'Rotation must be a finite number of degrees.', // needs-review
+    'struct.references.invalidColor': 'Colour must be #rrggbb.', // needs-review
+    'struct.references.noSource': 'Choose a reference file first.', // needs-review
+    'struct.references.pickFailed': 'File selection failed: {message}', // needs-review
+    'struct.references.noFacade': 'This host provides no dialog entry (api.openDialogShell / api.openDialog), so references cannot be managed.', // needs-review
+    'struct.references.openFailed': 'Cannot open the reference dialog: {message}', // needs-review
+    'struct.references.manageTitle': 'Manage references', // needs-review
+    'struct.references.manageDescription': 'References are a read-only display layer: showing / hiding, recolouring or deleting only changes the reference list, never the structural model.', // needs-review
+    'struct.references.loading': 'Loading references…', // needs-review
+    'struct.references.loadFailed': 'Loading references failed: {message}', // needs-review
+    'struct.references.empty': 'This workspace has no references yet. Use "Import reference" to add a DXF / DWG.', // needs-review
+    'struct.references.reload': 'Reload', // needs-review
+    'struct.references.delete': 'Delete', // needs-review
+    'struct.references.deleteTitle': 'Delete reference', // needs-review
+    'struct.references.deleteMessage': 'Delete reference "{name}"?', // needs-review
+    'struct.references.deleteDetail': 'Only the reference list is changed (bind mode also deletes the copy in the project); the structural model is untouched.', // needs-review
+    'struct.references.deleteUnavailable': 'This host has no confirmation dialog, so references cannot be deleted.', // needs-review
+    'struct.references.deleteFailed': 'Deleting the reference failed: {message}', // needs-review
+    'struct.references.deleted': 'Deleted reference "{name}"', // needs-review
+    'struct.references.updateFailed': 'Updating the reference failed: {message}', // needs-review
+    'struct.references.updated': 'Reference updated', // needs-review
+    'struct.references.refreshFailed': 'Refreshing references failed: {message}', // needs-review
+    'struct.references.missing': 'File missing', // needs-review
+    'struct.references.sessionOnly': 'This session only (not persisted)', // needs-review
+    'struct.references.sessionOnlyBanner': 'This is an in-memory workspace: references stay in this session and are not kept after reload or restart.', // needs-review
+    'struct.references.geometryError': 'Cannot parse', // needs-review
+    'struct.references.warnings': 'Warnings', // needs-review
+    'struct.references.busy': 'A reference operation is in progress; please wait.', // needs-review
     // Ribbon "Axes" group: draw / edit / delete (this task).
     'struct.axes.line': 'Line axis', // needs-review
     'struct.axes.polyline': 'Polyline axis', // needs-review
