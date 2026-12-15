@@ -47,8 +47,8 @@ const GLOBAL_DIRECTIONS = {
   gravity: [0, 0, -1],
 }
 
-const MEMBER_LOCAL = { 'local-x': 'axis', 'local-y': 'width', 'local-z': 'height' }
-const PLATE_LOCAL = { 'local-x': 'e1', 'local-y': 'e2', 'local-z': 'e3' }
+const MEMBER_LOCAL = { 'local-u': 'axis', 'local-v': 'height', 'local-w': 'width' }
+const PLATE_LOCAL = { 'local-u': 'u', 'local-v': 'v', 'local-w': 'w' }
 
 function finiteFactor(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : 1
@@ -66,12 +66,12 @@ function asArray(value) {
 /**
  * 荷载方向 → 构件局部/全局单位向量。
  *
- * `basis` 是 {@link memberBasis} 的结果（`axis/width/height` 即内核的
- * 局部 x/y/z）。方向名不认识时返回 `null`：视口据此跳过并报告，
+ * `basis` 是 {@link memberBasis} 的结果（`axis/height/width` 即内核的
+ * 局部 u/v/w）。方向名不认识时返回 `null`：视口据此跳过并报告，
  * 不按某个默认方向猜——猜错方向比不画更危险。
  *
  * @param {string} direction
- * @param {{axis:number[], width:number[], height:number}} basis
+ * @param {{axis:number[], width:number[], height:number[]}} basis
  * @returns {number[]|null}
  */
 export function memberDirectionVector(direction, basis) {
@@ -85,10 +85,10 @@ export function memberDirectionVector(direction, basis) {
 }
 
 /**
- * 荷载方向 → 板/墙局部（`e1/e2/e3`）或全局单位向量。
+ * 荷载方向 → 板/墙局部（`u/v/w`）或全局单位向量。
  *
  * @param {string} direction
- * @param {{e1:number[], e2:number[], e3:number[]}} axes
+ * @param {{u:number[], v:number[], w:number[]}} axes
  * @returns {number[]|null}
  */
 export function plateDirectionVector(direction, axes) {
@@ -110,9 +110,9 @@ export function plateDirectionVector(direction, axes) {
  *
  * ## 方向投影
  *
- *  - `local-x/y/z`：直接落到对应局部轴（`axis/width/height`）；
- *  - `global-X/Y/Z`：用构件局部基投影 `q·axis`、`q·width`、`q·height`
- *    （即 `memberBasis` 给出的内核局部 x/y/z）。
+ *  - `local-u/v/w`：直接落到对应局部轴（`axis/height/width`）；
+ *  - `global-X/Y/Z`：用构件局部基投影 `q·axis`、`q·height`、`q·width`
+ *    （即 `memberBasis` 给出的局部 u/v/w）。
  *
  * 多条目**求和**；`factor` 乘进强度。方向名不认识 / 缺强度 / 坏 `q2` 都返回
  * 可读 `warning` 并跳过该条——**不把方向当 0**：静默当 0 会把一根实际受荷的
@@ -123,15 +123,15 @@ export function plateDirectionVector(direction, axes) {
  * @param {{axis:number[], width:number[], height:number[], length:number}} basis
  * @param {number} length 构件长度（米）
  * @returns {{
- *   x:{q1:number,q2:number}, y:{q1:number,q2:number}, z:{q1:number,q2:number},
+ *   u:{q1:number,q2:number}, v:{q1:number,q2:number}, w:{q1:number,q2:number},
  *   warnings:string[]
  * }}
  */
 export function memberLineLoads(entries, memberId, basis, length) {
   const distributed = {
-    x: { q1: 0, q2: 0 },
-    y: { q1: 0, q2: 0 },
-    z: { q1: 0, q2: 0 },
+    u: { q1: 0, q2: 0 },
+    v: { q1: 0, q2: 0 },
+    w: { q1: 0, q2: 0 },
   }
   const warnings = []
   if (!Number.isFinite(memberId)) {
@@ -179,9 +179,9 @@ export function memberLineLoads(entries, memberId, basis, length) {
     }
     const factor = finiteFactor(entry.factor)
     const components = {
-      x: dot(direction, basis.axis),
-      y: dot(direction, basis.width),
-      z: dot(direction, basis.height),
+      u: dot(direction, basis.axis),
+      v: dot(direction, basis.height),
+      w: dot(direction, basis.width),
     }
     // `gravity` 在竖杆 / 斜杆上的**轴向分量**在派生层被折算成等效端节点力
     // （内核 frame3d 没有轴向分布荷载入口，见 IR `equivalentLoads`）。求解器
@@ -189,15 +189,15 @@ export function memberLineLoads(entries, memberId, basis, length) {
     // 把 axial 当成跨间分布荷载喂给内力图采样：否则解析闭合条件对不上、整张
     // 图会被拒绝。显式给一条 warning，说明图只反映等效端力；位移 / 反力仍
     // 计入总荷载。
-    const gravityAxial = load.direction === 'gravity' && components.x !== 0
+    const gravityAxial = load.direction === 'gravity' && components.u !== 0
     if (gravityAxial) {
       warnings.push(
         `构件 #${String(memberId)} 的 gravity 线荷载在杆轴上有分量：已按等效端节点力施加，` +
           '内力图不按跨间分布荷载采样（位移 / 反力仍计入总荷载）',
       )
     }
-    for (const axis of ['x', 'y', 'z']) {
-      if (axis === 'x' && gravityAxial) continue
+    for (const axis of ['u', 'v', 'w']) {
+      if (axis === 'u' && gravityAxial) continue
       distributed[axis].q1 += q1 * factor * components[axis]
       distributed[axis].q2 += q2 * factor * components[axis]
     }
@@ -756,10 +756,10 @@ function tupleAt(localEndForces, index, elementId) {
 /**
  * 端力 → 截面内力（符号约定抄 `bio-struct-analysis/src/stress.ts`，见 ADR-0021）：
  *
- *  - i 端：`N = −local[0]`、`Vy = local[1]`、`Vz = local[2]`、`T = −local[3]`、
- *    `My = −local[4]`、`Mz = −local[5]`
- *  - j 端：`N = +local[6]`、`Vy = −local[7]`、`Vz = −local[8]`、`T = +local[9]`、
- *    `My = +local[10]`、`Mz = +local[11]`
+ *  - i 端：`N = −local[0]`、`Vv = local[1]`、`Vw = local[2]`、`T = −local[3]`、
+ *    `Mv = −local[4]`、`Mw = −local[5]`
+ *  - j 端：`N = +local[6]`、`Vv = −local[7]`、`Vw = −local[8]`、`T = +local[9]`、
+ *    `Mv = +local[10]`、`Mw = +local[11]`
  *
  * ⚠️ 端力是"节点作用在单元上的力"，直接拿 `local[4]/[5]` 当弯矩会让受拉/受压
  * 纤维整体对调（数值看着正常、结论相反）。扭矩同理：ADR-0021 规定
@@ -773,8 +773,8 @@ export function sectionForcesFromTuple(tuple) {
   if (!Array.isArray(tuple) || tuple.length !== 12) return null
   if (!tuple.every((value) => typeof value === 'number' && Number.isFinite(value))) return null
   return {
-    i: { N: -tuple[0], Vy: tuple[1], Vz: tuple[2], T: -tuple[3], My: -tuple[4], Mz: -tuple[5] },
-    j: { N: tuple[6], Vy: -tuple[7], Vz: -tuple[8], T: tuple[9], My: tuple[10], Mz: tuple[11] },
+    i: { N: -tuple[0], Vv: tuple[1], Vw: tuple[2], T: -tuple[3], Mv: -tuple[4], Mw: -tuple[5] },
+    j: { N: tuple[6], Vv: -tuple[7], Vw: -tuple[8], T: tuple[9], Mv: tuple[10], Mw: tuple[11] },
   }
 }
 
@@ -787,25 +787,24 @@ export function sectionForcesFromTuple(tuple) {
  * 用户没法指定看哪个分量。现在弯矩、剪力各按分量拆成独立视图，每个视图
  * **固定一个分量**，视口、设置与 Ribbon 都从这里取值，不再各写一套。
  *
- * ## 平面与符号
+ * ## 平面与符号（SAP2000 `(u, v, w)` 体系，`u × v = w`）
  *
- * `axis` 是 `memberBasis()` 的键（`width` = 局部 y，`height` = 局部 z）：
+ * `axis` 是 `memberBasis()` 的键（`height` = 局部 `v`，`width` = 局部 `w`）：
  *
- *  - `momentY`：`My > 0` → `z > 0` 侧受拉（`σ = N/A + My·z/Iy − Mz·y/Iz`），
- *    沿 **+height** 画，符号 +1；
- *  - `momentZ`：`Mz > 0` → `y < 0` 侧受拉，沿 **−width** 画，符号 **−1**
- *    （旧实现沿 +y 画 Mz，等于画在受压侧，柱的弯矩图左右镜像）；
+ *  - `momentV`：`Mv > 0` → `w > 0` 侧受拉（`σ = N/A + Mv·w/Iv − Mw·v/Iw`），
+ *    沿 **+width** 画，符号 +1；
+ *  - `momentW`：`Mw > 0` → `v < 0` 侧受拉，沿 **−height** 画，符号 **−1**；
  *  - 剪力 / 轴力 / 扭矩不套受拉侧约定：工程上剪力图只讲正负，轴力拉为正，
- *    扭矩按右手绕 +x 为正。
+ *    扭矩按右手绕 +u 为正。
  *
  * `sign` 在采样时乘进 `value`，所以偏移方向与正/负两色同时跟着符号走。
  * `note` 是底部说明里的分类（受拉侧 / 按分量正负 / 拉为正 / 仅分布）。
  */
 export const RESULT_FORCE_VIEWS = Object.freeze({
-  momentY: { component: 'My', axis: 'height', sign: 1, label: '弯矩 M_y', note: '受拉侧' },
-  momentZ: { component: 'Mz', axis: 'width', sign: -1, label: '弯矩 M_z', note: '受拉侧' },
-  shearY: { component: 'Vy', axis: 'width', sign: 1, label: '剪力 V_y', note: '按分量正负' },
-  shearZ: { component: 'Vz', axis: 'height', sign: 1, label: '剪力 V_z', note: '按分量正负' },
+  momentV: { component: 'Mv', axis: 'width', sign: 1, label: '弯矩 M_v', note: '受拉侧' },
+  momentW: { component: 'Mw', axis: 'height', sign: -1, label: '弯矩 M_w', note: '受拉侧' },
+  shearV: { component: 'Vv', axis: 'height', sign: 1, label: '剪力 V_v', note: '按分量正负' },
+  shearW: { component: 'Vw', axis: 'width', sign: 1, label: '剪力 V_w', note: '按分量正负' },
   axial: { component: 'N', axis: 'width', sign: 1, label: '轴力 N', note: '拉为正' },
   torsion: {
     component: 'T',
@@ -831,10 +830,10 @@ export const RESULT_FORCE_VIEWS = Object.freeze({
 export const RESULT_VIEWS = Object.freeze([
   'none',
   'deformation',
-  'momentY',
-  'momentZ',
-  'shearY',
-  'shearZ',
+  'momentV',
+  'momentW',
+  'shearV',
+  'shearW',
   'axial',
   'torsion',
   'stress',
@@ -925,8 +924,8 @@ export function buildMemberForceIndex(memberForces, component) {
 /**
  * 指定内力视图的采样（分量 / 平面 / 符号由 {@link RESULT_FORCE_VIEWS} 决定）。
  *
- * 取代旧 `momentViewFor` 的"控制分量择一"：用户点「弯矩 M_y」就只取 My，
- * 点「弯矩 M_z」就只取 Mz——不再替用户挑一个"大的"。
+ * 取代旧 `momentViewFor` 的"控制分量择一"：用户点「弯矩 M_v」就只取 Mv，
+ * 点「弯矩 M_w」就只取 Mw——不再替用户挑一个"大的"。
  *
  * @param {object|null} localEndForces
  * @param {number} elementId
@@ -993,40 +992,40 @@ export function forceViewFor(localEndForces, elementId, view, samples = 10, tabl
 /* ───────────── 跨间线荷载：解析分布 + 端力闭包 ───────────── */
 
 /** 解析采样支持的分量（与 {@link sectionForcesFromTuple} 的键一致）。 */
-const ANALYTIC_COMPONENTS = ['N', 'Vy', 'Vz', 'T', 'My', 'Mz']
+const ANALYTIC_COMPONENTS = ['N', 'Vv', 'Vw', 'T', 'Mv', 'Mw']
 
 /**
  * 校验并复制一份局部分布荷载。
  *
- * 解析公式只认 `{x,y,z}` 三个局部轴、每个轴 `{q1,q2}`（N/m）。字段缺失 / NaN
+ * 解析公式只认 `{u,v,w}` 三个局部轴、每个轴 `{q1,q2}`（N/m）。字段缺失 / NaN
  * 一律返回 `null`，调用方报"分布荷载数据不完整"——**不把缺字段当 0**。
  *
- * @returns {{x:{q1:number,q2:number}, y:{q1:number,q2:number}, z:{q1:number,q2:number}, length:number}|null}
+ * @returns {{u:{q1:number,q2:number}, v:{q1:number,q2:number}, w:{q1:number,q2:number}, length:number}|null}
  */
 function readDistributed(distributed, length) {
   if (!(typeof length === 'number' && Number.isFinite(length) && length > 0)) return null
   if (distributed === null || typeof distributed !== 'object') return null
   const axes = {}
-  for (const axis of ['x', 'y', 'z']) {
+  for (const axis of ['u', 'v', 'w']) {
     const pair = distributed[axis]
     if (pair === null || typeof pair !== 'object') return null
     if (!(typeof pair.q1 === 'number' && Number.isFinite(pair.q1))) return null
     if (!(typeof pair.q2 === 'number' && Number.isFinite(pair.q2))) return null
     axes[axis] = { q1: pair.q1, q2: pair.q2 }
   }
-  return { x: axes.x, y: axes.y, z: axes.z, length }
+  return { u: axes.u, v: axes.v, w: axes.w, length }
 }
 
 /**
- * 解析内力公式（局部轴、x 从 i 端起、L = 单元长度）：
+ * 解析内力公式（局部轴、s 从 i 端起、L = 单元长度）：
  *
  * ```text
- * Qx(x) = qx1·x + (qx2−qx1)·x²/(2L)      N(x)  = N_i − Qx(x)
- * Qy(x) = qy1·x + (qy2−qy1)·x²/(2L)      Vy(x) = Vy_i + Qy(x)
- * Qz(x) = qz1·x + (qz2−qz1)·x²/(2L)      Vz(x) = Vz_i + Qz(x)
- * Mz(x) = Mz_i + Vy_i·x + qy1·x²/2 + (qy2−qy1)·x³/(6L)
- * My(x) = My_i − ( Vz_i·x + qz1·x²/2 + (qz2−qz1)·x³/(6L) )
- * T(x)  = T_i
+ * Qu(s) = qu1·s + (qu2−qu1)·s²/(2L)      N(s)  = N_i − Qu(s)
+ * Qv(s) = qv1·s + (qv2−qv1)·s²/(2L)      Vv(s) = Vv_i + Qv(s)
+ * Qw(s) = qw1·s + (qw2−qw1)·s²/(2L)      Vw(s) = Vw_i + Qw(s)
+ * Mw(s) = Mw_i + Vv_i·s + qv1·s²/2 + (qv2−qv1)·s³/(6L)
+ * Mv(s) = Mv_i − ( Vw_i·s + qw1·s²/2 + (qw2−qw1)·s³/(6L) )
+ * T(s)  = T_i
  * ```
  *
  * 梯形 `q(s) = q1 + (q2 − q1)·s/L`：积分一次得剪力（二次），再积分得弯矩
@@ -1036,24 +1035,24 @@ function analyticValue(component, forces, q, x) {
   const L = q.length
   switch (component) {
     case 'N':
-      return forces.i.N - (q.x.q1 * x + ((q.x.q2 - q.x.q1) * x * x) / (2 * L))
-    case 'Vy':
-      return forces.i.Vy + (q.y.q1 * x + ((q.y.q2 - q.y.q1) * x * x) / (2 * L))
-    case 'Vz':
-      return forces.i.Vz + (q.z.q1 * x + ((q.z.q2 - q.z.q1) * x * x) / (2 * L))
-    case 'Mz':
+      return forces.i.N - (q.u.q1 * x + ((q.u.q2 - q.u.q1) * x * x) / (2 * L))
+    case 'Vv':
+      return forces.i.Vv + (q.v.q1 * x + ((q.v.q2 - q.v.q1) * x * x) / (2 * L))
+    case 'Vw':
+      return forces.i.Vw + (q.w.q1 * x + ((q.w.q2 - q.w.q1) * x * x) / (2 * L))
+    case 'Mw':
       return (
-        forces.i.Mz +
-        forces.i.Vy * x +
-        (q.y.q1 * x * x) / 2 +
-        ((q.y.q2 - q.y.q1) * x * x * x) / (6 * L)
+        forces.i.Mw +
+        forces.i.Vv * x +
+        (q.v.q1 * x * x) / 2 +
+        ((q.v.q2 - q.v.q1) * x * x * x) / (6 * L)
       )
-    case 'My':
+    case 'Mv':
       return (
-        forces.i.My -
-        (forces.i.Vz * x +
-          (q.z.q1 * x * x) / 2 +
-          ((q.z.q2 - q.z.q1) * x * x * x) / (6 * L))
+        forces.i.Mv -
+        (forces.i.Vw * x +
+          (q.w.q1 * x * x) / 2 +
+          ((q.w.q2 - q.w.q1) * x * x * x) / (6 * L))
       )
     case 'T':
       return forces.i.T
@@ -1069,24 +1068,24 @@ function analyticValue(component, forces, q, x) {
  * 端力差已经唯一确定了**均布部分的总和**：
  *
  * ```text
- * residualQy = (Vy_j − Vy_i) − ∫qy_explicit      qy_self = residualQy / L
- * residualQz = (Vz_j − Vz_i) − ∫qz_explicit      qz_self = residualQz / L
- * residualQx = (N_i − N_j) − ∫qx_explicit        qx_self = residualQx / L
+ * residualQv = (Vv_j − Vv_i) − ∫qv_explicit      qv_self = residualQv / L
+ * residualQw = (Vw_j − Vw_i) − ∫qw_explicit      qw_self = residualQw / L
+ * residualQu = (N_i − N_j) − ∫qu_explicit        qu_self = residualQu / L
  * ```
  *
- * 把它均摊到两端后，剪力 / 轴力在 x=L 处**必然**闭合；弯矩是否闭合仍由
+ * 把它均摊到两端后，剪力 / 轴力在 s=L 处**必然**闭合；弯矩是否闭合仍由
  * {@link closureProblem} 判定——未知的**非均布**荷载（例如少读了一段梯形荷载）
  * 会让弯矩不闭合，被拒绝而不是画一条假曲线。
  */
 function addResidualUniform(forces, q) {
   const L = q.length
-  const qxSelf = (forces.i.N - forces.j.N - ((q.x.q1 + q.x.q2) * L) / 2) / L
-  const qySelf = (forces.j.Vy - forces.i.Vy - ((q.y.q1 + q.y.q2) * L) / 2) / L
-  const qzSelf = (forces.j.Vz - forces.i.Vz - ((q.z.q1 + q.z.q2) * L) / 2) / L
+  const quSelf = (forces.i.N - forces.j.N - ((q.u.q1 + q.u.q2) * L) / 2) / L
+  const qvSelf = (forces.j.Vv - forces.i.Vv - ((q.v.q1 + q.v.q2) * L) / 2) / L
+  const qwSelf = (forces.j.Vw - forces.i.Vw - ((q.w.q1 + q.w.q2) * L) / 2) / L
   return {
-    x: { q1: q.x.q1 + qxSelf, q2: q.x.q2 + qxSelf },
-    y: { q1: q.y.q1 + qySelf, q2: q.y.q2 + qySelf },
-    z: { q1: q.z.q1 + qzSelf, q2: q.z.q2 + qzSelf },
+    u: { q1: q.u.q1 + quSelf, q2: q.u.q2 + quSelf },
+    v: { q1: q.v.q1 + qvSelf, q2: q.v.q2 + qvSelf },
+    w: { q1: q.w.q1 + qwSelf, q2: q.w.q2 + qwSelf },
     length: L,
   }
 }
@@ -1097,23 +1096,23 @@ function closureTolerance(actual, expected) {
 }
 
 /**
- * 六个分量在 x=L 处是否回到 j 端；不闭合返回可读原因。
+ * 六个分量在 s=L 处是否回到 j 端；不闭合返回可读原因。
  *
- * 为什么六个都查：只查当前视图的分量时，方向投影错误（例如把 local-y 当
- * local-z）可能让某个非当前分量的弯矩悄悄错掉；六条一起查是"这张图整体可信"
+ * 为什么六个都查：只查当前视图的分量时，方向投影错误（例如把 local-v 当
+ * local-w）可能让某个非当前分量的弯矩悄悄错掉；六条一起查是"这张图整体可信"
  * 的最小判据。
  */
 function closureProblem(forces, q) {
-  if (q === null) return '分布荷载数据不完整（需要 x/y/z 三个局部轴的 {q1,q2} 与单元长度）。'
+  if (q === null) return '分布荷载数据不完整（需要 u/v/w 三个局部轴的 {q1,q2} 与单元长度）。'
   const atEnd = {}
   for (const component of ANALYTIC_COMPONENTS) atEnd[component] = analyticValue(component, forces, q, q.length)
   const checks = [
     ['N', atEnd.N, forces.j.N],
-    ['Vy', atEnd.Vy, forces.j.Vy],
-    ['Vz', atEnd.Vz, forces.j.Vz],
+    ['Vv', atEnd.Vv, forces.j.Vv],
+    ['Vw', atEnd.Vw, forces.j.Vw],
     ['T', atEnd.T, forces.j.T],
-    ['My', atEnd.My, forces.j.My],
-    ['Mz', atEnd.Mz, forces.j.Mz],
+    ['Mv', atEnd.Mv, forces.j.Mv],
+    ['Mw', atEnd.Mw, forces.j.Mw],
   ]
   for (const [label, actual, expected] of checks) {
     if (Math.abs(actual - expected) > closureTolerance(actual, expected)) {
@@ -1266,7 +1265,7 @@ function analyticSamples(forces, component, distributed, length, samples) {
  *
  * @param {object|null} localEndForces `CaseResult.localEndForces`
  * @param {number} elementId 派生后的单元 id（`geometry.members[].elementId`）
- * @param {'N'|'Vy'|'Vz'|'T'|'My'|'Mz'} component 键名与 {@link sectionForcesFromTuple} 一致
+ * @param {'N'|'Vv'|'Vw'|'T'|'Mv'|'Mw'} component 键名与 {@link sectionForcesFromTuple} 一致
  * @param {number} [samples] 分段数（线性路径缺省 10；解析路径至少 16）
  * @param {{index: Map<number, number>|null, error: string|null}} [tableIndex]
  *   可选的一次性端力索引（{@link buildEndForceIndex}）
@@ -1535,7 +1534,7 @@ export function loadCombinationNames(document) {
 /**
  * 荷载方向名 → 过滤类别。
  *
- * 只认**方向名的前缀**（`global-X/Y/Z`、`local-x/y/z`）与 `gravity`：
+ * 只认**方向名的前缀**（`global-X/Y/Z`、`local-u/v/w`）与 `gravity`：
  * 新方向名（例如将来 `local-4`）会自然落进对应类别，不会被当成"未知"。
  * 未知方向返回 `null`——`all` 过滤下仍照常画，只有指定类别时才被排除；
  * 这与视口"不认识的方向跳过并报告"的既有口径不冲突（这里只管过滤）。

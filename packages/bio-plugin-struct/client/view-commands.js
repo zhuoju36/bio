@@ -6,7 +6,7 @@
  * | 视图 | `struct.view.*` ×28 | 4 个图层开关（标签 / 支座 / 网格 / 轴线）/ 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**（用户 2026-12-05 二次裁决）：勾选态覆盖 `deformation` 与 `mode`，点击切回变形视图；恒可用 |
  * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：选项同时含变形族与振型族，选中即切视图并设步 / 阶次 |
- * | 结果 | `struct.result.moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
+ * | 结果 | `struct.result.moment-mv|moment-mw|shear-v|shear-w|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_w` + `checked()` 勾选 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
  * | 结果 | `struct.result.table` | 请求底栏切到「结果表」；宿主没入口就明确提示 |
@@ -990,10 +990,10 @@ export const RESULT_GROUP_OUTPUT = 'output'
  * 设置下拉用（那一轮再统一接线）。单位符号（M_y/V_z/N/T）在两种语言里相同。
  */
 const FORCE_VIEW_KEYS = Object.freeze({
-  momentY: 'struct.result.momentY',
-  momentZ: 'struct.result.momentZ',
-  shearY: 'struct.result.shearY',
-  shearZ: 'struct.result.shearZ',
+  momentV: 'struct.result.momentV',
+  momentW: 'struct.result.momentW',
+  shearV: 'struct.result.shearV',
+  shearW: 'struct.result.shearW',
   axial: 'struct.result.axial',
   torsion: 'struct.result.torsion',
 })
@@ -1025,8 +1025,8 @@ function forceViewCommand(id, view, order, icon) {
  * | 分组 | 命令 | order |
  * |---|---|---|
  * | 变形与模态 | **变形按钮**（`struct.result.deformation`）+ 统一阶次 / 步下拉（`mode-commands.js`）+ **放大** / **着色** + 原始构形 | 10–15 |
- * | 框架内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
- * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 | 31–34 |
+ * | 框架内力 | 弯矩 M_v / M_w、剪力 V_v / V_w、轴力 N、扭矩 T | 20–25 |
+ * | 框架应力 | 轴向应力 / v 向剪应力 / w 向剪应力 / 冯米斯应力 | 31–34 |
  * | 面应力 | 面应力（壳 / 膜面内应力） | 35 |
  * | 输出 | 结果表 / 报告… | 40–41 |
  * | 工况 | 工况 / 组合下拉（workbench） | 90 |
@@ -1044,10 +1044,10 @@ function forceViewCommand(id, view, order, icon) {
  * id 与旧骨架占位无关（旧 `struct.result.moment` / `.shear` 已被本组取代）。
  */
 export const RESULT_VIEW_COMMANDS = [
-  forceViewCommand('struct.result.moment-my', 'momentY', 20, ICONS.bending),
-  forceViewCommand('struct.result.moment-mz', 'momentZ', 21, ICONS.bending),
-  forceViewCommand('struct.result.shear-y', 'shearY', 22, ICONS.shearDiagram),
-  forceViewCommand('struct.result.shear-z', 'shearZ', 23, ICONS.shearDiagram),
+  forceViewCommand('struct.result.moment-mv', 'momentV', 20, ICONS.bending),
+  forceViewCommand('struct.result.moment-mw', 'momentW', 21, ICONS.bending),
+  forceViewCommand('struct.result.shear-v', 'shearV', 22, ICONS.shearDiagram),
+  forceViewCommand('struct.result.shear-w', 'shearW', 23, ICONS.shearDiagram),
   forceViewCommand('struct.result.axial', 'axial', 24, ICONS.axial),
   forceViewCommand('struct.result.torsion', 'torsion', 25, ICONS.torsion),
   {
@@ -1073,22 +1073,22 @@ export const RESULT_VIEW_COMMANDS = [
     icon: ICONS.axial,
   },
   {
-    id: 'struct.result.frame-stress.shear-y',
+    id: 'struct.result.frame-stress.shear-v',
     view: 'frameStress',
-    component: 'shearY',
-    label: 'y 向剪应力',
-    titleKey: 'struct.frameStress.component.shearY',
+    component: 'shearV',
+    label: 'v 向剪应力',
+    titleKey: 'struct.frameStress.component.shearV',
     group: RESULT_GROUP_FRAME_STRESS,
     groupLabel: () => t('struct.group.frameStress'),
     order: 32,
     icon: ICONS.shearDiagram,
   },
   {
-    id: 'struct.result.frame-stress.shear-z',
+    id: 'struct.result.frame-stress.shear-w',
     view: 'frameStress',
-    component: 'shearZ',
-    label: 'z 向剪应力',
-    titleKey: 'struct.frameStress.component.shearZ',
+    component: 'shearW',
+    label: 'w 向剪应力',
+    titleKey: 'struct.frameStress.component.shearW',
     group: RESULT_GROUP_FRAME_STRESS,
     groupLabel: () => t('struct.group.frameStress'),
     order: 33,

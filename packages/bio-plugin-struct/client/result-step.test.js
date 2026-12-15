@@ -169,7 +169,7 @@ test('stepAvailability：模态工况在变形视图要引导去振型；非变�
   assert.equal(modalCase.count, 0)
   assert.match(modalCase.reason, /振型/)
 
-  for (const view of ['none', 'momentY', 'stress']) {
+  for (const view of ['none', 'momentV', 'stress']) {
     const availability = stepAvailability({ resultView: view, caseType: 'linear-static' })
     assert.equal(availability.kind, 'none')
     assert.equal(availability.count, 0)

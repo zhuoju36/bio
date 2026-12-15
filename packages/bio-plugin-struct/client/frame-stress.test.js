@@ -29,20 +29,20 @@ import {
 const MEMBERS = [
   {
     member: 1,
-    i: { axial: 1.2e6, shearY: 0.3e6, shearZ: 0.4e6, vonMises: 1.5e6 },
-    j: { axial: 0.8e6, shearY: 0.2e6, shearZ: 0.3e6, vonMises: 1.1e6 },
-    peak: { axial: 1.2e6, shearY: 0.3e6, shearZ: 0.4e6, vonMises: 1.5e6 },
+    i: { axial: 1.2e6, shearV: 0.3e6, shearW: 0.4e6, vonMises: 1.5e6 },
+    j: { axial: 0.8e6, shearV: 0.2e6, shearW: 0.3e6, vonMises: 1.1e6 },
+    peak: { axial: 1.2e6, shearV: 0.3e6, shearW: 0.4e6, vonMises: 1.5e6 },
   },
   {
     member: 2,
-    i: { axial: -0.5e6, shearY: 0.1e6, shearZ: 0.2e6, vonMises: 0.6e6 },
-    j: { axial: -1.5e6, shearY: 0.05e6, shearZ: 0.1e6, vonMises: 0.7e6 },
-    peak: { axial: -1.5e6, shearY: 0.1e6, shearZ: 0.2e6, vonMises: 0.7e6 },
+    i: { axial: -0.5e6, shearV: 0.1e6, shearW: 0.2e6, vonMises: 0.6e6 },
+    j: { axial: -1.5e6, shearV: 0.05e6, shearW: 0.1e6, vonMises: 0.7e6 },
+    peak: { axial: -1.5e6, shearV: 0.1e6, shearW: 0.2e6, vonMises: 0.7e6 },
   },
 ]
 
 test('分量白名单：四个分量、默认轴向；拼错/非字符串一律 false（不回落）', () => {
-  assert.deepEqual(FRAME_STRESS_COMPONENTS, ['axial', 'shearY', 'shearZ', 'vonMises'])
+  assert.deepEqual(FRAME_STRESS_COMPONENTS, ['axial', 'shearV', 'shearW', 'vonMises'])
   assert.equal(DEFAULT_FRAME_STRESS_COMPONENT, 'axial')
   for (const component of FRAME_STRESS_COMPONENTS) {
     assert.equal(isFrameStressComponent(component), true)
@@ -77,7 +77,7 @@ test('范围·轴向：保留符号（min 为负、max 为正），走发散色�
 })
 
 test('范围·剪/vm：固定从 0 起（即使所有端值都大于 0），走顺序色阶', () => {
-  const shear = frameStressRange(MEMBERS, 'shearY')
+  const shear = frameStressRange(MEMBERS, 'shearV')
   assert.ok(shear !== null)
   assert.equal(shear.min, 0)
   assert.equal(shear.max, 0.3e6)

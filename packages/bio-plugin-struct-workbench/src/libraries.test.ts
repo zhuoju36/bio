@@ -5,7 +5,7 @@ import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -41,7 +41,7 @@ import { StructWorkbench } from './workbench.ts'
 
 function blankDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '库导入测试',
     units: 'SI',

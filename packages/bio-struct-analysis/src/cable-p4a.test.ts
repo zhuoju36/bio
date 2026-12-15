@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION_V8 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type { CableSection, ProjectDocumentV8, StructMaterial } from './document.ts'
 import { validateProjectDocumentV8 } from './validate-document.ts'
 
@@ -49,7 +49,7 @@ function documentWith(
   memberOverrides: Record<string, unknown> = {},
 ): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: encodeIfcGuid('00000000-0000-4000-8000-0000000000a1'),
     name: '索契约',
     units: 'SI',

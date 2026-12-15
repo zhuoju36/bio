@@ -186,7 +186,7 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-const LINE_LOAD = { kind: 'line', member: 3, direction: 'local-z', q: -30_000 }
+const LINE_LOAD = { kind: 'line', member: 3, direction: 'local-v', q: -30_000 }
 
 /** 样例文档 + 一块 6×4 m 的面：验证面荷载入口与"选中面时点框架荷载"。 */
 function documentWithSurface() {
@@ -251,7 +251,7 @@ test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
   assert.deepEqual(buildLoadPayload({ ...line, value: '-10' }), {
     kind: 'line',
     member: 3,
-    direction: 'local-z',
+    direction: 'local-v',
     q: -10_000,
   })
 
@@ -674,7 +674,7 @@ test('施加荷载：编辑既有荷载用 update + 原下标，且不允许换�
     action: 'update',
     patternId: 40,
     loadIndex: 0,
-    load: { kind: 'line', member: 3, direction: 'local-z', q: -12_000 },
+    load: { kind: 'line', member: 3, direction: 'local-v', q: -12_000 },
   })
   assert.equal(record.isClosed(), true, '「确定」保存成功后关窗')
 })
@@ -1522,7 +1522,8 @@ test('草稿：alpha 留空且材料无 alphaT → 编辑期拦截（避免保�
 test('directionOf：gravity 不依赖轴，其余方向仍按坐标系 + 轴拼出', () => {
   assert.equal(directionOf('gravity', 'z'), 'gravity')
   assert.equal(directionOf('gravity', undefined), 'gravity')
-  assert.equal(directionOf('local', 'z'), 'local-z')
+  assert.equal(directionOf('local', 'w'), 'local-w')
+  assert.equal(directionOf('local', 'v'), 'local-v')
   assert.equal(directionOf('global', 'y'), 'global-Y')
   assert.equal(directionOf('local', undefined), undefined)
 })
@@ -1693,15 +1694,15 @@ test('线荷载草稿：整体 X/Y/Z 通过校验并生成 global-* 方向；局
   }
 
   // 局部 u 是轴向均布，femrs frame3d 没有 qu 入口：入口仍要拦住并给出路。
-  const localX = blankLoadDraft({
+  const localU = blankLoadDraft({
     type: 'line',
     patternId: 40,
     memberId: 3,
     coordinate: 'local',
-    axis: 'x',
+    axis: 'u',
     value: '-10',
   })
-  const errors = loadDraftErrors(localX, document)
+  const errors = loadDraftErrors(localU, document)
   assert.equal(errors.length, 1)
   assert.equal(errors[0]?.field, 'load.direction')
   assert.match(errors[0]?.message ?? '', /局部 u/)

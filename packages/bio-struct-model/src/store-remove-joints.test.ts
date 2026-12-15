@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   CoordinateMemberV8,
   DocumentTimeSeriesTarget,
@@ -30,7 +30,7 @@ import type { TestDocument } from './test-support.ts'
 /** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
 function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '批量删除节点',
     units: 'SI',

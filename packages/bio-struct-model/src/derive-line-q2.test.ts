@@ -82,16 +82,16 @@ function firstElementLoad(loads: readonly unknown[]) {
 /* ─────────────────────────── 逐位兼容 ─────────────────────────── */
 
 test('线荷载：没有 q2 走既有均布路径（components 一个值、没有 ramp）', () => {
-  const load = firstElementLoad([{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }])
-  assert.deepEqual(load.components, [0, 0, -10_000, 0, 0, 0])
+  const load = firstElementLoad([{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }])
+  assert.deepEqual(load.components, [0, -10_000, 0, 0, 0, 0])
   assert.equal(load.ramp, undefined, '旧文档的 IR 形状不能因为 q2 存在而改变')
 })
 
 test('线荷载：q2 === q 视为均布，不写 ramp（等价输入得到同一份 IR）', () => {
   const load = firstElementLoad([
-    { kind: 'line', member: 1, direction: 'local-z', q: -10_000, q2: -10_000 },
+    { kind: 'line', member: 1, direction: 'local-v', q: -10_000, q2: -10_000 },
   ])
-  assert.deepEqual(load.components, [0, 0, -10_000, 0, 0, 0])
+  assert.deepEqual(load.components, [0, -10_000, 0, 0, 0, 0])
   assert.equal(load.ramp, undefined)
 })
 
@@ -99,17 +99,17 @@ test('线荷载：q2 === q 视为均布，不写 ramp（等价输入得到同一
 
 test('线荷载：三角形（i 端 0）→ components 为 0、ramp 为 j 端集度', () => {
   const load = firstElementLoad([
-    { kind: 'line', member: 1, direction: 'local-z', q: 0, q2: -12_000 },
+    { kind: 'line', member: 1, direction: 'local-v', q: 0, q2: -12_000 },
   ])
   assert.deepEqual(load.components, [0, 0, 0, 0, 0, 0])
-  assert.deepEqual(load.ramp, [0, 0, -12_000, 0, 0, 0])
+  assert.deepEqual(load.ramp, [0, -12_000, 0, 0, 0, 0])
 })
 
 test('线荷载：梯形（两端不同）按样式系数缩放到两端集度', () => {
   const result = deriveAnalysisModel(
     (() => {
       const document = beamDocument([
-        { kind: 'line', member: 1, direction: 'local-y', q: -2_000, q2: -6_000 },
+        { kind: 'line', member: 1, direction: 'local-w', q: -2_000, q2: -6_000 },
       ])
       return {
         ...document,
@@ -122,13 +122,13 @@ test('线荷载：梯形（两端不同）按样式系数缩放到两端集度',
   )
   const load = result.model.cases?.[0]?.elementLoads?.[0]
   assert.ok(load !== undefined)
-  assert.deepEqual(load.components, [0, -4_000, 0, 0, 0, 0])
-  assert.deepEqual(load.ramp, [0, -12_000, 0, 0, 0, 0])
+  assert.deepEqual(load.components, [0, 0, -4_000, 0, 0, 0])
+  assert.deepEqual(load.ramp, [0, 0, -12_000, 0, 0, 0])
 })
 
 test('线荷载：分段构件（taper）每段都带同样的两端集度', () => {
   const document = beamDocument([
-    { kind: 'line', member: 1, direction: 'local-z', q: -10_000, q2: -20_000 },
+    { kind: 'line', member: 1, direction: 'local-v', q: -10_000, q2: -20_000 },
   ])
   const tapered: TestDocument = {
     ...document,
@@ -148,8 +148,8 @@ test('线荷载：分段构件（taper）每段都带同样的两端集度', () 
   const loads = result.model.cases?.[0]?.elementLoads ?? []
   assert.equal(loads.length, 2)
   for (const load of loads) {
-    assert.deepEqual(load.components, [0, 0, -10_000, 0, 0, 0])
-    assert.deepEqual(load.ramp, [0, 0, -20_000, 0, 0, 0])
+    assert.deepEqual(load.components, [0, -10_000, 0, 0, 0, 0])
+    assert.deepEqual(load.ramp, [0, -20_000, 0, 0, 0, 0])
   }
 })
 
@@ -159,14 +159,14 @@ test('线荷载：q2 非有限 / 两端都 0 → 显式失败（不静默当作�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        beamDocument([{ kind: 'line', member: 1, direction: 'local-z', q: -1000, q2: Number.NaN }]),
+        beamDocument([{ kind: 'line', member: 1, direction: 'local-v', q: -1000, q2: Number.NaN }]),
       ),
     /j 端集度 q2=.*不是有限数值/,
   )
   assert.throws(
     () =>
       deriveAnalysisModel(
-        beamDocument([{ kind: 'line', member: 1, direction: 'local-z', q: 0, q2: 0 }]),
+        beamDocument([{ kind: 'line', member: 1, direction: 'local-v', q: 0, q2: 0 }]),
       ),
     /line-load-empty/,
   )

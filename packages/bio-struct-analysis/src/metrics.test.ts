@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION_V8 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type { ProjectDocumentV8 } from './document.ts'
 import { MetricRegistry, checkMetricAvailability } from './metrics.ts'
 import type { MetricSpec } from './metrics.ts'
@@ -14,7 +14,7 @@ import type { SolveResult } from './solver.ts'
 /** 只用于验证签名的最简文档；指标测试不依赖具体模型内容。 */
 function blankDocument(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: encodeIfcGuid('00000000-0000-4000-8000-000000000001'),
     name: '指标测试',
     units: 'SI',

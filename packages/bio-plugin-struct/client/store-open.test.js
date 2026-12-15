@@ -264,8 +264,8 @@ test('有结果时切内力/变形视图：照常切换、不提示、不重新�
   assert.equal(applySolutionPayload(SOLUTION), true)
   const accepted = requests.length
 
-  store.setResultView('momentY')
-  assert.equal(store.resultView, 'momentY')
+  store.setResultView('momentV')
+  assert.equal(store.resultView, 'momentV')
   assert.equal(notices.length, 0, '有结果时不弹"暂无结果"')
   store.setResultView('deformation')
   assert.equal(notices.length, 0)

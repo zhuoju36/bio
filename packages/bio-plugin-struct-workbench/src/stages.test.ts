@@ -121,13 +121,13 @@ function twoStageDocument(overrides: {
         id: 10,
         name: 'w1',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
       },
       {
         id: 11,
         name: 'w2',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 2, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 2, direction: 'local-v', q: -10_000 }],
       },
     ],
     loadCases: [

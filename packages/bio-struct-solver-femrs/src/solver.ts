@@ -12,7 +12,7 @@ import {
   HEX8_ELEMENT_TYPE,
   HEX8_J2_ELEMENT_TYPE,
   HEX8_TL_ELEMENT_TYPE,
-  IYZ_ZERO_TOLERANCE,
+  IVW_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
   MAX_TIME_SERIES_POINTS,
@@ -2181,7 +2181,7 @@ export class FemrsSolver implements StructSolverService {
       if (properties.iyz !== undefined) {
         throw new Error(
           `${describeUnit(element, element.props ?? {})} 是共旋单元，但 props 给出非零惯性积 ` +
-            `Iyz=${describeValue(properties.iyz)}：共旋刚度是对角的 EIy/EIz，` +
+            `Ivw=${describeValue(properties.iyz)}：共旋刚度是对角的 EIy/EIz，` +
             '内核报 NOT_IMPLEMENTED。请把构件 beta 取 0，或改用 linear 分析。',
         )
       }
@@ -2221,7 +2221,7 @@ export class FemrsSolver implements StructSolverService {
       if (properties.iyz !== undefined) {
         throw new Error(
           `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，但 props 给出非零惯性积 ` +
-            `Iyz=${describeValue(properties.iyz)}：内核 frame3d_plastic 只做主轴弯曲（NOT_IMPLEMENTED）。`,
+            `Ivw=${describeValue(properties.iyz)}：内核 frame3d_plastic 只做主轴弯曲（NOT_IMPLEMENTED）。`,
         )
       }
       const offsets = frameOffsets(element)
@@ -3793,7 +3793,7 @@ export class FemrsSolver implements StructSolverService {
         if (properties.iyz !== undefined) {
           throw new Error(
             `${describeUnit(element, element.props ?? {})} 是共旋单元，` +
-              `但 props 给出非零惯性积 Iyz=${describeValue(properties.iyz)}：` +
+              `但 props 给出非零惯性积 Ivw=${describeValue(properties.iyz)}：` +
               '共旋弯曲刚度是对角的 EIy/EIz，没有 Iyz 耦合项，内核报 NOT_IMPLEMENTED。' +
               '请改用 linear 分析，或把构件 beta 取 0 / 换用主轴与几何轴重合的截面。',
           )
@@ -3943,8 +3943,8 @@ export class FemrsSolver implements StructSolverService {
         if (properties.iyz !== undefined) {
           throw new Error(
             `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，` +
-              `但 props 给出非零惯性积 Iyz=${describeValue(properties.iyz)}：` +
-              '内核 frame3d_plastic 只做主轴弯曲，Iyz 耦合报 NOT_IMPLEMENTED。' +
+              `但 props 给出非零惯性积 Ivw=${describeValue(properties.iyz)}：` +
+              '内核 frame3d_plastic 只做主轴弯曲，Ivw 耦合报 NOT_IMPLEMENTED。' +
               '请把构件 beta 取 0 / 换用主轴与几何轴重合的截面，或改用 linear 分析。',
           )
         }
@@ -5168,23 +5168,19 @@ export class FemrsSolver implements StructSolverService {
       )
     }
 
-    const { e1, e2, e3 } = frameAxes(p1, p2)
-    // 截面轴守卫（ADR-0021 §5.3 / §5.4）：投影公式假设 {bDir, hDir} 是垂直于
-    // 杆轴的单位正交基。§5.3 修复前派生的旧 IR 里，斜杆的 hDir 仍是 (0,0,1)，
-    // 它会静默地把绕局部 z 的刚度乘上 e1_z²——应力层早就挡住了，求解侧过去没有。
-    // 旧 IR 可能在缓存/外部文件里继续存在，所以这道闸放在**投影之前**，
-    // 只拦真正坏的基（ORTHOGONALITY_TOLERANCE），不误伤水平/竖直/斜杆。
-    const axesProblem = sectionAxesProblem(bDir, hDir, e1)
+    const { u, v, w } = frameAxes(p1, p2)
+    // 截面轴守卫（ADR-0021）：投影公式假设 {bDir=w, hDir=v} 是垂直于杆轴 u 的单位正交基。
+    const axesProblem = sectionAxesProblem(bDir, hDir, u)
     if (axesProblem !== undefined) {
       throw new Error(
         `${describeUnit(element, props)}：${axesProblem}` +
           '截面轴与杆轴不垂直或不是单位正交基，拒绝投影；' +
-          '请重新派生该单元（派生 v23 起斜杆的 hDir = e1 × bDir，不再取全局 Z）。',
+          '请重新派生该单元（u/v/w 与 bDir=w、hDir=v 构成右手正交基）。',
       )
     }
 
     const moments = sectionMoments(element, props)
-    const local = localFrameMoments(element, props, moments, { u: bDir, v: hDir }, e2, e3)
+    const local = localFrameMoments(element, props, moments, { v: hDir, w: bDir }, v, w)
     // 组合截面（P2-B）：IR 同时给 `density`（等效密度 ρ_eq）与 `massPerLength`
     // （真实线质量 Σρ_iA_i）。求解器对杆件只认 `density × A × L`，一旦两者
     // 不自洽（例如手写 IR 或用旧派生），质量会静默偏离 ΣρA。派生层已经保证
@@ -5227,7 +5223,7 @@ export class FemrsSolver implements StructSolverService {
       iyz: local.iyz,
       J: moments.J,
       nu: this.#poissonRatio(element),
-      ...sectionShearAreas(element, props, { u: bDir, v: hDir }, e2, e3),
+      ...sectionShearAreas(element, props, { v: hDir, w: bDir }, v, w),
     }
   }
 
@@ -5327,7 +5323,7 @@ export class FemrsSolver implements StructSolverService {
             `${name}=${describeValue(value)} m² 不等于内核固定缺省 κ·A = 5/6·A = ` +
             `${kernelDefault} m²：wasm addFrame3DPlastic **没有**剪切面积参数` +
             '（内核固定按矩形近似），继续算会把非矩形截面的剪切刚度静默换成另一套假设。' +
-            '若可接受矩形近似，请在截面 properties 里显式给出 Asu = Asv = 5/6·A；' +
+            '若可接受矩形近似，请在截面 properties 里显式给出 Asv = Asw = 5/6·A；' +
             '否则请改用线性 frame3d，或换成有剪切面积入口的塑性单元。',
         )
       }
@@ -6254,8 +6250,8 @@ function frameDeadLoadOf(
   local[8] = w2
   local[10] = -a2
 
-  const { e1, e2, e3 } = frameAxes(p1, p2)
-  // v_global = Rᵀ·v_local（R 的行 = e1/e2/e3）。平动与转动 4 个 3 元块用同一个 R：
+  const { u, v, w } = frameAxes(p1, p2)
+  // v_global = Rᵀ·v_local（R 的行 = u/v/w）。平动与转动 4 个 3 元块用同一个 R：
   // 小转动向量同样按矢量变换。
   const global = new Array<number>(12).fill(0)
   for (let block = 0; block < 4; block++) {
@@ -6264,7 +6260,7 @@ function frameDeadLoadOf(
     const t1Local = local[base + 1]!
     const t2Local = local[base + 2]!
     for (let axis = 0; axis < 3; axis++) {
-      global[base + axis] = e1[axis]! * t0 + e2[axis]! * t1Local + e3[axis]! * t2Local
+      global[base + axis] = u[axis]! * t0 + v[axis]! * t1Local + w[axis]! * t2Local
     }
   }
   return { local, global }
@@ -8267,16 +8263,16 @@ function applySolidFacePressures(
  * 原样抛给用户（原文有分量但没有"哪条规则"的上下文）。
  */
 const RELEASE_BITS: Readonly<Record<ReleaseDof, number>> = {
-  ux: 1 << 0,
-  uy: 1 << 1,
-  uz: 1 << 2,
-  rx: 1 << 3,
-  ry: 1 << 4,
-  rz: 1 << 5,
+  du: 1 << 0,
+  dv: 1 << 1,
+  dw: 1 << 2,
+  ru: 1 << 3,
+  rv: 1 << 4,
+  rw: 1 << 5,
 }
 
 /** 两端同时释放就构成机构的分量（与 IR 校验的 `MECHANISM_DOFS` 同一口径）。 */
-const DOUBLE_RELEASE_MECHANISM_DOFS: readonly ReleaseDof[] = ['ux', 'uy', 'uz', 'rx']
+const DOUBLE_RELEASE_MECHANISM_DOFS: readonly ReleaseDof[] = ['du', 'dv', 'dw', 'ru']
 
 /** 单元两端的 femrs 释放位掩码；非法组合显式失败。 */
 function releaseMasks(element: AnalysisElement): { releaseI: number; releaseJ: number } {
@@ -8287,9 +8283,9 @@ function releaseMasks(element: AnalysisElement): { releaseI: number; releaseJ: n
     if ((releaseI & bit) !== 0 && (releaseJ & bit) !== 0) {
       throw new Error(
         `单元 ${element.id} 的 i、j 两端都释放了 ${dof}：` +
-          '两端同名平动（ux/uy/uz）或扭转（rx）释放使该方向两端都没有力边界，' +
+          '两端同名平动（du/dv/dw）或扭转（ru）释放使该方向两端都没有力边界，' +
           '单元内部构成机构（内核报 INVALID_MODEL）。' +
-          '请只释放一端，或改用桁架单元 / 拆结点；两端弯曲释放（ry/rz）是允许的。',
+          '请只释放一端，或改用桁架单元 / 拆结点；两端弯曲释放（rv/rw）是允许的。',
       )
     }
   }
@@ -8310,7 +8306,7 @@ function releaseMaskOf(element: AnalysisElement, end: 'i' | 'j'): number {
     if (bit === undefined) {
       throw new Error(
         `单元 ${element.id} 的 ${end} 端释放了未知分量 ${JSON.stringify(dof)}；` +
-          '可用值：ux/uy/uz（平动）、rx（扭转）、ry/rz（弯曲）。',
+          '可用值：du/dv/dw（平动）、ru（扭转）、rv/rw（弯曲）。',
       )
     }
     mask |= bit
@@ -8395,7 +8391,7 @@ function isPositive(value: unknown): value is number {
  * 只要 props 里出现**其中任何一个**，就认定走"显式特性"路径——
  * 不按"哪些键有效"来选路径，正是为了不把用户明确给出的特性悄悄换成 `b/h`。
  */
-const EXPLICIT_SECTION_PROPERTY_KEYS = ['A', 'Iu', 'Iv', 'J'] as const
+const EXPLICIT_SECTION_PROPERTY_KEYS = ['A', 'Iv', 'Iw', 'J'] as const
 
 /**
  * 错误消息里安全地呈现未知值。
@@ -8476,108 +8472,97 @@ function assertLegacySectionNotTilted(
   const degrees = (angle * 180) / Math.PI
   throw new Error(
     `${describeUnit(element, props)}：截面主轴相对几何轴有转角 ` +
-      `principalAngle=${angle} rad（${degrees}°），但本单元 props 没有局部系的 Iy/Iz/Iyz，` +
+      `principalAngle=${angle} rad（${degrees}°），但本单元 props 没有局部系的 Ivw/sectionAngle，` +
       '适配层无法表达惯性积耦合，拒绝求解。' +
-      '原因：只给 Iu/Iv 时适配层按几何轴 bDir/hDir 投影，斜主轴截面会被强行摆正，' +
-      '并丢掉 Iuv（即内核的 Iyz 耦合项）——结果看起来正常、实际算错，且不会报错。' +
-      '修法：重新派生（fingerprint v15 起会自动输出 Iy/Iz/Iyz/sectionAngle），' +
-      '或在该截面的 properties 里直接给出“按几何轴折算后”的 A/Iu/Iv/J 且把 principalAngle 取 0。',
+      '原因：未给 Ivw/sectionAngle 时适配层按几何轴 bDir/hDir 投影，斜主轴截面会被强行摆正，' +
+      '并丢掉 Ivw 耦合项——结果看起来正常、实际算错，且不会报错。' +
+      '修法：重新派生（v9 起会自动输出 Iv/Iw/Ivw/sectionAngle），' +
+      '或在该截面的 properties 里直接给出按几何轴折算后的 A/Iv/Iw/J 且把 principalAngle 取 0。',
   )
 }
 
-/** 局部 y/z 系下的弯曲惯性矩（`iyz` 省略 = 0 = 两向解耦）。 */
+/** 局部 `(v, w)` 系下的弯曲惯性矩（`iyz` 传给 femrs，省略 = 0 = 两向解耦）。 */
 interface LocalFrameMoments {
   readonly Iy: number
   readonly Iz: number
-  /** 惯性积 `+∫y·z dA`；`undefined` 表示按 0 处理（内核走解耦旧路径）。 */
+  /** 惯性积 `+∫v·w dA`；`undefined` 表示按 0 处理（内核走解耦旧路径）。 */
   readonly iyz: number | undefined
 }
 
 /**
- * 解析局部 y/z 系的弯曲惯性矩，两条来源互斥：
+ * 解析局部 `(v, w)` 系的弯曲惯性矩，两条来源互斥：
  *
- *  1. **新 IR（v15 起）**：props 有 `Iy`/`Iz`（可带 `Iyz`）。直接使用；
- *     `Iy`、`Iz` 必须是正的有限数，`Iyz` 必须有限且满足 `Iy·Iz > Iyz²`。
- *     `|Iyz|` 低于 {@link IYZ_ZERO_TOLERANCE} 时返回 `undefined`，让内核走
- *     与改造前逐位一致的解耦路径（`beta=90°` 这类理论无耦合的角度）。
- *  2. **旧 IR / 自定义规则**：没有这组键，退回"把 `Iu/Iv` 按 `bDir/hDir`
- *     投影到局部轴"的老路径，`Iyz = 0`；此时`principalAngle` 必须为 0
- *     （{@link assertLegacySectionNotTilted}）。
- *
- * 混用（只给 `Iy` 或只给 `Iz`）显式失败：两项是同一组局部轴上的对角量，
- * 缺一个就无法判断另一个该用什么，静默补一个等于混进两套假设。
+ *  1. **带 `Ivw` / `sectionAngle`（派生含旋转或显式给耦合项）**：props 里的 `Iv`/`Iw`/`Ivw`
+ *     已经是相对单元参考局部轴 `(v, w)` 的张量。直接使用（femrs 内核参数名
+ *     `iy = Iv, iz = Iw, iyz = Ivw`）；`|Ivw|` 低于 {@link IVW_ZERO_TOLERANCE}
+ *     时返回 `undefined`。
+ *  2. **主轴 / 轮廓轴直接定义（无 `Ivw` 且无 `sectionAngle`）**：把 `Iv/Iw` 按
+ *     `{ v: hDir, w: bDir }` 投影到单元参考轴 `(v, w)`；若此时 `principalAngle`
+ *     非零且没有 `Ivw`，{@link assertLegacySectionNotTilted} 显式拒绝。
  */
 function localFrameMoments(
   element: AnalysisElement,
   props: Readonly<Record<string, unknown>>,
   moments: PrincipalMoments,
-  axes: { readonly u: Vector3; readonly v: Vector3 },
-  e2: Vector3,
-  e3: Vector3,
+  axes: { readonly v: Vector3; readonly w: Vector3 },
+  v: Vector3,
+  w: Vector3,
 ): LocalFrameMoments {
-  const hasIy = props['Iy'] !== undefined
-  const hasIz = props['Iz'] !== undefined
-  const hasIyz = props['Iyz'] !== undefined
-  if (!hasIy && !hasIz && !hasIyz) {
+  const hasIvw = props['Ivw'] !== undefined || props['sectionAngle'] !== undefined
+  if (!hasIvw) {
     assertLegacySectionNotTilted(element, props)
-    const projected = projectPrincipalMoments(moments, axes, { e2, e3 })
+    const projected = projectPrincipalMoments({ Iv: moments.Iv, Iw: moments.Iw }, axes, { v, w })
+    const scale = Math.sqrt(projected.Iv * projected.Iw)
     return {
-      Iy: projected.I2,
-      Iz: projected.I3,
-      iyz: undefined,
+      Iy: projected.Iv,
+      Iz: projected.Iw,
+      iyz: Math.abs(projected.Ivw) <= IVW_ZERO_TOLERANCE * scale ? undefined : projected.Ivw,
     }
   }
 
-  const Iy = props['Iy']
-  const Iz = props['Iz']
-  const Iyz = props['Iyz']
-  if (!isPositive(Iy) || !isPositive(Iz)) {
+  const Iv = props['Iv']
+  const Iw = props['Iw']
+  const Ivw = props['Ivw']
+  if (!isPositive(Iv) || !isPositive(Iw)) {
     throw new Error(
-      `${describeUnit(element, props)}：局部系截面特性 Iy/Iz 不合法` +
-        `（Iy=${describeValue(Iy)}、Iz=${describeValue(Iz)}）。` +
-        '派生层写出的 Iy/Iz 必须是正的有限数（m⁴）；它们由 Iu/Iv 与 sectionAngle ' +
+      `${describeUnit(element, props)}：局部系截面特性 Iv/Iw 不合法` +
+        `（Iv=${describeValue(Iv)}、Iw=${describeValue(Iw)}）。` +
+        '派生层写出的 Iv/Iw 必须是正的有限数（m⁴）；它们由 IvStar/IwStar 与 sectionAngle ' +
         '按旋转公式算出，出现 0 / 负数 / NaN 说明派生或外部 IR 已经坏了。',
     )
   }
-  if (Iyz !== undefined && (typeof Iyz !== 'number' || !Number.isFinite(Iyz))) {
+  if (Ivw !== undefined && (typeof Ivw !== 'number' || !Number.isFinite(Ivw))) {
     throw new Error(
-      `${describeUnit(element, props)}：惯性积 Iyz=${describeValue(Iyz)} 非法：` +
-        '必须是有限数（m⁴，内核约定 +∫y·z dA）；NaN / Infinity 会让弯曲刚度矩阵失效。',
+      `${describeUnit(element, props)}：惯性积 Ivw=${describeValue(Ivw)} 非法：` +
+        '必须是有限数（m⁴，约定 +∫v·w dA）；NaN / Infinity 会让弯曲刚度矩阵失效。',
     )
   }
-  const iyz = typeof Iyz === 'number' ? Iyz : 0
-  if (!(Iy * Iz > iyz * iyz)) {
+  const ivw = typeof Ivw === 'number' ? Ivw : 0
+  if (!(Iv * Iw > ivw * ivw)) {
     throw new Error(
-      `${describeUnit(element, props)}：截面惯性矩矩阵非正定（Iy=${describeValue(Iy)}、` +
-        `Iz=${describeValue(Iz)}、Iyz=${describeValue(iyz)}，` +
-        `Iy·Iz − Iyz² = ${describeValue(Iy * Iz - iyz * iyz)} ≤ 0）。` +
-        '物理上必须 Iy·Iz > Iyz²，否则弯曲刚度矩阵退化或不定；' +
-        '请检查派生出的 sectionAngle 与 Iu/Iv 是否自洽。',
+      `${describeUnit(element, props)}：截面惯性矩矩阵非正定（Iv=${describeValue(Iv)}、` +
+        `Iw=${describeValue(Iw)}、Ivw=${describeValue(ivw)}，` +
+        `Iv·Iw − Ivw² = ${describeValue(Iv * Iw - ivw * ivw)} ≤ 0）。` +
+        '物理上必须 Iv·Iw > Ivw²，否则弯曲刚度矩阵退化或不定；' +
+        '请检查派生出的 sectionAngle 与 IvStar/IwStar 是否自洽。',
     )
   }
-  const scale = Math.sqrt(Iy * Iz)
+  const scale = Math.sqrt(Iv * Iw)
   return {
-    Iy,
-    Iz,
-    iyz: Math.abs(iyz) <= IYZ_ZERO_TOLERANCE * scale ? undefined : iyz,
+    Iy: Iv,
+    Iz: Iw,
+    iyz: Math.abs(ivw) <= IVW_ZERO_TOLERANCE * scale ? undefined : ivw,
   }
 }
 
 /**
- * 从单元 props 解析**主惯性矩**（相对截面自身 u、v 主轴）。
+ * 从单元 props 解析截面惯性矩 `(Iv, Iw)`（m⁴）。
  *
  * 判定顺序固定，两条来源互斥：
- *  1. `A/Iu/Iv/J` 出现任一 → 四项必须**全部**是正的有限数，用它们并把 `J` 原样带上；
+ *  1. `A/Iv/Iw/J` 出现任一 → 四项必须**全部**是正的有限数，用它们并把 `J` 原样带上；
  *     **完全不看 `b/h`**（同时给出也不许覆盖）。
- *  2. 四项一个都没有 → 退回矩形 `b/h`（现状行为）；`b`/`h` 必须是正的有限数。
+ *  2. 四项一个都没有 → 退回矩形 `b/h`；`b`/`h` 必须是正的有限数。
  *  3. 两条都不成立 → 显式失败，消息列出两类键名与实际拿到的键。
- *
- * ⚠️ 第 1 步"出现即认领"是刻意的：若 `A=0` 时退回 `b/h`，用户明确给出的特性
- * 会被静默替换成按尺寸算的另一套截面——比报错危险得多（派生层 `sectionProps`
- * 同时给出 properties 时不再输出 b/h，就是为了在同一处堵住这种混用）。
- *
- * 这里只决定"特性从哪来"；把 Iu/Iv 投影到求解器局部轴仍由调用方
- * 用 `projectPrincipalMoments` 完成，两条路径共用同一套几何。
  */
 function sectionMoments(
   element: AnalysisElement,
@@ -8591,8 +8576,8 @@ function sectionMoments(
         (key) => `${key}=${describeValue(props[key])}`,
       ).join('、')
       throw new Error(
-        `单元 ${element.id} 的截面特性 A/Iu/Iv/J 不合法：` +
-          `${invalid.join(' / ')} 缺失或不是正的有限数（A 用 m²，Iu/Iv/J 用 m⁴；实际 ${actual}）。` +
+        `单元 ${element.id} 的截面特性 A/Iv/Iw/J 不合法：` +
+          `${invalid.join(' / ')} 缺失或不是正的有限数（A 用 m²，Iv/Iw/J 用 m⁴；实际 ${actual}）。` +
           '给出截面特性时四项必须齐全且 > 0——不会退回 b/h，' +
           '否则用户明确给出的特性会被悄悄换成按尺寸算的另一套截面。',
       )
@@ -8600,8 +8585,8 @@ function sectionMoments(
     // 类型守卫已确认四个键都是 number；断言只为把 unknown 收窄到 PrincipalMoments。
     return {
       A: props['A'] as number,
-      Iu: props['Iu'] as number,
       Iv: props['Iv'] as number,
+      Iw: props['Iw'] as number,
       J: props['J'] as number,
     }
   }
@@ -8610,8 +8595,8 @@ function sectionMoments(
   const h = props['h']
   if (!isPositive(b) || !isPositive(h)) {
     throw new Error(
-      `单元 ${element.id} 无法确定截面特性：要么给截面特性 properties.A/Iu/Iv/J` +
-        `（A 用 m²，Iu/Iv/J 用 m⁴，均须为正的有限数），` +
+      `单元 ${element.id} 无法确定截面特性：要么给截面特性 properties.A/Iv/Iw/J` +
+        `（A 用 m²，Iv/Iw/J 用 m⁴，均须为正的有限数），` +
         `要么给矩形截面尺寸 b/h（米，均须为正的有限数）；` +
         `实际 props 键：[${Object.keys(props).sort().join(', ')}]` +
         `（b=${describeValue(b)}、h=${describeValue(h)}）。` +
@@ -8716,28 +8701,28 @@ function frameOffsets(element: AnalysisElement): FrameOffsets {
 function sectionShearAreas(
   element: AnalysisElement,
   props: Readonly<Record<string, unknown>>,
-  axes: { readonly u: Vector3; readonly v: Vector3 },
-  e2: Vector3,
-  e3: Vector3,
+  axes: { readonly v: Vector3; readonly w: Vector3 },
+  v: Vector3,
+  w: Vector3,
 ): { asY: number | undefined; asZ: number | undefined } {
-  const Asu = props['Asu']
   const Asv = props['Asv']
-  if (Asu === undefined && Asv === undefined) return { asY: undefined, asZ: undefined }
-  if (Asu === undefined || Asv === undefined) {
+  const Asw = props['Asw']
+  if (Asv === undefined && Asw === undefined) return { asY: undefined, asZ: undefined }
+  if (Asv === undefined || Asw === undefined) {
     throw new Error(
-      `单元 ${element.id} 只给出了一个主方向剪切面积（Asu=${describeValue(Asu)}、` +
-        `Asv=${describeValue(Asv)}）：两者是同一对主轴上的剪切面积，必须成对给出` +
+      `单元 ${element.id} 只给出了一个主方向剪切面积（Asv=${describeValue(Asv)}、` +
+        `Asw=${describeValue(Asw)}）：两者是同一对主轴上的剪切面积，必须成对给出` +
         '（m²，可为 Infinity 表示该方向忽略剪切）。两项都不给则由内核按 κ·A 缺省。',
     )
   }
   const principal = {
-    Asu: requireShearArea(element, 'Asu', Asu),
     Asv: requireShearArea(element, 'Asv', Asv),
+    Asw: requireShearArea(element, 'Asw', Asw),
   }
-  const projected = projectShearAreas(principal, axes, { e2, e3 })
+  const projected = projectShearAreas(principal, axes, { v, w })
   return {
-    asY: checkedShearArea(element, 'as_y', projected.As2),
-    asZ: checkedShearArea(element, 'as_z', projected.As3),
+    asY: checkedShearArea(element, 'as_y', projected.Asv),
+    asZ: checkedShearArea(element, 'as_z', projected.Asw),
   }
 }
 
@@ -8749,7 +8734,7 @@ function sectionShearAreas(
  */
 function requireShearArea(
   element: AnalysisElement,
-  key: 'Asu' | 'Asv',
+  key: 'Asv' | 'Asw',
   value: unknown,
 ): number {
   if (value === Number.POSITIVE_INFINITY) return value

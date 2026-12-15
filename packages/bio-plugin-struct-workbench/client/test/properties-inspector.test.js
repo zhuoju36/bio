@@ -122,7 +122,7 @@ test('只读：几何行没有 kind / onChange / validate / 控件类名，β �
   assert.equal(beta?.value, '0°')
   const offset = rowById(groups, 'offsets')
   assert.equal(offset?.label, t('workbench.offset'))
-  assert.match(offset?.value ?? '', /i \(0, 0, -100\) mm/)
+  assert.match(offset?.value ?? '', /i \(0, -100, 0\) mm/)
 
   // 面行为在物理块：仍显示当前值，不出现 select 选项。
   // 用一份新文档：`findDocumentById` 按文档对象身份缓存索引，原地替换

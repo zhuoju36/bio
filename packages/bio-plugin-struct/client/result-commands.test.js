@@ -213,7 +213,7 @@ test('变形按钮：checked 覆盖变形族——deformation 与 mode 都勾选
   for (const [view, expected] of [
     ['deformation', true],
     ['mode', true],
-    ['momentY', false],
+    ['momentV', false],
     ['none', false],
   ]) {
     const deformation = deformationOf(createResultCommands({ store: createStore(view) }))
@@ -264,15 +264,15 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
   assert.equal(calls.filter((call) => call.startsWith('register:')).length, 17)
   assert.equal(refreshes.length, 0)
 
-  // 切到弯矩 M_z：勾选态转移，但**标题全部不变** → 一条都不重注册；
+  // 切到弯矩 M_w：勾选态转移，但**标题全部不变** → 一条都不重注册；
   // 只调用一次 ribbon.refresh() 让功能区就地更新勾选槽（不重建按钮 = 不位移）。
-  store.resultView = 'momentZ'
+  store.resultView = 'momentW'
   registrar.sync()
   assert.deepEqual(calls.slice(17), [], '切视图不应注销/重注册任何命令')
   assert.equal(refreshes.length, 1)
-  assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
+  assert.equal(checkedOf(commands.get('struct.result.moment-mw')), true)
   assert.equal(checkedOf(commands.get('struct.result.deformation')), false, '切到弯矩后变形族按钮不再勾选')
-  assert.equal(titleOf(commands.get('struct.result.moment-mz')), '弯矩 M_z')
+  assert.equal(titleOf(commands.get('struct.result.moment-mw')), '弯矩 M_w')
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
 
   // 切到原始模型（none）同样只 refresh：P313 没有「原始」按钮，因此
@@ -293,7 +293,7 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
 
 test('注册器：同 id 骨架占位仍在时只告警一次并点名要删的占位文件', () => {
   // 当前分支的骨架已没有结果占位；用一条仍在清单里的 id 模拟"合并前占位未删"。
-  const { api } = createApi(new Set(['struct.result.moment-mz']))
+  const { api } = createApi(new Set(['struct.result.moment-mw']))
   const warnings = []
   const registrar = createRibbonCommandRegistrar({
     api,
@@ -350,8 +350,8 @@ test('框架应力：四个分量按钮，独立「框架应力」分组，order
   )
   const defs = [
     ['struct.result.frame-stress.axial', 31, 'axial', 'struct.frameStress.component.axial'],
-    ['struct.result.frame-stress.shear-y', 32, 'shearY', 'struct.frameStress.component.shearY'],
-    ['struct.result.frame-stress.shear-z', 33, 'shearZ', 'struct.frameStress.component.shearZ'],
+    ['struct.result.frame-stress.shear-v', 32, 'shearV', 'struct.frameStress.component.shearV'],
+    ['struct.result.frame-stress.shear-w', 33, 'shearW', 'struct.frameStress.component.shearW'],
     ['struct.result.frame-stress.von-mises', 34, 'vonMises', 'struct.frameStress.component.vonMises'],
   ]
   for (const [id, order, component, labelKey] of defs) {
@@ -377,17 +377,17 @@ test('框架应力：点按钮先写分量再切视图；四个按钮互斥勾�
   const commands = createResultCommands({ store, report: (message) => reports.push(message) })
   const byId = new Map(commands.map((command) => [command.id, command]))
 
-  assert.equal(byId.get('struct.result.frame-stress.shear-z').run(), '结果视图：z 向剪应力')
-  assert.deepEqual(store.calls, ['component:shearZ', 'frameStress'], '先分量、后视图')
-  assert.equal(store.frameStressComponent, 'shearZ')
-  // 只有 z 向剪勾选，其余三个不勾。
+  assert.equal(byId.get('struct.result.frame-stress.shear-w').run(), '结果视图：w 向剪应力')
+  assert.deepEqual(store.calls, ['component:shearW', 'frameStress'], '先分量、后视图')
+  assert.equal(store.frameStressComponent, 'shearW')
+  // 只有 w 向剪勾选，其余三个不勾。
   for (const id of [
     'struct.result.frame-stress.axial',
-    'struct.result.frame-stress.shear-y',
-    'struct.result.frame-stress.shear-z',
+    'struct.result.frame-stress.shear-v',
+    'struct.result.frame-stress.shear-w',
     'struct.result.frame-stress.von-mises',
   ]) {
-    const expected = id === 'struct.result.frame-stress.shear-z'
+    const expected = id === 'struct.result.frame-stress.shear-w'
     assert.equal(byId.get(id).checked(), expected, `${id} 勾选态`)
   }
 
@@ -397,15 +397,15 @@ test('框架应力：点按钮先写分量再切视图；四个按钮互斥勾�
   assert.equal(byId.get('struct.result.frame-stress.von-mises').run(), '结果视图：冯米斯应力')
   assert.deepEqual(store.calls, ['component:vonMises', 'frameStress'])
   assert.equal(byId.get('struct.result.frame-stress.von-mises').checked(), true)
-  assert.equal(byId.get('struct.result.frame-stress.shear-z').checked(), false)
+  assert.equal(byId.get('struct.result.frame-stress.shear-w').checked(), false)
 })
 
 test('i18n：框架应力按钮 / 分量 / 禁用原因 / 图例中英都在', () => {
   const keys = [
     'struct.group.frameStress',
     'struct.frameStress.component.axial',
-    'struct.frameStress.component.shearY',
-    'struct.frameStress.component.shearZ',
+    'struct.frameStress.component.shearV',
+    'struct.frameStress.component.shearW',
     'struct.frameStress.component.vonMises',
     'struct.viewport.frameStress.title',
     'struct.viewport.frameStress.note',

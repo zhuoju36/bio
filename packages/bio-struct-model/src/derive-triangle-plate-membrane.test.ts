@@ -292,7 +292,7 @@ test('派生：三角板的法向压力只写分量 2；面内牵引显式失败
     triangleModel(
       'plate',
       TRIANGLE,
-      single(10, '楼面', [{ kind: 'surface', member: 1, direction: 'local-z', q: -5000 }]),
+      single(10, '楼面', [{ kind: 'surface', member: 1, direction: 'local-w', q: -5000 }]),
     ),
   )
   assert.deepEqual([...elementLoadsOf(plate)[0]!.components], [0, 0, -5000])
@@ -303,7 +303,7 @@ test('派生：三角板的法向压力只写分量 2；面内牵引显式失败
         triangleModel(
           'plate',
           TRIANGLE,
-          single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-x', q: 800 }]),
+          single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-u', q: 800 }]),
         ),
       ),
     /surface-load-plate-in-plane-unsupported[\s\S]*纯板[\s\S]*没有膜刚度/,
@@ -315,7 +315,7 @@ test('派生：三角膜的面内牵引只写分量 0/1；法向压力显式失�
     triangleModel(
       'membrane',
       TRIANGLE,
-      single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-x', q: 800 }]),
+      single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-u', q: 800 }]),
     ),
   )
   assert.deepEqual([...elementLoadsOf(membrane)[0]!.components], [800, 0, 0])
@@ -326,7 +326,7 @@ test('派生：三角膜的面内牵引只写分量 0/1；法向压力显式失�
         triangleModel(
           'membrane',
           TRIANGLE,
-          single(10, '法向', [{ kind: 'surface', member: 1, direction: 'local-z', q: -5000 }]),
+          single(10, '法向', [{ kind: 'surface', member: 1, direction: 'local-w', q: -5000 }]),
         ),
       ),
     /surface-load-membrane-normal-unsupported[\s\S]*纯膜[\s\S]*没有弯曲刚度/,

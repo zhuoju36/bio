@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   StructSpecializationRegistry,
   validateProjectDocument,
 } from '@building-in-one/bio-struct-analysis'
@@ -54,7 +54,7 @@ function documentOf(
   } = {},
 ): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '构件级细分校验',
     units: 'SI',

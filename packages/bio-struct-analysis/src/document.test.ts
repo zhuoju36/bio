@@ -26,9 +26,9 @@ import type {
 } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
-  // v5 → v6（截面拆两类，ADR-0045）：读 4 | 5 | 6、写 6；v3 及更早仍显式拒绝。
-  assert.equal(FORMAT_VERSION, 6)
-  assert.equal(CONVENTIONS, 'bio/v1')
+  // v9：SAP2000 (u, v, w) 局部轴对齐（ADR-0021）。
+  assert.equal(FORMAT_VERSION, 9)
+  assert.equal(CONVENTIONS, 'bio/v2')
 })
 
 test('schema v4：工况类型白名单与 NOT_IMPLEMENTED 子集是固定常量', () => {
@@ -270,14 +270,14 @@ test('sectionHeight：形状参数能算高度（rect / h / box / circle / ring 
 
 test('sectionHeight：properties.h 优先于形状参数（显式特性是权威）', () => {
   const withExplicit = section('rect', { b: 0.3, h: 0.6 })
-  assert.equal(sectionHeight({ ...withExplicit, properties: { A: 0.18, Iu: 0.005, Iv: 0.001, J: 0.0001, h: 0.45 } }), 0.45)
+  assert.equal(sectionHeight({ ...withExplicit, properties: { A: 0.18, Iv: 0.001, Iw: 0.005, J: 0.0001, h: 0.45 } }), 0.45)
 })
 
 test('sectionHeight：只给显式特性时从 properties.h 取；没给则为 undefined（不按矩形等效反算）', () => {
   const base: FrameSectionDef = { ...section('h'), params: {} }
-  const properties = { A: 0.01, Iu: 1e-4, Iv: 2e-5, J: 1e-6 }
+  const properties = { A: 0.01, Iv: 2e-5, Iw: 1e-4, J: 1e-6 }
   assert.equal(sectionHeight({ ...base, properties }), undefined)
-  // 矩形等效 sqrt(12·Iu/A) ≈ 0.346 与真实 H 型钢高度完全不同；函数不能返回它。
+  // 矩形等效 sqrt(12·Iw/A) ≈ 0.346 与真实 H 型钢高度完全不同；函数不能返回它。
   assert.equal(sectionHeight({ ...base, properties: { ...properties, h: 0.3 } }), 0.3)
 })
 

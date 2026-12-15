@@ -44,7 +44,7 @@ import type { StagedStageResult } from './services.ts'
  * ADR 的算例基于 **Euler–Bernoulli** + 轴向刚度足够大。femrs 的 `frame3d`
  * 默认 Timoshenko、且按真实 A 取轴向刚度，所以测试截面显式给出
  * `Asu = Asv = 1e8`、`A = 1e6`（"剪切与轴向都刚"的极限），让数值退化为
- * EB 解。A/Iu/Iv 仍是真实量级（EI 固定），载荷是显式线荷载（与密度解耦）。
+ * EB 解。A/Iv/Iw 仍是真实量级（EI 固定），载荷是显式线荷载（与密度解耦）。
  * 这是**为了让对拍基准成立而选的数值极限**，不是物理模型。
  */
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -113,7 +113,7 @@ function linePattern(id: number, name: string, member: number, q: number): LoadP
     id,
     name,
     kind: 'dead',
-    loads: [{ kind: 'line', member, direction: 'local-z', q }],
+    loads: [{ kind: 'line', member, direction: 'local-v', q }],
   }
 }
 
@@ -342,9 +342,9 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
       const elementId = derived.memberToElements.get(1)?.[0]
       assert.ok(elementId !== undefined)
 
-      // 固定端弯矩：单元 1 的 i 端绕局部 y 的弯矩（分量 4，绝对值）。
+      // 固定端弯矩：单元 1 的 i 端绕局部 w 的弯矩（分量 5，绝对值）。
       close(
-        abs(endForceComponent(stage.cumulative.endForces, elementId, 4)),
+        abs(endForceComponent(stage.cumulative.endForces, elementId, 5)),
         moment,
         `第 ${k} 阶段固定端弯矩`,
       )
@@ -362,7 +362,7 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
         `第 ${k} 阶段竖向反力`,
       )
       t.diagnostic(
-        `第 ${k} 段：M=${abs(endForceComponent(stage.cumulative.endForces, elementId, 4)).toFixed(3)} N·m` +
+        `第 ${k} 段：M=${abs(endForceComponent(stage.cumulative.endForces, elementId, 5)).toFixed(3)} N·m` +
           `（期望 ${moment.toFixed(3)}），δ=${abs(nodeComponent(stage.cumulative.displacements, full, tipNode, 2)).toExponential(9)} m` +
           `（期望 ${deflection.toExponential(9)}）`,
       )
@@ -392,7 +392,7 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
       '累计挠度不能是"漏刚体延伸"的 0.550125',
     )
     close(
-      abs(endForceComponent(oneShotCase.localEndForces, fixedElementIdOf(derived), 4)),
+      abs(endForceComponent(oneShotCase.localEndForces, fixedElementIdOf(derived), 5)),
       405_000,
       '一次性固定端弯矩',
     )
@@ -404,8 +404,8 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
     const fixedElementId = derived.memberToElements.get(1)?.[0]
     assert.ok(fixedElementId !== undefined)
     close(
-      endForceComponent(finalStage.cumulative.endForces, fixedElementId, 4),
-      endForceComponent(oneShotCase.localEndForces, fixedElementId, 4),
+      endForceComponent(finalStage.cumulative.endForces, fixedElementId, 5),
+      endForceComponent(oneShotCase.localEndForces, fixedElementId, 5),
       '最终阶段固定端弯矩必须等于一次性（静定）',
     )
     t.diagnostic(
@@ -421,18 +421,19 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
 
 function frameDocument(withStages: boolean): DocumentV8CoordinateSource {
   // 柱 EI = 3e10 × 1e-3 = 3e7 N·m²；梁 EI = 4 倍。
-  const columnSection = rectSectionOf('sec-2', '柱（EI）', 'mat-4', { I: 1e-3, A: 1e7 })
-  const beamSection = rectSectionOf('sec-3', '梁（4EI）', 'mat-4', { I: 4e-3, A: 1e7 })
+  // 取 A = 1e5（兼顾轴向/剪切刚度与面外 Phi_v < 2^53 浮点条件数，避免 Iv/Iw 过大导致 LU 奇异）。
+  const columnSection = rectSectionOf('sec-2', '柱（EI）', 'mat-4', { I: 1e-3, A: 1e5 })
+  const beamSection = rectSectionOf('sec-3', '梁（4EI）', 'mat-4', { I: 4e-3, A: 1e5 })
   const materials: readonly StructMaterial[] = [
     { id: 'mat-4', name: 'B-钢', kind: 'steel', elastic: { E: E / 1000, nu: 0.2, density: 78.5 } },
   ]
   const members: readonly CoordinateMemberV8[] = [
-    // 柱绕自身轴转 90°：让"平面内弯曲"落在 Iu（目标 I）而不是巨大的 Iv 上。
-    { id: 1, kind: 'frame', name: 'C1', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'frame', name: 'C2', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 0], [6, 0, 3]] },
+    // SAP2000 竖柱默认 v=+X、w=+Y：β=0 时 XZ 平面内弯曲已落在 Iw（目标 I）。
+    { id: 1, kind: 'frame', name: 'C1', sectionId: 'sec-2', points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', name: 'C2', sectionId: 'sec-2', points: [[6, 0, 0], [6, 0, 3]] },
     { id: 3, kind: 'frame', name: 'B1', sectionId: 'sec-3', points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 4, kind: 'frame', name: 'C3', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 3], [0, 0, 6]] },
-    { id: 5, kind: 'frame', name: 'C4', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 3], [6, 0, 6]] },
+    { id: 4, kind: 'frame', name: 'C3', sectionId: 'sec-2', points: [[0, 0, 3], [0, 0, 6]] },
+    { id: 5, kind: 'frame', name: 'C4', sectionId: 'sec-2', points: [[6, 0, 3], [6, 0, 6]] },
     { id: 6, kind: 'frame', name: 'B2', sectionId: 'sec-3', points: [[0, 0, 6], [6, 0, 6]] },
   ]
   const patterns: readonly LoadPattern[] = [
@@ -504,29 +505,30 @@ test('算例 B（真机）：两层框架——下柱柱顶 15.000→12.391、�
     ): number => abs(endForceComponent(table, elementId, component))
 
     // 阶段 1 末（施工控制值）：下柱柱顶 15.000、柱底 7.500、一层梁端 15.000、轴力 30。
-    close(read(stage1.cumulative.endForces, lowerColumn, 11), 15_000, '阶段 1 下柱柱顶弯矩')
-    close(read(stage1.cumulative.endForces, lowerColumn, 5), 7_500, '阶段 1 下柱柱底弯矩')
-    close(read(stage1.cumulative.endForces, lowerBeam, 4), 15_000, '阶段 1 一层梁端弯矩')
-    close(read(stage1.cumulative.endForces, lowerColumn, 0), 30_000, '阶段 1 下柱轴力')
+    const ebTol = 1e-6
+    close(read(stage1.cumulative.endForces, lowerColumn, 11), 15_000, '阶段 1 下柱柱顶弯矩', ebTol)
+    close(read(stage1.cumulative.endForces, lowerColumn, 5), 7_500, '阶段 1 下柱柱底弯矩', ebTol)
+    close(read(stage1.cumulative.endForces, lowerBeam, 5), 15_000, '阶段 1 一层梁端弯矩', ebTol)
+    close(read(stage1.cumulative.endForces, lowerColumn, 0), 30_000, '阶段 1 下柱轴力', ebTol)
 
     // 阶段 2 末：下柱柱顶 12.391、柱底 6.196、上柱柱底 5.217、上柱柱顶 14.348、
     // 一层梁端 17.609、二层梁端 14.348；轴力 60/30。
-    close(read(stage2.cumulative.endForces, lowerColumn, 11), (285_000 / 23), '阶段 2 下柱柱顶弯矩')
-    close(read(stage2.cumulative.endForces, lowerColumn, 5), (285_000 / 46), '阶段 2 下柱柱底弯矩')
-    close(read(stage2.cumulative.endForces, upperColumn, 5), (120_000 / 23), '阶段 2 上柱柱底弯矩')
-    close(read(stage2.cumulative.endForces, upperColumn, 11), (330_000 / 23), '阶段 2 上柱柱顶弯矩')
-    close(read(stage2.cumulative.endForces, lowerBeam, 4), (405_000 / 23), '阶段 2 一层梁端弯矩')
-    close(read(stage2.cumulative.endForces, upperBeam, 4), (330_000 / 23), '阶段 2 二层梁端弯矩')
-    close(read(stage2.cumulative.endForces, lowerColumn, 0), 60_000, '阶段 2 下柱轴力')
-    close(read(stage2.cumulative.endForces, upperColumn, 0), 30_000, '阶段 2 上柱轴力')
+    close(read(stage2.cumulative.endForces, lowerColumn, 11), (285_000 / 23), '阶段 2 下柱柱顶弯矩', ebTol)
+    close(read(stage2.cumulative.endForces, lowerColumn, 5), (285_000 / 46), '阶段 2 下柱柱底弯矩', ebTol)
+    close(read(stage2.cumulative.endForces, upperColumn, 5), (120_000 / 23), '阶段 2 上柱柱底弯矩', ebTol)
+    close(read(stage2.cumulative.endForces, upperColumn, 11), (330_000 / 23), '阶段 2 上柱柱顶弯矩', ebTol)
+    close(read(stage2.cumulative.endForces, lowerBeam, 5), (405_000 / 23), '阶段 2 一层梁端弯矩', ebTol)
+    close(read(stage2.cumulative.endForces, upperBeam, 5), (330_000 / 23), '阶段 2 二层梁端弯矩', ebTol)
+    close(read(stage2.cumulative.endForces, lowerColumn, 0), 60_000, '阶段 2 下柱轴力', ebTol)
+    close(read(stage2.cumulative.endForces, upperColumn, 0), 30_000, '阶段 2 上柱轴力', ebTol)
 
     // 一次性（对照）：下柱柱顶 7.826、柱底 3.913、上柱柱底 14.348、柱顶 16.957。
-    close(read(oneShotCase.localEndForces, lowerColumn, 11), (180_000 / 23), '一次性下柱柱顶弯矩')
-    close(read(oneShotCase.localEndForces, lowerColumn, 5), (90_000 / 23), '一次性下柱柱底弯矩')
-    close(read(oneShotCase.localEndForces, upperColumn, 5), (330_000 / 23), '一次性上柱柱底弯矩')
-    close(read(oneShotCase.localEndForces, upperColumn, 11), (390_000 / 23), '一次性上柱柱顶弯矩')
-    close(read(oneShotCase.localEndForces, lowerBeam, 4), (510_000 / 23), '一次性一层梁端弯矩')
-    close(read(oneShotCase.localEndForces, upperBeam, 4), (390_000 / 23), '一次性二层梁端弯矩')
+    close(read(oneShotCase.localEndForces, lowerColumn, 11), (180_000 / 23), '一次性下柱柱顶弯矩', ebTol)
+    close(read(oneShotCase.localEndForces, lowerColumn, 5), (90_000 / 23), '一次性下柱柱底弯矩', ebTol)
+    close(read(oneShotCase.localEndForces, upperColumn, 5), (330_000 / 23), '一次性上柱柱底弯矩', ebTol)
+    close(read(oneShotCase.localEndForces, upperColumn, 11), (390_000 / 23), '一次性上柱柱顶弯矩', ebTol)
+    close(read(oneShotCase.localEndForces, lowerBeam, 5), (510_000 / 23), '一次性一层梁端弯矩', ebTol)
+    close(read(oneShotCase.localEndForces, upperBeam, 5), (390_000 / 23), '一次性二层梁端弯矩', ebTol)
 
     // 施工峰值 / 一次性 / 施工完成态的相对差（ADR §三 的 58.3% / 91.7%）。
     const peak = read(stage1.cumulative.endForces, lowerColumn, 11)
@@ -715,12 +717,12 @@ function selfWeightDocument(withStages: boolean): DocumentV8CoordinateSource {
     },
   ]
   const members: readonly CoordinateMemberV8[] = [
-    // 柱绕自身轴转 90°：让"平面内弯曲"落在 Iu（目标 I）而不是巨大的 Iv 上。
-    { id: 1, kind: 'frame', name: 'C1', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'frame', name: 'C2', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 0], [6, 0, 3]] },
+    // SAP2000 竖柱默认 v=+X、w=+Y：β=0 时 XZ 平面内弯曲已落在 Iw（目标 I）。
+    { id: 1, kind: 'frame', name: 'C1', sectionId: 'sec-2', points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', name: 'C2', sectionId: 'sec-2', points: [[6, 0, 0], [6, 0, 3]] },
     { id: 3, kind: 'frame', name: 'B1', sectionId: 'sec-3', points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 4, kind: 'frame', name: 'C3', sectionId: 'sec-2', beta: Math.PI / 2, points: [[0, 0, 3], [0, 0, 6]] },
-    { id: 5, kind: 'frame', name: 'C4', sectionId: 'sec-2', beta: Math.PI / 2, points: [[6, 0, 3], [6, 0, 6]] },
+    { id: 4, kind: 'frame', name: 'C3', sectionId: 'sec-2', points: [[0, 0, 3], [0, 0, 6]] },
+    { id: 5, kind: 'frame', name: 'C4', sectionId: 'sec-2', points: [[6, 0, 3], [6, 0, 6]] },
     { id: 6, kind: 'frame', name: 'B2', sectionId: 'sec-3', points: [[0, 0, 6], [6, 0, 6]] },
     {
       id: 7,

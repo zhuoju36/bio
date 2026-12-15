@@ -223,8 +223,8 @@ test('各形状：纤维积出的 A / Iu / Iv 与 compute() 解析值相差 < 1e
     const computed = computeOf(part)
     const section = fiberSection({ section: uniformSection(part), materials: MATERIALS })
     close(section.area, computed.A, 1e-12, `${part.shape} 面积`)
-    close(section.Iu, computed.Iu, 1e-12, `${part.shape} Iu`)
     close(section.Iv, computed.Iv, 1e-12, `${part.shape} Iv`)
+    close(section.Iw, computed.Iw, 1e-12, `${part.shape} Iw`)
     // 形心：v7 形状公式把几何放在"底边 y=0 / 自身包围盒中心 z=0"的框架里，
     // 这里用 part 的原始形心把 part 平移到自身形心，所以组合形心为 0。
     close(section.centroidY, 0, 1e-12, `${part.shape} 形心 y`)
@@ -239,7 +239,7 @@ test('主轴斜的截面：纤维的 Iyz 与 compute() 的 principalAngle 对拍
     const computed = computeOf(part)
     if (computed.principalAngle === undefined) continue
     const section = fiberSection({ section: uniformSection(part), materials: MATERIALS })
-    const angle = 0.5 * Math.atan2(-2 * section.Iyz, section.Iu - section.Iv)
+    const angle = 0.5 * Math.atan2(2 * section.Ivw, section.Iw - section.Iv)
     close(angle, computed.principalAngle, 1e-12, `${part.shape} principalAngle`)
   }
 })
@@ -334,7 +334,7 @@ test('组合截面（SRC）：面积/形心/惯性矩等于各 part 的平行轴
   const area = concrete.A + steel.A + 4 * barArea
   close(fibers.area, area, 1e-12, '组合面积')
   close(fibers.centroidY, 0, 1e-12, '双轴对称 ⇒ 形心在 0')
-  close(fibers.Iu, concrete.Iu + steel.Iu + barIu, 1e-12, '组合 Iu = 平行轴和')
+  close(fibers.Iw, concrete.Iw + steel.Iw + barIu, 1e-12, '组合 Iw = 平行轴和')
   close(fibers.Iv, concrete.Iv + steel.Iv + barIu, 1e-12, '组合 Iv = 平行轴和')
   // 材料面积统计：混凝土含保护层 + 4 根钢筋（钢筋 materialId 也是混凝土材料）。
   close(
@@ -376,7 +376,7 @@ test('rebar-layer：每根钢筋一根纤维，位置 = 钢筋群形心 + offset
   close(zs[1] ?? Number.NaN, 0.05, 1e-12, '钢筋 z 中间')
   close(zs[2] ?? Number.NaN, 0.15, 1e-12, '钢筋 z 最大')
   close(section.centroidY, -0.1, 1e-12, 'rebar 截面形心 y')
-  close(section.Iu, 0, 1e-12, '三根钢筋共线 y ⇒ Iu = 0')
+  close(section.Iw, 0, 1e-12, '三根钢筋共线 y ⇒ Iw = 0')
   close(section.area, 3 * barArea, 1e-12, '三个钢筋面积')
   assert.equal(section.edges.length, 2)
 })
@@ -396,7 +396,7 @@ test('part.offset = [Δb, Δh]：z += Δb、y += Δh（方向不能反）', () =
   close(b.centroidZ - a.centroidZ, 0.3, 1e-12, 'offset[0] 加在 z（宽）上')
   close(b.centroidY - a.centroidY, -0.5, 1e-12, 'offset[1] 加在 y（高）上')
   // 平移不改变自身惯性矩。
-  close(b.Iu, a.Iu, 1e-12, '平移不改变 Iu')
+  close(b.Iw, a.Iw, 1e-12, '平移不改变 Iw')
   close(b.Iv, a.Iv, 1e-12, '平移不改变 Iv')
 })
 
@@ -430,7 +430,7 @@ test('密度：默认每 part 约 200–400 根纤维；覆盖只改分辨率、
   assert.equal(fine.fibers.length, 4 * 4 * 80)
   // A/Iu/Iv 与层数无关（保矩离散对一/二阶矩是恒等）。
   close(fine.area, coarse.area, 1e-13, '面积与密度无关')
-  close(fine.Iu, coarse.Iu, 1e-13, 'Iu 与密度无关')
+  close(fine.Iw, coarse.Iw, 1e-13, 'Iw 与密度无关')
   close(fine.Iv, coarse.Iv, 1e-13, 'Iv 与密度无关')
 
   // 缺省密度：40 层 × 2 格 × 4 = 320 根。

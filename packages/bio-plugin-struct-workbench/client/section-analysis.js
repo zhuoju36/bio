@@ -644,13 +644,13 @@ export function sectionAnalysisSummary(result, pm) {
   return parts.join(' · ')
 }
 
-/** 截面几何摘要（A / Iu / Iv）。 */
+/** 截面几何摘要（A / Iv / Iw）。 */
 export function sectionGeometryText(result) {
   const section = result?.section
   if (section === null || typeof section !== 'object') return ''
   return t('workbench.section-analysis.geometry', {
     area: formatNumber(section.area, 4),
-    iu: formatNumber(section.Iu, 4),
     iv: formatNumber(section.Iv, 4),
+    iw: formatNumber(section.Iw, 4),
   })
 }

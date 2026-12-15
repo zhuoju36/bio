@@ -245,11 +245,11 @@ const FRAME_AXIS_VERTICAL_TOLERANCE = 1e-12
  * 服务端的 `frameAxes` 交叉比对，镜像一旦漂移那条测试先失败。
  *
  * 端部位移是**局部 12 元组**，要按这组轴变换回全局；不能用截面 bDir
- * （`memberBasis` 的 width 已叠加 β，和内核局部 y 不是同一个轴）。
+ * （`memberBasis` 的 width/height 已叠加 β，和内核局部 v/w 不是同一个轴）。
  *
  * @param {unknown} from 未变形 i 端坐标
  * @param {unknown} to 未变形 j 端坐标
- * @returns {{e1:[number,number,number], e2:[number,number,number], e3:[number,number,number]} | undefined}
+ * @returns {{u:[number,number,number], v:[number,number,number], w:[number,number,number]} | undefined}
  *   坐标坏 / 零长度 → `undefined`（视口跳过该单元，不抛）
  */
 export function frameAxes(from, to) {
@@ -259,16 +259,33 @@ export function frameAxes(from, to) {
   const dz = to[2] - from[2]
   const length = Math.hypot(dx, dy, dz)
   if (!Number.isFinite(length) || length <= 0) return undefined
-  const e1 = [dx / length, dy / length, dz / length]
+  const u = [dx / length, dy / length, dz / length]
   // h 必须用未归一化的 dx / dy：内核阈值是绝对长度（米），不是方向余弦。
   const h = Math.hypot(dx, dy)
-  const e2 = h > FRAME_AXIS_VERTICAL_TOLERANCE ? [-dy / h, dx / h, 0] : [1, 0, 0]
-  const e3 = [
-    e1[1] * e2[2] - e1[2] * e2[1],
-    e1[2] * e2[0] - e1[0] * e2[2],
-    e1[0] * e2[1] - e1[1] * e2[0],
+  let v0Raw
+  if (h > FRAME_AXIS_VERTICAL_TOLERANCE) {
+    const xy2 = u[0] * u[0] + u[1] * u[1]
+    const s = Math.sqrt(xy2)
+    v0Raw = s > 0 ? [(-u[0] * u[2]) / s, (-u[1] * u[2]) / s, s] : [1, 0, 0]
+  } else {
+    v0Raw = [1, 0, 0]
+  }
+  const wLen = Math.hypot(
+    u[1] * v0Raw[2] - u[2] * v0Raw[1],
+    u[2] * v0Raw[0] - u[0] * v0Raw[2],
+    u[0] * v0Raw[1] - u[1] * v0Raw[0],
+  )
+  const w = [
+    (u[1] * v0Raw[2] - u[2] * v0Raw[1]) / wLen,
+    (u[2] * v0Raw[0] - u[0] * v0Raw[2]) / wLen,
+    (u[0] * v0Raw[1] - u[1] * v0Raw[0]) / wLen,
   ]
-  return { e1, e2, e3 }
+  const v = [
+    w[1] * u[2] - w[2] * u[1],
+    w[2] * u[0] - w[0] * u[2],
+    w[0] * u[1] - w[1] * u[0],
+  ]
+  return { u, v, w }
 }
 
 /** 类数组（普通数组或 TypedArray）；跨 JSON 边界两种都要认。 */
@@ -358,19 +375,19 @@ export function buildEndDisplacementIndex(table) {
 /**
  * 局部 12 元组端位移 → 全局端点平动 / 转角（**未乘放大倍数**）。
  *
- * `frame3d` 的局部基就是 {@link frameAxes} 的 `e1/e2/e3`，所以
- * `全局 = u·e1 + v·e2 + w·e3`（转角同理）。释放端的 `u_b` 回代值已经在这 12
+ * `frame3d` 的局部基就是 {@link frameAxes} 的 `u/v/w`，所以
+ * `全局 = du·u + dv·v + dw·w`（转角同理）。释放端的 `u_b` 回代值已经在这 12
  * 个分量里，正是"铰接端转角不是节点转角"的修复点。
  *
- * @param {unknown} tuple 局部 12 元组 `[u,v,w,rx,ry,rz] × 2`（或其所在的大数组）
- * @param {{e1:number[],e2:number[],e3:number[]}} axes
+ * @param {unknown} tuple 局部 12 元组 `[du,dv,dw,ru,rv,rw] × 2`（或其所在的大数组）
+ * @param {{u:number[],v:number[],w:number[]}} axes
  * @param {number} [start] 元组在 `tuple` 里的起点（CSR 表直接传整张 values 时用）
  * @returns {{translation:[number[],number[]], rotation:[number[],number[]]} | undefined}
  */
 export function globalEndState(tuple, axes, start = 0) {
   if (!isIndexedLength(tuple) || !Number.isInteger(start) || start < 0) return undefined
   if (start + 12 > tuple.length) return undefined
-  if (!axes || !isVec3(axes.e1) || !isVec3(axes.e2) || !isVec3(axes.e3)) return undefined
+  if (!axes || !isVec3(axes.u) || !isVec3(axes.v) || !isVec3(axes.w)) return undefined
   const components = []
   for (let i = 0; i < 12; i += 1) {
     const value = tuple[start + i]
@@ -378,9 +395,9 @@ export function globalEndState(tuple, axes, start = 0) {
     components.push(value)
   }
   const toGlobal = (local, offset) => [
-    local[offset] * axes.e1[0] + local[offset + 1] * axes.e2[0] + local[offset + 2] * axes.e3[0],
-    local[offset] * axes.e1[1] + local[offset + 1] * axes.e2[1] + local[offset + 2] * axes.e3[1],
-    local[offset] * axes.e1[2] + local[offset + 1] * axes.e2[2] + local[offset + 2] * axes.e3[2],
+    local[offset] * axes.u[0] + local[offset + 1] * axes.v[0] + local[offset + 2] * axes.w[0],
+    local[offset] * axes.u[1] + local[offset + 1] * axes.v[1] + local[offset + 2] * axes.w[1],
+    local[offset] * axes.u[2] + local[offset + 1] * axes.v[2] + local[offset + 2] * axes.w[2],
   ]
   return {
     translation: [toGlobal(components, 0), toGlobal(components, 6)],

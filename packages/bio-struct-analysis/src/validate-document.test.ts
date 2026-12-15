@@ -5,7 +5,7 @@ import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import type { ValueSpec } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE, allocateEntityId } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, NODE_SNAP_TOLERANCE, allocateEntityId } from './document.ts'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -35,7 +35,7 @@ const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000001')
  */
 function baseDocument(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: '门式刚架示例',
     units: 'SI',
@@ -279,8 +279,8 @@ test('旧版本（v1 / v3）文档被显式拒绝，文案说明迁移入口与�
   assert.equal(issues[0]?.severity, 'error')
   assert.equal(issues[0]?.subject, 'formatVersion')
   assert.match(issues[0]?.message ?? '', /不受支持/)
-  assert.match(issues[0]?.message ?? '', /不再支持读取/)
-  assert.match(issues[0]?.message ?? '', /v4 \/ v5 \/ v6/)
+  assert.match(issues[0]?.message ?? '', /已不再支持打开/)
+  assert.match(issues[0]?.message ?? '', /v9/)
 })
 
 test('畸形文档不抛异常：支座缺 target', () => {
@@ -601,7 +601,7 @@ test('未知枚举值按降级报告，不静默按默认值解释', () => {
       {
         ...first(doc.patterns),
         kind: 'blast',
-        loads: [{ kind: 'line', member: 1, direction: 'local-w', q: -1 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-n', q: -1 }],
       },
       {
         ...first(live),
@@ -1783,7 +1783,7 @@ test('FrameSectionDef.properties 缺项或非正被检出，完整正数通过',
   const bad = imported({
     frameSections: [
       { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 }, properties: { A: 0.18 } },
-      { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 }, properties: { A: 0, Iu: -1, Iv: 1, J: 1 } },
+      { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 }, properties: { A: 0, Iw: -1, Iv: 1, J: 1 } },
     ],
     surfaceSections: [],
   })
@@ -1793,7 +1793,7 @@ test('FrameSectionDef.properties 缺项或非正被检出，完整正数通过',
   assert.equal(badIssues.length, 2)
   assert.equal(badIssues[0]?.severity, 'error')
   assert.equal(badIssues[0]?.subject, 1)
-  assert.match(badIssues[0]?.message ?? '', /A\/Iu\/Iv\/J/)
+  assert.match(badIssues[0]?.message ?? '', /A \/ Iv \/ Iw \/ J|Iv \/ Iw \/ J/)
 
   const good = imported({
     frameSections: [
@@ -1802,14 +1802,14 @@ test('FrameSectionDef.properties 缺项或非正被检出，完整正数通过',
         name: 'S1',
         shape: 'rect',
         params: { b: 0.3, h: 0.6 },
-        properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.002 },
+        properties: { A: 0.18, Iw: 0.0054, Iv: 0.00135, J: 0.002 },
       },
       {
         id: 2,
         name: 'S2',
         shape: 'rect',
         params: { b: 0.4, h: 0.4 },
-        properties: { A: 0.16, Iu: 0.00213, Iv: 0.00213, J: 0.0036 },
+        properties: { A: 0.16, Iw: 0.00213, Iv: 0.00213, J: 0.0036 },
       },
     ],
     surfaceSections: [],
@@ -1895,7 +1895,7 @@ test('截面形状：未知形状在"没有 properties"时是 error、"有 prope
         name: '旧形状名',
         shape: 'H' as unknown as FrameSectionDef['shape'],
         params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
-        properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
+        properties: { A: 0.0117, Iv: 6.752e-5, Iw: 1.9933e-4, J: 7.65e-7 },
       },
       // 构件 2 引用的截面，保持文档其余部分自洽（否则会混进 section-missing）。
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
@@ -2003,7 +2003,7 @@ test('组合截面：parts 缺失、少于 2 块都被检出（error，且给出
     compositeDocument(
       cfstSection({
         parts: undefined,
-        properties: { A: 0.2, Iu: 1e-3, Iv: 1e-3, J: 2e-3 },
+        properties: { A: 0.2, Iv: 1e-3, Iw: 1e-3, J: 2e-3 },
       }),
     ),
     baseRegistries(),
@@ -2254,7 +2254,7 @@ test('截面形状：给了 properties 时不再要求 params 齐全（显式特
         name: '只有特性',
         shape: 'h',
         params: {},
-        properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
+        properties: { A: 0.0117, Iv: 6.752e-5, Iw: 1.9933e-4, J: 7.65e-7 },
       },
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
@@ -3701,24 +3701,24 @@ test('端部刚臂：零 offsets + 几何非线性不报错（没有刚臂就不
 
 test('端部释放：合法的 12 个分量通过校验（同端顺序不构成语义）', () => {
   const legal: readonly Record<string, unknown>[] = [
-    { i: ['ry', 'rz'] },
-    { j: ['ry', 'rz'] },
+    { i: ['rv', 'rw'] },
+    { j: ['rv', 'rw'] },
     // 两端同时释放弯曲 = 标准两端铰接
-    { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+    { i: ['rv', 'rw'], j: ['rv', 'rw'] },
     // 单端释放任一平动 / 扭转都合法（另一端刚接就没有机构）
-    { i: ['ux'] },
-    { i: ['uy'] },
-    { i: ['uz'] },
-    { i: ['rx'] },
+    { i: ['du'] },
+    { i: ['dv'] },
+    { i: ['dw'] },
+    { i: ['ru'] },
     // 一端 6 个 = 该端完全铰
-    { i: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+    { i: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
     // 顺序不构成语义
-    { j: ['rz', 'ry'] },
+    { j: ['rw', 'rv'] },
     // 空 / 只有一端空 = 没有释放
     {},
     { i: [] },
     { i: [], j: [] },
-    { i: ['ry', 'rz'], j: [] },
+    { i: ['rv', 'rw'], j: [] },
   ]
   for (const releases of legal) {
     const doc = withFirstMember({ releases })
@@ -3729,9 +3729,9 @@ test('端部释放：合法的 12 个分量通过校验（同端顺序不构成�
 
 test('端部释放：未知分量 / 重复 / 非数组 → error，且不因畸形输入抛 TypeError', () => {
   const cases: readonly { readonly releases: unknown; readonly code: string }[] = [
-    { releases: { i: ['rw'] }, code: 'member-release-invalid' },
-    { releases: { j: ['ry', 'ry'] }, code: 'member-release-duplicate' },
-    { releases: { i: 'ry' }, code: 'member-release-invalid' },
+    { releases: { i: ['rz'] }, code: 'member-release-invalid' },
+    { releases: { j: ['rv', 'rv'] }, code: 'member-release-duplicate' },
+    { releases: { i: 'rv' }, code: 'member-release-invalid' },
     { releases: { i: null }, code: 'member-release-invalid' },
     { releases: { i: [42] }, code: 'member-release-invalid' },
     { releases: 3, code: 'member-release-invalid' },
@@ -3750,7 +3750,7 @@ test('端部释放：未知分量 / 重复 / 非数组 → error，且不因畸�
 
 test('端部释放：非 frame 构件（板）带释放 → error（member-release-type-unsupported）', () => {
   const issues = validateProjectIssues(
-    docWithSlab({ releases: { i: ['ry'] } }),
+    docWithSlab({ releases: { i: ['rv'] } }),
     baseRegistries(),
   )
   const issue = issues.find((candidate) => candidate.code === 'member-release-type-unsupported')
@@ -3764,7 +3764,7 @@ test('端部释放：非 frame 构件（板）带释放 → error（member-relea
 })
 
 test('端部释放：两端同名平动 / 扭转 → 机构 error；两端弯曲允许', () => {
-  for (const dof of ['ux', 'uy', 'uz', 'rx'] as const) {
+  for (const dof of ['du', 'dv', 'dw', 'ru'] as const) {
     const issue = issuesOf(withFirstMember({ releases: { i: [dof], j: [dof] } })).find(
       (candidate) => candidate.code === 'member-release-mechanism',
     )
@@ -3773,7 +3773,7 @@ test('端部释放：两端同名平动 / 扭转 → 机构 error；两端弯曲
     assert.match(issue?.message ?? '', /机构/)
     assert.match(issue?.message ?? '', /只释放一端/)
   }
-  for (const dof of ['ry', 'rz'] as const) {
+  for (const dof of ['rv', 'rw'] as const) {
     const issues = issuesOf(withFirstMember({ releases: { i: [dof], j: [dof] } })).filter(
       (issue) => issue.code.startsWith('member-release'),
     )
@@ -3782,7 +3782,7 @@ test('端部释放：两端同名平动 / 扭转 → 机构 error；两端弯曲
 })
 
 test('端部释放：几何非线性 → error（共旋单元没有释放入口），文案给可行改法', () => {
-  const doc = withNonlinear(withFirstMember({ releases: { i: ['ry', 'rz'] } }))
+  const doc = withNonlinear(withFirstMember({ releases: { i: ['rv', 'rw'] } }))
   const issue = issuesOf(doc).find((candidate) => candidate.code === 'member-release-in-nonlinear')
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 1)
@@ -3796,7 +3796,7 @@ test('端部释放：P-Δ（solution: p-delta）走线性 frame3d，不按共旋
   const base = baseDocument()
   const doc = imported({
     members: base.members.map((member) =>
-      member.id === 1 ? { ...member, releases: { i: ['ry', 'rz'] } } : member,
+      member.id === 1 ? { ...member, releases: { i: ['rv', 'rw'] } } : member,
     ),
     loadCases: [...base.loadCases, nonlinearAnalysisCase('standard', { solution: 'p-delta' })],
   })
@@ -3807,13 +3807,13 @@ test('端部释放：P-Δ（solution: p-delta）走线性 frame3d，不按共旋
   )
 })
 
-test('端部释放：v5 文档写出 → 读回仍是同一份释放', () => {
-  const doc = withFirstMember({ releases: { i: ['ry', 'rz'] } })
-  assert.equal(doc.formatVersion, 6, 'releases 形状不变，v6 沿用')
+test('端部释放：写出 → 读回仍是同一份释放', () => {
+  const doc = withFirstMember({ releases: { i: ['rv', 'rw'] } })
+  assert.equal(doc.formatVersion, 6, 'releases 形状不变')
   const roundTripped = JSON.parse(JSON.stringify(doc)) as ProjectDocument
   assert.deepEqual(
     roundTripped.members[0]?.releases,
-    { i: ['ry', 'rz'] },
+    { i: ['rv', 'rw'] },
     'JSON 往返必须原样带上 releases',
   )
   assert.deepEqual(issuesOf(roundTripped), [], '往返后的文档仍自洽')
@@ -4449,7 +4449,7 @@ test('properties.h：非正 / 非有限 → error（温度梯度用的高度必�
         index === 0
           ? {
               ...section,
-              properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 1e-4, h },
+              properties: { A: 0.18, Iv: 0.00135, Iw: 0.0054, J: 1e-4, h },
             }
           : section,
       ),
@@ -5363,7 +5363,7 @@ test('质量源：线 / 面 global-Z 可转质量；其它方向与其它种类�
         id: 3,
         name: '墙面风压',
         kind: 'wind',
-        loads: [{ kind: 'surface', member: 1, direction: 'local-z', q: -500 }],
+        loads: [{ kind: 'surface', member: 1, direction: 'local-w', q: -500 }],
       },
     ],
     massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '墙面风压' }] }],
@@ -5373,7 +5373,7 @@ test('质量源：线 / 面 global-Z 可转质量；其它方向与其它种类�
   )
   assert.equal(directionIssue?.severity, 'error')
   assert.match(directionIssue?.message ?? '', /global-Z/)
-  assert.match(directionIssue?.message ?? '', /local-z/)
+  assert.match(directionIssue?.message ?? '', /local-w/)
 
   // 温度 / 应变不是重量，仍按种类拒绝。
   const temperatureDocument = massSourceDocument({
@@ -5762,7 +5762,7 @@ test('gravity：结点荷载的方向只允许 gravity，其它方向报 nodal-l
       kind: 'nodal',
       member: 1,
       end: 'j',
-      direction: 'local-z',
+      direction: 'local-w',
       q: 1000,
     } as unknown as Load),
   )
@@ -5827,13 +5827,21 @@ test('gravity：温度 / 应变 / 强制位移 / 面压力带 direction → load
   }
 })
 
-test('gravity：未知方向仍是 warning（文档能打开，用户能改）', () => {
-  const issues = issuesOf(
+test('gravity：未知方向仍是 warning，但废弃的 bio/v1 local-x/y/z 显式以 error 拒绝', () => {
+  const unknownIssues = issuesOf(
     documentWithLoad({ kind: 'line', member: 1, direction: 'gravity-x', q: 1 } as unknown as Load),
   )
-  const issue = issues.find((candidate) => candidate.code === 'load-direction-unknown')
-  assert.equal(issue?.severity, 'warning')
-  assert.match(issue?.message ?? '', /gravity/)
+  const unknownIssue = unknownIssues.find((candidate) => candidate.code === 'load-direction-unknown')
+  assert.equal(unknownIssue?.severity, 'warning')
+  assert.match(unknownIssue?.message ?? '', /gravity/)
+
+  for (const legacyDir of ['local-x', 'local-y', 'local-z']) {
+    const legacyIssues = issuesOf(
+      documentWithLoad({ kind: 'line', member: 1, direction: legacyDir, q: -1 } as unknown as Load),
+    )
+    const legacyIssue = legacyIssues.find((candidate) => candidate.code === 'load-direction-unknown')
+    assert.equal(legacyIssue?.severity, 'error', `${legacyDir} 必须以 error 显式拒绝`)
+  }
 })
 
 test('gravity：质量源接受 gravity 的线 / 面 / 结点荷载（质量与方向无关）', () => {

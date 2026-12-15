@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -51,13 +51,13 @@ function baseDocumentV6(): TestDocument {
       id: 10,
       name: '恒载',
       kind: 'dead',
-      loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+      loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -30_000 }],
     },
     {
       id: 11,
       name: '活载',
       kind: 'live',
-      loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+      loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
@@ -76,7 +76,7 @@ function baseDocumentV6(): TestDocument {
   ]
 
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '批量组合测试',
     units: 'SI',

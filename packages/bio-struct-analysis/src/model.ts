@@ -36,18 +36,18 @@ export interface AnalysisNode {
 /**
  * 端部可释放的**平动**自由度。
  *
- * 名称对应 `frame3d` 局部自由度顺序 `[u, v, w, rx, ry, rz]` 中的前三个：
- * `ux` 为沿杆轴（轴力），`uy` / `uz` 为局部 y / z 向剪力。
+ * 名称对应 `frame3d` 局部自由度顺序 `[du, dv, dw, ru, rv, rw]` 中的前三个：
+ * `du` 为沿杆轴（轴力），`dv` / `dw` 为局部 v / w 向剪力。
  */
-export type TranslationDof = 'ux' | 'uy' | 'uz'
+export type TranslationDof = 'du' | 'dv' | 'dw'
 
 /**
  * 端部可释放的**转动**自由度。
  *
- * 名称对应 `frame3d` 局部自由度顺序 `[u, v, w, rx, ry, rz]` 中的后三个：
- * `rx` 为扭转，`ry` / `rz` 为绕局部 y / z 轴的弯曲转动。
+ * 名称对应 `frame3d` 局部自由度顺序 `[du, dv, dw, ru, rv, rw]` 中的后三个：
+ * `ru` 为扭转，`rv` / `rw` 为绕局部 v / w 轴的弯曲转动。
  */
-export type RotationDof = 'rx' | 'ry' | 'rz'
+export type RotationDof = 'ru' | 'rv' | 'rw'
 
 /**
  * 端部可释放的任意自由度（平动 + 转动，共 6 个）。
@@ -66,21 +66,21 @@ export type ReleaseDof = TranslationDof | RotationDof
  *
  * | 分量 | 自由度 | 释放后恒为 0 的端内力 |
  * |---|---|---|
- * | `ux` | 沿杆轴平动 | 轴力 `N` |
- * | `uy` | 局部 y 向平动 | 剪力 `V_y` |
- * | `uz` | 局部 z 向平动 | 剪力 `V_z` |
- * | `rx` | 绕杆轴转动 | 扭矩 `T` |
- * | `ry` | 绕局部 y 转动 | 弯矩 `M_y` |
- * | `rz` | 绕局部 z 转动 | 弯矩 `M_z` |
+ * | `du` | 沿杆轴平动 | 轴力 `N` |
+ * | `dv` | 局部 v 向平动 | 剪力 `V_v` |
+ * | `dw` | 局部 w 向平动 | 剪力 `V_w` |
+ * | `ru` | 绕杆轴转动 | 扭矩 `T` |
+ * | `rv` | 绕局部 v 转动 | 弯矩 `M_v` |
+ * | `rw` | 绕局部 w 转动 | 弯矩 `M_w` |
  *
  * ## 允许 / 禁止组合（机构限制）
  *
  * 内核用静力凝聚消去被释放的自由度；释放后该方向两端都没有力边界，就是机构，
  * 必须在校验层拒绝（`element-release-mechanism`），不能留给求解器报"矩阵奇异"：
  *
- *  - ❌ 两端同时释放**同一平动分量**（`ux` / `uy` / `uz`）→ 该方向刚体平移；
- *  - ❌ 两端同时释放**扭转** `rx` → 绕杆轴刚体转动；
- *  - ✅ 两端同时释放**弯曲**（`ry` / `rz`）→ 标准两端铰接；
+ *  - ❌ 两端同时释放**同一平动分量**（`du` / `dv` / `dw`）→ 该方向刚体平移；
+ *  - ❌ 两端同时释放**扭转** `ru` → 绕杆轴刚体转动；
+ *  - ✅ 两端同时释放**弯曲**（`rv` / `rw`）→ 标准两端铰接；
  *  - ✅ 只释放一端任意分量、或一端平动 + 另一端弯曲 → 只要单元内部 `K_bb` 非奇异。
  *
  * ## 分析类型支持
@@ -325,10 +325,10 @@ export interface EquivalentNodalLoad {
   readonly element: number
   /** 该段单元的长度（m）；等效端力按它积分。 */
   readonly length: number
-  /** 轴向分布力在 i 端的集度（N/m，沿单元局部 +x；可为负）。 */
-  readonly qx1: number
-  /** 轴向分布力在 j 端的集度（N/m）；缺省 = 与 `qx1` 相同（均布）。 */
-  readonly qx2?: number
+  /** 轴向分布力在 i 端的集度（N/m，沿单元局部 +u；可为负）。 */
+  readonly qu1: number
+  /** 轴向分布力在 j 端的集度（N/m）；缺省 = 与 `qu1` 相同（均布）。 */
+  readonly qu2?: number
   /**
    * 已写进 {@link LoadCase.forces} 的等效端节点力（全局分量，N）。
    *
@@ -419,7 +419,7 @@ export interface GroundMotionLoad {
  *
  * 前三个是分布力（N/m），后三个是分布力矩（N·m/m）。
  */
-export const FRAME3D_LOAD_COMPONENTS = ['qx', 'qy', 'qz', 'mx', 'my', 'mz'] as const
+export const FRAME3D_LOAD_COMPONENTS = ['qu', 'qv', 'qw', 'mu', 'mv', 'mw'] as const
 
 /**
  * `link` 单元的属性键，顺序即内核 `addLink(id, n1, n2, k1..k6)` 的参数顺序。
@@ -460,17 +460,15 @@ export interface ElementLoad {
    *
    * ```text
    * 下标：  0    1    2    3    4    5
-   * 名称： qx   qy   qz   mx   my   mz
+   * 名称： qu   qv   qw   mu    mv    mw
    * 单位： N/m  N/m  N/m  N·m/m N·m/m N·m/m
    * ```
    *
    * - `qx/qy/qz`：沿单元局部 x/y/z 轴的分布力（缺省均布，见 {@link ramp}）；
    * - `mx/my/mz`：绕单元局部 x/y/z 轴的分布力矩。
    *
-   * **正号即局部轴正方向**。局部轴由单元类型定义；`frame3d` 的 x 轴由
-   * `nodes[0]` 指向 `nodes[1]`，y/z 轴的取法见适配层注释
-   * （femrs 对水平杆与竖杆取法不同，不能想当然）。
-   * 因此对一根沿全局 +X 的水平梁，重力方向（−Z）对应 `qz < 0`。
+   * **正号即局部轴正方向**（SAP2000 `(u, v, w)` 局部轴，见 `geometry.frameAxes`）。
+   * 对一根沿全局 +X 的水平梁，局部 `v = +Z`、`w = -Y`，重力方向（−Z）对应 `qv < 0`。
    *
    * 对 `shell4` 固定为 **3 个分量，单位一律 N/m²（面积荷载）**，且没有 `ramp`
    * （内核的膜荷载与压力都是均布）：
@@ -723,7 +721,7 @@ export interface ElementTemperature {
    */
   readonly alphaBending?: number
   /**
-   * 截面高度（m，沿 frame3d 局部 z）；`frame3d` 且 `dtGradient ≠ 0` 时必填。
+   * 截面高度（m，沿 frame3d 局部 v）；`frame3d` 且 `dtGradient ≠ 0` 时必填。
    *
    * `shell4` 不使用（梯度沿板厚，厚度由 `props.thickness` 给出）。
    */

@@ -26,7 +26,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   documentV8FromCoordinates,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMemberV8,
@@ -68,7 +68,7 @@ function frame(id: number, points: readonly (readonly [number, number, number])[
 /** 门式刚架：两根柱 + 一根梁，柱顶 / 梁端共享坐标 (0,0,4) 与 (6,0,4)。 */
 function portalDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '复制与阵列',
     units: 'SI',
@@ -146,7 +146,7 @@ function furnishedDocumentV6(): TestDocument {
         name: 'B1',
         beta: 0.1,
         offsets: { i: [0.05, 0, 0], j: [0, 0.05, 0] },
-        releases: { j: ['ry', 'rz'] },
+        releases: { j: ['rv', 'rw'] },
         segments: 2,
         groupIds: [group.id],
       },

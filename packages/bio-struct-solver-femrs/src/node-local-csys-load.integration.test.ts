@@ -75,7 +75,7 @@ function cantileverDocument(loads: readonly Load[], csys?: LocalAxes): ProjectDo
     guid: 'node-csys-load' as DocumentV8CoordinateSource['guid'],
     name: '结点局部坐标系节点荷载',
     units: 'SI',
-    conventions: 'bio/v1',
+    conventions: 'bio/v2',
     specializations: [],
     codes: [],
     nextId: 10,

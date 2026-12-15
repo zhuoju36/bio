@@ -4,7 +4,8 @@ import type { CommandEntry } from '@building-in-one/bio-core'
 import {
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
-  FORMAT_VERSION_V8,
+  CONVENTIONS,
+  FORMAT_VERSION,
   isCombinationCategory,
   NODE_SNAP_TOLERANCE,
   SUPPORT_PRESETS,
@@ -1185,12 +1186,18 @@ export function assertOpenable(
     )
   }
   const version = document['formatVersion']
-  if (version !== FORMAT_VERSION_V8) {
+  if (version !== FORMAT_VERSION) {
     throw new Error(
       `format-version-unsupported: 文档格式版本 ${describeValue(version)} 不受支持；` +
-        `打开只接受 v${FORMAT_VERSION_V8}（v4 / v5 / v6 / v7 文件已不再支持读取，ADR-0059）。` +
-        '请把旧文档重建 / 导出为 v7 后再打开；更早的版本是破坏性变更（ADR-0024）。' +
+        `打开只接受 v${FORMAT_VERSION}（v8 及更早版本已废弃，ADR-0021 不做迁移）。` +
+        `请把旧文档按 v${FORMAT_VERSION}（conventions=${CONVENTIONS}）重建后再打开。` +
         '已拒绝打开，避免按错误结构读取数据后仍然算出结果。',
+    )
+  }
+  if (document['conventions'] === 'bio/v1') {
+    throw new Error(
+      `conventions-mismatch: 文档约定版本 ${describeValue(document['conventions'])} 已废弃` +
+        `（ADR-0021：不再兼容 bio/v1）；请按 v${FORMAT_VERSION}（${CONVENTIONS}）重建文档。`,
     )
   }
   if (document['units'] !== 'SI') {
@@ -4720,13 +4727,19 @@ export class StructModelStore {
     // v7 输入原样接收；没有 `formatVersion` 的"最小模型"走**构造**路径落成 v7。
     // 完整旧文档（v4 / v5 / v6）不再接受：打开 / 构造都只认 v7（ADR-0056）。
     const declaredVersion: unknown = (model as { readonly formatVersion?: unknown }).formatVersion
-    if (declaredVersion === FORMAT_VERSION_V8) {
+    if (declaredVersion === FORMAT_VERSION) {
+      if ((model as { readonly conventions?: unknown }).conventions === 'bio/v1') {
+        throw new Error(
+          `conventions-mismatch: 文档约定版本 "bio/v1" 已废弃（ADR-0021）；` +
+            `当前约定为 ${CONVENTIONS}，请按 v${FORMAT_VERSION} 重建文档。`,
+        )
+      }
       this.#doc = model as unknown as ProjectDocumentV8
     } else if (isProjectDocument(model as unknown as StructModel)) {
       throw new Error(
         `format-version-unsupported: 文档格式版本 ${describeValue(declaredVersion)} 不受支持；` +
-          `仓库只接收 v${FORMAT_VERSION_V8} 文档（v4 / v5 / v6 / v7 文件已不再支持读取，ADR-0059）。` +
-          '请用 `StructModelStore.open` 打开 v7 文档，或传入不含 formatVersion 的最小工程模型来新建。',
+          `仓库只接收 v${FORMAT_VERSION} 文档（v8 及更早文件已废弃，ADR-0021）。` +
+          `请用 \`StructModelStore.open\` 打开 v${FORMAT_VERSION} 文档，或传入不含 formatVersion 的最小工程模型来新建。`,
       )
     } else {
       // 最小模型（无 formatVersion）：走**构造**路径直接产 v7，不再把
@@ -8337,7 +8350,7 @@ export class StructModelStore {
     if (!isRecord(load)) {
       throw new Error(
         `荷载条目必须是对象（实际 ${describeValue(load)}）：` +
-          '请求体应形如 {"kind":"line","member":1,"direction":"local-z","q":-10000}。',
+          '请求体应形如 {"kind":"line","member":1,"direction":"local-v","q":-10000}。',
       )
     }
     const kind = load['kind']

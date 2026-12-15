@@ -177,7 +177,7 @@ test('loadDirectionCategory：gravity / 全局轴 / 局部轴，未知方向不�
   for (const name of ['global-X', 'global-Y', 'global-Z']) {
     assert.equal(loadDirectionCategory(name), 'global')
   }
-  for (const name of ['local-x', 'local-y', 'local-z']) {
+  for (const name of ['local-u', 'local-v', 'local-w']) {
     assert.equal(loadDirectionCategory(name), 'local')
   }
   for (const bad of ['', 'down', null, 1]) assert.equal(loadDirectionCategory(bad), null)
@@ -185,7 +185,7 @@ test('loadDirectionCategory：gravity / 全局轴 / 局部轴，未知方向不�
 
 test('loadDisplayAllowed：三个分类开关独立；方向过滤 all/gravity/global/local', () => {
   const point = { kind: 'nodal', components: { fz: -1000 } }
-  const line = { kind: 'line', direction: 'local-y' }
+  const line = { kind: 'line', direction: 'local-v' }
   const surface = { kind: 'surface', direction: 'global-Z' }
   const all = { point: true, frame: true, surface: true, direction: 'all' }
   assert.equal(loadDisplayAllowed(point, all), true)
@@ -221,7 +221,7 @@ test('loadDisplayDirectionClass：结点荷载按全局力分量归类（重力 
     'global',
   )
   assert.equal(loadDisplayDirectionClass({ kind: 'nodal', components: { mz: 500 } }), null)
-  assert.equal(loadDisplayDirectionClass({ kind: 'line', direction: 'local-y' }), 'local')
+  assert.equal(loadDisplayDirectionClass({ kind: 'line', direction: 'local-v' }), 'local')
   assert.equal(loadDisplayDirectionClass({ kind: 'surface', direction: 'global-Z' }), 'global')
   // 方向过滤真的包含/排除结点荷载：重力过滤下纯向下结点力保留。
   const gravityPoint = { kind: 'nodal', components: { fz: -1000 } }

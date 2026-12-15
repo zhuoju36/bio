@@ -19,12 +19,12 @@
  *
  * | 对象 | u | v | w |
  * |---|---|---|---|
- * | 节点 | 局部 x（无自定义轴 = 全局 X） | 局部 y（= 全局 Y） | 局部 z（= 全局 Z） |
- * | 框架 | `basis.axis`（i→j） | `basis.width`（截面横向） | `basis.height`（截面竖向） |
- * | 面 | `plateAxes.e1`（1→2 边） | `e2`（面内） | `e3`（法向） |
- * | 体块 | 顶点 1→2 | 底面内与 u 垂直 | `u × v`（法向，右手） |
+ * | 节点 | 局部 u（无自定义轴 = 全局 X） | 局部 v（= 全局 Y） | 局部 w（= 全局 Z） |
+ * | 框架 | `basis.axis`（i→j） | `basis.height`（截面高 `hDir`） | `basis.width`（截面宽 `bDir`） |
+ * | 面 | `plateAxes.u`（面内水平主轴） | `plateAxes.v`（面内向上） | `plateAxes.w`（法向） |
+ * | 体块 | 全局 `+X`（或自定义坐标系） | 全局 `+Y` | 全局 `+Z` |
  */
-import { add, cross, dot, isVec3, mul, norm, normalize, sub } from './geometry.js'
+import { add, cross, dot, isVec3, mul, norm } from './geometry.js'
 
 /** 局部三轴的颜色（工程约定：u 红 / v 绿 / w 蓝，与全局 X/Y/Z 同一套颜色）。 */
 // 用数字颜色而不是 `#rrggbb` 字符串：设计令牌检查把裸 #hex 记为违规
@@ -77,37 +77,6 @@ export function isLocalAxisBasis(basis) {
     if (Math.abs(dot(a, b)) > tolerance) return false
   }
   return dot(rows[0], cross(rows[1], rows[2])) > tolerance
-}
-
-/**
- * 体块顶点 → 局部右手基（u 沿 1→2，w 为法向）。
- *
- * 只接受内核支持的 4 / 8 顶点（tet4 / hex8）。顶点顺序是文档契约：
- *  - u = v1 − v0（第一条棱）；
- *  - v 取 v3 − v0 去掉沿 u 分量后的方向（8 点即底面另一边；4 点即第三点）；
- *  - w = u × v，保证右手。
- * 退化输入返回 `null`：坏体块不能画出一组假方向。
- *
- * @param {unknown} vertices
- * @returns {{origin:number[], basis:{u:number[],v:number[],w:number[]}}|null}
- */
-export function solidVertexBasis(vertices) {
-  if (!Array.isArray(vertices) || (vertices.length !== 4 && vertices.length !== 8)) return null
-  if (!vertices.every((point) => isVec3(point))) return null
-  const points = vertices.map((point) => [point[0], point[1], point[2]])
-  const u = normalize(sub(points[1], points[0]), [0, 0, 0])
-  if (norm(u) <= 1e-9) return null
-  // tet4 的"底面另一边"是第 3 点（v2）；hex8 是底面第 4 点（v3）。
-  const across = sub(points[vertices.length === 4 ? 2 : 3], points[0])
-  const orthogonal = sub(across, mul(u, dot(across, u)))
-  const v = norm(orthogonal) > 1e-9 ? normalize(orthogonal, [0, 0, 0]) : null
-  if (v === null) return null
-  const w = normalize(cross(u, v), [0, 0, 0])
-  if (norm(w) <= 1e-9) return null
-  const origin = [0, 1, 2].map(
-    (axis) => points.reduce((sum, point) => sum + point[axis], 0) / points.length,
-  )
-  return { origin, basis: { u, v, w } }
 }
 
 /**

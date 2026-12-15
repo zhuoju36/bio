@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION_V8 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type { DocumentLoadCase, DocumentLoadCombination, ProjectDocumentV8 } from './document.ts'
 import {
   CombinationGeneratorRegistryImpl,
@@ -326,7 +326,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
     },
   }
   const document = {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: encodeIfcGuid('00000000-0000-4000-8000-000000000009'),
     name: '纯文档',
     units: 'SI',

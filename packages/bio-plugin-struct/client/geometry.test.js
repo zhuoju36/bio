@@ -59,19 +59,19 @@ const closeVec = (actual, expected, tolerance = 1e-9) => {
 const dotOf = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const normOf = (a) => Math.hypot(a[0], a[1], a[2])
 
-test('memberBasis：任意方向都是单位正交右手基', () => {
+test('memberBasis：任意方向都是单位正交右手基（u×v = w, 即 axis×height = width）', () => {
   const cases = [
     {
       from: [0, 0, 0],
       to: [3, 0, 0],
-      widthDir: [0, 1, 0],
-      expected: { axis: [1, 0, 0], width: [0, 1, 0], height: [0, 0, 1] },
+      widthDir: [0, -1, 0],
+      expected: { axis: [1, 0, 0], height: [0, 0, 1], width: [0, -1, 0] },
     },
     {
       from: [0, 0, 0],
       to: [0, 0, 4],
-      widthDir: [1, 0, 0],
-      expected: { axis: [0, 0, 1], width: [1, 0, 0], height: [0, 1, 0] },
+      widthDir: [0, 1, 0],
+      expected: { axis: [0, 0, 1], height: [1, 0, 0], width: [0, 1, 0] },
     },
   ]
   for (const item of cases) {
@@ -82,7 +82,7 @@ test('memberBasis：任意方向都是单位正交右手基', () => {
     close(basis.length, normOf([item.to[0] - item.from[0], item.to[1] - item.from[1], item.to[2] - item.from[2]]))
   }
 
-  // 斜杆：只断言"单位 + 两两正交 + 右手"，不钉具体数值（舍入不同实现可以不同）。
+  // 斜杆：只断言"单位 + 两两正交 + 右手 (axis × height = width)"，不钉具体数值。
   const basis = memberBasis([1, 2, 3], [4, 6, 9], [0, 1, 0])
   for (const vector of [basis.axis, basis.width, basis.height]) {
     close(normOf(vector), 1, 1e-12)
@@ -91,11 +91,11 @@ test('memberBasis：任意方向都是单位正交右手基', () => {
   close(dotOf(basis.axis, basis.height), 0, 1e-12)
   close(dotOf(basis.width, basis.height), 0, 1e-12)
   const rightHanded = [
-    basis.axis[1] * basis.width[2] - basis.axis[2] * basis.width[1],
-    basis.axis[2] * basis.width[0] - basis.axis[0] * basis.width[2],
-    basis.axis[0] * basis.width[1] - basis.axis[1] * basis.width[0],
+    basis.axis[1] * basis.height[2] - basis.axis[2] * basis.height[1],
+    basis.axis[2] * basis.height[0] - basis.axis[0] * basis.height[2],
+    basis.axis[0] * basis.height[1] - basis.axis[1] * basis.height[0],
   ]
-  closeVec(rightHanded, basis.height, 1e-12)
+  closeVec(rightHanded, basis.width, 1e-12)
 })
 
 test('memberBasis：宽度方向与杆轴共线时换一个确定的垂直方向', () => {
@@ -207,9 +207,9 @@ test('plateAxes / plateSolid：法向、面积与 8 顶点棱柱', () => {
     [0, 1, 0],
   ]
   const axes = plateAxes(corners)
-  closeVec(axes.e1, [1, 0, 0])
-  closeVec(axes.e3, [0, 0, 1])
-  closeVec(axes.e2, [0, 1, 0])
+  closeVec(axes.u, [1, 0, 0])
+  closeVec(axes.v, [0, 1, 0])
+  closeVec(axes.w, [0, 0, 1])
 
   const solid = plateSolid(corners, 0.2)
   assert.notEqual(solid, null)
@@ -698,30 +698,30 @@ test('internalForceFlag：maxAbs 让分段共用同一归一化，振幅比例�
 })
 
 
-test('memberBasis：缺 bDir 时默认宽向与内核 frameAxes 同式（水平梁 Y、竖杆 X）', () => {
+test('memberBasis：缺 bDir 时默认基与 SAP2000 frameAxes 同式（水平梁 w=-Y/v=+Z、竖柱 v=+X/w=+Y）', () => {
   const horizontal = memberBasis([0, 0, 0], [4, 0, 0], undefined)
-  closeVec(horizontal.width, [0, 1, 0])
   closeVec(horizontal.height, [0, 0, 1])
+  closeVec(horizontal.width, [0, -1, 0])
   const vertical = memberBasis([0, 0, 0], [0, 0, 3], undefined)
-  closeVec(vertical.width, [1, 0, 0])
-  closeVec(vertical.height, [0, 1, 0])
-  // 斜杆（3-4-5）：e2 是水平横向垂线，v 不再是全局 Z。
+  closeVec(vertical.height, [1, 0, 0])
+  closeVec(vertical.width, [0, 1, 0])
+  // 斜杆（3-4-5）：u=[0.6,0,0.8]，v=[-0.8,0,0.6] 指向 +Z 上方，w=u×v=[0,-1,0]。
   const diagonal = memberBasis([0, 0, 0], [2.4, 0, 3.2], undefined)
-  closeVec(diagonal.width, [0, 1, 0])
   closeVec(diagonal.height, [-0.8, 0, 0.6])
-  closeVec(defaultSectionWidth([0, 0, 0], [4, 0, 0]), [0, 1, 0])
-  closeVec(defaultSectionWidth([0, 0, 0], [0, 0, 4]), [1, 0, 0])
+  closeVec(diagonal.width, [0, -1, 0])
+  closeVec(defaultSectionWidth([0, 0, 0], [4, 0, 0]), [0, -1, 0])
+  closeVec(defaultSectionWidth([0, 0, 0], [0, 0, 4]), [0, 1, 0])
 })
 
 test('memberBasis：hDir 参与定基并校正为右手基；正交化坏数据', () => {
-  const basis = memberBasis([0, 0, 0], [4, 0, 0], [0, 1, 0], [0, 0, 1])
-  closeVec(basis.width, [0, 1, 0])
+  const basis = memberBasis([0, 0, 0], [4, 0, 0], [0, -1, 0], [0, 0, 1])
+  closeVec(basis.width, [0, -1, 0])
   closeVec(basis.height, [0, 0, 1])
-  // 反向 hDir：翻回右手基，不让截面上下颠倒。
-  const flipped = memberBasis([0, 0, 0], [4, 0, 0], [0, 1, 0], [0, 0, -1])
+  // 反向 hDir：翻回右手基（w × u = [0,0,1]），不让截面上下颠倒。
+  const flipped = memberBasis([0, 0, 0], [4, 0, 0], [0, -1, 0], [0, 0, -1])
   closeVec(flipped.height, [0, 0, 1])
   // 带沿轴分量的 hDir 先做 Gram–Schmidt。
-  const skewed = memberBasis([0, 0, 0], [4, 0, 0], [0, 1, 0], [0.5, 0, 1])
+  const skewed = memberBasis([0, 0, 0], [4, 0, 0], [0, -1, 0], [0.5, 0, 1])
   close(dotOf(skewed.height, skewed.axis), 0, 1e-12)
   close(dotOf(skewed.height, skewed.width), 0, 1e-12)
 })
@@ -731,7 +731,7 @@ test('rotateAroundAxis：绕 X 轴转 90° 把 Y 转到 Z（右手定则）', ()
   closeVec(rotateAroundAxis([0, 0, 1], [1, 0, 0], Math.PI / 2), [0, -1, 0])
 })
 
-test('memberSolidFrame：beta 在缺 bDir 时把默认宽向绕杆轴转（不是世界 [0,1,0] 硬套）', () => {
+test('memberSolidFrame：beta 在缺 bDir 时绕杆轴右手旋转默认 (v0, w0)', () => {
   const frame = memberSolidFrame(
     { from: [0, 0, 0], to: [4, 0, 0] },
     { beta: Math.PI / 6 },
@@ -739,9 +739,10 @@ test('memberSolidFrame：beta 在缺 bDir 时把默认宽向绕杆轴转（不�
   assert.notEqual(frame, null)
   const cos = Math.cos(Math.PI / 6)
   const sin = Math.sin(Math.PI / 6)
-  closeVec(frame.basis.width, [0, cos, sin], 1e-12)
-  // 高向 = axis × width，与派生 beta=30° 后的 v 一致。
+  // 初始 v0=[0,0,1], w0=[0,-1,0]；绕 +X 转 30°：
+  // v' = cos*Z + sin*(-Y) = [0, -sin, cos], w' = cos*(-Y) + sin*(-Z) = [0, -cos, -sin]
   closeVec(frame.basis.height, [0, -sin, cos], 1e-12)
+  closeVec(frame.basis.width, [0, -cos, -sin], 1e-12)
   close(frame.length, 4)
 })
 
@@ -858,7 +859,7 @@ test('plateFlat / plateSolid：三角面（3 角点）也能画平面与有厚�
     [0, 2, 0],
   ]
   const axes = plateAxes(triangle)
-  closeVec(axes.e3, [0, 0, 1])
+  closeVec(axes.w, [0, 0, 1])
 
   const flat = plateFlat(triangle)
   assert.notEqual(flat, null)

@@ -214,7 +214,7 @@ test('applyResultsCleared：清空位移/模态/屈曲与附加显示，切回�
   store.modal = { frequencies: [1.25] }
   store.buckling = { factors: [2.5] }
   store.caseName = '恒载'
-  store.resultView = 'momentY'
+  store.resultView = 'momentV'
   store.modeOrder = 2
   // P360：解锁是**完整还原视图**，不是只清结果数字。
   store.showPointLoads = true

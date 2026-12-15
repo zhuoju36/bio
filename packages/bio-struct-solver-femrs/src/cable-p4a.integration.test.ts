@@ -290,15 +290,15 @@ test('斜拉小框架：frame3d-corotational + cable 混合装配，线性单元
   const frameProps = {
     E,
     A: 0.01,
-    Iu: 1e-4,
     Iv: 1e-4,
+    Iw: 1e-4,
     J: 2e-4,
     nu: 0.3,
     density: 7850,
   }
-  // bDir 必须垂直于杆轴：柱（沿 Z）用全局 X，梁（沿 X）用全局 Y。
-  const columnProps = { ...frameProps, bDir: [1, 0, 0], hDir: [0, 1, 0] }
-  const beamProps = { ...frameProps, bDir: [0, 1, 0], hDir: [0, 0, 1] }
+  // SAP2000 截面朝向：柱（沿 Z）v=+X, w=+Y；梁（沿 X）v=+Z, w=-Y。
+  const columnProps = { ...frameProps, bDir: [0, 1, 0], hDir: [1, 0, 0] }
+  const beamProps = { ...frameProps, bDir: [0, -1, 0], hDir: [0, 0, 1] }
   const model: AnalysisModel = {
     dofs: 6,
     nodes: [

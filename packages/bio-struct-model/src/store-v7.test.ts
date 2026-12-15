@@ -20,7 +20,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -54,7 +54,7 @@ function frame(id: number, points: readonly [readonly [number, number, number], 
 /** 一个最小的可派生 v6 坐标形状文档：一根梁 (0,0,0)–(6,0,0)。 */
 function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: 'v7 仓库',
     units: 'SI',
