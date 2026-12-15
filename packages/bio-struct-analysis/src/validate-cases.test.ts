@@ -5,7 +5,7 @@ import { newGuid } from '@building-in-one/bio-core'
 
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   StructSpecializationRegistry,
 } from './index.ts'
 import type {
@@ -31,7 +31,7 @@ function baseDocument(
   loadCombinations: readonly DocumentLoadCombination[] = [],
 ): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '工况校验夹具',
     units: 'SI',
@@ -65,13 +65,13 @@ function baseDocument(
         name: '恒载',
         kind: 'dead',
         selfWeightMultiplier: 1,
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -30_000 }],
       },
       {
         id: 6,
         name: '活载',
         kind: 'live',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
       },
     ],
     loadCases,
@@ -742,8 +742,8 @@ test('旧版本文档：v3 被显式拒绝，错误文案说明迁移入口与�
   const report = validateProjectDocument(v3, REGISTRIES)
   assertHasError(report, 'format-version-unsupported', 'v3 文档')
   const message = report.issues.find((issue) => issue.code === 'format-version-unsupported')?.message ?? ''
-  assert.match(message, /不再支持读取/)
-  assert.match(message, /v4 \/ v5 \/ v6/)
+  assert.match(message, /已不再支持打开/)
+  assert.match(message, /v6/)
 })
 
 /* ── 分析级：续算链 / 阶段拆除尚未实现（ADR §5） ─────────────────── */

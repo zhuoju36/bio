@@ -73,7 +73,7 @@ const SKIP =
 
 const E = 200e9
 /** 截面：A = 0.02 m²、Iy = Iz = 2e-4 m⁴、J = 1e-4 m⁴（与内核阶段测试同参数）。 */
-const SECTION_PROPS = { A: 0.02, Iu: 2e-4, Iv: 2e-4, J: 1e-4 }
+const SECTION_PROPS = { A: 0.02, Iv: 2e-4, Iw: 2e-4, J: 1e-4 }
 /**
  * 阶段 / 一次性共用的非线性参数。
  *

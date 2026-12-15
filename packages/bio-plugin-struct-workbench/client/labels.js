@@ -93,9 +93,9 @@ export const LOAD_COMBINATION_KIND_LABELS = {
 
 /** 荷载方向（`LoadDirection`）。 */
 export const LOAD_DIRECTION_LABELS = {
-  'local-x': 'workbench.local-x',
-  'local-y': 'workbench.local-y',
-  'local-z': 'workbench.local-z',
+  'local-u': 'workbench.local-u',
+  'local-v': 'workbench.local-v',
+  'local-w': 'workbench.local-w',
   'global-X': 'workbench.global-x',
   'global-Y': 'workbench.global-y',
   'global-Z': 'workbench.global-z',

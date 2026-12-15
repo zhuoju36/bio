@@ -50,12 +50,12 @@ function releaseRow(properties) {
   return properties.rows.find((row) => row.label === t('workbench.properties.releases'))
 }
 
-test('端部释放：属性面板只读回显单根释放（i: ry,rz · j: —），没有复选框', () => {
-  const document = documentWithReleases(3, { i: ['ry', 'rz'] })
+test('端部释放：属性面板只读回显单根释放（i: rv,rw · j: —），没有复选框', () => {
+  const document = documentWithReleases(3, { i: ['rv', 'rw'] })
   const view = { document, selection: { kind: 'member', id: 3 } }
   const properties = buildProperties(view)
   assert.equal(properties.releasesEdit, undefined, '不再返回可编辑区块')
-  assert.match(releaseRow(properties)?.value ?? '', /i[：:]\s*ry,rz/)
+  assert.match(releaseRow(properties)?.value ?? '', /i[：:]\s*rv,rw/)
   assert.match(releaseRow(properties)?.value ?? '', /j[：:]\s*—/)
 
   const root = renderDom(renderProperties(view), createStubDocument())
@@ -66,8 +66,8 @@ test('端部释放：属性面板只读回显单根释放（i: ry,rz · j: —�
 test('端部释放：多选只读按交集显示，不同写「多种」', () => {
   const document = sampleDocument()
   document.members = document.members.map((member) => {
-    if (member.id === 3) return { ...member, releases: { i: ['ry'] } }
-    if (member.id === 4) return { ...member, releases: { i: ['ry', 'rz'] } }
+    if (member.id === 3) return { ...member, releases: { i: ['rv'] } }
+    if (member.id === 4) return { ...member, releases: { i: ['rv', 'rw'] } }
     return member
   })
   const view = {
@@ -82,14 +82,14 @@ test('端部释放：多选只读按交集显示，不同写「多种」', () =>
 })
 
 test('端部释放：锁定态仍是只读展示（没有可点控件可禁用）', () => {
-  const document = documentWithReleases(3, { j: ['rz'] })
+  const document = documentWithReleases(3, { j: ['rw'] })
   const root = renderDom(
     renderProperties({ document, selection: { kind: 'member', id: 3 }, locked: true }),
     createStubDocument(),
   )
   assert.equal(editControls(root).length, 0)
   const properties = buildProperties({ document, selection: { kind: 'member', id: 3 }, locked: true })
-  assert.match(releaseRow(properties)?.value ?? '', /j[：:]\s*rz/)
+  assert.match(releaseRow(properties)?.value ?? '', /j[：:]\s*rw/)
 })
 
 test('端部释放：非 frame 构件（面 / 体块）不出现释放行', () => {
@@ -107,27 +107,27 @@ test('端部释放数据层：只认已知分量、固定顺序、两端空写 n
   const document = sampleDocument()
   document.members[2] = {
     ...document.members[2],
-    releases: { i: ['rz', 'mz', 'rz', null], j: 'ry' },
+    releases: { i: ['rw', 'mw', 'rw', null], j: 'rv' },
   }
-  assert.deepEqual(memberReleaseDofs(document.members[2]), { i: ['rz'], j: [] })
+  assert.deepEqual(memberReleaseDofs(document.members[2]), { i: ['rw'], j: [] })
   assert.equal(releaseDocumentValue({ i: [], j: [] }), null)
-  assert.deepEqual(releaseDocumentValue({ i: ['ry'], j: [] }), { i: ['ry'] })
-  assert.deepEqual(releaseDocumentValue({ i: [], j: ['rz'] }), { j: ['rz'] })
+  assert.deepEqual(releaseDocumentValue({ i: ['rv'], j: [] }), { i: ['rv'] })
+  assert.deepEqual(releaseDocumentValue({ i: [], j: ['rw'] }), { j: ['rw'] })
   assert.equal(RELEASE_DOFS.length, 6)
 })
 
 test('端部释放数据层：多选公共态 + 部分选中 mixed + 机构标记（对话框前置）', () => {
   const members = [
-    { ...sampleDocument().members[2], releases: { i: ['ux', 'ry'] } },
-    { ...sampleDocument().members[2], releases: { i: ['ry'] } },
+    { ...sampleDocument().members[2], releases: { i: ['du', 'rv'] } },
+    { ...sampleDocument().members[2], releases: { i: ['rv'] } },
   ]
   const edit = buildMemberReleasesEdit({ document: sampleDocument() }, members)
   assert.ok(edit)
   assert.equal(edit.memberCount, 2)
-  // ry 两端都释放 → checked；ux 只一根 → mixed。
-  assert.equal(edit.ends.i.ry.checked, true)
-  assert.equal(edit.ends.i.ux.mixed, true)
+  // rv 两端都释放 → checked；du 只一根 → mixed。
+  assert.equal(edit.ends.i.rv.checked, true)
+  assert.equal(edit.ends.i.du.mixed, true)
   // 对端同名平动在机制规则下禁用（与校验器同一口径）。
-  assert.equal(edit.ends.j.ux.disabled, true)
-  assert.equal(edit.ends.j.ry.disabled, false, 'ry 两端释放是标准铰')
+  assert.equal(edit.ends.j.du.disabled, true)
+  assert.equal(edit.ends.j.rv.disabled, false, 'rv 两端释放是标准铰')
 })

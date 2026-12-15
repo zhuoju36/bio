@@ -3488,32 +3488,32 @@ function checkEquivalentLoads(
       )
       continue
     }
-    const qx1 = entry['qx1']
-    if (typeof qx1 !== 'number' || !Number.isFinite(qx1)) {
+    const qu1 = entry['qu1']
+    if (typeof qu1 !== 'number' || !Number.isFinite(qu1)) {
       add(
         'equivalent-load-intensity-invalid',
-        `${entryLabel} 的 qx1=${describeValue(qx1)} 非法：必须是有限数值（N/m）。`,
+        `${entryLabel} 的 qu1=${describeValue(qu1)} 非法：必须是有限数值（N/m）。`,
         loadCase.name,
       )
       continue
     }
-    const rawQx2: unknown = entry['qx2']
-    let qx2 = qx1
-    if (rawQx2 !== undefined) {
-      if (typeof rawQx2 !== 'number' || !Number.isFinite(rawQx2)) {
+    const rawQu2: unknown = entry['qu2']
+    let qu2 = qu1
+    if (rawQu2 !== undefined) {
+      if (typeof rawQu2 !== 'number' || !Number.isFinite(rawQu2)) {
         add(
           'equivalent-load-intensity-invalid',
-          `${entryLabel} 的 qx2=${describeValue(rawQx2)} 非法：必须是有限数值（N/m），或省略表示均布。`,
+          `${entryLabel} 的 qu2=${describeValue(rawQu2)} 非法：必须是有限数值（N/m），或省略表示均布。`,
           loadCase.name,
         )
         continue
       }
-      qx2 = rawQx2
+      qu2 = rawQu2
     }
-    if (qx1 === 0 && qx2 === 0) {
+    if (qu1 === 0 && qu2 === 0) {
       add(
         'equivalent-load-empty',
-        `${entryLabel} 的 qx1 与 qx2 全为 0：这不产生任何等效荷载，却会留下一条"折算过"的记录。` +
+        `${entryLabel} 的 qu1 与 qu2 全为 0：这不产生任何等效荷载，却会留下一条"折算过"的记录。` +
           '请删除它，或给出非零轴向集度。',
         loadCase.name,
       )
@@ -3600,13 +3600,13 @@ function checkEquivalentLoads(
     let sumSquares = 0
     for (const value of sums.values()) sumSquares += value * value
     const magnitude = Math.sqrt(sumSquares)
-    const expected = Math.abs(((qx1 + qx2) / 2) * length)
+    const expected = Math.abs(((qu1 + qu2) / 2) * length)
     if (Math.abs(magnitude - expected) > 1e-9 * Math.max(1, expected)) {
       add(
         'equivalent-load-force-inconsistent',
-        `${entryLabel} 的等效端力向量模 ${magnitude} N 与总轴力 |(qx1+qx2)/2·L| = ` +
+        `${entryLabel} 的等效端力向量模 ${magnitude} N 与总轴力 |(qu1+qu2)/2·L| = ` +
           `${expected} N 不符：这条记录声称的等效与写进 forces 的力不是同一份荷载。` +
-          '请检查 qx1/qx2、length 与 nodeForces 的符号 / 单位。',
+          '请检查 qu1/qu2、length 与 nodeForces 的符号 / 单位。',
         loadCase.name,
       )
     }

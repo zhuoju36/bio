@@ -1,9 +1,9 @@
 {
-  "formatVersion": 8,
+  "formatVersion": 9,
   "guid": "0l7JnBMcb7Y9iC7Iu$Ibji",
   "name": "三层框架示例（几何非线性）",
   "units": "SI",
-  "conventions": "bio/v1",
+  "conventions": "bio/v2",
   "specializations": [],
   "codes": [],
   "frameSections": [
@@ -1204,5 +1204,6 @@
       ]
     }
   ],
-  "solidSections": []
+  "solidSections": [],
+  "cableSections": []
 }

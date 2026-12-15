@@ -14,7 +14,7 @@ import { test } from 'node:test'
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 import type { GeoCurveShape } from '@building-in-one/bio-geo'
 
-import { CONVENTIONS, FORMAT_VERSION_V8 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type {
   FrameSection,
   ProjectDocumentV8,
@@ -46,7 +46,7 @@ function document(
   overrides: { readonly axes?: readonly StructAxis[]; readonly nextAxisId?: number } = {},
 ): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: GUID,
     name: '轴线文档',
     units: 'SI',

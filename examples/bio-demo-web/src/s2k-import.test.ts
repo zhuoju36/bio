@@ -28,7 +28,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -459,8 +459,8 @@ test('截面：Rectangular / Circle / I-Wide Flange 读回 BiO 形状与几何�
   assert.equal(partOf(rect).shape, 'rect')
   approx(partOf(rect).shape === 'rect' ? (partOf(rect) as { width: number }).width : NaN, 0.3, '矩形宽 b（t2）')
   approx(partOf(rect).shape === 'rect' ? (partOf(rect) as { height: number }).height : NaN, 0.5, '矩形高 h（t3）')
-  // v8 不持久化表里的 I33；特性由几何现算（这里是 b·h³/12）。
-  approx(derivedOf(rect, document.materials).Iy, (0.3 * 0.5 ** 3) / 12, '矩形 Iu（由几何算）')
+  // v9 不持久化表里的 I33；特性由几何现算（这里是 b·h³/12 = Iw）。
+  approx(derivedOf(rect, document.materials).Iw, (0.3 * 0.5 ** 3) / 12, '矩形 Iw（由几何算）')
   const circle = document.frameSections.find((section) => section.name === 'C1')
   assert.ok(circle !== undefined)
   assert.equal(partOf(circle).shape, 'circle')
@@ -671,8 +671,8 @@ test('释放 / beta：12 个分量映射、Angle 度→弧度、AdvanceAxes 与 
   assert.ok(member !== undefined)
   approx(member.beta, Math.PI / 2, 'beta')
   assert.deepEqual(member.releases, {
-    i: ['ux', 'ry', 'rz'],
-    j: ['ry', 'rz'],
+    i: ['du', 'rv', 'rw'],
+    j: ['rv', 'rw'],
   })
   const codes = new Set(result.report.warnings.map((warning) => warning.code))
   assert.ok(codes.has('beta-advance-axes'))
@@ -791,14 +791,14 @@ test('荷载：Gravity 线荷载直接写成 direction=gravity（水平 / 竖杆
   assert.equal(codes.has('frame-load-axial'), false)
 })
 
-test('荷载：Local 3 / Local 2 按 SAP 局部轴映射到本仓库 local-y / local-z，并叠加 beta', () => {
+test('荷载：Local 3 / Local 2 按 SAP 局部轴映射到本仓库 local-w / local-v，并叠加 beta', () => {
   const text = loadModel([
     [
       'FRAME LOADS - DISTRIBUTED',
       [
-        // 水平杆（e1=+X）：SAP 局部 3 = −e2，beta=180 后变为 +e2（local-y 正）。
+        // 水平杆（u=+X）：SAP 局部 3 = w，beta=180 后变为 -w（local-w 负）。
         'Frame=1   LoadPat=W   CoordSys=Local   Type=Force   Dir=3   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=30   FOverLB=30',
-        // 斜杆（非竖直）、无 beta：SAP 局部 2 = +v → local-z 正。
+        // 斜杆（非竖直）、无 beta：SAP 局部 2 = +v → local-v 正。
         'Frame=3   LoadPat=W   CoordSys=Local   Type=Force   Dir=2   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=40   FOverLB=40',
       ],
     ],
@@ -809,11 +809,11 @@ test('荷载：Local 3 / Local 2 按 SAP 局部轴映射到本仓库 local-y / l
   const onFrame1 = loads.find((load) => load.kind === 'line' && load.member === 1)
   const onFrame3 = loads.find((load) => load.kind === 'line' && load.member === 3)
   assert.ok(onFrame1 !== undefined && onFrame1.kind === 'line')
-  assert.equal(onFrame1.direction, 'local-y')
-  approx(onFrame1.q, 30000, 'beta=180 的 Local 3')
+  assert.equal(onFrame1.direction, 'local-w')
+  approx(onFrame1.q, -30000, 'beta=180 的 Local 3')
   assert.ok(onFrame3 !== undefined && onFrame3.kind === 'line')
-  assert.equal(onFrame3.direction, 'local-z')
-  approx(onFrame3.q, 40000, 'Local 2 → local-z')
+  assert.equal(onFrame3.direction, 'local-v')
+  approx(onFrame3.q, 40000, 'Local 2 → local-v')
 })
 
 test('荷载：部分长度（RelDistA/B 不是 0/1）整条跳过，不静默截断', () => {
@@ -830,7 +830,7 @@ test('荷载：部分长度（RelDistA/B 不是 0/1）整条跳过，不静默�
   assert.ok(result.report.skipped.some((group) => group.code === 'frame-load-partial'))
 })
 
-test('荷载：面均布 Gravity → direction=gravity 正集度；Local 3 → local-z 正值；其它方向 warning', () => {
+test('荷载：面均布 Gravity → direction=gravity 正集度；Local 3 → local-w 正值；其它方向 warning', () => {
   const text = s2kOf([
     ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
     ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
@@ -860,7 +860,7 @@ test('荷载：面均布 Gravity → direction=gravity 正集度；Local 3 → l
   assert.equal(w.length, 1, 'Local 1（全局 1）方向不支持，跳过')
   const local = w[0]
   assert.ok(local !== undefined && local.kind === 'surface')
-  assert.equal(local.direction, 'local-z')
+  assert.equal(local.direction, 'local-w')
   approx(local.q, 3000, 'Local 3 面荷载')
   assert.ok(result.report.skipped.some((group) => group.code === 'area-load-unsupported'))
 })
@@ -937,7 +937,7 @@ test('空模型（没有连通表）→ S2kPlanError s2k-nothing-to-import', () 
 
 test('v8：候选文档直接是 joints 一等实体，validateProjectDocumentV8 通过', () => {
   const { document } = plan(minimal())
-  assert.equal(document.formatVersion, 8)
+  assert.equal(document.formatVersion, 9)
   assert.equal(document.joints.length, 2)
   assert.ok(document.nextJointId > Math.max(...document.joints.map((joint) => joint.id)))
   const validation = validateProjectDocumentV8(document)
@@ -977,7 +977,7 @@ const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 
 function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '导入前的模型',
     units: 'SI',
@@ -1099,7 +1099,7 @@ test('请求：apply 整份替换（新 guid、旧构件消失、session 声明�
   // 旧文档的 300×600 截面不在新文档里（证明是替换，不是合并）。
   assert.equal(after.frameSections.some((section) => section.name === '300×600'), false)
   // 导入后的文档必须是 v8，且 joints / 构件引用自洽。
-  assert.equal(after.formatVersion, 8)
+  assert.equal(after.formatVersion, 9)
   assert.equal(after.joints.length, 2)
   for (const member of after.members) {
     for (const jointId of member.joints) {

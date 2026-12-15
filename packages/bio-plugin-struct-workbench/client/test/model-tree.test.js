@@ -146,7 +146,7 @@ test('模型树：结点由构件控制点按容差合并派生（6 个唯一结
 test('模型树：带端部释放的构件行显示「铰」标记（只进 detail 单行，不新增行）', () => {
   const document = sampleDocument()
   document.members = document.members.map((member) =>
-    member.id === 3 ? { ...member, releases: { i: ['ry', 'rz'] } } : member,
+    member.id === 3 ? { ...member, releases: { i: ['rv', 'rw'] } } : member,
   )
   const model = buildModelTree({ document })
   const members = groupOf(model, 'members')

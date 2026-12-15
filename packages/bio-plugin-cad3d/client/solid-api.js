@@ -383,7 +383,8 @@ export function kernelCapabilitySummary(kernel) {
       : 'native-only 能力清单不可用'
   return (
     `内核 ${backend}：按曲线修剪要求边界闭合且共面（wasm 与 native 同一限制）；` +
-    `${nativeOnlyText}；文档级修剪/连接/恢复不依赖内核 trimHistory/untrim（历史是文档对象）。`
+    `${nativeOnlyText}；文档级修剪/连接/恢复不依赖内核 trimHistory/untrim（历史是文档对象）；` +
+    '多边形网格支持 3..=N 原生面表、折痕法向与拓扑编辑（3dm 暂限于三角/四边，n-gon 分组待 M0b ON_MeshNgonList）。'
   )
 }
 

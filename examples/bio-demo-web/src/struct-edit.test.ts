@@ -638,16 +638,16 @@ test('构件 update：框架给 surface → member-surface-behavior-not-applicab
 
 /* ──────────────── 端部释放：补丁 / 规范化 / 机构 / 类型 ──────────────── */
 
-test('构件 update：写 releases 走一次撤销；分量按 ux…rz 固定顺序规范化', () => {
+test('构件 update：写 releases 走一次撤销；分量按 du…rw 固定顺序规范化', () => {
   const { service, store } = createHarness()
   const result = membersRequest(service, {
     action: 'update',
     id: 1,
     // 故意逆序输入：派生/哈希要求固定顺序，入口必须替用户规范化。
-    member: { releases: { i: ['rz', 'ry'], j: ['ux'] } },
+    member: { releases: { i: ['rw', 'rv'], j: ['du'] } },
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  assert.deepEqual(store.memberV8(1)?.releases, { i: ['ry', 'rz'], j: ['ux'] })
+  assert.deepEqual(store.memberV8(1)?.releases, { i: ['rv', 'rw'], j: ['du'] })
 
   store.undo()
   assert.equal(Object.prototype.hasOwnProperty.call(store.memberV8(1), 'releases'), false)
@@ -666,7 +666,7 @@ test('构件 update：releases=null / 空数组 / 空对象都删除字段，不
               [0, 0, 0],
               [6, 0, 0],
             ],
-            releases: { i: ['ry'] },
+            releases: { i: ['rv'] },
           },
         ],
       }),
@@ -689,10 +689,10 @@ test('构件 update：两端同名平动 / 扭转 → 机构拒绝，文档逐�
   const { service, store } = createHarness()
   const before = store.memberV8(1)!
   for (const [releases, code] of [
-    [{ i: ['ux'], j: ['ux'] }, 'member-release-mechanism'],
-    [{ i: ['uy'], j: ['uy'] }, 'member-release-mechanism'],
-    [{ i: ['uz'], j: ['uz'] }, 'member-release-mechanism'],
-    [{ i: ['rx'], j: ['rx'] }, 'member-release-mechanism'],
+    [{ i: ['du'], j: ['du'] }, 'member-release-mechanism'],
+    [{ i: ['dv'], j: ['dv'] }, 'member-release-mechanism'],
+    [{ i: ['dw'], j: ['dw'] }, 'member-release-mechanism'],
+    [{ i: ['ru'], j: ['ru'] }, 'member-release-mechanism'],
   ] as const) {
     const result = membersRequest(service, { action: 'update', id: 1, member: { releases } })
     expectFailure(result, code)
@@ -702,10 +702,10 @@ test('构件 update：两端同名平动 / 扭转 → 机构拒绝，文档逐�
   const bothBending = membersRequest(service, {
     action: 'update',
     id: 1,
-    member: { releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] } },
+    member: { releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] } },
   })
   assert.equal(bothBending.ok, true, bothBending.ok ? '' : JSON.stringify(bothBending.issues))
-  assert.deepEqual(store.memberV8(1)?.releases, { i: ['ry', 'rz'], j: ['ry', 'rz'] })
+  assert.deepEqual(store.memberV8(1)?.releases, { i: ['rv', 'rw'], j: ['rv', 'rw'] })
 })
 
 test('构件 update：板 / 墙带 releases → member-release-type-unsupported，文档不变', () => {
@@ -714,7 +714,7 @@ test('构件 update：板 / 墙带 releases → member-release-type-unsupported�
   const result = membersRequest(service, {
     action: 'update',
     id: 2,
-    member: { releases: { i: ['ry'] } },
+    member: { releases: { i: ['rv'] } },
   })
   expectFailure(result, 'member-release-type-unsupported')
   assert.deepEqual(store.memberV8(2), before)
@@ -722,11 +722,11 @@ test('构件 update：板 / 墙带 releases → member-release-type-unsupported�
 
 test('构件 update：畸形 releases（字符串 / 未知分量 / 重复 / 未知端）逐条拒绝', () => {
   for (const [releases, code] of [
-    ['ry', 'member-release-invalid'],
-    [{ i: 'ry' }, 'member-release-invalid'],
-    [{ i: ['ry', 'rz', 'ry'] }, 'member-release-duplicate'],
+    ['rv', 'member-release-invalid'],
+    [{ i: 'rv' }, 'member-release-invalid'],
+    [{ i: ['rv', 'rw', 'rv'] }, 'member-release-duplicate'],
     [{ i: ['mz'] }, 'member-release-invalid'],
-    [{ k: ['ry'] }, 'member-release-invalid'],
+    [{ k: ['rv'] }, 'member-release-invalid'],
   ] as const) {
     const { service, store } = createHarness()
     const before = store.memberV8(1)!
@@ -745,14 +745,14 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
       [0, 3, 0],
     ],
     sectionId: SECTION.id,
-    releases: { j: ['ry', 'rz'] },
+    releases: { j: ['rv', 'rw'] },
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   if (!created.ok) return
   const createdId = created.id
   assert.equal(typeof createdId, 'number')
   if (typeof createdId !== 'number') return
-  assert.deepEqual(store.memberV8(createdId)?.releases, { j: ['ry', 'rz'] })
+  assert.deepEqual(store.memberV8(createdId)?.releases, { j: ['rv', 'rw'] })
 
   const mechanism = createMember(service, store, {
     kind: 'frame',
@@ -761,7 +761,7 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
       [6, 4, 0],
     ],
     sectionId: SECTION.id,
-    releases: { i: ['ux'], j: ['ux'] },
+    releases: { i: ['du'], j: ['du'] },
   })
   expectFailure(mechanism, 'member-release-mechanism')
   assert.equal(projectV6(store).members.length, 2, '被拒的构件不应写入')

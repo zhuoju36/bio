@@ -15,7 +15,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from './document.ts'
 import type { ProjectDocument } from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue } from './validate-document.ts'
@@ -26,7 +26,7 @@ const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000002')
 /** 一份自洽的最小文档：一根梁（端点 (0,0,0)–(6,0,0)）。 */
 function baseDocument(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: '孤立结点校验',
     units: 'SI',

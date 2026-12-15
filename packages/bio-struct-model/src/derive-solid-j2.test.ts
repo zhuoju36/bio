@@ -253,9 +253,9 @@ test('J2 派生：未知 nonlinearity 值 → 显式失败（不猜）', () => {
   )
 })
 
-test('规则指纹：实体材料非线性升到 default/v31', () => {
-  assert.equal(DEFAULT_RULES.fingerprint, 'default/v31')
-  assert.equal(deriveAnalysisModel(model()).fingerprint, 'default/v31')
+test('规则指纹：对齐 SAP2000 u/v/w 升到 default/v32', () => {
+  assert.equal(DEFAULT_RULES.fingerprint, 'default/v32')
+  assert.equal(deriveAnalysisModel(model()).fingerprint, 'default/v32')
 })
 
 test('J2 派生：fy / H 变化都改变 inputHash（结果必须过期）', () => {

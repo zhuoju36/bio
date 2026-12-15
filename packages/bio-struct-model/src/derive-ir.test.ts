@@ -458,12 +458,12 @@ test('结点荷载：六个分量全为空或全零时显式失败', () => {
   )
 })
 
-test('线荷载：local-z / local-y 映射到正确的单元与局部分量下标', () => {
+test('线荷载：local-w / local-v 映射到正确的单元与局部分量下标', () => {
   const result = deriveAnalysisModel(
     frame(
       single(10, '恒载', [
-        { kind: 'line', member: 3, direction: 'local-z', q: -8000 },
-        { kind: 'line', member: 3, direction: 'local-y', q: 2000 },
+        { kind: 'line', member: 3, direction: 'local-w', q: -8000 },
+        { kind: 'line', member: 3, direction: 'local-v', q: 2000 },
       ]),
     ),
   )
@@ -483,7 +483,7 @@ test('样式系数：线荷载集度按 factor 缩放', () => {
       single(
         10,
         '恒载',
-        [{ kind: 'line', member: 3, direction: 'local-z', q: -8000 }],
+        [{ kind: 'line', member: 3, direction: 'local-w', q: -8000 }],
         { factor: 0.5 },
       ),
     ),
@@ -515,7 +515,7 @@ test('样式系数：负系数把荷载反向，且模与同值正系数相同�
         single(
           10,
           '恒载',
-          [{ kind: 'line', member: 3, direction: 'local-z', q: -8000 }],
+          [{ kind: 'line', member: 3, direction: 'local-w', q: -8000 }],
           { factor },
         ),
       ),
@@ -545,7 +545,7 @@ test('同一样式被两个工况以不同系数引用：结果各自正确且�
     id: 10,
     name: '活载样式',
     kind: 'live',
-    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -8000 }],
+    loads: [{ kind: 'line', member: 3, direction: 'local-w', q: -8000 }],
   }
   const result = deriveAnalysisModel(
     frame({
@@ -647,8 +647,7 @@ test('两个样式撞在同一结点：冲突消息能看出各自由哪个样�
 })
 
 test('线荷载：global-Z 投影到构件局部轴（P339：不再拒绝全局方向）', () => {
-  // 构件 3 沿全局 +X；global-Z 的方向向量是 (0,0,1)，q=-8000 即沿 -Z。
-  // 派生层按 frameAxes 投到局部轴：横向进 ElementLoad 的 qz，轴向为 0。
+  // 构件 3 沿全局 +X，SAP2000 v = +Z；global-Z q=-8000 即沿 -Z → 局部 qv（分量 1）。
   const derived = deriveAnalysisModel(
     frame(single(10, '恒载', [{ kind: 'line', member: 3, direction: 'global-Z', q: -8000 }])),
   )
@@ -656,8 +655,8 @@ test('线荷载：global-Z 投影到构件局部轴（P339：不再拒绝全局�
     Array.from(derived.model.cases?.[0]?.elementLoads?.[0]?.components ?? [], (value) =>
       Math.abs(value) < 1e-9 ? 0 : value,
     ),
-    [0, 0, -8000, 0, 0, 0],
-    'global-Z 落到局部 z 分量',
+    [0, -8000, 0, 0, 0, 0],
+    'global-Z 落到局部 v 分量',
   )
 })
 
@@ -665,7 +664,7 @@ test('线荷载：作用在不存在的构件上时显式失败', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame(single(10, '恒载', [{ kind: 'line', member: 999, direction: 'local-z', q: -1 }])),
+        frame(single(10, '恒载', [{ kind: 'line', member: 999, direction: 'local-v', q: -1 }])),
       ),
     /未派生的构件 999/,
   )
@@ -675,7 +674,7 @@ test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame(single(10, '恒载', [{ kind: 'line', member: 3, direction: 'local-z', q: 0 }])),
+        frame(single(10, '恒载', [{ kind: 'line', member: 3, direction: 'local-v', q: 0 }])),
       ),
     /line-load-empty[\s\S]*q×系数 = 0/,
   )
@@ -756,11 +755,11 @@ test('面荷载：水平板 + global-Z 向下压 → components[2] = p_z（n_z =
   assert.deepEqual([...loads[0]!.components], [0, 0, -5000], 'n_z = 1 时 q = p_z；向下压取负')
 })
 
-test('面荷载：local-z 直接就是法向压力（沿 +n 为正，风压场景）', () => {
+test('面荷载：local-w 直接就是法向压力（沿 +w 为正，风压场景）', () => {
   const result = deriveAnalysisModel(
     plateModel(
       HORIZONTAL_CORNERS,
-      single(10, '风压', [{ kind: 'surface', member: 1, direction: 'local-z', q: 3200 }]),
+      single(10, '风压', [{ kind: 'surface', member: 1, direction: 'local-w', q: 3200 }]),
     ),
   )
   assert.deepEqual([...elementLoadsOf(result)[0]!.components], [0, 0, 3200])
@@ -812,31 +811,31 @@ test('面荷载：竖直墙 + global-Z → 显式失败并给可操作出路（�
           single(10, '风压', [{ kind: 'surface', member: 1, direction: 'global-Z', q: -1000 }]),
         ),
       ),
-    /surface-load-projection-degenerate[\s\S]*竖向墙面约为 0[\s\S]*local-z[\s\S]*墙法向/,
+    /surface-load-projection-degenerate[\s\S]*竖向墙面约为 0[\s\S]*local-w[\s\S]*墙法向/,
   )
 })
 
-test('面荷载：竖直墙 + local-z 可以表达（沿墙法向的侧压力）', () => {
+test('面荷载：竖直墙 + local-w 可以表达（沿墙法向的侧压力）', () => {
   const result = deriveAnalysisModel(
     plateModel(
       VERTICAL_WALL_CORNERS,
-      single(10, '侧压力', [{ kind: 'surface', member: 1, direction: 'local-z', q: -2500 }]),
+      single(10, '侧压力', [{ kind: 'surface', member: 1, direction: 'local-w', q: -2500 }]),
     ),
   )
   assert.deepEqual(
     [...elementLoadsOf(result)[0]!.components],
     [0, 0, -2500],
-    '墙的法向是局部 z，侧压力直接就是 q；不需要 n_z 投影',
+    '墙的法向是局部 w，侧压力直接就是 q；不需要 n_z 投影',
   )
 })
 
-test('面荷载：local-x / local-y / global-X / global-Y 在壳上接通为膜荷载（不再拒绝）', () => {
-  // 水平板：e1 = +X、e2 = +Y、n = +Z。面内方向按局部轴投影后落进
+test('面荷载：local-u / local-v / global-X / global-Y 在壳上接通为膜荷载（不再拒绝）', () => {
+  // 水平板：u = +X、v = +Y、w = +Z。面内方向按局部轴投影后落进
   // `components[0]/[1]`（内核 setShellMembraneLoad），法向分量保持 0。
-  const directions = ['global-X', 'global-Y', 'local-x', 'local-y'] as const
+  const directions = ['global-X', 'global-Y', 'local-u', 'local-v'] as const
   const expected: Record<(typeof directions)[number], readonly [number, number, number]> = {
-    'local-x': [-800, 0, 0],
-    'local-y': [0, -800, 0],
+    'local-u': [-800, 0, 0],
+    'local-v': [0, -800, 0],
     'global-X': [-800, 0, 0],
     'global-Y': [0, -800, 0],
   }
@@ -869,7 +868,7 @@ test('面荷载：作用在杆件上显式失败，消息说清"面荷载只能�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction: 'local-z', q: -5 }])),
+        frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction: 'local-w', q: -5 }])),
       ),
     /surface-load-element-unsupported[\s\S]*面荷载只能作用于板\/墙[\s\S]*frame3d[\s\S]*LineLoad/,
   )
@@ -881,8 +880,8 @@ test('面荷载：同一壳同一样式的多条声明在派生层累加成一�
       HORIZONTAL_CORNERS,
       single(10, '恒载', [
         { kind: 'surface', member: 1, direction: 'global-Z', q: -800 },
-        // 水平板 n_z = 1，local-z 与 global-Z 落在同一个法向标量上，应直接相加。
-        { kind: 'surface', member: 1, direction: 'local-z', q: -300 },
+        // 水平板 n_z = 1，local-w 与 global-Z 落在同一个法向标量上，应直接相加。
+        { kind: 'surface', member: 1, direction: 'local-w', q: -300 },
       ]),
     ),
   )
@@ -899,7 +898,7 @@ test('面荷载：跨样式按工况系数累加（Φ 参与系数作用于面�
           id: 10,
           name: '恒载样式',
           kind: 'dead',
-          loads: [{ kind: 'surface', member: 1, direction: 'local-z', q: -5000 }],
+          loads: [{ kind: 'surface', member: 1, direction: 'local-w', q: -5000 }],
         },
         {
           id: 11,
@@ -934,7 +933,7 @@ test('面荷载：q×系数 = 0 显式失败（不写入全零荷载）', () => 
       deriveAnalysisModel(
         plateModel(
           HORIZONTAL_CORNERS,
-          single(10, '空荷载', [{ kind: 'surface', member: 1, direction: 'local-z', q: 0 }]),
+          single(10, '空荷载', [{ kind: 'surface', member: 1, direction: 'local-w', q: 0 }]),
         ),
       ),
     /surface-load-empty[\s\S]*q×系数 = 0/,
@@ -947,7 +946,7 @@ test('面荷载：悬空构件 / 非有限集度显式失败，错误可操作',
       deriveAnalysisModel(
         plateModel(
           HORIZONTAL_CORNERS,
-          single(10, '恒载', [{ kind: 'surface', member: 999, direction: 'local-z', q: -5 }]),
+          single(10, '恒载', [{ kind: 'surface', member: 999, direction: 'local-w', q: -5 }]),
         ),
       ),
     /不存在的构件 999/,
@@ -958,7 +957,7 @@ test('面荷载：悬空构件 / 非有限集度显式失败，错误可操作',
         plateModel(
           HORIZONTAL_CORNERS,
           single(10, '恒载', [
-            { kind: 'surface', member: 1, direction: 'local-z', q: Number.NaN },
+            { kind: 'surface', member: 1, direction: 'local-w', q: Number.NaN },
           ]),
         ),
       ),
@@ -1184,17 +1183,17 @@ test('材料：ν 非有限或 ≤ −1 时显式失败（G = E/(2(1+ν)) 会退
   }
 })
 
-test('截面：矩形 b/h 路径按 κ·A 输出 Asu/Asv（κ = 5/6，与内核缺省同值）', () => {
+test('截面：矩形 b/h 路径按 κ·A 输出 Asv/Asw（κ = 5/6，与内核缺省同值）', () => {
   const result = deriveAnalysisModel(frame())
   // 柱 400×400：A = 0.16，As = 5/6 × 0.16
-  assert.equal(result.model.elements[0]?.props?.['Asu'], (5 / 6) * 0.4 * 0.4)
+  assert.equal(result.model.elements[0]?.props?.['Asw'], (5 / 6) * 0.4 * 0.4)
   assert.equal(result.model.elements[0]?.props?.['Asv'], (5 / 6) * 0.4 * 0.4)
   // 梁 300×600：A = 0.18，As = 5/6 × 0.18
-  assert.equal(result.model.elements[2]?.props?.['Asu'], (5 / 6) * 0.3 * 0.6)
+  assert.equal(result.model.elements[2]?.props?.['Asw'], (5 / 6) * 0.3 * 0.6)
   assert.equal(result.model.elements[2]?.props?.['Asv'], (5 / 6) * 0.3 * 0.6)
 })
 
-test('截面：H 型钢的 Asu / Asv 由形状公式给出（翼缘 / 腹板面积）', () => {
+test('截面：H 型钢的 Asw / Asv 由形状公式给出（翼缘 / 腹板面积）', () => {
   const section: FrameSection = {
     id: 'sec-9',
     name: 'HW300×300',
@@ -1214,15 +1213,15 @@ test('截面：H 型钢的 Asu / Asv 由形状公式给出（翼缘 / 腹板面�
     ],
   }
   const element = deriveAnalysisModel(singleBeam(section)).model.elements[0]!
-  // 等翼缘 H：Asu = 上下翼缘面积、Asv = 腹板净面积（与 section-shapes 的 h 公式一致）。
-  assert.equal(element.props?.['Asu'], 2 * 0.3 * 0.015)
+  // 等翼缘 H：Asw = 上下翼缘面积、Asv = 腹板净面积。
+  assert.equal(element.props?.['Asw'], 2 * 0.3 * 0.015)
   assert.ok(Math.abs(Number(element.props?.['Asv']) - (0.3 - 2 * 0.015) * 0.01) < 1e-12)
 })
 
 test('截面：圆形截面的剪切面积按形状公式给（0.9·A，不是 κ·A）', () => {
   const section: FrameSection = circleFrameSection('sec-9', '特性截面', 'mat-6', 0.5)
   const element = deriveAnalysisModel(singleBeam(section)).model.elements[0]!
-  assert.ok(Math.abs(Number(element.props?.['Asu']) - 0.9 * ((Math.PI * 0.5 ** 2) / 4)) < 1e-12)
+  assert.ok(Math.abs(Number(element.props?.['Asw']) - 0.9 * ((Math.PI * 0.5 ** 2) / 4)) < 1e-12)
   assert.ok(Math.abs(Number(element.props?.['Asv']) - 0.9 * ((Math.PI * 0.5 ** 2) / 4)) < 1e-12)
 })
 
@@ -1260,7 +1259,7 @@ test('自检：带支座、荷载与组合的派生结果通过 validateAnalysis
       supports: [support(8, 1, 'i', 'fixed'), support(9, 2, 'i', 'fixed')],
       ...combined(
         single(10, '恒载', [
-          { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+          { kind: 'line', member: 3, direction: 'local-v', q: -30_000 },
           nodal(1, 'j', { fx: 20_000 }),
         ]),
         single(11, '活载', [nodal(1, 'i', { fz: -5000 })]),
@@ -1449,7 +1448,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
         id: 10,
         name: '恒载样式',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+        loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }],
       },
       {
         id: 11,
@@ -1645,23 +1644,23 @@ function withMemberReleases(id: number, releases: Record<string, unknown>): Stru
 }
 
 test('端部释放：member.releases 逐位映射到 element.releases，i/j 与 points[0]/points[last] 同序', () => {
-  // 故意打乱同端顺序：派生必须按 ux/uy/uz/rx/ry/rz 固定顺序输出，
+  // 故意打乱同端顺序：派生必须按 du/dv/dw/ru/rv/rw 固定顺序输出，
   // 等价模型才能得到同一 inputHash（IR 的顺序约定）。
   const result = deriveAnalysisModel(
-    withMemberReleases(3, { i: ['rz', 'ux', 'ry'], j: ['rx', 'uz'] }),
+    withMemberReleases(3, { i: ['rw', 'du', 'rv'], j: ['ru', 'dw'] }),
   )
   const [beam] = elementsOf(result, 3)
   assert.ok(beam, '梁应派生一个单元')
   assert.equal(beam.type, 'frame3d')
-  assert.deepEqual(beam.releases, { i: ['ux', 'ry', 'rz'], j: ['uz', 'rx'] })
+  assert.deepEqual(beam.releases, { i: ['du', 'rv', 'rw'], j: ['dw', 'ru'] })
   // i / j 端与单元结点顺序一致：points[0] 是 i、points[last] 是 j。
   const nodes = result.memberToNodes.get(3)
   assert.deepEqual(beam.nodes, [nodes?.[0], nodes?.[1]])
 })
 
 test('端部释放：只释放一端时另一端不出现键；空释放不引入 releases 字段', () => {
-  const oneEnd = deriveAnalysisModel(withMemberReleases(3, { i: ['ry', 'rz'], j: [] }))
-  assert.deepEqual(elementsOf(oneEnd, 3)[0]?.releases, { i: ['ry', 'rz'] })
+  const oneEnd = deriveAnalysisModel(withMemberReleases(3, { i: ['rv', 'rw'], j: [] }))
+  assert.deepEqual(elementsOf(oneEnd, 3)[0]?.releases, { i: ['rv', 'rw'] })
 
   const empty = deriveAnalysisModel(withMemberReleases(3, { i: [], j: [] }))
   assert.equal(
@@ -1672,7 +1671,7 @@ test('端部释放：只释放一端时另一端不出现键；空释放不引�
 })
 
 test('端部释放：两端同名平动 / 扭转 → 派生层显式失败（与 IR 同文案口径）', () => {
-  for (const dof of ['ux', 'uy', 'uz', 'rx'] as const) {
+  for (const dof of ['du', 'dv', 'dw', 'ru'] as const) {
     assert.throws(
       () => deriveAnalysisModel(withMemberReleases(3, { i: [dof], j: [dof] })),
       new RegExp(`member-release-mechanism[\\s\\S]*${dof}[\\s\\S]*机构`),
@@ -1680,20 +1679,20 @@ test('端部释放：两端同名平动 / 扭转 → 派生层显式失败（与
     )
   }
   // 两端弯曲是标准两端铰接，必须放行。
-  const hinged = deriveAnalysisModel(withMemberReleases(3, { i: ['ry', 'rz'], j: ['ry', 'rz'] }))
+  const hinged = deriveAnalysisModel(withMemberReleases(3, { i: ['rv', 'rw'], j: ['rv', 'rw'] }))
   assert.deepEqual(elementsOf(hinged, 3)[0]?.releases, {
-    i: ['ry', 'rz'],
-    j: ['ry', 'rz'],
+    i: ['rv', 'rw'],
+    j: ['rv', 'rw'],
   })
 })
 
 test('端部释放：未知分量 / 重复 → 派生层显式失败，不静默丢', () => {
   assert.throws(
-    () => deriveAnalysisModel(withMemberReleases(3, { i: ['rw'] })),
+    () => deriveAnalysisModel(withMemberReleases(3, { i: ['rx'] })),
     /member-release-invalid[\s\S]*未知自由度/,
   )
   assert.throws(
-    () => deriveAnalysisModel(withMemberReleases(3, { j: ['ry', 'ry'] })),
+    () => deriveAnalysisModel(withMemberReleases(3, { j: ['rv', 'rv'] })),
     /member-release-duplicate[\s\S]*重复释放/,
   )
 })
@@ -1720,7 +1719,7 @@ test('端部释放：板 / 壳等非 frame 构件带释放 → 派生层显式�
           [4, 3, 0],
           [0, 3, 0],
         ],
-        releases: { i: ['ry'] },
+        releases: { i: ['rv'] },
       },
     ],
   }

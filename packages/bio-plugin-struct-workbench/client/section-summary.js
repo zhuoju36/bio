@@ -107,38 +107,38 @@ export function partShapeParams(part) {
   }
 }
 
-/** `rebar-layer` 的钢筋层几何（与 `section-props.ts` 同式）。 */
+/** `rebar-layer` 的钢筋层几何（与 `section-props.ts` 同式；坐标 `[w, v]`）。 */
 function rebarLayerGeometry(part) {
   const barArea = (Math.PI * part.barDiameter ** 2) / 4
   const A = barArea * part.barCount
-  if (!(A > 0)) return { A: 0, Iu: 0, Iv: 0, J: 0, Asu: 0, Asv: 0, centroid: [0, 0] }
-  let sy = 0
-  let sz = 0
+  if (!(A > 0)) return { A: 0, Iv: 0, Iw: 0, J: 0, Asv: 0, Asw: 0, centroid: [0, 0] }
+  let sw = 0
+  let sv = 0
   for (const position of part.positions) {
-    sy += position[0]
-    sz += position[1]
+    sw += position[0]
+    sv += position[1]
   }
-  const yBar = sy / part.barCount
-  const zBar = sz / part.barCount
+  const wBar = sw / part.barCount
+  const vBar = sv / part.barCount
   const ownI = (Math.PI * part.barDiameter ** 4) / 64
   const ownJ = (Math.PI * part.barDiameter ** 4) / 32
-  let Iu = 0
   let Iv = 0
+  let Iw = 0
   let J = 0
   for (const position of part.positions) {
-    const dy = position[0] - yBar
-    const dz = position[1] - zBar
-    Iu += ownI + barArea * dz ** 2
-    Iv += ownI + barArea * dy ** 2
-    J += ownJ + barArea * (dy ** 2 + dz ** 2)
+    const dw = position[0] - wBar
+    const dv = position[1] - vBar
+    Iv += ownI + barArea * dw ** 2
+    Iw += ownI + barArea * dv ** 2
+    J += ownJ + barArea * (dw ** 2 + dv ** 2)
   }
-  return { A, Iu, Iv, J, Asu: A, Asv: A, centroid: [yBar, zBar] }
+  return { A, Iv, Iw, J, Asv: A, Asw: A, centroid: [wBar, vBar] }
 }
 
 /**
  * 一个 part 的自身几何 + 形心（含 `offset`）。
  *
- * @returns {{A:number,Iu:number,Iv:number,J:number,Asu:number,Asv:number,
+ * @returns {{A:number,Iv:number,Iw:number,J:number,Asv:number,Asw:number,
  *   centroid:readonly [number,number]} | undefined} 形状注册表未就绪 / 形状未知
  *   时返回 `undefined`（调用方不显示派生量，不猜）。
  */
@@ -166,11 +166,11 @@ export function partGeometry(part) {
   const centroid = Array.isArray(computed.centroidOffset) ? computed.centroidOffset : [0, 0]
   return {
     A: computed.A,
-    Iu: computed.Iu,
     Iv: computed.Iv,
+    Iw: computed.Iw,
     J: computed.J,
-    Asu: computed.Asu ?? (5 / 6) * computed.A,
     Asv: computed.Asv ?? (5 / 6) * computed.A,
+    Asw: computed.Asw ?? (5 / 6) * computed.A,
     centroid: [centroid[0] + offset[0], centroid[1] + offset[1]],
   }
 }
@@ -412,13 +412,13 @@ export function frameSectionDerived(section, materials) {
   const eRef = reference?.elastic?.E
   if (typeof eRef !== 'number' || !Number.isFinite(eRef) || eRef <= 0) return undefined
   let sumNA = 0
-  let sumNAy = 0
-  let sumNAz = 0
-  let sumNIu = 0
+  let sumNAw = 0
+  let sumNAv = 0
   let sumNIv = 0
+  let sumNIw = 0
   let sumNJ = 0
-  let sumNAsu = 0
   let sumNAsv = 0
+  let sumNAsw = 0
   let mass = 0
   for (const part of parts) {
     const material = byId.get(String(part?.materialId))
@@ -430,41 +430,39 @@ export function frameSectionDerived(section, materials) {
     const geometry = partGeometry(part)
     if (geometry === undefined) return undefined
     const n = E / eRef
-    const [y, z] = geometry.centroid
+    const [w, v] = geometry.centroid
     sumNA += n * geometry.A
-    sumNAy += n * geometry.A * y
-    sumNAz += n * geometry.A * z
-    sumNIu += n * geometry.Iu + n * geometry.A * z ** 2
-    sumNIv += n * geometry.Iv + n * geometry.A * y ** 2
+    sumNAw += n * geometry.A * w
+    sumNAv += n * geometry.A * v
+    sumNIv += n * geometry.Iv + n * geometry.A * w ** 2
+    sumNIw += n * geometry.Iw + n * geometry.A * v ** 2
     sumNJ += n * geometry.J
-    sumNAsu += n * geometry.Asu
     sumNAsv += n * geometry.Asv
+    sumNAsw += n * geometry.Asw
     mass += density * geometry.A
   }
   if (!(sumNA > 0)) return undefined
-  const yBar = sumNAy / sumNA
-  const zBar = sumNAz / sumNA
-  const Iy = sumNIu - sumNA * zBar ** 2
-  const Iz = sumNIv - sumNA * yBar ** 2
+  const wBar = sumNAw / sumNA
+  const vBar = sumNAv / sumNA
+  const Iv = sumNIv - sumNA * wBar ** 2
+  const Iw = sumNIw - sumNA * vBar ** 2
   const ePa = eRef * 1000
   const nu = reference.elastic?.nu
   const gPa = ePa / (2 * (1 + (typeof nu === 'number' && nu > 0 && nu < 0.5 ? nu : 0.2)))
   return {
     A: sumNA,
-    centroid: [yBar, zBar],
-    Iy,
-    Iz,
+    centroid: [wBar, vBar],
+    Iv,
+    Iw,
     J: sumNJ,
     EA: sumNA * ePa,
-    EIy: Iy * ePa,
-    EIz: Iz * ePa,
+    EIv: Iv * ePa,
+    EIw: Iw * ePa,
     GJ: sumNJ * gPa,
     // 文档口径：density kN/m³ × A m² = kN/m。
     massPerLength: mass,
-    // Asy 对应沿 y 方向剪切（弱向），Asz 沿 z（强向）；与 section-props 的
-    // Asu/Asv 命名对应关系同 `struct-v8.ts`。
-    Asy: sumNAsv,
-    Asz: sumNAsu,
+    Asv: sumNAsv,
+    Asw: sumNAsw,
   }
 }
 

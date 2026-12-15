@@ -32,6 +32,13 @@
 | 提取边界/特征线 | `cad.mesh_extract_edges` | 新建多段线，网格不动 |
 | 只看边界边/环 | `cad.mesh_boundary` | 只读 |
 | 曲率 / 拔模角 / 统计 / 边分析 | `cad.mesh_curvature` / `cad.mesh_draft` / `cad.mesh_stats` / `cad.mesh_analysis` | 只读 |
+| 读原生多边形面表摘要（quad/n-gon/折痕法向） | `cad.mesh_poly_info` | 只读（含能力摘要；可选前 64 面顶点列表） |
+| 挤出多边形面（生成四边侧壁） | `cad.mesh_extrude_face` | 更新原对象（一条 undo） |
+| 合并相连多边形面 | `cad.mesh_merge_faces` | 更新原对象（一条 undo） |
+| 按连通壳/逐面炸开网格 | `cad.mesh_explode` | 原对象被拆出多个网格替换（一条 undo） |
+| 劈分多边形面（顶点对或平面） | `cad.mesh_split_face` | 更新原对象（零 T-junction，一条 undo） |
+| 四边环切边（Loop Cut） | `cad.mesh_loop_cut` | 更新原对象（一条 undo） |
+| 坍缩网格边（Collapse Edge） | `cad.mesh_collapse_edge` | 更新原对象（检查 Link Condition，一条 undo） |
 | 导出 OBJ/STL/PLY | `cad.mesh_export` | 只读文档 + 浏览器下载 |
 
 ## 3. 编辑族（weld / unweld / cleanup / normals / fill_holes / smooth）
@@ -74,12 +81,22 @@
 - `cad.mesh_stats`：顶点/三角/边数、边界/非流形边、面积、有符号体积、包围盒、面积质心、质量属性（质心/惯性矩/水密）；`includeInertia=false` 跳过惯性矩。
 - `cad.mesh_analysis`：边界边与非流形边统计（两者都回计数与段数，不回逐段下标）。
 
-## 8. 导入导出
+## 8. 原生多边形编辑（ADR-0069 M4）
+
+- `cad.mesh_poly_info`：只读读取 `poly` 面表摘要（`faceCount` / `quadCount` / `nGonCount` / `triangleFaceCount` / `polyEdgeCount` / `hasCornerNormals` / `triCacheHash`）与能力摘要；传 `includeFaces: true` 可读取前 64 个面的顶点序列以便定位 `faceIndex` 或边 `[u, v]`。
+- `cad.mesh_extrude_face`：`faceIndices`（至少 1 个）+ `distance` 或 `vector`，保留选区内部共享边并生成四边侧壁（一条 undo）。
+- `cad.mesh_merge_faces`：`faceIndices`（至少 2 个相连流形面），合并为单一 `3..=N` 边多边形（一条 undo）。
+- `cad.mesh_explode`：按未焊合折痕/连通壳（`byFaces: false`）或逐面（`byFaces: true`）拆分为多个独立网格（一条 undo）。
+- `cad.mesh_split_face`：`faceIndex` + `vertices: [u, v]` 或 `plane: { origin, normal }`，自动在跨边相邻面插入顶点避免 T-junction（一条 undo）。
+- `cad.mesh_loop_cut`：`edge: [u, v]` + `factor`（`(0, 1)`，缺省 `0.5`），沿四边环插入循环切边并在非四边端收口（一条 undo）。
+- `cad.mesh_collapse_edge`：`edge: [u, v]` + `keepFactor`（`[0, 1]`，缺省 `0.5`），先验 Link Condition 与重面保护（一条 undo）。
+
+## 9. 导入导出
 
 - `cad.mesh_import`：`format` 只接受 `obj` / `stl` / `ply`；`bytesBase64` 用标准 base64，不带 `data:` 前缀；解码后 ≤ 8 MB。
 - `cad.mesh_export`：同样三种格式；触发浏览器下载，只回 `{filename, bytes}`，base64 不进上下文。只读文档、可重复执行。
 
-## 9. 失败与确认口径
+## 10. 失败与确认口径
 
 - 所有写工具 `impact: reversible`（一条 undo）；`cad.mesh_measure` / `cad.mesh_boundary` / 四个分析工具是 `read`。
 - 内核错误（400 参数、422 非流形/操作失败、503 内核不可用）的 message 原文返回；按 error 修参数，不要对同一个坏调用连试三次。
@@ -88,4 +105,4 @@
 
 ## 相关工具（真实名）
 
-cad.mesh_measure、cad.mesh_boolean、cad.mesh_simplify、cad.mesh_repair、cad.mesh_remesh、cad.mesh_quadremesh、cad.mesh_export、cad.mesh_import、cad.mesh_weld、cad.mesh_unweld、cad.mesh_cleanup、cad.mesh_normals、cad.mesh_fill_holes、cad.mesh_smooth、cad.mesh_split、cad.mesh_trim、cad.mesh_join、cad.mesh_extract_edges、cad.mesh_boundary、cad.mesh_curvature、cad.mesh_draft、cad.mesh_stats、cad.mesh_analysis
+cad.mesh_measure、cad.mesh_boolean、cad.mesh_simplify、cad.mesh_repair、cad.mesh_remesh、cad.mesh_quadremesh、cad.mesh_export、cad.mesh_import、cad.mesh_weld、cad.mesh_unweld、cad.mesh_cleanup、cad.mesh_normals、cad.mesh_fill_holes、cad.mesh_smooth、cad.mesh_split、cad.mesh_trim、cad.mesh_join、cad.mesh_extract_edges、cad.mesh_boundary、cad.mesh_curvature、cad.mesh_draft、cad.mesh_stats、cad.mesh_analysis、cad.mesh_poly_info、cad.mesh_extrude_face、cad.mesh_merge_faces、cad.mesh_explode、cad.mesh_split_face、cad.mesh_loop_cut、cad.mesh_collapse_edge

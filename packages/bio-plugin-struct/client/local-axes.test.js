@@ -22,7 +22,6 @@ import {
   localAxisSegment,
   orthographicAxisLength,
   perspectiveAxisLength,
-  solidVertexBasis,
 } from './local-axes.js'
 
 const close = (actual, expected, tolerance = 1e-12) =>
@@ -56,64 +55,6 @@ test('局部轴：支撑轴（任意斜向）保持数据层三行，不重新�
   const s = Math.SQRT1_2
   const basis = { u: [s, s, 0], v: [-s, s, 0], w: [0, 0, 1] }
   assert.equal(isLocalAxisBasis(basis), true)
-})
-
-test('局部轴：体块顶点 → u 沿 1→2，v 底面内，w=u×v', () => {
-  const vertices = [
-    [20, 0, 0],
-    [21, 0, 0],
-    [21, 1, 0],
-    [20, 1, 0],
-    [20, 0, 1],
-    [21, 0, 1],
-    [21, 1, 1],
-    [20, 1, 1],
-  ]
-  const built = solidVertexBasis(vertices)
-  assert.notEqual(built, null)
-  assert.deepEqual(built.origin, [20.5, 0.5, 0.5])
-  assert.deepEqual(built.basis.u, [1, 0, 0])
-  assert.deepEqual(built.basis.v, [0, 1, 0])
-  assert.deepEqual(built.basis.w, [0, 0, 1])
-  assert.equal(isLocalAxisBasis(built.basis), true)
-
-  // 4 顶点 tet4 同样给出右手基。
-  const tet = [
-    [0, 0, 0],
-    [2, 0, 0],
-    [0, 3, 0],
-    [0, 0, 5],
-  ]
-  const builtTet = solidVertexBasis(tet)
-  assert.notEqual(builtTet, null)
-  assert.deepEqual(builtTet.basis.u, [1, 0, 0])
-  assert.deepEqual(builtTet.basis.v, [0, 1, 0])
-  assert.deepEqual(builtTet.basis.w, [0, 0, 1])
-  assert.deepEqual(builtTet.origin, [0.5, 0.75, 1.25])
-})
-
-test('局部轴：坏体块顶点（数量 / 重合 / 共线）返回 null，不造方向', () => {
-  assert.equal(solidVertexBasis(undefined), null)
-  assert.equal(solidVertexBasis([]), null)
-  assert.equal(solidVertexBasis([[0, 0, 0], [1, 0, 0], [1, 1, 0]]), null)
-  assert.equal(
-    solidVertexBasis([
-      [0, 0, 0],
-      [0, 0, 0],
-      [1, 0, 0],
-      [0, 1, 0],
-    ]),
-    null,
-  )
-  assert.equal(
-    solidVertexBasis([
-      [0, 0, 0],
-      [1, 0, 0],
-      [2, 0, 0],
-      [3, 0, 0],
-    ]),
-    null,
-  )
 })
 
 test('局部轴：批处理每条 6 顶点；1000 条仍是一份数组', () => {

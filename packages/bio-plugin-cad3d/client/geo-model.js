@@ -57,7 +57,7 @@ import {
   faceColorOf,
   polySurfaceFaceRanges,
 } from './geo-polysurface-subobject.js'
-import { decodeMeshPolyTopology } from './geo-mesh-poly.js'
+import { buildPolyMeshData, decodeMeshPolyTopology } from './geo-mesh-poly.js'
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
@@ -2794,9 +2794,30 @@ export function meshStatsOf(def) {
   // P240：边/边界边/非流形边来自客户端拓扑（与 bio-mesh 同口径），面积用
   // 三角形面积和兜底；内核 measure 就绪时面板优先用内核面积（见 describeObject）。
   const topology = buildMeshTopology(geometry.positions, geometry.indices)
+  const poly = decodeMeshPolyTopology(def)
+  let polyStats
+  if (poly !== null) {
+    const polyData = buildPolyMeshData(geometry.positions, geometry.indices, poly)
+    const rawPoly =
+      def.poly !== null && typeof def.poly === 'object'
+        ? def.poly
+        : def.quad !== null && typeof def.quad === 'object'
+          ? def.quad
+          : null
+    polyStats = {
+      faceCount: poly.faceCount,
+      triangleFaceCount: poly.triangleFaceCount,
+      quadCount: poly.quadCount,
+      nGonCount: poly.nGonCount,
+      polyEdgeCount: polyData.polyEdges.length,
+      hasCornerNormals: poly.cornerNormals instanceof Float32Array,
+      ...(typeof rawPoly?.triCacheHash === 'string' ? { triCacheHash: rawPoly.triCacheHash } : {}),
+    }
+  }
   return {
     vertexCount,
     triangleCount,
+    ...(polyStats === undefined ? {} : { poly: polyStats }),
     ...(topology === null
       ? {}
       : {
@@ -3842,6 +3863,7 @@ export function describeObject(document, id, extras = {}) {
         summary.averageEdgeLength = stats.averageEdgeLength
       }
       if (stats.bounds !== undefined) summary.meshBounds = stats.bounds
+      if (stats.poly !== undefined) summary.poly = stats.poly
       // 客户端离散体积/面积：闭合网格上与内核 measure 同值，且不依赖内核是否就绪。
       if (stats.volume !== undefined) summary.volume = stats.volume
       if (stats.area !== undefined) summary.meshArea = stats.area

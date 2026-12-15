@@ -100,13 +100,13 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
     const response = buildStateResponse(workspace.id)
 
     // 摘要：既有客户端（视口 / 状态栏）读的就是这几个字段，不能换形状。
-    assert.equal(response.document.formatVersion, 8, workspace.id)
+    assert.equal(response.document.formatVersion, 9, workspace.id)
     assert.equal(response.document.name, response.projectDocument.name, workspace.id)
     assert.equal(response.document.guid, response.projectDocument.guid, workspace.id)
 
     // 正文：真正的文档实体都在，不是另一份摘要。
-    // v8：显示路径直接下发 v8 文档（joints 一等实体、材料/截面对象化）。
-    assert.equal(response.projectDocument.formatVersion, 8, workspace.id)
+    // 显示路径直接下发当前格式文档（joints 一等实体、材料/截面对象化）。
+    assert.equal(response.projectDocument.formatVersion, 9, workspace.id)
     assert.ok(response.projectDocument.joints.length > 0, `${workspace.id} 没有 joints`)
     for (const member of response.projectDocument.members) {
       assert.ok(Array.isArray(member.joints), `${workspace.id} 构件 #${member.id} 缺 joints`)
@@ -470,7 +470,7 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   assert.match(response.derivationError ?? '', /无法派生/)
   // 显示路径直接下发 v8 文档（joints 一等实体）。
   // 文档内容必须完整返回，用户才能修正（不再要求对象同一性）。
-  assert.equal(response.projectDocument.formatVersion, 8)
+  assert.equal(response.projectDocument.formatVersion, 9)
   assert.equal(response.projectDocument.guid, broken.guid)
   assert.equal(response.projectDocument.materials.length, broken.materials.length)
   assert.ok(response.projectDocument.joints.length > 0)

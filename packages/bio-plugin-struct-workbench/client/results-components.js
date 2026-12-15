@@ -16,8 +16,8 @@
  * `loads.js` 的 `sectionForcesFromTuple`（结果视图与视口图例的唯一口径）：
  *
  * ```
- * i 端：N = −l[0]、Vy = +l[1]、Vz = +l[2]、T = −l[3]、My = −l[4]、Mz = −l[5]
- * j 端：N = +l[6]、Vy = −l[7]、Vz = −l[8]、T = +l[9]、My = +l[10]、Mz = +l[11]
+ * i 端：N = −l[0]、Vv = +l[1]、Vw = +l[2]、T = −l[3]、Mv = −l[4]、Mw = −l[5]
+ * j 端：N = +l[6]、Vv = −l[7]、Vw = −l[8]、T = +l[9]、Mv = +l[10]、Mw = +l[11]
  * ```
  *
  * **为什么不 import 那个函数**：两个客户端插件互不依赖（换 profile 可能只装
@@ -25,7 +25,7 @@
  * `test/results-components.test.js` 里有一条**对照测试**直接 import 结构插件
  * 的 `sectionForcesFromTuple` 逐分量比对，防止两边漂移。
  *
- * `RESULT_FORCE_VIEWS[view].sign`（`momentZ` 是 −1）只决定**画的偏移方向**，
+ * `RESULT_FORCE_VIEWS[view].sign`（`momentW` 是 −1）只决定**画的偏移方向**，
  * 不改变截面内力的数值符号；表里的读数按 `sectionForcesFromTuple` 给出，
  * 与视口 HUD/图例是同一套符号。
  *
@@ -62,11 +62,11 @@ import { t } from './i18n.js'
  */
 const FORCE_COMPONENT_SPECS = Object.freeze({
   N: Object.freeze({ i: { index: 0, sign: -1 }, j: { index: 6, sign: 1 }, unit: 'force' }),
-  V_y: Object.freeze({ i: { index: 1, sign: 1 }, j: { index: 7, sign: -1 }, unit: 'force' }),
-  V_z: Object.freeze({ i: { index: 2, sign: 1 }, j: { index: 8, sign: -1 }, unit: 'force' }),
+  V_v: Object.freeze({ i: { index: 1, sign: 1 }, j: { index: 7, sign: -1 }, unit: 'force' }),
+  V_w: Object.freeze({ i: { index: 2, sign: 1 }, j: { index: 8, sign: -1 }, unit: 'force' }),
   T: Object.freeze({ i: { index: 3, sign: -1 }, j: { index: 9, sign: 1 }, unit: 'moment' }),
-  M_y: Object.freeze({ i: { index: 4, sign: -1 }, j: { index: 10, sign: 1 }, unit: 'moment' }),
-  M_z: Object.freeze({ i: { index: 5, sign: -1 }, j: { index: 11, sign: 1 }, unit: 'moment' }),
+  M_v: Object.freeze({ i: { index: 4, sign: -1 }, j: { index: 10, sign: 1 }, unit: 'moment' }),
+  M_w: Object.freeze({ i: { index: 5, sign: -1 }, j: { index: 11, sign: 1 }, unit: 'moment' }),
 })
 
 /** 结果表「按分量」视图可选的分量（顺序即界面顺序：位移在前）。 */
@@ -77,11 +77,11 @@ export const RESULT_COMPONENTS = Object.freeze([
   'Ny',
   'Nxy',
   'N',
-  'V_y',
-  'V_z',
+  'V_v',
+  'V_w',
   'T',
-  'M_y',
-  'M_z',
+  'M_v',
+  'M_w',
 ])
 
 /**

@@ -107,7 +107,7 @@ test('派生 solid：8 点 → hex8，顶点合并成 8 个结点、props 带 E 
   assert.equal(element.props?.['material'], 'C30')
   assert.equal(element.material, 'C30')
   // 体块没有截面特性，也没有面 / 框架字段。
-  for (const key of ['thickness', 'bDir', 'hDir', 'A', 'Iu', 'Iv', 'J', 'sectionId']) {
+  for (const key of ['thickness', 'bDir', 'hDir', 'A', 'Iv', 'Iw', 'J', 'sectionId']) {
     assert.equal(key in (element.props ?? {}), false, `体块 props 不应有 ${key}`)
   }
   assert.deepEqual(result.memberToElements.get(1), [element.id])
@@ -360,7 +360,7 @@ test('派生 solid：线荷载 / 面荷载 / 温度 / 应变指向体块 → 各
     () =>
       deriveAnalysisModel(
         model({
-          patterns: [patternWith({ kind: 'line', member: 1, direction: 'local-y', q: -1000 })],
+          patterns: [patternWith({ kind: 'line', member: 1, direction: 'local-v', q: -1000 })],
           loadCases: caseWith('荷载'),
         }),
       ),
@@ -371,7 +371,7 @@ test('派生 solid：线荷载 / 面荷载 / 温度 / 应变指向体块 → 各
     () =>
       deriveAnalysisModel(
         model({
-          patterns: [patternWith({ kind: 'surface', member: 1, direction: 'local-z', q: -1000 })],
+          patterns: [patternWith({ kind: 'surface', member: 1, direction: 'local-w', q: -1000 })],
           loadCases: caseWith('荷载'),
         }),
       ),

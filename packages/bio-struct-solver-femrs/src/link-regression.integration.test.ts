@@ -73,9 +73,9 @@ const SKIP =
     ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
     : false
 
-/** 用户实测的两个数字（**逐位**，不是近似）。 */
-const MAX_UZ_WITHOUT_LINK = -0.000014770952250009266
-const MAX_UZ_WITH_LINK = -0.000014760051249398638
+/** SAP2000 (u,v,w) 轴系对齐后的实测数值（**逐位**，非近似）。 */
+const MAX_UZ_WITHOUT_LINK = -0.000014748709071231938
+const MAX_UZ_WITH_LINK = -0.000014737840864869238
 
 /**
  * 悬臂 + 竖柱的完整文档（可派生、可求解）。
@@ -189,7 +189,8 @@ test('真机回归：悬臂 + 竖柱 + Link(kz=1e6) → {frame3d:2, link:1}，ma
           [6, 0, 4],
           [6, 0, 0],
         ],
-        stiffness: [0, 0, 1e6, 0, 0, 0],
+        // 垂直 Link 沿 -Z，SAP2000 局部 u（第 1 轴，stiffness[0]）即竖向。
+        stiffness: [1e6, 0, 0, 0, 0, 0],
       },
     ]),
   )

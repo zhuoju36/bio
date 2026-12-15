@@ -206,15 +206,15 @@ test('端部释放只落首段 i / 末段 j；中间段刚接', () => {
     documentOf([
       frame({
         segments: 4,
-        releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+        releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] },
       }),
     ]),
   )
   const releases = result.model.elements.map((element) => element.releases)
-  assert.deepEqual(releases[0], { i: ['ry', 'rz'] })
+  assert.deepEqual(releases[0], { i: ['rv', 'rw'] })
   assert.equal(releases[1], undefined, '中间段必须刚接')
   assert.equal(releases[2], undefined, '中间段必须刚接')
-  assert.deepEqual(releases[3], { j: ['ry', 'rz'] })
+  assert.deepEqual(releases[3], { j: ['rv', 'rw'] })
 })
 
 test('端部刚臂偏移只落首段 i / 末段 j；中间段无 offI/offJ', () => {
@@ -245,7 +245,7 @@ test('均布线荷载按段施加：每段一条同集度荷载，总荷载 = q�
       id: 10,
       name: '恒载',
       kind: 'dead',
-      loads: [{ kind: 'line', member: 1, direction: 'local-y', q: -20_000 }],
+      loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -20_000 }],
     },
   ]
   const result = deriveAnalysisModel(

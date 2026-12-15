@@ -20,7 +20,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -101,7 +101,7 @@ const MEMBERS: readonly DocumentMember[] = [
     sectionId: 10,
     materialId: 1,
     beta: 0.5,
-    releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+    releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] },
     groupIds: [201, 202],
   },
   {
@@ -301,13 +301,13 @@ const PATTERNS: readonly LoadPattern[] = [
     selfWeightMultiplier: 1,
     loads: [
       { kind: 'nodal', member: 1002, end: 'j', components: { fx: 1000, fz: -25000, my: 500 } },
-      { kind: 'line', member: 1001, direction: 'local-y', q: -1000, q2: -2000 },
-      { kind: 'line', member: 1002, direction: 'local-z', q: 5000 },
-      { kind: 'line', member: 1005, direction: 'local-z', q: 2000 },
+      { kind: 'line', member: 1001, direction: 'local-w', q: -1000, q2: -2000 },
+      { kind: 'line', member: 1002, direction: 'local-w', q: 5000 },
+      { kind: 'line', member: 1005, direction: 'local-v', q: 2000 },
       // 全局方向线荷载：本期不导出（应计入 skipped，不静默丢分量）。
       { kind: 'line', member: 1005, direction: 'global-Z', q: -500 },
       { kind: 'surface', member: 1011, direction: 'global-Z', q: -5000 },
-      { kind: 'surface', member: 1011, direction: 'local-z', q: 2000 },
+      { kind: 'surface', member: 1011, direction: 'local-w', q: 2000 },
     ],
   },
   {
@@ -316,7 +316,7 @@ const PATTERNS: readonly LoadPattern[] = [
     kind: 'live',
     loads: [
       { kind: 'nodal', member: 1004, end: 'j', components: { fy: 500 } },
-      { kind: 'line', member: 1001, direction: 'local-y', q: 100 },
+      { kind: 'line', member: 1001, direction: 'local-w', q: 100 },
       // 只导荷面上的面荷载：随面一起跳过。
       { kind: 'surface', member: 1012, direction: 'global-Z', q: -100 },
     ],
@@ -372,7 +372,7 @@ const RIGID_LINKS: readonly DocumentRigidLink[] = [
 /** 覆盖各形状 / 支座 / 释放 / β / 荷载 / 编组的文档夹具。 */
 function makeDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   const base: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '门式刚架',
     units: 'SI',
@@ -595,8 +595,8 @@ test('单位 m：坐标 / E / 密度 / α / 面积 / 线荷载按 SI 原值写',
     (candidate) => field(candidate, 'Frame') === '1002' && field(candidate, 'Dir') === '3',
   )
   assert.ok(line !== undefined)
-  // 竖向杆的 SAP 默认局部轴是 SAP2=+u、SAP3=+v；文档 local-z（=v）对应 Dir=3。
-  assertRel(num(line, 'FOverLA'), 5000, '竖向构件 local-z 线荷载（SAP Local 3）')
+  // 竖向杆的 SAP 默认局部轴是 SAP2=v=+X、SAP3=w=+Y；文档 local-w 对应 Dir=3。
+  assertRel(num(line, 'FOverLA'), 5000, '竖向构件 local-w 线荷载（SAP Local 3）')
   assert.equal(field(line, 'CoordSys'), 'Local')
 
   const bbox = result.bbox
@@ -636,7 +636,7 @@ test('单位 mm：坐标 ×1000、E 用 N/mm²、密度用 N·s²/mm⁴、线荷
     (candidate) => field(candidate, 'Frame') === '1002' && field(candidate, 'Dir') === '3',
   )
   assert.ok(line !== undefined)
-  assertRel(num(line, 'FOverLA'), 5, '竖向构件 local-z 线荷载（N/mm）', 1e-9)
+  assertRel(num(line, 'FOverLA'), 5, '竖向构件 local-w 线荷载（N/mm）', 1e-9)
 
   const nodal = rowsOf(result.text, 'JOINT LOADS - FORCE')[0]
   assert.ok(nodal !== undefined)
@@ -851,7 +851,7 @@ test('释放：两端同时释放同一平动 / 扭转（机构）跳过并计�
         ],
         sectionId: 10,
         materialId: 1,
-        releases: { i: ['ux'], j: ['ux'] },
+        releases: { i: ['du'], j: ['du'] },
       },
     ],
     patterns: [],
@@ -899,7 +899,7 @@ test('线荷载：局部 y / z 反解为 SAP Local 2 / 3；beta≠0 拆两行；
   const rows = rowsOf(result.text, 'FRAME LOADS - DISTRIBUTED')
   const forFrame = (id: string) => rows.filter((row) => field(row, 'Frame') === id)
 
-  // beta=0.5 的构件 1001（local-y −1000/−2000）：两个方向分量都非零 → 两行。
+  // beta=0.5 的构件 1001（local-w −1000/−2000）：两个方向分量都非零 → 两行。
   const tilted = forFrame('1001')
   assert.equal(tilted.length, 4) // D（2 行）+ L（2 行）
   for (const row of tilted) {
@@ -911,7 +911,7 @@ test('线荷载：局部 y / z 反解为 SAP Local 2 / 3；beta≠0 拆两行；
     assert.ok(['2', '3'].includes(field(row, 'Dir') ?? ''))
   }
 
-  // 竖向构件 1002（local-z 5000）：SAP 默认局部轴是 SAP2=+u、SAP3=+v，
+  // 竖向构件 1002（local-w 5000）：SAP 默认局部轴 SAP3=w，
   // 所以 beta=0 时只有 Dir=3 一行。
   const vertical = forFrame('1002')
   assert.equal(vertical.length, 1)
@@ -920,7 +920,7 @@ test('线荷载：局部 y / z 反解为 SAP Local 2 / 3；beta≠0 拆两行；
   assert.equal(field(verticalRow, 'Dir'), '3')
   assertRel(num(verticalRow, 'FOverLA'), 5000, '竖向构件线荷载')
 
-  // 水平构件 1005（local-z 2000）→ Dir=2。
+  // 水平构件 1005（local-v 2000）→ Dir=2。
   const horizontal = forFrame('1005')
   assert.equal(horizontal.length, 1)
   const horizontalRow = horizontal[0]
@@ -931,7 +931,7 @@ test('线荷载：局部 y / z 反解为 SAP Local 2 / 3；beta≠0 拆两行；
   assert.equal(result.skipped.find((group) => group.code === 'line-load-direction-not-exported')?.count, 1)
 })
 
-test('面荷载：global-Z → Gravity（符号反解）；local-z → Local 3；其它方向跳过', () => {
+test('面荷载：global-Z → Gravity（符号反解）；local-w → Local 3；其它方向跳过', () => {
   const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'AREA LOADS - UNIFORM')
   const gravity = rows.find((row) => field(row, 'Dir') === 'Gravity')
@@ -1231,8 +1231,8 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   // 释放 / β。
   const released = imported.members.find((member) => member.name === 'Frame 1001')
   assert.ok(released !== undefined)
-  assert.deepEqual([...(released.releases?.i ?? [])].sort(), ['ry', 'rz'])
-  assert.deepEqual([...(released.releases?.j ?? [])].sort(), ['ry', 'rz'])
+  assert.deepEqual([...(released.releases?.i ?? [])].sort(), ['rv', 'rw'])
+  assert.deepEqual([...(released.releases?.j ?? [])].sort(), ['rv', 'rw'])
   assertRel(released.beta, 0.5, 'Frame 1001 β', 1e-9)
   assert.equal(imported.members.find((member) => member.name === 'Frame 1002')?.beta, undefined)
 
@@ -1462,7 +1462,7 @@ function lineAggregates(
     for (const load of pattern.loads) {
       if (load.kind !== 'line') continue
       if (load.direction === 'global-Z') continue
-      if (load.direction !== 'local-y' && load.direction !== 'local-z' && load.direction !== 'gravity') {
+      if (load.direction !== 'local-v' && load.direction !== 'local-w' && load.direction !== 'gravity') {
         continue
       }
       if (filter !== undefined && !filter.frameIds.has(load.member)) continue
@@ -1525,7 +1525,7 @@ function surfaceAggregates(
     if (filter !== undefined && !filter.patternIds.has(pattern.id)) continue
     for (const load of pattern.loads) {
       if (load.kind !== 'surface') continue
-      let direction: 'gravity' | 'local-z'
+      let direction: 'gravity' | 'local-w'
       let q: number
       if (load.direction === 'gravity') {
         direction = 'gravity'
@@ -1534,8 +1534,8 @@ function surfaceAggregates(
         // global-Z 的正向是 +Z；重力口径向下为正，所以取负。
         direction = 'gravity'
         q = -load.q
-      } else if (load.direction === 'local-z') {
-        direction = 'local-z'
+      } else if (load.direction === 'local-w') {
+        direction = 'local-w'
         q = load.q
       } else {
         continue

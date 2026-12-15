@@ -259,8 +259,8 @@ test('矩形 uniform 截面：parts 单 part + role 由材料种类决定；预�
   assert.equal(result.preview.ok, true)
   const a = result.preview.rows.find((row) => row.key === 'A')
   assert.equal(a.text, '0.18')
-  const iy = result.preview.rows.find((row) => row.key === 'Iy')
-  assert.equal(iy.text, '5.4e-3')
+  const iw = result.preview.rows.find((row) => row.key === 'Iw')
+  assert.equal(iw.text, '5.4e-3')
 })
 
 test('组合截面：SRC / CFST 的 parts 顺序、referenceMaterialId；缺混凝土 / 材料角色错配报错', () => {

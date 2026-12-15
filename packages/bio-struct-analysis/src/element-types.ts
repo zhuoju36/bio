@@ -1124,17 +1124,17 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
  * ## 为什么 `requiredProps` 不声明 `b` / `h`
  *
  * ⚠️ 这里**故意不声明 `b`/`h`**：截面特性有两条互斥来源（显式
- * `A/Iu/Iv/J` 或矩形尺寸 `b/h`），而 `requiredProps` 是**扁平字符串数组**，
+ * `A/Iv/Iw/J` 或矩形尺寸 `b/h`），而 `requiredProps` 是**扁平字符串数组**，
  * 只能表达"这些键都必须有"，表达不了"二选一"。把它扩成组合语义要为
  * 一个适配层的实现细节修改 `ElementTypeSpec` 契约（还要牵动 IR 校验器），
  * 而"二选一 + 两条都不成立就失败"本来就是这个适配层对属性的解释权
  * （`#sectionProperties`）。所以契约只声明**两条路径都一定需要**的键：
  * 材料模量 E（算刚度）与截面主轴方向 bDir/hDir（定局部轴方向，
- * 与特性来源无关）。缺 b/h 且缺 A/Iu/Iv/J 的情形由适配层显式拒绝。
+ * 与特性来源无关）。缺 b/h 且缺 A/Iv/Iw/J 的情形由适配层显式拒绝。
  *
  * ## 一份来源
  *
- * 派生层的 `local-x` 早失败守卫（`bio-struct-model/src/derive.ts`）与
+ * 派生层的 `local-u` 早失败守卫（`bio-struct-model/src/derive.ts`）与
  * femrs 适配层都读这一份声明。迁移前它内联在适配层、派生层不能反向 import，
  * 只能镜像一份 `[1, 2]`——同一事实两份来源，靠一条双向对拍测试兜着。
  * 现在声明留在契约包里，两边引用同一个常量（ADR-0021）。
@@ -1162,12 +1162,12 @@ export const FRAME3D_ELEMENT_TYPE: ElementTypeSpec = {
  * | `hinge1/2` | ❌ 非 false 报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝端部释放 |
  * | `udl_y/z` | ❌ 非零报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝 elementLoads |
  * | `density` | ❌ 非零报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝 gravity |
- * | `as_y/z` | ⚠️ 只接受省略 / `Infinity`（局部刚度是 Euler–Bernoulli） | 适配层**不传** `Asu/Asv` |
+ * | `as_y/z` | ⚠️ 只接受省略 / `Infinity`（局部刚度是 Euler–Bernoulli） | 适配层**不传** `Asv/Asw` |
  *
  * ## 为什么 `supportedLoadComponents` 仍声明 `[1, 2]`
  *
  * 这个字段的语义是"**该单元类型的 IR 均布荷载分量语义**"：共旋单元的分量定义
- * 与 frame3d 完全相同（局部 `[qx,qy,qz,mx,my,mz]`），派生与 IR 校验据此判断
+ * 与 frame3d 完全相同（局部 `[qu,qv,qw,mu,mv,mw]`），派生与 IR 校验据此判断
  * 分量个数。**能不能在非线性分析里施加 udl** 由**分析类型**决定，
  * 不由单元类型声明决定——非线性路径在 `validateAnalysisModel` 里
  * 对任何 `elementLoads` 都报 error（`loadcase-element-loads-in-nonlinear`）。
@@ -1180,7 +1180,7 @@ export const FRAME3D_ELEMENT_TYPE: ElementTypeSpec = {
 export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'frame3d-corotational',
   nodeCount: 2,
-  // 与 frame3d 共用同一套 6 分量语义（局部 [qx,qy,qz,mx,my,mz]）。
+  // 与 frame3d 共用同一套 6 分量语义（局部 [qu,qv,qw,mu,mv,mw]）。
   loadComponents: FRAME3D_LOAD_COMPONENTS.length,
   supportedLoadComponents: [1, 2],
   requiredProps: ['E', 'bDir', 'hDir'],
@@ -1201,7 +1201,7 @@ export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
  *    `frame3d` 同义；`plastic` 是 4 个铰容量 + 硬化比
  *    `{ myI, mzI, myJ, mzJ, alpha }`（N·m、无量纲），由派生层写入；
  *  - `loadComponents = 6` / `supportedLoadComponents = [1, 2]`：分量语义与
- *    `frame3d` 完全相同（局部 `[qx,qy,qz,mx,my,mz]`）。但**这个单元根本没有
+ *    `frame3d` 完全相同（局部 `[qu,qv,qw,mu,mv,mw]`）。但**这个单元根本没有
  *    分布荷载入口**，且它只在 `nonlinear-static` 下使用，而 IR 校验对任何
  *    `elementLoads` 都报 error——所以这是一项"类型声明的分量语义"，不是
  *    "非线性里可以施加 udl"的许可（与 `frame3d-corotational` 同一个立场）。
@@ -1210,12 +1210,12 @@ export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
  *
  * | 能力 | 状态 | BiO 侧处理 |
  * |---|---|---|
- * | `Iyz ≠ 0` | ❌ `NOT_IMPLEMENTED` | 派生层拒绝 `beta≠0` / 斜主轴截面 |
+ * | `Ivw ≠ 0` | ❌ `NOT_IMPLEMENTED` | 派生层拒绝 `beta≠0` / 斜主轴截面 |
  * | 端部刚域偏移 | ❌（wasm 不暴露参数，内核报 `NOT_IMPLEMENTED`） | 文档校验 + 适配层拒绝 |
  * | 端部释放 + 塑性铰 | ❌ `INVALID_MODEL` | IR 校验（非线性拒绝任何释放）+ 适配层再挡 |
  * | 分布荷载 / 自重 / 质量 | ❌（返回 0） | 非线性路径本就不施加，IR 校验已拒绝 |
  * | 共旋 / 大位移 / P-Δ | ❌ | 只在 `nonlinear-static` 下派生；P-Δ 适配层显式拒绝 |
- * | 剪切面积 `Asu/Asv` | ❌（wasm 签名无该参数，固定 `κ·A`） | 适配层比对，非矩形截面显式失败 |
+ * | 剪切面积 `Asv/Asw` | ❌（wasm 签名无该参数，固定 `κ·A`） | 适配层比对，非矩形截面显式失败 |
  *
  * ## 弹性阶段与 `frame3d` 的关系
  *

@@ -166,7 +166,7 @@ function taperedCantilever(options: {
     loads.push({ kind: 'nodal', member: 1, end: 'j', components: { fz: options.tipLoad } })
   }
   if (options.lineLoad !== undefined) {
-    loads.push({ kind: 'line', member: 1, direction: 'local-z', q: options.lineLoad })
+    loads.push({ kind: 'line', member: 1, direction: 'local-v', q: options.lineLoad })
   }
   const pattern: LoadPattern = {
     id: 1,
@@ -460,11 +460,11 @@ test(
     assert.ok(endForces !== undefined, '应有局部端力')
     assert.equal(endForces.elementIds.length, segments, '每段一个单元')
 
-    // frame3d 端力是 12 元组 `[u,v,w,rx,ry,rz]×2`：i 端 ry = 下标 4，j 端 ry = 下标 10。
-    // 端部竖向荷载使梁在局部 x–z 平面弯曲，弯矩就是 `ry`。
+    // frame3d 端力是 12 元组 `[fu,fv,fw,mu,mv,mw]×2`：i 端 mw = 下标 5，j 端 mw = 下标 11。
+    // 端部竖向荷载（local-v）使梁在局部 u–v 平面弯曲，弯矩就是 `mw`。
     const momentAt = (element: number, end: 'i' | 'j'): number => {
       const start = endForces.offsets[element]!
-      const value = endForces.values[start + (end === 'i' ? 4 : 10)]
+      const value = endForces.values[start + (end === 'i' ? 5 : 11)]
       if (value === undefined) throw new Error(`单元 ${element} 的 ${end} 端弯矩缺失`)
       return value
     }
@@ -509,7 +509,7 @@ test(
     // 哈希就该变。这是**有意的契约变更**，不是放宽容差：可解内容未变，位移/反力
     // 仍逐位等于 ee22405 基准（见下两条断言）。
     const BASELINE = {
-      inputHash: '15524e8c',
+      inputHash: '59ac2d45',
       tipW: -0.019527962013295347,
       sumRz: 20_000,
     } as const

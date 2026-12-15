@@ -17,7 +17,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -54,7 +54,7 @@ function frame(
 /** 两根首尾相接的梁（3 个物理结点，v6 坐标形状）——能派生。 */
 function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '只读派生',
     units: 'SI',

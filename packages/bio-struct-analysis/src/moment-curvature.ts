@@ -127,8 +127,8 @@ export interface SectionGeometrySummary {
   readonly area: number
   readonly centroidY: number
   readonly centroidZ: number
-  readonly Iu: number
   readonly Iv: number
+  readonly Iw: number
   readonly fiberCount: number
   readonly yMin: number
   readonly yMax: number
@@ -867,8 +867,8 @@ function geometrySummary(fiber: FiberSection): SectionGeometrySummary {
     area: fiber.area,
     centroidY: fiber.centroidY,
     centroidZ: fiber.centroidZ,
-    Iu: fiber.Iu,
     Iv: fiber.Iv,
+    Iw: fiber.Iw,
     fiberCount: fiber.fibers.length,
     yMin: fiber.yMin,
     yMax: fiber.yMax,

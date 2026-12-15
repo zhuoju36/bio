@@ -14,7 +14,7 @@
  * 它们**不恢复 `snapshot()`**，也不做整份 v6 → v7 编辑换算。
  */
 import {
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import { toV6View } from '@building-in-one/bio-struct-analysis/test-only'
@@ -311,10 +311,9 @@ export function v8CoordinateSource(document: ProjectDocument): DocumentV8Coordin
   )
   return {
     ...document,
-    // 构造输入不是可打开的文件版本：`documentV8FromCoordinates` 明确拒绝
-    // `formatVersion === FORMAT_VERSION_V8` 的输入（那是已构造好的文档）。
-    // v6 夹具本来就带 FORMAT_VERSION，原样透传即可，不要改成 8。
-    formatVersion: FORMAT_VERSION,
+    // 构造输入不是可打开的文件版本：`documentV8FromCoordinates` 只接受
+    // `formatVersion === FORMAT_VERSION_COORDINATE` 的输入，产出 FORMAT_VERSION 文档。
+    formatVersion: FORMAT_VERSION_COORDINATE,
     members: adapted.members as unknown as CoordinateMemberV8[],
     frameSections: adapted.frameSections,
     surfaceSections: adapted.surfaceSections,

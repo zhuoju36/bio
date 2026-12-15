@@ -172,43 +172,40 @@ export interface SectionParamSpec {
 export interface ComputedSection {
   /** 面积（m²）。 */
   readonly A: number
-  /** 绕 u 轴（沿 b 方向）的惯性矩（m⁴）。 */
-  readonly Iu: number
-  /** 绕 v 轴（沿 h 方向）的惯性矩（m⁴）。 */
+  /** 绕第 2 轴 v（高度方向）的惯性矩（m⁴，SAP `I22`）。 */
   readonly Iv: number
+  /** 绕第 3 轴 w（宽度方向）的惯性矩（m⁴，SAP `I33`）。 */
+  readonly Iw: number
   /** 扭转常数（m⁴，近似值，口径见文件头）。 */
   readonly J: number
-  /** 绕 u 轴的截面模量（m³）。 */
-  readonly Wu?: number
-  /** 绕 v 轴的截面模量（m³）。 */
+  /** 绕第 2 轴 v 的截面模量（m³）。 */
   readonly Wv?: number
+  /** 绕第 3 轴 w 的截面模量（m³）。 */
+  readonly Ww?: number
   /**
-   * 绕 u 轴的**塑性截面模量**（m³）：`W_pl,u = ∫_A |y − y_pna| dA`。
+   * 绕第 2 轴 v 的塑性截面模量（m³）：`W_pl,v = ∫_A |w − w_pna| dA`。
+   */
+  readonly WplV?: number
+  /**
+   * 绕第 3 轴 w 的**塑性截面模量**（m³）：`W_pl,w = ∫_A |v − v_pna| dA`。
    *
-   * 它是**纯几何量、与材料无关**：塑性弯矩 `M_p = W_pl,u·f_y` 里的屈服强度
+   * 它是**纯几何量、与材料无关**：塑性弯矩 `M_p = W_pl,w·f_y` 里的屈服强度
    * `f_y`（以及抗力分项系数、塑性发展系数 γ）属于**规范插件**，不进几何公式。
-   * 这与 `Wu = Iu/(h/2)` 的弹性模量是两回事：`W_pl/W` 就是形状系数
+   * 这与 `Ww = Iw/(h/2)` 的弹性模量是两回事：`W_pl/W` 就是形状系数
    * （矩形 1.5、圆 1.7、工字钢约 1.1–1.2）。
    *
-   * `y_pna` 是**塑性中性轴**（把面积对半分的轴），不是形心轴：
+   * `v_pna` 是**塑性中性轴**（把面积对半分的轴），不是形心轴：
    * 单轴对称截面（`tee`/`channel`）的 PNA 与形心不重合，必须按面积二分求，
    * 不能直接套 `(A/2)·最远纤维距离`——那只对双轴对称截面成立。
    *
    * 各形状的求法（闭式 / 数值积分、精度口径）见文件头"近似口径"；
    * 多材料 `composite` **显式不给**（见 {@link ComputedSection.composite} 的说明）。
    */
-  readonly WplU?: number
-  /**
-   * 绕 v 轴的塑性截面模量（m³）：`W_pl,v = ∫_A |x − x_pna| dA`。
-   *
-   * 与 {@link ComputedSection.WplU} 同口径（几何量、与材料无关）；
-   * 非对称截面的 `x_pna` 是面积二分得到的竖向塑性中性轴。
-   */
-  readonly WplV?: number
-  /** u 向（沿 b）剪切面积（m²）。 */
-  readonly Asu?: number
-  /** v 向（沿 h）剪切面积（m²）。 */
+  readonly WplW?: number
+  /** v 向（沿 h / 高度方向）剪切面积（m²，SAP `AS2`）。 */
   readonly Asv?: number
+  /** w 向（沿 b / 宽度方向）剪切面积（m²，SAP `AS3`）。 */
+  readonly Asw?: number
   /**
    * 主轴相对轮廓 b 轴的转角（弧度）。
    *
@@ -253,10 +250,10 @@ export interface CompositePartTrace {
   readonly n: number
   /** 分区自身面积（m²，未折算）。 */
   readonly A: number
-  /** 分区自身绕形心 u 轴的惯性矩（m⁴，未折算）。 */
-  readonly Iu: number
-  /** 分区自身绕形心 v 轴的惯性矩（m⁴，未折算）。 */
+  /** 分区自身绕形心第 2 轴 v（高）的惯性矩（m⁴，未折算）。 */
   readonly Iv: number
+  /** 分区自身绕形心第 3 轴 w（宽）的惯性矩（m⁴，未折算）。 */
+  readonly Iw: number
 }
 
 /** 复合截面的换算明细：参考材料 E 与各分区的模量比/自身特性。 */
@@ -425,17 +422,22 @@ function invalidGeometry(shape: string, detail: string): Error {
  *  - `Iu ≈ Iv` → 主轴与 b 轴成 ±45°，此时 `atan2` 的符号由浮点噪声决定
  *    （等边角钢就是这种情况），直接用 `Iuv` 的符号给出稳定结果。
  */
-function principalAngleFrom(Iu: number, Iv: number, Iuv: number): number {
-  const scale = Math.max(Math.abs(Iu), Math.abs(Iv), Number.MIN_VALUE)
-  if (Math.abs(Iuv) <= 1e-15 * scale) return 0
-  const delta = Iu - Iv
+/**
+ * 由截面几何惯性张量 `(Iw, Iv, Ivw)` 计算主轴相对轮廓轴 `(v, w)` 绕 `+u` 的旋转角（弧度）。
+ *
+ * 在右手系 `(u, v, w)` 下（`v` 沿高 `h`、`w` 沿宽 `b`），旋转角 `+θ` 把 `v` 转向 `+w`：
+ * `v' = v·cosθ + w·sinθ`、`w' = −v·sinθ + w·cosθ`，令 `Ivw' = 0` 得
+ * `principalAngle = 0.5 · atan2(2 · Ivw, Iw − Iv)`（当 `Iw ≈ Iv` 时取 `±π/4`）。
+ */
+function principalAngleFrom(Iw: number, Iv: number, Ivw: number): number {
+  const scale = Math.max(Math.abs(Iw), Math.abs(Iv), Number.MIN_VALUE)
+  if (Math.abs(Ivw) <= 1e-15 * scale) return 0
+  const delta = Iw - Iv
   if (Math.abs(delta) <= 1e-12 * scale) {
-    // 2θ = ±π/2；按定义 θ = 0.5·atan2(−2·Iuv, 0)，Iuv > 0 时为 −π/4。
-    return Iuv > 0 ? -Math.PI / 4 : Math.PI / 4
+    return Ivw > 0 ? Math.PI / 4 : -Math.PI / 4
   }
   const halfPi = Math.PI / 2
-  let angle = 0.5 * Math.atan2(-2 * Iuv, delta)
-  // 理论上半角落在 (−π/2, π/2]，这里只做一次边界归一，保证契约区间。
+  let angle = 0.5 * Math.atan2(2 * Ivw, delta)
   if (angle <= -halfPi) angle += Math.PI
   if (angle > halfPi) angle -= Math.PI
   return angle
@@ -766,12 +768,12 @@ function bandWidthAt(
   }
 }
 
-/** 由矩形并集算 `WplU/WplV`（2000 条切片；对分段常宽截面是精确的）。 */
+/** 由矩形并集算 `WplW/WplV`（2000 条切片；对分段常宽截面是精确的）。 */
 function plasticModulusForBands(bands: readonly SectionBand[]): {
-  readonly WplU: number
+  readonly WplW: number
   readonly WplV: number
 } {
-  const u = plasticModulusBySlices(
+  const w = plasticModulusBySlices(
     bandWidthAt(bands, 'y'),
     bandSliceRange(bands, 'y'),
     PLASTIC_SLICE_COUNT,
@@ -783,7 +785,7 @@ function plasticModulusForBands(bands: readonly SectionBand[]): {
     PLASTIC_SLICE_COUNT,
     bandSliceBreakpoints(bands, 'x'),
   )
-  return { WplU: u.plasticModulus, WplV: v.plasticModulus }
+  return { WplW: w.plasticModulus, WplV: v.plasticModulus }
 }
 
 /** 多边形顶点在切片方向上的坐标（宽度函数的折点/跳点）。 */
@@ -830,13 +832,13 @@ function polygonWidthAt(
   }
 }
 
-/** 任意多边形的 `WplU/WplV`（4000 条切片；斜边被积函数是二次的，误差 O(h²)）。 */
+/** 任意多边形的 `WplW/WplV`（4000 条切片；斜边被积函数是二次的，误差 O(h²)）。 */
 function plasticModulusForPolygon(
   outline: readonly (readonly [number, number])[],
   bounds: readonly [number, number, number, number],
-): { readonly WplU: number; readonly WplV: number } {
+): { readonly WplW: number; readonly WplV: number } {
   const [minX, maxX, minY, maxY] = bounds
-  const u = plasticModulusBySlices(
+  const w = plasticModulusBySlices(
     polygonWidthAt(outline, 'y'),
     [minY, maxY],
     POLYGON_PLASTIC_SLICE_COUNT,
@@ -848,7 +850,7 @@ function plasticModulusForPolygon(
     POLYGON_PLASTIC_SLICE_COUNT,
     polygonSliceBreakpoints(outline, 'x'),
   )
-  return { WplU: u.plasticModulus, WplV: v.plasticModulus }
+  return { WplW: w.plasticModulus, WplV: v.plasticModulus }
 }
 
 /* ─────────────────────────── 内置形状 ─────────────────────────── */
@@ -858,14 +860,14 @@ const RECT_PARAMS = {
     label: '宽',
     unit: 'm',
     required: true,
-    description: '截面宽（b 方向，即局部 u 轴）',
+    description: '截面宽（b 方向，即局部第 3 轴 w）',
     defaultValue: 0.3,
   },
   h: {
     label: '高',
     unit: 'm',
     required: true,
-    description: '截面高（h 方向，即局部 v 轴）',
+    description: '截面高（h 方向，即局部第 2 轴 v）',
     defaultValue: 0.6,
   },
 } as const satisfies Record<string, SectionParamSpec>
@@ -879,22 +881,22 @@ const RECT_SHAPE: SectionShapeSpec = {
     const b = requireParam('rect（矩形）', params, RECT_PARAMS, 'b')
     const h = requireParam('rect（矩形）', params, RECT_PARAMS, 'h')
     const A = b * h
-    const Iu = rectMomentOfInertia(b, h)
+    const Iw = rectMomentOfInertia(b, h)
     const Iv = rectMomentOfInertia(h, b)
     return {
       A,
-      Iu,
       Iv,
+      Iw,
       J: rectTorsionConstant(b, h),
-      Wu: Iu / (h / 2),
       Wv: Iv / (b / 2),
-      // 矩形塑性模量闭式：W_pl,u = b·h²/4（PNA 在 h/2），W_pl,v = h·b²/4。
+      Ww: Iw / (h / 2),
+      // 矩形塑性模量闭式：W_pl,w = b·h²/4（PNA 在 h/2），W_pl,v = h·b²/4。
       // 形状系数恒为 1.5——这是最好用的自检基准。
-      WplU: (b * h ** 2) / 4,
       WplV: (h * b ** 2) / 4,
+      WplW: (b * h ** 2) / 4,
       // 矩形截面的 Timoshenko 剪切修正系数 5/6（与 femrs/常见梁理论口径一致）。
-      Asu: (5 / 6) * A,
       Asv: (5 / 6) * A,
+      Asw: (5 / 6) * A,
     }
   },
 }
@@ -920,17 +922,17 @@ const CIRCLE_SHAPE: SectionShapeSpec = {
     const I = (Math.PI * d ** 4) / 64
     return {
       A,
-      Iu: I,
       Iv: I,
+      Iw: I,
       J: (Math.PI * d ** 4) / 32,
-      Wu: (Math.PI * d ** 3) / 32,
       Wv: (Math.PI * d ** 3) / 32,
+      Ww: (Math.PI * d ** 3) / 32,
       // 实心圆塑性模量：W_pl = d³/6；形状系数 = (d³/6)/(πd³/32) = 16/(3π) ≈ 1.6977。
-      WplU: d ** 3 / 6,
       WplV: d ** 3 / 6,
+      WplW: d ** 3 / 6,
       // 实心圆 Timoshenko 剪切系数约 0.9（教材常用值）；薄壁圆管另算。
-      Asu: 0.9 * A,
       Asv: 0.9 * A,
+      Asw: 0.9 * A,
     }
   },
 }
@@ -968,20 +970,20 @@ const RING_SHAPE: SectionShapeSpec = {
     const I = (Math.PI * (d ** 4 - di ** 4)) / 64
     return {
       A,
-      Iu: I,
       Iv: I,
+      Iw: I,
       // 圆管的极惯性矩 Ip = 2I，闭口圆管 J = Ip（不受翘曲影响）。
       J: (Math.PI * (d ** 4 - di ** 4)) / 32,
-      Wu: I / (d / 2),
       Wv: I / (d / 2),
+      Ww: I / (d / 2),
       // 圆环塑性模量：W_pl = 2·(4/3)·[(d/2)³ − (di/2)³] = (d³ − di³)/6。
       // di = 0 时退化为实心圆的 d³/6，口径与 circle 一致。
       // 薄壁圆管形状系数趋近 4/π ≈ 1.273（远小于实心圆的 1.70，符合"薄壁省材料"）。
-      WplU: (d ** 3 - di ** 3) / 6,
       WplV: (d ** 3 - di ** 3) / 6,
+      WplW: (d ** 3 - di ** 3) / 6,
       // 薄壁闭口截面的 Timoshenko 剪切面积 ≈ A/2（剪切沿壁厚方向近似均匀）。
-      Asu: 0.5 * A,
       Asv: 0.5 * A,
+      Asw: 0.5 * A,
     }
   },
 }
@@ -1083,7 +1085,7 @@ const H_SHAPE: SectionShapeSpec = {
     const yWeb = tb + hw / 2
     const yc = (topFlange * yTop + bottomFlange * yBottom + web * yWeb) / A
 
-    const Iu =
+    const Iw =
       rectMomentOfInertia(b, tf) +
       topFlange * (yTop - yc) ** 2 +
       rectMomentOfInertia(bb, tb) +
@@ -1109,15 +1111,15 @@ const H_SHAPE: SectionShapeSpec = {
     ])
     return {
       A,
-      Iu,
       Iv,
+      Iw,
       J,
-      Wu: Iu / maxY,
       Wv: Iv / maxX,
-      WplU: plastic.WplU,
+      Ww: Iw / maxY,
       WplV: plastic.WplV,
-      Asu: topFlange + bottomFlange,
+      WplW: plastic.WplW,
       Asv: web,
+      Asw: topFlange + bottomFlange,
       ...(centroidOffset === undefined ? {} : { centroidOffset }),
     }
   },
@@ -1181,16 +1183,16 @@ const BOX_SHAPE: SectionShapeSpec = {
     const meanPerimeter = 2 * (meanB + meanH)
     return {
       A: b * h - innerB * innerH,
-      Iu: (b * h ** 3 - innerB * innerH ** 3) / 12,
       Iv: (h * b ** 3 - innerH * innerB ** 3) / 12,
+      Iw: (b * h ** 3 - innerB * innerH ** 3) / 12,
       J: (4 * meanArea ** 2 * t) / meanPerimeter,
-      Wu: ((b * h ** 3 - innerB * innerH ** 3) / 12) / (h / 2),
       Wv: ((h * b ** 3 - innerH * innerB ** 3) / 12) / (b / 2),
-      // 双轴对称：两个方向的 PNA 都在中线，闭式见形状 JSDoc。
-      WplU: (b * h ** 2 - innerB * innerH ** 2) / 4,
+      Ww: ((b * h ** 3 - innerB * innerH ** 3) / 12) / (h / 2),
+      // 双轴对称：两个方向的 PNA 都在中线。
       WplV: (h * b ** 2 - innerH * innerB ** 2) / 4,
-      Asu: 2 * b * t,
+      WplW: (b * h ** 2 - innerB * innerH ** 2) / 4,
       Asv: 2 * h * t,
+      Asw: 2 * b * t,
     }
   },
 }
@@ -1261,7 +1263,7 @@ const TEE_SHAPE: SectionShapeSpec = {
     const yWeb = hw / 2
     const yc = (flange * yFlange + web * yWeb) / A
 
-    const Iu =
+    const Iw =
       rectMomentOfInertia(bf, tf) +
       flange * (yFlange - yc) ** 2 +
       rectMomentOfInertia(tw, hw) +
@@ -1277,15 +1279,15 @@ const TEE_SHAPE: SectionShapeSpec = {
     ])
     return {
       A,
-      Iu,
       Iv,
+      Iw,
       J,
-      Wu: Iu / Math.max(yc, h - yc),
       Wv: Iv / (bf / 2),
-      WplU: plastic.WplU,
+      Ww: Iw / Math.max(yc, h - yc),
       WplV: plastic.WplV,
-      Asu: flange,
+      WplW: plastic.WplW,
       Asv: web,
+      Asw: flange,
       centroidOffset: [0, yc - h / 2],
     }
   },
@@ -1356,7 +1358,7 @@ const CHANNEL_SHAPE: SectionShapeSpec = {
     const xc = (web * (tw / 2) + 2 * flanges * (b / 2)) / A
 
     const flangeArm = h / 2 - tf / 2
-    const Iu = rectMomentOfInertia(tw, hw) + 2 * (rectMomentOfInertia(b, tf) + flanges * flangeArm ** 2)
+    const Iw = rectMomentOfInertia(tw, hw) + 2 * (rectMomentOfInertia(b, tf) + flanges * flangeArm ** 2)
     const Iv =
       rectMomentOfInertia(hw, tw) +
       web * (tw / 2 - xc) ** 2 +
@@ -1373,15 +1375,15 @@ const CHANNEL_SHAPE: SectionShapeSpec = {
     ])
     return {
       A,
-      Iu,
       Iv,
+      Iw,
       J,
-      Wu: Iu / (h / 2),
       Wv: Iv / Math.max(xc, b - xc),
-      WplU: plastic.WplU,
+      Ww: Iw / (h / 2),
       WplV: plastic.WplV,
-      Asu: 2 * flanges,
+      WplW: plastic.WplW,
       Asv: web,
+      Asw: 2 * flanges,
       centroidOffset: [xc - b / 2, 0],
     }
   },
@@ -1445,13 +1447,13 @@ const ANGLE_SHAPE: SectionShapeSpec = {
     const xc = (a * t * (t / 2) + (b - t) * t * ((b + t) / 2)) / A
     const yc = (a * t * (a / 2) + (b - t) * t * (t / 2)) / A
 
-    const IuAboutCorner = (t * a ** 3) / 3 + ((b - t) * t ** 3) / 3
+    const IwAboutCorner = (t * a ** 3) / 3 + ((b - t) * t ** 3) / 3
     const IvAboutCorner = (t * b ** 3) / 3 + ((a - t) * t ** 3) / 3
-    const IuvAboutCorner = (t ** 2 * (a ** 2 + b ** 2 - t ** 2)) / 4
+    const IvwAboutCorner = (t ** 2 * (a ** 2 + b ** 2 - t ** 2)) / 4
 
-    const Iu = IuAboutCorner - A * yc ** 2
+    const Iw = IwAboutCorner - A * yc ** 2
     const Iv = IvAboutCorner - A * xc ** 2
-    const Iuv = IuvAboutCorner - A * xc * yc
+    const Ivw = IvwAboutCorner - A * xc * yc
     // 两肢的矩形分解（**互不重叠**）：水平肢 y∈[0,t]、竖肢 y∈[t,a]。
     // 外角重叠区 [0,t]×[0,t] 归水平肢，避免重复计面积。
     const plastic = plasticModulusForBands([
@@ -1460,21 +1462,21 @@ const ANGLE_SHAPE: SectionShapeSpec = {
     ])
     return {
       A,
-      Iu,
       Iv,
+      Iw,
       // 开口薄壁：两肢各 b_i·t³/3，外角重叠部分忽略（薄壁近似本就这样用）。
       J: openSectionTorsionConstant([
         [a, t],
         [b, t],
       ]),
-      Wu: Iu / Math.max(yc, a - yc),
       Wv: Iv / Math.max(xc, b - xc),
-      WplU: plastic.WplU,
+      Ww: Iw / Math.max(yc, a - yc),
       WplV: plastic.WplV,
-      // u 向（水平）剪力由水平肢承担；v 向剪力由竖肢承担。
-      Asu: b * t,
+      WplW: plastic.WplW,
+      // v 向（高度）剪力由竖肢承担；w 向（宽度）剪力由水平肢承担。
       Asv: a * t,
-      principalAngle: principalAngleFrom(Iu, Iv, Iuv),
+      Asw: b * t,
+      principalAngle: principalAngleFrom(Iw, Iv, Ivw),
       centroidOffset: [xc - b / 2, yc - a / 2],
     }
   },
@@ -1555,13 +1557,13 @@ const ZED_SHAPE: SectionShapeSpec = {
     const flanges = b * tf
     const A = 2 * flanges + web
     const flangeArm = h / 2 - tf / 2
-    const Iu = rectMomentOfInertia(tw, hw) + 2 * (rectMomentOfInertia(b, tf) + flanges * flangeArm ** 2)
+    const Iw = rectMomentOfInertia(tw, hw) + 2 * (rectMomentOfInertia(b, tf) + flanges * flangeArm ** 2)
     const flangeCentroidX = (b - tw) / 2
     const Iv =
       rectMomentOfInertia(hw, tw) + 2 * (rectMomentOfInertia(tf, b) + flanges * flangeCentroidX ** 2)
-    // 上下翼缘的 ∫xy 同号（上翼缘在 +x/+y，下翼缘在 −x/−y），直接相加。
-    const Iuv = (b * tf * (h - tf) * (b - tw)) / 2
-    // 三块矩形（互不重叠）：腹板居中、上翼缘向 +x、下翼缘向 −x（见形状 JSDoc）。
+    // 上下翼缘的 ∫vw 同号，直接相加。
+    const Ivw = (b * tf * (h - tf) * (b - tw)) / 2
+    // 三块矩形（互不重叠）：腹板居中、上翼缘向 +w、下翼缘向 −w。
     const plastic = plasticModulusForBands([
       { x0: -tw / 2, x1: tw / 2, y0: -hw / 2, y1: hw / 2 },
       { x0: -tw / 2, x1: b - tw / 2, y0: hw / 2, y1: h / 2 },
@@ -1569,20 +1571,20 @@ const ZED_SHAPE: SectionShapeSpec = {
     ])
     return {
       A,
-      Iu,
       Iv,
+      Iw,
       J: openSectionTorsionConstant([
         [b, tf],
         [b, tf],
         [hw, tw],
       ]),
-      Wu: Iu / (h / 2),
       Wv: Iv / Math.max(tw / 2, b - tw / 2),
-      WplU: plastic.WplU,
+      Ww: Iw / (h / 2),
       WplV: plastic.WplV,
-      Asu: 2 * flanges,
+      WplW: plastic.WplW,
       Asv: web,
-      principalAngle: principalAngleFrom(Iu, Iv, Iuv),
+      Asw: 2 * flanges,
+      principalAngle: principalAngleFrom(Iw, Iv, Ivw),
     }
   },
 }
@@ -1602,9 +1604,9 @@ const POLYGON_PARAMS = {
 interface PolygonGeometry {
   readonly area: number
   readonly centroid: readonly [number, number]
-  readonly Iu: number
   readonly Iv: number
-  readonly Iuv: number
+  readonly Iw: number
+  readonly Ivw: number
   readonly perimeter: number
   readonly bounds: readonly [number, number, number, number]
   /** 形心到轮廓最远点的 |x| / |y| 距离（截面模量用）。 */
@@ -1803,23 +1805,20 @@ function polygonGeometry(
   const cx = cxSum / (6 * area)
   const cy = cySum / (6 * area)
   // 关于原点的二次矩，再用平行轴定理移到形心。
-  const Iu = ixSum / 12 - area * cy ** 2
+  const Iw = ixSum / 12 - area * cy ** 2
   const Iv = iySum / 12 - area * cx ** 2
-  const Iuv = ixySum / 24 - area * cx * cy
-  // 非正截面防护：简单多边形理论上 Iu/Iv > 0；一旦算成 0/负数/NaN，
-  // 说明输入已经超出公式前提（自交漏检、极端坐标或浮点溢出）。显式失败，
-  // 不让刚度矩阵拿到负惯性矩。
+  const Ivw = ixySum / 24 - area * cx * cy
   if (!Number.isFinite(area) || !(area > 0)) {
     throw invalidGeometry(shape, `轮廓面积 ${describeValue(area)} 不是正的有限数`)
   }
-  if (!Number.isFinite(Iu) || !(Iu > 0) || !Number.isFinite(Iv) || !(Iv > 0)) {
+  if (!Number.isFinite(Iw) || !(Iw > 0) || !Number.isFinite(Iv) || !(Iv > 0)) {
     throw invalidGeometry(
       shape,
-      `截面惯性矩 Iu=${describeValue(Iu)}、Iv=${describeValue(Iv)} 必须为正的有限数（非正截面）`,
+      `截面惯性矩 Iv=${describeValue(Iv)}、Iw=${describeValue(Iw)} 必须为正的有限数（非正截面）`,
     )
   }
-  if (!Number.isFinite(Iuv)) {
-    throw invalidGeometry(shape, `截面惯性积 Iuv=${describeValue(Iuv)} 不是有限数`)
+  if (!Number.isFinite(Ivw)) {
+    throw invalidGeometry(shape, `截面惯性积 Ivw=${describeValue(Ivw)} 不是有限数`)
   }
   if (!Number.isFinite(perimeter) || !(perimeter > 0)) {
     throw invalidGeometry(shape, `轮廓周长 ${describeValue(perimeter)} 必须为正的有限数`)
@@ -1840,9 +1839,9 @@ function polygonGeometry(
   return {
     area,
     centroid: [cx, cy],
-    Iu,
     Iv,
-    Iuv,
+    Iw,
+    Ivw,
     perimeter,
     bounds: [minX, maxX, minY, maxY],
     maxDx,
@@ -1875,7 +1874,7 @@ const POLYGON_SHAPE: SectionShapeSpec = {
     const geometry = polygonGeometry(context?.outline)
     const thickness = optionalParam(shape, params, POLYGON_PARAMS, 't')
     const [minX, maxX, minY, maxY] = geometry.bounds
-    const polarMoment = geometry.Iu + geometry.Iv
+    const polarMoment = geometry.Iw + geometry.Iv
     const J =
       thickness !== undefined
         ? (4 * geometry.area ** 2 * thickness) / geometry.perimeter
@@ -1888,14 +1887,14 @@ const POLYGON_SHAPE: SectionShapeSpec = {
     const plastic = plasticModulusForPolygon(geometry.points, geometry.bounds)
     return {
       A: geometry.area,
-      Iu: geometry.Iu,
       Iv: geometry.Iv,
+      Iw: geometry.Iw,
       J,
-      Wu: geometry.Iu / geometry.maxDy,
       Wv: geometry.Iv / geometry.maxDx,
-      WplU: plastic.WplU,
+      Ww: geometry.Iw / geometry.maxDy,
       WplV: plastic.WplV,
-      principalAngle: principalAngleFrom(geometry.Iu, geometry.Iv, geometry.Iuv),
+      WplW: plastic.WplW,
+      principalAngle: principalAngleFrom(geometry.Iw, geometry.Iv, geometry.Ivw),
       ...(centroidOffset === undefined ? {} : { centroidOffset }),
     }
   },
@@ -1958,14 +1957,14 @@ interface CompositePartContribution {
   /** 模量比 `n = E_i / E_ref`。 */
   readonly n: number
   readonly A: number
-  readonly Iu: number
   readonly Iv: number
-  /** 分区形心相对参考点的坐标（米），`x` 沿 b、`y` 沿 h。 */
+  readonly Iw: number
+  /** 分区形心相对参考点的坐标（米），`x` 沿 b（宽 w）、`y` 沿 h（高 v）。 */
   readonly x: number
   readonly y: number
   readonly J: number
-  readonly Asu: number | undefined
   readonly Asv: number | undefined
+  readonly Asw: number | undefined
 }
 
 /** 闭口/实心的单材料形状：它们是"承担扭转"的锚点（`polygon` 另看壁厚 `t`）。 */
@@ -2131,8 +2130,8 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
         part.outline === undefined ? {} : { outline: part.outline },
       )
       assertPositivePartProperty(partLabel, 'A', computed.A)
-      assertPositivePartProperty(partLabel, 'Iu', computed.Iu)
       assertPositivePartProperty(partLabel, 'Iv', computed.Iv)
+      assertPositivePartProperty(partLabel, 'Iw', computed.Iw)
       assertPositivePartProperty(partLabel, 'J', computed.J)
 
       // 形心偏移：缺省 [0, 0]（形心即参考点）。它是**形心**位置，不是包围盒中心，
@@ -2165,13 +2164,13 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
         isTorsionAnchor,
         n: material.E / eRef,
         A: computed.A,
-        Iu: computed.Iu,
         Iv: computed.Iv,
+        Iw: computed.Iw,
         x: offset[0],
         y: offset[1],
         J: computed.J,
-        Asu: computed.Asu,
         Asv: computed.Asv,
+        Asw: computed.Asw,
       })
     }
 
@@ -2219,22 +2218,22 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
     const centroidX = firstMomentX / transformedArea
     const centroidY = firstMomentY / transformedArea
 
-    let Iu = 0
+    let Iw = 0
     let Iv = 0
     let J = 0
-    let Asu = 0
+    let Asw = 0
     let Asv = 0
     let hasAllShearAreas = true
     for (const contribution of contributions) {
-      // 平行轴定理：d 是分区形心到组合形心的距离，x 对应 b（Iv）、y 对应 h（Iu）。
+      // 平行轴定理：d 是分区形心到组合形心的距离，x 对应 b（Iv）、y 对应 h（Iw）。
       // 注意 A 是**几何面积**，折算由外面的 n 完成，不能把 n·A 再乘一次。
-      Iu += contribution.n * (contribution.Iu + contribution.A * (contribution.y - centroidY) ** 2)
+      Iw += contribution.n * (contribution.Iw + contribution.A * (contribution.y - centroidY) ** 2)
       Iv += contribution.n * (contribution.Iv + contribution.A * (contribution.x - centroidX) ** 2)
       J += contribution.n * contribution.J
-      if (contribution.Asu === undefined || contribution.Asv === undefined) {
+      if (contribution.Asw === undefined || contribution.Asv === undefined) {
         hasAllShearAreas = false
       } else {
-        Asu += contribution.n * contribution.Asu
+        Asw += contribution.n * contribution.Asw
         Asv += contribution.n * contribution.Asv
       }
     }
@@ -2246,10 +2245,10 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
     )
     return {
       A: transformedArea,
-      Iu,
       Iv,
+      Iw,
       J,
-      ...(hasAllShearAreas ? { Asu, Asv } : {}),
+      ...(hasAllShearAreas ? { Asv, Asw } : {}),
       // 本期假定组合截面双轴对称（见 JSDoc）：斜主轴不检测、不支持。
       principalAngle: 0,
       ...(centroidOffset === undefined ? {} : { centroidOffset }),
@@ -2261,8 +2260,8 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
           role: contribution.role,
           n: contribution.n,
           A: contribution.A,
-          Iu: contribution.Iu,
           Iv: contribution.Iv,
+          Iw: contribution.Iw,
         })),
       },
     }

@@ -197,8 +197,7 @@ export const LOAD_COMBINATION_KIND_OPTIONS = [
  * **整体**轴给 X/Y/Z（P339：派生层按构件局部轴完整投影，轴向分量折算成
  * 等效端节点力）。两条选项表分开，避免"选局部却看到 X"的假选项。
  *
- * P361：局部方向名统一为 u/v/w（全局仍是 X/Y/Z）。字段值 `x/y/z` 不变——
- * 它对应派生层的 `axis/width/height`，只换界面文案。
+ * ADR-0021：局部方向字段值与显示名统一为 `u/v/w`（`local-u/v/w`）；全局仍是 `X/Y/Z`（`global-X/Y/Z`）。
  */
 const SURFACE_GLOBAL_AXIS_OPTIONS = [
   { value: 'z', label: 'Z（竖向 / 法向）' },
@@ -206,13 +205,13 @@ const SURFACE_GLOBAL_AXIS_OPTIONS = [
   { value: 'x', label: 'X' },
 ]
 const SURFACE_LOCAL_AXIS_OPTIONS = [
-  { value: 'z', label: '局部 w（法向）' },
-  { value: 'y', label: '局部 v' },
-  { value: 'x', label: '局部 u' },
+  { value: 'w', label: '局部 w（法向）' },
+  { value: 'v', label: '局部 v' },
+  { value: 'u', label: '局部 u' },
 ]
 const LINE_AXIS_OPTIONS = [
-  { value: 'z', label: '局部 w（横向，竖弯）' },
-  { value: 'y', label: '局部 v（横向）' },
+  { value: 'v', label: '局部 v（高向，竖弯）' },
+  { value: 'w', label: '局部 w（宽向，侧弯）' },
 ]
 const LINE_GLOBAL_AXIS_OPTIONS = [
   { value: 'z', label: '整体 Z（竖向）' },
@@ -484,9 +483,14 @@ export function defaultCoordinateFor(type) {
  */
 export function directionOf(coordinate, axis) {
   if (coordinate === 'gravity') return 'gravity'
-  if (axis !== 'x' && axis !== 'y' && axis !== 'z') return undefined
-  if (coordinate === 'local') return `local-${axis}`
-  if (coordinate === 'global') return `global-${axis.toUpperCase()}`
+  if (coordinate === 'local') {
+    if (axis !== 'u' && axis !== 'v' && axis !== 'w') return undefined
+    return `local-${axis}`
+  }
+  if (coordinate === 'global') {
+    if (axis !== 'x' && axis !== 'y' && axis !== 'z') return undefined
+    return `global-${axis.toUpperCase()}`
+  }
   return undefined
 }
 
@@ -650,11 +654,13 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
   if (load.kind === 'line' || load.kind === 'surface') {
     const direction = typeof load.direction === 'string' ? load.direction : ''
     const isLocal = direction.startsWith('local-')
-    const axis = direction === 'local-x' || direction === 'global-X'
-      ? 'x'
-      : direction === 'local-y' || direction === 'global-Y'
-        ? 'y'
-        : 'z'
+    const axis = isLocal
+      ? (direction === 'local-u' ? 'u' : direction === 'local-v' ? 'v' : 'w')
+      : direction === 'global-X'
+        ? 'x'
+        : direction === 'global-Y'
+          ? 'y'
+          : 'z'
     return blankLoadDraft({
       patternId,
       loadIndex,
@@ -1047,12 +1053,12 @@ export function loadDraftErrors(draft, document, options = {}) {
 
   if (draft.type === 'line') {
     // P339：整体 X/Y/Z 已接通（派生层投影到局部轴；轴向分量折算等效端力）。
-    // 仍然拒绝**局部 u**：femrs frame3d 只声明 qy/qz，局部 u 是轴向均布，
+    // 仍然拒绝**局部 u**：femrs frame3d 只声明 qv/qw，局部 u 是轴向均布，
     // 内核没有分布荷载入口。
-    if (draft.coordinate === 'local' && draft.axis === 'x') {
+    if (draft.coordinate === 'local' && draft.axis === 'u') {
       errors.push({
         field: 'load.direction',
-        message: '框架荷载暂不提供局部 u（轴向均布）：当前内核只声明了横向 qy/qz（局部 v / w）。请改用局部 v / 局部 w。',
+        message: '框架荷载暂不提供局部 u（轴向均布）：当前内核只声明了横向 qv/qw（局部 v / w）。请改用局部 v / 局部 w。',
       })
     }
     // j 端集度：留空 = 均布（= q1）；给了必须是有限数，且两端不能同时为 0

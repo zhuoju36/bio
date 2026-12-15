@@ -5,7 +5,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION_COORDINATE,
   documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -42,7 +42,7 @@ const C30: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concre
 /** v6 坐标形状夹具（只作为构造输入；产品路径不会产生它）。 */
 function baseDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '门式刚架',
     units: 'SI',
@@ -121,7 +121,7 @@ function newPattern(name = '恒载样式'): Omit<LoadPatternV7, 'id'> {
   return {
     name,
     kind: 'dead',
-    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+    loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }],
   }
 }
 
@@ -254,7 +254,7 @@ test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id 
   })
   const snapshot = store.documentV8()
 
-  assert.equal(snapshot.formatVersion, FORMAT_VERSION_V8)
+  assert.equal(snapshot.formatVersion, FORMAT_VERSION)
   assert.equal(snapshot.units, 'SI')
   assert.equal(snapshot.conventions, CONVENTIONS)
   assert.equal(snapshot.guid.length, 22, '新建文档会生成一个 IFC GlobalId')
@@ -555,7 +555,7 @@ test('打开：非对象根 / 缺字段给出可操作错误，不是原生 Type
   }
   assert.throws(() => StructModelStore.from({}), /format-version-unsupported/)
   assert.throws(
-    () => StructModelStore.from({ formatVersion: FORMAT_VERSION_V8, units: 'SI' }),
+    () => StructModelStore.from({ formatVersion: FORMAT_VERSION, units: 'SI' }),
     /members 不是数组|文档字段 (members|frameSections) 必须是数组/,
   )
 })
@@ -721,7 +721,7 @@ test('荷载样式：整体替换可撤销，改的是同一批荷载的共享�
 
   store.updatePattern(id, {
     ...newPattern('恒载样式（改）'),
-    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: q * 2 }],
+    loads: [{ kind: 'line', member: 3, direction: 'local-v', q: q * 2 }],
   })
   assert.equal(store.patternsV8().find((pattern) => pattern.id === id)?.name, '恒载样式（改）')
   assert.equal((store.patternsV8().find((pattern) => pattern.id === id)?.loads[0] as { q: number }).q, q * 2)
@@ -959,14 +959,14 @@ test('往返：改样式后重新派生，工况展开出的 IR 荷载随之变�
   const store = createStore()
   const patternId = store.addPattern(newPattern())
   store.addCase(newCase('恒载', ['恒载样式']))
-  const before = store.derive().model.cases?.[0]?.elementLoads?.[0]?.components?.[2]
+  const before = store.derive().model.cases?.[0]?.elementLoads?.[0]?.components?.[1]
   assert.equal(before, -30_000)
 
   store.updatePattern(patternId, {
     ...newPattern(),
-    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -60_000 }],
+    loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -60_000 }],
   })
-  const after = store.derive().model.cases?.[0]?.elementLoads?.[0]?.components?.[2]
+  const after = store.derive().model.cases?.[0]?.elementLoads?.[0]?.components?.[1]
   assert.equal(after, -60_000, '改样式必须改变引用它的工况派生结果')
 })
 
@@ -1425,7 +1425,7 @@ test('open：editable 允许打开含 error 的文档，issues 与 analysisBlock
   assert.equal(result.analysisBlocked, true)
   assert.deepEqual(errorCodes(result.issues), ['member-section-missing'], 'issues 必须带上打开时的 error')
   assert.equal(result.store.documentV8().guid, source.guid, '打开保留文档身份')
-  assert.equal(result.store.documentV8().formatVersion, FORMAT_VERSION_V8, '打开后统一为 v7')
+  assert.equal(result.store.documentV8().formatVersion, FORMAT_VERSION, '打开后统一为 v9')
   assert.equal(result.store.membersV8().length, 1, '仓库确实打开了，构件可读')
 })
 

@@ -5,7 +5,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   documentV8FromCoordinates,
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   analysisOptionsOf,
   hashAnalysisModel,
 } from '@building-in-one/bio-struct-analysis'
@@ -33,7 +33,7 @@ import type { TestDocument } from './test-support.ts'
 
 function baseDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '反应谱库夹具',
     units: 'SI',

@@ -57,8 +57,8 @@
  *
  * ## 荷载：按导入器的方向定义反解
  *
- * 导入器把 SAP 的局部 2/3 轴按 beta 旋转后投影到本仓库的几何 `local-y/z`
- * （ADR-0053 D4）。导出的线荷载因此是"反解"：一条文档线荷载可能拆成两条
+ * 导入器把 SAP 的局部 2/3 轴按 beta 旋转后投影到本仓库的几何 `local-v/w`
+ * （ADR-0021 SAP2000 统一局部轴）。导出的线荷载因此是"反解"：一条文档线荷载可能拆成两条
  * `Dir=2` / `Dir=3` 的 SAP 行，重导入后按方向合并得到同一合力。
  *
  * **`gravity` 不再伪装成 `global-Z`**：文档层 `direction: 'gravity'` 直接写
@@ -463,7 +463,7 @@ function usableProperties(properties: SectionProperties | undefined): properties
   return (
     positive(properties.A) &&
     positive(properties.J) &&
-    positive(properties.Iu) &&
+    positive(properties.Iw) &&
     positive(properties.Iv)
   )
 }
@@ -471,9 +471,9 @@ function usableProperties(properties: SectionProperties | undefined): properties
 /**
  * 框架截面 → SD 行需要的特性（换算截面，与派生同一套公式）。
  *
- * `frameSectionDerived` 的 Iy / Iz 与 v6 `SectionProperties` 的 Iu / Iv 同轴：
- * `Iu = ∫z²dA = Iy`（强轴）、`Iv = ∫y²dA = Iz`。算不出（材料悬空 / 几何坏）
- * 返回 `undefined`，由调用方跳过并 warning。
+ * `frameSectionDerived` 的 Iw / Iv 与 SAP `I33 / I22` 同轴（ADR-0021）：
+ * `Iw = ∫v²dA`（绕第 3 轴 w，强轴）、`Iv = ∫w²dA`（绕第 2 轴 v，弱轴）。
+ * 算不出（材料悬空 / 几何坏）返回 `undefined`，由调用方跳过并 warning。
  */
 function sdPropertiesOf(
   section: FrameSection,
@@ -484,10 +484,10 @@ function sdPropertiesOf(
     return {
       A: derived.A,
       J: derived.J,
-      Iu: derived.Iy,
-      Iv: derived.Iz,
-      ...(positive(derived.Asz) ? { Asu: derived.Asz } : {}),
-      ...(positive(derived.Asy) ? { Asv: derived.Asy } : {}),
+      Iw: derived.Iw,
+      Iv: derived.Iv,
+      ...(positive(derived.Asv) ? { Asv: derived.Asv } : {}),
+      ...(positive(derived.Asw) ? { Asw: derived.Asw } : {}),
     }
   } catch {
     return undefined
@@ -1049,18 +1049,18 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
 
   /* ── 释放 / beta ── */
   const RELEASE_KEYS: readonly (readonly [string, ReleaseDof])[] = [
-    ['PI', 'ux'],
-    ['V2I', 'uy'],
-    ['V3I', 'uz'],
-    ['TI', 'rx'],
-    ['M2I', 'ry'],
-    ['M3I', 'rz'],
-    ['PJ', 'ux'],
-    ['V2J', 'uy'],
-    ['V3J', 'uz'],
-    ['TJ', 'rx'],
-    ['M2J', 'ry'],
-    ['M3J', 'rz'],
+    ['PI', 'du'],
+    ['V2I', 'dv'],
+    ['V3I', 'dw'],
+    ['TI', 'ru'],
+    ['M2I', 'rv'],
+    ['M3I', 'rw'],
+    ['PJ', 'du'],
+    ['V2J', 'dv'],
+    ['V3J', 'dw'],
+    ['TJ', 'ru'],
+    ['M2J', 'rv'],
+    ['M3J', 'rw'],
   ]
   const releaseRows: string[] = []
   const localAxesRows: string[] = []
@@ -1070,7 +1070,7 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
     const j = Array.isArray(releases?.j) ? releases.j : []
     if (i.length > 0 || j.length > 0) {
       const mechanism = i.some(
-        (dof) => (dof === 'ux' || dof === 'uy' || dof === 'uz' || dof === 'rx') && j.includes(dof),
+        (dof) => (dof === 'du' || dof === 'dv' || dof === 'dw' || dof === 'ru') && j.includes(dof),
       )
       if (mechanism) {
         collector.skip(
@@ -1267,19 +1267,18 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           loadRows += 1
           continue
         }
-        if (load.direction !== 'local-y' && load.direction !== 'local-z') {
+        if (load.direction !== 'local-v' && load.direction !== 'local-w') {
           collector.skip(
             'line-load-direction-not-exported',
-            '线荷载只支持局部 y / z 与 gravity；全局方向与局部 x（轴向）本期不导出（不静默丢分量）。' +
+            '线荷载只支持局部 v / w 与 gravity；全局方向与局部 u（轴向）本期不导出（不静默丢分量）。' +
               '可改用等效节点力，或把方向写成 gravity（世界重力方向）。',
             `${memberRef(load.member)}/${load.direction}`,
           )
           continue
         }
         const beta = finite(frame.member.beta) ? frame.member.beta : 0
-        let axes
         try {
-          axes = frameAxes(frame.point1, frame.point2)
+          frameAxes(frame.point1, frame.point2)
         } catch {
           collector.skip(
             'line-load-not-exported',
@@ -1288,19 +1287,17 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           )
           continue
         }
-        // 与导入器 `sapDefaultBasis` 同一判据：杆轴水平分量是否足够大。
-        const vertical = Math.hypot(axes.e1[0], axes.e1[1]) <= 1e-9
+        // ADR-0021：BiO 默认 (u, v, w) 与 SAP (1, 2, 3) 重合；仅需把几何局部荷载绕 +u 反旋 beta。
         const cos = Math.cos(beta)
         const sin = Math.sin(beta)
-        const qy = load.direction === 'local-y' ? q : 0
-        const qz = load.direction === 'local-z' ? q : 0
-        const qy2 = load.direction === 'local-y' ? q2 : 0
-        const qz2 = load.direction === 'local-z' ? q2 : 0
-        // 反解导入器对 Dir=Local 2/3 的 beta 旋转（见文件头"荷载"一节）。
-        const d2Start = vertical ? qy * cos + qz * sin : -qy * sin + qz * cos
-        const d2End = vertical ? qy2 * cos + qz2 * sin : -qy2 * sin + qz2 * cos
-        const d3Start = vertical ? -qy * sin + qz * cos : -qy * cos - qz * sin
-        const d3End = vertical ? -qy2 * sin + qz2 * cos : -qy2 * cos - qz2 * sin
+        const qv = load.direction === 'local-v' ? q : 0
+        const qw = load.direction === 'local-w' ? q : 0
+        const qv2 = load.direction === 'local-v' ? q2 : 0
+        const qw2 = load.direction === 'local-w' ? q2 : 0
+        const d2Start = qv * cos + qw * sin
+        const d2End = qv2 * cos + qw2 * sin
+        const d3Start = -qv * sin + qw * cos
+        const d3End = -qv2 * sin + qw2 * cos
         const magnitude = Math.max(
           Math.abs(d2Start),
           Math.abs(d2End),
@@ -1382,7 +1379,7 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           loadRows += 1
           continue
         }
-        if (load.direction === 'local-z') {
+        if (load.direction === 'local-w') {
           areaLoadRows.push(
             row([
               ['Area', String(surface.id)],
@@ -1397,7 +1394,7 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
         }
         collector.skip(
           'area-load-direction-not-exported',
-          '面均布荷载只支持 gravity（Dir=Gravity）、global-Z（也写 Gravity，符号反解）与 local-z（Local 3）；其它方向本期不导出。',
+          '面均布荷载只支持 gravity（Dir=Gravity）、global-Z（也写 Gravity，符号反解）与 local-w（Local 3）；其它方向本期不导出。',
           `${memberRef(load.member)}/${load.direction}`,
         )
         continue
@@ -1735,15 +1732,15 @@ function frameSectionRow(
     pairs.push(
       ['Area', scaledText(properties.A, scale.areaToM2)],
       ['TorsConst', scaledText(properties.J, scale.inertiaToM4)],
-      // SAP 3 轴 ↔ 本仓库 u 轴；2 轴 ↔ v 轴（ADR-0053 D4）。
-      ['I33', scaledText(properties.Iu, scale.inertiaToM4)],
+      // SAP 3 轴 ↔ 本仓库 w 轴；2 轴 ↔ v 轴（ADR-0021）。
+      ['I33', scaledText(properties.Iw, scale.inertiaToM4)],
       ['I22', scaledText(properties.Iv, scale.inertiaToM4)],
       ['I23', '0'],
       ...(positive(properties.Asv) ? [['AS2', scaledText(properties.Asv, scale.areaToM2)] as const] : []),
-      ...(positive(properties.Asu) ? [['AS3', scaledText(properties.Asu, scale.areaToM2)] as const] : []),
-      ...(positive(properties.Wu) ? [['S33', scaledText(properties.Wu, scale.sectionModulusToM3)] as const] : []),
+      ...(positive(properties.Asw) ? [['AS3', scaledText(properties.Asw, scale.areaToM2)] as const] : []),
+      ...(positive(properties.Ww) ? [['S33', scaledText(properties.Ww, scale.sectionModulusToM3)] as const] : []),
       ...(positive(properties.Wv) ? [['S22', scaledText(properties.Wv, scale.sectionModulusToM3)] as const] : []),
-      ...(positive(properties.WplU) ? [['Z33', scaledText(properties.WplU, scale.sectionModulusToM3)] as const] : []),
+      ...(positive(properties.WplW) ? [['Z33', scaledText(properties.WplW, scale.sectionModulusToM3)] as const] : []),
       ...(positive(properties.WplV) ? [['Z22', scaledText(properties.WplV, scale.sectionModulusToM3)] as const] : []),
     )
   }

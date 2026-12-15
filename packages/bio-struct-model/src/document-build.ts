@@ -16,7 +16,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   documentV8FromCoordinates,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
@@ -140,7 +140,7 @@ function maxEntityId(model: StructModel): number {
  */
 function normalizeDocument(model: StructModel): DocumentV8CoordinateSource {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: model.guid ?? newGuid(),
     name: model.name,
     units: 'SI',

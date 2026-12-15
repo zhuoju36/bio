@@ -470,7 +470,7 @@ test('启用规则：放大仅变形视图；着色变形 + 振型；其它视�
   assert.equal(contour.enabled(), true, '振型与变形共用同一套着色')
   assert.equal(contour.disabledReason(), null)
 
-  for (const view of ['stress', 'momentZ', 'none']) {
+  for (const view of ['stress', 'momentW', 'none']) {
     store.resultView = view
     assert.equal(scale.enabled(), false, `${view} 视图不应启用放大`)
     assert.equal(contour.enabled(), false, `${view} 视图不应启用着色`)

@@ -14,7 +14,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION, FORMAT_VERSION_V8 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION, FORMAT_VERSION_COORDINATE } from './document.ts'
 import type {
   DocumentMember,
   DocumentRegistries,
@@ -122,7 +122,7 @@ function docWith(
   materials: readonly MaterialDef[] = [steamMaterial()],
 ): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: 'J2 文档',
     units: 'SI',
@@ -329,7 +329,7 @@ test('旧文档（省略 nonlinearity）：几何非线性行为与错误码不�
 
 test('v8 原生：validateForAnalysis 不经 toV6View 直接按 solidSections / joints 校验 J2 fy 与 tet4', () => {
   const v8Doc = (vertices: readonly (readonly [number, number, number])[], fy?: number): ProjectDocumentV8 => ({
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: GUID,
     name: 'v8-j2',
     units: 'SI',

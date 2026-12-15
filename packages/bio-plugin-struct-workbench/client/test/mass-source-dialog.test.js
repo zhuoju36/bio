@@ -43,7 +43,7 @@ function context(overrides = {}) {
         id: 3,
         name: '局部线荷载',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-y', q: -1000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -1000 }],
       },
       {
         id: 4,
@@ -55,7 +55,7 @@ function context(overrides = {}) {
         id: 5,
         name: '局部面荷载',
         kind: 'dead',
-        loads: [{ kind: 'surface', member: 2, direction: 'local-z', q: -1000 }],
+        loads: [{ kind: 'surface', member: 2, direction: 'local-w', q: -1000 }],
       },
     ],
     members: [

@@ -247,7 +247,7 @@ test('派生质量源：线荷载 factor 乘到合力上，本地/水平方向�
     { node: 2, values: [share, share, share, 0, 0, 0] },
   ])
 
-  for (const direction of ['local-y', 'global-X'] as const) {
+  for (const direction of ['local-v', 'global-X'] as const) {
     assert.throws(
       () =>
         deriveOf({
@@ -316,7 +316,7 @@ test('派生质量源：面荷载方向不是 global-Z → 显式拒绝（点名
               id: 20,
               name: '墙面风压',
               kind: 'wind',
-              loads: [{ kind: 'surface', member: 4, direction: 'local-z', q: -500 }],
+              loads: [{ kind: 'surface', member: 4, direction: 'local-w', q: -500 }],
             },
           ],
           massSources: [{ id: 10, name: '源', loadPatterns: [{ pattern: '墙面风压' }] }],
@@ -332,7 +332,7 @@ test('派生质量源：面荷载方向不是 global-Z → 显式拒绝（点名
     (error: unknown) =>
       /mass-source-pattern-direction-unsupported/.test(String(error)) &&
       /墙面风压/.test(String(error)) &&
-      /local-z/.test(String(error)),
+      /local-w/.test(String(error)),
   )
 })
 
@@ -347,7 +347,7 @@ test('派生质量源：混合合法/非法荷载 → 派生失败并点名非�
             kind: 'dead',
             loads: [
               { kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } },
-              { kind: 'line', member: 1, direction: 'local-y', q: -10000 },
+              { kind: 'line', member: 1, direction: 'local-v', q: -10000 },
             ],
           },
         ],

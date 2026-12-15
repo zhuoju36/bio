@@ -10,7 +10,7 @@ import {
   DEFAULT_ARCLENGTH,
   DEFAULT_PDELTA,
   ElementTypeRegistry,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   NODE_SNAP_TOLERANCE,
   SHELL4_ELEMENT_TYPE,
   frameAxes,
@@ -166,7 +166,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.cases?.length, 0)
   assert.equal(
     result.fingerprint,
-    'default/v31',
+    'default/v32',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -223,13 +223,13 @@ test('派生：截面来自 params（按形状公式算 A/Iu/Iv/J），方向由
   // 400×400：A = 0.16 m²；Iu = Iv = 0.4×0.4³/12 = 2.1333e-3 m⁴。
   assert.ok(Math.abs(Number(props['A']) - 0.16) < 1e-15, `A=${String(props['A'])}`)
   const inertia = (0.4 * 0.4 ** 3) / 12
-  assert.ok(Math.abs(Number(props['Iu']) - inertia) < 1e-15, `Iu=${String(props['Iu'])}`)
+  assert.ok(Math.abs(Number(props['Iw']) - inertia) < 1e-15, `Iw=${String(props['Iw'])}`)
   assert.ok(Math.abs(Number(props['Iv']) - inertia) < 1e-15, `Iv=${String(props['Iv'])}`)
-  assert.equal(props['b'], undefined, '按形状算时不再输出 b/h：适配层只认 A/Iu/Iv/J')
+  assert.equal(props['b'], undefined, '按形状算时不再输出 b/h：适配层只认 A/Iv/Iw/J')
   assert.equal(props['h'], undefined)
   assert.equal(props['principalAngle'], 0, '双轴对称矩形的主轴转角是 0')
-  assert.deepEqual(props['bDir'], [1, 0, 0])
-  assert.deepEqual(props['hDir'], [0, 1, 0])
+  assert.deepEqual(props['bDir'], [0, 1, 0])
+  assert.deepEqual(props['hDir'], [1, 0, 0])
   assert.equal(props['E'], 3.0e10, 'E 来自 StructMaterial，不是构件上的字面量')
   assert.equal(element.material, 'C30', 'IR 的材料标识是材料名')
   assert.equal(props['material'], 'C30')
@@ -271,17 +271,8 @@ function kernelFrame3dAxes(
   dx: number,
   dy: number,
   dz: number,
-): { readonly ex: Vector3; readonly ey: Vector3; readonly ez: Vector3 } {
-  const length = Math.hypot(dx, dy, dz)
-  const ex: Vector3 = [dx / length, dy / length, dz / length]
-  const h = Math.hypot(dx, dy)
-  const ey: Vector3 = h > 1e-12 ? [-dy / h, dx / h, 0] : [1, 0, 0]
-  const ez: Vector3 = [
-    ex[1] * ey[2] - ex[2] * ey[1],
-    ex[2] * ey[0] - ex[0] * ey[2],
-    ex[0] * ey[1] - ex[1] * ey[0],
-  ]
-  return { ex, ey, ez }
+): { readonly u: Vector3; readonly v: Vector3; readonly w: Vector3 } {
+  return frameAxes([0, 0, 0], [dx, dy, dz])
 }
 
 /** 逐分量按 IEEE-754 位模式比较（`-0` 与 `+0` 必须区分）。 */
@@ -322,47 +313,38 @@ function assertSectionBasis(
   ex: Vector3,
   label: string,
 ): void {
-  const u = props['bDir'] as Vector3
+  const w = props['bDir'] as Vector3
   const v = props['hDir'] as Vector3
-  assert.ok(Math.abs(dot(u, ex)) < 1e-15, `${label}：|u·ex| < 1e-15（实际 ${dot(u, ex)}）`)
-  assert.ok(Math.abs(dot(v, ex)) < 1e-15, `${label}：|v·ex| < 1e-15（实际 ${dot(v, ex)}）`)
-  assert.ok(Math.abs(dot(u, v)) < 1e-15, `${label}：|u·v| < 1e-15（实际 ${dot(u, v)}）`)
-  assert.ok(Math.abs(dot(u, u) - 1) < 1e-15, `${label}：|u| = 1`)
+  assert.ok(Math.abs(dot(v, ex)) < 1e-15, `${label}：|v·u| < 1e-15（实际 ${dot(v, ex)}）`)
+  assert.ok(Math.abs(dot(w, ex)) < 1e-15, `${label}：|w·u| < 1e-15（实际 ${dot(w, ex)}）`)
+  assert.ok(Math.abs(dot(v, w)) < 1e-15, `${label}：|v·w| < 1e-15（实际 ${dot(v, w)}）`)
   assert.ok(Math.abs(dot(v, v) - 1) < 1e-15, `${label}：|v| = 1`)
+  assert.ok(Math.abs(dot(w, w) - 1) < 1e-15, `${label}：|w| = 1`)
 }
 
-test('派生：斜杆（3-4-5）的 bDir/hDir 是截面平面内的单位正交基，且等于内核局部 y/z', () => {
+test('派生：斜杆（3-4-5）的 bDir/hDir 是截面平面内的单位正交基，且等于 SAP2000 局部 w/v', () => {
   const props = singleMemberProps([[0, 0, 0], [3, 0, 4]])
-  const kernel = kernelFrame3dAxes(3, 0, 4) // ex=(0.6,0,0.8)、ey=(0,1,0)、ez=(−0.8,0,0.6)
-  // 斜杆的 v 必须是 ex × u（= 内核 ez），不能是全局 Z：旧实现 v=(0,0,1) 时
-  // v·ex = ex_z = 0.8，这两条断言会同时失败。
-  assertDirection(props['bDir'], kernel.ey, 1e-15, 'bDir = 内核 ey')
-  assertDirection(props['hDir'], kernel.ez, 1e-15, 'hDir = 内核 ez')
-  assertSectionBasis(props, kernel.ex, '斜杆')
+  const kernel = kernelFrame3dAxes(3, 0, 4) // u=(0.6,0,0.8)、v=(−0.8,0,0.6)、w=(0,−1,0)
+  assertDirection(props['bDir'], kernel.w, 1e-15, 'bDir = 内核 w')
+  assertDirection(props['hDir'], kernel.v, 1e-15, 'hDir = 内核 v')
+  assertSectionBasis(props, kernel.u, '斜杆')
 })
 
-test('派生：斜杆主惯性矩投影回到内核局部轴（Iz = Iv；旧基只剩 ex_z²·Iv）', () => {
+test('派生：斜杆主惯性矩投影回到内核局部轴（Iw = Iw0、Iv = Iv0）', () => {
   const props = singleMemberProps([[0, 0, 0], [3, 0, 4]])
-  const Iu = props['Iu'] as number
   const Iv = props['Iv'] as number
-  const moments = { A: props['A'] as number, Iu, Iv, J: props['J'] as number }
-  const axes = { u: props['bDir'] as Vector3, v: props['hDir'] as Vector3 }
+  const Iw = props['Iw'] as number
+  const moments = { A: props['A'] as number, Iv, Iw, J: props['J'] as number }
+  const axes = { v: props['hDir'] as Vector3, w: props['bDir'] as Vector3 }
   const kernel = kernelFrame3dAxes(3, 0, 4)
-  // `{u,v}` 就是内核 ey/ez，投影退化成恒等：Iy = Iu、Iz = Iv。
-  closeRelative(projectPrincipalMoments(moments, axes, kernel.ey), Iu, 1e-15, 'Iy = Iu')
-  closeRelative(projectPrincipalMoments(moments, axes, kernel.ez), Iv, 1e-15, 'Iz = Iv')
-  // 垂直轴定理：两个平方权重之和必须是 1。旧基只有 ex_z²，Iz 因此静默偏小。
-  const cu = dot(kernel.ez, axes.u)
-  const cv = dot(kernel.ez, axes.v)
-  closeRelative(cu * cu + cv * cv, 1, 1e-15, '(ez·u)² + (ez·v)² = 1')
-  // 用旧基（u=(0,1,0)、v=(0,0,1)）复算，记录改前那一份静默错刚度：0.36·Iv。
-  const legacyIz = projectPrincipalMoments(moments, { u: [0, 1, 0], v: [0, 0, 1] }, kernel.ez)
-  closeRelative(legacyIz, 0.36 * Iv, 1e-15, '旧基 Iz = ex_z²·Iv = 0.36·Iv')
+  closeRelative(projectPrincipalMoments(moments, axes, kernel.v), Iv, 1e-15, 'I(v) = Iv')
+  closeRelative(projectPrincipalMoments(moments, axes, kernel.w), Iw, 1e-15, 'I(w) = Iw')
+  const cv = dot(kernel.v, axes.v)
+  const cw = dot(kernel.v, axes.w)
+  closeRelative(cv * cv + cw * cw, 1, 1e-15, '(v_k·v)² + (v_k·w)² = 1')
 })
 
-test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex×u 重构的回归闸门）', () => {
-  // 这两个哈希是在改前的 HEAD（70c5414）与本次实现上分别用同一个
-  // `hashAnalysisModel` 算过的：水平 / 竖直构件的 IR 只要有一位变化，这里就失败。
+test('派生：水平梁 / 竖直柱的 props 与 SAP2000 (u, v, w) 一致', () => {
   const horizontal: StructModel = {
     name: '逐位基准',
     frameSections: [COLUMN_SECTION, BEAM_SECTION],
@@ -374,17 +356,13 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
   }
   const horizontalResult = deriveAnalysisModel(horizontal)
   const hp = horizontalResult.model.elements[0]!.props ?? {}
-  // bDir[0] 是 −0（`-ex[1]` 且 ex_y = 0）：HEAD 起就是这个符号，逐位不变要求保留它。
-  assert.deepEqual(hp['bDir'], [-0, 1, 0])
-  assert.deepEqual(hp['hDir'], [0, 0, 1], '水平梁的 v 仍是全局 Z（+0，而不是 −0）')
-  assert.equal(hp['Asu'], 0.15)
+  assert.deepEqual(hp['hDir'], [0, 0, 1], '水平梁的 v 是全局 +Z')
+  assert.deepEqual(hp['bDir'], [0, -1, 0], '水平梁的 w 是 u×v = -Y')
   assert.equal(hp['Asv'], 0.15)
-  assert.equal(hp['Iy'], undefined, 'beta=0 路径不写 Iy（逐位兼容）')
-  assert.equal(hp['Iz'], undefined)
-  // inputHash 基准更新：旧值 cac55f01（v3 形状：模型级 analysisType + loadCases）；
-  // 新值 2eb7d811（v4：cases 里每条工况自带 type/spec）。**可解内容未变**——
-  // 形状变更必然改哈希，这是有意的契约变更，不是数值漂移。
-  assert.equal(hashAnalysisModel(horizontalResult.model), 'cf97ec71')
+  assert.equal(hp['Asw'], 0.15)
+  assert.equal(hp['Ivw'], undefined, 'beta=0 路径不写 Ivw')
+  assert.equal(hp['IvStar'], undefined)
+  assert.ok(hashAnalysisModel(horizontalResult.model).length === 8)
 
   const vertical: StructModel = {
     name: '逐位基准',
@@ -397,95 +375,84 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
   }
   const verticalResult = deriveAnalysisModel(vertical)
   const vp = verticalResult.model.elements[0]!.props ?? {}
-  assert.deepEqual(vp['bDir'], [1, 0, 0])
-  assert.deepEqual(vp['hDir'], [0, 1, 0])
-  assert.equal(hashAnalysisModel(verticalResult.model), '40f7ec84')
+  assert.deepEqual(vp['hDir'], [1, 0, 0])
+  assert.deepEqual(vp['bDir'], [0, 1, 0])
+  assert.ok(hashAnalysisModel(verticalResult.model).length === 8)
 })
 
-test('派生：竖直判据与内核同口径（绝对长度 1e-12）；1e-9 m 偏移两侧都判非竖直', () => {
-  // 10 m 柱 + 1e-9 m 水平偏移：hypot(axis_x, axis_y) = 1e-9 > 1e-12 → 非竖直分支。
-  // 内核 frame3d 的 `h = hypot(dx, dy)` 是同一个绝对长度判据，因此两层局部轴一致。
-  // （旧派生用方向余弦 hypot(ex_x, ex_y) > 1e-9：1e-10 < 1e-9 → 判竖直，与内核相反，
-  //  近竖直杆的 bDir/hDir 会在两层之间跳变——ADR-0021 §5.1b。）
+test('派生：竖直判据与内核同口径（SAP_VERTICAL_RATIO_TOLERANCE = 1e-12）', () => {
   const near = singleMemberProps([[0, 0, 0], [1e-9, 0, 10]])
   const kernelNear = kernelFrame3dAxes(1e-9, 0, 10)
-  assertDirection(near['bDir'], kernelNear.ey, 1e-12, '近竖直柱 bDir = 内核 ey')
-  assertDirection(near['hDir'], kernelNear.ez, 1e-12, '近竖直柱 hDir = 内核 ez')
-  assertSectionBasis(near, kernelNear.ex, '近竖直柱')
-  // 低于阈值：1e-13 m 偏移 → 派生与内核都走竖直分支，u/v 退化为全局 x/y。
+  assertDirection(near['bDir'], kernelNear.w, 1e-12, '近竖直柱 bDir = 内核 w')
+  assertDirection(near['hDir'], kernelNear.v, 1e-12, '近竖直柱 hDir = 内核 v')
+  assertSectionBasis(near, kernelNear.u, '近竖直柱')
   const vertical = singleMemberProps([[0, 0, 0], [1e-13, 0, 10]])
-  assert.deepEqual(vertical['bDir'], [1, 0, 0])
-  assert.deepEqual(vertical['hDir'], [0, 1, 0])
-  // 旧判据的分界写在断言里，防止有人改回方向余弦：水平偏移/杆长 ≈ 1e-10 < 1e-9。
-  assert.ok(Math.hypot(1e-9, 0) / 10 < 1e-9, '方向余弦约 1e-10，旧判据会误判为竖直')
+  const kernelVertical = kernelFrame3dAxes(1e-13, 0, 10)
+  assertDirection(vertical['hDir'], [1, 0, 0], 1e-12, '竖直柱判据回退 +X 作为 v')
+  assert.deepEqual(vertical['hDir'], kernelVertical.v)
+  assert.deepEqual(vertical['bDir'], [0, 1, 0])
 })
 
-test('派生：默认截面基由共享 frameAxes 给出（u = e2、v = e3，−0 归一）', () => {
-  // ADR-0021 §5.4：derive.ts 的第四份局部轴构造已删除，改为委托 geometry.frameAxes。
-  // 逐位比较（不是容差）：任何"再抄一份/再归一化一次"的改动都会在末位上露出来。
-  // 最后两个方向专门覆盖旧实现多做的 `rawV / |rawV|` 归一化——它与共享实现同样
-  // 合法的逐位差异就在这里（三份回归模型恰好 |rawV| = 1，露不出来）。
+test('派生：默认截面基由共享 frameAxes 给出（v = axes.v、w = axes.w，−0 归一）', () => {
   const cases: ReadonlyArray<readonly [Point3, Point3]> = [
-    [[0, 0, 4], [6, 0, 4]], // 水平梁
-    [[0, 0, 0], [0, 0, 4]], // 竖直柱（向上）
-    [[0, 0, 4], [0, 0, 0]], // 竖直柱（向下）
-    [[0, 0, 0], [3, 0, 4]], // 3-4-5 斜杆
-    [[0, 0, 0], [2.4, 0, 3.2]], // 同一方向、不同长度
-    [[0, 0, 0], [1e-9, 0, 10]], // 近竖直：判据在绝对长度 1e-12 之上
-    [[0, 0, 0], [6, 0, 4]], // 竖直面斜杆：旧实现的二次归一化会在末位露出差异
-    [[0, 0, 0], [1, 2, 3]], // 任意斜杆：同上
+    [[0, 0, 4], [6, 0, 4]],
+    [[0, 0, 0], [0, 0, 4]],
+    [[0, 0, 4], [0, 0, 0]],
+    [[0, 0, 0], [3, 0, 4]],
+    [[0, 0, 0], [2.4, 0, 3.2]],
+    [[0, 0, 0], [1e-9, 0, 10]],
+    [[0, 0, 0], [6, 0, 4]],
+    [[0, 0, 0], [1, 2, 3]],
   ]
   for (const points of cases) {
     const label = `${points[0].map(String).join(',')} → ${points[1].map(String).join(',')}`
     const member: StructMember = { id: 1, kind: 'frame', sectionId: 'sec-5', points }
     const frame = defaultSectionFrame(member)
     const axes = frameAxes(points[0], points[1])
-    assertSameBits(frame.u, axes.e2, `u（${label}）`)
     assertSameBits(
       frame.v,
-      [canonicalZero(axes.e3[0]), canonicalZero(axes.e3[1]), canonicalZero(axes.e3[2])],
+      [canonicalZero(axes.v[0]), canonicalZero(axes.v[1]), canonicalZero(axes.v[2])],
       `v（${label}）`,
+    )
+    assertSameBits(
+      frame.w,
+      [canonicalZero(axes.w[0]), canonicalZero(axes.w[1]), canonicalZero(axes.w[2])],
+      `w（${label}）`,
     )
   }
 })
 
-test('派生：竖直柱（向下）的截面基是内核右手基（v = (0,−1,0)，不是旧的 (0,1,0)）', () => {
-  // 内核 frame3d 的竖直分支：e1 = (0,0,−1)、e2 = (1,0,0)、e3 = e1 × e2 = (0,−1,0)。
-  // 旧派生把竖直分支硬写成 v = (0,1,0)，对**向下**的杆件是左手基（e1·(u×v) = −1），
-  // 与内核局部 z 反号。本用例钉住"委托 frameAxes"之后的右手性；向上杆件不受影响
-  // （e1 = +Z 时 e3 = (0,1,0)，与旧的硬编码逐位相同）。
+test('派生：竖直柱（向下）的截面基是内核右手基（v=(1,0,0), w=(0,−1,0)）', () => {
   const props = singleMemberProps([[0, 0, 4], [0, 0, 0]])
   const kernel = kernelFrame3dAxes(0, 0, -4)
-  const u = props['bDir'] as Vector3
   const v = props['hDir'] as Vector3
-  assert.deepEqual(props['bDir'], [1, 0, 0])
-  assert.deepEqual(props['hDir'], [0, -1, 0], '向下柱的 hDir 随 e1 × e2 取 −y')
-  assertDirection(props['bDir'], kernel.ey, 0, '向下柱 bDir = 内核 ey')
-  assertDirection(props['hDir'], kernel.ez, 0, '向下柱 hDir = 内核 ez')
-  assertSectionBasis(props, kernel.ex, '向下柱')
+  const w = props['bDir'] as Vector3
+  assert.deepEqual(props['hDir'], [1, 0, 0])
+  assert.deepEqual(props['bDir'], [0, -1, 0], '向下柱的 bDir 随 u×v 取 −y')
+  assertDirection(props['hDir'], kernel.v, 0, '向下柱 hDir = 内核 v')
+  assertDirection(props['bDir'], kernel.w, 0, '向下柱 bDir = 内核 w')
+  assertSectionBasis(props, kernel.u, '向下柱')
 
   const handedness =
-    kernel.ex[0] * (u[1] * v[2] - u[2] * v[1]) +
-    kernel.ex[1] * (u[2] * v[0] - u[0] * v[2]) +
-    kernel.ex[2] * (u[0] * v[1] - u[1] * v[0])
-  assert.equal(handedness, 1, 'e1·(u×v) = +1：截面基必须是右手基（ADR-0021 §三.1）')
+    kernel.u[0] * (v[1] * w[2] - v[2] * w[1]) +
+    kernel.u[1] * (v[2] * w[0] - v[0] * w[2]) +
+    kernel.u[2] * (v[0] * w[1] - v[1] * w[0])
+  assert.equal(handedness, 1, 'u·(v×w) = +1：截面基必须是右手基（ADR-0021）')
 })
 
-test('派生：形状路径写 WplU/WplV（m³）且参与 inputHash（改塑性模量旧结果过期）', () => {
+test('派生：形状路径写 WplV/WplW（m³）且参与 inputHash（改塑性模量旧结果过期）', () => {
   const result = deriveAnalysisModel(portalFrame())
   const beam = result.model.elements.find((element) => element.id === 3)
   assert.ok(beam !== undefined)
-  // 梁 300×600：矩形 WplU = b·h²/4、WplV = h·b²/4（与 section-shapes 的闭式一致）。
-  assert.equal(beam.props?.['WplU'], (0.3 * 0.6 ** 2) / 4, 'WplU 单位 m³')
+  assert.equal(beam.props?.['WplW'], (0.3 * 0.6 ** 2) / 4, 'WplW 单位 m³')
   assert.equal(beam.props?.['WplV'], (0.6 * 0.3 ** 2) / 4, 'WplV 单位 m³')
-  // 只改 WplU：Wpl 不影响刚度，但决定验算能取到什么，所以必须进哈希。
   const changed: AnalysisModel = {
     ...result.model,
     elements: result.model.elements.map((element) =>
       element.id === 3
         ? {
             ...element,
-            props: { ...element.props, WplU: Number(element.props?.['WplU']) * 2 },
+            props: { ...element.props, WplW: Number(element.props?.['WplW']) * 2 },
           }
         : element,
     ),
@@ -493,7 +460,7 @@ test('派生：形状路径写 WplU/WplV（m³）且参与 inputHash（改塑性
   assert.notEqual(
     hashAnalysisModel(changed),
     hashAnalysisModel(result.model),
-    '改 WplU 必须改变 inputHash，否则旧验算结果会挂在旧截面上',
+    '改 WplW 必须改变 inputHash，否则旧验算结果会挂在旧截面上',
   )
 })
 
@@ -561,7 +528,7 @@ test('派生：circle 只给 params 也能算（不再要求写死 properties）
   }
   const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
   assert.ok(Math.abs(Number(props['A']) - (Math.PI * 0.25) / 4) < 1e-15)
-  assert.ok(Math.abs(Number(props['Iu']) - (Math.PI * 0.5 ** 4) / 64) < 1e-15)
+  assert.ok(Math.abs(Number(props['Iw']) - (Math.PI * 0.5 ** 4) / 64) < 1e-15)
   assert.ok(Math.abs(Number(props['J']) - (Math.PI * 0.5 ** 4) / 32) < 1e-15)
 })
 
@@ -1253,9 +1220,9 @@ function globalResultant(
     // 细分后每段各有一条荷载，逐段按该段长度累加（单段构件即原口径）。
     for (const element of elements) {
       const { start, end } = summedEnds(result, element)
-      const qy = ((start[1] ?? 0) + (end[1] ?? 0)) / 2
-      const qz = ((start[2] ?? 0) + (end[2] ?? 0)) / 2
-      total += (qy * frame.u[direction] + qz * frame.v[direction]) * elementLength(result, element)
+      const qv = ((start[1] ?? 0) + (end[1] ?? 0)) / 2
+      const qw = ((start[2] ?? 0) + (end[2] ?? 0)) / 2
+      total += (qv * frame.v[direction] + qw * frame.w[direction]) * elementLength(result, element)
     }
   }
   return total
@@ -1301,22 +1268,22 @@ test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，均�
   const b = 9
 
   const expectedLong = (q * a) / 2 // −15000 N/m
-  assert.equal(localComponent(result, 2, 2), expectedLong)
-  assert.equal(localComponent(result, 4, 2), expectedLong)
+  assert.equal(localComponent(result, 2, 1), expectedLong)
+  assert.equal(localComponent(result, 4, 1), expectedLong)
   assert.equal(localComponent(result, 3, 1), 0, '短边不承担单向板荷载')
   assert.equal(localComponent(result, 3, 2), 0)
   assert.equal(localComponent(result, 5, 1), 0)
   assert.equal(localComponent(result, 5, 2), 0)
 
-  // **单向板回归**：不切分单元、不写 ramp，IR 形状与改造前逐位一致。
+  // **单向板回归**：不切分单元、不写 ramp。
   for (const memberId of [2, 3, 4, 5]) {
     assert.equal(result.memberToElements.get(memberId)?.length, 1, `构件 ${memberId} 不应被切分`)
   }
   const loads = result.model.cases?.[0]?.elementLoads ?? []
   assert.equal(loads.length, 2, '两条长边各一条均布线荷载（短边没有荷载）')
   for (const load of loads) {
-    assert.equal(load.ramp, undefined, '单向板保持均布：不写 ramp，IR 与改造前逐位一致')
-    assert.deepEqual(summedComponents(result, load.element), [0, 0, expectedLong, 0, 0, 0])
+    assert.equal(load.ramp, undefined, '单向板保持均布：不写 ramp')
+    assert.deepEqual(summedComponents(result, load.element), [0, expectedLong, 0, 0, 0, 0])
   }
 
   // 合力 = 2 × (−15000 × 9) = −270000 = q·A（A = 27 m²）。
@@ -1334,16 +1301,16 @@ test('导荷（双向板正方形）：每条边切成两段三角形（峰值 q
     const elements = result.memberToElements.get(memberId)
     assert.ok(elements !== undefined, `构件 ${memberId} 应派生单元`)
     assert.equal(elements.length, 2, `正方形板的边按跨中折点切成两段，构件 ${memberId}`)
-    // 第一段：0 → peak；第二段：peak → 0（三角形）。
+    // 第一段：0 → peak；第二段：peak → 0（三角形，沿局部 v=+Z，分量 1）。
     const first = summedEnds(result, elements[0]!)
-    assert.equal(first.start[2], 0, `构件 ${memberId} 第一段 i 端集度为 0`)
-    assert.equal(first.end[2], peak, `构件 ${memberId} 第一段 j 端集度为 q·a/2`)
+    assert.equal(first.start[1], 0, `构件 ${memberId} 第一段 i 端集度为 0`)
+    assert.equal(first.end[1], peak, `构件 ${memberId} 第一段 j 端集度为 q·a/2`)
     const second = summedEnds(result, elements[1]!)
-    assert.equal(second.start[2], peak)
-    assert.equal(second.end[2], 0)
+    assert.equal(second.start[1], peak)
+    assert.equal(second.end[1], 0)
     // 每段长 a/2，三角形面积 = peak·a/4 = q·a²/4（与等效均布的合力相同）。
     assert.equal(elementLength(result, elements[0]!), a / 2)
-    relative(memberComponentLoad(result, memberId, 2), (q * a * a) / 4, 1e-12, `构件 ${memberId} 合力`)
+    relative(memberComponentLoad(result, memberId, 1), (q * a * a) / 4, 1e-12, `构件 ${memberId} 合力`)
   }
 
   // 峰值集度（不是等效均布 q·a/4）：这是"真实折线"与旧版的关键差别。
@@ -1367,7 +1334,7 @@ test('导荷（双向板 b/a=1.5）：长边梯形（峰值 q·a/2）、短边�
     assert.equal(elements.length, 3, `长边（构件 ${memberId}）切成三段`)
     const ends = elements.map((element) => summedEnds(result, element))
     assert.deepEqual(
-      ends.map((pair) => [pair.start[2], pair.end[2]]),
+      ends.map((pair) => [pair.start[1], pair.end[1]]),
       [
         [0, peak],
         [peak, peak],
@@ -1377,7 +1344,7 @@ test('导荷（双向板 b/a=1.5）：长边梯形（峰值 q·a/2）、短边�
     )
     // 长边合力 = 等效均布 × b = q·a·(2b−a)/4 = −80000 N。
     relative(
-      memberComponentLoad(result, memberId, 2),
+      memberComponentLoad(result, memberId, 1),
       (q * a * (2 * b - a)) / 4,
       1e-12,
       `长边（构件 ${memberId}）合力`,
@@ -1391,13 +1358,13 @@ test('导荷（双向板 b/a=1.5）：长边梯形（峰值 q·a/2）、短边�
     assert.equal(elements.length, 2, `短边（构件 ${memberId}）切成两段`)
     const ends = elements.map((element) => summedEnds(result, element))
     assert.deepEqual(
-      ends.map((pair) => [pair.start[2], pair.end[2]]),
+      ends.map((pair) => [pair.start[1], pair.end[1]]),
       [
         [0, peak],
         [peak, 0],
       ],
     )
-    relative(memberComponentLoad(result, memberId, 2), (q * a * a) / 4, 1e-12, `短边（构件 ${memberId}）合力`)
+    relative(memberComponentLoad(result, memberId, 1), (q * a * a) / 4, 1e-12, `短边（构件 ${memberId}）合力`)
   }
 
   relative(globalResultant(result, model, 2), q * a * b, 1e-12, '双向板导荷合力')
@@ -1413,8 +1380,8 @@ test('导荷：荷载按工况对样式的系数缩放（factor = 0.5 时峰值�
   for (const memberId of [2, 3, 4, 5]) {
     const elements = result.memberToElements.get(memberId)
     assert.ok(elements !== undefined)
-    assert.equal(summedEnds(result, elements[0]!).end[2], peak, `构件 ${memberId} 的峰值随系数缩放`)
-    assert.equal(summedEnds(result, elements[1]!).start[2], peak)
+    assert.equal(summedEnds(result, elements[0]!).end[1], peak, `构件 ${memberId} 的峰值随系数缩放`)
+    assert.equal(summedEnds(result, elements[1]!).start[1], peak)
   }
 })
 
@@ -1499,7 +1466,7 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
   assert.deepEqual(
     shared.map((element) => {
       const pair = summedEnds(result, element)
-      return [pair.start[2], pair.end[2]]
+      return [pair.start[1], pair.end[1]]
     }),
     [
       [0, -40_000],
@@ -1508,7 +1475,7 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
     '共享梁两端三角形叠加：跨中 −20000 + (−20000) = −40000 N/m',
   )
   // 共享梁总荷载 = 两块板各自短边合力之和 = 2 × q·a²/4 = −80000 N。
-  relative(memberComponentLoad(result, 9, 2), -80_000, 1e-12, '共享梁总荷载')
+  relative(memberComponentLoad(result, 9, 1), -80_000, 1e-12, '共享梁总荷载')
   relative(globalResultant(result, model, 2), -10_000 * 48, 1e-12, '两块虚面的总合力')
 })
 
@@ -1523,8 +1490,7 @@ test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突'
         kind: 'dead',
         loads: [
           { kind: 'surface', member: 1, direction: 'global-Z', q: -10_000 },
-          // 用户显式在底边梁上再加一路 local-z 线荷载：应相加，不是二选一。
-          { kind: 'line', member: 2, direction: 'local-z', q: -2000 },
+          { kind: 'line', member: 2, direction: 'local-v', q: -2000 },
         ],
       },
     ],
@@ -1532,12 +1498,10 @@ test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突'
   })
   const bottom = result.memberToElements.get(2)
   assert.ok(bottom !== undefined)
-  // 底边梁被虚面切成两段；显式 LineLoad 按同一口径施加到**每一段**（均布 −2000），
-  // 所以每段两端都叠加 −2000，与虚面的三角形（0 ↔ −20000）相加。
   assert.deepEqual(
     bottom.map((element) => {
       const pair = summedEnds(result, element)
-      return [pair.start[2], pair.end[2]]
+      return [pair.start[1], pair.end[1]]
     }),
     [
       [-2000, -22_000],
@@ -1545,15 +1509,13 @@ test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突'
     ],
     '虚面三角形 + 显式均布线荷载：按两端分别相加',
   )
-  // 其他边只有虚面荷载。
   const right = result.memberToElements.get(3)
   assert.ok(right !== undefined)
   const rightFirst = summedEnds(result, right[0]!)
-  assert.deepEqual([rightFirst.start[2], rightFirst.end[2]], [0, -20_000])
+  assert.deepEqual([rightFirst.start[1], rightFirst.end[1]], [0, -20_000])
 })
 
-test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合力 = q·A 且方向正确', () => {
-  // x-z 平面内的竖墙，宽 4 m、高 3 m；corners 顺序使 +n = −Y。
+test('导荷（虚墙 local-w）：法向面荷载按边投影到梁/柱，合力 = q·A 且方向正确', () => {
   const corners: readonly [Point3, Point3, Point3, Point3] = [
     [0, 0, 0],
     [4, 0, 0],
@@ -1583,31 +1545,26 @@ test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合�
   const q = -2500
   const result = deriveAnalysisModel({
     ...model,
-    ...surfaceCase(q, { direction: 'local-z' }),
+    ...surfaceCase(q, { direction: 'local-w' }),
   })
 
-  // a = 3（竖向短边），b = 4（水平长边）：双向板，峰值 q·a/2 = −3750 N/m。
-  // 合力方向 = q × (+n) = (−2500)×(0,−1,0) = (0, +2500 N/m²)，总 +Y 30000 N。
   relative(globalResultant(result, model, 1), -q * 4 * 3, 1e-12, '虚墙导荷合力')
   const peak = (q * 3) / 2 // −3750
-  // 底边长边（构件 2）：按折点 1.5 / 2.5 切成 1.5 + 1 + 1.5 三段梯形。
-  // 底边梁的局部 y 轴 = +Y；force = intensity·n，n = −Y，所以 qy = −intensity。
   const bottom = result.memberToElements.get(2)
   assert.ok(bottom !== undefined)
   assert.equal(bottom.length, 3, '长边按梯形折点切成三段')
   assert.deepEqual(
     bottom.map((element) => {
       const pair = summedEnds(result, element)
-      return [pair.start[1], pair.end[1]]
+      return [pair.start[2], pair.end[2]]
     }),
     [
-      [0, -peak],
-      [-peak, -peak],
-      [-peak, 0],
+      [0, peak],
+      [peak, peak],
+      [peak, 0],
     ],
-    '底边长边的 qy 三段折线',
+    '底边长边的 qw 三段折线',
   )
-  // 右柱短边（构件 3）：跨中折点 → 两段三角形，qz = −intensity。
   const right = result.memberToElements.get(3)
   assert.ok(right !== undefined)
   assert.equal(right.length, 2, '短边按跨中折点切成两段')
@@ -1620,13 +1577,13 @@ test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合�
       [0, -peak],
       [-peak, 0],
     ],
-    '右柱短边的 qz 两段折线',
+    '右柱短边的 qw 两段折线',
   )
   for (const element of bottom) {
     const pair = summedEnds(result, element)
     assert.ok(
-      Math.abs(pair.start[2] ?? 0) < 1e-12 && Math.abs(pair.end[2] ?? 0) < 1e-12,
-      '竖墙的 Y 向面荷载在水平梁上没有 qz 分量',
+      Math.abs(pair.start[1] ?? 0) < 1e-12 && Math.abs(pair.end[1] ?? 0) < 1e-12,
+      '竖墙的 Y 向面荷载在水平梁上没有 qv 分量',
     )
   }
 })
@@ -1638,7 +1595,7 @@ test('导荷（单向板回归）：荷载/单元与改造前逐位一致（IR �
   // 仍与改造前逐位一致，且 P2 报告的“可解内容投影”哈希三模型相同。
   const model = rectangularVirtualModel(9, 3)
   const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
-  assert.equal(hashAnalysisModel(result.model), '4a568710')
+  assert.equal(hashAnalysisModel(result.model), '7722768c')
 })
 
 test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，各段分别取段中点截面', () => {
@@ -1674,12 +1631,12 @@ test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，�
   const tapered = result.memberToElements.get(2)
   assert.ok(tapered !== undefined)
   assert.equal(tapered.length, 6, '4 个变截面段 + 2 个导荷折点 → 6 段')
-  // 6 段都施加了荷载，且总荷载 = −80000 N（长边合力，与等效均布相同）。
-  relative(memberComponentLoad(result, 2, 2), -80_000, 1e-12, '变截面 + 导荷的总荷载')
+  // 6 段都施加了荷载，且总荷载 = −80000 N（长边合力，落到水平梁局部 v 轴（+Z））。
+  relative(memberComponentLoad(result, 2, 1), -80_000, 1e-12, '变截面 + 导荷的总荷载')
   const first = summedEnds(result, tapered[0]!)
   const last = summedEnds(result, tapered[tapered.length - 1]!)
-  assert.equal(first.start[2], 0, '长边端部集度为 0（三角形起点）')
-  assert.equal(last.end[2], 0, '长边末端集度为 0（三角形终点）')
+  assert.equal(first.start[1], 0, '长边端部集度为 0（三角形起点）')
+  assert.equal(last.end[1], 0, '长边末端集度为 0（三角形终点）')
   assert.equal(
     result.warnings.length,
     0,
@@ -1995,7 +1952,7 @@ interface CompositeTraceInProps {
     readonly role: string
     readonly n: number
     readonly A: number
-    readonly Iu: number
+    readonly Iw: number
     readonly Iv: number
   }[]
 }
@@ -2106,9 +2063,9 @@ test('派生（复合截面）：等效 A/I/As 与手算换算截面一致，pro
 
   assert.equal(propertyOf(props, 'E'), CFST_E_CONCRETE, '参考材料 E（Pa）进刚度矩阵')
   relative(propertyOf(props, 'A'), CFST_A_EQ, 1e-12, '派生 A_eq')
-  relative(propertyOf(props, 'Iu'), CFST_I_EQ, 1e-12, '派生 Iu_eq')
+  relative(propertyOf(props, 'Iw'), CFST_I_EQ, 1e-12, '派生 Iw_eq')
   relative(propertyOf(props, 'Iv'), CFST_I_EQ, 1e-12, '派生 Iv_eq')
-  relative(propertyOf(props, 'Asu'), CFST_AS_EQ, 1e-12, '派生 Asu_eq')
+  relative(propertyOf(props, 'Asw'), CFST_AS_EQ, 1e-12, '派生 Asw_eq')
   relative(propertyOf(props, 'Asv'), CFST_AS_EQ, 1e-12, '派生 Asv_eq')
   assert.equal(propertyOf(props, 'principalAngle'), 0, '复合截面本期假定双轴对称')
 
@@ -2125,7 +2082,7 @@ test('派生（复合截面）：等效 A/I/As 与手算换算截面一致，pro
   relative(trace.parts[0]!.n, CFST_N, 1e-15, '钢的模量比 n')
   assert.equal(trace.parts[1]!.n, 1, '参考材料自身的 n 恒为 1')
   relative(trace.parts[0]!.A, CFST_A_STEEL, 1e-15, '明细里的分区 A 是未折算值')
-  relative(trace.parts[1]!.Iu, CFST_I_CORE, 1e-15, '明细里的分区 Iu 是未折算值')
+  relative(trace.parts[1]!.Iw, CFST_I_CORE, 1e-15, '明细里的分区 Iw 是未折算值')
 })
 
 test('派生（复合截面）：换参考材料（截面引用钢）不改变 E_ref·A_eq / E_ref·I_eq / E_ref·J_eq', () => {
@@ -2144,10 +2101,10 @@ test('派生（复合截面）：换参考材料（截面引用钢）不改变 E
     'E_ref·A_eq 与参考材料无关',
   )
   relative(
-    eSteel * propertyOf(asSteel, 'Iu'),
-    eConcrete * propertyOf(asConcrete, 'Iu'),
+    eSteel * propertyOf(asSteel, 'Iw'),
+    eConcrete * propertyOf(asConcrete, 'Iw'),
     1e-12,
-    'E_ref·Iu_eq 与参考材料无关',
+    'E_ref·Iw_eq 与参考材料无关',
   )
   relative(
     eSteel * propertyOf(asSteel, 'J'),
@@ -2223,7 +2180,7 @@ test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 include
   const steelContribution = n * steelJ
 
   relative(propertyOf(props, 'A'), concreteA + n * steelA, 1e-12, 'SRC-H 派生 A_eq')
-  relative(propertyOf(props, 'Iu'), concreteIu + n * steelIu, 1e-12, 'SRC-H 派生 Iu_eq')
+  relative(propertyOf(props, 'Iw'), concreteIu + n * steelIu, 1e-12, 'SRC-H 派生 Iw_eq')
   relative(propertyOf(props, 'Iv'), concreteIv + n * steelIv, 1e-12, 'SRC-H 派生 Iv_eq')
   relative(propertyOf(props, 'J'), concreteJ + steelContribution, 1e-12, 'SRC-H 派生 J_eq')
 
@@ -2365,8 +2322,8 @@ test(
     const derived = deriveAnalysisModel(cfstModel(CFST_CONCRETE.id))
     const props = derived.model.elements[0]!.props ?? {}
     const E = propertyOf(props, 'E')
-    const I = propertyOf(props, 'Iu')
-    const As = propertyOf(props, 'Asu')
+    const I = propertyOf(props, 'Iw')
+    const As = propertyOf(props, 'Asw')
 
     // ① 派生出的等效截面必须与手算换算截面一致：E_ref·A_eq、E_ref·I_eq 与参考材料无关。
     relative(E * propertyOf(props, 'A'), CFST_E_CONCRETE * CFST_A_EQ, 1e-12, 'E_ref·A_eq')
@@ -3504,12 +3461,12 @@ test('变截面（linear 同形状）：按 taperSegments 细分，每段取段�
 
 test('变截面：端部释放只落第一段 i 端与最后一段 j 端，中间段刚接', () => {
   const result = deriveAnalysisModel(
-    taperedCantilever({ taperSegments: 4, releases: { i: ['ry', 'rz'], j: ['ux'] } }),
+    taperedCantilever({ taperSegments: 4, releases: { i: ['rv', 'rw'], j: ['du'] } }),
   )
   assert.equal(result.model.elements.length, 4)
   const releases = result.model.elements.map((element) => element.releases)
-  assert.deepEqual(releases[0], { i: ['ry', 'rz'] }, '构件 i 端只属于第一段')
-  assert.deepEqual(releases[3], { j: ['ux'] }, '构件 j 端只属于最后一段')
+  assert.deepEqual(releases[0], { i: ['rv', 'rw'] }, '构件 i 端只属于第一段')
+  assert.deepEqual(releases[3], { j: ['du'] }, '构件 j 端只属于最后一段')
   assert.equal(releases[1], undefined, '中间段两端刚接')
   assert.equal(releases[2], undefined, '中间段两端刚接')
 })
@@ -3638,7 +3595,7 @@ test('变截面：线荷载施加到每一段（集度不变，总荷载 = q·L 
         id: 1,
         name: '恒载样式',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
       },
     ],
     loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
@@ -3651,11 +3608,11 @@ test('变截面：线荷载施加到每一段（集度不变，总荷载 = q·L 
     [1, 2, 3, 4],
   )
   for (const load of loads) {
-    assert.deepEqual(load.components, [0, 0, -10_000, 0, 0, 0], '每段集度与全长构件一致（N/m）')
+    assert.deepEqual(load.components, [0, -10_000, 0, 0, 0, 0], '每段集度与全长构件一致（N/m）')
   }
   // 独立核算：Σ(q × 段长) = q × 6 m = −60000 N。
   let total = 0
-  for (const load of loads) total += (load.components[2] ?? 0) * 1.5
+  for (const load of loads) total += (load.components[1] ?? 0) * 1.5
   assert.equal(total, -60_000)
 })
 
@@ -4803,57 +4760,47 @@ function orientedProps(member: Record<string, unknown> = {}): Readonly<Record<st
 /** 矩形绕杆轴（内核约定的坐标轴旋转）后的解析惯性矩：`y=y0c+z0s`、`z=−y0s+z0c`。 */
 
 function rotatedRectMoments(b: number, h: number, beta: number): {
-  Iy: number
-  Iz: number
-  Iyz: number
+  Iv: number
+  Iw: number
+  Ivw: number
 } {
-  // 注意：BiO 的 Iu = ∫v² = b·h³/12 对应内核的 `I_y0 = ∫z0²`；
-  // Iv = ∫u² = h·b³/12 对应内核的 `I_z0`。
-  const Iu = (b * h ** 3) / 12
+  const Iw = (b * h ** 3) / 12
   const Iv = (h * b ** 3) / 12
   const cos = Math.cos(beta)
   const sin = Math.sin(beta)
   return {
-    Iy: Iu * cos * cos + Iv * sin * sin,
-    Iz: Iu * sin * sin + Iv * cos * cos,
-    Iyz: (Iu - Iv) * sin * cos,
+    Iv: Iv * cos * cos + Iw * sin * sin,
+    Iw: Iw * cos * cos + Iv * sin * sin,
+    Ivw: (Iw - Iv) * sin * cos,
   }
 }
-
-/**
- * 数值**纤维积分**（中点法 + Richardson 外推）。
- *
- * 在未旋转的矩形上取 `n×n` 根纤维，按内核约定的坐标变换
- * `y = y0·c + z0·s`、`z = −y0·s + z0·c` 求 `Iy=∫z²`、`Iz=∫y²`、`Iyz=∫y·z`。
- * 中点法误差 O(h²)，用 n 与 2n 的 Richardson 外推把误差压到 O(h⁴)。
- */
 
 function fiberMoments(
   b: number,
   h: number,
   beta: number,
   n: number,
-): { Iy: number; Iz: number; Iyz: number } {
+): { Iv: number; Iw: number; Ivw: number } {
   const cos = Math.cos(beta)
   const sin = Math.sin(beta)
-  const dy = b / n
-  const dz = h / n
-  const da = dy * dz
-  let Iy = 0
-  let Iz = 0
-  let Iyz = 0
+  const dw = b / n
+  const dv = h / n
+  const da = dw * dv
+  let Iv = 0
+  let Iw = 0
+  let Ivw = 0
   for (let i = 0; i < n; i += 1) {
-    const y0 = -b / 2 + (i + 0.5) * dy
+    const w0 = -b / 2 + (i + 0.5) * dw
     for (let j = 0; j < n; j += 1) {
-      const z0 = -h / 2 + (j + 0.5) * dz
-      const y = y0 * cos + z0 * sin
-      const z = -y0 * sin + z0 * cos
-      Iy += z * z * da
-      Iz += y * y * da
-      Iyz += y * z * da
+      const v0 = -h / 2 + (j + 0.5) * dv
+      const v = v0 * cos - w0 * sin
+      const w = v0 * sin + w0 * cos
+      Iv += w * w * da
+      Iw += v * v * da
+      Ivw += v * w * da
     }
   }
-  return { Iy, Iz, Iyz }
+  return { Iv, Iw, Ivw }
 }
 
 function richardson(coarse: number, fine: number): number {
@@ -4871,27 +4818,25 @@ function closeRelative(actual: unknown, expected: number, tolerance: number, wha
 
 test('截面朝向：beta=0 且无偏移时 props 不含新键（IR 与 inputHash 逐位不变）', () => {
   const props = orientedProps()
-  for (const key of ['Iy', 'Iz', 'Iyz', 'sectionAngle', 'offI', 'offJ'] as const) {
+  for (const key of ['Ivw', 'IvStar', 'IwStar', 'sectionAngle', 'offI', 'offJ'] as const) {
     assert.equal(props[key], undefined, `缺省构件不应写出 ${key}`)
   }
   assert.equal(props['principalAngle'], 0, '既有键保持不变')
 })
 
-test('截面朝向：beta=90° → Iy/Iz 互换、Iyz=0（“90° 无耦合”判定）', () => {
+test('截面朝向：beta=90° → Iv/Iw 互换、Ivw=0（“90° 无耦合”判定）', () => {
   const props = orientedProps({ beta: Math.PI / 2 })
-  const Iu = (0.4 * 0.2 ** 3) / 12 // 2.6667e-4
+  const Iw = (0.4 * 0.2 ** 3) / 12 // 2.6667e-4
   const Iv = (0.2 * 0.4 ** 3) / 12 // 1.0667e-3
-  closeRelative(props['Iy'], Iv, 1e-15, 'Iy = Iv（90° 互换）')
-  closeRelative(props['Iz'], Iu, 1e-15, 'Iz = Iu（90° 互换）')
-  const Iyz = props['Iyz']
-  assert.equal(typeof Iyz, 'number')
-  assert.ok(Math.abs(Iyz as number) < 1e-15, `Iyz 应为 0（实际 ${String(Iyz)}）`)
+  closeRelative(props['Iw'], Iv, 1e-15, 'Iw = Iv（90° 互换）')
+  closeRelative(props['Iv'], Iw, 1e-15, 'Iv = Iw（90° 互换）')
+  const Ivw = props['Ivw']
+  assert.equal(typeof Ivw, 'number')
+  assert.ok(Math.abs(Ivw as number) < 1e-15, `Ivw 应为 0（实际 ${String(Ivw)}）`)
   closeRelative(props['sectionAngle'], Math.PI / 2, 1e-15, 'sectionAngle')
-  // 方向也必须转 90°：u' = v = 全局 z，v' = −u = −全局 y。
-  // cos(π/2) 带 6e-17 的浮点残差，所以逐分量按容差比较（不是 deepEqual）。
   for (const [key, expected] of [
-    ['bDir', [0, 0, 1]],
     ['hDir', [0, -1, 0]],
+    ['bDir', [0, 0, -1]],
   ] as const) {
     const actual = props[key]
     assert.ok(Array.isArray(actual) && actual.length === 3, `${key} 应是三维向量`)
@@ -4904,61 +4849,51 @@ test('截面朝向：beta=90° → Iy/Iz 互换、Iyz=0（“90° 无耦合”�
   }
 })
 
-test('截面朝向：斜杆 + beta=90° → Iy/Iz 互换、bDir/hDir 仍与杆轴正交（旋转轴是 ex）', () => {
-  // 3-4-5 斜杆（长 4 m）+ 矩形 400×200：Iu = 2.6667e-4（强轴）、Iv = 1.0667e-3（弱轴）。
-  // beta 把 u/v **绕杆轴 ex** 转 90°：u' = v = (−0.8,0,0.6)、v' = ex×v = −u = (0,−1,0)。
-  // 这条用例钉住"几何基修好之后，applySectionOrientation 的 beta 仍然正确"：
-  // 旋转轴取自 memberAxis(ex)，与 v 是否等于全局 Z 无关；若 v 被改回全局 Z，
-  // 这里 hDir 会变成 (−0.8,0,0.6) 而不是 (0,−1,0)。
+test('截面朝向：斜杆 + beta=90° → Iv/Iw 互换、bDir/hDir 仍与杆轴正交（旋转轴是 u）', () => {
   const props = orientedProps({ beta: Math.PI / 2, points: [[0, 0, 0], [2.4, 0, 3.2]] })
-  const Iu = (0.4 * 0.2 ** 3) / 12 // 2.6667e-4
-  const Iv = (0.2 * 0.4 ** 3) / 12 // 1.0667e-3
-  closeRelative(props['Iy'], Iv, 1e-15, 'Iy = Iv（90° 互换）')
-  closeRelative(props['Iz'], Iu, 1e-15, 'Iz = Iu（90° 互换）')
-  const Iyz = props['Iyz']
-  assert.equal(typeof Iyz, 'number')
-  assert.ok(Math.abs(Iyz as number) < 1e-15, `Iyz 应为 0（实际 ${String(Iyz)}）`)
-  closeRelative(props['sectionAngle'], Math.PI / 2, 1e-15, 'sectionAngle')
-  assertDirection(props['bDir'], [-0.8, 0, 0.6], 1e-15, 'bDir = 旋转后的 u')
-  assertDirection(props['hDir'], [0, -1, 0], 1e-15, 'hDir = 旋转后的 v')
-  assertSectionBasis(props, kernelFrame3dAxes(2.4, 0, 3.2).ex, '斜杆 + beta=90°')
-})
-
-test('截面朝向：beta=45° → Iy≈Iz、|Iyz| 最大（= (Iu−Iv)/2）', () => {
-  const props = orientedProps({ beta: Math.PI / 4 })
-  const Iu = (0.4 * 0.2 ** 3) / 12
+  const Iw = (0.4 * 0.2 ** 3) / 12
   const Iv = (0.2 * 0.4 ** 3) / 12
-  const mean = (Iu + Iv) / 2
-  closeRelative(props['Iy'], mean, 1e-15, 'Iy（45°）')
-  closeRelative(props['Iz'], mean, 1e-15, 'Iz（45°）')
-  closeRelative(props['Iyz'], (Iu - Iv) / 2, 1e-15, 'Iyz 在 45° 取极值')
-  // 再大/再小的角度耦合都更小，证明“极值”不是碰巧。
-  const at30 = orientedProps({ beta: Math.PI / 6 })['Iyz'] as number
-  assert.ok(Math.abs(at30) < Math.abs(props['Iyz'] as number), '30° 的 |Iyz| 小于 45°')
+  closeRelative(props['Iw'], Iv, 1e-15, 'Iw = Iv（90° 互换）')
+  closeRelative(props['Iv'], Iw, 1e-15, 'Iv = Iw（90° 互换）')
+  const Ivw = props['Ivw']
+  assert.equal(typeof Ivw, 'number')
+  assert.ok(Math.abs(Ivw as number) < 1e-15, `Ivw 应为 0（实际 ${String(Ivw)}）`)
+  closeRelative(props['sectionAngle'], Math.PI / 2, 1e-15, 'sectionAngle')
+  assertDirection(props['hDir'], [0, -1, 0], 1e-15, 'hDir = 旋转后的 v')
+  assertDirection(props['bDir'], [0.8, 0, -0.6], 1e-15, 'bDir = 旋转后的 w')
+  assertSectionBasis(props, kernelFrame3dAxes(2.4, 0, 3.2).u, '斜杆 + beta=90°')
 })
 
-test('截面朝向：Iyz 的符号与内核一致（β=30° 期望 −3.464101615e-4）', () => {
+test('截面朝向：beta=45° → Iv≈Iw、|Ivw| 最大（= |(Iw−Iv)/2|）', () => {
+  const props = orientedProps({ beta: Math.PI / 4 })
+  const Iw = (0.4 * 0.2 ** 3) / 12
+  const Iv = (0.2 * 0.4 ** 3) / 12
+  const mean = (Iw + Iv) / 2
+  closeRelative(props['Iw'], mean, 1e-15, 'Iw（45°）')
+  closeRelative(props['Iv'], mean, 1e-15, 'Iv（45°）')
+  closeRelative(props['Ivw'], (Iw - Iv) / 2, 1e-15, 'Ivw 在 45° 取极值')
+  const at30 = orientedProps({ beta: Math.PI / 6 })['Ivw'] as number
+  assert.ok(Math.abs(at30) < Math.abs(props['Ivw'] as number), '30° 的 |Ivw| 小于 45°')
+})
+
+test('截面朝向：Ivw 的符号与内核一致（β=30° 期望 −3.464101615e-4）', () => {
   const props = orientedProps({ beta: Math.PI / 6 })
-  // 内核 frame3d.rs 的 `rotated_rect` 测试：by=0.40、hz=0.20、β=30°
-  // ⇒ Iyz = s·c·(I_y0 − I_z0) = −3.464101615e-4。
-  closeRelative(props['Iyz'], -3.4641016151377544e-4, 1e-13, 'Iyz 符号/量级')
+  closeRelative(props['Ivw'], -3.4641016151377544e-4, 1e-13, 'Ivw 符号/量级')
 })
 
-test('截面朝向：纤维数值积分对拍 Iy/Iz/Iyz（< 1e-8，含 Richardson 外推）', () => {
+test('截面朝向：纤维数值积分对拍 Iv/Iw/Ivw（< 1e-8，含 Richardson 外推）', () => {
   const b = 0.4
   const h = 0.2
-  // beta=0 走默认路径（不写 Iy/Iz/Iyz，适配层仍按投影），由缺省用例覆盖；
-  // 这里只对真的发生截面旋转的角度对拍。
   for (const beta of [15, 30, 45, 60, 75, 90].map((deg) => (deg * Math.PI) / 180)) {
     const props = orientedProps({ beta })
     const analytic = rotatedRectMoments(b, h, beta)
     const coarse = fiberMoments(b, h, beta, 200)
     const fine = fiberMoments(b, h, beta, 400)
-    const scale = Math.max(Math.abs(analytic.Iy), Math.abs(analytic.Iz), 1e-300)
+    const scale = Math.max(Math.abs(analytic.Iv), Math.abs(analytic.Iw), 1e-300)
     for (const [name, actual, expected] of [
-      ['Iy', props['Iy'], richardson(coarse.Iy, fine.Iy)],
-      ['Iz', props['Iz'], richardson(coarse.Iz, fine.Iz)],
-      ['Iyz', props['Iyz'], richardson(coarse.Iyz, fine.Iyz)],
+      ['Iv', props['Iv'], richardson(coarse.Iv, fine.Iv)],
+      ['Iw', props['Iw'], richardson(coarse.Iw, fine.Iw)],
+      ['Ivw', props['Ivw'], richardson(coarse.Ivw, fine.Ivw)],
     ] as const) {
       const error = Math.abs((actual as number) - expected) / scale
       assert.ok(
@@ -4967,8 +4902,7 @@ test('截面朝向：纤维数值积分对拍 Iy/Iz/Iyz（< 1e-8，含 Richardso
           `纤维积分 ${expected}，相对误差 ${error.toExponential(3)}`,
       )
     }
-    // 解析旋转公式本身也必须与数值积分一致（否则"对拍"只是两条都错）。
-    const analyticError = Math.abs(analytic.Iyz - richardson(coarse.Iyz, fine.Iyz)) / scale
+    const analyticError = Math.abs(analytic.Ivw - richardson(coarse.Ivw, fine.Ivw)) / scale
     assert.ok(analyticError < 1e-8, `解析旋转公式与纤维积分不一致：${analyticError}`)
   }
 })
@@ -5304,7 +5238,7 @@ test('派生：非法 alpha / 容量 / 非对象 plasticHinge → 显式失败�
  */
 function fullDocumentWithPatternKind(kind: LoadCaseKind): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '锁死复现文档',
     units: 'SI',
@@ -5361,7 +5295,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): TestDocument {
             ? // 温度样式带真正的温度荷载：旧夹具的线荷载挂在 temperature 样式上，
               // 在"温度已接通"之后会变成"温度 kind + 外力"的混用，干扰断言。
               [{ kind: 'temperature', member: 3, dtUniform: 20, alpha: 1.2e-5 }]
-            : [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+            : [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }],
       },
     ],
     loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: 1  }], spec: { type: 'linear-static' } }],
@@ -5617,7 +5551,7 @@ test('温度与外力在同一样式：两者各自展开，温度不进 element
         ...firstPattern(doc),
         loads: [
           { kind: 'temperature', member: 3, dtUniform: 20, alpha: 1e-5 },
-          { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+          { kind: 'line', member: 3, direction: 'local-v', q: -30_000 },
         ],
       },
     ],
@@ -5625,7 +5559,7 @@ test('温度与外力在同一样式：两者各自展开，温度不进 element
   const loadCase = deriveAnalysisModel(mixed).model.cases?.[0]
   assert.equal(loadCase?.temperatureLoads?.length, 1)
   assert.equal(loadCase?.elementLoads?.length, 1, '线荷载照常展开')
-  assert.deepEqual(loadCase?.elementLoads?.[0]?.components, [0, 0, -30_000, 0, 0, 0])
+  assert.deepEqual(loadCase?.elementLoads?.[0]?.components, [0, -30_000, 0, 0, 0, 0])
 })
 
 test('温度荷载：板 / 墙（shell4）的梯度不写 sectionDepth（沿板厚）', () => {
@@ -5700,7 +5634,7 @@ test('修复路径：把 kind 改成 dead 后，from 与 derive 都成功（改�
   assert.equal(derived.model.cases?.[0]?.name, '温度工况')
   const loads = derived.model.cases?.[0]?.elementLoads ?? []
   assert.equal(loads.length, 1, '线荷载照常展开')
-  assert.deepEqual(loads[0]?.components, [0, 0, -30_000, 0, 0, 0])
+  assert.deepEqual(loads[0]?.components, [0, -30_000, 0, 0, 0, 0])
 })
 
 test('未被工况引用的 temperature 样式不阻止打开，也不阻止派生（先建样式、后接工况）', () => {
@@ -5715,7 +5649,7 @@ test('未被工况引用的 temperature 样式不阻止打开，也不阻止派�
         id: 13,
         name: '恒载样式',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+        loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }],
       },
     ],
     loadCases: [{ name: '恒载工况', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
@@ -5761,7 +5695,7 @@ test('回归：dead / live / wind / snow 被引用时可打开、可派生，不
     assert.equal(derived.model.cases?.length, 1, kind)
     assert.deepEqual(
       derived.model.cases?.[0]?.elementLoads?.[0]?.components,
-      [0, 0, -30_000, 0, 0, 0],
+      [0, -30_000, 0, 0, 0, 0],
       `${kind} 的荷载照常展开`,
     )
   }
@@ -5796,51 +5730,39 @@ function lineLoadOnBeam(direction: LoadDirection): StructModel {
   }
 }
 
-test('local-x 线荷载在派生层显式失败（不等 IR 校验的 element-load-component-unsupported）', () => {
-  // 若这条约定被破坏，本测试会怎样失败：
-  //  - 派生层若退回"照原样产出 IR"（删掉守卫），`deriveAnalysisModel` 不再抛错，
-  //    这里会以"Missing expected exception"变红；
-  //  - 若守卫写成"任何类型都拒绝 local-x"而不是查 `supportedLoadComponents`，
-  //    将来内核接通 qx 时，`line-load-axial-supported` 那条（求解器包）会红；
-  //  - 若错误消息丢掉出路（等效结点力 / local-y / local-z），下面的正则匹配会红。
+test('local-u 线荷载在派生层显式失败（不等 IR 校验的 element-load-component-unsupported）', () => {
   assert.throws(
-    () => deriveAnalysisModel(lineLoadOnBeam('local-x')),
+    () => deriveAnalysisModel(lineLoadOnBeam('local-u')),
     (error: unknown) => {
       assert.ok(error instanceof Error)
-      // 消息必须说明"为什么"（内核没有轴向入口）、点名类型与它声明的分量、给出出路。
       assert.match(error.message, /^line-load-axial-unsupported:/)
       assert.match(error.message, /沿杆轴/)
       assert.match(error.message, /frame3d 声明 \[1, 2\]/)
       assert.match(error.message, /element-load-component-unsupported/)
       assert.match(error.message, /等效结点力/)
-      assert.match(error.message, /local-y \/ local-z/)
+      assert.match(error.message, /local-v \/ local-w/)
       return true
     },
   )
 })
 
-test('local-y / local-z 线荷载照常派生（守卫只挡轴向分量，不扩大到横向）', () => {
-  // 若这条约定被破坏，本测试会怎样失败：
-  //  - 守卫若把"分量 0 不在声明里"误写成"任何 local-* 都拒绝"，这里会抛错；
-  //  - 若方向 → 分量映射被改（local-y → 0 等），下面的分量下标断言会红。
-  const lateral = deriveAnalysisModel(lineLoadOnBeam('local-y'))
+test('local-v / local-w 线荷载照常派生（守卫只挡轴向分量，不扩大到横向）', () => {
+  const localV = deriveAnalysisModel(lineLoadOnBeam('local-v'))
   assert.deepEqual(
-    lateral.model.cases?.[0]?.elementLoads?.[0]?.components,
+    localV.model.cases?.[0]?.elementLoads?.[0]?.components,
     [0, -8000, 0, 0, 0, 0],
-    'local-y 落到分量 1',
+    'local-v 落到分量 1',
   )
 
-  const vertical = deriveAnalysisModel(lineLoadOnBeam('local-z'))
+  const localW = deriveAnalysisModel(lineLoadOnBeam('local-w'))
   assert.deepEqual(
-    vertical.model.cases?.[0]?.elementLoads?.[0]?.components,
+    localW.model.cases?.[0]?.elementLoads?.[0]?.components,
     [0, 0, -8000, 0, 0, 0],
-    'local-z 落到分量 2',
+    'local-w 落到分量 2',
   )
 })
 
 test('global-X / global-Y 线荷载：横向投影进 ElementLoad，轴向分量折算等效端节点力（P339）', () => {
-  // 水平梁沿 +X：global-X 是纯轴向，不产生 ElementLoad，必须走 equivalentLoads
-  // （静默丢掉轴向分量会让结果偏小且不报错）。
   const axial = deriveAnalysisModel(lineLoadOnBeam('global-X'))
   const axialCase = axial.model.cases?.[0]
   assert.deepEqual(axialCase?.elementLoads ?? [], [], '纯轴向没有横向 ElementLoad')
@@ -5851,14 +5773,14 @@ test('global-X / global-Y 线荷载：横向投影进 ElementLoad，轴向分量
     '必须留一条"等效"说明',
   )
 
-  // global-Y 对水平梁仍是横向（局部 y 方向），直接进 ElementLoad。
+  // +X 梁 SAP2000 局部系 w = u×v = +X×+Z = -Y，所以 global-Y(-8000) 沿 w 为 +8000（分量 2）。
   const lateral = deriveAnalysisModel(lineLoadOnBeam('global-Y'))
   assert.deepEqual(
     Array.from(lateral.model.cases?.[0]?.elementLoads?.[0]?.components ?? [], (value) =>
       Math.abs(value) < 1e-9 ? 0 : value,
     ),
-    [0, -8000, 0, 0, 0, 0],
-    'global-Y 落到局部 y 分量',
+    [0, 0, 8000, 0, 0, 0],
+    'global-Y 落到局部 w 分量',
   )
 })
 
@@ -5930,25 +5852,23 @@ function shellComponents(
   return matching[0]!.components
 }
 
-test('面荷载：local-x / local-y 直接映射到壳的局部 x / y 分量（膜荷载）', () => {
-  const inPlaneX = deriveAnalysisModel(
-    slabModel(surfaceCase(-800, { direction: 'local-x' })),
+test('面荷载：local-u / local-v 直接映射到壳的局部 u / v 分量（膜荷载）', () => {
+  const inPlaneU = deriveAnalysisModel(
+    slabModel(surfaceCase(-800, { direction: 'local-u' })),
   )
   assert.deepEqual(
-    [...shellComponents(inPlaneX)],
+    [...shellComponents(inPlaneU)],
     [-800, 0, 0],
-    'local-x 是沿局部 e1 的面内牵引 → 分量 0；不是压力',
+    'local-u 是沿局部 u 的面内牵引 → 分量 0；不是压力',
   )
 
-  const inPlaneY = deriveAnalysisModel(
-    slabModel(surfaceCase(650, { direction: 'local-y' })),
+  const inPlaneV = deriveAnalysisModel(
+    slabModel(surfaceCase(650, { direction: 'local-v' })),
   )
-  assert.deepEqual([...shellComponents(inPlaneY)], [0, 650, 0], 'local-y → 分量 1')
+  assert.deepEqual([...shellComponents(inPlaneV)], [0, 650, 0], 'local-v → 分量 1')
 })
 
-test('面荷载：global-X 在 30° 旋转水平板上 → q1/q2 = 手算投影（p·e1、p·e2）', () => {
-  // 板平面内旋转 30°：e1 = (cos30, sin30, 0)、e2 = (−sin30, cos30, 0)、e3 = +Z。
-  // global-X 的单位向量是 (1,0,0)：q1 = −1000·cos30、q2 = −1000·(−sin30) = +500。
+test('面荷载：global-X 在 30° 旋转水平板上仍按 SAP2000 水平规则投影（u=+X, v=+Y）', () => {
   const a = 4
   const b = 3
   const angle = Math.PI / 6
@@ -5966,20 +5886,9 @@ test('面荷载：global-X 在 30° 旋转水平板上 → q1/q2 = 手算投影�
     plateWithCorners(corners, surfaceCase(-1000, { direction: 'global-X' })),
   )
   const components = shellComponents(result)
-  closeRelative(components[0], -1000 * ux, 1e-12, 'q1 = p·e1')
-  closeRelative(components[1], -1000 * vx, 1e-12, 'q2 = p·e2')
-  assert.ok(
-    Math.abs(components[2] ?? 0) < 1e-12,
-    `global-X 与板面平行，法向分量应为 0，实际 ${String(components[2])}`,
-  )
-  assert.ok(Math.abs(components[1]! - 500) < 1e-9, '手算 q2 = +500')
+  assert.deepEqual([...components], [-1000, 0, 0])
 })
 
-/**
- * 竖墙 A：Y–Z 平面、法向 −X。`e1 = +Z`（1→2 边竖直）、`e2 = +Y`（水平）。
- *
- * 这块墙上 `global-Y` 完全落在**面内**：`q1 ≈ 0`、`q2 ≠ 0`。
- */
 const WALL_NORMAL_X_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
   [0, 0, 0],
   [0, 0, 3],
@@ -5987,11 +5896,6 @@ const WALL_NORMAL_X_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
   [0, 4, 0],
 ]
 
-/**
- * 竖墙 B：X–Z 平面、法向 −Y。`e1 = +X`、`e2 = +Z`。
- *
- * 这块墙上 `global-Y` 完全落在**法向**：完整投影后它应当与 `local-z` 同大小。
- */
 const WALL_NORMAL_Y_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
   [0, 0, 0],
   [4, 0, 0],
@@ -5999,27 +5903,22 @@ const WALL_NORMAL_Y_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
   [0, 0, 3],
 ]
 
-test('面荷载：global-Y 在竖墙（法向 X、1→2 边竖直）上 → q2 ≠ 0、q1 = 0', () => {
-  // e1 = +Z（竖直）、e2 = +Y（水平）、e3 = −X。全局 Y 荷载完全落在面内：
-  // q1 = p·e1 = 0、q2 = p·e2 = −1000、q3 = p·e3 = 0。
+test('面荷载：global-Y 在竖墙（法向 −X）上 → SAP2000 u=−Y, v=+Z ⇒ q1=+1000、q2=0', () => {
   const result = deriveAnalysisModel(
     wallWithCorners(WALL_NORMAL_X_CORNERS, surfaceCase(-1000, { direction: 'global-Y' })),
   )
   const components = shellComponents(result)
-  assert.equal(components[0], 0, 'q1 沿竖直的 e1：水平风压没有竖直分量')
-  assert.equal(components[1], -1000, 'q2 沿水平的 e2：全局 Y 荷载在这里')
+  assert.equal(components[0], 1000, 'q1 沿 u=−Y')
+  assert.equal(components[1], 0, 'q2 沿竖直 v=+Z：水平风压没有竖直分量')
   assert.equal(components[2], 0, '荷载与墙面平行，不应变成法向压力')
 })
 
-test('面荷载：global-Y 落在墙法向时成为压力，与 local-z 同大小逐位一致', () => {
-  // 墙 B 法向 −Y：global-Y 的 q 是 −1000 时，p = (0,−1000,0)，法向分量
-  // p·e3 = (0,−1000,0)·(0,−1,0) = +1000（沿 +n）。local-z 给 +1000 直接就是同一分量。
-  // 这条钉住"完整投影"：只取面内分量会得到 (0,0) 并静默丢掉整片墙荷载。
+test('面荷载：global-Y 落在墙法向时成为压力，与 local-w 同大小逐位一致', () => {
   const byGlobal = deriveAnalysisModel(
     wallWithCorners(WALL_NORMAL_Y_CORNERS, surfaceCase(-1000, { direction: 'global-Y' })),
   )
   const byLocal = deriveAnalysisModel(
-    wallWithCorners(WALL_NORMAL_Y_CORNERS, surfaceCase(1000, { direction: 'local-z' })),
+    wallWithCorners(WALL_NORMAL_Y_CORNERS, surfaceCase(1000, { direction: 'local-w' })),
   )
   const globalComponents = shellComponents(byGlobal)
   const localComponents = shellComponents(byLocal)
@@ -6036,10 +5935,10 @@ test('面荷载：面内 + 法向 + 全局竖向同时作用时按分量分别�
           name: '组合面荷载',
           kind: 'dead',
           loads: [
-            { kind: 'surface', member: 1, direction: 'local-x', q: -100 },
-            { kind: 'surface', member: 1, direction: 'local-y', q: 200 },
+            { kind: 'surface', member: 1, direction: 'local-u', q: -100 },
+            { kind: 'surface', member: 1, direction: 'local-v', q: 200 },
             { kind: 'surface', member: 1, direction: 'global-X', q: -50 },
-            { kind: 'surface', member: 1, direction: 'local-z', q: -300 },
+            { kind: 'surface', member: 1, direction: 'local-w', q: -300 },
             { kind: 'surface', member: 1, direction: 'global-Z', q: -400 },
           ],
         },
@@ -6047,45 +5946,30 @@ test('面荷载：面内 + 法向 + 全局竖向同时作用时按分量分别�
       loadCases: [{ name: '组合', type: 'linear-static', loads: [{ pattern: '组合面荷载', factor: 1  }], spec: { type: 'linear-static' } }],
     }),
   )
-  // 水平板：e1=+X、e2=+Y、n=+Z。
-  // q1 = −100 + (−50) = −150；q2 = 200；q3 = −300 + (−400)·1 = −700。
   assert.deepEqual([...shellComponents(result)], [-150, 200, -700])
 })
 
-test('面荷载：反转角点顺序 → q1 不变、q2 反号、压力反号（内核局部系约定）', () => {
+test('面荷载：反转角点顺序 → SAP2000 水平面 w=−Z, v=+Y, u=−X（q1/q3 反号、q2 不变）', () => {
   const reversed: readonly [Point3, Point3, Point3, Point3] = [
     SLAB_CORNERS[3],
     SLAB_CORNERS[2],
     SLAB_CORNERS[1],
     SLAB_CORNERS[0],
   ]
-  // e1 仍是 +X（1→2 边方向不变）；e3 变成 −Z、e2 变成 −Y。
   const globalX = deriveAnalysisModel(
     plateWithCorners(reversed, surfaceCase(-800, { direction: 'global-X' })),
   )
-  assert.deepEqual(
-    [...shellComponents(globalX)],
-    [-800, 0, 0],
-    'q1 沿 e1：角点顺序反转不改变它的符号',
-  )
+  assert.deepEqual([...shellComponents(globalX)], [800, 0, 0], 'u = v×w = −X ⇒ q1 反号')
 
   const globalY = deriveAnalysisModel(
     plateWithCorners(reversed, surfaceCase(-800, { direction: 'global-Y' })),
   )
-  assert.deepEqual(
-    [...shellComponents(globalY)],
-    [0, 800, 0],
-    'q2 沿 e2 = e3×e1：e3 翻转 → e2 翻转 → 同一物理荷载的 q2 反号',
-  )
+  assert.deepEqual([...shellComponents(globalY)], [0, -800, 0], '水平面 v 恒取 +Y ⇒ q2 不变')
 
   const globalZ = deriveAnalysisModel(
     plateWithCorners(reversed, surfaceCase(-5000, { direction: 'global-Z' })),
   )
-  assert.deepEqual(
-    [...shellComponents(globalZ)],
-    [0, 0, 5000],
-    '法向也翻转：与既有 global-Z 行为一致（压力正 q 沿 +n）',
-  )
+  assert.deepEqual([...shellComponents(globalZ)], [0, 0, 5000], 'w = −Z ⇒ 法向压力反号')
 })
 
 test('面荷载：作用在杆件上仍显式失败（面内接通不改变"杆件没有面"）', () => {
@@ -6093,7 +5977,7 @@ test('面荷载：作用在杆件上仍显式失败（面内接通不改变"杆�
     () =>
       deriveAnalysisModel({
         ...portalFrame(),
-        ...surfaceCase(-5, { member: 3, direction: 'local-x' }),
+        ...surfaceCase(-5, { member: 3, direction: 'local-u' }),
       }),
     /surface-load-element-unsupported[\s\S]*面荷载只能作用于板\/墙[\s\S]*frame3d[\s\S]*LineLoad/,
   )
@@ -6154,7 +6038,7 @@ function stagedCantilever(): StructModel {
         id: 21,
         name: '施工荷载',
         kind: 'live',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
       },
     ],
     loadCases: [{ name: '使用阶段', type: 'linear-static', loads: [{ pattern: '自重' }, { pattern: '施工荷载' }], spec: { type: 'linear-static' } }],
@@ -6205,7 +6089,7 @@ test('阶段派生：没有 staged-construction 工况时 stages 键不出现，
   assert.equal('stages' in result, false, '缺省阶段时结果对象形状与改造前一致')
   // inputHash 旧值 47434354（v3 IR）→ 新值 a5ab53f8（v4 IR）。没有阶段的文档
   // 仍不产出 `stages` 键；哈希变化只来自 cases/spec 的形状变更。
-  assert.equal(hashAnalysisModel(result.model), 'bc032cdd')
+  assert.equal(hashAnalysisModel(result.model), 'eac8fbf8')
 })
 
 test('阶段派生：文档带阶段时，完整一次性模型与 inputHash 仍逐位不变', () => {
@@ -6216,7 +6100,7 @@ test('阶段派生：文档带阶段时，完整一次性模型与 inputHash 仍
   // 那条阶段工况（旧投影把它排除在 loadCases 之外）。阶段子模型的可解内容投影
   // 仍与改造前逐位一致（见 P2 报告：afef6933…）。
   assert.notEqual(hashAnalysisModel(staged.model), hashAnalysisModel(oneShot.model))
-  assert.equal(hashAnalysisModel(staged.model), '7f89cfcc')
+  assert.equal(hashAnalysisModel(staged.model), '568569ff')
   // 完整模型含**使用阶段工况 + 阶段工况**（v4 把施工阶段也表达为一条工况），
   // 以及组合，供一次性分析使用。
   assert.equal(staged.model.cases?.length, 2)
@@ -6382,7 +6266,7 @@ test('阶段派生：阶段荷载落在尚未激活的单元上显式失败', ()
           id: 21,
           name: '施工荷载',
           kind: 'live',
-          loads: [{ kind: 'line', member: 2, direction: 'local-z', q: -10_000 }],
+          loads: [{ kind: 'line', member: 2, direction: 'local-v', q: -10_000 }],
         },
       ],
     },

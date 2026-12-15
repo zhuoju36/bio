@@ -32,7 +32,7 @@ import {
   DEFAULT_SURFACE_BEHAVIOR,
   DISPLACEMENT_COMPONENT_KEYS,
   FORMAT_VERSION,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION_COORDINATE,
   GROUND_MOTION_DOFS,
   isMemberJointCountValid,
   isMemberKindV7,
@@ -235,7 +235,7 @@ type AddIssue = (
 const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
 
 /** 截面特性的必需项：给出 `properties` 时四项必须齐全且为正。 */
-const SECTION_PROPERTY_REQUIRED = ['A', 'Iu', 'Iv', 'J'] as const
+const SECTION_PROPERTY_REQUIRED = ['A', 'Iv', 'Iw', 'J'] as const
 
 /** 组合截面分区角色的运行时清单（与 `CompositePartRole` 对应；拼错只影响表述）。 */
 const COMPOSITE_PART_ROLES = ['steel', 'concrete', 'liner', 'other'] as const
@@ -1238,7 +1238,21 @@ function checkLoads(
           subject,
         )
       }
-      if (!includesValue(LOAD_DIRECTIONS, load.direction)) {
+      const rawDirection: string = load.direction
+      if (
+        rawDirection === 'local-x' ||
+        rawDirection === 'local-y' ||
+        rawDirection === 'local-z'
+      ) {
+        add(
+          'load-direction-unknown',
+          `${owner} 的荷载使用了已废弃的局部方向 ${describeValue(load.direction)}（bio/v1）；` +
+            `bio/v2（SAP2000 局部轴）已统一改为 ${LOAD_DIRECTIONS.slice(0, 3).join(' / ')}，不再兼容旧字面量。` +
+            `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
+          'error',
+          subject,
+        )
+      } else if (!includesValue(LOAD_DIRECTIONS, load.direction)) {
         add(
           'load-direction-unknown',
           `${owner} 的荷载方向 ${describeValue(load.direction)} 不被本程序识别；` +
@@ -3094,15 +3108,9 @@ function inspectDocumentAnalysisHeader(
   }
 
   // ── 符号约定 ────────────────────────────────────────────────────
-  if (doc['conventions'] !== CONVENTIONS) {
-    add(
-      'conventions-mismatch',
-      `文档约定版本为 ${formatScalar(doc['conventions'])}，当前为 ${CONVENTIONS}；` +
-        '坐标系、局部轴与正负号定义可能不同，结果不能与当前版本混用或对比。' +
-        '请先按约定升级流程迁移文档，再参与计算。',
-      'warning',
-      'conventions',
-    )
+  const conventionsMismatch = checkConventionsMismatch(doc['conventions'])
+  if (conventionsMismatch !== undefined) {
+    add('conventions-mismatch', conventionsMismatch.message, conventionsMismatch.severity, 'conventions')
   }
 
   return {
@@ -3557,7 +3565,7 @@ function checkMemberBehavioralAttributes(
       add(
         'member-release-invalid',
         `${memberReleaseSubject.subject} 的 releases 必须是对象 ` +
-          '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
+          '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 du/dv/dw/ru/rv/rw）；' +
           `实际 ${describeValue(rawReleases)}。请修正该字段，或删除它（缺省 = 两端刚接）。`,
         'error',
         member.id,
@@ -4735,12 +4743,12 @@ export function validateProjectDocument(
   // 打开路径已只接受 v7（`format-version-unsupported` 拒绝 v4 / v5 / v6）；
   // 这里的 v6 形状是**内存里的中间形状**（v7 → 只读投影、最小模型构造），
   // 不来自文件。校验器不做迁移，保持纯只读；格式不对就直接返回。
-  if (doc.formatVersion !== FORMAT_VERSION) {
+  if (doc.formatVersion !== FORMAT_VERSION_COORDINATE) {
     add(
       'format-version-unsupported',
-      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（v6 内容校验只认 v${FORMAT_VERSION} 形状）。` +
-        '打开路径只接受 v8 文档；v4 / v5 / v6 文件已不再支持读取（ADR-0056），' +
-        'v3 及更早版本是破坏性变更（ADR-0024），请在对应版本里重建。',
+      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（坐标中间形状只认 v${FORMAT_VERSION_COORDINATE}）。` +
+        `持久化文件打开路径只接受 v${FORMAT_VERSION}（ADR-0021），` +
+        'v8 及更早版本已不再支持打开。',
       'error',
       'formatVersion',
     )
@@ -5402,8 +5410,8 @@ export function validateProjectDocument(
         'section-composite-principal-angle',
         `${label} 是组合截面，本期假定双轴对称，principalAngle 必须为 0（实际 ` +
           `${formatScalar(section.principalAngle)} 弧度）。` +
-          '斜主轴组合截面（例如非对称 SRC）的换算需要同时给惯性积 Iuv，本期不支持；' +
-          '请改用 FrameSectionDef.properties 直接给出按几何轴折算后的 A/Iu/Iv/J。',
+          '斜主轴组合截面（例如非对称 SRC）的换算需要同时给惯性积 Ivw，本期不支持；' +
+          '请改用 FrameSectionDef.properties 直接给出按几何轴折算后的 A/Iv/Iw/J。',
         'error',
         section.id,
       )
@@ -5427,7 +5435,7 @@ export function validateProjectDocument(
       add(
         'section-properties-invalid',
         `${label} 的 properties 中 ${invalid.join(' / ')} ` +
-          '缺失或不是正数；给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，' +
+          '缺失或不是正数；给出 properties 时 A/Iv/Iw/J 必须齐全且 > 0，' +
           '否则刚度矩阵无据可依。',
         'error',
         section.id,
@@ -7561,7 +7569,7 @@ export function validateForAnalysis(
 ): DocumentValidationReport {
   // v8 文档直接读原生结构（members[].joints / solidSections / materials），
   // 不再经 toV6View 整份克隆构件与节点；v6 文档仍保留给构造 / 分析级规则夹具。
-  const isV8 = (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION_V8
+  const isV8 = (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION
   const doc = document as unknown
   const issues: DocumentIssue[] = isV8
     ? [...validateDocumentForOpen(document as ProjectDocumentV8, registries)]
@@ -10250,16 +10258,20 @@ function validateProjectDocumentV8Core(
       'supports',
     )
   }
-  if (doc.formatVersion !== FORMAT_VERSION_V8) {
+  if (doc.formatVersion !== FORMAT_VERSION) {
     add(
       'format-version-unsupported',
-      `文档格式版本 ${formatScalar(doc.formatVersion)} 不是 v${FORMAT_VERSION_V8}；` +
-        `v8 校验器只接受 v${FORMAT_VERSION_V8}；v7 及更早文件已不再支持打开（ADR-0059：不做迁移）。` +
-        '校验器不做格式换算，请按 v8 重建文档后再打开。',
+      `文档格式版本 ${formatScalar(doc.formatVersion)} 不是 v${FORMAT_VERSION}；` +
+        `本程序只接受 v${FORMAT_VERSION}（ADR-0021：SAP2000 u/v/w 对齐，v8 及更早文件已废弃、不做迁移）。` +
+        `请按 v${FORMAT_VERSION}（conventions=${CONVENTIONS}）重建文档后再打开。`,
       'error',
       'formatVersion',
     )
     return report()
+  }
+  const conventionsMismatch = checkConventionsMismatch(doc.conventions)
+  if (conventionsMismatch !== undefined) {
+    add('conventions-mismatch', conventionsMismatch.message, conventionsMismatch.severity, 'conventions')
   }
 
   const joints = arrayOf<Joint>(doc.joints, 'joints', add)
@@ -11764,6 +11776,23 @@ function validateProjectDocumentV8Core(
   return report()
 }
 
+/** Check `conventions` header against `CONVENTIONS` (`bio/v2`); `bio/v1` is rejected with `error`. */
+function checkConventionsMismatch(
+  value: unknown,
+): { readonly severity: 'error' | 'warning'; readonly message: string } | undefined {
+  if (value === CONVENTIONS) return undefined
+  const isLegacyV1 = value === 'bio/v1'
+  return {
+    severity: isLegacyV1 ? 'error' : 'warning',
+    message: isLegacyV1
+      ? `文档约定版本 ${formatScalar(value)} 已废弃（ADR-0021：不再兼容 bio/v1）；` +
+          `当前约定为 ${CONVENTIONS}（SAP2000 u/v/w 局部轴体系），请按 v9 重建文档。`
+      : `文档约定版本为 ${formatScalar(value)}，当前为 ${CONVENTIONS}；` +
+          '坐标系、局部轴与正负号定义可能不同，结果不能与当前版本混用或对比。' +
+          '请先按约定升级流程迁移文档，再参与计算。',
+  }
+}
+
 /** v7 构件种类清单（拼进消息；只在运行期读取，避免消息里手写漏一种）。 */
 const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
 
@@ -11791,15 +11820,15 @@ export function validateDocumentForOpen(
   document: ProjectDocumentV8,
   registries: DocumentRegistries = { specializations: new StructSpecializationRegistry() },
 ): readonly DocumentIssue[] {
-  if (!isRecord(document) || document.formatVersion !== FORMAT_VERSION_V8) {
+  if (!isRecord(document) || document.formatVersion !== FORMAT_VERSION) {
     return [
       {
         code: 'format-version-unsupported',
         severity: 'error',
         message:
           `文档格式版本 ${describeValue((document as { readonly formatVersion?: unknown }).formatVersion)} ` +
-          `不受支持：打开只接受 v${FORMAT_VERSION_V8}（ADR-0059 不做 v7 → v8 迁移）。` +
-          '请按 v8 重建文档（材料对象 + 截面 parts + 构件 sectionId）后再打开。',
+          `不受支持：打开只接受 v${FORMAT_VERSION}（ADR-0021 不做 v8 及更早版本迁移）。` +
+          `请按 v${FORMAT_VERSION}（conventions=${CONVENTIONS}）重建文档后再打开。`,
         subject: 'formatVersion',
       },
     ]

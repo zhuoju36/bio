@@ -449,8 +449,8 @@ export const structMessages = {
     'struct.result.stress': '应力',
     // 框架应力（P148）：按钮 + 分量下拉 + 禁用原因（只在框架应力视图可用）。
     'struct.frameStress.component.axial': '轴向应力',
-    'struct.frameStress.component.shearY': 'y 向剪应力',
-    'struct.frameStress.component.shearZ': 'z 向剪应力',
+    'struct.frameStress.component.shearV': 'v 向剪应力',
+    'struct.frameStress.component.shearW': 'w 向剪应力',
     'struct.frameStress.component.vonMises': '冯米斯应力',
     // 统一下拉「阶次 / 步」（用户 2026-12-05 二次裁决）：变形族与振型族共用
     // 一条下拉，选项 label 自带族前缀，让“步”与“阶”一眼可分。
@@ -467,10 +467,10 @@ export const structMessages = {
     'struct.result.table': '结果表',
     'struct.result.report': '报告',
     // 内力视图：单位符号（M_y / V_z / N / T）不翻译
-    'struct.result.momentY': '弯矩 M_y',
-    'struct.result.momentZ': '弯矩 M_z',
-    'struct.result.shearY': '剪力 V_y',
-    'struct.result.shearZ': '剪力 V_z',
+    'struct.result.momentV': '弯矩 M_v',
+    'struct.result.momentW': '弯矩 M_w',
+    'struct.result.shearV': '剪力 V_v',
+    'struct.result.shearW': '剪力 V_w',
     'struct.result.axial': '轴力 N',
     'struct.result.torsion': '扭矩 T',
     'struct.result.color.toast': '结果云图：{label}',
@@ -1028,8 +1028,8 @@ export const structMessages = {
     'struct.result.need-solve': 'No results yet: run the solve from the Analysis tab first', // needs-review
     'struct.result.stress': 'Stress', // needs-review
     'struct.frameStress.component.axial': 'Axial stress', // needs-review
-    'struct.frameStress.component.shearY': 'Shear stress in y', // needs-review
-    'struct.frameStress.component.shearZ': 'Shear stress in z', // needs-review
+    'struct.frameStress.component.shearV': 'Shear stress in v', // needs-review
+    'struct.frameStress.component.shearW': 'Shear stress in w', // needs-review
     'struct.frameStress.component.vonMises': 'von Mises stress', // needs-review
     'struct.result.orderStep': 'Mode / step', // needs-review
     'struct.result.option.deformationFinal': 'Deformed (final state)', // needs-review
@@ -1042,10 +1042,10 @@ export const structMessages = {
     'struct.result.stepToast.time': 'Step {n} (t = {t} s)', // needs-review
     'struct.result.table': 'Results table', // needs-review
     'struct.result.report': 'Report', // needs-review
-    'struct.result.momentY': 'Bending M_y', // needs-review
-    'struct.result.momentZ': 'Bending M_z', // needs-review
-    'struct.result.shearY': 'Shear V_y', // needs-review
-    'struct.result.shearZ': 'Shear V_z', // needs-review
+    'struct.result.momentV': 'Bending M_v', // needs-review
+    'struct.result.momentW': 'Bending M_w', // needs-review
+    'struct.result.shearV': 'Shear V_v', // needs-review
+    'struct.result.shearW': 'Shear V_w', // needs-review
     'struct.result.axial': 'Axial N', // needs-review
     'struct.result.torsion': 'Torsion T', // needs-review
     'struct.settings.resultView.none': 'Original (no results)', // needs-review

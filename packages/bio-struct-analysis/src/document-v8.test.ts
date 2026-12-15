@@ -10,7 +10,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION, FORMAT_VERSION_V8 } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION, FORMAT_VERSION_COORDINATE } from './document.ts'
 import type {
   DocumentMemberV8,
   LocalAxes,
@@ -64,7 +64,7 @@ function codesInV8(doc: ProjectDocumentV8): readonly string[] {
 function fixture(options: { readonly tailDifference?: boolean } = {}): DocumentV8CoordinateSource {
   const tailDifference = options.tailDifference ?? true
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: 'v8 构造夹具',
     units: 'SI',
@@ -91,7 +91,7 @@ function fixture(options: { readonly tailDifference?: boolean } = {}): DocumentV
           [6, 4, 0],
         ],
         sectionId: 'sec-1',
-        releases: { j: ['ry'] },
+        releases: { j: ['rv'] },
       },
       {
         id: 3,
@@ -300,45 +300,56 @@ function withMembers(
   return { ...doc, members: doc.members.map(patch) }
 }
 
-test('版本门禁：FORMAT_VERSION_V8 = 8；v7 / v6 文档在打开边界直接拒绝', () => {
-  assert.equal(FORMAT_VERSION_V8, 8)
-  const v7Like = {
-    formatVersion: 7,
-    guid: GUID,
-    name: 'v7 旧文档',
-    units: 'SI',
-    conventions: CONVENTIONS,
-    specializations: [],
-    codes: [],
-    nextId: 1,
-    nextJointId: 1,
-    joints: [],
-    members: [],
-    frameSections: [],
-    surfaceSections: [],
-    materials: [],
-    groups: [],
-    patterns: [],
-    loadCases: [],
-    loadCombinations: [],
-    analysisConfig: {
-      discretization: {},
-      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-    },
-  } as unknown as ProjectDocumentV8
+test('版本门禁：FORMAT_VERSION = 9；v8 / v7 / bio/v1 文档在打开边界直接拒绝', () => {
+  assert.equal(FORMAT_VERSION, 9)
+  assert.equal(CONVENTIONS, 'bio/v2')
+  const makeLegacyDoc = (version: number, conventions = CONVENTIONS) =>
+    ({
+      formatVersion: version,
+      guid: GUID,
+      name: `v${version} 旧文档`,
+      units: 'SI',
+      conventions,
+      specializations: [],
+      codes: [],
+      nextId: 1,
+      nextJointId: 1,
+      joints: [],
+      members: [],
+      frameSections: [],
+      surfaceSections: [],
+      materials: [],
+      groups: [],
+      patterns: [],
+      loadCases: [],
+      loadCombinations: [],
+      analysisConfig: {
+        discretization: {},
+        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      },
+    }) as unknown as ProjectDocumentV8
 
-  const direct = v8Report(v7Like)
-  assert.equal(direct.ok, false)
-  assert.ok(
-    direct.issues.some((issue) => issue.code === 'format-version-unsupported'),
-    'validateProjectDocumentV8 必须拒绝 v7',
-  )
+  for (const oldVersion of [7, 8]) {
+    const oldDoc = makeLegacyDoc(oldVersion)
+    const direct = v8Report(oldDoc)
+    assert.equal(direct.ok, false)
+    assert.ok(
+      direct.issues.some((issue) => issue.code === 'format-version-unsupported'),
+      `validateProjectDocumentV8 必须拒绝 v${oldVersion}`,
+    )
 
-  const openIssues = validateDocumentForOpen(v7Like)
-  assert.ok(
-    openIssues.some((issue) => issue.code === 'format-version-unsupported'),
-    '打开边界必须拒绝 v7（ADR-0059 不做迁移）',
-  )
+    const openIssues = validateDocumentForOpen(oldDoc)
+    assert.ok(
+      openIssues.some((issue) => issue.code === 'format-version-unsupported'),
+      `打开边界必须拒绝 v${oldVersion}（ADR-0021 不做迁移）`,
+    )
+  }
+
+  const v1ConventionsDoc = makeLegacyDoc(FORMAT_VERSION, 'bio/v1')
+  const v1Report = v8Report(v1ConventionsDoc)
+  assert.equal(v1Report.ok, false)
+  const v1Issue = v1Report.issues.find((issue) => issue.code === 'conventions-mismatch')
+  assert.equal(v1Issue?.severity, 'error', '打开边界必须以 error 拒绝 bio/v1')
 })
 
 test('v8 校验：构件引用不存在的 joint → member-joint-missing', () => {
@@ -458,7 +469,7 @@ test('v8 校验：双水位线各自独立，nextJointId 过小只报 next-joint
 
 test('v8 校验：非法 / 缺失输入只报问题，不抛异常（畸形文档）', () => {
   const report = validateProjectDocumentV8({
-    formatVersion: 8,
+    formatVersion: FORMAT_VERSION,
     joints: null,
     members: {},
     groups: [null],

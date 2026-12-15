@@ -475,6 +475,19 @@ const LAYOUT = [
   },
   {
     tab: 'mesh',
+    group: 'cad3d-mesh-poly',
+    groupLabel: '多边形',
+    commands: [
+      'cad3d.geo.mesh-extrude-face',
+      'cad3d.geo.mesh-merge-faces',
+      'cad3d.geo.mesh-split-face',
+      'cad3d.geo.mesh-loop-cut',
+      'cad3d.geo.mesh-collapse-edge',
+      'cad3d.geo.mesh-explode',
+    ],
+  },
+  {
+    tab: 'mesh',
     group: 'cad3d-mesh-cleanup',
     groupLabel: '清理',
     commands: [
