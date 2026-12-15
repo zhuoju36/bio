@@ -1,0 +1,37 @@
+{
+  "name": "@building-in-one/bio-bim-view",
+  "version": "0.1.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BIM 视图纯逻辑：空间树索引、可见性/隔离/楼层过滤、按属性着色规则、选择集与状态文案（无 three/DOM/Node 依赖）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bim-view"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bim-view#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts test/*.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

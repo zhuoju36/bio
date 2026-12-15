@@ -92,7 +92,7 @@ import {
   normalizeLinkTransform,
   transformAabbByMatrix,
 } from './link-transform.js'
-import { normalizePropertyColorRule, visibleElementCount } from './logic.js'
+import { normalizePropertyColorRule, visibleElementCount } from '@building-in-one/bio-bim-view'
 import {
   applySectionCutPatch,
   cloneSectionCut,

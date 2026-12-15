@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { collectElements, createStubDocument } from './dom-stub.js'
-import { flattenLinkTrees } from './logic.js'
+import { flattenLinkTrees } from '@building-in-one/bio-bim-view'
 import { createProjectStore } from './project-store.js'
 import { createModelTreePanel } from './tree-panel.js'
 import { TREE_OVERSCAN, TREE_ROW_HEIGHT, computeTreeWindow } from './tree-window.js'

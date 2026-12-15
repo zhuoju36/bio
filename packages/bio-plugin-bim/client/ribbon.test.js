@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { collectElements, createStubDocument } from './dom-stub.js'
-import { colorForPropertyValue } from './logic.js'
+import { colorForPropertyValue } from '@building-in-one/bio-bim-view'
 import { createProjectStore } from './project-store.js'
 import {
   BIM_FILE_GROUP,

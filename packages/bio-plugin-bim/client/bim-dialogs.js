@@ -21,7 +21,7 @@
  */
 
 import { createEl } from './dom.js'
-import { disciplineIcon, disciplineLabel } from './logic.js'
+import { disciplineIcon, disciplineLabel } from '@building-in-one/bio-bim-view'
 import {
   SECTION_CUT_AXES,
   createSectionCut,

@@ -55,7 +55,7 @@ import {
   unloadLinkDialog,
 } from './bim-dialogs.js'
 import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
-import { disciplineLabel, projectFilterText } from './logic.js'
+import { disciplineLabel, projectFilterText } from '@building-in-one/bio-bim-view'
 import { formatSectionCut } from './section-cut.js'
 import { selectionText } from './selection-messages.js'
 

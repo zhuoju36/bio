@@ -33,7 +33,7 @@ import {
   projectSummaryText,
   selectionKey,
   typeLabel,
-} from './logic.js'
+} from '@building-in-one/bio-bim-view'
 import {
   TREE_FALLBACK_VIEWPORT_HEIGHT,
   TREE_OVERSCAN,
