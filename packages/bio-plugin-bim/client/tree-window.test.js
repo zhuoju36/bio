@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildSpatialIndex, flattenTree } from './logic.js'
+import { buildSpatialIndex, flattenTree } from '@building-in-one/bio-bim-view'
 import { sampleTree } from './test-support.js'
 import {
   TREE_OVERSCAN,

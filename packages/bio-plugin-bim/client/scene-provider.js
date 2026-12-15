@@ -68,7 +68,7 @@ import {
   PROPERTY_UNSET_COLOR,
   colorForType,
   elementIsVisible,
-} from './logic.js'
+} from '@building-in-one/bio-bim-view'
 import {
   composeLinkMatrix,
   normalizeLinkTransform,

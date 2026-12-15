@@ -49,7 +49,7 @@
  * 夹具断言"调了什么、返回什么"。
  */
 
-import { visibleElementCount } from './logic.js'
+import { visibleElementCount } from '@building-in-one/bio-bim-view'
 
 /** 五条工具的真实注册名（手册、验收与测试都按它取）。 */
 export const BIM_TOOL_NAMES = Object.freeze({

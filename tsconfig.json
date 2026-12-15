@@ -170,6 +170,9 @@
       "path": "packages/bio-ifc-webifc"
     },
     {
+      "path": "packages/bio-bim-view"
+    },
+    {
       "path": "packages/bio-plugin-ifc"
     },
     {

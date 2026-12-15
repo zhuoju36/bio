@@ -29,6 +29,9 @@ importers:
       '@building-in-one/bio-3dm-native':
         specifier: workspace:*
         version: link:../../packages/bio-3dm-native
+      '@building-in-one/bio-bim-view':
+        specifier: workspace:*
+        version: link:../../packages/bio-bim-view
       '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../../packages/bio-bundle
@@ -225,6 +228,8 @@ importers:
       '@building-in-one/bio-occt-native':
         specifier: workspace:*
         version: link:../bio-occt-native
+
+  packages/bio-bim-view: {}
 
   packages/bio-bundle:
     dependencies:
@@ -425,6 +430,9 @@ importers:
 
   packages/bio-plugin-bim:
     dependencies:
+      '@building-in-one/bio-bim-view':
+        specifier: workspace:*
+        version: link:../bio-bim-view
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
