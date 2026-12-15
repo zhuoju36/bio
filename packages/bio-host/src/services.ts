@@ -12,9 +12,11 @@ import {
 import type {
   CoordinationService,
   HttpRouteRegistry,
+  IfcProfile,
+  IfcProfileRegistry,
+  IfcProfileValidator,
   MutableSpatialIndex,
   PluginRegistry,
-  IfcProfileRegistry,
   SpatialNode,
   ToolRegistry,
 } from '@building-in-one/bio-core'
@@ -39,6 +41,19 @@ export interface BioOptions {
   readonly capabilities?: readonly string[]
   /** 覆盖契约版本号。 */
   readonly contractVersion?: string
+  /**
+   * 创建服务时注入的 IFC profile。
+   *
+   * 校验器由部署方提供（例如 `createExternalIdsValidator` 构造的外部命令适配器）；
+   * 只注册 profile 而不给校验器时，校验保持 fail-closed。
+   */
+  readonly ifcProfiles?: readonly IfcProfileRegistration[]
+}
+
+/** 一个待注入的 IFC profile 及其校验器。 */
+export interface IfcProfileRegistration {
+  readonly profile: IfcProfile
+  readonly validator?: IfcProfileValidator
 }
 
 /**
@@ -84,6 +99,9 @@ export class BioService extends Service {
     this.spatial = new SpatialIndexImpl(options.spatial ?? [])
     this.coordination = new CoordinationServiceImpl()
     this.profiles = new IfcIfcProfileRegistryImpl()
+    for (const registration of options.ifcProfiles ?? []) {
+      this.profiles.register(registration.profile, registration.validator)
+    }
     this.plugins = new PluginRegistryImpl()
     this.tools = new ToolRegistryImpl()
     this.http = new HttpRouteRegistryImpl()

@@ -12,6 +12,7 @@
  */
 export * from './events.ts'
 export * from './host.ts'
+export * from './ids-validator.ts'
 export * from './loader-adapter.ts'
 export * from './manifest.ts'
 export * from './services.ts'
