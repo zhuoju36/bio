@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   cableAxialForceReport,
   staticResultOf,
   validateProjectDocumentV8,
@@ -51,7 +51,7 @@ test('cable-suspension：文档 validate 0 error、派生 4 个 cable、工况�
     [],
     `示例文档必须有 0 问题；实际：${report.issues.map((issue) => issue.code).join(', ')}`,
   )
-  assert.equal(workspace.document.formatVersion, FORMAT_VERSION_V8)
+  assert.equal(workspace.document.formatVersion, FORMAT_VERSION)
   assert.equal(workspace.document.cableSections.length, 1)
   assert.equal(workspace.document.cableSections[0]!.family, 'cable')
   assert.deepEqual(

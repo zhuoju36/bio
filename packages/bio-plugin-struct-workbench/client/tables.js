@@ -326,17 +326,17 @@ function emptyTableModel(columns, empty, note = '') {
  */
 const FORCE_COMPONENTS = [
   { key: 'N', positions: [0, 6], unit: 'force' },
-  { key: 'Vy', positions: [1, 7], unit: 'force' },
-  { key: 'Vz', positions: [2, 8], unit: 'force' },
+  { key: 'Vv', positions: [1, 7], unit: 'force' },
+  { key: 'Vw', positions: [2, 8], unit: 'force' },
   { key: 'T', positions: [3, 9], unit: 'moment' },
-  { key: 'My', positions: [4, 10], unit: 'moment' },
-  { key: 'Mz', positions: [5, 11], unit: 'moment' },
+  { key: 'Mv', positions: [4, 10], unit: 'moment' },
+  { key: 'Mw', positions: [5, 11], unit: 'moment' },
 ]
 
 /**
  * 一根构件的内力包络（各工况、各单元、两端取绝对值最大）。
  *
- * @returns {{ N: number, Vy: number, Vz: number, T: number, My: number, Mz: number }
+ * @returns {{ N: number, Vv: number, Vw: number, T: number, Mv: number, Mw: number }
  *   | { problem: string } | undefined}
  *   `undefined` = 拿不到（无结果 / 无映射 / 单元不在端力表里），调用方显示 `—`。
  */

@@ -36,6 +36,7 @@ import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio
 import type { DraftDocument } from '@building-in-one/bio-draft'
 import {
   allocateEntityId,
+  FORMAT_VERSION,
   nodeKey,
   validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
@@ -72,11 +73,11 @@ function currentV8Document(service: DxfImportService): ProjectDocumentV8 {
   if (
     document === null ||
     typeof document !== 'object' ||
-    (document as { readonly formatVersion?: unknown }).formatVersion !== 8
+    (document as { readonly formatVersion?: unknown }).formatVersion !== FORMAT_VERSION
   ) {
     throw new Error(
-      'format-version-unsupported: 结构工作台返回的文档不是 v8；' +
-        'v4 / v5 / v6 / v7 文件已不再支持读取（ADR-0059），请把文档重建 / 导出为 v8 后再导入。',
+      `format-version-unsupported: 结构工作台返回的文档不是 v${FORMAT_VERSION}；` +
+        `v8 及更早文件已不再支持读取（ADR-0021），请把文档重建 / 导出为 v${FORMAT_VERSION} 后再导入。`,
     )
   }
   return document as ProjectDocumentV8

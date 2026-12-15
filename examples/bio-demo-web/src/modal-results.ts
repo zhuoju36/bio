@@ -93,7 +93,7 @@ export interface SerializedModal {
    * 倾斜纯板 / 纯膜的自动结点局部基（P4.2；与静力结果同一口径）。
    *
    * 缺省 = 轴对齐模型 / 旧求解器没有导出该字段，**不是**"没有倾斜面"。
-   * 每个结点 `{ node, axes }`，`axes` 行主序 9 个数（`e1/e2/e3`）。
+   * 每个结点 `{ node, axes }`，`axes` 行主序 9 个数（`u/v/w`）。
    */
   readonly autoLocalAxes?: readonly SerializedAutoLocalAxis[]
   /** 数据本身的问题（非有限值、阶数对不上、形状不认识）；没有问题时整个键不出现。 */

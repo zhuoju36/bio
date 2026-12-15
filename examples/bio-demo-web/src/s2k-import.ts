@@ -18,25 +18,21 @@
  * `CurrUnits` 决定数值单位（样例 `N, mm, C`）。文档层一律 SI（N、m、Pa），
  * 换算是本模块的职责；不支持的单位**显式 422 并点名**，不猜。
  *
- * ## 映射决策（与设计文档 §4 的差异，已记入 ADR-0053）
+ * ## 映射决策（ADR-0021 SAP2000 `(u, v, w)` 对齐）
  *
- *  - **SAP 局部轴方向 ↔ 本仓库局部轴**：SAP 的局部 3 轴对本仓库的 **local-y**
- *    （`u` / 截面宽方向），局部 2 轴对本仓库的 **local-z**（`v` / 截面高方向）。
- *    依据是截面对照：`I33 → Iu`（强轴，绕水平轴）在 SAP 里正是"绕局部 3 轴"，
- *    而本仓库 `Iu` 是绕 `bDir = e2`（水平）的惯性矩。因此
- *    `Dir=Local 3` 的线荷载必须落在 `local-y`，而不是 `local-z`；否则风荷载
- *    会被当成竖向荷载。设计文档 §4 写的"Local 2/3 直接 → local-y/local-z"
- *    与它自己的 `I33 → Iu` 映射矛盾，这里按**物理一致**实现。
+ *  - **SAP 局部轴方向 ↔ 本仓库局部轴**：SAP 的局部 1/2/3 轴直接对应本仓库的
+ *    `u / v / w`（`local-u / local-v / local-w`）：`I33 → Iw`、`I22 → Iv`、
+ *    `Dir=Local 2 → local-v`、`Dir=Local 3 → local-w`。
  *  - **beta（`FRAME LOCAL AXES` 的 `Angle`）**：SAP 的局部 2/3 轴是"默认基再
- *    绕 1 轴转 Angle"。本仓库的 `local-y/z` 是**几何轴**（`frameAxes`，与截面
+ *    绕 1 轴转 Angle"。本仓库的 `local-v/w` 是**几何轴**（`frameAxes(p1, p2)`，与截面
  *    `beta` 无关，见 `bio-struct-model/src/derive.ts` 的说明）。所以：
- *    - 全局方向荷载：直接投影到几何 `e2/e3`，**不**旋转 beta
+ *    - 全局方向荷载：直接投影到几何 `v/w`，**不**旋转 beta
  *      （旋转会把一份全局竖向荷载转成斜向，样例里 Angle=180 的构件会反向）；
  *    - `Dir=Gravity`：直接写成文档层 `direction: 'gravity'`（q > 0 向下），
  *      不再折成全局 −Z / `global-Z` 再看投影；竖杆 / 斜杆的轴向分量由派生层
  *      折算成等效端节点力（IR `equivalentLoads`），导入阶段不丢分量；
  *    - `Dir=Local 2/3` 荷载：先把 SAP 的旋转轴按 beta 求出方向向量，再投影到
- *      几何 `e2/e3`（等价于"从 SAP 局部轴解释荷载、换算回全局、再分解"）。
+ *      几何 `v/w`（等价于"从 SAP 局部轴解释荷载、换算回全局、再分解"）。
  *
  * ## 替换语义，不是编辑；但留**一步**撤销
  *
@@ -61,7 +57,7 @@
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
   frameAxes,
   nodeKey,
@@ -907,15 +903,14 @@ function propertiesFromRow(
   return {
     A: area * scale.areaToM2,
     J: torsion * scale.inertiaToM4,
-    Iu: i33 * scale.inertiaToM4,
     Iv: i22 * scale.inertiaToM4,
-    // SAP 的 3 轴 ↔ 本仓库 u 轴（见文件头），所以 Asu ← AS3、Asv ← AS2。
-    ...(positive(as3) ? { Asu: as3 * scale.areaToM2 } : {}),
+    Iw: i33 * scale.inertiaToM4,
     ...(positive(as2) ? { Asv: as2 * scale.areaToM2 } : {}),
-    ...(positive(s33) ? { Wu: s33 * scale.sectionModulusToM3 } : {}),
+    ...(positive(as3) ? { Asw: as3 * scale.areaToM2 } : {}),
     ...(positive(s22) ? { Wv: s22 * scale.sectionModulusToM3 } : {}),
-    ...(positive(z33) ? { WplU: z33 * scale.sectionModulusToM3 } : {}),
+    ...(positive(s33) ? { Ww: s33 * scale.sectionModulusToM3 } : {}),
     ...(positive(z22) ? { WplV: z22 * scale.sectionModulusToM3 } : {}),
+    ...(positive(z33) ? { WplW: z33 * scale.sectionModulusToM3 } : {}),
   }
 }
 
@@ -1319,26 +1314,7 @@ function buildSections(
 
 /* ───────────────────────── 局部轴（内部） ───────────────────────── */
 
-/**
- * SAP 的默认局部基（绕 1 轴旋转 `beta` 之前）在本仓库几何基 `(u, v)` 下的表达。
- *
- * SAP：局部 2 轴对水平杆是"竖直向上"、局部 3 轴水平；对**竖直杆**，局部 2 轴
- * 平行全局 X。本仓库：`u = e2` 恒在全局 XY 平面内（水平）、`v = e1 × u`。
- * 由两者定义可推出：
- *  - 非竖直杆：`SAP2 = +v`、`SAP3 = −u`；
- *  - 竖直杆：`SAP2 = +u`、`SAP3 = +v`。
- * 用样例核对：杆沿 −Y、`Angle=180` 时 `SAP3' = +X`，与 SAP 里"风沿 +X"一致。
- */
-function sapDefaultBasis(e1: Vector3, u: Vector3, v: Vector3): {
-  readonly axis2: Vector3
-  readonly axis3: Vector3
-} {
-  const horizontal = Math.hypot(e1[0], e1[1])
-  if (horizontal > 1e-9) return { axis2: v, axis3: [-u[0], -u[1], -u[2]] }
-  return { axis2: u, axis3: v }
-}
-
-/** 绕 `e1` 按右手定则转 `beta`（与派生层 `rotateVector(frame.u, ex, beta)` 同式）。 */
+/** 绕 `u` 按右手定则转 `beta`（与 `frameAxes` 同一旋转）。 */
 function rotateAbout(axis: Vector3, vector: Vector3, angle: number): Vector3 {
   const cos = Math.cos(angle)
   const sin = Math.sin(angle)
@@ -1355,16 +1331,15 @@ function rotateAbout(axis: Vector3, vector: Vector3, angle: number): Vector3 {
   ]
 }
 
-/** 把 SAP 的一条局部分量（1 / 2 / 3）转成**本仓库几何基**下的单位向量。 */
+/** 把 SAP 的一条局部分量（1 / 2 / 3）转成几何 `(u, v, w)` 下的单位向量。 */
 function sapDirectionInBio(
   axis: 1 | 2 | 3,
-  axes: { readonly e1: Vector3; readonly u: Vector3; readonly v: Vector3 },
+  axes: { readonly u: Vector3; readonly v: Vector3; readonly w: Vector3 },
   beta: number,
 ): Vector3 {
-  if (axis === 1) return axes.e1
-  const basis = sapDefaultBasis(axes.e1, axes.u, axes.v)
-  if (axis === 2) return rotateAbout(axes.e1, basis.axis2, beta)
-  return rotateAbout(axes.e1, basis.axis3, beta)
+  if (axis === 1) return axes.u
+  if (axis === 2) return rotateAbout(axes.u, axes.v, beta)
+  return rotateAbout(axes.u, axes.w, beta)
 }
 
 /* ───────────────────────── 主计划（内部数据） ───────────────────────── */
@@ -1530,18 +1505,18 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   const releaseTable = useTable(parsed, used, 'FRAME RELEASE ASSIGNMENTS 1')
   const releasesByFrame = new Map<string, { i: ReleaseDof[]; j: ReleaseDof[] }>()
   const RELEASE_KEYS: readonly (readonly [string, ReleaseDof])[] = [
-    ['PI', 'ux'],
-    ['V2I', 'uy'],
-    ['V3I', 'uz'],
-    ['TI', 'rx'],
-    ['M2I', 'ry'],
-    ['M3I', 'rz'],
-    ['PJ', 'ux'],
-    ['V2J', 'uy'],
-    ['V3J', 'uz'],
-    ['TJ', 'rx'],
-    ['M2J', 'ry'],
-    ['M3J', 'rz'],
+    ['PI', 'du'],
+    ['V2I', 'dv'],
+    ['V3I', 'dw'],
+    ['TI', 'ru'],
+    ['M2I', 'rv'],
+    ['M3I', 'rw'],
+    ['PJ', 'du'],
+    ['V2J', 'dv'],
+    ['V3J', 'dw'],
+    ['TJ', 'ru'],
+    ['M2J', 'rv'],
+    ['M3J', 'rw'],
   ]
   let partialFix = 0
   let releaseMechanism = 0
@@ -1568,7 +1543,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       if (i.length === 0 && j.length === 0) continue
       // 两端同时释放同一平动 / 扭转是机构（文档校验会报 error）。与其让整次导入
       // 422，不如跳过这一根构件的释放并说明——几何仍然有用。
-      const mechanism = i.some((dof) => (dof === 'ux' || dof === 'uy' || dof === 'uz' || dof === 'rx') && j.includes(dof))
+      const mechanism = i.some((dof) => (dof === 'du' || dof === 'dv' || dof === 'dw' || dof === 'ru') && j.includes(dof))
       if (mechanism) {
         releaseMechanism += 1
         collector.skip(
@@ -2149,46 +2124,44 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       continue
     }
     const axes = frameAxes(geometry.p1, geometry.p2)
-    const u = axes.e2
-    const v = axes.e3
     let unit: Vector3
     if (direction.kind === 'global') {
       // 全局方向：直接投影到几何轴，**不**旋转 beta（见文件头）。
       unit = direction.vector
     } else {
-      unit = sapDirectionInBio(direction.axis, { e1: axes.e1, u, v }, geometry.beta)
+      unit = sapDirectionInBio(direction.axis, axes, geometry.beta)
     }
-    const alongX = (value: number): number => value * (unit[0] * axes.e1[0] + unit[1] * axes.e1[1] + unit[2] * axes.e1[2])
-    const qxMax = Math.max(Math.abs(alongX(qAN)), Math.abs(alongX(qBN)))
+    const alongU = (value: number): number => value * (unit[0] * axes.u[0] + unit[1] * axes.u[1] + unit[2] * axes.u[2])
+    const quMax = Math.max(Math.abs(alongU(qAN)), Math.abs(alongU(qBN)))
     const qMax = Math.max(Math.abs(qAN), Math.abs(qBN))
-    if (qxMax > 1e-9 * qMax) {
+    if (quMax > 1e-9 * qMax) {
       frameLoadAxial += 1
       collector.skip(
         'frame-load-axial',
         '该分布荷载包含沿杆轴的分量（非 Gravity 的全局方向投射到竖杆 / 斜杆，或 Local 1），' +
-          '本程序的线荷载只有局部 y/z；整条荷载未导入，不静默丢分量。改用 Dir=Gravity 可导入（轴向分量按等效端节点力施加）。',
+          '当前求解路径仅接入局部 v/w 分布荷载；整条荷载未导入，不静默丢分量。改用 Dir=Gravity 可导入（轴向分量按等效端节点力施加）。',
         frameLabel,
       )
       continue
     }
-    const dot =
-      unit[0] * u[0] + unit[1] * u[1] + unit[2] * u[2]
-    const dotZ =
-      unit[0] * v[0] + unit[1] * v[1] + unit[2] * v[2]
-    const qyA = qAN * dot
-    const qyB = qBN * dot
-    const qzA = qAN * dotZ
-    const qzB = qBN * dotZ
+    const dotV =
+      unit[0] * axes.v[0] + unit[1] * axes.v[1] + unit[2] * axes.v[2]
+    const dotW =
+      unit[0] * axes.w[0] + unit[1] * axes.w[1] + unit[2] * axes.w[2]
+    const qvA = qAN * dotV
+    const qvB = qBN * dotV
+    const qwA = qAN * dotW
+    const qwB = qBN * dotW
     // 分量阈值按**相对量级**取：单位向量点积的浮点尾差（~1e-17）不该生成
     // 一条 q≈0 的线荷载——那会让"荷载条数"虚高，也会给求解器送去无意义的
     // 零荷载。
     const componentEps = 1e-12 * qMax
-    if (Math.abs(qyA) > componentEps || Math.abs(qyB) > componentEps) {
-      bucket.push(lineLoad(geometry.memberId, 'local-y', qyA, qyB))
+    if (Math.abs(qvA) > componentEps || Math.abs(qvB) > componentEps) {
+      bucket.push(lineLoad(geometry.memberId, 'local-v', qvA, qvB))
       loadCount += 1
     }
-    if (Math.abs(qzA) > componentEps || Math.abs(qzB) > componentEps) {
-      bucket.push(lineLoad(geometry.memberId, 'local-z', qzA, qzB))
+    if (Math.abs(qwA) > componentEps || Math.abs(qwB) > componentEps) {
+      bucket.push(lineLoad(geometry.memberId, 'local-w', qwA, qwB))
       loadCount += 1
     }
   }
@@ -2204,7 +2177,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector.warn(
       'frame-load-axial',
       `${frameLoadAxial} 条框架分布荷载含轴向分量（非 Gravity 的全局方向投射到竖杆 / 斜杆，或 Local 1）；` +
-        '本程序的线荷载只有局部 y/z，整条未导入。改用 Dir=Gravity 可导入（轴向分量由派生层按等效端节点力施加）。',
+        '当前求解路径仅接入局部 v/w，整条未导入。改用 Dir=Gravity 可导入（轴向分量由派生层按等效端节点力施加）。',
       'loads',
     )
   }
@@ -2222,7 +2195,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   const areaLoads = useTable(parsed, used, 'AREA LOADS - UNIFORM')
   const surfaceByKey = new Map<
     string,
-    { member: number; direction: 'global-Z' | 'local-z' | 'gravity'; q: number }
+    { member: number; direction: 'global-Z' | 'local-w' | 'gravity'; q: number }
   >()
   let areaLoadUnsupported = 0
   let areaLoadUnknownArea = 0
@@ -2253,7 +2226,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       collector.skip('area-load-unsupported', '面均布荷载的数值缺失或为 0；跳过。', areaLabel)
       continue
     }
-    let direction: 'global-Z' | 'local-z' | 'gravity' | undefined
+    let direction: 'global-Z' | 'local-w' | 'gravity' | undefined
     let q = 0
     if (dir === 'gravity') {
       // SAP 的 Gravity 是**沿世界重力方向的集度**（正值向下），文档层
@@ -2263,7 +2236,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       direction = 'gravity'
       q = value * scale.surfaceLoadToNm2
     } else if (coordSys === 'LOCAL' && dir === '3') {
-      direction = 'local-z'
+      direction = 'local-w'
       q = value * scale.surfaceLoadToNm2
     }
     if (direction === undefined) {
@@ -2497,7 +2470,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   ])
   const documentName = documentNameOf(parsed, options.name)
   const document: ProjectDocumentV8 = {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: documentName,
     units: 'SI',
@@ -2681,7 +2654,7 @@ function toleranceZero(value: number | undefined, target: number): boolean {
 /** 线荷载：i 端集度 `q`，两端不同时写 `q2`。 */
 function lineLoad(
   member: number,
-  direction: 'local-y' | 'local-z' | 'gravity',
+  direction: 'local-v' | 'local-w' | 'gravity',
   q: number,
   q2: number,
 ): LineLoad {

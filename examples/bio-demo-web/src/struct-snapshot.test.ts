@@ -154,7 +154,7 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
 
   assert.equal(snapshot.document?.name, '门式刚架')
   // 显示路径直接读 v8：快照的文档是 joints 一等实体、材料/截面对象化。
-  assert.equal(snapshot.document?.formatVersion, 8)
+  assert.equal(snapshot.document?.formatVersion, 9)
   assert.ok((snapshot.document?.joints.length ?? 0) > 0)
   assert.ok(snapshot.document?.members.every((member) => Array.isArray(member.joints)))
   assert.equal(snapshot.documentError, null)
@@ -1046,7 +1046,7 @@ test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式�
       assert.ok(Number.isFinite(value), `构件 ${memberId} 的 ${name} 不是有限数：${value}`)
     }
   }
-  // 门式刚架恒载跨中 60 kN：两根柱的固定端必然有端弯矩（M_z 非零），
+  // 门式刚架恒载跨中 60 kN：两根柱的固定端必然有端弯矩（M_w 非零），
   // 说明读到的不是一张全零表。
   for (const memberId of [1, 4]) {
     const forces = summarizeMemberForces(
@@ -1056,7 +1056,7 @@ test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式�
     )
     assert.ok(forces !== undefined)
     if ('problem' in forces) assert.fail(forces.problem)
-    assert.ok(forces.Mz > 0, `构件 ${memberId} 的 M_z 应大于零（恒载跨中 60 kN）`)
+    assert.ok(forces.Mw > 0, `构件 ${memberId} 的 M_w 应大于零（恒载跨中 60 kN）`)
   }
 })
 

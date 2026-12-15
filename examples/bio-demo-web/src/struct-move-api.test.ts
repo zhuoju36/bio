@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type { DocumentLink, DocumentRigidLink, FrameSectionDef, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -50,7 +50,7 @@ const RIGID: DocumentRigidLink = {
 /** 一根梁 (0,0,0)–(6,0,0) + Link + 刚性连接 + 一个孤立节点。 */
 function baseDocument(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '几何移动端点',
     units: 'SI',

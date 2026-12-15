@@ -292,7 +292,7 @@ test('open：v4 / v5 / v6 文档一律 400（不再支持读取）', () => {
     const legacy = { ...current, formatVersion: version } as unknown as ProjectDocument
     const failure = expectFailure(openRequest(createWorkbench(), { document: legacy }))
     assert.match(failure.error, /format-version-unsupported/)
-    assert.match(failure.error, /只支持 v8/)
+    assert.match(failure.error, /只支持 v9/)
     assert.ok(
       hasCode(failure.issues, 'format-version-unsupported'),
       `v${version} 的 issues 必须点名 format-version-unsupported`,

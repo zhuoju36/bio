@@ -570,11 +570,11 @@ export function frameSectionFromShape(options: {
 /** 单个 part 的自身几何（面积 / 惯性矩 / 扭转常数 / 剪切面积）与其形心。 */
 export interface PartGeometry {
   readonly A: number
-  readonly Iu: number
   readonly Iv: number
+  readonly Iw: number
   readonly J: number
-  readonly Asu: number
   readonly Asv: number
+  readonly Asw: number
   readonly centroid: readonly [number, number]
 }
 
@@ -612,16 +612,16 @@ export function frameSectionDerived(
   return {
     A: geometry.A,
     centroid: geometry.centroidOffset ?? [0, 0],
-    Iy: geometry.Iu,
-    Iz: geometry.Iv,
+    Iv: geometry.Iv,
+    Iw: geometry.Iw,
     J: geometry.J,
     EA: geometry.A * eRefPa,
-    EIy: geometry.Iu * eRefPa,
-    EIz: geometry.Iv * eRefPa,
+    EIv: geometry.Iv * eRefPa,
+    EIw: geometry.Iw * eRefPa,
     GJ: (geometry.J * eRefPa) / (2 * (1 + (reference?.nu ?? 0.2))),
     massPerLength: geometry.massPerLength / MODEL_DENSITY_FACTOR,
-    Asy: geometry.Asv,
-    Asz: geometry.Asu,
+    Asv: geometry.Asv,
+    Asw: geometry.Asw,
   }
 }
 

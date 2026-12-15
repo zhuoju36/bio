@@ -18,6 +18,7 @@ import { test } from 'node:test'
 
 import {
   CheckRegistry,
+  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -148,20 +149,20 @@ test('求解：显式提交 v8 文档原样接受（打开只接受当前格式�
 
   const v8 = buildWorkspace('portal-frame').document
   const fromV8 = await solveRequest(service, { document: v8 })
-  assert.equal(fromV8.document.formatVersion, 8, 'v8 文档不该被降级成旧视图')
+  assert.equal(fromV8.document.formatVersion, FORMAT_VERSION, 'v9 文档不该被降级成旧视图')
   const openedV8 = opened.at(-1) as ProjectDocumentV8
-  assert.equal(openedV8.formatVersion, 8, '工作台打开的就是调用方提交的 v8 文档')
+  assert.equal(openedV8.formatVersion, FORMAT_VERSION, '工作台打开的就是调用方提交的 v9 文档')
   assert.equal(openedV8.joints.length, v8.joints.length)
   assert.ok(Array.isArray(openedV8.members))
-  // v8 里 Link 已并入 members；调用方不再需要 toV6View 投影。
+  // Link 已并入 members；调用方不再需要 toV6View 投影。
   assert.equal('links' in openedV8, false)
 
-  // 旧版本（v4 / v5 / v6 / v7）不再迁移：求解入口显式拒绝，不送进求解器。
+  // 旧版本（v4 / v5 / v6 / v7 / v8）不再迁移：求解入口显式拒绝，不送进求解器。
   await assert.rejects(
     solveRequest(service, {
-      document: { ...v8, formatVersion: 7 } as unknown as ProjectDocumentV8,
+      document: { ...v8, formatVersion: 8 } as unknown as ProjectDocumentV8,
     }),
-    /format-version-unsupported|只支持 v8/,
+    /format-version-unsupported|只支持 v9/,
   )
 })
 
@@ -512,19 +513,18 @@ test(
 /* ─────────── 真机：门式刚架六类内力列的局部轴口径 ─────────── */
 
 /**
- * 真机回归：**竖弯梁的弯矩在 M_y，柱的弯矩在 M_z**。
+ * 真机回归：**SAP2000 (u,v,w) 下梁和柱的平面内竖弯都在 M_w，剪力在 V_v**。
  *
- * 这是"构件表只读 M_z"那个缺陷的直接证据：门式刚架的梁沿全局 X，
- * 局部轴 `e1=X, e2=Y, e3=Z`，竖向弯曲绕局部 y，落在元组下标 4/10；
- * 只取下标 5/11 的 `M_z` 就会让梁显示 `M_z = 0`，用户会以为梁不受弯。
+ * 门式刚架（XZ 平面）中：
+ *  - 水平梁（u=+X）：v=+Z, w=-Y，平面内弯曲绕 w，弯矩在 Mw（分量 5/11），剪力在 Vv（分量 1/7）；
+ *  - 竖向柱（u=+Z）：v=+X, w=+Y，平面内弯曲同样绕 w，弯矩在 Mw，剪力在 Vv。
  *
  * 用例走**真实链路**（文档 → 派生 → femrs → `/api/solve` 序列化），
  * 再用客户端真实的 `summarizeMemberForcesAcrossCases` 汇总（六个分量
- * 各自取绝对值最大）。P159 之后底栏不再渲染构件表/六列内力，这两个纯聚合
- * 函数仍用于本用例钉住局部轴口径。
+ * 各自取绝对值最大）。
  */
 test(
-  '真机：portal-frame 梁的竖弯在 M_y（Mz=0），柱的竖弯在 M_z（My=0）',
+  '真机：portal-frame 梁和柱的面内竖弯均在 M_w（Mv=0）、剪力在 V_v（Vw=0）',
   { skip: FEMRS_SKIP },
   async (t) => {
     if (FEMRS_PATH === undefined) {
@@ -559,22 +559,19 @@ test(
       const forces = forcesOf(memberId)
       assert.ok(forces !== undefined, `梁 ${memberId} 应能读到内力`)
       if ('problem' in forces) assert.fail(forces.problem)
-      // 梁的竖向弯曲在局部 y：M_y 非零，M_z 精确为 0（面内荷载不产生面外弯矩）。
-      assert.ok(Math.abs(forces.My) > 0, `梁 ${memberId} 的 M_y 必须非零（竖弯）`)
-      assert.equal(forces.Mz, 0, `梁 ${memberId} 的 M_z 应为 0（竖弯不在 M_z）`)
-      // 同一个坑对剪力同样成立：梁的竖向剪力在 V_z，V_y 为 0。
-      assert.ok(Math.abs(forces.Vz) > 0, `梁 ${memberId} 的 V_z 必须非零（竖向剪力）`)
-      assert.equal(forces.Vy, 0, `梁 ${memberId} 的 V_y 应为 0`)
-      t.diagnostic(`梁 #${memberId}: M_y=${forces.My} M_z=${forces.Mz} V_y=${forces.Vy} V_z=${forces.Vz}`)
+      assert.ok(Math.abs(forces.Mw) > 0, `梁 ${memberId} 的 M_w 必须非零（平面内竖弯）`)
+      assert.equal(forces.Mv, 0, `梁 ${memberId} 的 M_v 应为 0（无面外弯矩）`)
+      assert.ok(Math.abs(forces.Vv) > 0, `梁 ${memberId} 的 V_v 必须非零（平面内剪力）`)
+      assert.equal(forces.Vw, 0, `梁 ${memberId} 的 V_w 应为 0`)
+      t.diagnostic(`梁 #${memberId}: M_v=${forces.Mv} M_w=${forces.Mw} V_v=${forces.Vv} V_w=${forces.Vw}`)
     }
     for (const memberId of [1, 4]) {
       const forces = forcesOf(memberId)
       assert.ok(forces !== undefined, `柱 ${memberId} 应能读到内力`)
       if ('problem' in forces) assert.fail(forces.problem)
-      // 柱是竖向构件，同一弯曲落在局部 z：M_z 非零，M_y 为 0。
-      assert.ok(Math.abs(forces.Mz) > 0, `柱 ${memberId} 的 M_z 必须非零（竖弯）`)
-      assert.equal(forces.My, 0, `柱 ${memberId} 的 M_y 应为 0`)
-      t.diagnostic(`柱 #${memberId}: M_y=${forces.My} M_z=${forces.Mz} V_y=${forces.Vy} V_z=${forces.Vz}`)
+      assert.ok(Math.abs(forces.Mw) > 0, `柱 ${memberId} 的 M_w 必须非零（平面内弯曲）`)
+      assert.equal(forces.Mv, 0, `柱 ${memberId} 的 M_v 应为 0`)
+      t.diagnostic(`柱 #${memberId}: M_v=${forces.Mv} M_w=${forces.Mw} V_v=${forces.Vv} V_w=${forces.Vw}`)
     }
   },
 )

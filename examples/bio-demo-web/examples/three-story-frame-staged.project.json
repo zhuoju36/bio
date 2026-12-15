@@ -1,9 +1,9 @@
 {
-  "formatVersion": 8,
+  "formatVersion": 9,
   "guid": "2D3tUAXJP1xwLSyO3IeRyO",
   "name": "三层框架示例（三阶段施工）",
   "units": "SI",
-  "conventions": "bio/v1",
+  "conventions": "bio/v2",
   "specializations": [],
   "codes": [],
   "frameSections": [
@@ -1556,5 +1556,6 @@
       ]
     }
   ],
-  "solidSections": []
+  "solidSections": [],
+  "cableSections": []
 }

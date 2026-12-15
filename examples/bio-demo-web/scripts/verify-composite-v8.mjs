@@ -76,12 +76,12 @@ async function reportWorkspace(id) {
   for (const issue of errors) console.log(`  ✖ ${issue.code}: ${issue.message}`)
 
   const A = props.A
-  const Iu = props.Iu
   const Iv = props.Iv
+  const Iw = props.Iw
   const E = props.E
   const mass = props.massPerLength
-  console.log(`换算截面：A_eq=${num(A)} m², Iu=${num(Iu)} m⁴, Iv=${num(Iv)} m⁴`)
-  console.log(`刚度：EA=${num(E * A)} N, EIu=${num(E * Iu)} N·m², EIv=${num(E * Iv)} N·m²`)
+  console.log(`换算截面：A_eq=${num(A)} m², Iv=${num(Iv)} m⁴, Iw=${num(Iw)} m⁴`)
+  console.log(`刚度：EA=${num(E * A)} N, EIv=${num(E * Iv)} N·m², EIw=${num(E * Iw)} N·m²`)
   console.log(`质量：ΣρA=${num(mass)} kg/m, ρ_eq=${num(props.density)} kg/m³, 标记=${props.densityBasis}`)
 
   const solved = await solver.solve(model)
@@ -124,8 +124,8 @@ const cfstProps = cfst.analysis.elements[0].props
 const L = 3.6
 const E = cfstProps.E
 const A = cfstProps.A
-const I = cfstProps.Iv
-const As = cfstProps.Asu
+const I = cfstProps.Iw
+const As = cfstProps.Asv
 const Gmod = E / (2 * (1 + cfstProps.nu))
 const P = 60_000
 const bending = (P * L ** 3) / (3 * E * I)

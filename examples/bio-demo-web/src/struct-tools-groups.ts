@@ -812,12 +812,12 @@ function batchAssignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
         properties: {
           i: {
             type: 'array',
-            items: { type: 'string', enum: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+            items: { type: 'string', enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
             description: 'i 端释放的自由度',
           },
           j: {
             type: 'array',
-            items: { type: 'string', enum: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+            items: { type: 'string', enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
             description: 'j 端释放的自由度',
           },
         },

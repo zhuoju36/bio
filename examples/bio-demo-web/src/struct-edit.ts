@@ -1279,9 +1279,9 @@ function parseOffsetsField(
  * 与校验器 `validateProjectDocument` **同一份规则**（`releases.ts` 的
  * `parseReleaseEnd` / `releaseMechanismIssues`），错误码也一致：
  *
- *  - 写法：每端必须是 `ux/uy/uz/rx/ry/rz` 的数组，未知分量 / 重复分量拒绝；
+ *  - 写法：每端必须是 `du/dv/dw/ru/rv/rw` 的数组，未知分量 / 重复分量拒绝；
  *  - 只允许 frame 类构件（面 / 体块没有端部释放入口）；
- *  - 两端同名平动 / 扭转 → 机构（`ry`/`rz` 两端释放是标准铰，允许）。
+ *  - 两端同名平动 / 扭转 → 机构（`rv`/`rw` 两端释放是标准铰，允许）。
  *
  * 空数组 / 只给 `{}` / 两端都空 = **没有释放**（清空该字段），绝不写出
  * `{ i: [], j: [] }` 这种"有字段但无释放"的等价异形——`inputHash` 按原样
@@ -1304,7 +1304,7 @@ function parseReleasesField(
       issue(
         'member-release-invalid',
         `${subject.subject} 的 releases 必须是对象 ` +
-          '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
+          '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 du/dv/dw/ru/rv/rw）；' +
           `实际 ${describeValue(value)}。请修正该字段，或传 null 清空（缺省 = 两端刚接）。`,
         'member.releases',
       ),
@@ -1347,7 +1347,7 @@ function parseReleasesField(
     }
   }
   if (issues.length > 0) return { kind: 'absent' }
-  // 固定顺序（parseReleaseEnd 已按 ux/uy/uz/rx/ry/rz 输出），只保留**有释放**的端。
+  // 固定顺序（parseReleaseEnd 已按 du/dv/dw/ru/rv/rw 输出），只保留**有释放**的端。
   const normalized: { i?: readonly ReleaseDof[]; j?: readonly ReleaseDof[] } = {}
   if (parsedI.dofs.length > 0) normalized.i = parsedI.dofs
   if (parsedJ.dofs.length > 0) normalized.j = parsedJ.dofs
@@ -1673,7 +1673,7 @@ function parseMemberAttributes(
                   ? '体块构件只能引用体块截面（solidSections）：唯一作用是指向材料。'
                   : sectionFamily === 'cable'
                     ? '索构件只能引用索截面（cableSections：材料 + 面积，无 I / J）。'
-                    : '框架构件只能引用框架截面（frameSections）：面 / 体块 / 索截面派生不出 A/Iu/Iv/J。'),
+                    : '框架构件只能引用框架截面（frameSections）：面 / 体块 / 索截面派生不出 A/Iv/Iw/J。'),
             'member.sectionId',
           ),
         )
@@ -4756,7 +4756,7 @@ function batchFieldSkipReason(
       if (isFrameKind(kind)) {
         return sectionTarget?.frame === true
           ? undefined
-          : '框架构件不能引用面截面（surfaceSections）：派生不出 A/Iu/Iv/J'
+          : '框架构件不能引用面截面（surfaceSections）：派生不出 A/Iv/Iw/J'
       }
       return `${batchKindLabel(kind)}不引用截面：刚度只由材料与顶点决定`
     case 'releases':
