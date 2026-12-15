@@ -454,6 +454,13 @@ export const store = {
    */
   showAxes: storedDisplay.showAxes,
   /**
+   * 全局「显示参照」开关（DXF / DWG 只读显示层；默认开，本地显示偏好）。
+   *
+   * 逐条显隐在项目参照清单里（`references.json` 的 `visible`），这里只是
+   * 本地总开关；两者取与。参照不参与拾取 / 派生 / 求解。
+   */
+  showReferences: storedDisplay.showReferences,
+  /**
    * 对象捕捉（2026-12-05 用户需求）：总开关 / 网格吸附 / 半径 / 网格间距 /
    * 逐类型开关。与显示模式同属**本地界面偏好**：不进文档、不参与求解，
    * 由 `persist.js` 落到 `localStorage`，刷新后保持。
@@ -592,6 +599,21 @@ export const store = {
    * 客户端只连线段，**不重复实现曲线采样**。
    */
   axesGeometry: null,
+  /**
+   * 参照清单（`GET /api/struct/references` 的 `references`）。
+   *
+   * `null` = 尚未加载 / 读取失败；`[]` = 读了、当前工作区没有参照。
+   * 磁盘项目的清单来自项目目录 `references.json`；内存工作台是会话级。
+   */
+  references: null,
+  /** 参照渲染几何（`/api/struct/references/geometry` 的 `references`）。 */
+  referencesGeometry: null,
+  /** 参照读取失败原因（列表或几何任一失败；成功为 null）。 */
+  referencesError: null,
+  /** 参照是否持久化（磁盘项目 true；内存工作台 false，界面必须如实标出）。 */
+  referencesPersistent: false,
+  /** 每次读参照自增；旧响应回来时据此丢弃（切工作区不串数据）。 */
+  referencesToken: 0,
   documentError: null,
   /**
    * `/api/state` 与 `/api/solve` 告诉我们的**文档来源**：`'workbench'` = 工作台
@@ -730,6 +752,12 @@ export const store = {
     this.selectedAxisIds = []
     this.hiddenAxisIds = new Set()
     this.axesGeometry = null
+    // 参照清单属于工作区：换工作区必须清空，避免把 A 项目的参照画到 B 上。
+    this.referencesToken += 1
+    this.references = null
+    this.referencesGeometry = null
+    this.referencesError = null
+    this.referencesPersistent = false
     this.solution = null
     this.timeHistories = null
     this.modal = null
@@ -780,7 +808,9 @@ export const store = {
 
     // 文档快照（截面/荷载样式）与几何是两条通道：读不到不影响画布，读到后由
     // `refreshDocument` 自己 emit。求解后 `bio:struct-solved` 会再读一次。
-    await this.refreshDocument()
+    // 文档快照与参照清单 / 几何是两条独立通道：并行读，读到后各自 emit。
+    // 参照读不到（旧服务端 / 无权限）不影响画布，只记录可读原因。
+    await Promise.all([this.refreshDocument(), this.refreshReferences()])
     // 换模型后可见性口径变了（构件 id 全换）：把工作台镜像一起校准。
     broadcastVisibilityChanged(this.visibilitySnapshot())
   },
@@ -869,6 +899,83 @@ export const store = {
     // 文档换了，构件分类（框架 / 面 / 体块）可能变；隐藏集合与工作台镜像
     // 必须在同一拍更新，否则树/命令会按旧分类放行。
     broadcastVisibilityChanged(this.visibilitySnapshot())
+  },
+
+  /**
+   * 重读参照清单与渲染几何（`/api/struct/references` + `/geometry`）。
+   *
+   * 与 `refreshDocument` 同一套令牌防串：切走工作区 / 后发请求回来时丢弃旧
+   * 响应。读不到不抛（旧服务端 / 没装参照 API 时参照只是不可用），把原因
+   * 放进 `referencesError` 供界面显示；**不会**动结构文档 / 求解 / 几何。
+   *
+   * @returns {Promise<boolean>} 是否完整读到（列表与几何都 ok）
+   */
+  async refreshReferences() {
+    const workspaceId = this.workspaceId
+    if (typeof workspaceId !== 'string' || workspaceId === '') return false
+    this.referencesToken += 1
+    const token = this.referencesToken
+    const query = `workspace=${encodeURIComponent(workspaceId)}`
+    const readError = (body, status) => {
+      if (typeof body?.error === 'string' && body.error.trim() !== '') return body.error
+      if (typeof body?.error?.message === 'string' && body.error.message.trim() !== '') {
+        return body.error.message
+      }
+      if (typeof body?.message === 'string' && body.message.trim() !== '') return body.message
+      return `HTTP ${status}`
+    }
+    try {
+      const [listResponse, geometryResponse] = await Promise.all([
+        fetch(`/api/struct/references?${query}`, {
+          headers: { accept: 'application/json' },
+        }),
+        fetch(`/api/struct/references/geometry?${query}`, {
+          headers: { accept: 'application/json' },
+        }),
+      ])
+      if (token !== this.referencesToken || workspaceId !== this.workspaceId) return false
+      let listBody = null
+      let geometryBody = null
+      try {
+        listBody = await listResponse.json()
+      } catch {
+        listBody = null
+      }
+      try {
+        geometryBody = await geometryResponse.json()
+      } catch {
+        geometryBody = null
+      }
+      if (token !== this.referencesToken || workspaceId !== this.workspaceId) return false
+      let error = null
+      if (listResponse.ok !== true || listBody?.ok !== true) {
+        this.references = null
+        error = readError(listBody, listResponse.status)
+      } else {
+        this.references = Array.isArray(listBody.references) ? listBody.references : []
+        this.referencesPersistent = listBody.persistent === true
+      }
+      if (geometryResponse.ok !== true || geometryBody?.ok !== true) {
+        this.referencesGeometry = []
+        if (error === null) error = readError(geometryBody, geometryResponse.status)
+      } else {
+        this.referencesGeometry = Array.isArray(geometryBody.references)
+          ? geometryBody.references
+          : []
+      }
+      this.referencesError = error
+      this.emit()
+      return error === null
+    } catch (error) {
+      if (token !== this.referencesToken || workspaceId !== this.workspaceId) return false
+      this.references = null
+      this.referencesGeometry = null
+      this.referencesError = `读取参照失败：${
+        error instanceof Error ? error.message : String(error)
+      }`
+      this.emit()
+      return false
+    }
   },
 
   /**
@@ -1667,6 +1774,25 @@ export const store = {
   },
 
   /**
+   * 全局「显示参照」开关（DXF / DWG 只读显示层）。
+   *
+   * 纯视图偏好：默认开、进 localStorage、同值不 emit。逐条显隐是参照清单里
+   * 的字段（`references.json`），这里**不碰清单**——关掉只是不画，重新打开
+   * 后逐条状态原样。参照不参与拾取 / 派生 / 求解。
+   *
+   * @param {unknown} value
+   * @returns {boolean} 状态是否真的变了
+   */
+  setShowReferences(value) {
+    const next = value !== false
+    if ((this.showReferences !== false) === next) return false
+    this.showReferences = next
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /**
    * 对象捕捉总开关（2026-12-05）：关闭后视口回到原来的射线拾取、不画标记。
    *
    * 与显示开关一样是纯视图状态：默认开、进 `localStorage`、同值不 emit。
@@ -1797,6 +1923,7 @@ export const store = {
       showReleases: this.showReleases,
       showGrid: this.showGrid,
       showAxes: this.showAxes,
+      showReferences: this.showReferences,
       showNodeLocalAxes: this.showNodeLocalAxes,
       showFrameLocalAxes: this.showFrameLocalAxes,
       showSurfaceLocalAxes: this.showSurfaceLocalAxes,

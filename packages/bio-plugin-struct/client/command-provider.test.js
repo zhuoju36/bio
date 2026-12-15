@@ -132,19 +132,33 @@ function createFakeFetch(handler) {
   return { fetchImpl, requests }
 }
 
-test('commands()：9 条命令（含 AXIMP 与三条变换）的 id/别名/步骤/选项来自同一张表', () => {
+test('commands()：11 条命令（含 AXIMP / REFIMP / REFMGR 与三条变换）的 id/别名/步骤/选项来自同一张表', () => {
   const provider = createStructCommandProvider({ viewportOf: () => null })
   const commands = provider.commands()
   assert.equal(provider.id, STRUCT_COMMAND_PROVIDER_ID)
   assert.equal(provider.label, '结构')
   assert.deepEqual(
     commands.map((command) => command.id),
-    ['AX', 'AXP', 'AXA', 'AXD', 'AXLS', 'AXIMP', 'AXMOVE', 'AXROTATE', 'AXMIRROR'],
+    [
+      'AX',
+      'AXP',
+      'AXA',
+      'AXD',
+      'AXLS',
+      'AXIMP',
+      'AXMOVE',
+      'AXROTATE',
+      'AXMIRROR',
+      'REFIMP',
+      'REFMGR',
+    ],
   )
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.deepEqual(byId.get('AX').aliases, ['axis'])
   assert.deepEqual(byId.get('AXD').aliases, ['axdelete'])
   assert.deepEqual(byId.get('AXIMP').aliases, ['aximport'])
+  assert.deepEqual(byId.get('REFIMP').aliases, ['refimp', 'refimport'])
+  assert.deepEqual(byId.get('REFMGR').aliases, ['refmgr', 'refmanager'])
   assert.deepEqual(byId.get('AXMOVE').aliases, ['axmove', 'move'])
   assert.deepEqual(byId.get('AXROTATE').aliases, ['axrotate', 'rotate', 'rot'])
   assert.deepEqual(byId.get('AXMIRROR').aliases, ['axmirror', 'mirror', 'mir'])
@@ -155,6 +169,8 @@ test('commands()：9 条命令（含 AXIMP 与三条变换）的 id/别名/步�
   assert.equal(byId.get('AXMOVE').meta.kind, 'axes-transform')
   assert.equal(byId.get('AXROTATE').meta.transform, 'rotate')
   assert.equal(byId.get('AXMIRROR').meta.transform, 'mirror')
+  assert.equal(byId.get('REFIMP').meta.kind, 'reference-import')
+  assert.equal(byId.get('REFMGR').meta.kind, 'reference-manager')
   assert.equal(provider.dock.layout, 'split')
   assert.equal(provider.dock.tab.title, '命令')
   assert.equal(provider.dock.tab.order, 10)
@@ -163,6 +179,36 @@ test('commands()：9 条命令（含 AXIMP 与三条变换）的 id/别名/步�
   assert.equal(provider.dock.classNames.side, 'bio-cmd-dock-side')
   assert.equal(provider.dock.initialPrompt().chips.length > 0, true)
   assert.match(provider.dock.placeholder, /AXMOVE/)
+})
+
+test('REFIMP / REFMGR：只打开注入的参照对话框，不写文档；未注入时报可读错误', async () => {
+  const opened = []
+  const provider = createStructCommandProvider({
+    viewportOf: () => null,
+    openReferenceImport: () => {
+      opened.push('import')
+      return {}
+    },
+    openReferenceManager: () => {
+      opened.push('manager')
+      return {}
+    },
+  })
+  const imported = await provider.execute({ text: 'REFIMP' })
+  assert.equal(imported.ok, true)
+  assert.equal(imported.executed, true)
+  assert.equal(imported.data.commandId, 'REFIMP')
+  assert.match(imported.output, /导入参照/u)
+  const managed = await provider.execute({ text: 'refmanager' })
+  assert.equal(managed.ok, true)
+  assert.equal(managed.data.commandId, 'REFMGR')
+  assert.match(managed.output, /参照管理/u)
+  assert.deepEqual(opened, ['import', 'manager'])
+
+  const missing = createStructCommandProvider({ viewportOf: () => null })
+  const failed = await missing.execute({ text: 'REFIMP' })
+  assert.equal(failed.ok, false)
+  assert.match(failed.message, /没有注入对话框能力/u)
 })
 
 test('AX：交给视口 beginAxisCommand，返回 pending；提交成功只 POST 一次并提示 id', async () => {

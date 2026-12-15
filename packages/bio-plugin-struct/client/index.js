@@ -93,6 +93,12 @@ import { STRUCT_COMMAND_PROVIDER_ID, createStructCommandProvider } from './comma
 import { t } from './i18n.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
+import { createReferenceRibbonCommands } from './references-commands.js'
+import {
+  REFERENCE_STYLES,
+  openReferenceImportDialog,
+  openReferenceManagerDialog,
+} from './references-dialog.js'
 import { displaySettings } from './settings.js'
 import { installInfoNotice, listenStructInfo } from './info.js'
 import { listenResultView } from './result-view.js'
@@ -160,6 +166,14 @@ export default {
         AXES_EDIT_STYLES,
       )
       if (typeof offAxesEditStyles === 'function') disposers.push(offAxesEditStyles)
+    }
+    // 「参照」导入 / 管理对话框的样式（同一套 token 注入；幂等，重挂不叠加）。
+    if (typeof api.injectStylesOnce === 'function') {
+      const offReferenceStyles = api.injectStylesOnce(
+        'bio-plugin-struct.references',
+        REFERENCE_STYLES,
+      )
+      if (typeof offReferenceStyles === 'function') disposers.push(offReferenceStyles)
     }
 
     // ── 画布顶部提示条：只留给**需要下一步/取消**的点画命令 ───────
@@ -268,6 +282,63 @@ export default {
       }
     }
 
+    /**
+     * 「导入参照」的唯一实现：功能区按钮与命令入口都调它。
+     *
+     * 参照是只读显示层，成功后只刷新参照清单 / 几何（`store.refreshReferences`），
+     * 不重读、不修改结构文档，更不触发求解。
+     */
+    const openReferenceImport = () => {
+      try {
+        const handle = openReferenceImportDialog(api, {
+          store,
+          ...(typeof globalThis.fetch === 'function'
+            ? { fetchImpl: globalThis.fetch.bind(globalThis) }
+            : {}),
+          notify: (message, tone) => toastResult(message, tone ?? 'info'),
+          refresh: () => store.refreshReferences(),
+        })
+        if (handle === null) api.notify?.(t('struct.references.noFacade'), 'error')
+        return handle
+      } catch (error) {
+        api.notify?.(
+          t('struct.references.openFailed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        )
+        return null
+      }
+    }
+
+    /**
+     * 「参照管理」的唯一实现：列表 / 显隐 / 颜色 / 删除。
+     *
+     * 同样只刷新参照通道；删除绑定文件副本也只发生在参照层，不碰结构模型。
+     */
+    const openReferenceManage = () => {
+      try {
+        const handle = openReferenceManagerDialog(api, {
+          store,
+          ...(typeof globalThis.fetch === 'function'
+            ? { fetchImpl: globalThis.fetch.bind(globalThis) }
+            : {}),
+          notify: (message, tone) => toastResult(message, tone ?? 'info'),
+          refresh: () => store.refreshReferences(),
+        })
+        if (handle === null) api.notify?.(t('struct.references.noFacade'), 'error')
+        return handle
+      } catch (error) {
+        api.notify?.(
+          t('struct.references.openFailed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        )
+        return null
+      }
+    }
+
     // ── 命令运行时（ADR-0070 M2）────────────────────────────────
     //
     // 结构 profile 现在装 `bio-plugin-command`：provider 与 CAD / CAD3D 同一
@@ -289,6 +360,8 @@ export default {
         notify: (message, tone) => toastResult(message, tone ?? 'info'),
         refresh: () => store.refreshDocument(),
         openImportDialog: () => openAxesImport(),
+        openReferenceImport: () => openReferenceImport(),
+        openReferenceManager: () => openReferenceManage(),
         selectionOf: () =>
           Array.isArray(store.selectedAxisIds) ? [...store.selectedAxisIds] : [],
       })
@@ -503,6 +576,26 @@ export default {
             label: '「轴网 · 变换」',
           })
         : null
+    /**
+     * 「参照」组的导入 / 管理 / 显示开关按钮（order 31–33，紧接「轴网」29）。
+     *
+     * 参照是只读显示层：三个按钮只打开对话框或切本地显示开关，不提交任何
+     * 结构编辑命令。描述符工厂在 `references-commands.js`（纯逻辑，Node 可测）。
+     */
+    const referencesCommands =
+      typeof api.registerRibbonCommand === 'function'
+        ? createRibbonCommandRegistrar({
+            api,
+            commands: () =>
+              createReferenceRibbonCommands({
+                store,
+                openImport: openReferenceImport,
+                openManage: openReferenceManage,
+                report: toastResult,
+              }),
+            label: '「参照」',
+          })
+        : null
     // 对象捕捉（2026-12-05 用户裁决）：不再占「建模」ribbon 页，改状态栏按钮 +
     // 上拉菜单。原「建模」页只有这一组命令，撤掉后页签自动隐藏（ribbon 只显示
     // 有命令的页签）；绘制命令仍在各自的专业页签里。
@@ -524,6 +617,7 @@ export default {
     modelCommands.sync()
     axesCommands?.sync()
     axesTransformCommands?.sync()
+    referencesCommands?.sync()
     // 移除「建模」页后让功能区重算页签可见性（没有命令的页签自动隐藏）。
     try {
       api.shell?.ribbon?.refresh?.()
@@ -606,6 +700,7 @@ export default {
       modelCommands.dispose()
       axesCommands?.dispose()
       axesTransformCommands?.dispose()
+      referencesCommands?.dispose()
       modeCommands.dispose()
       snapStatus.dispose()
     })
@@ -632,6 +727,7 @@ export default {
         // 「轴网」的绘制 / 编辑 / 删除 / 变换按钮在绘制态下禁用（原因：先按 Esc）。
         axesCommands?.sync()
         axesTransformCommands?.sync()
+        referencesCommands?.sync()
       }),
     )
 
@@ -649,6 +745,7 @@ export default {
         // disabledReason 就地更新（注册器只在签名变化时 refresh，不重建按钮）。
         axesCommands?.sync()
         axesTransformCommands?.sync()
+        referencesCommands?.sync()
         snapStatusHandle?.update()
       }),
     )

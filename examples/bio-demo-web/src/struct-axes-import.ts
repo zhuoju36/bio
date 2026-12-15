@@ -541,7 +541,7 @@ function megabytes(bytes: number): string {
 
 /* ─────────────────────────── 扫描 ─────────────────────────── */
 
-interface ParsedDrawing {
+export interface ParsedDrawing {
   readonly document: DraftDocument
   readonly entities: readonly DraftEntity[]
 }
@@ -579,6 +579,21 @@ async function parseDrawing(
     }
   }
   return { ok: true, value: { document, entities } }
+}
+
+/**
+ * 供其它结构导入入口复用同一套「解析 + 实体上限」判定的薄包装。
+ *
+ * 参照几何导入（`struct-reference-geometry.ts`）需要与轴线导入完全相同的
+ * 错误口径（解析器原文、顶层图元上限）；不另写第二套 `parser.open`。
+ */
+export async function parseAxesDrawing(
+  bytes: Uint8Array,
+  parser: AxesDrawingParser,
+): Promise<
+  { readonly ok: true; readonly value: ParsedDrawing } | { readonly ok: false; readonly body: AxesImportFailureBody }
+> {
+  return parseDrawing(bytes, parser)
 }
 
 function emptyLayerCounts(): Record<AxesImportLayerKind, number> {
@@ -966,13 +981,16 @@ interface Transform {
   readonly rotation: number
 }
 
-interface CurveConversionFailure {
+/** 导入变换（与 `buildImportOptions` 的 `unitScale` / `origin` / `rotation` 同口径）。 */
+export type AxesImportTransform = Transform
+
+export interface CurveConversionFailure {
   readonly ok: false
   readonly code: AxesImportSkipCode
   readonly message: string
 }
 
-type CurveConversion =
+export type CurveConversion =
   | {
       readonly ok: true
       readonly curve: GeoCurveShape
@@ -1459,6 +1477,20 @@ function convertEntity(entity: DraftEntity, transform: Transform): CurveConversi
       }
     }
   }
+}
+
+/**
+ * 把一个图元按导入变换转成几何曲线（不校验；契约与轴线导入完全同一份）。
+ *
+ * 参照几何导入复用它，不再复制 line / circle / arc / polyline / ellipse /
+ * spline 的字段校验与单位 / 原点 / 旋转换算。`insert` 与文字 / 填充等仍在
+ * 这里返回 `kind-not-importable`；块展开与"跳过并给 warning"由调用方负责。
+ */
+export function convertAxesDrawingEntity(
+  entity: DraftEntity,
+  transform: AxesImportTransform,
+): CurveConversion {
+  return convertEntity(entity, transform)
 }
 
 /* ─────────────────────────── 跳过统计 ─────────────────────────── */

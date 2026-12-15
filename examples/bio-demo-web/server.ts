@@ -387,6 +387,18 @@ import {
   axesImportScanRequest,
 } from './src/struct-axes-import.ts'
 import {
+  MAX_REFERENCE_BYTES,
+  REFERENCES_ENDPOINT,
+  REFERENCES_GEOMETRY_ENDPOINT,
+  REFERENCES_IMPORT_ENDPOINT,
+  createReferenceSessionStore,
+  referenceDeleteRequest,
+  referenceGeometryRequest,
+  referenceImportRequest,
+  referenceListRequest,
+  referenceUpdateRequest,
+} from './src/struct-reference-store.ts'
+import {
   base64JsonBodyLimit,
   checkLocalFilePath,
   resolveFileCapabilities,
@@ -540,6 +552,11 @@ const workspaceRoots = openWorkspaceRoots({
 })
 /** 磁盘项目访问面：`default:项目` / 旧 `fs:项目` / `work:子/项目` 都由它解析。 */
 const workspaceProjects = createWorkspaceProjectResolver(workspaceRoots)
+/**
+ * 内存工作台的参照会话存储（夹具等非磁盘工作区；仅本进程、明确不持久化）。
+ * 磁盘项目的参照清单在各自项目目录的 `references.json` sidecar 里。
+ */
+const referenceSession = createReferenceSessionStore()
 
 /**
  * M3：`BIO_SERVER_FILES=1` 的演示模式把已登记的工作区根并入文件 IO 允许根。
@@ -8591,6 +8608,165 @@ async function handleRequest(
         json(response, status, jointResult)
         return
       }
+    }
+
+    // ── 参照（DXF / DWG 只读显示层，workspace 作用域）────────────────
+    //
+    //   GET    /api/struct/references?workspace=…          列出参照（含缺失状态）
+    //   POST   /api/struct/references/import?workspace=…   导入 { source, mode, options? }
+    //   GET    /api/struct/references/geometry?workspace=… 每个参照的按图层线段
+    //   PATCH  /api/struct/references/:id?workspace=…      改显隐 / 名称 / 颜色
+    //   DELETE /api/struct/references/:id?workspace=…      删除（绑定模式一并删副本）
+    //
+    // 参照清单在**项目目录**的 `references.json` sidecar（磁盘项目）或进程内
+    // 会话（内存工作台）；**不写 `project.json`、不进结构文档 / 派生 / 求解**。
+    // 判定与持久化在 `src/struct-reference-store.ts`（可直接单测）；这里只做
+    // HTTP 帧：方法检查、读 JSON、把当前 workspace 访问面与文件能力传进去。
+    if (
+      url.pathname === REFERENCES_ENDPOINT ||
+      url.pathname === REFERENCES_GEOMETRY_ENDPOINT ||
+      url.pathname === REFERENCES_IMPORT_ENDPOINT ||
+      url.pathname.startsWith(`${REFERENCES_ENDPOINT}/`)
+    ) {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法管理结构参照。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const referenceContext = {
+        access: workspaceProjects,
+        capabilities: fileIoCapabilities,
+        session: referenceSession,
+      }
+      const workspace = url.searchParams.get('workspace') ?? ''
+      const methodNotAllowed = (message: string): void => {
+        json(response, 405, {
+          ok: false,
+          error: { code: 'method-not-allowed', message, field: 'method' },
+        })
+      }
+      if (url.pathname === REFERENCES_ENDPOINT) {
+        if (request.method !== 'GET') {
+          methodNotAllowed('/api/struct/references 只接受 GET（导入用 /api/struct/references/import）。')
+          return
+        }
+        const result = await referenceListRequest(referenceContext, { workspace })
+        json(response, result.status, result.body)
+        return
+      }
+      if (url.pathname === REFERENCES_GEOMETRY_ENDPOINT) {
+        if (request.method !== 'GET') {
+          methodNotAllowed('/api/struct/references/geometry 只接受 GET。')
+          return
+        }
+        const result = await referenceGeometryRequest(referenceContext, { workspace })
+        json(response, result.status, result.body)
+        return
+      }
+      if (url.pathname === REFERENCES_IMPORT_ENDPOINT) {
+        if (request.method !== 'POST') {
+          methodNotAllowed('/api/struct/references/import 只接受 POST（body 是 { source, mode, options? } JSON）。')
+          return
+        }
+        const bodyRead = await readFileIoJsonBody(
+          request,
+          base64JsonBodyLimit(MAX_REFERENCE_BYTES),
+        )
+        if (!bodyRead.ok) {
+          json(response, bodyRead.status, bodyRead.body)
+          return
+        }
+        let payload: unknown
+        try {
+          payload = bodyRead.text.trim() === '' ? {} : JSON.parse(bodyRead.text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'invalid-json',
+              message: '请求体不是合法 JSON；需要 { source: FileSource, mode, options? }。',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const result = await referenceImportRequest(referenceContext, { workspace, payload })
+        json(response, result.status, result.body)
+        return
+      }
+      const rawId = url.pathname.slice(REFERENCES_ENDPOINT.length + 1)
+      let id: string
+      try {
+        id = decodeURIComponent(rawId)
+      } catch {
+        json(response, 400, {
+          ok: false,
+          error: { code: 'reference-id-invalid', message: '参照 id 不是合法的 URL 编码。', field: 'id' },
+        })
+        return
+      }
+      if (id === '' || id.includes('/')) {
+        json(response, 404, {
+          ok: false,
+          error: {
+            code: 'reference-not-found',
+            message: `未知的参照端点：${url.pathname}。`,
+            field: 'id',
+          },
+        })
+        return
+      }
+      if (request.method === 'DELETE') {
+        const result = await referenceDeleteRequest(referenceContext, { workspace, id })
+        json(response, result.status, result.body)
+        return
+      }
+      if (request.method === 'PATCH') {
+        let text: string
+        try {
+          text = await readBody(request)
+        } catch (error) {
+          if (error instanceof RequestBodyTooLargeError) {
+            json(response, 413, {
+              ok: false,
+              error: { code: error.code, message: error.message, field: 'body' },
+            })
+            return
+          }
+          throw error
+        }
+        let payload: unknown
+        try {
+          payload = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'invalid-json',
+              message: '请求体不是合法 JSON；需要 { visible?, name?, color? }。',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const result = await referenceUpdateRequest(referenceContext, {
+          workspace,
+          id,
+          patch: payload,
+        })
+        json(response, result.status, result.body)
+        return
+      }
+      methodNotAllowed(`/api/struct/references/${id} 只接受 PATCH / DELETE。`)
+      return
     }
 
     // ── 轴线导入（DXF / DWG 原始字节，ADR-0070 之后的用户需求）────────

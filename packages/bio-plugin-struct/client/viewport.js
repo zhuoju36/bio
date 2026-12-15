@@ -204,6 +204,7 @@ import {
   chooseBoxSelection,
   summarizeAxesGeometry,
 } from './axes-overlay.js'
+import { buildReferencesGeometry } from './references-overlay.js'
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import {
@@ -1290,6 +1291,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'releases',
       // ADR-0070 M1：轴线叠加层（一个 LineSegments 批次画全部轴线）。
       'axes',
+      // DXF / DWG 参照（只读显示层；独立批次，不参与拾取 / 派生 / 求解）。
+      'references',
     ]) {
       groups[name] = new THREE.Group()
     }
@@ -1323,6 +1326,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'releases',
       // ADR-0070 M1：轴线是模型参照（不是结果叠加），归 `struct-model`。
       'axes',
+      // 参照独立成组：与轴线一样不参与分析，只在显示层画。
+      'references',
     ]
     /** 模型方案 provider 拥有的组（诊断 + 销毁时清理）。 */
     const MODEL_SCENE_GROUPS = [
@@ -1457,6 +1462,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     axesObject.frustumCulled = false
     axesObject.visible = false
     groups.axes.add(axesObject)
+    /**
+     * 参照叠加层（DXF / DWG 只读显示层）：**整场一个** `LineSegments` 批次。
+     *
+     * 服务端已经按图层合并好线段，本批次只按参照显隐 / 全局开关过滤、写顶点色
+     * 并加极小 z 偏移。**不注册 PickProvider**：参照不参与点选 / 框选 / 捕捉，
+     * 也不进入任何结构计算。
+     */
+    const referencesObject = new THREE.LineSegments(
+      new THREE.BufferGeometry(),
+      palette.referenceBase,
+    )
+    referencesObject.frustumCulled = false
+    referencesObject.visible = false
+    groups.references.add(referencesObject)
     /** 实体截面几何缓存：同一份截面参数只建一次单位棱柱（P290）。 */
     const sectionGeometries = createSectionGeometryCache()
     const gizmo = createGizmo()
@@ -2496,6 +2515,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       segmentCount: 0,
       drawnIds: [],
       sampleCount: 0,
+    }
+
+    /**
+     * 参照批次重建（DXF / DWG 只读显示层）。
+     *
+     * 数据全部来自 `store.referencesGeometry`（服务端按图层合并的线段）与
+     * `store.showReferences`；视口不解析图纸、不重复实现单位 / 原点 / 旋转。
+     * 只读显示：没有拾取、没有捕捉，也不影响结构模型。
+     */
+    function rebuildReferences() {
+      const built = buildReferencesGeometry(store.referencesGeometry, {
+        showReferences: store.showReferences !== false,
+      })
+      const geometry = referencesObject.geometry
+      geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+      geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+      geometry.setDrawRange(0, built.segmentCount * 2)
+      geometry.computeBoundingSphere()
+      referencesObject.visible = built.segmentCount > 0
+      referencesStats.segmentCount = built.segmentCount
+      referencesStats.drawnIds = built.drawnIds
+      referencesStats.layerCount = built.layerCount
+    }
+
+    /** 参照批次的只读统计（诊断钩子用）。 */
+    const referencesStats = {
+      segmentCount: 0,
+      drawnIds: [],
+      layerCount: 0,
     }
 
     /** 未激活构件（施工阶段幽灵）：不可拾取，但不是"隐藏"。 */
@@ -10241,6 +10289,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       showAxes: undefined,
       hiddenAxes: '',
       axesSelection: '',
+      referencesGeometry: undefined,
+      showReferences: undefined,
     }
 
     /**
@@ -10445,6 +10495,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         axesSelectionChanged ||
         documentChanged
 
+      // 参照（DXF / DWG 只读显示层）：几何 / 全局开关变化只重建参照批次，
+      // 不触发模型重建，也不参与任何结构计算。
+      const referencesGeometryChanged = store.referencesGeometry !== last.referencesGeometry
+      const showReferencesChanged =
+        (store.showReferences !== false) !== last.showReferences
+      const referencesNeedRebuild = referencesGeometryChanged || showReferencesChanged
+
       last = {
         geometry: store.geometry,
         document: store.document,
@@ -10496,6 +10553,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showAxes: store.showAxes !== false,
         hiddenAxes: hiddenAxesSignature,
         axesSelection: axesSelectionSignature,
+        referencesGeometry: store.referencesGeometry,
+        showReferences: store.showReferences !== false,
       }
 
       // 云图颜色是**烘焙进几何**的：换了工况/结果而仍处于应力视图时，
@@ -10623,6 +10682,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 轴线批次：独立于派生模型（轴线不参与分析），只按自己的显隐/选择重建。
       if (axesNeedRebuild) rebuildAxes()
+      // 参照批次：独立于派生模型（只读显示层），只按自己的显隐重建。
+      if (referencesNeedRebuild) rebuildReferences()
       // 局部轴先按新场景重建，再 fit：fit 用的是刚更新的包围盒。解锁后
       // 画布只剩原始结构，相机因此不会停在旧变形图/缩放态。
       if (localAxesRebuild) rebuildLocalAxes()
@@ -10992,6 +11053,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
         // Phase 3 验收：网格真的由内核建、且显隐/尺寸可查（不是只看 store 开关）。
         grid: grid === null ? null : grid.info(),
+        // 参照（只读显示层）的实际画面统计：证明显隐 / 开关真的改了批次。
+        references: {
+          ...referencesStats,
+          showReferences: store.showReferences !== false,
+          geometryCount: Array.isArray(store.referencesGeometry)
+            ? store.referencesGeometry.length
+            : 0,
+        },
         toast: {
           tone: toastHost.dataset?.tone ?? null,
           visible: toastView.visible,
