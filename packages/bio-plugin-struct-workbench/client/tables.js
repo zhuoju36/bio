@@ -315,14 +315,14 @@ function emptyTableModel(columns, empty, note = '') {
  * 端力 12 元组里的**六类**分量（局部坐标，`frame3d`）。
  *
  * 下标 i 端 0–5、j 端 6–11；`unit` 只决定显示格式（力 / 力矩），不参与求和。
- * 顺序与 `struct.run` 摘要的口径一致（N / Vy / Vz / T / My / Mz）。
+ * 顺序与 `struct.run` 摘要的口径一致（N / Vv / Vw / T / Mv / Mw）。
  *
  * P159 之后底栏结果表只显示概览，不再渲染这六列；这两个纯聚合函数仍保留给
  * `examples/bio-demo-web` 的端力快照测试使用——它钉的是"局部轴随构件方向变"，
  * 只取 `M_z` 会让竖弯梁显示 0。以后如果结果表要重新加六类内力列，应复用这两条
  * 规则，而不是另写一套下标。
  *
- * @typedef {{ N: number, Vy: number, Vz: number, T: number, My: number, Mz: number }} MemberForceEnvelope
+ * @typedef {{ N: number, Vv: number, Vw: number, T: number, Mv: number, Mw: number }} MemberForceEnvelope
  */
 const FORCE_COMPONENTS = [
   { key: 'N', positions: [0, 6], unit: 'force' },
