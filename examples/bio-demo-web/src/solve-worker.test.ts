@@ -153,7 +153,7 @@ function mixedDocument(): ProjectDocumentV8 {
         id: 1,
         name: '工况荷载',
         kind: 'dead' as const,
-        loads: [{ kind: 'surface' as const, member: 3, direction: 'local-z' as const, q: -5000 }],
+        loads: [{ kind: 'surface' as const, member: 3, direction: 'local-w' as const, q: -5000 }],
       },
     ],
     loadCases: [

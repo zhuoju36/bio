@@ -43,12 +43,12 @@ const CANTILEVER_BETA1_SQ = 1.875104068711961 ** 2
 
 interface HandValues {
   readonly Aeq: number
-  readonly Iu: number
   readonly Iv: number
+  readonly Iw: number
   readonly massPerLength: number
   readonly EA: number
-  readonly EIu: number
   readonly EIv: number
+  readonly EIw: number
   readonly alphaAxial: number
   readonly alphaFlexural: number
 }
@@ -67,12 +67,12 @@ function cfstHand(Ec: number, Es: number, rhoC: number, rhoS: number, alphaC: nu
   const mass = rhoC * Ac + rhoS * As
   return {
     Aeq,
-    Iu: I,
     Iv: I,
+    Iw: I,
     massPerLength: mass,
     EA: Ec * Aeq,
-    EIu: Ec * I,
     EIv: Ec * I,
+    EIw: Ec * I,
     alphaAxial: (Ec * Ac * alphaC + Es * As * alphaS) / (Ec * Ac + Es * As),
     alphaFlexural: (Ec * Ic * alphaC + Es * Is * alphaS) / (Ec * Ic + Es * Is),
   }
@@ -80,7 +80,7 @@ function cfstHand(Ec: number, Es: number, rhoC: number, rhoS: number, alphaC: nu
 
 function srcHand(Ec: number, Es: number, Er: number, rho: number, alphaC: number, alphaS: number): HandValues {
   const Ac = 0.6 * 0.6
-  const Icu = (0.6 * 0.6 ** 3) / 12
+  const Icw = (0.6 * 0.6 ** 3) / 12
   const Icv = (0.6 * 0.6 ** 3) / 12
   const h = 0.4
   const b = 0.3
@@ -88,7 +88,7 @@ function srcHand(Ec: number, Es: number, Er: number, rho: number, alphaC: number
   const tf = 0.016
   const hw = h - 2 * tf
   const As = 2 * b * tf + hw * tw
-  const Isu = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
+  const Isw = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
   const Isv = (2 * tf * b ** 3 + hw * tw ** 3) / 12
   const db = 0.025
   const Ab = (PI * db ** 2) / 4
@@ -103,30 +103,30 @@ function srcHand(Ec: number, Es: number, Er: number, rho: number, alphaC: number
     [0.265, 0],
     [-0.265, 0],
   ]
-  let Iru = 0
+  let Irw = 0
   let Irv = 0
-  for (const [y, z] of positions) {
-    Iru += ownI + Ab * z * z
-    Irv += ownI + Ab * y * y
+  for (const [w, v] of positions) {
+    Irw += ownI + Ab * v * v
+    Irv += ownI + Ab * w * w
   }
   const Ar = Ab * positions.length
   const nS = Es / Ec
   const nR = Er / Ec
   const Aeq = Ac + nS * As + nR * Ar
-  const Iu = Icu + nS * Isu + nR * Iru
+  const Iw = Icw + nS * Isw + nR * Irw
   const Iv = Icv + nS * Isv + nR * Irv
   const mass = rho * Ac + 7850 * As + 7850 * Ar
   return {
     Aeq,
-    Iu,
     Iv,
+    Iw,
     massPerLength: mass,
     EA: Ec * Aeq,
-    EIu: Ec * Iu,
     EIv: Ec * Iv,
+    EIw: Ec * Iw,
     alphaAxial: (Ec * Ac * alphaC + Es * As * alphaS + Er * Ar * alphaS) / (Ec * Ac + Es * As + Er * Ar),
     alphaFlexural:
-      (Ec * Icu * alphaC + Es * Isu * alphaS + Er * Iru * alphaS) / (Ec * Icu + Es * Isu + Er * Iru),
+      (Ec * Icw * alphaC + Es * Isw * alphaS + Er * Irw * alphaS) / (Ec * Icw + Es * Isw + Er * Irw),
   }
 }
 
@@ -241,10 +241,10 @@ test('SRC 算例：validate 0 error、派生成功、换算截面 / 质量与手
   for (const element of workspace.analysis.elements) {
     const props = element.props ?? {}
     rel(numberProp(props, 'A'), hand.Aeq, 1e-9, `单元 ${element.id} A_eq`)
-    rel(numberProp(props, 'Iu'), hand.Iu, 1e-9, `单元 ${element.id} Iu_eq`)
     rel(numberProp(props, 'Iv'), hand.Iv, 1e-9, `单元 ${element.id} Iv_eq`)
+    rel(numberProp(props, 'Iw'), hand.Iw, 1e-9, `单元 ${element.id} Iw_eq`)
     rel(numberProp(props, 'E') * numberProp(props, 'A'), hand.EA, 1e-9, `单元 ${element.id} EA`)
-    rel(numberProp(props, 'E') * numberProp(props, 'Iu'), hand.EIu, 1e-9, `单元 ${element.id} EIu`)
+    rel(numberProp(props, 'E') * numberProp(props, 'Iw'), hand.EIw, 1e-9, `单元 ${element.id} EIw`)
     rel(numberProp(props, 'massPerLength'), hand.massPerLength, 1e-9, `单元 ${element.id} 线质量`)
     rel(
       numberProp(props, 'density') * numberProp(props, 'A'),
@@ -337,7 +337,7 @@ test('CFST 算例：validate 0 error、派生量与手算逐项一致（1e-9）'
   const hand = cfstHand(concrete.elastic.E * 1000, steel.elastic.E * 1000, 2500, 7850, 1e-5, 1.2e-5)
   const props = workspace.analysis.elements[0]!.props ?? {}
   rel(numberProp(props, 'A'), hand.Aeq, 1e-9, 'CFST A_eq')
-  rel(numberProp(props, 'Iu'), hand.Iu, 1e-9, 'CFST Iu_eq')
+  rel(numberProp(props, 'Iw'), hand.Iw, 1e-9, 'CFST Iw_eq')
   rel(numberProp(props, 'E') * numberProp(props, 'A'), hand.EA, 1e-9, 'CFST EA')
   rel(numberProp(props, 'massPerLength'), hand.massPerLength, 1e-9, 'CFST 线质量')
   rel(numberProp(props, 'density') * numberProp(props, 'A'), hand.massPerLength, 1e-9, 'CFST ρ_eq·A_eq')
@@ -354,8 +354,8 @@ test(
     const props = model.elements[0]!.props ?? {}
     const E = numberProp(props, 'E')
     const A = numberProp(props, 'A')
-    const I = numberProp(props, 'Iv')
-    const As = numberProp(props, 'Asu')
+    const I = numberProp(props, 'Iw')
+    const As = numberProp(props, 'Asv')
     const nu = numberProp(props, 'nu')
     const Gmod = E / (2 * (1 + nu))
 
@@ -415,7 +415,7 @@ test(
     assert.ok(modal)
     const frequencies = [...modal.frequencies]
     const analyticWeak = (CANTILEVER_BETA1_SQ / (2 * Math.PI)) * Math.sqrt(hand.EIv / (hand.massPerLength * L ** 4))
-    const analyticStrong = (CANTILEVER_BETA1_SQ / (2 * Math.PI)) * Math.sqrt(hand.EIu / (hand.massPerLength * L ** 4))
+    const analyticStrong = (CANTILEVER_BETA1_SQ / (2 * Math.PI)) * Math.sqrt(hand.EIw / (hand.massPerLength * L ** 4))
     t.diagnostic(
       `SRC 模态：f1=${frequencies[0]?.toFixed(4)} Hz（弱轴解析 ${analyticWeak.toFixed(4)}），` +
         `f2=${frequencies[1]?.toFixed(4)} Hz（强轴解析 ${analyticStrong.toFixed(4)}）`,
@@ -476,7 +476,7 @@ test(
     const modal = firstOutcomeOfKind(result, 'modal')?.modal
     assert.ok(modal)
     const f1 = modal.frequencies[0]!
-    const analytic = (CANTILEVER_BETA1_SQ / (2 * Math.PI)) * Math.sqrt(hand.EIu / (hand.massPerLength * L ** 4))
+    const analytic = (CANTILEVER_BETA1_SQ / (2 * Math.PI)) * Math.sqrt(hand.EIw / (hand.massPerLength * L ** 4))
     t.diagnostic(`CFST 模态：f1=${f1.toFixed(4)} Hz，解析 ${analytic.toFixed(4)} Hz`)
     assert.ok(Math.abs(f1 - analytic) / analytic < 0.02, `CFST 一阶频率误差超 2%：${f1} vs ${analytic}`)
   },
@@ -620,7 +620,7 @@ test(
         rel(temperature.alpha, entry.hand.alphaAxial, 1e-12, `${entry.name} 均匀 α`)
       } else {
         const expected = handGradientMoment(entry.hand, entry.dtGradient, entry.height)
-        const computed = Math.abs(reactionAt(caseResult, model, 1, 3))
+        const computed = Math.abs(reactionAt(caseResult, model, 1, 4))
         t.diagnostic(`${entry.name} 梯度 ${entry.dtGradient} K：M=${computed.toExponential(9)} N·m，手算 ${expected.toExponential(9)} N·m`)
         rel(computed, expected, 1e-9, `${entry.name} 梯度弯矩 E_refI_eqα_fΔT/h`)
         rel(temperature.alpha, entry.hand.alphaFlexural, 1e-12, `${entry.name} 梯度 α`)
@@ -634,7 +634,7 @@ function handAxialForce(hand: HandValues, dt: number): number {
 }
 
 function handGradientMoment(hand: HandValues, dt: number, height: number): number {
-  return (hand.EIu * hand.alphaFlexural * dt) / height
+  return (hand.EIw * hand.alphaFlexural * dt) / height
 }
 
 /* ─────────────────────────── 文档校验边界 ─────────────────────────── */

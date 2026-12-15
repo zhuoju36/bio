@@ -65,12 +65,12 @@ test('plate：派生成功，4×4 网格的 16 块板全部是 shell4', () => {
   assert.equal(workspace.analysis.restraints?.length, 16, '四边 16 个周边结点各一个支座')
   assert.deepEqual(workspace.derived.warnings, [], '该夹具不应产生派生警告')
 
-  // 面荷载写在 `LoadPattern.loads` 里，方向是局部法向（local-z）。
+  // 面荷载写在 `LoadPattern.loads` 里，方向是局部法向（local-w）。
   const loads = workspace.document.patterns.flatMap((pattern) => pattern.loads)
   const surfaceLoads = loads.filter((load) => load.kind === 'surface')
   assert.equal(surfaceLoads.length, 16, '16 块板各一条面荷载')
   for (const load of surfaceLoads) {
-    assert.equal(load.direction, 'local-z')
+    assert.equal(load.direction, 'local-w')
     assert.equal(load.q, -10_000, 'N/m²，向下（局部 +z 向上）')
   }
 })

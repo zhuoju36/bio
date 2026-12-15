@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   hashAnalysisModel,
 } from '@building-in-one/bio-struct-analysis'
 import { caseResultOf } from '@building-in-one/bio-struct-analysis'
@@ -86,21 +86,21 @@ test('版本门：v7 文档原样打开', () => {
   const workspace = buildWorkspace('portal-frame')
   const document = normalizeOpenDocument(workspace.document)
 
-  assert.equal(document.formatVersion, FORMAT_VERSION_V8)
+  assert.equal(document.formatVersion, FORMAT_VERSION)
   assert.equal(document, workspace.document, 'v7 文档原样返回，不做任何改写')
 })
 
 test('版本门：v4 / v5 / v6 / v7 文档显式拒绝（不再支持读取）', () => {
   const current = buildWorkspace('portal-frame')
   const v6Shape = toV6View(current.document)
-  for (const version of [4, 5, 6, 7]) {
+  for (const version of [4, 5, 6, 7, 8]) {
     assert.throws(
       () => normalizeOpenDocument({ ...v6Shape, formatVersion: version }),
       (error: unknown) => {
         assert.ok(error instanceof Error)
         assert.match(error.message, /format-version-unsupported/)
-        assert.match(error.message, /只支持 v8/)
-        assert.match(error.message, /不做 v7 → v8 迁移/)
+        assert.match(error.message, /只支持 v9/)
+        assert.match(error.message, /不做 v8 及更早版本迁移/)
         return true
       },
       `v${version} 文档必须被拒绝`,
@@ -109,15 +109,15 @@ test('版本门：v4 / v5 / v6 / v7 文档显式拒绝（不再支持读取）',
   assert.throws(() => normalizeOpenDocument(null), /document-malformed/)
 })
 
-test('版本门：v3 文档显式拒绝，文案说明只支持 v8', () => {
+test('版本门：v3 文档显式拒绝，文案说明只支持 v9', () => {
   assert.throws(
     // v3 及更早是破坏性变更（ADR-0024），不提供迁移。
     () => normalizeOpenDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /只支持 v8/)
-      assert.match(error.message, /ADR-0059/)
+      assert.match(error.message, /只支持 v9/)
+      assert.match(error.message, /ADR-0021/)
       return true
     },
   )
@@ -177,8 +177,8 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
         ...element,
         props: {
           ...element.props,
-          Asu: Number.POSITIVE_INFINITY,
           Asv: Number.POSITIVE_INFINITY,
+          Asw: Number.POSITIVE_INFINITY,
         },
       })),
     }
@@ -272,8 +272,8 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
       elements: derived.model.elements.map((element) => {
         const props: Record<string, unknown> = { ...element.props }
         delete props['nu']
-        delete props['Asu']
         delete props['Asv']
+        delete props['Asw']
         return { ...element, props }
       }),
     }

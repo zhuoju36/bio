@@ -22,19 +22,19 @@ import type { FrameStressService, FrameStressSuccessBody } from './frame-stress.
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
 const AREA = 0.3 * 0.6
-const IU = (0.3 * 0.6 ** 3) / 12
+const IW = (0.3 * 0.6 ** 3) / 12
 const IV = (0.6 * 0.3 ** 3) / 12
-const ASU = (5 / 6) * AREA
 const ASV = (5 / 6) * AREA
+const ASW = (5 / 6) * AREA
 const PROPS: Readonly<Record<string, unknown>> = {
   A: AREA,
-  Iu: IU,
   Iv: IV,
-  Wu: IU / 0.3,
+  Iw: IW,
   Wv: IV / 0.15,
-  Asu: ASU,
+  Ww: IW / 0.3,
   Asv: ASV,
-  bDir: [0, 1, 0],
+  Asw: ASW,
+  bDir: [0, -1, 0],
   hDir: [0, 0, 1],
   principalAngle: 0,
 }
@@ -154,12 +154,12 @@ test('聚合：i 取第一个单元 i 端、j 取最后一个单元 j 端、peak
   // peak 轴向 = 绝对值最大者 100 kN（保留正号）。
   assert.equal(member.peak.axial, 100e3 / AREA)
   // peak 剪应力取两端最大（元素 11 的 i 端 30/60 kN）。
-  assert.equal(member.peak.shearY, 30e3 / ASU)
-  assert.equal(member.peak.shearZ, 60e3 / ASV)
-  assert.equal(member.i.shearY, 30e3 / ASU)
-  assert.equal(member.i.shearZ, 60e3 / ASV)
-  assert.equal(member.j.shearY, 10e3 / ASU)
-  assert.equal(member.j.shearZ, 20e3 / ASV)
+  assert.equal(member.peak.shearV, 30e3 / ASV)
+  assert.equal(member.peak.shearW, 60e3 / ASW)
+  assert.equal(member.i.shearV, 30e3 / ASV)
+  assert.equal(member.i.shearW, 60e3 / ASW)
+  assert.equal(member.j.shearV, 10e3 / ASV)
+  assert.equal(member.j.shearW, 20e3 / ASW)
   assert.ok(member.peak.vonMises >= Math.abs(member.peak.axial), 'vm 至少包含轴向项')
   // 构件顺序按 id 升序（不是 Map 插入顺序）。
   assert.deepEqual(

@@ -46,7 +46,7 @@ import type {
   Support,
 } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { loadsRequest, loadsSnapshot } from '@building-in-one/bio-plugin-struct-workbench'
 import type { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
@@ -122,7 +122,7 @@ function baseDocument(
   nextId: number,
 ): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '荷载数值验收',
     units: 'SI',
@@ -201,7 +201,7 @@ function uniformLoads(segments: number): readonly Load[] {
   return Array.from({ length: segments }, (_, index) => ({
     kind: 'line' as const,
     member: index + 1,
-    direction: 'local-z' as const,
+    direction: 'local-v' as const,
     q: -W,
   }))
 }
@@ -314,9 +314,9 @@ test(
     const leftHalf = endForcesOf(context, 4)
     const rightHalf = endForcesOf(context, 5)
     assert.ok(leftHalf !== undefined && rightHalf !== undefined, '跨中两侧单元必须有端力')
-    // 端力 12 元组：[N,Vy,Vz,T,My,Mz, …j 端]；竖弯绕局部 y → 取 My。
-    assertRelative(Math.abs(leftHalf.last[10] ?? Number.NaN), 45_000, 1e-9, '跨中左段 j 端 My')
-    assertRelative(Math.abs(rightHalf.first[4] ?? Number.NaN), 45_000, 1e-9, '跨中右段 i 端 My')
+    // 端力 12 元组：[N,Vv,Vw,T,Mv,Mw, …j 端]；竖弯绕局部 w → 取 Mw。
+    assertRelative(Math.abs(leftHalf.last[11] ?? Number.NaN), 45_000, 1e-9, '跨中左段 j 端 Mw')
+    assertRelative(Math.abs(rightHalf.first[5] ?? Number.NaN), 45_000, 1e-9, '跨中右段 i 端 Mw')
 
     // ③ 跨中挠度：Timoshenko 闭式解（弯曲项就是任务书的 1.0417e-3 m）。
     const bending = (-5 * W * SPAN ** 4) / (384 * E * I)

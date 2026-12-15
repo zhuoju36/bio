@@ -1,9 +1,9 @@
 {
-  "formatVersion": 8,
+  "formatVersion": 9,
   "guid": "2fPXwh9PXDNg6TEtWOxoAq",
   "name": "P358 支座节点复用",
   "units": "SI",
-  "conventions": "bio/v1",
+  "conventions": "bio/v2",
   "specializations": [],
   "codes": [],
   "frameSections": [
@@ -101,5 +101,6 @@
   ],
   "groups": [],
   "patterns": [],
-  "solidSections": []
+  "solidSections": [],
+  "cableSections": []
 }

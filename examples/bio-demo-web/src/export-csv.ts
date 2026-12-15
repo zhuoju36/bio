@@ -241,11 +241,11 @@ const END_FORCE_HEADER = [
   '类型',
   '端',
   '轴力N',
-  '剪力Vy',
-  '剪力Vz',
+  '剪力Vv',
+  '剪力Vw',
   '扭矩T',
-  '弯矩My',
-  '弯矩Mz',
+  '弯矩Mv',
+  '弯矩Mw',
   '基准',
 ] as const
 

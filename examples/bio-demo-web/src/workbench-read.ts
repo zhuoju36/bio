@@ -20,6 +20,7 @@
  * 折文案、快照序列化仍由调用方负责（职责不混）。
  */
 
+import { FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
@@ -85,12 +86,12 @@ export function readWorkbenchDocumentOf(
     if (source === null || typeof source !== 'object') {
       return { document: null, error: '结构工作台返回的文档不是对象。' }
     }
-    if ((source as { readonly formatVersion?: unknown }).formatVersion !== 8) {
+    if ((source as { readonly formatVersion?: unknown }).formatVersion !== FORMAT_VERSION) {
       return {
         document: null,
         error:
-          '结构工作台返回的文档不是 v8；v4 / v5 / v6 / v7 文件已不再支持读取（ADR-0059），' +
-          '请把文档重建 / 导出为 v8 后再打开。',
+          `结构工作台返回的文档不是 v${FORMAT_VERSION}；v8 及更早文件已不再支持读取（ADR-0021），` +
+          `请把文档重建 / 导出为 v${FORMAT_VERSION} 后再打开。`,
       }
     }
     return { document: source as unknown as ProjectDocumentV8, error: null }

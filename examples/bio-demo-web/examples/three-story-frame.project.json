@@ -1,9 +1,9 @@
 {
-  "formatVersion": 8,
+  "formatVersion": 9,
   "guid": "1ydcPvT2L0tfHBu7$1_Ghd",
   "name": "三层框架示例",
   "units": "SI",
-  "conventions": "bio/v1",
+  "conventions": "bio/v2",
   "specializations": [],
   "codes": [],
   "frameSections": [
@@ -2488,5 +2488,6 @@
       "interpolation": "linear"
     }
   ],
-  "solidSections": []
+  "solidSections": [],
+  "cableSections": []
 }

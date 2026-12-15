@@ -42,7 +42,7 @@
 
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   STRUCT_MATERIAL_KINDS,
   inspectTimeFunctionWaveform,
   massSourceDefinitionIssues,
@@ -407,7 +407,7 @@ function syntheticDocument(overrides: {
   readonly cableSections?: readonly CableSection[]
 }): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'definition-check',
     units: 'SI',
