@@ -1112,7 +1112,7 @@ function beamAlongX(): AnalysisModel {
           E: 3.0e10,
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
         },
       },
@@ -1146,8 +1146,8 @@ function columnAlongZ(): AnalysisModel {
           E: 3.0e10,
           b: 0.4,
           h: 0.6,
-          bDir: [1, 0, 0],
-          hDir: [0, 1, 0],
+          bDir: [0, 1, 0],
+          hDir: [1, 0, 0],
         },
       },
     ],
@@ -1163,25 +1163,25 @@ function columnAlongZ(): AnalysisModel {
   }
 }
 
-test('femrs 局部轴：水平杆件沿 X', () => {
-  const { e1, e2, e3 } = frameAxes([0, 0, 0], [6, 0, 0])
-  assertVector(e1, [1, 0, 0])
-  assertVector(e2, [0, 1, 0])
-  assertVector(e3, [0, 0, 1])
+test('femrs 局部轴：水平杆件沿 X（SAP2000 u=+X, v=+Z, w=-Y）', () => {
+  const { u, v, w } = frameAxes([0, 0, 0], [6, 0, 0])
+  assertVector(u, [1, 0, 0])
+  assertVector(v, [0, 0, 1])
+  assertVector(w, [0, -1, 0])
 })
 
-test('femrs 局部轴：竖向杆件沿 Z（局部 y 退化为全局 x）', () => {
-  const { e1, e2, e3 } = frameAxes([0, 0, 0], [0, 0, 4])
-  assertVector(e1, [0, 0, 1])
-  assertVector(e2, [1, 0, 0], '竖杆的局部 y 取全局 x')
-  assertVector(e3, [0, 1, 0])
+test('femrs 局部轴：竖向杆件沿 Z（v=+X, w=+Y）', () => {
+  const { u, v, w } = frameAxes([0, 0, 0], [0, 0, 4])
+  assertVector(u, [0, 0, 1])
+  assertVector(v, [1, 0, 0], '竖杆的局部 v（SAP 2 轴）取全局 +X')
+  assertVector(w, [0, 1, 0], '竖杆的局部 w（SAP 3 轴）= u×v = +Y')
 })
 
 /**
  * 3-4-5 斜杆（0,0,0）→(3,0,4)：300×600 矩形，柱脚固接，端部竖向荷载。
  *
- * 默认截面方向取 §5.3 修复后的正确基：`bDir = 内核 ey = (0,1,0)`、
- * `hDir = 内核 ez = (−0.8,0,0.6)`。用 `props` 可替换成"旧 IR"的坏基，
+ * 默认截面方向取 SAP2000 正确基：`hDir = v = (-0.8, 0, 0.6)`、
+ * `bDir = w = u × v = (0, -1, 0)`。用 `props` 可替换成"旧 IR"的坏基，
  * 专门测求解侧守卫。
  */
 function inclinedBeam345(
@@ -1202,7 +1202,7 @@ function inclinedBeam345(
           E: 3.0e10,
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [-0.8, 0, 0.6],
           ...props,
         },
@@ -1238,11 +1238,11 @@ test('求解守卫：非单位 / 非正交的截面基同样显式失败', async
 
   await assert.rejects(
     () => solver.solve(inclinedBeam345({ bDir: [0, 2, 0] })).then(toLegacyResult),
-    /bDir（u）[\s\S]*单位向量/,
+    /bDir（w）[\s\S]*单位向量/,
   )
-  // 两根轴都垂直于杆轴（沿 X）、但彼此不正交（|u·v| = 0.6）。
+  // 两根轴都垂直于杆轴（沿 X）、但彼此不正交（|v·w| = 0.6）。
   await assert.rejects(
-    () => solver.solve(withElementProps(beamAlongX(), { bDir: [0, 1, 0], hDir: [0, 0.6, 0.8] })).then(toLegacyResult),
+    () => solver.solve(withElementProps(beamAlongX(), { bDir: [0, -1, 0], hDir: [0, -0.6, 0.8] })).then(toLegacyResult),
     /不互相垂直/,
   )
 })
@@ -1270,27 +1270,27 @@ test('求解守卫：水平 / 竖直 / 3-4-5 斜杆 / 带 beta 的斜杆全部�
 })
 
 
-test('惯性矩投影：水平梁 300×600 的强轴惯性矩落在 femrs 局部 y 上', () => {
+test('惯性矩投影：水平梁 300×600 的弱轴 Iv 落 femrs iy、强轴 Iw 落 femrs iz', () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   return solver.solve(beamAlongX()).then(toLegacyResult).then(() => {
     const frame = models[0]!.frames[0]!
-    // 强轴 I = b·h³/12 = 0.3 × 0.6³ / 12 = 5.4e-3
-    assert.ok(Math.abs(frame.iy - 5.4e-3) < 1e-12, `iy = ${frame.iy}`)
-    // 弱轴 I = h·b³/12 = 0.6 × 0.3³ / 12 = 1.35e-3
-    assert.ok(Math.abs(frame.iz - 1.35e-3) < 1e-12, `iz = ${frame.iz}`)
+    // SAP2000 弱轴 Iv = h·b³/12 = 0.6 × 0.3³ / 12 = 1.35e-3（femrs iy）
+    assert.ok(Math.abs(frame.iy - 1.35e-3) < 1e-12, `iy = ${frame.iy}`)
+    // SAP2000 强轴 Iw = b·h³/12 = 0.3 × 0.6³ / 12 = 5.4e-3（femrs iz）
+    assert.ok(Math.abs(frame.iz - 5.4e-3) < 1e-12, `iz = ${frame.iz}`)
   })
 })
 
-test('惯性矩投影：竖向柱 400×600 的强轴惯性矩落在 femrs 局部 y 上', () => {
+test('惯性矩投影：竖向柱 400×600 的 Iv 落 femrs iy、Iw 落 femrs iz', () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   return solver.solve(columnAlongZ()).then(toLegacyResult).then(() => {
     const frame = models[0]!.frames[0]!
-    // 绕全局 x（femrs 局部 y）的惯性矩 = b·h³/12 = 0.4 × 0.6³ / 12
-    assert.ok(Math.abs(frame.iy - (0.4 * 0.6 ** 3) / 12) < 1e-12, `iy = ${frame.iy}`)
-    // 绕全局 y（femrs 局部 z）的惯性矩 = h·b³/12 = 0.6 × 0.4³ / 12
-    assert.ok(Math.abs(frame.iz - (0.6 * 0.4 ** 3) / 12) < 1e-12, `iz = ${frame.iz}`)
+    // 竖柱 v=+X, w=+Y：Iv = h·b³/12 = 0.6 × 0.4³ / 12（femrs iy）
+    assert.ok(Math.abs(frame.iy - (0.6 * 0.4 ** 3) / 12) < 1e-12, `iy = ${frame.iy}`)
+    // Iw = b·h³/12 = 0.4 × 0.6³ / 12（femrs iz）
+    assert.ok(Math.abs(frame.iz - (0.4 * 0.6 ** 3) / 12) < 1e-12, `iz = ${frame.iz}`)
   })
 })
 
@@ -1370,19 +1370,19 @@ function beamWithProps(props: Readonly<Record<string, unknown>>): AnalysisModel 
   return { ...base, elements: [{ ...base.elements[0]!, props }] }
 }
 
-test('截面来源：只给 properties 路径（无 b/h）可求解，J 原样传入、Iy/Iz 由 Iu/Iv 投影', async () => {
+test('截面来源：只给 properties 路径（无 b/h）可求解，J 原样传入、Iv/Iw 由 props 直接投影', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  await solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir: [0, 1, 0], hDir: [0, 0, 1] })).then(toLegacyResult)
+  await solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir: [0, -1, 0], hDir: [0, 0, 1] })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
-  // 这就是文档层 properties 路径派生出的 props 形状：只有 A/Iu/Iv/J，没有 b/h。
+  // 这就是文档层 properties 路径派生出的 props 形状：只有 A/Iv/Iw/J，没有 b/h。
   assert.equal(frame.a, EQUIVALENT_MOMENTS.A, 'A 直接取 props.A')
-  assert.equal(frame.j, EQUIVALENT_MOMENTS.J, 'J 直接取 props.J，不由 Iu/Iv 重算')
-  // 沿 X 的梁：femrs 局部 y = 全局 Y = bDir，局部 z = 全局 Z = hDir。
-  assert.equal(frame.iy, EQUIVALENT_MOMENTS.Iu, '强轴 Iu 落在局部 y')
-  assert.equal(frame.iz, EQUIVALENT_MOMENTS.Iv, '弱轴 Iv 落在局部 z')
+  assert.equal(frame.j, EQUIVALENT_MOMENTS.J, 'J 直接取 props.J，不由 Iv/Iw 重算')
+  // 沿 X 的梁：SAP2000 v = +Z = hDir（弱轴 Iv 落 femrs iy），w = -Y = bDir（强轴 Iw 落 femrs iz）。
+  assert.equal(frame.iy, EQUIVALENT_MOMENTS.Iv, '弱轴 Iv 落在局部 v（femrs iy）')
+  assert.equal(frame.iz, EQUIVALENT_MOMENTS.Iw, '强轴 Iw 落在局部 w（femrs iz）')
 })
 
 test('截面来源：properties 路径与等价矩形 b/h 路径的 addFrame3D 参数逐位一致', async () => {
@@ -1390,7 +1390,7 @@ test('截面来源：properties 路径与等价矩形 b/h 路径的 addFrame3D �
   const solver = new FemrsSolver({ load: () => module as never })
 
   await solver.solve(beamAlongX()).then(toLegacyResult)
-  await solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir: [0, 1, 0], hDir: [0, 0, 1] })).then(toLegacyResult)
+  await solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir: [0, -1, 0], hDir: [0, 0, 1] })).then(toLegacyResult)
 
   const viaRect = models[0]!.frames[0]!
   const viaProperties = models[1]!.frames[0]!
@@ -1405,23 +1405,23 @@ test('截面来源：properties 与 b/h 同时给出时以 properties 为准，�
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // b=h=0.9 是**故意**与 A/Iu/Iv/J 不一致的尺寸，用来抓"特性被尺寸覆盖"。
+  // b=h=0.9 是**故意**与 A/Iv/Iw/J 不一致的尺寸，用来抓"特性被尺寸覆盖"。
   await solver.solve(beamWithProps({
       E: E_MODULUS,
       ...EQUIVALENT_MOMENTS,
       b: 0.9,
       h: 0.9,
-      bDir: [0, 1, 0],
+      bDir: [0, -1, 0],
       hDir: [0, 0, 1],
     })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
   const fromWrongDimensions = rectanglePrincipalMoments({ b: 0.9, h: 0.9 })
   assert.equal(frame.a, EQUIVALENT_MOMENTS.A)
-  assert.equal(frame.iy, EQUIVALENT_MOMENTS.Iu)
-  assert.equal(frame.iz, EQUIVALENT_MOMENTS.Iv)
+  assert.equal(frame.iy, EQUIVALENT_MOMENTS.Iv)
+  assert.equal(frame.iz, EQUIVALENT_MOMENTS.Iw)
   assert.equal(frame.j, EQUIVALENT_MOMENTS.J)
-  assert.notEqual(frame.iy, fromWrongDimensions.Iu, '若用了 b/h，iy 会是另一个值')
+  assert.notEqual(frame.iy, fromWrongDimensions.Iv, '若用了 b/h，iy 会是另一个值')
 })
 
 test('截面来源：既无 properties 也无 b/h 时显式失败，消息含两类键名与实际键', async () => {
@@ -1429,10 +1429,10 @@ test('截面来源：既无 properties 也无 b/h 时显式失败，消息含两
   const solver = new FemrsSolver({ load: () => module as never })
 
   await assert.rejects(
-    () => solver.solve(beamWithProps({ E: E_MODULUS, bDir: [0, 1, 0], hDir: [0, 0, 1] })).then(toLegacyResult),
+    () => solver.solve(beamWithProps({ E: E_MODULUS, bDir: [0, -1, 0], hDir: [0, 0, 1] })).then(toLegacyResult),
     (error: unknown) => {
       assert.ok(error instanceof Error, '应抛 Error')
-      assert.match(error.message, /properties\.A\/Iu\/Iv\/J/, '必须点名显式特性这条路')
+      assert.match(error.message, /properties\.A\/Iv\/Iw\/J/, '必须点名显式特性这条路')
       assert.match(error.message, /b\/h/, '必须点名矩形尺寸这条路')
       assert.match(
         error.message,
@@ -1458,10 +1458,10 @@ test('截面来源：A 为 0 且 b/h 有效时显式失败，不静默改走 b/h
           // b/h 有效——如果实现"先看有效性再选路径"，就会静默用它们。
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
         })).then(toLegacyResult),
-    /A\/Iu\/Iv\/J 不合法[\s\S]*A=0[\s\S]*不会退回 b\/h/,
+    /A\/Iv\/Iw\/J 不合法[\s\S]*A=0[\s\S]*不会退回 b\/h/,
   )
 })
 
@@ -1477,10 +1477,10 @@ test('截面来源：A 为负数时显式失败', async () => {
           A: -0.18,
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
         })).then(toLegacyResult),
-    /A\/Iu\/Iv\/J 不合法[\s\S]*A=-0\.18/,
+    /A\/Iv\/Iw\/J 不合法[\s\S]*A=-0\.18/,
   )
 })
 
@@ -1496,10 +1496,10 @@ test('截面来源：A 为 NaN 时显式失败', async () => {
           A: Number.NaN,
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
         })).then(toLegacyResult),
-    /A\/Iu\/Iv\/J 不合法[\s\S]*A=NaN/,
+    /A\/Iv\/Iw\/J 不合法[\s\S]*A=NaN/,
   )
 })
 
@@ -1515,14 +1515,14 @@ test('截面来源：J 为 Infinity 时显式失败（任一特性键非法都�
           J: Number.POSITIVE_INFINITY,
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
         })).then(toLegacyResult),
     /J 缺失或不是正的有限数[\s\S]*J=Infinity/,
   )
 })
 
-test('截面来源：A/Iu/Iv/J 只给一部分时显式失败并点名缺项，不回退 b/h', async () => {
+test('截面来源：A/Iv/Iw/J 只给一部分时显式失败并点名缺项，不回退 b/h', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
@@ -1531,14 +1531,14 @@ test('截面来源：A/Iu/Iv/J 只给一部分时显式失败并点名缺项，�
       solver.solve(beamWithProps({
           E: E_MODULUS,
           A: EQUIVALENT_MOMENTS.A,
-          Iu: EQUIVALENT_MOMENTS.Iu,
-          // 缺 Iv / J；b/h 有效，但特性键已经"认领"了这条路径。
+          Iv: EQUIVALENT_MOMENTS.Iv,
+          // 缺 Iw / J；b/h 有效，但特性键已经"认领"了这条路径。
           b: 0.3,
           h: 0.6,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
         })).then(toLegacyResult),
-    /Iv \/ J 缺失或不是正的有限数/,
+    /Iw \/ J 缺失或不是正的有限数/,
   )
 })
 
@@ -1558,7 +1558,7 @@ test('截面来源：矩形路径 b 为 0 时显式失败，不退化成零刚�
 
   await assert.rejects(
     () =>
-      solver.solve(beamWithProps({ E: E_MODULUS, b: 0, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] })).then(toLegacyResult),
+      solver.solve(beamWithProps({ E: E_MODULUS, b: 0, h: 0.6, bDir: [0, -1, 0], hDir: [0, 0, 1] })).then(toLegacyResult),
     /b\/h[\s\S]*b=0/,
   )
 })
@@ -1567,19 +1567,19 @@ test('截面来源：properties 路径的主轴与 femrs 局部轴不重合时�
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 绕 X 轴把截面主轴转一个角度（两组方向单位正交）。
-  const bDir = [0, 0.6, 0.8]
-  const hDir = [0, -0.8, 0.6]
+  // 绕 +X 轴把 (v=hDir, w=bDir) 转一个角度（u × hDir = bDir，单位正交）。
+  const hDir = [0, 0.8, 0.6]
+  const bDir = [0, -0.6, 0.8]
   await solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir, hDir })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
-  // ey = (0,1,0)：Iy = Iu·(ey·u)² + Iv·(ey·v)² = Iu·0.36 + Iv·0.64
-  // ez = (0,0,1)：Iz = Iu·0.64 + Iv·0.36
-  const expectedIy = EQUIVALENT_MOMENTS.Iu * 0.6 * 0.6 + EQUIVALENT_MOMENTS.Iv * 0.8 * 0.8
-  const expectedIz = EQUIVALENT_MOMENTS.Iu * 0.8 * 0.8 + EQUIVALENT_MOMENTS.Iv * 0.6 * 0.6
+  // v_ref=(0,0,1), w_ref=(0,-1,0)：
+  // Iw(ref) = Iw*0.36 + Iv*0.64, Iv(ref) = Iw*0.64 + Iv*0.36
+  const expectedIy = EQUIVALENT_MOMENTS.Iw * 0.8 * 0.8 + EQUIVALENT_MOMENTS.Iv * 0.6 * 0.6
+  const expectedIz = EQUIVALENT_MOMENTS.Iw * 0.6 * 0.6 + EQUIVALENT_MOMENTS.Iv * 0.8 * 0.8
   assert.ok(Math.abs(frame.iy - expectedIy) < 1e-15, `iy = ${frame.iy}，期望 ${expectedIy}`)
   assert.ok(Math.abs(frame.iz - expectedIz) < 1e-15, `iz = ${frame.iz}，期望 ${expectedIz}`)
-  assert.notEqual(frame.iy, EQUIVALENT_MOMENTS.Iu, '投影必须真的发生，不能把 Iu 直接当 iy')
+  assert.notEqual(frame.iy, EQUIVALENT_MOMENTS.Iv, '投影必须真的发生，不能把 Iv 直接当 iy')
 })
 
 test('截面来源：E 不是正的有限数时显式失败，并列出实际 props 键', async () => {
@@ -1638,41 +1638,38 @@ test('材料 ν：作为 addFrame3D 尾部参数传给内核；没给时传 unde
   assert.equal(models[1]!.frames[0]!.nu, undefined)
 })
 
-test('剪切面积：水平梁 Asu→as_y、Asv→as_z（与 Iu→iy、Iv→iz 同一投影）', async () => {
+test('剪切面积：水平梁 Asv→as_y、Asw→as_z（与 Iv→iy、Iw→iz 同一投影）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 沿 +X 的梁：bDir = 全局 Y = 局部 y，hDir = 全局 Z = 局部 z。
-  await solver.solve(withElementProps(beamAlongX(), { Asu: 0.12, Asv: 0.2 })).then(toLegacyResult)
+  // 沿 +X 的梁：hDir = 全局 +Z = v，bDir = 全局 -Y = w。
+  await solver.solve(withElementProps(beamAlongX(), { Asv: 0.12, Asw: 0.2 })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
-  assert.equal(frame.asY, 0.12, 'Asu 是剪力沿 u 的剪切面积，落在局部 y')
-  assert.equal(frame.asZ, 0.2, 'Asv 是剪力沿 v 的剪切面积，落在局部 z')
+  assert.equal(frame.asY, 0.12, 'Asv 是剪力沿 v 的剪切面积，落在 femrs asY')
+  assert.equal(frame.asZ, 0.2, 'Asw 是剪力沿 w 的剪切面积，落在 femrs asZ')
 })
 
-test('剪切面积：竖向柱 u→局部 y、v→局部 z（两种杆件的局部轴退化不同）', async () => {
+test('剪切面积：竖向柱 Asv→as_y、Asw→as_z（SAP 竖直杆 v=+X, w=+Y）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 竖杆：局部 y = 全局 x = bDir，局部 z = 全局 y = hDir。
-  await solver.solve(withElementProps(columnAlongZ(), { Asu: 0.3, Asv: 0.4 })).then(toLegacyResult)
+  await solver.solve(withElementProps(columnAlongZ(), { Asv: 0.3, Asw: 0.4 })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
   assert.equal(frame.asY, 0.3)
   assert.equal(frame.asZ, 0.4)
 })
 
-test('剪切面积：截面主轴旋转时按平方权重投影（与 Iu/Iv 同一公式）', async () => {
+test('剪切面积：截面主轴旋转时按平方权重投影（与 Iv/Iw 同一公式）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  const bDir = [0, 0.6, 0.8]
-  const hDir = [0, -0.8, 0.6]
-  await solver.solve(withElementProps(beamAlongX(), { bDir, hDir, Asu: 1, Asv: 4 })).then(toLegacyResult)
+  const hDir = [0, 0.8, 0.6]
+  const bDir = [0, -0.6, 0.8]
+  await solver.solve(withElementProps(beamAlongX(), { bDir, hDir, Asv: 1, Asw: 4 })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
-  // ey = (0,1,0)：as_y = Asu·(ey·u)² + Asv·(ey·v)² = 1×0.36 + 4×0.64
-  // ez = (0,0,1)：as_z = Asu·(ez·u)² + Asv·(ez·v)² = 1×0.64 + 4×0.36
   const expectedAsY = 1 * 0.6 * 0.6 + 4 * 0.8 * 0.8
   const expectedAsZ = 1 * 0.8 * 0.8 + 4 * 0.6 * 0.6
   const asY = frame.asY
@@ -1681,7 +1678,7 @@ test('剪切面积：截面主轴旋转时按平方权重投影（与 Iu/Iv 同�
   assert.ok(asZ !== undefined, '求解器必须把投影后的 as_z 传给内核')
   assert.ok(Math.abs(asY - expectedAsY) < 1e-15, `asY = ${String(asY)}`)
   assert.ok(Math.abs(asZ - expectedAsZ) < 1e-15, `asZ = ${String(asZ)}`)
-  assert.notEqual(asY, asZ, '投影必须真的发生，不能把 Asu 直接当 as_y')
+  assert.notEqual(asY, asZ, '投影必须真的发生，不能把 Asv 直接当 as_y')
 })
 
 test('剪切面积：都不给时 as_y/as_z 传 undefined（内核按 κ·A）', async () => {
@@ -1699,11 +1696,11 @@ test('剪切面积：Infinity 表示该方向忽略剪切，且不会变成 NaN'
 
   // 两向都 Infinity：退化 Euler–Bernoulli（内核 φ = 0）。
   await solver.solve(withElementProps(beamAlongX(), {
-      Asu: Number.POSITIVE_INFINITY,
       Asv: Number.POSITIVE_INFINITY,
+      Asw: Number.POSITIVE_INFINITY,
     })).then(toLegacyResult)
   // 只给一向 Infinity：另一方向的有限值不能被 Infinity×0 污染成 NaN。
-  await solver.solve(withElementProps(beamAlongX(), { Asu: Number.POSITIVE_INFINITY, Asv: 0.15 })).then(toLegacyResult)
+  await solver.solve(withElementProps(beamAlongX(), { Asv: Number.POSITIVE_INFINITY, Asw: 0.15 })).then(toLegacyResult)
 
   const both = models[0]!.frames[0]!
   assert.equal(both.asY, Number.POSITIVE_INFINITY)
@@ -1719,7 +1716,7 @@ test('剪切面积：只给一个主方向时显式失败（同一对主轴缺�
   const solver = new FemrsSolver({ load: () => module as never })
 
   await assert.rejects(
-    () => solver.solve(withElementProps(beamAlongX(), { Asu: 0.15 })).then(toLegacyResult),
+    () => solver.solve(withElementProps(beamAlongX(), { Asv: 0.15 })).then(toLegacyResult),
     /只给出了一个主方向剪切面积[\s\S]*必须成对给出/,
   )
 })
@@ -1730,9 +1727,9 @@ test('剪切面积：非正 / NaN 时显式失败，不静默退化成零刚度'
 
   for (const bad of [0, -0.15, Number.NaN]) {
     await assert.rejects(
-      () => solver.solve(withElementProps(beamAlongX(), { Asu: bad, Asv: 0.15 })).then(toLegacyResult),
-      /Asu=.*非法[\s\S]*剪切面积必须是正的有限数/,
-      `Asu=${String(bad)} 应被拒绝`,
+      () => solver.solve(withElementProps(beamAlongX(), { Asv: bad, Asw: 0.15 })).then(toLegacyResult),
+      /Asv=.*非法[\s\S]*剪切面积必须是正的有限数/,
+      `Asv=${String(bad)} 应被拒绝`,
     )
   }
 })
@@ -2628,10 +2625,10 @@ test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽�
   )
 })
 
-test('端部释放：旧球铰 ["ry","rz"] 映射为掩码 0x30（与 hinge 逐位等价）', async () => {
+test('端部释放：旧球铰 ["rv","rw"] 映射为掩码 0x30（与 hinge 逐位等价）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  await solver.solve(beamWithReleases({ i: ['ry', 'rz'] })).then(toLegacyResult)
+  await solver.solve(beamWithReleases({ i: ['rv', 'rw'] })).then(toLegacyResult)
   const frame = models[0]!.frames[0]!
   // 内核 `hinge() = bend_y + bend_z = 0x30`；适配层统一传掩码、hinge 传 false，
   // 避免两套入口重复/歧义。旧调用语义靠掩码 0x30 保持等价。
@@ -2641,18 +2638,18 @@ test('端部释放：旧球铰 ["ry","rz"] 映射为掩码 0x30（与 hinge 逐�
   assert.equal(frame.hinge2, false)
 })
 
-test('端部释放：6 个分量各自映射到正确的位（ux=1 … rz=32）', async () => {
+test('端部释放：6 个分量各自映射到正确的位（du=1 … rw=32）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
   // 逐个分量单独释放 i 端：单端释放任意分量都合法。
   const cases = [
-    ['ux', 1],
-    ['uy', 2],
-    ['uz', 4],
-    ['rx', 8],
-    ['ry', 16],
-    ['rz', 32],
+    ['du', 1],
+    ['dv', 2],
+    ['dw', 4],
+    ['ru', 8],
+    ['rv', 16],
+    ['rw', 32],
   ] as const
   for (const [dof, bit] of cases) {
     await solver.solve(beamWithReleases({ i: [dof] })).then(toLegacyResult)
@@ -2666,18 +2663,18 @@ test('端部释放：两端独立映射，弯曲两端释放允许', async () =>
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // i 端 ux + ry（1|16 = 17），j 端 rz（32）：一端平动 + 另一端弯曲合法。
+  // i 端 du + rv（1|16 = 17），j 端 rw（32）：一端平动 + 另一端弯曲合法。
   await solver
-    .solve(beamWithReleases({ i: ['ux', 'ry'], j: ['rz'] }))
+    .solve(beamWithReleases({ i: ['du', 'rv'], j: ['rw'] }))
     .then(toLegacyResult)
   assert.deepEqual(
     [models[0]!.frames[0]!.releaseI, models[0]!.frames[0]!.releaseJ],
     [17, 32],
   )
 
-  // 两端同时释放弯曲（ry/rz）是标准两端铰接：各自掩码为 0x30。
+  // 两端同时释放弯曲（rv/rw）是标准两端铰接：各自掩码为 0x30。
   await solver
-    .solve(beamWithReleases({ i: ['ry', 'rz'], j: ['rz', 'ry'] }))
+    .solve(beamWithReleases({ i: ['rv', 'rw'], j: ['rw', 'rv'] }))
     .then(toLegacyResult)
   assert.deepEqual(
     [models[1]!.frames[0]!.releaseI, models[1]!.frames[0]!.releaseJ],
@@ -2698,7 +2695,7 @@ test('端部释放：两端同名平动/扭转由 IR 校验拒绝，消息含单
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  for (const dof of ['ux', 'rx'] as const) {
+  for (const dof of ['du', 'ru'] as const) {
     await assert.rejects(
       () => solver.solve(beamWithReleases({ i: [dof], j: [dof] })).then(toLegacyResult),
       (error: unknown) => {
@@ -2733,7 +2730,7 @@ test('端部位移：模型有释放时映射为 CSR 表（12/单元、与 eleme
     }),
   })
   const solver = new FemrsSolver({ load: () => module as never })
-  const result = await solver.solve(beamWithReleases({ i: ['ry', 'rz'] })).then(toLegacyResult)
+  const result = await solver.solve(beamWithReleases({ i: ['rv', 'rw'] })).then(toLegacyResult)
   const table = result.cases['恒载']!.elementEndDisplacements
   assert.ok(table, '有释放时适配层必须把端位移接进结果')
   assert.deepEqual(Array.from(table.elementIds), [1], '与 elementIds 对齐')
@@ -2775,7 +2772,7 @@ test('端部位移：模型没有释放时不下发（即使内核替身给了�
 test('端部位移：旧内核产物没有该字段时缺省（不补零表）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const result = await solver.solve(beamWithReleases({ i: ['ry'] })).then(toLegacyResult)
+  const result = await solver.solve(beamWithReleases({ i: ['rv'] })).then(toLegacyResult)
   assert.equal(
     Object.hasOwn(result.cases['恒载']!, 'elementEndDisplacements'),
     false,
@@ -2831,12 +2828,13 @@ test('主轴转角：缺省 / 0 / ±1e-10 都照常求解（对称截面与浮�
   assert.equal(models.length, 4, '四条模型都应真的求解（闸不能误伤零转角截面）')
   for (const model of models) {
     assert.equal(model.frames.length, 1)
-    // 零转角时仍走原来的投影：强轴 Iu 落在局部 y 上。
-    assert.ok(Math.abs(model.frames[0]!.iy - 5.4e-3) < 1e-12, `iy = ${model.frames[0]!.iy}`)
+    // 零转角时：弱轴 Iv = h·b³/12 = 1.35e-3 落在 femrs iy，强轴 Iw = b·h³/12 = 5.4e-3 落在 femrs iz。
+    assert.ok(Math.abs(model.frames[0]!.iy - 1.35e-3) < 1e-12, `iy = ${model.frames[0]!.iy}`)
+    assert.ok(Math.abs(model.frames[0]!.iz - 5.4e-3) < 1e-12, `iz = ${model.frames[0]!.iz}`)
   }
 })
 
-test('主轴转角：旧 IR 缺 Iy/Iz/Iyz 时 0.243 rad 仍显式失败（不把角度当 0）', async () => {
+test('主轴转角：缺少 Ivw/sectionAngle 时 0.243 rad 仍显式失败（不把角度当 0）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
@@ -2857,74 +2855,76 @@ test('主轴转角：旧 IR 缺 Iy/Iz/Iyz 时 0.243 rad 仍显式失败（不把
       assert.match(error.message, /截面 id 9/, '有截面 id 时应一并给出')
       assert.ok(error.message.includes(String(angle)), `必须给出弧度值 ${angle}`)
       assert.ok(error.message.includes(String(degrees)), `必须给出角度值 ${degrees}`)
-      assert.match(error.message, /没有局部系的 Iy\/Iz\/Iyz/, '必须说明缺哪组键')
-      assert.match(error.message, /Iyz/, '必须说明丢掉惯性积耦合项')
+      assert.match(error.message, /没有局部系的 Ivw\/sectionAngle/, '必须说明缺哪组键')
+      assert.match(error.message, /Ivw/, '必须说明丢掉惯性积耦合项')
       assert.match(error.message, /重新派生/, '必须给出重新派生这条修法')
       return true
     },
   )
 })
 
-test('主轴转角：v15 IR 带 Iy/Iz/Iyz 时照常求解，并把 Iyz 传给内核', async () => {
+test('主轴转角：带 Iv/Iw/Ivw/sectionAngle 时照常求解，并把 Ivw 传给内核', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
   const angle = 0.243
-  const Iu = 5.4e-3
-  const Iv = 1.35e-3
+  const iv0 = 1.35e-3
+  const iw0 = 5.4e-3
   const cos = Math.cos(angle)
   const sin = Math.sin(angle)
-  const Iy = Iu * cos * cos + Iv * sin * sin
-  const Iz = Iu * sin * sin + Iv * cos * cos
-  const Iyz = (Iu - Iv) * sin * cos
+  const Iv = iv0 * cos * cos + iw0 * sin * sin
+  const Iw = iw0 * cos * cos + iv0 * sin * sin
+  const Ivw = (iw0 - iv0) * sin * cos
 
   await solver.solve(withElementProps(beamAlongX(), {
+      ...EQUIVALENT_MOMENTS,
       principalAngle: angle,
       sectionAngle: angle,
-      Iy,
-      Iz,
-      Iyz,
+      IvStar: iv0,
+      IwStar: iw0,
+      Iv,
+      Iw,
+      Ivw,
     })).then(toLegacyResult)
 
   const frame = models[0]!.frames[0]!
-  assert.equal(frame.iy, Iy, '有局部系 Iy 时直接使用，不再按 bDir/hDir 投影')
-  assert.equal(frame.iz, Iz)
-  assert.equal(frame.iyz, Iyz, '惯性积必须原样传给内核（符号是内核约定 +∫y·z dA）')
+  assert.equal(frame.iy, Iv, '带 Ivw/sectionAngle 时 Iv 直接作为 femrs iy')
+  assert.equal(frame.iz, Iw, '带 Ivw/sectionAngle 时 Iw 直接作为 femrs iz')
+  assert.equal(frame.iyz, Ivw, '惯性积 Ivw 必须原样传给内核')
 })
 
-test('惯性积：旧 IR 与新 IR 的 Iyz=0 都不传（缺省 0 = 内核走解耦旧路径，逐位兼容）', async () => {
+test('惯性积：省略 Ivw 与显式 Ivw=0 都不传（缺省 0 = 内核走解耦旧路径）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 旧 IR：没有 Iy/Iz/Iyz，适配层不能凭空补一个 0 进去。
   await solver.solve(beamAlongX()).then(toLegacyResult)
-  // 新 IR：显式 Iyz = 0（例如 beta = 0 / 90° 的派生结果）。
-  await solver.solve(withElementProps(beamAlongX(), { Iy: 5.4e-3, Iz: 1.35e-3, Iyz: 0 })).then(toLegacyResult)
+  await solver.solve(withElementProps(beamAlongX(), { ...EQUIVALENT_MOMENTS, Iv: 1.35e-3, Iw: 5.4e-3, Ivw: 0, sectionAngle: 0 })).then(toLegacyResult)
 
   for (const [index, model] of models.entries()) {
     assert.equal(model.frames[0]!.iyz, undefined, `第 ${index + 1} 个模型不应传 iyz`)
   }
-  // 新 IR 的 Iy/Iz 仍要直接用（不是"有 Iyz 才用新路径"）。
-  assert.equal(models[1]!.frames[0]!.iy, 5.4e-3)
-  assert.equal(models[1]!.frames[0]!.iz, 1.35e-3)
+  assert.equal(models[1]!.frames[0]!.iy, 1.35e-3)
+  assert.equal(models[1]!.frames[0]!.iz, 5.4e-3)
 })
 
 test('惯性积：90° 的浮点残差（~1e-20）按 0 处理，不让内核误入耦合分支', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  const Iu = 5.4e-3
-  const Iv = 1.35e-3
+  const iv0 = 1.35e-3
+  const iw0 = 5.4e-3
   const angle = Math.PI / 2
   const cos = Math.cos(angle)
   const sin = Math.sin(angle)
-  const iyz = (Iu - Iv) * sin * cos // ≈ 8e-19，不是精确 0
-  assert.notEqual(iyz, 0, '测试前提：90° 的 cos(π/2) 带浮点残差')
+  const ivw = (iw0 - iv0) * sin * cos // ≈ 8e-19，不是精确 0
+  assert.notEqual(ivw, 0, '测试前提：90° 的 cos(π/2) 带浮点残差')
 
   await solver.solve(withElementProps(beamAlongX(), {
-      Iy: Iu * cos * cos + Iv * sin * sin,
-      Iz: Iu * sin * sin + Iv * cos * cos,
-      Iyz: iyz,
+      ...EQUIVALENT_MOMENTS,
+      sectionAngle: angle,
+      Iv: iv0 * cos * cos + iw0 * sin * sin,
+      Iw: iw0 * cos * cos + iv0 * sin * sin,
+      Ivw: ivw,
     })).then(toLegacyResult)
 
   assert.equal(models[0]!.frames[0]!.iyz, undefined, '相对量级低于阈值时按 0 传')
@@ -2954,25 +2954,25 @@ test('端部刚臂：显式零偏移与省略都传 undefined（内核走改造�
   }
 })
 
-test('惯性积：非正定截面（Iy·Iz ≤ Iyz²）显式失败，不把可疑数值交给内核', async () => {
+test('惯性积：非正定截面（Iv·Iw ≤ Ivw²）显式失败，不把可疑数值交给内核', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
   await assert.rejects(
-    () => solver.solve(withElementProps(beamAlongX(), { Iy: 1e-3, Iz: 1e-3, Iyz: 2e-3 })).then(toLegacyResult),
+    () => solver.solve(withElementProps(beamAlongX(), { ...EQUIVALENT_MOMENTS, Iv: 1e-3, Iw: 1e-3, Ivw: 2e-3 })).then(toLegacyResult),
     /惯性矩矩阵非正定/,
   )
 })
 
-test('共旋单元：IR 给了非零 Iyz / 偏移时在适配层显式拒绝（内核会报 NOT_IMPLEMENTED）', async () => {
+test('共旋单元：IR 给了非零 Ivw / 偏移时在适配层显式拒绝（内核会报 NOT_IMPLEMENTED）', async () => {
   const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   const solver = new FemrsSolver({ load: () => module as never })
   const nonlinearModel = nonlinearCantileverModel()
 
   await assert.rejects(
     () =>
-      solver.solve(withElementProps(nonlinearModel, { Iy: 5.4e-3, Iz: 1.35e-3, Iyz: 1e-4 })).then(toLegacyResult),
-    /共旋单元.*非零惯性积 Iyz/su,
+      solver.solve(withElementProps(nonlinearModel, { ...EQUIVALENT_MOMENTS, Iv: 1.35e-3, Iw: 5.4e-3, Ivw: 1e-4 })).then(toLegacyResult),
+    /共旋单元.*非零惯性积 Ivw/su,
   )
   await assert.rejects(
     () => solver.solve(withElementProps(nonlinearModel, { offI: [0.1, 0, 0] })).then(toLegacyResult),
@@ -4109,7 +4109,7 @@ function surfaceLoadPlate(options: SurfacePlateOptions): AnalysisModel {
  * 正好用来验证"文档方向 → 膜荷载 → 内核一致节点力"整条链（不是只喂一个现成的
  * `components[0]`）。
  */
-function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: number): StructModel {
+function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-u', q: number): StructModel {
   const corners: [Point3, Point3, Point3, Point3] = [
     [0, 0, 0],
     [4, 0, 0],
@@ -4268,7 +4268,7 @@ test(
  * 尤其是 `global-Y` 在法向为 −Y 的墙上会投影成**压力**（与 `local-z` 同大小）。
  */
 function wallDocumentWithSurfaceLoad(
-  direction: 'global-Y' | 'local-z',
+  direction: 'global-Y' | 'local-w',
   q: number,
 ): StructModel {
   const corners: [Point3, Point3, Point3, Point3] = [
@@ -4311,7 +4311,7 @@ test(
 
     /** 派生 → 底边固接 → 求解；并断言派生的面荷载分量就是期望的压力。 */
     const solveWall = async (
-      direction: 'global-Y' | 'local-z',
+      direction: 'global-Y' | 'local-w',
       q: number,
       expectedComponents: readonly number[],
     ): Promise<{ readonly displacements: Float64Array; readonly reactions: Float64Array }> => {
@@ -4335,10 +4335,10 @@ test(
       return { displacements: caseResult.displacements, reactions: caseResult.reactions }
     }
 
-    // 墙法向 e3 = −Y：global-Y 的 q=−1000 → p=(0,−1000,0) → p·e3 = +1000（压力）。
-    // local-z 给 +1000 直接就是同一分量。两条路径派生出**逐位相同**的 IR。
+    // 墙法向 w = −Y：global-Y 的 q=−1000 → p=(0,−1000,0) → p·w = +1000（压力）。
+    // local-w 给 +1000 直接就是同一分量。两条路径派生出**逐位相同**的 IR。
     const byGlobal = await solveWall('global-Y', -1000, [0, 0, 1000])
-    const byLocal = await solveWall('local-z', 1000, [0, 0, 1000])
+    const byLocal = await solveWall('local-w', 1000, [0, 0, 1000])
 
     let maxDiff = 0
     let maxValue = 0
@@ -6278,17 +6278,12 @@ test('非线性静力：用 addFrame3DCorotational 建模型，不传 udl / hing
 })
 
 test('非线性静力：共旋单元的 iy/iz 与线性同口径（内核缺陷已修复的守卫）', async () => {
-  // 截面 0.3(Y) × 0.6(Z)：绕局部 y 的惯性矩 = 5.4e-3，绕局部 z = 1.35e-3。
-  // femrs `1ff1c74` 修复了共旋 `strain_energy` 的 iy/iz 互换缺陷后，适配层不再交叉传参：
-  // iy 槽收 Iy=5.4e-3、iz 槽收 Iz=1.35e-3，与线性 `addFrame3D` 完全一致。
-  //
-  // 这条替身断言只是快速哨兵；真正的判定器是下面那条真机大位移双向对拍——
-  // 若有人把交叉传参加回来（或内核再次反掉口径），两个方向的挠度会相差 Iy/Iz 倍。
+  // SAP2000 0.3(w) × 0.6(v)：弱轴 Iv = 1.35e-3（femrs iy），强轴 Iw = 5.4e-3（femrs iz）。
   const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   await new FemrsSolver({ load: () => module as never }).solve(nonlinearCantileverModel()).then(toLegacyResult)
   const frame = models[0]!.corotationalFrames[0]!
-  assert.ok(Math.abs(frame.iy - (0.3 * 0.6 ** 3) / 12) < 1e-15, `iy 槽应收到 Iy，实际 ${frame.iy}`)
-  assert.ok(Math.abs(frame.iz - (0.6 * 0.3 ** 3) / 12) < 1e-15, `iz 槽应收到 Iz，实际 ${frame.iz}`)
+  assert.ok(Math.abs(frame.iy - (0.6 * 0.3 ** 3) / 12) < 1e-15, `iy 槽应收到 Iv，实际 ${frame.iy}`)
+  assert.ok(Math.abs(frame.iz - (0.3 * 0.6 ** 3) / 12) < 1e-15, `iz 槽应收到 Iw，实际 ${frame.iz}`)
 })
 
 test('非线性静力：结果映射到 NonlinearOutcome，cases 只放一条且端力进 globalEndForces', async () => {
@@ -6945,11 +6940,10 @@ function cantileverIr(options: {
         E: NL_E,
         b,
         h,
-        bDir: [0, 1, 0],
+        bDir: [0, -1, 0],
         hDir: [0, 0, 1],
-        // 平面弯曲不激发扭转；J 由矩形形状公式给出。显式给 J 会触发
-        // "A/Iu/Iv/J 四项必须齐全"的显式特性路径，这里不需要。
-        ...(type === 'frame3d' ? { Asu: Number.POSITIVE_INFINITY, Asv: Number.POSITIVE_INFINITY } : {}),
+        // 平面弯曲不激发扭转；J 由矩形形状公式给出。
+        ...(type === 'frame3d' ? { Asv: Number.POSITIVE_INFINITY, Asw: Number.POSITIVE_INFINITY } : {}),
       },
     })
   }
@@ -7051,14 +7045,9 @@ function williamsToggleIr(options: { readonly load: number }): {
       props: {
         E: WIL_E,
         A: WIL_AREA,
-        Iu: WIL_I,
         Iv: WIL_I,
+        Iw: WIL_I,
         J: WIL_I,
-        Iy: WIL_I,
-        Iz: WIL_I,
-        // 截面轴必须垂直于杆轴：bDir 取平面外 Z，hDir = e1 × bDir（也在桁架平面内）。
-        // 旧夹具写死 hDir=(0,1,0)，在斜杆上不垂直于杆轴；本夹具的 Iy=Iz 对称，
-        // 方向只影响名义轴名、不影响刚度，但求解器现在会拒绝这种坏基（ADR-0021 §5.4）。
         bDir: [0, 0, 1],
         hDir: [e1[1], -e1[0], 0],
       },
@@ -8385,7 +8374,7 @@ test('P-Δ：端部释放与 Link 都允许（线性单元的能力边界，按�
   const model: AnalysisModel = {
     ...pDeltaBeam(),
     elements: [
-      { ...base.elements[0]!, releases: { i: ['ry', 'rz'] } },
+      { ...base.elements[0]!, releases: { i: ['rv', 'rw'] } },
       {
         id: 2,
         type: 'link',
@@ -8447,9 +8436,9 @@ test('塑性铰：调用 addFrame3DPlastic，参数顺序 = wasm 的 myI, mzI, m
   assert.deepEqual([frame.n1, frame.n2], [1, 2])
   assert.equal(frame.e, 3.0e10)
   assert.ok(Math.abs(frame.a - 0.3 * 0.6) < 1e-15, 'A = b·h = 0.18')
-  // 截面 0.3(Y) × 0.6(Z)：Iy = 5.4e-3、Iz = 1.35e-3，与线性 frame3d 同口径。
-  assert.ok(Math.abs(frame.iy - (0.3 * 0.6 ** 3) / 12) < 1e-15)
-  assert.ok(Math.abs(frame.iz - (0.6 * 0.3 ** 3) / 12) < 1e-15)
+  // 截面 0.3(w, Y) × 0.6(v, Z)：Iv = h·b³/12 = 1.35e-3（femrs iy），Iw = b·h³/12 = 5.4e-3（femrs iz）。
+  assert.ok(Math.abs(frame.iy - (0.6 * 0.3 ** 3) / 12) < 1e-15)
+  assert.ok(Math.abs(frame.iz - (0.3 * 0.6 ** 3) / 12) < 1e-15)
   assert.ok(frame.j > 0)
   // 材料没给 nu：addFrame3DPlastic 的 nu 是必传 f64，适配层按 wasm addFrame3D
   // 的兼容缺省 0.3 兜底（传 undefined 会变成 NaN）。
@@ -8585,7 +8574,7 @@ test('塑性铰：p-delta 里出现 frame3d-plastic → 显式失败（两条非
 
 test('塑性铰：同端同时有端部释放 → 显式失败（内核 INVALID_MODEL 的提前拦截）', async () => {
   const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
-  const model = plasticCantileverModel({}, { releases: { i: ['ry', 'rz'] } })
+  const model = plasticCantileverModel({}, { releases: { i: ['rv', 'rw'] } })
   // IR 校验（nonlinear 拒绝任何释放）先报；错误里点名 element-release-in-nonlinear。
   await assert.rejects(
     () => new FemrsSolver({ load: () => module as never }).solve(model).then(toLegacyResult),
@@ -8619,19 +8608,17 @@ test('塑性铰：非零 Iyz → 显式失败（内核只做主轴弯曲）', as
         props: {
           ...element.props,
           A: 0.18,
-          Iu: 5.4e-3,
           Iv: 1.35e-3,
+          Iw: 5.4e-3,
           J: 2.0e-4,
-          Iy: 5.4e-3,
-          Iz: 1.35e-3,
-          Iyz: 1.0e-4,
+          Ivw: 1.0e-4,
         },
       },
     ],
   }
   await assert.rejects(
     () => new FemrsSolver({ load: () => module as never }).solve(patched).then(toLegacyResult),
-    /集中塑性铰单元[\s\S]*Iyz/,
+    /集中塑性铰单元[\s\S]*Ivw/,
   )
 })
 
@@ -8640,10 +8627,10 @@ test('塑性铰：剪切面积与内核固定 κ·A 不等价时显式失败；�
   const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 矩形截面派生的 Asu=Asv=5/6·A：与内核缺省逐位同源，接受并照常建单元。
+  // 矩形截面派生的 Asv=Asw=5/6·A：与内核缺省逐位同源，接受并照常建单元。
   await solver.solve(plasticCantileverModel({}, { props: {
-      E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1],
-      Asu: (5 / 6) * A, Asv: (5 / 6) * A,
+      E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, -1, 0], hDir: [0, 0, 1],
+      Asv: (5 / 6) * A, Asw: (5 / 6) * A,
       plastic: { myI: 1e5, mzI: 1.2e5, myJ: 1e5, mzJ: 1.2e5, alpha: 0.02 },
     } })).then(toLegacyResult)
   assert.equal(models[0]!.plasticFrames.length, 1)
@@ -8652,8 +8639,8 @@ test('塑性铰：剪切面积与内核固定 κ·A 不等价时显式失败；�
   await assert.rejects(
     () =>
       new FemrsSolver({ load: () => makeFakeModule({ nonlinear: fakeNonlinearResult() }).module as never }).solve(plasticCantileverModel({}, { props: {
-          E: 3.0e10, A, Iu: 5.4e-3, Iv: 1.35e-3, J: 2e-4,
-          Asu: 0.006, Asv: 0.005, bDir: [0, 1, 0], hDir: [0, 0, 1],
+          E: 3.0e10, A, Iv: 1.35e-3, Iw: 5.4e-3, J: 2e-4,
+          Asv: 0.006, Asw: 0.005, bDir: [0, -1, 0], hDir: [0, 0, 1],
           plastic: { myI: 1e5, mzI: 1.2e5, myJ: 1e5, mzJ: 1.2e5, alpha: 0.02 },
         } }),
       ).then(toLegacyResult),
@@ -9343,7 +9330,7 @@ test('面内初始应变：p-delta 是支持路径（线性单元 + 几何刚度
 
 /* ────────── 非线性 / 弧长：单元荷载（内核 fix/nl-load-double 之后） ────────── */
 
-/** 非线性悬臂 + 全跨 qz 均布荷载（单个共旋单元，L=6，q=-1000）。 */
+/** 非线性悬臂 + 全跨 qv 均布荷载（单个共旋单元，L=6，q=-1000）。 */
 function nonlinearCantileverWithUdl(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
   return nonlinearCantileverModel({
     cases: [
@@ -9358,7 +9345,7 @@ function nonlinearCantileverWithUdl(overrides: Partial<AnalysisModel> = {}): Ana
           loadApplication: 'full',
         },
         forces: [{ node: 2, dof: 2, value: -1000 }],
-        elementLoads: [{ element: 1, components: [0, 0, -1000, 0, 0, 0] }],
+        elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
       },
     ],
     ...overrides,
@@ -9434,7 +9421,7 @@ test('弧长法 + 共旋梁 udl：末态端力按末态 λ 扣固端力（替身
           arcLength: { steps: 100, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.1 },
         },
         forces: [{ node: 2, dof: 2, value: -1000 }],
-        elementLoads: [{ element: 1, components: [0, 0, -1000, 0, 0, 0] }],
+        elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
       },
     ],
   }
@@ -9530,7 +9517,7 @@ test('非线性 + 共旋梁 udl + 角点壳体：各自走各自的入口（杆�
         },
         forces: [{ node: 2, dof: 2, value: -1000 }],
         elementLoads: [
-          { element: 1, components: [0, 0, -1000, 0, 0, 0] },
+          { element: 1, components: [0, -1000, 0, 0, 0, 0] },
           { element: 2, components: [0, 0, -5000] },
         ],
       },

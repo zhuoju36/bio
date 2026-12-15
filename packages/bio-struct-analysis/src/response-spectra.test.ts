@@ -6,7 +6,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION_COORDINATE,
   StructSpecializationRegistry,
   responseSpectrumDefinitionIssues,
   responseSpectrumReferenceNames,
@@ -40,7 +40,7 @@ function baseDocument(
   responseSpectra?: ProjectDocument['responseSpectra'],
 ): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '反应谱库夹具',
     units: 'SI',
@@ -316,7 +316,7 @@ test('v7 校验：legacy 内联谱不再被接受，报可操作错误码', () =
   }
   // 直接构造一份 v8 文档（几何走 joints）；loadCases 仍带 legacy 内联谱。
   const document: ProjectDocumentV8 = {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'legacy 内联谱夹具',
     units: 'SI',

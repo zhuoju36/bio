@@ -105,7 +105,7 @@ function irModel(options: {
         id: 1,
         type: 'link',
         nodes: [1, 2],
-        props: { k1: K, k2: 0, k3: K, k4: K, k5: K, k6: K },
+        props: { k1: K, k2: K, k3: 0, k4: K, k5: K, k6: K },
       },
     ],
     restraints: options.restraints,

@@ -67,11 +67,11 @@ const SKIP =
     ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
     : false
 
-/** 反推出来的内核局部轴（与 `frameAxes` 同构）。 */
+/** 反推出来的内核局部轴（与 `frameAxes` 同构，SAP2000 `(u, v, w)`）。 */
 interface KernelAxes {
-  readonly e1: readonly [number, number, number]
-  readonly e2: readonly [number, number, number]
-  readonly e3: readonly [number, number, number]
+  readonly u: readonly [number, number, number]
+  readonly v: readonly [number, number, number]
+  readonly w: readonly [number, number, number]
 }
 
 /** 一个待测方向：自由端坐标（从原点出发）。 */
@@ -168,9 +168,9 @@ async function recoverKernelAxes(solver: FemrsSolver, point: Point3): Promise<Ke
   const alongY = jEndLocal('全局Y')
   const alongZ = jEndLocal('全局Z')
   return {
-    e1: [alongX[0], alongY[0], alongZ[0]],
-    e2: [alongX[1], alongY[1], alongZ[1]],
-    e3: [alongX[2], alongY[2], alongZ[2]],
+    u: [alongX[0], alongY[0], alongZ[0]],
+    v: [alongX[1], alongY[1], alongZ[1]],
+    w: [alongX[2], alongY[2], alongZ[2]],
   }
 }
 
@@ -208,9 +208,9 @@ test('frameAxes 与内核局部轴逐方向交叉对拍（含近竖直阈值两�
     const kernel = await recoverKernelAxes(solver, direction.point)
     kernelAxes.set(direction.label, kernel)
 
-    assertSameDirection(kernel.e1, bio.e1, 'e1', direction.label)
-    assertSameDirection(kernel.e2, bio.e2, 'e2', direction.label)
-    assertSameDirection(kernel.e3, bio.e3, 'e3', direction.label)
+    assertSameDirection(kernel.u, bio.u, 'u', direction.label)
+    assertSameDirection(kernel.v, bio.v, 'v', direction.label)
+    assertSameDirection(kernel.w, bio.w, 'w', direction.label)
 
     // 反推出的基自身必须是单位正交右手基：否则"一致"可能只是两边都不像样。
     const dot = (a: readonly [number, number, number], b: readonly [number, number, number]): number =>
@@ -219,34 +219,33 @@ test('frameAxes 与内核局部轴逐方向交叉对拍（含近竖直阈值两�
       (a[2] ?? Number.NaN) * (b[2] ?? Number.NaN)
     const length = (v: readonly [number, number, number]): number => Math.hypot(v[0], v[1], v[2])
     for (const [name, axis] of [
-      ['e1', kernel.e1],
-      ['e2', kernel.e2],
-      ['e3', kernel.e3],
+      ['u', kernel.u],
+      ['v', kernel.v],
+      ['w', kernel.w],
     ] as const) {
       assert.ok(Math.abs(length(axis) - 1) <= 1e-9, `${direction.label}：内核 ${name} 必须是单位向量`)
     }
-    assert.ok(Math.abs(dot(kernel.e1, kernel.e2)) <= 1e-9, `${direction.label}：e1⊥e2`)
-    assert.ok(Math.abs(dot(kernel.e3, kernel.e3) - 1) <= 1e-9, `${direction.label}：|e3|=1`)
+    assert.ok(Math.abs(dot(kernel.u, kernel.v)) <= 1e-9, `${direction.label}：u⊥v`)
+    assert.ok(Math.abs(dot(kernel.w, kernel.w) - 1) <= 1e-9, `${direction.label}：|w|=1`)
 
     t.diagnostic(
-      `${direction.label}：内核 e2 = [${kernel.e2.map((v) => v.toExponential(3)).join(', ')}]，` +
-        `frameAxes e2 = [${bio.e2.map((v) => v.toExponential(3)).join(', ')}]`,
+      `${direction.label}：内核 v = [${kernel.v.map((c) => c.toExponential(3)).join(', ')}]，` +
+        `frameAxes v = [${bio.v.map((c) => c.toExponential(3)).join(', ')}]`,
     )
   }
 
-  // ── ADR §5.1b 的判别点：近竖直阈值两侧必须在**同一侧** ──
+  // ── SAP2000 竖直阈值两侧必须在同一侧 ──
   const above = kernelAxes.get('近竖直 h=1e-9（> 1e-12，非竖直分支）')
   const below = kernelAxes.get('近竖直 h=1e-13（≤ 1e-12，竖直分支）')
   assert.ok(above !== undefined && below !== undefined)
-  // 内核在上侧走非竖直分支：e2 = (−dy/h, dx/h, 0) ≈ (0, 1, 0)。
-  assert.ok(Math.abs(above.e2[0]) <= 1e-9, `上侧内核 e2[0] 应 ≈ 0，实际 ${above.e2[0]}`)
-  assert.ok(Math.abs(above.e2[1] - 1) <= 1e-9, `上侧内核 e2 应 ≈ +Y，实际 ${above.e2[1]}`)
-  // 下侧走竖直分支：e2 退化为全局 X。
-  assert.ok(Math.abs(below.e2[0] - 1) <= 1e-9, `下侧内核 e2 应 ≈ +X，实际 ${below.e2[0]}`)
-  // 两层在阈值两侧的判定必须一致：BiO 的 e2 也必须分别是 (0,1,0) 与 (1,0,0)。
-  // 这条对拍是"同一侧"的显式断言；若哪一层阈值不同，上/下侧会有一组错位。
+  // 上侧走非竖直分支（+Z 向 +X 微偏）：SAP v = normalize(Z - (Z·u)u) ≈ (-1, 0, 1e-10)，w = u×v ≈ -Y。
+  assert.ok(Math.abs(above.v[0] + 1) <= 1e-9, `上侧内核 v[0] 应 ≈ -1，实际 ${above.v[0]}`)
+  assert.ok(Math.abs(above.w[1] + 1) <= 1e-9, `上侧内核 w 应 ≈ -Y，实际 ${above.w[1]}`)
+  // 下侧走竖直分支：v 退化为全局 +X。
+  assert.ok(Math.abs(below.v[0] - 1) <= 1e-9, `下侧内核 v[0] 应 ≈ +1，实际 ${below.v[0]}`)
+  // 两层在阈值两侧的判定必须一致：BiO 的 v[0] 也必须分别是 ≈-1 与 ≈+1。
   const bioAbove = frameAxes([0, 0, 0], [1e-9, 0, 10])
   const bioBelow = frameAxes([0, 0, 0], [1e-13, 0, 10])
-  assert.ok(Math.abs(bioAbove.e2[0]) <= 1e-12, 'frameAxes 上侧也走非竖直分支')
-  assert.equal(bioBelow.e2[0], 1, 'frameAxes 下侧也走竖直分支')
+  assert.ok(Math.abs(bioAbove.v[0] + 1) <= 1e-9, 'frameAxes 上侧也走非竖直分支')
+  assert.ok(Math.abs(bioBelow.v[0] - 1) <= 1e-12, 'frameAxes 下侧也走竖直分支')
 })

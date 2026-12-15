@@ -335,16 +335,16 @@ test('selected：振型视图 → mode:n；变形 + 时程 → step:n；内力�
   // 有终态项时按验收口径显示 static；只有时程步时没有 static 可显示。
   const staticBase = { solution: {}, caseType: 'linear-static', modal: MODAL }
   assert.equal(
-    build({ ...staticBase, resultView: 'momentY' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
+    build({ ...staticBase, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
     'static',
   )
   assert.equal(
-    build({ ...base, resultView: 'momentY' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
+    build({ ...base, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
     undefined,
     '时程只有 step 选项时，内力视图不假装自己是某一步',
   )
   assert.equal(
-    build({ ...staticBase, resultView: 'momentY' }).byId.get(MODE_ORDER_COMMAND_ID).enabled(),
+    build({ ...staticBase, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).enabled(),
     true,
     '有可用选项时，从内力视图也能直接选回变形 / 振型',
   )

@@ -26,7 +26,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   documentV8FromCoordinates,
   localAxesResiduals,
 } from '@building-in-one/bio-struct-analysis'
@@ -115,7 +115,7 @@ function frame(
 /** v6 坐标形状夹具（构造输入；产品路径不产生它）。 */
 function baseDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '镜像复制',
     units: 'SI',
@@ -200,7 +200,7 @@ function furnishedDocument(): ProjectDocumentV8 {
         name: 'B1',
         beta: 0.3,
         offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
-        releases: { i: ['ux'], j: ['ry', 'rz'] },
+        releases: { i: ['du'], j: ['rv', 'rw'] },
         plasticHinge: { i: { my: 100, mz: 120 }, j: { my: 200, mz: 240 } },
         segments: 2,
         groupIds: [group.id],
@@ -403,7 +403,7 @@ test('mirror：frame 交换 i/j —— 释放 / 刚臂偏移 / 塑性铰换端�
   // beta 是"截面相对杆件的安装角"，镜像不改变它（非对称截面由 warning 说明）。
   assert.equal(copy.beta, 0.3)
   // 释放换端：原 i=[ux] → 副本 j=[ux]；原 j=[ry,rz] → 副本 i=[ry,rz]。
-  assert.deepEqual(copy.releases, { i: ['ry', 'rz'], j: ['ux'] })
+  assert.deepEqual(copy.releases, { i: ['rv', 'rw'], j: ['du'] })
   // 刚臂偏移：先反射向量（x → −x），再换端（原 j → 副本 i）。
   // 原 offsets.i = [0.1,0,0] → 反射 [-0.1,0,0]；原 offsets.j = [0,0.2,0] → 反射 [0,0.2,0]。
   // 副本 i = 原 j 的反射 = [0,0.2,0]；副本 j = 原 i 的反射 = [-0.1,0,0]。

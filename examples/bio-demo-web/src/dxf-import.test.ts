@@ -19,7 +19,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
 import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
@@ -38,7 +38,7 @@ const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
 /** 一根已有梁 (0,0,0)–(6,0,0)，可派生。 */
 function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: 'DXF 导入端点',
     units: 'SI',

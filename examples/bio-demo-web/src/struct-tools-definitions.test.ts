@@ -99,7 +99,7 @@ function baseDocument(): ProjectDocumentV8 {
         id: 10,
         name: '恒载',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -30_000 }],
       },
     ],
     loadCases: [
@@ -623,7 +623,7 @@ test('荷载样式：新增（含荷载）→ 补丁更新（改名同步工况�
   const created = await call(harness, 'struct.add_load_pattern', {
     name: '活载',
     kind: 'live',
-    loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+    loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
   })
   assert.equal(created.ok, true)
   if (!created.ok) return

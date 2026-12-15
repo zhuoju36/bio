@@ -102,8 +102,8 @@ const EULER_RULES: DerivationRules = {
   fingerprint: 'acceptance/loadtransfer-v1',
   propsFor: (member, definitions) => ({
     ...DEFAULT_RULES.propsFor(member, definitions),
-    Asu: Number.POSITIVE_INFINITY,
     Asv: Number.POSITIVE_INFINITY,
+    Asw: Number.POSITIVE_INFINITY,
   }),
 }
 
@@ -305,16 +305,16 @@ function midspanMoments(
       }
       const last = element.nodes[element.nodes.length - 1]
       if (last === undefined) continue
-      const { e2: ey, e3: ez } = frameAxes(coords, coordinateOf(derived, last))
+      const { v: ev, w: ew } = frameAxes(coords, coordinateOf(derived, last))
       const values = byElement.get(elementId)
       if (values === undefined) throw new Error(`单元 ${elementId} 没有端力`)
-      // 12 元组：下标 4 = My（i 端）、5 = Mz（i 端）。方向组合成矢量后取模。
-      const my = values[4] ?? 0
-      const mz = values[5] ?? 0
+      // 12 元组：下标 4 = Mv（i 端）、5 = Mw（i 端）。方向组合成矢量后取模。
+      const mv = values[4] ?? 0
+      const mw = values[5] ?? 0
       const vector: [number, number, number] = [
-        my * ey[0] + mz * ez[0],
-        my * ey[1] + mz * ez[1],
-        my * ey[2] + mz * ez[2],
+        mv * ev[0] + mw * ew[0],
+        mv * ev[1] + mw * ew[1],
+        mv * ev[2] + mw * ew[2],
       ]
       moments.set(memberId, Math.hypot(vector[0], vector[1], vector[2]))
       found = true
@@ -374,8 +374,8 @@ test(
         let q2 = 0
         for (const load of derived.model.cases?.[0]?.elementLoads ?? []) {
           if (load.element !== elementId) continue
-          q1 += load.components[2] ?? 0
-          q2 += load.ramp?.[2] ?? load.components[2] ?? 0
+          q1 += load.components[1] ?? 0
+          q2 += load.ramp?.[1] ?? load.components[1] ?? 0
         }
         total += ((q1 + q2) / 2) * length
       }
@@ -435,7 +435,7 @@ test(
     const uniformLoads: ElementLoad[] = []
     for (const memberId of [2, 3, 4, 5]) {
       for (const elementId of derived.memberToElements.get(memberId) ?? []) {
-        uniformLoads.push({ element: elementId, components: [0, 0, -EQUIVALENT, 0, 0, 0] })
+        uniformLoads.push({ element: elementId, components: [0, -EQUIVALENT, 0, 0, 0, 0] })
       }
     }
     const uniformModel: AnalysisModel = {
@@ -447,7 +447,7 @@ test(
     }
     // 旧口径的荷载总量同样是 p·A（等效均布的定义就是"合力相等"）。
     let uniformTotal = 0
-    for (const load of uniformLoads) uniformTotal += (load.components[2] ?? 0) * (SIDE / 2)
+    for (const load of uniformLoads) uniformTotal += (load.components[1] ?? 0) * (SIDE / 2)
     assert.ok(Math.abs(relativeError(uniformTotal, expectedTotal)) < 1e-12)
 
     const uniformResult = floorCase(await solve(uniformModel))
@@ -499,9 +499,9 @@ test('虚面导荷：派生出的梁单元确实按屈服线折点切分，且�
         .find((candidate) => candidate.element === elementId)
       assert.ok(load !== undefined, `单元 ${elementId} 应有一条导荷`)
       assert.ok(load.ramp !== undefined, `单元 ${elementId} 的荷载应带 ramp（三角形两端集度）`)
-      // 峰值恒为 p·a/2；两端集度一个是 0、一个是峰值。
-      assert.equal(Math.max(Math.abs(load.components[2] ?? 0), Math.abs(load.ramp[2] ?? 0)), PEAK)
-      assert.equal(Math.min(Math.abs(load.components[2] ?? 0), Math.abs(load.ramp[2] ?? 0)), 0)
+      // 峰值恒为 p·a/2；两端集度一个是 0、一个是峰值（水平梁局部 v = +Z）。
+      assert.equal(Math.max(Math.abs(load.components[1] ?? 0), Math.abs(load.ramp[1] ?? 0)), PEAK)
+      assert.equal(Math.min(Math.abs(load.components[1] ?? 0), Math.abs(load.ramp[1] ?? 0)), 0)
     }
   }
 })

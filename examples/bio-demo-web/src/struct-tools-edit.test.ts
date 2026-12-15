@@ -19,6 +19,7 @@ import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
+  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -84,7 +85,7 @@ function baseDocument(): DocumentV8CoordinateSource {
         id: 10,
         name: '恒载',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -30_000 }],
       },
     ],
     loadCases: [],
@@ -119,7 +120,7 @@ function createHarness(document: DocumentV8CoordinateSource | ProjectDocumentV8 
   })
   // 夹具可能是 v6 坐标形状；打开只接受 v7，先由构造核心落成 joints。
   const opened =
-    (document as { readonly formatVersion?: unknown }).formatVersion === 8
+    (document as { readonly formatVersion?: unknown }).formatVersion === FORMAT_VERSION
       ? (document as ProjectDocumentV8)
       : documentV8FromCoordinates(document as DocumentV8CoordinateSource).document
   workbench.open(opened, { mode: 'editable' })
@@ -290,7 +291,7 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
       patterns: readonly { id: number; loads: readonly { index: number; kind: string }[] }[]
     }
     assert.equal(value.patterns[0]?.id, 10)
-    assert.deepEqual(value.patterns[0]?.loads, [{ index: 0, kind: 'line', load: { kind: 'line', member: 1, direction: 'local-z', q: -30000 } }])
+    assert.deepEqual(value.patterns[0]?.loads, [{ index: 0, kind: 'line', load: { kind: 'line', member: 1, direction: 'local-v', q: -30000 } }])
   }
   assert.equal(undoSteps(harness), 0, '只读工具不记历史')
 })
@@ -303,7 +304,7 @@ test('update_member：改截面 + 细分 + 释放，恰好记 1 步，撤销恢�
 
   const result = await call(harness, 'struct.update_member', {
     id: 1,
-    member: { sectionId: 'sec-2', segments: 4, releases: { j: ['ry', 'rz'] } },
+    member: { sectionId: 'sec-2', segments: 4, releases: { j: ['rv', 'rw'] } },
   })
   assert.equal(result.ok, true, result.ok ? '' : result.error)
   if (result.ok) {
@@ -320,7 +321,7 @@ test('update_member：改截面 + 细分 + 释放，恰好记 1 步，撤销恢�
   assert.equal(sectionOf(harness, 1), 'sec-2')
   const edited = harness.workbench.document().members.find((member) => member.id === 1)
   assert.equal(edited?.segments, 4)
-  assert.deepEqual(edited?.releases, { j: ['ry', 'rz'] })
+  assert.deepEqual(edited?.releases, { j: ['rv', 'rw'] })
   assert.equal(undoSteps(harness), 1, '一次工具调用 = 一步历史')
   assert.ok(harness.documentChangedCount() > before, '工具编辑必须发 document-changed')
 
@@ -792,7 +793,7 @@ test('add_load：追加到指定样式，1 步历史；remove_load 按 pattern+i
   const harness = createHarness()
   const added = await call(harness, 'struct.add_load', {
     patternId: 10,
-    load: { kind: 'line', member: 2, direction: 'local-z', q: -5000 },
+    load: { kind: 'line', member: 2, direction: 'local-v', q: -5000 },
   })
   assert.equal(added.ok, true, added.ok ? '' : added.error)
   if (added.ok) {
@@ -819,7 +820,7 @@ test('add_load：追加到指定样式，1 步历史；remove_load 按 pattern+i
   assert.deepEqual(harness.workbench.document().patterns[0]?.loads[0], {
     kind: 'line',
     member: 1,
-    direction: 'local-z',
+    direction: 'local-v',
     q: -30000,
   })
 })
@@ -829,7 +830,7 @@ test('add_load：load schema 的 direction enum 含 gravity，说明 q>0 向下'
   assert.ok(direction !== undefined)
   assert.ok(direction.enum.includes('gravity'), 'gravity 必须进 AI 参数 enum')
   const enumValues = direction.enum as readonly string[]
-  for (const value of ['local-x', 'local-y', 'local-z', 'global-X', 'global-Y', 'global-Z']) {
+  for (const value of ['local-u', 'local-v', 'local-w', 'global-X', 'global-Y', 'global-Z']) {
     assert.ok(enumValues.includes(value), `${value} 不能被丢掉`)
   }
   assert.match(LOAD_PARAM.description, /q > 0 向下/)
@@ -902,7 +903,7 @@ test('add_load：目标构件不存在 → 领域失败、不写、不记步', a
   const harness = createHarness()
   const result = await call(harness, 'struct.add_load', {
     patternId: 10,
-    load: { kind: 'line', member: 999, direction: 'local-z', q: -1 },
+    load: { kind: 'line', member: 999, direction: 'local-v', q: -1 },
   })
   assert.equal(result.ok, false)
   if (!result.ok) assert.match(result.error, /999|构件/)

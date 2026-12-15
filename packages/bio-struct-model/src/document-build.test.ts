@@ -21,7 +21,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -85,7 +85,7 @@ test('构造：缺省字段补齐，产出是 v7（joints / nextJointId / 无 li
     materials: [C30],
   })
 
-  assert.equal(document.formatVersion, FORMAT_VERSION_V8)
+  assert.equal(document.formatVersion, FORMAT_VERSION)
   assert.equal(document.units, 'SI')
   assert.equal(document.conventions, CONVENTIONS)
   assert.equal(document.guid.length, 22, '缺省 guid 是 IFC GlobalId')

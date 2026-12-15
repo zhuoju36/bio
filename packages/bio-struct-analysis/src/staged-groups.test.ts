@@ -13,7 +13,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION, StructSpecializationRegistry } from './index.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, StructSpecializationRegistry } from './index.ts'
 import type {
   DocumentLoadCase,
   DocumentValidationReport,
@@ -110,7 +110,7 @@ function baseDocument(args: {
 }): ProjectDocument {
   const members = args.members ?? [frame(1, 0, 4), frame(2, 4, 8)]
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '施工阶段按组校验夹具',
     units: 'SI',

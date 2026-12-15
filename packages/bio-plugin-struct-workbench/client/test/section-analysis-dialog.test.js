@@ -133,7 +133,7 @@ function fakeEngine(options = {}) {
         axialForce: input.axialForce,
         directionAngle: 0,
         elasticStiffness: 93750,
-        section: { area: 0.15, centroidY: 0, centroidZ: 0, Iu: 0.003125, Iv: 0.001, fiberCount: 326, yMin: -0.25, yMax: 0.25 },
+        section: { area: 0.15, centroidY: 0, centroidZ: 0, Iv: 0.001, Iw: 0.003125, fiberCount: 326, yMin: -0.25, yMax: 0.25 },
         materialModels: [],
       }
     },
@@ -150,7 +150,7 @@ function fakeEngine(options = {}) {
         axialForceLevels: [0, -1000, 500],
         compressionCapacity: 5254,
         tensionCapacity: 935,
-        section: { area: 0.15, centroidY: 0, centroidZ: 0, Iu: 0.003125, Iv: 0.001, fiberCount: 326, yMin: -0.25, yMax: 0.25 },
+        section: { area: 0.15, centroidY: 0, centroidZ: 0, Iv: 0.001, Iw: 0.003125, fiberCount: 326, yMin: -0.25, yMax: 0.25 },
         materialModels: [],
       }
     },

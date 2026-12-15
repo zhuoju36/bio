@@ -1402,7 +1402,7 @@ export const store = {
    *
    * 只改显示分量，不重新请求：四个分量来自**同一份** payload。
    *
-   * @param {string} value `axial` / `shearY` / `shearZ` / `vonMises`
+   * @param {string} value `axial` / `shearV` / `shearW` / `vonMises`
    */
   setFrameStressComponent(value) {
     if (!isFrameStressComponent(value)) return

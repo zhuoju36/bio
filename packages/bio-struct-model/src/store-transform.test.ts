@@ -23,7 +23,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   DocumentRigidLink,
@@ -60,7 +60,7 @@ function frame(id: number, points: readonly (readonly [number, number, number])[
 /** 门式刚架（v6 坐标形状）：两根柱 + 一根梁，柱顶 / 梁端共享坐标。 */
 function portalDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '三维变换',
     units: 'SI',

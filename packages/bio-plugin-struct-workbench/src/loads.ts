@@ -254,7 +254,7 @@ function readLoadPayload(
       'load-invalid',
       `缺少 load 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
         '{"action":"add","patternId":10,"load":{"kind":"line","member":1,' +
-        '"direction":"local-z","q":-10000}}。',
+        '"direction":"local-v","q":-10000}}。',
       'load',
     )
   }

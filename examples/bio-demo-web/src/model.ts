@@ -1,4 +1,4 @@
-import { CONVENTIONS, FORMAT_VERSION_V8, nodeKey } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, nodeKey } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
@@ -174,7 +174,7 @@ type TemplateDocumentFields = Pick<
  */
 function templateDocument(name: string, fields: TemplateDocumentFields): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name,
     units: 'SI',
@@ -455,8 +455,8 @@ const EDGE_BEAM_SECTION: FrameSection = rectFrameSection(
  *
  * ## 角点顺序与荷载方向
  *
- * `corners` 按 1→2→3→4 逆时针（俯视 +z）：局部 `e3 = (p3−p1)×(p4−p2) = +Z`，
- * 于是 `direction: 'local-z'` 的 `q = −10 kN/m²` 就是**向下**的面荷载；
+ * `corners` 按 1→2→3→4 逆时针（俯视 +z）：局部 `w = (p3−p1)×(p4−p2) = +Z`，
+ * 于是 `direction: 'local-w'` 的 `q = −10 kN/m²` 就是**向下**的面荷载；
  * 反力之和因此是 `−q·A = +160 kN`（反力与荷载反号）。
  */
 function plateDocument(): ProjectDocumentV8 {
@@ -484,7 +484,7 @@ function plateDocument(): ProjectDocumentV8 {
           ensure([x0, y1, 0]),
         ],
       })
-      surfaceLoads.push({ kind: 'surface', member: id, direction: 'local-z', q: PLATE_LOAD_Q })
+      surfaceLoads.push({ kind: 'surface', member: id, direction: 'local-w', q: PLATE_LOAD_Q })
     }
   }
 

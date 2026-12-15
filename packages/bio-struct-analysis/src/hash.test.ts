@@ -143,19 +143,19 @@ test('哈希：element.releases 参与哈希（含 i/j 端与组合的区别）'
 
   const iEnd: AnalysisModel = {
     ...base,
-    elements: [{ ...element, releases: { i: ['ry', 'rz'] } }],
+    elements: [{ ...element, releases: { i: ['rv', 'rw'] } }],
   }
   const jEnd: AnalysisModel = {
     ...base,
-    elements: [{ ...element, releases: { j: ['ry', 'rz'] } }],
+    elements: [{ ...element, releases: { j: ['rv', 'rw'] } }],
   }
   const bothEnds: AnalysisModel = {
     ...base,
-    elements: [{ ...element, releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] } }],
+    elements: [{ ...element, releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] } }],
   }
   const singleAxis: AnalysisModel = {
     ...base,
-    elements: [{ ...element, releases: { i: ['ry'] } }],
+    elements: [{ ...element, releases: { i: ['rv'] } }],
   }
 
   const hashes = [iEnd, jEnd, bothEnds, singleAxis].map(hashAnalysisModel)

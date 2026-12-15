@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMemberV8,
   Joint,
@@ -44,7 +44,7 @@ function frame(id: number, joints: readonly number[]): DocumentMemberV8 {
 /** 门式刚架（v7 直接构造）：joint 2 / 3 是柱顶与梁端的**共享**结点。 */
 function portalV7(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'joints 原生变换',
     units: 'SI',

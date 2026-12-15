@@ -455,7 +455,7 @@ test('摘要：纤维数 / 峰值 / 屈服 / 极限 / 轴力上界齐全，缺�
     peakCurvature: 0.004,
     yieldMoment: 200,
     ultimateCurvature: 0.01,
-    section: { area: 0.15, Iu: 0.003125, Iv: 0.001, fiberCount: 326 },
+    section: { area: 0.15, Iv: 0.001, Iw: 0.003125, fiberCount: 326 },
   }
   const text = sectionAnalysisSummary(result, { compressionCapacity: 5254, tensionCapacity: 935 })
   for (const fragment of ['326', '200', '0.01', '5254', '935']) {
@@ -463,7 +463,7 @@ test('摘要：纤维数 / 峰值 / 屈服 / 极限 / 轴力上界齐全，缺�
   }
   assert.equal(sectionAnalysisSummary(null), '')
   const geometry = sectionGeometryText(result)
-  assert.ok(geometry.includes('0.15') && geometry.includes('Iu'))
+  assert.ok(geometry.includes('0.15') && geometry.includes('Iv') && geometry.includes('Iw'))
   const minimal = sectionAnalysisSummary({ points: [], peakMoment: 0, peakCurvature: 0, section: {} })
   assert.ok(!minimal.includes('屈服'), '没有屈服弯矩就不写屈服段')
 })

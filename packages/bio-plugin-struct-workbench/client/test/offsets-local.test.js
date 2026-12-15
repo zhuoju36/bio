@@ -41,51 +41,49 @@ function close(actual, expected, tolerance = 1e-12, label = '') {
 
 /* ─────────────────── 三条手算期望（先打印基再断言） ─────────────────── */
 
-test('局部系：水平梁 p1=(0,0,4) p2=(3,0,4), β=0 → 局部 z 是全局 +Z', () => {
-  // frameAxes：dx=3,dy=0,dz=0 → e1=(1,0,0)；h=3>1e-12 → e2=(0,1,0)；
-  // e3=e1×e2=(0,0,1)。所以 e1=+X、u=+Y、v=+Z（v 就是"截面竖向"）。
+test('局部系：水平梁 p1=(0,0,4) p2=(3,0,4), β=0 → 局部 v 是全局 +Z', () => {
+  // SAP2000 frameAxes：dx=3,dy=0,dz=0 → u=(1,0,0)；v=(0,0,1)；w=u×v=(0,-1,0)。
   const { document, member } = withDocument({ points: [[0, 0, 4], [3, 0, 4]] })
   const frame = memberLocalFrame(document, member)
   assert.ok(frame)
-  close(frame.e1, [1, 0, 0], 0, 'e1')
-  close(frame.u, [0, 1, 0], 0, 'u')
+  close(frame.u, [1, 0, 0], 0, 'u')
   close(frame.v, [0, 0, 1], 0, 'v')
+  close(frame.w, [0, -1, 0], 0, 'w')
 
-  // 局部 z = −100 mm（向下）→ 全局 (0, 0, −0.1)：v 是 +Z，所以负号沿 −Z。
-  close(localOffsetToGlobal([0, 0, -0.1], frame), [0, 0, -0.1], 1e-15, 'global')
-  // 反过来读同一个全局值，回到局部 z = −100 mm。
-  close(globalOffsetToLocal([0, 0, -0.1], frame), [0, 0, -0.1], 1e-15, 'local')
+  // 局部 dv = −100 mm（向下）→ 全局 (0, 0, −0.1)：v 是 +Z，所以负号沿 −Z。
+  close(localOffsetToGlobal([0, -0.1, 0], frame), [0, 0, -0.1], 1e-15, 'global')
+  // 反过来读同一个全局值，回到局部 dv = −100 mm。
+  close(globalOffsetToLocal([0, 0, -0.1], frame), [0, -0.1, 0], 1e-15, 'local')
 })
 
-test('局部系：竖向柱 p1=(0,0,0) p2=(0,0,4) → 局部 y 沿全局 +X', () => {
-  // dx=dy=0 → h=0，e2 退化为 (1,0,0)；e3=e1×e2=(0,0,1)×(1,0,0)=(0,1,0)。
-  // 也就是：竖直柱的"截面横向"是全局 X、"截面竖向"是全局 Y。
+test('局部系：竖向柱 p1=(0,0,0) p2=(0,0,4) → 局部 v 沿全局 +X、w 沿全局 +Y', () => {
+  // dx=dy=0 → SAP2000 竖柱：u=(0,0,1), v=(1,0,0), w=(0,1,0)。
   const { document, member } = withDocument({ points: [[0, 0, 0], [0, 0, 4]] })
   const frame = memberLocalFrame(document, member)
   assert.ok(frame)
-  close(frame.e1, [0, 0, 1], 0, 'e1')
-  close(frame.u, [1, 0, 0], 0, 'u')
-  close(frame.v, [0, 1, 0], 0, 'v')
+  close(frame.u, [0, 0, 1], 0, 'u')
+  close(frame.v, [1, 0, 0], 0, 'v')
+  close(frame.w, [0, 1, 0], 0, 'w')
 
-  // 局部 y = +100 mm → 全局 (0.1, 0, 0)（沿 +X）。
+  // 局部 dv = +100 mm → 全局 (0.1, 0, 0)（沿 +X）。
   close(localOffsetToGlobal([0, 0.1, 0], frame), [0.1, 0, 0], 1e-15, 'global')
 })
 
 test('局部系：水平梁 β=90° → 同一局部输入转到另一条轴', () => {
-  // 绕 e1=(1,0,0) 转 +90°：u = e2 转到 e3=+Z，v = e3 转到 −e2=−Y。
+  // 初始 v0=(0,0,1), w0=(0,-1,0)；绕 u=(1,0,0) 右手转 +90°：v=(0,-1,0), w=(0,0,-1)。
   const { document, member } = withDocument({
     points: [[0, 0, 4], [3, 0, 4]],
     beta: Math.PI / 2,
   })
   const frame = memberLocalFrame(document, member)
   assert.ok(frame)
-  close(frame.u, [0, 0, 1], 1e-15, 'u')
   close(frame.v, [0, -1, 0], 1e-15, 'v')
+  close(frame.w, [0, 0, -1], 1e-15, 'w')
 
-  // β=0 时局部 z=−100 mm → 全局 −Z；β=90° 后同一输入 → 全局 +Y。
-  close(localOffsetToGlobal([0, 0, -0.1], frame), [0, 0.1, 0], 1e-15, 'β=90 global')
-  // 局部 y=+100 mm 也换轴：β=0 时 +Y，β=90° 时 +Z。
-  close(localOffsetToGlobal([0, 0.1, 0], frame), [0, 0, 0.1], 1e-15, 'β=90 global y')
+  // β=0 时局部 dv=−100 mm → 全局 −Z；β=90° 后 v=−Y，所以 dv=−100 mm → 全局 +Y。
+  close(localOffsetToGlobal([0, -0.1, 0], frame), [0, 0.1, 0], 1e-15, 'β=90 global')
+  // 局部 dw=+100 mm → β=0 时 −Y，β=90° 时 −Z。
+  close(localOffsetToGlobal([0, 0, 0.1], frame), [0, 0, -0.1], 1e-15, 'β=90 global w')
 })
 
 /* ───────────────────────── 与服务端实现交叉比对 ───────────────────────── */
@@ -109,9 +107,9 @@ test('局部系：与 geometry.frameAxes / derive.defaultSectionFrame 逐位一�
       assert.ok(ours, `构件 ${base.id} β=${beta}：局部系应可算`)
       const axes = frameAxes(base.points[0], base.points[1])
       const server = defaultSectionFrame({ ...base, beta, kind: 'frame' })
-      close(ours.e1, axes.e1, 0, `#${base.id} β=${beta} e1`)
-      close(ours.u, server.u, 0, `#${base.id} β=${beta} u`)
+      close(ours.u, axes.u, 0, `#${base.id} β=${beta} u`)
       close(ours.v, server.v, 0, `#${base.id} β=${beta} v`)
+      close(ours.w, server.w, 0, `#${base.id} β=${beta} w`)
     }
   }
 })
@@ -156,13 +154,13 @@ test('局部 → 全局 → 局部：相对误差 < 1e-12（多组构件 × β�
 
 test('构件转向后同一个全局偏移反算成另一组局部值（不是 0）', () => {
   const globalOffsets = { i: [0, 0, -0.1] }
-  // 水平梁：全局 −Z 就是局部 −z。
+  // 水平梁：u=+X, v=+Z, w=-Y，所以全局 −Z 就是局部 v = −0.1。
   const horizontalWrap = withDocument({
     points: [[0, 0, 4], [3, 0, 4]],
     offsets: globalOffsets,
   })
   const horizontal = memberLocalOffsets(horizontalWrap.document, horizontalWrap.member)
-  assert.deepEqual(horizontal.i.map((value) => Math.round(value * 1e6) / 1e6), [0, 0, -0.1])
+  assert.deepEqual(horizontal.i.map((value) => Math.round(value * 1e6) / 1e6), [0, -0.1, 0])
 
   // 同一根构件被改成竖向（全局方向不变，仍是 −Z 的偏移）：局部 x = −0.1。
   // 反算必须照实给出 x=−0.1，而不是把"在新的截面基里没有 z 分量"显示成 0。

@@ -229,16 +229,16 @@ test('均匀截面：每种 part 的 A/Iu/Iv/J/As 与 v7 形状公式一致（�
     const expected = compute(item.shape, item.params)
     const props = propsOf(uniform('sec-1', item.part), [C30, STEEL])
     close(props['A'], expected.A, `${item.label} A`)
-    close(props['Iu'], expected.Iu, `${item.label} Iu`)
-    close(props['Iv'], expected.Iv, `${item.label} Iv`)
+    close(props['IwStar'] ?? props['Iw'], expected.Iw, `${item.label} Iw`)
+    close(props['IvStar'] ?? props['Iv'], expected.Iv, `${item.label} Iv`)
     close(props['J'], expected.J, `${item.label} J`)
-    close(props['Asu'], expected.Asu ?? (5 / 6) * expected.A, `${item.label} Asu`)
     close(props['Asv'], expected.Asv ?? (5 / 6) * expected.A, `${item.label} Asv`)
+    close(props['Asw'], expected.Asw ?? (5 / 6) * expected.A, `${item.label} Asw`)
     assert.equal(props['principalAngle'], expected.principalAngle ?? 0, `${item.label} principalAngle`)
   }
 })
 
-test('rebar-layer：A = Σπd²/4，Iu/Iv 按每根钢筋的位置累加（平行轴）', () => {
+test('rebar-layer：A = Σπd²/4，Iv/Iw 按每根钢筋的位置累加（平行轴）', () => {
   const d = 0.02
   const positions = [
     [0.1, 0.1],
@@ -259,8 +259,8 @@ test('rebar-layer：A = Σπd²/4，Iu/Iv 按每根钢筋的位置累加（平�
   const barArea = (Math.PI * d ** 2) / 4
   const ownI = (Math.PI * d ** 4) / 64
   close(props['A'], 4 * barArea, 'rebar A')
-  // 形心在原点：每根钢筋 dy = dz = ±0.1。
-  close(props['Iu'], 4 * (ownI + barArea * 0.1 ** 2), 'rebar Iu')
+  // 形心在原点：每根钢筋 dw = dv = ±0.1。
+  close(props['Iw'], 4 * (ownI + barArea * 0.1 ** 2), 'rebar Iw')
   close(props['Iv'], 4 * (ownI + barArea * 0.1 ** 2), 'rebar Iv')
 })
 
@@ -279,7 +279,7 @@ test('part.offset：平行轴定理把自身惯性矩与 A·d² 相加', () => {
   close(moved['A'], 0.3 * 0.6, 'offset A 不变')
   // 单个 part 的截面形心就是该 part 的形心：绕形心的惯性矩不变，偏移只体现在
   // `centroidOffset`（平行轴项在"绕截面形心"的口径下归零）。
-  close(moved['Iu'], Number(base['Iu']), '单 part 的 Iu 不因平移改变')
+  close(moved['Iw'], Number(base['Iw']), '单 part 的 Iw 不因平移改变')
   close(moved['Iv'], Number(base['Iv']), '单 part 的 Iv 不因平移改变')
   assert.deepEqual(moved['centroidOffset'], [0.5, 0.25])
 })
@@ -366,17 +366,17 @@ test('组合截面：T / 槽钢 / 角钢 / Z 形 part 的换算截面按平行�
     sumNA += weight * entry.computed.A
     sumNAy += weight * entry.computed.A * y
     sumNAz += weight * entry.computed.A * z
-    sumNIu += weight * (entry.computed.Iu + entry.computed.A * z ** 2)
+    sumNIu += weight * (entry.computed.Iw + entry.computed.A * z ** 2)
     sumNIv += weight * (entry.computed.Iv + entry.computed.A * y ** 2)
   }
   const yBar = sumNAy / sumNA
   const zBar = sumNAz / sumNA
-  const expectedIu = sumNIu - sumNA * zBar ** 2
+  const expectedIw = sumNIu - sumNA * zBar ** 2
   const expectedIv = sumNIv - sumNA * yBar ** 2
 
   const props = propsOf(section, [C30, STEEL])
   close(props['A'], sumNA, '组合 A_eq')
-  close(props['Iu'], expectedIu, '组合 Iu_eq')
+  close(props['Iw'], expectedIw, '组合 Iw_eq')
   close(props['Iv'], expectedIv, '组合 Iv_eq')
   assert.equal(props['E'], C30.elastic.E * 1000, '参考材料 E 进 IR')
   const composite = props['composite'] as { parts: readonly { role: string; A: number }[] }
@@ -429,7 +429,7 @@ test('组合截面：换算截面 A/Iu/Iv/J 与手算 n_i 加权一致（E_ref =
     2 * ((0.4 * 0.021 ** 3) / 12 + 0.4 * 0.021 * ((0.4 - 0.021) / 2) ** 2) +
     (0.013 * hw ** 3) / 12
   close(props['A'], 0.6 * 0.8 + n * steelA, '组合 A_eq')
-  close(props['Iu'], (0.6 * 0.8 ** 3) / 12 + n * steelIu, '组合 Iu_eq')
+  close(props['Iw'], (0.6 * 0.8 ** 3) / 12 + n * steelIu, '组合 Iw_eq')
   assert.equal(props['E'], C30.elastic.E * 1000, '参考材料 E 进 IR')
   const composite = props['composite'] as { eRef: number; parts: readonly { n: number }[] }
   assert.equal(composite.eRef, C30.elastic.E * 1000)

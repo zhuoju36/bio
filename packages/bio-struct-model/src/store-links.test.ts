@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   StructMaterial,
@@ -41,7 +41,7 @@ const C30: StructMaterial = materialOf({ id: 'mat-5', name: 'C30', kind: 'concre
 /** 一根可派生的梁 (0,0,4)–(6,0,4)；`nextId` 从 9 起，留给测试追加实体。 */
 function baseDocumentV6(links?: readonly DocumentLink[]): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: 'Link 编辑',
     units: 'SI',

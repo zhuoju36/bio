@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
 } from '@building-in-one/bio-struct-analysis'
 import type { Point3, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore, derivationCallCount } from './store.ts'
@@ -27,7 +27,7 @@ const SECTION = rectFrameSection('sec-1', '300×600', C30.id, 0.3, 0.6)
 /** 一根梁 (0,0,0)–(6,0,0)：joint 1 / 2，构件 1。 */
 function v7Document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: 'v7 编辑面',
     units: 'SI',

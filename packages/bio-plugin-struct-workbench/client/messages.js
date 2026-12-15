@@ -471,7 +471,7 @@ export const workbenchMessages = {
     'workbench.section-analysis.summary-yield': '屈服 M {moment} kN·m',
     'workbench.section-analysis.summary-ultimate': '极限曲率 {curvature} 1/m',
     'workbench.section-analysis.summary-axial-range': '轴压上界 {compression} kN / 轴拉上界 {tension} kN',
-    'workbench.section-analysis.geometry': 'A {area} m² · Iu {iu} m⁴ · Iv {iv} m⁴',
+    'workbench.section-analysis.geometry': 'A {area} m² · Iv {iv} m⁴ · Iw {iw} m⁴',
     'workbench.section-analysis.engine-missing':
       '截面分析引擎不可用：请先 pnpm run build 生成 bio-struct-analysis 构建产物并重启演示服务。',
     'workbench.section-analysis.curve-failed': 'M-φ 计算失败：{message}',
@@ -589,9 +589,9 @@ export const workbenchMessages = {
     'workbench.characteristic': "标准组合",
     'workbench.quasi-permanent': "准永久组合",
     'workbench.accidental': "偶然组合",
-    'workbench.local-x': "局部 u",
-    'workbench.local-y': "局部 v",
-    'workbench.local-z': "局部 w",
+    'workbench.local-u': "局部 u",
+    'workbench.local-v': "局部 v",
+    'workbench.local-w': "局部 w",
     'workbench.global-x': "整体 X",
     'workbench.global-y': "整体 Y",
     'workbench.global-z': "整体 Z",
@@ -769,8 +769,8 @@ export const workbenchMessages = {
     'workbench.properties.offsets.end.i': 'i 端',
     'workbench.properties.offsets.end.j': 'j 端',
     'workbench.properties.offsets.axis-x': 'u 沿轴',
-    'workbench.properties.offsets.axis-y': 'v 横向',
-    'workbench.properties.offsets.axis-z': 'w 竖向',
+    'workbench.properties.offsets.axis-y': 'v 竖向',
+    'workbench.properties.offsets.axis-z': 'w 横向',
     'workbench.properties.inspector.save-failed': '保存失败，但服务端没有给出可读原因。',
     'workbench.properties.table.field': '属性',
     'workbench.properties.table.value': '值',
@@ -809,16 +809,16 @@ export const workbenchMessages = {
     'workbench.properties.orientation.beta-hint': '绕构件自身轴转角（度；右手定则，正方向 i→j）',
     'workbench.properties.orientation.current-value': '文档中的当前值（只读）；右侧输入框是待保存的新值',
     'workbench.properties.orientation.axis-x': '沿轴 u（i→j）',
-    'workbench.properties.orientation.axis-y': '截面横向 v',
-    'workbench.properties.orientation.axis-z': '截面竖向 w',
-    'workbench.properties.orientation.axes-hint': '局部：u 沿轴 · v 横向 · w 竖向',
+    'workbench.properties.orientation.axis-y': '截面竖向 v',
+    'workbench.properties.orientation.axis-z': '截面横向 w',
+    'workbench.properties.orientation.axes-hint': '局部：u 沿轴 · v 竖向 · w 横向',
     'workbench.properties.orientation.global-preview': '全局：X {x} / Y {y} / Z {z} m',
     'workbench.properties.orientation.save': '保存',
     'workbench.properties.orientation.invalid-beta': 'β 必须是度数（有限数值）；空值不会当作 0。',
     'workbench.properties.orientation.invalid-offset': '偏心 {end} 端 {axis} 必须是有限数值（mm）；空值不会当作 0。',
-    'workbench.properties.orientation.nonlinear-beta': '当前为几何非线性分析（或弧长法）：β ≠ 0 会派生 Iyz ≠ 0，共旋单元不支持。请改用线性分析，或把 β 取 0。',
+    'workbench.properties.orientation.nonlinear-beta': '当前为几何非线性分析（或弧长法）：β ≠ 0 会派生 Ivw ≠ 0，共旋单元不支持。请改用线性分析，或把 β 取 0。',
     'workbench.properties.orientation.nonlinear-offsets': '当前为几何非线性分析（或弧长法）：共旋单元不支持端部刚臂偏移。请在偏移点建节点，或改用线性分析。',
-    'workbench.properties.orientation.nonlinear-warning': '几何非线性（或弧长法）下 β / 偏心不可用：共旋单元不支持 Iyz 耦合与端部刚臂；保存会被阻止。',
+    'workbench.properties.orientation.nonlinear-warning': '几何非线性（或弧长法）下 β / 偏心不可用：共旋单元不支持 Ivw 耦合与端部刚臂；保存会被阻止。',
     'workbench.properties.orientation.unchanged': '没有改动。',
     'workbench.properties.orientation.saved': '已保存。',
     'workbench.properties.orientation.no-fetch': '当前环境没有 fetch，无法保存构件 β / 偏心。',
@@ -848,15 +848,15 @@ export const workbenchMessages = {
     // ── 端部释放（属性面板复选框组 + 模型树"铰"标记）─────────────────
     'workbench.properties.releases.title': '端部释放',
     'workbench.properties.releases.hint':
-      '勾选 = 该端不传递该分量内力（端力 0）。两端同名平动 / 扭矩 → 机构；ry / rz 两端释放是标准铰。全部取消 = 刚接。',
+      '勾选 = 该端不传递该分量内力（端力 0）。两端同名平动 / 扭矩 → 机构；rv / rw 两端释放是标准铰。全部取消 = 刚接。',
     'workbench.properties.releases.end-i': 'i 端',
     'workbench.properties.releases.end-j': 'j 端',
-    'workbench.properties.releases.dof.ux': 'ux（N）',
-    'workbench.properties.releases.dof.uy': 'uy（Vy）',
-    'workbench.properties.releases.dof.uz': 'uz（Vz）',
-    'workbench.properties.releases.dof.rx': 'rx（T）',
-    'workbench.properties.releases.dof.ry': 'ry（My）',
-    'workbench.properties.releases.dof.rz': 'rz（Mz）',
+    'workbench.properties.releases.dof.du': 'du（N）',
+    'workbench.properties.releases.dof.dv': 'dv（Vv）',
+    'workbench.properties.releases.dof.dw': 'dw（Vw）',
+    'workbench.properties.releases.dof.ru': 'ru（T）',
+    'workbench.properties.releases.dof.rv': 'rv（Mv）',
+    'workbench.properties.releases.dof.rw': 'rw（Mw）',
     'workbench.properties.releases.mechanism-tip': '两端同时释放会成为机构；请只释放一端',
     'workbench.properties.releases.multi-note':
       '多选：勾选 / 取消会应用到全部所选杆件；部分选中的分量显示为半选（indeterminate）。',
@@ -1250,7 +1250,7 @@ export const workbenchMessages = {
     'workbench.group.batch.end.i': 'i 端',
     'workbench.group.batch.end.j': 'j 端',
     'workbench.group.batch.releases-hint':
-      '勾选要释放的自由度（ux/uy/uz 平动、rx 扭转、ry/rz 弯曲）；两端都不勾 = 清除端部释放。',
+      '勾选要释放的自由度（du/dv/dw 平动、ru 扭转、rv/rw 弯曲）；两端都不勾 = 清除端部释放。',
     'workbench.group.batch.behavior.shell': '壳（shell）',
     'workbench.group.batch.behavior.plate': '板（plate）',
     'workbench.group.batch.behavior.membrane': '膜（membrane）',
@@ -1795,8 +1795,8 @@ export const workbenchMessages = {
     'workbench.tables.delete-load-failed': '删除荷载失败，但服务端没有给出原因。',
 
     // ── 结果表「按分量」视图（P46） ──────────────────────────────────
-    // 分量标签与结果视图的按钮同名（轴力 N / 剪力 V_y / …）；符号 N、V_y、
-    // M_z 与单位 kN、kN·m、mm 是工程符号，**不进词条也不翻译**。
+    // 分量标签与结果视图的按钮同名（轴力 N / 剪力 V_v / …）；符号 N、V_v、
+    // M_w 与单位 kN、kN·m、mm 是工程符号，**不进词条也不翻译**。
     'workbench.component.overview': '概览',
     'workbench.component.solid-stress': '实体应力',
     'workbench.tables.col.element': '单元 / 顶点',
@@ -1825,11 +1825,11 @@ export const workbenchMessages = {
     'workbench.tables.solid-stress-unsolved-hint': '求解后这里按单元列出实体应力；组合结果不叠加应力。',
     'workbench.component.displacement': '位移',
     'workbench.component.axial': '轴力 N',
-    'workbench.component.shear-y': '剪力 V_y',
-    'workbench.component.shear-z': '剪力 V_z',
+    'workbench.component.shear-v': '剪力 V_v',
+    'workbench.component.shear-w': '剪力 V_w',
     'workbench.component.torsion': '扭矩 T',
-    'workbench.component.moment-y': '弯矩 M_y',
-    'workbench.component.moment-z': '弯矩 M_z',
+    'workbench.component.moment-v': '弯矩 M_v',
+    'workbench.component.moment-w': '弯矩 M_w',
     'workbench.tables.col.member': '构件',
     'workbench.tables.col.end': '端',
     'workbench.tables.col.value': '值',
@@ -2976,13 +2976,13 @@ export const workbenchMessages = {
     'workbench.assign.releases.dof': '自由度',
     'workbench.assign.releases.end-i': 'i 端',
     'workbench.assign.releases.end-j': 'j 端',
-    'workbench.assign.releases.hinge-both': '两端铰接（ry + rz）',
+    'workbench.assign.releases.hinge-both': '两端铰接（rv + rw）',
     'workbench.assign.releases.clear': '清除全部释放',
     'workbench.assign.releases.hint':
       '勾选 = 该端释放该自由度；两端同时释放同名平动 / 扭转会构成机构，确认前会拦下。' +
       '一次确认对全部选中构件生效，可一步撤销。',
     'workbench.assign.releases.mechanism':
-      '两端同时释放 {dof} 会构成机构：请只释放一端，或改用 ry / rz（标准铰）。',
+      '两端同时释放 {dof} 会构成机构：请只释放一端，或改用 rv / rw（标准铰）。',
     'workbench.assign.releases.done': '已对 {count} 个框架指定：{value}',
     'workbench.assign.releases.cleared': '清除释放（两端固接）',
     'workbench.assign.releases.none': '两端固接（无释放）',
@@ -3535,7 +3535,7 @@ export const workbenchMessages = {
     'workbench.section-analysis.summary-yield': 'yield M {moment} kN·m', // needs-review
     'workbench.section-analysis.summary-ultimate': 'ultimate curvature {curvature} 1/m', // needs-review
     'workbench.section-analysis.summary-axial-range': 'compression upper bound {compression} kN / tension upper bound {tension} kN', // needs-review
-    'workbench.section-analysis.geometry': 'A {area} m² · Iu {iu} m⁴ · Iv {iv} m⁴', // needs-review
+    'workbench.section-analysis.geometry': 'A {area} m² · Iv {iv} m⁴ · Iw {iw} m⁴', // needs-review
     'workbench.section-analysis.engine-missing':
       'Section analysis engine unavailable: run pnpm run build to build bio-struct-analysis and restart the demo server.', // needs-review
     'workbench.section-analysis.curve-failed': 'M-φ computation failed: {message}', // needs-review
@@ -3650,9 +3650,9 @@ export const workbenchMessages = {
     'workbench.characteristic': "Characteristic", // needs-review
     'workbench.quasi-permanent': "Quasi-permanent", // needs-review
     'workbench.accidental': "Accidental", // needs-review
-    'workbench.local-x': "Local u", // needs-review
-    'workbench.local-y': "Local v", // needs-review
-    'workbench.local-z': "Local w", // needs-review
+    'workbench.local-u': "Local u", // needs-review
+    'workbench.local-v': "Local v", // needs-review
+    'workbench.local-w': "Local w", // needs-review
     'workbench.global-x': "Global X", // needs-review
     'workbench.global-y': "Global Y", // needs-review
     'workbench.global-z': "Global Z", // needs-review
@@ -3821,8 +3821,8 @@ export const workbenchMessages = {
     'workbench.properties.offsets.end.i': 'end i', // needs-review
     'workbench.properties.offsets.end.j': 'end j', // needs-review
     'workbench.properties.offsets.axis-x': 'u axial', // needs-review
-    'workbench.properties.offsets.axis-y': 'v transverse', // needs-review
-    'workbench.properties.offsets.axis-z': 'w vertical', // needs-review
+    'workbench.properties.offsets.axis-y': 'v vertical', // needs-review
+    'workbench.properties.offsets.axis-z': 'w transverse', // needs-review
     'workbench.properties.inspector.save-failed': 'Saving failed and the server gave no readable reason.', // needs-review
     'workbench.properties.table.field': 'Property', // needs-review
     'workbench.properties.table.value': 'Value', // needs-review
@@ -3860,16 +3860,16 @@ export const workbenchMessages = {
     'workbench.properties.orientation.beta-hint': 'Rotation about the member axis (degrees; right-hand rule, positive i→j)', // needs-review
     'workbench.properties.orientation.current-value': 'Current value in the document (read-only); the input on the right is the draft to save', // needs-review
     'workbench.properties.orientation.axis-x': 'Axis u (i→j)', // needs-review
-    'workbench.properties.orientation.axis-y': 'Section transverse v', // needs-review
-    'workbench.properties.orientation.axis-z': 'Section vertical w', // needs-review
-    'workbench.properties.orientation.axes-hint': 'Local: u axial · v transverse · w vertical', // needs-review
+    'workbench.properties.orientation.axis-y': 'Section vertical v', // needs-review
+    'workbench.properties.orientation.axis-z': 'Section transverse w', // needs-review
+    'workbench.properties.orientation.axes-hint': 'Local: u axial · v vertical · w transverse', // needs-review
     'workbench.properties.orientation.global-preview': 'Global: X {x} / Y {y} / Z {z} m', // needs-review
     'workbench.properties.orientation.save': 'Save', // needs-review
     'workbench.properties.orientation.invalid-beta': 'β must be a number in degrees; a blank value is not treated as 0.', // needs-review
     'workbench.properties.orientation.invalid-offset': 'Offset end {end} {axis} must be a finite number (mm); a blank value is not treated as 0.', // needs-review
-    'workbench.properties.orientation.nonlinear-beta': 'The current analysis is geometrically nonlinear (or arc-length): β ≠ 0 derives Iyz ≠ 0, which corotational elements do not support. Use linear analysis or set β to 0.', // needs-review
+    'workbench.properties.orientation.nonlinear-beta': 'The current analysis is geometrically nonlinear (or arc-length): β ≠ 0 derives Ivw ≠ 0, which corotational elements do not support. Use linear analysis or set β to 0.', // needs-review
     'workbench.properties.orientation.nonlinear-offsets': 'The current analysis is geometrically nonlinear (or arc-length): corotational elements do not support end rigid offsets. Place a node at the offset point, or use linear analysis.', // needs-review
-    'workbench.properties.orientation.nonlinear-warning': 'β / offsets are unavailable under geometrically nonlinear (or arc-length) analysis: corotational elements do not support Iyz coupling or end rigid offsets; saving is blocked.', // needs-review
+    'workbench.properties.orientation.nonlinear-warning': 'β / offsets are unavailable under geometrically nonlinear (or arc-length) analysis: corotational elements do not support Ivw coupling or end rigid offsets; saving is blocked.', // needs-review
     'workbench.properties.orientation.unchanged': 'No changes.', // needs-review
     'workbench.properties.orientation.saved': 'Saved.', // needs-review
     'workbench.properties.orientation.no-fetch': 'This environment has no fetch, so the member β / offsets cannot be saved.', // needs-review
@@ -3899,15 +3899,15 @@ export const workbenchMessages = {
     // ── End releases (property checkboxes + tree hinge marker) ─────────
     'workbench.properties.releases.title': 'End releases', // needs-review
     'workbench.properties.releases.hint':
-      'Checked = this end transfers no force in that DOF (end force 0). Same translation / torsion at both ends = mechanism; ry / rz at both ends = standard hinge. Clearing all = rigid.', // needs-review
+      'Checked = this end transfers no force in that DOF (end force 0). Same translation / torsion at both ends = mechanism; rv / rw at both ends = standard hinge. Clearing all = rigid.', // needs-review
     'workbench.properties.releases.end-i': 'End i', // needs-review
     'workbench.properties.releases.end-j': 'End j', // needs-review
-    'workbench.properties.releases.dof.ux': 'ux (N)', // needs-review
-    'workbench.properties.releases.dof.uy': 'uy (Vy)', // needs-review
-    'workbench.properties.releases.dof.uz': 'uz (Vz)', // needs-review
-    'workbench.properties.releases.dof.rx': 'rx (T)', // needs-review
-    'workbench.properties.releases.dof.ry': 'ry (My)', // needs-review
-    'workbench.properties.releases.dof.rz': 'rz (Mz)', // needs-review
+    'workbench.properties.releases.dof.du': 'du (N)', // needs-review
+    'workbench.properties.releases.dof.dv': 'dv (Vv)', // needs-review
+    'workbench.properties.releases.dof.dw': 'dw (Vw)', // needs-review
+    'workbench.properties.releases.dof.ru': 'ru (T)', // needs-review
+    'workbench.properties.releases.dof.rv': 'rv (Mv)', // needs-review
+    'workbench.properties.releases.dof.rw': 'rw (Mw)', // needs-review
     'workbench.properties.releases.mechanism-tip': 'Releasing both ends would form a mechanism; release only one end', // needs-review
     'workbench.properties.releases.multi-note':
       'Multi-selection: checks apply to every selected member; partially released DOFs show as indeterminate.', // needs-review
@@ -4278,7 +4278,7 @@ export const workbenchMessages = {
     'workbench.group.batch.section-solid': 'solid section', // needs-review
     'workbench.group.batch.end.i': 'End i', // needs-review
     'workbench.group.batch.end.j': 'End j', // needs-review
-    'workbench.group.batch.releases-hint': 'Check the degrees of freedom to release (ux/uy/uz translation, rx torsion, ry/rz bending); none checked on both ends clears the releases.', // needs-review
+    'workbench.group.batch.releases-hint': 'Check the degrees of freedom to release (du/dv/dw translation, ru torsion, rv/rw bending); none checked on both ends clears the releases.', // needs-review
     'workbench.group.batch.behavior.shell': 'Shell', // needs-review
     'workbench.group.batch.behavior.plate': 'Plate', // needs-review
     'workbench.group.batch.behavior.membrane': 'Membrane', // needs-review
@@ -4814,7 +4814,7 @@ export const workbenchMessages = {
     'workbench.tables.delete-load-unsupported': 'Deleting a load requires the host to provide the saveLoad interface (POST /api/struct/loads); the current data source has no upgrade endpoint.', // needs-review
     'workbench.tables.delete-load-failed': 'Failed to delete the load, but the server gave no reason.', // needs-review
 
-    // Result table "by component" view (P46). Symbols (N / V_y / M_z) and units
+    // Result table "by component" view (P46). Symbols (N / V_v / M_w) and units
     // (kN / kN·m / mm) are engineering notation and stay untranslated.
     'workbench.component.overview': 'Overview', // needs-review
     'workbench.component.solid-stress': 'Solid stress', // needs-review
@@ -4843,11 +4843,11 @@ export const workbenchMessages = {
     'workbench.tables.solid-stress-unsolved-hint': 'After solving, solid stress is listed per element here; combination results do not superpose stress.', // needs-review
     'workbench.component.displacement': 'Displacement', // needs-review
     'workbench.component.axial': 'Axial N', // needs-review
-    'workbench.component.shear-y': 'Shear V_y', // needs-review
-    'workbench.component.shear-z': 'Shear V_z', // needs-review
+    'workbench.component.shear-v': 'Shear V_v', // needs-review
+    'workbench.component.shear-w': 'Shear V_w', // needs-review
     'workbench.component.torsion': 'Torsion T', // needs-review
-    'workbench.component.moment-y': 'Bending M_y', // needs-review
-    'workbench.component.moment-z': 'Bending M_z', // needs-review
+    'workbench.component.moment-v': 'Bending M_v', // needs-review
+    'workbench.component.moment-w': 'Bending M_w', // needs-review
     'workbench.tables.col.member': 'Member', // needs-review
     'workbench.tables.col.end': 'End', // needs-review
     'workbench.tables.col.value': 'Value', // needs-review
@@ -5991,12 +5991,12 @@ export const workbenchMessages = {
     'workbench.assign.releases.dof': 'DOF', // needs-review
     'workbench.assign.releases.end-i': 'End i', // needs-review
     'workbench.assign.releases.end-j': 'End j', // needs-review
-    'workbench.assign.releases.hinge-both': 'Hinge both ends (ry + rz)', // needs-review
+    'workbench.assign.releases.hinge-both': 'Hinge both ends (rv + rw)', // needs-review
     'workbench.assign.releases.clear': 'Clear all releases', // needs-review
     'workbench.assign.releases.hint':
       'Checked = release that DOF at that end. Releasing the same translation / torsion at both ends creates a mechanism and is blocked before submission. One confirmation applies to every selected member and is one undo step.', // needs-review
     'workbench.assign.releases.mechanism':
-      'Releasing {dof} at both ends creates a mechanism: release only one end, or use ry / rz (a standard hinge).', // needs-review
+      'Releasing {dof} at both ends creates a mechanism: release only one end, or use rv / rw (a standard hinge).', // needs-review
     'workbench.assign.releases.done': 'Assigned releases on {count} frames: {value}', // needs-review
     'workbench.assign.releases.cleared': 'cleared (fixed at both ends)', // needs-review
     'workbench.assign.releases.none': 'Fixed at both ends (no release)', // needs-review

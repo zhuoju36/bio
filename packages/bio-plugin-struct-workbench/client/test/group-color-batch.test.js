@@ -338,8 +338,8 @@ test('按组赋值：服务端拒绝不关窗，原因显示在对话框里', as
 })
 
 test('batchAssignValue / batchAssignSummary：空释放 = 清除；回执列原因', () => {
-  assert.deepEqual(batchAssignValue('releases', { iDofs: ['ry', 'rz'], jDofs: [] }), {
-    i: ['ry', 'rz'],
+  assert.deepEqual(batchAssignValue('releases', { iDofs: ['rv', 'rw'], jDofs: [] }), {
+    i: ['rv', 'rw'],
   })
   assert.deepEqual(batchAssignValue('releases', { iDofs: [], jDofs: [] }), {})
   assert.deepEqual(batchAssignValue('surface', { behavior: 'membrane' }), {

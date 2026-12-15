@@ -140,12 +140,12 @@ export interface FiberSection {
   /** 面积形心（m，截面参考点为原点）。 */
   readonly centroidY: number
   readonly centroidZ: number
-  /** 绕形心宽度轴的惯性矩 `∫(y−cy)² dA`（m⁴）。 */
-  readonly Iu: number
-  /** 绕形心高度轴的惯性矩 `∫(z−cz)² dA`（m⁴）。 */
+  /** 绕形心第 2 轴 v（高度方向）的惯性矩 `∫(z−cz)² dA`（m⁴，SAP `I22`）。 */
   readonly Iv: number
+  /** 绕形心第 3 轴 w（宽度方向）的惯性矩 `∫(y−cy)² dA`（m⁴，SAP `I33`）。 */
+  readonly Iw: number
   /** 形心惯性积 `∫(y−cy)(z−cz) dA`（m⁴；轴对齐的 part 分解下为 0）。 */
-  readonly Iyz: number
+  readonly Ivw: number
   /** y 包络（m，截面坐标）。 */
   readonly yMin: number
   readonly yMax: number
@@ -1028,15 +1028,15 @@ export function fiberSection(input: FiberSectionInput): FiberSection {
   }
   const centroidY = momentY / area
   const centroidZ = momentZ / area
-  let Iu = 0
+  let Iw = 0
   let Iv = 0
-  let Iyz = 0
+  let Ivw = 0
   for (const fiber of fibers) {
     const dy = fiber.y - centroidY
     const dz = fiber.z - centroidZ
-    Iu += fiber.area * dy * dy
+    Iw += fiber.area * dy * dy
     Iv += fiber.area * dz * dz
-    Iyz += fiber.area * dy * dz
+    Ivw += fiber.area * dy * dz
   }
   // 边缘包络用 part 的真实几何（不是纤维采样点）——极限应变判定要按它。
   for (const summary of summaries) {
@@ -1053,9 +1053,9 @@ export function fiberSection(input: FiberSectionInput): FiberSection {
     area,
     centroidY,
     centroidZ,
-    Iu,
     Iv,
-    Iyz,
+    Iw,
+    Ivw,
     yMin,
     yMax,
     zMin,

@@ -36,7 +36,7 @@
  *
  * ## 组合截面（SRC / CFST）的读数口径
  *
- * 组合截面的 IR props `A/Iu/Iv` 是换算截面、`E` 是参考材料 E，所以这里给出的
+ * 组合截面的 IR props `A/Iv/Iw` 是换算截面、`E` 是参考材料 E，所以这里给出的
  * `axial` / 弯曲分量是**换算名义应力** `N/A_eq ± M/I_eq`，不是某一块材料的
  * 真实应力。分区材料的真实应力 = 名义应力 × `n_i = E_i/E_ref`
  * （`props.composite.parts[i].n`，见 analysis 包的 `compositeStressScaleOf`）。
@@ -57,8 +57,8 @@ export const FRAME_STRESS_ENDPOINT = '/api/struct/frame-stress'
 /** 一个构件端部（或峰值）的四个应力分量，单位 Pa。 */
 export interface FrameStressEndValues {
   readonly axial: number
-  readonly shearY: number
-  readonly shearZ: number
+  readonly shearV: number
+  readonly shearW: number
   readonly vonMises: number
 }
 
@@ -135,8 +135,8 @@ const NOTES_BASE = [
 function endValuesOf(values: FrameStressComponentValues, end: 'i' | 'j'): FrameStressEndValues {
   return {
     axial: values.axial[end],
-    shearY: values.shearY[end],
-    shearZ: values.shearZ[end],
+    shearV: values.shearV[end],
+    shearW: values.shearW[end],
     vonMises: values.vonMises[end],
   }
 }
@@ -144,21 +144,21 @@ function endValuesOf(values: FrameStressComponentValues, end: 'i' | 'j'): FrameS
 /** 轴向按绝对值取控制值并保留符号；剪力/vm 取最大（非负）。 */
 function peakOf(values: readonly FrameStressComponentValues[]): FrameStressEndValues {
   let axial = 0
-  let shearY = 0
-  let shearZ = 0
+  let shearV = 0
+  let shearW = 0
   let vonMises = 0
   let found = false
   for (const item of values) {
     for (const end of ['i', 'j'] as const) {
       const candidate = endValuesOf(item, end)
       if (!found || Math.abs(candidate.axial) > Math.abs(axial)) axial = candidate.axial
-      if (!found || candidate.shearY > shearY) shearY = candidate.shearY
-      if (!found || candidate.shearZ > shearZ) shearZ = candidate.shearZ
+      if (!found || candidate.shearV > shearV) shearV = candidate.shearV
+      if (!found || candidate.shearW > shearW) shearW = candidate.shearW
       if (!found || candidate.vonMises > vonMises) vonMises = candidate.vonMises
       found = true
     }
   }
-  return { axial, shearY, shearZ, vonMises }
+  return { axial, shearV, shearW, vonMises }
 }
 
 /**

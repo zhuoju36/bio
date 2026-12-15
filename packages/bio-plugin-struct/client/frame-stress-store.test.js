@@ -24,9 +24,9 @@ const PAYLOAD = {
   members: [
     {
       member: 1,
-      i: { axial: 1e6, shearY: 2e5, shearZ: 3e5, vonMises: 1.2e6 },
-      j: { axial: 1.1e6, shearY: 2.1e5, shearZ: 3.1e5, vonMises: 1.3e6 },
-      peak: { axial: 1.1e6, shearY: 2.1e5, shearZ: 3.1e5, vonMises: 1.3e6 },
+      i: { axial: 1e6, shearV: 2e5, shearW: 3e5, vonMises: 1.2e6 },
+      j: { axial: 1.1e6, shearV: 2.1e5, shearW: 3.1e5, vonMises: 1.3e6 },
+      peak: { axial: 1.1e6, shearV: 2.1e5, shearW: 3.1e5, vonMises: 1.3e6 },
     },
   ],
   skipped: [],
@@ -190,16 +190,16 @@ test('setFrameStressComponent：白名单 + 同值不 emit；非法值忽略', (
     emissions += 1
   })
   try {
-    store.setFrameStressComponent('shearY')
-    assert.equal(store.frameStressComponent, 'shearY')
+    store.setFrameStressComponent('shearV')
+    assert.equal(store.frameStressComponent, 'shearV')
     assert.equal(emissions, 1)
 
-    store.setFrameStressComponent('shearY')
+    store.setFrameStressComponent('shearV')
     assert.equal(emissions, 1, '同值不 emit')
 
     for (const bad of ['shear', 'axialStress', '', null, 1]) {
       store.setFrameStressComponent(bad)
-      assert.equal(store.frameStressComponent, 'shearY', `非法值 ${String(bad)} 不得写坏状态`)
+      assert.equal(store.frameStressComponent, 'shearV', `非法值 ${String(bad)} 不得写坏状态`)
     }
     assert.equal(emissions, 1)
   } finally {

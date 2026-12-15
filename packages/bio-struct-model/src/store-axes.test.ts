@@ -14,7 +14,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -71,7 +71,7 @@ const NURBS: StructAxis['curve'] = {
 /** 一根梁 (0,0,0)–(6,0,0)：joint 1 / 2，构件 1。 */
 function v8Document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '轴线 store',
     units: 'SI',

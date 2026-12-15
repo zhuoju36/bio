@@ -127,12 +127,12 @@ test('派生：membrane → membrane4；plate / membrane 不再抛 not-implement
 
 test('派生：板的法向压力只写分量 2；膜的面内牵引只写分量 0/1', () => {
   const plate = deriveAnalysisModel(
-    surfaceModel('plate', HORIZONTAL, single(10, '楼面', [{ kind: 'surface', member: 1, direction: 'local-z', q: -5000 }])),
+    surfaceModel('plate', HORIZONTAL, single(10, '楼面', [{ kind: 'surface', member: 1, direction: 'local-w', q: -5000 }])),
   )
   assert.deepEqual([...elementLoadsOf(plate)[0]!.components], [0, 0, -5000])
 
   const membrane = deriveAnalysisModel(
-    surfaceModel('membrane', HORIZONTAL, single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-x', q: 800 }])),
+    surfaceModel('membrane', HORIZONTAL, single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-u', q: 800 }])),
   )
   assert.deepEqual([...elementLoadsOf(membrane)[0]!.components], [800, 0, 0])
 })
@@ -173,14 +173,14 @@ test('派生：板的面内牵引 / 膜的法向压力派生期显式失败（�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        surfaceModel('plate', VERTICAL, single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-x', q: 1000 }])),
+        surfaceModel('plate', VERTICAL, single(10, '面内', [{ kind: 'surface', member: 1, direction: 'local-u', q: 1000 }])),
       ),
     /surface-load-plate-in-plane-unsupported[\s\S]*纯板[\s\S]*没有膜刚度/,
   )
   assert.throws(
     () =>
       deriveAnalysisModel(
-        surfaceModel('membrane', HORIZONTAL, single(10, '法向', [{ kind: 'surface', member: 1, direction: 'local-z', q: -5000 }])),
+        surfaceModel('membrane', HORIZONTAL, single(10, '法向', [{ kind: 'surface', member: 1, direction: 'local-w', q: -5000 }])),
       ),
     /surface-load-membrane-normal-unsupported[\s\S]*纯膜[\s\S]*没有弯曲刚度/,
   )

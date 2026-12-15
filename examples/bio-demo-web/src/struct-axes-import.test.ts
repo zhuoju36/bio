@@ -30,7 +30,7 @@ import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 import { curveShapeIsClosed, curveShapeLength, sampleCurveShape } from '@building-in-one/bio-geo'
 import {
   CONVENTIONS,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   validateAxes,
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8, StructAxis } from '@building-in-one/bio-struct-analysis'
@@ -617,7 +617,7 @@ function createHarness(overrides: Partial<ProjectDocumentV8> = {}): Harness {
 
 function baseDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '轴线导入',
     units: 'SI',

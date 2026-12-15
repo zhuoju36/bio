@@ -1070,21 +1070,21 @@ function sameNumberRecord(a: unknown, b: unknown): boolean {
 }
 
 /**
- * 与 v6 `SectionProperties` 的字段一一对应；新增字段时必须同步这里（否则去重会漏判）。
+ * 与 `SectionProperties` 的字段一一对应；新增字段时必须同步这里（否则去重会漏判）。
  */
 const SECTION_PROPERTY_KEYS = [
   'A',
-  'Iu',
   'Iv',
+  'Iw',
   'J',
-  'Wu',
   'Wv',
-  'WplU',
+  'Ww',
   'WplV',
-  'Asu',
+  'WplW',
   'Asv',
-  'gammaU',
+  'Asw',
   'gammaV',
+  'gammaW',
   'h',
 ] as const
 

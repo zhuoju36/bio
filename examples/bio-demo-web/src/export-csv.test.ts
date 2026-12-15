@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import { encodeIfcGuid } from '@building-in-one/bio-sdk'
 
 import {
@@ -34,7 +34,7 @@ function portalFrame(): ProjectDocumentV8 {
 /** 空文档：三张模型表都只有表头（"空表头"场景）。 */
 function emptyDocument(): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: encodeIfcGuid('00000000-0000-4000-8000-0000000000e1'),
     name: '',
     units: 'SI',
@@ -307,7 +307,7 @@ test('resultsCsv：四张表的表头、行序与数值格式', () => {
   )
   assert.deepEqual(
     sections.get('单元端力（局部坐标）')?.[0],
-    '单元,类型,端,轴力N,剪力Vy,剪力Vz,扭矩T,弯矩My,弯矩Mz,基准',
+    '单元,类型,端,轴力N,剪力Vv,剪力Vw,扭矩T,弯矩Mv,弯矩Mw,基准',
   )
   assert.deepEqual(sections.get('支座反力')?.[0], '结点,工况,RX,RY,RZ,MX,MY,MZ')
   assert.deepEqual(sections.get('平衡')?.[0], '项,值')
@@ -432,7 +432,7 @@ test('resultsCsv：缺端力 / 缺反力时只有表头，并追加 # 说明（�
   if (!result.ok) return
   const sections = sectionsOf(result.csv)
   assert.deepEqual(sections.get('单元端力（局部坐标）'), [
-    '单元,类型,端,轴力N,剪力Vy,剪力Vz,扭矩T,弯矩My,弯矩Mz,基准',
+    '单元,类型,端,轴力N,剪力Vv,剪力Vw,扭矩T,弯矩Mv,弯矩Mw,基准',
   ])
   assert.deepEqual(sections.get('支座反力'), ['结点,工况,RX,RY,RZ,MX,MY,MZ'])
   assert.deepEqual(sections.get('平衡'), ['项,值'])
@@ -468,7 +468,7 @@ test('resultsCsv：壳单元等非局部 frame3d 端力不硬写成六分量，�
   if (!result.ok) return
   const sections = sectionsOf(result.csv)
   assert.deepEqual(sections.get('单元端力（局部坐标）'), [
-    '单元,类型,端,轴力N,剪力Vy,剪力Vz,扭矩T,弯矩My,弯矩Mz,基准',
+    '单元,类型,端,轴力N,剪力Vv,剪力Vw,扭矩T,弯矩Mv,弯矩Mw,基准',
   ])
   const notes = sections.get('说明')?.slice(1) ?? []
   assert.ok(notes.some((line) => line.includes('shell4/global') && line.includes('跳过了 1 段')))

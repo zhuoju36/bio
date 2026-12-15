@@ -217,7 +217,7 @@ test('非线性静力：1 步 + 仅末态原因；maxDisplacement 按当前帧�
 
 test('非变形/振型视图：步 / 阶次下拉禁用并给出原因', () => {
   resetStore()
-  store.resultView = 'momentY'
+  store.resultView = 'momentV'
   store.document = DOCUMENT
   store.caseName = '恒载'
   const availability = store.stepAvailability()

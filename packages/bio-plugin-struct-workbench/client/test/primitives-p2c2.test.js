@@ -407,7 +407,7 @@ const RECT_SPEC = {
     b: { label: '宽', unit: 'm', required: true, description: '截面宽' },
     h: { label: '高', unit: 'm', required: true, description: '截面高' },
   },
-  compute: (params) => ({ A: params.b * params.h, Iu: 1e-3, Iv: 1e-3, J: 1e-4 }),
+  compute: (params) => ({ A: params.b * params.h, Iv: 1e-3, Iw: 1e-3, J: 1e-4 }),
 }
 
 test('截面对话框：原语 + 参数行 + 形状锁定（不可编辑形状禁用提交）', async () => {

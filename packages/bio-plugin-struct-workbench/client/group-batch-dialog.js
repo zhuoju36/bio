@@ -58,7 +58,7 @@ export const GROUP_BATCH_SURFACE_BEHAVIORS = Object.freeze([
 ])
 
 /** 端部释放自由度（与 `RELEASE_DOFS` 同一组值 / 顺序）。 */
-export const GROUP_BATCH_RELEASE_DOFS = Object.freeze(['ux', 'uy', 'uz', 'rx', 'ry', 'rz'])
+export const GROUP_BATCH_RELEASE_DOFS = Object.freeze(['du', 'dv', 'dw', 'ru', 'rv', 'rw'])
 
 /**
  * 由对话框状态造请求里的 `value`（纯函数，便于钉住"空释放 = 清空"）。

@@ -88,7 +88,7 @@ function baseDocument(): DocumentV8CoordinateSource {
       id: 10,
       name: '恒载',
       kind: 'dead',
-      loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+      loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -30_000 }],
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
@@ -208,7 +208,7 @@ test('荷载快照：原样带出样式与各自的 loads', () => {
   assert.deepEqual(snapshot.patterns[0]?.loads[0], {
     kind: 'line',
     member: 1,
-    direction: 'local-z',
+    direction: 'local-v',
     q: -30_000,
   })
 })
@@ -239,8 +239,8 @@ test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一�
   const initial = patternOf(service.store, 10)?.loads.length ?? 0
   const shapes = [
     { kind: 'nodal', joint: 2, components: { fz: -50_000 } },
-    { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
-    { kind: 'surface', member: 1, direction: 'local-z', q: -2_000 },
+    { kind: 'line', member: 1, direction: 'local-v', q: -10_000 },
+    { kind: 'surface', member: 1, direction: 'local-w', q: -2_000 },
   ] as const
   for (const load of shapes) {
     const result = loadsRequest(service, { action: 'add', patternId: 10, load })
@@ -480,12 +480,12 @@ test('改荷载：只替换目标下标，其它条目不动', () => {
     action: 'update',
     patternId: 10,
     loadIndex: 0,
-    load: { kind: 'line', member: 1, direction: 'local-z', q: -15_000 },
+    load: { kind: 'line', member: 1, direction: 'local-v', q: -15_000 },
   })
   assert.deepEqual(result, { ok: true, action: 'update', patternId: 10, loadIndex: 0 })
   const after = patternOf(service.store, 10)?.loads ?? []
   assert.equal(after.length, 2)
-  assert.deepEqual(after[0], { kind: 'line', member: 1, direction: 'local-z', q: -15_000 })
+  assert.deepEqual(after[0], { kind: 'line', member: 1, direction: 'local-v', q: -15_000 })
   assert.deepEqual(after[1], before[1], '下标 1 不动')
 })
 
@@ -550,7 +550,7 @@ test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻�
   const missingPattern = loadsRequest(service, {
     action: 'add',
     patternId: 999,
-    load: { kind: 'line', member: 1, direction: 'local-z', q: -1 },
+    load: { kind: 'line', member: 1, direction: 'local-v', q: -1 },
   })
   assert.equal(missingPattern.ok, false)
   if (!missingPattern.ok) {
@@ -562,7 +562,7 @@ test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻�
   const missingMember = loadsRequest(service, {
     action: 'add',
     patternId: 10,
-    load: { kind: 'line', member: 999, direction: 'local-z', q: -1 },
+    load: { kind: 'line', member: 999, direction: 'local-v', q: -1 },
   })
   assert.equal(missingMember.ok, false)
   if (!missingMember.ok) {
@@ -574,7 +574,7 @@ test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻�
   const badMagnitude = loadsRequest(service, {
     action: 'add',
     patternId: 10,
-    load: { kind: 'line', member: 1, direction: 'local-z', q: Number.NaN },
+    load: { kind: 'line', member: 1, direction: 'local-v', q: Number.NaN },
   })
   assert.equal(badMagnitude.ok, false)
   if (!badMagnitude.ok) {
@@ -612,7 +612,7 @@ test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻�
     action: 'update',
     patternId: 10,
     loadIndex: 9,
-    load: { kind: 'line', member: 1, direction: 'local-z', q: -1 },
+    load: { kind: 'line', member: 1, direction: 'local-v', q: -1 },
   })
   assert.equal(badIndex.ok, false)
   if (!badIndex.ok) {
@@ -768,7 +768,7 @@ test('新建工况：名称 + 样式名引用（含系数），可撤销', () =>
   // 先造第二个样式，才能验证"同一工况引用多个样式"。
   const created = patternRequest(service, {
     action: 'create',
-    pattern: { name: '风载', kind: 'wind', loads: [{ kind: 'line', member: 1, direction: 'local-z', q: 5_000 }] },
+    pattern: { name: '风载', kind: 'wind', loads: [{ kind: 'line', member: 1, direction: 'local-v', q: 5_000 }] },
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
@@ -1151,7 +1151,7 @@ function multiMemberService() {
         name: '恒载',
         kind: 'dead',
         loads: [
-          { kind: 'line', member: 1, direction: 'local-z', q: -30_000 },
+          { kind: 'line', member: 1, direction: 'local-v', q: -30_000 },
           { kind: 'nodal', member: 2, end: 'i', components: { fz: -5_000 } },
         ],
       },
@@ -1171,7 +1171,7 @@ test('apply：逐目标写入，member 由服务端填；一条命令、一步�
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 10,
-    load: { kind: 'line', direction: 'local-z', q: -10_000 },
+    load: { kind: 'line', direction: 'local-v', q: -10_000 },
     targets: { memberIds: [1, 2], surfaceIds: [] },
     mode: 'append',
   })
@@ -1183,8 +1183,8 @@ test('apply：逐目标写入，member 由服务端填；一条命令、一步�
   assert.deepEqual(result.skipped, [])
   const loads = patternOf(service.store, 10)?.loads ?? []
   assert.equal(loads.length, 4, '原有 2 条 + 新 2 条')
-  assert.deepEqual(loads[2], { kind: 'line', member: 1, direction: 'local-z', q: -10_000 })
-  assert.deepEqual(loads[3], { kind: 'line', member: 2, direction: 'local-z', q: -10_000 })
+  assert.deepEqual(loads[2], { kind: 'line', member: 1, direction: 'local-v', q: -10_000 })
+  assert.deepEqual(loads[3], { kind: 'line', member: 2, direction: 'local-v', q: -10_000 })
   assert.equal(service.store.undo(), true)
   assert.equal(patternOf(service.store, 10)?.loads.length, 2, '覆盖 + 新增整批一次撤销')
 })
@@ -1194,7 +1194,7 @@ test('apply replace：只删同一 pattern / 同一 kind / 同一目标的既有
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 10,
-    load: { kind: 'line', direction: 'local-z', q: -12_000 },
+    load: { kind: 'line', direction: 'local-v', q: -12_000 },
     targets: { memberIds: [1], surfaceIds: [] },
     mode: 'replace',
   })
@@ -1205,7 +1205,7 @@ test('apply replace：只删同一 pattern / 同一 kind / 同一目标的既有
   const loads = patternOf(service.store, 10)?.loads ?? []
   assert.equal(loads.length, 2, '构件 2 的结点荷载、构件 1 的新线荷载')
   assert.deepEqual(loads[0], { kind: 'nodal', joint: 2, components: { fz: -5_000 } })
-  assert.deepEqual(loads[1], { kind: 'line', member: 1, direction: 'local-z', q: -12_000 })
+  assert.deepEqual(loads[1], { kind: 'line', member: 1, direction: 'local-v', q: -12_000 })
   // 其它样式没动。
   assert.equal(patternOf(service.store, 11)?.loads.length, 0)
 })
@@ -1215,7 +1215,7 @@ test('apply：混合选择只处理兼容对象，跳过计数并可读原因', 
   const result = loadsRequest(service, {
     action: 'apply',
     patternId: 11,
-    load: { kind: 'line', direction: 'local-z', q: -3_000 },
+    load: { kind: 'line', direction: 'local-v', q: -3_000 },
     // 构件 1/2 是框架；999 不存在；结点 2 对线荷载不适用。
     targets: { memberIds: [1, 2, 999], surfaceIds: [], jointIds: [2] },
     mode: 'append',

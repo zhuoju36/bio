@@ -25,7 +25,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLink,
   DocumentRigidLink,
@@ -69,7 +69,7 @@ const RIGID_LINK: DocumentRigidLink = {
  */
 function baseDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '几何移动',
     units: 'SI',
@@ -381,7 +381,7 @@ test('translateMembers：子集平移让刚性连接锚点悬空 → 整条拒�
 
 test('translateMembers：体块的 8 个 joint 一起平移，不写出 v6 的 points 字段', () => {
   const solidDocument: TestDocument = {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '体块平移',
     units: 'SI',

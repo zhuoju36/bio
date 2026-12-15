@@ -95,11 +95,11 @@ const SURFACE_ELEMENT_TYPE_PREFIXES = ['shell', 'plate', 'membrane']
  */
 const END_FORCE_COMPONENTS = [
   { key: 'N', labelKey: 'workbench.component.axial', i: 0, j: 6, signI: -1, signJ: 1, unit: 'force' },
-  { key: 'V_y', labelKey: 'workbench.component.shear-y', i: 1, j: 7, signI: 1, signJ: -1, unit: 'force' },
-  { key: 'V_z', labelKey: 'workbench.component.shear-z', i: 2, j: 8, signI: 1, signJ: -1, unit: 'force' },
+  { key: 'V_v', labelKey: 'workbench.component.shear-v', i: 1, j: 7, signI: 1, signJ: -1, unit: 'force' },
+  { key: 'V_w', labelKey: 'workbench.component.shear-w', i: 2, j: 8, signI: 1, signJ: -1, unit: 'force' },
   { key: 'T', labelKey: 'workbench.component.torsion', i: 3, j: 9, signI: -1, signJ: 1, unit: 'moment' },
-  { key: 'M_y', labelKey: 'workbench.component.moment-y', i: 4, j: 10, signI: -1, signJ: 1, unit: 'moment' },
-  { key: 'M_z', labelKey: 'workbench.component.moment-z', i: 5, j: 11, signI: -1, signJ: 1, unit: 'moment' },
+  { key: 'M_v', labelKey: 'workbench.component.moment-v', i: 4, j: 10, signI: -1, signJ: 1, unit: 'moment' },
+  { key: 'M_w', labelKey: 'workbench.component.moment-w', i: 5, j: 11, signI: -1, signJ: 1, unit: 'moment' },
 ]
 
 /** 结点自由度顺序（`frame3d` 6 自由度约定）。 */

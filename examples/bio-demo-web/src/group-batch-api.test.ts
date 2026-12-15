@@ -195,7 +195,7 @@ test('按组赋值-端部释放：只作用框架，面构件跳过且原因说�
   const result = groupBatchAssignRequest(service, {
     groupId: 1,
     field: 'releases',
-    value: { i: ['ry', 'rz'] },
+    value: { i: ['rv', 'rw'] },
   })
   assert.equal(result.ok, true, JSON.stringify(result))
   if (!result.ok) return
@@ -203,7 +203,7 @@ test('按组赋值-端部释放：只作用框架，面构件跳过且原因说�
   assert.equal(result.skipped.length, 1)
   assert.match(result.skipped[0]?.reason ?? '', /端部/)
   assert.ok(result.document !== undefined, '成功响应必须带最新文档')
-  assert.deepEqual(memberOf(result.document, 1)?.releases, { i: ['ry', 'rz'] })
+  assert.deepEqual(memberOf(result.document, 1)?.releases, { i: ['rv', 'rw'] })
   assert.equal(memberOf(result.document, 3)?.releases, undefined)
 })
 
@@ -310,7 +310,7 @@ test('按组赋值：组里没有适用构件 → group-no-applicable-members（
   }
   const { service, store } = createHarness(surfaceOnly)
   expectFailure(
-    groupBatchAssignRequest(service, { groupId: 1, field: 'releases', value: { i: ['ry'] } }),
+    groupBatchAssignRequest(service, { groupId: 1, field: 'releases', value: { i: ['rv'] } }),
     'group-no-applicable-members',
   )
   assert.equal(store.undo(), false, '没有写入就没有撤销步')
@@ -457,7 +457,7 @@ test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改
   const result = groupBatchAssignRequest(service, {
     groupId: 1,
     field: 'releases',
-    value: { i: ['ry'] },
+    value: { i: ['rv'] },
   })
   assert.equal(result.ok, true, JSON.stringify(result))
   if (!result.ok) return
@@ -481,5 +481,5 @@ test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改
   if (latest === undefined) {
     assert.fail('成功响应必须带最新文档')
   }
-  assert.deepEqual(memberOf(latest, 1)?.releases, { i: ['ry'] })
+  assert.deepEqual(memberOf(latest, 1)?.releases, { i: ['rv'] })
 })

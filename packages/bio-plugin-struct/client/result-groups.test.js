@@ -94,10 +94,10 @@ test('结果页分组：四个物理量组 id 与成员集合', () => {
     'struct.result.undeformed',
   ]))
   assert.deepEqual(new Set(grouped.ids('internal-force')), new Set([
-    'struct.result.moment-my',
-    'struct.result.moment-mz',
-    'struct.result.shear-y',
-    'struct.result.shear-z',
+    'struct.result.moment-mv',
+    'struct.result.moment-mw',
+    'struct.result.shear-v',
+    'struct.result.shear-w',
     'struct.result.axial',
     'struct.result.torsion',
   ]))
@@ -106,8 +106,8 @@ test('结果页分组：四个物理量组 id 与成员集合', () => {
     new Set(grouped.ids('frame-stress')),
     new Set([
       'struct.result.frame-stress.axial',
-      'struct.result.frame-stress.shear-y',
-      'struct.result.frame-stress.shear-z',
+      'struct.result.frame-stress.shear-v',
+      'struct.result.frame-stress.shear-w',
       'struct.result.frame-stress.von-mises',
     ]),
   )

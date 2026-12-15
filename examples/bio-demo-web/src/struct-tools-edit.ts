@@ -388,12 +388,12 @@ const MEMBER_PATCH_PARAM = {
       properties: {
         i: {
           type: 'array' as const,
-          items: { type: 'string' as const, enum: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+          items: { type: 'string' as const, enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
           description: 'i 端释放的自由度',
         },
         j: {
           type: 'array' as const,
-          items: { type: 'string' as const, enum: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+          items: { type: 'string' as const, enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
           description: 'j 端释放的自由度',
         },
       },
@@ -442,22 +442,22 @@ export const LOAD_PARAM = {
   description:
     '文档层 Load 对象（联合类型，按 kind 区分）：nodal / line / surface / temperature / ' +
     'strain / displacement。字段与 POST /api/struct/loads 的 load 完全一致；' +
-    '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000}。' +
+    '例如 {"kind":"line","member":1,"direction":"local-v","q":-10000}。' +
     '**重力方向**：{"kind":"line","member":1,"direction":"gravity","q":10000} 的力向量是 ' +
     '(0,0,-q)（q > 0 向下），与 global-Z（正向 +Z，向下要写负 q）不是别名。' +
     '点荷载 / 强制位移**只锚在 joint id 上**：{"kind":"nodal","joint":3,"direction":"gravity","q":1000}，' +
     '与 components 形式互斥。它们**没有位置概念**：请求里出现 member / end / at / position ' +
     '会被显式拒绝（不是忽略），请改用 joint。' +
-    'gravity 线荷载**不再限水平构件**：竖杆 / 斜杆的横向分量照常进局部 qy/qz，' +
+    'gravity 线荷载**不再限水平构件**：竖杆 / 斜杆的横向分量照常进局部 qv/qw，' +
     '轴向分量由派生层折算成**等效端节点力**（IR `equivalentLoads` 逐段记录，结果标签说明"等效"）——' +
     '这是静力等效，杆件轴向内力分布是近似值。' +
     'gravity 面荷载按壳局部系**完整投影**（q1/q2/q3）：水平板是法向压力，竖墙是面内牵引；' +
     'plate 仍拒绝面内、membrane 仍拒绝法向（显式失败，不静默丢分量）。' +
     '线荷载的 q 是 **i 端**集度（N/m），可选的 q2 是 j 端集度：缺省 = 均布，' +
-    'q2=0 是三角形，q≠q2 是梯形。方向支持 local-y / local-z / global-X / global-Y / ' +
-    'global-Z / gravity：global-* 会按构件局部轴完整投影，横向分量进 qy/qz，' +
+    'q2=0 是三角形，q≠q2 是梯形。方向支持 local-v / local-w / global-X / global-Y / ' +
+    'global-Z / gravity：global-* 会按构件局部轴完整投影，横向分量进 qv/qw，' +
     '轴向分量折算成等效端节点力（IR equivalentLoads；与 gravity 同一套静力等效）。' +
-    '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000,"q2":-20000}。' +
+    '例如 {"kind":"line","member":1,"direction":"local-v","q":-10000,"q2":-20000}。' +
     '校验失败会返回可操作的字段级原因。',
 }
 
@@ -1658,8 +1658,8 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
           releases: {
             type: 'object',
             properties: {
-              i: { type: 'array', items: { type: 'string', enum: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] } },
-              j: { type: 'array', items: { type: 'string', enum: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] } },
+              i: { type: 'array', items: { type: 'string', enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] } },
+              j: { type: 'array', items: { type: 'string', enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] } },
             },
           },
         },

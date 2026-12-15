@@ -20,7 +20,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION,
   LibraryRegistryImpl,
   materialFromLibrary,
   validateDocumentForOpen,
@@ -331,11 +331,11 @@ test('截面：create 矩形 400×400，参数与公式对拍（A=0.16 m²、Iu=
   assert.equal(part.role, 'concrete')
   assert.equal('properties' in section, false, 'v8 的几何只由 parts 表达，没有显式 properties 字段')
 
-  // 与派生公式对拍：A = b·h = 0.16 m²、Iy = Iz = b·h³/12 = 2.13333e-3 m⁴。
+  // 与派生公式对拍：A = b·h = 0.16 m²、Iv = Iw = b·h³/12 = 2.13333e-3 m⁴。
   const derived = frameSectionDerived(section, service.document().materials)
   assert.ok(Math.abs(derived.A - 0.16) < 1e-12)
-  assert.ok(Math.abs(derived.Iy - (0.4 * 0.4 ** 3) / 12) < 1e-12)
-  assert.ok(Math.abs(derived.Iz - (0.4 * 0.4 ** 3) / 12) < 1e-12)
+  assert.ok(Math.abs(derived.Iv - (0.4 * 0.4 ** 3) / 12) < 1e-12)
+  assert.ok(Math.abs(derived.Iw - (0.4 * 0.4 ** 3) / 12) < 1e-12)
 
   store.undo()
   assert.equal(service.document().frameSections.some((item) => item.id === result.id), false)
@@ -651,7 +651,7 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
   assert.equal(service.document().materials.some((item) => item.id === id), false)
 
   // 只是确认 fixture 的类型：当前文档是 v8。
-  assert.equal(service.document().formatVersion, FORMAT_VERSION_V8)
+  assert.equal(service.document().formatVersion, FORMAT_VERSION)
 })
 
 /* ─────────── 对话框模型 ↔ 真形状注册表（预览数字对拍） ─────────── */
@@ -722,11 +722,11 @@ test('对话框模型：v8 矩形 400×400 的预览与派生值对拍', async (
     assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≠ ${expected}`)
 
   close(rowOf('A').value, 0.16)
-  close(rowOf('Iy').value, (0.4 * 0.4 ** 3) / 12)
-  close(rowOf('Iz').value, (0.4 * 0.4 ** 3) / 12)
+  close(rowOf('Iv').value, (0.4 * 0.4 ** 3) / 12)
+  close(rowOf('Iw').value, (0.4 * 0.4 ** 3) / 12)
   assert.equal(rowOf('A').text, '0.16')
-  assert.equal(rowOf('Iy').text, '2.133e-3')
-  assert.equal(rowOf('Iz').text, '2.133e-3')
+  assert.equal(rowOf('Iv').text, '2.133e-3')
+  assert.equal(rowOf('Iw').text, '2.133e-3')
   // P2-A 的截面摘要给 part 加了材料 / 角色前缀（"混凝土 · …"）；这里跟随显示口径。
   assert.equal(rowOf('part-1').text, '混凝土 · 矩形 400×400 · C30')
 })
@@ -816,7 +816,7 @@ test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指�
 test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒绝（提示 global-Z）', () => {
   const base = buildWorkspace('portal-frame').document
   const memberId = base.members[0]!.id
-  const withLinePattern = (direction: 'global-Z' | 'local-y'): ProjectDocumentV8 => ({
+  const withLinePattern = (direction: 'global-Z' | 'local-v'): ProjectDocumentV8 => ({
     ...base,
     patterns: [
       ...base.patterns,
@@ -838,7 +838,7 @@ test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒�
   assert.equal(accepted.ok, true)
 
   // local 方向：只支持 global-Z，创建时显式拒绝并给出可操作指引。
-  const rejected = massSourceRequest(createHarness(withLinePattern('local-y')).service, {
+  const rejected = massSourceRequest(createHarness(withLinePattern('local-v')).service, {
     action: 'create',
     massSource: { name: '局部线荷载源', loadPatterns: [{ pattern: '局部线荷载样式' }] },
   })
@@ -846,7 +846,7 @@ test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒�
   if (!rejected.ok) {
     assert.equal(rejected.error.code, 'mass-source-pattern-direction-unsupported')
     assert.match(rejected.error.message, /global-Z/)
-    assert.match(rejected.error.message, /local-y/)
+    assert.match(rejected.error.message, /local-v/)
   }
 })
 

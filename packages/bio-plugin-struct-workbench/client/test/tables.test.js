@@ -181,7 +181,7 @@ test('结果表：不出现任何分量选择器（概览/位移/轴力/剪力/�
     )
     assert.doesNotMatch(
       container.textContent,
-      /概览|轴力 N|剪力 V_y|剪力 V_z|扭矩 T|弯矩 M_y|弯矩 M_z|实体应力/,
+      /概览|轴力 N|剪力 V_v|剪力 V_w|扭矩 T|弯矩 M_v|弯矩 M_w|实体应力/,
       '结果表区域不再出现分量入口',
     )
   } finally {

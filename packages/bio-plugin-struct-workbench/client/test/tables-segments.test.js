@@ -31,57 +31,57 @@ function endForceTable(segments) {
   return { values, offsets, elementIds, bases, types }
 }
 
-/** 局部 12 元组：i 端 0–5、j 端 6–11；这里只关心 Mz（下标 5 / 11）。 */
+/** 局部 12 元组：i 端 0–5、j 端 6–11；这里只关心 Mw（下标 5 / 11）与 Mv（下标 4 / 10）。 */
 function tuple(extra = {}) {
   const values = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-  if (extra.iMz !== undefined) values[5] = extra.iMz
-  if (extra.jMz !== undefined) values[11] = extra.jMz
-  if (extra.jMy !== undefined) values[10] = extra.jMy
+  if (extra.iMw !== undefined) values[5] = extra.iMw
+  if (extra.jMw !== undefined) values[11] = extra.jMw
+  if (extra.jMv !== undefined) values[10] = extra.jMv
   return values
 }
 
 test('构件摘要：j 端（末段 j）端力参与取大，不被首段盖掉', () => {
   const localEndForces = endForceTable([
-    { elementId: 101, values: tuple({ iMz: 100, jMz: -50 }) },
-    { elementId: 102, values: tuple({ iMz: -80, jMz: 60 }) },
-    { elementId: 103, values: tuple({ iMz: 40, jMz: -900 }) },
+    { elementId: 101, values: tuple({ iMw: 100, jMw: -50 }) },
+    { elementId: 102, values: tuple({ iMw: -80, jMw: 60 }) },
+    { elementId: 103, values: tuple({ iMw: 40, jMw: -900 }) },
   ])
   const summary = summarizeMemberForces(localEndForces, new Map([[1, [101, 102, 103]]]), 1)
   assert.ok(summary !== undefined && !('problem' in summary))
-  assert.equal(summary.Mz, 900, '末段 j 端的 900 必须是构件 Mz 包络')
+  assert.equal(summary.Mw, 900, '末段 j 端的 900 必须是构件 Mw 包络')
 })
 
 test('构件摘要：中间段跨内极值也参与包络（不只看首末段）', () => {
   const localEndForces = endForceTable([
-    { elementId: 101, values: tuple({ iMz: 100, jMz: -50 }) },
-    { elementId: 102, values: tuple({ iMz: -80, jMz: 5000 }) },
-    { elementId: 103, values: tuple({ iMz: 40, jMz: -900 }) },
+    { elementId: 101, values: tuple({ iMw: 100, jMw: -50 }) },
+    { elementId: 102, values: tuple({ iMw: -80, jMw: 5000 }) },
+    { elementId: 103, values: tuple({ iMw: 40, jMw: -900 }) },
   ])
   const summary = summarizeMemberForces(localEndForces, new Map([[1, [101, 102, 103]]]), 1)
   assert.ok(summary !== undefined && !('problem' in summary))
-  assert.equal(summary.Mz, 5000, '跨内更大时必须取中间段的 5000')
+  assert.equal(summary.Mw, 5000, '跨内更大时必须取中间段的 5000')
 })
 
 test('按分量取极值：memberId 归到构件，elementId/end 指到真正取极值的段', () => {
   const caseResult = {
     localEndForces: endForceTable([
-      { elementId: 101, values: tuple({ iMz: 100, jMz: -50 }) },
-      { elementId: 102, values: tuple({ iMz: -80, jMz: 60 }) },
-      // 末段 j 端的 My 最大：应为该构件 My 的极值来源。
-      { elementId: 103, values: tuple({ iMz: 40, jMz: -900, jMy: 8000 }) },
+      { elementId: 101, values: tuple({ iMw: 100, jMw: -50 }) },
+      { elementId: 102, values: tuple({ iMw: -80, jMw: 60 }) },
+      // 末段 j 端的 Mv 最大：应为该构件 Mv 的极值来源。
+      { elementId: 103, values: tuple({ iMw: 40, jMw: -900, jMv: 8000 }) },
     ]),
   }
   const memberToElements = new Map([[1, [101, 102, 103]]])
 
-  const mzRows = componentExtremes(caseResult, memberToElements, 'M_z')
-  assert.equal(mzRows.length, 1)
-  assert.equal(mzRows[0].memberId, 1)
-  assert.equal(mzRows[0].elementId, 103, 'Mz 极值来自末段')
-  assert.equal(mzRows[0].end, 'j')
+  const mwRows = componentExtremes(caseResult, memberToElements, 'M_w')
+  assert.equal(mwRows.length, 1)
+  assert.equal(mwRows[0].memberId, 1)
+  assert.equal(mwRows[0].elementId, 103, 'Mw 极值来自末段')
+  assert.equal(mwRows[0].end, 'j')
 
-  const myRows = componentExtremes(caseResult, memberToElements, 'M_y')
-  assert.equal(myRows.length, 1)
-  assert.equal(myRows[0].elementId, 103)
-  assert.equal(myRows[0].end, 'j')
-  assert.equal(Math.abs(myRows[0].value), 8000)
+  const mvRows = componentExtremes(caseResult, memberToElements, 'M_v')
+  assert.equal(mvRows.length, 1)
+  assert.equal(mvRows[0].elementId, 103)
+  assert.equal(mvRows[0].end, 'j')
+  assert.equal(Math.abs(mvRows[0].value), 8000)
 })

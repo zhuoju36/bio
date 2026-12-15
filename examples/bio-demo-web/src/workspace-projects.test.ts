@@ -82,7 +82,7 @@ test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活�
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
     const document = normalizeOpenDocument(JSON.parse(raw))
-    assert.equal(document.formatVersion, 8)
+    assert.equal(document.formatVersion, 9)
     assert.equal(document.name, '测试项目')
     assert.equal(document.units, 'SI')
     assert.match(document.guid, /^[0-9A-Za-z_$]{22}$/u)
@@ -335,7 +335,7 @@ test('打开：/api/state 的响应给 fs: 工作区完整文档 + origin=worksp
     const roundTripped = JSON.parse(JSON.stringify(response.projectDocument)) as never
     assert.equal(
       (roundTripped as { readonly formatVersion?: unknown }).formatVersion,
-      8,
+      9,
     )
     assert.doesNotThrow(() => StructModelStore.open(roundTripped))
   } finally {
@@ -474,7 +474,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
             [0, 0, 0],
             [6, 0, 0],
           ],
-          releases: { i: ['ry', 'rz'] },
+          releases: { i: ['rv', 'rw'] },
         },
       ],
       analysisConfig: {
@@ -490,15 +490,15 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       readonly formatVersion: number
       readonly members: readonly { readonly releases?: unknown }[]
     }
-    assert.equal(raw.formatVersion, 8, '磁盘 project.json 是 v8')
-    assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
+    assert.equal(raw.formatVersion, 9, '磁盘 project.json 是 v9')
+    assert.deepEqual(raw.members[0]?.releases, { i: ['rv', 'rw'] }, '写出必须保留 releases')
 
     // 读回同一通道（normalizeOpenDocument）→ 严格打开 → 派生：释放不能在中途丢掉。
     const readDocument = normalizeOpenDocument(raw)
     const derived = StructModelStore.from(readDocument).derive()
     assert.deepEqual(
       derived.model.elements.map((element) => element.releases),
-      [{ i: ['ry', 'rz'] }],
+      [{ i: ['rv', 'rw'] }],
     )
   } finally {
     await rm(root, { recursive: true, force: true })

@@ -19,7 +19,7 @@
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 标注 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 81 |
-| [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
+| [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 32 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 | [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 72 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
@@ -30,7 +30,7 @@
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改当前查看状态（会话视图状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（310 个）
+## 工具 → 主题（317 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -217,6 +217,13 @@
 | `cad.mesh_draft` | read | 只读：按指定拉拔方向算每个面的拔模角，回 min/max/mean 与倒扣/竖直/水平/退化面数 | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_stats` | read | 只读：回网格的顶点/三角/边数、边界/非流形边数、面积、体积（含符号）、包围盒、面积质心、质量属性（质心/惯性矩/水密） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
 | `cad.mesh_analysis` | read | 只读：统计网格的边界边与非流形边数量（两者都回） | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_poly_info` | read | 只读：返回文档网格的多边形面数、四边/n-gon/三角面统计、多边形真边数、折痕法向标志、triCacheHash 及多边形能力摘要（AI 可读面表摘要） | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_extrude_face` | reversible | 对多边形网格的指定面列表沿平均法向（distance）或给定向量（vector）挤出并生成四边侧壁，保留选区内部共享边，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_merge_faces` | reversible | 在同一多边形网格上将至少 2 个连通流形面合并为一个单一多边形面（自动拒绝非连通或产生内洞的合并），一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_explode` | reversible | 将一个多边形网格按连通壳/未焊合折痕（byFaces=false，缺省）或逐个多边形面（byFaces=true）拆分为多个独立网格对象并替换原对象，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_split_face` | reversible | 沿给定两顶点（vertices: [u,v]）或平面（plane: {origin, normal}）劈分单个多边形面，并在必要时升边剖分相邻面以保证零 T-junction… | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_loop_cut` | reversible | 从给定四边面邻接边 edge=[u,v] 出发沿对边追踪整条四边环并按 factor∈(0,1)（缺省 0.5）插入环切边，相邻非四边面自动退化收口，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_collapse_edge` | reversible | 坍缩网格上指定顶点对 edge=[u,v]，先验 Link Condition 与重面保护防止非流形，一条 undo | [cad-mesh](cad-mesh.md) |
 | `cad.export_3dm` | reversible | 把当前几何文档导出为 model.3dm 并触发浏览器下载；返回 {filename, bytes, warnings} | [cad-geometry](cad-geometry.md) |
 | `cad.import_3dm` | irreversible | 把 3dm 文件（base64，解码后 ≤ 8 MB）解析为几何文档并**整份替换当前文档**（旧文档与撤销历史都会丢失，不可撤销：调用前必须由用户确认） | [cad-geometry](cad-geometry.md) |
 | `cad.export_dxf` | read | 把当前文档的曲线导出为 model.dxf 并触发浏览器下载；返回 {filename, bytes, skipped, notes} | [cad-geometry](cad-geometry.md) |

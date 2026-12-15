@@ -1,6 +1,6 @@
 import type { AnalysisElement, AnalysisModel } from './model.ts'
 import {
-  IYZ_ZERO_TOLERANCE,
+  IVW_ZERO_TOLERANCE,
   PRINCIPAL_ANGLE_TOLERANCE,
   RECT_SHEAR_FACTOR,
   frameAxes,
@@ -234,8 +234,8 @@ type ElementEnd = 'i' | 'j'
  * 保留本字段是为了对照"两向各自多大、耦合又改变了多少"，不是设计值来源。
  */
 export interface ElementStressBending {
-  /** 弯曲所绕的截面主轴。 */
-  readonly axis: 'u' | 'v'
+  /** 弯曲所绕的截面轴（`v` 沿高 `h`、`w` 沿宽 `b`）。 */
+  readonly axis: 'v' | 'w'
   /** 该轴单向组合后最外纤维的最小总正应力（Pa，压为负）。 */
   readonly min: number
   /** 该轴单向组合后最外纤维的最大总正应力（Pa，拉为正）。 */
@@ -254,44 +254,42 @@ export interface ElementStressComplete {
   readonly axialMin: number
   readonly axialMax: number
   /**
-   * 弯曲正应力极值（Pa，含轴力叠加后的总正应力）：按两个主方向分别给
-   * "最外纤维"的应力，并给出该值所在端。固定顺序 `['u', 'v']`。
+   * 弯曲正应力极值（Pa，含轴力叠加后的总正应力）：按两个截面方向分别给
+   * "最外纤维"的应力，并给出该值所在端。固定顺序 `['v', 'w']`。
    *
-   * ⚠️ **忽略 `Iyz` 耦合**：只表示"这个方向单独作用时有多大"，
-   * 用于与修复前对照，**不能**当承载力验算的设计值（用 {@link normalWithIyz}）。
+   * ⚠️ **忽略 `Ivw` 耦合**：只表示"这个方向单独作用时有多大"，
+   * 用于与解耦口径对照，**不能**当承载力验算的设计值（用 {@link normalWithIvw}）。
    */
   readonly bending: readonly ElementStressBending[]
   /**
-   * 四角纤维**同时组合双向弯矩、但忽略 `Iyz` 耦合**后的总正应力最小值（Pa）。
+   * 四角纤维**同时组合双向弯矩、但忽略 `Ivw` 耦合**后的总正应力最小值（Pa）。
    *
-   * 这是既有语义（修复前就是这个值）：`Iyz = 0` 时它就是真实极值。
-   * 截面有转角（`Iyz ≠ 0`）时真实极值在 {@link normalWithIyz}——**设计要用后者**。
+   * `Ivw = 0` 时它就是真实极值。
+   * 截面有转角（`Ivw ≠ 0`）时真实极值在 {@link normalWithIvw}——**设计要用后者**。
    * 保留这一对是为了让"耦合改变了多少"可被机器对照。
    */
   readonly normalMin: number
-  /** 四角纤维合总正应力最大值（Pa，拉为正）；`Iyz ≠ 0` 时不含耦合项。 */
+  /** 四角纤维合总正应力最大值（Pa，拉为正）；`Ivw ≠ 0` 时不含耦合项。 */
   readonly normalMax: number
   /** 取到 `normalMin` 的端。 */
   readonly normalMinEnd: ElementEnd
   /** 取到 `normalMax` 的端。 */
   readonly normalMaxEnd: ElementEnd
   /**
-   * 非对称弯曲下四角纤维的总正应力极值（**含 `Iyz` 耦合**）。
-   *
-   * 这就是本文件「惯性积 `Iyz`：非对称弯曲」一节那条公式的结果：
+   * 非对称弯曲下四角纤维的总正应力极值（**含 `Ivw` 耦合**）。
    *
    * ```text
-   *   σ = N/A + (I_z·M_y + I_yz·M_z)/K · z − (I_y·M_z + I_yz·M_y)/K · y
+   *   σ = N/A + (I_w·M_v + I_vw·M_w)/K · w − (I_v·M_w + I_vw·M_v)/K · v
    * ```
    *
-   * 成功时**恒出现**；`Iyz = 0`（缺省 / 显式 0 / 浮点残差）时与
+   * 成功时**恒出现**；`Ivw = 0`（缺省 / 显式 0 / 浮点残差）时与
    * {@link normalMin}/`normalMax` **逐位相同**。承载力验算用这一对：
    * 用 `normalMin/normalMax` 会把斜交梁的耦合项漏掉，应力看起来正常却是错的。
    */
-  readonly normalWithIyz?: {
-    /** 含 `Iyz` 耦合的四角纤维最小总正应力（Pa，压为负）。 */
+  readonly normalWithIvw?: {
+    /** 含 `Ivw` 耦合的四角纤维最小总正应力（Pa，压为负）。 */
     readonly min: number
-    /** 含 `Iyz` 耦合的四角纤维最大总正应力（Pa，拉为正）。 */
+    /** 含 `Ivw` 耦合的四角纤维最大总正应力（Pa，拉为正）。 */
     readonly max: number
     /** 取到 `min` 的端。 */
     readonly minEnd: ElementEnd
@@ -360,13 +358,13 @@ export interface FrameStressComponentValues {
   readonly elementId: number
   /** 轴向正应力（Pa，拉正压负）。 */
   readonly axial: FrameStressEndValues
-  /** 局部 y 向剪应力（Pa，取绝对值）。 */
-  readonly shearY: FrameStressEndValues
-  /** 局部 z 向剪应力（Pa，取绝对值）。 */
-  readonly shearZ: FrameStressEndValues
+  /** 局部 v 向剪应力（Pa，取绝对值）。 */
+  readonly shearV: FrameStressEndValues
+  /** 局部 w 向剪应力（Pa，取绝对值）。 */
+  readonly shearW: FrameStressEndValues
   /** 冯米斯应力（Pa，非负）。 */
   readonly vonMises: FrameStressEndValues
-  /** 本次用到的近似（例如缺 `Asu/Asv` 时按 `5/6·A` 兜底）；空数组省略。 */
+  /** 本次用到的近似（例如缺 `Asv/Asw` 时按 `5/6·A` 兜底）；空数组省略。 */
   readonly approximations?: readonly string[]
   /** 成功时不出现（判别联合见 {@link FrameStressComponentSkipped}）。 */
   readonly skipped?: undefined
@@ -559,7 +557,7 @@ export function maxNormalStressByCase(
     for (const stress of elementStressExtremes(model, caseResult)) {
       if (stress.skipped !== undefined) continue
       // normalWithIyz 成功时恒出现；这里仍显式兜底，避免将来"可选"变成缺省时静默退回解耦值。
-      const totals = stress.normalWithIyz ?? {
+      const totals = stress.normalWithIvw ?? {
         min: stress.normalMin,
         max: stress.normalMax,
         minEnd: stress.normalMinEnd,
@@ -593,24 +591,24 @@ function isMoreSevere(candidate: number, current: number): boolean {
 /** 单单元应力恢复所需的几何 / 截面 / 端力读取器（极值与分量两个出口共用）。 */
 interface FrameStressInputs {
   readonly section: StressSection
-  readonly iy: number
-  readonly iz: number
-  readonly iyz: number
+  readonly iv: number
+  readonly iw: number
+  readonly ivw: number
   readonly det: number
-  readonly asY: number
-  readonly asZ: number
+  readonly asV: number
+  readonly asW: number
   readonly local: (offset: number) => number
-  /** 截面几何基（`bDir/hDir`，单位正交、垂直于杆轴）。 */
-  readonly u: Vector3
-  readonly v: Vector3
-  /** femrs 局部轴 `ey/ez`（逐主轴单向组合的投影用）。 */
-  readonly ey: Vector3
-  readonly ez: Vector3
-  /** `bDir/hDir` 与局部 y/z 的方向余弦（四角纤维坐标用）。 */
-  readonly dotEyU: number
-  readonly dotEyV: number
-  readonly dotEzU: number
-  readonly dotEzV: number
+  /** 截面几何基（`vDir = hDir`、`wDir = bDir`，单位正交、垂直于杆轴）。 */
+  readonly vDir: Vector3
+  readonly wDir: Vector3
+  /** SAP2000 单元参考轴 `ev/ew`（逐轴单向组合投影与四角纤维坐标用）。 */
+  readonly ev: Vector3
+  readonly ew: Vector3
+  /** `vDir/wDir` 与单元局部 `ev/ew` 的方向余弦（四角纤维坐标用）。 */
+  readonly dotEvV: number
+  readonly dotEvW: number
+  readonly dotEwV: number
+  readonly dotEwW: number
 }
 
 type FrameStressInputsResult =
@@ -709,72 +707,61 @@ function resolveFrameStressInputs(
     }
   }
   const axes = frameAxes(p1, p2)
-  const { e2: ey, e3: ez } = axes
+  const { u: eu, v: ev, w: ew } = axes
 
-  // ── 截面特性（A/Iu/Iv + 纤维距离 + 剪切面积） ──────────────
-  const section = stressSection(element, axes.e1)
+  // ── 截面特性（A/Iv/Iw + 纤维距离 + 剪切面积） ──────────────
+  const section = stressSection(element, eu)
   if (typeof section === 'string') return { ok: false, reason: section }
 
-  // ── 局部 y/z 系惯性矩与惯性积 ─────────────────────────────
-  const { u, v } = section
-  // 四角纤维的局部 y/z 坐标（与投影共用同一组方向余弦）。
-  const dotEyU = dot(ey, u)
-  const dotEyV = dot(ey, v)
-  const dotEzU = dot(ez, u)
-  const dotEzV = dot(ez, v)
-  // 新 IR（派生 v16 起）直接把**局部 y/z 系**的 Iy/Iz 写进 props：直接用，
-  // 与 femrs 适配层同一组几何——否则刚度与应力恢复来自两套惯性矩。
-  // 旧 IR 没有这组键：按主方向投影（与适配层共用 `geometry.ts` 的同一实现）。
-  const projectedMoments = projectPrincipalMoments(
-    { Iu: section.Iu, Iv: section.Iv },
-    { u, v },
-    { e2: ey, e3: ez },
-  )
-  const iy = section.Iy ?? projectedMoments.I2
-  const iz = section.Iz ?? projectedMoments.I3
-  if (!(iy > 0) || !(iz > 0)) {
+  // ── 局部 (v, w) 系惯性矩与惯性积 ───────────────────────────
+  const { vDir, wDir } = section
+  const dotEvV = dot(ev, vDir)
+  const dotEvW = dot(ev, wDir)
+  const dotEwV = dot(ew, vDir)
+  const dotEwW = dot(ew, wDir)
+  const projectedMoments = section.hasTensorInRefAxes
+    ? { Iv: section.Iv, Iw: section.Iw, Ivw: section.Ivw ?? 0 }
+    : projectPrincipalMoments(
+        { Iv: section.Iv, Iw: section.Iw },
+        { v: vDir, w: wDir },
+        { v: ev, w: ew },
+      )
+  const iv = projectedMoments.Iv
+  const iw = projectedMoments.Iw
+  if (!(iv > 0) || !(iw > 0)) {
     return {
       ok: false,
       reason:
-        `单元 ${element.id} 的局部 y/z 系惯性矩为 Iy=${formatNumber(iy)}、Iz=${formatNumber(iz)}：` +
-        '必须为正的有限数（新 IR 直接用 props 的 Iy/Iz；旧 IR 由 Iu/Iv 按 bDir/hDir 投影）。' +
-        '截面方向 bDir/hDir 必须与杆轴垂直、并张成垂直于杆轴的平面，否则弯曲应力无从谈起。',
+        `单元 ${element.id} 的局部 (v, w) 系惯性矩为 Iv=${formatNumber(iv)}、Iw=${formatNumber(iw)}：` +
+        '必须为正的有限数。截面方向 bDir（w）/ hDir（v）必须与杆轴垂直、并张成垂直于杆轴的平面。',
     }
   }
 
-  // 惯性积：缺省 = 0；显式 0 与浮点残差（例如 beta=90° 的 cos(π/2)）同样按 0 处理，
-  // 走**与修复前逐位一致**的解耦公式。`Iyz = 0` 与不写该键必须 deepEqual。
-  const iyz =
-    section.Iyz === undefined ||
-    Math.abs(section.Iyz) <= IYZ_ZERO_TOLERANCE * Math.sqrt(iy * iz)
-      ? 0
-      : section.Iyz
-  // K = Iy·Iz − Iyz² 是截面惯性矩矩阵的行列式；非正定 ⇒ 弯曲刚度矩阵退化/不定。
-  const det = iyz === 0 ? iy * iz : iy * iz - iyz * iyz
+  const rawIvw = section.hasTensorInRefAxes ? (section.Ivw ?? 0) : projectedMoments.Ivw
+  const ivw = Math.abs(rawIvw) <= IVW_ZERO_TOLERANCE * Math.sqrt(iv * iw) ? 0 : rawIvw
+  const det = ivw === 0 ? iv * iw : iv * iw - ivw * ivw
   if (!(det > 0) || !Number.isFinite(det)) {
     return {
       ok: false,
       reason:
-        `单元 ${element.id} 的截面惯性矩矩阵退化或非正定：Iy·Iz − Iyz² = ${formatNumber(det)}` +
-        `（Iy=${formatNumber(iy)}、Iz=${formatNumber(iz)}、Iyz=${formatNumber(iyz)}）。` +
-        '物理上必须 Iy·Iz > Iyz² 且两者都是正的有限数，否则两个弯曲平面耦合后的' +
-        '刚度矩阵退化或不定，解出来的位移与应力都没有意义。出现它说明 props 的 ' +
-        'Iy/Iz/Iyz（或 Iu/Iv 与 sectionAngle）自相矛盾，请检查派生结果或外部 IR。',
+        `单元 ${element.id} 的截面惯性矩矩阵退化或非正定：Iv·Iw − Ivw² = ${formatNumber(det)}` +
+        `（Iv=${formatNumber(iv)}、Iw=${formatNumber(iw)}、Ivw=${formatNumber(ivw)}）。` +
+        '物理上必须 Iv·Iw > Ivw² 且两者都是正的有限数，请检查派生结果或外部 IR。',
     }
   }
 
   const projectedShear = projectShearAreas(
-    { Asu: section.Asu, Asv: section.Asv },
-    { u, v },
-    { e2: ey, e3: ez },
+    { Asv: section.Asv, Asw: section.Asw },
+    { v: vDir, w: wDir },
+    { v: ev, w: ew },
   )
-  const asY = projectedShear.As2
-  const asZ = projectedShear.As3
-  if (!(asY > 0) || !(asZ > 0)) {
+  const asV = projectedShear.Asv
+  const asW = projectedShear.Asw
+  if (!(asV > 0) || !(asW > 0)) {
     return {
       ok: false,
       reason:
-        `单元 ${element.id} 的 Asu/Asv 投影到 femrs 局部轴后为 ${formatNumber(asY)} / ${formatNumber(asZ)}：` +
+        `单元 ${element.id} 的 Asv/Asw 投影到局部轴后为 ${formatNumber(asV)} / ${formatNumber(asW)}：` +
         '投影后的剪切面积必须为正（或 Infinity）。为 0 说明 bDir/hDir 与杆轴的关系不成立。',
     }
   }
@@ -784,21 +771,21 @@ function resolveFrameStressInputs(
     ok: true,
     inputs: {
       section,
-      iy,
-      iz,
-      iyz,
+      iv,
+      iw,
+      ivw,
       det,
-      asY,
-      asZ,
+      asV,
+      asW,
       local,
-      u,
-      v,
-      ey,
-      ez,
-      dotEyU,
-      dotEyV,
-      dotEzU,
-      dotEzV,
+      vDir,
+      wDir,
+      ev,
+      ew,
+      dotEvV,
+      dotEvW,
+      dotEwV,
+      dotEwW,
     },
   }
 }
@@ -808,43 +795,42 @@ function axialStressAt(inputs: FrameStressInputs, end: ElementEnd): number {
   return (end === 'i' ? -inputs.local(0) : inputs.local(6)) / inputs.section.A
 }
 
-/** 一端的截面内力矩（不是节点力矩本身；符号见文件头）。 */
+/** 一端的截面内弯矩（SAP2000 `(v, w)`：i 端 `−local[4]/−local[5]`，j 端 `+local[10]/+local[11]`）。 */
 function sectionMomentAt(
   inputs: FrameStressInputs,
   end: ElementEnd,
-): { readonly my: number; readonly mz: number } {
+): { readonly mv: number; readonly mw: number } {
   return end === 'i'
-    ? { my: -inputs.local(4), mz: -inputs.local(5) }
-    : { my: inputs.local(10), mz: inputs.local(11) }
+    ? { mv: -inputs.local(4), mw: -inputs.local(5) }
+    : { mv: inputs.local(10), mw: inputs.local(11) }
 }
 
 /**
- * 一端的四角纤维正应力（顺序固定：`(+cU,+cV)`、`(+cU,−cV)`、`(−cU,+cV)`、`(−cU,−cV)`）。
+ * 一端的四角纤维正应力（顺序固定：`(+cV,+cW)`、`(+cV,−cW)`、`(−cV,+cW)`、`(−cV,−cW)`）。
  *
- * `coupled=false` 是既有语义（忽略 `Iyz`），`true` 是含耦合的完整公式；
- * 两者在 `Iyz = 0` 时逐位相同（由 `stress.test.ts` 的 deepEqual 钉住）。
+ * `σ = N/A + (I_w·M_v + I_vw·M_w)/K · w − (I_v·M_w + I_vw·M_v)/K · v`。
  */
 function cornerStressesAt(
   inputs: FrameStressInputs,
   end: ElementEnd,
   coupled: boolean,
 ): readonly number[] {
-  const { section, iy, iz, iyz, det, dotEyU, dotEyV, dotEzU, dotEzV } = inputs
+  const { section, iv, iw, ivw, det, dotEvV, dotEvW, dotEwV, dotEwW } = inputs
   const moment = sectionMomentAt(inputs, end)
   const axialStress = axialStressAt(inputs, end)
   const values: number[] = []
-  for (const signU of [1, -1] as const) {
-    for (const signV of [1, -1] as const) {
-      const uCoord = signU * section.cU
+  for (const signV of [1, -1] as const) {
+    for (const signW of [1, -1] as const) {
       const vCoord = signV * section.cV
-      const y = uCoord * dotEyU + vCoord * dotEyV
-      const z = uCoord * dotEzU + vCoord * dotEzV
+      const wCoord = signW * section.cW
+      const coordV = vCoord * dotEvV + wCoord * dotEvW
+      const coordW = vCoord * dotEwV + wCoord * dotEwW
       values.push(
         coupled
           ? axialStress +
-              ((iz * moment.my + iyz * moment.mz) * z) / det -
-              ((iy * moment.mz + iyz * moment.my) * y) / det
-          : axialStress + (moment.my * z) / iy - (moment.mz * y) / iz,
+              ((iw * moment.mv + ivw * moment.mw) * coordW) / det -
+              ((iv * moment.mw + ivw * moment.mv) * coordV) / det
+          : axialStress + (moment.mv * coordW) / iv - (moment.mw * coordV) / iw,
       )
     }
   }
@@ -875,12 +861,12 @@ function elementStress(
   )
   if (!resolved.ok) return skipped(element.id, resolved.reason)
   const inputs = resolved.inputs
-  const { section, iyz, asY, asZ, local } = inputs
-  const { u, v, ey, ez } = inputs
+  const { section, ivw, asV, asW, local } = inputs
+  const { vDir, wDir, ev, ew } = inputs
 
   // ── 端力取值 ────────────────────────────────────────────
   const axialAt = (end: ElementEnd): number => axialStressAt(inputs, end)
-  const momentAt = (end: ElementEnd): { readonly my: number; readonly mz: number } =>
+  const momentAt = (end: ElementEnd): { readonly mv: number; readonly mw: number } =>
     sectionMomentAt(inputs, end)
 
   const ends: readonly ElementEnd[] = ['i', 'j']
@@ -890,18 +876,17 @@ function elementStress(
 
   // ── 逐主轴单向组合：N/A ± M_axis/W_axis ──────────────────
   const bending: ElementStressBending[] = []
-  for (const axis of ['u', 'v'] as const) {
-    const inertia = axis === 'u' ? section.Iu : section.Iv
-    const fiberDistance = axis === 'u' ? section.cV : section.cU
-    const axisDirection = axis === 'u' ? u : v
+  for (const axis of ['v', 'w'] as const) {
+    const inertia = axis === 'v' ? section.IvGeom : section.IwGeom
+    const fiberDistance = axis === 'v' ? section.cW : section.cV
+    const axisDirection = axis === 'v' ? vDir : wDir
     const values: { readonly value: number; readonly end: ElementEnd }[] = []
     for (const end of ends) {
       const moment = momentAt(end)
-      // M_axis = M · axis；M = M_y·ey + M_z·ez。
-      const mAxis = moment.my * dot(ey, axisDirection) + moment.mz * dot(ez, axisDirection)
+      // M_axis = M · axis；M = M_v·ev + M_w·ew。
+      const mAxis = moment.mv * dot(ev, axisDirection) + moment.mw * dot(ew, axisDirection)
       const axialStress = axialAt(end)
       const outer = (mAxis * fiberDistance) / inertia
-      // 两个纤维（+c 与 −c）都取：结果与 u–v–x 的手性无关，也不会漏掉受压侧。
       values.push({ value: axialStress + outer, end })
       values.push({ value: axialStress - outer, end })
     }
@@ -916,30 +901,23 @@ function elementStress(
   }
 
   // ── 四角纤维：双向弯矩同时组合 ───────────────────────────
-  // 第一组是**忽略 Iyz** 的既有语义（normalMin/normalMax 保留它作对照）；
-  // 第二组含耦合项，进 normalWithIyz。iyz = 0 时第二组直接复用第一组，
-  // 结果与修复前逐位一致。
   const corners: { readonly value: number; readonly end: ElementEnd }[] = []
-  const cornersWithIyz: { readonly value: number; readonly end: ElementEnd }[] = []
+  const cornersWithIvw: { readonly value: number; readonly end: ElementEnd }[] = []
   for (const end of ends) {
     for (const value of cornerStressesAt(inputs, end, false)) corners.push({ value, end })
-    // 见文件头「惯性积 Iyz」一节：由 ∫σ=N、∫zσ=M_y、−∫yσ=M_z 解出的
-    // a、b 代回 σ = N/A + a·y + b·z。
-    if (iyz !== 0) {
-      for (const value of cornerStressesAt(inputs, end, true)) cornersWithIyz.push({ value, end })
+    if (ivw !== 0) {
+      for (const value of cornerStressesAt(inputs, end, true)) cornersWithIvw.push({ value, end })
     }
   }
   const normal = extremesOf(corners)
-  const normalWithIyz = iyz === 0 ? normal : extremesOf(cornersWithIyz)
+  const normalWithIvw = ivw === 0 ? normal : extremesOf(cornersWithIvw)
 
   // ── 剪力：|V|/A_s ───────────────────────────────────────
-  // j 端的剪力分量与 i 端等值反号（V_y(j) = −local[7]、V_z(j) = −local[8]），
-  // 这里取绝对值，所以直接读各端分量即可。
   const shearCandidates: { readonly value: number; readonly end: ElementEnd }[] = [
-    { value: Math.abs(local(1)) / asY, end: 'i' },
-    { value: Math.abs(local(2)) / asZ, end: 'i' },
-    { value: Math.abs(local(7)) / asY, end: 'j' },
-    { value: Math.abs(local(8)) / asZ, end: 'j' },
+    { value: Math.abs(local(1)) / asV, end: 'i' },
+    { value: Math.abs(local(2)) / asW, end: 'i' },
+    { value: Math.abs(local(7)) / asV, end: 'j' },
+    { value: Math.abs(local(8)) / asW, end: 'j' },
   ]
   const shear = extremesOf(shearCandidates)
 
@@ -949,8 +927,8 @@ function elementStress(
     axial.max,
     normal.min,
     normal.max,
-    normalWithIyz.min,
-    normalWithIyz.max,
+    normalWithIvw.min,
+    normalWithIvw.max,
     shear.max,
     ...bending.flatMap((item) => [item.min, item.max]),
   ]
@@ -971,11 +949,11 @@ function elementStress(
     normalMax: normal.max,
     normalMinEnd: normal.minEnd,
     normalMaxEnd: normal.maxEnd,
-    normalWithIyz: {
-      min: normalWithIyz.min,
-      max: normalWithIyz.max,
-      minEnd: normalWithIyz.minEnd,
-      maxEnd: normalWithIyz.maxEnd,
+    normalWithIvw: {
+      min: normalWithIvw.min,
+      max: normalWithIvw.max,
+      minEnd: normalWithIvw.minEnd,
+      maxEnd: normalWithIvw.maxEnd,
     },
     shearMax: shear.max,
     shearMaxEnd: shear.maxEnd,
@@ -1024,33 +1002,26 @@ export function frameStressComponents(
 /** 一端的四个应力分量。 */
 interface FrameStressAtEnd {
   readonly axial: number
-  readonly shearY: number
-  readonly shearZ: number
+  readonly shearV: number
+  readonly shearW: number
   readonly vonMises: number
 }
 
-/**
- * 一端的四分量：轴力 `N/A`、两向平均剪应力 `|V|/A_s`、以及由**四角纤维
- * |σ| 最大者**与两个剪应力合成的冯米斯应力。
- *
- * 「|σ| 最大者」取的是**有符号**的 σ（再平方进 vm），所以受拉/受压侧的选择
- * 不影响 vm 的数值——但保留符号能让单测直接对拍四角公式。
- */
 function frameStressAtEnd(inputs: FrameStressInputs, end: ElementEnd): FrameStressAtEnd {
-  const { asY, asZ, iyz } = inputs
+  const { asV, asW, ivw } = inputs
   const axial = axialStressAt(inputs, end)
-  const shearY = Math.abs(inputs.local(end === 'i' ? 1 : 7)) / asY
-  const shearZ = Math.abs(inputs.local(end === 'i' ? 2 : 8)) / asZ
+  const shearV = Math.abs(inputs.local(end === 'i' ? 1 : 7)) / asV
+  const shearW = Math.abs(inputs.local(end === 'i' ? 2 : 8)) / asW
   let sigma = 0
   let hasCorner = false
-  for (const value of cornerStressesAt(inputs, end, iyz !== 0)) {
+  for (const value of cornerStressesAt(inputs, end, ivw !== 0)) {
     if (!hasCorner || Math.abs(value) > Math.abs(sigma)) {
       sigma = value
       hasCorner = true
     }
   }
-  const vonMises = Math.sqrt(sigma * sigma + 3 * (shearY * shearY + shearZ * shearZ))
-  return { axial, shearY, shearZ, vonMises }
+  const vonMises = Math.sqrt(sigma * sigma + 3 * (shearV * shearV + shearW * shearW))
+  return { axial, shearV, shearW, vonMises }
 }
 
 /** 把一端的四分量装成单元级结果；非有限值一律跳过（不给假数）。 */
@@ -1060,7 +1031,7 @@ function frameStressOfElement(
 ): FrameStressComponents {
   const i = frameStressAtEnd(inputs, 'i')
   const j = frameStressAtEnd(inputs, 'j')
-  const values = [i.axial, i.shearY, i.shearZ, i.vonMises, j.axial, j.shearY, j.shearZ, j.vonMises]
+  const values = [i.axial, i.shearV, i.shearW, i.vonMises, j.axial, j.shearV, j.shearW, j.vonMises]
   if (!values.every((value) => Number.isFinite(value))) {
     return {
       elementId,
@@ -1072,8 +1043,8 @@ function frameStressOfElement(
   return {
     elementId,
     axial: { i: i.axial, j: j.axial },
-    shearY: { i: i.shearY, j: j.shearY },
-    shearZ: { i: i.shearZ, j: j.shearZ },
+    shearV: { i: i.shearV, j: j.shearV },
+    shearW: { i: i.shearW, j: j.shearW },
     vonMises: { i: i.vonMises, j: j.vonMises },
     ...(inputs.section.approximations.length === 0
       ? {}
@@ -1086,150 +1057,76 @@ function frameStressOfElement(
 /** `stressSection` 成功时的截面量。 */
 interface StressSection {
   readonly A: number
-  readonly Iu: number
+  /** 局部参考系 / 主系惯性矩（有 `sectionAngle` / `Ivw` 时直接为参考系 `(Iv, Iw)`）。 */
   readonly Iv: number
-  /**
-   * 局部 y/z 系惯性矩；`undefined` = 旧 IR，由 `Iu/Iv` 按 `bDir/hDir` 投影。
-   *
-   * 新 IR（派生 v16 起）直接给出这两个值，与 femrs 适配层同一组几何。
-   */
-  readonly Iy: number | undefined
-  readonly Iz: number | undefined
-  /** 惯性积 `+∫y·z dA`；`undefined` = 缺省 0（解耦）。 */
-  readonly Iyz: number | undefined
-  /** u 向最远纤维距离（= Iv/Wv 或 b/2）。 */
-  readonly cU: number
-  /** v 向最远纤维距离（= Iu/Wu 或 h/2）。 */
+  readonly Iw: number
+  /** 截面自身几何基惯性矩（用于 `cW = IvGeom / Wv`、`cV = IwGeom / Ww`）。 */
+  readonly IvGeom: number
+  readonly IwGeom: number
+  /** 惯性积 `+∫v·w dA`；`undefined` = 缺省 0（解耦）。 */
+  readonly Ivw: number | undefined
+  /** props 已直接给出参考系惯性张量（`Ivw` 或 `sectionAngle` 存在）。 */
+  readonly hasTensorInRefAxes: boolean
+  /** v 向最远纤维距离（= IwGeom/Ww 或 h/2）。 */
   readonly cV: number
-  /** u 向剪切面积（可为 Infinity，表示该方向忽略剪切）。 */
-  readonly Asu: number
+  /** w 向最远纤维距离（= IvGeom/Wv 或 b/2）。 */
+  readonly cW: number
   /** v 向剪切面积（可为 Infinity）。 */
   readonly Asv: number
-  /**
-   * 截面几何基方向（`bDir/hDir`，单位、与杆轴垂直、互相正交、已叠加 `beta`）。
-   *
-   * 它不是主轴方向：主轴相对几何基的转角（`principalAngle`）已经折进
-   * `Iy/Iz/Iyz`。这里用它取四角纤维坐标与投影剪切面积。
-   */
-  readonly u: Vector3
-  readonly v: Vector3
+  /** w 向剪切面积（可为 Infinity）。 */
+  readonly Asw: number
+  /** 截面几何基方向（`vDir = hDir`、`wDir = bDir`，单位正交、垂直于杆轴、已含 `beta`）。 */
+  readonly vDir: Vector3
+  readonly wDir: Vector3
   /** 本次用到的近似说明（空 = 全是确切值）。 */
   readonly approximations: readonly string[]
 }
 
-/**
- * 解析应力恢复需要的截面量；不满足条件时返回**可读原因**（不抛异常）。
- *
- * 与求解器适配层保持同一组前提（`A/Iu/Iv` 正有限、`bDir/hDir` 单位正交且垂直于杆轴、
- * 新 IR 的 `Iy/Iz/Iyz` 合法且正定、旧 IR 的 `principalAngle` 放行），
- * 这样"能算出端力"与"能恢复应力"面对的是同一套几何；
- * 唯一多要求的是**最外纤维距离**（`Wu/Wv` 或 `b/h`），因为它不在刚度里、求解器不需要。
- *
- * 惯性矩来源两条互斥路径（与适配层 `localFrameMoments` 同一套判据）：
- *
- *  1. 有 `Iy/Iz`（新 IR）：直接用；`Iyz` 可缺省（= 0），给出时必须有限；
- *  2. 没有 `Iy/Iz`（旧 IR）：由 `Iu/Iv` 按 `bDir/hDir` 投影；此时截面有转角
- *     （`principalAngle ≠ 0` 或 `sectionAngle ≠ 0`）就**无法表达耦合**，跳过。
- */
-function stressSection(element: AnalysisElement, ex: Vector3): StressSection | string {
+function stressSection(element: AnalysisElement, eu: Vector3): StressSection | string {
   const props = element.props ?? {}
 
-  const missingMoments = (['A', 'Iu', 'Iv'] as const).filter(
+  const missingMoments = (['A', 'Iv', 'Iw'] as const).filter(
     (key) => positiveNumber(props[key]) === undefined,
   )
   if (missingMoments.length > 0) {
     return (
       `单元 ${element.id} 无法恢复应力：props 缺 ${missingMoments.join(' / ')}` +
-      '（面积与主惯性矩，须为正的有限数；A 用 m²、Iu/Iv 用 m⁴）。' +
+      '（面积与惯性矩，须为正的有限数；A 用 m²、Iv/Iw 用 m⁴）。' +
       '没有它们就算不出 σ = N/A 与 M·c/I。' +
       `实际 props 键：[${Object.keys(props).sort().join(', ')}]。` +
-      '请用派生规则生成截面属性，或补全 properties.A/Iu/Iv。'
+      '请用派生规则生成截面属性，或补全 properties.A/Iv/Iw。'
     )
   }
   const A = positiveNumber(props['A'])!
-  const Iu = positiveNumber(props['Iu'])!
   const Iv = positiveNumber(props['Iv'])!
+  const Iw = positiveNumber(props['Iw'])!
 
-  // ── 局部 y/z 系惯性矩与惯性积（新 IR；旧 IR 没有这组键） ─────
-  //
-  // 派生 v16 起成组写 Iy/Iz（可带 Iyz）；`Iyz = +∫y·z dA`，与内核同一定义。
-  // 这组键出现时适配层直接把它交给内核、不再按 bDir/hDir 投影，所以应力层
-  // 也必须直接用——否则刚度与应力恢复来自两套惯性矩。
-  const rawIy = props['Iy']
-  const rawIz = props['Iz']
-  const rawIyz = props['Iyz']
-  const hasIy = rawIy !== undefined
-  const hasIz = rawIz !== undefined
-  const hasIyz = rawIyz !== undefined
-  let Iy: number | undefined
-  let Iz: number | undefined
-  let Iyz: number | undefined
-  if (hasIy || hasIz) {
-    if (!hasIy || !hasIz) {
+  const rawIvw = props['Ivw']
+  const hasIvw = rawIvw !== undefined
+  let Ivw: number | undefined
+  if (hasIvw) {
+    if (typeof rawIvw !== 'number' || !Number.isFinite(rawIvw)) {
       return (
-        `单元 ${element.id} 的 props 只给了局部系 Iy 或 Iz 之一` +
-        `（Iy=${formatValue(rawIy)}、Iz=${formatValue(rawIz)}）：` +
-        '两者是同一组局部轴上的对角量，必须成组给出。缺一个就无法判断另一个该用什么，' +
-        '静默补一个等于混进两套假设。'
+        `单元 ${element.id} 的惯性积 Ivw=${formatValue(rawIvw)} 非法：` +
+        '必须是有限数（m⁴，+∫v·w dA）；NaN / Infinity 会让弯曲刚度矩阵失效。'
       )
     }
-    const iyValue = positiveNumber(rawIy)
-    const izValue = positiveNumber(rawIz)
-    if (iyValue === undefined || izValue === undefined) {
-      return (
-        `单元 ${element.id} 的局部系截面特性不合法（Iy=${formatValue(rawIy)}、` +
-        `Iz=${formatValue(rawIz)}）：必须是正的有限数（m⁴）。` +
-        '派生层写出的 Iy/Iz 由 Iu/Iv 与 sectionAngle 按旋转公式算出；' +
-        '出现 0 / 负数 / NaN 说明派生或外部 IR 已经坏了。'
-      )
-    }
-    Iy = iyValue
-    Iz = izValue
-  }
-  if (hasIyz) {
-    if (!hasIy || !hasIz) {
-      return (
-        `单元 ${element.id} 的 props 给了惯性积 Iyz=${formatValue(rawIyz)} 却没有局部系 ` +
-        'Iy/Iz：Iyz 与 Iy/Iz 必须成组给出（同一组局部轴）。只有 Iyz 无法判断对角项、' +
-        '也无法校验 Iy·Iz > Iyz²（正定），请重新派生或补全 Iy/Iz。'
-      )
-    }
-    if (typeof rawIyz !== 'number' || !Number.isFinite(rawIyz)) {
-      return (
-        `单元 ${element.id} 的惯性积 Iyz=${formatValue(rawIyz)} 非法：` +
-        '必须是有限数（m⁴，内核约定 +∫y·z dA）；NaN / Infinity 会让弯曲刚度矩阵失效。'
-      )
-    }
-    Iyz = rawIyz
+    Ivw = rawIvw
   }
 
-  // 旧 IR 的转角闸门：没有局部系 Iy/Iz 时，Iu/Iv 只能按 bDir/hDir 投影，
-  // 截面一有转角就会把主轴放到错误方向、并丢掉 Iyz 耦合。
-  if (!hasIy) {
-    const angle = props['principalAngle']
-    if (angle !== undefined) {
-      if (typeof angle !== 'number' || !Number.isFinite(angle)) {
-        return (
-          `单元 ${element.id} 的 principalAngle=${formatValue(angle)} 非法：` +
-          '主轴转角必须是有限数（弧度）。无法确认它是 0 时不能按几何轴恢复应力；' +
-          '请删除该键（缺省等同 0）或给出正确数值。'
-        )
-      }
-      if (Math.abs(angle) > PRINCIPAL_ANGLE_TOLERANCE) {
-        return (
-          `单元 ${element.id} 的截面主轴相对几何轴有转角 principalAngle=${angle} rad，` +
-          '但 props 没有局部系的 Iy/Iz/Iyz：端力按 bDir/hDir 几何轴投影会算错纤维方向与' +
-          '惯性矩，并丢掉 Iyz 耦合项。femrs 适配层对这类旧 IR 本就拒绝求解；' +
-          '请重新派生（v16 起会写出 Iy/Iz/Iyz/sectionAngle），或把主轴转角折进 bDir/hDir。'
-        )
-      }
-    }
+  const rawIvStar = props['IvStar']
+  const rawIwStar = props['IwStar']
+  const ivStar = positiveNumber(rawIvStar)
+  const iwStar = positiveNumber(rawIwStar)
+  if (rawIvStar !== undefined && ivStar === undefined) {
+    return `单元 ${element.id} 的 IvStar=${formatValue(rawIvStar)} 非法：必须是正的有限数。`
+  }
+  if (rawIwStar !== undefined && iwStar === undefined) {
+    return `单元 ${element.id} 的 IwStar=${formatValue(rawIwStar)} 非法：必须是正的有限数。`
   }
 
-  // `sectionAngle` 是 beta + principalAngle 的合成角，派生 v16 起与 Iy/Iz/Iyz
-  // 一起写。出现非零 sectionAngle 却没有 Iyz 说明 IR 不完整：无法判断截面
-  // 到底转没转，"按 Iyz = 0 硬算"会静默丢掉耦合项。
   const sectionAngle = props['sectionAngle']
+  const hasSectionAngle = sectionAngle !== undefined
   if (sectionAngle !== undefined) {
     if (typeof sectionAngle !== 'number' || !Number.isFinite(sectionAngle)) {
       return (
@@ -1237,27 +1134,45 @@ function stressSection(element: AnalysisElement, ex: Vector3): StressSection | s
         '必须是有限数（弧度，beta + principalAngle 的合成角）。'
       )
     }
-    if (!hasIyz && Math.abs(sectionAngle) > PRINCIPAL_ANGLE_TOLERANCE) {
+    if (!hasIvw && Math.abs(sectionAngle) > PRINCIPAL_ANGLE_TOLERANCE) {
       return (
         `单元 ${element.id} 的截面有转角 sectionAngle=${sectionAngle} rad` +
-        '（来自 beta + principalAngle），但 props 没有惯性积 Iyz：' +
-        '无法判断两个弯曲平面是否耦合，按 Iyz = 0 算会丢掉耦合项且不报错。' +
-        '派生 v16 起会同时写出 Iy/Iz/Iyz/sectionAngle；请重新派生该单元。'
+        '（来自 beta + principalAngle），但 props 没有惯性积 Ivw：' +
+        '无法判断两个弯曲平面是否耦合，按 Ivw = 0 算会丢掉耦合项且不报错。' +
+        '请重新派生该单元。'
       )
     }
   }
 
-  const u = props['bDir']
-  const v = props['hDir']
-  if (!isVector3(u) || !isVector3(v)) {
+  const hasTensorInRefAxes = hasIvw || hasSectionAngle
+  if (!hasTensorInRefAxes) {
+    const angle = props['principalAngle']
+    if (angle !== undefined) {
+      if (typeof angle !== 'number' || !Number.isFinite(angle)) {
+        return (
+          `单元 ${element.id} 的 principalAngle=${formatValue(angle)} 非法：` +
+          '主轴转角必须是有限数（弧度）。请删除该键（缺省等同 0）或给出正确数值。'
+        )
+      }
+      if (Math.abs(angle) > PRINCIPAL_ANGLE_TOLERANCE) {
+        return (
+          `单元 ${element.id} 的截面主轴相对几何轴有转角 principalAngle=${angle} rad，` +
+          '但 props 缺少局部参考系张量 (Iv, Iw, Ivw)：请重新派生该单元。'
+        )
+      }
+    }
+  }
+
+  const wDir = props['bDir']
+  const vDir = props['hDir']
+  if (!isVector3(wDir) || !isVector3(vDir)) {
     return (
       `单元 ${element.id} 缺少截面方向 bDir / hDir（或不是三元数组）：` +
-      'femrs 的局部 y/z 由杆件坐标决定，必须把截面主方向投影过去；' +
-      '没有方向就分不清 Iu/Iv 哪个绕哪根轴。实际 props 键：' +
+      '必须把截面方向投影到单元局部 (v, w) 轴。实际 props 键：' +
       `[${Object.keys(props).sort().join(', ')}]。`
     )
   }
-  const axesProblem = sectionAxesProblem(u, v, ex)
+  const axesProblem = sectionAxesProblem(wDir, vDir, eu)
   if (axesProblem !== undefined) {
     return (
       `单元 ${element.id}：${axesProblem}` +
@@ -1265,73 +1180,83 @@ function stressSection(element: AnalysisElement, ex: Vector3): StressSection | s
     )
   }
 
-  // 最外纤维距离：优先 Wu/Wv（形状路径都写，且编码了不对称截面的最远距离），
-  // 其次旧版 b/h；两者都没有就跳过——绝不猜一个 c。
-  const Wu = positiveNumber(props['Wu'])
+  const IvGeom = ivStar ?? Iv
+  const IwGeom = iwStar ?? Iw
   const Wv = positiveNumber(props['Wv'])
-  let cU: number
+  const Ww = positiveNumber(props['Ww'])
   let cV: number
-  if (Wu !== undefined && Wv !== undefined) {
-    cU = Iv / Wv
-    cV = Iu / Wu
+  let cW: number
+  if (Wv !== undefined && Ww !== undefined) {
+    cW = IvGeom / Wv
+    cV = IwGeom / Ww
   } else {
     const b = positiveNumber(props['b'])
     const h = positiveNumber(props['h'])
     if (b === undefined || h === undefined) {
       return (
-        `单元 ${element.id} 缺最外纤维距离：props 没有成对的 Wu/Wv，也没有矩形 b/h。` +
-        '四角纤维要算 M·c/I，c 是截面最远纤维到形心的距离，不能凭空假定；' +
-        '显式 properties（A/Iu/Iv/J）路径不输出 Wu/Wv 与 b/h，' +
-        '要用应力恢复请补 Wu/Wv，或按矩形补 b/h（米）。' +
+        `单元 ${element.id} 缺最外纤维距离：props 没有成对的 Wv/Ww，也没有矩形 b/h。` +
+        '四角纤维要算 M·c/I，请补 Wv/Ww 或按矩形补 b/h（米）。' +
         `实际 props 键：[${Object.keys(props).sort().join(', ')}]。`
       )
     }
-    cU = b / 2
+    cW = b / 2
     cV = h / 2
   }
-  if (!Number.isFinite(cU) || !Number.isFinite(cV) || !(cU > 0) || !(cV > 0)) {
+  if (!Number.isFinite(cV) || !Number.isFinite(cW) || !(cV > 0) || !(cW > 0)) {
     return (
-      `单元 ${element.id} 换算出的最外纤维距离为 cU=${formatNumber(cU)}、cV=${formatNumber(cV)}：` +
-      '必须为正的有限数（Wu/Wv 与 Iu/Iv 的数值可能到了极端量级）。'
+      `单元 ${element.id} 换算出的最外纤维距离为 cV=${formatNumber(cV)}、cW=${formatNumber(cW)}：` +
+      '必须为正的有限数。'
     )
   }
 
-  // 剪切面积：成对给或成对缺省；Infinity 合法（该主方向忽略剪切）。
   const approximations: string[] = []
-  const rawAsu = props['Asu']
   const rawAsv = props['Asv']
-  let Asu: number
+  const rawAsw = props['Asw']
   let Asv: number
-  if (rawAsu === undefined && rawAsv === undefined) {
-    Asu = RECT_SHEAR_FACTOR * A
+  let Asw: number
+  if (rawAsv === undefined && rawAsw === undefined) {
     Asv = RECT_SHEAR_FACTOR * A
+    Asw = RECT_SHEAR_FACTOR * A
     approximations.push(
-      '剪切面积：props 未给 Asu/Asv，按 5/6·A 近似（矩形截面口径；' +
+      '剪切面积：props 未给 Asv/Asw，按 5/6·A 近似（矩形截面口径；' +
         'H / 箱形 / 圆管的真实剪切面积主要由腹板或管壁承担，与 5/6·A 可能差数倍）。',
     )
-  } else if (rawAsu === undefined || rawAsv === undefined) {
+  } else if (rawAsv === undefined || rawAsw === undefined) {
     return (
-      `单元 ${element.id} 只给出了一个主方向剪切面积（Asu=${formatValue(rawAsu)}、` +
-      `Asv=${formatValue(rawAsv)}）：两者是同一对主轴上的剪切面积，必须成对给出` +
-      '（m²，可为 Infinity 表示该方向忽略剪切）。两项都不给则按 5/6·A 兜底。'
+      `单元 ${element.id} 只给出了一个主方向剪切面积（Asv=${formatValue(rawAsv)}、` +
+      `Asw=${formatValue(rawAsw)}）：两者必须成对给出（m²，可为 Infinity）。两项都不给则按 5/6·A 兜底。`
     )
   } else {
-    const asuProblem = describeShearArea(element.id, 'Asu', rawAsu)
-    if (asuProblem !== undefined) return asuProblem
     const asvProblem = describeShearArea(element.id, 'Asv', rawAsv)
     if (asvProblem !== undefined) return asvProblem
-    // 上面的检查保证是 number（正有限数或 Infinity）；断言只为收窄 unknown。
-    Asu = rawAsu as number
+    const aswProblem = describeShearArea(element.id, 'Asw', rawAsw)
+    if (aswProblem !== undefined) return aswProblem
     Asv = rawAsv as number
+    Asw = rawAsw as number
   }
 
-  return { A, Iu, Iv, Iy, Iz, Iyz, cU, cV, Asu, Asv, u, v, approximations }
+  return {
+    A,
+    Iv,
+    Iw,
+    IvGeom,
+    IwGeom,
+    Ivw,
+    hasTensorInRefAxes,
+    cV,
+    cW,
+    Asv,
+    Asw,
+    vDir,
+    wDir,
+    approximations,
+  }
 }
 
 /** 单个主方向剪切面积的合法性：正的有限数，或 `Infinity`（忽略该方向剪切）。 */
 function describeShearArea(
   elementId: number,
-  key: 'Asu' | 'Asv',
+  key: 'Asv' | 'Asw',
   value: unknown,
 ): string | undefined {
   if (value === Number.POSITIVE_INFINITY) return undefined

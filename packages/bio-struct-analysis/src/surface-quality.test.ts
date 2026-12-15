@@ -17,7 +17,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from './document.ts'
 import type { ProjectDocument, SurfaceCorners } from './document.ts'
 import {
   PLATE4_ELEMENT_TYPE,
@@ -67,7 +67,7 @@ function surfaceDocument(
 ): ProjectDocument {
   const points = [corners[0], corners[2]] as const
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: `面质量 ${behavior}`,
     units: 'SI',
