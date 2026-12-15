@@ -4,8 +4,7 @@
  * 三段（都在自己的容器里）：
  *
  * 1. **输入条**（38px，外壳给高度）：**只有输入框**；`/` 打开命令下拉（P265）；
- * 2. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话 +
- *    右侧"本轮上下文 / 可调用工具"；
+ * 2. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话；
  * 3. **计划面板**（仅计划模式）：只读计划、审批、退回、恢复。
  *
  * P273 起**不再有提案卡和确认弹层**：写工具由运行时自动应用（安全边界见
@@ -19,7 +18,7 @@
 
 import { NO_TOOLS_TEXT } from './agent.js'
 import { formatContextUsage } from './context-budget.js'
-import { IMPACT_LABELS, buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
+import { buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
 import { describeKernelStatus } from './kernel-capabilities.js'
@@ -145,9 +144,9 @@ function defaultGetSelection() {
  * @param options.session 会话客户端注入（默认 `/api/ai/session` + localStorage）
  * @param options.getTools `() => tools | null`，缺省读 `window.__draftTools`
  * @param options.resolveSource `() => 结构数据源 | undefined`
- * @param options.getWorkspace `() => WorkspaceInfo | null`，放进上下文抽屉的「工作区」行
- *   （入口 chip 已在 P265 移除，工作区名只在下方「本轮上下文」行）
- * @param options.getSelection `() => 当前选择`，放进上下文抽屉的「当前选择」行
+ * @param options.getWorkspace `() => WorkspaceInfo | null`，作为 AI 动态上下文的工作区
+ *   （入口 chip 与右侧上下文列已移除，只供模型提示使用）
+ * @param options.getSelection `() => 当前选择`，作为 AI 动态上下文的当前选择
  * @param options.getDocument `() => 文档源 | null`（cad3d 调试钩子 / 宿主门面）。
  *   只读、同步：轮末 diff 摘要与动态上下文里的文档摘要都从它来；没有时不编造。
  * @param options.readStatus `(signal) => Promise<{configured, provider, providerLabel, model} | null>`
@@ -274,7 +273,7 @@ export function createAssistantPanel(options = {}) {
       let reviewLog = []
       let recallIndex = -1
       let recallDraft = ''
-      /** 最近一次上下文快照：切语言时用它重画上下文栏（不重新读宿主状态）。 */
+      /** 最近一次上下文快照：AI 动态上下文（getContext）直接读取，不再用于界面渲染。 */
       let lastContext = null
       /** 最近一次文档快照（P273）：动态上下文摘要与轮末 diff 都从这份事实来。 */
       let documentSnapshot = null
@@ -427,25 +426,14 @@ export function createAssistantPanel(options = {}) {
       queueBar.append(queueSummary, queueList)
 
       const drawerBody = el('div', 'bio-ai-drawer-body')
-      /** 对话列 = 状态行 + 对话区：状态不重开一条 head，也不会横向挤上下文栏。 */
+      /** 对话列 = 状态行 + 对话区：状态不重开一条 head。 */
       const chatColumn = el('div', 'bio-ai-chat-column')
       const statusRow = el('div', 'bio-ai-status-row')
       statusRow.dataset['role'] = 'ai-status-row'
       statusRow.append(statusLabel)
       const chatLog = el('div', 'bio-ai-chat')
       chatColumn.append(statusRow, chatLog)
-      const contextPane = el('aside', 'bio-ai-ctx')
-      /**
-       * dock 模式：上下文栏宽度按标签持久化（P235「每 tab 宽度」）。
-       *
-       * 旧模式是浮层抽屉的固定 336px；dock 里给一条 3px 竖分隔条，拖动改
-       * AI 标签自己的宽度并写回外壳，刷新后恢复。
-       */
-      const ctxSplitter = el('div', 'bio-ai-ctx-splitter')
-      ctxSplitter.setAttribute('data-role', 'ai-ctx-splitter')
-      ctxSplitter.title = '拖动调整上下文栏宽度'
-      if (options.dock === true) drawerBody.append(chatColumn, ctxSplitter, contextPane)
-      else drawerBody.append(chatColumn, contextPane)
+      drawerBody.append(chatColumn)
       /*
        * 输入框下方提示行（P311）：左端是斜杠命令 + 合规说明，右端是上下文
        * 占用（`12.3k / 24k · 51%`）。它紧贴输入框，是输入的脚注而不是抽屉头。
@@ -511,36 +499,9 @@ export function createAssistantPanel(options = {}) {
 
       // dock 模式：内容区（会话抽屉）在上、输入条在下；提案/计划卡绝对定位在
       // 标签内容里（不再画到中列上方）。旧宿主保持原来的"38px 条 + 浮层抽屉"。
-      let disposeCtxDrag = null
       if (dockMode) {
         // dock 里会话区就是标签内容，始终显示；"收起"由外壳折叠整条 dock。
         setHidden(drawer, false)
-        contextPane.style.setProperty('flex', `0 0 ${dockContext.tabWidth()}px`)
-        let ctxDrag = null
-        const onCtxMove = (event) => {
-          if (ctxDrag === null) return
-          const x = typeof event.clientX === 'number' ? event.clientX : ctxDrag.x
-          const next = Math.max(180, Math.min(460, ctxDrag.width - (x - ctxDrag.x)))
-          dockContext.setTabWidth(next)
-          contextPane.style.setProperty('flex', `0 0 ${next}px`)
-        }
-        const onCtxUp = () => {
-          if (ctxDrag === null) return
-          ctxDrag = null
-          doc.removeEventListener('mousemove', onCtxMove)
-          doc.removeEventListener('mouseup', onCtxUp)
-        }
-        ctxSplitter.addEventListener('mousedown', (event) => {
-          event.preventDefault()
-          if (typeof event.clientX !== 'number') return
-          ctxDrag = { x: event.clientX, width: dockContext.tabWidth() }
-          doc.addEventListener('mousemove', onCtxMove)
-          doc.addEventListener('mouseup', onCtxUp)
-        })
-        disposeCtxDrag = () => {
-          doc.removeEventListener('mousemove', onCtxMove)
-          doc.removeEventListener('mouseup', onCtxUp)
-        }
         // 队列条 / 对话区 / 输入行 / 脚注都在抽屉内，保持同一滚动/高度链；
         // P311 起没有 drawer head，输入行紧贴在脚注上方。
         drawer.append(queueBar, drawerBody, form, foot)
@@ -1142,7 +1103,7 @@ export function createAssistantPanel(options = {}) {
         }
       }
 
-      /* ────────────────────── 上下文 / 右栏 ────────────────────── */
+      /* ────────────────────── 上下文数据（只供 AI 动态上下文） ────────────────────── */
 
       const safeResolveSource = () => {
         try {
@@ -1174,77 +1135,6 @@ export function createAssistantPanel(options = {}) {
           ...(fallbackSnapshot === null ? {} : { snapshot: fallbackSnapshot }),
         })
         lastContext = context
-        renderContextPane(context)
-      }
-
-      const renderContextPane = (context) => {
-        contextPane.replaceChildren()
-        contextPane.append(el('h5', '', '本轮上下文'))
-        const row = (label, value) => {
-          const line = el('div', 'bio-ai-kv')
-          line.append(el('span', '', label), el('span', '', value))
-          contextPane.append(line)
-        }
-        row('工作区', context.workspaceName ?? '—')
-        const docBrief = formatDocumentBrief(documentSnapshot)
-        if (docBrief !== '') row('文档', docBrief)
-        row('当前选择', context.selectedCount > 0 ? `${context.selectedCount} 构件` : '无')
-        row('单位', 'm · kN')
-        row('派生', context.derivation ?? '—')
-        row('最近结果', context.resultHash ?? '—')
-        row(
-          '分析禁令',
-          context.analysisBlocked === true ? '有' : context.analysisBlocked === false ? '无' : '—',
-        )
-        // P104：模型锁是服务端会话态；AI 面板只显示（不控制），随
-        // `struct/lock-changed` 与 `/api/struct/state.locked` 更新。
-        row(
-          t('ai.context.lock'),
-          context.locked === true
-            ? t('ai.context.locked')
-            : context.locked === false
-              ? t('ai.context.unlocked')
-              : '—',
-        )
-
-        // 工具来源与数量：客户端（浏览器注册表）与服务端（/api/tools）分开数，
-        // 不合成一个"共 N 个"——两类工具的权限/执行位置不同，合起来会误导。
-        const toolsNow = safeRead(getTools, null)
-        const toolStatus = readToolStatus(toolsNow)
-        const toolHead =
-          toolStatus === null
-            ? t('ai.tools.head-plain')
-            : t('ai.tools.head', { client: toolStatus.client, server: toolStatus.server })
-        contextPane.append(el('h5', '', toolHead))
-        if (toolStatus !== null && toolStatus.loading) {
-          contextPane.append(el('p', 'bio-ai-ctx-hint', t('ai.tools.loading')))
-        }
-        for (const issue of toolStatus?.issues ?? []) {
-          // 降级必须显式：结构工具为什么不在列表里，用户要能在这里看到原因
-          contextPane.append(el('p', 'bio-ai-ctx-warn', issue.message))
-        }
-        if (catalog.length === 0) {
-          contextPane.append(
-            el('p', 'bio-ai-ctx-warn', '当前 profile 还没有可调用的工具。AI 只能对话，不会假装能建模或计算。'),
-          )
-        } else {
-          const list = el('div', 'bio-ai-tools')
-          for (const tool of catalog) {
-            const chip = el(
-              'span',
-              `bio-ai-tool-chip${tool.impact === 'read' ? ' is-read' : tool.impact === 'irreversible' ? ' is-warn' : ''}`,
-              tool.name,
-            )
-            const source =
-              tool.source === 'server' ? t('ai.tools.source-server') : t('ai.tools.source-client')
-            chip.title = `${source} · ${IMPACT_LABELS[tool.impact] ?? '影响面未知'}${tool.description === '' ? '' : ` · ${tool.description}`}`
-            list.append(chip)
-          }
-          contextPane.append(list)
-        }
-        contextPane.append(
-          el('p', 'bio-ai-ctx-hint', 'AI 与界面按钮走同一条路径：同一套校验、同一套派生、同一份结果与哈希。没有“AI 专用”的捷径。'),
-        )
       }
 
       /* ────────────────────── 抽屉 / 提案卡开关 ────────────────────── */
@@ -2759,7 +2649,7 @@ export function createAssistantPanel(options = {}) {
         }
       }
 
-      /** 没有数据源时退一步读 `/api/struct/state`，只为了上下文栏里的派生/结果哈希。 */
+      /** 没有数据源时退一步读 `/api/struct/state`，只为了动态上下文里的派生/结果哈希。 */
       const loadFallbackSnapshot = async () => {
         if (safeResolveSource() !== undefined || fetchImpl === undefined) return
         try {
@@ -2773,7 +2663,7 @@ export function createAssistantPanel(options = {}) {
           fallbackSnapshot = payload
           refreshContext()
         } catch {
-          // 读不到快照就不显示上下文数值——不编造工作区/派生
+          // 读不到快照就不注入上下文数值——不编造工作区/派生
         }
       }
 
@@ -2911,15 +2801,14 @@ export function createAssistantPanel(options = {}) {
       /**
        * 语言切换只重画**输入条**的文案：占位与 aria-label。
        *
-       * 不重新读宿主状态（`lastContext` 是最近一次快照）、不重挂面板——
-       * 切语言不该触发一次工作区/选中读取。抽屉里的长文案留给 AI 插件
-       * 自己的 i18n 轮次（见 messages.js 文件头）。
+       * 不重新读宿主状态、不重挂面板——切语言不该触发一次工作区/选中
+       * 读取。抽屉里的长文案留给 AI 插件自己的 i18n 轮次（见 messages.js
+       * 文件头）。
        */
       const unsubscribeLocale = subscribeLocale(() => {
         if (disposed) return
         input.placeholder = t('ai.input-placeholder')
         input.setAttribute('aria-label', t('ai.input-aria'))
-        if (lastContext !== null) renderContextPane(lastContext)
       })
 
       return () => {
@@ -2944,7 +2833,6 @@ export function createAssistantPanel(options = {}) {
         disposeSource()
         disposeActivity()
         disposeActive()
-        disposeCtxDrag?.()
         dockControls.focus = null
         dockControls.badge = null
         try {

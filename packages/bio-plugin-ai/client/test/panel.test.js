@@ -186,24 +186,114 @@ test('布局（P265）：输入条只有输入框，按钮/chip/状态/斜杠提
   assert.equal(menu.getAttribute('role'), 'listbox')
   assert.match(menu.className, /is-hidden/)
 
-  // 上下文没有丢：抽屉右栏仍然显示工作区 / 选中 / 单位 / 派生 / 工具。
-  const contextPane = findByClass(container, 'bio-ai-ctx')[0]
-  assert.ok(contextPane, '上下文抽屉必须存在')
-  assert.match(contextPane.textContent ?? '', /工作区/)
-  assert.match(contextPane.textContent ?? '', /门式刚架/)
-  assert.match(contextPane.textContent ?? '', /\d+ 构件/)
-  assert.match(contextPane.textContent ?? '', /m · kN/)
-  assert.match(container.textContent, /派生/)
-  assert.match(container.textContent, /v27/)
-  assert.match(container.textContent, /0ee938ff/)
+  // 用户裁决：右侧「本轮上下文 / 可调用工具」整列移除，只保留聊天列。
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx'), [], '右侧上下文列必须移除')
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx-splitter'), [], '上下文列分隔条必须移除')
+  assert.deepEqual(
+    collectElements(container, (node) => node.dataset?.['role'] === 'ai-ctx-splitter'),
+    [],
+    '不再留有任何上下文分隔条入口',
+  )
+  const chatColumn = findByClass(container, 'bio-ai-chat-column')[0]
+  assert.ok(chatColumn, '聊天列必须存在')
+  assert.ok(findByClass(chatColumn, 'bio-ai-chat')[0], '聊天区仍在聊天列内')
 
   // 三段各自的容器
   assert.equal(findByClass(container, 'bio-ai-assistant').length, 1)
   assert.equal(findByClass(container, 'bio-ai-proposal').length, 0, 'P273 不再有提案卡')
   assert.equal(findByClass(container, 'bio-ai-drawer').length, 1)
+})
 
-  // 没有工具时如实提示（完整解释留在上下文面板）
-  assert.ok(container.textContent.includes(translate('zh-CN', 'ai.no-tools')))
+test('移除右侧上下文列后：工作区 / 选择 / 派生 / 结果哈希仍进入 AI 动态上下文', async () => {
+  const scripted = scriptedChat([textReply('收到')])
+  const { container } = mountPanel({
+    chat: scripted.chat,
+    resolveSource: () => ({
+      document: () => ({}),
+      result: () => ({ inputHash: '0ee938ff' }),
+      derivationFingerprint: 'v27',
+    }),
+    getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+    getSelection: () => ({ kind: 'member', id: 2 }),
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx'), [], '右侧上下文列必须移除')
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx-splitter'), [], '上下文列分隔条必须移除')
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '看看当前上下文')
+
+  const requestText = scripted.requests[0].messages
+    .map((message) => String(message.content ?? ''))
+    .join('\n')
+  assert.match(requestText, /工作区：门式刚架/, '工作区仍供 AI 使用')
+  assert.match(requestText, /当前选择：1 个构件/, '当前选择仍供 AI 使用')
+  assert.match(requestText, /派生指纹：v27/, '派生指纹仍供 AI 使用')
+  assert.match(requestText, /最近结果：inputHash 0ee938ff/, '结果哈希仍供 AI 使用')
+})
+
+test('dock 布局（回归）：抽屉体只保留聊天列，不再读写上下文列宽度', async () => {
+  const document = createStubDocument()
+  // 替身刻意不实现 classList（面板主路径不该用它）；dock 分支的 `is-dock`
+  // 是唯一一处，这里只在本地补一个 add 来让 dock 分支可测，不动 dom-stub。
+  const createElement = document.createElement.bind(document)
+  document.createElement = (tagName) => {
+    const element = createElement(tagName)
+    element.classList = {
+      add: (...tokens) => {
+        const current = element.className.split(/\s+/).filter(Boolean)
+        for (const token of tokens) {
+          if (!current.includes(token)) current.push(token)
+        }
+        element.className = current.join(' ')
+      },
+    }
+    return element
+  }
+  const container = document.createElement('div')
+  const widthCalls = []
+  const dockContext = {
+    isActive: () => true,
+    subscribeActive: () => () => {},
+    activate: () => {},
+    collapse: () => {},
+    updateBadge: () => {},
+    activity: { setRunning: () => {}, appendCommandMessage: () => {} },
+    tabWidth: () => {
+      widthCalls.push('tabWidth')
+      return 336
+    },
+    setTabWidth: () => {
+      widthCalls.push('setTabWidth')
+    },
+  }
+  const panel = createAssistantPanel({
+    dock: true,
+    readStatus: async () => null,
+    fetch: offlineFetch,
+    getTools: () => null,
+    storage: createMemoryStorage(),
+  })
+  const unmount = panel.mount(container, dockContext)
+  await flush()
+
+  const body = findByClass(container, 'bio-ai-drawer-body')[0]
+  assert.ok(body, 'dock 抽屉体必须存在')
+  const children = body.childNodes.filter((node) => node.nodeType === 1)
+  assert.deepEqual(
+    children.map((node) => node.className),
+    ['bio-ai-chat-column'],
+    'dock 抽屉体只保留聊天列',
+  )
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx'), [], 'dock 里不再有右侧上下文列')
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx-splitter'), [], 'dock 里不再有分隔条')
+  assert.deepEqual(widthCalls, [], '不再读取/持久化 AI 标签的上下文列宽度')
+  unmount()
 })
 
 test('语言切换：输入框占位 / aria-label 跟着变，不重挂面板', async () => {
@@ -1004,9 +1094,9 @@ test('卸载：移除自己创建的 DOM 与 document 监听（不把事件留�
   assert.equal(document.activeElement, null)
 })
 
-/* ───────────────────── P104：本轮上下文的模型锁 ───────────────────── */
+/* ───────────────────── P104：模型锁仍进入 AI 动态上下文 ───────────────────── */
 
-test('上下文：模型锁行显示当前锁态，并随 struct/lock-changed 更新（只显示不控制）', async () => {
+test('上下文数据：模型锁随 struct/lock-changed 刷新并进入 AI 上下文（不再有界面行）', async () => {
   let locked = true
   const handlers = new Map()
   const source = {
@@ -1020,29 +1110,38 @@ test('上下文：模型锁行显示当前锁态，并随 struct/lock-changed �
       return () => handlers.delete(event)
     },
   }
+  const scripted = scriptedChat([textReply('收到'), textReply('收到')])
   const { container, unmount } = mountPanel({
+    chat: scripted.chat,
     resolveSource: () => source,
-    getTools: () => ({ list: () => [] }),
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
   })
   await flush()
 
-  const context = findByClass(container, 'bio-ai-kv')
-    .map((row) => row.textContent ?? '')
-    .join('\n')
-  assert.match(context, /模型锁/)
-  assert.match(context, /已锁定/)
   assert.ok(
     handlers.has('struct/lock-changed'),
     'AI 面板必须订阅锁事件，锁态才能随服务端变化（不只首屏）',
   )
+  assert.deepEqual(findByClass(container, 'bio-ai-ctx'), [], '模型锁不再有界面行')
+  assert.deepEqual(findByClass(container, 'bio-ai-kv'), [], '上下文 kv 行已随右栏移除')
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '读一下文档')
+  const first = scripted.requests[0].messages
+    .map((message) => String(message.content ?? ''))
+    .join('\n')
+  assert.match(first, /模型锁：\*\*已锁定\*\*/, '锁态仍供 AI 使用')
 
   locked = false
   handlers.get('struct/lock-changed')?.({ locked: false })
   await flush()
-  const updated = findByClass(container, 'bio-ai-kv')
-    .map((row) => row.textContent ?? '')
+  await sendCommand(form, input, '再读一下')
+  const second = scripted.requests[1].messages
+    .map((message) => String(message.content ?? ''))
     .join('\n')
-  assert.match(updated, /未锁定/)
+  assert.match(second, /模型锁：未锁定/, '锁态刷新后进入 AI 上下文')
   unmount()
 })
 
