@@ -36,6 +36,7 @@ import { createModelTreePanel, TREE_PANEL_ID } from './tree-panel.js'
 import { createPropertiesPanel, PROPERTIES_PANEL_ID } from './properties-panel.js'
 import { registerBimRibbon } from './ribbon.js'
 import { createViewportPanel, VIEWPORT_PANEL_ID } from './viewport-panel.js'
+import { createBimClientTools } from './tools.js'
 
 /** 与 `src/index.ts` 的 `BIM_PLUGIN_ID` 保持一致（由服务端测试钉住）。 */
 export const PLUGIN_ID = 'bio-plugin-bim'
@@ -71,6 +72,23 @@ const plugin = {
       api.registerPanel(createClashPanel(store, api)),
       registerBimRibbon(api, store),
     ]
+
+    // ADR-0058 M3：五条只读 AI 工具（bim.list_elements / get_element /
+    // isolate_storey / color_by_property / measure）。宿主没有 api.tools
+    // （旧宿主）时跳过注册但不让面板失效；与其它客户端插件同口径。
+    if (
+      api.tools !== undefined &&
+      api.tools !== null &&
+      typeof api.tools.register === 'function'
+    ) {
+      for (const tool of createBimClientTools({ store })) {
+        disposers.push(api.tools.register(tool))
+      }
+    } else {
+      console.warn(
+        '[bio-plugin-bim] 宿主没有 api.tools（旧宿主），bim.* AI 工具未注册；面板与视口不受影响。',
+      )
+    }
 
     // 功能区按钮的 enabled/下拉选项是读 store 的**函数**；store 变化后必须
     // 让外壳重算一次。否则"导入前注册的按钮"会一直保持禁用态，直到下一次

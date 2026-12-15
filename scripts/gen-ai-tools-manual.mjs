@@ -73,6 +73,8 @@ export const REQUIRED_TOPICS = [
   'metrics-analysis',
   // 建筑体块（ADR-0066 M2）：楼层表、业态、窗墙比、逐层面积、体形系数与 arch_mass.* 客户端工具。
   'arch-mass',
+  // BIM 查看（ADR-0058 M3）：只读 IFC 查询、楼层隔离、按属性着色与包围盒测量（bim.*）。
+  'bim-viewer',
 ]
 
 /**
@@ -96,8 +98,8 @@ export const INTERNAL_TOOLS = new Map([
   ],
 ])
 
-/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `site.*` / `metrics.*` / `arch_mass.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|sunlight|site|metrics|arch_mass)\.[a-z][a-z0-9_]*(?![\w.])/g
+/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `site.*` / `metrics.*` / `arch_mass.*` / `bim.*`）。 */
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|sunlight|site|metrics|arch_mass|bim)\.[a-z][a-z0-9_]*(?![\w.])/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -138,6 +140,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-arch-mass/client/tools.js'),
       // 结构轴线（ADR-0070 M3）：客户端工具表（handler 不执行，只读 name/impact/description）。
       import('../packages/bio-plugin-struct/client/axes-ai-tools.js'),
+      // BIM 查看（ADR-0058 M3）：客户端只读工具表（handler 不执行；假 store 只满足工厂前置）。
+      import('../packages/bio-plugin-bim/client/tools.js'),
     ])
   } catch (error) {
     throw new Error(
@@ -163,6 +167,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     metricsModule,
     archMassModule,
     structAxesModule,
+    bimToolsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -219,6 +224,10 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 轴线（ADR-0070 M3）：handler 不执行；假 store 只满足工厂前置。
     ...structAxesModule.createAxesAiTools({
       store: { workspaceId: 'manual', document: {}, refreshDocument: async () => {} },
+    }),
+    // BIM 查看（ADR-0058 M3）：handler 不执行；假 store 只满足 `getState` 前置。
+    ...bimToolsModule.createBimClientTools({
+      store: { getState: () => ({ links: [] }) },
     }),
   ].map((tool) => ({
     name: tool.name,

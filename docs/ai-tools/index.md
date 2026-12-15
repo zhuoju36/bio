@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（20 篇）
+## 主题（21 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -28,8 +28,9 @@
 | [建筑方案场地规划：真北、红线退距、控高包络与 site.* 工具](site-planning.md) | 场地面向"建筑方案"（`arch-scheme`）：`site.*` 工具把场地基准写进文档级 `bio.site.context.v1`（真北/经纬度/红线/控高/地形/周边遮挡体标记），再复用同一份上下文给日照与指标。工具写文档是**一条 undo**（绑红线是两条：对象角色 + 文档），只读工具不写任何东西。 | 9 |
 | [经济技术指标：实时核算、快照比选与 metrics.* 工具](metrics-analysis.md) | 指标面向"建筑方案"（`arch-scheme`）：`metrics.*` 工具只读当前三维场景与场地上下文，算出总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度，并与规划限值比对。**面积优先用 arch-mass 的逐层切片**（`arch-mass.context.v1.getFloorAreas()`），没有服务/缓存时回退 AABB 包围盒估算（`caliber.floorAreaSource` 标明来源）、净用地来自场地、超限判定为"当前值 > 限值才超限"；快照只存数字、不写文档。 | 13 |
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
+| [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改当前查看状态（会话视图状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（305 个）
+## 工具 → 主题（310 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -338,5 +339,10 @@
 | `struct.axis_create` | reversible | 向当前文档批量追加 1..N 条轴线（`POST /api/struct/axes`，**一条请求 = 一条 undo**） | [modeling-workflow](modeling-workflow.md) |
 | `struct.axis_update` | reversible | 按 id 修改一条轴线的 `name` / `curve` / `visible`（`PATCH /api/struct/axes/:id`，一条 undo） | [modeling-workflow](modeling-workflow.md) |
 | `struct.axis_delete` | reversible | 按 id 删除一条轴线（`DELETE /api/struct/axes/:id`，一条 undo，**不级联**构件 / 节点） | [modeling-workflow](modeling-workflow.md) |
+| `bim.list_elements` | read | 只读查询项目里的 IFC 构件（跨链接）：可按 linkId / storeyId / storeyName / type / name / guid 过滤，按树顺序分页 | [bim-viewer](bim-viewer.md) |
+| `bim.get_element` | read | 只读读取一个 IFC 构件的属性集/属性（Pset → 属性名/值/可选单位） | [bim-viewer](bim-viewer.md) |
+| `bim.isolate_storey` | read | 按链接 + 楼层 id 隔离显示（楼层单选，复用 store 现有视图状态）：只显示该楼层的构件；或 clear=true 明确清除该链接的楼层隔离（恢复该链接原本的楼层可见… | [bim-viewer](bim-viewer.md) |
+| `bim.color_by_property` | read | 复用 M2 的按属性着色规则（颜色逻辑在 store/logic 里，本工具不重复实现） | [bim-viewer](bim-viewer.md) |
+| `bim.measure` | read | 只读测量两个端点之间的最近距离（当前项目坐标系，**米**；BIM/IFC 为 Y-up） | [bim-viewer](bim-viewer.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。
