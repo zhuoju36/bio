@@ -48,9 +48,9 @@ test('frameAxes：与服务端 geometry.frameAxes 对水平梁 / 竖柱 / 斜杆
     const ours = frameAxes(from, to)
     assert.ok(ours, `镜像应给出轴：${JSON.stringify([from, to])}`)
     const server = serverFrameAxes(from, to)
-    close(ours.e1, server.e1, 1e-15, 'e1')
-    close(ours.e2, server.e2, 1e-15, 'e2')
-    close(ours.e3, server.e3, 1e-15, 'e3')
+    close(ours.u, server.u, 1e-15, 'u')
+    close(ours.v, server.v, 1e-15, 'v')
+    close(ours.w, server.w, 1e-15, 'w')
   }
   // 退化：零长度 / 坐标坏 → undefined（视口跳过，不抛）。
   assert.equal(frameAxes([0, 0, 0], [0, 0, 0]), undefined)
@@ -83,10 +83,10 @@ test('buildEndDisplacementIndex：无表 → null + error:null（正常回退，
 })
 
 test('共享节点 + 仅一端释放：端点重合、两侧切线不同（折角是物理正确）', () => {
-  // 两段水平梁 [0→3] 与 [3→6]；水平杆局部轴：e1=+X, e2=+Y, e3=+Z。
-  // 单元 1 的 j 端释放 ry（局部转角 0.01 rad），单元 2 i 端刚接（转角 0）。
+  // 两段水平梁 [0→3] 与 [3→6]；SAP2000 水平杆局部轴：u=+X, v=+Z, w=-Y。
+  // 单元 1 的 j 端释放 rw（绕 w 局部转角 0.01 rad，使竖向切线偏折），单元 2 i 端刚接（转角 0）。
   const localRotation = 0.01
-  const element1 = [...ZERO_END, 0, 0, 0, 0, localRotation, 0]
+  const element1 = [...ZERO_END, 0, 0, 0, 0, 0, localRotation]
   const element2 = [...ZERO_END, ...ZERO_END]
   const endTable = table([
     { id: 1, values: element1 },
@@ -121,11 +121,11 @@ test('无端位移字段：单元端位移索引为 null，旧结点路径不受
     frameAxes([0, 0, 0], [3, 0, 0]),
   )
   assert.ok(left)
-  close(left.rotation[1], [0, 0.01, 0], 1e-15, 'i 端全局转角')
+  close(left.rotation[1], [0, 0, 0.01], 1e-15, 'j 端全局转角（v=+Z）')
 })
 
 test('变截面分段：i 端释放只作用首段、j 端只作用末段（按单元 id / start 取）', () => {
-  // 三段的局部 12 元组各不相同：首段 i 端有 ux 回代位移，末段 j 端有 ry 回代转角。
+  // 三段的局部 12 元组各不相同：首段 i 端有 du 回代位移，末段 j 端有 dv/rv 回代。
   const first = [0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   const middle = [...ZERO_END, ...ZERO_END]
   const last = [0, 0, 0, 0, 0, 0, 0, 0.1, 0, 0, 0.02, 0]
@@ -141,13 +141,13 @@ test('变截面分段：i 端释放只作用首段、j 端只作用末段（按�
     [index.get(10).start, index.get(11).start, index.get(12).start],
     [0, 12, 24],
   )
-  // 首段 i 端：局部 u=0.5 → 全局 (0.5,0,0)（e1=+X）。
+  // 首段 i 端：局部 du=0.5 → 全局 (0.5,0,0)（u=+X）。
   const firstCurve = elementEndCurve([0, 0, 0], [2, 0, 0], endTable.values, 1, () => {}, index.get(10).start)
   close(firstCurve.p0, [0.5, 0, 0], 1e-15, '首段 i 端')
   close(firstCurve.p1, [2, 0, 0], 1e-15, '首段 j 端刚接 → 不动')
-  // 末段 j 端：局部 v=0.1 → 全局 (0,0.1,0)（e2=+Y）。
+  // 末段 j 端：局部 dv=0.1 → 全局 (0,0,0.1)（v=+Z）。
   const lastCurve = elementEndCurve([4, 0, 0], [6, 0, 0], endTable.values, 1, () => {}, index.get(12).start)
-  close(lastCurve.p1, [6, 0.1, 0], 1e-15, '末段 j 端')
+  close(lastCurve.p1, [6, 0, 0.1], 1e-15, '末段 j 端')
   // 中间段没有释放：两端都不动。
   const middleCurve = elementEndCurve([2, 0, 0], [4, 0, 0], endTable.values, 1, () => {}, index.get(11).start)
   close(middleCurve.p0, [2, 0, 0], 1e-15, '中段 i 端')
@@ -200,8 +200,8 @@ test('坏 CSR：偏移不连续 / 长度不符 / id 重复 → 整张不用并�
   assert.ok(warnings.length > 0)
 })
 
-test('铰端弯矩图为零：释放端端力 Mz=0 → 弯矩采样在该端贴轴（不画假弯矩）', () => {
-  // 局部 12 元组：i 端 Mz = 0（释放），j 端 Mz = 120；两端剪力对应 40。
+test('铰端弯矩图为零：释放端端力 Mw=0 → 弯矩采样在该端贴轴（不画假弯矩）', () => {
+  // 局部 12 元组：i 端 Mw = 0（释放），j 端 Mw = 120；两端剪力对应 40。
   const values = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120]
   const localEndForces = {
     values,
@@ -210,9 +210,9 @@ test('铰端弯矩图为零：释放端端力 Mz=0 → 弯矩采样在该端贴�
     bases: ['local'],
     types: ['frame3d'],
   }
-  const sampled = forceViewFor(localEndForces, 1, 'momentZ', 10)
+  const sampled = forceViewFor(localEndForces, 1, 'momentW', 10)
   assert.ok(sampled.stations, `应有采样：${sampled.error ?? ''}`)
   assert.equal(sampled.stations[0].s, 0)
-  assert.equal(Math.abs(sampled.stations[0].value), 0, '铰端 Mz 必须为 0')
+  assert.equal(Math.abs(sampled.stations[0].value), 0, '铰端 Mw 必须为 0')
   assert.notEqual(sampled.stations.at(-1).value, 0, '另一端仍应有弯矩（不是全零假图）')
 })

@@ -21,7 +21,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   Joint,
   Point3,
@@ -38,7 +38,7 @@ const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 /** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
 function baseDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '点画',
     units: 'SI',

@@ -205,7 +205,7 @@ test('P158 构件：单段 frame3d → i/j 六分量，N 按 −local[0] = +loca
   assert.equal(element.basis, 'local')
   assert.deepEqual(
     element.components.map((component) => component.key),
-    ['N', 'V_y', 'V_z', 'T', 'M_y', 'M_z'],
+    ['N', 'V_v', 'V_w', 'T', 'M_v', 'M_w'],
   )
   assert.deepEqual(element.components[0], {
     key: 'N',

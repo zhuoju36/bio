@@ -215,7 +215,6 @@ import {
   fillLocalAxisPositions,
   orthographicAxisLength,
   perspectiveAxisLength,
-  solidVertexBasis,
 } from './local-axes.js'
 import {
   buildSectionProfile,
@@ -3466,15 +3465,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           origin: frame.center,
           basis: {
             u: frame.basis.axis,
-            v: frame.basis.width,
-            w: frame.basis.height,
+            v: frame.basis.height,
+            w: frame.basis.width,
           },
         })
       }
       return entries
     }
 
-    /** 面局部轴：u 沿 1→2 边、v 面内、w 法向（`plateAxes` 与内核同式）。 */
+    /** 面局部轴：SAP2000 规则 `u = v × w`、非水平面 `v` 指向 +Z、`w` 为法向（`plateAxes` 与内核同式）。 */
     const localAxesSurfaceEntries = (hidden) => {
       const entries = []
       const seen = new Set()
@@ -3497,13 +3496,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
         entries.push({
           origin: center,
-          basis: { u: axes.e1, v: axes.e2, w: axes.e3 },
+          basis: { u: axes.u, v: axes.v, w: axes.w },
         })
       }
       return entries
     }
 
-    /** 体块局部轴：u 沿顶点 1→2、v 底面内、w 法向（顶点顺序是文档契约）。 */
+    /** 体块局部轴：SAP2000 默认与全局系 `(X, Y, Z)` 重合（不再按底边 p1-p0 构造伪轴，ADR-0021）。 */
     const localAxesSolidEntries = (hidden) => {
       const entries = []
       const seen = new Set()
@@ -3514,24 +3513,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         seen.add(member.id)
         if (hidden.has(member.id)) continue
         const documentMember = docMemberOf(member)
-        // v7：体块顶点 = `member.joints` 指向的 joint 坐标（文档不再有 vertices）。
-        const built = solidVertexBasis(memberPointList(store.document, documentMember))
-        if (built !== null) {
-          entries.push(built)
-          continue
+        const points = memberPointList(store.document, documentMember)
+        let origin = null
+        if (points.length > 0 && points.every((pt) => G.isVec3(pt))) {
+          origin = [0, 1, 2].map(
+            (axis) => points.reduce((sum, pt) => sum + pt[axis], 0) / points.length,
+          )
+        } else if (G.isVec3(member.from) && G.isVec3(member.to)) {
+          origin = G.lerp(member.from, member.to, 0.5)
         }
-        // 只有派生快照、没有文档 vertices 时退化为杆轴基：不画假轴，但也不让
-        // 整个体块类别消失（诊断里的 `basisSource` 会写出来）。
-        const frame = G.memberSolidFrame({
-          from: member.from,
-          to: member.to,
-          bDir: member.bDir,
-          hDir: member.hDir,
-        })
-        if (frame === null) continue
+        if (origin === null) continue
         entries.push({
-          origin: frame.center,
-          basis: { u: frame.basis.axis, v: frame.basis.width, w: frame.basis.height },
+          origin,
+          basis: GLOBAL_LOCAL_AXIS_BASIS,
         })
       }
       return entries
@@ -4403,7 +4397,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
             let tip = point
             if (anchorMember !== undefined) {
-              const basis = G.memberBasis(anchorMember.from, anchorMember.to, anchorMember.bDir)
+              const basis = G.memberBasis(
+                anchorMember.from,
+                anchorMember.to,
+                anchorMember.bDir,
+                anchorMember.hDir,
+              )
               const size = sectionSizeOf(anchorMember)
               const tipOffset =
                 Math.abs(
@@ -4440,7 +4439,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             notes.loads.push(`线荷载找不到构件 #${String(load.member)}`)
             continue
           }
-          const basis = G.memberBasis(member.from, member.to, member.bDir)
+          const basis = G.memberBasis(member.from, member.to, member.bDir, member.hDir)
           const directionVector = L.memberDirectionVector(load.direction, basis)
           if (directionVector === null) {
             notes.loads.push(`线荷载方向 ${String(load.direction)} 无法在三维里表达，已跳过`)
@@ -4541,7 +4540,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           const label = L.loadLabel(load, scale)
           if (label !== null) {
             const centroid = G.quadPoint(corners, 0.5, 0.5)
-            const tail = G.add(centroid, G.mul(axes.e3, thickness / 2 + labelHeight * 1.4))
+            const tail = G.add(centroid, G.mul(axes.w, thickness / 2 + labelHeight * 1.4))
             addLabel(label, tail, labelHeight)
           }
         }
@@ -5384,7 +5383,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             commonMaxAbs = maxAbsOf(stations)
           }
         } else if (localEndForces !== null && endForceIndex !== null && Number.isFinite(member.elementId)) {
-          basis = G.memberBasis(member.from, member.to, member.bDir)
+          basis = G.memberBasis(member.from, member.to, member.bDir, member.hDir)
           let distributed = null
           const lineEntries = lineLoadsByMember.get(member.id)
           if (lineEntries !== undefined || selfWeightActive) {
@@ -5394,9 +5393,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               distributed =
                 lineEntries === undefined
                   ? {
-                      x: { q1: 0, q2: 0 },
-                      y: { q1: 0, q2: 0 },
-                      z: { q1: 0, q2: 0 },
+                      u: { q1: 0, q2: 0 },
+                      v: { q1: 0, q2: 0 },
+                      w: { q1: 0, q2: 0 },
                       warnings: [],
                     }
                   : L.memberLineLoads(lineEntries, member.id, basis, basis.length)
@@ -5451,7 +5450,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
           }
         }
-        if (basis === null) basis = G.memberBasis(member.from, member.to, member.bDir)
+        if (basis === null) basis = G.memberBasis(member.from, member.to, member.bDir, member.hDir)
         if (!(basis.length > 0)) continue
         if (strips !== null) {
           for (const strip of strips) {

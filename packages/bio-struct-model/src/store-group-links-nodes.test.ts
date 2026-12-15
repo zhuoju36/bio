@@ -22,7 +22,7 @@ import { newGuid } from '@building-in-one/bio-core'
 import {
   documentV8FromCoordinates,
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   NODE_SNAP_TOLERANCE,
   nodeKey,
 } from '@building-in-one/bio-struct-analysis'
@@ -56,7 +56,7 @@ function frame(id: number, x: number): CoordinateMemberV8 {
 
 function baseDocumentV6(): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: 'P7.4 编组连接与节点',
     units: 'SI',

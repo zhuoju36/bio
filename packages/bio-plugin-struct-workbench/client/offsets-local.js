@@ -10,23 +10,23 @@
  * 但用户填偏心时想的是工程习惯：**沿轴 / 截面横向 / 截面竖向**。
  * 所以界面按局部填写，提交前换算成全局；回显时再反算回局部。
  *
- * ## 局部系的约定（与内核 / 派生同式）
+ * ## 局部系的约定（ADR-0021 SAP2000 `(u, v, w)`，与内核 / 派生 `frameAxes` + `defaultSectionFrame` 逐位同式）
  *
  * ```text
- * e1 = (p_j − p_i) / |p_j − p_i|                 // 构件轴 i→j
- * e2 = h > 1e-12 ? (−dy/h, dx/h, 0) : (1,0,0)    // h = hypot(dx, dy)（未归一化）
- * e3 = e1 × e2                                    // 右手基
- * u  = rotate(e2, e1, β)                          // 截面横向（默认即 e2）
- * v  = rotate(e3, e1, β)                          // 截面竖向（默认即 e3）
+ * u  = (p_j − p_i) / |p_j − p_i|                            // 第 1 轴：构件轴 i→j
+ * v0Raw = h > 1e-12 ? (-ux*uz/s, -uy*uz/s, s) : (1, 0, 0)   // h = hypot(dx, dy), s = hypot(ux, uy)
+ * w0 = normalize(u × v0Raw)                                 // 第 3 轴：截面宽向 b（+X 梁得 -Y，+Z 柱得 +Y）
+ * v0 = w0 × u                                               // 第 2 轴：截面高向 h（+X 梁得 +Z，+Z 柱得 +X）
+ * v  = rotate(v0, u, β)                                     // 绕 +u 右手旋转 β
+ * w  = rotate(w0, u, β)
  *
- * 全局 = lx·e1 + ly·u + lz·v
- * 局部 = [dot(g,e1), dot(g,u), dot(g,v)]
+ * 全局 = du·u + dv·v + dw·w
+ * 局部 = [dot(g,u), dot(g,v), dot(g,w)]
  * ```
  *
  * 这套基**逐位复刻**服务端的两处既有实现：
- *  - `@building-in-one/bio-struct-analysis` 的 `geometry.frameAxes`（`e1/e2/e3`）；
- *  - `@building-in-one/bio-struct-model` 的 `derive.defaultSectionFrame`
- *    （`u = e2`、`v = e3`，再绕 `e1` 按右手定则转 `+β`）。
+ *  - `@building-in-one/bio-struct-analysis` 的 `geometry.frameAxes`（`u/v/w`）；
+ *  - `@building-in-one/bio-struct-model` 的 `derive.defaultSectionFrame`（`v/w`）。
  *
  * ## 为什么这里有一份而不是直接 import
  *
@@ -72,28 +72,14 @@ function cross(a, b) {
   ]
 }
 
-/** Rodrigues 旋转：把 `w` 绕单位轴 `axis` 转 `angle`（右手定则）。 */
-function rotateVector(w, axis, angle) {
-  const cos = Math.cos(angle)
-  const sin = Math.sin(angle)
-  const axisCross = cross(axis, w)
-  const scale = dot(axis, w) * (1 - cos)
-  return [
-    w[0] * cos + axisCross[0] * sin + axis[0] * scale,
-    w[1] * cos + axisCross[1] * sin + axis[1] * scale,
-    w[2] * cos + axisCross[2] * sin + axis[2] * scale,
-  ]
-}
-
 /**
- * 构件的局部系：`{ e1, u, v, beta }`（单位正交右手基，β 已叠加到 u/v）。
+ * 构件的局部系：`{ u, v, w, beta }`（SAP2000 单位正交右手基，β 已叠加到 v/w）。
  *
- * v7 的构件只有 joint 引用：端点坐标要经 `document.joints` 解析（`i` / `j`
- * 仍按 v6 锚点口径，与支座 / 荷载 / 派生同一份换算）。
+ * v9 的构件只有 joint 引用：端点坐标要经 `document.joints` 解析。
  *
  * @param {object | null | undefined} document
  * @param {{ joints?: readonly unknown[], beta?: unknown }} member
- * @returns {{ e1: readonly number[], u: readonly number[], v: readonly number[], beta: number } | undefined}
+ * @returns {{ u: readonly number[], v: readonly number[], w: readonly number[], beta: number } | undefined}
  */
 export function memberLocalFrame(document, member) {
   const rawPoints = memberEndpointPoints(document, member)
@@ -110,34 +96,47 @@ export function memberLocalFrame(document, member) {
   const dz = last[2] - first[2]
   const length = Math.hypot(dx, dy, dz)
   if (!Number.isFinite(length) || length <= 0) return undefined
-  const e1 = [dx / length, dy / length, dz / length]
+  const u = [dx / length, dy / length, dz / length]
 
   // h 必须用未归一化的 dx / dy：内核阈值是绝对长度（米），不是方向余弦。
   const h = Math.hypot(dx, dy)
-  const e2 = h > FRAME_AXIS_VERTICAL_TOLERANCE ? [-dy / h, dx / h, 0] : [1, 0, 0]
-  const e3 = cross(e1, e2)
+  let v0Raw
+  if (h > FRAME_AXIS_VERTICAL_TOLERANCE) {
+    const xy2 = u[0] * u[0] + u[1] * u[1]
+    const s = Math.sqrt(xy2)
+    v0Raw = s > 0 ? [(-u[0] * u[2]) / s, (-u[1] * u[2]) / s, s] : [1, 0, 0]
+  } else {
+    v0Raw = [1, 0, 0]
+  }
+  const wCross = cross(u, v0Raw)
+  const wLen = Math.hypot(wCross[0], wCross[1], wCross[2])
+  if (!Number.isFinite(wLen) || wLen <= 1e-300) return undefined
+  const w0 = [wCross[0] / wLen, wCross[1] / wLen, wCross[2] / wLen]
+  const v0 = cross(w0, u)
 
-  if (beta === 0) return { e1, u: e2, v: e3, beta }
+  if (beta === 0) return { u, v: v0, w: w0, beta }
+  const c = Math.cos(beta)
+  const sin = Math.sin(beta)
   return {
-    e1,
-    u: rotateVector(e2, e1, beta),
-    v: rotateVector(e3, e1, beta),
+    u,
+    v: [c * v0[0] + sin * w0[0], c * v0[1] + sin * w0[1], c * v0[2] + sin * w0[2]],
+    w: [-sin * v0[0] + c * w0[0], -sin * v0[1] + c * w0[1], -sin * v0[2] + c * w0[2]],
     beta,
   }
 }
 
-/** 局部偏移（米）→ 全局偏移（米）。`local = [沿轴 x, 截面横向 y, 截面竖向 z]`。 */
+/** 局部偏移（米）→ 全局偏移（米）。`local = [沿轴 u, 截面竖向/高 v, 截面横向/宽 w]`。 */
 export function localOffsetToGlobal(local, frame) {
   if (!Array.isArray(local) || local.length !== 3) return undefined
   if (local.some((component) => typeof component !== 'number' || !Number.isFinite(component))) {
     return undefined
   }
   if (frame === null || typeof frame !== 'object') return undefined
-  const [x, y, z] = local
+  const [du, dv, dw] = local
   return [
-    x * frame.e1[0] + y * frame.u[0] + z * frame.v[0],
-    x * frame.e1[1] + y * frame.u[1] + z * frame.v[1],
-    x * frame.e1[2] + y * frame.u[2] + z * frame.v[2],
+    du * frame.u[0] + dv * frame.v[0] + dw * frame.w[0],
+    du * frame.u[1] + dv * frame.v[1] + dw * frame.w[1],
+    du * frame.u[2] + dv * frame.v[2] + dw * frame.w[2],
   ]
 }
 
@@ -148,7 +147,7 @@ export function globalOffsetToLocal(global, frame) {
     return undefined
   }
   if (frame === null || typeof frame !== 'object') return undefined
-  return [dot(global, frame.e1), dot(global, frame.u), dot(global, frame.v)]
+  return [dot(global, frame.u), dot(global, frame.v), dot(global, frame.w)]
 }
 
 /**

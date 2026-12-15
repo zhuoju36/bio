@@ -103,22 +103,60 @@ export function perpendicular(axis) {
 }
 
 /**
- * 默认截面宽向（= 派生 `frameAxes` 的 `e2`，内核 `frame3d` 同式）。
+ * SAP2000 规则的默认框架局部系（`u` 沿杆轴 `i→j`、`v` 沿截面高、`w` 沿截面宽，`u × v = w`）。
  *
- * 水平 / 斜杆取 `normalize(Z × 杆轴)` 的水平横向垂线；竖向杆退化为全局 x。
- * 判据是**未归一化的水平分量长度 > 1e-12 m**，与 `bio-struct-analysis` 的
- * `FRAME_AXIS_VERTICAL_TOLERANCE` 逐位一致——视口在缺 `bDir` 时也得到与
- * 求解器同一个局部基，而不是拿世界 `[0,1,0]` 硬套。
+ * 与 `bio-struct-analysis` 的 `frameAxes(p1, p2)` 及内核 `sap_frame_axes` 逐位同式：
+ *  - 非竖直杆（未归一化水平长度 `Math.hypot(dx, dy) > 1e-12`）：
+ *    `v` 在 `{u, +Z}` 竖直平面内指向上方，`w = u × v`（沿 `+X` 水平梁得 `w = -Y`、`v = +Z`）；
+ *  - 竖直杆：`v = +X`（经过 `w = normalize(u × v0Raw)`, `v = w × u` 收口，沿 `+Z` 竖柱得 `v = +X`、`w = +Y`）。
+ *
+ * @param {number[]} from
+ * @param {number[]} to
+ * @returns {{axis:number[], height:number[], width:number[], length:number}}
+ */
+export function defaultSectionAxes(from, to) {
+  const rawAxis = sub(to, from)
+  const length = norm(rawAxis)
+  if (!(length > EPS)) {
+    return { axis: [1, 0, 0], height: [0, 0, 1], width: [0, -1, 0], length: 0 }
+  }
+  const u = [rawAxis[0] / length, rawAxis[1] / length, rawAxis[2] / length]
+  const horizontal = Math.hypot(rawAxis[0], rawAxis[1])
+  let v0Raw
+  if (horizontal > 1e-12) {
+    const xy2 = u[0] * u[0] + u[1] * u[1]
+    const s = Math.sqrt(xy2)
+    v0Raw = s > 0 ? [(-u[0] * u[2]) / s, (-u[1] * u[2]) / s, s] : [1, 0, 0]
+  } else {
+    v0Raw = [1, 0, 0]
+  }
+  const w0 = normalize(cross(u, v0Raw), [0, -1, 0])
+  const v0 = cross(w0, u)
+  return { axis: u, height: v0, width: w0, length }
+}
+
+/**
+ * 默认截面宽向（SAP2000 第 3 轴 `w`：沿 `+X` 水平梁为 `-Y`，沿 `+Z` 竖柱为 `+Y`）。
+ *
+ * 判据与 `bio-struct-analysis` 的 `SAP_VERTICAL_RATIO_TOLERANCE`（`1e-12`）逐位一致。
  *
  * @param {number[]} from
  * @param {number[]} to
  * @returns {number[]} 单位向量
  */
 export function defaultSectionWidth(from, to) {
-  const dx = to[0] - from[0]
-  const dy = to[1] - from[1]
-  const horizontal = Math.hypot(dx, dy)
-  return horizontal > 1e-12 ? [-dy / horizontal, dx / horizontal, 0] : [1, 0, 0]
+  return defaultSectionAxes(from, to).width
+}
+
+/**
+ * 默认截面高向（SAP2000 第 2 轴 `v`：沿 `+X` 水平梁为 `+Z`，沿 `+Z` 竖柱为 `+X`）。
+ *
+ * @param {number[]} from
+ * @param {number[]} to
+ * @returns {number[]} 单位向量
+ */
+export function defaultSectionHeight(from, to) {
+  return defaultSectionAxes(from, to).height
 }
 
 /**
@@ -147,45 +185,52 @@ export function rotateAroundAxis(vector, axis, angle) {
 }
 
 /**
- * 构件局部基：`axis` 沿 i→j，`width` 是截面宽（`bDir`，即内核局部 y），
- * `height = axis × width`（内核局部 z）。三者构成右手单位正交基。
+ * 构件局部基（SAP2000 `(u, v, w)` 右手正交基，`u × v = w`）：
+ * `axis` = `u`（沿 i→j）、`height` = `v`（截面高 `hDir`）、`width` = `w`（截面宽 `bDir`）。
  *
  * `widthDir` 先对 `axis` 做 Gram–Schmidt：文档里的 `bDir` 与杆轴正交是派生层的
  * 承诺，但视口仍要能面对手工构造的坏数据（斜杆 + 近共线 bDir），否则盒子会扭。
- * 缺 `widthDir` 时用 {@link defaultSectionWidth}（与内核同一默认），不再固定
- * 世界 `[0,1,0]`——水平梁的默认宽向是 Y、竖向构件是 X，方向不能混。
+ * 缺 `widthDir` 时用 {@link defaultSectionAxes}（与内核同一默认）。
  *
  * `heightDir` 可选：派生 IR 的 `hDir` 已经含 beta，直接用它可以把“宽向投影后
- * 叉积”的舍入误差也消掉。传入时仍做正交化与符号校正（右手基），面对坏数据
- * 不让截面翻面。
+ * 叉积”的舍入误差也消掉。传入时仍做正交化与符号校正（右手基 `axis × height = width`），
+ * 面对坏数据不让截面翻面。
  *
  * @param {number[]} from 起点（米）
  * @param {number[]} to 终点（米）
- * @param {number[]} [widthDir] 截面宽度方向（不必单位化）
- * @param {number[]} [heightDir] 截面高度方向（不必单位化；缺省由叉积得到）
+ * @param {number[]} [widthDir] 截面宽度方向 `w`（不必单位化）
+ * @param {number[]} [heightDir] 截面高度方向 `v`（不必单位化；缺省由叉积得到）
  * @returns {{axis:number[], width:number[], height:number[], length:number}}
  */
 export function memberBasis(from, to, widthDir, heightDir) {
-  const rawAxis = sub(to, from)
-  const length = norm(rawAxis)
-  // 零长构件仍给一个确定基（视口会自己跳过绘制），避免下游拿到 NaN。
-  const axis = length > EPS ? mul(rawAxis, 1 / length) : [1, 0, 0]
+  const defaults = defaultSectionAxes(from, to)
+  const axis = defaults.axis
+  const length = defaults.length
 
-  const fallbackWidth = defaultSectionWidth(from, to)
-  let width = isVec3(widthDir) ? normalize(widthDir, fallbackWidth) : fallbackWidth
+  if (!isVec3(widthDir) && isVec3(heightDir)) {
+    const candidate = normalize(heightDir, defaults.height)
+    const orthogonal = sub(candidate, mul(axis, dot(candidate, axis)))
+    const height = norm(orthogonal) > 1e-6 ? normalize(orthogonal, defaults.height) : perpendicular(axis)
+    const cleanHeight = normalize(sub(height, mul(axis, dot(height, axis))), perpendicular(axis))
+    const width = normalize(cross(axis, cleanHeight), defaults.width)
+    return { axis, width, height: cleanHeight, length }
+  }
+
+  let width = isVec3(widthDir) ? normalize(widthDir, defaults.width) : defaults.width
   // 去掉沿轴分量，再单位化；仍退化时换一个与轴垂直的确定方向。
   const projected = sub(width, mul(axis, dot(width, axis)))
-  width = norm(projected) > 1e-6 ? normalize(projected, fallbackWidth) : perpendicular(axis)
+  width = norm(projected) > 1e-6 ? normalize(projected, defaults.width) : perpendicular(axis)
   // 二次正交化：`perpendicular` 已经保证垂直，但 Gram–Schmidt 的舍入需要收口。
   width = normalize(sub(width, mul(axis, dot(width, axis))), perpendicular(axis))
 
-  let height = normalize(cross(axis, width), [0, 0, 1])
+  // 右手基 u × v = w ⇒ v = w × u
+  let height = normalize(cross(width, axis), defaults.height)
   if (isVec3(heightDir)) {
     const candidate = normalize(heightDir, [0, 0, 0])
     const orthogonal = sub(candidate, mul(axis, dot(candidate, axis)))
     if (norm(orthogonal) > 1e-6) {
       const projectedHeight = normalize(orthogonal, height)
-      // 右手基：hDir 与 axis×width 反号时翻回来（只可能来自手工坏数据）。
+      // 右手基：hDir 与 width×axis 反号时翻回来（只可能来自手工坏数据）。
       height = dot(projectedHeight, height) < 0 ? mul(projectedHeight, -1) : projectedHeight
     }
   }
@@ -302,16 +347,19 @@ export function memberSolidFrame(member, options = {}) {
   const widthDir = widthOption ?? (isVec3(member.bDir) ? member.bDir : undefined)
   const heightDir = offsetVector(options.heightDir) ?? (isVec3(member.hDir) ? member.hDir : undefined)
   const beta = typeof options.beta === 'number' && Number.isFinite(options.beta) ? options.beta : 0
-  // 只有“派生没给 bDir”时才自行补默认方向并叠加 beta；派生 bDir 已含 beta。
+  // 只有“派生没给 bDir/hDir”时才自行补默认方向并叠加 beta；派生 bDir/hDir 已含 beta。
   let resolvedWidth = widthDir
-  if (resolvedWidth === undefined) {
-    resolvedWidth = defaultSectionWidth(from, to)
+  let resolvedHeight = heightDir
+  if (resolvedWidth === undefined && resolvedHeight === undefined) {
+    const defaults = defaultSectionAxes(from, to)
+    resolvedWidth = defaults.width
+    resolvedHeight = defaults.height
     if (beta !== 0) {
-      const axis = normalize(sub(to, from), [1, 0, 0])
-      resolvedWidth = rotateAroundAxis(resolvedWidth, axis, beta)
+      resolvedWidth = rotateAroundAxis(resolvedWidth, defaults.axis, beta)
+      resolvedHeight = rotateAroundAxis(resolvedHeight, defaults.axis, beta)
     }
   }
-  const basis = memberBasis(from, to, resolvedWidth, heightDir)
+  const basis = memberBasis(from, to, resolvedWidth, resolvedHeight)
   return {
     from,
     to,
@@ -467,17 +515,17 @@ export function fallbackThicknessNote(count) {
 }
 
 /**
- * 板 / 墙的局部系，与内核 `Shell4::local_frame` 同一算法：
- * `e1` 沿 1→2 边，`e3`（法向）取两条对角线的叉积，`e2 = e3 × e1`。
+ * 板 / 墙的局部系（SAP2000 `(u, v, w)` 右手正交基，`u × v = w`）：
+ *  - `w`（法向）按角点绕序 `1→2→3(→4)` 右手法则确定（对角线 / 两邻边叉积）；
+ *  - `v`（非水平面，`hypot(wx, wy) > 1e-12`）：在 `{w, +Z}` 竖直平面内指向上方；水平面取 `+Y`；
+ *  - `u = normalize(v × w)`（水平楼板得 `u = +X, v = +Y, w = ±Z`）；
+ *  - 可选面内转角 `alpha`（弧度），绕 `+w` 右手旋转 `(u, v)`。
  *
- * 顺序 1→2→3→4 是**文档契约**（角点沿周边排列）；法向正负随之变化，
- * 派生层按真实角点顺序投影、不做"统一翻转"，视口必须跟着它，
- * 否则面荷载箭头会指到板背面。
- *
- * @param {number[][]} corners 四个角点
- * @returns {{e1:number[], e2:number[], e3:number[]}|null}
+ * @param {number[][]} corners 3 或 4 个角点
+ * @param {number} [alpha=0] 面内旋转角（弧度）
+ * @returns {{u:number[], v:number[], w:number[]}|null}
  */
-export function plateAxes(corners) {
+export function plateAxes(corners, alpha = 0) {
   if (!Array.isArray(corners)) return null
   const count = corners.length
   // P339：三 / 四角面都支持（面实体模式与填充面都要能画三角面）。
@@ -487,16 +535,30 @@ export function plateAxes(corners) {
   }
   const first = sub(corners[1], corners[0])
   if (!(norm(first) > EPS)) return null
-  // 四角：两条对角线叉积（内核 Shell4 同式）；三角：两条边叉积。
+  // 四角：两条对角线叉积；三角：两条边叉积。
   const diagonal =
     count === 4
       ? cross(sub(corners[2], corners[0]), sub(corners[3], corners[1]))
       : cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]))
   if (!(norm(diagonal) > EPS)) return null
-  const e1 = normalize(first)
-  const e3 = normalize(diagonal)
-  const e2 = normalize(cross(e3, e1), [0, 1, 0])
-  return { e1, e2, e3 }
+  const w = normalize(diagonal)
+  const hw = Math.hypot(w[0], w[1])
+  const v0Raw =
+    hw > 1e-12
+      ? [(-w[0] * w[2]) / hw, (-w[1] * w[2]) / hw, hw]
+      : [0, 1, 0]
+  const u0 = normalize(cross(v0Raw, w), [1, 0, 0])
+  const v0 = cross(w, u0)
+  if (!Number.isFinite(alpha) || alpha === 0) {
+    return { u: u0, v: v0, w }
+  }
+  const c = Math.cos(alpha)
+  const s = Math.sin(alpha)
+  return {
+    u: [c * u0[0] + s * v0[0], c * u0[1] + s * v0[1], c * u0[2] + s * v0[2]],
+    v: [-s * u0[0] + c * v0[0], -s * u0[1] + c * v0[1], -s * u0[2] + c * v0[2]],
+    w,
+  }
 }
 
 /**
@@ -509,7 +571,7 @@ export function plateAxes(corners) {
  * @param {number[][]} corners 四个角点（沿周边）
  * @param {number} thickness 厚度（米）；非法时兜底 0.2 m
  * @returns {{positions:Float32Array, indices:Uint32Array, normal:number[],
- *            axes:{e1:number[],e2:number[],e3:number[]}, thickness:number, area:number}|null}
+ *            axes:{u:number[],v:number[],w:number[]}, thickness:number, area:number}|null}
  */
 export function plateSolid(corners, thickness) {
   const axes = plateAxes(corners)
@@ -521,8 +583,8 @@ export function plateSolid(corners, thickness) {
   const top = []
   for (let index = 0; index < count; index += 1) {
     const corner = corners[index]
-    bottom.push(sub(corner, mul(axes.e3, half)))
-    top.push(add(corner, mul(axes.e3, half)))
+    bottom.push(sub(corner, mul(axes.w, half)))
+    top.push(add(corner, mul(axes.w, half)))
   }
   const positions = new Float32Array(count * 2 * 3)
   for (let index = 0; index < count; index += 1) {
@@ -553,7 +615,7 @@ export function plateSolid(corners, thickness) {
     count === 4
       ? 0.5 * norm(cross(sub(corners[2], corners[0]), sub(corners[3], corners[1])))
       : 0.5 * norm(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])))
-  return { positions, indices, normal: axes.e3, axes, thickness: t, area }
+  return { positions, indices, normal: axes.w, axes, thickness: t, area }
 }
 
 /**
@@ -564,7 +626,7 @@ export function plateSolid(corners, thickness) {
  *
  * @param {number[][]} corners 3 或 4 个角点（沿周边）
  * @returns {{positions:Float32Array, indices:Uint32Array, normal:number[],
- *            axes:{e1:number[],e2:number[],e3:number[]}, thickness:number, area:number}|null}
+ *            axes:{u:number[],v:number[],w:number[]}, thickness:number, area:number}|null}
  */
 export function plateFlat(corners) {
   const axes = plateAxes(corners)
@@ -588,7 +650,7 @@ export function plateFlat(corners) {
     count === 4
       ? 0.5 * norm(cross(sub(corners[2], corners[0]), sub(corners[3], corners[1])))
       : 0.5 * norm(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])))
-  return { positions, indices, normal: axes.e3, axes, thickness: 0, area }
+  return { positions, indices, normal: axes.w, axes, thickness: 0, area }
 }
 
 /**
@@ -672,7 +734,7 @@ export function arrowsOnQuad({
   const safeRows = Number.isFinite(rows) ? Math.max(1, Math.floor(rows)) : 3
   const safeCols = Number.isFinite(cols) ? Math.max(1, Math.floor(cols)) : 3
   // 尖端抬到真实表面：只取方向在法向上的投影（面内荷载不该抬高）。
-  const offset = Math.abs(dot(direction, axes.e3)) * (positive(thickness) ?? 0) / 2
+  const offset = Math.abs(dot(direction, axes.w)) * (positive(thickness) ?? 0) / 2
   const arrows = []
   for (let row = 0; row < safeRows; row += 1) {
     for (let col = 0; col < safeCols; col += 1) {

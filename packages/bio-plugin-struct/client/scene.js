@@ -491,12 +491,16 @@ export function createSectionGeometryCache(options = {}) {
     ) {
       return null
     }
+    // 轮廓点约定为 `(w, v)`（`w` 沿截面宽 `bDir`，`v` 沿截面高 `hDir`，满足 `u × v = w`）。
+    // `buildMemberMesh` 使用右手正交旋转矩阵 `[-width, height, axis]`（`(-w) × v = +u`，det = +1），
+    // 因此挤出草图把 `x` 取反为 `(-w, v)` 并反序保持外环逆时针 / 孔洞顺时针：
+    // 世界落点 = `(-point[0]) * (-width) + point[1] * height + z * axis`，与 `(w, v)` 完全重合。
     const shape = new THREE.Shape(
-      profile.outline.map((point) => new THREE.Vector2(point[0], point[1])),
+      [...profile.outline].reverse().map((point) => new THREE.Vector2(-point[0], point[1])),
     )
     if (Array.isArray(profile.holes) && profile.holes.length > 0) {
       shape.holes = profile.holes.map(
-        (ring) => new THREE.Path(ring.map((point) => new THREE.Vector2(point[0], point[1]))),
+        (ring) => new THREE.Path([...ring].reverse().map((point) => new THREE.Vector2(-point[0], point[1]))),
       )
     }
     const geometry = new THREE.ExtrudeGeometry(shape, {
@@ -575,8 +579,11 @@ export function buildMemberMesh(frame, profile, material, geometries) {
   if (geometry === null) return null
   const mesh = new THREE.Mesh(geometry, material)
   mesh.position.set(frame.center[0], frame.center[1], frame.center[2])
+  // `frame.basis` 满足 SAP2000 右手系 `axis(u) × height(v) = width(w)`，
+  // 所以 `[-width, height, axis]` 是 det = +1 的纯旋转矩阵；配合 `createSectionGeometryCache`
+  // 中草图 `x = -w` 取反，把截面 `(w, v)` 无镜像地映射到世界 `(width, height)`。
   const basis = new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(...frame.basis.width),
+    new THREE.Vector3(-frame.basis.width[0], -frame.basis.width[1], -frame.basis.width[2]),
     new THREE.Vector3(...frame.basis.height),
     new THREE.Vector3(...frame.basis.axis),
   )

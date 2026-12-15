@@ -23,7 +23,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type {
   CoordinateMemberV8,
   Point3,
@@ -39,7 +39,7 @@ const EMPTY_SUMMARY = { patternLoads: [], timeSeriesLoads: [] } as const
 /** 一份可派生的空文档骨架（v6 坐标形状；材料 E + 矩形框架截面齐全）。 */
 function baseDocumentV6(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '批量删除',
     units: 'SI',
@@ -180,7 +180,7 @@ function cascadeDocument(): ProjectDocumentV8 {
         loads: [
           { kind: 'nodal', member: 1, end: 'i', components: { fz: -1000 } },
           { kind: 'nodal', member: 2, end: 'j', components: { fz: -2000 } },
-          { kind: 'line', member: 4, direction: 'local-z', q: -30_000 },
+          { kind: 'line', member: 4, direction: 'local-v', q: -30_000 },
         ],
       },
       {
@@ -189,7 +189,7 @@ function cascadeDocument(): ProjectDocumentV8 {
         kind: 'live',
         loads: [
           { kind: 'surface', member: 4, direction: 'global-Z', q: -5000 },
-          { kind: 'line', member: 5, direction: 'local-z', q: -1000 },
+          { kind: 'line', member: 5, direction: 'local-v', q: -1000 },
         ],
       },
     ],
@@ -277,7 +277,7 @@ test('批量删除（级联）：荷载行 / 时程荷载各剥离一次，汇�
     '结点荷载仍锚在构件 1 的 i 端 / 构件 2 的 j 端',
   )
   assert.deepEqual(store.documentV8().patterns[1]?.loads, [
-    { kind: 'line', member: 5, direction: 'local-z', q: -1000 },
+    { kind: 'line', member: 5, direction: 'local-v', q: -1000 },
   ])
   const loadCase = store.documentV8().loadCases[0]
   assert.equal(loadCase?.type, 'time-history')

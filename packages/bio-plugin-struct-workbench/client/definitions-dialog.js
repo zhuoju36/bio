@@ -1594,7 +1594,7 @@ export function openSectionDialog(api, options = {}) {
           control: materialSelect,
           row: true,
           labelWidth: SECTION_LABEL_WIDTH,
-          help: '体块截面只有材料引用：E / ν / density 全部来自这块材料，没有 A/Iu/Iv。',
+          help: '体块截面只有材料引用：E / ν / density 全部来自这块材料，没有 A/Iv/Iw。',
         }).element,
       )
       return

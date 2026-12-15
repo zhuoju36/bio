@@ -51,14 +51,14 @@ function computed(kind: string, params: Record<string, number>, outline?: readon
 /* ─────────────────────── 独立积分（验证主轴转角用） ─────────────────── */
 
 /**
- * 用格林公式对**多个多边形并集**做独立积分，返回形心轴上的 `Iu/Iv/Iuv`。
+ * 用格林公式对**多个多边形并集**做独立积分，返回形心轴上的 `Iw/Iv/Ivw`。
  *
  * 这是测试里的**独立实现**：故意不调用产品代码的多边形公式，
- * 否则"主轴转角让 Iuv 归零"就成了用实现验证实现。
+ * 否则"主轴转角让 Ivw 归零"就成了用实现验证实现。
  */
 function sectionIntegrals(
   polygons: readonly (readonly (readonly [number, number])[])[],
-): { A: number; cx: number; cy: number; Iu: number; Iv: number; Iuv: number } {
+): { A: number; cx: number; cy: number; Iw: number; Iv: number; Ivw: number } {
   let doubleArea = 0
   let sumX = 0
   let sumY = 0
@@ -89,9 +89,9 @@ function sectionIntegrals(
     A,
     cx,
     cy,
-    Iu: sumY2 / 12 - A * cy ** 2,
+    Iw: sumY2 / 12 - A * cy ** 2,
     Iv: sumX2 / 12 - A * cx ** 2,
-    Iuv: sumXY / 24 - A * cx * cy,
+    Ivw: sumXY / 24 - A * cx * cy,
   }
 }
 
@@ -100,7 +100,7 @@ function sectionIntegrals(
  *
  * 这正是 `principalAngle` 的约定：轴转角（见 `section-shapes.ts` 文件头）。
  * 写成"轴转"而不是"点转"，是因为写成点转就正好差一个负号，
- * 测试会得到 |Iuv| 明显不为 0——这是这条约定最容易踩的坑。
+ * 测试会得到 |Ivw| 明显不为 0——这是这条约定最容易踩的坑。
  */
 function rotateAxes(
   polygons: readonly (readonly (readonly [number, number])[])[],
@@ -108,8 +108,8 @@ function rotateAxes(
   cx: number,
   cy: number,
 ): (readonly (readonly [number, number])[])[] {
-  const cos = Math.cos(-theta)
-  const sin = Math.sin(-theta)
+  const cos = Math.cos(theta)
+  const sin = Math.sin(theta)
   return polygons.map((polygon) =>
     polygon.map(([x, y]) => {
       const dx = x - cx
@@ -163,17 +163,17 @@ function angleOutline(a: number, b: number, t: number): readonly (readonly [numb
 
 /* ─────────────────────────── 双轴对称形状 ─────────────────────────── */
 
-test('rect：A/Iu/Iv/J/W/As 与手算式一致', () => {
+test('rect：A/Iw/Iv/J/W/As 与手算式一致', () => {
   const section = computed('rect', { b: 0.3, h: 0.6 })
   close(section.A, 0.3 * 0.6, 1e-15, 'A = b·h')
-  close(section.Iu, (0.3 * 0.6 ** 3) / 12, 1e-15, 'Iu = b·h³/12')
+  close(section.Iw, (0.3 * 0.6 ** 3) / 12, 1e-15, 'Iw = b·h³/12')
   close(section.Iv, (0.6 * 0.3 ** 3) / 12, 1e-15, 'Iv = h·b³/12')
   // J = a·b³/3·(1 − 0.63·b/a)，a = 0.6（长边）、b = 0.3（短边）：
   // 0.6×0.3³/3 = 0.0054；0.0054×(1 − 0.63×0.5) = 0.003699
   close(section.J, 0.003699, 1e-12, 'J 矩形 Saint-Venant 首项')
-  close(section.Wu ?? 0, section.Iu / 0.3, 1e-15, 'Wu = Iu/(h/2)')
+  close(section.Ww ?? 0, section.Iw / 0.3, 1e-15, 'Ww = Iw/(h/2)')
   close(section.Wv ?? 0, section.Iv / 0.15, 1e-15, 'Wv = Iv/(b/2)')
-  close(section.Asu ?? 0, (5 / 6) * section.A, 1e-15, 'Asu = 5/6·A')
+  close(section.Asw ?? 0, (5 / 6) * section.A, 1e-15, 'Asw = 5/6·A')
   close(section.Asv ?? 0, (5 / 6) * section.A, 1e-15, 'Asv = 5/6·A')
 })
 
@@ -182,18 +182,18 @@ test('rect：J 先按长边/短边排序（扁梁不能用 b·h³ 的写法）',
   const flat = computed('rect', { b: 0.6, h: 0.3 })
   const tall = computed('rect', { b: 0.3, h: 0.6 })
   close(flat.J, tall.J, 1e-15, '同一个矩形旋转 90° 后 J 必须相同')
-  close(flat.Iu, tall.Iv, 1e-15, '旋转 90° 后 Iu/Iv 互换')
+  close(flat.Iw, tall.Iv, 1e-15, '旋转 90° 后 Iw/Iv 互换')
 })
 
 test('circle：A/I/J/W/As 与手算式一致', () => {
   const d = 0.5
   const section = computed('circle', { d })
   close(section.A, (Math.PI * d ** 2) / 4, 1e-15, 'A = πd²/4')
-  close(section.Iu, (Math.PI * d ** 4) / 64, 1e-15, 'Iu = πd⁴/64')
+  close(section.Iw, (Math.PI * d ** 4) / 64, 1e-15, 'Iw = πd⁴/64')
   close(section.Iv, (Math.PI * d ** 4) / 64, 1e-15, 'Iv = πd⁴/64')
   close(section.J, (Math.PI * d ** 4) / 32, 1e-15, 'J = πd⁴/32 = 2I')
-  close(section.Wu ?? 0, (Math.PI * d ** 3) / 32, 1e-15, 'W = πd³/32')
-  close(section.Asu ?? 0, 0.9 * section.A, 1e-15, 'As = 0.9A')
+  close(section.Ww ?? 0, (Math.PI * d ** 3) / 32, 1e-15, 'W = πd³/32')
+  close(section.Asw ?? 0, 0.9 * section.A, 1e-15, 'As = 0.9A')
 })
 
 test('ring：Φ400×12 的 A/I/J/W 与闭口薄壁公式一致', () => {
@@ -202,10 +202,10 @@ test('ring：Φ400×12 的 A/I/J/W 与闭口薄壁公式一致', () => {
   const di = d - 2 * t
   const section = computed('ring', { d, t })
   close(section.A, (Math.PI * (d ** 2 - di ** 2)) / 4, 1e-15, 'A = π(d² − di²)/4')
-  close(section.Iu, (Math.PI * (d ** 4 - di ** 4)) / 64, 1e-15, 'Iu = π(d⁴ − di⁴)/64')
-  close(section.J, 2 * section.Iu, 1e-15, '圆管 J = 2I（极惯性矩，闭口无翘曲）')
-  close(section.Wu ?? 0, section.Iu / (d / 2), 1e-15, 'W = I/(d/2)')
-  close(section.Asu ?? 0, 0.5 * section.A, 1e-15, '薄壁 As ≈ A/2')
+  close(section.Iw, (Math.PI * (d ** 4 - di ** 4)) / 64, 1e-15, 'Iw = π(d⁴ − di⁴)/64')
+  close(section.J, 2 * section.Iw, 1e-15, '圆管 J = 2I（极惯性矩，闭口无翘曲）')
+  close(section.Ww ?? 0, section.Iw / (d / 2), 1e-15, 'W = I/(d/2)')
+  close(section.Asw ?? 0, 0.5 * section.A, 1e-15, '薄壁 As ≈ A/2')
 })
 
 test('ring：壁厚超过半径时显式失败（不产出负面积）', () => {
@@ -218,7 +218,7 @@ test('h：与旧 hSectionProperties 的三个库型号逐项对拍', () => {
     const hw = h - 2 * tf
     return {
       A: 2 * b * tf + hw * tw,
-      Iu: (b * h ** 3 - (b - tw) * hw ** 3) / 12,
+      Iw: (b * h ** 3 - (b - tw) * hw ** 3) / 12,
       Iv: (2 * tf * b ** 3 + hw * tw ** 3) / 12,
       J: (2 * b * tf ** 3 + hw * tw ** 3) / 3,
     }
@@ -232,14 +232,14 @@ test('h：与旧 hSectionProperties 的三个库型号逐项对拍', () => {
     const section = computed('h', { h, b, tw, tf })
     const expected = legacy(h, b, tw, tf)
     close(section.A, expected.A, 1e-15, `h(${h}) A`)
-    close(section.Iu, expected.Iu, 1e-15, `h(${h}) Iu`)
+    close(section.Iw, expected.Iw, 1e-15, `h(${h}) Iw`)
     close(section.Iv, expected.Iv, 1e-15, `h(${h}) Iv`)
     close(section.J, expected.J, 1e-15, `h(${h}) J`)
-    assert.ok(section.Iu > section.Iv, 'H 型钢的强轴必须是 Iu')
+    assert.ok(section.Iw > section.Iv, 'H 型钢的强轴必须是 Iw')
   }
 })
 
-test('h：不等翼缘时形心竖向偏移、Iu 用平行轴定理、Iuv 仍为 0', () => {
+test('h：不等翼缘时形心竖向偏移、Iw 用平行轴定理、Ivw 仍为 0', () => {
   const section = computed('h', { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015, bb: 0.2, tb: 0.02 })
   // A = 0.3×0.015 + 0.2×0.02 + (0.3−0.015−0.02)×0.01 = 0.0045 + 0.004 + 0.00265
   close(section.A, 0.01115, 1e-15, 'A = Σ 三块面积')
@@ -263,7 +263,7 @@ test('h：翼缘厚超过截面高时显式失败', () => {
   )
 })
 
-test('box：A/Iu/Iv/J 与旧 boxSectionProperties 对拍', () => {
+test('box：A/Iw/Iv/J 与旧 boxSectionProperties 对拍', () => {
   function legacy(b: number, h: number, t: number) {
     const bi = b - 2 * t
     const hi = h - 2 * t
@@ -271,7 +271,7 @@ test('box：A/Iu/Iv/J 与旧 boxSectionProperties 对拍', () => {
     const meanH = h - t
     return {
       A: b * h - bi * hi,
-      Iu: (b * h ** 3 - bi * hi ** 3) / 12,
+      Iw: (b * h ** 3 - bi * hi ** 3) / 12,
       Iv: (h * b ** 3 - hi * bi ** 3) / 12,
       J: (4 * (meanB * meanH) ** 2 * t) / (2 * (meanB + meanH)),
     }
@@ -279,13 +279,13 @@ test('box：A/Iu/Iv/J 与旧 boxSectionProperties 对拍', () => {
   const section = computed('box', { b: 0.2, h: 0.2, t: 0.012 })
   const expected = legacy(0.2, 0.2, 0.012)
   close(section.A, expected.A, 1e-15, 'box A')
-  close(section.Iu, expected.Iu, 1e-15, 'box Iu')
+  close(section.Iw, expected.Iw, 1e-15, 'box Iw')
   close(section.Iv, expected.Iv, 1e-15, 'box Iv')
   close(section.J, expected.J, 1e-15, 'box J')
   // A = 0.2² − 0.176² = 0.009024；I = (0.2⁴ − 0.176⁴)/12 = 5.3373952e-5
   close(section.A, 0.009024, 1e-14, '手算 A')
-  close(section.Iu, 5.3373952e-5, 1e-14, '手算 Iu')
-  close(section.Asu ?? 0, 2 * 0.2 * 0.012, 1e-15, 'Asu = 2·b·t（翼缘）')
+  close(section.Iw, 5.3373952e-5, 1e-14, '手算 Iw')
+  close(section.Asw ?? 0, 2 * 0.2 * 0.012, 1e-15, 'Asw = 2·b·t（翼缘）')
   close(section.Asv ?? 0, 2 * 0.2 * 0.012, 1e-15, 'Asv = 2·h·t（腹板）')
 })
 
@@ -295,7 +295,7 @@ test('box：壁厚大于半宽时显式失败', () => {
 
 /* ─────────────────────────── 单轴对称形状 ─────────────────────────── */
 
-test('tee：形心位置与平行轴定理后的 Iu/Iv 与手算一致', () => {
+test('tee：形心位置与平行轴定理后的 Iw/Iv 与手算一致', () => {
   const bf = 0.2
   const tf = 0.015
   const h = 0.3
@@ -309,23 +309,23 @@ test('tee：形心位置与平行轴定理后的 Iu/Iv 与手算一致', () => {
   close(yc, 0.21942307692307693, 1e-12, '手算形心（自底边）')
   close(section.centroidOffset?.[1] ?? 0, yc - h / 2, 1e-12, '形心高于轮廓中心')
   close(section.centroidOffset?.[0] ?? 0, 0, 1e-15, '关于竖向轴对称，横向无偏移')
-  // Iu = Σ[自惯性矩 + 面积·(形心距)²]
-  const Iu =
+  // Iw = Σ[自惯性矩 + 面积·(形心距)²]
+  const Iw =
     (bf * tf ** 3) / 12 +
     bf * tf * (h - tf / 2 - yc) ** 2 +
     (tw * hw ** 3) / 12 +
     hw * tw * (hw / 2 - yc) ** 2
-  close(section.Iu, Iu, 1e-12, 'Iu（平行轴定理）')
+  close(section.Iw, Iw, 1e-12, 'Iw（平行轴定理）')
   close(section.Iv, (tf * bf ** 3 + hw * tw ** 3) / 12, 1e-14, 'Iv = 两矩形绕竖轴之和')
   close(section.J, (bf * tf ** 3 + hw * tw ** 3) / 3, 1e-14, '开口薄壁 J')
-  close(section.Asu ?? 0, bf * tf, 1e-15, 'Asu = 翼缘面积')
+  close(section.Asw ?? 0, bf * tf, 1e-15, 'Asw = 翼缘面积')
   close(section.Asv ?? 0, hw * tw, 1e-15, 'Asv = 腹板面积')
-  assert.equal(section.principalAngle, undefined, '单轴对称 → Iuv = 0 → 主轴不斜')
-  // Wu 用的是**较远**那个纤维（形心靠近翼缘时下缘更远）。
-  close(section.Wu ?? 0, section.Iu / Math.max(yc, h - yc), 1e-14, 'Wu = Iu / max(上/下缘距离)')
+  assert.equal(section.principalAngle, undefined, '单轴对称 → Ivw = 0 → 主轴不斜')
+  // Ww 用的是**较远**那个纤维（形心靠近翼缘时下缘更远）。
+  close(section.Ww ?? 0, section.Iw / Math.max(yc, h - yc), 1e-14, 'Ww = Iw / max(上/下缘距离)')
 })
 
-test('channel：[20a 的形心横向偏移与 Iu/Iv 与手算一致', () => {
+test('channel：[20a 的形心横向偏移与 Iw/Iv 与手算一致', () => {
   const h = 0.2
   const b = 0.073
   const tw = 0.007
@@ -339,9 +339,9 @@ test('channel：[20a 的形心横向偏移与 Iu/Iv 与手算一致', () => {
   close(xc, 0.02208274895, 1e-9, '手算形心（自腹板外表面）')
   close(section.centroidOffset?.[0] ?? 0, xc - b / 2, 1e-9, '形心偏向腹板（−u）')
   close(section.centroidOffset?.[1] ?? 0, 0, 1e-15, '关于水平轴对称，竖向无偏移')
-  const Iu =
+  const Iw =
     (tw * hw ** 3) / 12 + 2 * ((b * tf ** 3) / 12 + b * tf * (h / 2 - tf / 2) ** 2)
-  close(section.Iu, Iu, 1e-14, 'Iu（两翼缘关于水平轴）')
+  close(section.Iw, Iw, 1e-14, 'Iw（两翼缘关于水平轴）')
   const Iv =
     (hw * tw ** 3) / 12 +
     hw * tw * (tw / 2 - xc) ** 2 +
@@ -357,21 +357,21 @@ test('channel：翼缘厚过大时显式失败', () => {
 
 /* ─────────────────────── 无对称轴形状（主轴斜） ─────────────────────── */
 
-test('angle：等边 L100×10 的 A/Iu/Iv 与 45° 主轴', () => {
+test('angle：等边 L100×10 的 A/Iw/Iv 与 45° 主轴', () => {
   const a = 0.1
   const b = 0.1
   const t = 0.01
   const section = computed('angle', { a, b, t })
   close(section.A, t * (a + b - t), 1e-15, 'A = t(a + b − t)')
-  // 等边角钢关于 45° 线对称 → Iu = Iv。
-  close(section.Iu, section.Iv, 1e-15, '等边角钢 Iu = Iv')
+  // 等边角钢关于 45° 线对称 → Iw = Iv。
+  close(section.Iw, section.Iv, 1e-15, '等边角钢 Iw = Iv')
   // 形心（自外角）：xc = yc = 0.02868421… → 相对轮廓中心偏移 −0.02131579
   close(section.centroidOffset?.[0] ?? 0, -0.02131578947368421, 1e-12, '形心偏向两肢内侧')
   close(section.centroidOffset?.[1] ?? 0, -0.02131578947368421, 1e-12, '同上')
-  // Iu = t·a³/3 + (b−t)·t³/3 − A·yc² = 1.80004386e-6
-  close(section.Iu, 1.8000438596491236e-6, 1e-12, 'Iu（平行轴定理）')
-  // 等边角钢的主轴恒为 45°；Iuv < 0（两肢在形心的异侧象限）→ +π/4。
-  close(section.principalAngle ?? 0, Math.PI / 4, 1e-12, '等边角钢主轴转角 45°')
+  // Iw = t·a³/3 + (b−t)·t³/3 − A·yc² = 1.80004386e-6
+  close(section.Iw, 1.8000438596491236e-6, 1e-12, 'Iw（平行轴定理）')
+  // 等边角钢的主轴恒为 -45°（围绕 +u 右手旋转）。
+  close(section.principalAngle ?? 0, -Math.PI / 4, 1e-12, '等边角钢主轴转角 -45°')
 })
 
 test('angle：不等边角钢的主轴转角让惯性积归零（独立积分验证）', () => {
@@ -382,19 +382,19 @@ test('angle：不等边角钢的主轴转角让惯性积归零（独立积分验
   const outline = [angleOutline(a, b, t)]
   const base = sectionIntegrals(outline)
 
-  // 产品代码的 Iu/Iv 必须与独立积分一致（先确认两边算的是同一个截面）。
+  // 产品代码的 Iw/Iv 必须与独立积分一致（先确认两边算的是同一个截面）。
   close(base.A, section.A, 1e-12, '面积一致')
-  close(base.Iu, section.Iu, 1e-12, 'Iu 与独立积分一致')
+  close(base.Iw, section.Iw, 1e-12, 'Iw 与独立积分一致')
   close(base.Iv, section.Iv, 1e-12, 'Iv 与独立积分一致')
-  assert.ok(Math.abs(base.Iuv) > 1e-9, '不等边角钢的惯性积必须显著不为 0')
+  assert.ok(Math.abs(base.Ivw) > 1e-9, '不等边角钢的惯性积必须显著不为 0')
 
   const angle = section.principalAngle ?? 0
-  close(angle, 0.41486595459309294, 1e-9, '手算 0.5·atan2(−2Iuv, Iu−Iv)')
+  close(angle, -0.41486595459309294, 1e-9, '手算 0.5·atan2(2Ivw, Iw−Iv)')
 
   // 把**坐标轴**逆时针转 principalAngle 后，惯性积必须归零。
   const rotated = sectionIntegrals(rotateAxes(outline, angle, base.cx, base.cy))
-  close(rotated.Iuv, 0, 1e-9, '转轴后 Iuv ≈ 0（残差只应来自浮点）')
-  assert.ok(rotated.Iu > rotated.Iv, '转轴后得到主惯性矩')
+  close(rotated.Ivw, 0, 1e-9, '转轴后 Ivw ≈ 0（残差只应来自浮点）')
+  assert.ok(rotated.Iw > rotated.Iv, '转轴后得到主惯性矩')
 })
 
 test('zed：Z200×70×2.5 点对称、形心在中心，但主轴斜', () => {
@@ -407,10 +407,10 @@ test('zed：Z200×70×2.5 点对称、形心在中心，但主轴斜', () => {
   const A = 2 * b * tf + hw * tw
   close(section.A, A, 1e-15, 'A = 2·b·tf + hw·tw')
   assert.equal(section.centroidOffset, undefined, '点对称 → 形心与轮廓中心重合')
-  close(section.Iu, 4.957994791666668e-6, 1e-12, 'Iu（两翼缘关于水平轴 + 腹板）')
+  close(section.Iw, 4.957994791666668e-6, 1e-12, 'Iw（两翼缘关于水平轴 + 腹板）')
   close(section.Iv, 5.418424479166668e-7, 1e-12, 'Iv（翼缘偏心 +(b−tw)/2）')
-  close(section.principalAngle ?? 0, -0.24300774453482768, 1e-9, '主轴转角约 −13.9°')
-  // Iuv = b·tf·(h − tf)·(b − tw)/2 = 1.166484375e-6 > 0
+  close(section.principalAngle ?? 0, 0.24300774453482768, 1e-9, '主轴转角约 +13.9°')
+  // Ivw = b·tf·(h − tf)·(b − tw)/2 = 1.166484375e-6 > 0
 })
 
 test('zed：主轴转角让惯性积归零（独立积分验证）', () => {
@@ -422,13 +422,13 @@ test('zed：主轴转角让惯性积归零（独立积分验证）', () => {
   const outline = zedOutlines(h, b, tw, tf)
   const base = sectionIntegrals(outline)
   close(base.A, section.A, 1e-12, '面积一致')
-  close(base.Iu, section.Iu, 1e-12, 'Iu 与独立积分一致')
+  close(base.Iw, section.Iw, 1e-12, 'Iw 与独立积分一致')
   close(base.Iv, section.Iv, 1e-12, 'Iv 与独立积分一致')
-  close(base.Iuv, 1.166484375000002e-6, 1e-12, 'Iuv 与手算一致')
+  close(base.Ivw, 1.166484375000002e-6, 1e-12, 'Ivw 与手算一致')
 
   const angle = section.principalAngle ?? 0
   const rotated = sectionIntegrals(rotateAxes(outline, angle, base.cx, base.cy))
-  close(rotated.Iuv, 0, 1e-9, '转轴后 Iuv ≈ 0')
+  close(rotated.Ivw, 0, 1e-9, '转轴后 Ivw ≈ 0')
 })
 
 test('对称形状的 principalAngle 一律为 0 或缺省（不会被浮点噪声放大成 90°）', () => {
@@ -451,7 +451,7 @@ test('对称形状的 principalAngle 一律为 0 或缺省（不会被浮点噪�
 
 /* ─────────────────────────── 多边形 ─────────────────────────── */
 
-test('polygon：矩形轮廓复现 rect 的 A/Iu/Iv/W（格林公式精确积分）', () => {
+test('polygon：矩形轮廓复现 rect 的 A/Iw/Iv/W（格林公式精确积分）', () => {
   const outline = [
     [0, 0],
     [0.3, 0],
@@ -460,14 +460,14 @@ test('polygon：矩形轮廓复现 rect 的 A/Iu/Iv/W（格林公式精确积分
   ] as const
   const section = computed('polygon', {}, outline)
   close(section.A, 0.18, 1e-14, 'A = 0.3×0.6')
-  close(section.Iu, 0.0054, 1e-14, 'Iu = 0.3×0.6³/12')
+  close(section.Iw, 0.0054, 1e-14, 'Iw = 0.3×0.6³/12')
   close(section.Iv, 0.00135, 1e-14, 'Iv = 0.6×0.3³/12')
-  close(section.Wu ?? 0, 0.018, 1e-14, 'Wu = Iu/(h/2)')
+  close(section.Ww ?? 0, 0.018, 1e-14, 'Ww = Iw/(h/2)')
   close(section.Wv ?? 0, 0.009, 1e-14, 'Wv = Iv/(b/2)')
   // 矩形是双轴对称：形心在包围盒中心，主轴不斜。
   assert.equal(section.centroidOffset, undefined)
   assert.equal(section.principalAngle, 0)
-  // 实心近似 J = A⁴/(40·(Iu+Iv)) = 0.18⁴/(40×0.00675)
+  // 实心近似 J = A⁴/(40·(Iw+Iv)) = 0.18⁴/(40×0.00675)
   close(section.J, 0.003888, 1e-12, '实心多边形 J 近似')
 })
 
@@ -482,7 +482,7 @@ test('polygon：顺时针点序与逆时针等价（先反向再积分）', () =
   const a = computed('polygon', {}, ccw)
   const b = computed('polygon', {}, cw)
   close(b.A, a.A, 1e-15, '面积与点序无关')
-  close(b.Iu, a.Iu, 1e-15, 'Iu 与点序无关')
+  close(b.Iw, a.Iw, 1e-15, 'Iw 与点序无关')
   close(b.Iv, a.Iv, 1e-15, 'Iv 与点序无关')
 })
 
@@ -513,7 +513,7 @@ test('polygon：自交/重复顶点显式失败；首尾闭合点先去重', () 
   const closed = computed('polygon', {}, [[0, 0], [1, 0], [1, 1], [0, 0]])
   const open = computed('polygon', {}, [[0, 0], [1, 0], [1, 1]])
   close(closed.A, open.A, 1e-15, '重复闭合点不影响面积')
-  close(closed.Iu, open.Iu, 1e-15, '重复闭合点不影响惯性矩')
+  close(closed.Iw, open.Iw, 1e-15, '重复闭合点不影响惯性矩')
 })
 
 test('polygon：轮廓缺失/点太少/退化时显式失败', () => {
@@ -550,7 +550,7 @@ interface TestBand {
 /**
  * 测试侧**精确**参考：轴对齐矩形并集的塑性截面模量。
  *
- * - `axis = 'u'`：沿 y 积分（`WplU = ∫|y − y_pna| dA`），`'v'` 沿 x；
+ * - `axis = 'u'`：沿 y 积分（`WplW = ∫|y − y_pna| dA`），`'v'` 沿 x；
  * - 先按所有矩形边把切片轴分段，段内宽度为常数，累积面积求 `t_pna`；
  * - 再对每个矩形解析积分 `∫|t − pna| dt`（在 pna 处拆成两段抛物线）。
  *
@@ -691,23 +691,23 @@ const PLASTIC_BAND_CASES: readonly PlasticBandCase[] = [
   },
 ]
 
-test('Wpl：矩形 WplU = b·h²/4、WplV = h·b²/4（解析对拍 < 1e-12）', () => {
+test('Wpl：矩形 WplW = b·h²/4、WplV = h·b²/4（解析对拍 < 1e-12）', () => {
   const b = 0.3
   const h = 0.6
   const section = computed('rect', { b, h })
-  relative(section.WplU ?? Number.NaN, (b * h ** 2) / 4, 1e-12, 'WplU = b·h²/4')
+  relative(section.WplW ?? Number.NaN, (b * h ** 2) / 4, 1e-12, 'WplW = b·h²/4')
   relative(section.WplV ?? Number.NaN, (h * b ** 2) / 4, 1e-12, 'WplV = h·b²/4')
 })
 
-test('Wpl：矩形旋转 90° 后 WplU/WplV 互换，形状系数恒 1.5', () => {
+test('Wpl：矩形旋转 90° 后 WplW/WplV 互换，形状系数恒 1.5', () => {
   const flat = computed('rect', { b: 0.3, h: 0.6 })
   const tall = computed('rect', { b: 0.6, h: 0.3 })
-  relative(flat.WplU ?? Number.NaN, tall.WplV ?? Number.NaN, 1e-15, '旋转后 WplU ↔ WplV')
-  relative(flat.WplV ?? Number.NaN, tall.WplU ?? Number.NaN, 1e-15, '旋转后 WplV ↔ WplU')
+  relative(flat.WplW ?? Number.NaN, tall.WplV ?? Number.NaN, 1e-15, '旋转后 WplW ↔ WplV')
+  relative(flat.WplV ?? Number.NaN, tall.WplW ?? Number.NaN, 1e-15, '旋转后 WplV ↔ WplW')
   // 矩形（正方形也一样）的形状系数与尺寸、方向无关，恒为 1.5：
   //   Wpl/W = (b·h²/4)/(b·h²/6) = 1.5。
   for (const section of [flat, tall, computed('rect', { b: 0.3, h: 0.3 })]) {
-    relative((section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN), 1.5, 1e-14, '形状系数')
+    relative((section.WplW ?? Number.NaN) / (section.Ww ?? Number.NaN), 1.5, 1e-14, '形状系数')
     relative((section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN), 1.5, 1e-14, '形状系数')
   }
 })
@@ -715,10 +715,10 @@ test('Wpl：矩形旋转 90° 后 WplU/WplV 互换，形状系数恒 1.5', () =>
 test('Wpl：圆 Wpl = d³/6，形状系数 = 16/(3π) ≈ 1.6977', () => {
   const d = 0.5
   const section = computed('circle', { d })
-  relative(section.WplU ?? Number.NaN, d ** 3 / 6, 1e-14, 'WplU = d³/6')
+  relative(section.WplW ?? Number.NaN, d ** 3 / 6, 1e-14, 'WplW = d³/6')
   relative(section.WplV ?? Number.NaN, d ** 3 / 6, 1e-14, 'WplV = d³/6')
   relative(
-    (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN),
+    (section.WplW ?? Number.NaN) / (section.Ww ?? Number.NaN),
     16 / (3 * Math.PI),
     1e-14,
     '形状系数 = (d³/6)/(πd³/32) = 16/(3π)',
@@ -730,22 +730,22 @@ test('Wpl：圆环 Wpl = (do³ − di³)/6，薄壁形状系数趋近 4/π ≈ 1
   const t = 0.012
   const di = d - 2 * t
   const section = computed('ring', { d, t })
-  relative(section.WplU ?? Number.NaN, (d ** 3 - di ** 3) / 6, 1e-14, 'WplU')
+  relative(section.WplW ?? Number.NaN, (d ** 3 - di ** 3) / 6, 1e-14, 'WplW')
   relative(section.WplV ?? Number.NaN, (d ** 3 - di ** 3) / 6, 1e-14, 'WplV')
   // di = 0 时退化为实心圆：Wpl = d³/6（与 circle 的口径一致）。
   const solidRing = computed('ring', { d, t: d / 2 })
   const solidCircle = computed('circle', { d })
-  relative(solidRing.WplU ?? Number.NaN, solidCircle.WplU ?? Number.NaN, 1e-14, 'di=0 退化为实心圆')
+  relative(solidRing.WplW ?? Number.NaN, solidCircle.WplW ?? Number.NaN, 1e-14, 'di=0 退化为实心圆')
   // 薄壁极限：Wpl = (d³ − (d−2t)³)/6 ≈ d²·t，W = I/(d/2) ≈ π·d²·t/4，
   // 比值 → 4/π；t 越小越接近，且必然小于实心圆的 1.6977。
   const thin = computed('ring', { d, t: 0.002 })
-  const thinFactor = (thin.WplU ?? Number.NaN) / (thin.Wu ?? Number.NaN)
+  const thinFactor = (thin.WplW ?? Number.NaN) / (thin.Ww ?? Number.NaN)
   relative(thinFactor, 4 / Math.PI, 0.01, '薄壁圆管形状系数 → 4/π')
   assert.ok(thinFactor < 16 / (3 * Math.PI), '薄壁圆管的形状系数应小于实心圆')
-  assert.ok(section.WplU! < solidCircle.WplU!, '同外径下圆环的 Wpl 必须小于实心圆')
+  assert.ok(section.WplW! < solidCircle.WplW!, '同外径下圆环的 Wpl 必须小于实心圆')
 })
 
-test('Wpl：箱形 WplU = [b·h² − bi·hi²]/4、WplV = [h·b² − hi·bi²]/4', () => {
+test('Wpl：箱形 WplW = [b·h² − bi·hi²]/4、WplV = [h·b² − hi·bi²]/4', () => {
   const b = 0.3
   const h = 0.4
   const t = 0.012
@@ -753,10 +753,10 @@ test('Wpl：箱形 WplU = [b·h² − bi·hi²]/4、WplV = [h·b² − hi·bi²]
   const innerH = h - 2 * t
   const section = computed('box', { b, h, t })
   relative(
-    section.WplU ?? Number.NaN,
+    section.WplW ?? Number.NaN,
     (b * h ** 2 - innerB * innerH ** 2) / 4,
     1e-14,
-    'WplU',
+    'WplW',
   )
   relative(
     section.WplV ?? Number.NaN,
@@ -764,10 +764,10 @@ test('Wpl：箱形 WplU = [b·h² − bi·hi²]/4、WplV = [h·b² − hi·bi²]
     1e-14,
     'WplV',
   )
-  const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+  const factorU = (section.WplW ?? Number.NaN) / (section.Ww ?? Number.NaN)
   const factorV = (section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN)
   // 闭口箱形的形状系数介于薄壁（≈1.1）与实心矩形（1.5）之间。
-  assert.ok(factorU > 1.1 && factorU < 1.3, `箱形形状系数 WplU/Wu=${factorU.toFixed(4)}`)
+  assert.ok(factorU > 1.1 && factorU < 1.3, `箱形形状系数 WplW/Ww=${factorU.toFixed(4)}`)
   assert.ok(factorV > 1.1 && factorV < 1.3, `箱形形状系数 WplV/Wv=${factorV.toFixed(4)}`)
 })
 
@@ -778,9 +778,9 @@ test('Wpl：HW300×300 与解析式 b·tf(h−tf) + tw·hw²/4 对拍（< 1e-12�
   const tf = 0.015
   const hw = h - 2 * tf
   const section = computed('h', { h, b, tw, tf })
-  // 双轴对称：PNA 在 h/2。WplU = 2·[b·tf·(h−tf)/2 + tw·(hw/2)²/2]
+  // 双轴对称：PNA 在 h/2。WplW = 2·[b·tf·(h−tf)/2 + tw·(hw/2)²/2]
   //                     = b·tf·(h−tf) + tw·hw²/4。
-  relative(section.WplU ?? Number.NaN, b * tf * (h - tf) + (tw * hw ** 2) / 4, 1e-12, 'WplU')
+  relative(section.WplW ?? Number.NaN, b * tf * (h - tf) + (tw * hw ** 2) / 4, 1e-12, 'WplW')
   // 弱轴：PNA 在竖轴，两块翼缘 + 腹板。
   relative(
     section.WplV ?? Number.NaN,
@@ -789,8 +789,8 @@ test('Wpl：HW300×300 与解析式 b·tf(h−tf) + tw·hw²/4 对拍（< 1e-12�
     'WplV',
   )
   // 工字钢强轴形状系数典型值 1.05–1.20（HW300×300 为 1.102）。
-  const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
-  assert.ok(factorU > 1.05 && factorU < 1.2, `工字钢形状系数 WplU/Wu=${factorU.toFixed(4)}`)
+  const factorU = (section.WplW ?? Number.NaN) / (section.Ww ?? Number.NaN)
+  assert.ok(factorU > 1.05 && factorU < 1.2, `工字钢形状系数 WplW/Ww=${factorU.toFixed(4)}`)
 })
 
 test('Wpl：h/tee/channel/angle/zed 的数值积分与测试侧精确矩形并集积分一致（< 1e-9）', () => {
@@ -800,7 +800,7 @@ test('Wpl：h/tee/channel/angle/zed 的数值积分与测试侧精确矩形并�
     const v = bandUnionWpl(testCase.bands, 'v')
     // 先确认两边算的是同一个截面（面积），再比 Wpl。
     relative(section.A, u.area, 1e-9, `${testCase.label} 面积`)
-    relative(section.WplU ?? Number.NaN, u.Wpl, 1e-9, `${testCase.label} WplU`)
+    relative(section.WplW ?? Number.NaN, u.Wpl, 1e-9, `${testCase.label} WplW`)
     relative(section.WplV ?? Number.NaN, v.Wpl, 1e-9, `${testCase.label} WplV`)
   }
 })
@@ -879,7 +879,7 @@ test('Wpl：多边形矩形轮廓复现解析 Wpl（扫描线数值积分，< 1e
     [0, 0.6],
   ] as const
   const section = computed('polygon', {}, outline)
-  relative(section.WplU ?? Number.NaN, 0.027, 1e-12, 'WplU = b·h²/4')
+  relative(section.WplW ?? Number.NaN, 0.027, 1e-12, 'WplW = b·h²/4')
   relative(section.WplV ?? Number.NaN, 0.0135, 1e-12, 'WplV = h·b²/4')
 })
 
@@ -896,11 +896,11 @@ test('Wpl：L 形非凸多边形的形状系数在 (1,2)，且平移轮廓不改
   const section = computed('polygon', {}, outline)
   const moved = computed('polygon', {}, shifted)
   // Wpl 是几何量：整体平移不改变 |t − t_pna| 的积分。
-  relative(section.WplU ?? Number.NaN, moved.WplU ?? Number.NaN, 1e-12, '平移后 WplU 不变')
+  relative(section.WplW ?? Number.NaN, moved.WplW ?? Number.NaN, 1e-12, '平移后 WplW 不变')
   relative(section.WplV ?? Number.NaN, moved.WplV ?? Number.NaN, 1e-12, '平移后 WplV 不变')
-  const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+  const factorU = (section.WplW ?? Number.NaN) / (section.Ww ?? Number.NaN)
   const factorV = (section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN)
-  assert.ok(factorU > 1 && factorU < 2, `L 形 WplU/Wu=${factorU.toFixed(4)}`)
+  assert.ok(factorU > 1 && factorU < 2, `L 形 WplW/Ww=${factorU.toFixed(4)}`)
   assert.ok(factorV > 1 && factorV < 2, `L 形 WplV/Wv=${factorV.toFixed(4)}`)
 })
 
@@ -936,11 +936,11 @@ test('Wpl：全部单材料形状的形状系数 1 < Wpl/W < 2（≤1 或 >2 说
   ]
   for (const fixture of fixtures) {
     const section = computed(fixture.kind, fixture.params, fixture.outline)
-    const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+    const factorU = (section.WplW ?? Number.NaN) / (section.Ww ?? Number.NaN)
     const factorV = (section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN)
     assert.ok(
       Number.isFinite(factorU) && factorU > 1 && factorU < 2,
-      `${fixture.kind} 的 WplU/Wu=${factorU} 必须落在 (1, 2)`,
+      `${fixture.kind} 的 WplW/Ww=${factorU} 必须落在 (1, 2)`,
     )
     assert.ok(
       Number.isFinite(factorV) && factorV > 1 && factorV < 2,
@@ -951,8 +951,8 @@ test('Wpl：全部单材料形状的形状系数 1 < Wpl/W < 2（≤1 或 >2 说
 
 test('Wpl：HW300×300 与 GB/T 11263-2017 规格表对拍（含圆角，表值需可核对）', () => {
   // GB/T 11263-2017 的 HW300×300（300×300×10×15，r=18）表值：
-  //   A = 1.198e-2 m²、Iu = 2.04e-4 m⁴（含圆角；与 bio-plugin-library-cn 的既有
-  //   回归用例用同一组表值）。表里通常只列弹性模量 Wx = Iu/(h/2) = 1.36e-3 m³。
+  //   A = 1.198e-2 m²、Iw = 2.04e-4 m⁴（含圆角；与 bio-plugin-library-cn 的既有
+  //   回归用例用同一组表值）。表里通常只列弹性模量 Wx = Iw/(h/2) = 1.36e-3 m³。
   //
   // 名义尺寸（忽略圆角）的塑性模量是精确闭式：
   //   Wpl = b·tf·(h−tf) + tw·hw²/4 = 0.3×0.015×0.285 + 0.01×0.27²/4 = 1.46475e-3 m³，
@@ -962,28 +962,28 @@ test('Wpl：HW300×300 与 GB/T 11263-2017 规格表对拍（含圆角，表值�
   //   - 2.24e-3 是表值 Wx 的 1.65 倍。HW300×300 的翼缘占面积 77%
   //     （9000/11700 mm²），形状系数由名义尺寸精确给出 1.102，含圆角也只是 1.10 量级；
   //   - 圆角加在翼缘与腹板交界、紧贴塑性中性轴，对**绕强轴的 Wpl** 几乎没有贡献
-  //     （对 A/Iu 才有 2%–3% 的贡献）。所以"含圆角"解释不了 50% 的差；
+  //     （对 A/Iw 才有 2%–3% 的贡献）。所以"含圆角"解释不了 50% 的差；
   //   - 2.24e-3 反而接近 HW350×350 的**弹性** Wx（≈2.26e-3），应是串了型号/列。
-  // 因此这里按可核对的 GB 表 A/Iu 做对拍，并锁住形状系数区间。
+  // 因此这里按可核对的 GB 表 A/Iw 做对拍，并锁住形状系数区间。
   const h = 0.3
   const b = 0.3
   const tw = 0.01
   const tf = 0.015
   const hw = h - 2 * tf
   const section = computed('h', { h, b, tw, tf })
-  // 名义闭式（忽略圆角）：WplU = b·tf·(h−tf) + tw·hw²/4。
+  // 名义闭式（忽略圆角）：WplW = b·tf·(h−tf) + tw·hw²/4。
   const nominalWpl = b * tf * (h - tf) + (tw * hw ** 2) / 4
-  relative(section.WplU ?? Number.NaN, nominalWpl, 1e-12, '名义 WplU = b·tf(h−tf) + tw·hw²/4')
+  relative(section.WplW ?? Number.NaN, nominalWpl, 1e-12, '名义 WplW = b·tf(h−tf) + tw·hw²/4')
 
   const tableA = 1.198e-2
   const tableIu = 2.04e-4
   const tableWx = tableIu / (h / 2)
-  // 名义值与表值的差只来自圆角：A/Iu 按既有回归口径偏小 2%–3%（保守）。
+  // 名义值与表值的差只来自圆角：A/Iw 按既有回归口径偏小 2%–3%（保守）。
   assert.ok(Math.abs(section.A - tableA) / tableA < 0.03, `A 与表值偏差 ${section.A} vs ${tableA}`)
-  assert.ok(Math.abs(section.Iu - tableIu) / tableIu < 0.03, `Iu 与表值偏差 ${section.Iu} vs ${tableIu}`)
-  // 由**可核对的 GB 表 Iu** 推弹性 Wx，再锁形状系数区间：
+  assert.ok(Math.abs(section.Iw - tableIu) / tableIu < 0.03, `Iw 与表值偏差 ${section.Iw} vs ${tableIu}`)
+  // 由**可核对的 GB 表 Iw** 推弹性 Wx，再锁形状系数区间：
   // 轧制 I 形钢的 Wpl/Wx 典型 1.05–1.15；HW300×300 的名义值给出 1.077。
-  const factorFromTable = (section.WplU ?? Number.NaN) / tableWx
+  const factorFromTable = (section.WplW ?? Number.NaN) / tableWx
   assert.ok(
     factorFromTable > 1.05 && factorFromTable < 1.15,
     `Wpl/Wx_GB=${factorFromTable.toFixed(4)} 应落在 I 形钢常见 1.05–1.15`,
@@ -992,7 +992,7 @@ test('Wpl：HW300×300 与 GB/T 11263-2017 规格表对拍（含圆角，表值�
   // 圆角对 Wpl 的贡献上界：圆角总面积 4·(1−π/4)·r² = 278 mm²，全部位于
   // 距中和轴 ≤ tf = 15 mm 的范围内 → 最多使 Wpl 增加 278 mm² × 15 mm
   // = 4.17e-6 m³，占 Wpl 的 0.28%。所以**含圆角的表值最多比名义值高 <1%**
-  // （这与此前 A/Iu 的 2%–3% 偏差不是一回事，切勿把 A/Iu 的比例套到 Wpl 上）。
+  // （这与此前 A/Iw 的 2%–3% 偏差不是一回事，切勿把 A/Iw 的比例套到 Wpl 上）。
   const filletArea = 4 * (1 - Math.PI / 4) * 0.018 ** 2
   const filletUpperBound = filletArea * tf
   assert.ok(
@@ -1047,12 +1047,12 @@ test('composite：CFST Φ400×12 钢管 + C40 核心，手算对拍 A_eq/I_eq/J_
   const section = computedComposite(CFST_PARTS, C40.E)
 
   relative(section.A, A_EQ, 1e-12, 'A_eq')
-  relative(section.Iu, I_EQ, 1e-12, 'Iu_eq')
+  relative(section.Iw, I_EQ, 1e-12, 'Iu_eq')
   relative(section.Iv, I_EQ, 1e-12, 'Iv_eq（圆管+圆芯双轴对称）')
   relative(section.J, N_STEEL * J_RING + J_CORE, 1e-12, 'J_eq = Σ n·J（闭口/实心的换算近似）')
-  // Asu = n·(0.5·A_s) + 0.9·A_c（圆管 κ≈0.5、实心圆 κ≈0.9，见内置形状公式）。
+  // Asw = n·(0.5·A_s) + 0.9·A_c（圆管 κ≈0.5、实心圆 κ≈0.9，见内置形状公式）。
   const AsEq = N_STEEL * 0.5 * A_STEEL + 0.9 * A_CORE
-  relative(section.Asu ?? Number.NaN, AsEq, 1e-12, 'Asu_eq')
+  relative(section.Asw ?? Number.NaN, AsEq, 1e-12, 'Asu_eq')
   relative(section.Asv ?? Number.NaN, AsEq, 1e-12, 'Asv_eq')
   assert.equal(section.principalAngle, 0, '本期假定组合截面双轴对称，主轴转角恒为 0')
 
@@ -1071,7 +1071,7 @@ test('composite：CFST Φ400×12 钢管 + C40 核心，手算对拍 A_eq/I_eq/J_
   relative(trace.parts[0]!.n, N_STEEL, 1e-15, '钢的 n = E_s/E_c')
   relative(trace.parts[1]!.n, 1, 0, '参考材料自身的 n 恒为 1')
   relative(trace.parts[0]!.A, A_STEEL, 1e-15, '分区自身 A（未折算）')
-  relative(trace.parts[1]!.Iu, I_CORE, 1e-15, '分区自身 Iu（未折算）')
+  relative(trace.parts[1]!.Iw, I_CORE, 1e-15, '分区自身 Iw（未折算）')
 })
 
 test('composite：参考材料无关性——换成钢作参考后 E_ref·A_eq / E_ref·I_eq / E_ref·J_eq 不变', () => {
@@ -1080,10 +1080,10 @@ test('composite：参考材料无关性——换成钢作参考后 E_ref·A_eq /
 
   // 这是换算截面的核心不变式：n 的刻度变了，物理刚度 E_ref·(等效量) 不能变。
   relative(Q355.E * asSteel.A, C40.E * asConcrete.A, 1e-12, 'E_ref·A_eq 与参考材料无关')
-  relative(Q355.E * asSteel.Iu, C40.E * asConcrete.Iu, 1e-12, 'E_ref·Iu_eq 与参考材料无关')
+  relative(Q355.E * asSteel.Iw, C40.E * asConcrete.Iw, 1e-12, 'E_ref·Iu_eq 与参考材料无关')
   relative(Q355.E * asSteel.Iv, C40.E * asConcrete.Iv, 1e-12, 'E_ref·Iv_eq 与参考材料无关')
   relative(Q355.E * asSteel.J, C40.E * asConcrete.J, 1e-12, 'E_ref·J_eq 与参考材料无关')
-  relative(Q355.E * (asSteel.Asu ?? Number.NaN), C40.E * (asConcrete.Asu ?? Number.NaN), 1e-12, 'E_ref·As_eq 与参考材料无关')
+  relative(Q355.E * (asSteel.Asw ?? Number.NaN), C40.E * (asConcrete.Asw ?? Number.NaN), 1e-12, 'E_ref·As_eq 与参考材料无关')
 
   // n 反过来：钢作参考时 n_steel = 1、n_concrete = E_c/E_s。
   assert.equal(asSteel.composite?.eRef, Q355.E)
@@ -1117,7 +1117,7 @@ test('composite：SRC（矩形混凝土 + 居中闭口箱形钢骨），手算�
   const steelIv = (0.4 * 0.3 ** 3 - innerH * innerB ** 3) / 12
 
   relative(section.A, concreteA + n * steelA, 1e-12, 'SRC A_eq')
-  relative(section.Iu, concreteIu + n * steelIu, 1e-12, 'SRC Iu_eq')
+  relative(section.Iw, concreteIu + n * steelIu, 1e-12, 'SRC Iu_eq')
   relative(section.Iv, concreteIv + n * steelIv, 1e-12, 'SRC Iv_eq')
   // 两块都居中 → 组合形心就在参考点，不输出 centroidOffset。
   assert.equal(section.centroidOffset, undefined)
@@ -1157,7 +1157,7 @@ test('composite：SRC 用居中 H 型钢（矩形混凝土 600×800 + H400×400�
   const concreteJ = ((long * short ** 3) / 3) * (1 - 0.63 * (short / long))
 
   relative(section.A, concreteA + n * steelA, 1e-12, 'SRC-H A_eq')
-  relative(section.Iu, concreteIu + n * steelIu, 1e-12, 'SRC-H Iu_eq')
+  relative(section.Iw, concreteIu + n * steelIu, 1e-12, 'SRC-H Iu_eq')
   relative(section.Iv, concreteIv + n * steelIv, 1e-12, 'SRC-H Iv_eq')
 
   // J_eq = Σ n_i·J_i，与手算逐项一致；标记为"含开口分区"的混合近似。
@@ -1213,8 +1213,8 @@ test('composite：分区带偏心时用换算面积矩求组合形心，I 的平
   const xc = (n * A2 * 0.3) / Aeq
 
   relative(section.A, Aeq, 1e-12, '偏心组合 A_eq')
-  // 两块的 y 偏移都是 0 → Iu 没有平行轴项；Iv 有 ±xc 的平行轴项。
-  relative(section.Iu, I1 + n * I2, 1e-12, '偏心组合 Iu_eq')
+  // 两块的 y 偏移都是 0 → Iw 没有平行轴项；Iv 有 ±xc 的平行轴项。
+  relative(section.Iw, I1 + n * I2, 1e-12, '偏心组合 Iu_eq')
   relative(
     section.Iv,
     I1 + A1 * xc ** 2 + n * (I2 + A2 * (0.3 - xc) ** 2),
@@ -1295,9 +1295,9 @@ test('composite：有分区算不出剪切面积（polygon）时整项省略，�
     },
   ]
   const section = computedComposite(parts, C40.E)
-  assert.equal(section.Asu, undefined, '有分区不给 As 时 Asu 必须整项省略')
+  assert.equal(section.Asw, undefined, '有分区不给 As 时 Asw 必须整项省略')
   assert.equal(section.Asv, undefined)
-  assert.ok(section.A > 0 && section.Iu > 0 && section.J > 0, '其余特性仍应算出')
+  assert.ok(section.A > 0 && section.Iw > 0 && section.J > 0, '其余特性仍应算出')
 })
 
 
@@ -1306,10 +1306,10 @@ test('Wpl：composite 显式返回 undefined（多材料截面没有单一定义
   const section = computedComposite(CFST_PARTS, C40.E)
   // 多材料截面的 PNA 取决于各材料的 f_y 之比，几何 W_pl 没有规范含义；
   // 显式不给，下游只能按材料/规范插件分别算，不能拿它乘某个 f_y 当塑性弯矩。
-  assert.equal(section.WplU, undefined, '组合截面不给 WplU')
+  assert.equal(section.WplW, undefined, '组合截面不给 WplW')
   assert.equal(section.WplV, undefined, '组合截面不给 WplV')
   // 其余换算特性照常给出，不受影响。
-  assert.ok(section.A > 0 && section.Iu > 0 && section.J > 0, '其余特性仍应算出')
+  assert.ok(section.A > 0 && section.Iw > 0 && section.J > 0, '其余特性仍应算出')
 })
 
 test('Wpl 是几何量：单材料形状不读取 materials / referenceModulus', () => {
@@ -1319,8 +1319,8 @@ test('Wpl 是几何量：单材料形状不读取 materials / referenceModulus',
   const bare = spec.compute(params)
   const withMaterials = spec.compute(params, { materials: MATERIALS, referenceModulus: C40.E })
   assert.deepEqual(
-    [withMaterials.WplU, withMaterials.WplV],
-    [bare.WplU, bare.WplV],
+    [withMaterials.WplW, withMaterials.WplV],
+    [bare.WplW, bare.WplV],
     '塑性模量只由几何决定，材料上下文不参与',
   )
 })
@@ -1367,7 +1367,7 @@ test('注册表：重名抛错、注销后消失、旧句柄不会删掉新登�
     kind: 'rect',
     label: '自定义矩形',
     params: {},
-    compute: () => ({ A: 1, Iu: 1, Iv: 1, J: 1 }),
+    compute: () => ({ A: 1, Iw: 1, Iv: 1, J: 1 }),
   }
   const first = custom.register(spec)
   assert.equal(custom.has('rect'), true)
@@ -1384,7 +1384,7 @@ test('注册表：重名抛错、注销后消失、旧句柄不会删掉新登�
 test('注册表：不合契约的形状在登记时显式失败', () => {
   const custom = createSectionShapeRegistry()
   assert.throws(
-    () => custom.register({ kind: 'rect', label: '', params: {}, compute: () => ({ A: 1, Iu: 1, Iv: 1, J: 1 }) }),
+    () => custom.register({ kind: 'rect', label: '', params: {}, compute: () => ({ A: 1, Iw: 1, Iv: 1, J: 1 }) }),
     /label 必须是非空字符串/u,
   )
   assert.throws(
@@ -1402,7 +1402,7 @@ test('注册表：不合契约的形状在登记时显式失败', () => {
             description: 'x',
           },
         },
-        compute: () => ({ A: 1, Iu: 1, Iv: 1, J: 1 }),
+        compute: () => ({ A: 1, Iw: 1, Iv: 1, J: 1 }),
       }),
     /unit 必须是 m 或 rad/u,
   )
@@ -1523,7 +1523,7 @@ test('注册表：defaultValue 非正的有限数在登记时显式失败', () =
               defaultValue,
             },
           },
-          compute: () => ({ A: 1, Iu: 1, Iv: 1, J: 1 }),
+          compute: () => ({ A: 1, Iw: 1, Iv: 1, J: 1 }),
         }),
       /defaultValue 必须是正的有限数/u,
       `defaultValue=${String(defaultValue)} 必须被拒绝`,

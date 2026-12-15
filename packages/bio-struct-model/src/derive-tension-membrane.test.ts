@@ -197,11 +197,11 @@ test('派生：非张拉膜行为引用带预张力的面截面显式失败（�
 
 test('派生：张拉膜接受法向压力与面内牵引（q1/q2/q3 全支持）', () => {
   const pressure = deriveAnalysisModel(
-    surfaceModel('tension-membrane', SQUARE, surfaceLoadCase({ kind: 'surface', member: 1, direction: 'local-z', q: 800 })),
+    surfaceModel('tension-membrane', SQUARE, surfaceLoadCase({ kind: 'surface', member: 1, direction: 'local-w', q: 800 })),
   )
   assert.deepEqual([...pressure.model.cases![0]!.elementLoads![0]!.components], [0, 0, 800])
   const inPlane = deriveAnalysisModel(
-    surfaceModel('tension-membrane', SQUARE, surfaceLoadCase({ kind: 'surface', member: 1, direction: 'local-x', q: 500 })),
+    surfaceModel('tension-membrane', SQUARE, surfaceLoadCase({ kind: 'surface', member: 1, direction: 'local-u', q: 500 })),
   )
   assert.deepEqual([...inPlane.model.cases![0]!.elementLoads![0]!.components], [500, 0, 0])
 })

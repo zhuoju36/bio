@@ -135,8 +135,8 @@ export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
 /** 连接编辑端点（与视口点画同一个；patch 只认 name / positions / stiffness）。 */
 export const LINK_ENDPOINT = '/api/struct/links'
 
-/** 端部释放快选：两端铰接 = i/j 都释放 ry + rz（标准铰，不构成机构）。 */
-const TWO_END_HINGE = Object.freeze({ i: ['ry', 'rz'], j: ['ry', 'rz'] })
+/** 端部释放快选：两端铰接 = i/j 都释放 rv + rw（标准铰，不构成机构）。 */
+const TWO_END_HINGE = Object.freeze({ i: ['rv', 'rw'], j: ['rv', 'rw'] })
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -388,7 +388,7 @@ export function releasesOfState(state) {
 /**
  * 某个释放选择是否构成机构（与校验器 / 服务端同一规则）。
  *
- * 只有两端都释放同名平动 / 扭转（ux/uy/uz/rx）才是机构；ry/rz 是标准铰。
+ * 只有两端都释放同名平动 / 扭转（du/dv/dw/ru）才是机构；rv/rw 是标准铰。
  *
  * @returns {string | undefined} 可读原因；不构成机构时 undefined
  */
@@ -422,10 +422,10 @@ export function orientationUpdates(document, members, draft) {
   for (const end of ['i', 'j']) {
     const components = local?.[end]
     if (!Array.isArray(components) || components.length !== 3) {
-      return { ok: false, message: t('workbench.properties.orientation.invalid-offset', { end, axis: 'x' }) }
+      return { ok: false, message: t('workbench.properties.orientation.invalid-offset', { end, axis: 'u' }) }
     }
     if (components.some((value) => typeof value !== 'number' || !Number.isFinite(value))) {
-      return { ok: false, message: t('workbench.properties.orientation.invalid-offset', { end, axis: 'x' }) }
+      return { ok: false, message: t('workbench.properties.orientation.invalid-offset', { end, axis: 'u' }) }
     }
   }
   const zero = (components) => components.every((value) => Math.abs(value) <= 1e-12)

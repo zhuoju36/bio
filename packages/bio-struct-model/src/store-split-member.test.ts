@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
 import type { CoordinateMemberV8, LoadPattern, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
@@ -44,11 +44,11 @@ function documentWithV6(
       id: 10,
       name: '恒载',
       kind: 'dead',
-      loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+      loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -30_000 }],
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '打断测试',
     units: 'SI',
@@ -85,7 +85,7 @@ const BEAM: CoordinateMemberV8 = {
     [6, 0, 4],
   ],
   beta: 0.2,
-  releases: { j: ['ry', 'rz'] },
+  releases: { j: ['rv', 'rw'] },
   offsets: { j: [0.2, 0, 0] },
   groupIds: [30],
 }
@@ -150,7 +150,7 @@ test('打断：释放 / 偏心只留外侧，打断处刚接且无偏心；编�
   const first = memberOf(store, 1)
   const second = memberOf(store, newMemberId)
   assert.equal(first.releases, undefined, 'i 端原无释放；打断处刚接')
-  assert.deepEqual(second.releases, { j: ['ry', 'rz'] }, 'j 端释放留在第二段 j')
+  assert.deepEqual(second.releases, { j: ['rv', 'rw'] }, 'j 端释放留在第二段 j')
   assert.equal(second.offsets?.i, undefined, '打断处没有偏心')
   assert.deepEqual(second.offsets?.j, [0.2, 0, 0])
   assert.equal(first.offsets?.j, undefined)
@@ -216,27 +216,27 @@ test('打断：均布线荷载两段都保持均布；梯形按位置线性拆�
         name: '恒载',
         kind: 'dead',
         loads: [
-          { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
-          { kind: 'line', member: 1, direction: 'local-y', q: -2_000, q2: -6_000 },
+          { kind: 'line', member: 1, direction: 'local-v', q: -10_000 },
+          { kind: 'line', member: 1, direction: 'local-w', q: -2_000, q2: -6_000 },
         ],
       },
     ],
   })
   const { newMemberId } = store.splitMember(1, 0.5)
   const loads = loadsOf(store, 10)
-  assert.deepEqual(loads[0], { kind: 'line', member: 1, direction: 'local-z', q: -10_000 })
+  assert.deepEqual(loads[0], { kind: 'line', member: 1, direction: 'local-v', q: -10_000 })
   assert.deepEqual(loads[1], {
     kind: 'line',
     member: newMemberId,
-    direction: 'local-z',
+    direction: 'local-v',
     q: -10_000,
   })
   // 梯形：q(a) = -2000 + (-6000 + 2000) × 0.5 = -4000。
-  assert.deepEqual(loads[2], { kind: 'line', member: 1, direction: 'local-y', q: -2_000, q2: -4_000 })
+  assert.deepEqual(loads[2], { kind: 'line', member: 1, direction: 'local-w', q: -2_000, q2: -4_000 })
   assert.deepEqual(loads[3], {
     kind: 'line',
     member: newMemberId,
-    direction: 'local-y',
+    direction: 'local-w',
     q: -4_000,
     q2: -6_000,
   })

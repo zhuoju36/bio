@@ -20,7 +20,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import {
-  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+  documentV8FromCoordinates, CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   CoordinateMemberV8,
   FrameSection,
@@ -64,7 +64,7 @@ function batchDocumentV6(): TestDocument {
     })
   }
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '批量补丁',
     units: 'SI',

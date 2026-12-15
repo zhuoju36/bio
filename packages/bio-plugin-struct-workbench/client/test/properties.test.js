@@ -324,8 +324,8 @@ test('属性：选中杆件时 β / 偏心只读回显局部值，没有输入�
   assert.equal(betaRow?.edit, undefined, 'β 行不再带行内编辑标记')
   assert.equal(offsetRow?.edit, undefined, '偏心行不再带行内编辑标记')
   assert.equal(betaRow?.value, '0°')
-  // 局部系：水平梁 v = +Z，所以全局 −Z 就是局部 z = −100 mm（与用户当初填的一致）。
-  assert.match(offsetRow?.value ?? '', /i \(0, 0, -100\) mm/)
+  // 局部系：水平梁 v = +Z，所以全局 −Z 就是局部 v = −100 mm（与用户当初填的一致）。
+  assert.match(offsetRow?.value ?? '', /i \(0, -100, 0\) mm/)
   assert.match(offsetRow?.value ?? '', /j \(0, 0, 0\) mm/)
 
   const root = renderDom(

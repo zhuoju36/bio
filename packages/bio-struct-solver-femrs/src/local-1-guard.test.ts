@@ -83,11 +83,11 @@ function beamWithLineLoad(direction?: LoadDirection): StructModel {
 }
 
 test('local-1 守卫：派生期提前失败，且与 femrs 的行为一致', { skip: SKIP }, async () => {
-  // ── 1) 派生层：local-x 在派生期就失败，不产出"等校验才报错"的 IR ──
+  // ── 1) 派生层：local-u 在派生期就失败，不产出"等校验才报错"的 IR ──
   // 若这条被破坏，本测试会怎样失败：守卫被删掉时 derive 不再抛错，
   // 下面的 assert.throws 会以"Missing expected exception"变红。
   assert.throws(
-    () => deriveAnalysisModel(beamWithLineLoad('local-x')),
+    () => deriveAnalysisModel(beamWithLineLoad('local-u')),
     /line-load-axial-unsupported[\s\S]*frame3d 声明 \[1, 2\]/,
   )
 

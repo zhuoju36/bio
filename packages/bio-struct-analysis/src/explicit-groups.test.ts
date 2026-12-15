@@ -17,7 +17,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION, groupColorOf, isGroupColor } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, groupColorOf, isGroupColor } from './document.ts'
 import type { DocumentMember, Group, ProjectDocument } from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue, DocumentRegistries } from './validate-document.ts'
@@ -28,7 +28,7 @@ const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000035')
 /** 两根框架 + 一个显式组的最小白文档（荷载为空是合法的：只是还不能求解）。 */
 function baseDocument(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: 'P7.1 显式编组',
     units: 'SI',

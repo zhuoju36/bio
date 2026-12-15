@@ -2206,9 +2206,9 @@ const LOAD_DIRECTION_LABEL_KEYS = Object.freeze({
   'global-Y': 'workbench.global-y',
   'global-Z': 'workbench.global-z',
   gravity: 'workbench.gravity',
-  'local-x': 'workbench.local-x',
-  'local-y': 'workbench.local-y',
-  'local-z': 'workbench.local-z',
+  'local-u': 'workbench.local-u',
+  'local-v': 'workbench.local-v',
+  'local-w': 'workbench.local-w',
 })
 
 function directionText(direction) {
@@ -2804,15 +2804,15 @@ function buildPropertiesCore(view) {
         rows.push(
           row(
             t('workbench.properties.section-properties'),
-            `A=${formatDerivedValue(derived.A)} m² · Iy=${formatDerivedValue(derived.Iy)} m⁴ · ` +
-              `Iz=${formatDerivedValue(derived.Iz)} m⁴ · J=${formatDerivedValue(derived.J)} m⁴`,
+            `A=${formatDerivedValue(derived.A)} m² · Iv=${formatDerivedValue(derived.Iv)} m⁴ · ` +
+              `Iw=${formatDerivedValue(derived.Iw)} m⁴ · J=${formatDerivedValue(derived.J)} m⁴`,
           ),
         )
         rows.push(
           row(
             t('workbench.properties.section-stiffness'),
-            `EA=${formatDerivedValue(derived.EA)} N · EIy=${formatDerivedValue(derived.EIy)} N·m² · ` +
-              `EIz=${formatDerivedValue(derived.EIz)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
+            `EA=${formatDerivedValue(derived.EA)} N · EIv=${formatDerivedValue(derived.EIv)} N·m² · ` +
+              `EIw=${formatDerivedValue(derived.EIw)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
           ),
         )
         rows.push(
@@ -3098,15 +3098,15 @@ function buildPropertiesCore(view) {
           rows.push(
             row(
               t('workbench.properties.section-properties'),
-              `A=${formatDerivedValue(derived.A)} m² · Iy=${formatDerivedValue(derived.Iy)} m⁴ · ` +
-                `Iz=${formatDerivedValue(derived.Iz)} m⁴ · J=${formatDerivedValue(derived.J)} m⁴`,
+              `A=${formatDerivedValue(derived.A)} m² · Iv=${formatDerivedValue(derived.Iv)} m⁴ · ` +
+                `Iw=${formatDerivedValue(derived.Iw)} m⁴ · J=${formatDerivedValue(derived.J)} m⁴`,
             ),
           )
           rows.push(
             row(
               t('workbench.properties.section-stiffness'),
-              `EA=${formatDerivedValue(derived.EA)} N · EIy=${formatDerivedValue(derived.EIy)} N·m² · ` +
-                `EIz=${formatDerivedValue(derived.EIz)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
+              `EA=${formatDerivedValue(derived.EA)} N · EIv=${formatDerivedValue(derived.EIv)} N·m² · ` +
+                `EIw=${formatDerivedValue(derived.EIw)} N·m² · GJ=${formatDerivedValue(derived.GJ)} N·m²`,
             ),
           )
           rows.push(

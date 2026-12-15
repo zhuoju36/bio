@@ -1169,16 +1169,16 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
  * 通用「一个视图 = 一个按钮」清单里；振型由统一下拉切换。
  */
 const RESULT_VIEW_COMMANDS = [
-  ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
-  ['struct.result.moment-mz', 'momentZ', '弯矩 M_z'],
-  ['struct.result.shear-y', 'shearY', '剪力 V_y'],
-  ['struct.result.shear-z', 'shearZ', '剪力 V_z'],
+  ['struct.result.moment-mv', 'momentV', '弯矩 M_v'],
+  ['struct.result.moment-mw', 'momentW', '弯矩 M_w'],
+  ['struct.result.shear-v', 'shearV', '剪力 V_v'],
+  ['struct.result.shear-w', 'shearW', '剪力 V_w'],
   ['struct.result.axial', 'axial', '轴力 N'],
   ['struct.result.torsion', 'torsion', '扭矩 T'],
   ['struct.result.stress', 'stress', '应力'],
   ['struct.result.frame-stress.axial', 'frameStress', '轴向应力', 'axial'],
-  ['struct.result.frame-stress.shear-y', 'frameStress', 'y 向剪应力', 'shearY'],
-  ['struct.result.frame-stress.shear-z', 'frameStress', 'z 向剪应力', 'shearZ'],
+  ['struct.result.frame-stress.shear-v', 'frameStress', 'v 向剪应力', 'shearV'],
+  ['struct.result.frame-stress.shear-w', 'frameStress', 'w 向剪应力', 'shearW'],
   ['struct.result.frame-stress.von-mises', 'frameStress', '冯米斯应力', 'vonMises'],
 ]
 
@@ -1211,16 +1211,16 @@ test('结果视图：11 条命令注册，id / tab / group / order 与用户裁�
     '11 个视图按钮（框架应力 4 个分量按钮）+ 变形族按钮 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位',
   )
   const expected = [
-    ['struct.result.moment-my', RESULT_GROUP_FORCE, 20],
-    ['struct.result.moment-mz', RESULT_GROUP_FORCE, 21],
-    ['struct.result.shear-y', RESULT_GROUP_FORCE, 22],
-    ['struct.result.shear-z', RESULT_GROUP_FORCE, 23],
+    ['struct.result.moment-mv', RESULT_GROUP_FORCE, 20],
+    ['struct.result.moment-mw', RESULT_GROUP_FORCE, 21],
+    ['struct.result.shear-v', RESULT_GROUP_FORCE, 22],
+    ['struct.result.shear-w', RESULT_GROUP_FORCE, 23],
     ['struct.result.axial', RESULT_GROUP_FORCE, 24],
     ['struct.result.torsion', RESULT_GROUP_FORCE, 25],
     ['struct.result.stress', RESULT_GROUP_STRESS, 35],
     ['struct.result.frame-stress.axial', RESULT_GROUP_FRAME_STRESS, 31],
-    ['struct.result.frame-stress.shear-y', RESULT_GROUP_FRAME_STRESS, 32],
-    ['struct.result.frame-stress.shear-z', RESULT_GROUP_FRAME_STRESS, 33],
+    ['struct.result.frame-stress.shear-v', RESULT_GROUP_FRAME_STRESS, 32],
+    ['struct.result.frame-stress.shear-w', RESULT_GROUP_FRAME_STRESS, 33],
     ['struct.result.frame-stress.von-mises', RESULT_GROUP_FRAME_STRESS, 34],
   ]
   for (const [id, group, order] of expected) {
@@ -1328,28 +1328,28 @@ test('i18n：结果视图词条中英都在（缺英文会让界面漏字）', (
 })
 
 test('i18n：英文下结果视图标题是纯名称（无 ✓），勾选态仍现读 store；切回中文恢复', () => {
-  const store = createResultStore('momentY')
+  const store = createResultStore('momentV')
   const commands = createResultCommands({ store })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  const moment = byId.get('struct.result.moment-my')
+  const moment = byId.get('struct.result.moment-mv')
   const deformation = byId.get('struct.result.deformation')
 
   setLocale('en-US')
   try {
-    assert.equal(titleOf(moment), 'Bending M_y', '标题不带勾选前缀；M_y 是符号不翻译')
+    assert.equal(titleOf(moment), 'Bending M_v', '标题不带勾选前缀；M_v 是符号不翻译')
     assert.equal(checkedOf(moment), true, '勾选态与语言无关，仍由当前视图决定')
     assert.equal(titleOf(deformation), 'Deformed')
   } finally {
     setLocale('zh-CN')
   }
-  assert.equal(titleOf(moment), '弯矩 M_y')
+  assert.equal(titleOf(moment), '弯矩 M_v')
   assert.equal(checkedOf(moment), true)
   assert.equal(titleOf(deformation), '变形')
 })
 
 test('全局：所有注册命令的标题（字符串或函数求值）都不含 ✓——勾选态只走 checked()', () => {
   const store = createStore({ showLabels: true })
-  const resultStore = createResultStore('momentZ')
+  const resultStore = createResultStore('momentW')
   const modeStore = createResultStore('mode')
   // 结果/视图/振型/建模四类命令的**全部**注册来源：标题里出现任何 ✓ 都算违约。
   const commands = [
@@ -1375,8 +1375,8 @@ test('全局：所有注册命令的标题（字符串或函数求值）都不�
   // 反向对照：被勾选的命令确实声明了 checked（不是把状态藏没了）。
   const labels = commands.find((command) => command.id === 'struct.view.labels')
   assert.equal(checkedOf(labels), true)
-  const momentZ = commands.find((command) => command.id === 'struct.result.moment-mz')
-  assert.equal(checkedOf(momentZ), true)
+  const momentW = commands.find((command) => command.id === 'struct.result.moment-mw')
+  assert.equal(checkedOf(momentW), true)
 })
 
 test('着色按钮：没有旧的 color-by-group 命令，勾选态统一读 store.colorMode', () => {

@@ -1727,7 +1727,7 @@ function roleOfPreviewMaterial(materialId, materials) {
   return material === undefined ? 'other' : defaultRoleOfKind(material.kind)
 }
 
-/** 派生量预览行（与属性面板同一组量：A / Iy / Iz / J / EA / EI / GJ / As）。 */
+/** 派生量预览行（与属性面板同一组量：A / Iv / Iw / J / EA / EI / GJ / As）。 */
 function previewOfFrameSection(section, materials) {
   const parts = Array.isArray(section.parts) ? section.parts : []
   const sectionMaterials = sectionMaterialsOf(section, materials)
@@ -1767,15 +1767,15 @@ function previewOfFrameSection(section, materials) {
   const isComposite = section.kind === 'composite'
   const definitions = [
     ['A', isComposite ? '换算面积 A_eq' : '面积 A', 'm²'],
-    ['Iy', '惯性矩 Iy', 'm⁴'],
-    ['Iz', '惯性矩 Iz', 'm⁴'],
+    ['Iv', '惯性矩 Iv', 'm⁴'],
+    ['Iw', '惯性矩 Iw', 'm⁴'],
     ['J', '扭转常数 J', 'm⁴'],
     ['EA', '轴向刚度 EA', 'N'],
-    ['EIy', '弯曲刚度 EIy', 'N·m²'],
-    ['EIz', '弯曲刚度 EIz', 'N·m²'],
+    ['EIv', '弯曲刚度 EIv', 'N·m²'],
+    ['EIw', '弯曲刚度 EIw', 'N·m²'],
     ['GJ', '扭转刚度 GJ', 'N·m²'],
-    ['Asy', '剪切面积 Asy', 'm²'],
-    ['Asz', '剪切面积 Asz', 'm²'],
+    ['Asv', '剪切面积 Asv', 'm²'],
+    ['Asw', '剪切面积 Asw', 'm²'],
     // 质量线密度：文档口径 density(kN/m³) × A(m²) = kN/m；组合截面按 Σρ_i·A_i。
     ['massPerLength', '质量线密度 ρA', 'kN/m'],
   ]

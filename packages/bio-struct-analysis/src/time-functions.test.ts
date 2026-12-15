@@ -16,7 +16,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from './document.ts'
 import type { ProjectDocument } from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue } from './validate-document.ts'
@@ -27,7 +27,7 @@ const REGISTRIES = { specializations: new StructSpecializationRegistry() }
 
 function baseDocument(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: '时程函数测试',
     units: 'SI',

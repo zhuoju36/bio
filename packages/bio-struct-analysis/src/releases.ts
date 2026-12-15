@@ -30,25 +30,25 @@ import type { ReleaseDof } from './model.ts'
  * 与 femrs `frame3d` 的每端 6 位掩码一一对应；改这里等于改内核契约，
  * 必须同时改 `bio-struct-solver-femrs` 的 `RELEASE_BITS`。
  */
-export const RELEASE_DOFS: readonly ReleaseDof[] = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']
+export const RELEASE_DOFS: readonly ReleaseDof[] = ['du', 'dv', 'dw', 'ru', 'rv', 'rw']
 
-/** 释放分量在 `[u, v, w, rx, ry, rz]` 中的下标。 */
+/** 释放分量在 `[du, dv, dw, ru, rv, rw]` 中的下标。 */
 export const RELEASE_DOF_INDEX: Readonly<Record<ReleaseDof, number>> = {
-  ux: 0,
-  uy: 1,
-  uz: 2,
-  rx: 3,
-  ry: 4,
-  rz: 5,
+  du: 0,
+  dv: 1,
+  dw: 2,
+  ru: 3,
+  rv: 4,
+  rw: 5,
 }
 
 /**
  * 两端同时释放就构成机构的**非弯曲**分量。
  *
- * 两端同名平动 → 该方向刚体平移；两端扭转 → 绕杆轴刚体转动。弯曲（`ry`/`rz`）
+ * 两端同名平动 → 该方向刚体平移；两端扭转 → 绕杆轴刚体转动。弯曲（`rv`/`rw`）
  * 两端释放是标准两端铰接，允许。
  */
-export const RELEASE_MECHANISM_DOFS: readonly ReleaseDof[] = ['ux', 'uy', 'uz', 'rx']
+export const RELEASE_MECHANISM_DOFS: readonly ReleaseDof[] = ['du', 'dv', 'dw', 'ru']
 
 /** 运行期类型守卫：外部 JSON 里可能是任意值，不能直接喂给下标表。 */
 export function isReleaseDof(value: unknown): value is ReleaseDof {
@@ -118,8 +118,8 @@ export function parseReleaseEnd(
           code: `${subject.codePrefix}-invalid`,
           message:
             `${label}释放必须是数组（实际 ${describeReleaseValue(released)}）：` +
-            '可用值 ux/uy/uz（平动：轴力 / 局部 y / 局部 z 剪力）、' +
-            'rx（扭转）、ry/rz（绕局部 y/z 弯曲），例如 ["ry", "rz"]。',
+            '可用值 du/dv/dw（平动：轴力 / 局部 v / 局部 w 剪力）、' +
+            'ru（扭转）、rv/rw（绕局部 v/w 弯曲），例如 ["rv", "rw"]。',
         },
       ],
     }
@@ -136,7 +136,7 @@ export function parseReleaseEnd(
         code: `${subject.codePrefix}-invalid`,
         message:
           `${label}释放了未知自由度 ${describeReleaseValue(dof)}；` +
-          '可用值：ux/uy/uz（平动）、rx（扭转）、ry（绕局部 y 弯曲）、rz（绕局部 z 弯曲）',
+          '可用值：du/dv/dw（平动）、ru（扭转）、rv（绕局部 v 弯曲）、rw（绕局部 w 弯曲）',
       })
       continue
     }
@@ -153,7 +153,7 @@ export function parseReleaseEnd(
         code: `${subject.codePrefix}-dof-unavailable`,
         message:
           `${label}释放了 ${dof}，但模型每结点只有 ${subject.dofs} 个自由度，` +
-          '不存在该分量（frame3d 每端有 6 个：ux/uy/uz 平动、rx/ry/rz 转动）。' +
+          '不存在该分量（frame3d 每端有 6 个：du/dv/dw 平动、ru/rv/rw 转动）。' +
           '请把 dofs 设为 6，或去掉该端释放。',
       })
     }
@@ -182,9 +182,9 @@ export function releaseMechanismIssues(
       code: `${subject.codePrefix}-mechanism`,
       message:
         `${subject.subject} 的 i、j 两端都释放了 ${dof}：` +
-        '两端同名平动（ux/uy/uz）或扭转（rx）释放后，该方向两端都没有力边界，' +
+        '两端同名平动（du/dv/dw）或扭转（ru）释放后，该方向两端都没有力边界，' +
         '单元内部构成机构（内核报 INVALID_MODEL 并拒绝求解）。' +
-        '请只释放一端，或改用桁架单元 / 拆结点；两端弯曲释放（ry/rz）是允许的。',
+        '请只释放一端，或改用桁架单元 / 拆结点；两端弯曲释放（rv/rw）是允许的。',
     })
   }
   return issues

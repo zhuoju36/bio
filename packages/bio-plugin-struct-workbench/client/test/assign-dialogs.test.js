@@ -213,7 +213,7 @@ async function confirmDialog(host) {
 
 /* ─────────────────────────── 端部释放 ─────────────────────────── */
 
-test('端部释放对话框：2 根框架批量设 i 端 rz / j 端 ry → 一条批量命令', async () => {
+test('端部释放对话框：2 根框架批量设 i 端 rw / j 端 rv → 一条批量命令', async () => {
   const document = sampleDocument()
   const members = document.members.filter((member) => member.id === 3 || member.id === 4)
   const { fetch, requests } = createFetch()
@@ -225,8 +225,8 @@ test('端部释放对话框：2 根框架批量设 i 端 rz / j 端 ry → 一�
   assert.match(host.last().handle.footer.textContent, /2 个框架/)
 
   const root = host.last().handle.root
-  byClass(root, 'assign-release-i-rz').checked = true
-  byClass(root, 'assign-release-j-ry').checked = true
+  byClass(root, 'assign-release-i-rw').checked = true
+  byClass(root, 'assign-release-j-rv').checked = true
   await confirmDialog(host)
   await dialog
 
@@ -234,7 +234,7 @@ test('端部释放对话框：2 根框架批量设 i 端 rz / j 端 ry → 一�
   assert.equal(requests[0].url, '/api/struct/members/batch-update')
   assert.deepEqual(requests[0].body, {
     ids: [3, 4],
-    member: { releases: { i: ['rz'], j: ['ry'] } },
+    member: { releases: { i: ['rw'], j: ['rv'] } },
   })
   assert.equal(host.last().isClosed(), true, '成功后关窗')
 })
@@ -248,8 +248,8 @@ test('端部释放对话框：两端同名平动构成机构 → 本地拦下，
   void openMemberReleasesAssignDialog(api, { view, members })
 
   const root = host.last().handle.root
-  byClass(root, 'assign-release-i-ux').checked = true
-  byClass(root, 'assign-release-j-ux').checked = true
+  byClass(root, 'assign-release-i-du').checked = true
+  byClass(root, 'assign-release-j-du').checked = true
   await confirmDialog(host)
 
   assert.equal(requests.length, 0, '机构规则必须在本地拦下')
@@ -259,7 +259,7 @@ test('端部释放对话框：两端同名平动构成机构 → 本地拦下，
 
 test('端部释放：releasesOfState 空 = null（清除字段，不写空数组）', () => {
   assert.equal(releasesOfState({ i: [], j: [] }), null)
-  assert.deepEqual(releasesOfState({ i: ['ry'], j: [] }), { i: ['ry'] })
+  assert.deepEqual(releasesOfState({ i: ['rv'], j: [] }), { i: ['rv'] })
 })
 
 /* ─────────────────────────── 局部轴（β + 偏心） ─────────────────────────── */

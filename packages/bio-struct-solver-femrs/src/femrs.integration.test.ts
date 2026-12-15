@@ -183,19 +183,20 @@ test('集成：悬臂梁端部集中力的端力 = M = P·L、V = P、N = 0（�
   // 轴力 N = −local[0] = +local[6]（拉正）：无轴力时两端都是 0。
   near(-(local[0] ?? Number.NaN), 0, '轴力 N（i 端，−local[0]）')
   near(local[6] ?? Number.NaN, 0, '轴力 N（j 端，+local[6]）')
-  // 端部集中力 P 的剪力：i 端节点作用在单元上的力为 +P（向上），j 端等值反号。
-  near(local[2] ?? Number.NaN, P, '剪力 V（i 端，local[2]）')
-  near(local[8] ?? Number.NaN, -P, '剪力 V（j 端，local[8]）')
-  // 固定端弯矩：节点作用在单元上的力矩为 −P·L；内力图上的 |M| = P·L。
-  near(local[4] ?? Number.NaN, -P * L, '端弯矩 M（i 端，local[4]）')
-  near(local[10] ?? Number.NaN, 0, '自由端弯矩（j 端，local[10]）')
+  // +X 梁在 SAP2000 (u,v,w) 下 u=+X, v=+Z, w=-Y：端部荷载 -P（沿 -v）
+  // 剪力 V_v：i 端 local[1]=+P，j 端 local[7]=-P。
+  near(local[1] ?? Number.NaN, P, '剪力 V_v（i 端，local[1]）')
+  near(local[7] ?? Number.NaN, -P, '剪力 V_v（j 端，local[7]）')
+  // 固定端弯矩 M_w（绕 w=-Y，+RY 为 -w）：i 端 local[5] = +P·L，j 端 local[11] = 0。
+  near(local[5] ?? Number.NaN, P * L, '端弯矩 M_w（i 端，local[5]）')
+  near(local[11] ?? Number.NaN, 0, '自由端弯矩（j 端，local[11]）')
   // 其余分量应为 0：另一平面的剪力/弯矩与扭矩。
-  for (const index of [1, 3, 5, 7, 9, 11]) {
+  for (const index of [2, 3, 4, 8, 9, 10]) {
     near(local[index] ?? Number.NaN, 0, `分量 ${index}`)
   }
 
   t.diagnostic(
-    `端力 [u,v,w,rx,ry,rz]×2：${local.map((value) => value.toExponential(3)).join(', ')}`,
+    `端力 [fu,fv,fw,mu,mv,mw]×2：${local.map((value) => value.toExponential(3)).join(', ')}`,
   )
 })
 
@@ -227,7 +228,7 @@ const SECTION = {
   E: 3.0e10,
   b: 0.3,
   h: 0.6,
-  bDir: [0, 1, 0],
+  bDir: [0, -1, 0],
   hDir: [0, 0, 1],
 }
 const INERTIA = (0.3 * 0.6 ** 3) / 12
@@ -243,7 +244,7 @@ const SHEAR_MODULUS = 3.0e10 / (2 * (1 + 0.3))
 /**
  * 矩形截面的剪切面积 `A_s = κ·A`，`κ = 5/6`（内核 `SHEAR_FACTOR_RECT`）。
  *
- * 夹具没有在 IR props 里写 `Asu/Asv`，所以由内核按 κ·A 缺省；
+ * 夹具没有在 IR props 里写 `Asv/Asw`，所以由内核按 κ·A 缺省；
  * 值与派生层为矩形兜底时写的 κ·A 相同。
  */
 const SHEAR_AREA = (5 / 6) * 0.3 * 0.6
@@ -256,8 +257,8 @@ const SHEAR_AREA = (5 / 6) * 0.3 * 0.6
  */
 const SECTION_EB = {
   ...SECTION,
-  Asu: Number.POSITIVE_INFINITY,
   Asv: Number.POSITIVE_INFINITY,
+  Asw: Number.POSITIVE_INFINITY,
 }
 
 /**
@@ -318,8 +319,8 @@ function simplySupportedBeam(options: {
         type: 'linear-static',
         spec: { type: 'linear-static' },
         elementLoads: [
-          { element: 1, components: [0, 0, -q, 0, 0, 0] },
-          { element: 2, components: [0, 0, -q, 0, 0, 0] },
+          { element: 1, components: [0, -q, 0, 0, 0, 0] },
+          { element: 2, components: [0, -q, 0, 0, 0, 0] },
         ],
       },
     ],
@@ -357,8 +358,8 @@ function twoSpanBeam(options: {
     props: eulerBernoulli ? SECTION_EB : SECTION,
   }))
   if (hingeAtMiddle) {
-    elements[1] = { ...elements[1]!, releases: { j: ['ry', 'rz'] } }
-    elements[2] = { ...elements[2]!, releases: { i: ['ry', 'rz'] } }
+    elements[1] = { ...elements[1]!, releases: { j: ['rv', 'rw'] } }
+    elements[2] = { ...elements[2]!, releases: { i: ['rv', 'rw'] } }
   }
   return {
     dofs: 6,
@@ -379,7 +380,7 @@ function twoSpanBeam(options: {
         spec: { type: 'linear-static' },
         elementLoads: elements.map((element) => ({
           element: element.id,
-          components: [0, 0, -q, 0, 0, 0],
+          components: [0, -q, 0, 0, 0, 0],
         })),
       },
     ],
@@ -495,14 +496,14 @@ test('集成：端部释放的端位移出口与释放端力为 0（简支梁两
   const q = 10_000
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  // 两单元简支梁，**支座端**释放 ry+rz（标准两端铰）：支座转角在节点自由度上
+  // 两单元简支梁，**支座端**释放 rv+rw（标准两端铰）：支座转角在节点自由度上
   // 被剔除（恒 0），真实端部转角只出现在 elementEndDisplacements 里。
   const base = simplySupportedBeam({ span, q })
   const model: AnalysisModel = {
     ...base,
     elements: [
-      { ...base.elements[0]!, releases: { i: ['ry', 'rz'] } },
-      { ...base.elements[1]!, releases: { j: ['ry', 'rz'] } },
+      { ...base.elements[0]!, releases: { i: ['rv', 'rw'] } },
+      { ...base.elements[1]!, releases: { j: ['rv', 'rw'] } },
     ],
   }
   const result = await solver.solve(model).then(toLegacyResult)
@@ -529,11 +530,11 @@ test('集成：端部释放的端位移出口与释放端力为 0（简支梁两
   assert.equal(
     caseResult.displacements![nodeDof(1, 4)],
     0,
-    '支座 ry 释放且无转动约束 → Released 自由度，节点位移为 0',
+    '支座 rw 释放且无转动约束 → Released 自由度，节点位移为 0',
   )
-  // 沿全局 X 的梁、局部 z 向荷载 → 绕局部 y 弯曲，所以真实转角是 ry。
-  const leftEndRotation = endDisplacements.values[4]! // 单元 1 i 端 ry
-  const rightEndRotation = endDisplacements.values[22]! // 单元 2 j 端 ry（12 + 10）
+  // 沿全局 +X 的梁、局部 -v（-Z）向荷载 → 绕局部 w（-Y）弯曲，真实转角是 rw（下标 5/23）。
+  const leftEndRotation = endDisplacements.values[5]! // 单元 1 i 端 rw
+  const rightEndRotation = endDisplacements.values[23]! // 单元 2 j 端 rw（12 + 11）
   assert.ok(Math.abs(leftEndRotation) > 1e-12, '铰端真实转角不能为 0')
   assert.ok(
     Math.abs(leftEndRotation + rightEndRotation) < 1e-9,
@@ -559,12 +560,12 @@ test('集成：端部释放的端位移出口与释放端力为 0（简支梁两
   assert.ok(relativeError < 1e-6, `跨中挠度相对误差 ${relativeError.toExponential(3)} 超限`)
 })
 
-/** 悬臂梁：1 个单元沿全局 +X，固定端结点 1；用于验证局部 +y 的方向。 */
+/** 悬臂梁：1 个单元沿全局 +X，固定端结点 1；用于验证 SAP2000 局部 +w 的方向（-Y）。 */
 function cantileverAlongX(options: {
   readonly span: number
-  readonly qy: number
+  readonly qw: number
 }): AnalysisModel {
-  const { span, qy } = options
+  const { span, qw } = options
   return {
     dofs: 6,
     nodes: [
@@ -575,37 +576,35 @@ function cantileverAlongX(options: {
     restraints: [{ node: 1, fixed: 0b111111 }],
     cases: [
       {
-        name: '局部y均布',
+        name: '局部w均布',
         type: 'linear-static',
         spec: { type: 'linear-static' },
-        elementLoads: [{ element: 1, components: [0, qy, 0, 0, 0, 0] }],
+        elementLoads: [{ element: 1, components: [0, 0, qw, 0, 0, 0] }],
       },
     ],
   }
 }
 
-test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠度 = qL⁴/(8EIz) + qL²/(2G·Asy)）', { skip: SKIP }, async (t) => {
+test('集成：局部 +w 对水平杆件 = 全局 −Y（悬臂梁 udlW 端部挠度 = −(qL⁴/(8EIv) + qL²/(2G·Asw))）', { skip: SKIP }, async (t) => {
   const span = 6
   const q = 10_000
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  // 沿 +X 的水平杆件：femrs 局部 y = 全局 +Y，局部 z = 全局 +Z。
-  // 这是最容易搞反的一处——把 udlY 当成竖向荷载，位移会整体错到另一个平面。
-  const result = await solver.solve(cantileverAlongX({ span, qy: q })).then(toLegacyResult)
-  const displacements = result.cases['局部y均布']!.displacements!
+  // 沿 +X 的水平杆件：SAP2000 局部 v = +Z，局部 w = u×v = -Y。
+  const result = await solver.solve(cantileverAlongX({ span, qw: q })).then(toLegacyResult)
+  const displacements = result.cases['局部w均布']!.displacements!
 
   const computedY = displacements[nodeDof(2, 1)]!
   const computedZ = displacements[nodeDof(2, 2)]!
-  // 绕局部 z（= 全局 Z）弯曲用弱轴 I = h·b³/12；
-  // 横向剪力沿局部 y → 用 as_y = κ·A（与派生层矩形兜底同值）。
+  // 绕局部 v（+Z）弯曲用弱轴 Iv = h·b³/12；横向剪力沿局部 w → Asw = κ·A。
   const weakInertia = (0.6 * 0.3 ** 3) / 12
-  const bending = (q * span ** 4) / (8 * SECTION.E * weakInertia)
-  const shear = (q * span ** 2) / (2 * SHEAR_MODULUS * SHEAR_AREA)
+  const bending = -(q * span ** 4) / (8 * SECTION.E * weakInertia)
+  const shear = -(q * span ** 2) / (2 * SHEAR_MODULUS * SHEAR_AREA)
   const analyticY = bending + shear
   const relativeError = Math.abs((computedY - analyticY) / analyticY)
 
   t.diagnostic(
-    `udlY 端部挠度：计算 Y ${computedY.toExponential(6)} m，Timoshenko ${analyticY.toExponential(6)} m` +
+    `udlW 端部挠度：计算 Y ${computedY.toExponential(6)} m，Timoshenko ${analyticY.toExponential(6)} m` +
       `（弯曲 ${bending.toExponential(6)} + 剪切 ${shear.toExponential(6)}），` +
       `相对误差 ${relativeError.toExponential(3)}；Z 向位移 ${computedZ.toExponential(3)} m`,
   )
@@ -613,13 +612,13 @@ test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠�
     relativeError < 1e-9,
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computedY} vs 解析 ${analyticY}`,
   )
-  assert.ok(Math.abs(computedZ) < 1e-12, `局部 +y 的荷载不应产生全局 Z 向位移，实际 ${computedZ}`)
+  assert.ok(Math.abs(computedZ) < 1e-12, `局部 +w 的荷载不应产生全局 Z 向位移，实际 ${computedZ}`)
 
   // 剪切贡献：4EI/(G·A_s·L²) ≈ 0.26%（弱轴惯性矩小，占比比强轴悬臂低）。
   assertShearFraction(
     Math.abs((computedY - bending) / bending),
     (4 * SECTION.E * weakInertia) / (SHEAR_MODULUS * SHEAR_AREA * span ** 2),
-    '悬臂满跨均布（局部 y / 弱轴）',
+    '悬臂满跨均布（局部 w / 弱轴）',
   )
 })
 
@@ -678,10 +677,10 @@ test('集成：v8 均匀矩形截面的派生 A/J 与形状公式一致，端部
   const displacements = result.cases['端部荷载']!.displacements!
   const computed = displacements[nodeDof(2, 2)]!
 
-  // Timoshenko：δ = P·L³/(3·E·Iu) + P·L/(G·A_s)，
-  // Iu = 0.3×0.6³/12 = 5.4e-3 m⁴；该截面没给 Asu/Asv，派生层按 κ·A 兜底，
-  // A = EQUIVALENT_PROPERTIES.A = 0.18 → A_s = 5/6 × 0.18 = 0.15 m²。
-  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iu)
+  // Timoshenko：δ = P·L³/(3·E·Iw) + P·L/(G·A_sv)，
+  // Iw = 0.3×0.6³/12 = 5.4e-3 m⁴；该截面没给 Asv/Asw，派生层按 κ·A 兜底，
+  // A = EQUIVALENT_PROPERTIES.A = 0.18 → A_sv = 5/6 × 0.18 = 0.15 m²。
+  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iw)
   const shearArea = (5 / 6) * EQUIVALENT_PROPERTIES.A
   const shear = -(1000 * 6) / (SHEAR_MODULUS * shearArea)
   const analytic = bending + shear
@@ -741,13 +740,13 @@ test(
   const result = await solver.solve(asLoadedCantilever(derived.model)).then(toLegacyResult)
   const computed = result.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
 
-  // 本期约定"控制点即形心轴"：竖向荷载绕局部 y（= 主 u 轴）弯曲，用派生的 Iu；
-  // 横向剪力沿局部 z（= 主 v 轴）→ as_z = Asv。材料没给 ν → wasm 缺省 0.3。
+  // 本期约定"控制点即形心轴"：竖向荷载绕局部 w（强轴）弯曲，用派生的 Iw；
+  // 横向剪力沿局部 v（高度轴）→ Asv。材料没给 ν → wasm 缺省 0.3。
   // 注意：**不**加形心偏移引起的附加弯矩——内核没有单元偏心，本期就是不加。
-  const Iu = numberProp(props, 'Iu')
+  const Iw = numberProp(props, 'Iw')
   const Asv = numberProp(props, 'Asv')
   const shearModulus = 3.0e10 / (2 * (1 + 0.3))
-  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * Iu)
+  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * Iw)
   const shear = -(1000 * 6) / (shearModulus * Asv)
   const analytic = bending + shear
   const relativeError = Math.abs((computed - analytic) / analytic)
@@ -800,7 +799,7 @@ function bendingSimplySupportedBeam(options: {
       E: STEEL.E,
       b,
       h,
-      bDir: [0, 1, 0],
+      bDir: [0, -1, 0],
       hDir: [0, 0, 1],
       density: STEEL.density,
       nu: STEEL.nu,
@@ -862,8 +861,8 @@ function pinnedColumn(options: {
       E: STEEL.E,
       b,
       h,
-      bDir: [1, 0, 0],
-      hDir: [0, 1, 0],
+      bDir: [0, 1, 0],
+      hDir: [1, 0, 0],
       density: STEEL.density,
       nu: STEEL.nu,
       material: '钢',
@@ -973,7 +972,7 @@ function bendingCantileverBeam(options: {
       E: STEEL.E,
       b,
       h,
-      bDir: [0, 1, 0],
+      bDir: [0, -1, 0],
       hDir: [0, 0, 1],
       density: STEEL.density,
       nu: STEEL.nu,
@@ -1281,8 +1280,8 @@ function cantileverColumnCases(options: {
         E: STEEL.E,
         b,
         h,
-        bDir: [1, 0, 0],
-        hDir: [0, 1, 0],
+        bDir: [0, 1, 0],
+        hDir: [1, 0, 0],
         density: STEEL.density,
         nu: STEEL.nu,
         material: '钢',
@@ -1513,15 +1512,15 @@ function sdofModel(
         props: {
           E: SDOF.E,
           A: area,
-          Iu: inertia,
           Iv: inertia,
+          Iw: inertia,
           J: 0.229 * SDOF.b * SDOF.h ** 3,
           density: SDOF.density,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
           // Euler–Bernoulli：剪切面积为无穷大 ⇒ φ = 0。
-          Asu: Number.POSITIVE_INFINITY,
           Asv: Number.POSITIVE_INFINITY,
+          Asw: Number.POSITIVE_INFINITY,
         },
       },
     ],
@@ -1997,8 +1996,8 @@ function beamAndPlateModel(): AnalysisModel {
     { id: 3, coords: [1, 1, 0] },
     { id: 4, coords: [0, 1, 0] },
   ]
-  // 每根梁的截面主轴方向必须与杆轴垂直；沿 X 的梁取局部 y=Y，沿 Y 的梁取局部 y=X。
-  const xBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] }
+  // 每根梁的截面主轴方向必须与杆轴垂直；沿 +X 的梁取 v=+Z, w=-Y；沿 +Y 的梁取 v=+Z, w=+X。
+  const xBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, -1, 0], hDir: [0, 0, 1] }
   const yBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [1, 0, 0], hDir: [0, 0, 1] }
   const elements: AnalysisModel['elements'] = [
     { id: 1, type: 'frame3d', nodes: [1, 2], props: xBeamProps },
@@ -2079,7 +2078,7 @@ test(
 )
 
 test(
-  '集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再被安全闸拒绝）',
+  '集成：zed 截面派生后带 Ivw 并成功求解（主轴转角不再被安全闸拒绝）',
   { skip: SKIP },
   async (t) => {
   const derived = new StructModelStore(
@@ -2111,13 +2110,13 @@ test(
   // 否则这条测试会因为"截面本来就对称"而永远绿。
   assert.ok(Math.abs(angle) > 1e-9, `zed 夹具必须带非零主轴转角，实际 ${angle}`)
 
-  const Iyz = props['Iyz']
-  const Iy = props['Iy']
+  const Ivw = props['Ivw']
+  const Iv = props['Iv']
   const sectionAngle = props['sectionAngle']
-  assert.ok(typeof Iy === 'number' && Iy > 0, `派生必须写出 Iy，实际 ${String(Iy)}`)
-  assert.ok(typeof Iyz === 'number' && Number.isFinite(Iyz), `派生必须写出 Iyz，实际 ${String(Iyz)}`)
+  assert.ok(typeof Iv === 'number' && Iv > 0, `派生必须写出 Iv，实际 ${String(Iv)}`)
+  assert.ok(typeof Ivw === 'number' && Number.isFinite(Ivw), `派生必须写出 Ivw，实际 ${String(Ivw)}`)
   assert.ok(typeof sectionAngle === 'number', '派生必须写出可追溯的 sectionAngle')
-  assert.ok(Math.abs(Iyz) > 0, 'zed 的 Iu≠Iv 且 principalAngle≠0 ⇒ Iyz 应非零')
+  assert.ok(Math.abs(Ivw) > 0, 'zed 的 Iv≠Iw 且 principalAngle≠0 ⇒ Ivw 应非零')
 
   const solver = new FemrsSolver({
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
@@ -2127,7 +2126,7 @@ test(
   const tip = result.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
   assert.ok(Number.isFinite(tip), '位移必须是有限数')
   t.diagnostic(
-    `zed：principalAngle=${angle}，sectionAngle=${sectionAngle}，Iyz=${Iyz}，端部挠度 ${tip}`,
+    `zed：principalAngle=${angle}，sectionAngle=${sectionAngle}，Ivw=${Ivw}，端部挠度 ${tip}`,
   )
 })
 
@@ -2160,9 +2159,9 @@ test(
   async (t) => {
     const derived = new StructModelStore(orientationCantilever({ beta: Math.PI / 6 })).derive()
     const props = derived.model.elements[0]!.props ?? {}
-    const Iy = numberProp(props, 'Iy')
-    const Iz = numberProp(props, 'Iz')
-    const Iyz = numberProp(props, 'Iyz')
+    const Iv = numberProp(props, 'Iv')
+    const Iw = numberProp(props, 'Iw')
+    const Ivw = numberProp(props, 'Ivw')
     const sectionAngle = numberProp(props, 'sectionAngle')
     assert.ok(Math.abs(sectionAngle - Math.PI / 6) < 1e-15, 'sectionAngle 应等于 beta')
 
@@ -2173,23 +2172,21 @@ test(
     const b = 0.4
     const h = 0.2
     const A = b * h
-    const Asy = (5 / 6) * A
-    const Asz = (5 / 6) * A
+    const Asv = (5 / 6) * A
     const G = E / (2 * (1 + nu))
 
-    // 解析 2×2：femrs 的 d = (v,w) 与 s = (s_y,s_z) 满足
-    //   d = (L³/3)·C′⁻¹·s + L·S⁻¹·s，  C′ = E·[[Iz,Iyz],[Iyz,Iy]]（ψ′=(ψ_z,ψ_y)）。
-    // 端部只受竖向力 −P（局部 z），所以 s = [0, −P]ᵀ。
-    const det = Iy * Iz - Iyz * Iyz
+    // 解析 2×2：SAP2000 +X 梁下 d = (v, w)（v=+Z, w=-Y），C′ = E·[[Iw, Ivw], [Ivw, Iv]]。
+    // 端部只受竖向力 −P（沿 −v = −Z），所以 s = [−P, 0]ᵀ。
+    const det = Iv * Iw - Ivw * Ivw
     const inverse = [
-      [Iy / (E * det), -Iyz / (E * det)],
-      [-Iyz / (E * det), Iz / (E * det)],
+      [Iv / (E * det), -Ivw / (E * det)],
+      [-Ivw / (E * det), Iw / (E * det)],
     ] as const
-    const s = [0, -P] as const
+    const s = [-P, 0] as const
     const vAnalytic =
-      ((L ** 3) / 3) * (inverse[0][0] * s[0] + inverse[0][1] * s[1]) + (L / (G * Asy)) * s[0]
+      ((L ** 3) / 3) * (inverse[0][0] * s[0] + inverse[0][1] * s[1]) + (L / (G * Asv)) * s[0]
     const wAnalytic =
-      ((L ** 3) / 3) * (inverse[1][0] * s[0] + inverse[1][1] * s[1]) + (L / (G * Asz)) * s[1]
+      ((L ** 3) / 3) * (inverse[1][0] * s[0] + inverse[1][1] * s[1])
 
     const solver = new FemrsSolver({
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
@@ -2197,32 +2194,32 @@ test(
     })
     const result = await solver.solve(asLoadedCantilever(derived.model)).then(toLegacyResult)
     const displacements = result.cases['端部荷载']!.displacements!
-    const v = displacements[nodeDof(2, 1)]! // 局部 y = 全局 Y（侧向）
-    const w = displacements[nodeDof(2, 2)]! // 局部 z = 全局 Z（加载方向）
+    const w = -displacements[nodeDof(2, 1)]! // 局部 w = -Y（侧向）
+    const v = displacements[nodeDof(2, 2)]! // 局部 v = +Z（加载方向）
 
-    // 侧向位移完全由 Iyz 耦合产生：无耦合时它必须是 0。
-    assert.ok(Math.abs(v) > 0, 'Iyz 耦合应产生非零侧向位移（这条测试要有区分度）')
-    assert.ok(v * Iyz > 0, '侧向位移方向必须与 Iyz 同号（v = P·Iyz·L³/(3·E·det)）')
+    // 侧向位移完全由 Ivw 耦合产生：无耦合时它必须是 0（w = P·Ivw·L³/(3·E·det)）。
+    assert.ok(Math.abs(w) > 0, 'Ivw 耦合应产生非零侧向位移（这条测试要有区分度）')
+    assert.ok(w * Ivw > 0, '局部 w 方向侧向位移必须与 Ivw 同号（w = P·Ivw·L³/(3·E·det)）')
 
     const vError = Math.abs((v - vAnalytic) / vAnalytic)
     const wError = Math.abs((w - wAnalytic) / wAnalytic)
     t.diagnostic(
-      `beta=30°：Iy=${Iy.toExponential(9)}、Iz=${Iz.toExponential(9)}、Iyz=${Iyz.toExponential(9)}；` +
+      `beta=30°：Iv=${Iv.toExponential(9)}、Iw=${Iw.toExponential(9)}、Ivw=${Ivw.toExponential(9)}；` +
         `v 计算 ${v.toExponential(12)} / 解析 ${vAnalytic.toExponential(12)}（误差 ${vError.toExponential(3)}）、` +
         `w 计算 ${w.toExponential(12)} / 解析 ${wAnalytic.toExponential(12)}（误差 ${wError.toExponential(3)}）`,
     )
-    assert.ok(vError < 1e-9, `侧向位移相对误差 ${vError.toExponential(3)} 超过 1e-9`)
-    assert.ok(wError < 1e-9, `竖向位移相对误差 ${wError.toExponential(3)} 超过 1e-9`)
+    assert.ok(vError < 1e-9, `竖向位移相对误差 ${vError.toExponential(3)} 超过 1e-9`)
+    assert.ok(wError < 1e-9, `侧向位移相对误差 ${wError.toExponential(3)} 超过 1e-9`)
 
-    // 反向校核：beta=0 时没有 Iyz，侧向位移必须精确为 0（耦合确实来自朝向）。
+    // 反向校核：beta=0 时没有 Ivw，侧向位移必须精确为 0（耦合确实来自朝向）。
     const plain = new StructModelStore(orientationCantilever()).derive()
     const plainSolver = new FemrsSolver({
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: plain.fingerprint,
     })
     const plainResult = await plainSolver.solve(asLoadedCantilever(plain.model)).then(toLegacyResult)
-    const plainV = plainResult.cases['端部荷载']!.displacements![nodeDof(2, 1)]!
-    assert.ok(Math.abs(plainV) < 1e-18, `beta=0 时侧向位移应为 0，实际 ${plainV}`)
+    const plainY = plainResult.cases['端部荷载']!.displacements![nodeDof(2, 1)]!
+    assert.ok(Math.abs(plainY) < 1e-18, `beta=0 时侧向位移应为 0，实际 ${plainY}`)
   },
 )
 
@@ -2249,20 +2246,20 @@ test(
     const endForces = caseResult.localEndForces
     assert.ok(endForces !== undefined, '应有局部端力')
 
-    // 局部 12 元组 [u,v,w,rx,ry,rz]×2：i 端 My = 下标 4、j 端 My = 下标 10。
+    // 局部 12 元组 [fu,fv,fw,mu,mv,mw]×2：i 端 Mw = 下标 5、j 端 Mw = 下标 11。
     const start = endForces.offsets[0]! // CSR 按单元顺序（0-based），不是按单元 id
-    const memberMyI = endForces.values[start + 4]!
-    const memberMyJ = endForces.values[start + 10]!
+    const memberMwI = endForces.values[start + 5]!
+    const memberMwJ = endForces.values[start + 11]!
     const reactions = caseResult.reactions!
     const nodeMy = reactions[nodeDof(1, 4)]!
 
-    // 端力报的是**构件端面**的力：刚臂不改变构件弹性长度 L。
+    // 端力报的是**构件端面**的力：刚臂不改变构件弹性长度 L（i 端 f_rw = +P·L）。
     assert.ok(
-      Math.abs(memberMyI - -P * L) < 1e-9,
-      `构件端面 i 弯矩应 = −P·L = ${-P * L}，实际 ${memberMyI}`,
+      Math.abs(memberMwI - P * L) < 1e-9,
+      `构件端面 i 弯矩应 = +P·L = ${P * L}，实际 ${memberMwI}`,
     )
-    assert.ok(Math.abs(memberMyJ) < 1e-9, `构件端面 j 弯矩应为 0，实际 ${memberMyJ}`)
-    // 节点弯矩 = 构件端面弯矩 + r×F：偏心 e 带来 −P·e 的附加弯矩。
+    assert.ok(Math.abs(memberMwJ) < 1e-9, `构件端面 j 弯矩应为 0，实际 ${memberMwJ}`)
+    // 节点弯矩 = 构件端面弯矩 + r×F：偏心 e 带来 −P·e 的附加弯矩（绕全局 +Y）。
     assert.ok(
       Math.abs(nodeMy - -P * (L + ecc)) < 1e-9,
       `节点 i 弯矩应 = −P·(L+e) = ${-P * (L + ecc)}，实际 ${nodeMy}`,
@@ -2272,7 +2269,7 @@ test(
       `附加节点弯矩应 = −P·e = ${-P * ecc}，实际 ${nodeMy - -P * L}`,
     )
     t.diagnostic(
-      `刚臂 e=${ecc}：构件端面 Mi=${memberMyI}（=−PL=${-P * L}）、` +
+      `刚臂 e=${ecc}：构件端面 Mi=${memberMwI}（=+PL=${P * L}）、` +
         `节点 Mi=${nodeMy}（=−P(L+e)=${-P * (L + ecc)}）`,
     )
   },
@@ -2403,7 +2400,7 @@ test(
         alpha: PLASTIC_ALPHA,
       }),
     ).derive()
-    assert.equal(derived.fingerprint, 'default/v31')
+    assert.equal(derived.fingerprint, 'default/v32')
     assert.equal(derived.model.cases?.[0]?.type, 'nonlinear-static')
     assert.equal(derived.model.elements[0]?.type, 'frame3d-plastic')
     assert.deepEqual(
@@ -2683,15 +2680,15 @@ function thermalFrameModel(options: {
   readonly alphaAxial?: number
   readonly alphaBending?: number
   readonly sectionDepth?: number
-  readonly section?: { readonly A: number; readonly Iu: number; readonly Iv: number; readonly J: number }
+  readonly section?: { readonly A: number; readonly Iv: number; readonly Iw: number; readonly J: number }
   readonly forces?: readonly { readonly node: number; readonly dof: number; readonly value: number }[]
 }): AnalysisModel {
   const b = 0.2
   const h = 0.4
   const section = options.section ?? {
     A: b * h,
-    Iu: (b * h ** 3) / 12,
     Iv: (h * b ** 3) / 12,
+    Iw: (b * h ** 3) / 12,
     J: 1e-4,
   }
   const dtUniform = options.dtUniform ?? 0
@@ -2712,10 +2709,10 @@ function thermalFrameModel(options: {
         props: {
           E: THERMAL_E,
           A: section.A,
-          Iu: section.Iu,
           Iv: section.Iv,
+          Iw: section.Iw,
           J: section.J,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
           nu: 0.3,
         },
@@ -2891,9 +2888,9 @@ test(
     const b = 0.2
     const h = 0.4
     const A = b * h
-    const Iu = (b * h ** 3) / 12
+    const Iw = (b * h ** 3) / 12
     const dg = 10
-    const expected = (-THERMAL_E * Iu * THERMAL_ALPHA * dg) / h
+    const expected = (-THERMAL_E * Iw * THERMAL_ALPHA * dg) / h
 
     const model = thermalFrameModel({ dtGradient: dg, sectionDepth: h })
     const result = await solver.solve(model).then(toLegacyResult)
@@ -2903,12 +2900,12 @@ test(
     const local = Array.from(endForces.values)
     assert.equal(local.length, 12)
 
-    // 内核 frame3d 局部端力：i 端 M_y = −local[4]、j 端 M_y = +local[10]（M_y = ∫σ·z dA）。
-    nearThermal(-(local[4] ?? Number.NaN), expected, 'i 端弯矩 M_y')
-    nearThermal(local[10] ?? Number.NaN, expected, 'j 端弯矩 M_y')
+    // SAP2000 温度梯度沿 +v（+Z）产生绕 w（rw）的端弯矩：i 端 local[5] = -m0，j 端 local[11] = +m0。
+    nearThermal(local[5] ?? Number.NaN, expected, 'i 端弯矩 M_w')
+    nearThermal(-(local[11] ?? Number.NaN), expected, 'j 端弯矩 M_w')
     // 轴力与剪力应为 0（纯梯度、无均匀项）。
     nearThermal(-(local[0] ?? Number.NaN), 0, '轴力 N', 1e-12)
-    nearThermal(local[2] ?? Number.NaN, 0, '剪力 V_z', 1e-12)
+    nearThermal(local[1] ?? Number.NaN, 0, '剪力 V_v', 1e-12)
     // 位移全 0（两端固定）；A 只用于确认截面一致性。
     assert.ok(A > 0)
   },
@@ -2921,10 +2918,10 @@ test(
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
     // 一组 H 型钢量级的值：h_真实 = 0.3 m，内核矩形等效高度 h_eq = 0.3721 m。
     const A = 0.0117
-    const Iu = 1.35e-4
+    const Iw = 1.35e-4
     const hTrue = 0.3
     const dg = 10
-    const hEq = Math.sqrt((12 * Iu) / A)
+    const hEq = Math.sqrt((12 * Iw) / A)
     assert.ok(Math.abs(hEq - hTrue) > 0.01, '本例必须让 h_eq ≠ h_真实，测试才有区分力')
     // 漏掉 setFrameSectionDepth 时内核按 h_eq 算，温度弯矩会差这个倍数（24%）：
     // 这是"测试真的能失败"的判据，不是复述实现。
@@ -2933,14 +2930,14 @@ test(
     const model = thermalFrameModel({
       dtGradient: dg,
       sectionDepth: hTrue,
-      section: { A, Iu, Iv: 4.5e-5, J: 1e-5 },
+      section: { A, Iv: 4.5e-5, Iw, J: 1e-5 },
     })
     const result = await solver.solve(model).then(toLegacyResult)
     const local = Array.from(result.cases['温度']!.localEndForces!.values)
     nearThermal(
-      -(local[4] ?? Number.NaN),
-      (-THERMAL_E * Iu * THERMAL_ALPHA * dg) / hTrue,
-      'i 端弯矩 M_y（真实 h 生效）',
+      local[5] ?? Number.NaN,
+      (-THERMAL_E * Iw * THERMAL_ALPHA * dg) / hTrue,
+      'i 端弯矩 M_w（真实 h 生效）',
     )
   },
 )
@@ -2952,12 +2949,12 @@ test(
     const module = await createNodeLoader({ modulePath: FEMRS_PATH! })()
     // 与上面的 H 型钢用例同一组截面：h_eq/h_真实 = 1.2403…，够大。
     const A = 0.0117
-    const Iu = 1.35e-4
     const Iv = 4.5e-5
+    const Iw = 1.35e-4
     const J = 1e-5
     const hTrue = 0.3
     const dg = 10
-    const hEq = Math.sqrt((12 * Iu) / A)
+    const hEq = Math.sqrt((12 * Iw) / A)
 
     const solveKernel = (options: { readonly gradient: number; readonly depth?: number }) => {
       const model = new module.FemModel(6)
@@ -2969,8 +2966,8 @@ test(
         2,
         THERMAL_E,
         A,
-        Iu,
         Iv,
+        Iw,
         J,
         false,
         false,
@@ -3032,7 +3029,7 @@ test(
             fixBoth: false,
             dtGradient: dg,
             sectionDepth: hTrue,
-            section: { A, Iu, Iv, J },
+            section: { A, Iv, Iw, J },
           }),
       ),
     )
@@ -3079,7 +3076,7 @@ test(
     const b = 0.2
     const h = 0.4
     const A = b * h
-    const Iu = (b * h ** 3) / 12
+    const Iw = (b * h ** 3) / 12
     const alphaAxial = 1e-5
     const alphaBending = 1.2e-5
     const dtUniform = 20
@@ -3152,13 +3149,13 @@ test(
     )
 
     // 手算：均匀项轴力 ΣEA_iα_iΔt、梯度项弯矩 ΣEI_iα_iΔT/h——代入双 α 后
-    // 就是 E·A·α_ax·Δt 与 E·Iu·α_bend·ΔT/h。
+    // 就是 E·A·α_ax·Δt 与 E·Iw·α_bend·ΔT/h。
     const local = Array.from(combinedCase.localEndForces?.values ?? [])
     const expectedAxial = -THERMAL_E * A * alphaAxial * dtUniform
-    const expectedMoment = (-THERMAL_E * Iu * alphaBending * dtGradient) / h
+    const expectedMoment = (-THERMAL_E * Iw * alphaBending * dtGradient) / h
     nearThermal(-(local[0] ?? Number.NaN), expectedAxial, '双 α 手算轴力 N')
-    nearThermal(-(local[4] ?? Number.NaN), expectedMoment, '双 α 手算 i 端弯矩 M_y')
-    nearThermal(local[10] ?? Number.NaN, expectedMoment, '双 α 手算 j 端弯矩 M_y')
+    nearThermal(local[5] ?? Number.NaN, expectedMoment, '双 α 手算 i 端弯矩 M_w')
+    nearThermal(-(local[11] ?? Number.NaN), expectedMoment, '双 α 手算 j 端弯矩 M_w')
   },
 )
 
@@ -3216,7 +3213,7 @@ test(
     const b = 0.2
     const h = 0.4
     const A = b * h
-    const Iu = (b * h ** 3) / 12
+    const Iw = (b * h ** 3) / 12
     const alphaBending = 1.2e-5
     const dtGradient = 10
     const result = await solver
@@ -3233,8 +3230,8 @@ test(
       .then(toLegacyResult)
     const local = Array.from(result.cases['温度']!.localEndForces?.values ?? [])
     nearThermal(-(local[0] ?? Number.NaN), 0, '均匀项被置 0 后的轴力', 1e-12)
-    const expectedMoment = (-THERMAL_E * Iu * alphaBending * dtGradient) / h
-    nearThermal(-(local[4] ?? Number.NaN), expectedMoment, 'α_ax=0 时梯度弯矩仍按 α_bend')
+    const expectedMoment = (-THERMAL_E * Iw * alphaBending * dtGradient) / h
+    nearThermal(local[5] ?? Number.NaN, expectedMoment, 'α_ax=0 时梯度弯矩仍按 α_bend')
     // 截面高度仍是物理输入：梯度非零就必须设置。
     assert.ok(A > 0)
   },
@@ -3265,8 +3262,8 @@ test(
     const local = Array.from(result.cases['温度']!.localEndForces?.values ?? [])
     const expectedAxial = -THERMAL_E * A * alphaAxial * dtUniform
     nearThermal(-(local[0] ?? Number.NaN), expectedAxial, 'α_bend=0 时均匀轴力仍按 α_ax')
-    nearThermal(-(local[4] ?? Number.NaN), 0, 'α_bend=0 时梯度弯矩为 0', 1e-12)
-    nearThermal(local[10] ?? Number.NaN, 0, 'α_bend=0 时梯度弯矩为 0（j 端）', 1e-12)
+    nearThermal(local[5] ?? Number.NaN, 0, 'α_bend=0 时梯度弯矩为 0', 1e-12)
+    nearThermal(-(local[11] ?? Number.NaN), 0, 'α_bend=0 时梯度弯矩为 0（j 端）', 1e-12)
   },
 )
 
@@ -3357,7 +3354,7 @@ function thermalCfstDocumentV8(options: {
     ],
   }
   return {
-    formatVersion: 8,
+    formatVersion: 9,
     guid: 'thermal-cfst-v8' as ProjectDocumentV8['guid'],
     name: 'CFST 柱温度（双 α）',
     units: 'SI',
@@ -3487,8 +3484,8 @@ test(
     const expectedMoment =
       (-Ec * Ieq * alphaBending * dtGradient) / CFST_THERMAL_D
     nearThermal(-(combinedForces[0] ?? Number.NaN), expectedAxial, 'CFST 轴力 N（手算）')
-    nearThermal(-(combinedForces[4] ?? Number.NaN), expectedMoment, 'CFST i 端弯矩 M_y（手算）')
-    nearThermal(combinedForces[10] ?? Number.NaN, expectedMoment, 'CFST j 端弯矩 M_y（手算）')
+    nearThermal(combinedForces[5] ?? Number.NaN, expectedMoment, 'CFST i 端弯矩 M_w（手算）')
+    nearThermal(-(combinedForces[11] ?? Number.NaN), expectedMoment, 'CFST j 端弯矩 M_w（手算）')
   },
 )
 
@@ -3677,7 +3674,7 @@ function thermalShellDocumentV8(): ProjectDocumentV8 {
     { id: 4, coords: [0, 1, 0] },
   ]
   return {
-    formatVersion: 8,
+    formatVersion: 9,
     guid: 'thermal-shell-v8' as ProjectDocumentV8['guid'],
     name: '单角固定壳温度',
     units: 'SI',
@@ -3805,10 +3802,10 @@ function strainFrameModel(options: {
         props: {
           E: STRAIN_E,
           A: b * h,
-          Iu: (b * h ** 3) / 12,
           Iv: (h * b ** 3) / 12,
+          Iw: (b * h ** 3) / 12,
           J: 1e-4,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
           nu: 0.3,
         },
@@ -4758,7 +4755,7 @@ function nonlinearBeamModel(options: {
     id: i + 1,
     type: 'frame3d-corotational',
     nodes: [i + 1, i + 2],
-    props: { E: NL_TEST_E, b: 0.2, h: 0.2, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+    props: { E: NL_TEST_E, b: 0.2, h: 0.2, bDir: [0, -1, 0], hDir: [0, 0, 1] },
   }))
   const restraints = [
     { node: 1, fixed: 0b111111 },
@@ -4768,7 +4765,7 @@ function nonlinearBeamModel(options: {
     ? {
         elementLoads: elements.map((element) => ({
           element: element.id,
-          components: [0, 0, q, 0, 0, 0],
+          components: [0, q, 0, 0, 0, 0],
         })),
       }
     : { forces: hermiteBeamNodalLoads(n, length, q) }
@@ -5029,8 +5026,8 @@ test(
         type: 'frame3d',
         props: {
           ...element.props,
-          Asu: Number.POSITIVE_INFINITY,
           Asv: Number.POSITIVE_INFINITY,
+          Asw: Number.POSITIVE_INFINITY,
         },
       })),
       // 线性对照：同一组单元荷载，工况类型显式改为 linear-static。
@@ -5041,7 +5038,7 @@ test(
           spec: { type: 'linear-static' },
           elementLoads: beamBase.elements.map((element) => ({
             element: element.id,
-            components: [0, 0, q, 0, 0, 0],
+            components: [0, q, 0, 0, 0, 0],
           })),
         },
       ],
@@ -5285,15 +5282,15 @@ function groundMotionSdofModel(groundMotion?: GroundMotionLoad): AnalysisModel {
         props: {
           E,
           A: area,
-          Iu: inertia,
           Iv: inertia,
+          Iw: inertia,
           J: 0.229 * b * h ** 3,
           density,
-          bDir: [0, 1, 0],
+          bDir: [0, -1, 0],
           hDir: [0, 0, 1],
           // Euler–Bernoulli：剪切面积为无穷大 ⇒ φ = 0，刚度就是 12EI/L³。
-          Asu: Number.POSITIVE_INFINITY,
           Asv: Number.POSITIVE_INFINITY,
+          Asw: Number.POSITIVE_INFINITY,
         },
       },
     ],
@@ -5389,7 +5386,7 @@ function releasedBeamDocument(): StructModel {
           [0, 0, 0],
           [3, 0, 0],
         ],
-        releases: { i: ['ry', 'rz'] },
+        releases: { i: ['rv', 'rw'] },
       },
       {
         id: 2,
@@ -5399,14 +5396,14 @@ function releasedBeamDocument(): StructModel {
           [3, 0, 0],
           [6, 0, 0],
         ],
-        releases: { j: ['ry', 'rz'] },
+        releases: { j: ['rv', 'rw'] },
       },
     ],
     supports: [
-      // 两端固接结点 + **构件端释放 ry/rz**：结点被约束、构件端弯矩为零，
+      // 两端固接结点 + **构件端释放 rv/rw**：结点被约束、构件端弯矩为零，
       // 等价于简支梁（支座转角是单元内部回代的 u_b，不在结点自由度上）。
       // 为什么不用 pinned/roller 预设：文档层的预设与掩码一一对应（固定/铰/滚动），
-      // 表达不了"平动+扭转约束、弯曲自由"的铰支座；而扭转 rx 若两端都自由，
+      // 表达不了"平动+扭转约束、弯曲自由"的铰支座；而扭转 ru 若两端都自由，
       // 梁会绕自身轴刚体转动 → 零能机构。固定结点 + 端部释放是文档层可表达的等价写法。
       { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
       { id: 2, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'fixed' },
@@ -5417,8 +5414,8 @@ function releasedBeamDocument(): StructModel {
         name: '恒载样式',
         kind: 'dead',
         loads: [
-          { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
-          { kind: 'line', member: 2, direction: 'local-z', q: -10_000 },
+          { kind: 'line', member: 1, direction: 'local-v', q: -10_000 },
+          { kind: 'line', member: 2, direction: 'local-v', q: -10_000 },
         ],
       },
     ],
@@ -5442,14 +5439,14 @@ test('集成：文档带 releases → project.json 往返 → 派生 → 求解�
   const reopened = StructModelStore.from(roundTripped)
   assert.deepEqual(
     reopened.documentV8().members.map((member) => member.releases),
-    [{ i: ['ry', 'rz'] }, { j: ['ry', 'rz'] }],
+    [{ i: ['rv', 'rw'] }, { j: ['rv', 'rw'] }],
     'project.json 往返后 releases 必须逐项保留',
   )
 
   const derived = reopened.derive()
   assert.equal(derived.model.elements.length, 2)
   const beamReleases = derived.model.elements.map((element) => element.releases)
-  assert.deepEqual(beamReleases, [{ i: ['ry', 'rz'] }, { j: ['ry', 'rz'] }])
+  assert.deepEqual(beamReleases, [{ i: ['rv', 'rw'] }, { j: ['rv', 'rw'] }])
 
   const solver = new FemrsSolver({
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
@@ -5469,8 +5466,8 @@ test('集成：文档带 releases → project.json 往返 → 派生 → 求解�
     assert.equal(forces.values[index], 0, `释放分量的端力 ${index} 必须为 0`)
   }
 
-  // 铰端真实转角（节点自由度被剔除、只在端位移表里）：简支梁端转角 qL³/(24EI)。
-  const leftEndRotation = endDisplacements.values[4]!
+  // 铰端真实转角（节点自由度被剔除、只在端位移表里）：+X 梁受竖向 local-v 荷载绕局部 w 转动（下标 5 = rw）。
+  const leftEndRotation = endDisplacements.values[5]!
   const analyticRotation = (q * span ** 3) / (24 * SECTION.E * INERTIA)
   assert.ok(
     Math.abs(Math.abs(leftEndRotation) - analyticRotation) / analyticRotation < 1e-6,

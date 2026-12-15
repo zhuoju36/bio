@@ -166,33 +166,34 @@ export function resolveStructMaterial(material: StructMaterial): ResolvedMateria
 /**
  * 单个 part 的**自身**几何特性（未按材料折算、未叠加 offset）。
  *
- * 轴约定与 `section-shapes.ts` 一致：`Iu = ∫z²dA`（强轴）、`Iv = ∫y²dA`；
- * `J` 为 Saint-Venant 近似；`Asu/Asv` 为 Timoshenko 剪切面积的几何近似。
+ * 轴约定与 `section-shapes.ts` 一致（SAP2000 v/w）：
+ * `Iv = ∫w²dA`（绕高 v 轴，弱轴）、`Iw = ∫v²dA`（绕宽 w 轴，强轴）；
+ * `J` 为 Saint-Venant 近似；`Asv`（沿 v 高）/ `Asw`（沿 w 宽）为 Timoshenko 剪切面积的几何近似。
  */
 export interface PartGeometry {
   readonly A: number
-  readonly Iu: number
   readonly Iv: number
+  readonly Iw: number
   readonly J: number
-  readonly Asu: number
   readonly Asv: number
+  readonly Asw: number
 }
 
 /** 一个截面的换算后特性（以 `E_ref` 为基准，单位 m² / m⁴；`massPerLength` 为 kg/m）。 */
 export interface SectionGeometryProps {
   readonly A: number
-  readonly Iu: number
   readonly Iv: number
+  readonly Iw: number
   readonly J: number
-  readonly Asu: number
   readonly Asv: number
-  readonly Wu: number | undefined
+  readonly Asw: number
   readonly Wv: number | undefined
-  readonly WplU: number | undefined
+  readonly Ww: number | undefined
   readonly WplV: number | undefined
-  /** 主轴转角（弧度）；形状公式给出（v8 各形状都是双轴 / 单轴对称，通常为 0）。 */
+  readonly WplW: number | undefined
+  /** 主轴转角（弧度）；形状公式给出（v9 各形状围绕 +u 旋转）。 */
   readonly principalAngle: number
-  /** 形心相对截面局部原点的偏移（y, z）；全零时省略。 */
+  /** 形心相对截面局部原点的偏移（w, v）；全零时省略。 */
   readonly centroidOffset: readonly [number, number] | undefined
   /** 质量线密度（kg/m）= Σρ_i·A_i。 */
   readonly massPerLength: number
@@ -206,11 +207,11 @@ export interface SectionGeometryProps {
           readonly role: string
           readonly n: number
           readonly A: number
-          readonly Iu: number
           readonly Iv: number
-          /** 分区**自身形心**在截面局部坐标里的位置（米）；温度梯度按平行轴项加权要用。 */
-          readonly y: number
-          readonly z: number
+          readonly Iw: number
+          /** 分区**自身形心**在截面局部坐标里的位置（w, v，米）；温度梯度按平行轴项加权要用。 */
+          readonly w: number
+          readonly v: number
         }[]
       }
     | undefined
@@ -290,12 +291,11 @@ export function partShapeParams(part: SectionPart):
 }
 
 /**
- * `rebar-layer` 的几何特性：`A = Σπd²/4`，`Iu/Iv` 为各根钢筋绕**自身形心**
+ * `rebar-layer` 的几何特性：`A = Σπd²/4`，`Iv/Iw` 为各根钢筋绕**自身形心**
  * 的惯性矩 + 平行轴项。
  *
- * `positions` 是每根钢筋的截面局部坐标（米）；`Iy/Iz 按点位置累加`正是这组
- * 平行轴项。`J` 用"每根钢筋极惯性矩 + 面积×到形心距离²"的近似（分离钢筋之间
- * 没有连续闭合壁，Saint-Venant 没有定义；这是工程上可追溯的近似）。
+ * `positions` 是每根钢筋的截面局部坐标 [w, v]（米，width 沿 w、height 沿 v）；
+ * `Iv = Σ(ownI + A·Δw²)`、`Iw = Σ(ownI + A·Δv²)`。`J` 用极惯性矩近似。
  */
 export function rebarLayerGeometry(
   part: Extract<SectionPart, { readonly shape: 'rebar-layer' }>,
@@ -303,34 +303,34 @@ export function rebarLayerGeometry(
   const barArea = (Math.PI * part.barDiameter ** 2) / 4
   const A = barArea * part.barCount
   if (A <= 0) return { geometry: zeroPartGeometry(), centroid: [0, 0] }
-  let sy = 0
-  let sz = 0
+  let sw = 0
+  let sv = 0
   for (const position of part.positions) {
-    sy += position[0]
-    sz += position[1]
+    sw += position[0]
+    sv += position[1]
   }
-  const yBar = sy / part.barCount
-  const zBar = sz / part.barCount
+  const wBar = sw / part.barCount
+  const vBar = sv / part.barCount
   const ownI = (Math.PI * part.barDiameter ** 4) / 64
   const ownJ = (Math.PI * part.barDiameter ** 4) / 32
-  let Iu = 0
   let Iv = 0
+  let Iw = 0
   let J = 0
   for (const position of part.positions) {
-    const dy = position[0] - yBar
-    const dz = position[1] - zBar
-    Iu += ownI + barArea * dz ** 2
-    Iv += ownI + barArea * dy ** 2
-    J += ownJ + barArea * (dy ** 2 + dz ** 2)
+    const dw = position[0] - wBar
+    const dv = position[1] - vBar
+    Iv += ownI + barArea * dw ** 2
+    Iw += ownI + barArea * dv ** 2
+    J += ownJ + barArea * (dw ** 2 + dv ** 2)
   }
   return {
-    geometry: { A, Iu, Iv, J, Asu: A, Asv: A },
-    centroid: [yBar, zBar],
+    geometry: { A, Iv, Iw, J, Asv: A, Asw: A },
+    centroid: [wBar, vBar],
   }
 }
 
 function zeroPartGeometry(): PartGeometry {
-  return { A: 0, Iu: 0, Iv: 0, J: 0, Asu: 0, Asv: 0 }
+  return { A: 0, Iv: 0, Iw: 0, J: 0, Asv: 0, Asw: 0 }
 }
 
 /** 单个 part 的自身几何（形状公式；rebar 走累加）。缺形状公式时显式失败。 */
@@ -363,11 +363,11 @@ export function partGeometry(part: SectionPart): {
   return {
     geometry: {
       A: computed.A,
-      Iu: computed.Iu,
       Iv: computed.Iv,
+      Iw: computed.Iw,
       J: computed.J,
-      Asu: computed.Asu ?? (5 / 6) * computed.A,
       Asv: computed.Asv ?? (5 / 6) * computed.A,
+      Asw: computed.Asw ?? (5 / 6) * computed.A,
     },
     centroid,
   }
@@ -486,31 +486,31 @@ export function frameSectionGeometry(
   }
 
   let sumNA = 0
-  let sumNAy = 0
-  let sumNAz = 0
-  let sumNIu = 0
+  let sumNAw = 0
+  let sumNAv = 0
   let sumNIv = 0
+  let sumNIw = 0
   let sumNJ = 0
-  let sumNAsu = 0
   let sumNAsv = 0
+  let sumNAsw = 0
   let mass = 0
   const traces: {
     materialId: string
     role: string
     n: number
     A: number
-    Iu: number
     Iv: number
-    y: number
-    z: number
+    Iw: number
+    w: number
+    v: number
   }[] = []
-  /** 均匀单 part 的额外特性（Wu/Wv/WplU/WplV/主轴转角）；组合截面没有唯一定义。 */
+  /** 均匀单 part 的额外特性（Wv/Ww/WplV/WplW/主轴转角）；组合截面没有唯一定义。 */
   let uniformExtras:
     | {
-        readonly Wu: number | undefined
         readonly Wv: number | undefined
-        readonly WplU: number | undefined
+        readonly Ww: number | undefined
         readonly WplV: number | undefined
+        readonly WplW: number | undefined
         readonly principalAngle: number
       }
     | undefined
@@ -524,47 +524,47 @@ export function frameSectionGeometry(
       if (mapped !== undefined && spec !== undefined) {
         const computed = spec.compute(mapped.params)
         uniformExtras = {
-          Wu: computed.Wu,
           Wv: computed.Wv,
-          WplU: computed.WplU,
+          Ww: computed.Ww,
           WplV: computed.WplV,
+          WplW: computed.WplW,
           principalAngle: computed.principalAngle ?? 0,
         }
       }
     }
-    const [y, z] = partCentroid(part)
+    const [w, v] = partCentroid(part)
     sumNA += n * geometry.A
-    sumNAy += n * geometry.A * y
-    sumNAz += n * geometry.A * z
+    sumNAw += n * geometry.A * w
+    sumNAv += n * geometry.A * v
     // 先累加自身惯性矩与面积×坐标²，形心项在下面减去（ΣnA·d² 展开）。
-    sumNIu += n * geometry.Iu + n * geometry.A * z ** 2
-    sumNIv += n * geometry.Iv + n * geometry.A * y ** 2
+    sumNIv += n * geometry.Iv + n * geometry.A * w ** 2
+    sumNIw += n * geometry.Iw + n * geometry.A * v ** 2
     sumNJ += n * geometry.J
-    sumNAsu += n * geometry.Asu
     sumNAsv += n * geometry.Asv
+    sumNAsw += n * geometry.Asw
     mass += material.density * geometry.A
     traces.push({
       materialId: material.id,
       role: part.role,
       n,
       A: geometry.A,
-      Iu: geometry.Iu,
       Iv: geometry.Iv,
-      y,
-      z,
+      Iw: geometry.Iw,
+      w,
+      v,
     })
   }
   if (!(sumNA > 0)) {
     throw new Error(
       `截面「${section.name}」（id ${section.id}）的 parts 换算后面积为 0；` +
-        '几何尺寸必须为正，无法派生 A / Iu / Iv / J。',
+        '几何尺寸必须为正，无法派生 A / Iv / Iw / J。',
     )
   }
-  const yBar = sumNAy / sumNA
-  const zBar = sumNAz / sumNA
+  const wBar = sumNAw / sumNA
+  const vBar = sumNAv / sumNA
   // 平行轴定理：I = Σn(I_i + A_i·d_i²) = Σn(I_i + A_i·c_i²) − ΣnA·c_bar²。
-  const Iu = sumNIu - sumNA * zBar ** 2
-  const Iv = sumNIv - sumNA * yBar ** 2
+  const Iv = sumNIv - sumNA * wBar ** 2
+  const Iw = sumNIw - sumNA * vBar ** 2
 
   const isComposite = section.kind === 'composite' || parts.length > 1
   const openParts = parts.filter((part) => isOpenPart(part)).length
@@ -578,23 +578,23 @@ export function frameSectionGeometry(
   const jApproximation = openParts > 0 ? 'includes-open' : 'transformed'
   const centroidTolerance = 1e-12
   const centroidOffset: readonly [number, number] | undefined =
-    Math.abs(yBar) <= centroidTolerance && Math.abs(zBar) <= centroidTolerance
+    Math.abs(wBar) <= centroidTolerance && Math.abs(vBar) <= centroidTolerance
       ? undefined
-      : [yBar, zBar]
+      : [wBar, vBar]
 
   return {
     A: sumNA,
-    Iu,
     Iv,
+    Iw,
     J: sumNJ,
-    Asu: sumNAsu,
     Asv: sumNAsv,
+    Asw: sumNAsw,
     // 弹性 / 塑性截面模量只对单材料（均匀）截面有唯一几何定义；组合截面的
     // 塑性中性轴取决于各材料强度比，不给（见 section-shapes.ts 的 composite）。
-    Wu: isComposite ? undefined : uniformExtras?.Wu,
     Wv: isComposite ? undefined : uniformExtras?.Wv,
-    WplU: isComposite ? undefined : uniformExtras?.WplU,
+    Ww: isComposite ? undefined : uniformExtras?.Ww,
     WplV: isComposite ? undefined : uniformExtras?.WplV,
+    WplW: isComposite ? undefined : uniformExtras?.WplW,
     principalAngle: isComposite ? 0 : (uniformExtras?.principalAngle ?? 0),
     centroidOffset,
     massPerLength: mass,

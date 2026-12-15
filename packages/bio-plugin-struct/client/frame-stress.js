@@ -4,7 +4,7 @@
  * 不 import three / DOM，Node 测试可以直接跑——这里恰好是必须被测试钉住的
  * 决策点：
  *
- *  - 分量只有四个（轴向 / y 向剪 / z 向剪 / 冯米斯），拼错的名字不能悄悄
+ *  - 分量只有四个（轴向 / v 向剪 / w 向剪 / 冯米斯），拼错的名字不能悄悄
  *    变成"某个默认分量"；
  *  - 范围按**服务端 payload** 的 i/j/peak 取：轴向保留符号（min…max），
  *    剪/vm 固定 0…max（它们是绝对值/非负数，用单边色阶）；
@@ -21,16 +21,16 @@ import { stressValue } from './units.js'
 /** 四个应力分量的**唯一**白名单（功能区按钮、视口、store 校验共用）。 */
 export const FRAME_STRESS_COMPONENTS = Object.freeze([
   'axial',
-  'shearY',
-  'shearZ',
+  'shearV',
+  'shearW',
   'vonMises',
 ])
 
 /** 分量 → 词条 key（功能区按钮与图例标题同源）。 */
 export const FRAME_STRESS_COMPONENT_KEYS = Object.freeze({
   axial: 'struct.frameStress.component.axial',
-  shearY: 'struct.frameStress.component.shearY',
-  shearZ: 'struct.frameStress.component.shearZ',
+  shearV: 'struct.frameStress.component.shearV',
+  shearW: 'struct.frameStress.component.shearW',
   vonMises: 'struct.frameStress.component.vonMises',
 })
 
@@ -78,7 +78,7 @@ export function frameStressEndValue(member, end, component) {
  *
  *  - `axial`（有符号）：`[min, max]` **保留符号**，走发散色阶（负蓝 / 0 中性 /
  *    正红）——换个工况时"拉/压"不会被读反；
- *  - `shearY` / `shearZ` / `vonMises`（非负绝对值）：固定 `[0, max]`，走顺序
+ *  - `shearV` / `shearW` / `vonMises`（非负绝对值）：固定 `[0, max]`，走顺序
  *    色阶（蓝→绿→黄→红）。
  *
  * 没有任何有限值（没有构件 / 全是坏值）时返回 `null`：调用方显示可读提示，

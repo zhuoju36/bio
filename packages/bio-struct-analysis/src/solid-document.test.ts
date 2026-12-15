@@ -11,7 +11,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from './document.ts'
 import type { DocumentMember, DocumentRegistries, ProjectDocument } from './index.ts'
 import { StructSpecializationRegistry, validateForAnalysis, validateProjectDocument } from './index.ts'
 
@@ -54,7 +54,7 @@ function solidMember(patch: Readonly<Record<string, unknown>> = {}): DocumentMem
 
 function docWith(members: readonly unknown[]): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: 'solid 文档',
     units: 'SI',

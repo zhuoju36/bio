@@ -45,6 +45,7 @@ import {
   caseAnalysisType,
   describeSurfacePlanarity,
   inspectSurface,
+  areaAxes,
   frameAxes,
   groupMembershipOf,
   hashStagedAnalysis,
@@ -1263,17 +1264,17 @@ function sectionProps(
   const resolved = geometry ?? frameSectionGeometry(section, materials)
   const props: Record<string, unknown> = {
     A: resolved.A,
-    Iu: resolved.Iu,
     Iv: resolved.Iv,
+    Iw: resolved.Iw,
     J: resolved.J,
     // 剪切面积：形状公式给出就写（矩形 κ·A、H 取翼缘 / 腹板、圆管 A/2…），
     // 写进 IR 让"结果用了哪种剪切假定"可查。
-    Asu: resolved.Asu,
     Asv: resolved.Asv,
+    Asw: resolved.Asw,
   }
   // 弹性 / 塑性截面模量：形状公式给出才写键（组合截面不给 Wpl，理由见
   // section-shapes.ts）。它们不影响刚度，但决定验算能取到什么。
-  for (const key of ['Wu', 'Wv', 'WplU', 'WplV'] as const) {
+  for (const key of ['Wv', 'Ww', 'WplV', 'WplW'] as const) {
     const value = resolved[key]
     if (value !== undefined) props[key] = value
   }
@@ -1292,10 +1293,10 @@ function sectionProps(
         role: part.role,
         n: part.n,
         A: part.A,
-        Iu: part.Iu,
         Iv: part.Iv,
-        y: part.y,
-        z: part.z,
+        Iw: part.Iw,
+        w: part.w,
+        v: part.v,
       })),
     }
   }
@@ -1366,20 +1367,22 @@ function applySectionOrientation(
   principalAngle: number,
 ): void {
   if (beta === 0 && principalAngle === 0) return
-  const Iu = props['Iu']
-  const Iv = props['Iv']
-  if (typeof Iu !== 'number' || typeof Iv !== 'number') {
+  const iv0 = props['Iv']
+  const iw0 = props['Iw']
+  if (typeof iv0 !== 'number' || typeof iw0 !== 'number') {
     throw new Error(
-      '派生内部不一致：截面特性 Iu/Iv 缺失或不是数值，无法按截面朝向换算 Iy/Iz/Iyz；' +
+      '派生内部不一致：截面特性 Iv/Iw 缺失或不是数值，无法按截面朝向换算 Iv/Iw/Ivw；' +
         '请报告这个缺陷。',
     )
   }
   const sectionAngle = beta + principalAngle
   const cos = Math.cos(sectionAngle)
   const sin = Math.sin(sectionAngle)
-  props['Iy'] = Iu * cos * cos + Iv * sin * sin
-  props['Iz'] = Iu * sin * sin + Iv * cos * cos
-  props['Iyz'] = (Iu - Iv) * sin * cos
+  props['IvStar'] = iv0
+  props['IwStar'] = iw0
+  props['Iv'] = iv0 * cos * cos + iw0 * sin * sin
+  props['Iw'] = iw0 * cos * cos + iv0 * sin * sin
+  props['Ivw'] = (iw0 - iv0) * sin * cos
   // 可追溯的总转角：beta 与 principalAngle 各自在文档/截面定义里，
   // 这里给出派生实际用的合成值，计算书与审计不必自己再算一遍。
   props['sectionAngle'] = sectionAngle
@@ -1821,16 +1824,16 @@ function interpolateSectionProperties(
   }
   return {
     A: lerp(a.geometry.A, b.geometry.A),
-    Iu: lerp(a.geometry.Iu, b.geometry.Iu),
     Iv: lerp(a.geometry.Iv, b.geometry.Iv),
+    Iw: lerp(a.geometry.Iw, b.geometry.Iw),
     J: lerp(a.geometry.J, b.geometry.J),
-    Asu: lerp(a.geometry.Asu, b.geometry.Asu),
     Asv: lerp(a.geometry.Asv, b.geometry.Asv),
+    Asw: lerp(a.geometry.Asw, b.geometry.Asw),
     // 插值截面没有"唯一"的壁厚 / 纤维距离，截面模量不写（不猜）。
-    Wu: undefined,
     Wv: undefined,
-    WplU: undefined,
+    Ww: undefined,
     WplV: undefined,
+    WplW: undefined,
     principalAngle: a.geometry.principalAngle,
     centroidOffset: a.geometry.centroidOffset,
     massPerLength: lerp(a.geometry.massPerLength, b.geometry.massPerLength),
@@ -2267,7 +2270,7 @@ export const DEFAULT_RULES: DerivationRules = {
       // 参考材料是截面 parts 的材料（`material`）：组合截面按它折算，均匀截面也用它——
       // 两条路径共用同一个 E 来源，不会出现"截面说钢、构件是混凝土"。
       ...sectionProps(section, materials, beta, sectionGeometry),
-      bDir: frame.u,
+      bDir: frame.w,
       hDir: frame.v,
       // 塑性铰只在 nonlinear-static 下生效：其它分析类型下 elementTypeFor 返回
       // 普通单元，`plastic` 写进 props 会变成一个没人解释的键（还会白改哈希）。
@@ -2421,7 +2424,12 @@ export const DEFAULT_RULES: DerivationRules = {
   //                pushover 显式拒绝。
   //             均匀单材料截面的 IR 逐位不变（不写 massPerLength / 不覆写
   //             density、α 仍走材料缺省链）；只有组合截面文档的 IR 与哈希改变。
-  fingerprint: 'default/v31',
+  //  v31 → v32：**ADR-0021 SAP2000 `(u, v, w)` 局部轴全面对齐**。
+  //             文档升级为 v9 / `conventions='bio/v2'`；截面props统一为
+  //             `Iv/Iw/Ivw/IvStar/IwStar/Wv/Ww/WplV/WplW/Asv/Asw`；
+  //             `frameAxes` / `areaAxes` 对齐 SAP2000 右手 `(u, v, w)`；
+  //             线/面荷载与释放自由度对齐 `local-u/v/w`、`qu/qv/qw`、`du..rw`。
+  fingerprint: 'default/v32',
 }
 
 /** 派生结果。 */
@@ -2713,12 +2721,12 @@ export function soleElementOf(result: DerivationResult, memberId: number): numbe
   return elements[0]!
 }
 
-/** 截面主轴方向（模型坐标系下的单位向量）。 */
+/** 截面参考轴方向（模型坐标系下的单位向量，SAP2000 v=高、w=宽）。 */
 export interface SectionFrame {
-  /** 宽 b 方向 */
-  readonly u: readonly [number, number, number]
-  /** 高 h 方向 */
+  /** 高 h 方向（SAP 第 2 轴 v） */
   readonly v: readonly [number, number, number]
+  /** 宽 b 方向（SAP 第 3 轴 w） */
+  readonly w: readonly [number, number, number]
 }
 
 /**
@@ -2970,126 +2978,39 @@ function assertNoPlasticHinge(member: StructMember): void {
   )
 }
 
-/** 把向量 `w` 绕单位轴 `axis` 按右手定则转 `angle` 弧度（Rodrigues）。 */
-function rotateVector(
-  w: readonly [number, number, number],
-  axis: readonly [number, number, number],
-  angle: number,
-): [number, number, number] {
-  const cos = Math.cos(angle)
-  const sin = Math.sin(angle)
-  // axis × w
-  const cross: [number, number, number] = [
-    axis[1] * w[2] - axis[2] * w[1],
-    axis[2] * w[0] - axis[0] * w[2],
-    axis[0] * w[1] - axis[1] * w[0],
-  ]
-  const axisDot = axis[0] * w[0] + axis[1] * w[1] + axis[2] * w[2]
-  const scale = axisDot * (1 - cos)
-  return [
-    w[0] * cos + cross[0] * sin + axis[0] * scale,
-    w[1] * cos + cross[1] * sin + axis[1] * scale,
-    w[2] * cos + cross[2] * sin + axis[2] * scale,
-  ]
-}
-
 /**
- * 默认截面方向。
+ * 默认截面方向（SAP2000 右手 `(u, v, w)`：`v` = 高 hDir，`w` = 宽 bDir）。
  *
- * - **非竖直杆件（水平杆 / 斜杆）**：宽沿 `u = normalize(Z × 杆轴)`（杆轴在水平面内的
- *   横向垂线），高沿 `v = 杆轴 × u`。水平杆时 `v` 恰好是全局 Z（竖直）；
- *   **斜杆时 `v` 不再竖直**（见 {@link geometricSectionFrame}）；
- * - **竖向杆件**：宽沿全局 x，高沿全局 y；**向下**的杆件高沿 `−y`
- *   （`e3 = e1 × e2`，与内核一致，见 {@link geometricSectionFrame}）。
- *
- * 这只是**默认约定**——真实工程里截面的摆放由设计者定，
- * 需要时用自定义 `DerivationRules.propsFor` 覆盖。
- *
- * 构件的 {@link StructMember.beta}（绕自身轴转角）在这里叠加到 `u/v` 上：
- * 把两个基向量绕杆轴 `ex` 按**右手定则**（正方向 i→j）转 `beta`。
- * `bDir/hDir` 因此是"设计者摆放后的截面基方向"；截面特性
- * `Iy/Iz/Iyz` 由 {@link applySectionOrientation} 按同一转角换算，
- * 二者用同一个 `beta`，不会出现"方向转了、刚度没转"的分裂。
+ * - **非竖直杆件**：`v` 指向高方向（水平杆为 `+Z`），`w = u × v` 指向宽方向；
+ * - **竖直杆件（`u ∥ ±Z`）**：`v = +X`，`w = u × v`。
+ * - **叠加 `beta`**：绕杆轴 `+u` 按右手定则转 `beta` 弧度。
  */
 export function defaultSectionFrame(member: StructMember): SectionFrame {
-  const frame = geometricSectionFrame(member)
-  const beta = memberBeta(member)
-  if (beta === 0) return frame
-  const ex = memberAxis(member)
-  return {
-    u: rotateVector(frame.u, ex, beta),
-    v: rotateVector(frame.v, ex, beta),
-  }
+  return geometricSectionFrame(member, memberBeta(member))
 }
 
-/**
- * 把 `-0` 归成 `+0`：数值等价、`inputHash` 也把两者规范化成同一文本
- * （`canonicalizeIr` 的 `-0 → 0`），但逐位比较与 IR 快照会把它们当成两个值。
- * 共享的 `frameAxes` 与内核同式、**不做**这个归一（内核不输出 IR），
- * 所以派生层在写 `hDir` 前补这一步，保证水平梁的 `hDir` 仍是逐位的 `+0`。
- */
+/** 把 `-0` 归成 `+0`，避免逐位比较/快照产生符号零伪差异。 */
 function canonicalZero(value: number): number {
   return value === 0 ? 0 : value
 }
 
-/**
- * **不含 beta** 的默认截面方向（几何轴）。
- *
- * 两处需要它：
- *  - `defaultSectionFrame` 的基准方向；
- *  - 线荷载 / 虚面导荷的投影。杆件局部均布荷载是沿 **femrs 局部轴**
- *    （由结点连线决定）施加的，截面绕自身轴转 `beta` 不该改变荷载方向——
- *    用旋转后的 `u/v` 投影会把一份全局竖向荷载悄悄分解到错误的轴上。
- *
- * ## 构造规则：**唯一实现**在共享模块
- *
- * 本函数不再自己算轴，只做两件适配：
- *
- * ```text
- *   {e1, e2, e3} = geometry.frameAxes(p1, p2)   // 与内核 frame3d.rs 的 transform 逐位同式
- *   u = e2
- *   v = canonicalZero(e3)
- * ```
- *
- * 共享实现在 `bio-struct-analysis/src/geometry.ts`（ADR-0021 §5.4）。这是原先
- * 四份局部轴复制中的**最后一份**；判据是**绝对长度** `hypot(dx, dy) > 1e-12`
- * （米），不是方向余弦，也不是与 Z 的夹角——改判据必须同时改内核与
- * `geometry.ts`，派生层不要再抄一份。
- *
- * ## 为什么 v 必须是 `e1 × e2`，不能写全局 Z
- *
- * **斜杆时 `v` 不再是全局 Z。** 水平杆 `ex_z = 0` 时 `ex × e2` 精确等于 `(0,0,1)`；
- * 斜杆时交叉项不为零，3-4-5 斜杆（`ex = (0.6,0,0.8)`）的 `v = (−0.8, 0, 0.6)`。
- * 把 `v` 硬写成 `(0,0,1)` 会留下 `v·ex = ex_z ≠ 0`，`{u,v}` 不再张成截面平面；
- * 适配层按 `Iz = Iu·(ez·u)² + Iv·(ez·v)²` 投影主惯性矩时，权重和只剩 `ex_z²`
- * （3-4-5 斜杆 `Iz = 0.36·Iv`，剪切面积同理），刚度静默偏软且**不会报错**
- * （ADR-0021 §5.3）。
- *
- * 竖直杆：内核的 `e2` 退化为 `(1,0,0)`，`e3 = e1 × e2` 随杆轴方向取
- * `(0, 1, 0)`（向上，`e1 = +Z`）或 `(0, −1, 0)`（向下，`e1 = −Z`）。
- * 两者都是右手基；旧实现把竖直分支硬写成 `v = (0,1,0)`，对**向下**的杆件
- * 是左手基（`e1·(u×v) = −1`），与内核的局部 z 反号。
- */
-function geometricSectionFrame(member: StructMember): SectionFrame {
+/** 截面默认方向（委托共享 `frameAxes(p1, p2, beta)`，与内核同式）。 */
+function geometricSectionFrame(member: StructMember, beta = 0): SectionFrame {
   const memberPoints = memberPointsOrThrow(member)
   const p1 = memberPoints[0]!
   const p2 = memberPoints[1]!
   let axes: FrameAxes
   try {
-    axes = frameAxes(p1, p2)
+    axes = frameAxes(p1, p2, beta)
   } catch (error) {
-    // 共享模块对零长度 / 非有限坐标显式抛错（与内核 `DegenerateElement` 同义）。
-    // 这里补上构件标识，让人能从错误里直接定位到哪根杆；不要静默退回任意轴。
     throw new Error(
       `构件 ${member.id} 的两个控制点重合或坐标非有限，无法确定截面方向：` +
         (error instanceof Error ? error.message : String(error)),
     )
   }
   return {
-    u: axes.e2,
-    // canonicalZero：水平梁的 hDir[1] 是 −0（`e1 × e2` 的符号零），历史 IR 里是 +0；
-    // 不归一就会让逐位比较/快照出现伪差异（数值与 inputHash 的规范化序列化都相同）。
-    v: [canonicalZero(axes.e3[0]), canonicalZero(axes.e3[1]), canonicalZero(axes.e3[2])],
+    v: [canonicalZero(axes.v[0]), canonicalZero(axes.v[1]), canonicalZero(axes.v[2])],
+    w: [canonicalZero(axes.w[0]), canonicalZero(axes.w[1]), canonicalZero(axes.w[2])],
   }
 }
 
@@ -3393,11 +3314,11 @@ function assertCorotationalCompatible(
         '请改用 linear 分析，或把截面换成主轴与轮廓轴重合的截面（principalAngle=0）。',
     )
   }
-  const iyz = props['Iyz']
-  if (typeof iyz === 'number' && iyz !== 0) {
+  const ivw = props['Ivw']
+  if (typeof ivw === 'number' && ivw !== 0) {
     throw new Error(
-      `corotational-iyz-unsupported: 构件 ${member.id}（${member.kind}）派生出的惯性积 Iyz=${iyz} ≠ 0；` +
-        '共旋单元不支持 Iyz 耦合（内核报 NOT_IMPLEMENTED）。请改用 linear 分析。',
+      `corotational-iyz-unsupported: 构件 ${member.id}（${member.kind}）派生出的惯性积 Ivw=${ivw} ≠ 0；` +
+        '共旋单元不支持 Ivw 耦合（内核报 NOT_IMPLEMENTED）。请改用 linear 分析。',
     )
   }
   if (props['offI'] !== undefined || props['offJ'] !== undefined) {
@@ -3431,15 +3352,15 @@ function assertPlasticHingeCompatible(
     throw new Error(
       `plastic-hinge-section-angle-unsupported: 构件 ${member.id}（${member.kind}）的截面总转角 ` +
         `sectionAngle=${sectionAngle} rad（来自 beta + principalAngle）≠ 0：` +
-        '集中塑性铰只做主轴弯曲，非零 Iyz（内核 `frame3d_plastic` 报 NOT_IMPLEMENTED）' +
+        '集中塑性铰只做主轴弯曲，非零 Ivw（内核 `frame3d_plastic` 报 NOT_IMPLEMENTED）' +
         '无法表达。请把 beta 取 0、换成主轴与轮廓轴重合的截面，或改用 linear 分析。',
     )
   }
-  const iyz = props['Iyz']
-  if (typeof iyz === 'number' && iyz !== 0) {
+  const ivw = props['Ivw']
+  if (typeof ivw === 'number' && ivw !== 0) {
     throw new Error(
       `plastic-hinge-iyz-unsupported: 构件 ${member.id}（${member.kind}）派生出的惯性积 ` +
-        `Iyz=${iyz} ≠ 0：内核集中塑性铰只支持主轴弯曲（报 NOT_IMPLEMENTED）。` +
+        `Ivw=${ivw} ≠ 0：内核集中塑性铰只支持主轴弯曲（报 NOT_IMPLEMENTED）。` +
         '请改用 linear 分析，或换用主轴与几何轴重合的截面。',
     )
   }
@@ -4375,9 +4296,9 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
  * 全局方向显式拒绝。
  */
 const LOCAL_LOAD_COMPONENT: Readonly<Record<string, number>> = {
-  'local-x': 0,
-  'local-y': 1,
-  'local-z': 2,
+  'local-u': 0,
+  'local-v': 1,
+  'local-w': 2,
 }
 
 /**
@@ -4472,11 +4393,11 @@ function assertAxialLineLoadApplicable(
     ...[...unknown].map((type) => `${type} 在派生层没有能力声明`),
   ].join('、')
   throw new Error(
-    `line-load-axial-unsupported: ${label} 的方向 local-x 是沿杆轴（单元局部 x，i→j）的分布荷载，` +
+    `line-load-axial-unsupported: ${label} 的方向 local-u 是沿杆轴（单元局部 u，i→j）的分布荷载，` +
       `但派生到的单元类型没有声明支持该分量（${details}）：femrs 内核当前没有轴向分布荷载入口，` +
       '过去这份 IR 要留到模型校验 / 求解前才以 element-load-component-unsupported 拒绝；' +
       '派生现在提前失败，避免"文档层能写、到求解才报错"。' +
-      '若要模拟轴向分布力，请改用等效结点力（NodalLoad），或改用 local-y / local-z 施加横向分布荷载。',
+      '若要模拟轴向分布力，请改用等效结点力（NodalLoad），或改用 local-v / local-w 施加横向分布荷载。',
   )
 }
 
@@ -5075,32 +4996,32 @@ function appendLineLoad(
         )
       }
 
-      // 局部三分量（N/m，已乘样式系数）：q = scaled·(G·e1, G·e2, G·e3)。
-      const qx1 = scaled * dot3(worldVector, axes.e1)
-      const qy1 = scaled * dot3(worldVector, axes.e2)
-      const qz1 = scaled * dot3(worldVector, axes.e3)
-      const qx2 = scaled2 * dot3(worldVector, axes.e1)
-      const qy2 = scaled2 * dot3(worldVector, axes.e2)
-      const qz2 = scaled2 * dot3(worldVector, axes.e3)
+      // 局部三分量（N/m，已乘样式系数）：q = scaled·(G·u, G·v, G·w)。
+      const qu1 = scaled * dot3(worldVector, axes.u)
+      const qv1 = scaled * dot3(worldVector, axes.v)
+      const qw1 = scaled * dot3(worldVector, axes.w)
+      const qu2 = scaled2 * dot3(worldVector, axes.u)
+      const qv2 = scaled2 * dot3(worldVector, axes.v)
+      const qw2 = scaled2 * dot3(worldVector, axes.w)
 
       // 横向：只有真的非零才写 ElementLoad（竖杆只有轴向时不能造一条全零荷载）。
-      const hasTransverse = qy1 !== 0 || qz1 !== 0 || (hasRamp && (qy2 !== 0 || qz2 !== 0))
+      const hasTransverse = qv1 !== 0 || qw1 !== 0 || (hasRamp && (qv2 !== 0 || qw2 !== 0))
       if (hasTransverse) {
         const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-        components[LOCAL_LOAD_COMPONENT['local-y']!] = qy1
-        components[LOCAL_LOAD_COMPONENT['local-z']!] = qz1
+        components[LOCAL_LOAD_COMPONENT['local-v']!] = qv1
+        components[LOCAL_LOAD_COMPONENT['local-w']!] = qw1
         if (!hasRamp) {
           elementLoads.push({ element: elementId, components })
         } else {
           const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-          ramp[LOCAL_LOAD_COMPONENT['local-y']!] = qy2
-          ramp[LOCAL_LOAD_COMPONENT['local-z']!] = qz2
+          ramp[LOCAL_LOAD_COMPONENT['local-v']!] = qv2
+          ramp[LOCAL_LOAD_COMPONENT['local-w']!] = qw2
           elementLoads.push({ element: elementId, components, ramp })
         }
       }
 
       // 轴向：折算成一致节点荷载的两个端力。
-      if (qx1 !== 0 || qx2 !== 0) {
+      if (qu1 !== 0 || qu2 !== 0) {
         const length = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
         if (!Number.isFinite(length) || length <= 0) {
           throw new Error(
@@ -5108,13 +5029,13 @@ function appendLineLoad(
               `${String(length)} 非法：等效端力需要正的有限单元长度。请修正构件几何。`,
           )
         }
-        const endForceI = (length * (2 * qx1 + qx2)) / 6
-        const endForceJ = (length * (qx1 + 2 * qx2)) / 6
+        const endForceI = (length * (2 * qu1 + qu2)) / 6
+        const endForceJ = (length * (qu1 + 2 * qu2)) / 6
         if (!Number.isFinite(endForceI) || !Number.isFinite(endForceJ)) {
           throw new Error(
             `load-factor-overflow: ${label} 的 ${directionLabel} 轴向分量折算成等效端力后不是有限数值` +
-              `（单元 ${elementId}，L=${formatNumber(length)} m，qx1=${formatNumber(qx1)}、` +
-              `qx2=${formatNumber(qx2)}）；请缩小荷载或系数。`,
+              `（单元 ${elementId}，L=${formatNumber(length)} m，qu1=${formatNumber(qu1)}、` +
+              `qu2=${formatNumber(qu2)}）；请缩小荷载或系数。`,
           )
         }
         const nodeForces: LoadEntry[] = []
@@ -5123,7 +5044,7 @@ function appendLineLoad(
           [node2!, endForceJ],
         ] as const) {
           for (let dof = 0; dof < 3; dof += 1) {
-            const value = force * axes.e1[dof]!
+            const value = force * axes.u[dof]!
             if (value === 0) continue
             if (dof >= dofs) {
               throw new Error(
@@ -5147,8 +5068,8 @@ function appendLineLoad(
             member: line.member,
             element: elementId,
             length,
-            qx1,
-            ...(hasRamp ? { qx2 } : {}),
+            qu1,
+            ...(hasRamp ? { qu2 } : {}),
             nodeForces,
           })
         }
@@ -5158,8 +5079,8 @@ function appendLineLoad(
       equivalentLoads.push(...memberEquivalents)
       let totalAxial = 0
       for (const equivalent of memberEquivalents) {
-        const qx2Equivalent = equivalent.qx2 ?? equivalent.qx1
-        totalAxial += ((equivalent.qx1 + qx2Equivalent) / 2) * equivalent.length
+        const qu2Equivalent = equivalent.qu2 ?? equivalent.qu1
+        totalAxial += ((equivalent.qu1 + qu2Equivalent) / 2) * equivalent.length
       }
       warnings.push({
         code:
@@ -5181,7 +5102,7 @@ function appendLineLoad(
   throw new Error(
     `line-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
       `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-      '（当前接通 local-y / local-z / global-X/Y/Z / gravity；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
+      '（当前接通 local-v / local-w / global-X/Y/Z / gravity；local-u 是轴向均布荷载，femrs 的 frame3d 只声明了 qv/qw）。',
   )
 }
 
@@ -5197,7 +5118,7 @@ function appendLineLoad(
  * 见 {@link appendSurfaceLoad}）；两者不是同一套能力，不能共用一个常量——
  * 否则虚面会"看起来支持面内"然后在导荷时无路可走。
  */
-const LOAD_ONLY_SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-z', 'gravity'] as const
+const LOAD_ONLY_SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-w', 'gravity'] as const
 
 /**
  * `global-Z` 投影到壳法向的**退化阈值**。
@@ -5212,38 +5133,7 @@ const SHELL_MIN_NORMAL_Z = 1e-6
 /** 结点 id → 坐标；面荷载投影用（IR 结点坐标就是内核拿到的坐标）。 */
 type NodeCoordinateMap = ReadonlyMap<number, Point3>
 
-/**
- * 面单元（三角 / 四边形）的局部正交基。
- *
- * 与内核 `Shell4::local_frame` / `Shell3::local_frame` **同一算法**：
- *
- * ```text
- * 三角（3 结点）：
- *   e1 = normalize(p2 − p1)
- *   e3 = normalize((p2 − p1) × (p3 − p1))       // 1→2→3 右手定则
- *   e2 = e3 × e1
- *
- * 四边形（4 结点）：
- *   e1 = normalize(p2 − p1)
- *   e3 = normalize((p3 − p1) × (p4 − p2))       // 1→2→3→4 右手定则
- *   e2 = e3 × e1
- * ```
- *
- * `e1` 沿 1→2 边；`e3` 是法向（与 `pressure` 同一个 `e3`）；`e2 = e3×e1`。
- *
- * ⚠️ **`e2`（以及 `e3`）的方向依赖角点顺序**：把角点顺序反转后 `e1` 不变、
- * `e3` 与 `e2` 同时反号。因此同一物理方向的面内荷载会得到相反的 `q2`、法向
- * 荷载会得到相反的 `q3`——这是内核的局部系定义，不是派生层的 bug，派生层
- * **按真实 corners 顺序投影、不做翻转修正**。
- *
- * 退化（零长度边 / 零面积 / e1 与法向平行）一律显式失败：再往下算只会得到
- * NaN 或一个方向完全错误的荷载。
- */
-interface ShellLocalFrame {
-  readonly e1: Point3
-  readonly e2: Point3
-  readonly e3: Point3
-}
+/** 面荷载 → 壳局部三分量（u/v 面内、w 法向）的累加说明。 */
 
 /**
  * 由面单元角点建立局部正交基（见 {@link ShellLocalFrame}）。
@@ -5256,7 +5146,11 @@ interface ShellLocalFrame {
  * 四边形取两条对角线叉积。用错公式会让三角形上的 `global-X/Y` 投影整体偏一个
  * 转角，荷载方向静默错误。
  */
-function surfaceLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): ShellLocalFrame {
+/** 面单元的局部正交基（SAP2000 u/v 面内、w 法向，与内核 `sap_area_axes_with_normal` 一致）。 */
+function surfaceLocalFrame(
+  element: AnalysisElement,
+  coords: NodeCoordinateMap,
+): { readonly u: Point3; readonly v: Point3; readonly w: Point3 } {
   const points: Point3[] = []
   for (const node of element.nodes) {
     const coordsOfNode = coords.get(node)
@@ -5297,41 +5191,14 @@ function surfaceLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap):
   const nx = d1[1] * d2[2] - d1[2] * d2[1]
   const ny = d1[2] * d2[0] - d1[0] * d2[2]
   const nz = d1[0] * d2[1] - d1[1] * d2[0]
-  const normalLength = Math.hypot(nx, ny, nz)
-  if (!Number.isFinite(normalLength) || normalLength <= 0) {
+  try {
+    return areaAxes([nx, ny, nz])
+  } catch {
     throw new Error(
-      `单元 ${element.id}（${element.type}）的法向长度为 ${String(normalLength)}：角点共线或重合，` +
-        '无法确定面荷载方向。请修正构件几何。',
+      `单元 ${element.id}（${element.type}）的法向退化：角点共线或重合，` +
+        '无法确定面荷载局部坐标系。请修正构件几何。',
     )
   }
-  const e3: Point3 = [nx / normalLength, ny / normalLength, nz / normalLength]
-
-  const ex = p2[0] - p1[0]
-  const ey = p2[1] - p1[1]
-  const ez = p2[2] - p1[2]
-  const edgeLength = Math.hypot(ex, ey, ez)
-  if (!Number.isFinite(edgeLength) || edgeLength <= 0) {
-    throw new Error(
-      `单元 ${element.id}（${element.type}）的 1→2 边长度为零（${formatPoint(p1)} → ${formatPoint(p2)}）：` +
-        '局部 e1 无法确定。请检查派生的 corners 顺序与坐标。',
-    )
-  }
-  const e1: Point3 = [ex / edgeLength, ey / edgeLength, ez / edgeLength]
-
-  // e2 = e3 × e1（内核同名公式）。平面上 e3 ⊥ e1，长度恰为 1；
-  // 退化几何上仍归一化，长度为零说明 e1 与法向平行（无平面可定义）。
-  const e2x = e3[1] * e1[2] - e3[2] * e1[1]
-  const e2y = e3[2] * e1[0] - e3[0] * e1[2]
-  const e2z = e3[0] * e1[1] - e3[1] * e1[0]
-  const e2Length = Math.hypot(e2x, e2y, e2z)
-  if (!Number.isFinite(e2Length) || e2Length <= 0) {
-    throw new Error(
-      `单元 ${element.id}（${element.type}）的局部 e1 与法向 e3 平行（1→2 边与面法向共线），` +
-        '无法由 e2 = e3×e1 建立局部系。请修正构件几何或角点顺序。',
-    )
-  }
-  const e2: Point3 = [e2x / e2Length, e2y / e2Length, e2z / e2Length]
-  return { e1, e2, e3 }
 }
 
 /**
@@ -5490,84 +5357,44 @@ function appendSurfaceLoad(
   let q2 = 0
   let q3 = 0
   switch (direction) {
-    case 'local-x':
-      // 局部 x = e1：面内牵引直接就是膜荷载的 q1。
+    case 'local-u':
       q1 = q
       break
-    case 'local-y':
-      // 局部 y = e2 = e3×e1：面内牵引直接就是膜荷载的 q2。
-      // ⚠️ 方向依赖角点顺序（见 SHELL4_MEMBRANE_Q2_COMPONENT 的说明）。
+    case 'local-v':
       q2 = q
       break
-    case 'local-z':
-      // 局部 z = e3 = 壳法向：直接就是内核要的压力标量。
+    case 'local-w':
       q3 = q
       break
     case 'gravity': {
-      /**
-       * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），按壳局部系
-       * **完整分解**到 `e1/e2/e3`：
-       *
-       * ```text
-       * q1 = q·(GRAVITY_VECTOR·e1)     面内牵引（膜荷载）
-       * q2 = q·(GRAVITY_VECTOR·e2)     面内牵引（膜荷载）
-       * q3 = q·(GRAVITY_VECTOR·e3)     法向压力 = −q·n_z
-       * ```
-       *
-       * ## 为什么不能只取法向（P283 的边界）
-       *
-       * 水平板 `n_z = ±1` 时 `q1 = q2 = 0`、`q3 = ∓q`——与只取法向逐位一致，
-       * 所以水平板（含反转角点顺序）的 IR / 结果不变。但**竖墙**的世界重力
-       * 整个落在墙面内（`n_z ≈ 0`）：只取法向会投影成 0 并显式失败，等于宣布
-       * "竖墙上不能施加重力面荷载"，而物理上自重确实沿墙面往下拉。完整投影
-       * 把这份重力放进面内牵引 `q1/q2`，走内核 `setShellMembraneLoad`——每个
-       * 分量都有入口，总荷载不再丢。
-       *
-       * ## 板 / 膜的能力边界仍由既有规则裁决
-       *
-       * 本分支只负责**投影**；`plate`（无膜刚度）投影出非零面内分量 → 既有
-       * `surface-load-plate-in-plane-unsupported`；`membrane`（无弯曲刚度）
-       * 投影出非零法向分量 → 既有 `surface-load-membrane-normal-unsupported`。
-       * 两者都是显式失败，不静默丢分量（水平板 / 竖墙按各自行为选对即可）。
-       *
-       * ## 角点顺序
-       *
-       * 与 `global-X/Y` 同一口径：按真实 `corners` 的 1→2→3→4 顺序投影。
-       * 反转角点会让 `e3/e2` 反号，于是 `q2/q3` 反号——但世界力向量不变，
-       * 物理方向仍是向下（水平板两种绕序都得到向下压力）。
-       */
       const frame = surfaceLocalFrame(element, coords)
-      q1 = q * dot3(GRAVITY_VECTOR, frame.e1)
-      q2 = q * dot3(GRAVITY_VECTOR, frame.e2)
-      q3 = q * dot3(GRAVITY_VECTOR, frame.e3)
+      q1 = q * dot3(GRAVITY_VECTOR, frame.u)
+      q2 = q * dot3(GRAVITY_VECTOR, frame.v)
+      q3 = q * dot3(GRAVITY_VECTOR, frame.w)
       break
     }
     case 'global-Z': {
-      const { e3 } = surfaceLocalFrame(element, coords)
-      const nz = e3[2]
+      const { w } = surfaceLocalFrame(element, coords)
+      const nz = w[2]
       if (Math.abs(nz) < SHELL_MIN_NORMAL_Z) {
         throw new Error(
           `surface-load-projection-degenerate: ${label} 的方向 global-Z 投影到该壳单元法向后约为 0` +
             `（n_z=${formatNumber(nz)}，|n_z| < ${SHELL_MIN_NORMAL_Z}）：` +
-            '全局 Z 荷载投影到竖向墙面约为 0，请改用局部方向（local-z，沿墙法向）' +
+            '全局 Z 荷载投影到竖向墙面约为 0，请改用局部方向（local-w，沿墙法向）' +
             '或按墙法向输入面荷载（global-X / global-Y 会按该壳局部系完整投影）。' +
             '若这里静默按 0 处理，整片墙的面荷载会消失，而结果看起来完全正常。',
         )
       }
-      // global-Z 保持历史语义：**只取法向分量**。水平板（n_z = ±1）退化为
-      // q = ±p_z；斜板的面内分量不被折算（那是另一个建模决策，见函数 JSDoc）。
       q3 = q * nz
       break
     }
     case 'global-X':
     case 'global-Y': {
-      // 全局向量按局部系**完整分解**：面内分量 → 膜荷载，法向分量 → 压力。
-      // 只取面内会让"垂直于墙面的全局荷载"投影成 (0,0) 后静默消失。
       const frame = surfaceLocalFrame(element, coords)
       const axis = direction === 'global-X' ? 0 : 1
-      q1 = q * frame.e1[axis]
-      q2 = q * frame.e2[axis]
-      q3 = q * frame.e3[axis]
+      q1 = q * frame.u[axis]
+      q2 = q * frame.v[axis]
+      q3 = q * frame.w[axis]
       break
     }
     default:
@@ -5586,9 +5413,6 @@ function appendSurfaceLoad(
     )
   }
 
-  // 纯板 / 纯膜的**分量能力**：不是"只忽略不支持的分量"，而是显式失败。
-  // 纯板的面内牵引没有传力路径、纯膜的法向压力没有横向刚度；静默丢弃会让
-  // 一整片荷载消失而结果看起来正常（ADR-0029 §2.5）。
   if (isPlateElementType(element.type)) {
     if (scaled[0] !== 0 || scaled[1] !== 0) {
       throw new Error(
@@ -5596,7 +5420,7 @@ function appendSurfaceLoad(
           `plate（派生为 ${element.type}），但方向 ${String(direction)} 投影出非零的` +
           `面内牵引 q1=${formatNumber(scaled[0])}、q2=${formatNumber(scaled[1])} N/m²。` +
           '纯板只有弯曲刚度、没有膜刚度：面内牵引没有传力路径，施加后只会产生巨大伪位移' +
-          '或直接奇异。纯板只接受**法向压力**（local-z / global-Z / gravity，或 global-X/Y 的法向分量）。' +
+          '或直接奇异。纯板只接受**法向压力**（local-w / global-Z / gravity，或 global-X/Y 的法向分量）。' +
           '需要面内受力请把该面的行为改成 shell / membrane。',
       )
     }
@@ -5608,7 +5432,7 @@ function appendSurfaceLoad(
           `membrane（派生为 ${element.type}），但方向 ${String(direction)} 投影出非零的` +
           `法向压力 q3=${formatNumber(scaled[2])} N/m²。` +
           '纯膜只有面内刚度、没有弯曲刚度：法向压力没有传力路径，施加后只会奇异或得到伪解。' +
-          '纯膜只接受**面内牵引**（local-x / local-y / global-X / global-Y 的面内分量）。' +
+          '纯膜只接受**面内牵引**（local-u / local-v / global-X / global-Y 的面内分量）。' +
           '需要横向受力请把该面的行为改成 shell / plate。',
       )
     }
@@ -5812,11 +5636,11 @@ interface CompositeTrace {
     readonly role: string
     readonly n: number
     readonly A: number
-    readonly Iu: number
     readonly Iv: number
-    /** 分区自身形心（截面局部坐标，米）；梯度的平行轴项用。 */
-    readonly y: number
-    readonly z: number
+    readonly Iw: number
+    /** 分区自身形心（截面局部坐标 [w, v]，米）；梯度的平行轴项用。 */
+    readonly w: number
+    readonly v: number
   }[]
 }
 
@@ -5843,32 +5667,32 @@ function compositeTraceOf(element: AnalysisElement, label: string): CompositeTra
     const role = part['role']
     const n = part['n']
     const A = part['A']
-    const Iu = part['Iu']
     const Iv = part['Iv']
-    const y = part['y']
-    const z = part['z']
+    const Iw = part['Iw']
+    const w = part['w']
+    const v = part['v']
     if (
       typeof materialId !== 'string' ||
       typeof role !== 'string' ||
       typeof n !== 'number' ||
       typeof A !== 'number' ||
-      typeof Iu !== 'number' ||
       typeof Iv !== 'number' ||
-      typeof y !== 'number' ||
-      typeof z !== 'number' ||
+      typeof Iw !== 'number' ||
+      typeof w !== 'number' ||
+      typeof v !== 'number' ||
       !Number.isFinite(n) ||
       !Number.isFinite(A) ||
-      !Number.isFinite(Iu) ||
       !Number.isFinite(Iv) ||
-      !Number.isFinite(y) ||
-      !Number.isFinite(z)
+      !Number.isFinite(Iw) ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(v)
     ) {
       throw new Error(
         `temperature-composite-trace-invalid: ${label}：单元 ${element.id} 的 ` +
-          `props.composite.parts[${index}] 字段不完整或不是有限数（materialId/role/n/A/Iu/Iv/y/z）。`,
+          `props.composite.parts[${index}] 字段不完整或不是有限数（materialId/role/n/A/Iv/Iw/w/v）。`,
       )
     }
-    parts.push({ materialId, role, n, A, Iu, Iv, y, z })
+    parts.push({ materialId, role, n, A, Iv, Iw, w, v })
   }
   const eRef = raw['eRef']
   if (typeof eRef !== 'number' || !Number.isFinite(eRef) || eRef <= 0) {
@@ -5902,15 +5726,15 @@ function compositeEquivalentAlpha(
   // 温度梯度的弯曲权重必须含**平行轴项**：Σ E_i(I_i + A_i·d_i²)·α_i，
   // 其中 d_i 是分区形心到换算截面形心的距离（梯度沿局部 z）。
   // 轴力权重仍是 Σ E_iA_i（与形心位置无关）。
-  let centroidZ = 0
+  let centroidV = 0
   if (weight === 'flexural') {
     let sumNA = 0
-    let sumNAz = 0
+    let sumNAv = 0
     for (const part of trace.parts) {
       sumNA += part.n * part.A
-      sumNAz += part.n * part.A * part.z
+      sumNAv += part.n * part.A * part.v
     }
-    centroidZ = sumNA > 0 ? sumNAz / sumNA : 0
+    centroidV = sumNA > 0 ? sumNAv / sumNA : 0
   }
   let sumWeight = 0
   let sumWeightedAlpha = 0
@@ -5919,7 +5743,7 @@ function compositeEquivalentAlpha(
     const partWeight =
       weight === 'axial'
         ? part.n * part.A
-        : part.n * (part.Iu + part.A * (part.z - centroidZ) ** 2)
+        : part.n * (part.Iw + part.A * (part.v - centroidV) ** 2)
     if (!(partWeight > 0)) continue
     const material = materials.get(part.materialId)
     if (material === undefined) {
@@ -6792,10 +6616,10 @@ function appendDisplacementLoad(
  * `ramp` 是 j 端集度，两端相同时就是均布。
  */
 interface FrameEndLoad {
-  qy1: number
-  qy2: number
-  qz1: number
-  qz2: number
+  qv1: number
+  qv2: number
+  qw1: number
+  qw2: number
 }
 
 /** 虚面的一条边。 */
@@ -7472,18 +7296,18 @@ function appendLoadOnlySurfaceLoad(
       // 共用 GRAVITY_VECTOR，不在这一支里另写 (0,0,-1)。
       forceDirection = [GRAVITY_VECTOR[0], GRAVITY_VECTOR[1], GRAVITY_VECTOR[2]]
       break
-    case 'local-z':
+    case 'local-w':
       forceDirection = faceUnitNormal(corners, face.id)
       break
-    case 'local-x':
-    case 'local-y':
+    case 'local-u':
+    case 'local-v':
     case 'global-X':
     case 'global-Y':
       throw new Error(
         `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能用于虚面导荷：` +
           '当前只把面荷载换算成梁的横向分布线荷载，面内分量没有对应的杆件荷载入口。' +
           `可用方向：${LOAD_ONLY_SURFACE_LOAD_DIRECTIONS.join(' / ')}` +
-          '（global-Z：竖向作用；gravity：世界重力方向；local-z：沿虚面法向）。',
+          '（global-Z：竖向作用；gravity：世界重力方向；local-w：沿虚面法向）。',
       )
     default:
       throw new Error(
@@ -7621,29 +7445,29 @@ function appendLoadOnlySurfaceLoad(
           intensity2 * forceDirection[1],
           intensity2 * forceDirection[2],
         ]
-        const qy1 = dot3(force1, frame.u)
-        const qy2 = dot3(force2, frame.u)
-        const qz1 = dot3(force1, frame.v)
-        const qz2 = dot3(force2, frame.v)
-        const current = frameLoads.get(element) ?? { qy1: 0, qy2: 0, qz1: 0, qz2: 0 }
+        const qv1 = dot3(force1, frame.v)
+        const qv2 = dot3(force2, frame.v)
+        const qw1 = dot3(force1, frame.w)
+        const qw2 = dot3(force2, frame.w)
+        const current = frameLoads.get(element) ?? { qv1: 0, qv2: 0, qw1: 0, qw2: 0 }
         const summed: FrameEndLoad = {
-          qy1: current.qy1 + qy1,
-          qy2: current.qy2 + qy2,
-          qz1: current.qz1 + qz1,
-          qz2: current.qz2 + qz2,
+          qv1: current.qv1 + qv1,
+          qv2: current.qv2 + qv2,
+          qw1: current.qw1 + qw1,
+          qw2: current.qw2 + qw2,
         }
         if (
-          !Number.isFinite(summed.qy1) ||
-          !Number.isFinite(summed.qy2) ||
-          !Number.isFinite(summed.qz1) ||
-          !Number.isFinite(summed.qz2)
+          !Number.isFinite(summed.qv1) ||
+          !Number.isFinite(summed.qv2) ||
+          !Number.isFinite(summed.qw1) ||
+          !Number.isFinite(summed.qw2)
         ) {
           throw new Error(
             `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
-              `（累计 ${formatNumber(current.qy1)} / ${formatNumber(current.qz1)} 与 ` +
-              `${formatNumber(current.qy2)} / ${formatNumber(current.qz2)}，` +
-              `本条 ${formatNumber(qy1)} / ${formatNumber(qz1)} 与 ` +
-              `${formatNumber(qy2)} / ${formatNumber(qz2)}）；请缩小荷载或系数。`,
+              `（累计 ${formatNumber(current.qv1)} / ${formatNumber(current.qw1)} 与 ` +
+              `${formatNumber(current.qv2)} / ${formatNumber(current.qw2)}，` +
+              `本条 ${formatNumber(qv1)} / ${formatNumber(qw1)} 与 ` +
+              `${formatNumber(qv2)} / ${formatNumber(qw2)}）；请缩小荷载或系数。`,
           )
         }
         frameLoads.set(element, summed)
@@ -8879,22 +8703,22 @@ function deriveLoadCases(
     // （显式线荷载 + 虚面导荷）本就该同时存在，不构成冲突。
     for (const [element, distributed] of frameLoads) {
       if (
-        distributed.qy1 === 0 &&
-        distributed.qy2 === 0 &&
-        distributed.qz1 === 0 &&
-        distributed.qz2 === 0
+        distributed.qv1 === 0 &&
+        distributed.qv2 === 0 &&
+        distributed.qw1 === 0 &&
+        distributed.qw2 === 0
       ) {
         continue
       }
       const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-      components[1] = distributed.qy1
-      components[2] = distributed.qz1
-      if (distributed.qy1 === distributed.qy2 && distributed.qz1 === distributed.qz2) {
+      components[1] = distributed.qv1
+      components[2] = distributed.qw1
+      if (distributed.qv1 === distributed.qv2 && distributed.qw1 === distributed.qw2) {
         elementLoads.push({ element, components })
       } else {
         const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-        ramp[1] = distributed.qy2
-        ramp[2] = distributed.qz2
+        ramp[1] = distributed.qv2
+        ramp[2] = distributed.qw2
         elementLoads.push({ element, components, ramp })
       }
     }

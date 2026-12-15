@@ -144,13 +144,13 @@ function srcSection(id = 'sec-src'): FrameSection {
 
 interface HandValues {
   readonly Aeq: number
-  readonly Iu: number
+  readonly Iw: number
   readonly Iv: number
   readonly J: number
   readonly massPerLength: number
   readonly rhoEq: number
   readonly EA: number
-  readonly EIu: number
+  readonly EIw: number
   readonly EIv: number
   readonly GJ: number
   readonly alphaAxial: number
@@ -167,19 +167,19 @@ function handCfst(): HandValues {
   const Jc = (PI / 32) * CFST_DI ** 4
   const n = E_S / E_C
   const Aeq = Ac + n * As
-  const Iu = Ic + n * Is
+  const Iw = Ic + n * Is
   const J = Jc + n * Js
   const mass = RHO_C * Ac + RHO_S * As
   return {
     Aeq,
-    Iu,
-    Iv: Iu,
+    Iw,
+    Iv: Iw,
     J,
     massPerLength: mass,
     rhoEq: mass / Aeq,
     EA: E_C * Aeq,
-    EIu: E_C * Iu,
-    EIv: E_C * Iu,
+    EIw: E_C * Iw,
+    EIv: E_C * Iw,
     GJ: (E_C / (2 * (1 + NU_C))) * J,
     alphaAxial: (E_C * Ac * ALPHA_C + E_S * As * ALPHA_S) / (E_C * Ac + E_S * As),
     alphaFlexural: (E_C * Ic * ALPHA_C + E_S * Is * ALPHA_S) / (E_C * Ic + E_S * Is),
@@ -189,7 +189,7 @@ function handCfst(): HandValues {
 /** SRC 手算：600×600 + H400×300×10×16 + 8Φ25，参考材料 = 混凝土。 */
 function handSrc(): HandValues {
   const Ac = 0.6 * 0.6
-  const Icu = (0.6 * 0.6 ** 3) / 12
+  const Icw = (0.6 * 0.6 ** 3) / 12
   const Icv = (0.6 * 0.6 ** 3) / 12
   const Jc = ((0.6 * 0.6 ** 3) / 3) * (1 - 0.63 * (0.6 / 0.6))
   const h = 0.4
@@ -198,46 +198,46 @@ function handSrc(): HandValues {
   const tf = 0.016
   const hw = h - 2 * tf
   const As = 2 * b * tf + hw * tw
-  const Isu = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
+  const Isw = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
   const Isv = (2 * tf * b ** 3 + hw * tw ** 3) / 12
   const Js = (2 * b * tf ** 3 + hw * tw ** 3) / 3
   const db = 0.025
   const Ab = (PI * db ** 2) / 4
   const ownI = (PI * db ** 4) / 64
   const ownJ = (PI * db ** 4) / 32
-  let Iru = 0
+  let Irw = 0
   let Irv = 0
   let Jr = 0
-  for (const [y, z] of SRC_REBAR_POSITIONS) {
-    Iru += ownI + Ab * z * z
-    Irv += ownI + Ab * y * y
-    Jr += ownJ + Ab * (y * y + z * z)
+  for (const [w, v] of SRC_REBAR_POSITIONS) {
+    Irw += ownI + Ab * v * v
+    Irv += ownI + Ab * w * w
+    Jr += ownJ + Ab * (w * w + v * v)
   }
   const Ar = Ab * SRC_REBAR_POSITIONS.length
   const nS = E_S / E_C
   const nR = E_R / E_C
   const Aeq = Ac + nS * As + nR * Ar
-  const Iu = Icu + nS * Isu + nR * Iru
+  const Iw = Icw + nS * Isw + nR * Irw
   const Iv = Icv + nS * Isv + nR * Irv
   const J = Jc + nS * Js + nR * Jr
   const mass = RHO_C * Ac + RHO_S * As + RHO_S * Ar
   return {
     Aeq,
-    Iu,
+    Iw,
     Iv,
     J,
     massPerLength: mass,
     rhoEq: mass / Aeq,
     EA: E_C * Aeq,
-    EIu: E_C * Iu,
+    EIw: E_C * Iw,
     EIv: E_C * Iv,
     GJ: (E_C / (2 * (1 + NU_C))) * J,
     alphaAxial:
       (E_C * Ac * ALPHA_C + E_S * As * ALPHA_S + E_R * Ar * ALPHA_S) /
       (E_C * Ac + E_S * As + E_R * Ar),
     alphaFlexural:
-      (E_C * Icu * ALPHA_C + E_S * Isu * ALPHA_S + E_R * Iru * ALPHA_S) /
-      (E_C * Icu + E_S * Isu + E_R * Iru),
+      (E_C * Icw * ALPHA_C + E_S * Isw * ALPHA_S + E_R * Irw * ALPHA_S) /
+      (E_C * Icw + E_S * Isw + E_R * Irw),
   }
 }
 
@@ -307,11 +307,11 @@ test('组合截面（CFST）：A_eq/I/EA/EI/GJ/质量/等效密度与手算逐�
   const props = deriveAnalysisModel(cantileverModel({ section: cfstSection(), materials: [CONCRETE, STEEL] }))
     .model.elements[0]!.props ?? {}
   rel(numberProp(props, 'A'), hand.Aeq, 1e-9, 'CFST A_eq')
-  rel(numberProp(props, 'Iu'), hand.Iu, 1e-9, 'CFST Iu_eq')
+  rel(numberProp(props, 'Iw'), hand.Iw, 1e-9, 'CFST Iw_eq')
   rel(numberProp(props, 'Iv'), hand.Iv, 1e-9, 'CFST Iv_eq')
   rel(numberProp(props, 'J'), hand.J, 1e-9, 'CFST J_eq')
   rel(numberProp(props, 'E') * numberProp(props, 'A'), hand.EA, 1e-9, 'CFST EA')
-  rel(numberProp(props, 'E') * numberProp(props, 'Iu'), hand.EIu, 1e-9, 'CFST EIu')
+  rel(numberProp(props, 'E') * numberProp(props, 'Iw'), hand.EIw, 1e-9, 'CFST EIw')
   rel(numberProp(props, 'massPerLength'), hand.massPerLength, 1e-9, 'CFST 线质量 ΣρA')
   // 质量密度必须是等效密度：ρ_eq·A_eq = Σρ_iA_i，而不是参考材料密度。
   rel(numberProp(props, 'density'), hand.rhoEq, 1e-9, 'CFST 等效密度 ρ_eq')
@@ -333,11 +333,11 @@ test('组合截面（SRC）：600×600 + H400×300 + 8Φ25 的手算对拍（1e-
     cantileverModel({ section: srcSection(), materials: [CONCRETE, STEEL, REBAR] }),
   ).model.elements[0]!.props ?? {}
   rel(numberProp(props, 'A'), hand.Aeq, 1e-9, 'SRC A_eq')
-  rel(numberProp(props, 'Iu'), hand.Iu, 1e-9, 'SRC Iu_eq（强轴）')
+  rel(numberProp(props, 'Iw'), hand.Iw, 1e-9, 'SRC Iw_eq（强轴）')
   rel(numberProp(props, 'Iv'), hand.Iv, 1e-9, 'SRC Iv_eq（弱轴）')
   rel(numberProp(props, 'J'), hand.J, 1e-9, 'SRC J_eq')
   rel(numberProp(props, 'E') * numberProp(props, 'A'), hand.EA, 1e-9, 'SRC EA')
-  rel(numberProp(props, 'E') * numberProp(props, 'Iu'), hand.EIu, 1e-9, 'SRC EIu')
+  rel(numberProp(props, 'E') * numberProp(props, 'Iw'), hand.EIw, 1e-9, 'SRC EIw')
   rel(numberProp(props, 'E') * numberProp(props, 'Iv'), hand.EIv, 1e-9, 'SRC EIv')
   rel(numberProp(props, 'massPerLength'), hand.massPerLength, 1e-9, 'SRC 线质量 ΣρA')
   rel(numberProp(props, 'density'), hand.rhoEq, 1e-9, 'SRC 等效密度 ρ_eq')
@@ -358,8 +358,8 @@ test('组合截面：改参考材料不改 E_ref·A_eq / E_ref·I_eq；密度也
     'E_ref·A_eq',
   )
   rel(
-    numberProp(asConcrete, 'E') * numberProp(asConcrete, 'Iu'),
-    numberProp(asSteel, 'E') * numberProp(asSteel, 'Iu'),
+    numberProp(asConcrete, 'E') * numberProp(asConcrete, 'Iw'),
+    numberProp(asSteel, 'E') * numberProp(asSteel, 'Iw'),
     1e-12,
     'E_ref·I_eq',
   )
@@ -459,9 +459,9 @@ test('温度（组合截面）：手算轴力 ΣEA_iα_iΔt 与弯矩 ΣEI_iα_i
   // 内核按 E_ref·A_eq·α_ax·Δt 算轴力、按 E_ref·I_eq·α_bend·ΔT/h 算弯矩；
   // 代入双 α 必须等于按分区积分的 ΣEA_iα_iΔt / ΣEI_iα_iΔT/h。
   const axialByKernel = hand.EA * (load.alphaAxial ?? Number.NaN) * dtUniform
-  const momentByKernel = (hand.EIu * (load.alphaBending ?? Number.NaN) * dtGradient) / h
+  const momentByKernel = (hand.EIw * (load.alphaBending ?? Number.NaN) * dtGradient) / h
   const axialByParts = E_C * hand.Aeq * hand.alphaAxial * dtUniform
-  const momentByParts = E_C * hand.Iu * hand.alphaFlexural * (dtGradient / h)
+  const momentByParts = E_C * hand.Iw * hand.alphaFlexural * (dtGradient / h)
   rel(axialByKernel, axialByParts, 1e-12, '均匀升温轴力')
   rel(momentByKernel, momentByParts, 1e-12, '梯度升温弯矩')
 })
@@ -566,11 +566,11 @@ test('边界：组合截面 + 非线性 / 弧长 / pushover 显式拒绝', () =>
   const section = srcSection()
   for (const type of ['nonlinear-static', 'arc-length', 'pushover'] as const) {
     const doc: ProjectDocumentV8 = {
-      formatVersion: 8,
+      formatVersion: 9,
       guid: newGuid(),
       name: '组合截面非线性',
       units: 'SI',
-      conventions: 'v1',
+      conventions: 'bio/v2',
       specializations: [],
       codes: [],
       groups: [],

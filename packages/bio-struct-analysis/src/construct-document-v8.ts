@@ -26,7 +26,7 @@
 
 import {
   FORMAT_VERSION,
-  FORMAT_VERSION_V8,
+  FORMAT_VERSION_COORDINATE,
   NODE_SNAP_TOLERANCE,
   isLocalAxesShape,
   nodeKey,
@@ -71,7 +71,7 @@ export type CoordinateMemberV8 = Omit<DocumentMemberV8, 'joints'> & {
  * 构造输入文档：材料 / 截面 / 构件属性都已是 v8 定义，只有构件几何用坐标描述。
  *
  * `formatVersion` 省略或为 v6 标记（构造输入，不是文件版本）；构造结果的
- * `formatVersion` 恒为 {@link FORMAT_VERSION_V8}。
+ * `formatVersion` 恒为 {@link FORMAT_VERSION}。
  */
 export interface DocumentV8CoordinateSource
   extends Omit<
@@ -89,7 +89,7 @@ export interface DocumentV8CoordinateSource
   > {
   /** 索截面定义；省略 = 空（构造结果总会写 `cableSections: []`）。 */
   readonly cableSections?: readonly CableSection[]
-  readonly formatVersion?: typeof FORMAT_VERSION_V8 | typeof FORMAT_VERSION
+  readonly formatVersion?: typeof FORMAT_VERSION | typeof FORMAT_VERSION_COORDINATE
   readonly members: readonly CoordinateMemberV8[]
   /** v6 形状的支座（构造时折叠进 `joints[].support` / `csys`）。 */
   readonly supports?: readonly Support[]
@@ -411,11 +411,10 @@ export function documentV8FromCoordinates(
       `document-malformed: 文档必须是对象（实际 ${describeValue(document)}）；无法构造 v8 文档，请检查输入。`,
     )
   }
-  if (document['formatVersion'] === FORMAT_VERSION_V8) {
+  if (document['formatVersion'] === FORMAT_VERSION) {
     throw new Error(
-      'format-version-unsupported: documentV8FromCoordinates 只接受坐标几何输入，' +
-        '不接受已构造好的 v8 文档（它的 members 已含 joints）。' +
-        '若要校验 v8 文档，请直接调用 validateProjectDocumentV8。',
+      `format-version-unsupported: documentV8FromCoordinates 只接受坐标几何输入，不接受已构造好的 v${FORMAT_VERSION} 文档（它的 members 已含 joints）。` +
+        '若要校验持久化文档，请直接调用 validateProjectDocumentV8。',
     )
   }
 
@@ -886,7 +885,7 @@ export function documentV8FromCoordinates(
     ...(restDocument['solidSections'] === undefined ? { solidSections: [] } : {}),
     ...(restDocument['cableSections'] === undefined ? { cableSections: [] } : {}),
     ...restDocument,
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     nextId,
     nextJointId,
     joints: jointsV7,
@@ -1390,7 +1389,7 @@ export function toV6View(
   void _removedRigidLinks
   return {
     ...restDocument,
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     // 视图里新展开的支座占用了 `documentV8.nextId` 起的编号，水位线必须同步
     // 抬高；否则 v6 校验器会报 `next-id-too-small`（删实体不回退计数器）。
     nextId: Math.max(documentV8.nextId, nextSupportId),

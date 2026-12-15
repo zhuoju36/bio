@@ -17,7 +17,7 @@ import { test } from 'node:test'
 
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   documentV8FromCoordinates,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
@@ -58,7 +58,7 @@ const ANALYSIS_CONFIG: AnalysisConfig = {
 
 function baseDocument(overrides: Partial<TestDocument> = {}): TestDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: 'vvvvvvvvvvvvvvvvvvvvvvv' as TestDocument['guid'],
     name: 'v7 派生',
     units: 'SI',
@@ -292,11 +292,11 @@ test('v7 interiorJoints：构件级线荷载按单元长度分配到各段（不
   for (const [index, element] of mainElements.entries()) {
     const load = loads.find((candidate) => candidate.element === element)
     assert.ok(load, `单元 ${element} 应有线荷载`)
-    const qz = load.components[2]
-    assert.ok(typeof qz === 'number')
-    // 水平梁沿 +X：重力（−Z）落到局部 qz，均布 → 每段集度相同。
-    assert.equal(qz, -5000)
-    total += qz * (lengths[index] ?? 0)
+    const qv = load.components[1]
+    assert.ok(typeof qv === 'number')
+    // 水平梁沿 +X：重力（−Z）落到局部 qv（SAP2000 2 轴向下为负），均布 → 每段集度相同。
+    assert.equal(qv, -5000)
+    total += qv * (lengths[index] ?? 0)
   }
   assert.equal(total, -5000 * 6, '线荷载总量 = 集度 × 构件全长（按段分配后总和不变）')
 })

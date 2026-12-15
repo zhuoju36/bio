@@ -717,18 +717,18 @@ test('单元梯形荷载：只把 j 端写成非零也不放过未声明分量',
 
 test('端部释放：i/j 端合法组合通过校验（12 个分量）', () => {
   const cases: readonly ElementReleases[] = [
-    { i: ['ry', 'rz'] },
-    { j: ['ry', 'rz'] },
+    { i: ['rv', 'rw'] },
+    { j: ['rv', 'rw'] },
     // 两端同时释放弯曲 = 标准两端铰接，允许
-    { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+    { i: ['rv', 'rw'], j: ['rv', 'rw'] },
     // 单端释放任意分量（含全部 6 个）都合法；另一端不动就没有机构
-    { i: ['ux'] },
-    { i: ['uy'] },
-    { i: ['uz'] },
-    { i: ['rx'] },
-    { i: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+    { i: ['du'] },
+    { i: ['dv'] },
+    { i: ['dw'] },
+    { i: ['ru'] },
+    { i: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
     // 同端内顺序不构成语义
-    { i: ['rz', 'ry'] },
+    { i: ['rw', 'rv'] },
     { i: [] },
   ]
   for (const releases of cases) {
@@ -738,20 +738,20 @@ test('端部释放：i/j 端合法组合通过校验（12 个分量）', () => {
 })
 
 test('端部释放：未知自由度被拒绝（平动/转动共用同一张可用值表）', () => {
-  const releases = foreign<ElementReleases>({ i: ['rw'] })
+  const releases = foreign<ElementReleases>({ i: ['rz'] })
   const report = validateAnalysisModel(withReleases(releases), types())
   assert.equal(report.ok, false)
   assert.ok(codes(report.issues).includes('element-release-invalid'))
 })
 
 test('端部释放：同一端重复释放被拒绝', () => {
-  const report = validateAnalysisModel(withReleases({ i: ['ry', 'ry'] }), types())
+  const report = validateAnalysisModel(withReleases({ i: ['rv', 'rv'] }), types())
   assert.equal(report.ok, false)
   assert.ok(codes(report.issues).includes('element-release-duplicate'))
 })
 
 test('端部释放：两端同时释放同名平动/扭转 → 机构（element-release-mechanism）', () => {
-  for (const dof of ['ux', 'uy', 'uz', 'rx'] as const) {
+  for (const dof of ['du', 'dv', 'dw', 'ru'] as const) {
     const report = validateAnalysisModel(withReleases({ i: [dof], j: [dof] }), types())
     assert.equal(report.ok, false, `${dof} 两端释放必须被拒绝`)
     const issue = report.issues.find((item) => item.code === 'element-release-mechanism')
@@ -763,8 +763,8 @@ test('端部释放：两端同时释放同名平动/扭转 → 机构（element-
   }
 })
 
-test('端部释放：两端同时释放弯曲（ry/rz）允许——不是机构', () => {
-  for (const dof of ['ry', 'rz'] as const) {
+test('端部释放：两端同时释放弯曲（rv/rw）允许——不是机构', () => {
+  for (const dof of ['rv', 'rw'] as const) {
     const report = validateAnalysisModel(withReleases({ i: [dof], j: [dof] }), types())
     assert.equal(report.ok, true, `${dof} 两端释放应允许: ${JSON.stringify(report.issues)}`)
   }
@@ -782,7 +782,7 @@ test('端部释放：单元类型不是 frame3d 时显式拒绝', () => {
         type: 'shell4',
         nodes: [1, 2, 4, 3],
         props: { thickness: 0.2 },
-        releases: { i: ['ry'] },
+        releases: { i: ['rv'] },
       },
       ...base.elements,
     ],
@@ -795,7 +795,7 @@ test('端部释放：单元类型不是 frame3d 时显式拒绝', () => {
 })
 
 test('端部释放：模型没有转动自由度时被拒绝（消息说明 frame3d 每端 6 个）', () => {
-  const report = validateAnalysisModel(withReleases({ i: ['ry'] }, 3), types())
+  const report = validateAnalysisModel(withReleases({ i: ['rv'] }, 3), types())
   assert.equal(report.ok, false)
   const issue = report.issues.find((i) => i.code === 'element-release-dof-unavailable')
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
@@ -1609,7 +1609,7 @@ test('P-Δ：允许端部释放与单元均布荷载（线性单元的能力边�
         nodes: [1, 2],
         material: 'C30',
         props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1], section: '300×600' },
-        releases: { i: ['ry', 'rz'] },
+        releases: { i: ['rv', 'rw'] },
       },
     ],
   })
@@ -1708,7 +1708,7 @@ test('几何非线性静力：阶段子模型（staged）允许工况带 gravity
         nodes: [1, 2],
         material: 'C30',
         props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
-        releases: { i: ['rz'] },
+        releases: { i: ['rw'] },
       },
     ],
     loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }], gravity: 1 }],
@@ -1876,7 +1876,7 @@ test('几何非线性静力：端部释放报 error，给出可行的铰接做�
   const model = mutable(nonlinearModel())
   model.elements[0] = {
     ...model.elements[0]!,
-    releases: { j: ['ry', 'rz'] },
+    releases: { j: ['rv', 'rw'] },
   }
   const report = validateAnalysisModel(model, corotationalTypes())
   assert.equal(report.ok, false)
@@ -1901,7 +1901,7 @@ test('几何非线性静力：塑性铰单元的端部释放按 frame3d-plastic 
       // 让本用例只剩"释放"这一个能力问题。
       plastic: { myI: 1e5, mzI: 1e5, myJ: 1e5, mzJ: 1e5, alpha: 0.02 },
     },
-    releases: { j: ['ry', 'rz'] },
+    releases: { j: ['rv', 'rw'] },
   }
   const report = validateAnalysisModel(model, plasticNonlinearTypes())
   assert.equal(report.ok, false)
@@ -1966,7 +1966,7 @@ test('几何非线性静力：畸形输入不抛异常（工况缺字段 / 释�
   const badRelease = mutable(nonlinearModel())
   badRelease.elements[0] = foreign<AnalysisElement>({
     ...badRelease.elements[0],
-    releases: { i: 'ry' },
+    releases: { i: 'rv' },
   })
   assert.doesNotThrow(() => validateAnalysisModel(badRelease, corotationalTypes()))
 })
@@ -2101,7 +2101,7 @@ test('弧长法：约束 + 弹簧同自由度仍报 error（内核仍拒绝）',
 
 test('弧长法：端部释放报 error（共旋单元没有 hinge 入口）', () => {
   const model = mutable(arcLengthModel())
-  model.elements[0] = { ...model.elements[0]!, releases: { i: ['ry'] } }
+  model.elements[0] = { ...model.elements[0]!, releases: { i: ['rv'] } }
   const report = validateAnalysisModel(model, corotationalTypes())
   assert.equal(report.ok, false)
   const issue = report.issues.find((item) => item.code === 'element-release-in-nonlinear')

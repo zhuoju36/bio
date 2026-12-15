@@ -17,7 +17,7 @@ import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import {
   CONVENTIONS,
-  FORMAT_VERSION,
+  FORMAT_VERSION_COORDINATE,
   NODE_SNAP_TOLERANCE,
   nodeKey,
   normalizeNodeRefs,
@@ -38,7 +38,7 @@ const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000074')
  */
 function baseDocument(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: GUID,
     name: 'P7.4 编组连接与节点',
     units: 'SI',

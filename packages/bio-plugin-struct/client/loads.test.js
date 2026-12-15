@@ -65,7 +65,7 @@ function fixtureDocument() {
         name: '风载样式',
         kind: 'wind',
         loads: [
-          { kind: 'line', member: 1, direction: 'local-y', q: 5000 },
+          { kind: 'line', member: 1, direction: 'local-w', q: 5000 },
           { kind: 'surface', member: 3, direction: 'global-Z', q: 2000 },
         ],
       },
@@ -168,24 +168,24 @@ test('expandCaseLoads：AI 只加荷载样式时，不把样式名误报成"当�
 test('memberDirectionVector / plateDirectionVector：局部与全局方向', () => {
   const basis = {
     axis: [1, 0, 0],
-    width: [0, 1, 0],
     height: [0, 0, 1],
+    width: [0, -1, 0],
   }
-  closeVec(memberDirectionVector('local-x', basis), [1, 0, 0])
-  closeVec(memberDirectionVector('local-y', basis), [0, 1, 0])
-  closeVec(memberDirectionVector('local-z', basis), [0, 0, 1])
+  closeVec(memberDirectionVector('local-u', basis), [1, 0, 0])
+  closeVec(memberDirectionVector('local-v', basis), [0, 0, 1])
+  closeVec(memberDirectionVector('local-w', basis), [0, -1, 0])
   closeVec(memberDirectionVector('global-Z', basis), [0, 0, 1])
   // `gravity` 与 `global-Z` 不是别名：方向向量相反（q > 0 向下）。
   closeVec(memberDirectionVector('gravity', basis), [0, 0, -1])
   assert.equal(memberDirectionVector('diagonal', basis), null)
-  assert.equal(memberDirectionVector('local-y', null), null)
+  assert.equal(memberDirectionVector('local-v', null), null)
 
   const axes = {
-    e1: [1, 0, 0],
-    e2: [0, 1, 0],
-    e3: [0, 0, 1],
+    u: [1, 0, 0],
+    v: [0, 1, 0],
+    w: [0, 0, 1],
   }
-  closeVec(plateDirectionVector('local-z', axes), [0, 0, 1])
+  closeVec(plateDirectionVector('local-w', axes), [0, 0, 1])
   closeVec(plateDirectionVector('global-X', axes), [1, 0, 0])
   closeVec(plateDirectionVector('gravity', axes), [0, 0, -1])
   assert.equal(plateDirectionVector('unknown', axes), null)
@@ -226,7 +226,7 @@ test('loadLabel：结点力、线荷载、面荷载、温度与零荷载', () =>
   assert.equal(loadLabel({ kind: 'nodal', components: { fz: -60_000 } }, 1), '60 kN')
   // 组合系数 1.2：标签按放大后的值显示，与箭头长度同一口径
   assert.equal(loadLabel({ kind: 'nodal', components: { fz: -60_000 } }, 1.2), '72 kN')
-  assert.equal(loadLabel({ kind: 'line', direction: 'local-y', q: 12_000 }, 1), 'q 12 kN/m')
+  assert.equal(loadLabel({ kind: 'line', direction: 'local-v', q: 12_000 }, 1), 'q 12 kN/m')
   assert.equal(loadLabel({ kind: 'surface', direction: 'global-Z', q: 3500 }, 1), 'p 3.5 kN/m²')
   assert.equal(loadLabel({ kind: 'temperature', dtUniform: 15 }, 1), 'ΔT 15.0 K')
   assert.equal(loadLabel({ kind: 'nodal', components: { fz: 0 } }, 1), null)
@@ -289,7 +289,7 @@ test('selfWeightEntries：按 A·L·ρ·系数 给每个构件一个相对重量
 })
 
 const END_FORCES = {
-  // 12 元组：i 端 [N,Vy,Vz,T,My,Mz]，j 端 [N,Vy,Vz,T,My,Mz]。
+  // 12 元组：i 端 [N,Vv,Vw,T,Mv,Mw]，j 端 [N,Vv,Vw,T,Mv,Mw]。
   // 端力是"节点作用在单元上的力"，截面内力要换算符号（见下面的测试）。
   values: [-1000, 20, 5, -300, -120, -50, 1000, -20, -5, 300, 240, -30],
   offsets: [0, 12],
@@ -302,18 +302,18 @@ test('sectionForcesFromTuple：按 stress.ts / ADR-0021 的符号约定换算（
   const forces = sectionForcesFromTuple(END_FORCES.values)
   assert.notEqual(forces, null)
   close(forces.i.N, 1000)
-  close(forces.i.Vy, 20)
-  close(forces.i.Vz, 5)
+  close(forces.i.Vv, 20)
+  close(forces.i.Vw, 5)
   close(forces.i.T, 300)
-  close(forces.i.My, 120)
-  close(forces.i.Mz, 50)
+  close(forces.i.Mv, 120)
+  close(forces.i.Mw, 50)
   close(forces.j.N, 1000)
-  close(forces.j.Vy, 20)
-  close(forces.j.Vz, 5)
+  close(forces.j.Vv, 20)
+  close(forces.j.Vw, 5)
   // i 端 −local[3]、j 端 +local[9]：两端是**同一个**截面扭矩。
   close(forces.j.T, 300)
-  close(forces.j.My, 240)
-  close(forces.j.Mz, -30)
+  close(forces.j.Mv, 240)
+  close(forces.j.Mw, -30)
   // 长度不对/含 NaN 一律 null，不返回半个结果
   assert.equal(sectionForcesFromTuple([1, 2]), null)
   assert.equal(sectionForcesFromTuple([...END_FORCES.values.slice(0, 11), Number.NaN]), null)
@@ -332,11 +332,11 @@ test('sectionForcesFromTuple：扭矩 i 端取反、j 端正号（−local[3] = 
 test('internalForceSamples：六类分量各自取对应端力，桩号含两端', () => {
   const expected = {
     N: [1000, 1000],
-    Vy: [20, 20],
-    Vz: [5, 5],
+    Vv: [20, 20],
+    Vw: [5, 5],
     T: [300, 300],
-    My: [120, 240],
-    Mz: [50, -30],
+    Mv: [120, 240],
+    Mw: [50, -30],
   }
   for (const [component, [first, last]] of Object.entries(expected)) {
     const sampled = internalForceSamples(END_FORCES, 7, component)
@@ -360,12 +360,12 @@ test('internalForceSamples：非法分量给原因，不猜一个分量', () => 
 })
 
 test('internalForceSamples：缺表/缺单元/口径不对都给原因', () => {
-  assert.match(internalForceSamples(null, 7, 'Mz').error, /没有端力表/)
-  assert.match(internalForceSamples(END_FORCES, 99, 'Mz').error, /没有单元/)
+  assert.match(internalForceSamples(null, 7, 'Mw').error, /没有端力表/)
+  assert.match(internalForceSamples(END_FORCES, 99, 'Mw').error, /没有单元/)
   const global = { ...END_FORCES, bases: ['global'], types: ['shell4'] }
-  assert.match(internalForceSamples(global, 7, 'Mz').error, /口径/)
+  assert.match(internalForceSamples(global, 7, 'Mw').error, /口径/)
   const broken = { ...END_FORCES, offsets: [0] }
-  assert.match(internalForceSamples(broken, 7, 'Mz').error, /不自洽/)
+  assert.match(internalForceSamples(broken, 7, 'Mw').error, /不自洽/)
   const ok = localElementEndForces(END_FORCES, 7)
   assert.equal(ok.error, null)
   assert.equal(ok.tuple.length, 12)
@@ -384,20 +384,20 @@ function endForcesOf(tuple, elementId = 7) {
 }
 
 test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 / 符号与用户裁决一致', () => {
-  // 顺序就是 Ribbon 与设置里的顺序：弯矩 My、Mz → 剪力 Vy、Vz → 轴力 → 扭矩。
+  // 顺序就是 Ribbon 与设置里的顺序：弯矩 Mv、Mw → 剪力 Vv、Vw → 轴力 → 扭矩。
   assert.deepEqual(Object.keys(RESULT_FORCE_VIEWS), [
-    'momentY',
-    'momentZ',
-    'shearY',
-    'shearZ',
+    'momentV',
+    'momentW',
+    'shearV',
+    'shearW',
     'axial',
     'torsion',
   ])
   const expected = {
-    momentY: { component: 'My', axis: 'height', sign: 1, label: '弯矩 M_y' },
-    momentZ: { component: 'Mz', axis: 'width', sign: -1, label: '弯矩 M_z' },
-    shearY: { component: 'Vy', axis: 'width', sign: 1, label: '剪力 V_y' },
-    shearZ: { component: 'Vz', axis: 'height', sign: 1, label: '剪力 V_z' },
+    momentV: { component: 'Mv', axis: 'width', sign: 1, label: '弯矩 M_v' },
+    momentW: { component: 'Mw', axis: 'height', sign: -1, label: '弯矩 M_w' },
+    shearV: { component: 'Vv', axis: 'height', sign: 1, label: '剪力 V_v' },
+    shearW: { component: 'Vw', axis: 'width', sign: 1, label: '剪力 V_w' },
     axial: { component: 'N', axis: 'width', sign: 1, label: '轴力 N' },
     torsion: { component: 'T', axis: 'height', sign: 1, label: '扭矩 T' },
   }
@@ -420,10 +420,10 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
   assert.deepEqual([...RESULT_VIEWS], [
     'none',
     'deformation',
-    'momentY',
-    'momentZ',
-    'shearY',
-    'shearZ',
+    'momentV',
+    'momentW',
+    'shearV',
+    'shearW',
     'axial',
     'torsion',
     'stress',
@@ -435,10 +435,10 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
 
 test('forceViewFor：六个视图按各自分量取采样并乘符号（表驱动，1 条覆盖 6 个）', () => {
   const cases = [
-    ['momentY', 'My', 'height', 1, [120, 240]],
-    ['momentZ', 'Mz', 'width', -1, [-50, 30]],
-    ['shearY', 'Vy', 'width', 1, [20, 20]],
-    ['shearZ', 'Vz', 'height', 1, [5, 5]],
+    ['momentV', 'Mv', 'width', 1, [120, 240]],
+    ['momentW', 'Mw', 'height', -1, [-50, 30]],
+    ['shearV', 'Vv', 'height', 1, [20, 20]],
+    ['shearW', 'Vw', 'width', 1, [5, 5]],
     ['axial', 'N', 'width', 1, [1000, 1000]],
     ['torsion', 'T', 'height', 1, [300, 300]],
   ]
@@ -466,14 +466,14 @@ test('forceViewFor：分量为 0 时仍返回采样（零线），不报错', ()
 })
 
 test('forceViewFor：缺表/缺单元/未知视图都给原因', () => {
-  assert.match(forceViewFor(null, 7, 'momentZ').error, /没有端力表/)
-  assert.match(forceViewFor(endForcesOf(new Array(12).fill(0)), 99, 'momentZ').error, /没有单元/)
-  const unknown = forceViewFor(END_FORCES, 7, 'shearX')
+  assert.match(forceViewFor(null, 7, 'momentW').error, /没有端力表/)
+  assert.match(forceViewFor(endForcesOf(new Array(12).fill(0)), 99, 'momentW').error, /没有单元/)
+  const unknown = forceViewFor(END_FORCES, 7, 'shearU')
   assert.equal(unknown.stations, null)
-  assert.match(unknown.error, /未知内力视图 shearX/)
-  assert.match(unknown.error, /momentY/)
+  assert.match(unknown.error, /未知内力视图 shearU/)
+  assert.match(unknown.error, /momentV/)
   // 原型键不能当视图：否则会拿到一个函数再读 .component。
-  assert.equal(isForceView('momentY'), true)
+  assert.equal(isForceView('momentV'), true)
   assert.equal(isForceView('deformation'), false)
   assert.equal(isForceView('toString'), false)
   assert.equal(isForceView(null), false)
@@ -488,10 +488,10 @@ test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯�
   const legacy = RESULT_VIEWS.filter((view) => view !== 'none')
   assert.deepEqual(legacy, [
     'deformation',
-    'momentY',
-    'momentZ',
-    'shearY',
-    'shearZ',
+    'momentV',
+    'momentW',
+    'shearV',
+    'shearW',
     'axial',
     'torsion',
     'stress',
@@ -704,27 +704,27 @@ test('compressLinearStations：同号 11 桩号的三角带顶点数从 22 降�
 /** 由截面内力（stress.ts 口径）反构 12 元组，只填测试要用的分量。 */
 function tupleFromSectionForces(i = {}, j = {}) {
   const tuple = new Array(12).fill(0)
-  // i 端：N=−t[0]、Vy=t[1]、Vz=t[2]、T=−t[3]、My=−t[4]、Mz=−t[5]
+  // i 端：N=−t[0]、Vv=t[1]、Vw=t[2]、T=−t[3]、Mv=−t[4]、Mw=−t[5]
   if (i.N !== undefined) tuple[0] = -i.N
-  if (i.Vy !== undefined) tuple[1] = i.Vy
-  if (i.Vz !== undefined) tuple[2] = i.Vz
+  if (i.Vv !== undefined) tuple[1] = i.Vv
+  if (i.Vw !== undefined) tuple[2] = i.Vw
   if (i.T !== undefined) tuple[3] = -i.T
-  if (i.My !== undefined) tuple[4] = -i.My
-  if (i.Mz !== undefined) tuple[5] = -i.Mz
-  // j 端：N=t[6]、Vy=−t[7]、Vz=−t[8]、T=t[9]、My=t[10]、Mz=t[11]
+  if (i.Mv !== undefined) tuple[4] = -i.Mv
+  if (i.Mw !== undefined) tuple[5] = -i.Mw
+  // j 端：N=t[6]、Vv=−t[7]、Vw=−t[8]、T=t[9]、Mv=t[10]、Mw=t[11]
   if (j.N !== undefined) tuple[6] = j.N
-  if (j.Vy !== undefined) tuple[7] = -j.Vy
-  if (j.Vz !== undefined) tuple[8] = -j.Vz
+  if (j.Vv !== undefined) tuple[7] = -j.Vv
+  if (j.Vw !== undefined) tuple[8] = -j.Vw
   if (j.T !== undefined) tuple[9] = j.T
-  if (j.My !== undefined) tuple[10] = j.My
-  if (j.Mz !== undefined) tuple[11] = j.Mz
+  if (j.Mv !== undefined) tuple[10] = j.Mv
+  if (j.Mw !== undefined) tuple[11] = j.Mw
   return tuple
 }
 
 const zeroDistributed = () => ({
-  x: { q1: 0, q2: 0 },
-  y: { q1: 0, q2: 0 },
-  z: { q1: 0, q2: 0 },
+  u: { q1: 0, q2: 0 },
+  v: { q1: 0, q2: 0 },
+  w: { q1: 0, q2: 0 },
 })
 
 /** 找最接近 s 的桩号（解析根可能落在任意位置）。 */
@@ -745,12 +745,12 @@ test('expandCaseLoads：当前 schema 按名字引用（loads[].pattern / factor
         kind: 'dead',
         selfWeightMultiplier: 1,
         loads: [
-          { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
-          { kind: 'line', member: 1, direction: 'local-z', q: -5000, q2: -15_000 },
+          { kind: 'line', member: 1, direction: 'local-v', q: -10_000 },
+          { kind: 'line', member: 1, direction: 'local-v', q: -5000, q2: -15_000 },
         ],
       },
       { id: 11, name: '活载样式', kind: 'live', loads: [
-        { kind: 'line', member: 1, direction: 'local-z', q: -2000 },
+        { kind: 'line', member: 1, direction: 'local-v', q: -2000 },
       ] },
     ],
     loadCases: [
@@ -786,32 +786,32 @@ test('expandCaseLoads：当前 schema 按名字引用（loads[].pattern / factor
 
 test('memberLineLoads：UDL / 梯形 / 系数求和与方向投影（local 直接取）', () => {
   const entries = [
-    { load: { kind: 'line', member: 1, direction: 'local-z', q: -10_000 }, factor: 1 },
-    { load: { kind: 'line', member: 1, direction: 'local-z', q: -5000, q2: -15_000 }, factor: 0.5 },
+    { load: { kind: 'line', member: 1, direction: 'local-v', q: -10_000 }, factor: 1 },
+    { load: { kind: 'line', member: 1, direction: 'local-v', q: -5000, q2: -15_000 }, factor: 0.5 },
     // 其它构件 / 非线荷载不参与。
-    { load: { kind: 'line', member: 2, direction: 'local-z', q: 99_999 }, factor: 1 },
+    { load: { kind: 'line', member: 2, direction: 'local-v', q: 99_999 }, factor: 1 },
     { load: { kind: 'surface', member: 1, direction: 'global-Z', q: -1 }, factor: 1 },
   ]
-  const basis = memberBasis([0, 0, 0], [6, 0, 0], [0, 1, 0])
+  const basis = memberBasis([0, 0, 0], [6, 0, 0], [0, -1, 0])
   const distributed = memberLineLoads(entries, 1, basis, 6)
   assert.deepEqual(distributed.warnings, [])
-  close(distributed.z.q1, -10_000 + -5000 * 0.5)
-  close(distributed.z.q2, -10_000 + -15_000 * 0.5)
-  close(distributed.x.q1, 0)
-  close(distributed.y.q1, 0)
+  close(distributed.v.q1, -10_000 + -5000 * 0.5)
+  close(distributed.v.q2, -10_000 + -15_000 * 0.5)
+  close(distributed.u.q1, 0)
+  close(distributed.w.q1, 0)
 
   // 方向非法 / 强度非法：跳过并给 warning，不把方向当 0。
   const bad = memberLineLoads(
     [
       { load: { kind: 'line', member: 1, direction: 'local-q', q: 1000 }, factor: 1 },
-      { load: { kind: 'line', member: 1, direction: 'local-z', q: Number.NaN }, factor: 1 },
-      { load: { kind: 'line', member: 1, direction: 'local-z', q: 1, q2: Infinity }, factor: 1 },
+      { load: { kind: 'line', member: 1, direction: 'local-v', q: Number.NaN }, factor: 1 },
+      { load: { kind: 'line', member: 1, direction: 'local-v', q: 1, q2: Infinity }, factor: 1 },
     ],
     1,
     basis,
     6,
   )
-  close(bad.z.q1, 0)
+  close(bad.v.q1, 0)
   assert.equal(bad.warnings.length, 3)
   assert.match(bad.warnings[0], /方向/)
   assert.match(bad.warnings[1], /i 端集度/)
@@ -819,20 +819,20 @@ test('memberLineLoads：UDL / 梯形 / 系数求和与方向投影（local 直�
 })
 
 test('memberLineLoads：global 方向用局部基投影（水平梁 / 竖柱）', () => {
-  // 水平梁沿 +X：bDir=(0,1,0) → 局部 y=global Y、局部 z=global Z。
-  const beam = memberBasis([0, 0, 0], [6, 0, 0], [0, 1, 0])
+  // 水平梁沿 +X：SAP2000 默认 u=+X, v=+Z(高), w=-Y(宽)。
+  const beam = memberBasis([0, 0, 0], [6, 0, 0], [0, -1, 0])
   const beamLoad = memberLineLoads(
     [{ load: { kind: 'line', member: 1, direction: 'global-Z', q: -10_000 }, factor: 1 }],
     1,
     beam,
     6,
   )
-  close(beamLoad.z.q1, -10_000)
-  close(beamLoad.y.q1, 0)
-  close(beamLoad.x.q1, 0)
+  close(beamLoad.v.q1, -10_000)
+  close(beamLoad.w.q1, 0)
+  close(beamLoad.u.q1, 0)
 
-  // 竖柱沿 +Z：局部 x=global Z（轴力）、局部 y=global X、局部 z=global Y。
-  const column = memberBasis([0, 0, 0], [0, 0, 6], [1, 0, 0])
+  // 竖柱沿 +Z：SAP2000 默认 u=+Z(轴向), v=+X(高), w=+Y(宽)。
+  const column = memberBasis([0, 0, 0], [0, 0, 6], [0, 1, 0])
   const columnLoad = memberLineLoads(
     [
       { load: { kind: 'line', member: 2, direction: 'global-Z', q: -9000 }, factor: 1 },
@@ -843,63 +843,63 @@ test('memberLineLoads：global 方向用局部基投影（水平梁 / 竖柱）'
     column,
     6,
   )
-  close(columnLoad.x.q1, -9000)
-  close(columnLoad.y.q1, 5000)
-  close(columnLoad.z.q1, 7000)
-  // local-z 直接取局部 z，不经过全局投影。
+  close(columnLoad.u.q1, -9000)
+  close(columnLoad.v.q1, 5000)
+  close(columnLoad.w.q1, 7000)
+  // local-w 直接取局部 w，不经过全局投影。
   const local = memberLineLoads(
-    [{ load: { kind: 'line', member: 2, direction: 'local-z', q: -3000 }, factor: 1 }],
+    [{ load: { kind: 'line', member: 2, direction: 'local-w', q: -3000 }, factor: 1 }],
     2,
     column,
     6,
   )
-  close(local.z.q1, -3000)
-  close(local.x.q1, 0)
+  close(local.w.q1, -3000)
+  close(local.u.q1, 0)
 })
 
-test('memberLineLoads：gravity 水平梁按 qz 投影；竖杆轴向按等效端力（不喂内力图）并 warning', () => {
-  // 水平梁沿 +X：重力全部落在局部 z 上（qz = −q），与 P283 逐位一致。
-  const beam = memberBasis([0, 0, 0], [6, 0, 0], [0, 1, 0])
+test('memberLineLoads：gravity 水平梁按 qv 投影；竖杆轴向按等效端力（不喂内力图）并 warning', () => {
+  // 水平梁沿 +X：重力全部落在局部 v 上（qv = −q），与 SAP2000 +v=+Z 一致。
+  const beam = memberBasis([0, 0, 0], [6, 0, 0], [0, -1, 0])
   const horizontal = memberLineLoads(
     [{ load: { kind: 'line', member: 1, direction: 'gravity', q: 10_000 }, factor: 1 }],
     1,
     beam,
     6,
   )
-  close(horizontal.z.q1, -10_000)
-  close(horizontal.x.q1, 0)
+  close(horizontal.v.q1, -10_000)
+  close(horizontal.u.q1, 0)
   assert.deepEqual(horizontal.warnings, [])
 
   // 竖柱沿 +Z：gravity 全部是轴向（派生层折算成等效端力），内力图不能把它
   // 当成跨间分布荷载——否则解析闭合条件对不上；显式给 warning 说明等效。
-  const column = memberBasis([0, 0, 0], [0, 0, 6], [1, 0, 0])
+  const column = memberBasis([0, 0, 0], [0, 0, 6], [0, 1, 0])
   const vertical = memberLineLoads(
     [{ load: { kind: 'line', member: 2, direction: 'gravity', q: 10_000 }, factor: 1 }],
     2,
     column,
     6,
   )
-  close(vertical.x.q1, 0)
-  close(vertical.y.q1, 0)
-  close(vertical.z.q1, 0)
+  close(vertical.u.q1, 0)
+  close(vertical.v.q1, 0)
+  close(vertical.w.q1, 0)
   assert.equal(vertical.warnings.length, 1)
   assert.match(vertical.warnings[0], /等效端节点力/)
   assert.match(vertical.warnings[0], /内力图/)
 })
 
-test('UDL 简支梁：Vy 线性到 −30 kN、Mz(3)=45 kN·m、两端回到端力', () => {
+test('UDL 简支梁：Vv 线性到 −30 kN、Mw(3)=45 kN·m、两端回到端力', () => {
   const L = 6
   const q = -10_000
-  const table = endForcesOf(tupleFromSectionForces({ Vy: 30_000, Mz: 0 }, { Vy: -30_000, Mz: 0 }))
-  const distributed = { ...zeroDistributed(), y: { q1: q, q2: q } }
-  const shear = internalForceSamples(table, 7, 'Vy', 16, undefined, { distributed, length: L })
+  const table = endForcesOf(tupleFromSectionForces({ Vv: 30_000, Mw: 0 }, { Vv: -30_000, Mw: 0 }))
+  const distributed = { ...zeroDistributed(), v: { q1: q, q2: q } }
+  const shear = internalForceSamples(table, 7, 'Vv', 16, undefined, { distributed, length: L })
   assert.equal(shear.error, null)
   close(stationAt(shear.stations, 0).value, 30_000)
   close(stationAt(shear.stations, 1).value, -30_000)
   // 剪力线性：中点 = 0。
   close(stationAt(shear.stations, 0.5).value, 0)
 
-  const moment = internalForceSamples(table, 7, 'Mz', 16, undefined, { distributed, length: L })
+  const moment = internalForceSamples(table, 7, 'Mw', 16, undefined, { distributed, length: L })
   assert.equal(moment.error, null)
   assert.ok(moment.stations.length >= 17, `解析采样至少 17 点，实际 ${moment.stations.length}`)
   close(stationAt(moment.stations, 0).value, 0)
@@ -915,18 +915,17 @@ test('梯形荷载：手算 R_i=25 kN、M_mid=45 kN·m，与解析公式逐位�
   const L = 6
   const q1 = -5000
   const q2 = -15_000
-  // 手算：ΣQ = −60 kN；对 j 端取矩 R_i·L = −∫q(L−x) → R_i = 25 kN。
-  const table = endForcesOf(tupleFromSectionForces({ Vy: 25_000, Mz: 0 }, { Vy: -35_000, Mz: 0 }))
-  const distributed = { ...zeroDistributed(), y: { q1, q2 } }
-  const shear = internalForceSamples(table, 7, 'Vy', 16, undefined, { distributed, length: L })
+  // 手算：ΣQ = −60 kN；对 j 端取矩 R_i·L = −∫q(L−s) → R_i = 25 kN。
+  const table = endForcesOf(tupleFromSectionForces({ Vv: 25_000, Mw: 0 }, { Vv: -35_000, Mw: 0 }))
+  const distributed = { ...zeroDistributed(), v: { q1, q2 } }
+  const shear = internalForceSamples(table, 7, 'Vv', 16, undefined, { distributed, length: L })
   assert.equal(shear.error, null)
   close(stationAt(shear.stations, 0).value, 25_000)
   close(stationAt(shear.stations, 1).value, -35_000)
-  // 梯形剪力是二次：s=0.25 处 = 25 − 5·1.5 − 10·1.5²/12... 直接手算：
-  // Qy(1.5) = −5000·1.5 + (−10000)·2.25/(2·6) → Vy = 25000 − 7500 − 1875 = 15625 N。
+  // 梯形剪力是二次：s=0.25 处 = 25 − 5·1.5 − 10·1.5²/12 → Vv = 25000 − 7500 − 1875 = 15625 N。
   close(stationAt(shear.stations, 0.25).value, 15_625, 1e-6)
 
-  const moment = internalForceSamples(table, 7, 'Mz', 16, undefined, { distributed, length: L })
+  const moment = internalForceSamples(table, 7, 'Mw', 16, undefined, { distributed, length: L })
   assert.equal(moment.error, null)
   close(stationAt(moment.stations, 0).value, 0)
   close(stationAt(moment.stations, 1).value, 0)
@@ -941,8 +940,8 @@ test('梯形荷载：手算 R_i=25 kN、M_mid=45 kN·m，与解析公式逐位�
 test('未知自重残余：端力差推出均布 q=−10 kN/m 并闭合', () => {
   const L = 6
   // 求解结果只给端力（跨间自重的 q 不在文档显式荷载里）。
-  const table = endForcesOf(tupleFromSectionForces({ Vy: 30_000, Mz: 0 }, { Vy: -30_000, Mz: 0 }))
-  const sampled = internalForceSamples(table, 7, 'Mz', 16, undefined, {
+  const table = endForcesOf(tupleFromSectionForces({ Vv: 30_000, Mw: 0 }, { Vv: -30_000, Mw: 0 }))
+  const sampled = internalForceSamples(table, 7, 'Mw', 16, undefined, {
     distributed: zeroDistributed(),
     length: L,
   })
@@ -955,8 +954,8 @@ test('未知非均布荷载：端力与"均布 + 已知线性"不闭合 → 不�
   const L = 6
   // 端力来自 q1=−5 / q2=−15 的梯形，但显式分布给 0：残余只能反推出均布
   // −10 kN/m，M(L) = 25·6 − 10·36/2 = −30 kN·m ≠ 0，必须拒绝而不是画假图。
-  const table = endForcesOf(tupleFromSectionForces({ Vy: 25_000, Mz: 0 }, { Vy: -35_000, Mz: 0 }))
-  const sampled = internalForceSamples(table, 7, 'Mz', 16, undefined, {
+  const table = endForcesOf(tupleFromSectionForces({ Vv: 25_000, Mw: 0 }, { Vv: -35_000, Mw: 0 }))
+  const sampled = internalForceSamples(table, 7, 'Mw', 16, undefined, {
     distributed: zeroDistributed(),
     length: L,
   })
@@ -993,16 +992,16 @@ test('零点分段：端弯矩 +40/−40 的线性 M 在 L/2 分成两段、各�
 
 test('零点分段：三次弯矩的三个根全部收进采样并切成四段', () => {
   const L = 4
-  // M(x) = 1000·(x−1)(x−2)(x−3) = 1000x³ − 6000x² + 11000x − 6000。
-  // 对照公式：q1 = −12k、q2 = +12k、Vy_i = 11k、Mz_i = −6k、Mz_j = +6k。
+  // M(s) = 1000·(s−1)(s−2)(s−3) = 1000s³ − 6000s² + 11000s − 6000。
+  // 对照公式：q1 = −12k、q2 = +12k、Vv_i = 11k、Mw_i = −6k、Mw_j = +6k。
   const k = 1000
   const q1 = -12 * k
   const q2 = 12 * k
   const table = endForcesOf(
-    tupleFromSectionForces({ Vy: 11 * k, Mz: -6 * k }, { Vy: 11 * k, Mz: 6 * k }),
+    tupleFromSectionForces({ Vv: 11 * k, Mw: -6 * k }, { Vv: 11 * k, Mw: 6 * k }),
   )
-  const distributed = { ...zeroDistributed(), y: { q1, q2 } }
-  const sampled = internalForceSamples(table, 7, 'Mz', 17, undefined, { distributed, length: L })
+  const distributed = { ...zeroDistributed(), v: { q1, q2 } }
+  const sampled = internalForceSamples(table, 7, 'Mw', 17, undefined, { distributed, length: L })
   assert.equal(sampled.error, null)
   for (const s of [0.25, 0.5, 0.75]) {
     close(stationAt(sampled.stations, s).value, 0, 1e-6)
@@ -1015,7 +1014,7 @@ test('零点分段：三次弯矩的三个根全部收进采样并切成四段',
 })
 
 test('回归：不传 options 时线性路径逐位不变（11 桩号 / 端点平均）', () => {
-  for (const component of ['N', 'Vy', 'Vz', 'T', 'My', 'Mz']) {
+  for (const component of ['N', 'Vv', 'Vw', 'T', 'Mv', 'Mw']) {
     const legacy = internalForceSamples(END_FORCES, 7, component)
     assert.equal(legacy.stations.length, 11)
     close(legacy.stations[0].value, sectionForcesFromTuple(END_FORCES.values).i[component])
@@ -1028,10 +1027,10 @@ test('回归：不传 options 时线性路径逐位不变（11 桩号 / 端点�
 /* ───────────────────── gravity（世界重力方向） ───────────────────── */
 
 test('显示层：gravity 全局方向是 (0,0,-1)，与 global-Z 的 (0,0,1) 不同', () => {
-  const basis = { axis: [1, 0, 0], width: [0, 1, 0], height: [0, 0, 1] }
+  const basis = { axis: [1, 0, 0], height: [0, 0, 1], width: [0, -1, 0] }
   assert.deepEqual(memberDirectionVector('gravity', basis), [0, 0, -1])
   assert.deepEqual(memberDirectionVector('global-Z', basis), [0, 0, 1])
-  const axes = { e1: [1, 0, 0], e2: [0, 1, 0], e3: [0, 0, 1] }
+  const axes = { u: [1, 0, 0], v: [0, 1, 0], w: [0, 0, 1] }
   assert.deepEqual(plateDirectionVector('gravity', axes), [0, 0, -1])
 })
 
@@ -1048,24 +1047,24 @@ test('显示层：结点 gravity 的箭头向下，标签用 |q|；与显式 fz=
   assert.equal(maxima.nodal, 2000)
 })
 
-test('显示层：线荷载 gravity 投影到水平梁的局部 z（q>0 向下），与 local-z 负值一致', () => {
-  const basis = { axis: [1, 0, 0], width: [0, 1, 0], height: [0, 0, 1] }
+test('显示层：线荷载 gravity 投影到水平梁的局部 v（q>0 向下），与 local-v 负值一致', () => {
+  const basis = { axis: [1, 0, 0], height: [0, 0, 1], width: [0, -1, 0] }
   const gravity = memberLineLoads(
     [{ load: { kind: 'line', member: 1, direction: 'gravity', q: 10_000 }, factor: 1 }],
     1,
     basis,
     6,
   )
-  const localZ = memberLineLoads(
-    [{ load: { kind: 'line', member: 1, direction: 'local-z', q: -10_000 }, factor: 1 }],
+  const localV = memberLineLoads(
+    [{ load: { kind: 'line', member: 1, direction: 'local-v', q: -10_000 }, factor: 1 }],
     1,
     basis,
     6,
   )
   assert.deepEqual(gravity.warnings, [])
-  close(gravity.z.q1, -10_000)
-  close(gravity.z.q2, -10_000)
-  close(gravity.z.q1, localZ.z.q1)
-  close(gravity.z.q2, localZ.z.q2)
-  close(gravity.y.q1, 0)
+  close(gravity.v.q1, -10_000)
+  close(gravity.v.q2, -10_000)
+  close(gravity.v.q1, localV.v.q1)
+  close(gravity.v.q2, localV.v.q2)
+  close(gravity.w.q1, 0)
 })

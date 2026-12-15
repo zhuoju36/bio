@@ -60,7 +60,7 @@ function columnModel(loads: readonly Load[]): StructModel {
  * 反转角点顺序（e3 = −Z），用来验证 gravity 在两种绕序下都产生**物理向下**压力。
  */
 function slabModel(
-  direction: 'gravity' | 'global-Z' | 'local-z',
+  direction: 'gravity' | 'global-Z' | 'local-w',
   q: number,
   options: { readonly reverseCorners?: boolean } = {},
 ): StructModel {
@@ -97,7 +97,7 @@ function derive(model: StructModel) {
  * 用于验证"面内分量"路径（P283 时代这里会 `surface-load-projection-degenerate`）。
  */
 function wallModel(
-  direction: 'gravity' | 'global-Z' | 'local-z',
+  direction: 'gravity' | 'global-Z' | 'local-w',
   q: number,
   behavior?: 'shell' | 'plate' | 'membrane',
 ): StructModel {
@@ -176,8 +176,8 @@ function firstCase(model: StructModel): {
     member: number
     element: number
     length: number
-    qx1: number
-    qx2?: number
+    qu1: number
+    qu2?: number
     nodeForces: readonly { node: number; dof: number; value: number }[]
   }[]
   readonly warnings: readonly { code: string; message: string; member?: number }[]
@@ -232,15 +232,15 @@ test('结点荷载 gravity q<0 = 向上（负集度不许当 0，也不许翻方
 
 /* ─────────────────────────── 线荷载 ─────────────────────────── */
 
-test('水平梁 gravity 线荷载 = local-z 的负集度（q>0 向下，本地 z 向上）', () => {
+test('水平梁 gravity 线荷载 = local-v 的负集度（q>0 向下，局部 v=+Z 向上）', () => {
   const gravity = firstCase(
     beamModel([{ kind: 'line', member: 1, direction: 'gravity', q: 10_000 }]),
   )
-  const localZ = firstCase(
-    beamModel([{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }]),
+  const localV = firstCase(
+    beamModel([{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }]),
   )
-  assert.deepEqual(gravity.elementLoads, localZ.elementLoads)
-  assert.deepEqual(gravity.elementLoads[0]?.components, [0, 0, -10_000, 0, 0, 0])
+  assert.deepEqual(gravity.elementLoads, localV.elementLoads)
+  assert.deepEqual(gravity.elementLoads[0]?.components, [0, -10_000, 0, 0, 0, 0])
 })
 
 test('水平梁 gravity 线荷载的两端集度：q2 同样按重力方向投影', () => {
@@ -248,17 +248,17 @@ test('水平梁 gravity 线荷载的两端集度：q2 同样按重力方向投�
     beamModel([{ kind: 'line', member: 1, direction: 'gravity', q: 10_000, q2: 20_000 }]),
   )
   const load = gravity.elementLoads[0]
-  assert.deepEqual(load?.components, [0, 0, -10_000, 0, 0, 0])
-  assert.deepEqual(load?.ramp, [0, 0, -20_000, 0, 0, 0])
+  assert.deepEqual(load?.components, [0, -10_000, 0, 0, 0, 0])
+  assert.deepEqual(load?.ramp, [0, -20_000, 0, 0, 0, 0])
 })
 
 test('线荷载 gravity 在竖杆上：横向为空、轴向按等效端节点力施加（不静默丢）', () => {
   const { forces, elementLoads, equivalentLoads, warnings } = firstCase(
     columnModel([{ kind: 'line', member: 1, direction: 'gravity', q: 10_000 }]),
   )
-  // 竖杆的 e1 ∥ 重力：横向 qy/qz 恒为 0，不能造一条全零 ElementLoad。
+  // 竖杆的 u ∥ 重力：横向 qv/qw 恒为 0，不能造一条全零 ElementLoad。
   assert.deepEqual(elementLoads, [])
-  // 均布轴向 qx = −10000 N/m、L = 4 m：两端各 qx·L/2 = −20000 N。
+  // 均布轴向 qu = −10000 N/m、L = 4 m：两端各 qu·L/2 = −20000 N。
   assert.deepEqual(forces, [
     { node: 1, dof: 2, value: -20_000 },
     { node: 2, dof: 2, value: -20_000 },
@@ -269,8 +269,8 @@ test('线荷载 gravity 在竖杆上：横向为空、轴向按等效端节点�
   assert.equal(equivalent?.member, 1)
   assert.equal(equivalent?.element, 1)
   assertClose(equivalent?.length, 4, '等效段长')
-  assertClose(equivalent?.qx1, -10_000, '轴向集度 qx1')
-  assert.equal(equivalent?.qx2, undefined, '均布不应写 qx2')
+  assertClose(equivalent?.qu1, -10_000, '轴向集度 qu1')
+  assert.equal(equivalent?.qu2, undefined, '均布不应写 qu2')
   assert.deepEqual(equivalent?.nodeForces, forces, 'equivalentLoads.nodeForces 必须逐位等于 forces')
   // 等效端力的**向量和** = 总轴力 q·L（各端力相加，不是逐条取模再相加）。
   assertClose(Math.abs(forces.reduce((sum, force) => sum + force.value, 0)), 10_000 * 4, '总轴力')
@@ -288,13 +288,13 @@ test('线荷载 gravity 在斜杆上：横向进 ElementLoad、轴向等效端�
     ],
   })
   const { forces, elementLoads, equivalentLoads } = firstCase(model)
-  // e1 = (0.6, 0, 0.8)、e3 = (−0.8, 0, 0.6)、e2 = (0, 1, 0)：
-  //   qx = −0.8·20000 = −16000（走向等效端力）
-  //   qy = 0、qz = −0.6·20000 = −12000（进内核横向入口）
+  // SAP2000: u = (0.6, 0, 0.8)、v = (−0.8, 0, 0.6)、w = (0, −1, 0)：
+  //   qu = −0.8·20000 = −16000（走向等效端力）
+  //   qv = −0.6·20000 = −12000（components[1]）、qw = 0
   assert.equal(elementLoads.length, 1)
-  assert.deepEqual(elementLoads[0]?.components, [0, 0, -12_000, 0, 0, 0])
+  assert.deepEqual(elementLoads[0]?.components, [0, -12_000, 0, 0, 0, 0])
   assert.equal(forces.length, 4, '两端点各 2 个非零平动分量（X / Z）')
-  // 轴向均布：每端 f = qx·L/2 = −40000，沿 e1 分解为 (∓24000, 0, ∓32000)。
+  // 轴向均布：每端 f = qu·L/2 = −40000，沿 u 分解为 (∓24000, 0, ∓32000)。
   assert.deepEqual(forces, [
     { node: 1, dof: 0, value: -24_000 },
     { node: 1, dof: 2, value: -32_000 },
@@ -303,7 +303,7 @@ test('线荷载 gravity 在斜杆上：横向进 ElementLoad、轴向等效端�
   ])
   assert.equal(equivalentLoads.length, 1)
   const equivalent = equivalentLoads[0]
-  assertClose(equivalent?.qx1, -16_000, '斜杆轴向集度')
+  assertClose(equivalent?.qu1, -16_000, '斜杆轴向集度')
   assertClose(equivalent?.length, 5, '3-4-5 斜杆长度')
   const total = Math.hypot(
     forces.reduce((sum, force) => sum + (force.dof === 0 ? force.value : 0), 0),
@@ -312,21 +312,20 @@ test('线荷载 gravity 在斜杆上：横向进 ElementLoad、轴向等效端�
   assertClose(total, 16_000 * 5, '轴向等效合力')
 })
 
-test('斜杆 gravity 梯形线荷载：qx2 参与轴向等效（一致节点荷载公式）', () => {
+test('斜杆 gravity 梯形线荷载：qu2 参与轴向等效（一致节点荷载公式）', () => {
   const model = beamModel([{ kind: 'line', member: 1, direction: 'gravity', q: 10_000, q2: 20_000 }], 1, {
     members: [
       { id: 1, kind: 'frame', sectionId: 'sec-2', points: [[0, 0, 0], [3, 0, 4]] },
     ],
   })
   const { forces, equivalentLoads, elementLoads } = firstCase(model)
-  // qx1 = −8000、qx2 = −16000；L = 5。
-  //   F_i = L(2qx1+qx2)/6 = −(5·32000)/6、F_j = L(qx1+2qx2)/6 = −(5·40000)/6
+  // qu1 = −8000、qu2 = −16000；L = 5。
   const equivalent = equivalentLoads[0]
-  assertClose(equivalent?.qx1, -8_000, 'axial qx1')
-  assertClose(equivalent?.qx2, -16_000, 'axial qx2')
-  // 横向 qz 也是梯形（qz1 = −6000、qz2 = −12000）。
-  assert.deepEqual(elementLoads[0]?.components, [0, 0, -6_000, 0, 0, 0])
-  assert.deepEqual(elementLoads[0]?.ramp, [0, 0, -12_000, 0, 0, 0])
+  assertClose(equivalent?.qu1, -8_000, 'axial qu1')
+  assertClose(equivalent?.qu2, -16_000, 'axial qu2')
+  // 横向 qv 也是梯形（qv1 = −6000、qv2 = −12000）。
+  assert.deepEqual(elementLoads[0]?.components, [0, -6_000, 0, 0, 0, 0])
+  assert.deepEqual(elementLoads[0]?.ramp, [0, -12_000, 0, 0, 0, 0])
   // 端力的轴向和 = (qx1+qx2)/2·L = −60000 N；换算到全局 Z 是 −0.8·(−60000)=+48000？
   // 注意符号：qx 是沿 e1 的分量，端力 = f·e1；这里只核对合力模。
   const sumX = forces.reduce((sum, force) => sum + (force.dof === 0 ? force.value : 0), 0)
@@ -432,11 +431,11 @@ test('IR 校验：等效记录与 forces 一致时通过；篡改 nodeForces 后
   const issues = validateAnalysisModel(tampered).issues.map((issue) => issue.code)
   assert.ok(issues.includes('equivalent-load-force-missing'))
 
-  // 只改 qx1 不改端力：总轴力恒等式对不上。
+  // 只改 qu1 不改端力：总轴力恒等式对不上。
   const mismatched = JSON.parse(JSON.stringify(derived.model)) as AnalysisModel
   const entry = mismatched.cases?.[0]?.equivalentLoads?.[0]
   assert.ok(entry !== undefined)
-  ;(entry as { qx1: number }).qx1 = -20_000
+  ;(entry as { qu1: number }).qu1 = -20_000
   assert.ok(
     validateAnalysisModel(mismatched).issues.some(
       (issue) => issue.code === 'equivalent-load-force-inconsistent',
@@ -539,7 +538,7 @@ test('结点 direction 不是 gravity → nodal-load-direction-unsupported', () 
     () =>
       derive(
         beamModel([
-          { kind: 'nodal', member: 1, end: 'i', direction: 'local-z', q: 100 } as unknown as Load,
+          { kind: 'nodal', member: 1, end: 'i', direction: 'local-w', q: 100 } as unknown as Load,
         ]),
       ),
     /nodal-load-direction-unsupported/,

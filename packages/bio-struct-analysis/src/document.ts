@@ -73,7 +73,9 @@ import type { ReleaseDof } from './model.ts'
  * **当前打开格式只接受 {@link FORMAT_VERSION_V8}**。上面各段历史只解释字段为什么
  * 长这样；对应的自动迁移已删除。
  */
-export const FORMAT_VERSION = 6
+export const FORMAT_VERSION_COORDINATE = 6
+
+export const FORMAT_VERSION = 9
 
 /**
  * v8 文档格式版本（**当前唯一可打开的格式**）。
@@ -81,7 +83,7 @@ export const FORMAT_VERSION = 6
  * v6 {@link ProjectDocument} 只是打开路径内部的坐标构造 / 只读投影形状，
  * 不是可打开的文件版本。
  */
-export const FORMAT_VERSION_V8 = 8
+// (v9 removed FORMAT_VERSION_V8; use FORMAT_VERSION = 9)
 
 /** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
 function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -95,7 +97,7 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  * "看起来都正常、结论相反"的结果，计算书也就无法复现。
  * 要改就升级版本号并迁移数据。
  */
-export const CONVENTIONS = 'bio/v1'
+export const CONVENTIONS = 'bio/v2'
 
 /**
  * 文档里允许出现的最小 JSON 值形状。
@@ -1187,18 +1189,18 @@ export interface MemberEndOffsets {
  *
  * | 分量 | 自由度 | 释放后恒为 0 的端内力 |
  * |---|---|---|
- * | `ux` | 沿杆轴平动 | 轴力 `N` |
- * | `uy` | 局部 y 向平动 | 剪力 `V_y` |
- * | `uz` | 局部 z 向平动 | 剪力 `V_z` |
- * | `rx` | 绕杆轴转动 | 扭矩 `T` |
- * | `ry` | 绕局部 y 转动 | 弯矩 `M_y` |
- * | `rz` | 绕局部 z 转动 | 弯矩 `M_z` |
+ * | `du` | 沿杆轴平动 | 轴力 `N` |
+ * | `dv` | 局部 v 向平动 | 剪力 `V_v` |
+ * | `dw` | 局部 w 向平动 | 剪力 `V_w` |
+ * | `ru` | 绕杆轴转动 | 扭矩 `T` |
+ * | `rv` | 绕局部 v 转动 | 弯矩 `M_v` |
+ * | `rw` | 绕局部 w 转动 | 弯矩 `M_w` |
  *
  * ## 允许 / 禁止组合
  *
- *  - ❌ 两端同时释放**同一平动分量**（`ux` / `uy` / `uz`）→ 该方向刚体平移；
- *  - ❌ 两端同时释放**扭转** `rx` → 绕杆轴刚体转动；
- *  - ✅ 两端同时释放**弯曲**（`ry` / `rz`）→ 标准两端铰接；
+ *  - ❌ 两端同时释放**同一平动分量**（`du` / `dv` / `dw`）→ 该方向刚体平移；
+ *  - ❌ 两端同时释放**扭转** `ru` → 绕杆轴刚体转动；
+ *  - ✅ 两端同时释放**弯曲**（`rv` / `rw`）→ 标准两端铰接；
  *  - ✅ 只释放一端任意分量，或一端平动 + 另一端弯曲。
  *
  * 机构组合在文档校验（`member-release-mechanism`）与派生层都会**显式失败**，
@@ -1211,12 +1213,12 @@ export interface MemberEndOffsets {
  * P1 fail-closed，都没有"构件端部"语义；写了就是文档校验 error
  * （`member-release-type-unsupported`），派生层再失败一次。
  *
- * **"只受轴力"的通用表达**：两端都释放 `ry` + `rz`（两端铰接、不传弯矩），
+ * **"只受轴力"的通用表达**：两端都释放 `rv` + `rw`（两端铰接、不传弯矩），
  * 规范插件据此把它当作只受轴力构件、不做抗弯验算。
  *
  * ## 顺序与空值
  *
- * 同一端内分量顺序不构成语义，派生时按 `ux、uy、uz、rx、ry、rz` 固定顺序输出
+ * 同一端内分量顺序不构成语义，派生时按 `du、dv、dw、ru、rv、rw` 固定顺序输出
  * （等价模型要得到同一 `inputHash`）。空数组、只给 `{}`、或整字段省略都表示
  * **没有释放**；只写一端、另一端省略表示只有该端释放。
  *
@@ -1332,62 +1334,61 @@ export type SectionShape =
 /**
  * 截面特性。
  *
- * `A/Iu/Iv/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全且为正；
+ * `A/Iv/Iw/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全且为正；
  * 其余是验算用的（数据清单 §2② 的"截面模量 / 剪切面积 / 塑性发展系数"）。
- * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv/WplU/WplV` m³，
- * `gammaU/gammaV` 无量纲。
+ * 单位：`A/Asv/Asw` m²，`Iv/Iw/J` m⁴，`Wv/Ww/WplV/WplW` m³，
+ * `gammaV/gammaW` 无量纲。
  */
 export interface SectionProperties {
   /** 截面面积（m²）。 */
   readonly A: number
-  /** 绕 u 轴惯性矩（m⁴）。 */
-  readonly Iu: number
-  /** 绕 v 轴惯性矩（m⁴）。 */
+  /** 绕第 2 轴 v（高度方向）惯性矩（m⁴，SAP `I22`）。 */
   readonly Iv: number
+  /** 绕第 3 轴 w（宽度方向）惯性矩（m⁴，SAP `I33`）。 */
+  readonly Iw: number
   /** 扭转常数（m⁴）。 */
   readonly J: number
-  /** 绕 u 轴截面模量（m³）。 */
-  readonly Wu?: number
-  /** 绕 v 轴截面模量（m³）。 */
+  /** 绕第 2 轴 v 截面模量（m³）。 */
   readonly Wv?: number
+  /** 绕第 3 轴 w 截面模量（m³）。 */
+  readonly Ww?: number
   /**
-   * 绕 u 轴的**塑性截面模量**（m³）：`W_pl = ∫|y − y_pna| dA`，即塑性中性轴两侧
+   * 绕第 2 轴 v 的**塑性截面模量**（m³）：`W_pl,v = ∫|w − w_pna| dA`。
+   */
+  readonly WplV?: number
+  /**
+   * 绕第 3 轴 w 的**塑性截面模量**（m³）：`W_pl,w = ∫|v − v_pna| dA`，即塑性中性轴两侧
    * 面积矩之和。`M_p = W_pl·f_y` 里的几何因子。
    *
    * 它是**几何量、与材料无关**（强度 `f_y` / 分项系数属于规范插件，ADR-0018）：
-   * 单材料截面由形状注册表算出（见 `section-shapes.ts` 的 `WplU/WplV`）；
+   * 单材料截面由形状注册表算出（见 `section-shapes.ts` 的 `WplV/WplW`）；
    * 组合截面的"塑性中性轴"取决于各材料强度比，没有单一定义，注册表显式不给。
-   * 给出时必须是正的有限数；派生把它原样写进 `props.WplU`（显式特性路径下
+   * 给出时必须是正的有限数；派生把它原样写进 `props.WplV/WplW`（显式特性路径下
    * `properties` 权威），验算插件从这里取，**不再自己按 `W·γ` 猜**。
    *
    * **不进任何单元类型的 `requiredProps`**：求解器不读 `Wpl`（它不进刚度矩阵），
-   * 缺了 `WplU/WplV` 不影响分析，只影响规范验算（验算应报 `skipped` + 缺什么）。
+   * 缺了 `WplV/WplW` 不影响分析，只影响规范验算（验算应报 `skipped` + 缺什么）。
    */
-  readonly WplU?: number
-  /**
-   * 绕 v 轴的塑性截面模量（m³）。口径与 {@link WplU} 相同：
-   * 几何量、与材料无关，单位 m³。
-   */
-  readonly WplV?: number
-  /** u 向剪切面积（m²）。 */
-  readonly Asu?: number
-  /** v 向剪切面积（m²）。 */
+  readonly WplW?: number
+  /** v 向（高度方向）剪切面积（m²，SAP `AS2`）。 */
   readonly Asv?: number
-  /** u 向塑性发展系数。 */
-  readonly gammaU?: number
-  /** v 向塑性发展系数。 */
+  /** w 向（宽度方向）剪切面积（m²，SAP `AS3`）。 */
+  readonly Asw?: number
+  /** 绕 v 轴塑性发展系数。 */
   readonly gammaV?: number
+  /** 绕 w 轴塑性发展系数。 */
+  readonly gammaW?: number
   /**
-   * 截面**高度**（m，沿 h 方向 = 单元局部 z）：**温度梯度**用。
+   * 截面**高度**（m，沿 h 方向 = 单元局部 v）：**温度梯度**用。
    *
-   * 不是刚度量：它不参与 `A/Iu/Iv/J`，也不进刚度矩阵；只在温度梯度的自由曲率
+   * 不是刚度量：它不参与 `A/Iv/Iw/J`，也不进刚度矩阵；只在温度梯度的自由曲率
    * `κ = −α·ΔT/h` 里充当"截面高度"。因此它与 `properties` 里其它项不同，
    * **允许在不给形状、只给显式特性的截面上单独出现**。
    *
    * 读取顺序见 {@link sectionHeight}：`properties.h` 优先；没有它时，形状参数能
    * 算出高度的截面（`rect` 的 `params.h`、`circle` 的 `params.d` 等）也可以用。
    * 两者都没有、却给了温度梯度 → 派生显式失败（**不**按矩形等效
-   * `h = sqrt(12·Iu/A)` 反算：H 型钢、箱形、圆管都会得到错误的高度，进而把
+   * `h = sqrt(12·Iw/A)` 反算：H 型钢、箱形、圆管都会得到错误的高度，进而把
    * 温度内力静默放大/缩小）。
    */
   readonly h?: number
@@ -2224,18 +2225,20 @@ export interface SurfaceSection {
 export interface DerivedSectionProperties {
   readonly A: number
   readonly centroid: readonly [number, number]
-  readonly Iy: number
-  readonly Iz: number
+  /** 绕第 2 轴 v（高度方向）惯性矩（m⁴，SAP `I22`）。 */
+  readonly Iv: number
+  /** 绕第 3 轴 w（宽度方向）惯性矩（m⁴，SAP `I33`）。 */
+  readonly Iw: number
   /** 扭转常数（近似，按组成）。 */
   readonly J: number
   readonly EA: number
-  readonly EIy: number
-  readonly EIz: number
+  readonly EIv: number
+  readonly EIw: number
   readonly GJ: number
-  /** ρA 求和（kN/m，按 v8 的 density 单位）。 */
+  /** ρA 求和（kN/m，按 v9 的 density 单位）。 */
   readonly massPerLength: number
-  readonly Asy: number
-  readonly Asz: number
+  readonly Asv: number
+  readonly Asw: number
 }
 
 /**
@@ -2859,9 +2862,9 @@ export const GRAVITY_VECTOR = [0, 0, -1] as const
  * 不许静默丢弃——少施加一组荷载的结果会"看起来正常"却偏小。
  */
 export const LOAD_DIRECTIONS = [
-  'local-x',
-  'local-y',
-  'local-z',
+  'local-u',
+  'local-v',
+  'local-w',
   'global-X',
   'global-Y',
   'global-Z',
@@ -5081,8 +5084,8 @@ export interface AnalysisConfig {
  * 分析模型 IR、求解结果都由它派生，不反过来写回。
  */
 export interface ProjectDocument {
-  /** 格式版本；不支持时读取方必须显式拒绝（见 `validateProjectDocument`）。 */
-  readonly formatVersion: typeof FORMAT_VERSION
+  /** 坐标中间形状版本（`6`）；持久化文件请用 `ProjectDocumentV8`（`v9`）。 */
+  readonly formatVersion: typeof FORMAT_VERSION_COORDINATE
   /** 文档标识；跨专业引用用 `{ docGuid, entityId }` 复合键，不给每个实体发 Guid。 */
   readonly guid: Guid
   readonly name: string
@@ -5635,7 +5638,7 @@ export interface StructAxis {
  * 只读投影的输入形状保留，v8 文件已在打开边界直接拒绝（不做迁移）。
  */
 export interface ProjectDocumentV8 {
-  readonly formatVersion: typeof FORMAT_VERSION_V8
+  readonly formatVersion: typeof FORMAT_VERSION
   readonly guid: Guid
   readonly name: string
   readonly units: 'SI'

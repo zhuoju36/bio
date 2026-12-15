@@ -55,19 +55,19 @@ test('分量清单：位移在前 + 张拉膜膜力 + 六个内力；未知值�
     'Ny',
     'Nxy',
     'N',
-    'V_y',
-    'V_z',
+    'V_v',
+    'V_w',
     'T',
-    'M_y',
-    'M_z',
+    'M_v',
+    'M_w',
   ])
   assert.equal(componentUnitSymbol('Nx'), 'kN/m')
   assert.equal(componentKind('Nx'), 'forcePerLength')
-  assert.equal(isResultComponent('M_z'), true)
-  assert.equal(isResultComponent('MZ'), false)
+  assert.equal(isResultComponent('M_w'), true)
+  assert.equal(isResultComponent('MW'), false)
   assert.equal(isResultComponent(undefined), false)
   assert.equal(componentUnitSymbol('N'), 'kN')
-  assert.equal(componentUnitSymbol('M_z'), 'kN·m')
+  assert.equal(componentUnitSymbol('M_w'), 'kN·m')
   assert.equal(componentUnitSymbol('displacement'), 'mm')
   assert.equal(componentKind('N'), 'force')
   assert.equal(componentKind('T'), 'moment')
@@ -81,11 +81,11 @@ test('符号换算与结构插件 sectionForcesFromTuple 逐分量一致（不�
   assert.ok(canonical, '对照函数应能解释 12 元组')
   const memberToElements = new Map([[1, [7]]])
   const caseResult = caseWith([{ elementId: 7, values: tuple }])
-  // 结果表分量 id（V_y / M_z…）与截面内力口径的键（Vy / Mz…）是两套命名：
+  // 结果表分量 id（V_v / M_w…）与截面内力口径的键（Vv / Mw…）是两套命名：
   // 后者是结构插件的 `sectionForcesFromTuple` 的键，前者带下划线（与视图
   // 标签 / Ribbon 一致）。映射写在测试里，顺带钉住这套命名。
-  const CANONICAL_KEY = { N: 'N', V_y: 'Vy', V_z: 'Vz', T: 'T', M_y: 'My', M_z: 'Mz' }
-  for (const component of ['N', 'V_y', 'V_z', 'T', 'M_y', 'M_z']) {
+  const CANONICAL_KEY = { N: 'N', V_v: 'Vv', V_w: 'Vw', T: 'T', M_v: 'Mv', M_w: 'Mw' }
+  for (const component of ['N', 'V_v', 'V_w', 'T', 'M_v', 'M_w']) {
     const rows = componentExtremes(caseResult, memberToElements, component)
     assert.equal(rows.length, 1, `${component} 应有一行`)
     const row = rows[0]
@@ -160,11 +160,11 @@ test('i/j 端取大者：i 大时给 i，j 大时给 j', () => {
   const iBigger = caseWith([
     { elementId: 101, values: [0, 0, 0, 0, 0, 0, 0, 999, 0, 0, 0, 0] },
   ])
-  assert.equal(componentExtremes(iBigger, memberToElements, 'V_y')[0].end, 'j')
+  assert.equal(componentExtremes(iBigger, memberToElements, 'V_v')[0].end, 'j')
   const jTuple = [0, 999, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
   const jBigger = caseWith([{ elementId: 101, values: jTuple }])
-  assert.equal(componentExtremes(jBigger, memberToElements, 'V_y')[0].end, 'i')
-  assert.equal(componentExtremes(jBigger, memberToElements, 'V_y')[0].value, 999)
+  assert.equal(componentExtremes(jBigger, memberToElements, 'V_v')[0].end, 'i')
+  assert.equal(componentExtremes(jBigger, memberToElements, 'V_v')[0].value, 999)
 })
 
 test('位移分量：按工况给平动峰值（构件/端为 null），转角不参与', () => {

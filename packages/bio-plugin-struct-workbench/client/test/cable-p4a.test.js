@@ -176,7 +176,7 @@ test('结果表：cable 段不影响其它分量（M / V 对索不适用，不�
       types: ['cable'],
     },
   }
-  const report = componentExtremesReport(caseResult, new Map([[3, [7]]]), 'M_z')
-  assert.equal(report.rows.length, 0, '索没有弯矩，不产生 M_z 行')
+  const report = componentExtremesReport(caseResult, new Map([[3, [7]]]), 'M_w')
+  assert.equal(report.rows.length, 0, '索没有弯矩，不产生 M_w 行')
   assert.ok(RESULT_COMPONENTS.includes('N'))
 })

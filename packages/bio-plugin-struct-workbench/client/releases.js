@@ -17,19 +17,19 @@
  */
 
 /**
- * 端部释放的 6 个分量，顺序与文档 / 派生 IR / 内核局部自由度一致：
- * `[u, v, w, rx, ry, rz]`。
+ * 端部释放的 6 个分量，顺序与文档 / 派生 IR / 内核局部自由度一致（ADR-0021 SAP2000 `(u, v, w)`）：
+ * `[du, dv, dw, ru, rv, rw]`。
  */
-export const RELEASE_DOFS = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']
+export const RELEASE_DOFS = ['du', 'dv', 'dw', 'ru', 'rv', 'rw']
 
 /**
  * 两端**同时**释放会构成机构的分量：平动（刚体平移）与扭转（绕杆轴刚体转动）。
  *
- * 两端同时释放弯曲 `ry` / `rz` 是标准两端铰接，允许——这条规则与
+ * 两端同时释放弯曲 `rv` / `rw` 是标准两端铰接，允许——这条规则与
  * `bio-struct-analysis` 的 `RELEASE_MECHANISM_DOFS` 是同一份口径，界面只把它
  * 前置成"对端复选框禁用"，服务端仍会再校验一次。
  */
-export const RELEASE_MECHANISM_DOFS = ['ux', 'uy', 'uz', 'rx']
+export const RELEASE_MECHANISM_DOFS = ['du', 'dv', 'dw', 'ru']
 
 /** 允许端部释放的构件种类（与 `FRAME_MEMBER_KINDS` 同一份清单）。 */
 /** 只有框架（`frame`）有端部释放入口；面 / 体块没有"构件端部"语义。 */
