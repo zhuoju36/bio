@@ -644,6 +644,17 @@ const BIO_VIEWPORT_DIST = resolvePackageDistDir(
   import.meta.url,
   resolve(HERE, '../../packages/bio-viewport'),
 )
+/**
+ * BIM 视图纯逻辑（ADR-0058 §2）：`bio-plugin-bim` 的客户端模块按裸模块名
+ * `@building-in-one/bio-bim-view` import。页面 importmap 把它映射到
+ * `/vendor/bio-bim-view/index.js`；该包没有 three/DOM/Node 依赖，构建产物
+ * 可以直接在浏览器里跑，树/过滤/着色规则只有这一份实现。
+ */
+const BIO_BIM_VIEW_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-bim-view',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-bim-view'),
+)
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
@@ -659,6 +670,7 @@ for (const [label, path] of [
   ['结构分析构建产物', join(BIO_STRUCT_ANALYSIS_DIST, 'index.js')],
   ['国际化构建产物', join(BIO_I18N_DIST, 'index.js')],
   ['视口内核构建产物', join(BIO_VIEWPORT_DIST, 'index.js')],
+  ['BIM 视图纯逻辑构建产物', join(BIO_BIM_VIEW_DIST, 'index.js')],
 ] as const) {
   if (!existsSync(path)) {
     console.error(`找不到${label}：${path}\n请先在仓库根目录执行 pnpm run build`)
@@ -9899,6 +9911,11 @@ async function handleRequest(
       if (pathname.startsWith('/vendor/bio-viewport/')) {
         const name = safe(pathname.slice('/vendor/bio-viewport/'.length))
         return name === null ? null : join(BIO_VIEWPORT_DIST, name)
+      }
+      // BIM 视图纯逻辑：与插件客户端、Node 测试共用同一份构建产物。
+      if (pathname.startsWith('/vendor/bio-bim-view/')) {
+        const name = safe(pathname.slice('/vendor/bio-bim-view/'.length))
+        return name === null ? null : join(BIO_BIM_VIEW_DIST, name)
       }
       if (pathname.startsWith('/plugins/')) {
         // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件（含软链越界检查）

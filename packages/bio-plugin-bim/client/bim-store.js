@@ -34,7 +34,7 @@ import {
   normalizePropertyColorRule,
   propertyColorForValues,
   visibleElementIds,
-} from './logic.js'
+} from '@building-in-one/bio-bim-view'
 import { chunkBounds } from './geometry-page.js'
 import {
   DEFAULT_TRIANGLE_BUDGET,
@@ -1118,7 +1118,7 @@ export function createBimStore(options = {}) {
    *  - 超过 `MAX_PROPERTY_COLOR_ELEMENTS` 直接拒绝，不开始无界拉取；
    *  - 失败/取消时保留上一次成功着色，只有完整成功才替换。
    *
-   * 缺失/空值用中性色，值不唯一用警示色并计数——规则在 `logic.js` 里，M3
+   * 缺失/空值用中性色，值不唯一用警示色并计数——规则在 `@building-in-one/bio-bim-view` 里，M3
    * 的 `bim.color_by_property` 工具与 UI 共用同一份实现。
    *
    * @param {{propertySet:string, propertyName:string}} rule

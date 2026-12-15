@@ -38,6 +38,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
+    "@building-in-one/bio-bim-view": "workspace:*",
     "@building-in-one/bio-sdk": "workspace:*",
     "@building-in-one/bio-viewport": "workspace:*"
   },
