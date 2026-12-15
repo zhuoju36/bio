@@ -73,6 +73,11 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
    */
   showAxes: true,
   /**
+   * 全局「显示参照」开关：默认开。参照是只读显示层，本地偏好不进文档；
+   * 逐条显隐在项目参照清单里（`references.json`），两者取与。
+   */
+  showReferences: true,
+  /**
    * 局部坐标轴显示（P361）：节点 / 框架 / 面 / 体块四个**独立**开关，
    * 默认全关。与显示模式 / 面/体块显示同一层（本地偏好，不进文档、不参与
    * 求解）；刷新后保持。
@@ -124,6 +129,8 @@ const BOOLEAN_KEYS = [
   'showGrid',
   // ADR-0070 M1：全局「显示轴线」开关。
   'showAxes',
+  // 参照（DXF / DWG 只读显示层）：全局显示开关。
+  'showReferences',
   // P361：四类对象的局部轴开关（各自独立；旧偏好没有这些字段时默认关）。
   'showNodeLocalAxes',
   'showFrameLocalAxes',

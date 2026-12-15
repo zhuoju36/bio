@@ -75,6 +75,8 @@ const STRUCT_COMMAND_DOCK_DEFAULT_OPTIONS = Object.freeze([
   { label: 'AXD', value: 'AXD', title: '删除轴线（AXD）' },
   { label: 'AXLS', value: 'AXLS', title: '列出轴线（AXLS）' },
   { label: 'AXIMP', value: 'AXIMP', title: '导入轴网（AXIMP）' },
+  { label: 'REFIMP', value: 'REFIMP', title: '导入参照（REFIMP）' },
+  { label: 'REFMGR', value: 'REFMGR', title: '参照管理（REFMGR）' },
   { label: 'AXMOVE', value: 'AXMOVE', title: '平移选中轴线（AXMOVE）' },
   { label: 'AXROTATE', value: 'AXROTATE', title: '旋转选中轴线（AXROTATE）' },
   { label: 'AXMIRROR', value: 'AXMIRROR', title: '镜像选中轴线（AXMIRROR）' },
@@ -93,6 +95,26 @@ export const AXES_IMPORT_COMMAND_ID = 'AXIMP'
 
 /** `AXIMP` 的别名（大小写不敏感；命令解析里统一转小写）。 */
 export const AXES_IMPORT_ALIASES = Object.freeze(['aximport'])
+
+/**
+ * 「导入参照」「参照管理」命令 id（`REFIMP` / `REFMGR`）。
+ *
+ * 与 `AXIMP` 同一语义：执行只打开对话框，不进入绘制态、不写结构文档。
+ * 参照是只读显示层，命令本身不提交任何结构编辑。
+ */
+export const REFERENCE_IMPORT_COMMAND_ID = 'REFIMP'
+export const REFERENCE_MANAGER_COMMAND_ID = 'REFMGR'
+export const REFERENCE_IMPORT_ALIASES = Object.freeze(['refimp', 'refimport'])
+export const REFERENCE_MANAGER_ALIASES = Object.freeze(['refmgr', 'refmanager'])
+
+/** 解析 `REFIMP` / `REFMGR` 及别名；其它输入返回 null。 */
+function resolveReferenceCommandId(raw) {
+  if (typeof raw !== 'string') return null
+  const value = raw.trim().toLowerCase()
+  if (value === 'refimp' || value === 'refimport') return REFERENCE_IMPORT_COMMAND_ID
+  if (value === 'refmgr' || value === 'refmanager') return REFERENCE_MANAGER_COMMAND_ID
+  return null
+}
 
 /** 解析 `AXIMP` / `aximport`；其它输入返回 `null`（交给轴线命令表）。 */
 function resolveAxesImportCommandId(raw) {
@@ -282,6 +304,34 @@ const COMMANDS = Object.freeze([
       requiresSelection: true,
     },
   },
+  {
+    id: REFERENCE_IMPORT_COMMAND_ID,
+    title: '导入参照',
+    aliases: REFERENCE_IMPORT_ALIASES,
+    group: 'struct.reference',
+    order: 100,
+    description: '把 DXF / DWG 作为只读参照叠加到三维视口（链接外部文件 / 复制到项目）',
+    keywords: ['reference', 'ref', 'dxf', 'dwg', '参照', '导入'],
+    meta: {
+      kind: 'reference-import',
+      steps: ['打开导入参照窗口'],
+      options: [],
+    },
+  },
+  {
+    id: REFERENCE_MANAGER_COMMAND_ID,
+    title: '参照管理',
+    aliases: REFERENCE_MANAGER_ALIASES,
+    group: 'struct.reference',
+    order: 110,
+    description: '列出参照：显示 / 隐藏、改颜色、删除、查看缺失文件',
+    keywords: ['reference', 'ref', 'manage', '参照', '管理'],
+    meta: {
+      kind: 'reference-manager',
+      steps: ['打开参照管理窗口'],
+      options: [],
+    },
+  },
 ])
 
 /**
@@ -326,6 +376,14 @@ export function createStructCommandProvider(options = {}) {
    */
   const openImportDialog =
     typeof source.openImportDialog === 'function' ? source.openImportDialog : null
+  /**
+   * 打开参照对话框（由 `client/index.js` 注入；与轴网导入同一注入方式）。
+   * provider 不 import 对话框 / DOM，Node 单测只测命令语义。
+   */
+  const openReferenceImport =
+    typeof source.openReferenceImport === 'function' ? source.openReferenceImport : null
+  const openReferenceManager =
+    typeof source.openReferenceManager === 'function' ? source.openReferenceManager : null
 
   const commitAxis =
     typeof source.commitAxis === 'function'
@@ -847,6 +905,41 @@ export function createStructCommandProvider(options = {}) {
     }
   }
 
+  /* ─────────────────────── REFIMP / REFMGR ─────────────────────── */
+
+  /**
+   * 打开参照对话框（导入 / 管理）——与 `AXIMP` 同一语义：只打开窗口，
+   * 不进入绘制态，不写结构文档。参照是只读显示层。
+   */
+  function startReferenceDialog(kind) {
+    const isImport = kind === 'import'
+    const label = isImport ? '导入参照' : '参照管理'
+    const commandId = isImport ? REFERENCE_IMPORT_COMMAND_ID : REFERENCE_MANAGER_COMMAND_ID
+    const opener = isImport ? openReferenceImport : openReferenceManager
+    if (opener === null) {
+      return fail(
+        `${label}不可用：当前宿主没有注入对话框能力（需要 api.openDialogShell / api.openDialog）`,
+      )
+    }
+    let dialog = null
+    try {
+      dialog = opener()
+    } catch (error) {
+      return fail(`${label}窗口打不开：${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (dialog === null || dialog === undefined) {
+      return fail(`${label}窗口打不开：当前宿主没有对话框能力`)
+    }
+    lastCommandId = commandId
+    append('info', `已打开${label}窗口`)
+    return {
+      ok: true,
+      executed: true,
+      output: `已打开${label}窗口`,
+      data: { commandId },
+    }
+  }
+
   /* ─────────────────────── AXD ─────────────────────── */
 
   function showAxdPrompt() {
@@ -1328,6 +1421,9 @@ export function createStructCommandProvider(options = {}) {
     const raw = typeof request?.text === 'string' ? request.text.trim() : ''
     const first = raw === '' ? '' : raw.split(/\s+/u)[0]
     return (
+      resolveReferenceCommandId(first) ??
+      resolveReferenceCommandId(request?.commandId) ??
+      resolveReferenceCommandId(request?.parse?.command?.value) ??
       resolveAxesImportCommandId(first) ??
       resolveAxesImportCommandId(request?.commandId) ??
       resolveAxesImportCommandId(request?.parse?.command?.value) ??
@@ -1342,6 +1438,8 @@ export function createStructCommandProvider(options = {}) {
 
   function startCommand(commandId) {
     if (commandId === AXES_IMPORT_COMMAND_ID) return startAxesImport()
+    if (commandId === REFERENCE_IMPORT_COMMAND_ID) return startReferenceDialog('import')
+    if (commandId === REFERENCE_MANAGER_COMMAND_ID) return startReferenceDialog('manager')
     if (commandId === 'AXD') return startAxd()
     if (commandId === 'AXLS') return listAxisCommand()
     if (resolveTransformCommandId(commandId) !== null) return startTransform(commandId)
@@ -1363,7 +1461,7 @@ export function createStructCommandProvider(options = {}) {
     if (text === '') {
       if (lastCommandId === null) {
         return fail(
-          '输入命令：AX / AXP / AXA / AXD / AXLS / AXIMP / AXMOVE / AXROTATE / AXMIRROR，或输入 ? 查看帮助',
+          '输入命令：AX / AXP / AXA / AXD / AXLS / AXIMP / REFIMP / REFMGR / AXMOVE / AXROTATE / AXMIRROR，或输入 ? 查看帮助',
         )
       }
       return startCommand(lastCommandId)
