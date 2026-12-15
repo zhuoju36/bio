@@ -84,10 +84,23 @@ export function visibleReferences(referencesGeometry, options = {}) {
     if (reference === null || typeof reference !== 'object') continue
     if (reference.status !== 'ok') continue
     if (reference.visible === false) continue
-    if (!Array.isArray(reference.layers) || reference.layers.length === 0) continue
+    const hasLayers = Array.isArray(reference.layers) && reference.layers.length > 0
+    const hasTexts = Array.isArray(reference.texts) && reference.texts.length > 0
+    if (!hasLayers && !hasTexts) continue
     list.push(reference)
   }
   return list
+}
+
+function isHexString(value) {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/u.test(value.trim())
+}
+
+/** 一条文字项的显示色：文字自己的颜色优先，其次参照色，最后默认色。 */
+function textColorOf(reference, text) {
+  if (isHexString(text?.color)) return text.color.trim()
+  if (isHexString(reference?.color)) return reference.color.trim()
+  return DEFAULT_REFERENCE_COLOR
 }
 
 /**
@@ -108,7 +121,8 @@ export function buildReferencesGeometry(referencesGeometry, options = {}) {
   let skippedSegmentCount = 0
   let layerCount = 0
   for (const reference of references) {
-    for (const layer of reference.layers) {
+    const layers = Array.isArray(reference.layers) ? reference.layers : []
+    for (const layer of layers) {
       layerCount += 1
       const positions = layer?.positions
       if (!Array.isArray(positions)) continue
@@ -131,9 +145,13 @@ export function buildReferencesGeometry(referencesGeometry, options = {}) {
   const drawnIds = []
   let offset = 0
   for (const reference of references) {
-    const color = referenceColorOf(reference)
+    const fallbackColor = referenceColorOf(reference)
     let drawn = false
-    for (const layer of reference.layers) {
+    const layers = Array.isArray(reference.layers) ? reference.layers : []
+    for (const layer of layers) {
+      // M1 按图层着色：图层的 DXF / 稳定默认色优先，缺失时回落参照级颜色。
+      const color =
+        referenceColorToLinear(layer?.color) ?? fallbackColor
       const layerPositions = layer?.positions
       if (!Array.isArray(layerPositions)) continue
       for (let index = 0; index + 5 < layerPositions.length; index += 6) {
@@ -180,4 +198,53 @@ export function buildReferencesGeometry(referencesGeometry, options = {}) {
     layerCount,
     skippedSegmentCount,
   }
+}
+
+/**
+ * 可见参照的文字项（M2：text / mtext / 块属性 / dimension 文字）。
+ *
+ * 坐标 / 字高 / 旋转 / 宽高比来自服务端的纯排版结果；本模块只做显示过滤与
+ * 颜色选择。文字不参与拾取 / 选择，也不进入结构文档。
+ *
+ * @param {readonly object[] | null | undefined} referencesGeometry
+ * @param {{ showReferences?: boolean }} [options]
+ * @returns {object[]}
+ */
+export function visibleReferenceTexts(referencesGeometry, options = {}) {
+  const references = visibleReferences(referencesGeometry, options)
+  const result = []
+  for (const reference of references) {
+    const texts = Array.isArray(reference.texts) ? reference.texts : []
+    for (const item of texts) {
+      if (item === null || typeof item !== 'object') continue
+      const text = typeof item.text === 'string' ? item.text : ''
+      if (text === '') continue
+      const position = item.position
+      if (
+        !Array.isArray(position) ||
+        position.length < 3 ||
+        !isFiniteNumber(position[0]) ||
+        !isFiniteNumber(position[1]) ||
+        !isFiniteNumber(position[2])
+      ) {
+        continue
+      }
+      if (!isFiniteNumber(item.height) || !(item.height > 0)) continue
+      const widthFactor =
+        isFiniteNumber(item.widthFactor) && item.widthFactor > 0 ? item.widthFactor : 1
+      result.push({
+        referenceId: reference.id,
+        layer: typeof item.layer === 'string' ? item.layer : '',
+        text,
+        position: [position[0], position[1], position[2]],
+        height: item.height,
+        rotation: isFiniteNumber(item.rotation) ? item.rotation : 0,
+        widthFactor,
+        baseline: item.baseline === 'top' ? 'top' : 'alphabetic',
+        color: textColorOf(reference, item),
+        source: typeof item.source === 'string' ? item.source : 'text',
+      })
+    }
+  }
+  return result
 }

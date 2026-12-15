@@ -89,6 +89,9 @@ importers:
       '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai
+      '@building-in-one/bio-plugin-cad':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-cad
       '@building-in-one/bio-plugin-python-sandbox':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-python-sandbox
@@ -144,9 +147,6 @@ importers:
       '@building-in-one/bio-plugin-bim':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-bim
-      '@building-in-one/bio-plugin-cad':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-cad
       '@building-in-one/bio-plugin-cad3d':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-cad3d

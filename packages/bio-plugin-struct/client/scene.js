@@ -1094,6 +1094,98 @@ export function buildLabel(text, worldHeight, options = {}) {
   return sprite
 }
 
+/** 参照文字缺省色的 sRGB 分量（无配置时用；不写裸色值）。 */
+const REFERENCE_TEXT_FALLBACK_SRGB = Object.freeze([0xe8, 0xf2, 0xfb])
+function referenceTextFallbackColor() {
+  return `#${REFERENCE_TEXT_FALLBACK_SRGB.map((value) => value.toString(16).padStart(2, '0')).join('')}`
+}
+
+/**
+ * DXF / DWG 参照的文字（text / mtext / 块属性 / 标注文字）。
+ *
+ * 与结构数值标签的 billboard Sprite 不同，参照文字是**贴在 XY 平面里的面片**
+ * （`PlaneGeometry` + `CanvasTexture`）：它与图纸线框一起旋转、一起平移，
+ * 俯视时就是 CAD 的平面文字；同样不参与拾取。
+ *
+ * @param {string} text
+ * @param {number} worldHeight 世界坐标字高（米）
+ * @param {{ color?: string, baseline?: 'alphabetic'|'top', widthFactor?: number }} [options]
+ * @returns {THREE.Mesh|null}
+ */
+export function buildReferenceText(text, worldHeight, options = {}) {
+  if (typeof text !== 'string' || text.length === 0) return null
+  if (!(Number.isFinite(worldHeight) && worldHeight > 0)) return null
+  const doc = globalThis.document
+  if (doc === undefined || doc === null || typeof doc.createElement !== 'function') return null
+  const dpr = Math.min(globalThis.window?.devicePixelRatio || 1, 2)
+  const fontSize = 64
+  const padding = 8
+  const widthFactor =
+    Number.isFinite(options.widthFactor) && options.widthFactor > 0 ? options.widthFactor : 1
+  const font = `500 ${fontSize}px ui-sans-serif, system-ui, sans-serif`
+  const measureCanvas = doc.createElement('canvas')
+  const measureContext = measureCanvas.getContext?.('2d')
+  if (measureContext === null || measureContext === undefined) return null
+  measureContext.font = font
+  const metrics = measureContext.measureText(text)
+  const measuredWidth = Number.isFinite(metrics?.width)
+    ? metrics.width
+    : fontSize * Math.max(1, text.length) * 0.6
+  const ascent = Number.isFinite(metrics?.actualBoundingBoxAscent)
+    ? metrics.actualBoundingBoxAscent
+    : fontSize * 0.8
+  const descent = Number.isFinite(metrics?.actualBoundingBoxDescent)
+    ? metrics.actualBoundingBoxDescent
+    : fontSize * 0.2
+  const baseline = options.baseline === 'top' ? 'top' : 'alphabetic'
+  const contentHeight = baseline === 'top' ? fontSize * 1.2 : ascent + descent
+  const contentWidth = Math.max(1, measuredWidth * widthFactor)
+  const canvasWidth = Math.max(1, Math.ceil(contentWidth + padding * 2))
+  const canvasHeight = Math.max(1, Math.ceil(contentHeight + padding * 2))
+  const canvas = doc.createElement('canvas')
+  canvas.width = Math.ceil(canvasWidth * dpr)
+  canvas.height = Math.ceil(canvasHeight * dpr)
+  const context = canvas.getContext?.('2d')
+  if (context === null || context === undefined) return null
+  context.scale(dpr, dpr)
+  context.clearRect(0, 0, canvasWidth, canvasHeight)
+  context.font = font
+  context.fillStyle =
+    typeof options.color === 'string' ? options.color : referenceTextFallbackColor()
+  context.textAlign = 'left'
+  context.textBaseline = baseline === 'top' ? 'top' : 'alphabetic'
+  const drawY = baseline === 'top' ? padding : padding + ascent
+  context.save()
+  context.translate(padding, 0)
+  if (widthFactor !== 1) context.scale(widthFactor, 1)
+  context.fillText(text, 0, drawY)
+  context.restore()
+
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  const material = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  })
+  const unitPerPixel = worldHeight / fontSize
+  const widthWorld = canvasWidth * unitPerPixel
+  const heightWorld = canvasHeight * unitPerPixel
+  const anchorX = padding * unitPerPixel
+  const anchorCanvasY = baseline === 'top' ? padding : padding + ascent
+  const anchorY = (canvasHeight - anchorCanvasY) * unitPerPixel
+  const geometry = new THREE.PlaneGeometry(widthWorld, heightWorld)
+  geometry.translate(widthWorld / 2, heightWorld / 2, 0)
+  geometry.translate(-anchorX, -anchorY, 0)
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.renderOrder = 6
+  mesh.userData.referenceText = true
+  return mesh
+}
+
 /**
  * 内力旗（三角带）+ 曲线。
  *

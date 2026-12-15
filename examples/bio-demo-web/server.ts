@@ -391,11 +391,14 @@ import {
   REFERENCES_ENDPOINT,
   REFERENCES_GEOMETRY_ENDPOINT,
   REFERENCES_IMPORT_ENDPOINT,
+  REFERENCES_SCAN_ENDPOINT,
   createReferenceSessionStore,
   referenceDeleteRequest,
   referenceGeometryRequest,
   referenceImportRequest,
   referenceListRequest,
+  referenceReloadRequest,
+  referenceScanRequest,
   referenceUpdateRequest,
 } from './src/struct-reference-store.ts'
 import {
@@ -8613,9 +8616,11 @@ async function handleRequest(
     // ── 参照（DXF / DWG 只读显示层，workspace 作用域）────────────────
     //
     //   GET    /api/struct/references?workspace=…          列出参照（含缺失状态）
+    //   POST   /api/struct/references/scan                  扫描预览（{source}，不持久化）
     //   POST   /api/struct/references/import?workspace=…   导入 { source, mode, options? }
-    //   GET    /api/struct/references/geometry?workspace=… 每个参照的按图层线段
-    //   PATCH  /api/struct/references/:id?workspace=…      改显隐 / 名称 / 颜色
+    //   GET    /api/struct/references/geometry?workspace=… 每个参照的按图层线段 + 文字
+    //   PATCH  /api/struct/references/:id?workspace=…      改显隐 / 名称 / 颜色 / 图层 / 变换
+    //   POST   /api/struct/references/:id/reload?workspace=… 重新读取 / 解析文件
     //   DELETE /api/struct/references/:id?workspace=…      删除（绑定模式一并删副本）
     //
     // 参照清单在**项目目录**的 `references.json` sidecar（磁盘项目）或进程内
@@ -8702,18 +8707,44 @@ async function handleRequest(
         json(response, result.status, result.body)
         return
       }
-      const rawId = url.pathname.slice(REFERENCES_ENDPOINT.length + 1)
-      let id: string
-      try {
-        id = decodeURIComponent(rawId)
-      } catch {
-        json(response, 400, {
-          ok: false,
-          error: { code: 'reference-id-invalid', message: '参照 id 不是合法的 URL 编码。', field: 'id' },
-        })
+      if (url.pathname === REFERENCES_SCAN_ENDPOINT) {
+        if (request.method !== 'POST') {
+          methodNotAllowed('/api/struct/references/scan 只接受 POST（body 是 { source } JSON）。')
+          return
+        }
+        const bodyRead = await readFileIoJsonBody(
+          request,
+          base64JsonBodyLimit(MAX_REFERENCE_BYTES),
+        )
+        if (!bodyRead.ok) {
+          json(response, bodyRead.status, bodyRead.body)
+          return
+        }
+        let payload: unknown
+        try {
+          payload = bodyRead.text.trim() === '' ? {} : JSON.parse(bodyRead.text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'invalid-json',
+              message: '请求体不是合法 JSON；需要 { source: FileSource }。',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const result = await referenceScanRequest(referenceContext, { payload })
+        json(response, result.status, result.body)
         return
       }
-      if (id === '' || id.includes('/')) {
+      const rawTail = url.pathname.slice(REFERENCES_ENDPOINT.length + 1)
+      const tailSegments = rawTail.split('/')
+      if (
+        tailSegments.length === 0 ||
+        tailSegments.length > 2 ||
+        (tailSegments.length === 2 && tailSegments[1] !== 'reload')
+      ) {
         json(response, 404, {
           ok: false,
           error: {
@@ -8722,6 +8753,36 @@ async function handleRequest(
             field: 'id',
           },
         })
+        return
+      }
+      let id: string
+      try {
+        id = decodeURIComponent(tailSegments[0] ?? '')
+      } catch {
+        json(response, 400, {
+          ok: false,
+          error: { code: 'reference-id-invalid', message: '参照 id 不是合法的 URL 编码。', field: 'id' },
+        })
+        return
+      }
+      if (id === '') {
+        json(response, 404, {
+          ok: false,
+          error: {
+            code: 'reference-not-found',
+            message: `未知的参照端点：${url.pathname}。`,
+            field: 'id',
+          },
+        })
+        return
+      }
+      if (tailSegments.length === 2) {
+        if (request.method !== 'POST') {
+          methodNotAllowed(`/api/struct/references/${id}/reload 只接受 POST。`)
+          return
+        }
+        const result = await referenceReloadRequest(referenceContext, { workspace, id })
+        json(response, result.status, result.body)
         return
       }
       if (request.method === 'DELETE') {
@@ -8751,7 +8812,7 @@ async function handleRequest(
             ok: false,
             error: {
               code: 'invalid-json',
-              message: '请求体不是合法 JSON；需要 { visible?, name?, color? }。',
+              message: '请求体不是合法 JSON；需要 { visible?, name?, color?, layers?, unitScale?, origin?, rotation? }。',
               field: 'body',
             },
           })

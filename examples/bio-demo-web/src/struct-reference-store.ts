@@ -43,7 +43,8 @@ import {
 } from 'node:fs'
 import { basename, extname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 
-import type { DraftDocument } from '@building-in-one/bio-draft'
+import { DRAFT_ENTITY_KINDS } from '@building-in-one/bio-draft'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
 
 import { readFileSource, checkLocalFilePath } from './file-source.ts'
 import type { FileCapabilities } from './file-source.ts'
@@ -59,11 +60,13 @@ import {
   MAX_REFERENCE_SEGMENTS,
   ReferenceGeometryError,
   buildReferenceGeometry,
+  referenceLayerStatsOf,
 } from './struct-reference-geometry.ts'
 import type {
   ReferenceGeometryResult,
   ReferenceGeometrySkipped,
   ReferenceLayerGeometry,
+  ReferenceTextItem,
   ReferenceTransform,
 } from './struct-reference-geometry.ts'
 import { PROJECT_FILE_NAME, WorkspaceProjectError } from './workspace-projects.ts'
@@ -80,6 +83,9 @@ export const REFERENCES_GEOMETRY_ENDPOINT = '/api/struct/references/geometry'
 
 /** 导入端点（POST；body 是 `{ source, mode, options? }` JSON）。 */
 export const REFERENCES_IMPORT_ENDPOINT = '/api/struct/references/import'
+
+/** 扫描预览端点（POST；body 是 `{ source }` JSON；不持久化）。 */
+export const REFERENCES_SCAN_ENDPOINT = '/api/struct/references/scan'
 
 /** 项目目录里的参照清单文件名（不写 `project.json`）。 */
 export const REFERENCES_SIDECAR_FILE_NAME = 'references.json'
@@ -99,6 +105,7 @@ export const REFERENCE_NAME_MAX_LENGTH = 200
 /** 文件来源与格式。 */
 export type ReferenceFormat = 'dxf' | 'dwg'
 export type ReferenceMode = 'link' | 'bind'
+export type ReferenceColorMode = 'layer' | 'custom'
 
 /** 解析后的参照显示几何（HTTP 响应里的形状）。 */
 export interface ReferenceGeometryItem {
@@ -113,7 +120,11 @@ export interface ReferenceGeometryItem {
   readonly message?: string
   readonly hints?: readonly string[]
   readonly layers: readonly ReferenceLayerGeometry[]
+  readonly texts: readonly ReferenceTextItem[]
   readonly segmentCount: number
+  readonly textCount: number
+  /** 图纸可用图层名（用于管理器图层开关；隐藏 / 失败时来自 sidecar）。 */
+  readonly availableLayers?: readonly string[]
   readonly skipped: ReferenceGeometrySkipped
   readonly warnings: readonly string[]
 }
@@ -134,6 +145,11 @@ export interface ReferenceRecord {
   readonly source: ReferenceSource
   readonly visible: boolean
   readonly color: string
+  readonly colorMode?: ReferenceColorMode
+  /** 选中的图层；缺省 = 全部。 */
+  readonly layers?: readonly string[]
+  /** 上次解析时图纸里的全部图层名（图层开关 UI 的候选）。 */
+  readonly availableLayers?: readonly string[]
   readonly transform: ReferenceTransform
   readonly createdAt: string
 }
@@ -239,8 +255,47 @@ export interface ReferenceImportSuccessBody {
   readonly reference: ReferenceListItem
   readonly warnings: readonly string[]
   readonly segmentCount: number
+  readonly textCount?: number
   readonly layerCount: number
+  readonly availableLayers?: readonly string[]
   readonly skipped: ReferenceGeometrySkipped
+  readonly sidecar?: string
+}
+
+export interface ReferenceScanFileInfo {
+  readonly name: string
+  readonly format: ReferenceFormat
+  readonly insunits: number | null
+  readonly unitScaleSuggestion: number | null
+  readonly entityCount: number
+}
+
+export interface ReferenceScanLayerSummary {
+  readonly name: string
+  readonly color: string
+  readonly entityCount: number
+  readonly segmentCount: number
+  readonly textCount: number
+}
+
+export interface ReferenceScanSuccessBody {
+  readonly ok: true
+  readonly file: ReferenceScanFileInfo
+  readonly unitScaleUsed: number
+  readonly layers: readonly ReferenceScanLayerSummary[]
+  readonly kinds: Readonly<Record<string, number>>
+  readonly segmentCount: number
+  readonly textCount: number
+  readonly skipped: ReferenceGeometrySkipped
+  readonly warnings: readonly string[]
+}
+
+export interface ReferenceReloadSuccessBody {
+  readonly ok: true
+  readonly workspace: string
+  readonly persistent: boolean
+  readonly reference: ReferenceListItem
+  readonly geometry: ReferenceGeometryItem
   readonly sidecar?: string
 }
 
@@ -323,8 +378,62 @@ function formatOfName(name: string): ReferenceFormat | null {
   return null
 }
 
+/** 已读出的文件来源 → 格式 + 用于显示的文件名（路径的真实文件名优先）。 */
+function formatOfSource(read: {
+  readonly path?: string
+  readonly name: string
+}): { readonly format: ReferenceFormat; readonly fileName: string } | null {
+  const candidates = [read.path === undefined ? '' : basename(read.path), read.name].filter(
+    (name) => name !== '',
+  )
+  for (const candidate of candidates) {
+    const format = formatOfName(candidate)
+    if (format !== null) return { format, fileName: candidate }
+  }
+  return null
+}
+
 function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/u.test(value)
+}
+
+/** 可选的图层名数组：去重、保持顺序；空数组在 `nonEmpty` 时拒绝。 */
+function stringArrayOf(
+  value: unknown,
+  label: string,
+  options: { readonly nonEmpty?: boolean } = {},
+): readonly string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    throw new TypeError(`${label} 必须是字符串数组。`)
+  }
+  if (options.nonEmpty === true && value.length === 0) {
+    throw new TypeError(`${label} 不能是空数组。`)
+  }
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new TypeError(`${label} 的每一项都必须是非空字符串。`)
+    }
+    const name = item.trim()
+    if (seen.has(name)) continue
+    seen.add(name)
+    result.push(name)
+  }
+  return result
+}
+
+/** 颜色模式：显式值优先；旧记录按颜色是否被改过来推断，保持 M0 自定义色行为。 */
+function resolveColorMode(
+  explicit: unknown,
+  color: string,
+): ReferenceColorMode {
+  if (explicit === 'layer' || explicit === 'custom') return explicit
+  if (explicit !== undefined) {
+    throw new TypeError('colorMode 只能是 layer / custom。')
+  }
+  return color.toLowerCase() === DEFAULT_REFERENCE_COLOR.toLowerCase() ? 'layer' : 'custom'
 }
 
 /** 路径 `candidate` 是否在 `parent` 内（含 parent 本身；精确路径段判定）。 */
@@ -529,6 +638,16 @@ function parseSidecarRecord(dir: string, raw: unknown, index: number): Reference
   if (typeof raw['createdAt'] !== 'string') {
     throw sidecarError(dir, `${label}.createdAt 必须是字符串。`)
   }
+  let layers: readonly string[] | undefined
+  let availableLayers: readonly string[] | undefined
+  let colorMode: ReferenceColorMode
+  try {
+    layers = stringArrayOf(raw['layers'], `${label}.layers`, { nonEmpty: true })
+    availableLayers = stringArrayOf(raw['availableLayers'], `${label}.availableLayers`)
+    colorMode = resolveColorMode(raw['colorMode'], raw['color'])
+  } catch (error) {
+    throw sidecarError(dir, `${label}: ${messageOf(error)}`)
+  }
   return {
     id: raw['id'],
     name: raw['name'],
@@ -536,6 +655,9 @@ function parseSidecarRecord(dir: string, raw: unknown, index: number): Reference
     source: { mode, path: storedPath },
     visible: raw['visible'],
     color: raw['color'],
+    colorMode,
+    ...(layers === undefined ? {} : { layers }),
+    ...(availableLayers === undefined ? {} : { availableLayers }),
     transform: {
       unitScale: transform['unitScale'],
       origin: [origin[0] as number, origin[1] as number, origin[2] as number],
@@ -822,6 +944,8 @@ interface NormalizedImportOptions {
   readonly name?: string
   readonly visible?: boolean
   readonly color?: string
+  readonly colorMode?: ReferenceColorMode
+  readonly layers?: readonly string[]
   readonly unitScale?: number
   readonly origin?: readonly [number, number, number]
   readonly rotation?: number
@@ -839,12 +963,21 @@ function normalizeImportOptions(raw: unknown): NormalizedImportOptionsResult {
       response: failure(
         400,
         'reference-options-invalid',
-        'options 必须是对象：{ name?, visible?, color?, unitScale?, origin?, rotation? }。',
+        'options 必须是对象：{ name?, visible?, color?, colorMode?, layers?, unitScale?, origin?, rotation? }。',
         'options',
       ),
     }
   }
-  const allowed = new Set(['name', 'visible', 'color', 'unitScale', 'origin', 'rotation'])
+  const allowed = new Set([
+    'name',
+    'visible',
+    'color',
+    'colorMode',
+    'layers',
+    'unitScale',
+    'origin',
+    'rotation',
+  ])
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) {
       return {
@@ -852,7 +985,7 @@ function normalizeImportOptions(raw: unknown): NormalizedImportOptionsResult {
         response: failure(
           400,
           'reference-options-invalid',
-          `options.${key} 不是支持的字段；可用：name / visible / color / unitScale / origin / rotation。`,
+          `options.${key} 不是支持的字段；可用：name / visible / color / colorMode / layers / unitScale / origin / rotation。`,
           `options.${key}`,
         ),
       }
@@ -862,6 +995,8 @@ function normalizeImportOptions(raw: unknown): NormalizedImportOptionsResult {
     name?: string
     visible?: boolean
     color?: string
+    colorMode?: ReferenceColorMode
+    layers?: readonly string[]
     unitScale?: number
     origin?: readonly [number, number, number]
     rotation?: number
@@ -909,6 +1044,37 @@ function normalizeImportOptions(raw: unknown): NormalizedImportOptionsResult {
       }
     }
     options.color = raw['color']
+  }
+  if (raw['colorMode'] !== undefined) {
+    if (raw['colorMode'] !== 'layer' && raw['colorMode'] !== 'custom') {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-options-invalid',
+          'options.colorMode 只能是 "layer"（按图层色）或 "custom"（统一自定义色）。',
+          'options.colorMode',
+        ),
+      }
+    }
+    options.colorMode = raw['colorMode']
+  }
+  if (raw['layers'] !== undefined) {
+    try {
+      const layers = stringArrayOf(raw['layers'], 'options.layers', { nonEmpty: true })
+      if (layers === undefined) throw new TypeError('options.layers 不能为空。')
+      options.layers = layers
+    } catch (error) {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-options-invalid',
+          `${messageOf(error)} 至少选择一个图层；不传 layers 表示全部图层。`,
+          'options.layers',
+        ),
+      }
+    }
   }
   if (raw['unitScale'] !== undefined) {
     if (!isFiniteNumber(raw['unitScale']) || !(raw['unitScale'] > 0)) {
@@ -976,53 +1142,137 @@ function skippedEmpty(): ReferenceGeometrySkipped {
   return { total: 0, byKind: {}, byReason: {} }
 }
 
-async function geometryItemOf(
-  ctx: ReferenceRequestContext,
-  resolved: ResolvedWorkspace,
-  record: ReferenceRecord,
-): Promise<ReferenceGeometryItem> {
-  const base = {
+/** `$INSUNITS` 建议 / 用户显式单位 → 实际 unitScale + 需要告知的告警。 */
+function resolveReferenceUnitScale(
+  document: DraftDocument,
+  requested: number | undefined,
+): { readonly unitScale: number; readonly warnings: readonly string[] } {
+  if (requested !== undefined) return { unitScale: requested, warnings: [] }
+  const suggestion = unitScaleFromInsunits(document.insunits)
+  if (suggestion !== null) return { unitScale: suggestion, warnings: [] }
+  return {
+    unitScale: 1,
+    warnings: [
+      document.insunits === undefined || document.insunits === 0
+        ? '图纸没有写 $INSUNITS（无单位）：参照缺省按 1 个图纸单位 = 1 米处理，请确认图纸单位。'
+        : `图纸的 $INSUNITS=${document.insunits} 没有对应的米制换算：参照缺省按 1 处理，请手动指定单位比例。`,
+    ],
+  }
+}
+
+/** 顶层图元种类计数（只列出现过的 kind，按契约顺序，额外 kind 字典序）。 */
+function topLevelKindCounts(entities: readonly DraftEntity[]): Record<string, number> {
+  const counts = new Map<string, number>()
+  for (const entity of entities) {
+    const kind = typeof entity.kind === 'string' ? entity.kind : 'other'
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const result: Record<string, number> = {}
+  for (const kind of DRAFT_ENTITY_KINDS) {
+    const count = counts.get(kind)
+    if (count !== undefined && count > 0) result[kind] = count
+  }
+  const known = new Set<string>(DRAFT_ENTITY_KINDS)
+  for (const kind of [...counts.keys()].filter((name) => !known.has(name)).sort()) {
+    result[kind] = counts.get(kind) ?? 0
+  }
+  return result
+}
+
+interface GeometryItemBuild {
+  readonly item: ReferenceGeometryItem
+  readonly availableLayers?: readonly string[]
+  /** 解析成功（即使选中的图层过滤后为空）；用于 reload 更新可用图层清单。 */
+  readonly parsed: boolean
+}
+
+function geometryItemBase(record: ReferenceRecord) {
+  return {
     id: record.id,
     name: record.name,
     format: record.format,
     visible: record.visible,
     color: record.color,
   }
-  if (!record.visible) {
+}
+
+function emptyGeometryItemFields() {
+  return {
+    layers: [] as readonly ReferenceLayerGeometry[],
+    texts: [] as readonly ReferenceTextItem[],
+    segmentCount: 0,
+    textCount: 0,
+    skipped: skippedEmpty(),
+  }
+}
+
+/**
+ * 读文件 → 解析 → 生成一个参照的几何条目。
+ *
+ * `ignoreVisibility` 只给「重新解析」用：隐藏的参照也读文件并报告真实解析
+ * 结果（管理器要能确认缺失文件已恢复）；普通几何请求仍然跳过隐藏参照。
+ */
+async function geometryItemBuildOf(
+  ctx: ReferenceRequestContext,
+  resolved: ResolvedWorkspace,
+  record: ReferenceRecord,
+  options: { readonly ignoreVisibility?: boolean } = {},
+): Promise<GeometryItemBuild> {
+  const base = geometryItemBase(record)
+  const storedAvailable =
+    record.availableLayers === undefined
+      ? {}
+      : { availableLayers: record.availableLayers }
+  if (options.ignoreVisibility !== true && !record.visible) {
     return {
-      ...base,
-      status: 'hidden',
-      layers: [],
-      segmentCount: 0,
-      skipped: skippedEmpty(),
-      warnings: [],
+      item: {
+        ...base,
+        status: 'hidden',
+        ...emptyGeometryItemFields(),
+        ...storedAvailable,
+        warnings: [],
+      },
+      ...(record.availableLayers === undefined
+        ? {}
+        : { availableLayers: record.availableLayers }),
+      parsed: false,
     }
   }
   const bytes = await readReferenceBytes(ctx, resolved, record)
   if (bytes.ok !== true) {
     return {
-      ...base,
-      status: 'error',
-      code: bytes.code,
-      message: bytes.message,
-      layers: [],
-      segmentCount: 0,
-      skipped: skippedEmpty(),
-      warnings: [bytes.message],
+      item: {
+        ...base,
+        status: 'error',
+        code: bytes.code,
+        message: bytes.message,
+        ...emptyGeometryItemFields(),
+        ...storedAvailable,
+        warnings: [bytes.message],
+      },
+      ...(record.availableLayers === undefined
+        ? {}
+        : { availableLayers: record.availableLayers }),
+      parsed: false,
     }
   }
   const parserResolution = parserFor(ctx, record.format)
   if (parserResolution.ok !== true) {
     return {
-      ...base,
-      status: 'error',
-      code: parserResolution.code,
-      message: parserResolution.message,
-      hints: parserResolution.hints,
-      layers: [],
-      segmentCount: 0,
-      skipped: skippedEmpty(),
-      warnings: [parserResolution.message],
+      item: {
+        ...base,
+        status: 'error',
+        code: parserResolution.code,
+        message: parserResolution.message,
+        hints: parserResolution.hints,
+        ...emptyGeometryItemFields(),
+        ...storedAvailable,
+        warnings: [parserResolution.message],
+      },
+      ...(record.availableLayers === undefined
+        ? {}
+        : { availableLayers: record.availableLayers }),
+      parsed: false,
     }
   }
   const parsed = await parseAxesDrawing(bytes.bytes, parserResolution.parser)
@@ -1034,54 +1284,95 @@ async function geometryItemOf(
           ? 'reference-entity-limit'
           : parsed.body.error.code
     return {
-      ...base,
-      status: 'error',
-      code,
-      message: parsed.body.error.message,
-      layers: [],
-      segmentCount: 0,
-      skipped: skippedEmpty(),
-      warnings: [parsed.body.error.message],
+      item: {
+        ...base,
+        status: 'error',
+        code,
+        message: parsed.body.error.message,
+        ...emptyGeometryItemFields(),
+        ...storedAvailable,
+        warnings: [parsed.body.error.message],
+      },
+      ...(record.availableLayers === undefined
+        ? {}
+        : { availableLayers: record.availableLayers }),
+      parsed: false,
     }
   }
   let geometry: ReferenceGeometryResult
   try {
-    geometry = buildReferenceGeometry(parsed.value.document, record.transform)
+    geometry = buildReferenceGeometry(parsed.value.document, record.transform, {
+      ...(record.layers === undefined ? {} : { layers: record.layers }),
+      colorMode:
+        record.colorMode ??
+        (record.color.toLowerCase() === DEFAULT_REFERENCE_COLOR.toLowerCase()
+          ? 'layer'
+          : 'custom'),
+      customColor: record.color,
+    })
   } catch (error) {
     if (error instanceof ReferenceGeometryError) {
       return {
-        ...base,
-        status: 'error',
-        code: error.code,
-        message: error.message,
-        layers: [],
-        segmentCount: 0,
-        skipped: skippedEmpty(),
-        warnings: [error.message],
+        item: {
+          ...base,
+          status: 'error',
+          code: error.code,
+          message: error.message,
+          ...emptyGeometryItemFields(),
+          ...storedAvailable,
+          warnings: [error.message],
+        },
+        ...(record.availableLayers === undefined
+          ? {}
+          : { availableLayers: record.availableLayers }),
+        parsed: false,
       }
     }
     throw error
   }
-  if (geometry.segmentCount === 0) {
+  const availableLayers = geometry.availableLayers.map((layer) => layer.name)
+  if (geometry.segmentCount === 0 && geometry.textCount === 0) {
     return {
-      ...base,
-      status: 'error',
-      code: 'reference-empty-geometry',
-      message: '参照文件里没有可显示的线框几何。',
-      layers: geometry.layers,
-      segmentCount: 0,
-      skipped: geometry.skipped,
-      warnings: geometry.warnings,
+      item: {
+        ...base,
+        status: 'error',
+        code: 'reference-empty-geometry',
+        message: '参照文件里没有可显示的线框几何（当前图层过滤 / 图纸内容为空）。',
+        layers: geometry.layers,
+        texts: geometry.texts,
+        segmentCount: 0,
+        textCount: 0,
+        availableLayers,
+        skipped: geometry.skipped,
+        warnings: geometry.warnings,
+      },
+      availableLayers,
+      parsed: true,
     }
   }
   return {
-    ...base,
-    status: 'ok',
-    layers: geometry.layers,
-    segmentCount: geometry.segmentCount,
-    skipped: geometry.skipped,
-    warnings: geometry.warnings,
+    item: {
+      ...base,
+      status: 'ok',
+      layers: geometry.layers,
+      texts: geometry.texts,
+      segmentCount: geometry.segmentCount,
+      textCount: geometry.textCount,
+      availableLayers,
+      skipped: geometry.skipped,
+      warnings: geometry.warnings,
+    },
+    availableLayers,
+    parsed: true,
   }
+}
+
+async function geometryItemOf(
+  ctx: ReferenceRequestContext,
+  resolved: ResolvedWorkspace,
+  record: ReferenceRecord,
+): Promise<ReferenceGeometryItem> {
+  return (await geometryItemBuildOf(ctx, resolved, record)).item
 }
 
 /* ─────────────────────────── workspace 写串行化 ─────────────────────────── */
@@ -1224,28 +1515,16 @@ export async function referenceImportRequest(
   if (read.bytes.byteLength === 0) {
     return failure(400, 'reference-file-empty', '文件是空的（0 字节）；请重新选择 .dxf / .dwg 文件。', 'file')
   }
-  const candidateNames = [
-    read.path === undefined ? '' : basename(read.path),
-    read.name,
-  ].filter((name) => name !== '')
-  let format: ReferenceFormat | null = null
-  let sourceFileName = ''
-  for (const candidate of candidateNames) {
-    const found = formatOfName(candidate)
-    if (found !== null) {
-      format = found
-      sourceFileName = candidate
-      break
-    }
-  }
-  if (format === null) {
+  const sourceFormat = formatOfSource(read)
+  if (sourceFormat === null) {
     return failure(
       400,
       'reference-format-unsupported',
-      `不支持的文件格式「${extname(candidateNames[0] ?? '') || '（无扩展名）'}」：只接受 .dxf / .dwg。`,
+      `不支持的文件格式「${extname(basename(read.path ?? read.name)) || '（无扩展名）'}」：只接受 .dxf / .dwg。`,
       'source',
     )
   }
+  const { format, fileName: sourceFileName } = sourceFormat
 
   const parserResolution = parserFor(ctx, format)
   if (parserResolution.ok !== true) {
@@ -1270,29 +1549,23 @@ export async function referenceImportRequest(
     return failure(status, code, parsed.body.error.message, 'file')
   }
   const document: DraftDocument = parsed.value.document
-  const unitSuggestion = unitScaleFromInsunits(document.insunits)
-  const warnings: string[] = []
-  let unitScale: number
-  if (options.unitScale !== undefined) {
-    unitScale = options.unitScale
-  } else if (unitSuggestion !== null) {
-    unitScale = unitSuggestion
-  } else {
-    unitScale = 1
-    warnings.push(
-      document.insunits === undefined || document.insunits === 0
-        ? '图纸没有写 $INSUNITS（无单位）：参照缺省按 1 个图纸单位 = 1 米处理，请确认图纸单位。'
-        : `图纸的 $INSUNITS=${document.insunits} 没有对应的米制换算：参照缺省按 1 处理，请手动指定单位比例。`,
-    )
-  }
+  const resolvedUnit = resolveReferenceUnitScale(document, options.unitScale)
+  const unitScale = resolvedUnit.unitScale
+  const warnings: string[] = [...resolvedUnit.warnings]
   const transform: ReferenceTransform = {
     unitScale,
     origin: options.origin ?? [0, 0, 0],
     rotation: options.rotation ?? 0,
   }
+  const color = options.color ?? DEFAULT_REFERENCE_COLOR
+  const colorMode = resolveColorMode(options.colorMode, color)
   let geometry: ReferenceGeometryResult
   try {
-    geometry = buildReferenceGeometry(document, transform)
+    geometry = buildReferenceGeometry(document, transform, {
+      ...(options.layers === undefined ? {} : { layers: options.layers }),
+      colorMode,
+      customColor: color,
+    })
   } catch (error) {
     if (error instanceof ReferenceGeometryError) {
       return failure(422, error.code, error.message, 'file')
@@ -1302,11 +1575,23 @@ export async function referenceImportRequest(
   for (const warning of geometry.warnings) {
     if (!warnings.includes(warning)) warnings.push(warning)
   }
-  if (geometry.segmentCount === 0) {
+  if (options.layers !== undefined) {
+    const available = new Set(geometry.availableLayers.map((layer) => layer.name))
+    const unknown = options.layers.filter((name) => !available.has(name))
+    if (unknown.length > 0) {
+      return failure(
+        400,
+        'reference-layers-unknown',
+        `选中的图层在图纸里不存在：${unknown.slice(0, 8).join('、')}${unknown.length > 8 ? '…' : ''}。`,
+        'options.layers',
+      )
+    }
+  }
+  if (geometry.segmentCount === 0 && geometry.textCount === 0) {
     return failure(
       422,
       'reference-empty-geometry',
-      '文件里没有可显示的线框几何（只支持 line / polyline / circle / arc / ellipse / spline 与块内这些图元）；参照未导入。',
+      '文件里没有可显示的线框几何（当前图层过滤 / 支持范围下为空）；参照未导入。',
       'file',
       { warnings },
     )
@@ -1344,7 +1629,10 @@ export async function referenceImportRequest(
     format,
     source,
     visible: options.visible !== false,
-    color: options.color ?? DEFAULT_REFERENCE_COLOR,
+    color,
+    colorMode,
+    ...(options.layers === undefined ? {} : { layers: options.layers }),
+    availableLayers: geometry.availableLayers.map((layer) => layer.name),
     transform,
     createdAt: (ctx.now ?? (() => new Date().toISOString()))(),
   }
@@ -1388,7 +1676,9 @@ export async function referenceImportRequest(
         reference: view,
         warnings,
         segmentCount: geometry.segmentCount,
+        textCount: geometry.textCount,
         layerCount: geometry.layers.length,
+        availableLayers: geometry.availableLayers.map((layer) => layer.name),
         skipped: geometry.skipped,
         ...(resolved.kind === 'disk' ? { sidecar: REFERENCES_SIDECAR_FILE_NAME } : {}),
       },
@@ -1398,20 +1688,158 @@ export async function referenceImportRequest(
   }
 }
 
+/**
+ * `POST /api/struct/references/scan`：解析来源并返回预览事实（**不持久化**）。
+ *
+ * 预览与导入口径一致：同一解析器、同一单位建议、同一几何 builder（因此
+ * 图层 / 线段 / 文字 / 跳过统计不会和确认导入后的结果漂移）。只读来源：
+ * 不写 sidecar、不复制绑定文件、不要求 workspace。
+ */
+export async function referenceScanRequest(
+  ctx: ReferenceRequestContext,
+  input: { readonly payload: unknown },
+): Promise<ReferenceResponse<ReferenceScanSuccessBody>> {
+  const payload = input.payload
+  if (!isRecord(payload)) {
+    return failure(
+      400,
+      'reference-body-invalid',
+      '请求体必须是 JSON 对象：{ source: FileSource }。',
+      'body',
+    )
+  }
+  const sourceInput = payload['source']
+  if (sourceInput === undefined || sourceInput === null) {
+    return failure(400, 'reference-source-missing', '缺少 source：请发送 FileSource。', 'source')
+  }
+  const read = await readFileSource(sourceInput, {
+    capabilities: ctx.capabilities,
+    maxBytes: MAX_REFERENCE_BYTES,
+  })
+  if (read.ok !== true) {
+    return failure(read.error.status, read.error.code, read.error.message, 'source')
+  }
+  if (read.bytes.byteLength === 0) {
+    return failure(400, 'reference-file-empty', '文件是空的（0 字节）；请重新选择 .dxf / .dwg 文件。', 'file')
+  }
+  const sourceFormat = formatOfSource(read)
+  if (sourceFormat === null) {
+    return failure(
+      400,
+      'reference-format-unsupported',
+      `不支持的文件格式「${extname(basename(read.path ?? read.name)) || '（无扩展名）'}」：只接受 .dxf / .dwg。`,
+      'source',
+    )
+  }
+  const { format, fileName } = sourceFormat
+  const parserResolution = parserFor(ctx, format)
+  if (parserResolution.ok !== true) {
+    return failure(
+      503,
+      parserResolution.code,
+      parserResolution.message,
+      'parser',
+      { hints: parserResolution.hints },
+    )
+  }
+  const parsed = await parseAxesDrawing(read.bytes, parserResolution.parser)
+  if (parsed.ok !== true) {
+    const code =
+      parsed.body.error.code === 'import-parse-failed'
+        ? 'reference-parse-failed'
+        : parsed.body.error.code === 'import-entity-limit'
+          ? 'reference-entity-limit'
+          : parsed.body.error.code
+    return failure(400, code, parsed.body.error.message, 'file')
+  }
+  const document = parsed.value.document
+  const unitSuggestion = unitScaleFromInsunits(document.insunits)
+  const unitScaleUsed = unitSuggestion ?? 1
+  const warnings: string[] = []
+  if (unitSuggestion === null) {
+    warnings.push(...resolveReferenceUnitScale(document, undefined).warnings)
+  }
+  let geometry: ReferenceGeometryResult
+  try {
+    geometry = buildReferenceGeometry(
+      document,
+      { unitScale: unitScaleUsed, origin: [0, 0, 0], rotation: 0 },
+      { colorMode: 'layer' },
+    )
+  } catch (error) {
+    if (error instanceof ReferenceGeometryError) {
+      return failure(422, error.code, error.message, 'file')
+    }
+    throw error
+  }
+  for (const warning of geometry.warnings) {
+    if (!warnings.includes(warning)) warnings.push(warning)
+  }
+  if (geometry.segmentCount === 0 && geometry.textCount === 0) {
+    return failure(
+      422,
+      'reference-empty-geometry',
+      '文件里没有可显示的线框几何（只支持 line / polyline / circle / arc / ellipse / spline / hatch 边界 / text / mtext / dimension 与块插入）。',
+      'file',
+      { warnings },
+    )
+  }
+  const entities = document.entities()
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      file: {
+        name: baseNameOfPath(fileName),
+        format,
+        insunits: document.insunits ?? null,
+        unitScaleSuggestion: unitSuggestion,
+        entityCount: entities.length,
+      },
+      unitScaleUsed,
+      layers: referenceLayerStatsOf(geometry),
+      kinds: topLevelKindCounts(entities),
+      segmentCount: geometry.segmentCount,
+      textCount: geometry.textCount,
+      skipped: geometry.skipped,
+      warnings,
+    },
+  }
+}
+
 interface NormalizedPatch {
   readonly visible?: boolean
   readonly name?: string
   readonly color?: string
+  readonly colorMode?: ReferenceColorMode
+  readonly layers?: readonly string[]
+  readonly unitScale?: number
+  readonly origin?: readonly [number, number, number]
+  readonly rotation?: number
 }
 
 function normalizePatch(raw: unknown): { readonly ok: true; readonly patch: NormalizedPatch } | { readonly ok: false; readonly response: ReferenceResponse<never> } {
   if (!isRecord(raw)) {
     return {
       ok: false,
-      response: failure(400, 'reference-patch-invalid', '请求体必须是对象：{ visible?, name?, color? }。', 'body'),
+      response: failure(
+        400,
+        'reference-patch-invalid',
+        '请求体必须是对象：{ visible?, name?, color?, colorMode?, layers?, unitScale?, origin?, rotation? }。',
+        'body',
+      ),
     }
   }
-  const allowed = new Set(['visible', 'name', 'color'])
+  const allowed = new Set([
+    'visible',
+    'name',
+    'color',
+    'colorMode',
+    'layers',
+    'unitScale',
+    'origin',
+    'rotation',
+  ])
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) {
       return {
@@ -1419,13 +1847,22 @@ function normalizePatch(raw: unknown): { readonly ok: true; readonly patch: Norm
         response: failure(
           400,
           'reference-patch-invalid',
-          `字段 ${key} 不支持；参照首版只允许改 visible / name / color（变换与重解析后续再开）。`,
+          `字段 ${key} 不支持；参照允许改 visible / name / color / colorMode / layers / unitScale / origin / rotation。`,
           key,
         ),
       }
     }
   }
-  const patch: { visible?: boolean; name?: string; color?: string } = {}
+  const patch: {
+    visible?: boolean
+    name?: string
+    color?: string
+    colorMode?: ReferenceColorMode
+    layers?: readonly string[]
+    unitScale?: number
+    origin?: readonly [number, number, number]
+    rotation?: number
+  } = {}
   if (raw['visible'] !== undefined) {
     if (typeof raw['visible'] !== 'boolean') {
       return {
@@ -1464,13 +1901,128 @@ function normalizePatch(raw: unknown): { readonly ok: true; readonly patch: Norm
     }
     patch.color = raw['color']
   }
+  if (raw['colorMode'] !== undefined) {
+    if (raw['colorMode'] !== 'layer' && raw['colorMode'] !== 'custom') {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-patch-invalid',
+          'colorMode 只能是 "layer"（按图层色）或 "custom"（统一自定义色）。',
+          'colorMode',
+        ),
+      }
+    }
+    patch.colorMode = raw['colorMode']
+  }
+  if (raw['layers'] !== undefined) {
+    try {
+      const layers = stringArrayOf(raw['layers'], 'layers', { nonEmpty: true })
+      if (layers === undefined) throw new TypeError('layers 不能为空。')
+      patch.layers = layers
+    } catch (error) {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-patch-invalid',
+          `${messageOf(error)} 至少保留一个图层（隐藏整条参照请用 visible:false）。`,
+          'layers',
+        ),
+      }
+    }
+  }
+  if (raw['unitScale'] !== undefined) {
+    if (!isFiniteNumber(raw['unitScale']) || !(raw['unitScale'] > 0)) {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-patch-invalid',
+          'unitScale 必须是 > 0 的有限数（1 个图纸单位 = 多少米）。',
+          'unitScale',
+        ),
+      }
+    }
+    patch.unitScale = raw['unitScale']
+  }
+  if (raw['origin'] !== undefined) {
+    const origin = raw['origin']
+    if (
+      !Array.isArray(origin) ||
+      origin.length !== 3 ||
+      !origin.every((value) => isFiniteNumber(value))
+    ) {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-patch-invalid',
+          'origin 必须是 3 个有限数 [x,y,z]（米）。',
+          'origin',
+        ),
+      }
+    }
+    patch.origin = [origin[0] as number, origin[1] as number, origin[2] as number]
+  }
+  if (raw['rotation'] !== undefined) {
+    if (!isFiniteNumber(raw['rotation'])) {
+      return {
+        ok: false,
+        response: failure(
+          400,
+          'reference-patch-invalid',
+          'rotation 必须是有限数（弧度，绕世界 Z 轴逆时针）。',
+          'rotation',
+        ),
+      }
+    }
+    patch.rotation = raw['rotation']
+  }
   if (Object.keys(patch).length === 0) {
     return {
       ok: false,
-      response: failure(400, 'reference-patch-empty', 'patch 不能为空：至少提供 visible / name / color 之一。', 'body'),
+      response: failure(
+        400,
+        'reference-patch-empty',
+        'patch 不能为空：至少提供 visible / name / color / colorMode / layers / unitScale / origin / rotation 之一。',
+        'body',
+      ),
     }
   }
   return { ok: true, patch }
+}
+
+/** 旧记录没有 colorMode 时按颜色是否改过来推断（与 sidecar 解析同一口径）。 */
+function colorModeOfRecord(record: ReferenceRecord): ReferenceColorMode {
+  if (record.colorMode !== undefined) return record.colorMode
+  return record.color.toLowerCase() === DEFAULT_REFERENCE_COLOR.toLowerCase()
+    ? 'layer'
+    : 'custom'
+}
+
+/** 把校验过的 patch 应用到记录（transform 是嵌套字段，不能直接 spread patch）。 */
+function applyReferencePatch(record: ReferenceRecord, patch: NormalizedPatch): ReferenceRecord {
+  const color = patch.color ?? record.color
+  const colorMode =
+    patch.colorMode !== undefined
+      ? patch.colorMode
+      : patch.color !== undefined
+        ? 'custom'
+        : colorModeOfRecord(record)
+  return {
+    ...record,
+    ...(patch.visible === undefined ? {} : { visible: patch.visible }),
+    ...(patch.name === undefined ? {} : { name: patch.name }),
+    color,
+    colorMode,
+    ...(patch.layers === undefined ? {} : { layers: patch.layers }),
+    transform: {
+      unitScale: patch.unitScale ?? record.transform.unitScale,
+      origin: patch.origin ?? record.transform.origin,
+      rotation: patch.rotation ?? record.transform.rotation,
+    },
+  }
 }
 
 /**
@@ -1501,7 +2053,7 @@ export async function referenceUpdateRequest(
         if (index < 0) {
           throw new StructReferenceError('reference-not-found', `参照不存在：${id}。`, 404, 'id')
         }
-        const next: ReferenceRecord = { ...records[index]!, ...normalized.patch }
+        const next: ReferenceRecord = applyReferencePatch(records[index]!, normalized.patch)
         writeSidecarRecords(resolved.dir, [...records.slice(0, index), next, ...records.slice(index + 1)])
         return next
       }
@@ -1510,7 +2062,7 @@ export async function referenceUpdateRequest(
       if (index < 0) {
         throw new StructReferenceError('reference-not-found', `参照不存在：${id}。`, 404, 'id')
       }
-      const next: ReferenceRecord = { ...records[index]!, ...normalized.patch }
+      const next: ReferenceRecord = applyReferencePatch(records[index]!, normalized.patch)
       ctx.session.replace(resolved.workspace, [
         ...records.slice(0, index),
         next,
@@ -1591,6 +2143,87 @@ export async function referenceDeleteRequest(
         id,
         removed: true,
         ...(warnings.length === 0 ? {} : { warnings }),
+      },
+    }
+  } catch (error) {
+    return caughtFailure(error)
+  }
+}
+
+/**
+ * `POST /api/struct/references/:id/reload?workspace=…`：重新读取 / 解析文件。
+ *
+ * 不依赖「首次导入」：外部文件更新、缺失后恢复都通过这里重新读取。解析成功
+ * 时把图纸最新的可用图层写回 sidecar（供图层开关使用），并返回当前几何
+ * （复用和 `/geometry` 同一份 builder）；隐藏的参照也解析，管理器可据此确认
+ * 恢复情况。文件缺失 / 解析器不可用 / 解析失败以 `geometry.status:'error'`
+ * 明确返回（不是静默空白成功）。
+ */
+export async function referenceReloadRequest(
+  ctx: ReferenceRequestContext,
+  input: { readonly workspace: unknown; readonly id: unknown },
+): Promise<ReferenceResponse<ReferenceReloadSuccessBody>> {
+  const workspace = workspaceParam(input.workspace)
+  if (workspace === null) {
+    return failure(400, 'reference-workspace-missing', '缺少 workspace：请用 ?workspace=<工作区 id> 指定。', 'workspace')
+  }
+  const id = typeof input.id === 'string' ? input.id.trim() : ''
+  if (id === '') {
+    return failure(400, 'reference-id-missing', '缺少参照 id。', 'id')
+  }
+  try {
+    const resolved = resolveWorkspace(ctx, workspace)
+    const records =
+      resolved.kind === 'disk'
+        ? readSidecarRecords(resolved.dir)
+        : ctx.session.list(resolved.workspace)
+    const record = records.find((item) => item.id === id)
+    if (record === undefined) {
+      throw new StructReferenceError('reference-not-found', `参照不存在：${id}。`, 404, 'id')
+    }
+    const build = await geometryItemBuildOf(ctx, resolved, record, {
+      ignoreVisibility: true,
+    })
+    let updated = record
+    if (build.parsed && build.availableLayers !== undefined) {
+      const availableLayers = build.availableLayers
+      updated = await serializeWorkspace(workspace, () => {
+        const currentRecords =
+          resolved.kind === 'disk'
+            ? readSidecarRecords(resolved.dir)
+            : ctx.session.list(resolved.workspace)
+        const index = currentRecords.findIndex((item) => item.id === id)
+        if (index < 0) {
+          throw new StructReferenceError('reference-not-found', `参照不存在：${id}。`, 404, 'id')
+        }
+        const current = currentRecords[index]!
+        const next: ReferenceRecord = { ...current, availableLayers }
+        if (resolved.kind === 'disk') {
+          writeSidecarRecords(resolved.dir, [
+            ...currentRecords.slice(0, index),
+            next,
+            ...currentRecords.slice(index + 1),
+          ])
+        } else {
+          ctx.session.replace(resolved.workspace, [
+            ...currentRecords.slice(0, index),
+            next,
+            ...currentRecords.slice(index + 1),
+          ])
+        }
+        return next
+      })
+    }
+    const view = await referenceViewOf(ctx, resolved, updated)
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        workspace,
+        persistent: resolved.kind === 'disk',
+        reference: view,
+        geometry: build.item,
+        ...(resolved.kind === 'disk' ? { sidecar: REFERENCES_SIDECAR_FILE_NAME } : {}),
       },
     }
   } catch (error) {

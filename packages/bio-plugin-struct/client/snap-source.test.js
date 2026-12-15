@@ -17,6 +17,7 @@ import {
   SNAP_GEOMETRY_KINDS,
   SNAP_GRID_SPACINGS,
   SNAP_RADIUS_PRESETS,
+  SNAP_REFERENCE_LIMITS,
   axisSnapCandidates,
   buildSnapCandidates,
   collectSnapNodes,
@@ -24,6 +25,7 @@ import {
   gridSnapCandidate,
   isAxisSnapVisible,
   pickStructSnap,
+  referenceSnapCandidates,
   snapCandidatesAt,
   snapLabelText,
   snapPointerAction,
@@ -811,4 +813,123 @@ test('常量：网格间距 0.1 / 1 m，半径预设 5 / 10 / 20 px，默认 1 m
   assert.deepEqual([...SNAP_GRID_SPACINGS], [0.1, 1])
   assert.deepEqual([...SNAP_RADIUS_PRESETS], [5, 10, 20])
   assert.equal(SNAP_DEFAULT_GRID_SPACING, 1)
+})
+
+/* ───────────────────── M2：参照（只读底图）捕捉候选 ───────────────────── */
+
+const REFERENCE_GEOMETRY = Object.freeze([
+  Object.freeze({
+    id: 'ref-1',
+    name: '平面',
+    status: 'ok',
+    visible: true,
+    color: '#8fb8d8',
+    layers: [
+      Object.freeze({
+        name: 'L',
+        color: '#8fb8d8',
+        positions: Object.freeze([
+          0, 0, 0, 1000, 0, 0,
+          500, -500, 0, 500, 500, 0,
+        ]),
+      }),
+    ],
+    texts: Object.freeze([]),
+  }),
+  Object.freeze({
+    id: 'ref-hidden',
+    name: '隐藏',
+    status: 'ok',
+    visible: false,
+    color: '#ffffff',
+    layers: [
+      Object.freeze({ name: 'L', positions: Object.freeze([0, 0, 0, 1, 0, 0]) }),
+    ],
+    texts: Object.freeze([]),
+  }),
+])
+
+test('参照捕捉：端点 / 中点 / 交点进入候选；隐藏参照不生成', () => {
+  const settings = snapSettingsFromPrefs({ kinds: [...SNAP_GEOMETRY_KINDS] })
+  const result = referenceSnapCandidates({
+    referencesGeometry: REFERENCE_GEOMETRY,
+    showReferences: true,
+    settings,
+  })
+  const byKind = (kind) => result.candidates.filter((candidate) => candidate.kind === kind)
+  assert.equal(byKind('endpoint').length, 4, '两条线的四个端点')
+  assert.equal(byKind('midpoint').length, 2)
+  assert.equal(byKind('intersection').length, 1, '真交叉点只报一个')
+  assert.equal(result.diagnostics.segmentCount, 2)
+  assert.equal(result.diagnostics.truncated.total, false)
+  assert.equal(SNAP_REFERENCE_LIMITS.total, 8000)
+
+  const endpoint = byKind('endpoint')[0]
+  assert.match(endpoint.id, /^reference:ref-1:endpoint:/u)
+  assert.equal(endpoint.ref.kind, 'reference')
+  assert.equal(endpoint.ref.referenceId, 'ref-1')
+  assert.equal(endpoint.fullLabel, true)
+  assert.match(endpoint.label, /参照 平面 · 端点/u)
+
+  const midpoint = byKind('midpoint')[0]
+  assert.match(midpoint.id, /^reference:ref-1:midpoint:/u)
+  assert.equal(midpoint.ref.part, 'midpoint')
+
+  const intersection = byKind('intersection')[0]
+  assert.equal(intersection.approximate, true)
+  assert.deepEqual(intersection.point, [500, 0, 0])
+  assert.match(intersection.label, /交点/u)
+
+  // 隐藏 / 全局关闭都不生成；参照只有 status ok 才参与。
+  const hidden = referenceSnapCandidates({
+    referencesGeometry: REFERENCE_GEOMETRY,
+    showReferences: false,
+    settings,
+  })
+  assert.equal(hidden.candidates.length, 0)
+  const badStatus = referenceSnapCandidates({
+    referencesGeometry: [
+      { id: 'ref-error', status: 'error', visible: true, layers: [{ positions: [0, 0, 0, 1, 0, 0] }] },
+    ],
+    showReferences: true,
+    settings,
+  })
+  assert.equal(badStatus.candidates.length, 0)
+})
+
+test('参照捕捉：类型开关 / buildSnapCandidates 接入；命中不被当作节点选择', () => {
+  const endpointOnly = snapSettingsFromPrefs({ kinds: ['endpoint'] })
+  const onlyEndpoints = referenceSnapCandidates({
+    referencesGeometry: REFERENCE_GEOMETRY,
+    showReferences: true,
+    settings: endpointOnly,
+  })
+  assert.ok(onlyEndpoints.candidates.length > 0)
+  assert.ok(onlyEndpoints.candidates.every((candidate) => candidate.kind === 'endpoint'))
+
+  const all = buildSnapCandidates({
+    nodes: [],
+    members: [],
+    referencesGeometry: REFERENCE_GEOMETRY,
+    showReferences: true,
+    settings: snapSettingsFromPrefs({ kinds: [...SNAP_GEOMETRY_KINDS] }),
+  })
+  const referenceEndpoint = all.find(
+    (candidate) => candidate.ref?.kind === 'reference' && candidate.kind === 'endpoint',
+  )
+  assert.ok(referenceEndpoint !== undefined)
+  assert.equal(typeof referenceEndpoint.id, 'string')
+  // 参照端点只用于吸附定位：不能解析成 joint id 去选中结构节点。
+  assert.deepEqual(snapPointerAction(referenceEndpoint), { type: 'pick' })
+  assert.match(snapLabelText(referenceEndpoint), /^参照 平面 · 端点$/u)
+
+  // snapCandidatesAt 也透传参照参数（绘制 / 单次查询入口）。
+  const at = snapCandidatesAt({
+    nodes: [],
+    members: [],
+    referencesGeometry: REFERENCE_GEOMETRY,
+    showReferences: true,
+    settings: snapSettingsFromPrefs({ kinds: [...SNAP_GEOMETRY_KINDS] }),
+  })
+  assert.ok(at.some((candidate) => candidate.ref?.kind === 'reference'))
 })
