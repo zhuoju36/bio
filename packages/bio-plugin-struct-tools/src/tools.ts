@@ -515,7 +515,7 @@ function isFrame3dLocalType(type: string): boolean {
  */
 const FRAME3D_END_FORCE_COMPONENTS = 12
 
-/** frame3d 的端弯矩分量下标：i 端绕局部 y/z（4/5）、j 端绕局部 y/z（10/11）。 */
+/** frame3d 的端弯矩分量下标：i 端绕局部 v/w（4/5）、j 端绕局部 v/w（10/11）。 */
 const FRAME3D_BENDING_COMPONENT_INDICES = [4, 5, 10, 11] as const
 
 /**

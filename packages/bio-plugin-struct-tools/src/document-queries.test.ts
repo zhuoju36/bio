@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid, runTool } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { DocumentIssue, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -34,7 +34,7 @@ import {
 
 function baseDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '大文档工具测试',
     units: 'SI',
@@ -103,8 +103,8 @@ function baseDocument(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocume
         name: '恒载',
         kind: 'dead',
         loads: [
-          { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
-          { kind: 'line', member: 2, direction: 'local-z', q: -20_000 },
+          { kind: 'line', member: 1, direction: 'local-v', q: -10_000 },
+          { kind: 'line', member: 2, direction: 'local-v', q: -20_000 },
         ],
       },
     ],

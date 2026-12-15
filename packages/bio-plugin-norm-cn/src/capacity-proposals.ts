@@ -171,11 +171,11 @@ export function proposePlasticHinges(
       continue
     }
     if (!HINGE_MEMBER_KINDS.includes(String(member['kind']))) continue
-    // 两端都释放 ry + rz 的框架 = 两端铰接、不传弯矩（只受轴力构件，v4 的
+    // 两端都释放 rv + rw 的框架 = 两端铰接、不传弯矩（只受轴力构件，v4 的
     // brace/truss 迁移后就是这个形状）：塑性铰容量对它没有意义，不进提案。
     if (isAxialOnlyFrame(member)) {
       notes.push(
-        `${memberLabel(member, integerOf(member['id']) ?? 0)} 两端都释放了 ry + rz（只受轴力构件）：` +
+        `${memberLabel(member, integerOf(member['id']) ?? 0)} 两端都释放了 rv + rw（只受轴力构件）：` +
           '两端不传弯矩，塑性铰不可能屈服，因此不给 M_pl 提案。' +
           '若该构件实际受弯，请删除一端的弯曲释放。',
       )
@@ -499,14 +499,14 @@ function sectionNameOf(section: FrameSection): string {
   return typeof name === 'string' ? name : ''
 }
 
-/** 两端都释放 ry + rz 的框架（只受轴力构件）；写法畸形时返回 false。 */
+/** 两端都释放 rv + rw 的框架（只受轴力构件）；写法畸形时返回 false。 */
 function isAxialOnlyFrame(member: Readonly<Record<string, unknown>>): boolean {
   const releases = member['releases']
   if (!isRecord(releases)) return false
   for (const end of ['i', 'j'] as const) {
     const dofs = releases[end]
     if (!Array.isArray(dofs)) return false
-    if (!dofs.includes('ry') || !dofs.includes('rz')) return false
+    if (!dofs.includes('rv') || !dofs.includes('rw')) return false
   }
   return true
 }

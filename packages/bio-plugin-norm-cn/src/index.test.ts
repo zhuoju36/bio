@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, runChecks } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
@@ -81,7 +81,7 @@ function portalFrameDocument(): ProjectDocumentV8 {
 
   // 夹具仍用 v6 坐标 / 支座写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '门式刚架（规范验算样板）',
     units: 'SI',

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
 import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 import type {
@@ -72,7 +72,7 @@ const STEEL: MaterialDef = { id: 2, name: 'Q355B', kind: 'steel', E: 2.06e11, nu
 
 function document(): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '容量提案装配测试',
     units: 'SI',
@@ -160,11 +160,11 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
     })
     assert.deepEqual(filled.filled, [1])
     const member = ctx.structAnalysis.document().members[0]
-    const my = member?.plasticHinge?.i?.my
-    assert.ok(my !== undefined)
+    const mz = member?.plasticHinge?.i?.mz
+    assert.ok(mz !== undefined)
     assert.ok(
-      Math.abs(my - 519986.25) / 519986.25 < 1e-12,
-      `i 端 my=${my}，应为 WplU·fy = 519986.25 N·m`,
+      Math.abs(mz - 519986.25) / 519986.25 < 1e-12,
+      `i 端 mz=${mz}，应为 WplW·fy = 519986.25 N·m`,
     )
 
     // 再取提案：两端都已是规范值 → consistent；回填不再产生撤销步。

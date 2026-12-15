@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, runChecks } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, runChecks } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
@@ -51,11 +51,11 @@ const HW300: FrameSectionDef = {
 const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
 const C30: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-/** HW300×300 + Q355 的规范量（手算：WplU·355、Wu·305）。 */
-const NORMATIVE_MPL_MY = 1.46475e-3 * 3.55e8
-const NORMATIVE_MPL_MZ = 6.8175e-4 * 3.55e8
-const ELASTIC_CAPACITY_MY = 405299.25
-const ELASTIC_CAPACITY_MZ = 137295.75
+/** HW300×300 + Q355 的规范量（手算：WplV/WplW·355、Wv/Ww·305）。 */
+const NORMATIVE_MPL_MY = 6.8175e-4 * 3.55e8
+const NORMATIVE_MPL_MZ = 1.46475e-3 * 3.55e8
+const ELASTIC_CAPACITY_MY = 137295.75
+const ELASTIC_CAPACITY_MZ = 405299.25
 
 function steelBeam(overrides: Partial<DocumentMember> = {}): DocumentMember {
   return {
@@ -78,7 +78,7 @@ function documentWith(
 ): ProjectDocumentV8 {
   // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '强度判据测试',
     units: 'SI',
@@ -247,20 +247,20 @@ function contextWith(
 test('抗弯：M=3.0e5 < W·f=4.0529925e5 → pass，demand/capacity/单位齐全', () => {
   const [result] = runChecks(
     [steelBendingStrengthCheck],
-    contextWith(documentWith([steelBeam()]), resultWith({ 恒载: { localEndForces: endForces({ myI: 300_000 }) } })),
+    contextWith(documentWith([steelBeam()]), resultWith({ 恒载: { localEndForces: endForces({ mzI: 300_000 }) } })),
   )
 
   assert.ok(result)
   assert.equal(result.checkId, BENDING_STRENGTH_CHECK_ID)
   assert.equal(result.verdict, 'pass', `skipReason=${String(result.skipReason)}`)
   assert.equal(result.demand, 300_000)
-  assert.equal(result.capacity, ELASTIC_CAPACITY_MY)
+  assert.equal(result.capacity, ELASTIC_CAPACITY_MZ)
   assert.equal(result.unit, 'N·m')
   assert.deepEqual(result.target, { kind: 'member', id: 1 })
   assert.equal(result.caseName, '恒载')
   assert.equal(result.inputs['grade'], 'Q355')
   assert.equal(result.inputs['gammaX'], 1)
-  assert.equal(result.inputs['controllingAxis'], 'my')
+  assert.equal(result.inputs['controllingAxis'], 'mz')
   assert.equal(result.inputs['demandSource'], 'localEndForces')
 })
 
@@ -291,7 +291,7 @@ test('材料名按 strengths.ts 唯一规则解析（与 capacity-proposals 同�
 test('抗弯：M=5.0e5 > W·f → fail（不是"无法判断"）', () => {
   const [result] = runChecks(
     [steelBendingStrengthCheck],
-    contextWith(documentWith([steelBeam()]), resultWith({ 恒载: { localEndForces: endForces({ myI: 500_000 }) } })),
+    contextWith(documentWith([steelBeam()]), resultWith({ 恒载: { localEndForces: endForces({ mzI: 500_000 }) } })),
   )
 
   assert.equal(result?.verdict, 'fail')
@@ -299,22 +299,22 @@ test('抗弯：M=5.0e5 > W·f → fail（不是"无法判断"）', () => {
   assert.ok((result?.demand ?? 0) > (result?.capacity ?? 0))
 })
 
-test('抗弯：两个方向都算，取比值更大的方向作为控制值（mz 控制）', () => {
+test('抗弯：两个方向都算，取比值更大的方向作为控制值（my 控制）', () => {
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
       documentWith([steelBeam()]),
-      resultWith({ 恒载: { localEndForces: endForces({ myI: 100_000, mzI: 200_000 }) } }),
+      resultWith({ 恒载: { localEndForces: endForces({ myI: 200_000, mzI: 100_000 }) } }),
     ),
   )
 
   assert.equal(result?.verdict, 'fail')
-  assert.equal(result?.inputs['controllingAxis'], 'mz')
+  assert.equal(result?.inputs['controllingAxis'], 'my')
   assert.equal(result?.demand, 200_000)
-  assert.equal(result?.capacity, ELASTIC_CAPACITY_MZ)
+  assert.equal(result?.capacity, ELASTIC_CAPACITY_MY)
   // 两轴比值都留痕，计算书可逐项复核。
-  assert.equal(result?.inputs['ratioMy'], 100_000 / ELASTIC_CAPACITY_MY)
-  assert.equal(result?.inputs['ratioMz'], 200_000 / ELASTIC_CAPACITY_MZ)
+  assert.equal(result?.inputs['ratioMy'], 200_000 / ELASTIC_CAPACITY_MY)
+  assert.equal(result?.inputs['ratioMz'], 100_000 / ELASTIC_CAPACITY_MZ)
 })
 
 test('抗弯边界是「≤」：恰好 M = W·f 判 pass', () => {
@@ -322,7 +322,7 @@ test('抗弯边界是「≤」：恰好 M = W·f 判 pass', () => {
     [steelBendingStrengthCheck],
     contextWith(
       documentWith([steelBeam()]),
-      resultWith({ 恒载: { localEndForces: endForces({ myI: ELASTIC_CAPACITY_MY }) } }),
+      resultWith({ 恒载: { localEndForces: endForces({ mzI: ELASTIC_CAPACITY_MZ }) } }),
     ),
   )
   assert.equal(result?.verdict, 'pass')
@@ -335,8 +335,8 @@ test('抗弯：两个工况各一条，caseName 原样取自 result.cases 的键
     contextWith(
       documentWith([steelBeam()]),
       resultWith({
-        恒载: { localEndForces: endForces({ myI: 100_000 }) },
-        风载: { localEndForces: endForces({ myI: 500_000 }) },
+        恒载: { localEndForces: endForces({ mzI: 100_000 }) },
+        风载: { localEndForces: endForces({ mzI: 500_000 }) },
       }),
     ),
   )
@@ -352,7 +352,7 @@ test('抗弯：非线性塑性铰结果（globalEndForces，bases=local）也能
     [steelBendingStrengthCheck],
     contextWith(
       documentWith([steelBeam()]),
-      resultWith({ 推覆: { globalEndForces: endForces({ myI: 500_000 }) } }),
+      resultWith({ 推覆: { globalEndForces: endForces({ mzI: 500_000 }) } }),
     ),
   )
   assert.equal(result?.verdict, 'fail')
@@ -437,7 +437,7 @@ test('抗弯：文档没有任何框架 → 一条整体 skipped（不是空数�
 })
 
 test('抗弯：两端释放 ry+rz 的框架 → skipped + 只受轴力原因（不是"通过"）', () => {
-  const brace = steelBeam({ releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] } })
+  const brace = steelBeam({ releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] } })
   const results = runChecks(
     [steelBendingStrengthCheck],
     contextWith(documentWith([brace]), resultWith({})),
@@ -505,9 +505,9 @@ test('抗弯多段（segments=3）：包络取每段两端 |M| 的较大者，�
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
-            [1, { myI: 10_000, myJ: 20_000 }],
-            [2, { myI: 20_000, myJ: 120_000 }],
-            [3, { myI: 120_000, myJ: 0 }],
+            [1, { mzI: 10_000, mzJ: 20_000 }],
+            [2, { mzI: 20_000, mzJ: 120_000 }],
+            [3, { mzI: 120_000, mzJ: 0 }],
           ]),
         },
       }),
@@ -518,7 +518,7 @@ test('抗弯多段（segments=3）：包络取每段两端 |M| 的较大者，�
 
   assert.equal(result?.verdict, 'pass', '120 kN·m < W·f = 405.3 kN·m；这里验的是"取到正确的最大值"')
   assert.equal(result?.demand, 120_000, '取每段两端较大者后，再取包络最大段；i 端 10k 不应被漏成 0')
-  assert.equal(result?.capacity, ELASTIC_CAPACITY_MY)
+  assert.equal(result?.capacity, ELASTIC_CAPACITY_MZ)
   assert.equal(result?.inputs['segmentCount'], 3)
   assert.equal(result?.inputs['controllingSegmentIndex'], 1, '控制段是第 2 段（0 基）',)
   assert.equal(result?.inputs['controllingSegmentElementId'], 2)
@@ -527,7 +527,7 @@ test('抗弯多段（segments=3）：包络取每段两端 |M| 的较大者，�
   closeTo(result?.inputs['controllingSegmentStartAt'] as number | undefined, 1 / 3, '控制段起点 at')
   closeTo(result?.inputs['controllingSegmentEndAt'] as number | undefined, 2 / 3, '控制段终点 at')
   closeTo(result?.inputs['controllingSegmentAt'] as number | undefined, 0.5, '控制段中点 at')
-  closeTo(result?.inputs['controllingSegmentRatio'] as number | undefined, 120_000 / ELASTIC_CAPACITY_MY, '控制段利用率')
+  closeTo(result?.inputs['controllingSegmentRatio'] as number | undefined, 120_000 / ELASTIC_CAPACITY_MZ, '控制段利用率')
 })
 
 test('抗弯多段：与把控制段单独按单段验算的 demand/capacity/结论一致', () => {
@@ -538,9 +538,9 @@ test('抗弯多段：与把控制段单独按单段验算的 demand/capacity/结
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
-            [1, { myI: 10_000, myJ: 20_000 }],
-            [2, { myI: 20_000, myJ: 120_000 }],
-            [3, { myI: 120_000, myJ: 0 }],
+            [1, { mzI: 10_000, mzJ: 20_000 }],
+            [2, { mzI: 20_000, mzJ: 120_000 }],
+            [3, { mzI: 120_000, mzJ: 0 }],
           ]),
         },
       }),
@@ -552,7 +552,7 @@ test('抗弯多段：与把控制段单独按单段验算的 demand/capacity/结
     [steelBendingStrengthCheck],
     contextWith(
       documentWith([steelBeam()]),
-      resultWith({ 恒载: { localEndForces: endForces({ myI: 120_000 }) } }),
+      resultWith({ 恒载: { localEndForces: endForces({ mzI: 120_000 }) } }),
     ),
   )
 
@@ -572,25 +572,25 @@ test('抗弯多段：每个工况/组合各自取自己的控制段（组合与�
         {
           恒载: {
             localEndForces: endForcesFor([
-              [1, { myI: 0, myJ: 100_000 }],
-              [2, { myI: 100_000, myJ: 0 }],
-              [3, { myI: 0, myJ: 0 }],
+              [1, { mzI: 0, mzJ: 100_000 }],
+              [2, { mzI: 100_000, mzJ: 0 }],
+              [3, { mzI: 0, mzJ: 0 }],
             ]),
           },
           风载: {
             localEndForces: endForcesFor([
-              [1, { myI: 0, myJ: 0 }],
-              [2, { myI: 0, myJ: 0 }],
-              [3, { myI: 90_000, myJ: 0 }],
+              [1, { mzI: 0, mzJ: 0 }],
+              [2, { mzI: 0, mzJ: 0 }],
+              [3, { mzI: 90_000, mzJ: 0 }],
             ]),
           },
         },
         {
           基本组合: {
             localEndForces: endForcesFor([
-              [1, { myI: 0, myJ: 0 }],
-              [2, { myI: 50_000, myJ: 200_000 }],
-              [3, { myI: 0, myJ: 0 }],
+              [1, { mzI: 0, mzJ: 0 }],
+              [2, { mzI: 50_000, mzJ: 200_000 }],
+              [3, { mzI: 0, mzJ: 0 }],
             ]),
           },
         },
@@ -682,8 +682,8 @@ test('抗弯变截面（linear）：段截面按段中点插值尺寸，控制�
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
-            [1, { myI: 20_000, myJ: 120_000 }],
-            [2, { myI: 120_000, myJ: 0 }],
+            [1, { mzI: 20_000, mzJ: 120_000 }],
+            [2, { mzI: 120_000, mzJ: 0 }],
           ]),
         },
       }),
@@ -703,7 +703,7 @@ test('抗弯变截面（linear）：段截面按段中点插值尺寸，控制�
   assert.match(String(result?.inputs['controllingSegmentSectionName']), /变截面根部 → 变截面端部/)
   assert.equal(result?.inputs['controllingSegmentStartAt'], 0.5)
   assert.equal(result?.inputs['controllingSegmentEndAt'], 1)
-  closeTo(result?.inputs['Wu'] as number | undefined, 2.34375e-4, '段 1 的弹性截面模量')
+  closeTo(result?.inputs['Ww'] as number | undefined, 2.34375e-4, '段 1 的弹性截面模量')
   closeTo(
     result?.inputs['controllingSegmentRatio'] as number | undefined,
     120_000 / TAPER_CAPACITY_SEGMENT_1,
@@ -736,8 +736,8 @@ test('抗弯变截面（stepped）：每段取下侧桩号截面，W 不插值',
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
-            [1, { myI: 0, myJ: 120_000 }],
-            [2, { myI: 120_000, myJ: 0 }],
+            [1, { mzI: 0, mzJ: 120_000 }],
+            [2, { mzI: 120_000, mzJ: 0 }],
           ]),
         },
       }),
@@ -755,12 +755,12 @@ test('抗弯变截面（stepped）：每段取下侧桩号截面，W 不插值',
   assert.equal(result?.demand, 120_000)
 })
 
-test('抗弯多段：派生 props.Wu 与重建段截面不一致 → skipped（不拿错误抗力比端力）', () => {
+test('抗弯多段：派生 props.Wv/Ww 与重建段截面不一致 → skipped（不拿错误抗力比端力）', () => {
   const mismatchedProps: AnalysisModel = {
     ...TAPER_MODEL,
     elements: [
-      { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: 'sec-21', Wu: 1, Wv: 1 } },
-      { id: 2, type: 'frame3d', nodes: [2, 3], material: 'Q355', props: { sectionId: 'sec-21', Wu: 1, Wv: 1 } },
+      { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: 'sec-21', Wv: 1, Ww: 1 } },
+      { id: 2, type: 'frame3d', nodes: [2, 3], material: 'Q355', props: { sectionId: 'sec-21', Wv: 1, Ww: 1 } },
     ],
   }
   const [result] = runChecks(
@@ -770,8 +770,8 @@ test('抗弯多段：派生 props.Wu 与重建段截面不一致 → skipped（�
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
-            [1, { myI: 0, myJ: 1 }],
-            [2, { myI: 1, myJ: 0 }],
+            [1, { mzI: 0, mzJ: 1 }],
+            [2, { mzI: 1, mzJ: 0 }],
           ]),
         },
       }),
@@ -781,7 +781,7 @@ test('抗弯多段：派生 props.Wu 与重建段截面不一致 → skipped（�
   )
 
   assert.equal(result?.verdict, 'skipped')
-  assert.match(result?.skipReason ?? '', /props\.Wu/)
+  assert.match(result?.skipReason ?? '', /props\.W[vw]/)
   assert.match(result?.skipReason ?? '', /不一致/)
 })
 
@@ -878,10 +878,10 @@ test('塑性铰：i 端容量恰为 Wpl·fy → pass，criterion 给出两个数
   assert.match(result.criterion, /一致/)
 })
 
-test('塑性铰：三位有效数字的舍入（5.20e5 / 2.42e5）仍判一致', () => {
+test('塑性铰：三位有效数字的舍入（2.42e5 / 5.20e5）仍判一致', () => {
   const [result] = runChecks(
     [plasticHingeConsistencyCheck],
-    contextWith(hingedDocument({ i: { my: 5.2e5, mz: 2.42e5 } }), resultWith({})),
+    contextWith(hingedDocument({ i: { my: 2.42e5, mz: 5.2e5 } }), resultWith({})),
   )
   assert.equal(result?.verdict, 'pass')
   assert.equal(result?.inputs['tolerance'], PLASTIC_HINGE_CAPACITY_TOLERANCE)
@@ -891,18 +891,18 @@ test('塑性铰：用户容量与规范值差 23% → fail，消息给出两个�
   const [result] = runChecks(
     [plasticHingeConsistencyCheck],
     contextWith(
-      hingedDocument({ i: { my: 4.0e5, mz: NORMATIVE_MPL_MZ } }),
+      hingedDocument({ i: { my: NORMATIVE_MPL_MY, mz: 4.0e5 } }),
       resultWith({}),
     ),
   )
 
   assert.equal(result?.verdict, 'fail')
   assert.match(result?.criterion ?? '', /不一致/)
-  assert.match(result?.criterion ?? '', /my 用户 400000/)
+  assert.match(result?.criterion ?? '', /mz 用户 400000/)
   assert.match(result?.criterion ?? '', /规范 519986\.25/)
   assert.match(result?.criterion ?? '', /偏差 23\./)
-  assert.equal(result?.inputs['userMy'], 4.0e5)
-  assert.ok(Math.abs((result?.inputs['normativeMy'] as number) - NORMATIVE_MPL_MY) < 1e-6)
+  assert.equal(result?.inputs['userMz'], 4.0e5)
+  assert.ok(Math.abs((result?.inputs['normativeMz'] as number) - NORMATIVE_MPL_MZ) < 1e-6)
 })
 
 test('塑性铰：只声明 j 端 → 只产出一条（target 仍是整根构件）', () => {

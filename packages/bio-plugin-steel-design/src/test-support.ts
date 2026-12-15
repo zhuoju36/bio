@@ -9,7 +9,7 @@
  * 字段，不复制整份 schema（那会让夹具随 schema 升版漂移，且与设计逻辑无关）。
  */
 
-import { FORMAT_VERSION_V8, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -95,7 +95,7 @@ export function testDocument(): ProjectDocumentV8 {
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: 'test-steel-doc',
     name: '钢结构手算例题',
     units: 'SI',
@@ -139,14 +139,14 @@ function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['local
  *  - 柱：N=−800 kN、Mx=+120 kN·m（两端同号，βmx=βtx=1）；
  *  - 梁：N=+300 kN、Mx=+100 kN·m（拉弯强度）。
  */
-const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, -120e3, 0, -800e3, 0, 0, 0, 120e3, 0]
-const C1_BEAM: LocalTuple = [-300e3, 0, 0, 0, -100e3, 0, 300e3, 0, 0, 0, 100e3, 0]
+const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, 0, -120e3, -800e3, 0, 0, 0, 0, 120e3]
+const C1_BEAM: LocalTuple = [-300e3, 0, 0, 0, 0, -100e3, 300e3, 0, 0, 0, 0, 100e3]
 
 /**
  * 手算例题 2 的组合 C2：柱 N=−600 kN、Mx=+80 kN·m、My=+30 kN·m（双向压弯）。
  * 梁在该组合下零内力（避免把梁的 D/C 混进柱的控制项）。
  */
-const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, -80e3, -30e3, -600e3, 0, 0, 0, 80e3, 30e3]
+const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, -30e3, -80e3, -600e3, 0, 0, 0, 30e3, 80e3]
 const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 /** 假求解结果：两条组合。 */
