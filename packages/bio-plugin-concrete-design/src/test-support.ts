@@ -9,7 +9,7 @@
  * 字段，不复制整份 schema（那会让夹具随 schema 升版漂移，且与设计逻辑无关）。
  */
 
-import { FORMAT_VERSION_V8, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
+import { FORMAT_VERSION, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -103,7 +103,7 @@ export function testDocument(options: TestDocumentOptions = {}): ProjectDocument
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: 'test-concrete-doc',
     name: '混凝土手算例题',
     units: 'SI',
@@ -151,12 +151,12 @@ function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['local
  * 柱取 N=−800 kN（tuple[0]=+800e3）、Mx=+300，故 i/j 端 tuple[4]/tuple[10]=−300e3/+300e3。
  * 梁取 Mx=+200，故 i 端 tuple[4]=−200e3、j 端 tuple[10]=+200e3（同号）。
  */
-const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, -300e3, 0, -800e3, 0, 0, 0, 300e3, 0]
-const C1_BEAM: LocalTuple = [0, 0, 0, 0, -200e3, 0, 0, 0, 0, 0, 200e3, 0]
+const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, 0, -300e3, -800e3, 0, 0, 0, 0, 300e3]
+const C1_BEAM: LocalTuple = [0, 0, 0, 0, 0, -200e3, 0, 0, 0, 0, 0, 200e3]
 
 /** 组合 C2：柱轴力更小、梁弯矩更小，便于观察包络。 */
-const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, -200e3, 0, -600e3, 0, 0, 0, 200e3, 0]
-const C2_BEAM: LocalTuple = [0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3, 0]
+const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, 0, -200e3, -600e3, 0, 0, 0, 0, 200e3]
+const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3]
 
 /** 假求解结果：两条组合。 */
 export function testRun(inputHash = 'hash-concrete-1', column: LocalTuple = C1_COLUMN, beam: LocalTuple = C1_BEAM): ConcreteAnalysisRun {

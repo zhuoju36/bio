@@ -119,7 +119,7 @@ test('边界：非混凝土材料 → 跳过并说明是 concrete', () => {
 })
 
 test('边界：超筋 → 正截面判据 fail 且原因含“超筋”', () => {
-  const overBeam: LocalTuple = [0, 0, 0, 0, -800e3, 0, 0, 0, 0, 0, 800e3, 0]
+  const overBeam: LocalTuple = [0, 0, 0, 0, 0, -800e3, 0, 0, 0, 0, 0, 800e3]
   const result = runConcreteDesign(fakeAnalysis({ run: testRun('hash-over', undefined, overBeam) }), state())
   const check = findCheck(result, 2, 'gb50010-2010.6.2.10')
   assert.ok(check !== undefined)
@@ -128,7 +128,7 @@ test('边界：超筋 → 正截面判据 fail 且原因含“超筋”', () => 
 })
 
 test('边界：少筋 → 计算配筋低于 ρmin，按 ρmin 控制（minGoverns=true，判据通过）', () => {
-  const smallBeam: LocalTuple = [0, 0, 0, 0, -10e3, 0, 0, 0, 0, 0, 10e3, 0]
+  const smallBeam: LocalTuple = [0, 0, 0, 0, 0, -10e3, 0, 0, 0, 0, 0, 10e3]
   const result = runConcreteDesign(fakeAnalysis({ run: testRun('hash-small', undefined, smallBeam) }), state())
   const check = findCheck(result, 2, 'gb50010-2010.6.2.10')
   assert.ok(check !== undefined)
@@ -139,8 +139,8 @@ test('边界：少筋 → 计算配筋低于 ρmin，按 ρmin 控制（minGover
 })
 
 test('边界：弱轴弯矩显著 → 双向受力 skipped（不按单向静默算）', () => {
-  // 梁：Mx=200 kN·m、My=100 kN·m（弱轴 > 5% 强轴）。
-  const biaxialBeam: LocalTuple = [0, 0, 0, 0, -200e3, -100e3, 0, 0, 0, 0, 200e3, 100e3]
+  // 梁：Mx=200 kN·m（Mw）、My=100 kN·m（Mv，弱轴 > 5% 强轴）。
+  const biaxialBeam: LocalTuple = [0, 0, 0, 0, -100e3, -200e3, 0, 0, 0, 0, 100e3, 200e3]
   const result = runConcreteDesign(fakeAnalysis({ run: testRun('hash-biaxial', undefined, biaxialBeam) }), state())
   const check = findCheck(result, 2, 'concrete.biaxial')
   assert.ok(check !== undefined)
@@ -149,8 +149,8 @@ test('边界：弱轴弯矩显著 → 双向受力 skipped（不按单向静默�
 })
 
 test('边界：柱轴力为拉 → 偏心受拉 skipped', () => {
-  // 柱：N=+100 kN（拉），Mx=200 kN·m。
-  const tensionColumn: LocalTuple = [-100e3, 0, 0, 0, -200e3, 0, 100e3, 0, 0, 0, 200e3, 0]
+  // 柱：N=+100 kN（拉），Mx=200 kN·m（Mw）。
+  const tensionColumn: LocalTuple = [-100e3, 0, 0, 0, 0, -200e3, 100e3, 0, 0, 0, 0, 200e3]
   const result = runConcreteDesign(fakeAnalysis({ run: testRun('hash-ten', tensionColumn) }), state())
   const check = findCheck(result, 1, 'concrete.column-tension')
   assert.ok(check !== undefined)

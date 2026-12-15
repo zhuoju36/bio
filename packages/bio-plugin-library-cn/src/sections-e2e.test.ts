@@ -160,7 +160,7 @@ test('端到端：T 形柱的派生 props 来自形状公式，且真机 femrs �
     Math.abs(Number(columnProps['A']) - TEE_AREA) < 1e-15,
     `T 形柱面积应由 compute 算出：${String(columnProps['A'])} vs ${TEE_AREA}`,
   )
-  assert.ok(Number(columnProps['Iu']) > 0)
+  assert.ok(Number(columnProps['Iw']) > 0)
   assert.ok(Number(columnProps['J']) > 0)
   assert.equal(columnProps['b'], undefined)
   assert.equal(columnProps['h'], undefined)

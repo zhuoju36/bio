@@ -109,7 +109,7 @@ function portalFrameDocument(): ProjectDocumentV8 {
       id: 10,
       name: '恒载',
       kind: 'dead',
-      loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+      loads: [{ kind: 'line', member: 3, direction: 'local-v', q: -30_000 }],
     },
     {
       id: 11,

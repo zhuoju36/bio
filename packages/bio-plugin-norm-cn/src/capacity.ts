@@ -3,7 +3,7 @@
  *
  * 这一层只做三件被规范条文与塑性铰单元共用的事：
  *
- *  - 从 `FrameSectionDef` 解析**几何量**（`WplU/WplV`、`Wu/Wv`、`Asu/Asv`）；
+ *  - 从 `FrameSectionDef` 解析**几何量**（`WplV/WplW`、`Wv/Ww`、`Asv/Asw`）；
  *  - 从 `strengths.ts` 取**规范强度设计值**（按截面可推出的板厚分组）；
  *  - 相乘，返回 SI 单位（N·m / N）的承载力，或**说明为什么给不出**。
  *
@@ -23,11 +23,11 @@
  *
  * ## 与派生层的关系
  *
- * `WplU/WplV` 由 `bio-struct-analysis` 的形状注册表计算（v19 起
+ * `WplV/WplW` 由 `bio-struct-analysis` 的形状注册表计算（v19 起
  * `ComputedSection` 有这两个字段，复合截面显式不给）。本文件**不重写**形状公式：
  * 按 `section.shape` 调 `createBuiltinSectionShapeRegistry()`，与派生层用同一份
  * 几何实现。显式 `properties` 是权威值：给了 `properties` 就**不再**按 params
- * 重算 `Wu/Wv/Asu/Asv`，只在 `properties` 里缺 `WplU/WplV` 时明确说"给不出"。
+ * 重算 `Wv/Ww/Asv/Asw`，只在 `properties` 里缺 `WplV/WplW` 时明确说"给不出"。
  */
 
 import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
@@ -44,18 +44,18 @@ import {
 } from './strengths.ts'
 import type { SteelStrength } from './strengths.ts'
 
-/** 双轴弯矩承载力（N·m）。 */
+/** 双轴弯矩承载力（N·m，与局部 (u, v, w) / plasticHinge { my, mz } 口径对齐）。 */
 export interface MomentCapacity {
-  /** 绕截面 u 轴（强轴，通常对应单元局部 y）的塑性/弹性弯矩容量。 */
+  /** 绕局部 v 轴（SAP 2，高轴/弱轴）的塑性/弹性弯矩容量。 */
   readonly my: number
-  /** 绕截面 v 轴（弱轴，通常对应单元局部 z）的弯矩容量。 */
+  /** 绕局部 w 轴（SAP 3，宽轴/强轴）的弯矩容量。 */
   readonly mz: number
 }
 
 /** 双轴抗剪承载力（N）。 */
 export interface ShearCapacity {
-  readonly vu: number
   readonly vv: number
+  readonly vw: number
 }
 
 /** 可选的强度分组输入。 */
@@ -106,12 +106,12 @@ const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
  * 截面特性改为由 parts 现算），几何只有一个来源：形状公式。
  */
 interface SectionGeometry {
-  readonly Wu?: number
   readonly Wv?: number
-  readonly WplU?: number
+  readonly Ww?: number
   readonly WplV?: number
-  readonly Asu?: number
+  readonly WplW?: number
   readonly Asv?: number
+  readonly Asw?: number
   /** 主轴转角（rad）；v8 的 parts 都是轴对齐几何，通常为 0。 */
   readonly principalAngle: number
   /** 可推出的计算点厚度（mm）；推不出为 undefined。 */
@@ -171,21 +171,21 @@ function resolveSectionGeometry(section: NormSection): SectionResolution {
     typeof computed.principalAngle === 'number' && Number.isFinite(computed.principalAngle)
       ? computed.principalAngle
       : 0
-  const Wu = positiveNumber(computed.Wu)
   const Wv = positiveNumber(computed.Wv)
-  const WplU = positiveNumber(computed.WplU)
+  const Ww = positiveNumber(computed.Ww)
   const WplV = positiveNumber(computed.WplV)
-  const Asu = positiveNumber(computed.Asu)
+  const WplW = positiveNumber(computed.WplW)
   const Asv = positiveNumber(computed.Asv)
+  const Asw = positiveNumber(computed.Asw)
   return {
     ok: true,
     geometry: {
-      ...(Wu === undefined ? {} : { Wu }),
       ...(Wv === undefined ? {} : { Wv }),
-      ...(WplU === undefined ? {} : { WplU }),
+      ...(Ww === undefined ? {} : { Ww }),
       ...(WplV === undefined ? {} : { WplV }),
-      ...(Asu === undefined ? {} : { Asu }),
+      ...(WplW === undefined ? {} : { WplW }),
       ...(Asv === undefined ? {} : { Asv }),
+      ...(Asw === undefined ? {} : { Asw }),
       principalAngle: section.principalAngle ?? computedAngle,
       ...(section.thicknessMm === undefined
         ? {}
@@ -429,8 +429,8 @@ export function plasticMomentCapacityOutcome(
   const geometry = resolveSectionGeometry(view.section)
   if (!geometry.ok) return { available: false, reason: geometry.reason }
 
-  const { WplU, WplV } = geometry.geometry
-  if (WplU === undefined || WplV === undefined) {
+  const { WplV, WplW } = geometry.geometry
+  if (WplV === undefined || WplW === undefined) {
     return {
       available: false,
       reason: missingPlasticModulusReason(view.section, geometry.geometry),
@@ -438,8 +438,8 @@ export function plasticMomentCapacityOutcome(
   }
 
   const yieldStrength = effectiveYield(material, strength.resolved.strength)
-  const my = WplU * yieldStrength.fy
-  const mz = WplV * yieldStrength.fy
+  const my = WplV * yieldStrength.fy
+  const mz = WplW * yieldStrength.fy
   if (!isPositiveFinite(my) || !isPositiveFinite(mz)) {
     return {
       available: false,
@@ -452,12 +452,12 @@ export function plasticMomentCapacityOutcome(
     available: true,
     value: { my, mz },
     inputs: strengthInputs(view.section, material, strength.resolved, {
-      WplU,
       WplV,
+      WplW,
       principalAngle: geometry.geometry.principalAngle,
       my,
       mz,
-      formula: 'M_pl,u = WplU·fy；M_pl,v = WplV·fy',
+      formula: 'M_pl,v = WplV·fy；M_pl,w = WplW·fy',
       geometrySource: 'shape',
     }),
   }
@@ -498,21 +498,21 @@ export function elasticMomentCapacityOutcome(
   const geometry = resolveSectionGeometry(view.section)
   if (!geometry.ok) return { available: false, reason: geometry.reason }
 
-  const { Wu, Wv } = geometry.geometry
-  if (Wu === undefined || Wv === undefined) {
+  const { Wv, Ww } = geometry.geometry
+  if (Wv === undefined || Ww === undefined) {
     return {
       available: false,
       reason:
-        `截面 ${describeSection(view.section)} 给不出弹性截面模量 ${Wu === undefined ? 'Wu' : 'Wv'}` +
+        `截面 ${describeSection(view.section)} 给不出弹性截面模量 ${Wv === undefined ? 'Wv' : 'Ww'}` +
         `（形状 ${geometry.geometry.shape}）：` +
         '弹性抗弯承载力需要 W；请核对 v8 parts 的几何是否完整。' +
-        '不会用 Iu/(h/2) 之类隐含假定替它补一个值。',
+        '不会用 Iv/(b/2) 之类隐含假定替它补一个值。',
     }
   }
 
   const f = strength.resolved.strength.f
-  const my = Wu * f
-  const mz = Wv * f
+  const my = Wv * f
+  const mz = Ww * f
   if (!isPositiveFinite(my) || !isPositiveFinite(mz)) {
     return {
       available: false,
@@ -525,12 +525,12 @@ export function elasticMomentCapacityOutcome(
     available: true,
     value: { my, mz },
     inputs: strengthInputs(view.section, material, strength.resolved, {
-      Wu,
       Wv,
+      Ww,
       principalAngle: geometry.geometry.principalAngle,
       my,
       mz,
-      formula: 'M_e,u = Wu·f；M_e,v = Wv·f',
+      formula: 'M_e,v = Wv·f；M_e,w = Ww·f',
       geometrySource: 'shape',
     }),
   }
@@ -539,7 +539,7 @@ export function elasticMomentCapacityOutcome(
 /**
  * 抗剪承载力（N）：两个主方向中的**较小者**（保守）。
  *
- * 需要某个方向的容量时用 {@link shearCapacityOutcome} 取 `{ vu, vv }`。
+ * 需要某个方向的容量时用 {@link shearCapacityOutcome} 取 `{ vv, vw }`。
  */
 export function shearCapacity(
   section: SectionInput,
@@ -548,15 +548,15 @@ export function shearCapacity(
   options?: CapacityOptions,
 ): number | undefined {
   const outcome = shearCapacityOutcome(section, material, grade, options)
-  return outcome.available ? Math.min(outcome.value.vu, outcome.value.vv) : undefined
+  return outcome.available ? Math.min(outcome.value.vv, outcome.value.vw) : undefined
 }
 
 /**
  * {@link shearCapacity} 的**可诊断**版本：`V = fv·As`。
  *
- * `Asu/Asv` 是形状注册表给出的**主方向剪切面积**（H 型钢：`Asu` = 翼缘面积、
- * `Asv` = 腹板面积；矩形：`5/6·A`），不是"腹板面积"的重新定义。显式 `properties`
- * 没给 `Asu/Asv` 时**返回 undefined**，不按 `5/6·A` 兜底——那会把用户的显式
+ * `Asv/Asw` 是形状注册表给出的**主方向剪切面积**（H 型钢：`Asv` = 腹板面积、
+ * `Asw` = 翼缘面积；矩形：`5/6·A`），不是"腹板面积"的重新定义。显式 `properties`
+ * 没给 `Asv/Asw` 时**返回 undefined**，不按 `5/6·A` 兜底——那会把用户的显式
  * 截面悄悄换成另一套假设（与派生层的显式特性语义一致）。
  */
 export function shearCapacityOutcome(
@@ -576,54 +576,54 @@ export function shearCapacityOutcome(
   const geometry = resolveSectionGeometry(view.section)
   if (!geometry.ok) return { available: false, reason: geometry.reason }
 
-  const { Asu, Asv } = geometry.geometry
-  if (Asu === undefined || Asv === undefined) {
+  const { Asv, Asw } = geometry.geometry
+  if (Asv === undefined || Asw === undefined) {
     return {
       available: false,
       reason:
-        `截面 ${describeSection(view.section)} 给不出剪切面积 ${Asu === undefined ? 'Asu' : 'Asv'}` +
+        `截面 ${describeSection(view.section)} 给不出剪切面积 ${Asv === undefined ? 'Asv' : 'Asw'}` +
         `（形状 ${geometry.geometry.shape}）：抗剪承载力需要腹板/剪切面积；` +
         '请核对 v8 parts 的几何是否完整。不会按 5/6·A 兜底——那是另一套截面假定。',
     }
   }
 
   const fv = strength.resolved.strength.fv
-  const vu = fv * Asu
   const vv = fv * Asv
-  if (!isPositiveFinite(vu) || !isPositiveFinite(vv)) {
+  const vw = fv * Asw
+  if (!isPositiveFinite(vv) || !isPositiveFinite(vw)) {
     return {
       available: false,
       reason:
-        `截面 ${describeSection(view.section)} 的抗剪承载力算出非正/非有限值（vu=${formatNumber(vu)}、` +
-        `vv=${formatNumber(vv)} N）：As 或 fv 数据异常。`,
+        `截面 ${describeSection(view.section)} 的抗剪承载力算出非正/非有限值（vv=${formatNumber(vv)}、` +
+        `vw=${formatNumber(vw)} N）：As 或 fv 数据异常。`,
     }
   }
   return {
     available: true,
-    value: { vu, vv },
+    value: { vv, vw },
     inputs: strengthInputs(view.section, material, strength.resolved, {
-      Asu,
       Asv,
+      Asw,
       principalAngle: geometry.geometry.principalAngle,
-      vu,
       vv,
-      formula: 'V_u = fv·Asu；V_v = fv·Asv',
+      vw,
+      formula: 'V_v = fv·Asv；V_w = fv·Asw',
       geometrySource: 'shape',
     }),
   }
 }
 
 function missingPlasticModulusReason(section: NormSection, geometry: SectionGeometry): string {
-  const missing = geometry.WplU === undefined && geometry.WplV === undefined
-    ? 'WplU/WplV'
-    : geometry.WplU === undefined
-      ? 'WplU'
-      : 'WplV'
+  const missing = geometry.WplV === undefined && geometry.WplW === undefined
+    ? 'WplV/WplW'
+    : geometry.WplV === undefined
+      ? 'WplV'
+      : 'WplW'
   const source = `形状 ${geometry.shape} 不提供 ${missing}（组合截面因塑性中性轴取决于各分区材料而显式不给）`
   return (
     `截面 ${describeSection(section)} 给不出塑性截面模量 ${missing}：${source}。` +
     '塑性弯矩容量 M_pl = Wpl·fy 需要两个主方向的 Wpl；' +
-    '请在 properties 里补 WplU/WplV（m³），或改用能算 Wpl 的单材料形状。不会用弹性 W 代替。'
+    '请在 properties 里补 WplV/WplW（m³），或改用能算 Wpl 的单材料形状。不会用弹性 W 代替。'
   )
 }
 

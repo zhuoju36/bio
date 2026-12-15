@@ -889,10 +889,10 @@ export function runSteelDesign(
       const eulerX = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaX * context.lambdaX) : Number.POSITIVE_INFINITY
       const eulerY = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaY * context.lambdaY) : Number.POSITIVE_INFINITY
       const beta = momentFactorsOf({
-        mxi: first.end.i.My,
-        mxj: last.end.j.My,
-        myi: first.end.i.Mz,
-        myj: last.end.j.Mz,
+        mxi: first.end.i.Mw,
+        mxj: last.end.j.Mw,
+        myi: first.end.i.Mv,
+        myj: last.end.j.Mv,
         betaMx: context.resolved.betaMx ?? context.resolved.Cm,
         betaMy: context.resolved.betaMy ?? context.resolved.Cm,
         betaT: context.resolved.betaT,

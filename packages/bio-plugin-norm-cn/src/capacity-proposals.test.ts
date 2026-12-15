@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   MaterialDef,
@@ -25,10 +25,10 @@ import { v8Fixture } from './test-support.ts'
  *
  * 参照值独立手算（与 `capacity.test.ts` 同一组算例）：
  *  - HW300×300 + Q355（tf=15 mm → ≤16 档，fy=355 MPa）：
- *    `WplU = 1.46475e-3 m³` → `my = 5.1998625e5 N·m`；
- *    `WplV = 6.8175e-4 m³` → `mz = 2.4202125e5 N·m`；
+ *    `WplV = 6.8175e-4 m³` → `my = 2.4202125e5 N·m`；
+ *    `WplW = 1.46475e-3 m³` → `mz = 5.1998625e5 N·m`；
  *  - 矩形 20×100 + Q235（厚度 20 mm → >16~40 档，fy=225 MPa）：
- *    `my = 11250`、`mz = 2250 N·m`。
+ *    `my = 2250`、`mz = 11250 N·m`。
  */
 
 const HW300: FrameSectionDef = {
@@ -51,8 +51,8 @@ const CONCRETE: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 
 const COMPOSITE: MaterialDef = { id: 4, name: '钢-混凝土组合', kind: 'composite', E: 3.45e10 }
 const STEEL_235: MaterialDef = { id: 5, name: 'Q235', kind: 'steel', E: 2.0e11 }
 
-const HW300_MPL = { my: 5.1998625e5, mz: 2.4202125e5 } as const
-const RECT235_MPL = { my: 11250, mz: 2250 } as const
+const HW300_MPL = { my: 2.4202125e5, mz: 5.1998625e5 } as const
+const RECT235_MPL = { my: 2250, mz: 11250 } as const
 
 function beam(overrides: Partial<DocumentMember> = {}): DocumentMember {
   return {
@@ -75,7 +75,7 @@ function documentWith(
 ): ProjectDocumentV8 {
   // 夹具仍用 v6 坐标写法（可读性最好），进产品前由构造核心 `v8Fixture` 落成 v7（不经过打开迁移入口）。
   const document: ProjectDocument = {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '塑性铰容量提案测试',
     units: 'SI',
@@ -171,7 +171,7 @@ test('gradeByMaterial 优先于材料名：材料写着 Q235，映射给 Q355 �
   const proposal = report.proposals[0]
   assert.ok(proposal)
   assert.equal(proposal.grade, 'Q355')
-  relative(proposal.capacity.myI, HW300_MPL.my, 'myI 用 Q355 而非 Q235')
+  relative(proposal.capacity.mzI, HW300_MPL.mz, 'mzI 用 Q355 而非 Q235')
 })
 
 test('牌号允许质量等级 / 小写，规范化结果写进 grade 字段', () => {
@@ -298,7 +298,7 @@ test('只受轴力框架（两端释放 ry+rz）：不提案，并给可操作 n
         sectionId: 11,
         materialId: 2,
         points: [[0, 0, 0], [3, 0, 0]],
-        releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+        releases: { i: ['rv', 'rw'], j: ['rv', 'rw'] },
       },
     ]),
     { gradeByMaterial: { 2: 'Q355' } },

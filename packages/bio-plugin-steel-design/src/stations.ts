@@ -7,35 +7,37 @@
  * 极值（简支梁均布荷载下跨中弯矩是端部 0 的两倍以上）。首版要出「站」，
  * 就必须按平衡方程采样，而不是把两个端点连成直线。
  *
- * 公式与 `docs/analytic-internal-forces.md` 同一口径（局部 x 从 i 端起算）：
+ * 公式与 `bio-plugin-struct/client/loads.js`（SAP2000 `(u, v, w)` 右手系，
+ * `u × v = w`）同一口径（局部 `u` 从 i 端起算）：
  *
  * ```text
- * Qy(x) = qy1·x + (qy2−qy1)·x²/(2L)      Vy(x) = Vy_i + Qy(x)
- * Qz(x) = qz1·x + (qz2−qz1)·x²/(2L)      Vz(x) = Vz_i + Qz(x)
- * Mz(x) = Mz_i + Vy_i·x + qy1·x²/2 + (qy2−qy1)·x³/(6L)
- * My(x) = My_i − (Vz_i·x + qz1·x²/2 + (qz2−qz1)·x³/(6L))
+ * Qv(x) = qv1·x + (qv2−qv1)·x²/(2L)      Vv(x) = Vv_i + Qv(x)
+ * Qw(x) = qw1·x + (qw2−qw1)·x²/(2L)      Vw(x) = Vw_i + Qw(x)
+ * Mw(x) = Mw_i + Vv_i·x + qv1·x²/2 + (qv2−qv1)·x³/(6L)
+ * Mv(x) = Mv_i − (Vw_i·x + qw1·x²/2 + (qw2−qw1)·x³/(6L))
  * N(x)  = N_i + (N_j − N_i)·x/L
  * ```
  *
- * `N` 用线性插值：首版只处理线荷载（不含轴向分布荷载，派生层对 `local-x`
+ * `N` 用线性插值：首版只处理线荷载（不含轴向分布荷载，派生层对 `local-u`
  * 也显式拒绝）；自重等竖向轴力在 FE 里以等效端力施加，端力之间的 N 本身
  * 就是线性/常量，线性插值精确。
  *
  * ## 未知均布分量（自重）的残余推断
  *
  * 客户端画内力图时用「端力差 − 显式线荷载积分」反推自重均布分量
- * （`docs/analytic-internal-forces.md` §3）。本模块沿用同一做法：它不需要
+ * （`bio-plugin-struct/client/loads.js`）。本模块沿用同一做法：它不需要
  * 密度/面积，也不会为了采样重新求解。反推之后必须过**闭包校验**：
  * `x=L` 处六个分量都要回到 j 端；不闭合就说明有未知的非均布荷载或方向投影
  * 错，**显式失败**（跳过该构件/组合并给原因），而不是画一条看起来正常的假曲线。
  *
  * ## 符号
  *
- * 端力 → 截面内力的换算抄 `bio-struct-analysis/src/stress.ts`：
+ * 端力 → 截面内力的换算与 `bio-struct-analysis/src/stress.ts` 一致：
  * 轴力 `N = −local[0] = +local[6]`（拉为正）；截面弯矩
- * i 端 `My = −local[4]`、`Mz = −local[5]`，j 端 `My = +local[10]`、`Mz = +local[11]`。
- * 设计用的 `Mx`（强轴）取截面 `My`，`My`（弱轴）取截面 `Mz`（默认 `beta = 0`，
- * 截面 u 轴与单元局部 y 重合；`β ≠ 0` 的构件在入口显式拒绝）。
+ * i 端 `Mv = −local[4]`、`Mw = −local[5]`，j 端 `Mv = +local[10]`、`Mw = +local[11]`。
+ * 设计用的 `Mx`（强轴）取截面 `Mw`（绕宽轴 w，SAP 3），`My`（弱轴）取截面 `Mv`
+ * （绕高轴 v，SAP 2）；对应剪力 `Vz = Vv`（沿高轴 v 平面）、`Vy = Vw`（沿宽轴 w）。
+ * （默认 `beta = 0`，截面宽度轴 w 与单元局部 w 重合；`β ≠ 0` 的构件在入口显式拒绝）。
  */
 
 import type {
@@ -45,17 +47,17 @@ import type {
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 
-/** 端力 12 元组换成的截面内力（N / N·m）。 */
+/** 端力 12 元组换成的截面内力（N / N·m，SAP2000 `(u, v, w)` 局部轴）。 */
 export interface SectionEndForces {
   /** 轴力，拉为正。 */
   readonly N: number
-  readonly Vy: number
-  readonly Vz: number
+  readonly Vv: number
+  readonly Vw: number
   readonly T: number
-  /** 绕局部 y 的弯矩。 */
-  readonly My: number
-  /** 绕局部 z 的弯矩。 */
-  readonly Mz: number
+  /** 绕局部 v（高轴/弱轴）的弯矩。 */
+  readonly Mv: number
+  /** 绕局部 w（宽轴/强轴）的弯矩。 */
+  readonly Mw: number
 }
 
 /** 端力元组 → 截面内力。i/j 端的符号按 `stress.ts` 的口径。 */
@@ -70,20 +72,20 @@ export function sectionForcesFromTuple(
   if (end === 'i') {
     return {
       N: -value(0),
-      Vy: value(1),
-      Vz: value(2),
-      T: value(3),
-      My: -value(4),
-      Mz: -value(5),
+      Vv: value(1),
+      Vw: value(2),
+      T: -value(3),
+      Mv: -value(4),
+      Mw: -value(5),
     }
   }
   return {
     N: value(6),
-    Vy: -value(7),
-    Vz: -value(8),
+    Vv: -value(7),
+    Vw: -value(8),
     T: value(9),
-    My: value(10),
-    Mz: value(11),
+    Mv: value(10),
+    Mw: value(11),
   }
 }
 
@@ -95,31 +97,33 @@ export interface StationForces {
   readonly ratio: number
   /** 轴力（N，拉为正）。 */
   readonly N: number
-  /** 强轴弯矩（N·m，取截面 My）。 */
+  /** 强轴弯矩（N·m，取截面 Mw，绕宽轴 w）。 */
   readonly Mx: number
-  /** 弱轴弯矩（N·m，取截面 Mz）。 */
+  /** 弱轴弯矩（N·m，取截面 Mv，绕高轴 v）。 */
   readonly My: number
+  /** 弱轴方向/宽轴方向剪力 Vw（N）。 */
   readonly Vy: number
+  /** 强轴/高轴方向剪力 Vv（N）。 */
   readonly Vz: number
   /** 扭矩（N·m；首版无分布扭矩，按两端线性插值）。 */
   readonly T: number
 }
 
-/** 组合下作用在某构件上的分布线荷载（已乘组合系数，N/m）。 */
+/** 组合下作用在某构件上的分布线荷载（已乘组合系数，N/m，SAP2000 `(u, v, w)` 局部轴）。 */
 export interface DistributedLineLoad {
-  readonly qx1: number
-  readonly qx2: number
-  readonly qy1: number
-  readonly qy2: number
-  readonly qz1: number
-  readonly qz2: number
+  readonly qu1: number
+  readonly qu2: number
+  readonly qv1: number
+  readonly qv2: number
+  readonly qw1: number
+  readonly qw2: number
   /** 是否存在显式线荷载（不含自重残余推断）。 */
   readonly explicit: boolean
 }
 
 /** 空分布荷载。 */
 export function emptyDistributedLoad(): DistributedLineLoad {
-  return { qx1: 0, qx2: 0, qy1: 0, qy2: 0, qz1: 0, qz2: 0, explicit: false }
+  return { qu1: 0, qu2: 0, qv1: 0, qv2: 0, qw1: 0, qw2: 0, explicit: false }
 }
 
 /** 组合线荷载求和的结果。 */
@@ -188,12 +192,12 @@ export function combinationLineLoads(
         '直接累加线荷载。请改用 linear-add 组合，或对每个分项组合分别设计。',
     }
   }
-  let qx1 = 0
-  let qx2 = 0
-  let qy1 = 0
-  let qy2 = 0
-  let qz1 = 0
-  let qz2 = 0
+  let qu1 = 0
+  let qu2 = 0
+  let qv1 = 0
+  let qv2 = 0
+  let qw1 = 0
+  let qw2 = 0
   let explicit = false
   for (const [caseName, combinationFactor] of Object.entries(combination.factors)) {
     if (!Number.isFinite(combinationFactor)) {
@@ -218,17 +222,17 @@ export function combinationLineLoads(
         const scale = combinationFactor * referenceFactor
         const contribution = lineLoadComponents(load, axes, scale, warnings, caseName)
         if (contribution === undefined) continue
-        qx1 += contribution.qx1
-        qx2 += contribution.qx2
-        qy1 += contribution.qy1
-        qy2 += contribution.qy2
-        qz1 += contribution.qz1
-        qz2 += contribution.qz2
+        qu1 += contribution.qu1
+        qu2 += contribution.qu2
+        qv1 += contribution.qv1
+        qv2 += contribution.qv2
+        qw1 += contribution.qw1
+        qw2 += contribution.qw2
         explicit = true
       }
     }
   }
-  return { load: { qx1, qx2, qy1, qy2, qz1, qz2, explicit }, warnings }
+  return { load: { qu1, qu2, qv1, qv2, qw1, qw2, explicit }, warnings }
 }
 
 function lineLoadComponents(
@@ -251,26 +255,26 @@ function lineLoadComponents(
     return undefined
   }
   const zero = (): DistributedLineLoad => ({
-    qx1: 0,
-    qx2: 0,
-    qy1: 0,
-    qy2: 0,
-    qz1: 0,
-    qz2: 0,
+    qu1: 0,
+    qu2: 0,
+    qv1: 0,
+    qv2: 0,
+    qw1: 0,
+    qw2: 0,
     explicit: true,
   })
   switch (load.direction) {
-    case 'local-x': {
+    case 'local-u': {
       const result = zero()
-      return { ...result, qx1: s1, qx2: s2 }
+      return { ...result, qu1: s1, qu2: s2 }
     }
-    case 'local-y': {
+    case 'local-v': {
       const result = zero()
-      return { ...result, qy1: s1, qy2: s2 }
+      return { ...result, qv1: s1, qv2: s2 }
     }
-    case 'local-z': {
+    case 'local-w': {
       const result = zero()
-      return { ...result, qz1: s1, qz2: s2 }
+      return { ...result, qw1: s1, qw2: s2 }
     }
     case 'gravity': {
       // 力向量 = q·(0,0,−1)，投影到单元局部轴（与派生层同式）。
@@ -278,18 +282,18 @@ function lineLoadComponents(
       const result = zero()
       return {
         ...result,
-        qx1: s1 * dot(axes.e1),
-        qx2: s2 * dot(axes.e1),
-        qy1: s1 * dot(axes.e2),
-        qy2: s2 * dot(axes.e2),
-        qz1: s1 * dot(axes.e3),
-        qz2: s2 * dot(axes.e3),
+        qu1: s1 * dot(axes.u),
+        qu2: s2 * dot(axes.u),
+        qv1: s1 * dot(axes.v),
+        qv2: s2 * dot(axes.v),
+        qw1: s1 * dot(axes.w),
+        qw2: s2 * dot(axes.w),
       }
     }
     default:
       warnings.push(
         `工况 ${caseName} 构件 ${load.member} 的线荷载方向 ${JSON.stringify(load.direction)} ` +
-          '不是首版支持的 local-x/y/z 或 gravity（global-* 在派生层也不支持），已跳过该条',
+          '不是首版支持的 local-u/v/w 或 gravity（global-* 在派生层也不支持），已跳过该条',
       )
       return undefined
   }
@@ -342,15 +346,15 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
   const { i, j } = endForces
   for (const [label, value] of [
     ['i 端 N', i.N],
-    ['i 端 Vy', i.Vy],
-    ['i 端 Vz', i.Vz],
-    ['i 端 My', i.My],
-    ['i 端 Mz', i.Mz],
+    ['i 端 Vv', i.Vv],
+    ['i 端 Vw', i.Vw],
+    ['i 端 Mv', i.Mv],
+    ['i 端 Mw', i.Mw],
     ['j 端 N', j.N],
-    ['j 端 Vy', j.Vy],
-    ['j 端 Vz', j.Vz],
-    ['j 端 My', j.My],
-    ['j 端 Mz', j.Mz],
+    ['j 端 Vv', j.Vv],
+    ['j 端 Vw', j.Vw],
+    ['j 端 Mv', j.Mv],
+    ['j 端 Mw', j.Mw],
   ] as const) {
     if (!Number.isFinite(value)) {
       return { ok: false, reason: `${label} 不是有限数（${String(value)}）` }
@@ -358,56 +362,55 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
   }
   const warnings = [...(options.warnings ?? [])]
   // 显式线荷载已由组合系数缩放；自重/未知均布部分用端力差反推。
-  const explicitQy = ((load.qy1 + load.qy2) / 2) * length
-  const explicitQz = ((load.qz1 + load.qz2) / 2) * length
-  const residualQy = j.Vy - i.Vy - explicitQy
-  const residualQz = j.Vz - i.Vz - explicitQz
-  const qySelf = residualQy / length
-  const qzSelf = residualQz / length
-  if (!Number.isFinite(qySelf) || !Number.isFinite(qzSelf)) {
+  const explicitQv = ((load.qv1 + load.qv2) / 2) * length
+  const explicitQw = ((load.qw1 + load.qw2) / 2) * length
+  const residualQv = j.Vv - i.Vv - explicitQv
+  const residualQw = j.Vw - i.Vw - explicitQw
+  const qvSelf = residualQv / length
+  const qwSelf = residualQw / length
+  if (!Number.isFinite(qvSelf) || !Number.isFinite(qwSelf)) {
     return { ok: false, reason: '自重残余推断得到非有限集度，端力数据不可信' }
   }
   const inferredLoad: DistributedLineLoad = {
-    qx1: load.qx1,
-    qx2: load.qx2,
-    qy1: load.qy1 + qySelf,
-    qy2: load.qy2 + qySelf,
-    qz1: load.qz1 + qzSelf,
-    qz2: load.qz2 + qzSelf,
-    explicit: load.explicit || Math.abs(qySelf) > 1e-12 || Math.abs(qzSelf) > 1e-12,
+    qu1: load.qu1,
+    qu2: load.qu2,
+    qv1: load.qv1 + qvSelf,
+    qv2: load.qv2 + qvSelf,
+    qw1: load.qw1 + qwSelf,
+    qw2: load.qw2 + qwSelf,
+    explicit: load.explicit || Math.abs(qvSelf) > 1e-12 || Math.abs(qwSelf) > 1e-12,
   }
-  const qy1 = inferredLoad.qy1
-  const qy2 = inferredLoad.qy2
-  const qz1 = inferredLoad.qz1
-  const qz2 = inferredLoad.qz2
+  const qv1 = inferredLoad.qv1
+  const qv2 = inferredLoad.qv2
+  const qw1 = inferredLoad.qw1
+  const qw2 = inferredLoad.qw2
   const hasSpanLoad =
-    Math.abs(qy1) > 1e-9 ||
-    Math.abs(qy2) > 1e-9 ||
-    Math.abs(qz1) > 1e-9 ||
-    Math.abs(qz2) > 1e-9
+    Math.abs(qv1) > 1e-9 ||
+    Math.abs(qv2) > 1e-9 ||
+    Math.abs(qw1) > 1e-9 ||
+    Math.abs(qw2) > 1e-9
   const values: StationForces[] = []
   for (let index = 0; index < stations; index++) {
     const ratio = index / (stations - 1)
     const x = ratio * length
-    const qyIntegral = qy1 * x + ((qy2 - qy1) * x * x) / (2 * length)
-    const qzIntegral = qz1 * x + ((qz2 - qz1) * x * x) / (2 * length)
+    const qvIntegral = qv1 * x + ((qv2 - qv1) * x * x) / (2 * length)
+    const qwIntegral = qw1 * x + ((qw2 - qw1) * x * x) / (2 * length)
     const N = i.N + (j.N - i.N) * ratio
-    const Vy = i.Vy + qyIntegral
-    const Vz = i.Vz + qzIntegral
-    const Mz = i.Mz + i.Vy * x + (qy1 * x * x) / 2 + ((qy2 - qy1) * x ** 3) / (6 * length)
-    const My =
-      i.My - (i.Vz * x + (qz1 * x * x) / 2 + ((qz2 - qz1) * x ** 3) / (6 * length))
+    const Vv = i.Vv + qvIntegral
+    const Vw = i.Vw + qwIntegral
+    const Mw = i.Mw + i.Vv * x + (qv1 * x * x) / 2 + ((qv2 - qv1) * x ** 3) / (6 * length)
+    const Mv = i.Mv - (i.Vw * x + (qw1 * x * x) / 2 + ((qw2 - qw1) * x ** 3) / (6 * length))
     // 首版没有分布扭矩输入；两端扭矩应相等，按线性插值只为对账闭合。
     const T = i.T + (j.T - i.T) * ratio
     values.push({
       station: x,
       ratio,
       N,
-      // 设计 Mx（强轴）取截面 My；My（弱轴）取截面 Mz。默认 beta=0。
-      Mx: My,
-      My: Mz,
-      Vy,
-      Vz,
+      // 设计 Mx（强轴）取截面 Mw；My（弱轴）取截面 Mv。默认 beta=0。
+      Mx: Mw,
+      My: Mv,
+      Vy: Vw,
+      Vz: Vv,
       T,
     })
   }
@@ -419,10 +422,10 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
   const tolerance = (a: number, b: number): number => Math.max(1e-6, 1e-6 * Math.max(Math.abs(a), Math.abs(b)))
   const closure: readonly (readonly [string, number, number])[] = [
     ['N', last.N, j.N],
-    ['Vy', last.Vy, j.Vy],
-    ['Vz', last.Vz, j.Vz],
-    ['My', last.Mx, j.My],
-    ['Mz', last.My, j.Mz],
+    ['Vv', last.Vz, j.Vv],
+    ['Vw', last.Vy, j.Vw],
+    ['Mw', last.Mx, j.Mw],
+    ['Mv', last.My, j.Mv],
   ]
   for (const [label, analytic, end] of closure) {
     if (Math.abs(analytic - end) > tolerance(analytic, end)) {

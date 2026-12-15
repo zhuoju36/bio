@@ -14,8 +14,8 @@
  *
  * ## 坐标口径（与派生层一致）
  *
- * `Iu` 绕 u 轴（沿 b 方向）= 强轴；`Iv` 绕 v 轴（沿 h 方向）= 弱轴。
- * 对双轴对称截面 `W1x = Wu = Iu/(h/2)`、`W1y = Wv = Iv/(b/2)`。
+ * `Iw` 绕 w 轴（沿 b 方向）= 强轴；`Iv` 绕 v 轴（沿 h 方向）= 弱轴。
+ * 对双轴对称截面 `W1x = Ww = Iw/(h/2)`、`W1y = Wv = Iv/(b/2)`。
  * 本插件只接受**双轴对称**截面（H 等翼缘、箱形、圆管）；单轴对称/斜主轴
  * 截面在 `memberDesign` 之前显式拒绝，因为 8.2.1-4（单轴对称补充验算）与
  * 主轴投影不在首版范围。
@@ -373,15 +373,15 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
     }
   }
   const A = computed.A
-  const Ix = computed.Iu
+  const Ix = computed.Iw
   const Iy = computed.Iv
-  const Wx = computed.Wu
+  const Wx = computed.Ww
   const Wy = computed.Wv
   if (!positive(A) || !positive(Ix) || !positive(Iy) || !positive(Wx) || !positive(Wy)) {
     return {
       ok: false,
       reason:
-        '截面特性 A/Iu/Iv/Wu/Wv 必须是正的有限数；形状公式返回了非法值，' +
+        '截面特性 A/Iw/Iv/Ww/Wv 必须是正的有限数；形状公式返回了非法值，' +
         '请检查截面参数是否物理可行。',
     }
   }

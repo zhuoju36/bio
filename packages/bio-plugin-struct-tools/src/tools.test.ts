@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { newGuid, runTool, validateValue } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
-import { CheckRegistry, CONVENTIONS, FORMAT_VERSION, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CONVENTIONS, FORMAT_VERSION_COORDINATE, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   ArcLengthOutcome,
@@ -82,7 +82,7 @@ const STOREY_2: Group = {
 /** 单跨梁 + 两个工况 + 一个跨工况组合（v6 坐标形状；构造输入）。 */
 function beamDocumentV6(groups: readonly Group[] = []): ProjectDocument {
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '悬臂梁（工具表测试）',
     units: 'SI',
@@ -114,7 +114,7 @@ function beamDocumentV6(groups: readonly Group[] = []): ProjectDocument {
         id: 6,
         name: '恒载',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
       },
       {
         id: 8,
@@ -3195,7 +3195,7 @@ const CAPACITY_STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E
 /** 两根钢梁：容量提案的工具输出形状与排序都靠它。 */
 function steelDocument(): ProjectDocumentV8 {
   return v8Fixture({
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '容量提案工具测试',
     units: 'SI',

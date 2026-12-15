@@ -791,11 +791,11 @@ export function runConcreteDesign(
       if (context.role === 'column') {
         const iRadius = context.section.h / Math.sqrt(12)
         const lambda = (memberLength ?? 0) / iRadius
-        const mI = Math.abs(first.end.i.My)
-        const mJ = Math.abs(last.end.j.My)
+        const mI = Math.abs(first.end.i.Mw)
+        const mJ = Math.abs(last.end.j.Mw)
         const larger = Math.max(mI, mJ)
         const smaller = Math.min(mI, mJ)
-        const sameSign = first.end.i.My * last.end.j.My >= 0
+        const sameSign = first.end.i.Mw * last.end.j.Mw >= 0
         const ratio = larger > 1e-9 ? (sameSign ? smaller / larger : -smaller / larger) : 1
         const limit = 34 - 12 * ratio
         const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)

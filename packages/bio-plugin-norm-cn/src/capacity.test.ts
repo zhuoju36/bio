@@ -18,9 +18,9 @@ import { iFrameSection, materialOf, rectFrameSection } from './test-support.ts'
  * 因此每条用例的手算都可以直接写在断言里（参照值独立于实现）。
  *
  * 截面取自形状注册表的闭式公式，而不是把实现算出的数抄回来：
- *  - HW300×300 = `h=300, b=300, tw=10, tf=15 mm`，`WplU = b·tf·(h−tf) + tw·(h−2tf)²/4`
+ *  - HW300×300 = `h=300, b=300, tw=10, tf=15 mm`，`WplW = b·tf·(h−tf) + tw·(h−2tf)²/4`
  *    = 0.3×0.015×0.285 + 0.01×0.27²/4 = 1.46475e-3 m³；
- *  - 矩形 20×100 mm：`WplU = b·h²/4`、`WplV = h·b²/4`、`Wu = b·h²/6`、`Wv = h·b²/6`。
+ *  - 矩形 20×100 mm：`WplW = b·h²/4`、`WplV = h·b²/4`、`Ww = b·h²/6`、`Wv = h·b²/6`。
  */
 
 const STEEL = materialOf({ id: 'mat-2', name: 'Q355', kind: 'steel', grade: 'Q355', E: 2.06e11 })
@@ -46,12 +46,12 @@ function relative(actual: number, expected: number, tolerance: number, label: st
 
 /* ───────────────────── 塑性弯矩：用户给的验收算例 ───────────────────── */
 
-test('Q355 + HW300×300：M_pl,U = WplU·fy = 1.46475e-3 × 3.55e8 = 5.1998625e5 N·m', () => {
+test('Q355 + HW300×300：M_pl,w = WplW·fy = 1.46475e-3 × 3.55e8 = 5.1998625e5 N·m', () => {
   const capacity = plasticMomentCapacity(HW300, STEEL, 'Q355')
   assert.ok(capacity, '不应缺失：截面与强度都齐全')
-  relative(capacity.my, 5.1998625e5, 1e-12, 'my')
   // WplV = 2×[tf·b²/4] + hw·tw²/4 = 2×0.015×0.3²/4 + 0.27×0.01²/4 = 6.8175e-4 m³
-  relative(capacity.mz, 6.8175e-4 * 3.55e8, 1e-12, 'mz')
+  relative(capacity.my, 6.8175e-4 * 3.55e8, 1e-12, 'my')
+  relative(capacity.mz, 5.1998625e5, 1e-12, 'mz')
 })
 
 test('容量输入快照记录表号、牌号、厚度分组与 fy（计算书可复算）', () => {
@@ -65,7 +65,7 @@ test('容量输入快照记录表号、牌号、厚度分组与 fy（计算书�
   assert.equal(outcome.inputs['thicknessMm'], 15)
   assert.deepEqual(outcome.inputs['thicknessGroup'], [0, 16])
   assert.match(String(outcome.inputs['strengthTable']), /GB 50017-2017 表 4\.4\.1/)
-  assert.equal(outcome.inputs['formula'], 'M_pl,u = WplU·fy；M_pl,v = WplV·fy')
+  assert.equal(outcome.inputs['formula'], 'M_pl,v = WplV·fy；M_pl,w = WplW·fy')
 })
 
 test('材料对象给 design.fy（kPa）时优先于规范表，并按 ×1000 换算到 Pa', () => {
@@ -81,13 +81,13 @@ test('材料对象给 design.fy（kPa）时优先于规范表，并按 ×1000 �
   assert.equal(outcome.available, true)
   if (!outcome.available) return
   assert.equal(outcome.inputs['fySource'], 'material')
-  relative(outcome.value.my, 1.46475e-3 * 3.4e8, 1e-12, 'my')
+  relative(outcome.value.mz, 1.46475e-3 * 3.4e8, 1e-12, 'mz')
 })
 
 test('牌号带质量等级（Q355B）与截面厚度 15 mm → 同一档强度', () => {
   const capacity = plasticMomentCapacity(HW300, STEEL, 'Q355B')
   assert.ok(capacity)
-  relative(capacity.my, 5.1998625e5, 1e-12, 'my')
+  relative(capacity.mz, 5.1998625e5, 1e-12, 'mz')
 })
 
 test('矩形 20×100 mm + Q235：厚度 20 mm → f=205、fy=225 MPa；M_pl 手算', () => {
@@ -96,11 +96,11 @@ test('矩形 20×100 mm + Q235：厚度 20 mm → f=205、fy=225 MPa；M_pl 手�
 
   const capacity = plasticMomentCapacity(RECT_20x100, Q235, 'Q235')
   assert.ok(capacity)
-  // WplU = 0.02×0.1²/4 = 5e-5；WplV = 0.1×0.02²/4 = 1e-5
-  relative(capacity.my, 5e-5 * 225e6, 1e-12, 'my')
-  relative(capacity.mz, 1e-5 * 225e6, 1e-12, 'mz')
-  relative(capacity.my, 11250, 1e-12, 'my（手算 11250 N·m）')
-  relative(capacity.mz, 2250, 1e-12, 'mz（手算 2250 N·m）')
+  // WplW = 0.02×0.1²/4 = 5e-5；WplV = 0.1×0.02²/4 = 1e-5
+  relative(capacity.my, 1e-5 * 225e6, 1e-12, 'my')
+  relative(capacity.mz, 5e-5 * 225e6, 1e-12, 'mz')
+  relative(capacity.my, 2250, 1e-12, 'my（手算 2250 N·m）')
+  relative(capacity.mz, 11250, 1e-12, 'mz（手算 11250 N·m）')
 })
 
 /* ───────────────────── 组合截面 / 钢筋层：显式不支持 ───────────────────── */
@@ -175,17 +175,17 @@ test('钢筋层截面 → 显式不支持（GB 50017 的钢构件公式不适用
 
 /* ───────────────────── 弹性弯矩与抗剪 ───────────────────── */
 
-test('弹性抗弯：矩形 20×100 + Q235 → Wu·f / Wv·f 手算', () => {
+test('弹性抗弯：矩形 20×100 + Q235 → Wv·f / Ww·f 手算', () => {
   const capacity = elasticMomentCapacity(RECT_20x100, Q235, 'Q235')
   assert.ok(capacity)
-  relative(capacity.my, ((0.02 * 0.1 ** 2) / 6) * 205e6, 1e-12, 'my')
-  relative(capacity.mz, ((0.1 * 0.02 ** 2) / 6) * 205e6, 1e-12, 'mz')
+  relative(capacity.my, ((0.1 * 0.02 ** 2) / 6) * 205e6, 1e-12, 'my')
+  relative(capacity.mz, ((0.02 * 0.1 ** 2) / 6) * 205e6, 1e-12, 'mz')
 })
 
-test('弹性抗弯：HW300×300 + Q355 → 405299.25 N·m（按形状 Wu）', () => {
+test('弹性抗弯：HW300×300 + Q355 → 405299.25 N·m（按形状 Ww）', () => {
   const capacity = elasticMomentCapacity(HW300, STEEL, 'Q355')
   assert.ok(capacity)
-  relative(capacity.my, 405299.25, 1e-12, 'my')
+  relative(capacity.mz, 405299.25, 1e-12, 'mz')
 })
 
 test('抗剪：HW300×300 + Q355 → 腹板方向 fv·Asv = 175e6 × 0.0027 = 4.725e5 N（取小者）', () => {
@@ -195,9 +195,9 @@ test('抗剪：HW300×300 + Q355 → 腹板方向 fv·Asv = 175e6 × 0.0027 = 4.
   const outcome = shearCapacityOutcome(HW300, STEEL, 'Q355')
   assert.equal(outcome.available, true)
   if (!outcome.available) return
-  // Asu = 上下翼缘面积 0.009 m² → 1.575e6 N；Asv = 腹板 0.0027 m² → 4.725e5 N。
-  relative(outcome.value.vu, 1575000, 1e-12, 'vu')
+  // Asw = 上下翼缘面积 0.009 m² → 1.575e6 N；Asv = 腹板 0.0027 m² → 4.725e5 N。
   relative(outcome.value.vv, 472500, 1e-12, 'vv')
+  relative(outcome.value.vw, 1575000, 1e-12, 'vw')
 })
 
 test('抗剪：矩形 20×100 + Q235 → fv·(5/6·A) = 1.2e8 × 1.66667e-3 = 2e5 N', () => {
