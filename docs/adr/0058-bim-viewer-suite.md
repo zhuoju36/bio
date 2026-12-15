@@ -1,6 +1,6 @@
 # ADR-0058：BIM 查看套件（`bim` profile）——本地宿主的只读 IFC 视图
 
-- **状态**：实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具、视图配置持久化、IDS 外部校验器适配已落地；IDS 完整闭环与 M2 性能偏差待做，见“实施现状”；2026-12-15 回写）
+- **状态**：实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具、视图配置持久化、IDS profile/CLI、独立 `bio-bim-view` 包已落地；真实 `.ids`/CI 验证与 M2 性能偏差待做，见“实施现状”；2026-12-15 回写）
 - **日期**：2026-12-04
 - **影响**：新增 profile、新增 5 个包、新增依赖 `web-ifc`、AI 工具面、许可证表
 
@@ -59,7 +59,7 @@
 - AI 只提供只读工具：`bim.list_elements` / `bim.get_element` /
   `bim.isolate_storey` / `bim.color_by_property` / `bim.measure`。其中
   `bim.isolate_storey` / `bim.color_by_property` 只改视图配置、不写模型几何；
-  其 `impact` 归类是否继续为 `read` 待实施时确认。
+  其 `impact` 已确认继续为 `read`。
 
 ### 5. 许可证
 
@@ -90,8 +90,9 @@ IDS（ISO 21912-2）的解析与校验**采用外部校验器适配（A）**：
 IfcTester JSON，覆盖超时、非零退出、缺报告等 fail-closed 路径）与
 `BioOptions.ifcProfiles` 注入点。本地已用 IfcTester 0.9.0 + buildingSMART 官方
 最小 pass/fail 样例验证通过（样例与本地测试不入库，CI 只跑 fake CLI 测试）。
-仍缺：平台提供的真实 `.ids` 文件、`struct`/`arch` profile 注册、`bio validate`
-CLI/部署接线，以及 CI 可复现的真实 IfcTester 集成验证。
+平台已注册 `struct`/`arch` profile，并提供 `bio validate --profile ...` CLI 与
+环境变量部署接线；未注入校验器或缺少 `.ids` 时保持 fail-closed。仍缺：平台
+提供的真实 `.ids` 文件，以及 CI 可复现的真实 IfcTester 集成验证。
 
 ---
 
@@ -110,14 +111,13 @@ CLI/部署接线，以及 CI 可复现的真实 IfcTester 集成验证。
 
 - 已落地：M0/M1、项目/碰撞、M2 剖切/按属性着色/按楼层惰性加载/客户端 LRU/
   三角预算降级、M3 的 5 个 AI 只读工具、视图配置持久化（按属性着色规则落盘，
-  颜色在打开项目时重算）与 IDS 外部命令式校验器适配。
+  颜色在打开项目时重算）、IDS 外部命令式校验器适配、`struct`/`arch` profile
+  注册与 `bio validate` CLI、独立 `bio-bim-view` 包；AI 视图工具的 `impact`
+  已确认维持 `read`。
 - 与计划的差异：`InstancedMesh` 未实现，当前将 placement 烘焙到世界坐标后按
-  chunk 合并 mesh；`IfcMapConversion` 原点重定未做；独立 `bio-bim-view` 包未建，
-  纯逻辑暂在 `bio-plugin-bim/client/logic.js`。
-- 待实现：IDS 完整闭环（§7：平台提供的 `.ids`、profile 注册、`bio validate`/部署接线、
-  CI 可复现的真实 IfcTester 验证）。
-- 待确认：上述 `InstancedMesh`/原点重定/独立包的验收或补做；AI 视图工具的
-  `impact` 归类。
+  chunk 合并 mesh；`IfcMapConversion` 原点重定未做。
+- 待实现：IDS 完整闭环（§7：平台提供的 `.ids`、CI 可复现的真实 IfcTester 验证）。
+- 待确认：上述 `InstancedMesh`/原点重定的验收或补做。
 
 ## 后果
 

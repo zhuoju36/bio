@@ -66,7 +66,7 @@
 | [0055](0055-s2k-export.md) | SAP2000 `.s2k` 导出——以导入器为契约的表名 / 列名、单位反算、五个原生形状 + SD 回退、荷载反解、round-trip 验收 | 已接受（P7.18） | 2026-11-27 |
 | [0056](0056-struct-document-v7-joints-first.md) | 结构文档模型 v7：joint 一等实体与 joints-first 硬切——删除 v6 编辑视图 / 字段，只在打开时迁移，不做兼容层 | 已接受（P25） | 2026-12-04 |
 | [0057](0057-joint-support-and-node-local-axes.md) | 支座改为结点属性（删结点即删支座）+ 结点局部坐标系（支座 / 节点荷载 / 强制位移共用）+ 节点荷载去位置；IR 用模型级 `nodeAxes` 对齐内核口径 | 已实施（2026-12-15 回写） | 2026-12-04 |
-| [0058](0058-bim-viewer-suite.md) | 新增 BIM/IFC 查看套件（独立专业，三栏工作台；IFC 只读交换层） | 实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具、视图配置持久化、IDS 外部校验器适配已落地；IDS 完整闭环与性能偏差待做） | 2026-12-04 |
+| [0058](0058-bim-viewer-suite.md) | 新增 BIM/IFC 查看套件（独立专业，三栏工作台；IFC 只读交换层） | 实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具、视图持久化、IDS profile/CLI、`bio-bim-view` 包已落地；真实 `.ids`/CI 与性能偏差待做） | 2026-12-04 |
 | [0059](0059-section-material-composition-v8.md) | 结构文档 v8：材料独立对象 + 截面 parts 组合（SRC/CFST/纤维预留），删除 `member.materialId`；不向后兼容 | 已接受 | 2026-12-05 |
 | [0060](0060-brep-kernel-openNURBS-storage.md) | 几何内核：NURBS/B-Rep/网格存储用 OpenNURBS 兼容中性结构；高级编辑先借 OCCT、逐步净室自研 `geom-rs`；主仓保持 MIT/Apache | 已接受 | 2026-12-05 |
 | [0061](0061-typed-curve-storage.md) | 文档曲线改为类型化存储（line/arc/ellipse/polyline/polycurve/nurbs-curve），删除 `primitive` 提示；B-Rep trim 保持 2D pcurve + 3D 类型化曲线；v5→v6 迁移、识别失败保留 NURBS | 已接受（R1） | 2026-12-06 |
