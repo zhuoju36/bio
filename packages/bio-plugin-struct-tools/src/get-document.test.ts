@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid, runTool } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -28,7 +28,7 @@ import {
 /** 一根框架 + 一个体块（4 joint）+ 两个荷载样式 + 一个工况 + 一个组合。 */
 function document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '门式刚架（get_document 测试）',
     units: 'SI',
@@ -98,7 +98,7 @@ function document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8
         name: '恒载',
         kind: 'dead',
         selfWeightMultiplier: 1,
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -10_000 }],
       },
       {
         id: 8,
@@ -153,7 +153,7 @@ test('摘要：文档标识、单位、计数与构件清单（joint id，不是
 
   assert.equal(summary.guid, doc.guid)
   assert.equal(summary.name, '门式刚架（get_document 测试）')
-  assert.equal(summary.formatVersion, FORMAT_VERSION_V8)
+  assert.equal(summary.formatVersion, FORMAT_VERSION)
   assert.equal(summary.units, 'SI')
   assert.equal(summary.counts.members, 2)
   assert.deepEqual(summary.counts.membersByKind, { frame: 1, surface: 0, solid: 1, link: 0, cable: 0 })

@@ -20,7 +20,7 @@
  *   {@link INTERNAL_FORCE_EQUILIBRIUM_TOLERANCE}）：对不上说明"模型里的荷载
  *   不是这次求解施加的荷载"（例如自重加速度被插件配置改过、连续加载链的
  *   累计荷载、二阶结果含几何刚度），此时**显式 skipped**，不回退到"只读两端"；
- * - `Wseg` 为该段的毛截面弹性模量（`Wu/Wv`）：常截面构件各段相同；变截面
+ * - `Wseg` 为该段的毛截面弹性模量（`Wv/Ww`）：常截面构件各段相同；变截面
  *   （`taper`）按派生同一口径取该段的截面（见下）；`f` 为 `strengths.ts` 的
  *   抗弯强度设计值；
  * - **γx 取 1.0**：GB 50017-2017 6.1.1 的公式是 `M/(γx·W) ≤ f`，本判据
@@ -50,12 +50,12 @@
  *   （与派生的"先插值尺寸、再算特性"完全一致）；
  * - `linear` 但两端形状不同 / 带显式 `properties`（派生走"线性插值截面特性"
  *   近似）时，文档侧无法唯一重建 `W`，**显式跳过并说明**，不猜一个等效截面；
- * - 若单元 `props.Wu/Wv` 存在（默认派生会写），判据把它与重建的段截面交叉核对，
+ * - 若单元 `props.Wv/Ww` 存在（默认派生会写），判据把它与重建的段截面交叉核对，
  *   不一致说明"段截面取法与该次派生不是同一口径"，同样显式跳过。
  *
  * 没有 `memberElements` 的上下文（外部装配）对多段构件显式 `skipped` +
  * 原因，不会退回"只验首段"；单段构件仍按端点几何定位。
- * **两端释放 ry+rz 且跨内没有横向荷载的构件**按只受轴力构件跳过（本插件没有
+ * **两端释放 rv+rw 且跨内没有横向荷载的构件**按只受轴力构件跳过（本插件没有
  * 轴力/稳定条文）；但同一形状的**简支梁**（跨内有均布 / 梯形荷载，或水平杆
  * 自重产生横向分量）不是只受轴力构件——它照样要按跨内弯矩极值验算。
  *
@@ -65,7 +65,7 @@
  * 是否就是规范值：
  *
  * ```text
- *   my = WplU·fy，mz = WplV·fy
+ *   my = WplV·fy，mz = WplW·fy
  * ```
  *
  * 这是"用户手填容量与规范值是否一致"的复核，不是重新设计：不一致给 `fail`，
@@ -80,8 +80,8 @@
  *
  * ## 四、主轴与单元局部轴
  *
- * `WplU/WplV`（以及 `Wu/Wv`）是绕**截面 u/v 轴**的模量，塑性铰的 `my/mz` 是绕
- * **单元局部 y/z** 的容量。只有在两者重合时才能直接比较：
+ * `WplV/WplW`（以及 `Wv/Ww`）是绕**截面 v/w 轴**（SAP2000 `(u, v, w)` 局部轴）的模量，
+ * 塑性铰的 `my/mz` 是绕**单元局部 v/w** 的容量。只有在两者重合时才能直接比较：
  *
  *  - 杆轴水平或竖直（不斜）；
  *  - `member.beta` 为 0（截面没有绕杆轴转过）。
@@ -214,7 +214,7 @@ export const PLASTIC_HINGE_CAPACITY_TOLERANCE = 1e-3
 
 /** 塑性铰复核判据文字。 */
 export const PLASTIC_HINGE_CRITERION =
-  '塑性铰容量应与规范值一致：my = WplU·fy、mz = WplV·fy（相对偏差 ≤ 0.1%）'
+  '塑性铰容量应与规范值一致：my = WplV·fy、mz = WplW·fy（相对偏差 ≤ 0.1%）'
 
 /** 构件端标识（与文档层 `DocumentPlasticHinge` 的键一致）。 */
 const HINGE_ENDS = ['i', 'j'] as const
@@ -459,7 +459,7 @@ export const plasticHingeConsistencyCheck: CheckSpec = {
         continue
       }
       if (isAxialOnlyFrame(member)) {
-        results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, `构件 ${member.id} 两端都释放了 ry + rz（只受轴力构件）：端弯矩恒为零，塑性铰不可能屈服。请删除 plasticHinge，或去掉弯曲释放。`))
+        results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, `构件 ${member.id} 两端都释放了 rv + rw（只受轴力构件）：端弯矩恒为零，塑性铰不可能屈服。请删除 plasticHinge，或去掉弯曲释放。`))
         continue
       }
 
@@ -1383,7 +1383,7 @@ function derivedSectionCrossCheck(
   if (!isRecord(element)) return undefined
   const props = element['props']
   if (!isRecord(props)) return undefined
-  for (const key of ['Wu', 'Wv'] as const) {
+  for (const key of ['Wv', 'Ww'] as const) {
     const derived = numberOf(props[key])
     const expected = numberOf(expectedInputs[key])
     if (derived === undefined || expected === undefined) continue
@@ -1733,8 +1733,8 @@ function spanLoadOfElement(
   if (!Number.isFinite(weight)) {
     return { ok: false, reason: `${label} 的自重线荷载 ρ·A·g=${String(weight)} 不是有限数：无法重建跨内弯矩。` }
   }
-  const qy = -weight * axes.e2[2]
-  const qz = -weight * axes.e3[2]
+  const qy = -weight * axes.v[2]
+  const qz = -weight * axes.w[2]
   return {
     ok: true,
     load: {
@@ -2581,9 +2581,9 @@ type AxisAlignment = { readonly ok: true } | { readonly ok: false; readonly reas
 /**
  * 杆轴是否水平或竖直，且截面没有绕杆轴转过（`beta ≈ 0`）。
  *
- * 这是 `WplU/WplV ↔ my/mz`、`Wu/Wv ↔ 局部 y/z` 能直接对应的前提：
- * 斜杆的局部 z 与"全局竖直的截面 v 轴"不重合；`beta ≠ 0` 时 u/v 相对
- * 局部 y/z 转过一个角。两种情况都需要投影/耦合矩阵，本判据不猜。
+ * `WplV/WplW ↔ my/mz`、`Wv/Ww ↔ 局部 v/w` 能直接对应的前提：
+ * 斜杆的局部 v/w 与"全局竖直对齐的默认截面轴"不重合；`beta ≠ 0` 时截面 v/w 相对
+ * 单元局部 v/w 转过一个角。两种情况都需要投影/耦合矩阵，本判据不猜。
  */
 export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMemberV8): AxisAlignment {
   const beta = member.beta
@@ -2592,7 +2592,7 @@ export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMem
       ok: false,
       reason:
         `构件 ${member.id} 的 beta=${beta} rad（截面绕杆轴转过一个角）：` +
-        '截面 u/v 轴与单元局部 y/z 轴不重合，WplU/WplV 不能直接充当 my/mz。' +
+        '截面 v/w 轴与单元局部 v/w 轴不重合，WplV/WplW 不能直接充当 my/mz。' +
         '本判据不做投影近似；请把 beta 取 0，或为斜主轴截面另写含投影的条文。',
     }
   }
@@ -2619,7 +2619,7 @@ export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMem
       ok: false,
       reason:
         `构件 ${member.id} 是斜杆（水平投影 ${horizontal.toExponential(3)} m、竖向 ${vertical.toExponential(3)} m）：` +
-        '默认截面 v 轴沿全局 Z，与斜杆的单元局部 z 轴不重合，WplV 不能直接充当 mz。' +
+        '默认截面 v 轴与斜杆的局部 v 轴相对全局坐标系存在倾角，WplV/WplW 不能直接充当 my/mz。' +
         '本判据只支持水平 / 竖直杆；斜杆需要按投影后的主轴计算（尚未实现）。',
     }
   }
@@ -2627,7 +2627,7 @@ export function hingeAxesAlignment(joints: JointCoordinates, member: DocumentMem
 }
 
 /**
- * 两端都释放 `ry` + `rz` 的框架：两端铰接、不传弯矩 = **只受轴力构件**。
+ * 两端都释放 `rv` + `rw` 的框架：两端铰接、不传弯矩 = **只受轴力构件**。
  *
  * 这是 v4 的 `brace` / `truss` 迁移到 v5 后的形状（ADR-0028）：通用层不再有
  * "支撑 / 桁架"这种角色，"什么时候只受轴力"由端的释放表达。释放写法畸形时
@@ -2639,7 +2639,7 @@ function isAxialOnlyFrame(member: DocumentMemberV8): boolean {
   for (const end of ['i', 'j'] as const) {
     const dofs: unknown = releases[end]
     if (!Array.isArray(dofs)) return false
-    if (!dofs.includes('ry') || !dofs.includes('rz')) return false
+    if (!dofs.includes('rv') || !dofs.includes('rw')) return false
   }
   return true
 }

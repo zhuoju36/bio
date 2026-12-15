@@ -34,7 +34,7 @@ import type {
   StructMaterial,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION_V8 } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 
 import { documentToDraftJson, toDraftWriteJson } from './export-dxf.ts'
 import type { DxfExportOptions } from './export-dxf.ts'
@@ -138,7 +138,7 @@ function roundtripDocument(): ProjectDocumentV8 {
     },
   ]
   return {
-    formatVersion: FORMAT_VERSION_V8,
+    formatVersion: FORMAT_VERSION,
     guid: '0123456789012345678901' as ProjectDocumentV8['guid'],
     name: 'P6.4 往返',
     units: 'SI',

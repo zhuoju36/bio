@@ -161,8 +161,8 @@ test('plasticMomentCapacityOutcome：T 形的 M_pl 取 Wpl·fy（Wpl 来自 comp
 
   const computed = REGISTRY.get('tee')!.compute(params)
   const fy = Number(outcome.inputs['fy'])
-  const expectedMy = computed.WplU! * fy
-  const expectedMz = computed.WplV! * fy
+  const expectedMy = computed.WplV! * fy
+  const expectedMz = computed.WplW! * fy
   const relative = (actual: number, expected: number): number =>
     Math.abs(actual - expected) / Math.max(1, Math.abs(expected))
   assert.ok(relative(outcome.value.my, expectedMy) < 1e-12, `my=${outcome.value.my} vs ${expectedMy}`)

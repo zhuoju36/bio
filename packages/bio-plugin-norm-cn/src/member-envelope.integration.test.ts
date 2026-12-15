@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
@@ -29,7 +29,7 @@ import { v8Fixture } from './test-support.ts'
  * **派生真正写进 `model.elements` 的截面**是不是同一口径。断言分两层：
  *
  *  1. 判据结论（控制段 / 利用率）与手算一致；
- *  2. 派生写出的 `props.Wu` 与判据重建的段 `Wu` 逐段一致——若不在此断言，
+ *  2. 派生写出的 `props.Ww` 与判据重建的段 `Ww` 逐段一致——若不在此断言，
  *     "同口径"只是注释里的承诺（判据内部的交叉核对会先把它变成 skipped，
  *     这里再独立钉住数值）。
  *
@@ -44,7 +44,7 @@ const TIP: FrameSectionDef = { id: 22, name: '变截面端部', shape: 'rect', p
 /** 4 m 变截面悬臂：根部 10×600 mm → 端部 10×300 mm，linear、每区间 2 段。 */
 function taperDocument(): ProjectDocumentV8 {
   return v8Fixture({
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '变截面悬臂（包络装配测试）',
     units: 'SI',
@@ -105,22 +105,22 @@ function taperDocument(): ProjectDocumentV8 {
 
 /** 多单元端力表：i 端取负、j 端取正（与 `stress.ts` 同口径）。 */
 function endForcesFor(
-  entries: readonly (readonly [elementId: number, myI: number, myJ: number])[],
+  entries: readonly (readonly [elementId: number, mwI: number, mwJ: number])[],
 ): ElementLocalEndForces {
   const values = new Float64Array(12 * entries.length)
   const offsets = new Uint32Array(entries.length + 1)
   const elementIds = new Uint32Array(entries.length)
   const bases: ('local' | 'global')[] = []
   const types: string[] = []
-  for (const [index, [elementId, myI, myJ]] of entries.entries()) {
+  for (const [index, [elementId, mwI, mwJ]] of entries.entries()) {
     const start = index * 12
     offsets[index] = start
     offsets[index + 1] = start + 12
     elementIds[index] = elementId
     bases.push('local')
     types.push('frame3d')
-    values[start + 4] = -myI
-    values[start + 10] = myJ
+    values[start + 5] = -mwI
+    values[start + 11] = mwJ
   }
   return { values, offsets, elementIds, bases, types }
 }
@@ -195,21 +195,21 @@ test('装配：派生 memberElements + 变截面段截面与派生同口径，�
     assert.equal(bending.demand, 120_000)
     closeTo(bending.inputs['controllingSegmentRatio'] as number | undefined, 120_000 / 71_484.375, '段 1 利用率')
 
-    // 独立核对"同口径"：派生写进单元的 Wu 与判据重建段截面的 Wu 一致。
+    // 独立核对"同口径"：派生写进单元的 Ww 与判据重建段截面的 Ww 一致。
     const model = captured.model
     assert.ok(model !== undefined, '求解器必须收到派生后的模型')
-    const derivedWu = model.elements.map((element) => {
+    const derivedWw = model.elements.map((element) => {
       const props = element.props
       assert.ok(props !== undefined, '默认派生必须写单元 props')
-      const value = props['Wu']
+      const value = props['Ww']
       if (typeof value !== 'number') {
-        throw new Error('默认派生必须把 Wu 写进单元 props（判据要交叉核对这条口径）')
+        throw new Error('默认派生必须把 Ww 写进单元 props（判据要交叉核对这条口径）')
       }
       return value
     })
-    assert.equal(derivedWu.length, 2)
-    closeTo(derivedWu[0], 4.59375e-4, '派生段 0 的 props.Wu')
-    closeTo(derivedWu[1], 2.34375e-4, '派生段 1 的 props.Wu')
+    assert.equal(derivedWw.length, 2)
+    closeTo(derivedWw[0], 4.59375e-4, '派生段 0 的 props.Ww')
+    closeTo(derivedWw[1], 2.34375e-4, '派生段 1 的 props.Ww')
   } finally {
     registration.dispose()
     await normScope.dispose()

@@ -18,22 +18,22 @@ import {
   sectionForcesFromTuple,
 } from './stations.ts'
 
-/** 简支梁：i/j 端局部端力。 */
-const I_TUPLE = [0, 0, 30e3, 0, 0, 0, 0, 0, 30e3, 0, 0, 0]
-const J_TUPLE = [0, 0, 30e3, 0, 0, 0, 0, 0, 30e3, 0, 0, 0]
+/** 简支梁：i/j 端局部端力（SAP2000 u/v/w：竖向剪力在 Fv=[1]/[7]）。 */
+const I_TUPLE = [0, 30e3, 0, 0, 0, 0, 0, 30e3, 0, 0, 0, 0]
+const J_TUPLE = [0, 30e3, 0, 0, 0, 0, 0, 30e3, 0, 0, 0, 0]
 
-test('端力元组 → 截面内力：i 端 N=−local[0]、My=−local[4]、Mz=−local[5]；j 端 N=+local[6]、My=+local[10]、Mz=+local[11]', () => {
+test('端力元组 → 截面内力：i 端 N=−local[0]、T=−local[3]、Mv=−local[4]、Mw=−local[5]；j 端 N=+local[6]、T=+local[9]、Mv=+local[10]、Mw=+local[11]', () => {
   const tuple = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
   const i = sectionForcesFromTuple(tuple, 'i')
-  assert.deepEqual(i, { N: -10, Vy: 20, Vz: 30, T: 40, My: -50, Mz: -60 })
+  assert.deepEqual(i, { N: -10, Vv: 20, Vw: 30, T: -40, Mv: -50, Mw: -60 })
   const j = sectionForcesFromTuple(tuple, 'j')
-  assert.deepEqual(j, { N: 70, Vy: -80, Vz: -90, T: 100, My: 110, Mz: 120 })
+  assert.deepEqual(j, { N: 70, Vv: -80, Vw: -90, T: 100, Mv: 110, Mw: 120 })
   assert.throws(() => sectionForcesFromTuple([1, 2, 3], 'i'), /至少 12/)
 })
 
-test('简支梁均布荷载：7 站、跨中 Mz=45 kN·m、两端 0、剪力线性', () => {
+test('简支梁均布荷载：7 站、跨中 Mw=45 kN·m、两端 0、剪力线性', () => {
   const axes = frameAxes([0, 0, 0], [6, 0, 0])
-  const load = { ...emptyDistributedLoad(), qz1: -10e3, qz2: -10e3, explicit: true }
+  const load = { ...emptyDistributedLoad(), qv1: -10e3, qv2: -10e3, explicit: true }
   const outcome = sampleStationForces({
     length: 6,
     endForces: {
@@ -47,14 +47,14 @@ test('简支梁均布荷载：7 站、跨中 Mz=45 kN·m、两端 0、剪力线�
   assert.equal(outcome.hasSpanLoad, true)
   const mid = outcome.stations[3]!
   assert.ok(mid !== undefined)
-  // 向下 qz 走局部 My（设计 Mx）；量值 45 kN·m，符号为负（节点力口径）。
-  assert.ok(Math.abs(mid.Mx + 45e3) < 1e-6, `跨中设计 Mx=${mid.Mx}`)
+  // 向下 qv 走局部 Mw（设计 Mx）；下翼缘受拉 Mw = +45 kN·m。
+  assert.ok(Math.abs(mid.Mx - 45e3) < 1e-6, `跨中设计 Mx=${mid.Mx}`)
   assert.ok(Math.abs(outcome.stations[0]!.Mx) < 1e-6)
   assert.ok(Math.abs(outcome.stations[6]!.Mx) < 1e-6)
   assert.ok(Math.abs(outcome.stations[0]!.Vz - 30e3) < 1e-6)
   assert.ok(Math.abs(outcome.stations[6]!.Vz + 30e3) < 1e-6)
-  assert.ok(Math.abs(mid.My) < 1e-6, '弱轴 My（局部 Mz）为零')
-  assert.ok(axes.e1[0] === 1)
+  assert.ok(Math.abs(mid.My) < 1e-6, '弱轴 My（局部 Mv）为零')
+  assert.ok(axes.u[0] === 1)
 })
 
 test('自重残余推断：无显式线荷载时用端力差反推均布（简支梁仍闭合）', () => {
@@ -67,20 +67,20 @@ test('自重残余推断：无显式线荷载时用端力差反推均布（简�
     load: emptyDistributedLoad(),
   })
   assert.ok(outcome.ok, outcome.ok ? '' : outcome.reason)
-  // 端力差给出 q_self：Vz_j−Vz_i = −60 kN → qz_self = −10 kN/m
-  assert.ok(Math.abs(outcome.inferredLoad.qz1 + 10e3) < 1e-6)
-  assert.ok(Math.abs(outcome.stations[3]!.Mx + 45e3) < 1e-6)
+  // 端力差给出 q_self：Vv_j−Vv_i = −60 kN → qv_self = −10 kN/m
+  assert.ok(Math.abs(outcome.inferredLoad.qv1 + 10e3) < 1e-6)
+  assert.ok(Math.abs(outcome.stations[3]!.Mx - 45e3) < 1e-6)
 })
 
 test('端力与分布荷载不自洽 → 显式失败并指出分量（不画假曲线）', () => {
-  const badJ = [0, 0, 40e3, 0, 0, 0, 0, 0, 40e3, 0, 0, 0]
+  const badJ = [0, 40e3, 0, 0, 0, 0, 0, 40e3, 0, 0, 0, 0]
   const outcome = sampleStationForces({
     length: 6,
     endForces: {
       i: sectionForcesFromTuple(I_TUPLE, 'i'),
       j: sectionForcesFromTuple(badJ, 'j'),
     },
-    load: { ...emptyDistributedLoad(), qz1: -10e3, qz2: -10e3, explicit: true },
+    load: { ...emptyDistributedLoad(), qv1: -10e3, qv2: -10e3, explicit: true },
   })
   assert.equal(outcome.ok, false)
   if (!outcome.ok) assert.match(outcome.reason, /不自洽|解析值/)
@@ -109,13 +109,13 @@ function loadDocument(kind: 'linear-add' | 'envelope' | 'absolute-add' | 'srss')
         id: 1,
         name: '恒载',
         kind: 'dead',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -1000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -1000 }],
       },
       {
         id: 2,
         name: '活载',
         kind: 'live',
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -2000 }],
+        loads: [{ kind: 'line', member: 1, direction: 'local-v', q: -2000 }],
       },
     ],
     loadCases: [
@@ -132,8 +132,8 @@ test('组合线荷载：linear-add 按系数线性累加（回归）', () => {
   const result = combinationLineLoads(loadDocument('linear-add'), 1, 'C', LOAD_AXES)
   assert.equal(result.failure, undefined)
   // 1.2×(−1000) + 1.4×(−2000) = −4000 N/m。
-  assert.ok(Math.abs(result.load.qz1 + 4000) < 1e-12, `qz1=${result.load.qz1}`)
-  assert.ok(Math.abs(result.load.qz2 + 4000) < 1e-12)
+  assert.ok(Math.abs(result.load.qv1 + 4000) < 1e-12, `qv1=${result.load.qv1}`)
+  assert.ok(Math.abs(result.load.qv2 + 4000) < 1e-12)
   assert.equal(result.load.explicit, true)
 })
 
@@ -144,7 +144,7 @@ test('组合线荷载：envelope 不得直接线性累加 → 显式 failure，�
   assert.match(result.failure, /linear-add/)
   // 不返回"看起来能用"的线性累加结果。
   assert.equal(result.load.explicit, false)
-  assert.equal(result.load.qz1, 0)
+  assert.equal(result.load.qv1, 0)
 })
 
 test('组合线荷载：absolute-add 同样显式拒绝（逐分量绝对值不是线荷载叠加）', () => {

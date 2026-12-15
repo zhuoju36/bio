@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisType,
   DocumentLoadCase,
@@ -104,8 +104,8 @@ const STEEL: MaterialDef = {
 const TIP_LOAD_CASE = '端部荷载'
 
 /** 端部竖向荷载 P：使固定端弯矩达到 1.2·M_pl。 */
-function tipLoad(mplMy: number): number {
-  return (1.2 * mplMy) / L
+function tipLoad(mplMz: number): number {
+  return (1.2 * mplMz) / L
 }
 
 function support(id: number, member: number, end: 'i' | 'j'): Support {
@@ -147,7 +147,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
         ]
 
   return v8Fixture({
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '悬臂钢梁（容量提案 → 回填 → 屈服）',
     units: 'SI',
@@ -252,10 +252,10 @@ test(
       'Q355',
     )
     assert.ok(mpl, 'Q355 + 矩形 100×300 必须有规范 M_pl')
-    relative(mpl.my, 7.0875e5, 1e-12, 'M_pl,U = WplU·fy')
-    relative(mpl.mz, 2.3625e5, 1e-12, 'M_pl,V = WplV·fy')
+    relative(mpl.my, 2.3625e5, 1e-12, 'M_pl,v = WplV·fy')
+    relative(mpl.mz, 7.0875e5, 1e-12, 'M_pl,w = WplW·fy')
 
-    const load = tipLoad(mpl.my)
+    const load = tipLoad(mpl.mz)
     const baseMoment = load * L // 悬臂端部集中力 → 固定端弯矩 = P·L = 1.2·M_pl
 
     const ctx = new Context()
@@ -342,11 +342,11 @@ test(
       assert.ok(endForces, 'frame3d-plastic 应导出端力（globalEndForces，bases=local）')
       assert.deepEqual(endForces.bases, ['local'])
       const start = endForces.offsets[0]!
-      const baseMy = endForces.values[start + 4] ?? Number.NaN // i 端局部 My（段长 12）
-      relative(Math.abs(baseMy), baseMoment, 1e-6, '固定端 |My|')
+      const baseMw = endForces.values[start + 5] ?? Number.NaN // i 端局部 Mw（段长 12）
+      relative(Math.abs(baseMw), baseMoment, 1e-6, '固定端 |Mw|')
       assert.ok(
-        Math.abs(baseMy) > mpl.my,
-        `固定端 |My|=${Math.abs(baseMy)} N·m 应超过 M_pl=${mpl.my} N·m（说明铰已进入屈服段）`,
+        Math.abs(baseMw) > mpl.mz,
+        `固定端 |Mw|=${Math.abs(baseMw)} N·m 应超过 M_pl=${mpl.mz} N·m（说明铰已进入屈服段）`,
       )
 
       /* ── 5. 回填值经复核判据确认与规范一致 ────────────────── */
@@ -366,7 +366,7 @@ test(
       t.diagnostic(
         `回填→非线性：线性端部位移=${linearTipUz.toExponential(9)} m、` +
           `非线性端部位移=${nonlinearTipUz.toExponential(9)} m（放大 ${amplification.toFixed(3)} 倍）；` +
-          `固定端 |My|=${Math.abs(baseMy).toExponential(9)} N·m、M_pl=${mpl.my.toExponential(9)} N·m；` +
+          `固定端 |Mw|=${Math.abs(baseMw).toExponential(9)} N·m、M_pl=${mpl.mz.toExponential(9)} N·m；` +
           `单元类型=${elementTypes.join('、')}`,
       )
     } finally {

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION_COORDINATE, caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -129,7 +129,7 @@ function cantileverDocument(load: number): ProjectDocument {
   ]
 
   return {
-    formatVersion: FORMAT_VERSION,
+    formatVersion: FORMAT_VERSION_COORDINATE,
     guid: newGuid(),
     name: '悬臂钢梁（强度 → 塑性铰端到端）',
     units: 'SI',
@@ -199,11 +199,11 @@ test(
       'Q355',
     )
     assert.ok(mpl, 'Q355 + HW300×300 必须有规范 M_pl')
-    // 矩形 WplU = b·h²/4 = 2.25e-3 m³；fy=315 MPa（>80~100 档）→ 708750 N·m。
-    relative(mpl.my, 7.0875e5, 1e-12, 'M_pl,U = WplU·fy')
-    relative(mpl.mz, 2.3625e5, 1e-12, 'M_pl,V = WplV·fy')
+    // 矩形 WplW = b·h²/4 = 2.25e-3 m³；fy=315 MPa（>80~100 档）→ 708750 N·m。
+    relative(mpl.my, 2.3625e5, 1e-12, 'M_pl,v = WplV·fy')
+    relative(mpl.mz, 7.0875e5, 1e-12, 'M_pl,w = WplW·fy')
 
-    const load = tipLoad(mpl.my)
+    const load = tipLoad(mpl.mz)
     const baseMoment = load * L // 固定端弯矩（悬臂、端部集中力）
     const document = cantileverDocument(load)
 
@@ -231,12 +231,12 @@ test(
       relative(bending.demand ?? Number.NaN, baseMoment, 1e-9, '线性端力 |M|max')
       // 弹性容量与塑性容量的关系：M_pl / M_e = Wpl/W ≈ 1.2–1.3（形状系数）。
       assert.ok(
-        (bending.capacity ?? 0) < mpl.my,
-        `弹性容量 W·f=${String(bending.capacity)} 应小于塑性容量 Wpl·fy=${mpl.my}`,
+        (bending.capacity ?? 0) < mpl.mz,
+        `弹性容量 W·f=${String(bending.capacity)} 应小于塑性容量 Wpl·fy=${mpl.mz}`,
       )
       t.diagnostic(
         `线性：verdict=${bending.verdict}、|M|max=${String(bending.demand)} N·m、` +
-          `W·f=${String(bending.capacity)} N·m、M_pl=${mpl.my} N·m、` +
+          `W·f=${String(bending.capacity)} N·m、M_pl=${mpl.mz} N·m、` +
           `inputHash=${linearRun.inputHash}`,
       )
 
@@ -302,16 +302,16 @@ test(
       assert.ok(endForces, 'frame3d-plastic 应导出端力（globalEndForces，bases=local）')
       assert.deepEqual(endForces.bases, ['local'])
       const start = endForces.offsets[0]!
-      const baseMy = endForces.values[start + 4] ?? Number.NaN // i 端局部 My（段长 12，已由求解器保证）
-      relative(Math.abs(baseMy), baseMoment, 1e-6, '固定端 |My|')
+      const baseMw = endForces.values[start + 5] ?? Number.NaN // i 端局部 Mw（段长 12，已由求解器保证）
+      relative(Math.abs(baseMw), baseMoment, 1e-6, '固定端 |Mw|')
       assert.ok(
-        Math.abs(baseMy) > mpl.my,
-        `固定端 |My|=${Math.abs(baseMy)} N·m 应超过 M_pl=${mpl.my} N·m（说明铰已进入屈服段）`,
+        Math.abs(baseMw) > mpl.mz,
+        `固定端 |Mw|=${Math.abs(baseMw)} N·m 应超过 M_pl=${mpl.mz} N·m（说明铰已进入屈服段）`,
       )
       t.diagnostic(
         `非线性：线性端部位移=${linearTipUz.toExponential(9)} m、` +
           `非线性端部位移=${nonlinearTipUz.toExponential(9)} m（放大 ${(nonlinearTipUz / linearTipUz).toFixed(3)} 倍）；` +
-          `固定端 |My|=${Math.abs(baseMy).toExponential(9)} N·m、M_pl=${mpl.my.toExponential(9)} N·m`,
+          `固定端 |Mw|=${Math.abs(baseMw).toExponential(9)} N·m、M_pl=${mpl.mz.toExponential(9)} N·m`,
       )
 
       /* ── 3. 非线性结果上再跑两条判据 ───────────────────────── */
