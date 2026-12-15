@@ -237,6 +237,21 @@ test('注册：plugin.apply 通过 api.tools.register 注册五条只读工具�
   assert.equal(globalThis[BIM_GLOBAL_KEY], undefined, '卸载必须摘掉调试句柄')
 })
 
+test('视图工具 impact 维持 read（ADR-0058 §4）：只改视图配置，不写模型几何/链接', async () => {
+  const { store } = await openOne()
+  const { byName } = toolsFor(store)
+  for (const name of ['bim.isolate_storey', 'bim.color_by_property']) {
+    const tool = byName.get(name)
+    assert.ok(tool !== undefined, `应注册 ${name}`)
+    assert.equal(
+      tool.impact,
+      'read',
+      `${name} 只改变随项目持久化的视图配置、不写 IFC/模型几何，impact 必须维持 read`,
+    )
+  }
+  store.dispose()
+})
+
 /* ───────────────────────── list_elements ───────────────────────── */
 
 test('list_elements：默认查全部、按链接/楼层/类型/名称/GUID 过滤并返回 AI 可读摘要', async () => {

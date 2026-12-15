@@ -37,7 +37,7 @@ import {
 } from './box-select.js'
 import { createEl, injectPanelStyles } from './dom.js'
 import { linkTransformKey } from './link-transform.js'
-import { elementLabel, formatElapsed, selectionKey, splitSelectionKey } from './logic.js'
+import { elementLabel, formatElapsed, selectionKey, splitSelectionKey } from '@building-in-one/bio-bim-view'
 import { applyRhinoMouseControls } from './mouse-controls.js'
 import { createBimSceneProvider, BIM_SCENE_PROVIDER_ID } from './scene-provider.js'
 import {

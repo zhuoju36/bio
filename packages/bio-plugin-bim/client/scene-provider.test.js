@@ -14,7 +14,7 @@ import { test } from 'node:test'
 
 import * as THREE from 'three'
 
-import { PROPERTY_UNSET_COLOR, colorForPropertyValue, colorForType } from './logic.js'
+import { PROPERTY_UNSET_COLOR, colorForPropertyValue, colorForType } from '@building-in-one/bio-bim-view'
 import { createBimSceneProvider } from './scene-provider.js'
 
 function makeOwnership() {

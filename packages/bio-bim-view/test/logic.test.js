@@ -27,7 +27,7 @@ import {
   splitSelectionKey,
   typeLabel,
   visibleElementCount,
-} from './logic.js'
+} from '../src/index.ts'
 import {
   COLUMN_ID,
   LEVEL1_ID,
@@ -35,7 +35,7 @@ import {
   WALL_GUID,
   WALL_ID,
   sampleTree,
-} from './test-support.js'
+} from './fixtures.js'
 
 test('buildSpatialIndex：两个楼层 / 两个构件，构件带所属楼层', () => {
   const index = buildSpatialIndex(sampleTree())

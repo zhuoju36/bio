@@ -11,7 +11,7 @@
  */
 
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
-import { disciplineLabel, typeLabel } from './logic.js'
+import { disciplineLabel, typeLabel } from '@building-in-one/bio-bim-view'
 import { selectionText, selectionTypeLabel } from './selection-messages.js'
 
 export const PROPERTIES_PANEL_ID = 'bio-plugin-bim.properties'

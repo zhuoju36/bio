@@ -19,7 +19,7 @@ import {
 import {
   PROPERTY_UNSET_COLOR,
   colorForPropertyValue,
-} from './logic.js'
+} from '@building-in-one/bio-bim-view'
 import {
   COLUMN_ID,
   LEVEL1_ID,

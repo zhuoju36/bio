@@ -32,6 +32,7 @@
   "dependencies": {
     "@building-in-one/bio-3dm": "workspace:*",
     "@building-in-one/bio-3dm-native": "workspace:*",
+    "@building-in-one/bio-bim-view": "workspace:*",
     "@building-in-one/bio-bundle": "workspace:*",
     "@building-in-one/bio-bundle-addon-metrics": "workspace:*",
     "@building-in-one/bio-bundle-addon-arch-mass": "workspace:*",
