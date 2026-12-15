@@ -221,7 +221,11 @@ test('注册：plugin.apply 通过 api.tools.register 注册五条只读工具�
       assert.equal(typeof tool.title, 'string')
       assert.ok(tool.title.length > 0)
       assert.equal(typeof tool.description, 'string')
-      assert.ok(tool.description.includes('只读') || tool.description.includes('只改当前查看状态'))
+      assert.ok(
+        tool.description.includes('只读') ||
+          tool.description.includes('只改当前查看状态') ||
+          tool.description.includes('只改视图配置'),
+      )
       assert.equal(typeof tool.parameters, 'object')
       assert.equal(typeof tool.handler, 'function')
     }
@@ -473,6 +477,9 @@ test('isolate_storey：复用 store 楼层隔离/清除，不改变逐构件隐�
 
   // 先隐藏二层，验证 isolate/clear 只改 soloStoreyId，不清逐构件楼层隐藏。
   store.setStoreyHidden(linkId, LEVEL2_ID, true)
+  assert.equal(await store.saveProject('/tmp/隔离.biobim.json'), true)
+  assert.equal(store.getState().dirty, false)
+  const savesBefore = host.calls.save.length
   const isolated = await call('bim.isolate_storey', { linkId, storeyId: LEVEL1_ID })
   assert.equal(isolated.ok, true)
   assert.equal(isolated.value.action, 'isolate')
@@ -486,7 +493,12 @@ test('isolate_storey：复用 store 楼层隔离/清除，不改变逐构件隐�
   assert.equal(isolated.value.visibleElementCount, 1)
   assert.equal(isolated.value.elementCount, 2)
   assert.equal(store.getLinkView(linkId).soloStoreyId, LEVEL1_ID)
-  assert.equal(host.calls.save.length, 0, '隔离不调用项目保存')
+  assert.equal(store.getState().dirty, true, '楼层隔离是视图配置，修改置脏')
+  assert.deepEqual(store.toDoc().view.storeyFilters[linkId], {
+    hiddenStoreys: [LEVEL2_ID],
+    soloStoreyId: LEVEL1_ID,
+  })
+  assert.equal(host.calls.save.length, savesBefore, '隔离不调用项目保存')
   assert.equal(host.calls.addLink.length, 0, '隔离不写 IFC/链接')
 
   // 重复隔离同一层：成功但 changed=false。
@@ -504,6 +516,10 @@ test('isolate_storey：复用 store 楼层隔离/清除，不改变逐构件隐�
   const view = store.getLinkView(linkId)
   assert.equal(view.hiddenStoreys.has(LEVEL2_ID), true, '清除隔离不得顺带恢复逐层隐藏')
   assert.equal(cleared.value.visibleElementCount, 1)
+  assert.deepEqual(store.toDoc().view.storeyFilters[linkId], {
+    hiddenStoreys: [LEVEL2_ID],
+    soloStoreyId: null,
+  })
   assert.equal(store.getState().links[0].selectedIds.length, 0)
   assert.equal(store.getState().links[0].isolatedId, null)
   store.dispose()
@@ -561,11 +577,13 @@ test('isolate_storey：未知楼层/未知链接/参数二选一错误与无链�
 
 /* ───────────────────────── color_by_property ───────────────────────── */
 
-test('color_by_property：读目录/应用/清除，复用 M2 规则且不置脏', async () => {
+test('color_by_property：读目录/应用/清除写视图配置并置脏，复用 M2 规则且不调用保存', async () => {
   const { host, store } = await openOne()
   const { call } = toolsFor(store)
   const linkId = 'lnk-1'
-  const dirtyBefore = store.getState().dirty
+  assert.equal(await store.saveProject('/tmp/着色.biobim.json'), true)
+  assert.equal(store.getState().dirty, false)
+  const savesBefore = host.calls.save.length
 
   const catalog = await call('bim.color_by_property', { linkId, mode: 'catalog' })
   assert.equal(catalog.ok, true)
@@ -607,10 +625,16 @@ test('color_by_property：读目录/应用/清除，复用 M2 规则且不置脏
     propertySet: 'Pset_WallCommon',
     propertyName: 'IsExternal',
   })
-  assert.equal(store.getState().dirty, dirtyBefore, '按属性着色属于会话状态，不置脏')
+  assert.equal(store.getState().dirty, true, '按属性着色规则是视图配置，修改置脏')
+  assert.deepEqual(store.toDoc().view.colorByProperty, {
+    [linkId]: { propertySet: 'Pset_WallCommon', propertyName: 'IsExternal' },
+  })
+  assert.equal(host.calls.save.length, savesBefore, '工具不调用项目保存')
   assert.equal(store.getState().links[0].colorByProperty !== null, true)
-  assert.equal(host.calls.save.length, 0)
+  assert.equal(host.calls.addLink.length, 0, '着色不写 IFC/链接')
 
+  assert.equal(await store.saveProject('/tmp/着色.biobim.json'), true)
+  assert.equal(store.getState().dirty, false)
   const cleared = await call('bim.color_by_property', { linkId, mode: 'clear' })
   assert.equal(cleared.ok, true)
   assert.equal(cleared.value.mode, 'clear')
@@ -621,10 +645,15 @@ test('color_by_property：读目录/应用/清除，复用 M2 规则且不置脏
     propertyName: 'IsExternal',
   })
   assert.equal(store.getPropertyColorRule(linkId), null)
+  assert.equal(store.getState().dirty, true, '清除规则也是视图配置变化')
+  assert.deepEqual(store.toDoc().view.colorByProperty, {})
+  assert.equal(host.calls.save.length, savesBefore + 1, '工具本身仍不调用保存')
+  assert.equal(await store.saveProject('/tmp/着色.biobim.json'), true)
+  assert.equal(store.getState().dirty, false)
   const clearedAgain = await call('bim.color_by_property', { linkId, mode: 'clear' })
   assert.equal(clearedAgain.ok, true)
   assert.equal(clearedAgain.value.cleared, false)
-  assert.equal(store.getState().dirty, dirtyBefore)
+  assert.equal(store.getState().dirty, false, '没有规则时清除不置脏')
   store.dispose()
 })
 

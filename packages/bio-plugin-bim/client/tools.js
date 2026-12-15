@@ -17,13 +17,15 @@
  *
  * ### 为什么 `isolate_storey` / `color_by_property` 也标 `read`
  *
- * ADR-0058 §4 把可见性、着色、剖切、选择定义为**会话视图状态**，不是项目
- * 文档或 IFC 数据；这两个工具只改当前查看状态，不写 IFC、不调用保存、不
- * 修改项目链接、不产生 undo。因此按平台 `ToolImpact` 口径（`read` = 不改
- * 持久数据）归 `read`；它们不会出现在"写文档"的工具清单里。
+ * ADR-0058 §4（2026-12-15 用户裁决）：视图配置（可见性、按属性着色、剖切、
+ * 楼层过滤等）**随项目持久化**，但不是模型真相；当前选择仍为会话状态。
+ * 这两个工具只改视图配置，不写 IFC、不修改项目链接、不调用保存、不产生
+ * undo，因此不会出现在"写模型/写文档"的工具清单里；`impact` 是否继续为
+ * `read` 是 ADR 中的待确认项，当前维持 `read`。
  *
- * 注意：项目现有的保存流程会把视图状态（楼层过滤等）随项目文档快照保存，
- * 这是 M2 既有行为；本工具本身不触发保存，也不修改链接记录。
+ * 注意：项目保存时会把视图配置（含楼层隔离、按属性着色规则等）快照进
+ * `bim-project.view`（`colorByProperty` 只存规则，颜色打开时重算）；本工具
+ * 本身不触发保存，也不修改链接记录。
  *
  * ## 口径必须写给模型看
  *
@@ -790,7 +792,7 @@ export function createBimClientTools(options = {}) {
       description:
         '按链接 + 楼层 id 隔离显示（楼层单选，复用 store 现有视图状态）：只显示该楼层的构件；' +
         '或 clear=true 明确清除该链接的楼层隔离（恢复该链接原本的楼层可见性）。' +
-        '只改当前查看状态（楼层隔离/soloStoreyId），不改变逐构件隐藏、逐构件隔离或选择集，' +
+        '只改视图配置（楼层隔离/soloStoreyId 随项目文档保存），不改变逐构件隐藏、逐构件隔离或选择集，' +
         '不写 IFC、不修改项目链接、不调用保存、不产生 undo。' +
         '链接不存在、楼层 id 不存在、模型树未加载 → 可读失败，不抛异常；成功返回动作、隔离的楼层与可见构件数。',
       parameters: {
@@ -894,7 +896,7 @@ export function createBimClientTools(options = {}) {
             ? link.index.elementList.length
             : null,
           note:
-            '只改变当前查看状态（楼层隔离/楼层单选）：不写 IFC、不修改项目链接、不调用保存、不产生 undo。' +
+            '只改变视图配置（楼层隔离/楼层单选随项目文档保存）：不写 IFC、不修改项目链接、不调用保存、不产生 undo。' +
             '逐构件隐藏/隔离与选择集不受影响；用 clear=true 恢复。',
         })
       },
@@ -908,7 +910,8 @@ export function createBimClientTools(options = {}) {
         'catalog = 读取（必要时向宿主获取并缓存）某链接的属性目录（distinct 属性集/属性名 + 覆盖构件数）；' +
         'apply = 按 propertySet + propertyName 应用着色（先校验该对在属性目录里存在，再调用 store）；' +
         'clear = 恢复按 IFC 类型着色。' +
-        '只改当前查看状态（会话级着色），不写 IFC、不修改项目链接、不调用保存、不产生 undo。' +
+        '只改视图配置（按属性着色规则随项目文档保存，颜色映射打开时按规则重算），' +
+        '不写 IFC、不修改项目链接、不调用保存、不产生 undo。' +
         '未知链接、模型树未加载、目录/属性值接口失败、属性对不存在 → 可读失败，不抛异常；' +
         'apply 失败时保留该链接上一次成功的着色。',
       parameters: {
@@ -1056,7 +1059,8 @@ export function createBimClientTools(options = {}) {
             rule: result.rule ?? { propertySet, propertyName },
             counts: result.counts ?? null,
             note:
-              '按属性着色已应用到当前查看状态（会话级；不写 IFC/项目文档、不产生 undo）。' +
+              '按属性着色规则已写入当前视图配置（随项目文档保存；颜色映射是运行时派生）。' +
+              '不写 IFC、不调用保存、不产生 undo。' +
               '缺失/空值/冲突的颜色与计数由 M2 规则给出；用 mode=clear 恢复按 IFC 类型着色。',
           })
         }
@@ -1083,7 +1087,7 @@ export function createBimClientTools(options = {}) {
           cleared,
           previousRule: previous,
           note:
-            '已恢复按 IFC 类型着色（会话级）；不写 IFC/项目文档、不产生 undo。' +
+            '已恢复按 IFC 类型着色（清除视图配置里的着色规则；不写 IFC、不调用保存、不产生 undo）。' +
             (cleared ? '' : '此前没有按属性着色规则，当前已经是按类型着色。'),
         })
       },

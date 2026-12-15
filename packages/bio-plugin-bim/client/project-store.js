@@ -21,6 +21,8 @@
  *     "hiddenElements": [{ "linkId": "lnk-1", "elementId": "40" }],
  *     "isolatedElement": { "linkId": "lnk-1", "elementId": "40" } | null,
  *     "storeyFilters": { "lnk-1": { "hiddenStoreys": ["22"], "soloStoreyId": null } },
+ *     "colorByProperty": { "lnk-1": { "propertySet": "Pset_WallCommon",
+ *                                     "propertyName": "IsExternal" } },
  *     "camera": { "position": [x,y,z], "target": [x,y,z] } | null,
  *     "linkTransforms": { "lnk-1": { "translate": [x,y,z], "rotateZ": 30,
  *                                     "scale": 1, "unitScale": 1 } },
@@ -61,16 +63,21 @@
  * 静默忽略（文件可能被换过，视图只是提示，不该让项目打不开）。
  *
  * **剖切（M2）**：`view.section` 按当前 view 状态惯例随项目文档保存/恢复
- * （与 hidden/camera/clashes 一致；ADR-0058 §4 写“视图状态是会话状态”，
- * 与现有实现不一致，以现有产品惯例为准）。字段损坏时回退“关闭 + 默认轴”，
- * 不阻塞项目打开；`axis` 为 `y`（BIM/IFC 是 Y-up，水平剖切即 Y 向）/ `x` / `z`，
- * `offset` 单位米。
+ * （与 hidden/camera/clashes 一致；ADR-0058 §4 已在 2026-12-15 裁决视图配置
+ * 随项目持久化）。字段损坏时回退“关闭 + 默认轴”，不阻塞项目打开；`axis`
+ * 为 `y`（BIM/IFC 是 Y-up，水平剖切即 Y 向）/ `x` / `z`，`offset` 单位米。
+ *
+ * **按属性着色**：`view.colorByProperty` 只存规则（linkId → 属性集/属性名），
+ * 运行时的颜色映射（按属性值计算出的 Map）不是真相、不落盘。打开项目时
+ * 按规则重新读取属性值并计算颜色；旧文档缺少该字段时按“没有规则、不着色”
+ * 处理。当前选择、悬停等交互状态仍是会话态，不进文档。
  *
  * ## 脏标记
  *
- * 导入/卸载链接、隐藏/隔离/楼层过滤/链接显隐都会 `dirty = true`；保存成功
- * 清零；新建清零。**旋转相机不算脏**——相机只在保存时快照，否则用户随便
- * 拖一下视口就出现"未保存"提示，脏标记会失去意义。
+ * 导入/卸载链接、隐藏/隔离/楼层过滤/链接显隐、按属性着色规则变化（应用或
+ * 清除）都会 `dirty = true`；保存成功清零；新建清零。**旋转相机不算脏**
+ * ——相机只在保存时快照，否则用户随便拖一下视口就出现"未保存"提示，脏标记
+ * 会失去意义。当前选择、悬停等会话状态同样不置脏。
  */
 
 import { createBimClashClient, createBimProjectClient, createIfcClient } from './bim-api.js'
@@ -85,7 +92,7 @@ import {
   normalizeLinkTransform,
   transformAabbByMatrix,
 } from './link-transform.js'
-import { visibleElementCount } from './logic.js'
+import { normalizePropertyColorRule, visibleElementCount } from './logic.js'
 import {
   applySectionCutPatch,
   cloneSectionCut,
@@ -124,6 +131,11 @@ export function emptyProjectView() {
     hiddenLinks: [],
     isolatedElement: null,
     storeyFilters: {},
+    /**
+     * 按属性着色规则（linkId → `{ propertySet, propertyName }`）。这里只存
+     * 规则：颜色映射由属性值在打开项目时重新计算，不写进文档。
+     */
+    colorByProperty: {},
     camera: null,
     /**
      * 链接坐标对齐镜像（linkId → 完整变换）：宿主 v1 会丢弃
@@ -465,6 +477,19 @@ function readView(raw, problems) {
     }
   }
 
+  // 按属性着色规则：只恢复 (属性集, 属性名)，颜色由打开项目时重新计算。
+  // 畸形条目直接丢弃（与剖切一致）：损坏的展示状态不该让项目打不开。
+  const colorByProperty = {}
+  if (raw.colorByProperty !== undefined && raw.colorByProperty !== null) {
+    if (isPlainObject(raw.colorByProperty)) {
+      for (const [linkId, value] of Object.entries(raw.colorByProperty)) {
+        if (typeof linkId !== 'string' || linkId === '') continue
+        const rule = normalizePropertyColorRule(value)
+        if (rule !== null) colorByProperty[linkId] = rule
+      }
+    }
+  }
+
   let camera = null
   if (raw.camera !== undefined && raw.camera !== null) {
     const position = readVector3(raw.camera?.position)
@@ -521,6 +546,7 @@ function readView(raw, problems) {
     hiddenLinks,
     isolatedElement,
     storeyFilters,
+    colorByProperty,
     camera,
     linkTransforms,
     clashes,
@@ -726,7 +752,7 @@ export function createProjectStore(options = {}) {
       propertySets: session.propertySets,
       propertiesLoading: session.propertiesLoading,
       propertiesError: session.propertiesError,
-      /** 按属性着色：目录 + 当前规则/颜色映射（会话状态，不落盘）。 */
+      /** 按属性着色：目录 + 当前规则/颜色映射（规则落盘，颜色映射是派生）。 */
       propertyCatalog: session.propertyCatalog,
       propertyCatalogLoading: session.propertyCatalogLoading,
       propertyCatalogError: session.propertyCatalogError,
@@ -899,12 +925,12 @@ export function createProjectStore(options = {}) {
     entry.unsubscribe = store.subscribe(() => onChildChange(linkId))
     commit()
     await store.attach({ ...meta, summary: meta.summary })
-    if (storedView !== null) applyLinkView(store, storedView)
+    if (storedView !== null) await applyLinkView(store, storedView)
     if (links.get(linkId) === entry) commit()
     return entry
   }
 
-  function applyLinkView(store, view) {
+  async function applyLinkView(store, view) {
     if (view === null || typeof view !== 'object') return
     if (view.storeyFilters !== undefined && view.storeyFilters !== null) {
       store.restoreStoreyFilter(view.storeyFilters)
@@ -914,6 +940,13 @@ export function createProjectStore(options = {}) {
     }
     if (typeof view.isolatedElement === 'string' && view.isolatedElement !== '') {
       store.setIsolatedElement(view.isolatedElement)
+    }
+    // 按属性着色：文档只存规则，这里重新读取属性值计算颜色（失败不阻塞打开）。
+    if (view.colorByProperty !== null && view.colorByProperty !== undefined) {
+      const result = await store.applyPropertyColor(view.colorByProperty)
+      if (result?.ok === false && result.error?.code !== 'cancelled') {
+        notify(`恢复按属性着色失败：${result.error?.message ?? '未知原因'}。`, 'warn')
+      }
     }
   }
 
@@ -1030,6 +1063,7 @@ export function createProjectStore(options = {}) {
     const hiddenElements = []
     const hiddenLinks = []
     const storeyFilters = {}
+    const colorByProperty = {}
     const linkTransforms = {}
     let isolatedElement = null
     for (const [linkId, entry] of links) {
@@ -1046,6 +1080,13 @@ export function createProjectStore(options = {}) {
         }
       }
       if (session.isolatedId !== null) isolatedElement = { linkId, elementId: session.isolatedId }
+      // 只写规则（属性集/属性名）；颜色的运行时结果由打开项目时重算。
+      if (session.colorByProperty !== null) {
+        colorByProperty[linkId] = {
+          propertySet: session.colorByProperty.propertySet,
+          propertyName: session.colorByProperty.propertyName,
+        }
+      }
       // 镜像一份到 view：宿主 v1 会丢弃 links[i].transform（见文件头）。
       if (!isIdentityLinkTransform(entry.transform)) {
         linkTransforms[linkId] = cloneLinkTransform(entry.transform)
@@ -1057,6 +1098,7 @@ export function createProjectStore(options = {}) {
       hiddenLinks,
       isolatedElement,
       storeyFilters,
+      colorByProperty,
       camera: camera ?? null,
       linkTransforms,
       // 碰撞结果是派生缓存：随项目文档走，打开时直接恢复（见文件头）。
@@ -1255,8 +1297,16 @@ export function createProjectStore(options = {}) {
     const isolated = view.isolatedElement?.linkId === docLinkId
       ? view.isolatedElement.elementId
       : null
-    if (hiddenElements.length === 0 && storeyFilters === null && isolated === null) return null
-    return { hiddenElements, storeyFilters, isolatedElement: isolated }
+    const colorByProperty = view.colorByProperty?.[docLinkId] ?? null
+    if (
+      hiddenElements.length === 0 &&
+      storeyFilters === null &&
+      isolated === null &&
+      colorByProperty === null
+    ) {
+      return null
+    }
+    return { hiddenElements, storeyFilters, isolatedElement: isolated, colorByProperty }
   }
 
   function applyProjectView(view) {
@@ -1334,12 +1384,14 @@ export function createProjectStore(options = {}) {
 
   // ── 按属性着色（M2） ─────────────────────────────────────────
   //
-  // 视图状态按 ADR-0058 §4 属于**会话状态**，不写进项目文档、不置脏；每条链接
-  // 各自持有规则与颜色映射。同一份纯逻辑/状态接口也供后续 M3 的
-  // `bim.color_by_property` AI 工具调用（本任务不实现 AI 工具）。
+  // 视图配置按 ADR-0058 §4（2026-12-15 用户裁决）**随项目持久化**：项目
+  // 文档的 `view.colorByProperty` 只存规则（属性集/属性名），每条链接各自
+  // 持有；打开项目时按规则重新计算颜色。规则变化会置脏，保存在保存项目
+  // 时写入。同一份接口也供 M3 的 `bim.color_by_property` AI 工具调用。
   //
-  // 颜色映射只保存每个构件的最终颜色，不保留原始属性集/属性值；属性目录与
-  // 属性值分页的请求边界由子 store（`bim-store.js`）统一控制。
+  // 颜色映射是派生数据：只保存每个构件的最终颜色，不保留原始属性集/属性
+  // 值，也不是持久化的真相；属性目录与属性值分页的请求边界由子 store
+  // （`bim-store.js`）统一控制。
 
   /**
    * 读取（并缓存）某链接的属性目录。
@@ -1365,7 +1417,8 @@ export function createProjectStore(options = {}) {
   /**
    * 按属性着色：选择链接与 `(属性集, 属性名)`。
    *
-   * 失败时保留该链接上一次成功的着色；成功不置脏（会话状态）。
+   * 失败时保留该链接上一次成功的着色；成功且规则发生变化时置脏（视图配置
+   * 随项目持久化），重复应用同一规则不重复置脏。
    *
    * @returns {Promise<{ok:boolean, rule?:object, counts?:object, linkId?:string,
    *   error?:{code:string,message:string}}>}
@@ -1380,9 +1433,20 @@ export function createProjectStore(options = {}) {
       notify(`按属性着色失败：${error.message}`, 'error')
       return { ok: false, error }
     }
+    const before = getPropertyColorRule(linkId)
     const result = await entry.store.applyPropertyColor(rule)
     if (result.ok === false && result.error?.code !== 'cancelled') {
       notify(`按属性着色失败：${result.error?.message ?? '未知原因'}`, 'error')
+    } else if (result.ok === true) {
+      const next = result.rule ?? null
+      if (
+        before === null ||
+        next === null ||
+        before.propertySet !== next.propertySet ||
+        before.propertyName !== next.propertyName
+      ) {
+        markDirty()
+      }
     }
     return result
   }
@@ -1391,7 +1455,10 @@ export function createProjectStore(options = {}) {
   function clearPropertyColor(linkId) {
     const entry = entryOf(linkId)
     if (entry === null) return false
-    return entry.store.clearPropertyColor()
+    const hadRule = getPropertyColorRule(linkId) !== null
+    const cleared = entry.store.clearPropertyColor()
+    if (cleared && hadRule) markDirty()
+    return cleared
   }
 
   /** 某链接当前按属性着色状态；没有规则返回 null。 */
@@ -2014,7 +2081,7 @@ export function createProjectStore(options = {}) {
     setLinkVisible,
     toggleLinkVisible,
     linkVisible: (linkId) => entryOf(linkId)?.visible !== false,
-    // 按属性着色（M2；会话状态）
+    // 按属性着色（M2；规则随项目 view.colorByProperty 持久化，颜色是派生）
     loadPropertyCatalog,
     getPropertyCatalog,
     applyPropertyColor,
