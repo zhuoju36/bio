@@ -55,7 +55,7 @@ profile **不是格式**，而是"这个专业用 BIM 的哪一部分"的声明�
 
 ### ③ 校验器 —— 核心只定义契约，不内置算法
 
-IDS 解析与校验需要外部工具链（如 IfcOpenShell 的 `ifcvalidate`）。
+IDS 解析与校验需要外部工具链（如 IfcOpenShell 的 IfcTester，`python -m ifctester`）。
 核心不内置它，因为那会引入一个重量级原生依赖。核心只定义：
 
 ```ts

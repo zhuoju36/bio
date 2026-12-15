@@ -1,6 +1,6 @@
 # ADR-0058：BIM 查看套件（`bim` profile）——本地宿主的只读 IFC 视图
 
-- **状态**：实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具已落地；M2 性能项与计划有偏差，见“实施现状”；IDS 采用外部校验器路线、视图配置改为持久化，均待实现；2026-12-15 回写）
+- **状态**：实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具、视图配置持久化、IDS 外部校验器适配已落地；IDS 完整闭环与 M2 性能偏差待做，见“实施现状”；2026-12-15 回写）
 - **日期**：2026-12-04
 - **影响**：新增 profile、新增 5 个包、新增依赖 `web-ifc`、AI 工具面、许可证表
 
@@ -78,14 +78,18 @@
 
 IDS（ISO 21912-2）的解析与校验**采用外部校验器适配（A）**：
 
-- 由部署方提供 IfcOpenShell `ifcvalidate` 或等价的外部 CLI/服务，经 `bio-core`
-  的 `IfcProfileValidator` 契约注入；
+- 由部署方提供 IfcOpenShell 的 **IfcTester**（`python -m ifctester <ids> <ifc> -r Json -o <report>`）
+  或等价的外部 CLI/服务，经 `bio-core` 的 `IfcProfileValidator` 契约注入；
+  `ifcopenshell.validate` 只做 IFC schema/EXPRESS 校验，不是 IDS 校验；
 - core 不内置 IDS 解析器，也不引入重量级原生依赖；
 - 未注入校验器时保持 fail-closed（校验返回 `ok: false` 并说明原因）；
 - 自研有限校验器只作为无外部工具环境下的降级方案，必须明确支持范围，不得
   声称完整 IDS 1.0。
 
-当前仓库尚无实际 `.ids` 文件，也没有 `bio validate` 命令；M3 的 IDS 校验尚未实现。
+`bio-host` 已落地外部命令式适配器（`createExternalIdsValidator`，默认解析
+IfcTester JSON，覆盖超时、非零退出、缺报告等 fail-closed 路径）与
+`BioOptions.ifcProfiles` 注入点。仍缺：真实 `.ids` 文件、`struct`/`arch` profile
+注册、`bio validate` CLI/部署接线，以及真实 IfcTester 集成验证。
 
 ---
 
@@ -103,11 +107,13 @@ IDS（ISO 21912-2）的解析与校验**采用外部校验器适配（A）**：
 ## 实施现状（2026-12-15 回写）
 
 - 已落地：M0/M1、项目/碰撞、M2 剖切/按属性着色/按楼层惰性加载/客户端 LRU/
-  三角预算降级、M3 的 5 个 AI 只读工具。
+  三角预算降级、M3 的 5 个 AI 只读工具、视图配置持久化（按属性着色规则落盘，
+  颜色在打开项目时重算）与 IDS 外部命令式校验器适配。
 - 与计划的差异：`InstancedMesh` 未实现，当前将 placement 烘焙到世界坐标后按
   chunk 合并 mesh；`IfcMapConversion` 原点重定未做；独立 `bio-bim-view` 包未建，
   纯逻辑暂在 `bio-plugin-bim/client/logic.js`。
-- 待实现：IDS（§7，外部校验器适配）；视图配置持久化（§4）。
+- 待实现：IDS 完整闭环（§7：真实 `.ids`、profile 注册、`bio validate`/部署接线、
+  真实 IfcTester 验证）。
 - 待确认：上述 `InstancedMesh`/原点重定/独立包的验收或补做；AI 视图工具的
   `impact` 归类。
 

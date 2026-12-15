@@ -87,7 +87,7 @@ export interface ValidationReport {
  * 校验器实现。
  *
  * 平台**不**内置 IDS 解析与校验算法——它需要外部工具链（IfcOpenShell 的
- * `ifcvalidate` 或等价物），由部署方注入。核心只定义契约。
+ * IfcTester，`python -m ifctester`，或等价物），由部署方注入。核心只定义契约。
  */
 export type IfcProfileValidator = (
   ifc: Uint8Array,
