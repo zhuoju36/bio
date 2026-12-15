@@ -17,7 +17,7 @@
  * |---|---|---|
  * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 右侧模型信息；不再有按钮/chip |
  * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%` |
- * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区与右侧上下文各自滚动 |
+ * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区滚动 |
  *
  * P311：模型信息在输入行右侧、`✦` 前缀与命令输入框的 `>` 同款；
  * 抽屉 head（会话 / 自动应用说明 / 清空 / 收起）已整体移除。
@@ -644,95 +644,6 @@ export const ASSISTANT_STYLES = `
 }
 
 
-/* 右侧：本轮上下文 / 可调用工具 */
-
-.bio-ai-ctx {
-  flex: 0 0 336px;
-  min-width: 0;
-  overflow: auto;
-  padding: 10px 12px;
-  border-left: 1px solid var(--bio-line, #26313d);
-}
-
-.bio-ai-ctx h5 {
-  margin: 0 0 7px;
-  color: var(--bio-muted, #7d8b9a);
-  font-size: var(--bio-font-ui);
-  font-weight: 500;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-}
-
-.bio-ai-ctx h5 + h5 {
-  margin-top: 12px;
-}
-
-.bio-ai-kv {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 3px 0;
-  border-bottom: 1px dashed var(--bio-line);
-  font-size: var(--bio-font-ui);
-}
-
-.bio-ai-kv span:first-child {
-  color: var(--bio-muted, #7d8b9a);
-}
-
-.bio-ai-kv span:last-child {
-  text-align: right;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
-.bio-ai-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 4px;
-}
-
-.bio-ai-tool-chip {
-  padding: 4px 7px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: var(--bio-radius-sm);
-  background: var(--bio-chip-bg);
-  color: var(--bio-text-dim);
-  font: var(--bio-font-ui) / 1 ui-monospace, Menlo, Consolas, monospace;
-}
-
-.bio-ai-tool-chip.is-read {
-  border-color: var(--bio-accent-border);
-  color: var(--bio-accent-text);
-  background: var(--bio-accent-dim);
-}
-
-.bio-ai-tool-chip.is-warn {
-  border-color: var(--bio-warn-border);
-  color: var(--bio-warn);
-}
-
-.bio-ai-ctx-hint {
-  margin: 10px 0 0;
-  color: var(--bio-muted, #7d8b9a);
-  font-size: var(--bio-font-ui);
-  line-height: 1.6;
-}
-
-.bio-ai-ctx-warn {
-  margin: 4px 0 0;
-  color: var(--bio-warn);
-  font-size: var(--bio-font-ui);
-  line-height: 1.6;
-}
-
-@media (max-width: 900px) {
-  .bio-ai-ctx {
-    display: none;
-  }
-}
-
 /* ────────────────── P120：队列、计划、角色、通知 ────────────────── */
 /*
  * 新增块只使用外壳的 CSS 变量，不引入新的裸颜色（设计 token 门禁按指纹计数；
@@ -1132,14 +1043,6 @@ export const ASSISTANT_STYLES = `
   bottom: 52px;
   max-height: 70%;
   overflow: auto;
-}
-.bio-ai-ctx-splitter {
-  flex: 0 0 3px;
-  cursor: ew-resize;
-  background: var(--bio-line);
-}
-.bio-ai-ctx-splitter:hover {
-  background: var(--bio-accent-border);
 }
 .bio-ai-btn:disabled {
   opacity: 0.55;
