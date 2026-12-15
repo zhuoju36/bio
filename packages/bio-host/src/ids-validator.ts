@@ -330,3 +330,148 @@ export function createExternalIdsValidator(
     }
   }
 }
+
+/**
+ * 部署方启用外部 IDS 校验器的环境变量。
+ *
+ * 这些变量只负责"接线"：命令、参数模板、超时与 IDS 基准目录都由部署方
+ * 提供，平台不硬编码 IfcOpenShell / Python 的路径。未设置命令时校验保持
+ * fail-closed，不会隐式尝试本机工具。
+ */
+export const IDS_VALIDATOR_COMMAND_ENV = 'BIO_IDS_VALIDATOR_COMMAND'
+export const IDS_VALIDATOR_ARGS_ENV = 'BIO_IDS_VALIDATOR_ARGS'
+export const IDS_VALIDATOR_TIMEOUT_MS_ENV = 'BIO_IDS_VALIDATOR_TIMEOUT_MS'
+export const IDS_VALIDATOR_CWD_ENV = 'BIO_IDS_VALIDATOR_CWD'
+export const IDS_BASE_DIR_ENV = 'BIO_IDS_BASE_DIR'
+
+/** 从环境变量解析出的外部校验器配置。 */
+export interface IdsValidatorConfig {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly baseDir?: string
+  readonly cwd?: string
+  readonly timeoutMs?: number
+}
+
+export type IdsValidatorConfigResult =
+  | { readonly ok: true; readonly config: IdsValidatorConfig | undefined }
+  | { readonly ok: false; readonly error: string }
+
+const ARGS_EXAMPLE = JSON.stringify([...IFCTESTER_JSON_ARGS])
+
+/**
+ * 解析部署环境中的外部 IDS 校验器配置。
+ *
+ * - 未设置 `BIO_IDS_VALIDATOR_COMMAND` 且没有其它 IDS 变量 → 未配置（返回
+ *   `config: undefined`），由调用方决定是否 fail-closed 或提示部署方；
+ * - 设置了命令但未设置参数模板 → 使用 IfcTester JSON 参数模板；
+ * - 其它 IDS 变量存在但缺少命令、参数模板不是 JSON 字符串数组、超时不是
+ *   正整数 → 返回可操作的配置错误，不猜测、不静默忽略。
+ */
+export function resolveIdsValidatorConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): IdsValidatorConfigResult {
+  const command = env[IDS_VALIDATOR_COMMAND_ENV]?.trim()
+  const rawArgs = env[IDS_VALIDATOR_ARGS_ENV]?.trim()
+  const rawTimeout = env[IDS_VALIDATOR_TIMEOUT_MS_ENV]?.trim()
+  const baseDir = env[IDS_BASE_DIR_ENV]?.trim() || undefined
+  const cwd = env[IDS_VALIDATOR_CWD_ENV]?.trim() || undefined
+
+  const hasArgs = rawArgs !== undefined && rawArgs !== ''
+  const hasTimeout = rawTimeout !== undefined && rawTimeout !== ''
+  const hasOtherConfig = hasArgs || hasTimeout || baseDir !== undefined || cwd !== undefined
+
+  if (command === undefined || command === '') {
+    if (hasOtherConfig) {
+      return {
+        ok: false,
+        error:
+          `已配置 IDS 相关环境变量，但缺少 ${IDS_VALIDATOR_COMMAND_ENV}；` +
+          `请设置外部 IDS 校验器命令（例如 ${IDS_VALIDATOR_COMMAND_ENV}=python3），` +
+          `参数模板、超时与 IDS 基准目录分别用 ${IDS_VALIDATOR_ARGS_ENV}、` +
+          `${IDS_VALIDATOR_TIMEOUT_MS_ENV}、${IDS_BASE_DIR_ENV} 配置。`,
+      }
+    }
+    return { ok: true, config: undefined }
+  }
+
+  let args: readonly string[] = IFCTESTER_JSON_ARGS
+  if (hasArgs) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(rawArgs)
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          `${IDS_VALIDATOR_ARGS_ENV} 必须是 JSON 字符串数组（例如 ${ARGS_EXAMPLE}）：` +
+          describeError(error),
+      }
+    }
+    if (!Array.isArray(parsed) || !parsed.every((item): item is string => typeof item === 'string')) {
+      return {
+        ok: false,
+        error: `${IDS_VALIDATOR_ARGS_ENV} 必须是 JSON 字符串数组（例如 ${ARGS_EXAMPLE}）`,
+      }
+    }
+    args = parsed
+  }
+
+  let timeoutMs: number | undefined
+  if (hasTimeout) {
+    if (!/^[0-9]+$/.test(rawTimeout)) {
+      return {
+        ok: false,
+        error: `${IDS_VALIDATOR_TIMEOUT_MS_ENV} 必须是正整数毫秒数，实际：${rawTimeout}`,
+      }
+    }
+    const parsed = Number(rawTimeout)
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      return {
+        ok: false,
+        error: `${IDS_VALIDATOR_TIMEOUT_MS_ENV} 必须是正整数毫秒数，实际：${rawTimeout}`,
+      }
+    }
+    timeoutMs = parsed
+  }
+
+  return {
+    ok: true,
+    config: {
+      command,
+      args,
+      ...(baseDir === undefined ? {} : { baseDir }),
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    },
+  }
+}
+
+export type ExternalIdsValidatorFromEnvironmentResult =
+  | {
+      readonly ok: true
+      readonly config: IdsValidatorConfig | undefined
+      readonly validator: IfcProfileValidator | undefined
+    }
+  | { readonly ok: false; readonly error: string }
+
+/**
+ * 按部署环境创建外部 IDS 校验器。
+ *
+ * 未配置时返回 `validator: undefined`（调用方应保持 fail-closed）；
+ * 配置非法时返回 `ok: false` 与可操作原因，不启动任何外部命令。
+ */
+export function createExternalIdsValidatorFromEnvironment(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): ExternalIdsValidatorFromEnvironmentResult {
+  const resolved = resolveIdsValidatorConfig(env)
+  if (!resolved.ok) return resolved
+  if (resolved.config === undefined) {
+    return { ok: true, config: undefined, validator: undefined }
+  }
+  return {
+    ok: true,
+    config: resolved.config,
+    validator: createExternalIdsValidator(resolved.config),
+  }
+}

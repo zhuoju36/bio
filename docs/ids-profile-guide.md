@@ -217,6 +217,12 @@ bio export --profile struct --in disciplines/struct/model.json --out export/ifc/
 bio validate --profile struct export/ifc/model.ifc
 ```
 
+`bio validate` 已实现，内置 `struct` / `arch` profile（`schemas/ids/*.ids`）。
+IDS 的解析与校验由部署方通过外部校验器环境变量（`BIO_IDS_VALIDATOR_COMMAND`、
+`BIO_IDS_VALIDATOR_ARGS`、`BIO_IDS_BASE_DIR` 等）显式启用；未配置、`.ids`
+缺失、命令失败或输出不可解析时均保持 `ok: false`。详见
+[`packages/bio-cli/README.md`](../packages/bio-cli/README.md)。
+
 CI 门禁建议：
 
 | 检查 | 失败条件 |

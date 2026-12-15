@@ -41,7 +41,7 @@ import type { BioProfile } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
 import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
 import { createSdfKernel } from '@building-in-one/bio-sdf'
-import { createHost } from '@building-in-one/bio-host'
+import { createHost, createPlatformIfcProfileSetup } from '@building-in-one/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
 import type { DiscoveredSuiteBundle } from '@building-in-one/bio-host'
@@ -1151,7 +1151,18 @@ if (startupDraft.required) {
   )
 }
 
-const host = createHost()
+// 平台内置 struct/arch IFC profile：始终注册；外部 IDS 校验器由部署方通过
+// BIO_IDS_VALIDATOR_* / BIO_IDS_BASE_DIR 显式启用，未配置时保持 fail-closed。
+const ifcProfileSetup = createPlatformIfcProfileSetup(process.env)
+if (ifcProfileSetup.configError !== undefined) {
+  console.warn(
+    `[bio-demo] 外部 IDS 校验器配置无效：${ifcProfileSetup.configError}` +
+      '；struct/arch profile 已注册，但 IDS 校验将保持 fail-closed。',
+  )
+} else if (ifcProfileSetup.validatorEnabled) {
+  console.log('[bio-demo] 外部 IDS 校验器已启用（BIO_IDS_VALIDATOR_COMMAND）')
+}
+const host = createHost({ ifcProfiles: ifcProfileSetup.registrations })
 await host.start()
 
 // baseUrl 必须在挂 Loader 之前设好（ADR-0014：顺序反了条目会静默不挂载）

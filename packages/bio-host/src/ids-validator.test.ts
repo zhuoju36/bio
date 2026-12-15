@@ -9,9 +9,16 @@ import type { IfcProfile } from '@building-in-one/bio-core'
 
 import { createHost } from './host.ts'
 import {
+  IDS_BASE_DIR_ENV,
+  IDS_VALIDATOR_ARGS_ENV,
+  IDS_VALIDATOR_COMMAND_ENV,
+  IDS_VALIDATOR_CWD_ENV,
+  IDS_VALIDATOR_TIMEOUT_MS_ENV,
   IFCTESTER_JSON_ARGS,
+  createExternalIdsValidatorFromEnvironment,
   createExternalIdsValidator,
   parseIfcTesterJsonReport,
+  resolveIdsValidatorConfig,
 } from './ids-validator.ts'
 
 /** 一个最小 profile；测试按需覆盖 ids/id 等字段。 */
@@ -374,4 +381,78 @@ test('IfcTester 参数模板：IDS 在前、IFC 在后，报告写文件', () =>
     '-o',
     '{report}',
   ])
+})
+
+test('环境变量：未配置时返回 config: undefined，不隐式启用外部命令', () => {
+  assert.deepEqual(resolveIdsValidatorConfig({}), { ok: true, config: undefined })
+
+  const fromEnvironment = createExternalIdsValidatorFromEnvironment({})
+  assert.equal(fromEnvironment.ok, true)
+  if (fromEnvironment.ok) {
+    assert.equal(fromEnvironment.config, undefined)
+    assert.equal(fromEnvironment.validator, undefined)
+  }
+})
+
+test('环境变量：设置命令后默认使用 IfcTester 参数模板，并解析超时/baseDir/cwd', () => {
+  const resolved = resolveIdsValidatorConfig({
+    [IDS_VALIDATOR_COMMAND_ENV]: ' python3 ',
+    [IDS_BASE_DIR_ENV]: '/repo',
+    [IDS_VALIDATOR_TIMEOUT_MS_ENV]: '1500',
+    [IDS_VALIDATOR_CWD_ENV]: '/repo/work',
+  })
+  assert.equal(resolved.ok, true)
+  if (!resolved.ok) return
+  assert.ok(resolved.config !== undefined)
+  assert.equal(resolved.config.command, 'python3')
+  assert.deepEqual([...resolved.config.args], [...IFCTESTER_JSON_ARGS])
+  assert.equal(resolved.config.baseDir, '/repo')
+  assert.equal(resolved.config.timeoutMs, 1500)
+  assert.equal(resolved.config.cwd, '/repo/work')
+
+  const custom = resolveIdsValidatorConfig({
+    [IDS_VALIDATOR_COMMAND_ENV]: 'ifctester',
+    [IDS_VALIDATOR_ARGS_ENV]: '["--ids","{ids}","--ifc","{ifc}","--json"]',
+  })
+  assert.equal(custom.ok, true)
+  if (!custom.ok) return
+  assert.deepEqual(custom.config?.args, ['--ids', '{ids}', '--ifc', '{ifc}', '--json'])
+})
+
+test('环境变量：不完整或非法配置显式报错', () => {
+  const missingCommand = resolveIdsValidatorConfig({ [IDS_BASE_DIR_ENV]: '/repo' })
+  assert.equal(missingCommand.ok, false)
+  if (!missingCommand.ok) {
+    assert.match(missingCommand.error, /BIO_IDS_VALIDATOR_COMMAND/)
+  }
+
+  const badJson = resolveIdsValidatorConfig({
+    [IDS_VALIDATOR_COMMAND_ENV]: 'python3',
+    [IDS_VALIDATOR_ARGS_ENV]: 'not-json',
+  })
+  assert.equal(badJson.ok, false)
+  if (!badJson.ok) assert.match(badJson.error, /JSON 字符串数组/)
+
+  const badShape = resolveIdsValidatorConfig({
+    [IDS_VALIDATOR_COMMAND_ENV]: 'python3',
+    [IDS_VALIDATOR_ARGS_ENV]: '["-m", 3]',
+  })
+  assert.equal(badShape.ok, false)
+  if (!badShape.ok) assert.match(badShape.error, /JSON 字符串数组/)
+
+  for (const timeout of ['0', '-1', '1.5', 'abc']) {
+    const badTimeout = resolveIdsValidatorConfig({
+      [IDS_VALIDATOR_COMMAND_ENV]: 'python3',
+      [IDS_VALIDATOR_TIMEOUT_MS_ENV]: timeout,
+    })
+    assert.equal(badTimeout.ok, false, `超时 ${timeout} 应被拒绝`)
+    if (!badTimeout.ok) assert.match(badTimeout.error, /正整数毫秒数/)
+  }
+
+  const fromEnvironment = createExternalIdsValidatorFromEnvironment({
+    [IDS_VALIDATOR_COMMAND_ENV]: 'python3',
+    [IDS_VALIDATOR_ARGS_ENV]: 'not-json',
+  })
+  assert.equal(fromEnvironment.ok, false)
+  if (!fromEnvironment.ok) assert.match(fromEnvironment.error, /BIO_IDS_VALIDATOR_ARGS/)
 })
