@@ -1,6 +1,6 @@
 # ADR-0058：BIM 查看套件（`bim` profile）——本地宿主的只读 IFC 视图
 
-- **状态**：实施中（M0–M2 主体及项目/碰撞已落地；M2 剖切、M3 AI 只读工具/IDS 待做；2026-12-15 回写）
+- **状态**：实施中（M0–M2 主体及项目/碰撞、M3 AI 只读工具已落地；M2 性能项与计划有偏差，见“实施现状”；IDS 采用外部校验器路线、视图配置改为持久化，均待实现；2026-12-15 回写）
 - **日期**：2026-12-04
 - **影响**：新增 profile、新增 5 个包、新增依赖 `web-ifc`、AI 工具面、许可证表
 
@@ -52,10 +52,14 @@
 
 ### 4. 只读约束
 
-- 无编辑命令、无撤销、不写文档、不派生分析模型；
-- 视图状态（可见性、着色、剖切、选择）是**会话状态**，不落盘；
+- 无编辑命令、无撤销、不写模型文档、不派生分析模型；
+- 视图配置（可见性、按属性着色、剖切、楼层过滤等）**随项目持久化**
+  （2026-12-15 用户裁决）；当前选择仍为会话状态。视图配置不属于模型真相，
+  IFC 仍不写入 `ProjectDocumentV7`；
 - AI 只提供只读工具：`bim.list_elements` / `bim.get_element` /
-  `bim.isolate_storey` / `bim.color_by_property` / `bim.measure`。
+  `bim.isolate_storey` / `bim.color_by_property` / `bim.measure`。其中
+  `bim.isolate_storey` / `bim.color_by_property` 只改视图配置、不写模型几何；
+  其 `impact` 归类是否继续为 `read` 待实施时确认。
 
 ### 5. 许可证
 
@@ -70,6 +74,19 @@
 - 客户端 LRU 释放不可见楼层；三角预算超限时降级为包围盒并如实报告；
 - 大坐标：读取 `IfcMapConversion` / 场地坐标后**原点重定**，避免 float32 抖动。
 
+### 7. IDS 校验路线（2026-12-15 用户裁决）
+
+IDS（ISO 21912-2）的解析与校验**采用外部校验器适配（A）**：
+
+- 由部署方提供 IfcOpenShell `ifcvalidate` 或等价的外部 CLI/服务，经 `bio-core`
+  的 `IfcProfileValidator` 契约注入；
+- core 不内置 IDS 解析器，也不引入重量级原生依赖；
+- 未注入校验器时保持 fail-closed（校验返回 `ok: false` 并说明原因）；
+- 自研有限校验器只作为无外部工具环境下的降级方案，必须明确支持范围，不得
+  声称完整 IDS 1.0。
+
+当前仓库尚无实际 `.ids` 文件，也没有 `bio validate` 命令；M3 的 IDS 校验尚未实现。
+
 ---
 
 ## 里程碑
@@ -79,9 +96,20 @@
 | M0 | `bio-ifc` 契约、`web-ifc` 适配器、最小 IFC fixture、解析测试 | 打开 IFC4 fixture：schema/单位/楼层/构件数正确，几何 chunk 非空 |
 | M1 | `bio-plugin-ifc` 路由 + `bio-plugin-bim` 最小 UI（树/属性/视口） | 网页打开 fixture：树正确、可选中、属性可读 |
 | M2 | 大模型：流式、实例化、LRU、楼层隔离、剖切、搜索 | 50 MB 文件可交互；显存峰值有上限 |
-| M3 | profile/bundle/CLI 接入、AI 只读工具、IDS 校验（复用 `bio-core/ifc-profile`） | `npx bio --profile bim` 启动；AI 手册覆盖新工具 |
+| M3 | profile/bundle/CLI 接入、AI 只读工具、IDS 校验（复用 `bio-core/ifc-profile`；外部校验器适配） | `npx bio --profile bim` 启动；AI 手册覆盖新工具；注入外部校验器后可执行 IDS 校验 |
 
 ---
+
+## 实施现状（2026-12-15 回写）
+
+- 已落地：M0/M1、项目/碰撞、M2 剖切/按属性着色/按楼层惰性加载/客户端 LRU/
+  三角预算降级、M3 的 5 个 AI 只读工具。
+- 与计划的差异：`InstancedMesh` 未实现，当前将 placement 烘焙到世界坐标后按
+  chunk 合并 mesh；`IfcMapConversion` 原点重定未做；独立 `bio-bim-view` 包未建，
+  纯逻辑暂在 `bio-plugin-bim/client/logic.js`。
+- 待实现：IDS（§7，外部校验器适配）；视图配置持久化（§4）。
+- 待确认：上述 `InstancedMesh`/原点重定/独立包的验收或补做；AI 视图工具的
+  `impact` 归类。
 
 ## 后果
 
