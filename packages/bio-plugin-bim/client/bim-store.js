@@ -35,6 +35,7 @@ import {
   propertyColorForValues,
   visibleElementIds,
 } from './logic.js'
+import { chunkBounds } from './geometry-page.js'
 import {
   DEFAULT_TRIANGLE_BUDGET,
   UNASSIGNED_STOREY_KEY,
@@ -1554,6 +1555,183 @@ export function createBimStore(options = {}) {
     }
   }
 
+  /* ───────────────────────── 只读查询（M3 AI 工具） ─────────────────────────
+   *
+   * 下列方法供 `bim.*` 只读 AI 工具查询构件属性与几何包围盒。它们**不修改
+   * 选择/视图/属性状态、不发通知**：与 UI 的 selectElement（会触发属性面板
+   * 请求）区分开，避免 AI 只是读一个构件就改变用户眼前的选择。
+   */
+
+  /**
+   * 按 id 或 GUID 解析构件（索引未就绪或查不到返回 null）。
+   * 与 `elementOf` 同口径：先按 expressID，再按 GUID。
+   */
+  function findElement(ref) {
+    return elementOf(ref)
+  }
+
+  /**
+   * 只读读取一个构件的属性集（不写选择、不写 state.propertySets、不 notify）。
+   *
+   * @param {string} ref 构件 id 或 GUID
+   * @returns {Promise<{ok:true, element:object, propertySets:object[]}
+   *   | {ok:false, error:{code:string,message:string}}>}
+   */
+  async function readProperties(ref) {
+    const element = elementOf(ref)
+    if (element === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'element-not-found',
+          message: `链接「${state.linkId ?? '未知'}」里找不到构件「${String(ref)}」。`,
+        },
+      }
+    }
+    if (typeof client.properties !== 'function') {
+      return {
+        ok: false,
+        error: {
+          code: 'properties-unavailable',
+          message: '当前宿主不支持读取构件属性（缺少 /api/ifc/properties 接口）。',
+        },
+      }
+    }
+    try {
+      const payload = await client.properties(element.id)
+      return {
+        ok: true,
+        element,
+        propertySets: Array.isArray(payload?.propertySets) ? payload.propertySets : [],
+      }
+    } catch (error) {
+      return { ok: false, error: errorOf(error) }
+    }
+  }
+
+  /**
+   * 当前已加载几何里、满足过滤条件的 chunk 合并 AABB（文件世界坐标，米）。
+   *
+   * 数据源就是 store 自己的 `state.chunks`（v1）与 `state.pages`（v2 合并页），
+   * 不另读 IFC、不重建几何；`chunkBounds` 用建页时同一个纯函数。
+   * 按楼层惰性加载时这里只覆盖**已加载**的楼层，调用方负责把这一点告知模型。
+   */
+  function loadedBounds(acceptElementId = null) {
+    let minX = Infinity
+    let minY = Infinity
+    let minZ = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    let maxZ = -Infinity
+    let chunkCount = 0
+    const include = (elementId, box) => {
+      if (box === null || box === undefined) return
+      if (acceptElementId !== null && elementId !== acceptElementId) return
+      chunkCount += 1
+      if (box.min[0] < minX) minX = box.min[0]
+      if (box.min[1] < minY) minY = box.min[1]
+      if (box.min[2] < minZ) minZ = box.min[2]
+      if (box.max[0] > maxX) maxX = box.max[0]
+      if (box.max[1] > maxY) maxY = box.max[1]
+      if (box.max[2] > maxZ) maxZ = box.max[2]
+    }
+    // v1（BIFC1）兼容路径：每个 chunk 自带 positions。
+    for (const chunk of state.chunks) {
+      if (chunk === null || typeof chunk !== 'object') continue
+      const elementId = typeof chunk.elementId === 'string' ? chunk.elementId : ''
+      if (acceptElementId !== null && elementId !== acceptElementId) continue
+      const positions = chunk.positions
+      if (!(positions instanceof Float32Array) || positions.length < 3) continue
+      include(
+        elementId,
+        chunkBounds(positions, 0, Math.floor(positions.length / 3)),
+      )
+    }
+    // v2（BIFC2）合并页：页上是一份 positions，chunk 只给顶点区间。
+    for (const page of state.pages) {
+      if (page === null || typeof page !== 'object') continue
+      const positions = page.positions
+      if (!(positions instanceof Float32Array)) continue
+      const ranges = Array.isArray(page.chunks) ? page.chunks : []
+      for (const range of ranges) {
+        if (range === null || typeof range !== 'object') continue
+        const elementId = typeof range.elementId === 'string' ? range.elementId : ''
+        if (acceptElementId !== null && elementId !== acceptElementId) continue
+        include(
+          elementId,
+          chunkBounds(positions, range.vertexStart, range.vertexCount),
+        )
+      }
+    }
+    if (chunkCount === 0 || !(minX <= maxX)) return null
+    return {
+      min: [minX, minY, minZ],
+      max: [maxX, maxY, maxZ],
+      chunkCount,
+    }
+  }
+
+  /**
+   * 一个构件的已加载几何 AABB（文件世界坐标，米；不含链接对齐变换）。
+   *
+   * 几何还没加载（所在楼层隐藏/被 LRU 释放）时返回可读失败，让调用方给出
+   * "先显示该楼层"的提示，而不是返回空盒子当 0。
+   */
+  function elementBounds(ref) {
+    const element = elementOf(ref)
+    if (element === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'element-not-found',
+          message: `链接「${state.linkId ?? '未知'}」里找不到构件「${String(ref)}」。`,
+        },
+      }
+    }
+    const box = loadedBounds(element.id)
+    if (box === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'geometry-not-loaded',
+          message:
+            `构件「${element.id}」的几何尚未加载：可能所在楼层当前不可见、` +
+            '已被按楼层惰性加载释放，或模型没有该构件的三角网格。' +
+            '请先显示该楼层并等待几何加载完成后再测量。',
+        },
+      }
+    }
+    return { ok: true, element, ...box }
+  }
+
+  /** 一条链接当前已加载几何的合并 AABB（文件世界坐标，米；不含对齐变换）。 */
+  function linkBounds() {
+    const box = loadedBounds(null)
+    if (box === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'geometry-not-loaded',
+          message:
+            `链接「${state.linkId ?? '未知'}」没有已加载的几何：` +
+            '可能模型仍在加载、楼层全部不可见，或该 IFC 没有三角网格。',
+        },
+      }
+    }
+    return {
+      ok: true,
+      ...box,
+      geometry: {
+        mode: state.geometry.mode,
+        loading: state.geometry.loading,
+        pending: state.geometry.pending,
+        loadedStoreys: [...state.geometry.loadedStoreys],
+        pendingStoreys: [...state.geometry.pendingStoreys],
+        evictedStoreys: [...state.geometry.evictedStoreys],
+      },
+    }
+  }
+
   /** 视口调试快照（Playwright 验收读相机姿态；没挂载时为 null）。 */
   function getViewportDebug() {
     return viewport !== null && typeof viewport.debug === 'function' ? viewport.debug() : null
@@ -1581,6 +1759,10 @@ export function createBimStore(options = {}) {
     applyPropertyColor,
     clearPropertyColor,
     getPropertyColor: () => state.colorByProperty,
+    findElement,
+    readProperties,
+    elementBounds,
+    linkBounds,
     getVisibleIds,
     selectAllVisible,
     invertVisibleSelection,

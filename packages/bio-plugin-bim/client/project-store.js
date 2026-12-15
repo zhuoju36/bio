@@ -79,9 +79,11 @@ import { normalizeTriangleBudget } from './performance-policy.js'
 import {
   IDENTITY_LINK_TRANSFORM,
   cloneLinkTransform,
+  composeLinkMatrix,
   isIdentityLinkTransform,
   linkTransformDocFields,
   normalizeLinkTransform,
+  transformAabbByMatrix,
 } from './link-transform.js'
 import { visibleElementCount } from './logic.js'
 import {
@@ -1458,6 +1460,139 @@ export function createProjectStore(options = {}) {
     return entry === null ? null : cloneLinkTransform(entry.transform)
   }
 
+  /* ──────────────────────── 只读查询（M3 AI 工具） ────────────────────────
+   *
+   * 下面的方法只读：不写选择/视图/项目文档、不置脏、不发通知。几何查询复用
+   * 每个链接会话 store 的已加载 chunk；链接对齐变换只在读结果上应用，不改
+   * 模型、也不另存一份变换后的几何。
+   */
+
+  function linkNotFoundError(linkId, action) {
+    return {
+      code: 'ifc-link-not-found',
+      message: `找不到 IFC 链接「${String(linkId)}」，无法${action}。`,
+    }
+  }
+
+  /**
+   * 只读读取某条链接里一个构件的属性集（不改变当前选择）。
+   *
+   * @param {string} linkId
+   * @param {string} ref 构件 id 或 GUID
+   */
+  async function readElementProperties(linkId, ref) {
+    const entry = entryOf(linkId)
+    if (entry === null) {
+      return { ok: false, error: linkNotFoundError(linkId, '读取构件属性') }
+    }
+    if (typeof entry.store.readProperties !== 'function') {
+      return {
+        ok: false,
+        error: {
+          code: 'properties-unavailable',
+          message: '当前链接会话不支持只读构件属性查询。',
+        },
+      }
+    }
+    const result = await entry.store.readProperties(ref)
+    if (result.ok !== true) return result
+    return {
+      ...result,
+      linkId: entry.meta.id,
+      linkName: entry.meta.displayName,
+    }
+  }
+
+  /** 把链接会话的局部 AABB 按当前对齐变换成项目坐标 AABB。 */
+  function worldBoundsOf(entry, local) {
+    return transformAabbByMatrix(
+      composeLinkMatrix(entry.transform),
+      local.min,
+      local.max,
+    )
+  }
+
+  /**
+   * 一个构件在当前项目坐标下的 AABB（已应用链接对齐变换，单位米）。
+   *
+   * @param {string} linkId
+   * @param {string} ref 构件 id 或 GUID
+   */
+  function getElementBounds(linkId, ref) {
+    const entry = entryOf(linkId)
+    if (entry === null) {
+      return { ok: false, error: linkNotFoundError(linkId, '读取构件包围盒') }
+    }
+    if (typeof entry.store.elementBounds !== 'function') {
+      return {
+        ok: false,
+        error: {
+          code: 'geometry-unavailable',
+          message: '当前链接会话不支持只读几何包围盒查询。',
+        },
+      }
+    }
+    const local = entry.store.elementBounds(ref)
+    if (local.ok !== true) return local
+    const world = worldBoundsOf(entry, local)
+    if (world === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'link-transform-invalid',
+          message: '链接的坐标对齐变换无法应用到构件包围盒。',
+        },
+      }
+    }
+    return {
+      ok: true,
+      linkId: entry.meta.id,
+      linkName: entry.meta.displayName,
+      element: local.element,
+      min: world.min,
+      max: world.max,
+      chunkCount: local.chunkCount,
+    }
+  }
+
+  /** 一条链接当前已加载几何的项目坐标 AABB（单位米；含对齐变换）。 */
+  function getLinkBounds(linkId) {
+    const entry = entryOf(linkId)
+    if (entry === null) {
+      return { ok: false, error: linkNotFoundError(linkId, '读取链接包围盒') }
+    }
+    if (typeof entry.store.linkBounds !== 'function') {
+      return {
+        ok: false,
+        error: {
+          code: 'geometry-unavailable',
+          message: '当前链接会话不支持只读几何包围盒查询。',
+        },
+      }
+    }
+    const local = entry.store.linkBounds()
+    if (local.ok !== true) return local
+    const world = worldBoundsOf(entry, local)
+    if (world === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'link-transform-invalid',
+          message: '链接的坐标对齐变换无法应用到链接包围盒。',
+        },
+      }
+    }
+    return {
+      ok: true,
+      linkId: entry.meta.id,
+      linkName: entry.meta.displayName,
+      min: world.min,
+      max: world.max,
+      chunkCount: local.chunkCount,
+      geometry: local.geometry,
+    }
+  }
+
   function showAll() {
     if (links.size === 0) return
     for (const entry of links.values()) {
@@ -1886,6 +2021,10 @@ export function createProjectStore(options = {}) {
     clearPropertyColor,
     getPropertyColor,
     getPropertyColorRule,
+    // 只读查询（M3 AI 工具；不改选择/视图/文档）
+    readElementProperties,
+    getElementBounds,
+    getLinkBounds,
     // 坐标对齐（M2）
     setLinkTransform,
     resetLinkTransform,
