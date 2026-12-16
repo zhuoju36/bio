@@ -165,6 +165,9 @@ importers:
       '@building-in-one/bio-plugin-ifc':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ifc
+      '@building-in-one/bio-plugin-library-cn':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-library-cn
       '@building-in-one/bio-plugin-metrics':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-metrics
@@ -928,6 +931,9 @@ importers:
       '@building-in-one/bio-plugin-files':
         specifier: workspace:*
         version: link:../bio-plugin-files
+      '@building-in-one/bio-plugin-library-cn':
+        specifier: workspace:*
+        version: link:../bio-plugin-library-cn
       '@building-in-one/bio-plugin-steel-design':
         specifier: workspace:*
         version: link:../bio-plugin-steel-design
