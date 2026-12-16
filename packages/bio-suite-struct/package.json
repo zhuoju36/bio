@@ -44,6 +44,7 @@
     "@building-in-one/bio-plugin-struct-multistory": "workspace:*",
     "@building-in-one/bio-plugin-struct-tools": "workspace:*",
     "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
+    "@building-in-one/bio-plugin-timber-design": "workspace:*",
     "@building-in-one/bio-plugin-viewport": "workspace:*",
     "@building-in-one/bio-struct-solver-femrs": "workspace:*"
   },

@@ -135,6 +135,16 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           client: './client/index.js',
         },
         {
+          id: 'bio-plugin-timber-design',
+          entry: '@building-in-one/bio-plugin-timber-design',
+          name: '木结构设计',
+          trustLevel: 'official',
+          provides: ['timberDesign'],
+          capabilities: ['struct.timber-design'],
+          requires: ['bio-plugin-struct-workbench'],
+          client: './client/index.js',
+        },
+        {
           id: 'bio-plugin-files',
           entry: '@building-in-one/bio-plugin-files',
           name: '文件管理器',
@@ -156,6 +166,7 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
     'struct.steel-design',
     'struct.concrete-design',
     'struct.aluminum-design',
+    'struct.timber-design',
   ],
   permissions: ['ui.ribbon', 'ai.tools'],
   engines: {

@@ -85,6 +85,7 @@
     "@building-in-one/bio-plugin-struct": "workspace:*",
     "@building-in-one/bio-plugin-struct-tools": "workspace:*",
     "@building-in-one/bio-plugin-sunlight": "workspace:*",
+    "@building-in-one/bio-plugin-timber-design": "workspace:*",
     "@building-in-one/bio-plugin-viewport": "workspace:*",
     "@building-in-one/bio-suite-arch-scheme": "workspace:*",
     "@building-in-one/bio-suite-bim": "workspace:*",

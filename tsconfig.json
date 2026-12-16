@@ -107,6 +107,9 @@
       "path": "packages/bio-plugin-aluminum-design"
     },
     {
+      "path": "packages/bio-plugin-timber-design"
+    },
+    {
       "path": "packages/bio-plugin-files"
     },
     {

@@ -67,6 +67,8 @@ export const REQUIRED_TOPICS = [
   'concrete-design',
   // 铝合金设计：独立插件（GB 50429-2007），首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
   'aluminum-design',
+  // 木结构设计：独立插件（GB 50005-2017），首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
+  'timber-design',
   // 建筑日照分析（ADR-0064 M3）：GB 50180 判定、报告导出与 sunlight.* 客户端工具。
   'sunlight-analysis',
   // 建筑方案场地规划（ADR-0065 M2）：真北/红线/退距/控高包络与 site.* 客户端工具。
@@ -101,7 +103,7 @@ export const INTERNAL_TOOLS = new Map([
 ])
 
 /** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `site.*` / `metrics.*` / `arch_mass.*` / `bim.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|aluminum|sunlight|site|metrics|arch_mass|bim)\.[a-z][a-z0-9_]*(?![\w.])/g
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|aluminum|timber|sunlight|site|metrics|arch_mass|bim)\.[a-z][a-z0-9_]*(?![\w.])/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -134,6 +136,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-concrete-design/src/tools.ts'),
       // 铝合金设计：同上（GB 50429-2007）。
       import('../packages/bio-plugin-aluminum-design/src/tools.ts'),
+      // 木结构设计：同上（GB 50005-2017）。
+      import('../packages/bio-plugin-timber-design/src/tools.ts'),
       // 建筑日照分析（ADR-0064 M3）：客户端工具表（纯逻辑；只读 name/impact/description）。
       import('../packages/bio-plugin-sunlight/client/tools.js'),
       // 建筑方案场地规划（ADR-0065 M2）：客户端工具表（同上，不执行 handler）。
@@ -167,6 +171,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     steelToolsModule,
     concreteToolsModule,
     aluminumToolsModule,
+    timberToolsModule,
     sunlightModule,
     siteModule,
     metricsModule,
@@ -203,6 +208,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     ...steelToolsModule.steelTools({ service: {} }),
     ...concreteToolsModule.concreteTools({ service: {} }),
     ...aluminumToolsModule.aluminumTools({ service: {} }),
+    ...timberToolsModule.timberTools({ service: {} }),
     // 日照（ADR-0064 M3）：handler 不会被执行——这里只读 name/impact/description。
     // 工厂要求 viewer-state 实例，给一个"只实现 get()"的替身即可（不会被读）。
     ...sunlightModule.createSunlightClientTools({ state: { get: () => ({}) } }),

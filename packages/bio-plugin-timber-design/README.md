@@ -91,12 +91,9 @@ pnpm --filter @building-in-one/bio-plugin-timber-design run test
 依赖工作区内的 `@building-in-one/bio-sdk` 与 `@building-in-one/bio-struct-analysis`。
 本包不 import `bio-plugin-steel-design` / `bio-plugin-concrete-design`。
 
-## 集成清单（由集成步骤完成，本包不修改）
+## 集成状态
 
-1. 在 profile / bundle 清单中加入插件条目：`id: bio-plugin-timber-design`、
-   `entry: @building-in-one/bio-plugin-timber-design`、`provides: ['timberDesign']`、
-   `capabilities: ['struct.timber-design']`、`client: './client/index.js'`，并声明
-   `requires: ['bio-plugin-struct-workbench']`（与钢/混凝土设计插件一致）。
-2. 更新 lockfile（本包未修改根 `package.json` / lockfile / suite manifest）。
-3. 如工具手册校验纳入本插件，更新 `docs/ai-tools` 的工具归属（本包提供
-   `timber.*` 工具，无运行验算工具）。
+已接入 `struct` profile（`provides: ['timberDesign']`、`capabilities: ['struct.timber-design']`、
+`requires: ['bio-plugin-struct-workbench']`、`client: './client/index.js'`）、
+`bio-suite-struct` 的 manifest/bundle、demo 依赖、根 `tsconfig`/`typecheck`/发布意图清单，
+以及 AI 工具手册（`docs/ai-tools/timber-design.md`；`timber.*` 工具，无运行验算工具）。

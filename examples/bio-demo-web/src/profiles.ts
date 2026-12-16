@@ -252,6 +252,18 @@ const STRUCT_LAYER = {
       // 独立 Ribbon「铝合金设计」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
+    {
+      id: 'bio-plugin-timber-design',
+      entry: '@building-in-one/bio-plugin-timber-design',
+      name: '木结构设计',
+      trustLevel: 'official' as const,
+      // 只提供设计参数/验算服务（sidecar 不写基础文档）；读 workbench 的只读结果。
+      provides: ['timberDesign'],
+      capabilities: ['struct.timber-design'],
+      requires: ['bio-plugin-struct-workbench'],
+      // 独立 Ribbon「木结构」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      client: './client/index.js',
+    },
     FILES_MANIFEST,
   ],
 }

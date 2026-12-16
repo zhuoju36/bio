@@ -183,6 +183,9 @@ importers:
       '@building-in-one/bio-plugin-sunlight':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-sunlight
+      '@building-in-one/bio-plugin-timber-design':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-timber-design
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-viewport
@@ -716,6 +719,18 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
 
+  packages/bio-plugin-timber-design:
+    dependencies:
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      '@building-in-one/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
   packages/bio-plugin-viewport:
     dependencies:
       '@building-in-one/bio-sdk':
@@ -928,6 +943,9 @@ importers:
       '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
+      '@building-in-one/bio-plugin-timber-design':
+        specifier: workspace:*
+        version: link:../bio-plugin-timber-design
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../bio-plugin-viewport
