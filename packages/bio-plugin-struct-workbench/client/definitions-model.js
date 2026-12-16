@@ -9,7 +9,7 @@
  * ## v8 口径（ADR-0059）
  *
  * - 材料是独立对象：`{ name, kind, grade?, elastic: { E(kPa), nu, density(kN/m³),
- *   alpha? }, design?: { fc/ft/fy/fu/fcu(kPa) } }`；
+ *   alpha? }, design?: { fc/ft/fy/fu/fcu/ft0/fc0/fm/fv(kPa) } }`；
  * - 截面是 **parts 组合**：框架 `{ family:'frame', kind:'uniform'|'composite',
  *   parts, composite? }`、面 `{ family:'surface', kind:'uniform', parts, thickness }`、
  *   体块 `{ family:'solid', materialId }`；
@@ -54,9 +54,10 @@ export const STRESS_MPA_TO_KPA = 1e3
 /** v8 材料种类（顺序即下拉顺序）。 */
 export const MATERIAL_KIND_OPTIONS = [
   { value: 'concrete', label: '混凝土' },
-  { value: 'steel', label: '钢' },
+  { value: 'steel', label: '钢材' },
   { value: 'rebar', label: '钢筋' },
-  { value: 'aluminum', label: '铝' },
+  { value: 'aluminum', label: '铝合金' },
+  { value: 'timber', label: '木材' },
   { value: 'other', label: '其它' },
 ]
 
@@ -77,6 +78,7 @@ export function defaultRoleOfKind(kind) {
       return 'steel'
     case 'rebar':
       return 'rebar'
+    case 'timber':
     default:
       return 'other'
   }
@@ -88,7 +90,7 @@ const ROLE_ALLOWED_KINDS = Object.freeze({
   steel: ['steel'],
   tube: ['steel'],
   rebar: ['rebar'],
-  other: ['concrete', 'steel', 'rebar', 'aluminum', 'other'],
+  other: ['concrete', 'steel', 'rebar', 'aluminum', 'timber', 'other'],
 })
 
 /** 材料能否用于某个 part 角色。 */
@@ -111,8 +113,9 @@ export function materialsForRole(materials, role) {
 /**
  * 材料设计强度字段（按 kind 显隐）。
  *
- * 混凝土看 fc / ft / fcu；钢 / 钢筋 / 铝看 fy / fu。全部可选（规范插件也能按
- * 牌号查表），填了就必须是非负数 MPa。
+ * 混凝土看 fc / ft / fcu；钢 / 钢筋 / 铝合金看 fy / fu；木材看顺纹
+ * ft0 / fc0 与抗弯 fm / 抗剪 fv。全部可选（规范插件也能按牌号查表），
+ * 填了就必须是非负数 MPa。
  */
 export const DESIGN_FIELDS = Object.freeze({
   fc: { label: '轴心抗压 fc', kind: 'concrete' },
@@ -120,11 +123,24 @@ export const DESIGN_FIELDS = Object.freeze({
   fcu: { label: '立方体抗压 fcu', kind: 'concrete' },
   fy: { label: '屈服强度 fy', kind: 'metal' },
   fu: { label: '抗拉极限 fu', kind: 'metal' },
+  ft0: { label: '顺纹抗拉 ft0', kind: 'timber' },
+  fc0: { label: '顺纹抗压 fc0', kind: 'timber' },
+  fm: { label: '抗弯 fm', kind: 'timber' },
+  fv: { label: '顺纹抗剪 fv', kind: 'timber' },
 })
 
 /** 某材料种类在界面上应显示的设计强度字段。 */
 export function designFieldKeysOfKind(kind) {
-  return kind === 'concrete' ? ['fc', 'ft', 'fcu'] : kind === 'other' ? [] : ['fy', 'fu']
+  switch (kind) {
+    case 'concrete':
+      return ['fc', 'ft', 'fcu']
+    case 'timber':
+      return ['ft0', 'fc0', 'fm', 'fv']
+    case 'other':
+      return []
+    default:
+      return ['fy', 'fu']
+  }
 }
 
 /* ─────────────────────────── 数值 ─────────────────────────── */
@@ -198,6 +214,10 @@ export function blankMaterialDraft(kind = 'concrete') {
     fcu: '',
     fy: '',
     fu: '',
+    ft0: '',
+    fc0: '',
+    fm: '',
+    fv: '',
   }
 }
 
@@ -234,6 +254,10 @@ export function materialDraftOf(material) {
     fcu: mpa(design.fcu),
     fy: mpa(design.fy),
     fu: mpa(design.fu),
+    ft0: mpa(design.ft0),
+    fc0: mpa(design.fc0),
+    fm: mpa(design.fm),
+    fv: mpa(design.fv),
   }
 }
 
@@ -264,7 +288,10 @@ export function validateMaterialDraft(draft, options = {}) {
 
   const kind = draft.kind
   if (!MATERIAL_KIND_OPTIONS.some((item) => item.value === kind)) {
-    errors.push({ field: 'kind', message: '材料种类必须是混凝土 / 钢 / 钢筋 / 铝 / 其它之一。' })
+    errors.push({
+      field: 'kind',
+      message: `材料种类必须是${MATERIAL_KIND_OPTIONS.map((item) => item.label).join(' / ')}之一。`,
+    })
   }
 
   const grade = typeof draft.grade === 'string' ? draft.grade.trim() : ''

@@ -1675,16 +1675,28 @@ const DESIGN_TYPE_OF: Readonly<Record<string, string>> = {
 
 /** 材料种类 → SAP Type 文本。 */
 function materialTypeText(material: StructMaterial, collector: Collector): string {
-  if (material.kind === 'steel') return 'Steel'
-  if (material.kind === 'concrete') return 'Concrete'
-  // SAP 的 Type 里没有 composite；写 Other 并说明 kind 会在重导入时变成 steel。
-  collector.warn(
-    'material-kind-composite-roundtrip',
-    `材料「${material.name}」的 kind=composite 在 SAP 的 Type 里没有对应值；已写成 Other。` +
-      '重导入时 kind 会变成 steel（只影响验算语义，E / ν / 密度 / α 不变）。',
-    material.name,
-  )
-  return 'Other'
+  switch (material.kind) {
+    case 'steel':
+      return 'Steel'
+    case 'concrete':
+      return 'Concrete'
+    case 'rebar':
+      return 'Rebar'
+    case 'aluminum':
+      return 'Aluminum'
+    case 'timber':
+      // SAP 的材料类型里没有木材：写成 Other，并明确告诉用户重导入后会变成 other。
+      collector.warn(
+        'material-kind-timber-unsupported',
+        `材料「${material.name}」的 kind=timber 在 SAP 的 Type 里没有对应值；已写成 Other。` +
+          '重导入时 kind 会变成 other（只影响验算语义，E / ν / 密度 / α 不变）。',
+        material.name,
+      )
+      return 'Other'
+    default:
+      // v8 的 other（以及运行时未知种类）SAP 只能表达为 Other；不冒充 composite。
+      return 'Other'
+  }
 }
 
 /** 标签去重：重名时追加 `#id`（并警告）。 */

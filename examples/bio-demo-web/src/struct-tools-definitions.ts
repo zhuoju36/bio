@@ -269,6 +269,10 @@ const MATERIAL_DESIGN_PARAMS = {
   fy: { type: 'number' as const, description: '钢材 / 钢筋屈服 fy（kPa）' },
   fu: { type: 'number' as const, description: '钢材 / 钢筋抗拉极限 fu（kPa）' },
   fcu: { type: 'number' as const, description: '混凝土立方体抗压 fcu（kPa）' },
+  ft0: { type: 'number' as const, description: '木材顺纹抗拉 ft0（kPa）' },
+  fc0: { type: 'number' as const, description: '木材顺纹抗压 fc0（kPa）' },
+  fm: { type: 'number' as const, description: '木材抗弯 fm（kPa）' },
+  fv: { type: 'number' as const, description: '木材顺纹抗剪 fv（kPa）' },
 } as const
 
 function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
@@ -286,7 +290,7 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         type: 'string',
         required: true,
         enum: STRUCT_MATERIAL_KINDS,
-        description: '材料种类：concrete / steel / rebar / aluminum / other',
+        description: `材料种类：${STRUCT_MATERIAL_KINDS.join(' / ')}`,
       },
       grade: { type: 'string', description: '规范牌号（C30 / Q355 / HRB400）；只作标注' },
       ...MATERIAL_ELASTIC_PARAMS,
@@ -316,7 +320,7 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       }
       if (args.grade !== undefined) raw['grade'] = args.grade
       const design: Record<string, number> = {}
-      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu', 'ft0', 'fc0', 'fm', 'fv'] as const) {
         const value = args[key]
         if (value !== undefined) design[key] = value
       }
@@ -345,7 +349,19 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
 }
 
 /** `struct.update_material` 的可清空字段。 */
-const MATERIAL_CLEARABLE = ['nu', 'alpha', 'fc', 'ft', 'fy', 'fu', 'fcu'] as const
+const MATERIAL_CLEARABLE = [
+  'nu',
+  'alpha',
+  'fc',
+  'ft',
+  'fy',
+  'fu',
+  'fcu',
+  'ft0',
+  'fc0',
+  'fm',
+  'fv',
+] as const
 
 function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   return defineTool({
@@ -365,7 +381,8 @@ function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       clear: {
         type: 'array',
         items: { type: 'string', enum: MATERIAL_CLEARABLE },
-        description: '要**清空**的可选字段（nu / alpha / fc / ft / fy / fu / fcu）；与同名参数同时给出时 clear 优先。',
+        description:
+          '要**清空**的可选字段（nu / alpha / fc / ft / fy / fu / fcu / ft0 / fc0 / fm / fv）；与同名参数同时给出时 clear 优先。',
       },
     },
     output: {
@@ -405,7 +422,7 @@ function updateMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
             const next = args[key]
             if (next !== undefined) elastic[key] = next
           }
-          for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+          for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu', 'ft0', 'fc0', 'fm', 'fv'] as const) {
             const next = args[key]
             if (next !== undefined) design[key] = next
           }

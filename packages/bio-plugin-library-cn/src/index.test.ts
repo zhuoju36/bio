@@ -124,7 +124,7 @@ function shapeParamsOf(part: SectionPart | SectionLibraryPart): { shape: string;
 
 /* ─────────────────────────── 数据质量 ─────────────────────────── */
 
-test('材料库：id / kind / version 正确，条目覆盖 C20–C50 与 Q235/Q355', () => {
+test('材料库：id / kind / version 正确，条目覆盖混凝土 / 钢材 / 钢筋 / 铝合金 / 木材', () => {
   assert.equal(GB_CN_MATERIALS.id, 'gb-cn')
   assert.equal(GB_CN_MATERIALS.kind, 'material')
   assert.equal(GB_CN_MATERIALS.version, '2024-11')
@@ -134,7 +134,27 @@ test('材料库：id / kind / version 正确，条目覆盖 C20–C50 与 Q235/Q
 
   assert.deepEqual(
     GB_CN_MATERIAL_ENTRIES.map((entry) => entry.entryId),
-    ['C20', 'C25', 'C30', 'C35', 'C40', 'C45', 'C50', 'Q235', 'Q355'],
+    [
+      'C20',
+      'C25',
+      'C30',
+      'C35',
+      'C40',
+      'C45',
+      'C50',
+      'Q235',
+      'Q355',
+      'HPB300',
+      'HRB400',
+      'HRB500',
+      '6061-T6',
+      '6063-T5',
+      '6082-T6',
+      'TC17',
+      'TC15',
+      'TC13',
+      'TC11',
+    ],
   )
   const ids = GB_CN_MATERIAL_ENTRIES.map((entry) => entry.entryId)
   assert.equal(new Set(ids).size, ids.length, 'entryId 必须唯一（origin 与去重都靠它）')
@@ -165,6 +185,49 @@ test('材料库：C30 / Q235 的常用物理量与 v8 单位一致（kPa / kN/m�
     assert.ok(entry.elastic.density > 0, `${entry.entryId} 的密度必须为正`)
     assert.ok(entry.elastic.alpha !== undefined && entry.elastic.alpha > 0, `${entry.entryId} 的 α 必须为正`)
     assert.ok(entry.grade !== undefined && entry.grade.length > 0, `${entry.entryId} 必须有规范牌号`)
+  }
+})
+
+test('材料库：钢筋 / 铝合金 / 木材按 GB 50010 / GB 50429 / GB 50005 的物理量入库', () => {
+  const rebar: readonly [string, string, number][] = [
+    ['HPB300', 'HPB300', 2.1e8],
+    ['HRB400', 'HRB400', 2.0e8],
+    ['HRB500', 'HRB500', 2.0e8],
+  ]
+  for (const [entryId, grade, E] of rebar) {
+    const entry = materialEntry(entryId)
+    assert.equal(entry.kind, 'rebar', `${entryId} 必须是 rebar`)
+    assert.equal(entry.grade, grade)
+    assert.equal(entry.elastic.E, E, `${entryId} 的 E 按 GB 50010 表 4.2.5`)
+    assert.equal(entry.elastic.nu, 0.3)
+    assert.equal(entry.elastic.density, 78.5)
+    assert.equal(entry.elastic.alpha, 1.2e-5)
+  }
+
+  for (const entryId of ['6061-T6', '6063-T5', '6082-T6'] as const) {
+    const entry = materialEntry(entryId)
+    assert.equal(entry.kind, 'aluminum')
+    assert.equal(entry.grade, entryId)
+    assert.equal(entry.elastic.E, 7.0e7, 'GB 50429 表 4.2.4：E = 7.0×10⁴ N/mm²')
+    assert.equal(entry.elastic.nu, 0.3)
+    assert.equal(entry.elastic.density, 27.0)
+    assert.equal(entry.elastic.alpha, 2.3e-5)
+  }
+
+  for (const [entryId, E] of [
+    ['TC17', 1.0e7],
+    ['TC15', 1.0e7],
+    ['TC13', 1.0e7],
+    ['TC11', 9.0e6],
+  ] as const) {
+    const entry = materialEntry(entryId)
+    assert.equal(entry.kind, 'timber')
+    assert.equal(entry.grade, entryId)
+    assert.equal(entry.elastic.E, E, `${entryId} 的 E 按 GB 50005-2017 表 4.3.1-3`)
+    assert.equal(entry.elastic.nu, 0.3, '等效各向同性假设')
+    assert.equal(entry.elastic.density, 5.0)
+    assert.equal(entry.elastic.alpha, 5.0e-6)
+    assert.equal(entry.design, undefined, '木材设计强度归设计插件按牌号 / 组别查表')
   }
 })
 

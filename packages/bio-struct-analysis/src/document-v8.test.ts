@@ -645,6 +645,56 @@ test('v8 校验：材料 id 唯一 / kind 合法 / elastic 数值有限', () => 
   assert.equal(issue?.subject, 'materials[0].elastic.E')
 })
 
+test('v8 校验：timber 材料、顺纹设计强度与 role=other 兼容', () => {
+  const base = constructedDoc()
+  const timber = {
+    id: 'mat-timber',
+    name: 'TC17',
+    kind: 'timber' as const,
+    grade: 'TC17',
+    elastic: { E: 1.0e7, nu: 0.3, density: 5.0, alpha: 5.0e-6 },
+    design: { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3 },
+  }
+  const baseFrame = base.frameSections[0]!
+  const timberPart = {
+    id: 'part-1',
+    role: 'other' as const,
+    materialId: 'mat-timber',
+    shape: 'rect' as const,
+    width: 0.3,
+    height: 0.6,
+  }
+  const withTimber: ProjectDocumentV8 = {
+    ...base,
+    materials: [...base.materials, timber],
+    frameSections: [
+      { ...baseFrame, id: 'sec-timber', name: '木梁 300×600', parts: [timberPart] },
+      ...base.frameSections,
+    ],
+  }
+  assertV8Ok(withTimber, 'timber 材料 + role=other')
+
+  // 木材顺纹设计强度同样必须是非负有限数（kPa）。
+  const badStrength: ProjectDocumentV8 = {
+    ...withTimber,
+    materials: [
+      ...base.materials,
+      { ...timber, design: { ...timber.design, fm: -1 } },
+    ],
+  }
+  assert.ok(codesInV8(badStrength).includes('material-design-invalid'))
+
+  // role=steel 只能引用 steel；timber 不能借其它角色绕过 role↔kind 校验。
+  const badRole: ProjectDocumentV8 = {
+    ...withTimber,
+    frameSections: [
+      { ...baseFrame, id: 'sec-timber', name: '木梁 300×600', parts: [{ ...timberPart, role: 'steel' }] },
+      ...base.frameSections,
+    ],
+  }
+  assert.ok(codesInV8(badRole).includes('part-role-material-mismatch'))
+})
+
 test('v8 校验：part 非空 / id 截面内唯一 / 材料引用 / role↔kind 兼容 / 几何正数', () => {
   const base = constructedDoc()
   const frameSection = base.frameSections[0]!

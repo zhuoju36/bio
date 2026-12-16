@@ -87,6 +87,14 @@ export interface MaterialInput {
   readonly ft?: number
   /** 混凝土立方体抗压（Pa）；写进 `design.fcu`。 */
   readonly fcu?: number
+  /** 木材顺纹抗拉（Pa）；写进 `design.ft0`。 */
+  readonly ft0?: number
+  /** 木材顺纹抗压（Pa）；写进 `design.fc0`。 */
+  readonly fc0?: number
+  /** 木材抗弯（Pa）；写进 `design.fm`。 */
+  readonly fm?: number
+  /** 木材顺纹抗剪（Pa）；写进 `design.fv`。 */
+  readonly fv?: number
 }
 
 /**
@@ -111,7 +119,11 @@ export function materialOf(input: MaterialInput): StructMaterial {
     input.fu === undefined &&
     input.fc === undefined &&
     input.ft === undefined &&
-    input.fcu === undefined
+    input.fcu === undefined &&
+    input.ft0 === undefined &&
+    input.fc0 === undefined &&
+    input.fm === undefined &&
+    input.fv === undefined
       ? {}
       : {
           design: {
@@ -120,6 +132,10 @@ export function materialOf(input: MaterialInput): StructMaterial {
             ...(input.fy === undefined ? {} : { fy: paToKPa(input.fy) }),
             ...(input.fu === undefined ? {} : { fu: paToKPa(input.fu) }),
             ...(input.fcu === undefined ? {} : { fcu: paToKPa(input.fcu) }),
+            ...(input.ft0 === undefined ? {} : { ft0: paToKPa(input.ft0) }),
+            ...(input.fc0 === undefined ? {} : { fc0: paToKPa(input.fc0) }),
+            ...(input.fm === undefined ? {} : { fm: paToKPa(input.fm) }),
+            ...(input.fv === undefined ? {} : { fv: paToKPa(input.fv) }),
           },
         }),
   }
@@ -135,6 +151,7 @@ export function defaultRoleOfKind(kind: StructMaterialKind): SectionRole {
     case 'rebar':
       return 'rebar'
     case 'aluminum':
+    case 'timber':
     case 'other':
       return 'other'
   }
@@ -940,7 +957,7 @@ export interface LegacyAdaptation {
 function adaptLegacyMaterial(material: LegacyMaterialShape): StructMaterial {
   const kind: StructMaterialKind =
     material.kind === 'concrete' || material.kind === 'steel' || material.kind === 'rebar' ||
-    material.kind === 'aluminum' || material.kind === 'other'
+    material.kind === 'aluminum' || material.kind === 'timber' || material.kind === 'other'
       ? material.kind
       : 'steel'
   return materialOf({

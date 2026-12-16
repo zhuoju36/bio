@@ -365,6 +365,39 @@ test('材料引用保护：被构件引用时删除被拒绝，错误带引用�
   assert.equal(undoSteps(harness), 0, '被拒绝的删除不能占撤销步')
 })
 
+test('材料：timber 种类与顺纹设计强度可通过 AI 工具写入，clear 可清掉单项', async () => {
+  const harness = createHarness()
+  const created = await call(harness, 'struct.add_material', {
+    name: 'TC17',
+    kind: 'timber',
+    grade: 'TC17',
+    E: 1.0e7,
+    nu: 0.3,
+    density: 5.0,
+    alpha: 5.0e-6,
+    ft0: 10e3,
+    fc0: 16e3,
+    fm: 17e3,
+    fv: 1.7e3,
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const materialId = created.value.materialId as string
+  const added = documentOf(harness).materials.find((item) => item.id === materialId)
+  assert.equal(added?.kind, 'timber')
+  assert.deepEqual(added?.design, { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3 })
+
+  const cleared = await call(harness, 'struct.update_material', {
+    id: materialId,
+    E: 1.0e7,
+    density: 5.0,
+    clear: ['fm'],
+  })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
+  const after = documentOf(harness).materials.find((item) => item.id === materialId)
+  assert.deepEqual(after?.design, { ft0: 10e3, fc0: 16e3, fv: 1.7e3 })
+})
+
 test('材料更新：无字段变化不记历史；非法字段 / 重名 / 非正 E 显式拒绝且不记步', async () => {
   const harness = createHarness()
   // 工具参数目前把 E / density 标成必填（产品问题：更新应是补丁语义）；

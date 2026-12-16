@@ -613,6 +613,9 @@ export function defaultConstitutiveKindForMaterial(material: StructMaterial): Co
     case 'rebar':
     case 'aluminum':
       return 'steel-plastic'
+    case 'timber':
+      // 木材暂按等效各向同性弹性材料（用户口径）；本构不参与木结构验算。
+      return 'elastic'
     default:
       return 'elastic'
   }

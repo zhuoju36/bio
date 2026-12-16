@@ -487,6 +487,48 @@ function roundTrip(units: 'm' | 'mm' = 'm') {
   return { document, exported, parsed, imported: plan.document, report: plan.report }
 }
 
+/* ─────────────────────────── 材料映射 ─────────────────────────── */
+
+test('材料：rebar→Rebar、aluminum→Aluminum；timber 写 Other 并明确警告（不冒充 composite）', () => {
+  const base = makeDocumentV7()
+  const byName = new Map(base.materials.map((material) => [material.name, material] as const))
+  const steel = byName.get('Q355')
+  const concrete = byName.get('C30')
+  assert.ok(steel !== undefined && concrete !== undefined)
+  const withKinds: ProjectDocumentV8 = {
+    ...base,
+    materials: [
+      { ...steel, kind: 'rebar' },
+      { ...concrete, kind: 'aluminum' },
+      {
+        id: 'mat-timber',
+        name: 'TC17',
+        kind: 'timber',
+        grade: 'TC17',
+        elastic: { E: 1.0e7, nu: 0.3, density: 5.0, alpha: 5.0e-6 },
+      },
+    ],
+  }
+  const result = documentToS2k(withKinds)
+  const general = rowsOf(result.text, 'MATERIAL PROPERTIES 01 - GENERAL')
+  assert.equal(field(rowBy(general, 'Material', 'Q355'), 'Type'), 'Rebar')
+  assert.equal(field(rowBy(general, 'Material', 'C30'), 'Type'), 'Aluminum')
+  assert.equal(field(rowBy(general, 'Material', 'TC17'), 'Type'), 'Other')
+
+  const timberWarnings = result.warnings.filter(
+    (warning) => warning.code === 'material-kind-timber-unsupported',
+  )
+  assert.equal(timberWarnings.length, 1, '木材必须给出明确的类型降级警告')
+  assert.match(timberWarnings[0]?.message ?? '', /kind=timber/)
+  assert.match(timberWarnings[0]?.message ?? '', /Other/)
+  assert.doesNotMatch(timberWarnings[0]?.message ?? '', /composite/i)
+  assert.equal(
+    result.warnings.some((warning) => warning.code === 'material-kind-composite-roundtrip'),
+    false,
+    'rebar / aluminum / timber 都不应再被说成 composite',
+  )
+})
+
 /* ─────────────────────────── 文本格式 ─────────────────────────── */
 
 test('表：19 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表名可被导入器前缀匹配', () => {
@@ -1547,4 +1589,3 @@ function surfaceAggregates(
   }
   return map
 }
-

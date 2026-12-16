@@ -61,10 +61,14 @@ const MATERIALS = [C30, Q355]
 
 /* ─────────────────────────── 材料 ─────────────────────────── */
 
-test('材料种类：v8 五种（混凝土 / 钢 / 钢筋 / 铝 / 其它）', () => {
+test('材料种类：v8 六种（混凝土 / 钢材 / 钢筋 / 铝合金 / 木材 / 其它），顺序即下拉顺序', () => {
   assert.deepEqual(
     MATERIAL_KIND_OPTIONS.map((item) => item.value),
-    ['concrete', 'steel', 'rebar', 'aluminum', 'other'],
+    ['concrete', 'steel', 'rebar', 'aluminum', 'timber', 'other'],
+  )
+  assert.deepEqual(
+    MATERIAL_KIND_OPTIONS.map((item) => item.label),
+    ['混凝土', '钢材', '钢筋', '铝合金', '木材', '其它'],
   )
 })
 
@@ -81,6 +85,9 @@ test('材料草稿：v8 字段 E kPa→GPa、design kPa→MPa；kind 决定显�
   assert.equal(draft.ft, '2.01')
   assert.deepEqual(designFieldKeysOfKind('concrete'), ['fc', 'ft', 'fcu'])
   assert.deepEqual(designFieldKeysOfKind('steel'), ['fy', 'fu'])
+  assert.deepEqual(designFieldKeysOfKind('rebar'), ['fy', 'fu'])
+  assert.deepEqual(designFieldKeysOfKind('aluminum'), ['fy', 'fu'])
+  assert.deepEqual(designFieldKeysOfKind('timber'), ['ft0', 'fc0', 'fm', 'fv'])
   assert.deepEqual(designFieldKeysOfKind('other'), [])
   assert.equal(blankMaterialDraft('steel').kind, 'steel')
   assert.equal(copyMaterialDraft({ ...draft, name: 'C30' }).name, 'C30-副本')
@@ -144,6 +151,56 @@ test('材料校验：必填 / 取值区间 / 重名；ν ∈ (−1, 0.5)', () =>
   })
   assert.deepEqual(noDesign.errors, [])
   assert.equal('design' in noDesign.values, false, '留空 = 不写 design（规范插件按 grade 查表）')
+})
+
+test('材料草稿：木材显示并只写顺纹设计强度 ft0 / fc0 / fm / fv（界面 MPa → 存储 kPa）', () => {
+  const draft = materialDraftOf({
+    id: 'mat-t',
+    name: 'TC17',
+    kind: 'timber',
+    grade: 'TC17',
+    elastic: { E: 1.0e7, nu: 0.3, density: 5.0, alpha: 5.0e-6 },
+    design: { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3, fy: 999 },
+  })
+  assert.equal(draft.kind, 'timber')
+  assert.equal(draft.ft0, '10')
+  assert.equal(draft.fc0, '16')
+  assert.equal(draft.fm, '17')
+  assert.equal(draft.fv, '1.7')
+
+  const result = validateMaterialDraft({
+    ...blankMaterialDraft('timber'),
+    name: 'TC17',
+    grade: 'TC17',
+    E: '10',
+    nu: '0.3',
+    density: '5',
+    alpha: '0.000005',
+    ft0: '10',
+    fc0: '16',
+    fm: '17',
+    fv: '1.7',
+    fy: '400', // 木材不显示 fy：不写进文档
+  })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.values.design, {
+    ft0: 10 * STRESS_MPA_TO_KPA,
+    fc0: 16 * STRESS_MPA_TO_KPA,
+    fm: 17 * STRESS_MPA_TO_KPA,
+    fv: 1.7 * STRESS_MPA_TO_KPA,
+  })
+  assert.equal('fy' in result.values.design, false)
+  assert.equal(Object.hasOwn(materialDraftOf(C30), 'ft0'), true, '草稿始终带齐所有设计强度字段')
+
+  const bad = validateMaterialDraft({
+    ...blankMaterialDraft('timber'),
+    name: 'TC17',
+    E: '10',
+    nu: '0.3',
+    density: '5',
+    fm: '-1',
+  })
+  assert.ok(bad.errors.some((error) => error.field === 'fm' && /非负/.test(error.message)))
 })
 
 /* ─────────────────────────── 模板 ─────────────────────────── */

@@ -248,6 +248,7 @@ export const MATERIAL_KIND_LABEL_KEYS = Object.freeze({
   steel: 'workbench.material.steel',
   rebar: 'workbench.material.rebar',
   aluminum: 'workbench.material.aluminum',
+  timber: 'workbench.material.timber',
   other: 'workbench.material.other',
 })
 
