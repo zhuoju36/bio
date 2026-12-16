@@ -1,9 +1,10 @@
 /**
  * 结果类页签的禁用驱动（需求 9）契约测试。
  *
- * 三种状态 → 五个页签：
- *  - 没有文档 / 未求解 / 结果 hash 与当前模型不符（快照 `stale`）→ 全部禁用；
- *  - 有文档 + 有结果且不过期 → 全部启用（切到符合时自动恢复）。
+ * 三种状态 → 结果页签与共享「构件」页签：
+ *  - 没有文档 / 未求解 / 结果 hash 与当前模型不符（快照 `stale`）→ 结果页禁用；
+ *  - 有文档 + 有结果且不过期 → 恢复（切到符合时自动恢复）；
+ *  - 「构件」页签只要求有文档（内含求解前配置），不要求已有结果。
  *
  * 判据复用 `result-presence.js` 的 `viewHasResults`（`stale` + 结果内容），
  * 不在这里重算 inputHash。
@@ -12,12 +13,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  ALUMINUM_TAB_ID,
-  CONCRETE_TAB_ID,
-  TIMBER_TAB_ID,
+  MEMBER_DESIGN_TAB_ID,
   RESULT_TAB_ID,
   RESULT_TAB_IDS,
-  STEEL_TAB_ID,
   applyResultTabAvailability,
   createResultTabGate,
   resultTabsAvailability,
@@ -46,8 +44,8 @@ function fakeRibbon() {
 }
 
 test('晚注册的页签：ribbon.onTabsChanged 一到就同步（重试窗口之外也不能漏）', () => {
-  // 复现真实装配：工作台先同步（result 命中、steel/concrete/aluminum/timber 尚未注册），
-  // 四个设计插件稍后才注册页签。没有 onTabsChanged 钩子时它们永远不会被禁用。
+  // 复现装配顺序：工作台先同步时「构件」页签尚未注册，稍后才出现。
+  // 没有 onTabsChanged 钩子时它永远不会被禁用。
   const listeners = []
   const calls = []
   const registered = new Set([RESULT_TAB_ID])
@@ -70,38 +68,29 @@ test('晚注册的页签：ribbon.onTabsChanged 一到就同步（重试窗口�
     subscribe: () => () => {},
   }
   const gate = createResultTabGate({ api: { shell: { ribbon } }, store })
-  assert.equal(calls.every(([, enabled]) => enabled === false), true, '首屏：五个页签都该禁用（命中与否都传 false）')
+  assert.equal(calls.every(([, enabled]) => enabled === false), true, '首屏：两个页签都该禁用（命中与否都传 false）')
 
-  // 插件晚注册：页签集合变了 → 通知 → gate 必须重新同步一次。
-  registered.add(STEEL_TAB_ID)
-  registered.add(CONCRETE_TAB_ID)
-  registered.add(ALUMINUM_TAB_ID)
-  registered.add(TIMBER_TAB_ID)
+  // 页签晚注册：页签集合变了 → 通知 → gate 必须重新同步一次。
+  registered.add(MEMBER_DESIGN_TAB_ID)
   for (const listener of [...listeners]) listener()
   const lastHits = calls.slice(-RESULT_TAB_IDS.length)
-  assert.deepEqual(lastHits.map(([id]) => id), [...RESULT_TAB_IDS], '重新同步覆盖五个页签')
+  assert.deepEqual(lastHits.map(([id]) => id), [...RESULT_TAB_IDS], '重新同步覆盖两个页签')
   assert.deepEqual(
     lastHits,
     [
       ['result', false],
-      ['steel', false],
-      ['concrete', false],
-      ['aluminum', false],
-      ['timber', false],
+      ['member-design', false],
     ],
-    '无文档且无结果时五个页签保持禁用',
+    '无文档且无结果时两个页签保持禁用',
   )
   gate.dispose()
   assert.equal(listeners.length, 0, 'dispose 必须退订，避免泄漏')
 })
 
-test('id 契约：结果 / 钢结构 / 混凝土 / 铝合金 / 木结构五个页签', () => {
-  assert.deepEqual([...RESULT_TAB_IDS], ['result', 'steel', 'concrete', 'aluminum', 'timber'])
+test('id 契约：结果页签与共享构件页签', () => {
+  assert.deepEqual([...RESULT_TAB_IDS], ['result', 'member-design'])
   assert.equal(RESULT_TAB_ID, 'result')
-  assert.equal(STEEL_TAB_ID, 'steel')
-  assert.equal(CONCRETE_TAB_ID, 'concrete')
-  assert.equal(ALUMINUM_TAB_ID, 'aluminum')
-  assert.equal(TIMBER_TAB_ID, 'timber')
+  assert.equal(MEMBER_DESIGN_TAB_ID, 'member-design')
 })
 
 test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且不过期 → 启用', () => {
@@ -159,38 +148,29 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
   )
 })
 
-test('apply：一次同步五个页签，命中情况原样返回；旧宿主返回 null', () => {
+test('apply：一次同步结果页签与构件页签，命中情况原样返回；旧宿主返回 null', () => {
   const ribbon = fakeRibbon()
   const result = applyResultTabAvailability(ribbon, solvedState())
   assert.ok(result !== null)
   assert.equal(result.enabled, true)
-  assert.deepEqual(result.hits, { result: true, steel: true, concrete: true, aluminum: true, timber: true })
+  assert.deepEqual(result.hits, { result: true, 'member-design': true })
   assert.deepEqual(ribbon.calls, [
     ['result', true],
-    ['steel', true],
-    ['concrete', true],
-    ['aluminum', true],
-    ['timber', true],
+    ['member-design', true],
   ])
 
   const disabled = fakeRibbon()
   applyResultTabAvailability(disabled, { document: {}, stale: false, run: undefined })
   assert.deepEqual(disabled.calls, [
     ['result', false],
-    ['steel', true],
-    ['concrete', true],
-    ['aluminum', true],
-    ['timber', true],
+    ['member-design', true],
   ])
 
   const noDoc = fakeRibbon()
   applyResultTabAvailability(noDoc, { document: null, stale: false, run: undefined })
   assert.deepEqual(noDoc.calls, [
     ['result', false],
-    ['steel', false],
-    ['concrete', false],
-    ['aluminum', false],
-    ['timber', false],
+    ['member-design', false],
   ])
 
   // 功能区没有 setTabEnabled（旧宿主）：不抛、明确返回 null
@@ -216,37 +196,28 @@ test('gate：store 变化时自动禁用 / 恢复（求解前 → 求解后 → 
 
   // 首屏立即同步：有文档未求解 → 仅结果页禁用，设计页保持可用以配置前置参数
   assert.equal(gate.enabled, false)
-  assert.equal(ribbon.calls.length, 5)
+  assert.equal(ribbon.calls.length, 2)
   assert.deepEqual(ribbon.calls, [
     ['result', false],
-    ['steel', true],
-    ['concrete', true],
-    ['aluminum', true],
-    ['timber', true],
+    ['member-design', true],
   ])
 
   // 求解完成（store 通知）→ 自动恢复
   store.state = solvedState()
   for (const listener of [...listeners]) listener(store.state)
   assert.equal(gate.enabled, true)
-  assert.deepEqual(ribbon.calls.slice(-5), [
+  assert.deepEqual(ribbon.calls.slice(-2), [
     ['result', true],
-    ['steel', true],
-    ['concrete', true],
-    ['aluminum', true],
-    ['timber', true],
+    ['member-design', true],
   ])
 
   // 编辑文档 → 服务端置 stale → 结果页重新禁用，设计页仍可调整参数
   store.state = { ...solvedState(), stale: true }
   for (const listener of [...listeners]) listener(store.state)
   assert.equal(gate.enabled, false)
-  assert.deepEqual(ribbon.calls.slice(-5), [
+  assert.deepEqual(ribbon.calls.slice(-2), [
     ['result', false],
-    ['steel', true],
-    ['concrete', true],
-    ['aluminum', true],
-    ['timber', true],
+    ['member-design', true],
   ])
 
   // dispose 后不再响应

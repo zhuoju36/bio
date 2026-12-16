@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "钢结构设计插件（GB 50017-2017 压弯/拉弯）：首选项 + 设计组 + 构件覆盖项，独立 Ribbon「钢结构」",
+  "description": "钢结构设计插件（GB 50017-2017 压弯/拉弯）：首选项 + 设计组 + 构件覆盖项，共享 Ribbon「构件」页签的钢结构分组",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
