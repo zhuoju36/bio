@@ -163,6 +163,14 @@ const STRUCT_LAYER = {
       client: './client/index.js',
     },
     {
+      id: 'bio-plugin-library-cn',
+      entry: '@building-in-one/bio-plugin-library-cn',
+      name: 'GB 常用材料/截面库',
+      trustLevel: 'official' as const,
+      // 默认装配：材料/截面定义对话框可直接“从库导入”GB 常用条目。
+      requires: ['bio-plugin-struct-workbench'],
+    },
+    {
       id: 'bio-plugin-struct-solver-femrs',
       // 求解器包没有默认导出，清单 entry 统一要求默认导出组件，
       // 所以经应用侧的一行适配入口装配（见 src/femrs-plugin.ts）。

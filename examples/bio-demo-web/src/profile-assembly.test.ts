@@ -114,6 +114,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-struct-workbench',
+      'bio-plugin-library-cn',
       'bio-plugin-struct-solver-femrs',
       'bio-plugin-struct-multistory',
       'bio-plugin-struct',
@@ -128,6 +129,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-viewport',
       'bio-plugin-struct',
       'bio-plugin-struct-workbench',
+      'bio-plugin-library-cn',
       'bio-plugin-struct-multistory',
       'bio-plugin-struct-solver-femrs',
       'bio-plugin-steel-design',
@@ -140,6 +142,11 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     // Phase 6：薄插件的服务槽位真的装着（不是只出现在清单里）。
     assert.equal(typeof host.ctx.viewport3d.createHost, 'function', 'ctx.viewport3d 应可用')
     assert.equal(host.ctx.viewport3d.capability, 'viewport3d')
+    assert.equal(
+      host.ctx.structLibraries.has('gb-cn', 'material'),
+      true,
+      '默认 struct profile 应登记 GB 常用材料库',
+    )
     assert.ok(host.ctx.steelDesign !== undefined, '钢结构设计服务应已装配（ctx.steelDesign）')
     assert.ok(host.ctx.concreteDesign !== undefined, '混凝土设计服务应已装配（ctx.concreteDesign）')
     assert.ok(host.ctx.aluminumDesign !== undefined, '铝合金设计服务应已装配（ctx.aluminumDesign）')

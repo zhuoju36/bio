@@ -67,6 +67,13 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           client: './client/index.js',
         },
         {
+          id: 'bio-plugin-library-cn',
+          entry: '@building-in-one/bio-plugin-library-cn',
+          name: 'GB 常用材料/截面库',
+          trustLevel: 'official',
+          requires: ['bio-plugin-struct-workbench'],
+        },
+        {
           id: 'bio-plugin-struct-solver-femrs',
           entry: '@building-in-one/bio-struct-solver-femrs',
           name: 'femrs 求解器',
