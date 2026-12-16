@@ -94,7 +94,7 @@ bio plugin install <npm-package>  # Install an external plugin from npm
 | **2D CAD Drafting** | `bio-draft` + `draft-rs` (WASM): curves, circles, arcs, polylines, hatches, Osnap, intersection splitting, window/crossing selection, inline layers, DXF I/O |
 | **3D CAD / Mesh / SDF** | OCCT WASM (+ optional native OCCT 7.9.1 sidecar), NURBS/B-Rep booleans, shell/blend/offset, Gumball, `manifold-3d` booleans & QuadRemesh, `libfive` SDF, `STEP / IGES / .3dm / glTF` exchange |
 | **Structural Modeling & FEA** | Linear static, gravity, modal, buckling, response spectra, time-history, geometric nonlinear, arc-length, P-Δ, linear/nonlinear staged construction; truss/frame (incl. tapered)/shell/cable/solid elements; live unit switching, analytical force diagrams & result persistence |
-| **Structural Code Design Plugins** | **Steel** (`bio-plugin-steel-design`, GB 50017 / JGJ 99), **Concrete** (`bio-plugin-concrete-design`, GB 50010 / GB 55008 / GB/T 50011 / JGJ 3), and **Aluminum** (`bio-plugin-aluminum-design`, GB 50429): design groups, member overrides, 3D D/C utilization contours, and CSV/Markdown/HTML reports |
+| **Structural Code Design Plugins** | **Steel** (`bio-plugin-steel-design`, GB 50017 / JGJ 99), **Concrete** (`bio-plugin-concrete-design`, GB 50010 / GB 55008 / GB/T 50011 / JGJ 3), **Aluminum** (`bio-plugin-aluminum-design`, GB 50429), and **Timber** (`bio-plugin-timber-design`, GB 50005): design groups, member overrides, 3D D/C utilization contours, and CSV/Markdown/HTML reports |
 
 ---
 
@@ -168,7 +168,7 @@ bio/
         ├── bio-plugin-cad / bio-plugin-cad3d         ← 2D CAD & 3D CAD viewport plugins
         ├── bio-plugin-struct / workbench / tools     ← Structural 3D viewport, panels & AI tools
         ├── bio-plugin-struct-multistory              ← Storey grouping & inter-storey drift checks
-        ├── bio-plugin-steel-design / concrete-design / aluminum-design ← Steel, concrete & aluminum code checks + 3D D/C contours
+        ├── bio-plugin-steel-design / concrete-design / aluminum-design / timber-design ← Steel, concrete, aluminum & timber code checks + 3D D/C contours
         ├── bio-plugin-library-cn / norm-cn           ← Material/section libraries & seismic checks
         ├── bio-plugin-files                          ← Read-only workspace directory explorer
         └── bio-plugin-ai                             ← Native AI assistant (266 tools & KV-Cache harness)

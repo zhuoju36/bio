@@ -121,6 +121,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-steel-design',
       'bio-plugin-concrete-design',
       'bio-plugin-aluminum-design',
+      'bio-plugin-timber-design',
       'bio-plugin-files',
     ])
     for (const id of [
@@ -132,6 +133,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-steel-design',
       'bio-plugin-concrete-design',
       'bio-plugin-aluminum-design',
+      'bio-plugin-timber-design',
     ]) {
       assert.ok(applied.includes(id), `${id} 应已装配；实际：${applied.join(', ')}`)
     }
@@ -141,6 +143,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     assert.ok(host.ctx.steelDesign !== undefined, '钢结构设计服务应已装配（ctx.steelDesign）')
     assert.ok(host.ctx.concreteDesign !== undefined, '混凝土设计服务应已装配（ctx.concreteDesign）')
     assert.ok(host.ctx.aluminumDesign !== undefined, '铝合金设计服务应已装配（ctx.aluminumDesign）')
+    assert.ok(host.ctx.timberDesign !== undefined, '木结构设计服务应已装配（ctx.timberDesign）')
     assert.equal(
       report.applied.some((entry) => entry.pluginId === 'bio-plugin-steel-design'),
       true,
@@ -155,6 +158,11 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       report.applied.some((entry) => entry.pluginId === 'bio-plugin-aluminum-design'),
       true,
       '铝合金设计插件应在 struct profile 里',
+    )
+    assert.equal(
+      report.applied.some((entry) => entry.pluginId === 'bio-plugin-timber-design'),
+      true,
+      '木结构设计插件应在 struct profile 里',
     )
     // struct 不装 CAD：没有插件、没有能力、也没有"缺 bio-plugin-cad"的降级噪声。
     assert.equal(applied.includes('bio-plugin-cad'), false, 'struct 不应装配 CAD 插件')

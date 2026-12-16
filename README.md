@@ -94,7 +94,7 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 | **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
 | **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
 | **结构建模与有限元** | 线性静力、重力、模态、屈曲、反应谱、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；全局单位换算、解析内力图与结果持久化 |
-| **结构规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）、**混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）与 **铝合金**（`bio-plugin-aluminum-design`，GB 50429）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
+| **结构规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）、**混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）、**铝合金**（`bio-plugin-aluminum-design`，GB 50429）与 **木结构**（`bio-plugin-timber-design`，GB 50005）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
 
 ---
 
@@ -168,7 +168,7 @@ bio/
         ├── bio-plugin-cad / bio-plugin-cad3d         ← 二维 CAD 与三维 CAD 视口插件
         ├── bio-plugin-struct / workbench / tools     ← 结构 3D 视口、工作台与 AI 结构工具
         ├── bio-plugin-struct-multistory              ← 楼层分组与层间位移角
-        ├── bio-plugin-steel-design / concrete-design / aluminum-design ← 钢结构、混凝土与铝合金规范验算及 3D D/C 云图
+        ├── bio-plugin-steel-design / concrete-design / aluminum-design / timber-design ← 钢结构、混凝土、铝合金与木结构规范验算及 3D D/C 云图
         ├── bio-plugin-library-cn / norm-cn           ← 中国材料/截面库与抗震规范验算
         ├── bio-plugin-files                          ← 只读工作区文件树浏览器
         └── bio-plugin-ai                             ← 原生 AI 助手（266 工具与 KV-Cache Harness）

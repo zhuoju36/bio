@@ -32,6 +32,7 @@ import type {} from '@building-in-one/bio-plugin-struct-workbench'
 import type {} from '@building-in-one/bio-plugin-steel-design'
 import type {} from '@building-in-one/bio-plugin-concrete-design'
 import type {} from '@building-in-one/bio-plugin-aluminum-design'
+import type {} from '@building-in-one/bio-plugin-timber-design'
 import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-femrs'
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
@@ -7178,6 +7179,19 @@ async function handleRequest(
           message:
             `当前 profile（${profileId}）没有装配铝合金设计插件` +
             '（bio-plugin-aluminum-design）；请在 profile 清单里启用它，或切换到含铝合金设计的 profile。',
+        },
+      })
+      return
+    }
+
+    if (url.pathname === '/api/timber' || url.pathname.startsWith('/api/timber/')) {
+      json(response, 503, {
+        ok: false,
+        error: {
+          code: 'timber-design-unavailable',
+          message:
+            `当前 profile（${profileId}）没有装配木结构设计插件` +
+            '（bio-plugin-timber-design）；请在 profile 清单里启用它，或切换到含木结构设计的 profile。',
         },
       })
       return
