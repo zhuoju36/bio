@@ -161,7 +161,7 @@ test('没有底部提示条实例：给出可操作错误（而不是静默把�
 
 /* ─────────────── 源码断言：视口真的把两个实例接上了 ─────────────── */
 
-test('viewport.js：底部行 + 独立 .bio-vhint 实例，坐标读数在底部行内且定宽不变', () => {
+test('viewport.js：底部行含坐标读数、命令 HUD 与独立 .bio-vhint 实例', () => {
   const source = readFileSync(join(CLIENTS, 'viewport.js'), 'utf8')
 
   // 底部行：与坐标读数同一行、左右各留 12px、8px 间距、在画布之上但可穿透。
@@ -182,8 +182,13 @@ test('viewport.js：底部行 + 独立 .bio-vhint 实例，坐标读数在底部
     '必须为底部建独立实例（不能复用顶部 prompt）',
   )
 
+  // 命令 HUD（.bio-vprompt）也放进底部行，与坐标读数、建模提示条同一行；
+  // 它不再自己 absolute 贴在画布顶部。
+  assert.match(source, /bottomRow\.append\(cursorReadout, promptBar, hintHost\)/)
+  assert.doesNotMatch(source, /top:48px;height:32px;display:none;/)
+  assert.match(source, /promptBar\.style\.cssText = 'flex:1 1 auto;min-width:0;display:none;height:32px;'/)
+
   // 坐标读数被放进底部行，且不再自己 absolute 定位；9ch 定宽仍在数值 span 上。
-  assert.match(source, /bottomRow\.append\(cursorReadout, hintHost\)/)
   assert.match(source, /wrapper\.append\(bottomRow\)/)
   assert.doesNotMatch(
     source,
@@ -193,7 +198,7 @@ test('viewport.js：底部行 + 独立 .bio-vhint 实例，坐标读数在底部
   assert.match(source, /cursorReadout\.style\.cssText =\s*'flex:0 0 auto;/)
   assert.match(source, /min-width:9ch;text-align:right;/)
 
-  // 路由：点画两处落到 drawPromptBar，顶部 prompt 仍是另一条通道。
+  // 路由：点画两处落到 drawPromptBar，命令 HUD 仍是另一条通道。
   assert.match(
     source,
     /syncDrawPrompt\(\{\s*state: drawState,\s*top: prompt,\s*bottom: drawPromptBar,/,
@@ -205,15 +210,12 @@ test('viewport.js：底部行 + 独立 .bio-vhint 实例，坐标读数在底部
   assert.doesNotMatch(routing, /prompt\.(command|error)\(/, '点画提示不得再写顶部提示条')
   assert.match(routing, /drawPromptBar/, '点画提示必须落到独立实例')
 
-  // 顶部提示条的位置/高度不变（视图页回声与删除反馈还在原地）。
-  assert.match(source, /top:48px;height:32px;display:none;/)
-
-  // 点画成功回执仍走顶部 1.8s，但到点必须主动收起：node 模式（单击建节点、
-  // 继续留在绘制态）再也没有"下一次 renderDraw 用点画提示覆盖顶部回执"了。
+  // 点画成功回执仍走 1.8s，但到点必须主动收起：node 模式（单击建节点、
+  // 继续留在绘制态）再也没有"下一次 renderDraw 用点画提示覆盖回执"了。
   const notice = source.slice(
     source.indexOf('const notifyDraw'),
     source.indexOf('let deletingObjects'),
   )
-  assert.match(notice, /prompt\.idle\(\)/, '回执计时器到点必须收起顶部提示条')
+  assert.match(notice, /prompt\.idle\(\)/, '回执计时器到点必须收起命令 HUD')
   assert.match(notice, /if \(drawState\.mode !== null\) renderDraw\(\)/, '仍留在绘制态时继续刷新底部提示')
 })

@@ -18,13 +18,11 @@
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
  *    选中构件的发光胖线（fat line）直接挂场景根，由 `fat-line.js` 的层自己
  *    管理几何生命周期（选择变化即重建/释放，不随每帧增长）。
- *  - 画布顶部 32px 状态提示条（`prompt.js`）：需要下一步/取消的绘制命令、
- *    求解进度和错误在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
- *    **idle 态整条隐藏**，提示条从 48px 起；左上角 P160 起只放坐标轴。
- *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 右侧建模提示条
- *    （`.bio-vhint`，另一个 `prompt.js` 实例）。**点画**的下一步/长度/取消
- *    只写这里（离鼠标近、不挡左上角坐标轴）；顶部那条不被点画覆盖。
- *  - 与顶部提示条错开、水平居中的短回声 toast（`.bio-vtoast`，`bio-viewport` 的 `overlay.ts`）：
+ *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 32px 命令 HUD
+ *    （`.bio-vprompt`）+ 建模提示条（`.bio-vhint`，两个 `prompt.js` 实例）。
+ *    **点画**的下一步/长度/取消写建模提示条，命令/求解/错误写命令 HUD；
+ *    2026-12-16 用户要求 HUD 与坐标数值卡片同一行，两者都不再占用画布顶部。
+ *  - 顶部居中、与底部 HUD 行错开的短回声 toast（`.bio-vtoast`，`bio-viewport` 的 `overlay.ts`）：
  *    结果视图 / 振型切换 / 删除 / 锁回执这类**不需要取消**的回声，3600ms
  *    保持 + 250ms 淡出；`info/warn/error` 对应绿/黄/红 token。
  *  - 对外命令入口：`viewportCommands`（模块级注册表）。功能区「视图」命令在
@@ -286,6 +284,7 @@ import {
   loadPatternSelectionFromEvent,
 } from './load-patterns.js'
 import { createPromptBar } from './prompt.js'
+import { hasVisibleModal } from './visible-modal.js'
 import {
   UTILIZATION_PALETTE,
   getResultColorProvider,
@@ -541,7 +540,7 @@ export const viewportCommands = {
       workplaneListeners.delete(listener)
     }
   },
-  /** 画布顶部提示条实例；视口尚未挂载时为 null。 */
+  /** 底部命令 HUD 实例；视口尚未挂载时为 null。 */
   get prompt() {
     return activeViewportCommands?.prompt ?? null
   },
@@ -944,24 +943,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 画布顶部的 **32px 状态提示条**。
+     * **32px 命令 HUD**（`.bio-vprompt`）。
      *
-     * 用户裁决（2026-11-23）：画布上方不再有工具条——视图与工作平面都在
-     * Ribbon 设置，画布不重复；提示条 idle 态也整条隐藏（见 `prompt.js`）。
-     * P160 删掉左上角 HUD 后，提示条仍在 48px，避开顶部 toast（10px）；左缘
-     * 从 10px 退到 116px，让出左上角坐标轴（14–106px）——否则绘制时的不透明
-     * 提示条会把坐标轴下半截盖住。只在 command / busy / error 时出现。内容由
-     * `createPromptBar` 填：命令下一步、已完成步骤、可选项、取消/重试。
+     * 2026-12-16 用户要求把三维视图 HUD 放到视图底部、与坐标数值卡片同一行：
+     * 它现在和坐标读数、建模提示条一起放在 `bottomRow` 内，不再占用画布顶部
+     * 空间。提示条 idle 态仍整条隐藏（见 `prompt.js`），只在 command / busy /
+     * error 时出现。内容由 `createPromptBar` 填：命令下一步、已完成步骤、可选项、
+     * 取消/重试。
      *
-     * 点画的"下一步/长度"不写这里（2026-11-25 起）：它走底部一行的
-     * `.bio-vhint`，见 `bottomRow`。顶部这条只留**非点画**回执。
+     * 点画的"下一步/长度"仍走独立实例 `.bio-vhint`；两条通道互不覆盖。
      */
     const promptBar = document.createElement('div')
     promptBar.className = 'bio-vprompt'
-    promptBar.style.cssText =
-      'position:absolute;left:116px;right:10px;top:48px;height:32px;display:none;' +
-      'pointer-events:none;z-index:14;'
-    wrapper.append(promptBar)
+    promptBar.style.cssText = 'flex:1 1 auto;min-width:0;display:none;height:32px;'
 
     /** 状态提示条实例：其余模块通过 `viewportCommands.prompt` 拿到它。 */
     const prompt = createPromptBar(promptBar)
@@ -970,9 +964,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 画布底部一行：坐标读数（左，定宽）+ 建模提示条（右，占满剩余空白）。
      *
-     * 点画时"下一步/长度/取消"离鼠标更近：鼠标落点通常在画布中下部，底部一行
-     * 比画布顶部 32px 提示条更贴近视线，也不挡左上角坐标轴。点画之外的提示
-     * （视图页命令回声、删除/连接反馈）仍走顶部提示条，两条通道互不覆盖。
+     * 坐标读数、命令 HUD 与建模提示条同处底部一行：命令行/求解/错误与点画的
+     * 下一步/长度/取消都在鼠标附近，不再占用画布顶部；两条提示通道仍互不覆盖。
      *
      * `pointer-events:none` 让这一行下方的画布仍能拾取鼠标：坐标读数本来就不
      * 需要点；提示条内部按钮自己会打开 `pointer-events`（见 `prompt.js`）。
@@ -1055,7 +1048,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;' +
       'white-space:nowrap;color:#c08a45;line-height:1.4;'
     cursorReadout.append(readoutHint)
-    bottomRow.append(cursorReadout, hintHost)
+    bottomRow.append(cursorReadout, promptBar, hintHost)
 
     // 右缘竖直色标（Phase 5 起由 `struct-overlay` provider 在 attach 时建）：
     // DOM/布局仍归 `bio-viewport` 的 `createColorbar`；provider 负责 DOM 的
@@ -8632,8 +8625,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 点画提示只写**底部**建模提示条（坐标读数右侧）；顶部提示条保持给
-     * 视图页命令回声与删除/连接反馈，两条通道互不覆盖。路由细节与"成功回执
+     * 点画提示只写**底部**建模提示条（坐标读数右侧）；命令 HUD 仍归
+     * 命令行/求解/错误消息，两条通道互不覆盖。路由细节与"成功回执
      * 期间不抢"的判断收在 `draw-hint.js`（可单测）。
      */
     const updateDrawPrompt = () => {
@@ -9969,7 +9962,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 无冲突的加速器 `W`（Workplane）循环，与功能区按钮的 tooltip 一致。
     //
     // 显示/隐藏选中构件（`H` / `Shift+H` / `Shift+A`）与功能区三条命令共用
-    // `visibility.js` 的纯函数判据，只是输出通道不同：命令走画布顶部 32px
+    // `visibility.js` 的纯函数判据，只是输出通道不同：命令走底部 32px
     // 提示条，快捷键走顶部短 toast（P160 起不再有 HUD 常驻计数）。
     // 隐藏是纯视图状态，锁定态不禁止（与显示模式 M 同一口径）。
 
@@ -10263,10 +10256,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         if (target.closest?.('[role="dialog"], .bio-dialog')) return
       }
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector?.('[role="dialog"][aria-modal="true"], .bio-dialog-backdrop, .bio-concrete-mask, .bio-steel-mask') !== null
-      ) {
+      if (typeof document !== 'undefined' && hasVisibleModal(document)) {
         return
       }
       onKeyDown(event)
