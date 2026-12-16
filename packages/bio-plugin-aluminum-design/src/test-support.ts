@@ -1,0 +1,175 @@
+/**
+ * 测试夹具：最小但结构正确的铝合金框架文档 + 求解结果 + 派生模型。
+ * 只用于测试（假结果把端力钉到精确输入上）。
+ */
+
+import { FORMAT_VERSION, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  AnalysisNode,
+  CaseResult,
+  DocumentMemberV8,
+  FrameSection,
+  Joint,
+  ProjectDocumentV8,
+  SolveResult,
+  StructMaterial,
+} from '@building-in-one/bio-struct-analysis'
+
+import type { AluminumAnalysisPort, AluminumAnalysisRun, AluminumDerivedModel } from './design.ts'
+
+export type LocalTuple = readonly [
+  number, number, number, number, number, number,
+  number, number, number, number, number, number,
+]
+
+/**
+ * H 200×150×10×12、6061-T6、全截面有效（弱硬化：翼缘 (150-10)/2/12=5.83<6ε，
+ * 腹板 (200-24)/10=17.6<21.5ε）。柱 4 m、梁 6 m。
+ */
+export function testDocument(): ProjectDocumentV8 {
+  const frameSections: FrameSection[] = [
+    {
+      id: 'sec-10',
+      name: 'H200×150×10×12',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: 'other',
+          materialId: 'mat-20',
+          shape: 'I',
+          height: 0.2,
+          flangeWidth: 0.15,
+          webThickness: 0.01,
+          flangeThickness: 0.012,
+        },
+      ],
+    },
+  ]
+  const materials: StructMaterial[] = [
+    {
+      id: 'mat-20',
+      name: '6061-T6',
+      kind: 'aluminum',
+      grade: '6061-T6',
+      elastic: { E: 7e7, nu: 0.3, density: 2700 / 9.80665 },
+      design: { fy: 240000, fu: 265000 },
+    },
+  ]
+  const joints: Joint[] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [0, 0, 4] },
+    { id: 3, coords: [6, 0, 4] },
+  ]
+  const members: DocumentMemberV8[] = [
+    { id: 1, kind: 'frame', name: '柱-1', joints: [1, 2], sectionId: 'sec-10' },
+    { id: 2, kind: 'frame', name: '梁-1', joints: [2, 3], sectionId: 'sec-10' },
+  ]
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: 'test-aluminum-doc',
+    name: '铝合金手算例题',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: ['GB 50429-2007'],
+    nextId: 30,
+    nextJointId: 4,
+    joints,
+    members,
+    frameSections,
+    surfaceSections: [],
+    materials,
+    groups: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [
+      { name: 'C1', kind: 'linear-add', factors: { L1: 1 } },
+      { name: 'C2', kind: 'linear-add', factors: { L1: 1 } },
+    ],
+    analysisConfig: {
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { shearDeformation: false, geometricallyNonlinear: false },
+    },
+  } as unknown as ProjectDocumentV8
+}
+
+function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['localEndForces'] {
+  return {
+    values: Float64Array.from([...column, ...beam]),
+    offsets: Uint32Array.from([0, 12, 24]),
+    elementIds: Uint32Array.from([1, 2]),
+    bases: ['local', 'local'],
+    types: ['frame3d', 'frame3d'],
+  }
+}
+
+/** C1：柱 N=−200 kN、Mx=20 kN·m；梁 N=+100 kN、Mx=30 kN·m（拉弯）。 */
+const C1_COLUMN: LocalTuple = [200e3, 0, 0, 0, 0, -20e3, -200e3, 0, 0, 0, 0, 20e3]
+const C1_BEAM: LocalTuple = [-100e3, 0, 0, 0, 0, -30e3, 100e3, 0, 0, 0, 0, 30e3]
+/** C2：柱 N=−150 kN、My=10 kN·m（仅绕弱轴）；梁零内力。 */
+const C2_COLUMN: LocalTuple = [150e3, 0, 0, 0, -10e3, 0, -150e3, 0, 0, 0, 10e3, 0]
+const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+export function testRun(inputHash = 'hash-aluminum-1'): AluminumAnalysisRun {
+  const result: SolveResult = {
+    cases: {},
+    combinations: {
+      C1: { localEndForces: endForcesTable(C1_COLUMN, C1_BEAM) },
+      C2: { localEndForces: endForcesTable(C2_COLUMN, C2_BEAM) },
+    },
+    provenance: { solverId: 'test', inputHash, elapsedMs: 1, ranAt: new Date(0).toISOString() },
+    statuses: {},
+    problems: {},
+  } as unknown as SolveResult
+  return { inputHash, result }
+}
+
+export function testDerived(): AluminumDerivedModel {
+  const nodes: AnalysisNode[] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [0, 0, 4] },
+    { id: 3, coords: [6, 0, 4] },
+  ]
+  const elements: AnalysisElement[] = [
+    { id: 1, type: 'frame3d', nodes: [1, 2] },
+    { id: 2, type: 'frame3d', nodes: [2, 3] },
+  ]
+  const model: AnalysisModel = { dofs: 6, nodes, elements }
+  return {
+    model,
+    memberToElements: new Map([
+      [1, [1]],
+      [2, [2]],
+    ]),
+  }
+}
+
+export function fakeAnalysis(options: {
+  readonly document?: ProjectDocumentV8
+  readonly run?: AluminumAnalysisRun | undefined
+  readonly derived?: AluminumDerivedModel | undefined
+} = {}): AluminumAnalysisPort & {
+  documentValue: ProjectDocumentV8
+  runValue: AluminumAnalysisRun | undefined
+  derivedValue: AluminumDerivedModel | undefined
+} {
+  const port = {
+    documentValue: options.document ?? testDocument(),
+    runValue: 'run' in options ? options.run : testRun(),
+    derivedValue: 'derived' in options ? options.derived : testDerived(),
+    document() {
+      return port.documentValue
+    },
+    result() {
+      return port.runValue
+    },
+    derivedModel() {
+      return port.derivedValue
+    },
+  }
+  return port
+}
