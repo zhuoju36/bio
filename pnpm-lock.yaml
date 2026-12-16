@@ -141,6 +141,9 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
     devDependencies:
+      '@building-in-one/bio-plugin-aluminum-design':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-aluminum-design
       '@building-in-one/bio-plugin-arch-mass':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-arch-mass
@@ -418,6 +421,18 @@ importers:
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
+  packages/bio-plugin-aluminum-design:
+    dependencies:
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      '@building-in-one/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
@@ -886,6 +901,9 @@ importers:
       '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../bio-plugin-ai
+      '@building-in-one/bio-plugin-aluminum-design':
+        specifier: workspace:*
+        version: link:../bio-plugin-aluminum-design
       '@building-in-one/bio-plugin-command':
         specifier: workspace:*
         version: link:../bio-plugin-command

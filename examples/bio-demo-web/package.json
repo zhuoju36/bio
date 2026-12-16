@@ -71,6 +71,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@building-in-one/bio-plugin-aluminum-design": "workspace:*",
     "@building-in-one/bio-plugin-arch-mass": "workspace:*",
     "@building-in-one/bio-plugin-bim": "workspace:*",
     "@building-in-one/bio-plugin-cad3d": "workspace:*",

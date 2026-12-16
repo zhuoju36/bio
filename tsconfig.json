@@ -104,6 +104,9 @@
       "path": "packages/bio-plugin-concrete-design"
     },
     {
+      "path": "packages/bio-plugin-aluminum-design"
+    },
+    {
       "path": "packages/bio-plugin-files"
     },
     {

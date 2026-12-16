@@ -31,6 +31,7 @@ import type {} from '@building-in-one/bio-plugin-struct'
 import type {} from '@building-in-one/bio-plugin-struct-workbench'
 import type {} from '@building-in-one/bio-plugin-steel-design'
 import type {} from '@building-in-one/bio-plugin-concrete-design'
+import type {} from '@building-in-one/bio-plugin-aluminum-design'
 import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-femrs'
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
@@ -7164,6 +7165,19 @@ async function handleRequest(
           message:
             `当前 profile（${profileId}）没有装配混凝土设计插件` +
             '（bio-plugin-concrete-design）；请在 profile 清单里启用它，或切换到含混凝土设计的 profile。',
+        },
+      })
+      return
+    }
+
+    if (url.pathname === '/api/aluminum' || url.pathname.startsWith('/api/aluminum/')) {
+      json(response, 503, {
+        ok: false,
+        error: {
+          code: 'aluminum-design-unavailable',
+          message:
+            `当前 profile（${profileId}）没有装配铝合金设计插件` +
+            '（bio-plugin-aluminum-design）；请在 profile 清单里启用它，或切换到含铝合金设计的 profile。',
         },
       })
       return

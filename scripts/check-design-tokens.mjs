@@ -97,6 +97,8 @@ const COLOR_WHITELIST = new Set([
   // 钢结构设计报告是**独立可打印 HTML**（导出到用户磁盘、脱离应用主题），
   // 不能依赖 --bio-* 变量；颜色只用于报告自身的通过/失败语义，不影响应用界面。
   'packages/bio-plugin-steel-design/src/report.ts',
+  // 铝合金设计报告同理：独立可打印 HTML，颜色只用于报告自身的通过/失败语义。
+  'packages/bio-plugin-aluminum-design/src/report.ts',
   // 日照热力色阶是**数据编码**（0 → 蓝、满窗 → 红），与图表色板同类：
   // 它必须跨深浅色主题保持一致（同一分钟数不能换主题就变颜色），
   // 所以不能走 --bio-* 变量；图例外壳的标题/刻度/边框仍全部走变量。
@@ -142,6 +144,8 @@ const STYLE_TAG_WHITELIST = new Set([
   'packages/bio-ui/src/inject-styles.ts',
   // 钢结构对话框：宿主提供 injectStylesOnce 时走它；没有时退化为 <style>（旧宿主/测试）。
   'packages/bio-plugin-steel-design/client/ui.js',
+  // 铝合金对话框同理：优先 injectStylesOnce，旧宿主/测试才退化为 <style>。
+  'packages/bio-plugin-aluminum-design/client/ui.js',
 ])
 
 /** 扫描目录（相对仓库根）；packages 只取每个包的 src/client。 */

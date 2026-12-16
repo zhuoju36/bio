@@ -2,7 +2,7 @@
  * 「结果」类页签的**启用 / 禁用**驱动（用户需求 9）。
  *
  * 用户原话：「求解前没有结果数据，或结果数据与当前模型版本 hash 不符的时候，
- * 直接禁用结果、钢结构、混凝土的 Ribbon 标签页」。
+ * 直接禁用结果、钢结构、混凝土、铝合金的 Ribbon 标签页」。
  *
  * ## 判据只有一份，不另算 hash
  *
@@ -16,11 +16,11 @@
  * 所以这里不重新比较哈希，直接复用既有判据：
  * {@link viewHasResults}（`result-presence.js`）已经把 `stale` 与
  * "结果里到底有没有工况 / 组合 / 模态 / 时程"合成一个结论。再按需求加一条
- * "必须有文档"。任何一条不满足 → 三个页签一起禁用；满足 → 一起恢复。
+ * "必须有文档"。任何一条不满足 → 四个页签一起禁用；满足 → 一起恢复。
  *
- * ## 为什么三个页签一起
+ * ## 为什么四个页签一起
  *
- * 钢结构 / 混凝土页签的验算结果也是从同一次求解结果算出来的；结果没有或过期时
+ * 钢结构 / 混凝土 / 铝合金页签的验算结果也是从同一次求解结果算出来的；结果没有或过期时
  * 它们同样没有可看的数字。整页禁用比"进去以后每个按钮都灰着"更早、更清楚。
  */
 
@@ -32,12 +32,14 @@ export const RESULT_TAB_ID = 'result'
 export const STEEL_TAB_ID = 'steel'
 /** 混凝土设计插件注册的页签 id（`bio-plugin-concrete-design` 的 `CONCRETE_TAB_ID`）。 */
 export const CONCRETE_TAB_ID = 'concrete'
+/** 铝合金设计插件注册的页签 id（`bio-plugin-aluminum-design` 的 `ALUMINUM_TAB_ID`）。 */
+export const ALUMINUM_TAB_ID = 'aluminum'
 
 /** 受"有没有可用结果"控制的页签（顺序稳定，测试按它断言）。 */
-export const RESULT_TAB_IDS = Object.freeze([RESULT_TAB_ID, STEEL_TAB_ID, CONCRETE_TAB_ID])
+export const RESULT_TAB_IDS = Object.freeze([RESULT_TAB_ID, STEEL_TAB_ID, CONCRETE_TAB_ID, ALUMINUM_TAB_ID])
 
 /**
- * 快照 → 三个结果类页签该不该启用。
+ * 快照 → 四个结果类页签该不该启用。
  *
  * @param {{document?: unknown, run?: unknown, stale?: unknown}|null|undefined} state
  *       工作台 store 快照
@@ -85,15 +87,16 @@ export function applyResultTabAvailability(ribbon, state) {
   const { enabled, hasDocument } = resultTabsAvailability(state)
   const hits = {}
   hits[RESULT_TAB_ID] = ribbon.setTabEnabled(RESULT_TAB_ID, enabled) === true
-  // 钢结构与混凝土页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，
+  // 钢结构 / 混凝土 / 铝合金页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，
   // 只要有文档即保持可点；页签内的「运行验算 / D/C 云图」已有逐按钮门控。
   hits[STEEL_TAB_ID] = ribbon.setTabEnabled(STEEL_TAB_ID, hasDocument) === true
   hits[CONCRETE_TAB_ID] = ribbon.setTabEnabled(CONCRETE_TAB_ID, hasDocument) === true
+  hits[ALUMINUM_TAB_ID] = ribbon.setTabEnabled(ALUMINUM_TAB_ID, hasDocument) === true
   return { enabled, hits }
 }
 
 /**
- * 订阅 store，把"有没有可用结果"实时同步到三个页签。
+ * 订阅 store，把"有没有可用结果"实时同步到四个页签。
  *
  * 首次调用立即同步一次（首屏可能已经有结果：刷新页面后工作台先读到快照）。
  * 之后每次快照变化都重新同步——求解完成、编辑文档（服务端置 stale）、
@@ -112,7 +115,7 @@ export function createResultTabGate({ api, store } = {}) {
   let retryTimer = null
   let retryCount = 0
 
-  /** 钢结构 / 混凝土页签由**另外两个插件**注册：装配顺序可能晚于本插件。 */
+  /** 钢结构 / 混凝土 / 铝合金页签由**另外三个插件**注册：装配顺序可能晚于本插件。 */
   const MAX_RETRIES = 4
   const RETRY_DELAY_MS = 250
 
@@ -124,7 +127,7 @@ export function createResultTabGate({ api, store } = {}) {
   }
 
   /**
-   * 页签迟到的兜底：本插件先装配时 `steel` / `concrete` 还没注册，
+   * 页签迟到的兜底：本插件先装配时 `steel` / `concrete` / `aluminum` 还没注册，
    * `setTabEnabled` 会返回"未命中"。它们通常在同一次 `loadClientPlugins`
    * 里稍后注册，所以做**有限次**延时重试（不是轮询）；全部命中或次数用尽即停。
    */
