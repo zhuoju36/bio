@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "铝合金结构设计插件（GB 50429-2007 拉压/受弯/压弯/稳定）：首选项 + 设计组 + 构件覆盖项，独立 Ribbon「铝合金设计」",
+  "description": "铝合金结构设计插件（GB 50429-2007 拉压/受弯/压弯/稳定）：首选项 + 设计组 + 构件覆盖项，共享 Ribbon「构件」页签的铝合金分组",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

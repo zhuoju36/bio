@@ -2,7 +2,7 @@
  * 「结果」类页签的**启用 / 禁用**驱动（用户需求 9）。
  *
  * 用户原话：「求解前没有结果数据，或结果数据与当前模型版本 hash 不符的时候，
- * 直接禁用结果、钢结构、混凝土、铝合金、木结构的 Ribbon 标签页」。
+ * 直接禁用结果 Ribbon 标签页」。
  *
  * ## 判据只有一份，不另算 hash
  *
@@ -16,32 +16,28 @@
  * 所以这里不重新比较哈希，直接复用既有判据：
  * {@link viewHasResults}（`result-presence.js`）已经把 `stale` 与
  * "结果里到底有没有工况 / 组合 / 模态 / 时程"合成一个结论。再按需求加一条
- * "必须有文档"。任何一条不满足 → 五个页签一起禁用；满足 → 一起恢复。
+ * "必须有文档"：结果页签只在有可用结果时启用（无文档也禁用），构件页签
+ * 只要有文档就启用。
  *
- * ## 为什么五个页签一起
+ * ## 为什么构件页签只看有没有文档
  *
- * 钢结构 / 混凝土 / 铝合金 / 木结构页签的验算结果也是从同一次求解结果算出来的；结果没有或过期时
- * 它们同样没有可看的数字。整页禁用比"进去以后每个按钮都灰着"更早、更清楚。
+ * 四个设计插件现在共用「构件」页签：它包含「首选项 / 设计组 / 构件覆盖项」
+ * 等求解前配置，所以有文档即保持可点；页签内的「运行验算 / D/C 云图」已有
+ * 逐按钮门控。
  */
 
 import { viewHasResults } from './result-presence.js'
 
 /** 平台内置「结果」页签 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
 export const RESULT_TAB_ID = 'result'
-/** 钢结构设计插件注册的页签 id（`bio-plugin-steel-design` 的 `STEEL_TAB_ID`）。 */
-export const STEEL_TAB_ID = 'steel'
-/** 混凝土设计插件注册的页签 id（`bio-plugin-concrete-design` 的 `CONCRETE_TAB_ID`）。 */
-export const CONCRETE_TAB_ID = 'concrete'
-/** 铝合金设计插件注册的页签 id（`bio-plugin-aluminum-design` 的 `ALUMINUM_TAB_ID`）。 */
-export const ALUMINUM_TAB_ID = 'aluminum'
-/** 木结构设计插件注册的页签 id（`bio-plugin-timber-design` 的 `TIMBER_TAB_ID`）。 */
-export const TIMBER_TAB_ID = 'timber'
+/** 四个设计插件共用、由结构工作台注册的「构件」页签 id。 */
+export const MEMBER_DESIGN_TAB_ID = 'member-design'
 
-/** 受"有没有可用结果"控制的页签（顺序稳定，测试按它断言）。 */
-export const RESULT_TAB_IDS = Object.freeze([RESULT_TAB_ID, STEEL_TAB_ID, CONCRETE_TAB_ID, ALUMINUM_TAB_ID, TIMBER_TAB_ID])
+/** 结果类页签（顺序稳定，测试按它断言）。 */
+export const RESULT_TAB_IDS = Object.freeze([RESULT_TAB_ID, MEMBER_DESIGN_TAB_ID])
 
 /**
- * 快照 → 五个结果类页签该不该启用。
+ * 快照 → 两个页签该不该启用。
  *
  * @param {{document?: unknown, run?: unknown, stale?: unknown}|null|undefined} state
  *       工作台 store 快照
@@ -74,7 +70,7 @@ export function resultTabsAvailability(state) {
 /**
  * 把当前快照应用到功能区。
  *
- * `setTabEnabled` 对未知 id 返回 false（例如当前 profile 没装钢结构插件），
+ * `setTabEnabled` 对未知 id 返回 false（例如旧宿主没有注册共享「构件」页签），
  * 那是正常装配状态，不是错误：命中情况原样返回给测试/诊断。
  *
  * @param {object|null|undefined} ribbon `api.shell.ribbon`
@@ -89,17 +85,14 @@ export function applyResultTabAvailability(ribbon, state) {
   const { enabled, hasDocument } = resultTabsAvailability(state)
   const hits = {}
   hits[RESULT_TAB_ID] = ribbon.setTabEnabled(RESULT_TAB_ID, enabled) === true
-  // 钢结构 / 混凝土 / 铝合金 / 木结构页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，
-  // 只要有文档即保持可点；页签内的「运行验算 / D/C 云图」已有逐按钮门控。
-  hits[STEEL_TAB_ID] = ribbon.setTabEnabled(STEEL_TAB_ID, hasDocument) === true
-  hits[CONCRETE_TAB_ID] = ribbon.setTabEnabled(CONCRETE_TAB_ID, hasDocument) === true
-  hits[ALUMINUM_TAB_ID] = ribbon.setTabEnabled(ALUMINUM_TAB_ID, hasDocument) === true
-  hits[TIMBER_TAB_ID] = ribbon.setTabEnabled(TIMBER_TAB_ID, hasDocument) === true
+  // 构件页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，只要有文档即
+  // 保持可点；页签内的「运行验算 / D/C 云图」已有逐按钮门控。
+  hits[MEMBER_DESIGN_TAB_ID] = ribbon.setTabEnabled(MEMBER_DESIGN_TAB_ID, hasDocument) === true
   return { enabled, hits }
 }
 
 /**
- * 订阅 store，把"有没有可用结果"实时同步到五个页签。
+ * 订阅 store，把"有没有可用结果"实时同步到两个页签。
  *
  * 首次调用立即同步一次（首屏可能已经有结果：刷新页面后工作台先读到快照）。
  * 之后每次快照变化都重新同步——求解完成、编辑文档（服务端置 stale）、
@@ -118,7 +111,7 @@ export function createResultTabGate({ api, store } = {}) {
   let retryTimer = null
   let retryCount = 0
 
-  /** 钢结构 / 混凝土 / 铝合金 / 木结构页签由**另外四个插件**注册：装配顺序可能晚于本插件。 */
+  /** 「构件」页签由工作台注册；保留有限次重试以兼容页签晚注册的装配顺序。 */
   const MAX_RETRIES = 4
   const RETRY_DELAY_MS = 250
 
@@ -130,7 +123,7 @@ export function createResultTabGate({ api, store } = {}) {
   }
 
   /**
-   * 页签迟到的兜底：本插件先装配时 `steel` / `concrete` / `aluminum` / `timber` 还没注册，
+   * 页签迟到的兜底：页签尚未注册时 `setTabEnabled` 会返回"未命中"，
    * `setTabEnabled` 会返回"未命中"。它们通常在同一次 `loadClientPlugins`
    * 里稍后注册，所以做**有限次**延时重试（不是轮询）；全部命中或次数用尽即停。
    */

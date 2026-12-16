@@ -11,6 +11,7 @@ import { test } from 'node:test'
 
 import { setLocale, translate } from '../i18n.js'
 import { workbenchClient } from '../index.js'
+import { MEMBER_DESIGN_TAB_ID } from '../result-tabs.js'
 import {
   UNITS_MENU_CLASS,
   UNITS_MENU_ITEM_CLASS,
@@ -113,10 +114,15 @@ test('单位状态项：id 稳定、中英文案是函数（切语言即变）�
  */
 function createStatusApi({ withStatus = true } = {}) {
   const statusItems = new Map()
+  const tabs = new Map()
   const notifications = []
   const api = {
     registerPanel: () => () => {},
     registerRibbonCommand: () => () => {},
+    registerRibbonTab(tab) {
+      tabs.set(tab.id, tab)
+      return () => tabs.delete(tab.id)
+    },
     // apply 会发布 bio.selection.v1；给最小注册表，装配期不应因缺 services 告警。
     services: {
       provide: () => () => {},
@@ -142,8 +148,23 @@ function createStatusApi({ withStatus = true } = {}) {
       }
     }
   }
-  return { api, statusItems, notifications }
+  return { api, statusItems, tabs, notifications }
 }
+
+test('装配：登记共享「构件」Ribbon 页签；卸载时注销', () => {
+  const { api, tabs, notifications } = createStatusApi()
+  const dispose = workbenchClient.apply(api)
+  try {
+    assert.deepEqual(notifications, [], '装配期间不应有注册失败/连接失败提示')
+    const tab = tabs.get(MEMBER_DESIGN_TAB_ID)
+    assert.ok(tab, '工作台必须登记四个设计插件共用的「构件」页签')
+    assert.equal(tab.title, '构件')
+    assert.equal(tab.order, 1000)
+  } finally {
+    dispose()
+  }
+  assert.equal(tabs.has(MEMBER_DESIGN_TAB_ID), false, '卸载必须注销共享页签')
+})
 
 test('装配：注册恰好一条 struct-workbench.units；卸载时注销', () => {
   const { api, statusItems, notifications } = createStatusApi()

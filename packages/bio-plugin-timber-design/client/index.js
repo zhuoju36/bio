@@ -1,7 +1,7 @@
 /**
- * 木结构设计插件的**客户端模块**：独立 Ribbon「木结构」，结果走对话框。
+ * 木结构设计插件的**客户端模块**：共享 Ribbon「构件」页签的木结构分组，结果走对话框。
  *
- * 这是 M0 的「独立 Ribbon 标签」到 M4 的完整界面入口：
+ * 这是 M0 的「构件页签分组」到 M4 的完整界面入口：
  *
  * | 命令 | 行为 |
  * |---|---|
@@ -14,8 +14,8 @@
  * | `timber.export` | 导出 CSV / Markdown / HTML |
  *
  * **不注册右栏面板**（P308 用户裁决）：结果只在对话框里看，右栏不出现
- * 「木结构设计」标签。禁用插件后这些命令、对话框与 Ribbon 标签一起消失
- * （客户端模块不加载），基础结构插件完全不受影响。
+ * 「木结构设计」标签。禁用插件后这些命令、对话框与「构件」页签里的木结构
+ * 分组一起消失（客户端模块不加载），基础结构插件完全不受影响。
  */
 
 import { timberApi } from './api.js'
@@ -31,7 +31,7 @@ import { TIMBER_UTILIZATION_PROVIDER_ID, registerTimberUtilizationProvider } fro
 import { ensureStyles } from './ui.js'
 
 export const PLUGIN_ID = 'bio-plugin-timber-design'
-export const TIMBER_TAB_ID = 'timber'
+export const MEMBER_DESIGN_TAB_ID = 'member-design'
 
 const ICON_PREFERENCES =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -72,8 +72,8 @@ function showResults(api, tab) {
 export default {
   id: PLUGIN_ID,
   apply(api) {
-    if (api === null || typeof api !== 'object' || typeof api.shell?.registerRibbonTab !== 'function') {
-      throw new Error('bio-plugin-timber-design: host facade must provide api.shell.registerRibbonTab(command)')
+    if (api === null || typeof api !== 'object' || typeof api.shell?.registerRibbonCommand !== 'function') {
+      throw new Error('bio-plugin-timber-design: host facade must provide api.shell.registerRibbonCommand(command)')
     }
     ensureStyles(api)
     const disposers = []
@@ -82,22 +82,8 @@ export default {
     // 禁用本插件后客户端模块不加载，这个 provider 自然消失（基础视口回到
     // 普通构件色）。注册在前：功能区第一次 sync 就能出现「结果云图」按钮。
     disposers.push(registerTimberUtilizationProvider())
-    disposers.push(
-      api.shell.registerRibbonTab({
-        id: TIMBER_TAB_ID,
-        title: '木结构',
-        // P313：木结构页签排到**所有页签最后**。平台页签最大 order = 80，
-        // CAD 插件自己的页签落在 15–90；取一个远大于它们的槽位，换 profile
-        // 时也不会被别的插件页签挤到前面。
-        order: 1002,
-        empty: {
-          title: '暂无木结构命令',
-          hint: '请先装配 bio-plugin-timber-design 并在其首选项里设置设计参数。',
-        },
-      }),
-    )
     const command = (spec) => {
-      disposers.push(api.shell.registerRibbonCommand({ tab: TIMBER_TAB_ID, ...spec }))
+      disposers.push(api.shell.registerRibbonCommand({ tab: MEMBER_DESIGN_TAB_ID, ...spec }))
     }
 
     /**
@@ -129,12 +115,12 @@ export default {
     command({
       id: 'timber.preferences',
       title: '首选项',
-      group: 'timber-settings',
-      groupLabel: '设计参数',
-      // 组序 = 组内最小 order（bio-ui `orderedGroups`）。三组显式分段：
-      // 设计参数 10s → 设计 40s → 结果 50s，不靠 group id 的字母序。
-      order: 10,
-      size: 'large',
+      group: 'member-timber',
+      groupLabel: '木结构',
+      // 同材料 7 个命令共享一个分组；order 同时决定组内顺序和「构件」页签内
+      // 四个材料分组的排列（钢结构 10s → 混凝土 20s → 铝合金 30s → 木结构 40s）。
+      order: 40,
+      size: 'small',
       icon: ICON_PREFERENCES,
       hint: '规范版本、等级组别、使用条件/年限/含水率、K/L/le/侧向支承、e0、挠度类别、D/C 限值',
       run: () => {
@@ -146,9 +132,9 @@ export default {
     command({
       id: 'timber.groups',
       title: '设计组',
-      group: 'timber-settings',
-      order: 11,
-      size: 'large',
+      group: 'member-timber',
+      order: 41,
+      size: 'small',
       icon: ICON_GROUP,
       hint: '组名 + 构件集合 + 组级覆盖项（一个构件只属于一个组）',
       run: () => {
@@ -160,9 +146,9 @@ export default {
     command({
       id: 'timber.overrides',
       title: '构件覆盖项',
-      group: 'timber-settings',
-      order: 12,
-      size: 'large',
+      group: 'member-timber',
+      order: 42,
+      size: 'small',
       icon: ICON_OVERRIDE,
       hint: 'K/L、le、侧向支承、组别、受压/挠度类别、e0、设计截面、D/C 限值（优先级最高）',
       run: () => {
@@ -174,9 +160,9 @@ export default {
     command({
       id: 'timber.run',
       title: '运行验算',
-      group: 'timber-design',
-      groupLabel: '设计',
-      order: 40,
+      group: 'member-timber',
+      groupLabel: '木结构',
+      order: 43,
       size: 'large',
       icon: ICON_RUN,
       hint: '用户点击触发；读最近一次成功求解结果，不做求解',
@@ -197,10 +183,10 @@ export default {
     command({
       id: 'timber.results',
       title: '结果',
-      group: 'timber-results',
-      groupLabel: '结果',
-      order: 50,
-      size: 'large',
+      group: 'member-timber',
+      groupLabel: '木结构',
+      order: 44,
+      size: 'small',
       icon: ICON_RESULT,
       hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
       // P333：默认停在「控制项」；打开时不加载构件/结果表数据。
@@ -209,9 +195,9 @@ export default {
     command({
       id: 'timber.cloud',
       title: 'D/C 云图',
-      group: 'timber-results',
-      order: 51,
-      size: 'large',
+      group: 'member-timber',
+      order: 45,
+      size: 'small',
       icon: ICON_CLOUD,
       // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
       enabled: () => cloudDisabledReasonOf(designState.get()) === null,
@@ -232,8 +218,8 @@ export default {
     command({
       id: 'timber.export',
       title: '导出报告',
-      group: 'timber-results',
-      order: 52,
+      group: 'member-timber',
+      order: 46,
       size: 'small',
       icon: ICON_EXPORT,
       hint: 'CSV / Markdown / HTML（含依据、限制、逐站结果、构件级判据）',

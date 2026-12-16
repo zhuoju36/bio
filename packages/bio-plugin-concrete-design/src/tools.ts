@@ -82,7 +82,7 @@ export function concreteTools(deps: ConcreteToolsDeps): readonly ToolDescriptor[
             available: false,
             stale: state.resultStale,
             reason: state.resultStale
-              ? '上一次验算结果已过期（文档/求解结果变了）；请让用户在 Ribbon「混凝土 → 运行验算」重新运行。'
+              ? '上一次验算结果已过期（文档/求解结果变了）；请让用户在 Ribbon「构件 → 混凝土 → 运行验算」重新运行。'
               : '还没有运行过混凝土验算；请让用户点「运行验算」（AI 不得自行求解/验算）。',
           }
         }

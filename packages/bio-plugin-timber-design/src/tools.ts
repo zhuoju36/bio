@@ -104,7 +104,7 @@ export function timberTools(deps: TimberToolsDeps): readonly ToolDescriptor[] {
             stale: state.resultStale,
             reason:
               state.resultStale
-                ? '上一次验算结果已过期（文档/求解结果/设计参数变了）；请让用户在 Ribbon「木结构 → 运行验算」重新运行。'
+                ? '上一次验算结果已过期（文档/求解结果/设计参数变了）；请让用户在 Ribbon「构件 → 木结构 → 运行验算」重新运行。'
                 : '还没有运行过木结构验算；请让用户点「运行验算」（AI 不得自行求解/验算）。',
           }
         }

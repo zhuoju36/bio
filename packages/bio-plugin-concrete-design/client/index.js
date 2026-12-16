@@ -1,5 +1,5 @@
 /**
- * 混凝土设计插件的**客户端模块**：独立 Ribbon「混凝土」，结果走对话框。
+ * 混凝土设计插件的**客户端模块**：共享 Ribbon「构件」页签的混凝土分组，结果走对话框。
  *
  * | 命令 | 行为 |
  * |---|---|
@@ -12,8 +12,8 @@
  * | `concrete.export` | 导出 CSV / Markdown / HTML |
  *
  * **不注册右栏面板**：结果只在对话框里看，右栏不出现「混凝土设计」标签。
- * 禁用插件后这些命令、对话框与 Ribbon 标签一起消失（客户端模块不加载），
- * 基础结构插件完全不受影响。
+ * 禁用插件后这些命令、对话框与「构件」页签里的混凝土分组一起消失
+ * （客户端模块不加载），基础结构插件完全不受影响。
  *
  * ## P326/P331 resultColorProvider
  *
@@ -37,7 +37,7 @@ import { CONCRETE_DC_PROVIDER_ID, registerConcreteDcProvider } from './result-co
 import { ensureStyles } from './ui.js'
 
 export const PLUGIN_ID = 'bio-plugin-concrete-design'
-export const CONCRETE_TAB_ID = 'concrete'
+export const MEMBER_DESIGN_TAB_ID = 'member-design'
 
 const ICON_PREFERENCES =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -72,28 +72,16 @@ function showResults(api, tab) {
 export default {
   id: PLUGIN_ID,
   apply(api) {
-    if (api === null || typeof api !== 'object' || typeof api.shell?.registerRibbonTab !== 'function') {
-      throw new Error('bio-plugin-concrete-design: host facade must provide api.shell.registerRibbonTab(command)')
+    if (api === null || typeof api !== 'object' || typeof api.shell?.registerRibbonCommand !== 'function') {
+      throw new Error('bio-plugin-concrete-design: host facade must provide api.shell.registerRibbonCommand(command)')
     }
     ensureStyles(api)
     const disposers = []
     // P331：真正注册 `concrete.dc` provider（不再是探测/预留）。注册在前：
     // 基础功能区下一次 sync 就会出现「结果云图 · 混凝土 D/C」按钮。
     disposers.push(registerConcreteDcProvider())
-    disposers.push(
-      api.shell.registerRibbonTab({
-        id: CONCRETE_TAB_ID,
-        title: '混凝土',
-        // 排在钢结构（1000）之后，保证独立页签在最右；平台页签最大 order=80。
-        order: 1001,
-        empty: {
-          title: '暂无混凝土命令',
-          hint: '请先装配 bio-plugin-concrete-design 并在其首选项里设置设计参数。',
-        },
-      }),
-    )
     const command = (spec) => {
-      disposers.push(api.shell.registerRibbonCommand({ tab: CONCRETE_TAB_ID, ...spec }))
+      disposers.push(api.shell.registerRibbonCommand({ tab: MEMBER_DESIGN_TAB_ID, ...spec }))
     }
 
     /**
@@ -124,10 +112,10 @@ export default {
     command({
       id: 'concrete.preferences',
       title: '首选项',
-      group: 'concrete-settings',
-      groupLabel: '设计参数',
-      order: 10,
-      size: 'large',
+      group: 'member-concrete',
+      groupLabel: '混凝土',
+      order: 20,
+      size: 'small',
       icon: ICON_PREFERENCES,
       hint: '规范版本、抗震等级、混凝土/钢筋强度、保护层、默认配筋率、D/C 限值',
       run: () => {
@@ -139,9 +127,9 @@ export default {
     command({
       id: 'concrete.groups',
       title: '设计组',
-      group: 'concrete-settings',
-      order: 11,
-      size: 'large',
+      group: 'member-concrete',
+      order: 21,
+      size: 'small',
       icon: ICON_GROUP,
       hint: '组名 + 构件集合（一个构件只属于一个组）',
       run: () => {
@@ -153,9 +141,9 @@ export default {
     command({
       id: 'concrete.overrides',
       title: '构件覆盖项',
-      group: 'concrete-settings',
-      order: 12,
-      size: 'large',
+      group: 'member-concrete',
+      order: 22,
+      size: 'small',
       icon: ICON_OVERRIDE,
       hint: 'b/h、as、保护层、纵筋/箍筋等级、抗震等级、D/C 限值（优先级最高）',
       run: () => {
@@ -167,9 +155,9 @@ export default {
     command({
       id: 'concrete.run',
       title: '运行验算',
-      group: 'concrete-design',
-      groupLabel: '设计',
-      order: 40,
+      group: 'member-concrete',
+      groupLabel: '混凝土',
+      order: 23,
       size: 'large',
       icon: ICON_RUN,
       hint: '用户点击触发；读最近一次成功求解结果，不做求解',
@@ -189,10 +177,10 @@ export default {
     command({
       id: 'concrete.results',
       title: '结果',
-      group: 'concrete-results',
-      groupLabel: '结果',
-      order: 50,
-      size: 'large',
+      group: 'member-concrete',
+      groupLabel: '混凝土',
+      order: 24,
+      size: 'small',
       icon: ICON_RESULT,
       hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
       run: () => showResults(api),
@@ -200,9 +188,9 @@ export default {
     command({
       id: 'concrete.cloud',
       title: 'D/C 云图',
-      group: 'concrete-results',
-      order: 51,
-      size: 'large',
+      group: 'member-concrete',
+      order: 25,
+      size: 'small',
       icon: ICON_CLOUD,
       // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
       enabled: () => cloudDisabledReasonOf(designState.get()) === null,
@@ -222,8 +210,8 @@ export default {
     command({
       id: 'concrete.export',
       title: '导出报告',
-      group: 'concrete-results',
-      order: 52,
+      group: 'member-concrete',
+      order: 26,
       size: 'small',
       icon: ICON_EXPORT,
       hint: 'CSV / Markdown / HTML（含依据、限制、逐站结果）',
