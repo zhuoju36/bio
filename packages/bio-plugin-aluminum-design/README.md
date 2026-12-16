@@ -37,4 +37,4 @@
 
 ## 集成状态
 
-本包已包含服务端插件入口、HTTP `/api/aluminum/*`、sidecar（`<DATA_DIR>/aluminum-design/<guid>.json`）、只读 AI 工具、客户端 Ribbon/对话框，以及 `bio-plugin-struct` 的 Node 解析桥。**尚未**接入 profile、suite manifest、demo bundle、根 tsconfig/root package 清单——由后续集成步骤完成。
+本包已包含服务端插件入口、HTTP `/api/aluminum/*`、sidecar（`<DATA_DIR>/aluminum-design/<guid>.json`）、只读 AI 工具、客户端 Ribbon/对话框，以及 `bio-plugin-struct` 的 Node 解析桥。已接入 `struct` profile、`bio-suite-struct` 的 manifest/bundle、demo 依赖、根 `tsconfig`/`typecheck`/发布意图清单，以及 AI 工具手册（`docs/ai-tools/aluminum-design.md`）。

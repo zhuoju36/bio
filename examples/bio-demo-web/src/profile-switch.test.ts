@@ -79,6 +79,7 @@ const STRUCT_REPORT = report([
   'bio-plugin-struct-tools',
   'bio-plugin-steel-design',
   'bio-plugin-concrete-design',
+  'bio-plugin-aluminum-design',
   'bio-plugin-files',
 ])
 
@@ -615,6 +616,7 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
     'bio-plugin-struct-tools',
     'bio-plugin-steel-design',
     'bio-plugin-concrete-design',
+    'bio-plugin-aluminum-design',
     'bio-plugin-files',
   ])
   // 软依赖也不写：否则装配报告会把"故意不装 CAD"报成降级噪声。
@@ -1065,6 +1067,7 @@ test('切换专业按目标 profile 的插件开关过滤：切回被禁用插�
       'bio-plugin-struct',
       'bio-plugin-steel-design',
       'bio-plugin-concrete-design',
+      'bio-plugin-aluminum-design',
       'bio-plugin-files',
     ],
   )

@@ -125,6 +125,16 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           client: './client/index.js',
         },
         {
+          id: 'bio-plugin-aluminum-design',
+          entry: '@building-in-one/bio-plugin-aluminum-design',
+          name: '铝合金设计',
+          trustLevel: 'official',
+          provides: ['aluminumDesign'],
+          capabilities: ['struct.aluminum-design'],
+          requires: ['bio-plugin-struct-workbench'],
+          client: './client/index.js',
+        },
+        {
           id: 'bio-plugin-files',
           entry: '@building-in-one/bio-plugin-files',
           name: '文件管理器',
@@ -145,6 +155,7 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
     'struct.tools',
     'struct.steel-design',
     'struct.concrete-design',
+    'struct.aluminum-design',
   ],
   permissions: ['ui.ribbon', 'ai.tools'],
   engines: {

@@ -240,6 +240,18 @@ const STRUCT_LAYER = {
       // 独立 Ribbon「混凝土」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
+    {
+      id: 'bio-plugin-aluminum-design',
+      entry: '@building-in-one/bio-plugin-aluminum-design',
+      name: '铝合金设计',
+      trustLevel: 'official' as const,
+      // 只提供设计参数/验算服务（sidecar 不写基础文档）；读 workbench 的只读结果。
+      provides: ['aluminumDesign'],
+      capabilities: ['struct.aluminum-design'],
+      requires: ['bio-plugin-struct-workbench'],
+      // 独立 Ribbon「铝合金设计」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      client: './client/index.js',
+    },
     FILES_MANIFEST,
   ],
 }

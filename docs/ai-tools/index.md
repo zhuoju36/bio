@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（21 篇）
+## 主题（22 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -24,13 +24,14 @@
 | [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 72 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [混凝土设计：首选项、设计组、构件覆盖项与查结果](concrete-design.md) | 混凝土设计插件（`bio-plugin-concrete-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「混凝土 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
+| [铝合金设计：首选项、设计组、构件覆盖项与查结果](aluminum-design.md) | 铝合金设计插件（`bio-plugin-aluminum-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「铝合金设计 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [建筑日照分析：GB 50180 规范判定、报告导出与 sunlight.* 工具](sunlight-analysis.md) | 日照分析只看**用户眼前这个三维场景**：`sunlight.run_analysis` 在浏览器里用三角网格 BVH 打阴影射线算出每个采样点的累计日照，`sunlight.export_report` 把最近一次结果导成 Markdown + CSV **文本**。工具不写几何文档、不落盘；判定口径是 GB 50180-2018 4.0.9，采样点是场景顶点而不是"底层窗台面"。 | 4 |
 | [建筑方案场地规划：真北、红线退距、控高包络与 site.* 工具](site-planning.md) | 场地面向"建筑方案"（`arch-scheme`）：`site.*` 工具把场地基准写进文档级 `bio.site.context.v1`（真北/经纬度/红线/控高/地形/周边遮挡体标记），再复用同一份上下文给日照与指标。工具写文档是**一条 undo**（绑红线是两条：对象角色 + 文档），只读工具不写任何东西。 | 9 |
 | [经济技术指标：实时核算、快照比选与 metrics.* 工具](metrics-analysis.md) | 指标面向"建筑方案"（`arch-scheme`）：`metrics.*` 工具只读当前三维场景与场地上下文，算出总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度，并与规划限值比对。**面积优先用 arch-mass 的逐层切片**（`arch-mass.context.v1.getFloorAreas()`），没有服务/缓存时回退 AABB 包围盒估算（`caliber.floorAreaSource` 标明来源）、净用地来自场地、超限判定为"当前值 > 限值才超限"；快照只存数字、不写文档。 | 13 |
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（317 个）
+## 工具 → 主题（328 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -38,7 +39,7 @@
 | `struct.get_document_sample` | read | 看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、节点 joint / 构件 / 样式 / 工况 / 组合样本、字段特征、荷载与组合规模 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.get_document_stats` | read | 按类型统计当前文档：joint 数 / 构件 byKind（含 link） / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、工况按类型与… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.query_document` | read | 按集合筛选/排序/分页读取少量对象：collection = members / joints / loads / patterns / cases / combinatio… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
-| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md)、[concrete-design](concrete-design.md) |
+| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md)、[concrete-design](concrete-design.md)、[aluminum-design](aluminum-design.md) |
 | `struct.check` | read | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.query_result` | read | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.capacity` | read | 只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因 | [overview](overview.md)、[analysis-results](analysis-results.md) |
@@ -322,6 +323,17 @@
 | `concrete.set_member_override` | irreversible | 设置一个构件的设计覆盖项（b/h、as、保护层、混凝土/纵筋/箍筋等级、抗震等级、D/C 限值） | [concrete-design](concrete-design.md) |
 | `concrete.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [concrete-design](concrete-design.md) |
 | `concrete.list_supported` | read | 列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/双向偏心/二阶效应等） | [concrete-design](concrete-design.md) |
+| `aluminum.get_state` | read | 读取铝合金设计的当前状态：首选项、设计组、构件覆盖项、构件清单、最近一次验算结果（若有）与 sidecar 校验问题 | [aluminum-design](aluminum-design.md) |
+| `aluminum.query_results` | read | 查询最近一次**用户已运行**的铝合金验算结果摘要：构件控制 D/C、控制组合/判据/条文、失败与跳过项 | [aluminum-design](aluminum-design.md) |
+| `aluminum.get_report` | read | 读取最近一次用户已运行验算的 Markdown/CSV/HTML 报告全文（含依据、限制、逐站结果） | [aluminum-design](aluminum-design.md) |
+| `aluminum.update_preferences` | irreversible | 更新铝合金设计首选项（规范版本固定 GB 50429-2007；可改默认 K、L、β1、βmx/βmy、D/C 限值） | [aluminum-design](aluminum-design.md) |
+| `aluminum.list_design_groups` | read | 列出铝合金设计组（组名、构件集合、组覆盖项）与每个构件所属的组 | [aluminum-design](aluminum-design.md) |
+| `aluminum.save_design_group` | irreversible | 新建或更新一个设计组（按 id） | [aluminum-design](aluminum-design.md) |
+| `aluminum.delete_design_group` | irreversible | 删除一个设计组（组内覆盖项一并消失；构件级覆盖项不受影响） | [aluminum-design](aluminum-design.md) |
+| `aluminum.get_member_design` | read | 查看一个构件的设计参数三层继承（默认/设计组/构件覆盖 + 生效值 + 来源），用于解释“这个 Kx 是从哪来的” | [aluminum-design](aluminum-design.md) |
+| `aluminum.set_member_override` | irreversible | 设置一个构件的设计覆盖项（K/L、β1、β、设计截面、D/C 限值） | [aluminum-design](aluminum-design.md) |
+| `aluminum.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [aluminum-design](aluminum-design.md) |
+| `aluminum.list_supported` | read | 列出首版支持的铝合金牌号/状态、截面形状、硬化类别与不适用项 | [aluminum-design](aluminum-design.md) |
 | `sunlight.get_state` | read | 读取当前日照分析状态：城市/经纬度/时区/真北偏角、建筑气候区划与老年人标准选项、计算日（含是否规范判定日）、最近一次累计日照结果的摘要（模式、采样点数、时间窗与步长、平均/… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
 | `sunlight.set_city` | reversible | 设置日照分析的场地条件 | [sunlight-analysis](sunlight-analysis.md) |
 | `sunlight.run_analysis` | reversible | 在**当前三维场景**上跑一次累计日照分析（BVH 阴影射线，WebWorker 或主线程分块），返回摘要：模式、采样点数、时间窗与步长、平均/最小/最大累计分钟数、遮挡体网… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
