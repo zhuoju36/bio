@@ -1287,10 +1287,11 @@ export const workbenchMessages = {
     'workbench.count-roots': '{count} 根',
     'workbench.list-separator': '、',
     'workbench.material.concrete': '混凝土',
-    'workbench.material.steel': '钢',
+    'workbench.material.steel': '钢材',
     'workbench.material.composite': '组合',
     'workbench.material.rebar': '钢筋',
-    'workbench.material.aluminum': '铝',
+    'workbench.material.aluminum': '铝合金',
+    'workbench.material.timber': '木材',
     'workbench.material.other': '其它',
     'workbench.entity-section-family.frame': '框架截面',
     'workbench.entity-section-family.surface': '面截面',
@@ -4317,6 +4318,7 @@ export const workbenchMessages = {
     'workbench.material.composite': 'Composite', // needs-review
     'workbench.material.rebar': 'Rebar', // needs-review
     'workbench.material.aluminum': 'Aluminum', // needs-review
+    'workbench.material.timber': 'Timber', // needs-review
     'workbench.material.other': 'Other', // needs-review
     'workbench.entity-section-family.frame': 'Frame section', // needs-review
     'workbench.entity-section-family.surface': 'Surface section', // needs-review

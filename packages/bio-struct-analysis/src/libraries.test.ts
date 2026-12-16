@@ -192,6 +192,33 @@ test('materialFromLibrary：v6 顶层强度字段显式拒绝；v8 design 允许
   assert.deepEqual(materialFromLibrary(materialLibrary(), designEntry).design, { fcu: 3.0e4 })
 })
 
+test('materialFromLibrary：木材顺纹设计强度（ft0 / fc0 / fm / fv）随 design 快照并可往返', () => {
+  const entry: MaterialLibraryEntry = {
+    entryId: 'TC17',
+    name: 'TC17 木材',
+    kind: 'timber',
+    grade: 'TC17',
+    elastic: { E: 1.0e7, nu: 0.3, density: 5.0, alpha: 5.0e-6 },
+    design: { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3 },
+  }
+  const snapshot = materialFromLibrary(materialLibrary([entry]), entry)
+  assert.equal(snapshot.kind, 'timber')
+  assert.deepEqual(snapshot.design, { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3 })
+
+  const documentMaterial: StructMaterial = { ...snapshot, id: 'mat-timber' }
+  assert.deepEqual(materialToLibraryEntry(documentMaterial).design, {
+    ft0: 10e3,
+    fc0: 16e3,
+    fm: 17e3,
+    fv: 1.7e3,
+  })
+  assert.deepEqual(
+    materialLibraryEntryProblems(entry),
+    [],
+    'timber 种类与顺纹设计强度必须被库契约接受',
+  )
+})
+
 test('materialFromLibrary：非法字段一次列全（entryId / name / kind / grade / E / nu / density / alpha）', () => {
   const broken = {
     entryId: '',

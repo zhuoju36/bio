@@ -9260,12 +9260,12 @@ function checkStructMaterial(
     if (!isRecord(design)) {
       add(
         'material-design-invalid',
-        `${label} 的 design 必须是对象（fc / ft / fy / fu / fcu，单位 kPa）。`,
+        `${label} 的 design 必须是对象（fc / ft / fy / fu / fcu / ft0 / fc0 / fm / fv，单位 kPa）。`,
         'error',
         `${subjectBase}.design`,
       )
     } else {
-      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu', 'ft0', 'fc0', 'fm', 'fv'] as const) {
         const value: unknown = design[key]
         if (value === undefined) continue
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
@@ -11020,7 +11020,10 @@ function validateProjectDocumentV8Core(
           const materialId = isRecord(part) ? part['materialId'] : undefined
           const material =
             typeof materialId === 'string' ? materialById.get(materialId) : undefined
-          if (material !== undefined && (material.kind === 'concrete' || material.kind === 'rebar')) {
+          if (
+            material !== undefined &&
+            (material.kind === 'concrete' || material.kind === 'rebar' || material.kind === 'timber')
+          ) {
             add(
               'surface-tension-membrane-material-kind',
               `${label} 的面刚度行为是 tension-membrane（张拉膜），但它引用的面截面 ` +

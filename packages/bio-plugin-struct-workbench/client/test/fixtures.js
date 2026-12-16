@@ -55,7 +55,7 @@ function v8MaterialOf(material) {
   return {
     id: `mat-${String(material.id)}`,
     name: String(material.name ?? `材料 ${String(material.id)}`),
-    kind: material.kind === 'steel' || material.kind === 'rebar' || material.kind === 'aluminum' || material.kind === 'other'
+    kind: material.kind === 'steel' || material.kind === 'rebar' || material.kind === 'aluminum' || material.kind === 'timber' || material.kind === 'other'
       ? material.kind
       : 'concrete',
     ...(typeof material.grade === 'string' ? { grade: material.grade } : {}),

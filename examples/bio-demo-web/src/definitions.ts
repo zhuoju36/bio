@@ -461,7 +461,7 @@ function candidateIssueFrom(
 
 /* ─────────────────────────── 材料 ─────────────────────────── */
 
-/** 材料种类清单（v8：concrete / steel / rebar / aluminum / other）。 */
+/** 材料种类清单（v8：concrete / steel / rebar / aluminum / timber / other）。 */
 function isMaterialKind(value: unknown): value is StructMaterialKind {
   return typeof value === 'string' && (STRUCT_MATERIAL_KINDS as readonly string[]).includes(value)
 }
@@ -558,12 +558,12 @@ function parseMaterialDefinition(
         ok: false,
         error: {
           code: 'material-design-invalid',
-          message: 'design 必须是对象（fc / ft / fy / fu / fcu，单位 kPa）。',
+          message: 'design 必须是对象（fc / ft / fy / fu / fcu / ft0 / fc0 / fm / fv，单位 kPa）。',
           field: 'material.design',
         },
       }
     }
-    for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+    for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu', 'ft0', 'fc0', 'fm', 'fv'] as const) {
       const value = designRaw[key]
       if (value === undefined || value === null) continue
       if (typeof value !== 'number' || !Number.isFinite(value)) {

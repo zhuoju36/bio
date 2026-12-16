@@ -1857,6 +1857,7 @@ export const STRUCT_MATERIAL_KINDS = [
   'steel',
   'rebar',
   'aluminum',
+  'timber',
   'other',
 ] as const
 
@@ -1931,6 +1932,19 @@ export interface StructMaterial {
     readonly fu?: number
     /** 混凝土立方体抗压（kPa）。 */
     readonly fcu?: number
+    /**
+     * 木材顺纹抗拉强度设计值（kPa，GB 50005-2017）。
+     *
+     * 木材是各向异性材料，`ft0` 的 `0` 表示**顺纹方向**；与 `fm` / `fv` 一起
+     * 供后续木结构设计插件按牌号复核。弹性求解只读 `elastic`，不读这些值。
+     */
+    readonly ft0?: number
+    /** 木材顺纹抗压强度设计值（kPa，GB 50005-2017）。 */
+    readonly fc0?: number
+    /** 木材抗弯强度设计值（kPa，GB 50005-2017）。 */
+    readonly fm?: number
+    /** 木材顺纹抗剪强度设计值（kPa，GB 50005-2017）。 */
+    readonly fv?: number
   }
   readonly constitutive?: MaterialConstitutive
   readonly color?: string

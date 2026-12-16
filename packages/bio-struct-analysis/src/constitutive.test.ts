@@ -297,6 +297,11 @@ test('constitutiveFromMaterial：缺 constitutive 时按材料种类给缺省', 
     defaultConstitutiveKindForMaterial({ ...material(), kind: 'rebar' }),
     'steel-plastic',
   )
+  assert.equal(
+    defaultConstitutiveKindForMaterial({ ...material(), kind: 'timber' }),
+    'elastic',
+    '木材按等效各向同性弹性材料，不默认进入钢材塑性本构',
+  )
   assert.equal(defaultConstitutiveKindForMaterial({ ...material(), kind: 'other' }), 'elastic')
   // 混凝土旧材料没有 constitutive：直接可用（fc 来自 design）。
   assert.equal(constitutiveFromMaterial(material()).kind, 'concrete-confined')

@@ -105,7 +105,7 @@ export interface MaterialLibraryEntry {
   readonly entryId: string
   /** 显示名（**只用于库选择列表**），允许与 `entryId` 不同；不写进文档实体。 */
   readonly name: string
-  /** 材料种类（v8：concrete / steel / rebar / aluminum / other）。 */
+  /** 材料种类（v8：concrete / steel / rebar / aluminum / timber / other）。 */
   readonly kind: StructMaterialKind
   /** 规范牌号（C30 / Q355 / HRB400）；只作标注与设计映射，不参与弹性刚度。 */
   readonly grade?: string
@@ -383,6 +383,10 @@ export function materialFromLibrary(
             ...(entry.design.fy === undefined ? {} : { fy: entry.design.fy }),
             ...(entry.design.fu === undefined ? {} : { fu: entry.design.fu }),
             ...(entry.design.fcu === undefined ? {} : { fcu: entry.design.fcu }),
+            ...(entry.design.ft0 === undefined ? {} : { ft0: entry.design.ft0 }),
+            ...(entry.design.fc0 === undefined ? {} : { fc0: entry.design.fc0 }),
+            ...(entry.design.fm === undefined ? {} : { fm: entry.design.fm }),
+            ...(entry.design.fv === undefined ? {} : { fv: entry.design.fv }),
           },
         }),
     ...(constitutive === undefined
@@ -425,6 +429,10 @@ export function materialToLibraryEntry(material: StructMaterial): MaterialLibrar
             ...(material.design.fy === undefined ? {} : { fy: material.design.fy }),
             ...(material.design.fu === undefined ? {} : { fu: material.design.fu }),
             ...(material.design.fcu === undefined ? {} : { fcu: material.design.fcu }),
+            ...(material.design.ft0 === undefined ? {} : { ft0: material.design.ft0 }),
+            ...(material.design.fc0 === undefined ? {} : { fc0: material.design.fc0 }),
+            ...(material.design.fm === undefined ? {} : { fm: material.design.fm }),
+            ...(material.design.fv === undefined ? {} : { fv: material.design.fv }),
           },
         }),
     ...(material.constitutive === undefined
@@ -734,9 +742,11 @@ export function materialLibraryEntryProblems(entry: MaterialLibraryEntry): reado
   const design: unknown = entry['design']
   if (design !== undefined) {
     if (!isRecord(design)) {
-      problems.push('design 给出时必须是对象（fc / ft / fy / fu / fcu，单位 kPa）')
+      problems.push(
+        'design 给出时必须是对象（fc / ft / fy / fu / fcu / ft0 / fc0 / fm / fv，单位 kPa）',
+      )
     } else {
-      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu'] as const) {
+      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu', 'ft0', 'fc0', 'fm', 'fv'] as const) {
         const value: unknown = design[key]
         if (value !== undefined && !(isFiniteNumber(value) && value >= 0)) {
           problems.push(`design.${key} 给出时必须是有限非负数（kPa），实际 ${describeValue(value)}`)

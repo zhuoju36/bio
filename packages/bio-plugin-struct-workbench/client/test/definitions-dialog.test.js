@@ -333,6 +333,22 @@ test('材料对话框：切换材料种类后 design 行显隐变化（钢显示
   assert.equal(isHidden(byClass(handle.root, 'defs-design-fc')), true)
 })
 
+test('材料对话框：切换到木材后显示 ft0/fc0/fm/fv，且不显示 fy/fu', async () => {
+  const doc = createStubDocument()
+  const { source } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+  choose(byClass(handle.root, 'defs-kind'), 'timber')
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-ft0')), false)
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-fc0')), false)
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-fm')), false)
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-fv')), false)
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-fy')), true)
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-fu')), true)
+  assert.equal(isHidden(byClass(handle.root, 'defs-design-fc')), true)
+})
+
 test('材料对话框：AI 写入刷新列表但不覆盖未保存草稿', async () => {
   const doc = createStubDocument()
   const store = createDefinitionsStore()

@@ -718,7 +718,7 @@ export function openMaterialDialog(api, options = {}) {
     })
   }
 
-  /** 设计强度行按材料种类显隐（混凝土 fc/ft/fcu；钢 / 钢筋 / 铝 fy/fu）。 */
+  /** 设计强度行按材料种类显隐（混凝土 fc/ft/fcu；钢 / 钢筋 / 铝合金 fy/fu；木材 ft0/fc0/fm/fv）。 */
   function renderDesignVisibility() {
     const keys = new Set(designFieldKeysOfKind(draft.kind))
     let any = false
@@ -1686,7 +1686,7 @@ export function openSectionDialog(api, options = {}) {
           labelWidth: SECTION_LABEL_WIDTH,
           help:
             role === null
-              ? '角色按材料种类自动判断（混凝土 / 钢 / 钢筋 / 其它）。'
+              ? `角色按材料种类自动判断（${MATERIAL_KIND_OPTIONS.map((item) => item.label).join(' / ')}）。`
               : `这个 part 的 role = ${role}（${PART_ROLE_LABELS[role] ?? role}），只列出兼容的材料。`,
         }).element,
       ]

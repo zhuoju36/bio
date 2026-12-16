@@ -259,6 +259,40 @@ test('材料：ν 越界 / 密度非正 / α 为负 / 名称为空都指出具�
   }
 })
 
+test('材料：timber 种类与顺纹设计强度（ft0 / fc0 / fm / fv）可写入；负值被拒绝', () => {
+  const { service } = createHarness()
+  const result = materialDefinitionRequest(
+    service,
+    createMaterialBody({
+      name: 'TC17',
+      kind: 'timber',
+      grade: 'TC17',
+      elastic: { E: 1.0e7, nu: 0.3, density: 5.0, alpha: 5.0e-6 },
+      design: { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3 },
+    }),
+  )
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const material = requireMaterial(service, 'TC17')
+  assert.equal(material.kind, 'timber')
+  assert.deepEqual(material.design, { ft0: 10e3, fc0: 16e3, fm: 17e3, fv: 1.7e3 })
+
+  const bad = materialDefinitionRequest(
+    service,
+    createMaterialBody({
+      name: 'TC15',
+      kind: 'timber',
+      grade: 'TC15',
+      elastic: { E: 1.0e7, nu: 0.3, density: 5.0 },
+      design: { fm: -1 },
+    }),
+  )
+  assert.equal(bad.ok, false)
+  if (bad.ok) return
+  assert.equal(bad.error.field, 'material.design.fm')
+  assert.match(bad.error.message, /design\.fm/)
+})
+
 test('材料：重名被拒绝', () => {
   const { service } = createHarness()
   const result = materialDefinitionRequest(service, createMaterialBody({ name: 'C30' }))

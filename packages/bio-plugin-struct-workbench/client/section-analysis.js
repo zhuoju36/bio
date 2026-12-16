@@ -75,6 +75,9 @@ export function modelKindOfMaterial(material) {
     case 'rebar':
     case 'aluminum':
       return 'steel-plastic'
+    case 'timber':
+      // 木材按等效各向同性弹性材料；截面分析不套用钢材塑性本构。
+      return 'elastic'
     default:
       return 'elastic'
   }
