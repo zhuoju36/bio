@@ -164,6 +164,56 @@ test('UserPluginManagerController：守卫（system-busy / unsaved-changes / plu
   }
 })
 
+test('UserPluginManagerController：precheckRemove 先于 busy/unsaved 生效，且不执行卸载', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-upc-precheck-'))
+  let removeCalled = false
+  try {
+    const ctrl = new UserPluginManagerController({
+      pluginsDir: root,
+      isBusy: () => true,
+      hasUnsavedChanges: () => true,
+      precheckRemove: (id) =>
+        id === 'active-only'
+          ? {
+              ok: false,
+              status: 409,
+              code: 'last-active-profile',
+              message: '不能移除唯一激活套件',
+            }
+          : undefined,
+      removeFn: async () => {
+        removeCalled = true
+        return {
+          ok: true,
+          action: 'remove',
+          pluginsDir: root,
+          message: 'unexpected',
+        }
+      },
+    })
+
+    const blocked = await ctrl.removePlugin({ id: 'active-only', confirm: false })
+    assert.equal(blocked.ok, false)
+    if (!blocked.ok) {
+      assert.equal(blocked.status, 409)
+      assert.equal(blocked.code, 'last-active-profile')
+      assert.match(blocked.message, /唯一激活套件/)
+    }
+    assert.equal(removeCalled, false, '前置检查拦截后不得执行卸载')
+
+    // 其它标识继续走原有 busy/unsaved 守卫，precheck 不改变既有语义。
+    const busy = await ctrl.removePlugin({ id: 'other-plugin', confirm: true })
+    assert.equal(busy.ok, false)
+    if (!busy.ok) {
+      assert.equal(busy.status, 409)
+      assert.equal(busy.code, 'system-busy')
+    }
+    assert.equal(removeCalled, false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('UserPluginManagerController：HTTP 仅允许合法 npm 包说明，严禁本地路径与参数注入', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bio-upc-spec-'))
   try {

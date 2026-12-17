@@ -54,6 +54,7 @@ import type { DiscoveredSuiteBundle } from '@building-in-one/bio-host'
 import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
+import type { GuardFailure } from './src/system-update.ts'
 import { UserPluginManagerController } from './src/user-plugin-controller.ts'
 import { PluginCatalogClient, SuiteCatalogClient } from './src/plugin-catalog.ts'
 import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
@@ -235,6 +236,7 @@ import {
   userPluginIdsInProfile,
 } from './src/user-plugins.ts'
 import {
+  evaluateSuiteRemoval,
   filterRunnableBuiltInProfiles,
   loadInstalledSuites,
   mergeProfilesWithInstalledSuites,
@@ -252,6 +254,12 @@ import {
   adoptDraftModulePath,
   preflightDraftModule,
 } from './src/draft-module.ts'
+import {
+  DRAFT_GEOM_MODULE_ENV,
+  DRAFT_WASM_GEOM_SPECIFIER,
+  DRAFT_WASM_IO_SPECIFIER,
+  adoptInstalledSuiteDraftKernels,
+} from './src/suite-kernels.ts'
 import {
   encodeSolveResponse,
   openSolveDocument,
@@ -755,20 +763,16 @@ const femrsSidecarPath = femrsSidecarResolution.binaryPath
  * 没有它，图纸读写、编辑、导出全都正常，只有「交点打断」不可用——
  * 因此探测不到只提示，不退出。这与 femrs 这种必需依赖区别对待。
  */
-const geomPath =
-  process.env['DRAFT_GEOM_MODULE'] ??
+let geomPath =
+  process.env[DRAFT_GEOM_MODULE_ENV] ??
   [
     resolve(HERE, '../../../draft-rs/pkg-geom/draft_geom.js'),
     resolve(HERE, '../../../../draft-rs/pkg-geom/draft_geom.js'),
     resolve(process.cwd(), '../draft-rs/pkg-geom/draft_geom.js'),
   ].find((candidate) => existsSync(candidate)) ??
-  resolveOptionalPackageEntry('@building-in-one/draft-wasm/geom', import.meta.url)
+  resolveOptionalPackageEntry(DRAFT_WASM_GEOM_SPECIFIER, import.meta.url)
 if (geomPath) {
-  process.env['DRAFT_GEOM_MODULE'] = geomPath
-} else {
-  console.warn(
-    '未找到 draft-geom 的 WASM 产物——「交点打断」将不可用（其余功能不受影响）',
-  )
+  process.env[DRAFT_GEOM_MODULE_ENV] = geomPath
 }
 
 /**
@@ -1095,6 +1099,25 @@ function adoptInstalledSuiteFemrsPath(): void {
   }
 }
 adoptInstalledSuiteFemrsPath()
+/**
+ * 已安装套件也可能携带 `@building-in-one/draft-wasm`（cad / struct 套件）。
+ * 只补**未显式配置**的内核变量；优先级与 femrs 一致：
+ * 显式环境变量 → 服务端自身解析链 / 仓库候选 → 已安装套件目录。
+ */
+function adoptInstalledSuiteDraftKernelPaths(): void {
+  const roots = [
+    ...installedSuiteState.suites.map((suite) => suite.rootDir),
+    installedSuiteState.suitesDir,
+  ]
+  const adopted = adoptInstalledSuiteDraftKernels({ roots, env: process.env })
+  if (adopted.io !== undefined) {
+    console.log(`[bio-demo] 从已安装套件发现 draft-wasm/io 内核：${adopted.io}`)
+  }
+  if (adopted.geom !== undefined) {
+    geomPath = adopted.geom
+    console.log(`[bio-demo] 从已安装套件发现 draft-wasm/geom 内核：${adopted.geom}`)
+  }
+}
 if (!femrsPath) {
   // 允许无 femrs WASM 启动（Option A：三维建模 / 建筑方案 / 图纸 / 结构建模与钢结构面板照常可用；
   // 真正触发结构求解时再通过 FEMRS_MODULE 给出明确缺失提示）。
@@ -1112,6 +1135,7 @@ function refreshInstalledSuiteState(): void {
     warn: (message) => console.warn(`[bio-demo] ${message}`),
   })
   adoptInstalledSuiteFemrsPath()
+  adoptInstalledSuiteDraftKernelPaths()
 }
 const allProfiles = (): readonly BioProfile[] =>
   mergeProfilesWithInstalledSuites(runnableBuiltInProfiles, installedSuiteState.profiles)
@@ -1224,10 +1248,17 @@ const startupProfile = applyOverrides(
 // 完整诊断（缺什么、为什么这个 profile 需要、怎么补）并以非 0 退出。
 // 若未显式配置 DRAFT_MODULE / BIO_DRAFT_MODULE，回退探测随包分发的 @building-in-one/draft-wasm/io。
 if (!process.env[DRAFT_MODULE_ENV]?.trim() && !process.env['BIO_DRAFT_MODULE']?.trim()) {
-  const npmDraftIo = resolveOptionalPackageEntry('@building-in-one/draft-wasm/io', import.meta.url)
+  const npmDraftIo = resolveOptionalPackageEntry(DRAFT_WASM_IO_SPECIFIER, import.meta.url)
   if (npmDraftIo !== undefined) {
     process.env[DRAFT_MODULE_ENV] = npmDraftIo
   }
+}
+// 套件目录是最后一级回退：只在上面所有显式/本机解析都没命中时才补。
+adoptInstalledSuiteDraftKernelPaths()
+if (!geomPath) {
+  console.warn(
+    '未找到 draft-geom 的 WASM 产物——「交点打断」将不可用（其余功能不受影响）',
+  )
 }
 
 const startupDraft = preflightDraftModule({ profile: startupProfile, phase: 'startup' })
@@ -2974,7 +3005,14 @@ async function applyInstalledSuiteChange(
   }
   const changedId = event.removedId ?? event.plugin?.manifest.id
   if (event.action === 'remove' && changedId === activeProfile.id) {
-    const switched = await switchController.switchTo(DEFAULT_PROFILE_ID, { confirm: true })
+    const candidates = allProfiles()
+    const fallback =
+      candidates.find((profile) => profile.id === DEFAULT_PROFILE_ID) ?? candidates[0]
+    if (fallback === undefined) {
+      // 前置检查应已拦住「无可回退 profile」；留作防御，不假装成功。
+      return { reload: false, restartRequired: true }
+    }
+    const switched = await switchController.switchTo(fallback.id, { confirm: true })
     if (!switched.ok) {
       return { reload: false, restartRequired: true }
     }
@@ -2994,6 +3032,35 @@ async function applyInstalledSuiteChange(
     return reconfig.ok ? { reload: true, restartRequired: false } : { reload: false, restartRequired: true }
   }
   return { reload: false, restartRequired: false }
+}
+
+/**
+ * 套件卸载前置检查：不允许把当前激活且唯一可用的套件移除后清空全部 profile。
+ *
+ * 目标可以是 bundle id、包名或安装目录名（`removeUserPlugin` 都接受），先归一化
+ * 到套件 profile id 再判断；非激活套件/存在回退 profile 的移除保持原行为。
+ */
+function suiteRemovalPrecheck(id: string): GuardFailure | undefined {
+  refreshInstalledSuiteState()
+  const target = installedSuiteState.suites.find(
+    (suite) =>
+      suite.bundle.id === id ||
+      suite.packageName === id ||
+      basename(suite.rootDir) === id,
+  )
+  const evaluation = evaluateSuiteRemoval({
+    activeProfileId: switchController.active?.active.profile.id,
+    removingProfileId: target?.bundle.id ?? id,
+    builtInProfileIds: runnableBuiltInProfiles.map((profile) => profile.id),
+    installedProfileIds: installedSuiteState.profiles.map((profile) => profile.id),
+  })
+  if (evaluation.ok) return undefined
+  return {
+    ok: false,
+    status: 409,
+    code: evaluation.code,
+    message: evaluation.message,
+  }
 }
 
 const userPluginController = new UserPluginManagerController({
@@ -3031,6 +3098,7 @@ const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundl
     inFlightRequests > 0,
   hasUnsavedChanges: () =>
     documentSession.active !== undefined && documentSession.historyState().canUndo,
+  precheckRemove: (id) => suiteRemovalPrecheck(id),
   onApplied: (event) => applyInstalledSuiteChange(event),
 })
 

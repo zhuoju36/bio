@@ -892,6 +892,9 @@ importers:
       '@building-in-one/bio-plugin-files':
         specifier: workspace:*
         version: link:../bio-plugin-files
+      '@building-in-one/draft-wasm':
+        specifier: ^0.1.0
+        version: 0.1.0
 
   packages/bio-suite-modeling:
     dependencies:
@@ -958,6 +961,9 @@ importers:
       '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
+      '@building-in-one/draft-wasm':
+        specifier: ^0.1.0
+        version: 0.1.0
       '@building-in-one/fem-wasm':
         specifier: ^0.1.1
         version: 0.1.1
@@ -994,6 +1000,9 @@ packages:
   '@bcoe/v8-coverage@1.0.2':
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
+
+  '@building-in-one/draft-wasm@0.1.0':
+    resolution: {integrity: sha512-2AdgXMJyGlftZEGPjLgiGAOu6o0JUBqN6q95NuIxub6PeHMlvdgQJXkzAfJhrdaYsLqbKjf173iyurr9iawVQg==}
 
   '@building-in-one/fem-wasm@0.1.1':
     resolution: {integrity: sha512-wDt+rcv4GrjbzwzUC6JBNLRi0z7Eg8KSbDqGLo0Heg5rE1yGZxpZkhlysBD/1wWLua37dQNpnvdqIDfqO9BJfw==}
@@ -1609,6 +1618,8 @@ packages:
 snapshots:
 
   '@bcoe/v8-coverage@1.0.2': {}
+
+  '@building-in-one/draft-wasm@0.1.0': {}
 
   '@building-in-one/fem-wasm@0.1.1': {}
 
