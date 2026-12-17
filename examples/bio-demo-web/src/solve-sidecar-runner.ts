@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url'
 
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
-import { SolveBackendError, nextSolveJobId } from './solve-backend.ts'
+import { SolveBackendError, killNativeProcessBestEffort, nextSolveJobId } from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
 import { resolvePackageRoot, resolveSiblingScript } from './runtime-paths.ts'
 import {
@@ -78,6 +78,8 @@ interface SidecarRecord {
   stderrChars: number
   /** 是否已经收到 `ready`（区分"启动失败"与"运行中崩溃"）。 */
   readySeen: boolean
+  /** 原生 femrs 子进程 PID（`ready.native` 报告；强制终止时兜底清理）。 */
+  nativePid: number | null
   settled: boolean
   cleanup: (() => void) | undefined
   job: SolveBackendJob
@@ -203,6 +205,7 @@ export class SolveSidecarBackend {
       stderrLines: [],
       stderrChars: 0,
       readySeen: false,
+      nativePid: null,
       settled: false,
       cleanup: undefined,
       job: undefined as unknown as SolveBackendJob,
@@ -253,6 +256,14 @@ export class SolveSidecarBackend {
       switch (message.type) {
         case 'ready':
           record.readySeen = true
+          if (message.native !== undefined) {
+            record.nativePid = message.native.pid
+            try {
+              hooks.onNative?.(message.native)
+            } catch (error) {
+              console.warn('[bio-demo] sidecar 原生后端状态回调失败（不影响求解）', messageOf(error))
+            }
+          }
           try {
             hooks.onReady?.({ loadMs: message.loadMs })
           } catch (error) {
@@ -465,6 +476,8 @@ export class SolveSidecarBackend {
         await Promise.race([record.closed, delay(this.#killGraceMs)])
       }
     }
+    // 求解 sidecar 正常退出会关闭原生后端；这里兜底 SIGKILL / 崩溃 / 超时路径。
+    await killNativeProcessBestEffort(record.nativePid)
     record.cleanup?.()
     record.cleanup = undefined
   }

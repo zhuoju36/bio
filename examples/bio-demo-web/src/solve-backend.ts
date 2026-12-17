@@ -27,7 +27,7 @@
 
 import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
-import type { SolveWorkerInput } from './solve-worker-protocol.ts'
+import type { SolveNativeStatus, SolveWorkerInput } from './solve-worker-protocol.ts'
 
 /**
  * 求解后端失败；`code` 是稳定英文标识，HTTP 层据此映射状态码。
@@ -58,6 +58,11 @@ export interface SolveBackendHooks {
    * 那部分由子进程外的测量补）。两者都只用于观测，不参与求解语义。
    */
   readonly onReady?: (info: { readonly loadMs: number }) => void
+  /**
+   * 求解宿主的原生 femrs 后端状态（`ready.native`；含 PID / 协议版本 / 能力 /
+   * 握手失败原因）。只用于诊断展示与强制终止时兜底清理子进程。
+   */
+  readonly onNative?: (status: SolveNativeStatus) => void
 }
 
 /** 一次在途求解。与 worker 的 job 同形，HTTP 层不需要知道后端类型。 */
@@ -154,4 +159,53 @@ export function solveRuntimeProcessLabel(runtime: SolveRuntime): string {
  */
 export function nextSolveJobId(sequence: number): string {
   return `solve-${Date.now().toString(36)}-${sequence.toString(36)}`
+}
+
+/**
+ * 兜底清理宿主里的原生 femrs 子进程（worker / 求解 sidecar 被强制终止时）。
+ *
+ * 宿主正常退出会先 `close()` 原生后端；这里处理的只是"宿主来不及清理"的
+ * 路径（terminate / SIGKILL / 超时）。进程已退出（ESRCH）不是错误。
+ */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolveWait) => {
+    setTimeout(resolveWait, ms)
+  })
+}
+
+export async function killNativeProcessBestEffort(
+  pid: number | null,
+  subject = '原生 femrs 子进程',
+): Promise<void> {
+  if (pid === null || !Number.isInteger(pid) || pid <= 0) return
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return
+    console.warn(`[bio-demo] 终止${subject}（pid=${pid}）失败（可能已经退出）`, error)
+    return
+  }
+  // 等它真的退出（最多 1 秒），再 SIGKILL 兜底；父进程结算前不能只"发过信号"。
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (!processAlive(pid)) return
+    await wait(20)
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ESRCH') {
+      console.warn(`[bio-demo] 强制终止${subject}（pid=${pid}）失败（可能已经退出）`, error)
+    }
+  }
 }

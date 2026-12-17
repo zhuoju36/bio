@@ -39,7 +39,7 @@ import {
 } from './solve-worker-protocol.ts'
 import type { SolveWorkerInput, SolveWorkerMessage } from './solve-worker-protocol.ts'
 
-import { SolveBackendError, nextSolveJobId } from './solve-backend.ts'
+import { SolveBackendError, killNativeProcessBestEffort, nextSolveJobId } from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
 import { resolveSiblingScript } from './runtime-paths.ts'
 
@@ -58,6 +58,10 @@ interface JobRecord {
   settled: boolean
   cancelled: boolean
   timedOut: boolean
+  /** 原生 femrs 子进程 PID（`ready.native` 报告；强制终止时兜底清理）。 */
+  nativePid: number | null
+  /** 等待 worker 关闭原生子进程后的 `shutdown-ack`（取消 / 结束握手）。 */
+  shutdownAck: (() => void) | undefined
   cleanup: (() => void) | undefined
   /** 由 `start()` 在挂完监听后填入（Promise 执行器里引用 record 需要先有这个壳）。 */
   job: SolveBackendJob
@@ -142,6 +146,8 @@ export class SolveWorkerRegistry {
       settled: false,
       cancelled: false,
       timedOut: false,
+      nativePid: null,
+      shutdownAck: undefined,
       cleanup: undefined,
       job: undefined as unknown as SolveBackendJob,
       settle: async (outcome) => {
@@ -176,9 +182,21 @@ export class SolveWorkerRegistry {
     }
 
     worker.on('message', (message: SolveWorkerMessage) => {
+      if (message.type === 'shutdown-ack') {
+        record.shutdownAck?.()
+        return
+      }
       if (record.settled) return
       switch (message.type) {
         case 'ready':
+          if (message.native !== undefined) {
+            record.nativePid = message.native.pid
+            try {
+              hooks.onNative?.(message.native)
+            } catch (error) {
+              console.warn('[bio-demo] 求解 worker 原生后端状态回调失败（不影响求解）', error)
+            }
+          }
           try {
             hooks.onReady?.({ loadMs: Math.max(0, performance.now() - spawnedAt) })
           } catch (error) {
@@ -269,6 +287,30 @@ export class SolveWorkerRegistry {
    * 表项在等待退出**之后**才删——否则 `activeCount` 会在进程还活着时就归零。
    */
   async #shutdownWorker(record: JobRecord): Promise<void> {
+    // 原生子进程由 worker 线程 spawn：直接 terminate 会把 ChildProcess 句柄一起
+    // 拆掉，主进程收不到 exit（子进程可能变成僵尸）。所以当 worker 报告过
+    // native PID 时，先请它 `close()` 原生后端（在 worker 内 kill + reap），
+    // 等 `shutdown-ack`（或 worker 自行退出），再 terminate。
+    if (record.nativePid !== null && record.worker.threadId !== -1) {
+      await new Promise<void>((resolveShutdown) => {
+        let done = false
+        const finish = (): void => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          record.shutdownAck = undefined
+          resolveShutdown()
+        }
+        const timer = setTimeout(finish, 2_000)
+        record.shutdownAck = finish
+        record.exited.then(finish, finish)
+        try {
+          record.worker.postMessage({ type: 'shutdown' })
+        } catch {
+          finish()
+        }
+      })
+    }
     try {
       await record.worker.terminate()
     } catch (error) {
@@ -280,6 +322,8 @@ export class SolveWorkerRegistry {
     } catch {
       // exit 监听自身不会 reject；留一个兜底分支，避免清理被异常打断。
     }
+    // worker 正常结束会先 close 原生后端；这里兜底 terminate / 崩溃 / 超时路径。
+    await killNativeProcessBestEffort(record.nativePid)
     record.cleanup?.()
     record.cleanup = undefined
   }

@@ -28,13 +28,17 @@ import { FEMRS_SUPPORTED_ANALYSIS_TYPES, FEMRS_SUPPORTED_TYPES, FemrsSolver } fr
 /**
  * femrs 求解器插件的配置。
  *
- * 这三个字段都直接进 `FemrsSolverOptions` / 内核调用，因此改配置会改变**结果**：
- *  `femrsModule` 决定加载哪份内核；`standards` 写进 provenance（计算书要引用）；
- *  `gravity` 决定自重工况的加速度（`LoadCase.gravity` 是系数，要乘上它）。
+ * 这些字段直接进 `FemrsSolverOptions` / 内核调用，因此改配置会改变**结果**：
+ *  `femrsModule` 决定加载哪份 WASM 内核；`femrsSidecarBin` /
+ *  `femrsBackendPolicy` 决定原生 sidecar 的接入与回退策略；`standards` 写进
+ *  provenance（计算书要引用）；`gravity` 决定自重工况的加速度
+ *  （`LoadCase.gravity` 是系数，要乘上它）。
  */
 export const FEMRS_CONFIG = defineConfig({
   label: 'femrs 求解器',
-  description: '把分析模型 IR 交给 femrs WASM 内核求解。求解器以服务形式登记进 ctx.structSolvers。',
+  description:
+    '把分析模型 IR 交给 femrs 内核求解（原生 sidecar 优先，能力不足 / 握手失败回退 WASM）。' +
+    '求解器以服务形式登记进 ctx.structSolvers。',
   fields: {
     femrsModule: {
       kind: 'string',
@@ -44,9 +48,19 @@ export const FEMRS_CONFIG = defineConfig({
     },
     femrsSidecarBin: {
       kind: 'string',
-      label: '原生侧车二进制（femrs --sidecar）',
+      label: '原生侧车二进制（femrs --sidecar-v2）',
       default: '',
-      description: '可选：原生多线程 femrs 可执行文件路径；留空则按标准安装目录自动探测，未找到时使用 WASM 求解',
+      description:
+        '可选：原生 femrs 可执行文件路径（协议 v2）；留空则按标准安装目录自动探测，未找到时使用 WASM 求解',
+    },
+    femrsBackendPolicy: {
+      kind: 'select',
+      label: '求解后端策略',
+      default: 'auto',
+      values: ['auto', 'native', 'wasm'],
+      description:
+        'auto = 原生优先（握手/能力不足在求解开始前回退 WASM 并记录原因）；' +
+        'native = 强制原生（不回退）；wasm = 强制 WASM。结果溯源记录实际后端',
     },
     standards: {
       kind: 'string',
@@ -70,6 +84,7 @@ export const FEMRS_CONFIG = defineConfig({
 export interface FemrsSolverPluginConfig {
   readonly femrsModule?: string
   readonly femrsSidecarBin?: string
+  readonly femrsBackendPolicy?: 'auto' | 'native' | 'wasm'
   /** 逗号 / 分号分隔的规范版本列表。 */
   readonly standards?: string
   readonly gravity?: number
@@ -202,6 +217,9 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
     backends.push(new WasmFemrsBackend({ load: createNodeLoader({ modulePath }) }))
     this.solver = new FemrsSolver({
       backends,
+      ...(config.femrsBackendPolicy === undefined
+        ? {}
+        : { backendPolicy: config.femrsBackendPolicy }),
       ...(standards.length > 0 ? { standards } : {}),
       ...(config.gravity === undefined ? {} : { gravity: config.gravity }),
     })

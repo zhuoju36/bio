@@ -53,6 +53,8 @@ import {
 
 /** 取消标记：SIGTERM/SIGINT 到达后不再写任何协议行（包括 result）。 */
 let cancelled = false
+/** 当前求解服务（含原生 femrs 子进程）；信号 / 退出路径必须关闭它，避免孤儿。 */
+let activeService: SolveService | undefined
 
 /**
  * 保护协议通道。
@@ -79,9 +81,10 @@ function installProtocolGuards(): void {
 function installSignalHandlers(): void {
   const exitNow = (): void => {
     cancelled = true
-    // 信号处理器只能在当前 JS 同步段结束后运行；若此时正在执行 WASM 同步求解，
-    // 处理器会推迟到求解返回。父进程另有"宽限期后 SIGKILL"的兜底。
-    process.exit(0)
+    // 先关闭原生 femrs 子进程（可能正在阻塞求解，shutdown 会超时后强杀），
+    // 再退出；父进程另有宽限期后 SIGKILL 的兜底（并在收到 ready.native.pid 时
+    // 按其兜底清理）。
+    void (activeService?.close() ?? Promise.resolve()).finally(() => process.exit(0))
   }
   process.on('SIGTERM', exitNow)
   process.on('SIGINT', exitNow)
@@ -200,6 +203,7 @@ async function failWith(code: string, error: unknown): Promise<void> {
   } catch (writeError) {
     console.error(`[solve-sidecar] 写错误消息失败：${messageOf(writeError)}`)
   }
+  await activeService?.close().catch(() => {})
   process.exit(0)
 }
 
@@ -218,7 +222,12 @@ async function main(): Promise<void> {
 
   let service: SolveService
   try {
-    service = await createSolveService({ modulePath: request.femrsModule })
+    service = await createSolveService({
+      modulePath: request.femrsModule,
+      ...(request.femrsSidecarBin === undefined
+        ? {}
+        : { sidecarBinaryPath: request.femrsSidecarBin }),
+    })
     assertSolveSpecializations(service, request.specializationIds, '求解 sidecar')
   } catch (error) {
     const code =
@@ -228,13 +237,19 @@ async function main(): Promise<void> {
     await failWith(code, error)
     return
   }
+  activeService = service
 
   // ready 之后才 open：主进程用 loadMs 区分"内核没装好"与"文档算不了"。
   try {
-    await writeMessage({ type: 'ready', loadMs: performance.now() - startedAt })
+    await writeMessage({
+      type: 'ready',
+      loadMs: performance.now() - startedAt,
+      native: service.nativeStatus,
+    })
   } catch (error) {
     // 父进程已经关闭管道：没有接收方，直接退出。
     console.error(`[solve-sidecar] 写 ready 失败：${messageOf(error)}`)
+    await activeService?.close().catch(() => {})
     process.exit(0)
   }
 
@@ -261,6 +276,7 @@ async function main(): Promise<void> {
   // 取消后不再写 result：主进程已按 solve-cancelled 结束本次请求，迟到的结果
   // 只会制造"取消成功了却又有结果"的歧义。
   if (cancelled) {
+    await activeService?.close().catch(() => {})
     process.exit(0)
   }
 
@@ -268,8 +284,10 @@ async function main(): Promise<void> {
     await writeMessage({ type: 'result', run })
   } catch (error) {
     console.error(`[solve-sidecar] 写结果失败：${messageOf(error)}`)
+    await activeService?.close().catch(() => {})
     process.exit(1)
   }
+  await activeService?.close().catch(() => {})
   process.exit(0)
 }
 

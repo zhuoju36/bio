@@ -42,6 +42,12 @@ export interface SolveWorkerInput {
   /** femrs 的 Node 目标产物路径（主线程探测 / `FEMRS_MODULE` 决定）。 */
   readonly femrsModule: string
   /**
+   * 原生 femrs sidecar 二进制路径（`femrs --sidecar-v2`）；缺省 / 空 = 不启用
+   * 原生后端（只走 WASM）。主线程按插件配置 / `FEMRS_SIDECAR_BIN` / 默认安装
+   * 目录解析；求解宿主据此接入 `FemrsNativeBackend`。
+   */
+  readonly femrsSidecarBin?: string
+  /**
    * 主线程当前装配的**特化 id**（如 `['multistory']`）。
    *
    * 不是装饰：`check()` 用特化注册表判定分组种类与项目声明，worker 少装一个
@@ -55,11 +61,18 @@ export interface SolveWorkerInput {
 /** worker → 主线程的消息。 */
 export type SolveWorkerMessage =
   /** 内核已加载、环境已就绪（用于测量启动开销；不转发给客户端）。 */
-  | { readonly type: 'ready'; readonly loadMs: number }
+  | {
+      readonly type: 'ready'
+      readonly loadMs: number
+      /** 原生后端握手状态（含 PID，供主线程强制终止时兜底清理子进程）。 */
+      readonly native?: SolveNativeStatus
+    }
   /** 一条求解日志（与 `service.run({onLog})` 的条目同形）。 */
   | { readonly type: 'log'; readonly entry: SolveLogEntry }
   /** 一次完整求解的 `AnalysisRun`（结构化克隆）。 */
   | { readonly type: 'result'; readonly run: AnalysisRun }
+  /** 宿主收到主线程的 `shutdown` 请求并已关闭原生子进程（取消 / 收起前握手）。 */
+  | { readonly type: 'shutdown-ack' }
   /** 可操作失败；`code` 是稳定英文标识，`message` 是中文原文。 */
   | { readonly type: 'error'; readonly code: string; readonly message: string }
 
@@ -82,6 +95,31 @@ export const SOLVE_TIMEOUT = 'solve-timeout'
 export const SOLVE_WORKER_CRASHED = 'worker-crashed'
 /** worker 启动失败（`error` 事件：脚本加载不了等）。 */
 export const SOLVE_WORKER_START_FAILED = 'worker-start-failed'
+
+/** 原生后端能力摘要（协议 v2 握手；只用于诊断展示，不是能力判定来源）。 */
+export interface SolveNativeCapabilitySummary {
+  readonly analysis: readonly string[]
+  readonly elements: readonly string[]
+  readonly features: readonly string[]
+}
+
+/** 原生 femrs sidecar 后端状态（宿主 → 主线程；`/api/solver/sidecar` 诊断）。 */
+export interface SolveNativeStatus {
+  /** 是否配置了原生二进制（false = 只用 WASM）。 */
+  readonly configured: boolean
+  readonly binaryPath: string | null
+  /** 协议 v2 握手是否成功。 */
+  readonly ready: boolean
+  /** 原生子进程 PID（握手成功时）；强制终止宿主时用它兜底清理。 */
+  readonly pid: number | null
+  readonly protocolVersion: number | null
+  readonly kernelVersion: string | null
+  readonly sessionId: string | null
+  readonly capabilities: SolveNativeCapabilitySummary | null
+  /** 握手失败原因（`auto` 会回退 WASM，并在 provenance 记录）。 */
+  readonly error: string | null
+  readonly errorCode: string | null
+}
 
 /**
  * 一次求解的最长墙钟时间（10 分钟）。
@@ -121,8 +159,16 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
   if (typeof femrsModule !== 'string' || femrsModule === '') {
     throw new Error(
       `${subject} 没有收到 femrsModule：主线程应传入 femrs.js 的绝对路径` +
-        '。',
+      '。',
     )
+  }
+  const rawSidecar = record['femrsSidecarBin']
+  let femrsSidecarBin: string | undefined
+  if (rawSidecar !== undefined && rawSidecar !== null) {
+    if (typeof rawSidecar !== 'string') {
+      throw new Error(`${subject} 收到的 femrsSidecarBin 必须是字符串或省略。`)
+    }
+    if (rawSidecar.trim() !== '') femrsSidecarBin = rawSidecar
   }
   const caseName = record['caseName']
   if (caseName !== undefined && (typeof caseName !== 'string' || caseName === '')) {
@@ -154,6 +200,7 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
     workspaceId,
     ...(caseName === undefined ? {} : { caseName }),
     femrsModule,
+    ...(femrsSidecarBin === undefined ? {} : { femrsSidecarBin }),
     specializationIds,
   }
 }
