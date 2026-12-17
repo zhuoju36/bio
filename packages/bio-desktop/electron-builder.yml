@@ -9,13 +9,12 @@ directories:
 
 asar: true
 
+# Copy from stage/resources rather than stage/resources/server or stage/resources/bundled-suites:
+# app-builder-lib's createFilter() drops any top-level `node_modules` directly under `from`
+# (`if (relative === "node_modules") return false`), which stripped server/node_modules and bundled-suites/node_modules.
 extraResources:
-  - from: stage/resources/server
-    to: server
-    filter:
-      - '**/*'
-  - from: stage/resources/bundled-suites
-    to: bundled-suites
+  - from: stage/resources
+    to: .
     filter:
       - '**/*'
 
