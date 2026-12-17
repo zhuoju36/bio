@@ -18,6 +18,8 @@
  */
 export * from './module.ts'
 export * from './solver.ts'
+export * from './backend.ts'
+export * from './backend-wasm.ts'
 export * from './node-loader.ts'
 export * from './sidecar-client.ts'
 export * from './plugin.ts'

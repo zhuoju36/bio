@@ -1,0 +1,679 @@
+/**
+ * 求解器**内核边界**（`FemrsBackend`）与模型程序记录器。
+ *
+ * ## 为什么要有这一层
+ *
+ * `FemrsSolver` 负责 Bio 的编排（IR 校验、工况图、截面/荷载投影、组合、溯源），
+ * 这些逻辑**与内核跑在哪个进程无关**。内核调用面单独抽出来：
+ *
+ * - 所有模型构建方法（`addNode` / `addFrame3D` / `setFrameLoad` …）记录成一份
+ *   与 `FemrsModel` 同构的**操作序列**（{@link FemrsOp}，参数顺序即方法参数顺序），
+ *   求解调用记录成 {@link FemrsSolveCall}；
+ * - 后端接收「模型程序 + 求解调用」，返回与 `Femrs*Result` 同形的结果。
+ *
+ * WASM 后端在进程内直接调内核；原生后端把同一份程序经 sidecar 协议 v2 发给
+ * `femrs --sidecar`。**一次顶层求解只用一个后端**，不混内核；后端选择在求解开始
+ * 之前完成（见 `selectFemrsBackend`）。
+ *
+ * ## 记录器的能力面与真实内核一致
+ *
+ * WASM 记录器在记录的同时把每个调用**立即转发**给真实的 `FemrsModel`，因此：
+ *  - 内核在构建期抛错的时机与错误原文不变；
+ *  - 旧产物缺某个可选入口（如 `addMPC` / `setFrameLoad`）时，记录器上对应属性
+ *    同样为 `undefined`，适配层现有的「缺入口就显式失败」分支照样生效。
+ */
+
+import type { AnalysisModel, AnalysisType } from '@building-in-one/bio-struct-analysis'
+import type {
+  FemrsArcLengthResult,
+  FemrsBucklingResult,
+  FemrsModel,
+  FemrsModalResult,
+  FemrsNonlinearResult,
+  FemrsPDeltaResult,
+  FemrsStagedModel,
+  FemrsStagedResult,
+  FemrsStaticResult,
+  FemrsTransientResult,
+} from './module.ts'
+
+/** 内核后端的种类（不是求解器身份；`solverId` 恒为 `femrs`）。 */
+export type FemrsBackendKind = 'wasm' | 'native'
+
+/**
+ * 能力声明（协议 v2 握手的 `capabilities`）。
+ *
+ * 枚举的都是**稳定字符串标签**；未声明 = 不可用。`kernelVersion` 只用于溯源，
+ * 不能用来推断能力。
+ */
+export interface FemrsCapabilities {
+  /** 内核求解入口（不是 Bio 的分析类型名）。 */
+  readonly analysis: readonly string[]
+  /** Bio 元素类型 id 语义能力（粗粒度，与 `FEMRS_SUPPORTED_TYPES` 同词表）。 */
+  readonly elements: readonly string[]
+  /** 跨分析 / 跨单元的特性位；能力判定以它为准。 */
+  readonly features: readonly string[]
+  readonly limits?: FemrsCapabilityLimits
+}
+
+export interface FemrsCapabilityLimits {
+  readonly ndfMax?: number
+  readonly maxOpsPerChunk?: number
+  readonly maxResultValuesPerRead?: number
+}
+
+/** 一次后端握手/加载得到的信息。 */
+export interface FemrsBackendInfo {
+  readonly kind: FemrsBackendKind
+  /** 实际执行内核的版本；写进 `provenance.kernelVersion`。 */
+  readonly kernelVersion: string
+  readonly protocolVersion?: number
+  readonly sessionId?: string
+  readonly threads?: number
+  readonly capabilities?: FemrsCapabilities
+}
+
+/** 一个模型操作：`op` 是 `FemrsModel` 方法名，`args` 按该方法参数顺序排列。 */
+export interface FemrsOp {
+  readonly op: string
+  readonly args: readonly unknown[]
+}
+
+/**
+ * 模型程序：`kind: 'staged'` 对应 `FemrsStagedModel`（阶段化 / 续算链）。
+ *
+ * `ndf` 与 `FemrsModel` 构造参数一致。
+ */
+export interface FemrsModelProgram {
+  readonly kind: 'model' | 'staged'
+  readonly ndf: number
+  readonly ops: readonly FemrsOp[]
+}
+
+/** 由后端构建的模型；类型上仍是 `FemrsModel` 的操作面，另可取出模型程序。 */
+export type FemrsBackendModel = FemrsModel & { readonly program: FemrsModelProgram }
+export type FemrsBackendStagedModel = FemrsStagedModel & { readonly program: FemrsModelProgram }
+
+/** 求解调用（与 `FemrsModel.solve*` 一一对应）。 */
+export type FemrsSolveCall =
+  | { readonly analysis: 'linear'; readonly gravity?: number }
+  | { readonly analysis: 'modal'; readonly numModes: number }
+  | { readonly analysis: 'buckling'; readonly numModes: number }
+  | {
+      readonly analysis: 'nonlinear-static'
+      readonly loadSteps: number
+      readonly maxIter: number
+      readonly tolerance: number
+    }
+  | {
+      readonly analysis: 'arc-length'
+      readonly maxSteps: number
+      readonly maxIter: number
+      readonly tolerance: number
+      readonly psi: number
+    }
+  | { readonly analysis: 'p-delta'; readonly maxIter: number; readonly tolerance: number }
+  | {
+      readonly analysis: 'time-history'
+      readonly dt: number
+      readonly steps: number
+      readonly rayleighMass: number
+      readonly rayleighStiffness: number
+    }
+  | {
+      readonly analysis: 'staged-nonlinear'
+      readonly maxIter: number
+      readonly tolerance: number
+      readonly substeps: number
+    }
+
+/** 各分析类型对应的内核结果类型。 */
+export interface FemrsSolveResultMap {
+  readonly linear: FemrsStaticResult
+  readonly modal: FemrsModalResult
+  readonly buckling: FemrsBucklingResult
+  readonly 'nonlinear-static': FemrsNonlinearResult
+  readonly 'arc-length': FemrsArcLengthResult
+  readonly 'p-delta': FemrsPDeltaResult
+  readonly 'time-history': FemrsTransientResult
+  readonly 'staged-nonlinear': FemrsStagedResult
+}
+
+/** 一次求解的产出（判别联合，`analysis` 与调用一致）。 */
+export type FemrsSolveOutcome = {
+  [A in keyof FemrsSolveResultMap]: {
+    readonly analysis: A
+    readonly result: FemrsSolveResultMap[A]
+  }
+}[keyof FemrsSolveResultMap]
+
+export interface FemrsSolveRequest {
+  readonly program: FemrsModelProgram
+  readonly call: FemrsSolveCall
+}
+
+/** 求解后的派生查询（当前内核有 solidStresses / tensionMembraneResults）。 */
+export type FemrsQueryKind = 'solid-stresses' | 'tension-membrane'
+
+export interface FemrsQueryRequest {
+  readonly kind: FemrsQueryKind
+  readonly program: FemrsModelProgram
+  /** 求解得到的位移向量。 */
+  readonly displacements: Float64Array
+}
+
+export interface FemrsQueryOutcome {
+  readonly kind: FemrsQueryKind
+  /** 内核原始返回值（适配层负责逐字段校验与契约映射）。 */
+  readonly values: unknown
+}
+
+/** 后端没有该派生查询入口（对应旧 WASM 产物缺 `solidStresses`）。 */
+export class FemrsQueryUnavailableError extends Error {
+  override readonly name = 'FemrsQueryUnavailableError'
+  readonly queryKind: FemrsQueryKind
+  readonly backendKind: FemrsBackendKind
+
+  constructor(queryKind: FemrsQueryKind, backendKind: FemrsBackendKind, message?: string) {
+    super(message ?? `femrs 后端（${backendKind}）没有 ${queryKind} 查询入口`)
+    this.queryKind = queryKind
+    this.backendKind = backendKind
+  }
+}
+
+/** 后端错误（带稳定的分类码，供路由 / 作业层映射）。 */
+export class FemrsBackendError extends Error {
+  override readonly name = 'FemrsBackendError'
+  readonly code: string
+
+  constructor(code: string, message: string, options?: { readonly cause?: unknown }) {
+    super(message, options)
+    this.code = code
+  }
+}
+
+/**
+ * 内核边界。
+ *
+ * `solve` 接收「模型程序 + 求解调用」；WASM 后端通过创建模型时登记的绑定
+ * （{@link registerProgramTarget}）拿到真实内核模型，原生后端按协议重新构建。
+ */
+export interface FemrsBackend {
+  readonly kind: FemrsBackendKind
+  /** 加载内核 / 握手；返回内核版本与能力声明。 */
+  ensureReady(): Promise<FemrsBackendInfo>
+  /** 创建模型构建器（记录操作序列，同时绑定到本后端的内核模型）。 */
+  createModel(ndf: number): FemrsBackendModel
+  /** 创建阶段模型构建器；后端不支持阶段化时返回 `undefined`。 */
+  createStagedModel?(ndf: number): FemrsBackendStagedModel | undefined
+  /** 执行「模型程序 + 求解调用」。 */
+  solve(request: FemrsSolveRequest): Promise<FemrsSolveOutcome>
+  /** 求解后的派生查询。 */
+  query?(request: FemrsQueryRequest): Promise<FemrsQueryOutcome>
+  /** 释放原生子进程 / 模型 / 结果句柄。 */
+  close?(): Promise<void>
+}
+
+/** 模型程序 → 后端内部已构建模型（WASM 用；原生后端不使用）。 */
+const BUILT_TARGETS = new WeakMap<FemrsModelProgram, unknown>()
+
+/** 登记一个模型程序对应的后端内部模型。 */
+export function registerProgramTarget(program: FemrsModelProgram, target: unknown): void {
+  BUILT_TARGETS.set(program, target)
+}
+
+/** 取回模型程序对应的后端内部模型（没有则 undefined）。 */
+export function programTargetOf(program: FemrsModelProgram): unknown {
+  return BUILT_TARGETS.get(program)
+}
+
+/**
+ * `FemrsModel` 的**构建操作**（不含 `solve*` 与派生查询）。
+ *
+ * 顺序即语义：`set*` 必须在对应 `add*` 之后，记录与转发都按调用顺序。
+ */
+export const FEMRS_MODEL_OPS = [
+  'addNode',
+  'addNodalMass',
+  'addTruss',
+  'addCable',
+  'addFrame3D',
+  'setFrameLoad',
+  'setElementTemperature',
+  'setElementInitialStrain',
+  'setElementInitialStrain2D',
+  'setFrameSectionDepth',
+  'addFrame3DPlastic',
+  'addFrame3DCorotational',
+  'addTrussCorotational',
+  'addShell3',
+  'addShell4',
+  'addHex8',
+  'addHex8TL',
+  'addHex8J2',
+  'addTet4',
+  'setHex8FacePressure',
+  'setTet4FacePressure',
+  'setSolidTemperature',
+  'addMPC',
+  'addPlate4',
+  'addMembrane4',
+  'addPlate3',
+  'addMembrane3',
+  'addPlate3Corotational',
+  'addMembrane3Corotational',
+  'addPlate4Corotational',
+  'addMembrane4Corotational',
+  'addTensionMembrane4',
+  'addShell4Corotational',
+  'setShellMembraneLoad',
+  'addLink',
+  'setNodeAxes',
+  'fixNode',
+  'setConstraint',
+  'prescribeNode',
+  'addSpring',
+  'addLoad',
+  'addPattern',
+  'addPatternTable',
+  'setGroundMotion',
+  'setGroundMotionTable',
+] as const
+
+/** `FemrsStagedModel` 的构建操作。 */
+export const FEMRS_STAGED_OPS = [
+  'addNode',
+  'fixNode',
+  'beginStage',
+  'addFrame3D',
+  'addFrame3DCorotational',
+  'addFrame3DPlastic',
+  'addTruss',
+  'addTrussCorotational',
+  'addCable',
+  'setFrameLoad',
+  'addLoad',
+] as const
+
+type RecorderTarget = Record<string, unknown>
+
+/**
+ * 创建一个模型程序记录器。
+ *
+ * 给了 `target` 时：
+ *  - 记录后立即把同一参数转发给 target 的同名方法（保留构建期错误时机）；
+ *  - 仅当 target 上该方法是函数时才暴露（保留旧产物缺入口的显式失败分支）。
+ *
+ * 没给 target 时（原生后端）所有已知操作都暴露，只记录不执行。
+ */
+function createRecorder(
+  kind: FemrsModelProgram['kind'],
+  ndf: number,
+  target: RecorderTarget | undefined,
+  opNames: readonly string[],
+): { readonly model: unknown; readonly program: FemrsModelProgram } {
+  const ops: FemrsOp[] = []
+  const program: FemrsModelProgram = { kind, ndf, ops }
+  if (target !== undefined) registerProgramTarget(program, target)
+  const known = new Set(opNames)
+  const cache = new Map<string, (...args: unknown[]) => unknown>()
+
+  const proxy = new Proxy(
+    {},
+    {
+      get(_self, property) {
+        if (property === 'program') return program
+        if (typeof property !== 'string') return undefined
+        if (!known.has(property)) return undefined
+        if (target !== undefined && typeof target[property] !== 'function') return undefined
+        let method = cache.get(property)
+        if (method === undefined) {
+          method = (...args: unknown[]): unknown => {
+            ops.push({ op: property, args })
+            if (target === undefined) return undefined
+            const fn = target[property]
+            return typeof fn === 'function' ? fn.apply(target, args) : undefined
+          }
+          cache.set(property, method)
+        }
+        return method
+      },
+    },
+  )
+  return { model: proxy, program }
+}
+
+/** 创建普通模型记录器（WASM 后端传入真实 `FemrsModel`）。 */
+export function createModelRecorder(
+  ndf: number,
+  target?: FemrsModel,
+): FemrsBackendModel {
+  const { model } = createRecorder(
+    'model',
+    ndf,
+    target as unknown as RecorderTarget | undefined,
+    FEMRS_MODEL_OPS,
+  )
+  return model as FemrsBackendModel
+}
+
+/** 创建阶段模型记录器（WASM 后端传入真实 `FemrsStagedModel`）。 */
+export function createStagedModelRecorder(
+  ndf: number,
+  target?: FemrsStagedModel,
+): FemrsBackendStagedModel {
+  const { model } = createRecorder(
+    'staged',
+    ndf,
+    target as unknown as RecorderTarget | undefined,
+    FEMRS_STAGED_OPS,
+  )
+  return model as FemrsBackendStagedModel
+}
+
+/** 分析类型 → 内核能力标签。`response-spectrum` 由 `modal` + 参与系数组合。 */
+export function femrsAnalysisCapabilityOf(analysis: AnalysisType): readonly string[] {
+  switch (analysis) {
+    case 'linear':
+      return ['linear']
+    case 'nonlinear-static':
+      return ['nonlinear']
+    case 'arc-length':
+      return ['arc-length']
+    case 'p-delta':
+      return ['pdelta']
+    case 'modal':
+      return ['modal']
+    case 'buckling':
+      return ['buckling']
+    case 'time-history':
+      return ['transient']
+    case 'response-spectrum':
+      return ['modal']
+    default:
+      return []
+  }
+}
+
+/** 一次求解需要的能力（从 IR + 分析类型推导；保守过近似，不按内核版本推断）。 */
+export interface FemrsCapabilityRequirement {
+  readonly analysis: readonly string[]
+  readonly elements: readonly string[]
+  readonly features: readonly string[]
+}
+
+const PLATE_MEMBRANE_TYPES: ReadonlySet<string> = new Set([
+  'shell4',
+  'shell4-corotational',
+  'plate4',
+  'membrane4',
+  'plate3',
+  'membrane3',
+  'plate4-corotational',
+  'membrane4-corotational',
+  'plate3-corotational',
+  'membrane3-corotational',
+  'tension-membrane4',
+])
+
+const SOLID_TYPES: ReadonlySet<string> = new Set(['hex8', 'hex8-j2', 'hex8-tl', 'tet4'])
+
+/**
+ * 从 IR 与本次要跑的分析类型推导能力需求。
+ *
+ * 标签词表与协议 v2 的 `capabilities` 一致（见设计文档 §4.1）。这里**不**
+ * 按 `kernelVersion` 推断；未声明 = 不可用。结果能力也参与判定：原生不能
+ * 「能算但少返回端力」却成功返回一个没有端力的结果。
+ */
+export function deriveFemrsRequirements(
+  model: AnalysisModel,
+  analysisTypes: readonly AnalysisType[],
+): FemrsCapabilityRequirement {
+  const analyses = new Set<string>()
+  const features = new Set<string>()
+  for (const analysis of analysisTypes) {
+    for (const tag of femrsAnalysisCapabilityOf(analysis)) analyses.add(tag)
+    if (analysis === 'response-spectrum') features.add('modal.participation')
+    if (analysis === 'linear' || analysis === 'p-delta' || analysis === 'nonlinear-static') {
+      features.add('result.element-forces')
+    }
+  }
+  const hasLinear = analysisTypes.includes('linear')
+  const hasModal = analysisTypes.includes('modal') || analysisTypes.includes('response-spectrum')
+  const hasPDelta = analysisTypes.includes('p-delta')
+  if (hasLinear || hasModal) {
+    // 线性 / 模态结果都带自动约束与自动局部基（P4.1 / P4.2 口径）。
+    features.add('result.auto-constrained')
+    features.add('result.auto-local-axes')
+  }
+
+  const elements = new Set(model.elements.map((element) => element.type))
+  if ((model.nodeAxes ?? []).length > 0) features.add('node-local-axes')
+  if ((model.mpcs ?? []).length > 0) features.add('mpc')
+
+  let hasSprings = false
+  let hasSettlement = false
+  for (const restraint of model.restraints ?? []) {
+    if ((restraint.springs ?? []).some((value) => value !== 0)) hasSprings = true
+    if ((restraint.settlement ?? []).some((value) => value !== 0)) hasSettlement = true
+  }
+  if (hasSprings) {
+    features.add('springs')
+    features.add('result.spring-forces')
+  }
+  if (hasSettlement) features.add('prescribed-displacement')
+
+  let hasGravity = false
+  let hasPrescribed = false
+  for (const loadCase of model.cases ?? []) {
+    if ((loadCase.gravity ?? 0) !== 0) hasGravity = true
+    if ((loadCase.prescribedDisplacements ?? []).length > 0) hasPrescribed = true
+    for (const load of loadCase.elementLoads ?? []) {
+      const element = model.elements.find((candidate) => candidate.id === load.element)
+      if (element === undefined) continue
+      if (element.type === 'frame3d') {
+        features.add('frame3d.udl')
+        const ramp = load.ramp
+        if (ramp !== undefined && ramp.some((value, index) => value !== load.components[index])) {
+          features.add('frame3d.ramp')
+        }
+      } else if (element.type === 'shell4') {
+        if ((load.components[0] ?? 0) !== 0 || (load.components[1] ?? 0) !== 0) {
+          features.add('shell4.membrane-load')
+        }
+        if ((load.components[2] ?? 0) !== 0) features.add('shell4.pressure')
+      }
+    }
+    if ((loadCase.temperatureLoads ?? []).length > 0) {
+      features.add('temperature')
+      for (const load of loadCase.temperatureLoads ?? []) {
+        if (load.sectionDepth !== undefined) features.add('frame.section-depth')
+      }
+    }
+    if ((loadCase.initialStrainLoads ?? []).length > 0) features.add('initial-strain')
+    if ((loadCase.initialStrain2DLoads ?? []).length > 0) features.add('initial-strain-2d')
+  }
+  if (hasGravity && (hasLinear || analysisTypes.includes('buckling'))) features.add('gravity')
+  if (hasPrescribed) features.add('prescribed-displacement')
+
+  let hasReleases = false
+  for (const element of model.elements) {
+    if ((element.releases?.i ?? []).length > 0 || (element.releases?.j ?? []).length > 0) {
+      hasReleases = true
+    }
+    const type = element.type
+    if (type === 'frame3d') {
+      const props = element.props ?? {}
+      if (typeof props['iyz'] === 'number' && props['iyz'] !== 0) features.add('frame3d.iyz')
+      if (
+        (typeof props['asY'] === 'number' && Number.isFinite(props['asY'])) ||
+        (typeof props['asZ'] === 'number' && Number.isFinite(props['asZ']))
+      ) {
+        features.add('frame3d.shear-areas')
+      }
+      if (
+        (typeof props['oiX'] === 'number' && props['oiX'] !== 0) ||
+        (typeof props['oiY'] === 'number' && props['oiY'] !== 0) ||
+        (typeof props['oiZ'] === 'number' && props['oiZ'] !== 0) ||
+        (typeof props['ojX'] === 'number' && props['ojX'] !== 0) ||
+        (typeof props['ojY'] === 'number' && props['ojY'] !== 0) ||
+        (typeof props['ojZ'] === 'number' && props['ojZ'] !== 0)
+      ) {
+        features.add('frame3d.offsets')
+      }
+    }
+    if (PLATE_MEMBRANE_TYPES.has(type) || SOLID_TYPES.has(type)) {
+      // 自动约束 / 自动局部基已在上面按结果要求加入。
+    }
+  }
+  if (hasReleases) {
+    features.add('frame3d.releases')
+    features.add('result.element-end-displacements')
+  }
+  if (hasPDelta || analysisTypes.includes('nonlinear-static')) {
+    // P-Δ / 非线性 / 弧长都读取端力；非线性的诊断字段也随结果导出。
+    features.add('result.element-forces')
+  }
+  if (analysisTypes.includes('nonlinear-static') || analysisTypes.includes('arc-length')) {
+    features.add('nonlinear.diagnostics')
+  }
+
+  return {
+    analysis: [...analyses].sort(),
+    elements: [...elements].sort(),
+    features: [...features].sort(),
+  }
+}
+
+/** 缺哪些能力（返回未覆盖的标签；空数组 = 覆盖）。 */
+export function missingFemrsCapabilities(
+  requirement: FemrsCapabilityRequirement,
+  capabilities: FemrsCapabilities | undefined,
+): readonly string[] {
+  if (capabilities === undefined) {
+    return [
+      ...requirement.analysis,
+      ...requirement.elements,
+      ...requirement.features,
+    ]
+  }
+  const availableAnalysis = new Set(capabilities.analysis)
+  const availableElements = new Set(capabilities.elements)
+  const availableFeatures = new Set(capabilities.features)
+  return [
+    ...requirement.analysis.filter((tag) => !availableAnalysis.has(tag)),
+    ...requirement.elements.filter((tag) => !availableElements.has(tag)),
+    ...requirement.features.filter((tag) => !availableFeatures.has(tag)),
+  ]
+}
+
+/** 后端策略：`auto` = native-first（只在求解开始前回退 WASM）。 */
+export type FemrsBackendPolicy = 'auto' | 'native' | 'wasm'
+
+/** 回退记录：从原生回退到 WASM 的原因。 */
+export interface FemrsBackendFallback {
+  readonly from: 'native'
+  readonly reason: string
+}
+
+export interface FemrsBackendSelection {
+  readonly backend: FemrsBackend
+  readonly info: FemrsBackendInfo
+  readonly fallback?: FemrsBackendFallback
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  try {
+    return String(error)
+  } catch {
+    return '<无法显示的错误>'
+  }
+}
+
+/**
+ * 在**求解开始前**选择后端。
+ *
+ * - `wasm`：强制 WASM；
+ * - `native`：强制原生，不回退（缺二进制 / 握手失败 / 能力不足都直接失败）；
+ * - `auto`：native-first；原生不可用或能力不覆盖时回退 WASM 并记录原因。
+ *
+ * 选中之后不会在同一次求解中途换后端。
+ */
+export async function selectFemrsBackend(options: {
+  readonly backends: readonly FemrsBackend[]
+  readonly policy: FemrsBackendPolicy
+  readonly requirement: FemrsCapabilityRequirement
+}): Promise<FemrsBackendSelection> {
+  const { backends, policy, requirement } = options
+  const wasm = backends.find((backend) => backend.kind === 'wasm')
+  const native = backends.find((backend) => backend.kind === 'native')
+
+  if (policy === 'wasm') {
+    if (wasm === undefined) {
+      throw new FemrsBackendError(
+        'sidecar-missing',
+        '后端策略为 wasm，但当前求解器没有可用的 WASM 内核后端。',
+      )
+    }
+    return { backend: wasm, info: await wasm.ensureReady() }
+  }
+
+  if (policy === 'native') {
+    if (native === undefined) {
+      throw new FemrsBackendError(
+        'sidecar-missing',
+        '后端策略为 native，但当前求解器没有配置原生 femrs 后端。' +
+          '显式 native 策略不会回退 WASM；请提供原生 sidecar 二进制或改用 auto / wasm。',
+      )
+    }
+    let info: FemrsBackendInfo
+    try {
+      info = await native.ensureReady()
+    } catch (error) {
+      throw new FemrsBackendError(
+        'sidecar-start-failed',
+        `原生 femrs 后端启动/握手失败：${messageOf(error)}。` +
+          '显式 native 策略不会回退 WASM。',
+      )
+    }
+    const missing = missingFemrsCapabilities(requirement, info.capabilities)
+    if (missing.length > 0) {
+      throw new FemrsBackendError(
+        'unsupported_feature',
+        `原生 femrs 后端缺少本次求解需要的能力：${missing.join('、')}。` +
+          '显式 native 策略不会回退 WASM；请改用 auto（缺失特性时整次回退 WASM）。',
+      )
+    }
+    return { backend: native, info }
+  }
+
+  // auto = native-first；只在握手 / 能力检查阶段回退。
+  let fallbackReason: string | undefined
+  if (native !== undefined) {
+    try {
+      const info = await native.ensureReady()
+      const missing = missingFemrsCapabilities(requirement, info.capabilities)
+      if (missing.length === 0) return { backend: native, info }
+      fallbackReason = `原生后端缺少能力：${missing.join('、')}`
+    } catch (error) {
+      fallbackReason = `原生后端不可用：${messageOf(error)}`
+    }
+  }
+  if (wasm !== undefined) {
+    const info = await wasm.ensureReady()
+    return {
+      backend: wasm,
+      info,
+      ...(fallbackReason === undefined
+        ? {}
+        : { fallback: { from: 'native' as const, reason: fallbackReason } }),
+    }
+  }
+  throw new FemrsBackendError(
+    'sidecar-missing',
+    `没有可用的 femrs 内核后端` +
+      (fallbackReason === undefined ? '。' : `（${fallbackReason}）。`) +
+      '请配置 WASM 内核或原生 femrs sidecar。',
+  )
+}
