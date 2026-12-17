@@ -83,3 +83,54 @@ jobs:
       # wall-clock 性能断言不进并发套件（会被 CPU 抢占放大成假红），单独串行跑。
       - name: Run performance assertions (serial)
         run: BIO_PERF=1 node --test packages/bio-struct-model/src/derive-v7.test.ts
+
+  suite-plugin-install-e2e:
+    name: Suite & Plugin Install E2E (real npm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm run build
+
+      # 真实 npm 安装当前 workspace 的套件/插件（本地临时 registry），再起隔离服务端
+      # 走 HTTP API 完成安装/切换/求解/重启/卸载。外部依赖（fem-wasm / cordis /
+      # three / web-ifc 等）从上游 npm registry 安装；Bio workspace 包不会从公网取。
+      # --keep / --temp-root 只在失败时用于上传诊断，下一步始终清理。
+      - name: Run suite/plugin lifecycle E2E
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/e2e-suite-plugin-lifecycle.mjs \
+            --keep \
+            --temp-root .suite-plugin-e2e-tmp \
+            2>&1 | tee suite-plugin-e2e.log
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-plugin-e2e-diagnostics
+          path: |
+            suite-plugin-e2e.log
+            .suite-plugin-e2e-tmp
+          if-no-files-found: ignore
+
+      - name: Cleanup E2E temp directory
+        if: always()
+        shell: bash
+        run: rm -rf .suite-plugin-e2e-tmp

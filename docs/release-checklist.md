@@ -19,12 +19,48 @@
 pnpm install --frozen-lockfile
 pnpm run build
 node scripts/verify-publish-install.mjs   # pack 全部包 → 装进干净项目 → CLI + 逐包 import
+node scripts/e2e-suite-plugin-lifecycle.mjs  # 真实 npm 安装套件/插件 + 起隔离服务端走完整生命周期
 ```
 
 - [ ] `verify-publish-install` 通过：所有 tarball 无 `workspace:` 依赖、入口文件
       齐全、干净项目可安装、CLI `--version` exit 0、逐包 import 成功；
 - [ ] 失败时先排查：`--keep` 保留临时目录，`--offline` 用 npm 缓存安装（网络受限）；
 - [ ] `pnpm exec tsc -b` 通过。
+
+### 2.1 套件 / 插件真实安装生命周期（E2E）
+
+`node scripts/e2e-suite-plugin-lifecycle.mjs`（也可 `pnpm run e2e:suite-plugin`）
+不是 mock：它把当前 workspace 的套件/插件闭包 `pnpm pack` 成 tarball，起一个
+仅本机可访问的临时 npm registry，然后用真实 `npm install` 安装到隔离的
+`BIO_SUITES_DIR` / `BIO_PLUGINS_DIR`，并起一个只带服务端 production
+dependencies 的隔离服务端，走真实 HTTP API 完成：
+
+- [ ] `bio suite install`（CLI bootstrap）→ `/api/suites` → struct 启动即装配；
+- [ ] 套件树断言：`@building-in-one/bio-suite-struct` 必须从安装树解析出
+      `@building-in-one/fem-wasm`（`femrs.js` + `femrs_bg.wasm`），服务端日志
+      出现“从已安装套件发现 femrs 内核”；
+- [ ] `/api/suites/install`（SSE）→ `/api/profile/switch` → 求解冒烟
+      （`solverId=femrs`）→ 重启服务验证套件/激活 profile 持久化；
+- [ ] 移除非激活/激活套件，激活项被移除时回退到默认 `struct`；
+- [ ] 覆盖全部 5 个官方套件（`--suites struct` 可做快速子集）；
+- [ ] 外部插件 `@building-in-one/bio-example-hello-plugin` 走
+      `/api/plugins/install` → `/api/plugins` → 启/停 → `/api/plugins/remove`，
+      并验证 node_modules 与 `plugins/package.json` 清理。
+
+运行要求与已知边界：
+
+- [ ] 需要能访问 npm 上游 registry：`fem-wasm`、`cordis`、`three`、`web-ifc`
+      等外部依赖从上游安装；**Bio workspace 包不会从公网取**（未打包的
+      workspace 包在本地 registry 直接 404）。
+- [ ] 默认端口/目录随机且由脚本清理；失败时用 `--keep` 保留现场。CI 的
+      `suite-plugin-install-e2e` job 在 PR/push 上运行，失败会上传日志与服务端诊断。
+- [ ] 当前 `@building-in-one/bio-suite-arch-scheme` 的依赖闭包含 4 个
+      `private: true` 的 plugin（arch-mass / metrics / site / sunlight）。
+      本地 E2E 会安装并验证它们（当前运行路径可用），但真实 npm 发布不会包含
+      private 包；脚本会打印发布缺口告警，发布前必须先处理。
+- [ ] `cad-only` 的切换需要外部 `DRAFT_MODULE`（draft-rs 的 `draft_io.js`），
+      该内核当前不在 `bio-suite-cad` 的依赖里。本地有同仓库的 draft-rs 产物时
+      会验证切换；CI 无此产物时会验证安装/卸载但跳过 cad 激活（脚本会告警）。
 
 ## 3. Tag 与 CI
 

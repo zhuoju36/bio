@@ -3,6 +3,17 @@
   "version": "0.1.1",
   "private": true,
   "description": "最小插件示例：声明依赖、注册服务、响应平台事件",
+  "bioPlugin": {
+    "id": "bio-example-hello-plugin",
+    "name": "Hello 示例插件",
+    "sdkRange": "^0.1.0",
+    "capabilities": [
+      "demo.greet"
+    ],
+    "provides": [
+      "hello"
+    ]
+  },
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -14,6 +25,9 @@
     "url": "https://github.com/zhuoju36/bio/issues"
   },
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
