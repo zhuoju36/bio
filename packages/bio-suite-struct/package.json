@@ -47,7 +47,8 @@
     "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
     "@building-in-one/bio-plugin-timber-design": "workspace:*",
     "@building-in-one/bio-plugin-viewport": "workspace:*",
-    "@building-in-one/bio-struct-solver-femrs": "workspace:*"
+    "@building-in-one/bio-struct-solver-femrs": "workspace:*",
+    "@building-in-one/fem-wasm": "^0.1.1"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

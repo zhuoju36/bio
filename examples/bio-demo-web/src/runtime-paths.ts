@@ -125,6 +125,23 @@ export function resolveOptionalPackageEntry(
 }
 
 /**
+ * 按给定安装目录解析可选包（如 `~/.bio/suites/node_modules` 里的套件内核）。
+ * 与 `resolveOptionalPackageEntry` 同口径：找不到时返回 `undefined`，不抛异常。
+ */
+export function resolveOptionalPackageEntryFromDir(
+  specifier: string,
+  dir: string,
+): string | undefined {
+  try {
+    const require = createRequire(join(dir, 'package.json'))
+    const resolved = require.resolve(specifier)
+    return existsSync(resolved) ? resolved : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 解析内置 CAD 示例图纸目录（优先包内 `assets/draft-fixtures`，其次 `@building-in-one/bio-draft/test-fixtures`）。
  */
 export function resolveDraftFixturesDir(packageRoot: string, fromUrl: string): string {
