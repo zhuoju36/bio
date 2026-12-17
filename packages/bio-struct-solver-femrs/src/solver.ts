@@ -1287,6 +1287,7 @@ export class FemrsSolver implements StructSolverService {
   async #preflight(
     model: AnalysisModel,
     analyses: readonly AnalysisType[],
+    options: { readonly staged?: boolean } = {},
   ): Promise<{ readonly backend: FemrsBackend; readonly inputHash: string }> {
     // 实体 + 结点局部轴互斥：必须在内核装配前拒绝，否则内核会把一条
     // "P4.1 纯板/纯膜"的文案抛给实体模型的用户。
@@ -1296,7 +1297,7 @@ export class FemrsSolver implements StructSolverService {
     assertNoPlateMembraneNodeAxes(model, '分析')
     // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
     const inputHash = hashAnalysisModel(model)
-    const selection = await this.#selectBackend(model, analyses)
+    const selection = await this.#selectBackend(model, analyses, options)
     const info = await selection.backend.ensureReady()
     this.#lastSelection = selection
     this.#version = info.kernelVersion
@@ -1519,7 +1520,9 @@ export class FemrsSolver implements StructSolverService {
 
     // ── 1. 输入哈希：绑定**有序阶段序列**（早失败，复用给 provenance） ──
     const inputHash = hashStagedAnalysis(input.stages)
-    const selection = await this.#selectBackend(fullModel, ['nonlinear-static'])
+    const selection = await this.#selectBackend(fullModel, ['nonlinear-static'], {
+      staged: true,
+    })
     const info = await selection.backend.ensureReady()
     this.#lastSelection = selection
     this.#version = info.kernelVersion
@@ -1850,7 +1853,10 @@ export class FemrsSolver implements StructSolverService {
       const analysis = caseAnalysisType(loadCase)
       if (!analyses.includes(analysis)) analyses.push(analysis)
     }
-    const { backend, inputHash } = await this.#preflight(model, analyses)
+    const nonlinearChain = chain[0]?.type === 'nonlinear-static'
+    const { backend, inputHash } = await this.#preflight(model, analyses, {
+      staged: nonlinearChain,
+    })
     const provenance = this.#provenance(
       inputHash,
       [...new Set(model.elements.map((element) => element.type))].sort(),
@@ -2438,12 +2444,13 @@ export class FemrsSolver implements StructSolverService {
   async #selectBackend(
     model: AnalysisModel,
     analyses: readonly AnalysisType[],
+    options: { readonly staged?: boolean } = {},
   ): Promise<FemrsBackendSelection> {
     if (this.#pinned !== undefined) return this.#pinned
     return selectFemrsBackend({
       backends: this.#backends,
       policy: this.#policy,
-      requirement: deriveFemrsRequirements(model, analyses),
+      requirement: deriveFemrsRequirements(model, analyses, options),
     })
   }
 
