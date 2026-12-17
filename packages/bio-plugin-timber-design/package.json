@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "木结构设计插件（GB 50005-2017 木构件验算：轴心拉压/受弯/受剪/拉弯/压弯/挠度）：首选项 + 设计组 + 构件覆盖项，共享 Ribbon「构件」页签的木结构分组",
+  "description": "木结构设计插件（GB 50005-2017 木构件验算：轴心拉压/受弯/受剪/拉弯/压弯/挠度）：首选项 + 设计组 + 构件覆盖项，共享 Ribbon「构件设计」页签的木结构分组",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

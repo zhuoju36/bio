@@ -233,7 +233,7 @@ const STRUCT_LAYER = {
       provides: ['steelDesign'],
       capabilities: ['struct.steel-design'],
       requires: ['bio-plugin-struct-workbench'],
-      // 共享 Ribbon「构件」页签的钢结构分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      // 共享 Ribbon「构件设计」页签的钢结构分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
     {
@@ -245,7 +245,7 @@ const STRUCT_LAYER = {
       provides: ['concreteDesign'],
       capabilities: ['struct.concrete-design'],
       requires: ['bio-plugin-struct-workbench'],
-      // 共享 Ribbon「构件」页签的混凝土分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      // 共享 Ribbon「构件设计」页签的混凝土分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
     {
@@ -257,7 +257,7 @@ const STRUCT_LAYER = {
       provides: ['aluminumDesign'],
       capabilities: ['struct.aluminum-design'],
       requires: ['bio-plugin-struct-workbench'],
-      // 共享 Ribbon「构件」页签的铝合金分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      // 共享 Ribbon「构件设计」页签的铝合金分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
     {
@@ -269,7 +269,7 @@ const STRUCT_LAYER = {
       provides: ['timberDesign'],
       capabilities: ['struct.timber-design'],
       requires: ['bio-plugin-struct-workbench'],
-      // 共享 Ribbon「构件」页签的木结构分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      // 共享 Ribbon「构件设计」页签的木结构分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
     FILES_MANIFEST,
