@@ -89,7 +89,12 @@ async function main(): Promise<void> {
 
   let service: SolveService
   try {
-    service = await createSolveService({ modulePath: input.femrsModule })
+    service = await createSolveService({
+      modulePath: input.femrsModule,
+      ...(input.femrsSidecarBin === undefined
+        ? {}
+        : { sidecarBinaryPath: input.femrsSidecarBin }),
+    })
     assertSolveSpecializations(service, input.specializationIds)
   } catch (error) {
     const code =
@@ -99,28 +104,58 @@ async function main(): Promise<void> {
     post({ type: 'error', code, message: messageOf(error) })
     return
   }
-  post({ type: 'ready', loadMs: performance.now() - startedAt })
-
-  // `open()` 拒绝 = 文档层面算不了（版本门已在主线程过；这里再挡一次不自洽）。
+  // 主线程取消 / 结束时先请 worker 关闭原生子进程（在 worker 内 kill + reap），
+  // 避免直接 terminate 线程把 ChildProcess 句柄拆掉后留下僵尸 / 孤儿。
+  let shuttingDown = false
+  port.on('message', (message: unknown) => {
+    if (
+      typeof message === 'object' &&
+      message !== null &&
+      (message as { type?: unknown }).type === 'shutdown'
+    ) {
+      shuttingDown = true
+      void service
+        .close()
+        .catch(() => {})
+        .finally(() => {
+          try {
+            post({ type: 'shutdown-ack' })
+          } catch {
+            // 主线程已离开：ack 只是协作信号。
+          }
+        })
+    }
+  })
   try {
-    service.service.open(input.document)
-  } catch (error) {
-    post({ type: 'error', code: SOLVE_WORKER_DOCUMENT_INVALID, message: messageOf(error) })
-    return
-  }
+  post({ type: 'ready', loadMs: performance.now() - startedAt, native: service.nativeStatus })
 
-  let run: AnalysisRun
-  try {
-    run = await service.service.run({
-      ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
-      onLog: postLog,
-    })
-  } catch (error) {
-    post({ type: 'error', code: SOLVE_WORKER_SOLVE_FAILED, message: messageOf(error) })
-    return
-  }
+    // `open()` 拒绝 = 文档层面算不了（版本门已在主线程过；这里再挡一次不自洽）。
+    try {
+      service.service.open(input.document)
+    } catch (error) {
+      if (shuttingDown) return
+      post({ type: 'error', code: SOLVE_WORKER_DOCUMENT_INVALID, message: messageOf(error) })
+      return
+    }
 
-  post({ type: 'result', run })
+    let run: AnalysisRun
+    try {
+      run = await service.service.run({
+        ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
+        onLog: postLog,
+      })
+    } catch (error) {
+      if (shuttingDown) return
+      post({ type: 'error', code: SOLVE_WORKER_SOLVE_FAILED, message: messageOf(error) })
+      return
+    }
+
+    if (shuttingDown) return
+    post({ type: 'result', run })
+  } finally {
+    // 正常结束 / 失败都先关闭原生子进程；强制 terminate 由主线程按 ready.native.pid 兜底。
+    await service.close().catch(() => {})
+  }
 }
 
 await main()

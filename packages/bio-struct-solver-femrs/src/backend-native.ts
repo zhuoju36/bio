@@ -275,6 +275,19 @@ function normalizeNativeError(error: unknown): Error {
 
 export interface FemrsNativeBackendOptions extends FemrsSidecarV2ClientOptions {}
 
+/** 原生后端当前状态（宿主诊断 / 子进程清理用）。 */
+export interface FemrsNativeBackendStatus {
+  readonly binaryPath: string
+  readonly ready: boolean
+  readonly pid: number | null
+  readonly protocolVersion: number | null
+  readonly kernelVersion: string | null
+  readonly sessionId: string | null
+  readonly capabilities: FemrsCapabilities | null
+  readonly error: string | null
+  readonly errorCode: string | null
+}
+
 interface PendingNativeSolve {
   readonly program: FemrsModelProgram
   readonly modelId: string
@@ -296,6 +309,7 @@ export class FemrsNativeBackend implements FemrsBackend {
    * 的原生进程。`close()` 清空缓存（重配部署后可重建 solver 再试）。
    */
   #failure: Error | undefined
+  #closing: Promise<void> | undefined
 
   constructor(options: FemrsNativeBackendOptions) {
     this.#options = options
@@ -316,6 +330,7 @@ export class FemrsNativeBackend implements FemrsBackend {
           kernelVersion: ready.kernelVersion,
           protocolVersion: ready.protocolVersion,
           capabilities,
+          ...(ready.pid === undefined ? {} : { pid: ready.pid }),
           ...(ready.sessionId === undefined ? {} : { sessionId: ready.sessionId }),
           ...(ready.threads === undefined ? {} : { threads: ready.threads }),
         }
@@ -343,6 +358,27 @@ export class FemrsNativeBackend implements FemrsBackend {
 
   createStagedModel(ndf: number): FemrsBackendStagedModel {
     return createStagedModelRecorder(ndf)
+  }
+
+  /**
+   * 当前原生后端状态（不启动/不重试握手）：供宿主展示协议版本 / 内核版本 /
+   * 能力摘要、记录子进程 PID（强制终止时兜底清理）与握手失败原因。
+   */
+  status(): FemrsNativeBackendStatus {
+    const info = this.#info
+    const failure = this.#failure
+    return {
+      binaryPath: this.#options.binaryPath,
+      ready: info !== undefined,
+      pid: info?.pid ?? this.#client?.lastHandshake?.pid ?? null,
+      protocolVersion: info?.protocolVersion ?? this.#client?.lastHandshake?.protocolVersion ?? null,
+      kernelVersion: info?.kernelVersion ?? this.#client?.lastHandshake?.kernelVersion ?? null,
+      sessionId: info?.sessionId ?? this.#client?.lastHandshake?.sessionId ?? null,
+      capabilities: info?.capabilities ?? null,
+      error: failure === undefined ? null : failure.message,
+      errorCode:
+        failure instanceof FemrsBackendError ? failure.code : failure === undefined ? null : 'sidecar-start-failed',
+    }
   }
 
   async #releasePending(): Promise<void> {
@@ -459,13 +495,21 @@ export class FemrsNativeBackend implements FemrsBackend {
   }
 
   async close(): Promise<void> {
-    const client = this.#client
-    await this.#releasePending()
-    this.#client = undefined
-    this.#info = undefined
-    this.#ready = undefined
-    this.#failure = undefined
-    if (client !== undefined) await client.shutdown()
+    if (this.#closing !== undefined) return this.#closing
+    this.#closing = (async () => {
+      const client = this.#client
+      await this.#releasePending()
+      this.#client = undefined
+      this.#info = undefined
+      this.#ready = undefined
+      this.#failure = undefined
+      if (client !== undefined) await client.shutdown()
+    })()
+    try {
+      await this.#closing
+    } finally {
+      this.#closing = undefined
+    }
   }
 }
 

@@ -68,6 +68,7 @@ export interface FemrsBackendInfo {
   /** 实际执行内核的版本；写进 `provenance.kernelVersion`。 */
   readonly kernelVersion: string
   readonly protocolVersion?: number
+  readonly pid?: number
   readonly sessionId?: string
   readonly threads?: number
   readonly capabilities?: FemrsCapabilities

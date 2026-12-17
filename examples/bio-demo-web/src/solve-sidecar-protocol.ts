@@ -44,6 +44,7 @@ import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-str
 
 import type { SolveWorkerInput } from './solve-worker-protocol.ts'
 import { parseSolveWorkerInput } from './solve-worker-protocol.ts'
+import type { SolveNativeStatus } from './solve-worker-protocol.ts'
 
 /** 请求行的 `type`（与响应消息的 `type` 同一命名空间）。 */
 export const SOLVE_SIDECAR_REQUEST_TYPE = 'solve.request'
@@ -75,7 +76,12 @@ export interface SolveSidecarRequest extends SolveWorkerInput {
 /** sidecar → 主进程的消息。 */
 export type SolveSidecarMessage =
   /** 内核已加载、环境已就绪；`loadMs` 是子进程内的启动耗时。 */
-  | { readonly type: 'ready'; readonly loadMs: number }
+  | {
+      readonly type: 'ready'
+      readonly loadMs: number
+      /** 原生后端握手状态（含 PID，供主进程强制终止时兜底清理）。 */
+      readonly native?: SolveNativeStatus
+    }
   /** 一条求解日志（与 `service.run({onLog})` 的条目同形）。 */
   | { readonly type: 'log'; readonly entry: SolveLogEntry }
   /** 一次完整求解的 `AnalysisRun`（TypedArray 已由本模块编解码）。 */
@@ -218,6 +224,7 @@ export function encodeSolveSidecarRequest(input: SolveWorkerInput, id: string): 
     workspaceId: input.workspaceId,
     ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
     femrsModule: input.femrsModule,
+    ...(input.femrsSidecarBin === undefined ? {} : { femrsSidecarBin: input.femrsSidecarBin }),
     specializationIds: input.specializationIds,
   }
   return JSON.stringify(request)
@@ -278,6 +285,9 @@ export function parseSolveSidecarRequest(value: unknown): SolveSidecarRequest {
       workspaceId: value['workspaceId'],
       ...(value['caseName'] === undefined ? {} : { caseName: value['caseName'] }),
       femrsModule: value['femrsModule'],
+      ...(value['femrsSidecarBin'] === undefined
+        ? {}
+        : { femrsSidecarBin: value['femrsSidecarBin'] }),
       specializationIds: value['specializationIds'],
     },
     '求解 sidecar',
@@ -318,6 +328,81 @@ function parseRun(value: unknown): AnalysisRun {
   return value as unknown as AnalysisRun
 }
 
+/** 校验原生后端状态消息（`ready.native`）；字段缺失/类型错按协议错误处理。 */
+function parseNativeStatus(value: unknown): SolveNativeStatus {
+  if (!isRecord(value)) {
+    throw new Error('sidecar 的 ready.native 必须是对象或省略。')
+  }
+  const configured = value['configured']
+  const binaryPath = value['binaryPath']
+  const ready = value['ready']
+  const pid = value['pid']
+  const protocolVersion = value['protocolVersion']
+  const kernelVersion = value['kernelVersion']
+  const sessionId = value['sessionId']
+  const capabilities = value['capabilities']
+  const error = value['error']
+  const errorCode = value['errorCode']
+  if (typeof configured !== 'boolean' || typeof ready !== 'boolean') {
+    throw new Error('sidecar 的 ready.native.configured / ready 必须是布尔值。')
+  }
+  if (binaryPath !== null && typeof binaryPath !== 'string') {
+    throw new Error('sidecar 的 ready.native.binaryPath 必须是字符串或 null。')
+  }
+  if (pid !== null && (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0)) {
+    throw new Error('sidecar 的 ready.native.pid 必须是正整数或 null。')
+  }
+  if (
+    protocolVersion !== null &&
+    (typeof protocolVersion !== 'number' || !Number.isInteger(protocolVersion))
+  ) {
+    throw new Error('sidecar 的 ready.native.protocolVersion 必须是整数或 null。')
+  }
+  if (kernelVersion !== null && typeof kernelVersion !== 'string') {
+    throw new Error('sidecar 的 ready.native.kernelVersion 必须是字符串或 null。')
+  }
+  if (sessionId !== null && typeof sessionId !== 'string') {
+    throw new Error('sidecar 的 ready.native.sessionId 必须是字符串或 null。')
+  }
+  if (error !== null && typeof error !== 'string') {
+    throw new Error('sidecar 的 ready.native.error 必须是字符串或 null。')
+  }
+  if (errorCode !== null && typeof errorCode !== 'string') {
+    throw new Error('sidecar 的 ready.native.errorCode 必须是字符串或 null。')
+  }
+  let parsedCapabilities: SolveNativeStatus['capabilities'] = null
+  if (capabilities !== null) {
+    if (!isRecord(capabilities)) {
+      throw new Error('sidecar 的 ready.native.capabilities 必须是对象或 null。')
+    }
+    const lists: Record<'analysis' | 'elements' | 'features', readonly string[]> = {
+      analysis: [],
+      elements: [],
+      features: [],
+    }
+    for (const key of ['analysis', 'elements', 'features'] as const) {
+      const list = capabilities[key]
+      if (!Array.isArray(list) || list.some((entry) => typeof entry !== 'string')) {
+        throw new Error(`sidecar 的 ready.native.capabilities.${key} 必须是字符串数组。`)
+      }
+      lists[key] = list as readonly string[]
+    }
+    parsedCapabilities = lists
+  }
+  return {
+    configured,
+    binaryPath,
+    ready,
+    pid,
+    protocolVersion,
+    kernelVersion,
+    sessionId,
+    capabilities: parsedCapabilities,
+    error,
+    errorCode,
+  }
+}
+
 function parseLogEntry(value: unknown): SolveLogEntry {
   if (!isRecord(value)) {
     throw new Error('sidecar 的 log 消息缺少 entry 对象：协议是 {type:"log", entry}。')
@@ -353,7 +438,12 @@ export function parseSolveMessage(value: unknown): SolveSidecarMessage {
       if (typeof loadMs !== 'number' || !Number.isFinite(loadMs) || loadMs < 0) {
         throw new Error(`sidecar 的 ready.loadMs 必须是非负有限数（收到 ${String(loadMs)}）。`)
       }
-      return { type: 'ready', loadMs }
+      const native = value['native']
+      return {
+        type: 'ready',
+        loadMs,
+        ...(native === undefined ? {} : { native: parseNativeStatus(native) }),
+      }
     }
     case 'log':
       return { type: 'log', entry: parseLogEntry(value['entry']) }

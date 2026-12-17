@@ -38,10 +38,21 @@ import {
 import type { StructSpecialization } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
-import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
-import type { FemrsModule } from '@building-in-one/bio-struct-solver-femrs'
+import {
+  FemrsNativeBackend,
+  FemrsSolver,
+  WasmFemrsBackend,
+  createNodeLoader,
+} from '@building-in-one/bio-struct-solver-femrs'
+import type {
+  FemrsBackend,
+  FemrsBackendPolicy,
+  FemrsModule,
+  FemrsNativeBackendStatus,
+} from '@building-in-one/bio-struct-solver-femrs'
 
 import { SOLVE_WORKER_SPECIALIZATION_MISSING } from './solve-worker-protocol.ts'
+import type { SolveNativeStatus } from './solve-worker-protocol.ts'
 
 /**
  * worker 会登记的特化。
@@ -111,6 +122,46 @@ export interface SolveService {
   readonly specializationIds: readonly string[]
   /** 已加载的 femrs 内核（同时暴露版本，便于日志与诊断）。 */
   readonly kernelVersion: string
+  /** 原生 sidecar 后端的握手状态（含 PID；未配置时 `configured:false`）。 */
+  readonly nativeStatus: SolveNativeStatus
+  /** 释放原生子进程（无原生后端时为空操作；幂等）。 */
+  close(): Promise<void>
+}
+
+/** 未配置原生后端时的状态。 */
+const UNCONFIGURED_NATIVE_STATUS: SolveNativeStatus = {
+  configured: false,
+  binaryPath: null,
+  ready: false,
+  pid: null,
+  protocolVersion: null,
+  kernelVersion: null,
+  sessionId: null,
+  capabilities: null,
+  error: null,
+  errorCode: null,
+}
+
+function nativeStatusOf(status: FemrsNativeBackendStatus): SolveNativeStatus {
+  return {
+    configured: true,
+    binaryPath: status.binaryPath,
+    ready: status.ready,
+    pid: status.pid,
+    protocolVersion: status.protocolVersion,
+    kernelVersion: status.kernelVersion,
+    sessionId: status.sessionId,
+    capabilities:
+      status.capabilities === null
+        ? null
+        : {
+            analysis: [...status.capabilities.analysis],
+            elements: [...status.capabilities.elements],
+            features: [...status.capabilities.features],
+          },
+    error: status.error,
+    errorCode: status.errorCode,
+  }
 }
 
 /**
@@ -122,11 +173,38 @@ export interface SolveService {
  */
 export async function createSolveService(options: {
   readonly modulePath: string
+  /** 原生 sidecar 二进制；null / 缺省 = 不启用 native（保持只走 WASM）。 */
+  readonly sidecarBinaryPath?: string | null
+  /** 后端策略；缺省 auto（native-first，失败/能力不足在求解前回退 WASM）。 */
+  readonly backendPolicy?: FemrsBackendPolicy
 }): Promise<SolveService> {
   const kernel = await loadFemrsModule(options.modulePath)
 
+  const native =
+    options.sidecarBinaryPath === undefined || options.sidecarBinaryPath === null
+      ? undefined
+      : new FemrsNativeBackend({ binaryPath: options.sidecarBinaryPath })
+  if (native !== undefined) {
+    // 启动期先握手一次：既让"内核在不在 / 协议版本 / 能力"能在 ready 时报告，
+    // 也拿到原生子进程 PID 供宿主被强制终止时兜底清理。握手失败**不**让求解
+    // 环境启动失败：auto 策略会回退 WASM 并在 provenance 记录原因。
+    try {
+      await native.ensureReady()
+    } catch {
+      // 失败原因保存在 native.status()；下面照常登记 WASM fallback。
+    }
+  }
+  const backends: FemrsBackend[] = []
+  if (native !== undefined) backends.push(native)
+  backends.push(new WasmFemrsBackend({ load: async () => kernel }))
+
   const solvers = new StructSolverRegistryImpl()
-  solvers.register(new FemrsSolver({ load: async () => kernel }))
+  solvers.register(
+    new FemrsSolver({
+      backends,
+      ...(options.backendPolicy === undefined ? {} : { backendPolicy: options.backendPolicy }),
+    }),
+  )
 
   const specializations = new StructSpecializationRegistry()
   for (const spec of SOLVE_WORKER_SPECIALIZATIONS) specializations.register(spec)
@@ -148,7 +226,15 @@ export async function createSolveService(options: {
     // 内核没导出可用版本时保留 'unknown'：版本只是日志信息，不该让启动失败。
   }
 
-  return { service, specializationIds: specializations.list().map((spec) => spec.id), kernelVersion }
+  return {
+    service,
+    specializationIds: specializations.list().map((spec) => spec.id),
+    kernelVersion,
+    nativeStatus: native === undefined ? UNCONFIGURED_NATIVE_STATUS : nativeStatusOf(native.status()),
+    close: async () => {
+      await native?.close()
+    },
+  }
 }
 
 /**

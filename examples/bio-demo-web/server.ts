@@ -267,6 +267,7 @@ import {
   SOLVE_WORKER_SOLVE_FAILED,
   SOLVE_WORKER_WASM_MISSING,
 } from './src/solve-worker-protocol.ts'
+import type { SolveNativeStatus } from './src/solve-worker-protocol.ts'
 import { SOLVE_SIDECAR_MISSING, SOLVE_SIDECAR_START_FAILED } from './src/solve-sidecar-protocol.ts'
 import {
   SolveBackendError,
@@ -508,6 +509,8 @@ console.log(
  * 期望，此时保持既有恢复语义（缓存仍可恢复；结果自身带 provenance 可查）。
  */
 let lastSolvedProvenance: Provenance | undefined
+/** 最近一次求解宿主上报的原生 femrs 后端状态（含 PID / 协议版本 / 能力）。 */
+let lastNativeStatus: SolveNativeStatus | undefined
 const resultPersistence = createResultPersistence({
   resultsRoot: resolveResultsRoot(DATA_DIR),
   quota: resolveResultQuota(),
@@ -735,6 +738,16 @@ if (femrsPath) {
   // （图纸提取插件不再持有求解器，它不需要这个路径；这里只服务于求解器插件。）
   process.env['FEMRS_MODULE'] = femrsPath
 }
+
+/**
+ * 原生 femrs sidecar 二进制（`femrs --sidecar-v2`）：启动时按
+ * `femrsSidecarBin` 配置 / `FEMRS_SIDECAR_BIN` / 默认安装目录解析一次。
+ * 未找到（null）时求解宿主只走 WASM，行为与之前一致；找到了则交给
+ * worker / 求解 sidecar 里的 `FemrsSolver` 做 native-first（能力不足 / 握手
+ * 失败在求解开始前回退 WASM，并在 provenance 记录原因）。
+ */
+const femrsSidecarResolution = resolveFemrsSidecarBinary()
+const femrsSidecarPath = femrsSidecarResolution.binaryPath
 
 /**
  * 几何内核（draft-geom）：**可选**。
@@ -2662,6 +2675,7 @@ function startBackendSolve(
   hooks: {
     readonly onLog?: (entry: SolveLogEntry) => void
     readonly onReady?: (info: { readonly loadMs: number }) => void
+    readonly onNative?: (status: SolveNativeStatus) => void
   } = {},
 ): SolveBackendJob {
   if (!femrsPath) {
@@ -2678,10 +2692,25 @@ function startBackendSolve(
       ...(prepared.caseName === undefined ? {} : { caseName: prepared.caseName }),
       // `femrsPath` 在启动时已确定；为空时后端会给出可操作消息（不静默）。
       femrsModule: femrsPath ?? '',
+      ...(femrsSidecarPath === null ? {} : { femrsSidecarBin: femrsSidecarPath }),
       specializationIds: activeSpecializationIds(),
     },
     {
       ...(hooks.onLog === undefined ? {} : { onLog: hooks.onLog }),
+      onNative: (status) => {
+        lastNativeStatus = status
+        console.log(
+          status.ready
+            ? `[bio-demo] 原生 femrs 后端：协议 v${String(status.protocolVersion)}，` +
+                `内核 ${status.kernelVersion ?? 'unknown'}，pid ${String(status.pid)}`
+            : `[bio-demo] 原生 femrs 后端未就绪：${status.error ?? '未配置'}（本次求解回退 WASM）`,
+        )
+        try {
+          hooks.onNative?.(status)
+        } catch (error) {
+          console.warn('[bio-demo] 原生后端状态回调失败（不影响求解）', error)
+        }
+      },
       onReady: (info) => {
         console.log(
           `[bio-demo] 求解后端就绪：${solveRuntimeProcessLabel(solveRuntime)}，` +
@@ -4149,7 +4178,7 @@ async function handleRequest(
         })
         return
       }
-      const resolved = resolveFemrsSidecarBinary()
+      const resolved = femrsSidecarResolution
       json(response, 200, {
         ok: true,
         sidecar: {
@@ -4157,6 +4186,17 @@ async function handleRequest(
           source: resolved.source,
           binaryPath: resolved.binaryPath,
           backend: resolved.binaryPath !== null ? 'native-sidecar' : 'wasm-fallback',
+          // 协议 v2 握手（由最近一次求解宿主上报；未握手时为 null）：
+          protocolVersion: lastNativeStatus?.protocolVersion ?? null,
+          kernelVersion: lastNativeStatus?.kernelVersion ?? null,
+          sessionId: lastNativeStatus?.sessionId ?? null,
+          capabilities: lastNativeStatus?.capabilities ?? null,
+          // 最近一次求解的实际后端 / 内核版本 / 回退原因（provenance 口径）。
+          lastSolveBackend: lastSolvedProvenance?.backend ?? null,
+          lastSolveKernelVersion: lastSolvedProvenance?.kernelVersion ?? null,
+          fallback: lastSolvedProvenance?.backendFallback ?? null,
+          // 宿主报告的完整状态（含 PID、握手失败原因），供诊断/运维使用；不启动进程。
+          native: lastNativeStatus ?? null,
         },
       })
       return
