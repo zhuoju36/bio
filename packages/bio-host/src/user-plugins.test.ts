@@ -391,6 +391,48 @@ test('resolvePluginClient: skips bare {"type":"module"} marker package.json and 
   }
 })
 
+test('scanUserPlugins: a plugin pulled in as a transitive dependency is not auto-enabled separately', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-plugin-transitive-'))
+  try {
+    const writePlugin = (name: string, deps: Record<string, string> = {}) => {
+      const dir = join(root, 'node_modules', '@acme', name)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'index.js'), 'export default function apply() {}\n', 'utf8')
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({
+          name: `@acme/${name}`,
+          version: '1.0.0',
+          type: 'module',
+          main: './index.js',
+          dependencies: deps,
+          bioPlugin: { id: name },
+        }),
+        'utf8',
+      )
+    }
+    writePlugin('plugin-host', { '@acme/plugin-helper': '1.0.0' })
+    writePlugin('plugin-helper')
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'bio-user-plugins',
+        private: true,
+        dependencies: { '@acme/plugin-host': '1.0.0' },
+      }),
+      'utf8',
+    )
+    const scan = scanUserPlugins(root)
+    assert.deepEqual(
+      scan.plugins.map((plugin) => plugin.manifest.id),
+      ['plugin-host'],
+      '只有根 package.json 直接安装的插件才是独立插件',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('mergeUserPluginsIntoProfile: filters unsatisfied requires and dependency cycles without bricking built-in plugins', () => {
   const baseProfile: BioProfile = {
     id: 'test-profile',

@@ -203,3 +203,108 @@ test('scanSuiteBundles + composeInstalledSuiteProfiles: blocks forged official d
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('scanSuiteBundles: transitive bundle packages pulled in by a suite are not separate suites', () => {
+  // 真实事故：bio-suite-arch-scheme 依赖 bio-bundle-arch-scheme（base）与
+  // bio-bundle-addon-*（addon）。npm 把这些依赖提升到 suitesDir/node_modules
+  // 顶层后，旧扫描把它们和套件一起当成已安装套件，同一 id 被扫两次导致
+  // 安装校验报 "外部套件 id 已重复" 并回滚。
+  const root = mkdtempSync(join(tmpdir(), 'bio-suites-transitive-'))
+  try {
+    const writePackage = (
+      dir: string,
+      packageJson: Record<string, unknown>,
+      bundleJson?: Record<string, unknown>,
+    ) => {
+      mkdirSync(dir, { recursive: true })
+      writeJson(join(dir, 'package.json'), packageJson)
+      writeFileSync(join(dir, 'plugin.js'), 'export default class BundlePlugin {}\n', 'utf8')
+      if (bundleJson !== undefined) writeJson(join(dir, 'bundle.json'), bundleJson)
+    }
+
+    const suiteDir = join(root, 'node_modules', '@building-in-one', 'bio-suite-transitive')
+    writePackage(
+      suiteDir,
+      {
+        name: '@building-in-one/bio-suite-transitive',
+        version: '0.1.0',
+        dependencies: {
+          '@building-in-one/bio-bundle-transitive': '0.1.0',
+          '@building-in-one/bio-bundle-addon-transitive': '0.1.0',
+        },
+      },
+      {
+        schemaVersion: 1,
+        kind: 'base',
+        id: 'transitive-suite',
+        name: 'Transitive Suite',
+        version: '0.1.0',
+        publisher: { id: 'bio', official: true, verified: true },
+        layers: [
+          {
+            bundle: '@building-in-one/bio-bundle-transitive',
+            manifests: [{ id: 'plugin-transitive', entry: './plugin.js', trustLevel: 'official' }],
+          },
+        ],
+        engines: { bio: '>=0.1.0' },
+      },
+    )
+    const internalBaseDir = join(root, 'node_modules', '@building-in-one', 'bio-bundle-transitive')
+    writePackage(
+      internalBaseDir,
+      { name: '@building-in-one/bio-bundle-transitive', version: '0.1.0' },
+      {
+        schemaVersion: 1,
+        kind: 'base',
+        id: 'transitive-suite',
+        name: 'Transitive Suite',
+        version: '0.1.0',
+        publisher: { id: 'bio', official: true, verified: true },
+        layers: [
+          {
+            bundle: '@building-in-one/bio-bundle-transitive',
+            manifests: [{ id: 'plugin-transitive', entry: './plugin.js', trustLevel: 'official' }],
+          },
+        ],
+        engines: { bio: '>=0.1.0' },
+      },
+    )
+    const addonDir = join(root, 'node_modules', '@building-in-one', 'bio-bundle-addon-transitive')
+    writePackage(
+      addonDir,
+      { name: '@building-in-one/bio-bundle-addon-transitive', version: '0.1.0' },
+      {
+        schemaVersion: 1,
+        kind: 'addon',
+        id: 'transitive-suite-addon',
+        name: 'Transitive Suite Addon',
+        version: '0.1.0',
+        publisher: { id: 'bio', official: true, verified: true },
+        extends: { bundle: 'transitive-suite', range: '^0.1.0' },
+        layers: [],
+        engines: { bio: '>=0.1.0' },
+      },
+    )
+    writeJson(join(root, 'package.json'), {
+      name: 'bio-user-suites',
+      private: true,
+      dependencies: { '@building-in-one/bio-suite-transitive': '0.1.0' },
+    })
+
+    const scanned = scanSuiteBundles(root)
+    assert.equal(scanned.errors.length, 0, `unexpected scan errors: ${JSON.stringify(scanned.errors)}`)
+    assert.deepEqual(
+      scanned.suites.map((suite) => suite.bundle.id),
+      ['transitive-suite'],
+      '只应发现根 package.json 直接依赖的套件，内部 bundle 包不应成为独立套件',
+    )
+    const composed = composeInstalledSuiteProfiles(scanned.suites, { bioVersion: '0.1.1' })
+    assert.equal(composed.warnings.length, 0)
+    assert.deepEqual(
+      composed.profiles.map((profile) => profile.id),
+      ['transitive-suite'],
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
