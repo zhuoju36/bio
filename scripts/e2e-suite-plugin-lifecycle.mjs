@@ -67,18 +67,18 @@ import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repoRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const appDir = join(repoRoot, 'examples', 'bio-demo-web')
 const cliEntry = join(repoRoot, 'packages', 'bio-cli', 'dist', 'cli.js')
 
-const PLUGIN_TARGET = '@building-in-one/bio-example-hello-plugin'
-const PLUGIN_ID = 'bio-example-hello-plugin'
+export const PLUGIN_TARGET = '@building-in-one/bio-example-hello-plugin'
+export const PLUGIN_ID = 'bio-example-hello-plugin'
 const BOOTSTRAP_SUITE = 'struct'
 const SWITCH_AWAY_SUITE = 'modeling'
 
-const SUITE_DEFS = {
+export const SUITE_DEFS = {
   cad: {
     id: 'cad',
     packageName: '@building-in-one/bio-suite-cad',
@@ -138,10 +138,10 @@ const requestedSuiteIds =
         .split(',')
         .map((item) => item.trim())
         .filter((item) => item !== '')
-const npmCacheOption = flagValue('--npm-cache')
+export const npmCacheOption = flagValue('--npm-cache')
 const upstreamOption = flagValue('--upstream-registry')
 const serverEntryOption = flagValue('--server-entry')
-const tempRootOption = flagValue('--temp-root')
+export const tempRootOption = flagValue('--temp-root')
 
 if (help) {
   console.log(`用法: node scripts/e2e-suite-plugin-lifecycle.mjs [选项]
@@ -287,7 +287,7 @@ function runCaptureAsync(command, args, options = {}) {
   })
 }
 
-function formatDuration(ms) {
+export function formatDuration(ms) {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
 }
 
@@ -373,8 +373,8 @@ function npmConfigGet(key) {
 }
 
 const originalHome = homedir()
-const originalNpmrc = process.env['npm_config_userconfig'] ?? join(originalHome, '.npmrc')
-const upstreamRegistry = (
+export const originalNpmrc = process.env['npm_config_userconfig'] ?? join(originalHome, '.npmrc')
+export const upstreamRegistry = (
   upstreamOption ??
   process.env['BIO_E2E_UPSTREAM_REGISTRY'] ??
   npmConfigGet('registry') ??
@@ -443,7 +443,7 @@ function collectWorkspaceClosure(byName, roots) {
 }
 
 const workspaceByName = loadWorkspacePackages()
-const workspaceNames = new Set(workspaceByName.keys())
+export const workspaceNames = new Set(workspaceByName.keys())
 const closureNames = collectWorkspaceClosure(workspaceByName, packRoots)
 const closure = closureNames.map((name) => workspaceByName.get(name))
 
@@ -471,7 +471,7 @@ function missingBuildArtifacts() {
   return missing
 }
 
-function ensureBuild() {
+export function ensureBuild() {
   const missing = missingBuildArtifacts()
   if (missing.length === 0) {
     log('构建产物齐全')
@@ -561,7 +561,7 @@ function collectEntryTargets(pkg) {
   return [...targets].sort()
 }
 
-function packWorkspacePackages(tarballDir) {
+export function packWorkspacePackages(tarballDir) {
   const packed = new Map()
   mkdirSync(tarballDir, { recursive: true })
   const started = Date.now()
@@ -623,7 +623,7 @@ function packWorkspacePackages(tarballDir) {
 
 // ── 本地 npm registry（workspace 包 + 外部包代理）─────────────────────────
 
-function createLocalRegistry({ packages, upstream, workspacePackageNames }) {
+export function createLocalRegistry({ packages, upstream, workspacePackageNames }) {
   const packuments = new Map()
   const tarballs = new Map()
   const proxyCache = new Map()
@@ -837,7 +837,7 @@ function createLocalRegistry({ packages, upstream, workspacePackageNames }) {
 
 // ── 隔离的服务端目录（只暴露 production dependencies）──────────────────
 
-function prepareIsolatedServerRoot(serverRoot) {
+export function prepareIsolatedServerRoot(serverRoot) {
   mkdirSync(serverRoot, { recursive: true })
   cpSync(join(appDir, 'dist'), join(serverRoot, 'dist'), { recursive: true })
   cpSync(join(appDir, 'public'), join(serverRoot, 'public'), { recursive: true })
@@ -975,7 +975,7 @@ class ServerHandle {
   }
 }
 
-async function startIsolatedServer({ serverRoot, serverEntry, env, label, logFile }) {
+export async function startIsolatedServer({ serverRoot, serverEntry, env, label, logFile }) {
   const port = await freePort()
   const child = spawn(process.execPath, [serverEntry], {
     cwd: serverRoot,
@@ -997,7 +997,7 @@ async function startIsolatedServer({ serverRoot, serverEntry, env, label, logFil
 
 // ── HTTP / SSE 辅助 ──────────────────────────────────────────────────────
 
-async function requestJson(baseUrl, pathname, options = {}) {
+export async function requestJson(baseUrl, pathname, options = {}) {
   const { method = 'GET', body, timeoutMs = 60_000 } = options
   const headers = { accept: 'application/json' }
   if (body !== undefined) headers['content-type'] = 'application/json'
@@ -1017,7 +1017,7 @@ async function requestJson(baseUrl, pathname, options = {}) {
   return { status: response.status, ok: response.ok, text, json: parsed }
 }
 
-async function expectJsonOk(baseUrl, pathname, options = {}) {
+export async function expectJsonOk(baseUrl, pathname, options = {}) {
   const result = await requestJson(baseUrl, pathname, options)
   if (!result.ok) {
     throw new Error(
@@ -1052,7 +1052,7 @@ function parseSse(text) {
   return events
 }
 
-async function installViaApi(baseUrl, kind, target, { timeoutMs = 15 * 60 * 1000 } = {}) {
+export async function installViaApi(baseUrl, kind, target, { timeoutMs = 15 * 60 * 1000 } = {}) {
   const pathname = `/api/${kind}/install`
   const started = Date.now()
   const response = await fetch(`${baseUrl}${pathname}`, {
@@ -1415,7 +1415,7 @@ function verifyPluginRemovedTree(pluginsDir) {
 
 // ── npm / CLI 安装辅助 ───────────────────────────────────────────────────
 
-function writeProjectNpmrc(dir, registryUrl) {
+export function writeProjectNpmrc(dir, registryUrl) {
   writeFileSync(
     join(dir, '.npmrc'),
     [
@@ -1429,7 +1429,7 @@ function writeProjectNpmrc(dir, registryUrl) {
   )
 }
 
-function writeManagedPackageJson(dir, name) {
+export function writeManagedPackageJson(dir, name) {
   const pkgPath = join(dir, 'package.json')
   if (!existsSync(pkgPath)) {
     writeFileSync(
@@ -1444,7 +1444,7 @@ function writeManagedPackageJson(dir, name) {
   }
 }
 
-async function runCliJsonAsync(args, env, label) {
+export async function runCliJsonAsync(args, env, label) {
   const result = await runCaptureAsync(process.execPath, [cliEntry, ...args], {
     cwd: repoRoot,
     env,
@@ -2096,10 +2096,16 @@ async function main() {
   }
 }
 
-let exitCode = 0
-try {
-  await main()
-} catch {
-  exitCode = 1
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+
+if (invokedDirectly) {
+  let exitCode = 0
+  try {
+    await main()
+  } catch {
+    exitCode = 1
+  }
+  process.exit(exitCode)
 }
-process.exit(exitCode)

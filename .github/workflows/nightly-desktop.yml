@@ -100,6 +100,104 @@ jobs:
             packages/bio-desktop/release/latest*.yml
           if-no-files-found: ignore
 
+  desktop-e2e-linux:
+    name: Desktop E2E (Linux packaged)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm run build
+
+      - name: Stage desktop shell & server bundle
+        shell: bash
+        run: node packages/bio-desktop/scripts/stage-desktop.mjs --version 0.1.1-e2e
+
+      - name: Install isolated desktop test dependencies
+        working-directory: tests/e2e-ui
+        run: pnpm install --frozen-lockfile
+
+      # Electron / electron-builder 只用于测试打包，不进入仓库依赖。
+      # -c.electronDist 直接使用刚安装的 Electron 发行目录，避免 runner 再去 GitHub 下载。
+      - name: Install isolated Electron tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tests/e2e-ui/.electron-tools
+          printf '{"name":"bio-electron-e2e","private":true}\n' > tests/e2e-ui/.electron-tools/package.json
+          npm install --no-save --prefix tests/e2e-ui/.electron-tools electron electron-builder
+          ELECTRON_VER="$(node -p "require('./tests/e2e-ui/.electron-tools/node_modules/electron/package.json').version")"
+          echo "ELECTRON_VER=${ELECTRON_VER}" >> "$GITHUB_ENV"
+
+      - name: Package unpacked Linux desktop app
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          cd packages/bio-desktop
+          node "$GITHUB_WORKSPACE/tests/e2e-ui/.electron-tools/node_modules/electron-builder/cli.js" \
+            --projectDir "$(pwd)" \
+            --config "$(pwd)/electron-builder.yml" \
+            --publish never \
+            -c.electronVersion="${ELECTRON_VER}" \
+            -c.electronDist="$GITHUB_WORKSPACE/tests/e2e-ui/.electron-tools/node_modules/electron/dist" \
+            --dir 2>&1 | tee "$GITHUB_WORKSPACE/desktop-e2e-package.log"
+
+      - name: Install Linux desktop runtime dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          # Electron 还需要 GTK/NSS/GBM/ALSA；包名随 Ubuntu 版本变化（24.04 的 t64 后缀），
+          # 缺失时尽力补装，runner 镜像通常已预装。
+          sudo apt-get install -y libnss3 libgbm1 || true
+          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
+          sudo apt-get install -y libgtk-3-0t64 || sudo apt-get install -y libgtk-3-0 || true
+
+      # 启动真实打包产物（release/linux-unpacked），验证 resources/server 与
+      # resources/bundled-suites；走真实窗口与真实设置页完成安装/切换/重启/卸载。
+      - name: Run packaged Electron desktop lifecycle E2E
+        shell: bash
+        run: |
+          set -o pipefail
+          xvfb-run -a node tests/e2e-ui/desktop-lifecycle.mjs \
+            --mode packaged \
+            --keep \
+            --temp-root .desktop-e2e-tmp \
+            2>&1 | tee desktop-e2e.log
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-e2e-diagnostics
+          path: |
+            desktop-e2e.log
+            desktop-e2e-package.log
+            .desktop-e2e-tmp
+          if-no-files-found: ignore
+
+      - name: Cleanup E2E temp directory
+        if: always()
+        shell: bash
+        run: rm -rf .desktop-e2e-tmp
+
   publish-nightly:
     name: Publish Nightly Pre-release
     needs: [build-desktop]
