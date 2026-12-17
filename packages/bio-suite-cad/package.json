@@ -37,7 +37,8 @@
     "@building-in-one/bio-plugin-ai": "workspace:*",
     "@building-in-one/bio-plugin-cad": "workspace:*",
     "@building-in-one/bio-plugin-command": "workspace:*",
-    "@building-in-one/bio-plugin-files": "workspace:*"
+    "@building-in-one/bio-plugin-files": "workspace:*",
+    "@building-in-one/draft-wasm": "^0.1.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

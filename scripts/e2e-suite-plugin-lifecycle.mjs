@@ -20,10 +20,14 @@
  *        安装套件（SSE）→ /api/suites → /api/profile/switch →
  *        /api/solve 冒烟 → 重启服务验证持久化 → 移除 / 回退；
  *      `@building-in-one/bio-suite-struct` 必须从已安装套件树中解析出
- *      `@building-in-one/fem-wasm`；
+ *      `@building-in-one/fem-wasm`；cad / struct 套件必须携带并解析出
+ *      `@building-in-one/draft-wasm` 的 io/geom 内核（不依赖本地 draft-rs）；
  *   4. 用真实 npm 安装 `@building-in-one/bio-example-hello-plugin`（workspace
  *      本地 pack），走 `/api/plugins/install`、`/api/plugins`、`/api/plugins/toggle`、
  *      `/api/plugins/remove`，并验证 node_modules 与 package.json 的清理。
+ *   5. 验证移除「当前激活且唯一可用的套件」被 409 拦截（不会清空 profile 后
+ *      让旧 runtime 继续跑），以及套件携带 draft-wasm 时 cad 可真实激活；
+ *      另用不含 draft-wasm 的套件视图验证缺失时显式 409 且运行时保持不变。
  *
  * 与发布预检的区别：本脚本验证"装完能不能跑起来"，不是"发布物是否齐全"。
  * 因此默认会为 5 个官方套件一起打包（arch-scheme 的依赖里目前有 private
@@ -79,7 +83,7 @@ const SUITE_DEFS = {
     id: 'cad',
     packageName: '@building-in-one/bio-suite-cad',
     profileId: 'cad-only',
-    needsDraftModule: true,
+    requiresDraftWasm: true,
   },
   modeling: {
     id: 'modeling',
@@ -96,6 +100,7 @@ const SUITE_DEFS = {
     packageName: '@building-in-one/bio-suite-struct',
     profileId: 'struct',
     requiresFemrs: true,
+    requiresDraftWasm: true,
   },
   bim: {
     id: 'bim',
@@ -107,6 +112,7 @@ const ALL_SUITE_IDS = Object.keys(SUITE_DEFS)
 const SUITE_KERNEL_DEPENDENCIES = {
   struct: '@building-in-one/fem-wasm',
 }
+const DRAFT_WASM_PACKAGE = '@building-in-one/draft-wasm'
 
 // ── CLI 参数 ─────────────────────────────────────────────────────────────
 
@@ -305,6 +311,44 @@ function realOrSelf(path) {
 function isInsideDir(baseDir, targetPath) {
   const rel = relative(realOrSelf(baseDir), realOrSelf(targetPath))
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/**
+ * 造一个「没有 @building-in-one/draft-wasm」的套件目录视图，用于验证缺失内核时
+ * 服务端显式失败（409）而不是静默继续。
+ *
+ * 套件包本身必须复制为真实目录：`scanSuiteBundles` 会 realpath 套件根目录，
+ * 若根目录仍是指向原树的软链，内核发现就会沿真实路径摸回原套件树。其余依赖
+ * （插件/运行时）软链即可，唯独排除 draft-wasm。
+ */
+function createSuitesViewWithoutDraftWasm(sourceDir, destDir) {
+  const sourceNodeModules = join(sourceDir, 'node_modules')
+  const destScopeDir = join(destDir, 'node_modules', '@building-in-one')
+  mkdirSync(destScopeDir, { recursive: true })
+  const sourcePkgJson = join(sourceDir, 'package.json')
+  if (existsSync(sourcePkgJson)) {
+    writeFileSync(join(destDir, 'package.json'), readFileSync(sourcePkgJson))
+  }
+  const linkEntry = (source, dest) => {
+    mkdirSync(dirname(dest), { recursive: true })
+    const type =
+      process.platform === 'win32' ? (lstatSync(source).isDirectory() ? 'junction' : 'file') : 'dir'
+    symlinkSync(realpathSync(source), dest, type)
+  }
+  for (const entry of readdirSync(sourceNodeModules)) {
+    if (entry === '@building-in-one') continue
+    linkEntry(join(sourceNodeModules, entry), join(destDir, 'node_modules', entry))
+  }
+  for (const entry of readdirSync(join(sourceNodeModules, '@building-in-one'))) {
+    if (entry === 'draft-wasm') continue
+    const source = join(sourceNodeModules, '@building-in-one', entry)
+    const dest = join(destScopeDir, entry)
+    if (existsSync(join(source, 'bundle.json'))) {
+      cpSync(source, dest, { recursive: true })
+    } else {
+      linkEntry(source, dest)
+    }
+  }
 }
 
 function slugifyPackageName(name) {
@@ -1054,7 +1098,7 @@ function describeSwitchFailure(result) {
   return `HTTP ${result.status}\n${tail(result.text, 30)}`
 }
 
-async function switchProfile(baseUrl, profileId, { allowMissingDraft = false } = {}) {
+async function switchProfile(baseUrl, profileId) {
   const result = await requestJson(baseUrl, '/api/profile/switch', {
     method: 'POST',
     body: { profileId, confirm: true },
@@ -1067,10 +1111,6 @@ async function switchProfile(baseUrl, profileId, { allowMissingDraft = false } =
       'availableProfiles 应包含新 profile',
     )
     return { switched: true, result }
-  }
-  const code = result.json?.error?.code
-  if (allowMissingDraft && result.status === 409 && code === 'draft-module-missing') {
-    return { switched: false, result, skipReason: code }
   }
   throw new Error(`切换到 ${profileId} 失败：${describeSwitchFailure(result)}`)
 }
@@ -1096,14 +1136,30 @@ function findPackageRoot(resolvedEntry, expectedName) {
   return undefined
 }
 
-function resolvePackageFrom(requireFromFile, packageName) {
+function resolvePackageFrom(requireFromFile, packageName, expectedRootName = packageName) {
   const require = createRequire(requireFromFile)
   const resolved = require.resolve(packageName)
-  const root = findPackageRoot(resolved, packageName)
+  const root = findPackageRoot(resolved, expectedRootName)
   if (root === undefined) {
-    throw new Error(`解析到 ${packageName} 的入口 ${resolved}，但找不到包根 package.json`)
+    throw new Error(
+      `解析到 ${packageName} 的入口 ${resolved}，但找不到包根 package.json（期望包名 ${expectedRootName}）`,
+    )
   }
   return { resolved, root }
+}
+
+/**
+ * 有些依赖只导出子路径（如 `@building-in-one/draft-wasm` 的 `./io` / `./geom`），
+ * 没有 `.` 主入口，`require.resolve(pkg)` 必然报 ERR_PACKAGE_PATH_NOT_EXPORTED。
+ * 依赖存在性检查退回按 Node 搜索路径定位包目录；具体入口由专门断言验证。
+ */
+function resolveDependencyDirectory(requireFromFile, packageName) {
+  const require = createRequire(requireFromFile)
+  for (const base of require.resolve.paths(packageName) ?? []) {
+    const candidate = join(base, ...packageName.split('/'))
+    if (existsSync(join(candidate, 'package.json'))) return candidate
+  }
+  return undefined
 }
 
 function assertPackageInside(baseDir, packageName, root) {
@@ -1180,10 +1236,17 @@ function verifySuiteInstallTree({
     const pkgRequire = join(root, 'package.json')
     for (const [depName, range] of Object.entries(installed.dependencies ?? {})) {
       // 依赖清单里的可选依赖允许缺失；普通依赖必须解析成功。
-      const resolved = resolvePackageFrom(pkgRequire, depName)
-      assertPackageInside(suitesDir, depName, resolved.root)
+      let depRoot
+      try {
+        depRoot = resolvePackageFrom(pkgRequire, depName).root
+      } catch (error) {
+        if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error
+        depRoot = resolveDependencyDirectory(pkgRequire, depName)
+        assert.ok(depRoot !== undefined, `依赖 ${depName} 未安装到 ${suitesDir}`)
+      }
+      assertPackageInside(suitesDir, depName, depRoot)
       if (depName.startsWith('@building-in-one/') && !depName.startsWith('@building-in-one/bio-')) {
-        vlog(`${pkgName} → ${depName}@${range} → ${resolved.root}`)
+        vlog(`${pkgName} → ${depName}@${range} → ${depRoot}`)
       }
     }
   }
@@ -1191,6 +1254,7 @@ function verifySuiteInstallTree({
   // 4) 已知内核：struct 必须带走 fem-wasm，且文件齐全。
   const kernelDep = SUITE_KERNEL_DEPENDENCIES[suiteId]
   let kernelRoot
+  let draftKernelRoots
   if (def.requiresFemrs) {
     assert.ok(
       manifest.dependencies && manifest.dependencies['@building-in-one/fem-wasm'],
@@ -1208,16 +1272,62 @@ function verifySuiteInstallTree({
       `${kernelDep} 解析到了仓库目录 ${root}，测试隔离失效`,
     )
     kernelRoot = root
-    log(
-      `✓ ${suiteId} 套件树：${entryCount} 个插件入口、${closureNamesForSuite.length} 个 workspace 依赖、` +
-        `${kernelDep}@${readJson(join(root, 'package.json')).version}`,
-    )
-  } else {
-    log(
-      `✓ ${suiteId} 套件树：${entryCount} 个插件入口、${closureNamesForSuite.length} 个 workspace 依赖`,
-    )
   }
-  return { suiteRoot, manifest, bundle, ...(kernelRoot === undefined ? {} : { kernelRoot }) }
+
+  // 5) cad / struct 套件必须携带 draft-wasm（io + geom），且从安装树解析。
+  if (def.requiresDraftWasm) {
+    assert.ok(
+      manifest.dependencies && manifest.dependencies[DRAFT_WASM_PACKAGE],
+      `${suiteId} 套件的 package.json 必须声明 ${DRAFT_WASM_PACKAGE}`,
+    )
+    const io = resolvePackageFrom(requireFromSuite, `${DRAFT_WASM_PACKAGE}/io`, DRAFT_WASM_PACKAGE)
+    const geom = resolvePackageFrom(
+      requireFromSuite,
+      `${DRAFT_WASM_PACKAGE}/geom`,
+      DRAFT_WASM_PACKAGE,
+    )
+    assertPackageInside(suitesDir, DRAFT_WASM_PACKAGE, io.root)
+    assert.equal(geom.root, io.root, `${DRAFT_WASM_PACKAGE} 的 io/geom 应来自同一个包根`)
+    const draftManifest = readJson(join(io.root, 'package.json'))
+    for (const [label, entry] of [
+      ['io', io.resolved],
+      ['geom', geom.resolved],
+    ]) {
+      assert.ok(
+        existsSync(entry),
+        `${DRAFT_WASM_PACKAGE}@${draftManifest.version} 缺少 ${label} 入口：${entry}`,
+      )
+      assert.ok(
+        isInsideDir(io.root, entry),
+        `${DRAFT_WASM_PACKAGE} 的 ${label} 入口越出了包目录：${entry}`,
+      )
+      const wasm = entry.replace(/\.js$/, '_bg.wasm')
+      assert.ok(existsSync(wasm), `${DRAFT_WASM_PACKAGE} 缺 ${label} wasm 产物：${wasm}`)
+    }
+    draftKernelRoots = {
+      root: io.root,
+      io: io.resolved,
+      geom: geom.resolved,
+      version: draftManifest.version,
+    }
+  }
+
+  const kernelSummary = [
+    `${entryCount} 个插件入口`,
+    `${closureNamesForSuite.length} 个 workspace 依赖`,
+    ...(kernelRoot !== undefined
+      ? [`${kernelDep}@${readJson(join(kernelRoot, 'package.json')).version}`]
+      : []),
+    ...(draftKernelRoots !== undefined ? [`${DRAFT_WASM_PACKAGE}@${draftKernelRoots.version}`] : []),
+  ].join('、')
+  log(`✓ ${suiteId} 套件树：${kernelSummary}`)
+  return {
+    suiteRoot,
+    manifest,
+    bundle,
+    ...(kernelRoot === undefined ? {} : { kernelRoot }),
+    ...(draftKernelRoots === undefined ? {} : { draftKernelRoots }),
+  }
 }
 
 function assertProfileHealthy(profileInfo, suiteId) {
@@ -1388,23 +1498,8 @@ async function main() {
   let solveVerified = false
   let cadActivation = 'not-tested'
   const serverLogFiles = []
-  // 本地存在 draft-rs 时用它验证 cad 套件激活；CI 没有该构建产物时跳过激活。
-  // BIO_E2E_DISABLE_DRAFT_DISCOVERY=1 可在本地模拟 CI 的"无图纸内核"环境。
-  const draftModulePath =
-    process.env['BIO_E2E_DISABLE_DRAFT_DISCOVERY'] === '1'
-      ? undefined
-      : [
-          process.env['DRAFT_MODULE'],
-          process.env['BIO_DRAFT_MODULE'],
-          resolve(repoRoot, '..', 'draft-rs', 'pkg', 'draft_io.js'),
-          resolve(repoRoot, 'draft-rs', 'pkg', 'draft_io.js'),
-        ].find(
-          (candidate) =>
-            typeof candidate === 'string' &&
-            candidate.trim() !== '' &&
-            isAbsolute(candidate) &&
-            existsSync(candidate),
-        )
+  // 图纸内核由 cad / struct 套件依赖 @building-in-one/draft-wasm 提供，不再依赖
+  // 本地 draft-rs 构建产物；BIO_E2E_DISABLE_DRAFT_DISCOVERY 因此不再影响本脚本。
   const serverEnvBase = () => {
     const env = {
       ...process.env,
@@ -1420,10 +1515,11 @@ async function main() {
       BIO_DATA_DIR: dirs.data,
       BIO_SUITES_DIR: dirs.suites,
       BIO_PLUGINS_DIR: dirs.plugins,
-      // 关键隔离：空串会让 server 跳过仓库候选路径与自身解析，只从已安装套件补查 fem-wasm。
+      // 关键隔离：空串会让 server 跳过显式内核配置与自身解析，
+      // 只从已安装套件补查 fem-wasm / draft-wasm。
       FEMRS_MODULE: '',
       FEMRS_SIDECAR_BIN: join(tempRoot, 'no-such-femrs-sidecar'),
-      DRAFT_MODULE: draftModulePath ?? '',
+      DRAFT_MODULE: '',
       BIO_DRAFT_MODULE: '',
       DRAFT_GEOM_MODULE: '',
       ...(existsSync(originalNpmrc) ? { npm_config_userconfig: originalNpmrc } : {}),
@@ -1448,8 +1544,10 @@ async function main() {
       .map((entry) => entry.name)
     if (privateSuiteDependencies.length > 0) {
       warn(
-        `套件依赖闭包里有 private 包（真实 npm 发布不会包含，发布 @building-in-one/bio-suite-* 前必须处理）：` +
-          privateSuiteDependencies.join(', '),
+        `套件依赖闭包里有 private 包（真实 npm 安装不会包含）：${privateSuiteDependencies.join(', ')}。` +
+          '已发布的 @building-in-one/bio-bundle-addon-* 依赖其中 arch-mass / metrics / site / sunlight ' +
+          '插件，而这些插件在 npm 上 404；发布 @building-in-one/bio-suite-arch-scheme 前必须先取消 private、' +
+          '对齐版本并先发布这些插件（同时补进 docs/legal/publish-intent.json）。详见 docs/release-checklist.md。',
       )
     }
 
@@ -1503,11 +1601,11 @@ async function main() {
     })
 
     // 2) 启动隔离服务端（用已安装的 struct 套件启动，复现"装完激活"路径）。
-    const startServer = async (label, profile) => {
+    const startServer = async (label, profile, envOverrides = {}) => {
       serverCount += 1
       const logFile = join(dirs.logs, `server-${serverCount}-${label}.log`)
       serverLogFiles.push(logFile)
-      const env = { ...serverEnvBase() }
+      const env = { ...serverEnvBase(), ...envOverrides }
       if (profile === undefined) delete env.BIO_PROFILE
       else env.BIO_PROFILE = profile
       const handle = await startIsolatedServer({
@@ -1539,7 +1637,61 @@ async function main() {
       serverLog.includes(realpathSync(bootstrapTree.kernelRoot)),
       `服务端发现的 femrs 内核应来自套件安装树（${bootstrapTree.kernelRoot}）`,
     )
-    log('✓ 启动即从已安装 struct 套件激活（无仓库 devDependencies / 无仓库 fem-rs 候选路径）')
+    assert.match(
+      serverLog,
+      /从已安装套件发现 draft-wasm\/io 内核/,
+      '服务端必须从已安装套件树发现 draft-wasm/io 内核（DRAFT_MODULE 已清空）',
+    )
+    assert.match(
+      serverLog,
+      /从已安装套件发现 draft-wasm\/geom 内核/,
+      '服务端必须从已安装套件树发现 draft-wasm/geom 内核（DRAFT_GEOM_MODULE 已清空）',
+    )
+    assert.ok(
+      bootstrapTree.draftKernelRoots,
+      'struct 套件树中应解析出 draft-wasm 内核',
+    )
+    for (const [label, file] of [
+      ['io', bootstrapTree.draftKernelRoots.io],
+      ['geom', bootstrapTree.draftKernelRoots.geom],
+    ]) {
+      assert.ok(
+        serverLog.includes(realpathSync(file)),
+        `服务端发现的 draft-wasm/${label} 内核应来自套件安装树（${file}）`,
+      )
+    }
+    log(
+      '✓ 启动即从已安装 struct 套件激活（无仓库 devDependencies / 无仓库内核候选路径；' +
+        'fem-wasm 与 draft-wasm 均来自套件树）',
+    )
+
+    // 任务 A：当前激活且唯一可用的套件不可移除（409），不能清空 availableProfiles
+    // 后把旧 runtime 留到下次重启才失败。
+    const blockedActiveRemoval = await requestJson(server.baseUrl, '/api/suites/remove', {
+      method: 'POST',
+      body: { id: SUITE_DEFS[BOOTSTRAP_SUITE].profileId, confirm: true },
+    })
+    assert.equal(
+      blockedActiveRemoval.status,
+      409,
+      `唯一激活套件移除应返回 409，实际 HTTP ${blockedActiveRemoval.status}\n` +
+        tail(blockedActiveRemoval.text, 20),
+    )
+    assert.equal(blockedActiveRemoval.json?.error?.code, 'last-active-profile')
+    assert.match(
+      blockedActiveRemoval.json?.error?.message ?? '',
+      /不能移除当前激活的套件/,
+      '拦截文案应说明不能移除唯一激活套件',
+    )
+    suitesInfo = await expectJsonOk(server.baseUrl, '/api/suites')
+    verifyInstalledSuitesApi(suitesInfo, [BOOTSTRAP_SUITE])
+    profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
+    assertProfileHealthy(profileInfo, BOOTSTRAP_SUITE)
+    assert.ok(
+      existsSync(join(dirs.suites, 'node_modules', ...SUITE_DEFS[BOOTSTRAP_SUITE].packageName.split('/'))),
+      '被拦截的移除不应删除套件目录',
+    )
+    log('✓ 唯一激活套件移除被 409 拦截，运行时与安装树保持不变')
 
     if (!skipSolve) {
       const solveStarted = Date.now()
@@ -1762,19 +1914,13 @@ async function main() {
     )
     log('✓ 移除激活套件后回退到 struct')
 
-    // 7) 其余套件：安装 → 切换（cad 需外部 draft_io.js）→ 切回 → 卸载。
+    // 7) 其余套件：安装 → 切换（cad 由套件自带 draft-wasm）→ 切回 → 卸载。
     const extraSuites = testedSuiteIds.filter(
       (id) => id !== BOOTSTRAP_SUITE && id !== SWITCH_AWAY_SUITE,
     )
     for (const suiteId of extraSuites) {
       // 套件在 /api/suites 里的 id 来自 bundle.json（cad 包叫 bio-suite-cad，但 bundle id 是 cad-only）。
       const suiteApiId = SUITE_DEFS[suiteId].profileId
-      if (suiteId === 'cad' && draftModulePath === undefined) {
-        warn(
-          'cad 套件安装/卸载已覆盖，但未做 profile 切换：套件没有携带 DRAFT_MODULE 内核，' +
-            '当前环境也没有 draft-rs/pkg/draft_io.js。切换会因外部内核缺失被 409 拦截。',
-        )
-      }
       const beforeInstall = await expectJsonOk(server.baseUrl, '/api/suites')
       assert.ok(
         !beforeInstall.installedSuites.some((suite) => suite.id === suiteApiId),
@@ -1794,28 +1940,59 @@ async function main() {
         packed,
         installedManifest: packed.get(SUITE_DEFS[suiteId].packageName),
       })
-      let switchedNow
+      const switchedNow = await switchProfile(server.baseUrl, suiteApiId)
+      assert.equal(switchedNow.switched, true)
+      profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
+      assertProfileHealthy(profileInfo, suiteId)
       if (suiteId === 'cad') {
-        switchedNow = await switchProfile(server.baseUrl, SUITE_DEFS[suiteId].profileId, {
-          allowMissingDraft: true,
-        })
-        if (!switchedNow.switched) {
-          assert.equal(switchedNow.skipReason, 'draft-module-missing')
-          cadActivation = 'skipped (server has no DRAFT_MODULE)'
-          log('· cad-only 切换因缺 DRAFT_MODULE 被 409 拦截（安装/卸载仍已验证）')
-        } else {
-          cadActivation = 'verified'
-          log('✓ cad-only 激活成功')
-        }
-      } else {
-        switchedNow = await switchProfile(server.baseUrl, SUITE_DEFS[suiteId].profileId)
-        assert.equal(switchedNow.switched, true)
+        assert.equal(profileInfo.capabilities?.cad, true, 'cad profile 必须装配 CAD 能力')
+        assert.ok(
+          (profileInfo.plugins ?? []).includes('bio-plugin-cad'),
+          'cad profile 必须装配 bio-plugin-cad',
+        )
+        cadActivation = 'verified'
+        log('✓ cad-only 激活成功（draft-wasm 由套件依赖提供）')
       }
-      if (switchedNow.switched) {
+      // 切回 struct，再卸载非激活套件
+      await switchProfile(server.baseUrl, SUITE_DEFS[BOOTSTRAP_SUITE].profileId)
+
+      if (suiteId === 'cad') {
+        // 负向覆盖：套件视图缺少 draft-wasm 时，cad 切换应显式 409 且运行时保持
+        // struct（不能先 dispose 再发现失败，也不能回退到本地 draft-rs）。
+        const suitesNoDraft = join(tempRoot, 'suites-no-draft')
+        createSuitesViewWithoutDraftWasm(dirs.suites, suitesNoDraft)
+        await server.stop()
+        server = await startServer(
+          'no-draft-kernel',
+          SUITE_DEFS[BOOTSTRAP_SUITE].profileId,
+          { BIO_SUITES_DIR: suitesNoDraft },
+        )
         profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
-        assertProfileHealthy(profileInfo, suiteId)
-        // 切回 struct，再卸载非激活套件
-        await switchProfile(server.baseUrl, SUITE_DEFS[BOOTSTRAP_SUITE].profileId)
+        assertProfileHealthy(profileInfo, BOOTSTRAP_SUITE)
+        const missingDraft = await requestJson(server.baseUrl, '/api/profile/switch', {
+          method: 'POST',
+          body: { profileId: suiteApiId, confirm: true },
+          timeoutMs: 120_000,
+        })
+        assert.equal(
+          missingDraft.status,
+          409,
+          `缺 draft-wasm 时切换 cad 应 409，实际 HTTP ${missingDraft.status}\n` +
+            tail(missingDraft.text, 20),
+        )
+        assert.equal(missingDraft.json?.error?.code, 'draft-module-missing')
+        profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
+        assertProfileHealthy(profileInfo, BOOTSTRAP_SUITE)
+        const noDraftLog = readFileSync(server.logFile, 'utf8')
+        assert.doesNotMatch(
+          noDraftLog,
+          /从已安装套件发现 draft-wasm/,
+          '不含 draft-wasm 的套件视图不应发现 draft 内核',
+        )
+        assert.match(noDraftLog, /未找到 draft-geom 的 WASM 产物/)
+        log('✓ 缺 draft-wasm 时 cad 切换显式 409，运行时保持 struct 且未发现套件内核')
+        await server.stop()
+        server = await startServer('after-no-draft-kernel', SUITE_DEFS[BOOTSTRAP_SUITE].profileId)
       }
       const removed = await expectJsonOk(server.baseUrl, '/api/suites/remove', {
         method: 'POST',
@@ -1852,6 +2029,10 @@ async function main() {
     assert.ok(
       (registryStats.proxied['@building-in-one/fem-wasm'] ?? 0) > 0,
       '本地 registry 未代理请求 @building-in-one/fem-wasm（struct 求解内核）',
+    )
+    assert.ok(
+      (registryStats.proxied[DRAFT_WASM_PACKAGE] ?? 0) > 0,
+      `本地 registry 未代理请求 ${DRAFT_WASM_PACKAGE}（cad/struct 图纸内核）`,
     )
     if (!skipPlugins) {
       assert.ok(

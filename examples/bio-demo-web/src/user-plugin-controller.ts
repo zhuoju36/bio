@@ -44,6 +44,14 @@ export interface UserPluginManagerControllerOptions<
   readonly updateFn?: typeof updateUserPlugins<TPlugin>
   readonly removeFn?: typeof removeUserPlugin<TPlugin>
   readonly fetchImpl?: typeof fetch
+  /**
+   * 卸载前的额外前置检查（例如「唯一激活套件不可移除」）。
+   *
+   * 在标识合法性校验之后、busy / unsaved / 串行锁检查之前调用：这是**配置
+   * 不变量**，不会因为再确认一次或等任务结束而变得可移除；返回 GuardFailure
+   * 时不执行 npm uninstall / 文件删除。
+   */
+  readonly precheckRemove?: (id: string) => GuardFailure | undefined
   readonly onApplied?: (
     event: UserPluginAppliedEvent<TPlugin>,
   ) => Promise<UserPluginAppliedOutcome | void> | UserPluginAppliedOutcome | void
@@ -132,6 +140,7 @@ export class UserPluginManagerController<
   readonly #updateFn: typeof updateUserPlugins<TPlugin>
   readonly #removeFn: typeof removeUserPlugin<TPlugin>
   readonly #fetchImpl: typeof fetch | undefined
+  readonly #precheckRemove: UserPluginManagerControllerOptions<TPlugin>['precheckRemove']
   readonly #onApplied: UserPluginManagerControllerOptions<TPlugin>['onApplied']
   #operating = false
 
@@ -147,6 +156,7 @@ export class UserPluginManagerController<
     this.#updateFn = options.updateFn ?? updateUserPlugins<TPlugin>
     this.#removeFn = options.removeFn ?? removeUserPlugin<TPlugin>
     this.#fetchImpl = options.fetchImpl
+    this.#precheckRemove = options.precheckRemove
     this.#onApplied = options.onApplied
   }
 
@@ -386,6 +396,8 @@ export class UserPluginManagerController<
         message: `非法插件标识：${String(options.id)}`,
       }
     }
+    const removalPrecheck = this.#precheckRemove?.(options.id)
+    if (removalPrecheck !== undefined) return removalPrecheck
     const guard = this.#checkMutationGuards(options.confirm)
     if (guard !== null) return guard
 

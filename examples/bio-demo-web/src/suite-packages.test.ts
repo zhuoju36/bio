@@ -90,3 +90,15 @@ test('official struct suite carries the femrs WASM kernel it needs to activate',
   ) as { dependencies?: Record<string, string> }
   assert.ok(pkg.dependencies?.['@building-in-one/fem-wasm'], 'struct suite must install fem-wasm')
 })
+
+test('official cad / struct suites carry the draft-wasm kernel they use', () => {
+  for (const suite of ['bio-suite-cad', 'bio-suite-struct']) {
+    const pkg = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'packages', suite, 'package.json'), 'utf8'),
+    ) as { dependencies?: Record<string, string> }
+    assert.ok(
+      pkg.dependencies?.['@building-in-one/draft-wasm'],
+      `${suite} must install @building-in-one/draft-wasm`,
+    )
+  }
+})

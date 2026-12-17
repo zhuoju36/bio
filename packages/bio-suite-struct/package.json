@@ -48,6 +48,7 @@
     "@building-in-one/bio-plugin-timber-design": "workspace:*",
     "@building-in-one/bio-plugin-viewport": "workspace:*",
     "@building-in-one/bio-struct-solver-femrs": "workspace:*",
+    "@building-in-one/draft-wasm": "^0.1.0",
     "@building-in-one/fem-wasm": "^0.1.1"
   },
   "scripts": {

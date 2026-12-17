@@ -39,9 +39,17 @@ dependencies 的隔离服务端，走真实 HTTP API 完成：
 - [ ] 套件树断言：`@building-in-one/bio-suite-struct` 必须从安装树解析出
       `@building-in-one/fem-wasm`（`femrs.js` + `femrs_bg.wasm`），服务端日志
       出现“从已安装套件发现 femrs 内核”；
+- [ ] 套件树断言：`bio-suite-cad` 与 `bio-suite-struct` 必须声明并携带
+      `@building-in-one/draft-wasm` 的 `./io` / `./geom` 入口及 wasm 产物；
+      服务端日志出现“从已安装套件发现 draft-wasm/io|geom 内核”；
 - [ ] `/api/suites/install`（SSE）→ `/api/profile/switch` → 求解冒烟
       （`solverId=femrs`）→ 重启服务验证套件/激活 profile 持久化；
 - [ ] 移除非激活/激活套件，激活项被移除时回退到默认 `struct`；
+      移除“当前激活且唯一可用”的套件必须被 409 `last-active-profile` 拦截，
+      不得清空 `availableProfiles` 或留下旧 runtime；
+- [ ] cad 套件安装后无需本地 `draft-rs` 即可切换到 `cad-only` 并看到 CAD 能力；
+      另用不含 `draft-wasm` 的套件视图验证缺失内核时切换显式 409
+      （`draft-module-missing`）且当前运行时保持不变；
 - [ ] 覆盖全部 5 个官方套件（`--suites struct` 可做快速子集）；
 - [ ] 外部插件 `@building-in-one/bio-example-hello-plugin` 走
       `/api/plugins/install` → `/api/plugins` → 启/停 → `/api/plugins/remove`，
@@ -57,10 +65,17 @@ dependencies 的隔离服务端，走真实 HTTP API 完成：
 - [ ] 当前 `@building-in-one/bio-suite-arch-scheme` 的依赖闭包含 4 个
       `private: true` 的 plugin（arch-mass / metrics / site / sunlight）。
       本地 E2E 会安装并验证它们（当前运行路径可用），但真实 npm 发布不会包含
-      private 包；脚本会打印发布缺口告警，发布前必须先处理。
-- [ ] `cad-only` 的切换需要外部 `DRAFT_MODULE`（draft-rs 的 `draft_io.js`），
-      该内核当前不在 `bio-suite-cad` 的依赖里。本地有同仓库的 draft-rs 产物时
-      会验证切换；CI 无此产物时会验证安装/卸载但跳过 cad 激活（脚本会告警）。
+      private 包；脚本会打印发布缺口告警。**已发布的
+      `@building-in-one/bio-bundle-addon-*` 依赖这些插件，而它们在 npm 上
+      404**。发布 `bio-suite-arch-scheme` 前的最小修复：
+      1. 去掉这 4 个 plugin 的 `private: true`（确认 `files` 含许可文本、
+         `repository`/`homepage`/`bugs` 齐备，必要时补 `publishConfig`）；
+      2. 版本对齐到与套件/bundle 相同的 `X.Y.Z`（当前 arch-mass / metrics /
+         site 为 0.1.0、sunlight 为 0.1.1，套件已是 0.1.1）；
+      3. 把这 4 个包加入 `docs/legal/publish-intent.json`；
+      4. 按依赖顺序先发布 4 个 plugin，再重发布/确认 4 个 addon bundle 与
+         `bio-suite-arch-scheme`（`publish-npm.mjs` 的拓扑排序会处理顺序）。
+      本轮不授权发布时，保持 `private` 与现有告警即可，但不要把 E2E 弄红。
 
 ## 3. Tag 与 CI
 
