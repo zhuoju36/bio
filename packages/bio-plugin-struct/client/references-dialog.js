@@ -666,7 +666,6 @@ export function openReferenceImportDialog(api, options = {}) {
     scanUnit.textContent =
       typeof suggestion === 'number' && Number.isFinite(suggestion) && suggestion > 0
         ? t('struct.references.scanUnit', {
-            insunits: file.insunits ?? '—',
             scale: suggestion,
           })
         : t('struct.references.scanUnitMissing')

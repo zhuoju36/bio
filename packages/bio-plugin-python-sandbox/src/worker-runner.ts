@@ -348,7 +348,7 @@ export class PythonSandboxRunner {
           code: 'runtime-unavailable',
           message:
             status.actionableHint ??
-            'Pyodide 运行时未就绪，请在「设置 → Python 沙箱」下载或配置 BIO_PYODIDE_DIR。',
+            'Pyodide 运行时未就绪，请在「设置 → Python 沙箱」中下载运行时。',
         })
       }
       runtimeDir = status.runtimeDir

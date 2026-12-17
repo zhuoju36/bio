@@ -8100,7 +8100,7 @@ export function createCadClientTools(options = {}) {
       name: 'cad.import_dxf',
       title: '导入 DXF（追加曲线）',
       description:
-        '把 .dxf 文件（base64，解码后 ≤ 8 MB）解析成曲线并**追加**到当前文档：LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE，一条 undo、保留 Z 并按 $INSUNITS 换算成米。返回 {count, ids, skipped, notes, history}；不支持的实体在 skipped 里给原因，解析失败零写入。不替换旧文档。',
+        '把 .dxf 文件（base64，解码后 ≤ 8 MB）解析成曲线并**追加**到当前文档：LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE，一条 undo、保留 Z 并按图纸单位换算成米。返回 {count, ids, skipped, notes, history}；不支持的实体在 skipped 里给原因，解析失败零写入。不替换旧文档。',
       parameters: {
         bytesBase64: {
           type: 'string',

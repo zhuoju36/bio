@@ -195,8 +195,8 @@ export function checkAiBaseUrlSync(raw: string, options: BaseUrlCheckOptions = {
       return {
         ok: false,
         reason:
-          '只允许 https:// 接口地址；本地开发需要 http://127.0.0.1 时请显式设置 ' +
-          `${ALLOW_INSECURE_BASE_URL_ENV}=1`,
+          '只允许 https:// 接口地址；如需在本地开发中使用 http://127.0.0.1，' +
+          '请由管理员启用本地地址访问。',
       }
     }
   } else if (url.protocol !== 'https:') {
@@ -212,7 +212,7 @@ export function checkAiBaseUrlSync(raw: string, options: BaseUrlCheckOptions = {
     if (!(insecure && loopback)) {
       return {
         ok: false,
-        reason: `默认拒绝回环地址（${hostname}）；本地开发请显式设置 ${ALLOW_INSECURE_BASE_URL_ENV}=1`,
+        reason: `默认拒绝回环地址（${hostname}）；如需在本地开发中使用，请由管理员启用本地地址访问。`,
       }
     }
   } else if (isIP(hostname) !== 0) {
@@ -220,7 +220,7 @@ export function checkAiBaseUrlSync(raw: string, options: BaseUrlCheckOptions = {
       if (!insecure) {
         return {
           ok: false,
-          reason: `默认拒绝回环地址（${hostname}）；本地开发请显式设置 ${ALLOW_INSECURE_BASE_URL_ENV}=1`,
+          reason: `默认拒绝回环地址（${hostname}）；如需在本地开发中使用，请由管理员启用本地地址访问。`,
         }
       }
     } else if (isPrivateAddress(hostname)) {

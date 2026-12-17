@@ -382,7 +382,7 @@ export async function requestChatCompletionStream(
   const { apiKey, model, signal, onDelta } = options
   if (apiKey === undefined) {
     throw new Error(
-      '缺少模型 API Key：请在设置里填「API Key」，或设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY 环境变量（最后回退 BIO_AI_API_KEY）。',
+      '缺少模型 API Key：请在 设置 → AI 助手 中填写「API Key」。',
     )
   }
   throwIfAborted(signal)

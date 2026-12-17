@@ -791,9 +791,9 @@ test('目标含 CAD 但 DRAFT_MODULE 未设置：409 draft-module-missing，且�
   assert.equal(result.body.error.code, 'draft-module-missing')
   // 可操作文案：谁需要 CAD、缺什么、怎么补、还能退到哪。
   assert.match(result.body.error.message, /目标 profile（cad-only）需要 CAD 插件/)
-  assert.match(result.body.error.message, /未设置 DRAFT_MODULE/)
-  assert.match(result.body.error.message, /DRAFT_MODULE=\/path\/to\/draft-rs\/pkg\/draft_io\.js/)
-  assert.match(result.body.error.message, /先切回 struct/)
+  assert.match(result.body.error.message, /未配置图纸解析组件/)
+  assert.match(result.body.error.message, /安装并配置图纸解析组件/)
+  assert.match(result.body.error.message, /继续使用结构套件/)
 
   // 关键契约：失败发生在 dispose 之前，原环境完整，没有半切换。
   assert.deepEqual(events, [], '预检失败不得 dispose / resetSession / apply')
@@ -816,7 +816,7 @@ test('DRAFT_MODULE 指向不存在的文件：409 draft-module-missing，原因�
   if (result.ok) return
   assert.equal(result.status, 409)
   assert.equal(result.body.error.code, 'draft-module-missing')
-  assert.match(result.body.error.message, /指向的文件不存在/)
+  assert.match(result.body.error.message, /找不到图纸解析组件文件/)
   assert.match(result.body.error.message, /bio-p103-does-not-exist/)
   assert.deepEqual(events, [])
 })
@@ -831,7 +831,7 @@ test('DRAFT_MODULE 是相对路径：409 draft-module-unreadable（不猜工作�
   if (result.ok) return
   assert.equal(result.status, 409)
   assert.equal(result.body.error.code, 'draft-module-unreadable')
-  assert.match(result.body.error.message, /不是绝对路径/)
+  assert.match(result.body.error.message, /必须使用绝对路径/)
   assert.deepEqual(events, [])
 })
 

@@ -33,15 +33,14 @@ function fakeService(
   }
 }
 
-test('测试连接：未配置 key → 400，并给出可操作的环境变量指引', async () => {
+test('测试连接：未配置 key → 400，并给出设置入口', async () => {
   const service = fakeService({ ok: true, latencyMs: 1 }, { configured: false })
   const response = await aiVerifyResponse(service)
 
   assert.equal(response.status, 400)
   assert.equal(response.body.ok, false)
   assert.match(response.body.error ?? '', /未配置 API Key/)
-  assert.match(response.body.error ?? '', /DEEPSEEK_API_KEY/)
-  assert.match(response.body.error ?? '', /MOONSHOT_API_KEY/)
+  assert.match(response.body.error ?? '', /本页「API Key」里填写/)
   assert.equal(service.calls(), 0, '没 key 时不该发网络请求')
 })
 

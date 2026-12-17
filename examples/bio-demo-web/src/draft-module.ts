@@ -103,7 +103,7 @@ export function resolveDraftModule(
     return {
       ok: false,
       code: 'draft-module-missing',
-      reason: `未设置 ${DRAFT_MODULE_ENV}（也没有设置兼容别名 ${DRAFT_MODULE_ALIAS_ENV}）。`,
+      reason: '未配置图纸解析组件。',
       searched: [DRAFT_MODULE_ENV, DRAFT_MODULE_ALIAS_ENV],
     }
   }
@@ -119,8 +119,8 @@ export function resolveDraftModule(
       ok: false,
       code: 'draft-module-unreadable',
       reason:
-        `${chosen.name}=${raw} 不是绝对路径；相对路径会按进程工作目录解析，` +
-        '启动与运行时切换可能落到不同文件。请改成绝对路径。',
+        `图纸解析组件路径无效（${raw}）：必须使用绝对路径；` +
+        '相对路径在重启后可能指向别处。',
       searched,
     }
   }
@@ -134,14 +134,14 @@ export function resolveDraftModule(
       return {
         ok: false,
         code: 'draft-module-missing',
-        reason: `${chosen.name}=${raw} 指向的文件不存在。`,
+        reason: `找不到图纸解析组件文件：${raw}。`,
         searched,
       }
     }
     return {
       ok: false,
       code: 'draft-module-unreadable',
-      reason: `${chosen.name}=${raw} 无法解析为真实路径（${messageOf(error)}）。`,
+      reason: `无法解析图纸解析组件路径（${raw}）：${messageOf(error)}。`,
       searched,
     }
   }
@@ -153,7 +153,7 @@ export function resolveDraftModule(
     return {
       ok: false,
       code: 'draft-module-unreadable',
-      reason: `${chosen.name}=${raw} 无法读取文件属性（${messageOf(error)}）。`,
+      reason: `无法读取图纸解析组件文件属性（${raw}）：${messageOf(error)}。`,
       searched,
     }
   }
@@ -162,8 +162,8 @@ export function resolveDraftModule(
       ok: false,
       code: 'draft-module-unreadable',
       reason:
-        `${chosen.name}=${raw} 指向的${stats.isDirectory() ? '是目录' : '不是普通文件'}：` +
-        `${realPath}。请指向 draft-rs 的 draft_io.js 文件本身。`,
+        `图纸解析组件路径${stats.isDirectory() ? '是目录' : '不是普通文件'}：${raw}。` +
+        '请指向 draft_io.js 文件本身。',
       searched,
     }
   }
@@ -176,8 +176,8 @@ export function resolveDraftModule(
       ok: false,
       code: 'draft-module-unreadable',
       reason:
-        `${chosen.name}=${raw} 的扩展名是「${extension === '' ? '无扩展名' : extension}」，` +
-        '不是 draft-rs 的 Node 产物 .js（例如 draft_io.js）。',
+        `图纸解析组件文件格式无效（${raw}）：扩展名是「${extension === '' ? '无扩展名' : extension}」，` +
+        '需要是 .js（例如 draft_io.js）。',
       searched,
     }
   }
@@ -188,7 +188,7 @@ export function resolveDraftModule(
     return {
       ok: false,
       code: 'draft-module-unreadable',
-      reason: `${chosen.name}=${raw} 不可读（${messageOf(error)}）。`,
+      reason: `图纸解析组件文件不可读：${raw}（${messageOf(error)}）。`,
       searched,
     }
   }
@@ -244,8 +244,8 @@ export function preflightDraftModule(options: {
       : `目标 profile（${options.profile.id}）`
   const next =
     options.phase === 'startup'
-      ? `请设置 ${DRAFT_MODULE_EXAMPLE} 后重启服务；不需要图纸时改用 BIO_PROFILE=struct 启动。`
-      : `请设置 ${DRAFT_MODULE_EXAMPLE} 后重启服务，或先切回 struct。`
+      ? '请安装并配置图纸解析组件，然后重启服务；不需要图纸时可以继续使用结构套件。'
+      : '请安装并配置图纸解析组件，然后重启服务；或继续使用结构套件。'
   return {
     ok: false,
     // 请求本身合法，只是**当前部署环境**装不出目标 profile：与
@@ -255,7 +255,7 @@ export function preflightDraftModule(options: {
     reason: resolved.reason,
     searched: resolved.searched,
     message:
-      `${subject}需要 CAD 插件（${CAD_PLUGIN_ID}），但 DRAFT_MODULE 不可用：` +
+      `${subject}需要 CAD 插件，但图纸解析组件不可用：` +
       `${resolved.reason}${next}`,
   }
 }

@@ -90,7 +90,7 @@ test('未设置任何变量：missing，searched 列出两个来源', () => {
   if (result.ok) return
   assert.equal(result.code, 'draft-module-missing')
   assert.deepEqual(result.searched, [DRAFT_MODULE_ENV, DRAFT_MODULE_ALIAS_ENV])
-  assert.match(result.reason, /未设置 DRAFT_MODULE/)
+  assert.match(result.reason, /未配置图纸解析组件/)
 })
 
 test('主变量是空串/纯空白：视为未设置，回退兼容别名', (t) => {
@@ -126,7 +126,7 @@ test('主变量设置但无效：不回退别名（显式配置优先，错误�
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.code, 'draft-module-missing')
-  assert.match(result.reason, /不存在/)
+  assert.match(result.reason, /找不到/)
   // 主变量命中时不在别名上继续找：别名即使有效也不能掩盖主变量的错。
   assert.deepEqual(result.searched, [DRAFT_MODULE_ENV])
 })
@@ -138,7 +138,7 @@ test('路径不存在：missing，原因包含用户写的路径', () => {
   if (result.ok) return
   assert.equal(result.code, 'draft-module-missing')
   assert.match(result.reason, /bio-p103-missing/)
-  assert.match(result.reason, /不存在/)
+  assert.match(result.reason, /找不到/)
 })
 
 test('相对路径：unreadable，不按进程工作目录猜', () => {
@@ -147,7 +147,7 @@ test('相对路径：unreadable，不按进程工作目录猜', () => {
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.code, 'draft-module-unreadable')
-  assert.match(result.reason, /不是绝对路径/)
+  assert.match(result.reason, /必须使用绝对路径/)
 })
 
 test('目录：unreadable，提示指向文件本身', (t) => {
@@ -210,9 +210,9 @@ test('cad-only 缺模块：启动预检失败，文案说明当前 profile 与�
   if (result.ok) return
   assert.equal(result.status, 409)
   assert.equal(result.code, 'draft-module-missing')
-  assert.match(result.message, /当前 profile（cad-only）需要 CAD 插件（bio-plugin-cad）/)
-  assert.match(result.message, /DRAFT_MODULE=\/path\/to\/draft-rs\/pkg\/draft_io\.js/)
-  assert.match(result.message, /BIO_PROFILE=struct/)
+  assert.match(result.message, /当前 profile（cad-only）需要 CAD 插件/)
+  assert.match(result.message, /安装并配置图纸解析组件/)
+  assert.match(result.message, /继续使用结构套件/)
 })
 
 test('cad-only 缺模块：切换预检文案给出「先切回 struct」', () => {
@@ -220,9 +220,9 @@ test('cad-only 缺模块：切换预检文案给出「先切回 struct」', () =
 
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.match(result.message, /目标 profile（cad-only）需要 CAD 插件（bio-plugin-cad）/)
-  assert.match(result.message, /未设置 DRAFT_MODULE/)
-  assert.match(result.message, /先切回 struct/)
+  assert.match(result.message, /目标 profile（cad-only）需要 CAD 插件/)
+  assert.match(result.message, /未配置图纸解析组件/)
+  assert.match(result.message, /继续使用结构套件/)
 })
 
 test('cad-only + 有效模块：预检返回 realpath，供写回 DRAFT_MODULE', (t) => {

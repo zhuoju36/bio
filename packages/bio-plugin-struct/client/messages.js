@@ -213,7 +213,7 @@ export const structMessages = {
     'struct.axesImport.parseFailed': '解析失败：{message}',
     'struct.axesImport.fileInfo': '{format} · {count} 个图元 · 图层 {layers}',
     'struct.axesImport.unitScale': '单位（1 个图纸单位 = ? 米）',
-    'struct.axesImport.unitSuggestion': '图纸 $INSUNITS={insunits}，建议 unitScale={scale}',
+    'struct.axesImport.unitSuggestion': '已按图纸单位预填：1 图纸单位 = {scale} 米（可手动修改）',
     'struct.axesImport.unitMissing': '图纸未声明单位：缺省按 1（米）处理，请确认。',
     'struct.axesImport.layers': '图层',
     'struct.axesImport.kinds': '类型',
@@ -255,7 +255,7 @@ export const structMessages = {
     'struct.references.noFile': '没有选中可用的 .dxf / .dwg 文件。',
     'struct.references.linkNeedsPath': '链接模式需要本机路径：当前没有开放本机文件选择，请改用「绑定（复制到项目）」或上传文件。',
     'struct.references.name': '显示名（可选）',
-    'struct.references.unitScale': '单位（1 图纸单位 = ? 米，留空按 $INSUNITS）',
+    'struct.references.unitScale': '单位（1 图纸单位 = ? 米，留空时按图纸单位换算）',
     'struct.references.unitScalePlaceholder': '自动（按图纸单位）',
     'struct.references.origin': '原点 x,y,z（米）',
     'struct.references.rotation': '旋转（度，绕世界 Z 轴）',
@@ -312,7 +312,7 @@ export const structMessages = {
     'struct.references.reloaded': '已重新解析参照「{name}」（{segments} 条线段）',
     'struct.references.reloadFailed': '重新解析失败：{message}',
     'struct.references.scanInfo': '{format} · 顶层图元 {entities} 个 · 线段 {segments} 条 · 文字 {texts} 条',
-    'struct.references.scanUnit': '图纸 $INSUNITS={insunits}，建议 unitScale={scale}',
+    'struct.references.scanUnit': '图纸单位建议：1 图纸单位 = {scale} 米',
     'struct.references.scanUnitMissing': '图纸未声明单位：缺省按 1（米）处理，请确认。',
     'struct.references.scanKinds': '图元类型：{detail}',
     'struct.references.layerSummary': '图元 {entities} · 线段 {segments} · 文字 {texts}',
@@ -1443,7 +1443,7 @@ export const structMessages = {
     'struct.axesImport.parseFailed': 'Parse failed: {message}', // needs-review
     'struct.axesImport.fileInfo': '{format} · {count} entities · layers {layers}', // needs-review
     'struct.axesImport.unitScale': 'Units (1 drawing unit = ? m)', // needs-review
-    'struct.axesImport.unitSuggestion': 'Drawing $INSUNITS={insunits}, suggested unitScale={scale}', // needs-review
+    'struct.axesImport.unitSuggestion': 'Prefilled from the drawing units: 1 drawing unit = {scale} m (editable)', // needs-review
     'struct.axesImport.unitMissing': 'The drawing declares no units: defaulting to 1 (metre). Please confirm.', // needs-review
     'struct.axesImport.layers': 'Layers', // needs-review
     'struct.axesImport.kinds': 'Types', // needs-review
@@ -1485,7 +1485,7 @@ export const structMessages = {
     'struct.references.noFile': 'No usable .dxf / .dwg file selected.', // needs-review
     'struct.references.linkNeedsPath': 'Link mode needs a local path: local file selection is unavailable here, so use "Bind (copy into project)" or upload the file.', // needs-review
     'struct.references.name': 'Display name (optional)', // needs-review
-    'struct.references.unitScale': 'Units (1 drawing unit = ? m; blank uses $INSUNITS)', // needs-review
+    'struct.references.unitScale': 'Units (1 drawing unit = ? m; blank uses the drawing units)', // needs-review
     'struct.references.unitScalePlaceholder': 'Automatic (drawing units)', // needs-review
     'struct.references.origin': 'Origin x,y,z (m)', // needs-review
     'struct.references.rotation': 'Rotation (degrees about world Z)', // needs-review
@@ -1542,7 +1542,7 @@ export const structMessages = {
     'struct.references.reloaded': 'Reparsed reference "{name}" ({segments} segments)', // needs-review
     'struct.references.reloadFailed': 'Reparse failed: {message}', // needs-review
     'struct.references.scanInfo': '{format} · {entities} top-level entities · {segments} segments · {texts} texts', // needs-review
-    'struct.references.scanUnit': 'Drawing $INSUNITS={insunits}, suggested unitScale={scale}', // needs-review
+    'struct.references.scanUnit': 'Suggested drawing units: 1 drawing unit = {scale} m', // needs-review
     'struct.references.scanUnitMissing': 'The drawing declares no units: defaulting to 1 (metre). Please confirm.', // needs-review
     'struct.references.scanKinds': 'Entity types: {detail}', // needs-review
     'struct.references.layerSummary': '{entities} entities · {segments} segments · {texts} texts', // needs-review

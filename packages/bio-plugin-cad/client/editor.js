@@ -537,7 +537,7 @@ export class DraftEditor {
   setUnits(units) {
     if (!Number.isInteger(units) || units < 0 || units > 20) {
       throw new Error(
-        `图纸单位必须是 0..20 的整数（DXF INSUNITS 代码），收到 ${String(units)}`,
+        '图纸单位无效：只支持标准图纸单位。',
       )
     }
     if (this.insunits === units) return false

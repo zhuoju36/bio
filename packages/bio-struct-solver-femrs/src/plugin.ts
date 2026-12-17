@@ -16,7 +16,6 @@ import type {
 
 import { createNodeLoader } from './node-loader.ts'
 import {
-  FEMRS_SIDECAR_BIN_ENV,
   FemrsSidecarClient,
   resolveFemrsSidecarBinary,
 } from './sidecar-client.ts'
@@ -38,13 +37,13 @@ export const FEMRS_CONFIG = defineConfig({
       kind: 'string',
       label: '求解内核（wasm 路径）',
       default: '',
-      description: 'femrs 的 femrs.js 路径；留空则读环境变量 FEMRS_MODULE',
+      description: 'femrs 的 femrs.js 路径；留空则使用服务端配置的默认路径',
     },
     femrsSidecarBin: {
       kind: 'string',
       label: '原生侧车二进制（femrs --sidecar）',
       default: '',
-      description: `可选：原生多线程 femrs 可执行文件路径；留空则按 ${FEMRS_SIDECAR_BIN_ENV} 或 ~/.bio/runtime/femrs/ 自动探测，未找到时透明回退 WASM`,
+      description: '可选：原生多线程 femrs 可执行文件路径；留空则按标准安装目录自动探测，未找到时使用 WASM 求解',
     },
     standards: {
       kind: 'string',
@@ -176,8 +175,8 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
     const modulePath = config.femrsModule || process.env['FEMRS_MODULE']
     if (modulePath === undefined || modulePath === '') {
       throw new Error(
-        '缺少 femrs 的 wasm 路径：请在设置里填「求解内核」，' +
-          '或设置 FEMRS_MODULE 环境变量指向 femrs.js。' +
+        '缺少求解内核：请在设置里填写「求解内核」，' +
+          '或联系管理员完成安装。' +
           '求解器插件没有内核无法登记——静默装载一个算不了的求解器，' +
           '只会让用户在下一次 run 时收到更难懂的失败。',
       )

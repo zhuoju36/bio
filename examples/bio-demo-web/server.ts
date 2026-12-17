@@ -1873,8 +1873,7 @@ function parseDraftInsunits(
     return {
       ok: false,
       message:
-        '图纸单位 insunits 必须是 0..20 的整数（DXF INSUNITS 代码，0 = 无单位），' +
-        `收到 ${JSON.stringify(value)}。`,
+        '图纸单位无效：只支持标准图纸单位。',
     }
   }
   return { ok: true, value }

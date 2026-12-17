@@ -359,7 +359,7 @@ export class SolveSidecarBackend {
             SOLVE_SIDECAR_START_FAILED,
             `sidecar 进程启动后立即退出（${exitText}），没有收到 ready。` +
               '常见原因：solve-sidecar.ts 依赖的 TypeScript 未被 Node 剥离（需 ≥22.6）、' +
-              'examples/bio-demo-web 的依赖没有构建（先 `pnpm run build`），或 FEMRS_MODULE 无效。' +
+              'examples/bio-demo-web 的依赖没有构建（先 `pnpm run build`），或求解内核配置无效。' +
               `详见 docs/solve-sidecar.md。${stderrSuffix(record)}`,
           ),
         )

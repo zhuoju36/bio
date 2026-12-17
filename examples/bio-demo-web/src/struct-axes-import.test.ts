@@ -766,7 +766,7 @@ test('scan：无单位图纸不猜 → unitScaleSuggestion=null + warning', asyn
   const body = scanBody(result.body)
   assert.equal(body.file.insunits, null)
   assert.equal(body.file.unitScaleSuggestion, null)
-  assert.ok(body.warnings.some((warning) => /\$INSUNITS/u.test(warning)), body.warnings.join(' | '))
+  assert.ok(body.warnings.some((warning) => /图纸没有声明单位/u.test(warning)), body.warnings.join(' | '))
 })
 
 /* ─────────────────────────── import：过滤 / 单位 / 跳过 ─────────────────────────── */
@@ -796,7 +796,7 @@ test('import：默认全选 → 5 条轴线（line2/arc/circle/polyline），mm�
     JSON.stringify(result.body.skipped.reasons),
   )
   assert.ok(
-    result.body.warnings.some((warning) => /unitScale.*0\.001/u.test(warning)),
+    result.body.warnings.some((warning) => /1 图纸单位 = 0\.001 米/u.test(warning)),
     result.body.warnings.join(' | '),
   )
 
@@ -1164,7 +1164,7 @@ test('scan/import：坏文件 / 空文件 / 不支持的扩展名 → 400；缺�
   if (!unavailable.body.ok) {
     assert.equal(unavailable.body.error.code, 'import-parser-unavailable')
     assert.ok((unavailable.body.hints ?? []).length > 0, '503 必须带可操作提示')
-    assert.match(unavailable.body.error.message, /DRAFT_MODULE/u)
+    assert.match(unavailable.body.error.message, /图纸解析组件配置无效/u)
   }
 
   const unavailableImport = await axesImportApplyRequest({

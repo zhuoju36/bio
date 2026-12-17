@@ -299,10 +299,10 @@ test('面：真实 Z × 单位比例 + zOffset 三层叠加', async () => {
   // 3 m + 0.5 m 偏移 = 3.5 m；xy 按 mm → m。
   assert.deepEqual(plan.faces[0]!.corners[0], [0, 0, 3.5])
   assert.deepEqual(plan.faces[0]!.corners[1], [4, 0, 3.5])
-  assert.ok(plan.notes.some((note) => note.includes('zOffset')))
+  assert.ok(plan.notes.some((note) => note.includes('标高偏移')))
 })
 
-test('单位：rules.units 缺省时按 $INSUNITS 预填（mm / m / in）', async () => {
+test('单位：未指定时按图纸单位预填（mm / m / in）', async () => {
   const triangle: DraftEntity = {
     kind: 'face3d',
     rawType: '3DFACE',
@@ -320,10 +320,10 @@ test('单位：rules.units 缺省时按 $INSUNITS 预填（mm / m / in）', asyn
       layers: { FILL: { target: 'surface' } },
     })
     assert.equal(plan.stats.units, insunits === 4 ? 'mm' : insunits === 6 ? 'm' : 'in')
-    assert.deepEqual(plan.faces[0]!.corners[1], [firstX, 0, 0], `$INSUNITS=${insunits}`)
+    assert.deepEqual(plan.faces[0]!.corners[1], [firstX, 0, 0], `insunits=${insunits}`)
     assert.ok(
-      plan.notes.some((note) => note.includes('$INSUNITS')),
-      'note 要说明单位来自图纸变量预填',
+      plan.notes.some((note) => note.includes('由图纸单位')),
+      'note 要说明单位来自图纸单位预填',
     )
   }
 })

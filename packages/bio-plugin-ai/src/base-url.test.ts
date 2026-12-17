@@ -45,7 +45,7 @@ test('默认拒绝 http（即使目标是公网）', () => {
   assert.equal(checked.ok, false)
   if (!checked.ok) {
     assert.match(checked.reason, /只允许 https/)
-    assert.match(checked.reason, new RegExp(ALLOW_INSECURE_BASE_URL_ENV))
+    assert.match(checked.reason, /本地地址访问/)
   }
 })
 

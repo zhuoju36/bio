@@ -447,8 +447,8 @@ test('缺内核：503 + 可操作的构建 / 配置说明', async () => {
   assert.equal(response.status, 503)
   const failure = failureOf(response)
   assert.equal(failure.code, 'dxf-module-missing')
-  assert.match(failure.message, /DXF_MODULE/)
-  assert.match(failure.message, /wasm-pack|draft_io\.js/)
+  assert.match(failure.message, /未配置 DXF 解析组件/)
+  assert.match(failure.message, /draft_io\.js/)
 })
 
 test('缺内核：配置了不存在的路径 → 503 且点名那个路径', async () => {

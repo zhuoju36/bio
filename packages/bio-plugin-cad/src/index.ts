@@ -57,7 +57,7 @@ export const CAD_CONFIG = defineConfig({
       kind: 'string',
       label: '读取内核（wasm 路径）',
       default: '',
-      description: 'draft-rs 的 draft_io.js 路径；留空则读环境变量 DRAFT_MODULE',
+      description: 'draft-rs 的 draft_io.js 路径；留空则使用服务端配置的默认路径',
     },
     geomModule: {
       kind: 'string',
@@ -451,8 +451,7 @@ export default class CadPlugin extends Service implements CadService {
     const modulePath = config.draftModule || process.env['DRAFT_MODULE']
     if (!modulePath) {
       throw new Error(
-        '缺少 draft-rs 的 wasm 路径：请在设置里填「读取内核」，' +
-          '或设置 DRAFT_MODULE 环境变量指向 draft_io.js',
+        '缺少图纸解析组件：请在设置里填写「读取内核」，或联系管理员完成安装。',
       )
     }
     this.service = createDraftService(createDraftNodeBackend({ modulePath }))

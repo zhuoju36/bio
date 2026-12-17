@@ -39,9 +39,8 @@ test('配置契约：服务商是 select（deepseek/kimi），其余三项默认
   assert.match(model.description ?? '', /deepseek-flash/)
   assert.match(model.description ?? '', /kimi-k3\.1-pro/)
   const apiKey = fieldOf('apiKey')
-  assert.match(apiKey.description ?? '', /DEEPSEEK_API_KEY/)
-  assert.match(apiKey.description ?? '', /MOONSHOT_API_KEY/)
-  assert.match(apiKey.description ?? '', /BIO_AI_API_KEY/)
+  assert.match(apiKey.description ?? '', /API Key/)
+  assert.doesNotMatch(apiKey.description ?? '', /DEEPSEEK_API_KEY|MOONSHOT_API_KEY|BIO_AI_API_KEY/)
   // 密钥是敏感字段：设置服务据此不回传明文、表单渲染密码框
   assert.equal(apiKey.kind === 'string' ? apiKey.secret : undefined, true)
   for (const key of ['baseUrl', 'model']) {
@@ -145,11 +144,11 @@ test('缺 key 的错误按服务商给出正确环境变量名（DeepSeek）', a
       request: { messages: [{ role: 'user', content: '你好' }] },
       fetchImpl: forbiddenFetch,
     }),
-    /DEEPSEEK_API_KEY/,
+    /缺少模型 API Key/,
   )
 })
 
-test('缺 key 的错误按服务商给出正确环境变量名（Kimi，含 KIMI_API_KEY 别名）', async () => {
+test('缺 key 的错误给出设置入口（不暴露环境变量名）', async () => {
   await assert.rejects(
     requestChatCompletion({
       baseUrl: 'https://api.moonshot.cn/v1',
@@ -159,6 +158,6 @@ test('缺 key 的错误按服务商给出正确环境变量名（Kimi，含 KIMI
       request: { messages: [{ role: 'user', content: '你好' }] },
       fetchImpl: forbiddenFetch,
     }),
-    /MOONSHOT_API_KEY 或 KIMI_API_KEY.*BIO_AI_API_KEY/,
+    /请在 设置 → AI 助手 中填写/,
   )
 })

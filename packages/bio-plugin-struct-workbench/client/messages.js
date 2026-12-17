@@ -238,7 +238,7 @@ export const workbenchMessages = {
     'workbench.dxf.target-invalid': '图层「{layer}」的目标类型不受支持（只能是忽略 / 框架 / 连接 / 面）。',
     'workbench.dxf.z-invalid': '图层「{layer}」的标高偏移必须是有限数（米）。',
     'workbench.dxf.units-prefilled':
-      '单位已按图纸 $INSUNITS 预填为 {unit}（图纸变量；可手动改）。',
+      '已按图纸单位预填为 {unit}（可手动修改）。',
     'workbench.dxf.stiffness-missing': '连接层必须给 6 个刚度分量（N/m / N·m/rad），0 = 该分量不连接。',
     'workbench.dxf.stiffness-count': '刚度必须恰好 6 个数（逗号分隔）。',
     'workbench.dxf.stiffness-invalid': '刚度的每个分量都必须是有限非负数。',
@@ -3155,7 +3155,7 @@ export const workbenchMessages = {
     'workbench.dxf.target-invalid': 'Unsupported target for layer "{layer}" (ignore / frame / link / surface).', // needs-review
     'workbench.dxf.z-invalid': 'Elevation offset for layer "{layer}" must be a finite number (metres).', // needs-review
     'workbench.dxf.units-prefilled':
-      'Units prefilled from $INSUNITS as {unit} (drawing variable; change it if needed).', // needs-review
+      'Prefilled from the drawing units as {unit} (editable).', // needs-review
     'workbench.dxf.stiffness-missing': 'A link layer needs 6 stiffness components (N/m / N·m/rad); 0 = that component is unconnected.', // needs-review
     'workbench.dxf.stiffness-count': 'Stiffness must be exactly 6 numbers (comma separated).', // needs-review
     'workbench.dxf.stiffness-invalid': 'Every stiffness component must be a finite non-negative number.', // needs-review

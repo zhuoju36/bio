@@ -314,7 +314,7 @@ test('启动失败：femrs 路径不存在 → wasm-missing + 可操作消息（
     assert.ok(outcome.error instanceof SolveWorkerError)
     assert.equal(outcome.error.code, 'wasm-missing')
     assert.match(outcome.error.message, /definitely-missing-femrs-p9\.js/)
-    assert.match(outcome.error.message, /FEMRS_MODULE/, '消息必须说清补什么、怎么补')
+    assert.match(outcome.error.message, /找不到求解内核/, '消息必须说清缺什么')
   } finally {
     assert.equal(registry.activeCount, 0, '启动失败也必须清理登记表')
   }
@@ -325,8 +325,8 @@ test('启动失败：loadFemrsModule 对坏路径抛可操作错误（不依赖 
     () => loadFemrsModule('/tmp/definitely-missing-femrs-p9.js'),
     (error: unknown) => {
       assert.ok(error instanceof SolveKernelUnavailableError)
-      assert.match(error.message, /找不到 femrs 的 WASM 内核/)
-      assert.match(error.message, /FEMRS_MODULE/)
+      assert.match(error.message, /找不到求解内核/)
+      assert.match(error.message, /重新安装结构套件/)
       return true
     },
   )

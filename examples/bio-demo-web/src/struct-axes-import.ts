@@ -323,15 +323,14 @@ function messageOf(error: unknown): string {
 
 /** 可操作提示（错误响应与日志共用同一份文案）。 */
 const DXF_HINTS = Object.freeze([
-  '在 draft-rs 仓库构建 Node 产物：`wasm-pack build --target nodejs`（产物 `pkg/draft_io.js`）',
-  '启动演示服务前设 `DRAFT_MODULE=/绝对路径/draft-rs/pkg/draft_io.js`（兼容 `BIO_DRAFT_MODULE`）',
-  '也可以用同仓库同级的 `draft-rs/pkg/draft_io.js`（开发布局会自动探测）',
+  '请安装图纸套件自带的 DXF 解析组件（draft_io.js）',
+  '安装后重启服务，再重新导入',
 ])
 
 const DWG_HINTS = Object.freeze([
-  '构建原生 sidecar：`bash draft-rs/scripts/build-sidecar.sh`（产物 `target/release/draft-sidecar`）',
-  '或设 `BIO_DWG_SIDECAR=/绝对路径/draft-sidecar` 后重启服务',
-  'DWG 不走 wasm（真实大图会超时）；没有 sidecar 时不会退回 DXF 解析器',
+  '请安装图纸套件自带的 DWG 解析组件（draft-sidecar）',
+  '安装后重启服务，再重新导入',
+  '没有 DWG 解析组件时不会退回 DXF 解析器',
 ])
 
 /**
@@ -350,8 +349,8 @@ function resolveDxfModulePath(
     return {
       ok: false,
       message:
-        `${key}=${value} 不是可读的 draft-rs 产物文件（需要绝对路径、普通 .js 文件）。` +
-        '请修正该环境变量，或删除它让服务按仓库布局自动探测。',
+        `图纸解析组件配置无效：${value} 不是可读的 draft-rs 产物文件。` +
+        '请检查配置后重试。',
     }
   }
   for (const candidate of DXF_MODULE_CANDIDATES) {
@@ -360,9 +359,8 @@ function resolveDxfModulePath(
   return {
     ok: false,
     message:
-      '未找到 DXF 解析器：请设置 DRAFT_MODULE（或 BIO_DRAFT_MODULE）指向 draft-rs 的 ' +
-      '`pkg/draft_io.js`，或把 draft-rs 放在仓库同级。struct profile 启动不要求它，' +
-      '只有「导入轴网」需要。',
+      '未找到 DXF 解析器：请确认已安装图纸套件自带的 DXF 解析组件（draft_io.js），' +
+      '或联系管理员完成安装。',
   }
 }
 
@@ -379,8 +377,8 @@ function resolveSidecarPath(
     return {
       ok: false,
       message:
-        `${key}=${value} 不是可读的 draft-sidecar 可执行文件（需要绝对路径、普通文件）。` +
-        '请修正该环境变量，或删除它让服务按仓库布局探测 target/release|debug/draft-sidecar。',
+        `DWG 解析组件配置无效：${value} 不是可读的 draft-sidecar 可执行文件。` +
+        '请检查配置后重试。',
     }
   }
   for (const candidate of SIDECAR_CANDIDATES) {
@@ -389,8 +387,8 @@ function resolveSidecarPath(
   return {
     ok: false,
     message:
-      '未找到 DWG 解析器（draft-sidecar）：设置 BIO_DWG_SIDECAR 指向可执行文件，' +
-      '或构建 draft-rs 的 `target/release/draft-sidecar`。DWG 不会退回 wasm。',
+      '未找到 DWG 解析器：请确认已安装图纸套件自带的 DWG 解析组件（draft-sidecar），' +
+      '或联系管理员完成安装。DWG 不会退回 DXF 解析器。',
   }
 }
 
@@ -653,8 +651,8 @@ function scanWarnings(document: DraftDocument, entities: readonly DraftEntity[])
   if (unitScaleFromInsunits(document.insunits) === null) {
     warnings.push(
       document.insunits === undefined || document.insunits === 0
-        ? '图纸没有写 $INSUNITS（无单位）：导入缺省按 1 个图纸单位 = 1 米处理，请确认图纸单位。'
-        : `图纸的 $INSUNITS=${document.insunits} 没有对应的米制换算，导入缺省按 1 处理，请手动指定 unitScale。`,
+        ? '图纸没有声明单位：导入暂按 1 个图纸单位 = 1 米处理，请确认图纸单位。'
+        : '图纸声明的单位不在支持范围内：导入暂按 1 个图纸单位 = 1 米处理，请手动填写单位换算比例。',
     )
   }
   return warnings
@@ -1748,14 +1746,14 @@ export async function axesImportApplyRequest(input: {
   if (input.options === undefined || input.options === null) {
     warnings.push(
       suggestion === null
-        ? '未显式给出 unitScale，且图纸没有可用的 $INSUNITS：按 1 个图纸单位 = 1 米处理，请确认。'
-        : `未显式给出 unitScale，采用图纸 $INSUNITS=${String(document.insunits)} 的建议值 ${suggestion}。`,
+        ? '未填写单位换算比例，且图纸没有声明可用单位：暂按 1 个图纸单位 = 1 米处理，请确认。'
+        : `未填写单位换算比例，已采用图纸单位的建议值：1 图纸单位 = ${suggestion} 米。`,
     )
   } else if (options.unitScale === null) {
     warnings.push(
       suggestion === null
-        ? '未显式给出 unitScale，且图纸没有可用的 $INSUNITS：按 1 个图纸单位 = 1 米处理，请确认。'
-        : `未显式给出 unitScale，采用图纸 $INSUNITS=${String(document.insunits)} 的建议值 ${suggestion}。`,
+        ? '未填写单位换算比例，且图纸没有声明可用单位：暂按 1 个图纸单位 = 1 米处理，请确认。'
+        : `未填写单位换算比例，已采用图纸单位的建议值：1 图纸单位 = ${suggestion} 米。`,
     )
   }
   if (document.skipped > 0) {

@@ -104,7 +104,7 @@ export function formatCapabilitiesHint(capabilities) {
   }
   const roots =
     caps.roots.length === 0
-      ? '（未配置允许根：BIO_LOCAL_FILE_ROOTS 为空时读不到任何本机文件）'
+      ? '（服务器未配置可读取的本机目录）'
       : caps.roots.join('、')
   return `允许的本机目录：${roots}。${limit}；越界路径会被服务端拒绝。`
 }
