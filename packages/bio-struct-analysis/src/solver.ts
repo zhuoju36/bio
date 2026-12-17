@@ -45,6 +45,22 @@ export interface Provenance {
   readonly solverVersion: string
   /** 内核版本（如 femrs 的 `KERNEL_VERSION`）。 */
   readonly kernelVersion?: string
+  /**
+   * **实际执行后端**（一次顶层求解只用一个后端，不混内核）。
+   *
+   * `wasm` = 进程内 / worker 内的 WASM 内核；`native` = 原生 fem-rs 内核
+   * （承载进程是 sidecar 是传输细节，不进枚举）；`remote` 预留。
+   */
+  readonly backend?: 'wasm' | 'native' | 'remote'
+  /**
+   * 回退记录：本次本可优先用 native，但因握手 / 能力不足在**求解开始前**
+   * 回退到 WASM 的原因。`backend='wasm'` 只证明实际是谁算的，这个字段证明
+   * 为什么不是 native。
+   */
+  readonly backendFallback?: {
+    readonly from: 'native'
+    readonly reason: string
+  }
   /** 输入模型的哈希——同样的输入必然得到同样的哈希。 */
   readonly inputHash: string
   /** 派生规则指纹（若模型由工程模型派生而来）。 */
