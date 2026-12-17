@@ -9,13 +9,13 @@ directories:
 
 asar: true
 
+# 必须从 stage/resources 整体拷入 resources：electron-builder 的 extraResources
+# 过滤器会无条件排除「源目录根部的 node_modules」（relative === 'node_modules'），
+# 分别拷 server / bundled-suites 会丢掉它们各自的 node_modules，导致打包后的
+# 内置服务端缺依赖、默认套件无法播种。整体作为子目录拷贝即可保留 node_modules。
 extraResources:
-  - from: stage/resources/server
-    to: server
-    filter:
-      - '**/*'
-  - from: stage/resources/bundled-suites
-    to: bundled-suites
+  - from: stage/resources
+    to: .
     filter:
       - '**/*'
 
