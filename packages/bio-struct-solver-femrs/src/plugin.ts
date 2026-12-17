@@ -15,6 +15,9 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
+import { FemrsNativeBackend } from './backend-native.ts'
+import { WasmFemrsBackend } from './backend-wasm.ts'
+import type { FemrsBackend } from './backend.ts'
 import {
   FemrsSidecarClient,
   resolveFemrsSidecarBinary,
@@ -134,6 +137,7 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
   readonly supportedAnalysisTypes: readonly AnalysisType[] = FEMRS_SUPPORTED_ANALYSIS_TYPES
 
   private readonly solver: FemrsSolver
+  private readonly nativeBackend: FemrsNativeBackend | null
   private readonly sidecarResolution: {
     readonly source: 'config' | 'env' | 'cache' | 'missing'
     readonly binaryPath: string | null
@@ -186,8 +190,18 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
     this.sidecarResolution = resolveFemrsSidecarBinary({
       ...(config.femrsSidecarBin ? { configBinaryPath: config.femrsSidecarBin } : {}),
     })
+    // S1：检测到原生二进制时接入协议 v2 后端（auto = native-first）。握手失败 /
+    // 能力不足只在求解开始前回退 WASM，并在 provenance 记录原因；显式 native
+    // 策略（直接构造 FemrsSolver 时）不回退。桌面仍保留 WASM 作为保证集。
+    this.nativeBackend =
+      this.sidecarResolution.binaryPath === null
+        ? null
+        : new FemrsNativeBackend({ binaryPath: this.sidecarResolution.binaryPath })
+    const backends: FemrsBackend[] = []
+    if (this.nativeBackend !== null) backends.push(this.nativeBackend)
+    backends.push(new WasmFemrsBackend({ load: createNodeLoader({ modulePath }) }))
     this.solver = new FemrsSolver({
-      load: createNodeLoader({ modulePath }),
+      backends,
       ...(standards.length > 0 ? { standards } : {}),
       ...(config.gravity === undefined ? {} : { gravity: config.gravity }),
     })
@@ -201,6 +215,7 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
       registration()
       void this.sidecarClient?.shutdown()
       this.sidecarClient = null
+      void this.nativeBackend?.close()
     })
   }
 

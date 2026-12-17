@@ -104,9 +104,64 @@ export interface ResultPersistenceOptions {
   readonly quota?: Partial<ResultQuota> | undefined
   readonly warn?: ((message: string) => void) | undefined
   /**
+   * 采纳持久化结果前的**口径兼容性期望**（当前实际/期望的后端与内核版本）。
+   *
+   * 缺省（返回 `undefined`）= 不做额外检查，保持既有恢复语义。当前调用方在
+   * 本进程内已经解过至少一次时，用最近一次求解的 provenance 作为期望；跨后端
+   * （wasm ↔ native）或内核版本不同即视为"口径不同/已过期"，不静默采纳。
+   * 这里**不**把 backend/kernelVersion 加进 inputHash（那是 IR 哈希的契约）。
+   */
+  readonly cacheExpectation?: (() => CachedResultExpectation | undefined) | undefined
+  /**
    * 仅供测试：注入失败/探测调用顺序的实现。生产路径不传，避免多一套可配置面。
    */
   readonly deps?: Partial<ResultPersistenceDeps> | undefined
+}
+
+/** 采纳缓存时比对的口径（来自当前实际后端 / 内核版本）。 */
+export interface CachedResultExpectation {
+  readonly backend?: 'wasm' | 'native' | 'remote'
+  readonly kernelVersion?: string
+}
+
+export interface CachedResultCompatibility {
+  readonly compatible: boolean
+  readonly reason?: string
+}
+
+/**
+ * 结果缓存与当前口径的兼容性（纯函数，便于单测）。
+ *
+ * 只做最低要求的检查：缓存 provenance 的 `backend` / `kernelVersion` 与当前期望
+ * 不一致时判为不兼容（口径不同，应提示重算）；缺少字段时不臆断（保持旧缓存可恢复）。
+ */
+export function cachedResultCompatibility(
+  run: AnalysisRun,
+  expectation: CachedResultExpectation | undefined,
+): CachedResultCompatibility {
+  if (expectation === undefined) return { compatible: true }
+  const provenance = run.result.provenance
+  if (expectation.backend !== undefined && provenance.backend !== expectation.backend) {
+    return {
+      compatible: false,
+      reason:
+        `缓存结果由 ${provenance.backend ?? '未知'} 后端计算，当前后端为 ${expectation.backend}：` +
+        '口径不同（已过期），不静默复用；请重新求解。',
+    }
+  }
+  if (
+    expectation.kernelVersion !== undefined &&
+    provenance.kernelVersion !== undefined &&
+    provenance.kernelVersion !== expectation.kernelVersion
+  ) {
+    return {
+      compatible: false,
+      reason:
+        `缓存结果的内核版本 ${provenance.kernelVersion} 与当前 ${expectation.kernelVersion} 不同：` +
+        '口径不同（已过期），不静默复用；请重新求解。',
+    }
+  }
+  return { compatible: true }
 }
 
 /** 接线后的结果持久化门面。 */
@@ -267,6 +322,14 @@ export function createResultPersistence(options: ResultPersistenceOptions): Resu
           warn,
         })
         if (loaded === null) return null
+        const compatibility = cachedResultCompatibility(
+          loaded,
+          options.cacheExpectation?.(),
+        )
+        if (!compatibility.compatible) {
+          warn(`不恢复缓存结果：${compatibility.reason ?? '口径不兼容。'}`)
+          return null
+        }
         try {
           // adoptRun 会再比一次 inputHash（同源判据）；这里恢复的正是当前
           // 派生结果，所以合法。失败只 warning：打开不能因为缓存而失败。

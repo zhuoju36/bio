@@ -233,6 +233,72 @@ test('restoreForOpen：没有文件 → null 且不 adopt；adopt 拒绝 → nul
   }
 })
 
+test('restoreForOpen：缓存与当前后端 / 内核版本不兼容 → 不静默复用（返回 null 并 warning）', async () => {
+  const root = await tempRoot()
+  try {
+    const base = twoCaseRun()
+    const wasmRun: AnalysisRun = {
+      ...base,
+      result: {
+        ...base.result,
+        provenance: {
+          ...base.result.provenance,
+          backend: 'wasm',
+          kernelVersion: 'kernel-wasm-1',
+        },
+      },
+    }
+    await saveRunFragment({ resultsRoot: root, guid: 'fake-guid', run: wasmRun })
+
+    const warnings: string[] = []
+    // 同口径（wasm + 同内核）→ 正常恢复。
+    const same = createResultPersistence({
+      resultsRoot: root,
+      warn: (message) => warnings.push(message),
+      cacheExpectation: () => ({ backend: 'wasm', kernelVersion: 'kernel-wasm-1' }),
+    })
+    const sameFake = fakeService()
+    const restored = await same.restoreForOpen(sameFake.service)
+    assert.equal(restored?.inputHash, HASH)
+    assert.equal(sameFake.adopted.length, 1)
+    assert.equal(warnings.length, 0)
+
+    // 后端不同（缓存 wasm、当前 native）→ 不采纳。
+    const cross = createResultPersistence({
+      resultsRoot: root,
+      warn: (message) => warnings.push(message),
+      cacheExpectation: () => ({ backend: 'native', kernelVersion: 'kernel-wasm-1' }),
+    })
+    const crossFake = fakeService()
+    assert.equal(await cross.restoreForOpen(crossFake.service), null)
+    assert.equal(crossFake.adopted.length, 0, '不兼容的缓存不能被 adoptRun')
+    assert.match(warnings.join('\n'), /后端.*口径不同/)
+
+    // 内核版本不同 → 不采纳。
+    warnings.length = 0
+    const kernel = createResultPersistence({
+      resultsRoot: root,
+      warn: (message) => warnings.push(message),
+      cacheExpectation: () => ({ backend: 'wasm', kernelVersion: 'kernel-wasm-2' }),
+    })
+    const kernelFake = fakeService()
+    assert.equal(await kernel.restoreForOpen(kernelFake.service), null)
+    assert.equal(kernelFake.adopted.length, 0)
+    assert.match(warnings.join('\n'), /内核版本.*口径不同/)
+
+    // 没有期望 → 保持既有语义（恢复）。
+    const noExpectation = createResultPersistence({
+      resultsRoot: root,
+      warn: (message) => warnings.push(message),
+    })
+    const legacyFake = fakeService()
+    assert.equal((await noExpectation.restoreForOpen(legacyFake.service))?.inputHash, HASH)
+    assert.equal(legacyFake.adopted.length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 /* ─────────────────────────── 清空结果（解锁） ─────────────────────────── */
 
 test('clearResults：先删文件、成功后才清内存', async () => {

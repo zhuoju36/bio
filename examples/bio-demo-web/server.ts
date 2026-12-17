@@ -23,7 +23,11 @@ import {
   type DraftSidecarDone,
 } from '@building-in-one/bio-draft'
 import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
-import type { CoordinateMemberV8, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type {
+  CoordinateMemberV8,
+  ProjectDocumentV8,
+  Provenance,
+} from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
 import type {} from '@building-in-one/bio-plugin-cad'
 import type {} from '@building-in-one/bio-plugin-struct'
@@ -495,10 +499,30 @@ console.log(
  * 这里只创建门面：写/读/GC 的顺序与失败回滚都在 `src/result-persistence.ts`，
  * 路由只负责"什么时候调用"。
  */
+/**
+ * 最近一次成功求解的**实际口径**（后端 + 内核版本，进程内状态）。
+ *
+ * 只用于结果缓存采纳前的兼容性检查：本进程已经用某个后端 / 内核算过，之后
+ * 打开文档时若缓存来自另一个后端或内核版本，就不静默复用（见
+ * `result-persistence.ts` 的 `cachedResultCompatibility`）。进程刚启动时没有
+ * 期望，此时保持既有恢复语义（缓存仍可恢复；结果自身带 provenance 可查）。
+ */
+let lastSolvedProvenance: Provenance | undefined
 const resultPersistence = createResultPersistence({
   resultsRoot: resolveResultsRoot(DATA_DIR),
   quota: resolveResultQuota(),
   warn: (message) => console.warn(`[bio-demo] ${message}`),
+  cacheExpectation: () =>
+    lastSolvedProvenance === undefined
+      ? undefined
+      : {
+          ...(lastSolvedProvenance.backend === undefined
+            ? {}
+            : { backend: lastSolvedProvenance.backend }),
+          ...(lastSolvedProvenance.kernelVersion === undefined
+            ? {}
+            : { kernelVersion: lastSolvedProvenance.kernelVersion }),
+        },
 })
 
 /**
@@ -9827,6 +9851,7 @@ async function handleRequest(
       })
       try {
         const run = await job.promise
+        lastSolvedProvenance = run.result.provenance
         // 把后端的结果登记进主线程的工作台（按 inputHash 校验归属）。
         host.ctx.structAnalysis.adoptRun(run)
         // P150：求解成功即落盘（服务端权威）。保存失败只 warning，不改变本次
@@ -10020,6 +10045,7 @@ async function handleRequest(
 
       try {
         const run = await activeJob.promise
+        lastSolvedProvenance = run.result.provenance
         // 先登记进主线程工作台再写结果行：客户端收到结果后立刻读 `/api/state`
         // 时，快照里必须已经有这次结果（否则会看到"结果已过期/没有结果"）。
         host.ctx.structAnalysis.adoptRun(run)

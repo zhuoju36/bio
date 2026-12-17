@@ -2407,6 +2407,8 @@ export class FemrsSolver implements StructSolverService {
       solverId: this.solverId,
       solverVersion: this.solverVersion,
       kernelVersion: selection?.info.kernelVersion ?? this.solverVersion,
+      ...(selection === undefined ? {} : { backend: selection.backend.kind }),
+      ...(selection?.fallback === undefined ? {} : { backendFallback: selection.fallback }),
       inputHash,
       elementTypes,
       timestamp: new Date().toISOString(),
