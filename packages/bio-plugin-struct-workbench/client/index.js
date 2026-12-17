@@ -972,15 +972,15 @@ export const workbenchClient = {
       api.registerPanel(caseTreePanel),
     ]
 
-    // 四个材料设计插件共用的「构件」页签：页签归工作台，命令由各设计插件
+    // 四个材料设计插件共用的「构件设计」页签：页签归工作台，命令由各设计插件
     // 以材料分组注册。没有命令时 Ribbon 自动隐藏，因此没有设计插件时不会
     // 留下空页签；禁用某一个设计插件只隐藏对应材料分组。
     if (typeof api.registerRibbonTab === 'function') {
       try {
-        disposers.push(api.registerRibbonTab({ id: MEMBER_DESIGN_TAB_ID, title: '构件', order: 1000 }))
+        disposers.push(api.registerRibbonTab({ id: MEMBER_DESIGN_TAB_ID, title: '构件设计', order: 1000 }))
       } catch (error) {
         api.notify?.(
-          `注册「构件」页签失败：${error instanceof Error ? error.message : String(error)}`,
+          `注册「构件设计」页签失败：${error instanceof Error ? error.message : String(error)}`,
           'error',
         )
       }
@@ -1179,7 +1179,7 @@ export const workbenchClient = {
     const fileCommands = createFileCommands({ api, source, store })
     registerRibbonCommands(api, fileCommands.commands, { label: '文件', disposers })
 
-    // 需求 9：结果页签与共享构件页签按"有没有可用结果/文档"启用或禁用。
+    // 需求 9：结果页签与共享构件设计页签按"有没有可用结果/文档"启用或禁用。
     // 判据复用 store 的 `stale` + 结果内容（见 `result-tabs.js`），不另算哈希；
     // 订阅 store 后，求解完成 / 文档编辑 / 切换文档都会自动恢复或重新禁用。
     const resultTabGate = createResultTabGate({ api, store })

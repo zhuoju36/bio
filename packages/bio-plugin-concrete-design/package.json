@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "混凝土结构设计插件（GB 50010-2010 / GB 55008-2021 / GB/T 50011-2010 / JGJ 3-2010）：首选项 + 设计组 + 构件覆盖项，共享 Ribbon「构件」页签的混凝土分组",
+  "description": "混凝土结构设计插件（GB 50010-2010 / GB 55008-2021 / GB/T 50011-2010 / JGJ 3-2010）：首选项 + 设计组 + 构件覆盖项，共享 Ribbon「构件设计」页签的混凝土分组",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

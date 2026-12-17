@@ -4,7 +4,7 @@
 
 ## 范围
 
-- 只读 `ctx.structAnalysis` 的 document / result / derivedModel，不求解；运行验算仅由用户在 Ribbon「构件 → 铝合金 → 运行验算」触发（`POST /api/aluminum/run`），AI 工具（`aluminum.*`）**没有**运行验算入口。
+- 只读 `ctx.structAnalysis` 的 document / result / derivedModel，不求解；运行验算仅由用户在 Ribbon「构件设计 → 铝合金 → 运行验算」触发（`POST /api/aluminum/run`），AI 工具（`aluminum.*`）**没有**运行验算入口。
 - 只做 `kind==='frame'`、常数截面、`beta=0`、两结点 frame3d 单元、双轴对称 **H / 箱形(方管) / 圆管**、**非焊接**、**全截面有效**的构件。
 - 牌号/状态：`6061-T4`、`6061-T6`、`6063-T5`、`6063-T6`、`6082-T4`、`6082-T6`。`6061/6063` 取表 4.3.4；`6082` 按 4.3.4 条文说明由附录 A 表 A-2 的 `f0.2` 导出（见 `src/materials.ts`）。
 

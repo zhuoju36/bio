@@ -151,14 +151,14 @@ function createStatusApi({ withStatus = true } = {}) {
   return { api, statusItems, tabs, notifications }
 }
 
-test('装配：登记共享「构件」Ribbon 页签；卸载时注销', () => {
+test('装配：登记共享「构件设计」Ribbon 页签；卸载时注销', () => {
   const { api, tabs, notifications } = createStatusApi()
   const dispose = workbenchClient.apply(api)
   try {
     assert.deepEqual(notifications, [], '装配期间不应有注册失败/连接失败提示')
     const tab = tabs.get(MEMBER_DESIGN_TAB_ID)
-    assert.ok(tab, '工作台必须登记四个设计插件共用的「构件」页签')
-    assert.equal(tab.title, '构件')
+    assert.ok(tab, '工作台必须登记四个设计插件共用的「构件设计」页签')
+    assert.equal(tab.title, '构件设计')
     assert.equal(tab.order, 1000)
   } finally {
     dispose()

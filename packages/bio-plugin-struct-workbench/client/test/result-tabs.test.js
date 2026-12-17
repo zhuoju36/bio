@@ -1,10 +1,10 @@
 /**
  * 结果类页签的禁用驱动（需求 9）契约测试。
  *
- * 三种状态 → 结果页签与共享「构件」页签：
+ * 三种状态 → 结果页签与共享「构件设计」页签：
  *  - 没有文档 / 未求解 / 结果 hash 与当前模型不符（快照 `stale`）→ 结果页禁用；
  *  - 有文档 + 有结果且不过期 → 恢复（切到符合时自动恢复）；
- *  - 「构件」页签只要求有文档（内含求解前配置），不要求已有结果。
+ *  - 「构件设计」页签只要求有文档（内含求解前配置），不要求已有结果。
  *
  * 判据复用 `result-presence.js` 的 `viewHasResults`（`stale` + 结果内容），
  * 不在这里重算 inputHash。
@@ -44,7 +44,7 @@ function fakeRibbon() {
 }
 
 test('晚注册的页签：ribbon.onTabsChanged 一到就同步（重试窗口之外也不能漏）', () => {
-  // 复现装配顺序：工作台先同步时「构件」页签尚未注册，稍后才出现。
+  // 复现装配顺序：工作台先同步时「构件设计」页签尚未注册，稍后才出现。
   // 没有 onTabsChanged 钩子时它永远不会被禁用。
   const listeners = []
   const calls = []
@@ -87,7 +87,7 @@ test('晚注册的页签：ribbon.onTabsChanged 一到就同步（重试窗口�
   assert.equal(listeners.length, 0, 'dispose 必须退订，避免泄漏')
 })
 
-test('id 契约：结果页签与共享构件页签', () => {
+test('id 契约：结果页签与共享构件设计页签', () => {
   assert.deepEqual([...RESULT_TAB_IDS], ['result', 'member-design'])
   assert.equal(RESULT_TAB_ID, 'result')
   assert.equal(MEMBER_DESIGN_TAB_ID, 'member-design')
@@ -148,7 +148,7 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
   )
 })
 
-test('apply：一次同步结果页签与构件页签，命中情况原样返回；旧宿主返回 null', () => {
+test('apply：一次同步结果页签与构件设计页签，命中情况原样返回；旧宿主返回 null', () => {
   const ribbon = fakeRibbon()
   const result = applyResultTabAvailability(ribbon, solvedState())
   assert.ok(result !== null)

@@ -16,12 +16,12 @@
  * 所以这里不重新比较哈希，直接复用既有判据：
  * {@link viewHasResults}（`result-presence.js`）已经把 `stale` 与
  * "结果里到底有没有工况 / 组合 / 模态 / 时程"合成一个结论。再按需求加一条
- * "必须有文档"：结果页签只在有可用结果时启用（无文档也禁用），构件页签
+ * "必须有文档"：结果页签只在有可用结果时启用（无文档也禁用），构件设计页签
  * 只要有文档就启用。
  *
- * ## 为什么构件页签只看有没有文档
+ * ## 为什么构件设计页签只看有没有文档
  *
- * 四个设计插件现在共用「构件」页签：它包含「首选项 / 设计组 / 构件覆盖项」
+ * 四个设计插件现在共用「构件设计」页签：它包含「首选项 / 设计组 / 构件覆盖项」
  * 等求解前配置，所以有文档即保持可点；页签内的「运行验算 / D/C 云图」已有
  * 逐按钮门控。
  */
@@ -30,7 +30,7 @@ import { viewHasResults } from './result-presence.js'
 
 /** 平台内置「结果」页签 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
 export const RESULT_TAB_ID = 'result'
-/** 四个设计插件共用、由结构工作台注册的「构件」页签 id。 */
+/** 四个设计插件共用、由结构工作台注册的「构件设计」页签 id。 */
 export const MEMBER_DESIGN_TAB_ID = 'member-design'
 
 /** 结果类页签（顺序稳定，测试按它断言）。 */
@@ -70,7 +70,7 @@ export function resultTabsAvailability(state) {
 /**
  * 把当前快照应用到功能区。
  *
- * `setTabEnabled` 对未知 id 返回 false（例如旧宿主没有注册共享「构件」页签），
+ * `setTabEnabled` 对未知 id 返回 false（例如旧宿主没有注册共享「构件设计」页签），
  * 那是正常装配状态，不是错误：命中情况原样返回给测试/诊断。
  *
  * @param {object|null|undefined} ribbon `api.shell.ribbon`
@@ -85,7 +85,7 @@ export function applyResultTabAvailability(ribbon, state) {
   const { enabled, hasDocument } = resultTabsAvailability(state)
   const hits = {}
   hits[RESULT_TAB_ID] = ribbon.setTabEnabled(RESULT_TAB_ID, enabled) === true
-  // 构件页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，只要有文档即
+  // 构件设计页签包含「首选项 / 设计组 / 构件覆盖项」等求解前配置，只要有文档即
   // 保持可点；页签内的「运行验算 / D/C 云图」已有逐按钮门控。
   hits[MEMBER_DESIGN_TAB_ID] = ribbon.setTabEnabled(MEMBER_DESIGN_TAB_ID, hasDocument) === true
   return { enabled, hits }
@@ -111,7 +111,7 @@ export function createResultTabGate({ api, store } = {}) {
   let retryTimer = null
   let retryCount = 0
 
-  /** 「构件」页签由工作台注册；保留有限次重试以兼容页签晚注册的装配顺序。 */
+  /** 「构件设计」页签由工作台注册；保留有限次重试以兼容页签晚注册的装配顺序。 */
   const MAX_RETRIES = 4
   const RETRY_DELAY_MS = 250
 
