@@ -1154,8 +1154,8 @@ function resolveReferenceUnitScale(
     unitScale: 1,
     warnings: [
       document.insunits === undefined || document.insunits === 0
-        ? '图纸没有写 $INSUNITS（无单位）：参照缺省按 1 个图纸单位 = 1 米处理，请确认图纸单位。'
-        : `图纸的 $INSUNITS=${document.insunits} 没有对应的米制换算：参照缺省按 1 处理，请手动指定单位比例。`,
+        ? '图纸没有声明单位：参照暂按 1 个图纸单位 = 1 米处理，请确认图纸单位。'
+        : '图纸声明的单位不在支持范围内：参照暂按 1 个图纸单位 = 1 米处理，请手动填写单位比例。',
     ],
   }
 }

@@ -453,7 +453,7 @@ test('图纸单位：load 读入 insunits；setUnits 可撤销、相同值不写
   for (const bad of [99, -1, 3.5]) {
     assert.throws(
       () => editor.setUnits(bad),
-      /0\.\.20 的整数/,
+      /图纸单位无效/,
       `units=${bad} 应被拒绝`,
     )
   }

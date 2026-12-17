@@ -185,8 +185,7 @@ export function inspectPyodideRuntime(
     numpyAvailable: false,
     actionableHint:
       `Pyodide 运行时未就绪（目录：${primary.dir}，缺少：${missingFiles.join(', ')}）。` +
-      `请在「设置 → Python 沙箱」下载运行时，或将环境变量 ${PYODIDE_DIR_ENV} 指向包含 ` +
-      `${REQUIRED_PYODIDE_FILES.join(' / ')} 的本地 Pyodide 目录。`,
+      '请在「设置 → Python 沙箱」下载运行时，或联系管理员准备离线运行时。',
   }
 }
 

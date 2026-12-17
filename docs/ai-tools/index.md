@@ -270,7 +270,7 @@
 | `cad.set_layer` | reversible | 把选中（或 ids）图元改到指定图层；一次撤销可还原 | [cad-2d](cad-2d.md) |
 | `cad.set_layer_visibility` | reversible | 显示/隐藏一个图层（隐藏的层不参与绘制、选择与捕捉） | [cad-2d](cad-2d.md) |
 | `cad.set_layer_color` | reversible | 设置图层颜色（`#rrggbb`） | [cad-2d](cad-2d.md) |
-| `cad.set_units` | reversible | 设置当前图纸单位（DXF `$INSUNITS` 代码 0..20：0=无单位、1=英寸、2=英尺、3=英里、4=毫米、5=厘米、6=米、7=千米……） | [cad-2d](cad-2d.md) |
+| `cad.set_units` | reversible | 设置当前图纸单位（0=无单位、1=英寸、2=英尺、3=英里、4=毫米、5=厘米、6=米、7=千米……） | [cad-2d](cad-2d.md) |
 | `cad.set_snap` | reversible | 设置对象捕捉：enabled 是总开关；其余键（endpoint/midpoint/intersection/center/quadrant/perpendicular/ta… | [cad-2d](cad-2d.md) |
 | `cad.set_ortho` | reversible | 正交模式（F8）：打开后从上一个点起只走水平/垂直 | [cad-2d](cad-2d.md) |
 | `cad.set_grid` | reversible | 栅格显示（F7） | [cad-2d](cad-2d.md) |

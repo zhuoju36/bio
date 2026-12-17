@@ -60,11 +60,8 @@ export function resolveDxfModule(
       ok: false,
       code: 'dxf-module-missing',
       message:
-        `未配置 DXF 内核：请设置 ${DXF_MODULE_ENV}（或复用 ${DXF_MODULE_FALLBACK_ENV}）指向 ` +
-        'draft-rs 的 WASM 产物。步骤：① 在 draft-rs 仓库构建 Node 产物' +
-        '（`wasm-pack build --target nodejs`，产物是 `pkg/draft_io.js`）；' +
-        `② 启动演示服务前设 ${DXF_MODULE_ENV}=/绝对路径/draft-rs/pkg/draft_io.js。` +
-        '结构工作台本身不依赖它：只有「导入 DXF / 导出 DXF」这两条命令需要这个内核。',
+        '未配置 DXF 解析组件：请安装图纸套件自带的 DXF 解析组件（draft_io.js）。' +
+        '该组件只影响「导入 DXF / 导出 DXF」这两条命令，结构工作台的其余功能不受影响。',
     }
   }
   const name = dxf !== undefined ? DXF_MODULE_ENV : DXF_MODULE_FALLBACK_ENV
@@ -73,8 +70,8 @@ export function resolveDxfModule(
       ok: false,
       code: 'dxf-module-unreadable',
       message:
-        `${name}=${chosen} 不是绝对路径；相对路径会按进程工作目录解析，重启后可能指向别处。` +
-        '请改成绝对路径（例如 /opt/draft-rs/pkg/draft_io.js）。',
+        `图纸解析组件配置无效：${chosen} 不是绝对路径，重启后可能指向别处。` +
+        '请检查配置后重试。',
     }
   }
   if (!existsSync(chosen) || !statSync(chosen).isFile()) {
@@ -82,8 +79,8 @@ export function resolveDxfModule(
       ok: false,
       code: 'dxf-module-missing',
       message:
-        `${name}=${chosen} 指向的文件不存在或不是普通文件。请确认已构建 draft-rs 的 Node 产物，` +
-        '并指向 `pkg/draft_io.js` 本身；结构工作台的其余功能不受影响。',
+        `找不到 DXF 解析组件文件：${chosen}。` +
+        '请重新安装图纸套件，或联系管理员完成安装；结构工作台的其余功能不受影响。',
     }
   }
   return { ok: true, path: chosen, source: name }

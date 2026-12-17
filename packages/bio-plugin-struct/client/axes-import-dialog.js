@@ -730,7 +730,6 @@ export function openAxesImportDialog(api, options = {}) {
     if (typeof suggestion === 'number' && Number.isFinite(suggestion) && suggestion > 0) {
       unitInput.value = String(suggestion)
       unitHint.textContent = t('struct.axesImport.unitSuggestion', {
-        insunits: file.insunits ?? '—',
         scale: suggestion,
       })
     } else {

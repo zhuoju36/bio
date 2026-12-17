@@ -121,7 +121,7 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
   if (typeof femrsModule !== 'string' || femrsModule === '') {
     throw new Error(
       `${subject} 没有收到 femrsModule：主线程应传入 femrs.js 的绝对路径` +
-        '（或由 FEMRS_MODULE 指定）。',
+        '。',
     )
   }
   const caseName = record['caseName']

@@ -326,7 +326,7 @@ export function cadClientTools(api) {
               type: 'number',
               integer: true,
               required: true,
-              description: '图纸单位（DXF INSUNITS 代码，0 = 无单位、4 = 毫米、6 = 米）',
+              description: '图纸单位（0 = 无单位、4 = 毫米、6 = 米）',
             },
             version: { type: 'number', integer: true, required: true },
           },
@@ -1531,7 +1531,7 @@ export function cadClientTools(api) {
       title: '设置图纸单位',
       impact: 'reversible',
       description:
-        '设置当前图纸单位（DXF `$INSUNITS` 代码 0..20：0=无单位、1=英寸、2=英尺、3=英里、' +
+        '设置当前图纸单位（0=无单位、1=英寸、2=英尺、3=英里、' +
         '4=毫米、5=厘米、6=米、7=千米……）。单位是**图纸解释语义**：改它不会缩放已有几何；' +
         '要真正换单位请重画/显式缩放。一次调用 = 一个撤销步，保存后写回 DXF 头部。',
       execution: 'client',
@@ -1539,7 +1539,7 @@ export function cadClientTools(api) {
         units: {
           type: 'number',
           required: true,
-          description: `DXF INSUNITS 代码；允许 ${INSUNITS_ALLOWED_TEXT}`,
+          description: `图纸单位；允许 ${INSUNITS_ALLOWED_TEXT}`,
         },
       },
       output: {
@@ -1557,7 +1557,7 @@ export function cadClientTools(api) {
         const units = args.units
         if (!Number.isInteger(units)) {
           throw new Error(
-            `cad-invalid-units：units 必须是整数（DXF INSUNITS 代码），` +
+            `cad-invalid-units：units 必须是整数，` +
               `收到 ${JSON.stringify(units)}。允许 ${INSUNITS_ALLOWED_TEXT}。`,
           )
         }

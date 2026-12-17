@@ -86,7 +86,7 @@ test('formatCapabilitiesHint：关闭时给替代方案；打开时列允许根�
   assert.match(open, /200 MB/u)
 
   const noRoots = formatCapabilitiesHint({ localFiles: true, roots: [] })
-  assert.match(noRoots, /未配置允许根/u)
+  assert.match(noRoots, /服务器未配置可读取的本机目录/u)
 })
 
 test('formatBytes：量级换算（只用于文案）', () => {

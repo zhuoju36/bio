@@ -430,7 +430,7 @@ async function resolveLocalPath(
         'local-files-unavailable',
         403,
         '当前部署没有开放本机路径读取（Web 部署默认关闭）；请改用上传方式，' +
-          '或由部署方设置 BIO_LOCAL_FILE_ROOTS。',
+          '或由管理员开启本机文件访问。',
       ).error,
     }
   }
@@ -845,7 +845,7 @@ export async function writeFileSink(
       'local-files-unavailable',
       403,
       '当前部署没有开放本机路径写入（Web 部署默认关闭）；请改用下载方式，' +
-        '或由部署方设置 BIO_LOCAL_FILE_ROOTS。',
+        '或由管理员开启本机文件访问。',
     )
   }
   const shape = writeTargetOf(resolved.path)

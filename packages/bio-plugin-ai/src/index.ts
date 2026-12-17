@@ -3,7 +3,6 @@ import type { Context } from '@building-in-one/bio-sdk'
 import { defineConfig } from '@building-in-one/bio-core'
 
 import {
-  ALLOW_INSECURE_BASE_URL_ENV,
   AiBaseUrlError,
   allowsInsecureBaseUrl,
   checkAiBaseUrl,
@@ -54,7 +53,7 @@ export const AI_CONFIG = defineConfig({
         '^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$',
       description:
         '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 ' +
-        `${ALLOW_INSECURE_BASE_URL_ENV}=1。换成非预设主机时必须重新填写 API Key（不会继承旧配置或环境变量）。路径会自动补 /chat/completions`,
+        '由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions',
     },
     model: {
       kind: 'string',
@@ -70,7 +69,7 @@ export const AI_CONFIG = defineConfig({
       // 敏感值：设置服务不回传明文（/api/settings 只给"已配置"），表单渲染密码框
       secret: true,
       description:
-        '留空则按服务商读 DEEPSEEK_API_KEY / MOONSHOT_API_KEY（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_API_KEY（推荐用环境变量，密钥不写进配置文件）',
+        '留空则使用服务端已预先配置的 API Key；也可在此填写。',
     },
   },
 })
@@ -510,9 +509,8 @@ async function guardBaseUrl(options: {
 export async function requestChatCompletion(options: CompletionOptions): Promise<ChatReply> {
   const { apiKey, model, request } = options
   if (apiKey === undefined) {
-    const preset = PROVIDER_PRESETS[options.provider ?? 'deepseek']
     throw new Error(
-      `缺少模型 API Key：请在设置里填「API Key」，或设置 ${preset.apiKeyEnv.join(' 或 ')} 环境变量（最后回退 BIO_AI_API_KEY）。`,
+      '缺少模型 API Key：请在 设置 → AI 助手 中填写「API Key」。',
     )
   }
   const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
@@ -641,11 +639,10 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
   }
 
   if (apiKey === undefined) {
-    const preset = PROVIDER_PRESETS[options.provider ?? 'deepseek']
     return {
       ok: false,
       latencyMs: 0,
-      error: `缺少模型 API Key：请在设置里填「API Key」，或设置 ${preset.apiKeyEnv.join(' 或 ')} 环境变量（最后回退 BIO_AI_API_KEY）。`,
+      error: '缺少模型 API Key：请在 设置 → AI 助手 中填写「API Key」。',
     }
   }
 

@@ -9,7 +9,7 @@
 import { defineConfig, Service } from '@building-in-one/bio-sdk'
 import type { Context } from '@building-in-one/bio-sdk'
 
-import { PYODIDE_DIR_ENV, SANDBOX_LIMITS } from './types.ts'
+import { SANDBOX_LIMITS } from './types.ts'
 import type {
   PyodideRuntimeStatus,
   PythonBatchExecutor,
@@ -40,7 +40,7 @@ export const PYTHON_SANDBOX_CONFIG = defineConfig({
       kind: 'string',
       label: '离线 Pyodide 运行时目录',
       default: '',
-      description: `留空则按环境变量 ${PYODIDE_DIR_ENV} 或本地默认缓存目录（~/.bio/runtime/pyodide/）自动查找。`,
+      description: '留空则使用本地默认缓存目录（~/.bio/runtime/pyodide/）或服务端配置的离线目录。',
     },
     timeoutSeconds: {
       kind: 'number',

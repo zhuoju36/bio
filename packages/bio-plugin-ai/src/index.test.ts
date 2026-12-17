@@ -165,7 +165,7 @@ test('没有 API Key 时不发请求，直接给出可操作的错误', async ()
       request: { messages },
       fetchImpl,
     }),
-    /BIO_AI_API_KEY/,
+    /设置 → AI 助手/,
   )
   assert.equal(calls.length, 0)
 })
@@ -276,7 +276,7 @@ test('verify：没有 API Key 时不发请求，返回可操作的错误', async
 
   assert.equal(result.ok, false)
   assert.equal(result.latencyMs, 0)
-  assert.match(result.error ?? '', /DEEPSEEK_API_KEY/)
+  assert.match(result.error ?? '', /设置 → AI 助手/)
   assert.equal(calls.length, 0)
 })
 
@@ -306,4 +306,3 @@ test('usage：归一化 DeepSeek KV-Cache 命中与未命中统计', async () =>
     cacheMissTokens: 240,
   })
 })
-

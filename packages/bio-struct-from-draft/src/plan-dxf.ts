@@ -438,11 +438,11 @@ function resolveRules(rules: unknown, drawingInsunits: number | undefined): Reso
         'dxf-units-required',
         'rules.units',
         drawingInsunits === undefined
-          ? '图纸没有写 $INSUNITS（或写的是 0 = 无单位），导入无法确定图纸单位。' +
-            '请显式给出 rules.units：mm / cm / m / in / ft。' +
+          ? '图纸没有声明单位，导入无法确定图纸单位。' +
+            '请在导入选项里选择单位（mm / cm / m / in / ft）。' +
             '不猜单位——猜错会让整张图差 1000 倍，而且几何看起来完全正常。'
-          : `图纸的 $INSUNITS=${drawingInsunits}，本契约只支持 mm / cm / m / in / ft 五种` +
-            '（对应 $INSUNITS 4 / 5 / 6 / 1 / 2）。请显式给出 rules.units。' +
+          : '图纸声明的单位不在支持范围内；导入只支持 mm / cm / m / in / ft 五种。' +
+            '请在导入选项里选择单位。' +
             '不把测量英尺 / 分米等近似成这五种之一——换算系数不同，结果会静默错。',
       )
     }
@@ -1630,18 +1630,18 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
     )
   } else {
     notes.push(
-      '标高取自图元真实 Z（`points3d`，没有时为 0）叠加图层规则的 zOffset（米）。' +
-        '注意 OCS→WCS 变换没有做：$NORMAL 不是 (0,0,1) 的图元按原 OCS 坐标导入。',
+      '标高取自图元自身的 Z 坐标（没有时按 0）并叠加图层设置的标高偏移（米）。' +
+        '带非默认拉伸方向的图元，当前按原始坐标导入。',
     )
   }
 
   if (insunits !== undefined) {
     // `unitsExplicit` 来自规则解析（`resolveRules` 真的读了请求里的 units 字段）。
     notes.push(
-      `图纸 $INSUNITS=${insunits}：本次按 **${resolved.units}** 解释长度` +
+      `图纸单位：本次按 **${resolved.units}** 解释长度` +
         (unitsExplicit
-          ? '（规则显式给出的 units 优先于图纸变量）。'
-          : '（由图纸变量**预填**；如需其它单位请显式给出 rules.units）。'),
+          ? '（导入选项已明确指定）。'
+          : '（由图纸单位**预填**；如需其它单位请在导入选项里选择）。'),
     )
   }
 

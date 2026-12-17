@@ -84,28 +84,22 @@ function messageOf(error: unknown): string {
 export async function loadFemrsModule(modulePath: string): Promise<FemrsModule> {
   if (!modulePath || modulePath.trim() === '') {
     throw new SolveKernelUnavailableError(
-      '未配置 femrs 的 WASM 内核（FEMRS_MODULE 为空）。' +
-        '请安装 @building-in-one/fem-wasm，或设置 FEMRS_MODULE 环境变量指向 femrs.js。',
+      '未配置求解内核（femrs）。请安装结构套件自带的求解组件，或联系管理员。',
     )
   }
   const path = isAbsolute(modulePath) ? modulePath : resolve(process.cwd(), modulePath)
   if (!existsSync(path)) {
     throw new SolveKernelUnavailableError(
-      `找不到 femrs 的 WASM 内核：${path}。` +
-        '请先在 femrs 仓库构建 Node 目标产物：' +
-        'cargo build -p fem-wasm --target wasm32-unknown-unknown --release && ' +
-        'wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs ' +
-        'target/wasm32-unknown-unknown/release/fem_wasm.wasm；' +
-        '或用 FEMRS_MODULE 环境变量指向 femrs.js。',
+      `找不到求解内核：${path}。` +
+        '请重新安装结构套件，或联系管理员生成求解内核。',
     )
   }
   try {
     return await createNodeLoader({ modulePath: path })()
   } catch (error) {
     throw new SolveKernelUnavailableError(
-      `加载 femrs 的 WASM 内核失败：${path}：${messageOf(error)}。` +
-        '该文件可能不是 wasm-bindgen --target nodejs 的产物（需要导出 FemModel），' +
-        '或依赖的动态库缺失；请重新生成产物，或用 FEMRS_MODULE 指向正确的 femrs.js。',
+      `加载求解内核失败：${path}：${messageOf(error)}。` +
+        '求解组件可能不完整或版本不匹配；请重新安装结构套件，或联系管理员。',
     )
   }
 }

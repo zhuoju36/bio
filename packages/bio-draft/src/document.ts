@@ -1092,7 +1092,7 @@ export function createDraftService(backend: DraftBackend): DraftService {
         (!Number.isInteger(input.insunits) || input.insunits < 0 || input.insunits > 20)
       ) {
         throw new Error(
-          `insunits 必须是 0..20 的整数（DXF INSUNITS 代码），收到 ${String(input.insunits)}`,
+          '图纸单位无效：只支持标准图纸单位。',
         )
       }
       // 悬空样式引用在这里**回退 Standard**（并交给调用方 warning），而不是

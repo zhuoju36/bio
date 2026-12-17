@@ -61,7 +61,7 @@ export async function aiVerifyResponse(ai: AiVerifyService): Promise<AiVerifyRes
         ok: false,
         latencyMs: 0,
         error:
-          '未配置 API Key：请在本页「API Key」里填写，或设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY 环境变量（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_API_KEY。',
+          '未配置 API Key：请在本页「API Key」里填写。',
       },
     }
   }

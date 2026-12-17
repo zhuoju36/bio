@@ -106,7 +106,7 @@ export function resolveDxfUnits(insunits: number | undefined): GeoDxfUnitResolut
       ok: true,
       factor: 1,
       insunits: null,
-      note: 'DXF 未声明 $INSUNITS（0 = 无单位），按米导入；若图纸实际是毫米，请在原软件里设置单位后重新导出。',
+      note: '图纸未声明单位，暂按米导入；若图纸实际是毫米，请在原软件里设置单位后重新导出。',
     }
   }
   const factor = INSUNITS_TO_METRES[insunits]
@@ -115,8 +115,7 @@ export function resolveDxfUnits(insunits: number | undefined): GeoDxfUnitResolut
       ok: false,
       code: 'geo-dxf-units-unsupported',
       message:
-        `DXF 的 $INSUNITS=${insunits} 不在支持列表（1 英寸 / 2 英尺 / 4 毫米 / 5 厘米 / ` +
-        '6 米 / 10 码 / 14 分米 / 15 十米 / 16 百米 / 17 千米）。' +
+        '图纸单位不受支持；当前支持英寸、英尺、毫米、厘米、米、码、分米、十米、百米、千米。' +
         '请先在原软件里把图纸单位改成支持的值，避免按错误比例导入。',
     }
   }

@@ -445,7 +445,7 @@ export async function openFileOpenDialog(api, viewport) {
     id: 'bio-plugin-cad.file-open',
     title: '打开图纸',
     description: '从图纸目录选择一个 DXF 或 DWG 文件；打开会替换当前图纸（未保存的改动会丢失）。',
-    hint: '图纸目录由服务端给出（BIO_DATA_DIR/drafts）。DWG 为只读；DWG 默认最多加载 20 万实体。',
+    hint: '图纸目录由服务端管理。DWG 为只读；DWG 默认最多加载 20 万实体。',
     role: 'cad-file-open',
   })
   if (shell === null) return

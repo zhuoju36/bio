@@ -162,7 +162,8 @@ describe('Pyodide runtime resolution & integrity', () => {
       assert.equal(missing.ready, false)
       assert.equal(missing.source, 'missing')
       assert.deepEqual(missing.missingFiles, [...REQUIRED_PYODIDE_FILES])
-      assert.ok(missing.actionableHint?.includes(PYODIDE_DIR_ENV))
+      assert.ok(missing.actionableHint?.includes('设置 → Python 沙箱'))
+      assert.ok(!missing.actionableHint?.includes(PYODIDE_DIR_ENV))
 
       // 填充必需核心文件 + numpy wheel
       const manifest = []
@@ -243,7 +244,8 @@ describe('PythonSandboxRunner security, timeout & resource limits', () => {
       assert.equal(unavailable.ok, false)
       assert.equal(unavailable.source, 'python-sandbox')
       assert.equal(unavailable.error?.code, 'runtime-unavailable')
-      assert.ok(unavailable.error?.message.includes(PYODIDE_DIR_ENV))
+      assert.ok(unavailable.error?.message.includes('设置 → Python 沙箱'))
+      assert.ok(!unavailable.error?.message.includes(PYODIDE_DIR_ENV))
     } finally {
       await runner.dispose()
       rmSync(emptyDir, { recursive: true, force: true })

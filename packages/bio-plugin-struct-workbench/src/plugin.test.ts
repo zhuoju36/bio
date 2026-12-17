@@ -304,7 +304,7 @@ test('femrs 插件缺内核路径时显式失败，而不是静默登记一个�
       async () => {
         await ctx.plugin(FemrsSolverPlugin, {})
       },
-      /缺少 femrs 的 wasm 路径/,
+      /缺少求解内核/,
     )
     assert.equal(ctx.structSolvers.get('femrs'), undefined)
     await workbench.dispose()

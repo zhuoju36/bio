@@ -497,7 +497,7 @@ test('契约：图纸单位 insunits 随 save 写进后端载荷；缺省不写�
   for (const bad of [99, -1, 3.5]) {
     await assert.rejects(
       () => service.save({ layers: ['0'], entities, insunits: bad }),
-      /insunits 必须是 0\.\.20 的整数/,
+      /图纸单位无效/,
     )
   }
   assert.equal(written.length, 2, '非法单位零写出')

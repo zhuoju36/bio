@@ -25,7 +25,7 @@ export const aiMessages = {
     // 面板状态（设置保存后由 bio:settings-changed 即时重读）
     'ai.status.unconfigured': '未配置 API Key（设置 → AI 助手）',
     'ai.status.unconfigured-hint':
-      '在设置 → AI 助手中填写 API Key，或设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY 环境变量',
+      '请在 设置 → AI 助手 中填写 API Key',
     'ai.status.proxy-unavailable': 'AI 代理不可用',
     'ai.status.read-failed': '无法读取 AI 状态',
     'ai.model.label': '{provider} · {model}',
@@ -46,17 +46,17 @@ export const aiMessages = {
     // 发送前发现未配置：不发注定失败的请求，直接给可操作的下一步
     'ai.send.unconfigured': 'AI 未配置：请到 设置 → AI 助手 填 API Key。',
     'ai.send.unconfigured-hint':
-      '在设置 → AI 助手中填写 API Key，或设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY 环境变量；保存后无需刷新页面。',
+      '请在 设置 → AI 助手 中填写 API Key；保存后无需刷新页面。',
     'ai.send.open-settings': '去设置',
     // 设置页 AI 分区的「服务端真实状态」条与「测试连接」按钮
     'ai.settings.status-loading': '正在读取服务端状态…',
     'ai.settings.status-failed': '无法读取服务端状态：{error}',
     'ai.settings.saved-prefix': '已保存 · ',
     'ai.settings.configured': '服务端已读到 API Key（{providerModel}）',
-    'ai.settings.unconfigured': '未检测到 API Key（设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY，或在此填写）',
+    'ai.settings.unconfigured': '未检测到 API Key，请在下方填写。',
     'ai.settings.test': '测试连接',
     'ai.settings.testing': '测试中…',
-    'ai.settings.test-disabled': '未配置 API Key，无法测试连接：先在「API Key」里填写，或设置环境变量。',
+    'ai.settings.test-disabled': '未配置 API Key，无法测试连接：请先在下方填写。',
     'ai.settings.test-ok': '连接成功 · {ms} ms · 模型 {model} 可用',
     'ai.settings.test-ok-unlisted':
       '连接成功 · {ms} ms · 但模型 {model} 不在可用列表（服务端返回 {count} 个模型）',
@@ -104,7 +104,7 @@ export const aiMessages = {
     'ai.selected-members': '{count} members selected', // needs-review
     'ai.status.unconfigured': 'API key not configured (Settings → AI assistant)', // needs-review
     'ai.status.unconfigured-hint':
-      'Set the API key in Settings → AI assistant, or set DEEPSEEK_API_KEY / MOONSHOT_API_KEY', // needs-review
+      'Set the API key in Settings → AI assistant', // needs-review
     'ai.status.proxy-unavailable': 'AI proxy unavailable', // needs-review
     'ai.status.read-failed': 'Could not read AI status', // needs-review
     'ai.model.label': '{provider} · {model}', // needs-review
@@ -121,17 +121,17 @@ export const aiMessages = {
     'ai.done.plain': '✓ Done', // needs-review
     'ai.send.unconfigured': 'AI is not configured: add an API key in Settings → AI assistant.', // needs-review
     'ai.send.unconfigured-hint':
-      'Enter the API key under Settings → AI assistant, or set DEEPSEEK_API_KEY / MOONSHOT_API_KEY; no page refresh needed after saving.', // needs-review
+      'Enter the API key under Settings → AI assistant; no page refresh needed after saving.', // needs-review
     'ai.send.open-settings': 'Open settings', // needs-review
     'ai.settings.status-loading': 'Reading server status…', // needs-review
     'ai.settings.status-failed': 'Could not read server status: {error}', // needs-review
     'ai.settings.saved-prefix': 'Saved · ', // needs-review
     'ai.settings.configured': 'Server has read the API key ({providerModel})', // needs-review
     'ai.settings.unconfigured':
-      'No API key detected (set DEEPSEEK_API_KEY / MOONSHOT_API_KEY, or enter one here)', // needs-review
+      'No API key detected; enter one below.', // needs-review
     'ai.settings.test': 'Test connection', // needs-review
     'ai.settings.testing': 'Testing…', // needs-review
-    'ai.settings.test-disabled': 'No API key configured; cannot test. Enter one under "API Key" or set the env var.', // needs-review
+    'ai.settings.test-disabled': 'No API key configured; cannot test. Enter one below.', // needs-review
     'ai.settings.test-ok': 'Connected · {ms} ms · model {model} available', // needs-review
     'ai.settings.test-ok-unlisted':
       'Connected · {ms} ms · but model {model} is not in the available list ({count} models returned)', // needs-review

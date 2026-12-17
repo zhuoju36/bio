@@ -653,7 +653,7 @@ function nodeAxesCapabilityMissingError(nodes: readonly number[]): Error {
       '斜向约束会静默错误，因此这里显式拒绝。' +
       '这通常说明 WASM 产物是旧内核构建的。请重建 femrs 的产物：' +
       'cd crates/fem-wasm && wasm-pack build --target nodejs --release --no-opt --out-dir pkg --out-name femrs；' +
-      '或用 FEMRS_MODULE 指向上面的新产物。',
+      '或联系管理员安装与新内核匹配的求解组件。',
   )
 }
 
@@ -8769,4 +8769,3 @@ function checkedShearArea(
   }
   return value
 }
-
