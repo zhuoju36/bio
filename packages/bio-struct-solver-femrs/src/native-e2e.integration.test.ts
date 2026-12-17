@@ -109,6 +109,49 @@ function modalModel(): AnalysisModel {
   }
 }
 
+function spectrumModel(): AnalysisModel {
+  const base = modalModel()
+  return {
+    ...base,
+    cases: [
+      ...(base.cases ?? []),
+      {
+        name: '反应谱',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: '模态',
+          spectrum: {
+            kind: 'inline',
+            points: [
+              { period: 0.1, value: 2 },
+              { period: 2, value: 0.5 },
+            ],
+            valueKind: 'acceleration',
+            interpolation: 'linear',
+          },
+          combination: 'srss',
+          damping: 0.05,
+          maxModes: 2,
+          directions: [
+            {
+              dir: 0,
+              spectrum: {
+                points: [
+                  { period: 0.1, value: 2 },
+                  { period: 2, value: 0.5 },
+                ],
+                interpolation: 'linear',
+                kind: 'acceleration',
+              },
+            },
+          ],
+        },
+      } as AnalysisCase,
+    ],
+  }
+}
+
 function columnAlongZ(): AnalysisModel {
   return {
     dofs: 6,
@@ -371,6 +414,15 @@ test('原生 e2e：linear / modal / buckling / p-delta / nonlinear / arc-length 
       assert.equal(modalOutcome.modal.participation!.factors.length, 9)
       assert.equal(modalOutcome.modal.participation!.numModes, 3)
       assert.equal(modalOutcome.modal.participation!.numDirs, 3)
+    }
+
+    // response-spectrum：TS 侧用 native modal 的 participation 组合
+    const spectrum = await harness.solver.solve(spectrumModel())
+    const spectrumOutcome = spectrum.cases['反应谱']
+    assert.equal(spectrumOutcome?.kind, 'response-spectrum')
+    if (spectrumOutcome?.kind === 'response-spectrum') {
+      assert.equal(spectrumOutcome.responseSpectrum.byDirection.length, 1)
+      assert.ok(spectrumOutcome.responseSpectrum.modesUsed >= 1)
     }
 
     // buckling

@@ -2699,12 +2699,14 @@ function startBackendSolve(
       ...(hooks.onLog === undefined ? {} : { onLog: hooks.onLog }),
       onNative: (status) => {
         lastNativeStatus = status
-        console.log(
-          status.ready
-            ? `[bio-demo] 原生 femrs 后端：协议 v${String(status.protocolVersion)}，` +
-                `内核 ${status.kernelVersion ?? 'unknown'}，pid ${String(status.pid)}`
-            : `[bio-demo] 原生 femrs 后端未就绪：${status.error ?? '未配置'}（本次求解回退 WASM）`,
-        )
+        if (status.configured) {
+          console.log(
+            status.ready
+              ? `[bio-demo] 原生 femrs 后端：协议 v${String(status.protocolVersion)}，` +
+                  `内核 ${status.kernelVersion ?? 'unknown'}，pid ${String(status.pid)}`
+              : `[bio-demo] 原生 femrs 后端未就绪：${status.error ?? '未知原因'}（本次求解回退 WASM）`,
+          )
+        }
         try {
           hooks.onNative?.(status)
         } catch (error) {
