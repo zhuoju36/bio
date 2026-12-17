@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import {
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
+  resolveOptionalPackageEntryFromDir,
   resolvePackageDistDir,
   resolvePackageRoot,
   resolveSiblingScript,
@@ -48,6 +49,24 @@ test('resolvePackageDistDir resolves workspace/npm packages via Node package res
   ]) {
     const distDir = resolvePackageDistDir(pkg, import.meta.url)
     assert.equal(existsSync(join(distDir, 'index.js')), true, `${pkg} should resolve dist/index.js`)
+  }
+})
+
+test('resolveOptionalPackageEntryFromDir resolves a kernel shipped inside an installed suite dir', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-suite-kernel-'))
+  try {
+    const pkgDir = join(dir, 'node_modules', '@building-in-one', 'fem-wasm')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@building-in-one/fem-wasm', main: 'femrs.js' }))
+    writeFileSync(join(pkgDir, 'femrs.js'), '')
+
+    assert.equal(
+      resolveOptionalPackageEntryFromDir('@building-in-one/fem-wasm', dir),
+      join(pkgDir, 'femrs.js'),
+    )
+    assert.equal(resolveOptionalPackageEntryFromDir('@building-in-one/missing-kernel', dir), undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

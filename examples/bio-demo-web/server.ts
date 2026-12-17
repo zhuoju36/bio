@@ -239,6 +239,7 @@ import {
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
   resolveOptionalPackageEntry,
+  resolveOptionalPackageEntryFromDir,
   resolvePackageDistDir,
   resolvePackageRoot,
 } from './src/runtime-paths.ts'
@@ -700,7 +701,7 @@ for (const [label, path] of [
   }
 }
 
-const femrsPath =
+let femrsPath =
   process.env['FEMRS_MODULE'] ??
   FEMRS_CANDIDATES.find((p) => existsSync(p)) ??
   resolveOptionalPackageEntry('@building-in-one/fem-wasm', import.meta.url)
@@ -709,14 +710,6 @@ if (femrsPath) {
   // 不写回的话，装配出来的求解器会因缺内核而起不来。
   // （图纸提取插件不再持有求解器，它不需要这个路径；这里只服务于求解器插件。）
   process.env['FEMRS_MODULE'] = femrsPath
-}
-if (!femrsPath) {
-  // 允许无 femrs WASM 启动（Option A：三维建模 / 建筑方案 / 图纸 / 结构建模与钢结构面板照常可用；
-  // 真正触发结构求解时再通过 FEMRS_MODULE 给出明确缺失提示）。
-  console.warn(
-    '[bio-server] 未检测到 femrs WASM 产物：三维建模与建筑方案可正常使用；' +
-      '如需结构有限元求解，请设置 FEMRS_MODULE 环境变量指向 femrs.js 或安装 @building-in-one/fem-wasm。',
-  )
 }
 
 /**
@@ -1044,6 +1037,35 @@ let installedSuiteState = loadInstalledSuites({
   bioVersion: BIO_SERVER_VERSION,
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
+/**
+ * 已安装套件可能携带自己的 WASM 内核（例如 bio-suite-struct 携带 fem-wasm）。
+ * 套件装在 `~/.bio/suites`，不在服务端自身的 Node 解析链里，因此启动与
+ * 套件安装刷新时都要从套件安装目录补查一次内核路径。
+ */
+function adoptInstalledSuiteFemrsPath(): void {
+  if (femrsPath) return
+  const roots = [
+    ...installedSuiteState.suites.map((suite) => suite.rootDir),
+    installedSuiteState.suitesDir,
+  ]
+  for (const root of roots) {
+    const found = resolveOptionalPackageEntryFromDir('@building-in-one/fem-wasm', root)
+    if (!found) continue
+    femrsPath = found
+    process.env['FEMRS_MODULE'] = found
+    console.log(`[bio-demo] 从已安装套件发现 femrs 内核：${found}`)
+    return
+  }
+}
+adoptInstalledSuiteFemrsPath()
+if (!femrsPath) {
+  // 允许无 femrs WASM 启动（Option A：三维建模 / 建筑方案 / 图纸 / 结构建模与钢结构面板照常可用；
+  // 真正触发结构求解时再通过 FEMRS_MODULE 给出明确缺失提示）。
+  console.warn(
+    '[bio-server] 未检测到 femrs WASM 产物：三维建模与建筑方案可正常使用；' +
+      '如需结构有限元求解，请设置 FEMRS_MODULE 环境变量指向 femrs.js 或安装 @building-in-one/fem-wasm。',
+  )
+}
 function refreshInstalledSuiteState(): void {
   installedSuiteState = loadInstalledSuites({
     suitesDir: installedSuiteState.suitesDir,
@@ -1052,6 +1074,7 @@ function refreshInstalledSuiteState(): void {
     bioVersion: BIO_SERVER_VERSION,
     warn: (message) => console.warn(`[bio-demo] ${message}`),
   })
+  adoptInstalledSuiteFemrsPath()
 }
 const allProfiles = (): readonly BioProfile[] =>
   mergeProfilesWithInstalledSuites(runnableBuiltInProfiles, installedSuiteState.profiles)

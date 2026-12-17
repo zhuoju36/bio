@@ -958,6 +958,9 @@ importers:
       '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
+      '@building-in-one/fem-wasm':
+        specifier: ^0.1.1
+        version: 0.1.1
 
   packages/bio-ui:
     dependencies:
@@ -991,6 +994,9 @@ packages:
   '@bcoe/v8-coverage@1.0.2':
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
+
+  '@building-in-one/fem-wasm@0.1.1':
+    resolution: {integrity: sha512-wDt+rcv4GrjbzwzUC6JBNLRi0z7Eg8KSbDqGLo0Heg5rE1yGZxpZkhlysBD/1wWLua37dQNpnvdqIDfqO9BJfw==}
 
   '@cordisjs/fs-node@0.1.0':
     resolution: {integrity: sha512-+RjwvBl/qe2L+fnY7PlHbETuyxI663bzTINyQ9V6nj1aCuCiGjldwyDTmVd82m628EUT99PjHGCadLHZEVPMeQ==}
@@ -1603,6 +1609,8 @@ packages:
 snapshots:
 
   '@bcoe/v8-coverage@1.0.2': {}
+
+  '@building-in-one/fem-wasm@0.1.1': {}
 
   '@cordisjs/fs-node@0.1.0(@cordisjs/fs@2.0.0-rc.0)(cordis@4.0.0-rc.13)':
     dependencies:

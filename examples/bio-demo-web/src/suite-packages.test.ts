@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -82,4 +82,11 @@ test('scanSuiteBundles + composeInstalledSuiteProfiles: discovers all 5 official
   } finally {
     rmSync(suitesDir, { recursive: true, force: true })
   }
+})
+
+test('official struct suite carries the femrs WASM kernel it needs to activate', () => {
+  const pkg = JSON.parse(
+    readFileSync(join(REPO_ROOT, 'packages', 'bio-suite-struct', 'package.json'), 'utf8'),
+  ) as { dependencies?: Record<string, string> }
+  assert.ok(pkg.dependencies?.['@building-in-one/fem-wasm'], 'struct suite must install fem-wasm')
 })
