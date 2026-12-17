@@ -2054,7 +2054,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 function registerProfileSwitchCommand({ api, shell, profile }) {
   api.registerRibbonCommand({
     id: 'bio.profile.switch',
-    title: () => (profileSwitchState.switching ? '正在切换…' : '切换专业'),
+    title: () => (profileSwitchState.switching ? '正在切换…' : '切换套件'),
     tab: 'file',
     group: 'system',
     groupLabel: '系统',
