@@ -79,6 +79,49 @@ jobs:
             --publish never \
             -c.electronVersion="${ELECTRON_VER}" 2>&1 | tee ../../nightly-desktop-build.log
 
+      - name: Verify packaged desktop resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const releaseRoot = path.resolve("packages/bio-desktop/release");
+            const resDirs = [];
+            function findRes(dir, depth) {
+              if (depth > 4 || !fs.existsSync(dir)) return;
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const full = path.join(dir, entry.name);
+                if (entry.name === "resources" || entry.name === "Resources") {
+                  resDirs.push(full);
+                } else {
+                  findRes(full, depth + 1);
+                }
+              }
+            }
+            findRes(releaseRoot, 0);
+            if (resDirs.length === 0) {
+              throw new Error("No unpacked resources directory found under " + releaseRoot);
+            }
+            const required = [
+              "server/dist/server.js",
+              "server/node_modules/@building-in-one/bio-draft/package.json",
+              "server/node_modules/@building-in-one/bio-core/package.json",
+              "bundled-suites/node_modules/@building-in-one/bio-suite-modeling/bundle.json",
+              "bundled-suites/node_modules/@building-in-one/bio-suite-modeling/node_modules/@building-in-one/bio-plugin-cad3d/package.json",
+            ];
+            for (const resDir of resDirs) {
+              for (const rel of required) {
+                const target = path.join(resDir, rel);
+                if (!fs.existsSync(target)) {
+                  throw new Error("Missing packaged desktop resource: " + target);
+                }
+              }
+              console.log("[verify-resources] OK:", resDir);
+            }
+          '
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v7
