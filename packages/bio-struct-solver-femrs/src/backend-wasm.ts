@@ -1,0 +1,181 @@
+/**
+ * WASM 内核后端：复用现有 `FemrsModule`，结果语义与重构前逐位一致。
+ *
+ * 模型构建器由 {@link createModelRecorder} 创建——它把每个 `add*` / `set*`
+ * 调用记录进模型程序，同时立即转发给真实的 `FemrsModel`（因此构建期错误时机、
+ * 旧产物缺入口时的显式失败行为都不变）。`solve` 用模型程序绑定到的那个真实
+ * 模型执行对应的 `solve*`，返回同形的 `Femrs*Result`。
+ */
+
+import {
+  FemrsQueryUnavailableError,
+  createModelRecorder,
+  createStagedModelRecorder,
+  programTargetOf,
+} from './backend.ts'
+import type {
+  FemrsBackend,
+  FemrsBackendInfo,
+  FemrsBackendModel,
+  FemrsBackendStagedModel,
+  FemrsQueryOutcome,
+  FemrsQueryRequest,
+  FemrsSolveOutcome,
+  FemrsSolveRequest,
+} from './backend.ts'
+import type {
+  FemrsModel,
+  FemrsModule,
+  FemrsStagedModel,
+  FemrsStagedResult,
+  FemrsStaticResult,
+} from './module.ts'
+
+export interface WasmFemrsBackendOptions {
+  /** 与 `FemrsSolverOptions.load` 同义：加载 femrs WASM 模块。 */
+  readonly load: () => FemrsModule | Promise<FemrsModule>
+}
+
+export class WasmFemrsBackend implements FemrsBackend {
+  readonly kind = 'wasm' as const
+
+  readonly #options: WasmFemrsBackendOptions
+  #module: FemrsModule | undefined
+  #ready: Promise<FemrsBackendInfo> | undefined
+
+  constructor(options: WasmFemrsBackendOptions) {
+    this.#options = options
+  }
+
+  async ensureReady(): Promise<FemrsBackendInfo> {
+    if (this.#ready !== undefined) return this.#ready
+    this.#ready = (async () => {
+      const module = await this.#options.load()
+      this.#module = module
+      // `version()` 在旧产物里可能不存在；保持适配层原有语义（原实现直接调用）。
+      const kernelVersion = module.version()
+      return { kind: 'wasm', kernelVersion }
+    })()
+    try {
+      return await this.#ready
+    } catch (error) {
+      // 加载失败不缓存：下一次允许重试（与原先每次 `#load` 失败后可重试一致）。
+      this.#ready = undefined
+      throw error
+    }
+  }
+
+  createModel(ndf: number): FemrsBackendModel {
+    const module = this.#module
+    if (module === undefined) {
+      throw new Error('femrs WASM 后端尚未就绪：必须先 await ensureReady() 再创建模型。')
+    }
+    const target: FemrsModel = new module.FemModel(ndf)
+    return createModelRecorder(ndf, target)
+  }
+
+  createStagedModel(ndf: number): FemrsBackendStagedModel | undefined {
+    const module = this.#module
+    if (module === undefined) {
+      throw new Error('femrs WASM 后端尚未就绪：必须先 await ensureReady() 再创建框架模型。')
+    }
+    const StagedModel = module.StagedFemModel
+    if (StagedModel === undefined) return undefined
+    const target: FemrsStagedModel = new StagedModel(ndf)
+    return createStagedModelRecorder(ndf, target)
+  }
+
+  async solve(request: FemrsSolveRequest): Promise<FemrsSolveOutcome> {
+    const { program, call } = request
+    const target = programTargetOf(program)
+    if (target === undefined) {
+      throw new Error(
+        'femrs WASM 后端收到一个不是由本后端创建的模型程序：无法找到对应的内核模型。',
+      )
+    }
+    if (call.analysis === 'staged-nonlinear') {
+      const staged = target as FemrsStagedModel
+      const result: FemrsStagedResult = staged.solve(
+        call.maxIter,
+        call.tolerance,
+        call.substeps,
+      )
+      return { analysis: call.analysis, result }
+    }
+    const model = target as FemrsModel
+    switch (call.analysis) {
+      case 'linear': {
+        const result: FemrsStaticResult =
+          call.gravity === undefined
+            ? model.solveStatic()
+            : model.solveStaticWithGravity(call.gravity)
+        return { analysis: call.analysis, result }
+      }
+      case 'modal':
+        return { analysis: call.analysis, result: model.solveModal(call.numModes) }
+      case 'buckling':
+        return { analysis: call.analysis, result: model.solveBuckling(call.numModes) }
+      case 'nonlinear-static':
+        return {
+          analysis: call.analysis,
+          result: model.solveNonlinear(call.loadSteps, call.maxIter, call.tolerance),
+        }
+      case 'arc-length':
+        return {
+          analysis: call.analysis,
+          result: model.solveArcLength(
+            call.maxSteps,
+            call.maxIter,
+            call.tolerance,
+            call.psi,
+          ),
+        }
+      case 'p-delta':
+        return {
+          analysis: call.analysis,
+          result: model.solvePDelta(call.maxIter, call.tolerance),
+        }
+      case 'time-history':
+        return {
+          analysis: call.analysis,
+          result: model.solveTransient(
+            call.dt,
+            call.steps,
+            call.rayleighMass,
+            call.rayleighStiffness,
+          ),
+        }
+    }
+  }
+
+  async query(request: FemrsQueryRequest): Promise<FemrsQueryOutcome> {
+    const target = programTargetOf(request.program) as FemrsModel | undefined
+    if (target === undefined) {
+      throw new Error(
+        'femrs WASM 后端收到一个不是由本后端创建的模型程序：无法执行派生查询。',
+      )
+    }
+    if (request.kind === 'solid-stresses') {
+      const read = thenableMethod(target, 'solidStresses')
+      if (read === undefined) {
+        throw new FemrsQueryUnavailableError('solid-stresses', 'wasm')
+      }
+      return { kind: request.kind, values: read.call(target, request.displacements) }
+    }
+    const read = thenableMethod(target, 'tensionMembraneResults')
+    if (read === undefined) {
+      throw new FemrsQueryUnavailableError('tension-membrane', 'wasm')
+    }
+    return { kind: request.kind, values: read.call(target, request.displacements) }
+  }
+}
+
+/** 读取可选的模型方法；缺失或不是函数都视为没有该入口。 */
+function thenableMethod(
+  target: FemrsModel,
+  name: 'solidStresses' | 'tensionMembraneResults',
+): ((this: FemrsModel, displacements: Float64Array) => readonly unknown[]) | undefined {
+  const method = (target as unknown as Record<string, unknown>)[name]
+  if (typeof method !== 'function') return undefined
+  return method as (this: FemrsModel, displacements: Float64Array) => readonly unknown[]
+}

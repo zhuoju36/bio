@@ -122,20 +122,41 @@ import type { PrincipalMoments, Vector3 } from '@building-in-one/bio-struct-mode
 import type {
   FemrsArcLengthResult,
   FemrsBucklingResult,
-  FemrsModalResult,
   FemrsModel,
+  FemrsModalResult,
   FemrsModule,
   FemrsNonlinearResult,
   FemrsPDeltaResult,
   FemrsStagedModel,
   FemrsTransientResult,
 } from './module.ts'
+import {
+  FemrsQueryUnavailableError,
+  deriveFemrsRequirements,
+  selectFemrsBackend,
+} from './backend.ts'
+import type {
+  FemrsBackend,
+  FemrsBackendModel,
+  FemrsBackendPolicy,
+  FemrsBackendSelection,
+  FemrsModelProgram,
+  FemrsQueryKind,
+} from './backend.ts'
+import { WasmFemrsBackend } from './backend-wasm.ts'
 import { effectiveThermalAlphas, resolveThermalScaling } from './thermal-alpha.ts'
 
 /** 适配层选项。 */
 export interface FemrsSolverOptions {
   /** 加载 femrs WASM 模块。模块形态随构建目标而异，故由调用方注入。 */
-  readonly load: () => FemrsModule | Promise<FemrsModule>
+  readonly load?: () => FemrsModule | Promise<FemrsModule>
+  /** 直接注入内核后端（WASM / 原生 sidecar）；与 `load` 二选一，优先本项。 */
+  readonly backends?: readonly FemrsBackend[]
+  /**
+   * 后端策略：`auto`（缺省，native-first，求解开始前可回退 WASM）、
+   * `native`（强制原生，不回退）、`wasm`（强制 WASM）。
+   */
+  readonly backendPolicy?: FemrsBackendPolicy
   /** 派生规则指纹，写进溯源信息。 */
   readonly derivationFingerprint?: string
   /** 引用的规范版本。 */
@@ -1031,8 +1052,12 @@ export class FemrsSolver implements StructSolverService {
 
   readonly #types = new ElementTypeRegistry()
   readonly #options: FemrsSolverOptions
-  #module: FemrsModule | undefined
+  readonly #backends: readonly FemrsBackend[]
+  readonly #policy: FemrsBackendPolicy
   #version = 'unknown'
+  /** `solve()` / `solveChain()` / `solveStaged()` 在本次顶层调用中钉住的后端选择。 */
+  #pinned: FemrsBackendSelection | undefined
+  #lastSelection: FemrsBackendSelection | undefined
 
   /** 求解器版本，加载模块后才有确定值。 */
   get solverVersion(): string {
@@ -1041,6 +1066,19 @@ export class FemrsSolver implements StructSolverService {
 
   constructor(options: FemrsSolverOptions) {
     this.#options = options
+    const backends =
+      options.backends !== undefined && options.backends.length > 0
+        ? [...options.backends]
+        : options.load === undefined
+          ? []
+          : [new WasmFemrsBackend({ load: options.load })]
+    if (backends.length === 0) {
+      throw new Error(
+        'femrs 求解器缺少内核后端：请提供 `load()`（WASM 内核）或 `backends`（WASM / 原生）。',
+      )
+    }
+    this.#backends = backends
+    this.#policy = options.backendPolicy ?? 'auto'
     // frame3d 的能力声明只有一份，放在契约包里（`FRAME3D_ELEMENT_TYPE`）：
     // 派生层的 local-x 早失败守卫与这里的 IR 校验都读它，适配层不再另写一份。
     this.#types.register(FRAME3D_ELEMENT_TYPE)
@@ -1114,18 +1152,27 @@ export class FemrsSolver implements StructSolverService {
    * 调用方以为"没有工况"，所以必须抛。
    */
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
-    const result = await runAnalysis(this, model, options)
-    if (Object.keys(result.cases).length === 0 && Object.keys(result.combinations).length === 0) {
-      const first = Object.values(result.problems)[0]
-      if (first !== undefined) throw new Error(first.message)
-    }
-    // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
-    // （派生指纹、规范清单、代码哈希）只有这里知道。丢掉了就再也没处补：
-    // provenance 的用途正是"这份结果由哪个实现、哪份派生、按哪些规范算的"。
-    return {
-      ...result,
-      provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
-    }
+    // 与重构前一致：哈希（纯 CPU）必须先于内核加载。`runAnalysis` 也会再算一次
+    // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
+    // 加载 WASM 之前失败。
+    hashAnalysisModel(model)
+    // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
+    // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
+    const selection = await this.#selectBackend(model, this.#analysesOfModel(model))
+    return this.#withPinnedSelection(selection, async () => {
+      const result = await runAnalysis(this, model, options)
+      if (Object.keys(result.cases).length === 0 && Object.keys(result.combinations).length === 0) {
+        const first = Object.values(result.problems)[0]
+        if (first !== undefined) throw new Error(first.message)
+      }
+      // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
+      // （派生指纹、规范清单、代码哈希）只有这里知道。丢掉了就再也没处补：
+      // provenance 的用途正是"这份结果由哪个实现、哪份派生、按哪些规范算的"。
+      return {
+        ...result,
+        provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
+      }
+    })
   }
 
   /**
@@ -1223,9 +1270,9 @@ export class FemrsSolver implements StructSolverService {
       assertNoPrescribedDisplacements(loadCase, `分析类型 ${prescribedPath}`)
     }
 
-    const { module } = await this.#preflight(model)
+    const { backend } = await this.#preflight(model, [caseAnalysisType(loadCase)])
     const view = caseSolveView(model, loadCase)
-    return this.#solveOneCase(module, view)
+    return this.#solveOneCase(backend, view)
   }
 
   /**
@@ -1237,7 +1284,10 @@ export class FemrsSolver implements StructSolverService {
    *  - 校验是纯 CPU 的线性扫描，相对内核求解可以忽略；
    *  - 早失败：模型不自洽时不应该先跑完一条工况再报。
    */
-  async #preflight(model: AnalysisModel): Promise<{ readonly module: FemrsModule; readonly inputHash: string }> {
+  async #preflight(
+    model: AnalysisModel,
+    analyses: readonly AnalysisType[],
+  ): Promise<{ readonly backend: FemrsBackend; readonly inputHash: string }> {
     // 实体 + 结点局部轴互斥：必须在内核装配前拒绝，否则内核会把一条
     // "P4.1 纯板/纯膜"的文案抛给实体模型的用户。
     assertNoSolidNodeAxes(model, '分析')
@@ -1246,8 +1296,10 @@ export class FemrsSolver implements StructSolverService {
     assertNoPlateMembraneNodeAxes(model, '分析')
     // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
     const inputHash = hashAnalysisModel(model)
-    const module = await this.#load()
-    this.#version = module.version()
+    const selection = await this.#selectBackend(model, analyses)
+    const info = await selection.backend.ensureReady()
+    this.#lastSelection = selection
+    this.#version = info.kernelVersion
 
     const support = checkTypeSupport(model, this.#types)
     if (!support.ok) {
@@ -1262,7 +1314,7 @@ export class FemrsSolver implements StructSolverService {
       const detail = validationErrors.map((i) => `${i.code}: ${i.message}`).join('; ')
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
-    return { module, inputHash }
+    return { backend: selection.backend, inputHash }
   }
 
   /**
@@ -1271,7 +1323,7 @@ export class FemrsSolver implements StructSolverService {
    * 这里不复制任何数值逻辑：每个分支只是把"既有方法返回的旧形状"包成
    * `CaseOutcome`（判别联合），并保留各分支原本的结果字段。
    */
-  #solveOneCase(module: FemrsModule, view: CaseSolveView): CaseOutcome {
+  async #solveOneCase(backend: FemrsBackend, view: CaseSolveView): Promise<CaseOutcome> {
     if (view.analysisType !== 'linear' && view.analysisType !== 'modal') {
       assertNoPlateMembraneForPath(view, view.analysisType, `分析类型 ${view.analysisType}`)
     }
@@ -1298,20 +1350,23 @@ export class FemrsSolver implements StructSolverService {
     }
     switch (view.analysisType) {
       case 'linear':
-        return { kind: 'static', result: this.#solveCaseStatic(module, view) }
+        return { kind: 'static', result: await this.#solveCaseStatic(backend, view) }
       case 'modal':
-        return { kind: 'modal', modal: this.#solveModal(module, view, {}) }
+        return { kind: 'modal', modal: await this.#solveModal(backend, view, {}) }
       case 'buckling':
-        return { kind: 'buckling', buckling: this.#solveBuckling(module, view, {}) }
+        return { kind: 'buckling', buckling: await this.#solveBuckling(backend, view, {}) }
       case 'time-history':
-        return { kind: 'time-history', timeHistory: this.#solveTimeHistory(module, view, {}) }
+        return {
+          kind: 'time-history',
+          timeHistory: await this.#solveTimeHistory(backend, view, {}),
+        }
       case 'response-spectrum':
         return {
           kind: 'response-spectrum',
-          responseSpectrum: this.#solveResponseSpectrum(module, view, {}),
+          responseSpectrum: await this.#solveResponseSpectrum(backend, view, {}),
         }
       case 'nonlinear-static': {
-        const outcome = this.#solveNonlinearStatic(module, view, {})
+        const outcome = await this.#solveNonlinearStatic(backend, view, {})
         const result = outcome.cases[view.loadCases[0]?.name ?? '']
         if (result === undefined) {
           throw new Error(
@@ -1321,7 +1376,7 @@ export class FemrsSolver implements StructSolverService {
         return { kind: 'nonlinear', result, nonlinear: outcome.nonlinear }
       }
       case 'p-delta': {
-        const outcome = this.#solvePDelta(module, view, {})
+        const outcome = await this.#solvePDelta(backend, view, {})
         const result = outcome.cases[view.loadCases[0]?.name ?? '']
         if (result === undefined) {
           throw new Error('P-Δ 分析没有产出参考工况结果：适配层内部不一致，请报告这个缺陷。')
@@ -1329,7 +1384,7 @@ export class FemrsSolver implements StructSolverService {
         return { kind: 'p-delta', result, pDelta: outcome.pDelta }
       }
       case 'arc-length': {
-        const outcome = this.#solveArcLength(module, view, {})
+        const outcome = await this.#solveArcLength(backend, view, {})
         const result = outcome.cases[view.loadCases[0]?.name ?? '']
         if (result === undefined) {
           throw new Error('弧长法分析没有产出参考工况结果：适配层内部不一致，请报告这个缺陷。')
@@ -1346,12 +1401,12 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /** 线性静力：解**一条**工况（组合由编排层做，不在求解器里叠加）。 */
-  #solveCaseStatic(module: FemrsModule, view: CaseSolveView): CaseResult {
+  async #solveCaseStatic(backend: FemrsBackend, view: CaseSolveView): Promise<CaseResult> {
     const loadCase = view.loadCases[0]
     if (loadCase === undefined) {
       throw new Error('线性静力求解缺少工况：求解视图必须恰好含一条工况。')
     }
-    return this.#solveCase(module, view, loadCase)
+    return this.#solveCase(backend, view, loadCase)
   }
 
   /**
@@ -1464,17 +1519,11 @@ export class FemrsSolver implements StructSolverService {
 
     // ── 1. 输入哈希：绑定**有序阶段序列**（早失败，复用给 provenance） ──
     const inputHash = hashStagedAnalysis(input.stages)
-    const module = await this.#load()
-    this.#version = module.version()
-    const StagedModel = module.StagedFemModel
-    if (StagedModel === undefined) {
-      throw new Error(
-        '当前 femrs 产物没有 `StagedFemModel`：这个内核版本不支持非线性阶段化。' +
-          '请升级并重建 femrs 的 WASM 产物（本适配层需要 `StagedFemModel`，' +
-          '对应内核 `solve_staged_nonlinear`）。不会退回"逐阶段 solve"——' +
-          '那会丢掉安装构形 u_act 与塑性铰状态，结果看起来完整却物理错误。',
-      )
-    }
+    const selection = await this.#selectBackend(fullModel, ['nonlinear-static'])
+    const info = await selection.backend.ensureReady()
+    this.#lastSelection = selection
+    this.#version = info.kernelVersion
+    const backend = selection.backend
 
     // ── 2. 单元类型能力：逐阶段检查（阶段子模型的单元集是累计的，检查全序列） ──
     const elementTypes = new Set<string>()
@@ -1512,7 +1561,19 @@ export class FemrsSolver implements StructSolverService {
     const dofs = fullModel.dofs
     const nodeById = new Map<number, AnalysisModel['nodes'][number]>()
     for (const node of fullModel.nodes) nodeById.set(node.id, node)
-    const stagedModel = new StagedModel(dofs)
+    const stagedModel = backend.createStagedModel?.(dofs)
+    if (stagedModel === undefined) {
+      const subject =
+        backend.kind === 'wasm'
+          ? '当前 femrs 产物没有 `StagedFemModel`'
+          : '当前原生 femrs 后端没有可用的阶段建模入口'
+      throw new Error(
+        `${subject}：这个内核版本不支持非线性阶段化。` +
+          '本适配层需要 `StagedFemModel`（对应内核 `solve_staged_nonlinear`）。' +
+          '不会退回"逐阶段 solve"——那会丢掉安装构形 u_act 与塑性铰状态，' +
+          '结果看起来完整却物理错误。',
+      )
+    }
     for (const node of fullModel.nodes) {
       stagedModel.addNode(node.id, node.coords[0], node.coords[1], node.coords[2])
     }
@@ -1656,7 +1717,19 @@ export class FemrsSolver implements StructSolverService {
     const parameters = this.#nonlinearParameters(caseSolveView(fullModel, nonlinearCase))
     let result
     try {
-      result = stagedModel.solve(parameters.maxIter, parameters.tolerance, parameters.loadSteps)
+      const outcome = await backend.solve({
+        program: stagedModel.program,
+        call: {
+          analysis: 'staged-nonlinear',
+          maxIter: parameters.maxIter,
+          tolerance: parameters.tolerance,
+          substeps: parameters.loadSteps,
+        },
+      })
+      if (outcome.analysis !== 'staged-nonlinear') {
+        throw new Error('femrs 阶段求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+      }
+      result = outcome.result
     } catch (error) {
       // 内核的错误码（INVALID_MODEL / NOT_IMPLEMENTED / MATRIX_SINGULAR …）原样带出，
       // 前面补上"阶段化"上下文，否则用户只看到一句没有上下文的 Rust 错误。
@@ -1772,15 +1845,20 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     const chain = this.#chainCasesOf(model, input.caseNames)
-    const { module, inputHash } = await this.#preflight(model)
+    const analyses: AnalysisType[] = []
+    for (const loadCase of chain) {
+      const analysis = caseAnalysisType(loadCase)
+      if (!analyses.includes(analysis)) analyses.push(analysis)
+    }
+    const { backend, inputHash } = await this.#preflight(model, analyses)
     const provenance = this.#provenance(
       inputHash,
       [...new Set(model.elements.map((element) => element.type))].sort(),
     )
     // 结构已校验：链上全部工况同类（`#chainCasesOf` 保证）。
     return chain[0]?.type === 'linear-static'
-      ? this.#solveLinearChain(module, model, chain, provenance)
-      : this.#solveNonlinearChain(module, model, chain, provenance)
+      ? this.#solveLinearChain(backend, model, chain, provenance)
+      : this.#solveNonlinearChain(backend, model, chain, provenance)
   }
 
   /**
@@ -1894,12 +1972,12 @@ export class FemrsSolver implements StructSolverService {
    * 结果是**累计量**（该步末态相对全局零状态），与"一次加载到同一总荷载"同口径；
    * 增量 = 相邻两步相减（由调用方做，见 `ChainSolveResult` 的说明）。
    */
-  #solveLinearChain(
-    module: FemrsModule,
+  async #solveLinearChain(
+    backend: FemrsBackend,
     model: AnalysisModel,
     chain: readonly AnalysisCase[],
     provenance: Provenance,
-  ): ChainSolveResult {
+  ): Promise<ChainSolveResult> {
     // 1. **先算完全部累计荷载**：链必须可表示（自重范围 / 温度 α / 截面高度一致），
     //    否则是"这条链本来就表达不了"的**前置条件问题**，不是"某一步没算出来"。
     //    混在一起会让编排层把"链不合法"误报成 not-finished。
@@ -1921,7 +1999,7 @@ export class FemrsSolver implements StructSolverService {
         )
       }
       try {
-        const result = this.#solveCase(module, model, caseWithChainLoads(loadCase, loads))
+        const result = await this.#solveCase(backend, model, caseWithChainLoads(loadCase, loads))
         cases[loadCase.name] = { kind: 'static', result }
       } catch (error) {
         // 某一步**数值失败**：已完成的前缀保留结果，不抛出整个调用——编排层据此
@@ -1944,12 +2022,12 @@ export class FemrsSolver implements StructSolverService {
    * 第 0 阶段一次加齐，之后每阶段只加本步增量荷载。状态传递（`Frame3DPlastic`
    * 的 4 个铰 `θp / β / Wp / max|M|`）完全由内核做，本方法只负责建模与读数。
    */
-  #solveNonlinearChain(
-    module: FemrsModule,
+  async #solveNonlinearChain(
+    backend: FemrsBackend,
     model: AnalysisModel,
     chain: readonly AnalysisCase[],
     provenance: Provenance,
-  ): ChainSolveResult {
+  ): Promise<ChainSolveResult> {
     const label = chain.map((loadCase) => JSON.stringify(loadCase.name)).join(' → ')
     // ADR-0057：非线性链与施工阶段走同一个内核入口（`StagedFemModel`），而它没有
     // `setNodeAxes`。以前这条边界由 `assertStagedRestraintSupported` 逐条查
@@ -1958,15 +2036,6 @@ export class FemrsSolver implements StructSolverService {
     assertNoNodeAxes(model, `非线性续算链（${label}）`)
     // 能力边界与阶段化同一份：内核阶段求解只支持 2 结点杆系（共旋 / 塑性铰 / 共旋桁架）。
     assertStagedElementTypes(model)
-    const StagedModel = module.StagedFemModel
-    if (StagedModel === undefined) {
-      throw new Error(
-        `当前 femrs 产物没有 \`StagedFemModel\`，无法计算非线性续算链 ${label}：` +
-          '请升级并重建 femrs 的 WASM 产物（续算链需要内核 `solve_staged_nonlinear` 的' +
-          '状态跨阶段能力）。不会退回"逐工况 solveCase"——那会丢掉塑性铰状态，' +
-          '结果看起来完整却物理错误。',
-      )
-    }
     // 非线性续算链的单元是共旋 / 塑性铰，内核 setElementInitialStrain 对它们
     // 报 NOT_IMPLEMENTED；IR 校验已按分析类型拒绝，这里再兜一层（链可以绕过校验）。
     for (const loadCase of chain) {
@@ -2021,8 +2090,16 @@ export class FemrsSolver implements StructSolverService {
 
     // ── 建模：全部结点 / 约束一次建好（所有阶段共用）────────────────
     const dofs = model.dofs
+    const stagedModel = backend.createStagedModel?.(dofs)
+    if (stagedModel === undefined) {
+      throw new Error(
+        `当前 femrs 后端没有可用的阶段建模入口（\`StagedFemModel\`），无法计算非线性续算链 ${label}：` +
+          '本适配层需要内核 `solve_staged_nonlinear` 的状态跨阶段能力。' +
+          '不会退回"逐工况 solveCase"——那会丢掉塑性铰状态，' +
+          '结果看起来完整却物理错误。',
+      )
+    }
     const coords = new Map<number, Vector3>()
-    const stagedModel = new StagedModel(dofs)
     for (const node of model.nodes) {
       const coordinate: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
       coords.set(node.id, coordinate)
@@ -2092,7 +2169,19 @@ export class FemrsSolver implements StructSolverService {
     // ── 一次推进整条链 ─────────────────────────────────────────────
     let result
     try {
-      result = stagedModel.solve(head.maxIter, head.tolerance, head.loadSteps)
+      const outcome = await backend.solve({
+        program: stagedModel.program,
+        call: {
+          analysis: 'staged-nonlinear',
+          maxIter: head.maxIter,
+          tolerance: head.tolerance,
+          substeps: head.loadSteps,
+        },
+      })
+      if (outcome.analysis !== 'staged-nonlinear') {
+        throw new Error('femrs 阶段求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+      }
+      result = outcome.result
     } catch (error) {
       // 内核整条链一起推进，错误不带"第几步"：整条链失败，把错误原文交回编排层
       // （不猜是哪一步背锅，见 ChainSolveFailure.caseName 的说明）。
@@ -2313,10 +2402,11 @@ export class FemrsSolver implements StructSolverService {
 
   /** 拼溯源信息。 */
   #provenance(inputHash: string, elementTypes: readonly string[]): Provenance {
+    const selection = this.#pinned ?? this.#lastSelection
     return {
       solverId: this.solverId,
       solverVersion: this.solverVersion,
-      kernelVersion: this.solverVersion,
+      kernelVersion: selection?.info.kernelVersion ?? this.solverVersion,
       inputHash,
       elementTypes,
       timestamp: new Date().toISOString(),
@@ -2328,6 +2418,44 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
+  /** 在本次顶层求解期间钉住后端选择（`solve` / `solveChain` / `solveStaged`）。 */
+  async #withPinnedSelection<T>(
+    selection: FemrsBackendSelection,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.#pinned
+    this.#pinned = selection
+    try {
+      return await run()
+    } finally {
+      this.#pinned = previous
+    }
+  }
+
+  /** 选择本次求解的后端；已钉住时直接用（`runAnalysis` 内的逐工况调用）。 */
+  async #selectBackend(
+    model: AnalysisModel,
+    analyses: readonly AnalysisType[],
+  ): Promise<FemrsBackendSelection> {
+    if (this.#pinned !== undefined) return this.#pinned
+    return selectFemrsBackend({
+      backends: this.#backends,
+      policy: this.#policy,
+      requirement: deriveFemrsRequirements(model, analyses),
+    })
+  }
+
+  /** 模型里出现的分析类型（去重；未实现的工况类型交给各自入口显式失败）。 */
+  #analysesOfModel(model: AnalysisModel): readonly AnalysisType[] {
+    const analyses: AnalysisType[] = []
+    for (const loadCase of model.cases ?? []) {
+      if (!isCaseType(loadCase.type)) continue
+      const analysis = caseAnalysisType(loadCase)
+      if (!analyses.includes(analysis)) analyses.push(analysis)
+    }
+    return analyses
+  }
+
   /**
    * 模态分析：整体特征值问题，**不按工况叠加**。
    *
@@ -2335,11 +2463,11 @@ export class FemrsSolver implements StructSolverService {
    * - 质量来自材料密度（内核用 lumped mass），缺密度 → 显式失败（见 `#assertMass`）；
    * - 频率 / 特征值 / 振型三者同源同序，直接取自内核。
    */
-  #solveModal(
-    module: FemrsModule,
+  async #solveModal(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): ModalOutcome {
+  ): Promise<ModalOutcome> {
     if (options.caseName !== undefined) {
       throw new Error(
         `模态分析不使用荷载工况，不能传 caseName=${JSON.stringify(options.caseName)}：` +
@@ -2349,7 +2477,7 @@ export class FemrsSolver implements StructSolverService {
     this.#assertMass(model, '模态分析')
     const numModes = this.#numModes(model)
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // 模态不需要荷载（传 undefined 表示不施加任何单元荷载）。
     // 质量源决定本工况是否计入材料密度质量，并追加节点集中质量。
     const massSource = model.loadCases[0]?.massSource
@@ -2357,8 +2485,14 @@ export class FemrsSolver implements StructSolverService {
     this.#applyNodalMasses(femrsModel, model, '模态分析')
     this.#applyRestraints(femrsModel, model, 'linear', rejectNodeAxes('模态分析（modal）'))
 
-    const result = femrsModel.solveModal(numModes)
-    return modalOutcomeOf(result)
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: { analysis: 'modal', numModes },
+    })
+    if (outcome.analysis !== 'modal') {
+      throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    return modalOutcomeOf(outcome.result)
   }
 
   /**
@@ -2382,11 +2516,11 @@ export class FemrsSolver implements StructSolverService {
    * （显式拒绝）、不按组合叠加。不同：结果不是"频率表"，而是按用户给的谱与
    * 组合方法算出的峰值位移响应（见 {@link SpectrumOutcome}）。
    */
-  #solveResponseSpectrum(
-    module: FemrsModule,
+  async #solveResponseSpectrum(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): SpectrumOutcome {
+  ): Promise<SpectrumOutcome> {
     if (options.caseName !== undefined) {
       throw new Error(
         `反应谱分析不使用荷载工况，不能传 caseName=${JSON.stringify(options.caseName)}：` +
@@ -2406,7 +2540,7 @@ export class FemrsSolver implements StructSolverService {
     // maxModes 显式给出时才是请求阶数；否则按 numModes（派生写缺省模态数）。
     const requestedModes = spectrumOptions.maxModes ?? this.#numModes(model)
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // 谱组合不需要荷载（传 undefined 表示不施加任何荷载）。
     const massSource = model.loadCases[0]?.massSource
     this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
@@ -2418,8 +2552,14 @@ export class FemrsSolver implements StructSolverService {
       rejectNodeAxes('反应谱分析（response-spectrum，内部先解模态）'),
     )
 
-    const modalResult = femrsModel.solveModal(requestedModes)
-    const modal = modalOutcomeOf(modalResult)
+    const modalOutcome = await backend.solve({
+      program: femrsModel.program,
+      call: { analysis: 'modal', numModes: requestedModes },
+    })
+    if (modalOutcome.analysis !== 'modal') {
+      throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    const modal = modalOutcomeOf(modalOutcome.result)
     if (modal.participation === undefined) {
       throw new Error(
         '内核没有返回模态参与系数（solveModal().participation）：' +
@@ -2458,17 +2598,17 @@ export class FemrsSolver implements StructSolverService {
    * 参考静力状态里含自重轴力。自重只在这一条 `solve_linear` 里出现一次
    * （参考工况自己的静力结果是另一次独立求解，屈曲不复用、也不重复叠加）。
    */
-  #solveBuckling(
-    module: FemrsModule,
+  async #solveBuckling(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): BucklingOutcome {
+  ): Promise<BucklingOutcome> {
     const reference = this.#referenceCase(model, options)
     const numModes = this.#numModes(model)
     const gravityFactor = reference.gravity ?? 0
     const gravityElements = this.#gravityElementFilter(model, reference)
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // `gravityElements` 与静力自重同一份密度过滤：只让列出的单元有密度。
     // 屈曲自身不读密度；这里传同一口径是为了孪生模型与静力自重完全同源。
     this.#buildGeometry(femrsModel, model, reference, 'linear', gravityElements)
@@ -2478,11 +2618,17 @@ export class FemrsSolver implements StructSolverService {
     const gravityLoads =
       gravityFactor === 0 || (gravityElements !== undefined && gravityElements.size === 0)
         ? undefined
-        : this.#gravityEquivalentNodalLoads(module, model, reference, gravityElements)
+        : await this.#gravityEquivalentNodalLoads(backend, model, reference, gravityElements)
     this.#applyLoads(femrsModel, model, reference, gravityLoads)
 
-    const result = femrsModel.solveBuckling(numModes)
-    return bucklingOutcomeOf(result)
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: { analysis: 'buckling', numModes },
+    })
+    if (outcome.analysis !== 'buckling') {
+      throw new Error('femrs 屈曲求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    return bucklingOutcomeOf(outcome.result)
   }
 
   /**
@@ -2508,11 +2654,11 @@ export class FemrsSolver implements StructSolverService {
    *  - 带 `gravity ≠ 0` 时自重视同缺失，适配层**显式失败**——自重在时程里往往是
    *    主要荷载，静默少算比报错危险得多。
    */
-  #solveTimeHistory(
-    module: FemrsModule,
+  async #solveTimeHistory(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): TimeHistoryOutcome {
+  ): Promise<TimeHistoryOutcome> {
     const loadCase = this.#timeHistoryCase(model, options)
     if ((loadCase.gravity ?? 0) !== 0) {
       throw new Error(
@@ -2537,7 +2683,7 @@ export class FemrsSolver implements StructSolverService {
     // 地面运动本身也要质量（`−M·r·a_g`），同一条检查覆盖两种输入。
     this.#assertMass(model, '时程分析')
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // 不施加静力荷载（单元 udl / 静力结点力都不进入瞬态分析）。
     const massSource = model.loadCases[0]?.massSource
     this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
@@ -2589,13 +2735,26 @@ export class FemrsSolver implements StructSolverService {
       this.#applyGroundMotion(femrsModel, groundMotion, loadCase.name)
     }
 
-    const result = femrsModel.solveTransient(
-      parameters.dt,
-      parameters.steps,
-      parameters.rayleighMass,
-      parameters.rayleighStiffness,
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: {
+        analysis: 'time-history',
+        dt: parameters.dt,
+        steps: parameters.steps,
+        rayleighMass: parameters.rayleighMass,
+        rayleighStiffness: parameters.rayleighStiffness,
+      },
+    })
+    if (outcome.analysis !== 'time-history') {
+      throw new Error('femrs 时程求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    return timeHistoryOutcomeOf(
+      outcome.result,
+      parameters,
+      model.dofs,
+      model.nodes.length,
+      groundMotion,
     )
-    return timeHistoryOutcomeOf(result, parameters, model.dofs, model.nodes.length, groundMotion)
   }
 
   /**
@@ -2684,15 +2843,15 @@ export class FemrsSolver implements StructSolverService {
    *  - `converged === false` 时**照常返回**结果（残差/迭代数有诊断价值），
    *    由编排层决定是否当作失败——求解器不替调用方吞掉"没收敛"这个事实。
    */
-  #solveNonlinearStatic(
-    module: FemrsModule,
+  async #solveNonlinearStatic(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): { cases: Record<string, CaseResult>; nonlinear: NonlinearOutcome } {
+  ): Promise<{ cases: Record<string, CaseResult>; nonlinear: NonlinearOutcome }> {
     const loadCase = this.#nonlinearCase(model, options)
     const parameters = this.#nonlinearParameters(model)
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // 单元荷载随几何一次传入：壳走内核原生 pressure / 膜入口，
     // 共旋梁柱与塑性铰的 udl 折算成死荷载节点力（返回给 #applyLoads 合并施加）。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
@@ -2714,11 +2873,19 @@ export class FemrsSolver implements StructSolverService {
       ...cableSelfWeight,
     ])
 
-    const result = femrsModel.solveNonlinear(
-      parameters.loadSteps,
-      parameters.maxIter,
-      parameters.tolerance,
-    )
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: {
+        analysis: 'nonlinear-static',
+        loadSteps: parameters.loadSteps,
+        maxIter: parameters.maxIter,
+        tolerance: parameters.tolerance,
+      },
+    })
+    if (outcome.analysis !== 'nonlinear-static') {
+      throw new Error('femrs 非线性静力求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    const result = outcome.result
     const nonlinear = nonlinearOutcomeOf(result)
     // 末态端力要扣掉**与最终载荷因子同比例**的固端力：折算过的单元荷载已作为
     // 结点力参与求解，内核端力（K·u）里没有它；不扣会在自由端留下假端弯矩。
@@ -2734,10 +2901,16 @@ export class FemrsSolver implements StructSolverService {
     // 应力；hex8-tl 内核未接，结果里显式给 skipped（不是应力零，也不静默省略）。
     // 模型没有可恢复实体时 `solidStressesOf` 返回 undefined / 只有 skipped，
     // 既有几何非线性结果对象逐位不变。
-    const solidStressResult = solidStressesOf(femrsModel, model, nonlinear.displacements)
+    const solidStressResult = await solidStressesOf(
+      backend,
+      femrsModel,
+      model,
+      nonlinear.displacements,
+    )
     // 张拉膜结果（P4-B）：元素级 Nx/Ny/Nxy + 松弛标记。模型没有张拉膜时缺省，
     // 既有几何非线性结果对象逐位不变。
-    const tensionMembraneForces = tensionMembraneForcesOf(
+    const tensionMembraneForces = await tensionMembraneForcesOf(
+      backend,
       femrsModel,
       model,
       nonlinear.displacements,
@@ -2801,15 +2974,15 @@ export class FemrsSolver implements StructSolverService {
    *  - 极限点之后 λ 可以下降甚至反号，末态完全可能落在"荷载更低"的远分支上，
    *    此时末态位移/内力**不能**当设计荷载下的静力解。
    */
-  #solveArcLength(
-    module: FemrsModule,
+  async #solveArcLength(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): { cases: Record<string, CaseResult>; arcLength: ArcLengthOutcome } {
+  ): Promise<{ cases: Record<string, CaseResult>; arcLength: ArcLengthOutcome }> {
     const loadCase = this.#nonlinearCase(model, options, '弧长法（arc-length）分析')
     const parameters = this.#arcLengthParameters(model)
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // 与非线性静力同一条装配路径：壳走原生 pressure / 膜入口，
     // 共旋梁柱与塑性铰的 udl 折算成死荷载节点力。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
@@ -2821,12 +2994,20 @@ export class FemrsSolver implements StructSolverService {
     )
     this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
 
-    const result = femrsModel.solveArcLength(
-      parameters.maxSteps,
-      parameters.maxIter,
-      parameters.tolerance,
-      parameters.psi,
-    )
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: {
+        analysis: 'arc-length',
+        maxSteps: parameters.maxSteps,
+        maxIter: parameters.maxIter,
+        tolerance: parameters.tolerance,
+        psi: parameters.psi,
+      },
+    })
+    if (outcome.analysis !== 'arc-length') {
+      throw new Error('femrs 弧长法求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    const result = outcome.result
     const arcLength = arcLengthOutcomeOf(result)
     // 末态端力与非线性同口径（共旋单元是全局节点分量），但要扣掉**末态 λ** 对应的
     // 固端力：折算过的单元荷载只随 λ 进参考荷载，K·u 里没有它。
@@ -2840,7 +3021,12 @@ export class FemrsSolver implements StructSolverService {
 
     const cases = emptyCases()
     // 末态应力恢复（P5.2b）：hex8-j2 用弧长末态位移取已提交塑性状态；hex8-tl 仍 skipped。
-    const solidStressResult = solidStressesOf(femrsModel, model, arcLength.finalDisplacements)
+    const solidStressResult = await solidStressesOf(
+      backend,
+      femrsModel,
+      model,
+      arcLength.finalDisplacements,
+    )
     cases[loadCase.name] = {
       displacements: arcLength.finalDisplacements,
       ...(arcLength.finalReactions === undefined ? {} : { reactions: arcLength.finalReactions }),
@@ -2887,11 +3073,11 @@ export class FemrsSolver implements StructSolverService {
    * 会让二阶效应偏小。IR 校验已按同一口径拒绝；这里再兜一层，因为 `solve`
    * 可能被绕过校验直接调用。
    */
-  #solvePDelta(
-    module: FemrsModule,
+  async #solvePDelta(
+    backend: FemrsBackend,
     model: CaseSolveView,
     options: SolveOptions,
-  ): { cases: Record<string, CaseResult>; pDelta: PDeltaOutcome } {
+  ): Promise<{ cases: Record<string, CaseResult>; pDelta: PDeltaOutcome }> {
     const loadCase = this.#nonlinearCase(model, options, 'P-Δ（二阶）分析')
     const gravityFactor = loadCase.gravity ?? 0
     if (gravityFactor !== 0) {
@@ -2905,7 +3091,7 @@ export class FemrsSolver implements StructSolverService {
     this.#assertLinearUnitsForPDelta(model)
     const parameters = this.#pDeltaParameters(model)
 
-    const femrsModel = new module.FemModel(model.dofs)
+    const femrsModel = backend.createModel(model.dofs)
     // P-Δ 走**线性**装配路径（单元 udl 随 addFrame3D / addShell4 一次传入）；
     // 共旋单元已由 `#assertLinearUnitsForPDelta` 显式拒绝，不会走到这个模式的拒绝分支。
     this.#buildGeometry(femrsModel, model, loadCase, 'linear')
@@ -2920,7 +3106,14 @@ export class FemrsSolver implements StructSolverService {
     this.#applyPrescribedDisplacements(femrsModel, model, loadCase)
     this.#applyLoads(femrsModel, model, loadCase)
 
-    const result = femrsModel.solvePDelta(parameters.maxIter, parameters.tolerance)
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: { analysis: 'p-delta', maxIter: parameters.maxIter, tolerance: parameters.tolerance },
+    })
+    if (outcome.analysis !== 'p-delta') {
+      throw new Error('femrs P-Δ 求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    const result = outcome.result
     const pDelta = pDeltaOutcomeOf(result)
     // 端力口径与线性相同（frame3d 局部 12 元组、shell4/link 全局分量）。
     const localEndForces = elementEndForcesOf(result, model, 'linear')
@@ -3441,13 +3634,13 @@ export class FemrsSolver implements StructSolverService {
    * 参考工况的静力结果（若它有独立的静力工况结果）是另一次 `solve_linear`；
    * 屈曲这里只把同一份自重**加一次**，不存在双计。
    */
-  #gravityEquivalentNodalLoads(
-    module: FemrsModule,
+  async #gravityEquivalentNodalLoads(
+    backend: FemrsBackend,
     model: CaseSolveView,
     reference: AnalysisCase,
     gravityElements: ReadonlySet<number> | undefined,
-  ): readonly NodalLoadContribution[] {
-    const twin = new module.FemModel(model.dofs)
+  ): Promise<readonly NodalLoadContribution[]> {
+    const twin = backend.createModel(model.dofs)
     // 只建几何 / 密度：不传 loadCase ⇒ 不加参考工况的结点力与单元荷载。
     this.#buildGeometry(twin, model, undefined, 'linear', gravityElements)
     // 全部自由度固定：位移 = 0 ⇒ 反力 = −自重等效结点力（逐位等于内核装配值）。
@@ -3459,7 +3652,14 @@ export class FemrsSolver implements StructSolverService {
       gravityFactor * (this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION)
     let reactions: Float64Array
     try {
-      reactions = twin.solveStaticWithGravity(acceleration).reactions
+      const outcome = await backend.solve({
+        program: twin.program,
+        call: { analysis: 'linear', gravity: acceleration },
+      })
+      if (outcome.analysis !== 'linear') {
+        throw new Error('femrs 线性静力求解返回了不匹配的分析结果：适配层内部不一致。')
+      }
+      reactions = outcome.result.reactions
     } catch (error) {
       throw new Error(
         `屈曲参考工况「${reference.name}」带 gravity=${String(gravityFactor)}：` +
@@ -3511,12 +3711,12 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /** 求解单个工况。 */
-  #solveCase(
-    module: FemrsModule,
+  async #solveCase(
+    backend: FemrsBackend,
     model: AnalysisModel,
     loadCase: AnalysisCase,
-  ): CaseResult {
-    const femrsModel = new module.FemModel(model.dofs)
+  ): Promise<CaseResult> {
+    const femrsModel = backend.createModel(model.dofs)
     // 自重范围先于几何：单元密度要按它过滤（见 #gravityElementFilter）。
     const gravityFilter = this.#gravityElementFilter(model, loadCase)
     // 均布荷载只能随单元一次性传入（见 #buildGeometry 的说明），
@@ -3538,9 +3738,16 @@ export class FemrsSolver implements StructSolverService {
     // （走它也只是 0×g，但那样"有没有重力"就看不出来了）。
     const appliesGravity =
       gravityFactor !== 0 && (gravityFilter === undefined || gravityFilter.size > 0)
-    const result = appliesGravity
-      ? femrsModel.solveStaticWithGravity(gravityAcceleration)
-      : femrsModel.solveStatic()
+    const outcome = await backend.solve({
+      program: femrsModel.program,
+      call: appliesGravity
+        ? { analysis: 'linear', gravity: gravityAcceleration }
+        : { analysis: 'linear' },
+    })
+    if (outcome.analysis !== 'linear') {
+      throw new Error('femrs 线性静力求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    }
+    const result = outcome.result
 
     // 端力是**可选**的：端力导出晚于本适配层，旧产物（以及单元测试里的替身模块）
     // 没有这三个字段。缺了就当作"该求解器不提供端力"，而不是补一组 0——
@@ -3568,7 +3775,12 @@ export class FemrsSolver implements StructSolverService {
     // 实体应力恢复（P5.2）：模型没有实体时**不调用、不写键**，既有模型的结果
     // 对象逐位不变；有线性实体而 wasm 缺 `solidStresses` 时显式失败；
     // hex8-tl 没有应力恢复 → 写 `solidStressesSkipped`（不是应力零）。
-    const solidStressResult = solidStressesOf(femrsModel, model, result.displacements)
+    const solidStressResult = await solidStressesOf(
+      backend,
+      femrsModel,
+      model,
+      result.displacements,
+    )
 
     return {
       displacements: result.displacements,
@@ -6163,10 +6375,6 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
-  async #load(): Promise<FemrsModule> {
-    this.#module ??= await this.#options.load()
-    return this.#module
-  }
 }
 
 /**
@@ -6810,30 +7018,86 @@ function stagedStageEndForces(
  * 校验口径与 {@link solidStressesOf} 一致：返回数组、逐字段有限数；异常值直接
  * 报错，绝不把 NaN 传进结果表（NaN 会让"看起来有膜力"与"数值坏了"分不开）。
  */
-function tensionMembraneForcesOf(
-  femrsModel: Pick<FemrsModel, 'tensionMembraneResults'>,
+async function runFemrsQuery(
+  backend: FemrsBackend,
+  program: FemrsModelProgram,
+  kind: FemrsQueryKind,
+  displacements: Float64Array,
+): Promise<unknown> {
+  if (backend.query === undefined) {
+    throw new FemrsQueryUnavailableError(kind, backend.kind)
+  }
+  const outcome = await backend.query({ kind, program, displacements })
+  return outcome.values
+}
+
+function queryBackendLabel(kind: FemrsBackend['kind']): string {
+  return kind === 'wasm' ? 'WASM 产物' : '原生后端'
+}
+
+/** 派生查询缺入口时的可操作消息（WASM 文案保持重构前原文）。 */
+function queryUnavailableMessage(
+  backendKind: FemrsBackend['kind'],
+  query: FemrsQueryKind,
+  count: number,
+): string {
+  if (query === 'solid-stresses') {
+    if (backendKind === 'wasm') {
+      return (
+        `模型里含 ${count} 个可恢复应力的实体单元（hex8 / tet4 / hex8_j2），` +
+        '但当前 femrs WASM 产物没有 `solidStresses` 入口。实体的结果必须给出应力' +
+        '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——' +
+        '本适配层需要 `solidStresses(disp)`。' +
+        '不会静默不返回应力：那会让"实体已算完"与"没有应力结果"分不开。'
+      )
+    }
+    return (
+      `模型里含 ${count} 个可恢复应力的实体单元（hex8 / tet4 / hex8_j2），` +
+      '但当前原生 femrs 后端（协议 v2 握手）没有声明/实现 `solidStresses` 查询。' +
+      '实体的结果必须给出应力（只有位移 / 反力没有验算价值）；' +
+      '请升级原生 sidecar 或改用 WASM 后端。不会静默不返回应力。'
+    )
+  }
+  if (backendKind === 'wasm') {
+    return (
+      `模型里含 ${count} 个张拉膜单元（tension-membrane4），但当前 femrs WASM ` +
+      '产物没有 `tensionMembraneResults` 入口。张拉膜必须给出膜力 Nx/Ny/Nxy 与松弛标记' +
+      '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——本适配层需要 ' +
+      '`tensionMembraneResults(disp)`。不会静默不给结果：那会让"张拉膜已算完"与' +
+      '"没有膜力结果"分不开。'
+    )
+  }
+  return (
+    `模型里含 ${count} 个张拉膜单元（tension-membrane4），但当前原生 femrs 后端` +
+    '（协议 v2 握手）没有声明/实现 `tensionMembraneResults` 查询。' +
+    '张拉膜必须给出膜力与松弛标记；请升级原生 sidecar 或改用 WASM 后端。' +
+    '不会静默不给结果。'
+  )
+}
+
+async function tensionMembraneForcesOf(
+  backend: FemrsBackend,
+  femrsModel: FemrsBackendModel,
   model: AnalysisModel,
   displacements: Float64Array,
-): readonly ElementTensionMembraneForce[] | undefined {
+): Promise<readonly ElementTensionMembraneForce[] | undefined> {
   const membranes = model.elements.filter((element) =>
     isTensionMembrane4ElementType(element.type),
   )
   if (membranes.length === 0) return undefined
-  const read = femrsModel.tensionMembraneResults
-  if (typeof read !== 'function') {
-    throw new Error(
-      `模型里含 ${membranes.length} 个张拉膜单元（tension-membrane4），但当前 femrs WASM ` +
-        '产物没有 `tensionMembraneResults` 入口。张拉膜必须给出膜力 Nx/Ny/Nxy 与松弛标记' +
-        '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——本适配层需要 ' +
-        '`tensionMembraneResults(disp)`。不会静默不给结果：那会让"张拉膜已算完"与' +
-        '"没有膜力结果"分不开。',
-    )
+  let raw: unknown
+  try {
+    raw = await runFemrsQuery(backend, femrsModel.program, 'tension-membrane', displacements)
+  } catch (error) {
+    if (error instanceof FemrsQueryUnavailableError) {
+      throw new Error(queryUnavailableMessage(backend.kind, 'tension-membrane', membranes.length))
+    }
+    throw error
   }
-  const raw: unknown = read.call(femrsModel, displacements)
   if (!Array.isArray(raw)) {
     throw new Error(
       `femrs 的 tensionMembraneResults(disp) 必须返回数组（实际 ${typeof raw}）；` +
-        '无法把张拉膜膜力交给结果契约。请检查 WASM 产物版本。',
+        `无法把张拉膜膜力交给结果契约。请检查 femrs ${queryBackendLabel(backend.kind)}版本。`,
     )
   }
   const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -6866,14 +7130,15 @@ function tensionMembraneForcesOf(
   })
 }
 
-function solidStressesOf(
-  femrsModel: Pick<FemrsModel, 'solidStresses'>,
+async function solidStressesOf(
+  backend: FemrsBackend,
+  femrsModel: FemrsBackendModel,
   model: AnalysisModel,
   displacements: Float64Array,
-): {
+): Promise<{
   readonly stresses?: readonly ElementSolidStress[]
   readonly skipped?: readonly ElementSolidStressSkip[]
-} | undefined {
+} | undefined> {
   const solidElements = model.elements.filter((element) => isAnySolidElementType(element.type))
   if (solidElements.length === 0) return undefined
   // 应力恢复覆盖线性实体（hex8 / tet4）与材料非线性实体（hex8_j2）；
@@ -6890,17 +7155,15 @@ function solidStressesOf(
     return withSkips
   }
 
-  const read = femrsModel.solidStresses
-  if (typeof read !== 'function') {
-    throw new Error(
-      `模型里含 ${stressSolids.length} 个可恢复应力的实体单元（hex8 / tet4 / hex8_j2），` +
-        '但当前 femrs WASM 产物没有 `solidStresses` 入口。实体的结果必须给出应力' +
-        '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——' +
-        '本适配层需要 `solidStresses(disp)`。' +
-        '不会静默不返回应力：那会让"实体已算完"与"没有应力结果"分不开。',
-    )
+  let raw: unknown
+  try {
+    raw = await runFemrsQuery(backend, femrsModel.program, 'solid-stresses', displacements)
+  } catch (error) {
+    if (error instanceof FemrsQueryUnavailableError) {
+      throw new Error(queryUnavailableMessage(backend.kind, 'solid-stresses', stressSolids.length))
+    }
+    throw error
   }
-  const raw: unknown = read.call(femrsModel, displacements)
   if (!Array.isArray(raw)) {
     throw new Error(
       `femrs 的 solidStresses(disp) 必须返回数组（实际 ${typeof raw}）；` +
