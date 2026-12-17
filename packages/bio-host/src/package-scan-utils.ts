@@ -176,23 +176,34 @@ export function safeReaddir(dir: string): readonly string[] {
 }
 
 export function collectNodeModulesCandidates(rootDir: string): readonly string[] {
-  const candidates: string[] = []
-  const seen = new Set<string>()
   const nodeModulesDir = join(rootDir, 'node_modules')
-  if (!existsSync(nodeModulesDir)) return candidates
+  if (!existsSync(nodeModulesDir)) return []
 
-  const addCandidate = (dir: string) => {
+  // 先收集 node_modules 顶层的所有包（以及它们之间的依赖关系），再决定哪些
+  // 可以当作"用户安装的独立单元"。
+  //
+  // 真实事故：`bio-suite-arch-scheme` 依赖 `bio-bundle-arch-scheme`（以及四个
+  // `bio-bundle-addon-*`），这些 bundle 包自己也有 `bundle.json`。npm 把它们
+  // 提升到 `node_modules` 顶层后，旧扫描把套件和它内部的 bundle 都当成已安装
+  // 套件，于是同一个 `arch-scheme` id 被扫到两次，安装校验直接报"重复安装"。
+  // 这些传递依赖不是独立安装单元；只把根 `package.json` 的直接依赖、或不被
+  // 其它顶层包依赖的包当作候选。显式直接依赖永远优先（即使它也被别的包依赖）。
+  const allExisting: { dir: string; name: string }[] = []
+  const seenReal = new Set<string>()
+  const addExisting = (dir: string, name: string) => {
     try {
       const real = realpathSync(dir)
-      if (!seen.has(real) && lstatSync(real).isDirectory()) {
-        seen.add(real)
-        candidates.push(dir)
+      if (!seenReal.has(real) && lstatSync(real).isDirectory()) {
+        seenReal.add(real)
+        allExisting.push({ dir, name })
       }
     } catch {
       // 忽略坏软链，后续扫描若在 dependencies 显式声明再报错
     }
   }
 
+  const directCandidates: string[] = []
+  const explicitDirect = new Set<string>()
   const rootPkgPath = join(rootDir, 'package.json')
   const resolvedNodeModulesDir = resolvePath(nodeModulesDir)
   if (isExistingFile(rootPkgPath)) {
@@ -219,10 +230,10 @@ export function collectNodeModulesCandidates(rootDir: string): readonly string[]
         ) {
           continue
         }
+        explicitDirect.add(depName)
+        directCandidates.push(depDir)
         if (existsSync(depDir)) {
-          addCandidate(depDir)
-        } else {
-          candidates.push(depDir)
+          addExisting(depDir, depName)
         }
       }
     }
@@ -234,13 +245,41 @@ export function collectNodeModulesCandidates(rootDir: string): readonly string[]
     if (entry.startsWith('@')) {
       for (const scoped of safeReaddir(entryPath)) {
         if (scoped.startsWith('.')) continue
-        addCandidate(join(entryPath, scoped))
+        addExisting(join(entryPath, scoped), `${entry}/${scoped}`)
       }
     } else {
-      addCandidate(entryPath)
+      addExisting(entryPath, entry)
     }
   }
 
+  // 哪些顶层包是别的顶层包的依赖（传递/内部包）？它们自己带 `bundle.json`
+  // 或 `bioPlugin` 也不应该被当成独立安装项。
+  const dependedOn = new Set<string>()
+  for (const { dir, name } of allExisting) {
+    const parsed = readJsonFile(join(dir, 'package.json'))
+    if (!parsed.ok || !isRecord(parsed.value)) continue
+    for (const field of ['dependencies', 'optionalDependencies']) {
+      const deps = parsed.value[field]
+      if (!isRecord(deps)) continue
+      for (const depName of Object.keys(deps)) {
+        if (depName !== name) dependedOn.add(depName)
+      }
+    }
+  }
+
+  const candidates: string[] = []
+  const seenCandidates = new Set<string>()
+  const addCandidatePath = (dir: string) => {
+    if (seenCandidates.has(dir)) return
+    seenCandidates.add(dir)
+    candidates.push(dir)
+  }
+  // 顺序保持与旧实现一致：先根 package.json 的直接依赖（含缺失目录，用于报错），
+  // 再补充未被其它顶层包依赖的 node_modules 包。
+  for (const dir of directCandidates) addCandidatePath(dir)
+  for (const { dir, name } of allExisting) {
+    if (explicitDirect.has(name) || !dependedOn.has(name)) addCandidatePath(dir)
+  }
   return candidates
 }
 
