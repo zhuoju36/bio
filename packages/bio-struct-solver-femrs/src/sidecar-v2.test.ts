@@ -28,6 +28,7 @@ interface FakeSidecarConfig {
   readonly omitDisplacements?: boolean
   readonly maxOpsPerChunk?: number
   readonly maxResultValuesPerRead?: number
+  readonly elements?: readonly string[]
 }
 
 /** 进程内 Node 假 sidecar：实现协议 v2 最小命令面，不需要 Rust 二进制。 */
@@ -35,6 +36,7 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
   const cfg = {
     maxOpsPerChunk: 2,
     maxResultValuesPerRead: 4,
+    elements: ['frame3d', 'shell4', 'link'],
     ...config,
   }
   return [
@@ -74,7 +76,7 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     "      sessionId: 's-test',",
     '      capabilities: {',
     "        analysis: ['linear', 'modal'],",
-    "        elements: ['frame3d', 'shell4', 'link'],",
+    '        elements: cfg.elements,',
     "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes'],",
     '        limits: { maxOpsPerChunk: cfg.maxOpsPerChunk, maxResultValuesPerRead: cfg.maxResultValuesPerRead },',
     '      },',
@@ -443,6 +445,26 @@ test('S1 原生后端：缺必需结果列时显式失败（不补 0）', async 
       () => solver.solve(beamAlongX()),
       /缺少必需列 displacements \/ reactions/,
     )
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端：能力面限定为 linear + frame3d/shell4/link，其余元素不路由 native', async () => {
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: [
+      '-e',
+      fakeSidecarScript({ elements: ['frame3d', 'shell4', 'link', 'hex8', 'tension-membrane4'] }),
+    ],
+    handshakeTimeoutMs: 2_000,
+  })
+  try {
+    const info = await native.ensureReady()
+    assert.deepEqual(info.capabilities?.analysis, ['linear'])
+    assert.deepEqual(info.capabilities?.elements, ['frame3d', 'shell4', 'link'])
+    assert.equal(info.protocolVersion, 2)
+    assert.equal(info.kernelVersion, 'fake-v2-0.9.3')
   } finally {
     await native.close()
   }

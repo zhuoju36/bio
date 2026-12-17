@@ -38,6 +38,12 @@ import type { FemrsSidecarV2ClientOptions } from './sidecar-v2-client.ts'
 
 /** S1：Bio 侧当前能从协议结果重建的分析类型。 */
 const NATIVE_RESULT_ANALYSES: readonly string[] = ['linear']
+/**
+ * S1 原生路径承诺的元素面（设计文档 §5.3）：`frame3d`（完整尾参）、`shell4`
+ * （含密度 / 压力）、`link`。其它元素（实体、三角壳、共旋、纯板膜、张拉膜、
+ * 拉索）即使服务端声明能力，也先在 Bio 侧不路由到 native（S3 再逐项开）。
+ */
+const NATIVE_RESULT_ELEMENTS: readonly string[] = ['frame3d', 'shell4', 'link']
 
 /**
  * `FemrsOp` → 协议 v2 命名参数名（与 `FemrsModel` 方法参数顺序一一对应）。
@@ -266,6 +272,11 @@ export class FemrsNativeBackend implements FemrsBackend {
           // 也先不路由到 native（auto 回退 WASM；显式 native 会因缺能力失败）。
           analysis: ready.capabilities.analysis.filter((tag) =>
             NATIVE_RESULT_ANALYSES.includes(tag),
+          ),
+          // S1 元素面之外的元素同样先不路由到 native（例如实体 / 张拉膜的派生
+          // 查询 native 尚未实现，不能"能算但少返回应力"却成功）。
+          elements: ready.capabilities.elements.filter((tag) =>
+            NATIVE_RESULT_ELEMENTS.includes(tag),
           ),
         }
         const info: FemrsBackendInfo = {
