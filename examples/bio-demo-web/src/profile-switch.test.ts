@@ -149,6 +149,7 @@ interface HarnessOptions {
   readonly runtime?: ProfileSwitchRuntime
   readonly hasActiveDocument?: () => boolean
   readonly isBusy?: () => boolean
+  readonly isReconfigureBusy?: () => boolean
   readonly store?: MemoryStore
   readonly onChange?: (environment: ProfileEnvironment | null) => void
   readonly warn?: (message: string) => void
@@ -183,6 +184,9 @@ function harness(options: HarnessOptions = {}) {
     resolveClientDir,
     hasActiveDocument: options.hasActiveDocument ?? (() => false),
     isBusy: options.isBusy ?? (() => false),
+    ...(options.isReconfigureBusy === undefined
+      ? {}
+      : { isReconfigureBusy: options.isReconfigureBusy }),
     resetSession: () => {
       resets.push(1)
       events.push('reset-session')
@@ -953,6 +957,34 @@ test('重建：有进行中请求 → 409 profile-reconfigure-busy，不销毁',
   const { controller, events } = harness({ isBusy: () => true })
   const result = await controller.reconfigure(STRUCT_PROFILE)
 
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'profile-reconfigure-busy')
+  assert.deepEqual(events, [])
+})
+
+test('重建使用独立的 isReconfigureBusy：只读 GET 在飞不阻塞插件开关，切换仍按 isBusy', async () => {
+  const { controller, events } = harness({
+    isBusy: () => true,
+    isReconfigureBusy: () => false,
+  })
+  const rebuilt = await controller.reconfigure(STRUCT_PROFILE)
+  assert.equal(rebuilt.ok, true, '重建只读 isReconfigureBusy 为 false，不应被只读请求拦住')
+  assert.deepEqual(events.slice(0, 3), ['dispose', 'reset-session', 'apply:struct'])
+
+  const switched = await controller.switchTo('cad-only')
+  assert.equal(switched.ok, false)
+  if (switched.ok) return
+  assert.equal(switched.body.error.code, 'profile-switch-busy', 'profile 切换仍按 isBusy 判定')
+})
+
+test('重建：isReconfigureBusy 为 true 时仍 409，解耦不等于放松真正的忙碌保护', async () => {
+  const { controller, events } = harness({
+    isBusy: () => false,
+    isReconfigureBusy: () => true,
+  })
+  const result = await controller.reconfigure(STRUCT_PROFILE)
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.status, 409)

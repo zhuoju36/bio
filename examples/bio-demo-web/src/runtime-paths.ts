@@ -3,9 +3,9 @@
  * 与未来独立 npm 分发包形态）。
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const MAX_PACKAGE_ROOT_ASCENT = 6
@@ -124,9 +124,157 @@ export function resolveOptionalPackageEntry(
   }
 }
 
+interface PackageManifestFromDisk {
+  readonly main?: unknown
+  readonly exports?: unknown
+}
+
+/**
+ * 直接读盘取 package.json。
+ *
+ * 不能用 `createRequire(...).resolve()` / `Module._readPackage()`：Node 会把
+ * package.json 的读取结果缓存在进程内，连"不存在"也会被记住。套件是在服务端
+ * **运行期**才安装到 `~/.bio/suites` 的，启动时先查过一次的 `@building-in-one/fem-wasm`
+ * 与 `@building-in-one/draft-wasm/*` 会一直命中"不存在"，切换到新装的 struct/cad 时
+ * 求解器 fiber 构造失败。这里绕开 Node 的包缓存，始终以磁盘当前内容为准。
+ */
+function readPackageManifestFromDisk(pkgRoot: string): PackageManifestFromDisk | undefined {
+  let text: string
+  try {
+    text = readFileSync(join(pkgRoot, 'package.json'), 'utf8')
+  } catch {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    return parsed as PackageManifestFromDisk
+  } catch {
+    return undefined
+  }
+}
+
+/** 在 exports 条件对象中选出 CommonJS 可用的目标（忽略 types 等非运行时条件）。 */
+function pickExportTarget(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const target = pickExportTarget(item)
+      if (target !== undefined) return target
+    }
+    return undefined
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const condition of ['node', 'require', 'default', 'import']) {
+      if (!Object.hasOwn(record, condition)) continue
+      const target = pickExportTarget(record[condition])
+      if (target !== undefined) return target
+    }
+  }
+  return undefined
+}
+
+function resolveExportedSubpath(exportsValue: unknown, subpath: string): string | undefined {
+  if (typeof exportsValue === 'string' || Array.isArray(exportsValue)) {
+    return subpath === '.' ? pickExportTarget(exportsValue) : undefined
+  }
+  if (exportsValue === null || typeof exportsValue !== 'object') return undefined
+  const record = exportsValue as Record<string, unknown>
+  const hasSubpathKeys = Object.keys(record).some((key) => key.startsWith('.'))
+  if (!hasSubpathKeys) return subpath === '.' ? pickExportTarget(record) : undefined
+  if (!Object.hasOwn(record, subpath)) return undefined
+  return pickExportTarget(record[subpath])
+}
+
+function findExistingFile(basePath: string): string | undefined {
+  const candidates = [
+    basePath,
+    `${basePath}.js`,
+    `${basePath}.cjs`,
+    `${basePath}.mjs`,
+    `${basePath}.json`,
+    `${basePath}.node`,
+    join(basePath, 'index.js'),
+    join(basePath, 'index.cjs'),
+    join(basePath, 'index.mjs'),
+    join(basePath, 'index.json'),
+    join(basePath, 'index.node'),
+  ]
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) return candidate
+    } catch {
+      // 继续尝试下一个候选
+    }
+  }
+  return undefined
+}
+
+/**
+ * 绕开 Node 进程内包缓存、按 Node 的 node_modules 查找顺序和 exports/main
+ * 规则从磁盘解析包入口。只支持本仓库需要的形式：普通/作用域包、精确子路径
+ * （`.`, `./io`, `./geom`）与字符串/条件对象 exports。
+ */
+function resolveOptionalPackageEntryFromDisk(
+  specifier: string,
+  dir: string,
+): string | undefined {
+  const segments = specifier.split('/')
+  const scoped = specifier.startsWith('@')
+  const nameSegmentCount = scoped ? 2 : 1
+  if (segments.length < nameSegmentCount) return undefined
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return undefined
+  }
+  const nameSegments = segments.slice(0, nameSegmentCount)
+  const subpathSegments = segments.slice(nameSegmentCount)
+  const subpath = subpathSegments.length === 0 ? '.' : `./${subpathSegments.join('/')}`
+
+  let current = resolve(dir)
+  for (;;) {
+    const pkgRoot = join(current, 'node_modules', ...nameSegments)
+    const manifest = readPackageManifestFromDisk(pkgRoot)
+    if (manifest !== undefined) {
+      let target: string | undefined
+      if (manifest.exports !== undefined) {
+        target = resolveExportedSubpath(manifest.exports, subpath)
+      } else if (subpath === '.') {
+        const mainValue = manifest.main
+        const main =
+          typeof mainValue === 'string' && mainValue.trim() !== '' ? mainValue.trim() : 'index.js'
+        target = main.startsWith('./') ? main : `./${main}`
+      } else {
+        target = subpath
+      }
+      if (target !== undefined && target.startsWith('./')) {
+        const basePath = resolve(pkgRoot, target)
+        const within = relative(pkgRoot, basePath)
+        if (within !== '' && !within.startsWith('..') && !within.startsWith(`..${sep}`)) {
+          const found = findExistingFile(basePath)
+          if (found !== undefined) {
+            try {
+              return realpathSync(found)
+            } catch {
+              return found
+            }
+          }
+        }
+      }
+    }
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+}
+
 /**
  * 按给定安装目录解析可选包（如 `~/.bio/suites/node_modules` 里的套件内核）。
  * 与 `resolveOptionalPackageEntry` 同口径：找不到时返回 `undefined`，不抛异常。
+ *
+ * 先走 Node 解析（保持既有行为），失败后按磁盘内容再解析一次。后者是运行期
+ * 安装套件所必需的：Node 会缓存"package.json 不存在"，而套件恰是在进程启动后
+ * 才被 npm 装进来的。
  */
 export function resolveOptionalPackageEntryFromDir(
   specifier: string,
@@ -135,10 +283,11 @@ export function resolveOptionalPackageEntryFromDir(
   try {
     const require = createRequire(join(dir, 'package.json'))
     const resolved = require.resolve(specifier)
-    return existsSync(resolved) ? resolved : undefined
+    if (existsSync(resolved)) return resolved
   } catch {
-    return undefined
+    // Node 解析失败（含进程内 package.json 负缓存）时走磁盘兜底。
   }
+  return resolveOptionalPackageEntryFromDisk(specifier, dir)
 }
 
 /**

@@ -476,6 +476,13 @@ export interface ProfileSwitchControllerOptions {
   readonly hasActiveDocument: () => boolean
   /** 是否有进行中的求解 / 请求（切换会 dispose，必须等它结束）。 */
   readonly isBusy: () => boolean
+  /**
+   * 重建运行时（启用/禁用插件、安装/卸载套件）的独立忙碌判定。
+   *
+   * 缺省沿用 `isBusy`。服务端把「只读 GET 在飞」排除在重建保护之外：这类
+   * 查询不该让插件开关/套件安装被 409 误伤，而真正的求解与写请求仍会拦住重建。
+   */
+  readonly isReconfigureBusy?: () => boolean
   /** 清空文档会话、求解缓存、工作区内存缓存（切换成功后旧状态一律不能留）。 */
   readonly resetSession: () => void
   /** 每次 active 变化（含切换中的 null）都会同步回调，HTTP 层据此刷新镜像。 */
@@ -710,7 +717,7 @@ export class ProfileSwitchController {
       return failure(preflightFailure.status, preflightFailure.code, preflightFailure.message)
     }
 
-    if (this.#options.isBusy()) {
+    if ((this.#options.isReconfigureBusy ?? this.#options.isBusy)()) {
       return failure(
         409,
         'profile-reconfigure-busy',

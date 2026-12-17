@@ -93,6 +93,7 @@ import { createResultPersistence } from './src/result-persistence.ts'
 import { resolveResultQuota, resolveResultsRoot } from './src/result-store.ts'
 import { defaultDerivationResultCache } from './src/derivation-cache.ts'
 import { buildHealthResponse } from './src/health.ts'
+import { createRequestActivityTracker } from './src/request-activity.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
   BENCH_PRESET_IDS,
@@ -1406,12 +1407,16 @@ function activeSpecializationIds(): readonly string[] {
 }
 
 /**
- * 进行中的 `/api/*` 请求数（切换的 409 保护）。
+ * 进行中的 `/api/*` 请求（切换与套件/插件写操作的 409 保护）。
  *
  * 只统计会结束的请求：SSE（`/api/struct/events`）是长连接，算进去会让切换
  * 永远被拒绝；切换端点本身也不算（否则它自己就 409）。
+ *
+ * 切换看「所有请求」，套件/插件写操作只看「写请求」：只读 GET（例如首次
+ * `/api/solid/status` 初始化 OCCT wasm 要 ~2 s）不是后台任务，不应让用户
+ * 打开设置页后点安装被误报 409。
  */
-let inFlightRequests = 0
+const requestActivity = createRequestActivityTracker()
 
 /** 工具调用序号：写进执行上下文，审计/日志里能对上"第几次调用"。 */
 let toolCallSequence = 0
@@ -1609,7 +1614,13 @@ const switchController = new ProfileSwitchController({
     }
   },
   hasActiveDocument: () => documentSession.active !== undefined,
-  isBusy: () => inFlightRequests > 0,
+  isBusy: () => requestActivity.hasActiveRequests(),
+  // 重建运行时只看求解与写请求：只读 GET（能力探测/轮询）不应让插件开关与
+  // 套件安装被 409 profile-reconfigure-busy 误伤。切换 profile 仍看全部请求。
+  isReconfigureBusy: () =>
+    solveBackend.isRunning() ||
+    currentStructAnalysis()?.solving === true ||
+    requestActivity.hasActiveMutations(),
   resetSession: () => {
     documentSession = new DocumentSession()
     benchModelCache.clear()
@@ -3069,7 +3080,7 @@ const userPluginController = new UserPluginManagerController({
   isBusy: () =>
     solveBackend.isRunning() ||
     currentStructAnalysis()?.solving === true ||
-    inFlightRequests > 0,
+    requestActivity.hasActiveMutations(),
   hasUnsavedChanges: () =>
     documentSession.active !== undefined && documentSession.historyState().canUndo,
   onApplied: (event) => applyUserPluginChange(event),
@@ -3095,7 +3106,7 @@ const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundl
   isBusy: () =>
     solveBackend.isRunning() ||
     currentStructAnalysis()?.solving === true ||
-    inFlightRequests > 0,
+    requestActivity.hasActiveMutations(),
   hasUnsavedChanges: () =>
     documentSession.active !== undefined && documentSession.historyState().canUndo,
   precheckRemove: (id) => suiteRemovalPrecheck(id),
@@ -10439,7 +10450,7 @@ async function handleRequest(
  * 请求入口：维护"进行中的请求"计数（切换保护要用）。
  *
  * 只统计会结束的 `/api/*`：SSE 长连接与切换端点本身排除，见
- * `inFlightRequests` 的注释。计数在 `finally` 里减，即使 handler 抛错也不会
+ * `requestActivity` 的注释。计数在 `finally` 里释放，即使 handler 抛错也不会
  * 泄漏（否则一次异常就会让切换永远 409）。
  */
 const server = createServer(async (request, response) => {
@@ -10461,11 +10472,11 @@ const server = createServer(async (request, response) => {
     pathname !== '/api/suites/update' &&
     pathname !== '/api/suites/remove' &&
     pathname !== '/api/struct/events'
-  if (tracked) inFlightRequests += 1
+  const endRequest = tracked ? requestActivity.begin(request.method) : undefined
   try {
     await handleRequest(request, response)
   } finally {
-    if (tracked) inFlightRequests -= 1
+    endRequest?.()
   }
 })
 
