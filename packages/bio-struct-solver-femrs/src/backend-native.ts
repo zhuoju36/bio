@@ -1,19 +1,18 @@
 /**
- * 原生 `femrs --sidecar` 后端（协议 v2）。
+ * 原生 `femrs --sidecar-v2` 后端（协议 v2）。
  *
- * S1 实现范围：把模型程序分块发给 sidecar、执行 `linear` 求解、按列名重建
- * `FemrsStaticResult`；缺失的必要列显式失败，可选列缺失时**不补 0**（按字段缺省）。
- * 其余分析类型即使在握手能力里声明，也先在 Bio 侧回退（`auto`）或显式失败
- * （`native`）——它们的 native 结果重建属于 S2，不在本切片里假装支持。
+ * 范围：把模型程序分块发给 sidecar、执行全部内核分析入口、按列名重建
+ * `Femrs*Result`；缺失的必需列 / 标量字段显式失败，可选列缺失时**不补 0**
+ * （按字段缺省）。派生查询（solid-stresses / tension-membrane）用同一会话里
+ * 保存的模型与源结果句柄完成；结果句柄在下一次求解 / close 时释放。
  *
- * 派生查询（`solidStresses` / `tensionMembraneResults`）在 S1 的 native 路径上
- * 尚未实现：模型需要它们时由能力需求路由到 WASM，或显式失败。
+ * 反应谱不在 native 侧：仍由 TS 用 modal 的 `participation.*` 组合。
  */
 
 import {
   FemrsBackendError,
-  FemrsQueryUnavailableError,
   createModelRecorder,
+  createStagedModelRecorder,
 } from './backend.ts'
 import type {
   FemrsBackend,
@@ -21,37 +20,44 @@ import type {
   FemrsBackendModel,
   FemrsBackendStagedModel,
   FemrsCapabilities,
+  FemrsModelProgram,
   FemrsOp,
   FemrsQueryOutcome,
   FemrsQueryRequest,
   FemrsSolveOutcome,
   FemrsSolveRequest,
 } from './backend.ts'
-import type { FemrsStaticResult } from './module.ts'
+import type {
+  FemrsArcLengthResult,
+  FemrsBucklingResult,
+  FemrsModalResult,
+  FemrsNonlinearResult,
+  FemrsPDeltaResult,
+  FemrsSolidStress,
+  FemrsStagedResult,
+  FemrsStaticResult,
+  FemrsTensionMembraneResult,
+  FemrsTransientResult,
+} from './module.ts'
 import { FemrsSidecarV2Client } from './sidecar-v2-client.ts'
 import {
   FemrsSidecarV2ProtocolError,
   FemrsSidecarV2RemoteError,
 } from './sidecar-v2-protocol.ts'
-import type { FemrsV2ResultOpen, FemrsV2WireOp } from './sidecar-v2-protocol.ts'
+import type {
+  FemrsV2Column,
+  FemrsV2ResultOpen,
+  FemrsV2WireOp,
+} from './sidecar-v2-protocol.ts'
 import type { FemrsSidecarV2ClientOptions } from './sidecar-v2-client.ts'
-
-/** S1：Bio 侧当前能从协议结果重建的分析类型。 */
-const NATIVE_RESULT_ANALYSES: readonly string[] = ['linear']
-/**
- * S1 原生路径承诺的元素面（设计文档 §5.3）：`frame3d`（完整尾参）、`shell4`
- * （含密度 / 压力）、`link`。其它元素（实体、三角壳、共旋、纯板膜、张拉膜、
- * 拉索）即使服务端声明能力，也先在 Bio 侧不路由到 native（S3 再逐项开）。
- */
-const NATIVE_RESULT_ELEMENTS: readonly string[] = ['frame3d', 'shell4', 'link']
 
 /**
  * `FemrsOp` → 协议 v2 命名参数名（与 `FemrsModel` 方法参数顺序一一对应）。
  *
- * 参数名直接沿用 `module.ts` 的 `FemrsModel` 签名；线协议示例（设计文档 §3.6）
- * 也用 camelCase 命名参数。未列出的 op 在 native 路径上显式 `unsupported_feature`。
+ * 参数名与 fem-rs `sidecar_v2/ops.rs` 的 `deny_unknown_fields` 结构逐项对齐；
+ * 未列出的 op 在 native 路径上显式 `unsupported_feature`。
  */
-const FEMRS_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
+const FEMRS_MODEL_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
   addNode: ['id', 'x', 'y', 'z'],
   addNodalMass: ['node', 'comp', 'mass'],
   addTruss: ['id', 'n1', 'n2', 'e', 'a'],
@@ -113,7 +119,31 @@ const FEMRS_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
   setGroundMotionTable: ['comp', 'times', 'values'],
 }
 
-/** 求解调用 → 协议 `solve.options`（只映射 S1 支持的分析）。 */
+/**
+ * 阶段程序（`program: "staged"`）的参数名。
+ *
+ * 与普通程序**不同**：`addFrame3D` / `addFrame3DCorotational` 的第 9 个参数是
+ * `nu`（不是 `hinge1`），`addFrame3DPlastic` 多了可选 `density`，`setFrameLoad`
+ * 的 `comp` 是数字 1/2（照 `FemrsStagedModel` 签名，Bio 记录器原样记录）。
+ */
+const FEMRS_STAGED_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
+  addNode: ['id', 'x', 'y', 'z'],
+  fixNode: ['node', 'comps'],
+  beginStage: ['gravity'],
+  addFrame3D: ['id', 'n1', 'n2', 'e', 'a', 'iy', 'iz', 'j', 'nu', 'density'],
+  addFrame3DCorotational: ['id', 'n1', 'n2', 'e', 'a', 'iy', 'iz', 'j', 'nu', 'density'],
+  addFrame3DPlastic: [
+    'id', 'n1', 'n2', 'e', 'a', 'iy', 'iz', 'j', 'nu',
+    'myI', 'mzI', 'myJ', 'mzJ', 'alpha', 'density',
+  ],
+  addTruss: ['id', 'n1', 'n2', 'e', 'a', 'density'],
+  addTrussCorotational: ['id', 'n1', 'n2', 'e', 'a', 'density'],
+  addCable: ['id', 'n1', 'n2', 'e', 'a', 'eps0', 'density'],
+  setFrameLoad: ['id', 'comp', 'q1', 'q2'],
+  addLoad: ['node', 'comp', 'value'],
+}
+
+/** 求解调用 → 协议 `solve.options`。 */
 function optionsOf(call: FemrsSolveRequest['call']): Readonly<Record<string, unknown>> {
   switch (call.analysis) {
     case 'linear':
@@ -202,13 +232,18 @@ function wireValue(value: unknown, where: string): unknown {
 }
 
 /** 把一个模型操作投影成协议 v2 的 `{op, args}`（命名参数）。 */
-function wireOp(op: FemrsOp): { readonly op: string; readonly args: Record<string, unknown> } {
-  const names = FEMRS_OP_ARG_NAMES[op.op]
+function wireOp(
+  op: FemrsOp,
+  programKind: FemrsModelProgram['kind'],
+): FemrsV2WireOp {
+  const table =
+    programKind === 'staged' ? FEMRS_STAGED_OP_ARG_NAMES : FEMRS_MODEL_OP_ARG_NAMES
+  const names = table[op.op]
   if (names === undefined) {
     throw new FemrsBackendError(
       'unsupported_feature',
-      `原生 femrs 后端（协议 v2）未实现模型操作 ${op.op}；本次请求不能发往 native。` +
-        '请用 auto 策略让整次求解回退 WASM。',
+      `原生 femrs 后端（协议 v2）未实现${programKind === 'staged' ? '阶段' : ''}模型操作 ${op.op}；` +
+        '本次请求不能发往 native。请用 auto 策略让整次求解回退 WASM。',
     )
   }
   if (op.args.length > names.length) {
@@ -240,6 +275,13 @@ function normalizeNativeError(error: unknown): Error {
 
 export interface FemrsNativeBackendOptions extends FemrsSidecarV2ClientOptions {}
 
+interface PendingNativeSolve {
+  readonly program: FemrsModelProgram
+  readonly modelId: string
+  readonly resultId: string
+  readonly analysis: string
+}
+
 export class FemrsNativeBackend implements FemrsBackend {
   readonly kind = 'native' as const
 
@@ -247,6 +289,8 @@ export class FemrsNativeBackend implements FemrsBackend {
   #client: FemrsSidecarV2Client | undefined
   #info: FemrsBackendInfo | undefined
   #ready: Promise<FemrsBackendInfo> | undefined
+  /** 当前保留的求解结果（供派生查询）；下一次求解 / close 时释放。 */
+  #pending: PendingNativeSolve | undefined
   /**
    * 握手失败后缓存原因，避免每次 `auto` 求解都重复启动一个不兼容（例如仍是 v1）
    * 的原生进程。`close()` 清空缓存（重配部署后可重建 solver 再试）。
@@ -266,19 +310,7 @@ export class FemrsNativeBackend implements FemrsBackend {
       try {
         const ready = await client.ensureStarted()
         this.#client = client
-        const capabilities: FemrsCapabilities = {
-          ...ready.capabilities,
-          // S1：Bio 侧只实现 linear 的 native 结果重建；其余分析即使服务端声明
-          // 也先不路由到 native（auto 回退 WASM；显式 native 会因缺能力失败）。
-          analysis: ready.capabilities.analysis.filter((tag) =>
-            NATIVE_RESULT_ANALYSES.includes(tag),
-          ),
-          // S1 元素面之外的元素同样先不路由到 native（例如实体 / 张拉膜的派生
-          // 查询 native 尚未实现，不能"能算但少返回应力"却成功）。
-          elements: ready.capabilities.elements.filter((tag) =>
-            NATIVE_RESULT_ELEMENTS.includes(tag),
-          ),
-        }
+        const capabilities: FemrsCapabilities = { ...ready.capabilities }
         const info: FemrsBackendInfo = {
           kind: 'native',
           kernelVersion: ready.kernelVersion,
@@ -309,9 +341,18 @@ export class FemrsNativeBackend implements FemrsBackend {
     return createModelRecorder(ndf)
   }
 
-  createStagedModel(_ndf: number): FemrsBackendStagedModel | undefined {
-    // 阶段化协议属于后续切片（S3）；S1 的 native 路径不假装支持。
-    return undefined
+  createStagedModel(ndf: number): FemrsBackendStagedModel {
+    return createStagedModelRecorder(ndf)
+  }
+
+  async #releasePending(): Promise<void> {
+    const pending = this.#pending
+    if (pending === undefined) return
+    this.#pending = undefined
+    const client = this.#client
+    if (client === undefined) return
+    await client.releaseResult(pending.resultId).catch(() => {})
+    await client.releaseModel(pending.modelId).catch(() => {})
   }
 
   async solve(request: FemrsSolveRequest): Promise<FemrsSolveOutcome> {
@@ -320,33 +361,43 @@ export class FemrsNativeBackend implements FemrsBackend {
     if (client === undefined) {
       throw new FemrsBackendError('sidecar-start-failed', '原生 femrs 后端尚未就绪。')
     }
-    if (request.program.kind !== 'model') {
+    const call = request.call
+    const program = request.program
+    if (program.kind === 'staged' && call.analysis !== 'staged-nonlinear') {
       throw new FemrsBackendError(
-        'unsupported_feature',
-        '协议 v2 的 S1 原生后端只支持普通模型程序（staged 属于后续切片）。',
+        'unsupported_analysis',
+        `阶段模型程序只能执行 staged-nonlinear 求解（收到 ${call.analysis}）。`,
       )
     }
-    const call = request.call
-    if (call.analysis !== 'linear') {
+    if (program.kind === 'model' && call.analysis === 'staged-nonlinear') {
       throw new FemrsBackendError(
-        'unsupported_feature',
-        `S1 原生后端尚未实现 ${call.analysis} 的结果重建；请用 auto 策略（会回退 WASM）或改用 WASM。`,
+        'unsupported_analysis',
+        'staged-nonlinear 需要 program:"staged" 的模型程序。',
       )
     }
     const protocolAnalysis = protocolAnalysisOf(call.analysis)
-    if (!(info.capabilities?.analysis ?? []).includes(protocolAnalysis)) {
+    const declared = info.capabilities?.analysis ?? []
+    const analysisDeclared =
+      declared.includes(protocolAnalysis) ||
+      (call.analysis === 'staged-nonlinear' && declared.includes('staged'))
+    if (!analysisDeclared) {
       throw new FemrsBackendError(
         'unsupported_analysis',
         `原生 femrs sidecar 未声明分析能力 ${protocolAnalysis}（握手 capabilities.analysis）。`,
       )
     }
 
-    const wireOps: FemrsV2WireOp[] = request.program.ops.map(wireOp)
+    const wireOps = program.ops.map((op) => wireOp(op, program.kind))
+    await this.#releasePending()
+
     const maxOpsPerChunk = client.maxOpsPerChunk
     let modelId: string | undefined
     let opened: FemrsV2ResultOpen | undefined
     try {
-      modelId = await client.beginModel(request.program.ndf)
+      modelId = await client.beginModel(
+        program.ndf,
+        program.kind === 'staged' ? { program: 'staged' } : {},
+      )
       let index = 0
       for (let offset = 0; offset < wireOps.length; offset += maxOpsPerChunk) {
         const chunk = wireOps.slice(offset, offset + maxOpsPerChunk)
@@ -359,27 +410,57 @@ export class FemrsNativeBackend implements FemrsBackend {
         analysis: protocolAnalysis,
         options: optionsOf(call),
       })
-      const result = await reconstructLinearResult(opened, client)
-      return { analysis: 'linear', result }
+      const result = await reconstructResult(call.analysis, opened, client)
+      // 保留模型与结果句柄，供本次求解后的派生查询（solid-stresses / tension-membrane）。
+      this.#pending = { program, modelId, resultId: opened.resultId, analysis: protocolAnalysis }
+      return { analysis: call.analysis, result } as FemrsSolveOutcome
     } catch (error) {
-      throw normalizeNativeError(error)
-    } finally {
       if (opened !== undefined) {
         await client.releaseResult(opened.resultId).catch(() => {})
       }
       if (modelId !== undefined) {
         await client.releaseModel(modelId).catch(() => {})
       }
+      throw normalizeNativeError(error)
     }
   }
 
   async query(request: FemrsQueryRequest): Promise<FemrsQueryOutcome> {
-    // 保留协议边界（query 命令）；S1 尚未实现原生派生查询。
-    throw new FemrsQueryUnavailableError(request.kind, 'native')
+    await this.ensureReady()
+    const client = this.#client
+    const pending = this.#pending
+    if (client === undefined || pending === undefined || pending.program !== request.program) {
+      throw new FemrsBackendError(
+        'invalid_query',
+        '当前原生 femrs 会话里没有这次求解对应的结果句柄（可能已释放或来自别的后端）。',
+      )
+    }
+    let opened: FemrsV2ResultOpen
+    try {
+      opened = await client.query({
+        modelId: pending.modelId,
+        fromResultId: pending.resultId,
+        kind: request.kind,
+      })
+    } catch (error) {
+      throw normalizeNativeError(error)
+    }
+    try {
+      const values =
+        request.kind === 'solid-stresses'
+          ? await reconstructSolidStressQuery(opened, client)
+          : await reconstructTensionMembraneQuery(opened, client)
+      return { kind: request.kind, values }
+    } catch (error) {
+      throw normalizeNativeError(error)
+    } finally {
+      await client.releaseResult(opened.resultId).catch(() => {})
+    }
   }
 
   async close(): Promise<void> {
     const client = this.#client
+    await this.#releasePending()
     this.#client = undefined
     this.#info = undefined
     this.#ready = undefined
@@ -388,12 +469,33 @@ export class FemrsNativeBackend implements FemrsBackend {
   }
 }
 
-/** 读取必需的结果列；缺失时显式失败（不补 0）。 */
-function columnOf(
+// ===========================================================================
+// 结果列读取 / 重建
+// ===========================================================================
+
+type AnyFemrsResult =
+  | FemrsStaticResult
+  | FemrsModalResult
+  | FemrsBucklingResult
+  | FemrsPDeltaResult
+  | FemrsNonlinearResult
+  | FemrsArcLengthResult
+  | FemrsTransientResult
+  | FemrsStagedResult
+
+type ColumnDtype = 'f64' | 'u32'
+
+interface ColumnReader {
+  has(name: string): boolean
+  optional(name: string, dtype: ColumnDtype): Promise<Float64Array | Uint32Array | undefined>
+  require(name: string, dtype: ColumnDtype): Promise<Float64Array | Uint32Array>
+}
+
+function columnDescriptor(
   opened: FemrsV2ResultOpen,
   name: string,
-  dtype: 'f64' | 'u32',
-): { readonly column: FemrsV2ResultOpen['columns'][number] } | undefined {
+  dtype: ColumnDtype,
+): FemrsV2Column | undefined {
   const column = opened.columns.find((candidate) => candidate.name === name)
   if (column === undefined) return undefined
   if (column.dtype !== dtype) {
@@ -402,120 +504,746 @@ function columnOf(
       `结果列 ${name} 的 dtype=${column.dtype}，适配层期望 ${dtype}。`,
     )
   }
-  return { column }
+  return column
 }
 
-function metaNumber(
+function makeColumnReader(
+  opened: FemrsV2ResultOpen,
+  client: FemrsSidecarV2Client,
+): ColumnReader {
+  const cache = new Map<string, Promise<Float64Array | Uint32Array>>()
+  const read = (
+    name: string,
+    dtype: ColumnDtype,
+  ): Promise<Float64Array | Uint32Array> | undefined => {
+    const column = columnDescriptor(opened, name, dtype)
+    if (column === undefined) return undefined
+    let pending = cache.get(name)
+    if (pending === undefined) {
+      pending = client.readColumn(opened.resultId, column)
+      cache.set(name, pending)
+    }
+    return pending
+  }
+  return {
+    has(name) {
+      return opened.columns.some((column) => column.name === name)
+    },
+    optional(name, dtype) {
+      return read(name, dtype) ?? Promise.resolve(undefined)
+    },
+    async require(name, dtype) {
+      const value = await read(name, dtype)
+      if (value === undefined) {
+        throw new FemrsBackendError(
+          'sidecar-protocol-invalid',
+          `结果缺少必需列 ${name}（${dtype}）：不会用空数组或 0 冒充。`,
+        )
+      }
+      return value
+    },
+  }
+}
+
+async function f64Reader(reader: ColumnReader, name: string): Promise<Float64Array> {
+  return (await reader.require(name, 'f64')) as Float64Array
+}
+
+async function u32Reader(reader: ColumnReader, name: string): Promise<Uint32Array> {
+  return (await reader.require(name, 'u32')) as Uint32Array
+}
+
+function metaValue(opened: FemrsV2ResultOpen, key: string): unknown {
+  return opened.meta[key]
+}
+
+function requireMetaInteger(
   opened: FemrsV2ResultOpen,
   key: string,
-  fallback: number,
+  minimum = 0,
 ): number {
-  const value = opened.meta[key]
-  if (value === undefined) return fallback
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+  const value = metaValue(opened, key)
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < minimum) {
     throw new FemrsBackendError(
       'sidecar-protocol-invalid',
-      `result.open.meta.${key}=${String(value)} 必须是非负整数。`,
+      `result.open.meta.${key}=${String(value)} 必须是 ≥ ${minimum} 的整数。`,
     )
   }
   return value
 }
 
-async function readColumn(
-  opened: FemrsV2ResultOpen,
-  client: FemrsSidecarV2Client,
-  name: string,
-  dtype: 'f64' | 'u32',
-): Promise<Float64Array | Uint32Array | undefined> {
-  const found = columnOf(opened, name, dtype)
-  if (found === undefined) return undefined
-  return client.readColumn(opened.resultId, found.column)
+function requireMetaNumber(opened: FemrsV2ResultOpen, key: string): number {
+  const value = metaValue(opened, key)
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `result.open.meta.${key}=${String(value)} 必须是有限数。`,
+    )
+  }
+  return value
 }
 
-async function reconstructLinearResult(
+function requireMetaBoolean(opened: FemrsV2ResultOpen, key: string): boolean {
+  const value = metaValue(opened, key)
+  if (typeof value !== 'boolean') {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `result.open.meta.${key}=${String(value)} 必须是布尔值。`,
+    )
+  }
+  return value
+}
+
+function optionalMetaBoolean(opened: FemrsV2ResultOpen, key: string): boolean | undefined {
+  const value = metaValue(opened, key)
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `result.open.meta.${key}=${String(value)} 必须是布尔值。`,
+    )
+  }
+  return value
+}
+
+function optionalMetaString(opened: FemrsV2ResultOpen, key: string): string | undefined {
+  const value = metaValue(opened, key)
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `result.open.meta.${key}=${String(value)} 必须是字符串。`,
+    )
+  }
+  return value
+}
+
+function requireMetaStringArray(opened: FemrsV2ResultOpen, key: string): readonly string[] {
+  const value = metaValue(opened, key)
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `result.open.meta.${key} 必须是字符串数组。`,
+    )
+  }
+  return value as readonly string[]
+}
+
+function expectLength(name: string, actual: number, expected: number): void {
+  if (actual !== expected) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `结果列 ${name} 的长度 ${actual} 与期望 ${expected} 不符：不能按错位数据重建结果。`,
+    )
+  }
+}
+
+/** 读取二维列并按行切成数组；行宽来自列 shape，缺省用 meta 的 rowLengthKey。 */
+async function readRows(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+  name: string,
+  expectedRows: number,
+  rowLengthKey?: string,
+): Promise<Float64Array[] | undefined> {
+  const column = columnDescriptor(opened, name, 'f64')
+  if (column === undefined) return undefined
+  const flat = await f64Reader(reader, name)
+  const shape = column.shape
+  let rows: number
+  let rowLength: number
+  if (shape !== undefined && shape.length === 2) {
+    rows = shape[0]!
+    rowLength = shape[1]!
+  } else if (rowLengthKey !== undefined) {
+    rows = expectedRows
+    rowLength = requireMetaInteger(opened, rowLengthKey)
+  } else {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `结果列 ${name} 缺少 shape，无法确定行数组形状。`,
+    )
+  }
+  expectLength(name, rows, expectedRows)
+  expectLength(name, flat.length, rows * rowLength)
+  const out: Float64Array[] = []
+  for (let row = 0; row < rows; row += 1) {
+    out.push(flat.slice(row * rowLength, (row + 1) * rowLength))
+  }
+  return out
+}
+
+async function readModes(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<Float64Array[]> {
+  const modes = await readRows(
+    opened,
+    reader,
+    'modes',
+    requireMetaInteger(opened, 'numModes'),
+    'modeLength',
+  )
+  if (modes === undefined) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      '模态 / 屈曲结果缺少必需列 modes：不会用空振型冒充。',
+    )
+  }
+  return modes
+}
+
+interface ElementForceColumns {
+  readonly elementForces: Float64Array
+  readonly elementForceOffsets: Uint32Array
+  readonly elementIds: Uint32Array
+}
+
+async function readElementForceColumns(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<ElementForceColumns | undefined> {
+  const values = await reader.optional('elementForces', 'f64')
+  const offsets = await reader.optional('elementForceOffsets', 'u32')
+  const ids = await reader.optional('elementIds', 'u32')
+  const present = [values, offsets, ids].filter((value) => value !== undefined).length
+  if (present === 0) return undefined
+  if (present !== 3) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      '结果的 elementForces / elementForceOffsets / elementIds 必须同时出现或同时缺省。',
+    )
+  }
+  return {
+    elementForces: values as Float64Array,
+    elementForceOffsets: offsets as Uint32Array,
+    elementIds: ids as Uint32Array,
+  }
+}
+
+interface AutoColumns {
+  readonly autoConstrained?: Uint32Array
+  readonly autoLocalAxes?: Float64Array
+  readonly autoLocalAxisNodes?: Uint32Array
+}
+
+async function readAutoColumns(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<AutoColumns> {
+  const autoConstrained = await reader.optional('autoConstrained', 'u32')
+  const autoLocalAxes = await reader.optional('autoLocalAxes', 'f64')
+  const autoLocalAxisNodes = await reader.optional('autoLocalAxisNodes', 'u32')
+  if ((autoLocalAxes === undefined) !== (autoLocalAxisNodes === undefined)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      '结果的 autoLocalAxes / autoLocalAxisNodes 必须同时出现或同时缺省。',
+    )
+  }
+  return {
+    ...(autoConstrained === undefined
+      ? {}
+      : { autoConstrained: autoConstrained as Uint32Array }),
+    ...(autoLocalAxes === undefined
+      ? {}
+      : {
+          autoLocalAxes: autoLocalAxes as Float64Array,
+          autoLocalAxisNodes: autoLocalAxisNodes as Uint32Array,
+        }),
+  }
+}
+
+async function reconstructResult(
+  analysis: FemrsSolveRequest['call']['analysis'],
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
+): Promise<AnyFemrsResult> {
+  const reader = makeColumnReader(opened, client)
+  switch (analysis) {
+    case 'linear':
+      return reconstructLinear(opened, reader)
+    case 'modal':
+      return reconstructModal(opened, reader)
+    case 'buckling':
+      return reconstructBuckling(opened, reader)
+    case 'p-delta':
+      return reconstructPDelta(opened, reader)
+    case 'nonlinear-static':
+      return reconstructNonlinear(opened, reader)
+    case 'arc-length':
+      return reconstructArcLength(opened, reader)
+    case 'time-history':
+      return reconstructTransient(opened, reader)
+    case 'staged-nonlinear':
+      return reconstructStaged(opened, reader)
+  }
+}
+
+async function reconstructLinear(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
 ): Promise<FemrsStaticResult> {
-  const displacements = await readColumn(opened, client, 'displacements', 'f64')
-  const reactions = await readColumn(opened, client, 'reactions', 'f64')
-  if (displacements === undefined || reactions === undefined) {
-    throw new FemrsBackendError(
-      'sidecar-protocol-invalid',
-      'linear 结果缺少必需列 displacements / reactions：不会用空数组或 0 冒充。',
-    )
-  }
-  const nDofs = metaNumber(opened, 'nDofs', (displacements as Float64Array).length)
-  const nSystemDofs = metaNumber(opened, 'nSystemDofs', nDofs)
-  const mass = await readColumn(opened, client, 'mass', 'f64')
-  const springForces = await readColumn(opened, client, 'springForces', 'f64')
-
-  const elementForces = await readColumn(opened, client, 'elementForces', 'f64')
-  const elementForceOffsets = await readColumn(opened, client, 'elementForceOffsets', 'u32')
-  const elementIds = await readColumn(opened, client, 'elementIds', 'u32')
-  const forcesPresent = [elementForces, elementForceOffsets, elementIds].filter(
-    (value) => value !== undefined,
-  ).length
-  if (forcesPresent !== 0 && forcesPresent !== 3) {
-    throw new FemrsBackendError(
-      'sidecar-protocol-invalid',
-      'linear 结果的 elementForces / elementForceOffsets / elementIds 必须同时出现或同时缺省。',
-    )
-  }
-
-  const elementEndDisplacements = await readColumn(
-    opened,
-    client,
-    'elementEndDisplacements',
-    'f64',
-  )
-  const elementEndDisplacementOffsets = await readColumn(
-    opened,
-    client,
+  const displacements = await f64Reader(reader, 'displacements')
+  const reactions = await f64Reader(reader, 'reactions')
+  const nDofs = requireMetaInteger(opened, 'nDofs')
+  const nSystemDofs = requireMetaInteger(opened, 'nSystemDofs')
+  const mass = await reader.optional('mass', 'f64')
+  const springForces = await reader.optional('springForces', 'f64')
+  const elementForces = await readElementForceColumns(opened, reader)
+  const elementEndDisplacements = await reader.optional('elementEndDisplacements', 'f64')
+  const elementEndDisplacementOffsets = await reader.optional(
     'elementEndDisplacementOffsets',
     'u32',
   )
   if (
-    (elementEndDisplacements === undefined) !== (elementEndDisplacementOffsets === undefined) ||
-    (elementEndDisplacements !== undefined && elementIds === undefined)
+    (elementEndDisplacements === undefined) !== (elementEndDisplacementOffsets === undefined)
   ) {
     throw new FemrsBackendError(
       'sidecar-protocol-invalid',
-      'linear 结果的 elementEndDisplacements / elementEndDisplacementOffsets / elementIds 必须配套。',
+      'linear 结果的 elementEndDisplacements / elementEndDisplacementOffsets 必须配套。',
     )
   }
-
-  const autoConstrained = await readColumn(opened, client, 'autoConstrained', 'u32')
-  const autoLocalAxes = await readColumn(opened, client, 'autoLocalAxes', 'f64')
-  const autoLocalAxisNodes = await readColumn(opened, client, 'autoLocalAxisNodes', 'u32')
-  if ((autoLocalAxes === undefined) !== (autoLocalAxisNodes === undefined)) {
+  if (elementEndDisplacements !== undefined && elementForces === undefined) {
     throw new FemrsBackendError(
       'sidecar-protocol-invalid',
-      'linear 结果的 autoLocalAxes / autoLocalAxisNodes 必须同时出现或同时缺省。',
+      'linear 结果的 elementEndDisplacements 需要 elementIds（与端力表配套）。',
     )
   }
-
-  // `FemrsStaticResult.mass` 在类型上是必需字段，但旧 WASM 产物/替身本就可以没有
-  // mass（适配层按"没有导出"处理）。这里仅在列存在时写入属性。
-  const result: Record<string, unknown> = {
+  const auto = await readAutoColumns(opened, reader)
+  return {
     displacements,
     reactions,
+    ...(mass === undefined ? {} : { mass: mass as Float64Array }),
+    ...(springForces === undefined ? {} : { springForces: springForces as Float64Array }),
     nDofs,
     nSystemDofs,
-    ...(mass === undefined ? {} : { mass }),
-    ...(springForces === undefined ? {} : { springForces }),
-    ...(forcesPresent === 3
-      ? { elementForces, elementForceOffsets, elementIds }
-      : {}),
+    ...(elementForces === undefined ? {} : elementForces),
     ...(elementEndDisplacements === undefined
       ? {}
-      : { elementEndDisplacements, elementEndDisplacementOffsets }),
-    ...(autoConstrained === undefined ? {} : { autoConstrained }),
-    ...(autoLocalAxes === undefined
-      ? {}
-      : { autoLocalAxes, autoLocalAxisNodes }),
-  }
-  return result as unknown as FemrsStaticResult
+      : {
+          elementEndDisplacements: elementEndDisplacements as Float64Array,
+          elementEndDisplacementOffsets: elementEndDisplacementOffsets as Uint32Array,
+        }),
+    ...auto,
+  } as unknown as FemrsStaticResult
 }
 
-// 让 `sidecar-v2-client` 的类型导出在编译期被引用（仅用于文档 / 消费者类型）。
+async function reconstructModal(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsModalResult> {
+  const frequencies = await f64Reader(reader, 'frequencies')
+  const eigenvalues = await f64Reader(reader, 'eigenvalues')
+  const modes = await readModes(opened, reader)
+  const iterations = requireMetaInteger(opened, 'iterations')
+  const converged = requireMetaBoolean(opened, 'converged')
+  const auto = await readAutoColumns(opened, reader)
+
+  const participationColumns = [
+    'participation.factors',
+    'participation.effectiveMass',
+    'participation.cumulativeRatio',
+    'participation.cumulativeRatios',
+    'participation.totalMass',
+  ] as const
+  const present = participationColumns.filter((name) => reader.has(name)).length
+  let participation: FemrsModalResult['participation']
+  if (present !== 0 && present !== participationColumns.length) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'modal 结果的 participation.* 列必须同时出现或同时缺省。',
+    )
+  }
+  if (present === participationColumns.length) {
+    const pmeta = metaValue(opened, 'participation')
+    if (typeof pmeta !== 'object' || pmeta === null || Array.isArray(pmeta)) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        'modal 结果缺少 meta.participation（numModes / numDirs）。',
+      )
+    }
+    const record = pmeta as Record<string, unknown>
+    const numModes = record['numModes']
+    const numDirs = record['numDirs']
+    if (
+      typeof numModes !== 'number' ||
+      !Number.isInteger(numModes) ||
+      numModes < 0 ||
+      typeof numDirs !== 'number' ||
+      !Number.isInteger(numDirs) ||
+      numDirs < 0
+    ) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        'modal 结果的 meta.participation.numModes / numDirs 必须是非负整数。',
+      )
+    }
+    const factors = await f64Reader(reader, 'participation.factors')
+    const effectiveMass = await f64Reader(reader, 'participation.effectiveMass')
+    const cumulativeRatio = await f64Reader(reader, 'participation.cumulativeRatio')
+    const cumulativeRatios = await f64Reader(reader, 'participation.cumulativeRatios')
+    const totalMass = await f64Reader(reader, 'participation.totalMass')
+    expectLength('participation.factors', factors.length, numModes * numDirs)
+    expectLength('participation.effectiveMass', effectiveMass.length, numModes * numDirs)
+    expectLength('participation.cumulativeRatios', cumulativeRatios.length, numModes * numDirs)
+    expectLength('participation.cumulativeRatio', cumulativeRatio.length, numDirs)
+    expectLength('participation.totalMass', totalMass.length, numDirs)
+    participation = {
+      factors,
+      effectiveMass,
+      cumulativeRatio,
+      cumulativeRatios,
+      totalMass,
+      numModes,
+      numDirs,
+    }
+  }
+  return {
+    frequencies,
+    eigenvalues,
+    modes,
+    iterations,
+    converged,
+    ...(participation === undefined ? {} : { participation }),
+    ...auto,
+  } as unknown as FemrsModalResult
+}
+
+async function reconstructBuckling(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsBucklingResult> {
+  const factors = await f64Reader(reader, 'factors')
+  const modes = await readModes(opened, reader)
+  return {
+    factors,
+    modes,
+    iterations: requireMetaInteger(opened, 'iterations'),
+    converged: requireMetaBoolean(opened, 'converged'),
+  } as unknown as FemrsBucklingResult
+}
+
+async function reconstructPDelta(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsPDeltaResult> {
+  const displacements = await f64Reader(reader, 'displacements')
+  const reactions = await f64Reader(reader, 'reactions')
+  const springForces = await reader.optional('springForces', 'f64')
+  const elementForces = await readElementForceColumns(opened, reader)
+  const iterationHistory = await f64Reader(reader, 'iterationHistory')
+  return {
+    displacements,
+    reactions,
+    ...(springForces === undefined ? {} : { springForces: springForces as Float64Array }),
+    ...(elementForces === undefined ? {} : elementForces),
+    iterations: requireMetaInteger(opened, 'iterations'),
+    converged: requireMetaBoolean(opened, 'converged'),
+    nearCritical: requireMetaBoolean(opened, 'nearCritical'),
+    iterationHistory,
+  } as unknown as FemrsPDeltaResult
+}
+
+async function reconstructNonlinear(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsNonlinearResult> {
+  const displacements = await f64Reader(reader, 'displacements')
+  const reactions = await f64Reader(reader, 'reactions')
+  const springForces = await reader.optional('springForces', 'f64')
+  const elementForces = await readElementForceColumns(opened, reader)
+  const stepIterations = await u32Reader(reader, 'stepIterations')
+  const residualHistory = await f64Reader(reader, 'residualHistory')
+  const residualOffsets = await u32Reader(reader, 'residualOffsets')
+  const negativePivots = await reader.optional('negativePivots', 'u32')
+  const warning = optionalMetaString(opened, 'warning')
+  return {
+    displacements,
+    reactions,
+    ...(springForces === undefined ? {} : { springForces: springForces as Float64Array }),
+    ...(elementForces === undefined ? {} : elementForces),
+    stepIterations,
+    residualHistory,
+    residualOffsets,
+    iterations: requireMetaInteger(opened, 'iterations'),
+    steps: requireMetaInteger(opened, 'steps'),
+    loadFactor: requireMetaNumber(opened, 'loadFactor'),
+    converged: requireMetaBoolean(opened, 'converged'),
+    ...(negativePivots === undefined
+      ? {}
+      : { negativePivots: negativePivots as Uint32Array }),
+    ...(() => {
+      const instability = optionalMetaBoolean(opened, 'instabilityDetected')
+      return instability === undefined ? {} : { instabilityDetected: instability }
+    })(),
+    ...(() => {
+      const snap = optionalMetaBoolean(opened, 'snapThroughSuspected')
+      return snap === undefined ? {} : { snapThroughSuspected: snap }
+    })(),
+    ...(warning === undefined ? {} : { warning }),
+  } as unknown as FemrsNonlinearResult
+}
+
+async function reconstructArcLength(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsArcLengthResult> {
+  const loadFactors = await f64Reader(reader, 'loadFactors')
+  const displacementNorms = await f64Reader(reader, 'displacementNorms')
+  const limitPoints = await u32Reader(reader, 'limitPoints')
+  const finalDisplacements = await f64Reader(reader, 'finalDisplacements')
+  const finalReactions = await f64Reader(reader, 'finalReactions')
+  const finalSpringForces = await reader.optional('finalSpringForces', 'f64')
+  const elementForces = await readElementForceColumns(opened, reader)
+  const failure = optionalMetaString(opened, 'failure')
+  const displacements = await f64Reader(reader, 'displacements')
+  const dofsPerPoint = requireMetaInteger(opened, 'dofsPerPoint')
+  const pointCount = requireMetaInteger(opened, 'pointCount')
+  expectLength('displacements', displacements.length, pointCount * dofsPerPoint)
+  return {
+    steps: requireMetaInteger(opened, 'steps'),
+    converged: requireMetaBoolean(opened, 'converged'),
+    pointCount,
+    loadFactors,
+    displacementNorms,
+    displacements,
+    dofsPerPoint,
+    finalDisplacements,
+    finalReactions,
+    ...(finalSpringForces === undefined
+      ? {}
+      : { finalSpringForces: finalSpringForces as Float64Array }),
+    limitPoints,
+    ...(elementForces === undefined ? {} : elementForces),
+    ...(failure === undefined ? {} : { failure }),
+  } as unknown as FemrsArcLengthResult
+}
+
+async function reconstructTransient(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsTransientResult> {
+  const time = await f64Reader(reader, 'time')
+  const rows = time.length
+  const displacements = await readRows(opened, reader, 'displacements', rows, 'stateLength')
+  if (displacements === undefined) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      '时程结果缺少必需列 displacements：不会用空历史冒充。',
+    )
+  }
+  const velocities = await readRows(opened, reader, 'velocities', rows, 'velocityLength')
+  const accelerations = await readRows(
+    opened,
+    reader,
+    'accelerations',
+    rows,
+    'accelerationLength',
+  )
+  const energy = await reader.optional('energy', 'f64')
+  return {
+    time,
+    displacements,
+    ...(velocities === undefined ? {} : { velocities }),
+    ...(accelerations === undefined ? {} : { accelerations }),
+    ...(energy === undefined ? {} : { energy: energy as Float64Array }),
+  } as unknown as FemrsTransientResult
+}
+
+async function reconstructStaged(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+): Promise<FemrsStagedResult> {
+  const displacements = await f64Reader(reader, 'displacements')
+  const reactions = await f64Reader(reader, 'reactions')
+  const iterations = await u32Reader(reader, 'iterations')
+  const activated = await u32Reader(reader, 'activated')
+  const activatedOffsets = await u32Reader(reader, 'activatedOffsets')
+  const finalDisplacements = await f64Reader(reader, 'finalDisplacements')
+  const finalReactions = await f64Reader(reader, 'finalReactions')
+  const elementForces = await readElementForceColumns(opened, reader)
+  const elementForceStageOffsets = await reader.optional('elementForceStageOffsets', 'u32')
+  if ((elementForces === undefined) !== (elementForceStageOffsets === undefined)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'staged 结果的端力三件套与 elementForceStageOffsets 必须配套。',
+    )
+  }
+  return {
+    dofs: requireMetaInteger(opened, 'dofs'),
+    stageCount: requireMetaInteger(opened, 'stageCount'),
+    converged: requireMetaBoolean(opened, 'converged'),
+    displacements,
+    reactions,
+    iterations,
+    activated,
+    activatedOffsets,
+    finalDisplacements,
+    finalReactions,
+    ...(elementForces === undefined ? {} : elementForces),
+    ...(elementForceStageOffsets === undefined
+      ? {}
+      : { elementForceStageOffsets: elementForceStageOffsets as Uint32Array }),
+  } as unknown as FemrsStagedResult
+}
+
+// ===========================================================================
+// 派生查询重建
+// ===========================================================================
+
+async function reconstructSolidStressQuery(
+  opened: FemrsV2ResultOpen,
+  client: FemrsSidecarV2Client,
+): Promise<readonly FemrsSolidStress[]> {
+  const reader = makeColumnReader(opened, client)
+  const elementIds = await u32Reader(reader, 'elementIds')
+  const pointOffsets = await u32Reader(reader, 'pointOffsets')
+  const xi = await f64Reader(reader, 'xi')
+  const eta = await f64Reader(reader, 'eta')
+  const zeta = await f64Reader(reader, 'zeta')
+  const sigmas = await f64Reader(reader, 'sigmas')
+  const vonMises = await f64Reader(reader, 'vonMises')
+  const equivalentPlasticStrains = await f64Reader(reader, 'equivalentPlasticStrains')
+  const plastic = await u32Reader(reader, 'plastic')
+  const centroidXi = await f64Reader(reader, 'centroidXi')
+  const centroidEta = await f64Reader(reader, 'centroidEta')
+  const centroidZeta = await f64Reader(reader, 'centroidZeta')
+  const centroidSigmas = await f64Reader(reader, 'centroidSigmas')
+  const centroidVonMises = await f64Reader(reader, 'centroidVonMises')
+  const centroidEquivalentPlasticStrains = await f64Reader(
+    reader,
+    'centroidEquivalentPlasticStrains',
+  )
+  const centroidPlastic = await u32Reader(reader, 'centroidPlastic')
+  const kinds = requireMetaStringArray(opened, 'kinds')
+
+  const elementCount = elementIds.length
+  expectLength('kinds', kinds.length, elementCount)
+  expectLength('pointOffsets', pointOffsets.length, elementCount + 1)
+  expectLength('centroidXi', centroidXi.length, elementCount)
+  expectLength('centroidEta', centroidEta.length, elementCount)
+  expectLength('centroidZeta', centroidZeta.length, elementCount)
+  expectLength('centroidSigmas', centroidSigmas.length, elementCount * 6)
+  expectLength('centroidVonMises', centroidVonMises.length, elementCount)
+  expectLength(
+    'centroidEquivalentPlasticStrains',
+    centroidEquivalentPlasticStrains.length,
+    elementCount,
+  )
+  expectLength('centroidPlastic', centroidPlastic.length, elementCount)
+  if (pointOffsets[0] !== 0) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `solid-stresses 的 pointOffsets[0]=${String(pointOffsets[0])} 必须为 0。`,
+    )
+  }
+  const pointCount = xi.length
+  if (pointOffsets[elementCount] !== pointCount) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `solid-stresses 的 pointOffsets 末元素 ${String(pointOffsets[elementCount])} 与积分数 ${pointCount} 不符。`,
+    )
+  }
+  expectLength('eta', eta.length, pointCount)
+  expectLength('zeta', zeta.length, pointCount)
+  expectLength('sigmas', sigmas.length, pointCount * 6)
+  expectLength('vonMises', vonMises.length, pointCount)
+  expectLength('equivalentPlasticStrains', equivalentPlasticStrains.length, pointCount)
+  expectLength('plastic', plastic.length, pointCount)
+
+  const sigmaAt = (flat: Float64Array, index: number): readonly number[] => {
+    const values = flat.slice(index * 6, index * 6 + 6)
+    return Array.from(values)
+  }
+  const strainOf = (value: number): number | null =>
+    Number.isNaN(value) ? null : value
+  const out: FemrsSolidStress[] = []
+  for (let elementIndex = 0; elementIndex < elementCount; elementIndex += 1) {
+    const start = pointOffsets[elementIndex]!
+    const end = pointOffsets[elementIndex + 1]!
+    if (start > end || end > pointCount) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `solid-stresses 的 pointOffsets 在第 ${elementIndex} 个单元不自洽：${start} → ${end}。`,
+      )
+    }
+    const points = []
+    for (let point = start; point < end; point += 1) {
+      points.push({
+        xi: xi[point]!,
+        eta: eta[point]!,
+        zeta: zeta[point]!,
+        sigma: sigmaAt(sigmas, point),
+        vonMises: vonMises[point]!,
+        equivalentPlasticStrain: strainOf(equivalentPlasticStrains[point]!),
+        plastic: plastic[point]! !== 0,
+      })
+    }
+    const kind = kinds[elementIndex]!
+    out.push({
+      element: elementIds[elementIndex]!,
+      kind: kind as FemrsSolidStress['kind'],
+      points,
+      centroid: {
+        xi: centroidXi[elementIndex]!,
+        eta: centroidEta[elementIndex]!,
+        zeta: centroidZeta[elementIndex]!,
+        sigma: sigmaAt(centroidSigmas, elementIndex),
+        vonMises: centroidVonMises[elementIndex]!,
+        equivalentPlasticStrain: strainOf(
+          centroidEquivalentPlasticStrains[elementIndex]!,
+        ),
+        plastic: centroidPlastic[elementIndex]! !== 0,
+      },
+    })
+  }
+  return out
+}
+
+async function reconstructTensionMembraneQuery(
+  opened: FemrsV2ResultOpen,
+  client: FemrsSidecarV2Client,
+): Promise<readonly FemrsTensionMembraneResult[]> {
+  const reader = makeColumnReader(opened, client)
+  const elementIds = await u32Reader(reader, 'elementIds')
+  const nx = await f64Reader(reader, 'nx')
+  const ny = await f64Reader(reader, 'ny')
+  const nxy = await f64Reader(reader, 'nxy')
+  const sigmaX = await f64Reader(reader, 'sigmaX')
+  const sigmaY = await f64Reader(reader, 'sigmaY')
+  const tauXY = await f64Reader(reader, 'tauXY')
+  const principalMax = await f64Reader(reader, 'principalMax')
+  const principalMin = await f64Reader(reader, 'principalMin')
+  const area = await f64Reader(reader, 'area')
+  const slack = await u32Reader(reader, 'slack')
+  const count = elementIds.length
+  expectLength('nx', nx.length, count)
+  expectLength('ny', ny.length, count)
+  expectLength('nxy', nxy.length, count)
+  expectLength('sigmaX', sigmaX.length, count)
+  expectLength('sigmaY', sigmaY.length, count)
+  expectLength('tauXY', tauXY.length, count)
+  expectLength('principalMax', principalMax.length, count)
+  expectLength('principalMin', principalMin.length, count)
+  expectLength('area', area.length, count)
+  expectLength('slack', slack.length, count)
+  const out: FemrsTensionMembraneResult[] = []
+  for (let index = 0; index < count; index += 1) {
+    out.push({
+      element: elementIds[index]!,
+      nx: nx[index]!,
+      ny: ny[index]!,
+      nxy: nxy[index]!,
+      sigmaX: sigmaX[index]!,
+      sigmaY: sigmaY[index]!,
+      tauXY: tauXY[index]!,
+      principalMax: principalMax[index]!,
+      principalMin: principalMin[index]!,
+      slack: slack[index]! !== 0,
+      area: area[index]!,
+    })
+  }
+  return out
+}
+
 export type { FemrsSidecarV2ClientOptions }

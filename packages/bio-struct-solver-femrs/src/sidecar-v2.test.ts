@@ -77,7 +77,7 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     '      capabilities: {',
     "        analysis: ['linear', 'modal'],",
     '        elements: cfg.elements,',
-    "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes'],",
+    "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes', 'result.mass'],",
     '        limits: { maxOpsPerChunk: cfg.maxOpsPerChunk, maxResultValuesPerRead: cfg.maxResultValuesPerRead },',
     '      },',
     '    });',
@@ -443,14 +443,14 @@ test('S1 原生后端：缺必需结果列时显式失败（不补 0）', async 
     const solver = new FemrsSolver({ backends: [native] })
     await assert.rejects(
       () => solver.solve(beamAlongX()),
-      /缺少必需列 displacements \/ reactions/,
+      /缺少必需列 displacements/,
     )
   } finally {
     await native.close()
   }
 })
 
-test('S1 原生后端：能力面限定为 linear + frame3d/shell4/link，其余元素不路由 native', async () => {
+test('原生后端：握手声明的分析 / 元素能力原样暴露（不再裁剪为 S1 子集）', async () => {
   const native = new FemrsNativeBackend({
     binaryPath: process.execPath,
     args: [
@@ -461,8 +461,14 @@ test('S1 原生后端：能力面限定为 linear + frame3d/shell4/link，其余
   })
   try {
     const info = await native.ensureReady()
-    assert.deepEqual(info.capabilities?.analysis, ['linear'])
-    assert.deepEqual(info.capabilities?.elements, ['frame3d', 'shell4', 'link'])
+    assert.deepEqual(info.capabilities?.analysis, ['linear', 'modal'])
+    assert.deepEqual(info.capabilities?.elements, [
+      'frame3d',
+      'shell4',
+      'link',
+      'hex8',
+      'tension-membrane4',
+    ])
     assert.equal(info.protocolVersion, 2)
     assert.equal(info.kernelVersion, 'fake-v2-0.9.3')
   } finally {

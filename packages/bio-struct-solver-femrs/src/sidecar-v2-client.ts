@@ -38,7 +38,10 @@ type JsonRecord = Record<string, unknown>
 
 export interface FemrsSidecarV2ClientOptions {
   readonly binaryPath: string
-  /** 传给可执行文件的启动参数；默认 `['--sidecar']`（单测可覆盖为 `['-e', script]`）。 */
+  /**
+   * 传给可执行文件的启动参数；默认 `['--sidecar-v2']`（严格 v2，不依赖
+   * `--sidecar` 的 500ms 双协议探测窗口；单测可覆盖为 `['-e', script]`）。
+   */
   readonly args?: readonly string[]
   readonly clientId?: string
   readonly handshakeTimeoutMs?: number
@@ -100,7 +103,7 @@ export class FemrsSidecarV2Client {
   constructor(options: FemrsSidecarV2ClientOptions) {
     this.#options = options
     this.#binaryPath = options.binaryPath
-    this.#args = options.args ?? ['--sidecar']
+    this.#args = options.args ?? ['--sidecar-v2']
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? 5_000
     this.#requestTimeoutMs = options.requestTimeoutMs ?? 120_000
   }
@@ -393,9 +396,23 @@ export class FemrsSidecarV2Client {
     return frame
   }
 
-  /** 申请一个构建中的模型（`model.begin`），返回 `modelId`。 */
-  async beginModel(ndf: number): Promise<string> {
-    const frame = this.#expect(await this.#request({ type: 'model.begin', ndf }), 'model')
+  /**
+   * 申请一个构建中的模型（`model.begin`），返回 `modelId`。
+   *
+   * `program:"staged"` 用于施工阶段 / 非线性续算链；缺省 `"model"`。
+   */
+  async beginModel(
+    ndf: number,
+    options: { readonly program?: 'model' | 'staged' } = {},
+  ): Promise<string> {
+    const frame = this.#expect(
+      await this.#request({
+        type: 'model.begin',
+        ndf,
+        ...(options.program === undefined ? {} : { program: options.program }),
+      }),
+      'model',
+    )
     const modelId = frame['modelId']
     if (typeof modelId !== 'string' || modelId.length === 0) {
       throw new FemrsSidecarV2ProtocolError('sidecar-protocol-invalid', 'model.begin 没有返回 modelId。')

@@ -402,20 +402,6 @@ export interface FemrsCapabilityRequirement {
   readonly features: readonly string[]
 }
 
-const PLATE_MEMBRANE_TYPES: ReadonlySet<string> = new Set([
-  'shell4',
-  'shell4-corotational',
-  'plate4',
-  'membrane4',
-  'plate3',
-  'membrane3',
-  'plate4-corotational',
-  'membrane4-corotational',
-  'plate3-corotational',
-  'membrane3-corotational',
-  'tension-membrane4',
-])
-
 const SOLID_TYPES: ReadonlySet<string> = new Set(['hex8', 'hex8-j2', 'hex8-tl', 'tet4'])
 
 /**
@@ -428,19 +414,44 @@ const SOLID_TYPES: ReadonlySet<string> = new Set(['hex8', 'hex8-j2', 'hex8-tl', 
 export function deriveFemrsRequirements(
   model: AnalysisModel,
   analysisTypes: readonly AnalysisType[],
+  options: { readonly staged?: boolean } = {},
 ): FemrsCapabilityRequirement {
+  const staged = options.staged === true
   const analyses = new Set<string>()
   const features = new Set<string>()
+
   for (const analysis of analysisTypes) {
-    for (const tag of femrsAnalysisCapabilityOf(analysis)) analyses.add(tag)
+    if (staged && analysis === 'nonlinear-static') {
+      // 阶段程序走独立的 `staged-nonlinear` 求解入口（与 `staged` 别名）；
+      // 不要求普通 `nonlinear` 入口，但要求 `staged` 特性位与结果能力。
+      analyses.add('staged-nonlinear')
+      features.add('staged')
+      features.add('result.staged')
+      features.add('result.element-forces')
+    } else {
+      for (const tag of femrsAnalysisCapabilityOf(analysis)) analyses.add(tag)
+    }
     if (analysis === 'response-spectrum') features.add('modal.participation')
-    if (analysis === 'linear' || analysis === 'p-delta' || analysis === 'nonlinear-static') {
+    if (
+      !staged &&
+      (analysis === 'linear' ||
+        analysis === 'p-delta' ||
+        analysis === 'nonlinear-static' ||
+        analysis === 'arc-length')
+    ) {
       features.add('result.element-forces')
     }
+    if (analysis === 'linear') features.add('result.mass')
+    if (analysis === 'p-delta') features.add('result.pdelta-diagnostics')
+    if (analysis === 'nonlinear-static' && !staged) features.add('result.nonlinear-diagnostics')
+    if (analysis === 'arc-length') features.add('result.arclength-path')
+    if (analysis === 'time-history') features.add('result.time-history')
   }
   const hasLinear = analysisTypes.includes('linear')
   const hasModal = analysisTypes.includes('modal') || analysisTypes.includes('response-spectrum')
   const hasPDelta = analysisTypes.includes('p-delta')
+  const hasNonlinear = analysisTypes.includes('nonlinear-static')
+  const hasArcLength = analysisTypes.includes('arc-length')
   if (hasLinear || hasModal) {
     // 线性 / 模态结果都带自动约束与自动局部基（P4.1 / P4.2 口径）。
     features.add('result.auto-constrained')
@@ -459,15 +470,23 @@ export function deriveFemrsRequirements(
   }
   if (hasSprings) {
     features.add('springs')
-    features.add('result.spring-forces')
+    if (hasLinear || hasPDelta || hasNonlinear || hasArcLength) {
+      features.add('result.spring-forces')
+    }
   }
   if (hasSettlement) features.add('prescribed-displacement')
 
   let hasGravity = false
   let hasPrescribed = false
+  let hasNodalMass = false
+  let hasLoadSeries = false
+  let hasGroundMotion = false
   for (const loadCase of model.cases ?? []) {
     if ((loadCase.gravity ?? 0) !== 0) hasGravity = true
     if ((loadCase.prescribedDisplacements ?? []).length > 0) hasPrescribed = true
+    if ((loadCase.massSource?.nodalMasses ?? []).length > 0) hasNodalMass = true
+    if ((loadCase.timeSeries ?? []).length > 0) hasLoadSeries = true
+    if (loadCase.groundMotion !== undefined) hasGroundMotion = true
     for (const load of loadCase.elementLoads ?? []) {
       const element = model.elements.find((candidate) => candidate.id === load.element)
       if (element === undefined) continue
@@ -477,33 +496,69 @@ export function deriveFemrsRequirements(
         if (ramp !== undefined && ramp.some((value, index) => value !== load.components[index])) {
           features.add('frame3d.ramp')
         }
-      } else if (element.type === 'shell4') {
+      } else if (element.type === 'shell4' || element.type === 'shell4-corotational') {
         if ((load.components[0] ?? 0) !== 0 || (load.components[1] ?? 0) !== 0) {
           features.add('shell4.membrane-load')
+        }
+        if ((load.components[2] ?? 0) !== 0) features.add('shell4.pressure')
+      } else if (
+        element.type === 'plate4' ||
+        element.type === 'plate3' ||
+        element.type === 'plate4-corotational' ||
+        element.type === 'plate3-corotational'
+      ) {
+        if ((load.components[2] ?? 0) !== 0) features.add('plate.pressure')
+      } else if (
+        element.type === 'membrane4' ||
+        element.type === 'membrane3' ||
+        element.type === 'membrane4-corotational' ||
+        element.type === 'membrane3-corotational' ||
+        element.type === 'tension-membrane4'
+      ) {
+        if ((load.components[0] ?? 0) !== 0 || (load.components[1] ?? 0) !== 0) {
+          features.add('membrane.membrane-load')
         }
         if ((load.components[2] ?? 0) !== 0) features.add('shell4.pressure')
       }
     }
     if ((loadCase.temperatureLoads ?? []).length > 0) {
-      features.add('temperature')
       for (const load of loadCase.temperatureLoads ?? []) {
         if (load.sectionDepth !== undefined) features.add('frame.section-depth')
+        const element = model.elements.find((candidate) => candidate.id === load.element)
+        if (element !== undefined && SOLID_TYPES.has(element.type)) {
+          features.add('solid.temperature')
+        } else {
+          features.add('temperature')
+        }
       }
     }
+    if ((loadCase.facePressures ?? []).length > 0) features.add('solid.face-pressure')
     if ((loadCase.initialStrainLoads ?? []).length > 0) features.add('initial-strain')
     if ((loadCase.initialStrain2DLoads ?? []).length > 0) features.add('initial-strain-2d')
   }
-  if (hasGravity && (hasLinear || analysisTypes.includes('buckling'))) features.add('gravity')
+  if (hasGravity && (hasLinear || analysisTypes.includes('buckling') || staged)) {
+    features.add('gravity')
+  }
   if (hasPrescribed) features.add('prescribed-displacement')
+  if (hasNodalMass) features.add('mass.nodal')
+  if (hasLoadSeries) features.add('load.series')
+  if (hasGroundMotion) features.add('ground-motion')
 
   let hasReleases = false
+  let hasStressSolids = false
+  let hasTensionMembrane = false
   for (const element of model.elements) {
     if ((element.releases?.i ?? []).length > 0 || (element.releases?.j ?? []).length > 0) {
       hasReleases = true
     }
     const type = element.type
+    const props = element.props ?? {}
+    const density = props['density']
+    const hasDensity = typeof density === 'number' && Number.isFinite(density) && density > 0
+    if (type === 'hex8' || type === 'tet4' || type === 'hex8-j2') hasStressSolids = true
+    if (type === 'tension-membrane4') hasTensionMembrane = true
     if (type === 'frame3d') {
-      const props = element.props ?? {}
+      if (hasDensity) features.add('frame3d.density')
       if (typeof props['iyz'] === 'number' && props['iyz'] !== 0) features.add('frame3d.iyz')
       if (
         (typeof props['asY'] === 'number' && Number.isFinite(props['asY'])) ||
@@ -521,21 +576,39 @@ export function deriveFemrsRequirements(
       ) {
         features.add('frame3d.offsets')
       }
-    }
-    if (PLATE_MEMBRANE_TYPES.has(type) || SOLID_TYPES.has(type)) {
-      // 自动约束 / 自动局部基已在上面按结果要求加入。
+    } else if (type === 'shell4' || type === 'shell4-corotational') {
+      if (hasDensity) features.add('shell4.density')
+    } else if (
+      type === 'plate4' ||
+      type === 'plate3' ||
+      type === 'plate4-corotational' ||
+      type === 'plate3-corotational'
+    ) {
+      if (hasDensity) features.add('plate.density')
+    } else if (
+      type === 'membrane4' ||
+      type === 'membrane3' ||
+      type === 'membrane4-corotational' ||
+      type === 'membrane3-corotational'
+    ) {
+      if (hasDensity) features.add('membrane.density')
     }
   }
   if (hasReleases) {
     features.add('frame3d.releases')
-    features.add('result.element-end-displacements')
+    if (hasLinear) features.add('result.element-end-displacements')
   }
-  if (hasPDelta || analysisTypes.includes('nonlinear-static')) {
-    // P-Δ / 非线性 / 弧长都读取端力；非线性的诊断字段也随结果导出。
-    features.add('result.element-forces')
+  // 派生查询：solver 在求解释放后立即用位移调 solidStresses / tensionMembraneResults
+  // 的后处理路径需要对应的 query 能力（solid-stresses 覆盖 linear / nonlinear /
+  // arc-length；tension-membrane 只在 nonlinear-static 中查询）。
+  if (
+    hasStressSolids &&
+    (hasLinear || hasNonlinear || hasArcLength)
+  ) {
+    features.add('query.solid-stresses')
   }
-  if (analysisTypes.includes('nonlinear-static') || analysisTypes.includes('arc-length')) {
-    features.add('nonlinear.diagnostics')
+  if (hasTensionMembrane && hasNonlinear && !staged) {
+    features.add('query.tension-membrane')
   }
 
   return {
