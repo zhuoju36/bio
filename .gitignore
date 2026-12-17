@@ -40,3 +40,9 @@ ids-samples/
 packages/bio-desktop/stage/
 packages/bio-desktop/release/
 packages/bio-desktop/packager-tmp/
+
+# E2E 临时目录与隔离测试工具（真实安装/桌面测试诊断由 CI 上传，不入库）
+.ui-e2e-tmp/
+.desktop-e2e-tmp/
+.suite-plugin-e2e-tmp/
+tests/e2e-ui/.electron-tools/

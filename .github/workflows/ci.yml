@@ -134,3 +134,61 @@ jobs:
         if: always()
         shell: bash
         run: rm -rf .suite-plugin-e2e-tmp
+
+  ui-suite-plugin-e2e:
+    name: Settings UI Install E2E (real npm + Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm run build
+
+      # Playwright 只装在独立的 tests/e2e-ui 包里，不进入 workspace 的生产/开发依赖。
+      # Chromium 由 Playwright 自带；真实安装使用本地临时 registry，不访问公网 npm。
+      - name: Install isolated UI E2E dependencies
+        working-directory: tests/e2e-ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+
+      # 真实浏览器打开设置页 → 安装 struct/cad → 切换/求解 → 重启/刷新持久化 →
+      # UI 卸载 → 安装/启停/卸载外部插件。--keep / --temp-root 只在失败时上传诊断。
+      - name: Run browser settings UI lifecycle E2E
+        shell: bash
+        run: |
+          set -o pipefail
+          node tests/e2e-ui/browser-lifecycle.mjs \
+            --suites struct,cad \
+            --keep \
+            --temp-root .ui-e2e-tmp \
+            2>&1 | tee ui-e2e.log
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-e2e-diagnostics
+          path: |
+            ui-e2e.log
+            .ui-e2e-tmp
+          if-no-files-found: ignore
+
+      - name: Cleanup E2E temp directory
+        if: always()
+        shell: bash
+        run: rm -rf .ui-e2e-tmp
