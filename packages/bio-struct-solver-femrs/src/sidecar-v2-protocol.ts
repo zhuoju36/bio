@@ -12,7 +12,7 @@ import type { FemrsCapabilities, FemrsCapabilityLimits } from './backend.ts'
 /** 协议主版本：客户端与服务端必须一致，不做"尽量兼容"。 */
 export const FEMRS_SIDECAR_V2_PROTOCOL_VERSION = 2
 /** 客户端标识（写进 `hello`，仅用于诊断）。 */
-export const FEMRS_SIDECAR_V2_CLIENT_NAME = 'bio-struct-solver-femrs/0.1.1'
+export const FEMRS_SIDECAR_V2_CLIENT_NAME = 'bio-struct-solver-femrs/0.1.3'
 
 /** 协议帧 / 结果解码错误（带稳定分类码，供后端与作业层映射）。 */
 export class FemrsSidecarV2ProtocolError extends Error {
