@@ -362,6 +362,12 @@ import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
+  collectStructStateCacheKey,
+  createStructStateResponseCache,
+  sameStructStateCacheKey,
+} from './src/struct-state-cache.ts'
+import type { StructStateCacheKey } from './src/struct-state-cache.ts'
+import {
   arrayRequest,
   cloneRequest,
   createMember,
@@ -2916,6 +2922,14 @@ function buildCurrentStructSnapshot() {
   })
 }
 const structSnapshots = createInFlight(() => buildCurrentStructSnapshot())
+/**
+ * `/api/struct/state` 的响应对象缓存（单条目，状态见 `struct-state-cache.ts`）。
+ *
+ * 存量代码只在**同时到达**的请求间共享快照；打开工作区时几次请求是串行的，
+ * 每次都重做整份快照。这里的键覆盖 revision / 结果 / 会话状态，且只在没有
+ * 验算规格（无活表依赖）时缓存；状态一变就清掉。
+ */
+const structStateResponseCache = createStructStateResponseCache<object>()
 
 /**
  * 当前打开的项目属于哪个根（不是磁盘项目 / 还没打开时 `undefined`）。
@@ -7411,10 +7425,50 @@ async function handleRequest(
       // 历史属于**会话**而不是文档，所以拼在快照上（`stateWithHistory`）：
       // 每次请求都读当前栈顶，不会被快照的并发去重缓存拖成旧值。
       // M2 的 `documentIdentity` 同理：它是会话里"这份文档写回哪"的唯一答案。
-      json(response, 200, {
+      //
+      // 响应对象按状态缓存（见 `src/struct-state-cache.ts`）：打开工作区时同一
+      // 状态的请求会串行重复几次；复用一个对象还能让 HTTP 层复用 JSON / gzip。
+      // 只在没有验算规格（活表）且状态键前后一致时缓存，避免遮蔽后装的规范插件。
+      const service = host.ctx.structAnalysis
+      let before: StructStateCacheKey | undefined
+      try {
+        before = collectStructStateCacheKey(service, documentSession)
+      } catch {
+        before = undefined
+      }
+      if (before === undefined) {
+        // 读状态本身失败：不拿旧响应冒险，走下面的现算。
+        structStateResponseCache.clear()
+      } else {
+        const cached = structStateResponseCache.get(before)
+        if (cached !== undefined) {
+          json(response, 200, cached)
+          return
+        }
+      }
+
+      const payload = {
         ...stateWithHistory(await structSnapshots('struct/state'), documentSession),
         documentIdentity: documentSession.documentIdentity(),
-      })
+      }
+      // 构建期间状态可能变化（尤其是异步 25 ms 合并窗口里）：键不一致就不把
+      // 这份结果记入缓存。响应本身与未加缓存时同一份。
+      let after: StructStateCacheKey | undefined
+      try {
+        after = collectStructStateCacheKey(service, documentSession)
+      } catch {
+        after = undefined
+      }
+      if (
+        before !== undefined &&
+        after !== undefined &&
+        sameStructStateCacheKey(before, after)
+      ) {
+        structStateResponseCache.set(after, payload)
+      } else {
+        structStateResponseCache.clear()
+      }
+      json(response, 200, payload)
       return
     }
 

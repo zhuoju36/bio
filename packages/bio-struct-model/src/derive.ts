@@ -10960,12 +10960,50 @@ export function deriveAnalysisModel(
   return derivationResultOf(deriveInternal(documentV4, rules).result)
 }
 
+/**
+ * 为**默认派生规则**加一层本次派生内的截面几何缓存。
+ *
+ * `frameSectionGeometry` 不是只算 A/I/J：默认形状里的塑性截面模量要按切片
+ * 积分（矩形并集还会做两遍），单次可能到毫秒级。同一份大模型里成千上万根
+ * 构件往往只引用一百多个截面；`elementPropsFor` 逐个单元调用 `propsFor`，
+ * 没有这层缓存时同一截面的几何会被反复计算。
+ *
+ * 缓存只由本次 `deriveInternal` 的闭包持有，**不跨派生保留**：文档层允许
+ * 宿主 / AI 原地改写截面对象，按对象身份做全局缓存可能把旧几何配给新尺寸。
+ * 自定义派生规则原样返回，是否缓存由规则自己决定。
+ */
+function cachedSectionGeometryRules(rules: DerivationRules): DerivationRules {
+  if (rules !== DEFAULT_RULES) return rules
+  const geometryBySection = new Map<FrameSection, SectionGeometryProps>()
+  return {
+    ...rules,
+    propsFor(member, definitions) {
+      const section = definitions.section
+      if (
+        section === undefined ||
+        !isFrameSection(section) ||
+        definitions.sectionGeometry !== undefined
+      ) {
+        return rules.propsFor(member, definitions)
+      }
+      let geometry = geometryBySection.get(section)
+      if (geometry === undefined) {
+        geometry = frameSectionGeometry(section, definitions.materials)
+        geometryBySection.set(section, geometry)
+      }
+      return rules.propsFor(member, { ...definitions, sectionGeometry: geometry })
+    },
+  }
+}
+
 /** {@link deriveAnalysisModel} 与 {@link deriveAnalysisModelV8} 共用的实现。 */
 function deriveInternal(
   documentV4: InternalDerivationSource,
   rules: DerivationRules,
   joints?: DerivationJoints,
 ): InternalDerivation {
+  // 默认规则下按截面复用本次派生的几何；自定义规则保持原样。
+  rules = cachedSectionGeometryRules(rules)
   // ADR-0024 P2：**不再投影**。v4 文档的 `loadCases` / `loadCombinations` /
   // `analysisConfig` 直接就是派生输入——每条工况自带类型与专属参数，
   // 派生把它们原样搬进 IR 的 `AnalysisCase`（见 deriveLoadCases）。
@@ -11422,6 +11460,21 @@ function deriveInternal(
    */
   const elementSectionHeight = new Map<number, number>()
 
+  /**
+   * 截面高度按截面对象在本次派生内复用。
+   *
+   * 高度供温度梯度的 `sectionDepth` 使用，每个 frame 单元都会取一次；没有缓存
+   * 时 `frameSectionHeight` 会重新走 `partCentroid`（含形状计算）与 `partExtent`。
+   * 同一截面在构件之间通常大量重复，按对象缓存只算一次。同样不跨派生保留。
+   */
+  const sectionHeightBySection = new Map<FrameSection, number | undefined>()
+  const cachedFrameSectionHeight = (section: FrameSection): number | undefined => {
+    if (sectionHeightBySection.has(section)) return sectionHeightBySection.get(section)
+    const height = frameSectionHeight(section)
+    sectionHeightBySection.set(section, height)
+    return height
+  }
+
   const nodeIndex = new Map<string, number>()
   /**
    * v7 是否需要维护"坐标键 → 结点"的 `nodeIndex`。
@@ -11872,7 +11925,7 @@ function deriveInternal(
           taperSegment.section.geometry,
         )
         // 变截面每段各有自己的截面高度：温度梯度按**该段**的高度落，不拿整根构件的。
-        const segmentHeight = frameSectionHeight(taperSegment.section.section)
+        const segmentHeight = cachedFrameSectionHeight(taperSegment.section.section)
         if (segmentHeight !== undefined) elementSectionHeight.set(elementId, segmentHeight)
         // 刚臂作用于**整根构件**的两端，中间的细分段不带刚臂：否则一根变截面
         // 梁被切成 n 段后会多出 2(n−1) 个刚臂，刚度与端力全部错。首段保留 i 端、
@@ -11973,7 +12026,7 @@ function deriveInternal(
           nonlinearity,
         )
         // 虚面导荷切出来的仍是同一截面，但仍按单元记录（温度梯度按单元落）。
-        const splitHeight = frameSectionHeight(section)
+        const splitHeight = cachedFrameSectionHeight(section)
         if (splitHeight !== undefined) elementSectionHeight.set(elementId, splitHeight)
         // 与变截面同一口径：刚臂只属于整根构件的两端，中间段两端都剥掉。
         if (index !== 0) delete elementProps['offI']
@@ -12101,7 +12154,7 @@ function deriveInternal(
           index === ratios.length - 2,
         )
         // 截面高度按单元记录（温度梯度用；等分不换截面，但按单元落与变截面同口径）。
-        const frameHeight = frameSectionHeight(section)
+        const frameHeight = cachedFrameSectionHeight(section)
         if (frameHeight !== undefined) elementSectionHeight.set(elementId, frameHeight)
         elements.push({
           id: elementId,
@@ -12234,7 +12287,7 @@ function deriveInternal(
     // （它不进 props / IR，只在温度荷载展开时使用）。
     // 只对框架截面取高度：面截面没有形状尺寸，温度梯度沿厚度（thickness）。
     if (type === FRAME3D_ELEMENT_TYPE.id && isFrameSection(section)) {
-      const frameHeight = frameSectionHeight(section)
+      const frameHeight = cachedFrameSectionHeight(section)
       if (frameHeight !== undefined) elementSectionHeight.set(elementId, frameHeight)
     }
     elements.push({

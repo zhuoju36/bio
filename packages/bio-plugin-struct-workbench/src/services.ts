@@ -878,6 +878,19 @@ export interface StructAnalysisService {
   documentIssues(): readonly DocumentIssue[]
 
   /**
+   * 最近一次成功 `open()` 的**打开决策口径**问题清单（空特化注册表）。
+   *
+   * 与 {@link documentIssues} 的展示口径不同：这份就是 `StructModelStore.open`
+   * 判定"能不能打开 / 能否分析"时用的清单。打开请求的 `issues` 字段可以直接
+   * 复用它，不必把同一份文档再用同一个空注册表校验一遍。大文档上一次文档校验
+   * 约 1 秒级，而打开路径原本已经在校验这件事。
+   *
+   * 可选：不提供的服务实现，打开响应仍按自己的校验口径计算。实现方必须保证
+   * 返回值是**当前已打开文档**对应的打开决策清单；未打开时抛出可操作错误。
+   */
+  openIssues?(): readonly DocumentIssue[]
+
+  /**
    * 当前文档的 **v7 文档**（joints 一等实体，**深副本**）。
    *
    * 返回 `structuredClone` 的完整副本：调用方怎么改都碰不到仓库状态。
@@ -1026,6 +1039,20 @@ export interface StructAnalysisService {
    * 证不出任何结果仍对应当前文档。这是查询，不抛异常。
    */
   result(): AnalysisRun | undefined
+
+  /**
+   * 当前文档的结果缓存绑定：`{ guid, inputHash }`，供结果持久化使用。
+   *
+   * `inputHash` 与 {@link result} / `stale` 完全同源（`hashAnalysisModel(完整 IR)`），
+   * 只是把"读文档 + 派生 + 哈希"收进服务工作台自己的 revision 缓存：打开文档后
+   * `restoreForOpen` 先算一次，随后 `adoptRun` 校验同一份结果时直接命中，不必
+   * 再把整份 IR 规范化成字符串。8 万构件规模上一次完整哈希约 2 秒级。
+   *
+   * 文档不可分析 / 派生失败 / guid 缺失时返回 `undefined`（读取结果缓存是增强，
+   * 不应因此让打开失败）。可选：不提供时调用方退回"document() + derivedModel() +
+   * hashAnalysisModel"的旧路径，语义相同。
+   */
+  resultCacheBinding?(): { readonly guid: string; readonly inputHash: string } | undefined
 
   /**
    * 登记一份**在别处算出来的**结果（P9：求解在 worker 线程里执行）。

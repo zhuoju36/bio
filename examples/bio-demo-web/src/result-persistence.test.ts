@@ -214,6 +214,35 @@ test('restoreForOpen：按当前派生 hash 加载并 adoptRun', async () => {
   }
 })
 
+test('restoreForOpen：优先使用 resultCacheBinding，不再重复派生 / 哈希', async () => {
+  const root = await tempRoot()
+  try {
+    await saveRunFragment({ resultsRoot: root, guid: 'fake-guid', run: twoCaseRun() })
+    const persistence = createResultPersistence({ resultsRoot: root, warn: () => {} })
+    const base = fakeService()
+    let bindingCalls = 0
+    const service = {
+      ...base.service,
+      document(): ProjectDocumentV8 {
+        throw new Error('采用了绑定后不应再读完整文档')
+      },
+      derivedModel(): { readonly model: AnalysisModel } {
+        throw new Error('采用了绑定后不应再派生一次')
+      },
+      resultCacheBinding() {
+        bindingCalls += 1
+        return { guid: 'fake-guid', inputHash: HASH }
+      },
+    }
+    const restored = await persistence.restoreForOpen(service)
+    assert.equal(restored?.inputHash, HASH)
+    assert.equal(bindingCalls, 1, '当前绑定只取一次')
+    assert.equal(base.adopted.length, 1, '仍由 adoptRun 做最终登记校验')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('restoreForOpen：没有文件 → null 且不 adopt；adopt 拒绝 → null（不破坏打开）', async () => {
   const root = await tempRoot()
   try {

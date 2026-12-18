@@ -11,6 +11,7 @@ import {
   StructSolverRegistryImpl,
   analysisOptionsOf,
   documentV8FromCoordinates,
+  hashAnalysisModel,
   staticResultOf,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
@@ -3722,12 +3723,12 @@ test('derivation / derivedModel：同一 revision 共用同一份 IR 缓存，�
   assert.notEqual(afterOpen.model, afterEdit.model)
 })
 
-test('derivation：只读出口直接消费 v8（derive 1 次）', () => {
+test('derivation：打开时复用 store 构造派生，编辑后只读出口再派生一次', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
 
-  // 计数桩：`derivation()` 是只读出口，它必须走 `store.deriveReadOnly()`。
-  // v6 的 `snapshot()` 已删除，读路径不可能再投影一份 v6 文档。
+  // 计数桩：打开时 store 的构造函数已经派生过一次（依赖图需要），`open()`
+  // 把那份结果接到本服务的缓存；首次读路径不应再跑一遍 `deriveReadOnly`。
   const originalDeriveReadOnly = StructModelStore.prototype.deriveReadOnly
   let readOnlyDerivations = 0
   StructModelStore.prototype.deriveReadOnly = function (
@@ -3738,12 +3739,18 @@ test('derivation：只读出口直接消费 v8（derive 1 次）', () => {
     return originalDeriveReadOnly.call(this, rules)
   }
   try {
+    const opened = workbench.derivation()
+    assert.equal(readOnlyDerivations, 0, '打开时已有的派生结果不得重算')
+    assert.ok((opened.model.elements ?? []).length > 0)
+
+    // 编辑换 revision 后缓存失效；首次读路径必须重新派生，且仍直接消费 v8
+    //（`snapshot()` 已删除，不可能再投影一份 v6 文档）。
+    workbench.edit((store) => store.addJoint([9, 9, 9]))
     workbench.derivation()
+    assert.equal(readOnlyDerivations, 1, '编辑后的首次只读派生恰好一次')
   } finally {
     StructModelStore.prototype.deriveReadOnly = originalDeriveReadOnly
   }
-
-  assert.equal(readOnlyDerivations, 1, '只读读路径必须只派生一次')
 })
 
 test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折成 undefined', () => {
@@ -3760,6 +3767,38 @@ test('derivation：analysisBlocked 时抛可操作错误；derivedModel 仍折�
   assert.equal(workbench.analysisBlocked(), true)
   assert.equal(workbench.derivedModel(), undefined, '只读查询不抛异常')
   assert.throws(() => workbench.derivation(), /analysis-blocked|不能分析|只能编辑/)
+})
+
+test('resultCacheBinding：返回 guid 与当前 inputHash，与读路径同一判据', () => {
+  const { workbench } = createHarness()
+  const document = beamDocument()
+  workbench.open(document)
+
+  const binding = workbench.resultCacheBinding()
+  const derived = workbench.derivedModel()
+  assert.ok(binding !== undefined)
+  assert.ok(derived !== undefined)
+  assert.equal(binding.guid, document.guid)
+  assert.equal(binding.inputHash, hashAnalysisModel(derived.model))
+
+  // 编辑换 revision：绑定必须跟着换，不能继续用旧 IR 的哈希。
+  workbench.edit((store) =>
+    store.updateMaterial(MATERIAL_ID, { ...MATERIAL, name: 'C35-改名' }),
+  )
+  const afterEdit = workbench.resultCacheBinding()
+  assert.ok(afterEdit !== undefined)
+  assert.notEqual(afterEdit.inputHash, binding.inputHash)
+})
+
+test('openIssues：返回打开决策清单；未打开时显式失败', () => {
+  const { workbench } = createHarness()
+  assert.throws(() => workbench.openIssues(), /还没有打开文档/)
+
+  workbench.open(beamDocument({ specializations: ['multistory'] }))
+  assert.ok(
+    workbench.openIssues().some((issue) => issue.code === 'specialization-missing'),
+    '空特化注册表的打开决策清单必须点名缺特化',
+  )
 })
 
 /* ─────────────── 校验缓存：同一 revision 只校验一次（P6 Phase 0b） ─────────────── */

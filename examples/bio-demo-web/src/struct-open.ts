@@ -20,8 +20,8 @@
  * 把 `analysisBlocked` 算成"`documentIssues` 里有没有 error"会让"没装插件"
  * 变成"文档坏了"；反过来用打开口径做展示，又会让装了插件后能解释的问题被吞掉。
  *
- * `issues` 必须**单独算一遍**：`service.open` 内部用同一份空注册表校验，但它
- * 只对外暴露展示口径（`documentIssues()`）和合并后的错误消息，不暴露决策清单。
+ * `issues` 优先复用服务在 `open` 时已经算过的 `openIssues()`（同一份空注册表
+ * 决策清单）；服务实现不提供该出口、或读取失败时才在这里按空注册表重新校验。
  * 这里**只做诊断**，不参与判定：能不能打开、`analysisBlocked` 是什么，一律由
  * `service.open` / `service.analysisBlocked()` 决定——两份判定迟早分叉。
  *
@@ -263,11 +263,25 @@ export function openRequest(
     analysisBlocked = true
   }
 
+  // 决策口径的清单服务已经算过：优先复用，避免同一 revision 再跑一次整份
+  // 文档校验（大文档约秒级）。不提供 / 读取失败时才退回重新校验。
+  let issues: readonly DocumentIssue[]
+  if (typeof service.openIssues === 'function') {
+    try {
+      issues = serializeDocumentIssues(service.openIssues())
+    } catch (error) {
+      console.warn('[bio-demo] 读取打开决策清单失败，回退重新校验：', error)
+      issues = serializeDocumentIssues(collectDecisionIssues(loaded))
+    }
+  } else {
+    issues = serializeDocumentIssues(collectDecisionIssues(loaded))
+  }
+
   return {
     ok: true,
     mode,
     analysisBlocked,
-    issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
+    issues,
     documentIssues: serializeDocumentIssues(service.documentIssues()),
   }
 }

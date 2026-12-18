@@ -358,7 +358,12 @@ export class StructWorkbench implements StructAnalysisService {
   #pending: Promise<unknown> | undefined
   /** 本次求解的开始时刻（毫秒），用于报"已 X ms"。 */
   #runningSince = 0
-  /** 派生的惰性缓存：编辑后置脏，`run`/`result`/`stale` 需要时再算。 */
+  /**
+   * 派生的惰性缓存：编辑后置脏，`run`/`result`/`stale` 需要时再算。
+   *
+   * 打开时 store 的构造函数已经派生过一次；`open()` 会把那份结果接到这里，
+   * 首次 `derivation()` / `result()` / `stale` 不再为同一 revision 重算。
+   */
   #derived: DerivationResult | undefined
   #derivedDirty = true
   /**
@@ -378,6 +383,19 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #readDerived: DerivationResult | undefined
   #readDerivedRevision: number | undefined
+  /**
+   * 当前文档的 inputHash 缓存（一次性结果 / 过期判定的唯一依据）。
+   *
+   * 哈希要把整份 IR 规范化成字符串（8 万构件约 32 MB、2 秒级），而
+   * `result()`、`stale`、`runChecks()` 与结果持久化会反复问同一个问题。
+   * 同一 revision 的 IR 是纯函数结果，哈希也必然相同；按 revision 缓存，
+   * 编辑 / 撤销 / 换文档换号后自动失效。
+   */
+  #inputHash: string | undefined
+  #inputHashRevision: number | undefined
+  /** 阶段化结果的 inputHash；与一次性结果分槽，避免两种运行互相顶替。 */
+  #stagedInputHash: string | undefined
+  #stagedInputHashRevision: number | undefined
   /**
    * 文档校验（`validateProjectDocument`）结论的 LRU 缓存。
    *
@@ -464,6 +482,16 @@ export class StructWorkbench implements StructAnalysisService {
     this.#documentIssues = issues
     this.#openIssues = result.issues
     this.#analysisBlocked = result.analysisBlocked
+    // `StructModelStore.open` 的构造函数已经完成过一次完整派生（依赖图需要它）。
+    // 那份 IR 与当前 revision 一一对应，这里直接接到本服务的派生缓存上；
+    // 否则随后的 `derivation()` / `derivedModel()` 会把同一份文档再派生一遍。
+    // 分析禁令下 store 的派生缓存为空，保持未缓存并继续按原口径拒绝分析。
+    const openedDerived = result.store.derived
+    if (openedDerived !== undefined) {
+      this.#derived = openedDerived
+      this.#derivedDirty = false
+      this.#derivedRevision = result.store.revision
+    }
 
     // 换文档是**整体替换**：上一份文档的结果已无归属，所以 invalidated 不是
     // 新文档的失效面，而是空集——旧文档的 `member:12` 对新文档没有意义。
@@ -499,6 +527,12 @@ export class StructWorkbench implements StructAnalysisService {
     // 没有文档时返回空数组等于谎称"文档没问题"；与 check()/document() 一样显式失败。
     this.#requireStore()
     return this.#documentIssues
+  }
+
+  openIssues(): readonly DocumentIssue[] {
+    // 打开决策口径：与 documentIssues() 的展示口径分开，见服务接口说明。
+    this.#requireStore()
+    return this.#openIssues
   }
 
   document(): ProjectDocumentV8 {
@@ -718,6 +752,17 @@ export class StructWorkbench implements StructAnalysisService {
     // 不返回过期结果（ADR-0017 §一）：哈希对不上就当作没有结果，
     // 而不是返回一个"看起来有效"的旧值。
     return this.#currentInputHash() === run.inputHash ? run : undefined
+  }
+
+  resultCacheBinding(): { readonly guid: string; readonly inputHash: string } | undefined {
+    if (this.#store === undefined) return undefined
+    // 与结果持久化过去的路径保持同一口径：文档/IR 必须通过校验，才谈得上
+    // "当前结果对应哪份输入"。这里直接复用同一份派生与校验缓存。
+    if (this.derivedModel() === undefined) return undefined
+    const inputHash = this.#currentInputHash()
+    if (inputHash === undefined) return undefined
+    const guid = this.#store.documentV8().guid
+    return typeof guid === 'string' && guid !== '' ? { guid, inputHash } : undefined
   }
 
   /**
@@ -970,6 +1015,12 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
+    // 先选取规格：没有登记任何验算（或 checkIds 过滤后为空）时，结果就是空清单。
+    // 这一步必须在深拷贝文档 / 取派生模型之前完成——大模型上 `structuredClone`
+    // 单次就约半秒，空清单却要付这份成本。checkIds 里有未登记 id 时仍在这里抛错。
+    const specs = this.#selectCheckSpecs(options.checkIds)
+    if (specs.length === 0) return []
+
     // 深副本：验算规格是插件代码，`CheckContext` 契约要求只读，但不能把
     // 仓库内部文档对象直接交出去——一个 bug 就能改坏命令栈里的文档。
     const document = structuredClone(store.documentV8())
@@ -982,7 +1033,6 @@ export class StructWorkbench implements StructAnalysisService {
     // inputHash 校验会先拒绝，不会出现"新映射配旧端力"。
     const derived = this.#currentDerived()
     const model = derived.model
-    const specs = this.#selectCheckSpecs(options.checkIds)
 
     // 同一 id 在一次验算里只算一遍：多条条文常常依赖同一个指标（层间位移角），
     // 重复算会让验算耗时随条文数线性增长。缓存只活在本方法内，不会跨结果留存。
@@ -2764,6 +2814,11 @@ export class StructWorkbench implements StructAnalysisService {
    * 不再经过 `snapshot()` / v6 投影（`derivedModel()` / `/api/state` /
    * `/api/struct/state` / 框架应力都经由本方法）。
    *
+   * 打开文档时 store 的构造函数已经派生过一次（依赖图需要它），`open()` 会把
+   * 这份结果接到 `#derived`；所以紧随其后的首次读路径直接命中，不会在同一
+   * revision 上再跑一遍全量派生。编辑后 `#derived` 与 `store.derived` 都换版，
+   * 首次读才走 `store.deriveReadOnly()`。
+   *
    * ## 失效口径
    *
    * 只有 `store.revision` 相同才复用缓存：命令 / 撤销 / 重做 / 换文档都会让
@@ -2777,7 +2832,8 @@ export class StructWorkbench implements StructAnalysisService {
   derivation(): DerivationResult {
     const store = this.#requireStore()
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
-    // 求解管线刚算过、且是同一版文档：直接复用，省一次全量派生。
+    // 求解管线刚算过、或打开时 store 构造函数已经算过、且是同一版文档：
+    // 直接复用，省一次全量派生。
     if (
       !this.#derivedDirty &&
       this.#derived !== undefined &&
@@ -2813,8 +2869,15 @@ export class StructWorkbench implements StructAnalysisService {
     // 分析禁令下没有"能证明仍有效"的输入哈希；`result()` / `stale` 的语义是
     // "没有结果 / 没有过期"，不是异常。
     if (this.#analysisBlocked) return undefined
+    const revision = this.#store.revision
+    if (this.#inputHashRevision === revision && this.#inputHash !== undefined) {
+      return this.#inputHash
+    }
     try {
-      return hashAnalysisModel(this.#currentDerived().model)
+      const hash = hashAnalysisModel(this.#currentDerived().model)
+      this.#inputHash = hash
+      this.#inputHashRevision = revision
+      return hash
     } catch {
       return undefined
     }
@@ -2829,10 +2892,20 @@ export class StructWorkbench implements StructAnalysisService {
   #currentStagedInputHash(): string | undefined {
     if (this.#store === undefined) return undefined
     if (this.#analysisBlocked) return undefined
+    const revision = this.#store.revision
+    if (
+      this.#stagedInputHashRevision === revision &&
+      this.#stagedInputHash !== undefined
+    ) {
+      return this.#stagedInputHash
+    }
     try {
       const stages = this.#currentDerived().stages
       if (stages === undefined) return undefined
-      return hashStagedAnalysis(stages)
+      const hash = hashStagedAnalysis(stages)
+      this.#stagedInputHash = hash
+      this.#stagedInputHashRevision = revision
+      return hash
     } catch {
       return undefined
     }
@@ -2953,6 +3026,11 @@ export class StructWorkbench implements StructAnalysisService {
     // 可以保证"文档换了 → 不再持有旧 IR 的任何引用"。
     this.#readDerived = undefined
     this.#readDerivedRevision = undefined
+    // 哈希跟 IR 属于同一版文档：IR 缓存失效时一并清掉，避免持有旧哈希。
+    this.#inputHash = undefined
+    this.#inputHashRevision = undefined
+    this.#stagedInputHash = undefined
+    this.#stagedInputHashRevision = undefined
   }
 
   #now(): number {

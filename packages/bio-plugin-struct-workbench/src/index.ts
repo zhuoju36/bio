@@ -407,6 +407,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.documentIssues()
   }
 
+  openIssues(): readonly DocumentIssue[] {
+    return this.impl.openIssues()
+  }
+
   document(): ProjectDocumentV8 {
     return this.impl.document()
   }
@@ -447,6 +451,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
   result(): AnalysisRun | undefined {
     return this.impl.result()
+  }
+
+  resultCacheBinding(): { readonly guid: string; readonly inputHash: string } | undefined {
+    return this.impl.resultCacheBinding()
   }
 
   adoptRun(run: AnalysisRun): AnalysisRun {
