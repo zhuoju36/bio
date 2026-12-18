@@ -14,9 +14,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { deriveAnalysisModelV8 } from '@building-in-one/bio-struct-model'
+import { staticResultOf } from '@building-in-one/bio-struct-analysis'
 
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
+import { buildStructSnapshot } from './struct-snapshot.ts'
+import { projectStagedRun, stagedCaseNamesOf } from './staged-run-projection.ts'
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'
 
 /** 竖向反力之和（自由度顺序是 `[uX,uY,uZ,θX,θY,θZ]`，下标 2 是 `uZ`）。 */
@@ -228,5 +231,52 @@ test(
       closeRelative(stageThreeRz, 240_000 + slabWeight, 1e-9),
       `阶段 3 累计反力应包含全部阶段荷载，实际 ${stageThreeRz}`,
     )
+
+    // 结果页投影：每个阶段末累计量作为一条工况，默认最后阶段（完成态）。
+    // 这是前端用现有结果视图消费阶段结果的口径，不能把阶段增量当成累计量。
+    const projection = projectStagedRun(run, stagedCaseNamesOf(buildWorkspace('two-story-staged').document))
+    assert.deepEqual(
+      projection.stageNames,
+      ['一层施工', '二层施工', '楼面梁格与板自重'],
+    )
+    assert.equal(projection.run.caseName, '楼面梁格与板自重')
+    assert.equal(
+      projection.run.result.statuses['三阶段施工'],
+      'finished',
+      '阶段容器工况也要标成完成（工况树按它显示状态）',
+    )
+    // 快照层：没有一次性结果时把阶段投影暴露给结果页，容器工况状态也要是 finished。
+    const snapshot = buildStructSnapshot(workbench, undefined, { workspaceId: 'two-story-staged' })
+    assert.deepEqual(snapshot.run?.stages, ['一层施工', '二层施工', '楼面梁格与板自重'])
+    assert.equal(snapshot.run?.caseName, '楼面梁格与板自重')
+    assert.deepEqual(
+      Object.keys(snapshot.run?.result.cases ?? {}),
+      ['一层施工', '二层施工', '楼面梁格与板自重'],
+    )
+    assert.equal(snapshot.run?.result.statuses?.['三阶段施工'], 'finished')
+    assert.equal(snapshot.stale, false)
+
+    for (const stage of run.stages) {
+      const outcome = projection.run.result.cases[stage.name]
+      assert.ok(outcome !== undefined, `投影应包含阶段「${stage.name}」`)
+      assert.equal(projection.run.result.statuses[stage.name], 'finished')
+      const projectedCase = staticResultOf(outcome)
+      assert.ok(projectedCase !== undefined)
+      assert.deepEqual(
+        Array.from(projectedCase.displacements ?? []),
+        Array.from(stage.cumulative.displacements),
+        `阶段「${stage.name}」的投影位移必须是阶段末累计量`,
+      )
+      assert.deepEqual(
+        Array.from(projectedCase.reactions ?? []),
+        Array.from(stage.cumulative.reactions ?? []),
+        `阶段「${stage.name}」的投影反力必须是阶段末累计量`,
+      )
+      assert.equal(
+        projectedCase.localEndForces?.values.length,
+        stage.cumulative.endForces?.values.length,
+        `阶段「${stage.name}」的投影端力必须是阶段末累计端力`,
+      )
+    }
   },
 )

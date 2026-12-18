@@ -2695,13 +2695,20 @@ export function applySolutionPayload(payload) {
   // 它（一条为屈曲准备的单位荷载工况），直接显示它的变形既不是设计工况，
   // 放大后也像"几份形状叠在一起"。文档顺序才是用户认得的工况顺序。
   if (names.length > 0 && (store.caseName === null || !names.includes(store.caseName))) {
+    // 结果自带默认工况（例如施工阶段投影取最后一个阶段）时优先采用；
+    // 它只是展示选择，不会把阶段名当成文档荷载工况。
+    const requested =
+      isRecord(payload) && typeof payload.caseName === 'string' && payload.caseName !== ''
+        ? payload.caseName
+        : null
     const documentOrder = Array.isArray(store.document?.loadCases)
       ? store.document.loadCases
           .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
           .filter((name) => name !== undefined)
       : []
     const preferred = documentOrder.find((name) => names.includes(name))
-    store.caseName = preferred ?? names[0]
+    store.caseName =
+      requested !== null && names.includes(requested) ? requested : (preferred ?? names[0])
   }
   // 工况名被这里改了（全部求解后的默认回退）就必须通知工作台的选择器：
   // 否则画布已画恒载、下拉还停在求解器返回的第一条（屈曲参考），两边口径分叉。
@@ -2761,6 +2768,9 @@ export function applySnapshotRun(run) {
   }
   const applied = applySolutionPayload({
     cases,
+    ...(typeof run.caseName === 'string' && run.caseName !== ''
+      ? { caseName: run.caseName }
+      : {}),
     ...(isRecord(run.result.statuses) ? { statuses: run.result.statuses } : {}),
     ...(isRecord(run.result.problems) ? { problems: run.result.problems } : {}),
     ...(isRecord(run.result.provenance) ? { provenance: run.result.provenance } : {}),

@@ -49,6 +49,7 @@ import type {
   SkippedCombination,
   StructAnalysisService,
 } from '@building-in-one/bio-plugin-struct-workbench'
+import { projectStagedRun, stagedCaseNamesOf } from './staged-run-projection.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type { DerivedSummary, DerivedWarning, DerivationCache } from './derived-warnings.ts'
@@ -179,6 +180,13 @@ export interface SerializedAnalysisRun {
   readonly ranAt: string
   readonly caseName?: string
   readonly skippedCombinations?: readonly SkippedCombination[]
+  /**
+   * 施工阶段结果的阶段名（按施工顺序）；缺省 = 这条 run 不是阶段结果的展示投影。
+   *
+   * 仅作为结果页的展示元数据：`run.result.cases` 以这些阶段名为键，值是阶段末
+   * **累计**结果。它与 `stagedResult()` 的阶段缓存同源，但不回写一次性结果槽。
+   */
+  readonly stages?: readonly string[]
 }
 
 /**
@@ -604,6 +612,25 @@ export function buildStructSnapshot(
       run = serializeAnalysisRun(rawRun, document ?? undefined)
     } catch (error) {
       // 结果存在但形状坏掉：如实报告，不给界面一份半截结果。
+      resultError = messageOf(error)
+      run = undefined
+    }
+  } else {
+    // 没有一次性结果时，允许把**当前文档**的施工阶段结果投影到结果页。
+    // 只读 `stagedResult()`：它自带阶段哈希绑定，文档改过后返回 undefined，
+    // 不会把过期阶段结果当作当前结果。一次性结果与阶段结果仍是两个结果槽，
+    // 这里只是展示层入口兼容。
+    try {
+      const staged = service.stagedResult?.()
+      if (staged !== undefined) {
+        const projection = projectStagedRun(staged, stagedCaseNamesOf(document ?? undefined))
+        run = {
+          ...serializeAnalysisRun(projection.run, document ?? undefined),
+          stages: projection.stageNames,
+        }
+      }
+    } catch (error) {
+      // 阶段结果存在但无法投影成结果页口径：如实报告，不展示半截结果。
       resultError = messageOf(error)
       run = undefined
     }

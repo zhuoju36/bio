@@ -109,6 +109,30 @@ test('applySolutionPayload：落地结果、切默认工况、状态栏只报「
   assert.equal(store.caseName, '组合')
 })
 
+test('applySolutionPayload：显式 caseName 优先（阶段结果默认最后阶段）', () => {
+  resetStore()
+  const originalDocument = store.document
+  try {
+    store.document = { loadCases: [{ name: '三阶段施工', type: 'staged-construction' }] }
+    assert.equal(
+      applySolutionPayload(
+        solutionPayload({
+          caseName: '楼面梁格与板自重',
+          stages: ['一层施工', '楼面梁格与板自重'],
+          cases: [
+            { name: '一层施工', displacements: [] },
+            { name: '楼面梁格与板自重', displacements: [] },
+          ],
+        }),
+      ),
+      true,
+    )
+    assert.equal(store.caseName, '楼面梁格与板自重')
+  } finally {
+    store.document = originalDocument
+  }
+})
+
 test('applySolutionPayload：拒绝畸形载荷，不覆盖旧结果', () => {
   resetStore()
   const previous = solutionPayload({ inputHash: 'old-hash' })

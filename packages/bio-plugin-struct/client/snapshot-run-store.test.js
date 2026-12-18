@@ -44,6 +44,38 @@ test('applySnapshotRun：静力 cases 转成 solution，默认工况取文档第
   assert.deepEqual(store.activeCase()?.displacements, [0, 0, 0])
 })
 
+test('applySnapshotRun：结果自带 caseName（施工阶段投影）优先于文档顺序', () => {
+  resetStore()
+  store.document = {
+    guid: 'g',
+    loadCases: [{ name: '三阶段施工', type: 'staged-construction' }],
+  }
+  const applied = applySnapshotRun({
+    solverId: 'femrs',
+    inputHash: 'hash-stage',
+    elapsedMs: 12,
+    caseName: '楼面梁格与板自重',
+    stages: ['一层施工', '二层施工', '楼面梁格与板自重'],
+    result: {
+      cases: {
+        一层施工: { displacements: [0] },
+        二层施工: { displacements: [1] },
+        楼面梁格与板自重: { displacements: [2] },
+      },
+      statuses: {
+        一层施工: 'finished',
+        二层施工: 'finished',
+        楼面梁格与板自重: 'finished',
+      },
+      problems: {},
+      provenance: { inputHash: 'hash-stage' },
+    },
+  })
+  assert.equal(applied, true)
+  assert.equal(store.caseName, '楼面梁格与板自重', '默认结果应取投影声明的最后阶段')
+  assert.equal(store.activeCase()?.displacements?.[0], 2)
+})
+
 test('applySnapshotRun：modal / buckling / 时程也一起恢复', () => {
   resetStore()
   const applied = applySnapshotRun({

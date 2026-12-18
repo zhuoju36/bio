@@ -591,24 +591,29 @@ test('自动收尾边界：求解失败 → 保留对话框并显示原文，不
   assert.equal(store.state.analysisStatus.phase, 'failed')
 })
 
-test('自动收尾边界：逐阶段求解不自动切页/切变形（阶段结果视图不同）', async () => {
+test('自动收尾：逐阶段干净求解也切结果页，默认切到最后阶段', async () => {
   const { api, tabs } = createApi()
   const host = createDialogHost()
   const events = []
+  const cases = []
   const target = new EventTarget()
   target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+  target.addEventListener(CASE_SET_EVENT, (event) => cases.push(event.detail))
   const store = createStore({ document: stagedDocument(), documentIssues: [] })
   const controller = createAnalysisCommands({
     api: { ...api, openDialog: host.api.openDialog },
-    source: { runStaged: () => ({ elapsedMs: 9, stages: [{ name: '一层' }] }) },
+    source: { runStaged: () => ({ elapsedMs: 9, stages: [{ name: '一层' }, { name: '二层' }] }) },
     store,
     targetWindow: target,
   })
   assert.equal(await controller.solveStaged(), true)
-  assert.equal(host.closeCount(), 0, '逐阶段求解保持对话框（现状）')
-  assert.deepEqual(tabs, [])
-  assert.deepEqual(events, [], '逐阶段结果不自动切变形')
+  assert.equal(host.closeCount(), 1, '阶段结果已有结果页投影，干净的阶段求解可收尾')
+  assert.deepEqual(tabs, ['result'])
+  assert.deepEqual(events, [{ view: 'deformation' }])
+  assert.deepEqual(cases, [{ caseName: '二层' }], '默认回到最后一个阶段（完成态）')
 })
+
+
 
 test('求解：没有 run 时回退 source.solve', async () => {
   const { api } = createApi()
@@ -622,6 +627,72 @@ test('求解：没有 run 时回退 source.solve', async () => {
   const controller = createAnalysisCommands({ api, source, store: createStore() })
   assert.equal(await controller.solve(), true)
   assert.deepEqual(calls, ['solve'])
+})
+
+test('求解：仅含施工阶段工况时自动走逐阶段入口', async () => {
+  const { api } = createApi()
+  let normalCalls = 0
+  let stagedCalls = 0
+  // 视图层只认类型；stage spec 仍按 v8 形状带上阶段，确保命令层能识别。
+  const document = sampleDocument({
+    loadCases: [
+      {
+        name: '三阶段施工',
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages: [{ name: '一层施工' }] },
+      },
+    ],
+  })
+  const controller = createAnalysisCommands({
+    api,
+    store: createStore({ document, documentIssues: [] }),
+    source: {
+      run() {
+        normalCalls += 1
+        return { cases: [] }
+      },
+      runStaged() {
+        stagedCalls += 1
+        return { stages: [{ name: '一层施工' }], elapsedMs: 3 }
+      },
+    },
+  })
+  assert.equal(await controller.solve(), true)
+  assert.equal(normalCalls, 0, '普通求解不得把施工阶段当单工况发给 /api/solve')
+  assert.equal(stagedCalls, 1)
+})
+
+test('运行选中工况：选中施工阶段工况时也走逐阶段入口', async () => {
+  const { api } = createApi()
+  let normalCalls = 0
+  let stagedCalls = 0
+  const document = sampleDocument({
+    loadCases: [
+      { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' } },
+      {
+        name: '三阶段施工',
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages: [{ name: '一层施工' }] },
+      },
+    ],
+  })
+  const controller = createAnalysisCommands({
+    api,
+    store: createStore({ document, documentIssues: [] }),
+    source: {
+      run() {
+        normalCalls += 1
+        return { cases: [] }
+      },
+      runStaged() {
+        stagedCalls += 1
+        return { stages: [{ name: '一层施工' }], elapsedMs: 3 }
+      },
+    },
+  })
+  assert.equal(await controller.solveCase('三阶段施工'), true)
+  assert.equal(normalCalls, 0)
+  assert.equal(stagedCalls, 1)
 })
 
 test('求解失败：状态机保留**服务端原文**，不额外弹 toast', async () => {

@@ -613,6 +613,30 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
    */
   async function solve(options = {}) {
     if (running) return false
+    const caseName =
+      typeof options.caseName === 'string' && options.caseName !== ''
+        ? options.caseName
+        : undefined
+    // 施工阶段工况不能走单工况入口：阶段之间的状态传递与安装构形必须由
+    // `runStaged()` 一次推进。这里的自动分流只覆盖「用户点的是普通求解」
+    // 这一最常见入口；独立的「逐阶段求解」命令仍保留。
+    //
+    // 只在两种情况下分流：文档里**所有**工况都是施工阶段（内置三阶段算例），
+    // 或用户明确选中了一条施工阶段工况。混合文档的普通求解仍按原逻辑报
+    // 可操作错误，避免把其他工况悄悄漏算。
+    const solveDocument = documentOf()
+    const solveCases = Array.isArray(solveDocument?.loadCases) ? solveDocument.loadCases : []
+    const selectedCase =
+      caseName === undefined
+        ? undefined
+        : solveCases.find((loadCase) => loadCase?.name === caseName)
+    const allCasesStaged =
+      caseName === undefined &&
+      solveCases.length > 0 &&
+      solveCases.every((loadCase) => loadCase?.type === 'staged-construction')
+    if (allCasesStaged || selectedCase?.type === 'staged-construction') {
+      return solveStaged()
+    }
     const entry = resolveSourceMethod(source, ['run', 'solve'])
     const streamEntry = resolveSourceMethod(source, ['runStream'])
     if (entry === undefined && streamEntry === undefined) {
@@ -625,10 +649,6 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
 
     running = true
     const startedAt = Date.now()
-    const caseName =
-      typeof options.caseName === 'string' && options.caseName !== ''
-        ? options.caseName
-        : undefined
     // 取消入口（P9）：服务端按 solveId terminate worker。它只由 app 桥接提供；
     // 没有它时对话框不显示取消按钮（见 solve-dialog 的 canCancel）。
     const cancelEntry = resolveSourceMethod(source, ['cancelSolve'])
@@ -819,7 +839,12 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       const returned = await entry.call()
       refreshPanels()
       const meta = solveMeta(returned, startedAt)
-      const stages = Array.isArray(returned?.stages) ? returned.stages.length : undefined
+      const stageNames = Array.isArray(returned?.stages)
+        ? returned.stages
+            .map((stage) => (typeof stage === 'string' ? stage : stage?.name))
+            .filter((name) => typeof name === 'string' && name !== '')
+        : []
+      const stages = stageNames.length > 0 ? stageNames.length : undefined
       // 逐阶段结果**不发** `struct/result-changed`（阶段结果在另一个缓存槽，
       // 载荷类型与一次性 run 不同，见 workbench `runStaged` 注释），所以自动锁
       // 在这里补一次；一次性求解那条路统一由 store 订阅事件完成，这里不重复判。
@@ -836,6 +861,14 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
         ...(typeof returned?.solverId === 'string' ? { solverId: returned.solverId } : {}),
         issues: store?.state?.documentIssues,
       })
+      // 结果页现在把每个阶段末的累计量投影为一条结果工况：默认切到最后
+      // 一个阶段，并把干净的阶段求解与一次性求解一样收尾（关对话框、切结果页、
+      // 显示变形）。有 warning/error 时仍停在日志，不自动收尾。
+      const lastStage = stageNames[stageNames.length - 1]
+      if (lastStage !== undefined) dispatchCaseSet(lastStage, resultEventTarget)
+      if (isCleanSolve(store?.state?.analysisStatus)) {
+        revealCleanSolve({ api, session, targetWindow: resultEventTarget })
+      }
       return true
     } catch (error) {
       const message = messageOf(error)

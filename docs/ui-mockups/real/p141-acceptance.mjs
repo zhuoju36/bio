@@ -15,9 +15,8 @@
  *    **变形**（结果视图命令勾选 + HUD 图例 + 无额外右下角 toast）；
  *  ② 有文档 warning 的模型求解 → 对话框保留、不自动切「结果」、不切变形；
  *  ③ 求解失败（坏内核服务）→ 对话框保留并显示错误原文，不切变形；
- *  ④ 逐阶段求解 → 不自动切变形/不自动关（演示宿主没有桥接 `runStaged`，这里
- *    验证的是"点逐阶段不会触发自动收尾"的真实界面路径；`runStaged` 成功的
- *    分支由单测覆盖，见 analysis-commands.test.js 的自动收尾用例）。
+ *  ④ 逐阶段求解 → 阶段结果投影到结果页后，干净完成也自动收尾（关框、切结果、
+ *    显示变形），并在结果工况下拉给出阶段项。
  *
  * 截图 p141-01…03；日志 `p141-verify-log.txt`。
  */
@@ -372,33 +371,44 @@ try {
   await shot(badPage, 'p141-03-solve-failed.png')
   await badPage.close()
 
-  /* ── ④ 逐阶段求解：不自动切变形 ── */
-  note('── ④ 逐阶段求解：不自动关、不自动切变形 ──')
-  // 演示宿主没有桥接 `runStaged`（server.ts 没有 staged 路由），所以这里走
-  // 真实界面路径：点「逐阶段」→ 明说缺入口、不发请求、不自动收尾。
-  // `runStaged` 成功时同样不自动切变形，由 analysis-commands.test.js 覆盖。
+  /* ── ④ 逐阶段求解：阶段结果进入结果页后同样自动收尾 ── */
+  note('── ④ 逐阶段求解：阶段结果同样自动收尾 ──')
   await api(BASE, 'api/struct/lock', { method: 'POST', body: JSON.stringify({ locked: false }) })
   const stagedState = await api(BASE, `api/state?workspace=${STAGED_WORKSPACE}`)
   const stagedDocument = stagedState.body?.projectDocument
   if (stagedDocument === undefined || stagedDocument === null) {
-    throw new Error('演示夹具里没有 two-story-staged，无法验证逐阶段边界')
+    throw new Error('演示夹具里没有 two-story-staged，无法验证逐阶段结果')
   }
   await openFixture(BASE, stagedDocument, STAGED_WORKSPACE)
   const stagedPage = await loadPage(context, BASE, STAGED_WORKSPACE)
   await clickTab(stagedPage, '分析')
   await clickCommand(stagedPage, STAGED_COMMAND)
-  await wait(1200)
-  expect((await solveDialogVisible(stagedPage)) === false, '逐阶段：不弹出/不自动关闭求解对话框')
-  expect((await activeTab(stagedPage)) !== 'result', '逐阶段：不自动切「结果」页')
-  expect((await deformationChecked(stagedPage)) === false, '逐阶段：不自动切变形视图')
-  const stagedToasts = await stagedPage.locator('.bio-toast').evaluateAll((nodes) =>
-    nodes.map((node) => node.textContent ?? ''),
+  await waitUntil(
+    async () => (await activeTab(stagedPage)) === 'result',
+    '逐阶段求解切到「结果」页',
+    60_000,
   )
+  await waitUntil(
+    async () => (await solveDialogVisible(stagedPage)) === false,
+    '逐阶段求解收尾关闭对话框',
+    60_000,
+  )
+  expect((await deformationChecked(stagedPage)) === true, '逐阶段：显示变形视图')
+  const stagedToasts = await platformToasts(stagedPage)
   expect(
-    stagedToasts.some((text) => /逐阶段/.test(text)),
-    '逐阶段：明说宿主缺 runStaged 入口（不静默假装算了）',
+    !stagedToasts.some((text) => /runStaged|没有提供逐阶段/.test(text)),
+    '逐阶段：不再报宿主缺入口',
     stagedToasts.join(' | ').slice(0, 160),
   )
+  await stagedPage.locator('[data-command="struct.result.case"]').first().click({ force: true })
+  await wait(300)
+  const stagedOptions = await stagedPage.locator('[role="option"]').allInnerTexts()
+  expect(
+    stagedOptions.filter((label) => label.includes('阶段')).length === 3,
+    '逐阶段：结果工况下拉出现 3 个阶段项',
+    stagedOptions.join(' | ').slice(0, 200),
+  )
+  await stagedPage.keyboard.press('Escape')
   await stagedPage.close()
 } finally {
   if (browser !== null) await browser.close()

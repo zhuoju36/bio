@@ -166,6 +166,37 @@ test('caseEntries：畸形的 run / cases / 文档条目都不抛异常', () => 
   )
 })
 
+test('caseEntries：施工阶段结果按「阶段」后缀展示，且仍只列 finished', () => {
+  const run = {
+    stages: ['一层施工', '二层施工'],
+    result: {
+      cases: { 一层施工: {}, 二层施工: {} },
+      statuses: { 一层施工: 'finished', 二层施工: 'finished' },
+    },
+  }
+  const document = {
+    loadCases: [{ name: '三阶段施工', type: 'staged-construction' }],
+    loadCombinations: [],
+  }
+  assert.deepEqual(caseEntries(run, document), [
+    { value: '一层施工', label: `一层施工 · ${translate('zh-CN', 'workbench.case.kind.stage')}` },
+    { value: '二层施工', label: `二层施工 · ${translate('zh-CN', 'workbench.case.kind.stage')}` },
+  ])
+
+  const unfinished = {
+    stages: ['一层施工', '二层施工'],
+    result: {
+      cases: { 一层施工: {}, 二层施工: {} },
+      statuses: { 一层施工: 'not-finished', 二层施工: 'finished' },
+    },
+  }
+  assert.deepEqual(
+    caseEntries(unfinished, document).map((entry) => entry.value),
+    ['二层施工'],
+    '未完成的阶段不应进入结果选择器',
+  )
+})
+
 /* ────────────────────────────── 过期态 ────────────────────────────── */
 
 test('caseAvailability：尚未求解 / 结果已过期 / 可用的三态文案', () => {

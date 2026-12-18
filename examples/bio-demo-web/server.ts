@@ -269,6 +269,7 @@ import {
   solveResponseOf,
 } from './src/solve.ts'
 import type { PreparedSolveRequest } from './src/solve.ts'
+import { projectStagedRun, stagedCaseNamesOf } from './src/staged-run-projection.ts'
 import {
   SOLVE_CANCELLED,
   SOLVE_TIMEOUT,
@@ -9987,6 +9988,75 @@ async function handleRequest(
       } catch (error) {
         // 文档不自洽 / 求解器报错 → 422；缺内核 → 503；超时 → 504；取消 → 409。
         // 消息原样透给界面（可操作），脚本按 `error.code` 区分。
+        respondBackendSolveError(response, error)
+      }
+      return
+    }
+
+    // ── 逐阶段求解端点（P?）：施工阶段工况只能由阶段入口推进 ─────────────
+    //
+    // 单工况 `/api/solve` 对 staged-construction 工况显式失败：阶段之间要传递
+    // 状态与安装构形，不能拆成独立静力工况。这里把工作台编排层的 `runStaged()`
+    // 暴露给浏览器；返回仍用 `SolveResponse` 为外壳，但 `cases` 是每个阶段末的
+    // **累计**结果，并额外带 `stages` / 默认 `caseName` 供结果页选择。
+    // 阶段结果不落一次性结果槽，本端点也不把 `runStaged` 的阶段结果写进
+    // `service.result()`；快照仍按阶段结果槽投影，避免两种运行模式互相顶替。
+    if (url.pathname === '/api/solve/staged' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error:
+            `当前 profile（${profileId}）没有装配结构工作台` +
+            '（bio-plugin-struct-workbench），无法逐阶段求解。',
+        })
+        return
+      }
+      if (respondSolveInProgress(response, '求解')) return
+      const body = await readBody(request)
+      let payload: {
+        workspace?: string
+        sections?: Record<string, string>
+        document?: unknown
+        mode?: unknown
+        caseName?: unknown
+      }
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      let prepared: PreparedSolveRequest
+      try {
+        // 与 `/api/solve` 同一条文档解析/严格打开路径：阶段求解也必须落在
+        // 工作台当前这份文档上，不能用另一份模型的结果去投影。
+        prepared = prepareSolveRequest(
+          host.ctx.structAnalysis,
+          solveRequestOfPayload(payload),
+          { session: documentSession, workspaceRoot: workspaceProjects },
+        )
+        openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
+      } catch (error) {
+        respondBackendSolveError(response, error)
+        return
+      }
+      const runStaged = host.ctx.structAnalysis.runStaged
+      if (typeof runStaged !== 'function') {
+        json(response, 503, {
+          error:
+            `当前结构工作台没有逐阶段求解能力（runStaged 不存在），无法求解包含施工阶段的文档。`,
+        })
+        return
+      }
+      try {
+        const staged = await runStaged.call(host.ctx.structAnalysis)
+        const projection = projectStagedRun(staged, stagedCaseNamesOf(prepared.document))
+        const solved = solveResponseOf(prepared, projection.run)
+        json(response, 200, {
+          ...solved,
+          caseName: projection.stageNames[projection.stageNames.length - 1],
+          stages: projection.stageNames,
+        })
+      } catch (error) {
         respondBackendSolveError(response, error)
       }
       return

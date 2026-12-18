@@ -215,6 +215,20 @@ export interface SolveResponse {
   readonly timeHistories?: SerializedTimeHistories
   readonly provenance: Provenance
   /**
+   * 本次结果默认展示的工况名。
+   *
+   * 施工阶段结果的展示投影用最后一个阶段名作为默认；一次性求解缺省（由界面按
+   * 文档工况顺序挑默认）。这里只影响展示选择，不改变结果数组的口径。
+   */
+  readonly caseName?: string
+  /**
+   * 施工阶段结果投影的阶段名（按施工顺序）；缺省 = 本次是一次性求解。
+   *
+   * 结果 `cases` 里每个阶段各有一条**阶段末累计**结果。该字段仅用于区域识别/
+   * 阶段选择，不让阶段结果冒充一次性荷载工况。
+   */
+  readonly stages?: readonly string[]
+  /**
    * 这次请求里被忽略/需要注意的事项。没有时是空数组，界面不必判 undefined。
    *
    * 目前只有一种：调用方显式传了 `mode: 'editable'`——求解永远严格打开。

@@ -1614,6 +1614,62 @@ async function runWorkbenchSolveStream(source, options = {}) {
 }
 
 /**
+ * 逐阶段求解桥接（P?）：`POST /api/solve/staged`。
+ *
+ * 阶段求解不能走 `/api/solve/stream`：后者按单工况/工况集合推进，遇到
+ * staged-construction 工况会显式拒绝（阶段间状态与安装构形必须由内核一次
+ * 推进）。本函数与普通求解走同一套结果落地：先派发 `bio:struct-solved` 给
+ * 视口，再重读工作台快照；返回体里同时带 `stages`（阶段名）与默认 `caseName`
+ * （最后一个阶段），供结果页的工况选择/默认展示。
+ */
+async function runWorkbenchSolveStaged(source) {
+  let response
+  try {
+    response = await fetch('/api/solve/staged', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        ...(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
+      }),
+    })
+  } catch (error) {
+    throw new Error(`逐阶段求解请求失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok) {
+    const message =
+      typeof payload?.error === 'string' && payload.error !== ''
+        ? payload.error
+        : typeof payload?.error?.message === 'string' && payload.error.message !== ''
+          ? payload.error.message
+          : `逐阶段求解失败（HTTP ${response.status}）`
+    throw new Error(message)
+  }
+  if (payload === null || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+    throw new Error(
+      '逐阶段求解响应缺少 cases 数组，视口无法落地阶段结果：服务端与客户端版本可能不一致。',
+    )
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
+  }
+  if (typeof source.reload === 'function') {
+    try {
+      await source.reload()
+    } catch (error) {
+      // 求解已经成功；快照重读失败不应被当成求解失败。
+      console.error('[bio] 逐阶段求解后重读工作台快照失败', error)
+    }
+  }
+  return payload
+}
+
+/**
  * 把求解桥接挂到工作台数据源上（客户端插件按 `source.run` / `source.runStream` 找入口）。
  *
  * 只在数据源**没有**同名方法时挂：别的宿主/后续桥接版本若已提供，以它为准。
@@ -1646,6 +1702,15 @@ function attachSolveBridge(structWorkbench) {
       configurable: true,
       writable: false,
       value: (solveId) => cancelSolveRequest({ solveId }),
+    })
+    attached = true
+  }
+  if (typeof structWorkbench.runStaged !== 'function') {
+    Object.defineProperty(structWorkbench, 'runStaged', {
+      enumerable: true,
+      configurable: true,
+      writable: false,
+      value: () => runWorkbenchSolveStaged(structWorkbench),
     })
     attached = true
   }

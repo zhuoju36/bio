@@ -15,8 +15,9 @@
  *   ② 主样本（三层框架示例，6 类可共存工况）：树计数 / 工况树 10 工况 + 4 组合；
  *      恒载（位移/反力）、模态（6 阶频率表）、时程（canvas 曲线）、屈曲、反应谱；
  *   ③ 几何非线性样本：nonlinear-static 求解并显示位移；
- *   ④ 三阶段施工样本：阶段树 / 3 阶段派生（33/66/99 单元）；演示宿主缺
- *      `runStaged` 桥接 → 界面明确报缺入口；单工况入口返回可操作 422；
+ *   ④ 三阶段施工样本：阶段树 / 3 阶段派生（33/66/99 单元）；演示宿主已通过
+ *      `/api/solve/staged` 桥接 `runStaged`；结果页给出 3 个阶段累计工况；
+ *      单工况入口仍返回可操作 422；
  *   ⑤ 控制台 0 非预期 error。
  *
  * 为什么主样本只有 6 类：`validate-document.ts` 的 `stage-analysis-type-unsupported`
@@ -563,6 +564,14 @@ try {
     '三阶段施工的 422 原因点名 solveStaged（可操作）',
     (stagedCase.json?.error?.message ?? '').slice(0, 120),
   )
+  const stagedAll = await postJson('/api/solve/staged', { workspace: STAGED_WORKSPACE })
+  expect(stagedAll.status === 200, '逐阶段求解端点 → 200', String(stagedAll.status))
+  expect((stagedAll.json?.stages ?? []).length === 3, '逐阶段响应带 3 个阶段名')
+  expect(
+    (stagedAll.json?.cases ?? []).length === 3,
+    '逐阶段响应按阶段给出 3 条累计结果工况',
+    (stagedAll.json?.cases ?? []).map((item) => item.name).join('、'),
+  )
 
   /* ───────── 3. HTTP：一次求解全部工况 + 4 条组合 ───────── */
   const full = await solve(WORKSPACE)
@@ -708,17 +717,32 @@ try {
   await stagedPage.locator('.bio-shell-ribbon-tab[data-tab="analysis"]').first().click()
   await wait(300)
   await stagedPage.locator('[data-command="struct.analysis.solve-staged"]').first().click({ force: true })
-  const stagedToast = await waitUntil(
-    async () => {
-      const text = await stagedPage.locator('.bio-toast, .bio-vtoast').allTextContents()
-      return text.find((item) => item.includes('runStaged')) ?? null
-    },
-    '逐阶段缺入口的明确提示',
-    10_000,
+  await waitUntil(
+    async () => (await activeTab(stagedPage)) === 'result',
+    '逐阶段求解切到「结果」页',
+    120_000,
   )
-  expect(stagedToast !== null, '逐阶段：宿主缺 runStaged 桥接 → 界面明确报缺入口', String(stagedToast))
-  expect((await stagedPage.locator('.bio-solve-dialog').count()) === 0, '逐阶段：缺入口时不弹求解对话框')
-  await shot(stagedPage, 'p145-09-staged-no-runstaged.png')
+  await waitUntil(
+    async () => (await stagedPage.locator('.bio-solve-dialog').count()) === 0,
+    '逐阶段求解收尾关闭对话框',
+    60_000,
+  )
+  const stagedToasts = await stagedPage.locator('.bio-toast, .bio-vtoast').allTextContents()
+  expect(
+    !stagedToasts.some((text) => /runStaged|没有提供逐阶段/.test(text)),
+    '逐阶段：不再报宿主缺入口',
+    stagedToasts.join(' | ').slice(0, 160),
+  )
+  await stagedPage.locator('[data-command="struct.result.case"]').first().click({ force: true })
+  await wait(400)
+  const stagedOptions = await stagedPage.locator('[role="option"]').allInnerTexts()
+  expect(
+    stagedOptions.filter((label) => label.includes('阶段')).length === 3,
+    '逐阶段：结果工况下拉出现 3 个阶段项',
+    stagedOptions.join(' | ').slice(0, 200),
+  )
+  await stagedPage.keyboard.press('Escape')
+  await shot(stagedPage, 'p145-09-staged-result.png')
 
   /* ───────── 7. 控制台 ───────── */
   expect(allConsoleErrors.length === 0, '控制台 0 条 error', allConsoleErrors.join(' | ').slice(0, 400))

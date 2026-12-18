@@ -65,6 +65,7 @@ export const CASE_COMMAND_ORDER = 90
 export const CASE_KIND_LABEL_KEYS = Object.freeze({
   loadCase: 'workbench.case.kind.load-case',
   combination: 'workbench.case.kind.combination',
+  stage: 'workbench.case.kind.stage',
 })
 
 /**
@@ -136,6 +137,13 @@ export function caseEntries(run, document) {
 
   const documentCases = caseNamesOf(document?.loadCases)
   const documentCombinations = caseNamesOf(document?.loadCombinations)
+  // 施工阶段投影的阶段名：它们不是文档荷载工况（不能给「工况」后缀），而是
+  // 每个阶段末累计结果；结果选择器上必须可辨认。
+  const stageNames = new Set(
+    (Array.isArray(run?.stages) ? run.stages : [])
+      .map((stage) => (typeof stage === 'string' ? stage : stage?.name))
+      .filter((name) => typeof name === 'string' && name !== ''),
+  )
 
   // 选项顺序 = **文档里的工况顺序**（恒载 / 活载 / 风…），不是求解器返回顺序。
   //
@@ -164,7 +172,11 @@ export function caseEntries(run, document) {
   for (const name of orderedNames) {
     if (typeof name !== 'string' || name === '') continue
     let label = name
-    if (documentCombinations.has(name)) {
+    if (stageNames.has(name)) {
+      // 阶段结果按阶段名索引，状态表同样按阶段名记录（finished 才可选）。
+      if (statuses !== undefined && statuses[name] !== 'finished') continue
+      label = `${name} · ${t(CASE_KIND_LABEL_KEYS.stage)}`
+    } else if (documentCombinations.has(name)) {
       label = `${name} · ${t(CASE_KIND_LABEL_KEYS.combination)}`
     } else {
       // 有状态表就只列 finished；没有状态表（旧宿主）就不过滤，见文件头。
