@@ -83,6 +83,8 @@ import type {
   CaseResult,
   ChainSolveInput,
   ChainSolveResult,
+  ElementCatenaryForce,
+  ElementCatenaryShape,
   ElementEndDisplacements,
   ElementEndForceBasis,
   ElementInitialStrain,
@@ -2861,6 +2863,10 @@ export class FemrsSolver implements StructSolverService {
     // 单元荷载随几何一次传入：壳走内核原生 pressure / 膜入口，
     // 共旋梁柱与塑性铰的 udl 折算成死荷载节点力（返回给 #applyLoads 合并施加）。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
+    // 悬链线索：密度不自重，自重以恒定 dead load 施加；显式线荷载走比例荷载。
+    // 必须在单元构造之后、求解之前调用，且不能再由 #nonlinearGravityNodalLoads
+    // 折算节点力（会重复计载）。
+    this.#applyCatenaryLoads(femrsModel, model, loadCase)
     this.#applyRestraints(
       femrsModel,
       model,
@@ -2870,13 +2876,14 @@ export class FemrsSolver implements StructSolverService {
     // 折算出的一致节点力必须与工况的 forces **先合并再 addLoad**（内核 addLoad 是
     // 覆盖语义，逐条施加会静默丢力），见 #applyLoads。
     //
-    // 索自重（P4-A）：内核非线性路径没有重力项，适配层把 ρ·A·L·g 拆成两端各半的
-    // 结点力并入参考荷载（与 `deadLoads` 同一条合并路径）。只对 cable 单元生效；
-    // 其它带密度的单元在这里显式失败（见 `#cableSelfWeightNodalLoads`）。
-    const cableSelfWeight = this.#cableSelfWeightNodalLoads(model, loadCase)
+    // 仍需折算成节点力的非线性自重（当前只剩张拉膜）：内核非线性路径没有重力项，
+    // 膜的自重 ρ·t·A₀·g 均分到四个结点并入参考荷载（与 `deadLoads` 同一条合并路径）。
+    // 悬链线索已在上面由 `#applyCatenaryLoads` 施加 dead load；其它带密度的单元
+    // 在这里显式失败（见 `#nonlinearGravityNodalLoads`）。
+    const gravityNodalLoads = this.#nonlinearGravityNodalLoads(model, loadCase)
     this.#applyLoads(femrsModel, model, loadCase, [
       ...nodalLoadsOfFrameDeadLoads(model, deadLoads),
-      ...cableSelfWeight,
+      ...gravityNodalLoads,
     ])
 
     const outcome = await backend.solve({
@@ -2921,6 +2928,18 @@ export class FemrsSolver implements StructSolverService {
       model,
       nonlinear.displacements,
     )
+    // 悬链线索结果与真实索形（cable 只在 nonlinear-static）：端力/张力/松弛
+    // 走专用字段；通用 globalEndForces 仍保留端力表，但索形必须来自内核采样。
+    const catenaryForces = await catenaryResultsOf(
+      backend,
+      femrsModel,
+      model,
+      nonlinear.displacements,
+    )
+    const catenaryShapes =
+      catenaryForces === undefined
+        ? undefined
+        : await catenaryShapesOf(backend, femrsModel, model, nonlinear.displacements)
     cases[loadCase.name] = {
       displacements: nonlinear.displacements,
       reactions: result.reactions,
@@ -2935,6 +2954,8 @@ export class FemrsSolver implements StructSolverService {
         ? {}
         : { solidStressesSkipped: solidStressResult.skipped }),
       ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
+      ...(catenaryForces === undefined ? {} : { catenaryForces }),
+      ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
     }
     return { cases, nonlinear }
   }
@@ -4083,9 +4104,9 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
       if (isCableElementType(element.type)) {
-        // 索只在 nonlinear-static 的 Newton 路径上才有"张紧 / 松弛"状态：
-        // 线性 solveStatic 会按 u=0 线性化成预应力桁架、不追踪松弛；模态 /
-        // 屈曲 / P-Δ / 时程都没有只拉状态量。IR 校验已报 `cable-requires-nonlinear`，
+        // 索只在 nonlinear-static 的 Newton 路径上才有悬链线平衡与"张紧 /
+        // 松弛"状态：线性 solveStatic、模态 / 屈曲 / P-Δ / 时程都没有这个
+        // 单元。IR 校验已报 `cable-requires-nonlinear`，
         // 这里再挡一次（solveCase 允许绕过校验直接调用）。
         if (mode !== 'nonlinear') {
           throw new Error(
@@ -4097,10 +4118,19 @@ export class FemrsSolver implements StructSolverService {
         }
         const endpoints = frameEndpoints(element, coords)
         const cable = this.#cableProperties(element)
-        // 内核 `addCable(id, n1, n2, e, a, eps0?, density?)`：eps0 是**内力**，
-        // 松弛时自然消失；density 只参与线性路径的自重/质量，非线性路径的
-        // 自重由调用方折算成节点力（见 `#solveNonlinearStatic` 的索自重分支）。
-        femrsModel.addCable(
+        // 内核 `addCatenaryCableFromStrain(...)`：`eps0` 仍按 L_s=L0(1+eps0)
+        // 给出无应力长度；density 只进集中质量，**不会自动产生自重**——自重与
+        // 显式线荷载都在 `#applyCatenaryLoads` 里用 setCatenaryDistributedLoad
+        // 以 dead / proportional 两种口径显式施加。
+        if (typeof femrsModel.addCatenaryCableFromStrain !== 'function') {
+          throw new Error(
+            `单元 ${element.id}（cable）需要弹性悬链线索单元，但当前 femrs 内核没有 ` +
+              '`addCatenaryCableFromStrain` 入口。请升级 @building-in-one/fem-wasm 到 0.3.0+ ' +
+              '（或把 FEMRS_MODULE 指向新的产物）；不会静默退回只受拉直线 Cable：' +
+              '那既不支持线荷载，也不会有真实悬链线索形。',
+          )
+        }
+        femrsModel.addCatenaryCableFromStrain(
           element.id,
           endpoints.n1,
           endpoints.n2,
@@ -4109,15 +4139,6 @@ export class FemrsSolver implements StructSolverService {
           cable.prestrain,
           cable.density,
         )
-        // 与线荷载同一立场：内核索没有 udl 入口，静默忽略会少荷载。
-        // IR 的 `loadComponents = 0` 已在校验层拒绝，这里再挡一次。
-        const distributed = distributedLoads.get(element.id)
-        if (distributed !== undefined) {
-          throw new Error(
-            `cable-line-load-unsupported: 单元 ${element.id}（cable）带分布荷载：` +
-              '内核索单元没有横向 / 轴向分布荷载入口。请改成节点荷载，或把索拆段。',
-          )
-        }
         continue
       }
       if (element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id) {
@@ -4941,31 +4962,21 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * **非线性静力的索自重**：折算成结点力（全局 `(0, 0, −W)`，两端各半）。
+   * **非线性静力仍需折算成结点力的自重**（当前只剩张拉膜）。
    *
-   * ## 为什么必须在适配层折算
+   * 悬链线索（cable）的密度只进集中质量，内核不会自动产生自重；它的自重由
+   * {@link #applyCatenaryLoads} 以恒定 dead distributed load 施加到单元本身，
+   * **不能**在这里再加两端节点力（那会重复计载）。张拉膜仍没有内核分布荷载
+   * 入口，所以 ρ·t·A₀·g 继续按参考构形均分到四个结点。
    *
-   * 内核的 Newton 路径（`solveNonlinear`）**没有重力项**——`Cable::self_weight`
-   * 只被 `solve_static_with_gravity` 的线性装配调用；`addCable(..., density)` 的
-   * density 在非线性求解里不会被读取。所以"自重 + 非线性静力"如果不在这里折算，
-   * 自重会被**静默丢掉**（结果看起来完整、实际少了索的自重垂度）。
-   *
-   * ## 口径（为什么两端各半）
-   *
-   * 索是等截面直杆，自重沿杆轴均匀分布 `w = ρ·A·g`（N/m）。对 2 结点线性
-   * 形函数，均布轴向荷载的一致结点力恰好是 `wL/2` 各端；竖向分量的方向与
-   * 杆轴无关（重力恒全局 −Z），所以两端各 `−W/2`（`W = wL`，含 gravity 系数）。
-   * 这与"把自重看成两端各承担一半质量"的集中质量模型一致，也是本适配层
-   * 唯一能证明与内核 `self_weight` 同量级的口径。
-   *
-   * ## 只支持**全索模型**
+   * ## 只支持全索 / 膜模型
    *
    * 框架 / 壳 / 实体在非线性路径里没有 density 入口；若它们也带自重，静默只施加
-   * 索的那一份会让总荷载偏小。因此只要模型里有"带密度的非索单元"，这里显式
+   * 一部分会让总荷载偏小。因此只要模型里有"带密度的非索/非膜单元"，这里显式
    * 失败并给出替代（把框架自重折算成节点力写入工况 forces）。IR 校验的
    * `loadcase-gravity-in-nonlinear` 按同一条判据放行 / 拒绝——两层是同一口径。
    */
-  #cableSelfWeightNodalLoads(
+  #nonlinearGravityNodalLoads(
     model: AnalysisModel,
     loadCase: AnalysisCase,
   ): readonly NodalLoadContribution[] {
@@ -4975,7 +4986,7 @@ export class FemrsSolver implements StructSolverService {
     const included = (elementId: number): boolean =>
       gravityFilter === undefined || gravityFilter.has(elementId)
     const acceleration = this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
-    // 结点坐标：索长 L 用来算总重 W = ρ·A·L·g。
+    // 结点坐标：张拉膜的参考面积用。
     const coords = new Map<number, readonly [number, number, number]>()
     for (const node of model.nodes) coords.set(node.id, node.coords)
     const loads: NodalLoadContribution[] = []
@@ -5038,62 +5049,79 @@ export class FemrsSolver implements StructSolverService {
         for (const node of corners) loads.push({ node, dof: 2, value: -weight / 4 })
         continue
       }
-      if (!isCableElementType(element.type)) {
-        if (density !== undefined && included(element.id)) {
-          throw new Error(
-            `loadcase-gravity-in-nonlinear: 工况「${loadCase.name}」带 gravity=${String(gravityFactor)}，` +
-              `但模型里的单元 ${element.id}（${element.type}）不是索 / 张拉膜、却带 density=${String(density)}：` +
-              '非线性静力的重力入口只实现了索与张拉膜的自重（折算成结点力）；' +
-              '框架 / 壳 / 实体的非线性自重没有装配路径，静默只加一部分会让总荷载偏小。' +
-              '请把这些单元的自重折算成结点力写入工况的 forces，或把 gravity 置 0。',
-          )
-        }
+      if (isCableElementType(element.type)) {
+        // 悬链线索自重走 `#applyCatenaryLoads` 的内核 dead load，
+        // 这里绝不能再折算节点力。
         continue
       }
-      if (!included(element.id)) continue
-      if (density === undefined) continue
-      const A = element.props?.['A']
-      if (typeof A !== 'number' || !Number.isFinite(A) || A <= 0) {
+      if (density !== undefined && included(element.id)) {
         throw new Error(
-          `单元 ${element.id}（cable）带 density 但 A=${describeValue(A)} 非法：` +
-            '自重按 ρ·A·L 计算，A 必须是正的有限数（m²）。',
+          `loadcase-gravity-in-nonlinear: 工况「${loadCase.name}」带 gravity=${String(gravityFactor)}，` +
+            `但模型里的单元 ${element.id}（${element.type}）既不是张拉膜（折算节点力）也不是悬链线索` +
+            `（走 dead load），却带 density=${String(density)}：` +
+            '框架 / 壳 / 实体的非线性自重没有装配路径，静默只加一部分会让总荷载偏小。' +
+            '请把这些单元的自重折算成结点力写入工况的 forces，或把 gravity 置 0。',
         )
       }
-      const [n1, n2] = element.nodes
-      const p1 = n1 === undefined ? undefined : coords.get(n1)
-      const p2 = n2 === undefined ? undefined : coords.get(n2)
-      if (p1 === undefined || p2 === undefined) {
-        throw new Error(
-          `单元 ${element.id}（cable）的两端结点坐标缺失，无法计算索长与自重；` +
-            '请检查模型结点表是否被裁剪。',
-        )
+    }
+    return loads
+  }
+
+  /**
+   * 给悬链线索施加本工况的分布荷载（内核 `setCatenaryDistributedLoad`）。
+   *
+   * - 显式 `ElementLoad` 来自派生层：只允许全局 / 重力方向、无 `ramp`，
+   *   用 `proportional = true` 施加，随非线性载荷因子 λ 缩放；
+   * - `gravity ≠ 0` 时材料自重 `ρ·A·g` 以 `[0, 0, −ρAg]` 作为**恒定 dead load**
+   *   施加；内核对 dead load 不乘 λ；
+   * - `gravityElements` 过滤与 `model.dofs < 3` 的 2D 限制与校验同口径；
+   * - 这一份不能同时经 `#nonlinearGravityNodalLoads` 折算成节点力，否则重复计载。
+   */
+  #applyCatenaryLoads(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+  ): void {
+    const cables = model.elements.filter((element) => isCableElementType(element.type))
+    if (cables.length === 0) return
+    const setDistributed = femrsModel.setCatenaryDistributedLoad
+    if (typeof setDistributed !== 'function') {
+      throw new Error(
+        '当前 femrs 内核没有 `setCatenaryDistributedLoad` 入口，无法给悬链线索施加自重 / ' +
+          '线荷载。请升级 @building-in-one/fem-wasm 到 0.3.0+，并把 FEMRS_MODULE 指向新的产物；' +
+          '不会静默忽略这部分荷载。',
+      )
+    }
+    const distributed = catenaryDistributedLoadByElement(loadCase, model)
+    const gravityFactor = loadCase.gravity ?? 0
+    const gravityFilter = this.#gravityElementFilter(model, loadCase)
+    const acceleration = this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
+    for (const element of cables) {
+      const load = distributed.get(element.id)
+      if (load !== undefined) {
+        setDistributed.call(femrsModel, element.id, load.wx, load.wy, load.wz, true)
       }
-      const length = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
-      if (!(length > 0)) {
-        throw new Error(`单元 ${element.id}（cable）长度为 0，无法计算自重。`)
-      }
-      // W = ρ·A·L·g·gravityFactor；两端各 −W/2（全局 −Z）。
-      const weight = density * A * length * acceleration * gravityFactor
-      if (!Number.isFinite(weight)) {
-        throw new Error(
-          `单元 ${element.id}（cable）自重 ${String(weight)} 不是有限数：` +
-            '请检查 density / A / 索长。',
-        )
-      }
-      if (weight === 0) continue
-      // 只加平动 Z 分量（dof 2）；模型 dofs < 3 时无法施加竖向自重，
-      // 这是 2D 模型的本构限制，不是静默丢弃。
+      if (gravityFactor === 0) continue
+      if (gravityFilter !== undefined && !gravityFilter.has(element.id)) continue
+      const density = this.#density(element)
+      if (density === undefined || density === 0) continue
+      const { A } = this.#cableProperties(element)
       if (model.dofs < 3) {
         throw new Error(
           `工况「${loadCase.name}」带 gravity，但模型自由度数 dofs=${String(model.dofs)} < 3：` +
-            '重力是全局 −Z 方向，2 自由度（只 uX/uY）模型没有竖向自由度，自重无法施加。' +
-            '请用 3 个以上自由度的模型，或把 gravity 置 0。',
+            '重力是全局 −Z 方向，2 自由度（只 uX/uY）模型没有竖向自由度，' +
+            '悬链线索的自重无法作为 dead load 施加。请用 3 个以上自由度的模型，或把 gravity 置 0。',
         )
       }
-      loads.push({ node: n1!, dof: 2, value: -weight / 2 })
-      loads.push({ node: n2!, dof: 2, value: -weight / 2 })
+      const weight = density * A * acceleration * gravityFactor
+      if (!Number.isFinite(weight)) {
+        throw new Error(
+          `单元 ${element.id}（cable）自重 ${String(weight)} 不是有限数：请检查 density / A / gravity。`,
+        )
+      }
+      if (weight === 0) continue
+      setDistributed.call(femrsModel, element.id, 0, 0, -weight, false)
     }
-    return loads
   }
 
   /**
@@ -5104,8 +5132,8 @@ export class FemrsSolver implements StructSolverService {
    * 就显式失败，不拿一个"看起来合理"的面积继续算。
    *
    * `prestrain` 是均匀无应力应变 ε0：缺省 / null = 0；必须有限且 > −1
-   * （无应力长度 `L0·(1+ε0)` 必须为正）。`density` 缺省 = 0（不产生自重 / 质量），
-   * 给出时必须是非负有限数。
+   * （无应力长度 `L0·(1+ε0)` 必须为正）。`density` 缺省 = 0（无质量；悬链线
+   * 内核也不会自动产生自重），给出时必须是非负有限数。
    */
   #cableProperties(element: AnalysisElement): {
     readonly E: number
@@ -7029,11 +7057,15 @@ async function runFemrsQuery(
   program: FemrsModelProgram,
   kind: FemrsQueryKind,
   displacements: Float64Array,
+  extra: {
+    readonly catenaryElementIds?: readonly number[]
+    readonly pointsPerElement?: number
+  } = {},
 ): Promise<unknown> {
   if (backend.query === undefined) {
     throw new FemrsQueryUnavailableError(kind, backend.kind)
   }
-  const outcome = await backend.query({ kind, program, displacements })
+  const outcome = await backend.query({ kind, program, displacements, ...extra })
   return outcome.values
 }
 
@@ -7064,20 +7096,49 @@ function queryUnavailableMessage(
       '请升级原生 sidecar 或改用 WASM 后端。不会静默不返回应力。'
     )
   }
+  if (query === 'tension-membrane') {
+    if (backendKind === 'wasm') {
+      return (
+        `模型里含 ${count} 个张拉膜单元（tension-membrane4），但当前 femrs WASM ` +
+        '产物没有 `tensionMembraneResults` 入口。张拉膜必须给出膜力 Nx/Ny/Nxy 与松弛标记' +
+        '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——本适配层需要 ' +
+        '`tensionMembraneResults(disp)`。不会静默不给结果：那会让"张拉膜已算完"与' +
+        '"没有膜力结果"分不开。'
+      )
+    }
+    return (
+      `模型里含 ${count} 个张拉膜单元（tension-membrane4），但当前原生 femrs 后端` +
+      '（协议 v2 握手）没有声明/实现 `tensionMembraneResults` 查询。' +
+      '张拉膜必须给出膜力与松弛标记；请升级原生 sidecar 或改用 WASM 后端。' +
+      '不会静默不给结果。'
+    )
+  }
+  if (query === 'catenary') {
+    if (backendKind === 'wasm') {
+      return (
+        `模型里含 ${count} 个悬链线索单元（cable），但当前 femrs WASM 产物没有 ` +
+        '`catenaryResults` 入口。悬链线索必须给出端力 / 两端张力 / 最小张力 / 松弛状态，' +
+        '不能用 j 端范数代替。请升级 @building-in-one/fem-wasm 到 0.3.0+，或把 ' +
+        'FEMRS_MODULE 指向新的产物。不会静默不给结果。'
+      )
+    }
+    return (
+      `模型里含 ${count} 个悬链线索单元（cable），但当前原生 femrs 后端没有声明/实现 ` +
+      '`query.catenary`；请升级原生 sidecar，或改用 WASM 后端（真实索形当前只在 WASM 提供）。'
+    )
+  }
+  // catenary-shape
   if (backendKind === 'wasm') {
     return (
-      `模型里含 ${count} 个张拉膜单元（tension-membrane4），但当前 femrs WASM ` +
-      '产物没有 `tensionMembraneResults` 入口。张拉膜必须给出膜力 Nx/Ny/Nxy 与松弛标记' +
-      '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——本适配层需要 ' +
-      '`tensionMembraneResults(disp)`。不会静默不给结果：那会让"张拉膜已算完"与' +
-      '"没有膜力结果"分不开。'
+      `模型里含 ${count} 个悬链线索单元（cable），但当前 femrs WASM 产物没有 ` +
+      '`sampleCatenaryPoints` 入口。真实索形需要该入口；请升级 @building-in-one/fem-wasm ' +
+      '到 0.3.0+，或用 FEMRS_MODULE 指向新的产物。不会用直线冒充真实悬链线索形。'
     )
   }
   return (
-    `模型里含 ${count} 个张拉膜单元（tension-membrane4），但当前原生 femrs 后端` +
-    '（协议 v2 握手）没有声明/实现 `tensionMembraneResults` 查询。' +
-    '张拉膜必须给出膜力与松弛标记；请升级原生 sidecar 或改用 WASM 后端。' +
-    '不会静默不给结果。'
+    `模型里含 ${count} 个悬链线索单元（cable），但当前原生 femrs 后端（协议 v2 握手）` +
+    '没有悬链线索形采样入口；真实索形只在 WASM 提供。请改用 WASM 后端，' +
+    '或用 auto 策略让本次求解回退到 WASM。'
   )
 }
 
@@ -7133,6 +7194,190 @@ async function tensionMembraneForcesOf(
       slack: entry['slack'] === true,
       area: finite(entry['area'], `${where}.area`),
     }
+  })
+}
+
+/** 悬链线索形默认采样点数（含两端；与前端绘制约定一致）。 */
+const CATENARY_SHAPE_POINTS = 21
+
+/**
+ * 读取悬链线索的端力 / 张力 / 松弛结果（`catenaryResults`）。
+ *
+ * 模型里没有 cable 时缺省（不改变既有结果对象）；有 cable 但后端缺失入口 /
+ * 返回坏形状时显式失败。结果按模型单元顺序返回。
+ */
+async function catenaryResultsOf(
+  backend: FemrsBackend,
+  femrsModel: FemrsBackendModel,
+  model: AnalysisModel,
+  displacements: Float64Array,
+): Promise<readonly ElementCatenaryForce[] | undefined> {
+  const cables = model.elements.filter((element) => isCableElementType(element.type))
+  if (cables.length === 0) return undefined
+  let raw: unknown
+  try {
+    raw = await runFemrsQuery(backend, femrsModel.program, 'catenary', displacements)
+  } catch (error) {
+    if (error instanceof FemrsQueryUnavailableError) {
+      throw new Error(queryUnavailableMessage(backend.kind, 'catenary', cables.length))
+    }
+    throw error
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `femrs 的 catenaryResults(disp) 必须返回数组（实际 ${typeof raw}）；` +
+        `无法把悬链线索结果交给结果契约。请检查 femrs ${queryBackendLabel(backend.kind)}版本。`,
+    )
+  }
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+  const finite = (value: unknown, where: string): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`femrs 的悬链线索结果 ${where}=${String(value)} 不是有限数；无法作为结果使用。`)
+    }
+    return value
+  }
+  const vector3 = (value: unknown, where: string): readonly [number, number, number] => {
+    const arrayLike =
+      typeof value === 'object' && value !== null
+        ? (value as { readonly length?: unknown })
+        : undefined
+    if (arrayLike === undefined || arrayLike.length !== 3) {
+      throw new Error(`femrs 的悬链线索结果 ${where} 必须是长度为 3 的全局向量。`)
+    }
+    const vector = Array.from(value as ArrayLike<number>)
+    if (vector.some((component) => typeof component !== 'number' || !Number.isFinite(component))) {
+      throw new Error(`femrs 的悬链线索结果 ${where} 含非有限分量。`)
+    }
+    return [vector[0]!, vector[1]!, vector[2]!]
+  }
+  const cableIds = new Set(cables.map((element) => element.id))
+  const byElement = new Map<number, ElementCatenaryForce>()
+  for (const [index, entry] of raw.entries()) {
+    if (!isRecord(entry)) throw new Error(`femrs 的悬链线索结果 [${index}] 必须是对象。`)
+    const where = `[${index}]`
+    const element = finite(entry['element'], `${where}.element`)
+    if (!Number.isInteger(element) || element <= 0) {
+      throw new Error(`femrs 的悬链线索结果 ${where}.element=${String(element)} 不是正整数。`)
+    }
+    if (!cableIds.has(element)) {
+      throw new Error(`femrs 的悬链线索结果 ${where} 引用了模型里不是 cable 的单元 ${element}。`)
+    }
+    if (byElement.has(element)) {
+      throw new Error(`femrs 的悬链线索结果里单元 ${element} 重复。`)
+    }
+    const slack = entry['slack']
+    if (typeof slack !== 'boolean') {
+      throw new Error(`femrs 的悬链线索结果 ${where}.slack 必须是布尔值。`)
+    }
+    byElement.set(element, {
+      element,
+      endForce1: vector3(entry['endForce1'], `${where}.endForce1`),
+      endForce2: vector3(entry['endForce2'], `${where}.endForce2`),
+      tension1: finite(entry['tension1'], `${where}.tension1`),
+      tension2: finite(entry['tension2'], `${where}.tension2`),
+      minTension: finite(entry['minTension'], `${where}.minTension`),
+      slack,
+    })
+  }
+  if (byElement.size !== cables.length) {
+    const missing = cables.filter((element) => !byElement.has(element.id)).map((element) => element.id)
+    throw new Error(
+      `femrs 的 catenaryResults(disp) 返回 ${byElement.size} 个悬链线索结果，但模型里有 ` +
+        `${cables.length} 个 cable 单元；缺少单元 ${missing.join('、')} 的结果——不能按"没有结果"处理。`,
+    )
+  }
+  return cables.map((element) => {
+    const result = byElement.get(element.id)
+    if (result === undefined) {
+      throw new Error(`femrs 缺少 cable 单元 ${element.id} 的悬链线索结果。`)
+    }
+    return result
+  })
+}
+
+/**
+ * 读取悬链线索的真实变形索形采样点（`sampleCatenaryPoints`）。
+ *
+ * 后端没有该入口时显式失败；`auto` 后端选择在能力检查阶段会优先落回 WASM。
+ * 返回每个 cable 的全局、未放大的真实坐标（默认 21 点）。
+ */
+async function catenaryShapesOf(
+  backend: FemrsBackend,
+  femrsModel: FemrsBackendModel,
+  model: AnalysisModel,
+  displacements: Float64Array,
+): Promise<readonly ElementCatenaryShape[] | undefined> {
+  const cables = model.elements.filter((element) => isCableElementType(element.type))
+  if (cables.length === 0) return undefined
+  let raw: unknown
+  try {
+    raw = await runFemrsQuery(backend, femrsModel.program, 'catenary-shape', displacements, {
+      catenaryElementIds: cables.map((element) => element.id),
+      pointsPerElement: CATENARY_SHAPE_POINTS,
+    })
+  } catch (error) {
+    if (error instanceof FemrsQueryUnavailableError) {
+      throw new Error(queryUnavailableMessage(backend.kind, 'catenary-shape', cables.length))
+    }
+    throw error
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `femrs 的悬链线索形采样必须返回数组（实际 ${typeof raw}）；` +
+        `无法把真实索形交给结果契约。请检查 femrs ${queryBackendLabel(backend.kind)}版本。`,
+    )
+  }
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+  const cableIds = new Set(cables.map((element) => element.id))
+  const byElement = new Map<number, ElementCatenaryShape>()
+  for (const [index, entry] of raw.entries()) {
+    if (!isRecord(entry)) throw new Error(`femrs 的悬链线索形 [${index}] 必须是对象。`)
+    const element = entry['element']
+    if (typeof element !== 'number' || !Number.isInteger(element) || !cableIds.has(element)) {
+      throw new Error(`femrs 的悬链线索形 [${index}].element=${String(element)} 不是模型里的 cable 单元。`)
+    }
+    if (byElement.has(element)) {
+      throw new Error(`femrs 的悬链线索形里单元 ${element} 重复。`)
+    }
+    const pointsRaw = entry['points']
+    const arrayLike =
+      typeof pointsRaw === 'object' && pointsRaw !== null
+        ? (pointsRaw as { readonly length?: unknown })
+        : undefined
+    if (arrayLike === undefined || typeof arrayLike.length !== 'number') {
+      throw new Error(`femrs 的悬链线索形 [${index}].points 必须是坐标数组。`)
+    }
+    const flat = Array.from(pointsRaw as ArrayLike<number>)
+    if (flat.length < 6 || flat.length % 3 !== 0) {
+      throw new Error(
+        `femrs 的悬链线索形 [${index}].points 长度 ${String(flat.length)} 非法：` +
+          '必须是至少两个三维点（长度 ≥ 6 且为 3 的倍数）。',
+      )
+    }
+    if (flat.some((component) => typeof component !== 'number' || !Number.isFinite(component))) {
+      throw new Error(`femrs 的悬链线索形 [${index}].points 含非有限坐标。`)
+    }
+    const points: [number, number, number][] = []
+    for (let at = 0; at < flat.length; at += 3) {
+      points.push([flat[at]!, flat[at + 1]!, flat[at + 2]!])
+    }
+    byElement.set(element, { element, points })
+  }
+  if (byElement.size !== cables.length) {
+    const missing = cables.filter((element) => !byElement.has(element.id)).map((element) => element.id)
+    throw new Error(
+      `femrs 的悬链线索形返回 ${byElement.size} 个单元，但模型里有 ${cables.length} 个 cable；` +
+        `缺少单元 ${missing.join('、')} 的索形。`,
+    )
+  }
+  return cables.map((element) => {
+    const shape = byElement.get(element.id)
+    if (shape === undefined) {
+      throw new Error(`femrs 缺少 cable 单元 ${element.id} 的悬链线索形。`)
+    }
+    return shape
   })
 }
 
@@ -8164,8 +8409,9 @@ function endForceBasisOf(
   // 它虽然只在 nonlinear-static 下可用，但内核给的是构件局部端面力，不是全局分量。
   // 这条必须放在 `path === 'nonlinear'` 之前，否则会被错标成 global。
   if (elementType === FRAME3D_PLASTIC_ELEMENT_TYPE.id) return 'local'
-  // 只受拉索（P4-A）：`local_end_forces` 的默认实现返回**全局节点分量**
-  // （2D 4 元组 / 3D 6 元组），与共旋桁架同口径；轴力 = j 端平动分量范数。
+  // 悬链线索（P4-A 升级）：`local_end_forces` 的默认实现返回**全局节点分量**
+  // （2D 4 元组 / 3D 6 元组），与共旋桁架同口径。沿程张力与索形由专用
+  // catenaryResults / sampleCatenaryPoints 恢复，不能再用 j 端范数代替。
   if (isCableElementType(elementType)) return 'global'
   if (path === 'nonlinear') return 'global'
   if (elementType === 'frame3d') return 'local'
@@ -8360,6 +8606,62 @@ function elementDistributedLoadByElement(
       existing.z2 += z2
     } else {
       byElement.set(load.element, { y1, y2, z1, z2 })
+    }
+  }
+  return byElement
+}
+
+/**
+ * 悬链线索的全局均布荷载（N/m，沿无应力弧长）。与 frame3d 的局部
+ * `[qx,qy,qz]` 不同，IR 的 cable `ElementLoad.components` 本身就是全局
+ * `[wx,wy,wz]`。
+ */
+interface CatenaryDistributedLoad {
+  wx: number
+  wy: number
+  wz: number
+}
+
+/**
+ * 把本工况的 cable 单元荷载汇总成全局悬链线向量。
+ *
+ * 只读取实际目标为 cable 的 `ElementLoad`；`ramp` 由 IR 校验拒绝（内核没有
+ * 两端集度入口），这里再做一次防线：遇到 cable 的 ramp 就直接失败，不静默
+ * 当作均布。多条荷载按分量求和。
+ */
+function catenaryDistributedLoadByElement(
+  loadCase: AnalysisCase | undefined,
+  model: AnalysisModel,
+): ReadonlyMap<number, CatenaryDistributedLoad> {
+  const byElement = new Map<number, CatenaryDistributedLoad>()
+  if (loadCase === undefined) return byElement
+  const cableIds = new Set(
+    model.elements.filter((element) => isCableElementType(element.type)).map((element) => element.id),
+  )
+  for (const load of loadCase.elementLoads ?? []) {
+    if (!cableIds.has(load.element)) continue
+    if (load.ramp !== undefined) {
+      throw new Error(
+        `cable-line-load-uniform-only: 单元 ${load.element}（cable）的分布荷载带 ramp；` +
+          '悬链线索只接受均布全局向量，不能表达两端不同集度。',
+      )
+    }
+    const wx = load.components[0] ?? 0
+    const wy = load.components[1] ?? 0
+    const wz = load.components[2] ?? 0
+    if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
+      throw new Error(
+        `cable-line-load-invalid: 单元 ${load.element}（cable）的分布荷载含非有限分量。`,
+      )
+    }
+    if (wx === 0 && wy === 0 && wz === 0) continue
+    const existing = byElement.get(load.element)
+    if (existing !== undefined) {
+      existing.wx += wx
+      existing.wy += wy
+      existing.wz += wz
+    } else {
+      byElement.set(load.element, { wx, wy, wz })
     }
   }
   return byElement

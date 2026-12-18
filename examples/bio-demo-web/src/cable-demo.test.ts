@@ -88,7 +88,20 @@ test('cable-suspension 真机：轴力全为拉、反力平衡、水平分力守
   assert.ok(section !== undefined)
   const density = (material.elastic.density * 1000) / 9.80665
   const span = 10
-  const weight = density * section.area * span * 9.80665
+  // 悬链线自重按无应力长度 ρ·A·g·L_s 施加（不是几何弦长）；本样例 ε0=−0.1%，L_s=9.99 m。
+  const coords = new Map(model.nodes.map((node) => [node.id, node.coords]))
+  let unstressedLength = 0
+  for (const element of model.elements) {
+    const [n1, n2] = element.nodes
+    assert.ok(n1 !== undefined && n2 !== undefined)
+    const p1 = coords.get(n1)
+    const p2 = coords.get(n2)
+    assert.ok(p1 !== undefined && p2 !== undefined)
+    const l0 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+    const eps0 = Number(element.props?.['prestrain'] ?? 0)
+    unstressedLength += l0 * (1 + eps0)
+  }
+  const weight = density * section.area * unstressedLength * 9.80665
   const pointLoad = 20_000
   const reactions = caseResult.reactions
   assert.ok(reactions !== undefined)
@@ -110,29 +123,17 @@ test('cable-suspension 真机：轴力全为拉、反力平衡、水平分力守
   // ── 水平分力守恒（无水平外荷载 ⇒ 各段 H 相同）────────────────────
   const displacements = caseResult.displacements
   assert.ok(displacements !== undefined)
-  const deformed = new Map()
-  for (const [index, node] of model.nodes.entries()) {
-    const base = index * model.dofs
-    deformed.set(node.id, [
-      node.coords[0] + (displacements[base] ?? 0),
-      node.coords[1] + (displacements[base + 1] ?? 0),
-      node.coords[2] + (displacements[base + 2] ?? 0),
-    ])
-  }
+  const catenaryByElement = new Map(
+    (caseResult.catenaryForces ?? []).map((entry) => [entry.element, entry]),
+  )
+  assert.equal(caseResult.catenaryForces?.length, model.elements.length)
+  assert.equal(caseResult.catenaryShapes?.length, model.elements.length)
   const horizontalComponents = []
   for (const element of model.elements) {
-    const [n1, n2] = element.nodes
-    const p1 = deformed.get(n1)
-    const p2 = deformed.get(n2)
-    assert.ok(p1 !== undefined && p2 !== undefined)
-    const dx = p2[0] - p1[0]
-    const dy = p2[1] - p1[1]
-    const dz = p2[2] - p1[2]
-    const length = Math.hypot(dx, dy, dz)
-    const force = forces.forces.find((entry) => entry.elementId === element.id)?.force
-    assert.ok(force !== undefined)
-    // 水平（X）分力：N·|dx|/l。
-    horizontalComponents.push((force * Math.abs(dx)) / length)
+    const entry = catenaryByElement.get(element.id)
+    assert.ok(entry !== undefined, `cable 单元 ${element.id} 必须给出悬链线结果`)
+    // 端力是全局向量；无水平外荷载时各段端力的水平（X）分量应守恒。
+    horizontalComponents.push(Math.abs(entry.endForce2[0]))
   }
   const first = horizontalComponents[0]
   assert.ok(first !== undefined)

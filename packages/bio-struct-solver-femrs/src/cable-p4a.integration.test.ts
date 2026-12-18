@@ -21,16 +21,17 @@ import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
 
 /**
- * P4-A 索（`cable`）真机集成：只受拉 + 几何非线性 + 预应变。
+ * P4-A 索（`cable`）真机集成：现在由内核弹性悬链线索 `CatenaryCable` 实现。
  *
  * 三条判据：
  *  1. **线性路径显式拒绝**：IR 校验报 `cable-requires-nonlinear`，求解器不把它
  *     当桁架 / 框架静默算；
- *  2. **预应力解析对拍**：两端固定 + ε0 的索轴力 `N = EA·(−ε0)`；
+ *  2. **预应力解析对拍**：两端固定 + ε0 的悬链线张力
+ *     `N = EA·(L0/L_s − 1) = EA·(−ε0/(1+ε0))`（有限应变口径，L_s=L0(1+ε0)）；
  *  3. **几何非线性解析对拍**：水平两段索 + 中点竖向荷载，解一个标量方程
  *     `EA(r−1) = P·r / (2·√(r²−1))`，与内核的顶点位移 / 轴力对拍；
- *  4. **自重口径**：非线性路径没有重力项，适配层把 `ρALg` 折算成两端各半的
- *     结点力；总反力 = 总自重、中点下垂为正。
+ *  4. **自重口径**：内核密度不自重，适配层以恒定 dead distributed load
+ *     `[0,0,−ρAg]` 施加；总反力 = 总自重、中点下垂为正。
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -132,7 +133,7 @@ test('线性静力遇到 cable：IR 校验显式 cable-requires-nonlinear，求�
   )
 })
 
-test('预应变解析对拍：N = EA·(−ε0)（两端固定、无外荷载）', { skip: SKIP }, async () => {
+test('预应变解析对拍：N = EA·(−ε0/(1+ε0))（两端固定、无外荷载，L_s=L0(1+ε0)）', { skip: SKIP }, async () => {
   const eps0 = -0.002
   const model: AnalysisModel = {
     dofs: 3,
@@ -155,10 +156,12 @@ test('预应变解析对拍：N = EA·(−ε0)（两端固定、无外荷载）'
   assert.equal(report.forces.length, 1, '必须有一根索的轴力结果')
   const force = report.forces[0]!
   assert.equal(force.elementId, 1)
-  // 预张：ε0 < 0 ⇒ N = EA·(−ε0) = 4e8 × 0.002 = 8e5 N（拉为正）
+  // 预张：L_s=L0(1+ε0)、几何长度仍是 L0，所以悬链线张力
+  // N = EA·(L0/L_s − 1) = EA·(−ε0/(1+ε0))；为负 ε0 时拉为正。
+  const expected = EA * (-eps0 / (1 + eps0))
   assert.ok(
-    Math.abs(force.force - EA * -eps0) < 1e-6 * EA * -eps0,
-    `轴力 ${force.force} 与解析 ${EA * -eps0} 不符`,
+    Math.abs(force.force - expected) < 1e-6 * expected,
+    `轴力 ${force.force} 与解析 ${expected} 不符（L_s=L0(1+ε0) 的有限应变口径）`,
   )
   assert.equal(force.state, 'taut')
 })
@@ -237,7 +240,7 @@ test('几何非线性解析对拍：两段索 + 中点竖向荷载的垂度与�
   )
 })
 
-test('非线性自重：ρALg 折算成结点力，总反力 = 总自重、中点下垂', { skip: SKIP }, async () => {
+test('非线性自重：悬链线 dead load [0,0,−ρAg]，总反力 = 总自重、中点下垂', { skip: SKIP }, async () => {
   const density = 7850
   const span = 10
   const elementCount = 4
@@ -284,6 +287,56 @@ test('非线性自重：ρALg 折算成结点力，总反力 = 总自重、中�
   for (const force of report.forces) {
     assert.ok(force.force > 0, '自重垂度下索必须张紧')
   }
+})
+
+test('显式线荷载：cable 的全局均布向量走比例荷载（不作为结点力，也不被拒绝）', { skip: SKIP }, async () => {
+  const span = 10
+  const q = 1000
+  const model: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [span, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'cable', nodes: [1, 2], props: cableProps() }],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      // 留一个竖向自由度，避免"全固定 = 没有自由自由度"被内核拒绝；
+      // 这里只保留 x/z 固定，i 端竖向支座反力应等于整根索的总线荷载。
+      { node: 2, fixed: 0b101 },
+    ],
+    cases: [
+      cableCase('线荷载', {
+        elementLoads: [{ element: 1, components: [0, 0, -q] }],
+      }),
+    ],
+  }
+  const result = await solver().solve(model)
+  const caseResult = nonlinearCaseResult(result, '线荷载')
+  let verticalReaction = 0
+  for (const [index, node] of model.nodes.entries()) {
+    if (node.id !== 1 && node.id !== 2) continue
+    verticalReaction += caseResult.reactions![index * 3 + 2]!
+  }
+  assert.ok(
+    Math.abs(verticalReaction - q * span) < 1e-6 * q * span,
+    `竖向总反力 ${verticalReaction} 应等于总比例线荷载 ${q * span}（N）`,
+  )
+  const report = cableAxialForceReport(caseResult)
+  assert.equal(report.forces.length, 1)
+  assert.ok(report.forces[0]!.force > 0, '垂度下索必须张紧')
+  assert.equal(caseResult.catenaryForces?.length, 1, '悬链线索必须给出专用结果')
+  assert.equal(caseResult.catenaryForces?.[0]?.slack, false)
+  assert.ok((caseResult.catenaryForces?.[0]?.tension1 ?? 0) > 0)
+  assert.ok((caseResult.catenaryForces?.[0]?.tension2 ?? 0) > 0)
+  assert.ok((caseResult.catenaryForces?.[0]?.minTension ?? 0) > 0)
+  const shape = caseResult.catenaryShapes?.[0]
+  assert.ok(shape !== undefined, '悬链线索必须给出真实索形采样')
+  assert.equal(shape.points.length, 21)
+  assert.ok(
+    shape.points.every((point) => point.length === 3 && point.every(Number.isFinite)),
+    '索形采样点必须是有限的全局三维坐标',
+  )
 })
 
 test('斜拉小框架：frame3d-corotational + cable 混合装配，线性单元不参与', { skip: SKIP }, async () => {

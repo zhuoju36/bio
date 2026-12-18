@@ -97,6 +97,7 @@ import {
 import { resolveViewportHostModeFromWindow } from './viewport-host-mode.js'
 import {
   buildEndDisplacementIndex,
+  catenaryCurvePoints,
   createWarnOnce,
   displacedPoint,
   displacementMismatch,
@@ -4739,13 +4740,38 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @param {{
      *   displacements: unknown, scale: number, values: ArrayLike<number>,
      *   range: object|null, mode: string, endDisplacements?: object|null,
+     *   catenaryShapes?: readonly {element: number, points: readonly (readonly number[])[]}[]|null,
      * }} options
      * @returns {{ renderedNodes: number }} 实际着色的结点数（0 = 没有范围或全是坏点）
      */
-    const drawDisplacedShape = ({ displacements, scale, values, range, mode, endDisplacements }) => {
+    const drawDisplacedShape = ({
+      displacements,
+      scale,
+      values,
+      range,
+      mode,
+      endDisplacements,
+      catenaryShapes,
+    }) => {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
       const nodes = geometry?.nodes ?? []
+      // 悬链线索索形：只认服务端按内核 sampleCatenaryPoints 返回的真实坐标。
+      // 缺数据时按两端位移画直线（不伪造 Hermite / 垂度）。
+      const catenaryShapeByElement = new Map()
+      if (Array.isArray(catenaryShapes)) {
+        for (const shape of catenaryShapes) {
+          if (
+            shape !== null &&
+            typeof shape === 'object' &&
+            Number.isFinite(shape.element) &&
+            Array.isArray(shape.points) &&
+            shape.points.length >= 2
+          ) {
+            catenaryShapeByElement.set(shape.element, shape.points)
+          }
+        }
+      }
       // 面的显示模式独立于框架（P157）：`filled` 才画变形后的填充面，
       // `hidden` 连板/墙的变形轮廓也不画（用户选的是"面隐藏"）。
       const surfacePath = surfaceDisplayPath(store.surfaceDisplayMode)
@@ -4892,6 +4918,30 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const node0 = nodesByNodeId.get(member.nodeIds?.[0])
         const node1 = nodesByNodeId.get(member.nodeIds?.[1])
         if (node0 === undefined || node1 === undefined) continue
+        // 悬链线索：真实索形由服务端内核采样。显示放大只沿参考弦与采样点
+        // 之间插值（p = chord + scale·(sampled − chord)）；端点因此仍与
+        // displacedPoint 一致。6DOF 节点转角绝不能参与索形（那会假弯曲）。
+        if (member.type === 'cable') {
+          const shape = catenaryShapeByElement.get(member.elementId)
+          let curvePoints =
+            shape === undefined
+              ? []
+              : catenaryCurvePoints(node0.coords, node1.coords, shape, scale)
+          if (curvePoints.length < 2) {
+            const p0 = displacedPoint(node0, displacements, dofs, scale, warnOnce)
+            const p1 = displacedPoint(node1, displacements, dofs, scale, warnOnce)
+            if (p0 === undefined || p1 === undefined) continue
+            curvePoints = [p0, p1]
+          }
+          let colors = null
+          if (range !== null) {
+            const startValue = values[node0.id - 1]
+            const endValue = values[node1.id - 1]
+            colors = gradientVertexColors(curvePoints.length, startValue, endValue, range, { mode })
+          }
+          addDeformedPolyline(curvePoints, colors)
+          continue
+        }
         // 释放模型的单元端位移路径：按单元取局部 12 元组 → 全局端点/转角。
         // 表里没有该单元 / 口径不是 frame3d 局部 / 数据坏时回退到结点路径。
         let endCurve
@@ -5074,6 +5124,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         mode,
         // T4b：有释放时按单元端位移画（组合结果已由 T4a 合成同一字段）。
         endDisplacements: caseResult.elementEndDisplacements,
+        // 悬链线索的真实索形（cable 专用；其它单元走了不同分支）。
+        catenaryShapes: caseResult.catenaryShapes,
       })
 
       // 色标跟着**这一类结果**：点被藏起来但仍有变形线时保留图例；

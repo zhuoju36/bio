@@ -515,6 +515,89 @@ test('序列化：不丢工况/不把缺数组补成空数组（缺与空是两�
   assert.equal('reactions' in (serialized.result.cases['恒载'] ?? {}), false)
 })
 
+test('序列化：全局端力 / 张拉膜 / 悬链线结果透传为普通数组，不静默丢弃', () => {
+  const run = sampleRun({
+    result: legacyResult({
+      cases: {
+        索: {
+          displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
+          globalEndForces: {
+            values: new Float64Array([1, 2, 3, 4, 5, 6]),
+            offsets: new Uint32Array([0, 6]),
+            elementIds: new Uint32Array([7]),
+            bases: ['global'],
+            types: ['cable'],
+          },
+          tensionMembraneForces: [
+            {
+              element: 8,
+              nx: 1,
+              ny: 2,
+              nxy: 3,
+              sigmaX: 4,
+              sigmaY: 5,
+              tauXY: 6,
+              principalMax: 7,
+              principalMin: 8,
+              slack: false,
+              area: 9,
+            },
+          ],
+          catenaryForces: [
+            {
+              element: 7,
+              endForce1: [1, 2, 3],
+              endForce2: [-1, -2, -3],
+              tension1: 3.7416573867739413,
+              tension2: 3.7416573867739413,
+              minTension: 3.7416573867739413,
+              slack: false,
+            },
+          ],
+          catenaryShapes: [
+            {
+              element: 7,
+              points: [
+                [0, 0, 0],
+                [1, -0.5, 0],
+                [2, 0, 0],
+              ],
+            },
+          ],
+        },
+      },
+      provenance: sampleRun().result.provenance,
+    }),
+  })
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      documentIssues: () => [],
+      result: () => run,
+      stale: false,
+    }),
+  )
+  assertJsonSafe(snapshot)
+  const restored = throughJson(snapshot)
+  const caseResult = restored.run?.result.cases['索']
+  assert.ok(caseResult !== undefined)
+  assert.deepEqual(caseResult.globalEndForces, {
+    values: [1, 2, 3, 4, 5, 6],
+    offsets: [0, 6],
+    elementIds: [7],
+    bases: ['global'],
+    types: ['cable'],
+  })
+  assert.equal(caseResult.tensionMembraneForces?.length, 1)
+  assert.equal(caseResult.catenaryForces?.[0]?.element, 7)
+  assert.deepEqual(caseResult.catenaryForces?.[0]?.endForce2, [-1, -2, -3])
+  assert.deepEqual(caseResult.catenaryShapes?.[0]?.points, [
+    [0, 0, 0],
+    [1, -0.5, 0],
+    [2, 0, 0],
+  ])
+})
+
 test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEndForceTable 能切段；缺省时整个键消失', () => {
   // 一对 12 元组端力（frame3d 局部口径），让"切段 + 分下标"这条客户端路径真的被走到。
   const values = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]

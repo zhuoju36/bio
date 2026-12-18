@@ -17,7 +17,7 @@ import type { StructModel } from './model.ts'
  * 锁三件事：
  *  - 单位：v8 的 E kPa / density kN/m³ → IR Pa / kg/m³（与 section-props 同一换算）；
  *  - 面：`A` 直接来自 `CableSection.area`（m²），**不借用 frame 的 A/I/J**；
- *  - 预应变：负 = 预张，只写非零值；线荷载 / 温度在派生层显式拒绝。
+ *  - 预应变：负 = 预张，只写非零值；线荷载是全局悬链线向量，温度仍拒绝。
  */
 
 const MATERIAL: StructMaterial = {
@@ -136,33 +136,62 @@ test('cable 上的框架专属字段在派生层再次显式拒绝', () => {
   }
 })
 
-test('线荷载作用于索 → cable-line-load-unsupported（内核索没有 udl 入口）', () => {
+function cableWithLineLoad(line: Readonly<Record<string, unknown>>): StructModel {
   const patterns: readonly LoadPattern[] = [
-    { id: 10, name: '恒载', kind: 'dead', loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -1000 }] },
+    {
+      id: 10,
+      name: '恒载',
+      kind: 'dead',
+      loads: [{ kind: 'line', member: 1, ...line } as never],
+    },
   ]
+  return cableModel({
+    patterns,
+    loadCases: [
+      {
+        name: '恒载',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+        },
+        loads: [{ pattern: '恒载', factor: 1 }],
+      },
+    ],
+    loadCombinations: [],
+  })
+}
+
+test('线荷载作用于索：global-Z / gravity 写成全局均布向量 [wx, wy, wz]', () => {
+  const globalZ = deriveAnalysisModel(
+    cableWithLineLoad({ direction: 'global-Z', q: -1000 }),
+  )
+  const globalLoad = globalZ.model.cases?.[0]?.elementLoads?.[0]
+  assert.equal(globalLoad?.element, 1)
+  assert.deepEqual([...(globalLoad?.components ?? [])], [0, 0, -1000])
+  assert.equal(globalLoad?.ramp, undefined)
+
+  const gravity = deriveAnalysisModel(
+    cableWithLineLoad({ direction: 'gravity', q: 1000 }),
+  )
+  const gravityLoad = gravity.model.cases?.[0]?.elementLoads?.[0]
+  assert.deepEqual([...(gravityLoad?.components ?? [])], [0, 0, -1000])
+})
+
+test('线荷载作用于索：局部方向与梯形 q2 显式拒绝', () => {
+  assert.throws(
+    () => deriveAnalysisModel(cableWithLineLoad({ direction: 'local-y', q: 1000 })),
+    /cable-line-load-direction-unsupported/,
+  )
   assert.throws(
     () =>
       deriveAnalysisModel(
-        cableModel({
-          patterns,
-          loadCases: [
-            {
-              name: '恒载',
-              type: 'nonlinear-static',
-              spec: {
-                type: 'nonlinear-static',
-                numSteps: 10,
-                tolerance: 1e-6,
-                maxIterations: 20,
-                loadApplication: 'full',
-              },
-              loads: [{ pattern: '恒载', factor: 1 }],
-            },
-          ],
-          loadCombinations: [],
-        }),
+        cableWithLineLoad({ direction: 'global-Z', q: -1000, q2: -2000 }),
       ),
-    /cable-line-load-unsupported/,
+    /cable-line-load-uniform-only/,
   )
 })
 

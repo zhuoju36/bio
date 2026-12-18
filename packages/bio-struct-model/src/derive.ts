@@ -4337,6 +4337,9 @@ const BUILTIN_ELEMENT_TYPE_LOAD_COMPONENTS: ReadonlyMap<string, readonly number[
   [FRAME3D_ELEMENT_TYPE.id, FRAME3D_ELEMENT_TYPE.supportedLoadComponents],
   [FRAME3D_COROTATIONAL_ELEMENT_TYPE.id, FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [FRAME3D_PLASTIC_ELEMENT_TYPE.id, FRAME3D_PLASTIC_ELEMENT_TYPE.supportedLoadComponents],
+  // cable 的分量语义是**全局** [wx, wy, wz]（不是 frame 的局部 qx/qy/qz），
+  // 线荷载在进入局部投影之前已由 appendLineLoad 的悬链线分支单独处理。
+  [CABLE_ELEMENT_TYPE.id, CABLE_ELEMENT_TYPE.supportedLoadComponents],
   [SHELL4_ELEMENT_TYPE.id, SHELL4_ELEMENT_TYPE.supportedLoadComponents],
   [SHELL4_COROTATIONAL_ELEMENT_TYPE.id, SHELL4_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [TRUSS_COROTATIONAL_ELEMENT_TYPE.id, TRUSS_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
@@ -4826,17 +4829,6 @@ function appendLineLoad(
           '请把该荷载折算成结点力（NodalLoad 的平动分量），或改用自重（材料密度 + gravity）。',
       )
     }
-    if (element !== undefined && isCableElementType(element.type)) {
-      // 内核索单元没有 udl 入口（连"接受后报 NOT_IMPLEMENTED"都没有），而把
-      // 横向线荷载静默折算成节点力会改变索的垂度曲线。MVP 明确拒绝，并给出
-      // 可执行的替代：拆成多个索单元 + 结点荷载（或用自重 + 非线性静力）。
-      throw new Error(
-        `cable-line-load-unsupported: ${label} 作用于索构件 ${line.member}（单元 ${elementId}）：` +
-          '内核的只受拉索单元没有横向 / 轴向分布荷载入口，线荷载不能被静默丢掉或折算。' +
-          '请改用节点荷载（NodalLoad，把横向 / 轴向力加到索的端结点或中间结点），' +
-          '或把索拆成多段、在中间结点施加等效集中力；自重可由材料密度 + gravity 施加。',
-      )
-    }
   }
 
   const q: unknown = line.q
@@ -4904,6 +4896,53 @@ function appendLineLoad(
   }
 
   const direction: unknown = line.direction
+  /**
+   * 悬链线索：线荷载是**沿无应力弧长的全局均布向量** `[wx, wy, wz]`，
+   * 与 frame3d 的局部 `[qx, qy, qz]` 分量语义不同；这里直接写全局向量，
+   * 求解器会原样交给 `setCatenaryDistributedLoad(..., true)`。
+   *
+   * 只接受 `gravity` / `global-X/Y/Z`，且**不接受 q2**（内核只有均布矢量，
+   * 没有两端集度）。局部方向需要知道索的局部轴，而悬链线单元没有"未变形
+   * 局部 y/z"的线荷载入口；静默投影到某个方向会编造另一条荷载曲线。
+   */
+  const cableElements = elements.filter((elementId) => {
+    const element = elementById.get(elementId)
+    return element !== undefined && isCableElementType(element.type)
+  })
+  if (cableElements.length > 0) {
+    if (cableElements.length !== elements.length) {
+      throw new Error(
+        `cable-line-load-mixed-elements: ${label} 同时派生到了索与非索单元：` +
+          '同一条线荷载不能混用"全局悬链线均布向量"和"框架局部分量"两种语义。' +
+          '请把这根构件的分段 / 派生规则拆开，或给索单独建一条荷载。',
+      )
+    }
+    if (rawQ2 !== undefined) {
+      throw new Error(
+        `cable-line-load-uniform-only: ${label} 给出了 j 端集度 q2=${describeValue(rawQ2)}：` +
+          '悬链线索单元只接受沿无应力弧长的均布全局向量，内核没有两端不同的集度入口。' +
+          '请删除 q2（均布），或把非均布线荷载改为多个结点力 / 多个索单元后再试。',
+      )
+    }
+    let vector: readonly [number, number, number]
+    if (direction === 'gravity') vector = [0, 0, -scaled]
+    else if (direction === 'global-X') vector = [scaled, 0, 0]
+    else if (direction === 'global-Y') vector = [0, scaled, 0]
+    else if (direction === 'global-Z') vector = [0, 0, scaled]
+    else {
+      throw new Error(
+        `cable-line-load-direction-unsupported: ${label} 的方向 ${describeValue(direction)} ` +
+          '不受悬链线索支持：内核的线荷载是沿无应力弧长的全局向量，只接受 ' +
+          'gravity / global-X / global-Y / global-Z。' +
+          '局部方向（local-u / local-v / local-w）请改用全局方向，或改用结点荷载。',
+      )
+    }
+    for (const elementId of cableElements) {
+      elementLoads.push({ element: elementId, components: [...vector] })
+    }
+    return
+  }
+
   if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
     const index = LOCAL_LOAD_COMPONENT[direction]!
     // 轴向分布荷载：目标单元类型必须自己声明支持分量 0，否则在派生层提前失败

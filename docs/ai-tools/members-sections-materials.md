@@ -4,7 +4,7 @@
 
 ## 1. 构件长什么样
 
-- `kind` 分五类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）、`cable`（索，只受拉）、`link`（两点连接，单独见 `supports-links-rigidlinks`）。梁/柱/墙/板是特化角色，不是 kind。
+- `kind` 分五类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）、`cable`（悬链线索，只受拉，仅非线性静力）、`link`（两点连接，单独见 `supports-links-rigidlinks`）。梁/柱/墙/板是特化角色，不是 kind。
 - **v7 的几何身份是 `joints`（joint id 数组）**：frame 2 个、surface 3 / 4 个、solid 4 / 8 个（派生只接通 tet4 / hex8；6 顶点楔形是文档预留）、cable 2 个、link 2 个。文档里没有 `members[].points / corners / vertices` 字段；坐标只存在 `joints[]` 里。
 - AI 工具的坐标参数是**创建 / 显示捷径**：`struct.add_member` 的 `points`（2 个端点）、`struct.add_surface_member` / `update_surface_member` 的 `points`（3 / 4 个角点）都由服务端吸附成 joint；**体块与索没有坐标入口**——`struct.add_solid_member` / `add_cable_member` 只收已有 `joints`（顶点 / 两端是结点身份）。`struct.get_document` 与 `struct.get_member` 的构件摘要都返回 **`joints`（joint id）**（`get_member` 另附 `jointCoords`），不再把 `points` / `corners` 当身份。`struct.update_member` 不接受坐标补丁。
 - 改几何不再接受坐标补丁：移动 / 旋转 / 复制用 `translate_members` / `move_joint` / `rotate_members` / `copy_members`，或按 joint id 重建。

@@ -81,3 +81,4 @@
 | [0070](0070-struct-axis-objects.md) | 结构文档一等轴线对象：复用三维建模曲线（直线/圆弧/椭圆/NURBS/复合）、3D 视口可开关参照、端点/中点/圆心/象限/交点捕捉 | 已实施（M0–M3） | 2026-12-13 |
 | [0071](0071-modular-suite-installation-and-dynamic-profiles.md) | 底座与专业套件按需拆分安装及动态 Profile 注册（`BIO_SUITES_DIR`、官方 scope 信任边界、M1–M4 分期） | 已接受（M1–M4 已落地） | 2026-12-14 |
 | [0072](0072-struct-reference-underlay.md) | 结构套件 DXF/DWG 只读参照：项目级 sidecar、默认链接/可选复制、XY 平面叠加、捕捉 | 已实施（M0–M2；已知限制见实施现状） | 2026-12-15 |
+| [0073](0073-cable-catenary-upgrade.md) | 索构件升级为 fem-rs 0.3.0 悬链线索单元：现有 cable 直接接线、全局均布线荷载、dead 自重、catenary 结果与真实索形 | 已实施（2026-12-19） | 2026-12-19 |

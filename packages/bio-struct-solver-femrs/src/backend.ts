@@ -153,14 +153,22 @@ export interface FemrsSolveRequest {
   readonly call: FemrsSolveCall
 }
 
-/** 求解后的派生查询（当前内核有 solidStresses / tensionMembraneResults）。 */
-export type FemrsQueryKind = 'solid-stresses' | 'tension-membrane'
+/** 求解后的派生查询（当前内核有 solidStresses / tensionMembraneResults / catenaryResults）。 */
+export type FemrsQueryKind =
+  | 'solid-stresses'
+  | 'tension-membrane'
+  | 'catenary'
+  | 'catenary-shape'
 
 export interface FemrsQueryRequest {
   readonly kind: FemrsQueryKind
   readonly program: FemrsModelProgram
   /** 求解得到的位移向量。 */
   readonly displacements: Float64Array
+  /** `catenary-shape` 要采样的单元 id（按模型顺序）。其它查询忽略。 */
+  readonly catenaryElementIds?: readonly number[]
+  /** `catenary-shape` 每个单元采样点数（含两端；至少 2）。其它查询忽略。 */
+  readonly pointsPerElement?: number
 }
 
 export interface FemrsQueryOutcome {
@@ -238,6 +246,9 @@ export const FEMRS_MODEL_OPS = [
   'addNodalMass',
   'addTruss',
   'addCable',
+  'addCatenaryCable',
+  'addCatenaryCableFromStrain',
+  'setCatenaryDistributedLoad',
   'addFrame3D',
   'setFrameLoad',
   'setElementTemperature',
@@ -548,6 +559,7 @@ export function deriveFemrsRequirements(
   let hasReleases = false
   let hasStressSolids = false
   let hasTensionMembrane = false
+  let hasCatenaryCable = false
   for (const element of model.elements) {
     if ((element.releases?.i ?? []).length > 0 || (element.releases?.j ?? []).length > 0) {
       hasReleases = true
@@ -558,6 +570,7 @@ export function deriveFemrsRequirements(
     const hasDensity = typeof density === 'number' && Number.isFinite(density) && density > 0
     if (type === 'hex8' || type === 'tet4' || type === 'hex8-j2') hasStressSolids = true
     if (type === 'tension-membrane4') hasTensionMembrane = true
+    if (type === 'cable') hasCatenaryCable = true
     if (type === 'frame3d') {
       if (hasDensity) features.add('frame3d.density')
       if (typeof props['iyz'] === 'number' && props['iyz'] !== 0) features.add('frame3d.iyz')
@@ -610,6 +623,17 @@ export function deriveFemrsRequirements(
   }
   if (hasTensionMembrane && hasNonlinear && !staged) {
     features.add('query.tension-membrane')
+  }
+  // Bio 的 cable 现在由悬链线索单元实现：要求内核带 catenary 能力与结果查询。
+  // 0.3.0 sidecar 声明了这两个特性；更老的原生内核会在选择阶段回退到 WASM，
+  // 不会悄悄按直线 Cable 算。
+  if (hasCatenaryCable) {
+    features.add('kernel-element.catenary-cable')
+    features.add('query.catenary')
+    // 真实索形采样目前只有 WASM 提供（原生 sidecar 0.3.0 只有 query.catenary，
+    // 没有采样入口）。把它列为硬要求：auto 策略会整次回退到 WASM，native 强制
+    // 会显式失败，而不是悄悄给一个没有真实索形的结果。
+    features.add('query.catenary-shape')
   }
 
   return {

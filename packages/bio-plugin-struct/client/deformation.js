@@ -476,3 +476,39 @@ export function rotationAt(node, displacements, dofs) {
     ? [values[0], values[1], values[2]]
     : zero
 }
+
+/**
+ * 悬链线索真实索形的**显示坐标**（纯几何，无 three / DOM）。
+ *
+ * `sampled` 是内核 `sampleCatenaryPoints` 返回的全局、未放大、变形后的点
+ * （含两端）。参考弦是 `from → to`（未变形两端坐标）；显示规则为
+ * `p_display = chord + scale·(sampled − chord)`，因此：
+ *  - `scale = 0` 显示参考直线；
+ *  - `scale = 1` 显示内核真实悬链线索形；
+ *  - 两端点与 `displacedPoint` 的放大位移一致；
+ *  - 节点转角不参与（悬链线索没有假弯曲）。
+ *
+ * 坏数据返回空数组，让调用方回退到两端位移直线；不抛异常、不伪造垂度。
+ */
+export function catenaryCurvePoints(from, to, sampled, scale) {
+  if (!isVec3(from) || !isVec3(to)) return []
+  if (!Array.isArray(sampled) || sampled.length < 2) return []
+  if (!sampled.every((point) => isVec3(point))) return []
+  const factor = Number.isFinite(scale) ? scale : 0
+  const points = []
+  for (let index = 0; index < sampled.length; index += 1) {
+    const t = index / (sampled.length - 1)
+    const chord = [
+      from[0] + (to[0] - from[0]) * t,
+      from[1] + (to[1] - from[1]) * t,
+      from[2] + (to[2] - from[2]) * t,
+    ]
+    const point = sampled[index]
+    points.push([
+      chord[0] + factor * (point[0] - chord[0]),
+      chord[1] + factor * (point[1] - chord[1]),
+      chord[2] + factor * (point[2] - chord[2]),
+    ])
+  }
+  return points
+}

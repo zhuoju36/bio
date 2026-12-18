@@ -162,6 +162,34 @@ export class WasmFemrsBackend implements FemrsBackend {
       }
       return { kind: request.kind, values: read.call(target, request.displacements) }
     }
+    if (request.kind === 'catenary') {
+      const read = thenableMethod(target, 'catenaryResults')
+      if (read === undefined) {
+        throw new FemrsQueryUnavailableError('catenary', 'wasm')
+      }
+      return { kind: request.kind, values: read.call(target, request.displacements) }
+    }
+    if (request.kind === 'catenary-shape') {
+      const sample = target.sampleCatenaryPoints
+      if (typeof sample !== 'function') {
+        throw new FemrsQueryUnavailableError('catenary-shape', 'wasm')
+      }
+      const ids = request.catenaryElementIds
+      const points = request.pointsPerElement
+      if (ids === undefined || !Array.isArray(ids) || !ids.every((id) => Number.isInteger(id) && id > 0)) {
+        throw new Error('catenary-shape 查询需要正整数数组 catenaryElementIds。')
+      }
+      if (points === undefined || !Number.isInteger(points) || points < 2) {
+        throw new Error(`catenary-shape 查询的 pointsPerElement=${String(points)} 必须是 ≥2 的整数。`)
+      }
+      return {
+        kind: request.kind,
+        values: ids.map((id) => ({
+          element: id,
+          points: sample.call(target, id, request.displacements, points),
+        })),
+      }
+    }
     const read = thenableMethod(target, 'tensionMembraneResults')
     if (read === undefined) {
       throw new FemrsQueryUnavailableError('tension-membrane', 'wasm')
@@ -173,7 +201,7 @@ export class WasmFemrsBackend implements FemrsBackend {
 /** 读取可选的模型方法；缺失或不是函数都视为没有该入口。 */
 function thenableMethod(
   target: FemrsModel,
-  name: 'solidStresses' | 'tensionMembraneResults',
+  name: 'solidStresses' | 'tensionMembraneResults' | 'catenaryResults',
 ): ((this: FemrsModel, displacements: Float64Array) => readonly unknown[]) | undefined {
   const method = (target as unknown as Record<string, unknown>)[name]
   if (typeof method !== 'function') return undefined

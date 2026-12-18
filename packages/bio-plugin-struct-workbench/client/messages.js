@@ -1448,9 +1448,10 @@ export const workbenchMessages = {
     'workbench.selected-results.reactions': '反力',
     'workbench.selected-results.no-end-forces':
       '该工况没有局部端力（localEndForces 缺失或形状无法识别），不按构件端力解释。',
-    'workbench.selected-results.cable-axial': '轴力 N',
+    'workbench.selected-results.cable-axial': '索端张力 T',
     'workbench.selected-results.cable-note':
-      '索只受拉：结果只给轴力 N（拉为正，0 = 松弛）；M / V / T 对索不适用。',
+      '索只受拉：本表读取 j 端端力范数作为该端张力（拉为正，0 = 松弛）；' +
+      '悬链线索沿程张力变化，真实索形由视口按内核采样绘制。',
     'workbench.selected-results.cable-slack': '松弛',
     'workbench.selected-results.no-derived-element':
       '构件 #{id} 没有派生单元（或构件→单元映射里没有它），无法读取端力。',
@@ -4482,9 +4483,11 @@ export const workbenchMessages = {
     'workbench.selected-results.reactions': 'Reactions',
     'workbench.selected-results.no-end-forces':
       'This case has no local end forces (localEndForces missing or unrecognisable); member end forces are not interpreted.',
-    'workbench.selected-results.cable-axial': 'Axial force N', // needs-review
+    'workbench.selected-results.cable-axial': 'Cable end tension T', // needs-review
     'workbench.selected-results.cable-note':
-      'Cables carry tension only: only N is reported (tension positive, 0 = slack); M / V / T do not apply.', // needs-review
+      'Cables carry tension only: this table reads the j-end force magnitude as the end tension ' +
+      '(tension positive, 0 = slack). Tension varies along a catenary cable; the viewport draws ' +
+      'the true shape from kernel sampling.', // needs-review
     'workbench.selected-results.cable-slack': 'slack', // needs-review
     'workbench.selected-results.no-derived-element':
       'Member #{id} has no derived element (or is absent from the member→element map); end forces are unavailable.',

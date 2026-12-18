@@ -1,3 +1,5 @@
 packages:
   - 'packages/*'
   - 'examples/*'
+minimumReleaseAgeExclude:
+  - '@building-in-one/fem-wasm@0.3.0'

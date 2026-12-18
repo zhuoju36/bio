@@ -11,6 +11,7 @@
 
 import {
   FemrsBackendError,
+  FemrsQueryUnavailableError,
   createModelRecorder,
   createStagedModelRecorder,
 } from './backend.ts'
@@ -62,6 +63,13 @@ const FEMRS_MODEL_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
   addNodalMass: ['node', 'comp', 'mass'],
   addTruss: ['id', 'n1', 'n2', 'e', 'a'],
   addCable: ['id', 'n1', 'n2', 'e', 'a', 'eps0', 'density'],
+  addCatenaryCable: [
+    'id', 'n1', 'n2', 'e', 'a', 'unstressedLength', 'density', 'wx', 'wy', 'wz',
+  ],
+  addCatenaryCableFromStrain: [
+    'id', 'n1', 'n2', 'e', 'a', 'eps0', 'density', 'wx', 'wy', 'wz',
+  ],
+  setCatenaryDistributedLoad: ['id', 'wx', 'wy', 'wz', 'proportional'],
   addFrame3D: [
     'id', 'n1', 'n2', 'e', 'a', 'iy', 'iz', 'j', 'hinge1', 'hinge2',
     'udlY', 'udlZ', 'density', 'nu', 'asY', 'asZ', 'iyz',
@@ -463,6 +471,14 @@ export class FemrsNativeBackend implements FemrsBackend {
 
   async query(request: FemrsQueryRequest): Promise<FemrsQueryOutcome> {
     await this.ensureReady()
+    if (request.kind === 'catenary' || request.kind === 'catenary-shape') {
+      throw new FemrsQueryUnavailableError(
+        request.kind,
+        'native',
+        '原生 femrs sidecar 0.3.0 只有 query.catenary 端力，没有悬链线索形采样；' +
+          '真实索形需要 WASM 后端的 sampleCatenaryPoints。请改用 WASM / auto 后端。',
+      )
+    }
     const client = this.#client
     const pending = this.#pending
     if (client === undefined || pending === undefined || pending.program !== request.program) {

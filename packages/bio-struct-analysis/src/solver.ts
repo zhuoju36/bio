@@ -322,6 +322,42 @@ export interface ElementTensionMembraneForce {
 }
 
 /**
+ * 一个悬链线索单元（`cable`）的结果（P4-A 升级，femrs `CatenaryCable`）。
+ *
+ * 与旧直线 `Cable` 的"j 端平动分量范数 = 恒定轴力"不同，悬链线索的张力沿程
+ * 变化；这里给两端端力（节点对索的作用力，全局三分量）、两端张力、沿程最小
+ * 张力与松弛状态。`slack` 只在无有效分布荷载且弦长 ≤ 无应力长度时为 true。
+ */
+export interface ElementCatenaryForce {
+  /** 单元编号（与模型 `elements[].id` 一致）。 */
+  readonly element: number
+  /** i 端节点作用在索上的力（全局，N）。 */
+  readonly endForce1: readonly [number, number, number]
+  /** j 端节点作用在索上的力（全局，N）。 */
+  readonly endForce2: readonly [number, number, number]
+  /** i 端张力（N，拉为正；松弛为 0）。 */
+  readonly tension1: number
+  /** j 端张力（N）。 */
+  readonly tension2: number
+  /** 沿程最小张力（N）。 */
+  readonly minTension: number
+  /** 是否松弛：仅 `w_eff = 0` 且弦长 ≤ L_s 时内核报 true。 */
+  readonly slack: boolean
+}
+
+/**
+ * 一个悬链线索单元的变形后索形采样点（P4-A 升级）。
+ *
+ * `points` 沿无应力弧长等距采样（含两端，默认 21 点），坐标是**全局、未放大**
+ * 的真实变形坐标；视口按显示放大倍数在参考弦与采样点之间插值。缺省该字段
+ * 表示后端没有提供索形（例如原生 sidecar），**不是**"索是直线"。
+ */
+export interface ElementCatenaryShape {
+  readonly element: number
+  readonly points: readonly (readonly [number, number, number])[]
+}
+
+/**
  * **一个结点的自动局部基**（P4.2：倾斜纯板 / 纯膜）。
  *
  * 内核为倾斜纯板 / 纯膜的每个结点自动生成局部基（用户**无需输入**）：
@@ -540,6 +576,19 @@ export interface CaseResult {
    * **缺省 = 求解器没有导出该字段**（旧内核产物 / 替身模块），不是"没有张拉膜"。
    */
   readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
+  /**
+   * **悬链线索结果**（当前 Bio 的 `cable` 构件）。
+   *
+   * 只在几何非线性静力的参考工况里出现（cable 对其余路径和施工阶段均被拒绝）。
+   * 与 {@link tensionMembraneForces} 同一取舍：模型里没有 cable 时缺省；组合不
+   * 叠加，缺省不是"索力为零"。
+   */
+  readonly catenaryForces?: readonly ElementCatenaryForce[]
+  /**
+   * 悬链线索的变形后真实索形采样点；与 {@link catenaryForces} 同时出现。
+   * 缺省可能是后端不提供索形，不表示索没有变形。
+   */
+  readonly catenaryShapes?: readonly ElementCatenaryShape[]
 }
 
 /* ─────────────────── 统一端力入口（局部元组解释） ─────────────────── */

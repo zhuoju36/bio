@@ -251,6 +251,23 @@ export interface FemrsTensionMembraneResult {
   readonly area: number
 }
 
+/**
+ * 一个悬链线索单元（`CatenaryCable`）的结果（`catenaryResults(disp)` 的 JS 对象）。
+ *
+ * - `endForce1` / `endForce2` 是**节点作用在索上的力**（全局三分量，N）；
+ * - `tension1` / `tension2` 是两端张力标量（N），`minTension` 是沿程最小张力；
+ * - `slack` 只在 `w_eff = 0` 且弦长 ≤ L_s 时为 true；有分布荷载时内核恒报 Taut。
+ */
+export interface FemrsCatenaryResult {
+  readonly element: number
+  readonly endForce1: Float64Array
+  readonly endForce2: Float64Array
+  readonly tension1: number
+  readonly tension2: number
+  readonly minTension: number
+  readonly slack: boolean
+}
+
 /** 线性特征值屈曲结果（`solveBuckling`；对应内核 `solve_buckling_js`）。 */
 export interface FemrsBucklingResult {
   /** 屈曲因子（升序，只含正值）：临界荷载 = 因子 × 参考工况荷载。 */
@@ -478,6 +495,59 @@ export interface FemrsModel {
     a: number,
     eps0?: number | null,
     density?: number | null,
+  ): void
+  /**
+   * 添加**弹性悬链线索单元**（`CatenaryCable`，femrs 0.3.0+）。
+   *
+   * `unstressedLength` 是无应力原长 `L_s > 0`；`density` 只用于质量，
+   * 不会自动产生自重；`wx/wy/wz` 是沿无应力弧长的全局比例均布荷载（N/m）。
+   * 只支持几何非线性静力，其它分析与施工阶段均显式 `NOT_IMPLEMENTED`。
+   *
+   * **可选**：0.3.0 之前的产物没有该入口；适配层做能力检测并给出升级提示。
+   */
+  addCatenaryCable?(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    unstressedLength: number,
+    density?: number | null,
+    wx?: number | null,
+    wy?: number | null,
+    wz?: number | null,
+  ): void
+  /**
+   * 由参考几何弦长与初始应变 `eps0` 添加悬链线索单元（`L_s = L0·(1+ε0)`）。
+   *
+   * 参数语义与 {@link addCatenaryCable} 相同；`eps0` 为负表示预张。
+   * **可选**：同 {@link addCatenaryCable}，0.3.0+ 才提供。
+   */
+  addCatenaryCableFromStrain?(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    eps0: number,
+    density?: number | null,
+    wx?: number | null,
+    wy?: number | null,
+    wz?: number | null,
+  ): void
+  /**
+   * 设置悬链线索的全局均布荷载 `[wx, wy, wz]`（N/m，沿无应力弧长）。
+   *
+   * `proportional = true`（缺省）写随非线性载荷因子 λ 缩放的比例荷载；
+   * `false` 写恒定死荷载（如自重）。两类向量互不覆盖。
+   * **可选**：0.3.0+ 才提供。
+   */
+  setCatenaryDistributedLoad?(
+    id: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    proportional?: boolean | null,
   ): void
   /**
    * 添加空间刚架单元（2 结点，每结点 6 自由度）。
@@ -1362,6 +1432,24 @@ export interface FemrsModel {
    * 适配层显式提示升级，不会静默不返回膜力。
    */
   tensionMembraneResults?(disp: Float64Array | number[]): readonly FemrsTensionMembraneResult[]
+  /**
+   * 恢复所有悬链线索单元的端力、张力与松弛状态（`catenaryResults(disp)`）。
+   *
+   * 返回按加入顺序排列的全部悬链线索结果；`disp` 长度必须等于模型总自由度数。
+   * **可选**：0.3.0+ 才提供。
+   */
+  catenaryResults?(disp: Float64Array | number[]): readonly FemrsCatenaryResult[]
+  /**
+   * 沿指定悬链线索的无应力弧长采样 `nPoints` 个变形后空间坐标。
+   *
+   * 返回扁平 `Float64Array [x0,y0,z0,...]`；`nPoints < 2` 或单元不是悬链线索时报错。
+   * **可选**：0.3.0+ 才提供。
+   */
+  sampleCatenaryPoints?(
+    id: number,
+    disp: Float64Array | number[],
+    nPoints: number,
+  ): Float64Array
   solveStatic(): FemrsStaticResult
   solveStaticWithGravity(gravity: number): FemrsStaticResult
   /**

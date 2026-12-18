@@ -40,6 +40,9 @@ import type {
   CheckResult,
   CheckSpec,
   DocumentIssue,
+  ElementCatenaryForce,
+  ElementCatenaryShape,
+  ElementTensionMembraneForce,
   ProjectDocument,
   ProjectDocumentV8,
   Provenance,
@@ -95,6 +98,14 @@ export interface SerializedCaseResult {
    * `N / V_y / V_z / T / M_y / M_z` 六列就靠这份数据，两处规则不能各写一份。
    */
   readonly localEndForces?: SolvedLocalEndForces
+  /** 非线性参考工况的逐单元端力（`bases/types` 逐段给口径）。 */
+  readonly globalEndForces?: SolvedLocalEndForces
+  /** 张拉膜结果（只有非线性静力的张拉膜会输出）；缺省 = 没有，不是零。 */
+  readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
+  /** 悬链线索结果（只有非线性静力的 cable 会输出）；缺省 = 模型没有索 / 后处理未给。 */
+  readonly catenaryForces?: readonly ElementCatenaryForce[]
+  /** 悬链线索真实索形采样点（全局、未放大）；缺省 = 后端没提供，不能当作直线。 */
+  readonly catenaryShapes?: readonly ElementCatenaryShape[]
   /**
    * 实体单元应力（P5.1）：只在单工况线性静力结果里出现。
    *
@@ -388,6 +399,10 @@ export function serializeAnalysisRun(
     // 缺省 → `undefined` → 条件展开省略整个键。端力尤其不能补空表：
     // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
     const localEndForces = endForcesOf(caseResult.localEndForces)
+    const globalEndForces = endForcesOf(caseResult.globalEndForces)
+    const tensionMembraneForces = caseResult.tensionMembraneForces
+    const catenaryForces = caseResult.catenaryForces
+    const catenaryShapes = caseResult.catenaryShapes
     const solidStresses = solidStressesOf(caseResult.solidStresses)
     const solidStressesSkipped = solidStressSkipsOf(caseResult.solidStressesSkipped)
     cases[name] = {
@@ -396,6 +411,10 @@ export function serializeAnalysisRun(
       ...(springForces === undefined ? {} : { springForces }),
       ...(mass === undefined ? {} : { mass }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      ...(globalEndForces === undefined ? {} : { globalEndForces }),
+      ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
+      ...(catenaryForces === undefined ? {} : { catenaryForces }),
+      ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
       ...(solidStresses === undefined ? {} : { solidStresses }),
       ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
       ...(autoConstrained === undefined ? {} : { autoConstrained }),

@@ -4,6 +4,9 @@ import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-
 import type {
   AnalysisModel,
   CaseResult,
+  ElementCatenaryForce,
+  ElementCatenaryShape,
+  ElementTensionMembraneForce,
   ProjectDocumentV8,
   Provenance,
   SolveResult,
@@ -120,6 +123,14 @@ export interface SolvedCase {
   /** 弹簧支座反力（`k·u`，结构→地面，与固定支座 `reactions` 反号）；缺省 = 没导出。 */
   readonly springForces?: readonly number[]
   readonly localEndForces?: SolvedLocalEndForces
+  /** 非线性参考工况的逐单元端力（与 `localEndForces` 同形，但口径见 `bases/types`）。 */
+  readonly globalEndForces?: SolvedLocalEndForces
+  /** 张拉膜结果（只有非线性静力的张拉膜会输出）；缺省 = 没有，不是零。 */
+  readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
+  /** 悬链线索结果（只有非线性静力的 cable 会输出）；缺省 = 模型没有索 / 后处理未给。 */
+  readonly catenaryForces?: readonly ElementCatenaryForce[]
+  /** 悬链线索真实索形采样点（全局、未放大）；缺省 = 后端没提供，不能当作直线。 */
+  readonly catenaryShapes?: readonly ElementCatenaryShape[]
   /** 端部位移（只有有释放的线性静力模型才有）；缺省 = 没有，不是零。 */
   readonly elementEndDisplacements?: SolvedElementEndDisplacements
   /**
@@ -333,6 +344,10 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
   }
   return Object.entries(staticCases).map(([name, value]) => {
     const localEndForces = endForcesOf(value.localEndForces)
+    const globalEndForces = endForcesOf(value.globalEndForces)
+    const tensionMembraneForces = value.tensionMembraneForces
+    const catenaryForces = value.catenaryForces
+    const catenaryShapes = value.catenaryShapes
     // 端位移表由适配层按"模型有释放"决定是否填充（无释放时字段根本不出现），
     // 这里只负责序列化；缺省 → 键不出现，不补空表。
     const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
@@ -348,6 +363,10 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
       // 缺省 → 键不出现；`Array.from` 把 `Float64Array` 收在传输边界上。
       ...(springForces === undefined ? {} : { springForces: Array.from(springForces) }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      ...(globalEndForces === undefined ? {} : { globalEndForces }),
+      ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
+      ...(catenaryForces === undefined ? {} : { catenaryForces }),
+      ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
       ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
       // 实体应力：缺省 → 键不出现（组合结果没有该字段，不是"应力为零"）。
       ...(solidStresses === undefined ? {} : { solidStresses }),

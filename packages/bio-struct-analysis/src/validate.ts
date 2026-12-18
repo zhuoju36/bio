@@ -3179,19 +3179,21 @@ function checkPrescribedDisplacements(
 }
 
 /**
- * 非线性静力的自重是否**只**由索单元构成（P4-A）。
+ * 非线性静力的自重是否**只**由索 / 张拉膜构成（P4-A / P4-B）。
  *
- * 内核 Newton 路径没有重力项；适配层为索单元实现了 `ρ·A·L·g` 的两端等效结点力。
- * 框架 / 壳 / 实体没有对应装配路径——若它们也带密度，静默只加索的自重会让总
- * 荷载偏小。因此只有"模型里所有带密度的单元都是 cable"时才允许 nonlinear-static
- * 带 `gravity`；否则保持 `loadcase-gravity-in-nonlinear` 的拒绝。
+ * 内核 Newton 路径没有重力项；适配层对悬链线索（cable）用
+ * `setCatenaryDistributedLoad(..., false)` 施加 `[0,0,−ρAg]` 的恒定 dead load，
+ * 对张拉膜把 `ρ·t·A₀·g` 均分到四个结点。框架 / 壳 / 实体没有对应装配路径——
+ * 若它们也带密度，静默只加一部分会让总荷载偏小。因此只有"模型里所有带密度的
+ * 单元都是 cable / tension-membrane4"时才允许 nonlinear-static 带 `gravity`；
+ * 否则保持 `loadcase-gravity-in-nonlinear` 的拒绝。
  *
- * 与适配层 `#cableSelfWeightNodalLoads` 同一判据（两层各写一遍会漂移成
- * "校验说能算、求解器却拒绝"）。
+ * 与适配层 `#applyCatenaryLoads` / `#nonlinearGravityNodalLoads` 同一判据
+ * （两层各写一遍会漂移成"校验说能算、求解器却拒绝"）。
  */
 function nonlinearSelfWeightOnlyCables(model: AnalysisModel): boolean {
-  // P4-B：张拉膜与索共用"适配层折算成结点力"的非线性自重路径
-  // （`#cableSelfWeightNodalLoads` 同时处理 cable 与 tension-membrane4）。
+  // 悬链线索走内核 dead load；张拉膜仍折算节点力。两者都属于非线性重力
+  // 适配层明确装配的单元类型。
   const supported = (type: string): boolean =>
     isCableElementType(type) || isTensionMembrane4ElementType(type)
   const hasSupported = model.elements.some((element) => supported(element.type))
@@ -3253,8 +3255,9 @@ function checkNonlinearLoadCase(
   /**
    * 本模型的非线性自重是否**只**由索单元构成（{@link nonlinearSelfWeightOnlyCables}）。
    *
-   * `true` 时允许 nonlinear-static 带 `gravity`：适配层会把索的 `ρ·A·L·g`
-   * 与张拉膜的 `ρ·t·A₀·g` 折算成结点力（`#cableSelfWeightNodalLoads`）。
+   * `true` 时允许 nonlinear-static 带 `gravity`：适配层把悬链线索的
+   * `ρ·A·g` 作为内核 dead load、把张拉膜的 `ρ·t·A₀·g` 折算成结点力
+   * （`#applyCatenaryLoads` / `#nonlinearGravityNodalLoads`）。
    * 弧长法尚未接通索 / 张拉膜的建模入口，所以仍拒绝。
    */
   cableSelfWeight = false,
@@ -3264,7 +3267,7 @@ function checkNonlinearLoadCase(
   const label = corotationalPathLabel(path)
   const gravity = loadCase.gravity ?? 0
   if (gravity !== 0 && !staged) {
-    // 只受拉索：`nonlinear-static` + 全索模型的自重有适配层折算路径；
+    // 悬链线索 / 张拉膜：`nonlinear-static` + 全索/膜模型的自重有适配层装配路径；
     // 弧长法虽然共用 Newton 装配，但本适配层尚未把索接进 `solveArcLength`。
     if (cableSelfWeight && path === 'nonlinear-static') return
     add(
@@ -3272,7 +3275,7 @@ function checkNonlinearLoadCase(
       `工况「${loadCase.name}」在${label}分析中带 gravity=${gravity}：` +
         '内核的非线性 / 弧长求解没有重力项（单元再带 density 也不会被折算成节点力）。' +
         (cableSelfWeight
-          ? '索自重已由适配层折算成节点力，但弧长法尚未接通索的建模入口；'
+          ? '悬链线索自重走内核 dead load、张拉膜自重折算节点力，但弧长法尚未接通索的建模入口；'
           : '模型里有非索单元带密度（或没有索），非线性自重没有装配路径；') +
         '若静默只加一部分（或完全丢弃），结果看起来完整、实际少了这部分荷载。' +
         '请把自重折算成等效结点力（用 addLoad 的集中力写入工况的 forces），' +
@@ -4443,11 +4446,11 @@ function checkSolidElementPaths(
 /**
  * 索单元的**分析路径门禁**（P4-A）。
  *
- * 内核的 `Cable` 只在 Newton 路径（`solveNonlinear`）上才有"张紧 / 松弛"状态：
- * 线性 `solve_linear` 把它按 `u = 0` 的构形线性化为预应力桁架，不追踪松弛
- * （`Cable` 模块文档的"已知局限"）；模态 / 屈曲 / P-Δ / 时程 / 反应谱都没有
- * 只拉状态量。把索静默当桁架 / 框架算，会得到"看起来完整、实际不追踪松弛"的
- * 结果——所以这里对**每一条**声明的工况点名拒绝。
+ * 内核 `CatenaryCable` 只在几何非线性静力的 Newton 路径（`solveNonlinear`）上
+ * 有定义：线性 / 影响线 / 模态 / 屈曲 / P-Δ / 时程 / 弧长 / 施工阶段都由内核
+ * 显式 `NOT_IMPLEMENTED`（fem-rs ADR-0001）。把索静默当桁架 / 框架算，会得到
+ * "看起来完整、实际没有悬链线平衡"的结果——所以这里对**每一条**声明的工况
+ * 点名拒绝。
  *
  * 弧长法也走 Newton，但本适配层尚未把索接进 `solveArcLength` 的建模分支；
  * 在接通之前同样拒绝，并明确建议用 nonlinear-static（而不是让内核报一条

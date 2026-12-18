@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  catenaryCurvePoints,
   createWarnOnce,
   displacedPoint,
   displacementMismatch,
@@ -279,4 +280,44 @@ test('hermiteTangents：缺未变形坐标时回退到变形弦 + 只告警一�
   // 坏数据也一样回退，而不是把整张图变成 NaN / 抛异常。
   hermiteTangents([0, 0, 0], [0, 0, 5], [0, 0, 0], [0, 0, 0], 150, { from: [0, 0], to }, warn)
   assert.equal(warnings.length, 1, '同一原因由 warnOnce 去重')
+})
+
+test('catenaryCurvePoints：scale=0 回参考弦、scale=1 回内核真实采样', () => {
+  const from = [0, 0, 0]
+  const to = [10, 0, 0]
+  const sampled = [
+    [0, 0, 0],
+    [5, -2, 0],
+    [10, 0, 0],
+  ]
+  assert.deepEqual(catenaryCurvePoints(from, to, sampled, 0), [
+    [0, 0, 0],
+    [5, 0, 0],
+    [10, 0, 0],
+  ])
+  assert.deepEqual(catenaryCurvePoints(from, to, sampled, 1), sampled)
+})
+
+test('catenaryCurvePoints：任意放大倍数下端点与 displacedPoint 一致，转角不参与', () => {
+  const from = [0, 0, 0]
+  const to = [10, 0, 0]
+  // 内核返回的真实端点：i 端下落 1 m、j 端下落 3 m。
+  const sampled = [
+    [0, -1, 0],
+    [5, -2.5, 0],
+    [10, -3, 0],
+  ]
+  const points = catenaryCurvePoints(from, to, sampled, 2)
+  assert.deepEqual(points[0], [0, -2, 0])
+  assert.deepEqual(points[1], [5, -5, 0])
+  assert.deepEqual(points[2], [10, -6, 0])
+})
+
+test('catenaryCurvePoints：坏采样 / 非法参数回退直线（返回空数组），不抛', () => {
+  const from = [0, 0, 0]
+  const to = [10, 0, 0]
+  assert.deepEqual(catenaryCurvePoints(from, to, [[0, 0, 0]], 1), [])
+  assert.deepEqual(catenaryCurvePoints(from, to, [[0, 0, 0], [5, Number.NaN, 0]], 1), [])
+  assert.deepEqual(catenaryCurvePoints(from, to, null, 1), [])
+  assert.deepEqual(catenaryCurvePoints(from, [10, 0], [[0, 0, 0], [10, 0, 0]], 1), [])
 })
