@@ -8,6 +8,9 @@
  *      → GET /api/struct/state（reload）→ 状态栏 / 横幅
  * ```
  *
+ * 磁盘项目（`origin=workspace`）在 POST 时不带 document，改发
+ * `fromWorkspace:true`；夹具仍上传 `/api/state` 刚给的同一份正文。
+ *
  * 三个容易做错、一旦做错就静默的地方：
  *
  *  1. **顺序**：必须"先清空、再打开、最后重读快照"。顺序错了会短暂显示
@@ -239,6 +242,103 @@ test('打开：清空 → 取完整文档 → editable 打开 → 重读快照�
     [],
   )
   assert.equal(log.banners[log.banners.length - 1], null)
+})
+
+test('打开磁盘项目：按 workspace 由服务端取正文，不再 POST 十几 MB 的 projectDocument', async () => {
+  const document = { formatVersion: 9, name: '大型磁盘项目', members: [] }
+  const { impl, calls } = makeFetch({
+    state: () =>
+      jsonResponse({
+        projectDocument: document,
+        origin: 'workspace',
+        document: { name: '大型磁盘项目' },
+      }),
+    open: () =>
+      jsonResponse({ ok: true, mode: 'editable', analysisBlocked: false, issues: [], documentIssues: [] }),
+  })
+  const source = fakeSource()
+  source.next = readySnapshot()
+  const log = recorder()
+
+  const opener = createWorkspaceOpener({
+    source,
+    fetch: impl,
+    notify: log.notify,
+    setStatus: log.setStatus,
+    showBanner: log.showBanner,
+  })
+  const result = await opener.open('fs:大型磁盘项目')
+
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['GET', 'POST'],
+  )
+  assert.match(calls[0]?.url ?? '', /^\/api\/state\?workspace=/u)
+  assert.equal(calls[1]?.url, '/api/struct/open')
+  const posted = JSON.parse(calls[1]?.body ?? '{}') as {
+    document?: unknown
+    mode?: unknown
+    workspace?: unknown
+    fromWorkspace?: unknown
+  }
+  assert.equal(posted.fromWorkspace, true, '磁盘项目必须走 fromWorkspace 服务端取正文')
+  assert.equal(posted.document, undefined, '磁盘项目不能再把完整正文 POST 回来')
+  assert.equal(posted.workspace, 'fs:大型磁盘项目')
+  assert.equal(posted.mode, 'editable')
+  assert.equal(result.opened, true)
+  assert.equal(result.documentLoaded, true)
+  assert.equal(result.openError, null)
+})
+
+test('打开磁盘项目：服务端按 workspace 打开失败时回退到上传已读到的正文', async () => {
+  const document = { formatVersion: 9, name: '回退磁盘项目', members: [] }
+  const { impl, calls } = makeFetch({
+    state: () =>
+      jsonResponse({
+        projectDocument: document,
+        origin: 'workspace',
+        document: { name: '回退磁盘项目' },
+      }),
+    open: (call) => {
+      const body = JSON.parse(call.body ?? '{}') as { fromWorkspace?: unknown }
+      if (body.fromWorkspace === true) {
+        return jsonResponse({ error: '工作区不是磁盘项目，不能由服务端按 workspace 打开' }, 400)
+      }
+      return jsonResponse({
+        ok: true,
+        mode: 'editable',
+        analysisBlocked: false,
+        issues: [],
+        documentIssues: [],
+      })
+    },
+  })
+  const source = fakeSource()
+  source.next = readySnapshot()
+  const log = recorder()
+
+  const opener = createWorkspaceOpener({
+    source,
+    fetch: impl,
+    notify: log.notify,
+    setStatus: log.setStatus,
+    showBanner: log.showBanner,
+  })
+  const result = await opener.open('fs:回退磁盘项目')
+
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['GET', 'POST', 'POST'],
+    '先尝试服务端取正文；失败后回退为上传正文',
+  )
+  const first = JSON.parse(calls[1]?.body ?? '{}') as { fromWorkspace?: unknown; document?: unknown }
+  assert.equal(first.fromWorkspace, true)
+  assert.equal(first.document, undefined)
+  const fallback = JSON.parse(calls[2]?.body ?? '{}') as { fromWorkspace?: unknown; document?: unknown }
+  assert.equal(fallback.fromWorkspace, undefined)
+  assert.deepEqual(fallback.document, document)
+  assert.equal(result.opened, true)
+  assert.equal(result.openError, null)
 })
 
 test('打开：同一份文档再次打开不重发请求（重开工作台会清掉刚算出的结果）', async () => {

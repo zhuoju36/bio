@@ -15,7 +15,11 @@
  *
  * ```
  * ① GET /api/state?workspace=<id>     → 完整 ProjectDocument（projectDocument 字段）
- * ② POST /api/struct/open {document, mode:'editable'} → 工作台打开（坏文档也能进编辑器）
+ * ② POST /api/struct/open             → 工作台打开（坏文档也能进编辑器）
+ *    · 磁盘项目（origin=workspace）：{workspace, fromWorkspace:true, mode}，
+ *      正文由服务端按 workspace 自己读，不再把十几 MB 文档 POST 回来；
+ *    · 夹具/生成文档：{workspace, document, mode}，正文必须与 ① 是同一份
+ *      （夹具每次生成都会换 guid，不能另取一份）。
  * ③ GET /api/struct/state（source.reload）            → 面板重新读快照
  * ④ 状态栏 / 横幅反映真实状态（派生指纹、求解耗时、提示数、只能编辑）
  * ```
@@ -34,12 +38,14 @@
  * **不**静默吞掉，也不因为打开失败就中断 ③④——面板仍要显示"文档打不开"的
  * 具体原因，而不是继续停在空白。
  *
- * ## 为什么 ① 拿到的是 `/api/state` 的 `projectDocument`
+ * ## 为什么仍要 ① 的 `/api/state`（以及它的 `projectDocument`）
  *
  * `document` 字段是**显示用摘要**（version / name / guid），摘要不能当文档打开。
  * 正文由 `/api/state` 的 `projectDocument` 提供（见 `src/state.ts` 文件头），
  * 它与 `/api/solve` 用的是同一道版本门（v1 自动升级）。前端**不接受**摘要：
  * 缺 `projectDocument` 时明确报错，而不是拿摘要去 POST 一次注定失败的打开。
+ * 磁盘项目虽然由服务端按 workspace 取正文，但 ① 仍要更新视口几何并给出
+ * `origin`；只有 `origin=workspace` 时才走服务端取正文，夹具/生成文档照旧上传。
  *
  * ## 与客户端插件如何不打架
  *
@@ -235,13 +241,14 @@ export function shouldAutoOpen({ urlWorkspace = null, storedId = null, profile =
  *
  * @param {unknown} payload
  * @param {string} [stateUrl] 报错文案里的端点名
- * @returns {{ document: unknown } | { error: string }}
+ * @returns {{ document: unknown, origin?: string } | { error: string }}
  */
 export function projectDocumentOfState(payload, stateUrl = WORKBENCH_OPEN.state) {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     return { error: `${stateUrl} 的响应不是 JSON 对象` }
   }
-  const document = /** @type {Record<string, unknown>} */ (payload).projectDocument
+  const record = /** @type {Record<string, unknown>} */ (payload)
+  const document = record.projectDocument
   if (document === undefined || document === null) {
     return {
       error:
@@ -249,7 +256,7 @@ export function projectDocumentOfState(payload, stateUrl = WORKBENCH_OPEN.state)
         '宿主无法把完整 ProjectDocument 交给结构工作台。',
     }
   }
-  return { document }
+  return typeof record.origin === 'string' ? { document, origin: record.origin } : { document }
 }
 
 /**
@@ -640,22 +647,14 @@ export function createWorkspaceOpener(options) {
 
   /**
    * POST 打开；返回 `{ opened, issues }` 或 `{ error, issues }`（不抛）。
-   *
-   * `workspaceId` 一并提交：服务端据此把这份文档登记为"当前工作区"的文档。
-   * 没有它时（旧宿主）旧行为不变——夹具按 guid 认，其它文档沿用上一次归属。
-   * 磁盘项目必须靠它，否则 `/api/workspace/save` 不知道写回哪个目录。
    */
-  async function openDocument(document, workspaceId) {
+  async function postOpen(body) {
     if (typeof fetchImpl !== 'function') return { error: '当前环境没有 fetch，无法打开文档', issues: [] }
     try {
       const response = await fetchImpl(openUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          document,
-          mode,
-          ...(typeof workspaceId === 'string' && workspaceId !== '' ? { workspace: workspaceId } : {}),
-        }),
+        body: JSON.stringify(body),
       })
       let payload = null
       try {
@@ -692,6 +691,35 @@ export function createWorkspaceOpener(options) {
   }
 
   /**
+   * 打开客户端拿到的正文。
+   *
+   * `workspaceId` 一并提交：服务端据此把这份文档登记为"当前工作区"的文档。
+   * 没有它时（旧宿主）旧行为不变——夹具按 guid 认，其它文档沿用上一次归属。
+   * 磁盘项目必须靠它，否则 `/api/workspace/save` 不知道写回哪个目录。
+   */
+  function openDocument(document, workspaceId) {
+    return postOpen({
+      document,
+      mode,
+      ...(typeof workspaceId === 'string' && workspaceId !== '' ? { workspace: workspaceId } : {}),
+    })
+  }
+
+  /**
+   * 让服务端按 workspace 直接读取磁盘项目正文（不再 POST 十几 MB 的 `document`）。
+   *
+   * 只有 `/api/state` 的 `origin === 'workspace'`（磁盘项目）才走这里：夹具每次
+   * 读取都会生成新 guid，必须由客户端上传它刚看过的同一份正文。
+   */
+  function openFromWorkspace(workspaceId) {
+    return postOpen({
+      mode,
+      fromWorkspace: true,
+      workspace: workspaceId,
+    })
+  }
+
+  /**
    * 一次完整的打开流程。**永远 resolve**（失败折进返回值 + 用户提示），
    * 这样调用方（工作区切换的闸门）不必为"打不开"再写一条分支。
    */
@@ -715,10 +743,20 @@ export function createWorkspaceOpener(options) {
     }
 
     // ② 交给工作台打开（拿不到正文就跳过：不拿摘要去撞一次注定 400 的请求）
-    const openResult =
-      read.document === undefined
-        ? { error: null, issues: [] }
-        : await openDocument(read.document, workspaceId)
+    let openResult
+    if (read.document === undefined) {
+      openResult = { error: null, issues: [] }
+    } else if (read.origin === 'workspace') {
+      // 磁盘项目：服务端已有同一份正文，不必再收一次上传。服务端取不到/打不开时
+      // 仍回退到原路径（上传客户端手里的正文），保证打开失败原因与旧行为一致。
+      const fromWorkspace = await openFromWorkspace(workspaceId)
+      openResult =
+        fromWorkspace.opened !== undefined
+          ? fromWorkspace
+          : await openDocument(read.document, workspaceId)
+    } else {
+      openResult = await openDocument(read.document, workspaceId)
+    }
     const openError = openResult.error ?? null
     /** @type {readonly unknown[]} */
     const issues = Array.isArray(openResult.issues) ? openResult.issues : []

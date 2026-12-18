@@ -65,6 +65,16 @@ export interface OpenRequestBody {
    * 类型是 `unknown`：它来自 JSON，由 HTTP 层校验后再用。
    */
   readonly workspace?: unknown
+  /**
+   * 是否让服务端按 `workspace` 读取磁盘项目的正文（客户端不再上传 `document`）。
+   *
+   * 只对磁盘工作区生效；夹具/生成文档每次打开都必须是 `/api/state` 的那一份，
+   * 仍由客户端上传。`openRequest` 不读这个字段，HTTP 层在调用它之前把正文
+   * 解析成 `document`；读到非磁盘工作区时返回 400，由客户端回退到原上传路径。
+   *
+   * 类型是 `unknown`：它来自 JSON，只有显式 `true` 才启用。
+   */
+  readonly fromWorkspace?: unknown
 }
 
 /** 打开成功。`ok: true` 让调用方（与测试）不必用 HTTP 状态码做判别。 */

@@ -295,7 +295,12 @@ import {
 } from './src/solve-in-progress.ts'
 import { buildStateResponse, createStateResponseCache } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
-import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
+import {
+  DocumentSession,
+  UnknownWorkspaceError,
+  readWorkbenchDocument,
+  resolveWorkspaceDocumentForOpen,
+} from './src/current-document.ts'
 import { WorkspaceProjectError, createProjectWorkspace } from './src/workspace-projects.ts'
 import {
   DEFAULT_ROOT_ID,
@@ -7593,6 +7598,35 @@ async function handleRequest(
         return
       }
       if (respondSolveInProgress(response, '打开新文档')) return
+      // 磁盘项目由服务端直接取正文：`/api/state` 已经把这个工作区的正文发给
+      // 客户端，打开再原样 POST 回来一次（大项目十几 MB）只是白搬一遍。
+      // 夹具/生成文档不走这条（每次读取都是新 guid，必须打开客户端看到的那一份）。
+      if (payload.fromWorkspace === true && (payload.document === undefined || payload.document === null)) {
+        const workspaceId = payload.workspace
+        if (typeof workspaceId !== 'string' || workspaceId === '') {
+          json(response, 400, { error: 'fromWorkspace 需要同时提供 workspace' })
+          return
+        }
+        try {
+          const document = resolveWorkspaceDocumentForOpen(
+            host.ctx,
+            workspaceId,
+            documentSession,
+            workspaceProjects,
+          )
+          if (document === undefined) {
+            json(response, 400, {
+              error: `工作区 ${workspaceId} 不是磁盘项目，不能由服务端按 workspace 打开`,
+            })
+            return
+          }
+          payload = { ...payload, document }
+        } catch (error) {
+          const status = error instanceof UnknownWorkspaceError ? 400 : 500
+          json(response, status, { error: error instanceof Error ? error.message : String(error) })
+          return
+        }
+      }
       // 打开会**换掉**工作台里的文档：先留一份旧的，供"替换模型后 Ctrl+Z"恢复
       // （撤销点的判定在 `DocumentSession.recordOpen` 里：切工作区不留撤销点）。
       const previous = readWorkbenchDocument(host.ctx)

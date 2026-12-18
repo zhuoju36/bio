@@ -988,6 +988,50 @@ export function resolveCurrentDocument(
 }
 
 /**
+ * 打开工作台时直接取**磁盘工作区**的文档，不做派生。
+ *
+ * 宿主的 `/api/struct/open` 原先要客户端把 `/api/state` 拿到的完整正文原样
+ * POST 回来；磁盘项目正文可达几十 MB，这一来一回既占浏览器 JSON 序列化，也占
+ * 请求体解析。这里让服务端按 workspace 自己取那份正文：
+ *
+ *  - 工作台当前文档已经属于这个磁盘工作区时，仍用它（未保存编辑不会被磁盘覆盖）；
+ *  - 否则直接读磁盘 `project.json` 并只过版本门，**不**为读路径建派生缓存。
+ *
+ * 夹具不在这里取：每次 `buildWorkspace` 都会生成新 guid，客户端上传的正文必须与
+ * `/api/state` 那一份逐字一致，不能另起一份。夹具的打开仍走原来的正文上传路径。
+ *
+ * @returns 磁盘工作区的 v8 文档；非磁盘工作区返回 `undefined`（调用方保留原路径）。
+ * @throws {@link UnknownWorkspaceError} 磁盘目录/文件不可读（调用方转 400）。
+ */
+export function resolveWorkspaceDocumentForOpen(
+  ctx: WorkbenchDocumentContext | undefined,
+  workspace: string,
+  session?: DocumentSession,
+  workspaceRoot?: string | WorkspaceProjectResolver,
+): ProjectDocumentV8 | undefined {
+  const access = projectAccessOf(workspaceRoot)
+  if (access === undefined || !access.isProjectId(workspace)) return undefined
+
+  let loaded
+  try {
+    loaded = access.read(workspace)
+  } catch (error) {
+    if (error instanceof WorkspaceProjectError || error instanceof WorkspaceRootError) {
+      throw new UnknownWorkspaceError(workspace, error.message)
+    }
+    throw error
+  }
+
+  const attributed = session === undefined ? 'workspace' : session.originFor(workspace)
+  if (session === undefined || attributed !== undefined) {
+    const fresh = readWorkbenchDocument(ctx)
+    if (fresh !== undefined) return fresh
+  }
+
+  return normalizeOpenDocument(loaded.raw)
+}
+
+/**
  * 磁盘项目的"当前文档"：与夹具同一条优先级（工作台当前文档优先，其次磁盘
  * 文件），但**列表信息**始终来自目录（`name` = 目录名，`description` = 相对
  * 路径），不从 project.json 的 `name` 猜——否则改文档名会悄悄改左栏文字。

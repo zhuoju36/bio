@@ -25,7 +25,11 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { normalizeOpenDocument } from './document.ts'
 import { kgPerM3ToKnPerM3, materialOf, rectFrameSection } from './struct-v8.ts'
-import { DocumentSession, resolveCurrentDocument } from './current-document.ts'
+import {
+  DocumentSession,
+  resolveCurrentDocument,
+  resolveWorkspaceDocumentForOpen,
+} from './current-document.ts'
 import { buildStateResponse } from './state.ts'
 import { solveRequest } from './solve.ts'
 import {
@@ -399,6 +403,41 @@ test('打开：工作台里已有该项目文档时优先用工作台文档（�
     )
     assert.equal(resolved.origin, 'workspace')
     assert.equal(resolved.document.name, '未保存的新名字')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('打开：服务端按 workspace 取磁盘项目正文（不派生），非磁盘工作区返回 undefined', async () => {
+  const root = await makeRoot()
+  try {
+    const created = createProjectWorkspace(root, { parent: '', name: '服务端正文测试' })
+    const document = resolveWorkspaceDocumentForOpen(undefined, created.id, undefined, root)
+    assert.equal(document?.name, '服务端正文测试')
+    assert.equal(resolveWorkspaceDocumentForOpen(undefined, 'portal-frame'), undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('打开：服务端按 workspace 取正文时仍优先工作台里的未保存编辑', async () => {
+  const root = await makeRoot()
+  try {
+    const created = createProjectWorkspace(root, { parent: '', name: '服务端编辑测试' })
+    const session = new DocumentSession()
+    const edited = readProjectWorkspace(root, created.id).raw as never as {
+      readonly name: string
+    }
+    const editedDocument = { ...edited, name: '未保存的新名字' } as never
+    session.recordOpen(undefined, editedDocument as never, created.id)
+
+    const document = resolveWorkspaceDocumentForOpen(
+      { structAnalysis: { document: () => editedDocument as never } },
+      created.id,
+      session,
+      root,
+    )
+    assert.equal(document?.name, '未保存的新名字')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
