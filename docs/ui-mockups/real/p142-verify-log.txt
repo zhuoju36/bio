@@ -22,7 +22,7 @@ PASS preview：荷载 803（472 local-y + 128 local-z + 184 结点力 + 19 面�
 PASS preview：编组 16：16
 PASS preview：单位 N, mm, C：N, mm, C
 PASS preview：包围盒约 262.5 × 175.2 × 45.5 m：262.46 × 175.21 × 45.48
-PASS preview：关键 warning 可见（薄面 / SD 等效圆 / taper 近似 / 轴向荷载 / 部分长度）：material-density-implausible,frame-section-box-thickness-mismatch,frame-section-sd-display-circle,taper-variation-approximated,surface-thickness-tiny,frame-load-partial,frame-load-axial,group-empty-not-imported
+PASS preview：关键 warning 可见（薄面 / SD 等效 General / taper 近似 / 轴向荷载 / 部分长度）：material-density-implausible,frame-section-box-thickness-mismatch,frame-section-sd-equivalent-general,taper-variation-approximated,surface-thickness-tiny,frame-load-partial,frame-load-axial,group-empty-not-imported
 PASS preview：未导入类别可见（工况 / 组合 / 隔板 / Link / Joint 组 / 设计数据）：area-load-to-frame-not-imported,cable-not-imported,combination-not-imported,design-data-not-imported,diaphragm-not-imported,frame-load-axial,frame-load-partial,group-joint-not-imported,group-mass-not-imported,link-not-imported,load-case-not-imported,solid-not-imported,tendon-not-imported
 PASS preview 总耗时 < 5 s（含上传）：2499 ms
 PASS preview：没有缺表（样例导出完整）：0

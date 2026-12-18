@@ -54,7 +54,8 @@ export const CAD_RIBBON_TABS = [
  * 组顺序由 `bio-ui` 的"组内最小 order"决定，因此每组给一个 100 起步的
  * 基址、组内每命令 +10，就能同时表达"组顺序"和"组内顺序"。
  * 文件页与宿主共用组：`file` 组的「新建」是宿主命令（order 5），
- * `system` 组是宿主的两条系统命令（order 90/100），这里只列 CAD 命令。
+ * `system` 组是宿主的两条系统命令（设置 80 / 切换套件 90），这里只列
+ * CAD 命令；主题也是宿主注册的系统组小按钮。
  */
 const LAYOUT = [
   /* ── 文件 ─────────────────────────────────────────────────── */
@@ -76,7 +77,7 @@ const LAYOUT = [
     tab: 'file',
     group: 'cad3d-exchange',
     groupLabel: '三维交换',
-    // 宿主「系统」组固定 order 90/100，所以交换组必须落在 90 之前。
+    // 宿主「系统」组从 order 80 起，交换组基址（40）仍落在它之前。
     base: 40,
     commands: [
       'cad3d.import.step',
@@ -634,8 +635,8 @@ const LAYOUT = [
 /** 宿主（演示应用 `app.js`）注册的三条命令：只参与总量/归属校验。 */
 const HOST_COMMANDS = [
   { id: 'bio.file.new-project', tab: 'file', group: 'file', groupLabel: '文件', order: 5 },
+  { id: 'bio.file.settings', tab: 'file', group: 'system', groupLabel: '系统', order: 80 },
   { id: 'bio.profile.switch', tab: 'file', group: 'system', groupLabel: '系统', order: 90 },
-  { id: 'bio.file.settings', tab: 'file', group: 'system', groupLabel: '系统', order: 100 },
 ]
 
 /**

@@ -11,7 +11,12 @@ import { test } from 'node:test'
 
 import { createBimClashClient } from './bim-api.js'
 import { clashCheckDialog } from './bim-dialogs.js'
-import { CLASH_PANEL_ID, createClashPanel } from './clash-panel.js'
+import {
+  CLASH_PANEL_ID,
+  CLASH_TAB_KEY,
+  createClashDockTab,
+  createClashPanel,
+} from './clash-panel.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { BIM_CLASH_GROUP, createBimRibbonCommands } from './ribbon.js'
 import { createProjectStore } from './project-store.js'
@@ -312,6 +317,39 @@ test('结果面板：空态/计数/行内容；点击一行触发定位', async 
   })
   rows[0].dispatch('click')
   assert.deepEqual(focused, [[1.25, 0.5, 1.5]])
+  dispose()
+  store.dispose()
+})
+
+test('结果 dock 标签：在 AI 右侧，内容不重复标题，仍渲染结果与空态', async () => {
+  const { store } = createStore()
+  await importTwo(store)
+  const tab = createClashDockTab(store, {})
+  assert.equal(tab.id, CLASH_PANEL_ID)
+  assert.equal(tab.key, CLASH_TAB_KEY)
+  assert.equal(tab.title, '碰撞结果')
+  assert.equal(tab.icon, '⚠')
+  assert.ok(tab.order > 5, 'AI 的 dock order=5，碰撞结果排在其右侧')
+
+  const doc = createStubDocument()
+  const container = doc.createElement('div')
+  const dispose = tab.mount(container, {})
+  assert.equal(
+    collectElements(
+      container,
+      (element) => String(element.className).split(/\s+/).includes('bio-bim-title'),
+    ).length,
+    0,
+    'dock 标签已经写了标题，内容里不再重复标题行',
+  )
+  const empty = collectElements(container, (element) => element.dataset.bimClashEmpty !== undefined)[0]
+  assert.ok(empty !== undefined)
+  assert.match(String(empty.textContent), /还没有碰撞结果/)
+
+  await store.runClashCheck({ linkA: 'lnk-1', linkB: 'lnk-2' })
+  const rows = collectElements(container, (element) => element.dataset.bimClash !== undefined)
+  assert.equal(rows.length, 2)
+  assert.equal(empty.hidden, true)
   dispose()
   store.dispose()
 })

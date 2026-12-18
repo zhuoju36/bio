@@ -121,6 +121,8 @@ function shapeSpecOf(part: SectionPart): { shape: string; params: Record<string,
       }
     case 'rebar-layer':
       throw new Error('rebar-layer 没有 v7 形状公式')
+    case 'general':
+      throw new Error('general 没有 v7 形状公式（它直接携带 A/J/Iv/Iw）')
   }
 }
 

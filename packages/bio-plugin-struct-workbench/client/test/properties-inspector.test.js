@@ -237,6 +237,44 @@ test('原语路径：多选摘要仍正确（共同值给具体值、不同值�
   assert.equal(editableControls(root).length, 0)
 })
 
+test('原语路径：大选集摘要（计数 / 截面 / 跳过交集提示）仍正确且全部只读', () => {
+  const document = sampleDocument()
+  const base = document.members[0]
+  const extras = []
+  for (let index = 0; index < 101; index += 1) extras.push({ ...base, id: 1000 + index })
+  document.members = [...document.members, ...extras]
+  const members = document.members
+    .filter((member) => member.id >= 1000)
+    .slice(0, 101)
+    .map((member) => member.id)
+  const view = {
+    document,
+    selection: { kind: 'member', id: members[0] },
+    selectionSet: { members, nodes: [] },
+    ui: createPropertiesUi(),
+    api: { ui: primitiveUi() },
+  }
+  const doc = new StubDocument()
+  const root = renderDom(renderProperties(view), doc)
+  doc.body.append(root)
+  const text = root.textContent
+  assert.match(text, /跳过逐实体属性交集/)
+  assert.match(text, /共 101 个（文档中 101 个）/)
+  assert.match(text, /KL-1 300×600 #sec-10/)
+  assert.match(text, /C30（混凝土）/)
+  assert.equal(editableControls(root).length, 0, '摘要页不得出现可编辑控件')
+
+  const properties = buildProperties(view)
+  const groups = buildInspectorGroups('geometry', properties.tabs.geometry)
+  assert.equal(groups.length, 1)
+  for (const row of groups[0].rows) {
+    assert.equal(row.readonly, true, `摘要行「${row.label}」必须只读`)
+    assert.equal(row.kind, undefined)
+    assert.equal(row.onChange, undefined)
+    assert.equal(row.action, undefined)
+  }
+})
+
 test('原语路径：锁定 / 单选构件的检查器同样只读（锁定不再改变控件形态）', () => {
   const doc = new StubDocument()
   const view = {

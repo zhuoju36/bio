@@ -1,14 +1,14 @@
 /**
  * `@building-in-one/bio-plugin-bim` 的客户端模块。
  *
- * 四个只读面板 + 一个「BIM 查看」功能区页签：
+ * 四个只读面板 + 「开始」页签的文件/链接组与「查看」功能区页签：
  *
  * | 面板 id | 槽位 | 内容 |
  * |---|---|---|
  * | `bio-plugin-bim.model-tree` | left | 链接 → 项目→场地→建筑→楼层→构件；搜索/楼层显隐 |
  * | `bio-plugin-bim.properties` | right(properties) | 链接/类型/名称/GUID/楼层 + 属性集分组表 |
  * | `bio-plugin-bim.viewport` | main | three 场景 + 每链接一个 `SceneProvider` |
- * | `bio-plugin-bim.clash` | bottom | 碰撞结果列表；点一条定位（M3） |
+ * | `bio-plugin-bim.clash` | 底部 dock（旧宿主 bottom） | 碰撞结果列表；点一条定位（M3） |
  *
  * ## 边界
  *
@@ -30,7 +30,7 @@
  */
 
 import { createBimStore } from './bim-store.js'
-import { CLASH_PANEL_ID, createClashPanel } from './clash-panel.js'
+import { CLASH_PANEL_ID, createClashDockTab, createClashPanel } from './clash-panel.js'
 import { createProjectStore } from './project-store.js'
 import { createModelTreePanel, TREE_PANEL_ID } from './tree-panel.js'
 import { createPropertiesPanel, PROPERTIES_PANEL_ID } from './properties-panel.js'
@@ -65,11 +65,16 @@ const plugin = {
       },
     })
 
+    // 碰撞结果：正常宿主进底部共享 dock，与 AI 助手并列；旧宿主退回 bottom 面板。
+    const registerClash =
+      typeof api.registerDockTab === 'function'
+        ? () => api.registerDockTab(createClashDockTab(store, api))
+        : () => api.registerPanel(createClashPanel(store, api))
     const disposers = [
       api.registerPanel(createModelTreePanel(store, api)),
       api.registerPanel(createPropertiesPanel(store, api)),
       api.registerPanel(createViewportPanel(store, api)),
-      api.registerPanel(createClashPanel(store, api)),
+      registerClash(),
       registerBimRibbon(api, store),
     ]
 

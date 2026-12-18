@@ -502,13 +502,41 @@ test('槽位：状态栏开关点击可折叠/展开槽位', () => {
   shell.registerPanel(textPanel('plug.props', 'right', '属性'))
 
   const toggles = byClass(root, 'bio-status-toggle')
-  const rightToggle = toggles.find((element) => element.textContent === '右栏')
+  const rightToggle = toggles.find((element) => element.dataset['role'] === 'status-toggle-right')
   assert.ok(rightToggle !== undefined)
 
   rightToggle.dispatch('click')
   assert.equal(isHidden(slotRoot(root, 'right')), true)
   rightToggle.dispatch('click')
   assert.equal(isHidden(slotRoot(root, 'right')), false)
+})
+
+test('状态栏：栏位开关顺序为左/底/右，用图标且无障碍名仍用文字', () => {
+  const { root, shell } = createHarness()
+  try {
+    const toggles = byClass(root, 'bio-status-toggle')
+    assert.deepEqual(
+      toggles.map((button) => button.dataset['role']),
+      ['status-toggle-left', 'status-toggle-bottom', 'status-toggle-right'],
+    )
+    assert.deepEqual(toggles.map((button) => button.textContent), ['', '', ''], '开关不再显示文字')
+    for (const [index, slotId] of ['left', 'bottom', 'right'].entries()) {
+      const icon = byClassOne(toggles[index]!, 'bio-status-toggle-icon')
+      assert.ok(icon !== undefined, `${slotId} 开关应有图标`)
+      assert.equal(icon.classList.contains(`is-${slotId}`), true)
+      assert.equal(icon.getAttribute('aria-hidden'), 'true')
+    }
+    assert.deepEqual(
+      toggles.map((button) => button.getAttribute('aria-label')),
+      ['左栏', '底栏', '右栏'],
+    )
+    assert.deepEqual(
+      toggles.map((button) => button.title),
+      ['显示/隐藏左栏', '显示/隐藏底栏', '显示/隐藏右栏'],
+    )
+  } finally {
+    shell.destroy()
+  }
 })
 
 test('槽位：尺寸持久化值应用到 CSS 变量（宽 300 / 380 / 高 200）', () => {
@@ -567,7 +595,7 @@ test('响应式：视口 <1200px 时左栏默认收起，状态栏按钮展开�
     shell.registerPanel(textPanel('plug.tree', 'left', '项目浏览器'))
     assert.equal(isHidden(slotRoot(root, 'left')), true, '窄屏默认收起左栏')
     const toggle = byClass(root, 'bio-status-toggle').find(
-      (element) => element.textContent === '左栏',
+      (element) => element.dataset['role'] === 'status-toggle-left',
     )
     assert.ok(toggle !== undefined)
     toggle.dispatch('click')
@@ -921,7 +949,7 @@ test('AI 槽：不画标签栏、常驻；面板内容由插件渲染', () => {
   assert.equal(head?.style.display, 'none', '38px 的 AI 条不该有标签栏')
 
   const leftToggle = byClass(root, 'bio-status-toggle').find(
-    (element) => element.textContent === '左栏',
+    (element) => element.dataset['role'] === 'status-toggle-left',
   )
   leftToggle?.dispatch('click')
   assert.equal(isHidden(aiRoot), false, 'AI 条不参与栏位折叠')
@@ -2251,13 +2279,18 @@ test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文
     setLocale('en-US')
     assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View'])
     const toggles = byClass(root, 'bio-status-toggle')
-    assert.ok(toggles.some((button) => button.textContent === 'Left panel'), '状态栏的左栏开关也切英文')
-    assert.ok(toggles.some((button) => button.textContent === 'Bottom panel'))
+    assert.ok(
+      toggles.some((button) => button.getAttribute('aria-label') === 'Left panel'),
+      '状态栏的左栏开关也切英文',
+    )
+    assert.ok(toggles.some((button) => button.getAttribute('aria-label') === 'Bottom panel'))
 
     setLocale('zh-CN')
     assert.deepEqual(tabLabels(root), ['开始', '建模', '定义', '荷载', '分析', '结果', '视图'])
     assert.ok(
-      byClass(root, 'bio-status-toggle').some((button) => button.textContent === '左栏'),
+      byClass(root, 'bio-status-toggle').some(
+        (button) => button.getAttribute('aria-label') === '左栏',
+      ),
       '切回中文后栏位开关恢复',
     )
   } finally {
@@ -2366,6 +2399,12 @@ test('设置：导航按语义分组、当前项有强调条与 aria-current，f
     shell.registerSettingsSection({ id: 'test.plugin', title: '测试插件', group: 'plugins', render: noop })
     shell.registerSettingsSection({ id: 'test.project', title: '测试项目', group: 'project', render: noop })
     shell.openSettings()
+
+    assert.equal(
+      byClassOne(root, 'bio-settings-subtitle'),
+      undefined,
+      '设置标题栏只保留主标题，不渲染副标题',
+    )
 
     // 平台自带的「界面语言」让「界面」组必然存在；顺序固定为
     // 界面 → 模型与单位 → 插件 → 项目（与分组数组一致）。
@@ -2759,4 +2798,3 @@ test('notify：未知 kind 落回 info（不产生没有样式的 class）', () 
   assert.equal(toasts.length, 1)
   assert.equal(toasts[0]!.className, 'bio-toast bio-toast-info', '未知 kind 一律当 info')
 })
-

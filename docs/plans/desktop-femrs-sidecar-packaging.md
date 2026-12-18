@@ -46,7 +46,7 @@
   - `FEMRS_MODULE`（WASM 路径）按 `FEMRS_MODULE` 环境变量 → 仓库/相对候选 → `@building-in-one/fem-wasm` 解析；最近一次提交 `1e16c2b5` 增加了从已安装套件目录补查，用来支持套件自带 `fem-wasm`。
   - 引入 `resolveFemrsSidecarBinary` 并提供 `GET /api/solver/sidecar`，返回 `{ available, source, binaryPath, backend: 'native-sidecar' | 'wasm-fallback' }`。该端点用默认参数解析（只读环境变量与用户缓存），**不读取求解器插件配置**。
 - 求解器插件 `packages/bio-struct-solver-femrs/src/plugin.ts`：
-  - 配置字段 `femrsModule`、`femrsSidecarBin`、`standards`、`gravity`。
+  - 配置字段 `femrsModule`、`femrsSidecarBin`、`femrsBackendPolicy`、`gravity`（不暴露规范版本）。
   - 构造时要求 `femrsModule` 或 `FEMRS_MODULE` 存在，否则直接抛错（WASM 目前是必需的）。
   - `resolveFemrsSidecarBinary` 只在构造时解析一次，优先级 `配置 femrsSidecarBin` → `FEMRS_SIDECAR_BIN` → 用户缓存（Linux/macOS `~/.bio/runtime/femrs/femrs`，Windows `%APPDATA%\BiO\runtime\femrs\femrs.exe`）。
   - 暴露 `sidecarStatus()` 与 `getSidecarClient()`，但 `solve()`/`solveCase()` 等全部转发给内部 `FemrsSolver`（WASM）。

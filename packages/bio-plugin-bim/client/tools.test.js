@@ -12,7 +12,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import plugin, { BIM_GLOBAL_KEY } from './index.js'
+import plugin, { BIM_GLOBAL_KEY, BIM_PANEL_IDS } from './index.js'
+import { CLASH_PANEL_ID } from './clash-panel.js'
 import { createProjectStore } from './project-store.js'
 import {
   BIM_LIST_MAX_LIMIT,
@@ -229,12 +230,44 @@ test('注册：plugin.apply 通过 api.tools.register 注册五条只读工具�
       assert.equal(typeof tool.parameters, 'object')
       assert.equal(typeof tool.handler, 'function')
     }
-    assert.equal(panels.length, 4, '面板仍按原样注册')
+    assert.equal(panels.length, 4, '旧宿主（无 registerDockTab）仍注册 4 个面板')
   } finally {
     dispose()
   }
   assert.equal(registered.length, 0, '卸载必须注销全部 AI 工具')
   assert.equal(globalThis[BIM_GLOBAL_KEY], undefined, '卸载必须摘掉调试句柄')
+})
+
+test('注册：宿主支持 registerDockTab 时，碰撞结果作为 dock 标签注册（旧 bottom 面板不注册）', () => {
+  const panels = []
+  const dockTabs = []
+  const api = {
+    registerPanel(panel) {
+      panels.push(panel)
+      return () => {}
+    },
+    registerDockTab(tab) {
+      dockTabs.push(tab)
+      return () => {}
+    },
+    notify() {},
+    tools: {
+      register() {
+        return () => {}
+      },
+    },
+  }
+  const dispose = plugin.apply(api)
+  try {
+    assert.deepEqual(
+      panels.map((panel) => panel.id),
+      [BIM_PANEL_IDS.tree, BIM_PANEL_IDS.properties, BIM_PANEL_IDS.viewport],
+    )
+    assert.deepEqual(dockTabs.map((tab) => tab.id), [CLASH_PANEL_ID])
+    assert.ok(dockTabs[0].order > 5, 'AI dock 标签 order=5，碰撞结果必须在其右侧')
+  } finally {
+    dispose()
+  }
 })
 
 test('视图工具 impact 维持 read（ADR-0058 §4）：只改视图配置，不写模型几何/链接', async () => {

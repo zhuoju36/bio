@@ -17,7 +17,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
+import {
+  documentV8FromCoordinates,
+  STRUCT_MATERIAL_KINDS,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { normalizeOpenDocument } from './document.ts'
@@ -72,7 +75,7 @@ async function writeProjectMarker(dir: string, name: string): Promise<void> {
 
 /* ─────────────────────────────── 创建 ─────────────────────────────── */
 
-test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活载样式与工况，且模型为空', async () => {
+test('创建：默认模板覆盖六类材料与四类截面，模型为空，并带恒活载样式与工况', async () => {
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '测试项目' })
@@ -91,8 +94,12 @@ test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活�
     assert.deepEqual(document.members, [])
     assert.deepEqual(document.joints, [])
 
-    // 材料：一种混凝土 C30 + 一种钢材 Q355
+    // 材料：六类材料各一条（顺序与 STRUCT_MATERIAL_KINDS 一致）
     // 材料是 v8 对象：E 存 kPa（显示按 GPa）、density 存 kN/m³。
+    assert.deepEqual(
+      document.materials.map((material) => material.kind),
+      [...STRUCT_MATERIAL_KINDS],
+    )
     assert.deepEqual(
       document.materials.map((material) => [
         material.name,
@@ -103,6 +110,10 @@ test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活�
       [
         ['C30', 'concrete', 30, kgPerM3ToKnPerM3(2500)],
         ['Q355', 'steel', 206, kgPerM3ToKnPerM3(7850)],
+        ['HRB400', 'rebar', 200, kgPerM3ToKnPerM3(7850)],
+        ['6061-T6', 'aluminum', 70, kgPerM3ToKnPerM3(2700)],
+        ['TC17', 'timber', 10, kgPerM3ToKnPerM3(500)],
+        ['其他', 'other', 30, kgPerM3ToKnPerM3(2500)],
       ],
     )
 
@@ -131,6 +142,30 @@ test('创建：默认模板带齐材料 / 框架截面 / 120 面截面 / 恒活�
     // 面截面：一种 120 mm 厚（v8 用 parts 单 part + thickness）
     assert.equal(document.surfaceSections.length, 1)
     assert.equal(document.surfaceSections[0]?.thickness, 0.12)
+
+    // 索截面：材料 + 面积，不伪造 I / J。
+    assert.equal(document.cableSections.length, 1)
+    const cable = document.cableSections[0]
+    assert.equal(cable?.name, '索 Φ20')
+    assert.equal(cable?.family, 'cable')
+    assert.equal(cable?.materialId, 'mat-2')
+    assert.ok(Math.abs((cable?.area ?? 0) - Math.PI * 0.01 * 0.01) < 1e-12)
+
+    // 体块截面：只有材料引用。
+    assert.equal(document.solidSections.length, 1)
+    assert.deepEqual(
+      document.solidSections.map((section) => [section.name, section.family, section.materialId]),
+      [['体块 C30', 'solid', 'mat-1']],
+    )
+
+    // 四族截面共用同名空间：默认 id 不能相撞。
+    const sectionIds = [
+      ...document.frameSections,
+      ...document.surfaceSections,
+      ...document.solidSections,
+      ...document.cableSections,
+    ].map((section) => section.id)
+    assert.equal(new Set(sectionIds).size, sectionIds.length)
 
     // 荷载样式：恒载 / 活载两条基本样式
     assert.deepEqual(

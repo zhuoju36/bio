@@ -326,22 +326,8 @@ export function wireNodeGeometry(nodes, options = {}) {
   return { positions, colors, ids, count: valid.length, skipped: list.length - valid.length }
 }
 
-/**
- * 板/墙角点 → 闭合外轮廓（一个带索引的 `LineSegments`）。
- *
- * 用索引而不是 `LineLoop`：一块板一个 `LineLoop` 就是一次 draw call，
- * 1000 块板就是 1000 次；索引版把所有板装进一个对象，仍然只画线。
- * 每块板只放**角点数**个顶点（矩形 = 4），闭合边由索引补上。
- *
- * @param {readonly {id?:number, corners:number[][], inactive?:boolean}[]} plates
- * @param {{selectedId?:number|null, inactiveIds?:Iterable<number>}} [options]
- * @returns {{
- *   positions:Float32Array, colors:Float32Array, indices:Uint32Array,
- *   segmentIds:Float64Array, plateCount:number, skipped:number,
- * }} `segmentIds[i]` 是第 i 段（每块 4 段）所属板的成员 id。
- */
-export function wirePlateOutlineGeometry(plates, options = {}) {
-  const list = Array.isArray(plates) ? plates : []
+/** 板轮廓颜色上下文：把 options 归一化一次（与构件颜色同一优先级口径）。 */
+function plateColorContext(options) {
   const source = options !== null && typeof options === 'object' ? options : {}
   const hasSet =
     source.selectedIds !== null &&
@@ -359,15 +345,48 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
     typeof source.groupColors.get === 'function'
       ? source.groupColors
       : null
+  return { selectedIds: selectedSet, selectedId, inactive, groupColors }
+}
 
-  const positions = []
-  const colors = []
-  const indices = []
-  const segmentIds = []
+/** 单块板的轮廓色（与 `wirePlateOutlineGeometry` 建几何时的判断逐条一致）。 */
+function colorOfPlate(id, plate, context) {
+  const dim = plate.inactive === true || context.inactive.has(id)
+  const selected =
+    context.selectedIds !== null
+      ? context.selectedIds.has(id)
+      : context.selectedId !== null && id === context.selectedId
+  const groupColor =
+    !dim && !selected && context.groupColors !== null
+      ? context.groupColors.get(id)
+      : undefined
+  return dim
+    ? WIRE_STYLE.inactive
+    : selected
+      ? WIRE_STYLE.plateSelected
+      : Array.isArray(groupColor) && groupColor.length >= 3
+        ? groupColor
+        : WIRE_STYLE.plate
+}
+
+/**
+ * 遍历"能画出轮廓"的板，顺序与顶点数组完全一致。
+ *
+ * `wirePlateOutlineGeometry` 与 `writeWirePlateColors` 共用它，保证就地改色
+ * 写入的顶点与建几何时的顶点一一对应；两块板之间 3/4 角点数可以混排，累计
+ * 顶点数按每块实际角点数推进。
+ *
+ * @param {readonly object[]} plates
+ * @param {ReturnType<typeof plateColorContext>} context
+ * @param {(plate: {
+ *   id:number, points:number[][], base:number, color:number[]
+ * }) => void} visit
+ * @returns {{plateCount:number, vertexCount:number, skipped:number}}
+ */
+function visitWirePlates(plates, context, visit) {
+  const list = Array.isArray(plates) ? plates : []
   let plateCount = 0
   let vertexCount = 0
   let skipped = 0
-
   for (const plate of list) {
     const corners = Array.isArray(plate?.corners) ? plate.corners : null
     // 面构件 3 角点（三角面）/ 4 角点（四角面）：轮廓边数随角点数变化。
@@ -375,24 +394,46 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
       skipped += 1
       continue
     }
-    const points = corners.slice(0, corners.length)
-    if (!points.every((point) => isVec3(point))) {
+    if (!corners.every((point) => isVec3(point))) {
       skipped += 1
       continue
     }
     const id = idOf(plate.id)
-    const dim = plate.inactive === true || inactive.has(id)
-    const selected = selectedSet !== null ? selectedSet.has(id) : selectedId !== null && id === selectedId
-    const groupColor =
-      !dim && !selected && groupColors !== null ? groupColors.get(id) : undefined
-    const color = dim
-      ? WIRE_STYLE.inactive
-      : selected
-        ? WIRE_STYLE.plateSelected
-        : Array.isArray(groupColor) && groupColor.length >= 3
-          ? groupColor
-          : WIRE_STYLE.plate
-    const base = vertexCount
+    visit({
+      id,
+      points: corners,
+      base: vertexCount,
+      color: colorOfPlate(id, plate, context),
+    })
+    vertexCount += corners.length
+    plateCount += 1
+  }
+  return { plateCount, vertexCount, skipped }
+}
+
+/**
+ * 板/墙角点 → 闭合外轮廓（一个带索引的 `LineSegments`）。
+ *
+ * 用索引而不是 `LineLoop`：一块板一个 `LineLoop` 就是一次 draw call，
+ * 1000 块板就是 1000 次；索引版把所有板装进一个对象，仍然只画线。
+ * 每块板只放**角点数**个顶点（矩形 = 4），闭合边由索引补上。
+ *
+ * @param {readonly {id?:number, corners:number[][], inactive?:boolean}[]} plates
+ * @param {{selectedId?:number|null, selectedIds?:Iterable<number>,
+ *          inactiveIds?:Iterable<number>, groupColors?:Map<number, number[]>|null}} [options]
+ * @returns {{
+ *   positions:Float32Array, colors:Float32Array, indices:Uint32Array,
+ *   segmentIds:Float64Array, plateCount:number, skipped:number,
+ * }} `segmentIds[i]` 是第 i 段（每块板按角点数）所属板的成员 id。
+ */
+export function wirePlateOutlineGeometry(plates, options = {}) {
+  const context = plateColorContext(options)
+
+  const positions = []
+  const colors = []
+  const indices = []
+  const segmentIds = []
+  const stats = visitWirePlates(plates, context, ({ id, points, base, color }) => {
     for (const point of points) {
       positions.push(point[0], point[1], point[2])
       colors.push(color[0], color[1], color[2])
@@ -402,18 +443,49 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
       indices.push(base + index, base + ((index + 1) % points.length))
       segmentIds.push(id)
     }
-    vertexCount += points.length
-    plateCount += 1
-  }
+  })
 
   return {
     positions: new Float32Array(positions),
     colors: new Float32Array(colors),
     indices: new Uint32Array(indices),
     segmentIds: new Float64Array(segmentIds),
-    plateCount,
-    skipped,
+    plateCount: stats.plateCount,
+    skipped: stats.skipped,
   }
+}
+
+/**
+ * 就地重写板轮廓的顶点色（**不重建几何**，选中高亮用）。
+ *
+ * 板轮廓批次是带索引的一个 `LineSegments`：每块板只占角点数个顶点，选中
+ * 变化只改 `geometry.attributes.color.array` 再置 `needsUpdate`。7 万块板
+ * 的模型不必在每次选择变化时重新分配 position/index/几何。
+ *
+ * 颜色口径与 `wirePlateOutlineGeometry` 完全一致（未激活 > 选中 > 组色 >
+ * 默认板色；`selectedIds` 优先于旧的 `selectedId`；3/4 角点混排）。
+ *
+ * @param {Float32Array} target `geometry.attributes.color.array`
+ * @param {readonly object[]} plates 与建几何时**同一份**描述符数组
+ * @param {Parameters<typeof wirePlateOutlineGeometry>[1]} [options]
+ * @returns {number} 写入的板数（缺目标数组 / 目标容量不足时少写或不写）
+ */
+export function writeWirePlateColors(target, plates, options = {}) {
+  if (!(target instanceof Float32Array)) return 0
+  const context = plateColorContext(options)
+  let written = 0
+  visitWirePlates(plates, context, ({ points, base, color }) => {
+    const first = base * 3
+    const end = (base + points.length) * 3
+    if (end > target.length) return
+    for (let offset = first; offset < end; offset += 3) {
+      target[offset] = color[0]
+      target[offset + 1] = color[1]
+      target[offset + 2] = color[2]
+    }
+    written += 1
+  })
+  return written
 }
 
 /** 支座基座标记的几何尺度：节点下方一个小方块 + 两条斜腿（全是线）。 */

@@ -318,11 +318,11 @@ try {
   const previewWarningCodes = new Set((report?.warnings ?? []).map((warning) => warning.code))
   expect(
     previewWarningCodes.has('surface-thickness-tiny') &&
-      previewWarningCodes.has('frame-section-sd-display-circle') &&
+      previewWarningCodes.has('frame-section-sd-equivalent-general') &&
       previewWarningCodes.has('taper-variation-approximated') &&
       previewWarningCodes.has('frame-load-axial') &&
       previewWarningCodes.has('frame-load-partial'),
-    'preview：关键 warning 可见（薄面 / SD 等效圆 / taper 近似 / 轴向荷载 / 部分长度）',
+    'preview：关键 warning 可见（薄面 / SD 等效 General / taper 近似 / 轴向荷载 / 部分长度）',
     [...previewWarningCodes].join(','),
   )
   const previewSkipCodes = new Set((report?.skipped ?? []).map((group) => group.code))

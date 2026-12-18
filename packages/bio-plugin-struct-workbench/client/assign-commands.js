@@ -52,6 +52,7 @@ import {
 } from './assign-dialogs.js'
 import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
 import { documentNodesOf, membersById } from './nodes.js'
+import { idListKey } from './selection-key.js'
 
 /**
  * 对象页签 id（P349）：与 `bio-ui` 的 `PLATFORM_RIBBON_TABS` 一一对应。
@@ -121,12 +122,30 @@ const EDIT_ACTION = 'dialog-save'
 
 function positiveIds(values) {
   const ids = []
+  // 去重用 Set：大选集（数万~十几万 id）下 `includes` 是 O(N²)。
+  // 顺序仍是首次出现顺序，校验口径与旧实现一致（Number() 后可正整数）。
+  const seen = new Set()
   for (const candidate of Array.isArray(values) ? values : []) {
     const id = Number(candidate)
-    if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
+    }
   }
   return ids
 }
+
+/**
+ * 选择快照按**选择对象身份**缓存。
+ *
+ * 功能区一次刷新会依次问十几条指定命令的 `enabled()` / `disabledReason()`，
+ * 每条都调 `assignSelectionOf(store)`；全选 15 万对象时每次都从头去重 /
+ * 建索引就是十几遍全量扫描。真实 store 每次选择变更都会换掉 `selectionSet`
+ * 对象（`setViewportSelection` / `applyViewportVisibility` / `select`），所以
+ * 用 `selectionSet` 作为 WeakMap 键、再核对 document / 构件 / 结点数组与
+ * 主选中，就能在同一选择上复用同一份快照，选择一变自动重建。
+ */
+const assignSelectionCache = new WeakMap()
 
 /**
  * 从 store 读命令用的选择快照。
@@ -138,12 +157,37 @@ export function assignSelectionOf(store) {
   const state = store?.state ?? {}
   const document = state.document
   const selection = state.selection
-  const memberIds = positiveIds(state.selectionSet?.members)
-  const nodeIds = positiveIds(state.selectionSet?.nodes)
+  const selectionSet = state.selectionSet
+  const selectionSetIsObject = selectionSet !== null && typeof selectionSet === 'object'
+  const memberSource = selectionSetIsObject ? selectionSet.members : undefined
+  const nodeSource = selectionSetIsObject ? selectionSet.nodes : undefined
+  const cached = selectionSetIsObject ? assignSelectionCache.get(selectionSet) : undefined
+  if (
+    cached !== undefined &&
+    cached.document === document &&
+    cached.selectionKind === selection?.kind &&
+    cached.selectionId === selection?.id &&
+    cached.memberSource === memberSource &&
+    cached.nodeSource === nodeSource &&
+    cached.memberLength === (Array.isArray(memberSource) ? memberSource.length : -1) &&
+    cached.nodeLength === (Array.isArray(nodeSource) ? nodeSource.length : -1)
+  ) {
+    return cached.snapshot
+  }
+  const memberIds = positiveIds(memberSource)
+  const nodeIds = positiveIds(nodeSource)
+  const memberIdSet = new Set(memberIds)
+  const nodeIdSet = new Set(nodeIds)
   const primaryId = Number(selection?.id)
   if (Number.isInteger(primaryId) && primaryId > 0) {
-    if (selection?.kind === 'member' && !memberIds.includes(primaryId)) memberIds.push(primaryId)
-    if (selection?.kind === 'node' && !nodeIds.includes(primaryId)) nodeIds.push(primaryId)
+    if (selection?.kind === 'member' && !memberIdSet.has(primaryId)) {
+      memberIdSet.add(primaryId)
+      memberIds.push(primaryId)
+    }
+    if (selection?.kind === 'node' && !nodeIdSet.has(primaryId)) {
+      nodeIdSet.add(primaryId)
+      nodeIds.push(primaryId)
+    }
   }
   const members = Array.isArray(document?.members) ? document.members : []
   // v7 把 Link 并入 `members`（`kind: 'link'`）；编辑端点仍按同一 id 工作。
@@ -156,33 +200,70 @@ export function assignSelectionOf(store) {
    * 补反向引用），同一份文档只建一次索引。
    */
   const nodesOf = () => documentNodesOf(document).nodes
-  return {
+  /** 每个种类组合只过滤一次文档（同一份选择快照内复用）。 */
+  const membersOfKindsCache = new Map()
+  let selectedNodesCache
+  let selectedNodesReady = false
+  let jointsCache
+  let jointsReady = false
+  const snapshot = {
     document,
     memberIds,
     nodeIds,
     membersOfKinds(kinds) {
-      const wanted = new Set(memberIds)
-      return members.filter(
-        (member) => wanted.has(Number(member?.id)) && (kinds ?? []).includes(member?.kind),
-      )
+      const rawKinds = kinds ?? []
+      const key = Array.isArray(rawKinds)
+        ? `a:${rawKinds.join('\u0000')}`
+        : `s:${String(rawKinds)}`
+      const cachedResult = membersOfKindsCache.get(key)
+      if (cachedResult !== undefined) return cachedResult
+      const kindSet = Array.isArray(rawKinds) ? new Set(rawKinds) : undefined
+      const result = members.filter((member) => {
+        if (!memberIdSet.has(Number(member?.id))) return false
+        return kindSet === undefined
+          ? rawKinds.includes?.(member?.kind) === true
+          : kindSet.has(member?.kind)
+      })
+      membersOfKindsCache.set(key, result)
+      return result
     },
     /**
      * 已选结点（文档实体）。支座 / 局部坐标系都是结点属性（ADR-0057）：
      * 命令作用于结点本身，自由结点也能被指定支座 / 局部系。
      */
     joints() {
-      return jointsOfNodes(document, nodeIds)
+      if (!jointsReady) {
+        jointsCache = jointsOfNodes(document, nodeIds)
+        jointsReady = true
+      }
+      return jointsCache
     },
     /** 已选且**能解析到当前派生结点**的节点；用于"一次只能改一个坐标"的判定。 */
     selectedNodes() {
-      const wanted = new Set(nodeIds)
-      return nodesOf().filter((node) => wanted.has(node.id))
+      if (!selectedNodesReady) {
+        selectedNodesCache = nodesOf().filter((node) => nodeIdSet.has(node.id))
+        selectedNodesReady = true
+      }
+      return selectedNodesCache
     },
     get nodes() {
       return nodesOf()
     },
     link,
   }
+  if (selectionSetIsObject) {
+    assignSelectionCache.set(selectionSet, {
+      document,
+      selectionKind: selection?.kind,
+      selectionId: selection?.id,
+      memberSource,
+      nodeSource,
+      memberLength: Array.isArray(memberSource) ? memberSource.length : -1,
+      nodeLength: Array.isArray(nodeSource) ? nodeSource.length : -1,
+      snapshot,
+    })
+  }
+  return snapshot
 }
 
 /**
@@ -515,8 +596,8 @@ export function createAssignCommands({ api, source, store }) {
     const selection = state.selection
     const primary =
       selection === null || selection === undefined ? '' : `${selection.kind}:${selection.id}`
-    const members = (state.selectionSet?.members ?? []).join(',')
-    const nodes = (state.selectionSet?.nodes ?? []).join(',')
+    const members = idListKey(state.selectionSet?.members)
+    const nodes = idListKey(state.selectionSet?.nodes)
     return `${primary}|${members}|${nodes}|${state.locked === true}|${state.solving === true}`
   }
   let lastSignature = selectionSignature()

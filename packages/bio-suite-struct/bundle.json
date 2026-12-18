@@ -103,10 +103,7 @@
           ],
           "requires": [
             "bio-plugin-struct-workbench"
-          ],
-          "config": {
-            "standards": "GB50009-2012, GB50010-2010"
-          }
+          ]
         },
         {
           "id": "bio-plugin-struct-multistory",

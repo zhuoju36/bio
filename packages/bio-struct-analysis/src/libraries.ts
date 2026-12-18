@@ -980,6 +980,14 @@ function libraryPartGeometryProblems(part: Record<string, unknown>, label: strin
       }
       break
     }
+    case 'general': {
+      // 通用截面：显式特性是唯一几何来源，必需项不能缺。
+      for (const key of ['A', 'Iv', 'Iw', 'J'] as const) positive(key)
+      for (const key of ['Asv', 'Asw', 'Wv', 'Ww', 'WplV', 'WplW', 'gammaV', 'gammaW', 'h'] as const) {
+        if (part[key] !== undefined) positive(key)
+      }
+      break
+    }
     case 'rebar-layer': {
       positive('barDiameter')
       const barCount = part['barCount']

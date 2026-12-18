@@ -84,7 +84,6 @@ function createSampleRun(): AnalysisRun {
         inputHash: 'hash-abc',
         elementTypes: ['frame3d'],
         timestamp: '2026-12-02T12:00:00.000Z',
-        standards: ['GB50009-2012'],
       },
     },
   }

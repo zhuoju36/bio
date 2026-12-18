@@ -503,6 +503,65 @@ function selectionSetOf(selection) {
   return { members: [id], nodes: [] }
 }
 
+/**
+ * 显式编组的成员索引：`groupId → { members, links }`，按**文档身份**缓存。
+ *
+ * 成员关系只存在 `DocumentMember.groupIds` 一侧；旧实现 `groupMembers(id)`
+ * 每次调用都扫全部 `document.members`。功能区一次刷新会对每个显式编组各问
+ * 一遍（「移出编组」enabled / 属性 / 模型树），34 个编组 × 8 万构件就是上百万
+ * 次遍历。文档快照在编辑/载入后整体替换（`setDocument` / `refresh`），索引
+ * 因此按文档对象身份缓存，和 `nodes.js` 的结点视图同一策略。
+ *
+ * 顺序与旧实现一致：按构件在文档中的顺序、同组同 id 只收一次（首个）。
+ * 这里只建"候选"索引；组本身是否存在 / 是否 explicit 仍由调用方按
+ * `explicitGroupById` 判断。
+ *
+ * @returns {Map<number, { members: number[], links: number[] }>}
+ */
+const groupMembershipCache = new WeakMap()
+function groupMembershipIndex(document) {
+  if (document !== null && typeof document === 'object') {
+    const cached = groupMembershipCache.get(document)
+    if (cached !== undefined) return cached
+  }
+  const byGroup = new Map()
+  const entryFor = (groupId) => {
+    let entry = byGroup.get(groupId)
+    if (entry === undefined) {
+      entry = { members: [], links: [], seenMembers: new Set(), seenLinks: new Set() }
+      byGroup.set(groupId, entry)
+    }
+    return entry
+  }
+  for (const member of Array.isArray(document?.members) ? document.members : []) {
+    if (member === null || typeof member !== 'object') continue
+    const memberId = positiveId(member.id)
+    if (memberId === undefined) continue
+    if (!Array.isArray(member.groupIds)) continue
+    const isLink = member.kind === 'link'
+    for (const raw of member.groupIds) {
+      const groupId = positiveId(raw)
+      if (groupId === undefined) continue
+      const entry = entryFor(groupId)
+      if (isLink) {
+        if (entry.seenLinks.has(memberId)) continue
+        entry.seenLinks.add(memberId)
+        entry.links.push(memberId)
+      } else {
+        if (entry.seenMembers.has(memberId)) continue
+        entry.seenMembers.add(memberId)
+        entry.members.push(memberId)
+      }
+    }
+  }
+  const index = new Map()
+  for (const [groupId, entry] of byGroup) {
+    index.set(groupId, { members: entry.members, links: entry.links })
+  }
+  if (document !== null && typeof document === 'object') groupMembershipCache.set(document, index)
+  return index
+}
+
 /** 创建一个视图状态容器。测试可以各建一个，客户端模块用文件末尾的单例。 */
 export function createWorkbenchStore(options = {}) {
   const listeners = new Set()
@@ -1771,21 +1830,11 @@ export function createWorkbenchStore(options = {}) {
   function groupMembers(id) {
     const wanted = positiveId(id)
     if (wanted === undefined || explicitGroupById(wanted) === undefined) return []
-    const members = Array.isArray(state.document?.members) ? state.document.members : []
-    const ids = []
-    const seen = new Set()
-    for (const member of members) {
-      // v7 的 Link 也在 members 里，但它是"连接成员"，由 groupLinks 单独计数。
-      if (member?.kind === 'link') continue
-      const belongs =
-        Array.isArray(member?.groupIds) && member.groupIds.some((groupId) => positiveId(groupId) === wanted)
-      if (!belongs) continue
-      const memberId = positiveId(member?.id)
-      if (memberId === undefined || seen.has(memberId)) continue
-      seen.add(memberId)
-      ids.push(memberId)
-    }
-    return ids
+    // v7 的 Link 也在 members 里，但它是"连接成员"，由 groupLinks 单独计数。
+    // 成员索引按文档身份缓存（见 groupMembershipIndex），返回副本：调用方可以
+    // 排序 / 截断，不会污染缓存。
+    const entry = groupMembershipIndex(state.document).get(wanted)
+    return entry === undefined ? [] : [...entry.members]
   }
 
   /**
@@ -1798,21 +1847,8 @@ export function createWorkbenchStore(options = {}) {
     const wanted = positiveId(id)
     if (wanted === undefined || explicitGroupById(wanted) === undefined) return []
     // v7 把 Link 并入 `members`（`kind: 'link'`），成员关系仍存在对象侧 `groupIds`。
-    const members = Array.isArray(state.document?.members) ? state.document.members : []
-    const ids = []
-    const seen = new Set()
-    for (const member of members) {
-      if (member?.kind !== 'link') continue
-      const belongs =
-        Array.isArray(member?.groupIds) &&
-        member.groupIds.some((groupId) => positiveId(groupId) === wanted)
-      if (!belongs) continue
-      const linkId = positiveId(member?.id)
-      if (linkId === undefined || seen.has(linkId)) continue
-      seen.add(linkId)
-      ids.push(linkId)
-    }
-    return ids
+    const entry = groupMembershipIndex(state.document).get(wanted)
+    return entry === undefined ? [] : [...entry.links]
   }
 
   /**

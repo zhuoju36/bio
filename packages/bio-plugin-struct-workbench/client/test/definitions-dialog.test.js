@@ -19,12 +19,14 @@ import {
 } from '../definitions-dialog.js'
 import { setSectionShapeSpecs } from '../section-shape-registry.js'
 import plugin from '../index.js'
+import { setLocale } from '../i18n.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 const analysis = await import('@building-in-one/bio-struct-analysis')
 const SHAPES = analysis.createBuiltinSectionShapeRegistry().list()
 setSectionShapeSpecs(SHAPES)
+setLocale('zh-CN')
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -64,11 +66,22 @@ const FRAME_SECTIONS = [
   },
 ]
 
+const CABLE_SECTIONS = [
+  {
+    id: 'sec-4',
+    name: '主索 φ50',
+    family: 'cable',
+    materialId: 'mat-2',
+    area: 0.0019635,
+  },
+]
+
 const USAGE = {
   materials: { 'mat-1': 4 },
   frameSections: { 'sec-1': 12 },
   surfaceSections: {},
   solidSections: {},
+  cableSections: { 'sec-4': 2 },
 }
 
 function createDefinitionsStore(overrides = {}) {
@@ -77,17 +90,25 @@ function createDefinitionsStore(overrides = {}) {
     frameSections: FRAME_SECTIONS.map((item) => structuredClone(item)),
     surfaceSections: [],
     solidSections: [],
+    cableSections: CABLE_SECTIONS.map((item) => structuredClone(item)),
     usage: structuredClone(USAGE),
   }
   let nextId = 100
   const listFor = (category) =>
-    category === 'surface' ? state.surfaceSections : category === 'solid' ? state.solidSections : state.frameSections
+    category === 'surface'
+      ? state.surfaceSections
+      : category === 'solid'
+        ? state.solidSections
+        : category === 'cable'
+          ? state.cableSections
+          : state.frameSections
   function snapshot() {
     return {
       materials: structuredClone(state.materials),
       frameSections: structuredClone(state.frameSections),
       surfaceSections: structuredClone(state.surfaceSections),
       solidSections: structuredClone(state.solidSections),
+      cableSections: structuredClone(state.cableSections),
       usage: structuredClone(state.usage),
     }
   }
@@ -534,6 +555,18 @@ test('体块截面对话框：只有材料选择；宿主没有 saveSolidSection
   assert.match(byClass(handle.footer, 'defs-footer-error').textContent, /solid-section/)
 })
 
+test('截面对话框：条件显示的字段不把 null 文本挂到 DOM（框架/索/面/体块）', async () => {
+  for (const category of ['frame', 'cable', 'surface', 'solid']) {
+    const doc = createStubDocument()
+    const { source } = createSource(createDefinitionsStore())
+    const { api } = makeApi(doc, source)
+    const handle = openSectionDialog(api, { source, shapes: SHAPES, category })
+    await flush()
+    assert.doesNotMatch(handle.root.textContent, /null/u, `分类 ${category} 不应出现 null 文本`)
+    handle.close?.()
+  }
+})
+
 test('截面对话框：AI 写入后列表刷新；注册表由 shapes 参数注入（测试不用浏览器）', async () => {
   const doc = createStubDocument()
   const store = createDefinitionsStore()
@@ -688,4 +721,150 @@ test('截面对话框：SRC 钢筋层「＋ / －」增删层，层数下限 2�
   byClass(handle.root, 'defs-rebar-layers-minus').dispatch('click')
   assert.equal(byClass(handle.root, 'defs-part-2-layers').value, '2', '至少上下两层')
   assert.match(handle.root.textContent, /共 8 根/)
+})
+
+test('截面对话框：仅框架截面显示「从库导入」，索/面/体块不显示', async () => {
+  for (const category of ['frame', 'surface', 'solid', 'cable']) {
+    const doc = createStubDocument()
+    const { source, calls } = createSource(createDefinitionsStore())
+    const { api } = makeApi(doc, source)
+    const handle = openSectionDialog(api, { source, shapes: SHAPES, category })
+    await flush()
+    assert.equal(
+      findByClass(handle.root, 'defs-import').length,
+      category === 'frame' ? 1 : 0,
+      `${category} 的从库导入入口数量`,
+    )
+    assert.equal(calls.libraries, 0, `${category} 不应读取截面库`)
+    handle.close?.()
+  }
+})
+
+test('索截面对话框：标题/引用数/材料与面积回填来自 cables', async () => {
+  const doc = createStubDocument()
+  const { source } = createSource(createDefinitionsStore())
+  const { api, host } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'cable' })
+  await flush()
+
+  assert.equal(host.opened[0].options.title, '定义索截面')
+  assert.equal(byClass(handle.root, 'defs-cable-material').value, 'mat-2')
+  assert.equal(byClass(handle.root, 'defs-cable-area').value, '1963.5')
+  assert.match(byClass(handle.root, 'defs-usage').textContent, /被 2 根构件引用/)
+  assert.match(byClass(handle.root, 'defs-list-item').textContent, /主索 φ50（2）/)
+})
+
+test('索截面对话框：新建有材料占位，保存走 cable 类别且载荷为 family/材料/面积', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'cable' })
+  await flush()
+
+  byClass(handle.root, 'defs-new').dispatch('click')
+  await flush()
+  const material = byClass(handle.root, 'defs-cable-material')
+  assert.equal(material.value, '')
+  assert.match(material.textContent, /请选择材料/)
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, true, '未选材料不能保存')
+
+  choose(material, 'mat-2')
+  typeInto(byClass(handle.root, 'defs-name'), '新索')
+  typeInto(byClass(handle.root, 'defs-cable-area'), '1000')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.equal(calls.savedSectionCategories[0], 'cable')
+  const payload = calls.saveSection[0]
+  assert.equal(payload.action, 'create')
+  assert.equal(payload.section.family, 'cable')
+  assert.equal(payload.section.materialId, 'mat-2')
+  assert.ok(Math.abs(payload.section.area - 0.001) < 1e-12)
+})
+
+test('索截面对话框：保存期间禁用可编辑入口，完成后恢复', async () => {
+  const doc = createStubDocument()
+  let resolveSave
+  const pending = new Promise((resolve) => { resolveSave = resolve })
+  const { source } = createSource(createDefinitionsStore(), {
+    saveSection: async () => pending,
+  })
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'cable' })
+  await flush()
+
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+  assert.equal(byClass(handle.root, 'defs-name').disabled, true)
+  assert.equal(byClass(handle.root, 'defs-cable-material').disabled, true)
+  assert.equal(byClass(handle.root, 'defs-cable-area').disabled, true)
+  assert.equal(byClass(handle.root, 'defs-new').disabled, true)
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, true)
+  const rows = findByClass(handle.root, 'defs-list-item')
+  assert.ok(rows.length > 0)
+  assert.ok(rows.every((row) => row.disabled === true), '保存期间列表项应禁用')
+
+  resolveSave({ ok: true, id: 'sec-4' })
+  await flush(20)
+  assert.equal(byClass(handle.root, 'defs-name').disabled, false)
+  assert.equal(byClass(handle.root, 'defs-cable-material').disabled, false)
+  assert.equal(byClass(handle.root, 'defs-cable-area').disabled, false)
+  assert.equal(byClass(handle.root, 'defs-new').disabled, false)
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, false)
+  assert.ok(findByClass(handle.root, 'defs-list-item').every((row) => row.disabled === false))
+})
+
+test('截面对话框：初始化读取失败有明确错误，不残留“正在读取定义…”', async () => {
+  const doc = createStubDocument()
+  const { source } = createSource(createDefinitionsStore(), {
+    definitions: () => ({ ok: false, error: { message: '快照不可用' } }),
+  })
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'cable' })
+  await flush()
+  assert.match(byClass(handle.root, 'defs-list-error').textContent, /快照不可用/)
+  assert.match(handle.footer.textContent, /读取定义失败：快照不可用/)
+  assert.doesNotMatch(handle.root.textContent, /正在读取定义/)
+})
+
+test('索截面对话框：保存成功但 reload 失败时不报成功、不关闭', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  let definitionCalls = 0
+  const { source } = createSource(store, {
+    definitions: () => {
+      definitionCalls += 1
+      if (definitionCalls === 1) return { ok: true, definitions: store.snapshot() }
+      return { ok: false, error: { message: '快照不可用' } }
+    },
+  })
+  const { api, host, statuses } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'cable' })
+  await flush()
+
+  byClass(handle.footer, 'defs-confirm').dispatch('click')
+  await flush()
+  assert.match(handle.footer.textContent, /已保存，但读取定义失败：快照不可用/)
+  assert.equal(statuses.length, 0)
+  assert.equal(host.opened[0].isClosed(), false)
+})
+
+test('截面对话框：索/体块标题跟随 locale', async () => {
+  setLocale('en-US')
+  try {
+    for (const [category, title, listTitle] of [
+      ['cable', 'Define cable section', 'Cable sections'],
+      ['solid', 'Define solid section', 'Solid sections'],
+    ]) {
+      const doc = createStubDocument()
+      const { source } = createSource(createDefinitionsStore())
+      const { api, host } = makeApi(doc, source)
+      const handle = openSectionDialog(api, { source, shapes: SHAPES, category })
+      await flush()
+      assert.equal(host.opened[0].options.title, title)
+      assert.equal(byClass(handle.root, 'defs-list-title').textContent, listTitle)
+    }
+  } finally {
+    setLocale('zh-CN')
+  }
 })

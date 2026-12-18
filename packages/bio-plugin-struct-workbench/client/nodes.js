@@ -419,3 +419,27 @@ export function findNode(nodes, id) {
   if (wanted === undefined) return undefined
   return asArray(nodes).find((node) => node.id === wanted)
 }
+
+/**
+ * 按 id 找**文档结点视图**条目（O(1)，复用 `documentNodesOf` 的按文档缓存索引）。
+ *
+ * 语义与 `findNode(documentNodesOf(document).nodes, id)` 完全一致：
+ *  - id 非有限数 → `undefined`；
+ *  - 同一份文档里重复 id 取**第一个**（`buildNodeIndex` 从 `jointsById` 建
+ *    索引，`jointsById` 同 id 保留第一个）；
+ *  - 坐标坏掉、不进视图的 joint 不命中（`documentNodesOf` 同样跳过它）。
+ *
+ * 命令刷新（施加荷载的目标判定）会对每个选中结点反复查结点视图；旧写法
+ * `findNode(documentNodesOf(document).nodes, id)` 是每次 O(结点数)，在 7 万
+ * 结点的真实模型上退化成平方级。`findNode(nodes, id)` 仍保留给调用方手里
+ * 只有数组（例如测试夹具）的场景。
+ *
+ * @param {object | null | undefined} document
+ * @param {number} id
+ * @returns {object | undefined}
+ */
+export function findDocumentNode(document, id) {
+  const wanted = finiteNumber(id)
+  if (wanted === undefined) return undefined
+  return cachedNodeIndex(document).byId.get(wanted)
+}

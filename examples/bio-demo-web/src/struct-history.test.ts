@@ -193,6 +193,11 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
       { action: 'update', id: 'sec-1', section: { name: '体块 C30', materialId: 'mat-1' } },
       '修改体块截面 体块 C30（#sec-1）',
     ],
+    [
+      '/api/struct/definitions/cable-section',
+      { action: 'update', id: 'sec-2', section: { name: '主索 φ50', materialId: 'mat-1', area: 0.0019635 } },
+      '修改索截面 主索 φ50（#sec-2）',
+    ],
     ['/api/struct/definitions/import', { kind: 'section' }, '导入截面定义'],
     ['/api/struct/groups', { action: 'create', group: { name: '编组 1' } }, '新建编组「编组 1」'],
     ['/api/struct/groups', { action: 'update', id: 3, group: { name: '新名' } }, '修改编组 新名（#3）'],

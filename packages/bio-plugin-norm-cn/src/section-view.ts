@@ -89,6 +89,8 @@ function partThickness(part: SectionPart): { readonly mm: number; readonly basis
       return { mm: part.thickness * 1000, basis: '角钢肢厚 t' }
     case 'box':
       return { mm: part.wallThickness * 1000, basis: '箱形截面壁厚 t' }
+    case 'general':
+      throw new Error('通用截面没有可反推的板件厚度，不能进入规范板件宽厚比口径')
     case 'rebar-layer':
       return { mm: part.barDiameter * 1000, basis: '钢筋直径 d' }
   }
@@ -142,6 +144,8 @@ function partView(part: SectionPart): { readonly shape: NormSectionShape; readon
       return { shape: 'angle', params: { a: part.legA, b: part.legB, t: part.thickness } }
     case 'box':
       return { shape: 'box', params: { b: part.width, h: part.height, t: part.wallThickness } }
+    case 'general':
+      throw new Error('通用截面只有 A/I/J 特性，没有可映射到规范形状公式的几何')
     case 'rebar-layer': {
       // 钢筋层不是钢截面。形状注册表没有这个"形状"；这里以不可用的形态占位，
       // 由调用方按 `rebar` 显式拒绝（不会算出 W）。
@@ -216,6 +220,16 @@ export function normSectionOf(section: FrameSection): NormSectionViewOutcome {
       reason:
         `截面「${section.name}」（id ${section.id}）是钢筋层截面：` +
         'GB 50017-2017 的钢构件抗弯验算不适用于钢筋层（它不是型钢截面），本插件显式不支持。',
+    }
+  }
+  if (part.shape === 'general') {
+    return {
+      ok: false,
+      code: 'general-section-unsupported',
+      reason:
+        `截面「${section.name}」（id ${section.id}）是通用特性截面（General，仅显式 A/J/Iv/Iw）：` +
+        'GB 50017-2017 的 W / Wpl / 板件宽厚比无几何来源，本插件显式不支持；' +
+        '刚度分析仍使用显式 A/I/J，可另建等效几何截面用于承载力验算。',
     }
   }
   const view = partView(part)

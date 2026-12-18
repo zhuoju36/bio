@@ -15,6 +15,7 @@ import { createProjectStore } from './project-store.js'
 import {
   BIM_FILE_GROUP,
   BIM_FILE_TAB_ID,
+  BIM_LINK_GROUP,
   BIM_RIBBON_TAB,
   BIM_RIBBON_TAB_ID,
   HOST_FILE_COMMAND_IDS,
@@ -126,11 +127,11 @@ function textOf(node) {
   return String(node.textContent ?? '')
 }
 
-test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 12 个，没有建模/荷载/分析命令', async () => {
+test('页签与命令清单：开始页文件组 4 个 + 链接组 3 个 + 查看页 14 个，没有建模/荷载/分析命令', async () => {
   const { store } = await openOne()
   const commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(BIM_RIBBON_TAB.id, 'bim')
-  assert.equal(BIM_RIBBON_TAB.title, 'BIM 查看')
+  assert.equal(BIM_RIBBON_TAB.title, '查看')
   assert.deepEqual(
     commands.map((command) => command.id),
     [
@@ -158,21 +159,49 @@ test('页签与命令清单：文件组 7 个 + 碰撞 2 个 + 显示/选择 12 
     ],
   )
   const fileGroup = commands.filter(
-    (command) => command.tab === BIM_RIBBON_TAB_ID && command.group === BIM_FILE_GROUP.id,
+    (command) => command.tab === BIM_FILE_TAB_ID && command.group === BIM_FILE_GROUP.id,
   )
   assert.deepEqual(
     fileGroup.map((command) => command.title),
-    ['新建', '打开', '保存', '另存为', '导入 IFC', '卸载 IFC', '对齐…'],
+    ['新建', '打开', '保存', '另存为'],
   )
-  assert.deepEqual(fileGroup.map((command) => command.order), [1, 2, 3, 4, 5, 6, 7])
+  assert.deepEqual(fileGroup.map((command) => command.order), [1, 2, 3, 4])
   assert.equal(fileGroup[0].groupLabel, '文件')
-  // 文件组排在最左（显示组 order 10）。
-  assert.ok(Math.max(...fileGroup.map((command) => command.order)) < 10)
+  const linkGroup = commands.filter(
+    (command) => command.tab === BIM_FILE_TAB_ID && command.group === BIM_LINK_GROUP.id,
+  )
+  assert.deepEqual(
+    linkGroup.map((command) => command.title),
+    ['导入 IFC', '卸载 IFC', '对齐…'],
+  )
+  assert.deepEqual(linkGroup.map((command) => command.order), [5, 6, 7])
+  assert.equal(linkGroup[0].groupLabel, '链接')
+  assert.equal(fileGroup.length, 4, '文件组 4 条全部在开始页')
+  assert.equal(linkGroup.length, 3, '链接组 3 条全部在开始页')
+  assert.equal(
+    commands.filter(
+      (command) =>
+        command.tab === BIM_RIBBON_TAB_ID &&
+        (command.group === BIM_FILE_GROUP.id || command.group === BIM_LINK_GROUP.id),
+    ).length,
+    0,
+    '「查看」页签不再承载文件组或链接组',
+  )
+  assert.equal(
+    commands.filter((command) => command.tab === BIM_RIBBON_TAB_ID).length,
+    14,
+    '「查看」只剩碰撞 2 条 + 显示/选择 12 条',
+  )
+  assert.ok(
+    Math.max(...fileGroup.map((command) => command.order)) < 90 &&
+      Math.max(...linkGroup.map((command) => command.order)) < 90,
+    '文件组/链接组排在开始页系统组之前',
+  )
   for (const command of commands) {
     assert.ok(typeof command.title === 'string' && command.title.length > 0)
   }
   // 只读边界：命令 id 里不允许出现 model/analysis/solve 这些"建模/分析"词；
-  // `unload`（卸载链接）是文件组动作，不是"加载模型"命令，单独放行。
+  // `unload`（卸载链接）是链接组动作，不是"加载模型"命令，单独放行。
   for (const command of commands) {
     assert.doesNotMatch(command.id, /model|analys|solve|design/)
     assert.doesNotMatch(command.id, /(^|\.)load/)
@@ -339,7 +368,7 @@ test('坐标对齐：对话框回填/校验，应用写入项目 store 并置脏
   const commands = createBimRibbonCommands({ store, api })
   const align = commandById(commands, 'bim.link-align')
   assert.equal(align.title, '对齐…')
-  assert.equal(align.group, BIM_FILE_GROUP.id)
+  assert.equal(align.group, BIM_LINK_GROUP.id)
 
   const running = align.run()
   const dialog = opened.at(-1)
@@ -794,6 +823,15 @@ test('registerBimRibbon：注册一个页签 + 二十一个命令，注销时全
   assert.equal(registered.tabs.length, 1)
   assert.equal(registered.tabs[0].id, 'bim')
   assert.equal(registered.commands.length, 21)
+  assert.equal(
+    registered.commands.filter((command) => command.tab === BIM_FILE_TAB_ID).length,
+    7,
+    '文件组注册到宿主「开始」页签',
+  )
+  assert.equal(
+    registered.commands.filter((command) => command.tab === BIM_RIBBON_TAB_ID).length,
+    14,
+  )
   off()
   assert.equal(registered.disposed, 22)
   store.dispose()

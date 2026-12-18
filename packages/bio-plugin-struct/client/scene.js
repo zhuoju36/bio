@@ -39,6 +39,7 @@ import {
   wirePlateOutlineGeometry,
   wireSupportGeometry,
   writeWireMemberColors,
+  writeWirePlateColors,
 } from './wire.js'
 import { TRANSLUCENT_SURFACE_MATERIAL, backFaceDimChunk } from './surface-display.js'
 
@@ -1426,7 +1427,8 @@ export function buildWireNodes(nodes, options, material) {
  * 板/墙外轮廓批次：**一个带索引的 `LineSegments`**，每块板 4 个顶点、闭合靠索引。
  *
  * @param {readonly {id?:number, corners:number[][], inactive?:boolean}[]} plates
- * @param {{selectedId?:number|null, inactiveIds?:Iterable<number>}} options
+ * @param {{selectedId?:number|null, selectedIds?:Iterable<number>,
+ *          inactiveIds?:Iterable<number>, groupColors?:Map<number, number[]>|null}} options
  * @param {THREE.Material} material
  * @returns {{
  *   object: THREE.LineSegments, segmentIds: Float64Array,
@@ -1451,6 +1453,42 @@ export function buildWirePlates(plates, options, material) {
     descriptors: plates,
     options: options ?? {},
   }
+}
+
+/**
+ * 就地改写板轮廓批次里选中板的顶点色（**不重建几何**）。
+ *
+ * 与 `updateWireMemberSelection` 同一形态：只改 `color` attribute 并置
+ * `needsUpdate`，position/index/BufferGeometry 与场景对象全部沿用。7 万块板
+ * 的模型每次选择变化不再重建板轮廓批次（旧实现 ~108–152ms）。
+ *
+ * `selection` 同样接受单个 id 或 `Set/数组`（多选）；给集合时清掉旧的
+ * `selectedId`，避免上一次单选高亮残留。
+ *
+ * @param {ReturnType<typeof buildWirePlates>} batch
+ * @param {number|Iterable<number>|null} selection
+ * @returns {boolean} 是否真的改了颜色
+ */
+export function updateWirePlateSelection(batch, selection) {
+  if (batch === null || batch === undefined) return false
+  const attribute = batch.object?.geometry?.getAttribute?.('color')
+  if (attribute === undefined || attribute === null) return false
+  const options = { ...batch.options }
+  const isCollection =
+    selection !== null &&
+    selection !== undefined &&
+    typeof selection === 'object' &&
+    Symbol.iterator in selection
+  if (isCollection) {
+    options.selectedIds = selection
+    options.selectedId = null
+  } else {
+    options.selectedIds = null
+    options.selectedId = selection
+  }
+  const written = writeWirePlateColors(attribute.array, batch.descriptors, options)
+  if (written > 0) attribute.needsUpdate = true
+  return written > 0
 }
 
 /**

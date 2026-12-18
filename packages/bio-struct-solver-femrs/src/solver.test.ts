@@ -1299,7 +1299,6 @@ test('求解：结果带完整溯源信息', async () => {
   const solver = new FemrsSolver({
     load: () => module as never,
     derivationFingerprint: 'default/v1',
-    standards: ['GB50009-2012'],
   })
 
   // 溯源由 `solve()`（完整结果）给出；这条用例钉的是**求解器**的溯源口径。
@@ -1308,7 +1307,6 @@ test('求解：结果带完整溯源信息', async () => {
   assert.equal(result.provenance.solverId, 'femrs')
   assert.equal(result.provenance.solverVersion, 'fake-1.0.0')
   assert.equal(result.provenance.derivationFingerprint, 'default/v1')
-  assert.deepEqual(result.provenance.standards, ['GB50009-2012'])
   assert.ok(result.provenance.inputHash.length > 0, '必须有输入哈希')
   assert.deepEqual(result.provenance.elementTypes, ['frame3d'])
   assert.ok(caseResultOf(result, '恒载'), '应按工况名索引结果')

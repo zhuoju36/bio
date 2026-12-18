@@ -92,7 +92,6 @@ export const PLATFORM_MESSAGES = {
 
     // ── 设置 / 外壳控件 / 状态栏补充 ──────────────────────────────────
     'settings.title': '设置',
-    'settings.subtitle': '改动即时生效，无需保存',
     'settings.immediate': '设置即时生效',
     'settings.done': '完成',
     'settings.nav': '设置导航',
@@ -178,7 +177,6 @@ export const PLATFORM_MESSAGES = {
 
     // ── 设置 / 外壳控件 / 状态栏补充 ──────────────────────────────────
     'settings.title': 'Settings', // needs-review
-    'settings.subtitle': 'Changes apply immediately; no save needed', // needs-review
     'settings.immediate': 'Settings apply immediately', // needs-review
     'settings.done': 'Done', // needs-review
     'settings.nav': 'Settings navigation', // needs-review

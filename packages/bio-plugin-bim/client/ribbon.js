@@ -1,25 +1,27 @@
 /**
- * BIM 功能区：「BIM 查看」页签的**文件组** + 显示/选择命令。
+ * BIM 功能区：「开始」页签的**文件组 + 链接组** + 「查看」页签的碰撞/显示/选择命令。
  *
  * ## 命令放在哪
  *
  * | 页签 | 分组 | 命令 |
  * |---|---|---|
- * | BIM 查看 | 文件 | 新建、打开、保存、另存为、导入 IFC、卸载 IFC、对齐… |
- * | BIM 查看 | 碰撞 | 碰撞检查…（选两个链接 + clearance）、清除结果 |
- * | BIM 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、按属性着色…、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
- * | BIM 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
+ * | 开始 | 文件 | 新建、打开、保存、另存为 |
+ * | 开始 | 链接 | 导入 IFC、卸载 IFC、对齐… |
+ * | 查看 | 碰撞 | 碰撞检查…（选两个链接 + clearance）、清除结果 |
+ * | 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、按属性着色…、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
+ * | 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
  * 「对齐…」是 M2 的每链接坐标对齐：同一个对话框里选链接 + 填平移/旋转/缩放，
- * 变换只写入项目文档（不改 IFC 文件）。它属于文件组而不是显示组：改的是
+ * 变换只写入项目文档（不改 IFC 文件）。它属于链接组而不是显示组：改的是
  * 项目里"这条链接放在哪"的事实，不是临时显示状态。
  *
  * 文件组是**项目文档**（`bim-project`）的操作，不是宿主的"新建/保存文档"：
- * 项目文档只存链接与视图状态，所以它属于 BIM 查看器自己的页签；放最左
- * （order 1–4）是因为它的使用频率比楼层过滤低、但语义上最"先"（先有项目
- * 才有模型）。导入/卸载 IFC 是链接管理，紧跟在文件组后面（order 5–6），
- * 启用条件与任务契约一致：新建/打开/导入恒可用，保存/另存为需要"至少一个
- * 链接或已打开项目"，卸载需要"有链接"。
+ * 项目文档只存链接与视图状态。它放在平台「开始」页签而不是「查看」：
+ * 文件操作是工作流入口，2D CAD 也把文件命令放在开始页；「查看」只承载
+ * 查看/显示类动作。开始页用两个组区分项目文档（文件：新建、打开、保存、
+ * 另存为）与 IFC 链接管理（链接：导入 IFC、卸载 IFC、对齐…）。启用条件
+ * 与任务契约一致：新建/打开/导入恒可用，保存/另存为需要"至少一个链接或
+ * 已打开项目"，卸载需要"有链接"。
  *
  * 全部是**查看/显示**动作，刻意不注册建模/荷载/分析类命令——ADR-0058 §4
  * 定死了只读边界，给一个灰色占位按钮也会让用户以为以后能在这里建模。
@@ -28,7 +30,8 @@
  *
  * BIM profile 还装了宿主层面的文件能力（「新建」等，由 `app.js` 注册）。
  * 本插件是只读查看器，这些命令在这里没有意义，必须从「开始 → 文件」组里
- * 消失。bio-ui 的 `Ribbon` 只有 `registerCommand`（返回**自己**的注销函数），
+ * 消失，给 BIM 自己的项目文件组让位。bio-ui 的 `Ribbon` 只有
+ * `registerCommand`（返回**自己**的注销函数），
  * **没有**按 profile 隐藏别人的命令/提供命令可见性过滤的 API（见
  * `packages/bio-ui/src/ribbon.ts` 的 `Ribbon` 接口）；而本任务的边界是
  * 只改 `packages/bio-plugin-bim/**`，不能动 bio-ui / examples。
@@ -54,6 +57,7 @@ import {
   sectionDialog,
   unloadLinkDialog,
 } from './bim-dialogs.js'
+import { CLASH_PANEL_ID } from './clash-panel.js'
 import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
 import { disciplineLabel, projectFilterText } from '@building-in-one/bio-bim-view'
 import { formatSectionCut } from './section-cut.js'
@@ -61,22 +65,25 @@ import { selectionText } from './selection-messages.js'
 
 export const BIM_RIBBON_TAB_ID = 'bim'
 
-/** 宿主平台页签 id：标题就是「开始」。宿主文件命令注册在这里（要被隐藏）。 */
+/** 宿主平台页签 id：标题就是「开始」。BIM 文件组与宿主文件命令都在这里。 */
 export const BIM_FILE_TAB_ID = 'file'
 
 /** 页签描述（注册用的稳定对象）。 */
 export const BIM_RIBBON_TAB = Object.freeze({
   id: BIM_RIBBON_TAB_ID,
-  title: 'BIM 查看',
+  title: '查看',
   order: 12,
   empty: {
-    title: '暂无 BIM 命令',
-    hint: '用「打开」载入一个项目，或「导入 IFC」按路径加入模型。',
+    title: '暂无查看命令',
+    hint: '碰撞、显示与选择命令暂不可用；文件操作在「开始」页签。',
   },
 })
 
 /** 文件组 id / 标题（测试与验收按它断言组归属）。 */
 export const BIM_FILE_GROUP = Object.freeze({ id: 'file', label: '文件' })
+
+/** 链接组 id / 标题（导入 IFC / 卸载 IFC / 对齐…，与文件组分开）。 */
+export const BIM_LINK_GROUP = Object.freeze({ id: 'link', label: '链接' })
 
 /** 碰撞组 id / 标题（M3：碰撞检查 + 清除结果）。 */
 export const BIM_CLASH_GROUP = Object.freeze({ id: 'clash', label: '碰撞' })
@@ -323,7 +330,7 @@ export function createBimRibbonCommands({ store, api }) {
     // ── 文件组（项目文档） ─────────────────────────────────────
     {
       id: 'bim.project-new',
-      tab: BIM_RIBBON_TAB_ID,
+      tab: BIM_FILE_TAB_ID,
       group: BIM_FILE_GROUP.id,
       groupLabel: BIM_FILE_GROUP.label,
       title: '新建',
@@ -347,7 +354,7 @@ export function createBimRibbonCommands({ store, api }) {
     },
     {
       id: 'bim.project-open',
-      tab: BIM_RIBBON_TAB_ID,
+      tab: BIM_FILE_TAB_ID,
       group: BIM_FILE_GROUP.id,
       groupLabel: BIM_FILE_GROUP.label,
       title: '打开',
@@ -372,7 +379,7 @@ export function createBimRibbonCommands({ store, api }) {
     },
     {
       id: 'bim.project-save',
-      tab: BIM_RIBBON_TAB_ID,
+      tab: BIM_FILE_TAB_ID,
       group: BIM_FILE_GROUP.id,
       groupLabel: BIM_FILE_GROUP.label,
       title: '保存',
@@ -386,7 +393,7 @@ export function createBimRibbonCommands({ store, api }) {
     },
     {
       id: 'bim.project-save-as',
-      tab: BIM_RIBBON_TAB_ID,
+      tab: BIM_FILE_TAB_ID,
       group: BIM_FILE_GROUP.id,
       groupLabel: BIM_FILE_GROUP.label,
       title: '另存为',
@@ -398,12 +405,12 @@ export function createBimRibbonCommands({ store, api }) {
       disabledReason: () => (canSave() ? '正在打开/导入，请稍候' : '请先导入 IFC 或打开项目'),
       run: () => saveAs(),
     },
-    // ── 链接管理（同文件组，紧跟在项目命令后面） ───────────────
+    // ── 链接组（IFC 链接管理，与文件组分开） ───────────────────
     {
       id: 'bim.import',
-      tab: BIM_RIBBON_TAB_ID,
-      group: BIM_FILE_GROUP.id,
-      groupLabel: BIM_FILE_GROUP.label,
+      tab: BIM_FILE_TAB_ID,
+      group: BIM_LINK_GROUP.id,
+      groupLabel: BIM_LINK_GROUP.label,
       title: '导入 IFC',
       order: 5,
       size: 'small',
@@ -445,9 +452,9 @@ export function createBimRibbonCommands({ store, api }) {
     },
     {
       id: 'bim.unload',
-      tab: BIM_RIBBON_TAB_ID,
-      group: BIM_FILE_GROUP.id,
-      groupLabel: BIM_FILE_GROUP.label,
+      tab: BIM_FILE_TAB_ID,
+      group: BIM_LINK_GROUP.id,
+      groupLabel: BIM_LINK_GROUP.label,
       title: '卸载 IFC',
       order: 6,
       size: 'small',
@@ -469,9 +476,9 @@ export function createBimRibbonCommands({ store, api }) {
     },
     {
       id: 'bim.link-align',
-      tab: BIM_RIBBON_TAB_ID,
-      group: BIM_FILE_GROUP.id,
-      groupLabel: BIM_FILE_GROUP.label,
+      tab: BIM_FILE_TAB_ID,
+      group: BIM_LINK_GROUP.id,
+      groupLabel: BIM_LINK_GROUP.label,
       title: '对齐…',
       order: 7,
       size: 'small',
@@ -507,7 +514,7 @@ export function createBimRibbonCommands({ store, api }) {
     // ── 碰撞组（M3） ─────────────────────────────────────────
     //
     // 碰撞检查是"两个链接之间"的动作，所以只有在至少两条链接时才可用；
-    // 结果列表在底部「碰撞结果」面板，点一条会跨链接选中两个构件并定位。
+    // 结果列表在底部栏「碰撞结果」标签页，点一条会跨链接选中两个构件并定位。
     {
       id: 'bim.clash-check',
       tab: BIM_RIBBON_TAB_ID,
@@ -517,7 +524,7 @@ export function createBimRibbonCommands({ store, api }) {
       order: 50,
       size: 'small',
       icon: ICON_CLASH,
-      hint: '选择两个链接与间隙阈值，计算构件之间的硬碰撞；结果进底部「碰撞结果」面板',
+      hint: '选择两个链接与间隙阈值，计算构件之间的硬碰撞；结果进底部栏「碰撞结果」标签页',
       enabled: () => hasLinks() && state().links.length >= 2 && state().clashStatus !== 'running',
       disabledReason: () => {
         if (state().clashStatus === 'running') return '正在计算碰撞，请稍候'
@@ -537,6 +544,8 @@ export function createBimRibbonCommands({ store, api }) {
                 message: error?.message ?? '碰撞检查没有完成，请检查链接与阈值后重试。',
               }
             }
+            // 结果算完后切到「碰撞结果」标签（旧宿主没有 dock 时打开 bottom 面板）。
+            api?.shell?.openPanel?.(CLASH_PANEL_ID)
             return { ok: true, count: clashes.length }
           },
         })

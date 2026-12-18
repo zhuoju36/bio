@@ -847,15 +847,39 @@ button.bio-tab:disabled {
 }
 
 .bio-status-toggle {
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-muted);
   font: inherit;
-  font-size: 10.5px;
-  line-height: 1.5;
   cursor: pointer;
+}
+
+.bio-status-toggle-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: var(--bio-radius-sm);
+}
+
+.bio-status-toggle-icon.is-left {
+  background: linear-gradient(to right, currentColor 0 50%, transparent 50% 100%);
+}
+
+.bio-status-toggle-icon.is-bottom {
+  background: linear-gradient(to top, currentColor 0 50%, transparent 50% 100%);
+}
+
+.bio-status-toggle-icon.is-right {
+  background: linear-gradient(to left, currentColor 0 50%, transparent 50% 100%);
 }
 
 .bio-status-toggle:hover {
@@ -1123,16 +1147,6 @@ ${TOAST_STYLES}
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: 0.01em;
-}
-
-.bio-settings-subtitle {
-  margin: 0;
-  overflow: hidden;
-  color: var(--bio-muted);
-  font-size: var(--bio-font-xs);
-  line-height: 1.35;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .bio-settings-close {

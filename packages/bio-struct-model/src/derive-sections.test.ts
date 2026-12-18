@@ -238,6 +238,49 @@ test('均匀截面：每种 part 的 A/Iu/Iv/J/As 与 v7 形状公式一致（�
   }
 })
 
+test('general part：A/J/Iv/Iw 直接进入 props，As 缺省 5A/6，W 原样带过', () => {
+  const section = uniform('sec-1', {
+    id: 'part-1',
+    role: 'concrete',
+    materialId: C30.id,
+    shape: 'general',
+    A: 0.5,
+    Iv: 0.02,
+    Iw: 0.03,
+    J: 0.04,
+    Wv: 0.1,
+    Ww: 0.2,
+    WplV: 0.15,
+    WplW: 0.25,
+    h: 0.7,
+  })
+  const props = propsOf(section)
+  close(props['A'], 0.5, 'general A')
+  close(props['Iv'], 0.02, 'general Iv')
+  close(props['Iw'], 0.03, 'general Iw')
+  close(props['J'], 0.04, 'general J')
+  close(props['Asv'], (5 / 6) * 0.5, 'general Asv 缺省 5A/6')
+  close(props['Asw'], (5 / 6) * 0.5, 'general Asw 缺省 5A/6')
+  close(props['Wv'], 0.1, 'general Wv')
+  close(props['Ww'], 0.2, 'general Ww')
+  close(props['WplV'], 0.15, 'general WplV')
+  close(props['WplW'], 0.25, 'general WplW')
+})
+
+test('无质量材料：density=0 可正常派生，密度原样进入 props', () => {
+  const massless = materialOf({
+    id: 'mat-0',
+    name: 'C30-0',
+    kind: 'concrete',
+    E: 3.0e10,
+    nu: 0.2,
+    density: 0,
+  })
+  const section = rectFrameSection('sec-1', '无质量矩形', massless.id, 0.3, 0.6)
+  const props = propsOf(section, [massless])
+  close(props['density'], 0, 'density=0 原样进入 props')
+})
+
 test('rebar-layer：A = Σπd²/4，Iv/Iw 按每根钢筋的位置累加（平行轴）', () => {
   const d = 0.02
   const positions = [

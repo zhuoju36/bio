@@ -1,14 +1,14 @@
 /**
  * 对话框壳（P318）——`openDialog` 之上的**统一壳层**。
  *
- * `openDialog` 已经拥有窗口机制：标题/说明、尺寸档位、拖动、Esc、焦点策略、
+ * `openDialog` 已经拥有窗口机制：标题、尺寸档位、拖动、Esc、焦点策略、
  * 错误条、处理中状态、单实例。但每个插件仍在各自补"壳里那层"：
  *
  *  - CAD 的 `scaffold()` 自己追加 `form` + `.bio-cad-dialog-error` + footer；
  *  - 三维的本地 `openDialogShell()` 自己建 form/error/footer；
  *  - 结构的各处对话框各自 append 正文与页脚按钮。
  *
- * 于是同一个"标题 → 说明 → 正文 → 页脚"在不同插件里 padding、错误条位置、
+ * 于是同一个"标题 → 正文 → 页脚"在不同插件里 padding、错误条位置、
  * 按钮变体、关闭后焦点都不一致。本模块把这一层收成公共函数：
  *
  *  1. **正文**：`content` 进 `.bio-dialog-shell-body`（统一 padding / 纵向间距），
@@ -56,6 +56,7 @@ export interface DialogShellAction {
 export interface DialogShellOptions {
   readonly id: string
   readonly title: string
+  /** @deprecated 标题栏不再显示副标题；保留兼容旧调用方，值会被忽略。 */
   readonly description?: string
   /** 尺寸档位；未给 `size` 且未给 `width/height` 时用 `standard`。 */
   readonly size?: DialogSize

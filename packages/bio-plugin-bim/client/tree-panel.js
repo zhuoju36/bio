@@ -224,7 +224,7 @@ export function createModelTreePanel(store, api) {
         if (state.status === 'opening') {
           text = '正在打开项目…'
         } else if (state.links.length === 0) {
-          text = '项目里还没有 IFC 链接。用功能区「BIM 查看 → 导入 IFC」按路径导入，或打开一个项目。'
+          text = '项目里还没有 IFC 链接。用功能区「开始 → 导入 IFC」按路径导入，或打开一个项目。'
         } else if (currentRows.length > 0) {
           // 有行就不该再挂"没有空间结构"的说明：默认折叠后首屏只有链接 +
           // 楼层行，误报空树会让用户以为文件坏了。

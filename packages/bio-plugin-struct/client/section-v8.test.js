@@ -76,12 +76,33 @@ const SURFACE = {
   thickness: 0.15,
 }
 const SOLID = { id: 'sec-5', name: '体块', family: 'solid', materialId: 'mat-2' }
+const GENERAL = {
+  id: 'sec-6',
+  name: 'GENERAL1',
+  family: 'frame',
+  kind: 'uniform',
+  parts: [
+    {
+      id: 'part-1',
+      role: 'concrete',
+      materialId: 'mat-1',
+      shape: 'general',
+      A: 0.18,
+      Iv: 0.0054,
+      Iw: 0.0024,
+      J: 0.003,
+    },
+  ],
+}
 
 test('legacySectionOf：uniform part → 视口形状 / 参数；组合 / 体块不伪造轮廓', () => {
   assert.deepEqual(legacySectionOf(RECT), { ...RECT, shape: 'rect', params: { b: 0.3, h: 0.6 } })
   const h = legacySectionOf(I_SECTION)
   assert.equal(h.shape, 'h')
   assert.deepEqual(h.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
+  const general = legacySectionOf(GENERAL)
+  assert.equal(general.shape, 'circle', 'General 视口只能用等面积圆占位')
+  assert.ok(Math.abs(general.params.d - 2 * Math.sqrt(0.18 / Math.PI)) < 1e-12)
   assert.equal(legacySectionOf(CFST).shape, 'composite')
   assert.equal(legacySectionOf(SOLID).shape, undefined)
   // v7 定义原样返回（同一对象）。
@@ -97,6 +118,10 @@ test('section-profile：v8 uniform 截面能画轮廓 / 名义尺寸；组合截
 
   const h = buildSectionProfile(I_SECTION)
   assert.equal(h.profile.shape, 'h')
+
+  const general = buildSectionProfile(GENERAL)
+  assert.equal(general.issue, null)
+  assert.equal(general.profile.shape, 'circle')
 
   const composite = buildSectionProfile(CFST)
   assert.equal(composite.profile, null)

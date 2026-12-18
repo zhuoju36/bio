@@ -651,7 +651,6 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
           inputHash: 'c28aa44e',
           elementTypes: ['frame3d'],
           timestamp: '2026-01-01T00:00:00.000Z',
-          standards: [],
         },
       },
       elapsedMs: 70,

@@ -59,11 +59,13 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
+  createBuiltinSectionShapeRegistry,
   frameAxes,
   nodeKey,
   validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
 import type {
+  ComputedSection,
   DocumentIssue,
   DocumentMemberV8,
   FrameSection,
@@ -87,7 +89,6 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 
 import {
-  circleFrameSection,
   defaultRoleOfKind,
   frameSectionFromShape,
   materialOf,
@@ -699,6 +700,86 @@ const MATERIAL_KIND_OF: Readonly<Record<string, StructMaterialKind>> = {
   other: 'other',
 }
 
+/**
+ * GB 50010-2010 混凝土弹性模量（N/mm²）。
+ *
+ * 只用于"截面引用了材料表里没有定义的材料"时生成**有警告的占位材料**；
+ * 已定义的材料永远不使用这张表。样例的 `C30B` 缺少 MATERIAL PROPERTIES 01
+ * 行，但被 19 个截面和变截面端点引用；不建占位就只能让这些构件缺截面。
+ */
+const CONCRETE_GRADE_MODULUS_N_PER_MM2: Readonly<Record<number, number>> = {
+  15: 22000,
+  20: 25500,
+  25: 28000,
+  30: 30000,
+  35: 31500,
+  40: 32500,
+  45: 33500,
+  50: 34500,
+  55: 35500,
+  60: 36000,
+  65: 36500,
+  70: 37000,
+  75: 37500,
+  80: 38000,
+}
+
+interface MissingMaterialHint {
+  readonly shapes: Set<string>
+}
+
+/** 从名称/引用它的截面形状推断缺失材料的种类；只用于占位，结果必须报警告。 */
+function missingMaterialKindOf(
+  name: string,
+  hint: MissingMaterialHint | undefined,
+): StructMaterialKind {
+  const upper = name.toUpperCase()
+  if (/^C\d+/u.test(upper) || upper.includes('CONC')) return 'concrete'
+  if (/^Q\d+/u.test(upper) || /^S\d+/u.test(upper) || upper.includes('STEEL')) return 'steel'
+  if (/^(HRB|HPB|HRBF|RRB|T\d)/u.test(upper)) return 'rebar'
+  const shapes = hint?.shapes ?? new Set<string>()
+  if (shapes.has('I/Wide Flange') || shapes.has('Pipe')) return 'steel'
+  if (shapes.has('Rectangular') || shapes.has('Circle')) return 'concrete'
+  return 'steel'
+}
+
+/** 缺失材料的占位弹性模量（N/mm²）和默认 ν；用于 warning + 占位。 */
+function missingMaterialDefaultsOf(
+  name: string,
+  kind: StructMaterialKind,
+): { readonly modulusNPerMm2: number; readonly nu: number; readonly alpha: number; readonly grade?: string } {
+  if (kind === 'concrete') {
+    const match = /^C(\d+)/iu.exec(name.trim())
+    const gradeNumber = match === null ? undefined : Number(match[1])
+    const modulus =
+      gradeNumber === undefined
+        ? 30000
+        : (CONCRETE_GRADE_MODULUS_N_PER_MM2[gradeNumber] ?? 30000)
+    return {
+      modulusNPerMm2: modulus,
+      nu: 0.2,
+      alpha: 1e-5,
+      ...(gradeNumber === undefined ? {} : { grade: `C${gradeNumber}` }),
+    }
+  }
+  if (kind === 'rebar') {
+    const match = /^(HRB|HPB|HRBF|RRB|T)(\d+)/iu.exec(name.trim())
+    return {
+      modulusNPerMm2: 200000,
+      nu: 0.3,
+      alpha: 1.2e-5,
+      ...(match === null ? {} : { grade: `${(match[1] ?? '').toUpperCase()}${match[2] ?? ''}` }),
+    }
+  }
+  const match = /^([QS])(\d+)/iu.exec(name.trim())
+  return {
+    modulusNPerMm2: 206000,
+    nu: 0.3,
+    alpha: 1.2e-5,
+    ...(match === null ? {} : { grade: `${(match[1] ?? '').toUpperCase()}${match[2] ?? ''}` }),
+  }
+}
+
 interface MaterialBuild {
   readonly definitions: StructMaterial[]
   /** SAP 材料名 → v8 材料 id（`mat-N`）。 */
@@ -735,7 +816,7 @@ function buildMaterials(
 
   const unknownTypes = new Set<string>()
   let skippedNoModulus = 0
-  let skippedNoDensity = 0
+  const masslessNames: string[] = []
   let implausibleDensity = 0
   for (const row of general.rows) {
     const name = labelOf(row, 'Material')
@@ -759,14 +840,11 @@ function buildMaterials(
     const unitMass = mechanics === undefined ? undefined : numberField(mechanics, 'UnitMass')
     const unitWeight = mechanics === undefined ? undefined : numberField(mechanics, 'UnitWeight')
     const density = densityOf(unitMass, unitWeight, scale)
-    if (density !== undefined && (density < 100 || density > 30000)) implausibleDensity += 1
+    if (density > 0 && (density < 100 || density > 30000)) implausibleDensity += 1
 
-    // v8 材料必须有 density（模态 / 自重都从它取）；没有 UnitMass / UnitWeight
-    // 时**跳过并警告**，不替 SAP 猜一个密度。
-    if (density === undefined) {
-      skippedNoDensity += 1
-      continue
-    }
+    // 0 = 显式无质量：SAP 里 UnitMass / UnitWeight 为 0（或缺失）时按原值
+    // 保留，不替用户猜一个密度。v8 已接受 density=0；这里只 warning。
+    if (density === 0) masslessNames.push(name)
     const definition: StructMaterial = materialOf({
       id: `mat-${String(definitions.length + 1)}`,
       name,
@@ -795,11 +873,12 @@ function buildMaterials(
       'materials',
     )
   }
-  if (skippedNoDensity > 0) {
+  if (masslessNames.length > 0) {
     collector.warn(
-      'material-density-missing',
-      `${skippedNoDensity} 个材料缺少 UnitMass / UnitWeight（质量密度），已跳过：v8 的材料必须有 density（kN/m³），` +
-        '没有它算不了自重与质量。请补上 SAP 的 UnitMass 或在本程序手工建材料。',
+      'material-massless',
+      `${masslessNames.length} 个材料在 SAP 表里没有正的 UnitMass / UnitWeight（${masslessNames.join('、')}）；` +
+        '已按 density=0（无质量 / 不自重）原样导入，不替用户猜密度。' +
+        '模态、自振或依赖质量的验算前请补真实密度；本模型的自重和模态质量会按 0 处理。',
       'materials',
     )
   }
@@ -808,6 +887,78 @@ function buildMaterials(
       'material-density-implausible',
       `${implausibleDensity} 个材料按 UnitMass / UnitWeight 换算出的密度不在 100–30000 kg/m³ 内（例如 SAP 里同一材料混用了两套单位）。` +
         '已按换算值原样导入以示忠实；若该模型启用自重（selfWeightMultiplier ≠ 0），请逐条核对材料密度。',
+      'materials',
+    )
+  }
+
+  // ── 被截面引用、但 MATERIAL PROPERTIES 01 里没有定义的材料 ─────────────
+  // 不能静默回退到"第一条材料"（那会把 C30 混凝土算成 HRB400 钢筋），也不能
+  // 让引用它的截面整体消失（框架会变成缺截面）。建一个带警告的占位材料：
+  // 密度固定 0，E/ν 按牌号标准值或截面形状推断。用户必须知道哪些数是补的。
+  const referenceHints = new Map<string, MissingMaterialHint>()
+  const noteMaterialReference = (name: string | undefined, shape: string): void => {
+    if (name === undefined) return
+    const current = referenceHints.get(name)
+    if (current === undefined) {
+      referenceHints.set(name, { shapes: new Set([shape]) })
+    } else {
+      current.shapes.add(shape)
+    }
+  }
+  const frameSectionTable = useTable(parsed, used, 'FRAME SECTION PROPERTIES 01')
+  for (const row of frameSectionTable?.rows ?? []) {
+    noteMaterialReference(labelOf(row, 'Material'), (labelOf(row, 'Shape') ?? '').trim() || '?')
+  }
+  const areaSectionTable = useTable(parsed, used, 'AREA SECTION PROPERTIES')
+  for (const row of areaSectionTable?.rows ?? []) {
+    noteMaterialReference(labelOf(row, 'Material'), 'area')
+  }
+  const sdGeneralTable = useTable(parsed, used, 'SECTION DESIGNER PROPERTIES 01')
+  for (const row of sdGeneralTable?.rows ?? []) {
+    noteMaterialReference(labelOf(row, 'BaseMat'), 'SD Section')
+  }
+  // Section Designer 的形状各自带 ShapeMat。只扫描当前真正参与几何换算的
+  // I/Wide Flange 与 Solid Rectangle；不支持形状表里的材料（例如洞口填充用的
+  // Opening）不建材料，否则会多出一个无截面引用的占位材料。
+  for (const [key, table] of parsed.tables) {
+    if (!key.startsWith('SECTION DESIGNER PROPERTIES') || !key.includes(' - SHAPE ')) continue
+    if (!key.endsWith('SHAPE I/WIDE FLANGE') && !key.endsWith('SHAPE SOLID RECTANGLE')) continue
+    for (const row of table.rows) {
+      noteMaterialReference(labelOf(row, 'ShapeMat'), 'SD shape')
+    }
+  }
+
+  const missingMaterialNames = [...referenceHints.keys()]
+    .filter((name) => !byName.has(name))
+    .sort()
+  const placeholderDescriptions: string[] = []
+  for (const name of missingMaterialNames) {
+    const hint = referenceHints.get(name)
+    const kind = missingMaterialKindOf(name, hint)
+    const defaults = missingMaterialDefaultsOf(name, kind)
+    const definition: StructMaterial = materialOf({
+      id: `mat-${String(definitions.length + 1)}`,
+      name,
+      kind,
+      ...(defaults.grade === undefined ? {} : { grade: defaults.grade }),
+      E: defaults.modulusNPerMm2 * 1_000_000,
+      nu: defaults.nu,
+      density: 0,
+      alphaT: defaults.alpha,
+    })
+    definitions.push(definition)
+    byName.set(name, definition.id)
+    placeholderDescriptions.push(
+      `${name}（${kind}，E=${defaults.modulusNPerMm2} MPa，ν=${defaults.nu}，密度=0）`,
+    )
+  }
+  if (placeholderDescriptions.length > 0) {
+    collector.warn(
+      'material-placeholder-created',
+      `${placeholderDescriptions.length} 个被截面引用的材料在 MATERIAL PROPERTIES 01 中没有定义：` +
+        `${placeholderDescriptions.join('；')}。` +
+        '已按牌号标准值 / 引用形状推断建立**占位材料**并继续导入；这是补出来的数据，' +
+        '不是 SAP 文件里的真实值，请核对并在 SAP 或本程序里补真实 E / ν / 密度。',
       'materials',
     )
   }
@@ -824,7 +975,7 @@ function densityOf(
   unitMass: number | undefined,
   unitWeight: number | undefined,
   scale: S2kUnitScale,
-): number | undefined {
+): number {
   if (positive(unitMass)) {
     const density = unitMass * scale.unitMassToKgM3
     if (Number.isFinite(density) && density > 0) return density
@@ -833,7 +984,8 @@ function densityOf(
     const density = (unitWeight * scale.unitWeightToNm3) / GRAVITY
     if (Number.isFinite(density) && density > 0) return density
   }
-  return undefined
+  // SAP 的 0（或字段缺失）就是"没有质量"；不在这里编默认密度。
+  return 0
 }
 
 /* ───────────────────────── 截面定义（内部） ───────────────────────── */
@@ -875,6 +1027,9 @@ const SAP_FRAME_SHAPES: ReadonlySet<string> = new Set([
   'I/Wide Flange',
 ])
 
+/** 形状公式注册表：Section Designer 的标准形状用同一份 A/Iv/Iw/J 公式。 */
+const SECTION_DESIGNER_SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
+
 interface SectionBuild {
   readonly frameSections: FrameSection[]
   readonly surfaceSections: SurfaceSection[]
@@ -911,6 +1066,31 @@ function propertiesFromRow(
     ...(positive(s33) ? { Ww: s33 * scale.sectionModulusToM3 } : {}),
     ...(positive(z22) ? { WplV: z22 * scale.sectionModulusToM3 } : {}),
     ...(positive(z33) ? { WplW: z33 * scale.sectionModulusToM3 } : {}),
+  }
+}
+
+/** 显式特性截面（General / 等效 SD）：单 part，part 直接携带 A/Iv/Iw/J。 */
+function generalFrameSection(options: {
+  readonly id: string
+  readonly name: string
+  readonly materialId: string
+  readonly role: SectionRole
+  readonly properties: SectionProperties
+}): FrameSection {
+  return {
+    id: options.id,
+    name: options.name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: options.role,
+        materialId: options.materialId,
+        shape: 'general',
+        ...options.properties,
+      },
+    ],
   }
 }
 
@@ -1004,6 +1184,300 @@ function shapeParams(
   return undefined
 }
 
+interface SectionDesignerEquivalentInfo {
+  readonly properties: SectionProperties
+  readonly materialId: string
+  readonly materialName?: string
+  readonly role: SectionRole
+}
+
+/**
+ * SAP2000 Section Designer 组合 → 等效 General 截面。
+ *
+ * s2k 的 FRAME SECTION PROPERTIES 01 对 `SD Section` 通常只给名字，真正的
+ * 面积/惯性矩要由 SECTION DESIGNER PROPERTIES 的形状表重算。这里按以下口径
+ * 先做成一个**单材料等效 General**：
+ *
+ *  - 每个形状用本仓库同一份形状公式算 A/Iv/Iw/J/As；
+ *  - 各材料按 E/E_base 折算（与 v8 组合截面的换算截面法同式）；
+ *  - 形状 XCenter/YCenter 用平行轴合并，旋转 0°/90° 交换强/弱轴；
+ *  - 输出以 BaseMat 为基准的等效 A/J，作为 `shape:'general'` part。
+ *
+ * 这是用户允许的"先按截面参数等效为 General"：不保留多材料组成、不扣除
+ * 形状重叠、不做规范承载力验算。warning 必须保留，不能让它看起来像完整的
+ * Section Designer 复现。
+ */
+function buildSectionDesignerEquivalents(
+  parsed: S2kParsed,
+  scale: S2kUnitScale,
+  used: Set<string>,
+  materialByName: ReadonlyMap<string, string>,
+  materials: readonly StructMaterial[],
+  collector: Collector,
+): Map<string, SectionDesignerEquivalentInfo> {
+  const equivalents = new Map<string, SectionDesignerEquivalentInfo>()
+  const general = useTable(parsed, used, 'SECTION DESIGNER PROPERTIES 01')
+  if (general === undefined) return equivalents
+
+  const materialById = new Map(materials.map((material) => [material.id, material] as const))
+  const shapeRowsBySection = new Map<
+    string,
+    { readonly kind: 'I' | 'rect'; readonly row: S2kRow }[]
+  >()
+  const unsupportedShapeTables = new Set<string>()
+  for (const [key, table] of parsed.tables) {
+    if (!key.startsWith('SECTION DESIGNER PROPERTIES') || !key.includes(' - SHAPE ')) continue
+    const kind: 'I' | 'rect' | undefined = key.endsWith('SHAPE I/WIDE FLANGE')
+      ? 'I'
+      : key.endsWith('SHAPE SOLID RECTANGLE')
+        ? 'rect'
+        : undefined
+    if (kind === undefined) {
+      if (table.rows.length > 0) unsupportedShapeTables.add(table.name)
+      continue
+    }
+    used.add(table.name)
+    for (const row of table.rows) {
+      const sectionName = labelOf(row, 'SectionName')
+      if (sectionName === undefined) continue
+      const entry = { kind, row }
+      const existing = shapeRowsBySection.get(sectionName)
+      if (existing === undefined) shapeRowsBySection.set(sectionName, [entry])
+      else existing.push(entry)
+    }
+  }
+
+  /** 形状的几何（SI）加上它相对自身形心的旋转/位置。返回 undefined = 尺寸非法。 */
+  const contributionOf = (
+    kind: 'I' | 'rect',
+    row: S2kRow,
+  ):
+    | {
+        readonly A: number
+        readonly Iv: number
+        readonly Iw: number
+        readonly J: number
+        readonly Asv: number
+        readonly Asw: number
+        readonly yCenter: number
+        readonly zCenter: number
+        readonly extentY: number
+        readonly extentZ: number
+      }
+    | undefined => {
+    const toM = scale.lengthToM
+    let width: number
+    let height: number
+    let computed: ComputedSection
+    if (kind === 'rect') {
+      const rawHeight = numberField(row, 'Height')
+      const rawWidth = numberField(row, 'Width')
+      if (!positive(rawHeight) || !positive(rawWidth)) return undefined
+      width = rawWidth * toM
+      height = rawHeight * toM
+      const spec = SECTION_DESIGNER_SHAPE_REGISTRY.get('rect')
+      if (spec === undefined) return undefined
+      computed = spec.compute({ b: width, h: height })
+    } else {
+      const rawHeight = numberField(row, 'Height')
+      const topWidth = numberField(row, 'TopWidth')
+      const botWidth = numberField(row, 'BotWidth')
+      const topThick = numberField(row, 'TopThick')
+      const botThick = numberField(row, 'BotThick')
+      const webThick = numberField(row, 'WebThick')
+      if (
+        !positive(rawHeight) ||
+        !positive(topWidth) ||
+        !positive(botWidth) ||
+        !positive(topThick) ||
+        !positive(botThick) ||
+        !positive(webThick)
+      ) {
+        return undefined
+      }
+      const flangeWidth = ((topWidth + botWidth) / 2) * toM
+      const flangeThickness = ((topThick + botThick) / 2) * toM
+      width = Math.max(topWidth, botWidth) * toM
+      height = rawHeight * toM
+      const spec = SECTION_DESIGNER_SHAPE_REGISTRY.get('h')
+      if (spec === undefined) return undefined
+      computed = spec.compute({
+        h: rawHeight * toM,
+        b: flangeWidth,
+        tw: webThick * toM,
+        tf: flangeThickness,
+      })
+    }
+    const rotation = numberField(row, 'Rotation') ?? 0
+    const angle = (rotation * Math.PI) / 180
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    // 0°/90° 时精确交换；非正交角会丢掉惯性积 Iuv，只能按主轴近似并 warning。
+    const Iv = computed.Iv * cos ** 2 + computed.Iw * sin ** 2
+    const Iw = computed.Iv * sin ** 2 + computed.Iw * cos ** 2
+    const rawAsv = computed.Asv ?? (5 / 6) * computed.A
+    const rawAsw = computed.Asw ?? (5 / 6) * computed.A
+    return {
+      A: computed.A,
+      Iv,
+      Iw,
+      J: computed.J,
+      Asv: rawAsv * cos ** 2 + rawAsw * sin ** 2,
+      Asw: rawAsv * sin ** 2 + rawAsw * cos ** 2,
+      yCenter: (numberField(row, 'XCenter') ?? 0) * toM,
+      zCenter: (numberField(row, 'YCenter') ?? 0) * toM,
+      extentY: Math.abs(width * cos) + Math.abs(height * sin),
+      extentZ: Math.abs(width * sin) + Math.abs(height * cos),
+    }
+  }
+
+  const skippedSections: string[] = []
+  let nonOrthogonalRotations = 0
+  let approximatedShapes = 0
+  for (const row of general.rows) {
+    const name = labelOf(row, 'SectionName')
+    if (name === undefined || equivalents.has(name)) continue
+    const shapes = shapeRowsBySection.get(name) ?? []
+    if (shapes.length === 0) {
+      skippedSections.push(name)
+      continue
+    }
+
+    const firstShapeMaterial = shapes
+      .map((shape) => labelOf(shape.row, 'ShapeMat'))
+      .find((candidate) => candidate !== undefined && materialByName.has(candidate))
+    const baseName = labelOf(row, 'BaseMat') ?? firstShapeMaterial
+    const baseId = baseName === undefined ? undefined : materialByName.get(baseName)
+    const baseMaterial = baseId === undefined ? undefined : materialById.get(baseId)
+    const baseE = baseMaterial?.elastic.E
+    if (baseMaterial === undefined || baseId === undefined || !positive(baseE)) {
+      skippedSections.push(name)
+      continue
+    }
+
+    let sumA = 0
+    let sumAw = 0
+    let sumAv = 0
+    let sumIv = 0
+    let sumIw = 0
+    let sumJ = 0
+    let sumAsv = 0
+    let sumAsw = 0
+    let minZ = Number.POSITIVE_INFINITY
+    let maxZ = Number.NEGATIVE_INFINITY
+    let usedShapes = 0
+    for (const shape of shapes) {
+      const shapeMaterialName = labelOf(shape.row, 'ShapeMat')
+      const shapeMaterialId =
+        shapeMaterialName === undefined ? undefined : materialByName.get(shapeMaterialName)
+      const shapeMaterial =
+        shapeMaterialId === undefined ? undefined : materialById.get(shapeMaterialId)
+      const shapeE = shapeMaterial?.elastic.E
+      if (shapeMaterial === undefined || shapeMaterialId === undefined || !positive(shapeE)) {
+        // 材料表里没有这个 ShapeMat（占位材料也没建出来）时，用 BaseMat 兜底
+        // 并保持 warning，不让一个形状把整条 SD 截面弄丢。
+        approximatedShapes += 1
+        skippedSections.push(`${name}（shape 材料 ${shapeMaterialName ?? '?'} 缺失）`)
+        continue
+      }
+      if (shape.kind === 'I') {
+        const topWidth = numberField(shape.row, 'TopWidth')
+        const botWidth = numberField(shape.row, 'BotWidth')
+        const topThick = numberField(shape.row, 'TopThick')
+        const botThick = numberField(shape.row, 'BotThick')
+        if (
+          positive(topWidth) &&
+          positive(botWidth) &&
+          positive(topThick) &&
+          positive(botThick) &&
+          (Math.abs(topWidth - botWidth) > 1e-9 || Math.abs(topThick - botThick) > 1e-9)
+        ) {
+          approximatedShapes += 1
+        }
+      }
+      const rotation = numberField(shape.row, 'Rotation') ?? 0
+      if (Math.abs(Math.sin((2 * rotation * Math.PI) / 180)) > 1e-9) {
+        nonOrthogonalRotations += 1
+      }
+      let geometry
+      try {
+        geometry = contributionOf(shape.kind, shape.row)
+      } catch {
+        approximatedShapes += 1
+        skippedSections.push(`${name}（形状 ${labelOf(shape.row, 'ShapeName') ?? '?'} 尺寸非法）`)
+        continue
+      }
+      if (geometry === undefined) {
+        approximatedShapes += 1
+        skippedSections.push(`${name}（形状 ${labelOf(shape.row, 'ShapeName') ?? '?'} 尺寸缺失）`)
+        continue
+      }
+      usedShapes += 1
+      const n = shapeE / baseE
+      sumA += n * geometry.A
+      sumAw += n * geometry.A * geometry.yCenter
+      sumAv += n * geometry.A * geometry.zCenter
+      sumIv += n * (geometry.Iv + geometry.A * geometry.yCenter ** 2)
+      sumIw += n * (geometry.Iw + geometry.A * geometry.zCenter ** 2)
+      sumJ += n * geometry.J
+      sumAsv += n * geometry.Asv
+      sumAsw += n * geometry.Asw
+      minZ = Math.min(minZ, geometry.zCenter - geometry.extentZ / 2)
+      maxZ = Math.max(maxZ, geometry.zCenter + geometry.extentZ / 2)
+    }
+    if (usedShapes === 0 || !(sumA > 0)) {
+      skippedSections.push(name)
+      continue
+    }
+    const wBar = sumAw / sumA
+    const vBar = sumAv / sumA
+    const Iv = sumIv - sumA * wBar ** 2
+    const Iw = sumIw - sumA * vBar ** 2
+    const height = maxZ > minZ ? maxZ - minZ : undefined
+    if (!(Iv > 0) || !(Iw > 0) || !(sumJ > 0)) {
+      skippedSections.push(name)
+      continue
+    }
+    const properties: SectionProperties = {
+      A: sumA,
+      J: sumJ,
+      Iv,
+      Iw,
+      Asv: sumAsv,
+      Asw: sumAsw,
+      ...(height === undefined || !(height > 0) ? {} : { h: height }),
+    }
+    equivalents.set(name, {
+      properties,
+      materialId: baseId,
+      ...(baseName === undefined ? {} : { materialName: baseName }),
+      role: defaultRoleOfKind(baseMaterial.kind),
+    })
+  }
+
+  if (unsupportedShapeTables.size > 0) {
+    collector.warn(
+      'section-designer-shape-unsupported',
+      `Section Designer 里有本期未导入的形状表：${[...unsupportedShapeTables].join('、')}；` +
+        '这些形状未参与等效截面换算，相关 SD 截面的 A/Iv/Iw/J 会缺这部分贡献，请核对。',
+      'sections',
+    )
+  }
+  if (skippedSections.length > 0 || nonOrthogonalRotations > 0 || approximatedShapes > 0) {
+    collector.warn(
+      'frame-section-sd-approximation',
+      `${skippedSections.length} 处 Section Designer 形状/截面未能完整换算` +
+        (skippedSections.length > 0 ? `（示例：${skippedSections.slice(0, 5).join('、')}）` : '') +
+        (nonOrthogonalRotations > 0
+          ? `；${nonOrthogonalRotations} 个形状的旋转不是 90° 的整数倍，惯性积 Iuv 被忽略`
+          : '') +
+        '。相关 SD 截面可能只有部分形状参与等效特性，请核对。',
+      'sections',
+    )
+  }
+  return equivalents
+}
+
 function buildSections(
   parsed: S2kParsed,
   scale: S2kUnitScale,
@@ -1011,12 +1485,19 @@ function buildSections(
   collector: Collector,
   materialByName: ReadonlyMap<string, string>,
   materials: readonly StructMaterial[],
-  fallbackMaterialId: string | undefined,
 ): SectionBuild {
-  /** 截面 → 材料：SAP 每条截面行自带 Material 名；缺省退回第一条材料。 */
+  /**
+   * 截面 → 材料：SAP 每条截面行自带 Material 名。
+   *
+   * 找不到时返回 undefined（由调用方跳过该截面并报 warning）——**绝不**退回
+   * "第一条材料"：那会把 C30 混凝土算成 HRB400 钢筋，且用错 E 后求解结果
+   * 看起来正常。真正被引用却未定义的材料已在 buildMaterials 里建成带警告的
+   * 占位材料；这里只处理连名字都没给的行（SD Section 由 Section Designer
+   * 表里的 BaseMat 解析）。
+   */
   const materialIdForRow = (row: S2kRow): string | undefined => {
     const name = labelOf(row, 'Material')
-    return name === undefined ? fallbackMaterialId : (materialByName.get(name) ?? fallbackMaterialId)
+    return name === undefined ? undefined : materialByName.get(name)
   }
   /** part 的 role 必须与材料 kind 兼容（v8 校验 role↔kind）；按材料种类给 role。 */
   const kindById = new Map(materials.map((material) => [material.id, material.kind] as const))
@@ -1032,15 +1513,28 @@ function buildSections(
   let cursor = 1
 
   const general = useTable(parsed, used, 'FRAME SECTION PROPERTIES 01')
+  const sectionDesignerEquivalents = buildSectionDesignerEquivalents(
+    parsed,
+    scale,
+    used,
+    materialByName,
+    materials,
+    collector,
+  )
   const nonprismaticNames = new Set<string>()
   const shapeCounts = new Map<string, number>()
+  /** 在 01 表里出现过的截面名（含本期未导入的形状）：占位创建只针对"完全没定义"的名字。 */
+  const definedFrameSectionNames = new Set<string>()
   let sdCount = 0
+  let generalSectionCount = 0
   let propertiesMissing = 0
   let autoSelectSections = 0
 
   for (const row of general?.rows ?? []) {
     const name = labelOf(row, 'SectionName')
-    if (name === undefined || frameByName.has(name)) continue
+    if (name === undefined) continue
+    definedFrameSectionNames.add(name)
+    if (frameByName.has(name)) continue
     const materialName = labelOf(row, 'Material')
     const shape = (labelOf(row, 'Shape') ?? '').trim()
     if (shape === 'Nonprismatic') {
@@ -1052,39 +1546,29 @@ function buildSections(
       autoSelectSections += 1
       continue
     }
-    if (!SAP_FRAME_SHAPES.has(shape) && shape !== 'SD Section') {
+    if (!SAP_FRAME_SHAPES.has(shape) && shape !== 'SD Section' && shape !== 'General') {
       shapeCounts.set(shape, (shapeCounts.get(shape) ?? 0) + 1)
       continue
     }
 
-    const properties = propertiesFromRow(row, scale, { shear: true })
-    const params = shapeParams(shape, row, scale, collector)
-    if (shape === 'SD Section') {
-      // SD 截面没有可读的几何尺寸，只有面积 / 惯性矩。用等效圆**仅用于显示**
-      // （树/属性面板要一个形状名），刚度完全由 `properties` 决定。
-      if (!positive(numberField(row, 'Area'))) {
+    if (shape === 'General') {
+      const properties = propertiesFromRow(row, scale, { shear: true })
+      if (properties === undefined) {
         propertiesMissing += 1
         continue
       }
-      const areaSI = (numberField(row, 'Area') ?? 0) * scale.areaToM2
-      if (properties === undefined || !positive(areaSI)) {
-        propertiesMissing += 1
-        continue
-      }
-      sdCount += 1
-      const d = Math.sqrt((4 * areaSI) / Math.PI)
       const materialId = materialIdForRow(row)
       if (materialId === undefined) {
-        shapeCounts.set(`${name}（没有材料）`, (shapeCounts.get(`${name}（没有材料）`) ?? 0) + 1)
+        shapeCounts.set(`${name}（General 没有材料）`, (shapeCounts.get(`${name}（General 没有材料）`) ?? 0) + 1)
         continue
       }
-      const section: FrameSection = circleFrameSection(
-        `sec-${String(cursor)}`,
+      const section = generalFrameSection({
+        id: `sec-${String(cursor)}`,
         name,
         materialId,
-        d,
-        'steel',
-      )
+        role: roleOfMaterial(materialId),
+        properties,
+      })
       cursor += 1
       frameSections.push(section)
       frameByName.set(name, {
@@ -1092,9 +1576,46 @@ function buildSections(
         name,
         ...(materialName === undefined ? {} : { materialName }),
       })
+      generalSectionCount += 1
       continue
     }
 
+    if (shape === 'SD Section') {
+      // 优先用 FRAME SECTION PROPERTIES 01 里显式的 A/J/I（旧版或某些导出会带），
+      // 否则用 Section Designer 形状按 E 比算出的等效 General 特性。
+      const explicitProperties = propertiesFromRow(row, scale, { shear: true })
+      const explicitMaterialId = materialIdForRow(row)
+      const equivalent = sectionDesignerEquivalents.get(name)
+      const materialId = explicitMaterialId ?? equivalent?.materialId
+      const properties = explicitProperties ?? equivalent?.properties
+      if (materialId === undefined || properties === undefined) {
+        propertiesMissing += 1
+        continue
+      }
+      sdCount += 1
+      const section = generalFrameSection({
+        id: `sec-${String(cursor)}`,
+        name,
+        materialId,
+        role: explicitMaterialId === undefined ? (equivalent?.role ?? roleOfMaterial(materialId)) : roleOfMaterial(materialId),
+        properties,
+      })
+      cursor += 1
+      frameSections.push(section)
+      frameByName.set(name, {
+        id: section.id,
+        name,
+        ...(materialName === undefined
+          ? equivalent?.materialName === undefined
+            ? {}
+            : { materialName: equivalent.materialName }
+          : { materialName }),
+      })
+      continue
+    }
+
+    const properties = propertiesFromRow(row, scale, { shear: true })
+    const params = shapeParams(shape, row, scale, collector)
     if (params === undefined) {
       shapeCounts.set(`${shape}（缺少尺寸）`, (shapeCounts.get(`${shape}（缺少尺寸）`) ?? 0) + 1)
       continue
@@ -1141,10 +1662,109 @@ function buildSections(
     })
   }
 
+  // ── 被构件/变截面引用、但在 01 表里完全没有定义的截面 ───────────────
+  // 样例的 44 根框架用 `AnalSect=RIGIDBAR`，但 01 表没有名为 RIGIDBAR 的
+  // 定义（同文件有 RIGIDBAR 材料和 B100X100JXRIGIDBAR 截面）。不建占位，
+  // 这些构件就会因为缺 sectionId 而无法打开。这里只对"01 表里完全没名字"
+  // 且被引用者建占位；已定义但形状不支持的仍按显式跳过处理，避免把缺特性
+  // 的截面悄悄换成另一根梁。
+  interface FrameSectionPlaceholderInfo {
+    readonly name: string
+    readonly templateName?: string
+    readonly materialName?: string
+  }
+  const placeholderSections: FrameSectionPlaceholderInfo[] = []
+  const assignmentTable = useTable(parsed, used, 'FRAME SECTION ASSIGNMENTS')
+  const nonprismaticForPlaceholders = useTable(parsed, used, 'FRAME SECTION PROPERTIES 05')
+  const missingReferencedNames = new Set<string>()
+  const noteMissingReference = (referenced: string | undefined): void => {
+    if (referenced === undefined) return
+    if (frameByName.has(referenced) || definedFrameSectionNames.has(referenced)) return
+    missingReferencedNames.add(referenced)
+  }
+  for (const row of assignmentTable?.rows ?? []) {
+    noteMissingReference(labelOf(row, 'AnalSect'))
+  }
+  for (const row of nonprismaticForPlaceholders?.rows ?? []) {
+    noteMissingReference(labelOf(row, 'StartSect'))
+    noteMissingReference(labelOf(row, 'EndSect'))
+  }
+  for (const missingName of [...missingReferencedNames].sort()) {
+    const sameNameMaterialId = materialByName.get(missingName)
+    const sameNameMaterial = sameNameMaterialId === undefined
+      ? undefined
+      : materials.find((material) => material.id === sameNameMaterialId)
+    const template = sameNameMaterialId === undefined
+      ? undefined
+      : frameSections.find((section) =>
+          section.parts.some((part) => part.materialId === sameNameMaterialId),
+        )
+    if (template !== undefined) {
+      const { origin: _origin, ...templateBody } = template
+      const section: FrameSection = {
+        ...templateBody,
+        id: `sec-${String(cursor)}`,
+        name: missingName,
+      }
+      cursor += 1
+      frameSections.push(section)
+      frameByName.set(missingName, {
+        id: section.id,
+        name: missingName,
+        ...(sameNameMaterial?.name === undefined ? {} : { materialName: sameNameMaterial.name }),
+      })
+      placeholderSections.push({
+        name: missingName,
+        templateName: template.name,
+        ...(sameNameMaterial?.name === undefined ? {} : { materialName: sameNameMaterial.name }),
+      })
+      continue
+    }
+    const fallbackMaterial = sameNameMaterial ?? materials[0]
+    if (fallbackMaterial === undefined) continue
+    let section: FrameSection
+    try {
+      section = frameSectionFromShape({
+        id: `sec-${String(cursor)}`,
+        name: missingName,
+        materialId: fallbackMaterial.id,
+        shape: 'rect',
+        params: { b: 0.1, h: 0.1 },
+        role: defaultRoleOfKind(fallbackMaterial.kind),
+      })
+    } catch {
+      continue
+    }
+    cursor += 1
+    frameSections.push(section)
+    frameByName.set(missingName, {
+      id: section.id,
+      name: missingName,
+      materialName: fallbackMaterial.name,
+    })
+    placeholderSections.push({ name: missingName, materialName: fallbackMaterial.name })
+  }
+  if (placeholderSections.length > 0) {
+    const details = placeholderSections
+      .map((entry) =>
+        entry.templateName === undefined
+          ? `${entry.name}（100×100 mm 矩形，材料 ${entry.materialName ?? '?'}）`
+          : `${entry.name}（克隆 ${entry.templateName}，材料 ${entry.materialName ?? '?'}）`,
+      )
+      .join('、')
+    collector.warn(
+      'frame-section-placeholder-created',
+      `${placeholderSections.length} 个被构件/变截面引用、但 FRAME SECTION PROPERTIES 01 没有定义的截面：${details}。` +
+        '已按同名材料的已有截面克隆（找不到时用 100×100 矩形兜底）建立占位截面并继续导入；' +
+        '这些占位截面的 A / I / J 不是 SAP 导出的真实值，请核对原模型的截面定义。',
+      'sections',
+    )
+  }
+
   if (shapeCounts.size > 0) {
     collector.warn(
       'frame-section-shape-not-imported',
-      '以下框架截面形状本期不导入（只支持 Pipe / Box·Tube / Rectangular / Circle / I·Wide Flange / SD Section / Nonprismatic）：' +
+      '以下框架截面形状本期不导入（只支持 Pipe / Box·Tube / Rectangular / Circle / I·Wide Flange / General / SD Section / Nonprismatic）：' +
         [...shapeCounts.entries()].map(([shapeName, count]) => `${shapeName}×${count}`).join('、') +
         '。引用它们的构件只导入几何与材料，截面留空（会显示为未指定截面）。',
       'sections',
@@ -1160,11 +1780,20 @@ function buildSections(
       'sections',
     )
   }
+  if (generalSectionCount > 0) {
+    collector.warn(
+      'frame-section-general-imported',
+      `${generalSectionCount} 个 General 框架截面按表里的 A / TorsConst / I33 / I22 作为显式特性导入（shape=general）；` +
+        'A/I/J 以表值为准，没有真实轮廓尺寸，视图只能用等效外观显示。',
+      'sections',
+    )
+  }
   if (sdCount > 0) {
     collector.warn(
-      'frame-section-sd-display-circle',
-      `${sdCount} 个 SD Section（Section Designer）只导入了表里的面积 / 扭转常数 / I33 / I22；` +
-        '显示形状用等效圆代替（真实轮廓不在 s2k 的截面特性表里），刚度与 SAP 一致。',
+      'frame-section-sd-equivalent-general',
+      `${sdCount} 个 SD Section（Section Designer）已按**等效 General 截面**导入：` +
+        '刚度按表内显式特性或 Section Designer 形状（各材料按 E/E_base 折算、按形状位置做平行轴合并）计算；' +
+        '它不保留多材料组成、不扣除形状重叠，质量与规范承载力验算不可直接沿用。',
       'sections',
     )
   }
@@ -1275,7 +1904,7 @@ function buildSections(
       name,
       materialId,
       thicknessM,
-      'concrete',
+      roleOfMaterial(materialId),
     )
     cursor += 1
     const materialName = labelOf(row, 'Material')
@@ -1374,7 +2003,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector,
     materialBuild.byName,
     materialBuild.definitions,
-    materialBuild.definitions[0]?.id,
   )
 
   // ── 节点坐标 → v7 joints（同一坐标按 1 µm 吸附成一个 joint） ──

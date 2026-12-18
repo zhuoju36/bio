@@ -626,7 +626,7 @@ export async function clashCheckDialog(api, options = {}) {
     title: options.title ?? '碰撞检查',
     description:
       options.description ??
-      '选择两个专业/链接，计算构件之间的硬碰撞与间隙。计算在宿主完成，结果进入底部「碰撞结果」面板。',
+      '选择两个专业/链接，计算构件之间的硬碰撞与间隙。计算在宿主完成，结果进入底部栏「碰撞结果」标签页。',
     size: 'compact',
   })
   if (handle === null) {

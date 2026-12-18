@@ -789,8 +789,10 @@ export function buildModelTree(view) {
         ? 'frame-section'
         : category === 'surface'
           ? 'surface-section'
-          : category === 'solid'
-            ? 'solid-section'
+        : category === 'solid'
+          ? 'solid-section'
+          : category === 'cable'
+            ? 'cable-section'
             : category
     return createLazyArray(definitions.length, (index) => {
       const definition = definitions[index]

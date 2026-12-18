@@ -204,7 +204,7 @@ function requireProjectLinks(store, action) {
       ok: false,
       error:
         `项目里还没有 IFC 链接，无法${action}：` +
-        '请先在「BIM 查看」里导入 IFC 或打开一个项目（只读工具不会替你导入或新建）。',
+        '请先在「开始」页签里导入 IFC 或打开一个项目（只读工具不会替你导入或新建）。',
     }
   }
   return { ok: true, links }

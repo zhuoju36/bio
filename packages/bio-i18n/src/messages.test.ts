@@ -64,8 +64,7 @@ const EXPECTED_KEYS = ([
   'settings.language.description',
   'settings.language.hint',
   'settings.title',
-  // 设置页视觉改版（P95）：header 副标题 / 分组导航 / footer 完成
-  'settings.subtitle',
+  // 设置页视觉改版（P95）：分组导航 / footer 完成
   'settings.immediate',
   'settings.done',
   'settings.nav',

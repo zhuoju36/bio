@@ -15,7 +15,7 @@ import { test } from 'node:test'
 
 import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
 
-import { sectionOutline, sectionOutlineReason } from '../section-outline.js'
+import { sectionOutline, sectionOutlineReason, sectionPartOutline } from '../section-outline.js'
 
 const registry = createBuiltinSectionShapeRegistry()
 
@@ -296,4 +296,20 @@ test('composite 也接受 polygon 分区（outline 随分区传入）', () => {
   const box = outlineBoundingBox(outline)
   // 矩形 y∈[−0.15,0.15]，多边形分区 y∈[0.2,0.3] → 总高 0.45。
   assert.ok(Math.abs(box.height - 0.45) < 1e-9, `composite 高 ${box.height}`)
+})
+
+test('general part：预览用等面积圆占位，面积误差 < 0.5%', () => {
+  const outline = sectionPartOutline({
+    id: 'part-1',
+    role: 'concrete',
+    materialId: 'mat-1',
+    shape: 'general',
+    A: 0.18,
+    Iv: 0.0054,
+    Iw: 0.0024,
+    J: 0.003,
+  })
+  assert.ok(outline !== null)
+  const area = outlineArea(outline)
+  assert.ok(Math.abs(area - 0.18) / 0.18 < 0.005, `预览面积 ${area} 应接近 A=0.18`)
 })

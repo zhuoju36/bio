@@ -449,7 +449,7 @@ export function setSubmitEnabled(frame, enabled) {
  * 详情放在同一行末尾（用 ` · ` 分隔）：左列表只有 200px，拆第二行会挤掉
  * 名称；详情本来就是"帮你在同名定义之间选"的补充信息。
  */
-function renderDefinitionList(frame, definitions, usage, kind, currentId, onSelect, detailOf) {
+function renderDefinitionList(frame, definitions, usage, kind, currentId, onSelect, detailOf, disabled = false) {
   const { kit } = frame
   frame.listNode.replaceChildren()
   if (!Array.isArray(definitions) || definitions.length === 0) {
@@ -469,6 +469,7 @@ function renderDefinitionList(frame, definitions, usage, kind, currentId, onSele
     })
     row.element.value = String(definition?.id ?? '')
     row.element.title = detail === '' ? base : `${base}\n${detail}`
+    row.element.disabled = disabled === true
     frame.listNode.append(row.element)
   }
 }
@@ -1132,11 +1133,18 @@ export function openSectionDialog(api, options = {}) {
   /** part 控件：index → { select, fields: Map }（每次 renderParts 重建）。 */
   let partControls = []
 
-  const dialogTitle = solidMode
-    ? '定义体块截面'
+  const sectionKindKey = solidMode
+    ? 'workbench.definitions.solid-section'
     : cableMode
-      ? '定义索截面'
-      : t(surfaceMode ? 'workbench.definitions.surface-section-title' : 'workbench.definitions.frame-section-title')
+      ? 'workbench.definitions.cable-section'
+      : surfaceMode
+        ? 'workbench.definitions.surface-section'
+        : 'workbench.definitions.frame-section'
+  const dialogTitle = t(`${sectionKindKey}-title`)
+  // 截面库目前只覆盖框架截面；索/体块/面（含张拉膜）有独立的数据结构和
+  // 服务端接口，不能复用只调用 addFrameSection 的 importSection。隐藏入口，
+  // 避免出现"导入成功却进了另一类列表"的错误。
+  const canImportFromLibrary = !surfaceMode && !solidMode && !cableMode
 
   const frame = createDialogFrame(api, {
     id: surfaceMode
@@ -1148,11 +1156,7 @@ export function openSectionDialog(api, options = {}) {
           : DEFINITIONS_DIALOG_IDS.frameSection,
     title: dialogTitle,
     ...(surfaceMode ? SURFACE_DIALOG_SIZE : SECTION_DIALOG_SIZE),
-    listTitle: solidMode
-      ? '体块截面'
-      : cableMode
-        ? '索截面'
-        : t(surfaceMode ? 'workbench.definitions.surface-section' : 'workbench.definitions.frame-section'),
+    listTitle: t(sectionKindKey),
     newLabel: '+ 新建',
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
@@ -1162,7 +1166,9 @@ export function openSectionDialog(api, options = {}) {
       disposeDocumentChanged = () => {}
     },
     onNew: async () => {
+      if (saving) return
       if (!(await confirmDiscard())) return
+      frame.footerError.textContent = ''
       currentId = null
       draft = blankSectionDraft(category)
       dirty = false
@@ -1170,7 +1176,9 @@ export function openSectionDialog(api, options = {}) {
       renderList()
     },
     onCopy: async () => {
+      if (saving) return
       if (!(await confirmDiscard())) return
+      frame.footerError.textContent = ''
       currentId = null
       draft = copySectionDraft(draft)
       dirty = true
@@ -1381,20 +1389,25 @@ export function openSectionDialog(api, options = {}) {
   const formMain = kit.element('div', 'defs-form-main')
   const formAside = kit.element('div', 'defs-form-aside')
   formAside.append(previewCard.element)
+  // 条件字段不能把 null 直接交给 DOM：`Element.append(null)` 会把 null 变成
+  // 文本节点 "null"（框架 / 索截面各出现四次、面 / 体块也会漏出）。这里先
+  // 过滤掉不显示的字段，再一次性挂载。
   formMain.append(
-    nameField.element,
-    templateField.element,
-    solidMode ? null : cableMode ? null : materialNote,
-    partsCard.element,
-    compositeCard.element,
-    surfaceMode ? surfaceThicknessField.element : null,
-    surfaceMode ? surfacePrestrainXField.element : null,
-    surfaceMode ? surfacePrestrainYField.element : null,
-    cableMode ? cableAreaField.element : null,
-    importButton.element,
-    importArea,
-    topError,
-    usageText,
+    ...[
+      nameField.element,
+      templateField.element,
+      solidMode ? null : cableMode ? null : materialNote,
+      partsCard.element,
+      compositeCard.element,
+      surfaceMode ? surfaceThicknessField.element : null,
+      surfaceMode ? surfacePrestrainXField.element : null,
+      surfaceMode ? surfacePrestrainYField.element : null,
+      cableMode ? cableAreaField.element : null,
+      canImportFromLibrary ? importButton.element : null,
+      canImportFromLibrary ? importArea : null,
+      topError,
+      usageText,
+    ].filter((element) => element !== null && element !== undefined),
   )
   formColumns.append(formMain, formAside)
   frame.formPane.append(formColumns)
@@ -1415,6 +1428,7 @@ export function openSectionDialog(api, options = {}) {
   }
 
   nameInput.native.addEventListener('input', () => {
+    if (saving) return
     draft.name = nameInput.value
     dirty = true
     refresh()
@@ -1470,6 +1484,12 @@ export function openSectionDialog(api, options = {}) {
     renderParts()
     refresh()
   })
+  cableAreaInput.native.addEventListener('input', () => {
+    if (saving) return
+    draft.areaMm2 = cableAreaInput.value
+    dirty = true
+    refresh()
+  })
 
   frame.cancelButton.addEventListener('click', () => {
     frame.handle.close()
@@ -1484,6 +1504,25 @@ export function openSectionDialog(api, options = {}) {
   /** 当前文档材料（草稿预览 / 下拉都用它）。 */
   function materialsOfSnapshot() {
     return snapshot === null || !Array.isArray(snapshot.materials) ? [] : snapshot.materials
+  }
+
+  /** 体块 / 索的材料下拉：空值有占位项；引用不存在的材料时显式标出。 */
+  function materialSelectionOptions(withKind) {
+    const materials = materialsOfSnapshot()
+    const options = [{ value: '', label: '请选择材料…' }]
+    for (const material of materials) {
+      options.push({
+        value: material.id,
+        label: withKind
+          ? `${String(material.name ?? material.id)}（${materialKindLabel(material.kind)}）`
+          : String(material.name ?? material.id),
+      })
+    }
+    const current = typeof draft.materialId === 'string' ? draft.materialId : ''
+    if (current !== '' && !materials.some((material) => String(material.id) === current)) {
+      options.push({ value: current, label: `已缺失（#${current}）` })
+    }
+    return options
   }
 
   function currentValidation() {
@@ -1554,10 +1593,21 @@ export function openSectionDialog(api, options = {}) {
     frame.copyButton.disabled = saving
     frame.deleteButton.disabled = saving || currentId === null
     importButton.setDisabled(saving)
+    nameInput.setDisabled(saving)
+    frame.newButton.disabled = saving
     // 索截面没有模板；材料在 parts 卡里选，面积在独立字段里。
     templateSelect.disabled = saving || cableMode || solidMode
     surfaceThicknessInput.setDisabled(saving)
+    surfacePrestrainXInput.setDisabled(saving)
+    surfacePrestrainYInput.setDisabled(saving)
     cableAreaInput.setDisabled(saving)
+    for (const control of partControls) {
+      control.select.setDisabled(saving)
+      for (const input of control.fields.values()) input.setDisabled(saving)
+    }
+    for (const child of frame.listNode.children) {
+      if (child.tagName === 'BUTTON') child.disabled = saving
+    }
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     renderPreview(validation.preview)
     updateUsage()
@@ -1579,10 +1629,11 @@ export function openSectionDialog(api, options = {}) {
       const materialSelect = kit.select({
         className: 'defs-solid-material',
         width: SECTION_SHAPE_WIDTH,
-        options: materialsOfSnapshot().map((material) => ({ value: material.id, label: material.name })),
+        options: materialSelectionOptions(false),
       })
       materialSelect.setValue(draft.materialId ?? '')
       materialSelect.element.addEventListener('change', () => {
+        if (saving) return
         draft.materialId = materialSelect.value
         dirty = true
         refresh()
@@ -1603,13 +1654,11 @@ export function openSectionDialog(api, options = {}) {
       const materialSelect = kit.select({
         className: 'defs-cable-material',
         width: SECTION_SHAPE_WIDTH,
-        options: materialsOfSnapshot().map((material) => ({
-          value: material.id,
-          label: `${String(material.name ?? material.id)}（${materialKindLabel(material.kind)}）`,
-        })),
+        options: materialSelectionOptions(true),
       })
       materialSelect.setValue(draft.materialId ?? '')
       materialSelect.element.addEventListener('change', () => {
+        if (saving) return
         draft.materialId = materialSelect.value
         dirty = true
         refresh()
@@ -1971,11 +2020,13 @@ export function openSectionDialog(api, options = {}) {
       usageKind,
       currentId,
       async (id) => {
-        if (id === currentId) return
+        if (saving || id === currentId) return
         if (!(await confirmDiscard())) return
+        frame.footerError.textContent = ''
         selectSection(id)
       },
       (section) => sectionLabelOf(section, materials),
+      saving,
     )
   }
 
@@ -1991,19 +2042,26 @@ export function openSectionDialog(api, options = {}) {
   }
 
   async function reload(selectId) {
-    const result = await source.definitions()
-    if (closed) return
+    let result
+    try {
+      result = await source.definitions()
+    } catch (error) {
+      result = { ok: false, error: { code: 'read-failed', message: messageOf(error) } }
+    }
+    if (closed) return { ok: false, message: '对话框已关闭' }
     if (!result?.ok) {
+      const message = result?.error?.message ?? '未知原因'
       frame.listNode.replaceChildren(
-        kit.note('defs-list-error', `读取定义失败：${result?.error?.message ?? '未知原因'}`, 'error'),
+        kit.note('defs-list-error', `读取定义失败：${message}`, 'error'),
       )
-      return
+      frame.footerError.textContent = `读取定义失败：${message}`
+      return { ok: false, message }
     }
     snapshot = result.definitions
     renderList()
     if (selectId !== undefined) {
       selectSection(selectId)
-      return
+      return { ok: true }
     }
     const sections = Array.isArray(snapshot?.[collectionKey]) ? snapshot[collectionKey] : []
     if (currentId !== null && sections.some((item) => item?.id === currentId)) {
@@ -2016,6 +2074,7 @@ export function openSectionDialog(api, options = {}) {
       dirty = false
       renderForm()
     }
+    return { ok: true }
   }
 
   async function reloadListOnly() {
@@ -2026,9 +2085,18 @@ export function openSectionDialog(api, options = {}) {
       result = { ok: false, error: { code: 'read-failed', message: messageOf(error) } }
     }
     if (closed || saving) return
-    if (!result?.ok) return
+    if (!result?.ok) {
+      frame.footerError.textContent = `读取定义失败：${result?.error?.message ?? '未知原因'}`
+      return
+    }
     snapshot = result.definitions
     renderList()
+    // 外部文档变化时，已打开的材料下拉也必须拿到新清单（保持当前草稿值；
+    // 被删掉的材料会由 `materialSelectionOptions` 标成“已缺失”）。
+    if (cableMode || solidMode) {
+      renderParts()
+      refresh()
+    }
   }
 
   async function save(closeAfter) {
@@ -2064,16 +2132,28 @@ export function openSectionDialog(api, options = {}) {
     } catch (error) {
       result = { ok: false, error: { code: 'save-failed', message: messageOf(error), field: 'section' } }
     }
-    saving = false
     if (!result?.ok) {
+      saving = false
       frame.footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
       refresh()
       return false
     }
     currentId = result.id
     dirty = false
-    await reload(result.id)
+    // 保存句柄期间保持 saving=true，避免 reload 途中被再次编辑或切换。
+    const loaded = await reload(result.id)
+    if (closed) {
+      saving = false
+      return false
+    }
+    saving = false
+    if (!loaded.ok) {
+      frame.footerError.textContent = `已保存，但读取定义失败：${loaded.message}`
+      refresh()
+      return false
+    }
     frame.footerError.textContent = ''
+    refresh()
     api.setStatus?.(`已保存截面 ${draft.name || `#${result.id}`}（Ctrl+Z 撤销）`)
     if (closeAfter) frame.handle.close()
     return true
@@ -2106,20 +2186,36 @@ export function openSectionDialog(api, options = {}) {
     } catch (error) {
       result = { ok: false, error: { code: 'delete-failed', message: messageOf(error), field: 'id' } }
     }
-    saving = false
     if (!result?.ok) {
+      saving = false
       frame.footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
       refresh()
       return
     }
     dirty = false
     currentId = null
-    await reload()
+    const loaded = await reload()
+    if (closed) {
+      saving = false
+      return
+    }
+    saving = false
+    if (!loaded.ok) {
+      frame.footerError.textContent = `已删除，但读取定义失败：${loaded.message}`
+      refresh()
+      return
+    }
+    frame.footerError.textContent = ''
+    refresh()
     api.setStatus?.(`已删除截面 ${name}（Ctrl+Z 撤销）`)
   }
 
   async function openLibraryPicker() {
     if (saving) return
+    if (!canImportFromLibrary) {
+      frame.footerError.textContent = '当前截面类别不支持从库导入。'
+      return
+    }
     importArea.replaceChildren()
     frame.footerError.textContent = ''
     if (typeof source.importDefinition !== 'function' || typeof source.libraries !== 'function') {
@@ -2178,14 +2274,26 @@ export function openSectionDialog(api, options = {}) {
     } catch (error) {
       result = { ok: false, error: { code: 'import-failed', message: messageOf(error), field: 'libraryId' } }
     }
-    saving = false
     if (!result?.ok) {
+      saving = false
       frame.footerError.textContent = result?.error?.message ?? '导入失败，但服务端没有给出原因。'
       refresh()
       return
     }
     importArea.replaceChildren()
-    await reload(result.id)
+    const loaded = await reload(result.id)
+    if (closed) {
+      saving = false
+      return
+    }
+    saving = false
+    if (!loaded.ok) {
+      frame.footerError.textContent = `已导入，但读取定义失败：${loaded.message}`
+      refresh()
+      return
+    }
+    frame.footerError.textContent = ''
+    refresh()
     api.setStatus?.(`已从库导入截面 #${result.id}（Ctrl+Z 撤销）`)
   }
 
@@ -2200,19 +2308,30 @@ export function openSectionDialog(api, options = {}) {
   })
 
   void (async () => {
-    try {
-      await prepareSectionShapes(options.shapes ?? loadSectionShapesFromVendor)
-    } catch (error) {
-      frame.footerError.textContent = `截面形状注册表不可用：${messageOf(error)}`
+    // 索 / 体块不画轮廓，不需要（也不该等待）截面形状注册表；注册表加载
+    // 失败时不能报成"截面形状注册表不可用"误导用户。
+    if (!solidMode && !cableMode) {
+      try {
+        await prepareSectionShapes(options.shapes ?? loadSectionShapesFromVendor)
+      } catch (error) {
+        if (!closed) frame.footerError.textContent = `截面形状注册表不可用：${messageOf(error)}`
+      }
+      if (closed) return
     }
-    if (closed) return
     try {
-      await reload()
+      const loaded = await reload()
+      if (closed) return
+      if (!loaded.ok) return
       // 注册表就绪后重画一次：派生量 / 轮廓从"未加载"变为可用。
       if (!closed) refresh()
-      if (options.openLibrary === true && !closed) await openLibraryPicker()
+      if (options.openLibrary === true && canImportFromLibrary && !closed) await openLibraryPicker()
     } catch (error) {
-      frame.footerError.textContent = `读取定义失败：${messageOf(error)}`
+      if (closed) return
+      const message = messageOf(error)
+      frame.footerError.textContent = `读取定义失败：${message}`
+      frame.listNode.replaceChildren(
+        kit.note('defs-list-error', `读取定义失败：${message}`, 'error'),
+      )
     }
   })()
 

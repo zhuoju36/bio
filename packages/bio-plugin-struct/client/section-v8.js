@@ -87,6 +87,13 @@ export function legacyShapeOfPart(part) {
           tf: part.flangeThickness,
         },
       }
+    case 'general': {
+      // 通用截面只有显式 A/I/J，没有可还原的真实轮廓；视口用等面积圆
+      // 作为**显示占位**，刚度仍由文档的 A/I/J 派生，绝不能反推成矩形。
+      const area = positive(part.A)
+      if (area === undefined) return undefined
+      return { shape: 'circle', params: { d: 2 * Math.sqrt(area / Math.PI) } }
+    }
     default:
       return undefined
   }

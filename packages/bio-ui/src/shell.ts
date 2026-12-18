@@ -80,7 +80,7 @@ import { t } from './i18n.ts'
 const SLOT_IDS = ['top', 'left', 'main', 'right', 'bottom', 'ai'] as const satisfies readonly SlotId[]
 
 /** 可以折叠/拖拽的槽位。 */
-const COLLAPSIBLE_SLOTS = ['left', 'right', 'bottom'] as const satisfies readonly ResizableSlotId[]
+const COLLAPSIBLE_SLOTS = ['left', 'bottom', 'right'] as const satisfies readonly ResizableSlotId[]
 
 /**
  * 窄屏阈值（CSS px）：低于它左栏默认收起，把宽度让给画布。
@@ -894,8 +894,8 @@ export function createShell(options: ShellOptions): Shell {
   const settingsHeader = h('header', 'bio-settings-header')
   const settingsHeading = h('div', 'bio-settings-heading')
   const settingsTitle = h('h2', '', t('settings.title'))
-  const settingsSubtitle = h('p', 'bio-settings-subtitle', t('settings.subtitle'))
-  settingsHeading.append(settingsTitle, settingsSubtitle)
+  // 标题栏只保留主标题；「设置即时生效」已写在 footer，不再在标题下重复。
+  settingsHeading.append(settingsTitle)
   const settingsClose = h('button', 'bio-settings-close', '✕')
   settingsClose.type = 'button'
   settingsClose.title = t('dialog.close')
@@ -957,12 +957,11 @@ export function createShell(options: ShellOptions): Shell {
     rightSplitter.title = t('panel.resizeWidth')
     bottomSplitter.title = t('panel.resizeBottom')
     for (const [slotId, button] of statusToggleButtons) {
-      button.textContent = slotLabel(slotId)
+      button.setAttribute('aria-label', slotLabel(slotId))
       button.title = t('panel.toggleTitle', { label: slotLabel(slotId) })
     }
     aiPlaceholder.textContent = t('ai.placeholder')
     settingsTitle.textContent = t('settings.title')
-    settingsSubtitle.textContent = t('settings.subtitle')
     settingsFooterNote.textContent = t('settings.immediate')
     settingsDone.textContent = t('settings.done')
     settingsClose.title = t('dialog.close')
@@ -1869,9 +1868,13 @@ export function createShell(options: ShellOptions): Shell {
   // ── 状态栏开关 ──────────────────────────────────────────────
   const renderStatusToggles = (): void => {
     for (const slotId of COLLAPSIBLE_SLOTS) {
-      const button = h('button', 'bio-status-toggle', slotLabel(slotId))
+      const button = h('button', 'bio-status-toggle')
+      const icon = h('span', `bio-status-toggle-icon is-${slotId}`)
+      icon.setAttribute('aria-hidden', 'true')
+      button.append(icon)
       button.dataset['role'] = `status-toggle-${slotId}`
       button.type = 'button'
+      button.setAttribute('aria-label', slotLabel(slotId))
       button.title = t('panel.toggleTitle', { label: slotLabel(slotId) })
       button.addEventListener('click', () => toggleCollapsed(slotId))
       statusToggleButtons.set(slotId, button)

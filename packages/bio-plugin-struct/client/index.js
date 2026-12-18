@@ -525,9 +525,9 @@ export default {
      * 功能区「轴网」组：「导入轴网 / 直线轴线 / 折线轴线 / 圆弧轴线 / 编辑轴网 /
      * 删除轴网」。
      *
-     * 放在「编辑」页（`tab: 'define'`），`group: 'axes'` 紧邻工作台已有的
-     * 「轴网生成」（`struct.model.grid`，group generate、order 20）。order 21
-     * 是上一个任务已占用的「导入轴网」，本次五个按钮依次 22–26。
+     * 放在「编辑」页（`tab: 'define'`），`group: 'axes'`。工作台的
+     * 「轴网生成」入口（`struct.model.grid`）已从 Ribbon 移除，本组只保留
+     * 导入 / 绘制 / 编辑 / 删除轴线的按钮；order 21 起依次 21–26。
      *
      * 三条绘制 / 删除按钮不自己执行几何：`run` 把 `AX` / `AXP` / `AXA` /
      * `AXD` 送进命令坞（`submitStructCommand`），与用户手输命令走同一条

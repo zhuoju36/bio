@@ -305,17 +305,15 @@ export const GEO_DIALOG_STYLES = `
 /*
  * P285：三维 CAD 对话框与 AI 助手 / 命令底栏统一到紧凑字号档——
  * 字号 var(--bio-font-ui)（11.5px）、输入框高 var(--bio-control-ui)（28px），
- * 说明行 11.5px / 1.5。窗口壳（标题、说明、错误、状态、底部按钮）由
+ * 错误/状态行 11.5px / 1.5。窗口壳（标题、错误、状态、底部按钮）由
  * bio-ui 的 DIALOG_STYLES 渲染，这里用 openDialogShell 挂上的
  * .bio-geo-dialog 作用域覆盖，**只改 CAD 自己的窗口**，不影响其它插件。
  */
 .bio-dialog.bio-geo-dialog .bio-dialog-title,
-.bio-dialog.bio-geo-dialog .bio-dialog-description,
 .bio-dialog.bio-geo-dialog .bio-dialog-error,
 .bio-dialog.bio-geo-dialog .bio-dialog-status {
   font-size: var(--bio-font-ui);
 }
-.bio-dialog.bio-geo-dialog .bio-dialog-description,
 .bio-dialog.bio-geo-dialog .bio-dialog-error,
 .bio-dialog.bio-geo-dialog .bio-dialog-status {
   line-height: 1.5;
