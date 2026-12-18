@@ -134,7 +134,7 @@ export function createViewportPanel(store, api) {
       const empty = createEl(doc, 'div', 'bio-bim-viewport-empty')
       empty.dataset.bimViewportEmpty = ''
       empty.textContent = '项目里还没有 IFC 链接。用「导入 IFC」按路径加入，或打开一个项目。'
-      const hint = createEl(doc, 'div', 'bio-bim-hint', '用「BIM 查看 → 导入 IFC」按路径加入模型')
+      const hint = createEl(doc, 'div', 'bio-bim-hint', '用「开始 → 导入 IFC」按路径加入模型')
       root.append(canvasHost, status, empty, hint)
 
       /**

@@ -5098,11 +5098,11 @@ export function validateProjectDocument(
       )
     }
     if (material.density !== undefined) {
-      if (!isFiniteNumber(material.density) || material.density <= 0) {
+      if (!isFiniteNumber(material.density) || material.density < 0) {
         add(
           'material-density-invalid',
           `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的密度 density=${formatScalar(material.density)} ` +
-            '必须是正数（kg/m³）；非正密度会让自重与质量源静默变成 0。',
+            '必须是非负数（kg/m³）；0 表示显式无质量 / 无自重，负值会让自重反向。',
           'error',
           material.id,
         )
@@ -9237,13 +9237,16 @@ function checkStructMaterial(
         `${subjectBase}.elastic.nu`,
       )
     }
-    checkPositiveDimension(
-      elastic['density'],
-      'material-elastic-invalid',
-      `${label} 的 elastic.density`,
-      `${subjectBase}.elastic.density`,
-      add,
-    )
+    const density: unknown = elastic['density']
+    if (typeof density !== 'number' || !Number.isFinite(density) || density < 0) {
+      add(
+        'material-elastic-invalid',
+        `${label} 的 elastic.density 必须是非负有限数（kN/m³），实际 ${describeValue(density)}；` +
+          '0 表示显式无质量 / 无自重，负值会让自重反向。',
+        'error',
+        `${subjectBase}.elastic.density`,
+      )
+    }
     const alpha: unknown = elastic['alpha']
     if (alpha !== undefined && (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0)) {
       add(
@@ -9563,6 +9566,25 @@ function checkSectionPart(
             `${partPath}.wallThickness`,
           )
         }
+      }
+      break
+    }
+    case 'general': {
+      // 通用截面直接以显式特性为准；A/J/Iv/Iw 是刚度必需项。
+      checkPositiveDimension(geometry['A'], 'part-geometry-invalid', `${label} 的 A`, `${partPath}.A`, add)
+      checkPositiveDimension(geometry['Iv'], 'part-geometry-invalid', `${label} 的 Iv`, `${partPath}.Iv`, add)
+      checkPositiveDimension(geometry['Iw'], 'part-geometry-invalid', `${label} 的 Iw`, `${partPath}.Iw`, add)
+      checkPositiveDimension(geometry['J'], 'part-geometry-invalid', `${label} 的 J`, `${partPath}.J`, add)
+      for (const field of ['Asv', 'Asw', 'Wv', 'Ww', 'WplV', 'WplW', 'gammaV', 'gammaW', 'h'] as const) {
+        const value = geometry[field]
+        if (value === undefined) continue
+        checkPositiveDimension(
+          value,
+          'part-geometry-invalid',
+          `${label} 的 ${field}`,
+          `${partPath}.${field}`,
+          add,
+        )
       }
       break
     }
@@ -10894,7 +10916,10 @@ function validateProjectDocumentV8Core(
               ? ('cable' as const)
               : undefined
     if (sectionId === undefined) {
-      if (sectionFamilyOfKind !== undefined && !loadOnly) {
+      // 变截面构件的截面由 taper.stations 的每个桩号各自给出；顶层 sectionId
+      // 本来就不是必需字段。此时没有 sectionId 不等于"没有截面"，不能再报
+      // member-section-missing，否则合法的 taper-only 构件永远打不开。
+      if (sectionFamilyOfKind !== undefined && !loadOnly && member['taper'] === undefined) {
         add(
           'member-section-missing',
           `${label} 没有 sectionId；v8 的构件不再有 materialId，E / ν / ρ 全部来自` +

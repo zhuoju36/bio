@@ -913,7 +913,7 @@ test('对话框 P155：结构顺序是 header → 错误条 → 状态条 → bo
   assert.match(DIALOG_STYLES, /max-height: 88vh/)
 })
 
-test('对话框 P155：description 渲染在标题下；setDescription(null) 收起', (t) => {
+test('对话框标题栏：只显示主标题，不渲染副标题；兼容的 description API 不产生节点', (t) => {
   const harness = createHarness()
   cleanup(t, harness)
 
@@ -922,18 +922,17 @@ test('对话框 P155：description 渲染在标题下；setDescription(null) 收
     title: '质量源',
     description: '定义自重与附加质量的计算方式',
   })
-  const description = byClassOne(handle.root, 'bio-dialog-description')
-  assert.ok(description !== undefined)
-  assert.equal(description.hidden, false)
-  assert.match(description.textContent, /自重与附加质量/)
+  assert.equal(
+    byClassOne(handle.root, 'bio-dialog-description'),
+    undefined,
+    '标题栏不再渲染副标题节点',
+  )
+  assert.equal(byClassOne(handle.root, 'bio-dialog-title')?.textContent, '质量源')
 
-  handle.setDescription(null)
-  assert.equal(description.hidden, true, '传 null 收起整行')
-  assert.equal(description.textContent, '')
-
+  // 旧插件仍可能调用 setDescription：保留空操作，标题栏保持只有主标题。
   handle.setDescription('第二行说明')
-  assert.equal(description.hidden, false)
-  assert.equal(description.textContent, '第二行说明')
+  assert.equal(byClassOne(handle.root, 'bio-dialog-description'), undefined)
+  assert.equal(byClassOne(handle.root, 'bio-dialog-title')?.textContent, '质量源')
 })
 
 test('对话框 P155：setError 写 role=alert 的错误条，传 null 收起', (t) => {

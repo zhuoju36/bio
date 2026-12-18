@@ -25,9 +25,8 @@ import { t } from './i18n.js'
 import { isFrameKind, isSurfaceKind, memberKindLabel } from './labels.js'
 import {
   anchorByJointOf,
-  documentNodesOf,
   endpointAnchorsAt,
-  findNode,
+  findDocumentNode,
   membersById,
 } from './nodes.js'
 
@@ -232,7 +231,7 @@ export function resolveNodeTarget(document, nodeId, type = 'nodal') {
   if (!Number.isInteger(wanted) || wanted < 0) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
-  const node = findNode(documentNodesOf(document).nodes, wanted)
+  const node = findDocumentNode(document, wanted)
   if (node === undefined) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
@@ -349,7 +348,7 @@ export function resolveLoadTarget(document, selection, type) {
     const resolved = resolveNodeMember(document, read.id, type)
     if (resolved === undefined) {
       target.memberId = ''
-      const node = findNode(documentNodesOf(document).nodes, read.id)
+      const node = findDocumentNode(document, read.id)
       if (node === undefined) {
         target.problem = t('workbench.loads.target.node-missing', { node: String(read.id) })
       } else if (!Array.isArray(node.memberIds) || node.memberIds.length === 0) {
@@ -391,7 +390,7 @@ export function resolveLoadTarget(document, selection, type) {
 export function resolveNodeMember(document, nodeId, type) {
   const wanted = Number(nodeId)
   if (!Number.isInteger(wanted) || wanted < 0) return undefined
-  const node = findNode(documentNodesOf(document).nodes, wanted)
+  const node = findDocumentNode(document, wanted)
   if (node === undefined) return undefined
   const memberIds = (Array.isArray(node.memberIds) ? node.memberIds : [])
     .filter((id) => typeof id === 'number' && Number.isInteger(id) && id > 0)
@@ -502,10 +501,13 @@ export function resolveSelectionTargets(document, selectionSet, type) {
   const counts = countSelection(document, selectionSet)
   const nodeAnchored = type === 'nodal' || type === 'displacement'
   const targets = { memberIds: [], surfaceIds: [], jointIds: [] }
-  /** joint id 去重（同一结点被重复选中时只算一个目标）。 */
+  /** joint id 去重（同一结点被重复选中时只算一个目标；Set O(1)，保持首次出现顺序）。 */
+  const jointIdSet = new Set()
   const pushJoint = (jointId) => {
     if (!Number.isInteger(jointId) || jointId <= 0) return
-    if (!targets.jointIds.includes(jointId)) targets.jointIds.push(jointId)
+    if (jointIdSet.has(jointId)) return
+    jointIdSet.add(jointId)
+    targets.jointIds.push(jointId)
   }
   const skippedReasons = []
   const notes = []
@@ -532,10 +534,7 @@ export function resolveSelectionTargets(document, selectionSet, type) {
       continue
     }
     // 跨内集中力只作用于框架（要沿杆长打断）；其它类型按种类兼容性判定。
-    const accepts =
-      type === SPAN_POINT_TYPE
-        ? member.kind === 'frame'
-        : memberAcceptsLoad(member.kind, type, member)
+    const accepts = selectionMemberAccepts(member, type)
     if (!accepts) {
       skipped += 1
       skippedReasons.push(
@@ -601,6 +600,58 @@ export function resolveSelectionTargets(document, selectionSet, type) {
     isolated,
     reason,
   }
+}
+
+/**
+ * 选中对象里对某类型荷载**兼容的目标数**（命令 `enabled` 用的轻量路径）。
+ *
+ * 与 `resolveSelectionTargets(...).compatible` **结果完全相同**，但只数数：
+ * 不构建 `skippedReasons` / `notes` 文案（全选 15 万对象时逐条形如
+ * "构件 #x 不兼容…"的翻译与字符串拼接要几秒），也不建 targets 数组。命令
+ * `enabled()` 每次功能区刷新都问一遍；按钮只需要 0 / >0。
+ *
+ * 语义对照（与 `resolveSelectionTargets` 同一条规则）：
+ *  - 节点荷载 / 强制位移：只数能解析为可施加 joint 的选中结点（重复选中按
+ *    出现次数计——与原函数 `compatible += 1` 一致），构件一律不计；
+ *  - 其它类型（含跨内集中力）：只数兼容构件，结点选择不计入 compatible
+ *    （原函数把结点计入 skipped）；
+ *  - 畸形 id 跳过，不抛异常。
+ *
+ * @param {object | null | undefined} document
+ * @param {{members?: readonly unknown[], nodes?: readonly unknown[]} | null | undefined} selectionSet
+ * @param {string} type
+ * @returns {number}
+ */
+export function countCompatibleSelection(document, selectionSet, type) {
+  const nodeAnchored = type === 'nodal' || type === 'displacement'
+  if (nodeAnchored) {
+    // 构件选择对节点荷载不是目标（原函数计入 skipped，compatible 不变）。
+    const nodeIds = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
+    let compatible = 0
+    for (const nodeId of nodeIds) {
+      if (typeof nodeId !== 'number' || !Number.isInteger(nodeId) || nodeId < 0) continue
+      if (resolveNodeTarget(document, nodeId, type).ok) compatible += 1
+    }
+    return compatible
+  }
+  // 跨内集中力与其它荷载只认构件；结点选择对 compatible 计数没有贡献。
+  const memberIds = Array.isArray(selectionSet?.members) ? selectionSet.members : []
+  const byId = membersById(document)
+  let compatible = 0
+  for (const id of memberIds) {
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    const member = byId.get(id)
+    if (member === undefined) continue
+    if (selectionMemberAccepts(member, type)) compatible += 1
+  }
+  return compatible
+}
+
+/** 构件是否是该荷载类型的兼容目标（`resolveSelectionTargets` 与计数路径共用）。 */
+function selectionMemberAccepts(member, type) {
+  return type === SPAN_POINT_TYPE
+    ? member.kind === 'frame'
+    : memberAcceptsLoad(member.kind, type, member)
 }
 
 /** "没有兼容对象"的可操作说明（按类型分支，和 old 单目标提示同一套文案）。 */

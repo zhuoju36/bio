@@ -1,12 +1,15 @@
 /**
- * 底部「碰撞结果」面板（M3）。
+ * 底部栏「碰撞结果」标签页（M3）。
  *
  * 只做展示与定位，不做计算：结果由项目 store 的 `runClashCheck()` 写入
  * `state.clashes`（随项目文档 `view.clashes` 保存/恢复），点一行调
  * `store.focusClash(id)`——跨链接选中两个构件 + 相机飞向碰撞点，全部复用
  * 已有的选择/视口能力。
  *
- * ## 为什么是底部面板而不是对话框里的列表
+ * 正常宿主把它注册为共享底部 dock 的标签（与 AI 助手平级，排在 AI 右侧）；
+ * 没有 `registerDockTab` 的旧宿主退回 `bottom` 槽位的面板。
+ *
+ * ## 为什么是底部标签而不是对话框里的列表
  *
  * 点一条结果要**看着视口**确认"是不是真的撞了"；模态对话框会把视口遮住，
  * 用户只能先关窗再找。所以参数在对话框（功能区「碰撞检查…」），结果常驻
@@ -23,6 +26,9 @@
 import { clearNode, createEl, injectPanelStyles } from './dom.js'
 
 export const CLASH_PANEL_ID = 'bio-plugin-bim.clash'
+
+/** dock 标签的稳定 key（持久化活动标签/尺寸用）。 */
+export const CLASH_TAB_KEY = 'bim.clash'
 
 /** 结果列表一次最多渲染多少行（见文件头「渲染上限」）。 */
 export const CLASH_ROW_LIMIT = 500
@@ -83,12 +89,12 @@ function linkLabel(state, linkId) {
  * @param {ReturnType<import('./project-store.js').createProjectStore>} store
  * @param {{ injectStylesOnce?: Function, notify?: Function }} api
  */
-export function createClashPanel(store, api) {
+export function createClashPanel(store, api, options = {}) {
+  const docked = options.docked === true
   return {
     id: CLASH_PANEL_ID,
     title: '碰撞结果',
-    slot: 'bottom',
-    order: 30,
+    ...(docked ? {} : { slot: 'bottom', order: 30 }),
     mount(container) {
       const doc = container.ownerDocument
       const disposeStyles = injectPanelStyles(api, doc)
@@ -102,7 +108,10 @@ export function createClashPanel(store, api) {
       titleRow.append(title, count)
       const status = createEl(doc, 'div', 'bio-bim-muted bio-bim-clash-status')
       status.dataset.bimClashStatus = ''
-      head.append(titleRow, status)
+      // dock 模式下标签本身已经写了「碰撞结果」，内容里不再重复标题；
+      // 只在有进度/统计时显示状态行，空的时候整块头部收起。
+      if (!docked) head.append(titleRow)
+      head.append(status)
 
       const empty = createEl(doc, 'div', 'bio-bim-clash-empty')
       empty.dataset.bimClashEmpty = ''
@@ -174,6 +183,7 @@ export function createClashPanel(store, api) {
         }
         status.textContent = statusText
         status.hidden = statusText === ''
+        head.hidden = docked && statusText === ''
         root.dataset.bimClashCount = String(clashes.length)
         root.dataset.bimClashTruncated = stats?.truncated === true ? 'true' : 'false'
 
@@ -200,7 +210,7 @@ export function createClashPanel(store, api) {
               '或确认两条链接是否已经对齐。'
           } else {
             empty.textContent =
-              '还没有碰撞结果。用「BIM 查看 → 碰撞检查…」选择两个链接运行；' +
+              '还没有碰撞结果。用「查看 → 碰撞检查…」选择两个链接运行；' +
               '结果会随项目保存，点击一条可定位到碰撞点。'
           }
         }
@@ -214,6 +224,27 @@ export function createClashPanel(store, api) {
         disposeStyles()
         root.remove()
       }
+    },
+  }
+}
+
+/**
+ * 造「碰撞结果」dock 标签（正常宿主）。
+ *
+ * 与 AI 助手共用一条底部 dock：AI 标签 order=5，本标签 order=20，位于其右侧。
+ * 结果列表复用同一个面板渲染；dock 模式不重复标题（标签已经写了标题）。
+ */
+export function createClashDockTab(store, api) {
+  const panel = createClashPanel(store, api, { docked: true })
+  return {
+    id: CLASH_PANEL_ID,
+    key: CLASH_TAB_KEY,
+    title: '碰撞结果',
+    icon: '⚠',
+    order: 20,
+    focusOnTyping: false,
+    mount(container, context) {
+      return panel.mount(container, context)
     },
   }
 }

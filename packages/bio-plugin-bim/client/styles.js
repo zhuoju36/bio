@@ -24,6 +24,9 @@ export const BIM_STYLES = `
   padding: var(--bio-space-2) var(--bio-space-3);
   border-bottom: 1px solid var(--bio-line);
 }
+.bio-bim-head[hidden] {
+  display: none;
+}
 .bio-bim-title-row {
   display: flex;
   align-items: center;

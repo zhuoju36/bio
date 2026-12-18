@@ -604,3 +604,38 @@ test('命令：宿主缺 transform 接口时禁用并说明', () => {
   assert.equal(created.commands[0].enabled(), false)
   assert.match(created.commands[0].disabledReason(), /\/api\/struct\/transform/)
 })
+
+test('命令：多选 id 去重（重复 / 非法值不阻塞），选择集合替换后启用态立即更新', () => {
+  const document = sampleDocument()
+  const store = {
+    state: {
+      document,
+      selection: { kind: 'node', id: 1 },
+      selectionSet: { members: [3, 3, 0, -1, 2.5, 'x'], nodes: [2, 2, 0] },
+      locked: false,
+    },
+    refresh() {},
+  }
+  const source = {
+    document: () => document,
+    transform() {},
+    clone() {},
+    array() {},
+    mirror() {},
+  }
+  const created = createTransformCommands({ api: { notify() {} }, source, store })
+  const copy = created.commands.find((command) => command.id === 'struct.model.transform.copy')
+  const translate = created.commands.find(
+    (command) => command.id === 'struct.model.transform.translate',
+  )
+  assert.equal(copy.enabled(), true, '重复构件 id 去重后仍有可复制构件')
+  assert.equal(translate.enabled(), true, '结点集合去重后仍可变换（主选中补入）')
+
+  store.state.selection = null
+  store.state.selectionSet = { members: [0, -1, 2.5, 'x'], nodes: [0, -2, 1.5] }
+  assert.equal(copy.enabled(), false, '非法 id 不构成选择')
+  assert.equal(translate.enabled(), false)
+
+  store.state.selectionSet = { members: [3], nodes: [] }
+  assert.equal(copy.enabled(), true, '选择集合对象替换后缓存必须失效并重算')
+})

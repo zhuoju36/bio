@@ -52,7 +52,6 @@ import { openTimeFunctionDialog } from './time-function-dialog.js'
 import { createFileCommands } from './file-commands.js'
 import { createHistoryCommands } from './history-commands.js'
 import { subscribeLocale, t } from './i18n.js'
-import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
 import { createModelLockStatusItem, guardModelEdit, withModelLock } from './model-lock.js'
@@ -61,8 +60,8 @@ import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { createUnitsStatusItem } from './units-status.js'
 import {
   SPAN_POINT_TYPE,
+  countCompatibleSelection,
   noCompatibleSelectionText,
-  resolveSelectionTargets,
 } from './load-target.js'
 import { createGroupCommands } from './group-commands.js'
 import { createTransformCommands } from './transform-commands.js'
@@ -73,6 +72,7 @@ import {
   BIO_SELECTION_SERVICE_ID,
   createSelectionService,
 } from './selection-service.js'
+import { idListKey } from './selection-key.js'
 import { store } from './store.js'
 import {
   RESULT_TABLE_TAB,
@@ -539,55 +539,6 @@ function registerCaseDefinitionCommands(api, source, disposers) {
   registerRibbonCommands(api, commands, { label: '定义（工况/组合）', disposers })
 }
 
-function registerGenerateCommand(api, source, disposers) {
-  const register = api.registerRibbonCommand
-  if (typeof register !== 'function') {
-    // 功能区是可选平台能力：没有它的宿主（测试替身 / 嵌入式装配）照常跑面板。
-    return
-  }
-  const icon =
-    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
-    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/></svg>'
-  try {
-    disposers.push(
-      register({
-        id: 'struct.model.grid',
-        title: () => t('workbench.model.grid'),
-        tab: 'define',
-        group: 'generate',
-        groupLabel: () => t('workbench.group.generate'),
-        // P313 建模页组序：编辑 5 → 工作平面 10 → 轴网 20 → 节点与支座 30 →
-        // 框架构件 40 → 面构件 41 → 变换 50 → 编组 60。
-        order: 20,
-        size: 'large',
-        icon,
-        run: () => {
-          if (
-            !guardModelEdit(store.state, 'generate', (message, kind) => api.notify?.(message, kind))
-          ) {
-            return
-          }
-          try {
-            openGenerateDialog(api, { source })
-          } catch (error) {
-            api.notify?.(
-              `轴网生成窗口打不开：${error instanceof Error ? error.message : String(error)}`,
-              'error',
-            )
-          }
-        },
-      }),
-    )
-  } catch (error) {
-    api.notify?.(
-      `轴网生成命令注册失败：${error instanceof Error ? error.message : String(error)}。` +
-        '骨架占位（ribbon-skeleton.js 的 struct.model.grid）仍在时，合并时删除该占位即可。',
-      'error',
-    )
-  }
-}
-
 /** 24×24 荷载图标（五条命令各一个，形状不同，不只靠文字区分）。 */
 const loadApplyIcon = (body) =>
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
@@ -789,7 +740,9 @@ export function createApplyLoadCommands({
     }
     if (document_ === undefined || document_ === null) return 0
     const selectionSet = state?.selectionSet ?? { members: [], nodes: [] }
-    return resolveSelectionTargets(document_, selectionSet, type).compatible
+    // 命令 enabled 只需要兼容目标数：走不生成 skippedReasons 文案的轻量路径
+    // （与 resolveSelectionTargets 的 compatible 同语义，见其文档注释）。
+    return countCompatibleSelection(document_, selectionSet, type)
   }
   const selectionReason = (type) => {
     const state = stateStore?.state
@@ -865,8 +818,8 @@ function registerApplyLoadCommands(api, source, disposers) {
   })
   const signatureOf = () => {
     const state = store.state ?? {}
-    const members = Array.isArray(state.selectionSet?.members) ? state.selectionSet.members.join(',') : ''
-    const nodes = Array.isArray(state.selectionSet?.nodes) ? state.selectionSet.nodes.join(',') : ''
+    const members = idListKey(state.selectionSet?.members)
+    const nodes = idListKey(state.selectionSet?.nodes)
     const docMembers = Array.isArray(state.document?.members) ? state.document.members.length : 0
     return `${members}|${nodes}|${docMembers}|${state.locked === true}|${state.solving === true}`
   }
@@ -1076,7 +1029,6 @@ export const workbenchClient = {
 
     // 「模型 → 编辑 → 锁定模型」：会话级模型锁。P7.14 起入口搬到状态栏，
     // 这里不再注册功能区按钮；动作实现仍在 model-lock.js（见下面的状态项）。
-    registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
 
     // 需求 8：「释放」开关（框架页签「视图」组）。本插件只负责按钮与窗口事件，
@@ -1109,7 +1061,7 @@ export const workbenchClient = {
     registerRibbonCommands(api, transformCommands.commands, { label: '三维变换', disposers })
     disposers.push(transformCommands.dispose)
 
-    // 「编辑」组的撤销 / 重做：与「轴网生成」同在模型页，但排在最前。
+    // 「编辑」组的撤销 / 重做：排在模型页各组最前。
     // 历史状态由服务端快照的 `history` 提供（按钮 enabled），这里的命令
     // 只负责"锁定拦截 → 发请求 → 提示 → 重读快照"。
     const historyCommands = createHistoryCommands({ api, source, store })

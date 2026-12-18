@@ -181,7 +181,7 @@ function memberNameIn(previous: ProjectDocumentV8 | undefined, id: number | unde
 /** 从**操作前**文档里找定义名（材料 / 截面）。 */
 function definitionNameIn(
   previous: ProjectDocumentV8 | undefined,
-  collection: 'materials' | 'frameSections' | 'surfaceSections' | 'solidSections',
+  collection: 'materials' | 'frameSections' | 'surfaceSections' | 'solidSections' | 'cableSections',
   id: string | number | undefined,
 ): string | undefined {
   if (previous === undefined || id === undefined) return undefined
@@ -488,7 +488,7 @@ function namedDefinitionLabel(
 
 /** 材料 / 截面定义的一步标签。 */
 function definitionLabel(
-  kind: '材料' | '框架截面' | '面截面' | '体块截面',
+  kind: '材料' | '框架截面' | '面截面' | '体块截面' | '索截面',
   action: string | undefined,
   payload: Record<string, unknown> | undefined,
   previous: ProjectDocumentV8 | undefined,
@@ -505,7 +505,9 @@ function definitionLabel(
         ? 'frameSections'
         : kind === '面截面'
           ? 'surfaceSections'
-          : 'solidSections'
+          : kind === '体块截面'
+            ? 'solidSections'
+            : 'cableSections'
   const rawName = textOf(body?.['name']) ?? definitionNameIn(previous, collection, id)
   // 截面名习惯写成「截面 300×600」；标签已经带类别前缀（框架截面 / 面截面），
   // 再拼一个「截面」会变成「删除框架截面 截面 300×600」。这里去掉重复的名词前缀。
@@ -614,6 +616,8 @@ export function describeOperation(
       return definitionLabel('面截面', action, record, previous)
     case '/api/struct/definitions/solid-section':
       return definitionLabel('体块截面', action, record, previous)
+    case '/api/struct/definitions/cable-section':
+      return definitionLabel('索截面', action, record, previous)
     case '/api/struct/definitions/time-function':
       return namedDefinitionLabel(
         action,

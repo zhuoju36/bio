@@ -634,6 +634,15 @@ test('v8 校验：材料 id 唯一 / kind 合法 / elastic 数值有限', () => 
   ])
   assert.ok(codesInV8(badNu).includes('material-elastic-invalid'))
 
+  const massless = withMaterials([
+    { ...base.materials[0]!, elastic: { ...base.materials[0]!.elastic, density: 0 } },
+  ])
+  assert.equal(
+    codesInV8(massless).includes('material-elastic-invalid'),
+    false,
+    'density=0 是显式无质量材料，不能报错',
+  )
+
   const badDensity = withMaterials([
     { ...base.materials[0]!, elastic: { ...base.materials[0]!.elastic, density: -1 } },
   ])
@@ -799,6 +808,32 @@ test('v8 校验：T / 槽钢 / 角钢 / Z 形 part 合法；壁厚交叠与 poly
   )
   assert.ok(polygonIssue, 'polygon 必须报 part-polygon-unsupported')
   assert.match(polygonIssue.message, /不会静默按矩形 \/ 箱形处理/u)
+})
+
+test('v8 校验：通用 part 用显式 A/J/Iv/Iw，非正特性被拒', () => {
+  const base = constructedDoc()
+  const frameSection = base.frameSections[0]!
+  const uniformPart = frameSection.parts[0]!
+  const withParts = (parts: ProjectDocumentV8['frameSections'][number]['parts']): ProjectDocumentV8 => ({
+    ...base,
+    frameSections: [{ ...frameSection, parts }, ...base.frameSections.slice(1)],
+  })
+  const general = {
+    id: 'part-1',
+    role: uniformPart.role,
+    materialId: uniformPart.materialId,
+    shape: 'general' as const,
+    A: 0.72,
+    Iv: 0.02,
+    Iw: 0.04,
+    J: 0.03,
+    Asv: 0.6,
+    Asw: 0.6,
+    h: 0.6,
+  }
+  assert.deepEqual(codesOf(v8Report(withParts([general]))), [])
+  const badJ = withParts([{ ...general, J: 0 }])
+  assert.ok(codesInV8(badJ).includes('part-geometry-invalid'))
 })
 
 test('v8 校验：uniform 恰好 1 part / composite ≥2 part 且 type 与构成一致', () => {
@@ -970,6 +1005,30 @@ test('v8 校验：变截面桩号引用不存在的框架截面 → member-secti
   const issue = report.issues.find((candidate) => candidate.code === 'member-section-missing')
   assert.ok(issue, '变截面桩号引用悬空截面必须报 member-section-missing')
   assert.match(issue.message, /taper\.stations\[0\]/u)
+})
+
+test('v8 校验：合法 taper 的构件不需要顶层 sectionId', () => {
+  const base = constructedDoc()
+  const doc = withMembers(base, (member) => {
+    if (member.id !== 1) return member
+    const { sectionId: _sectionId, ...rest } = member
+    return {
+      ...rest,
+      taper: {
+        kind: 'linear' as const,
+        stations: [
+          { at: 0, sectionId: 'sec-1' },
+          { at: 1, sectionId: 'sec-1' },
+        ],
+      },
+    }
+  })
+  const issues = v8Report(doc).issues
+  assert.equal(
+    issues.some((issue) => issue.code === 'member-section-missing'),
+    false,
+    'taper.stations 已是截面来源，缺顶层 sectionId 不能报缺截面',
+  )
 })
 
 test('v8 校验：刚性连接锚到孤立 joint → rigid-link-anchor-missing（派生建不出结点）', () => {

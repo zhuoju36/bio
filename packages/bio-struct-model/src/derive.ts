@@ -3208,13 +3208,18 @@ function materialOfFrameSection(
   return requireMaterial(materialById, referenceId, `框架截面「${section.name}」（id ${section.id}）`)
 }
 
-/** 材料密度校验（只影响自重；非法值会在 gravity ≠ 0 时污染结果）。 */
+/**
+ * 材料密度校验（只影响自重；非法值会在 gravity ≠ 0 时污染结果）。
+ *
+ * `0` 是合法的"显式无质量"：SAP 的 UnitMass/UnitWeight=0 按原值导入时保留
+ * 该语义，不生造密度；导入器会单独 warning。负值仍显式失败。
+ */
 function resolveDensity(material: ResolvedMaterial): number | undefined {
   const density = material.density
-  if (density !== undefined && !isPositive(density)) {
+  if (density !== undefined && !(Number.isFinite(density) && density >= 0)) {
     throw new Error(
       `材料 ${material.name}（id ${JSON.stringify(material.id)}）的密度 density=${String(density)} ` +
-        '不是正数（kg/m³）；非正值会让自重变成 0 或反向，必须修正该材料定义。',
+        '不是非负有限数（kg/m³）；负值会让自重反向，必须修正该材料定义。',
     )
   }
   return density

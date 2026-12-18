@@ -152,6 +152,25 @@ export function partGeometry(part) {
       centroid: [geometry.centroid[0] + offset[0], geometry.centroid[1] + offset[1]],
     }
   }
+  if (part.shape === 'general') {
+    const { A, Iv, Iw, J } = part
+    if (
+      ![A, Iv, Iw, J].every(
+        (value) => typeof value === 'number' && Number.isFinite(value) && value > 0,
+      )
+    ) {
+      return undefined
+    }
+    return {
+      A,
+      Iv,
+      Iw,
+      J,
+      Asv: typeof part.Asv === 'number' && Number.isFinite(part.Asv) ? part.Asv : (5 / 6) * A,
+      Asw: typeof part.Asw === 'number' && Number.isFinite(part.Asw) ? part.Asw : (5 / 6) * A,
+      centroid: [offset[0], offset[1]],
+    }
+  }
   const mapped = partShapeParams(part)
   if (mapped === undefined) return undefined
   const spec = findSectionShapeSpec(mapped.shape)
@@ -200,6 +219,12 @@ export function partLabel(part) {
       return `角钢 ${mm(part.legA)}×${mm(part.legB)}×${mm(part.thickness)}`
     case 'zed':
       return `Z 形 ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
+    case 'general':
+      return `通用截面 A=${
+        typeof part.A === 'number' && Number.isFinite(part.A)
+          ? Number(part.A.toPrecision(6))
+          : '—'
+      } m²`
     case 'rebar-layer':
       return `${String(part.barCount)}Φ${mm(part.barDiameter)} 钢筋层`
     default:

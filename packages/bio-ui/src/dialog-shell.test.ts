@@ -59,7 +59,7 @@ function makeContent(doc: StubDocument, text = '正文'): HTMLElement {
   return node as unknown as HTMLElement
 }
 
-test('对话框壳：标题/说明/尺寸/正文/页脚动作与无障碍属性', (t) => {
+test('对话框壳：标题栏只显示主标题，尺寸/正文/页脚动作与无障碍属性', (t) => {
   const harness = createHarness()
   cleanup(t, harness)
   const content = makeContent(harness.doc)
@@ -85,7 +85,7 @@ test('对话框壳：标题/说明/尺寸/正文/页脚动作与无障碍属性'
 
   const title = byClassOne(root, 'bio-dialog-title')
   assert.equal(title?.textContent, '定义材料')
-  assert.equal(byClassOne(root, 'bio-dialog-description')?.textContent, '选择材料并填写物理属性')
+  assert.equal(byClassOne(root, 'bio-dialog-description'), undefined, '不再渲染副标题')
 
   const wrapper = byClassOne(root, 'bio-dialog-shell-body')
   assert.ok(wrapper, '正文必须进统一壳容器')
@@ -107,7 +107,7 @@ test('对话框壳：标题/说明/尺寸/正文/页脚动作与无障碍属性'
   assert.equal(buttons[0]!.type, 'button', '页脚按钮不提交表单')
 })
 
-test('对话框壳：错误条/说明走平台窗口，清空后收起', (t) => {
+test('对话框壳：错误条走平台窗口，清空后收起', (t) => {
   const harness = createHarness()
   cleanup(t, harness)
   const handle = openDialogShell({
@@ -125,13 +125,6 @@ test('对话框壳：错误条/说明走平台窗口，清空后收起', (t) => 
   assert.equal(strip?.textContent, '第二处错误')
   handle.setError(null)
   assert.equal(strip?.hidden, true)
-
-  handle.setDescription('新的说明')
-  const description = byClassOne(root, 'bio-dialog-description')
-  assert.equal(description?.textContent, '新的说明')
-  assert.equal(description?.hidden, false)
-  handle.setDescription(null)
-  assert.equal(description?.hidden, true)
 })
 
 test('对话框壳：同 id 重复打开只提层复用，不挂第二份正文', (t) => {

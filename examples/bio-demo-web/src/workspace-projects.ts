@@ -50,16 +50,25 @@ import {
 import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path'
 
 import type {
+  CableSection,
   DocumentLoadCase,
   FrameSection,
   LoadPattern,
+  SolidSection,
   StructMaterial,
   ProjectDocumentV8,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
-import { iFrameSection, materialOf, rectFrameSection, surfaceSectionOf } from './struct-v8.ts'
+import {
+  cableSectionOf,
+  iFrameSection,
+  materialOf,
+  rectFrameSection,
+  solidSectionOf,
+  surfaceSectionOf,
+} from './struct-v8.ts'
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
 export const PROJECT_FILE_NAME = 'project.json'
@@ -368,9 +377,9 @@ export function validateProjectName(raw: unknown): string {
 /**
  * 新建项目的**默认模板**：空模型 + 一套能直接开工的定义（用户需求 6）。
  *
- * 用户原话：「新建的项目默认模板带有一种混凝土材料、一种钢材、一种矩形框架
- * 截面和一种 H 形框架截面、一种 120mm 厚的面截面、恒载和活荷载的基本样式和
- * 工况」。
+ * 默认模板覆盖**每一类材料**与**每一种截面族**：六类材料各一条（混凝土、
+ * 钢材、钢筋、铝合金、木材、其它）；框架截面两条（矩形 / H 形）、索截面、
+ * 体块截面、面截面各一条；另有恒载和活荷载的基本样式与工况。
  *
  * ## 为什么带定义却不带构件
  *
@@ -384,11 +393,20 @@ export function validateProjectName(raw: unknown): string {
  * |---|---|
  * | 混凝土 | C30：`elastic.E = 3.0e7 kPa`、ν = 0.2、`density = 24.5166 kN/m³`、α = 1e-5 /K |
  * | 钢材 | Q355：`elastic.E = 2.06e8 kPa`、ν = 0.3、`density = 76.9822 kN/m³`、α = 1.2e-5 /K |
+ * | 钢筋 | HRB400：`elastic.E = 2.0e8 kPa`、ν = 0.3、`density = 76.9822 kN/m³`、α = 1.2e-5 /K |
+ * | 铝合金 | 6061-T6：`elastic.E = 7.0e7 kPa`、ν = 0.3、`density = 26.478 kN/m³`、α = 2.3e-5 /K |
+ * | 木材 | TC17：`elastic.E = 1.0e7 kPa`、ν = 0.3、`density = 4.903 kN/m³`、α = 5.0e-6 /K |
+ * | 其它 | 通用占位材料：`elastic.E = 3.0e7 kPa`、ν = 0.2、`density = 24.517 kN/m³`、α = 1e-5 /K |
  * | 矩形框架截面 | 400×400 mm（uniform 单 part：`shape: 'rect'`，`width/height` 存米） |
  * | H 形框架截面 | H 400×400×12×20（uniform 单 part：`shape: 'I'`） |
+ * | 索截面 | 索 Φ20（`area = π·0.01² m²`，材料 Q355） |
+ * | 体块截面 | 体块 C30（材料 C30） |
  * | 面截面 | 板 120：单 rect part + `thickness = 0.12` |
  * | 荷载样式 | 恒载（`kind: 'dead'`）、活载（`kind: 'live'`），各空荷载行，待施加 |
  * | 工况 | 恒载工况 / 活载工况，`linear-static`，各引用对应样式、系数 1 |
+ *
+ * **连接（link）不使用截面**：v8 中 link 的力学参数是成员上的 6 个对角刚度
+ * 分量，校验器也禁止 link 引用 `sectionId`，所以这里不伪造连接截面。
  *
  * 用 `StructModelStore` 而不是手写 JSON 字面量：仓库会补齐
  * `formatVersion` / `units` / `conventions` / `nextId` / `analysisConfig` 等
@@ -423,6 +441,47 @@ export function createEmptyProjectDocument(name: string): ProjectDocumentV8 {
     alphaT: 1.2e-5,
     fy: 355e6,
   })
+  const rebar: StructMaterial = materialOf({
+    id: 'mat-3',
+    name: 'HRB400',
+    kind: 'rebar',
+    grade: 'HRB400',
+    E: 2.0e11,
+    nu: 0.3,
+    density: 7850,
+    alphaT: 1.2e-5,
+  })
+  const aluminum: StructMaterial = materialOf({
+    id: 'mat-4',
+    name: '6061-T6',
+    kind: 'aluminum',
+    grade: '6061-T6',
+    E: 7.0e10,
+    nu: 0.3,
+    density: 2700,
+    alphaT: 2.3e-5,
+  })
+  const timber: StructMaterial = materialOf({
+    id: 'mat-5',
+    name: 'TC17',
+    kind: 'timber',
+    grade: 'TC17',
+    E: 1.0e10,
+    nu: 0.3,
+    density: 500,
+    alphaT: 5.0e-6,
+  })
+  // 「其它」是用户自定义材料的占位默认：给一组中性的弹性和质量参数，避免
+  // 新建项目后该类材料为空；用户可以按实际材料改写。
+  const other: StructMaterial = materialOf({
+    id: 'mat-6',
+    name: '其他',
+    kind: 'other',
+    E: 3.0e10,
+    nu: 0.2,
+    density: 2500,
+    alphaT: 1.0e-5,
+  })
   const rectSection: FrameSection = rectFrameSection(
     'sec-1',
     '矩形 400×400',
@@ -444,6 +503,13 @@ export function createEmptyProjectDocument(name: string): ProjectDocumentV8 {
     concrete.id,
     0.12,
   )
+  const cableSection: CableSection = cableSectionOf(
+    'sec-4',
+    '索 Φ20',
+    steel.id,
+    Math.PI * 0.01 * 0.01,
+  )
+  const solidSection: SolidSection = solidSectionOf('sec-5', '体块 C30', concrete.id)
   // 样式 / 工况的 id 与名字都固定：新建项目后用户能直接「施加荷载」，
   // 也能在工况对话框里看到"恒载 / 活载"两条现成的线性静力工况。
   const patterns: LoadPattern[] = [
@@ -469,7 +535,9 @@ export function createEmptyProjectDocument(name: string): ProjectDocumentV8 {
     members: [],
     frameSections: [rectSection, hSection],
     surfaceSections: [surfaceSection],
-    materials: [concrete, steel],
+    solidSections: [solidSection],
+    cableSections: [cableSection],
+    materials: [concrete, steel, rebar, aluminum, timber, other],
     patterns,
     loadCases,
   }).documentV8()

@@ -159,8 +159,6 @@ export interface FemrsSolverOptions {
   readonly backendPolicy?: FemrsBackendPolicy
   /** 派生规则指纹，写进溯源信息。 */
   readonly derivationFingerprint?: string
-  /** 引用的规范版本。 */
-  readonly standards?: readonly string[]
   /**
    * 重力加速度（m/s²），默认 9.80665。
    *
@@ -1166,8 +1164,8 @@ export class FemrsSolver implements StructSolverService {
         if (first !== undefined) throw new Error(first.message)
       }
       // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
-      // （派生指纹、规范清单、代码哈希）只有这里知道。丢掉了就再也没处补：
-      // provenance 的用途正是"这份结果由哪个实现、哪份派生、按哪些规范算的"。
+      // （派生指纹、代码哈希）只有这里知道。丢掉了就再也没处补：
+      // provenance 的用途正是"这份结果由哪个实现、哪份派生算的"。
       return {
         ...result,
         provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
@@ -2421,7 +2419,6 @@ export class FemrsSolver implements StructSolverService {
       ...(this.#options.derivationFingerprint !== undefined
         ? { derivationFingerprint: this.#options.derivationFingerprint }
         : {}),
-      ...(this.#options.standards !== undefined ? { standards: this.#options.standards } : {}),
       ...(this.#options.codeHash !== undefined ? { codeHash: this.#options.codeHash } : {}),
     }
   }
@@ -5584,10 +5581,10 @@ export class FemrsSolver implements StructSolverService {
   #density(element: AnalysisElement): number | undefined {
     const density = element.props?.['density']
     if (density === undefined) return undefined
-    if (typeof density !== 'number' || !Number.isFinite(density) || density <= 0) {
+    if (typeof density !== 'number' || !Number.isFinite(density) || density < 0) {
       throw new Error(
-        `单元 ${element.id} 的 density=${String(density)} 非法：质量密度必须是正数（kg/m³）；` +
-          '非正/非有限值会让自重变成 0、反向或 NaN。',
+        `单元 ${element.id} 的 density=${String(density)} 非法：质量密度必须是非负有限数（kg/m³）；` +
+          '0 = 显式无质量 / 无自重，负值会让自重反向。',
       )
     }
     return density

@@ -17,6 +17,7 @@ import {
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
+import { idListKey } from './selection-key.js'
 
 /**
  * 通用编组（ADR-0035）的功能区命令：新建 / 重命名 / 删除 / 加入 / 移出。
@@ -401,12 +402,8 @@ export function createGroupCommands({ api, source, store }) {
       state.selection === null || typeof state.selection !== 'object'
         ? ''
         : `${String(state.selection.kind)}:${String(state.selection.id)}`
-    const members = Array.isArray(state.selectionSet?.members)
-      ? state.selectionSet.members.join(',')
-      : ''
-    const nodes = Array.isArray(state.selectionSet?.nodes)
-      ? state.selectionSet.nodes.join(',')
-      : ''
+    const members = idListKey(state.selectionSet?.members)
+    const nodes = idListKey(state.selectionSet?.nodes)
     const filter =
       state.groupFilter === null || typeof state.groupFilter !== 'object'
         ? ''
@@ -435,4 +432,3 @@ export function createGroupCommands({ api, source, store }) {
 
   return { commands, dispose: () => detach() }
 }
-

@@ -120,10 +120,9 @@ export interface DialogOptions {
   readonly id: string
   readonly title: string
   /**
-   * 标题下的第二行说明（一句"这个窗口做什么"）；缺省不显示。
+   * @deprecated 标题栏不再显示副标题；此字段保留兼容旧调用方，值会被忽略。
    *
-   * 与正文里的 hint 不同：description 属于窗格，不随内容滚动，也不重复业务
-   * 校验文案。有说明就别再在正文第一行重复一遍。
+   * 原先的说明文案请放进正文（例如表单上方的 hint），不要再期望它出现在标题下。
    */
   readonly description?: string
   /** 尺寸档位；给了 `size` 时用档位宽度，给了 `width` 时后者优先。 */
@@ -165,7 +164,7 @@ export interface DialogHandle {
   readonly footer: HTMLElement
   /** 标题右侧的附加区（可放一个"已修改"标记）；传 `null` 清空。 */
   setTitleSuffix(node: HTMLElement | null): void
-  /** 标题下的说明行；传 `null` 清空（整行收起，不占高度）。 */
+  /** @deprecated 标题栏不再显示副标题；保留为空操作以兼容旧插件。 */
   setDescription(text: string | null): void
   /**
    * 正文上方的错误条（`role="alert"`）；传 `null`/空串收起。
@@ -314,15 +313,6 @@ export const DIALOG_STYLES = `
   user-select: none;
 }
 
-/* 标题 + 说明两行：说明存在时标题栏自然变高，不存在时仍是 32px 单行。 */
-.bio-dialog-title-block {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
 .bio-dialog-title {
   flex: none;
   margin: 0;
@@ -330,21 +320,6 @@ export const DIALOG_STYLES = `
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
-}
-
-.bio-dialog-description {
-  margin: 0;
-  max-width: 62ch;
-  overflow: hidden;
-  color: var(--bio-muted);
-  font-size: var(--bio-font-xs);
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bio-dialog-description[hidden] {
-  display: none;
 }
 
 /* 错误条：贴在标题栏下面、正文上面，正文滚动时它不动。 */
@@ -549,7 +524,6 @@ interface DialogRecord {
   readonly root: HTMLElement
   readonly backdrop: HTMLElement | null
   readonly titleSuffix: HTMLElement
-  readonly description: HTMLElement
   readonly errorStrip: HTMLElement
   readonly statusStrip: HTMLElement
   /**
@@ -698,12 +672,8 @@ export function openDialog(options: DialogOptions): DialogHandle {
   root.setAttribute('aria-labelledby', titleId)
 
   const header = h('header', 'bio-dialog-header')
-  const titleBlock = h('div', 'bio-dialog-title-block')
   const title = h('h2', 'bio-dialog-title', options.title)
   title.id = titleId
-  const description = h('p', 'bio-dialog-description', options.description ?? '')
-  description.hidden = options.description === undefined || options.description === ''
-  titleBlock.append(title, description)
   const titleSuffix = h('div', 'bio-dialog-title-suffix')
   // 标题栏关闭按钮用原语 IconButton（ghost/sm）：与设置抽屉、属性面板的
   // 图标按钮同一套 token。`bio-dialog-close` 是保留的兼容类名——使用方
@@ -722,7 +692,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     },
     { doc },
   )
-  header.append(titleBlock, titleSuffix, closeButton.element)
+  header.append(title, titleSuffix, closeButton.element)
 
   // 错误条/状态条的 DOM 常驻、默认 hidden：避免每次报错时插入节点导致布局跳动，
   // 也让 `setError` 只管文本（使用方可能在异步回调里反复调用）。
@@ -760,10 +730,8 @@ export function openDialog(options: DialogOptions): DialogHandle {
       for (const child of [...titleSuffix.childNodes]) child.remove()
       if (node !== null) titleSuffix.append(node)
     },
-    setDescription(text) {
-      const value = typeof text === 'string' ? text : ''
-      description.textContent = value
-      description.hidden = value === ''
+    setDescription(_text) {
+      // 标题栏只显示主标题；保留空操作以兼容仍调用 setDescription 的旧插件。
     },
     setError(message) {
       const text = typeof message === 'string' ? message : ''
@@ -875,7 +843,6 @@ export function openDialog(options: DialogOptions): DialogHandle {
     root,
     backdrop,
     titleSuffix,
-    description,
     errorStrip,
     statusStrip,
     resizeTarget,

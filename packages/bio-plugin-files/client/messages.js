@@ -29,7 +29,6 @@ export const filesMessages = {
     'files.empty-folder': '（空文件夹）',
     'files.readonly': '只读 · 不创建、不修改、不删除文件',
     'files.list-label': '工作区文件列表',
-    'files.root-select-label': '切换工作区根目录',
     'files.roots-empty': '还没有工作区根目录；请在「设置 → 工作区根目录」里添加一个。',
 
     // ── 错误与重试 ─────────────────────────────────────────────
@@ -65,7 +64,6 @@ export const filesMessages = {
     'files.empty-folder': '(empty folder)',
     'files.readonly': 'Read-only · files are never created, changed, or deleted',
     'files.list-label': 'Workspace files',
-    'files.root-select-label': 'Switch workspace root',
     'files.roots-empty': 'No workspace roots yet; add one in Settings → Workspace roots.',
 
     'files.error': 'Read failed',

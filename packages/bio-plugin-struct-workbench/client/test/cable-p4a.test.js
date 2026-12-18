@@ -129,6 +129,42 @@ test('索截面草稿往返：v8 截面 → 草稿 → 校验值（area 保持 m
   assert.ok(Math.abs(validation.values.area - CABLE_SECTION.area) < 1e-12)
 })
 
+test('索截面草稿往返：默认 Φ20 的 π·0.01² 面积不因显示精度改变', () => {
+  const area = Math.PI * 0.01 ** 2
+  const draft = sectionDraftOf(
+    { id: 'sec-4', name: '索 Φ20', family: 'cable', materialId: 'mat-1', area },
+    'cable',
+  )
+  const validation = validateSectionDraft(
+    { ...draft, name: '索 Φ20' },
+    { materials: [MATERIAL], sections: [], category: 'cable' },
+  )
+  assert.deepEqual(validation.errors, [])
+  assert.ok(
+    Math.abs(validation.values.area - area) < 1e-15,
+    `面积往返不应失真：${validation.values.area} vs ${area}`,
+  )
+})
+
+test('索截面校验：未选材料与材料引用缺失给出不同提示', () => {
+  const missingSelection = validateSectionDraft(
+    { name: '主索', category: 'cable', materialId: '', areaMm2: '1000' },
+    { materials: [MATERIAL], category: 'cable' },
+  )
+  assert.match(
+    missingSelection.errors.find((error) => error.field === 'materialId')?.message ?? '',
+    /必须选择材料/u,
+  )
+  const dangling = validateSectionDraft(
+    { name: '主索', category: 'cable', materialId: 'mat-missing', areaMm2: '1000' },
+    { materials: [MATERIAL], category: 'cable' },
+  )
+  assert.match(
+    dangling.errors.find((error) => error.field === 'materialId')?.message ?? '',
+    /材料 #mat-missing 不存在，请重新选择/u,
+  )
+})
+
 test('模型树：索独立成「索」组（与框架分开），行显示面积 / 预应变', () => {
   const tree = buildModelTree({ document: cableDocument() })
   const cables = tree.groups.find((group) => group.key === 'cables')
@@ -145,6 +181,22 @@ test('模型树：索独立成「索」组（与框架分开），行显示面�
   assert.match(row.label, /索/)
   assert.match(row.detail, /mm²/)
   assert.match(row.detail, /ε0 -0\.002/)
+})
+
+test('模型树：索截面行读取 cableSections 的引用数', () => {
+  const tree = buildModelTree({
+    document: cableDocument(),
+    definitionsUsage: {
+      materials: {},
+      frameSections: {},
+      surfaceSections: {},
+      solidSections: {},
+      cableSections: { 'sec-1': 1 },
+    },
+  })
+  const group = tree.groups.find((item) => item.key === 'cable-sections')
+  assert.ok(group, '必须有 cable-sections 组')
+  assert.equal(group.items[0].detail, '被 1 根引用')
 })
 
 test('结果表「按分量」N：把 cable 段的 j 端平动分量范数作为轴力', () => {

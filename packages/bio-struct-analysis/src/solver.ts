@@ -76,8 +76,6 @@ export interface Provenance {
   readonly codeHash?: string
   /** 求解时刻（ISO-8601）。 */
   readonly timestamp: string
-  /** 引用的规范版本，如 `GB50009-2012`。 */
-  readonly standards?: readonly string[]
 }
 
 /**

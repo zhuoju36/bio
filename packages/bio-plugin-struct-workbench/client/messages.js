@@ -788,6 +788,17 @@ export const workbenchMessages = {
     'workbench.properties.selected-nodes': '（{nodes} 个节点）',
     'workbench.properties.selection-hint': '。要看单根的全部字段，请在模型树或构件表里点它。',
     'workbench.properties.selection-title': '已选 {count} 个（{members} 构件 / {nodes} 节点）',
+    'workbench.properties.multi-summary-hint': '。已超过 {limit} 个对象的精确交集上限，跳过逐实体属性交集，仅显示汇总统计',
+    'workbench.properties.summary.selected': '选中对象',
+    'workbench.properties.summary.selected-value': '共 {count} 个（文档中 {found} 个）',
+    'workbench.properties.summary.nodes': '节点',
+    'workbench.properties.summary.frames': '框架',
+    'workbench.properties.summary.surfaces': '面',
+    'workbench.properties.summary.solids': '体块',
+    'workbench.properties.summary.cables': '索',
+    'workbench.properties.summary.links': '连接',
+    'workbench.properties.summary.other': '其他',
+    'workbench.properties.summary.distributed': '多种（{count} 种）：{items}',
     'workbench.properties.connected-members': '构件列表',
     'workbench.properties.member-item': '#{id} {kind}',
     'workbench.name': '名称',
@@ -3841,6 +3852,17 @@ export const workbenchMessages = {
     'workbench.properties.selected-nodes': ' ({nodes} nodes)', // needs-review
     'workbench.properties.selection-hint': '. To see all fields of a single member, click it in the model tree or the member table.', // needs-review
     'workbench.properties.selection-title': '{count} selected ({members} members / {nodes} nodes)', // needs-review
+    'workbench.properties.multi-summary-hint': '. Selection exceeds the exact-intersection limit of {limit} objects, so per-entity properties were skipped and only summary statistics are shown', // needs-review
+    'workbench.properties.summary.selected': 'Selected', // needs-review
+    'workbench.properties.summary.selected-value': '{count} selected ({found} in document)', // needs-review
+    'workbench.properties.summary.nodes': 'Nodes', // needs-review
+    'workbench.properties.summary.frames': 'Frames', // needs-review
+    'workbench.properties.summary.surfaces': 'Surfaces', // needs-review
+    'workbench.properties.summary.solids': 'Solids', // needs-review
+    'workbench.properties.summary.cables': 'Cables', // needs-review
+    'workbench.properties.summary.links': 'Links', // needs-review
+    'workbench.properties.summary.other': 'Other', // needs-review
+    'workbench.properties.summary.distributed': 'Multiple ({count} kinds): {items}', // needs-review
     'workbench.properties.connected-members': 'Connected members', // needs-review
     'workbench.properties.member-item': '#{id} {kind}', // needs-review
     'workbench.name': 'Name', // needs-review

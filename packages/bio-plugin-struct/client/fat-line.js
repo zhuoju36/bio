@@ -82,33 +82,107 @@ export function selectedFatLineSegments(entries, selectedIds) {
   if (selected.size === 0) return new Float32Array(0)
   const drawn = new Set()
   for (const entry of list) {
-    if (entry === null || typeof entry !== 'object') continue
+    if (!isDrawableEntry(entry)) continue
     const id = idOf(entry.id)
-    if (id === null || !selected.has(id) || drawn.has(id)) continue
-    if (entry.inactive === true) continue
-
-    if (Array.isArray(entry.corners) && entry.corners.length >= 4) {
-      const corners = entry.corners.slice(0, 4)
-      if (!corners.every((corner) => isVec3(corner))) continue
-      for (let index = 0; index < corners.length; index += 1) {
-        const a = corners[index]
-        const b = corners[(index + 1) % corners.length]
-        output.push(a[0], a[1], a[2], b[0], b[1], b[2])
-      }
-      drawn.add(id)
-      continue
-    }
-
-    if (!isVec3(entry.from) || !isVec3(entry.to)) continue
-    const from = entry.from
-    const to = entry.to
-    // 零长构件画不出线，与 `wire.js::isWireSegment` 同一判据。
-    if (distance(from, to) <= 1e-6) {
-      continue
-    }
-    output.push(from[0], from[1], from[2], to[0], to[1], to[2])
+    if (!selected.has(id) || drawn.has(id)) continue
+    appendEntrySegments(output, entry)
     drawn.add(id)
   }
+  return new Float32Array(output)
+}
+
+/**
+ * 一条描述符是否可画出发光线（与 `selectedFatLineSegments` 同一判据）。
+ *
+ * 画不出的条目不能占住 `id → 描述符` 的位置：旧的全量扫描在几何无效时
+ * `continue`、不会 `drawn.add(id)`，后面同 id 的可画条目仍会被选中。
+ */
+function isDrawableEntry(entry) {
+  if (entry === null || typeof entry !== 'object') return false
+  if (idOf(entry.id) === null) return false
+  if (entry.inactive === true) return false
+  if (Array.isArray(entry.corners) && entry.corners.length >= 4) {
+    const corners = entry.corners.slice(0, 4)
+    return corners.every((corner) => isVec3(corner))
+  }
+  if (!isVec3(entry.from) || !isVec3(entry.to)) return false
+  // 零长构件画不出线，与 `wire.js::isWireSegment` 同一判据。
+  return distance(entry.from, entry.to) > 1e-6
+}
+
+/** 把一条可画描述符的线段追加到输出数组（形状判据与 `isDrawableEntry` 一致）。 */
+function appendEntrySegments(output, entry) {
+  if (Array.isArray(entry.corners) && entry.corners.length >= 4) {
+    const corners = entry.corners.slice(0, 4)
+    for (let index = 0; index < corners.length; index += 1) {
+      const a = corners[index]
+      const b = corners[(index + 1) % corners.length]
+      output.push(a[0], a[1], a[2], b[0], b[1], b[2])
+    }
+    return
+  }
+  const from = entry.from
+  const to = entry.to
+  output.push(from[0], from[1], from[2], to[0], to[1], to[2])
+}
+
+/**
+ * 把全部描述符归约成 **id → 描述符** 索引（模型重建时建一次）。
+ *
+ * 旧实现每次选择变化都把构件 + 板 + 面视觉行（约 8 万条）铺进一个新数组，
+ * 再由 `selectedFatLineSegments` 全量扫描。7 万块板的模型里，"选了 1 块板"
+ * 也要扫 8 万条；索引只建一次，选择变化时按选中 id 直接取。
+ *
+ * 优先级与旧数组顺序一致：同一 id 以**第一条可画描述符**为准（调用方按
+ * 构件 → 板轮廓 → 面视觉行的顺序喂进来）；未激活条目不算可画，与旧扫描
+ * "未激活 `continue`、不占 drawn"一致。`order` 记录首次出现的下标，使
+ * {@link selectedFatLineSegmentsFromIndex} 的输出顺序仍跟随描述符顺序
+ * （去重后与 `selectedFatLineSegments` 逐项一致）。
+ *
+ * @param {readonly object[]} entries
+ * @returns {{byId: Map<number, object>, order: Map<number, number>}}
+ */
+export function createFatLineIndex(entries) {
+  const byId = new Map()
+  const order = new Map()
+  const list = Array.isArray(entries) ? entries : []
+  for (let position = 0; position < list.length; position += 1) {
+    const entry = list[position]
+    if (!isDrawableEntry(entry)) continue
+    const id = idOf(entry.id)
+    if (id === null || byId.has(id)) continue
+    byId.set(id, entry)
+    order.set(id, position)
+  }
+  return { byId, order }
+}
+
+/**
+ * 只按选中 id 取描述符并生成发光线端点数组（不再扫描全量描述符）。
+ *
+ * 输出与 `selectedFatLineSegments(全部条目, selectedIds)` 逐项一致：只含
+ * 选中 id、同一 id 只画一次、未激活/畸形/零长跳过、顺序跟随描述符顺序。
+ *
+ * @param {{byId: Map<number, object>, order: Map<number, number>}|null|undefined} index
+ *   {@link createFatLineIndex} 的返回值
+ * @param {Iterable<number>|Set<number>|null|undefined} selectedIds
+ * @returns {Float32Array}
+ */
+export function selectedFatLineSegmentsFromIndex(index, selectedIds) {
+  const selected = toIdSet(selectedIds)
+  if (selected.size === 0) return new Float32Array(0)
+  const byId = index !== null && typeof index === 'object' ? index.byId : null
+  const order = index !== null && typeof index === 'object' ? index.order : null
+  if (!(byId instanceof Map) || !(order instanceof Map)) return new Float32Array(0)
+  const hits = []
+  for (const id of selected) {
+    const entry = byId.get(id)
+    if (entry === undefined) continue
+    hits.push([order.get(id) ?? 0, entry])
+  }
+  hits.sort((a, b) => a[0] - b[0])
+  const output = []
+  for (const [, entry] of hits) appendEntrySegments(output, entry)
   return new Float32Array(output)
 }
 

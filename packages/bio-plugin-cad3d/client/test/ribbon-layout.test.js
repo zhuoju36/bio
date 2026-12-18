@@ -317,7 +317,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.geo.import-dxf',
       'cad3d.geo.export-dxf',
     ],
-    'file/system': ['bio.profile.switch', 'bio.file.settings'],
+    'file/system': ['bio.file.settings', 'bio.profile.switch'],
     'edit/cad3d-select': [
       'cad3d.edit.select-all',
       'cad3d.edit.select-invert',

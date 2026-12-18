@@ -182,12 +182,6 @@ const STRUCT_LAYER = {
       provides: ['structSolvers'],
       capabilities: ['struct.solve'],
       requires: ['bio-plugin-struct-workbench'],
-      config: {
-        // femrsModule 刻意留空：插件约定回退到 FEMRS_MODULE 环境变量，
-        // 由部署环境（或应用启动时探测到的产物路径）给出，平台不硬编码 femrs 仓库位置。
-        // 规范引用会进 provenance，是计算书要引用的东西；这里只写不会随机器变的值。
-        standards: 'GB50009-2012, GB50010-2010',
-      },
     },
     {
       id: 'bio-plugin-struct-multistory',

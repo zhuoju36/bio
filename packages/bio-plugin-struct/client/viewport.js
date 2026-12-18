@@ -16,8 +16,7 @@
  *    scene + 正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
  *    P160 用户要求：去掉左上角 HUD 图例、把坐标轴移到左上角。
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
- *    选中构件的发光胖线（fat line）直接挂场景根，由 `fat-line.js` 的层自己
- *    管理几何生命周期（选择变化即重建/释放，不随每帧增长）。
+ *    选中反馈直接写原批次的顶点色/材质色；选中节点与实体边线挂在「选中」组。
  *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 32px 命令 HUD
  *    （`.bio-vprompt`）+ 建模提示条（`.bio-vhint`，两个 `prompt.js` 实例）。
  *    **点画**的下一步/长度/取消写建模提示条，命令/求解/错误写命令 HUD；
@@ -190,18 +189,16 @@ import {
 } from './display-number.js'
 import { forceFactor, lineLoadFactor, stressFactor, stressUnit, subscribeUnitSystem } from './units.js'
 import {
-  createFatLineLayer,
-  mergeFatLineSegments,
-  selectedFatLineSegments,
-} from './fat-line.js'
-import {
   buildAxesGeometry,
   buildAxisPickSegments,
-  buildAxisScreenSegments,
   chooseAxisOrMember,
   chooseBoxSelection,
   summarizeAxesGeometry,
 } from './axes-overlay.js'
+import {
+  buildBoxScreenActors,
+  createBoxActorCache,
+} from './box-actors.js'
 import {
   REFERENCE_RENDER_Z_OFFSET,
   buildReferencesGeometry,
@@ -299,7 +296,6 @@ import {
   buildArrowLineRow,
   buildContourPoints,
   buildDeformedLine,
-  buildFatLineSelection,
   buildFlatPlateMesh,
   buildForceFlag,
   buildLabel,
@@ -323,6 +319,7 @@ import {
   paintUtilization,
   planeQuaternion,
   updateWireMemberSelection,
+  updateWirePlateSelection,
 } from './scene.js'
 import {
   ISOLATED_NODE_DELETE_EVENT,
@@ -1531,29 +1528,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const deformedLineColor = new THREE.Color(0xffb454).toArray()
     /** 内力曲线颜色（线性 RGB，与旧 palette.wireCurve 的浅蓝一致）。 */
     const forceCurveColor = new THREE.Color(0xcfe9ff).toArray()
-
-    /**
-     * 选中构件的**发光胖线**（光晕 + 核心两层），只装选中集合。
-     *
-     * 直接挂 `scene` 而不是 `groups.selection`：这一层的生命周期由它自己管
-     * （`update()` 先摘旧对象再 `dispose()` 几何），避免 `clearGroup()` 与它
-     * 各持有一份引用、对同一份几何 dispose 两次。
-     *
-     * 只在**选择变化/重建模型**时重建，不是每帧；普通构件仍走原来的 1px
-     * 批次，渲染对象数不随 2250/831 构件规模增长。
-     */
-    const selectionGlowLayer = createFatLineLayer({
-      create: (kind, positions) => {
-        const material = kind === 'glow' ? palette.selectionGlow : palette.selectionFat
-        const object = buildFatLineSelection(positions, material)
-        if (object === null) return null
-        // 在普通构件与选中边线之后画；核心层压在光晕之上（additive 光晕在下）。
-        object.renderOrder = kind === 'glow' ? 10 : 11
-        return { object, dispose: () => object.geometry.dispose() }
-      },
-      add: (object) => scene.add(object),
-      remove: (object) => scene.remove(object),
-    })
 
     // ── 状态 ───────────────────────────────────────────────
     let disposed = false
@@ -5773,41 +5747,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 选中高亮。
      *
-     * 线框模式**不重建几何**：构件颜色直接写回同一个 `Float32Array`，
-     * 10 万构件也不重新分配 GPU 缓冲。板轮廓数量少，重建一小批（仍是一次
-     * draw call）；选中构件的端结点另放一个更亮的小 `Points`。
+     * 线框模式**不重建几何**：构件与板轮廓的颜色都直接写回同一个
+     * `Float32Array`（板轮廓批次连同 position/index 整份沿用），10 万构件 /
+     * 7 万块板也不重新分配 GPU 缓冲；选中构件的端结点另放一个更亮的小
+     * `Points`。
      *
      * 多选时以上全部按**集合**处理：构件颜色写集合、板重建按集合、
      * 端点并集一次画完。恢复时每次都用 `selectedSet` 重算，不缓存"上一次
      * 选中颜色"——缓存一旦漏清，就会串到下一根构件上。
      *
-     * 颜色之外再叠一层**发光胖线**（`fat-line.js` + `scene.js` 的
-     * `selectionFat`/`selectionGlow`）：1px 的顶点色在密集模型里只亮一个
-     * 像素宽，胖线（5px 核心 + 12px additive 光晕）才是"一眼看出选中"。
-     * 它只含选中集合，选择变化时重建一次。
+     * 选中反馈只用这批**就地颜色**，不再叠加胖线/发光层：大选集时每段高亮
+     * 再生成两套 `LineSegments2` 几何并做 additive 光晕，开销远大于变色本身。
      */
     const updateWireSelection = () => {
       const selectedIds = selectedMemberSet()
       if (wireObjects.members !== null) {
         updateWireMemberSelection(wireObjects.members, selectedIds)
       }
-      // 板轮廓：重建（数量 = 板/墙块数，远小于构件数）。
+      // 板轮廓：在现有批次上就地改色（不重建 position/index/几何，也不换
+      // 场景对象与 `surfacePickables` 引用）。
       const plateBatch = wireObjects.plates
       if (plateBatch !== null) {
-        groups.plates.remove(plateBatch.object)
-        disposeObject(plateBatch.object)
-        const rebuilt = buildWirePlates(
-          plateBatch.descriptors,
-          { ...plateBatch.options, selectedId: null, selectedIds },
-          palette.wirePlate,
-        )
-        wireObjects.plates = rebuilt
-        if (rebuilt !== null) groups.plates.add(rebuilt.object)
-        // 面拾取集合里换掉旧批次对象（填充面也在 `surfacePickables` 里，
-        // 不能因为"线框没有板批次"就把它们从 `pickables` 丢掉）。
-        surfacePickables = surfacePickables.filter((object) => object !== plateBatch.object)
-        if (rebuilt !== null) surfacePickables.unshift(rebuilt.object)
-        pickables = [...framePickables, ...surfacePickables]
+        updateWirePlateSelection(plateBatch, selectedIds)
       }
       // 填充模式没有板轮廓批次，但板仍是可选中对象：直接换网格材质（与实体
       // 框架路径共用 `baseMaterialFor`，取消选中时恢复板中性色/按组色）。
@@ -5823,27 +5784,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
         if (batch !== null) groups.selection.add(batch)
       }
-      // 发光胖线：描述符与建普通线时是**同一份**数组，发光线与普通线逐点
-      // 重合；板用同一份 corners（前 4 个角点闭合）。只含选中集合。
-      const glowEntries = []
-      if (wireObjects.members !== null) glowEntries.push(...wireObjects.members.descriptors)
-      if (wireObjects.plates !== null) glowEntries.push(...wireObjects.plates.descriptors)
-      // 填充面无轮廓批次：用面视觉行的角点补发光线，否则填充模式下选中板
-      // 只剩材质变色（没有外发光，密集模型里很难认出边界）。
-      for (const visual of surfaceVisuals) {
-        glowEntries.push({
-          id: visual.member.id,
-          corners: visual.corners,
-          inactive: visual.inactive === true,
-        })
-      }
-      selectionGlowLayer.update(selectedFatLineSegments(glowEntries, selectedIds))
     }
 
     const updateSelection = () => {
-      // 发光层在 `scene` 上（不挂 groups），由它自己释放旧几何；这里先清，
-      // 再按当前显示模式重建——取消选中/切模式都不该留下上一层的发光线。
-      selectionGlowLayer.clear()
       clearGroup(groups.selection)
       if (displayPath(store.displayMode) !== 'solid') {
         updateWireSelection()
@@ -5854,8 +5797,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       const selectedIds = selectedMemberSet()
-      // 云图已经把颜色用掉：实体模式不换选中材质（选中反馈由发光胖线承担），
-      // 否则"点中的构件"会变成纯青，看不出它的云图值。通用结果云图同理。
+      // 云图已经把颜色用掉：实体模式不换选中材质，保留云图值；选中反馈由
+      // 边线与端点抓手承担。通用结果云图同理。
       const cloudActive =
         cloudValues !== null &&
         (store.resultView === 'stress' || store.resultView === 'resultColor')
@@ -5885,18 +5828,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         handle.position.set(point[0], point[1], point[2])
         groups.selection.add(handle)
       }
-      /** 实体模式也叠同一套胖线：收集每块选中网格的世界坐标棱边（一段 6 个数）。 */
-      const glowChunks = []
       for (const mesh of selectedMeshes()) {
         mesh.updateWorldMatrix(true, false)
         const edges = new THREE.EdgesGeometry(mesh.geometry, 20)
-        // 直接烘焙到世界坐标：胖线只建一份几何，不能按 mesh 再存一个变换；
-        // 选中边线也用同一份（不再复制 position/quaternion），两者必然重合。
+        // 直接烘焙到世界坐标：选中边线只建一份几何，不再复制
+        // position/quaternion，避免与网格本身错位。
         edges.applyMatrix4(mesh.matrixWorld)
         const line = new THREE.LineSegments(edges, palette.edge)
         groups.selection.add(line)
-        const positions = edges.getAttribute('position')
-        if (positions !== null && positions !== undefined) glowChunks.push(positions.array)
 
         const member = geometryMemberById(mesh.userData.memberId)
         if (member !== undefined) {
@@ -5911,7 +5850,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 只选结点（例如框选没框到构件但框住了结点）：也给出可见的抓手。
       for (const nodeId of nodeIds) addHandle(coordsByNodeId.get(nodeId))
-      selectionGlowLayer.update(mergeFatLineSegments(glowChunks))
       rebuildLinks(highlightedLinkIds())
       rebuildGroupNodeMarkers()
       requestRender()
@@ -6192,6 +6130,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let lastPickKind = null
     let lastPickMs = 0
     let lastBoxSelection = null
+    /** 最近一次框选是否命中屏幕图元缓存（写进 `lastBoxSelection.cacheHit`）。 */
+    let lastBoxActorCacheHit = false
+    /**
+     * 框选屏幕图元缓存（`box-actors.js`）：同一视图连续框选不再重复投影
+     * 37 万点 / 29 万线段。只保留一份结果，相机/几何/显隐/轴线变化即失效。
+     */
+    const boxActorCache = createBoxActorCache()
 
     /**
      * 相机 + 画布的投影签名（内核实现）。
@@ -9471,93 +9416,76 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 只取第一份，避免同一块板被重复计入。
      */
     const screenActors = (rect) => {
-      camera.updateMatrixWorld()
-      const viewProjection = new THREE.Matrix4().multiplyMatrices(
-        camera.projectionMatrix,
-        camera.matrixWorldInverse,
-      )
-      const e = viewProjection.elements
-      /** @returns {number[]|null} `[x, y]`（CSS px），相机背后/坏坐标返回 null */
-      const project = (point) => {
-        if (!Array.isArray(point) || point.length < 3) return null
-        const x = point[0]
-        const y = point[1]
-        const z = point[2]
-        if (![x, y, z].every(Number.isFinite)) return null
-        const w = e[3] * x + e[7] * y + e[11] * z + e[15]
-        if (!(w > 1e-9)) return null
-        const nx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w
-        const ny = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w
-        return [(nx * 0.5 + 0.5) * rect.width, (-ny * 0.5 + 0.5) * rect.height]
-      }
-
-      // Phase 2：框选与点选读**同一个**过滤闸门（隐藏 ∪ 整类隐藏 ∪ 未激活）。
-      // 这里先跳过不可选对象只是省投影成本；最终结果在 `pickScreenBox` 里
-      // 再过一遍闸门，两条路径不可能给出不同口径。
-      const gate = refreshSelectionGate()
-      const nodes = []
-      // 点显示=隐藏时结点不可框选（P339：隐藏对象不可选中）；构件仍按线段
-      // 框选，因为"隐藏结点"不等于隐藏构件。
-      if (store.showNodes !== false) {
-        for (const node of store.geometry?.nodes ?? []) {
-          if (node === null || typeof node !== 'object') continue
-          if (!Number.isInteger(node.id) || node.id <= 0) continue
-          if (!gate.isSelectableId('node', node.id)) continue
-          const point = project(node.coords)
-          if (point !== null) nodes.push({ id: node.id, point })
-        }
-        // 孤立结点没有派生几何（不在 `geometry.nodes` 里），但文档里有持久
-        // joint id；不补进框选集的话用户只能从模型树删它。
-        for (const joint of isolatedJointsOf(store.document)) {
-          if (!gate.isSelectableId('node', joint.id)) continue
-          const point = project(joint.coords)
-          if (point !== null) nodes.push({ id: joint.id, point })
-        }
-      }
-
-      /** @type {Map<number, {a:number[], b:number[]}[]>} */
-      const byMember = new Map()
-      const order = []
-      for (const member of store.geometry?.members ?? []) {
-        if (member === null || typeof member !== 'object') continue
-        if (!Number.isInteger(member.id) || member.id <= 0) continue
-        if (!gate.isSelectableId('member', member.id)) continue
-        let edges = byMember.get(member.id)
-        if (edges === undefined) {
-          edges = []
-          byMember.set(member.id, edges)
-          order.push(member.id)
-        }
-        // 同一构件的后续条目（板的其它 shell 单元）不再重复投影。
-        if (edges.length > 0) continue
-        if (isPlateMember(member)) {
-          const corners = cornersOf(member)
-          if (corners === null) continue
-          const screens = corners.map(project)
-          if (screens.some((point) => point === null)) continue
-          for (let index = 0; index < screens.length; index += 1) {
-            edges.push({ a: screens[index], b: screens[(index + 1) % screens.length] })
+      const boxRect = rect ?? canvas.getBoundingClientRect()
+      const geometry = store.geometry ?? null
+      const document = store.document ?? null
+      const showNodes = store.showNodes !== false
+      const axesGeometry = store.axesGeometry ?? null
+      const showAxes = store.showAxes !== false
+      // 相机 + 画布尺寸签名与点选屏幕索引同一份（矩阵量化到 1e-6，避免
+      // 交互后的舍入噪声让每次框选都误判为"相机变了"）。
+      const cameraKey = hostCameraProjectionKey(camera, boxRect.width, boxRect.height)
+      // 隐藏/未激活/逐轴隐藏用排序后的 id 串做签名：集合插入顺序变化不算失效。
+      const hidden = hiddenKey(store.hiddenMembersForView())
+      const inactive = hiddenKey(store.inactiveMemberIds)
+      const hiddenAxes = hiddenKey(store.hiddenAxisIds)
+      const result = boxActorCache.get(
+        {
+          cameraKey,
+          geometry,
+          document,
+          hiddenKey: hidden,
+          inactiveKey: inactive,
+          showNodes,
+          axesGeometry,
+          showAxes,
+          hiddenAxesKey: hiddenAxes,
+        },
+        () => {
+          camera.updateMatrixWorld()
+          const viewProjection = new THREE.Matrix4().multiplyMatrices(
+            camera.projectionMatrix,
+            camera.matrixWorldInverse,
+          )
+          const e = viewProjection.elements
+          /** @returns {number[]|null} `[x, y]`（CSS px），相机背后/坏坐标返回 null */
+          const project = (point) => {
+            if (!Array.isArray(point) || point.length < 3) return null
+            const x = point[0]
+            const y = point[1]
+            const z = point[2]
+            if (![x, y, z].every(Number.isFinite)) return null
+            const w = e[3] * x + e[7] * y + e[11] * z + e[15]
+            if (!(w > 1e-9)) return null
+            const nx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w
+            const ny = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w
+            return [(nx * 0.5 + 0.5) * boxRect.width, (-ny * 0.5 + 0.5) * boxRect.height]
           }
-        } else {
-          const a = project(member.from)
-          const b = project(member.to)
-          if (a === null || b === null) continue
-          edges.push({ a, b })
-        }
-      }
-
-      const segments = []
-      for (const id of order) {
-        for (const edge of byMember.get(id)) segments.push({ id, a: edge.a, b: edge.b })
-      }
-      // 轴线（ADR-0070 M1）：只投影当前可见的轴线（三层显隐已在纯函数里过滤），
-      // 与点选共用同一份采样；框选时再按"构件优先"决定选哪一类。
-      const axes = buildAxisScreenSegments(
-        store.axesGeometry,
-        { showAxes: store.showAxes !== false, hiddenAxisIds: store.hiddenAxisIds },
-        project,
+          // Phase 2：框选与点选读**同一个**过滤闸门（隐藏 ∪ 整类隐藏 ∪ 未激活）。
+          // 这里先跳过不可选对象只是省投影成本；最终结果在 `pickScreenBox` 里
+          // 再过一遍闸门，两条路径不可能给出不同口径。
+          const gate = refreshSelectionGate()
+          return buildBoxScreenActors(
+            {
+              nodes: geometry?.nodes,
+              // 孤立结点只在显示结点时参与；只在缓存未命中时枚举文档。
+              isolatedJoints: showNodes ? isolatedJointsOf(document) : [],
+              members: geometry?.members,
+              showNodes,
+              isSelectableNode: (id) => gate.isSelectableId('node', id),
+              isSelectableMember: (id) => gate.isSelectableId('member', id),
+              isPlateMember,
+              cornersOf,
+              axesGeometry,
+              showAxes,
+              hiddenAxisIds: store.hiddenAxisIds,
+            },
+            project,
+          )
+        },
       )
-      return { nodes, segments, axes }
+      lastBoxActorCacheHit = result.hit
+      return result.actors
     }
 
     /** 画布局部坐标（与 `boxOverlay` 的定位基准一致）。 */
@@ -9643,6 +9571,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           nodes: 0,
           axes: chosen.ids.length,
           filtered: 0,
+          cacheHit: lastBoxActorCacheHit,
           ms: Math.round((performance.now() - started) * 100) / 100,
         }
         flashSelection(
@@ -9672,6 +9601,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         nodes: picked.points.length,
         axes: 0,
         filtered: change.filtered,
+        cacheHit: lastBoxActorCacheHit,
         ms: Math.round((performance.now() - started) * 100) / 100,
       }
       const parts = [t('struct.viewport.selection.members', { count: picked.segments.length })]
@@ -10158,14 +10088,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 尺寸 ───────────────────────────────────────────────
     /**
-     * 尺寸变化里**属于结构视口**的部分（胖线分辨率、吸附屏幕索引、色标重排）。
+     * 尺寸变化里**属于结构视口**的部分（线材质分辨率、吸附屏幕索引、色标重排）。
      *
      * 新路径下 `renderer.setSize` / `camera.aspect` / DPR 由宿主负责，宿主
      * resize 后发 `resize` 事件；旧路径仍由本地 `resize()` 完成全部步骤。
      */
     const applyViewportSize = (width, height) => {
-      // 胖线的 linewidth 口径是 CSS px，`LineMaterial` 靠 resolution 把它
-      // 换算到裁剪空间；窗口/面板尺寸一变必须同步，否则发光粗细会错乱。
+      // 保留的 LineMaterial 以 CSS px 记线宽，窗口/面板尺寸变化时同步
+      // resolution（当前选中不再用胖线，但仍保持线材质状态一致）。
       palette.setLineResolution(width, height)
       // 画布尺寸变了，捕捉标记的屏幕位置也变了：先收起，下一次 pointermove
       // 按新尺寸重算（避免标记停在旧像素上）。
@@ -10276,7 +10206,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       `|link:${Number.isFinite(store.selectedLink) ? store.selectedLink : ''}` +
       `|axes:${selectedAxisIdList().join(',')}`
 
-    // 新路径由宿主重算尺寸并广播 resize（结构侧在事件里更新胖线/色标/吸附索引）；
+    // 新路径由宿主重算尺寸并广播 resize（结构侧在事件里更新线材质/色标/吸附索引）；
     // 旧路径仍走本地 `resize()`。
     if (viewportHost !== null) viewportHost.resize()
     else resize()
@@ -10926,6 +10856,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           mode: 'host',
           screenIndexBuilds: pickIndexBuilds,
           screenIndexReuses: pickIndexReuses,
+          boxActorBuilds: boxActorCache.stats().builds,
+          boxActorReuses: boxActorCache.stats().reuses,
           lastPickKind,
           lastPickMs: Math.round(lastPickMs * 100) / 100,
         },
@@ -11519,9 +11451,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         controls.removeEventListener('change', onControlsChange)
         controls.dispose()
       }
-      // 发光层不挂 groups（clearAll 碰不到它）：必须自己释放两层几何，
-      // 材质是共享的 palette 材质，随后 `palette.dispose()` 统一释放。
-      selectionGlowLayer.dispose()
       clearAll()
       // 共享的截面几何在 Mesh 都摘掉之后再释放，避免“缓存已 dispose、画面
       // 还引用它”的瞬间（同工作区反复重建时尤其明显）。

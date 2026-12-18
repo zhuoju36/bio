@@ -21,8 +21,7 @@ import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-c
 
 import { blockedNotice, canEditModel } from './model-lock.js'
 import {
-  documentNodesOf,
-  findNode,
+  findDocumentNode,
   jointIdAtPoint,
   jointPointOf,
   membersById,
@@ -78,7 +77,7 @@ export function rigidLinkJointPoints(document, link) {
 /** joint 所在的构件类型（`solid` → `surface` → `frame` 优先级，与旧实现一致）。 */
 function memberKindAtJoint(document, jointId) {
   if (jointId === undefined) return 'unknown'
-  const node = findNode(documentNodesOf(document).nodes, jointId)
+  const node = findDocumentNode(document, jointId)
   if (node === undefined) return 'unknown'
   let result = 'unknown'
   for (const memberId of node.memberIds) {

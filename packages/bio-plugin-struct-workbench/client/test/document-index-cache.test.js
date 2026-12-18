@@ -26,6 +26,7 @@ import {
   documentNodesOf,
   endpointAnchorsAt,
   endpointPointOf,
+  findDocumentNode,
   findNode,
   memberEndpointPoints,
   memberEndJointIds,
@@ -115,6 +116,29 @@ test('documentNodesOf：同一份文档只建一次，内容相同的另一份�
 test('documentNodesOf：null / undefined 不缓存也不抛异常', () => {
   assert.deepEqual(documentNodesOf(null), { nodes: [] })
   assert.deepEqual(documentNodesOf(undefined), { nodes: [] })
+})
+
+test('findDocumentNode：按文档 O(1) 找结点，重复 id 取第一个，与 findNode 同语义', () => {
+  const first = { id: 7, coords: [0, 0, 0] }
+  const duplicate = { id: 7, coords: [9, 9, 9] }
+  const badCoords = { id: 9, coords: [Number.NaN, 0, 0] }
+  const document = { joints: [first, duplicate, { id: 8, coords: [1, 2, 3] }, badCoords] }
+  const nodes = documentNodesOf(document).nodes
+  assert.deepEqual(
+    findDocumentNode(document, 7)?.point,
+    [0, 0, 0],
+    '同 id 保留文档里第一个（与 findNode 一致）',
+  )
+  assert.deepEqual(findDocumentNode(document, 7)?.point, first.coords)
+  assert.deepEqual(findDocumentNode(document, 7)?.point, findNode(nodes, 7)?.point)
+  assert.equal(findDocumentNode(document, 7), findNode(nodes, 7))
+  assert.equal(findDocumentNode(document, 7), nodes.find((node) => node.id === 7))
+  assert.equal(findDocumentNode(document, 8)?.point[1], 2)
+  assert.equal(findDocumentNode(document, 9), undefined, '坐标坏掉、不进视图的 joint 不命中')
+  assert.equal(findDocumentNode(document, '7'), undefined, '字符串 id 不是数字 id')
+  assert.equal(findDocumentNode(document, Number.NaN), undefined)
+  assert.equal(findDocumentNode(document, 999), undefined, '缺失 id 返回 undefined')
+  assert.equal(findDocumentNode(null, 7), undefined, '非对象文档不抛异常')
 })
 
 /* ─────────────── 构件 id 索引 ─────────────── */

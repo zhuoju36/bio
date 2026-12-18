@@ -179,7 +179,7 @@
 |---|---|---|
 | 约定 | `conventions: 'bio/v1'`（坐标系、局部轴、弯矩与荷载正负号） | ❌ **必须固定，不可配置**（ADR-0017 §八） |
 | 假设 | `assumptions: string[]`，每条可勾选 | ❌ |
-| 溯源 | `solverId, solverVersion, kernelVersion, inputHash, derivationFingerprint, elementTypes, standards, timestamp, codeHash, residual` | ✅ `Provenance` |
+| 溯源 | `solverId, solverVersion, kernelVersion, inputHash, derivationFingerprint, elementTypes, timestamp, codeHash, residual` | ✅ `Provenance` |
 | 审计 | 操作者、时间、命令标签 | 🔶 有 `CommandStack` 的 label |
 
 ---

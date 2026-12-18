@@ -120,7 +120,6 @@ export function sampleRun(overrides: Partial<AnalysisRun> = {}): AnalysisRun {
         inputHash: 'fedcba98',
         elementTypes: ['frame3d'],
         timestamp: '2026-01-01T00:00:00.000Z',
-        standards: ['GB50009-2012'],
       },
     },
     elapsedMs: 1.5,

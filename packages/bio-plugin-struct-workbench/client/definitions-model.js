@@ -317,9 +317,9 @@ export function validateMaterialDraft(draft, options = {}) {
   const densityText = typeof draft.density === 'string' ? draft.density.trim() : ''
   const density = parseNumberText(draft.density)
   if (densityText === '') {
-    errors.push({ field: 'density', message: '密度 ρ 必填（kN/m³，必须为正）。' })
-  } else if (!isPositiveFinite(density)) {
-    errors.push({ field: 'density', message: `密度 ρ 必须为正（kN/m³），当前 ${densityText}。` })
+    errors.push({ field: 'density', message: '密度 ρ 必填（kN/m³，非负；0 = 无质量 / 不自重）。' })
+  } else if (typeof density !== 'number' || !Number.isFinite(density) || density < 0) {
+    errors.push({ field: 'density', message: `密度 ρ 必须是非负数（kN/m³），当前 ${densityText}。` })
   }
 
   const alpha = optionalNumber(draft.alpha)
@@ -712,7 +712,9 @@ export function sectionDraftOf(section, category) {
       materialId: typeof source.materialId === 'string' ? source.materialId : '',
       areaMm2:
         typeof source.area === 'number' && Number.isFinite(source.area) && source.area > 0
-          ? formatNumber(source.area * 1e6)
+          // 面积输入是 mm²。默认模板 `索 Φ20` 用 π·0.01² m²，6 位有效数字会把
+          // “打开后不改直接应用”舍入成另一个面积；这里保留 15 位，避免无操作往返失真。
+          ? formatNumber(source.area * 1e6, 15)
           : '',
     }
   }
@@ -931,8 +933,10 @@ export function validateSectionDraft(draft, options = {}) {
   if (category === 'solid') {
     const materialId = typeof draft?.materialId === 'string' ? draft.materialId : ''
     const material = byId.get(materialId)
-    if (material === undefined) {
+    if (materialId.trim() === '') {
       errors.push({ field: 'materialId', message: '体块截面必须选择材料（体块的 E / ν / density 全部来自它）。' })
+    } else if (material === undefined) {
+      errors.push({ field: 'materialId', message: `材料 #${materialId} 不存在，请重新选择。` })
     }
     if (errors.length > 0) return { errors, preview: { ok: false, message: errors[0].message } }
     return {
@@ -976,10 +980,15 @@ function materialPreviewRows(material) {
 function validateCableSectionDraft(draft, name, errors, byId) {
   const materialId = typeof draft?.materialId === 'string' ? draft.materialId : ''
   const material = byId.get(materialId)
-  if (material === undefined) {
+  if (materialId.trim() === '') {
     errors.push({
       field: 'materialId',
       message: '索截面必须选择材料（E / density 全部来自材料引用，索没有独立的本构参数）。',
+    })
+  } else if (material === undefined) {
+    errors.push({
+      field: 'materialId',
+      message: `材料 #${materialId} 不存在，请重新选择。`,
     })
   }
   const areaMm2 = parseNumberText(draft?.areaMm2)
@@ -1831,11 +1840,13 @@ export function usageCount(usage, kind, id) {
             ? 'surfaceSections'
             : kind === 'solid-section'
               ? 'solidSections'
-              : kind === 'time-function'
-                ? 'functions'
-                : kind === 'mass-source'
-                  ? 'massSources'
-                  : 'sections'
+              : kind === 'cable-section' || kind === 'cable'
+                ? 'cableSections'
+                : kind === 'time-function'
+                  ? 'functions'
+                  : kind === 'mass-source'
+                    ? 'massSources'
+                    : 'sections'
     ]
   if (table === null || typeof table !== 'object') return 0
   const count = table[String(id)]

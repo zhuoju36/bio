@@ -7,8 +7,9 @@
  *     容错、非 s2k 显式失败；
  *  2. 单位：N/mm、N/m、kN/m、kN/mm 的长度 / 力 / 面积 / 惯性矩 / 线荷载 /
  *     面荷载 / 密度换算；不支持单位 → 422 并点名；
- *  3. 材料 / 截面：kind 映射、密度来源（UnitMass 优先、UnitWeight 兜底）、
- *     Pipe→ring、Box→box、SD→等效圆 + 显式特性、Nonprismatic→taper(0/1)；
+ *  3. 材料 / 截面：kind 映射、密度来源（UnitMass 优先、UnitWeight 兜底；
+ *     0 密度按无质量导入并 warning）、Pipe→ring、Box→box、General/SD→显式
+ *     特性截面、Nonprismatic→taper(0/1)；
  *  4. 几何：mm→m、三角 / 四角面锚点、>4 角与退化面跳过、缺节点降级；
  *  5. 支座：最低 member id、i 优先、同坐标合并掩码、无端点跳过；
  *  6. 释放 / beta：12 个分量映射、机构释放跳过、PartialFix 跳过、Angle 度→弧度；
@@ -369,7 +370,7 @@ test('材料：Steel/Concrete/Rebar/Tendon → steel/concrete/rebar/rebar，不�
   }
 })
 
-test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则跳过并警告', () => {
+test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则按无质量导入并警告', () => {
   const text = s2kOf([
     ['MATERIAL PROPERTIES 01 - GENERAL', ['Material=M1   Type=Steel', 'Material=M2   Type=Steel']],
     [
@@ -387,10 +388,15 @@ test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则跳过�
   const m2 = result.document.materials.find((material) => material.name === 'M2')
   assert.ok(m1 !== undefined, '有 UnitWeight 的材料应当导入')
   approx(densityKg(m1), (7.7e-5 * 1e9) / 9.80665, 'UnitWeight 折算密度')
-  // v8 的材料必须有 density（自重 / 质量）；两者都没有时跳过，不猜。
-  assert.equal(m2, undefined, '既没有 UnitMass 也没有 UnitWeight 的材料跳过')
+  // 0 = 显式无质量：不替用户猜密度，也不把材料丢掉。
+  assert.ok(m2 !== undefined, '既没有 UnitMass 也没有 UnitWeight 的材料仍应导入')
+  assert.equal(m2.elastic.density, 0, '无密度材料按 density=0 导入')
   assert.ok(
+    result.report.warnings.some((warning) => warning.code === 'material-massless'),
+  )
+  assert.equal(
     result.report.warnings.some((warning) => warning.code === 'material-density-missing'),
+    false,
   )
 })
 
@@ -426,16 +432,144 @@ test('截面：Box 的 tw≠tf → warning 且厚度按 tw（特性以表值为�
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-box-thickness-mismatch'))
 })
 
-test('截面：不支持的形状跳过并 warning；SD Section 用等效圆 + 显式特性', () => {
+test('截面：不支持的形状跳过并 warning；SD Section 用显式特性等效为 General', () => {
   const result = plan(minimal())
   assert.equal(result.document.frameSections.some((section) => section.name === 'R1'), false)
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-shape-not-imported'))
   const sd = result.document.frameSections.find((section) => section.name === 'SD1')
   assert.ok(sd !== undefined)
-  assert.equal(partOf(sd).shape, 'circle')
-  approx(partOf(sd).shape === 'circle' ? (partOf(sd) as { diameter: number }).diameter : NaN, 0.06324555320336759, '等效圆直径（A=π×10⁻³ m² 时 d=2√(A/π)）')
-  approx(derivedOf(sd, result.document.materials).A, Math.PI * 1e-3, 'SD 面积（由等效圆现算）')
-  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-sd-display-circle'))
+  assert.equal(partOf(sd).shape, 'general')
+  approx(derivedOf(sd, result.document.materials).A, Math.PI * 1e-3, 'SD 面积取表里的 A')
+  assert.ok(
+    result.report.warnings.some((warning) => warning.code === 'frame-section-sd-equivalent-general'),
+  )
+})
+
+test('材料：截面引用但材料表没定义 C30B → 按 C30 标准值建占位并 warning', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      ['SectionName=BX   Material=C30B   Shape=Rectangular   t3=500   t2=300'],
+    ],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    [
+      'FRAME SECTION ASSIGNMENTS',
+      ['Frame=1   SectionType=Rectangular   AutoSelect=N.A.   AnalSect=BX   DesignSect=BX   MatProp=Default'],
+    ],
+  ])
+  const result = plan(text)
+  const material = result.document.materials.find((candidate) => candidate.name === 'C30B')
+  assert.ok(material !== undefined, 'C30B 应作为占位材料导入')
+  assert.equal(material.kind, 'concrete')
+  assert.equal(material.grade, 'C30')
+  approx(ePa(material), 30_000 * 1_000_000, 'C30B 占位 E=30 GPa')
+  assert.equal(material.elastic.density, 0, '占位材料按无质量，不猜密度')
+  const section = result.document.frameSections.find((candidate) => candidate.name === 'BX')
+  assert.ok(section !== undefined)
+  assert.equal(partOf(section).materialId, material.id, '截面必须引用 C30B，不能回退到别的材料')
+  assert.ok(
+    result.report.warnings.some((warning) => warning.code === 'material-placeholder-created'),
+  )
+})
+
+test('截面：Section Designer 形状按 E 比等效为 General（矩形 + I）', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      ['SectionName=SDX   Shape="SD Section"'],
+    ],
+    [
+      'SECTION DESIGNER PROPERTIES 01 - GENERAL',
+      ['SectionName=SDX   BaseMat=C30   nTotalShp=2'],
+    ],
+    [
+      'SECTION DESIGNER PROPERTIES 04 - SHAPE I/WIDE FLANGE',
+      [
+        'SectionName=SDX   ShapeName=Flange2   ShapeMat=Q355   Height=1100   TopWidth=300   TopThick=30   WebThick=25   BotWidth=300   BotThick=30   Rotation=0   XCenter=0   YCenter=0',
+      ],
+    ],
+    [
+      'SECTION DESIGNER PROPERTIES 12 - SHAPE SOLID RECTANGLE',
+      [
+        'SectionName=SDX   ShapeName=Rectangular1   ShapeMat=C30   Height=1500   Width=600   Rotation=0   XCenter=0   YCenter=0',
+      ],
+    ],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    [
+      'FRAME SECTION ASSIGNMENTS',
+      ['Frame=1   SectionType=Rectangular   AutoSelect=N.A.   AnalSect=SDX   DesignSect=SDX   MatProp=Default'],
+    ],
+  ])
+  const result = plan(text)
+  const sd = result.document.frameSections.find((section) => section.name === 'SDX')
+  assert.ok(sd !== undefined)
+  assert.equal(partOf(sd).shape, 'general')
+  const n = 206000 / 30000
+  const expectedA = 0.6 * 1.5 + n * (2 * 0.3 * 0.03 + (1.1 - 2 * 0.03) * 0.025)
+  approx(derivedOf(sd, result.document.materials).A, expectedA, 'SD 等效 A = 混凝土矩形 + E 比折算钢 I')
+  assert.equal(
+    result.document.materials.find((material) => material.id === partOf(sd).materialId)?.name,
+    'C30',
+    '等效 General 的基准材料取 BaseMat',
+  )
+  approx((partOf(sd) as { readonly h?: number }).h, 1.5, '等效高度取形状包络')
+  assert.ok(
+    result.report.warnings.some((warning) => warning.code === 'frame-section-sd-equivalent-general'),
+  )
+  assert.equal(result.document.members[0]?.sectionId, sd.id)
+})
+
+test('截面：构件引用未定义的 RIGIDBAR → 用同名材料已有截面克隆占位', () => {
+  const text = s2kOf([
+    [
+      'MATERIAL PROPERTIES 01 - GENERAL',
+      [...MATERIAL_GENERAL, 'Material=RIGIDBAR   Type=Other'],
+    ],
+    [
+      'MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES',
+      [
+        ...MATERIAL_BASIC,
+        'Material=RIGIDBAR   UnitWeight=0   UnitMass=0   E1=206000   U12=0.3',
+      ],
+    ],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      ['SectionName=B100X100JXRIGIDBAR   Material=RIGIDBAR   Shape=Rectangular   t3=100   t2=100'],
+    ],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    [
+      'FRAME SECTION ASSIGNMENTS',
+      ['Frame=1   SectionType=Rectangular   AutoSelect=N.A.   AnalSect=RIGIDBAR   DesignSect=RIGIDBAR   MatProp=Default'],
+    ],
+  ])
+  const result = plan(text)
+  const rigid = result.document.frameSections.find((section) => section.name === 'RIGIDBAR')
+  assert.ok(rigid !== undefined, '未定义的 RIGIDBAR 截面必须建占位，否则构件缺截面')
+  assert.equal(partOf(rigid).shape, 'rect')
+  approx(
+    partOf(rigid).shape === 'rect' ? (partOf(rigid) as { readonly width: number }).width : NaN,
+    0.1,
+    '占位 RIGIDBAR 克隆 B100X100 的 100 mm 宽',
+  )
+  assert.equal(
+    result.document.materials.find((material) => material.id === partOf(rigid).materialId)?.name,
+    'RIGIDBAR',
+  )
+  assert.equal(result.document.members[0]?.sectionId, rigid.id)
+  assert.ok(
+    result.report.warnings.some((warning) => warning.code === 'frame-section-placeholder-created'),
+  )
+  assert.equal(
+    result.report.skipped.some((group) => group.code === 'frame-section-unknown'),
+    false,
+  )
 })
 
 test('截面：Rectangular / Circle / I-Wide Flange 读回 BiO 形状与几何参数（特性取表值）', () => {
@@ -519,6 +653,11 @@ test('截面：Nonprismatic → taper 两条截面、stations 0/1、成员不写
   const end = document.frameSections.find((section) => section.id === taper.stations[1]?.sectionId)
   assert.equal(start?.name, 'P1')
   assert.equal(end?.name, 'B1')
+  assert.equal(
+    validateProjectDocumentV8(document).issues.some((issue) => issue.code === 'member-section-missing'),
+    false,
+    'taper.stations 已提供截面时，顶层 sectionId 可以缺省',
+  )
 })
 
 test('截面：面截面 Thickness mm→m；异常小厚度 warning', () => {

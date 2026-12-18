@@ -1179,8 +1179,8 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   ]) {
     assert.equal(warningCodes.has(unexpected), false, `重导入出现非预期 warning：${unexpected}`)
   }
-  // SD 回退的显示降级是已知行为（形状 → 等效圆），必须显式可见。
-  assert.ok(warningCodes.has('frame-section-sd-display-circle'))
+  // SD 回退重导入为等效 General：A/J/I 保真，但真实轮廓不恢复，必须显式可见。
+  assert.ok(warningCodes.has('frame-section-sd-equivalent-general'))
 
   // 坐标（几何保真，绝对 1e-9 m）。
   for (const id of [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1013]) {
@@ -1221,8 +1221,8 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
     }
   }
 
-  // 截面：native part 几何逐字段保真；SD 回退形状降级为等效圆，但**面积**保真
-  // （v8 不持久化显式 A/J/I，SD 行的特性由导入的 part 现算，所以只承诺面积）。
+  // 截面：native part 几何逐字段保真；SD 回退重导入为等效 General，
+  // 显式 A/J/Iv/Iw 保真，但真实轮廓不恢复。
   const nativeShapes: Readonly<Record<string, string>> = {
     'sec-10': 'circle-tube',
     'sec-11': 'box',
@@ -1242,14 +1242,17 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
     const originalPart = original.parts[0]
     const importedPart = reimported.parts[0]
     assert.ok(originalPart !== undefined && importedPart !== undefined, `${original.name} 缺 part`)
-    const expectedShape = nativeShapes[original.id] ?? 'circle'
+    const expectedShape = nativeShapes[original.id] ?? 'general'
     assert.equal(importedPart.shape, expectedShape, `${original.name} 形状`)
     if (nativeShapes[original.id] !== undefined) {
       assert.deepEqual(stripPart(importedPart), stripPart(originalPart), `${original.name} 几何保真`)
     } else {
-      const originalArea = frameSectionDerived(original, document.materials).A
-      const importedArea = frameSectionDerived(reimported, imported.materials).A
-      assertRel(importedArea, originalArea, `${original.name} 面积（SD 回退）`, 1e-6)
+      const originalDerived = frameSectionDerived(original, document.materials)
+      const importedDerived = frameSectionDerived(reimported, imported.materials)
+      assertRel(importedDerived.A, originalDerived.A, `${original.name} 面积（SD 回退）`, 1e-6)
+      assertRel(importedDerived.Iv, originalDerived.Iv, `${original.name} Iv（SD 回退）`, 1e-6)
+      assertRel(importedDerived.Iw, originalDerived.Iw, `${original.name} Iw（SD 回退）`, 1e-6)
+      assertRel(importedDerived.J, originalDerived.J, `${original.name} J（SD 回退）`, 1e-6)
     }
   }
   const slab = imported.surfaceSections.find((section) => section.name === 'SLAB')

@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "BIM 只读查看的客户端插件：模型树 / 属性 / three 视口（SceneProvider）/ 「BIM 查看」功能区；数据来自 bio-plugin-ifc 的 /api/ifc/*",
+  "description": "BIM 只读查看的客户端插件：模型树 / 属性 / three 视口（SceneProvider）/ 「查看」功能区；数据来自 bio-plugin-ifc 的 /api/ifc/*",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

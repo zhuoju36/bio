@@ -26,6 +26,7 @@ import { openArrayDialog } from './array-dialog.js'
 import { openCloneDialog } from './clone-dialog.js'
 import { openMirrorDialog } from './mirror-dialog.js'
 import { openTransformDialog } from './transform-dialog.js'
+import { idListKey } from './selection-key.js'
 
 /** 「移动…」图标：十字箭头。 */
 const MOVE_ICON =
@@ -74,25 +75,70 @@ const EDIT_ACTION = 'dialog-save'
 export function createTransformCommands({ api, source, store }) {
   const notify = (message, kind) => api.notify?.(message, kind)
 
+  /**
+   * 多选 id 去重：Set O(1)（旧 `ids.includes` 在数万 id 下是 O(N²)），
+   * 保持首次出现顺序、Number() 后正整数校验。
+   *
+   * 结果按数组对象身份缓存：功能区一次刷新会对 5 条变换命令各问一遍
+   * enabled/disabledReason，同一份选择集合不必反复扫 15 万 id。真实 store
+   * 每次选择变更都会换掉 selectionSet 数组对象（store.js），数组被替换即重算。
+   */
+  const dedupePositiveIds = (values, extraId) => {
+    const ids = []
+    const seen = new Set()
+    for (const candidate of Array.isArray(values) ? values : []) {
+      const id = Number(candidate)
+      if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+        seen.add(id)
+        ids.push(id)
+      }
+    }
+    if (extraId !== undefined && !seen.has(extraId)) ids.push(extraId)
+    return ids
+  }
+  let memberIdCache = { source: undefined, length: -1, ids: [] }
   const selectedMemberIds = () => {
     const members = store.state.selectionSet?.members
-    const ids = []
-    for (const candidate of Array.isArray(members) ? members : []) {
-      const id = Number(candidate)
-      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    if (
+      Array.isArray(members) &&
+      members === memberIdCache.source &&
+      members.length === memberIdCache.length
+    ) {
+      return memberIdCache.ids
+    }
+    const ids = dedupePositiveIds(members)
+    if (Array.isArray(members)) {
+      memberIdCache = { source: members, length: members.length, ids }
     }
     return ids
   }
+  let nodeIdCache = { source: undefined, length: -1, kind: undefined, primaryId: undefined, ids: [] }
   const selectedNodeIds = () => {
     const nodes = store.state.selectionSet?.nodes
-    const ids = []
-    for (const candidate of Array.isArray(nodes) ? nodes : []) {
-      const id = Number(candidate)
-      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    const primary = store.state.selection
+    const kind = primary?.kind
+    const primaryId = primary?.id
+    if (
+      Array.isArray(nodes) &&
+      nodes === nodeIdCache.source &&
+      nodes.length === nodeIdCache.length &&
+      kind === nodeIdCache.kind &&
+      primaryId === nodeIdCache.primaryId
+    ) {
+      return nodeIdCache.ids
     }
-    if (store.state.selection?.kind === 'node') {
-      const id = Number(store.state.selection.id)
-      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    let extraId
+    if (kind === 'node') {
+      const id = Number(primaryId)
+      if (Number.isInteger(id) && id > 0) extraId = id
+    }
+    const ids = dedupePositiveIds(nodes, extraId)
+    nodeIdCache = {
+      source: Array.isArray(nodes) ? nodes : undefined,
+      length: Array.isArray(nodes) ? nodes.length : -1,
+      kind,
+      primaryId,
+      ids,
     }
     return ids
   }
@@ -304,8 +350,8 @@ export function createTransformCommands({ api, source, store }) {
   const selectionSignature = () => {
     const selection = store.state.selection
     const primary = selection === null || selection === undefined ? '' : `${selection.kind}:${selection.id}`
-    const members = (store.state.selectionSet?.members ?? []).join(',')
-    const nodes = (store.state.selectionSet?.nodes ?? []).join(',')
+    const members = idListKey(store.state.selectionSet?.members)
+    const nodes = idListKey(store.state.selectionSet?.nodes)
     return `${primary}|${members}|${nodes}|${store.state.locked === true}|${store.state.solving === true}|${String(store.state.analysisStatus?.phase ?? '')}`
   }
   let lastSignature = selectionSignature()

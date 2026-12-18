@@ -16,6 +16,7 @@ import { test } from 'node:test'
 
 import {
   compatibleMembers,
+  countCompatibleSelection,
   endpointAnchorsAt,
   loadTypeLabel,
   memberAcceptsLoad,
@@ -24,7 +25,7 @@ import {
   resolveNodeTarget,
   resolveSelectionTargets,
 } from '../load-target.js'
-import { jointIdAtPoint } from '../nodes.js'
+import { documentNodesOf, jointIdAtPoint } from '../nodes.js'
 import { sampleDocument, sampleDocumentV6, v7Fixture } from './fixtures.js'
 
 /** 一个 6×4 m 的四角面（节点荷载只认角点上的构件端点）。 */
@@ -296,4 +297,42 @@ test('节点荷载的目标只能是结点：孤立结点计入跳过并给出�
   assert.equal(resolved.compatible, 0)
   assert.equal(resolved.isolated, 1)
   assert.match(resolved.skippedReasons.join(' '), /孤立节点/)
+})
+
+test('countCompatibleSelection：与 resolveSelectionTargets 的 compatible 完全同值', () => {
+  const document = documentWithSurface()
+  const allMemberIds = document.members.map((member) => member.id)
+  const allNodeIds = documentNodesOf(document).nodes.map((node) => node.id)
+  // 大选集形态：重复 id、缺失 id、非法值、重复结点都要与完整解析同口径。
+  const selectionSet = {
+    members: [...allMemberIds, 999, 0, -1, 'x', Number.NaN, ...allMemberIds],
+    nodes: [...allNodeIds, allNodeIds[0], 9999, 0, -1, 'x', ...allNodeIds],
+  }
+  for (const type of [
+    'nodal',
+    'displacement',
+    'line',
+    'temperature',
+    'strain',
+    'span-point',
+    'surface',
+    'face-pressure',
+  ]) {
+    const resolved = resolveSelectionTargets(document, selectionSet, type)
+    assert.equal(
+      countCompatibleSelection(document, selectionSet, type),
+      resolved.compatible,
+      `${type} 的兼容目标数必须与完整解析一致`,
+    )
+  }
+  // 畸形输入不抛：与完整解析返回 0 一致。
+  assert.equal(countCompatibleSelection(null, null, 'nodal'), 0)
+  assert.equal(
+    countCompatibleSelection(
+      { members: [null, 1], joints: [] },
+      { members: [null, 1], nodes: [null] },
+      'line',
+    ),
+    0,
+  )
 })

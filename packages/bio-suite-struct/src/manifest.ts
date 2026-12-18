@@ -81,9 +81,6 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           provides: ['structSolvers'],
           capabilities: ['struct.solve'],
           requires: ['bio-plugin-struct-workbench'],
-          config: {
-            standards: 'GB50009-2012, GB50010-2010',
-          },
         },
         {
           id: 'bio-plugin-struct-multistory',

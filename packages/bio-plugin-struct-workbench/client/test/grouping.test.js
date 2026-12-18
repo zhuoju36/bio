@@ -524,6 +524,35 @@ test('store：groupLinks / groupJointIds / groupReferenceCounts 分别计数', (
   assert.deepEqual(store.groupReferenceCounts(999), { members: 0, links: 0, nodes: 0 })
 })
 
+test('store：编组成员索引按文档缓存，顺序 / 去重口径不变且返回副本', () => {
+  const document = v7Fixture({
+    members: [
+      { id: 2, kind: 'frame', points: [[0, 0, 0], [0, 0, 1]], groupIds: [50] },
+      { id: 1, kind: 'frame', points: [[1, 0, 0], [1, 0, 1]], groupIds: [50, 50] },
+      // 同 id 重复出现：整组只收一次（与旧实现的 seen 一致）。
+      { id: 2, kind: 'frame', points: [[2, 0, 0], [2, 0, 1]], groupIds: [50] },
+    ],
+    links: [
+      {
+        id: 70,
+        positions: [[3, 0, 0], [3, 0, 1]],
+        stiffness: [1, 0, 0, 0, 0, 0],
+        groupIds: [50],
+      },
+    ],
+    groups: [
+      { id: 50, kind: '用户编组', name: '南组', membership: 'explicit', attributes: {} },
+    ],
+  })
+  const store = createWorkbenchStore()
+  store.setDocument(document)
+  assert.deepEqual(store.groupMembers(50), [2, 1], '按文档顺序、同 id 只收一次、排除 link')
+  assert.deepEqual(store.groupLinks(50), [70])
+  const first = store.groupMembers(50)
+  first.push(999)
+  assert.deepEqual(store.groupMembers(50), [2, 1], '返回副本，调用方修改不污染缓存')
+})
+
 test('模型树：编组行显示成员总数 = 构件 + 连接 + 节点，并分类标注', () => {
   const store = createWorkbenchStore()
   store.setDocument(documentWithLinksAndNodes())

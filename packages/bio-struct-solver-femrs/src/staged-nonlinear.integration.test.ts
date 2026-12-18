@@ -115,8 +115,6 @@ function solver(): FemrsSolver {
   if (FEMRS_PATH === undefined) throw new Error('未找到 femrs 产物')
   return new FemrsSolver({
     load: createNodeLoader({ modulePath: FEMRS_PATH }),
-    // 让 provenance 里带上可核对的版本信息。
-    standards: ['GB 50017-2017'],
   })
 }
 

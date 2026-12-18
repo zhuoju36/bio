@@ -23,6 +23,7 @@ import {
   wireSupportGeometry,
   worldPerPixel,
   writeWireMemberColors,
+  writeWirePlateColors,
 } from './wire.js'
 
 const close = (actual, expected, tolerance = 1e-9) =>
@@ -419,4 +420,100 @@ test('wirePlateOutlineGeometry：三角面 3 个角点 / 三条边，与四角�
   assert.equal(built.indices[4], 2)
   assert.equal(built.indices[5], 0, '三角面最后一条边回到第 0 个顶点')
   assert.equal(built.indices[6], 3, '第二块板的第一个顶点从累计顶点数开始')
+})
+
+test('writeWirePlateColors：就地改色结果与 fresh wirePlateOutlineGeometry 的 colors 相等', () => {
+  const plates = [
+    {
+      id: 1,
+      corners: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+    },
+    {
+      id: 2,
+      corners: [[2, 0, 0], [3, 0, 0], [3, 1, 0]],
+    },
+    {
+      id: 3,
+      corners: [[4, 0, 0], [5, 0, 0], [5, 1, 0], [4, 1, 0]],
+      inactive: true,
+    },
+    { id: 99, corners: [[0, 0, 0], [1, 0, 0]] }, // 坏板：两角点，跳过
+    { id: 98, corners: [[0, 0, 0], [Number.NaN, 0, 0], [1, 1, 0]] }, // NaN 角点，跳过
+    {
+      id: 4,
+      corners: [[6, 0, 0], [7, 0, 0], [7, 1, 0], [6, 1, 0]],
+    },
+    {
+      id: 5,
+      corners: [[8, 0, 0], [9, 0, 0], [9, 1, 0]],
+    },
+  ]
+  const groupColors = new Map([
+    [1, [1, 0, 0]],
+    [4, [0, 1, 0]],
+    [5, [0, 0, 1]],
+  ])
+  const cases = [
+    { label: '未选', options: {} },
+    { label: '单选旧口径', options: { selectedId: 2 } },
+    { label: '多选', options: { selectedIds: new Set([1, 4, 5]) } },
+    { label: '集合优先于旧 selectedId', options: { selectedId: 1, selectedIds: new Set([2]) } },
+    { label: '选中但未激活 → 未激活色', options: { selectedIds: new Set([3]) } },
+    { label: '未激活列表 + 分组色', options: { inactiveIds: [1, 3], groupColors } },
+    { label: '选中/未激活/组色混合', options: { selectedIds: new Set([2]), inactiveIds: [5], groupColors } },
+    { label: '全部取消选中恢复', options: { selectedIds: new Set(), groupColors } },
+  ]
+  const freshBase = wirePlateOutlineGeometry(plates)
+  const target = freshBase.colors.slice()
+  for (const { label, options } of cases) {
+    const expected = wirePlateOutlineGeometry(plates, options)
+    // 先把整份数组写成哨兵值，确保每一块板（含 3/4 角点混排）都被重写。
+    target.fill(9)
+    const written = writeWirePlateColors(target, plates, options)
+    assert.equal(written, expected.plateCount, `${label}：写入板数`)
+    assert.deepEqual([...target], [...expected.colors], `${label}：就地颜色必须与新建批次相等`)
+  }
+  // 三角面只占 3 个顶点、四角面占 4 个：逐块颜色都取到自己的 id。
+  const selectedTri = wirePlateOutlineGeometry(plates, { selectedIds: new Set([2]) })
+  assertColor([...selectedTri.colors.slice(12, 15)], WIRE_STYLE.plateSelected, '三角板第 1 个顶点为选中色')
+  assertColor([...selectedTri.colors.slice(18, 21)], WIRE_STYLE.plateSelected, '三角板第 3 个顶点为选中色')
+  assertColor([...selectedTri.colors.slice(21, 24)], WIRE_STYLE.inactive, '四角未激活板第 1 个顶点为未激活色')
+  assertColor([...selectedTri.colors.slice(30, 33)], WIRE_STYLE.inactive, '四角未激活板第 4 个顶点为未激活色')
+  // 非法目标不抛，返回 0。
+  assert.equal(writeWirePlateColors(null, plates), 0)
+  assert.equal(writeWirePlateColors([], plates), 0)
+  // 目标容量不足时只写放得下的整块板，不越界、不抛。
+  const tiny = new Float32Array(12)
+  assert.equal(writeWirePlateColors(tiny, plates, { selectedIds: new Set([1]) }), 1)
+  assert.equal(tiny.length, 12)
+})
+
+test('writeWirePlateColors：同一数组反复选中/取消/分组切换不重建，颜色始终与 fresh 一致', () => {
+  const plates = Array.from({ length: 12 }, (_, index) => ({
+    id: index + 1,
+    corners:
+      index % 2 === 0
+        ? [[index, 0, 0], [index + 1, 0, 0], [index + 1, 1, 0], [index, 1, 0]]
+        : [[index, 0, 0], [index + 1, 0, 0], [index + 1, 1, 0]],
+  }))
+  const target = wirePlateOutlineGeometry(plates).colors
+  const groupColors = new Map([[2, [0.5, 0.25, 0.125]], [7, [0.1, 0.2, 0.3]]])
+  const options = { inactiveIds: [3], groupColors }
+
+  writeWirePlateColors(target, plates, { ...options, selectedIds: new Set([1, 2, 7, 3]) })
+  assert.deepEqual([...target], [...wirePlateOutlineGeometry(plates, { ...options, selectedIds: new Set([1, 2, 7, 3]) }).colors])
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.plateSelected, '板 1 选中')
+  assertColor([...target.slice(12, 15)], WIRE_STYLE.plateSelected, '板 2（三角面）选中优先于组色')
+  assertColor([...target.slice(21, 24)], WIRE_STYLE.inactive, '板 3 未激活优先于选中')
+  // 取消选中：与同一组选项新建的批次颜色逐字节一致。
+  writeWirePlateColors(target, plates, { ...options, selectedIds: new Set() })
+  assert.deepEqual(
+    [...target],
+    [...wirePlateOutlineGeometry(plates, options).colors],
+    '取消选中恢复组色/未激活色，不残留选中色',
+  )
+  // 取消选中后分组色回到轮廓上（选中/未激活仍是更强信号）。
+  assertColor([...target.slice(12, 15)], [0.5, 0.25, 0.125], '板 2 未选时用组色')
+  assertColor([...target.slice(63, 66)], [0.1, 0.2, 0.3], '板 7 未选时用组色')
+  assertColor([...target.slice(21, 24)], WIRE_STYLE.inactive, '板 3 保持未激活色')
 })

@@ -295,6 +295,16 @@ export function solidSectionOf(
   return { id, name, family: 'solid', materialId }
 }
 
+/** 索截面（材料 + 面积，不存 I / J）。 */
+export function cableSectionOf(
+  id: string,
+  name: string,
+  materialId: string,
+  area: number,
+): CableSection {
+  return { id, name, family: 'cable', materialId, area }
+}
+
 /**
  * CFST 圆管混凝土柱截面（组合）：外钢管（`role: 'tube'`）+ 核心混凝土。
  *
@@ -717,6 +727,8 @@ function partLabel(part: SectionPart): string {
       return `角钢 ${formatLength(part.legA)}×${formatLength(part.legB)}×${formatLength(part.thickness)}`
     case 'zed':
       return `Z 形 ${formatLength(part.height)}×${formatLength(part.flangeWidth)}×${formatLength(part.webThickness)}×${formatLength(part.flangeThickness)}`
+    case 'general':
+      return `通用截面 A=${Number(part.A.toPrecision(6))} m²`
     case 'rebar-layer':
       return `${String(part.barCount)}Φ${formatLength(part.barDiameter)} 钢筋层`
   }

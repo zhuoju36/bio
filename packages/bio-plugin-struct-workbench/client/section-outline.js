@@ -537,6 +537,19 @@ export function sectionPartOutline(part) {
   if (part === null || typeof part !== 'object') return null
   const offset = Array.isArray(part.offset) && part.offset.length === 2 ? part.offset : [0, 0]
   if (!Number.isFinite(offset[0]) || !Number.isFinite(offset[1])) return null
+  if (part.shape === 'general') {
+    // 通用截面没有可反推的轮廓；用等面积圆只作预览占位，A/I/J 的权威值
+    // 仍来自 part 的显式特性。不能把这个圆当成真实几何去做规范验算。
+    if (!isPositiveNumber(part.A)) return null
+    const contours = translateContours(
+      [circleContour(Math.sqrt(part.A / Math.PI))],
+      offset[0],
+      offset[1],
+    )
+    const stats = contoursStats(contours)
+    if (stats === null) return null
+    return { contours, width: stats.width, height: stats.height }
+  }
   if (part.shape === 'rebar-layer') {
     if (!isPositiveNumber(part.barDiameter) || !Array.isArray(part.positions)) return null
     if (part.positions.length === 0) return null

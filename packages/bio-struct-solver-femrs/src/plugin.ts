@@ -30,8 +30,8 @@ import { FEMRS_SUPPORTED_ANALYSIS_TYPES, FEMRS_SUPPORTED_TYPES, FemrsSolver } fr
  *
  * 这些字段直接进 `FemrsSolverOptions` / 内核调用，因此改配置会改变**结果**：
  *  `femrsModule` 决定加载哪份 WASM 内核；`femrsSidecarBin` /
- *  `femrsBackendPolicy` 决定原生 sidecar 的接入与回退策略；`standards` 写进
- *  provenance（计算书要引用）；`gravity` 决定自重工况的加速度
+ *  `femrsBackendPolicy` 决定原生 sidecar 的接入与回退策略；`gravity`
+ * 决定自重工况的加速度
  *  （`LoadCase.gravity` 是系数，要乘上它）。
  */
 export const FEMRS_CONFIG = defineConfig({
@@ -62,12 +62,6 @@ export const FEMRS_CONFIG = defineConfig({
         'auto = 原生优先（握手/能力不足在求解开始前回退 WASM 并记录原因）；' +
         'native = 强制原生（不回退）；wasm = 强制 WASM。结果溯源记录实际后端',
     },
-    standards: {
-      kind: 'string',
-      label: '规范版本',
-      default: '',
-      description: '写进溯源供计算书引用，例如「GB 50009-2012, GB 50017-2017」；逗号或分号分隔',
-    },
     gravity: {
       kind: 'number',
       label: '重力加速度（m/s²）',
@@ -85,8 +79,6 @@ export interface FemrsSolverPluginConfig {
   readonly femrsModule?: string
   readonly femrsSidecarBin?: string
   readonly femrsBackendPolicy?: 'auto' | 'native' | 'wasm'
-  /** 逗号 / 分号分隔的规范版本列表。 */
-  readonly standards?: string
   readonly gravity?: number
 }
 
@@ -100,15 +92,6 @@ export interface FemrsSolverPluginConfig {
  */
 interface SolversContext extends Context {
   readonly structSolvers: StructSolverRegistry
-}
-
-/** 把逗号 / 分号分隔的规范字符串拆成列表；空项丢弃，避免 `['', '']` 进 provenance。 */
-function parseStandards(text: string | undefined): readonly string[] {
-  if (text === undefined) return []
-  return text
-    .split(/[,;，；]/)
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0)
 }
 
 /**
@@ -201,7 +184,6 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
       )
     }
 
-    const standards = parseStandards(config.standards)
     this.sidecarResolution = resolveFemrsSidecarBinary({
       ...(config.femrsSidecarBin ? { configBinaryPath: config.femrsSidecarBin } : {}),
     })
@@ -220,7 +202,6 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
       ...(config.femrsBackendPolicy === undefined
         ? {}
         : { backendPolicy: config.femrsBackendPolicy }),
-      ...(standards.length > 0 ? { standards } : {}),
       ...(config.gravity === undefined ? {} : { gravity: config.gravity }),
     })
 

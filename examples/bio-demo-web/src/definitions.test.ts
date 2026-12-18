@@ -228,7 +228,7 @@ test('材料：E ≤ 0 被拒绝，字段是 material.elastic.E，文档没有�
   assert.equal(store.undo(), false)
 })
 
-test('材料：ν 越界 / 密度非正 / α 为负 / 名称为空都指出具体字段', () => {
+test('材料：ν 越界 / 密度为负 / α 为负 / 名称为空都指出具体字段', () => {
   const { service } = createHarness()
   const elasticOf = (override: Record<string, unknown>) => ({
     action: 'create',
@@ -241,7 +241,7 @@ test('材料：ν 越界 / 密度非正 / α 为负 / 名称为空都指出具�
   for (const [override, field, text] of [
     [{ nu: 0.5 }, 'material.elastic.nu', /elastic\.nu/],
     [{ nu: -1 }, 'material.elastic.nu', /elastic\.nu/],
-    [{ density: 0 }, 'material.elastic.density', /elastic\.density/],
+    [{ density: -1 }, 'material.elastic.density', /elastic\.density/],
     [{ alpha: -1e-5 }, 'material.elastic.alpha', /elastic\.alpha/],
     [{ name: '   ' }, 'material.name', /材料名称不能为空/],
     [{ kind: '外星材料' }, 'material.kind', /材料种类/],
@@ -257,6 +257,20 @@ test('材料：ν 越界 / 密度非正 / α 为负 / 名称为空都指出具�
     assert.equal(result.error.field, field)
     assert.match(result.error.message, text)
   }
+})
+
+test('材料：density=0 可作为无质量材料创建', () => {
+  const { service } = createHarness()
+  const result = materialDefinitionRequest(service, {
+    action: 'create',
+    material: {
+      name: '无质量材料',
+      kind: 'concrete',
+      elastic: { E: 3e7, nu: 0.2, density: 0 },
+    },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(requireMaterial(service, '无质量材料').elastic.density, 0)
 })
 
 test('材料：timber 种类与顺纹设计强度（ft0 / fc0 / fm / fv）可写入；负值被拒绝', () => {

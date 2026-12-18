@@ -413,7 +413,7 @@ test('关闭守卫：参数改过未生成要确认；未改过 / 生成成功�
   }
 })
 
-test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式提示且插件继续装配）', () => {
+test('功能区：apply 不再注册 struct.model.grid（轴网生成按钮与组已移除）', () => {
   const doc = createStubDocument()
   const { source } = createGenerationSource()
   const commands = []
@@ -433,36 +433,10 @@ test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式�
 
   const dispose = plugin.apply(api)
   assert.equal(typeof dispose, 'function')
-  // 插件现在注册多条命令（轴网生成 + 材料/截面定义），这里只钉轴网生成这一条。
-  const grid = commands.find((command) => command.id === 'struct.model.grid')
-  assert.ok(grid !== undefined, '应注册 struct.model.grid')
-  assert.equal(grid.title(), translate('zh-CN', 'workbench.model.grid'))
-  assert.equal(grid.tab, 'define')
-  assert.equal(grid.group, 'generate')
-  assert.equal(grid.groupLabel(), translate('zh-CN', 'workbench.group.generate'))
-  assert.equal(grid.size, 'large')
-
-  // 点击命令 → 打开对话框（命令里的 source 就是 api.structWorkbench）。
-  grid.run()
-  assert.equal(host.opened.length, 1)
-  assert.equal(host.opened[0].options.title, translate('zh-CN', 'workbench.generate.title'))
-  host.last().handle.close()
+  assert.equal(commands.some((command) => command.id === 'struct.model.grid'), false)
+  assert.equal(commands.some((command) => command.group === 'generate'), false)
   dispose()
-
-  // ② 重复 id（骨架占位还没删）：不能抛，必须显式提示，其余装配照常。
-  const duplicateApi = {
-    ...api,
-    registerRibbonCommand() {
-      throw new Error('功能区命令 id 重复：struct.model.grid')
-    },
-  }
-  const disposeDuplicate = plugin.apply(duplicateApi)
-  assert.equal(typeof disposeDuplicate, 'function')
-  assert.equal(notifications.at(-1)?.kind, 'error')
-  assert.match(notifications.at(-1)?.message ?? '', /骨架占位/)
-  disposeDuplicate()
 })
-
 
 /* ─────────────────────────── 轴线参照（ADR-0070 M3） ─────────────────────────── */
 

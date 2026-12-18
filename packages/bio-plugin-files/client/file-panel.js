@@ -40,7 +40,7 @@ export const WORKSPACE_FILES_PANEL_ID = 'bio-plugin-files.workspace'
 /** 只读列目录端点。 */
 export const WORKSPACE_FILES_ENDPOINT = '/api/workspace/files'
 
-/** 工作区根目录列表端点（面板顶部的根选择器从这里来）。 */
+/** 工作区根目录列表端点（刷新/添加目录时重读；面板不再显示根选择器）。 */
 export const WORKSPACE_ROOTS_ENDPOINT = '/api/workspace/roots'
 
 /** 目录路径的最后一段，作为新根的默认名称（两端分隔符都认）。 */
@@ -82,27 +82,7 @@ const STYLES = `
 .bio-files-title {
   font-weight: 600;
   letter-spacing: 0.2px;
-}
-.bio-files-root-select {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 46%;
-  height: 22px;
-  padding: 0 4px;
-  border: 1px solid #2a3a49;
-  border-radius: var(--bio-radius-md);
-  background: #101922;
-  color: var(--bio-text, #d7e2ec);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.bio-files-root-select:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 1px var(--bio-accent, #4cc2ff);
-}
-.bio-files-root-select[hidden] {
-  display: none;
+  white-space: nowrap;
 }
 .bio-files-spacer {
   flex: 1 1 auto;
@@ -112,22 +92,23 @@ const STYLES = `
   flex: none;
   height: 22px;
   padding: 0 9px;
-  border: 1px solid #2f6b8a;
+  border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-md);
-  background: #17384a;
-  color: var(--bio-text, #d7e2ec);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
 }
 .bio-files-refresh:hover,
 .bio-files-retry:hover {
-  background: #1e4a62;
+  background: var(--bio-hover);
+  border-color: var(--bio-line-hover);
 }
 .bio-files-refresh:focus-visible,
 .bio-files-retry:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 1px var(--bio-accent, #4cc2ff);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
 }
 .bio-files-root {
   overflow: hidden;
@@ -155,12 +136,12 @@ const STYLES = `
   cursor: pointer;
 }
 .bio-files-entry.is-dir:hover {
-  background: #16202b;
+  background: var(--bio-hover);
 }
 .bio-files-entry.is-dir:focus-visible {
   outline: none;
-  background: #1a2834;
-  box-shadow: inset 0 0 0 1px #2f6b8a;
+  background: var(--bio-hover);
+  box-shadow: inset 0 0 0 1px var(--bio-accent-border);
 }
 .bio-files-arrow {
   flex: none;
@@ -190,7 +171,7 @@ const STYLES = `
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #ffb4b4;
+  color: var(--bio-error-text);
   white-space: normal;
 }
 .bio-files-error-text {
@@ -271,10 +252,7 @@ export function createWorkspaceFilesPanel(options = {}) {
       }
       const titleRow = el(doc, 'div', 'bio-files-title-row')
       const titleEl = el(doc, 'span', 'bio-files-title')
-      // 根选择器：多根时切换浏览的是哪个根；只有一个根时仍显示（用户能确认
-      // "现在看的是哪个根"），不隐藏以免布局跳动。
-      const rootSelect = el(doc, 'select', 'bio-files-root-select')
-      rootSelect.setAttribute('data-role', 'files-root-select')
+      // 根选择器已移除：面板只显示当前根路径，刷新/添加目录按钮保留。
       const spacer = el(doc, 'span', 'bio-files-spacer')
       const refreshButton = el(doc, 'button', 'bio-files-refresh')
       refreshButton.type = 'button'
@@ -291,7 +269,7 @@ export function createWorkspaceFilesPanel(options = {}) {
       listEl.setAttribute('role', 'tree')
       const footer = el(doc, 'div', 'bio-files-footer')
 
-      titleRow.append(titleEl, rootSelect, spacer)
+      titleRow.append(titleEl, spacer)
       if (openDirectoryButton !== null) titleRow.append(openDirectoryButton)
       titleRow.append(refreshButton)
       head.append(projectRow, titleRow, rootPathEl)
@@ -589,25 +567,6 @@ export function createWorkspaceFilesPanel(options = {}) {
         return element
       }
 
-      /** 根选择器：选项 = 根名（完整路径在 title），当前根被选中。 */
-      function renderRootSelect() {
-        rootSelect.textContent = ''
-        rootSelect.hidden = state.roots.length === 0
-        rootSelect.setAttribute('aria-label', t('files.root-select-label'))
-        rootSelect.title = t('files.root-select-label')
-        for (const root of state.roots) {
-          const option = el(doc, 'option', undefined, root.exists ? root.name : `${root.name}（${t('files.root-missing')}）`)
-          option.value = root.id
-          // `<option>` 的 title 在部分浏览器里不显示；同时塞进 label，展开时
-          // 用户能看到完整路径。
-          option.title = root.path
-          option.label = `${root.name} — ${root.path}`
-          rootSelect.append(option)
-        }
-        if (state.rootId !== null) rootSelect.value = state.rootId
-        rootSelect.disabled = state.roots.length <= 1
-      }
-
       function renderHeader() {
         titleEl.textContent = t('files.panel.title')
         refreshButton.textContent = t('files.refresh')
@@ -618,7 +577,6 @@ export function createWorkspaceFilesPanel(options = {}) {
         }
         footer.textContent = t('files.readonly')
         listEl.setAttribute('aria-label', t('files.list-label'))
-        renderRootSelect()
 
         const currentRoot =
           state.rootId === null
@@ -698,15 +656,6 @@ export function createWorkspaceFilesPanel(options = {}) {
         renderHeader()
         renderList()
       }
-
-      rootSelect.addEventListener('change', () => {
-        const next = rootSelect.value
-        if (next === '' || next === state.rootId) return
-        state.rootId = next
-        // 切根 = 换一棵树：中止在飞请求、清掉旧根的子树/错误，再从新根列起。
-        abortInflight()
-        void loadRoot()
-      })
 
       refreshButton.addEventListener('click', refresh)
       if (openDirectoryButton !== null && openDirectory !== null) {

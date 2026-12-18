@@ -243,7 +243,7 @@ BiO 结果按工况类型判别（`SolveResult` / `CaseOutcome`：
 | 时程 | `TimeHistoryOutcome`：`solver.ts:1053-1105`（时间、位移/速度/加速度、`peak`、能量字段说明） | 无（分析缺失） | **缺失**。内核 `TransientResult` 给 `time`、`displacements`、`velocities`、`accelerations`、`spring_forces`、`energy`（总能量，`transient.rs:275-298`）。注意 BiO 契约的 `energy` 拆分（动能/应变能/阻尼）当前明确不提供（`solver.ts:1071-1078`），属于共同缺口。 |
 | 阶段结果 | `StagedSolveStageOutcome` / `StagedSolveResult`：`packages/bio-struct-analysis/src/solver.ts:1588-1623` | 无 | **缺失**。内核 `StagedNonlinearStageResult` 有 `displacements`、`reactions`、`iterations`、`converged`、`activated`、`element_forces`（`staged.rs:232-256`）。 |
 | 续算链结果 | `ChainSolveResult`：`packages/bio-struct-analysis/src/solver.ts:1668-1681` | 无 | **缺失**。 |
-| 溯源 `Provenance` | `Provenance`：`packages/bio-struct-analysis/src/solver.ts:41-65`；`SolveResult.provenance`：`1429-1436` | 只有握手里的 `kernelVersion`（`sidecar.rs:188-195`）；单个 `Result` 无 provenance | **缺失**。需在适配层/协议层组装 `solverId/version/kernelVersion/inputHash/elementTypes/timestamp/standards` 等；sidecar 至少有 `kernelVersion`，但需明确是否由 sidecar 返回 `inputHash` 等。 |
+| 溯源 `Provenance` | `Provenance`：`packages/bio-struct-analysis/src/solver.ts:41-65`；`SolveResult.provenance`：`1429-1436` | 只有握手里的 `kernelVersion`（`sidecar.rs:188-195`）；单个 `Result` 无 provenance | **缺失**。需在适配层/协议层组装 `solverId/version/kernelVersion/inputHash/elementTypes/timestamp` 等；sidecar 至少有 `kernelVersion`，但需明确是否由 sidecar 返回 `inputHash` 等。 |
 | 结果错误码 | sidecar `Error { code, message }`（`sidecar.rs:243-248`） | BiO 目前主要以错误原文/错误类型呈现 | 需要映射策略；不要把内核 `NOT_IMPLEMENTED` 静默吞掉（BiO 的强制原则见 `solver.ts:158-186` 等）。 |
 
 补充：sidecar 的 `Modal` payload **已有** `periodsS`（`sidecar.rs:265-267`），BiO 结果

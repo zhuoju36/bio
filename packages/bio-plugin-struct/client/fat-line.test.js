@@ -14,9 +14,11 @@ import test from 'node:test'
 import {
   FAT_LINE,
   FAT_LINE_LAYERS,
+  createFatLineIndex,
   createFatLineLayer,
   mergeFatLineSegments,
   selectedFatLineSegments,
+  selectedFatLineSegmentsFromIndex,
 } from './fat-line.js'
 
 const MEMBERS = [
@@ -188,4 +190,102 @@ test('fatLine layer：某一层创建失败时另一层仍然保留（不整层�
   })
   assert.equal(layer.update(selectedFatLineSegments(MEMBERS, [1])), 1)
   assert.equal(layer.size(), 1)
+})
+
+test('fatLine index：只按选中 id 取描述符，结果与全量扫描逐项一致', () => {
+  const plates = [
+    { id: 10, corners: [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]] },
+    { id: 11, corners: [[3, 0, 0], [4, 0, 0], [4, 1, 0]] }, // 三角面：无发光线（旧口径只认 ≥4）
+  ]
+  const visuals = [
+    { id: 20, corners: [[5, 0, 0], [6, 0, 0], [6, 1, 0], [5, 1, 0]], inactive: false },
+    // 同一 id 既有板轮廓又有面视觉行：板轮廓在前，优先。
+    { id: 10, corners: [[9, 9, 9], [8, 8, 8], [7, 7, 7], [6, 6, 6]] },
+  ]
+  const allEntries = [...MEMBERS, ...plates, ...visuals]
+  const index = createFatLineIndex(allEntries)
+
+  for (const selected of [
+    [1],
+    [3, 1],
+    [10, 1, 20],
+    [11],
+    [1, 2, 3, 10, 20, 999],
+    [],
+  ]) {
+    const fromIndex = selectedFatLineSegmentsFromIndex(index, new Set(selected))
+    const scanned = selectedFatLineSegments(allEntries, new Set(selected))
+    assert.deepEqual(
+      [...fromIndex],
+      [...scanned],
+      `选中 ${JSON.stringify(selected)}：按 id 取与全量扫描必须一致`,
+    )
+  }
+
+  // 同一 id 只出现一次：index 里板轮廓的 10 压过面视觉行的重复 10。
+  const plateOnly = selectedFatLineSegmentsFromIndex(index, [10])
+  assert.deepEqual([...plateOnly], [
+    0, 0, 0, 2, 0, 0,
+    2, 0, 0, 2, 2, 0,
+    2, 2, 0, 0, 2, 0,
+    0, 2, 0, 0, 0, 0,
+  ])
+  // 填充面视觉行（无轮廓批次）仍由索引提供发光角点。
+  assert.deepEqual([...selectedFatLineSegmentsFromIndex(index, [20])], [
+    5, 0, 0, 6, 0, 0,
+    6, 0, 0, 6, 1, 0,
+    6, 1, 0, 5, 1, 0,
+    5, 1, 0, 5, 0, 0,
+  ])
+})
+
+test('fatLine index：选中 id 之外的一条描述符都不查（不再扫描 8 万条）', () => {
+  class TrackingMap extends Map {
+    constructor(entries) {
+      super(entries)
+      this.gets = []
+    }
+    get(key) {
+      this.gets.push(key)
+      return super.get(key)
+    }
+  }
+  const entries = Array.from({ length: 5000 }, (_, index) => ({
+    id: index + 1,
+    from: [index, 0, 0],
+    to: [index, 0, 3],
+  }))
+  const built = createFatLineIndex(entries)
+  const byId = new TrackingMap(built.byId)
+  const index = { byId, order: built.order }
+  const selected = new Set([7, 4321, 999999])
+  const positions = selectedFatLineSegmentsFromIndex(index, selected)
+  assert.deepEqual([...byId.gets].sort((a, b) => a - b), [7, 4321, 999999], '只查选中的 3 个 id')
+  assert.equal(positions.length, 2 * 6, '只输出命中的 2 条线段')
+  assert.deepEqual(
+    [...positions],
+    [6, 0, 0, 6, 0, 3, 4320, 0, 0, 4320, 0, 3],
+    '输出顺序仍跟随描述符顺序',
+  )
+})
+
+test('fatLine index：未激活先出现不占位，同 id 后面的可画描述符仍生效；坏条目被忽略', () => {
+  const entries = [
+    { id: 1, from: [0, 0, 0], to: [1, 0, 0], inactive: true },
+    { id: 1, from: [0, 0, 0], to: [2, 0, 0] },
+    { id: 2, from: [0, 0, 0], to: [0, 0, 0] }, // 零长
+    { id: 2, corners: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]] }, // 后面同 id 的板可画
+    { id: 3, from: [0, 0, 0], to: [Number.NaN, 0, 0] },
+    null,
+  ]
+  const index = createFatLineIndex(entries)
+  assert.deepEqual([...selectedFatLineSegmentsFromIndex(index, [1])], [0, 0, 0, 2, 0, 0])
+  assert.equal(selectedFatLineSegmentsFromIndex(index, [2]).length, 4 * 6, '零长条目不占位')
+  assert.equal(selectedFatLineSegmentsFromIndex(index, [3]).length, 0)
+
+  // 畸形索引 / 空选择不抛。
+  assert.equal(selectedFatLineSegmentsFromIndex(null, [1]).length, 0)
+  assert.equal(selectedFatLineSegmentsFromIndex(index, null).length, 0)
+  assert.equal(selectedFatLineSegmentsFromIndex({}, [1]).length, 0)
+  assert.equal(createFatLineIndex(null).byId.size, 0)
 })

@@ -32,7 +32,7 @@
 ## 窗口结构
 
 ```
-header（标题 + 可选 description + 关闭）
+header（主标题 + 可选标题右侧状态标记 + 关闭）
 errorStrip（role=alert，默认 hidden）
 statusStrip（role=status，默认 hidden）
 body（flex:1，可滚动；单内容块撑满）
@@ -43,7 +43,8 @@ footer（sticky，44px；取消在左、主操作在右）
   `body > :only-child` 允许收缩，避免下拉把窗口顶宽。
 - 错误条只放“为什么提交不了”的整体错误；字段错误就地显示，**同一错误不重复**。
 - `setError(null)` 收起；`setBusy(true)` 禁用 ✕/Esc/遮罩关闭并说明原因。
-- `description` 用一句话说明影响/后果，不重复标题。
+- 标题栏只显示主标题，不渲染副标题；说明文案放进正文（例如表单上方的 hint）。
+  旧插件传入的 `description` / `setDescription` 保留为兼容空操作，不占标题栏高度。
 
 ## 键盘 / 焦点
 

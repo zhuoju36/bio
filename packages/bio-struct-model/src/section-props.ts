@@ -83,11 +83,11 @@ export function equivalentDensity(
     throw new Error(`换算截面面积 A=${String(A)} 不是正的有限数，无法给出等效密度。`)
   }
   const density = massPerLength / A
-  if (!(Number.isFinite(density) && density > 0)) {
+  if (!(Number.isFinite(density) && density >= 0)) {
     throw new Error(
-      `等效质量密度 ρ_eq=${String(density)} 不是正的有限数（massPerLength=${String(
+      `等效质量密度 ρ_eq=${String(density)} 不是非负有限数（massPerLength=${String(
         massPerLength,
-      )} kg/m，A=${String(A)} m²）；组合截面的分区密度必须为正。`,
+      )} kg/m，A=${String(A)} m²）；组合截面的分区密度不得为负。`,
     )
   }
   return density
@@ -142,10 +142,10 @@ export function resolveStructMaterial(material: StructMaterial): ResolvedMateria
         '没有它们无法派生刚度与自重，派生不猜默认值。',
     )
   }
-  if (!(Number.isFinite(elastic.density) && elastic.density > 0)) {
+  if (!(Number.isFinite(elastic.density) && elastic.density >= 0)) {
     throw new Error(
       `材料 ${material.name}（id ${JSON.stringify(material.id)}）的 density=${String(elastic.density)} ` +
-        '不是正的有限数（kN/m³）；非正值会让自重变成 0 或反向。',
+        '不是非负有限数（kN/m³）；负值会让自重反向（0 = 显式无质量）。',
     )
   }
   return {
@@ -285,6 +285,9 @@ export function partShapeParams(part: SectionPart):
         shape: 'box',
         params: { b: part.width, h: part.height, t: part.wallThickness },
       }
+    case 'general':
+      // 通用截面直接携带 A / J / Iv / Iw，不经过任何内置形状公式。
+      return undefined
     case 'rebar-layer':
       return undefined
   }
@@ -339,6 +342,37 @@ export function partGeometry(part: SectionPart): {
   readonly centroid: readonly [number, number]
 } {
   if (part.shape === 'rebar-layer') return rebarLayerGeometry(part)
+  if (part.shape === 'general') {
+    const { A, Iv, Iw, J } = part
+    if (
+      !(
+        Number.isFinite(A) &&
+        A > 0 &&
+        Number.isFinite(Iv) &&
+        Iv > 0 &&
+        Number.isFinite(Iw) &&
+        Iw > 0 &&
+        Number.isFinite(J) &&
+        J > 0
+      )
+    ) {
+      throw new Error(
+        `截面 part ${part.id} 的通用截面特性必须为有限正数：` +
+          `A=${String(A)}、Iv=${String(Iv)}、Iw=${String(Iw)}、J=${String(J)}。`,
+      )
+    }
+    return {
+      geometry: {
+        A,
+        Iv,
+        Iw,
+        J,
+        Asv: part.Asv ?? (5 / 6) * A,
+        Asw: part.Asw ?? (5 / 6) * A,
+      },
+      centroid: [0, 0],
+    }
+  }
   const mapped = partShapeParams(part)
   if (mapped === undefined) {
     throw new Error(
@@ -518,7 +552,15 @@ export function frameSectionGeometry(
     const material = materialOf(part)
     const n = material.E / reference.E
     const { geometry } = partGeometry(part)
-    if (parts.length === 1 && part.shape !== 'rebar-layer') {
+    if (parts.length === 1 && part.shape === 'general') {
+      uniformExtras = {
+        Wv: part.Wv,
+        Ww: part.Ww,
+        WplV: part.WplV,
+        WplW: part.WplW,
+        principalAngle: 0,
+      }
+    } else if (parts.length === 1 && part.shape !== 'rebar-layer') {
       const mapped = partShapeParams(part)
       const spec = mapped === undefined ? undefined : SECTION_SHAPE_REGISTRY.get(mapped.shape)
       if (mapped !== undefined && spec !== undefined) {
@@ -630,6 +672,11 @@ function partExtent(part: SectionPart, axis: 'y' | 'z'): number {
       return axis === 'y' ? part.legB : part.legA
     case 'box':
       return axis === 'y' ? part.width : part.height
+    case 'general':
+      // 通用截面只保留可选的高度（温度梯度用），没有可反推的宽度。
+      return axis === 'z' && typeof part.h === 'number' && Number.isFinite(part.h) && part.h > 0
+        ? part.h
+        : 0
     case 'rebar-layer': {
       const { centroid } = rebarLayerGeometry(part)
       let min = Number.POSITIVE_INFINITY

@@ -38,7 +38,9 @@ import {
   frameSectionDerived,
   materialSummary,
   partLabel,
+  sectionFamilyOfMemberKind,
   sectionLabelOf,
+  sectionMaterialIds,
   sectionMaterialsOf,
 } from './section-summary.js'
 import { solidIssueCodeText, solidIssuesFrom } from './solid-diagnostics.js'
@@ -63,7 +65,6 @@ import { normalizeGroupColorInput } from './group-dialog.js'
 import {
   documentNodesOf,
   findJoint,
-  findNode,
   jointPointOf,
   memberJointIds,
 } from './nodes.js'
@@ -261,6 +262,251 @@ function intersectEntityRows(entities, multiValue) {
 }
 
 /**
+ * 多选精确交集的上限（选中 id 总数，含重复 / 缺失 id）。
+ *
+ * 为什么是 100：小选集逐实体构建完整属性再求交集是用户最需要的精确语义
+ * （共同的截面 / 材料 / 释放逐行给出，不同的写「多种」）。实测（GJY-ZJ
+ * 实际文档、Node、索引缓存预热后）100 个对象走精确交集约 10ms，仍在一次
+ * 重绘可接受的范围内；再往上成本近似线性增长（原实现 1 000 构件 + 1 000
+ * 节点约 1.7s、5 000 + 5 000 约 9s），框选时属性面板会明显卡顿。超过阈值
+ * 改为 O(选中数) 的摘要统计，不再逐实体构建属性行。
+ */
+export const MULTI_SELECTION_EXACT_LIMIT = 100
+
+/** 节点视图按文档 + 结点数组身份缓存 id 索引（`findNode` 是 O(n) 线性查找）。 */
+const nodeViewIndexCache = new WeakMap()
+
+/**
+ * 按 id 找结点视图条目；语义与 `findNode(documentNodesOf(document).nodes, id)`
+ * 一致（只认有限数字 id，同 id 取结点表里的那一条），但把每次 O(n) 的线性
+ * 扫描换成一次建表 + O(1) 查询。结点表本身已按文档身份缓存。
+ */
+function findNodeView(document, id) {
+  const wanted = finiteNumber(id)
+  if (wanted === undefined) return undefined
+  const { nodes } = documentNodesOf(document)
+  let cached = nodeViewIndexCache.get(document)
+  if (cached === undefined || cached.list !== nodes) {
+    const ids = new Map()
+    for (const node of nodes) ids.set(node.id, node)
+    cached = { list: nodes, ids }
+    nodeViewIndexCache.set(document, cached)
+  }
+  return cached.ids.get(wanted)
+}
+
+/** 构件引用的截面 id（与单根属性面板同一口径：非空字符串才算引用）。 */
+function memberSectionIdOf(member) {
+  return typeof member?.sectionId === 'string' && member.sectionId !== ''
+    ? member.sectionId
+    : undefined
+}
+
+const SECTION_COLLECTION_OF_FAMILY = Object.freeze({
+  frame: 'frameSections',
+  surface: 'surfaceSections',
+  solid: 'solidSections',
+  cable: 'cableSections',
+})
+
+/**
+ * 摘要路径取构件引用的截面定义（按族选集合，走文档索引缓存 O(1)）。
+ *
+ * 只在缓存未命中时才扫描文档：命中优先按构件族查对应集合，跨族兜底保持
+ * 与单根属性面板 `findMemberSection` 一致的容错。结果按 `族|id` 在本轮
+ * 摘要内复用，同一截面不会被重复解析。
+ */
+function summarySectionOf(document, member, cache) {
+  const sectionId = memberSectionIdOf(member)
+  if (sectionId === undefined) return undefined
+  const family = sectionFamilyOfMemberKind(member?.kind)
+  const collection = SECTION_COLLECTION_OF_FAMILY[family]
+  const key = `${collection ?? '*'}|${sectionId}`
+  if (cache.has(key)) return cache.get(key)
+  let section =
+    collection === undefined ? undefined : findDocumentById(document, collection, sectionId)
+  if (section === undefined) section = findSectionDefinitionById(document, sectionId)
+  cache.set(key, section)
+  return section
+}
+
+/** 摘要里的截面文本与单根属性面板一致：`名称 #id` / 未指定 / 不在文档中。 */
+function summarySectionLabel(section, sectionId) {
+  if (sectionId === undefined) return t('workbench.unspecified')
+  if (section === undefined) return `#${sectionId}${t('workbench.not-in-document')}`
+  return `${String(section.name ?? t('workbench.unnamed-section'))} #${String(section.id)}`
+}
+
+/** 摘要里的材料文本与单根属性面板一致：`名称 等级（种类）`。 */
+function summaryMaterialLabel(material) {
+  const grade =
+    typeof material.grade === 'string' && material.grade.trim() !== ''
+      ? ` ${material.grade}`
+      : ''
+  return `${String(material.name ?? t('workbench.unnamed-material'))}${grade}（${labelFor(MATERIAL_KIND_LABELS, material.kind)}）`
+}
+
+function bumpSummaryCount(counts, key, label) {
+  const entry = counts.get(key)
+  if (entry === undefined) {
+    counts.set(key, { label, count: 1 })
+  } else {
+    entry.count += 1
+  }
+}
+
+/**
+ * 截面 / 材料的分布文本：只有一种给具体值；多种给「多种（N 种）：前 3 名 ×次数」。
+ *
+ * 大选集下不逐实体展开（那正是要避免的成本），但用户仍能看出「大部分是
+ * 哪个截面 / 材料」。计数按出现次数（重复 id 也照算，与选中的原始计数一致）。
+ */
+function summaryDistributedValue(counts) {
+  const entries = [...counts.values()].sort(
+    (left, right) => right.count - left.count || String(left.label).localeCompare(String(right.label)),
+  )
+  if (entries.length === 0) return '—'
+  if (entries.length === 1) return entries[0].label
+  const items = entries
+    .slice(0, 3)
+    .map((entry) => `${entry.label} ×${entry.count}`)
+    .join('、')
+  return t('workbench.properties.summary.distributed', { count: entries.length, items })
+}
+
+/**
+ * 大选集快速摘要：只做 O(选中数) 的计数与分布统计，不逐实体构建属性。
+ *
+ * 语义：
+ *  - 计数按选中的 id 逐条统计（重复 id 记多次、缺失 id 不计入），与现有
+ *    `multiCounts` / 消息里的计数口径一致；缺失数由「选中总数 - 命中数」体现。
+ *  - 节点存在性与结点视图一致（joint 有可读坐标）；构件走文档索引缓存。
+ *  - 截面 / 材料只在命中构件 > 0 时给行；同一截面 / 材料标签只计算一次。
+ */
+function buildLargeMultiSelectionSummary(document, selectionSet) {
+  const memberIds = selectionSet.members
+  const nodeIds = selectionSet.nodes
+  const selectedCount = memberIds.length + nodeIds.length
+
+  let foundMembers = 0
+  let foundNodes = 0
+  const kindCounts = new Map()
+  const sectionCounts = new Map()
+  const materialCounts = new Map()
+  const sectionCache = new Map()
+  const materialById = new Map()
+  for (const material of asArray(document?.materials)) {
+    if (material === null || typeof material !== 'object') continue
+    materialById.set(String(material.id), material)
+  }
+
+  for (const memberId of memberIds) {
+    const id = finiteNumber(memberId)
+    if (id === undefined) continue
+    const member = findDocumentById(document, 'members', id)
+    if (member === undefined) continue
+    foundMembers += 1
+    const kind = typeof member.kind === 'string' && member.kind !== '' ? member.kind : 'other'
+    kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1)
+
+    const sectionId = memberSectionIdOf(member)
+    const section = summarySectionOf(document, member, sectionCache)
+    bumpSummaryCount(
+      sectionCounts,
+      sectionId === undefined ? 'unspecified' : `section:${sectionId}`,
+      summarySectionLabel(section, sectionId),
+    )
+    if (sectionId === undefined) {
+      bumpSummaryCount(materialCounts, 'unspecified', t('workbench.unspecified'))
+    } else if (section === undefined) {
+      bumpSummaryCount(materialCounts, 'not-in-document', t('workbench.not-in-document'))
+    } else {
+      let any = false
+      for (const materialId of sectionMaterialIds(section)) {
+        const material = materialById.get(String(materialId))
+        if (material === undefined) continue
+        any = true
+        bumpSummaryCount(
+          materialCounts,
+          `material:${String(material.id ?? materialId)}`,
+          summaryMaterialLabel(material),
+        )
+      }
+      if (!any) bumpSummaryCount(materialCounts, 'not-in-document', t('workbench.not-in-document'))
+    }
+  }
+
+  // 结点视图只认坐标可读的 joint；直接复用 nodes.js 的按文档索引，避免
+  // 每次框选都扫一遍 73k 个节点视图条目。
+  for (const nodeId of nodeIds) {
+    const id = finiteNumber(nodeId)
+    if (id === undefined) continue
+    if (jointPointOf(document, id) === undefined) continue
+    foundNodes += 1
+  }
+
+  const frames = kindCounts.get('frame') ?? 0
+  const surfaces = kindCounts.get('surface') ?? 0
+  const solids = kindCounts.get('solid') ?? 0
+  const cables = kindCounts.get('cable') ?? 0
+  const links = kindCounts.get('link') ?? 0
+  const others = foundMembers - frames - surfaces - solids - cables - links
+
+  const rows = [
+    row(
+      t('workbench.properties.summary.selected'),
+      t('workbench.properties.summary.selected-value', {
+        count: selectedCount,
+        found: foundMembers + foundNodes,
+      }),
+    ),
+    row(t('workbench.properties.summary.nodes'), String(foundNodes)),
+    row(t('workbench.properties.summary.frames'), String(frames)),
+    row(t('workbench.properties.summary.surfaces'), String(surfaces)),
+    row(t('workbench.properties.summary.solids'), String(solids)),
+  ]
+  if (cables > 0) rows.push(row(t('workbench.properties.summary.cables'), String(cables)))
+  if (links > 0) rows.push(row(t('workbench.properties.summary.links'), String(links)))
+  if (others > 0) rows.push(row(t('workbench.properties.summary.other'), String(others)))
+  if (foundMembers > 0) {
+    rows.push(row(t('workbench.section'), summaryDistributedValue(sectionCounts)))
+    rows.push(row(t('workbench.material'), summaryDistributedValue(materialCounts)))
+  }
+
+  return {
+    empty: false,
+    message:
+      t('workbench.properties.selected-members', { members: memberIds.length }) +
+      (nodeIds.length > 0
+        ? t('workbench.properties.selected-nodes', { nodes: nodeIds.length })
+        : '') +
+      t('workbench.properties.multi-summary-hint', { limit: MULTI_SELECTION_EXACT_LIMIT }) +
+      t('workbench.properties.selection-hint'),
+    title: t('workbench.properties.selection-title', {
+      count: selectedCount,
+      members: memberIds.length,
+      nodes: nodeIds.length,
+    }),
+    rows,
+    guidance: selectedCount > 0,
+    multiSelection: true,
+    multiSummary: true,
+    multiCounts: {
+      members: memberIds.length,
+      nodes: nodeIds.length,
+      found: foundMembers + foundNodes,
+      nodesFound: foundNodes,
+      frames,
+      surfaces,
+      solids,
+      cables,
+      links,
+      other: others,
+    },
+  }
+}
+
+/**
  * 多选摘要：表格上方只保留“选了多少”，属性表严格取交集。
  *
  * 为什么取交集而不是并集：多选时用户要回答的是“这些对象**共同**是什么”，
@@ -274,6 +520,9 @@ function intersectEntityRows(entities, multiValue) {
 function buildMultiSelectionProperties(document, selectionSet, view) {
   const memberIds = selectionSet.members
   const nodeIds = selectionSet.nodes
+  if (memberIds.length + nodeIds.length > MULTI_SELECTION_EXACT_LIMIT) {
+    return buildLargeMultiSelectionSummary(document, { members: memberIds, nodes: nodeIds })
+  }
   const entities = []
   for (const memberId of memberIds) {
     const id = finiteNumber(memberId)
@@ -286,10 +535,9 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
       }),
     )
   }
-  const { nodes } = documentNodesOf(document)
   for (const nodeId of nodeIds) {
     const id = finiteNumber(nodeId)
-    if (id === undefined || findNode(nodes, id) === undefined) continue
+    if (id === undefined || findNodeView(document, id) === undefined) continue
     entities.push(
       buildPropertiesCore({
         ...view,
@@ -2296,18 +2544,38 @@ function memberText(memberId) {
  *   没有位置概念，不可能"属于构件的某一端"，所以构件行不再显示它们）；
  * - 其余荷载（线 / 面 / 温度 / 应变 / 面压力）：只匹配构件目标。
  */
-function matchLoadTarget(document, load, target) {
+function matchLoadTarget(targetIndex, load) {
   if (load === null || typeof load !== 'object') return undefined
   if (load.kind === 'nodal' || load.kind === 'displacement') {
     const jointId = finiteNumber(load.joint)
     if (jointId === undefined) return undefined
-    return target.kind === 'node' && target.nodeId === jointId ? { jointId } : undefined
+    return targetIndex.nodes.has(jointId) ? { jointId } : undefined
   }
-  if (target.kind !== 'member') return undefined
   const memberId = finiteNumber(load.member)
   if (memberId === undefined) return undefined
   // 线荷载没有端部锚点（`load.end` 是 v6 遗留键，v7 文档里不存在）。
-  return target.memberId === memberId ? { memberId } : undefined
+  return targetIndex.members.has(memberId) ? { memberId } : undefined
+}
+
+/**
+ * 把荷载目标列表折成按 id 查询的索引。
+ *
+ * 为什么需要：大选集时目标有上万个、文档荷载有 5 万多条，原来的
+ * `每条荷载 × 每个目标` 双重循环是 O(L×T)（实测 5k+5k 约 8 秒）。
+ * 匹配规则本身只按 id 相等（节点荷载锚 joint、其余锚 member），所以建
+ * 索引后每条荷载 O(1) 判定，结果与逐个目标尝试取第一个匹配完全一致。
+ */
+function indexLoadTargets(targets) {
+  const members = new Map()
+  const nodes = new Map()
+  for (const target of targets) {
+    if (target?.kind === 'member' && !members.has(target.memberId)) {
+      members.set(target.memberId, target)
+    } else if (target?.kind === 'node' && !nodes.has(target.nodeId)) {
+      nodes.set(target.nodeId, target)
+    }
+  }
+  return { members, nodes }
 }
 
 function loadTargetsOf(view) {
@@ -2350,10 +2618,11 @@ function loadTargetsOf(view) {
 
 function nodeLoadTarget(document, nodeId) {
   if (nodeId === undefined) return undefined
-  const node = findNode(documentNodesOf(document).nodes, nodeId)
-  if (node === undefined) return undefined
+  // 与结点视图同口径：joint 有可读坐标才算结点视图里的一条。
+  const point = jointPointOf(document, nodeId)
+  if (point === undefined) return undefined
   // v7 按 joint **身份**匹配：节点荷载只锚 `joint`，不再猜"构件的哪一端"。
-  return { kind: 'node', nodeId: node.id, point: node.point }
+  return { kind: 'node', nodeId, point }
 }
 
 /** 工况引用样式的两种历史形状：`loads[].pattern`（名字）与 `patterns[].patternId`。 */
@@ -2471,16 +2740,13 @@ export function buildLoadTab(view) {
   if (document === null || document === undefined || targets.length === 0) {
     return emptyLoadTab()
   }
+  const targetIndex = indexLoadTargets(targets)
   const entries = []
   const seen = new Set()
   for (const group of loadGroupsOf(document)) {
     for (let index = 0; index < group.loads.length; index += 1) {
       const load = group.loads[index]
-      let matched
-      for (const target of targets) {
-        matched = matchLoadTarget(document, load, target)
-        if (matched !== undefined) break
-      }
+      const matched = matchLoadTarget(targetIndex, load)
       if (matched === undefined) continue
       const key = `${group.key}:${index}`
       if (seen.has(key)) continue
@@ -2944,8 +3210,7 @@ function buildPropertiesCore(view) {
   if (kind === 'node') {
     // 结点列表直接来自 `document.joints`；没有构件引用的 joint 就是孤立结点，
     // 面板同样显示坐标（用户需要能确认自己点画在哪）。
-    const { nodes } = documentNodesOf(document)
-    const node = findNode(nodes, id)
+    const node = findNodeView(document, id)
     if (node === undefined) {
       return {
         empty: false,

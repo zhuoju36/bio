@@ -10,6 +10,7 @@ import { test } from 'node:test'
 
 import {
   OBJECT_TABS,
+  assignSelectionOf,
   assignDisabledReason,
   createAssignCommands,
 } from '../assign-commands.js'
@@ -352,4 +353,63 @@ test('变截面：选中框架启用（含混选面时仍只对框架生效）�
   const empty = commandsOf(createStore({}))
   assert.equal(empty.byId.get('struct.assign.frame-taper').enabled(), false)
   assert.match(empty.byId.get('struct.assign.frame-taper').disabledReason(), /先选择框架构件/)
+})
+
+test('选择快照：正整数 id 去重保持首次出现顺序，非法值跳过，主选中补在末尾', () => {
+  const document = commandDocument()
+  const snapshot = assignSelectionOf({
+    state: {
+      document,
+      selection: { kind: 'member', id: 6 },
+      selectionSet: {
+        members: [5, '1', 5, 0, -2, 2.5, Number.NaN, null, 7, 'x', 1],
+        nodes: [8, '2', 8, 0, -1, 1.5, 3],
+      },
+    },
+  })
+  assert.deepEqual(snapshot.memberIds, [5, 1, 7, 6], '重复 id 只留首次出现；主选中 6 补在末尾')
+  assert.deepEqual(snapshot.nodeIds, [8, 2, 3], '结点去重同样保持首次出现顺序')
+})
+
+test('选择快照：主选中已在集合里时不重复追加', () => {
+  const document = commandDocument()
+  const memberSnapshot = assignSelectionOf({
+    state: {
+      document,
+      selection: { kind: 'member', id: 1 },
+      selectionSet: { members: [1, 2], nodes: [] },
+    },
+  })
+  assert.deepEqual(memberSnapshot.memberIds, [1, 2])
+  const nodeSnapshot = assignSelectionOf({
+    state: {
+      document,
+      selection: { kind: 'node', id: 8 },
+      selectionSet: { members: [], nodes: [8, 2] },
+    },
+  })
+  assert.deepEqual(nodeSnapshot.nodeIds, [8, 2])
+})
+
+test('选择快照：同一选择跨命令复用；选择集合或主选中变化后重建', () => {
+  const document = commandDocument()
+  const store = {
+    state: {
+      document,
+      selection: null,
+      selectionSet: { members: [1], nodes: [] },
+    },
+  }
+  const first = assignSelectionOf(store)
+  const again = assignSelectionOf(store)
+  assert.equal(again, first, '同一选择集合（同一对象）跨命令复用同一快照')
+
+  store.state.selectionSet = { members: [1, 2], nodes: [] }
+  const grown = assignSelectionOf(store)
+  assert.notEqual(grown, first, '选择集合对象替换后必须重建')
+  assert.deepEqual(grown.memberIds, [1, 2])
+
+  store.state.selection = { kind: 'member', id: 3 }
+  const withPrimary = assignSelectionOf(store)
+  assert.deepEqual(withPrimary.memberIds, [1, 2, 3], '主选中变化也触发重建')
 })

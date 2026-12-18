@@ -1536,15 +1536,28 @@ test('启用自重但被引用材料缺 density：error（自重会静默变成 
   assert.match(issue?.message ?? '', /看起来正常/)
 })
 
-test('density 非正数被检出（内核把 <= 0 当零自重）', () => {
+test('density 非负合法（0 = 显式无质量）；负值被检出', () => {
   const doc = baseDocument()
-  const material: MaterialDef = { ...first(doc.materials), density: 0 }
-  const issues = validateProjectIssues({ ...doc, materials: [material] }, baseRegistries())
+  const massless: MaterialDef = { ...first(doc.materials), density: 0 }
+  const masslessIssues = validateProjectIssues(
+    { ...doc, materials: [massless] },
+    baseRegistries(),
+  )
+  assert.equal(
+    masslessIssues.some((candidate) => candidate.code === 'material-density-invalid'),
+    false,
+    'density=0 是显式无质量，不应被当成非法',
+  )
 
+  const negative: MaterialDef = { ...first(doc.materials), density: -1 }
+  const issues = validateProjectIssues(
+    { ...doc, materials: [negative] },
+    baseRegistries(),
+  )
   const issue = issues.find((candidate) => candidate.code === 'material-density-invalid')
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /正数/)
+  assert.match(issue?.message ?? '', /非负数/)
 })
 
 test('没有样式启用自重时不要求 material.density', () => {

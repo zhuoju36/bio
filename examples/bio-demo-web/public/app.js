@@ -1277,8 +1277,9 @@ const SETTINGS_ICON =
  * 不属于任何专业插件；放在「文件」页最后与 Office / SAP2000 的"文件 → 选项"
  * 位置一致，也比左栏一个小图标更容易被用户找到。
  *
- * `group: 'system'` 是稳定 id（切语言不变），`groupLabel` 才负责显示；
- * `order: 100` 排在导出组（60/70）之后，成为该页最后一个大按钮。
+ * `group: 'system'` 是稳定 id（切语言不变），`groupLabel` 才负责显示。
+ * 系统组里只有「设置」是大按钮，放在最前面（order 80）；「切换套件」和
+ * 「主题」都是小按钮，排在它后面，由列优先布局放进第二列。
  */
 api.registerRibbonCommand({
   id: 'bio.file.settings',
@@ -1286,7 +1287,7 @@ api.registerRibbonCommand({
   tab: 'file',
   group: 'system',
   groupLabel: '系统',
-  order: 100,
+  order: 80,
   size: 'large',
   icon: SETTINGS_ICON,
   run: () => shell.openSettings(),
@@ -1302,7 +1303,7 @@ const THEME_ICON =
   'M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>'
 
 /**
- * 「主题」：文件 → 系统里的下拉入口（与「设置」同一组）。
+ * 「主题」：文件 → 系统里的下拉入口（与「设置」同一组，小按钮，第二列）。
  *
  * 设置页里也有同一个下拉（`bio.theme` 分区，外壳自带）；这里再给一个
  * 免开设置的一步入口，因为"白天/晚上"是高频切换。选中值显示在按钮文字上：
@@ -1317,7 +1318,7 @@ api.registerRibbonCommand({
   group: 'system',
   groupLabel: '系统',
   order: 101,
-  size: 'large',
+  size: 'small',
   icon: THEME_ICON,
   options: () => [
     { value: 'dark', label: t('settings.theme.dark') },
@@ -2046,7 +2047,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 }
 
 /**
- * 注册「文件 → 系统 → 切换专业」（仅当可用 profile 多于一个）。
+ * 注册「文件 → 系统 → 切换套件」（仅当可用 profile 多于一个）。
+ *
+ * 系统组里设置是唯一的大按钮；切换套件和主题用小按钮、放在第二列。
  *
  * 为什么由宿主注册而不是插件：切换是**装配层**的能力（ADR-0012），不属于
  * 任何专业插件；cad-only 下也要有入口，而那时没有任何专业插件被装进来。
@@ -2059,7 +2062,7 @@ function registerProfileSwitchCommand({ api, shell, profile }) {
     group: 'system',
     groupLabel: '系统',
     order: 90,
-    size: 'large',
+    size: 'small',
     icon: PROFILE_SWITCH_ICON,
     enabled: () => !profileSwitchState.switching,
     disabledReason: () => '正在切换专业，页面即将重新加载…',

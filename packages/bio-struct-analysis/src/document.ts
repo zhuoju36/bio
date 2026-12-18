@@ -2110,6 +2110,18 @@ export interface BoxPart extends SectionPartBase {
   readonly wallThickness: number
 }
 
+/**
+ * 通用/等效截面 part：只存显式 A/J/Iu/Iv，不依赖某个内置形状公式。
+ *
+ * 用于 SAP2000 的 `General` 截面，以及把 Section Designer 组合按截面参数
+ * 等效成一条可分析的截面（导入层负责声明这是等效值并给出 warning）。
+ * 这里只承载力学特性；截面轮廓不可由这些数反推时，显示层用等效外观兜底，
+ * 不把等效轮廓当成真实几何。
+ */
+export interface GeneralPart extends SectionPartBase, SectionProperties {
+  readonly shape: 'general'
+}
+
 export interface RebarLayerPart extends SectionPartBase {
   readonly shape: 'rebar-layer'
   /** 单根钢筋直径（米）。 */
@@ -2131,6 +2143,7 @@ export type SectionPart =
   | AnglePart
   | ZedPart
   | BoxPart
+  | GeneralPart
   | RebarLayerPart
 
 /**
@@ -2152,6 +2165,7 @@ export const SECTION_PART_SHAPES = [
   'angle',
   'zed',
   'box',
+  'general',
   'rebar-layer',
 ] as const
 

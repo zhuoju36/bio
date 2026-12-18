@@ -153,6 +153,27 @@ test('材料校验：必填 / 取值区间 / 重名；ν ∈ (−1, 0.5)', () =>
   assert.equal('design' in noDesign.values, false, '留空 = 不写 design（规范插件按 grade 查表）')
 })
 
+test('材料校验：density=0 合法（显式无质量），负值非法', () => {
+  const valid = validateMaterialDraft({
+    ...blankMaterialDraft(),
+    name: '无质量材料',
+    E: '30',
+    nu: '0.2',
+    density: '0',
+  })
+  assert.deepEqual(valid.errors, [])
+  assert.equal(valid.values.elastic.density, 0)
+
+  const invalid = validateMaterialDraft({
+    ...blankMaterialDraft(),
+    name: '负密度材料',
+    E: '30',
+    nu: '0.2',
+    density: '-1',
+  })
+  assert.ok(invalid.errors.some((error) => error.field === 'density'))
+})
+
 test('材料草稿：木材显示并只写顺纹设计强度 ft0 / fc0 / fm / fv（界面 MPa → 存储 kPa）', () => {
   const draft = materialDraftOf({
     id: 'mat-t',
@@ -396,11 +417,14 @@ test('使用计数 / 定义行标签 / 库选择：v8 集合（含体块截面�
     frameSections: { 'sec-1': 3 },
     surfaceSections: { 'sec-2': 1 },
     solidSections: { 'sec-3': 4 },
+    cableSections: { 'sec-4': 5 },
   }
   assert.equal(usageCount(usage, 'material', 'mat-1'), 2)
   assert.equal(usageCount(usage, 'frame-section', 'sec-1'), 3)
   assert.equal(usageCount(usage, 'surface-section', 'sec-2'), 1)
   assert.equal(usageCount(usage, 'solid-section', 'sec-3'), 4)
+  assert.equal(usageCount(usage, 'cable-section', 'sec-4'), 5)
+  assert.equal(usageCount(usage, 'cable', 'sec-4'), 5)
   assert.equal(definitionRowLabel({ id: 'sec-1', name: 'KL-1' }, usage, 'frame-section'), 'KL-1（3）')
 
   const libraries = [
