@@ -12,6 +12,8 @@
       相对最近 `v*` tag 有 publishable 包内容变化时就**必须** bump，否则 exit 1；
 - [ ] 若输出 “找不到可达的 v* tag” 并跳过，说明当前是浅克隆/没有基线——
       以完整克隆的结果为准，不要把“跳过”当成“通过”。
+- [ ] `pnpm run check:publish-deps` 通过：publishable 包的运行时依赖不得指向
+      private workspace 包（发布 CI 会在构建前自动跑这一步）。
 
 ## 2. 本地预检（全绿才允许打 tag）
 
