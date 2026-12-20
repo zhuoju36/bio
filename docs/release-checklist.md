@@ -64,20 +64,11 @@ dependencies 的隔离服务端，走真实 HTTP API 完成：
       workspace 包在本地 registry 直接 404）。
 - [ ] 默认端口/目录随机且由脚本清理；失败时用 `--keep` 保留现场。CI 的
       `suite-plugin-install-e2e` job 在 PR/push 上运行，失败会上传日志与服务端诊断。
-- [ ] 当前 `@building-in-one/bio-suite-arch-scheme` 的依赖闭包含 4 个
-      `private: true` 的 plugin（arch-mass / metrics / site / sunlight）。
-      本地 E2E 会安装并验证它们（当前运行路径可用），但真实 npm 发布不会包含
-      private 包；脚本会打印发布缺口告警。**已发布的
-      `@building-in-one/bio-bundle-addon-*` 依赖这些插件，而它们在 npm 上
-      404**。发布 `bio-suite-arch-scheme` 前的最小修复：
-      1. 去掉这 4 个 plugin 的 `private: true`（确认 `files` 含许可文本、
-         `repository`/`homepage`/`bugs` 齐备，必要时补 `publishConfig`）；
-      2. 版本对齐到与套件/bundle 相同的 `X.Y.Z`（当前 arch-mass / metrics /
-         site 为 0.1.0、sunlight 为 0.1.1，套件已是 0.1.1）；
-      3. 把这 4 个包加入 `docs/legal/publish-intent.json`；
-      4. 按依赖顺序先发布 4 个 plugin，再重发布/确认 4 个 addon bundle 与
-         `bio-suite-arch-scheme`（`publish-npm.mjs` 的拓扑排序会处理顺序）。
-      本轮不授权发布时，保持 `private` 与现有告警即可，但不要把 E2E 弄红。
+- [x] **0.1.4 已解决 arch plugin 发布缺口**：`bio-plugin-arch-mass`、
+      `bio-plugin-metrics`、`bio-plugin-site`、`bio-plugin-sunlight` 已取消
+      `private`、补齐 `publishConfig.access=public`、版本对齐到 `0.1.4`，
+      并连同 4 个 `bio-bundle-addon-*` 加入 `docs/legal/publish-intent.json`；
+      `check:publish-deps` 已通过。后续发布仍按 `publish-npm.mjs` 的拓扑顺序执行。
 
 ## 3. Tag 与 CI
 

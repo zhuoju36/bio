@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-metrics",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.1.4",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "建筑方案经济技术指标核算插件（ADR-0067 M0）：零 UI 依赖的纯函数引擎——建筑基底投影正交并集、分层面积与计容、FAR/建筑密度/限高汇总与降级口径标注；M0 只做引擎与单测，M1 才装配到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {

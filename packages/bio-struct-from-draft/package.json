@@ -1,6 +1,6 @@
 {
   "name": "@building-in-one/bio-struct-from-draft",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publishConfig": {
     "access": "public"
   },
